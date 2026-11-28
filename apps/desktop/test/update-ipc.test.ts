@@ -76,6 +76,7 @@ function fakeRuntime(dataDir: string) {
     profiles: new Map(),
     pool: { subscribe: () => () => {}, acquire: async () => ({ client: {} }), release: async () => {} },
     audit: { append: async () => {} },
+    gate: { onProposalInvalidated: () => {} },
     errors: { append: () => {} },
     subject: { userId: 'tester', roles: [] as string[] },
     security: undefined,

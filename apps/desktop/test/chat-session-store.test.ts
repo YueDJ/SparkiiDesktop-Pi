@@ -110,8 +110,9 @@ describe('ChatSessionStore', () => {
     store.close();
 
     const errors = new ErrorStore(join(dir, 'errors.db'));
-    errors.append({ id: first, message: 'first', source: 'test', createdAt: 1 });
-    errors.append({ id: second, message: 'second', source: 'test', createdAt: 2 });
+    const now = Date.now();
+    errors.append({ id: first, message: 'first', source: 'test', createdAt: now });
+    errors.append({ id: second, message: 'second', source: 'test', createdAt: now + 1 });
     expect(() => errors.redactTexts([first, second])).toThrow('主键冲突');
     expect(errors.list()).toHaveLength(2);
     errors.close();

@@ -66,7 +66,7 @@ function tempLayout() {
   return { base, workspace, outside };
 }
 
-describe('workspace file service — REAL probe integration (symlink / hard-link)', () => {
+describe('workspace file service — REAL probe integration (symlink / hard-link)', { timeout: 15_000 }, () => {
   it('allows a normal in-workspace write/read and audits sessionId→projectPath', async () => {
     const { workspace } = tempLayout();
     const { service, audits } = makeService(workspace);

@@ -102,7 +102,10 @@ function runWatchdog(opts: RunOptions): Promise<{ code: number | null; stderr: s
     '--', ...opts.passthrough,
   ];
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, argv, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn(process.execPath, argv, {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      env: { ...process.env, NODE_USE_ENV_PROXY: '0' },
+    });
     extraChildren.push(child);
     let stderr = '';
     child.stderr.on('data', (d) => { stderr += String(d); });

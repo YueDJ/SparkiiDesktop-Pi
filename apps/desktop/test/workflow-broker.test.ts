@@ -103,15 +103,16 @@ function makeHarness(opts: {
     if (!promptClient) throw new Error(`unknown session ${promptSessionId}`);
     const promptId = `workflow-test-turn-${++workflowTurnCounter}`;
     let terminalDone = false;
+    let off: (() => void) | undefined;
     const terminal = new Promise<void>((resolve, reject) => {
       const finish = (error?: unknown) => {
         if (terminalDone) return;
         terminalDone = true;
-        off();
+        off?.();
         if (error) reject(error instanceof Error ? error : new Error(String(error)));
         else resolve();
       };
-      var off = promptClient.onEvent?.((event: any) => {
+      off = promptClient.onEvent?.((event: any) => {
         if (event.type === 'agent_settled' || (event.type === 'agent_end' && event.willRetry !== true)) finish();
         // 只接受带本 turn promptId 的 terminal 错误，与生产关联语义一致；generic/迟到错误不得结束当前 turn。
         if (event.type === 'prompt_error' && event.promptId === promptId && event.terminal === true) {
@@ -1079,7 +1080,7 @@ it('does not swallow start/end append failures with empty catch', async () => {
         return () => listeners.delete(cb);
       },
     };
-    let lease = 1;
+    const lease = 1;
     rt.pool.get = () => client;
     rt.pool.getBinding = () => ({ client: rt.pool.get(sessionId), lease });
     rt.pool.acquire = async () => ({ client, supervisor: { onProposal: () => {} }, lease: 1, getSessionId: () => sessionId });
