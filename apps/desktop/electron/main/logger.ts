@@ -137,7 +137,7 @@ export class Logger {
   private rewrite(lines: string[]): void {
     const path = this.file();
     const temp = `${path}.redact.tmp`;
-    let output = lines.length > 0 ? `${lines.join('\n')}\n` : '';
+    const output = lines.length > 0 ? `${lines.join('\n')}\n` : '';
     if (this.outputPreservesSecret(output)) throw new Error('log redaction verification failed');
     writeFileSync(temp, output, 'utf8');
     renameSync(temp, path);

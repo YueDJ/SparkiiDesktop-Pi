@@ -3,6 +3,7 @@ import { SparkiiOntoClient, SparkiiRagClient } from '@sparkii/connectors';
 import {
   executeKnowledgeSearch,
   knowledgeClientFor,
+  searchAuditSummary,
   SPARKIIRAG_EMPTY,
   SPARKIIRAG_UNCONFIGURED,
 } from '../electron/main/rag-search.js';
@@ -14,6 +15,16 @@ afterEach(() => {
 });
 
 describe('executeKnowledgeSearch', () => {
+  it('audits only the result count without query or document content', () => {
+    const summary = searchAuditSummary('私人批注 13800138000', {
+      documents: [{ documentName: '私人合同.pdf' }, { documentName: '另一个文件.pdf' }],
+    });
+    expect(summary).toBe('results:2');
+    expect(summary).not.toContain('私人');
+    expect(summary).not.toContain('13800138000');
+    expect(summary).not.toContain('私人合同');
+  });
+
   it('ignores model-supplied datasetId and uses default', async () => {
     const retrieve = vi.fn(async (ids: string[]) => {
       expect(ids).toEqual(['law']);

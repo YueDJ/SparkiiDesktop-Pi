@@ -116,21 +116,10 @@ export async function executeKnowledgeSearch(opts: {
   return { ok: true, data: tagBackend(await opts.retrieve(datasetIds, query, topK), opts.backend) };
 }
 
-export function searchAuditSummary(query: string, data: unknown): string {
-  const names = documentNames(data);
-  return `${query.slice(0, 120)}${names ? ` ${names}` : ''}`;
-}
-
-function documentNames(data: unknown): string {
-  if (!data || typeof data !== 'object') return '';
-  const rec = data as { documents?: Array<{ documentName?: unknown }>; id?: unknown };
-  if (Array.isArray(rec.documents)) {
-    return rec.documents
-      .map((d) => (typeof d.documentName === 'string' ? d.documentName : ''))
-      .filter(Boolean)
-      .join(',');
-  }
-  return '';
+export function searchAuditSummary(_query: string, data: unknown): string {
+  if (!data || typeof data !== 'object') return 'results:0';
+  const documents = (data as { documents?: unknown }).documents;
+  return `results:${Array.isArray(documents) ? documents.length : 0}`;
 }
 
 export async function runMainKnowledgeSearch(opts: {
