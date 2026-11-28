@@ -21,6 +21,7 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const generalDir = join(repoRoot, 'apps', 'desktop', 'agents', 'general');
 const contractDir = join(repoRoot, 'apps', 'desktop', 'agents', 'contract-review');
 const knowledgeQaDir = join(repoRoot, 'apps', 'desktop', 'agents', 'knowledge-qa');
+const tenderRadarDir = join(repoRoot, 'apps', 'desktop', 'agents', 'tender-radar');
 
 const dirs: string[] = [];
 const runtimes: Runtime[] = [];
@@ -117,6 +118,24 @@ describe('assemble', () => {
 
     expect(agent?.manifest.surface).toEqual({ type: 'chat' });
     expect(agent?.manifest.capabilities.tools).toEqual([]);
+  });
+
+  it('normalizes a profile against external service tools registered during assembly', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'runtime-data-'));
+    dirs.push(dataDir);
+    const rt = await assemble({
+      profiles: [{ id: 'tender-radar', dir: tenderRadarDir }],
+      dataDir,
+      allowUnsigned: true,
+    });
+    runtimes.push(rt);
+
+    expect(rt.externalServices?.definitions().map((tool) => tool.name)).toContain('tender.generate_analysis');
+    if (process.platform !== 'win32') return;
+    expect(rt.security!.profilePolicies.get('tender-radar')?.requireApproval).toEqual([
+      'tender.generate_analysis', 'tender.status', 'tender.claim', 'tender.feedback',
+      'personal.notes.save', 'personal.manual.update', 'personal.followup', 'bid.create_project',
+    ]);
   });
 
   it('resolves user-library skillsDir under dataDir and keeps package skills on the package path', async () => {

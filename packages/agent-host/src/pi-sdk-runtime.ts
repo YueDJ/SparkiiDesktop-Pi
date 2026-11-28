@@ -33,7 +33,7 @@ import {
   type RuntimeOriginToken,
 } from "./runtime-actions.js";
 import type { ProposalRequest } from "@sparkii/approval";
-import type { ImageContent, SessionSaddle } from "./types.js";
+import type { SessionSaddle } from "./types.js";
 import type {
   PiRuntimeChildTransport,
   PiRuntimeError,
@@ -306,6 +306,7 @@ export async function createPiSdkSessionHost(
       propose: proposeFromTool,
       requestAction: requestActionFromTool,
       connectorRead: connectorReadFromTool,
+      extraTools: saddle.extraTools,
       recordSessionEntry: (customType, data) => {
         if (liveSession) appendCustomEntryAndEmit(liveSession, customType, data);
       },

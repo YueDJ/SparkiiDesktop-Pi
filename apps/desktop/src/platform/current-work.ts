@@ -1,8 +1,14 @@
+import type { AgentDataFileRef, DraftPromptContext } from '../types/sparkii-api.js';
+
 export type SessionMode = 'live' | 'history';
 
 export type CurrentWork =
   | { type: 'page'; page: string }
-  | { type: 'session'; agentId: string; sessionId: string | null; mode: SessionMode };
+  | {
+      type: 'session'; agentId: string; sessionId: string | null; mode: SessionMode;
+      context?: DraftPromptContext;
+      files?: AgentDataFileRef[];
+    };
 
 export function isSession(current: CurrentWork): current is Extract<CurrentWork, { type: 'session' }> {
   return current.type === 'session';
@@ -25,9 +31,25 @@ export function openNew(agentId: string): CurrentWork {
   return { type: 'session', agentId, sessionId: null, mode: 'live' };
 }
 
+export function openAgentWithContext(
+  agentId: string,
+  context?: DraftPromptContext,
+  files?: AgentDataFileRef[],
+): CurrentWork {
+  return {
+    type: 'session', agentId, sessionId: null, mode: 'live',
+    ...(context !== undefined ? { context: { ...context, profileId: agentId } } : {}),
+    ...(files !== undefined ? { files } : {}),
+  };
+}
+
 export function bindSession(current: CurrentWork, sessionId: string): CurrentWork {
   if (!isSession(current) || current.sessionId != null) return current;
-  return { type: 'session', agentId: current.agentId, sessionId, mode: 'live' };
+  return {
+    type: 'session', agentId: current.agentId, sessionId, mode: 'live',
+    ...(current.context !== undefined ? { context: current.context } : {}),
+    ...(current.files !== undefined ? { files: current.files } : {}),
+  };
 }
 
 export function clearCurrentSession(current: CurrentWork): CurrentWork {

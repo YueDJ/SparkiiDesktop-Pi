@@ -1,0 +1,189 @@
+import { describe, expect, it, vi } from 'vitest';
+import { TenderRadarClient, TenderRadarMockTransport, type Tender } from '../../../packages/connectors/src/tender-radar/index.js';
+import { buildContextPack, buildModelPrompt, DEFAULT_FILTERS, filterOpportunities, localExport, parseAnnouncementLocally, privateTabs, redactContactData, scoreLocally, type PersonalNote, type PrivateOpportunity } from '../agents/tender-radar/surface/model.js';
+import { privacyTransition } from '../agents/tender-radar/surface/privacy-session.js';
+import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js';
+import { ConnectorTransport, RadarApi } from '../agents/tender-radar/surface/api-client.js';
+
+const team: Tender = { id: 'T1', title: '团队直饮水', kind: 'announcement', buyer: '采购单位', region: '广州', category: '直饮水', publishedAt: '2026-11-01', updatedAt: '2026-11-01', version: 1, sources: [], summary: '团队', hasDetail: false, privacy: 'team', score: { type: 'quick', total: 85, band: 'strong', confidence: 'high', dimensions: [], reasons: [], risks: [], blockers: [], rubricVersion: 'v', modelVersion: 'v' } };
+const manual: PrivateOpportunity = { kind: 'private', id: 'M1', title: '我的商机', region: '深圳', category: '商用净水', createdAt: '2026-11-01', updatedAt: '2026-11-01', attachments: [], timeline: [] };
+describe('Tender Radar privacy and scope', () => {
+  it('keeps 我的 limited to private manual opportunities and supports only three scopes', () => {
+    expect(filterOpportunities([team, manual], { ...DEFAULT_FILTERS, scope: 'private' })).toEqual([manual]);
+    expect(filterOpportunities([team, manual], { ...DEFAULT_FILTERS, scope: 'team' })).toEqual([team]);
+    expect(filterOpportunities([team, manual], DEFAULT_FILTERS)).toHaveLength(2);
+    expect(privateTabs()).toEqual(['team', 'personal', 'attachments', 'timeline']);
+  });
+  it('sorts opportunities by the selected server or local fact', () => {
+    const later = { ...team, id: 'T2', title: '较新', publishedAt: '2026-11-20', budget: { amount: 200, currency: 'CNY' as const } };
+    const nearer = { ...team, id: 'T3', title: '截止更近', publishedAt: '2026-10-01', deadline: '2026-11-30', budget: { amount: 50, currency: 'CNY' as const } };
+    expect(filterOpportunities([team, later, nearer], { ...DEFAULT_FILTERS, sort: 'latest' })[0].id).toBe('T2');
+    expect(filterOpportunities([team, later, nearer], { ...DEFAULT_FILTERS, sort: 'deadline' })[0].id).toBe('T3');
+    expect(filterOpportunities([team, later, nearer], { ...DEFAULT_FILTERS, sort: 'budget' })[0].id).toBe('T2');
+  });
+  it('filters private opportunities by their local follow-up status', () => {
+    const following: PrivateOpportunity = { ...manual, status: 'following' };
+    expect(filterOpportunities([team, following], { ...DEFAULT_FILTERS, status: 'following' })).toEqual([following]);
+    expect(filterOpportunities([team, manual], { ...DEFAULT_FILTERS, status: 'viewed' })).toEqual([]);
+  });
+  it('excludes private records from model context by default and redacts contact details', () => {
+    const notes: PersonalNote[] = [{ id: 'n', tenderId: 'T1', text: '联系王主任 13800138000，微信 wang123', createdAt: '', basedOn: 1 }];
+    const pack = buildContextPack({ filters: DEFAULT_FILTERS, items: [team, manual], selectedId: 'M1', notes, privacy: { privateModelAllowed: false, personalContextAllowed: false } });
+    expect(pack.visibleTenderIds).toEqual(['T1']);
+    expect(pack.selectedTenderId).toBeNull();
+    expect(pack.personalOverlaySummary).toBeNull();
+    expect(pack.includePrivateTenders).toBe(false);
+    const prompt = buildModelPrompt('打电话 13900139000', pack);
+    expect(prompt).not.toContain('13900139000');
+    expect(prompt).not.toContain('M1');
+    expect(redactContactData('联系人：王主任；手机 010-12345678')).not.toMatch(/王主任|12345678/);
+  });
+  it('minimizes private list summaries while allowing selected details when enabled', () => {
+    const detailed: PrivateOpportunity = {
+      ...manual, buyer: '私人采购单位', description: '私人描述', sourceUrl: 'https://private.example/source',
+      budget: 123456, status: 'following', score: { total: 99 },
+    };
+    const pack = buildContextPack({
+      filters: DEFAULT_FILTERS, items: [detailed], selectedId: 'M1', notes: [],
+      privacy: { privateModelAllowed: true, personalContextAllowed: true },
+    });
+    expect(pack.visibleTenderIds).toEqual(['M1']);
+    expect(pack).not.toHaveProperty('visibleOpportunitySummaries');
+    expect(pack.selectedOpportunity).toMatchObject({
+      id: 'M1', title: '我的商机', buyer: '私人采购单位', description: '私人描述',
+      sourceUrl: 'https://private.example/source', budget: 123456, status: 'following', score: { total: 99 },
+    });
+    expect(JSON.stringify(pack.visibleTenderIds)).not.toContain('私人采购单位');
+    expect(JSON.stringify(pack.visibleTenderIds)).not.toContain('私人描述');
+    expect(JSON.stringify(pack.visibleTenderIds)).not.toContain('private.example');
+    expect(buildModelPrompt('这个商机的需求是什么', pack)).toContain('私人描述');
+  });
+  it('allows personal notes only through the separate switch and still strips contacts', () => {
+    const notes: PersonalNote[] = [{ id: 'n', tenderId: 'T1', text: '电话 13800138000，先确认资质', createdAt: '', basedOn: 1 }];
+    const pack = buildContextPack({ filters: DEFAULT_FILTERS, items: [team], selectedId: 'T1', notes, privacy: { privateModelAllowed: false, personalContextAllowed: true } });
+    expect(pack.personalOverlaySummary).toEqual(['[已移除联系资料]，先确认资质']);
+  });
+  it('rotates and isolates a session when either privacy gate closes', () => {
+    expect(privacyTransition({ privateModelAllowed: true, personalContextAllowed: false }, { privateModelAllowed: false, personalContextAllowed: false }, true)).toEqual({ isolated: true, next: { privateModelAllowed: false, personalContextAllowed: false }, clearPromptContext: true });
+    expect(privacyTransition({ privateModelAllowed: false, personalContextAllowed: true }, { privateModelAllowed: false, personalContextAllowed: false }, true).isolated).toBe(true);
+    expect(privacyTransition({ privateModelAllowed: false, personalContextAllowed: false }, { privateModelAllowed: true, personalContextAllowed: false }, true).isolated).toBe(false);
+  });
+  it('includes usable team facts in the model pack and redacts all free text', () => {
+    const contactLeak = { ...team, summary: '采购说明，联系王主任 13800138000' };
+    const pack = buildContextPack({ filters: DEFAULT_FILTERS, items: [contactLeak], selectedId: 'T1', notes: [], privacy: { privateModelAllowed: false, personalContextAllowed: false } });
+    expect(pack.selectedOpportunity).toMatchObject({ id: 'T1', title: '团队直饮水', score: { total: 85 } });
+    const prompt = buildModelPrompt('解释匹配度', pack);
+    expect(prompt).toContain('团队直饮水');
+    expect(prompt).toContain('85');
+    expect(prompt).not.toContain('13800138000');
+    expect(prompt).not.toContain('王主任');
+  });
+  it('keeps unselected team list content out of the model prompt', () => {
+    const unselected = { ...team, id: 'T-2', title: '未选中机密标题', buyer: '未选中采购人', summary: '未选中完整摘要' };
+    const pack = buildContextPack({ filters: DEFAULT_FILTERS, items: [team, unselected], selectedId: 'T1', notes: [], privacy: { privateModelAllowed: false, personalContextAllowed: false } });
+    const prompt = buildModelPrompt('列表里有什么', pack);
+    expect(pack.visibleTenderIds).toEqual(['T1', 'T-2']);
+    expect(prompt).toContain('T-2');
+    expect(prompt).not.toContain('未选中机密标题');
+    expect(prompt).not.toContain('未选中采购人');
+    expect(prompt).not.toContain('未选中完整摘要');
+  });
+  it('normalizes malformed renderer store payloads without retaining crash-prone entries', async () => {
+    const store = new PersonalStore({
+      connectorLocalAction: async () => ({
+        ok: true,
+        data: {
+          manual: [{ ...manual, timeline: [null], attachments: [null] }],
+          shared: [], isolatedSessions: [], overlays: { T1: 'bad', T2: [null] },
+          cachedTenders: [{ id: 'T-bad', privacy: 'team' }],
+        },
+      }),
+    });
+    const data = await store.load();
+    expect(data.manual).toEqual([]);
+    expect(data.overlays).toEqual({ T2: [] });
+    expect(data.cachedTenders).toEqual([]);
+  });
+  it('excludes personal notes from local exports', () => {
+    const notes: PersonalNote[] = [{ id: 'n', tenderId: 'M1', text: '私人批注不能导出', createdAt: '', basedOn: 0 }];
+    expect(localExport(manual)).toContain('我的商机');
+    expect(localExport(manual)).not.toContain(notes[0].text);
+    expect(localExport(manual)).not.toContain('我的补充');
+  });
+  it('parses pasted announcements and scores them locally without model or network', () => {
+    const parsed = parseAnnouncementLocally('某校园直饮水采购\n预算 80 万元，截止 2026-12-20，地区：广州市');
+    expect(parsed.category).toBe('直饮水');
+    expect(parsed.budget).toBe(800_000);
+    expect(parsed.region).toBe('广州市');
+    const score = scoreLocally({ ...manual, ...parsed });
+    expect(score.modelVersion).toBe('rules');
+    expect(score.total).toBeGreaterThan(0);
+  });
+});
+describe('connector fail-closed behavior', () => {
+  it('does not export without analysis id before transport', async () => {
+    const transport = new TenderRadarMockTransport();
+    const client = new TenderRadarClient({ transport });
+    expect(() => client.exportAnalysis(undefined)).toThrow('analysis id');
+    expect(transport.requests).toHaveLength(0);
+    const result = await client.exportAnalysis('demo-analysis-001');
+    expect(result.exportId).toBe('demo-export-001');
+    expect(transport.requests[0]).toMatchObject({ method: 'POST', path: '/v1/analyses/demo-analysis-001/export' });
+  });
+  it('rejects contact-bearing attachment filenames before transport', async () => {
+    const transport = new TenderRadarMockTransport();
+    const client = new TenderRadarClient({ transport });
+    expect(() => client.uploadAttachment({ filename: '13800138000-王主任.pdf', contentType: 'application/pdf', bytes: new Uint8Array([1]) }))
+      .toThrow('附件文件名无效');
+    expect(transport.requests).toHaveLength(0);
+    await expect(client.uploadAttachment({ filename: 'neutral.bin', contentType: 'application/pdf', bytes: new Uint8Array([1]) }))
+      .resolves.toMatchObject({ uploadId: 'demo-upload-001' });
+  });
+  it('never falls back to mock after a live configuration failure', async () => {
+    const request = vi.fn(async () => ({ ok: false, error: { code: 'SERVICE_UNAVAILABLE', message: 'offline' } }));
+    const radar = new RadarApi({ connectorGetConfig: async () => ({ ok: true, configured: true, mode: 'live' }), connectorRequest: request });
+    await expect(radar.initialize()).resolves.toBe('live');
+    await expect(radar.client.listTenders()).rejects.toThrow();
+    expect(request).toHaveBeenCalled();
+    expect(radar.mode).toBe('live');
+    expect(request.mock.calls[0][1].path).toBe('/v1/tenders');
+  });
+  it('fails closed when transport is unavailable', async () => {
+    const transport = new ConnectorTransport({});
+    await expect(transport.request({ method: 'GET', path: '/v1/tenders' })).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  });
+  it('buffers early matching events and ignores other subscriptions', async () => {
+    let listener: ((payload: { subscriptionId: string; event: { id: string; data: string } }) => void) | undefined;
+    let resolveSubscription!: (value: { ok: true; subscriptionId: string }) => void;
+    const connectorUnsubscribe = vi.fn(async () => ({ ok: true }));
+    const transport = new ConnectorTransport({
+      on: (_event, next) => { listener = next; return () => { listener = undefined; }; },
+      connectorSubscribe: vi.fn(() => new Promise((resolve) => { resolveSubscription = resolve; })),
+      connectorUnsubscribe,
+    });
+    const iterator = transport.subscribe<string>({ method: 'GET', path: '/v1/analyses/a1/events' })[Symbol.asyncIterator]();
+    const first = iterator.next();
+    listener?.({ subscriptionId: 'other-subscription', event: { id: 'wrong', data: 'wrong' } });
+    listener?.({ subscriptionId: 'sub-1', event: { id: 'early', data: 'kept' } });
+    resolveSubscription({ ok: true, subscriptionId: 'sub-1' });
+    await expect(first).resolves.toMatchObject({ value: { id: 'early', data: 'kept' } });
+    listener?.({ subscriptionId: 'other-subscription', event: { id: 'wrong-2', data: 'wrong' } });
+    listener?.({ subscriptionId: 'sub-1', event: { id: 'late', data: 'also-kept' } });
+    await expect(iterator.next()).resolves.toMatchObject({ value: { id: 'late', data: 'also-kept' } });
+    await iterator.return?.();
+    expect(connectorUnsubscribe).toHaveBeenCalledWith('sub-1');
+  });
+  it('maps renderer abort signals to main-process operation cancellation', async () => {
+    const connectorRequest = vi.fn((_service: string, _request: unknown) => new Promise<never>(() => undefined));
+    const connectorCancel = vi.fn(async () => ({ ok: true as const }));
+    const transport = new ConnectorTransport({ connectorRequest, connectorCancel });
+    const controller = new AbortController();
+    const pending = transport.request({ method: 'GET', path: '/v1/tenders', signal: controller.signal });
+    const request = connectorRequest.mock.calls[0][1] as { signalId?: string; signal?: unknown };
+    expect(request.signal).toBeUndefined();
+    expect(request.signalId).toEqual(expect.any(String));
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(connectorCancel).toHaveBeenCalledWith('tender-radar', request.signalId);
+  });
+});

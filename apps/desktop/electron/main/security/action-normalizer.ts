@@ -12,6 +12,7 @@ import {
   type TaskGrant,
   type WorkspacePathProbe,
 } from '@sparkii/approval';
+import type { ExternalToolDefinition } from '@sparkii/connectors';
 import { isPlatformReservedPath, type RuntimeActionRequest } from '@sparkii/agent-host';
 
 export interface NormalizedToolDescriptor {
@@ -181,6 +182,35 @@ export const DEFAULT_TOOL_DESCRIPTORS: NormalizedToolDescriptor[] = [
     reason: '导出报告文件',
   },
 ];
+
+/**
+ * Trusted descriptors for service-owned tools. They are produced before profile
+ * policies are normalized so a profile may reference its own external tools
+ * without loosening unknown-entry checks.
+ */
+export function externalToolDescriptors(
+  definitions: readonly ExternalToolDefinition[],
+): NormalizedToolDescriptor[] {
+  const names = new Set(DEFAULT_TOOL_DESCRIPTORS.map((descriptor) => descriptor.toolName.toLowerCase()));
+  return definitions.map((definition) => {
+    const name = definition.name.trim();
+    if (!name || names.has(name.toLowerCase())) {
+      throw new Error(`invalid or duplicate external tool descriptor: ${definition.name}`);
+    }
+    names.add(name.toLowerCase());
+    const capability: CapabilityKind = definition.local
+      ? definition.sideEffect === 'read' ? 'fs.read' : 'fs.write'
+      : 'connector.invoke';
+    return {
+      toolName: name,
+      capability,
+      approvalClass: definition.sideEffect === 'read' ? 'auto' : 'human_required',
+      risk: definition.sideEffect,
+      reason: '外部服务工具',
+      ...(definition.local ? {} : { externalEffect: 'connector' }),
+    };
+  });
+}
 
 function pathKey(value: string): string {
   return value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();

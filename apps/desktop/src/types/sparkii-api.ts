@@ -1,5 +1,10 @@
 export type {
   ChatAttachment,
+  DraftPromptContext,
+  AgentDataFileRef,
+  ConnectorPublicConfig,
+  ConnectorRequest,
+  ConnectorRequestResult,
   PermissionModeState,
   SparkiiApi,
   UpdateState,

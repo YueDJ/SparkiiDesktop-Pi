@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { dialog } from 'electron';
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { listPiSessions } from '@sparkii/agent-host';
@@ -31,6 +31,7 @@ import {
 } from '../electron/main/security/action-normalizer.js';
 import type { Runtime } from '../electron/main/runtime.js';
 import { downloadDocumentParseModule } from '../electron/main/document-parse-modules.js';
+import { AgentDataSessionRegistry } from '../electron/main/agent-data-service.js';
 
 vi.mock('@sparkii/agent-host', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@sparkii/agent-host')>();
@@ -235,11 +236,12 @@ async function makeRuntime(opts: {
   executor?: unknown;
   memory?: unknown;
   register?: typeof registerIpc;
+  externalServices?: unknown;
 }): Promise<Runtime> {
   // 一根进程一根管子：牌子（活 sessionId）由池子持有，acquire/release/rename 改它。
   let boundSessionId: string | null = null;
   let bindingLease = 0;
-  let sessionGeneration = 0;
+  const sessionGeneration = 0;
   let latestOriginToken: string | undefined;
   const originalSend = opts.client.send;
   opts.client.send = vi.fn(async (command: any) => {
@@ -323,6 +325,7 @@ async function makeRuntime(opts: {
     subject: { userId: 'tester', roles: ['admin'] },
     security: opts.security,
     memory: opts.memory,
+    externalServices: opts.externalServices,
     chatSessions: { get: () => opts.chatSession ?? null, rawPiSessionFile: () => opts.chatSession?.piSessionFile ?? undefined, list: vi.fn(() => []), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
     dataDir: opts.dataDir,
     keyring: null as any,
@@ -368,6 +371,65 @@ async function makeRuntime(opts: {
   );
   return rt;
 }
+
+describe('service-owned approval identity', () => {
+  it('does not fall back to local admin when the verified service user is sales', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-service-approval-'));
+    dirs.push(dataDir);
+    const audit = {
+      append: vi.fn(async (event: unknown) => event),
+      query: vi.fn(async () => []),
+      redactValue: vi.fn((value: unknown) => ({ value, redacted: false })),
+      containsValue: vi.fn(() => false),
+    } as any;
+    const gate = new ApprovalGate({
+      audit,
+      policy: { requireApproval: ['tender.generate_analysis'], timeoutMs: 60_000, highRiskDoubleConfirm: true },
+      rbac: new Rbac([{ name: 'sales', pages: [], tools: [], canApprove: ['write'] }]),
+    });
+    gate.configureProfile('tender-radar', {
+      policy: { requireApproval: ['tender.generate_analysis'], timeoutMs: 60_000, highRiskDoubleConfirm: true },
+      rbac: new Rbac([{ name: 'sales', pages: [], tools: [], canApprove: ['write'] }]),
+    });
+    const rt = await makeRuntime({
+      dataDir, piAgentDir: join(dataDir, 'pi-agent'), client: new FakeHandle(), gate, audit,
+      chatSession: { profileId: 'tender-radar', model: null },
+    });
+    const approvalSubject = vi.fn(async () => ({ userId: 'alice', roles: ['sales'] }));
+    rt.approvalSubject = approvalSubject;
+    const proposal = await gate.submit({
+      toolName: 'tender.generate_analysis', targetSystem: 'external', summary: 'generate',
+      payload: {}, risk: 'high-risk', executionMode: 'caller',
+    }, { profileId: 'tender-radar', sessionId: 's1', actor: 'tester' });
+    const handlers = await registeredHandlers();
+    await expect(handlers.get('sparkii:decideApproval')!(null, proposal.id, true)).rejects.toThrow(/lacks permission/i);
+    expect(approvalSubject).toHaveBeenCalledWith('tender-radar', 's1', 'tender.generate_analysis');
+    expect(gate.get(proposal.id)?.status).toBe('pending');
+  });
+
+  it('fails closed when service identity lookup throws', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-service-approval-failure-'));
+    dirs.push(dataDir);
+    const audit = {
+      append: vi.fn(async (event: unknown) => event), query: vi.fn(async () => []),
+      redactValue: vi.fn((value: unknown) => ({ value, redacted: false })), containsValue: vi.fn(() => false),
+    } as any;
+    const gate = new ApprovalGate({
+      audit,
+      policy: { requireApproval: ['tender.generate_analysis'], timeoutMs: 60_000, highRiskDoubleConfirm: true },
+      rbac: new Rbac([{ name: 'admin', pages: [], tools: [], canApprove: ['write', 'high-risk'] }]),
+    });
+    const rt = await makeRuntime({ dataDir, piAgentDir: join(dataDir, 'pi-agent'), client: new FakeHandle(), gate, audit });
+    rt.approvalSubject = async () => { throw new Error('identity unavailable'); };
+    const proposal = await gate.submit({
+      toolName: 'tender.generate_analysis', targetSystem: 'external', summary: 'generate',
+      payload: {}, risk: 'high-risk', executionMode: 'caller',
+    }, { profileId: 'tender-radar', sessionId: 's1', actor: 'tester' });
+    const handlers = await registeredHandlers();
+    await expect(handlers.get('sparkii:decideApproval')!(null, proposal.id, true)).rejects.toThrow(/lacks permission/i);
+    expect(gate.get(proposal.id)?.status).toBe('pending');
+  });
+});
 
 describe('ipc provider handlers', () => {
   it('lists builtin whitelist plus custom providers through a probe slot', async () => {
@@ -1746,6 +1808,117 @@ describe('ipc provider handlers', () => {
     expect(rt.pool.release).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(15_000);
     expect(rt.pool.release).toHaveBeenCalledWith('s-bare', 1);
+    vi.useRealTimers();
+  });
+
+  it('openAgentWithContext rejects a non-team external target before allocating a session', async () => {
+    vi.useFakeTimers();
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const sent: any[] = [];
+    const client = { send: async (command: any) => { sent.push(command); return { success: true }; } };
+    const rt = await makeRuntime({ dataDir, piAgentDir, client });
+    const validateTarget = vi.fn(async () => ({ ok: false as const, error: { code: 'TARGET_PRIVATE', message: 'target is private' } }));
+    (rt as any).agentDataSessions = { currentDesktop: () => ({ principalId: 'tester' }), register: vi.fn(), closeSession: vi.fn() };
+    (rt as any).externalServices = { validateTarget };
+    const handlers = await registeredHandlers();
+
+    const result = await handlers.get('sparkii:openAgentWithContext')!(null, 'bid-writing', {
+      externalTarget: { service: 'tender-radar', targetTenderId: 'private-1', action: 'button' },
+    }, []);
+
+    expect(result).toEqual({ ok: false, error: { code: 'TARGET_PRIVATE', message: 'target is private' } });
+    expect(validateTarget).toHaveBeenCalledWith('desktop:tester', 'tender-radar', 'private-1', 'button');
+    expect(sent).toEqual([]);
+    expect(rt.chatSessions.create).not.toHaveBeenCalled();
+  });
+
+  it('openAgentWithContext creates the target session and reports navigation after target approval', async () => {
+    vi.useFakeTimers();
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const sent: any[] = [];
+    const client = {
+      onEvent: () => () => {},
+      send: async (command: any) => {
+        sent.push(command);
+        return command.type === 'get_state'
+          ? { success: true, data: { sessionId: 'bid-context-session', sessionFile: null } }
+          : { success: true };
+      },
+    };
+    const notifications: Array<{ channel: string; payload: unknown }> = [];
+    const rt = await makeRuntime({
+      dataDir,
+      piAgentDir,
+      client,
+      getWindow: () => ({ on: () => {}, webContents: { send: (channel: string, payload: unknown) => notifications.push({ channel, payload }) } }),
+    });
+    const validateTarget = vi.fn(async () => ({ ok: true as const, data: { id: 'team-1', privacy: 'team' } }));
+    const contextFiles = vi.fn(async () => ({ ok: true as const, files: [{ name: 'tender.pdf', contentType: 'application/pdf', bytes: new Uint8Array([1, 2, 3]) }], target: { id: 'team-1', privacy: 'team', title: '团队商机' } }));
+    const register = vi.fn();
+    (rt as any).agentDataSessions = { currentDesktop: () => ({ principalId: 'tester' }), register, closeSession: vi.fn() };
+    (rt as any).externalServices = { validateTarget, contextFiles, definitions: () => [] };
+    const handlers = await registeredHandlers();
+
+    const result = await handlers.get('sparkii:openAgentWithContext')!(null, 'bid-writing', {
+      externalTarget: { service: 'tender-radar', targetTenderId: 'team-1', action: 'button' },
+      promptContext: { targetTenderId: 'team-1', privacy: 'team', title: '伪造标题' },
+    }, []);
+
+    expect(result).toMatchObject({ ok: true, sessionId: 'bid-context-session' });
+    expect(contextFiles).toHaveBeenCalledWith('desktop:tester', 'tender-radar', 'team-1', 'button');
+    expect(rt.chatSessions.create).toHaveBeenCalledWith(expect.objectContaining({ id: 'bid-context-session', profileId: 'bid-writing' }));
+    expect(register).toHaveBeenCalledWith('bid-context-session', 'tester', undefined);
+    const workspacePath = result.workspacePath;
+    const stagedRoots = await readdir(join(workspacePath, '.sparkii-attachments'));
+    expect(stagedRoots).toHaveLength(1);
+    expect(new Uint8Array(await readFile(join(workspacePath, '.sparkii-attachments', stagedRoots[0], 'tender.pdf')))).toEqual(new Uint8Array([1, 2, 3]));
+    await handlers.get('sparkii:promptSession')!(null, 'bid-context-session', '请读取附件', undefined, [], { allowDegradedKnowledge: true });
+    const prompt = sent.find((command) => command.type === 'prompt');
+    expect(prompt.message).toContain('团队商机');
+    expect(prompt.message).not.toContain('伪造标题');
+    expect(prompt.message).toContain('tender.pdf');
+    expect(prompt.message).toContain('.sparkii-attachments');
+    expect(prompt.message.endsWith('请读取附件')).toBe(true);
+    expect(notifications).toContainEqual({
+      channel: 'sparkii:event:agent-context-opened',
+      payload: { ok: true, agentId: 'bid-writing', sessionId: 'bid-context-session' },
+    });
+  });
+
+  it('context opener schedules the same idle slot release as ordinary session creation', async () => {
+    vi.useFakeTimers();
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const client = {
+      onEvent: vi.fn(() => () => {}),
+      send: async (command: any) => command.type === 'get_state'
+        ? { success: true, data: { sessionId: 'bid-idle-session', sessionFile: null } }
+        : { success: true },
+    };
+    let opener: ((owner: string, request: unknown) => Promise<unknown>) | undefined;
+    const rt = await makeRuntime({
+      dataDir, piAgentDir, client,
+      chatSession: { profileId: 'tender-radar', model: null },
+      agents: new Map([['tender-radar', {}], ['bid-writing', {}]]),
+      externalServices: { setContextOpener: (value: typeof opener) => { opener = value; }, definitions: () => [] },
+    });
+    (rt as any).agentDataSessions = { currentDesktop: () => ({ principalId: 'tester' }), register: vi.fn(), closeSession: vi.fn() };
+    await registeredHandlers();
+    expect(opener).toBeTypeOf('function');
+    await expect(opener!('session:source-session', {
+      agentId: 'bid-writing', action: 'bid.create_project', context: { profileId: 'bid-writing', promptContext: { targetTenderId: 'T-1' } },
+    })).resolves.toMatchObject({ ok: true, data: { sessionId: 'bid-idle-session' } });
+    expect(rt.pool.release).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(rt.pool.release).toHaveBeenCalledWith('bid-idle-session', 1);
     vi.useRealTimers();
   });
 
@@ -3604,7 +3777,7 @@ describe('ipc provider handlers', () => {
         return { success: true };
       },
     };
-    await makeRuntime({
+    const rt = await makeRuntime({
       dataDir,
       piAgentDir,
       client,
@@ -3634,6 +3807,12 @@ describe('ipc provider handlers', () => {
       steering: ['先做这个', '做完后整理'],
       followUp: ['再跑一遍测试'],
     });
+
+    sent.length = 0;
+    (rt as any).sessionPromptGuard = vi.fn(async () => ({ ok: false, error: { code: 'SESSION_ISOLATED', message: 'isolated' } }));
+    expect(await queueMutate!(null, 's1', { action: 'delete', queue: 'followUp', index: 0 }))
+      .toMatchObject({ ok: false, error: { code: 'SESSION_ISOLATED' } });
+    expect(sent).toEqual([]);
   });
 
   it('promptSession stages attachments into the session workspace before prompting', async () => {
@@ -4533,6 +4712,78 @@ describe('ipc provider handlers', () => {
     expect(result).toEqual({ ok: true, text: '模型回答' });
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: 'complete', text: '只是一句普通补全' }));
     expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'set_session_name' }));
+  });
+
+  it('completeText does not dispatch when session admission is denied', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    await writeFile(join(dataDir, 'settings.json'), JSON.stringify({ defaultModel: 'deepseek-v4-flash', activeProviderId: 'deepseek' }), 'utf8');
+    const send = vi.fn(async () => ({ success: true }));
+    const rt = await makeRuntime({
+      dataDir,
+      piAgentDir,
+      client: { send },
+      chatSession: { profileId: 'general', model: null },
+    });
+    rt.sessionPromptGuard = vi.fn(async () => ({ ok: false, error: { code: 'SESSION_ISOLATED', message: 'isolated' } }));
+    const handlers = await registeredHandlers();
+    expect(await handlers.get('sparkii:completeText')!(null, 's1', '私有补全'))
+      .toMatchObject({ ok: false, error: { code: 'SESSION_ISOLATED' } });
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'complete' }));
+  });
+
+  it('keeps privacy metadata out of renderer-controlled agent-data operations', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const rt = await makeRuntime({
+      dataDir,
+      piAgentDir,
+      client: { send: async () => ({ success: true }) },
+    });
+    const read = vi.fn(async () => ({ ok: true as const, content: '{}' }));
+    const write = vi.fn(async () => ({ ok: true as const }));
+    const list = vi.fn(async () => ({ ok: true as const, entries: [] }));
+    const remove = vi.fn(async () => ({ ok: true as const }));
+    rt.agentDataSessions = new AgentDataSessionRegistry();
+    rt.agentData = { read, write, list, delete: remove } as never;
+    const handlers = await registeredHandlers();
+
+    for (const path of ['privacy/epoch.json', 'privacy\\sessions\\s1.json', 'PRIVACY/epoch.json']) {
+      expect(await handlers.get('sparkii:agentDataRead')!(null, 'tender-radar', path))
+        .toMatchObject({ ok: false, error: { code: 'RESERVED_PATH' } });
+      expect(await handlers.get('sparkii:agentDataWrite')!(null, 'tender-radar', path, '{}'))
+        .toMatchObject({ ok: false, error: { code: 'RESERVED_PATH' } });
+      expect(await handlers.get('sparkii:agentDataList')!(null, 'tender-radar', path))
+        .toMatchObject({ ok: false, error: { code: 'RESERVED_PATH' } });
+      expect(await handlers.get('sparkii:agentDataDelete')!(null, 'tender-radar', path))
+        .toMatchObject({ ok: false, error: { code: 'RESERVED_PATH' } });
+    }
+    for (const path of ['personal/store.json', 'personal\\store.json', 'PERSONAL/STORE.JSON', 'personal', 'personal\\']) {
+      expect(await handlers.get('sparkii:agentDataRead')!(null, 'tender-radar', path))
+        .toMatchObject({ ok: false, error: { code: 'RESERVED_PATH' } });
+      expect(await handlers.get('sparkii:agentDataWrite')!(null, 'tender-radar', path, '{}'))
+        .toMatchObject({ ok: false, error: { code: 'RESERVED_PATH' } });
+      expect(await handlers.get('sparkii:agentDataDelete')!(null, 'tender-radar', path))
+        .toMatchObject({ ok: false, error: { code: 'RESERVED_PATH' } });
+    }
+    for (const path of ['', '.', './', '/', '\\']) {
+      expect(await handlers.get('sparkii:agentDataWrite')!(null, 'tender-radar', path, '{}'))
+        .toMatchObject({ ok: false, error: { code: 'RESERVED_PATH' } });
+      expect(await handlers.get('sparkii:agentDataDelete')!(null, 'tender-radar', path))
+        .toMatchObject({ ok: false, error: { code: 'RESERVED_PATH' } });
+    }
+    expect(read).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+
+    expect(await handlers.get('sparkii:agentDataWrite')!(null, 'tender-radar', 'personal/attachments/M1/a.bin', 'AA=='))
+      .toEqual({ ok: true });
+    expect(write).toHaveBeenCalledWith('tender-radar', 'personal/attachments/M1/a.bin', 'AA==', { principalId: 'tester' });
   });
 
   it('does not auto-title a chat session on agent_end', async () => {
@@ -6719,6 +6970,54 @@ describe('R8 runtime binding regressions', () => {
     await waitUntil(() => promptMessages().includes('PROMPT_C'));
     expect(promptMessages()).toEqual(['PROMPT_A', 'PROMPT_B', 'PROMPT_C']);
   });
+  it('rechecks privacy after a queued prompt waits for the prior turn', async () => {
+    const client = new FakeHandle(async (command: any) => {
+      if (command.type === 'get_state') {
+        return { success: true, data: { sessionId: 's1', sessionFile: null, isStreaming: false } };
+      }
+      return { success: true };
+    });
+    const h = await exportRuntime(client);
+    const prompt = h.handlers.get('sparkii:promptSession')!;
+    const promptMessages = () => client.send.mock.calls
+      .map(([command]) => command)
+      .filter((command) => command.type === 'prompt')
+      .map((command) => command.message);
+
+    await prompt(null, 's1', 'PROMPT_A');
+    client.emit({ type: 'agent_start' });
+    let allowed = true;
+    h.rt.sessionPromptGuard = vi.fn(async () => allowed
+      ? { ok: true }
+      : { ok: false, error: { code: 'SESSION_ISOLATED', message: 'isolated' } });
+    const queued = Promise.resolve(prompt(null, 's1', 'PROMPT_B'));
+    await waitUntil(() => client.send.mock.calls.filter(([command]) => command.type === 'get_state').length >= 3);
+
+    allowed = false;
+    client.emit({ type: 'agent_settled', aborted: false });
+    await expect(queued).resolves.toMatchObject({ ok: false, error: { code: 'SESSION_ISOLATED' } });
+    expect(promptMessages()).toEqual(['PROMPT_A']);
+  });
+
+  it('rechecks privacy immediately before dispatching a prompt', async () => {
+    const client = new FakeHandle(async (command: any) => {
+      if (command.type === 'get_state') {
+        return { success: true, data: { sessionId: 's1', sessionFile: null, isStreaming: false } };
+      }
+      return { success: true };
+    });
+    const h = await exportRuntime(client);
+    h.rt.sessionPromptGuard = vi.fn()
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValue({ ok: false, error: { code: 'SESSION_ISOLATED', message: 'isolated' } });
+
+    const result = await h.handlers.get('sparkii:promptSession')!(null, 's1', 'PRIVATE_PROMPT');
+    expect(result).toMatchObject({ ok: false, error: { code: 'SESSION_ISOLATED' } });
+    expect(client.send.mock.calls.some(([command]) => command.type === 'prompt')).toBe(false);
+    expect(h.taskLifecycle.active('s1')).toBeUndefined();
+  });
+
   it('R8 round6 keeps a delivered prompt barrier after post-send get_state rejects and ignores an unstarted late settled', async () => {
     let rejectPostSend!: (error: Error) => void;
     const postSendStarted = deferred();
@@ -6787,8 +7086,7 @@ describe('R8 runtime binding regressions', () => {
   });
 
   it('R8 round7 B2 completes a deterministic prompt failure and lets the next prompt run', async () => {
-    let client!: FakeHandle;
-    client = new FakeHandle(async (command: any) => {
+    const client = new FakeHandle(async (command: any) => {
       if (command.type === 'get_state') {
         return { success: true, data: { sessionId: 's1', sessionFile: null, isStreaming: false } };
       }
@@ -6819,9 +7117,8 @@ describe('R8 runtime binding regressions', () => {
   });
 
   it('R8 round7 B2 ignores late correlated and generic errors after abort without ending replacement B', async () => {
-    let client!: FakeHandle;
     let lateError: (() => void) | undefined;
-    client = new FakeHandle(async (command: any) => {
+    const client = new FakeHandle(async (command: any) => {
       if (command.type === 'get_state') {
         return { success: true, data: { sessionId: 's1', sessionFile: null, isStreaming: false } };
       }
@@ -7407,6 +7704,17 @@ describe('approval execution canonical race regressions', () => {
     const out = await h.handlers.get('sparkii:decideApproval')!(null, proposal.id, true) as Proposal;
     expect(out).toMatchObject({ status: 'executed', execution: { ok: true } });
     expect(h.connectorHandler).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks approved connector execution when session privacy admission fails', async () => {
+    const h = await raceRuntime();
+    const proposal = await submitProposal(h);
+    h.rt.sessionPromptGuard = vi.fn(async () => ({ ok: false, error: { code: 'SESSION_ISOLATED', message: 'isolated' } }));
+    const out = await h.handlers.get('sparkii:decideApproval')!(null, proposal.id, true) as Proposal;
+    expect(out.execution?.ok).toBe(false);
+    expect(h.rt.sessionPromptGuard).toHaveBeenCalledWith('s-race', 'general');
+    expect(h.connectorHandler).not.toHaveBeenCalled();
+    expect(h.audit.append.mock.calls.some(([event]) => event.action === 'execution.blocked' && event.payloadSummary === 'SESSION_ISOLATED')).toBe(true);
   });
 
   it.each(['revalidation', 'audit'] as const)(

@@ -1,0 +1,406 @@
+import {
+  TenderRadarError,
+  type Analysis,
+  type AnalysisExport,
+  type AnalysisFeedback,
+  type AnalysisFeedbackInput,
+  type AnalysisProgress,
+  type CreateAnalysisInput,
+  type CreateAnalysisResult,
+  type CurrentUser,
+  type Digest,
+  type NewsItem,
+  type ProductCard,
+  type SharedOpportunityInput,
+  type SharedOpportunityRequest,
+  type SharedOpportunityResult,
+  type SimilarCase,
+  type SourceHealth,
+  type TenderClaim,
+  type TenderDetail,
+  type TenderDocument,
+  type TenderFollowUp,
+  type TenderList,
+  type TenderListQuery,
+  type TenderRadarErrorCode,
+  type TenderRadarRequestOptions,
+  type TenderRadarSseEvent,
+  type TenderRadarSseOptions,
+  type TenderRadarTransport,
+  type TenderRadarTransportRequest,
+  type TenderRadarWriteOptions,
+  type TenderTimelineItem,
+  type TenantConfig,
+  type UpdateTenderStatusInput,
+  type UploadAttachmentInput,
+  type UploadAttachmentResult,
+  type Usage,
+} from './types.js';
+import { containsContactData } from './redaction.js';
+
+export * from './types.js';
+
+export interface TenderRadarClientOptions {
+  transport: TenderRadarTransport;
+  /** Override only to replay a key; otherwise a key is generated for every write. */
+  generateIdempotencyKey?: () => string;
+  maxRetries?: number;
+  retryDelayMs?: number;
+  sleep?: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
+}
+
+const ERROR_CODES: ReadonlySet<string> = new Set<TenderRadarErrorCode>([
+  'VALIDATION_ERROR', 'AUTHENTICATION_REQUIRED', 'FORBIDDEN', 'NOT_FOUND',
+  'CONFLICT', 'ANALYSIS_ALREADY_COMPLETE', 'QUOTA_EXCEEDED', 'RATE_LIMITED',
+  'SOURCE_UNAVAILABLE', 'SERVICE_UNAVAILABLE', 'TRANSPORT_ERROR', 'CANCELLED',
+  'INTERNAL_ERROR',
+]);
+
+const SHARED_OPPORTUNITY_FIELDS = [
+  'title', 'buyer', 'region', 'category', 'budget', 'deadline',
+  'description', 'sourceUrl', 'uploadIds',
+] as const;
+
+const HTTP_ERROR_MAP: Readonly<Record<number, TenderRadarErrorCode>> = {
+  400: 'VALIDATION_ERROR',
+  401: 'AUTHENTICATION_REQUIRED',
+  402: 'QUOTA_EXCEEDED',
+  403: 'FORBIDDEN',
+  404: 'NOT_FOUND',
+  409: 'CONFLICT',
+  422: 'VALIDATION_ERROR',
+  429: 'RATE_LIMITED',
+  500: 'INTERNAL_ERROR',
+  502: 'SERVICE_UNAVAILABLE',
+  503: 'SOURCE_UNAVAILABLE',
+  504: 'SERVICE_UNAVAILABLE',
+};
+
+function record(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function header(headers: Readonly<Record<string, string>>, name: string): string | undefined {
+  const key = Object.keys(headers).find((candidate) => candidate.toLowerCase() === name.toLowerCase());
+  return key === undefined ? undefined : headers[key];
+}
+
+function defaultSleep(milliseconds: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new TenderRadarError('CANCELLED', '请求已取消'));
+      return;
+    }
+    const timer = setTimeout(done, milliseconds);
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      reject(new TenderRadarError('CANCELLED', '请求已取消'));
+    };
+    function done(): void {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+let fallbackKeySequence = 0;
+
+function defaultIdempotencyKey(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();
+  fallbackKeySequence += 1;
+  return `tender-radar-${Date.now()}-${fallbackKeySequence}-${Math.random().toString(36).slice(2)}`;
+}
+
+/** Runtime whitelist: reject every non-business field instead of silently forwarding it. */
+export function buildSharedOpportunityRequest(input: SharedOpportunityInput): SharedOpportunityRequest {
+  const source = record(input);
+  for (const key of Object.keys(source)) {
+    if (!(SHARED_OPPORTUNITY_FIELDS as readonly string[]).includes(key)) {
+      throw new TenderRadarError('VALIDATION_ERROR', `共享商机包含禁止字段：${key}`);
+    }
+  }
+  if (typeof source.title !== 'string' || !source.title.trim()) {
+    throw new TenderRadarError('VALIDATION_ERROR', '共享商机标题不能为空');
+  }
+  const output: Record<string, unknown> = { title: source.title.trim() };
+  for (const key of SHARED_OPPORTUNITY_FIELDS) {
+    if (key === 'title' || source[key] === undefined) continue;
+    const value = source[key];
+    if (key === 'budget') {
+      const budget = record(value);
+      if (Object.keys(budget).some((field) => field !== 'amount' && field !== 'currency')) {
+        throw new TenderRadarError('VALIDATION_ERROR', '预算包含禁止字段');
+      }
+      if (typeof budget.amount !== 'number' || !Number.isFinite(budget.amount) || budget.amount < 0
+        || budget.currency !== 'CNY') {
+        throw new TenderRadarError('VALIDATION_ERROR', '预算必须为有效的 CNY 金额');
+      }
+      output.budget = { amount: budget.amount, currency: 'CNY' };
+    } else if (key === 'uploadIds') {
+      if (!Array.isArray(value) || value.some((id) => typeof id !== 'string' || !id.trim())) {
+        throw new TenderRadarError('VALIDATION_ERROR', 'uploadIds 必须是非空字符串数组');
+      }
+      output.uploadIds = [...value] as string[];
+    } else {
+      if (typeof value !== 'string') {
+        throw new TenderRadarError('VALIDATION_ERROR', `${key} 必须为字符串`);
+      }
+      output[key] = value;
+    }
+  }
+  if (typeof output.sourceUrl === 'string' && !/^https?:\/\//i.test(output.sourceUrl)) {
+    throw new TenderRadarError('VALIDATION_ERROR', 'sourceUrl 必须为 http/https 地址');
+  }
+  return output as unknown as SharedOpportunityRequest;
+}
+
+function mappedError(status: number, data: unknown, headers: Readonly<Record<string, string>>): TenderRadarError {
+  const payload = record(data);
+  const nested = record(payload.error);
+  const suppliedCode = nested.code ?? payload.code;
+  const code = typeof suppliedCode === 'string' && ERROR_CODES.has(suppliedCode)
+    ? suppliedCode as TenderRadarErrorCode
+    : HTTP_ERROR_MAP[status] ?? 'INTERNAL_ERROR';
+  const message = nested.message ?? payload.message ?? `招标雷达请求失败（HTTP ${status}）`;
+  const retryAfter = Number(header(headers, 'retry-after'));
+  return new TenderRadarError(code, String(message), {
+    status,
+    requestId: header(headers, 'x-request-id'),
+    retryable: status === 429 || status >= 500,
+    retryAfterMs: Number.isFinite(retryAfter) && retryAfter >= 0 ? retryAfter * 1000 : undefined,
+  });
+}
+
+export class TenderRadarClient {
+  private readonly transport: TenderRadarTransport;
+  private readonly generateKey: () => string;
+  private readonly maxRetries: number;
+  private readonly retryDelayMs: number;
+  private readonly sleep: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
+
+  constructor(options: TenderRadarClientOptions) {
+    this.transport = options.transport;
+    this.generateKey = options.generateIdempotencyKey ?? defaultIdempotencyKey;
+    this.maxRetries = Math.max(0, Math.floor(options.maxRetries ?? 2));
+    this.retryDelayMs = Math.max(0, options.retryDelayMs ?? 100);
+    this.sleep = options.sleep ?? defaultSleep;
+  }
+
+  listTenders(query: TenderListQuery = {}, options: TenderRadarRequestOptions = {}): Promise<TenderList> {
+    const wireQuery: Record<string, string | number | boolean | undefined> = {};
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined) wireQuery[key] = value;
+    }
+    return this.request<TenderList>({ method: 'GET', path: '/v1/tenders', query: wireQuery, signal: options.signal });
+  }
+
+  getTender(tenderId: string, options: TenderRadarRequestOptions = {}): Promise<TenderDetail> {
+    return this.request<TenderDetail>(this.read(`/v1/tenders/${this.id(tenderId)}`, options));
+  }
+
+  getTenderDocument(tenderId: string, options: TenderRadarRequestOptions = {}): Promise<TenderDocument> {
+    return this.request<TenderDocument>(this.read(`/v1/tenders/${this.id(tenderId)}/document`, options));
+  }
+
+  getTenderAttachment(
+    tenderId: string,
+    attachmentId: string,
+    options: TenderRadarRequestOptions = {},
+  ): Promise<Uint8Array> {
+    return this.request<Uint8Array>(this.read(
+      `/v1/tenders/${this.id(tenderId)}/attachments/${this.id(attachmentId)}`, options,
+    ));
+  }
+
+  getTenderTimeline(tenderId: string, options: TenderRadarRequestOptions = {}): Promise<TenderTimelineItem[]> {
+    return this.request<TenderTimelineItem[]>(this.read(`/v1/tenders/${this.id(tenderId)}/timeline`, options));
+  }
+
+  getSimilarCases(tenderId: string, options: TenderRadarRequestOptions = {}): Promise<SimilarCase[]> {
+    return this.request<SimilarCase[]>(this.read(`/v1/tenders/${this.id(tenderId)}/similar`, options));
+  }
+
+  createAnalysis(
+    tenderId: string,
+    input: CreateAnalysisInput = { type: 'team' },
+    options: TenderRadarWriteOptions = {},
+  ): Promise<CreateAnalysisResult> {
+    return this.write<CreateAnalysisResult>(`/v1/tenders/${this.id(tenderId)}/analyses`, input, options);
+  }
+
+  getAnalysis(analysisId: string, options: TenderRadarRequestOptions = {}): Promise<Analysis> {
+    return this.request<Analysis>(this.read(`/v1/analyses/${this.id(analysisId)}`, options));
+  }
+
+  getAnalysisStatus(analysisId: string, options: TenderRadarRequestOptions = {}): Promise<AnalysisProgress> {
+    return this.request<AnalysisProgress>(this.read(`/v1/analyses/${this.id(analysisId)}/status`, options));
+  }
+
+  subscribeAnalysisEvents(
+    analysisId: string,
+    options: TenderRadarSseOptions = {},
+  ): AsyncIterable<TenderRadarSseEvent<AnalysisProgress>> {
+    const request = this.read(`/v1/analyses/${this.id(analysisId)}/events`, options);
+    return this.transport.subscribe<AnalysisProgress>(request, { signal: options.signal, lastEventId: options.lastEventId });
+  }
+
+  cancelAnalysis(analysisId: string, options: TenderRadarWriteOptions = {}): Promise<AnalysisProgress> {
+    return this.write<AnalysisProgress>(`/v1/analyses/${this.id(analysisId)}/cancel`, {}, options);
+  }
+
+  submitAnalysisFeedback(
+    analysisId: string,
+    input: AnalysisFeedbackInput,
+    options: TenderRadarWriteOptions = {},
+  ): Promise<AnalysisFeedback> {
+    return this.write<AnalysisFeedback>(`/v1/analyses/${this.id(analysisId)}/feedback`, input, options);
+  }
+
+  /** Missing analysis IDs fail before a transport call, including local/private exports. */
+  exportAnalysis(
+    analysisId: string | null | undefined,
+    options: TenderRadarWriteOptions = {},
+  ): Promise<AnalysisExport> {
+    if (typeof analysisId !== 'string' || !analysisId.trim()) {
+      throw new TenderRadarError('VALIDATION_ERROR', '团队详评导出必须提供 analysis id');
+    }
+    return this.write<AnalysisExport>(`/v1/analyses/${this.id(analysisId)}/export`, {}, options);
+  }
+
+  claimTender(tenderId: string, options: TenderRadarWriteOptions = {}): Promise<TenderClaim> {
+    return this.write<TenderClaim>(`/v1/tenders/${this.id(tenderId)}/claim`, {}, options);
+  }
+
+  releaseClaim(tenderId: string, options: TenderRadarWriteOptions = {}): Promise<{ released: boolean }> {
+    return this.write<{ released: boolean }>(`/v1/tenders/${this.id(tenderId)}/claim`, undefined, options, 'DELETE');
+  }
+
+  updateTenderStatus(
+    tenderId: string,
+    input: UpdateTenderStatusInput,
+    options: TenderRadarWriteOptions = {},
+  ): Promise<TenderFollowUp> {
+    return this.write<TenderFollowUp>(`/v1/tenders/${this.id(tenderId)}/status`, input, options);
+  }
+
+  createSharedOpportunity(
+    input: SharedOpportunityInput,
+    options: TenderRadarWriteOptions = {},
+  ): Promise<SharedOpportunityResult> {
+    return this.write<SharedOpportunityResult>('/v1/opportunities', buildSharedOpportunityRequest(input), options);
+  }
+
+  uploadAttachment(input: UploadAttachmentInput, options: TenderRadarWriteOptions = {}): Promise<UploadAttachmentResult> {
+    if (!input.filename.trim() || /[\r\n\0]/.test(input.filename) || containsContactData(input.filename)) {
+      throw new TenderRadarError('VALIDATION_ERROR', '附件文件名无效');
+    }
+    if (!/^[\w.+-]+\/[\w.+-]+$/.test(input.contentType)) {
+      throw new TenderRadarError('VALIDATION_ERROR', '附件 contentType 无效');
+    }
+    const request = this.writeRequest('/v1/uploads', options);
+    return this.request<UploadAttachmentResult>({
+      ...request,
+      bytes: input.bytes,
+      headers: { 'Content-Type': input.contentType },
+    });
+  }
+
+  listNews(options: TenderRadarRequestOptions = {}): Promise<NewsItem[]> {
+    return this.request<NewsItem[]>(this.read('/v1/news', options));
+  }
+
+  getDigest(options: TenderRadarRequestOptions = {}): Promise<Digest> {
+    return this.request<Digest>(this.read('/v1/digest', options));
+  }
+
+  listProductCards(options: TenderRadarRequestOptions = {}): Promise<ProductCard[]> {
+    return this.request<ProductCard[]>(this.read('/v1/product-cards', options));
+  }
+
+  getTenantConfig(options: TenderRadarRequestOptions = {}): Promise<TenantConfig> {
+    return this.request<TenantConfig>(this.read('/v1/config/tenant', options));
+  }
+
+  updateTenantConfig(input: TenantConfig, options: TenderRadarWriteOptions = {}): Promise<TenantConfig> {
+    return this.write<TenantConfig>('/v1/config/tenant', input, options, 'PUT');
+  }
+
+  getSourceHealth(options: TenderRadarRequestOptions = {}): Promise<SourceHealth[]> {
+    return this.request<SourceHealth[]>(this.read('/v1/sources/health', options));
+  }
+
+  getUsage(options: TenderRadarRequestOptions = {}): Promise<Usage> {
+    return this.request<Usage>(this.read('/v1/usage', options));
+  }
+
+  getMe(options: TenderRadarRequestOptions = {}): Promise<CurrentUser> {
+    return this.request<CurrentUser>(this.read('/v1/me', options));
+  }
+
+  private id(value: string): string {
+    if (typeof value !== 'string' || !value.trim()) {
+      throw new TenderRadarError('VALIDATION_ERROR', '资源 id 不能为空');
+    }
+    return encodeURIComponent(value);
+  }
+
+  private read(path: string, options: TenderRadarRequestOptions): TenderRadarTransportRequest {
+    this.throwIfCancelled(options.signal);
+    return { method: 'GET', path, signal: options.signal };
+  }
+
+  private writeRequest(path: string, options: TenderRadarWriteOptions): TenderRadarTransportRequest {
+    this.throwIfCancelled(options.signal);
+    return {
+      method: 'POST',
+      path,
+      idempotencyKey: options.idempotencyKey?.trim() || this.generateKey(),
+      signal: options.signal,
+    };
+  }
+
+  private write<T>(
+    path: string,
+    json: unknown,
+    options: TenderRadarWriteOptions,
+    method: 'POST' | 'PUT' | 'DELETE' = 'POST',
+  ): Promise<T> {
+    const request = { ...this.writeRequest(path, options), method, json };
+    return this.request<T>(request);
+  }
+
+  private throwIfCancelled(signal?: AbortSignal): void {
+    if (signal?.aborted) throw new TenderRadarError('CANCELLED', '请求已取消', { cause: signal.reason });
+  }
+
+  private async request<T>(request: TenderRadarTransportRequest): Promise<T> {
+    const retryable = request.method === 'GET' || Boolean(request.idempotencyKey);
+    for (let attempt = 0; ; attempt += 1) {
+      this.throwIfCancelled(request.signal);
+      try {
+        const response = await this.transport.request<T>(request);
+        this.throwIfCancelled(request.signal);
+        if (response.status >= 200 && response.status < 300) return response.data;
+        const error = mappedError(response.status, response.data, response.headers);
+        if (!retryable || !error.retryable || attempt >= this.maxRetries) throw error;
+        await this.retryDelay(attempt, error, request.signal);
+      } catch (caught) {
+        this.throwIfCancelled(request.signal);
+        const error = caught instanceof TenderRadarError
+          ? caught
+          : new TenderRadarError('TRANSPORT_ERROR', '无法连接招标雷达服务', { retryable: true, cause: caught });
+        if (!retryable || !error.retryable || attempt >= this.maxRetries) throw error;
+        await this.retryDelay(attempt, error, request.signal);
+      }
+    }
+  }
+
+  private async retryDelay(attempt: number, error: TenderRadarError, signal?: AbortSignal): Promise<void> {
+    const delay = error.retryAfterMs ?? this.retryDelayMs * 2 ** attempt;
+    await this.sleep(delay, signal);
+  }
+}

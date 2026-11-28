@@ -50,8 +50,8 @@ describe("buildPiRuntimeTools", () => {
     }));
   });
 
-  it("does not execute a main-hosted write locally either", async () => {
-    const write = {
+  it("routes main-hosted reads through the main connector", async () => {
+    const read = {
       name: "knowledge.search",
       description: "search",
       sideEffect: "read" as const,
@@ -59,12 +59,44 @@ describe("buildPiRuntimeTools", () => {
       params: { type: "object", properties: {} },
       handler: vi.fn(),
     };
-    const tools = buildPiRuntimeTools({ tools: [write], propose: vi.fn() });
+    const connectorRead = vi.fn(async () => ({ ok: true as const, data: { items: [] } }));
+    const tools = buildPiRuntimeTools({ tools: [read], propose: vi.fn(), connectorRead });
     const result = await tools[0].execute("id4", { query: "q" });
-    expect(write.handler).not.toHaveBeenCalled();
-    expect(JSON.parse(result.content[0].text)).toMatchObject({
-      ok: false,
-      error: { code: "CONNECTOR_DENIED" },
-    });
+    expect(read.handler).not.toHaveBeenCalled();
+    expect(connectorRead).toHaveBeenCalledWith(expect.objectContaining({ toolName: "knowledge.search", args: { query: "q" } }));
+    expect(JSON.parse(result.content[0].text)).toMatchObject({ ok: true, data: { items: [] } });
+  });
+
+  it("proposes main-hosted writes instead of routing them through connector reads", async () => {
+    const write = {
+      name: "personal.notes.save",
+      description: "save",
+      sideEffect: "write" as const,
+      host: "main" as const,
+      params: { type: "object", properties: {} },
+    };
+    const propose = vi.fn(async () => ({ approved: true, proposalId: "p1", status: "approved" }));
+    const connectorRead = vi.fn();
+    const tools = buildPiRuntimeTools({ tools: [write], propose, connectorRead });
+    await tools[0].execute("id5", { targetTenderId: "M-1", text: "note" });
+    expect(connectorRead).not.toHaveBeenCalled();
+    expect(propose).toHaveBeenCalledWith(expect.objectContaining({ toolName: "personal.notes.save", risk: "write" }));
+  });
+
+  it("carries trusted approval presentation from an external write declaration", async () => {
+    const write = {
+      name: "tender.generate_analysis", description: "generate", sideEffect: "high-risk" as const,
+      host: "main" as const,
+      params: { type: "object", properties: {} },
+      approval: { summary: "生成团队详评", details: ["预计成本 ¥2 · 约 1–3 分钟 · 缓存优先"] },
+    };
+    const propose = vi.fn(async () => ({ approved: false, proposalId: "p1", status: "denied" }));
+    const tools = buildPiRuntimeTools({ tools: [write], propose });
+    await tools[0].execute("id6", { targetTenderId: "T-1" });
+    expect(propose).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: "tender.generate_analysis",
+      summary: "生成团队详评",
+      preview: { kind: "text", lines: ["预计成本 ¥2 · 约 1–3 分钟 · 缓存优先"] },
+    }));
   });
 });

@@ -246,6 +246,16 @@ function AppShell() {
 
   useEffect(() => onDecided(() => setAuditVersion((v) => v + 1)), [onDecided]);
 
+  // Main emits the result only to the invoking window, so every caller of the
+  // generic API navigates without a surface-local DOM event convention.
+  useEffect(() => api.on('agent-context-opened', (payload: unknown) => {
+    const result = payload as { ok?: unknown; agentId?: unknown; sessionId?: unknown } | null;
+    if (!result || result.ok !== true || typeof result.agentId !== 'string' || typeof result.sessionId !== 'string') return;
+    stampSessionOwner(result.sessionId, result.agentId);
+    commitCurrent(openHistory(result.agentId, result.sessionId, surfaceTypeOf(result.agentId)));
+    refreshSessions(result.agentId);
+  }), [api, agents, reportError]);
+
   const prevUnclaimedRef = useRef(unclaimedRoutine.length);
   useEffect(() => {
     if (unclaimedRoutine.length > prevUnclaimedRef.current) setDrawerDismissed(false);
@@ -382,7 +392,7 @@ function AppShell() {
     URL.revokeObjectURL(url);
   };
 
-  const refreshSessions = (agentId?: string) => {
+  const refreshSessions = (_agentId?: string) => {
     // 目录只更新元数据 / 补行 / 删行，不写 active。高亮在传给 Shell 前从 current 派生。
     // includeEmpty：工作区绑定的自定义智能体（如标书写作）在首条消息落盘前
     // 就已经是一个真实的、用户可见的项目会话；空会话对 chat 类智能体仍不可见。

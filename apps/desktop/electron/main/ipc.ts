@@ -1,4 +1,4 @@
-import { ipcMain, dialog, app, shell, type BrowserWindow } from 'electron';
+import { ipcMain, dialog, app, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm } from 'node:fs/promises';
@@ -64,7 +64,12 @@ import { verifyRuntime } from './runtime-provision.js';
 import { mutateQueues, type QueueMutation, type QueueSnapshot } from './queue-mutation.js';
 import type { Runtime } from './runtime.js';
 import type { Logger } from './logger.js';
-import type { ChatAttachment, ChooseDocumentOptions } from '../preload/api-types.js';
+import type {
+  AgentDataFileRef, ChatAttachment, ChooseDocumentOptions,
+  ConnectorRequest, ConnectorSaveConfig, DraftPromptContext,
+} from '../preload/api-types.js';
+import type { AgentDataPrincipal } from './agent-data-service.js';
+import { promptContextPrefix, stageContextFiles, type ContextFileBytes } from './context-files.js';
 import { DEFAULT_CHOOSE_EXTENSIONS, grantDocumentPath, readGrantedDocumentBytes } from './document-bytes.js';
 import {
   importUserSkill,
@@ -265,6 +270,149 @@ function userLibraryAgent(rt: Runtime): AgentRuntime | null {
 
 export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, logger: Logger) {
   const broker = createBroker(rt, getWindow);
+  const pendingContextPrefixes = new Map<string, string>();
+  const subscriptionOwners = new Map<string, { owner: string; senderId?: number }>();
+  const senderId = (event: IpcMainInvokeEvent | null | undefined): number | undefined => event?.sender?.id;
+  const principalFor = (event: IpcMainInvokeEvent | null | undefined, sessionId?: unknown): AgentDataPrincipal | undefined => {
+    if (sessionId !== undefined && sessionId !== null) {
+      if (typeof sessionId !== 'string' || !rt.agentDataSessions) return undefined;
+      const id = senderId(event);
+      return rt.agentDataSessions.principalForSession(sessionId, id);
+    }
+    return rt.agentDataSessions?.currentDesktop(rt.subject.userId);
+  };
+  const registerPrincipal = (sessionId: string, event: IpcMainInvokeEvent | null | undefined): void => {
+    rt.agentDataSessions?.register(sessionId, rt.subject.userId, senderId(event));
+  };
+  const initializeSessionAdmission = async (sessionId: string, event: IpcMainInvokeEvent | null | undefined): Promise<{ ok: true } | { ok: false; error: { code: string; message: string } }> => {
+    registerPrincipal(sessionId, event);
+    if (!rt.sessionCreated) return { ok: true };
+    const profileId = rt.chatSessions.get(sessionId)?.profileId;
+    return profileId ? rt.sessionCreated(sessionId, profileId) : { ok: false, error: { code: 'SESSION_NOT_FOUND', message: '会话不存在' } };
+  };
+  const ownerFor = (principal: AgentDataPrincipal): string => principal.sessionId
+    ? `session:${principal.sessionId}`
+    : `desktop:${principal.principalId}`;
+  const unavailable = () => ({ ok: false as const, error: { code: 'UNAVAILABLE', message: 'platform service is unavailable' } });
+  const rendererReservedPathError = async (principal: AgentDataPrincipal, path: unknown) => {
+    const normalized = typeof path === 'string' ? path.replace(/\\/g, '/').replace(/^\.\//, '') : '';
+    const parts = normalized.split('/').filter((part) => part && part !== '.');
+    const first = parts[0]?.toLowerCase();
+    const reserved = first === 'privacy'
+      || (first === 'personal' && (parts.length === 1 || parts.slice(1).join('/').toLowerCase() === 'store.json'));
+    if (!reserved) return null;
+    await rt.audit.append({
+      actor: principal.principalId,
+      action: 'agent-data.reserved_denied',
+      resource: `agent-data:${normalized}`,
+      decision: 'denied',
+      ...(principal.sessionId ? { sessionId: principal.sessionId } : {}),
+    }).catch(() => undefined);
+    return { ok: false as const, error: { code: 'RESERVED_PATH', message: 'privacy metadata is main-owned' } };
+  };
+
+  // P-TR1/P-TR3: renderer supplies no principal. Main resolves a registered
+  // session sender or the trusted desktop user; every service still fails closed.
+  ipcMain.handle('sparkii:agentDataRead', async (event, agentId: string, path: string, sessionId?: string) => {
+    const principal = principalFor(event, sessionId);
+    if (!principal || !rt.agentData) return unavailable();
+    const reserved = await rendererReservedPathError(principal, path);
+    return reserved ?? rt.agentData.read(agentId, path, principal);
+  });
+  ipcMain.handle('sparkii:agentDataWrite', async (event, agentId: string, path: string, content: string, sessionId?: string) => {
+    const principal = principalFor(event, sessionId);
+    if (!principal || !rt.agentData) return unavailable();
+    const reserved = await rendererReservedPathError(principal, path);
+    const rootPath = typeof path === 'string' ? path.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '') : '';
+    if (!rootPath || rootPath === '.') {
+      await rt.audit.append({ actor: principal.principalId, action: 'agent-data.reserved_denied', resource: 'agent-data:', decision: 'denied', ...(principal.sessionId ? { sessionId: principal.sessionId } : {}) }).catch(() => undefined);
+      return { ok: false as const, error: { code: 'RESERVED_PATH', message: 'agent-data root is not a writable target' } };
+    }
+    return reserved ?? rt.agentData.write(agentId, path, content, principal);
+  });
+  ipcMain.handle('sparkii:agentDataList', async (event, agentId: string, path: string, sessionId?: string) => {
+    const principal = principalFor(event, sessionId);
+    if (!principal || !rt.agentData) return unavailable();
+    const reserved = await rendererReservedPathError(principal, path);
+    return reserved ?? rt.agentData.list(agentId, path, principal);
+  });
+  ipcMain.handle('sparkii:agentDataDelete', async (event, agentId: string, path: string, sessionId?: string) => {
+    const principal = principalFor(event, sessionId);
+    if (!principal || !rt.agentData) return unavailable();
+    const reserved = await rendererReservedPathError(principal, path);
+    const rootPath = typeof path === 'string' ? path.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '') : '';
+    if (!rootPath || rootPath === '.') {
+      await rt.audit.append({ actor: principal.principalId, action: 'agent-data.reserved_denied', resource: 'agent-data:', decision: 'denied', ...(principal.sessionId ? { sessionId: principal.sessionId } : {}) }).catch(() => undefined);
+      return { ok: false as const, error: { code: 'RESERVED_PATH', message: 'agent-data root is not a deletable target' } };
+    }
+    return reserved ?? rt.agentData.delete(agentId, path, principal);
+  });
+  ipcMain.handle('sparkii:agentDataSeal', async (event, agentId: string, value: string, sessionId?: string) => {
+    const principal = principalFor(event, sessionId);
+    return principal && rt.agentData ? rt.agentData.seal(agentId, value, principal) : unavailable();
+  });
+  ipcMain.handle('sparkii:agentDataUnseal', async (event, agentId: string, ref: string, sessionId?: string) => {
+    const principal = principalFor(event, sessionId);
+    return principal && rt.agentData ? rt.agentData.unseal(agentId, ref, principal) : unavailable();
+  });
+  ipcMain.handle('sparkii:agentDataDeleteSealed', async (event, agentId: string, ref: string, sessionId?: string) => {
+    const principal = principalFor(event, sessionId);
+    return principal && rt.agentData ? rt.agentData.deleteSealed(agentId, ref, principal) : unavailable();
+  });
+  ipcMain.handle('sparkii:connectorGetConfig', async (event, service: string, sessionId?: string) => {
+    const principal = principalFor(event, sessionId);
+    if (!principal || !rt.externalServices) return unavailable();
+    try { return rt.externalServices.getConfig(service); }
+    catch { return { ok: false, error: { code: 'UNKNOWN_SERVICE', message: 'unknown external service' } }; }
+  });
+  ipcMain.handle('sparkii:connectorSaveConfig', async (event, service: string, config: ConnectorSaveConfig, sessionId?: string) => {
+    const principal = principalFor(event, sessionId);
+    return principal && rt.externalServices ? rt.externalServices.saveConfig(ownerFor(principal), service, config) : unavailable();
+  });
+  ipcMain.handle('sparkii:connectorDeleteCredential', async (event, service: string, sessionId?: string) => {
+    const principal = principalFor(event, sessionId);
+    return principal && rt.externalServices ? rt.externalServices.deleteCredential(ownerFor(principal), service) : unavailable();
+  });
+  ipcMain.handle('sparkii:connectorRequest', async (event, service: string, request: ConnectorRequest, sessionId?: string) => {
+    const principal = principalFor(event, sessionId);
+    return principal && rt.externalServices ? rt.externalServices.request(ownerFor(principal), service, request, request?.signalId) : unavailable();
+  });
+  ipcMain.handle('sparkii:connectorCancel', async (event, service: string, operationId: string, sessionId?: string) => {
+    const principal = principalFor(event, sessionId);
+    return principal && rt.externalServices ? rt.externalServices.cancel(ownerFor(principal), service, operationId) : unavailable();
+  });
+  ipcMain.handle('sparkii:connectorSubscribe', async (event, service: string, request: ConnectorRequest, sessionId?: string) => {
+    const principal = principalFor(event, sessionId);
+    if (!principal || !rt.externalServices) return unavailable();
+    const id = senderId(event);
+    const owner = ownerFor(principal);
+    const result = await rt.externalServices.subscribe(owner, service, request, (connectorEvent, subscriptionId) => {
+      const win = getWindow();
+      if (id !== undefined && win && win.webContents.id !== id) return;
+      win?.webContents.send('sparkii:event:connector-event', { subscriptionId, event: connectorEvent });
+    });
+    if (result.ok) subscriptionOwners.set(result.subscriptionId, { owner, senderId: id });
+    return result;
+  });
+  ipcMain.handle('sparkii:connectorUnsubscribe', async (event, subscriptionId: string) => {
+    const principal = principalFor(event);
+    const registered = subscriptionOwners.get(subscriptionId);
+    const id = senderId(event);
+    if (registered && registered.senderId !== undefined && registered.senderId !== id) return unavailable();
+    const owner = registered?.owner ?? (principal ? ownerFor(principal) : '');
+    const result = rt.externalServices ? rt.externalServices.unsubscribe(owner, subscriptionId) : unavailable();
+    if (result.ok) subscriptionOwners.delete(subscriptionId);
+    return result;
+  });
+  ipcMain.handle('sparkii:connectorValidateTarget', async (event, service: string, targetTenderId: string, action = 'button', sessionId?: string) => {
+    const principal = principalFor(event, sessionId);
+    return principal && rt.externalServices ? rt.externalServices.validateTarget(ownerFor(principal), service, targetTenderId, action) : unavailable();
+  });
+  ipcMain.handle('sparkii:connectorLocalAction', async (event, service: string, action: string, args: Record<string, unknown>, sessionId?: string) => {
+    const principal = principalFor(event, sessionId);
+    return principal && rt.externalServices ? rt.externalServices.invokeLocalAction(ownerFor(principal), service, action, args) : unavailable();
+  });
+
   rt.memory?.setEmitter((type, payload) => {
     getWindow()?.webContents.send('sparkii:event:memory-event', { type, ...payload });
   });
@@ -306,7 +454,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     logger,
     contextOf: (sessionId) => {
       const rec = rt.chatSessions.get(sessionId);
-      if (!rec) return null;
+      if (!rec || !memoryEnabledFor(rec.profileId)) return null;
       return {
         sessionId,
         profileId: rec.profileId,
@@ -895,6 +1043,19 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
 
   const win = getWindow();
   if (win) {
+    const closeWindowServices = (): void => {
+      const id = win.webContents.id;
+      rt.agentDataSessions?.closeSender(id);
+      rt.externalServices?.closeOwner(`desktop:${rt.subject.userId}`);
+      for (const [subscriptionId, registration] of subscriptionOwners) {
+        if (registration.senderId === id) {
+          rt.externalServices?.unsubscribe(registration.owner, subscriptionId);
+          subscriptionOwners.delete(subscriptionId);
+        }
+      }
+    };
+    win.on('closed', closeWindowServices);
+    win.webContents.on?.('render-process-gone', closeWindowServices);
     win.on('maximize', () => {
       if (!win.isDestroyed()) win.webContents.send('sparkii:event:window-maximized', true);
     });
@@ -1074,6 +1235,10 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     idleTimers.set(sessionId, timer);
   }
 
+  const memoryEnabledFor = (profileId: string): boolean => rt.agentOf(profileId).manifest.memory?.enabled !== false;
+  const memoryBlockFor = (profileId: string, input: Parameters<NonNullable<typeof rt.memory>['buildBlock']>[0]) =>
+    memoryEnabledFor(profileId) ? rt.memory?.buildBlock(input) : undefined;
+
   function buildSaddle(profileId: string, sessionId: string): SessionSaddle {
     const rec = rt.chatSessions.get(sessionId);
     return buildAgentSaddle(
@@ -1082,13 +1247,14 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       rec?.workspacePath,
       undefined,
       undefined,
-      rt.memory?.buildBlock({
+      memoryBlockFor(profileId, {
         sessionId,
         profileId,
         workspacePath: rec?.workspacePath ?? undefined,
         workspaceKind: rec?.workspaceKind,
       }),
-      rt.memory?.getSettings().enabled === true,
+      memoryEnabledFor(profileId) && rt.memory?.getSettings().enabled === true,
+      rt.externalServices?.definitions(),
     );
   }
 
@@ -1530,6 +1696,28 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       assertOrigin();
     };
     assertBinding();
+    const externalTool = rt.externalServices?.definitions().find((tool) => tool.name === req.toolName);
+    if (externalTool) {
+      const service = rt.externalServices!.serviceForTool(req.toolName)!;
+      if (externalTool.host !== 'main' || externalTool.sideEffect !== 'read'
+        || !rt.agentOf(profileId).tools.includes(req.toolName)) {
+        await rt.audit.append({ actor: rt.subject.userId, action: 'tool.read.denied', resource: req.toolName, sessionId, decision: 'denied' });
+        return { ok: false, error: { code: 'CONNECTOR_DENIED', message: 'external tool is not a declared main read' } };
+      }
+      if (rt.sessionPromptGuard) {
+        const admission = await rt.sessionPromptGuard(sessionId, profileId);
+        if (!admission.ok) return { ok: false, error: { code: 'CONNECTOR_DENIED', message: admission.error.message } };
+      }
+      const result = await rt.externalServices!.invokeTool(service.id, req.toolName, req.args, `session:${sessionId}`);
+      assertBinding();
+      if (rt.sessionPromptGuard) {
+        const admission = await rt.sessionPromptGuard(sessionId, profileId);
+        if (!admission.ok) return { ok: false, error: { code: 'CONNECTOR_DENIED', message: admission.error.message } };
+      }
+      return result.ok
+        ? { ok: true, data: result.data }
+        : { ok: false, error: { code: 'CONNECTOR_DENIED', message: result.error?.message ?? 'external read denied' } };
+    }
     if (req.toolName === 'knowledge.fetch_document') {
       const datasetId = String(req.args.datasetId ?? '');
       const documentId = String(req.args.documentId ?? '');
@@ -1791,7 +1979,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
 
   async function openOrCreateSession(
     sessionId: string | null,
-    context: { profileId?: string; workspacePath?: string | null; workspaceKind?: 'auto' | 'user'; model?: string | null; thinkingLevel?: string | null; permissionMode?: PlatformPermissionMode },
+    context: DraftPromptContext,
   ): Promise<{ open: Awaited<ReturnType<typeof ensureOpenSession>>; sessionId: string; workspacePath: string | undefined }> {
     if (sessionId) {
       cancelIdleRelease(sessionId);
@@ -1846,8 +2034,9 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const slot = await rt.pool.acquire(tempKey, {
       saddle: buildAgentSaddle(
         rt.agentOf(profileId), anchorDir(tempKey), workspacePath, target ?? undefined, thinkingLevel,
-        rt.memory?.buildBlock({ profileId, workspacePath, workspaceKind }),
-        rt.memory?.getSettings().enabled === true,
+        memoryBlockFor(profileId, { profileId, workspacePath, workspaceKind }),
+        memoryEnabledFor(profileId) && rt.memory?.getSettings().enabled === true,
+        rt.externalServices?.definitions(),
       ),
       meta: profilePoolMeta(rt, profileId),
     });
@@ -1942,9 +2131,57 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }
   }
 
-  ipcMain.handle('sparkii:openChatSession', async (_e, sessionId: string) => {
+  async function preparePendingContext(
+    sessionId: string,
+    workspacePath: string | undefined,
+    context: DraftPromptContext,
+    externalFiles: readonly ContextFileBytes[] = [],
+  ): Promise<void> {
+    const contextPrefix = promptContextPrefix(context.promptContext);
+    if (!context.files?.length && !externalFiles.length) {
+      if (contextPrefix) pendingContextPrefixes.set(sessionId, contextPrefix);
+      return;
+    }
+    const principal = rt.agentDataSessions?.currentDesktop(rt.subject.userId);
+    if (!principal) throw new Error('trusted desktop principal is unavailable');
+    const staged = await stageContextFiles(rt.agentData, workspacePath ?? '', context.files, principal, externalFiles);
+    const prefix = [contextPrefix, staged.promptPrefix].filter(Boolean).join('\n\n');
+    if (prefix) pendingContextPrefixes.set(sessionId, prefix);
+  }
+
+  const notifyContextOpened = (agentId: string, sessionId: string): void => {
+    getWindow()?.webContents.send('sparkii:event:agent-context-opened', { ok: true, agentId, sessionId });
+  };
+
+  rt.externalServices?.setContextOpener(async (owner, request) => {
+    const sourceSessionId = owner.startsWith('session:') ? owner.slice('session:'.length) : undefined;
+    if (!sourceSessionId || !rt.chatSessions.get(sourceSessionId) || !rt.agents.has(request.agentId)) return unavailable();
+    let opened: Awaited<ReturnType<typeof openOrCreateSession>> | undefined;
+    try {
+      opened = await openOrCreateSession(null, request.context);
+      const admission = await initializeSessionAdmission(opened.sessionId, null);
+      if (!admission.ok) return admission;
+      await preparePendingContext(opened.sessionId, opened.workspacePath, request.context, request.files);
+      scheduleIdleRelease(opened.sessionId);
+      notifyContextOpened(request.agentId, opened.sessionId);
+      return { ok: true, data: { sessionId: opened.sessionId, workspacePath: opened.workspacePath } };
+    } catch {
+      if (opened) {
+        openSessions.delete(opened.sessionId);
+        rt.chatSessions.delete(opened.sessionId);
+        rt.agentDataSessions?.closeSession(opened.sessionId);
+        const lease = rt.pool.getBinding(opened.sessionId)?.lease;
+        if (lease !== undefined) await rt.pool.release(opened.sessionId, lease).catch(() => undefined);
+      }
+      return { ok: false, error: { code: 'CONTEXT_OPEN_FAILED', message: 'cross-agent session creation failed' } };
+    }
+  });
+
+  ipcMain.handle('sparkii:openChatSession', async (event, sessionId: string) => {
     const open = openSessions.get(sessionId);
     if (open) {
+      if (!rt.chatSessions.get(sessionId)) throw new Error('session not found');
+      registerPrincipal(sessionId, event);
       // 进程还活着：起步 = getBranch() + streamingMessage。不读磁盘（首条 assistant 落盘前
       // 文件可能是空的，树上已有步骤行），也不用 get_messages 当时间线。
       const [entriesResp, stateResp] = await Promise.all([
@@ -1968,6 +2205,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }
     const rec = rt.chatSessions.get(sessionId) ?? (await listPiSessions(join(rt.piAgentDir, 'sessions'))).find((s) => s.id === sessionId);
     if (!rec) throw new Error('session not found');
+    registerPrincipal(sessionId, event);
     const stored = rt.chatSessions.get(sessionId);
     const file = (stored ? rt.chatSessions.rawPiSessionFile(sessionId) : undefined)
       ?? (rec as { piSessionFile?: string | null }).piSessionFile
@@ -2111,29 +2349,73 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
    * 一直停在 setup，15s 后 idle 定时器走 releaseSessionSlotInternal 回收，
    * 不会长期占用 maxAgents。
    */
-  ipcMain.handle('sparkii:createSession', async (
-    _e,
-    context: {
-      profileId?: string;
-      workspacePath?: string | null;
-      workspaceKind?: 'auto' | 'user';
-      model?: string | null;
-      thinkingLevel?: string | null;
-      permissionMode?: PlatformPermissionMode;
-    } = {},
+  const createSessionWithContext = async (
+    event: IpcMainInvokeEvent | null | undefined,
+    context: DraftPromptContext = {},
+    externalFiles: readonly ContextFileBytes[] = [],
   ) => {
     const { sessionId, workspacePath } = await openOrCreateSession(null, context);
-    scheduleIdleRelease(sessionId);
-    return { ok: true, sessionId, workspacePath };
+    try {
+      const admission = await initializeSessionAdmission(sessionId, event);
+      if (!admission.ok) return admission;
+      await preparePendingContext(sessionId, workspacePath, context, externalFiles);
+      scheduleIdleRelease(sessionId);
+      return { ok: true, sessionId, workspacePath };
+    } catch (error) {
+      await stopSessionRuntime(sessionId).catch(() => undefined);
+      rt.chatSessions.delete(sessionId);
+      rt.agentDataSessions?.closeSession(sessionId);
+      throw error;
+    }
+  };
+  ipcMain.handle('sparkii:createSession', createSessionWithContext);
+  ipcMain.handle('sparkii:openAgentWithContext', async (
+    event,
+    agentId: string,
+    context: DraftPromptContext = {},
+    files?: AgentDataFileRef[],
+  ) => {
+    rt.agentOf(agentId); // unknown agents fail before allocating any workspace
+    if (context.externalTarget !== undefined && (files?.length || context.files?.length)) return unavailable();
+    let externalFiles: ContextFileBytes[] = [];
+    let verifiedContext: DraftPromptContext | undefined;
+    if (context.externalTarget !== undefined) {
+      const target = context.externalTarget;
+      const principal = principalFor(event);
+      if (!principal || !rt.externalServices || !target || typeof target !== 'object'
+        || typeof target.service !== 'string' || typeof target.targetTenderId !== 'string'
+        || (target.action !== undefined && typeof target.action !== 'string')) return unavailable();
+      const checked = await rt.externalServices.validateTarget(
+        ownerFor(principal), target.service, target.targetTenderId, target.action ?? 'openAgentWithContext',
+      );
+      if (!checked.ok) return checked;
+      const files = await rt.externalServices.contextFiles(
+        ownerFor(principal), target.service, target.targetTenderId, target.action ?? 'openAgentWithContext',
+      );
+      if (!files.ok) return files;
+      externalFiles = files.files;
+      verifiedContext = {
+        ...context,
+        promptContext: { targetTenderId: target.targetTenderId, tender: files.target },
+      };
+    }
+    const result = await createSessionWithContext(event, { ...(verifiedContext ?? context), profileId: agentId, files: files ?? context.files }, externalFiles);
+    if (result.ok && result.sessionId) notifyContextOpened(agentId, result.sessionId);
+    return result;
+  });
+
+  ipcMain.handle('sparkii:isolateSession', async (_event, sessionId: string) => {
+    if (!rt.sessionIsolation) return { ok: false, error: { code: 'SESSION_ISOLATION_UNAVAILABLE', message: '会话隔离暂不可用' } };
+    return rt.sessionIsolation(sessionId);
   });
 
   const promptSession = async (
-    _e: unknown,
+    event: IpcMainInvokeEvent | null | undefined,
     sessionId: string | null,
     text: string,
     options?: { behavior?: 'steer' | 'followUp' | 'prompt' },
     attachments: ChatAttachment[] = [],
-    context: { profileId?: string; workspacePath?: string | null; workspaceKind?: 'auto' | 'user'; model?: string | null; thinkingLevel?: string | null; permissionMode?: PlatformPermissionMode; allowDegradedKnowledge?: boolean } = {},
+    context: DraftPromptContext = {},
     internal?: { expectedAdmission?: TaskAdmissionToken; retainTask?: boolean; onPromptSend?: () => void; onPromptId?: (promptId: string) => void; waitForSettled?: boolean },
   ) => {
     const profileIdForGate = sessionId
@@ -2151,6 +2433,15 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }
 
     const { open, sessionId: resolvedSessionId, workspacePath } = await openOrCreateSession(sessionId, context);
+    registerPrincipal(resolvedSessionId, event);
+    if (!sessionId) {
+      const createdAdmission = await initializeSessionAdmission(resolvedSessionId, event);
+      if (!createdAdmission.ok) return createdAdmission;
+    }
+    if (rt.sessionPromptGuard) {
+      const admission = await rt.sessionPromptGuard(resolvedSessionId, open.profileId);
+      if (!admission.ok) return admission;
+    }
     const assertBinding = (): void => assertOpenBinding(resolvedSessionId, open);
     assertBinding();
     if (!sessionId) {
@@ -2175,7 +2466,12 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }
     const staged = workspacePath ? await stageAttachments(workspacePath, fileAtts) : [];
     assertBinding();
-    const finalText = buildAttachmentPrompt(text, staged);
+    if (context.promptContext !== undefined || context.files?.length) {
+      await preparePendingContext(resolvedSessionId, workspacePath, context);
+      assertBinding();
+    }
+    const contextPrefix = pendingContextPrefixes.get(resolvedSessionId) ?? '';
+    const finalText = buildAttachmentPrompt(contextPrefix ? `${contextPrefix}\n\n${text}` : text, staged);
 
     const images = await Promise.all(imageAtts.map(async (att) => {
       const resized = resizeImageForAttachment(att.path, att.type ?? '');
@@ -2210,6 +2506,13 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       try {
         await previousQueued;
         assertBinding();
+        if (rt.sessionPromptGuard) {
+          const admission = await rt.sessionPromptGuard(resolvedSessionId, open.profileId);
+          if (!admission.ok) {
+            completePromptQueue(resolvedSessionId, queued, releaseQueued);
+            return admission;
+          }
+        }
         turn = createPromptTurn(queued, releaseQueued, open.slot.client, open.lease, internal?.retainTask === true);
         promptTurnsBySession.set(resolvedSessionId, turn);
         if (behavior === 'prompt') internal?.onPromptId?.(turn.promptId);
@@ -2276,6 +2579,17 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       });
     }
 
+    if (rt.sessionPromptGuard) {
+      const admission = await rt.sessionPromptGuard(resolvedSessionId, open.profileId);
+      if (!admission.ok) {
+        if (behavior === 'prompt' && promptAdmission) {
+          await rt.security?.taskLifecycle.end(resolvedSessionId, 'privacy-denied', promptAdmission).catch(() => undefined);
+        }
+        if (turn) completePromptTurn(resolvedSessionId, turn);
+        return admission;
+      }
+    }
+
     if (behavior === 'steer') {
       assertPromptOwnership();
       const resp = await open.slot.client.send(images.length
@@ -2318,6 +2632,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }
     assertPromptOwnership();
     if (behavior === 'prompt' && turn && internal?.waitForSettled) await turn.settled;
+    pendingContextPrefixes.delete(resolvedSessionId);
     return { ok: true, sessionId: resolvedSessionId, behavior: behavior === 'prompt' ? 'prompt' : behavior, promptId: turn?.promptId };
     } catch (error) {
       // A post-send failure is not a terminal event. Keep the serialization
@@ -2402,6 +2717,10 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const open = await ensureOpenSession(sessionId);
     const assertBinding = (): void => assertOpenBinding(sessionId, open);
     assertBinding();
+    if (rt.sessionPromptGuard) {
+      const admission = await rt.sessionPromptGuard(sessionId, open.profileId);
+      if (!admission.ok) return admission;
+    }
     const activeTurn = promptTurnsBySession.get(sessionId);
     if (!activeTurn?.readyForSettled
       || (!activeTurn.admission && rt.security?.taskLifecycle)
@@ -2449,6 +2768,10 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
 
   ipcMain.handle('sparkii:completeText', async (_e, sessionId: string, text: string) => {
     const open = await ensureOpenSession(sessionId);
+    if (rt.sessionPromptGuard) {
+      const admission = await rt.sessionPromptGuard(sessionId, open.profileId);
+      if (!admission.ok) return admission;
+    }
     const assertBinding = (): void => assertOpenBinding(sessionId, open);
     assertBinding();
     const settings = await loadSettings(rt.dataDir);
@@ -2573,13 +2896,14 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       nextWorkspacePath,
       undefined,
       undefined,
-      rt.memory?.buildBlock({
+      memoryBlockFor(open.profileId, {
         sessionId,
         profileId: open.profileId,
         workspacePath: nextWorkspacePath,
         workspaceKind: nextWorkspaceKind,
       }),
-      rt.memory?.getSettings().enabled === true,
+      memoryEnabledFor(open.profileId) && rt.memory?.getSettings().enabled === true,
+      rt.externalServices?.definitions(),
     ) : undefined;
     if (admission) await rt.security?.taskLifecycle.end(sessionId, 'workspace-changed', admission);
     else await rt.security?.taskLifecycle.end(sessionId, 'workspace-changed');
@@ -2942,6 +3266,10 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       completePromptTurnWithoutBinding(sessionId);
     }
     memoryExtraction?.cancel(sessionId);
+    rt.externalServices?.closeSession(sessionId);
+    for (const [subscriptionId, registration] of subscriptionOwners) {
+      if (registration.owner === `session:${sessionId}`) subscriptionOwners.delete(subscriptionId);
+    }
     return !rt.pool.getBinding(sessionId);
   }
 
@@ -2949,6 +3277,9 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const result = await withSessionDeletion(sessionId, async () => {
       const deletedSession = rt.chatSessions.get(sessionId);
       rt.memory?.markSourcesDeleted(sessionId, deletedSession?.workspacePath);
+      rt.externalServices?.closeSession(sessionId);
+      rt.agentDataSessions?.closeSession(sessionId);
+      pendingContextPrefixes.delete(sessionId);
       rt.chatSessions.delete(sessionId);
       try {
         const found = (await listPiSessions(join(rt.piAgentDir, 'sessions'))).find((s) => s.id === sessionId);
@@ -3241,6 +3572,32 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     });
     return { ok: true, mode: resolved };
   });
+  async function guardApprovedExternalTarget(proposal: Proposal): Promise<{ ok: true } | { ok: false; message: string }> {
+    if (rt.sessionPromptGuard) {
+      const admission = await rt.sessionPromptGuard(proposal.sessionId, proposal.profileId);
+      if (!admission.ok) {
+        await rt.audit.append({
+          actor: rt.subject.userId, action: 'execution.blocked', resource: proposal.toolName,
+          sessionId: proposal.sessionId, decision: 'denied', payloadSummary: admission.error.code,
+          payloadHash: proposal.payloadHash,
+        });
+        return { ok: false, message: admission.error.message };
+      }
+    }
+    const service = rt.externalServices?.serviceForTool(proposal.toolName);
+    if (!service || !rt.externalServices) return { ok: true };
+    const checked = await rt.externalServices.validateProposalTarget(
+      `session:${proposal.sessionId}`, service.id, proposal.toolName, proposal.payload,
+    );
+    if (checked.ok) return { ok: true };
+    await rt.audit.append({
+      actor: rt.subject.userId, action: 'execution.blocked', resource: proposal.toolName,
+      sessionId: proposal.sessionId, decision: 'denied', payloadSummary: checked.error.code,
+      payloadHash: proposal.payloadHash,
+    });
+    return { ok: false, message: checked.error.message };
+  }
+
   ipcMain.handle('sparkii:decideApproval', async (
     _e,
     id: string,
@@ -3249,7 +3606,16 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     approvalScope?: 'once' | 'task',
   ) => {
     const expectedTaskId = broker.ownerTaskId(id);
-    let out = await rt.gate.decide(id, rt.subject, approved, note, expectedTaskId);
+    const pending = rt.gate.get(id);
+    let subject = rt.subject;
+    if (approved && pending && rt.approvalSubject) {
+      try {
+        subject = await rt.approvalSubject(pending.profileId, pending.sessionId, pending.toolName) ?? rt.subject;
+      } catch {
+        subject = { userId: rt.subject.userId, roles: [] };
+      }
+    }
+    let out = await rt.gate.decide(id, subject, approved, note, expectedTaskId);
     const decided = rt.gate.get(out.id);
     if (!decided || decided.privacyRedacted || (decided.status !== 'approved' && decided.status !== 'denied')) {
       broker.decide(out.id, { approved: false, status: 'denied' });
@@ -3360,6 +3726,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
                 if (!current || !action || !proposalMatchesConnectorAction(current, action)) {
                   throw new Error('approval invalidated before connector execution');
                 }
+                const target = await guardApprovedExternalTarget(current);
+                if (!target.ok) throw new Error(target.message);
                 return rt.executor.execute(current, { actor: rt.subject.userId });
               },
             );
@@ -3389,7 +3757,13 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
             executionBlocked = true;
             out = rt.gate.get(out.id) ?? out;
           } else {
-            out = await rt.executor.execute(canonical, { actor: rt.subject.userId });
+            const target = await guardApprovedExternalTarget(canonical);
+            if (!target.ok) {
+              executionBlocked = true;
+              out = { ...canonical, execution: { ok: false, error: target.message } };
+            } else {
+              out = await rt.executor.execute(canonical, { actor: rt.subject.userId });
+            }
             result = out.execution?.result;
           }
         }
@@ -3591,7 +3965,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     if (!profileId) throw new Error('no profiles installed');
     const sessionId = randomUUID();
     const slot = await rt.pool.acquire(sessionId, {
-      saddle: buildAgentSaddle(rt.agentOf(profileId), anchorDir(sessionId)),
+      saddle: buildAgentSaddle(rt.agentOf(profileId), anchorDir(sessionId), undefined, undefined, undefined, undefined, false, rt.externalServices?.definitions()),
       meta: profilePoolMeta(rt, profileId),
     });
     bindProposalRequests(slot, sessionId, profileId);

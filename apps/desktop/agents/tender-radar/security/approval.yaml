@@ -1,0 +1,13 @@
+requireApproval:
+  - tender.generate_analysis
+  - tender.status
+  - tender.claim
+  - tender.feedback
+  - personal.notes.save
+  - personal.manual.update
+  - personal.followup
+  - bid.create_project
+timeoutMs: 300000
+highRiskDoubleConfirm: true
+defaultPermissionMode: ask
+allowedPermissionModes: [ask]

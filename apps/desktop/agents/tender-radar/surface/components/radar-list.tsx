@@ -1,0 +1,75 @@
+import { useEffect, useRef, useState } from 'react';
+import { Icon } from './icons.js';
+import { daysLeft, isPrivate, LOCAL_STATUS_NAMES, type Filters, type Opportunity, type Scope } from '../model.js';
+
+const bandNames: Record<string, string> = { strong: '强匹配', follow: '可跟进', watch: '观察', reject: '不匹配', excluded: '已排除' };
+const statusNames: Record<string, string> = { ...LOCAL_STATUS_NAMES, won: '已中标', lost: '未中标', paused: '已暂停' };
+export function money(value?: number): string { return value ? `¥${(value / 10_000).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} 万` : '待确认'; }
+export function score(item: Opportunity) { return item.score ? <span className={`score-band ${item.score.band}`}><b>{item.score.total}</b><small>{bandNames[item.score.band]}</small></span> : <span className="muted">待评分</span>; }
+export function PrivacyBadge({ item }: { item: Opportunity }) { return isPrivate(item) ? <span className="badge purple"><Icon name="lock" size={10} />我的</span> : <span className="badge outline">团队</span>; }
+function TenderRow({ item, onOpen }: { item: Opportunity; onOpen(item: Opportunity): void }) {
+  const left = daysLeft(item.deadline);
+  return <tr className={isPrivate(item) ? 'private-row' : ''} onClick={() => onOpen(item)} tabIndex={0} onKeyDown={(event) => { if (event.key === 'Enter') onOpen(item); }}>
+    <td>{score(item)}</td><td><div className="opportunity-title">{item.title}</div><div className="opportunity-meta">{item.buyer || '待补充'}<span className="sep">·</span>{item.region}<PrivacyBadge item={item} /></div></td><td>{item.category}</td><td className="budget-col">{money(isPrivate(item) ? item.budget : item.budget?.amount)}</td><td><span className={left !== null && left <= 7 && left >= 0 ? 'urgent-text' : ''}>{item.deadline?.slice(5) ?? '待确认'}</span>{left !== null ? <small className="deadline-days">{left < 0 ? '已截止' : `${left} 天`}</small> : null}</td><td>{isPrivate(item) ? <><span className={`status-pill ${item.status === 'following' ? 'ok' : ''}`}>{statusNames[item.status ?? 'new']}</span><span className="badge purple" title="本地状态"><Icon name="lock" size={10} /></span></> : <span className={`status-pill ${item.followUp?.status === 'following' ? 'ok' : ''}`}>{statusNames[item.followUp?.status ?? 'new']}</span>}</td><td><button className="icon-btn" aria-label={`查看 ${item.title}`} onClick={(event) => { event.stopPropagation(); onOpen(item); }}><Icon name="arrow" /></button></td>
+  </tr>;
+}
+function TenderRows({ items, onOpen, scrollTop, height }: { items: Opportunity[]; onOpen(item: Opportunity): void; scrollTop: number; height: number }) {
+  if (items.length <= 200) return <>{items.map((item) => <TenderRow key={item.id} item={item} onOpen={onOpen} />)}</>;
+  const rowHeight = 72;
+  const start = Math.max(0, Math.floor(scrollTop / rowHeight) - 5);
+  const end = Math.min(items.length, Math.ceil((scrollTop + height) / rowHeight) + 5);
+  return <><tr aria-hidden="true"><td colSpan={7} style={{ height: start * rowHeight, padding: 0, border: 0 }} /></tr>{items.slice(start, end).map((item) => <TenderRow key={item.id} item={item} onOpen={onOpen} />)}<tr aria-hidden="true"><td colSpan={7} style={{ height: (items.length - end) * rowHeight, padding: 0, border: 0 }} /></tr></>;
+}
+export function RadarList({ items, filters, setFilters, loading, error, offline, onRefresh, onOpen, onManual }: {
+  items: Opportunity[]; filters: Filters; setFilters(filters: Filters): void; loading: boolean; error: string | null; offline: boolean;
+  onRefresh(): void; onOpen(item: Opportunity): void; onManual(): void;
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [tableHeight, setTableHeight] = useState(600);
+  useEffect(() => {
+    setScrollTop(0);
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [items]);
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => setTableHeight(entry.contentRect.height));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const strong = items.filter((item) => item.score?.band === 'strong').length;
+  const urgent = items.filter((item) => { const left = daysLeft(item.deadline); return left !== null && left >= 0 && left <= 7; }).length;
+  const following = items.filter((item) => isPrivate(item) ? item.status === 'following' : item.followUp?.status === 'following').length;
+  const patch = (value: Partial<Filters>) => setFilters({ ...filters, ...value });
+  const reset = () => setFilters({ q: '', category: 'all', region: 'all', band: 'all', status: 'all', urgent: false, hasDetail: false, scope: filters.scope, sort: 'recommended' });
+  return <div className="radar-list-view">
+    <div className="radar-heading"><div><div className="eyebrow">TENDER RADAR</div><h1>招标雷达</h1></div><div className="heading-actions"><button className="btn" onClick={onRefresh} disabled={loading}><Icon name="refresh" />刷新</button><button className="btn primary" onClick={onManual}><Icon name="plus" />手动添加商机</button></div></div>
+    {offline ? <div className="state-banner offline" role="status"><Icon name="alert" />{items.some((item) => !isPrivate(item)) ? '当前离线，显示最近可用的团队数据' : '当前离线，仅显示本机商机'}</div> : null}
+    {error ? <div className="state-banner error" role="alert">{error}<button className="btn small" onClick={onRefresh}>重试</button></div> : null}
+    <section className="kpi-grid" aria-label="商机概览">
+      <button className="kpi-card card" onClick={reset}><span className="kpi-label">全部商机</span><strong>{items.length}</strong><small>当前可见范围</small></button>
+      <button className="kpi-card card" onClick={() => setFilters({ q: '', category: 'all', region: 'all', band: 'strong', status: 'all', urgent: false, hasDetail: false, scope: filters.scope, sort: 'recommended' })}><span className="kpi-label"><i className="dot green" />强匹配</span><strong>{strong}</strong><small>匹配度 ≥ 80</small></button>
+      <button className="kpi-card card" onClick={() => setFilters({ q: '', category: 'all', region: 'all', band: 'all', status: 'all', urgent: true, hasDetail: false, scope: filters.scope, sort: 'recommended' })}><span className="kpi-label"><i className="dot amber" />7 天内截止</span><strong>{urgent}</strong><small>需要优先处理</small></button>
+      <button className="kpi-card card" onClick={() => setFilters({ q: '', category: 'all', region: 'all', band: 'all', status: 'following', urgent: false, hasDetail: false, scope: filters.scope, sort: 'recommended' })}><span className="kpi-label"><i className="dot blue" />跟进中</span><strong>{following}</strong><small>本地与团队状态</small></button>
+    </section>
+    <section className="list-card card">
+      <div className="list-toolbar">
+        <div className="segmented" aria-label="范围">{([['all', '全部'], ['team', '团队'], ['private', '我的']] as Array<[Scope, string]>).map(([key, label]) => <button key={key} className={`seg ${filters.scope === key ? 'active' : ''}`} onClick={() => patch({ scope: key })}>{key === 'private' ? <Icon name="lock" size={11} /> : null}{label}</button>)}</div>
+        <span className="scope-hint muted">{filters.scope === 'private' ? '仅本机手动商机' : '团队同步商机'}</span>
+        <select className="sort-select" aria-label="商机排序" value={filters.sort} onChange={(event) => patch({ sort: event.target.value as Filters['sort'] })}><option value="recommended">推荐排序</option><option value="latest">最新发布</option><option value="deadline">截止最近</option><option value="score">分数最高</option><option value="budget">预算最高</option></select>
+        <label className="search"><Icon name="search" size={14} /><input aria-label="搜索商机" value={filters.q} onChange={(event) => patch({ q: event.target.value })} placeholder="搜索商机、采购人…" />{filters.q ? <button aria-label="清除搜索" onClick={() => patch({ q: '' })}><Icon name="close" size={12} /></button> : null}</label>
+      </div>
+      <div className="filter-row">
+        <select aria-label="品类筛选" value={filters.category} onChange={(event) => patch({ category: event.target.value })}><option value="all">全部品类</option>{[...new Set(items.map((item) => item.category))].map((value) => <option key={value}>{value}</option>)}</select>
+        <select aria-label="地区筛选" value={filters.region} onChange={(event) => patch({ region: event.target.value })}><option value="all">全部地区</option>{[...new Set(items.map((item) => item.region))].map((value) => <option key={value}>{value}</option>)}</select>
+        <select aria-label="匹配度筛选" value={filters.band} onChange={(event) => patch({ band: event.target.value })}><option value="all">全部匹配度</option>{Object.entries(bandNames).map(([key, value]) => <option key={key} value={key}>{value}</option>)}</select>
+        <select aria-label="状态筛选" value={filters.status} onChange={(event) => patch({ status: event.target.value })}><option value="all">全部状态</option>{Object.entries(statusNames).map(([key, value]) => <option key={key} value={key}>{value}</option>)}</select>
+        <label className="check-label"><input type="checkbox" checked={filters.urgent} onChange={(event) => patch({ urgent: event.target.checked })} />仅紧急</label>
+        <label className="check-label"><input type="checkbox" checked={filters.hasDetail} onChange={(event) => patch({ hasDetail: event.target.checked })} />已有详评</label>
+        <button className="text-btn" onClick={reset}>重置</button>
+      </div>
+      {loading ? <div className="empty-state" role="status"><span className="spinner" />正在加载商机…</div> : items.length === 0 ? <div className="empty-state" role="status"><span className="empty-icon"><Icon name="radar" size={24} /></span><h3>暂无符合条件的商机</h3><button className="btn" onClick={reset}>清除筛选</button></div> : <div className="table-scroll" ref={scrollRef} onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}><table className="tender-table"><thead><tr><th>匹配度</th><th>商机</th><th>品类</th><th className="budget-col">预算</th><th>截止</th><th>状态</th><th aria-label="操作" /></tr></thead><tbody><TenderRows items={items} onOpen={onOpen} scrollTop={scrollTop} height={tableHeight} /></tbody></table></div>}
+    </section>
+  </div>;
+}

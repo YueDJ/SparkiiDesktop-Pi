@@ -1,7 +1,12 @@
 import type { ApprovalPreview, ProposalRequest } from "@sparkii/approval";
 import type { SideEffect } from "@sparkii/connectors";
 
-export function writeToolPresentation(toolName: string, args: unknown): {
+export interface ApprovalPresentation {
+  summary: string;
+  details?: string[];
+}
+
+export function writeToolPresentation(toolName: string, args: unknown, presentation?: ApprovalPresentation): {
   summary: string;
   preview?: ApprovalPreview;
 } {
@@ -15,15 +20,21 @@ export function writeToolPresentation(toolName: string, args: unknown): {
       .filter((heading): heading is string => typeof heading === "string" && heading.trim() !== "");
     return lines.length > 0 ? { summary, preview: { kind: "text", lines } } : { summary };
   }
+  if (presentation?.summary.trim()) {
+    const lines = (presentation.details ?? []).map((line) => line.trim()).filter(Boolean);
+    return lines.length > 0
+      ? { summary: presentation.summary, preview: { kind: "text", lines } }
+      : { summary: presentation.summary };
+  }
   return { summary: toolName };
 }
 
 export function connectorWriteProposal(
   toolName: string,
   args: unknown,
-  extras: { requestId: string; risk: SideEffect },
+  extras: { requestId: string; risk: SideEffect; presentation?: ApprovalPresentation },
 ): ProposalRequest & { requestId: string } {
-  const { summary, preview } = writeToolPresentation(toolName, args);
+  const { summary, preview } = writeToolPresentation(toolName, args, extras.presentation);
   return {
     requestId: extras.requestId,
     toolName,

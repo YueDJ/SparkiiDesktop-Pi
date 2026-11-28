@@ -21,6 +21,16 @@ describe("writeToolPresentation", () => {
     expect(out).toEqual({ summary: "knowledge.write" });
     expect(out.summary).not.toContain("{");
   });
+
+  it("uses trusted declaration presentation for an external write tool", () => {
+    expect(writeToolPresentation("tender.generate_analysis", { targetTenderId: "T-1" }, {
+      summary: "生成团队详评",
+      details: ["预计成本 ¥2 · 约 1–3 分钟 · 缓存优先"],
+    })).toEqual({
+      summary: "生成团队详评",
+      preview: { kind: "text", lines: ["预计成本 ¥2 · 约 1–3 分钟 · 缓存优先"] },
+    });
+  });
 });
 
 describe("connectorWriteProposal", () => {

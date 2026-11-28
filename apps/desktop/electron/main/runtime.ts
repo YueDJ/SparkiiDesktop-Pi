@@ -1,4 +1,5 @@
 import { delimiter, dirname, join } from "node:path";
+import { safeStorage } from "electron";
 import { existsSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -26,12 +27,16 @@ import { ErrorStore } from "./error-store.js";
 import { MemoryService } from "./memory/service.js";
 import { readWindowsReparseAttributes } from "./memory/truth-path.js";
 import { Keyring } from "./keyring.js";
+import { AgentDataService, AgentDataSessionRegistry } from "./agent-data-service.js";
+import { assembleExternalServices } from "./external-service-registry.js";
+import type { ExternalServiceHub } from "./external-service.js";
 import { resolveRuntimePaths, resolveRuntimeToolsDir } from "./runtime-layout.js";
 import { loadAgentRuntimes, type AgentRuntime } from "./agent-registry.js";
 import type { KnowledgeBackendId } from "./knowledge-settings.js";
 import {
   DEFAULT_TOOL_DESCRIPTORS,
   createActionNormalizer,
+  externalToolDescriptors,
   type ActionNormalizer,
 } from "./security/action-normalizer.js";
 import {
@@ -77,6 +82,17 @@ export interface Runtime {
   knowledgeToken(backend: KnowledgeBackendId): Promise<string | null>;
   setKnowledgeToken(backend: KnowledgeBackendId, token: string): Promise<void>;
   security?: RuntimeSecurity;
+  agentData?: AgentDataService;
+  agentDataSessions?: AgentDataSessionRegistry;
+  externalServices?: ExternalServiceHub;
+  /** Optional verified approver identity for a service-owned tool; local agents keep their existing subject. */
+  approvalSubject?(profileId: string, sessionId: string, toolName: string): Promise<Subject | undefined>;
+  /** Optional fail-closed session admission check shared by prompt, steer and follow-up. */
+  sessionPromptGuard?: (sessionId: string, profileId: string) => Promise<{ ok: true } | { ok: false; error: { code: string; message: string } }>;
+  /** Optional main-authoritative durable isolation hook for session privacy revocation. */
+  sessionIsolation?: (sessionId: string) => Promise<{ ok: true } | { ok: false; error: { code: string; message: string } }>;
+  /** Optional durable admission metadata initialized before a session can receive a prompt. */
+  sessionCreated?: (sessionId: string, profileId: string) => Promise<{ ok: true } | { ok: false; error: { code: string; message: string } }>;
   /** Installed by IPC registration; workflow prompts use the same serialized turn lane. */
   promptTurn?: (input: {
     sessionId: string;
@@ -213,6 +229,7 @@ export async function assemble(opts: {
         sortOrder: manifest.sortOrder,
         surface,
         capabilities: manifest.capabilities ?? { tools: [] },
+        memory: manifest.memory,
         modelRequirements: manifest.modelRequirements,
         skillLibrary: manifest.skillLibrary,
       },
@@ -221,13 +238,6 @@ export async function assemble(opts: {
   const audit = new AuditStore(join(opts.dataDir, "audit.db"));
   const gate = new ApprovalGate({ audit });
   const profilePolicies = new Map<string, PlatformProfilePolicy>();
-  for (const [id, pr] of profiles) {
-    gate.configureProfile(id, { policy: pr.profile.security.approval, rbac: pr.rbac });
-    profilePolicies.set(
-      id,
-      normalizeProfilePolicy(pr.profile.security.approval, DEFAULT_TOOL_DESCRIPTORS),
-    );
-  }
   const executor = new ConnectorExecutor(audit);
   const installedTools = new Set([...agents.values()].flatMap((agent) => agent.tools));
   registerConnectorHandlers(executor, installedTools);
@@ -251,6 +261,11 @@ export async function assemble(opts: {
     agents: () => [...agents.values()].map((a) => ({ id: a.manifest.id, name: a.manifest.displayName ?? a.manifest.id })),
   });
   const keyring = new Keyring(join(opts.dataDir, "keyring"));
+  const agentDataSessions = new AgentDataSessionRegistry();
+  const agentData = new AgentDataService({
+    dataDir: opts.dataDir, audit, safeStorage,
+    ...(process.platform === 'win32' ? { probeAttributes: readWindowsReparseAttributes } : {}),
+  });
   const piAgentDir = join(opts.dataDir, "pi-agent");
   for (const [id, pr] of profiles) {
     if (pr.profile.agent.knowledge.length) {
@@ -370,10 +385,11 @@ export async function assemble(opts: {
         ),
     };
   }
-  return {
+  const runtime: Runtime = {
     profiles, agents, gate, executor, audit, pool,
     subject: { userId: userInfo().username, roles: ["admin", "reviewer"] },
     chatSessions, errors, memory, dataDir: opts.dataDir, keyring, piAgentDir,
+    agentData, agentDataSessions,
     profileOf: (id) => {
       const pr = profiles.get(id);
       if (!pr) throw new Error(`unknown profile ${id}`);
@@ -390,4 +406,24 @@ export async function assemble(opts: {
     setKnowledgeToken: knowledgeSecrets.setKnowledgeToken,
     security,
   };
+  runtime.externalServices = assembleExternalServices(runtime, safeStorage);
+  const toolDescriptors = [
+    ...DEFAULT_TOOL_DESCRIPTORS,
+    ...externalToolDescriptors(runtime.externalServices.definitions()),
+  ];
+  if (security) {
+    security.actionNormalizer = createActionNormalizer({
+      descriptors: toolDescriptors,
+      protectedRoots: security.protectedRoots,
+      probe: security.pathProbe,
+    });
+  }
+  for (const [id, pr] of profiles) {
+    gate.configureProfile(id, { policy: pr.profile.security.approval, rbac: pr.rbac });
+    profilePolicies.set(
+      id,
+      normalizeProfilePolicy(pr.profile.security.approval, toolDescriptors),
+    );
+  }
+  return runtime;
 }

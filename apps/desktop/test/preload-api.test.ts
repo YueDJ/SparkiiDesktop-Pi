@@ -16,8 +16,10 @@ describe('sparkii api shape', () => {
       'listMemories', 'addMemory', 'updateMemory', 'deleteMemory', 'resolvePending', 'archiveProject',
       'getMemorySettings', 'saveMemorySettings', 'rebuildMemoryIndex', 'repairProjectMemory', 'searchMemory',
       'listErrors', 'appendError', 'clearError', 'clearErrors', 'markAllErrorsRead',
-      'openChatSession', 'listChatSessions', 'getChatSession', 'createSession', 'promptSession', 'abortChat', 'getChatState', 'queueMutate', 'setChatTitle', 'completeText', 'setChatModel', 'setChatThinkingLevel', 'setChatWorkspace', 'updateWorkflowState', 'requestExportReport', 'allocateAutoWorkspace', 'chooseWorkspace', 'openWorkspace', 'getModelOptions', 'listThinkingLevels', 'deleteChatSession', 'setSessionPinned', 'setSessionArchived', 'setSessionOrder', 'listAgents', 'probeOntologyGraph', 'setSessionKnowledge', 'openRagDocument',
+      'openChatSession', 'listChatSessions', 'getChatSession', 'createSession', 'promptSession', 'isolateSession', 'abortChat', 'getChatState', 'queueMutate', 'setChatTitle', 'completeText', 'setChatModel', 'setChatThinkingLevel', 'setChatWorkspace', 'updateWorkflowState', 'requestExportReport', 'allocateAutoWorkspace', 'chooseWorkspace', 'openWorkspace', 'getModelOptions', 'listThinkingLevels', 'deleteChatSession', 'setSessionPinned', 'setSessionArchived', 'setSessionOrder', 'listAgents', 'probeOntologyGraph', 'setSessionKnowledge', 'openRagDocument',
       'listUserSkills', 'listAgentSkills', 'previewUserSkill', 'chooseSkillFolder', 'importUserSkill', 'uninstallUserSkill', 'openUserSkillsDir',
+      'agentDataRead', 'agentDataWrite', 'agentDataList', 'agentDataDelete', 'agentDataSeal', 'agentDataUnseal', 'agentDataDeleteSealed',
+      'connectorGetConfig', 'connectorSaveConfig', 'connectorDeleteCredential', 'connectorRequest', 'connectorCancel', 'connectorSubscribe', 'connectorUnsubscribe', 'connectorValidateTarget', 'connectorLocalAction', 'openAgentWithContext',
       'getRuntimePool', 'getDocumentParse', 'stopDocumentParse', 'releaseDocumentParse', 'cancelDocumentParseLoad', 'saveDocumentParseSettings', 'listDocumentParseModules', 'retryDocumentParse', 'importDocumentParseModule', 'downloadDocumentParseModule', 'cancelQueuedSession', 'releaseSessionSlot',
       'getPathForFile',
       'windowMinimize', 'windowToggleMaximize', 'windowClose', 'windowIsMaximized',
@@ -43,12 +45,13 @@ describe('sparkii api shape', () => {
     void api.listAgents();
     void api.createSession({ profileId: 'bid-writing' });
     void api.promptSession('s1', 'hi');
+    void api.isolateSession('s1');
     void api.listAgentSkills('writer');
     void api.relocateWorkspace('s1', 'C:/new-ws');
     void api.workspaceWriteBytes({ sessionId: 's1', path: 'input/a.pdf', bytesBase64: 'AA==' });
     expect(calls).toEqual([
       'sparkii:listChatSessions', 'sparkii:getModelOptions',
-      'sparkii:setChatThinkingLevel', 'sparkii:listThinkingLevels', 'sparkii:listAgents', 'sparkii:createSession', 'sparkii:promptSession',
+      'sparkii:setChatThinkingLevel', 'sparkii:listThinkingLevels', 'sparkii:listAgents', 'sparkii:createSession', 'sparkii:promptSession', 'sparkii:isolateSession',
       'sparkii:listAgentSkills',
       'sparkii:relocateWorkspace',
       'sparkii:workspaceWriteBytes',

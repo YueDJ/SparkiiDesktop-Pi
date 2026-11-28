@@ -30,6 +30,7 @@ export interface AgentManifest {
   skills?: string;
   prompts?: string;
   security?: { roles?: string; approval?: string };
+  memory?: { enabled: boolean };
   modelRequirements?: ModelRequirement;
   skillLibrary?: 'package' | 'user';
 }

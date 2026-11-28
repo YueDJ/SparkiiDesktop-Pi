@@ -21,6 +21,7 @@ export const manifestSchema = z.object({
     requires: z.array(z.string()),
     prefers: z.array(z.string()).optional(),
   }).optional(),
+  memory: z.object({ enabled: z.boolean() }).optional(),
   modelRouting: z.object({
     tasks: z.record(z.string(), z.array(modelTarget)),
   }),

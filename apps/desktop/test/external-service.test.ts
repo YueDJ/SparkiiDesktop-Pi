@@ -1,0 +1,464 @@
+// @vitest-environment node
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { AuditStore } from '@sparkii/approval';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ConnectorRequest } from '../electron/preload/api-types.js';
+import { ExternalServiceHub, type ExternalServiceDefinition } from '../electron/main/external-service.js';
+
+const bases: string[] = [];
+const TOKEN = 'super-secret-token-value';
+
+function fakeStorage(available = true) {
+  return {
+    isEncryptionAvailable: () => available,
+    encryptString: (value: string) => Buffer.concat([Buffer.from('enc:'), Buffer.from(value).reverse()]),
+    decryptString: (value: Buffer) => {
+      const bytes = Buffer.from(value);
+      if (!bytes.subarray(0, 4).equals(Buffer.from('enc:'))) throw new Error('corrupt credential');
+      return Buffer.from(bytes.subarray(4)).reverse().toString('utf8');
+    },
+  };
+}
+
+function json(data: unknown, init: ResponseInit = {}): Response {
+  return new Response(JSON.stringify(data), { status: init.status ?? 200, headers: { 'content-type': 'application/json', ...init.headers } });
+}
+
+function definition(
+  mockTransport = vi.fn(async () => ({ status: 200, headers: {}, data: { mock: true } })),
+  subscriptionComplete: ExternalServiceDefinition['subscriptionComplete'] = () => true,
+): ExternalServiceDefinition {
+  return {
+    id: 'radar', defaultMode: 'live', credentialRequired: true, mockTransport, subscriptionComplete,
+    rendererAction: async ({ action, request, transport, confirm }) => {
+      if (action !== 'test.write' || !await confirm('test write')) {
+        return { ok: false, error: { code: 'ACTION_DENIED', message: 'action denied' } };
+      }
+      return transport(request);
+    },
+  };
+}
+
+function fixture(fetchImpl: typeof fetch = vi.fn(async () => json({ ok: true })) as unknown as typeof fetch, serviceDefinition?: ExternalServiceDefinition, desktopUser?: string) {
+  const base = mkdtempSync(join(tmpdir(), 'sparkii-external-service-'));
+  bases.push(base);
+  const dataDir = join(base, 'data');
+  const events: Array<Record<string, unknown>> = [];
+  const audit = { append: vi.fn(async (event: Record<string, unknown>) => {
+    events.push(event);
+    return { ...event, id: 'audit', ts: Date.now() };
+  }) } as unknown as AuditStore;
+  const mockTransport = vi.fn(async () => ({ status: 200, headers: {}, data: { mock: true } }));
+  const service = serviceDefinition ?? definition(mockTransport);
+  const hub = new ExternalServiceHub({ dataDir, audit, safeStorage: fakeStorage(), fetchImpl, confirmAction: async () => true, ...(desktopUser ? { desktopUser: () => desktopUser } : {}) });
+  hub.register(service);
+  return { base, dataDir, events, audit, fetchImpl, hub, mockTransport };
+}
+
+async function configure(hub: ExternalServiceHub, overrides: Partial<{ mode: 'mock' | 'live'; baseUrl: string; token: string; timeoutMs: number }> = {}) {
+  const result = await hub.saveConfig('session:a', 'radar', {
+    mode: 'live', baseUrl: 'https://radar.example', token: TOKEN, ...overrides,
+  });
+  expect(result).toMatchObject({ ok: true });
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  for (const base of bases.splice(0)) rmSync(base, { recursive: true, force: true });
+});
+
+describe('P-TR3 configuration and credential privacy', () => {
+  it('injects the token only in main and never returns it in config or audit', async () => {
+    const fetchImpl = vi.fn(async () => json({ value: 1 }, { headers: { 'set-cookie': 'session=secret', authorization: 'Bearer response-secret', 'x-request-id': 'req-1' } })) as unknown as typeof fetch;
+    const { hub, dataDir, events } = fixture(fetchImpl);
+    const saved = await hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl: 'https://radar.example', token: TOKEN });
+    expect(JSON.stringify(saved)).not.toContain(TOKEN);
+    expect(JSON.stringify(hub.getConfig('radar'))).not.toContain(TOKEN);
+    const configText = readFileSync(join(dataDir, 'external-services', 'radar.json'), 'utf8');
+    expect(configText).not.toContain(TOKEN);
+    const result = await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/me' });
+    expect(result).toMatchObject({ ok: true, requestId: 'req-1' });
+    if (result.ok) {
+      expect(result.headers.authorization).toBeUndefined();
+      expect(result.headers['set-cookie']).toBeUndefined();
+    }
+    const [, init] = vi.mocked(fetchImpl).mock.calls[0];
+    expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${TOKEN}`);
+    expect(init?.redirect).toBe('error');
+    expect(JSON.stringify(events)).not.toContain(TOKEN);
+    expect(JSON.stringify(result)).not.toContain(TOKEN);
+  });
+
+  it.each([
+    { baseUrl: 'https://evil.example', tokenOrigin: 'https://radar.example' },
+    { baseUrl: 'https://radar.example', tokenOrigin: undefined },
+  ])('rejects a credential whose origin binding no longer matches %j', async (tampered) => {
+    const { hub, dataDir, fetchImpl } = fixture();
+    await configure(hub);
+    const file = join(dataDir, 'external-services', 'radar.json');
+    const config = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    const next = { ...config, ...tampered };
+    if (tampered.tokenOrigin === undefined) delete next.tokenOrigin;
+    writeFileSync(file, JSON.stringify(next));
+    vi.mocked(fetchImpl).mockClear();
+    expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/me' }))
+      .toMatchObject({ ok: false, error: { code: 'CREDENTIAL_ORIGIN_MISMATCH' } });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back to mock when live is unconfigured', async () => {
+    const { hub, fetchImpl, mockTransport } = fixture();
+    const result = await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/me' });
+    expect(result).toMatchObject({ ok: false, error: { code: 'NOT_CONFIGURED' } });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(mockTransport).not.toHaveBeenCalled();
+  });
+
+  it('fails closed on DPAPI loss and corrupted ciphertext', async () => {
+    const { hub, dataDir } = fixture();
+    expect(await hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl: 'https://radar.example', token: TOKEN })).toMatchObject({ ok: true });
+    const file = join(dataDir, 'external-services', 'radar.json');
+    const config = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    writeFileSync(file, JSON.stringify({ ...config, tokenEncrypted: 'not-base64!' }));
+    expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/me' })).toMatchObject({ ok: false, error: { code: 'CREDENTIAL_CORRUPT' } });
+    const unavailable = new ExternalServiceHub({ dataDir: join(dataDir, 'unavailable'), audit: { append: async () => ({}) } as unknown as AuditStore, safeStorage: fakeStorage(false), fetchImpl: vi.fn() as unknown as typeof fetch });
+    unavailable.register(definition());
+    expect(await unavailable.saveConfig('session:a', 'radar', { mode: 'live', baseUrl: 'https://radar.example', token: TOKEN })).toMatchObject({ ok: false, error: { code: 'DPAPI_UNAVAILABLE' } });
+  });
+
+  it('deletes the stored credential without changing mode or base URL', async () => {
+    const { hub, dataDir } = fixture();
+    await configure(hub);
+    expect(await hub.deleteCredential('session:a', 'radar')).toEqual({ ok: true });
+    const text = readFileSync(join(dataDir, 'external-services', 'radar.json'), 'utf8');
+    expect(text).not.toContain(TOKEN);
+    expect(text).not.toContain('tokenEncrypted');
+    expect(hub.getConfig('radar')).toMatchObject({ mode: 'live', baseUrl: 'https://radar.example', configured: false });
+  });
+
+  it.each(['https://radar.example', 'http://localhost:8080', 'http://127.0.0.1', 'http://10.2.3.4', 'http://192.168.1.2', 'http://172.16.0.1', 'http://[::1]:8080'])('accepts controlled origin %s', async (baseUrl) => {
+    const { hub } = fixture();
+    expect(await hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl, token: TOKEN })).toMatchObject({ ok: true });
+  });
+
+  it.each(['http://radar.example', 'http://172.32.0.1', 'https://user:pass@radar.example', 'https://radar.example/path', 'https://radar.example?x=1', 'https://radar.example#x', 'file:///tmp/x', '//radar.example'])('rejects unsafe base URL %s', async (baseUrl) => {
+    const { hub, fetchImpl } = fixture();
+    expect(await hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl, token: TOKEN })).toMatchObject({ ok: false });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe('user token exchange and verified roles', () => {
+  const userDefinition = (): ExternalServiceDefinition => ({
+    ...definition(), configRole: 'admin', userToken: { path: '/v1/auth/token' },
+  });
+
+  it('exchanges the tenant credential for a user token and keeps both out of renderer, config and audit', async () => {
+    const userToken = 'short-lived-user-token';
+    const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/auth/token') {
+        expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${TOKEN}`);
+        expect(new Headers(init?.headers).get('x-user')).toBeNull();
+        expect(JSON.parse(String(init?.body))).toEqual({ userId: 'alice' });
+        return json({ accessToken: userToken, expiresIn: 3600 });
+      }
+      expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${userToken}`);
+      return json({ userId: 'alice', tenantId: 'tenant-1', roles: ['admin'] });
+    }) as unknown as typeof fetch;
+    const { hub, dataDir, events } = fixture(fetchImpl, userDefinition(), 'alice');
+    expect(await hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl: 'https://radar.example', token: TOKEN })).toMatchObject({ ok: true });
+    expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders' })).toMatchObject({ ok: true });
+    expect(await hub.identity('session:a', 'radar')).toEqual({ userId: 'alice', tenantId: 'tenant-1', roles: ['admin'] });
+    const text = readFileSync(join(dataDir, 'external-services', 'radar.json'), 'utf8');
+    expect(text).not.toContain(TOKEN);
+    expect(text).not.toContain(userToken);
+    expect(text).toContain('userTokenEncrypted');
+    expect(JSON.stringify(hub.getConfig('radar'))).not.toContain(userToken);
+    expect(JSON.stringify(events)).not.toContain(userToken);
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+  });
+
+  it('rejects sales and cross-user identities before saving live configuration', async () => {
+    for (const me of [
+      { userId: 'alice', tenantId: 'tenant-1', roles: ['sales'] },
+      { userId: 'mallory', tenantId: 'tenant-1', roles: ['admin'] },
+    ]) {
+      const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+        const url = new URL(String(input));
+        return json(url.pathname === '/v1/auth/token' ? { accessToken: 'user-token', expiresIn: 3600 } : me);
+      }) as unknown as typeof fetch;
+      const { hub, dataDir } = fixture(fetchImpl, userDefinition(), 'alice');
+      expect(await hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl: 'https://radar.example', token: TOKEN }))
+        .toMatchObject({ ok: false, error: { code: 'ROLE_DENIED' } });
+      expect(() => readFileSync(join(dataDir, 'external-services', 'radar.json'), 'utf8')).toThrow();
+    }
+  });
+
+  it('refreshes a rejected user token once and never exposes the exchange endpoint to renderer actions', async () => {
+    let issued = 0;
+    const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/auth/token') return json({ accessToken: `user-${++issued}`, expiresIn: 3600 });
+      if (url.pathname === '/v1/me') return json({ userId: 'alice', tenantId: 'tenant-1', roles: ['admin'] });
+      const auth = new Headers(init?.headers).get('authorization');
+      return auth === 'Bearer user-1' ? json({ error: 'expired' }, { status: 401 }) : json({ ok: true });
+    }) as unknown as typeof fetch;
+    const { hub } = fixture(fetchImpl, userDefinition(), 'alice');
+    await hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl: 'https://radar.example', token: TOKEN });
+    expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders' })).toMatchObject({ ok: true });
+    expect(issued).toBe(2);
+    expect(await hub.request('session:a', 'radar', { method: 'POST', path: '/v1/auth/token', action: 'tenant.update', json: { userId: 'mallory' } }))
+      .toMatchObject({ ok: false, error: { code: 'ACTION_DENIED' } });
+    expect(issued).toBe(2);
+  });
+
+  it('fails closed when the desktop assertion or returned expiry is unavailable', async () => {
+    const fetchImpl = vi.fn(async () => json({ accessToken: 'user-token', expiresIn: 3600 })) as unknown as typeof fetch;
+    const missingUser = fixture(fetchImpl, userDefinition());
+    expect(await missingUser.hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl: 'https://radar.example', token: TOKEN }))
+      .toMatchObject({ ok: false, error: { code: 'USER_ASSERTION_UNAVAILABLE' } });
+    const missingExpiry = fixture(fetchImpl, userDefinition(), 'alice');
+    vi.mocked(fetchImpl).mockResolvedValue(json({ accessToken: 'user-token' }));
+    expect(await missingExpiry.hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl: 'https://radar.example', token: TOKEN }))
+      .toMatchObject({ ok: false, error: { code: 'USER_TOKEN_EXCHANGE_FAILED' } });
+  });
+});
+
+describe('P-TR3 request boundary, retries and cancellation', () => {
+  it.each([
+    '/v2/me', 'v1/me', '//evil.example/x', '/v1/../admin', '/v1/%2e%2e/admin',
+    '/v1/a%2Fb', '/v1/a%5Cb', '/v1/a\\b', '/v1/a:b', '/v1/a?x=1', '/v1/a#x', '/v1/a\0b',
+  ])('rejects unsafe connector path %j without fetching', async (path) => {
+    const { hub, fetchImpl } = fixture();
+    await configure(hub);
+    vi.mocked(fetchImpl).mockClear();
+    expect(await hub.request('session:a', 'radar', { method: 'GET', path })).toMatchObject({ ok: false });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('keeps query data on the configured origin and permits encoded ids', async () => {
+    const fetchImpl = vi.fn(async () => json({ ok: true })) as unknown as typeof fetch;
+    const { hub } = fixture(fetchImpl);
+    await configure(hub);
+    vi.mocked(fetchImpl).mockClear();
+    expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders/A%20B', query: { next: 'https://evil.example/x', scope: 'team' } })).toMatchObject({ ok: true });
+    const url = String(vi.mocked(fetchImpl).mock.calls[0][0]);
+    expect(url.startsWith('https://radar.example/v1/tenders/A%20B?')).toBe(true);
+    expect(new URL(url).origin).toBe('https://radar.example');
+    expect(new URL(url).searchParams.get('next')).toBe('https://evil.example/x');
+  });
+
+  it('rejects redirects even with an injected fetch and never follows them', async () => {
+    const fetchImpl = vi.fn(async () => new Response(null, { status: 302, headers: { location: 'https://evil.example/steal' } })) as unknown as typeof fetch;
+    const { hub } = fixture(fetchImpl);
+    await configure(hub);
+    vi.mocked(fetchImpl).mockClear();
+    expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/me' })).toMatchObject({ ok: false, error: { code: 'REDIRECT_DENIED' } });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects renderer attempts to override protected headers', async () => {
+    const { hub, fetchImpl } = fixture();
+    await configure(hub);
+    vi.mocked(fetchImpl).mockClear();
+    for (const headers of [{ authorization: 'Bearer attacker' }, { Host: 'evil.example' }, { 'x-sparkii-owner': 'admin' }, { 'content-length': '1' }]) {
+      expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/me', headers })).toMatchObject({ ok: false });
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('retries GET and idempotent writes with one key, but not non-idempotent writes', async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(json({ error: true }, { status: 503, headers: { 'retry-after': '0' } }))
+      .mockResolvedValueOnce(json({ error: true }, { status: 429, headers: { 'retry-after': '0' } }))
+      .mockResolvedValue(json({ ok: true })) as unknown as typeof fetch;
+    const { hub } = fixture(fetchImpl);
+    await configure(hub);
+    vi.mocked(fetchImpl).mockClear();
+    const request: ConnectorRequest = { method: 'POST', path: '/v1/tenders/T-1/status', action: 'test.write', json: { status: 'following' }, idempotencyKey: 'action-1' };
+    expect(await hub.request('session:a', 'radar', request)).toMatchObject({ ok: true });
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(fetchImpl).mock.calls.map(([, init]) => new Headers(init?.headers).get('idempotency-key'))).toEqual(['action-1', 'action-1', 'action-1']);
+
+    vi.mocked(fetchImpl).mockClear();
+    vi.mocked(fetchImpl).mockResolvedValue(json({ error: true }, { status: 500 }));
+    expect(await hub.request('session:a', 'radar', { method: 'POST', path: '/v1/tenders/T-1/status', action: 'test.write', json: {} })).toMatchObject({ ok: false });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('honors Retry-After before retrying', async () => {
+    vi.useFakeTimers();
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(json({}, { status: 429, headers: { 'retry-after': '1' } }))
+      .mockResolvedValueOnce(json({ ok: true })) as unknown as typeof fetch;
+    const { hub } = fixture(fetchImpl);
+    await configure(hub);
+    vi.mocked(fetchImpl).mockClear();
+    const pending = hub.request('session:a', 'radar', { method: 'GET', path: '/v1/me' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toMatchObject({ ok: true });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels an in-flight request and enforces timeout', async () => {
+    vi.useFakeTimers();
+    const fetchImpl = vi.fn((_url: URL | RequestInfo, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+    })) as unknown as typeof fetch;
+    const { hub } = fixture(fetchImpl);
+    await configure(hub, { timeoutMs: 1000 });
+    vi.mocked(fetchImpl).mockClear();
+    const pending = hub.request('session:a', 'radar', { method: 'GET', path: '/v1/me' }, 'signal-1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.cancel('session:b', 'radar', 'signal-1')).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+    expect(hub.cancel('session:a', 'radar', 'signal-1')).toEqual({ ok: true });
+    expect(await pending).toMatchObject({ ok: false, error: { code: 'ABORTED' } });
+
+    const timed = hub.request('session:a', 'radar', { method: 'GET', path: '/v1/me' }, 'signal-2');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await timed).toMatchObject({ ok: false, error: { code: 'ABORTED' } });
+  });
+
+  it('returns an explicit result for pre-registration cancellation and rejects signal id theft', async () => {
+    const { hub } = fixture();
+    await configure(hub);
+    expect(hub.cancel('session:a', 'radar', 'later')).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+    expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/me' }, 'later')).toMatchObject({ ok: true });
+
+    const fetchImpl = vi.fn((_url: URL | RequestInfo, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+    })) as unknown as typeof fetch;
+    const other = fixture(fetchImpl);
+    await configure(other.hub);
+    vi.mocked(fetchImpl).mockClear();
+    const first = other.hub.request('session:a', 'radar', { method: 'GET', path: '/v1/me' }, 'shared-signal');
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
+    expect(await other.hub.request('session:b', 'radar', { method: 'GET', path: '/v1/me' }, 'shared-signal')).toMatchObject({ ok: false });
+    expect(other.hub.cancel('session:b', 'radar', 'shared-signal')).toMatchObject({ ok: false });
+    expect(other.hub.cancel('session:a', 'radar', 'shared-signal')).toEqual({ ok: true });
+    expect(await first).toMatchObject({ ok: false, error: { code: 'ABORTED' } });
+  });
+
+  it('fails closed before fetch when audit is unavailable', async () => {
+    const { hub, fetchImpl, audit } = fixture();
+    await configure(hub);
+    vi.mocked(fetchImpl).mockClear();
+    vi.mocked(audit.append).mockRejectedValue(new Error('audit down'));
+    expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/me' })).toMatchObject({ ok: false });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe('P-TR3 SSE parsing, resume and ownership', () => {
+  it('parses multiline data, event ids and retry fields', async () => {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({ start(controller) {
+      controller.enqueue(encoder.encode('id: evt-1\nevent: progress\nretry: 0\ndata: hello\ndata: world\n\n'));
+      controller.close();
+    } });
+    const fetchImpl = vi.fn(async () => new Response(stream, { headers: { 'content-type': 'text/event-stream' } })) as unknown as typeof fetch;
+    const { hub } = fixture(fetchImpl);
+    await configure(hub);
+    const events: unknown[] = [];
+    expect(await hub.subscribe('session:a', 'radar', { method: 'GET', path: '/v1/events' }, (event) => events.push(event))).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    expect(events[0]).toEqual({ id: 'evt-1', event: 'progress', retry: 0, data: 'hello\nworld' });
+  });
+
+  it('reconnects with last-event-id after a stream failure', async () => {
+    const encoder = new TextEncoder();
+    const fetchImpl = vi.fn()
+      .mockImplementationOnce(async () => {
+        let sent = false;
+        return new Response(new ReadableStream<Uint8Array>({ start(controller) {
+          if (!sent) {
+            sent = true;
+            controller.enqueue(encoder.encode('id: evt-1\nretry: 0\ndata: {"n":1}\n\n'));
+          }
+          setTimeout(() => controller.error(new Error('disconnected')), 10);
+        } }), { headers: { 'content-type': 'text/event-stream' } });
+      })
+      .mockImplementationOnce(async () => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+        controller.enqueue(encoder.encode('id: evt-2\ndata: {"n":2}\n\n'));
+        controller.close();
+      } }), { headers: { 'content-type': 'text/event-stream' } })) as unknown as typeof fetch;
+    const { hub } = fixture(fetchImpl, definition(undefined, (_request, event) => (event as { id?: string }).id === 'evt-2'));
+    await configure(hub);
+    const events: unknown[] = [];
+    expect(await hub.subscribe('session:a', 'radar', { method: 'GET', path: '/v1/events' }, (event) => events.push(event))).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(events).toHaveLength(2));
+    const headers = new Headers(vi.mocked(fetchImpl).mock.calls[1][1]?.headers);
+    expect(headers.get('last-event-id')).toBe('evt-1');
+    expect(headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it('resumes with last-event-id after a non-terminal clean EOF', async () => {
+    const encoder = new TextEncoder();
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({ start(controller) {
+        controller.enqueue(encoder.encode('id: evt-1\nretry: 0\ndata: {"n":1}\n\n'));
+        controller.close();
+      } }), { headers: { 'content-type': 'text/event-stream' } }))
+      .mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({ start(controller) {
+        controller.enqueue(encoder.encode('id: evt-2\ndata: {"n":2}\n\n'));
+        controller.close();
+      } }), { headers: { 'content-type': 'text/event-stream' } })) as unknown as typeof fetch;
+    const { hub } = fixture(fetchImpl, definition(undefined, (_request, event) => (event as { id?: string }).id === 'evt-2'));
+    await configure(hub);
+    const events: unknown[] = [];
+    expect(await hub.subscribe('session:a', 'radar', { method: 'GET', path: '/v1/events' }, (event) => events.push(event))).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(events).toHaveLength(2));
+    expect(new Headers(vi.mocked(fetchImpl).mock.calls[1][1]?.headers).get('last-event-id')).toBe('evt-1');
+  });
+
+  it('emits SSE_RECONNECT_EXHAUSTED after repeated non-terminal clean EOFs', async () => {
+    const encoder = new TextEncoder();
+    const fetchImpl = vi.fn(async () => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      controller.enqueue(encoder.encode('id: evt-1\nretry: 0\ndata: {"n":1}\n\n'));
+      controller.close();
+    } }), { headers: { 'content-type': 'text/event-stream' } })) as unknown as typeof fetch;
+    const { hub } = fixture(fetchImpl, definition(undefined, () => false));
+    await configure(hub);
+    const events: unknown[] = [];
+    expect(await hub.subscribe('session:a', 'radar', { method: 'GET', path: '/v1/events' }, (event) => events.push(event))).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(events).toContainEqual({ type: 'error', error: { code: 'SSE_RECONNECT_EXHAUSTED', message: 'SSE stream failed' } }));
+  });
+
+  it('unsubscribes only for the owner and aborts the live stream', async () => {
+    let streamSignal: AbortSignal | undefined;
+    const fetchImpl = vi.fn((_url: URL | RequestInfo, init?: RequestInit) => {
+      streamSignal = init?.signal ?? undefined;
+      return new Promise<Response>(() => undefined);
+    }) as unknown as typeof fetch;
+    const { hub } = fixture(fetchImpl);
+    await configure(hub);
+    const subscribed = await hub.subscribe('session:a', 'radar', { method: 'GET', path: '/v1/events' }, () => undefined);
+    expect(subscribed.ok).toBe(true);
+    if (!subscribed.ok) return;
+    await vi.waitFor(() => expect(streamSignal).toBeDefined());
+    expect(hub.unsubscribe('session:b', subscribed.subscriptionId)).toMatchObject({ ok: false });
+    expect(hub.unsubscribe('session:a', subscribed.subscriptionId)).toEqual({ ok: true });
+    expect(streamSignal?.aborted).toBe(true);
+  });
+
+  it('closes all operations and subscriptions belonging to one session', async () => {
+    const { hub } = fixture();
+    await configure(hub);
+    const subscribed = await hub.subscribe('session:a', 'radar', { method: 'GET', path: '/v1/events' }, () => undefined);
+    expect(subscribed.ok).toBe(true);
+    if (!subscribed.ok) return;
+    hub.closeSession('a');
+    expect(hub.unsubscribe('session:a', subscribed.subscriptionId)).toMatchObject({ ok: false });
+  });
+});

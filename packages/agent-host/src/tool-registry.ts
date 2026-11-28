@@ -5,7 +5,7 @@ import {
   createReadToolDefinition,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { documentConnector, knowledgeConnector, reportConnector, sparkiiOntoConnector, type ToolDef } from "@sparkii/connectors";
+import { documentConnector, knowledgeConnector, reportConnector, sparkiiOntoConnector, type ToolDef, type ExternalToolDefinition } from "@sparkii/connectors";
 import type { ProposalRequest } from "@sparkii/approval";
 import { buildPiRuntimeTools } from "./pi-runtime-tools.js";
 import { createCodingToolDefinitions } from "./coding-tools.js";
@@ -31,6 +31,8 @@ export interface RegistryContext {
   propose(request: ProposalRequest & { requestId: string }): Promise<ProposalDecision>;
   requestAction?(request: RuntimeActionRequest): Promise<ActionExecutionResult>;
   connectorRead?(request: ConnectorReadRequest): Promise<ConnectorReadResult>;
+  /** Runtime-registered main tools, selected by the serialized saddle. */
+  extraTools?: Array<ToolDef | ExternalToolDefinition>;
   recordSessionEntry?(customType: string, data: Record<string, unknown>): void;
 }
 
@@ -150,6 +152,16 @@ export function resolveToolDefinitions(toolNames: string[], ctx: RegistryContext
   }));
   const memoryTools = new Map(createMemoryToolDefinitions({ requestAction }).map((d) => [d.name, d]));
   const searchByName = new Map(createWorkspaceSearchToolDefinitions(pathCwd).map((d) => [d.name, d]));
+  const extraByName = new Map<string, ToolDef | ExternalToolDefinition>();
+  for (const tool of ctx.extraTools ?? []) {
+    if (extraByName.has(tool.name) || CONNECTOR_TOOLS.has(tool.name) || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(tool.name)) {
+      throw new Error(`invalid external tool in saddle: ${tool.name}`);
+    }
+    // Serialized external tools are main-only declarations. A child handler
+    // must never become implicit authority in the utility process.
+    if (tool.host !== "main") throw new Error(`external tool must be main-hosted: ${tool.name}`);
+    extraByName.set(tool.name, tool);
+  }
   const out: ToolDefinition[] = [];
   for (const name of toolNames) {
     if (memoryTools.has(name)) {
@@ -188,6 +200,16 @@ export function resolveToolDefinitions(toolNames: string[], ctx: RegistryContext
       // buildPiRuntimeTools already exposes an API-safe name ([a-zA-Z0-9_-])
       // while keeping the original connector name for proposals; do not
       // override it back, or OpenAI-compatible endpoints reject the tool.
+      out.push(wrapped as unknown as ToolDefinition);
+      continue;
+    }
+    const external = extraByName.get(name);
+    if (external) {
+      const wrapped = buildPiRuntimeTools({
+        tools: [external],
+        propose: ctx.propose,
+        connectorRead: ctx.connectorRead,
+      })[0];
       out.push(wrapped as unknown as ToolDefinition);
       continue;
     }

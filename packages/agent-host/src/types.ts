@@ -1,5 +1,9 @@
+import type { ExternalToolDefinition } from '@sparkii/connectors';
+
 export interface SessionSaddle {
   tools: string[];
+  /** Serializable main-tool declarations supplied by the runtime, not a static package map. */
+  extraTools?: ExternalToolDefinition[];
   skillsDir?: string;
   cwd?: string;
   systemPrompt?: string;

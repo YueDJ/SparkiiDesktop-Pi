@@ -1,0 +1,17 @@
+export const tenderRadarAgentTools: string[] = [
+  'tender.search',
+  'tender.get',
+  'analysis.get',
+  'news.list',
+  'sources.health',
+  'knowledge.search',
+  'tender.generate_analysis',
+  'tender.claim',
+  'tender.status',
+  'tender.feedback',
+  'personal.notes.get',
+  'personal.notes.save',
+  'personal.manual.update',
+  'personal.followup',
+  'bid.create_project',
+];

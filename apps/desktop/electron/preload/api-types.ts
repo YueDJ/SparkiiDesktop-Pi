@@ -41,7 +41,61 @@ export interface DraftPromptContext {
    * keep the strict gate and its "configure RAG first" message.
    */
   allowDegradedKnowledge?: boolean;
+  /** Serializable cross-agent handoff context; never interpreted as authority. */
+  promptContext?: Record<string, unknown>;
+  /** Optional main-authoritative external target guard before the handoff creates a session. */
+  externalTarget?: { service: string; targetTenderId: string; action?: string };
+  /** References to agent-owned data files, read and staged by main (not arbitrary paths). */
+  files?: AgentDataFileRef[];
 }
+
+export interface AgentDataFileRef {
+  agentId: string;
+  path: string;
+  name?: string;
+}
+
+export interface AgentDataErrorResult { ok: false; error: { code: string; message: string } }
+export type AgentDataSimpleResult = { ok: true } | AgentDataErrorResult;
+export type AgentDataReadResult = { ok: true; content: string } | AgentDataErrorResult;
+export type AgentDataListResult = { ok: true; entries: Array<{ name: string; type: 'file' | 'directory' }> } | AgentDataErrorResult;
+export type AgentDataSealResult = { ok: true; ref: string } | AgentDataErrorResult;
+export type AgentDataUnsealResult = { ok: true; value: string } | AgentDataErrorResult;
+
+export type ConnectorMode = 'mock' | 'live';
+export interface ConnectorPublicConfig {
+  ok: true;
+  configured: boolean;
+  mode: ConnectorMode;
+  baseUrl?: string;
+  timeoutMs?: number;
+}
+export interface ConnectorSaveConfig {
+  mode: ConnectorMode;
+  baseUrl?: string;
+  timeoutMs?: number;
+  token?: string;
+}
+export interface ConnectorRequest {
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  path: string;
+  action?: string;
+  query?: Record<string, string | number | boolean | undefined>;
+  json?: unknown;
+  bytes?: Uint8Array;
+  /** Main-owned multipart metadata; renderer-supplied values are never trusted. */
+  multipart?: { field: string; filename: string; contentType: string };
+  headers?: Record<string, string>;
+  idempotencyKey?: string;
+  signalId?: string;
+}
+export type ConnectorRequestResult =
+  | { ok: true; status: number; headers: Record<string, string>; data: unknown; requestId: string }
+  | { ok: false; error: { code: string; status?: number; requestId?: string; retryable?: boolean; retryAfterMs?: number; message: string } };
+export type ConnectorConfigResult = ConnectorPublicConfig | AgentDataErrorResult;
+export type ConnectorSimpleResult = AgentDataSimpleResult;
+export type ConnectorLocalActionResult = { ok: true; data?: unknown } | AgentDataErrorResult;
+export type ConnectorSubscribeResult = { ok: true; subscriptionId: string } | AgentDataErrorResult;
 
 export type ChooseDocumentOptions = { extensions?: string[] };
 
@@ -417,7 +471,26 @@ export interface SparkiiApi {
    * later promptSession(sessionId, …). No LLM turn is triggered by this call.
    */
   createSession(context?: DraftPromptContext): Promise<{ ok: boolean; sessionId?: string; workspacePath?: string }>;
+  openAgentWithContext(agentId: string, context?: DraftPromptContext, files?: AgentDataFileRef[]): Promise<{ ok: boolean; sessionId?: string; workspacePath?: string; error?: string }>;
+  agentDataRead(agentId: string, path: string, sessionId?: string): Promise<AgentDataReadResult>;
+  agentDataWrite(agentId: string, path: string, content: string, sessionId?: string): Promise<AgentDataSimpleResult>;
+  agentDataList(agentId: string, path: string, sessionId?: string): Promise<AgentDataListResult>;
+  agentDataDelete(agentId: string, path: string, sessionId?: string): Promise<AgentDataSimpleResult>;
+  agentDataSeal(agentId: string, value: string, sessionId?: string): Promise<AgentDataSealResult>;
+  agentDataUnseal(agentId: string, ref: string, sessionId?: string): Promise<AgentDataUnsealResult>;
+  agentDataDeleteSealed(agentId: string, ref: string, sessionId?: string): Promise<AgentDataSimpleResult>;
+  connectorGetConfig(service: string, sessionId?: string): Promise<ConnectorConfigResult>;
+  connectorSaveConfig(service: string, config: ConnectorSaveConfig, sessionId?: string): Promise<ConnectorConfigResult>;
+  connectorDeleteCredential(service: string, sessionId?: string): Promise<ConnectorSimpleResult>;
+  connectorRequest(service: string, request: ConnectorRequest, sessionId?: string): Promise<ConnectorRequestResult>;
+  connectorCancel(service: string, operationId: string, sessionId?: string): Promise<ConnectorSimpleResult>;
+  connectorSubscribe(service: string, request: ConnectorRequest, sessionId?: string): Promise<ConnectorSubscribeResult>;
+  connectorUnsubscribe(subscriptionId: string): Promise<ConnectorSimpleResult>;
+  /** Main-authoritative button-path guard shared with tool execution. */
+  connectorValidateTarget(service: string, targetTenderId: string, action?: string, sessionId?: string): Promise<ConnectorSimpleResult>;
+  connectorLocalAction(service: string, action: string, args?: Record<string, unknown>, sessionId?: string): Promise<ConnectorLocalActionResult>;
   promptSession(sessionId: string | null, text: string, options?: { behavior?: 'steer' | 'followUp' }, attachments?: ChatAttachment[], context?: DraftPromptContext): Promise<{ ok: boolean; sessionId?: string; behavior?: 'prompt' | 'steer' | 'followUp' }>;
+  isolateSession(sessionId: string): Promise<AgentDataSimpleResult>;
   abortChat(sessionId: string): Promise<{ ok: boolean; cleared?: { steering: string[]; followUp: string[] } }>;
   getChatState(sessionId: string): Promise<ChatQueueState>;
   queueMutate(sessionId: string, mutation: ChatQueueMutation): Promise<{ ok: boolean; steering: string[]; followUp: string[] }>;

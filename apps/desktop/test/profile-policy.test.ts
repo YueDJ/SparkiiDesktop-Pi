@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_TOOL_DESCRIPTORS } from '../electron/main/security/action-normalizer.js';
+import { TENDER_RADAR_TOOL_DECLARATIONS } from '@sparkii/connectors';
+import {
+  DEFAULT_TOOL_DESCRIPTORS,
+  externalToolDescriptors,
+} from '../electron/main/security/action-normalizer.js';
 import {
   ProfilePolicyError,
   normalizeProfilePolicy,
@@ -89,6 +93,26 @@ describe('normalizeProfilePolicy', () => {
       timeoutMs: 10_000,
       highRiskDoubleConfirm: true,
     }, DEFAULT_TOOL_DESCRIPTORS)).toThrow(ProfilePolicyError);
+  });
+
+  it('accepts declared external service tools but still rejects undeclared names', () => {
+    const descriptors = [...DEFAULT_TOOL_DESCRIPTORS, ...externalToolDescriptors(TENDER_RADAR_TOOL_DECLARATIONS)];
+    expect(normalizeProfilePolicy({
+      requireApproval: ['tender.generate_analysis', 'personal.notes.save', 'bid.create_project'],
+      timeoutMs: 60_000,
+      highRiskDoubleConfirm: true,
+    }, descriptors).requireApproval).toEqual(['tender.generate_analysis', 'personal.notes.save', 'bid.create_project']);
+    expect(() => normalizeProfilePolicy({
+      requireApproval: ['tender.undeclared'],
+      timeoutMs: 60_000,
+      highRiskDoubleConfirm: true,
+    }, descriptors)).toThrow(ProfilePolicyError);
+  });
+
+  it('refuses an external tool name that collides with a platform tool', () => {
+    expect(() => externalToolDescriptors([{
+      name: 'bash', description: '', params: {}, sideEffect: 'read', host: 'main',
+    }])).toThrow(/duplicate/);
   });
 
   it('rejects non-positive approval timeouts', () => {

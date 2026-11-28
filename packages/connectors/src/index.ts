@@ -10,3 +10,5 @@ export * from './sparkiionto/graph.js';
 export * from './sparkiionto/read-families.js';
 export * from './sparkiionto/types.js';
 export * from './sparkiionto/tools.js';
+export * from './tender-radar/index.js';
+export * from './external-tools.js';

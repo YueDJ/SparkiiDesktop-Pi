@@ -574,6 +574,9 @@ export async function runWorkflow(
       workspacePath,
       target ?? undefined,
       thinkingLevel,
+      undefined,
+      false,
+      rt.externalServices?.definitions(),
     ),
     meta: profilePoolMeta(rt, profileId),
   });
@@ -607,7 +610,6 @@ export async function runWorkflow(
   let sessionId: string | undefined;
   let sessionFile: string | undefined;
   let workflowAdmission: TaskAdmissionToken | undefined;
-  let workflowTaskId: string | undefined;
   try {
     assertBinding(tempKey);
     const freshResp = await slot.client.send({ type: 'new_session' });
@@ -680,7 +682,7 @@ export async function runWorkflow(
   }
 
   const readySessionId = sessionId;
-  workflowTaskId = rt.security?.taskLifecycle.active(readySessionId)?.taskId;
+  const workflowTaskId = rt.security?.taskLifecycle.active(readySessionId)?.taskId;
   assertBinding(readySessionId);
   void runWorkflowLoop(rt, getWindow, slot, broker, pr, readySessionId, profileId, input, opts, bindingLease, workflowAdmission, workflowTaskId).catch((error) => {
     if (!ownsBinding(readySessionId)) return;

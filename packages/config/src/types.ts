@@ -19,6 +19,7 @@ export interface ProfileManifest {
     requires: string[];
     prefers?: string[];
   };
+  memory?: { enabled: boolean };
   modelRouting: {
     tasks: Record<string, Array<{ provider: string; modelId: string }>>;
   };

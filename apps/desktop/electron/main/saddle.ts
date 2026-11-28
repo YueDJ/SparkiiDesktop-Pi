@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import type { SessionSaddle } from '@sparkii/agent-host';
+import type { ExternalToolDefinition } from '@sparkii/connectors';
 import type { ProfileRuntime } from './runtime.js';
 import type { AgentRuntime } from './agent-registry.js';
 
@@ -13,9 +14,11 @@ export function buildProfileSaddle(
   thinkingLevel?: string | null,
   memoryBlock?: string,
   withMemoryTools = false,
+  extraTools?: ExternalToolDefinition[],
 ): SessionSaddle {
   return {
     tools: withMemoryTools ? [...pr.profile.agent.tools, ...MEMORY_TOOLS] : pr.profile.agent.tools,
+    ...(extraTools?.length ? { extraTools } : {}),
     skillsDir: join(pr.dir, 'agent', 'skills'),
     cwd,
     systemPrompt: memoryBlock
@@ -35,9 +38,11 @@ export function buildAgentSaddle(
   thinkingLevel?: string | null,
   memoryBlock?: string,
   withMemoryTools = false,
+  extraTools?: ExternalToolDefinition[],
 ): SessionSaddle {
   return {
     tools: withMemoryTools ? [...agent.tools, ...MEMORY_TOOLS] : agent.tools,
+    ...(extraTools?.length ? { extraTools } : {}),
     skillsDir: agent.skillsDir,
     cwd,
     systemPrompt: memoryBlock

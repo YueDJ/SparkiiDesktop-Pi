@@ -1,0 +1,444 @@
+/** Pure contracts for the Tender Radar connector. No URL, token or fetch belongs here. */
+
+export interface TenderRadarRequestOptions {
+  signal?: AbortSignal;
+}
+
+export interface TenderRadarWriteOptions extends TenderRadarRequestOptions {
+  /** Reuse the same key when retrying one user action from the UI. */
+  idempotencyKey?: string;
+}
+
+/**
+ * Main-process transport boundary. The transport owns the base URL, credential
+ * injection, timeout, IPC and wire encoding; renderer code only sees relative paths.
+ * `idempotencyKey` must be sent as the `Idempotency-Key` header by the transport.
+ */
+export interface TenderRadarTransportRequest {
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  path: string;
+  query?: Readonly<Record<string, string | number | boolean | undefined>>;
+  json?: unknown;
+  /** Raw bytes are used by attachment upload; main decides the multipart encoding. */
+  bytes?: Uint8Array;
+  headers?: Readonly<Record<string, string>>;
+  idempotencyKey?: string;
+  signal?: AbortSignal;
+}
+
+export interface TenderRadarTransportResponse<T> {
+  status: number;
+  headers: Readonly<Record<string, string>>;
+  data: T;
+}
+
+export interface TenderRadarSseEvent<T> {
+  id?: string;
+  event?: string;
+  data: T;
+  retry?: number;
+}
+
+export interface TenderRadarSseOptions extends TenderRadarRequestOptions {
+  /** Main owns reconnection; this permits resuming the last delivered event. */
+  lastEventId?: string;
+}
+
+export interface TenderRadarTransport {
+  request<T>(request: TenderRadarTransportRequest): Promise<TenderRadarTransportResponse<T>>;
+  subscribe<T>(
+    request: TenderRadarTransportRequest,
+    options?: TenderRadarSseOptions,
+  ): AsyncIterable<TenderRadarSseEvent<T>>;
+}
+
+export type TenderRadarErrorCode =
+  | 'VALIDATION_ERROR'
+  | 'AUTHENTICATION_REQUIRED'
+  | 'FORBIDDEN'
+  | 'NOT_FOUND'
+  | 'CONFLICT'
+  | 'ANALYSIS_ALREADY_COMPLETE'
+  | 'QUOTA_EXCEEDED'
+  | 'RATE_LIMITED'
+  | 'SOURCE_UNAVAILABLE'
+  | 'SERVICE_UNAVAILABLE'
+  | 'TRANSPORT_ERROR'
+  | 'CANCELLED'
+  | 'INTERNAL_ERROR';
+
+export class TenderRadarError extends Error {
+  readonly retryable: boolean;
+
+  constructor(
+    public readonly code: TenderRadarErrorCode,
+    message: string,
+    options: { status?: number; requestId?: string; retryable?: boolean; retryAfterMs?: number; cause?: unknown } = {},
+  ) {
+    super(message, options.cause === undefined ? undefined : { cause: options.cause });
+    this.name = 'TenderRadarError';
+    this.status = options.status;
+    this.requestId = options.requestId;
+    this.retryAfterMs = options.retryAfterMs;
+    this.retryable = options.retryable ?? false;
+  }
+
+  readonly status?: number;
+  readonly requestId?: string;
+  readonly retryAfterMs?: number;
+}
+
+export interface TenderListQuery {
+  cursor?: string;
+  limit?: number;
+  updatedSince?: string;
+  hasDetail?: boolean;
+  q?: string;
+  category?: string;
+  region?: string;
+  status?: TenderFollowUpStatus;
+  minScore?: number;
+  scope?: 'team' | 'mine';
+}
+
+export interface PageInfo {
+  cursor?: string;
+  hasMore: boolean;
+}
+
+export interface TenderList {
+  items: Tender[];
+  page: PageInfo;
+}
+
+export type TenderKind = 'intent' | 'announcement' | 'correction' | 'result' | 'manual';
+export type TenderFollowUpStatus = 'new' | 'following' | 'won' | 'lost' | 'paused';
+export type ScoreBand = 'strong' | 'follow' | 'watch' | 'reject' | 'excluded';
+export type ScoreConfidence = 'high' | 'medium' | 'low';
+
+export interface Money {
+  amount: number;
+  currency: 'CNY';
+}
+
+export interface ScoreDimension {
+  key: string;
+  score: number;
+  max: number;
+  reason: string;
+  evidence: string[];
+}
+
+export interface TenderScore {
+  type: 'quick' | 'detail';
+  total: number;
+  band: ScoreBand;
+  confidence: ScoreConfidence;
+  dimensions: ScoreDimension[];
+  reasons: string[];
+  risks: string[];
+  blockers: string[];
+  rubricVersion: string;
+  modelVersion: string;
+}
+
+export interface TenderSource {
+  id: string;
+  name: string;
+  sourceId?: string;
+  sourceUrl?: string;
+}
+
+export interface TenderAttachment {
+  id: string;
+  name: string;
+  contentType: string;
+  size?: number;
+  parseStatus: 'pending' | 'parsing' | 'parsed' | 'failed';
+}
+
+export interface TenderVersion {
+  version: number;
+  publishedAt: string;
+  changedFields: string[];
+}
+
+export interface Tender {
+  id: string;
+  title: string;
+  kind: TenderKind;
+  buyer: string;
+  region: string;
+  category: string;
+  budget?: Money;
+  deadline?: string;
+  publishedAt: string;
+  updatedAt: string;
+  version: number;
+  sources: TenderSource[];
+  summary: string;
+  score?: TenderScore;
+  hasDetail: boolean;
+  privacy: 'team';
+  claim?: TenderClaim;
+  followUp?: TenderFollowUp;
+  analysisSummary?: AnalysisSummary;
+}
+
+export interface TenderDetail extends Tender {
+  attachments: TenderAttachment[];
+  versions: TenderVersion[];
+}
+
+export interface DocumentPage {
+  page: number;
+  text: string;
+}
+
+export interface TenderDocument {
+  tenderId: string;
+  pages: DocumentPage[];
+  contentHash?: string;
+}
+
+export type TimelineKind = 'published' | 'correction' | 'claimed' | 'analysis' | 'status' | 'news';
+
+export interface TenderTimelineItem {
+  id: string;
+  kind: TimelineKind;
+  occurredAt: string;
+  title: string;
+  detail?: string;
+  actor?: string;
+}
+
+export interface SimilarCase {
+  id: string;
+  kind: 'tender' | 'award' | 'case';
+  title: string;
+  similarity: number;
+  summary: string;
+  sourceUrl?: string;
+}
+
+export interface TenderClaim {
+  userId: string;
+  userName: string;
+  claimedAt: string;
+  expiresAt?: string;
+}
+
+export interface TenderFollowUp {
+  status: TenderFollowUpStatus;
+  ownerUserId?: string;
+  note?: string;
+  updatedAt: string;
+}
+
+export interface UpdateTenderStatusInput {
+  status: TenderFollowUpStatus;
+  note?: string;
+}
+
+export type AnalysisType = 'quick' | 'detail' | 'team';
+export type AnalysisStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+export type AnalysisStage = 'queued' | 'reading_documents' | 'matching_products' | 'retrieving_cases' | 'generating_report' | 'completed';
+
+export interface CreateAnalysisInput {
+  type: AnalysisType;
+  tenderVersion?: number;
+  force?: boolean;
+  reason?: 'regenerate';
+}
+
+export interface AnalysisSummary {
+  analysisId: string;
+  type: AnalysisType;
+  version: number;
+  status: AnalysisStatus;
+  createdAt: string;
+}
+
+export interface CreateAnalysisResult {
+  analysisId: string;
+  tenderId: string;
+  tenderVersion: number;
+  status: AnalysisStatus;
+  cached: boolean;
+  etaSeconds?: number;
+  estimatedTokens?: number;
+  estimatedCost?: number;
+  visibility: 'team';
+}
+
+export interface AnalysisProgress {
+  analysisId: string;
+  tenderId: string;
+  status: AnalysisStatus;
+  stage: AnalysisStage;
+  progress: number;
+  message?: string;
+  updatedAt: string;
+  error?: { code: string; message: string };
+}
+
+export interface AnalysisCitation {
+  id: string;
+  kind: 'tender_document' | 'knowledge' | 'inference';
+  title: string;
+  locator?: string;
+  excerpt?: string;
+}
+
+export interface AnalysisSection {
+  number: number;
+  title: string;
+  markdown: string;
+  citations: string[];
+}
+
+export interface Analysis {
+  analysisId: string;
+  tenderId: string;
+  tenderVersion: number;
+  type: AnalysisType;
+  status: AnalysisStatus;
+  version: number;
+  visibility: 'team';
+  summary: string;
+  sections: AnalysisSection[];
+  citations: AnalysisCitation[];
+  score?: TenderScore;
+  rubricVersion: string;
+  modelVersion: string;
+  knowledgeSnapshot?: string;
+  triggeredBy: string;
+  createdAt: string;
+  completedAt?: string;
+  tokens?: number;
+  estimatedCost?: number;
+  cost?: number;
+}
+
+export interface AnalysisFeedbackInput {
+  verdict: 'worthwhile' | 'not_worthwhile';
+  reason: string;
+}
+
+export interface AnalysisFeedback extends AnalysisFeedbackInput {
+  id: string;
+  analysisId: string;
+  userId: string;
+  createdAt: string;
+}
+
+export interface AnalysisExport {
+  exportId: string;
+  url: string;
+  expiresAt: string;
+}
+
+/**
+ * Deliberately excludes contact/phone/overlay/private fields. Only this business
+ * whitelist can cross the main-process boundary for a shared opportunity.
+ */
+export interface SharedOpportunityRequest {
+  title: string;
+  buyer?: string;
+  region?: string;
+  category?: string;
+  budget?: Money;
+  deadline?: string;
+  description?: string;
+  sourceUrl?: string;
+  uploadIds?: string[];
+}
+
+export type SharedOpportunityInput = SharedOpportunityRequest;
+
+export interface SharedOpportunityResult {
+  opportunityId: string;
+  tenderId: string;
+  privacy: 'team';
+}
+
+export interface UploadAttachmentInput {
+  filename: string;
+  contentType: string;
+  bytes: Uint8Array;
+}
+
+export interface UploadAttachmentResult {
+  uploadId: string;
+  fileId: string;
+  url?: string;
+}
+
+export interface NewsItem {
+  id: string;
+  category: string;
+  title: string;
+  summary: string;
+  url: string;
+  publishedAt: string;
+  source: string;
+}
+
+export interface SourceHealth {
+  id: string;
+  name: string;
+  status: 'healthy' | 'degraded' | 'failing';
+  lastSuccessAt?: string;
+  lastFailureAt?: string;
+  failureReason?: string;
+  nextRetryAt?: string;
+}
+
+export interface Usage {
+  periodStart: string;
+  periodEnd: string;
+  resetAt: string;
+  budget: Money;
+  used: Money;
+  remaining: Money;
+  todayTokens: number;
+  cacheHitRate: number;
+  automaticUsage: { used: number; limit: number };
+  perTender: Array<{ tenderId: string; tokens: number; cost: Money }>;
+  perUser?: Array<{ userId: string; tokens: number; cost: Money }>;
+}
+
+export interface CurrentUser {
+  userId: string;
+  displayName: string;
+  tenantId: string;
+  roles: Array<'sales' | 'admin'>;
+  permissions: string[];
+}
+
+export interface Digest {
+  generatedAt: string;
+  newTenders: Tender[];
+  strongMatches: Tender[];
+  deadlineSoon: Tender[];
+  analyzed: Tender[];
+}
+
+export interface ProductCard {
+  id: string;
+  type: 'product' | 'qualification' | 'case' | 'network';
+  title: string;
+  summary: string;
+  attributes: Record<string, string>;
+}
+
+export interface TenantConfig {
+  tenantId: string;
+  knowledgeDatasetIds: string[];
+  budget?: Money;
+  automaticAnalysis: {
+    enabled: boolean;
+    dailyLimit: number;
+  };
+  features: Record<string, boolean>;
+}
