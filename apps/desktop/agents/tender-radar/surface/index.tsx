@@ -3,13 +3,13 @@ import type { AgentSurfaceProps } from '../../../src/surface/contract.js';
 import { useAgentSession } from '../../../src/surface/use-agent-session.js';
 import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
 import { TenderRadarError } from '@sparkii/connectors/src/tender-radar/index.js';
-import type { Analysis, AnalysisProgress, CurrentUser, NewsItem, SourceHealth, Tender, TenantConfig, Usage } from '@sparkii/connectors';
+import type { Analysis, AnalysisProgress, NewsItem, Tender, Usage } from '@sparkii/connectors';
 import { Icon } from './components/icons.js';
 import { RadarList } from './components/radar-list.js';
 import { RadarDetail, type DetailActions } from './components/radar-detail.js';
 import { RadarChat } from './components/radar-chat.js';
-import { ConfirmModal, ManualDrawer, SettingsDrawer, Ticker, type ManualInput, type SettingsTab } from './components/radar-forms.js';
-import { SERVICE, messageOf, platformApi, RadarApi, type ConnectorSaveInput } from './api-client.js';
+import { ConfirmModal, ManualDrawer, Ticker, type ManualInput } from './components/radar-forms.js';
+import { SERVICE, messageOf, platformApi, RadarApi } from './api-client.js';
 import { PersonalStore } from './personal-store.js';
 import { DEFAULT_FILTERS, LOCAL_STATUS_NAMES, buildContextPack, buildModelPrompt, containsContactData, filterOpportunities, isPrivate, localExport, parseAnnouncementLocally, redactContactData, scoreLocally, teamAttachments, type Filters, type LocalAttachment, type LocalFollowUpStatus, type Opportunity, type PersonalNote, type PrivacyFlags, type PrivateOpportunity } from './model.js';
 import { privacyTransition } from './privacy-session.js';
@@ -69,14 +69,6 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [modeLabel, setModeLabel] = useState<'mock' | 'live' | null>(null);
   const [news, setNews] = useState<NewsItem[]>([]);
   const [usage, setUsage] = useState<Usage | null>(null);
-  const [tenantConfig, setTenantConfig] = useState<TenantConfig | null>(null);
-  const [settingsSaving, setSettingsSaving] = useState(false);
-  const [me, setMe] = useState<CurrentUser | null>(null);
-  const [sources, setSources] = useState<SourceHealth[]>([]);
-  const [settings, setSettings] = useState<{ tab: SettingsTab; open: boolean }>({ tab: 'sources', open: false });
-  const [settingsLoading, setSettingsLoading] = useState(false);
-  const [settingsError, setSettingsError] = useState<string | null>(null);
-  const [connectorConfig, setConnectorConfig] = useState<RadarApi['config']>(null);
   const [manualOpen, setManualOpen] = useState(false);
   const [modal, setModal] = useState<ModalState>(null);
   const [busy, setBusy] = useState(false);
@@ -91,9 +83,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const privacyChangingRef = useRef(false);
   const privacyRevisionRef = useRef(0);
   const privacyBlockedRef = useRef(false);
-  const [privacyBlocked, setPrivacyBlocked] = useState(false);
   useEffect(() => { privacyRef.current = privacy; }, [privacy]);
-  const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [newsItem, setNewsItem] = useState<NewsItem | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const mounted = useRef(true);
@@ -101,47 +91,10 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
 
   const loadSettings = useCallback(async () => {
     const client = apiRef.current.client;
-    setSettingsLoading(true); setSettingsError(null);
-    try {
-      const [nextMe, nextUsage, nextSources, nextNews, nextConfig] = await Promise.all([client.getMe(), client.getUsage(), client.getSourceHealth(), client.listNews(), client.getTenantConfig()]);
-      if (!mounted.current) return;
-      setMe(nextMe); setUsage(nextUsage); setSources(nextSources); setNews(nextNews); setTenantConfig(nextConfig);
-    } catch (reason) { if (mounted.current) setSettingsError(messageOf(reason)); }
-    finally { if (mounted.current) setSettingsLoading(false); }
+    const result = await Promise.all([client.getUsage(), client.listNews()]).catch(() => null);
+    if (!result || !mounted.current) return;
+    setUsage(result[0]); setNews(result[1]);
   }, []);
-  const saveAutomaticAnalysis = async (enabled: boolean) => {
-    if (!tenantConfig || !me?.roles.includes('admin') || settingsSaving) return;
-    setSettingsSaving(true); setSettingsError(null);
-    try {
-      const updated = await apiRef.current.client.updateTenantConfig({
-        ...tenantConfig,
-        automaticAnalysis: { ...tenantConfig.automaticAnalysis, enabled },
-      }, { idempotencyKey: id('tenant-config') });
-      setTenantConfig(updated);
-      setNotice(enabled ? '自动详评已开启' : '自动详评已关闭');
-    } catch (reason) {
-      if (mounted.current) setSettingsError(messageOf(reason));
-    } finally {
-      if (mounted.current) setSettingsSaving(false);
-    }
-  };
-  const saveServiceConfig = async (input: ConnectorSaveInput) => {
-    if (settingsSaving) return;
-    setSettingsSaving(true); setSettingsError(null);
-    try {
-      const sessionId = effectiveSessionId ?? await ensureSession();
-      await apiRef.current.saveConfig(input, sessionId ?? undefined);
-      if (!mounted.current) return;
-      setModeLabel(apiRef.current.mode); setConnectorConfig(apiRef.current.config);
-      setNotice('连接配置已保存');
-      await load();
-      if (mounted.current) await loadSettings();
-    } catch (reason) {
-      if (mounted.current) setSettingsError(messageOf(reason));
-    } finally {
-      if (mounted.current) setSettingsSaving(false);
-    }
-  };
   const load = useCallback(async () => {
     const privacyRevision = privacyRevisionRef.current;
     setLoading(true); setError(null);
@@ -164,7 +117,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       }
       await apiRef.current.initialize();
       if (!mounted.current) return;
-      setModeLabel(apiRef.current.mode); setConnectorConfig(apiRef.current.config); setOffline(false);
+      setModeLabel(apiRef.current.mode); setOffline(false);
       const response = await apiRef.current.client.listTenders({ limit: 100 });
       if (!mounted.current) return;
       setItems([...storeRef.current.snapshot().manual, ...response.items]);
@@ -503,13 +456,13 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         if (!isolated.ok) throw new Error(isolated.error?.message ?? '会话隔离失败，请勿继续使用旧对话');
       }
       await storeRef.current.commitPrivacy(next, prepared.revision);
-      privacyBlockedRef.current = false; setPrivacyBlocked(false);
+      privacyBlockedRef.current = false;
       if (transition.isolated || recoverFromBlock) await ensureSession();
     } catch (reason) {
       if (!persisted) {
         privacyRef.current = previous; setPrivacy(previous);
       } else {
-        privacyBlockedRef.current = true; setPrivacyBlocked(true);
+        privacyBlockedRef.current = true;
       }
       const message = messageOf(reason);
       setDetailError(message);
@@ -581,15 +534,14 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     },
     openBidAvailable: typeof (platformApi() as OpenAgentApi).openAgentWithContext === 'function',
   };
-  return <main className={`tender-radar ${theme === 'dark' ? 'theme-dark' : ''}`} data-testid="tender-radar" data-mode={modeLabel ?? 'unconfigured'}>
-    <header className="radar-topbar"><div className="sync-status"><span className={`sync-dot ${offline ? 'offline' : ''}`} /><span>{loading ? '同步中' : offline ? '离线' : '已同步'}</span></div><div className="topbar-center"><span>招标雷达</span>{modeLabel === 'mock' ? <span className="badge purple" data-testid="mock-badge">Mock 数据</span> : null}</div><div className="topbar-actions"><button className="icon-btn" aria-label="切换主题" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}><Icon name="moon" /></button><button className="icon-btn" aria-label="设置" onClick={() => setSettings({ tab: 'sources', open: true })}><Icon name="settings" /></button></div></header>
+  return <main className="tender-radar" data-testid="tender-radar" data-mode={modeLabel ?? 'unconfigured'}>
+    <header className="radar-topbar"><div className="sync-status"><span className={`sync-dot ${offline ? 'offline' : ''}`} /><span>{loading ? '同步中' : offline ? '离线' : '已同步'}</span></div><div className="topbar-center"><span>招标雷达</span>{modeLabel === 'mock' ? <span className="badge purple" data-testid="mock-badge">Mock 数据</span> : null}</div></header>
     <Ticker news={news} onOpen={setNewsItem} />
     <div className="radar-workspace"><div className="radar-content">
       {view === 'list' || !selected ? <RadarList items={visibleItems} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} /></>}
-    </div><RadarChat item={selected} session={session} open={chatOpen} onToggle={() => setChatOpen(!chatOpen)} onSend={send} onStop={() => { if (effectiveSessionId) void sparkii().abortChat(effectiveSessionId); }} privacy={privacy} onPrivacy={(key, value) => void changePrivacy(key, value)} busy={busy} disabledReason={privacyBlocked ? '隐私设置尚未完成，请刷新后再试' : modeLabel === 'mock' ? 'Mock 模式不调用模型' : undefined} /></div>
+    </div><RadarChat item={selected} session={session} open={chatOpen} onToggle={() => setChatOpen(!chatOpen)} onSend={send} onStop={() => { if (effectiveSessionId) void sparkii().abortChat(effectiveSessionId); }} privacy={privacy} onPrivacy={(key, value) => void changePrivacy(key, value)} busy={busy} disabledReason={modeLabel === 'mock' ? 'Mock 模式不调用模型' : undefined} /></div>
     {notice ? <div className="toast" role="status">{notice}<button aria-label="关闭提示" onClick={() => setNotice(null)}><Icon name="close" size={12} /></button></div> : null}
     <ManualDrawer open={manualOpen} onClose={() => setManualOpen(false)} onSave={saveManual} onRecognize={recognize} privateModelAllowed={privacy.privateModelAllowed} busy={busy} />
-    {settings.open ? <SettingsDrawer tab={settings.tab} setTab={(tab) => setSettings({ tab, open: true })} onClose={() => setSettings((value) => ({ ...value, open: false }))} me={me} usage={usage} tenantConfig={tenantConfig} connectorConfig={connectorConfig} items={items} sources={sources} news={news} loading={settingsLoading} saving={settingsSaving} error={settingsError} onRetry={() => void loadSettings()} onAutomaticAnalysis={(enabled) => void saveAutomaticAnalysis(enabled)} onSaveService={saveServiceConfig} /> : null}
     {modal?.kind === 'generate' ? <ConfirmModal title={modal.item.hasDetail ? '重新生成团队详评' : '生成团队详评'} confirmLabel="确认并生成" busy={busy} onClose={() => setModal(null)} onConfirm={() => void generate(modal.item)}>{modal.quota ? <div className="quota-warning">额度已用完，继续生成可能产生超额费用。</div> : null}<p>预计成本 ¥{modal.cost ?? 2} · 约 1–3 分钟 · 缓存优先</p><p className="form-hint">本次操作将消耗团队详评额度，取消不会发起请求。</p></ConfirmModal> : null}
     {modal?.kind === 'share' ? <ConfirmModal title="共享给团队" confirmLabel="确认共享" busy={busy} onClose={() => setModal(null)} onConfirm={() => void share(modal.item)}><p>{modal.item.title}</p><p className="form-hint"><Icon name="lock" size={11} />联系人、电话和我的补充不会共享</p></ConfirmModal> : null}
     {modal?.kind === 'export' ? <ConfirmModal title="导出简报" confirmLabel="打开导出文件" busy={false} onClose={() => setModal(null)} onConfirm={() => { if (modal.url) window.open(modal.url, '_blank', 'noopener,noreferrer'); setModal(null); }}><p>团队详评导出已就绪。</p></ConfirmModal> : null}

@@ -165,13 +165,6 @@ export class RadarApi {
     this.mode = config.mode; this.configured = true; this.config = config;
     return config.mode;
   }
-  async saveConfig(input: ConnectorSaveInput, sessionId?: string): Promise<void> {
-    if (typeof this.api.connectorSaveConfig !== 'function') throw new TenderRadarError('SERVICE_UNAVAILABLE', '连接器配置暂不可用');
-    const config = await this.api.connectorSaveConfig(SERVICE, input, sessionId);
-    if (!config.ok) throw new TenderRadarError('TRANSPORT_ERROR', typeof config.error === 'string' ? config.error : config.error.message);
-    if (!config.configured) throw new TenderRadarError('SERVICE_UNAVAILABLE', '招标雷达尚未配置');
-    await this.initialize();
-  }
 }
 export function messageOf(error: unknown): string {
   if (error instanceof Error) return error.message;

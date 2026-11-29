@@ -27,6 +27,7 @@ import { SettingsKnowledgePane } from './SettingsKnowledgePane.js';
 import { SettingsMemoryPane } from './SettingsMemoryPane.js';
 import { SettingsDocumentParsePane } from './SettingsDocumentParsePane.js';
 import { SettingsAppearancePane } from './SettingsAppearancePane.js';
+import { SettingsExternalServicesPane } from './SettingsExternalServicesPane.js';
 import { COMPANY_NAME, PRODUCT_NAME, RELEASE_CHANNEL } from '../branding.js';
 import { SettingsUpdatePane } from './SettingsUpdatePane.js';
 import type {
@@ -82,6 +83,9 @@ export interface SettingsApi {
   importUserSkill?: SkillsPaneApi['importUserSkill'];
   uninstallUserSkill?: SkillsPaneApi['uninstallUserSkill'];
   openUserSkillsDir?: SkillsPaneApi['openUserSkillsDir'];
+  connectorGetConfig?: SparkiiApi['connectorGetConfig'];
+  connectorSaveConfig?: SparkiiApi['connectorSaveConfig'];
+  connectorDeleteCredential?: SparkiiApi['connectorDeleteCredential'];
   saveDocumentParseSettings?(partial: { idleMinutes: number; keepResident: boolean }): Promise<{ ok: true }>;
   listDocumentParseModules?(): Promise<Array<{
     id: string;
@@ -138,7 +142,7 @@ export interface SettingsViewProps {
 
 const PANE_GROUPS = [
   { label: '模型与知识', panes: ['llm', 'knowledge', 'memory', 'documentParse'] as const },
-  { label: '运行', panes: ['runtime', 'skills'] as const },
+  { label: '运行', panes: ['runtime', 'skills', 'externalServices'] as const },
   { label: '记录与更新', panes: ['audit', 'update'] as const },
   { label: '偏好与关于', panes: ['appearance', 'about'] as const },
 ];
@@ -153,6 +157,7 @@ const PANE_LABELS: Record<Pane, string> = {
   documentParse: '文档解析',
   runtime: '智能体与运行',
   skills: '技能',
+  externalServices: '外部服务',
   audit: '审计',
   update: '软件更新',
   appearance: '外观',
@@ -674,6 +679,13 @@ export function SettingsView(props: SettingsViewProps) {
       )}
 
       {pane === 'skills' && <SettingsSkillsPane api={api} />}
+
+      {pane === 'externalServices' && (
+        <SettingsExternalServicesPane
+          api={api}
+          onDirtyChange={(dirty) => setChildDirty((prev) => (prev.externalServices === dirty ? prev : { ...prev, externalServices: dirty }))}
+        />
+      )}
 
       {pane === 'appearance' && <SettingsAppearancePane />}
 

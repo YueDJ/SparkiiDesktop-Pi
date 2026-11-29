@@ -167,7 +167,7 @@ describe('Tender Radar surface', () => {
     const view = render(<TenderRadarSurface {...props} radarApi={radar} personalStore={store} />);
     await screen.findByText('我的私有商机');
     await screen.findByTestId('mock-badge');
-    await waitFor(() => expect(transport.requests.some((request) => request.path === '/v1/sources/health')).toBe(true));
+    await waitFor(() => expect(transport.requests.some((request) => request.path === '/v1/usage')).toBe(true));
     const initialRequests = transport.requests.length;
     fireEvent.click(screen.getByText('我的私有商机'));
     await screen.findByRole('heading', { name: '我的私有商机' });
@@ -187,7 +187,7 @@ describe('Tender Radar surface', () => {
     await store.addManual(privateItem);
     render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     await screen.findByText('我的私有商机');
-    await waitFor(() => expect(transport.requests.some((request) => request.path === '/v1/sources/health')).toBe(true));
+    await waitFor(() => expect(transport.requests.some((request) => request.path === '/v1/usage')).toBe(true));
     const initialRequests = transport.requests.length;
     fireEvent.click(screen.getByText('我的私有商机'));
     await screen.findByRole('heading', { name: '我的私有商机' });
@@ -206,7 +206,7 @@ describe('Tender Radar surface', () => {
     await store.setNotes(privateItem.id, [{ id: 'note-export', tenderId: privateItem.id, text: '私人批注不能导出', createdAt: '', basedOn: 0 }]);
     render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     await screen.findByText('我的私有商机');
-    await waitFor(() => expect(transport.requests.some((request) => request.path === '/v1/sources/health')).toBe(true));
+    await waitFor(() => expect(transport.requests.some((request) => request.path === '/v1/usage')).toBe(true));
     const initialRequests = transport.requests.length;
     fireEvent.click(screen.getByText('我的私有商机'));
     await screen.findByRole('heading', { name: '我的私有商机' });
@@ -598,57 +598,37 @@ describe('Tender Radar surface', () => {
     expect(container.querySelectorAll('.tender-table tbody tr').length).toBeLessThan(30);
   });
 
-  it('shows per-tender cost and lets only server admins update automatic analysis', async () => {
-    const transport = new TenderRadarMockTransport({ admin: true });
-    const { store } = memoryStore();
-    render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
-    await screen.findByTestId('mock-badge');
-    fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    fireEvent.click(await screen.findByRole('button', { name: '预算' }));
-    const toggle = await screen.findByRole('switch', { name: '自动详评' }) as HTMLInputElement;
-    expect(toggle.disabled).toBe(false);
-    expect(screen.getByText('每条标成本')).toBeTruthy();
-    expect(screen.getByText('12,000 tokens')).toBeTruthy();
-    expect(screen.getByRole('heading', { name: '每条标成本' }).closest('section')?.textContent).toContain('¥ 12');
-    expect(screen.getByText(/2026-12-01 重置/)).toBeTruthy();
-    fireEvent.click(toggle);
-    await waitFor(() => expect(transport.requests.some((request) => request.method === 'PUT' && request.path === '/v1/config/tenant')).toBe(true));
-    const update = transport.requests.find((request) => request.method === 'PUT' && request.path === '/v1/config/tenant');
-    expect(update?.json).toMatchObject({ automaticAnalysis: { enabled: true, dailyLimit: 10 } });
-    expect(update?.idempotencyKey).toBeTruthy();
-    await waitFor(() => expect(toggle.checked).toBe(true));
-  });
-
-  it('keeps automatic analysis read-only for sales and sends no tenant write', async () => {
-    const transport = new TenderRadarMockTransport();
-    const { store } = memoryStore();
-    render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
-    await screen.findByTestId('mock-badge');
-    fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    fireEvent.click(await screen.findByRole('button', { name: '预算' }));
-    const toggle = await screen.findByRole('switch', { name: '自动详评' }) as HTMLInputElement;
-    expect(toggle.disabled).toBe(true);
-    expect(toggle.checked).toBe(false);
-    fireEvent.click(toggle);
-    expect(transport.requests.some((request) => request.method === 'PUT')).toBe(false);
-  });
-
-  it('saves live connector settings without retaining the token in the form', async () => {
+  it('has no local theme toggle or settings drawer; service config lives in system settings', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
     const sparkii = mockWindow();
     render(<TenderRadarSurface {...props} radarApi={new RadarApi(sparkii, transport)} personalStore={store} />);
     await screen.findByTestId('mock-badge');
-    await waitFor(() => expect(sparkii.createSession).toHaveBeenCalledTimes(1));
-    fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    fireEvent.change(await screen.findByLabelText('模式'), { target: { value: 'live' } });
-    fireEvent.change(screen.getByLabelText('服务地址'), { target: { value: 'https://radar.example.test' } });
-    fireEvent.change(screen.getByLabelText('租户兑换凭据'), { target: { value: 'secret-token' } });
-    fireEvent.click(screen.getByRole('button', { name: '保存连接' }));
-    await waitFor(() => expect(sparkii.connectorSaveConfig).toHaveBeenCalledWith('tender-radar', {
-      mode: 'live', baseUrl: 'https://radar.example.test', timeoutMs: 30000, token: 'secret-token',
-    }, 'session-1'));
-    expect((screen.getByLabelText('租户兑换凭据') as HTMLInputElement).value).toBe('');
+    expect(screen.queryByRole('button', { name: '切换主题' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '设置' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '设置' })).toBeNull();
+    expect(sparkii.connectorSaveConfig).not.toHaveBeenCalled();
+  });
+
+  it('follows the global html.dark theme instead of a local theme class', async () => {
+    const transport = new TenderRadarMockTransport();
+    const { store } = memoryStore();
+    document.documentElement.classList.add('dark');
+    try {
+      render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+      await screen.findByTestId('mock-badge');
+      const main = screen.getByTestId('tender-radar');
+      expect(main.classList.contains('theme-dark')).toBe(false);
+      expect(document.documentElement.classList.contains('dark')).toBe(true);
+    } finally {
+      document.documentElement.classList.remove('dark');
+    }
+  });
+
+  it('binds the dark palette to the global html.dark selector', () => {
+    const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', 'agents/tender-radar/surface/radar.css'), 'utf8');
+    expect(css).toContain('html.dark .tender-radar{');
+    expect(css).not.toContain('.theme-dark');
   });
   it('declares the three prototype container breakpoints and no viewport width dependency', () => {
     const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', 'agents/tender-radar/surface/radar.css'), 'utf8');

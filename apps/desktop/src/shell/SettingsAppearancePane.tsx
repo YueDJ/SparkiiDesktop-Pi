@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { SelectMenu, SettingsPageHeader, SettingsRow, SettingsSection } from '@sparkii/ui';
 import { readSavedTheme, setTheme } from './theme.js';
 
-/** 主题是即时生效的本机偏好：与顶栏开关共用同一份 localStorage 与 dark class。 */
 export function SettingsAppearancePane() {
   const [theme, setThemeState] = useState<'light' | 'dark'>(() => readSavedTheme());
 
