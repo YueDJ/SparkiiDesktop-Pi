@@ -7779,3 +7779,43 @@ describe('approval execution canonical race regressions', () => {
   );
 });
 
+describe('window teardown', () => {
+  it('releases sender-owned services using the id captured before webContents is destroyed', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+
+    const closedHandlers: Array<() => void> = [];
+    let destroyed = false;
+    const webContents = { id: 42, send: vi.fn() };
+    const win = {
+      on: (event: string, handler: () => void) => {
+        if (event === 'closed') closedHandlers.push(handler);
+      },
+      isDestroyed: () => destroyed,
+      get webContents() {
+        if (destroyed) throw new Error('Object has been destroyed');
+        return webContents;
+      },
+    };
+
+    const rt = await makeRuntime({
+      dataDir,
+      piAgentDir,
+      client: new FakeHandle(),
+      getWindow: () => win,
+    });
+    const closeSender = vi.fn();
+    const closeOwner = vi.fn();
+    (rt as any).agentDataSessions = { closeSender };
+    (rt as any).externalServices = { closeOwner, unsubscribe: vi.fn() };
+
+    expect(closedHandlers).toHaveLength(1);
+    destroyed = true;
+    expect(() => closedHandlers[0]()).not.toThrow();
+    expect(closeSender).toHaveBeenCalledWith(42);
+    expect(closeOwner).toHaveBeenCalledWith('desktop:tester');
+  });
+});
+

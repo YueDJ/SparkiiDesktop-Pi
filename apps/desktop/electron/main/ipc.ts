@@ -1043,12 +1043,14 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
 
   const win = getWindow();
   if (win) {
+    // 必须在注册时捕获 id：'closed' 触发时 webContents 已销毁，
+    // 回调里再读 win.webContents 会抛 "Object has been destroyed"。
+    const senderId = win.webContents.id;
     const closeWindowServices = (): void => {
-      const id = win.webContents.id;
-      rt.agentDataSessions?.closeSender(id);
+      rt.agentDataSessions?.closeSender(senderId);
       rt.externalServices?.closeOwner(`desktop:${rt.subject.userId}`);
       for (const [subscriptionId, registration] of subscriptionOwners) {
-        if (registration.senderId === id) {
+        if (registration.senderId === senderId) {
           rt.externalServices?.unsubscribe(registration.owner, subscriptionId);
           subscriptionOwners.delete(subscriptionId);
         }

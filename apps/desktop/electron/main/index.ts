@@ -213,7 +213,7 @@ app.whenReady().then(async () => {
     icon: resolveWindowIcon(),
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: join(__dirname, '../preload/index.cjs') },
   });
-  registerIpc(rt, () => win, logger);
+  registerIpc(rt, () => (win && !win.isDestroyed() ? win : null), logger);
   // isUpdating 时该钩子直接放行（不 preventDefault、不二次 quit），避免与更新关机协议抢退出（§7.7 步骤 1）。
   installDocumentParseQuitHook(app, undefined, () => isUpdating.value);
   app.on('before-quit', () => {
