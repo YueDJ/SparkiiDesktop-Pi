@@ -5,6 +5,7 @@ import {
 } from '@sparkii/connectors';
 import { ExternalServiceHub, type ExternalServiceDefinition } from './external-service.js';
 import { createTenderRadarLocalExecutor } from './tender-radar-local-tools.js';
+import { TenderRadarViewSnapshots } from './tender-radar-view-snapshot.js';
 import { createTenderRadarLocalActions } from './tender-radar-local-actions.js';
 import { parseLocalStore } from './tender-radar-personal-store.js';
 import type { Runtime } from './runtime.js';
@@ -222,6 +223,20 @@ export function tenderRadarRemoteExecutor(rt: Runtime): NonNullable<ExternalServ
   };
 }
 
+/** Human labels for the native write-confirmation dialog; raw action ids stay in the audit log. */
+const WRITE_ACTION_LABELS: Record<string, string> = {
+  'analysis.create': '生成团队详评',
+  'analysis.cancel': '取消团队详评',
+  'analysis.export': '导出团队简报',
+  'analysis.feedback': '提交详评反馈',
+  'tender.claim': '认领商机',
+  'tender.release': '取消认领',
+  'tender.status': '更新商机跟进状态',
+  'attachment.upload': '上传附件到团队',
+  'opportunity.share': '共享商机给团队',
+  'tenant.update': '更新租户配置',
+};
+
 export function tenderRadarRendererAction(): NonNullable<ExternalServiceDefinition['rendererAction']> {
   const denied = (code: string, message: string) => ({ ok: false as const, error: { code, message } });
   const object = (value: unknown): Record<string, unknown> | null => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -317,7 +332,13 @@ export function tenderRadarRendererAction(): NonNullable<ExternalServiceDefiniti
       if (request.method !== 'PUT' || request.path !== '/v1/config/tenant' || !json || !exactKeys(json, ['tenantId', 'knowledgeDatasetIds', 'budget', 'automaticAnalysis', 'features'])) return fail('INVALID_ARGS', 'invalid tenant config');
       if (typeof json.tenantId !== 'string' || !Array.isArray(json.knowledgeDatasetIds) || !object(json.automaticAnalysis) || !object(json.features)) return fail('INVALID_ARGS', 'invalid tenant config');
     } else return fail('ACTION_DENIED', 'unknown renderer action');
-    const summary = `${action} ${request.method} ${request.path}`;
+    const label = WRITE_ACTION_LABELS[action] ?? '外部服务写操作';
+    const consequence = action === 'analysis.export' ? '该操作会生成导出文件并记录审计。'
+      : action === 'analysis.cancel' ? '该操作会取消正在生成的团队详评并记录审计。'
+      : action === 'tenant.update' ? '该操作会修改团队级配置并记录审计。'
+      : '该操作会更新团队商机记录并记录审计。';
+    const summary = `${label}${targetTenderId ? `（${targetTenderId}）` : ''}
+${consequence}`;
     if (!await confirm(summary)) return fail('APPROVAL_DENIED', 'user did not approve the action');
     if (targetTenderId) {
       const rechecked = await validateTarget(targetTenderId, `renderer-execute:${action}`);
@@ -418,7 +439,8 @@ export function registerTenderRadarExternalService(hub: ExternalServiceHub, rt: 
       return { userId: rt.subject.userId, roles: [] };
     }
   };
-  const localExecutor = rt.agentData && rt.agentDataSessions ? createTenderRadarLocalExecutor(rt.agentData, rt.agentDataSessions) : undefined;
+  const snapshots = new TenderRadarViewSnapshots();
+  const localExecutor = rt.agentData && rt.agentDataSessions ? createTenderRadarLocalExecutor(rt.agentData, rt.agentDataSessions, snapshots) : undefined;
   const mock = createTenderRadarMockTransport();
   hub.register({
     id: TENDER_RADAR_SERVICE,
@@ -426,7 +448,7 @@ export function registerTenderRadarExternalService(hub: ExternalServiceHub, rt: 
     credentialRequired: true,
     tools: [...TENDER_RADAR_TOOL_DECLARATIONS],
     ...(localExecutor ? { localExecutor } : {}),
-    ...(rt.agentData && rt.agentDataSessions ? { localAction: createTenderRadarLocalActions(rt) } : {}),
+    ...(rt.agentData && rt.agentDataSessions ? { localAction: createTenderRadarLocalActions(rt, snapshots), quietLocalActions: ['view.snapshot', 'view.clear'] } : {}),
     remoteExecutor: tenderRadarRemoteExecutor(rt),
     rendererAction: tenderRadarRendererAction(),
     configRole: 'admin',

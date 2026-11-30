@@ -8,6 +8,7 @@ import { installDocumentParseQuitHook } from './document-parse-quit.js';
 import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
 import { Logger } from './logger.js';
 import { attachRecovery } from './recovery.js';
+import { sweepAttachmentTemp } from './open-attachment.js';
 import { defaultDataDir } from './paths.js';
 import { loadSettings, saveSettings } from './settings.js';
 import { ensureRuntime, runtimeArchivePath, runtimeToolsPath, verifyRuntime } from './runtime-provision.js';
@@ -199,6 +200,10 @@ app.whenReady().then(async () => {
   // never touches normal Agent sessions.
   app.on('before-quit', () => {
     void rt.security?.reviewer.dispose().catch(() => {});
+  });
+  // Plaintext "open in place" copies live in temp for at most the session; sweep on quit.
+  app.on('before-quit', () => {
+    void sweepAttachmentTemp(join(app.getPath('temp'), 'sparkii-attachments'), 0).catch(() => undefined);
   });
   attachRecovery(rt, logger);
   win = new BrowserWindow({

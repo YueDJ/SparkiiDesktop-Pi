@@ -17,7 +17,7 @@ const agentDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'agents', '
 const expectedTools = [
   'tender.search', 'tender.get', 'analysis.get', 'news.list', 'sources.health',
   'knowledge.search', 'tender.generate_analysis', 'tender.claim', 'tender.status', 'tender.feedback',
-  'personal.notes.get', 'personal.notes.save', 'personal.manual.update', 'personal.followup', 'bid.create_project',
+  'personal.notes.get', 'personal.notes.save', 'personal.manual.update', 'personal.followup', 'radar.view.get', 'bid.create_project',
 ];
 
 describe('tender-radar profile registration', () => {

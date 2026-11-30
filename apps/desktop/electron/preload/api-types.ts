@@ -518,6 +518,8 @@ export interface SparkiiApi {
   allocateAutoWorkspace(agentId: string): Promise<{ workspacePath: string }>;
   chooseWorkspace(opts?: { defaultPath?: string }): Promise<{ path?: string }>;
   openWorkspace(path: string): Promise<{ ok: boolean; error?: string }>;
+  /** Write attachment bytes to a temp file with their real name and open them with the OS handler. */
+  openAttachmentFile(args: { name: string; bytes: ArrayBuffer | Uint8Array }): Promise<{ ok: boolean; path?: string; error?: string }>;
   listUserSkills(): Promise<{
     agent: { id: string; name: string } | null;
     skills: Array<{ name: string; description: string; hasScripts: boolean; warnings: string[]; kind?: 'skill' | 'pack'; skillCount?: number }>;

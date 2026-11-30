@@ -8,6 +8,8 @@ import type { AuditStore } from '@sparkii/approval';
 import { AgentDataService, AgentDataSessionRegistry } from '../electron/main/agent-data-service.js';
 import { ExternalServiceHub } from '../electron/main/external-service.js';
 import { createTenderRadarLocalExecutor } from '../electron/main/tender-radar-local-tools.js';
+import { TenderRadarViewSnapshots } from '../electron/main/tender-radar-view-snapshot.js';
+import { createTenderRadarLocalActions } from '../electron/main/tender-radar-local-actions.js';
 
 const bases: string[] = [];
 const OWNER = 'session:local-session';
@@ -35,14 +37,18 @@ function fixture(withExecutor = true) {
     encryptString: (value) => Buffer.from(value),
     decryptString: (value) => value.toString('utf8'),
   }, fetchImpl });
-  const executor = createTenderRadarLocalExecutor(store, sessions);
+  const snapshots = new TenderRadarViewSnapshots();
+  const executor = createTenderRadarLocalExecutor(store, sessions, snapshots);
+  const localAction = createTenderRadarLocalActions({ agentData: store, agentDataSessions: sessions, subject: { userId: 'local-user' } } as never, snapshots);
   hub.register({
     id: TENDER_RADAR_SERVICE, defaultMode: 'live', credentialRequired: true,
     tools: [...TENDER_RADAR_TOOL_DECLARATIONS], targetArgument: 'targetTenderId',
     ...(withExecutor ? { localExecutor: executor } : {}),
+    localAction,
+    quietLocalActions: ['view.snapshot'],
     mockTransport: async () => ({ status: 200, headers: {}, data: {} }),
   });
-  return { base, hub, store, sessions, events, fetchImpl, executor };
+  return { base, hub, store, sessions, events, fetchImpl, executor, snapshots };
 }
 
 async function seed(context: ReturnType<typeof fixture>, extra: Record<string, unknown> = {}) {
@@ -127,5 +133,102 @@ describe('tender-radar main-owned local tools', () => {
     expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'personal.followup', { targetTenderId: 'M-1', status: 'following' }, OWNER))
       .toMatchObject({ ok: false, error: { code: 'LOCAL_TOOL_UNAVAILABLE' } });
     expect(context.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('serves the pushed view snapshot and drops private rows while the switch is closed', async () => {
+    const context = fixture();
+    await seed(context, { privacy: { privateModelAllowed: false, personalContextAllowed: false } });
+    context.snapshots.set('session:local-session', {
+      scope: 'all',
+      filters: { category: '直饮水', q: '' },
+      counts: { visible: 2, total: 2, strong: 1, dueWithin7d: 0, following: 0 },
+      visible: [
+        { id: 'T-1', title: '团队商机', region: '广州', category: '直饮水', score: 86, band: 'strong', hasDetail: true },
+        { id: 'M-1', title: '本地私有机密', region: '深圳', category: '直饮水', score: 70, band: 'follow', hasDetail: false, private: true },
+      ],
+      selected: { id: 'M-1', title: '本地私有机密', region: '深圳', category: '直饮水', hasDetail: false, private: true },
+      ui: { view: 'detail', offline: false, mode: 'mock', chatOpen: true },
+    });
+    const result = await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'radar.view.get', {}, OWNER);
+    expect(result.ok).toBe(true);
+    const data = (result as { data: Record<string, unknown> }).data;
+    expect((data.visible as Array<Record<string, unknown>>).map((row) => row.id)).toEqual(['T-1']);
+    expect(data.selected).toBeNull();
+    expect(data.hiddenPrivateItems).toBe(2);
+    expect(data.privacy).toEqual({ privateModelAllowed: false, personalContextAllowed: false });
+    expect(JSON.stringify(result)).not.toContain('本地私有机密');
+    expect(context.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('includes private rows only after the persisted switch is on and never forwards unknown fields', async () => {
+    const context = fixture();
+    await seed(context);
+    context.snapshots.set('session:local-session', {
+      visible: [{ id: 'M-1', title: '联系王主任 13800138000', region: '深圳', category: '直饮水', hasDetail: false, private: true }],
+      selected: null,
+      notes: [{ text: '不应当出现在快照里' }],
+      extra: 'ignore me',
+    });
+    const result = await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'radar.view.get', {}, OWNER);
+    expect(result.ok).toBe(true);
+    const data = (result as { data: Record<string, unknown> }).data;
+    const visible = data.visible as Array<Record<string, unknown>>;
+    expect(visible).toHaveLength(1);
+    expect(String(visible[0].title)).not.toContain('13800138000');
+    expect(JSON.stringify(result)).not.toContain('不应当出现在快照里');
+    expect(JSON.stringify(result)).not.toContain('ignore me');
+    expect(context.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('reports the surface as not open when no snapshot was pushed', async () => {
+    const context = fixture();
+    await seed(context);
+    expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'radar.view.get', {}, OWNER))
+      .toMatchObject({ ok: true, data: { available: false, reason: 'surface-not-open' } });
+    expect(context.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('round-trips a renderer push through the local action and clears it when privacy tightens', async () => {
+    const context = fixture();
+    await seed(context, { privacy: { privateModelAllowed: true, personalContextAllowed: false } });
+    const pushed = await context.hub.invokeLocalAction('session:local-session', TENDER_RADAR_SERVICE, 'view.snapshot', {
+      snapshot: {
+        scope: 'all',
+        filters: { category: 'all' },
+        counts: { visible: 1, total: 1, strong: 1, dueWithin7d: 0, following: 0 },
+        visible: [{ id: 'T-1', title: '团队商机', region: '广州', category: '直饮水', score: 88, band: 'strong', hasDetail: true }],
+        selected: null,
+        ui: { view: 'list', offline: false, mode: 'live', chatOpen: true },
+      },
+    });
+    expect(pushed.ok, JSON.stringify(pushed)).toBe(true);
+    const read = await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'radar.view.get', {}, OWNER);
+    expect(read.ok, JSON.stringify(read)).toBe(true);
+    expect((read as { data: { visible: Array<{ id: string }> } }).data.visible.map((row) => row.id)).toEqual(['T-1']);
+    // High-frequency projections must not flood the audit log.
+    expect(context.events.some((event) => String(event.action).startsWith('connector.local-action') && JSON.stringify(event).includes('view.snapshot'))).toBe(false);
+    // Tightening either switch drops every projection, not just the private rows.
+    const tightened = await context.hub.invokeLocalAction('session:local-session', TENDER_RADAR_SERVICE, 'personal.privacy.prepare', {
+      privacy: { privateModelAllowed: false, personalContextAllowed: false },
+    });
+    expect(tightened.ok, JSON.stringify(tightened)).toBe(true);
+    expect(context.snapshots.size).toBe(0);
+    expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'radar.view.get', {}, OWNER))
+      .toMatchObject({ ok: true, data: { available: false, reason: 'surface-not-open' } });
+    expect(context.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('treats a row as private when the id is in the local store even if the renderer forgot the flag', async () => {
+    const context = fixture();
+    await seed(context, { privacy: { privateModelAllowed: false, personalContextAllowed: false } });
+    context.snapshots.set('session:local-session', {
+      visible: [{ id: 'M-1', title: '本地商机', region: '深圳', category: '直饮水', hasDetail: false }],
+      selected: null,
+    });
+    const result = await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'radar.view.get', {}, OWNER);
+    const data = (result as { data: { visible: unknown[]; hiddenPrivateItems: number } }).data;
+    expect(data.visible).toHaveLength(0);
+    expect(data.hiddenPrivateItems).toBe(1);
+    expect(JSON.stringify(result)).not.toContain('本地商机');
   });
 });

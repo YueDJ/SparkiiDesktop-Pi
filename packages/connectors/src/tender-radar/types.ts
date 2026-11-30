@@ -104,6 +104,8 @@ export interface TenderListQuery {
 export interface PageInfo {
   cursor?: string;
   hasMore: boolean;
+  /** Optional server-side total for the current query (older servers omit it). */
+  total?: number;
 }
 
 export interface TenderList {

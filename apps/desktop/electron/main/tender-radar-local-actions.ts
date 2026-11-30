@@ -5,6 +5,7 @@ import {
   cleanItem, cleanNotes, cleanCachedTender, createTenderRadarPersonalStore,
   safeLocalId, type LocalItem,
 } from './tender-radar-personal-store.js';
+import type { TenderRadarViewSnapshots } from './tender-radar-view-snapshot.js';
 
 const AGENT_ID = 'tender-radar';
 const fail = (code: string, message: string): ExternalLocalActionResult => ({ ok: false, error: { code, message } });
@@ -25,11 +26,21 @@ function parsePrivacy(value: unknown): { privateModelAllowed: boolean; personalC
   return { privateModelAllowed: flags?.privateModelAllowed === true, personalContextAllowed: flags?.personalContextAllowed === true };
 }
 
-export function createTenderRadarLocalActions(rt: Runtime): NonNullable<import('./external-service.js').ExternalServiceDefinition['localAction']> {
+export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRadarViewSnapshots): NonNullable<import('./external-service.js').ExternalServiceDefinition['localAction']> {
   const personal = rt.agentData ? createTenderRadarPersonalStore(rt.agentData) : undefined;
   return async (owner, action, args) => {
     const principal = principalForOwner(rt, owner);
     if (!personal || !rt.agentData || !principal) return fail('PRINCIPAL_DENIED', 'a registered local principal is required');
+    if (action === 'view.snapshot') {
+      if (!principal.sessionId) return fail('PRINCIPAL_DENIED', 'view snapshots require a desktop session');
+      const result = snapshots.set(`session:${principal.sessionId}`, args.snapshot, principal.principalId);
+      return result.ok ? { ok: true, data: { revision: result.revision } } : { ok: false, error: result.error };
+    }
+    if (action === 'view.clear') {
+      if (!principal.sessionId) return fail('PRINCIPAL_DENIED', 'view snapshots require a desktop session');
+      snapshots.clear(`session:${principal.sessionId}`);
+      return { ok: true, data: { cleared: true } };
+    }
     if (action === 'personal.load') {
       const result = await personal.read(principal);
       return result.ok ? { ok: true, data: result.data } : { ok: false, error: result.result.ok ? { code: 'DENIED', message: 'denied' } : result.result.error! };
@@ -50,6 +61,8 @@ export function createTenderRadarLocalActions(rt: Runtime): NonNullable<import('
           data.privacyState = restricting ? 'revoking' : 'active';
           return { revision, restricting };
         });
+        // Only this desktop user's projections; another window's panel keeps its own.
+        if (result.ok && result.value.restricting) snapshots.clearPrincipal(principal.principalId);
         return result.ok
           ? { ok: true, data: { data: result.data, revision: result.value.revision, restricting: result.value.restricting } }
           : { ok: false, error: result.result.ok ? { code: 'DENIED', message: 'denied' } : result.result.error! };

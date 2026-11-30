@@ -181,6 +181,16 @@ export const TENDER_RADAR_TOOL_DECLARATIONS: readonly ExternalToolDefinition[] =
     host: 'main',
   },
   {
+    // Surface projection, not a radar-service capability: `local` keeps it off the
+    // HTTP transport and main owns both the store and the privacy re-check.
+    name: 'radar.view.get',
+    local: true,
+    description: 'Read what the user currently sees in the tender radar surface: active scope and filters, the first 30 visible tenders (`counts.visible` is the full matching count; `truncated` says rows were cut), the selected tender with its report version, `ageMs`, and the persisted privacy switches. Team rows only unless private context is enabled. Call this before answering anything about "当前/这个商机/列表里/我筛出来的". Returns { available: false, reason } when the radar surface is not open; fall back to tender.search then and say you could not see the screen.',
+    params: { type: 'object', additionalProperties: false, properties: {} },
+    sideEffect: 'read',
+    host: 'main',
+  },
+  {
     name: 'bid.create_project',
     description: 'Validate the team tender target and open bid-writing with the approved tender context.',
     params: target,

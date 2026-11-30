@@ -1,9 +1,9 @@
 roles:
   - name: sales
     pages: [home]
-    tools: [tender.search, tender.get, analysis.get, news.list, sources.health, knowledge.search, tender.generate_analysis, tender.claim, tender.status, tender.feedback, personal.notes.get, personal.notes.save, personal.manual.update, personal.followup, bid.create_project]
+    tools: [tender.search, tender.get, analysis.get, news.list, sources.health, knowledge.search, tender.generate_analysis, tender.claim, tender.status, tender.feedback, personal.notes.get, personal.notes.save, personal.manual.update, personal.followup, radar.view.get, bid.create_project]
     canApprove: [write, high-risk]
   - name: admin
     pages: [home, audit]
-    tools: [tender.search, tender.get, analysis.get, news.list, sources.health, knowledge.search, tender.generate_analysis, tender.claim, tender.status, tender.feedback, personal.notes.get, personal.notes.save, personal.manual.update, personal.followup, bid.create_project]
+    tools: [tender.search, tender.get, analysis.get, news.list, sources.health, knowledge.search, tender.generate_analysis, tender.claim, tender.status, tender.feedback, personal.notes.get, personal.notes.save, personal.manual.update, personal.followup, radar.view.get, bid.create_project]
     canApprove: [write, high-risk]

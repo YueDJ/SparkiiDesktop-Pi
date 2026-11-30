@@ -241,7 +241,7 @@ async function makeRuntime(opts: {
   // 一根进程一根管子：牌子（活 sessionId）由池子持有，acquire/release/rename 改它。
   let boundSessionId: string | null = null;
   let bindingLease = 0;
-  const sessionGeneration = 0;
+  let runtimeGeneration = 0;
   let latestOriginToken: string | undefined;
   const originalSend = opts.client.send;
   opts.client.send = vi.fn(async (command: any) => {
@@ -250,12 +250,12 @@ async function makeRuntime(opts: {
   });
   Object.assign(opts.client, {
     origin: opts.client.origin ?? `test-client-${Math.random().toString(36).slice(2)}`,
-    sessionGeneration: () => sessionGeneration,
+    sessionGeneration: () => runtimeGeneration,
   });
   const requestContext = (cb: (req: any, context: unknown) => unknown) =>
     (req: any, originToken?: string) => cb(req, {
       client: opts.client,
-      sessionGeneration,
+      sessionGeneration: runtimeGeneration,
       originToken: originToken ?? latestOriginToken,
     });
   const slot = {
@@ -322,6 +322,7 @@ async function makeRuntime(opts: {
       setMaxAgents: vi.fn(),
       updateMeta: vi.fn(() => true),
     },
+    __setRuntimeGeneration: (generation: number) => { runtimeGeneration = generation; },
     subject: { userId: 'tester', roles: ['admin'] },
     security: opts.security,
     memory: opts.memory,
@@ -1071,6 +1072,98 @@ describe('ipc provider handlers', () => {
     const out = await read?.({ requestId: 'r1', toolName: 'knowledge.search', args: { query: 'q' } });
     expect(out?.ok).toBe(true);
     expect(retrieveBody?.dataset_ids).toEqual(['law', 'hr']);
+  });
+
+  it('accepts a read whose generation counter skews, because the origin token still fences stale turns', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    await writeFile(join(dataDir, 'settings.json'), JSON.stringify({ rag: { baseUrl: 'http://127.0.0.1:9380' } }), 'utf8');
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const u = String(url);
+      if (u.includes('/datasets')) {
+        return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ code: 0, data: [{ id: 'law', name: '法规' }] }) };
+      }
+      if (u.includes('/retrieval')) {
+        return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ code: 0, data: { chunks: [], doc_aggs: [] } }) };
+      }
+      throw new Error(u);
+    }));
+    const client = { onEvent: vi.fn(() => () => {}), send: async () => ({ success: true }) };
+    const rt = await makeRuntime({
+      dataDir,
+      piAgentDir,
+      client,
+      keyFor: async (id) => (id === 'sparkiirag' ? 'rag-key' : null),
+      profile: {
+        dir: join(dataDir, 'profiles', 'knowledge-qa'),
+        profile: {
+          manifest: { name: 'knowledge-qa', knowledge: { enabled: true, picker: 'session', backend: 'sparkiirag' } },
+          agent: { tools: ['knowledge.search'], prompts: { system: 'test' } },
+        },
+        router: { resolve: () => undefined },
+      },
+    });
+    const sessions = new Map<string, { id: string; profileId: string }>([['s1', { id: 's1', profileId: 'knowledge-qa' }]]);
+    (rt as any).chatSessions.get = (id: string) => sessions.get(id) ?? null;
+    const handlers = await registeredHandlers();
+    expect(await handlers.get('sparkii:promptSession')!(null, 's1', '你好')).toMatchObject({ ok: true });
+    (rt as any).__setRuntimeGeneration(7);
+    const out = await (rt as any).__onConnectorRead?.({ requestId: 'r-skew', toolName: 'knowledge.search', args: { query: 'q' } });
+    expect(JSON.stringify(out)).not.toContain('runtime request is stale');
+    expect(JSON.stringify(out)).not.toContain('unhandled');
+  });
+
+  it('rebinds connector reads when a warm runtime process is lent to another session', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    await writeFile(join(dataDir, 'settings.json'), JSON.stringify({ rag: { baseUrl: 'http://127.0.0.1:9380' } }), 'utf8');
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const u = String(url);
+      if (u.includes('/datasets')) {
+        return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ code: 0, data: [{ id: 'law', name: '法规' }] }) };
+      }
+      if (u.includes('/retrieval')) {
+        return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ code: 0, data: { chunks: [], doc_aggs: [] } }) };
+      }
+      throw new Error(u);
+    }));
+    const client = { onEvent: vi.fn(() => () => {}), send: async () => ({ success: true }) };
+    const rt = await makeRuntime({
+      dataDir,
+      piAgentDir,
+      client,
+      keyFor: async (id) => (id === 'sparkiirag' ? 'rag-key' : null),
+      profile: {
+        dir: join(dataDir, 'profiles', 'knowledge-qa'),
+        profile: {
+          manifest: { name: 'knowledge-qa', knowledge: { enabled: true, picker: 'session', backend: 'sparkiirag' } },
+          agent: { tools: ['knowledge.search'], prompts: { system: 'test' } },
+        },
+        router: { resolve: () => undefined },
+      },
+    });
+    const sessions = new Map<string, { id: string; profileId: string }>([
+      ['s1', { id: 's1', profileId: 'knowledge-qa' }],
+      ['s2', { id: 's2', profileId: 'knowledge-qa' }],
+    ]);
+    (rt as any).chatSessions.get = (id: string) => sessions.get(id) ?? null;
+    (rt as any).chatSessions.create = (rec: { id: string; profileId: string }) => { sessions.set(rec.id, rec); };
+    const handlers = await registeredHandlers();
+    expect(await handlers.get('sparkii:promptSession')!(null, 's1', '你好')).toMatchObject({ ok: true });
+    const firstRead = (rt as any).__onConnectorRead;
+    expect(firstRead).toBeTypeOf('function');
+    // The pool lends the same child process to another session (new lease): the read
+    // bridge must be recaptured, otherwise every read replies with a stale binding.
+    expect(await handlers.get('sparkii:promptSession')!(null, 's2', '你好')).toMatchObject({ ok: true });
+    const rebound = (rt as any).__onConnectorRead;
+    expect(rebound).not.toBe(firstRead);
+    const out = await rebound?.({ requestId: 'r2', toolName: 'knowledge.search', args: { query: 'q' } });
+    expect(JSON.stringify(out)).not.toContain('no longer bound');
+    expect(JSON.stringify(out)).not.toContain('unhandled');
   });
 
   it('empty retrieval returns first then aborts and appends refused knowledge_turn', async () => {

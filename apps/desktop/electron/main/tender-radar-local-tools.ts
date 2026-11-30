@@ -2,18 +2,39 @@ import { randomUUID } from 'node:crypto';
 import { containsContactData, redactContactData, type ToolResult } from '@sparkii/connectors';
 import type { AgentDataPrincipal, AgentDataService, AgentDataSessionRegistry } from './agent-data-service.js';
 import { createTenderRadarPersonalStore, safeLocalId } from './tender-radar-personal-store.js';
+import { sanitizeViewSnapshot, type TenderRadarViewSnapshots } from './tender-radar-view-snapshot.js';
 
 const LOCAL_STATUSES = new Set(['new', 'viewed', 'ignored', 'following']);
 const failure = (code: string, message: string): ToolResult => ({ ok: false, error: { code, message } });
 const text = (value: unknown, max: number): string | undefined => typeof value === 'string' && value.length <= max ? value : undefined;
 
-export function createTenderRadarLocalExecutor(store: AgentDataService, sessions: AgentDataSessionRegistry) {
+export function createTenderRadarLocalExecutor(store: AgentDataService, sessions: AgentDataSessionRegistry, snapshots: TenderRadarViewSnapshots) {
   const personal = createTenderRadarPersonalStore(store);
   const principal = (owner: string): AgentDataPrincipal | undefined => owner.startsWith('session:')
     ? sessions.principalForSession(owner.slice('session:'.length))
     : undefined;
 
   return async (toolName: string, args: Record<string, unknown>, owner: string): Promise<ToolResult | undefined> => {
+    if (toolName === 'radar.view.get') {
+      const viewer = principal(owner);
+      if (!viewer) return failure('PRINCIPAL_DENIED', 'local tools require a registered desktop session');
+      const current = await personal.read(viewer);
+      if (!current.ok) return current.result;
+      const flags = {
+        privateModelAllowed: current.data.privacy?.privateModelAllowed === true,
+        personalContextAllowed: current.data.privacy?.personalContextAllowed === true,
+      };
+      const entry = snapshots.get(owner);
+      // Absence is a *successful* read of the screen state: the connector read path
+      // flattens error codes to CONNECTOR_DENIED, so a code could never reach the model.
+      if (!entry) return { ok: true, data: { available: false, reason: 'surface-not-open', hint: 'the radar surface is not open in this session; use tender.search' } };
+      // Main decides what is private: the renderer's `private` flag is a hint, not
+      // authority. Local manual opportunities are the only independent source.
+      const privateIds = new Set(current.data.manual.map((item) => item.id));
+      const snapshot = sanitizeViewSnapshot(entry.snapshot, flags, { revision: entry.revision, capturedAt: entry.capturedAt }, privateIds);
+      if (!snapshot) return { ok: true, data: { available: false, reason: 'invalid-snapshot', hint: 'use tender.search' } };
+      return { ok: true, data: snapshot };
+    }
     if (!['personal.notes.get', 'personal.notes.save', 'personal.manual.update', 'personal.followup'].includes(toolName)) return undefined;
     const trusted = principal(owner);
     if (!trusted) return failure('PRINCIPAL_DENIED', 'local tools require a registered desktop session');

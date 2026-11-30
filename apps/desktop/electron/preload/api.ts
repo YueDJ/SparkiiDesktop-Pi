@@ -84,6 +84,7 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     allocateAutoWorkspace: (agentId) => invoke('allocateAutoWorkspace', agentId) as Promise<{ workspacePath: string }>,
     chooseWorkspace: (opts) => invoke('chooseWorkspace', opts) as Promise<{ path?: string }>,
     openWorkspace: (path) => invoke('openWorkspace', path) as Promise<{ ok: boolean; error?: string }>,
+    openAttachmentFile: (args) => invoke('openAttachmentFile', args) as ReturnType<SparkiiApi['openAttachmentFile']>,
     listUserSkills: () => invoke('listUserSkills') as ReturnType<SparkiiApi['listUserSkills']>,
     listAgentSkills: (agentId) => invoke('listAgentSkills', agentId) as ReturnType<SparkiiApi['listAgentSkills']>,
     previewUserSkill: (sourceDir) => invoke('previewUserSkill', sourceDir) as ReturnType<SparkiiApi['previewUserSkill']>,

@@ -71,6 +71,7 @@ import type {
 import type { AgentDataPrincipal } from './agent-data-service.js';
 import { promptContextPrefix, stageContextFiles, type ContextFileBytes } from './context-files.js';
 import { DEFAULT_CHOOSE_EXTENSIONS, grantDocumentPath, readGrantedDocumentBytes } from './document-bytes.js';
+import { isTrustedAttachmentSender, writeAttachmentForOpen } from './open-attachment.js';
 import {
   importUserSkill,
   listUserSkills,
@@ -1198,7 +1199,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
   ): TaskOwner | undefined => {
     if (typeof originToken !== 'string' || !originToken.trim()) return undefined;
     const origin = runtimeOrigins.get(originToken);
-    if (!origin || origin.sessionId !== sessionId || origin.client !== client || origin.lease !== lease) return undefined;
+    if (!origin || origin.sessionId !== sessionId || !sameRuntimeClient(origin.client, client) || origin.lease !== lease) return undefined;
     const lifecycle = rt.security?.taskLifecycle;
     if (origin.admission) {
       if (!lifecycle || typeof lifecycle.ownerForAdmission !== 'function') return undefined;
@@ -1378,6 +1379,12 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }
   }
 
+  function sameRuntimeClient(a: { origin?: unknown } | undefined, b: { origin?: unknown } | undefined): boolean {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    return typeof a.origin === 'string' && a.origin.length > 0 && a.origin === b.origin;
+  }
+
   function captureRuntimeBinding(sessionId: string): RuntimeRequestBinding {
     const open = openSessions.get(sessionId);
     const binding = rt.pool.getBinding(sessionId);
@@ -1389,10 +1396,33 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   }
 
   function assertRuntimeRequest(context: PiRuntimeRequestContext, binding: RuntimeRequestBinding): void {
-    if (context.client !== binding.client || context.sessionGeneration !== binding.client.sessionGeneration()) {
+    if (!sameRuntimeClient(context.client, binding.client) || context.sessionGeneration !== binding.client.sessionGeneration()) {
       throw new Error(`session ${binding.sessionId} runtime request is stale`);
     }
     binding.assertBinding();
+  }
+
+  /**
+   * Read-only variant: the client identity and the live binding are hard requirements,
+   * but the child/main generation counters may legitimately skew (they advance on
+   * new_session/switch_session and are recorded from responses on either side).
+   * Stale-turn protection for reads comes from the origin token, which
+   * resolveRuntimeOrigin validates against the current admission.
+   */
+  const generationSkewLogged = new Set<string>();
+  const facadeIdentityLogged = new Set<string>();
+  function assertReadRuntimeRequest(context: PiRuntimeRequestContext, binding: RuntimeRequestBinding): void {
+    if (!sameRuntimeClient(context.client, binding.client)) throw new Error(`session ${binding.sessionId} runtime client changed`);
+    binding.assertBinding();
+    if (context.client !== binding.client && !facadeIdentityLogged.has(binding.sessionId)) {
+      facadeIdentityLogged.add(binding.sessionId);
+      void logger.log({ level: 'info', msg: 'connector read client identity differs but origin matches (pool facade)', ctx: { sessionId: binding.sessionId } });
+    }
+    const live = binding.client.sessionGeneration();
+    if (context.sessionGeneration !== live && !generationSkewLogged.has(binding.sessionId)) {
+      generationSkewLogged.add(binding.sessionId);
+      void logger.log({ level: 'warn', msg: 'connector read generation skew (accepted; origin still enforced)', ctx: { sessionId: binding.sessionId, child: context.sessionGeneration, main: live } });
+    }
   }
 
   function ensureOpenSession(sessionId: string): Promise<OpenSession> {
@@ -1461,6 +1491,11 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       throw error;
     }
     openSessions.set(sessionId, open);
+    // Every open/continuation rebinds the read bridge with the real profile. The pool
+    // acquire hook can only bind once, and for a brand-new session the slot is still
+    // bound to its temp key at that moment — leaving every main-host read tool replying
+    // with UNHANDLED_READ ("unhandled") for the rest of the session.
+    bindConnectorRead(open.slot, rec.profileId);
     return open;
   }
 
@@ -1595,19 +1630,32 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     if (!sessionId) return;
     const captured = captureRuntimeBinding(sessionId);
     const profileId = knownProfileId ?? openSessions.get(sessionId)?.profileId ?? rt.chatSessions.get(sessionId)?.profileId;
-    if (!profileId) return;
+    if (!profileId) {
+      void logger.log({ level: 'warn', msg: 'connector read bridge skipped: profile unknown', ctx: { sessionId } });
+      return;
+    }
+    void logger.log({ level: 'info', msg: 'connector read bridge bound', ctx: { sessionId, profileId } });
     slot.supervisor.onConnectorRead?.(async (req, context): Promise<ConnectorReadResult> => {
-      assertRuntimeRequest(context, captured);
-      const owner = resolveRuntimeOrigin(sessionId, context.originToken, captured.client, captured.lease);
-      if (!owner) return { ok: false, error: { code: 'ORIGIN_REQUIRED', message: 'Connector read origin is missing, stale, or superseded' } };
-      const assertOrigin = (): void => {
-        assertRuntimeRequest(context, captured);
-        assertTaskOwner(sessionId, owner, 'action');
-      };
-      assertOrigin();
-      const result = await handleConnectorRead(req, profileId, sessionId, captured, owner, assertOrigin);
-      assertOrigin();
-      return result;
+      try {
+        assertReadRuntimeRequest(context, captured);
+        const owner = resolveRuntimeOrigin(sessionId, context.originToken, captured.client, captured.lease);
+        if (!owner) return { ok: false, error: { code: 'ORIGIN_REQUIRED', message: 'Connector read origin is missing, stale, or superseded' } };
+        const assertOrigin = (): void => {
+          assertReadRuntimeRequest(context, captured);
+          assertTaskOwner(sessionId, owner, 'action');
+        };
+        assertOrigin();
+        const result = await handleConnectorRead(req, profileId, sessionId, captured, owner, assertOrigin);
+        assertOrigin();
+        return result;
+      } catch (error) {
+        // Without this the supervisor collapses every throw into the opaque
+        // "unhandled" reply and nothing lands in the audit log.
+        const message = error instanceof Error ? error.message : String(error);
+        void logger.log({ level: 'error', msg: 'connector read bridge failed', ctx: { sessionId, profileId, tool: req.toolName, error: message } });
+        void rt.audit.append({ actor: rt.subject.userId, action: 'tool.read.failed', resource: req.toolName, sessionId, decision: 'denied', payloadSummary: message.slice(0, 200) }).catch(() => undefined);
+        return { ok: false, error: { code: 'CONNECTOR_DENIED', message: `connector read failed: ${message}` } };
+      }
     });
   }
 
@@ -1990,6 +2038,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       ensureProcessPipe(open.slot);
       bindProposalRequests(open.slot, sessionId, open.profileId);
       bindRuntimeActions(open.slot, sessionId);
+      bindConnectorRead(open.slot, open.profileId);
       const rec = rt.chatSessions.get(sessionId);
       const settings = await loadSettings(rt.dataDir);
       assertOpenBinding(sessionId, open);
@@ -2115,6 +2164,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       ensureProcessPipe(slot);
       bindProposalRequests(slot, createdSessionId!, profileId);
       bindRuntimeActions(slot, createdSessionId!);
+      bindConnectorRead(slot, profileId);
       return { open: entry, sessionId: createdSessionId, workspacePath };
     } catch (e) {
       if (createdSessionId && createdLease !== undefined) {
@@ -3897,6 +3947,18 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     if (!isKnowledgeBackendId(backend)) return invalidBackendProbeResult(backend);
     return probeKnowledgeConnection(rt, backend, override);
   });
+  ipcMain.handle('sparkii:openAttachmentFile', async (event, args?: { name?: unknown; bytes?: unknown }) => {
+    // Same sender discipline as the other privileged IPC handlers: only the app window
+    // may ask main to write a file and hand it to the OS.
+    const expected = getWindow()?.webContents.id;
+    const sender = senderId(event);
+    if (!isTrustedAttachmentSender(expected, sender)) {
+      await rt.audit.append({ actor: rt.subject.userId, action: 'attachment.open_denied', resource: 'attachment', decision: 'denied' }).catch(() => undefined);
+      return { ok: false, error: 'denied' };
+    }
+    return writeAttachmentForOpen(args ?? {}, join(app.getPath('temp'), 'sparkii-attachments'), (target) => shell.openPath(target));
+  });
+
   ipcMain.handle('sparkii:openRagDocument', async (
     _e,
     args: { backend?: string; datasetId: string; documentId: string; fileName?: string },

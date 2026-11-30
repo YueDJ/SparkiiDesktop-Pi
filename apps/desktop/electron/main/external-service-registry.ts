@@ -14,15 +14,15 @@ export function assembleExternalServices(
     audit: rt.audit,
     safeStorage,
     desktopUser: () => userInfo().username,
-    confirmAction: async (_owner, _serviceId, action, summary) => {
+    confirmAction: async (_owner, _serviceId, _action, summary) => {
       const result = await dialog.showMessageBox({
         type: 'warning',
         buttons: ['取消', '确认'],
         defaultId: 0,
         cancelId: 0,
         noLink: true,
-        message: '确认外部服务写操作',
-        detail: `${summary}\n\n操作类型：${action}`,
+        message: '确认操作',
+        detail: `${summary}\n\n该操作会写入团队数据，并记录到审计。`,
       });
       return result.response === 1;
     },

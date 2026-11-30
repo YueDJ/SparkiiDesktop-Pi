@@ -13,5 +13,6 @@ export const tenderRadarAgentTools: string[] = [
   'personal.notes.save',
   'personal.manual.update',
   'personal.followup',
+  'radar.view.get',
   'bid.create_project',
 ];

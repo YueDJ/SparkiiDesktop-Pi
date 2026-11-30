@@ -50,6 +50,8 @@ export interface ExternalServiceDefinition {
   }): Promise<ToolResult | undefined>;
   /** Typed renderer adapter for main-owned local mutations; it never enters the HTTP transport. */
   localAction?(owner: string, action: string, args: Record<string, unknown>): Promise<ExternalLocalActionResult>;
+  /** High-frequency read projections: successful calls are not audited (failures still are). */
+  quietLocalActions?: readonly string[];
   /** Typed renderer write adapter. Arbitrary non-GET requests are denied without one. */
   rendererAction?(input: {
     owner: string;
@@ -914,7 +916,8 @@ export class ExternalServiceHub {
       requestId = randomUUID();
       const args = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
       const result = await service.localAction(owner, action, args);
-      await this.audit(owner, `local-action.${result.ok ? 'completed' : 'denied'}`, serviceId, result.ok ? 'allowed' : 'denied', { action, requestId }).catch(() => undefined);
+      const quiet = result.ok && (service.quietLocalActions ?? []).includes(action);
+      if (!quiet) await this.audit(owner, `local-action.${result.ok ? 'completed' : 'denied'}`, serviceId, result.ok ? 'allowed' : 'denied', { action, requestId }).catch(() => undefined);
       return result;
     } catch (e) {
       const err = e instanceof ConnectorServiceError ? e : new ConnectorServiceError('LOCAL_ACTION_DENIED', 'local renderer action denied');
