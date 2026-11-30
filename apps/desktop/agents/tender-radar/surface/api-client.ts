@@ -19,6 +19,8 @@ export interface TenderRadarPlatformApi {
   connectorGetConfig?(service: string): Promise<ConnectorConfig>;
   connectorSaveConfig?(service: string, config: ConnectorSaveInput, sessionId?: string): Promise<ConnectorConfig>;
   connectorValidateTarget?(service: string, targetTenderId: string, action?: string, sessionId?: string): Promise<{ ok: boolean; error?: string | { message: string } }>;
+  /** Local (main-side) action, e.g. the view snapshot push from this surface. */
+  connectorLocalAction?(service: string, action: string, args?: Record<string, unknown>, sessionId?: string): Promise<{ ok: boolean; data?: unknown; error?: string | { code?: string; message: string } }>;
   connectorRequest?(service: string, request: (Omit<TenderRadarTransportRequest, 'signal'> & { signalId?: string; action?: string })): Promise<ConnectorResponse>;
   connectorSubscribe?(service: string, request: Omit<TenderRadarTransportRequest, 'signal'>): Promise<{ ok: true; subscriptionId: string } | { ok: false; error: string }>;
   connectorUnsubscribe?(subscriptionId: string): Promise<unknown>;

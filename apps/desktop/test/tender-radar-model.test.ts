@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { TenderRadarClient, TenderRadarMockTransport, type Tender } from '../../../packages/connectors/src/tender-radar/index.js';
-import { buildContextPack, buildModelPrompt, DEFAULT_FILTERS, filterOpportunities, localExport, parseAnnouncementLocally, privateTabs, redactContactData, scoreLocally, type PersonalNote, type PrivateOpportunity } from '../agents/tender-radar/surface/model.js';
+import { buildViewSnapshot, formatWhen, safeFilename, DEFAULT_FILTERS, filterOpportunities, localExport, parseAnnouncementLocally, privateTabs, redactContactData, scoreLocally, type PersonalNote, type PrivateOpportunity } from '../agents/tender-radar/surface/model.js';
 import { privacyTransition } from '../agents/tender-radar/surface/privacy-session.js';
 import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js';
 import { ConnectorTransport, RadarApi } from '../agents/tender-radar/surface/api-client.js';
@@ -26,67 +26,73 @@ describe('Tender Radar privacy and scope', () => {
     expect(filterOpportunities([team, following], { ...DEFAULT_FILTERS, status: 'following' })).toEqual([following]);
     expect(filterOpportunities([team, manual], { ...DEFAULT_FILTERS, status: 'viewed' })).toEqual([]);
   });
-  it('excludes private records from model context by default and redacts contact details', () => {
-    const notes: PersonalNote[] = [{ id: 'n', tenderId: 'T1', text: '联系王主任 13800138000，微信 wang123', createdAt: '', basedOn: 1 }];
-    const pack = buildContextPack({ filters: DEFAULT_FILTERS, items: [team, manual], selectedId: 'M1', notes, privacy: { privateModelAllowed: false, personalContextAllowed: false } });
-    expect(pack.visibleTenderIds).toEqual(['T1']);
-    expect(pack.selectedTenderId).toBeNull();
-    expect(pack.personalOverlaySummary).toBeNull();
-    expect(pack.includePrivateTenders).toBe(false);
-    const prompt = buildModelPrompt('打电话 13900139000', pack);
-    expect(prompt).not.toContain('13900139000');
-    expect(prompt).not.toContain('M1');
+  it('keeps private rows out of the view snapshot by default', () => {
+    const countOf = { visible: 2, total: 2, strong: 1, dueWithin7d: 0, following: 0 };
+    const snapshot = buildViewSnapshot({
+      filters: DEFAULT_FILTERS, items: [team, manual], visible: [team, manual], selected: manual, counts: countOf,
+      privacy: { privateModelAllowed: false, personalContextAllowed: false },
+      ui: { view: 'list', offline: false, mode: 'live', chatOpen: false },
+    });
+    expect(snapshot.visible.map((row) => row.id)).toEqual(['T1']);
+    expect(snapshot.selected).toBeNull();
+    expect(snapshot.privacy).toEqual({ privateModelAllowed: false, personalContextAllowed: false });
+    expect(JSON.stringify(snapshot)).not.toContain('M1');
     expect(redactContactData('联系人：王主任；手机 010-12345678')).not.toMatch(/王主任|12345678/);
   });
-  it('minimizes private list summaries while allowing selected details when enabled', () => {
+  it('includes a private selection only when the switch is on and never ships notes or descriptions', () => {
     const detailed: PrivateOpportunity = {
       ...manual, buyer: '私人采购单位', description: '私人描述', sourceUrl: 'https://private.example/source',
-      budget: 123456, status: 'following', score: { total: 99 },
+      budget: 123456, status: 'following', score: { total: 99 } as never,
     };
-    const pack = buildContextPack({
-      filters: DEFAULT_FILTERS, items: [detailed], selectedId: 'M1', notes: [],
+    const snapshot = buildViewSnapshot({
+      filters: DEFAULT_FILTERS, items: [detailed], visible: [detailed], selected: detailed,
+      counts: { visible: 1, total: 1, strong: 0, dueWithin7d: 0, following: 1 },
       privacy: { privateModelAllowed: true, personalContextAllowed: true },
+      selectedDetail: { analysisVersion: 2, attachments: 1 },
+      ui: { view: 'detail', offline: false, mode: 'live', chatOpen: true, detailError: '链接 13800138000 失败' },
     });
-    expect(pack.visibleTenderIds).toEqual(['M1']);
-    expect(pack).not.toHaveProperty('visibleOpportunitySummaries');
-    expect(pack.selectedOpportunity).toMatchObject({
-      id: 'M1', title: '我的商机', buyer: '私人采购单位', description: '私人描述',
-      sourceUrl: 'https://private.example/source', budget: 123456, status: 'following', score: { total: 99 },
-    });
-    expect(JSON.stringify(pack.visibleTenderIds)).not.toContain('私人采购单位');
-    expect(JSON.stringify(pack.visibleTenderIds)).not.toContain('私人描述');
-    expect(JSON.stringify(pack.visibleTenderIds)).not.toContain('private.example');
-    expect(buildModelPrompt('这个商机的需求是什么', pack)).toContain('私人描述');
+    expect(snapshot.visible.map((row) => row.id)).toEqual(['M1']);
+    expect(snapshot.selected).toMatchObject({ id: 'M1', title: '我的商机', buyer: '私人采购单位', budget: 123456, analysisVersion: 2 });
+    expect(snapshot.selected).not.toHaveProperty('description');
+    expect(snapshot.selected).not.toHaveProperty('sourceUrl');
+    expect(JSON.stringify(snapshot)).not.toContain('私人描述');
+    expect(JSON.stringify(snapshot)).not.toContain('private.example');
+    expect(JSON.stringify(snapshot)).not.toContain('13800138000');
   });
-  it('allows personal notes only through the separate switch and still strips contacts', () => {
-    const notes: PersonalNote[] = [{ id: 'n', tenderId: 'T1', text: '电话 13800138000，先确认资质', createdAt: '', basedOn: 1 }];
-    const pack = buildContextPack({ filters: DEFAULT_FILTERS, items: [team], selectedId: 'T1', notes, privacy: { privateModelAllowed: false, personalContextAllowed: true } });
-    expect(pack.personalOverlaySummary).toEqual(['[已移除联系资料]，先确认资质']);
+  it('caps the renderer payload at 60 rows so main can trim to 30', () => {
+    const many = Array.from({ length: 80 }, (_, index) => ({ ...team, id: `T-${index}`, title: `商机 ${index}` }));
+    const snapshot = buildViewSnapshot({
+      filters: DEFAULT_FILTERS, items: many, visible: many, selected: null,
+      counts: { visible: 80, total: 80, strong: 0, dueWithin7d: 0, following: 0 },
+      privacy: { privateModelAllowed: false, personalContextAllowed: false },
+      ui: { view: 'list', offline: false, mode: 'live', chatOpen: false },
+    });
+    expect(snapshot.visible).toHaveLength(60);
+    expect(snapshot.counts.visible).toBe(80);
+  });
+  it('keeps unselected team list content out of the snapshot beyond its factual projection', () => {
+    const unselected = { ...team, id: 'T-2', title: '未选中机密标题', buyer: '未选中采购人', summary: '未选中完整摘要' };
+    const snapshot = buildViewSnapshot({
+      filters: DEFAULT_FILTERS, items: [team, unselected], visible: [team, unselected], selected: team,
+      counts: { visible: 2, total: 2, strong: 0, dueWithin7d: 0, following: 0 },
+      privacy: { privateModelAllowed: false, personalContextAllowed: false },
+      ui: { view: 'list', offline: false, mode: 'live', chatOpen: false },
+    });
+    expect(JSON.stringify(snapshot)).not.toContain('未选中完整摘要');
+  });
+  it('formats timestamps and sanitizes download names for the current locale', () => {
+    const now = Date.parse('2026-11-30T10:00:00+08:00');
+    expect(formatWhen('2026-11-30T09:30:00+08:00', now)).toBe('今天 09:30');
+    expect(formatWhen('2026-11-29T18:05:00+08:00', now)).toBe('昨天 18:05');
+    expect(formatWhen('2026-11-01T08:00:00+08:00', now)).toBe('11-01 08:00');
+    expect(safeFilename('某集团：净水/采购*合同?.txt')).toBe('某集团：净水 采购 合同 .txt');
+    expect(safeFilename('a:b/c*d?e|f.txt')).toBe('a b c d e f.txt');
+    expect(safeFilename('  ...  ')).toBe('下载');
   });
   it('rotates and isolates a session when either privacy gate closes', () => {
     expect(privacyTransition({ privateModelAllowed: true, personalContextAllowed: false }, { privateModelAllowed: false, personalContextAllowed: false }, true)).toEqual({ isolated: true, next: { privateModelAllowed: false, personalContextAllowed: false }, clearPromptContext: true });
     expect(privacyTransition({ privateModelAllowed: false, personalContextAllowed: true }, { privateModelAllowed: false, personalContextAllowed: false }, true).isolated).toBe(true);
     expect(privacyTransition({ privateModelAllowed: false, personalContextAllowed: false }, { privateModelAllowed: true, personalContextAllowed: false }, true).isolated).toBe(false);
-  });
-  it('includes usable team facts in the model pack and redacts all free text', () => {
-    const contactLeak = { ...team, summary: '采购说明，联系王主任 13800138000' };
-    const pack = buildContextPack({ filters: DEFAULT_FILTERS, items: [contactLeak], selectedId: 'T1', notes: [], privacy: { privateModelAllowed: false, personalContextAllowed: false } });
-    expect(pack.selectedOpportunity).toMatchObject({ id: 'T1', title: '团队直饮水', score: { total: 85 } });
-    const prompt = buildModelPrompt('解释匹配度', pack);
-    expect(prompt).toContain('团队直饮水');
-    expect(prompt).toContain('85');
-    expect(prompt).not.toContain('13800138000');
-    expect(prompt).not.toContain('王主任');
-  });
-  it('keeps unselected team list content out of the model prompt', () => {
-    const unselected = { ...team, id: 'T-2', title: '未选中机密标题', buyer: '未选中采购人', summary: '未选中完整摘要' };
-    const pack = buildContextPack({ filters: DEFAULT_FILTERS, items: [team, unselected], selectedId: 'T1', notes: [], privacy: { privateModelAllowed: false, personalContextAllowed: false } });
-    const prompt = buildModelPrompt('列表里有什么', pack);
-    expect(pack.visibleTenderIds).toEqual(['T1', 'T-2']);
-    expect(prompt).toContain('T-2');
-    expect(prompt).not.toContain('未选中机密标题');
-    expect(prompt).not.toContain('未选中采购人');
-    expect(prompt).not.toContain('未选中完整摘要');
   });
   it('normalizes malformed renderer store payloads without retaining crash-prone entries', async () => {
     const store = new PersonalStore({

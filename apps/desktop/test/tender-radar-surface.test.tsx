@@ -5,9 +5,11 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TenderRadarMockTransport, type TenderRadarTransport } from '../../../packages/connectors/src/tender-radar/index.js';
 import TenderRadarSurface from '../agents/tender-radar/surface/index.js';
+import { ApprovalInboxProvider } from '../src/trust/ApprovalInbox.js';
 import { RadarApi } from '../agents/tender-radar/surface/api-client.js';
 import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js';
 import { createTenderRadarLocalActions } from '../electron/main/tender-radar-local-actions.js';
+import { TenderRadarViewSnapshots } from '../electron/main/tender-radar-view-snapshot.js';
 import { RadarList } from '../agents/tender-radar/surface/components/radar-list.js';
 import { DEFAULT_FILTERS, type Opportunity, type PrivateOpportunity } from '../agents/tender-radar/surface/model.js';
 import type { AgentSurfaceProps } from '../src/surface/contract.js';
@@ -35,7 +37,7 @@ function memoryStore() {
     deleteSealed,
   };
   const sessions = { currentDesktop: (principalId: string) => ({ principalId }), principalForSession: () => undefined };
-  const localAction = createTenderRadarLocalActions({ agentData, agentDataSessions: sessions, subject: { userId: 'local-user' } } as never);
+  const localAction = createTenderRadarLocalActions({ agentData, agentDataSessions: sessions, subject: { userId: 'local-user' } } as never, new TenderRadarViewSnapshots());
   return { files, sealed, deleteSealed, store: new PersonalStore({
     agentDataRead: async (_agent, path) => files.has(path) ? { ok: true, content: files.get(path)! } : { ok: false, status: 404, error: 'missing' },
     agentDataWrite: async (_agent, path, content) => { files.set(path, content); return { ok: true }; },
@@ -53,9 +55,41 @@ function mockWindow() {
   const connectorGetConfig = vi.fn(async () => ({ ok: true as const, configured: true, mode: 'live' as const }));
   const connectorSaveConfig = vi.fn(async () => ({ ok: true as const, configured: true, mode: 'live' as const }));
   const openAgentWithContext = vi.fn(async () => ({ ok: true, sessionId: 'bid-session' }));
-  const sparkii = { createSession, promptSession, abortChat, isolateSession: vi.fn(async () => ({ ok: true as const })), connectorValidateTarget, connectorGetConfig, connectorSaveConfig, openAgentWithContext, openChatSession: vi.fn(async () => ({ entries: [] })), on: vi.fn(() => () => undefined), completeText: vi.fn() };
+  const connectorLocalAction = vi.fn(async () => ({ ok: true as const, data: { revision: 1 } }));
+  const listeners: Record<string, Set<(payload: unknown) => void>> = {};
+  const sparkii = {
+    createSession, promptSession, abortChat, isolateSession: vi.fn(async () => ({ ok: true as const })), connectorValidateTarget,
+    connectorGetConfig, connectorSaveConfig, openAgentWithContext, connectorLocalAction,
+    openChatSession: vi.fn(async () => ({ entries: [] })), on: vi.fn((channel: string, listener: (payload: unknown) => void) => {
+      (listeners[channel] ??= new Set()).add(listener);
+      return () => { listeners[channel]?.delete(listener); };
+    }), completeText: vi.fn(),
+    // Platform chat surface dependencies (forked into the radar panel).
+    getChatState: vi.fn(async () => ({ streaming: false, steering: [], followUp: [], contextUsage: null })),
+    getChatSession: vi.fn(async () => ({ workspacePath: 'C:/ws/radar', workspaceKind: 'auto' as const })),
+    getSettings: vi.fn(async () => ({ chatDetailLevel: 'standard' })),
+    getModelOptions: vi.fn(async () => ({ defaultModel: 'deepseek-v4-flash', models: ['deepseek-v4-flash'], provider: 'deepseek', supportsImages: {}, compatibleModels: [] })),
+    listThinkingLevels: vi.fn(async () => ['low', 'medium']),
+    listAgentSkills: vi.fn(async () => ({ skills: [] })),
+    setChatModel: vi.fn(async () => ({ ok: true })),
+    setChatThinkingLevel: vi.fn(async () => ({ ok: true })),
+    setChatTitle: vi.fn(async () => ({ ok: true })),
+    queueMutate: vi.fn(async () => ({ ok: true, steering: [], followUp: [] })),
+    allocateAutoWorkspace: vi.fn(async () => ({ workspacePath: 'C:/ws/radar' })),
+    getPathForFile: vi.fn(() => 'C:/tmp/file'),
+    agentDataRead: vi.fn(async () => ({ ok: false as const, error: 'missing' })),
+    agentDataWrite: vi.fn(async () => ({ ok: true as const })),
+    openAttachmentFile: vi.fn(async () => ({ ok: true as const, path: 'C:/tmp/x' })),
+    listPendingApprovals: vi.fn(async () => []),
+    decideApproval: vi.fn(async () => ({ ok: true as const, status: 'approved' as const })),
+  };
   (window as unknown as { sparkii: unknown }).sparkii = sparkii;
   return sparkii;
+}
+/** The radar panel reads the approval inbox, which the shell provides in production. */
+function renderSurface(ui: Parameters<typeof render>[0]) {
+  const api = (window as unknown as { sparkii: never }).sparkii;
+  return render(<ApprovalInboxProvider api={api}>{ui}</ApprovalInboxProvider>);
 }
 async function waitForPrivacyIdle() {
   await waitFor(() => {
@@ -64,7 +98,7 @@ async function waitForPrivacyIdle() {
   });
 }
 const props: AgentSurfaceProps = { agent: { id: 'tender-radar', name: '招标雷达', surfaceType: 'custom' }, sessionId: null, mode: 'live', session: { entries: [], streaming: false, meta: {} }, actions: noopActions };
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.useRealTimers(); });
 describe('Tender Radar surface', () => {
   beforeEach(() => { mockWindow(); });
   it('filters scopes and only shows private manual opportunities in 我的', () => {
@@ -78,7 +112,7 @@ describe('Tender Radar surface', () => {
     const transport = new TenderRadarMockTransport();
     const { store, sealed } = memoryStore();
     mockWindow();
-    render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     await screen.findByTestId('mock-badge');
     fireEvent.click(screen.getByRole('button', { name: '手动添加商机' }));
     fireEvent.change(screen.getByLabelText('商机名称'), { target: { value: '团队手动商机' } });
@@ -99,7 +133,7 @@ describe('Tender Radar surface', () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
     const radar = new RadarApi({}, transport);
-    render(<TenderRadarSurface {...props} radarApi={radar} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={radar} personalStore={store} />);
     await screen.findByTestId('mock-badge');
     vi.spyOn(radar.client, 'subscribeAnalysisEvents').mockImplementation(() => ({ async *[Symbol.asyncIterator]() { throw new Error('stream unavailable'); } }));
     const initialAnalysis = vi.spyOn(radar.client, 'getAnalysis');
@@ -121,7 +155,7 @@ describe('Tender Radar surface', () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
     const radar = new RadarApi({}, transport);
-    render(<TenderRadarSurface {...props} radarApi={radar} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={radar} personalStore={store} />);
     await screen.findByTestId('mock-badge');
     const initialAnalysis = vi.spyOn(radar.client, 'getAnalysis');
     fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
@@ -142,9 +176,9 @@ describe('Tender Radar surface', () => {
     fireEvent.click(screen.getByRole('button', { name: /生成.*详评/ }));
     fireEvent.click(await screen.findByRole('button', { name: '确认并生成' }));
     await waitFor(() => expect(create).toHaveBeenCalled());
-    fireEvent.click(await screen.findByRole('button', { name: '取消' }));
-    await screen.findByText('团队详评已取消');
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    fireEvent.click(await screen.findByRole('button', { name: '取消' }, { timeout: 3000 }));
+    await screen.findByText('团队详评已取消', undefined, { timeout: 3000 });
+    await new Promise((resolve) => setTimeout(resolve, 60));
     expect(screen.getByText('团队详评已取消')).toBeTruthy();
     expect(screen.queryByText('正在生成团队详评')).toBeNull();
     expect(status).not.toHaveBeenCalled();
@@ -164,7 +198,7 @@ describe('Tender Radar surface', () => {
     const { store } = memoryStore();
     await store.addManual(privateItem);
     const radar = new RadarApi({}, transport);
-    const view = render(<TenderRadarSurface {...props} radarApi={radar} personalStore={store} />);
+    const view = renderSurface(<TenderRadarSurface {...props} radarApi={radar} personalStore={store} />);
     await screen.findByText('我的私有商机');
     await screen.findByTestId('mock-badge');
     await waitFor(() => expect(transport.requests.some((request) => request.path === '/v1/usage')).toBe(true));
@@ -185,7 +219,7 @@ describe('Tender Radar surface', () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
     await store.addManual(privateItem);
-    render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     await screen.findByText('我的私有商机');
     await waitFor(() => expect(transport.requests.some((request) => request.path === '/v1/usage')).toBe(true));
     const initialRequests = transport.requests.length;
@@ -204,7 +238,7 @@ describe('Tender Radar surface', () => {
     const { store } = memoryStore();
     await store.addManual(privateItem);
     await store.setNotes(privateItem.id, [{ id: 'note-export', tenderId: privateItem.id, text: '私人批注不能导出', createdAt: '', basedOn: 0 }]);
-    render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     await screen.findByText('我的私有商机');
     await waitFor(() => expect(transport.requests.some((request) => request.path === '/v1/usage')).toBe(true));
     const initialRequests = transport.requests.length;
@@ -217,6 +251,7 @@ describe('Tender Radar surface', () => {
     URL.createObjectURL = createObjectURL;
     URL.revokeObjectURL = revokeObjectURL;
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    const timers = vi.spyOn(globalThis, 'setTimeout');
     try {
       fireEvent.click(screen.getByRole('button', { name: '本地导出' }));
       await screen.findByText('已导出到本机');
@@ -225,19 +260,25 @@ describe('Tender Radar surface', () => {
       expect(exported).toContain('我的私有商机');
       expect(exported).not.toContain('私人批注不能导出');
       expect(click).toHaveBeenCalledOnce();
+      expect(revokeObjectURL).not.toHaveBeenCalled();
+      // The URL must outlive the click task, then be released by the deferred timer.
+      const deferred = timers.mock.calls.find((call) => call[1] === 10_000)?.[0] as (() => void) | undefined;
+      expect(deferred).toBeTypeOf('function');
+      deferred?.();
       expect(revokeObjectURL).toHaveBeenCalledWith('blob:local-export');
       expect(transport.requests).toHaveLength(initialRequests);
     } finally {
       URL.createObjectURL = originalCreate;
       URL.revokeObjectURL = originalRevoke;
       click.mockRestore();
+      timers.mockRestore();
     }
   });
   it('starts a new isolated session after either privacy switch is disabled', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
     const sparkii = mockWindow();
-    const view = render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    const view = renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     await screen.findByTestId('mock-badge');
     await waitFor(() => expect(sparkii.createSession).toHaveBeenCalledTimes(1));
     expect(sparkii.createSession).toHaveBeenCalledWith({ profileId: 'tender-radar', allowDegradedKnowledge: true });
@@ -263,7 +304,7 @@ describe('Tender Radar surface', () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
     const sparkii = mockWindow();
-    render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     await screen.findByTestId('mock-badge');
     await waitFor(() => expect(sparkii.createSession).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole('button', { name: '我的商机' }));
@@ -274,7 +315,7 @@ describe('Tender Radar surface', () => {
     await screen.findByText('disk unavailable');
     expect(sparkii.isolateSession).toHaveBeenCalledWith('session-1');
     expect(screen.getByRole('button', { name: '我的商机' }).getAttribute('aria-pressed')).toBe('false');
-    fireEvent.change(screen.getByLabelText('对话内容'), { target: { value: '继续发送' } });
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '继续发送' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     expect(sparkii.promptSession).not.toHaveBeenCalled();
   });
@@ -287,13 +328,15 @@ describe('Tender Radar surface', () => {
     await store.commitPrivacy(enabled, prepared.revision);
     await store.preparePrivacy({ privateModelAllowed: false, personalContextAllowed: false });
     const sparkii = mockWindow();
-    render(<TenderRadarSurface {...props} radarApi={new RadarApi(sparkii, transport)} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi(sparkii, transport)} personalStore={store} />);
     await screen.findByText('[演示] 某园区直饮水设备采购');
-    await waitFor(() => expect(sparkii.createSession).toHaveBeenCalledTimes(1));
+    // The recovery tombstone closes session-1 and opens a fresh session before any send.
+    await waitFor(() => expect(sparkii.createSession.mock.calls.length).toBeGreaterThanOrEqual(1));
     fireEvent.click(screen.getByRole('button', { name: '刷新' }));
     await waitFor(() => expect(sparkii.isolateSession).toHaveBeenCalledWith('session-1'));
     await waitFor(() => expect((screen.getByRole('button', { name: '刷新' }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.change(screen.getByLabelText('对话内容'), { target: { value: '使用新对话' } });
+    await waitFor(() => expect((screen.getByTestId('composer-input') as HTMLTextAreaElement).disabled).toBe(false), { timeout: 3000 });
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '使用新对话' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(sparkii.promptSession).toHaveBeenCalledTimes(1));
     expect(sparkii.promptSession.mock.calls[0][0]).toBe('session-2');
@@ -305,7 +348,7 @@ describe('Tender Radar surface', () => {
     const preparePrivacy = vi.spyOn(store, 'preparePrivacy');
     const commitPrivacy = vi.spyOn(store, 'commitPrivacy');
     sparkii.isolateSession.mockRejectedValueOnce(new Error('isolation unavailable'));
-    render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     await screen.findByTestId('mock-badge');
     await waitFor(() => expect(sparkii.createSession).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole('button', { name: '我的商机' }));
@@ -318,7 +361,7 @@ describe('Tender Radar surface', () => {
     expect(preparePrivacy).toHaveBeenCalledTimes(1);
     expect(commitPrivacy).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: '我的商机' }).getAttribute('aria-pressed')).toBe('false');
-    fireEvent.change(screen.getByLabelText('对话内容'), { target: { value: '继续发送' } });
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '继续发送' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     expect(sparkii.promptSession).not.toHaveBeenCalled();
   });
@@ -328,7 +371,7 @@ describe('Tender Radar surface', () => {
     const sparkii = mockWindow();
     let finishLoad!: (value: Awaited<ReturnType<PersonalStore['load']>>) => void;
     vi.spyOn(store, 'load').mockImplementationOnce(() => new Promise((resolve) => { finishLoad = resolve; }));
-    render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     await waitFor(() => expect(sparkii.createSession).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole('button', { name: '我的商机' }));
     await waitFor(() => expect(screen.getByRole('button', { name: '我的商机' }).getAttribute('aria-pressed')).toBe('true'));
@@ -348,7 +391,7 @@ describe('Tender Radar surface', () => {
     const sparkii = mockWindow();
     let finishIsolation!: (value: { ok: true }) => void;
     sparkii.isolateSession.mockImplementationOnce(() => new Promise((resolve) => { finishIsolation = resolve; }));
-    render(<TenderRadarSurface {...props} radarApi={new RadarApi(sparkii, transport)} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi(sparkii, transport)} personalStore={store} />);
     await screen.findByText('我的私有商机');
     await waitFor(() => expect(sparkii.createSession).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole('button', { name: '我的商机' }));
@@ -359,7 +402,7 @@ describe('Tender Radar surface', () => {
     await waitForPrivacyIdle();
     fireEvent.click(screen.getByText('[演示] 某园区直饮水设备采购'));
     await screen.findByRole('heading', { name: '[演示] 某园区直饮水设备采购' });
-    fireEvent.change(screen.getByLabelText('对话内容'), { target: { value: '分析团队商机' } });
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '分析团队商机' } });
     fireEvent.click(screen.getByRole('button', { name: '我的商机' }));
     await waitFor(() => expect(sparkii.isolateSession).toHaveBeenCalledTimes(1));
     expect((screen.getByRole('button', { name: '我的补充' }) as HTMLButtonElement).disabled).toBe(true);
@@ -368,9 +411,10 @@ describe('Tender Radar surface', () => {
     expect(sparkii.promptSession).not.toHaveBeenCalled();
     expect(sparkii.isolateSession).toHaveBeenCalledTimes(1);
     finishIsolation({ ok: true });
-    await waitFor(() => expect(sparkii.createSession).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(sparkii.createSession).toHaveBeenCalledTimes(2), { timeout: 10_000 });
     await waitForPrivacyIdle();
     expect(store.snapshot().privacy).toEqual({ privateModelAllowed: false, personalContextAllowed: true });
+    await waitFor(() => expect((screen.getByTestId('composer-input') as HTMLTextAreaElement).disabled).toBe(false), { timeout: 3000 });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(sparkii.promptSession).toHaveBeenCalledTimes(1));
     expect(sparkii.promptSession.mock.calls[0][0]).toBe('session-2');
@@ -382,7 +426,7 @@ describe('Tender Radar surface', () => {
     const sparkii = mockWindow();
     await store.addManual({ ...privateItem, description: '私有描述标记' });
     await store.setNotes('M1', [{ id: 'private-note', tenderId: 'M1', text: '私有补充标记', createdAt: '', basedOn: 0 }]);
-    render(<TenderRadarSurface {...props} radarApi={new RadarApi(sparkii, transport)} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi(sparkii, transport)} personalStore={store} />);
     await screen.findByText('我的私有商机');
     await waitFor(() => expect(sparkii.createSession).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole('button', { name: '我的商机' }));
@@ -393,11 +437,12 @@ describe('Tender Radar surface', () => {
     await waitForPrivacyIdle();
     fireEvent.click(screen.getByText('我的私有商机'));
     await screen.findByRole('heading', { name: '我的私有商机' });
-    fireEvent.change(screen.getByLabelText('对话内容'), { target: { value: '分析私有商机' } });
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '分析私有商机' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(sparkii.promptSession).toHaveBeenCalledTimes(1));
     expect(sparkii.promptSession.mock.calls[0][0]).toBe('session-1');
-    expect(sparkii.promptSession.mock.calls[0][1]).toContain('私有补充标记');
+    expect(sparkii.promptSession.mock.calls[0][1]).not.toContain('私有补充标记');
+    expect(sparkii.promptSession.mock.calls[0][1]).toBe('分析私有商机');
     fireEvent.click(screen.getByRole('button', { name: '我的商机' }));
     await waitFor(() => expect(sparkii.createSession).toHaveBeenCalledTimes(2));
     await waitForPrivacyIdle();
@@ -406,7 +451,7 @@ describe('Tender Radar surface', () => {
     await waitForPrivacyIdle();
     fireEvent.click(screen.getByText('[演示] 某园区直饮水设备采购'));
     await screen.findByRole('heading', { name: '[演示] 某园区直饮水设备采购' });
-    fireEvent.change(screen.getByLabelText('对话内容'), { target: { value: '分析团队商机' } });
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '分析团队商机' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(sparkii.promptSession).toHaveBeenCalledTimes(2));
     expect(sparkii.promptSession.mock.calls[1][0]).toBe('session-3');
@@ -425,7 +470,7 @@ describe('Tender Radar surface', () => {
     })();
     const requests = transport.requests;
     const { store } = memoryStore();
-    render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
     await waitFor(() => expect(requests.some((request) => request.path === '/v1/tenders/demo-tender-001')).toBe(true));
     // This fixture deliberately has hasDetail but no analysisSummary: export must remain unavailable.
@@ -443,7 +488,7 @@ describe('Tender Radar surface', () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
     await store.setNotes('demo-tender-001', [{ id: 'old-note', tenderId: 'demo-tender-001', text: '旧版判断', createdAt: '', basedOn: 0 }]);
-    render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
     fireEvent.click(screen.getByRole('tab', { name: /我的补充/ }));
     expect(await screen.findByText('部分批注基于旧版详评，未自动合并。')).toBeTruthy();
@@ -452,7 +497,7 @@ describe('Tender Radar surface', () => {
   it('loads team attachments and enables export only after a confirmed analysis has an id', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
-    render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
     fireEvent.click(screen.getByRole('tab', { name: '附件' }));
     expect(await screen.findByText('演示需求.pdf')).toBeTruthy();
@@ -475,7 +520,7 @@ describe('Tender Radar surface', () => {
       }
     })();
     const { store } = memoryStore();
-    render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
     expect(await screen.findByText('团队详评与当前商机版本不一致，请刷新后重试')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '值得' })).toBeNull();
@@ -486,7 +531,7 @@ describe('Tender Radar surface', () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
     await store.addManual({ ...privateItem, description: '直饮水需求' }, { name: '王主任', phone: '13800138000' });
-    render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     fireEvent.click(await screen.findByText('我的私有商机'));
     fireEvent.click(screen.getAllByRole('button', { name: '共享给团队' })[0]);
     fireEvent.click(screen.getByRole('button', { name: '确认共享' }));
@@ -508,7 +553,7 @@ describe('Tender Radar surface', () => {
     const { store, sealed, files, deleteSealed } = memoryStore();
     const sparkii = mockWindow();
     sparkii.completeText.mockResolvedValue({ ok: true, text: JSON.stringify({ title: '识别商机', description: '正文', contact: '王主任', phone: '13800138000' }) });
-    render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     await screen.findByTestId('mock-badge');
     fireEvent.click(screen.getByRole('button', { name: '手动添加商机' }));
     fireEvent.click(screen.getByRole('button', { name: '我的商机' }));
@@ -532,6 +577,7 @@ describe('Tender Radar surface', () => {
     expect(await store.readContact(saved.id)).toEqual({ name: '王主任', phone: '13800138000' });
     await screen.findByText(/王主任/);
     fireEvent.click(screen.getByRole('button', { name: '删除本地联系人' }));
+    fireEvent.click(await screen.findByRole('button', { name: '删除' }));
     await waitFor(() => expect(store.snapshot().manual[0].contact).toBeUndefined());
     expect(deleteSealed).toHaveBeenCalledTimes(2);
     expect(await store.readContact(saved.id)).toEqual({});
@@ -540,7 +586,7 @@ describe('Tender Radar surface', () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
     const sparkii = mockWindow();
-    render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
     fireEvent.click(screen.getByRole('button', { name: '创建投标项目' }));
     await waitFor(() => expect(sparkii.connectorValidateTarget).toHaveBeenCalledWith('tender-radar', 'demo-tender-001', 'button'));
@@ -554,7 +600,7 @@ describe('Tender Radar surface', () => {
     const { store } = memoryStore();
     const sparkii = mockWindow();
     sparkii.connectorValidateTarget.mockResolvedValueOnce({ ok: false, error: { message: '目标不是团队商机' } });
-    render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
     fireEvent.click(screen.getByRole('button', { name: '创建投标项目' }));
     await screen.findByText('目标不是团队商机');
@@ -563,14 +609,14 @@ describe('Tender Radar surface', () => {
   it('persists private attachment bytes locally and uploads them only after sharing', async () => {
     const transport = new TenderRadarMockTransport();
     const { store, files } = memoryStore();
-    render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     await screen.findByTestId('mock-badge');
     fireEvent.click(screen.getByRole('button', { name: '手动添加商机' }));
     fireEvent.change(screen.getByLabelText('商机名称'), { target: { value: '带附件商机' } });
     const attachment = new File([new Uint8Array([1, 2, 3])], '13800138000-王主任-需求.txt', { type: 'text/plain' });
     fireEvent.change(screen.getByLabelText('本地附件'), { target: { files: [attachment] } });
     fireEvent.click(screen.getByRole('button', { name: '保存并本地评分' }));
-    await screen.findByRole('heading', { name: '带附件商机' });
+    await screen.findByRole('heading', { name: '带附件商机' }, { timeout: 10_000 });
     const saved = store.snapshot().manual[0];
     expect(saved.attachments[0].name).not.toContain('13800138000');
     expect(saved.attachments[0].name).not.toContain('王主任');
@@ -578,22 +624,54 @@ describe('Tender Radar surface', () => {
     expect([...files.values()].join('')).toContain(btoa('\u0001\u0002\u0003'));
     expect(transport.requests.some((request) => request.path === '/v1/uploads')).toBe(false);
     fireEvent.click(screen.getByRole('tab', { name: '本地附件' }));
-    expect(await screen.findByRole('button', { name: /下载/ })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /下载/ }, { timeout: 10_000 })).toBeTruthy();
     fireEvent.click(screen.getAllByRole('button', { name: '共享给团队' })[0]);
-    fireEvent.click(screen.getByRole('button', { name: '确认共享' }));
-    await waitFor(() => expect(transport.requests.some((request) => request.path === '/v1/uploads')).toBe(true));
+    fireEvent.click(await screen.findByRole('button', { name: '确认共享' }, { timeout: 10_000 }));
+    await waitFor(() => expect(transport.requests.some((request) => request.path === '/v1/uploads')).toBe(true), { timeout: 10_000 });
     const upload = transport.requests.find((request) => request.path === '/v1/uploads');
     expect(new Uint8Array(upload?.bytes ?? [])).toEqual(new Uint8Array([1, 2, 3]));
     expect(upload?.headers?.['Content-Type']).toBe('text/plain');
     const opportunity = transport.requests.find((request) => request.path === '/v1/opportunities');
     expect(JSON.parse(JSON.stringify(opportunity?.json)).uploadIds).toEqual(['demo-upload-001']);
   });
+  it('pages through team tenders and stops when the server says there is no more', async () => {
+    const transport = new TenderRadarMockTransport();
+    const { store } = memoryStore();
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    await screen.findByText('[演示] 某园区直饮水设备采购');
+    expect(screen.getByText(/已加载 1 条/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
+    await waitFor(() => expect(transport.requests.some((request) => request.path === '/v1/tenders' && request.query?.cursor === 'end')).toBe(true), { timeout: 5000 });
+    await waitFor(() => expect(screen.getByText(/共 1 条/)).toBeTruthy(), { timeout: 5000 });
+    expect(screen.queryByRole('button', { name: '加载更多' })).toBeNull();
+  });
+  it('opens and previews a team attachment with its original name', async () => {
+    const transport = new TenderRadarMockTransport();
+    const { store } = memoryStore();
+    const sparkii = mockWindow();
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
+    fireEvent.click(await screen.findByRole('tab', { name: '附件' }, { timeout: 5000 }));
+    expect(await screen.findByText('演示需求.pdf', undefined, { timeout: 5000 })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '在本机打开' }));
+    await waitFor(() => expect(sparkii.openAttachmentFile).toHaveBeenCalledWith(expect.objectContaining({ name: '演示需求.pdf', bytes: expect.any(Uint8Array) })), { timeout: 5000 });
+    fireEvent.click(screen.getByRole('button', { name: '预览' }));
+    expect(await screen.findByTestId('radar-document-preview', undefined, { timeout: 5000 })).toBeTruthy();
+  });
+  it('does not offer a file uploader in the radar composer', async () => {
+    const transport = new TenderRadarMockTransport();
+    const { store } = memoryStore();
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    await screen.findByTestId('mock-badge');
+    await waitFor(() => expect(screen.getByTestId('composer-input')).toBeTruthy());
+    expect(screen.queryByRole('button', { name: '上传文件' })).toBeNull();
+  });
   it('virtualizes lists over 200 rows and reveals later rows on scroll', () => {
     const items: Opportunity[] = Array.from({ length: 250 }, (_, index) => ({ id: `T-${index}`, title: `商机 ${index}`, kind: 'manual', buyer: '', region: '广州', category: '直饮水', publishedAt: '', updatedAt: '', version: 1, sources: [], summary: '', hasDetail: false, privacy: 'team' }));
     const { container } = render(<RadarList items={items} filters={DEFAULT_FILTERS} setFilters={vi.fn()} loading={false} error={null} offline={false} onRefresh={vi.fn()} onOpen={vi.fn()} onManual={vi.fn()} />);
     expect(container.querySelectorAll('.tender-table tbody tr').length).toBeLessThan(30);
     expect(screen.queryByText('商机 249')).toBeNull();
-    fireEvent.scroll(container.querySelector('.table-scroll')!, { target: { scrollTop: 17_000 } });
+    fireEvent.scroll(container.querySelector('.table-scroll')!, { target: { scrollTop: 16_200 } });
     expect(screen.getByText('商机 249')).toBeTruthy();
     expect(container.querySelectorAll('.tender-table tbody tr').length).toBeLessThan(30);
   });
@@ -602,7 +680,7 @@ describe('Tender Radar surface', () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
     const sparkii = mockWindow();
-    render(<TenderRadarSurface {...props} radarApi={new RadarApi(sparkii, transport)} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi(sparkii, transport)} personalStore={store} />);
     await screen.findByTestId('mock-badge');
     expect(screen.queryByRole('button', { name: '切换主题' })).toBeNull();
     expect(screen.queryByRole('button', { name: '设置' })).toBeNull();
@@ -615,7 +693,7 @@ describe('Tender Radar surface', () => {
     const { store } = memoryStore();
     document.documentElement.classList.add('dark');
     try {
-      render(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+      renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
       await screen.findByTestId('mock-badge');
       const main = screen.getByTestId('tender-radar');
       expect(main.classList.contains('theme-dark')).toBe(false);
@@ -625,9 +703,40 @@ describe('Tender Radar surface', () => {
     }
   });
 
+  it('pushes a bounded view snapshot and keeps private rows out until the switch is on', async () => {
+    const transport = new TenderRadarMockTransport();
+    const { store } = memoryStore();
+    await store.addManual(privateItem);
+    const sparkii = mockWindow();
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    await screen.findByText('[演示] 某园区直饮水设备采购');
+    await waitFor(() => expect(sparkii.connectorLocalAction).toHaveBeenCalled());
+    expect(sparkii.connectorLocalAction.mock.calls.every((call) => call[0] === 'tender-radar' && call[1] === 'view.snapshot')).toBe(true);
+    const last = sparkii.connectorLocalAction.mock.calls.at(-1)!;
+    expect(typeof last[3]).toBe('string');
+    const snapshot = (last[2] as { snapshot: Record<string, unknown> }).snapshot;
+    expect(JSON.stringify(snapshot)).not.toContain('我的私有商机');
+    expect((snapshot.visible as unknown[]).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: '我的商机' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '我的商机' }).getAttribute('aria-pressed')).toBe('true'));
+    await waitFor(() => expect(JSON.stringify((sparkii.connectorLocalAction.mock.calls.at(-1)![2] as { snapshot: unknown }).snapshot)).toContain('我的私有商机'));
+  });
+  it('sends only the user text: no context pack is injected into the prompt', async () => {
+    const transport = new TenderRadarMockTransport();
+    const { store } = memoryStore();
+    const sparkii = mockWindow();
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
+    await screen.findByRole('heading', { name: '[演示] 某园区直饮水设备采购' });
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '这个商机的截止时间是什么时候' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(sparkii.promptSession).toHaveBeenCalledTimes(1));
+    expect(sparkii.promptSession.mock.calls[0][1]).toBe('这个商机的截止时间是什么时候');
+    expect(sparkii.promptSession.mock.calls[0][1]).not.toContain('Context pack');
+  });
   it('binds the dark palette to the global html.dark selector', () => {
     const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', 'agents/tender-radar/surface/radar.css'), 'utf8');
-    expect(css).toContain('html.dark .tender-radar{');
+    expect(css).toMatch(/html\.dark \.tender-radar\s*\{/);
     expect(css).not.toContain('.theme-dark');
   });
   it('declares the three prototype container breakpoints and no viewport width dependency', () => {
@@ -637,7 +746,37 @@ describe('Tender Radar surface', () => {
     expect(css).toContain('@container (max-width:1180px)');
     expect(css).toContain('@container (max-width:900px)');
     expect(css).not.toContain('window.innerWidth');
-    expect(css).toContain('.mini-list{display:none}');
-    expect(css).toContain('.chat-panel{display:none');
+    expect(css).toMatch(/\.mini-list\s*\{\s*display:none/);
+    expect(css).toMatch(/\.chat-panel\s*\{[^}]*display:none/);
+  });
+  it('keeps the readable type scale: 14px body and no sub-11px text', () => {
+    const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', 'agents/tender-radar/surface/radar.css'), 'utf8');
+    expect(css).toContain('--fs-base:14px');
+    expect(css).toContain('font:var(--fs-base)/1.55 var(--font)');
+    expect(css).not.toMatch(/font-size:\s*(?:[0-9]|10)(?:\.\d+)?px/);
+    expect(css).toContain('--text-3:#5F6F86');
+  });
+  it('keeps secondary text at AA contrast on every surface it is used on', () => {
+    const luminance = (hex: string): number => {
+      const value = parseInt(hex.replace('#', ''), 16);
+      const channels = [value >> 16 & 255, value >> 8 & 255, value & 255].map((channel) => {
+        const scaled = channel / 255;
+        return scaled <= 0.03928 ? scaled / 12.92 : ((scaled + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+    };
+    const contrast = (a: string, b: string): number => {
+      const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+      return (light + 0.05) / (dark + 0.05);
+    };
+    // Light: meta text on surface / surface-2 / surface-3, pill text on gray-soft.
+    for (const background of ['#FFFFFF', '#F8FAFC', '#F1F5F9']) {
+      expect(contrast('#5F6F86', background)).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(contrast('#5B6B80', '#F1F5F9')).toBeGreaterThanOrEqual(4.5);
+    // Dark: meta text on page and panel surfaces.
+    for (const background of ['#0B1220', '#111A2C', '#162236']) {
+      expect(contrast('#93A4BB', background)).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });

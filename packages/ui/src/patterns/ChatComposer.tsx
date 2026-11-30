@@ -38,6 +38,10 @@ export interface ChatComposerProps {
   skills?: ComposerSkill[] | null;
   toolbarExtra?: ReactNode;
   hideWorkspace?: boolean;
+  /** Agent has no filesystem tools: hide the upload affordance entirely. */
+  hideAttachments?: boolean;
+  /** Composer stays visible but cannot send (e.g. mock mode, missing entitlement). */
+  disabledReason?: string;
   onSend(text: string, attachments: ComposerAttachment[]): void;
   onStop(): void;
 }
@@ -130,7 +134,7 @@ export function ContextUsageBar({
   );
 }
 
-export function ChatComposer({ busy, stopping = false, workspacePath, onChooseWorkspace, onOpenWorkspace, getLocalPath, modelProps, contextUsage = null, isCompacting = false, skills, toolbarExtra, hideWorkspace = false, onSend, onStop }: ChatComposerProps) {
+export function ChatComposer({ busy, stopping = false, workspacePath, onChooseWorkspace, onOpenWorkspace, getLocalPath, modelProps, contextUsage = null, isCompacting = false, skills, toolbarExtra, hideWorkspace = false, hideAttachments = false, disabledReason, onSend, onStop }: ChatComposerProps) {
   const [draft, setDraft] = useState('');
   const [files, setFiles] = useState<ComposerAttachment[]>([]);
   const [highlight, setHighlight] = useState(0);
@@ -194,7 +198,7 @@ export function ChatComposer({ busy, stopping = false, workspacePath, onChooseWo
 
   const send = () => {
     const text = draft.trim();
-    if (!text) return;
+    if (!text || disabledReason) return;
     onSend(text, files);
     setDraft('');
     setFiles((xs) => { xs.forEach((f) => { if (f.previewUrl) URL.revokeObjectURL(f.previewUrl); }); return []; });
@@ -226,7 +230,7 @@ export function ChatComposer({ busy, stopping = false, workspacePath, onChooseWo
   const sourceLabel = files.length ? dirname(files[0].path) : '';
   const hasDraft = Boolean(draft.trim());
   const canStop = busy && !hasDraft;
-  const canSend = hasDraft;
+  const canSend = hasDraft && !disabledReason;
   const actionDisabled = stopping || (!canStop && !canSend);
 
   return (
@@ -367,15 +371,17 @@ export function ChatComposer({ busy, stopping = false, workspacePath, onChooseWo
 
         <div className="ui-composer-toolbar">
           <div className="ui-composer-toolbar-left">
-            <IconButton
-              label="上传文件"
-              size="sm"
-              className="ui-composer-plus"
-              title="上传本地文件"
-              onClick={pickFiles}
-            >
-              <PlusIcon />
-            </IconButton>
+            {hideAttachments ? null : (
+              <IconButton
+                label="上传文件"
+                size="sm"
+                className="ui-composer-plus"
+                title="上传本地文件"
+                onClick={pickFiles}
+              >
+                <PlusIcon />
+              </IconButton>
+            )}
             {!hideWorkspace && (
               <WorkspaceButton
                 path={workspacePath}
@@ -405,6 +411,7 @@ export function ChatComposer({ busy, stopping = false, workspacePath, onChooseWo
             </button>
           </div>
         </div>
+        {disabledReason ? <div className="ui-composer-disabled" role="status">{disabledReason}</div> : null}
       </div>
     </div>
   );

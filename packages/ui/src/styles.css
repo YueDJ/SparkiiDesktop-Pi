@@ -196,6 +196,7 @@ button { font: inherit; color: inherit; }
 .ui-composer-context-track > span { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--color-primary); transition: width var(--motion-fast) var(--motion-ease); }
 .ui-composer-context-text { font-variant-numeric: tabular-nums; }
 .ui-composer-context-empty, .ui-composer-context-compacting { color: var(--color-textMuted); }
+.ui-composer-disabled { margin-top: 6px; padding: 6px 8px; border-radius: var(--radius-sm); background: var(--color-warnBg); color: var(--color-warn); font-size: 12px; line-height: 1.4; }
 .ui-composer-context--compacting { background: var(--color-warnBg); color: var(--color-warn); }
 .ui-composer-plus { display: inline-flex; align-items: center; justify-content: center; flex: none; padding: 0; border: none; background: none; color: var(--color-textSecondary); border-radius: var(--radius-pill); width: var(--control-height-sm); height: var(--control-height-sm); cursor: pointer; }
 .ui-composer-plus svg { flex: none; }

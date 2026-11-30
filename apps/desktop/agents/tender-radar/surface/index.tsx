@@ -1,18 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentSurfaceProps } from '../../../src/surface/contract.js';
 import { useAgentSession } from '../../../src/surface/use-agent-session.js';
+import { useSessionApprovals } from '../../../src/trust/ApprovalInbox.js';
+import { InlineApprovalCard } from '../../../src/trust/InlineApprovalCard.js';
+import type { SessionEntry } from '../../../src/surface/contract.js';
 import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
 import { TenderRadarError } from '@sparkii/connectors/src/tender-radar/index.js';
 import type { Analysis, AnalysisProgress, NewsItem, Tender, Usage } from '@sparkii/connectors';
 import { Icon } from './components/icons.js';
-import { RadarList } from './components/radar-list.js';
-import { RadarDetail, type DetailActions } from './components/radar-detail.js';
-import { RadarChat } from './components/radar-chat.js';
+import { RadarList, type RadarCounts, type RadarFacets } from './components/radar-list.js';
+import { RadarDetail, type AttachmentBytes, type DetailActions } from './components/radar-detail.js';
+import { RadarChatSurface } from './components/radar-chat-surface.js';
 import { ConfirmModal, ManualDrawer, Ticker, type ManualInput } from './components/radar-forms.js';
 import { SERVICE, messageOf, platformApi, RadarApi } from './api-client.js';
 import { PersonalStore } from './personal-store.js';
-import { DEFAULT_FILTERS, LOCAL_STATUS_NAMES, buildContextPack, buildModelPrompt, containsContactData, filterOpportunities, isPrivate, localExport, parseAnnouncementLocally, redactContactData, scoreLocally, teamAttachments, type Filters, type LocalAttachment, type LocalFollowUpStatus, type Opportunity, type PersonalNote, type PrivacyFlags, type PrivateOpportunity } from './model.js';
+import {
+  DEFAULT_FILTERS, LOCAL_STATUS_NAMES, buildViewSnapshot, containsContactData, daysLeft, filterOpportunities, formatWhen,
+  isPrivate, localExport, parseAnnouncementLocally, redactContactData, safeFilename, scoreLocally, teamAttachments,
+  type Filters, type LocalAttachment, type LocalFollowUpStatus, type Opportunity, type PersonalNote, type PrivacyFlags,
+  type PrivateOpportunity,
+} from './model.js';
 import { privacyTransition } from './privacy-session.js';
+import { createSendGuard } from './send-guard.js';
 import './radar.css';
 
 export interface TenderRadarSurfaceProps extends AgentSurfaceProps { radarApi?: RadarApi; personalStore?: PersonalStore }
@@ -29,20 +38,41 @@ function id(prefix: string): string { return `${prefix}-${globalThis.crypto?.ran
 function attachmentName(name: string, attachmentId: string): string {
   return containsContactData(name) || /(?:\+?86[-\s]?)?1[3-9]\d{9}/.test(name) ? `附件-${attachmentId}` : name;
 }
-function downloadText(filename: string, text: string) {
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
-  const anchor = document.createElement('a'); anchor.href = url; anchor.download = filename; anchor.click(); URL.revokeObjectURL(url);
+/** One save path for exports and attachments: sanitized name, no silent Chromium failures. */
+function saveBytes(name: string, bytes: Uint8Array, type = 'application/octet-stream'): void {
+  const blob = new Blob([bytes.slice().buffer], { type });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = safeFilename(name, '下载');
+  anchor.rel = 'noopener';
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  // Chromium aborts the download if the object URL is revoked in the same task.
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
-function downloadBytes(filename: string, bytes: Uint8Array, type = 'application/octet-stream') {
-  const url = URL.createObjectURL(new Blob([bytes.slice().buffer], { type }));
-  const anchor = document.createElement('a'); anchor.href = url; anchor.download = filename; anchor.click(); URL.revokeObjectURL(url);
+function saveText(name: string, text: string): void {
+  saveBytes(name, new TextEncoder().encode(text), 'text/plain;charset=utf-8');
+}
+const MAX_OPEN_ATTACHMENT_BYTES = 32 * 1024 * 1024;
+async function openInPlace(name: string, bytes: Uint8Array): Promise<void> {
+  const api = sparkii();
+  if (typeof api.openAttachmentFile !== 'function') throw new Error('本机打开暂不可用，请先下载');
+  if (bytes.byteLength > MAX_OPEN_ATTACHMENT_BYTES) throw new Error('附件超过 32 MB，请先下载后打开');
+  const result = await api.openAttachmentFile({ name, bytes });
+  if (!result.ok) throw new Error(result.error ?? '无法打开该文件');
 }
 function safeExternalUrl(value: string): string | null {
   try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) ? url.href : null; }
   catch { return null; }
 }
+function attachmentCachePath(tenderId: string, tenderVersion: number, attachmentId: string, name: string): string {
+  const ext = /\.([A-Za-z0-9]{1,8})$/.exec(name)?.[1]?.toLowerCase() ?? 'bin';
+  return `radar-cache/attachments/${encodeURIComponent(tenderId)}/v${tenderVersion}/${encodeURIComponent(attachmentId)}.${ext}`;
+}
 export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
-  const { agent, mode } = props;
+  const { agent, mode, actions } = props;
   const actionsRef = useRef(props.actions);
   useEffect(() => { actionsRef.current = props.actions; }, [props.actions]);
   const apiRef = useRef<RadarApi>(props.radarApi ?? new RadarApi());
@@ -64,11 +94,18 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   useEffect(() => () => generationControllerRef.current?.abort(), []);
   const [view, setView] = useState<'list' | 'detail'>('list');
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const loadingMoreRef = useRef(false);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [serverTotal, setServerTotal] = useState<number | undefined>(undefined);
+  const loadEpochRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [offline, setOffline] = useState(false);
   const [modeLabel, setModeLabel] = useState<'mock' | 'live' | null>(null);
   const [news, setNews] = useState<NewsItem[]>([]);
   const [usage, setUsage] = useState<Usage | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
   const [manualOpen, setManualOpen] = useState(false);
   const [modal, setModal] = useState<ModalState>(null);
   const [busy, setBusy] = useState(false);
@@ -83,56 +120,12 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const privacyChangingRef = useRef(false);
   const privacyRevisionRef = useRef(0);
   const privacyBlockedRef = useRef(false);
+  const [privacyBlocked, setPrivacyBlocked] = useState(false);
   useEffect(() => { privacyRef.current = privacy; }, [privacy]);
   const [newsItem, setNewsItem] = useState<NewsItem | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
-
-  const loadSettings = useCallback(async () => {
-    const client = apiRef.current.client;
-    const result = await Promise.all([client.getUsage(), client.listNews()]).catch(() => null);
-    if (!result || !mounted.current) return;
-    setUsage(result[0]); setNews(result[1]);
-  }, []);
-  const load = useCallback(async () => {
-    const privacyRevision = privacyRevisionRef.current;
-    setLoading(true); setError(null);
-    try {
-      const recovered = await storeRef.current.recoverPrivacy();
-      if (recovered && mounted.current) {
-        privacyEpochRef.current += 1;
-        const old = sessionRef.current;
-        pendingSessionRef.current = null; sessionRef.current = null; setEffectiveSessionId(null);
-        if (old) {
-          await sparkii().abortChat?.(old).catch(() => undefined);
-          if (typeof sparkii().isolateSession === 'function') await sparkii().isolateSession(old).catch(() => undefined);
-        }
-      }
-      const data = await storeRef.current.load();
-      if (!mounted.current) return;
-      setNotes(data.overlays);
-      if (privacyRevision === privacyRevisionRef.current) {
-        setPrivacy({ privateModelAllowed: data.privacy?.privateModelAllowed === true, personalContextAllowed: data.privacy?.personalContextAllowed === true });
-      }
-      await apiRef.current.initialize();
-      if (!mounted.current) return;
-      setModeLabel(apiRef.current.mode); setOffline(false);
-      const response = await apiRef.current.client.listTenders({ limit: 100 });
-      if (!mounted.current) return;
-      setItems([...storeRef.current.snapshot().manual, ...response.items]);
-      await storeRef.current.cacheTenders(response.items);
-    } catch (reason) {
-      if (!mounted.current) return;
-      setError(messageOf(reason)); setOffline(true);
-      const local = storeRef.current.snapshot();
-      setItems([...local.manual, ...(local.cachedTenders ?? [])]);
-    } finally { if (mounted.current) setLoading(false); }
-  }, []);
-  useEffect(() => { void load(); }, [load]);
-  useEffect(() => {
-    if (modeLabel) void loadSettings();
-  }, [modeLabel, loadSettings]);
 
   const ensureSession = useCallback(async (): Promise<string | null> => {
     if (sessionRef.current) return sessionRef.current;
@@ -159,8 +152,100 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     pendingSessionRef.current = pending;
     try { return await pending; } finally { if (pendingSessionRef.current === pending) pendingSessionRef.current = null; }
   }, []);
+
+  const loadSettings = useCallback(async () => {
+    const client = apiRef.current.client;
+    try {
+      const [usageResult, newsResult] = await Promise.all([client.getUsage(), client.listNews()]);
+      if (!mounted.current) return;
+      setUsage(usageResult);
+      setNews(newsResult);
+      setSettingsError(null);
+    } catch (reason) {
+      if (mounted.current) setSettingsError(`额度与动态暂不可用：${messageOf(reason)}`);
+    }
+  }, []);
+  const load = useCallback(async () => {
+    const privacyRevision = privacyRevisionRef.current;
+    const epoch = ++loadEpochRef.current;
+    setLoading(true); setError(null); setOffline(false);
+    try {
+      const recovered = await storeRef.current.recoverPrivacy();
+      if (recovered && mounted.current) {
+        privacyEpochRef.current += 1;
+        const old = sessionRef.current;
+        pendingSessionRef.current = null; sessionRef.current = null; setEffectiveSessionId(null);
+        if (old) {
+          await sparkii().abortChat?.(old).catch(() => undefined);
+          if (typeof sparkii().isolateSession === 'function') await sparkii().isolateSession(old).catch(() => undefined);
+        }
+        await ensureSession();
+      }
+      const data = await storeRef.current.load();
+      if (!mounted.current) return;
+      setNotes(data.overlays);
+      if (privacyRevision === privacyRevisionRef.current) {
+        setPrivacy({ privateModelAllowed: data.privacy?.privateModelAllowed === true, personalContextAllowed: data.privacy?.personalContextAllowed === true });
+      }
+      await apiRef.current.initialize();
+      if (!mounted.current) return;
+      setModeLabel(apiRef.current.mode); setOffline(false);
+      const response = await apiRef.current.client.listTenders({ limit: 100 });
+      if (!mounted.current || epoch !== loadEpochRef.current) return;
+      setItems([...storeRef.current.snapshot().manual, ...response.items]);
+      setNextCursor(response.page?.cursor ?? null);
+      setHasMore(Boolean(response.page?.hasMore));
+      setServerTotal(typeof response.page?.total === 'number' ? response.page.total : undefined);
+      await storeRef.current.cacheTenders(response.items);
+    } catch (reason) {
+      if (!mounted.current) return;
+      const configured = apiRef.current.configured;
+      if (configured) {
+        setError(`无法连接招标雷达：${messageOf(reason)}`);
+        setOffline(true);
+      } else {
+        setError('招标雷达尚未配置。请到 设置 → 外部服务 选择演示模式或填写服务地址。');
+        setModeLabel(null);
+      }
+      const local = storeRef.current.snapshot();
+      setItems([...local.manual, ...(local.cachedTenders ?? [])]);
+      setHasMore(false);
+    } finally { if (mounted.current) setLoading(false); }
+  }, [ensureSession]);
+  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (modeLabel) void loadSettings();
+  }, [modeLabel, loadSettings]);
+  const MAX_LOADED_ITEMS = 500;
+  const loadMore = useCallback(async () => {
+    if (!nextCursor || loadingMoreRef.current) return;
+    if (items.length >= MAX_LOADED_ITEMS) { setHasMore(false); return; }
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    try {
+      const epoch = loadEpochRef.current;
+      const response = await apiRef.current.client.listTenders({ limit: 100, cursor: nextCursor });
+      if (!mounted.current || epoch !== loadEpochRef.current) return;
+      setItems((current) => {
+        const seen = new Set(current.map((item) => item.id));
+        return [...current, ...response.items.filter((item) => !seen.has(item.id))];
+      });
+      setNextCursor(response.page?.cursor ?? null);
+      setHasMore(Boolean(response.page?.hasMore));
+      await storeRef.current.cacheTenders(response.items);
+    } catch (reason) {
+      if (mounted.current) setNotice(`加载更多失败：${messageOf(reason)}`);
+    } finally { loadingMoreRef.current = false; if (mounted.current) setLoadingMore(false); }
+  }, [nextCursor, items.length]);
+
   // Never adopt an incoming historical session: unknown history may contain private context.
   useEffect(() => { void ensureSession(); }, [ensureSession]);
+  // Recovery after a privacy tombstone (or any other reset) leaves the panel without a
+  // session; open a fresh one so the composer cannot dead-end on "正在准备对话…".
+  useEffect(() => {
+    if (loading || effectiveSessionId || privacyBlocked || privacyChangingRef.current) return;
+    void ensureSession();
+  }, [loading, effectiveSessionId, privacyBlocked, ensureSession]);
 
   const selectedId = selected?.id ?? null;
   const replaceSelected = useCallback((next: Opportunity | null | ((current: Opportunity | null) => Opportunity | null)) => {
@@ -207,7 +292,32 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     void load();
     return () => { alive = false; controller.abort(); };
   }, [selectedId, replaceSelected]);
+  const baseItems = useMemo(() => items.filter((item) => filters.scope === 'all' || (filters.scope === 'private' ? isPrivate(item) : !isPrivate(item))), [items, filters.scope]);
   const visibleItems = useMemo(() => filterOpportunities(items, filters), [items, filters]);
+  const counts: RadarCounts = useMemo(() => ({
+    total: baseItems.length,
+    strong: baseItems.filter((item) => item.score?.band === 'strong').length,
+    dueWithin7d: baseItems.filter((item) => { const left = daysLeft(item.deadline); return left !== null && left >= 0 && left <= 7; }).length,
+    following: baseItems.filter((item) => isPrivate(item) ? item.status === 'following' : item.followUp?.status === 'following').length,
+  }), [baseItems]);
+  const facets: RadarFacets = useMemo(() => {
+    const categories = [...new Set(baseItems.map((item) => item.category).filter((value): value is string => Boolean(value)))].slice(0, 200);
+    const regions = [...new Set(baseItems.map((item) => item.region).filter((value): value is string => Boolean(value)))].slice(0, 200);
+    // Keep the active filter selectable even when it is not in the loaded page.
+    if (filters.category !== 'all' && !categories.includes(filters.category)) categories.push(filters.category);
+    if (filters.region !== 'all' && !regions.includes(filters.region)) regions.push(filters.region);
+    return { categories, regions };
+  }, [baseItems, filters.category, filters.region]);
+  // The model gets aggregates only for rows it may see; the human's KPI cards keep
+  // showing the full scope (looking at "我的" locally does not grant model access).
+  const modelAllowedBase = useMemo(() => baseItems.filter((item) => privacy.privateModelAllowed || !isPrivate(item)), [baseItems, privacy.privateModelAllowed]);
+  const snapshotCounts = useMemo(() => ({
+    visible: visibleItems.filter((item) => privacy.privateModelAllowed || !isPrivate(item)).length,
+    total: modelAllowedBase.length,
+    strong: modelAllowedBase.filter((item) => item.score?.band === 'strong').length,
+    dueWithin7d: modelAllowedBase.filter((item) => { const left = daysLeft(item.deadline); return left !== null && left >= 0 && left <= 7; }).length,
+    following: modelAllowedBase.filter((item) => isPrivate(item) ? item.status === 'following' : item.followUp?.status === 'following').length,
+  }), [modelAllowedBase, visibleItems, privacy.privateModelAllowed]);
   const openItem = (item: Opportunity) => {
     selectionEpochRef.current += 1;
     replaceSelected(item); setView('detail'); setDetailError(null);
@@ -219,6 +329,39 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     const contact = selected ? storeRef.current.contactFor(selected.id) : undefined;
     return Boolean(contact?.name || contact?.phone);
   }, [selected, contactRevision]);
+
+  // Push the current view to main so the model can look at it through radar.view.get.
+  // Nothing here enters the user message; private rows stay in the renderer unless the
+  // switch is on, and main re-checks the persisted flags before serving it.
+  useEffect(() => {
+    if (!effectiveSessionId || privacyBlockedRef.current || privacyChangingRef.current) return;
+    const api = platformApi();
+    if (typeof api.connectorLocalAction !== 'function') return;
+    const push = () => {
+      const payload = buildViewSnapshot({
+        filters, visible: visibleItems, selected, counts: snapshotCounts, privacy: privacyRef.current,
+        selectedDetail: selected && !isPrivate(selected) ? {
+          analysisVersion: selected.analysisSummary?.version,
+          analysisStatus: selected.analysisSummary?.status,
+          attachments: teamAttachments(selected).length,
+        } : null,
+        ui: { view, offline, mode: modeLabel, detailError, chatOpen },
+      });
+      void api.connectorLocalAction?.('tender-radar', 'view.snapshot', { snapshot: payload }, effectiveSessionId).catch(() => undefined);
+    };
+    const timer = setTimeout(push, 200);
+    // Heartbeat: the snapshot TTL is 10 minutes, so an idle panel must refresh itself or
+    // the model would be told the screen is gone while it is still on screen.
+    const heartbeat = setInterval(push, 60_000);
+    return () => { clearTimeout(timer); clearInterval(heartbeat); };
+  }, [effectiveSessionId, filters, visibleItems, selected, snapshotCounts, privacy, view, offline, modeLabel, detailError, chatOpen]);
+  useEffect(() => () => {
+    const api = platformApi();
+    const sessionId = sessionRef.current;
+    if (!sessionId || typeof api.connectorLocalAction !== 'function') return;
+    void api.connectorLocalAction('tender-radar', 'view.clear', {}, sessionId).catch(() => undefined);
+  }, []);
+
   const saveNote = async (item: Opportunity, text: string, anchor?: string, noteId?: string): Promise<void> => {
     setBusy(true); setDetailError(null);
     try {
@@ -230,13 +373,13 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     finally { setBusy(false); }
   };
   const deleteNote = async (item: Opportunity, noteId: string): Promise<void> => {
-    setBusy(true); try { const next = (notes[item.id] ?? []).filter((note) => note.id !== noteId); await storeRef.current.setNotes(item.id, next); setNotes((value) => ({ ...value, [item.id]: next })); } finally { setBusy(false); }
+    setBusy(true); try { const next = (notes[item.id] ?? []).filter((note) => note.id !== noteId); await storeRef.current.setNotes(item.id, next); setNotes((value) => ({ ...value, [item.id]: next })); setNotice('批注已删除'); } finally { setBusy(false); }
   };
   const exportOpportunity = async (item: Opportunity) => {
     setBusy(true); setDetailError(null);
     const epoch = selectionEpochRef.current;
     try {
-      if (isPrivate(item)) { downloadText(`${item.title}.txt`, localExport(item)); setNotice('已导出到本机'); return; }
+      if (isPrivate(item)) { saveText(`${safeFilename(item.title, '商机')}.txt`, localExport(item)); setNotice('已导出到本机'); return; }
       const current = selectedRef.current;
       if (!current || isPrivate(current) || current.id !== item.id) { setNotice('团队详评尚未生成或已变更，无法导出'); return; }
       const analysisId = current.analysisSummary?.analysisId;
@@ -306,6 +449,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         }
         setAnalysis(report);
         updateItem({ ...current, score: report.score ?? current.score, analysisSummary: { analysisId: report.analysisId, type: 'team', version: report.version, status: report.status, createdAt: report.createdAt } });
+        void loadSettings();
       } else if (status.status === 'failed') setDetailError(status.error?.message ?? '团队详评生成失败');
       else if (status.status === 'cancelled') setNotice('团队详评已取消');
     } catch (reason) { if (isCurrent() && !cancelledAnalysisIdsRef.current.has(progress?.analysisId ?? '')) setDetailError(messageOf(reason)); } finally { if (!cancelPendingRef.current) setBusy(false); }
@@ -354,7 +498,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setDetailError('团队详评与当前商机版本不一致，请刷新后重试'); return;
     }
     setBusy(true);
-    try { await apiRef.current.client.submitAnalysisFeedback(report.analysisId, { verdict: worthwhile ? 'worthwhile' : 'not_worthwhile', reason: worthwhile ? '值得' : '不值得' }, { idempotencyKey: id('feedback') }); setNotice('反馈已提交'); } catch (reason) { setDetailError(messageOf(reason)); } finally { setBusy(false); }
+    try { await apiRef.current.client.submitAnalysisFeedback(report.analysisId, { verdict: worthwhile ? 'worthwhile' : 'not_worthwhile', reason: worthwhile ? '值得' : '不值得' }, { idempotencyKey: id('feedback') }); setNotice('感谢反馈，已记录'); } catch (reason) { setDetailError(messageOf(reason)); } finally { setBusy(false); }
   };
   const recognize = async (announcement: string): Promise<Partial<PrivateOpportunity>> => {
     if (privacyBlockedRef.current) throw new Error('隐私设置尚未完成，请勿继续使用模型');
@@ -375,10 +519,10 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   };
   const saveManual = async (input: ManualInput) => {
     setBusy(true);
+    const manualId = id('manual');
+    const attachments: LocalAttachment[] = [];
     try {
       const now = new Date().toISOString();
-      const manualId = id('manual');
-      const attachments: LocalAttachment[] = [];
       try {
         for (const file of input.files) {
           const attachmentId = id('file');
@@ -405,7 +549,11 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setItems((current) => [item, ...current]); setManualOpen(false);
       if (input.visibility === 'team') {
         const shared = await share(item);
-        if (!shared) { openItem(item); setFilters({ ...DEFAULT_FILTERS, scope: 'private' }); }
+        if (!shared) {
+          setFilters({ ...DEFAULT_FILTERS, scope: 'private' });
+          openItem(item);
+          setNotice('已保存到本机，共享未完成；可在详情页重试共享');
+        }
       } else {
         openItem(item); setFilters(DEFAULT_FILTERS);
       }
@@ -418,7 +566,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       for (const file of item.attachments) {
         const bytes = await storeRef.current.readAttachment(item.id, file.id);
         const uploaded = await apiRef.current.client.uploadAttachment({
-          filename: `${file.id}.bin`, contentType: file.type && /^[\w.+-]+\/[\w.+-]+$/.test(file.type) ? file.type : 'application/octet-stream', bytes,
+          filename: file.name, contentType: file.type && /^[\w.+-]+\/[\w.+-]+$/.test(file.type) ? file.type : 'application/octet-stream', bytes,
         }, { idempotencyKey: `share-${item.id}-upload-${file.id}` });
         uploadIds.push(uploaded.uploadId);
       }
@@ -456,13 +604,14 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         if (!isolated.ok) throw new Error(isolated.error?.message ?? '会话隔离失败，请勿继续使用旧对话');
       }
       await storeRef.current.commitPrivacy(next, prepared.revision);
-      privacyBlockedRef.current = false;
+      privacyBlockedRef.current = false; setPrivacyBlocked(false);
       if (transition.isolated || recoverFromBlock) await ensureSession();
+      setNotice(next.privateModelAllowed || next.personalContextAllowed ? '已允许相关内容进入对话' : '已禁止相关内容进入对话');
     } catch (reason) {
       if (!persisted) {
         privacyRef.current = previous; setPrivacy(previous);
       } else {
-        privacyBlockedRef.current = true;
+        privacyBlockedRef.current = true; setPrivacyBlocked(true);
       }
       const message = messageOf(reason);
       setDetailError(message);
@@ -472,15 +621,25 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setBusy(false);
     }
   };
-  const send = async (text: string) => {
-    if (privacyChangingRef.current || privacyBlockedRef.current) return;
-    if (selected && isPrivate(selected) && !privacyRef.current.privateModelAllowed) { setNotice('我的商机未允许进入对话'); return; }
-    const epoch = privacyEpochRef.current;
-    const currentSession = await ensureSession();
-    if (!currentSession || epoch !== privacyEpochRef.current) return;
-    const pack = buildContextPack({ filters, items, selectedId, notes: Object.values(notes).flat(), privacy: privacyRef.current, analysis: selected && !isPrivate(selected) ? analysis : null });
-    try { await sparkii().promptSession(currentSession, buildModelPrompt(text, pack), undefined, undefined, { allowDegradedKnowledge: true }); } catch (reason) { setNotice(messageOf(reason)); }
-  };
+  // Sending carries no injected context: privacy is enforced by radar.view.get and the
+  // personal tools on the main side. The guard only stops sends during a privacy flip.
+  const { waiting } = useSessionApprovals(effectiveSessionId);
+  const approvalByRequestId = useMemo(() => new Map(waiting.map((proposal) => [proposal.requestId, proposal])), [waiting]);
+  const renderApprovalCard = useCallback((entry: Extract<SessionEntry, { kind: 'tool' }>) => {
+    const requestId = entry.approvalRequestId;
+    const proposal = requestId ? approvalByRequestId.get(requestId) : undefined;
+    return proposal ? <InlineApprovalCard proposal={proposal} /> : null;
+  }, [approvalByRequestId]);
+  const sendGuard = useMemo(() => createSendGuard({
+    isChanging: () => privacyChangingRef.current,
+    isBlocked: () => privacyBlockedRef.current,
+    ensureSession,
+    epoch: () => privacyEpochRef.current,
+  }), [ensureSession]);
+  const beforeSend = useCallback(async () => {
+    const result = await sendGuard();
+    if (!result.ok) throw new Error(result.reason);
+  }, [sendGuard]);
   const createBid = async (item: Opportunity) => {
     if (isPrivate(item)) return;
     const api = platformApi();
@@ -511,6 +670,37 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     } catch (reason) { setDetailError(messageOf(reason)); throw reason; }
     finally { setBusy(false); }
   };
+  const readAttachment = useCallback(async (item: Opportunity, attachmentId: string): Promise<AttachmentBytes> => {
+    if (isPrivate(item)) {
+      const file = item.attachments.find((entry) => entry.id === attachmentId);
+      if (!file) throw new Error('附件不存在');
+      return { name: file.name, bytes: await storeRef.current.readAttachment(item.id, attachmentId), contentType: file.type };
+    }
+    const file = teamAttachments(item).find((entry) => entry.id === attachmentId);
+    if (!file) throw new Error('附件不存在');
+    const api = sparkii();
+    const path = attachmentCachePath(item.id, item.version, attachmentId, file.name);
+    if (typeof api.agentDataRead === 'function') {
+      try {
+        const cached = await api.agentDataRead('tender-radar', path);
+        if (cached.ok && typeof cached.content === 'string') {
+          const binary = atob(cached.content);
+          const bytes = new Uint8Array(binary.length);
+          for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+          return { name: file.name, bytes, contentType: file.contentType };
+        }
+      } catch { /* cache miss is expected */ }
+    }
+    const bytes = new Uint8Array(await apiRef.current.client.getTenderAttachment(item.id, attachmentId));
+    if (bytes.length <= 2 * 1024 * 1024 && typeof api.agentDataWrite === 'function') {
+      try {
+        let binary = '';
+        for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+        await api.agentDataWrite('tender-radar', path, btoa(binary));
+      } catch { /* cache is best-effort; the next open refetches */ }
+    }
+    return { name: file.name, bytes, contentType: file.contentType };
+  }, []);
   const detailActions: DetailActions = {
     generate: (item) => { if (!isPrivate(item)) setModal({ kind: 'generate', item, cost: 2, quota: usage ? usage.automaticUsage.used >= usage.automaticUsage.limit : false }); },
     cancel, export: (item) => void exportOpportunity(item), share: (item) => { if (isPrivate(item)) setModal({ kind: 'share', item }); }, claim: (item) => void claim(item),
@@ -519,32 +709,65 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     loadTimeline: (item) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getTenderTimeline(item.id),
     loadCases: (item) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getSimilarCases(item.id),
     loadContact: (ownerId) => storeRef.current.readContact(ownerId), deleteContact: deleteLocalContact,
-    downloadAttachment: async (item, attachmentId) => {
-      if (isPrivate(item)) {
-        const file = item.attachments.find((entry) => entry.id === attachmentId);
-        if (!file) return;
-        const bytes = await storeRef.current.readAttachment(item.id, attachmentId);
-        downloadBytes(file.name, bytes, file.type);
-        return;
-      }
-      const result = await apiRef.current.client.getTenderAttachment(item.id, attachmentId);
-      const file = teamAttachments(item).find((entry) => entry.id === attachmentId);
-      const bytes = new Uint8Array(result.byteLength); bytes.set(result);
-      downloadBytes(file?.name ?? 'attachment', bytes, file?.contentType);
-    },
+    readAttachment,
+    openAttachment: async (item, attachmentId) => { const file = await readAttachment(item, attachmentId); await openInPlace(file.name, file.bytes); },
+    saveAttachment: async (item, attachmentId) => { const file = await readAttachment(item, attachmentId); saveBytes(file.name, file.bytes, file.contentType); setNotice('已保存到下载目录'); },
     openBidAvailable: typeof (platformApi() as OpenAgentApi).openAgentWithContext === 'function',
   };
+  const chatDisabledReason = !loading && modeLabel === null
+    ? '招标雷达尚未配置，暂不能对话。请到 设置 → 外部服务 连接服务。'
+    : (!effectiveSessionId ? (privacyBlocked ? '隐私设置未完成，对话已暂停；请重试后再发送。' : '正在准备对话…') : undefined);
+  const privacySwitches = <div className="chat-privacy-switches" aria-label="对话数据开关">
+    <button className={`icon-btn ${privacy.privateModelAllowed ? 'active' : ''}`} title="允许我的商机进入对话" aria-label="我的商机" aria-pressed={privacy.privateModelAllowed} disabled={busy} onClick={() => void changePrivacy('privateModelAllowed', !privacy.privateModelAllowed)}><Icon name="user" /></button>
+    <button className={`icon-btn ${privacy.personalContextAllowed ? 'active' : ''}`} title="允许我的补充进入对话" aria-label="我的补充" aria-pressed={privacy.personalContextAllowed} disabled={busy} onClick={() => void changePrivacy('personalContextAllowed', !privacy.personalContextAllowed)}><Icon name="lock" /></button>
+  </div>;
   return <main className="tender-radar" data-testid="tender-radar" data-mode={modeLabel ?? 'unconfigured'}>
-    <header className="radar-topbar"><div className="sync-status"><span className={`sync-dot ${offline ? 'offline' : ''}`} /><span>{loading ? '同步中' : offline ? '离线' : '已同步'}</span></div><div className="topbar-center"><span>招标雷达</span>{modeLabel === 'mock' ? <span className="badge purple" data-testid="mock-badge">Mock 数据</span> : null}</div></header>
+    <header className="radar-topbar"><div className="sync-status"><span className={`sync-dot ${offline ? 'offline' : ''}`} /><span>{loading ? '同步中' : offline ? '离线' : '已同步'}</span></div><div className="topbar-center"><span>招标雷达</span>{modeLabel === 'mock' ? <span className="badge purple" data-testid="mock-badge">演示数据</span> : null}</div></header>
     <Ticker news={news} onOpen={setNewsItem} />
+    {settingsError ? <div className="state-banner error settings-banner" role="alert">{settingsError}</div> : null}
     <div className="radar-workspace"><div className="radar-content">
-      {view === 'list' || !selected ? <RadarList items={visibleItems} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} /></>}
-    </div><RadarChat item={selected} session={session} open={chatOpen} onToggle={() => setChatOpen(!chatOpen)} onSend={send} onStop={() => { if (effectiveSessionId) void sparkii().abortChat(effectiveSessionId); }} privacy={privacy} onPrivacy={(key, value) => void changePrivacy(key, value)} busy={busy} disabledReason={modeLabel === 'mock' ? 'Mock 模式不调用模型' : undefined} /></div>
+      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} /></>}
+    </div>
+    <aside className={`chat-panel ${chatOpen ? 'chat-open' : ''}`} aria-label="招标雷达对话" data-testid="radar-chat">
+      <header className="chat-panel-head">
+        <b>对话</b>
+        {modeLabel === 'mock' ? <span className="badge purple" title="演示数据，回答不代表真实商机">演示</span> : null}
+        <span className="context-chip" title={selected ? selected.title : '当前列表'}>{selected ? selected.title : '当前列表'}</span>
+        <div className="chat-panel-actions">
+          {privacySwitches}
+          <button className="icon-btn chat-collapse" aria-label="收起聊天" onClick={() => setChatOpen(false)}><Icon name="close" /></button>
+        </div>
+      </header>
+      <div className="chat-panel-body">
+        <RadarChatSurface
+          agent={agent}
+          sessionId={effectiveSessionId}
+          session={session}
+          actions={actions}
+          mode={mode}
+          title={selected ? '商机对话' : '对话'}
+          active={chatOpen || mode !== 'history'}
+          hideWorkspace
+          hideAttachments
+          hideSessionHeader
+          promptOptions={{ allowDegradedKnowledge: true }}
+          sanitizeOutgoing={redactContactData}
+          disableSendReason={chatDisabledReason}
+          emptyCopy={{ hint: '问我当前列表、某条商机的判断依据，或让我起草跟进话术。' }}
+          suggestions={['解释当前匹配度', '对比列表前两个商机', '起草团队跟进话术']}
+          onSessionCreated={(sessionId: string) => { setEffectiveSessionId(sessionId); actionsRef.current.openSession(sessionId, '招标雷达'); }}
+          renderApprovalCard={renderApprovalCard}
+          onBeforeSend={beforeSend}
+        />
+      </div>
+    </aside>
+    <button className="chat-fab" aria-label="打开聊天" onClick={() => setChatOpen(true)}><Icon name="chat" />聊天</button>
+    </div>
     {notice ? <div className="toast" role="status">{notice}<button aria-label="关闭提示" onClick={() => setNotice(null)}><Icon name="close" size={12} /></button></div> : null}
-    <ManualDrawer open={manualOpen} onClose={() => setManualOpen(false)} onSave={saveManual} onRecognize={recognize} privateModelAllowed={privacy.privateModelAllowed} busy={busy} />
+    <ManualDrawer open={manualOpen} onClose={() => setManualOpen(false)} onSave={saveManual} onRecognize={recognize} privateModelAllowed={privacy.privateModelAllowed} onPrivacyChange={(value) => void changePrivacy('privateModelAllowed', value)} busy={busy} />
     {modal?.kind === 'generate' ? <ConfirmModal title={modal.item.hasDetail ? '重新生成团队详评' : '生成团队详评'} confirmLabel="确认并生成" busy={busy} onClose={() => setModal(null)} onConfirm={() => void generate(modal.item)}>{modal.quota ? <div className="quota-warning">额度已用完，继续生成可能产生超额费用。</div> : null}<p>预计成本 ¥{modal.cost ?? 2} · 约 1–3 分钟 · 缓存优先</p><p className="form-hint">本次操作将消耗团队详评额度，取消不会发起请求。</p></ConfirmModal> : null}
     {modal?.kind === 'share' ? <ConfirmModal title="共享给团队" confirmLabel="确认共享" busy={busy} onClose={() => setModal(null)} onConfirm={() => void share(modal.item)}><p>{modal.item.title}</p><p className="form-hint"><Icon name="lock" size={11} />联系人、电话和我的补充不会共享</p></ConfirmModal> : null}
     {modal?.kind === 'export' ? <ConfirmModal title="导出简报" confirmLabel="打开导出文件" busy={false} onClose={() => setModal(null)} onConfirm={() => { if (modal.url) window.open(modal.url, '_blank', 'noopener,noreferrer'); setModal(null); }}><p>团队详评导出已就绪。</p></ConfirmModal> : null}
-    {newsItem ? <ConfirmModal title={newsItem.title} confirmLabel="打开原文" busy={false} onClose={() => setNewsItem(null)} onConfirm={() => { const url = safeExternalUrl(newsItem.url); if (url) window.open(url, '_blank', 'noopener,noreferrer'); else setNotice('新闻链接无效'); setNewsItem(null); }}><p>{newsItem.summary}</p><p className="form-hint">{newsItem.source} · {newsItem.publishedAt}</p></ConfirmModal> : null}
+    {newsItem ? <ConfirmModal title={newsItem.title} confirmLabel="打开原文" busy={false} onClose={() => setNewsItem(null)} onConfirm={() => { const url = safeExternalUrl(newsItem.url); if (url) window.open(url, '_blank', 'noopener,noreferrer'); else setNotice('新闻链接无效'); setNewsItem(null); }}><p>{newsItem.summary}</p><p className="form-hint">{newsItem.source} · {formatWhen(newsItem.publishedAt)}</p></ConfirmModal> : null}
   </main>;
 }

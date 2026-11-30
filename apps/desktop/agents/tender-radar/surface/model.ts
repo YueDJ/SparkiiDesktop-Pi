@@ -1,4 +1,4 @@
-import type { Analysis, ScoreBand, Tender, TenderAttachment, TenderScore } from '@sparkii/connectors';
+import type { ScoreBand, Tender, TenderAttachment, TenderScore } from '@sparkii/connectors';
 import { redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
 
 export { containsContactData, redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
@@ -101,47 +101,87 @@ export function scoreLocally(input: Pick<PrivateOpportunity, 'title' | 'descript
 }
 export interface PrivacyFlags { privateModelAllowed: boolean; personalContextAllowed: boolean }
 function modelOpportunity(item: Opportunity) {
+  const text = (value?: string) => value ? redactContactData(value) : value;
   return {
-    id: item.id, title: item.title, buyer: item.buyer, region: item.region, category: item.category,
+    id: item.id, title: text(item.title), buyer: text(item.buyer), region: text(item.region), category: text(item.category),
     budget: isPrivate(item) ? item.budget : item.budget?.amount, deadline: item.deadline,
-    description: isPrivate(item) ? item.description : item.summary,
-    sourceUrl: isPrivate(item) ? item.sourceUrl : item.sources.find((source) => source.sourceUrl)?.sourceUrl,
-    score: item.score, hasDetail: isPrivate(item) ? false : item.hasDetail,
-    status: isPrivate(item) ? item.status ?? 'new' : item.followUp?.status ?? 'new',
-    analysisSummary: isPrivate(item) ? undefined : item.analysisSummary,
+    score: item.score?.total, band: item.score?.band,
+    hasDetail: isPrivate(item) ? false : item.hasDetail,
+    ...(isPrivate(item) ? { private: true as const } : {}),
   };
 }
-export function buildContextPack(args: {
-  filters: Filters; items: Opportunity[]; selectedId: string | null; notes: PersonalNote[]; privacy: PrivacyFlags; analysis?: Analysis | null;
+export interface ViewSnapshotCounts { visible: number; total: number; strong: number; dueWithin7d: number; following: number }
+/**
+ * Projection of the current surface state, pushed to main so the model can look at
+ * "the screen" through `radar.view.get` instead of receiving an injected context pack.
+ * Private rows only leave the renderer when the user enabled "我的商机"; main re-checks
+ * the persisted switches before serving the snapshot.
+ */
+export function buildViewSnapshot(args: {
+  filters: Filters; visible: Opportunity[]; selected: Opportunity | null; counts: ViewSnapshotCounts;
+  privacy: PrivacyFlags; selectedDetail?: { analysisVersion?: number; analysisStatus?: string; attachments?: number; tab?: string } | null;
+  ui: { view: 'list' | 'detail'; offline: boolean; mode: 'mock' | 'live' | null; detailError?: string | null; chatOpen: boolean };
 }) {
-  const selected = args.items.find((item) => item.id === args.selectedId);
-  const privateAllowed = Boolean(args.privacy.privateModelAllowed && selected && isPrivate(selected));
-  const visible = filterOpportunities(args.items, args.filters);
-  const modelItems = visible.filter((item) => !isPrivate(item) || args.privacy.privateModelAllowed);
+  const allowPrivate = args.privacy.privateModelAllowed;
+  // Count what is withheld so the model knows the view is partial instead of assuming
+  // "no private rows = nothing private on screen".
+  const hiddenPrivateItems = allowPrivate ? 0 : args.visible.filter((item) => isPrivate(item)).length;
+  // Ship a bounded window; main trims to 30 and reports `truncated`, while counts.visible
+  // carries the full matching count so the model never mistakes the window for the list.
+  const visible = args.visible
+    .filter((item) => allowPrivate || !isPrivate(item))
+    .slice(0, 60)
+    .map(modelOpportunity);
+  const selected = args.selected && (allowPrivate || !isPrivate(args.selected))
+    ? { ...modelOpportunity(args.selected), ...(args.selectedDetail ?? {}) }
+    : null;
   return {
     scope: args.filters.scope,
-    filters: { category: args.filters.category, region: args.filters.region, band: args.filters.band },
-    visibleTenderIds: modelItems.map((item) => item.id),
-    selectedTenderId: args.privacy.privateModelAllowed || (selected && !isPrivate(selected)) ? selected?.id ?? null : null,
-    selectedOpportunity: args.privacy.privateModelAllowed || (selected && !isPrivate(selected))
-      ? selected ? modelOpportunity(selected) : null
-      : null,
-    teamAnalysisVersion: selected && !isPrivate(selected) ? selected.analysisSummary?.version ?? null : null,
-    teamAnalysis: selected && !isPrivate(selected) && args.analysis ? {
-      analysisId: args.analysis.analysisId, version: args.analysis.version, status: args.analysis.status,
-      summary: args.analysis.summary, score: args.analysis.score,
-      sections: args.analysis.sections.map(({ number, title, markdown }) => ({ number, title, markdown })),
-      citations: args.analysis.citations,
-    } : null,
-    includePersonal: Boolean(args.privacy.personalContextAllowed),
-    includePrivateTenders: args.privacy.privateModelAllowed,
-    personalOverlaySummary: args.privacy.personalContextAllowed && selected
-      ? args.notes.filter((note) => note.tenderId === selected.id).map((note) => redactContactData(note.text)) : null,
-    privateContextAllowed: privateAllowed,
+    filters: {
+      q: redactContactData(args.filters.q), category: args.filters.category, region: args.filters.region, band: args.filters.band,
+      status: args.filters.status, urgent: args.filters.urgent, hasDetail: args.filters.hasDetail, sort: args.filters.sort,
+    },
+    counts: args.counts,
+    hiddenPrivateItems,
+    visible,
+    selected,
+    ui: { ...args.ui, detailError: args.ui.detailError ? redactContactData(args.ui.detailError) : undefined },
+    privacy: { privateModelAllowed: allowPrivate, personalContextAllowed: args.privacy.personalContextAllowed },
   };
 }
-export function buildModelPrompt(question: string, pack: ReturnType<typeof buildContextPack>): string {
-  return redactContactData(`用户问题：${question}\n\nContext pack（仅以此为准）：\n${JSON.stringify(pack)}`);
+/** Strip path separators and reserved characters so a Windows/macOS save dialog cannot fail silently. */
+/** Extensions the main process will hand to the OS (kept in sync by a parity test). */
+export const OPENABLE_ATTACHMENT_EXTENSIONS: readonly string[] = [
+  'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'csv', 'md', 'rtf', 'ofd',
+  'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'zip',
+];
+export function openableInPlace(name: string): boolean {
+  const ext = /.([A-Za-z0-9]{1,8})$/.exec(name)?.[1]?.toLowerCase();
+  return Boolean(ext && OPENABLE_ATTACHMENT_EXTENSIONS.includes(ext));
+}
+export function safeFilename(name: string, fallback = '下载'): string {
+  const base = name
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[. ]+|[. ]+$/g, '')
+    .slice(0, 120);
+  return base || fallback;
+}
+export function formatWhen(value?: string | null, now = Date.now()): string {
+  if (!value) return '—';
+  const at = Date.parse(value);
+  if (!Number.isFinite(at)) return String(value).slice(0, 16);
+  const date = new Date(at);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const sameDay = new Date(now).toDateString() === date.toDateString();
+  if (sameDay) return `今天 ${time}`;
+  const yesterday = new Date(now - 86_400_000);
+  if (yesterday.toDateString() === date.toDateString()) return `昨天 ${time}`;
+  const sameYear = new Date(now).getFullYear() === date.getFullYear();
+  const datePart = sameYear ? `${pad(date.getMonth() + 1)}-${pad(date.getDate())}` : `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  return `${datePart} ${time}`;
 }
 export function parseAnnouncementLocally(text: string): Partial<PrivateOpportunity> {
   const clean = redactContactData(text);

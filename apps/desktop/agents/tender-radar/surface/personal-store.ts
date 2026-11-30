@@ -160,9 +160,17 @@ export class PersonalStore {
     if (!this.available || typeof this.api.connectorLocalAction !== 'function') throw new LocalActionError('UNAVAILABLE', this.error ?? '本地私人数据暂不可用');
     const result = await this.api.connectorLocalAction('tender-radar', name, args);
     if (!result.ok) {
-      this.available = false;
-      this.error = errorOf(result);
-      throw new LocalActionError(typeof result.error === 'object' ? result.error.code : 'LOCAL_ACTION_DENIED', this.error);
+      const code = typeof result.error === 'object' ? result.error.code : undefined;
+      // A rejected note or an invalid status is a business answer, not a broken store.
+      // Enumerate the business verdicts; anything unknown (store corrupt, transport,
+      // permission) takes every local feature offline until the next load().
+      const businessVerdict = ['INVALID_ARGS', 'NOT_FOUND', 'CONTACT_DATA_DENIED', 'PRIVACY_DENIED', 'PRIVACY_REVISION_MISMATCH'].includes(code ?? '');
+      const fatal = !businessVerdict;
+      if (fatal) {
+        this.available = false;
+        this.error = errorOf(result);
+      }
+      throw new LocalActionError(code ?? 'LOCAL_ACTION_DENIED', errorOf(result));
     }
     return valueOf<T>(result);
   }
