@@ -867,7 +867,7 @@ export function StandardChatSurface(props: StandardChatProps) {
     timeline.push(
       <ToolCallSummary key={`folded-tools:${group[0].id}`} count={group.length}>
         {group.map((entry) => (
-          <ToolCard key={entry.id} toolName={toolLabel(entry.toolName)} input={entry.input} result={entry.result} />
+          <ToolCard key={entry.id} toolName={toolLabel(entry.toolName)} input={entry.input} result={entry.result} isError={entry.isError === true} />
         ))}
       </ToolCallSummary>,
     );
@@ -941,7 +941,7 @@ export function StandardChatSurface(props: StandardChatProps) {
       }
       timeline.push(
         <Fragment key={entry.id}>
-          <ToolCard toolName={toolLabel(entry.toolName)} input={entry.input} result={entry.result} awaitingApproval={entry.awaitingApproval} defaultOpen={detailLevel === 'debug'} />
+          <ToolCard toolName={toolLabel(entry.toolName)} input={entry.input} result={entry.result} isError={entry.isError === true} awaitingApproval={entry.awaitingApproval} defaultOpen={detailLevel === 'debug'} />
           {qualityBar}
           {entry.awaitingApproval && renderApprovalCard ? renderApprovalCard(entry) : null}
         </Fragment>,
@@ -951,7 +951,7 @@ export function StandardChatSurface(props: StandardChatProps) {
     }
     timeline.push(
       <Fragment key={entry.id}>
-        <ToolCard toolName={toolLabel(entry.toolName)} input={entry.input} result={entry.result} awaitingApproval={entry.awaitingApproval} defaultOpen={detailLevel === 'debug'} />
+        <ToolCard toolName={toolLabel(entry.toolName)} input={entry.input} result={entry.result} isError={entry.isError === true} awaitingApproval={entry.awaitingApproval} defaultOpen={detailLevel === 'debug'} />
         {entry.awaitingApproval && renderApprovalCard ? renderApprovalCard(entry) : null}
       </Fragment>,
     );

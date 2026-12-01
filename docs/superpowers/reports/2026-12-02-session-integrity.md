@@ -28,6 +28,7 @@
 
 - 完成判定从真值判断改为 `result !== undefined`，与 `standard-chat` 一致；`false` / `0` / `''` / `null` 都渲染「完成」。
 - 新增可选 `isError`：状态优先级为 `awaitingApproval` → `isError` → `result !== undefined` → 运行中；错误态不会被「完成」覆盖，等待审批优先于一切。
+- 九个调用点全部接线 `isError={entry.isError === true}`：`surface/standard-chat.tsx`（折叠摘要 + 文档读取 + 普通工具）、`agents/bid-writing/surface/standard-chat-bid.tsx`、`agents/tender-radar/surface/components/radar-chat-surface.tsx` 各 3 处。
 
 ## S9 · 身份失败连带阻断智能体目录
 
@@ -43,6 +44,7 @@
 - `apps/desktop/test/app-general.test.tsx`：`shows the snapshot error in the active surface and retries in place`、`does not call IPC when the confirmation is cancelled`、`keeps the row and reports an error when the delete IPC fails`、`deletes the active session and returns to empty state`（改为走确认）、`still lists agents when the local subject lookup fails`、`shows a retryable catalog error instead of silently rendering an empty catalog`。
 - `apps/desktop/test/session-list.test.tsx`：`shows the agent and session names and only deletes after confirmation`。
 - `apps/desktop/test/tool-card.test.tsx`：`treats a falsy result (false|0|''|null) as completed`、`shows awaiting approval even when a result is already present`、`does not let completion override the error state`。
+- `apps/desktop/test/standard-chat.test.tsx`：`renders an errored tool with a result as failed instead of completed`（同时断言等待审批优先）。
 - 既有流程测试同步确认步骤：`apps/desktop/test/shell.test.tsx`、`apps/desktop/test/app-workflow.test.tsx`。
 
 ## 验证
@@ -54,5 +56,4 @@
 ## 未做项（受本批边界约束）
 
 - 六个 surface 未各自画 loading 骨架；`loading` 已在共用数据面暴露，UI 由各 surface 后续按需消费。
-- S7 的 `isError` 已在 `ToolCard` 支持并有测试，但 `standard-chat.tsx` 的两个调用点本批未接线（该文件留给性能批 F2，避免冲突）；当前聊天里带结果的工具错误仍会显示「完成」。
 - 未做任何 memo / 窗口化等性能优化。

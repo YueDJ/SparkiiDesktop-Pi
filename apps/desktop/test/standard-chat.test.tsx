@@ -399,6 +399,23 @@ describe('StandardChatSurface behaviors', () => {
     expect(api.on.mock.calls.every((call: unknown[]) => call[0] !== 'approval')).toBe(true);
   });
 
+  it('renders an errored tool with a result as failed instead of completed', async () => {
+    const { api } = makeApi();
+    const session = {
+      entries: [
+        { kind: 'tool', id: 't1', toolName: 'bash', input: { command: 'false' }, result: { exitCode: 1 }, isError: true },
+        { kind: 'tool', id: 't2', toolName: 'write', input: { path: 'C:/ws/a.txt' }, result: { ok: true }, isError: true, awaitingApproval: true },
+      ],
+      streaming: false,
+      meta: {},
+    };
+    render(<StandardChatSurface {...baseProps('s1', { session, api })} />);
+    expect(await screen.findByText('失败')).toBeTruthy();
+    expect(screen.queryByText('完成')).toBeNull();
+    // 等待审批优先于错误 / 完成。
+    expect(screen.getByText('等待审批')).toBeTruthy();
+  });
+
   it('changes the thinking level through the composer', async () => {
     const { api } = makeApi();
     render(<StandardChatSurface {...baseProps('s1', { api })} />);
