@@ -5,8 +5,10 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RadarChatSurface } from '../agents/tender-radar/surface/components/radar-chat-surface.js';
 import { RadarList } from '../agents/tender-radar/surface/components/radar-list.js';
+import { RadarDetail, type DetailActions } from '../agents/tender-radar/surface/components/radar-detail.js';
 import { radarToolLabel } from '../agents/tender-radar/surface/components/tool-labels.js';
 import { DEFAULT_FILTERS, type Filters, type Opportunity } from '../agents/tender-radar/surface/model.js';
+import type { TenderDetail } from '@sparkii/connectors';
 import type { AgentSurfaceProps, SessionEntry } from '../src/surface/contract.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -134,5 +136,57 @@ describe('radar list empty states', () => {
     expect(screen.getByText('暂无符合条件的商机')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
     expect(setFilters).toHaveBeenCalledWith(expect.objectContaining({ q: '', category: 'all', band: 'all' }));
+  });
+});
+
+const teamTender: TenderDetail = {
+  id: 'T-1', title: '某园区直饮水设备采购', kind: 'manual', buyer: '某园区管委会', region: '深圳', category: '直饮水',
+  publishedAt: '2026-11-20T00:00:00Z', updatedAt: '2026-11-20T00:00:00Z', version: 1, sources: [], summary: '', hasDetail: false, privacy: 'team',
+  attachments: [{ id: 'A-1', name: '演示需求.pdf', contentType: 'application/pdf', size: 2048, parseStatus: 'parsed' }], versions: [],
+};
+
+function detailActions(overrides: Partial<DetailActions> = {}): DetailActions {
+  const noop = vi.fn();
+  return {
+    generate: noop, cancel: noop, export: noop, share: noop, claim: noop, status: noop, feedback: noop, createBid: noop,
+    saveNote: vi.fn(async () => undefined), deleteNote: vi.fn(async () => undefined),
+    loadOriginal: vi.fn(async () => ({ tenderId: 'T-1', pages: [] })), loadTimeline: vi.fn(async () => []), loadCases: vi.fn(async () => []),
+    readAttachment: vi.fn(async () => ({ name: '演示需求.pdf', bytes: new Uint8Array([1, 2, 3]) })),
+    openAttachment: vi.fn(async () => undefined), saveAttachment: vi.fn(async () => undefined),
+    loadContact: vi.fn(async () => ({})), deleteContact: vi.fn(async () => undefined), openBidAvailable: true,
+    ...overrides,
+  } as DetailActions;
+}
+
+function renderDetail(actions: DetailActions) {
+  render(<RadarDetail
+    item={teamTender}
+    items={[teamTender]}
+    notes={[]}
+    analysis={null}
+    progress={null}
+    busy={false}
+    error={null}
+    onError={vi.fn()}
+    onSelect={vi.fn()}
+    actions={actions}
+    localContactAvailable={false}
+  />);
+}
+
+describe('radar attachment reading feedback', () => {
+  it('marks the row it is reading and disables the row actions while bytes arrive', async () => {
+    let finish!: (value: { name: string; bytes: Uint8Array }) => void;
+    const actions = detailActions({ readAttachment: vi.fn(() => new Promise((resolve) => { finish = resolve; })) });
+    renderDetail(actions);
+    fireEvent.click(screen.getByRole('tab', { name: '附件' }));
+    const row = await screen.findByTestId('attachment-row');
+    fireEvent.click(screen.getByRole('button', { name: '预览' }));
+    await waitFor(() => expect(row.getAttribute('aria-busy')).toBe('true'));
+    expect(screen.getByText(/正在读取/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: '下载' }) as HTMLButtonElement).disabled).toBe(true);
+    finish({ name: '演示需求.pdf', bytes: new Uint8Array([1, 2, 3]) });
+    await waitFor(() => expect(row.getAttribute('aria-busy')).toBeNull());
+    expect(screen.queryByText(/正在读取/)).toBeNull();
   });
 });

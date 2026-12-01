@@ -42,15 +42,15 @@ function parseStatusLabel(status?: string): string {
   if (status === 'failed') return '解析失败';
   return '待解析';
 }
-function AttachmentRow({ name, size, meta, kind, local, onPreview, onOpen, onSave, busy }: {
-  name: string; size?: number; meta: string; kind: PreviewKind | null; local: boolean;
+function AttachmentRow({ name, size, meta, kind, local, reading, onPreview, onOpen, onSave, busy }: {
+  name: string; size?: number; meta: string; kind: PreviewKind | null; local: boolean; reading?: boolean;
   onPreview?(): void; onOpen(): void; onSave(): void; busy: boolean;
 }) {
-  return <div className="attach-row" data-testid="attachment-row">
+  return <div className="attach-row" data-testid="attachment-row" aria-busy={reading ? 'true' : undefined}>
     <span className={`attach-icon attach-kind-${kind ?? 'file'}`} aria-hidden="true">{kind ? kindLabel(kind) : <Icon name="doc" size={14} />}</span>
     <div className="attach-main">
       <div className="attach-name" title={name}>{name}</div>
-      <div className="attach-meta">{typeof size === 'number' ? formatFileSize(size) : '大小未知'} · {meta}{local ? ' · 已在本机' : ''}</div>
+      <div className="attach-meta">{typeof size === 'number' ? formatFileSize(size) : '大小未知'} · {meta}{local ? ' · 已在本机' : ''}{reading ? ' · 正在读取…' : ''}</div>
     </div>
     <div className="attach-actions">
       {kind && onPreview ? <button className="btn small" onClick={onPreview} disabled={busy}><Icon name="eye" size={12} />预览</button> : null}
@@ -75,7 +75,9 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
   const [contactLoading, setContactLoading] = useState(false);
   const [contactError, setContactError] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ name: string; kind: PreviewKind; bytes: ArrayBuffer } | null>(null);
-  const [fileBusy, setFileBusy] = useState(false);
+  /** Which attachment row is fetching bytes; the row shows progress and its actions stay disabled. */
+  const [fileBusyId, setFileBusyId] = useState<string | null>(null);
+  const fileBusy = fileBusyId !== null;
   const [confirming, setConfirming] = useState<{ title: string; body: string; confirmLabel: string; run(): Promise<void> } | null>(null);
   const privateItem = isPrivate(item);
   useEffect(() => {
@@ -115,13 +117,13 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
     try { await actions.deleteContact(item.id); setContact(null); setContactError(null); }
     catch (reason) { onError(reason instanceof Error ? reason.message : String(reason)); }
   };
-  const withFiles = async (run: () => Promise<void>) => {
-    setFileBusy(true);
+  const withFiles = async (attachmentId: string, run: () => Promise<void>) => {
+    setFileBusyId(attachmentId);
     try { await run(); }
     catch (reason) { onError(reason instanceof Error ? reason.message : String(reason)); }
-    finally { setFileBusy(false); }
+    finally { setFileBusyId(null); }
   };
-  const openPreview = (id: string) => withFiles(async () => {
+  const openPreview = (id: string) => withFiles(id, async () => {
     const file = await actions.readAttachment(item, id);
     const kind = previewKindOf(file.name, file.contentType);
     if (!kind) { onError('该文件类型暂不支持预览，请用“在本机打开”或下载'); return; }
@@ -162,9 +164,10 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
         const local = privateItem;
         return <AttachmentRow key={file.id} name={name} size={file.size} meta={local ? '本地附件' : parseStatusLabel('parseStatus' in file ? file.parseStatus : undefined)} kind={previewKindOf(name, 'contentType' in file ? file.contentType : file.type)} local={local}
           busy={busy || fileBusy}
+          reading={fileBusyId === file.id}
           onPreview={() => openPreview(file.id)}
-          onOpen={() => void withFiles(() => actions.openAttachment(item, file.id))}
-          onSave={() => void withFiles(() => actions.saveAttachment(item, file.id))}
+          onOpen={() => void withFiles(file.id, () => actions.openAttachment(item, file.id))}
+          onSave={() => void withFiles(file.id, () => actions.saveAttachment(item, file.id))}
         />;
       })}</section> : <div className="empty-state"><span className="empty-icon"><Icon name="paperclip" /></span><h3>{privateItem ? '还没有本地附件' : '这条商机还没有附件'}</h3></div>}</div> : null}
       {tab === 'timeline' ? <div role="tabpanel" id="radar-panel-timeline" aria-labelledby="radar-tab-timeline">{loading ? <Loading /> : <section>{privateItem ? item.timeline.length ? <Timeline items={item.timeline} /> : <div className="empty-state"><h3>还没有本地时间线</h3></div> : timeline.length ? <Timeline items={timeline} /> : <div className="empty-state"><h3>还没有时间线</h3></div>}</section>}</div> : null}

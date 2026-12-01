@@ -293,6 +293,7 @@ input[type=checkbox] { accent-color:var(--primary); }
 .attach-main { flex:1; min-width:0; }
 .attach-name { font-size:var(--fs-sm); font-weight:550; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .attach-meta { font-size:var(--fs-2xs); color:var(--text-3); margin-top:2px; }
+.attach-row[aria-busy="true"] .attach-meta { color:var(--primary); font-variant-numeric:tabular-nums; }
 .attach-actions { display:flex; gap:6px; flex:none; }
 .attach-preview { min-height:320px; }
 .radar-doc-preview { display:block; width:100%; }
