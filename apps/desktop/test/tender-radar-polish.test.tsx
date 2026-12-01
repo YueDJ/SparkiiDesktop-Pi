@@ -4,7 +4,9 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RadarChatSurface } from '../agents/tender-radar/surface/components/radar-chat-surface.js';
+import { RadarList } from '../agents/tender-radar/surface/components/radar-list.js';
 import { radarToolLabel } from '../agents/tender-radar/surface/components/tool-labels.js';
+import { DEFAULT_FILTERS, type Filters, type Opportunity } from '../agents/tender-radar/surface/model.js';
 import type { AgentSurfaceProps, SessionEntry } from '../src/surface/contract.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -84,5 +86,53 @@ describe('radar chat tool labels', () => {
 
   it('keeps unknown platform tools visible under their own name', () => {
     expect(radarToolLabel('bash')).toBe('bash');
+  });
+});
+
+function teamItem(id: string, title: string): Opportunity {
+  return { id, title, kind: 'manual', buyer: '', region: '广州', category: '直饮水', publishedAt: '', updatedAt: '', version: 1, sources: [], summary: '', hasDetail: false, privacy: 'team' };
+}
+
+function renderList(options: { items: Opportunity[]; filters?: Partial<Filters>; counts?: { total: number; strong: number; dueWithin7d: number; following: number } }) {
+  const setFilters = vi.fn();
+  const onManual = vi.fn();
+  render(<RadarList
+    items={options.items}
+    counts={options.counts}
+    filters={{ ...DEFAULT_FILTERS, ...options.filters }}
+    setFilters={setFilters}
+    loading={false}
+    error={null}
+    offline={false}
+    onRefresh={vi.fn()}
+    onOpen={vi.fn()}
+    onManual={onManual}
+  />);
+  return { setFilters, onManual };
+}
+
+describe('radar list empty states', () => {
+  it('invites the first opportunity instead of offering to clear filters when nothing is loaded', () => {
+    const { onManual } = renderList({ items: [] });
+    expect(screen.getByText('还没有商机')).toBeTruthy();
+    expect(screen.getByText(/手动录入/)).toBeTruthy();
+    expect(screen.queryByText('暂无符合条件的商机')).toBeNull();
+    expect(screen.queryByRole('button', { name: '清除筛选' })).toBeNull();
+    fireEvent.click(screen.getAllByRole('button', { name: '手动添加商机' }).at(-1)!);
+    expect(onManual).toHaveBeenCalledOnce();
+  });
+
+  it('tells the user their own opportunities live on this machine when 我的 is empty', () => {
+    renderList({ items: [], filters: { scope: 'private', q: '直饮水' } });
+    expect(screen.getByText('还没有我的商机')).toBeTruthy();
+    expect(screen.getByText(/只保存在本机/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '清除筛选' })).toBeNull();
+  });
+
+  it('keeps the clear-filters action when rows exist but the filters exclude them', () => {
+    const { setFilters } = renderList({ items: [], counts: { total: 7, strong: 2, dueWithin7d: 1, following: 0 } });
+    expect(screen.getByText('暂无符合条件的商机')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
+    expect(setFilters).toHaveBeenCalledWith(expect.objectContaining({ q: '', category: 'all', band: 'all' }));
   });
 });

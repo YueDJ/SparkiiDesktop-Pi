@@ -80,7 +80,17 @@ export function RadarList({ items, facets, counts, filters, setFilters, loading,
         <label className="check-label"><input type="checkbox" checked={filters.hasDetail} onChange={(event) => patch({ hasDetail: event.target.checked })} />已有详评</label>
         <button className="text-btn" onClick={reset}>重置</button>
       </div>
-      {loading ? <div className="empty-state" role="status"><span className="spinner" />正在加载商机…</div> : items.length === 0 ? <div className="empty-state" role="status"><span className="empty-icon"><Icon name="radar" size={24} /></span><h3>暂无符合条件的商机</h3><button className="btn" onClick={reset}>清除筛选</button></div> : <div className="table-scroll" ref={scrollRef} onScroll={(event) => {
+      {loading ? <div className="empty-state" role="status"><span className="spinner" />正在加载商机…</div> : items.length === 0 ? (kpis.total === 0 ? <div className="empty-state">
+        <span className="empty-icon"><Icon name="radar" size={24} /></span>
+        <h3>{filters.scope === 'private' ? '还没有我的商机' : '还没有商机'}</h3>
+        <p className="empty-hint">{filters.scope === 'private' ? '手动录入的商机只保存在本机，需要时可再共享给团队。' : '团队商机会随同步自动出现在这里；也可以先手动录入一条本机商机。'}</p>
+        <div className="empty-actions"><button className="btn primary" onClick={onManual}><Icon name="plus" />手动添加商机</button><button className="btn" onClick={onRefresh} disabled={loading}><Icon name="refresh" />刷新</button></div>
+      </div> : <div className="empty-state">
+        <span className="empty-icon"><Icon name="radar" size={24} /></span>
+        <h3>暂无符合条件的商机</h3>
+        <p className="empty-hint">当前筛选没有匹配结果，可清除筛选查看全部 {kpis.total} 条。</p>
+        <button className="btn" onClick={reset}>清除筛选</button>
+      </div>) : <div className="table-scroll" ref={scrollRef} onScroll={(event) => {
         const el = event.currentTarget;
         setScrollTop(el.scrollTop);
         if (hasMore && onLoadMore && !loadingMore && el.scrollHeight - el.scrollTop - el.clientHeight < 240) onLoadMore();
