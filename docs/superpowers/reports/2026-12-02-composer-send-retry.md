@@ -1,7 +1,7 @@
 # 2026-12-02 发送失败保住正文与附件（复核 S8 / P1-2、P2-9）
 
 基线：`main` HEAD `3eae33f`（本分支已 `git fetch` 并 rebase；`git merge-base --is-ancestor 3eae33f HEAD` 通过）
-修复提交：`8294078`（`fix(chat): keep draft and attachments when a send fails`）
+修复提交：`8294078`（`fix(chat): keep draft and attachments when a send fails`）、`3d0b195`（`fix(chat): mark a failed send with one line instead of repeating the draft`）
 范围：`packages/ui/src/patterns/ChatComposer.tsx`、三个聊天 surface（`src/surface/standard-chat.tsx`、
 `agents/bid-writing/surface/standard-chat-bid.tsx`、`agents/tender-radar/surface/components/radar-chat-surface.tsx`）、
 `src/workbench/Composer.tsx`（签名透传）及各自测试。未动设置页/采购/首页、未改消息入库格式、未改详略档与 custom 折叠。
@@ -46,23 +46,40 @@
 - 带图不发送直接卸载 → `revokeObjectURL` 被调用一次（P2-9）。
 
 三个 surface 的 send-feedback 套件各补 1–2 例：`promptSession` 返回 `{ ok: false }` 后
-`composer-input` 的 `value` 仍是原话、附件仍在（通用面板还断言 `.pdf` 附件行与 unsent 气泡同时在）、
+`composer-input` 的 `value` 仍是原话、附件仍在（通用面板还断言 `.pdf` 附件行还在）、
 没有可用模型时原话也留着、雷达隐私守卫拒发时 `promptSession` 未被调用且原话还在。
+
+## 3.1 单一来源：失败只留一条「未发送」标记（`3d0b195`）
+
+第一条修复落地后暴露出重复：正文留在 composer 里的同时，unsent 气泡又把**同一段文字**画了一遍
+（`standard-chat` 的 `setUnsent(display)` 还会把 `📎 附件名` 拼进去），看起来像发了两遍。
+
+- `unsent` 从 `string | null` 收成 `boolean`；三个 surface 的 `setUnsent(display)` / `setUnsent(null)`
+  改成 `setUnsent(true)` / `setUnsent(false)`，`display` 只用于真正发出去的 prompt 文本。
+- 气泡换成一行不带正文的标记：`<div className="chat-unsent-marker" data-testid="send-unsent-marker">未发送 · 内容与附件已保留在输入框</div>`，
+  样式落在 `apps/desktop/src/styles.css`（`--color-textMuted` / `--font-size-sm`，三个 surface 共用）。
+  失败原因与去处仍由 `sendNotice`（`data-testid="send-blocked"`）承担，用例一条没删。
+- `ChatMessage` 在三个 surface 里已无使用者，随之从 import 中移除；bid/radar 两份副本逐字一致（parity 用例通过）。
+- 用例改成双向断言：标记里**不含**草稿正文/附件名（`not.toContain(...)`），同时 `composer-input` 的 `value`
+  仍是原话——既钉住「不重复」，也钉住「内容没丢」。
 
 ## 4. 验证结果
 
 - `pnpm -r --if-present run typecheck`：`packages/ui`、`apps/desktop` 均 Done。
 - 定向：`chat-composer*`、`chat-send-feedback`、`standard-chat*`、`bid-writing-send-feedback`、
-  `tender-radar-send-feedback`、`chat-surface-parity` 全绿（22 / 55 / 6 / 7 / 3 例，分两批跑）。
+  `tender-radar-send-feedback`、`chat-surface-parity` 全绿（分两批跑，计数见本节末尾）。
 - `pnpm vitest run`（全量）：`3568 passed | 17 skipped`，2 个失败在 `packages/agent-host`
   （`pi-sdk-host-tools`、`pi-runtime-pool-skill-isolation`）。这两条在本分支 stash 掉全部改动后同样失败，
   属基线既有失败，与本次改动无关。
-- `eslint` 对 9 个改动文件无告警。
+  （中途有一次全量跑撞出 5 个 5–15s 的 sandbox/integration 超时，单独复跑全部通过，属并行负载下的超时抖动。）
+- `eslint` 对改动文件无告警。
+- `3d0b195` 之后：`standard-chat`+`chat-send-feedback` 58 例、`bid-writing-send-feedback`+`tender-radar-send-feedback` 13 例、
+  `composer`+`chat-surface-parity` 22 例，全绿；typecheck 仍 Done。
 
 ## 5. 遗留
 
-- 失败后输入框与 unsent 气泡会同时出现同一段文字（气泡是历史、输入框是待发），这是本单要求的显式行为；
-  若嫌重复，后续可只在气泡里显示「原因 + 重试」而不再重复正文。
+- 「未发送」标记目前不带重试按钮：重试就是把输入框里的内容再发一次（附件还在）。若后续要一键重试，
+  标记行是天然的落点（`data-testid="send-unsent-marker"`）。
 - `sending` 只在发送在途期间禁用发送按钮，没有独立的「正在发送…」文案；按钮已有 `busy`/`stopping` 语义，
   本轮不叠第三种状态。
 - 附件在失败后保留的是内存里的 `ComposerAttachment`（含 `previewUrl`），未跨进程重启持久化；重启后仍需重选。
