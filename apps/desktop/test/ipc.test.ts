@@ -2285,6 +2285,154 @@ describe('ipc provider handlers', () => {
     expect(result[0]).toMatchObject({ title: '智慧园区投标文件', workspacePath: workspace });
   });
 
+  /**
+   * Bid-writing polish plan, acceptance #1: a project created but never chatted
+   * with must still show its name after a restart. The Pi jsonl has no name
+   * yet, so `listChatSessions` has to fall back to `project.json.name` through
+   * the fenced workspace-file service.
+   *
+   * Registers a runtime whose one session is bound to `workspace`, with the
+   * path probe the fenced service needs. `rt.chatSessions.get` answers for that
+   * session only; the DB-only list stays empty so rows come from the Pi jsonl.
+   */
+  async function runtimeWithProjectWorkspace(opts: {
+    dataDir: string;
+    piAgentDir: string;
+    workspace: string;
+    profileId: string;
+    sessionId: string;
+  }): Promise<void> {
+    const key = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const pathProbe = {
+      inspect: async (t: string) => ({
+        displayPath: t, canonicalPath: t, identity: `object:${key(t)}`,
+        nearestExistingAncestor: t, isDirectory: true, isReparsePoint: false, exists: true, linkCount: 1,
+      }),
+      isSameOrDescendant: async (root: string, t: string) => key(t) === key(root) || key(t).startsWith(`${key(root)}/`),
+      isSameObject: async (a: string, b: string) => key(a) === key(b),
+    };
+    const rt = await makeRuntime({
+      dataDir: opts.dataDir, piAgentDir: opts.piAgentDir,
+      client: { send: async () => ({ success: true }) },
+      security: {
+        profilePolicies: new Map(), taskGrants: { onRevoke: () => () => {} },
+        hostShellReport: { version: 'v1', status: 'available', backend: 'host', executionBoundary: 'host', limitations: [] },
+        taskLifecycle: { active: vi.fn(() => undefined), end: vi.fn(async () => {}) },
+        pathProbe, protectedRoots: [],
+      },
+      audit: { append: vi.fn(async (e) => e) },
+    });
+    const rec = {
+      id: opts.sessionId, profileId: opts.profileId, workspaceKind: 'auto' as const,
+      workspacePath: opts.workspace, model: null, thinkingLevel: null, piSessionFile: null,
+      createdAt: 1, updatedAt: 2,
+    };
+    (rt.chatSessions as unknown as { get: (id: string) => unknown }).get = (id: string) =>
+      id === opts.sessionId ? rec : null;
+  }
+
+  it('listChatSessions names an unnamed empty Pi session from project.json.name', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    const workspace = join(dataDir, 'ws-restart');
+    await mkdir(piAgentDir, { recursive: true });
+    await mkdir(workspace, { recursive: true });
+    await writeFile(join(workspace, 'project.json'), JSON.stringify({ name: '智慧园区投标文件' }), 'utf8');
+
+    const sessionId = 'restart-empty-1';
+    await runtimeWithProjectWorkspace({ dataDir, piAgentDir, workspace, profileId: 'bid-writing', sessionId });
+    vi.mocked(listPiSessions).mockResolvedValueOnce([
+      {
+        id: sessionId,
+        name: undefined,
+        firstMessage: '(no messages)',
+        path: join(workspace, 'pi.jsonl'),
+        cwd: workspace,
+        created: new Date(),
+        modified: new Date(),
+        messageCount: 0,
+      },
+    ] as any);
+
+    const handlers = await registeredHandlers();
+    const result = await handlers.get('sparkii:listChatSessions')!(null, 'bid-writing') as Array<{
+      id: string; title?: string; firstMessage: string; empty?: boolean;
+    }>;
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({
+      id: sessionId,
+      title: '智慧园区投标文件',
+      firstMessage: '(no messages)',
+      empty: true,
+    });
+  });
+
+  it('listChatSessions keeps the original title when project.json is missing', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    const workspace = join(dataDir, 'ws-no-project-file');
+    await mkdir(piAgentDir, { recursive: true });
+    await mkdir(workspace, { recursive: true });
+
+    const sessionId = 'restart-no-project-json';
+    await runtimeWithProjectWorkspace({ dataDir, piAgentDir, workspace, profileId: 'bid-writing', sessionId });
+    vi.mocked(listPiSessions).mockResolvedValueOnce([
+      {
+        id: sessionId,
+        name: undefined,
+        firstMessage: '你好',
+        path: join(workspace, 'pi.jsonl'),
+        cwd: workspace,
+        created: new Date(),
+        modified: new Date(),
+        messageCount: 1,
+      },
+    ] as any);
+
+    const handlers = await registeredHandlers();
+    const result = await handlers.get('sparkii:listChatSessions')!(null, 'bid-writing') as Array<{
+      id: string; title?: string; firstMessage: string;
+    }>;
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ id: sessionId, firstMessage: '你好' });
+    expect(result[0].title).toBeUndefined();
+  });
+
+  it('listChatSessions survives a malformed project.json', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    const workspace = join(dataDir, 'ws-bad-project-json');
+    await mkdir(piAgentDir, { recursive: true });
+    await mkdir(workspace, { recursive: true });
+    await writeFile(join(workspace, 'project.json'), '{ not json', 'utf8');
+
+    const sessionId = 'restart-bad-project-json';
+    await runtimeWithProjectWorkspace({ dataDir, piAgentDir, workspace, profileId: 'bid-writing', sessionId });
+    vi.mocked(listPiSessions).mockResolvedValueOnce([
+      {
+        id: sessionId,
+        name: undefined,
+        firstMessage: '(no messages)',
+        path: join(workspace, 'pi.jsonl'),
+        cwd: workspace,
+        created: new Date(),
+        modified: new Date(),
+        messageCount: 0,
+      },
+    ] as any);
+
+    const handlers = await registeredHandlers();
+    const result = await handlers.get('sparkii:listChatSessions')!(null, 'bid-writing') as Array<{
+      id: string; title?: string; firstMessage: string;
+    }>;
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ id: sessionId, firstMessage: '(no messages)' });
+    expect(result[0].title).toBeUndefined();
+  });
+
   it('getChatState does not acquire when a session has no lease', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
     dirs.push(dataDir);
