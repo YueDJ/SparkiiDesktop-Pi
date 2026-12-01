@@ -444,3 +444,36 @@ describe('analysis progress and export title', () => {
   });
 });
 
+
+describe('上传处就地拒绝超限文件（F4 / P1-12）', () => {
+  /** 只给校验用到的字段（name/size），并记下"内容读过没有"。 */
+  function oversized(name: string): File {
+    const file = {
+      name,
+      size: 12 * 1024 * 1024,
+      arrayBuffer: vi.fn(),
+      text: vi.fn(),
+    };
+    return file as unknown as File;
+  }
+
+  it('超限文件当场给出原因，不进文件槽、不读内容', () => {
+    render(<ProcurementSurface
+      sessionId={null} mode="live" title=""
+      session={{ entries: [], streaming: false, status: 'idle', meta: { currentStep: null } }}
+      actions={{} as any}
+      agent={{ id: 'procurement-review', name: 'procurement-review', surfaceType: 'workflow' }}
+    />);
+    const input = screen.getByLabelText('上传计划') as HTMLInputElement;
+    const file = oversized('2026-09 需求计划.xlsx');
+    fireEvent.change(input, { target: { files: [file] } });
+
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('2026-09 需求计划.xlsx');
+    expect(alert.textContent).toContain('上限');
+    // 没进文件槽（"已上传需求计划"不出现），也没有任何内容读取。
+    expect(screen.queryByText('已上传需求计划')).toBeNull();
+    expect((file as unknown as { arrayBuffer: any }).arrayBuffer).not.toHaveBeenCalled();
+    expect((file as unknown as { text: any }).text).not.toHaveBeenCalled();
+  });
+});

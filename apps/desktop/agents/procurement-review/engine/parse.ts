@@ -69,20 +69,38 @@ export function parseCsv(text: string): Record<string, string>[] {
   return rows;
 }
 
-function aoaToCsv(aoa: unknown[][]): string {
-  return aoa
-    .map((row) =>
-      row
-        .map((cell) => {
-          const value = cell == null ? '' : String(cell);
-          if (/[",\n\r]/.test(value)) {
-            return `"${value.replace(/"/g, '""')}"`;
-          }
-          return value;
-        })
-        .join(','),
-    )
-    .join('\n');
+/** 与旧 AOA→CSV→`parseCsv` 完全一致的行值归一化（`null`/`undefined` → 空串）。 */
+function cellText(cell: unknown): string {
+  return cell == null ? '' : String(cell);
+}
+
+/**
+ * F4（P1-12）：直接遍历 sheet 的行，产出 `Record<表头, 值>`。
+ *
+ * 旧路径是 AOA（`sheet_to_json`）→ CSV 字符串（`aoaToCsv`）→ 逐行 `parseCsv`：
+ * 同一张表被物化三次（两次全量字符串拼接 + 一次重新切分）。这里一步到位：
+ * 第 0 行当表头，其余行按下标取值，**行对象形状与旧路径逐行等价**（见
+ * `procurement-parse.test.ts` 的"新旧路径逐行一致"对拍）。
+ *
+ * 唯一的差别是旧路径的**缺陷**：CSV 中间层按换行切分，单元格里含换行的行会被
+ * 拆成两条垃圾行（表头含换行则整张表错位）。新路径不再有这个问题。
+ */
+export function rowsFromSheet(sheet: XLSX.WorkSheet): Record<string, string>[] {
+  const aoa = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' });
+  if (aoa.length === 0) return [];
+  const headers = (aoa[0] ?? []).map(cellText);
+  const rows: Record<string, string>[] = [];
+  for (let i = 1; i < aoa.length; i++) {
+    const values = aoa[i] ?? [];
+    // 旧路径的 `parseCsv` 按行过滤：序列化成空串的 AOA 行（`[]` / 单个空白单元格）被丢弃。
+    if (values.length <= 1 && cellText(values[0]).trim() === '') continue;
+    const row: Record<string, string> = {};
+    headers.forEach((header, index) => {
+      row[header] = cellText(values[index]);
+    });
+    rows.push(row);
+  }
+  return rows;
 }
 
 export function rowsFromWorkbook(workbook: {
@@ -93,11 +111,10 @@ export function rowsFromWorkbook(workbook: {
   if (!name) return [];
   const sheet = workbook.Sheets?.[name];
   if (!sheet) return [];
-  const aoa = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' });
-  if (aoa.length === 0) return [];
-  return parseCsv(aoaToCsv(aoa));
+  return rowsFromSheet(sheet);
 }
 
+/** 字节 → 行（worker 与 renderer 内退路共用同一份实现）。 */
 export function parseXlsxBuffer(buf: ArrayBuffer): Record<string, string>[] {
   return rowsFromWorkbook(XLSX.read(buf, { type: 'array' }));
 }

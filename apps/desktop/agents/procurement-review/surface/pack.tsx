@@ -3,8 +3,9 @@ import { SelectMenu } from '@sparkii/ui';
 import type { AgentSurfaceActions, AgentSurfaceProps } from '../../../src/surface/contract.js';
 import { DEFAULT_RULES } from '../engine/default-rules.js';
 import { prepareWorkflowInput } from '../engine/evaluate.js';
-import { extractPlanNo, parseCsv, parseFactTable, parsePlanTable, parseXlsxBuffer } from '../engine/parse.js';
+import { extractPlanNo, parseFactTable, parsePlanTable } from '../engine/parse.js';
 import type { FactTables, PackInput, PolicyKb } from '../engine/types.js';
+import { checkUploadFile, readTableRows } from './workbook-parse.js';
 import { procurementSessionTitle } from './title.js';
 
 export interface PackUiState {
@@ -150,12 +151,6 @@ function asOfToday(): string {
   return `${now.getFullYear()}-${month}-${day}`;
 }
 
-async function readRows(file: File): Promise<Record<string, string>[]> {
-  const name = file.name.toLowerCase();
-  if (name.endsWith('.xlsx')) return parseXlsxBuffer(await file.arrayBuffer());
-  return parseCsv(await file.text());
-}
-
 export async function startPackWorkflow(
   mode: 'thin' | 'full',
   files: PackFiles,
@@ -167,14 +162,33 @@ export async function startPackWorkflow(
   if (!planPath) return { ok: false, message: '无法解析文件路径' };
   const documents = [planPath];
 
-  const planRows = await readRows(files.plan);
+  // F4：超限/解析失败都带文件名停下来，不带着半张表往下算结论。
+  const planRead = await readTableRows(files.plan);
+  if (!planRead.ok) return { ok: false, message: planRead.message };
+  const planRows = planRead.rows;
   const plan = parsePlanTable(planRows, 'upload');
   const facts: FactTables = { stock: [], usage: [], deals: [], transit: [] };
   if (mode === 'full') {
-    if (files.stock) facts.stock = parseFactTable('stock', await readRows(files.stock), 'upload');
-    if (files.usage) facts.usage = parseFactTable('usage', await readRows(files.usage), 'upload');
-    if (files.deals) facts.deals = parseFactTable('deals', await readRows(files.deals), 'upload');
-    if (files.transit) facts.transit = parseFactTable('transit', await readRows(files.transit), 'upload');
+    if (files.stock) {
+      const read = await readTableRows(files.stock);
+      if (!read.ok) return { ok: false, message: read.message };
+      facts.stock = parseFactTable('stock', read.rows, 'upload');
+    }
+    if (files.usage) {
+      const read = await readTableRows(files.usage);
+      if (!read.ok) return { ok: false, message: read.message };
+      facts.usage = parseFactTable('usage', read.rows, 'upload');
+    }
+    if (files.deals) {
+      const read = await readTableRows(files.deals);
+      if (!read.ok) return { ok: false, message: read.message };
+      facts.deals = parseFactTable('deals', read.rows, 'upload');
+    }
+    if (files.transit) {
+      const read = await readTableRows(files.transit);
+      if (!read.ok) return { ok: false, message: read.message };
+      facts.transit = parseFactTable('transit', read.rows, 'upload');
+    }
   }
 
   const prepared = prepareWorkflowInput({
@@ -227,7 +241,16 @@ export function PackPage({ files, onFile, actions, prefs, onPrefs }: PackPagePro
 
   const onFileChange = (slot: PackSlot) => (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
-    if (file) onFile(slot, file);
+    if (!file) return;
+    // F4：上传处就地拒绝超限文件（不读内容、不进解析），并清空选择器让用户重选。
+    const rejected = checkUploadFile(file);
+    if (rejected) {
+      setError(rejected);
+      event.target.value = '';
+      return;
+    }
+    setError(null);
+    onFile(slot, file);
   };
 
   const startCtx = (): { policyKb: PolicyKb; ranges: PackInput['ranges'] } => ({
