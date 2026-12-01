@@ -59,7 +59,7 @@ button { font: inherit; color: inherit; }
 .ui-switch { width: 36px; height: 21px; border-radius: var(--radius-pill); background: var(--color-controlBorder); position: relative; border: none; cursor: pointer; padding: 0; }
 .ui-switch:disabled { opacity: .55; cursor: not-allowed; }
 .ui-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 17px; height: 17px; border-radius: 50%; background: var(--color-onPrimary); transition: left var(--motion-fast) var(--motion-ease); }
-.ui-switch.on { background: var(--color-primaryText); }
+.ui-switch.on { background: var(--color-primary); }
 .ui-switch.on::after { left: 17px; }
 .ui-tabs { display: flex; gap: var(--spacing-xs); border-bottom: 1px solid var(--color-border); }
 .ui-tab { padding: 0 var(--spacing-sm); height: var(--control-height-md); border: none; background: none; color: var(--color-textSecondary); cursor: pointer; border-bottom: 2px solid transparent; }
