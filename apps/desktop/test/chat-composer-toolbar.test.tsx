@@ -35,12 +35,26 @@ describe('ChatComposer toolbar', () => {
     expect(upload.classList.contains('ui-icon-btn')).toBe(true);
   });
 
-  it('orders upload, workspace, then toolbarExtra', () => {
+  // 工具栏左侧的顺序是一份契约（`packages/ui` 的 ChatComposer 渲染顺序）：
+  // 先上下文占用圆环，再上传，再工作区，最后是插件插槽（toolbarExtra）。
+  // 断言整串序列而不是“第一个是谁”：以后再加控件时，新位置会在这里显式落一笔，
+  // 而不是让旧断言在某个下标上默默变红。
+  const leftSlotOrder = (left: Element | null): string[] => {
+    const selfOrChild = (node: Element, selector: string) =>
+      node.matches(selector) || Boolean(node.querySelector(selector));
+    return [...(left?.children ?? [])].map((child) => {
+      if (child.classList.contains('ui-composer-context')) return 'context';
+      if (selfOrChild(child, '[data-testid="composer-workspace"]')) return 'workspace';
+      if (selfOrChild(child, '[aria-label="上传文件"]')) return 'upload';
+      if (selfOrChild(child, '[data-testid="extra"]')) return 'toolbarExtra';
+      return `unknown:${child.className || child.tagName}`;
+    });
+  };
+
+  it('orders the toolbar slots: context ring → upload → workspace → toolbarExtra', () => {
     render(<ChatComposer {...composerProps()} toolbarExtra={<span data-testid="extra">库</span>} />);
     const left = document.querySelector('.ui-composer-toolbar-left');
-    expect(left?.children[0]).toBe(screen.getByRole('button', { name: '上传文件' }));
-    expect(left?.children[1].querySelector('[data-testid="composer-workspace"]')).toBeTruthy();
-    expect(left?.children[2]).toBe(screen.getByTestId('extra'));
+    expect(leftSlotOrder(left)).toEqual(['context', 'upload', 'workspace', 'toolbarExtra']);
   });
 
   it('hides workspace when hideWorkspace is set', () => {

@@ -70,7 +70,7 @@ describe('StandardChat knowledge slots', () => {
     expect(screen.queryByTestId('knowledge-dataset-select')).toBeNull();
   });
 
-  it('orders the knowledge picker before permission selection', async () => {
+  it('orders the toolbar slots: context ring → upload → knowledge picker → permission mode', async () => {
     render(<StandardChatSurface {...chatProps({
       hideWorkspace: true,
       toolbarExtra: <button type="button" data-testid="knowledge-dataset-select">知识库</button>,
@@ -78,9 +78,20 @@ describe('StandardChat knowledge slots', () => {
 
     expect(await screen.findByTestId('permission-mode-trigger')).toBeTruthy();
     const toolbar = document.querySelector('.ui-composer-toolbar-left');
-    expect(toolbar?.children[0]).toBe(screen.getByRole('button', { name: '上传文件' }));
-    expect(toolbar?.children[1]).toBe(screen.getByTestId('knowledge-dataset-select'));
-    expect(toolbar?.children[2].querySelector('[data-testid="permission-mode-trigger"]')).toBeTruthy();
+    // 左侧顺序是契约（packages/ui 的 ChatComposer）：先上下文圆环、再上传、
+    // 再 hideWorkspace 跳过工作区、最后是插槽里的知识库选择器与审批方式。
+    // 断言整串而不是某个下标：以后新增控件会在序列里显式落一笔，而不是悄悄变红。
+    const selfOrChild = (node: Element, selector: string) =>
+      node.matches(selector) || Boolean(node.querySelector(selector));
+    const slots = [...(toolbar?.children ?? [])].map((child) => {
+      if (child.classList.contains('ui-composer-context')) return 'context';
+      if (selfOrChild(child, '[aria-label="上传文件"]')) return 'upload';
+      if (selfOrChild(child, '[data-testid="composer-workspace"]')) return 'workspace';
+      if (selfOrChild(child, '[data-testid="knowledge-dataset-select"]')) return 'knowledge';
+      if (selfOrChild(child, '[data-testid="permission-mode-trigger"]')) return 'permission';
+      return `unknown:${child.className || child.tagName}`;
+    });
+    expect(slots).toEqual(['context', 'upload', 'knowledge', 'permission']);
   });
 
   it('calls onBeforeSend before promptSession', async () => {
