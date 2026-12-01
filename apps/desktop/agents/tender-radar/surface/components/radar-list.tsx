@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from './icons.js';
-import { daysLeft, isPrivate, LOCAL_STATUS_NAMES, type Filters, type Opportunity, type Scope } from '../model.js';
+import { daysLeft, isPrivate, LOCAL_ONLY_STATUSES, STATUS_FILTER_LABELS, statusAppliesTo, statusFiltersFor, type Filters, type FilterStatus, type Opportunity, type Scope } from '../model.js';
 
 const bandNames: Record<string, string> = { strong: '强匹配', follow: '可跟进', watch: '观察', reject: '不匹配', excluded: '已排除' };
-const statusNames: Record<string, string> = { ...LOCAL_STATUS_NAMES, won: '已中标', lost: '未中标', paused: '已暂停' };
+const statusNames: Record<string, string> = STATUS_FILTER_LABELS;
 export interface RadarFacets { categories: string[]; regions: string[] }
 export interface RadarCounts { total: number; strong: number; dueWithin7d: number; following: number }
 export function money(value?: number): string {
@@ -24,10 +24,10 @@ function TenderRows({ items, onOpen, scrollTop, height, rowHeight, measure }: { 
   const end = Math.min(items.length, Math.ceil((scrollTop + height) / rowHeight) + 5);
   return <><tr aria-hidden="true"><td colSpan={7} style={{ height: start * rowHeight, padding: 0, border: 0 }} /></tr>{items.slice(start, end).map((item, index) => <TenderRow key={item.id} item={item} onOpen={onOpen} measure={index === 0 ? measure : undefined} />)}<tr aria-hidden="true"><td colSpan={7} style={{ height: (items.length - end) * rowHeight, padding: 0, border: 0 }} /></tr></>;
 }
-export function RadarList({ items, facets, counts, filters, setFilters, loading, loadingMore, hasMore, serverTotal, error, offline, onRefresh, onOpen, onManual, onLoadMore }: {
+export function RadarList({ items, facets, counts, filters, setFilters, loading, loadingMore, hasMore, serverTotal, error, offline, onRefresh, onOpen, onManual, onLoadMore, onNotice }: {
   items: Opportunity[]; facets?: RadarFacets; counts?: RadarCounts; filters: Filters; setFilters(filters: Filters): void; loading: boolean;
   loadingMore?: boolean; hasMore?: boolean; serverTotal?: number; error: string | null; offline: boolean;
-  onRefresh(): void; onOpen(item: Opportunity): void; onManual(): void; onLoadMore?(): void;
+  onRefresh(): void; onOpen(item: Opportunity): void; onManual(): void; onLoadMore?(): void; onNotice?(text: string): void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
@@ -56,6 +56,17 @@ export function RadarList({ items, facets, counts, filters, setFilters, loading,
   const categories = facets?.categories ?? [...new Set(items.map((item) => item.category))];
   const regions = facets?.regions ?? [...new Set(items.map((item) => item.region))];
   const patch = (value: Partial<Filters>) => setFilters({ ...filters, ...value });
+  const statusOptions = statusFiltersFor(filters.scope);
+  // Narrowing the range can strand a status the new range never produces. Clear it and say so
+  // instead of handing back a silently empty list.
+  const changeScope = (scope: Scope) => {
+    if (scope === filters.scope) return;
+    if (statusAppliesTo(scope, filters.status)) { patch({ scope }); return; }
+    const label = statusNames[filters.status] ?? filters.status;
+    const home = LOCAL_ONLY_STATUSES.includes(filters.status as FilterStatus) ? '“我的”范围' : '团队范围';
+    setFilters({ ...filters, scope, status: 'all' });
+    onNotice?.(`「${label}」只在${home}可用，已切换为全部状态`);
+  };
   const reset = () => setFilters({ q: '', category: 'all', region: 'all', band: 'all', status: 'all', urgent: false, hasDetail: false, scope: filters.scope, sort: 'recommended' });
   return <div className="radar-list-view">
     <div className="radar-heading"><div><div className="eyebrow">TENDER RADAR</div><h1>招标雷达</h1></div><div className="heading-actions"><button className="btn" onClick={onRefresh} disabled={loading}><Icon name="refresh" />刷新</button><button className="btn primary" onClick={onManual}><Icon name="plus" />手动添加商机</button></div></div>
@@ -69,7 +80,7 @@ export function RadarList({ items, facets, counts, filters, setFilters, loading,
     </section>
     <section className="list-card card">
       <div className="list-toolbar">
-        <div className="segmented" aria-label="范围">{([['all', '全部'], ['team', '团队'], ['private', '我的']] as Array<[Scope, string]>).map(([key, label]) => <button key={key} className={`seg ${filters.scope === key ? 'active' : ''}`} onClick={() => patch({ scope: key })}>{key === 'private' ? <Icon name="lock" size={11} /> : null}{label}</button>)}</div>
+        <div className="segmented" aria-label="范围">{([['all', '全部'], ['team', '团队'], ['private', '我的']] as Array<[Scope, string]>).map(([key, label]) => <button key={key} className={`seg ${filters.scope === key ? 'active' : ''}`} onClick={() => changeScope(key)}>{key === 'private' ? <Icon name="lock" size={11} /> : null}{label}</button>)}</div>
         <span className="scope-hint muted">{filters.scope === 'private' ? '仅本机手动商机' : '团队同步商机'}</span>
         <select className="sort-select" aria-label="商机排序" value={filters.sort} onChange={(event) => patch({ sort: event.target.value as Filters['sort'] })}><option value="recommended">推荐排序</option><option value="latest">最新发布</option><option value="deadline">截止最近</option><option value="score">分数最高</option><option value="budget">预算最高</option></select>
         <label className="search"><Icon name="search" size={14} /><input aria-label="搜索商机" value={filters.q} onChange={(event) => patch({ q: event.target.value })} placeholder="搜索商机、采购人…" />{filters.q ? <button aria-label="清除搜索" onClick={() => patch({ q: '' })}><Icon name="close" size={12} /></button> : null}</label>
@@ -78,7 +89,7 @@ export function RadarList({ items, facets, counts, filters, setFilters, loading,
         <select aria-label="品类筛选" value={filters.category} onChange={(event) => patch({ category: event.target.value })}><option value="all">全部品类</option>{categories.map((value) => <option key={value}>{value}</option>)}</select>
         <select aria-label="地区筛选" value={filters.region} onChange={(event) => patch({ region: event.target.value })}><option value="all">全部地区</option>{regions.map((value) => <option key={value}>{value}</option>)}</select>
         <select aria-label="匹配度筛选" value={filters.band} onChange={(event) => patch({ band: event.target.value })}><option value="all">全部匹配度</option>{Object.entries(bandNames).map(([key, value]) => <option key={key} value={key}>{value}</option>)}</select>
-        <select aria-label="状态筛选" value={filters.status} onChange={(event) => patch({ status: event.target.value })}><option value="all">全部状态</option>{Object.entries(statusNames).map(([key, value]) => <option key={key} value={value}>{value}</option>)}</select>
+        <select aria-label="状态筛选" value={statusAppliesTo(filters.scope, filters.status) ? filters.status : 'all'} onChange={(event) => patch({ status: event.target.value })}><option value="all">全部状态</option>{statusOptions.map((key) => <option key={key} value={key}>{statusNames[key]}</option>)}</select>
         <label className="check-label"><input type="checkbox" checked={filters.urgent} onChange={(event) => patch({ urgent: event.target.checked })} />仅紧急</label>
         <label className="check-label"><input type="checkbox" checked={filters.hasDetail} onChange={(event) => patch({ hasDetail: event.target.checked })} />已有详评</label>
         <button className="text-btn" onClick={reset}>重置</button>

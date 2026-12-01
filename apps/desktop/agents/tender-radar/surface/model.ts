@@ -11,6 +11,25 @@ export interface SealedContact { name?: { ref: string }; phone?: { ref: string }
 export interface LocalTimelineItem { id: string; at: string; title: string; detail?: string }
 export type LocalFollowUpStatus = 'new' | 'viewed' | 'ignored' | 'following';
 export const LOCAL_STATUS_NAMES: Record<LocalFollowUpStatus, string> = { new: '新商机', viewed: '已看', ignored: '已忽略', following: '跟进中' };
+export type FilterStatus = LocalFollowUpStatus | 'won' | 'lost' | 'paused';
+/** Every status the dropdown can offer; team-only entries come after the local ones. */
+export const STATUS_FILTER_LABELS: Record<FilterStatus, string> = { ...LOCAL_STATUS_NAMES, won: '已中标', lost: '未中标', paused: '已暂停' };
+/** Local rows never carry a team status, so offering one inside 团队/我的 can only empty the list. */
+export const LOCAL_ONLY_STATUSES: readonly FilterStatus[] = ['viewed', 'ignored'];
+export const TEAM_ONLY_STATUSES: readonly FilterStatus[] = ['won', 'lost', 'paused'];
+/**
+ * Statuses the current scope can actually produce. `all` holds both kinds of rows, so it keeps
+ * every option; a narrowed scope drops the other side's statuses instead of filtering itself empty.
+ */
+export function statusFiltersFor(scope: Scope): FilterStatus[] {
+  const keys = Object.keys(STATUS_FILTER_LABELS) as FilterStatus[];
+  if (scope === 'all') return keys;
+  const excluded = scope === 'private' ? TEAM_ONLY_STATUSES : LOCAL_ONLY_STATUSES;
+  return keys.filter((key) => !excluded.includes(key));
+}
+export function statusAppliesTo(scope: Scope, status: string): boolean {
+  return status === 'all' || statusFiltersFor(scope).includes(status as FilterStatus);
+}
 export interface PrivateOpportunity {
   kind: 'private';
   id: string;
