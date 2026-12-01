@@ -736,6 +736,36 @@ describe('Tender Radar surface', () => {
     expect(sparkii.promptSession.mock.calls[0][1]).toBe('这个商机的截止时间是什么时候');
     expect(sparkii.promptSession.mock.calls[0][1]).not.toContain('Context pack');
   });
+  it('closes the slide-over chat panel with Escape and returns focus to the launcher', async () => {
+    const transport = new TenderRadarMockTransport();
+    const { store } = memoryStore();
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    await screen.findByTestId('mock-badge');
+    const fab = screen.getByRole('button', { name: '打开聊天' });
+    const panel = screen.getByTestId('radar-chat');
+    expect(fab.getAttribute('aria-expanded')).toBe('false');
+    expect(panel.className).not.toContain('chat-open');
+    fireEvent.click(fab);
+    expect(panel.className).toContain('chat-open');
+    expect(fab.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(panel.className).not.toContain('chat-open');
+    expect(fab.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(fab);
+  });
+
+  it('leaves Escape to an open dialog instead of collapsing the chat panel under it', async () => {
+    const transport = new TenderRadarMockTransport();
+    const { store } = memoryStore();
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    await screen.findByTestId('mock-badge');
+    fireEvent.click(screen.getByRole('button', { name: '打开聊天' }));
+    fireEvent.click(screen.getByRole('button', { name: '手动添加商机' }));
+    expect(screen.getByRole('dialog', { name: '手动添加商机' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.getByTestId('radar-chat').className).toContain('chat-open');
+  });
+
   it('binds the dark palette to the global html.dark selector', () => {
     const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', 'agents/tender-radar/surface/radar.css'), 'utf8');
     expect(css).toMatch(/html\.dark \.tender-radar\s*\{/);

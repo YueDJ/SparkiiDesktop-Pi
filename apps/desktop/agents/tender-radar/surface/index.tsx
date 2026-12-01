@@ -115,6 +115,21 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [notes, setNotes] = useState<Record<string, PersonalNote[]>>({});
   const [contactRevision, setContactRevision] = useState(0);
   const [chatOpen, setChatOpen] = useState(false);
+  const chatLauncherRef = useRef<HTMLButtonElement | null>(null);
+  // Below 1440px the chat panel slides over the content, so it needs the same keyboard exit as
+  // every other overlay: Escape closes it and hands focus back to the launcher. A dialog on top
+  // keeps its own Escape (its handler stops propagation, this guard covers the rest).
+  useEffect(() => {
+    if (!chatOpen) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      setChatOpen(false);
+      chatLauncherRef.current?.focus();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [chatOpen]);
   const [privacy, setPrivacy] = useState<PrivacyFlags>({ privateModelAllowed: false, personalContextAllowed: false });
   const privacyRef = useRef(privacy);
   const privacyChangingRef = useRef(false);
@@ -728,7 +743,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     <div className="radar-workspace"><div className="radar-content">
       {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} /></>}
     </div>
-    <aside className={`chat-panel ${chatOpen ? 'chat-open' : ''}`} aria-label="招标雷达对话" data-testid="radar-chat">
+    <aside id="radar-chat-panel" className={`chat-panel ${chatOpen ? 'chat-open' : ''}`} aria-label="招标雷达对话" data-testid="radar-chat">
       <header className="chat-panel-head">
         <b>对话</b>
         {modeLabel === 'mock' ? <span className="badge purple" title="演示数据，回答不代表真实商机">演示</span> : null}
@@ -761,7 +776,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         />
       </div>
     </aside>
-    <button className="chat-fab" aria-label="打开聊天" onClick={() => setChatOpen(true)}><Icon name="chat" />聊天</button>
+    <button ref={chatLauncherRef} className="chat-fab" aria-label="打开聊天" aria-expanded={chatOpen} aria-controls="radar-chat-panel" onClick={() => setChatOpen(true)}><Icon name="chat" />聊天</button>
     </div>
     {notice ? <div className="toast" role="status">{notice}<button aria-label="关闭提示" onClick={() => setNotice(null)}><Icon name="close" size={12} /></button></div> : null}
     <ManualDrawer open={manualOpen} onClose={() => setManualOpen(false)} onSave={saveManual} onRecognize={recognize} privateModelAllowed={privacy.privateModelAllowed} onPrivacyChange={(value) => void changePrivacy('privateModelAllowed', value)} busy={busy} />
