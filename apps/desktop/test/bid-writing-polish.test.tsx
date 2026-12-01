@@ -202,6 +202,25 @@ describe('bid-writing polish — P1 未保存改动', () => {
     expect(document.querySelector('[data-testid="chapter-1"] .bw-outline-dirty')).toBeNull();
   });
 
+  it('restores a parked draft after an app restart (same chapter file)', async () => {
+    const api = makeApi();
+    (window as any).sparkii = api;
+    // 模拟重启前未保存的章节正文（与磁盘原文同源）。
+    localStorage.setItem('bw:draft:bid-1:1', JSON.stringify({
+      chapterId: '1', text: '重启前写的正文', baseText: '投标函正文', savedAt: Date.now(),
+    }));
+    await openWorkbench(api);
+    // 全文只读始终展示磁盘真值（与导出/编译一致）。
+    await waitFor(() => expect(document.body.textContent).toContain('投标函正文'));
+    // 大纲告诉用户这一章还有未保存内容。
+    await waitFor(() => expect(document.querySelector('[data-testid="chapter-1"] .bw-outline-dirty')).toBeTruthy());
+    const editor = await enterChapterEdit('1');
+    expect(editor.value).toBe('重启前写的正文');
+    expect(screen.getByText('未保存')).toBeTruthy();
+    // 没保存之前不得隐式落盘。
+    expect(api.store.get('output/manuscript/01-投标函.md')).toBe('投标函正文');
+  });
+
   it('refuses to export while a chapter has unsaved edits', async () => {
     const api = makeApi();
     (window as any).sparkii = api;
