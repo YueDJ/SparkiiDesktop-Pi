@@ -340,7 +340,7 @@ describe('requirements panel — 只读矩阵', () => {
     expect(screen.getByText(/原文件已保留/)).toBeTruthy();
   });
 
-  it('keeps chapter ids that are not in the current outline non-clickable', () => {
+  it('shows a deleted chapter as 章节已删除 instead of a dead jump button', () => {
     const read = readFixture();
     const stray = { ...read.data.items[1], chapterId: '9.9' };
     render(
@@ -350,7 +350,7 @@ describe('requirements panel — 只读矩阵', () => {
         onJumpChapter={vi.fn()}
       />,
     );
-    expect(screen.getByText('章节 9.9（不在当前大纲）')).toBeTruthy();
+    expect(screen.getByText('章节已删除（9.9）')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '总体架构' })).toBeNull();
   });
 });

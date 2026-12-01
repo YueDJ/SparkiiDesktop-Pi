@@ -4,13 +4,19 @@
  * All reads/writes are fenced by the P1 service (Workspace Admission + audit).
  */
 import type { SparkiiApi, WorkspaceFileResult } from '../../../src/types/sparkii-api.js';
+import { chapterProgress, chapterStatusOf, type ChapterStatus } from './chapter-status.js';
 
 export interface Chapter {
   id: string;
   title: string;
   file?: string;
   blockId?: string;
-  status?: 'todo' | 'editing' | 'done';
+  /**
+   * 四态：未开始 `todo` / 草稿 `draft` / 待审 `review` / 定稿 `final`。
+   * 老项目没有这个字段 → 按 `todo` 读（`normalizeChapterStatus`），不迁移、不改盘；
+   * 早期三值 `todo/editing/done` 分别读成 `todo/draft/final`。
+   */
+  status?: ChapterStatus;
 }
 
 export interface KnowledgeBase {
@@ -86,14 +92,28 @@ export async function readProject(sessionId: string): Promise<ProjectFile | null
   const r: WorkspaceFileResult = await api().workspaceRead({ sessionId, path: PROJECT_FILE });
   if (!r.ok || typeof r.content !== 'string') return null;
   try {
-    return JSON.parse(r.content) as ProjectFile;
+    return normalizeProject(JSON.parse(r.content) as ProjectFile);
   } catch {
     return null;
   }
 }
 
+/**
+ * 读后归一化（只在内存里）：缺 `status` / 写着早期三值的章节统一成四态，
+ * 下游（徽标、进度、导出前校验）不必各自猜一遍。**不写盘**——老文件保持不变，
+ * 只有用户真的动了大纲或状态才落新值。
+ */
+export function normalizeProject(project: ProjectFile): ProjectFile {
+  const chapters = Array.isArray(project.chapters) ? project.chapters : [];
+  return {
+    ...project,
+    chapters: chapters.map((chapter) => ({ ...chapter, status: chapterStatusOf(chapter) })),
+  };
+}
+
 export async function writeProject(sessionId: string, project: ProjectFile): Promise<boolean> {
-  const next = { ...project, updatedAt: Date.now() };
+  // 唯一写路径：顺手把 `progress` 对齐成真实定稿数，别让文件里留着 0/0 的装饰数字。
+  const next = { ...project, progress: chapterProgress(project.chapters), updatedAt: Date.now() };
   const r: WorkspaceFileResult = await api().workspaceWrite({
     sessionId,
     path: PROJECT_FILE,

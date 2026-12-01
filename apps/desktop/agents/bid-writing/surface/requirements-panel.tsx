@@ -156,7 +156,17 @@ function RequirementRow({ item, chapterTitle, onJumpChapter }: {
               onClick={() => onJumpChapter?.(item.chapterId)}
             >{chapterTitle}</button>
           )
-          : <span className="bw-hint">{item.chapterId ? `章节 ${item.chapterId}（不在当前大纲）` : '未挂章节'}</span>}
+          // 大纲被删过章节后，清单里会留下指向不存在章节的 id：显示“章节已删除”，
+          // 而不是给一个点了没反应的按钮或抛出异常。要求本身不丢，等人工重新挂章。
+          : item.chapterId
+            ? (
+              <span
+                className="bw-hint bw-req-deleted"
+                data-testid="requirement-dangling-chapter"
+                title={`要求指向的章节 ${item.chapterId} 已不在当前大纲里（原大纲条目被删除或改了 id）`}
+              >章节已删除（{item.chapterId}）</span>
+            )
+            : <span className="bw-hint">未挂章节</span>}
       </td>
       <td className="bw-req-status">
         <span className={`bw-req-badge ${item.status}`}>{STATUS_LABEL[item.status]}</span>

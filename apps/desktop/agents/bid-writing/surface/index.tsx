@@ -36,6 +36,20 @@ import {
   readRequirements,
   type RequirementsRead,
 } from './requirements-store.js';
+import {
+  CHAPTER_STATUSES,
+  CHAPTER_STATUS_LABEL,
+  chapterProgress,
+  chapterStatusOf,
+  deleteChapter,
+  addChapter,
+  formatChapterProgress,
+  moveChapter,
+  renameChapter,
+  setChapterStatus,
+  danglingRequirementCount,
+  type ChapterStatus,
+} from './chapter-status.js';
 import { chapterLevel } from './chapter-heads.js';
 // 会话显示名只有一处规则（title → 首条用户消息 20 字 → 「新会话 · 相对时间」）；
 // surface 直接复用平台的，不在这里另写一套（否则两处标题迟早漂移）。
@@ -229,6 +243,17 @@ function buildChapterTree(chapters: Chapter[]): ChapterNode[] {
 
 const MAX_IMPORT_BYTES = 40 * 1024 * 1024;
 
+/**
+ * 正文里有没有“真内容”（只有标题 / 空行 / 块锚点都不算）。
+ * 新增章节时我们只写 `# 标题` 占位，不能因此被当成“已经写了正文”。
+ */
+function hasChapterBody(text: string): boolean {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .some((line) => line.length > 0 && !/^#{1,6}\s/.test(line) && !/^<!--\s*block:[^>]*-->$/.test(line));
+}
+
 function imageDataUrl(name: string, base64: string): string {
   const ext = name.split('.').pop()?.toLowerCase();
   const mime = ext === 'jpg' || ext === 'jpeg'
@@ -237,18 +262,47 @@ function imageDataUrl(name: string, base64: string): string {
   return `data:${mime};base64,${base64}`;
 }
 
-function ChapterTree({ nodes, collapsed, onToggle, onSelect, focusedId, dirtyIds }: {
+/** 大纲编辑回调：全部落在 index.tsx 的 `writeChapters`（唯一写 project.json 的路径）。 */
+interface OutlineActions {
+  onStatusChange(id: string, status: ChapterStatus): void;
+  onAddSibling(id: string): void;
+  onAddChild(id: string): void;
+  onMove(id: string, direction: 'up' | 'down'): void;
+  onRequestDelete(id: string): void;
+}
+
+interface ChapterTreeProps {
   nodes: ChapterNode[];
   collapsed: Set<string>;
   onToggle(id: string): void;
   onSelect(id: string): void;
   focusedId?: string | null;
   dirtyIds?: Set<string>;
-}) {
+  actions?: OutlineActions;
+  /** 正在改名的章节（行内 input）与待确认删除的章节。 */
+  renamingId?: string | null;
+  onStartRename?(id: string, title: string): void;
+  onRenameDraft?(title: string): void;
+  onRenameCommit?(): void;
+  onRenameCancel?(): void;
+  pendingDeleteId?: string | null;
+  deleteHint?: string;
+  onConfirmDelete?(): void;
+  onCancelDelete?(): void;
+}
+
+function ChapterTree({
+  nodes, collapsed, onToggle, onSelect, focusedId, dirtyIds, actions,
+  renamingId, onStartRename, onRenameDraft, onRenameCommit, onRenameCancel,
+  pendingDeleteId, deleteHint, onConfirmDelete, onCancelDelete,
+}: ChapterTreeProps) {
   return (
     <ul className="bw-outline-tree">
       {nodes.map(({ chapter, children }) => {
         const isCollapsed = collapsed.has(chapter.id);
+        const status = chapterStatusOf(chapter);
+        const renaming = renamingId === chapter.id;
+        const confirming = pendingDeleteId === chapter.id;
         return (
           <li key={chapter.id} className="bw-outline-node">
             <div className="bw-outline-row">
@@ -260,17 +314,68 @@ function ChapterTree({ nodes, collapsed, onToggle, onSelect, focusedId, dirtyIds
                   onClick={() => onToggle(chapter.id)}
                 >{isCollapsed ? '▸' : '▾'}</button>
               ) : <span className="bw-outline-caret-space" />}
-              <button
-                type="button"
-                data-testid={`chapter-${chapter.id}`}
-                className={focusedId === chapter.id ? 'active' : ''}
-                title={dirtyIds?.has(chapter.id) ? '本章有未保存的修改，点击可继续编辑' : `${chapter.id} · ${chapter.title}`}
-                onClick={() => onSelect(chapter.id)}
-              >
-                <span className="bw-outline-label">{chapter.id} · {chapter.title}</span>
-                {dirtyIds?.has(chapter.id) && <span className="bw-outline-dirty" aria-label="有未保存的修改" />}
-              </button>
+              {renaming ? (
+                <input
+                  className="bw-outline-rename"
+                  aria-label={`章节标题 ${chapter.id}`}
+                  autoFocus
+                  defaultValue={chapter.title}
+                  onChange={(e) => onRenameDraft?.(e.target.value)}
+                  onBlur={() => onRenameCommit?.()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') { e.preventDefault(); onRenameCommit?.(); }
+                    if (e.key === 'Escape') { e.preventDefault(); onRenameCancel?.(); }
+                  }}
+                />
+              ) : (
+                <button
+                  type="button"
+                  data-testid={`chapter-${chapter.id}`}
+                  className={`bw-outline-title${focusedId === chapter.id ? ' active' : ''}`}
+                  title={dirtyIds?.has(chapter.id) ? '本章有未保存的修改，点击可继续编辑' : `${chapter.id} · ${chapter.title}`}
+                  onClick={() => onSelect(chapter.id)}
+                >
+                  <span className="bw-outline-label">{chapter.id} · {chapter.title}</span>
+                  {dirtyIds?.has(chapter.id) && <span className="bw-outline-dirty" aria-label="有未保存的修改" />}
+                </button>
+              )}
+              {actions && (
+                <select
+                  className={`bw-outline-status is-${status}`}
+                  data-testid={`chapter-status-${chapter.id}`}
+                  aria-label={`章节 ${chapter.id} 状态（${CHAPTER_STATUS_LABEL[status]}）`}
+                  title={`章节状态：${CHAPTER_STATUS_LABEL[status]}（可回退）`}
+                  value={status}
+                  onChange={(e) => actions.onStatusChange(chapter.id, e.target.value as ChapterStatus)}
+                >
+                  {CHAPTER_STATUSES.map((option) => (
+                    <option key={option} value={option}>{CHAPTER_STATUS_LABEL[option]}</option>
+                  ))}
+                </select>
+              )}
+              {actions && !renaming && (
+                <span className="bw-outline-actions">
+                  <button type="button" className="bw-outline-act" aria-label={`新增子章节 ${chapter.id}`} title="新增子章节" onClick={() => actions.onAddChild(chapter.id)}>＋子</button>
+                  <button type="button" className="bw-outline-act" aria-label={`新增同级章节 ${chapter.id}`} title="新增同级章节" onClick={() => actions.onAddSibling(chapter.id)}>＋同级</button>
+                  <button type="button" className="bw-outline-act" aria-label={`重命名章节 ${chapter.id}`} title="重命名（只改标题，id 与文件路径不变）" onClick={() => onStartRename?.(chapter.id, chapter.title)}>改名</button>
+                  <button type="button" className="bw-outline-act" aria-label={`上移章节 ${chapter.id}`} title="上移" onClick={() => actions.onMove(chapter.id, 'up')}>↑</button>
+                  <button type="button" className="bw-outline-act" aria-label={`下移章节 ${chapter.id}`} title="下移" onClick={() => actions.onMove(chapter.id, 'down')}>↓</button>
+                  <button type="button" className="bw-outline-act bw-outline-act-danger" aria-label={`删除章节 ${chapter.id}`} title="删除大纲条目（正文文件保留在磁盘上）" onClick={() => actions.onRequestDelete(chapter.id)}>删除</button>
+                </span>
+              )}
             </div>
+            {confirming && (
+              <div className="bw-outline-confirm" role="group" aria-label={`删除章节 ${chapter.id} 确认`}>
+                <div>
+                  删除「{chapter.id} · {chapter.title}」{children.length > 0 ? '及其子章节' : ''}？
+                  <span className="bw-hint">{deleteHint}</span>
+                </div>
+                <div className="bw-outline-confirm-actions">
+                  <button type="button" className="bw-btn bw-btn-small" onClick={() => onCancelDelete?.()}>取消</button>
+                  <button type="button" className="bw-btn bw-btn-small bw-btn-danger" onClick={() => onConfirmDelete?.()}>确认删除</button>
+                </div>
+              </div>
+            )}
             {children.length > 0 && !isCollapsed && (
               <ChapterTree
                 nodes={children}
@@ -279,6 +384,16 @@ function ChapterTree({ nodes, collapsed, onToggle, onSelect, focusedId, dirtyIds
                 onSelect={onSelect}
                 focusedId={focusedId}
                 dirtyIds={dirtyIds}
+                actions={actions}
+                renamingId={renamingId}
+                onStartRename={onStartRename}
+                onRenameDraft={onRenameDraft}
+                onRenameCommit={onRenameCommit}
+                onRenameCancel={onRenameCancel}
+                pendingDeleteId={pendingDeleteId}
+                deleteHint={deleteHint}
+                onConfirmDelete={onConfirmDelete}
+                onCancelDelete={onCancelDelete}
               />
             )}
           </li>
@@ -400,6 +515,14 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const persistChatWidth = (value: number) => {
     try { localStorage.setItem('bw:chatWidth', String(value)); } catch { /* storage unavailable */ }
   };
+  // 大纲编辑态：行内改名、待确认删除。两者都不碰磁盘，确认后才写 project.json。
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  // 磁盘上每份章节文件的上一次内容（文件名 → 正文）与上一次的章节 id 集合：
+  // 用来认出“智能体通过 write 工具写了正文”，从而自动置「草稿」。
+  const chapterFileBasesRef = useRef<Map<string, string> | null>(null);
+  const chapterIdsRef = useRef<Set<string> | null>(null);
   // 项目列表首帧就是空态会把"正在加载"说成"还没有项目"。
   const [projectsLoading, setProjectsLoading] = useState(true);
   // P10 — lazy file tree for the right-side drawer entries (workspaceList is
@@ -591,6 +714,12 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const refreshFullChapters = useCallback(async (sid: string, project: ProjectFile) => {
     const files = [...new Set(project.chapters.map((c) => c.file).filter((f): f is string => Boolean(f)))];
     const texts = await Promise.all(files.map((file) => readChapter(sid, file)));
+    // 正文基线：第一次读到磁盘内容时记下来；之后 `syncChapterStatusFromDisk`
+    // 靠“同一文件的内容变了”认出智能体的写入（见那里的注释）。
+    if (!chapterFileBasesRef.current) {
+      chapterFileBasesRef.current = new Map(files.map((file, index) => [file, texts[index]] as const));
+    }
+    if (!chapterIdsRef.current) chapterIdsRef.current = new Set(project.chapters.map((c) => c.id));
     const byFile = new Map<string, ReadonlyChapter>();
     files.forEach((file, index) => {
       byFile.set(file, { chapterId: '', markdown: texts[index], heads: [] });
@@ -767,13 +896,185 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     }
   }, [sessionId, activeProject, activeChapter, focusedChapterId, notify, markChapterDirty]);
 
+  // ── 章节状态机 + 大纲编辑 ────────────────────────────────────────────────
+  // 所有改动都收敛到 `writeChapters`：整份 chapters 重写，走 writeProject
+  // （唯一写路径，顺手把 progress 对齐成真实定稿数）。绝不自己发明存储。
+  const writeChapters = useCallback(async (chapters: Chapter[], note?: string): Promise<boolean> => {
+    if (!sessionId || !activeProject) return false;
+    const next: ProjectFile = { ...activeProject, chapters };
+    if (!(await writeProject(sessionId, next))) {
+      notify('大纲未保存：没有写入权限或工作区不可用，请重试', 'error');
+      return false;
+    }
+    setActiveProject(next);
+    void refreshFullChapters(sessionId, next);
+    void refreshProjects();
+    if (note) notify(note, 'ok');
+    return true;
+  }, [sessionId, activeProject, notify, refreshFullChapters, refreshProjects]);
+
+  /** ① 人在大纲里手动改状态。四态任意互转（含回退），不限制推进方向。 */
+  const changeChapterStatus = useCallback((id: string, status: ChapterStatus) => {
+    if (!activeProject) return;
+    const chapters = setChapterStatus(activeProject.chapters, [id], status);
+    void writeChapters(chapters, `章节 ${id} 状态：${CHAPTER_STATUS_LABEL[status]}`);
+  }, [activeProject, writeChapters]);
+
+  const startRenameChapter = useCallback((id: string, title: string) => {
+    setPendingDeleteId(null);
+    setRenamingId(id);
+    setRenameDraft(title);
+  }, []);
+  const cancelRenameChapter = useCallback(() => {
+    setRenamingId(null);
+    setRenameDraft('');
+  }, []);
+  /** 重命名只改标题：id 与 file 原样保留（改路径会孤立正文与要求清单的绑定）。 */
+  const commitRenameChapter = useCallback(() => {
+    const id = renamingId;
+    setRenamingId(null);
+    setRenameDraft('');
+    if (!id || !activeProject) return;
+    const current = activeProject.chapters.find((c) => c.id === id);
+    const title = renameDraft.trim();
+    if (!current || !title || title === current.title) return;
+    void writeChapters(
+      renameChapter(activeProject.chapters, id, title),
+      `已改名「${title}」（章节 id 与正文文件路径不变）`,
+    );
+  }, [renamingId, renameDraft, activeProject, writeChapters]);
+
+  const addOutlineChapter = useCallback((parentId: string | null) => {
+    if (!activeProject || !sessionId) return;
+    let added: ReturnType<typeof addChapter<Chapter>>;
+    try {
+      added = addChapter(activeProject.chapters, { parentId });
+    } catch (e) {
+      notify(e instanceof Error ? e.message : '新增章节失败', 'error');
+      return;
+    }
+    const { chapters, chapter } = added;
+    void (async () => {
+      // 先落一个空的正文文件（与建项目时的骨架写法一致），再写 project.json。
+      if (chapter.file) await writeChapter(sessionId, chapter.file, `# ${chapter.title}\n\n`);
+      const ok = await writeChapters(chapters, `已新增章节 ${chapter.id} · ${chapter.title}，点「改名」可改标题`);
+      if (!ok) return;
+      setPendingDeleteId(null);
+      setFocusedChapterId(chapter.id);
+      if (parentId) {
+        setCollapsedChapters((prev) => {
+          if (!prev.has(parentId)) return prev;
+          const nextCollapsed = new Set(prev);
+          nextCollapsed.delete(parentId);
+          return nextCollapsed;
+        });
+      }
+    })();
+  }, [activeProject, sessionId, writeChapters, notify]);
+
+  const moveOutlineChapter = useCallback((id: string, direction: 'up' | 'down') => {
+    if (!activeProject) return;
+    const next = moveChapter(activeProject.chapters, id, direction);
+    // 已在同级边界：不动盘、不吵人。
+    if (next === activeProject.chapters) return;
+    void writeChapters(next, `章节 ${id} 已${direction === 'up' ? '上' : '下'}移`);
+  }, [activeProject, writeChapters]);
+
+  const requestDeleteChapter = useCallback((id: string) => {
+    setRenamingId(null);
+    setPendingDeleteId(id);
+  }, []);
+  const cancelDeleteChapter = useCallback(() => setPendingDeleteId(null), []);
+
+  /**
+   * ④ 删除：只从大纲里移除条目（含整棵子树），**正文 markdown 不删**。
+   * 正文是产出，误删不可恢复；留下只会多一个没有章节头的文件，界面已提前告知。
+   */
+  const confirmDeleteChapter = useCallback(async () => {
+    if (!activeProject || !sessionId || !pendingDeleteId) return;
+    const { chapters, removed } = deleteChapter(activeProject.chapters, pendingDeleteId);
+    if (removed.length === 0) { setPendingDeleteId(null); return; }
+    const removedIds = new Set(removed.map((c) => c.id));
+    setPendingDeleteId(null);
+    setRenamingId(null);
+    const ok = await writeChapters(
+      chapters,
+      `已从大纲删除 ${removed.length} 个章节条目；正文文件保留在 output/manuscript`,
+    );
+    if (!ok) return;
+    if (focusedChapterId && removedIds.has(focusedChapterId)) setFocusedChapterId(null);
+    if (editingChapterId && removedIds.has(editingChapterId)) setEditingChapterId(null);
+    if (activeChapter && removedIds.has(activeChapter)) {
+      // 正在看的章被删了：落到剩下的第一章，别把已删章节的正文留在编辑器里。
+      const target = chapters[0];
+      if (target?.file) {
+        const disk = await readChapter(sessionId, target.file);
+        setActiveChapter(target.id);
+        chapterBaseRef.current = disk;
+        setChapterText(disk);
+        markChapterDirty(false);
+        localStorage.setItem(`bw:chapter:${activeProject.id}`, target.id);
+      } else {
+        setActiveChapter(null);
+        setChapterText('');
+      }
+    }
+  }, [activeProject, sessionId, pendingDeleteId, focusedChapterId, editingChapterId, activeChapter, writeChapters, markChapterDirty]);
+
+  /**
+   * ② 智能体写正文 → 自动置「草稿」。
+   *
+   * 智能体走的是 write 工具（写文件），不经过界面，所以只能靠“磁盘上的正文变了”
+   * 来认：每次从工作区重读时留一份基线，同一文件的内容变了且该章不是草稿，
+   * 就落成草稿（定稿/待审被重写同样回退 —— 正文改了，之前的审定不再成立）。
+   *
+   * 首轮建大纲 + 写正文是同一个回合：新出现的章节 id 只要已经有正文（不只是标题占位）
+   * 也落草稿，否则“智能体写完了还显示未开始”。反之，老项目刚打开时既没有新 id、
+   * 正文也没变，一律保持「未开始」——不做迁移。
+   */
+  const syncChapterStatusFromDisk = useCallback(async (
+    sid: string,
+    project: ProjectFile,
+  ): Promise<ProjectFile> => {
+    const files = [...new Set(project.chapters.map((c) => c.file).filter((f): f is string => Boolean(f)))];
+    const texts = await Promise.all(files.map((file) => readChapter(sid, file)));
+    const snapshotNow = new Map(files.map((file, index) => [file, texts[index]] as const));
+    const previousFiles = chapterFileBasesRef.current;
+    const previousIds = chapterIdsRef.current;
+    chapterFileBasesRef.current = snapshotNow;
+    chapterIdsRef.current = new Set(project.chapters.map((c) => c.id));
+    if (!previousFiles || !previousIds) return project;
+    const changed = new Set(
+      files.filter((file) => previousFiles.has(file) && previousFiles.get(file) !== snapshotNow.get(file)),
+    );
+    const stale = project.chapters.filter((chapter) => {
+      if (chapterStatusOf(chapter) === 'draft') return false;
+      if (chapter.file && changed.has(chapter.file)) return true;
+      // 上一拍还不存在的章节 + 已有正文 → 智能体刚把它写出来了。
+      return Boolean(
+        !previousIds.has(chapter.id)
+        && chapter.file
+        && hasChapterBody(snapshotNow.get(chapter.file) ?? ''),
+      );
+    });
+    if (stale.length === 0) return project;
+    const updated: ProjectFile = {
+      ...project,
+      chapters: setChapterStatus(project.chapters, stale.map((c) => c.id), 'draft'),
+    };
+    if (!(await writeProject(sid, updated))) return project;
+    return updated;
+  }, []);
+
   // 大纲/正文实时跟随（v2 反馈⑤）：智能体通过 write 工具更新 project.json 与
   // 章节文件后，工作台必须重读权威文件，而不是停在打开会话时的旧快照。
   // 流式期间 entries 每拍变化，用尾沿去抖：静默 1.5s 后才做一次重读。
   const reloadFromWorkspace = useCallback(async () => {
     if (!sessionId || view !== 'workbench') return;
-    const p = await readProject(sessionId);
-    if (!p) return;
+    const read = await readProject(sessionId);
+    if (!read) return;
+    // 智能体刚写的正文 → 该章置「草稿」（在渲染前完成，免得进度/徽标慢一拍）。
+    const p = await syncChapterStatusFromDisk(sessionId, read);
     // 全文只读视图始终跟随磁盘；单章编辑态仍由 chapterDirtyRef 保护。
     void refreshFullChapters(sessionId, p);
     // 智能体写回 requirements.json 后，矩阵面板必须跟着刷新（不能停在打开时的快照）。
@@ -808,7 +1109,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       chapterBaseRef.current = disk;
       setChapterText(disk);
     }
-  }, [sessionId, view, refreshProjects, refreshFullChapters, markChapterDirty, refreshRequirements]);
+  }, [sessionId, view, refreshProjects, refreshFullChapters, markChapterDirty, refreshRequirements, syncChapterStatusFromDisk]);
 
   useEffect(() => {
     if (!sessionId || view !== 'workbench') return;
@@ -1347,7 +1648,13 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       setDraftChapterIds(listDraftChapterIds(activeProject.id));
       setFullChapters((prev) => prev.map((d) => d.chapterId === activeChapter ? { ...d, markdown: chapterText } : d));
       const vIndex = await loadVersionIndex(sessionId);
-      const project = { ...activeProject, version: vIndex.length ? Math.max(...vIndex.map((v) => v.version)) : activeProject.version };
+      const project = {
+        ...activeProject,
+        // ③ 人在编辑器里改过并保存 → 草稿。
+        // 定稿/待审被改写同样回退：正文已不再是被审过的那份。
+        chapters: setChapterStatus(activeProject.chapters, [activeChapter], 'draft'),
+        version: vIndex.length ? Math.max(...vIndex.map((v) => v.version)) : activeProject.version,
+      };
       await writeProject(sessionId, project);
       setActiveProject(project);
     }
@@ -1709,7 +2016,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
                 <span>{p.client ?? '未填甲方'}</span>
                 <span className={`bw-badge ${p.status}`}>{p.status === 'exported' ? '已导出' : p.status === 'setup' ? '准备中' : '编制中'}</span>
               </div>
-              <div className="bw-card-progress">章节 {p.progress.done}/{p.progress.total} · 版本 v{p.version}</div>
+              <div className="bw-card-progress">{formatChapterProgress(chapterProgress(p.chapters))} · 版本 v{p.version}</div>
             </button>
           ))}
           {projectsLoading && <div className="bw-empty">正在加载项目…</div>}
@@ -1724,6 +2031,25 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
 
   // ── Workbench: three columns ────────────────────────────────────────────
   const requirementCounts = countRequirements(requirements.state === 'ok' ? requirements.data.items : []);
+  // 顶栏进度必须是真的：只有「定稿」计入。老项目的 0/0 是从前那个空转字段，不看它。
+  const projectProgress = chapterProgress(activeProject?.chapters ?? []);
+  // 删除确认：子树上挂了几条要求 —— 删完清单会显示「章节已删除」。
+  const pendingDelete = pendingDeleteId && activeProject
+    ? deleteChapter(activeProject.chapters, pendingDeleteId)
+    : null;
+  const pendingDeleteRequirements = activeProject && pendingDelete
+    ? danglingRequirementCount(
+      activeProject.chapters,
+      requirements.state === 'ok' ? requirements.data.items.map((item) => item.chapterId) : [],
+      pendingDelete.removed.map((c) => c.id),
+    )
+    : 0;
+  const deleteHint = [
+    '只从大纲移除条目：正文文件保留在 output/manuscript，不会被删除。',
+    pendingDeleteRequirements > 0
+      ? `有 ${pendingDeleteRequirements} 条要求挂在这些章节上，删除后清单会显示「章节已删除」。`
+      : '',
+  ].filter(Boolean).join(' ');
   return (
     <div className={`bw-root bw-workbench${workspaceDrawerOpen ? ' bw-drawer-open' : ''}`}>
       <div className="bw-topbar">
@@ -1743,6 +2069,9 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           )}
         </button>
         <span className="bw-topbar-title">{activeProject?.name ?? '标书项目'}</span>
+        <span className="bw-topbar-progress" data-testid="chapter-progress" title="章节进度：只有「定稿」计入">
+          {formatChapterProgress(projectProgress)}
+        </span>
         <span className="bw-topbar-meta">
           <button
             type="button"
@@ -1925,7 +2254,16 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         style={{ ['--bw-chat-width' as string]: `${chatWidth}px` }}
       >
         <aside className="bw-col bw-outline">
-          <div className="bw-col-title">章节大纲</div>
+          <div className="bw-col-title">
+            章节大纲
+            <button
+              type="button"
+              className="bw-btn bw-btn-small bw-outline-add"
+              aria-label="新增章节"
+              title="在末尾新增一章（同级）"
+              onClick={() => addOutlineChapter(null)}
+            >＋ 新增章节</button>
+          </div>
           <ChapterTree
             nodes={buildChapterTree(activeProject?.chapters ?? [])}
             collapsed={collapsedChapters}
@@ -1937,6 +2275,22 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
               return next;
             })}
             onSelect={focusChapter}
+            actions={{
+              onStatusChange: changeChapterStatus,
+              onAddSibling: () => addOutlineChapter(null),
+              onAddChild: (id) => addOutlineChapter(id),
+              onMove: moveOutlineChapter,
+              onRequestDelete: requestDeleteChapter,
+            }}
+            renamingId={renamingId}
+            onStartRename={startRenameChapter}
+            onRenameDraft={setRenameDraft}
+            onRenameCommit={commitRenameChapter}
+            onRenameCancel={cancelRenameChapter}
+            pendingDeleteId={pendingDeleteId}
+            deleteHint={deleteHint}
+            onConfirmDelete={() => void confirmDeleteChapter()}
+            onCancelDelete={cancelDeleteChapter}
           />
           {(activeProject?.chapters ?? []).length === 0 && (
             <div className="bw-hint">还没有大纲。开始写作后，智能体会按标书要求制定章节大纲，并在这里实时显示。</div>
