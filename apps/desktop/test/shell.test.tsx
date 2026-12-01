@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, within } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-library/react';
 import { Shell, type ShellProps } from '../src/shell/Shell.js';
 
 afterEach(() => {
@@ -217,5 +217,26 @@ describe('Shell', () => {
     fireEvent.click(screen.getByText('旧会话'));
     expect(props.onOpenSession).toHaveBeenCalledWith('general', 'g1');
     expect(props.onNavigate).not.toHaveBeenCalled();
+  });
+
+  it('subscribes to window-maximized and reads the initial state only once across re-renders', async () => {
+    const off = vi.fn();
+    const on = vi.fn(() => off);
+    const windowIsMaximized = vi.fn().mockResolvedValue(true);
+    // The preload bridge hands out a fresh proxy per `window.sparkii` access, so a
+    // render-time read is a new object identity every time — the bug F7 describes.
+    const bridge = { on, windowIsMaximized };
+    Object.defineProperty(window, 'sparkii', { configurable: true, get: () => ({ ...bridge }) });
+    try {
+      const { rerender } = render(<Shell {...makeProps()} />);
+      await waitFor(() => expect(windowIsMaximized).toHaveBeenCalledTimes(1));
+      rerender(<Shell {...makeProps()} />);
+      rerender(<Shell {...makeProps()} />);
+      expect(on).toHaveBeenCalledTimes(1);
+      expect(windowIsMaximized).toHaveBeenCalledTimes(1);
+      expect(off).not.toHaveBeenCalled();
+    } finally {
+      delete (window as any).sparkii;
+    }
   });
 });

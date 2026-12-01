@@ -113,7 +113,10 @@ export function Shell(props: ShellProps) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [maximized, setMaximized] = useState(false);
-  const windowApi = (globalThis as any).window?.sparkii as
+  // The preload bridge returns a fresh proxy per `window.sparkii` access, so read it
+  // once: a render-time read gives the effect a new dependency identity every render
+  // and re-subscribes `window-maximized` / re-asks `windowIsMaximized` needlessly.
+  const windowApi = useMemo(() => (globalThis as any).window?.sparkii as
     | {
         windowMinimize?: () => Promise<boolean>;
         windowToggleMaximize?: () => Promise<boolean>;
@@ -121,7 +124,7 @@ export function Shell(props: ShellProps) {
         windowIsMaximized?: () => Promise<boolean>;
         on?: (channel: string, cb: (payload: unknown) => void) => () => void;
       }
-    | undefined;
+    | undefined, []);
 
   useEffect(() => {
     if (!windowApi?.windowIsMaximized) return;
