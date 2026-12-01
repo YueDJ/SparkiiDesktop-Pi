@@ -34,7 +34,7 @@ const renderShell = () => render(
 describe('ErrorCenter through Shell', () => {
   it('shows an empty error drawer without a unread kicker', () => {
     renderShell();
-    fireEvent.click(screen.getByRole('button', { name: /报错中心/ }));
+    fireEvent.click(screen.getByRole('button', { name: /通知/ }));
     expect(screen.getByRole('dialog', { name: '报错中心' })).toBeTruthy();
     expect(screen.getByRole('heading', { name: '暂无报错记录' })).toBeTruthy();
     expect(screen.queryByText(/条未读/)).toBeNull();
@@ -49,7 +49,7 @@ describe('ErrorCenter through Shell', () => {
     fireEvent.click(document.querySelector('.ui-error-toast-close') as HTMLButtonElement);
     expect(screen.queryByRole('alert')).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: /报错中心/ }));
+    fireEvent.click(screen.getByRole('button', { name: /通知/ }));
     fireEvent.click(screen.getByRole('button', { name: '全部标为已读' }));
     expect(screen.getByTestId('unread').textContent).toBe('0');
   });
@@ -59,7 +59,7 @@ describe('ErrorCenter through Shell', () => {
     fireEvent.click(screen.getByText('触发报错'));
     expect(screen.getByRole('alert')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: /报错中心/ }));
+    fireEvent.click(screen.getByRole('button', { name: /通知/ }));
     expect(screen.queryByRole('alert')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '全部标为已读' }));
     expect(screen.getByTestId('unread').textContent).toBe('0');

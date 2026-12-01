@@ -65,13 +65,10 @@ describe('Shell', () => {
     expect(props.onNavigate).not.toHaveBeenCalledWith('dashboard');
   });
 
-  it('theme toggle flips the document dark class and persists', () => {
+  it('keeps theme switching out of the topbar', () => {
     render(<Shell {...makeProps()} />);
-    fireEvent.click(screen.getByTitle('深色/浅色'));
-    expect(document.documentElement.classList.contains('dark')).toBe(true);
-    expect(localStorage.getItem('sparkii-theme')).toBe('dark');
-    fireEvent.click(screen.getByTitle('深色/浅色'));
-    expect(document.documentElement.classList.contains('dark')).toBe(false);
+    expect(screen.queryByTitle('深色/浅色')).toBeNull();
+    expect(screen.queryByLabelText('设置')).toBeNull();
   });
 
   it('rail groups sessions by agent instead of a right drawer', () => {
@@ -172,17 +169,21 @@ describe('Shell', () => {
     expect(screen.queryByText('运行中心')).toBeNull();
   });
 
-  it('account drawer shows the current user', () => {
+  it('account drawer shows the current user and real configuration state', () => {
     render(<Shell {...makeProps()} />);
     fireEvent.click(screen.getByTitle('账号'));
     const dialog = screen.getByRole('dialog', { name: '账号' });
     expect(dialog.className).toContain('ui-drawer--sm');
     expect(screen.getByText('admin')).toBeTruthy();
-    expect(screen.getByText('审核员')).toBeTruthy();
-    expect(screen.getByText('本机 · 已加密')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '修改密码' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '导出审计记录' })).toBeTruthy();
-    expect(screen.queryByText('本机账号')).toBeNull();
+    expect(screen.getByText(/审核员/)).toBeTruthy();
+    expect(screen.getByText(/系统 Keyring/)).toBeTruthy();
+    expect(screen.getByText(/会话库/)).toBeTruthy();
+    expect(screen.getByText('未配置 API Key')).toBeTruthy();
+    expect(screen.queryByText('本机 · 已加密')).toBeNull();
+    expect(screen.queryByRole('button', { name: '修改密码' })).toBeNull();
+    expect(screen.getByRole('button', { name: /导出审计记录/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /外观与显示/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /系统设置/ })).toBeTruthy();
     expect(dialog.querySelector('.ui-kv')).toBeNull();
   });
 

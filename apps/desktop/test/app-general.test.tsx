@@ -519,7 +519,9 @@ describe('App general agent', () => {
     await waitFor(() => expect(api.openChatSession).toHaveBeenCalledWith('g1'));
     expect(screen.getByTestId('session-g1').className).toMatch(/current/);
 
-    fireEvent.click(screen.getByLabelText('设置'));
+    fireEvent.click(screen.getByRole('button', { name: '账号' }));
+    const account = screen.getByRole('dialog', { name: '账号' });
+    fireEvent.click(within(account).getByRole('button', { name: /系统设置/ }));
     expect(screen.getByTestId('session-g1').className).not.toMatch(/current/);
 
     fireEvent.click(screen.getByText('Sparkii'));
@@ -552,7 +554,7 @@ describe('App general agent', () => {
       errorId: 'err-1',
       source: '合同审核智能体',
     }));
-    fireEvent.click(screen.getByLabelText(/报错中心/));
+    fireEvent.click(screen.getByLabelText(/通知/));
     expect(screen.getAllByText('步骤记录写入失败（review）：disk full')).toHaveLength(1);
   });
 

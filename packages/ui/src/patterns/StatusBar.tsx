@@ -62,7 +62,7 @@ export function StatusBar({
     && (update.phase === 'downloading' || update.phase === 'available' || update.phase === 'readyToInstall');
   return (
     <footer className="ui-statusbar">
-      <span className="ui-statusbar-text">{statusText}</span>
+      {statusText ? <span className="ui-statusbar-text">{statusText}</span> : null}
       {showUpdate && (() => {
         const tip = chipTip(update, pct);
         const chipClass = `ui-update-chip ui-update-chip--${update.phase}${onUpdateClick ? ' ui-update-chip--action' : ''}`;

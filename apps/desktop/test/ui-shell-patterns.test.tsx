@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, within } from '@testing-library/react';
 import { AgentNav, RuntimeCenter, StatusBar, Shell } from '@sparkii/ui';
 
 afterEach(cleanup);
@@ -65,6 +65,128 @@ describe('ui shell patterns', () => {
     expect(screen.getByText('Sparkii')).toBeTruthy();
     expect(screen.getByText('正在比对 12 条')).toBeTruthy();
     expect(screen.getByTestId('surface')).toBeTruthy();
+  });
+
+  it('topbar converges to approvals, notifications and account', () => {
+    const { container } = render(
+      <Shell
+        active="contract"
+        agents={[{ id: 'contract', name: '合同审核', status: 'running' }]}
+        sessions={{ contract: [] }}
+        pendingApprovals={2}
+        statusText=""
+        onNavigate={vi.fn()}
+        onNewSession={vi.fn()}
+      />,
+    );
+    const header = container.querySelector('.ui-topbar') as HTMLElement;
+    expect(within(header).getByRole('button', { name: /审批/ })).toBeTruthy();
+    expect(within(header).getByRole('button', { name: /通知/ })).toBeTruthy();
+    expect(within(header).getByRole('button', { name: '账号' })).toBeTruthy();
+    expect(within(header).queryByRole('button', { name: '设置' })).toBeNull();
+    expect(within(header).queryByRole('button', { name: /深色|浅色/ })).toBeNull();
+    const labels = [...header.querySelectorAll('button')]
+      .map((button) => button.getAttribute('aria-label') ?? button.textContent ?? '');
+    expect(labels.indexOf('账号')).toBeLessThan(labels.indexOf('最小化'));
+  });
+
+  it('status bar drops the standing trust line and only shows runtime facts', () => {
+    const { container } = render(
+      <StatusBar
+        statusText=""
+        runtimePool={{ active: 1, queued: 2, maxAgents: 4, sessions: [], queue: [] }}
+        onOpenQueue={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('.ui-statusbar-text')).toBeNull();
+    expect(screen.queryByText(/数据未离开/)).toBeNull();
+    expect(screen.getByText(/运行 1\/4 · 2 排队/)).toBeTruthy();
+  });
+
+  it('status bar still surfaces an abnormal diagnostic line', () => {
+    render(
+      <StatusBar
+        statusText="文档解析模块加载失败"
+        runtimePool={{ active: 0, queued: 0, maxAgents: 4, sessions: [], queue: [] }}
+        onOpenQueue={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('文档解析模块加载失败')).toBeTruthy();
+  });
+
+  it('account drawer shows real identity, knowledge configuration and app settings', () => {
+    const onOpenSettings = vi.fn();
+    const onExportAudit = vi.fn();
+    render(
+      <Shell
+        active="contract"
+        agents={[{ id: 'contract', name: '合同审核', status: 'running' }]}
+        sessions={{ contract: [] }}
+        pendingApprovals={0}
+        statusText=""
+        userName="陈晨"
+        userRole="审核员"
+        knowledge={{ baseUrl: 'https://rag.company.example', hasApiKey: true }}
+        onNavigate={vi.fn()}
+        onNewSession={vi.fn()}
+        onOpenSettings={onOpenSettings}
+        onExportAudit={onExportAudit}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '账号' }));
+    const dialog = screen.getByRole('dialog', { name: '账号' });
+    expect(dialog.className).toContain('ui-drawer--sm');
+    // 1024 宽度下抽屉靠这个壳层标记从顶栏下方展开，窗口控制区不被遮住。
+    expect(document.querySelector('.ui-shell')!.className).toContain('ui-shell--account-open');
+    expect(screen.getByText('陈晨')).toBeTruthy();
+    expect(screen.getByText(/审核员/)).toBeTruthy();
+    expect(screen.getByText('本机身份')).toBeTruthy();
+    expect(screen.getByText('平台连接')).toBeTruthy();
+    expect(screen.getByText('应用设置')).toBeTruthy();
+    expect(screen.getByText(/系统 Keyring/)).toBeTruthy();
+    expect(screen.getByText('会话库')).toBeTruthy();
+    expect(screen.getByText(/未加密/)).toBeTruthy();
+    expect(screen.queryByText('本机 · 已加密')).toBeNull();
+    expect(screen.queryByText('修改密码')).toBeNull();
+
+    expect(screen.getByText('已配置 API Key')).toBeTruthy();
+    expect(screen.getByText(/rag\.company\.example/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /外观与显示/ }));
+    expect(onOpenSettings).toHaveBeenLastCalledWith('appearance');
+    fireEvent.click(screen.getByRole('button', { name: '账号' }));
+
+    fireEvent.click(screen.getByRole('button', { name: /系统设置/ }));
+    expect(onOpenSettings).toHaveBeenLastCalledWith();
+    fireEvent.click(screen.getByRole('button', { name: '账号' }));
+
+    fireEvent.click(screen.getByRole('button', { name: /管理知识库配置/ }));
+    expect(onOpenSettings).toHaveBeenLastCalledWith('knowledge');
+    fireEvent.click(screen.getByRole('button', { name: '账号' }));
+
+    fireEvent.click(screen.getByRole('button', { name: /导出审计记录/ }));
+    expect(onExportAudit).toHaveBeenCalledTimes(1);
+  });
+
+  it('account drawer reports an unconfigured knowledge connection without inventing a login', () => {
+    render(
+      <Shell
+        active="contract"
+        agents={[{ id: 'contract', name: '合同审核', status: 'running' }]}
+        sessions={{ contract: [] }}
+        pendingApprovals={0}
+        statusText=""
+        userName="admin"
+        userRole="管理员"
+        knowledge={{ hasApiKey: false }}
+        onNavigate={vi.fn()}
+        onNewSession={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '账号' }));
+    expect(screen.getByText('未配置')).toBeTruthy();
+    expect(screen.getByText('未配置 API Key')).toBeTruthy();
+    expect(screen.queryByText(/登录 SparkiiRAG/)).toBeNull();
   });
 
   it('keeps agent slot counts when document parse is busy', () => {

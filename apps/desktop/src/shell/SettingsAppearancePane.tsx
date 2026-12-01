@@ -1,33 +1,32 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { SelectMenu, SettingsPageHeader, SettingsRow, SettingsSection } from '@sparkii/ui';
-import { readSavedTheme, setTheme } from './theme.js';
+import { readSavedTheme, setTheme, type ThemeChoice } from './theme.js';
 
 export function SettingsAppearancePane() {
-  const [theme, setThemeState] = useState<'light' | 'dark'>(() => readSavedTheme());
-
-  useEffect(() => {
-    const target = document.documentElement;
-    const sync = () => setThemeState(target.classList.contains('dark') ? 'dark' : 'light');
-    const observer = new MutationObserver(sync);
-    observer.observe(target, { attributes: true, attributeFilter: ['class'] });
-    return () => observer.disconnect();
-  }, []);
+  const [theme, setThemeState] = useState<ThemeChoice>(() => readSavedTheme());
 
   const apply = (next: string) => {
-    const dark = next === 'dark';
-    setThemeState(dark ? 'dark' : 'light');
-    setTheme(dark);
+    const choice: ThemeChoice = next === 'dark' || next === 'system' ? next : 'light';
+    setThemeState(choice);
+    setTheme(choice);
   };
 
   return (
     <>
       <SettingsPageHeader title="外观" />
-      <SettingsSection>
-        <SettingsRow label="主题" description="立即生效，并记住你的选择。">
+      <SettingsSection title="显示">
+        <SettingsRow
+          label="主题"
+          description="立即生效，并记住你的选择。跟随系统时，随操作系统的浅色 / 深色切换自动变化。"
+        >
           <SelectMenu
             aria-label="主题"
             value={theme}
-            options={[{ value: 'light', label: '浅色' }, { value: 'dark', label: '深色' }]}
+            options={[
+              { value: 'light', label: '浅色' },
+              { value: 'dark', label: '深色' },
+              { value: 'system', label: '跟随系统' },
+            ]}
             onChange={apply}
           />
         </SettingsRow>

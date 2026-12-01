@@ -196,6 +196,7 @@ function AppShell() {
   const [auditVersion, setAuditVersion] = useState(0);
   const [current, setCurrent] = useState<CurrentWork>(() => openPage('home'));
   const [roles, setRoles] = useState<string[]>([]);
+  const [knowledgeStatus, setKnowledgeStatus] = useState<{ baseUrl?: string; hasApiKey: boolean }>({ hasApiKey: false });
   const [agents, setAgents] = useState<ShellAgent[]>([]);
   const [sessions, setSessions] = useState<Record<string, ShellSession[]>>({});
   const [drawerDismissed, setDrawerDismissed] = useState(false);
@@ -364,6 +365,14 @@ function AppShell() {
         if (cancelled) return;
         setUserName(subject.userId);
         setRoles(subject.roles ?? []);
+        api.getSettings?.().then((raw) => {
+          if (cancelled) return;
+          const rag = (raw as { rag?: { baseUrl?: string; hasApiKey?: boolean } } | null)?.rag ?? {};
+          setKnowledgeStatus({
+            baseUrl: typeof rag.baseUrl === 'string' ? rag.baseUrl : undefined,
+            hasApiKey: rag.hasApiKey === true,
+          });
+        }).catch(() => {});
         api.listAgents?.().then((list: Array<{ id: string; name: string; surfaceType?: string; projectScoped?: boolean; knowledge?: ShellAgent['knowledge'] }>) => {
           if (cancelled || !Array.isArray(list) || !list.length) return;
           setAgents(list.map((a) => ({
@@ -615,6 +624,17 @@ function AppShell() {
     await api.cancelQueuedSession(queueId);
   };
 
+  // 账号抽屉的导出：复用审计页同一个导出动作，不另造一份导出实现。
+  const exportAuditFromDrawer = () => {
+    if (!api.queryAudit) {
+      navigate('audit');
+      return;
+    }
+    api.queryAudit({})
+      .then((rows) => exportAudit(rows.map((row) => JSON.stringify(row)).join('\n')))
+      .catch(() => {});
+  };
+
   const statusText = '';
 
   const navigate = (s: ScreenId) => {
@@ -760,6 +780,9 @@ function AppShell() {
         runtimePool={runtimePool}
         userName={userName}
         userRole={roles.length ? roles.join(' · ') : '审核员'}
+        knowledge={knowledgeStatus}
+        onOpenSettings={openSettings}
+        onExportAudit={exportAuditFromDrawer}
         railSearchSignal={railSearchSignal}
         onNavigate={navigate}
         onNewSession={onNewSession}

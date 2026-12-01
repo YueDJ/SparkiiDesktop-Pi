@@ -9,7 +9,7 @@ import { StatusBar, type UpdateStatusSummary } from './StatusBar.js';
 import { EMPTY_DOCUMENT_PARSE, RuntimeCenter, type DocumentParseSnapshot, type RuntimePoolSummary } from './RuntimeCenter.js';
 import { ErrorCenterPanel, useErrors } from './ErrorCenter.js';
 import { TextField } from '../primitives/TextField.js';
-import { GearIcon, MoonIcon, SunIcon, UserIcon, ShieldIcon, ChevronRightIcon, SearchIcon, CloseIcon, MinimizeIcon, MaximizeIcon, WindowRestoreIcon, BellIcon, SparkiiMark } from '../icons/index.js';
+import { UserIcon, ShieldIcon, ChevronRightIcon, SearchIcon, CloseIcon, MinimizeIcon, MaximizeIcon, WindowRestoreIcon, BellIcon, SparkiiMark } from '../icons/index.js';
 
 export type PlatformScreen = 'home' | 'approvals' | 'audit' | 'settings';
 export type ScreenId = PlatformScreen | string;
@@ -53,11 +53,18 @@ export interface ShellProps {
   agents: ShellAgent[];
   sessions: Record<string, ShellSession[]>;
   pendingApprovals: number;
-  statusText: string;
+  /** 运行时事实；空串表示没有需要常驻展示的状态，不占位也不写静态信任文案。 */
+  statusText?: string;
   runtimePool?: RuntimePoolSummary;
   documentParse?: DocumentParseSnapshot;
   userName?: string;
   userRole?: string;
+  /** 只读的 SparkiiRAG 部署配置状态；渲染进程永远拿不到 Key 原文。 */
+  knowledge?: { baseUrl?: string; hasApiKey: boolean };
+  /** 打开设置页并落到指定分组（外观 / 知识库）；缺省回落到系统设置首页。 */
+  onOpenSettings?(pane?: string): void;
+  /** 账号抽屉里的审计导出；缺省时跳到审计页。 */
+  onExportAudit?(): void;
   /**
    * 外部请求聚焦左栏会话搜索（首页「查看全部」）。每条自增信号触发一次打开 + 聚焦，
    * 首页因此不用另造第二个会话管理页面。
@@ -93,24 +100,14 @@ const TITLES: Partial<Record<ScreenId, string>> = {
 
 type DrawerKind = 'queue' | 'account' | 'errors' | null;
 
-function setTheme(dark: boolean): void {
-  document.documentElement.classList.toggle('dark', dark);
-  try {
-    localStorage.setItem('sparkii-theme', dark ? 'dark' : 'light');
-  } catch {
-    /* storage unavailable */
-  }
-}
-
 function isRunningStatus(status: string | undefined): boolean {
   return status === 'running' || status === 'waiting-approval' || status === 'streaming' || status === 'starting';
 }
 
 export function Shell(props: ShellProps) {
-  const { active, agents, sessions, pendingApprovals, statusText, runtimePool, documentParse = EMPTY_DOCUMENT_PARSE, userName = 'admin', userRole = '审核员', onNavigate, onNewSession, onOpenSession, children } = props;
+  const { active, agents, sessions, pendingApprovals, statusText = '', runtimePool, documentParse = EMPTY_DOCUMENT_PARSE, userName = 'admin', userRole = '审核员', knowledge, onNavigate, onNewSession, onOpenSession, children } = props;
   const { unreadCount, toast, dismissToast } = useErrors();
   const [drawer, setDrawer] = useState<DrawerKind>(null);
-  const [dark, setDark] = useState(() => document.documentElement.classList.contains('dark'));
   const [renaming, setRenaming] = useState<{ agentId: string; sessionId: string } | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -137,15 +134,6 @@ export function Shell(props: ShellProps) {
   useEffect(() => {
     if ((props.railSearchSignal ?? 0) > 0) setSearchOpen(true);
   }, [props.railSearchSignal]);
-
-  // 主题可能由设置页改写（同一个 document 上的 dark class），顶栏图标必须跟着变。
-  useEffect(() => {
-    const target = document.documentElement;
-    const sync = () => setDark(target.classList.contains('dark'));
-    const observer = new MutationObserver(sync);
-    observer.observe(target, { attributes: true, attributeFilter: ['class'] });
-    return () => observer.disconnect();
-  }, []);
 
   const activeAgent = agents.find((a) => a.id === active);
   const runningCount = agents.filter((a) => a.status === 'running').length;
@@ -232,12 +220,6 @@ export function Shell(props: ShellProps) {
     return built.filter((group) => group.sessions.length > 0);
   }, [agents, sessions, runningSessionIds]);
 
-  const toggleTheme = () => {
-    const next = !dark;
-    setDark(next);
-    setTheme(next);
-  };
-
   const closeDrawer = () => setDrawer(null);
   const openDrawer = (kind: Exclude<DrawerKind, null>) => {
     setDrawer((cur) => (cur === kind ? null : kind));
@@ -262,7 +244,7 @@ export function Shell(props: ShellProps) {
   };
 
   return (
-    <div className="ui-shell">
+    <div className={`ui-shell${drawer === 'account' ? ' ui-shell--account-open' : ''}`}>
       <header
         className="ui-topbar"
         onDoubleClick={(e) => {
@@ -276,14 +258,12 @@ export function Shell(props: ShellProps) {
         </div>
         <div className="ui-topbar-right">
           <Button variant="ghost" size="sm" onClick={() => onNavigate('approvals')}><ShieldIcon /> 审批 {pendingApprovals > 0 && <Badge>{pendingApprovals}</Badge>}</Button>
-          <IconButton label="账号" onClick={() => openDrawer('account')}><UserIcon /></IconButton>
-          <IconButton label="深色/浅色" onClick={toggleTheme}>{dark ? <SunIcon /> : <MoonIcon />}</IconButton>
           <Button
             variant="ghost"
             size="sm"
             className="ui-error-trigger"
-            aria-label={`报错中心${unreadCount > 0 ? ` · ${unreadCount} 条未读` : ''}`}
-            title={`报错中心${unreadCount > 0 ? ` · ${unreadCount} 条未读` : ''}`}
+            aria-label={`通知${unreadCount > 0 ? ` · ${unreadCount} 条未读` : ''}`}
+            title={`通知${unreadCount > 0 ? ` · ${unreadCount} 条未读` : ''}`}
             onClick={() => openDrawer('errors')}
           >
             <span className="ui-error-trigger-icon">
@@ -291,7 +271,7 @@ export function Shell(props: ShellProps) {
               {unreadCount > 0 && <span className="ui-error-trigger-badge">{unreadCount}</span>}
             </span>
           </Button>
-          <IconButton label="设置" onClick={() => onNavigate('settings')}><GearIcon /></IconButton>
+          <IconButton label="账号" onClick={() => openDrawer('account')}><UserIcon /></IconButton>
           <span className="ui-topbar-divider" aria-hidden="true" />
           <div className="ui-window-controls">
             <button type="button" className="ui-window-btn" aria-label="最小化" onClick={() => windowApi?.windowMinimize?.()}><MinimizeIcon /></button>
@@ -369,24 +349,98 @@ export function Shell(props: ShellProps) {
         />
       </Drawer>
 
-      <Drawer open={drawer === 'account'} title="账号" size="sm" onClose={closeDrawer}>
+      <Drawer open={drawer === 'account'} title="账号" size="sm" onClose={closeDrawer} className="ui-account-drawer">
         <div className="ui-account">
-          <div className="ui-account-identity">
-            <div className="ui-account-avatar" aria-hidden="true">{userName.trim().slice(0, 1) || '?'}</div>
-            <div>
-              <div className="ui-account-name">{userName}</div>
-              <span className="ui-account-role">{userRole}</span>
+          <section className="ui-account-section" aria-label="本机身份">
+            <div className="ui-account-label">本机身份</div>
+            <div className="ui-account-identity">
+              <div className="ui-account-avatar" aria-hidden="true">{userName.trim().slice(0, 1) || '?'}</div>
+              <div className="ui-account-identity-copy">
+                <div className="ui-account-name">{userName}</div>
+                <span className="ui-account-role">{userRole} · Desktop 本机账号</span>
+              </div>
             </div>
-          </div>
-          <div className="ui-account-trust">
-            <ShieldIcon />
-            <div>
-              <div>数据目录</div>
-              <b>本机 · 已加密</b>
+            <dl className="ui-account-facts">
+              <div><dt><ShieldIcon width={14} height={14} /> 登录凭据</dt><dd>系统 Keyring</dd></div>
+              <div><dt>会话库</dt><dd>本机存储 · 未加密</dd></div>
+              <div><dt>审计归属</dt><dd>本机账号</dd></div>
+            </dl>
+          </section>
+
+          <section className="ui-account-section" aria-label="平台连接">
+            <div className="ui-account-label">平台连接</div>
+            <div className="ui-account-connection">
+              <div className="ui-account-connection-head">
+                <span className="ui-account-service-logo" aria-hidden="true">RAG</span>
+                <div className="ui-account-connection-copy">
+                  <div className="ui-account-service-name">SparkiiRAG</div>
+                  <div className="ui-account-service-sub">{knowledge?.baseUrl?.trim() || '未配置服务地址'}</div>
+                </div>
+                <span className={`ui-account-state ${knowledge?.hasApiKey ? 'is-ok' : 'is-idle'}`}>
+                  {knowledge?.hasApiKey ? '已配置 API Key' : '未配置 API Key'}
+                </span>
+              </div>
+              <dl className="ui-account-facts">
+                <div><dt>API Key</dt><dd>{knowledge?.hasApiKey ? '已配置' : '未配置'}</dd></div>
+                <div><dt>管理模式</dt><dd>系统设置 → 知识库</dd></div>
+              </dl>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  closeDrawer();
+                  if (props.onOpenSettings) props.onOpenSettings('knowledge');
+                  else onNavigate('settings');
+                }}
+              >
+                管理知识库配置
+              </Button>
             </div>
-          </div>
-          <button type="button" className="ui-account-action">修改密码<ChevronRightIcon /></button>
-          <button type="button" className="ui-account-action">导出审计记录<ChevronRightIcon /></button>
+          </section>
+
+          <section className="ui-account-section" aria-label="应用设置">
+            <div className="ui-account-label">应用设置</div>
+            <button
+              type="button"
+              className="ui-account-action"
+              onClick={() => {
+                closeDrawer();
+                if (props.onOpenSettings) props.onOpenSettings('appearance');
+                else onNavigate('settings');
+              }}
+            >
+              <span><span className="ui-account-action-name">外观与显示</span><span className="ui-account-action-sub">浅色 / 深色 / 跟随系统</span></span>
+              <ChevronRightIcon />
+            </button>
+            <button
+              type="button"
+              className="ui-account-action"
+              onClick={() => {
+                closeDrawer();
+                if (props.onOpenSettings) props.onOpenSettings();
+                else onNavigate('settings');
+              }}
+            >
+              <span><span className="ui-account-action-name">系统设置</span><span className="ui-account-action-sub">模型 · 隐私 · 运行</span></span>
+              <ChevronRightIcon />
+            </button>
+            <button
+              type="button"
+              className="ui-account-action"
+              onClick={() => {
+                closeDrawer();
+                if (props.onExportAudit) props.onExportAudit();
+                else onNavigate('audit');
+              }}
+            >
+              <span><span className="ui-account-action-name">导出审计记录</span><span className="ui-account-action-sub">JSONL · 本机审计库</span></span>
+              <ChevronRightIcon />
+            </button>
+          </section>
+
+          <p className="ui-account-note">
+            凭据保存在主进程安全存储，智能体不可读取。信任状态由账号、审计与异常提示承载，不再写进顶栏。
+          </p>
         </div>
       </Drawer>
 
