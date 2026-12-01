@@ -25,6 +25,7 @@ import {
   type CurrentWork,
 } from './platform/current-work.js';
 import { useAgentSession } from './surface/use-agent-session.js';
+import { isSessionContentEvent } from './surface/session-events.js';
 import type { AgentSession, AgentSurfaceActions } from './surface/contract.js';
 
 // 会话显示名只在 session-display-name.ts 定义一次，这里再导出，保持
@@ -35,22 +36,8 @@ import { sessionDisplayName } from './session-display-name.js';
 export { sessionDisplayName };
 export type { SessionDisplayNameInput } from './session-display-name.js';
 
-/**
- * 会话内容事件：首条用户消息落盘，或一轮处理收尾。
- * 侧栏的标题、首条消息摘要、活跃时间、排序全由 `listChatSessions` 决定，所以这些
- * 事件到了就要重取一次目录；否则新会话会一直停在创建时的空行上（侧栏 `(no messages)`），
- * 直到用户碰巧触发别的刷新（切换智能体 / 点历史）。
- * 流式期间每段文字都刷一遍盘没意义，所以只看用户消息和轮次收尾。
- */
-const SESSION_TURN_END_EVENTS = new Set(['agent_end', 'agent_settled']);
-
-function isSessionContentEvent(p: any): boolean {
-  const type = String(p?.type ?? '');
-  if (SESSION_TURN_END_EVENTS.has(type)) return true;
-  if (type !== 'message_start' && type !== 'message_end') return false;
-  return String(p?.message?.role ?? '') === 'user';
-}
-
+// 会话内容事件（首条消息落盘 / 一轮处理收尾）的判据住在 surface/session-events.ts：
+// 侧栏与标书写作的对话记录必须用同一套，否则一边刷新、一边停在旧标题上。
 // 仅用于“首次构建 / 新出现会话”的默认排序：
 // 置顶会话固定在最前，其余未手动排序的(含新会话)按时间最新在前，手动拖拽的按自定义顺序在后。
 // 之后的顺序完全由 sessions 数组本身决定（数组即真相源）。
@@ -645,6 +632,18 @@ function AppShell() {
     commitCurrent(openPage('settings'));
   };
 
+  /**
+   * surface 里的「打开某条会话」有两种语义，壳层必须分开：
+   * - `openSession`：绑定刚建出来的会话（只跟随草稿）。首条 prompt、工作流结果
+   *   这类异步回来的 id 走它 —— 晚到一步不能把用户从正在看的会话拖走。
+   * - `focusSession`：用户自己点的导航（对话记录一行 / 新建对话之后）。它等于点
+   *   侧栏那一行，必须真的切过去；靠 `bindSession` 的“只绑定草稿”语义，已经绑着
+   *   旧会话时它就原样返回，于是 surface 建出了真会话却仍渲染上一条的 entries。
+   */
+  const focusSessionFromSurface = (agentId: string, sessionId: string) => {
+    onOpenSession(agentId, sessionId);
+  };
+
   const buildActions = (agentId: string, _session: AgentSession): AgentSurfaceActions => {
     const isChat = surfaceTypeOf(agentId) === 'chat';
     if (isChat) {
@@ -654,6 +653,7 @@ function AppShell() {
           bindCurrentSession(agentId, sessionId);
           refreshSessions(agentId);
         },
+        focusSession: (sessionId) => focusSessionFromSurface(agentId, sessionId),
         startWorkflow: () => {},
         review: () => {},
         requestExport: () => {},
@@ -668,6 +668,7 @@ function AppShell() {
         bindCurrentSession(agentId, id);
         refreshSessions(agentId);
       },
+      focusSession: (id) => focusSessionFromSurface(agentId, id),
       startWorkflow: (payload) => {
         return api.runWorkflow(agentId, payload).then((res) => {
           if (res?.sessionId) bindCurrentSession(agentId, res.sessionId);

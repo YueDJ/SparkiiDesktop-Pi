@@ -111,6 +111,45 @@ describe('App general agent', () => {
     expect(document.querySelectorAll('.ui-session-group')).toHaveLength(1);
   });
 
+  it('keeps the 「标书写作」 group head and nests the project rows under it', async () => {
+    const { api } = makeApi();
+    api.listAgents.mockResolvedValue([
+      { id: 'bid-writing', name: '标书写作智能体', surfaceType: 'custom', projectScoped: true },
+    ]);
+    api.listChatSessions.mockResolvedValue([
+      { id: 'p1', profileId: 'bid-writing', firstMessage: '(no messages)', workspacePath: 'C:/ws/A', updatedAt: 100 },
+      { id: 'p2', profileId: 'bid-writing', firstMessage: '(no messages)', workspacePath: 'C:/ws/A', updatedAt: 200 },
+      { id: 'p3', profileId: 'bid-writing', firstMessage: '(no messages)', workspacePath: 'C:/ws/B', updatedAt: 50 },
+    ]);
+    api.workspaceRead.mockImplementation(async ({ sessionId }: { sessionId: string }) => ({
+      ok: true,
+      content: JSON.stringify({ name: sessionId === 'p3' ? '地铁机电标书' : '智慧园区标书' }),
+    }));
+    render(<App />);
+    await waitFor(() => expect(screen.getByText('智慧园区标书')).toBeTruthy());
+
+    // 分组头就是智能体本身：有 AgentGlyph + 名字，可收起（一行项目名不算分类）。
+    const group = document.querySelector('.ui-session-group') as HTMLElement;
+    expect(document.querySelectorAll('.ui-session-group')).toHaveLength(1);
+    const head = group.querySelector('.ui-session-group-head') as HTMLElement;
+    expect(head).toBeTruthy();
+    expect(head.textContent).toContain('标书写作智能体');
+    expect(head.querySelector('.ui-agent-glyph')).toBeTruthy();
+
+    // 项目行在分组头下面：一个项目一行（p2 是 A 工作区最新的一条），仍不可拖拽。
+    const rows = [...group.querySelectorAll('.ui-session-row')] as HTMLElement[];
+    expect(rows.map((row) => row.dataset.testid)).toEqual(['session-p2', 'session-p3']);
+    expect(rows[0].textContent).toContain('智慧园区标书');
+    expect(rows[1].textContent).toContain('地铁机电标书');
+    expect(rows.every((row) => row.getAttribute('draggable') === 'false')).toBe(true);
+
+    // 收起分组头 → 项目行跟着藏起来（和别的智能体一样可收起）。
+    fireEvent.click(head);
+    expect(group.querySelectorAll('.ui-session-row')).toHaveLength(0);
+    fireEvent.click(group.querySelector('.ui-session-group-head') as HTMLElement);
+    expect(group.querySelectorAll('.ui-session-row')).toHaveLength(2);
+  });
+
   it('shows the project name in both sidebar and right column after a no-message restart', async () => {
     const { api } = makeApi();
     api.listAgents.mockResolvedValue([

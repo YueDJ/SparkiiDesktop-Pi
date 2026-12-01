@@ -135,6 +135,37 @@ function renderSurface(
 }
 
 describe('bid-writing surface (P1 skeleton)', () => {
+  it('composer 工具栏不渲染审批方式下拉：标书写作固定工作区边界策略', async () => {
+    const p = projectFixture();
+    const api = makeApi({ sessions: [], project: p });
+    (window as any).sparkii = api;
+    // 320px 是最窄的对话列（拖动下限）：工具条不能再多一个会换行/溢出的下拉。
+    localStorage.setItem('bw:chatWidth', '320');
+    try {
+      renderSurface(api, 's1');
+      await screen.findByText('章节大纲');
+      expect(document.querySelector('.bw-columns')?.getAttribute('style')).toContain('--bw-chat-width: 320px');
+      // 用户不再选审批方式：下拉及其两个选项都不在页面上。
+      expect(screen.queryByTestId('permission-mode-trigger')).toBeNull();
+      expect(document.querySelector('.permission-mode-select')).toBeNull();
+      expect(screen.queryByText('自动审查')).toBeNull();
+      expect(screen.queryByText('每次都询问')).toBeNull();
+      // 工具栏左侧只剩「上下文占用 + 上传」两个控件（不传 toolbarExtra 就没有外来控件）。
+      const left = document.querySelector('.ui-composer-toolbar-left') as HTMLElement;
+      expect(left).toBeTruthy();
+      expect(left.children.length).toBe(2);
+      expect(left.querySelector('.ui-composer-plus')).toBeTruthy();
+      expect(document.querySelector('.ui-composer-toolbar-right')).toBeTruthy();
+    } finally {
+      localStorage.removeItem('bw:chatWidth');
+    }
+  });
+
+  it('固定审批方式常量就是工作区边界策略（不再跟着用户选择跑）', async () => {
+    const mod = await import('../agents/bid-writing/surface/index.js');
+    expect(mod.BID_PERMISSION_MODE).toBe('auto_review');
+  });
+
   it('renders the project list view with the new-project button', async () => {
     const api = makeApi({ sessions: [] });
     (window as any).sparkii = api;
@@ -257,13 +288,22 @@ describe('bid-writing surface (P1 skeleton)', () => {
     (window as any).sparkii = api;
     renderSurface(api, 's1');
     await screen.findByText('章节大纲');
-    // B3: both the outline and conversation "+ buttons now bind the workspace.
-    const newConvBtns = screen.getAllByTitle('新对话（绑定同一项目）');
-    expect(newConvBtns.length).toBeGreaterThanOrEqual(1);
-    await act(async () => { fireEvent.click(newConvBtns[0]); });
+    // 入口只有一个，而且在对话区头部右上角（不是左栏列表标题旁边）。
+    const newConv = screen.getByLabelText('新建对话');
+    expect(newConv.closest('.chat-surface-head')).toBeTruthy();
+    expect(newConv.getAttribute('title')).toBe('新建对话');
+    // 头部是 flex：详略档那层带 margin-left:auto，order 把＋排到它后面（最右）。
+    // jsdom 不做布局，量不到像素，只能钉住这条排版规则本身。
+    const css = readFileSync(join(process.cwd(), 'apps', 'desktop', 'agents', 'bid-writing', 'surface', 'styles.css'), 'utf8');
+    expect(css).toMatch(/\.bw-conversation \.chat-surface-head \.bw-chat-new-conv \{ order: 9;/);
+    // 左栏「对话记录」标题不再挂这个按钮。
+    expect(document.querySelector('.bw-conv-title button')).toBeNull();
+    await act(async () => { fireEvent.click(newConv); });
     expect(api.createSession).toHaveBeenCalledWith(
       expect.objectContaining({ profileId: 'bid-writing', workspacePath: p.workspacePath, workspaceKind: 'auto' }),
     );
+    // 建出来就要切过去：只建不切是用户看到的“点了没反应”。
+    expect(actions.openSession).toHaveBeenCalledWith('new-session-1');
     // A new empty conversation must not dispatch a writing prompt.
     expect(api.promptSession).not.toHaveBeenCalled();
   });
@@ -891,12 +931,17 @@ describe('bid-writing 全文只读章首（chapter divider）', () => {
 });
 
 describe('bid-writing 对话记录的可读名字', () => {
-  it('新建项目显示项目名，首条消息落盘后显示摘要（不是编号、不是空）', async () => {
+  it('空会话不拿项目名当标题（项目名只属于侧栏项目行），首条消息落盘后显示摘要', async () => {
     const p = projectFixture({ name: '协和医院智慧后勤平台' });
     const sid = '01a1f7a7-7962-70b1-87d6-a0f0726d5f4e';
+    const sibling = '01a1f7a7-1111-70b1-87d6-a0f0726d5f4e';
     // 主进程读 project.json.name 补到 title 上；空会话带 (no messages) 占位。
+    // 同一个项目里两条对话（一条对话写一章），空会话的 title 都是项目名。
+    // 时间差一小时：相对时间能把两条都还没聊过的对话区分开。
+    const now = Date.now();
     const rows: any[] = [
-      { id: sid, workspacePath: p.workspacePath, updatedAt: 2, title: p.name, firstMessage: '(no messages)', empty: true },
+      { id: sid, workspacePath: p.workspacePath, updatedAt: now - 120_000, title: p.name, firstMessage: '(no messages)', empty: true },
+      { id: sibling, workspacePath: p.workspacePath, updatedAt: now - 7_200_000, title: p.name, firstMessage: '(no messages)', empty: true },
     ];
     const api = makeApi({ sessions: [], project: p });
     api.listChatSessions = vi.fn(async () => rows);
@@ -904,15 +949,19 @@ describe('bid-writing 对话记录的可读名字', () => {
 
     const view = renderSurface(api, sid, emptySession(), p.name);
     await screen.findByText('章节大纲');
-    const label = () => document.querySelector('.bw-conv-name')?.textContent ?? '';
-    // 还没有消息：显示项目名，且绝不出现内部 id。
-    await waitFor(() => expect(label()).toBe('协和医院智慧后勤平台'));
-    expect(label()).not.toMatch(/01a1f7a7/);
+    const labels = () => [...document.querySelectorAll('.bw-conv-name')].map((el) => el.textContent ?? '');
+    // 还没有消息：项目名只能说“哪个项目”，不能说“哪一条对话”——两条同名标题用户分不清。
+    await waitFor(() => expect(labels()).toHaveLength(2));
+    expect(labels().every((text) => !text.includes('协和医院智慧后勤平台'))).toBe(true);
+    expect(labels().every((text) => text.startsWith('新会话'))).toBe(true);
+    // 时间不同 → 两条空会话也能区分；内部 id 永不出镜。
+    expect(new Set(labels()).size).toBe(2);
+    expect(labels().join(' ')).not.toMatch(/01a1f7a7/);
 
     // 第一条消息落盘：平台目录重取后这一条有了首条消息，并把新的显示名作为 title
     // 传下来；surface 必须跟着重读，不能停在创建时的旧快照上。
     const text = '请把第五章的数字孪生基座升级写成可交付的实施路径，并给出里程碑';
-    rows[0] = { id: sid, workspacePath: p.workspacePath, updatedAt: 3, title: p.name, firstMessage: text, empty: false };
+    rows[0] = { id: sid, workspacePath: p.workspacePath, updatedAt: now + 60_000, title: p.name, firstMessage: text, empty: false };
     view.rerender(
       <BidWritingSurface
         agent={{ id: 'bid-writing', name: '标书写作智能体', surfaceType: 'custom' }}
@@ -923,8 +972,57 @@ describe('bid-writing 对话记录的可读名字', () => {
         title={text.slice(0, 20)}
       />,
     );
+    await waitFor(() => expect(labels()[0]).toBe(text.slice(0, 20)));
+    expect(labels()[0]).not.toBe('');
+    expect(labels()[0]).not.toMatch(/01a1f7a7|^会话\s*\d/);
+  });
+
+  it('首条消息落盘的事件到了就重取对话记录（300ms 防抖，不轮询）', async () => {
+    const p = projectFixture({ name: '协和医院智慧后勤平台' });
+    const sid = '01a1f7a7-2222-70b1-87d6-a0f0726d5f4e';
+    const text = '把第三章的评分响应对照表补全，并按评分项标注页码';
+    let persisted = false;
+    const api = makeApi({ sessions: [], project: p });
+    api.listChatSessions = vi.fn(async () => [
+      persisted
+        ? { id: sid, workspacePath: p.workspacePath, updatedAt: 5, title: p.name, firstMessage: text, empty: false }
+        : { id: sid, workspacePath: p.workspacePath, updatedAt: 4, title: p.name, firstMessage: '(no messages)', empty: true },
+    ]);
+    // 事件通道：surface 自己订阅 chat-event（和壳层侧栏同一套判据）。
+    const listeners = new Map<string, Set<(payload: any) => void>>();
+    api.on = vi.fn((channel: string, cb: (payload: any) => void) => {
+      const set = listeners.get(channel) ?? new Set();
+      set.add(cb);
+      listeners.set(channel, set);
+      return () => { set.delete(cb); };
+    }) as any;
+    (window as any).sparkii = api;
+
+    renderSurface(api, sid, emptySession(), p.name);
+    await screen.findByText('章节大纲');
+    const label = () => document.querySelector('.bw-conv-name')?.textContent ?? '';
+    await waitFor(() => expect(label()).toMatch(/^新会话/));
+    const reads = api.listChatSessions.mock.calls.length;
+
+    // 用户发了第一条消息：主进程已把它写进 Pi jsonl，只发一个 chat-event 过来。
+    persisted = true;
+    await act(async () => {
+      for (const cb of listeners.get('chat-event') ?? []) {
+        cb({ sessionId: sid, type: 'message_start', message: { role: 'user', content: [{ type: 'text', text }] } });
+      }
+    });
     await waitFor(() => expect(label()).toBe(text.slice(0, 20)));
-    expect(label()).not.toBe('');
-    expect(label()).not.toMatch(/01a1f7a7|^会话\s*\d/);
+    // 事件驱动（不是轮询）：一次内容事件只换来一次目录重读。
+    expect(api.listChatSessions.mock.calls.length).toBe(reads + 1);
+
+    // 无关事件（流式增量）不重取：否则一轮回复会把目录 IPC 打满。
+    persisted = false;
+    await act(async () => {
+      for (const cb of listeners.get('chat-event') ?? []) {
+        cb({ sessionId: sid, type: 'message_update', message: { role: 'assistant', content: [] } });
+      }
+    });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(api.listChatSessions.mock.calls.length).toBe(reads + 1);
   });
 });

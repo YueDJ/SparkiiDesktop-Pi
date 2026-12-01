@@ -84,7 +84,7 @@ describe('Shell', () => {
     expect(document.querySelector('.ui-drawer')).toBeNull();
   });
 
-  it('collapses projectScoped sessions into one row per workspace with a stable project name', () => {
+  it('collapses projectScoped sessions into one row per workspace under the agent group head', () => {
     const props = makeProps();
     props.agents = [{ id: 'bid-writing', name: '标书写作智能体', status: 'idle', projectScoped: true }];
     props.sessions = {
@@ -100,10 +100,21 @@ describe('Shell', () => {
     expect(rail.getAllByText('项目A')).toHaveLength(1);
     expect(rail.getByText('项目B')).toBeTruthy();
     expect(rail.queryByText('用户改名后的单条会话')).toBeNull();
-    // 一个项目一行：没有智能体式分组标题
-    expect(rail.queryByText('标书写作智能体')).toBeNull();
+    // 项目行上面有「标书写作」这个类别头（AgentGlyph + 名称），否则用户在侧栏
+    // 只看到一行行项目名，根本找不到这个智能体。
+    expect(rail.getByText('标书写作智能体')).toBeTruthy();
+    const group = document.querySelector('.ui-session-group') as HTMLElement;
+    expect(document.querySelectorAll('.ui-session-group')).toHaveLength(1);
+    const head = group.querySelector('.ui-session-group-head') as HTMLElement;
+    expect(head.querySelector('.ui-agent-glyph')).toBeTruthy();
+    // 一个项目一行，且项目行在分组头下面（不是各自一个 hideHeader 分组）。
+    expect([...group.querySelectorAll('.ui-session-row')].map((row) => (row as HTMLElement).dataset.testid))
+      .toEqual(['session-new-1', 'session-other-1']);
     fireEvent.click(rail.getByTestId('session-new-1'));
     expect(props.onOpenSession).toHaveBeenCalledWith('bid-writing', 'new-1');
+    // 分组头可收起：收起后项目行全部藏起来。
+    fireEvent.click(head);
+    expect(group.querySelectorAll('.ui-session-row')).toHaveLength(0);
   });
 
   it('hides agents without session history from the session history groups', () => {

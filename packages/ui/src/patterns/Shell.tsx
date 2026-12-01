@@ -158,8 +158,11 @@ export function Shell(props: ShellProps) {
   }, [runtimePool, fallbackRuntimePool]);
 
   // 按智能体分组会话历史；没有历史记录的智能体不显示分组。
-  // projectScoped 智能体按 workspacePath 派生项目行：一个项目一行，组名固定取
+  // projectScoped 智能体按 workspacePath 派生项目行：一个项目一行，行名固定取
   // project.json.name（不随单条会话改名漂移）；点击行打开 updatedAt 最新会话。
+  // 这些项目行仍然挂在「智能体」这一个分组头下面（可收起）：项目名只说"哪个项目"，
+  // 分组头才让用户在侧栏找得到这个智能体，两者缺一不可 —— 早期把每个项目做成
+  // hideHeader 的独立分组，侧栏里就只剩一行行项目名，「标书写作」这个类别彻底消失。
   const groups = useMemo<SessionGroup[]>(() => {
     const agentIds = [...agents.map((a) => a.id), ...Object.keys(sessions).filter((id) => !agents.some((a) => a.id === id))];
     const built: SessionGroup[] = [];
@@ -172,27 +175,32 @@ export function Shell(props: ShellProps) {
           const key = row.workspacePath || row.id;
           byWorkspace.set(key, [...(byWorkspace.get(key) ?? []), row]);
         }
-        for (const [workspaceKey, bucket] of byWorkspace) {
+        const projectRows: SessionListItem[] = [];
+        for (const [, bucket] of byWorkspace) {
           const ordered = [...bucket].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
           const live = ordered.filter((s) => !s.archived);
           const latest = (live.length ? live : ordered)[0];
+          if (!latest) continue;
           const projectName = bucket.find((s) => s.workspaceName)?.workspaceName ?? latest.name;
+          projectRows.push({
+            id: latest.id,
+            name: projectName,
+            active: bucket.some((s) => s.active),
+            pinned: bucket.some((s) => s.pinned),
+            archived: live.length === 0,
+            running: runningSessionIds.has(latest.id),
+            updatedAt: latest.updatedAt,
+            sortOrder: latest.sortOrder,
+          });
+        }
+        // 一个智能体一个分组头（可收起、带 AgentGlyph），项目行只是它下面的子行。
+        if (projectRows.length > 0) {
           built.push({
             agentId,
-            groupKey: `${agentId}::${workspaceKey}`,
-            agentName: projectName,
-            hideHeader: true,
+            groupKey: agentId,
+            agentName: agent?.name ?? agentId,
             noReorder: true,
-            sessions: [{
-              id: latest.id,
-              name: projectName,
-              active: bucket.some((s) => s.active),
-              pinned: bucket.some((s) => s.pinned),
-              archived: live.length === 0,
-              running: runningSessionIds.has(latest.id),
-              updatedAt: latest.updatedAt,
-              sortOrder: latest.sortOrder,
-            }],
+            sessions: projectRows,
           });
         }
         continue;

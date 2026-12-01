@@ -259,9 +259,12 @@ describe('bid-writing polish — P2 交互与信息', () => {
     (window as any).sparkii = api;
     await openWorkbench(api);
     await waitFor(() => expect(screen.getByText('投标函改稿讨论')).toBeTruthy());
-    // 没有会话级标题的会话用项目名（不再是「未命名会话」，更不是编号）。
-    const names = Array.from(document.querySelectorAll('.bw-conv-name')).map((n) => n.textContent);
-    expect(names).toEqual(expect.arrayContaining(['投标函改稿讨论', '智慧园区投标文件']));
+    // 没有会话级标题的会话用平台的「新会话 · 相对时间」；项目名只说“哪个项目”，
+    // 不能当“哪一条对话”的标题（同项目多条对话会长得一模一样）。
+    const names = Array.from(document.querySelectorAll('.bw-conv-name')).map((n) => n.textContent ?? '');
+    expect(names).toEqual(expect.arrayContaining(['投标函改稿讨论']));
+    expect(names.some((name) => name.startsWith('新会话'))).toBe(true);
+    expect(names).not.toContain('智慧园区投标文件');
     // 内部 id 不得出现在界面文案里。
     expect(document.querySelector('.bw-conv-list')?.textContent ?? '').not.toMatch(/s-9f1c2d3e|s-8a7b6c5d|未命名/);
   });

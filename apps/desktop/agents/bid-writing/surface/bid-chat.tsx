@@ -17,12 +17,24 @@ function sparkiiApi(): SparkiiApi {
 export default function BidChatSurface(props: StandardChatProps) {
   const { sessionId, session, title, api: apiOverride } = props;
   const lastDecisionKey = useRef('');
+  // 切会话后的第一帧，props.session.entries 还是上一条会话的：useAgentSession 是在
+  // effect 里才把 session 清空的，所以「新 sessionId + 旧 entries」这一帧真实存在。
+  // 拿它去起标题就是串台 —— 新建的对话会被安上前一条对话的首条消息（再传给对话记录），
+  // 用户看到两条对话同一个名字。所以先记下这一批（属于别人的）entries，不发言。
+  const staleEntries = useRef<{ sessionId: string; entries: unknown } | null>(null);
 
   // Two-phase title, parallel to general chat but on the bid-local copy.
   // A project session already carries project.json.name as its title, so the
   // decision is normally 'none' and the project name is never overwritten.
   useEffect(() => {
     if (!sessionId) return;
+    const seen = staleEntries.current;
+    if (!seen || seen.sessionId !== sessionId) {
+      staleEntries.current = { sessionId, entries: session.entries };
+      return;
+    }
+    // entries 还是切换那一帧的那批（等价于没读到本会话的内容）→ 不拿它起标题。
+    if (seen.entries === session.entries) return;
     const decision = decideTitle({
       currentTitle: title,
       firstUserText: firstUserText(session.entries),

@@ -256,6 +256,10 @@
 .bw-conversation { padding: 0; overflow: hidden; }
 .bw-conversation .chat-surface { flex: 1; min-height: 0; height: auto; background: transparent; }
 .bw-conversation .chat-surface-head { border-bottom: 1px solid var(--bw-border-strong); }
+/* 「新建对话」在对话区头部最右：头部是 flex，详略档那层带 margin-left:auto，
+   order 把＋排到它后面，标题再长也不会把按钮挤出可视区（360px 默认宽、320px 极窄）。 */
+.bw-conversation .chat-surface-head .bw-chat-new-conv { order: 9; flex: none; }
+.bw-conversation .chat-surface-head b { flex: 1 1 auto; min-width: 0; }
 .bw-conversation .chat-list { padding: 12px; }
 .bw-conversation .chat-queue-area { padding: 0 12px; }
 /* 本轮引用来源：对话区上方一行，横向滚动，不参与 composer 工具条布局。 */

@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { AgentSurfaceProps, CustomSessionEntry, SessionEntry } from '../../../src/surface/contract.js';
 import BidChatSurface from './bid-chat.js';
 import type { AssistantChatEntry } from './standard-chat-bid.js';
-import { ChatMessage, Markdown } from '@sparkii/ui';
+import { ChatMessage, IconButton, Markdown, PlusIcon } from '@sparkii/ui';
 import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
 import {
   ensureSkeleton,
@@ -29,15 +29,23 @@ import { toolDenyLabel } from './denial-label.js';
 import { normalizeSpec, toSvg, toDrawioXml } from './figure-converter.js';
 import WysiwygEditor, { type ReadonlyChapter, type WysiwygScrollTarget } from './wysiwyg.js';
 import { chapterLevel } from './chapter-heads.js';
-import { PermissionModeSelect, usePermissionMode } from '../../../src/trust/PermissionModeSelect.js';
 // 会话显示名只有一处规则（title → 首条用户消息 20 字 → 「新会话 · 相对时间」）；
 // surface 直接复用平台的，不在这里另写一套（否则两处标题迟早漂移）。
 // 引的是独立模块而不是 App.js：否则 surfaces 会把壳层拖回自己的依赖图，
 // 形成 App → surface-registry → surface → App 的环。
 import { sessionDisplayName } from '../../../src/session-display-name.js';
+import { isSessionContentEvent } from '../../../src/surface/session-events.js';
 import './styles.css';
 
 const AGENT_ID = 'bid-writing';
+
+/**
+ * 标书写作的审批方式是固定的，不由用户选：工作区内自由读写、工作区外只读、
+ * 绝不改工作区外（底层工作区边界策略由 Profile 自己声明，surface 只负责不再
+ * 把「自动审查 / 每次都询问」这个下拉画出来 —— 一个用户根本不该做的选择）。
+ * 首个 prompt 随会话创建一起传下去，与平台对话区同一条路径。
+ */
+export const BID_PERMISSION_MODE = 'auto_review';
 
 function api(): SparkiiApi {
   return ((window as unknown as { sparkii?: SparkiiApi }).sparkii ?? {}) as SparkiiApi;
@@ -53,31 +61,29 @@ interface SessionMeta {
   empty?: boolean;
 }
 
-/** 主进程给「还没有任何消息」的会话填的占位首条消息（目录 API 的标记，不是正文）。 */
-const NO_MESSAGES = '(no messages)';
-
 /**
  * 「对话记录」一行的显示名。
  *
  * 格式一律交给平台的 `sessionDisplayName`（20 字截断、「新会话 · 相对时间」、
- * 过滤 `(no messages)` 占位全由它负责）；这里只决定"拿哪个字段当标题"：
+ * 过滤 `(no messages)` 占位全由它负责）；这里只决定“拿哪个字段当标题”：
  *
  * - title 与项目名不同：智能体或用户真的给这一条取过名字，照用；
- * - 否则项目名（主进程会从 project.json.name 补到 title 上，它只说"哪个项目"，
- *   不说"哪一条会话"）：还没聊过的空会话用它，刚建的项目一眼能认出来；
- * - 已经聊过的会话改用首条消息摘要（同样交给平台截断），同项目的多条会话才分得开；
- * - 什么都没有：平台回退到「新会话 · 相对时间」。
+ * - 首条用户消息：同项目多条对话就靠它才分得开（截断也交给平台）；
+ * - 还没聊过：平台的「新会话 · 相对时间」。
+ *
+ * 项目名**不再**当对话行的标题：主进程会把 project.json.name 补到空会话的 title 上，
+ * 一个项目开很多条对话时，列表里会刷出一排一模一样的项目名，用户分不出哪条是哪条。
+ * 项目名只属于侧栏那个项目行。
  *
  * 任何情况下都不显示内部 id / UUID 片段。
  */
 function conversationLabel(meta: SessionMeta, projectName?: string): string {
   const title = (meta.title ?? '').trim();
   const project = (projectName ?? '').trim();
-  const firstMessage = (meta.firstMessage ?? '').trim();
-  const hasMessages = meta.empty !== true && firstMessage !== '' && firstMessage !== NO_MESSAGES;
+  // title 只抄了项目名（主进程的兜底）→ 它说的不是“哪一条会话”，让位给首条消息。
   const named = title && title !== project ? title : undefined;
   return sessionDisplayName({
-    title: named ?? (hasMessages ? undefined : project || undefined),
+    title: named,
     firstMessage: meta.firstMessage,
     updatedAt: meta.updatedAt,
     empty: meta.empty,
@@ -156,6 +162,21 @@ interface PromptResult {
   sessionId?: string;
   code?: string;
   error?: string;
+}
+
+/**
+ * 状态栏只吃字符串，但主进程的拒绝有两种形状：`error` 是字符串（promptSession 的
+ * 门禁回执），或 `{ code, message }`（createSession 的 admission 回执）。
+ * 不拆就直接 notify：对象会被塞进 React 子节点，用户看到的不是原因而是 [object Object]。
+ */
+function errorText(error: unknown): string | undefined {
+  if (typeof error === 'string') return error.trim() || undefined;
+  if (error && typeof error === 'object') {
+    const { message, code } = error as { message?: unknown; code?: unknown };
+    if (typeof message === 'string' && message.trim()) return message.trim();
+    if (typeof code === 'string' && code.trim()) return code.trim();
+  }
+  return undefined;
 }
 
 type View = 'list' | 'workbench';
@@ -276,8 +297,6 @@ function ChapterTree({ nodes, collapsed, onToggle, onSelect, focusedId, dirtyIds
 
 export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: boolean; active?: boolean }) {
   const { sessionId, session, actions, agent, mode, title, draft: draftProp, active } = props;
-  // 审批方式也是一个会话级选择：首个 prompt 时随会话创建一起传下去（与平台对话区同一条路径）。
-  const { state: permissionModeState } = usePermissionMode();
   const [view, setView] = useState<View>('list');
   const [projects, setProjects] = useState<ProjectFile[]>([]);
   const [activeProject, setActiveProject] = useState<ProjectFile | null>(null);
@@ -322,6 +341,11 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     setStatus(text);
     setStatusTone(tone);
   }, []);
+  // 用户主动切会话（对话记录一行 / 新建对话 / 打开项目）：走壳层的真正导航通道。
+  // focusSession 是这一轮才加的；宿主没提供时退回 openSession（旧行为）。
+  const openConversation = useCallback((id: string) => {
+    (actions.focusSession ?? actions.openSession)(id);
+  }, [actions]);
   const [projectSessions, setProjectSessions] = useState<SessionMeta[]>([]);
   const [convQuery, setConvQuery] = useState('');
   // 会话行要比对"这一行的 title 是不是只抄了项目名"。用项目列表里的 workspacePath
@@ -641,19 +665,44 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   // Load all sessions bound to the active project's workspace, sorted by updatedAt (P5).
   // 保留平台给的 title / firstMessage（而不是只留 id + 时间）：显示名由平台的
   // sessionDisplayName 派生，surface 自己不再造标签。
+  const loadProjectSessions = useCallback(async (workspacePath: string | undefined) => {
+    if (!workspacePath) return;
+    const rows = (await api().listChatSessions?.(AGENT_ID, { includeEmpty: true })) as SessionMeta[] | undefined;
+    const mine = (rows ?? [])
+      .filter((r) => r.workspacePath === workspacePath)
+      .map((r) => ({ id: r.id, title: r.title, firstMessage: r.firstMessage, updatedAt: r.updatedAt, empty: r.empty }))
+      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    setProjectSessions(mine);
+  }, []);
+
+  const projectWorkspacePath = activeProject?.workspacePath;
   // `title` 是平台传下来的当前会话显示名：消息落盘后平台会重取目录并把它改掉，
   // 这里跟着重读一次，才不会停在"创建时那行"上。
   useEffect(() => {
-    if (!activeProject) return;
-    void (async () => {
-      const rows = (await api().listChatSessions?.(AGENT_ID, { includeEmpty: true })) as SessionMeta[] | undefined;
-      const mine = (rows ?? [])
-        .filter((r) => r.workspacePath === activeProject.workspacePath)
-        .map((r) => ({ id: r.id, title: r.title, firstMessage: r.firstMessage, updatedAt: r.updatedAt, empty: r.empty }))
-        .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-      setProjectSessions(mine);
-    })();
-  }, [activeProject, sessionId, title]);
+    void loadProjectSessions(projectWorkspacePath);
+  }, [loadProjectSessions, projectWorkspacePath, sessionId, title]);
+
+  // 首条消息落盘后标题才会变（title / firstMessage 都在目录 API 里），挂载/切会话
+  // 那一次重取不够：不接事件，新会话会永远停在「新会话 · 刚刚」。
+  // 与壳层侧栏同一套：只看内容事件 + 300ms 防抖重取，不轮询。
+  const sessionRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    const off = api().on?.('chat-event', (payload: unknown) => {
+      if (!isSessionContentEvent(payload)) return;
+      if (sessionRefreshTimerRef.current) clearTimeout(sessionRefreshTimerRef.current);
+      sessionRefreshTimerRef.current = setTimeout(() => {
+        sessionRefreshTimerRef.current = null;
+        void loadProjectSessions(projectWorkspacePath);
+      }, 300);
+    });
+    return () => {
+      off?.();
+      if (sessionRefreshTimerRef.current) {
+        clearTimeout(sessionRefreshTimerRef.current);
+        sessionRefreshTimerRef.current = null;
+      }
+    };
+  }, [loadProjectSessions, projectWorkspacePath]);
 
   /**
    * Outline click: stay on the full view and land on that chapter's head, so the
@@ -755,16 +804,34 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
 
   // New EMPTY conversation bound to the SAME fixed workspace (one-step binding,
   // §5.3). P9: no prompt is sent — the user decides what to write next.
+  //
+  // 一个项目里会有很多条对话（一条写一章 / 改一段 / 问一句），“新建对话”必须真的
+  // 把聊天区换到新会话的空态上：建 → 切 → 对话记录重取（标题 / 高亮 / 排序）。
+  // 切会话走 openConversation（壳层的 focusSession），等同点侧栏那一行 —— 只建不切是
+  // 用户看到的“点了没反应”。
   const startNewConversation = useCallback(async () => {
-    if (!activeProject) return;
-    const res = await api().createSession({
-      profileId: AGENT_ID,
-      workspacePath: activeProject.workspacePath,
-      workspaceKind: 'auto',
-    } as never) as PromptResult;
-    if (res.sessionId) actions.openSession(res.sessionId);
-    else notify(res.error ?? '创建会话失败', 'error');
-  }, [activeProject, actions]);
+    const workspacePath = activeProject?.workspacePath;
+    if (!workspacePath) return;
+    try {
+      const res = await api().createSession({
+        profileId: AGENT_ID,
+        workspacePath,
+        workspaceKind: 'auto',
+      } as never) as PromptResult;
+      if (res?.sessionId) {
+        openConversation(res.sessionId);
+        notify('已新建对话', 'info');
+        return;
+      }
+      // 主进程拒绝时回来的是 { ok:false, error:{ code, message } }，不是字符串；
+      // 直接把对象塞进状态栏会渲染成 [object Object]（甚至报错），所以先拆出来。
+      notify(errorText(res?.error) ?? '创建会话失败', 'error');
+    } catch (e) {
+      // 没有 try/catch 时 IPC 拒绝 / 并发超限会变成无人处理的 promise rejection：
+      // 用户点了「＋」什么都不发生，连一句为什么都没有。
+      notify(`新建对话失败：${e instanceof Error ? e.message : String(e)}`, 'error');
+    }
+  }, [activeProject, openConversation, notify]);
 
   // P10 — change the project's storage location (setup only). The whole
   // workspace is relocated by the platform (sessionId unchanged). Order is
@@ -1175,7 +1242,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         workspaceKind: 'auto',
       } as never) as PromptResult;
       const newSessionId = res.sessionId;
-      if (!newSessionId) { notify(res.error ?? '创建会话失败', 'error'); return; }
+      if (!newSessionId) { notify(errorText(res.error) ?? '创建会话失败', 'error'); return; }
       // §6.1 line one — persist selected knowledge bases into project.json.
       const selectedKb = ragDatasets
         .filter((d) => draftDatasetIds.includes(d.id))
@@ -1221,12 +1288,12 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       setDraftMaterials([]);
       setDraftDatasetIds([]);
       await refreshProjects();
-      actions.openSession(newSessionId);
+      openConversation(newSessionId);
       setStatus('项目已创建 · 请先补充信息，确认后再开始写作');
     } catch (e) {
       notify(`创建失败：${e instanceof Error ? e.message : String(e)}`, 'error');
     }
-  }, [draftName, draftMaterials, draftDatasetIds, ragDatasets, refreshProjects, actions]);
+  }, [draftName, draftMaterials, draftDatasetIds, ragDatasets, refreshProjects, openConversation, notify]);
 
   const openProject = useCallback(async (p: ProjectFile) => {
     const sparkii = api();
@@ -1235,7 +1302,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       const rows = (await sparkii.listChatSessions?.(AGENT_ID, { includeEmpty: true })) as SessionMeta[] | undefined;
       const match = (rows ?? []).find((r) => r.workspacePath === p.workspacePath);
       if (match) {
-        actions.openSession(match.id);
+        openConversation(match.id);
       } else {
         // P9 — open with an empty session; no implicit writing prompt.
         const res = await sparkii.createSession({
@@ -1247,15 +1314,15 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           // B2 — createSession 只建 record/槽位，不会建目录骨架；不补这一步，
           // 后续 workspaceRead/Write 会报 WORKSPACE_NOT_CREATED。与 createProject 对齐。
           await ensureSkeleton(res.sessionId);
-          actions.openSession(res.sessionId);
-        } else notify(res.error ?? '打开会话失败', 'error');
+          openConversation(res.sessionId);
+        } else notify(errorText(res.error) ?? '打开会话失败', 'error');
       }
       setActiveProject(p);
       setView('workbench');
     } catch (e) {
       notify(`打开失败：${e instanceof Error ? e.message : String(e)}`, 'error');
     }
-  }, [actions]);
+  }, [openConversation, notify]);
 
   const saveChapter = useCallback(async () => {
     if (!sessionId || !activeProject || !activeChapter) return;
@@ -1367,8 +1434,19 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     )
   ), [activeContext]);
 
-  // composer 插槽只留审批方式这一个短控件（其余会撞上 300px 的列宽）。
-  const composerExtra = useMemo(() => <PermissionModeSelect />, []);
+  // 对话区头部右上角的「新建对话」：一个项目里会开很多条对话（一条写一章 / 改一段 /
+  // 问一句），入口得在正在聊的那一栏上，而不是左栏列表的标题旁边。
+  // 这里走共享对话区已有的 `headerExtra` 插槽（雷达侧滑面板也用它），不往两份逐字
+  // 一致的正文里加分支（chat-surface-parity.test.ts 在锁那件事）：壳层拿到的是一个
+  // 具体按钮，怎么摆由标书自己的 styles.css 定（order 把它放到最右）。
+  const chatHeadExtra = useMemo(() => (
+    <IconButton
+      label="新建对话"
+      size="sm"
+      className="bw-chat-new-conv"
+      onClick={() => void startNewConversation()}
+    ><PlusIcon /></IconButton>
+  ), [startNewConversation]);
 
   // User-initiated export: compile all manuscript MD + images → DOCX (P4).
   const exportProject = useCallback(async () => {
@@ -1795,7 +1873,6 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           ))}
           <div className="bw-col-title bw-conv-title">
             对话记录
-            <button className="bw-btn bw-btn-small" title="新对话（绑定同一项目）" onClick={() => void startNewConversation()}>＋</button>
           </div>
           <div className="bw-search">
             <input
@@ -1812,7 +1889,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
                   key={s.id}
                   className={`bw-conv-item${s.id === sessionId ? ' active' : ''}`}
                   title={label}
-                  onClick={() => actions.openSession(s.id)}
+                  onClick={() => openConversation(s.id)}
                 >
                   <span className="bw-conv-name">{label}</span>
                   <span className="bw-conv-time">{relativeTime(s.updatedAt)}</span>
@@ -1916,12 +1993,12 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
             active={active}
             hideWorkspace
             emptySessionView="create-session"
-            permissionMode={permissionModeState.mode}
+            permissionMode={BID_PERMISSION_MODE}
             promptOptions={{ allowDegradedKnowledge: true }}
             emptyCopy={{ hint: '发送消息开始写作或微调…' }}
             onBeforeSend={guardSetupSend}
             renderAssistantMessage={renderAssistantMessage}
-            toolbarExtra={composerExtra}
+            headerExtra={chatHeadExtra}
           />
         </aside>
       </div>

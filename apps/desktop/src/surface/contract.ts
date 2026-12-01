@@ -41,7 +41,17 @@ export interface AgentSession {
 
 export interface AgentSurfaceActions {
   newSession(): void;
+  /**
+   * 绑定“刚建出来的会话”：只跟随草稿（frame 还没绑会话时），否则不动作。
+   * 首条 prompt 异步回来时走它——晚到的结果不能把用户从正在看的会话拖走。
+   */
   openSession(id: string, title?: string): void;
+  /**
+   * 用户自己发起的“打开这条会话”（对话记录点一行、新建对话之后切到新会话）：
+   * 与点侧栏那一行等价，无论 frame 当前是否已绑会话都要切过去。
+   * 不提供时 surface 退回 openSession（旧行为）。
+   */
+  focusSession?(id: string): void;
   startWorkflow(payload: Record<string, unknown>): void | Promise<{ sessionId?: string }>;
   review(action: string, payload: Record<string, unknown>): void;
   requestExport(payload?: Record<string, unknown>): void;
