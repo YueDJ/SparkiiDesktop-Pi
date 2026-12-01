@@ -207,7 +207,7 @@ input[type=checkbox] { accent-color:var(--primary); }
 .report-pane { flex:1; min-width:0; background:var(--surface); border:1px solid var(--border); border-radius:var(--r-card); box-shadow:var(--shadow-sm); overflow:auto; }
 .report-wrap { max-width:960px; margin:0 auto; padding:22px 26px 34px; }
 .detail-title-row { display:flex; align-items:flex-start; gap:9px; }
-.detail-title-row h1 { font-size:var(--fs-lg); line-height:1.4; letter-spacing:-.02em; }
+.detail-title-row h1 { font-size:var(--fs-lg); line-height:1.4; letter-spacing:-.02em; overflow-wrap:anywhere; }
 .detail-meta { color:var(--text-3); font-size:var(--fs-xs); margin-top:6px; }
 .detail-facts {
   display:flex; gap:16px; padding:13px 0; margin-top:12px;

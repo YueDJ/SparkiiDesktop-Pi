@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { TenderRadarClient, TenderRadarMockTransport, type Tender } from '../../../packages/connectors/src/tender-radar/index.js';
 import { buildViewSnapshot, formatWhen, safeFilename, DEFAULT_FILTERS, filterOpportunities, localExport, parseAnnouncementLocally, privateTabs, redactContactData, scoreLocally, type PersonalNote, type PrivateOpportunity } from '../agents/tender-radar/surface/model.js';
+import { money } from '../agents/tender-radar/surface/components/radar-list.js';
 import { privacyTransition } from '../agents/tender-radar/surface/privacy-session.js';
 import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js';
 import { ConnectorTransport, RadarApi } from '../agents/tender-radar/surface/api-client.js';
@@ -191,5 +192,14 @@ describe('connector fail-closed behavior', () => {
     controller.abort();
     await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
     expect(connectorCancel).toHaveBeenCalledWith('tender-radar', request.signalId);
+  });
+});
+
+describe('list formatting edge cases', () => {
+  it('shows an explicitly zero budget instead of calling it unknown', () => {
+    expect(money(undefined)).toBe('待确认');
+    expect(money(Number.NaN)).toBe('待确认');
+    expect(money(0)).toBe('¥0 万');
+    expect(money(2_500_000)).toBe('¥250 万');
   });
 });

@@ -133,11 +133,16 @@ describe('radar list empty states', () => {
     expect(screen.queryByRole('button', { name: '清除筛选' })).toBeNull();
   });
 
-  it('keeps the clear-filters action when rows exist but the filters exclude them', () => {
-    const { setFilters } = renderList({ items: [], counts: { total: 7, strong: 2, dueWithin7d: 1, following: 0 } });
+  it('keeps the clear-filters action when rows exist but the filters exclude them', () => {    const { setFilters } = renderList({ items: [], counts: { total: 7, strong: 2, dueWithin7d: 1, following: 0 } });
     expect(screen.getByText('暂无符合条件的商机')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
     expect(setFilters).toHaveBeenCalledWith(expect.objectContaining({ q: '', category: 'all', band: 'all' }));
+  });
+
+  it('lets a truncated row title be read in full', () => {
+    const title = '某某市某某区某某街道办事处二〇二六年度直饮水设备采购及安装维保服务项目（含三年换蕊）';
+    renderList({ items: [teamItem('T-long', title)] });
+    expect(screen.getByText(title).getAttribute('title')).toBe(title);
   });
 });
 
