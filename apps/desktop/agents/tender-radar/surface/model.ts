@@ -68,11 +68,18 @@ export function teamAttachments(item: Tender): TenderAttachment[] {
   return 'attachments' in item && Array.isArray(item.attachments) ? item.attachments : [];
 }
 export const opportunityId = (item: Opportunity): string => item.id;
-export function daysLeft(deadline?: string): number | null {
+export function daysLeft(deadline?: string, now = Date.now()): number | null {
   if (!deadline) return null;
-  const value = Date.parse(`${deadline.slice(0, 10)}T00:00:00Z`);
-  if (!Number.isFinite(value)) return null;
-  return Math.ceil((value - Date.now()) / 86_400_000);
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(deadline.trim());
+  if (!match) return null;
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const target = new Date(year, month - 1, day);
+  // A rolled-over date (2026-02-31) is not a deadline we can count.
+  if (target.getFullYear() !== year || target.getMonth() !== month - 1 || target.getDate() !== day) return null;
+  const today = new Date(now);
+  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  // Both ends sit on a local midnight, so DST days round to a whole day instead of drifting.
+  return Math.round((target.getTime() - startOfToday.getTime()) / 86_400_000);
 }
 function itemBudget(item: Opportunity): number { return isPrivate(item) ? item.budget ?? -1 : item.budget?.amount ?? -1; }
 function itemTimestamp(item: Opportunity): number { const value = isPrivate(item) ? item.createdAt : item.publishedAt; const parsed = Date.parse(value); return Number.isFinite(parsed) ? parsed : 0; }

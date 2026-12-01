@@ -11,6 +11,7 @@ import { Icon } from './components/icons.js';
 import { RadarList, type RadarCounts, type RadarFacets } from './components/radar-list.js';
 import { RadarDetail, type AttachmentBytes, type DetailActions } from './components/radar-detail.js';
 import { RadarChatSurface } from './components/radar-chat-surface.js';
+import { RadarToast } from './components/radar-toast.js';
 import { ConfirmModal, ManualDrawer, Ticker, type ManualInput } from './components/radar-forms.js';
 import { SERVICE, describeError, platformApi, RadarApi } from './api-client.js';
 import { PersonalStore } from './personal-store.js';
@@ -86,6 +87,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [items, setItems] = useState<Opportunity[]>([]);
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
   const [selected, setSelected] = useState<Opportunity | null>(null);
+  const [lastViewedId, setLastViewedId] = useState<string | null>(null);
   const selectedRef = useRef<Opportunity | null>(null);
   const selectionEpochRef = useRef(0);
   const generationControllerRef = useRef<AbortController | null>(null);
@@ -337,6 +339,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     following: modelAllowedBase.filter((item) => isPrivate(item) ? item.status === 'following' : item.followUp?.status === 'following').length,
   }), [modelAllowedBase, visibleItems, privacy.privateModelAllowed]);
   const openItem = (item: Opportunity) => {
+    // Survives 返回列表 (which clears `selected`) so the list can show where you were.
+    setLastViewedId(item.id);
     selectionEpochRef.current += 1;
     replaceSelected(item); setView('detail'); setDetailError(null);
     if (isPrivate(item)) { setAnalysis(null); setProgress(null); }
@@ -747,7 +751,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     <Ticker news={news} onOpen={setNewsItem} />
     {settingsError ? <div className="state-banner error settings-banner" role="alert">{settingsError}</div> : null}
     <div className="radar-workspace"><div className="radar-content">
-      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} /></>}
+      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} /></>}
     </div>
     <aside id="radar-chat-panel" className={`chat-panel ${chatOpen ? 'chat-open' : ''}`} aria-label="招标雷达对话" data-testid="radar-chat">
       <header className="chat-panel-head">
@@ -789,7 +793,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     </aside>
     <button ref={chatLauncherRef} className="chat-fab" aria-label="打开聊天" aria-expanded={chatOpen} aria-controls="radar-chat-panel" onClick={() => setChatOpen(true)}><Icon name="chat" />聊天</button>
     </div>
-    {notice ? <div className="toast" role="status">{notice}<button aria-label="关闭提示" onClick={() => setNotice(null)}><Icon name="close" size={12} /></button></div> : null}
+    {notice ? <RadarToast message={notice} onClose={() => setNotice(null)} /> : null}
     <ManualDrawer open={manualOpen} onClose={() => setManualOpen(false)} onSave={saveManual} onRecognize={recognize} privateModelAllowed={privacy.privateModelAllowed} onPrivacyChange={(value) => void changePrivacy('privateModelAllowed', value)} busy={busy} />
     {modal?.kind === 'generate' ? <ConfirmModal title={modal.item.hasDetail ? '重新生成团队详评' : '生成团队详评'} confirmLabel="确认并生成" busy={busy} onClose={() => setModal(null)} onConfirm={() => void generate(modal.item)}>{modal.quota ? <div className="quota-warning">额度已用完，继续生成可能产生超额费用。</div> : null}<p>预计成本 ¥{modal.cost ?? 2} · 约 1–3 分钟 · 缓存优先</p><p className="form-hint">本次操作将消耗团队详评额度，取消不会发起请求。</p></ConfirmModal> : null}
     {modal?.kind === 'share' ? <ConfirmModal title="共享给团队" confirmLabel="确认共享" busy={busy} onClose={() => setModal(null)} onConfirm={() => void share(modal.item)}><p>{modal.item.title}</p><p className="form-hint"><Icon name="lock" size={11} />联系人、电话和我的补充不会共享</p></ConfirmModal> : null}

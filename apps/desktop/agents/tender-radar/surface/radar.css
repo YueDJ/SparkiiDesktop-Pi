@@ -153,6 +153,9 @@ input[type=checkbox] { accent-color:var(--primary); }
 .tender-table tbody tr:focus-visible { outline:2px solid var(--primary); outline-offset:-2px; }
 .tender-table tbody tr:hover { background:var(--surface-2); }
 .tender-table .private-row { box-shadow:inset 3px 0 var(--purple); }
+/* The row you last opened stays marked after 返回列表, so the list keeps a sense of place. */
+.tender-table tbody tr[aria-selected="true"] { background:var(--primary-soft); }
+.tender-table tbody tr[aria-selected="true"]:not(.private-row) { box-shadow:inset 3px 0 var(--primary); }
 .opportunity-title { font-weight:600; max-width:360px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .opportunity-meta { display:flex; align-items:center; color:var(--text-3); font-size:var(--fs-2xs); margin-top:4px; }
 .score-band { display:flex; align-items:baseline; gap:5px; }
