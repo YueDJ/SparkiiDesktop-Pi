@@ -23,6 +23,13 @@ import {
 } from './model.js';
 import { privacyTransition } from './privacy-session.js';
 import { createSendGuard } from './send-guard.js';
+import {
+  ChatDetailLevelMenu,
+  DEFAULT_CHAT_DETAIL_LEVEL,
+  isChatDetailLevel,
+  saveChatDetailLevel,
+  type ChatDetailLevel,
+} from '@sparkii/ui';
 import './radar.css';
 
 export interface TenderRadarSurfaceProps extends AgentSurfaceProps { radarApi?: RadarApi; personalStore?: PersonalStore }
@@ -146,6 +153,33 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
+
+  // 面板头部由这个表面自己画（RadarChatSurface 拿了 hideSessionHeader），所以详略档也放在
+  // 这一排会话级控件里：读一次平台设置，切换时走 saveChatDetailLevel 写回同一份设置——
+  // 与平台聊天头部同一个 setter，不另存一份，也不会把 providers 丢掉。
+  const [detailLevel, setDetailLevel] = useState<ChatDetailLevel>(DEFAULT_CHAT_DETAIL_LEVEL);
+  const syncDetailLevel = useCallback(() => {
+    const api = sparkii();
+    if (typeof api.getSettings !== 'function') return;
+    void api.getSettings().then(
+      (raw) => {
+        const level = (raw as { chatDetailLevel?: unknown } | undefined)?.chatDetailLevel;
+        if (isChatDetailLevel(level)) setDetailLevel(level);
+      },
+      () => {},
+    );
+  }, []);
+  // 挂载时读一次；面板重新打开时再读一次（用户可能刚在设置里改过）。
+  useEffect(() => { syncDetailLevel(); }, [syncDetailLevel, chatOpen]);
+  const changeDetailLevel = useCallback((next: ChatDetailLevel) => {
+    setDetailLevel(next);
+    const api = sparkii();
+    if (typeof api.getSettings !== 'function' || typeof api.saveSettings !== 'function') return;
+    void saveChatDetailLevel(api, next).then(
+      (result) => { if (!result.ok) setNotice(result.error); },
+      (reason: unknown) => setNotice(`聊天信息详细程度没有保存：${describeError(reason)}`),
+    );
+  }, []);
 
   const ensureSession = useCallback(async (): Promise<string | null> => {
     if (sessionRef.current) return sessionRef.current;
@@ -760,6 +794,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         <span className="context-chip" title={selected ? selected.title : '当前列表'}>{selected ? selected.title : '当前列表'}</span>
         <div className="chat-panel-actions">
           {privacySwitches}
+          <ChatDetailLevelMenu compact value={detailLevel} onChange={changeDetailLevel} />
           <button className="icon-btn chat-collapse" aria-label="收起聊天" onClick={() => setChatOpen(false)}><Icon name="close" /></button>
         </div>
       </header>
@@ -776,6 +811,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
           hideWorkspace
           hideAttachments
           hideSessionHeader
+          detailLevel={detailLevel}
+          onDetailLevelChange={changeDetailLevel}
           promptOptions={{ allowDegradedKnowledge: true }}
           sanitizeOutgoing={redactContactData}
           disableSendReason={chatDisabledReason}

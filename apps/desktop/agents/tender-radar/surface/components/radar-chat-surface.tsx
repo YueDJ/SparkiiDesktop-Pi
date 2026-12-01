@@ -41,6 +41,7 @@ import {
   isDocumentReadTool,
   isFoldedToolCall,
   shouldShowEntry,
+  saveChatDetailLevel,
   unwrapToolResult,
   parseLeadingSkillSlash,
   type ChatEntry,
@@ -89,6 +90,12 @@ export type StandardChatProps = AgentSurfaceProps & {
   suggestions?: ChatSuggestion[];
   /** Hide the built-in title header when the host renders its own. */
   hideSessionHeader?: boolean;
+  /**
+   * 由宿主拼头部的面板（招标雷达侧滑面板）自己持有详略档：传入值后这里不再读写设置，
+   * 一切以宿主为准；不传则保持旧行为（自己读设置、自己写回）。
+   */
+  detailLevel?: ChatDetailLevel;
+  onDetailLevelChange?(level: ChatDetailLevel): void;
 };
 
 export type AssistantChatEntry = {
@@ -339,7 +346,9 @@ export function StandardChatSurface(props: StandardChatProps) {
   const [workspaceKind, setWorkspaceKind] = useState<'auto' | 'user'>('auto');
   const [contextUsage, setContextUsage] = useState<{ tokens?: number | null; contextWindow?: number; percent?: number | null } | null>(null);
   const [isCompacting, setIsCompacting] = useState(false);
-  const [detailLevel, setDetailLevel] = useState<ChatDetailLevel>(DEFAULT_CHAT_DETAIL_LEVEL);
+  const [ownDetailLevel, setOwnDetailLevel] = useState<ChatDetailLevel>(DEFAULT_CHAT_DETAIL_LEVEL);
+  // 受控时以宿主给的档位为准；不受控时用自己的状态（孤立使用/测试）。
+  const detailLevel = props.detailLevel ?? ownDetailLevel;
   const [skills, setSkills] = useState<Array<{ name: string; description: string }> | null>(null);
   const modelRef = useRef(model);
   const sessionIdRef = useRef(sessionId);
@@ -610,10 +619,12 @@ export function StandardChatSurface(props: StandardChatProps) {
 
   useEffect(() => {
     if (!active) return;
+    // 受控（宿主画头部并持有档位）时不自己去读设置，避免两个真源。
+    if (props.detailLevel !== undefined) return;
     api.getSettings().then((raw: any) => {
-      if (isChatDetailLevel(raw?.chatDetailLevel)) setDetailLevel(raw.chatDetailLevel);
+      if (isChatDetailLevel(raw?.chatDetailLevel)) setOwnDetailLevel(raw.chatDetailLevel);
     }).catch(() => {});
-  }, [sessionId, draft, api, active]);
+  }, [sessionId, draft, api, active, props.detailLevel]);
 
   const getLocalPath = (file: File): string => api.getPathForFile(file);
 
@@ -773,25 +784,20 @@ export function StandardChatSurface(props: StandardChatProps) {
     if (sessionId) void api.setChatThinkingLevel(sessionId, next);
   };
 
-  // 详略档是一条平台设置：聊天区只把新选择写回同一份设置，不在会话里另存一份。
+  // 详略档是一条平台设置：这里只把新选择写回同一份设置，不在会话里另存一份。
+  // 受控时交给宿主（面板头部那个入口），写入逻辑也只有 saveChatDetailLevel 一份。
   const changeDetailLevel = (next: ChatDetailLevel) => {
-    setDetailLevel(next);
-    void (async () => {
-      try {
-        const current = (await api.getSettings()) as { providers?: unknown } | undefined;
-        // saveSettings 是字段级 merge，但主进程最后会用它重写 Pi 的 models.json；providers
-        // 必须带上，否则自定义服务商会被空列表覆盖（见 electron/main/ipc.ts 的 saveSettings）。
-        const result = (await api.saveSettings({
-          chatDetailLevel: next,
-          ...(current?.providers ? { providers: current.providers } : {}),
-        })) as { ok?: boolean; error?: string } | undefined;
-        if (result && result.ok === false) {
-          reportError(result.error ?? '聊天信息详细程度没有保存', { source: agent.name });
-        }
-      } catch (e: any) {
-        reportError(String(e?.message ?? e), { source: agent.name });
-      }
-    })();
+    if (props.detailLevel !== undefined) {
+      props.onDetailLevelChange?.(next);
+      return;
+    }
+    setOwnDetailLevel(next);
+    void saveChatDetailLevel(api, next).then(
+      (result) => {
+        if (!result.ok) reportError(result.error, { source: agent.name });
+      },
+      (e: any) => reportError(String(e?.message ?? e), { source: agent.name }),
+    );
   };
 
   const chooseWorkspace = () => {
