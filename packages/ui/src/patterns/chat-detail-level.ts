@@ -112,6 +112,16 @@ function structureDocumentRead(result: unknown): boolean {
   return Boolean(data && typeof data === 'object' && (data as { engine?: string }).engine === 'structure');
 }
 
+/**
+ * 这一条工具调用在当前详略档下被折叠了吗？
+ *
+ * 折叠不等于丢掉：聊天区用它来数「一次答复里藏了几个工具调用」，好在极简档下仍然给
+ * 一行可展开的摘要（见 ToolCallSummary），用户能自查智能体做了什么。
+ */
+export function isFoldedToolCall(entry: ChatEntry, level: ChatDetailLevel): boolean {
+  return entry.kind === 'tool' && !shouldShowEntry(entry, level);
+}
+
 export function shouldShowEntry(entry: ChatEntry, level: ChatDetailLevel): boolean {
   if (entry.kind === 'message') return true;
 

@@ -45,4 +45,6 @@ export * from './patterns/SettingsPane.js';
 export * from './patterns/pi-timeline.js';
 export * from './patterns/thinking-levels.js';
 export * from './patterns/chat-detail-level.js';
+export * from './patterns/ChatDetailLevelMenu.js';
+export * from './patterns/ToolCallSummary.js';
 export * from './patterns/RecognitionQuality.js';

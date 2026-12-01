@@ -15,7 +15,9 @@ import {
   Button,
   ChatMessage,
   ChatComposer,
+  ChatDetailLevelMenu,
   ToolCard,
+  ToolCallSummary,
   LifecycleCard,
   Markdown,
   RecognitionQuality,
@@ -25,6 +27,7 @@ import {
   DEFAULT_CHAT_DETAIL_LEVEL,
   isChatDetailLevel,
   isDocumentReadTool,
+  isFoldedToolCall,
   shouldShowEntry,
   unwrapToolResult,
   parseLeadingSkillSlash,
@@ -717,6 +720,27 @@ export function StandardChatSurface(props: StandardChatProps) {
     void proceed();
   };
 
+  // 详略档是一条平台设置：聊天区只把新选择写回同一份设置，不在会话里另存一份。
+  const changeDetailLevel = (next: ChatDetailLevel) => {
+    setDetailLevel(next);
+    void (async () => {
+      try {
+        const current = (await api.getSettings()) as { providers?: unknown } | undefined;
+        // saveSettings 是字段级 merge，但主进程最后会用它重写 Pi 的 models.json；providers
+        // 必须带上，否则自定义服务商会被空列表覆盖（见 electron/main/ipc.ts 的 saveSettings）。
+        const result = (await api.saveSettings({
+          chatDetailLevel: next,
+          ...(current?.providers ? { providers: current.providers } : {}),
+        })) as { ok?: boolean; error?: string } | undefined;
+        if (result && result.ok === false) {
+          reportError(result.error ?? '聊天信息详细程度没有保存', { source: agent.name });
+        }
+      } catch (e: any) {
+        reportError(String(e?.message ?? e), { source: agent.name });
+      }
+    })();
+  };
+
   const onModelChange = (next: string | null) => {
     setModel(next);
     setVisionWarning(null);
@@ -771,6 +795,22 @@ export function StandardChatSurface(props: StandardChatProps) {
   const timeline: ReactNode[] = [];
   let visibleCount = 0;
   const foldedCustomIds = new Set<string>();
+  // 极简档不画已完成的工具卡，但用户仍要能自查：把一次答复里被折叠的工具调用收起来，
+  // 在答复末尾给一行「调用了 N 个工具 · 展开」（默认收起）。
+  let foldedTools: Array<Extract<ChatEntry, { kind: 'tool' }>> = [];
+  const flushFoldedTools = () => {
+    if (foldedTools.length === 0) return;
+    const group = foldedTools;
+    foldedTools = [];
+    timeline.push(
+      <ToolCallSummary key={`folded-tools:${group[0].id}`} count={group.length}>
+        {group.map((entry) => (
+          <ToolCard key={entry.id} toolName={entry.toolName} input={entry.input} result={entry.result} />
+        ))}
+      </ToolCallSummary>,
+    );
+    visibleCount += 1;
+  };
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     if (entry.kind === 'message' && entry.role === 'assistant') {
@@ -798,8 +838,16 @@ export function StandardChatSurface(props: StandardChatProps) {
       }
       continue;
     }
+    if (entry.kind === 'tool' && isFoldedToolCall(entry, detailLevel)) {
+      // 被详略档折叠的工具调用：别让它们彻底消失，先攒着，等这次答复说完再给一行摘要。
+      const completed = entry.result !== undefined && !entry.awaitingApproval;
+      if (!(hideCompletedTools.has(entry.toolName) && completed)) foldedTools.push(entry);
+      continue;
+    }
     if (!isChatEntry(entry) || !shouldShowEntry(entry, detailLevel)) continue;
     if (entry.kind === 'message') {
+      // 用户发话：上一轮答复到此为止，摘要落在用户这句话之前。
+      flushFoldedTools();
       timeline.push(<UserSkillMessage key={entry.id} text={entry.text} />);
       visibleCount += 1;
       continue;
@@ -847,11 +895,15 @@ export function StandardChatSurface(props: StandardChatProps) {
     );
     visibleCount += 1;
   }
+  flushFoldedTools();
 
   return (
     <div className="chat-surface">
       <header className="chat-surface-head">
         <b data-testid="chat-title">{title || '新对话'}</b>
+        <div style={{ marginLeft: 'auto' }}>
+          <ChatDetailLevelMenu value={detailLevel} onChange={changeDetailLevel} />
+        </div>
       </header>
       <div className="chat-list" ref={listRef} onScroll={onListScroll} onWheel={onListWheel}>
         {timeline}
