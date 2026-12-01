@@ -1,0 +1,444 @@
+/**
+ * 标书项目工作列表（设计说明 §4）—— 每一行同时回答「做到哪 / 缺什么 / 下一步做什么」。
+ *
+ * 数据全部来自纯函数 `project-list.ts`：行与卡片共用同一个 `ProjectListItemVM`，
+ * 所以两套视图的字段与口径不会漂移。这里只负责渲染与交互回调，
+ * 写盘 / 导出 / 打开工作区都由 surface（index.tsx）接，列表自己不调用模型。
+ */
+import { useMemo, useState, type ReactNode } from 'react';
+import {
+  buildProjectListItem,
+  describeChapters,
+  filterProjectListItems,
+  formatCoverageLabel,
+  PROJECT_SORTS,
+  PROJECT_STATE_FILTERS,
+  projectListStats,
+  readListPrefs,
+  serializeListPrefs,
+  sortProjectListItems,
+  LIST_PREFS_KEY,
+  type ProjectListItemVM,
+  type ProjectListView,
+  type ProjectListPrefs,
+  type ProjectSortKey,
+  type ProjectStateFilter,
+} from './project-list.js';
+import type { RequirementSummary } from './requirement-coverage.js';
+import type { ProjectFile } from './project-store.js';
+
+export interface ProjectListExport {
+  projectId: string;
+  path: string;
+}
+
+export interface BidProjectListViewProps {
+  projects: ProjectFile[];
+  /** 项目内只读核对摘要，按 project.id 索引；没有就是「未核对」。 */
+  summaries: Record<string, RequirementSummary | null>;
+  loading: boolean;
+  /** 正在导出的项目 id：按钮禁用，防重复点击。 */
+  exportingId: string | null;
+  lastExport: ProjectListExport | null;
+  /** 状态栏文案（新建 / 导出失败等都靠它给一句话反馈）。 */
+  status?: string;
+  statusTone?: string;
+  wizard?: ReactNode;
+  onNewProject(): void;
+  onOpen(project: ProjectFile, options?: { chapterId?: string | null; workspaceOpen?: boolean }): void;
+  onExport(project: ProjectFile): void;
+  onCopyPath(project: ProjectFile): void;
+  onStartCheck(project: ProjectFile): void;
+  onDismissExport(): void;
+}
+
+function readPrefs(): ProjectListPrefs {
+  try {
+    return readListPrefs(localStorage.getItem(LIST_PREFS_KEY));
+  } catch {
+    return readListPrefs(null);
+  }
+}
+
+function writePrefs(prefs: ProjectListPrefs): void {
+  try {
+    localStorage.setItem(LIST_PREFS_KEY, serializeListPrefs(prefs));
+  } catch {
+    /* 存储不可用：偏好只在本次会话生效，不影响列表可用性。 */
+  }
+}
+
+/** 按钮上的点击不再冒泡成行点击：否则一次导出会顺手把项目打开两遍。 */
+function act(event: { stopPropagation(): void }, fn: () => void): void {
+  event.stopPropagation();
+  fn();
+}
+
+interface RowProps {
+  item: ProjectListItemVM;
+  project: ProjectFile;
+  exporting: boolean;
+  onOpen: BidProjectListViewProps['onOpen'];
+  onExport: BidProjectListViewProps['onExport'];
+  onCopyPath: BidProjectListViewProps['onCopyPath'];
+  onStartCheck: BidProjectListViewProps['onStartCheck'];
+  variant: 'row' | 'card';
+}
+
+function ChapterMeter({ item }: { item: ProjectListItemVM }) {
+  if (item.chapters.outlineEmpty) return null;
+  const total = item.chapters.total || 1;
+  return (
+    <div
+      className="bw-seg"
+      role="img"
+      aria-label={`章节进度：${describeChapters(item.chapters)}`}
+      data-testid={`chapter-meter-${item.id}`}
+    >
+      {item.chapters.segments.map((segment) => (
+        segment.count > 0 && (
+          <span
+            key={segment.status}
+            className={`bw-seg-part is-${segment.status}`}
+            style={{ width: `${(segment.count / total) * 100}%` }}
+          />
+        )
+      ))}
+    </div>
+  );
+}
+
+function CoverageMeter({ item, onStartCheck, project }: {
+  item: ProjectListItemVM;
+  project: ProjectFile;
+  onStartCheck: BidProjectListViewProps['onStartCheck'];
+}) {
+  const coverage = item.coverage;
+  if (coverage.state === 'none') {
+    return (
+      <div className="bw-proj-coverage is-empty" data-testid={`project-coverage-${item.id}`}>
+        <span className="bw-proj-coverage-label">未核对</span>
+        <button
+          className="bw-btn bw-btn-small bw-proj-inline"
+          data-testid={`project-check-${item.id}`}
+          onClick={(e) => act(e, () => onStartCheck(project))}
+        >开始核对</button>
+      </div>
+    );
+  }
+  const pct = coverage.ratio === null ? null : Math.round(coverage.ratio * 100);
+  return (
+    <div className="bw-proj-coverage" data-testid={`project-coverage-${item.id}`}>
+      <span className="bw-proj-coverage-label">{formatCoverageLabel(coverage)}</span>
+      {pct !== null && (
+        <span className="bw-proj-coverage-pct" title="有正文/资料证据的覆盖率，不代表合规保证">
+          {pct}%
+        </span>
+      )}
+      {coverage.stale && <span className="bw-proj-coverage-stale">结果可能过期</span>}
+    </div>
+  );
+}
+
+function ProjectActions({ item, project, exporting, onOpen, onExport }: RowProps) {
+  return (
+    <div className="bw-proj-actions" data-testid={`project-actions-${item.id}`}>
+      <button
+        className="bw-btn bw-btn-primary bw-btn-small bw-proj-inline"
+        data-testid={`project-continue-${item.id}`}
+        onClick={(e) => act(e, () => onOpen(project))}
+      >{item.exported ? '继续编辑' : '继续写作'}</button>
+      <button
+        className="bw-btn bw-btn-small bw-proj-inline"
+        data-testid={`project-progress-${item.id}`}
+        onClick={(e) => act(e, () => onOpen(project, { chapterId: item.nextChapterId }))}
+      >进度</button>
+      <button
+        className="bw-btn bw-btn-small bw-proj-inline"
+        data-testid={`project-export-${item.id}`}
+        disabled={!item.canExport || exporting}
+        title={item.canExport ? '导出 DOCX' : '还没有正文可导出'}
+        onClick={(e) => act(e, () => onExport(project))}
+      >{exporting ? '导出中…' : item.exported ? '再次导出' : '导出'}</button>
+      <button
+        className="bw-btn bw-btn-small bw-proj-inline"
+        data-testid={`project-workspace-${item.id}`}
+        onClick={(e) => act(e, () => onOpen(project, { workspaceOpen: true }))}
+      >打开工作区</button>
+    </div>
+  );
+}
+
+function ProjectIdentity({ item, project, onOpen, onCopyPath }: RowProps) {
+  return (
+    <div className="bw-proj-identity">
+      <button
+        className="bw-proj-name"
+        data-testid={`project-open-${item.id}`}
+        onClick={(e) => act(e, () => onOpen(project))}
+      >{item.name}</button>
+      <div className="bw-proj-meta">
+        <span>{item.client ?? '未填甲方'}</span>
+        {item.projectCode && <span className="bw-proj-code">{item.projectCode}</span>}
+        <span className={`bw-badge ${item.state}`} data-testid={`project-state-${item.id}`}>{item.stateLabel}</span>
+      </div>
+      <div className="bw-proj-deadline" data-tone={item.deadline.tone}>
+        <span>{item.deadline.date ?? '未填截标日期'}</span>
+        {item.deadline.daysLeft !== null && <b>{item.deadline.label}</b>}
+      </div>
+      <div className="bw-proj-path">
+        <span title={item.workspacePath}>{item.workspacePath}</span>
+        <button
+          className="bw-link-btn bw-proj-inline"
+          data-testid={`project-copy-${item.id}`}
+          onClick={(e) => act(e, () => onCopyPath(project))}
+        >复制路径</button>
+      </div>
+      <div className="bw-proj-updated">更新于 {item.updatedLabel}</div>
+    </div>
+  );
+}
+
+function ChapterCell({ item }: { item: ProjectListItemVM }) {
+  return (
+    <div className="bw-proj-chapters" data-testid={`project-chapters-${item.id}`}>
+      <div className="bw-proj-chapters-head">
+        <b>{item.chapters.outlineEmpty ? '0 / 0' : `${item.chapters.done} / ${item.chapters.total}`}</b>
+        <span>{item.chapters.outlineEmpty ? '大纲尚未生成' : '定稿 / 总章数'}</span>
+      </div>
+      <ChapterMeter item={item} />
+      {item.chapters.outlineEmpty
+        ? <div className="bw-proj-hint">大纲尚未生成，先确认资料与补充需求</div>
+        : (
+          <div className="bw-proj-seg-legend">
+            {item.chapters.segments
+              .filter((segment) => segment.count > 0)
+              .map((segment) => (
+                <span key={segment.status} className={`is-${segment.status}`}>{segment.label} {segment.count}</span>
+              ))}
+          </div>
+        )}
+      {item.progressMismatch && (
+        <div
+          className="bw-proj-hint"
+          title={`project.json 记录 ${item.progressMismatch.stored.done}/${item.progressMismatch.stored.total}，章节明细 ${item.progressMismatch.derived.done}/${item.progressMismatch.derived.total}；本页以章节明细为准，不改文件`}
+        >进度字段与章节明细不一致，已按明细显示</div>
+      )}
+    </div>
+  );
+}
+
+function ProjectRow(props: RowProps) {
+  const { item, project, onOpen, variant } = props;
+  return (
+    <div
+      className={`bw-proj-item bw-proj-${variant}`}
+      data-testid={`project-${variant}-${item.id}`}
+      data-state={item.state}
+      onClick={() => onOpen(project)}
+    >
+      <ProjectIdentity {...props} />
+      <ChapterCell item={item} />
+      <div className="bw-proj-req">
+        <CoverageMeter item={item} project={project} onStartCheck={props.onStartCheck} />
+      </div>
+      <ProjectActions {...props} />
+    </div>
+  );
+}
+
+/** 空态两种：首次使用解释「项目 = 一个工作区」，筛选无结果只给清除筛选。 */
+function ProjectEmptyState({ variant, onNewProject, onClearFilters }: {
+  variant: 'first-use' | 'no-results';
+  onNewProject(): void;
+  onClearFilters(): void;
+}) {
+  if (variant === 'no-results') {
+    return (
+      <div className="bw-project-empty" data-testid="project-empty-no-results">
+        <h3>没有符合当前条件的项目</h3>
+        <p>换个关键词，或清除筛选回到全部项目。</p>
+        <button className="bw-btn" data-testid="project-empty-clear" onClick={onClearFilters}>清除筛选</button>
+      </div>
+    );
+  }
+  return (
+    <div className="bw-project-empty" data-testid="project-empty-first-use">
+      <h3>还没有项目</h3>
+      <p>每个标书项目是一个独立工作区：资料放在 input，正文放在 output/manuscript，导出结果在 output/final。</p>
+      <p>新建项目后先确认甲方与截标日期，再让智能体生成大纲，就能在列表里看到章节进度与需求缺口。</p>
+      <button className="bw-btn bw-btn-primary" data-testid="project-empty-new" onClick={onNewProject}>＋ 新建第一个项目</button>
+    </div>
+  );
+}
+
+export default function BidProjectListView({
+  projects,
+  summaries,
+  loading,
+  exportingId,
+  lastExport,
+  status,
+  statusTone,
+  wizard,
+  onNewProject,
+  onOpen,
+  onExport,
+  onCopyPath,
+  onStartCheck,
+  onDismissExport,
+}: BidProjectListViewProps) {
+  const [prefs, setPrefs] = useState<ProjectListPrefs>(() => readPrefs());
+  const [query, setQuery] = useState('');
+  const [onlyPending, setOnlyPending] = useState(false);
+
+  const updatePrefs = (patch: Partial<ProjectListPrefs>): void => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      writePrefs(next);
+      return next;
+    });
+  };
+
+  // 摘要按 project.updatedAt 缓存（见 index.tsx），这里只负责按 id 取。
+  const allItems = useMemo(
+    () => projects.map((project) => buildProjectListItem(project, summaries[project.id] ?? null)),
+    [projects, summaries],
+  );
+  const stats = useMemo(() => projectListStats(allItems), [allItems]);
+  const items = useMemo(
+    () => sortProjectListItems(
+      filterProjectListItems(allItems, { query, state: prefs.state, onlyPending }),
+      prefs.sort,
+    ),
+    [allItems, query, prefs.state, prefs.sort, onlyPending],
+  );
+  const projectsById = useMemo(
+    () => new Map(projects.map((project) => [project.id, project])),
+    [projects],
+  );
+  const hasFilters = Boolean(query.trim()) || prefs.state !== 'all' || onlyPending;
+  const clearFilters = (): void => {
+    setQuery('');
+    setOnlyPending(false);
+    updatePrefs({ state: 'all' });
+  };
+
+  const rowProps = {
+    exporting: false,
+    onOpen,
+    onExport,
+    onCopyPath,
+    onStartCheck,
+  };
+
+  return (
+    <div className="bw-root bw-list">
+      <div className="bw-list-head">
+        <div>
+          <h2>我的标书项目</h2>
+          <div className="bw-list-stats" data-testid="project-list-stats">
+            共 {stats.total} 个项目 · 编制中 {stats.drafting} · 7 天内截标 {stats.dueSoon}
+          </div>
+        </div>
+        <button className="bw-btn bw-btn-primary" onClick={onNewProject}>＋ 新建项目</button>
+      </div>
+      {wizard}
+      {lastExport && (
+        <div className="bw-export-banner" role="status" data-testid="project-export-banner">
+          <span>已导出到「{lastExport.path}」</span>
+          <button
+            className="bw-btn bw-btn-small"
+            onClick={() => {
+              const project = projectsById.get(lastExport.projectId);
+              if (project) onOpen(project, { workspaceOpen: true });
+            }}
+          >打开工作区</button>
+          <button className="bw-link-btn" onClick={onDismissExport}>知道了</button>
+        </div>
+      )}
+      <div className="bw-toolbar" role="search">
+        <input
+          className="bw-search"
+          type="search"
+          aria-label="搜索项目"
+          placeholder="搜索项目名 / 甲方 / 项目编号"
+          data-testid="project-search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        <div className="bw-filter-chips" role="group" aria-label="按状态筛选">
+          {PROJECT_STATE_FILTERS.map((filter) => (
+            <button
+              key={filter.value}
+              className={`bw-chip${prefs.state === filter.value ? ' is-active' : ''}`}
+              aria-pressed={prefs.state === filter.value}
+              data-testid={`project-filter-${filter.value}`}
+              onClick={() => updatePrefs({ state: filter.value as ProjectStateFilter })}
+            >{filter.label}</button>
+          ))}
+        </div>
+        <button
+          className={`bw-chip${onlyPending ? ' is-active' : ''}`}
+          aria-pressed={onlyPending}
+          data-testid="project-only-pending"
+          onClick={() => setOnlyPending((value) => !value)}
+        >仅看待补需求</button>
+        <label className="bw-sort">
+          <span>排序</span>
+          <select
+            aria-label="排序"
+            data-testid="project-sort"
+            value={prefs.sort}
+            onChange={(e) => updatePrefs({ sort: e.target.value as ProjectSortKey })}
+          >
+            {PROJECT_SORTS.map((sort) => <option key={sort.value} value={sort.value}>{sort.label}</option>)}
+          </select>
+        </label>
+        <div className="bw-view-switch" role="group" aria-label="视图切换">
+          {(['list', 'cards'] as ProjectListView[]).map((view) => (
+            <button
+              key={view}
+              className={`bw-chip${prefs.view === view ? ' is-active' : ''}`}
+              aria-pressed={prefs.view === view}
+              data-testid={`project-view-${view}`}
+              onClick={() => updatePrefs({ view })}
+            >{view === 'list' ? '列表' : '卡片'}</button>
+          ))}
+        </div>
+      </div>
+      {hasFilters && (
+        <div className="bw-filter-summary" data-testid="project-filter-summary">
+          <span>筛选结果 {items.length} / {allItems.length}</span>
+          <button className="bw-link-btn" data-testid="project-clear-filters" onClick={clearFilters}>清除筛选</button>
+        </div>
+      )}
+      {prefs.view === 'list' && items.length > 0 && (
+        <div className="bw-proj-columns" aria-hidden="true">
+          <span>项目与工作区</span><span>章节进度</span><span>需求响应</span><span>下一步操作</span>
+        </div>
+      )}
+      <div className={prefs.view === 'list' ? 'bw-proj-list' : 'bw-proj-cards'} data-testid="project-list-body">
+        {items.map((item) => {
+          const project = projectsById.get(item.id)!;
+          return (
+            <ProjectRow
+              key={item.id}
+              {...rowProps}
+              item={item}
+              project={project}
+              exporting={exportingId === item.id}
+              variant={prefs.view === 'list' ? 'row' : 'card'}
+            />
+          );
+        })}
+      </div>
+      {loading && <div className="bw-empty">正在加载项目…</div>}
+      {!loading && allItems.length === 0 && <ProjectEmptyState variant="first-use" onNewProject={onNewProject} onClearFilters={clearFilters} />}
+      {!loading && allItems.length > 0 && items.length === 0 && (
+        <ProjectEmptyState variant="no-results" onNewProject={onNewProject} onClearFilters={clearFilters} />
+      )}
+      {status && <div className={`bw-status bw-status-${statusTone ?? 'info'}`}>{status}</div>}
+    </div>
+  );
+}

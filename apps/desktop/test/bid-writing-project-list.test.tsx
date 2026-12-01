@@ -1,0 +1,356 @@
+/**
+ * 标书项目工作列表 —— jsdom 结构与交互回归。
+ *
+ * 钉住设计 §4 的界面承诺：页头统计与唯一主按钮、四列、行内动作互不误触、
+ * 两种空态、覆盖口径的降级文案、以及筛选/排序的本地持久化。
+ * 不启动 Electron，不读真实项目数据：所有工作区 IPC 都是 fixture。
+ */
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
+import BidWritingSurface from '../agents/bid-writing/surface/index.js';
+import type { AgentSession } from '../src/surface/contract.js';
+import type { ProjectFile } from '../agents/bid-writing/surface/project-store.js';
+
+afterEach(() => {
+  cleanup();
+  delete (window as any).sparkii;
+  localStorage.clear();
+});
+
+const ACTIONS = {
+  newSession: vi.fn(),
+  openSession: vi.fn(),
+  startWorkflow: vi.fn(),
+  review: vi.fn(),
+  requestExport: vi.fn(),
+  chooseDocument: vi.fn().mockResolvedValue({}),
+  readDocumentBytes: vi.fn().mockResolvedValue({ error: 'denied' }),
+};
+
+function emptySession(): AgentSession {
+  return { entries: [], streaming: false, meta: {} };
+}
+
+function project(over: Partial<ProjectFile> = {}): ProjectFile {
+  return {
+    id: 'bid-1',
+    name: '智慧园区投标文件',
+    client: '云栖科技',
+    projectCode: 'ZB-2026-001',
+    deadline: '2027-01-15',
+    status: 'drafting',
+    workspacePath: 'C:/docs/Sparkii/workspaces/bid-writing/glow-fox-k7m',
+    knowledgeBases: [],
+    chapters: [
+      { id: '1', title: '投标函', file: '01-投标函.md', status: 'final' },
+      { id: '2', title: '技术方案', file: '02-技术方案.md', status: 'review' },
+      { id: '3', title: '商务响应', file: '03-商务响应.md', status: 'draft' },
+      { id: '4', title: '服务承诺', file: '04-服务承诺.md', status: 'todo' },
+    ],
+    progress: { done: 1, total: 4 },
+    version: 1,
+    createdAt: 1,
+    updatedAt: 2,
+    ...over,
+  };
+}
+
+function ok(path: string, content: string) {
+  return { ok: true, op: 'read', path, content };
+}
+
+interface ApiOptions {
+  projects?: ProjectFile[];
+  /** 每个工作区会话的额外文件（如 output/requirements-summary.json）。 */
+  files?: Record<string, Record<string, string>>;
+  compileDelay?: boolean;
+}
+
+function makeApi(options: ApiOptions = {}) {
+  const projects = options.projects ?? [project()];
+  const store = new Map<string, string>();
+  const sessions = projects.map((p, index) => ({
+    id: `s${index + 1}`,
+    workspacePath: p.workspacePath,
+    updatedAt: 10,
+  }));
+  const bySession = new Map(sessions.map((s, index) => [s.id, projects[index]]));
+  for (const [sid, files] of Object.entries(options.files ?? {})) {
+    for (const [path, content] of Object.entries(files)) store.set(`${sid}:${path}`, content);
+  }
+  let resolveCompile: (value: unknown) => void = () => {};
+  const compilePromise = new Promise((resolve) => { resolveCompile = resolve; });
+  const api: any = {
+    on: vi.fn(() => () => {}),
+    listChatSessions: vi.fn().mockResolvedValue(sessions),
+    workspaceRead: vi.fn(async ({ sessionId, path }: { sessionId: string; path: string }) => {
+      const key = `${sessionId}:${path}`;
+      if (store.has(key)) return ok(path, store.get(key)!);
+      const entry = bySession.get(sessionId);
+      if (path === 'project.json' && entry) return ok(path, JSON.stringify(entry));
+      return { ok: false, code: 'INVALID', reason: 'none' };
+    }),
+    workspaceWrite: vi.fn(async ({ sessionId, path, content }: { sessionId: string; path: string; content: string }) => {
+      store.set(`${sessionId}:${path}`, content);
+      return { ok: true, op: 'write', path };
+    }),
+    workspaceList: vi.fn().mockResolvedValue({ ok: true, entries: [] }),
+    workspaceMkdir: vi.fn().mockResolvedValue({ ok: true }),
+    workspaceReadBytes: vi.fn().mockResolvedValue({ ok: false, code: 'INVALID', reason: 'none' }),
+    workspaceWriteBytes: vi.fn().mockResolvedValue({ ok: true }),
+    setChatTitle: vi.fn().mockResolvedValue({ ok: true }),
+    setSessionKnowledge: vi.fn().mockResolvedValue({ ok: true }),
+    listRagDatasets: vi.fn().mockResolvedValue({ ok: true, datasets: [] }),
+    createSession: vi.fn().mockResolvedValue({ ok: true, sessionId: 's-new' }),
+    allocateAutoWorkspace: vi.fn().mockResolvedValue({ workspacePath: 'C:/docs/Sparkii/workspaces/bid-writing/new' }),
+    promptSession: vi.fn().mockResolvedValue({ ok: true }),
+    compileDocx: vi.fn(() => (options.compileDelay ? compilePromise : Promise.resolve({ ok: true }))),
+    getChatState: vi.fn().mockResolvedValue({ steering: [], followUp: [] }),
+    getChatSession: vi.fn().mockResolvedValue(null),
+    getModelOptions: vi.fn().mockResolvedValue({ defaultModel: null, models: [] }),
+    getSettings: vi.fn().mockResolvedValue({}),
+    listAgentSkills: vi.fn().mockResolvedValue({ skills: [] }),
+    listThinkingLevels: vi.fn().mockResolvedValue([]),
+    abortChat: vi.fn().mockResolvedValue({ ok: true, cleared: { steering: [], followUp: [] } }),
+    queueMutate: vi.fn().mockResolvedValue({ ok: true }),
+    chooseDocument: vi.fn().mockResolvedValue({}),
+    readDocumentBytes: vi.fn().mockResolvedValue({ error: 'denied' }),
+    store,
+    resolveCompile: (value: unknown) => resolveCompile(value),
+  };
+  return api;
+}
+
+function renderList(api: any) {
+  (window as any).sparkii = api;
+  return render(
+    <BidWritingSurface
+      agent={{ id: 'bid-writing', name: '标书写作智能体', surfaceType: 'custom' } as any}
+      sessionId={null}
+      mode="live"
+      session={emptySession()}
+      actions={ACTIONS as any}
+      title="标书写作"
+    />,
+  );
+}
+
+async function ready(api: any) {
+  renderList(api);
+  await screen.findByTestId('project-list-body');
+}
+
+describe('项目列表 — 页头与四列', () => {
+  it('页头给总数 / 编制中 / 7 天内截标，右侧只有唯一页面级主按钮', async () => {
+    const draft = project({ id: 'a', name: '智慧园区', deadline: '2026-12-31' });
+    const setup = project({
+      id: 'b', name: '地铁安检', status: 'setup', chapters: [], progress: { done: 0, total: 0 },
+      workspacePath: 'C:/w/b', deadline: null,
+    });
+    const api = makeApi({ projects: [draft, setup] });
+    await ready(api);
+    const stats = await screen.findByTestId('project-list-stats');
+    expect(stats.textContent).toContain('共 2 个项目');
+    expect(stats.textContent).toContain('编制中 1');
+    const head = document.querySelector('.bw-list-head') as HTMLElement;
+    const primary = head.querySelectorAll('.bw-btn-primary');
+    expect(primary.length).toBe(1);
+    expect(primary[0].textContent).toContain('新建项目');
+  });
+
+  it('每行四列：项目与工作区、章节进度、需求响应、下一步操作', async () => {
+    const api = makeApi();
+    await ready(api);
+    const columns = document.querySelector('.bw-proj-columns') as HTMLElement;
+    expect(columns.textContent).toContain('项目与工作区');
+    expect(columns.textContent).toContain('章节进度');
+    expect(columns.textContent).toContain('需求响应');
+    expect(columns.textContent).toContain('下一步操作');
+    // 四段条：定稿 1 / 待复核 1 / 写作中 1 / 待写 1。
+    const meter = await screen.findByTestId('chapter-meter-bid-1');
+    expect(meter.getAttribute('aria-label')).toContain('定稿 1');
+    expect(meter.querySelectorAll('.bw-seg-part').length).toBe(4);
+    expect(screen.getByTestId('project-state-bid-1').textContent).toBe('待复核');
+    expect(screen.getByTestId('project-continue-bid-1')).toBeTruthy();
+    expect(screen.getByTestId('project-progress-bid-1')).toBeTruthy();
+    expect(screen.getByTestId('project-export-bid-1')).toBeTruthy();
+    expect(screen.getByTestId('project-workspace-bid-1')).toBeTruthy();
+  });
+
+  it('0/0 不画 0%：显示「大纲尚未生成，先确认资料与补充需求」且没有分段条', async () => {
+    const api = makeApi({
+      projects: [project({ id: 'a', status: 'setup', chapters: [], progress: { done: 0, total: 0 } })],
+    });
+    await ready(api);
+    expect(await screen.findByText(/大纲尚未生成，先确认资料与补充需求/)).toBeTruthy();
+    expect(screen.queryByTestId('chapter-meter-a')).toBeNull();
+    expect((screen.getByTestId('project-export-a') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('没有核对结果时显示「未核对 / 开始核对」，绝不显示 0% 或 100%', async () => {
+    const api = makeApi();
+    await ready(api);
+    const coverage = await screen.findByTestId('project-coverage-bid-1');
+    expect(coverage.textContent).toContain('未核对');
+    expect(screen.getByTestId('project-check-bid-1')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/覆盖率\s*(0|100)%/);
+  });
+
+  it('有核对摘要时显示有证据的覆盖率与待补条数，过期会标注', async () => {
+    const summary = {
+      version: 1, generatedAt: 5, sourceUpdatedAt: 5,
+      total: 4, covered: 1, partial: 1, uncovered: 1, pending: 3, ratio: 0.25,
+    };
+    const api = makeApi({
+      files: { s1: { 'output/requirements-summary.json': JSON.stringify(summary) } },
+    });
+    await ready(api);
+    const coverage = await screen.findByTestId('project-coverage-bid-1');
+    await waitFor(() => expect(coverage.textContent).toContain('已覆盖 1 / 4'));
+    expect(coverage.textContent).toContain('待补 3');
+    expect(coverage.textContent).toContain('25%');
+    // 摘要生成（t=5）早于项目更新（t=2）？否 —— 项目更早，所以不过期。
+    expect(coverage.textContent).not.toContain('结果可能过期');
+  });
+});
+
+describe('项目列表 — 筛选、排序、空态', () => {
+  it('搜索匹配项目名 / 甲方 / 编号；清除筛选恢复全部', async () => {
+    const api = makeApi({
+      projects: [
+        project({ id: 'a', name: '智慧园区', workspacePath: 'C:/w/a' }),
+        project({ id: 'b', name: '地铁安检', client: '轨道集团', projectCode: 'ZB-9', workspacePath: 'C:/w/b' }),
+      ],
+    });
+    await ready(api);
+    const search = screen.getByTestId('project-search') as HTMLInputElement;
+    fireEvent.change(search, { target: { value: '轨道' } });
+    await waitFor(() => expect(screen.queryByTestId('project-row-a')).toBeNull());
+    expect(screen.getByTestId('project-row-b')).toBeTruthy();
+    const summaryLine = screen.getByTestId('project-filter-summary');
+    expect(summaryLine.textContent).toContain('筛选结果 1 / 2');
+    // 无结果才有清除入口也要能回全量。
+    fireEvent.change(search, { target: { value: '不存在的项目' } });
+    await screen.findByTestId('project-empty-no-results');
+    fireEvent.click(screen.getByTestId('project-empty-clear'));
+    await waitFor(() => expect(screen.getByTestId('project-row-a')).toBeTruthy());
+  });
+
+  it('四态筛选与排序写进 localStorage（下次打开保持）', async () => {
+    const api = makeApi({
+      projects: [
+        project({ id: 'a', name: '智慧园区', workspacePath: 'C:/w/a', updatedAt: 5 }),
+        project({ id: 'b', name: '地铁安检', status: 'exported', workspacePath: 'C:/w/b', updatedAt: 9 }),
+      ],
+    });
+    await ready(api);
+    fireEvent.click(screen.getByTestId('project-filter-exported'));
+    await waitFor(() => expect(screen.queryByTestId('project-row-a')).toBeNull());
+    fireEvent.change(screen.getByTestId('project-sort'), { target: { value: 'deadline' } });
+    fireEvent.click(screen.getByTestId('project-view-cards'));
+    await waitFor(() => {
+      const raw = localStorage.getItem('bw:project-list:prefs');
+      expect(raw).toBeTruthy();
+      expect(JSON.parse(raw!)).toEqual({ view: 'cards', state: 'exported', sort: 'deadline' });
+    });
+  });
+
+  it('首次使用空态解释项目工作区并给新建按钮；筛选无结果只给清除', async () => {
+    const api = makeApi({ projects: [] });
+    await ready(api);
+    const empty = await screen.findByTestId('project-empty-first-use');
+    expect(empty.textContent).toContain('还没有项目');
+    expect(empty.textContent).toContain('input');
+    expect(screen.getByTestId('project-empty-new')).toBeTruthy();
+  });
+});
+
+describe('项目列表 — 行内动作', () => {
+  it('继续写作恢复上次章节，进度定位到未完成章', async () => {
+    ACTIONS.openSession.mockClear();
+    const api = makeApi();
+    await ready(api);
+    await screen.findByTestId('project-continue-bid-1');
+    // 继续写作不指定章节：workbench 从 bw:chapter 恢复用户上次的位置。
+    fireEvent.click(screen.getByTestId('project-continue-bid-1'));
+    await waitFor(() => expect(ACTIONS.openSession).toHaveBeenCalled());
+    expect(localStorage.getItem('bw:chapter:bid-1')).toBeNull();
+    // 进度：待复核章优先，直接钉住落点。
+    fireEvent.click(screen.getByTestId('project-progress-bid-1'));
+    await waitFor(() => expect(localStorage.getItem('bw:chapter:bid-1')).toBe('2'));
+  });
+
+  it('点按钮不触发行点击：导出不打开项目', async () => {
+    ACTIONS.openSession.mockClear();
+    const api = makeApi();
+    await ready(api);
+    await screen.findByTestId('project-export-bid-1');
+    await act(async () => { fireEvent.click(screen.getByTestId('project-export-bid-1')); });
+    await waitFor(() => expect(api.compileDocx).toHaveBeenCalledTimes(1));
+    expect(ACTIONS.openSession).not.toHaveBeenCalled();
+    expect(localStorage.getItem('bw:chapter:bid-1')).toBeNull();
+  });
+
+  it('导出进行中禁用重复点击，成功后给产物位置与「再次导出」', async () => {
+    const api = makeApi({ compileDelay: true });
+    await ready(api);
+    const button = await screen.findByTestId('project-export-bid-1') as HTMLButtonElement;
+    await act(async () => { fireEvent.click(button); });
+    await waitFor(() => expect(button.textContent).toContain('导出中'));
+    expect(button.disabled).toBe(true);
+    await act(async () => { fireEvent.click(button); });
+    expect(api.compileDocx).toHaveBeenCalledTimes(1);
+    await act(async () => { api.resolveCompile({ ok: true }); });
+    const banner = await screen.findByTestId('project-export-banner');
+    expect(banner.textContent).toContain('output/final/投标文件.docx');
+    // 已导出不是终态：按钮改成「再次导出」，操作仍可用。
+    await waitFor(() => expect(screen.getByTestId('project-export-bid-1').textContent).toContain('再次导出'));
+    expect((screen.getByTestId('project-export-bid-1') as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe('项目列表 — 需求摘要的落盘与过期标记', () => {
+  it('摘要早于项目最后更新 → 标注「结果可能过期」', async () => {
+    const summary = {
+      version: 1, generatedAt: 1, sourceUpdatedAt: 1,
+      total: 4, covered: 2, partial: 1, uncovered: 1, pending: 2, ratio: 0.5,
+    };
+    const api = makeApi({
+      files: { s1: { 'output/requirements-summary.json': JSON.stringify(summary) } },
+    });
+    await ready(api);
+    const coverage = await screen.findByTestId('project-coverage-bid-1');
+    await waitFor(() => expect(coverage.textContent).toContain('结果可能过期'));
+    expect(coverage.textContent).toContain('已覆盖 2 / 4');
+  });
+
+  it('工作台读到核对结果后落成只读摘要（generatedAt = 清单 updatedAt）', async () => {
+    const requirements = {
+      version: 1,
+      source: { file: 'input/招标文件.md', importedAt: 1 },
+      updatedAt: 7,
+      items: [{
+        id: 'R-001', kind: 'scoring', text: '提供双活部署方案', chapterId: '1', owner: '',
+        status: 'covered', evidence: '1 投标函 第 1 段："双活部署"', note: '',
+      }],
+    };
+    const api = makeApi({ files: { s1: { 'input/requirements.json': JSON.stringify(requirements) } } });
+    (window as any).sparkii = api;
+    render(
+      <BidWritingSurface
+        agent={{ id: 'bid-writing', name: '标书写作智能体', surfaceType: 'custom' } as any}
+        sessionId="s1"
+        mode="live"
+        session={emptySession()}
+        actions={ACTIONS as any}
+        title="标书写作"
+      />,
+    );
+    await screen.findByText('章节大纲');
+    await waitFor(() => expect(api.store.get('s1:output/requirements-summary.json')).toBeTruthy());
+    const summary = JSON.parse(api.store.get('s1:output/requirements-summary.json'));
+    expect(summary.covered).toBe(1);
+    expect(summary.total).toBe(1);
+    expect(summary.generatedAt).toBe(7);
+  });
+});

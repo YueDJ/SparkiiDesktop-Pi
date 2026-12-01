@@ -31,6 +31,9 @@ import { normalizeSpec, toSvg, toDrawioXml } from './figure-converter.js';
 import WysiwygEditor, { type ReadonlyChapter, type WysiwygScrollTarget } from './wysiwyg.js';
 import VersionPanel from './version-panel.js';
 import RequirementsPanel from './requirements-panel.js';
+import BidProjectListView from './project-list-view.js';
+import { readRequirementSummary, syncRequirementSummary } from './requirement-summary.js';
+import type { RequirementSummary } from './requirement-coverage.js';
 import {
   countRequirements,
   readRequirements,
@@ -532,7 +535,15 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     });
   };
   const refreshRequirements = useCallback(async (sid: string) => {
-    setRequirements(await readRequirements(sid));
+    const next = await readRequirements(sid);
+    setRequirements(next);
+    // 核对结果落成项目内只读摘要（含 generatedAt），列表页只读它、不重算、不调模型。
+    // generatedAt 取清单自己的 updatedAt：那是核对真正发生的时刻。
+    if (next.state === 'ok') {
+      const sourceUpdatedAt = next.data.updatedAt ?? Date.now();
+      await syncRequirementSummary(sid, next.data.items, sourceUpdatedAt);
+      summaryDirtyRef.current = true;
+    }
   }, []);
   // Setup phase (P9): inputs the user can revise before writing begins.
   const [setupReq, setSetupReq] = useState('');
@@ -624,6 +635,14 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const chapterIdsRef = useRef<Set<string> | null>(null);
   // 项目列表首帧就是空态会把"正在加载"说成"还没有项目"。
   const [projectsLoading, setProjectsLoading] = useState(true);
+  // 需求覆盖摘要：列表只读「已保存的核对结果」，按 project.updatedAt 缓存，不在列表里调模型。
+  const [summaries, setSummaries] = useState<Record<string, RequirementSummary | null>>({});
+  const summaryCacheRef = useRef(new Map<string, { updatedAt: number; summary: RequirementSummary | null }>());
+  // 每个工作区最新的会话 id：列表页导出/读取摘要都要按项目自己的会话走。
+  const [workspaceSessions, setWorkspaceSessions] = useState<Record<string, string>>({});
+  const [exportingId, setExportingId] = useState<string | null>(null);
+  const [lastExport, setLastExport] = useState<{ projectId: string; path: string } | null>(null);
+  const summaryDirtyRef = useRef(false);
   // P10 — lazy file tree for the right-side drawer entries (workspaceList is
   // fenced by P1; we only request directories the user actually expands).
   const [wsEntries, setWsEntries] = useState<Record<string, string[]>>({});
@@ -659,6 +678,10 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           return p ? { ...p, workspacePath: wp } : null;
         }),
       )).filter((p): p is ProjectFile => p !== null);
+      // 列表页的导出 / 摘要读取按项目自己的会话走：记住每个工作区最新的会话 id。
+      const sessions: Record<string, string> = {};
+      for (const [wp, meta] of byWorkspace) sessions[wp] = meta.id;
+      setWorkspaceSessions((prev) => ({ ...prev, ...sessions }));
       loaded.sort((a, b) => b.updatedAt - a.updatedAt);
       setProjects(loaded);
     } catch {
@@ -671,6 +694,45 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   useEffect(() => {
     void refreshProjects();
   }, [refreshProjects]);
+
+  /**
+   * 列表页的需求覆盖摘要：只读**可见项目**的 `output/requirements-summary.json`，
+   * 按 `project.updatedAt` 缓存（同一份 project.json 不重复读），一次并行读出，不形成阻塞式 N+1。
+   * 列表绝不在这里调用模型，也不从 requirements.json 重算——那是工作台的事。
+   */
+  useEffect(() => {
+    if (view !== 'list') return;
+    if (summaryDirtyRef.current) {
+      summaryCacheRef.current.clear();
+      summaryDirtyRef.current = false;
+    }
+    const cache = summaryCacheRef.current;
+    const collect = (): Record<string, RequirementSummary | null> => {
+      const next: Record<string, RequirementSummary | null> = {};
+      for (const project of projects) next[project.id] = cache.get(project.id)?.summary ?? null;
+      return next;
+    };
+    const stale = projects.filter((project) => {
+      if (!workspaceSessions[project.workspacePath]) return false;
+      const hit = cache.get(project.id);
+      return !hit || hit.updatedAt !== project.updatedAt;
+    });
+    if (stale.length === 0) {
+      setSummaries(collect());
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      await Promise.all(stale.map(async (project) => {
+        const sid = workspaceSessions[project.workspacePath];
+        if (!sid) return;
+        const summary = await readRequirementSummary(sid);
+        cache.set(project.id, { updatedAt: project.updatedAt, summary });
+      }));
+      if (!cancelled) setSummaries(collect());
+    })();
+    return () => { cancelled = true; };
+  }, [projects, workspaceSessions, view]);
 
   const loadWorkspaceEntries = useCallback(async (dir: string) => {
     if (!sessionId) return;
@@ -1709,8 +1771,13 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     }
   }, [draftName, draftMaterials, draftDatasetIds, ragDatasets, refreshProjects, openConversation, notify]);
 
-  const openProject = useCallback(async (p: ProjectFile) => {
+  const openProject = useCallback(async (
+    p: ProjectFile,
+    options?: { chapterId?: string | null; workspaceOpen?: boolean },
+  ) => {
     const sparkii = api();
+    // 列表页的「继续写作 / 进度」先钉住落点：workbench 恢复章节读的就是这个键。
+    if (options?.chapterId) localStorage.setItem(`bw:chapter:${p.id}`, options.chapterId);
     try {
       // Find or create a session bound to this project's workspace.
       const rows = (await sparkii.listChatSessions?.(AGENT_ID, { includeEmpty: true })) as SessionMeta[] | undefined;
@@ -1733,10 +1800,78 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       }
       setActiveProject(p);
       setView('workbench');
+      if (options?.chapterId) {
+        setActiveChapter(options.chapterId);
+        setFocusedChapterId(options.chapterId);
+        setScrollTarget({ chapterId: options.chapterId, nonce: Date.now() });
+      }
+      // 「打开工作区」直接开抽屉（复用现有工作区抽屉，不另造文件管理器）。
+      if (options?.workspaceOpen) setWorkspaceDrawerOpen(true);
     } catch (e) {
       notify(`打开失败：${e instanceof Error ? e.message : String(e)}`, 'error');
     }
   }, [openConversation, notify]);
+
+  /**
+   * 列表页导出：复用工作台同一条 `compileDocx` 路径，但按**项目自己的工作区**读正文。
+   * 进行中禁用按钮防重复点击；成功后给出产物位置（output/final/..）+ 「打开工作区」。
+   */
+  const exportProjectFromList = useCallback(async (p: ProjectFile) => {
+    if (exportingId) return;
+    const sid = workspaceSessions[p.workspacePath] ?? (activeProject?.id === p.id ? sessionId : null);
+    if (!sid) {
+      notify('找不到该项目的工作区会话，请先打开项目再导出', 'error');
+      return;
+    }
+    setExportingId(p.id);
+    try {
+      const chapters: Array<{ title: string; markdown: string }> = [];
+      const imageRefs = new Set<string>();
+      for (const chapter of p.chapters) {
+        if (!chapter.file) continue;
+        const markdown = await readChapter(sid, chapter.file);
+        chapters.push({ title: chapter.title, markdown });
+        for (const m of markdown.matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)) imageRefs.add(m[1]);
+      }
+      const outPath = 'output/final/投标文件.docx';
+      const r = await api().compileDocx({
+        sessionId: sid,
+        outPath,
+        title: p.name,
+        chapters,
+        images: [...imageRefs],
+      });
+      if (!r.ok) {
+        const reason = (r as { reason?: string }).reason ?? '文档转换失败';
+        notify(`导出失败：${reason}`, 'error');
+        return;
+      }
+      // 已导出不是终态：只翻状态，项目继续可编辑，列表行改显「继续编辑 / 再次导出」。
+      await writeProject(sid, { ...p, status: 'exported' });
+      setLastExport({ projectId: p.id, path: outPath });
+      notify(`已导出到「${outPath}」`, 'ok');
+      await refreshProjects();
+    } catch (e) {
+      notify(`导出失败：${e instanceof Error ? e.message : String(e)}`, 'error');
+    } finally {
+      setExportingId(null);
+    }
+  }, [exportingId, workspaceSessions, activeProject?.id, sessionId, notify, refreshProjects]);
+
+  const copyProjectPath = useCallback(async (p: ProjectFile) => {
+    try {
+      await navigator.clipboard?.writeText(p.workspacePath);
+      notify('工作区路径已复制', 'ok');
+    } catch {
+      notify('复制失败，请手动选择路径', 'error');
+    }
+  }, [notify]);
+
+  /** 「开始核对」不在这里调模型：打开项目让智能体跑漏项自检，结果由工作台落成摘要。 */
+  const startRequirementCheck = useCallback(async (p: ProjectFile) => {
+    await openProject(p);
+    notify('在工作台让智能体运行「漏项自检」，列表会读取核对摘要', 'info');
+  }, [openProject, notify]);
 
   const saveChapter = useCallback(async () => {
     if (!sessionId || !activeProject || !activeChapter) return;
@@ -2051,92 +2186,84 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
 
   // ── Project list view ────────────────────────────────────────────────────
   if (view === 'list' || !sessionId) {
-    return (
-      <div className="bw-root bw-list">
-        <div className="bw-list-head">
-          <h2>我的标书项目</h2>
-          <button className="bw-btn bw-btn-primary" onClick={() => { setWizardStep(1); setWizardError(''); setWizardOpen(true); }}>＋ 新建项目</button>
+    const listWizard = wizardOpen ? (
+      <div className="bw-wizard">
+        <div className="bw-wizard-steps">
+          <span className={wizardStep === 1 ? 'active' : ''}>① 基本信息</span>
+          <span className={wizardStep === 2 ? 'active' : ''}>② 项目资料</span>
+          <span className={wizardStep === 3 ? 'active' : ''}>③ 知识库</span>
         </div>
-        {wizardOpen && (
-          <div className="bw-wizard">
-            <div className="bw-wizard-steps">
-              <span className={wizardStep === 1 ? 'active' : ''}>① 基本信息</span>
-              <span className={wizardStep === 2 ? 'active' : ''}>② 项目资料</span>
-              <span className={wizardStep === 3 ? 'active' : ''}>③ 知识库</span>
-            </div>
-            {wizardStep === 1 && (
-              <>
-                <label>项目名称（必填）</label>
-                <input
-                  value={draftName}
-                  aria-invalid={Boolean(wizardError)}
-                  onChange={(e) => { setDraftName(e.target.value); if (wizardError) setWizardError(''); }}
-                  onKeyDown={(e) => { if (e.key === 'Enter') void nextWizardStep(); }}
-                  placeholder="如：智慧园区智能化项目 · 投标文件"
-                />
-                {wizardError && <div className="bw-field-error" role="alert">{wizardError}</div>}
-              </>
-            )}
-            {wizardStep === 2 && (
-              <>
-                <label>项目私有资料（可选，可稍后补录）</label>
-                <div className="bw-wizard-actions">
-                  <button className="bw-btn" onClick={() => void addMaterial()}>＋ 添加资料</button>
-                </div>
-                {draftMaterials.length === 0
-                  ? <div className="bw-hint">还没有添加资料，可以跳过。</div>
-                  : <ul className="bw-mat-list">{draftMaterials.map((m, i) => (
-                      <li key={i}>{m.name}
-                        <button className="bw-btn bw-btn-small" onClick={() => setDraftMaterials((p) => p.filter((_, j) => j !== i))}>移除</button>
-                      </li>
-                    ))}</ul>}
-              </>
-            )}
-            {wizardStep === 3 && (
-              <>
-                <label>公司知识库（可选，可稍后补录）</label>
-                {ragDatasets.length === 0
-                  ? <div className="bw-hint">未检测到可用知识库连接，可跳过（用项目资料同样可以写作）。</div>
-                  : <ul className="bw-kb-list">{ragDatasets.map((d) => (
-                      <li key={d.id}>
-                        <label>
-                          <input type="checkbox" checked={draftDatasetIds.includes(d.id)} onChange={() => toggleDataset(d.id)} />
-                          {d.name}
-                        </label>
-                      </li>
-                    ))}</ul>}
-              </>
-            )}
-            <div className="bw-wizard-actions">
-              <button className="bw-btn" onClick={() => { setWizardOpen(false); setWizardError(''); }}>取消</button>
-              {wizardStep > 1 && <button className="bw-btn" onClick={() => setWizardStep((s) => (s - 1) as 1 | 2)}>上一步</button>}
-              {wizardStep < 3 && <button className="bw-btn" onClick={() => void nextWizardStep()}>下一步</button>}
-              <button className="bw-btn bw-btn-primary" onClick={() => void createProject()}>创建</button>
-            </div>
-          </div>
+        {wizardStep === 1 && (
+          <>
+            <label>项目名称（必填）</label>
+            <input
+              value={draftName}
+              aria-invalid={Boolean(wizardError)}
+              onChange={(e) => { setDraftName(e.target.value); if (wizardError) setWizardError(''); }}
+              onKeyDown={(e) => { if (e.key === 'Enter') void nextWizardStep(); }}
+              placeholder="如：智慧园区智能化项目 · 投标文件"
+            />
+            {wizardError && <div className="bw-field-error" role="alert">{wizardError}</div>}
+          </>
         )}
-        <div className="bw-cards">
-          {projects.map((p) => (
-            <button key={p.id} className="bw-card" onClick={() => void openProject(p)}>
-              <div className="bw-card-title">{p.name}</div>
-              <div className="bw-card-meta">
-                <span>{p.client ?? '未填甲方'}</span>
-                <span className={`bw-badge ${p.status}`}>{p.status === 'exported' ? '已导出' : p.status === 'setup' ? '准备中' : '编制中'}</span>
-              </div>
-              <div className="bw-card-progress">{formatChapterProgress(chapterProgress(p.chapters))} · 版本 v{p.version}</div>
-            </button>
-          ))}
-          {projectsLoading && <div className="bw-empty">正在加载项目…</div>}
-          {!projectsLoading && projects.length === 0 && (
-            <div className="bw-empty">还没有项目，点「＋ 新建项目」开始。</div>
-          )}
+        {wizardStep === 2 && (
+          <>
+            <label>项目私有资料（可选，可稍后补录）</label>
+            <div className="bw-wizard-actions">
+              <button className="bw-btn" onClick={() => void addMaterial()}>＋ 添加资料</button>
+            </div>
+            {draftMaterials.length === 0
+              ? <div className="bw-hint">还没有添加资料，可以跳过。</div>
+              : <ul className="bw-mat-list">{draftMaterials.map((m, i) => (
+                  <li key={i}>{m.name}
+                    <button className="bw-btn bw-btn-small" onClick={() => setDraftMaterials((p) => p.filter((_, j) => j !== i))}>移除</button>
+                  </li>
+                ))}</ul>}
+          </>
+        )}
+        {wizardStep === 3 && (
+          <>
+            <label>公司知识库（可选，可稍后补录）</label>
+            {ragDatasets.length === 0
+              ? <div className="bw-hint">未检测到可用知识库连接，可跳过（用项目资料同样可以写作）。</div>
+              : <ul className="bw-kb-list">{ragDatasets.map((d) => (
+                  <li key={d.id}>
+                    <label>
+                      <input type="checkbox" checked={draftDatasetIds.includes(d.id)} onChange={() => toggleDataset(d.id)} />
+                      {d.name}
+                    </label>
+                  </li>
+                ))}</ul>}
+          </>
+        )}
+        <div className="bw-wizard-actions">
+          <button className="bw-btn" onClick={() => { setWizardOpen(false); setWizardError(''); }}>取消</button>
+          {wizardStep > 1 && <button className="bw-btn" onClick={() => setWizardStep((s) => (s - 1) as 1 | 2)}>上一步</button>}
+          {wizardStep < 3 && <button className="bw-btn" onClick={() => void nextWizardStep()}>下一步</button>}
+          <button className="bw-btn bw-btn-primary" onClick={() => void createProject()}>创建</button>
         </div>
-        {status && <div className={`bw-status bw-status-${statusTone}`}>{status}</div>}
       </div>
+    ) : null;
+    return (
+      <BidProjectListView
+        projects={projects}
+        summaries={summaries}
+        loading={projectsLoading}
+        exportingId={exportingId}
+        lastExport={lastExport}
+        status={status}
+        statusTone={statusTone}
+        wizard={listWizard}
+        onNewProject={() => { setWizardStep(1); setWizardError(''); setWizardOpen(true); }}
+        onOpen={openProject}
+        onExport={(project) => void exportProjectFromList(project)}
+        onCopyPath={(project) => void copyProjectPath(project)}
+        onStartCheck={(project) => void startRequirementCheck(project)}
+        onDismissExport={() => setLastExport(null)}
+      />
     );
   }
 
-  // ── Workbench: three columns ────────────────────────────────────────────
   const requirementCounts = countRequirements(requirements.state === 'ok' ? requirements.data.items : []);
   // 顶栏进度必须是真的：只有「定稿」计入。老项目的 0/0 是从前那个空转字段，不看它。
   const projectProgress = chapterProgress(activeProject?.chapters ?? []);
