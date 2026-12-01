@@ -577,6 +577,12 @@ export interface SparkiiApi {
   probeOntologyGraph(): Promise<OntologyGraphProbeResult>;
   listPendingApprovals(): Promise<unknown[]>;
   decideApproval(id: string, approved: boolean, note?: string, approvalScope?: 'once' | 'task'): Promise<unknown>;
+  /**
+   * 审计查询。不传 `limit` / `cursor` 时返回完整 `AuditEvent[]`（导出与旧调用方依赖这一点）；
+   * 传了分页参数时返回 `AuditPage`（`{ rows, nextCursor, hasMore, total, facets }`）。
+   * 实际联合类型见 `src/audit/audit-query.ts`；此处保持 `unknown[]` 是为了不破坏
+   * `SettingsApi.queryAudit` 的窄签名。
+   */
   queryAudit(filter: object): Promise<unknown[]>;
   getSettings(): Promise<unknown>;
   saveSettings(settings: unknown): Promise<unknown>;

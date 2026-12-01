@@ -1,46 +1,165 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AuditTimeline, Button, Card, SelectMenu } from '@sparkii/ui';
+import {
+  AUDIT_PAGE_SIZE,
+  filterAuditRows,
+  isAuditDenied,
+  isAuditPage,
+  normalizeAuditResponse,
+  type AuditFacets,
+  type AuditPage,
+  type AuditQueryFilter,
+  type AuditQueryRow,
+  type AuditResultFilter,
+} from './audit-query.js';
 
-export interface AuditRowLike {
-  id?: string;
-  ts?: number;
-  actor?: string;
-  action?: string;
-  resource?: string;
-  payloadSummary?: string;
-  decision?: 'approved' | 'denied' | 'expired' | string;
-  modelRoute?: string;
-  sessionId?: string;
+export type AuditRowLike = AuditQueryRow;
+
+export interface AuditViewApi {
+  queryAudit(filter: AuditQueryFilter): Promise<unknown[] | AuditPage>;
 }
 
 export interface AuditViewProps {
-  api: { queryAudit(filter: object): Promise<unknown[]> };
+  api: AuditViewApi;
   onExport?(jsonl: string): void;
 }
 
-function isDenied(r: AuditRowLike): boolean {
-  return r.decision === 'denied' || r.decision === 'expired';
+function failureMessage(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  const text = typeof error === 'string' ? error.trim() : '';
+  return text || '未知错误';
 }
 
 export function AuditView(props: AuditViewProps) {
-  const [rows, setRows] = useState<AuditRowLike[]>([]);
+  const [rows, setRows] = useState<AuditQueryRow[]>([]);
   const [view, setView] = useState<'timeline' | 'table'>('timeline');
-  const [result, setResult] = useState<'all' | 'executed' | 'not-executed'>('all');
+  const [result, setResult] = useState<AuditResultFilter>('all');
+  const [agent, setAgent] = useState('all');
+  const [eventType, setEventType] = useState('all');
+  // 三态：读取中 / 失败（可重试）/ 有结果（或真的没有记录）。
+  // 失败绝不能落成「暂无审计记录」，那会把 IPC 故障说成「本机没有留痕」。
+  const [status, setStatus] = useState<'loading' | 'error' | 'ready'>('loading');
+  const [error, setError] = useState('');
+  const [retryToken, setRetryToken] = useState(0);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [total, setTotal] = useState(0);
+  const [facets, setFacets] = useState<AuditFacets>({
+    agents: [], eventTypes: [], results: [],
+  });
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [moreError, setMoreError] = useState('');
+  const [exportState, setExportState] = useState<'idle' | 'busy' | 'error'>('idle');
+  const [exportError, setExportError] = useState('');
+  // 代际计数：筛选切换 / 重试后，旧请求的响应不许再写状态。
+  const generation = useRef(0);
+  const loadedOnce = useRef(false);
+
+  // 依赖取方法本身而不是 `props.api` 对象：设置页每次渲染都会新建 `{ queryAudit }` 字面量。
+  const queryAudit = props.api.queryAudit;
+  const filter = useMemo<AuditQueryFilter>(() => ({
+    ...(agent === 'all' ? {} : { agent }),
+    ...(eventType === 'all' ? {} : { eventType }),
+    ...(result === 'all' ? {} : { result }),
+  }), [agent, eventType, result]);
 
   useEffect(() => {
-    props.api.queryAudit({}).then((r) => setRows(r as AuditRowLike[]));
-  }, [props.api]);
+    const gen = ++generation.current;
+    let cancelled = false;
+    // 已有行时刷新筛选不整页淡成 loading：先就地按本地过滤重算，再等新一页覆盖。
+    setRefreshing(true);
+    if (!loadedOnce.current) setStatus('loading');
+    setError('');
+    setMoreError('');
+    queryAudit({ ...filter, limit: AUDIT_PAGE_SIZE })
+      .then((response) => {
+        if (cancelled || gen !== generation.current) return;
+        const page = normalizeAuditResponse(response, filter);
+        setRows(page.rows);
+        setNextCursor(page.nextCursor);
+        setHasMore(page.hasMore);
+        setTotal(page.total);
+        setFacets(page.facets);
+        loadedOnce.current = true;
+        setStatus('ready');
+        setRefreshing(false);
+      })
+      .catch((cause: unknown) => {
+        if (cancelled || gen !== generation.current) return;
+        setRows([]);
+        setHasMore(false);
+        setNextCursor(null);
+        setError(failureMessage(cause));
+        loadedOnce.current = true;
+        setStatus('error');
+        setRefreshing(false);
+      });
+    return () => { cancelled = true; };
+  }, [queryAudit, filter, retryToken]);
 
-  const filtered = rows.filter((r) => {
-    if (result === 'all') return true;
-    return result === 'not-executed' ? isDenied(r) : !isDenied(r);
-  });
+  // 分面里已经没有当前选中的智能体 / 事件类型（例如会话库一时读不到）时回退到「全部」，
+  // 否则用户会被困在一个永远没有结果、也没有取消入口的筛选里。
+  useEffect(() => {
+    if (agent !== 'all' && facets.agents.length === 0) setAgent('all');
+    if (eventType !== 'all' && facets.eventTypes.length === 0) setEventType('all');
+  }, [agent, eventType, facets.agents.length, facets.eventTypes.length]);
+
+  const loadMore = () => {
+    if (status !== 'ready' || refreshing || !hasMore || !nextCursor || loadingMore) return;
+    const gen = generation.current;
+    setLoadingMore(true);
+    setMoreError('');
+    queryAudit({ ...filter, limit: AUDIT_PAGE_SIZE, cursor: nextCursor })
+      .then((response) => {
+        if (gen !== generation.current) return;
+        const page = normalizeAuditResponse(response, filter);
+        setRows((previous) => [...previous, ...page.rows]);
+        setNextCursor(page.nextCursor);
+        setHasMore(page.hasMore);
+        setTotal(page.total);
+        setFacets(page.facets);
+      })
+      .catch((cause: unknown) => {
+        if (gen !== generation.current) return;
+        setMoreError(failureMessage(cause));
+      })
+      .finally(() => {
+        if (gen === generation.current) setLoadingMore(false);
+      });
+  };
 
   const exportJsonl = () => {
-    props.onExport?.(rows.map((r) => JSON.stringify(r)).join('\n'));
+    if (exportState === 'busy') return;
+    setExportState('busy');
+    setExportError('');
+    // 导出必须是完整集合：不带 limit / cursor 查询，主进程照旧返回整份 JSONL 数据源。
+    queryAudit(filter)
+      .then((response) => {
+        const full = isAuditPage(response)
+          ? response.rows
+          : filterAuditRows(Array.isArray(response) ? response as AuditQueryRow[] : [], filter);
+        props.onExport?.(full.map((row) => JSON.stringify(row)).join('\n'));
+        setExportState('idle');
+      })
+      .catch((cause: unknown) => {
+        setExportError(failureMessage(cause));
+        setExportState('error');
+      });
   };
 
   const fmt = (ts?: number) => (ts ? new Date(ts).toLocaleString('zh-CN') : '-');
+  // 分页响应已被主进程筛过一遍，这里再滤一次是幂等的；旧版数组响应则全靠这一步。
+  const filtered = filterAuditRows(rows, filter);
+  const hasFilters = agent !== 'all' || eventType !== 'all' || result !== 'all';
+  const agentOptions = [
+    { value: 'all', label: '全部智能体' },
+    ...facets.agents.map((option) => ({ value: option.value, label: `${option.label}（${option.count}）` })),
+  ];
+  const eventTypeOptions = [
+    { value: 'all', label: '全部事件类型' },
+    ...facets.eventTypes.map((option) => ({ value: option.value, label: `${option.label}（${option.count}）` })),
+  ];
 
   return (
     <div>
@@ -48,6 +167,30 @@ export function AuditView(props: AuditViewProps) {
         <b className="audit-title">审计留痕</b>
         <Button size="sm" variant={view === 'timeline' ? 'primary' : 'secondary'} className="audit-head-right" onClick={() => setView('timeline')}>时间线</Button>
         <Button size="sm" variant={view === 'table' ? 'primary' : 'secondary'} onClick={() => setView('table')}>表格</Button>
+        <Button variant="primary" size="sm" disabled={exportState === 'busy'} onClick={exportJsonl}>
+          {exportState === 'busy' ? '导出中…' : '导出'}
+        </Button>
+      </div>
+
+      <div className="audit-head">
+        {facets.agents.length > 0 && (
+          <SelectMenu
+            className="audit-filter"
+            aria-label="智能体"
+            value={agent}
+            options={agentOptions}
+            onChange={setAgent}
+          />
+        )}
+        {facets.eventTypes.length > 0 && (
+          <SelectMenu
+            className="audit-filter"
+            aria-label="事件类型"
+            value={eventType}
+            options={eventTypeOptions}
+            onChange={setEventType}
+          />
+        )}
         <SelectMenu
           className="audit-filter"
           aria-label="结果"
@@ -57,43 +200,84 @@ export function AuditView(props: AuditViewProps) {
             { value: 'executed', label: '已执行' },
             { value: 'not-executed', label: '未执行' },
           ]}
-          onChange={(next) => setResult(next as typeof result)}
+          onChange={(next) => setResult(next as AuditResultFilter)}
         />
-        <Button variant="primary" size="sm" onClick={exportJsonl}>导出</Button>
       </div>
 
-      {view === 'timeline' ? (
+      {exportState === 'error' && (
+        <div className="audit-head">
+          <span className="audit-denied" role="alert">{`导出失败：${exportError}`}</span>
+        </div>
+      )}
+
+      {status === 'loading' && (
         <Card className="audit-card">
-          {filtered.length === 0 && <div className="ui-muted">暂无审计记录</div>}
-          <AuditTimeline rows={filtered.map((r) => ({
-            id: r.id,
-            action: r.action,
-            actor: r.actor,
-            ts: r.ts,
-            payloadSummary: r.payloadSummary,
-            denied: isDenied(r),
-            executed: r.decision ? true : undefined,
-          }))} />
+          <div className="ui-muted">正在读取审计记录…</div>
         </Card>
-      ) : (
-        <Card className="audit-card audit-card-table">
-          <table className="tbl">
-            <thead>
-              <tr><th>时间</th><th>智能体</th><th>动作</th><th>操作人</th><th>结果</th></tr>
-            </thead>
-            <tbody>
-              {filtered.map((r, i) => (
-                <tr key={r.id ?? i}>
-                  <td>{fmt(r.ts)}</td>
-                  <td>{r.sessionId ? `会话 ${r.sessionId.slice(0, 8)}` : '-'}</td>
-                  <td>{r.action ?? '-'}</td>
-                  <td>{r.actor ?? '-'}</td>
-                  <td>{r.decision ? (isDenied(r) ? <span className="audit-denied">未执行</span> : <span className="audit-executed">已执行</span>) : '-'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      )}
+
+      {status === 'error' && (
+        <Card className="audit-card">
+          <div className="audit-head" style={{ marginBottom: 0 }}>
+            <span className="audit-denied" role="alert">{`审计记录读取失败：${error}`}</span>
+            <Button size="sm" variant="secondary" className="audit-head-right" onClick={() => setRetryToken((token) => token + 1)}>重试</Button>
+          </div>
         </Card>
+      )}
+
+      {status === 'ready' && (
+        view === 'timeline' ? (
+          <Card className="audit-card">
+            {filtered.length === 0 && (
+              <div className="ui-muted">{hasFilters ? '没有匹配的审计记录' : '暂无审计记录'}</div>
+            )}
+            <AuditTimeline rows={filtered.map((r) => ({
+              id: r.id,
+              action: r.action,
+              actor: r.actor,
+              ts: r.ts,
+              payloadSummary: r.payloadSummary,
+              denied: isAuditDenied(r),
+              executed: r.decision ? true : undefined,
+            }))} />
+          </Card>
+        ) : (
+          <Card className="audit-card audit-card-table">
+            <table className="tbl">
+              <thead>
+                <tr><th>时间</th><th>智能体</th><th>动作</th><th>操作人</th><th>结果</th></tr>
+              </thead>
+              <tbody>
+                {filtered.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="ui-muted">{hasFilters ? '没有匹配的审计记录' : '暂无审计记录'}</td>
+                  </tr>
+                )}
+                {filtered.map((r, i) => (
+                  <tr key={r.id ?? i}>
+                    <td>{fmt(r.ts)}</td>
+                    <td>{r.agentName ?? (r.sessionId ? `会话 ${r.sessionId.slice(0, 8)}` : '-')}</td>
+                    <td>{r.action ?? '-'}</td>
+                    <td>{r.actor ?? '-'}</td>
+                    <td>{r.decision ? (isAuditDenied(r) ? <span className="audit-denied">未执行</span> : <span className="audit-executed">已执行</span>) : '-'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </Card>
+        )
+      )}
+
+      {status === 'ready' && (hasMore || filtered.length > 0) && (
+        <div className="audit-head" style={{ marginTop: 'var(--spacing-sm)' }}>
+          <span className="ui-muted">{`已显示 ${filtered.length} / ${total} 条`}</span>
+          {moreError && <span className="audit-denied" role="alert">{`加载更多失败：${moreError}`}</span>}
+          {hasMore && (
+            <Button size="sm" variant="secondary" className="audit-head-right" disabled={loadingMore || refreshing} onClick={loadMore}>
+              {loadingMore ? '加载中…' : '加载更多'}
+            </Button>
+          )}
+        </div>
       )}
     </div>
   );
