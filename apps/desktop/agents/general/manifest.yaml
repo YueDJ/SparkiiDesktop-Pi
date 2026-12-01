@@ -10,6 +10,7 @@ capabilities:
   tools: [read, ls, grep, find, bash, edit, write, delete, move]
 modelRequirements:
   requires: [chat, toolCall]
+  prefers: [reasoning]
 modelRouting:
   tasks:
     coding:

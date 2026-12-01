@@ -121,13 +121,82 @@ describe('模型能力警告', () => {
         compatibleModels: ['deepseek-flash'],
         incompatibleModels: [],
         modelCompatibility: [
-          { modelId: 'deepseek-flash', compatible: true, missing: [], registered: true },
+          { modelId: 'deepseek-flash', compatible: true, missing: [], missingPreferred: [], registered: true },
         ],
       }),
     });
     await sendOne(api);
     await waitFor(() => expect(api.promptSession).toHaveBeenCalled());
     expect(screen.queryByTestId('model-warning')).toBeNull();
+    // 硬要求与软偏好都满足：一行轻提示也不该出现。
+    expect(screen.queryByTestId('model-hint')).toBeNull();
+  });
+
+  it('只缺软偏好时只出一行轻提示，说清能用但换一个更好', async () => {
+    const api = makeApi({
+      getModelOptions: vi.fn().mockResolvedValue({
+        provider: 'deepseek',
+        defaultModel: 'deepseek-flash',
+        models: ['deepseek-flash'],
+        compatibleModels: ['deepseek-flash'],
+        incompatibleModels: [],
+        modelCompatibility: [
+          { modelId: 'deepseek-flash', compatible: true, missing: [], missingPreferred: ['reasoning'], registered: true },
+        ],
+      }),
+    });
+    await sendOne(api);
+    const hint = await screen.findByTestId('model-hint');
+    expect(hint.textContent).toContain('推理（reasoning）');
+    expect(hint.textContent).toContain('可以正常使用');
+    expect(hint.textContent).toContain('效果更好');
+    // 软偏好不是门槛：不能当 banner，也不能拦住发送。
+    expect(screen.queryByTestId('model-warning')).toBeNull();
+    await waitFor(() => expect(api.promptSession).toHaveBeenCalled());
+  });
+
+  it('软偏好提示可以关掉，本次会话内不再弹', async () => {
+    const api = makeApi({
+      getModelOptions: vi.fn().mockResolvedValue({
+        provider: 'deepseek',
+        defaultModel: 'deepseek-flash',
+        models: ['deepseek-flash'],
+        compatibleModels: ['deepseek-flash'],
+        incompatibleModels: [],
+        modelCompatibility: [
+          { modelId: 'deepseek-flash', compatible: true, missing: [], missingPreferred: ['reasoning'], registered: true },
+        ],
+      }),
+    });
+    await sendOne(api);
+    await screen.findByTestId('model-hint');
+    fireEvent.click(screen.getByTestId('model-hint-close'));
+    await waitFor(() => expect(screen.queryByTestId('model-hint')).toBeNull());
+    // 再发一条同一个模型，别又弹一次。
+    const input = screen.getByTestId('composer-input');
+    fireEvent.change(input, { target: { value: '再写一段' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(api.promptSession).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId('model-hint')).toBeNull();
+    expect(screen.queryByTestId('model-warning')).toBeNull();
+  });
+
+  it('没有判定结果的模型（未登记进能力表）不出提示', async () => {
+    const api = makeApi({
+      getModelOptions: vi.fn().mockResolvedValue({
+        provider: 'deepseek',
+        defaultModel: 'mystery-model',
+        models: ['mystery-model'],
+        compatibleModels: ['mystery-model'],
+        incompatibleModels: [],
+        // 主进程没给出判定：宁可不提示，也不要拿猜测骗用户。
+        modelCompatibility: [],
+      }),
+    });
+    await sendOne(api);
+    await waitFor(() => expect(api.promptSession).toHaveBeenCalled());
+    expect(screen.queryByTestId('model-warning')).toBeNull();
+    expect(screen.queryByTestId('model-hint')).toBeNull();
   });
 
   it('切到不支持所选项的模型时，警告同样点名缺哪一项', async () => {

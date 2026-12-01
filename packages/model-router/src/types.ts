@@ -17,13 +17,20 @@ export interface ModelRequirement {
   prefers?: string[];
 }
 
-/** 单个模型对某组能力需求的判定结果（含「缺哪几项」）。 */
+/**
+ * 单个模型对某组能力需求的判定结果（含「缺哪几项」）。
+ *
+ * 硬要求（requires）与软偏好（prefers）分开报：前者缺了 compatible=false，
+ * 后者缺了 compatible 依旧 true —— 偏好只影响「用起来好不好」，不影响「能不能用」。
+ */
 export interface ModelCompatibility {
   provider: string;
   modelId: string;
   compatible: boolean;
-  /** 需求里该模型没有的能力项；未登记模型也会有值，但含义是「无法确认」。 */
+  /** 硬要求里该模型没有的能力项；未登记模型也会有值，但含义是「无法确认」。 */
   missing: ModelCapability[];
+  /** 软偏好里该模型没有的能力项；不影响 compatible，只用来提示「换一个更好」。 */
+  missingPreferred: ModelCapability[];
   /** false = 能力表里没有这个模型，结论来自兜底推断，不等于「已知不支持」。 */
   registered: boolean;
 }

@@ -538,7 +538,7 @@ export interface SparkiiApi {
   uninstallUserSkill(opts: { name: string }): Promise<{ ok: true } | { ok: false; reason: string }>;
   openUserSkillsDir(): Promise<{ ok: true; path: string } | { ok: false; reason: string }>;
   getPathForFile(file: File): string;
-  getModelOptions(agentId?: string): Promise<{ defaultModel: string | null; models: string[]; provider: string; supportsImages?: Record<string, boolean>; modelRequirements?: { requires: string[]; prefers?: string[] }; compatibleModels?: string[]; incompatibleModels?: string[]; modelCompatibility?: Array<{ modelId: string; compatible: boolean; missing: string[]; registered: boolean }> }>;
+  getModelOptions(agentId?: string): Promise<{ defaultModel: string | null; models: string[]; provider: string; supportsImages?: Record<string, boolean>; modelRequirements?: { requires: string[]; prefers?: string[] }; compatibleModels?: string[]; incompatibleModels?: string[]; modelCompatibility?: Array<{ modelId: string; compatible: boolean; missing: string[]; missingPreferred?: string[]; registered: boolean }> }>;
   listThinkingLevels(providerId: string, modelId: string): Promise<string[]>;
   deleteChatSession(sessionId: string): Promise<{ ok: boolean }>;
   getRuntimePool(): Promise<RuntimePoolSnapshot>;

@@ -17,7 +17,8 @@ knowledge:
   picker: session
   backend: sparkiirag
 modelRequirements:
-  requires: [chat, reasoning, toolCall]
+  requires: [chat, toolCall]
+  prefers: [reasoning]
 modelRouting:
   tasks:
     drafting:

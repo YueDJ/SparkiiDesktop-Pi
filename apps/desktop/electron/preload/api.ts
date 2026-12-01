@@ -93,7 +93,7 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     uninstallUserSkill: (opts) => invoke('uninstallUserSkill', opts) as ReturnType<SparkiiApi['uninstallUserSkill']>,
     openUserSkillsDir: () => invoke('openUserSkillsDir') as ReturnType<SparkiiApi['openUserSkillsDir']>,
     getPathForFile: (file) => webUtils.getPathForFile(file),
-    getModelOptions: (agentId) => invoke('getModelOptions', agentId) as Promise<{ defaultModel: string | null; models: string[]; provider: string; supportsImages?: Record<string, boolean>; modelRequirements?: { requires: string[]; prefers?: string[] }; compatibleModels?: string[]; incompatibleModels?: string[]; modelCompatibility?: Array<{ modelId: string; compatible: boolean; missing: string[]; registered: boolean }> }>,
+    getModelOptions: (agentId) => invoke('getModelOptions', agentId) as Promise<{ defaultModel: string | null; models: string[]; provider: string; supportsImages?: Record<string, boolean>; modelRequirements?: { requires: string[]; prefers?: string[] }; compatibleModels?: string[]; incompatibleModels?: string[]; modelCompatibility?: Array<{ modelId: string; compatible: boolean; missing: string[]; missingPreferred?: string[]; registered: boolean }> }>,
     listThinkingLevels: (providerId, modelId) => invoke('listThinkingLevels', providerId, modelId) as Promise<string[]>,
     deleteChatSession: (sessionId) => invoke('deleteChatSession', sessionId) as Promise<{ ok: boolean }>,
     getRuntimePool: () => invoke('getRuntimePool') as Promise<RuntimePoolSnapshot>,

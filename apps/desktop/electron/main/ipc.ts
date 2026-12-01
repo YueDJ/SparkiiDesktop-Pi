@@ -3272,10 +3272,12 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       compatibleModels: models.filter((modelId) => compatibleSet.has(modelId)),
       incompatibleModels: models.filter((modelId) => !compatibleSet.has(modelId)),
       // 按模型给出「缺哪几项 + 能力是否登记过」，让界面能说清原因而不是笼统警告。
-      modelCompatibility: explainModelCompatibility(descriptors, requirements).map(({ modelId, compatible: ok, missing, registered }) => ({
+      modelCompatibility: explainModelCompatibility(descriptors, requirements).map(({ modelId, compatible: ok, missing, missingPreferred, registered }) => ({
         modelId,
         compatible: ok,
         missing,
+        // 软偏好缺哪几项单独报：硬要求决定「能不能用」，偏好只决定「提示一句更好」。
+        missingPreferred,
         registered,
       })),
     };

@@ -16,18 +16,37 @@ export class ModelRouter {
   }
 }
 
+/**
+ * 能满足硬要求的模型；同等可选里，满足软偏好的排在前面。
+ *
+ * 分级口径：requires 是门槛（缺了就不能用，必须过滤掉），prefers 是档位
+ * （缺了还能用，只是质量打折）。所以 prefers 只做稳定排序、绝不过滤 ——
+ * 否则「没有推理能力的模型」会从列表里消失，等于把软偏好偷偷升级成硬门槛。
+ */
 export function findCompatibleModels(
   models: ModelDescriptor[],
   requirement: ModelRequirement,
 ): ModelDescriptor[] {
-  return models.filter((model) => missingCapabilities(model, requirement).length === 0);
+  const compatible = models.filter(
+    (model) => missingFrom(model, requirement.requires).length === 0,
+  );
+  const prefers = requirement.prefers ?? [];
+  if (prefers.length === 0) return compatible;
+  return [
+    ...compatible.filter((model) => missingFrom(model, prefers).length === 0),
+    ...compatible.filter((model) => missingFrom(model, prefers).length > 0),
+  ];
 }
 
 function missingCapabilities(
   model: ModelDescriptor,
   requirement: ModelRequirement,
 ): ModelCapability[] {
-  return (requirement.requires as ModelCapability[]).filter(
+  return missingFrom(model, requirement.requires);
+}
+
+function missingFrom(model: ModelDescriptor, capabilities: string[]): ModelCapability[] {
+  return (capabilities as ModelCapability[]).filter(
     (capability) => !model.capabilities.includes(capability),
   );
 }
@@ -49,6 +68,8 @@ export function explainModelCompatibility(
       modelId: model.modelId,
       compatible: missing.length === 0,
       missing,
+      // 软偏好缺哪几项：界面据此出一行「能用，但换一个更好」的轻提示。
+      missingPreferred: missingFrom(model, requirement.prefers ?? []),
       registered: model.capabilitiesRegistered !== false,
     };
   });

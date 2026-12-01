@@ -4402,8 +4402,9 @@ describe('ipc provider handlers', () => {
           version: '1.0.0',
           surface: { type: 'custom' },
           capabilities: { tools: [] },
-          // 与 apps/desktop/agents/bid-writing/manifest.yaml 一致。
-          modelRequirements: { requires: ['chat', 'reasoning', 'toolCall'] },
+          // 与 apps/desktop/agents/bid-writing/manifest.yaml 一致：
+          // chat / toolCall 是硬要求，reasoning 只是软偏好。
+          modelRequirements: { requires: ['chat', 'toolCall'], prefers: ['reasoning'] },
         },
       }),
     });
@@ -4412,17 +4413,30 @@ describe('ipc provider handlers', () => {
     const result = await handlers.get('sparkii:getModelOptions')!(null, 'bid-writing') as {
       compatibleModels: string[];
       incompatibleModels: string[];
-      modelCompatibility: Array<{ modelId: string; compatible: boolean; missing: string[]; registered: boolean }>;
+      modelCompatibility: Array<{ modelId: string; compatible: boolean; missing: string[]; missingPreferred: string[]; registered: boolean }>;
     };
 
     // deepseek-flash 在 Pi 的模型目录里是 reasoning: true，不该被判成不满足。
     expect(result.compatibleModels).toContain('deepseek-flash');
     const byModel = new Map(result.modelCompatibility.map((entry) => [entry.modelId, entry]));
-    expect(byModel.get('deepseek-flash')).toEqual({ modelId: 'deepseek-flash', compatible: true, missing: [], registered: true });
-    // 已知不支持：点名缺哪几项。
-    expect(byModel.get('deepseek-vision')).toEqual({ modelId: 'deepseek-vision', compatible: false, missing: ['reasoning', 'toolCall'], registered: true });
-    // 未登记：能力来自兜底推断，必须能跟「已知不支持」区分开。
-    expect(byModel.get('brand-new-model')).toEqual({ modelId: 'brand-new-model', compatible: false, missing: ['reasoning'], registered: false });
+    expect(byModel.get('deepseek-flash')).toEqual({ modelId: 'deepseek-flash', compatible: true, missing: [], missingPreferred: [], registered: true });
+    // 已知缺硬要求（toolCall）：点名缺哪项；缺的软偏好另外报，不混进 compatible。
+    expect(byModel.get('deepseek-vision')).toEqual({
+      modelId: 'deepseek-vision',
+      compatible: false,
+      missing: ['toolCall'],
+      missingPreferred: ['reasoning'],
+      registered: true,
+    });
+    // 未登记：能力来自兜底推断，必须能跟「已知不支持」区分开；
+    // 而且软偏好缺 reasoning 不该把未登记模型判成不可用。
+    expect(byModel.get('brand-new-model')).toEqual({
+      modelId: 'brand-new-model',
+      compatible: true,
+      missing: [],
+      missingPreferred: ['reasoning'],
+      registered: false,
+    });
   });
 
   it('promptSession refuses to create a session without profileId', async () => {

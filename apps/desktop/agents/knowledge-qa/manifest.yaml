@@ -13,6 +13,7 @@ capabilities:
   tools: [knowledge.search, knowledge.fetch_document]
 modelRequirements:
   requires: [chat, toolCall]
+  prefers: [reasoning]
 modelRouting:
   tasks:
     default:

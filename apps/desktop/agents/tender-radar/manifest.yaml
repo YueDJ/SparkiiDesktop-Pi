@@ -15,6 +15,7 @@ knowledge:
   backend: sparkiirag
 modelRequirements:
   requires: [chat, toolCall]
+  prefers: [reasoning]
 memory:
   enabled: false
 modelRouting:

@@ -13,7 +13,8 @@ capabilities:
   entry: agent/capabilities.ts
   tools: [document.read, knowledge.search, report.export]
 modelRequirements:
-  requires: [reasoning, vision]
+  requires: [chat, toolCall]
+  prefers: [reasoning, vision]
 modelRouting:
   tasks:
     default:

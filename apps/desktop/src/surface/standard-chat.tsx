@@ -15,6 +15,7 @@ import {
   compatibilityIndex,
   modelRequirementNotice,
   type ModelCompatibilityInfo,
+  type ModelNotice,
 } from './model-capability-notice.js';
 import {
   Button,
@@ -294,7 +295,9 @@ export function StandardChatSurface(props: StandardChatProps) {
   const [supportsImages, setSupportsImages] = useState<Record<string, boolean>>({});
   const [visionWarning, setVisionWarning] = useState<string | null>(null);
   const [modelCompatibility, setModelCompatibility] = useState<Record<string, ModelCompatibilityInfo>>({});
-  const [modelWarning, setModelWarning] = useState<string | null>(null);
+  const [modelNotice, setModelNotice] = useState<ModelNotice | null>(null);
+  // 软偏好提示只是「换一个更好」的建议：用户关掉后，本次会话里同一个模型不再弹。
+  const [dismissedHintModel, setDismissedHintModel] = useState<string | null>(null);
   // 发不出去时必须说话：notice 说明原因与去处，unsent 留住用户刚打的字。
   const [sendNotice, setSendNotice] = useState<SendNotice | null>(null);
   const [unsent, setUnsent] = useState<string | null>(null);
@@ -510,7 +513,8 @@ export function StandardChatSurface(props: StandardChatProps) {
     setUnsent(null);
     setBlockedForModel(false);
     // 会话换了，上一个会话的判定结果不再适用：等下次发送时按当前模型重新判。
-    setModelWarning(null);
+    setModelNotice(null);
+    setDismissedHintModel(null);
     setThinkingLevels([...THINKING_LEVELS]);
     setWorkspacePath(null);
     setWorkspaceKind('auto');
@@ -613,7 +617,7 @@ export function StandardChatSurface(props: StandardChatProps) {
     setVisionWarning(hasImage && selectedModel && supportsImages[selectedModelId] === false
       ? '当前模型不支持图片输入，发送后图片将被忽略，建议切换为支持视觉的模型。'
       : null);
-    setModelWarning(modelRequirementNotice(modelCompatibility[selectedModelId]));
+    setModelNotice(modelRequirementNotice(modelCompatibility[selectedModelId]));
 
     if (isBusy && sessionId) {
       // 第 5 参（promptOptions）只在确实有时才出现，保持历史调用形状不变。
@@ -749,7 +753,7 @@ export function StandardChatSurface(props: StandardChatProps) {
   const onModelChange = (next: string | null) => {
     setModel(next);
     setVisionWarning(null);
-    setModelWarning(modelRequirementNotice(modelCompatibility[modelIdOf(next)]));
+    setModelNotice(modelRequirementNotice(modelCompatibility[modelIdOf(next)]));
     if (sessionId) void api.setChatModel(sessionId, next);
     refreshThinkingLevels(next);
   };
@@ -955,8 +959,25 @@ export function StandardChatSurface(props: StandardChatProps) {
       {visionWarning && (
         <div className="muted chat-vision-warning" data-testid="vision-warning" role="alert">{visionWarning}</div>
       )}
-      {modelWarning && (
-        <div className="muted chat-model-warning" data-testid="model-warning" role="alert">{modelWarning}</div>
+      {modelNotice?.level === 'hard' && (
+        <div className="chat-model-warning" data-testid="model-warning" role="alert">
+          <span>{modelNotice.message}</span>
+          {actions.openSettings && (
+            <Button variant="secondary" onClick={() => actions.openSettings?.('llm')}>打开设置</Button>
+          )}
+        </div>
+      )}
+      {modelNotice?.level === 'soft' && dismissedHintModel !== modelIdOf(model ?? defaultModel) && (
+        <div className="muted chat-model-hint" data-testid="model-hint" role="status">
+          <span>{modelNotice.message}</span>
+          <button
+            type="button"
+            className="chat-model-hint-close"
+            data-testid="model-hint-close"
+            aria-label="关闭提示"
+            onClick={() => setDismissedHintModel(modelIdOf(model ?? defaultModel))}
+          >×</button>
+        </div>
       )}
       <ChatComposer
         busy={isBusy}
