@@ -1,0 +1,11 @@
+{
+  statusClipped: false,
+  statusText: '草稿',
+  statusScroll: 50,
+  statusClient: 50,
+  labelRight: 199,
+  moreLeft: 185,
+  hoverCoversLabel: 14,
+  moreGlyphClipped: false,
+  moreText: '⋯'
+}
