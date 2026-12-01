@@ -33,7 +33,12 @@ export interface ProfileManifest {
 }
 
 export type PageSchema = Record<string, unknown>;
-export interface ThemeRef { file: string; }
+/**
+ * A profile names the theme it renders with instead of copying token values.
+ * - `source`: the platform theme package (`@sparkii/theme`) — the single truth for tokens.
+ * - `file`: a profile-local token file that ships inside the package (legacy packages).
+ */
+export interface ThemeRef { file?: string; source?: string; }
 
 export interface RoleConfig { name: string; pages: string[]; tools: string[]; canApprove: Array<'write' | 'high-risk'>; }
 /** The two platform permission modes; duplicated here because config cannot import approval. */

@@ -39,8 +39,8 @@ describe('bid-writing profile — real platform loader', () => {
     expect(p.agent.workflow).toBeTruthy();
     expect(Array.isArray(p.agent.knowledge)).toBe(true);
 
-    // ui/theme.yaml → tokens file actually resolves
-    expect(p.ui.theme.file).toBe('theme/tokens.json');
+    // ui/theme.yaml → names the platform theme source, no duplicated token file
+    expect(p.ui.theme).toEqual({ source: '@sparkii/theme' });
     expect(p.ui.pages.home).toBeTruthy();
 
     // security policy parses

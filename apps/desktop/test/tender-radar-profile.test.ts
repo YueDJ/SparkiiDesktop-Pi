@@ -29,7 +29,7 @@ describe('tender-radar profile registration', () => {
     expect(profile.manifest.capabilities?.tools).toEqual(expectedTools);
     expect(profile.agent.tools).toEqual(expectedTools);
     expect(profile.agent.workflow).toEqual({ version: 1, engine: 'linear', steps: [] });
-    expect(profile.ui.theme).toEqual({ file: 'theme/tokens.json' });
+    expect(profile.ui.theme).toEqual({ source: '@sparkii/theme' });
     expect(profile.agent.knowledge.length).toBeGreaterThan(0);
     expect(profile.agent.prompts.system).toContain('数据边界');
     expect(TENDER_RADAR_TOOL_DECLARATIONS.find((tool) => tool.name === 'tender.generate_analysis')?.approval).toEqual({

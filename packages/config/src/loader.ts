@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { parseApprovalPolicy, parseProfileManifest } from './schema.js';
+import { parseApprovalPolicy, parseProfileManifest, parseThemeRef } from './schema.js';
 import { collectSkillDirFiles, loadSkillsFromDir } from './skills.js';
 import type { ResolvedProfile } from './types.js';
 
@@ -57,9 +57,11 @@ export async function loadProfile(
   }
 
   const toolsCfg = parseYaml(toolsRaw) as { tools: string[] };
-  const themeCfg = parseYaml(themeRaw) as { file: string };
-  const tokens = await read(dir, `ui/${themeCfg.file}`);
-  files[`ui/${themeCfg.file}`] = Buffer.from(tokens);
+  const themeCfg = parseTheme(themeRaw, dir);
+  if (themeCfg.file) {
+    const rel = `ui/${themeCfg.file}`;
+    files[rel] = Buffer.from(await read(dir, rel));
+  }
   const corpusRaw = await read(dir, 'agent/knowledge/corpus.json');
   files['agent/knowledge/corpus.json'] = Buffer.from(corpusRaw);
   const knowledge = JSON.parse(corpusRaw) as Array<{ id: string; text: string }>;
@@ -83,6 +85,23 @@ export async function loadProfile(
       approval: parseApproval({ approvalRaw, dir }),
     },
   };
+}
+
+/**
+ * A profile either references the platform theme source (the single truth for
+ * token values) or ships its own token file. Anything else fails at load time.
+ */
+function parseTheme(themeRaw: string, dir: string): ResolvedProfile['ui']['theme'] {
+  try {
+    return parseThemeRef(parseYaml(themeRaw));
+  } catch (error) {
+    throw new ProfileError(
+      'PROFILE_INVALID',
+      `theme invalid for ${dir}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
 }
 
 /**

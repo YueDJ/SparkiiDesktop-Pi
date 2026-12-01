@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { ApprovalPolicy, PermissionModeId, ProfileManifest } from './types.js';
+import type { ApprovalPolicy, PermissionModeId, ProfileManifest, ThemeRef } from './types.js';
 
 const modelTarget = z.object({ provider: z.string().min(1), modelId: z.string().min(1) });
 export const manifestSchema = z.object({
@@ -36,6 +36,22 @@ export const manifestSchema = z.object({
 
 export function parseProfileManifest(raw: unknown): ProfileManifest {
   return manifestSchema.parse(raw);
+}
+
+/**
+ * `ui/theme.yaml` must name a theme, either the platform source or a package-local
+ * file. A theme that names nothing silently keeps working with whatever CSS the
+ * surface hardcodes, which is exactly the drift this schema rejects.
+ */
+export const themeRefSchema = z.object({
+  file: z.string().min(1).optional(),
+  source: z.string().min(1).optional(),
+}).refine((value) => Boolean(value.file || value.source), {
+  message: 'theme must declare file or source',
+});
+
+export function parseThemeRef(raw: unknown): ThemeRef {
+  return themeRefSchema.parse(raw);
 }
 
 const permissionModeSchema = z.enum(['ask', 'auto_review']);

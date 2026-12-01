@@ -1,1 +1,3 @@
-file: theme/tokens.json
+# Token values live in the platform theme source (packages/theme/src/sparkii.ts).
+# This profile references that source instead of duplicating values.
+source: '@sparkii/theme'
