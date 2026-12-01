@@ -33,9 +33,14 @@ function resolveAlias(value: string, variant: 'light' | 'dark'): string {
   return bucket?.[key!] ?? `unresolved:--${group}-${key}`;
 }
 
-function quotedHexAfter(label: string): string[] {
+/**
+ * v2 契约把 token 写成「中文标签 `#值`」的列表（表面梯阶用 `a → b → c` 箭头）。
+ * 这里按行取值：先找到带标签的行，再按位置取该行里的十六进制，位置在调用处写明语义。
+ * 边框是 8 位 alpha hex（`#00000014`），所以同时接受 6 位与 8 位。
+ */
+function hexesOfLineWith(label: string): string[] {
   const line = design.split('\n').find((entry) => entry.includes(label)) ?? '';
-  return [...line.matchAll(/`#([0-9A-Fa-f]{6})`/g)].map((match) => `#${match[1].toUpperCase()}`);
+  return [...line.matchAll(/`#([0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?)`/g)].map((match) => `#${match[1].toUpperCase()}`);
 }
 
 const scale = (/字号刻度\s*([\d.\s/]+)px/.exec(design)?.[1] ?? '')
@@ -52,7 +57,8 @@ describe('tender radar follows the DESIGN.md contract', () => {
   it('parses a real contract out of DESIGN.md (guards the assertions below)', () => {
     expect(scale).toEqual([11.5, 12, 13, 14, 15, 18, 22, 28]);
     expect(radii).toEqual({ card: 12, button: 10, control: 8 });
-    expect(quotedHexAfter('背景').length).toBeGreaterThan(0);
+    expect(hexesOfLineWith('画布').length).toBeGreaterThan(0);
+    expect(hexesOfLineWith('表面阶梯').length).toBeGreaterThan(0);
   });
 
   it('only sets font sizes from the type scale', () => {
@@ -65,12 +71,17 @@ describe('tender radar follows the DESIGN.md contract', () => {
   });
 
   it('declares the light tokens from DESIGN.md verbatim', () => {
-    const [background, surface, ...borders] = quotedHexAfter('背景');
+    // 行序：画布 / 表面 / 控件底 / 边框(分隔、组件、输入框)
+    const [background, surface, controlBg, border, borderStrong, controlBorder] = hexesOfLineWith('画布');
     // 取值由主题源提供（DESIGN.md 已声明真源），表面只允许写别名：
     // 这就是“契约 ↔ 主题源 ↔ 表面”三方一致，而不是把十六进制拄进表面。
     expect(resolveAlias(aliasOf('--bg'), 'light').toUpperCase()).toBe(background);
     expect(resolveAlias(aliasOf('--surface'), 'light').toUpperCase()).toBe(surface);
-    expect(resolveAlias(aliasOf('--border'), 'light').toUpperCase()).toBe(borders[0]);
+    expect(resolveAlias(aliasOf('--border'), 'light').toUpperCase()).toBe(border);
+    expect(sparkiiLight.color.controlBg.toUpperCase()).toBe(controlBg);
+    expect(sparkiiLight.color.border.toUpperCase()).toBe(border);
+    expect(sparkiiLight.color.borderStrong.toUpperCase()).toBe(borderStrong);
+    expect(sparkiiLight.color.controlBorder.toUpperCase()).toBe(controlBorder);
     // 表面自己不得重复这些值（重复就是第二个真源）。
     expect(css).not.toContain(`--bg:${background};`);
   });
@@ -78,12 +89,17 @@ describe('tender radar follows the DESIGN.md contract', () => {
   it('declares the dark tokens from DESIGN.md verbatim', () => {
     const dark = css.slice(css.indexOf('html.dark .tender-radar'));
     const line = dark.split('}')[0];
-    const [background, surface, ...borders] = quotedHexAfter('暗色 token');
+    // v2 把暗色写成阶梯：canvas → surface → elevated → raised(控件底)，边框单独一行。
+    const [background, surface, elevated, raised] = hexesOfLineWith('表面阶梯');
+    const [border, borderStrong, controlBorder] = hexesOfLineWith('边框:分隔线');
     // 暗色同样以主题源为准：表面不再维护第二份暗色令牌。
     expect(sparkiiDark.color.bg.toUpperCase()).toBe(background);
     expect(sparkiiDark.color.surface.toUpperCase()).toBe(surface);
-    expect(sparkiiDark.color.border.toUpperCase()).toBe(borders[0]);
-    expect(sparkiiDark.color.borderStrong.toUpperCase()).toBe(borders[1]);
+    expect(sparkiiDark.color.surfaceElevated.toUpperCase()).toBe(elevated);
+    expect(sparkiiDark.color.controlBg.toUpperCase()).toBe(raised);
+    expect(sparkiiDark.color.border.toUpperCase()).toBe(border);
+    expect(sparkiiDark.color.borderStrong.toUpperCase()).toBe(borderStrong);
+    expect(sparkiiDark.color.controlBorder.toUpperCase()).toBe(controlBorder);
     // 仅允许保留没有平台令牌的局部语义（私有标记紫）。
     expect(line).not.toMatch(/--(?:bg|surface|border|text|primary|green|amber|red|gray):/);
   });

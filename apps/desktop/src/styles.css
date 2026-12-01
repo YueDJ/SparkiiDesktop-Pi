@@ -1,7 +1,7 @@
 /* Sparkii Desktop — 应用级最小样式（组件样式见 @sparkii/ui/styles.css） */
 
 html, body { margin: 0; height: 100%; overflow-x: hidden; }
-::selection { background: var(--color-primaryBg); color: var(--color-primary); }
+::selection { background: var(--color-primaryBg); color: var(--color-primaryInk); }
 ::placeholder { color: var(--color-textMuted); }
 * { scrollbar-width: thin; scrollbar-color: var(--color-borderStrong) transparent; }
 *::-webkit-scrollbar { width: 10px; height: 10px; }
@@ -41,11 +41,11 @@ html, body { margin: 0; height: 100%; overflow-x: hidden; }
 .contract-advice { margin-left: auto; }
 .contract-finding-actions { display: inline-flex; align-items: center; gap: var(--spacing-xs); flex: none; }
 .contract-finding-actions button { border: 1px solid var(--color-border); background: var(--color-surface); color: var(--color-textSecondary); border-radius: var(--radius-control); padding: 2px 7px; font-size: var(--font-size-xs); cursor: pointer; }
-.contract-finding-actions button:hover { color: var(--color-primary); border-color: var(--color-primary); }
+.contract-finding-actions button:hover { color: var(--color-primaryText); border-color: var(--color-primaryText); }
 .contract-risk-footer { margin-top: auto; padding: var(--spacing-sm) var(--spacing-md); border-top: 1px dashed var(--color-border); font-size: var(--font-size-xs); color: var(--color-textMuted); }
 .contract-step-nav { display: flex; flex-wrap: wrap; gap: var(--spacing-xs); margin-bottom: var(--spacing-md); }
 .contract-step-nav-item { border: 1px solid var(--color-border); background: var(--color-surface); color: var(--color-textSecondary); border-radius: var(--radius-button); padding: 4px 10px; font-size: var(--font-size-sm); cursor: pointer; }
-.contract-step-nav-item.active { background: var(--color-primaryBg); color: var(--color-primary); border-color: var(--color-primary); font-weight: var(--font-weight-semibold); }
+.contract-step-nav-item.active { background: var(--color-primaryBg); color: var(--color-primaryInk); border-color: var(--color-primaryText); font-weight: var(--font-weight-semibold); }
 .contract-step-detail { margin-bottom: var(--spacing-md); }
 .contract-step-detail-head { margin-bottom: var(--spacing-xs); color: var(--color-textSecondary); font-size: var(--font-size-sm); }
 .contract-step-detail-body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--color-text); font-size: var(--font-size-sm); font-family: var(--font-mono); }
@@ -89,7 +89,7 @@ html, body { margin: 0; height: 100%; overflow-x: hidden; }
 .settings-log-time { color: var(--color-textMuted); white-space: nowrap; flex-shrink: 0; }
 .settings-log-level { font-weight: var(--font-weight-semibold); flex-shrink: 0; min-width: 44px; }
 .settings-log-level-debug { color: var(--color-textSecondary); }
-.settings-log-level-info { color: var(--color-primary); }
+.settings-log-level-info { color: var(--color-primaryText); }
 .settings-log-level-warn { color: var(--color-warn); }
 .settings-log-level-error { color: var(--color-risk); }
 .settings-log-msg { color: var(--color-text); word-break: break-all; }
@@ -103,7 +103,7 @@ html, body { margin: 0; height: 100%; overflow-x: hidden; }
 .settings-update-badge { display: inline-flex; align-items: center; height: 22px; padding: 0 10px; border: 1px solid transparent; border-radius: var(--radius-pill); font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); }
 .settings-update-badge--ok { background: var(--color-okBg); color: var(--color-ok); border-color: var(--color-okBorder); }
 .settings-update-badge--warn { background: var(--color-warnBg); color: var(--color-warn); border-color: var(--color-warnBorder); }
-.settings-update-badge--primary { background: var(--color-primaryBg); color: var(--color-primary); border-color: color-mix(in srgb, var(--color-primary) 30%, transparent); }
+.settings-update-badge--primary { background: var(--color-primaryBg); color: var(--color-primaryInk); border-color: var(--color-primaryBorder); }
 .settings-update-badge--risk { background: var(--color-riskBg); color: var(--color-risk); border-color: var(--color-riskBorder); }
 .settings-update-badge--muted { background: var(--color-controlBg); color: var(--color-textSecondary); border-color: var(--color-border); }
 .settings-update-url { width: 100%; min-width: 0; min-height: 56px; font-family: var(--font-mono); font-size: var(--font-size-sm); line-height: 1.5; overflow-wrap: anywhere; word-break: break-all; }
@@ -143,13 +143,13 @@ html, body { margin: 0; height: 100%; overflow-x: hidden; }
 .update-dialog-hero-icon { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; flex: none; border: 1px solid transparent; border-radius: var(--radius-card); }
 .update-dialog-hero--warn .update-dialog-hero-icon { background: var(--color-warnBg); color: var(--color-warn); border-color: var(--color-warnBorder); }
 .update-dialog-hero--ok .update-dialog-hero-icon { background: var(--color-okBg); color: var(--color-ok); border-color: var(--color-okBorder); }
-.update-dialog-hero--primary .update-dialog-hero-icon { background: var(--color-primaryBg); color: var(--color-primary); }
+.update-dialog-hero--primary .update-dialog-hero-icon { background: var(--color-primaryBg); color: var(--color-primaryInk); }
 .update-dialog-hero--risk .update-dialog-hero-icon { background: var(--color-riskBg); color: var(--color-risk); border-color: var(--color-riskBorder); }
 .update-dialog-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
 .update-dialog-subtitle { margin-top: 2px; color: var(--color-textMuted); font-size: var(--font-size-sm); }
 .update-dialog-progress { display: flex; flex-direction: column; gap: var(--spacing-xs); padding: var(--spacing-sm); border: 1px solid var(--color-border); border-radius: var(--radius-control); background: var(--color-controlBg); }
-.update-progress { height: 8px; overflow: hidden; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--color-primary) 14%, transparent); }
-.update-progress-fill { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--color-primary), var(--color-primaryHover)); transition: width var(--motion-normal) var(--motion-ease); }
+.update-progress { height: 8px; overflow: hidden; border-radius: var(--radius-pill); background: var(--color-primaryBg); }
+.update-progress-fill { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--color-primaryText), var(--color-primaryInk)); transition: width var(--motion-normal) var(--motion-ease); }
 .update-dialog-progress-meta { display: flex; align-items: baseline; justify-content: space-between; gap: var(--spacing-sm); font-size: var(--font-size-sm); }
 .update-dialog-percent { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); font-variant-numeric: tabular-nums; }
 .update-dialog-notes { padding: var(--spacing-sm) var(--spacing-md); border: 1px solid var(--color-border); border-radius: var(--radius-control); background: var(--color-surface); }
@@ -197,7 +197,7 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
 .ui-approval-queue-item-title span { color: var(--color-textSecondary); font-size: var(--font-size-xs); }
 .ui-approval-queue-item-subtitle { color: var(--color-textMuted); font-size: var(--font-size-xs); }
 .ui-approval-queue-item-badges { display: flex; align-items: center; gap: var(--spacing-xs); flex: none; white-space: nowrap; }
-.ui-approval-queue-session { padding: 1px 7px; border-radius: var(--radius-pill); background: var(--color-primaryBg); color: var(--color-primary); font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); }
+.ui-approval-queue-session { padding: 1px 7px; border-radius: var(--radius-pill); background: var(--color-primaryBg); color: var(--color-primaryInk); font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); }
 .ui-approval-queue-item-meta { color: var(--color-textSecondary); font-size: var(--font-size-sm); }
 .ui-approval-queue-toggle { align-self: flex-start; }
 .ui-approval-queue-payload { display: flex; flex-direction: column; gap: var(--spacing-xs); }
@@ -235,7 +235,7 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
   transition: background var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease);
 }
 .chat-scroll-latest:hover { background: var(--color-controlBg); color: var(--color-text); }
-.chat-scroll-latest-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--color-primary); box-shadow: 0 0 0 2px var(--color-surface); }
+.chat-scroll-latest-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--color-primaryText); box-shadow: 0 0 0 2px var(--color-surface); }
 .chat-hint { text-align: center; margin-top: var(--spacing-lg); }
 /* 空态：行内提示 + 快捷建议（两个智能体的聊天区共用同一套观感）。 */
 .chat-empty-inline { padding: var(--spacing-lg) var(--spacing-xs); display: grid; gap: var(--spacing-sm); }
@@ -250,13 +250,13 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
 .chat-suggestions button:hover:not(:disabled) { border-color: var(--color-borderStrong); color: var(--color-text); }
 .chat-suggestions button:disabled { opacity: .55; cursor: not-allowed; }
 /* Which skill the button will invoke — the user should not have to guess from the sentence. */
-.chat-suggestions .suggestion-skill { flex: none; font-size: var(--font-size-xs); color: var(--color-textTertiary); font-variant-numeric: tabular-nums; }
+.chat-suggestions .suggestion-skill { flex: none; font-size: var(--font-size-xs); color: var(--color-textMuted); font-variant-numeric: tabular-nums; }
 .knowledge-source-divider { border: none; border-top: 1px solid var(--color-border); margin: var(--spacing-sm) 0; }
 .knowledge-sources { display: flex; flex-direction: column; align-items: flex-start; gap: var(--spacing-xs); }
-.knowledge-source-btn { border: none; background: none; padding: 0; color: var(--color-primary); cursor: pointer; font-size: var(--font-size-sm); text-align: left; }
+.knowledge-source-btn { border: none; background: none; padding: 0; color: var(--color-primaryText); cursor: pointer; font-size: var(--font-size-sm); text-align: left; }
 .knowledge-source-btn:hover { text-decoration: underline; }
 .pi-lifecycle-card { align-self: flex-start; max-width: min(680px, 92%); width: fit-content; min-width: 0; border: none; border-left: 2px solid var(--color-borderStrong); background: transparent; padding: 1px var(--spacing-xs); display: flex; flex-direction: column; gap: 2px; box-shadow: none; font-size: var(--font-size-xs); color: var(--color-textSecondary); }
-.pi-lifecycle-card--running { border-left: 2px solid var(--color-primary); }
+.pi-lifecycle-card--running { border-left: 2px solid var(--color-primaryText); }
 .pi-lifecycle-card--ok { border-left: 2px solid var(--color-ok); }
 .pi-lifecycle-card--warn { border-left: 2px solid var(--color-warn); color: var(--color-warn); }
 .pi-lifecycle-card--error { border-left: 2px solid var(--color-risk); color: var(--color-risk); }
@@ -280,13 +280,13 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
 .chat-queue-title { margin: 0 0 var(--spacing-xs); color: var(--color-textMuted); font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: .06em; }
 .chat-queue-items { display: flex; flex-direction: column; gap: var(--spacing-xs); }
 .chat-queue-item { display: flex; align-items: center; gap: var(--spacing-xs); padding: var(--spacing-xs); border: 1px solid var(--color-border); border-radius: var(--radius-control); background: var(--color-bg); min-height: var(--control-height-sm); }
-.chat-queue-item--over { border-color: var(--color-primary); box-shadow: 0 0 0 2px var(--color-primaryBg); }
+.chat-queue-item--over { border-color: var(--color-primaryText); box-shadow: 0 0 0 2px var(--color-primaryBg); }
 .chat-queue-drag { color: var(--color-textMuted); cursor: grab; flex: none; font-size: var(--font-size-md); }
 .chat-queue-text { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; font-size: var(--font-size-sm); }
 .chat-queue-actions { display: inline-flex; align-items: center; gap: var(--spacing-xs); flex: none; }
 .chat-queue-icon-btn, .chat-queue-action { border: 1px solid var(--color-border); background: var(--color-surface); color: var(--color-textSecondary); border-radius: var(--radius-control); padding: 2px 7px; font-size: var(--font-size-xs); cursor: pointer; }
-.chat-queue-icon-btn:hover, .chat-queue-action:hover { color: var(--color-primary); border-color: var(--color-primary); }
-.chat-queue-guide, .chat-queue-return { border: none; background: var(--color-primaryBg); color: var(--color-primary); border-radius: var(--radius-pill); padding: 2px 8px; font-size: var(--font-size-xs); cursor: pointer; }
+.chat-queue-icon-btn:hover, .chat-queue-action:hover { color: var(--color-primaryText); border-color: var(--color-primaryText); }
+.chat-queue-guide, .chat-queue-return { border: none; background: var(--color-primaryBg); color: var(--color-primaryInk); border-radius: var(--radius-pill); padding: 2px 8px; font-size: var(--font-size-xs); cursor: pointer; }
 .chat-queue-guide:hover, .chat-queue-return:hover { background: var(--color-primary); color: var(--color-onPrimary); }
 .chat-queue-edit { display: inline-flex; align-items: center; gap: var(--spacing-xs); flex: 1; min-width: 0; }
 .chat-queue-editor { flex: 1; min-width: 0; border: 1px solid var(--color-border); border-radius: var(--radius-control); background: var(--color-surface); color: var(--color-text); padding: var(--spacing-xs); font: var(--font-size-sm)/1.4 var(--font-body); resize: vertical; }
@@ -306,10 +306,10 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
 .md ul, .md ol { margin: 0 0 var(--spacing-xs); padding-left: var(--spacing-lg); }
 .md li { margin: 2px 0; }
 .md blockquote { margin: var(--spacing-xs) 0; padding: 2px var(--spacing-sm); border-left: 3px solid var(--color-borderStrong); color: var(--color-textSecondary); background: var(--color-controlBg); border-radius: 0 var(--radius-control) var(--radius-control) 0; }
-.md a { color: var(--color-primary); text-decoration: none; }
+.md a { color: var(--color-primaryText); text-decoration: none; }
 .md a:hover { text-decoration: underline; }
 .md pre { margin: var(--spacing-xs) 0; }
-.md code { background: var(--color-primaryBg); border-radius: var(--radius-control); padding: 1px 5px; font-size: var(--font-size-sm); font-family: var(--font-mono); color: var(--color-primary); }
+.md code { background: var(--color-primaryBg); border-radius: var(--radius-control); padding: 1px 5px; font-size: var(--font-size-sm); font-family: var(--font-mono); color: var(--color-primaryInk); }
 .md pre code { background: none; padding: 0; color: var(--color-text); }
 .md table { border-collapse: collapse; margin: var(--spacing-xs) 0; font-size: var(--font-size-sm); }
 .md th, .md td { padding: var(--spacing-xs) var(--spacing-sm); border: 1px solid var(--color-borderStrong); text-align: left; }
@@ -322,13 +322,13 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
 .code-block pre { margin: 0; padding: var(--spacing-xs) var(--spacing-sm); overflow-x: auto; font-size: var(--font-size-sm); line-height: 1.6; color: var(--color-text); }
 .code-block code { background: none; padding: 0; color: var(--color-text); font-family: var(--font-mono); }
 .copy-btn { border: 1px solid var(--color-controlBorder); background: var(--color-surface); color: var(--color-textSecondary); border-radius: var(--radius-control); padding: 2px 8px; font-size: var(--font-size-xs); cursor: pointer; transition: background var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease); }
-.copy-btn:hover { background: var(--color-controlBg); color: var(--color-primary); }
+.copy-btn:hover { background: var(--color-controlBg); color: var(--color-primaryText); }
 .copy-btn:active { background: var(--color-primaryBg); }
 
 .diff { display: block; margin: var(--spacing-xs) 0; border: 1px solid var(--color-borderStrong); border-radius: var(--radius-control); background: var(--color-bg); padding: var(--spacing-sm) 0; font-size: var(--font-size-sm); overflow-x: auto; font-family: var(--font-mono); line-height: 1.55; }
 .diff::before { content: 'DIFF'; display: block; padding: 2px var(--spacing-sm) 6px; margin-bottom: 4px; border-bottom: 1px solid var(--color-border); font-family: var(--font-body); font-size: var(--font-size-xs); letter-spacing: .1em; color: var(--color-textMuted); }
 .diff div { white-space: pre; padding: 0 var(--spacing-sm); }
-.diff-hdr { color: var(--color-primary); background: var(--color-primaryBg); }
+.diff-hdr { color: var(--color-primaryInk); background: var(--color-primaryBg); }
 .diff-add { color: var(--color-ok); background: var(--color-okBg); }
 .diff-del { color: var(--color-risk); background: var(--color-riskBg); }
 .diff-ctx { color: var(--color-textMuted); }
@@ -350,11 +350,11 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
 .contract-stage { display: flex; align-items: center; gap: var(--spacing-xs); flex: none; }
 .contract-stage-item { display: inline-flex; align-items: center; gap: 7px; padding: 7px 12px; border-radius: var(--radius-pill); font-size: var(--font-size-sm); color: var(--color-textMuted); border: 1px solid var(--color-border); background: var(--color-surface); min-height: 32px; }
 .contract-stage-item.pending { color: var(--color-textMuted); border-color: var(--color-border); background: var(--color-surface); }
-.contract-stage-item.active { color: var(--color-primary); border-color: var(--color-primary); background: var(--color-primaryBg); font-weight: 600; }
+.contract-stage-item.active { color: var(--color-primaryInk); border-color: var(--color-primaryText); background: var(--color-primaryBg); font-weight: 600; }
 .contract-stage-item.done { color: var(--color-ok); border-color: var(--color-okBorder); background: var(--color-okBg); }
 .contract-stage-item.warn { color: var(--color-warn); border-color: var(--color-warn); background: var(--color-warnBg); }
 .contract-stage-item.human.warn { color: var(--color-warn); border-color: var(--color-warn); background: var(--color-warnBg); }
-.contract-stage-item.human.ready { color: var(--color-primary); border-color: var(--color-primary); background: var(--color-primaryBg); }
+.contract-stage-item.human.ready { color: var(--color-primaryInk); border-color: var(--color-primaryText); background: var(--color-primaryBg); }
 .contract-stage-item.human.done { color: var(--color-ok); border-color: var(--color-okBorder); background: var(--color-okBg); }
 .contract-stage-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; opacity: .45; }
 .contract-stage-sep { width: 14px; height: 1px; background: var(--color-borderStrong); }
@@ -372,7 +372,7 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
 .contract-panel-head b { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
 .contract-panel-hint { color: var(--color-textMuted); font-size: var(--font-size-xs); }
 .contract-collapse-btn { width: 28px; height: 28px; display: grid; place-items: center; border: 1px solid var(--color-border); background: var(--color-surface); color: var(--color-textSecondary); border-radius: var(--radius-control); cursor: pointer; flex: none; margin-left: auto; }
-.contract-collapse-btn:hover { color: var(--color-primary); border-color: var(--color-primary); background: var(--color-primaryBg); }
+.contract-collapse-btn:hover { color: var(--color-primaryInk); border-color: var(--color-primaryText); background: var(--color-primaryBg); }
 .contract-panel-body { padding: var(--spacing-md); overflow: auto; flex: 1; min-height: 0; }
 .contract-panel-empty { color: var(--color-textMuted); padding: var(--spacing-lg) 0; text-align: center; }
 .contract-empty-upload { margin-top: var(--spacing-sm); }
@@ -392,11 +392,11 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
 .contract-risk-count.low .num { color: var(--color-ok); }
 .contract-risk-count .label { color: var(--color-textMuted); font-size: var(--font-size-xs); margin-top: 5px; }
 .contract-progress { height: 6px; border-radius: 999px; background: var(--color-borderStrong); overflow: hidden; margin-bottom: var(--spacing-sm); }
-.contract-progress > span { display: block; height: 100%; background: var(--color-primary); transition: width 180ms ease-out; }
+.contract-progress > span { display: block; height: 100%; background: var(--color-primaryText); transition: width 180ms ease-out; }
 .contract-empty { border: 1px dashed var(--color-border); border-radius: var(--radius-card); padding: var(--spacing-lg); text-align: center; color: var(--color-textMuted); font-size: var(--font-size-sm); }
 .contract-filter-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: var(--spacing-sm); }
 .contract-filter-btn { border: 1px solid var(--color-border); background: var(--color-surface); color: var(--color-textSecondary); padding: 4px 9px; border-radius: var(--radius-pill); font-size: var(--font-size-xs); cursor: pointer; }
-.contract-filter-btn.active { border-color: var(--color-primary); color: var(--color-primary); background: var(--color-primaryBg); }
+.contract-filter-btn.active { border-color: var(--color-primaryText); color: var(--color-primaryInk); background: var(--color-primaryBg); }
 .contract-batch-actions { margin-left: auto; display: flex; gap: 6px; }
 .contract-batch-actions .ui-btn { padding: 4px 8px; font-size: var(--font-size-xs); }
 
@@ -414,7 +414,7 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
 .contract-risk-actions .ui-btn { padding: 4px 9px; font-size: var(--font-size-xs); }
 .contract-risk-actions .ui-btn.ok.active { border-color: var(--color-ok); color: var(--color-ok); background: var(--color-okBg); }
 .contract-risk-actions .ui-btn.warn.active { border-color: var(--color-warn); color: var(--color-warn); background: var(--color-warnBg); }
-.contract-risk-actions .ui-btn.active { border-color: var(--color-primary); color: var(--color-primary); background: var(--color-primaryBg); }
+.contract-risk-actions .ui-btn.active { border-color: var(--color-primaryText); color: var(--color-primaryInk); background: var(--color-primaryBg); }
 .contract-note-editor { margin-top: var(--spacing-xs); display: flex; flex-direction: column; gap: var(--spacing-xs); }
 .contract-note-editor textarea { width: 100%; min-height: 64px; resize: vertical; border: 1px solid var(--color-borderStrong); border-radius: var(--radius-control); padding: 8px 10px; color: var(--color-text); font: inherit; font-size: var(--font-size-sm); line-height: 1.55; background: var(--color-surface); }
 .contract-note { margin-top: var(--spacing-xs); padding: 8px 10px; border-radius: var(--radius-control); background: var(--color-primaryBg); color: var(--color-textSecondary); font-size: var(--font-size-sm); line-height: 1.55; }
@@ -444,5 +444,5 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
 }
 .permission-mode-select-trigger:hover { background: var(--color-controlBg); }
 .permission-mode-select-trigger svg { flex: none; }
-.permission-mode-select-trigger[aria-expanded='true'] { background: var(--color-primaryBg); color: var(--color-primary); }
+.permission-mode-select-trigger[aria-expanded='true'] { background: var(--color-primaryBg); color: var(--color-primaryInk); }
 .permission-mode-select-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

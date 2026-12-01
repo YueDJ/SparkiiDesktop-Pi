@@ -834,7 +834,7 @@ describe('Tender Radar surface', () => {
     const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', 'agents/tender-radar/surface/radar.css'), 'utf8');
     // Every surface token aliases the platform source, so .dark reaches it without a copy.
     expect(css).toContain('--bg:var(--color-bg)');
-    expect(css).toContain('--text-3:var(--color-textTertiary)');
+    expect(css).toContain('--text-3:var(--color-textMuted)');
     expect(css).toContain('--border:var(--color-border)');
     expect(css).not.toContain('.theme-dark');
     // The only hand-written dark block left is the private-marker exception, which
@@ -859,7 +859,7 @@ describe('Tender Radar surface', () => {
     expect(sparkiiLight.font['size-lg']).toBe('14px');
     expect(css).toContain('font:var(--fs-base)/1.55 var(--font)');
     expect(css).not.toMatch(/font-size:\s*[0-9.]+px/);
-    expect(css).toContain('--text-3:var(--color-textTertiary)');
+    expect(css).toContain('--text-3:var(--color-textMuted)');
   });
   it('keeps tertiary text at AA contrast on every surface token it is used on', () => {
     const luminance = (hex: string): number => {
@@ -878,11 +878,11 @@ describe('Tender Radar surface', () => {
     // local palette, so it is asserted against the tokens the surface aliases.
     const light = sparkiiLight.color;
     for (const background of [light.surface, light.surfaceSubtle, light.surfaceMuted]) {
-      expect(contrast(light.textTertiary, background)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(light.textMuted, background)).toBeGreaterThanOrEqual(4.5);
     }
     const dark = sparkiiDark.color;
     for (const background of [dark.bg, dark.surface, dark.surfaceMuted]) {
-      expect(contrast(dark.textTertiary, background)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(dark.textMuted, background)).toBeGreaterThanOrEqual(4.5);
     }
   });
 });
