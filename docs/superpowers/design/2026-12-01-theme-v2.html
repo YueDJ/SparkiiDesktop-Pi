@@ -1,0 +1,1419 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sparkii Desktop · 浅色与深色设计 v2</title>
+<style>
+:root{
+  /* 表面阶梯：只拉明度，不加色相 */
+  --canvas:#09090A;
+  --surface:#121316;
+  --elevated:#191A1D;
+  --raised:#212226;
+  /* 边框：白色 alpha，靠叠加表达层级 */
+  --line:rgba(255,255,255,.07);
+  --line-strong:rgba(255,255,255,.12);
+  --line-input:rgba(255,255,255,.16);
+  /* 文字 */
+  --ink:#EDEFF2;
+  --ink-2:#A6A9AE;
+  --ink-3:#8C8F94;
+  /* 强调：蓝只做链接/激活/状态 */
+  --accent:#7FA6FF;
+  --accent-ink:#7FA6FF;
+  --accent-wash:rgba(127,166,255,.085);
+  --accent-soft:rgba(127,166,255,.14);
+  --accent-line:rgba(127,166,255,.30);
+  /* 主按钮：方案 A 反白 */
+  --btn-a:#E8EAEE;
+  --btn-a-hover:#F4F5F7;
+  --btn-a-ink:#0A0B0D;
+  /* 主按钮：方案 B 深墨蓝 */
+  --btn-b:#2E5FD0;
+  --btn-b-hover:#3A6ADF;
+  /* 语义 */
+  --ok:#4CBB87; --ok-ink:#4CBB87; --ok-soft:rgba(76,187,135,.14); --ok-line:rgba(76,187,135,.22);
+  --warn:#D9A05B; --warn-ink:#D9A05B; --warn-soft:rgba(217,160,91,.14); --warn-line:rgba(217,160,91,.22);
+  --risk:#E57373; --risk-ink:#E57373; --risk-soft:rgba(229,115,115,.14); --risk-line:rgba(229,115,115,.22);
+  --focus:rgba(127,166,255,.55);
+  --hover:rgba(255,255,255,.045);
+  --hover-strong:rgba(255,255,255,.07);
+  --surface-hover:#15161A;
+  --surface-hover-2:#26272B;
+  --dot-off:rgba(255,255,255,.22);
+  --mask:rgba(0,0,0,.55);
+  --shadow-card:inset 0 1px 0 rgba(255,255,255,.04),0 1px 2px rgba(0,0,0,.5);
+  --shadow-overlay:0 18px 48px rgba(0,0,0,.62),0 0 0 1px rgba(255,255,255,.06);
+  --font:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Consolas,monospace;
+}
+
+/* 浅色主题：同一套语义变量，主按钮与深色互为反相 */
+[data-theme="light"]{
+  --canvas:#F2F3F5;
+  --surface:#FFFFFF;
+  --elevated:#FFFFFF;
+  --raised:#F7F8FA;
+  --line:rgba(0,0,0,.08);
+  --line-strong:rgba(0,0,0,.14);
+  --line-input:rgba(0,0,0,.18);
+  --ink:#14161A;
+  --ink-2:#4E545C;
+  --ink-3:#646A72;
+  --accent:#2563EB;
+  --accent-ink:#1D4ED8;
+  --accent-wash:rgba(37,99,235,.06);
+  --accent-soft:rgba(37,99,235,.10);
+  --accent-line:rgba(37,99,235,.28);
+  --btn-a:#16181C;
+  --btn-a-hover:#23262B;
+  --btn-a-ink:#FFFFFF;
+  --btn-b:#2563EB;
+  --btn-b-hover:#1D4ED8;
+  --ok:#15803D; --ok-ink:#126B33; --ok-soft:rgba(21,128,61,.10); --ok-line:rgba(21,128,61,.20);
+  --warn:#C2410C; --warn-ink:#A8390A; --warn-soft:rgba(194,65,12,.10); --warn-line:rgba(194,65,12,.22);
+  --risk:#B91C1C; --risk-ink:#A32222; --risk-soft:rgba(185,28,28,.08); --risk-line:rgba(185,28,28,.20);
+  --focus:rgba(37,99,235,.45);
+  --hover:rgba(0,0,0,.035);
+  --hover-strong:rgba(0,0,0,.06);
+  --surface-hover:#FAFBFC;
+  --surface-hover-2:#F1F2F4;
+  --dot-off:rgba(0,0,0,.22);
+  --mask:rgba(18,20,24,.32);
+  --shadow-card:0 1px 2px rgba(16,18,23,.06),0 0 0 1px rgba(16,18,23,.03);
+  --shadow-overlay:0 18px 48px rgba(16,18,23,.18),0 0 0 1px rgba(0,0,0,.06);
+}
+
+*{box-sizing:border-box}
+body{margin:0;padding:36px 32px 56px;background:#060607;color:var(--ink);font-family:var(--font);font-size:14px;-webkit-font-smoothing:antialiased}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+
+/* ---------- 文档骨架 ---------- */
+.doc-head{width:1280px;margin:0 auto 34px}
+.doc-kicker{display:inline-flex;align-items:center;gap:8px;color:var(--accent);font-size:12px;font-weight:600;letter-spacing:.08em}
+.doc-kicker::before{content:"";width:18px;height:1px;background:var(--accent)}
+.doc-head h1{margin:12px 0 0;font-size:30px;line-height:1.25;letter-spacing:-.02em;font-weight:650}
+.doc-lead{max-width:820px;margin:14px 0 0;color:var(--ink-2);font-size:14px;line-height:1.75}
+.doc-meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.doc-chip{display:inline-flex;align-items:center;gap:7px;height:28px;padding:0 11px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink-3);font-size:11.5px}
+.doc-chip b{color:var(--ink-2);font-weight:600}
+.spec{width:1280px;margin:0 auto 44px}
+.spec-head{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;margin:0 0 12px}
+.spec-title{font-size:17px;font-weight:650;letter-spacing:-.01em}
+.spec-meta{color:var(--ink-3);font-size:11.5px;text-align:right}
+.rule{height:1px;margin:46px auto;width:1280px;background:var(--line)}
+
+/* ---------- 应用外壳 ---------- */
+.app{position:relative;color:var(--ink);width:1280px;height:800px;overflow:hidden;display:grid;grid-template-rows:48px minmax(0,1fr) 28px;border:1px solid var(--line-strong);border-radius:14px;background:var(--canvas);box-shadow:0 28px 70px rgba(0,0,0,.55)}
+.app.tall{height:900px}
+.topbar{display:flex;align-items:center;justify-content:space-between;padding:0 12px 0 16px;background:var(--surface);border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:12px}
+.brand-mark{display:grid;place-items:center;width:26px;height:26px;border-radius:8px;background:var(--btn-a);color:var(--btn-a-ink);font-size:15px;font-weight:700}
+.brand-name{font-size:15px;font-weight:600;letter-spacing:-.01em}
+.top-title{padding-left:12px;border-left:1px solid var(--line-strong);font-size:13px;color:var(--ink-2)}
+.top-actions{display:flex;align-items:center;gap:2px}
+.top-button{display:inline-flex;align-items:center;height:30px;padding:0 10px;border:0;border-radius:8px;background:transparent;color:var(--ink-2);font-size:12px}
+.top-button:hover{background:rgba(255,255,255,.06);color:var(--ink)}
+.count{display:inline-grid;place-items:center;min-width:18px;height:18px;margin-left:6px;padding:0 5px;border:1px solid var(--risk-line);border-radius:999px;background:var(--risk-soft);color:var(--risk-ink);font-size:11px;font-weight:600;font-variant-numeric:tabular-nums}
+.window-controls{display:flex;align-items:center;gap:14px;margin-left:10px;padding-left:10px;border-left:1px solid var(--line-strong);color:var(--ink-3);font-size:12px}
+.window-controls span{line-height:1}
+.shell{display:grid;grid-template-columns:208px minmax(0,1fr);min-height:0}
+.rail{display:flex;flex-direction:column;padding:12px 10px;background:var(--surface);border-right:1px solid var(--line);overflow:hidden}
+.rail-label{padding:4px 8px 8px;color:var(--ink-3);font-size:11.5px;font-weight:600;letter-spacing:.05em}
+.agent-nav{display:grid;gap:2px}
+.nav-item{display:flex;align-items:center;gap:9px;min-height:36px;padding:6px 9px;border:0;border-radius:8px;background:transparent;color:var(--ink-2);text-align:left;font-size:13px}
+.nav-item:hover{background:var(--hover);color:var(--ink)}
+.nav-item.active{background:var(--hover-strong);color:var(--ink);font-weight:600}
+.nav-glyph{display:grid;place-items:center;flex:0 0 23px;width:23px;height:23px;border:1px solid var(--line-strong);border-radius:8px;background:var(--elevated);color:var(--ink-2);font-size:11.5px;font-weight:600}
+.nav-item.active .nav-glyph{border-color:var(--accent-line);background:var(--accent-soft);color:var(--accent)}
+.status-dot{width:6px;height:6px;margin-left:auto;border-radius:999px;background:var(--dot-off);box-shadow:0 0 0 2px var(--surface)}
+.status-dot.running{background:var(--accent)}
+.status-dot.queued{background:var(--warn)}
+.rail-section{display:flex;align-items:center;justify-content:space-between;margin:16px 8px 6px;color:var(--ink-3);font-size:11.5px;font-weight:600}
+.rail-search{font-weight:400}
+.history-group{margin-bottom:10px}
+.history-agent{display:flex;align-items:center;gap:6px;padding:5px 8px;color:var(--ink-3);font-size:11.5px}
+.tiny-dot{width:5px;height:5px;border-radius:999px;background:var(--accent)}
+.history-item{display:block;width:100%;padding:7px 8px 7px 19px;border:0;border-radius:8px;background:transparent;color:var(--ink-2);text-align:left;font-size:12px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.history-item span{display:block;margin-top:3px;color:var(--ink-3);font-size:11.5px}
+.history-item:hover{background:var(--hover);color:var(--ink)}
+.history-item.active{background:var(--hover-strong);color:var(--ink)}
+.rail-bottom{margin-top:auto;display:grid;gap:2px}
+.statusbar{display:flex;align-items:center;justify-content:space-between;padding:0 14px;border-top:1px solid var(--line);background:var(--surface);color:var(--ink-3);font-size:11.5px}
+.runtime{display:flex;align-items:center;gap:16px;margin-left:auto}
+.runtime strong{color:var(--ink-2);font-weight:550}
+.runtime strong:hover{color:var(--ink)}
+
+/* ---------- 通用件 ---------- */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:34px;padding:0 14px;border:1px solid var(--line-strong);border-radius:10px;background:transparent;color:var(--ink);font-size:13px;font-weight:550;white-space:nowrap}
+.btn:hover{border-color:var(--line-input);background:var(--hover)}
+.btn.small{height:30px;padding:0 11px;font-size:12px}
+.btn.primary{border-color:transparent;background:var(--btn-a);color:var(--btn-a-ink);font-weight:600}
+.btn.primary:hover{background:var(--btn-a-hover)}
+.btn.blue{border-color:transparent;background:var(--btn-b);color:#fff;font-weight:600}
+.btn.blue:hover{background:var(--btn-b-hover)}
+.btn.ghost{border-color:transparent;color:var(--ink-2)}
+.btn.ghost:hover{background:var(--hover-strong);color:var(--ink)}
+.btn.danger{color:var(--risk)}
+.btn.danger:hover{border-color:var(--risk-line);background:var(--risk-soft)}
+.btn:disabled{cursor:not-allowed;border-color:var(--line);background:transparent;color:var(--ink-3);opacity:.55}
+.text-link{padding:0;border:0;background:transparent;color:var(--accent);font-size:12px}
+.text-link:hover{color:#9BB9FF}
+.badge{display:inline-flex;align-items:center;height:22px;padding:0 8px;border:1px solid var(--line);border-radius:999px;font-size:11.5px;font-weight:550;white-space:nowrap}
+.badge.accent{border-color:var(--accent-line);background:var(--accent-soft);color:var(--accent-ink)}
+.badge.ok{border-color:var(--ok-line);background:var(--ok-soft);color:var(--ok-ink)}
+.badge.warn{border-color:var(--warn-line);background:var(--warn-soft);color:var(--warn-ink)}
+.badge.risk{border-color:var(--risk-line);background:var(--risk-soft);color:var(--risk-ink)}
+.badge.neutral{border-color:var(--line-strong);background:var(--hover);color:var(--ink-2)}
+.card{border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-card)}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.card-title{font-size:15px;font-weight:600;letter-spacing:-.01em}
+.section-label{margin:14px 0 8px;color:var(--ink-3);font-size:11.5px;font-weight:600}
+.search{display:flex;align-items:center;gap:8px;height:34px;padding:0 10px;border:1px solid var(--line-input);border-radius:10px;background:var(--raised);color:var(--ink-3);font-size:12px}
+.key{margin-left:auto;padding:2px 5px;border:1px solid var(--line-strong);border-radius:4px;background:var(--hover);color:var(--ink-2);font-size:11px;font-family:var(--mono)}
+.account-avatar{position:relative;display:inline-grid;place-items:center;width:22px;height:22px;border-radius:999px;border:1px solid var(--accent-line);background:var(--accent-soft);color:var(--accent);font-size:11.5px;font-weight:600}
+.account-avatar::after{content:"";position:absolute;right:-1px;bottom:-1px;width:7px;height:7px;border:1.5px solid var(--surface);border-radius:999px;background:var(--ok)}
+.account-avatar.expired::after{background:var(--warn)}
+.account-avatar.off::after{background:#5A5D63}
+.top-button.account{width:32px;padding:0 5px;justify-content:center}
+.top-button.account.on{background:rgba(255,255,255,.06)}
+
+/* ---------- 首页 ---------- */
+.home-head{display:flex;align-items:center;justify-content:space-between;gap:20px}
+.greeting h1{margin:0;font-size:22px;line-height:1.35;letter-spacing:-.02em;font-weight:600}
+.greeting p{margin:5px 0 0;color:var(--ink-3);font-size:12px}
+.head-actions{display:flex;align-items:center;gap:8px}
+.focus-grid{display:grid;grid-template-columns:minmax(0,1.72fr) minmax(280px,1fr);gap:16px;margin-top:18px}
+.continue-card{position:relative;min-height:172px;padding:18px 20px;border:1px solid var(--accent-line);border-radius:12px;background:linear-gradient(180deg,var(--accent-wash),transparent 70%),var(--elevated);box-shadow:var(--shadow-card)}
+.eyebrow{display:flex;align-items:center;gap:7px;color:var(--accent);font-size:12px;font-weight:600}
+.continue-main{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;margin-top:12px}
+.continue-title{margin:0;font-size:18px;line-height:1.4;letter-spacing:-.01em;font-weight:600}
+.continue-meta{margin:6px 0 0;color:var(--ink-2);font-size:12px}
+.continue-actions{display:flex;align-items:center;gap:8px}
+.continue-bottom{display:flex;align-items:center;gap:12px;margin-top:17px}
+.progress-track{flex:1;max-width:260px;height:6px;overflow:hidden;border-radius:999px;background:rgba(255,255,255,.08)}
+.progress-fill{height:100%;border-radius:999px;background:var(--accent)}
+.progress-copy{color:var(--ink-2);font-size:12px;font-variant-numeric:tabular-nums}
+.saved{margin-left:auto;color:var(--ink-3);font-size:11.5px}
+.todo-card{min-height:172px;padding:16px 18px}
+.todo-list{display:grid;gap:2px;margin-top:10px}
+.todo-item{display:grid;grid-template-columns:28px minmax(0,1fr) auto;align-items:center;gap:10px;min-height:44px;padding:0 6px 0 0;border:0;border-radius:8px;background:transparent;color:var(--ink);text-align:left}
+.todo-item:hover{background:rgba(255,255,255,.04)}
+.todo-icon{display:grid;place-items:center;width:28px;height:28px;border:1px solid var(--warn-line);border-radius:8px;background:var(--warn-soft);color:var(--warn-ink);font-size:12px;font-weight:600}
+.todo-icon.risk{border-color:var(--risk-line);background:var(--risk-soft);color:var(--risk-ink)}
+.todo-name{display:block;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.todo-sub{display:block;margin-top:2px;color:var(--ink-3);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.todo-time{color:var(--warn);font-size:11.5px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.lower-grid{display:grid;grid-template-columns:minmax(0,1.28fr) minmax(320px,1fr);gap:16px;margin-top:16px}
+.agents-card,.recent-card{height:418px;padding:16px 18px}
+.platform-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.agent-tile{position:relative;min-height:116px;padding:11px;border:1px solid var(--line);border-radius:10px;background:var(--elevated);text-align:left}
+.agent-tile:hover{border-color:var(--line-strong);background:var(--raised)}
+.agent-top{display:flex;align-items:center;gap:7px}
+.agent-logo{display:grid;place-items:center;flex:0 0 28px;width:28px;height:28px;border:1px solid var(--line-strong);border-radius:8px;background:rgba(255,255,255,.04);color:var(--ink-2);font-size:12px;font-weight:600}
+.agent-name{font-size:12px;font-weight:600}
+.agent-state{margin-top:9px;color:var(--accent);font-size:11.5px}
+.agent-state.idle{color:var(--ink-3)}
+.agent-desc{margin-top:4px;color:var(--ink-2);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agent-plus{position:absolute;right:9px;top:8px;color:var(--ink-3);font-size:15px}
+.chat-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.chat-tile{display:flex;align-items:center;gap:9px;min-height:58px;padding:9px 11px;border:1px solid var(--line);border-radius:10px;background:var(--elevated);text-align:left}
+.chat-tile:hover{border-color:var(--line-strong);background:var(--raised)}
+.chat-copy{min-width:0}
+.chat-copy .agent-name,.chat-copy .agent-desc{display:block}
+.chat-copy .agent-desc{max-width:145px}
+.recent-list{display:grid;margin-top:8px}
+.recent-item{display:grid;grid-template-columns:30px minmax(0,1fr) auto;align-items:center;gap:10px;min-height:66px;padding:9px 6px;border:0;border-radius:8px;border-bottom:1px solid var(--line);background:transparent;text-align:left}
+.recent-item:last-child{border-bottom:0}
+.recent-item:hover{background:rgba(255,255,255,.04)}
+.recent-icon{display:grid;place-items:center;width:30px;height:30px;border:1px solid var(--line-strong);border-radius:8px;background:rgba(255,255,255,.04);color:var(--ink-2);font-size:11.5px;font-weight:600}
+.recent-name{font-size:12px;font-weight:550}
+.recent-meta{display:flex;gap:6px;margin-top:4px;color:var(--ink-3);font-size:11.5px}
+.recent-time{color:var(--ink-3);font-size:11.5px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.main-pad{min-height:0;padding:22px 26px;overflow:hidden;background-image:radial-gradient(120% 70% at 50% -14%,rgba(255,255,255,.035),transparent 62%)}
+
+/* ---------- 标书项目列表 ---------- */
+.bid-pad{min-height:0;padding:22px 24px;overflow:hidden}
+.page-head{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.page-title{margin:0;font-size:22px;line-height:1.35;letter-spacing:-.02em;font-weight:600}
+.page-subtitle{margin:5px 0 0;color:var(--ink-3);font-size:12px}
+.toolbar{display:flex;align-items:center;gap:10px;margin-top:18px;padding:9px 11px;border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-card)}
+.search.wide{flex:0 0 242px;height:32px;background:var(--raised)}
+.filters{display:flex;align-items:center;gap:2px}
+.filter{height:28px;padding:0 9px;border:0;border-radius:8px;background:transparent;color:var(--ink-2);font-size:12px;white-space:nowrap}
+.filter:hover{color:var(--ink);background:rgba(255,255,255,.05)}
+.filter.active{background:rgba(255,255,255,.07);color:var(--ink);font-weight:600}
+.sort{display:flex;align-items:center;gap:5px;height:30px;margin-left:auto;padding:0 9px;border:1px solid var(--line-strong);border-radius:8px;background:transparent;color:var(--ink-2);font-size:12px;white-space:nowrap}
+.sort:hover{border-color:rgba(255,255,255,.22);color:var(--ink)}
+.view-switch{display:flex;padding:2px;border:1px solid var(--line-strong);border-radius:8px}
+.view-button{display:grid;place-items:center;width:26px;height:24px;border:0;border-radius:6px;background:transparent;color:var(--ink-3);font-size:12px}
+.view-button.active{background:rgba(255,255,255,.08);color:var(--ink)}
+.result-line{display:flex;align-items:center;justify-content:space-between;margin:14px 2px 7px;color:var(--ink-3);font-size:11.5px}
+.result-line strong{color:var(--ink-2);font-weight:550}
+.list-labels,.project-row{display:grid;grid-template-columns:minmax(300px,1.42fr) minmax(170px,.85fr) minmax(170px,.8fr) 244px;gap:16px}
+.list-labels{padding:0 16px 6px;color:var(--ink-3);font-size:11.5px}
+.project-list{display:grid;gap:10px}
+.project-row{align-items:center;min-height:137px;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-card)}
+.project-row:hover{border-color:var(--line-strong);background:var(--surface-hover)}
+.project-main{min-width:0}
+.project-heading{display:flex;align-items:center;gap:8px;min-width:0}
+.project-name{padding:0;border:0;background:transparent;color:var(--ink);font-size:15px;font-weight:600;letter-spacing:-.01em;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.project-name:hover{color:var(--accent)}
+.project-meta{display:flex;align-items:center;gap:7px;margin-top:8px;color:var(--ink-2);font-size:12px;white-space:nowrap}
+.deadline{color:var(--warn)}
+.deadline.normal{color:var(--ink-2)}
+.workspace{display:flex;align-items:center;gap:5px;max-width:100%;margin-top:10px;color:var(--ink-3);font-family:var(--mono);font-size:11.5px}
+.workspace span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.workspace button{flex:0 0 auto;padding:0;border:0;background:transparent;color:var(--accent);font-family:var(--font);font-size:11.5px}
+.metric-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.metric-label{color:var(--ink-2);font-size:12px}
+.metric-value{color:var(--ink);font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.metric-value small{color:var(--ink-3);font-size:11.5px;font-weight:400}
+.chapter-bar{display:flex;gap:2px;height:6px;margin-top:10px;overflow:hidden;border-radius:999px;background:rgba(255,255,255,.08)}
+.chapter-bar span{height:100%}
+.seg-done{background:var(--ok)}
+.seg-review{background:var(--warn)}
+.seg-editing{background:var(--accent)}
+.seg-todo{background:rgba(255,255,255,.16)}
+.metric-sub{display:flex;justify-content:space-between;gap:8px;margin-top:8px;color:var(--ink-3);font-size:11.5px;white-space:nowrap}
+.response-track{height:6px;margin-top:10px;overflow:hidden;border-radius:999px;background:rgba(255,255,255,.08)}
+.response-fill{height:100%;border-radius:999px;background:var(--accent)}
+.response-fill.ok{background:var(--ok)}
+.response-alert{color:var(--warn)}
+.response-empty{padding:9px 0;color:var(--ink-3);font-size:12px;line-height:1.6}
+.project-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px}
+.updated{color:var(--ink-3);font-size:11.5px;text-align:right}
+
+/* ---------- 账号抽屉 ---------- */
+.mask{position:absolute;z-index:3;inset:0;background:var(--mask);backdrop-filter:blur(1px)}
+.drawer{position:absolute;z-index:4;top:0;right:0;bottom:0;width:360px;display:flex;flex-direction:column;border-left:1px solid var(--line-strong);background:var(--elevated);box-shadow:var(--shadow-overlay)}
+.drawer-head{display:flex;align-items:center;justify-content:space-between;height:56px;padding:0 14px 0 16px;border-bottom:1px solid var(--line)}
+.drawer-title{font-size:15px;font-weight:600}
+.drawer-close{display:grid;place-items:center;width:28px;height:28px;border:0;border-radius:8px;background:transparent;color:var(--ink-3);font-size:17px}
+.drawer-close:hover{background:var(--hover-strong);color:var(--ink)}
+.drawer-body{flex:1;padding:16px;overflow-y:auto}
+.drawer-label{margin:16px 0 8px;color:var(--ink-3);font-size:11.5px;font-weight:600;letter-spacing:.03em}
+.drawer-label:first-child{margin-top:0}
+.identity-card{display:flex;align-items:center;gap:12px;padding:13px;border:1px solid var(--line);border-radius:12px;background:var(--raised)}
+.identity-avatar{display:grid;place-items:center;width:40px;height:40px;border-radius:12px;background:var(--btn-a);color:var(--btn-a-ink);font-size:17px;font-weight:650}
+.identity-name{font-size:15px;font-weight:600}
+.identity-meta{margin-top:3px;color:var(--ink-3);font-size:11.5px}
+.identity-actions{display:flex;gap:14px;margin-top:10px;padding-left:52px}
+.identity-actions button{padding:0;border:0;background:transparent;color:var(--accent);font-size:11.5px}
+.connection-card{padding:14px;border:1px solid var(--line-strong);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-card)}
+.connection-head{display:flex;align-items:center;gap:10px}
+.service-logo{display:grid;place-items:center;flex:0 0 34px;width:34px;height:34px;border:1px solid var(--accent-line);border-radius:10px;background:var(--accent-soft);color:var(--accent-ink);font-size:11.5px;font-weight:700}
+.service-copy{min-width:0;flex:1}
+.service-name,.service-sub{display:block}
+.service-name{font-size:14px;font-weight:600}
+.service-sub{margin-top:2px;color:var(--ink-3);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.connection-details{display:grid;gap:8px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.detail-row{display:flex;justify-content:space-between;gap:12px;font-size:12px}
+.detail-row span:first-child{color:var(--ink-3)}
+.detail-row span:last-child{color:var(--ink);text-align:right}
+.connection-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:14px}
+.connection-actions .wide{grid-column:1/-1}
+.security-note{margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--hover);color:var(--ink-2);font-size:11.5px;line-height:1.65}
+.settings-list{display:grid;gap:6px}
+.settings-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:var(--raised);color:var(--ink);font-size:12px;text-align:left}
+.settings-row:hover{border-color:var(--line-strong);background:var(--surface-hover-2)}
+.settings-row span:last-child{color:var(--ink-3);font-size:11.5px}
+.drawer-foot{padding:12px 16px;border-top:1px solid var(--line);color:var(--ink-3);font-size:11.5px}
+.ghost-title{font-size:22px;font-weight:600;letter-spacing:-.02em}
+.ghost-sub{margin-top:5px;color:var(--ink-3);font-size:12px}
+.ghost-grid{display:grid;grid-template-columns:1.5fr 1fr;gap:16px;margin-top:20px}
+.ghost-card{height:170px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.ghost-card.accent{border-color:var(--accent-line);background:var(--elevated)}
+
+/* ---------- 设置 · 外观 ---------- */
+.set-body{display:grid;grid-template-columns:236px minmax(0,1fr);min-height:0}
+.set-nav{padding:14px 12px;background:var(--surface);border-right:1px solid var(--line);overflow:hidden}
+.set-group{margin:14px 8px 6px;color:var(--ink-3);font-size:11.5px;font-weight:600;letter-spacing:.05em}
+.set-group:first-child{margin-top:2px}
+.set-item{display:block;width:100%;min-height:32px;padding:6px 10px;border:0;border-radius:8px;background:transparent;color:var(--ink-2);font-size:13px;text-align:left}
+.set-item:hover{background:rgba(255,255,255,.045);color:var(--ink)}
+.set-item.active{background:rgba(255,255,255,.055);color:var(--ink);font-weight:600}
+.set-main{padding:26px 30px;overflow:hidden}
+.set-head h1{margin:0;font-size:20px;letter-spacing:-.01em;font-weight:600}
+.set-head p{margin:6px 0 0;color:var(--ink-3);font-size:12px}
+.set-section{margin-top:20px;padding:18px 20px;border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-card)}
+.set-section-title{margin:0 0 14px;font-size:13px;font-weight:600}
+.set-row{display:flex;align-items:center;justify-content:space-between;gap:24px}
+.set-label{font-size:13px;font-weight:600}
+.set-desc{margin-top:4px;color:var(--ink-3);font-size:12px;line-height:1.6}
+.seg-choice{display:flex;padding:3px;border:1px solid var(--line-input);border-radius:10px;background:var(--raised)}
+.seg-btn{height:28px;padding:0 13px;border:0;border-radius:7px;background:transparent;color:var(--ink-2);font-size:12px}
+.seg-btn.active{background:var(--hover-strong);color:var(--ink);font-weight:600}
+.preview-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:16px}
+.preview-card{padding:9px;border:1px solid var(--line);border-radius:12px;background:var(--raised);text-align:left}
+.preview-card:hover{border-color:var(--line-strong)}
+.preview-card.active{border-color:var(--accent-line);background:var(--accent-soft)}
+.preview-label{display:flex;align-items:center;justify-content:space-between;margin-top:9px;color:var(--ink-2);font-size:12px}
+.preview-label span:last-child{color:var(--ink-3);font-size:11.5px}
+.preview-card.active .preview-label{color:var(--ink);font-weight:600}
+.mini{height:84px;overflow:hidden;border:1px solid #2A2B30;border-radius:8px;background:#F5F7FB}
+.mini-bar{display:block;height:11px;background:#FFFFFF;border-bottom:1px solid #EAF0F6}
+.mini-body{display:grid;grid-template-columns:24px minmax(0,1fr);height:73px}
+.mini-rail{border-right:1px solid #EAF0F6;background:#FFFFFF}
+.mini-main{display:grid;grid-auto-rows:9px;align-content:start;gap:5px;padding:8px}
+.mini-main i{display:block;border-radius:3px;background:#E2E8F0}
+.mini-main i.mini-hero{height:20px;background:#DBEAFE}
+.mini-dark{background:#09090A;border-color:#2A2B30}
+.mini-dark .mini-bar{background:#121316;border-bottom-color:rgba(255,255,255,.07)}
+.mini-dark .mini-rail{background:#121316;border-right-color:rgba(255,255,255,.07)}
+.mini-dark .mini-main i{background:rgba(255,255,255,.09)}
+.mini-dark .mini-main i.mini-hero{background:rgba(127,166,255,.16);border:1px solid rgba(127,166,255,.34)}
+.mini-auto{background:linear-gradient(90deg,#F5F7FB 0 50%,#09090A 50% 100%);border-color:#2A2B30}
+.mini-auto .mini-bar{background:linear-gradient(90deg,#FFFFFF 0 50%,#121316 50% 100%);border-bottom-color:#2A2B30}
+.mini-auto .mini-rail{background:linear-gradient(90deg,#FFFFFF 0 50%,#121316 50% 100%);border-right-color:#2A2B30}
+.mini-auto .mini-main i{background:linear-gradient(90deg,#E2E8F0 0 50%,rgba(255,255,255,.09) 50% 100%)}
+.mini-auto .mini-main i.mini-hero{background:linear-gradient(90deg,#DBEAFE 0 50%,rgba(127,166,255,.16) 50% 100%);border:1px solid rgba(127,166,255,.34)}
+
+/* ---------- 规范区 ---------- */
+.split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.split3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.sheet{padding:18px 20px;border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-card)}
+.sheet h3{margin:0;font-size:14px;font-weight:600;letter-spacing:-.01em}
+.hint{margin:6px 0 16px;color:var(--ink-3);font-size:12px;line-height:1.6}
+.ladder{display:grid;gap:8px}
+.layer{display:grid;grid-template-columns:132px minmax(0,1fr) 150px;align-items:center;gap:14px}
+.layer-name{font-size:12px;color:var(--ink-2)}
+.layer-bar{height:38px;border:1px solid var(--line);border-radius:8px}
+.layer-val{font-family:var(--mono);font-size:11.5px;color:var(--ink-3);text-align:right}
+table.tok{width:100%;border-collapse:collapse;font-size:12px}
+table.tok th{padding:0 10px 8px;color:var(--ink-3);font-size:11.5px;font-weight:600;text-align:left}
+table.tok td{padding:9px 10px;border-top:1px solid var(--line);color:var(--ink-2)}
+table.tok td:first-child{color:var(--ink)}
+table.tok td.num{font-family:var(--mono);font-size:11.5px;text-align:right;white-space:nowrap}
+table.tok td.ok{color:var(--ok)}
+.sw{display:inline-block;width:14px;height:14px;margin-right:8px;border:1px solid rgba(255,255,255,.16);border-radius:4px;vertical-align:-3px}
+.mono{font-family:var(--mono);font-size:11.5px}
+.comp-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.comp-label{margin:14px 0 8px;color:var(--ink-3);font-size:11.5px;font-weight:600}
+.field{display:flex;align-items:center;gap:8px;height:34px;padding:0 10px;border:1px solid var(--line-input);border-radius:10px;background:var(--raised);color:var(--ink-2);font-size:12px;width:230px}
+.field.focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(127,166,255,.18)}
+.field.disabled{border-color:var(--line);color:var(--ink-3);opacity:.6}
+.chip-row{display:flex;flex-wrap:wrap;gap:8px}
+.dot{display:inline-block;width:7px;height:7px;margin-right:7px;border-radius:999px;background:rgba(255,255,255,.22);vertical-align:1px}
+.dot.ok{background:var(--ok)} .dot.warn{background:var(--warn)} .dot.risk{background:var(--risk)} .dot.accent{background:var(--accent)}
+.contrast-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 18px}
+.contrast-row{display:flex;align-items:center;gap:4px;color:var(--ink-2);font-size:12px}
+.contrast-row strong{margin-left:auto;color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+.ab-card{color:var(--ink);display:grid;gap:14px;padding:18px 20px;border-radius:12px;border:1px solid var(--line);background:var(--surface)}
+.ab-tag{display:flex;align-items:center;gap:8px;color:var(--ink-3);font-size:11.5px;font-weight:600;letter-spacing:.04em}
+.ab-line{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px;border:1px solid var(--accent-line);border-radius:10px;background:var(--elevated)}
+.do{border-color:var(--ok-line)}
+.dont{border-color:var(--risk-line)}
+.mark{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:6px;font-size:11px;font-weight:700}
+.mark.y{background:var(--ok-soft);color:var(--ok)}
+.mark.n{background:var(--risk-soft);color:var(--risk)}
+.note-list{margin:10px 0 0;padding:0;list-style:none;display:grid;gap:9px}
+.note-list li{display:grid;grid-template-columns:16px minmax(0,1fr);gap:9px;color:var(--ink-2);font-size:12px;line-height:1.65}
+.note-list b{color:var(--ink);font-weight:600}
+.app-fit{width:100%;overflow:hidden}
+.theme-box{color:var(--ink);padding:13px 14px;border:1px solid var(--line);border-radius:10px;background:var(--canvas)}
+.theme-tag{margin-bottom:10px;color:var(--ink-3);font-size:11px;font-weight:600;letter-spacing:.06em}
+table.tok td .sw{margin-right:6px}
+</style>
+</head>
+<body>
+
+<header class="doc-head">
+  <div class="doc-kicker">SPARKII DESKTOP · THEME v2</div>
+  <h1>浅色与深色：同一套设计语言</h1>
+  <p class="doc-lead">两套主题共用一套语义变量，只有主按钮方向相反：浅色近黑、深色反白。同屏对照，布局与信息层级完全一致。取色参考本机 Orca 的实测 token（深色 <span style="font-family:var(--mono);font-size:12.5px;color:var(--ink-2)">#0a0a0a → #171717</span>、边框 7% 白；浅色白底 + <span style="font-family:var(--mono);font-size:12.5px;color:var(--ink-2)">#e5e5e5</span> 边），以及 Codex、Anti Gravity 的克制单色界面：不用发光、不用彩色渐变、不用大面积彩色底。</p>
+  <div class="doc-meta">
+    <span class="doc-chip"><b>布局</b> 未改动</span>
+    <span class="doc-chip"><b>主按钮</b> 已定：浅色近黑 / 深色反白</span>
+    <span class="doc-chip"><b>对比度</b> 两套均 ≥4.5:1</span>
+    <span class="doc-chip"><b>待你审批</b> 浅色这版</span>
+  </div>
+</header>
+
+<section class="spec">
+  <div class="spec-head">
+    <div class="spec-title">浅色首页 · 1280 × 800</div>
+    <div class="spec-meta">主按钮方案 A（近黑）· 蓝色只做链接、激活与状态</div>
+  </div>
+  <div class="app" data-theme="light">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">S</span><span class="brand-name">Sparkii</span><span class="top-title">工作台</span></div>
+      <div class="top-actions">
+        <button class="top-button">审批<span class="count">2</span></button>
+        <button class="top-button">通知</button>
+        <button class="top-button account" aria-label="账号"><span class="account-avatar">陈</span></button>
+        <div class="window-controls"><span>—</span><span>□</span><span>×</span></div>
+      </div>
+    </header>
+    <div class="shell">
+      <aside class="rail">
+        <div class="rail-label">智能体</div>
+        <nav class="agent-nav">
+          <button class="nav-item"><span class="nav-glyph">合</span>合同审核<span class="status-dot running"></span></button>
+          <button class="nav-item active"><span class="nav-glyph">标</span>标书写作<span class="status-dot running"></span></button>
+          <button class="nav-item"><span class="nav-glyph">讯</span>招标雷达<span class="status-dot queued"></span></button>
+          <button class="nav-item"><span class="nav-glyph">问</span>法规问答<span class="status-dot"></span></button>
+          <button class="nav-item"><span class="nav-glyph">通</span>通用助手<span class="status-dot"></span></button>
+        </nav>
+        <div class="rail-section"><span>会话历史</span><span class="rail-search">搜索</span></div>
+        <div class="history-group">
+          <div class="history-agent"><span class="tiny-dot"></span>合同审核</div>
+          <button class="history-item">供应商框架协议<span>风险复核 · 10:18</span></button>
+          <button class="history-item">采购合同 2026-031<span>已完成 · 昨天</span></button>
+        </div>
+        <div class="history-group">
+          <div class="history-agent"><span class="tiny-dot"></span>标书写作</div>
+          <button class="history-item active">智慧园区智能化项目<span>8/12 章定稿 · 10:24</span></button>
+          <button class="history-item">政务云迁移服务<span>待复核 · 昨天</span></button>
+        </div>
+        <div class="history-group">
+          <div class="history-agent"><span class="tiny-dot"></span>法规问答</div>
+          <button class="history-item">数据出境合规要求<span>周五</span></button>
+        </div>
+        <div class="rail-bottom">
+          <button class="nav-item"><span class="nav-glyph">审</span>审批中心<span class="count">2</span></button>
+          <button class="nav-item"><span class="nav-glyph">记</span>审计时间线</button>
+        </div>
+      </aside>
+      <main class="main-pad">
+        <div class="home-head">
+          <div class="greeting"><h1>上午好，陈晨</h1><p>12月1日，星期二 · 今天有 2 项待你处理</p></div>
+          <div class="head-actions">
+            <div class="search">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+              <span>搜索或输入命令…</span><span class="key">Ctrl K</span>
+            </div>
+            <button class="btn">＋ 新建工作</button>
+          </div>
+        </div>
+
+        <div class="focus-grid">
+          <section class="continue-card">
+            <div class="eyebrow"><span>↻</span>继续上次工作<span>·</span><span>标书写作</span></div>
+            <div class="continue-main">
+              <div><h2 class="continue-title">智慧园区智能化项目 · 投标文件</h2><p class="continue-meta">上次停在「3.2 总体架构」 · 项目工作区已自动保存</p></div>
+              <div class="continue-actions"><button class="btn small ghost">查看项目</button><button class="btn primary">继续写作 →</button></div>
+            </div>
+            <div class="continue-bottom">
+              <div class="progress-track"><div class="progress-fill" style="width:67%"></div></div>
+              <span class="progress-copy">8 / 12 章定稿</span><span class="saved">今天 10:24 更新</span>
+            </div>
+          </section>
+          <section class="card todo-card">
+            <div class="card-head"><span class="card-title">待你处理 <span class="count">2</span></span><button class="text-link">全部事项 →</button></div>
+            <div class="todo-list">
+              <button class="todo-item"><span class="todo-icon risk">审</span><span><span class="todo-name">允许导出「合同风险报告」</span><span class="todo-sub">合同审核 · 高风险操作</span></span><span class="todo-time">01:32</span></button>
+              <button class="todo-item"><span class="todo-icon">核</span><span><span class="todo-name">复核 3 项高风险发现</span><span class="todo-sub">供应商框架协议</span></span><span class="todo-time">去复核</span></button>
+            </div>
+          </section>
+        </div>
+
+        <div class="lower-grid">
+          <section class="card agents-card">
+            <div class="card-head"><span class="card-title">智能体</span><button class="text-link">管理智能体 →</button></div>
+            <div class="section-label">平台工作面</div>
+            <div class="platform-grid">
+              <button class="agent-tile"><span class="agent-plus">＋</span><div class="agent-top"><span class="agent-logo">合</span><span class="agent-name">合同审核</span></div><div class="agent-state">● 1 个任务运行中</div><div class="agent-desc">供应商框架协议</div></button>
+              <button class="agent-tile"><span class="agent-plus">＋</span><div class="agent-top"><span class="agent-logo">标</span><span class="agent-name">标书写作</span></div><div class="agent-state">● 2 个项目进行中</div><div class="agent-desc">1 个项目临近截标</div></button>
+              <button class="agent-tile"><span class="agent-plus">＋</span><div class="agent-top"><span class="agent-logo">讯</span><span class="agent-name">招标雷达</span></div><div class="agent-state" style="color:var(--warn)">● 1 个任务排队</div><div class="agent-desc">今日新增 3 条商机</div></button>
+            </div>
+            <div class="section-label">对话工作面</div>
+            <div class="chat-grid">
+              <button class="chat-tile"><span class="agent-logo">问</span><span class="chat-copy"><span class="agent-name">法规问答</span><span class="agent-desc">空闲 · 继续上次咨询</span></span></button>
+              <button class="chat-tile"><span class="agent-logo">通</span><span class="chat-copy"><span class="agent-name">通用助手</span><span class="agent-desc">空闲 · 发起新对话</span></span></button>
+            </div>
+          </section>
+          <section class="card recent-card">
+            <div class="card-head"><span class="card-title">最近会话</span><button class="text-link">查看全部 →</button></div>
+            <div class="recent-list">
+              <button class="recent-item"><span class="recent-icon">标</span><span><span class="recent-name">智慧园区智能化项目</span><span class="recent-meta"><span>标书写作</span><span>·</span><span>8/12 章定稿</span></span></span><span class="recent-time">10:24</span></button>
+              <button class="recent-item"><span class="recent-icon">合</span><span><span class="recent-name">供应商框架协议</span><span class="recent-meta"><span>合同审核</span><span>·</span><span>风险复核</span></span></span><span class="recent-time">10:18</span></button>
+              <button class="recent-item"><span class="recent-icon">讯</span><span><span class="recent-name">华东区智慧园区商机</span><span class="recent-meta"><span>招标雷达</span><span>·</span><span>3 条新公告</span></span></span><span class="recent-time">09:42</span></button>
+              <button class="recent-item"><span class="recent-icon">标</span><span><span class="recent-name">政务云迁移服务</span><span class="recent-meta"><span>标书写作</span><span>·</span><span>待复核</span></span></span><span class="recent-time">昨天</span></button>
+              <button class="recent-item"><span class="recent-icon">问</span><span><span class="recent-name">数据出境合规要求</span><span class="recent-meta"><span>法规问答</span><span>·</span><span>12 条消息</span></span></span><span class="recent-time">周五</span></button>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+    <footer class="statusbar"><span></span><div class="runtime"><span>文档解析空闲</span><strong>运行 2/4 · 1 排队 ›</strong></div></footer>
+  </div>
+</section>
+
+<section class="spec">
+  <div class="spec-head">
+    <div class="spec-title">深色首页 · 1280 × 800</div>
+    <div class="spec-meta">主按钮方案 A（反白）· 蓝色只做链接、激活与状态</div>
+  </div>
+  <div class="app" data-theme="dark">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">S</span><span class="brand-name">Sparkii</span><span class="top-title">工作台</span></div>
+      <div class="top-actions">
+        <button class="top-button">审批<span class="count">2</span></button>
+        <button class="top-button">通知</button>
+        <button class="top-button account" aria-label="账号"><span class="account-avatar">陈</span></button>
+        <div class="window-controls"><span>—</span><span>□</span><span>×</span></div>
+      </div>
+    </header>
+    <div class="shell">
+      <aside class="rail">
+        <div class="rail-label">智能体</div>
+        <nav class="agent-nav">
+          <button class="nav-item"><span class="nav-glyph">合</span>合同审核<span class="status-dot running"></span></button>
+          <button class="nav-item active"><span class="nav-glyph">标</span>标书写作<span class="status-dot running"></span></button>
+          <button class="nav-item"><span class="nav-glyph">讯</span>招标雷达<span class="status-dot queued"></span></button>
+          <button class="nav-item"><span class="nav-glyph">问</span>法规问答<span class="status-dot"></span></button>
+          <button class="nav-item"><span class="nav-glyph">通</span>通用助手<span class="status-dot"></span></button>
+        </nav>
+        <div class="rail-section"><span>会话历史</span><span class="rail-search">搜索</span></div>
+        <div class="history-group">
+          <div class="history-agent"><span class="tiny-dot"></span>合同审核</div>
+          <button class="history-item">供应商框架协议<span>风险复核 · 10:18</span></button>
+          <button class="history-item">采购合同 2026-031<span>已完成 · 昨天</span></button>
+        </div>
+        <div class="history-group">
+          <div class="history-agent"><span class="tiny-dot"></span>标书写作</div>
+          <button class="history-item active">智慧园区智能化项目<span>8/12 章定稿 · 10:24</span></button>
+          <button class="history-item">政务云迁移服务<span>待复核 · 昨天</span></button>
+        </div>
+        <div class="history-group">
+          <div class="history-agent"><span class="tiny-dot"></span>法规问答</div>
+          <button class="history-item">数据出境合规要求<span>周五</span></button>
+        </div>
+        <div class="rail-bottom">
+          <button class="nav-item"><span class="nav-glyph">审</span>审批中心<span class="count">2</span></button>
+          <button class="nav-item"><span class="nav-glyph">记</span>审计时间线</button>
+        </div>
+      </aside>
+      <main class="main-pad">
+        <div class="home-head">
+          <div class="greeting"><h1>上午好，陈晨</h1><p>12月1日，星期二 · 今天有 2 项待你处理</p></div>
+          <div class="head-actions">
+            <div class="search">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+              <span>搜索或输入命令…</span><span class="key">Ctrl K</span>
+            </div>
+            <button class="btn">＋ 新建工作</button>
+          </div>
+        </div>
+
+        <div class="focus-grid">
+          <section class="continue-card">
+            <div class="eyebrow"><span>↻</span>继续上次工作<span>·</span><span>标书写作</span></div>
+            <div class="continue-main">
+              <div><h2 class="continue-title">智慧园区智能化项目 · 投标文件</h2><p class="continue-meta">上次停在「3.2 总体架构」 · 项目工作区已自动保存</p></div>
+              <div class="continue-actions"><button class="btn small ghost">查看项目</button><button class="btn primary">继续写作 →</button></div>
+            </div>
+            <div class="continue-bottom">
+              <div class="progress-track"><div class="progress-fill" style="width:67%"></div></div>
+              <span class="progress-copy">8 / 12 章定稿</span><span class="saved">今天 10:24 更新</span>
+            </div>
+          </section>
+          <section class="card todo-card">
+            <div class="card-head"><span class="card-title">待你处理 <span class="count">2</span></span><button class="text-link">全部事项 →</button></div>
+            <div class="todo-list">
+              <button class="todo-item"><span class="todo-icon risk">审</span><span><span class="todo-name">允许导出「合同风险报告」</span><span class="todo-sub">合同审核 · 高风险操作</span></span><span class="todo-time">01:32</span></button>
+              <button class="todo-item"><span class="todo-icon">核</span><span><span class="todo-name">复核 3 项高风险发现</span><span class="todo-sub">供应商框架协议</span></span><span class="todo-time">去复核</span></button>
+            </div>
+          </section>
+        </div>
+
+        <div class="lower-grid">
+          <section class="card agents-card">
+            <div class="card-head"><span class="card-title">智能体</span><button class="text-link">管理智能体 →</button></div>
+            <div class="section-label">平台工作面</div>
+            <div class="platform-grid">
+              <button class="agent-tile"><span class="agent-plus">＋</span><div class="agent-top"><span class="agent-logo">合</span><span class="agent-name">合同审核</span></div><div class="agent-state">● 1 个任务运行中</div><div class="agent-desc">供应商框架协议</div></button>
+              <button class="agent-tile"><span class="agent-plus">＋</span><div class="agent-top"><span class="agent-logo">标</span><span class="agent-name">标书写作</span></div><div class="agent-state">● 2 个项目进行中</div><div class="agent-desc">1 个项目临近截标</div></button>
+              <button class="agent-tile"><span class="agent-plus">＋</span><div class="agent-top"><span class="agent-logo">讯</span><span class="agent-name">招标雷达</span></div><div class="agent-state" style="color:var(--warn)">● 1 个任务排队</div><div class="agent-desc">今日新增 3 条商机</div></button>
+            </div>
+            <div class="section-label">对话工作面</div>
+            <div class="chat-grid">
+              <button class="chat-tile"><span class="agent-logo">问</span><span class="chat-copy"><span class="agent-name">法规问答</span><span class="agent-desc">空闲 · 继续上次咨询</span></span></button>
+              <button class="chat-tile"><span class="agent-logo">通</span><span class="chat-copy"><span class="agent-name">通用助手</span><span class="agent-desc">空闲 · 发起新对话</span></span></button>
+            </div>
+          </section>
+          <section class="card recent-card">
+            <div class="card-head"><span class="card-title">最近会话</span><button class="text-link">查看全部 →</button></div>
+            <div class="recent-list">
+              <button class="recent-item"><span class="recent-icon">标</span><span><span class="recent-name">智慧园区智能化项目</span><span class="recent-meta"><span>标书写作</span><span>·</span><span>8/12 章定稿</span></span></span><span class="recent-time">10:24</span></button>
+              <button class="recent-item"><span class="recent-icon">合</span><span><span class="recent-name">供应商框架协议</span><span class="recent-meta"><span>合同审核</span><span>·</span><span>风险复核</span></span></span><span class="recent-time">10:18</span></button>
+              <button class="recent-item"><span class="recent-icon">讯</span><span><span class="recent-name">华东区智慧园区商机</span><span class="recent-meta"><span>招标雷达</span><span>·</span><span>3 条新公告</span></span></span><span class="recent-time">09:42</span></button>
+              <button class="recent-item"><span class="recent-icon">标</span><span><span class="recent-name">政务云迁移服务</span><span class="recent-meta"><span>标书写作</span><span>·</span><span>待复核</span></span></span><span class="recent-time">昨天</span></button>
+              <button class="recent-item"><span class="recent-icon">问</span><span><span class="recent-name">数据出境合规要求</span><span class="recent-meta"><span>法规问答</span><span>·</span><span>12 条消息</span></span></span><span class="recent-time">周五</span></button>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+    <footer class="statusbar"><span></span><div class="runtime"><span>文档解析空闲</span><strong>运行 2/4 · 1 排队 ›</strong></div></footer>
+  </div>
+</section>
+
+<section class="spec">
+  <div class="spec-head">
+    <div class="spec-title">浅色标书项目列表 · 1280 × 900</div>
+    <div class="spec-meta">表面靠白 + 描边分层 · 悬停只抬一层 · 分段进度条 6px</div>
+  </div>
+  <div class="app tall" data-theme="light">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">S</span><span class="brand-name">Sparkii</span><span class="top-title">标书写作</span></div>
+      <div class="top-actions">
+        <button class="top-button">审批<span class="count">2</span></button>
+        <button class="top-button">通知</button>
+        <button class="top-button account" aria-label="账号"><span class="account-avatar">陈</span></button>
+        <div class="window-controls"><span>—</span><span>□</span><span>×</span></div>
+      </div>
+    </header>
+    <div class="shell">
+      <aside class="rail">
+        <div class="rail-label">智能体</div>
+        <nav class="agent-nav">
+          <button class="nav-item"><span class="nav-glyph">合</span>合同审核<span class="status-dot running"></span></button>
+          <button class="nav-item active"><span class="nav-glyph">标</span>标书写作<span class="status-dot running"></span></button>
+          <button class="nav-item"><span class="nav-glyph">讯</span>招标雷达<span class="status-dot queued"></span></button>
+          <button class="nav-item"><span class="nav-glyph">问</span>法规问答<span class="status-dot"></span></button>
+          <button class="nav-item"><span class="nav-glyph">通</span>通用助手<span class="status-dot"></span></button>
+        </nav>
+        <div class="rail-section"><span>会话历史</span><span class="rail-search">搜索</span></div>
+        <div class="history-group">
+          <div class="history-agent"><span class="tiny-dot"></span>标书写作</div>
+          <button class="history-item active">智慧园区智能化项目<span>8/12 章定稿 · 10:24</span></button>
+          <button class="history-item">政务云迁移服务<span>待复核 · 昨天</span></button>
+          <button class="history-item">数据中心运维项目<span>已导出 · 11月30日</span></button>
+        </div>
+        <div class="rail-bottom">
+          <button class="nav-item"><span class="nav-glyph">审</span>审批中心<span class="count">2</span></button>
+          <button class="nav-item"><span class="nav-glyph">记</span>审计时间线</button>
+        </div>
+      </aside>
+      <main class="bid-pad">
+        <div class="page-head">
+          <div><h1 class="page-title">我的标书项目</h1><p class="page-subtitle">4 个项目 · 2 个编制中 · 1 个 7 天内截标</p></div>
+          <button class="btn primary">＋ 新建项目</button>
+        </div>
+        <div class="toolbar">
+          <label class="search wide"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><span>搜索项目名 / 甲方 / 编号</span></label>
+          <div class="filters"><button class="filter">全部</button><button class="filter">准备中</button><button class="filter active">编制中</button><button class="filter">待复核</button><button class="filter">已导出</button></div>
+          <button class="sort">最近更新 ⌄</button>
+          <div class="view-switch"><button class="view-button active">☰</button><button class="view-button">▦</button></div>
+        </div>
+        <div class="result-line"><span><strong>全部项目</strong> · 优先显示最近更新的在前</span><span>1 项待补需求超过 5 条</span></div>
+        <div class="list-labels"><span>项目 / 工作区</span><span>章节进度</span><span>需求响应</span><span style="text-align:right">下一步</span></div>
+        <div class="project-list">
+          <article class="project-row">
+            <div class="project-main">
+              <div class="project-heading"><button class="project-name">智慧园区智能化项目 · 投标文件</button><span class="badge accent">编制中</span></div>
+              <div class="project-meta"><span>华辰置业</span><span>·</span><span>HC-2026-041</span><span>·</span><span class="deadline">12月05日截标 · 剩4天</span></div>
+              <div class="workspace"><span>D:\Sparkii\bid-writing\glow-fox-k7m</span><button>打开工作区</button></div>
+            </div>
+            <div>
+              <div class="metric-head"><span class="metric-label">章节定稿</span><span class="metric-value">8<small> / 12 章</small></span></div>
+              <div class="chapter-bar"><span class="seg-done" style="flex:8"></span><span class="seg-editing" style="flex:2"></span><span class="seg-review" style="flex:1"></span><span class="seg-todo" style="flex:1"></span></div>
+              <div class="metric-sub"><span>2 写作中 · 1 待复核</span><span>v6</span></div>
+            </div>
+            <div>
+              <div class="metric-head"><span class="metric-label">需求响应</span><span class="metric-value">88<small>%</small></span></div>
+              <div class="response-track"><div class="response-fill" style="width:88%"></div></div>
+              <div class="metric-sub"><span>42 / 48 条</span><span class="response-alert">6 条待补</span></div>
+            </div>
+            <div>
+              <div class="project-actions"><button class="btn small ghost">进度</button><button class="btn small ghost">导出</button><button class="btn small primary">继续写作 →</button></div>
+              <div class="updated" style="margin-top:10px">今天 10:24 更新</div>
+            </div>
+          </article>
+          <article class="project-row">
+            <div class="project-main">
+              <div class="project-heading"><button class="project-name">政务云迁移服务 · 技术标</button><span class="badge warn">待复核</span></div>
+              <div class="project-meta"><span>市政数据局</span><span>·</span><span>ZW-2026-118</span><span>·</span><span class="deadline">12月12日截标 · 剩11天</span></div>
+              <div class="workspace"><span>D:\Sparkii\bid-writing\calm-river-p2q</span><button>打开工作区</button></div>
+            </div>
+            <div>
+              <div class="metric-head"><span class="metric-label">章节定稿</span><span class="metric-value">10<small> / 12 章</small></span></div>
+              <div class="chapter-bar"><span class="seg-done" style="flex:10"></span><span class="seg-review" style="flex:2"></span></div>
+              <div class="metric-sub"><span>2 章待复核</span><span>v9</span></div>
+            </div>
+            <div>
+              <div class="metric-head"><span class="metric-label">需求响应</span><span class="metric-value">100<small>%</small></span></div>
+              <div class="response-track"><div class="response-fill ok" style="width:100%"></div></div>
+              <div class="metric-sub"><span>48 / 48 条</span><span>全部有证据</span></div>
+            </div>
+            <div>
+              <div class="project-actions"><button class="btn small ghost">进度</button><button class="btn small ghost">导出</button><button class="btn small primary">打开复核 →</button></div>
+              <div class="updated" style="margin-top:10px">昨天 17:42 更新</div>
+            </div>
+          </article>
+          <article class="project-row">
+            <div class="project-main">
+              <div class="project-heading"><button class="project-name">校园网络改造服务 · 投标文件</button><span class="badge neutral">准备中</span></div>
+              <div class="project-meta"><span>启明大学</span><span>·</span><span>QM-2026-073</span><span>·</span><span class="deadline normal">12月18日截标 · 剩17天</span></div>
+              <div class="workspace"><span>D:\Sparkii\bid-writing\quiet-oak-m8c</span><button>打开工作区</button></div>
+            </div>
+            <div>
+              <div class="metric-head"><span class="metric-label">章节定稿</span><span class="metric-value">0<small> / 0 章</small></span></div>
+              <div class="chapter-bar"><span class="seg-todo" style="flex:1"></span></div>
+              <div class="metric-sub"><span>大纲尚未生成</span><span>v1</span></div>
+            </div>
+            <div>
+              <div class="response-empty">开始写作后可核对<br />已添加 4 份资料</div>
+            </div>
+            <div>
+              <div class="project-actions"><button class="btn small ghost">项目设置</button><button class="btn small primary">完善资料 →</button></div>
+              <div class="updated" style="margin-top:10px">11月29日 14:08 更新</div>
+            </div>
+          </article>
+          <article class="project-row">
+            <div class="project-main">
+              <div class="project-heading"><button class="project-name">数据中心运维项目 · 投标文件</button><span class="badge ok">已导出</span></div>
+              <div class="project-meta"><span>远景科技</span><span>·</span><span>YJ-2026-092</span><span>·</span><span class="deadline normal">已于11月30日截标</span></div>
+              <div class="workspace"><span>D:\Sparkii\bid-writing\blue-pine-r4d</span><button>打开工作区</button></div>
+            </div>
+            <div>
+              <div class="metric-head"><span class="metric-label">章节定稿</span><span class="metric-value">12<small> / 12 章</small></span></div>
+              <div class="chapter-bar"><span class="seg-done" style="flex:12"></span></div>
+              <div class="metric-sub"><span>全部定稿</span><span>v8</span></div>
+            </div>
+            <div>
+              <div class="metric-head"><span class="metric-label">需求响应</span><span class="metric-value">100<small>%</small></span></div>
+              <div class="response-track"><div class="response-fill ok" style="width:100%"></div></div>
+              <div class="metric-sub"><span>52 / 52 条</span><span>全部有证据</span></div>
+            </div>
+            <div>
+              <div class="project-actions"><button class="btn small ghost">进度</button><button class="btn small ghost">继续编辑</button><button class="btn small">再次导出</button></div>
+              <div class="updated" style="margin-top:10px">11月30日 09:16 导出</div>
+            </div>
+          </article>
+        </div>
+      </main>
+    </div>
+    <footer class="statusbar"><span></span><div class="runtime"><span>4 份资料已索引</span><strong>运行 2/4 · 1 排队 ›</strong></div></footer>
+  </div>
+</section>
+
+<section class="spec">
+  <div class="spec-head">
+    <div class="spec-title">深色标书项目列表 · 1280 × 900</div>
+    <div class="spec-meta">四态徽标改为描边色块 · 分段进度条降到 6px · 行 hover 只抬一层</div>
+  </div>
+  <div class="app tall" data-theme="dark">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">S</span><span class="brand-name">Sparkii</span><span class="top-title">标书写作</span></div>
+      <div class="top-actions">
+        <button class="top-button">审批<span class="count">2</span></button>
+        <button class="top-button">通知</button>
+        <button class="top-button account" aria-label="账号"><span class="account-avatar">陈</span></button>
+        <div class="window-controls"><span>—</span><span>□</span><span>×</span></div>
+      </div>
+    </header>
+    <div class="shell">
+      <aside class="rail">
+        <div class="rail-label">智能体</div>
+        <nav class="agent-nav">
+          <button class="nav-item"><span class="nav-glyph">合</span>合同审核<span class="status-dot running"></span></button>
+          <button class="nav-item active"><span class="nav-glyph">标</span>标书写作<span class="status-dot running"></span></button>
+          <button class="nav-item"><span class="nav-glyph">讯</span>招标雷达<span class="status-dot queued"></span></button>
+          <button class="nav-item"><span class="nav-glyph">问</span>法规问答<span class="status-dot"></span></button>
+          <button class="nav-item"><span class="nav-glyph">通</span>通用助手<span class="status-dot"></span></button>
+        </nav>
+        <div class="rail-section"><span>会话历史</span><span class="rail-search">搜索</span></div>
+        <div class="history-group">
+          <div class="history-agent"><span class="tiny-dot"></span>标书写作</div>
+          <button class="history-item active">智慧园区智能化项目<span>8/12 章定稿 · 10:24</span></button>
+          <button class="history-item">政务云迁移服务<span>待复核 · 昨天</span></button>
+          <button class="history-item">数据中心运维项目<span>已导出 · 11月30日</span></button>
+        </div>
+        <div class="rail-bottom">
+          <button class="nav-item"><span class="nav-glyph">审</span>审批中心<span class="count">2</span></button>
+          <button class="nav-item"><span class="nav-glyph">记</span>审计时间线</button>
+        </div>
+      </aside>
+      <main class="bid-pad">
+        <div class="page-head">
+          <div><h1 class="page-title">我的标书项目</h1><p class="page-subtitle">4 个项目 · 2 个编制中 · 1 个 7 天内截标</p></div>
+          <button class="btn primary">＋ 新建项目</button>
+        </div>
+        <div class="toolbar">
+          <label class="search wide"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><span>搜索项目名 / 甲方 / 编号</span></label>
+          <div class="filters"><button class="filter">全部</button><button class="filter">准备中</button><button class="filter active">编制中</button><button class="filter">待复核</button><button class="filter">已导出</button></div>
+          <button class="sort">最近更新 ⌄</button>
+          <div class="view-switch"><button class="view-button active">☰</button><button class="view-button">▦</button></div>
+        </div>
+        <div class="result-line"><span><strong>全部项目</strong> · 优先显示最近更新的在前</span><span>1 项待补需求超过 5 条</span></div>
+        <div class="list-labels"><span>项目 / 工作区</span><span>章节进度</span><span>需求响应</span><span style="text-align:right">下一步</span></div>
+        <div class="project-list">
+          <article class="project-row">
+            <div class="project-main">
+              <div class="project-heading"><button class="project-name">智慧园区智能化项目 · 投标文件</button><span class="badge accent">编制中</span></div>
+              <div class="project-meta"><span>华辰置业</span><span>·</span><span>HC-2026-041</span><span>·</span><span class="deadline">12月05日截标 · 剩4天</span></div>
+              <div class="workspace"><span>D:\Sparkii\bid-writing\glow-fox-k7m</span><button>打开工作区</button></div>
+            </div>
+            <div>
+              <div class="metric-head"><span class="metric-label">章节定稿</span><span class="metric-value">8<small> / 12 章</small></span></div>
+              <div class="chapter-bar"><span class="seg-done" style="flex:8"></span><span class="seg-editing" style="flex:2"></span><span class="seg-review" style="flex:1"></span><span class="seg-todo" style="flex:1"></span></div>
+              <div class="metric-sub"><span>2 写作中 · 1 待复核</span><span>v6</span></div>
+            </div>
+            <div>
+              <div class="metric-head"><span class="metric-label">需求响应</span><span class="metric-value">88<small>%</small></span></div>
+              <div class="response-track"><div class="response-fill" style="width:88%"></div></div>
+              <div class="metric-sub"><span>42 / 48 条</span><span class="response-alert">6 条待补</span></div>
+            </div>
+            <div>
+              <div class="project-actions"><button class="btn small ghost">进度</button><button class="btn small ghost">导出</button><button class="btn small primary">继续写作 →</button></div>
+              <div class="updated" style="margin-top:10px">今天 10:24 更新</div>
+            </div>
+          </article>
+          <article class="project-row">
+            <div class="project-main">
+              <div class="project-heading"><button class="project-name">政务云迁移服务 · 技术标</button><span class="badge warn">待复核</span></div>
+              <div class="project-meta"><span>市政数据局</span><span>·</span><span>ZW-2026-118</span><span>·</span><span class="deadline">12月12日截标 · 剩11天</span></div>
+              <div class="workspace"><span>D:\Sparkii\bid-writing\calm-river-p2q</span><button>打开工作区</button></div>
+            </div>
+            <div>
+              <div class="metric-head"><span class="metric-label">章节定稿</span><span class="metric-value">10<small> / 12 章</small></span></div>
+              <div class="chapter-bar"><span class="seg-done" style="flex:10"></span><span class="seg-review" style="flex:2"></span></div>
+              <div class="metric-sub"><span>2 章待复核</span><span>v9</span></div>
+            </div>
+            <div>
+              <div class="metric-head"><span class="metric-label">需求响应</span><span class="metric-value">100<small>%</small></span></div>
+              <div class="response-track"><div class="response-fill ok" style="width:100%"></div></div>
+              <div class="metric-sub"><span>48 / 48 条</span><span>全部有证据</span></div>
+            </div>
+            <div>
+              <div class="project-actions"><button class="btn small ghost">进度</button><button class="btn small ghost">导出</button><button class="btn small primary">打开复核 →</button></div>
+              <div class="updated" style="margin-top:10px">昨天 17:42 更新</div>
+            </div>
+          </article>
+          <article class="project-row">
+            <div class="project-main">
+              <div class="project-heading"><button class="project-name">校园网络改造服务 · 投标文件</button><span class="badge neutral">准备中</span></div>
+              <div class="project-meta"><span>启明大学</span><span>·</span><span>QM-2026-073</span><span>·</span><span class="deadline normal">12月18日截标 · 剩17天</span></div>
+              <div class="workspace"><span>D:\Sparkii\bid-writing\quiet-oak-m8c</span><button>打开工作区</button></div>
+            </div>
+            <div>
+              <div class="metric-head"><span class="metric-label">章节定稿</span><span class="metric-value">0<small> / 0 章</small></span></div>
+              <div class="chapter-bar"><span class="seg-todo" style="flex:1"></span></div>
+              <div class="metric-sub"><span>大纲尚未生成</span><span>v1</span></div>
+            </div>
+            <div>
+              <div class="response-empty">开始写作后可核对<br />已添加 4 份资料</div>
+            </div>
+            <div>
+              <div class="project-actions"><button class="btn small ghost">项目设置</button><button class="btn small primary">完善资料 →</button></div>
+              <div class="updated" style="margin-top:10px">11月29日 14:08 更新</div>
+            </div>
+          </article>
+          <article class="project-row">
+            <div class="project-main">
+              <div class="project-heading"><button class="project-name">数据中心运维项目 · 投标文件</button><span class="badge ok">已导出</span></div>
+              <div class="project-meta"><span>远景科技</span><span>·</span><span>YJ-2026-092</span><span>·</span><span class="deadline normal">已于11月30日截标</span></div>
+              <div class="workspace"><span>D:\Sparkii\bid-writing\blue-pine-r4d</span><button>打开工作区</button></div>
+            </div>
+            <div>
+              <div class="metric-head"><span class="metric-label">章节定稿</span><span class="metric-value">12<small> / 12 章</small></span></div>
+              <div class="chapter-bar"><span class="seg-done" style="flex:12"></span></div>
+              <div class="metric-sub"><span>全部定稿</span><span>v8</span></div>
+            </div>
+            <div>
+              <div class="metric-head"><span class="metric-label">需求响应</span><span class="metric-value">100<small>%</small></span></div>
+              <div class="response-track"><div class="response-fill ok" style="width:100%"></div></div>
+              <div class="metric-sub"><span>52 / 52 条</span><span>全部有证据</span></div>
+            </div>
+            <div>
+              <div class="project-actions"><button class="btn small ghost">进度</button><button class="btn small ghost">继续编辑</button><button class="btn small">再次导出</button></div>
+              <div class="updated" style="margin-top:10px">11月30日 09:16 导出</div>
+            </div>
+          </article>
+        </div>
+      </main>
+    </div>
+    <footer class="statusbar"><span></span><div class="runtime"><span>4 份资料已索引</span><strong>运行 2/4 · 1 排队 ›</strong></div></footer>
+  </div>
+</section>
+
+<section class="spec">
+  <div class="spec-head">
+    <div class="spec-title">浅色账号抽屉 · 1280 × 800</div>
+    <div class="spec-meta">抽屉纯白 + 阴影 + 12% 边 · 遮罩 32% 深色</div>
+  </div>
+  <div class="app" data-theme="light">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">S</span><span class="brand-name">Sparkii</span><span class="top-title">工作台</span></div>
+      <div class="top-actions">
+        <button class="top-button">审批<span class="count">2</span></button>
+        <button class="top-button">通知</button>
+        <button class="top-button account on" aria-label="账号"><span class="account-avatar">陈</span></button>
+        <div class="window-controls"><span>—</span><span>□</span><span>×</span></div>
+      </div>
+    </header>
+    <div class="shell">
+      <aside class="rail">
+        <div class="rail-label">智能体</div>
+        <nav class="agent-nav">
+          <button class="nav-item"><span class="nav-glyph">合</span>合同审核<span class="status-dot running"></span></button>
+          <button class="nav-item active"><span class="nav-glyph">标</span>标书写作<span class="status-dot running"></span></button>
+          <button class="nav-item"><span class="nav-glyph">讯</span>招标雷达<span class="status-dot queued"></span></button>
+          <button class="nav-item"><span class="nav-glyph">问</span>法规问答<span class="status-dot"></span></button>
+          <button class="nav-item"><span class="nav-glyph">通</span>通用助手<span class="status-dot"></span></button>
+        </nav>
+        <div class="rail-section"><span>会话历史</span><span class="rail-search">搜索</span></div>
+        <div class="history-group">
+          <div class="history-agent"><span class="tiny-dot"></span>标书写作</div>
+          <button class="history-item active">智慧园区智能化项目<span>8/12 章定稿 · 10:24</span></button>
+          <button class="history-item">政务云迁移服务<span>待复核 · 昨天</span></button>
+        </div>
+        <div class="rail-bottom">
+          <button class="nav-item"><span class="nav-glyph">审</span>审批中心<span class="count">2</span></button>
+          <button class="nav-item"><span class="nav-glyph">记</span>审计时间线</button>
+        </div>
+      </aside>
+      <main class="main-pad">
+        <div class="ghost-title">上午好，陈晨</div><div class="ghost-sub">12月1日，星期二 · 从上次进度继续</div>
+        <div class="ghost-grid"><div class="ghost-card accent"></div><div class="ghost-card"></div></div>
+        <div class="ghost-grid" style="margin-top:16px"><div class="ghost-card" style="height:330px"></div><div class="ghost-card" style="height:330px"></div></div>
+      </main>
+    </div>
+    <footer class="statusbar"><span></span><div class="runtime"><span>文档解析空闲</span><strong>运行 2/4 · 1 排队 ›</strong></div></footer>
+    <div class="mask" aria-hidden="true"></div>
+    <aside class="drawer" aria-label="账号中心">
+      <div class="drawer-head"><span class="drawer-title">账号</span><button class="drawer-close" aria-label="关闭">×</button></div>
+      <div class="drawer-body">
+        <div class="drawer-label">本机身份</div>
+        <div>
+          <div class="identity-card"><span class="identity-avatar">陈</span><span><span class="identity-name">陈晨</span><span class="identity-meta" style="display:block">审核员 · Desktop 本机账号</span></span></div>
+          <div class="identity-actions"><button>修改密码</button><button>导出审计记录</button></div>
+        </div>
+        <div class="drawer-label">平台连接</div>
+        <div class="connection-card">
+          <div class="connection-head"><span class="service-logo">RAG</span><span class="service-copy"><span class="service-name">SparkiiRAG</span><span class="service-sub">rag.company.example · 自动刷新至 18:24</span></span><span class="badge ok">已连接</span></div>
+          <div class="connection-details">
+            <div class="detail-row"><span>登录账号</span><span>chen.chen@company.com</span></div>
+            <div class="detail-row"><span>组织 / 租户</span><span>华辰集团 · production</span></div>
+            <div class="detail-row"><span>授权范围</span><span>检索 · 打开原文</span></div>
+          </div>
+          <div class="connection-actions"><button class="btn small">刷新状态</button><button class="btn small">重新登录</button><button class="text-link wide" style="height:30px">管理知识库配置</button><button class="btn small danger wide">断开连接（需确认）</button></div>
+        </div>
+        <div class="drawer-label">应用设置</div>
+        <div class="settings-list">
+          <button class="settings-row"><span>外观与显示</span><span>浅色 ›</span></button>
+          <button class="settings-row"><span>系统设置</span><span>模型 · 隐私 · 运行 ›</span></button>
+        </div>
+        <div class="security-note">凭据保存在主进程安全存储，智能体不可读取。信任状态由账号、审计与异常提示承载，不再写进顶栏。</div>
+      </div>
+      <div class="drawer-foot">本机运行 · 审计已开启</div>
+    </aside>
+  </div>
+</section>
+
+<section class="spec">
+  <div class="spec-head">
+    <div class="spec-title">深色账号抽屉 · 1280 × 800</div>
+    <div class="spec-meta">抽屉升到 elevated 层 · 遮罩加深到 55% 黑 · 本机身份用反白头像块</div>
+  </div>
+  <div class="app" data-theme="dark">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">S</span><span class="brand-name">Sparkii</span><span class="top-title">工作台</span></div>
+      <div class="top-actions">
+        <button class="top-button">审批<span class="count">2</span></button>
+        <button class="top-button">通知</button>
+        <button class="top-button account on" aria-label="账号"><span class="account-avatar">陈</span></button>
+        <div class="window-controls"><span>—</span><span>□</span><span>×</span></div>
+      </div>
+    </header>
+    <div class="shell">
+      <aside class="rail">
+        <div class="rail-label">智能体</div>
+        <nav class="agent-nav">
+          <button class="nav-item"><span class="nav-glyph">合</span>合同审核<span class="status-dot running"></span></button>
+          <button class="nav-item active"><span class="nav-glyph">标</span>标书写作<span class="status-dot running"></span></button>
+          <button class="nav-item"><span class="nav-glyph">讯</span>招标雷达<span class="status-dot queued"></span></button>
+          <button class="nav-item"><span class="nav-glyph">问</span>法规问答<span class="status-dot"></span></button>
+          <button class="nav-item"><span class="nav-glyph">通</span>通用助手<span class="status-dot"></span></button>
+        </nav>
+        <div class="rail-section"><span>会话历史</span><span class="rail-search">搜索</span></div>
+        <div class="history-group">
+          <div class="history-agent"><span class="tiny-dot"></span>标书写作</div>
+          <button class="history-item active">智慧园区智能化项目<span>8/12 章定稿 · 10:24</span></button>
+          <button class="history-item">政务云迁移服务<span>待复核 · 昨天</span></button>
+        </div>
+        <div class="rail-bottom">
+          <button class="nav-item"><span class="nav-glyph">审</span>审批中心<span class="count">2</span></button>
+          <button class="nav-item"><span class="nav-glyph">记</span>审计时间线</button>
+        </div>
+      </aside>
+      <main class="main-pad">
+        <div class="ghost-title">上午好，陈晨</div><div class="ghost-sub">12月1日，星期二 · 从上次进度继续</div>
+        <div class="ghost-grid"><div class="ghost-card accent"></div><div class="ghost-card"></div></div>
+        <div class="ghost-grid" style="margin-top:16px"><div class="ghost-card" style="height:330px"></div><div class="ghost-card" style="height:330px"></div></div>
+      </main>
+    </div>
+    <footer class="statusbar"><span></span><div class="runtime"><span>文档解析空闲</span><strong>运行 2/4 · 1 排队 ›</strong></div></footer>
+    <div class="mask" aria-hidden="true"></div>
+    <aside class="drawer" aria-label="账号中心">
+      <div class="drawer-head"><span class="drawer-title">账号</span><button class="drawer-close" aria-label="关闭">×</button></div>
+      <div class="drawer-body">
+        <div class="drawer-label">本机身份</div>
+        <div>
+          <div class="identity-card"><span class="identity-avatar">陈</span><span><span class="identity-name">陈晨</span><span class="identity-meta" style="display:block">审核员 · Desktop 本机账号</span></span></div>
+          <div class="identity-actions"><button>修改密码</button><button>导出审计记录</button></div>
+        </div>
+        <div class="drawer-label">平台连接</div>
+        <div class="connection-card">
+          <div class="connection-head"><span class="service-logo">RAG</span><span class="service-copy"><span class="service-name">SparkiiRAG</span><span class="service-sub">rag.company.example · 自动刷新至 18:24</span></span><span class="badge ok">已连接</span></div>
+          <div class="connection-details">
+            <div class="detail-row"><span>登录账号</span><span>chen.chen@company.com</span></div>
+            <div class="detail-row"><span>组织 / 租户</span><span>华辰集团 · production</span></div>
+            <div class="detail-row"><span>授权范围</span><span>检索 · 打开原文</span></div>
+          </div>
+          <div class="connection-actions"><button class="btn small">刷新状态</button><button class="btn small">重新登录</button><button class="text-link wide" style="height:30px">管理知识库配置</button><button class="btn small danger wide">断开连接（需确认）</button></div>
+        </div>
+        <div class="drawer-label">应用设置</div>
+        <div class="settings-list">
+          <button class="settings-row"><span>外观与显示</span><span>深色 ›</span></button>
+          <button class="settings-row"><span>系统设置</span><span>模型 · 隐私 · 运行 ›</span></button>
+        </div>
+        <div class="security-note">凭据保存在主进程安全存储，智能体不可读取。信任状态由账号、审计与异常提示承载，不再写进顶栏。</div>
+      </div>
+      <div class="drawer-foot">本机运行 · 审计已开启</div>
+    </aside>
+  </div>
+</section>
+
+<section class="spec">
+  <div class="spec-head">
+    <div class="spec-title">浅色设置 · 外观（显示分组）· 1280 × 800</div>
+    <div class="spec-meta">顶栏不再放主题切换 · 三张 mini 预览先看效果再选</div>
+  </div>
+  <div class="app" data-theme="light">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">S</span><span class="brand-name">Sparkii</span><span class="top-title">设置</span></div>
+      <div class="top-actions">
+        <button class="top-button">审批<span class="count">2</span></button>
+        <button class="top-button">通知</button>
+        <button class="top-button account" aria-label="账号"><span class="account-avatar">陈</span></button>
+        <div class="window-controls"><span>—</span><span>□</span><span>×</span></div>
+      </div>
+    </header>
+    <div class="set-body">
+      <aside class="set-nav">
+        <div class="set-group">模型与知识</div>
+        <button class="set-item">大模型连接</button><button class="set-item">知识库</button><button class="set-item">记忆</button><button class="set-item">文档解析</button>
+        <div class="set-group">运行</div>
+        <button class="set-item">智能体与运行</button><button class="set-item">技能</button><button class="set-item">外部服务</button>
+        <div class="set-group">记录与更新</div>
+        <button class="set-item">审计</button><button class="set-item">软件更新</button>
+        <div class="set-group">偏好与关于</div>
+        <button class="set-item active">外观</button><button class="set-item">关于</button>
+      </aside>
+      <main class="set-main">
+        <div class="set-head"><h1>外观</h1><p>立即生效，并记住你的选择。顶栏不再放主题切换。</p></div>
+        <section class="set-section">
+          <div class="set-section-title">显示</div>
+          <div class="set-row"><div><div class="set-label">主题</div><div class="set-desc">跟随系统时，随操作系统的浅色 / 深色切换自动变化。</div></div><div class="seg-choice"><button class="seg-btn active">浅色</button><button class="seg-btn">深色</button><button class="seg-btn">跟随系统</button></div></div>
+          <div class="preview-grid">
+            <button class="preview-card active"><div class="mini"><span class="mini-bar"></span><div class="mini-body"><span class="mini-rail"></span><span class="mini-main"><i class="mini-hero"></i><i></i><i></i><i></i></span></div></div><span class="preview-label">浅色<span>当前</span></span></button>
+            <button class="preview-card"><div class="mini mini-dark"><span class="mini-bar"></span><div class="mini-body"><span class="mini-rail"></span><span class="mini-main"><i class="mini-hero"></i><i></i><i></i><i></i></span></div></div><span class="preview-label">深色<span>可选</span></span></button>
+            <button class="preview-card"><div class="mini mini-auto"><span class="mini-bar"></span><div class="mini-body"><span class="mini-rail"></span><span class="mini-main"><i class="mini-hero"></i><i></i><i></i><i></i></span></div></div><span class="preview-label">跟随系统<span>随操作系统</span></span></button>
+          </div>
+        </section>
+        <section class="set-section">
+          <div class="set-section-title">深色对比度实测（WCAG AA）</div>
+          <div class="contrast-list"><div class="contrast-row"><span class="dot ok"></span>正文 <strong>18.11:1</strong></div><div class="contrast-row"><span class="dot ok"></span>次级文字 <strong>7.65:1</strong></div><div class="contrast-row"><span class="dot ok"></span>弱化文字 <strong>5.46:1</strong></div><div class="contrast-row"><span class="dot ok"></span>链接 / 激活 <strong>5.17:1</strong></div><div class="contrast-row"><span class="dot ok"></span>主按钮白字 <strong>17.77:1</strong></div></div>
+        </section>
+      </main>
+    </div>
+    <footer class="statusbar"><span></span><div class="runtime"><span>文档解析空闲</span><strong>运行 2/4 · 1 排队 ›</strong></div></footer>
+  </div>
+</section>
+
+<section class="spec">
+  <div class="spec-head">
+    <div class="spec-title">深色设置 · 外观（显示分组）· 1280 × 800</div>
+    <div class="spec-meta">顶栏不再放主题切换 · 三张 mini 预览先看效果再选</div>
+  </div>
+  <div class="app" data-theme="dark">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">S</span><span class="brand-name">Sparkii</span><span class="top-title">设置</span></div>
+      <div class="top-actions">
+        <button class="top-button">审批<span class="count">2</span></button>
+        <button class="top-button">通知</button>
+        <button class="top-button account" aria-label="账号"><span class="account-avatar">陈</span></button>
+        <div class="window-controls"><span>—</span><span>□</span><span>×</span></div>
+      </div>
+    </header>
+    <div class="set-body">
+      <aside class="set-nav">
+        <div class="set-group">模型与知识</div>
+        <button class="set-item">大模型连接</button><button class="set-item">知识库</button><button class="set-item">记忆</button><button class="set-item">文档解析</button>
+        <div class="set-group">运行</div>
+        <button class="set-item">智能体与运行</button><button class="set-item">技能</button><button class="set-item">外部服务</button>
+        <div class="set-group">记录与更新</div>
+        <button class="set-item">审计</button><button class="set-item">软件更新</button>
+        <div class="set-group">偏好与关于</div>
+        <button class="set-item active">外观</button><button class="set-item">关于</button>
+      </aside>
+      <main class="set-main">
+        <div class="set-head"><h1>外观</h1><p>立即生效，并记住你的选择。顶栏不再放主题切换。</p></div>
+        <section class="set-section">
+          <div class="set-section-title">显示</div>
+          <div class="set-row"><div><div class="set-label">主题</div><div class="set-desc">跟随系统时，随操作系统的浅色 / 深色切换自动变化。</div></div><div class="seg-choice"><button class="seg-btn">浅色</button><button class="seg-btn active">深色</button><button class="seg-btn">跟随系统</button></div></div>
+          <div class="preview-grid">
+            <button class="preview-card"><div class="mini"><span class="mini-bar"></span><div class="mini-body"><span class="mini-rail"></span><span class="mini-main"><i class="mini-hero"></i><i></i><i></i><i></i></span></div></div><span class="preview-label">浅色<span>可选</span></span></button>
+            <button class="preview-card active"><div class="mini mini-dark"><span class="mini-bar"></span><div class="mini-body"><span class="mini-rail"></span><span class="mini-main"><i class="mini-hero"></i><i></i><i></i><i></i></span></div></div><span class="preview-label">深色<span>当前</span></span></button>
+            <button class="preview-card"><div class="mini mini-auto"><span class="mini-bar"></span><div class="mini-body"><span class="mini-rail"></span><span class="mini-main"><i class="mini-hero"></i><i></i><i></i><i></i></span></div></div><span class="preview-label">跟随系统<span>随操作系统</span></span></button>
+          </div>
+        </section>
+        <section class="set-section">
+          <div class="set-section-title">深色对比度实测（WCAG AA）</div>
+          <div class="contrast-list"><div class="contrast-row"><span class="dot ok"></span>正文 <strong>16.13:1</strong></div><div class="contrast-row"><span class="dot ok"></span>次级文字 <strong>7.88:1</strong></div><div class="contrast-row"><span class="dot ok"></span>弱化文字 <strong>5.72:1</strong></div><div class="contrast-row"><span class="dot ok"></span>链接 / 激活 <strong>7.79:1</strong></div><div class="contrast-row"><span class="dot ok"></span>主按钮白字 <strong>16.35:1</strong></div></div>
+        </section>
+      </main>
+    </div>
+    <footer class="statusbar"><span></span><div class="runtime"><span>文档解析空闲</span><strong>运行 2/4 · 1 排队 ›</strong></div></footer>
+  </div>
+</section>
+
+<div class="rule"></div>
+
+<section class="spec">
+  <div class="spec-head">
+    <div class="spec-title">表面分层：两套主题各自的办法</div>
+    <div class="spec-meta">深色拉明度，浅色靠白 + 描边 + 一层浅影</div>
+  </div>
+  <div class="split">
+    <div class="sheet">
+      <h3>深色：四层明度阶梯</h3>
+      <p class="hint">每层差 4~6%，叠起来仍有层次；不靠阴影或蓝色浓度分层。</p>
+      <div class="ladder">
+        <div class="layer"><span class="layer-name">画布</span><span class="layer-bar" style="background:#09090A"></span><span class="layer-val">#09090A</span></div>
+        <div class="layer"><span class="layer-name">表面</span><span class="layer-bar" style="background:#121316"></span><span class="layer-val">#121316</span></div>
+        <div class="layer"><span class="layer-name">抬升</span><span class="layer-bar" style="background:#191A1D"></span><span class="layer-val">#191A1D</span></div>
+        <div class="layer"><span class="layer-name">悬浮</span><span class="layer-bar" style="background:#212226"></span><span class="layer-val">#212226</span></div>
+      </div>
+      <div class="comp-label">边框（白色 alpha）</div>
+      <div class="ladder">
+        <div class="layer"><span class="layer-name">分隔 7%</span><span class="layer-bar" style="background:#121316;border-color:rgba(255,255,255,.07)"></span><span class="layer-val">#FFFFFF12</span></div>
+        <div class="layer"><span class="layer-name">组件 12%</span><span class="layer-bar" style="background:#121316;border-color:rgba(255,255,255,.12)"></span><span class="layer-val">#FFFFFF1F</span></div>
+        <div class="layer"><span class="layer-name">输入 16%</span><span class="layer-bar" style="background:#121316;border-color:rgba(255,255,255,.16)"></span><span class="layer-val">#FFFFFF29</span></div>
+      </div>
+    </div>
+    <div class="sheet">
+      <h3>浅色：白底 + 描边 + 浅影</h3>
+      <p class="hint">浅色不能靠“更白”分层——卡片已经是白。层级别靠：画布灰一点、卡片白、描边清楚一点、阴影只给浮层。</p>
+      <div class="ladder">
+        <div class="layer"><span class="layer-name">画布</span><span class="layer-bar" style="background:#F2F3F5"></span><span class="layer-val">#F2F3F5</span></div>
+        <div class="layer"><span class="layer-name">表面</span><span class="layer-bar" style="background:#FFFFFF;border-color:rgba(0,0,0,.14)"></span><span class="layer-val">#FFFFFF</span></div>
+        <div class="layer"><span class="layer-name">抬升</span><span class="layer-bar" style="background:#FFFFFF;border-color:rgba(0,0,0,.14);box-shadow:0 2px 6px rgba(16,18,23,.08)"></span><span class="layer-val">#FFFFFF + 浅影</span></div>
+        <div class="layer"><span class="layer-name">悬浮</span><span class="layer-bar" style="background:#F7F8FA"></span><span class="layer-val">#F7F8FA</span></div>
+      </div>
+      <div class="comp-label">边框（黑色 alpha，比深色高一档）</div>
+      <div class="ladder">
+        <div class="layer"><span class="layer-name">分隔 8%</span><span class="layer-bar" style="background:#FFFFFF;border-color:rgba(0,0,0,.08)"></span><span class="layer-val">#00000014</span></div>
+        <div class="layer"><span class="layer-name">组件 14%</span><span class="layer-bar" style="background:#FFFFFF;border-color:rgba(0,0,0,.14)"></span><span class="layer-val">#00000024</span></div>
+        <div class="layer"><span class="layer-name">输入 18%</span><span class="layer-bar" style="background:#FFFFFF;border-color:rgba(0,0,0,.18)"></span><span class="layer-val">#0000002E</span></div>
+      </div>
+      <p class="hint" style="margin:12px 0 0">同样的可见度，浅色要 8/14/18%，深色只要 7/12/16%——白底上 alpha 衰减更快，这是两套主题唯一必须“不对称”的地方。</p>
+    </div>
+  </div>
+</section>
+
+<section class="spec">
+  <div class="spec-head">
+    <div class="spec-title">Token：一套语义，两套值</div>
+    <div class="spec-meta">同名变量随主题切换 · 主按钮互为反相</div>
+  </div>
+  <div class="split">
+    <div class="sheet">
+      <h3>颜色</h3>
+      <p class="hint">浅色保留 <span class="mono">sparkiiLight</span> 的语义色（风险/等待/完成已在用、已过 AA），重做中性色、边框与主按钮。</p>
+      <table class="tok">
+        <thead><tr><th>Token</th><th>浅色</th><th>深色</th><th>用途</th></tr></thead>
+        <tbody>
+          <tr><td>bg</td><td><span class="sw" style="background:#F2F3F5"></span><span class="mono">#F2F3F5</span></td><td><span class="sw" style="background:#09090A"></span><span class="mono">#09090A</span></td><td>画布</td></tr>
+          <tr><td>surface</td><td><span class="sw" style="background:#FFFFFF"></span><span class="mono">#FFFFFF</span></td><td><span class="sw" style="background:#121316"></span><span class="mono">#121316</span></td><td>顶栏 / 左栏 / 卡片</td></tr>
+          <tr><td>surfaceElevated</td><td><span class="sw" style="background:#FFFFFF;border-color:rgba(0,0,0,.2)"></span><span class="mono">#FFFFFF + 浅影</span></td><td><span class="sw" style="background:#191A1D"></span><span class="mono">#191A1D</span></td><td>抽屉 / 强调卡</td></tr>
+          <tr><td>controlBg</td><td><span class="sw" style="background:#F7F8FA"></span><span class="mono">#F7F8FA</span></td><td><span class="sw" style="background:#212226"></span><span class="mono">#212226</span></td><td>输入框 / 悬停</td></tr>
+          <tr><td>border</td><td><span class="mono">#00000014</span></td><td><span class="mono">#FFFFFF12</span></td><td>分隔线</td></tr>
+          <tr><td>borderStrong</td><td><span class="mono">#00000024</span></td><td><span class="mono">#FFFFFF1F</span></td><td>卡片 / 按钮边</td></tr>
+          <tr><td>text</td><td><span class="sw" style="background:#14161A"></span><span class="mono">#14161A</span></td><td><span class="sw" style="background:#EDEFF2"></span><span class="mono">#EDEFF2</span></td><td>正文</td></tr>
+          <tr><td>textSecondary</td><td><span class="sw" style="background:#4E545C"></span><span class="mono">#4E545C</span></td><td><span class="sw" style="background:#A6A9AE"></span><span class="mono">#A6A9AE</span></td><td>次级文字</td></tr>
+          <tr><td>textMuted</td><td><span class="sw" style="background:#646A72"></span><span class="mono">#646A72</span></td><td><span class="sw" style="background:#8C8F94"></span><span class="mono">#8C8F94</span></td><td>元信息</td></tr>
+          <tr><td>primaryText</td><td><span class="sw" style="background:#2563EB"></span><span class="mono">#2563EB</span></td><td><span class="sw" style="background:#7FA6FF"></span><span class="mono">#7FA6FF</span></td><td>链接 / 激活</td></tr>
+          <tr><td>primary</td><td><span class="sw" style="background:#16181C"></span><span class="mono">#16181C</span></td><td><span class="sw" style="background:#E8EAEE"></span><span class="mono">#E8EAEE</span></td><td>主按钮底（反相）</td></tr>
+          <tr><td>onPrimary</td><td><span class="sw" style="background:#FFFFFF"></span><span class="mono">#FFFFFF</span></td><td><span class="sw" style="background:#0A0B0D"></span><span class="mono">#0A0B0D</span></td><td>主按钮文字</td></tr>
+          <tr><td>ok</td><td><span class="mono">#15803D</span></td><td><span class="mono">#4CBB87</span></td><td>完成 / 连接</td></tr>
+          <tr><td>warn</td><td><span class="mono">#C2410C</span></td><td><span class="mono">#D9A05B</span></td><td>等待 / 过期</td></tr>
+          <tr><td>risk</td><td><span class="mono">#B91C1C</span></td><td><span class="mono">#E57373</span></td><td>风险</td></tr>
+          <tr><td>shadow.card</td><td class="mono">0 1px 2px #10121 706</td><td class="mono">inset 0 1px 0 #FFFFFF0A</td><td>卡片</td></tr>
+          <tr><td>shadow.overlay</td><td class="mono">0 18px 48px #10121 72E</td><td class="mono">0 18px 48px #0000009E</td><td>抽屉 / 浮层</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="sheet">
+      <h3>对比度（脚本实测）</h3>
+      <p class="hint">正常文本 AA 下限 4.5:1。两套主题的弱化文字都保住了 4.9:1 以上，没有靠“看起来还行”。</p>
+      <table class="tok">
+        <thead><tr><th>前景 / 底</th><th style="text-align:right">浅色</th><th style="text-align:right">深色</th></tr></thead>
+        <tbody>
+          <tr><td>正文</td><td class="num ok">18.11:1</td><td class="num ok">16.13:1</td></tr>
+          <tr><td>次级文字</td><td class="num ok">7.65:1</td><td class="num ok">7.88:1</td></tr>
+          <tr><td>弱化文字</td><td class="num ok">5.46:1</td><td class="num ok">5.72:1</td></tr>
+          <tr><td>弱化文字（最深一层）</td><td class="num ok">4.92:1</td><td class="num ok">4.90:1</td></tr>
+          <tr><td>链接 / 激活</td><td class="num ok">5.17:1</td><td class="num ok">7.79:1</td></tr>
+          <tr><td>主按钮文字</td><td class="num ok">17.77:1</td><td class="num ok">16.35:1</td></tr>
+          <tr><td>风险</td><td class="num ok">5.84:1</td><td class="num ok">5.18:1</td></tr>
+          <tr><td>等待</td><td class="num ok">4.62:1</td><td class="num ok">6.40:1</td></tr>
+          <tr><td>完成</td><td class="num ok">4.57:1</td><td class="num ok">6.18:1</td></tr>
+          <tr><td>旧版浅色主按钮（蓝底白字）</td><td class="num" style="color:var(--warn)">5.17:1</td><td class="num" style="color:var(--warn)">4.69:1</td></tr>
+        </tbody>
+      </table>
+      <p class="hint" style="margin:12px 0 0">旧版深色蓝按钮 4.69:1，离 4.5 只剩 0.19 —— 加上屏幕偏色就掉线，这是换反白最硬的理由。</p>
+    </div>
+  </div>
+</section>
+
+<section class="spec">
+  <div class="spec-head">
+    <div class="spec-title">主按钮：已定，互为反相</div>
+    <div class="spec-meta">浅色近黑 #16181C · 深色反白 #E8EAEE</div>
+  </div>
+  <div class="split">
+    <div class="ab-card" data-theme="light">
+      <div class="ab-tag"><span class="badge neutral">浅色</span>近黑主按钮 · 17.77:1</div>
+      <div class="ab-line"><div><div style="font-size:13px;font-weight:600;color:var(--ink)">智慧园区智能化项目 · 投标文件</div><div style="margin-top:4px;color:var(--ink-3);font-size:11.5px">上次停在「3.2 总体架构」</div></div><div style="display:flex;gap:8px"><button class="btn small ghost">查看项目</button><button class="btn primary">继续写作 →</button></div></div>
+      <ul class="note-list">
+        <li><span class="mark y">✓</span><span>蓝色不再是“按钮底色”，而是链接、激活、运行点——和深色完全同构。</span></li>
+        <li><span class="mark y">✓</span><span>白底上一个近黑按钮比蓝按钮更稳、更贵，也不会和风险红抢注意力。</span></li>
+        <li><span class="mark n">✕</span><span>代价：浅色主按钮从蓝改成近黑，属于品牌层面的改动，需要在 <span class="mono">DESIGN.md</span> 写明“主按钮随主题反转”。</span></li>
+      </ul>
+    </div>
+    <div class="ab-card" data-theme="dark">
+      <div class="ab-tag"><span class="badge neutral">深色</span>反白主按钮 · 16.35:1</div>
+      <div class="ab-line"><div><div style="font-size:13px;font-weight:600;color:var(--ink)">智慧园区智能化项目 · 投标文件</div><div style="margin-top:4px;color:var(--ink-3);font-size:11.5px">上次停在「3.2 总体架构」</div></div><div style="display:flex;gap:8px"><button class="btn small ghost">查看项目</button><button class="btn primary">继续写作 →</button></div></div>
+      <ul class="note-list">
+        <li><span class="mark y">✓</span><span>颜色位置让给状态：运行蓝、排队橙、完成绿、风险红，一眼能分。</span></li>
+        <li><span class="mark y">✓</span><span>和 Orca / Vercel / Linear 的深色同一路数，屏幕素质差也不会“发灰”。</span></li>
+        <li><span class="mark n">✕</span><span>已放弃的方案 B（深墨蓝 #2E5FD0）留档：白字 5.73:1，但大面积蓝在纯黑上仍偏重。</span></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="spec">
+  <div class="spec-head">
+    <div class="spec-title">组件规范：同屏对照</div>
+    <div class="spec-meta">上浅下深，同一份标记，只有变量不同</div>
+  </div>
+  <div class="split">
+    <div class="sheet">
+      <h3>按钮与状态</h3>
+      <p class="hint">主按钮反相；次级 1px 边；悬停只加一层极浅底，不放大、不发光。</p>
+      <div class="theme-box" data-theme="light">
+        <div class="theme-tag">浅色</div>
+        <div class="comp-row"><button class="btn primary">继续写作</button><button class="btn">查看项目</button><button class="btn ghost">稍后</button><button class="btn danger">断开</button><button class="btn" disabled>已导出</button></div>
+        <div class="comp-row" style="margin-top:10px"><span class="badge accent">编制中</span><span class="badge warn">待复核</span><span class="badge ok">已导出</span><span class="badge neutral">准备中</span></div>
+      </div>
+      <div class="theme-box" data-theme="dark" style="margin-top:10px">
+        <div class="theme-tag">深色</div>
+        <div class="comp-row"><button class="btn primary">继续写作</button><button class="btn">查看项目</button><button class="btn ghost">稍后</button><button class="btn danger">断开</button><button class="btn" disabled>已导出</button></div>
+        <div class="comp-row" style="margin-top:10px"><span class="badge accent">编制中</span><span class="badge warn">待复核</span><span class="badge ok">已导出</span><span class="badge neutral">准备中</span></div>
+      </div>
+    </div>
+    <div class="sheet">
+      <h3>输入、焦点与进度</h3>
+      <p class="hint">输入框在浅色用 #F7F8FA 底 + 18% 边；焦点是 3px 光环 + 1px 强调边，两套一致。</p>
+      <div class="theme-box" data-theme="light">
+        <div class="theme-tag">浅色</div>
+        <div class="comp-row"><label class="field">搜索项目名</label><label class="field focus">HC-2026-041</label></div>
+        <div class="progress-track" style="max-width:none;margin-top:12px"><div class="progress-fill" style="width:67%"></div></div>
+        <div class="chapter-bar" style="margin-top:8px"><span class="seg-done" style="flex:8"></span><span class="seg-editing" style="flex:2"></span><span class="seg-review" style="flex:1"></span><span class="seg-todo" style="flex:1"></span></div>
+      </div>
+      <div class="theme-box" data-theme="dark" style="margin-top:10px">
+        <div class="theme-tag">深色</div>
+        <div class="comp-row"><label class="field">搜索项目名</label><label class="field focus">HC-2026-041</label></div>
+        <div class="progress-track" style="max-width:none;margin-top:12px"><div class="progress-fill" style="width:67%"></div></div>
+        <div class="chapter-bar" style="margin-top:8px"><span class="seg-done" style="flex:8"></span><span class="seg-editing" style="flex:2"></span><span class="seg-review" style="flex:1"></span><span class="seg-todo" style="flex:1"></span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="spec">
+  <div class="spec-head">
+    <div class="spec-title">不要这么做</div>
+    <div class="spec-meta">两套主题各自的“不高级”来源</div>
+  </div>
+  <div class="split">
+    <div class="sheet do">
+      <h3><span class="mark y">✓</span> 两套都成立的做法</h3>
+      <ul class="note-list">
+        <li><span class="mark y">✓</span><span>层级别靠彩色：深色靠明度阶梯，浅色靠白 + 描边 + 一层浅影。</span></li>
+        <li><span class="mark y">✓</span><span>颜色只给<b>可行动</b>与<b>状态</b>；其余全部中性。</span></li>
+        <li><span class="mark y">✓</span><span>状态同时有文字或形状，不只靠颜色。</span></li>
+        <li><span class="mark y">✓</span><span>主按钮反相，两套主题视觉重量一致。</span></li>
+      </ul>
+    </div>
+    <div class="sheet dont">
+      <h3><span class="mark n">✕</span> 会掉档的做法</h3>
+      <ul class="note-list">
+        <li><span class="mark n">✕</span><span>浅色：用蓝灰底 <b>#F5F7FB</b> 当画布、再叠蓝按钮——整体发“企业蓝”。</span></li>
+        <li><span class="mark n">✕</span><span>浅色：灰字 <b>#94A3B8</b> 写正文级信息（3.0:1），看不清楚。</span></li>
+        <li><span class="mark n">✕</span><span>深色：蓝灰底 <b>#0B1220</b> + 实色深蓝按钮（4.69:1 余量太小）。</span></li>
+        <li><span class="mark n">✕</span><span>两套：阴影、外发光、渐变描边堆层级——浅色显脏，深色发光。</span></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="spec">
+  <div class="spec-head">
+    <div class="spec-title">v1 → v2：改了什么、为什么</div>
+    <div class="spec-meta">浅色对照现行 DESIGN.md · 深色对照 4a81bb</div>
+  </div>
+  <div class="sheet">
+    <table class="tok">
+      <thead><tr><th style="width:150px">项目</th><th style="width:270px">v1</th><th style="width:300px">v2</th><th>为什么改</th></tr></thead>
+      <tbody>
+        <tr><td>画布（浅）</td><td><span class="sw" style="background:#F5F7FB"></span><span class="mono">#F5F7FB</span> 偏蓝</td><td><span class="sw" style="background:#F2F3F5"></span><span class="mono">#F2F3F5</span> 中性冷灰</td><td>去掉“企业蓝”底；深色同理去掉蓝调</td></tr>
+        <tr><td>画布（深）</td><td><span class="sw" style="background:#0B1220"></span><span class="mono">#0B1220</span></td><td><span class="sw" style="background:#09090A"></span><span class="mono">#09090A</span></td><td>更黑更中性，长时间看不发疲</td></tr>
+        <tr><td>主按钮</td><td>浅 <span class="mono">#2563EB</span> / 深 <span class="mono">#3F6FD8</span>，白字 5.17 / 4.69</td><td>浅 <span class="mono">#16181C</span> / 深 <span class="mono">#E8EAEE</span>，17.77 / 16.35</td><td>蓝色退回强调位；对比余量从 0.19 拉到 11.8</td></tr>
+        <tr><td>边框</td><td>浅 <span class="mono">#EAF0F6</span> / 深 <span class="mono">#24262B</span> 实色</td><td>白色/黑色 alpha 三档</td><td>alpha 边随表面自动融合，换层不漏色</td></tr>
+        <tr><td>弱化文字</td><td>浅 <span class="mono">#94A3B8</span>（3.0:1）/ 深 <span class="mono">#8A8F98</span></td><td>浅 <span class="mono">#646A72</span>（5.46）/ 深 <span class="mono">#8C8F94</span>（5.72）</td><td>原来浅色的弱化字根本达不到 4.5:1</td></tr>
+        <tr><td>强调蓝</td><td>浅 <span class="mono">#2563EB</span>（同时当按钮）/ 深 <span class="mono">#8FB2FF</span></td><td>浅 <span class="mono">#2563EB</span>（只做链接）/ 深 <span class="mono">#7FA6FF</span></td><td>一个颜色只做一件事</td></tr>
+        <tr><td>继续工作卡</td><td>蓝色整块铺底</td><td>8.5% 强调渐变 + 1px 强调边 + 升一层表面</td><td>保留“最重要”的位置，不再是一大块色</td></tr>
+        <tr><td>徽标</td><td>实底浅色 pill</td><td>描边 + 14% 底 + 同色文字</td><td>密度更高，两套主题都成立</td></tr>
+        <tr><td>卡片阴影</td><td>普通卡带外阴影（浅）/ 无（深）</td><td>浅：1px 浅影 + 1px 边；深：1px 内高光</td><td>阴影不承担结构，边框承担</td></tr>
+        <tr><td>头像 / 状态点</td><td>20px 无环</td><td>22px + 1.5px 表面色环；状态点 2px 环</td><td>小元素在两种主题下都会融进背景</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+</body>
+<script>
+/* 窄窗口时把 1280 屏等比缩小，宽到 1280 时不缩放 */
+(function () {
+  var apps = [].slice.call(document.querySelectorAll('.app'));
+  apps.forEach(function (app) {
+    var wrap = document.createElement('div');
+    wrap.className = 'app-fit';
+    app.parentNode.insertBefore(wrap, app);
+    wrap.appendChild(app);
+  });
+  function fit() {
+    [].slice.call(document.querySelectorAll('.app-fit')).forEach(function (wrap) {
+      var app = wrap.firstElementChild;
+      var avail = wrap.clientWidth || document.body.clientWidth - 64;
+      var scale = Math.min(1, avail / 1280);
+      app.style.transform = 'scale(' + scale + ')';
+      app.style.transformOrigin = 'top left';
+      wrap.style.height = Math.round(app.offsetHeight * scale) + 'px';
+    });
+  }
+  window.addEventListener('resize', fit);
+  fit();
+})();
+</script>
+</html>
