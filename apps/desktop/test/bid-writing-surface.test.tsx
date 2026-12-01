@@ -90,7 +90,7 @@ function makeApi(opts: { project?: ProjectFile | null; sessions?: unknown[]; fil
     // StandardChatSurface（右栏复用的平台聊天区）所需的最小 API 面。
     getChatState: vi.fn().mockResolvedValue({ steering: [], followUp: [] }),
     getChatSession: vi.fn().mockResolvedValue(null),
-    getModelOptions: vi.fn().mockResolvedValue({ defaultModel: null, models: [], provider: 'deepseek' }),
+    getModelOptions: vi.fn().mockResolvedValue({ defaultModel: 'deepseek-v4-flash', models: ['deepseek-v4-flash'], provider: 'deepseek' }),
     getSettings: vi.fn().mockResolvedValue({}),
     listAgentSkills: vi.fn().mockResolvedValue({ skills: [] }),
     listThinkingLevels: vi.fn().mockResolvedValue([]),

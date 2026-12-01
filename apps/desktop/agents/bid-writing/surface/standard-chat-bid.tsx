@@ -9,6 +9,14 @@ import type { AgentSurfaceProps, CustomSessionEntry, SessionEntry } from '../../
 import type { ChatAttachment, SparkiiApi } from '../../../src/types/sparkii-api.js';
 import { PermissionModeSelect, usePermissionMode } from '../../../src/trust/PermissionModeSelect.js';
 import {
+  MODEL_NOTICE,
+  RETRY_NOTICE,
+  hasConfiguredModel,
+  noticeForPromptError,
+  noticeForPromptResult,
+  type SendNotice,
+} from '../../../src/surface/send-feedback.js';
+import {
   Button,
   ChatMessage,
   ChatComposer,
@@ -284,6 +292,13 @@ export function StandardChatSurface(props: StandardChatProps) {
   const [visionWarning, setVisionWarning] = useState<string | null>(null);
   const [compatibleModels, setCompatibleModels] = useState<Set<string>>(new Set());
   const [modelWarning, setModelWarning] = useState<string | null>(null);
+  // 发不出去时必须说话：notice 说明原因与去处，unsent 留住用户刚打的字。
+  const [sendNotice, setSendNotice] = useState<SendNotice | null>(null);
+  const [unsent, setUnsent] = useState<string | null>(null);
+  // 模型选项是异步取的：加载完成前不知道"有没有配"，不能误判成没配而吞掉发送。
+  const [modelOptionsLoaded, setModelOptionsLoaded] = useState(false);
+  // 这次拦截是"发之前就知道没模型"造成的（而不是运行时回来的错）。
+  const [blockedForModel, setBlockedForModel] = useState(false);
   const [thinkingLevels, setThinkingLevels] = useState<string[]>([...THINKING_LEVELS]);
   const [thinkingLevel, setThinkingLevel] = useState<string | null>(null);
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
@@ -471,6 +486,7 @@ export function StandardChatSurface(props: StandardChatProps) {
       setProvider(nextProvider);
       setSupportsImages(r.supportsImages ?? {});
       setCompatibleModels(new Set(r.compatibleModels ?? []));
+      setModelOptionsLoaded(true);
       if (!sessionId) {
         setThinkingLevel(null);
         setThinkingLevels([...THINKING_LEVELS]);
@@ -487,6 +503,9 @@ export function StandardChatSurface(props: StandardChatProps) {
     setDrafts({ steering: [], followUp: [] });
     setModel(null);
     setThinkingLevel(null);
+    setSendNotice(null);
+    setUnsent(null);
+    setBlockedForModel(false);
     setThinkingLevels([...THINKING_LEVELS]);
     setWorkspacePath(null);
     setWorkspaceKind('auto');
@@ -520,6 +539,15 @@ export function StandardChatSurface(props: StandardChatProps) {
         // 带 errorId 的是主进程已经写入错误中心的那一行，由 App 统一上报；这里只管 Pi 自己的报错。
         if (typeof p?.errorId === 'string') return;
         reportError(typeof p?.message === 'string' ? p.message : 'Pi 运行时错误', { source: agent.name });
+        return;
+      }
+      if (p?.type === 'prompt_error') {
+        // Pi 的 prompt 是"先回成功再说"的：没模型 / 没 API Key 这类校验失败只会走这里回来
+        // （见 packages/agent-host/src/pi-sdk-runtime.ts）。不接它，发送就彻底静默了。
+        setBusy(false);
+        setStopping(false);
+        setSendNotice(noticeForPromptError(typeof p?.message === 'string' ? p.message : ''));
+        setBlockedForModel(false);
         return;
       }
       if (p?.type === 'compaction_start' || p?.type === 'compaction_end' || p?.type === 'agent_settled') refreshContext();
@@ -567,6 +595,16 @@ export function StandardChatSurface(props: StandardChatProps) {
     const hasImage = attachments.some((a) => a.type?.startsWith('image/'));
     const selectedModel = model ?? defaultModel;
     const selectedModelId = modelIdOf(selectedModel);
+    // 没模型就不发：消息留在界面里，并说清为什么、下一步去哪里（不静默吞消息）。
+    if (modelOptionsLoaded && !hasConfiguredModel(model, defaultModel)) {
+      setUnsent(display);
+      setSendNotice(MODEL_NOTICE);
+      setBlockedForModel(true);
+      return;
+    }
+    setUnsent(null);
+    setSendNotice(null);
+    setBlockedForModel(false);
     setVisionWarning(hasImage && selectedModel && supportsImages[selectedModelId] === false
       ? '当前模型不支持图片输入，发送后图片将被忽略，建议切换为支持视觉的模型。'
       : null);
@@ -611,15 +649,28 @@ export function StandardChatSurface(props: StandardChatProps) {
       }),
     ).then((res: any) => {
       if (!res?.ok && res?.ok !== undefined) {
+        // 预检拒绝（如知识库未配置）要绑在发送位置说清，而不是只丢进错误中心。
+        setUnsent(display);
+        setSendNotice(
+          noticeForPromptResult(res)
+          ?? { reason: `这条消息没有发出：${String(res?.error ?? '发送失败')}`, pane: 'llm', actionLabel: '打开设置' },
+        );
         reportError(String(res.error ?? '发送失败'), { source: agent.name });
+        setBlockedForModel(false);
         setBusy(false);
         return;
       }
+      setUnsent(null);
+      setSendNotice(null);
+      setBlockedForModel(false);
       if (!sessionId && res?.sessionId) {
         actions.openSession(res.sessionId);
         onSessionCreated?.(res.sessionId, display);
       }
     }).catch((e: any) => {
+      setUnsent(display);
+      setSendNotice(noticeForPromptError(String(e?.message ?? e)));
+      setBlockedForModel(false);
       reportError(String(e?.message ?? e), { source: agent.name });
       setBusy(false);
     });
@@ -706,6 +757,11 @@ export function StandardChatSurface(props: StandardChatProps) {
   // session truth source.
   const entries = session.entries ?? [];
   const hideCompletedTools = new Set(hideToolNames ?? []);
+  // 模型没配好时先给一句前置提示（不是弹窗）：用户在按下发送前就知道会发生什么。
+  const modelReady = hasConfiguredModel(model, defaultModel);
+  const activeNotice: SendNotice | null = sendNotice
+    ? (blockedForModel && modelReady ? RETRY_NOTICE : sendNotice)
+    : (modelOptionsLoaded && !modelReady ? MODEL_NOTICE : null);
 
   if (!sessionId && !draft) {
     return (
@@ -804,6 +860,21 @@ export function StandardChatSurface(props: StandardChatProps) {
       </header>
       <div className="chat-list" ref={listRef} onScroll={onListScroll} onWheel={onListWheel}>
         {timeline}
+        {unsent !== null && (
+          <div data-testid="send-blocked-text">
+            <ChatMessage role="user" text={unsent} />
+          </div>
+        )}
+        {activeNotice && (
+          <div className="chat-error" data-testid="send-blocked" role={sendNotice ? 'alert' : 'status'}>
+            <span>{activeNotice.reason}</span>
+            {actions.openSettings && activeNotice.pane && activeNotice.actionLabel && (
+              <Button variant="secondary" onClick={() => actions.openSettings?.(activeNotice.pane)}>
+                {activeNotice.actionLabel}
+              </Button>
+            )}
+          </div>
+        )}
         {visibleCount === 0 && !isBusy && <div className="muted chat-hint">{emptyCopy?.hint ?? '开始对话，或让智能体在工作区里做点什么。'}</div>}
         {detached && (
           <button type="button" className="chat-scroll-latest" data-testid="scroll-latest" onClick={jumpToLatest} title="回到最新">
