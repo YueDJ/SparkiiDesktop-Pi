@@ -594,6 +594,12 @@ function AppShell() {
     commitCurrent(openPage(s));
   };
 
+  // 聊天区的"发不出去"提示靠它一步跳到对应设置页（大模型连接 / 知识库）。
+  const openSettings = (pane?: string) => {
+    setSettingsPane(pane);
+    commitCurrent(openPage('settings'));
+  };
+
   const buildActions = (agentId: string, _session: AgentSession): AgentSurfaceActions => {
     const isChat = surfaceTypeOf(agentId) === 'chat';
     if (isChat) {
@@ -606,6 +612,7 @@ function AppShell() {
         startWorkflow: () => {},
         review: () => {},
         requestExport: () => {},
+        openSettings,
         chooseDocument: async () => ({}),
         readDocumentBytes: async () => ({ error: 'denied' }),
       };
@@ -635,6 +642,7 @@ function AppShell() {
         if (!sid) { commitCurrent(openPage('approvals')); return; }
         void api.requestExportReport(sid, payload ?? {}).catch(() => {});
       },
+      openSettings,
       chooseDocument: (opts) => api.chooseDocument(opts),
       readDocumentBytes: (path) => api.readDocumentBytes(path, currentSessionId(agentId)),
     };

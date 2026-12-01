@@ -59,7 +59,7 @@ function makeApi() {
     setChatPermissionMode: vi.fn(async (_id: string, mode: string) => ({ ok: true, mode })),
     getChatSession: vi.fn().mockResolvedValue({}),
     getSettings: vi.fn().mockResolvedValue({ chatDetailLevel: 'standard' }),
-    getModelOptions: vi.fn().mockResolvedValue({ defaultModel: null, models: [] }),
+    getModelOptions: vi.fn().mockResolvedValue({ defaultModel: 'deepseek-v4-flash', models: ['deepseek-v4-flash'], provider: 'deepseek' }),
     allocateAutoWorkspace: vi.fn().mockResolvedValue({ workspacePath: 'C:/docs/Sparkii/workspaces/contract-review/ws-1' }),
     chooseWorkspace: vi.fn().mockResolvedValue({}),
     promptSession: vi.fn().mockResolvedValue({ ok: true, sessionId: 'g1', behavior: 'prompt' }),

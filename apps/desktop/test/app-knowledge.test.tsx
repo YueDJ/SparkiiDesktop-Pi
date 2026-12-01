@@ -37,7 +37,7 @@ function makeApi() {
       chatDetailLevel: 'standard',
       rag: { bindings: [{ agentId: 'knowledge-qa', defaultDatasetId: 'hr' }] },
     }),
-    getModelOptions: vi.fn().mockResolvedValue({ defaultModel: null, models: [] }),
+    getModelOptions: vi.fn().mockResolvedValue({ defaultModel: 'deepseek-v4-flash', models: ['deepseek-v4-flash'], provider: 'deepseek' }),
     promptSession: vi.fn().mockResolvedValue({ ok: true, sessionId: 'k1', behavior: 'prompt' }),
     abortChat: vi.fn().mockResolvedValue({ ok: true, cleared: { steering: [], followUp: [] } }),
     queueMutate: vi.fn().mockResolvedValue({ ok: true, steering: [], followUp: [] }),

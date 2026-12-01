@@ -145,7 +145,10 @@ describe('StandardChat knowledge slots', () => {
     );
     fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '问一句' } });
     fireEvent.keyDown(screen.getByTestId('composer-input'), { key: 'Enter' });
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('请先在设置'));
+    // 拒绝现在同时落在发送位置的内联提示上（不再只有错误中心那一条 toast）。
+    await waitFor(() => expect(screen.getByTestId('send-blocked').textContent).toContain('设置 → 知识库'));
+    expect(screen.getByTestId('send-blocked').textContent).toContain('SparkiiRAG');
+    expect(screen.getAllByRole('alert').map((el) => el.textContent).join(' ')).toContain('请先在设置');
     expect(screen.getByTestId('composer-send').getAttribute('aria-label')).toBe('发送');
   });
 });
