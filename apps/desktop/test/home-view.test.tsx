@@ -1,33 +1,177 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, within } from '@testing-library/react';
 import { HomeView } from '../src/platform/HomeView.js';
-import type { ShellAgent } from '../src/shell/Shell.js';
+import type { ShellAgent, ShellSession } from '../src/shell/Shell.js';
 
 afterEach(cleanup);
 
-const AGENTS: ShellAgent[] = [{ id: 'contract', name: '合同审核', status: 'idle' }];
-const PROPOSALS = [{ id: 'p1', summary: '导出审核报告', risk: 'write', createdAt: Date.now() }];
+const NOW = new Date('2026-12-01T10:30:00').getTime();
+const MIN = 60_000;
 
-describe('HomeView', () => {
-  it('renders greeting, agent card and real pending approvals', () => {
-    render(<HomeView userName="admin" agents={AGENTS} pendingApprovals={PROPOSALS} onNavigate={vi.fn()} />);
-    expect(screen.getByText(/工作台 · 上午好,admin/)).toBeTruthy();
-    expect(screen.getByText('合同审核')).toBeTruthy();
-    expect(screen.getByText('导出审核报告')).toBeTruthy();
-    expect(screen.queryByText('中风险')).toBeNull();
-    expect(screen.queryByText('●')).toBeNull();
+const AGENTS: ShellAgent[] = [
+  { id: 'bid', name: '标书写作', status: 'idle', surfaceType: 'custom', projectScoped: true },
+  { id: 'contract', name: '合同审核', status: 'running', surfaceType: 'workflow' },
+  { id: 'general', name: '通用助手', status: 'idle', surfaceType: 'chat' },
+];
+
+function session(id: string, patch: Partial<ShellSession> = {}): ShellSession {
+  return { id, name: id, state: '', ...patch };
+}
+
+const SESSIONS: Record<string, ShellSession[]> = {
+  bid: [
+    session('b-old', { name: '智慧园区 · 旧', workspacePath: 'C:/w/park', workspaceName: '智慧园区项目', updatedAt: NOW - 4 * 60 * MIN }),
+    session('b-new', { name: '智慧园区 · 新', workspacePath: 'C:/w/park', workspaceName: '智慧园区项目', updatedAt: NOW - 20 * MIN }),
+  ],
+  contract: [session('c1', { name: '供应商框架协议', updatedAt: NOW - 12 * MIN, state: '风险复核' })],
+  general: [session('g1', { name: '数据出境合规要求', updatedAt: NOW - 40 * MIN })],
+};
+
+const PROPOSALS = [
+  { id: 'p1', summary: '允许导出「合同风险报告」', risk: 'high-risk', createdAt: NOW - 30_000 },
+  { id: 'p2', summary: '归档旧合同', risk: 'write', createdAt: NOW - 60_000 },
+];
+
+function renderHome(overrides: Partial<Parameters<typeof HomeView>[0]> = {}) {
+  const onNavigate = vi.fn();
+  const onOpenSession = vi.fn();
+  const onFocusSessionSearch = vi.fn();
+  render(
+    <HomeView
+      userName="chen"
+      agents={AGENTS}
+      sessions={SESSIONS}
+      pendingApprovals={PROPOSALS}
+      now={NOW}
+      onNavigate={onNavigate}
+      onOpenSession={onOpenSession}
+      onFocusSessionSearch={onFocusSessionSearch}
+      {...overrides}
+    />,
+  );
+  return { onNavigate, onOpenSession, onFocusSessionSearch };
+}
+
+describe('HomeView · 开工工作台', () => {
+  it('greets with the real pending count and opens the command entry by Ctrl K', () => {
+    renderHome();
+    expect(screen.getByText('上午好，chen')).toBeTruthy();
+    expect(screen.getByText(/12月1日，星期二/)).toBeTruthy();
+    // 2 条审批，没有排队任务
+    expect(screen.getByText(/今天有 2 项待你处理/)).toBeTruthy();
+    expect(screen.getByText('Ctrl K')).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(screen.getByPlaceholderText('搜索命令、智能体或会话标题…')).toBeTruthy();
   });
 
-  it('shows empty states when there is nothing pending or no sessions', () => {
-    render(<HomeView userName="admin" agents={AGENTS} pendingApprovals={[]} onNavigate={vi.fn()} />);
-    expect(screen.getByText('没有待确认的事项')).toBeTruthy();
-    expect(screen.getByText(/会话历史/)).toBeTruthy();
+  it('resumes the latest recoverable work with its owning agent', () => {
+    const { onOpenSession } = renderHome();
+    const card = screen.getByLabelText('继续上次工作');
+    expect(within(card).getByText('继续上次工作')).toBeTruthy();
+    // 合同审核那条 12 分钟前，比标书（20 分钟前）更新
+    expect(within(card).getByText('供应商框架协议')).toBeTruthy();
+    expect(within(card).getByText('合同审核')).toBeTruthy();
+    expect(within(card).getByText(/上次停在「风险复核」/)).toBeTruthy();
+    fireEvent.click(within(card).getByText('继续 →'));
+    expect(onOpenSession).toHaveBeenCalledWith('contract', 'c1');
   });
 
-  it('navigates when an agent card is clicked', () => {
-    const onNavigate = vi.fn();
-    render(<HomeView userName="admin" agents={AGENTS} pendingApprovals={[]} onNavigate={onNavigate} />);
-    fireEvent.click(screen.getByText('合同审核'));
+  it('never invents a last position when the platform has none', () => {
+    renderHome({ sessions: { general: [session('g1', { name: '数据出境合规要求', updatedAt: NOW - MIN })] } });
+    const card = screen.getByLabelText('继续上次工作');
+    expect(within(card).queryByText(/上次停在/)).toBeNull();
+  });
+
+  it('degrades to "start the first work" when nothing is recoverable', () => {
+    const { onNavigate } = renderHome({
+      sessions: { contract: [session('c1', { name: '旧合同', archived: true, updatedAt: NOW })] },
+      pendingApprovals: [],
+    });
+    const card = screen.getByLabelText('继续上次工作');
+    expect(within(card).getByText('开始第一项工作')).toBeTruthy();
+    expect(screen.getByText('没有待你处理的事项')).toBeTruthy();
+    fireEvent.click(within(card).getByText('标书写作'));
+    expect(onNavigate).toHaveBeenCalledWith('bid');
+  });
+
+  it('shows approvals with risk chrome only for high risk, and queued work separately', () => {
+    renderHome({
+      runtimePool: {
+        active: 0,
+        queued: 1,
+        maxAgents: 4,
+        sessions: [],
+        queue: [{ queueId: 'q1', profileId: 'bid', profileName: '标书写作', label: '政务云迁移', position: 1 }],
+      },
+    });
+    const pending = screen.getByLabelText('待你处理');
+    expect(within(pending).getByText('允许导出「合同风险报告」')).toBeTruthy();
+    expect(within(pending).getByText('高风险')).toBeTruthy();
+    // 只有高风险那条带倒计时
+    expect(within(pending).getAllByText(/\ds$/)).toHaveLength(1);
+    expect(within(pending).getByText('政务云迁移')).toBeTruthy();
+    expect(within(pending).getByText('第 1 位')).toBeTruthy();
+    expect(within(pending).getByText('3')).toBeTruthy();
+  });
+
+  it('groups agents by surfaceType and never shows a fake summary', () => {
+    const { onNavigate } = renderHome({ sessions: {} });
+    const agents = screen.getByLabelText('智能体');
+    expect(within(agents).getByText('平台工作面')).toBeTruthy();
+    expect(within(agents).getByText('对话工作面')).toBeTruthy();
+    expect(within(agents).getByText('合同审核')).toBeTruthy();
+    expect(within(agents).getByText('通用助手')).toBeTruthy();
+    // 没有会话就没有摘要行，状态仍然真实
+    expect(within(agents).queryByText(/个任务运行中/)).toBeTruthy();
+    expect(within(agents).getAllByText('空闲').length).toBe(2);
+    fireEvent.click(within(agents).getByLabelText('在合同审核开始新工作'));
     expect(onNavigate).toHaveBeenCalledWith('contract');
+  });
+
+  it('lists recent work with the owning agent and hands "查看全部" to the rail search', () => {
+    const sessions: Record<string, ShellSession[]> = {
+      contract: Array.from({ length: 5 }, (_, i) => session(`c${i}`, { name: `合同 ${i}`, updatedAt: NOW - (i + 2) * MIN })),
+      general: [session('g1', { name: '数据出境合规要求', updatedAt: NOW - 30_000 })],
+    };
+    const { onFocusSessionSearch, onOpenSession } = renderHome({ sessions });
+    const recent = screen.getByLabelText('最近会话');
+    const rows = within(recent).getAllByRole('button').filter((el) => el.className.includes('home-recent-row'));
+    expect(rows).toHaveLength(5);
+    expect(within(rows[0]!).getByText('数据出境合规要求')).toBeTruthy();
+    // 每行都显示归属智能体
+    expect(within(rows[0]!).getByText('通用助手')).toBeTruthy();
+    expect(within(rows[1]!).getByText('合同审核')).toBeTruthy();
+    fireEvent.click(within(recent).getByText('查看全部 →'));
+    expect(onFocusSessionSearch).toHaveBeenCalled();
+    fireEvent.click(rows[0]!);
+    expect(onOpenSession).toHaveBeenCalledWith('general', 'g1');
+  });
+
+  it('hides "查看全部" when there is nothing more to show', () => {
+    renderHome();
+    expect(screen.queryByText('查看全部 →')).toBeNull();
+  });
+
+  it('starts new work by picking an agent from the header menu', () => {
+    const { onNavigate } = renderHome();
+    fireEvent.click(screen.getByText('＋ 新建工作'));
+    const menu = screen.getByLabelText('新建工作');
+    fireEvent.click(within(menu).getByText('标书写作'));
+    expect(onNavigate).toHaveBeenCalledWith('bid');
+  });
+
+  it('searches commands, agents and loaded session titles only', () => {
+    const { onOpenSession } = renderHome();
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const palette = screen.getByLabelText('命令面板');
+    const input = screen.getByPlaceholderText('搜索命令、智能体或会话标题…');
+    fireEvent.change(input, { target: { value: '审批' } });
+    expect(within(palette).getByText('打开审批中心')).toBeTruthy();
+    expect(within(palette).queryByText('供应商框架协议')).toBeNull();
+    fireEvent.change(input, { target: { value: '供应商' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onOpenSession).toHaveBeenCalledWith('contract', 'c1');
+    expect(screen.queryByLabelText('命令面板')).toBeNull();
   });
 });

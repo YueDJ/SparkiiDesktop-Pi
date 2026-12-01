@@ -83,7 +83,7 @@ describe('App workflow feedback', () => {
     const { api, channels } = makeApi();
     api.listChatSessions = vi.fn().mockResolvedValue([]);
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-contract-review'));
     await screen.findByTestId('review');
     fireEvent.click(screen.getByTestId('upload'));
@@ -93,7 +93,7 @@ describe('App workflow feedback', () => {
     await waitFor(() => expect(api.runWorkflow).toHaveBeenCalled());
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     act(() => channels['chat-event']({ type: 'session_title', sessionId: 'ws1', title: '采购合同' }));
-    expect(await screen.findByText('采购合同')).toBeTruthy();
+    expect((await screen.findAllByText('采购合同')).length).toBeGreaterThan(0);
     expect(screen.getByTestId('session-ws1').className).toMatch(/current/);
   });
 
@@ -101,15 +101,15 @@ describe('App workflow feedback', () => {
     const { api } = makeApi();
     api.listChatSessions = vi.fn().mockResolvedValue([{ id: 'pi-workflow-1', title: '采购合同', updatedAt: 1 }]);
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
-    expect(await screen.findByText('采购合同')).toBeTruthy();
+    await screen.findByTestId('home-greeting');
+    expect((await screen.findAllByText('采购合同')).length).toBeGreaterThan(0);
   });
 
   it('shows workflow status from chat-event entries', async () => {
     const { api, channels } = makeApi();
     render(<App />);
     // 以 OS 用户作为单一本地主体,直接进入工作台首页
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-contract-review'));
     await screen.findByTestId('review');
     fireEvent.click(screen.getByTestId('upload'));
@@ -136,7 +136,7 @@ describe('App workflow feedback', () => {
   it('derives agent status from the runtime pool snapshot', async () => {
     const { channels } = makeApi();
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     act(() => channels['runtime-pool']({
       maxAgents: 4,
       active: 1,
@@ -150,7 +150,7 @@ describe('App workflow feedback', () => {
   it('exports findings count from review step output', async () => {
     const { api, channels } = makeApi();
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-contract-review'));
     await screen.findByTestId('review');
     fireEvent.click(screen.getByTestId('upload'));
@@ -214,8 +214,8 @@ describe('App workflow feedback', () => {
     ]);
     api.openChatSession.mockResolvedValue({ entries: [] });
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
-    fireEvent.click(await screen.findByText('合同 A'));
+    await screen.findByTestId('home-greeting');
+    fireEvent.click(await screen.findByTestId('session-c1'));
     await waitFor(() => expect(api.openChatSession).toHaveBeenCalledWith('c1'));
     expect(screen.getByTestId('session-c1').className).toMatch(/current/);
     expect(screen.getByTestId('session-g1').className).not.toMatch(/current/);
@@ -229,8 +229,8 @@ describe('App workflow feedback', () => {
     ]);
     api.openChatSession.mockResolvedValue({ entries: [] });
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
-    fireEvent.click(await screen.findByText('合同 A'));
+    await screen.findByTestId('home-greeting');
+    fireEvent.click(await screen.findByTestId('session-c1'));
     await waitFor(() => expect(api.openChatSession).toHaveBeenCalledWith('c1'));
     expect(screen.getByTestId('session-c1').className).toMatch(/current/);
     fireEvent.click(screen.getByTestId('agent-nav-general'));
@@ -245,8 +245,8 @@ describe('App workflow feedback', () => {
     api.listChatSessions.mockImplementation(async () => remaining);
     api.openChatSession.mockResolvedValue({ entries: [] });
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
-    fireEvent.click(await screen.findByText('合同 A'));
+    await screen.findByTestId('home-greeting');
+    fireEvent.click(await screen.findByTestId('session-c1'));
     await waitFor(() => expect(api.openChatSession).toHaveBeenCalledWith('c1'));
     fireEvent.contextMenu(screen.getByTestId('session-c1'));
     fireEvent.click(screen.getByRole('menuitem', { name: /删除/ }));
@@ -265,14 +265,14 @@ describe('App workflow feedback', () => {
     let finish!: (value: { ok: boolean; sessionId: string }) => void;
     api.runWorkflow.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-contract-review'));
     await screen.findByTestId('review');
     fireEvent.click(screen.getByTestId('upload'));
     await screen.findByTestId('remove-document');
     fireEvent.click(screen.getByTestId('review'));
     await waitFor(() => expect(api.runWorkflow).toHaveBeenCalled());
-    fireEvent.click(await screen.findByText('合同 A'));
+    fireEvent.click(await screen.findByTestId('session-c1'));
     await waitFor(() => expect(api.openChatSession).toHaveBeenCalledWith('c1'));
     await act(async () => { finish({ ok: true, sessionId: 'ws1' }); });
     act(() => channels['chat-event']({ type: 'session_title', sessionId: 'ws1', title: '新跑的合同' }));
@@ -287,7 +287,7 @@ describe('App workflow feedback', () => {
     let finish!: (value: { ok: boolean; sessionId: string }) => void;
     api.runWorkflow.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-contract-review'));
     await screen.findByTestId('review');
     fireEvent.click(screen.getByTestId('upload'));
@@ -295,7 +295,7 @@ describe('App workflow feedback', () => {
     fireEvent.click(screen.getByTestId('review'));
     await waitFor(() => expect(api.runWorkflow).toHaveBeenCalled());
     fireEvent.click(screen.getByText('Sparkii'));
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     await act(async () => { finish({ ok: true, sessionId: 'ws1' }); });
     await waitFor(() => expect(api.setChatTitle).toHaveBeenCalled());
     expect(api.setChatTitle.mock.calls[0][0]).toBe('ws1');
@@ -310,7 +310,7 @@ describe('App workflow feedback', () => {
       .mockResolvedValueOnce({ ok: true, sessionId: 'ws1' })
       .mockResolvedValueOnce({ ok: true, sessionId: 'ws2' });
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-contract-review'));
     await screen.findByTestId('review');
     fireEvent.click(screen.getByTestId('upload'));
@@ -333,7 +333,7 @@ describe('App workflow feedback', () => {
     const { api } = makeApi();
     api.runWorkflow.mockRejectedValue(new Error('pool full'));
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-contract-review'));
     await screen.findByTestId('review');
     fireEvent.click(screen.getByTestId('upload'));
@@ -350,7 +350,7 @@ describe('App workflow feedback', () => {
     const { api, channels } = makeApi();
     api.listChatSessions.mockResolvedValue([]);
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-contract-review'));
     await screen.findByTestId('review');
     fireEvent.click(screen.getByTestId('upload'));
@@ -360,9 +360,9 @@ describe('App workflow feedback', () => {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     act(() => channels['chat-event']({ type: 'session_title', sessionId: 'ws1', title: '采购合同' }));
     fireEvent.click(screen.getByText('Sparkii'));
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     api.openChatSession.mockClear();
-    fireEvent.click(await screen.findByText('采购合同'));
+    fireEvent.click(await screen.findByTestId('session-ws1'));
     await waitFor(() => expect(api.openChatSession).toHaveBeenCalledWith('ws1'));
   });
 });

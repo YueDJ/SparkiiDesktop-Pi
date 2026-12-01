@@ -103,7 +103,7 @@ describe('App general agent', () => {
     ]);
     api.workspaceRead.mockResolvedValue({ ok: true, content: JSON.stringify({ name: '智慧园区标书' }) });
     render(<App />);
-    await waitFor(() => expect(screen.getByText('智慧园区标书')).toBeTruthy());
+    await waitFor(() => expect(screen.getAllByText('智慧园区标书').length).toBeGreaterThan(0));
     expect(api.workspaceRead).toHaveBeenCalledWith({ sessionId: expect.any(String), path: 'project.json' });
     const rail = within(document.querySelector('.ui-rail-sessions') as HTMLElement);
     expect(rail.queryByText('(no messages)')).toBeNull();
@@ -126,7 +126,7 @@ describe('App general agent', () => {
       content: JSON.stringify({ name: sessionId === 'p3' ? '地铁机电标书' : '智慧园区标书' }),
     }));
     render(<App />);
-    await waitFor(() => expect(screen.getByText('智慧园区标书')).toBeTruthy());
+    await waitFor(() => expect(screen.getAllByText('智慧园区标书').length).toBeGreaterThan(0));
 
     // 分组头就是智能体本身：有 AgentGlyph + 名字，可收起（一行项目名不算分类）。
     const group = document.querySelector('.ui-session-group') as HTMLElement;
@@ -214,7 +214,7 @@ describe('App general agent', () => {
   it('lists agents, creates a session, and streams a reply', async () => {
     const { api, channels } = makeApi();
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-general'));
     const input = await screen.findByTestId('composer-input');
     fireEvent.change(input, { target: { value: '你好' } });
@@ -229,7 +229,7 @@ describe('App general agent', () => {
   it('clicking the general agent in the nav opens a new conversation', async () => {
     makeApi();
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
 
     fireEvent.click(screen.getByTestId('agent-nav-general'));
     await screen.findByTestId('composer-input');
@@ -240,7 +240,7 @@ describe('App general agent', () => {
     const { api } = makeApi();
     api.promptSession.mockRejectedValueOnce(new Error('session create failed'));
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
 
     fireEvent.click(screen.getByTestId('agent-card-general'));
     const input = await screen.findByTestId('composer-input');
@@ -252,7 +252,7 @@ describe('App general agent', () => {
   it('deletes the active session and returns to empty state', async () => {
     const { api, channels } = makeApi();
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-general'));
     const input = await screen.findByTestId('composer-input');
     fireEvent.change(input, { target: { value: '你好' } });
@@ -282,10 +282,10 @@ describe('App general agent', () => {
     }));
 
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-general'));
     await screen.findByTestId('composer-input');
-    fireEvent.click(await screen.findByText('旧会话'));
+    fireEvent.click(await screen.findByTestId('session-g1'));
 
     await waitFor(() => expect(api.openChatSession).toHaveBeenCalledWith('g1'));
     expect(await screen.findByText('历史消息')).toBeTruthy();
@@ -307,7 +307,7 @@ describe('App general agent', () => {
           };
     });
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-general'));
     const input = await screen.findByTestId('composer-input');
     fireEvent.change(input, { target: { value: '你好' } });
@@ -320,7 +320,7 @@ describe('App general agent', () => {
 
     fireEvent.click(screen.getByText('Sparkii'));
     expect(screen.getByTestId('session-g1').className).not.toMatch(/current/);
-    expect(screen.getByText(/工作台 · 上午好/)).toBeTruthy();
+    expect(screen.getByTestId('home-greeting')).toBeTruthy();
     const opensBeforeReturn = api.openChatSession.mock.calls.length;
     fireEvent.click(await screen.findByTestId('session-g1'));
     await waitFor(() => expect(api.openChatSession.mock.calls.length).toBeGreaterThan(opensBeforeReturn));
@@ -332,7 +332,7 @@ describe('App general agent', () => {
     const { api, channels } = makeApi();
     api.listChatSessions.mockResolvedValue([]);
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-general'));
     const input = await screen.findByTestId('composer-input');
     fireEvent.change(input, { target: { value: '你好' } });
@@ -348,7 +348,7 @@ describe('App general agent', () => {
     const { api, channels } = makeApi();
     api.listChatSessions.mockResolvedValue([]);
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-general'));
     const input = await screen.findByTestId('composer-input');
     fireEvent.change(input, { target: { value: '你好' } });
@@ -365,7 +365,7 @@ describe('App general agent', () => {
     api.listChatSessions.mockResolvedValue([]);
     api.setChatTitle = vi.fn().mockResolvedValue({ ok: true });
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-general'));
     const input = await screen.findByTestId('composer-input');
     fireEvent.change(input, { target: { value: '你好' } });
@@ -379,7 +379,7 @@ describe('App general agent', () => {
     const { api, channels } = makeApi();
     api.listChatSessions.mockResolvedValue([]);
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-general'));
     const input = await screen.findByTestId('composer-input');
     fireEvent.change(input, { target: { value: '你好' } });
@@ -395,7 +395,7 @@ describe('App general agent', () => {
     const { api, channels } = makeApi();
     api.listChatSessions.mockResolvedValue([]);
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-general'));
     const input = await screen.findByTestId('composer-input');
     fireEvent.change(input, { target: { value: '你好' } });
@@ -415,7 +415,7 @@ describe('App general agent', () => {
     let finish!: (value: { ok: boolean; sessionId: string }) => void;
     api.promptSession.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-general'));
     const input = await screen.findByTestId('composer-input');
     fireEvent.change(input, { target: { value: '新开的一句' } });
@@ -434,7 +434,7 @@ describe('App general agent', () => {
     const { api } = makeApi();
     api.listChatSessions.mockResolvedValue([{ id: 'g1', profileId: 'general', title: '旧标题', workspaceKind: 'auto', workspacePath: 'C:/ws/x', model: null, piSessionFile: null, createdAt: 0, updatedAt: 1 }]);
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-general'));
     await screen.findByTestId('composer-input');
     fireEvent.click(await screen.findByText('旧标题'));
@@ -458,7 +458,7 @@ describe('App general agent', () => {
         : [],
     );
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-general'));
     const input = await screen.findByTestId('composer-input');
     fireEvent.change(input, { target: { value: '你好' } });
@@ -487,7 +487,7 @@ describe('App general agent', () => {
     });
 
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-general'));
     await screen.findByTestId('composer-input');
     fireEvent.click(await screen.findByText('历史绘画标题'));
@@ -514,8 +514,8 @@ describe('App general agent', () => {
       streaming: false,
     });
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
-    fireEvent.click(await screen.findByText('旧会话'));
+    await screen.findByTestId('home-greeting');
+    fireEvent.click(await screen.findByTestId('session-g1'));
     await waitFor(() => expect(api.openChatSession).toHaveBeenCalledWith('g1'));
     expect(screen.getByTestId('session-g1').className).toMatch(/current/);
 
@@ -532,7 +532,7 @@ describe('App general agent', () => {
   it('reports a main-process runtime_error once, reusing its errorId', async () => {
     const { api, channels } = makeApi();
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     act(() => channels['chat-event']({
       type: 'runtime_error',
       sessionId: 'wf-1',
@@ -559,7 +559,7 @@ describe('App general agent', () => {
   it('ignores a Pi runtime_error without errorId at the App level', async () => {
     const { api, channels } = makeApi();
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     act(() => channels['chat-event']({ type: 'runtime_error', sessionId: 'g1', message: 'api rate limit' }));
     await act(async () => { await Promise.resolve(); });
     expect(api.appendError).not.toHaveBeenCalled();

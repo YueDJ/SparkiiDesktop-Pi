@@ -77,7 +77,7 @@ describe('App approval shell', () => {
   it('opens a modal for high-risk and does not leave an empty drawer', async () => {
     const { channels } = makeApi();
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     act(() => { channels['approval'](highProposal()); });
     expect(screen.getByRole('dialog', { name: '永久删除 reports/' })).toBeTruthy();
     expect(screen.queryByRole('dialog', { name: '需要你确认' })).toBeNull();
@@ -86,7 +86,7 @@ describe('App approval shell', () => {
   it('shows routine items in the drawer and high-risk in a stacked modal', async () => {
     const { channels } = makeApi();
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     act(() => { channels['approval'](writeProposal()); });
     act(() => { channels['approval'](highProposal()); });
     const panel = screen.getByRole('dialog', { name: '需要你确认' });
@@ -98,7 +98,7 @@ describe('App approval shell', () => {
   it('does not open the panel when 详情 is clicked on a high-risk item', async () => {
     const { channels } = makeApi();
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     act(() => { channels['approval'](highProposal()); });
     fireEvent.click(screen.getByRole('button', { name: /审批/ }));
     await screen.findByRole('heading', { name: '审批中心' });
@@ -110,7 +110,7 @@ describe('App approval shell', () => {
   it('closes the drawer when only high-risk remains', async () => {
     const { channels } = makeApi();
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     act(() => { channels['approval'](writeProposal()); });
     act(() => { channels['approval'](highProposal()); });
     const panel = screen.getByRole('dialog', { name: '需要你确认' });
@@ -122,7 +122,7 @@ describe('App approval shell', () => {
   it('shows only the first high-risk modal until it is decided', async () => {
     const { channels } = makeApi();
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     act(() => { channels['approval'](highProposal({ id: 'h1', summary: '永久删除 A' })); });
     act(() => { channels['approval'](highProposal({ id: 'h2', summary: '永久删除 B' })); });
     expect(screen.getByRole('dialog', { name: '永久删除 A' })).toBeTruthy();

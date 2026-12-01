@@ -65,7 +65,7 @@ describe('App knowledge-qa history', () => {
   it('inserts a sidebar row after sending the first message', async () => {
     const { api } = makeApi();
     render(<App />);
-    await screen.findByText(/工作台 · 上午好/);
+    await screen.findByTestId('home-greeting');
     fireEvent.click(screen.getByTestId('agent-card-knowledge-qa'));
     await waitFor(() => expect(screen.getByTestId('knowledge-dataset-select')).toBeTruthy());
     const input = await screen.findByTestId('composer-input');

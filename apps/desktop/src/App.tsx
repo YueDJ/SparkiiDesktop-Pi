@@ -220,6 +220,8 @@ function AppShell() {
    * 其它方式进设置则回到默认 pane，不让这个落点粘住。
    */
   const [settingsPane, setSettingsPane] = useState<string | undefined>(undefined);
+  // 首页「查看全部」只是把焦点交回左栏会话搜索（不新造页面），用自增信号驱动 Shell。
+  const [railSearchSignal, setRailSearchSignal] = useState(0);
   // 本地尚未被后端确认的会话状态（名称 / 最近活动时间 / 所属智能体）。
   // 新会话、重命名、正在运行的会话在刷新时用这份覆盖值穿透滞后的后端快照，
   // 一旦后端确认(名称与时间一致/会话出现)即清除，避免多个各自为政的缓存。
@@ -459,6 +461,7 @@ function AppShell() {
           state: '',
           pinned: s.pinned ?? false,
           archived: s.archived ?? false,
+          empty: s.empty === true,
           updatedAt: Math.max(Number(s.updatedAt) || 0, override?.updatedAt ?? 0),
           sortOrder: s.sortOrder ?? null,
           profileId,
@@ -696,7 +699,16 @@ function AppShell() {
 
   const surfaces: Partial<Record<ScreenId, ReactNode>> = {
     home: (
-      <HomeView userName={userName} agents={derivedAgents} pendingApprovals={pendingList} onNavigate={navigate} />
+      <HomeView
+        userName={userName}
+        agents={derivedAgents}
+        sessions={sessions}
+        runtimePool={runtimePool}
+        pendingApprovals={pendingList}
+        onNavigate={navigate}
+        onOpenSession={onOpenSession}
+        onFocusSessionSearch={() => setRailSearchSignal((n) => n + 1)}
+      />
     ),
     approvals: (
       <div>
@@ -748,6 +760,7 @@ function AppShell() {
         runtimePool={runtimePool}
         userName={userName}
         userRole={roles.length ? roles.join(' · ') : '审核员'}
+        railSearchSignal={railSearchSignal}
         onNavigate={navigate}
         onNewSession={onNewSession}
         onOpenSession={onOpenSession}

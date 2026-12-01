@@ -44,6 +44,8 @@ export interface ShellSession {
   workspacePath?: string;
   /** Read-only project.json.name for project-scoped surfaces (group label). */
   workspaceName?: string;
+  /** listChatSessions 的「还没有任何消息」标记；首页据此跳过空会话。 */
+  empty?: boolean;
 }
 
 export interface ShellProps {
@@ -56,6 +58,11 @@ export interface ShellProps {
   documentParse?: DocumentParseSnapshot;
   userName?: string;
   userRole?: string;
+  /**
+   * 外部请求聚焦左栏会话搜索（首页「查看全部」）。每条自增信号触发一次打开 + 聚焦，
+   * 首页因此不用另造第二个会话管理页面。
+   */
+  railSearchSignal?: number;
   onNavigate(screen: ScreenId): void;
   onNewSession(agentId: string): void;
   onOpenSession?(agentId: string, sessionId: string): void;
@@ -125,6 +132,11 @@ export function Shell(props: ShellProps) {
     windowApi.windowIsMaximized().then((v) => setMaximized(!!v)).catch(() => {});
     return () => off?.();
   }, [windowApi]);
+
+  // 首页「查看全部」把焦点交给左栏的会话搜索，不新造页面。
+  useEffect(() => {
+    if ((props.railSearchSignal ?? 0) > 0) setSearchOpen(true);
+  }, [props.railSearchSignal]);
 
   // 主题可能由设置页改写（同一个 document 上的 dark class），顶栏图标必须跟着变。
   useEffect(() => {
