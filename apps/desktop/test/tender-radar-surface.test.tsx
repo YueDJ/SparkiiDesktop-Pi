@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TenderRadarMockTransport, type TenderRadarTransport } from '../../../packages/connectors/src/tender-radar/index.js';
+import { sparkiiDark, sparkiiLight } from '@sparkii/theme';
 import TenderRadarSurface from '../agents/tender-radar/surface/index.js';
 import { ApprovalInboxProvider } from '../src/trust/ApprovalInbox.js';
 import { RadarApi } from '../agents/tender-radar/surface/api-client.js';
@@ -829,10 +830,17 @@ describe('Tender Radar surface', () => {
     expect(sparkii.promptSession.mock.calls[0][1]).toBe('/explain_score 解释当前匹配度');
   });
 
-  it('binds the dark palette to the global html.dark selector', () => {
+  it('aliases the theme source and keeps only genuinely local dark overrides', () => {
     const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', 'agents/tender-radar/surface/radar.css'), 'utf8');
-    expect(css).toMatch(/html\.dark \.tender-radar\s*\{/);
+    // Every surface token aliases the platform source, so .dark reaches it without a copy.
+    expect(css).toContain('--bg:var(--color-bg)');
+    expect(css).toContain('--text-3:var(--color-textTertiary)');
+    expect(css).toContain('--border:var(--color-border)');
     expect(css).not.toContain('.theme-dark');
+    // The only hand-written dark block left is the private-marker exception, which
+    // has no platform token and must not re-declare surfaces, text or borders.
+    expect(css).toMatch(/html\.dark \.tender-radar\s*\{/);
+    expect(css).not.toMatch(/html\.dark \.tender-radar \{[^}]*--(?:bg|surface|border|text|primary|green|amber|red|gray):/);
   });
   it('declares the three prototype container breakpoints and no viewport width dependency', () => {
     const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', 'agents/tender-radar/surface/radar.css'), 'utf8');
@@ -844,14 +852,16 @@ describe('Tender Radar surface', () => {
     expect(css).toMatch(/\.mini-list\s*\{\s*display:none/);
     expect(css).toMatch(/\.chat-panel\s*\{[^}]*display:none/);
   });
-  it('keeps the readable type scale: 14px body and no sub-11px text', () => {
+  it('keeps the contract type scale: 14px body and no off-scale font sizes', () => {
     const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', 'agents/tender-radar/surface/radar.css'), 'utf8');
-    expect(css).toContain('--fs-base:14px');
+    // DESIGN.md pins the scale in the theme source; the surface only aliases it.
+    expect(css).toContain('--fs-base:var(--font-size-lg)');
+    expect(sparkiiLight.font['size-lg']).toBe('14px');
     expect(css).toContain('font:var(--fs-base)/1.55 var(--font)');
-    expect(css).not.toMatch(/font-size:\s*(?:[0-9]|10)(?:\.\d+)?px/);
-    expect(css).toContain('--text-3:#5F6F86');
+    expect(css).not.toMatch(/font-size:\s*[0-9.]+px/);
+    expect(css).toContain('--text-3:var(--color-textTertiary)');
   });
-  it('keeps secondary text at AA contrast on every surface it is used on', () => {
+  it('keeps tertiary text at AA contrast on every surface token it is used on', () => {
     const luminance = (hex: string): number => {
       const value = parseInt(hex.replace('#', ''), 16);
       const channels = [value >> 16 & 255, value >> 8 & 255, value & 255].map((channel) => {
@@ -864,14 +874,15 @@ describe('Tender Radar surface', () => {
       const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
       return (light + 0.05) / (dark + 0.05);
     };
-    // Light: meta text on surface / surface-2 / surface-3, pill text on gray-soft.
-    for (const background of ['#FFFFFF', '#F8FAFC', '#F1F5F9']) {
-      expect(contrast('#5F6F86', background)).toBeGreaterThanOrEqual(4.5);
+    // The contrast promise is a property of the theme source, not of this file's
+    // local palette, so it is asserted against the tokens the surface aliases.
+    const light = sparkiiLight.color;
+    for (const background of [light.surface, light.surfaceSubtle, light.surfaceMuted]) {
+      expect(contrast(light.textTertiary, background)).toBeGreaterThanOrEqual(4.5);
     }
-    expect(contrast('#5B6B80', '#F1F5F9')).toBeGreaterThanOrEqual(4.5);
-    // Dark: meta text on page and panel surfaces.
-    for (const background of ['#0B1220', '#111A2C', '#162236']) {
-      expect(contrast('#93A4BB', background)).toBeGreaterThanOrEqual(4.5);
+    const dark = sparkiiDark.color;
+    for (const background of [dark.bg, dark.surface, dark.surfaceMuted]) {
+      expect(contrast(dark.textTertiary, background)).toBeGreaterThanOrEqual(4.5);
     }
   });
 });

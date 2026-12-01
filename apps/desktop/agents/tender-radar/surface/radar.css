@@ -1,34 +1,39 @@
 /* 招标雷达 surface — typography scale and layout.
    Type scale: 11.5 / 12 / 13 / 14 / 15 / 18 / 22 / 28. Body text is 14px; nothing
-   carrying meaning is smaller than 12px, and secondary text uses #64748B for AA
-   contrast instead of the old #94A3B8. */
+   carrying meaning is smaller than 12px, and secondary text uses the theme's
+   textTertiary — the AA-safe third tone, not the muted grey.
+
+   Every value below aliases the platform theme source (packages/theme/src/sparkii.ts).
+   This surface ships no palette of its own and no second dark block, so html.dark
+   reaches it through the .dark token set the shell injects. */
 .tender-radar {
-  --bg:#F5F7FB; --surface:#FFFFFF; --surface-2:#F8FAFC; --surface-3:#F1F5F9;
-  --border:#EAF0F6; --border-strong:#D6E1EE;
-  --text:#1E293B; --text-2:#475569; --text-3:#5F6F86;
-  --primary:#2563EB; --primary-hover:#1D4ED8; --primary-soft:#EFF6FF; --primary-ink:#1D4ED8;
-  --green:#15803D; --green-soft:#F0FDF4; --amber:#B45309; --amber-soft:#FFFBEB;
-  --red:#B91C1C; --red-soft:#FEF2F2; --purple:#6D28D9; --purple-soft:#F5F3FF;
-  --gray:#5B6B80; --gray-soft:#F1F5F9;
-  --shadow-sm:0 1px 2px rgba(15,23,42,.04),0 2px 8px rgba(15,23,42,.04);
-  --shadow-md:0 10px 30px rgba(15,23,42,.10); --shadow-lg:0 24px 60px rgba(15,23,42,.16);
-  --r-overlay:14px; --r-card:12px; --r-btn:10px; --r-ctl:8px;
-  --fs-2xs:11.5px; --fs-xs:12px; --fs-sm:13px; --fs-base:14px; --fs-md:15px;
-  --fs-lg:18px; --fs-xl:22px; --fs-2xl:28px;
+  --bg:var(--color-bg); --surface:var(--color-surface);
+  --surface-2:var(--color-surfaceSubtle); --surface-3:var(--color-surfaceMuted);
+  --border:var(--color-border); --border-strong:var(--color-borderStrong);
+  --text:var(--color-text); --text-2:var(--color-textSecondary); --text-3:var(--color-textTertiary);
+  --primary:var(--color-primary); --primary-hover:var(--color-primaryHover);
+  --primary-soft:var(--color-primaryBg); --primary-ink:var(--color-primary);
+  --green:var(--color-ok); --green-soft:var(--color-okBg);
+  --amber:var(--color-warn); --amber-soft:var(--color-warnBg);
+  --red:var(--color-risk); --red-soft:var(--color-riskBg);
+  --gray:var(--color-textTertiary); --gray-soft:var(--color-surfaceMuted);
+  /* 私有 / 本地标记是 radar 自己的语义，契约没有对应令牌（暗色见下方覆盖）。 */
+  --purple:#6D28D9; --purple-soft:#F5F3FF;
+  --shadow-sm:var(--shadow-card); --shadow-md:var(--shadow-overlay);
+  --r-overlay:var(--radius-overlay); --r-card:var(--radius-card);
+  --r-btn:var(--radius-button); --r-ctl:var(--radius-control);
+  --fs-2xs:var(--font-size-xs); --fs-xs:var(--font-size-sm); --fs-sm:var(--font-size-md);
+  --fs-base:var(--font-size-lg); --fs-md:var(--font-size-xl); --fs-lg:var(--font-size-2xl);
+  --fs-xl:var(--font-size-3xl); --fs-2xl:var(--font-size-4xl);
   --row-height:64px;
-  --font:"Inter","SF Pro Text","Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --font:var(--font-body);
   container-type:inline-size; height:100%; min-height:0; display:flex; flex-direction:column;
   overflow:hidden; background:var(--bg); color:var(--text);
   font:var(--fs-base)/1.55 var(--font); -webkit-font-smoothing:antialiased;
 }
+/* 私有 / 本地标记没有平台令牌，暗色下需要单独提亮；其余一律走主题源。 */
 html.dark .tender-radar {
-  --bg:#0B1220; --surface:#111A2C; --surface-2:#0F1728; --surface-3:#162236;
-  --border:#1E293B; --border-strong:#28364A; --text:#E2E8F0; --text-2:#A9B7C9; --text-3:#93A4BB;
-  --primary:#60A5FA; --primary-hover:#93C5FD; --primary-soft:#142544; --primary-ink:#93C5FD;
-  --green:#4ADE80; --green-soft:#0B2A19; --amber:#FBBF24; --amber-soft:#2E2110;
-  --red:#F87171; --red-soft:#301315; --purple:#C4B5FD; --purple-soft:#251A45;
-  --gray:#8A9AB0; --gray-soft:#1A2638;
-  --shadow-sm:0 1px 2px rgba(0,0,0,.25); --shadow-md:0 12px 36px rgba(0,0,0,.35); --shadow-lg:0 28px 70px rgba(0,0,0,.5);
+  --purple:#C4B5FD; --purple-soft:#251A45;
 }
 .tender-radar * { box-sizing:border-box; }
 .tender-radar button,
@@ -85,8 +90,7 @@ html.dark .tender-radar {
   background:var(--surface); font-size:var(--fs-sm); font-weight:550; white-space:nowrap;
 }
 .btn:hover:not(:disabled) { background:var(--surface-3); }
-.btn.primary { background:var(--primary); border-color:var(--primary); color:#fff; }
-html.dark .tender-radar .btn.primary { color:#0B1220; }
+.btn.primary { background:var(--primary); border-color:var(--primary); color:var(--color-onPrimary); }
 .btn.primary:hover:not(:disabled) { background:var(--primary-hover); }
 .btn.ghost { border-color:transparent; background:transparent; }
 .btn.soft { background:var(--primary-soft); border-color:transparent; color:var(--primary-ink); }
@@ -225,11 +229,11 @@ input[type=checkbox] { accent-color:var(--primary); }
   border-bottom:2px solid transparent; background:none; color:var(--text-2); font-size:var(--fs-sm); white-space:nowrap;
 }
 .tab.active { color:var(--primary); border-bottom-color:var(--primary); font-weight:650; }
-.tab-count { font-size:var(--fs-2xs); background:var(--surface-3); padding:1px 5px; border-radius:5px; }
+.tab-count { font-size:var(--fs-2xs); background:var(--surface-3); padding:1px 5px; border-radius:var(--radius-pill); }
 .report-section { padding:22px 0; border-bottom:1px solid var(--border); }
 .section-head { display:flex; align-items:center; gap:8px; margin-bottom:12px; }
 .section-head h3 { font-size:var(--fs-md); }
-.section-num { width:21px; height:21px; border-radius:6px; background:var(--primary-soft); color:var(--primary); display:grid; place-items:center; font-size:var(--fs-2xs); font-weight:700; }
+.section-num { width:21px; height:21px; border-radius:var(--r-ctl); background:var(--primary-soft); color:var(--primary); display:grid; place-items:center; font-size:var(--fs-2xs); font-weight:700; }
 .team-report .md { font-size:var(--fs-sm); color:var(--text-2); line-height:1.7; }
 .team-report .md p + p { margin-top:9px; }
 .team-report .md h1, .team-report .md h2, .team-report .md h3 { font-size:var(--fs-base); margin:12px 0 6px; color:var(--text); }
@@ -301,8 +305,8 @@ input[type=checkbox] { accent-color:var(--primary); }
 .attach-preview { min-height:320px; }
 .radar-doc-preview { display:block; width:100%; }
 .radar-doc-preview--pdf, .radar-doc-preview--docx { display:flex; flex-direction:column; gap:10px; align-items:center; }
-.radar-doc-page { width:100%; max-width:100%; border:1px solid var(--border); border-radius:6px; background:#fff; }
-.radar-docx { width:100%; background:#fff; color:#111; padding:18px; border-radius:6px; }
+.radar-doc-page { width:100%; max-width:100%; border:1px solid var(--border); border-radius:var(--r-ctl); background:#fff; }
+.radar-docx { width:100%; background:#fff; color:#111; padding:18px; border-radius:var(--r-ctl); }
 .radar-doc-preview--image img { max-width:100%; border-radius:var(--r-ctl); }
 .radar-doc-preview--txt { white-space:pre-wrap; font-size:var(--fs-sm); line-height:1.7; background:var(--surface-2); padding:14px; border-radius:var(--r-ctl); margin:0; }
 
@@ -376,8 +380,8 @@ input[type=checkbox] { accent-color:var(--primary); }
 }
 
 /* drawers and modals */
-.layer-overlay, .modal-overlay { position:fixed; inset:0; background:rgba(15,23,42,.38); z-index:50; display:flex; justify-content:flex-end; }
-.drawer { width:460px; max-width:95vw; height:100%; display:flex; flex-direction:column; background:var(--surface); box-shadow:var(--shadow-lg); }
+.layer-overlay, .modal-overlay { position:fixed; inset:0; background:var(--color-modalMask); z-index:50; display:flex; justify-content:flex-end; }
+.drawer { width:460px; max-width:95vw; height:100%; display:flex; flex-direction:column; background:var(--surface); box-shadow:var(--shadow-md); }
 .drawer.wide { width:700px; }
 .drawer-head { height:56px; flex:0 0 56px; display:flex; align-items:center; gap:8px; padding:0 18px; border-bottom:1px solid var(--border); }
 .drawer-head h2 { font-size:var(--fs-md); margin-right:auto; }
@@ -395,7 +399,7 @@ input[type=checkbox] { accent-color:var(--primary); }
 .error-text { color:var(--red); font-size:var(--fs-xs); margin-top:10px; }
 .form-hint { font-size:var(--fs-2xs); color:var(--text-3); margin-top:6px; }
 .modal-overlay { align-items:center; justify-content:center; padding:20px; }
-.modal { width:440px; max-width:100%; background:var(--surface); border-radius:var(--r-overlay); box-shadow:var(--shadow-lg); overflow:hidden; }
+.modal { width:440px; max-width:100%; background:var(--surface); border-radius:var(--r-overlay); box-shadow:var(--shadow-md); overflow:hidden; }
 .modal-head { display:flex; align-items:center; justify-content:space-between; padding:15px 18px; border-bottom:1px solid var(--border); }
 .modal-head h3 { font-size:var(--fs-md); }
 .modal-body { padding:18px; font-size:var(--fs-sm); display:grid; gap:10px; }
@@ -420,7 +424,7 @@ input[type=checkbox] { accent-color:var(--primary); }
 .tender-radar .local-contact .error-text { display:block; margin-top:4px; }
 
 @container (max-width:1439px) {
-  .tender-radar .chat-panel { display:none; position:absolute; right:0; top:0; bottom:0; width:420px; max-width:96%; z-index:20; box-shadow:var(--shadow-lg); }
+  .tender-radar .chat-panel { display:none; position:absolute; right:0; top:0; bottom:0; width:420px; max-width:96%; z-index:20; box-shadow:var(--shadow-md); }
   .tender-radar .chat-panel.chat-open { display:flex; }
   .tender-radar .chat-fab { display:flex; }
   .tender-radar .chat-panel.chat-open + .chat-fab { display:none; }

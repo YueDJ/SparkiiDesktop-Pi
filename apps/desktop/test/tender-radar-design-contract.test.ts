@@ -7,11 +7,31 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sparkiiDark, sparkiiLight } from '@sparkii/theme';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, '..', '..', '..');
 const design = readFileSync(resolve(repo, 'DESIGN.md'), 'utf8');
 const css = readFileSync(resolve(repo, 'apps/desktop/agents/tender-radar/surface/radar.css'), 'utf8');
+
+/**
+ * The surface declares no palette of its own any more: every `--x: …` in its token
+ * block is an alias into packages/theme/src/sparkii.ts (DESIGN.md "真源是…").
+ * These helpers walk that chain, so the contract is still checked numerically
+ * against DESIGN.md — only now the value is read where it lives.
+ */
+function aliasOf(name: string): string {
+  return new RegExp(`${name}:([^;]+);`).exec(css)?.[1].trim() ?? '';
+}
+
+function resolveAlias(value: string, variant: 'light' | 'dark'): string {
+  const alias = /^var\(--([a-zA-Z]+)-([a-zA-Z0-9-]+)\)$/.exec(value);
+  if (!alias) return value;
+  const [, group, key] = alias;
+  const tokens = variant === 'dark' ? sparkiiDark : sparkiiLight;
+  const bucket = (tokens as unknown as Record<string, Record<string, string>>)[group!];
+  return bucket?.[key!] ?? `unresolved:--${group}-${key}`;
+}
 
 function quotedHexAfter(label: string): string[] {
   const line = design.split('\n').find((entry) => entry.includes(label)) ?? '';
@@ -46,25 +66,36 @@ describe('tender radar follows the DESIGN.md contract', () => {
 
   it('declares the light tokens from DESIGN.md verbatim', () => {
     const [background, surface, ...borders] = quotedHexAfter('背景');
-    expect(css).toContain(`--bg:${background};`);
-    expect(css).toContain(`--surface:${surface};`);
-    expect(css).toContain(`--border:${borders[0]};`);
+    // 取值由主题源提供（DESIGN.md 已声明真源），表面只允许写别名：
+    // 这就是“契约 ↔ 主题源 ↔ 表面”三方一致，而不是把十六进制拄进表面。
+    expect(resolveAlias(aliasOf('--bg'), 'light').toUpperCase()).toBe(background);
+    expect(resolveAlias(aliasOf('--surface'), 'light').toUpperCase()).toBe(surface);
+    expect(resolveAlias(aliasOf('--border'), 'light').toUpperCase()).toBe(borders[0]);
+    // 表面自己不得重复这些值（重复就是第二个真源）。
+    expect(css).not.toContain(`--bg:${background};`);
   });
 
   it('declares the dark tokens from DESIGN.md verbatim', () => {
     const dark = css.slice(css.indexOf('html.dark .tender-radar'));
     const line = dark.split('}')[0];
     const [background, surface, ...borders] = quotedHexAfter('暗色 token');
-    expect(line).toContain(`--bg:${background};`);
-    expect(line).toContain(`--surface:${surface};`);
-    expect(line).toContain(`--border:${borders[0]};`);
-    expect(line).toContain(`--border-strong:${borders[1]};`);
+    // 暗色同样以主题源为准：表面不再维护第二份暗色令牌。
+    expect(sparkiiDark.color.bg.toUpperCase()).toBe(background);
+    expect(sparkiiDark.color.surface.toUpperCase()).toBe(surface);
+    expect(sparkiiDark.color.border.toUpperCase()).toBe(borders[0]);
+    expect(sparkiiDark.color.borderStrong.toUpperCase()).toBe(borders[1]);
+    // 仅允许保留没有平台令牌的局部语义（私有标记紫）。
+    expect(line).not.toMatch(/--(?:bg|surface|border|text|primary|green|amber|red|gray):/);
   });
 
   it('uses one radius grammar: card, button and control radii come from tokens', () => {
-    expect(css).toContain(`--r-card:${radii.card}px`);
-    expect(css).toContain(`--r-btn:${radii.button}px`);
-    expect(css).toContain(`--r-ctl:${radii.control}px`);
+    // 圆角刻度写在 DESIGN.md，真源把它落地成 --radius-*，表面只引用令牌。
+    expect(css).toContain('--r-card:var(--radius-card)');
+    expect(css).toContain('--r-btn:var(--radius-button)');
+    expect(css).toContain('--r-ctl:var(--radius-control)');
+    expect(sparkiiLight.radius.card).toBe(`${radii.card}px`);
+    expect(sparkiiLight.radius.button).toBe(`${radii.button}px`);
+    expect(sparkiiLight.radius.control).toBe(`${radii.control}px`);
     expect(css).toMatch(/\.btn\s*\{[^}]*border-radius:var\(--r-btn\)/);
     expect(css).toMatch(/\.card\s*\{[^}]*border-radius:var\(--r-card\)/);
     expect(css).toMatch(/\.note-card\s*\{[^}]*border-radius:var\(--r-card\)/);
