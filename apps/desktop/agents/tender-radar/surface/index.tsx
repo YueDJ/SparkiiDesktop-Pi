@@ -12,7 +12,7 @@ import { RadarList, type RadarCounts, type RadarFacets } from './components/rada
 import { RadarDetail, type AttachmentBytes, type DetailActions } from './components/radar-detail.js';
 import { RadarChatSurface } from './components/radar-chat-surface.js';
 import { ConfirmModal, ManualDrawer, Ticker, type ManualInput } from './components/radar-forms.js';
-import { SERVICE, messageOf, platformApi, RadarApi } from './api-client.js';
+import { SERVICE, describeError, platformApi, RadarApi } from './api-client.js';
 import { PersonalStore } from './personal-store.js';
 import {
   DEFAULT_FILTERS, LOCAL_STATUS_NAMES, buildViewSnapshot, containsContactData, daysLeft, filterOpportunities, formatWhen,
@@ -147,7 +147,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         }
         sessionRef.current = result.sessionId; setEffectiveSessionId(result.sessionId); actionsRef.current.openSession(result.sessionId, '招标雷达');
         return result.sessionId;
-      } catch (reason) { setNotice(messageOf(reason)); return null; }
+      } catch (reason) { setNotice(describeError(reason)); return null; }
     })();
     pendingSessionRef.current = pending;
     try { return await pending; } finally { if (pendingSessionRef.current === pending) pendingSessionRef.current = null; }
@@ -162,7 +162,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setNews(newsResult);
       setSettingsError(null);
     } catch (reason) {
-      if (mounted.current) setSettingsError(`额度与动态暂不可用：${messageOf(reason)}`);
+      if (mounted.current) setSettingsError(`额度与动态暂不可用：${describeError(reason)}`);
     }
   }, []);
   const load = useCallback(async () => {
@@ -201,7 +201,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       if (!mounted.current) return;
       const configured = apiRef.current.configured;
       if (configured) {
-        setError(`无法连接招标雷达：${messageOf(reason)}`);
+        setError(`无法连接招标雷达：${describeError(reason)}`);
         setOffline(true);
       } else {
         setError('招标雷达尚未配置。请到 设置 → 外部服务 选择演示模式或填写服务地址。');
@@ -234,7 +234,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setHasMore(Boolean(response.page?.hasMore));
       await storeRef.current.cacheTenders(response.items);
     } catch (reason) {
-      if (mounted.current) setNotice(`加载更多失败：${messageOf(reason)}`);
+      if (mounted.current) setNotice(`加载更多失败：${describeError(reason)}`);
     } finally { loadingMoreRef.current = false; if (mounted.current) setLoadingMore(false); }
   }, [nextCursor, items.length]);
 
@@ -286,7 +286,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         setAnalysis(result);
         if (['queued', 'running'].includes(result.status)) setProgress({ analysisId, tenderId, status: result.status, stage: 'queued', progress: 0, updatedAt: result.createdAt });
       } catch (reason) {
-        if (isCurrent() && !(reason instanceof TenderRadarError && reason.code === 'CANCELLED')) setDetailError(messageOf(reason));
+        if (isCurrent() && !(reason instanceof TenderRadarError && reason.code === 'CANCELLED')) setDetailError(describeError(reason));
       }
     };
     void load();
@@ -369,7 +369,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       const current = notes[item.id] ?? [];
       const next = noteId ? current.map((note) => note.id === noteId ? { ...note, text, anchor, createdAt: new Date().toISOString() } : note) : [...current, { id: id('note'), tenderId: item.id, text, anchor, createdAt: new Date().toISOString(), basedOn: isPrivate(item) ? 0 : item.analysisSummary?.version ?? 0 }];
       await storeRef.current.setNotes(item.id, next); setNotes((value) => ({ ...value, [item.id]: next }));
-    } catch (reason) { setDetailError(messageOf(reason)); throw reason; }
+    } catch (reason) { setDetailError(describeError(reason)); throw reason; }
     finally { setBusy(false); }
   };
   const deleteNote = async (item: Opportunity, noteId: string): Promise<void> => {
@@ -389,7 +389,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       const url = safeExternalUrl(result.url);
       if (!url) throw new Error('导出链接无效');
       setModal({ kind: 'export', item, url });
-    } catch (reason) { if (epoch === selectionEpochRef.current) setDetailError(messageOf(reason)); } finally { setBusy(false); }
+    } catch (reason) { if (epoch === selectionEpochRef.current) setDetailError(describeError(reason)); } finally { setBusy(false); }
   };
   const generate = async (item: Opportunity) => {
     if (isPrivate(item)) return;
@@ -452,7 +452,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         void loadSettings();
       } else if (status.status === 'failed') setDetailError(status.error?.message ?? '团队详评生成失败');
       else if (status.status === 'cancelled') setNotice('团队详评已取消');
-    } catch (reason) { if (isCurrent() && !cancelledAnalysisIdsRef.current.has(progress?.analysisId ?? '')) setDetailError(messageOf(reason)); } finally { if (!cancelPendingRef.current) setBusy(false); }
+    } catch (reason) { if (isCurrent() && !cancelledAnalysisIdsRef.current.has(progress?.analysisId ?? '')) setDetailError(describeError(reason)); } finally { if (!cancelPendingRef.current) setBusy(false); }
   };
   const cancel = async (analysisId: string) => {
     if (cancelPendingRef.current) return;
@@ -469,7 +469,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         generationControllerRef.current?.abort();
         setNotice('团队详评已取消');
       }
-    } catch (reason) { if (epoch === selectionEpochRef.current) setDetailError(messageOf(reason)); }
+    } catch (reason) { if (epoch === selectionEpochRef.current) setDetailError(describeError(reason)); }
     finally { cancelPendingRef.current = false; setBusy(false); }
   };
   const updateItem = (next: Opportunity) => {
@@ -478,7 +478,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   };
   const claim = async (item: Opportunity) => {
     if (isPrivate(item)) return; setBusy(true);
-    try { if (item.claim) { await apiRef.current.client.releaseClaim(item.id, { idempotencyKey: id('release') }); const { claim: _claim, ...rest } = item; updateItem(rest); } else { const result = await apiRef.current.client.claimTender(item.id, { idempotencyKey: id('claim') }); updateItem({ ...item, claim: result }); } } catch (reason) { setDetailError(messageOf(reason)); } finally { setBusy(false); }
+    try { if (item.claim) { await apiRef.current.client.releaseClaim(item.id, { idempotencyKey: id('release') }); const { claim: _claim, ...rest } = item; updateItem(rest); } else { const result = await apiRef.current.client.claimTender(item.id, { idempotencyKey: id('claim') }); updateItem({ ...item, claim: result }); } } catch (reason) { setDetailError(describeError(reason)); } finally { setBusy(false); }
   };
   const status = async (item: Opportunity, next: string) => {
     setBusy(true); setDetailError(null);
@@ -489,7 +489,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         updateItem(updated); setNotice('本地状态已更新'); return;
       }
       const result = await apiRef.current.client.updateTenderStatus(item.id, { status: next as 'new' }, { idempotencyKey: id('status') }); updateItem({ ...item, followUp: result });
-    } catch (reason) { setDetailError(messageOf(reason)); } finally { setBusy(false); }
+    } catch (reason) { setDetailError(describeError(reason)); } finally { setBusy(false); }
   };
   const feedback = async (item: Opportunity, worthwhile: boolean) => {
     const current = selectedRef.current;
@@ -498,7 +498,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setDetailError('团队详评与当前商机版本不一致，请刷新后重试'); return;
     }
     setBusy(true);
-    try { await apiRef.current.client.submitAnalysisFeedback(report.analysisId, { verdict: worthwhile ? 'worthwhile' : 'not_worthwhile', reason: worthwhile ? '值得' : '不值得' }, { idempotencyKey: id('feedback') }); setNotice('感谢反馈，已记录'); } catch (reason) { setDetailError(messageOf(reason)); } finally { setBusy(false); }
+    try { await apiRef.current.client.submitAnalysisFeedback(report.analysisId, { verdict: worthwhile ? 'worthwhile' : 'not_worthwhile', reason: worthwhile ? '值得' : '不值得' }, { idempotencyKey: id('feedback') }); setNotice('感谢反馈，已记录'); } catch (reason) { setDetailError(describeError(reason)); } finally { setBusy(false); }
   };
   const recognize = async (announcement: string): Promise<Partial<PrivateOpportunity>> => {
     if (privacyBlockedRef.current) throw new Error('隐私设置尚未完成，请勿继续使用模型');
@@ -576,7 +576,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setNotes(local.overlays);
       setItems((current) => current.filter((entry) => entry.id !== item.id)); clearSelected(); setModal(null); setView('list'); setFilters({ ...DEFAULT_FILTERS, scope: 'team' }); setNotice('已共享给团队，可在团队列表查看'); void load();
       return true;
-    } catch (reason) { setDetailError(messageOf(reason)); return false; } finally { setBusy(false); }
+    } catch (reason) { setDetailError(describeError(reason)); return false; } finally { setBusy(false); }
   };
   const changePrivacy = async (key: keyof PrivacyFlags, value: boolean) => {
     if (privacyChangingRef.current || (privacyBlockedRef.current && value)) return;
@@ -613,7 +613,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       } else {
         privacyBlockedRef.current = true; setPrivacyBlocked(true);
       }
-      const message = messageOf(reason);
+      const message = describeError(reason);
       setDetailError(message);
       setNotice(message);
     } finally {
@@ -647,7 +647,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     if (typeof api.connectorValidateTarget !== 'function' || typeof open !== 'function') { setNotice('创建投标项目暂不可用'); return; }
     try {
       const checked = await api.connectorValidateTarget(SERVICE, item.id, 'button');
-      if (!checked.ok) { setNotice(messageOf(checked.error ?? '目标校验失败')); return; }
+      if (!checked.ok) { setNotice(describeError(checked.error ?? '目标校验失败')); return; }
       const result = await open('bid-writing', {
         promptContext: {
           tenderId: item.id, title: item.title, tenderVersion: item.version,
@@ -658,7 +658,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         externalTarget: { service: SERVICE, targetTenderId: item.id, action: 'button' },
       }, []);
       if (!result.ok) setNotice(result.error ?? '创建投标项目暂不可用');
-    } catch (reason) { setNotice(messageOf(reason)); }
+    } catch (reason) { setNotice(describeError(reason)); }
   };
   const deleteLocalContact = async (ownerId: string) => {
     setBusy(true); setDetailError(null);
@@ -667,7 +667,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       const current = items.find((item) => item.id === ownerId);
       if (current && isPrivate(current)) updateItem({ ...current, contact: undefined });
       setContactRevision((value) => value + 1); setNotice('本地联系人已删除');
-    } catch (reason) { setDetailError(messageOf(reason)); throw reason; }
+    } catch (reason) { setDetailError(describeError(reason)); throw reason; }
     finally { setBusy(false); }
   };
   const readAttachment = useCallback(async (item: Opportunity, attachmentId: string): Promise<AttachmentBytes> => {

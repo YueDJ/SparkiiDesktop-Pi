@@ -3,6 +3,7 @@ import {
   TenderRadarError,
   TenderRadarMockTransport,
   type TenderRadarSseEvent,
+  type TenderRadarErrorCode,
   type TenderRadarTransport,
   type TenderRadarTransportRequest,
   type TenderRadarTransportResponse,
@@ -173,5 +174,41 @@ export function messageOf(error: unknown): string {
   if (typeof error === 'string') return error;
   if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') return error.message;
   return String(error);
+}
+
+/** Internal identifiers that occasionally arrive as a message (main folds some failures into `unhandled`). */
+const INTERNAL_MESSAGE = /^(?:unhandled|CONNECTOR_[A-Z_]+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)$/;
+const TOKEN_COPY: Record<string, string> = {
+  unhandled: '这次操作没有完成，请重试；如果一直失败，请到 设置 → 外部服务 检查连接。',
+  CONNECTOR_DENIED: '当前操作被安全策略拦截，请稍后重试。',
+  CONNECTOR_ERROR: '服务返回了无法识别的结果，请稍后重试。',
+};
+const CODE_COPY: Record<TenderRadarErrorCode, string> = {
+  VALIDATION_ERROR: '提交的内容不符合要求，请检查后重试。',
+  AUTHENTICATION_REQUIRED: '登录状态已失效，请到 设置 → 外部服务 重新连接。',
+  FORBIDDEN: '没有访问这条商机的权限。',
+  NOT_FOUND: '这条商机或详评已不存在，请刷新后重试。',
+  CONFLICT: '这条商机已被其他人更新，请刷新后重试。',
+  ANALYSIS_ALREADY_COMPLETE: '这条商机的团队详评已生成，请刷新查看。',
+  QUOTA_EXCEEDED: '额度已用完，请到 设置 → 外部服务 查看额度。',
+  RATE_LIMITED: '操作太频繁了，请稍后重试。',
+  SOURCE_UNAVAILABLE: '数据源暂时不可用，请稍后刷新。',
+  SERVICE_UNAVAILABLE: '暂时连不上招标雷达服务，请检查网络后重试。',
+  TRANSPORT_ERROR: '网络连接中断，请重试。',
+  CANCELLED: '操作已取消。',
+  INTERNAL_ERROR: '服务出了点问题，请稍后重试。',
+};
+/**
+ * User-facing error text. A message the service wrote for humans passes through untouched;
+ * an internal identifier (`unhandled`, `TRANSPORT_ERROR`, `CONNECTOR_DENIED`) is replaced by
+ * a sentence that names the consequence and the next step.
+ */
+export function describeError(error: unknown): string {
+  const raw = messageOf(error).trim();
+  if (!INTERNAL_MESSAGE.test(raw)) return raw;
+  const token = TOKEN_COPY[raw];
+  if (token) return token;
+  const code = error instanceof TenderRadarError ? error.code : undefined;
+  return (code ? CODE_COPY[code] : undefined) ?? '这次操作没有完成，请稍后重试。';
 }
 export { TenderRadarError };

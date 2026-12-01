@@ -8,6 +8,8 @@ import { RadarList } from '../agents/tender-radar/surface/components/radar-list.
 import { RadarDetail, type DetailActions } from '../agents/tender-radar/surface/components/radar-detail.js';
 import { radarToolLabel } from '../agents/tender-radar/surface/components/tool-labels.js';
 import { DEFAULT_FILTERS, type Filters, type Opportunity } from '../agents/tender-radar/surface/model.js';
+import { describeError } from '../agents/tender-radar/surface/api-client.js';
+import { TenderRadarError } from '@sparkii/connectors/src/tender-radar/index.js';
 import type { TenderDetail } from '@sparkii/connectors';
 import type { AgentSurfaceProps, SessionEntry } from '../src/surface/contract.js';
 
@@ -136,6 +138,28 @@ describe('radar list empty states', () => {
     expect(screen.getByText('暂无符合条件的商机')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
     expect(setFilters).toHaveBeenCalledWith(expect.objectContaining({ q: '', category: 'all', band: 'all' }));
+  });
+});
+
+describe('radar error copy', () => {
+  it('keeps a human sentence written by the service unchanged', () => {
+    expect(describeError(new Error('团队详评与当前商机版本不一致，请刷新后重试'))).toBe('团队详评与当前商机版本不一致，请刷新后重试');
+    expect(describeError(new Error('disk unavailable'))).toBe('disk unavailable');
+  });
+
+  it('never shows an internal error code or "unhandled" as the message', () => {
+    for (const raw of ['unhandled', 'CONNECTOR_DENIED', 'CONNECTOR_ERROR', 'TRANSPORT_ERROR']) {
+      const text = describeError(new Error(raw));
+      expect(text, raw).not.toBe(raw);
+      expect(text, raw).toMatch(/[\u4e00-\u9fa5]/);
+    }
+    expect(describeError('unhandled')).not.toBe('unhandled');
+  });
+
+  it('names the consequence for the codes the user can act on', () => {
+    expect(describeError(new TenderRadarError('QUOTA_EXCEEDED', 'QUOTA_EXCEEDED'))).toMatch(/额度/);
+    expect(describeError(new TenderRadarError('AUTHENTICATION_REQUIRED', 'AUTHENTICATION_REQUIRED'))).toMatch(/重新连接/);
+    expect(describeError(new TenderRadarError('SERVICE_UNAVAILABLE', 'SERVICE_UNAVAILABLE'))).toMatch(/网络|稍后/);
   });
 });
 
