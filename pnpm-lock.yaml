@@ -53,6 +53,9 @@ importers:
       better-sqlite3:
         specifier: ^13.0.3
         version: 13.0.3
+      docx:
+        specifier: ^9.7.1
+        version: 9.7.1
       docx-preview:
         specifier: ^0.4.0
         version: 0.4.0
