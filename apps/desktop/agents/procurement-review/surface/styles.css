@@ -1,33 +1,29 @@
 .procurement {
-  --bg: #F5F7FB;
-  --surface: #FFFFFF;
-  --border: #EAF0F6;
-  --border-strong: #E2E8F0;
-  --text: #1E293B;
-  --text-2: #475569;
-  --text-3: #64748B;
-  --primary: #2563EB;
-  --primary-hover: #1D4ED8;
-  --primary-bg: #EFF6FF;
-  --risk: #B91C1C;
-  --risk-bg: #FEF2F2;
-  --warn: #C2410C;
-  --warn-bg: #FFF7ED;
-  --ok: #15803D;
-  --ok-bg: #F0FDF4;
-  --off: #94A3B8;
-  --off-bg: #F8FAFC;
-  --radius-card: 12px;
-  --radius-button: 10px;
-  --radius-pill: 999px;
-  --shadow-card: 0 2px 8px rgba(15, 23, 42, .04);
-  --shadow-overlay: 0 8px 24px rgba(15, 23, 42, .12);
-  --font: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  /* 取值全部别名到平台主题源（packages/theme/src/sparkii.ts），本表面不再自持调色板，
+     因此 .dark 切换可以直接照到这里。圆角 / 阴影 / 字体直接用全局令牌。 */
+  --bg: var(--color-bg);
+  --surface: var(--color-surface);
+  --border: var(--color-border);
+  --border-strong: var(--color-borderStrong);
+  --text: var(--color-text);
+  --text-2: var(--color-textSecondary);
+  --text-3: var(--color-textTertiary);
+  --primary: var(--color-primary);
+  --primary-hover: var(--color-primaryHover);
+  --primary-bg: var(--color-primaryBg);
+  --risk: var(--color-risk);
+  --risk-bg: var(--color-riskBg);
+  --warn: var(--color-warn);
+  --warn-bg: var(--color-warnBg);
+  --ok: var(--color-ok);
+  --ok-bg: var(--color-okBg);
+  --off: var(--color-textMuted);
+  --off-bg: var(--color-surfaceSubtle);
   box-sizing: border-box;
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  font-family: var(--font);
+  font-family: var(--font-body);
   color: var(--text);
   background: var(--bg);
 }
@@ -65,8 +61,8 @@
 .procurement .page > .lead,
 .procurement .page > .stepper { flex: none; }
 
-.procurement h1 { margin: 0 0 6px; font-size: 22px; letter-spacing: -.02em; }
-.procurement .lead { margin: 0 0 16px; color: var(--text-2); font-size: 13px; }
+.procurement h1 { margin: 0 0 6px; font-size: var(--font-size-3xl); letter-spacing: -.02em; }
+.procurement .lead { margin: 0 0 16px; color: var(--text-2); font-size: var(--font-size-md); }
 .procurement .sub:empty { display: none; }
 
 .procurement .stepper {
@@ -90,35 +86,35 @@
   background: transparent;
   min-height: 48px;
   color: var(--text-3);
-  border-radius: 10px;
+  border-radius: var(--radius-button);
 }
 
 .procurement .step .n {
   width: 28px;
   height: 28px;
   border-radius: 50%;
-  border: 1px solid #D7DEE8;
+  border: 1px solid var(--color-borderStrong);
   display: grid;
   place-items: center;
-  font-size: 13px;
+  font-size: var(--font-size-md);
   font-weight: 750;
-  background: #fff;
+  background: var(--color-surface);
 }
 
-.procurement .step b { font-size: 14px; font-weight: 650; }
-.procurement .step em { display: block; font-style: normal; font-size: 11px; font-weight: 400; color: var(--text-3); }
+.procurement .step b { font-size: var(--font-size-lg); font-weight: 650; }
+.procurement .step em { display: block; font-style: normal; font-size: var(--font-size-xs); font-weight: 400; color: var(--text-3); }
 .procurement .step.on { color: var(--primary); }
-.procurement .step.on .n { background: var(--primary); border-color: var(--primary); color: #fff; }
+.procurement .step.on .n { background: var(--primary); border-color: var(--primary); color: var(--color-onPrimary); }
 .procurement .step.on b { font-weight: 750; }
 .procurement .step.done { color: var(--ok); }
-.procurement .step.done .n { background: var(--ok-bg); border-color: #BBF7D0; color: var(--ok); }
-.procurement .step-line { height: 1px; background: #D7DEE8; }
-.procurement .step-line.done { background: #86EFAC; }
+.procurement .step.done .n { background: var(--ok-bg); border-color: var(--color-okBorder); color: var(--ok); }
+.procurement .step-line { height: 1px; background: var(--color-borderStrong); }
+.procurement .step-line.done { background: var(--color-okBorder); }
 
 .procurement .shell {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 16px;
+  border-radius: var(--radius-overlay);
   box-shadow: var(--shadow-overlay);
   display: flex;
   flex-direction: column;
@@ -137,8 +133,8 @@
   flex: none;
 }
 
-.procurement .title { font-size: 14px; font-weight: 700; }
-.procurement .sub { font-size: 12px; color: var(--text-3); }
+.procurement .title { font-size: var(--font-size-lg); font-weight: 700; }
+.procurement .sub { font-size: var(--font-size-sm); color: var(--text-3); }
 .procurement .toolbar-right { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
 .procurement .chip {
@@ -146,13 +142,13 @@
   padding: 0 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--text-2);
   display: inline-flex;
   align-items: center;
   background: var(--surface);
 }
-.procurement .chip.on { background: var(--ok-bg); color: var(--ok); border-color: #BBF7D0; }
+.procurement .chip.on { background: var(--ok-bg); color: var(--ok); border-color: var(--color-okBorder); }
 .procurement .chip.off { background: var(--off-bg); color: var(--off); }
 
 .procurement .btn {
@@ -162,7 +158,7 @@
   padding: 8px 12px;
   min-height: 36px;
 }
-.procurement .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+.procurement .btn.primary { background: var(--primary); border-color: var(--primary); color: var(--color-onPrimary); }
 .procurement .btn.primary:hover { background: var(--primary-hover); }
 .procurement .btn:disabled { opacity: .42; cursor: not-allowed; }
 
@@ -172,7 +168,7 @@
   min-height: 0;
   overflow: auto;
   padding: 20px 24px 16px 20px;
-  background: #F7F9FC;
+  background: var(--color-surfaceSubtle);
 }
 
 .procurement .board {
@@ -191,7 +187,7 @@
   top: 12px;
   bottom: 12px;
   width: 1px;
-  background: #D7DEE8;
+  background: var(--color-borderStrong);
 }
 
 .procurement .stages { display: flex; flex-direction: column; gap: 22px; padding-bottom: 8px; }
@@ -203,10 +199,10 @@
   width: 28px;
   height: 28px;
   border-radius: 50%;
-  background: #fff;
-  border: 1px solid #D7DEE8;
+  background: var(--color-surface);
+  border: 1px solid var(--color-borderStrong);
   color: var(--text-2);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   font-weight: 750;
   display: grid;
   place-items: center;
@@ -215,9 +211,9 @@
 .procurement .stage.ok .dot {
   background: var(--primary);
   border-color: var(--primary);
-  color: #fff;
+  color: var(--color-onPrimary);
 }
-.procurement .stage.wait .dot { border-color: #F5C16E; color: var(--warn); }
+.procurement .stage.wait .dot { border-color: var(--color-warnBorder); color: var(--warn); }
 
 .procurement .subject,
 .procurement .cond,
@@ -230,7 +226,7 @@
   box-shadow: var(--shadow-card);
 }
 .procurement .subject.ready,
-.procurement .policy.ready { border-color: #93C5FD; }
+.procurement .policy.ready { border-color: var(--color-primaryBorder); }
 
 .procurement .subject {
   display: grid;
@@ -243,7 +239,7 @@
 .procurement .ico {
   width: 48px;
   height: 48px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--primary-bg);
   color: var(--primary);
   display: grid;
@@ -261,14 +257,14 @@
 }
 
 .procurement .subject h2,
-.procurement .policy h2 { margin: 0 0 4px; font-size: 17px; letter-spacing: -.02em; }
+.procurement .policy h2 { margin: 0 0 4px; font-size: var(--font-size-2xl); letter-spacing: -.02em; }
 .procurement .subject p,
-.procurement .policy p { margin: 0; font-size: 13px; color: var(--text-2); }
+.procurement .policy p { margin: 0; font-size: var(--font-size-md); color: var(--text-2); }
 
 .procurement .status {
   border-radius: var(--radius-pill);
   padding: 4px 10px;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   font-weight: 700;
   background: var(--off-bg);
   color: var(--text-3);
@@ -286,11 +282,11 @@
   flex-wrap: wrap;
   margin-bottom: 12px;
   padding: 10px 12px;
-  background: #fff;
+  background: var(--color-surface);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-button);
 }
-.procurement .stage-bar p { margin: 0; font-size: 13px; color: var(--text-2); }
+.procurement .stage-bar p { margin: 0; font-size: var(--font-size-md); color: var(--text-2); }
 .procurement .stage-bar b { color: var(--text); }
 
 .procurement .conds {
@@ -301,38 +297,38 @@
 .procurement .cond { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
 .procurement .conds > .cond:not(.rule-bar) { min-height: 100%; }
 .procurement .conds > .cond.rule-bar { min-height: 0; align-self: start; }
-.procurement .cond.ready { border-color: #86EFAC; }
+.procurement .cond.ready { border-color: var(--color-okBorder); }
 .procurement .cond-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .procurement .mark {
   width: 28px;
   height: 28px;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   display: grid;
   place-items: center;
-  font-size: 13px;
+  font-size: var(--font-size-md);
   font-weight: 750;
   background: var(--primary-bg);
   color: var(--primary);
 }
 .procurement .cond.ready .mark { background: var(--ok-bg); color: var(--ok); }
-.procurement .cond h3 { margin: 0; font-size: 16px; }
-.procurement .need { margin: 0; font-size: 12px; color: var(--text-2); line-height: 1.5; }
+.procurement .cond h3 { margin: 0; font-size: var(--font-size-xl); }
+.procurement .need { margin: 0; font-size: var(--font-size-sm); color: var(--text-2); line-height: 1.5; }
 
 .procurement .hits { display: flex; flex-direction: column; gap: 6px; }
 .procurement .hit {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   line-height: 1.45;
   color: var(--text-2);
   padding: 8px 10px;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background: var(--off-bg);
 }
-.procurement .hit.live { background: #F8FBFF; color: var(--text); }
-.procurement .hit.file { background: #F8FDF9; color: var(--text); }
-.procurement .hit b { font-size: 11px; margin-right: 6px; }
+.procurement .hit.live { background: var(--color-primaryBg); color: var(--text); }
+.procurement .hit.file { background: var(--color-okBg); color: var(--text); }
+.procurement .hit b { font-size: var(--font-size-xs); margin-right: 6px; }
 .procurement .hit.live b { color: var(--primary); }
 .procurement .hit.file b { color: var(--ok); }
 
@@ -346,10 +342,10 @@
 .procurement .range {
   height: 32px;
   border: 1px solid var(--border-strong);
-  background: #fff;
-  border-radius: 8px;
+  background: var(--color-surface);
+  border-radius: var(--radius-control);
   padding: 0 8px;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--text-2);
   min-width: 7.5em;
 }
@@ -357,16 +353,16 @@
 .procurement .kb .ui-select-menu-caret { color: var(--text-3); }
 .procurement .act {
   border: 1px solid var(--border-strong);
-  background: #fff;
-  border-radius: 8px;
+  background: var(--color-surface);
+  border-radius: var(--radius-control);
   padding: 5px 10px;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   min-height: 32px;
   color: var(--text-2);
 }
 .procurement .act.pull {
   color: var(--primary);
-  border-color: #BFDBFE;
+  border-color: var(--color-primaryBorder);
   background: var(--primary-bg);
 }
 .procurement .act:disabled { opacity: .42; cursor: not-allowed; }
@@ -383,10 +379,10 @@
   width: 100%;
   height: 36px;
   border: 1px solid var(--border-strong);
-  background: #fff;
-  border-radius: 8px;
+  background: var(--color-surface);
+  border-radius: var(--radius-control);
   padding: 0 10px;
-  font-size: 13px;
+  font-size: var(--font-size-md);
   color: var(--text);
 }
 .procurement .policy .ui-select-menu {
@@ -406,8 +402,8 @@
   gap: 12px;
   flex-wrap: wrap;
 }
-.procurement .gate b { display: block; font-size: 14px; }
-.procurement .gate .miss { margin: 4px 0 0; font-size: 12px; color: var(--text-2); max-width: 68ch; }
+.procurement .gate b { display: block; font-size: var(--font-size-lg); }
+.procurement .gate .miss { margin: 4px 0 0; font-size: var(--font-size-sm); color: var(--text-2); max-width: 68ch; }
 .procurement .gate .miss.warn { color: var(--warn); }
 .procurement .gate-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
@@ -417,14 +413,14 @@
   gap: 16px;
   padding: 10px 16px;
   border-bottom: 1px solid var(--border);
-  background: #F7F9FC;
+  background: var(--color-surfaceSubtle);
   flex: none;
 }
 .procurement .prog {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--text-3);
 }
 .procurement .prog i {
@@ -438,12 +434,12 @@
 .procurement .prog.skip { color: var(--off); }
 
 .procurement .banner {
-  border: 1px solid #FDE68A;
-  background: #FFFBEB;
-  color: #92400E;
-  border-radius: 10px;
+  border: 1px solid var(--color-warnBorder);
+  background: var(--color-warnBg);
+  color: var(--color-warn);
+  border-radius: var(--radius-button);
   padding: 10px 12px;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   margin-bottom: 12px;
 }
 
@@ -456,7 +452,7 @@
   overflow: auto;
 }
 
-.procurement table.grid { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.procurement table.grid { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); font-variant-numeric: tabular-nums; }
 .procurement table.grid th,
 .procurement table.grid td {
   border-bottom: 1px solid var(--border);
@@ -470,9 +466,9 @@
 .procurement table.grid td:nth-child(2) { text-align: left; }
 .procurement table.grid th { color: var(--text-3); font-weight: 650; }
 
-.procurement .cond.has-high { border-color: #FECACA; }
+.procurement .cond.has-high { border-color: var(--color-riskBorder); }
 .procurement .cond.has-high .mark { background: var(--risk-bg); color: var(--risk); }
-.procurement .cond.has-mid { border-color: #FED7AA; }
+.procurement .cond.has-mid { border-color: var(--color-warnBorder); }
 .procurement .cond.has-mid .mark { background: var(--warn-bg); color: var(--warn); }
 
 .procurement .find {
@@ -482,13 +478,13 @@
 }
 .procurement .find:first-of-type { margin-top: 2px; }
 .procurement .find-top { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
-.procurement .find-top b { font-size: 13px; }
-.procurement .find p { margin: 0 0 6px; font-size: 12px; color: var(--text-2); line-height: 1.55; }
+.procurement .find-top b { font-size: var(--font-size-md); }
+.procurement .find p { margin: 0 0 6px; font-size: var(--font-size-sm); color: var(--text-2); line-height: 1.55; }
 .procurement .cite {
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--text);
-  background: #F1F5F9;
-  border-radius: 8px;
+  background: var(--color-surfaceMuted);
+  border-radius: var(--radius-control);
   padding: 6px 8px;
   margin-bottom: 8px;
 }
@@ -496,18 +492,18 @@
 .procurement .ops { display: flex; gap: 6px; margin-bottom: 2px; }
 .procurement .ops button {
   border: 1px solid var(--border);
-  background: #fff;
-  border-radius: 8px;
+  background: var(--color-surface);
+  border-radius: var(--radius-control);
   padding: 4px 8px;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
 }
-.procurement .ops .on-ok { background: var(--ok-bg); color: var(--ok); border-color: #BBF7D0; }
+.procurement .ops .on-ok { background: var(--ok-bg); color: var(--ok); border-color: var(--color-okBorder); }
 .procurement .ops .on-ignore { background: var(--off-bg); color: var(--text-3); }
-.procurement .ops .on-up { background: var(--warn-bg); color: var(--warn); border-color: #FED7AA; }
-.procurement .badge { border-radius: var(--radius-pill); padding: 2px 8px; font-size: 11px; font-weight: 700; }
+.procurement .ops .on-up { background: var(--warn-bg); color: var(--warn); border-color: var(--color-warnBorder); }
+.procurement .badge { border-radius: var(--radius-pill); padding: 2px 8px; font-size: var(--font-size-xs); font-weight: 700; }
 .procurement .badge.high { background: var(--risk-bg); color: var(--risk); }
 .procurement .badge.mid { background: var(--warn-bg); color: var(--warn); }
-.procurement .none { margin: 0; font-size: 13px; color: var(--text-3); }
+.procurement .none { margin: 0; font-size: var(--font-size-md); color: var(--text-3); }
 
 .procurement-stack {
   display: flex;
