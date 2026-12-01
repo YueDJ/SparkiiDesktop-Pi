@@ -2,13 +2,13 @@ import { readFile, stat } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 import { isPathInside } from './workspace.js';
 
-export type DocumentKind = 'pdf' | 'docx' | 'txt' | 'image';
+export type DocumentKind = 'pdf' | 'docx' | 'xlsx' | 'txt' | 'image';
 
 export type ReadDocumentBytesResult =
   | { kind: DocumentKind; fileName: string; fileSize: number; bytes: ArrayBuffer }
   | { error: 'missing' | 'unsupported' | 'too_large' | 'denied' };
 
-export const PREVIEW_EXTENSIONS = ['.pdf', '.docx', '.txt', '.md', '.csv', '.jpg', '.jpeg', '.png'] as const;
+export const PREVIEW_EXTENSIONS = ['.pdf', '.docx', '.xlsx', '.txt', '.md', '.csv', '.jpg', '.jpeg', '.png'] as const;
 export const DEFAULT_CHOOSE_EXTENSIONS = ['pdf', 'docx', 'xlsx', 'txt', 'md'] as const;
 export const MAX_DOCUMENT_BYTES = 40 * 1024 * 1024;
 
@@ -36,6 +36,9 @@ export function documentKindOf(path: string): DocumentKind | null {
   }
   if (ext === '.pdf') return 'pdf';
   if (ext === '.docx') return 'docx';
+  // 招标文件常见报价表是 Excel：与 pdf/docx 同样允许走解析通道（document.read 主线
+  // 的 executeDocumentRead 已支持 xlsx），否则拖入 .xlsx 会停在 'unsupported'。
+  if (ext === '.xlsx') return 'xlsx';
   if (ext === '.txt' || ext === '.md' || ext === '.csv') return 'txt';
   if (ext === '.jpg' || ext === '.jpeg' || ext === '.png') return 'image';
   return null;

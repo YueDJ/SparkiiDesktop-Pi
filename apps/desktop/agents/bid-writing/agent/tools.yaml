@@ -4,5 +4,6 @@ tools:
   - edit
   - delete
   - move
+  - document.read
   - knowledge.search
   - report.export

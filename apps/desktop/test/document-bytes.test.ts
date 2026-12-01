@@ -26,7 +26,9 @@ describe('documentKindOf', () => {
     expect(documentKindOf('.jpeg')).toBe('image');
     expect(documentKindOf('a.jpg')).toBe('image');
     expect(documentKindOf('photo.JPEG')).toBe('image');
-    expect(documentKindOf('a.xlsx')).toBeNull();
+    // 招标文件的报价表常是 Excel：允许走解析通道（document.read 支持 xlsx）。
+    expect(documentKindOf('a.xlsx')).toBe('xlsx');
+    expect(documentKindOf('a.XLSX')).toBe('xlsx');
     // 文本类资料（.md/.csv）按 txt 读字节：标书工作台导入需要它们。
     expect(documentKindOf('a.md')).toBe('txt');
     expect(documentKindOf('a.csv')).toBe('txt');
@@ -86,10 +88,19 @@ describe('readGrantedDocumentBytes', () => {
 
   it('rejects unsupported extensions even when granted', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'doc-bytes-'));
-    const path = join(dir, 'sheet.xlsx');
-    await writeFile(path, 'xlsx');
+    const path = join(dir, 'legacy.doc');
+    await writeFile(path, 'doc');
     grantDocumentPath(path);
     await expect(readGrantedDocumentBytes(path, {})).resolves.toEqual({ error: 'unsupported' });
+  });
+
+  it('reads a granted xlsx as spreadsheet bytes (报价表导入)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'doc-bytes-'));
+    const path = join(dir, '报价表.xlsx');
+    await writeFile(path, Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+    grantDocumentPath(path);
+    const result = await readGrantedDocumentBytes(path, {});
+    expect(result).toMatchObject({ kind: 'xlsx', fileName: '报价表.xlsx', fileSize: 4 });
   });
 
   it('returns missing when the granted file is gone', async () => {

@@ -48,13 +48,17 @@ export function chunkText(text: string, size = 800, overlap = 100): string[] {
 }
 
 /** Build the index from a map of input-file -> extracted text. */
-export async function buildIndex(sessionId: string, docs: Record<string, string>): Promise<boolean> {
+export async function buildIndex(
+  sessionId: string,
+  docs: Record<string, string>,
+  apiOverride?: SparkiiApi,
+): Promise<boolean> {
   const chunks: IndexChunk[] = [];
   for (const [file, text] of Object.entries(docs)) {
     chunkText(text).forEach((part, i) => chunks.push({ file, chunk: i, text: part }));
   }
   const index: ProjectIndex = { builtAt: Date.now(), chunks };
-  const r: WorkspaceFileResult = await api().workspaceWrite({
+  const r: WorkspaceFileResult = await (apiOverride ?? api()).workspaceWrite({
     sessionId, path: INDEX_PATH, content: JSON.stringify(index),
   });
   return r.ok;
@@ -98,8 +102,8 @@ export function queryTerms(query: string): string[] {
   return [...new Set(grams)];
 }
 
-export async function loadManifest(sessionId: string): Promise<string> {
-  const r: WorkspaceFileResult = await api().workspaceRead({ sessionId, path: 'input/manifest.md' });
+export async function loadManifest(sessionId: string, apiOverride?: SparkiiApi): Promise<string> {
+  const r: WorkspaceFileResult = await (apiOverride ?? api()).workspaceRead({ sessionId, path: 'input/manifest.md' });
   return r.ok && typeof r.content === 'string' ? r.content : '';
 }
 
@@ -108,18 +112,19 @@ export async function loadManifest(sessionId: string): Promise<string> {
  * (e.g. from the setup panel) can re-index WITHOUT dropping previously
  * imported material. Returns the docs map and the file list with text.
  */
-export async function loadMaterialDocs(sessionId: string): Promise<{
+export async function loadMaterialDocs(sessionId: string, apiOverride?: SparkiiApi): Promise<{
   docs: Record<string, string>;
   files: Array<{ name: string; text: string }>;
 }> {
-  const manifest = await loadManifest(sessionId);
+  const sparkii = apiOverride ?? api();
+  const manifest = await loadManifest(sessionId, apiOverride);
   const docs: Record<string, string> = {};
   const files: Array<{ name: string; text: string }> = [];
   for (const line of manifest.split('\n')) {
     const name = line.trim().replace(/^-\s*/, '');
     if (!name || name.startsWith('#')) continue;
     const rel = `input/${name}`;
-    const r: WorkspaceFileResult = await api().workspaceRead({ sessionId, path: rel });
+    const r: WorkspaceFileResult = await sparkii.workspaceRead({ sessionId, path: rel });
     if (r.ok && typeof r.content === 'string') {
       docs[rel] = r.content;
       files.push({ name, text: r.content });

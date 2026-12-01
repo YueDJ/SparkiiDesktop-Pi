@@ -11,7 +11,7 @@ capabilities:
   # Working-area file CRUD is provided by generic P1 IPC under Task Grant
   # (auto-ALLOW, audited). No requireApproval tool whitelist — approval follows
   # the current capability-boundary model (2026-10-21).
-  tools: [read, write, edit, delete, move, knowledge.search, report.export]
+  tools: [read, write, edit, delete, move, document.read, knowledge.search, report.export]
 knowledge:
   enabled: true
   picker: session

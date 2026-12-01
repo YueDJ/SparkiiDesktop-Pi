@@ -24,6 +24,7 @@ import {
 import { threeWayMerge } from './block-merge.js';
 import { loadIndex as loadVersionIndex, restoreFile, snapshot } from './version-store.js';
 import { buildIndex, loadIndex as loadMaterialIndex, loadMaterialDocs, retrieve } from './project-index.js';
+import { arrayBufferToBase64, importMaterialFiles, isTextFileName } from './material-import.js';
 import { extractSourceChips, sourceChip, type ContextBlock } from './context-lines.js';
 import { toolDenyLabel } from './denial-label.js';
 import { normalizeSpec, toSvg, toDrawioXml } from './figure-converter.js';
@@ -221,27 +222,12 @@ function buildChapterTree(chapters: Chapter[]): ChapterNode[] {
 
 const MAX_IMPORT_BYTES = 40 * 1024 * 1024;
 
-function isTextFileName(name: string): boolean {
-  return /\.(txt|md|csv|json)$/i.test(name);
-}
-
 function imageDataUrl(name: string, base64: string): string {
   const ext = name.split('.').pop()?.toLowerCase();
   const mime = ext === 'jpg' || ext === 'jpeg'
     ? 'image/jpeg'
     : ext === 'webp' ? 'image/webp' : ext === 'gif' ? 'image/gif' : 'image/png';
   return `data:${mime};base64,${base64}`;
-}
-
-/** ArrayBuffer → base64, chunked to avoid spreading a large array into one call. */
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
 }
 
 function ChapterTree({ nodes, collapsed, onToggle, onSelect, focusedId, dirtyIds }: {
@@ -306,7 +292,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const [wizardError, setWizardError] = useState('');
   const [draftName, setDraftName] = useState('');
   // §6.2 line two — project-private material uploaded into input/.
-  const [draftMaterials, setDraftMaterials] = useState<Array<{ name: string; text: string }>>([]);
+  const [draftMaterials, setDraftMaterials] = useState<Array<{ name: string; bytes: ArrayBuffer }>>([]);
   // §6.1 line one — SparkiiRAG datasets selected for this project.
   const [ragDatasets, setRagDatasets] = useState<Array<{ id: string; name: string }>>([]);
   const [kbConnected, setKbConnected] = useState(false);
@@ -887,9 +873,34 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     // '' / '.' means the workspace ROOT. Blank tree areas drop there; only the
     // explicit “＋ 导入文件” button defaults to project-private input/.
     const dir = targetDir === '.' || targetDir === '' ? '' : (targetDir || 'input');
+    if (dir === 'input') {
+      // 导入即解析（B1）：原件写进 input/，解析出的正文落成 input/<原名>.md 并进索引，
+      // 这样 knowledge.search / 资料检索能命中招标文件里的条款。
+      try {
+        setStatus('正在导入并解析文件…');
+        const outcome = await importMaterialFiles(sparkii, {
+          sessionId,
+          workspacePath: activeProject?.workspacePath ?? null,
+          files,
+        });
+        if (outcome.saved.length === 0) {
+          setStatus(outcome.notices[0] ?? '导入失败');
+          return;
+        }
+        if (outcome.materials.length > 0) setSetupMaterials(outcome.materials);
+        void loadWorkspaceEntries('input');
+        setSelectedWorkspaceFile(outcome.lastRel);
+        const imported = outcome.saved.length === 1
+          ? `已导入：${outcome.saved[0]}`
+          : `已导入 ${outcome.saved.length} 个文件：${outcome.saved.join('、')}`;
+        setStatus([imported, ...outcome.notices].join(' '));
+      } catch (e) {
+        setStatus(`导入失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+      return;
+    }
     const listPath = dir || '.';
     const saved: string[] = [];
-    const docsToMerge: Record<string, string> = {};
     let lastRel = '';
     try {
       for (const file of files) {
@@ -913,48 +924,25 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         }
         saved.push(name);
         lastRel = rel;
-        if (dir === 'input') {
-          docsToMerge[rel] = isTextFileName(name)
-            ? new TextDecoder('utf-8').decode(file.bytes)
-            : `[二进制资料 ${name}，正文将在会话中由文档解析工具读取]`;
-        }
       }
       if (saved.length === 0) return;
-      if (dir === 'input') {
-        const after = await sparkii.workspaceList?.({ sessionId, path: 'input' });
-        const names = (after?.ok && Array.isArray(after.entries) ? after.entries : saved)
-          .filter((n) => n !== 'manifest.md' && !n.startsWith('.'));
-        await sparkii.workspaceWrite({
-          sessionId,
-          path: 'input/manifest.md',
-          content: ['# 项目私有资料清单', '', ...names.map((n) => `- ${n}`)].join('\n'),
-        });
-        const { docs } = await loadMaterialDocs(sessionId);
-        Object.assign(docs, docsToMerge);
-        await buildIndex(sessionId, docs);
-        const merged = docsToMerge;
-        setSetupMaterials((prev) => [
-          ...prev.filter((m) => !saved.includes(m.name)),
-          ...Object.entries(merged).map(([rel, text]) => ({ name: rel.slice('input/'.length), text })),
-        ]);
-      }
       void loadWorkspaceEntries(dir);
       setSelectedWorkspaceFile(lastRel);
       setStatus(saved.length === 1 ? `已导入：${saved[0]}` : `已导入 ${saved.length} 个文件：${saved.join('、')}`);
     } catch (e) {
       notify(`导入失败：${e instanceof Error ? e.message : String(e)}`, 'error');
     }
-  }, [sessionId, loadWorkspaceEntries]);
+  }, [sessionId, loadWorkspaceEntries, activeProject?.workspacePath]);
 
-  // Any phase can import project-private material into input/. Text files are
-  // indexed immediately; binaries are written as real bytes and registered in
-  // manifest.md so the session's document tools can parse them on demand.
+  // Any phase can import project-private material into input/. PDF/Word/Excel go
+  // through the same parse channel as `document.read` (see material-import.ts):
+  // original bytes stay put, parsed text lands as `input/<原名>.md` and is indexed.
   const importWorkspaceFile = useCallback(async () => {
     if (!sessionId) return;
     const sparkii = api();
     try {
       const picked = await sparkii.chooseDocument?.({
-        extensions: ['pdf', 'docx', 'txt', 'md', 'jpg', 'jpeg', 'png'],
+        extensions: ['pdf', 'docx', 'xlsx', 'txt', 'md', 'jpg', 'jpeg', 'png'],
       });
       const sourcePath = picked?.path;
       if (!sourcePath) return;
@@ -1080,9 +1068,9 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     setKbPopoverOpen((v) => !v);
   }, [activeProject]);
 
-  // §9.2 step 2 — upload project-private material (line two). Only text-bearing
-  // files can be indexed in-renderer; PDFs are registered by name and parsed by
-  // the agent's document.read tool at session time. Data stays in the workspace.
+  // §9.2 step 2 — upload project-private material (line two). The bytes are staged
+  // here and written + parsed at 创建 time (导入即解析, 见 material-import.ts)：
+  // 招标文件不能以占位字符串的形式存成空文件，否则第一步就断了。
   const addMaterial = useCallback(async () => {
     const sparkii = api();
     try {
@@ -1090,17 +1078,13 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       const path = picked?.path;
       if (!path) return;
       const bytes = await sparkii.readDocumentBytes?.(path, null);
-      const name = path.split(/[\\/]/).pop() ?? path;
-      let text = '';
-      if (bytes && !('error' in bytes) && bytes.bytes instanceof ArrayBuffer) {
-        if (bytes.kind === 'txt' || /\.(txt|md|csv|json)$/i.test(name)) {
-          text = new TextDecoder('utf-8').decode(bytes.bytes);
-        } else {
-          text = `[二进制资料 ${name}，正文将在会话中由文档解析工具读取]`;
-        }
+      if (!bytes || 'error' in bytes || !bytes.bytes) {
+        setStatus(`添加资料失败：无法读取文件（${(bytes as { error?: string } | undefined)?.error ?? 'unsupported'}）`);
+        return;
       }
-      setDraftMaterials((prev) => [...prev, { name, text }]);
-      setStatus(`已添加资料：${name}`);
+      const name = bytes.fileName || path.split(/[\\/]/).pop() || '导入的资料';
+      setDraftMaterials((prev) => [...prev, { name, bytes: bytes.bytes }]);
+      setStatus(`已暂存资料：${name}（创建项目时自动解析）`);
     } catch {
       notify('添加资料失败', 'error');
     }
@@ -1131,31 +1115,28 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       const picked = await sparkii.chooseDocument?.();
       const path = picked?.path;
       if (!path) return;
+      setStatus('正在导入并解析资料…');
       const bytes = await sparkii.readDocumentBytes?.(path, sessionId);
-      const name = path.split(/[\\/]/).pop() ?? path;
-      let text = '';
-      if (bytes && !('error' in bytes) && bytes.bytes instanceof ArrayBuffer) {
-        if (bytes.kind === 'txt' || /\.(txt|md|csv|json)$/i.test(name)) {
-          text = new TextDecoder('utf-8').decode(bytes.bytes);
-        } else {
-          text = `[二进制资料 ${name}，正文将在会话中由文档解析工具读取]`;
-        }
+      if (!bytes || 'error' in bytes || !bytes.bytes) {
+        setStatus(`添加资料失败：无法读取文件（${(bytes as { error?: string } | undefined)?.error ?? 'unsupported'}）`);
+        return;
       }
-      const { docs, files } = await loadMaterialDocs(sessionId);
-      const safe = name.replace(/[^\w.\-\u4e00-\u9fa5]/g, '_');
-      const rel = `input/${safe}`;
-      await sparkii.workspaceWrite({ sessionId, path: rel, content: text });
-      docs[rel] = text;
-      const nextFiles = [...files.filter((f) => f.name !== safe), { name: safe, text }];
-      const manifest = ['# 项目私有资料清单', '', ...nextFiles.map((f) => `- ${f.name}`)];
-      await sparkii.workspaceWrite({ sessionId, path: 'input/manifest.md', content: manifest.join('\n') });
-      await buildIndex(sessionId, docs);
-      setSetupMaterials(nextFiles);
-      setStatus(`已添加资料：${name}`);
+      const name = bytes.fileName || path.split(/[\\/]/).pop() || '导入的资料';
+      const outcome = await importMaterialFiles(sparkii, {
+        sessionId,
+        workspacePath: activeProject?.workspacePath ?? null,
+        files: [{ name, bytes: bytes.bytes }],
+      });
+      if (outcome.saved.length === 0) {
+        setStatus(outcome.notices[0] ?? '添加资料失败');
+        return;
+      }
+      if (outcome.materials.length > 0) setSetupMaterials(outcome.materials);
+      setStatus([`已添加资料：${outcome.saved.join('、')}`, ...outcome.notices].join(' '));
     } catch (e) {
       notify(`添加资料失败：${e instanceof Error ? e.message : String(e)}`, 'error');
     }
-  }, [sessionId]);
+  }, [sessionId, activeProject?.workspacePath]);
 
   /**
    * Persist everything the user prepared (requirements + basic info), flip the
@@ -1262,18 +1243,15 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       // message. Naming the session now both labels it and makes it discoverable.
       try { await sparkii.setChatTitle?.(newSessionId, name, 'agent'); } catch { /* keep project */ }
       // §6.2 line two — persist uploaded material into input/ + build the T1 index.
+      // 导入即解析：原件写进 input/，解析出的正文落成 `input/<原名>.md` 并进索引。
+      let materialNotices: string[] = [];
       if (draftMaterials.length) {
-        const docs: Record<string, string> = {};
-        const manifest: string[] = ['# 项目私有资料清单', ''];
-        for (const m of draftMaterials) {
-          const safe = m.name.replace(/[^\w.\-\u4e00-\u9fa5]/g, '_');
-          const rel = `input/${safe}`;
-          await sparkii.workspaceWrite({ sessionId: newSessionId, path: rel, content: m.text });
-          docs[rel] = m.text;
-          manifest.push(`- ${safe}`);
-        }
-        await sparkii.workspaceWrite({ sessionId: newSessionId, path: 'input/manifest.md', content: manifest.join('\n') });
-        await buildIndex(newSessionId, docs);
+        const materialOutcome = await importMaterialFiles(sparkii, {
+          sessionId: newSessionId,
+          workspacePath,
+          files: draftMaterials,
+        });
+        materialNotices = materialOutcome.notices;
       }
       // Bind the session to the selected knowledge bases (line one). Best effort:
       // a RAG outage must not block project creation (§15).
@@ -1289,7 +1267,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       setDraftDatasetIds([]);
       await refreshProjects();
       openConversation(newSessionId);
-      setStatus('项目已创建 · 请先补充信息，确认后再开始写作');
+      setStatus(['项目已创建 · 请先补充信息，确认后再开始写作', ...materialNotices].join(' '));
     } catch (e) {
       notify(`创建失败：${e instanceof Error ? e.message : String(e)}`, 'error');
     }

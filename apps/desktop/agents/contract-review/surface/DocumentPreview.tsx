@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 
-export type PreviewKind = 'pdf' | 'docx' | 'txt' | 'image';
+export type PreviewKind = 'pdf' | 'docx' | 'xlsx' | 'txt' | 'image';
 
 export function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -14,6 +14,7 @@ export function formatFileSize(bytes: number): string {
 export function kindLabel(kind: PreviewKind): string {
   if (kind === 'pdf') return 'PDF';
   if (kind === 'docx') return 'Word';
+  if (kind === 'xlsx') return 'Excel';
   if (kind === 'image') return '图片';
   return 'TXT';
 }
@@ -109,6 +110,14 @@ function ImagePreview({ bytes }: { bytes: ArrayBuffer }) {
 }
 
 export function DocumentPreview(props: { kind: PreviewKind; bytes: ArrayBuffer }) {
+  if (props.kind === 'xlsx') {
+    // 表格预览需要表格渲染器；这里不把二进制当文本解码（否则满屏乱码）。
+    return (
+      <div className="contract-doc-preview contract-doc-preview--txt" data-testid="document-preview" data-kind="xlsx">
+        Excel 表格暂不支持内嵌预览；可导出后用 Excel 打开，或让智能体用 document.read 解析。
+      </div>
+    );
+  }
   if (props.kind === 'txt') {
     return (
       <pre className="contract-doc-preview contract-doc-preview--txt" data-testid="document-preview" data-kind="txt">

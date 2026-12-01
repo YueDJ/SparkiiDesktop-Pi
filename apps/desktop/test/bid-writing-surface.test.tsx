@@ -434,9 +434,13 @@ describe('bid-writing surface — B2 two context lines (architect review)', () =
     expect(await screen.findByText('招标文件.txt')).toBeTruthy();
     await act(async () => { fireEvent.click(screen.getByText('创建')); });
     await waitFor(() => {
-      expect(api.workspaceWrite.mock.calls.some((c: any[]) => c[0].path === 'input/招标文件.txt')).toBe(true);
+      // 原件以字节形式落盘（不再把占位字符串写成空文件）；mock 的 input/ 声称已有
+      // 同名文件，所以可能被改成 _2 —— 只要写进 input/ 的招标文件即可。
+      expect(api.workspaceWriteBytes.mock.calls.some((c: any[]) => /^input\/招标文件(_\d+)?\.txt$/.test(c[0].path))).toBe(true);
       expect(api.workspaceWrite.mock.calls.some((c: any[]) => c[0].path === 'input/manifest.md')).toBe(true);
-      expect(api.workspaceWrite.mock.calls.some((c: any[]) => c[0].path === 'input/.index/chunks.json')).toBe(true);
+      const index = api.workspaceWrite.mock.calls.find((c: any[]) => c[0].path === 'input/.index/chunks.json');
+      expect(index).toBeTruthy();
+      expect(index[0].content).toContain('评分办法与工期要求');
     });
   });
 
@@ -533,7 +537,7 @@ describe('bid-writing surface — P10 storage location (setup only)', () => {
     await act(async () => { fireEvent.click(screen.getByText('＋ 导入文件')); });
 
     expect(api.chooseDocument).toHaveBeenCalledWith({
-      extensions: ['pdf', 'docx', 'txt', 'md', 'jpg', 'jpeg', 'png'],
+      extensions: ['pdf', 'docx', 'xlsx', 'txt', 'md', 'jpg', 'jpeg', 'png'],
     });
     await waitFor(() => expect(api.workspaceWriteBytes).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -549,6 +553,87 @@ describe('bid-writing surface — P10 storage location (setup only)', () => {
       const index = api.workspaceWrite.mock.calls.find((c: any[]) => c[0].path === 'input/.index/chunks.json');
       expect(index).toBeTruthy();
     });
+  });
+
+  it('parses an imported pdf through the document read channel and indexes the text (B1)', async () => {
+    const api = makeApi({ sessions: [], project: projectFixture({ status: 'drafting' }) });
+    api.chooseDocument.mockResolvedValue({ path: 'C:/docs/招标文件.pdf' });
+    api.readDocumentBytes.mockResolvedValue({
+      kind: 'pdf',
+      fileName: '招标文件.pdf',
+      fileSize: 4,
+      bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]).buffer,
+    });
+    api.parseDocumentPreview.mockResolvedValue({ ok: true, text: '本项目工期 90 日历天，投标保证金 5 万元。', engine: 'native' });
+    (window as any).sparkii = api;
+    renderSurface(api, 's1');
+    await screen.findByText('章节大纲');
+    await act(async () => { fireEvent.click(screen.getByText('工作区')); });
+    await act(async () => { fireEvent.click(screen.getByText('＋ 导入文件')); });
+
+    // 解析走 IPC，参数是工作区内的绝对路径
+    await waitFor(() => expect(api.parseDocumentPreview).toHaveBeenCalledWith(
+      'C:/docs/Sparkii/workspaces/bid-writing/glow-fox-k7m/input/招标文件.pdf', 's1',
+    ));
+    // 正文落成 input/<原名>.md，并进索引
+    await waitFor(() => {
+      const derived = api.workspaceWrite.mock.calls.find((c: any[]) => c[0].path === 'input/招标文件.pdf.md');
+      expect(derived).toBeTruthy();
+      expect(derived[0].content).toContain('本项目工期 90 日历天');
+    });
+    const index = api.workspaceWrite.mock.calls.find((c: any[]) => c[0].path === 'input/.index/chunks.json');
+    expect(index).toBeTruthy();
+    expect(index[0].content).toContain('本项目工期 90 日历天');
+  });
+
+  it('资料检索 hits the tender clauses parsed at import time', async () => {
+    const api = makeApi({ sessions: [], project: projectFixture({ status: 'drafting' }) });
+    api.chooseDocument.mockResolvedValue({ path: 'C:/docs/招标文件.pdf' });
+    api.readDocumentBytes.mockResolvedValue({
+      kind: 'pdf',
+      fileName: '招标文件.pdf',
+      fileSize: 4,
+      bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]).buffer,
+    });
+    api.parseDocumentPreview.mockResolvedValue({ ok: true, text: '本项目工期 90 日历天，投标保证金 5 万元。', engine: 'native' });
+    (window as any).sparkii = api;
+    renderSurface(api, 's1');
+    await screen.findByText('章节大纲');
+    await act(async () => { fireEvent.click(screen.getByText('工作区')); });
+    await act(async () => { fireEvent.click(screen.getByText('＋ 导入文件')); });
+    await waitFor(() => expect(api.workspaceWrite.mock.calls.some((c: any[]) => c[0].path === 'input/.index/chunks.json')).toBe(true));
+
+    fireEvent.change(screen.getByPlaceholderText('搜索项目资料…'), { target: { value: '工期' } });
+    await act(async () => { fireEvent.click(screen.getByText('搜索')); });
+    await waitFor(() => {
+      const hit = document.querySelector('.bw-hit');
+      expect(hit?.textContent).toContain('input/招标文件.pdf.md');
+      expect(hit?.textContent).toContain('工期 90 日历天');
+    });
+  });
+
+  it('tells the user a scanned pdf has no text layer instead of failing silently', async () => {
+    const api = makeApi({ sessions: [], project: projectFixture({ status: 'drafting' }) });
+    api.chooseDocument.mockResolvedValue({ path: 'C:/docs/扫描件.pdf' });
+    api.readDocumentBytes.mockResolvedValue({
+      kind: 'pdf',
+      fileName: '扫描件.pdf',
+      fileSize: 4,
+      bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]).buffer,
+    });
+    api.parseDocumentPreview.mockResolvedValue({ ok: true, text: '' });
+    (window as any).sparkii = api;
+    renderSurface(api, 's1');
+    await screen.findByText('章节大纲');
+    await act(async () => { fireEvent.click(screen.getByText('工作区')); });
+    await act(async () => { fireEvent.click(screen.getByText('＋ 导入文件')); });
+
+    await waitFor(() => expect(screen.getByText(/扫描件，没有文字层/)).toBeTruthy());
+    // 原件保留，且没有生成空的 .md
+    expect(api.workspaceWriteBytes).toHaveBeenCalledWith(
+      expect.objectContaining({ path: 'input/扫描件.pdf' }),
+    );
+    expect(api.workspaceWrite.mock.calls.some((c: any[]) => c[0].path === 'input/扫描件.pdf.md')).toBe(false);
   });
 
   it('drops a file onto a folder row and writes it into that folder', async () => {

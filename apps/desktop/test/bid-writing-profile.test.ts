@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { loadProfile } from '@sparkii/config';
+import { bidWritingAgentTools } from '../agents/bid-writing/agent/capabilities.js';
 import { DEFAULT_TOOL_DESCRIPTORS } from '../electron/main/security/action-normalizer.js';
 import { normalizeProfilePolicy } from '../electron/main/security/profile-policy.js';
 
@@ -28,8 +29,14 @@ describe('bid-writing profile — real platform loader', () => {
 
     // agent/tools.yaml must match the capabilities declared in the manifest
     expect(p.agent.tools).toEqual([
-      'read', 'write', 'edit', 'delete', 'move', 'knowledge.search', 'report.export',
+      'read', 'write', 'edit', 'delete', 'move',
+      'document.read', 'knowledge.search', 'report.export',
     ]);
+
+    // 招标文件要能被模型读进来：manifest / tools.yaml / capabilities.ts 三处对齐
+    expect(p.manifest.capabilities.tools).toEqual(p.agent.tools);
+    expect(bidWritingAgentTools).toEqual(p.agent.tools);
+    expect(p.agent.tools).toContain('document.read');
 
     // agent/skills/** — all four skills present with frontmatter descriptions
     expect(p.agent.skills.map((s) => s.name).sort()).toEqual([
