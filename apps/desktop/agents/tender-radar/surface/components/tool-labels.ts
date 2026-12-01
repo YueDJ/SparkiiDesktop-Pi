@@ -6,6 +6,10 @@
  *
  * A tool without a label is a platform tool the radar agent does not declare; it keeps
  * its own name rather than pretending to be something else.
+ *
+ * 约定：聊天的物理副本（radar-chat-surface.tsx / bid-writing 的 standard-chat-bid.tsx）
+ * 都从同目录的 `./tool-labels.js` 取 `toolLabel`：各自写自己工具集的人话文案，
+ * 组件正文因此可以逐字一致（见 test/chat-surface-parity.test.ts）。
  */
 const LABELS: Record<string, string> = {
   'tender.search': '检索商机',
@@ -26,6 +30,6 @@ const LABELS: Record<string, string> = {
   'bid.create_project': '创建投标项目',
 };
 
-export function radarToolLabel(toolName: string): string {
+export function toolLabel(toolName: string): string {
   return LABELS[toolName] ?? toolName;
 }

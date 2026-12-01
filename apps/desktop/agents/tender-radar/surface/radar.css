@@ -21,7 +21,7 @@
   --purple:#6D28D9; --purple-soft:#F5F3FF;
   --shadow-sm:var(--shadow-card); --shadow-md:var(--shadow-overlay);
   --r-overlay:var(--radius-overlay); --r-card:var(--radius-card);
-  --r-btn:var(--radius-button); --r-ctl:var(--radius-control);
+  --r-btn:var(--radius-button); --r-ctl:var(--radius-control); --r-pill:var(--radius-pill);
   --fs-2xs:var(--font-size-xs); --fs-xs:var(--font-size-sm); --fs-sm:var(--font-size-md);
   --fs-base:var(--font-size-lg); --fs-md:var(--font-size-xl); --fs-lg:var(--font-size-2xl);
   --fs-xl:var(--font-size-3xl); --fs-2xl:var(--font-size-4xl);
@@ -42,10 +42,14 @@ html.dark .tender-radar {
 .tender-radar textarea { font:inherit; color:inherit; }
 .tender-radar button { cursor:pointer; }
 .tender-radar button:disabled { cursor:not-allowed; opacity:.48; }
-.tender-radar button:focus-visible,
-.tender-radar input:focus-visible,
-.tender-radar select:focus-visible,
-.tender-radar textarea:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
+/* 只管雷达自己画的控件。共用组件（composer 输入框、Button、表单）带 `ui-*` 类，
+   自己负责聚焦反馈；否则这里的 2px outline 会在 `.ui-composer-card{overflow:hidden}`
+   里被裁成输入框下方一条蓝线。 */
+.tender-radar button:focus-visible:not([class*="ui-"]),
+.tender-radar a:focus-visible:not([class*="ui-"]),
+.tender-radar input:focus-visible:not([class*="ui-"]),
+.tender-radar select:focus-visible:not([class*="ui-"]),
+.tender-radar textarea:focus-visible:not([class*="ui-"]) { outline:2px solid var(--primary); outline-offset:2px; }
 .tender-radar h1, .tender-radar h2, .tender-radar h3, .tender-radar h4, .tender-radar p { margin:0; }
 .tender-radar a { color:var(--primary); text-decoration:none; }
 .tender-radar ::-webkit-scrollbar { width:9px; height:9px; }
@@ -138,11 +142,28 @@ html.dark .tender-radar {
 }
 .search input { width:100%; min-width:0; border:0; outline:0; background:none; font-size:var(--fs-sm); }
 .search button { border:0; background:none; padding:0; color:var(--text-3); display:flex; }
-.filter-row { display:flex; align-items:center; gap:8px; padding:10px 14px; border-bottom:1px solid var(--border); flex-wrap:wrap; }
-.filter-row select, .detail-facts select {
-  height:30px; border:1px solid var(--border); border-radius:var(--r-ctl); background:var(--surface);
-  padding:0 24px 0 9px; font-size:var(--fs-xs);
+/* 筛选：列表上方只留搜索 + 范围 + 排序 + 一个「筛选 N」；四个下拉和两个勾选全进抽屉。 */
+.filter-toggle.is-active { border-color:var(--primary); color:var(--primary); background:var(--primary-soft); }
+.filter-chips { display:flex; align-items:center; gap:6px; flex-wrap:wrap; padding:8px 14px; border-bottom:1px solid var(--border); }
+.filter-chip {
+  display:inline-flex; align-items:center; gap:4px; height:24px; padding:0 8px;
+  border:1px solid var(--border); border-radius:var(--r-pill); background:var(--surface-2);
+  color:var(--text-2); font-size:var(--fs-2xs);
 }
+.filter-chip:hover { border-color:var(--border-strong); color:var(--text); }
+.filter-drawer-backdrop { position:absolute; inset:0; z-index:6; }
+.filter-drawer {
+  position:absolute; top:0; right:0; z-index:7; width:280px; max-width:92%;
+  display:flex; flex-direction:column; gap:10px; padding:14px;
+  border-left:1px solid var(--border-strong); background:var(--surface);
+  box-shadow:var(--shadow-md); border-radius:0 0 0 var(--r-card);
+}
+.filter-drawer-head { display:flex; align-items:center; justify-content:space-between; }
+.filter-drawer-head b { font-size:var(--fs-sm); font-weight:650; }
+.filter-field { display:flex; flex-direction:column; gap:4px; font-size:var(--fs-2xs); color:var(--text-3); }
+.filter-field select { height:30px; border:1px solid var(--border); border-radius:var(--r-ctl); background:var(--surface); padding:0 24px 0 9px; font-size:var(--fs-xs); color:var(--text); }
+.filter-drawer-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:2px; }
+.list-card { position:relative; }
 .check-label { display:flex; align-items:center; gap:5px; font-size:var(--fs-xs); color:var(--text-2); }
 input[type=checkbox] { accent-color:var(--primary); }
 .text-btn { margin-left:auto; border:0; background:none; color:var(--primary); font-size:var(--fs-xs); }
@@ -363,16 +384,6 @@ input[type=checkbox] { accent-color:var(--primary); }
 }
 .chat-privacy-hint > span { flex:1; }
 .chat-loading { display:flex; align-items:center; justify-content:center; gap:8px; height:100%; color:var(--text-3); font-size:var(--fs-sm); }
-.chat-empty-inline { padding:18px 6px; display:grid; gap:12px; }
-.chat-suggestions { display:grid; gap:7px; }
-.chat-suggestions button {
-  display:flex; align-items:center; justify-content:space-between; gap:8px;
-  text-align:left; border:1px solid var(--border); background:var(--surface-2); border-radius:var(--r-ctl);
-  padding:9px 11px; font-size:var(--fs-sm); color:var(--text-2);
-}
-/* Which skill the button will invoke — the user should not have to guess from the sentence. */
-.chat-suggestions .suggestion-skill { flex:none; font-size:var(--fs-2xs); color:var(--text-3); font-variant-numeric:tabular-nums; }
-.chat-suggestions button:hover:not(:disabled) { border-color:var(--border-strong); color:var(--text); }
 .chat-fab {
   display:none; align-items:center; gap:6px; position:absolute; right:16px; bottom:16px; z-index:21;
   height:36px; padding:0 14px; border:1px solid var(--border-strong); border-radius:999px;

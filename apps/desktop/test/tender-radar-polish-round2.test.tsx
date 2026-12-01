@@ -49,6 +49,10 @@ function renderList(args: { items?: Opportunity[]; filters?: Filters; selectedId
 }
 
 function statusValues(): string[] {
+  // 筛选项现在在抽屉里（列表上方只留一个「筛选 N」），先打开抽屉 —— 与真实用户动作一致。
+  if (!screen.queryByTestId('radar-filter-drawer')) {
+    fireEvent.click(screen.getByRole('button', { name: /^筛选/ }));
+  }
   const select = screen.getByLabelText('状态筛选') as HTMLSelectElement;
   return [...select.options].map((option) => option.value);
 }

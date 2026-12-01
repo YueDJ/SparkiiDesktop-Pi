@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { RadarChatSurface } from '../agents/tender-radar/surface/components/radar-chat-surface.js';
 import { RadarList } from '../agents/tender-radar/surface/components/radar-list.js';
 import { RadarDetail, type DetailActions } from '../agents/tender-radar/surface/components/radar-detail.js';
-import { radarToolLabel } from '../agents/tender-radar/surface/components/tool-labels.js';
+import { toolLabel } from '../agents/tender-radar/surface/components/tool-labels.js';
 import { DEFAULT_FILTERS, type Filters, type Opportunity } from '../agents/tender-radar/surface/model.js';
 import { describeError } from '../agents/tender-radar/surface/api-client.js';
 import { TenderRadarError } from '@sparkii/connectors/src/tender-radar/index.js';
@@ -82,14 +82,14 @@ describe('radar chat tool labels', () => {
     expect(tools.length).toBeGreaterThan(10);
     expect(new Set(capabilities)).toEqual(new Set(tools));
     for (const tool of tools) {
-      const label = radarToolLabel(tool);
+      const label = toolLabel(tool);
       expect(label, tool).not.toBe(tool);
       expect(label, tool).toMatch(/[\u4e00-\u9fa5]/);
     }
   });
 
   it('keeps unknown platform tools visible under their own name', () => {
-    expect(radarToolLabel('bash')).toBe('bash');
+    expect(toolLabel('bash')).toBe('bash');
   });
 });
 

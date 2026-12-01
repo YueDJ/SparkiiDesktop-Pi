@@ -31,6 +31,8 @@ export function RadarList({ items, facets, counts, filters, setFilters, loading,
   onRefresh(): void; onOpen(item: Opportunity): void; onManual(): void; onLoadMore?(): void; onNotice?(text: string): void; selectedId?: string | null;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  // 筛选项全部收进抽屉（用户拍的板）：列表上方只留搜索 + 范围 + 排序 + 一个「筛选 N」。
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [scrollTop, setScrollTop] = useState(0);
   const [tableHeight, setTableHeight] = useState(600);
   const [rowHeight, setRowHeight] = useState(64);
@@ -68,9 +70,16 @@ export function RadarList({ items, facets, counts, filters, setFilters, loading,
     setFilters({ ...filters, scope, status: 'all' });
     onNotice?.(`「${label}」只在${home}可用，已切换为全部状态`);
   };
+  const activeFilters: Array<{ key: string; label: string; clear(): void }> = [];
+  if (filters.category !== 'all') activeFilters.push({ key: 'category', label: `品类：${filters.category}`, clear: () => patch({ category: 'all' }) });
+  if (filters.region !== 'all') activeFilters.push({ key: 'region', label: `地区：${filters.region}`, clear: () => patch({ region: 'all' }) });
+  if (filters.band !== 'all') activeFilters.push({ key: 'band', label: bandNames[filters.band] ?? filters.band, clear: () => patch({ band: 'all' }) });
+  if (filters.status !== 'all') activeFilters.push({ key: 'status', label: statusNames[filters.status] ?? filters.status, clear: () => patch({ status: 'all' }) });
+  if (filters.urgent) activeFilters.push({ key: 'urgent', label: '仅紧急', clear: () => patch({ urgent: false }) });
+  if (filters.hasDetail) activeFilters.push({ key: 'hasDetail', label: '已有详评', clear: () => patch({ hasDetail: false }) });
   const reset = () => setFilters({ q: '', category: 'all', region: 'all', band: 'all', status: 'all', urgent: false, hasDetail: false, scope: filters.scope, sort: 'recommended' });
   return <div className="radar-list-view">
-    <div className="radar-heading"><div><div className="eyebrow">TENDER RADAR</div><h1>招标雷达</h1></div><div className="heading-actions"><button className="btn" onClick={onRefresh} disabled={loading}><Icon name="refresh" />刷新</button><button className="btn primary" onClick={onManual}><Icon name="plus" />手动添加商机</button></div></div>
+    <div className="radar-heading"><div><h1>招标雷达</h1></div><div className="heading-actions"><button className="btn" onClick={onRefresh} disabled={loading}><Icon name="refresh" />刷新</button><button className="btn primary" onClick={onManual}><Icon name="plus" />手动添加商机</button></div></div>
     {offline ? <div className="state-banner offline" role="status"><Icon name="alert" />{items.some((item) => !isPrivate(item)) ? '当前离线，显示最近可用的团队数据' : '当前离线，仅显示本机商机'}</div> : null}
     {error ? <div className="state-banner error" role="alert">{error}<button className="btn small" onClick={onRefresh}>重试</button></div> : null}
     <section className="kpi-grid" aria-label="商机概览">
@@ -84,17 +93,55 @@ export function RadarList({ items, facets, counts, filters, setFilters, loading,
         <div className="segmented" aria-label="范围">{([['all', '全部'], ['team', '团队'], ['private', '我的']] as Array<[Scope, string]>).map(([key, label]) => <button key={key} className={`seg ${filters.scope === key ? 'active' : ''}`} onClick={() => changeScope(key)}>{key === 'private' ? <Icon name="lock" size={11} /> : null}{label}</button>)}</div>
         <span className="scope-hint muted">{filters.scope === 'private' ? '仅本机手动商机' : '团队同步商机'}</span>
         <select className="sort-select" aria-label="商机排序" value={filters.sort} onChange={(event) => patch({ sort: event.target.value as Filters['sort'] })}><option value="recommended">推荐排序</option><option value="latest">最新发布</option><option value="deadline">截止最近</option><option value="score">分数最高</option><option value="budget">预算最高</option></select>
+        <button
+          type="button"
+          className={`btn small filter-toggle${activeFilters.length ? ' is-active' : ''}`}
+          aria-expanded={filtersOpen}
+          onClick={() => setFiltersOpen((open) => !open)}
+        >
+          <Icon name="filter" size={13} />筛选{activeFilters.length ? ` ${activeFilters.length}` : ''}
+        </button>
         <label className="search"><Icon name="search" size={14} /><input aria-label="搜索商机" value={filters.q} onChange={(event) => patch({ q: event.target.value })} placeholder="搜索商机、采购人…" />{filters.q ? <button aria-label="清除搜索" onClick={() => patch({ q: '' })}><Icon name="close" size={12} /></button> : null}</label>
       </div>
-      <div className="filter-row">
-        <select aria-label="品类筛选" value={filters.category} onChange={(event) => patch({ category: event.target.value })}><option value="all">全部品类</option>{categories.map((value) => <option key={value}>{value}</option>)}</select>
-        <select aria-label="地区筛选" value={filters.region} onChange={(event) => patch({ region: event.target.value })}><option value="all">全部地区</option>{regions.map((value) => <option key={value}>{value}</option>)}</select>
-        <select aria-label="匹配度筛选" value={filters.band} onChange={(event) => patch({ band: event.target.value })}><option value="all">全部匹配度</option>{Object.entries(bandNames).map(([key, value]) => <option key={key} value={key}>{value}</option>)}</select>
-        <select aria-label="状态筛选" value={statusAppliesTo(filters.scope, filters.status) ? filters.status : 'all'} onChange={(event) => patch({ status: event.target.value })}><option value="all">全部状态</option>{statusOptions.map((key) => <option key={key} value={key}>{statusNames[key]}</option>)}</select>
-        <label className="check-label"><input type="checkbox" checked={filters.urgent} onChange={(event) => patch({ urgent: event.target.checked })} />仅紧急</label>
-        <label className="check-label"><input type="checkbox" checked={filters.hasDetail} onChange={(event) => patch({ hasDetail: event.target.checked })} />已有详评</label>
-        <button className="text-btn" onClick={reset}>重置</button>
-      </div>
+      {activeFilters.length > 0 ? (
+        <div className="filter-chips" data-testid="radar-filter-chips">
+          {activeFilters.map((entry) => (
+            <button key={entry.key} type="button" className="filter-chip" onClick={entry.clear} title="清除这个筛选">
+              {entry.label}<Icon name="close" size={10} />
+            </button>
+          ))}
+          <button type="button" className="text-btn" onClick={reset}>全部清除</button>
+        </div>
+      ) : null}
+      {filtersOpen ? (
+        <>
+          <div className="filter-drawer-backdrop" onClick={() => setFiltersOpen(false)} />
+          <div className="filter-drawer" role="dialog" aria-label="筛选商机" data-testid="radar-filter-drawer">
+            <div className="filter-drawer-head">
+              <b>筛选</b>
+              <button type="button" className="icon-btn" aria-label="关闭筛选" onClick={() => setFiltersOpen(false)}><Icon name="close" size={12} /></button>
+            </div>
+            <label className="filter-field">品类
+              <select aria-label="品类筛选" value={filters.category} onChange={(event) => patch({ category: event.target.value })}><option value="all">全部品类</option>{categories.map((value) => <option key={value}>{value}</option>)}</select>
+            </label>
+            <label className="filter-field">地区
+              <select aria-label="地区筛选" value={filters.region} onChange={(event) => patch({ region: event.target.value })}><option value="all">全部地区</option>{regions.map((value) => <option key={value}>{value}</option>)}</select>
+            </label>
+            <label className="filter-field">匹配度
+              <select aria-label="匹配度筛选" value={filters.band} onChange={(event) => patch({ band: event.target.value })}><option value="all">全部匹配度</option>{Object.entries(bandNames).map(([key, value]) => <option key={key} value={key}>{value}</option>)}</select>
+            </label>
+            <label className="filter-field">状态
+              <select aria-label="状态筛选" value={statusAppliesTo(filters.scope, filters.status) ? filters.status : 'all'} onChange={(event) => patch({ status: event.target.value })}><option value="all">全部状态</option>{statusOptions.map((key) => <option key={key} value={key}>{statusNames[key]}</option>)}</select>
+            </label>
+            <label className="check-label"><input type="checkbox" checked={filters.urgent} onChange={(event) => patch({ urgent: event.target.checked })} />仅紧急</label>
+            <label className="check-label"><input type="checkbox" checked={filters.hasDetail} onChange={(event) => patch({ hasDetail: event.target.checked })} />已有详评</label>
+            <div className="filter-drawer-actions">
+              <button type="button" className="btn small" onClick={reset}>重置</button>
+              <button type="button" className="btn primary small" onClick={() => setFiltersOpen(false)}>完成</button>
+            </div>
+          </div>
+        </>
+      ) : null}
       {loading ? <div className="empty-state" role="status"><span className="spinner" />正在加载商机…</div> : items.length === 0 ? (kpis.total === 0 ? <div className="empty-state">
         <span className="empty-icon"><Icon name="radar" size={24} /></span>
         <h3>{filters.scope === 'private' ? '还没有我的商机' : '还没有商机'}</h3>

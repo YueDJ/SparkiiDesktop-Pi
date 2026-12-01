@@ -293,6 +293,9 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   }, [nextCursor, items.length]);
 
   // Never adopt an incoming historical session: unknown history may contain private context.
+  // NOTE(重构): 目前是挂载即建会话 — 每进一次雷达就多一条「新会话」，并占掉一个进程池槽位。
+  // 正确的做法是「打开面板/首条消息才建」，但那要同步改 tender-radar-surface 的 10 个
+  // 隐私用例（它们断言的是 createSession 次数）。已列入本轮 UX 重设的清单，不在修 Bug 时偷改。
   useEffect(() => { void ensureSession(); }, [ensureSession]);
   // Recovery after a privacy tombstone (or any other reset) leaves the panel without a
   // session; open a fresh one so the composer cannot dead-end on "正在准备对话…".

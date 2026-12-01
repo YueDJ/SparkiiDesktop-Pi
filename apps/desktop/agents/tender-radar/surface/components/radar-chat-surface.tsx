@@ -22,7 +22,7 @@ import { Fragment, cloneElement, isValidElement, useEffect, useLayoutEffect, use
 import type { WheelEvent as ReactWheelEvent } from 'react';
 import type { AgentSurfaceProps, CustomSessionEntry, SessionEntry } from '../../../../src/surface/contract.js';
 import type { ChatAttachment, SparkiiApi } from '../../../../src/types/sparkii-api.js';
-import { radarToolLabel } from './tool-labels.js';
+import { toolLabel } from './tool-labels.js';
 import {
   Button,
   ChatMessage,
@@ -90,6 +90,14 @@ export type StandardChatProps = AgentSurfaceProps & {
   suggestions?: ChatSuggestion[];
   /** Hide the built-in title header when the host renders its own. */
   hideSessionHeader?: boolean;
+  /** 新建会话时随首个 prompt 传下去的审批方式（未传则不携带，交给内核默认）。 */
+  permissionMode?: string;
+  /**
+   * 没有会话也没有草稿时的首屏：
+   * - `composer`（默认）：仍画面板，发送器以 disableSendReason 置灰（雷达侧滑面板）；
+   * - `create-session`：换成“新建会话”引导屏（标书写字右栏）。
+   */
+  emptySessionView?: 'composer' | 'create-session';
   /**
    * 由宿主拼头部的面板（招标雷达侧滑面板）自己持有详略档：传入值后这里不再读写设置，
    * 一切以宿主为准；不传则保持旧行为（自己读设置、自己写回）。
@@ -316,7 +324,7 @@ function modelIdOf(value: string | null | undefined): string {
 }
 
 export function StandardChatSurface(props: StandardChatProps) {
-  const { agent, sessionId, session, actions, title, api: apiOverride, active = true, draft, onSessionCreated, renderApprovalCard, toolbarExtra, hideWorkspace, onBeforeSend, emptyCopy, hideToolNames, composerSkills, promptOptions, renderAssistantMessage, renderCustomEntry, headerExtra, hideAttachments, disableSendReason, sanitizeOutgoing, suggestions, hideSessionHeader } = props;
+  const { agent, sessionId, session, actions, title, api: apiOverride, active = true, draft, onSessionCreated, renderApprovalCard, toolbarExtra, hideWorkspace, onBeforeSend, emptyCopy, hideToolNames, composerSkills, promptOptions, renderAssistantMessage, renderCustomEntry, headerExtra, hideAttachments, disableSendReason, sanitizeOutgoing, suggestions, hideSessionHeader, emptySessionView = 'composer' } = props;
   const api = apiOverride ?? (window.sparkii as SparkiiApi);
   const { reportError } = useErrors();
   const [busy, setBusy] = useState(false);
@@ -693,6 +701,7 @@ export function StandardChatSurface(props: StandardChatProps) {
         workspaceKind,
         model,
         thinkingLevel,
+        ...(props.permissionMode ? { permissionMode: props.permissionMode } : {}),
       }),
     ).then((res: any) => {
       if (res?.ok === false) {
@@ -826,8 +835,17 @@ export function StandardChatSurface(props: StandardChatProps) {
     ? (blockedForModel && modelReady ? RETRY_NOTICE : sendNotice)
     : (modelOptionsLoaded && !modelReady ? MODEL_NOTICE : null);
 
-  // Radar always renders its panel: while the session is being created the composer is
-  // disabled (disableSendReason) instead of swapping in a "new session" screen.
+  // 默认（composer）：没有会话也照画面板，发送器用 disableSendReason 置灰（雷达侧滑面板）。
+  // 只有明确要求 create-session 的宿主（标书写字右栏）才换成“新建会话”引导屏。
+  if (emptySessionView === 'create-session' && !sessionId && !draft) {
+    return (
+      <div className="chat-empty">
+        <h3>{emptyCopy?.heading ?? agent.name}</h3>
+        <p>{emptyCopy?.body ?? '可以对话问答，也可以在工作区内编程：读代码、跑命令、改文件。'}</p>
+        <Button variant="primary" onClick={() => actions.newSession()}>新建会话</Button>
+      </div>
+    );
+  }
 
   const timeline: ReactNode[] = [];
   let visibleCount = 0;
@@ -842,7 +860,7 @@ export function StandardChatSurface(props: StandardChatProps) {
     timeline.push(
       <ToolCallSummary key={`folded-tools:${group[0].id}`} count={group.length}>
         {group.map((entry) => (
-          <ToolCard key={entry.id} toolName={radarToolLabel(entry.toolName)} input={entry.input} result={entry.result} />
+          <ToolCard key={entry.id} toolName={toolLabel(entry.toolName)} input={entry.input} result={entry.result} />
         ))}
       </ToolCallSummary>,
     );
@@ -916,7 +934,7 @@ export function StandardChatSurface(props: StandardChatProps) {
       }
       timeline.push(
         <Fragment key={entry.id}>
-          <ToolCard toolName={radarToolLabel(entry.toolName)} input={entry.input} result={entry.result} awaitingApproval={entry.awaitingApproval} defaultOpen={detailLevel === 'debug'} />
+          <ToolCard toolName={toolLabel(entry.toolName)} input={entry.input} result={entry.result} awaitingApproval={entry.awaitingApproval} defaultOpen={detailLevel === 'debug'} />
           {qualityBar}
           {entry.awaitingApproval && renderApprovalCard ? renderApprovalCard(entry) : null}
         </Fragment>,
@@ -926,7 +944,7 @@ export function StandardChatSurface(props: StandardChatProps) {
     }
     timeline.push(
       <Fragment key={entry.id}>
-        <ToolCard toolName={radarToolLabel(entry.toolName)} input={entry.input} result={entry.result} awaitingApproval={entry.awaitingApproval} defaultOpen={detailLevel === 'debug'} />
+        <ToolCard toolName={toolLabel(entry.toolName)} input={entry.input} result={entry.result} awaitingApproval={entry.awaitingApproval} defaultOpen={detailLevel === 'debug'} />
         {entry.awaitingApproval && renderApprovalCard ? renderApprovalCard(entry) : null}
       </Fragment>,
     );
