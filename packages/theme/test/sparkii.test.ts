@@ -85,9 +85,29 @@ describe('Sparkii theme v2 tokens', () => {
     expect(sparkiiLight.color.surfaceSubtle).toBe('#F7F8FA');
     expect(sparkiiLight.color.surfaceMuted).toBe('#F1F2F4');
     expect(sparkiiLight.color.surfaceElevated).toBe('#FFFFFF');
-    expect(sparkiiLight.color.textTertiary).toBe('#646A72');
+    expect(sparkiiLight.color.textMuted).toBe('#646A72');
     expect(sparkiiLight.color.primaryBorder).toBe('rgba(37,99,235,.28)');
-    expect(sparkiiDark.color.textTertiary).toBe('#8C8F94');
+    expect(sparkiiDark.color.textMuted).toBe('#8C8F94');
     expect(sparkiiDark.color.surfaceElevated).toBe('#191A1D');
+  });
+
+  it('keeps three text tiers: textTertiary is gone, not aliased as a second value', () => {
+    // v2 只有 text / textSecondary / textMuted 三级；两套同值同义的别名会漂移。
+    expect(sparkiiLight.color.textTertiary).toBeUndefined();
+    expect(sparkiiDark.color.textTertiary).toBeUndefined();
+    expect(Object.keys(sparkiiLight.color).sort()).toEqual(Object.keys(sparkiiDark.color).sort());
+  });
+
+  it('gives the pressed state its own value so tapping the primary button reads', () => {
+    expect(sparkiiLight.color.primaryActive).not.toBe(sparkiiLight.color.primaryHover);
+    expect(sparkiiDark.color.primaryActive).not.toBe(sparkiiDark.color.primaryHover);
+    expect([sparkiiLight.color.primaryHover, sparkiiLight.color.primaryActive]).toEqual(['#23262B', '#2E3238']);
+    expect([sparkiiDark.color.primaryHover, sparkiiDark.color.primaryActive]).toEqual(['#F4F5F7', '#FFFFFF']);
+  });
+
+  it('keeps the disabled fill darker than the canvas so it stays visible', () => {
+    expect(sparkiiLight.color.disabledBg).toBe('#E9EBEE');
+    expect(sparkiiLight.color.disabledBg).not.toBe(sparkiiLight.color.bg);
+    expect(sparkiiDark.color.disabledBg).toBe('#212226');
   });
 });
