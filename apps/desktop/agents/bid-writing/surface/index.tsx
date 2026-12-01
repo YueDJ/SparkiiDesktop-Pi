@@ -1191,7 +1191,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
    *
    * 智能体走的是 write 工具（写文件），不经过界面，所以只能靠“磁盘上的正文变了”
    * 来认：每次从工作区重读时留一份基线，同一文件的内容变了且该章不是草稿，
-   * 就落成草稿（定稿/待审被重写同样回退 —— 正文改了，之前的审定不再成立）。
+   * 就落成草稿（定稿/待复核被重写同样回退 —— 正文改了，之前的审定不再成立）。
    *
    * 首轮建大纲 + 写正文是同一个回合：新出现的章节 id 只要已经有正文（不只是标题占位）
    * 也落草稿，否则“智能体写完了还显示未开始”。反之，老项目刚打开时既没有新 id、
@@ -1893,7 +1893,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       const project = {
         ...activeProject,
         // ③ 人在编辑器里改过并保存 → 草稿。
-        // 定稿/待审被改写同样回退：正文已不再是被审过的那份。
+        // 定稿/待复核被改写同样回退：正文已不再是被审过的那份。
         chapters: setChapterStatus(activeProject.chapters, [activeChapter], 'draft'),
         version: vIndex.length ? Math.max(...vIndex.map((v) => v.version)) : activeProject.version,
       };

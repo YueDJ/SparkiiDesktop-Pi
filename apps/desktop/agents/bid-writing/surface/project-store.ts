@@ -12,7 +12,7 @@ export interface Chapter {
   file?: string;
   blockId?: string;
   /**
-   * 四态：未开始 `todo` / 草稿 `draft` / 待审 `review` / 定稿 `final`。
+   * 四态：未开始 `todo` / 草稿 `draft` / 待复核 `review` / 定稿 `final`。
    * 老项目没有这个字段 → 按 `todo` 读（`normalizeChapterStatus`），不迁移、不改盘；
    * 早期三值 `todo/editing/done` 分别读成 `todo/draft/final`。
    */
