@@ -727,3 +727,82 @@
   .bw-version-body { grid-template-columns: minmax(0, 1fr); }
   .bw-version-panel { max-height: 100%; }
 }
+
+/* ── 投标要求矩阵（只读）───────────────────────────────────────────────────
+   要求清单落成 input/requirements.json 之后，漏项必须看得见：一屏之内
+   编号 / 摘要 / 类型 / 分值 / 章节 / 状态，未覆盖行左侧给一条 warn 边。
+   面板贴着工作台顶部，与大纲、正文同屏，点章节标题直接跳正文。 */
+.bw-req-panel {
+  background: var(--bw-surface);
+  border: 1px solid var(--bw-border);
+  border-radius: var(--bw-r-card);
+  box-shadow: var(--bw-shadow);
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+.bw-req-toggle { display: inline-flex; align-items: center; gap: 6px; }
+.bw-req-count {
+  padding: 0 7px; border-radius: var(--bw-r-pill);
+  font-size: var(--bw-font-xs); background: var(--bw-surface-3); color: var(--bw-text-2);
+  font-variant-numeric: tabular-nums;
+}
+.bw-req-count.has-gaps { background: var(--bw-warn-bg); color: var(--bw-warn); }
+.bw-req-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.bw-req-head b { color: var(--bw-text); font-size: var(--bw-font-md); }
+.bw-req-sum { color: var(--bw-text-2); font-size: var(--bw-font-xs); }
+.bw-req-head-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.bw-req-filter {
+  display: inline-flex; align-items: center; gap: 6px;
+  color: var(--bw-text-2); font-size: var(--bw-font-xs); cursor: pointer;
+}
+.bw-req-empty {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 14px 12px; color: var(--bw-text-2); font-size: var(--bw-font-sm);
+  background: var(--bw-surface-2); border-radius: var(--bw-r-control);
+}
+.bw-req-empty .bw-hint { padding: 0; }
+.bw-req-corrupt { color: var(--bw-risk); background: var(--bw-risk-bg); }
+.bw-req-table-wrap { max-height: 34vh; overflow: auto; border-radius: var(--bw-r-control); }
+.bw-req-table {
+  width: 100%; border-collapse: collapse;
+  font-size: var(--bw-font-xs); color: var(--bw-text);
+}
+.bw-req-table th {
+  position: sticky; top: 0; z-index: 1;
+  text-align: left; font-weight: 600; color: var(--bw-text-2); white-space: nowrap;
+  background: var(--bw-surface-2); padding: 6px 8px;
+  border-bottom: 1px solid var(--bw-border);
+}
+.bw-req-table td { padding: 6px 8px; border-bottom: 1px solid var(--bw-border); vertical-align: top; }
+.bw-req-row:last-child td { border-bottom: none; }
+.bw-req-row.is-uncovered td:first-child,
+.bw-req-row.is-partial td:first-child { box-shadow: inset 2px 0 0 var(--bw-warn); }
+.bw-req-id { white-space: nowrap; color: var(--bw-text-2); font-variant-numeric: tabular-nums; }
+.bw-req-text { max-width: 46ch; }
+.bw-req-text > span { display: block; }
+.bw-req-evidence { color: var(--bw-text-3); margin-top: 2px; }
+.bw-req-kind { white-space: nowrap; color: var(--bw-text-2); }
+.bw-req-points, .bw-req-mandatory { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.bw-req-points.is-unknown, .bw-req-mandatory.is-unknown { color: var(--bw-text-3); }
+.bw-req-chapter { white-space: nowrap; }
+.bw-req-chapter .bw-hint { padding: 0; }
+.bw-req-jump {
+  padding: 0; cursor: pointer; font-family: inherit; font-size: var(--bw-font-xs);
+  color: var(--bw-primary); background: transparent; border: none; text-align: left;
+}
+.bw-req-jump:hover { text-decoration: underline; }
+.bw-req-badge {
+  display: inline-block; padding: 1px 8px; border-radius: var(--bw-r-pill);
+  font-size: var(--bw-font-xs); white-space: nowrap;
+}
+.bw-req-badge.uncovered { color: var(--bw-warn); background: var(--bw-warn-bg); }
+.bw-req-badge.partial { color: var(--bw-warn); background: var(--bw-warn-bg); }
+.bw-req-badge.covered { color: var(--bw-ok); background: var(--bw-ok-bg); }
+@media (max-width: 1024px) {
+  .bw-req-table-wrap { max-height: 28vh; }
+  .bw-req-text { max-width: 26ch; }
+}

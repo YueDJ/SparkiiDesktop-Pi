@@ -30,6 +30,12 @@ import { toolDenyLabel } from './denial-label.js';
 import { normalizeSpec, toSvg, toDrawioXml } from './figure-converter.js';
 import WysiwygEditor, { type ReadonlyChapter, type WysiwygScrollTarget } from './wysiwyg.js';
 import VersionPanel from './version-panel.js';
+import RequirementsPanel from './requirements-panel.js';
+import {
+  countRequirements,
+  readRequirements,
+  type RequirementsRead,
+} from './requirements-store.js';
 import { chapterLevel } from './chapter-heads.js';
 // 会话显示名只有一处规则（title → 首条用户消息 20 字 → 「新会话 · 相对时间」）；
 // surface 直接复用平台的，不在这里另写一套（否则两处标题迟早漂移）。
@@ -351,6 +357,21 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const [editingFigure, setEditingFigure] = useState<{ name: string; source: string } | null>(null);
   // 版本回看面板：历史版本列表 + 预览 + 恢复（数据早就在 output/versions/，缺的是界面）。
   const [versionPanelOpen, setVersionPanelOpen] = useState(false);
+  // 投标要求矩阵（只读）：数据源是工作区的 input/requirements.json。
+  // missing = 老项目/还没提取；corrupt = 文件在但读不懂（面板只提示，绝不覆盖）。
+  const [requirements, setRequirements] = useState<RequirementsRead>({ state: 'missing' });
+  const [requirementsOpen, setRequirementsOpen] = useState(() => {
+    try { return localStorage.getItem('bw:requirements') !== 'closed'; } catch { return true; }
+  });
+  const toggleRequirements = () => {
+    setRequirementsOpen((open) => {
+      try { localStorage.setItem('bw:requirements', open ? 'closed' : 'open'); } catch { /* storage unavailable */ }
+      return !open;
+    });
+  };
+  const refreshRequirements = useCallback(async (sid: string) => {
+    setRequirements(await readRequirements(sid));
+  }, []);
   // Setup phase (P9): inputs the user can revise before writing begins.
   const [setupReq, setSetupReq] = useState('');
   const [setupMaterials, setSetupMaterials] = useState<Array<{ name: string; text: string }>>([]);
@@ -604,6 +625,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         setActiveProject(p);
         setView('workbench');
         void refreshFullChapters(sessionId, p);
+        // 要求清单跟着项目走：同一工作区里的每条对话读的都是同一份文件。
+        void refreshRequirements(sessionId);
         // 草稿标记是项目级的（localStorage），切会话后仍然可见。
         setDraftChapterIds(listDraftChapterIds(p.id));
         // WP3 — 按 project.json 恢复会话的知识库绑定。平台的
@@ -753,6 +776,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     if (!p) return;
     // 全文只读视图始终跟随磁盘；单章编辑态仍由 chapterDirtyRef 保护。
     void refreshFullChapters(sessionId, p);
+    // 智能体写回 requirements.json 后，矩阵面板必须跟着刷新（不能停在打开时的快照）。
+    void refreshRequirements(sessionId);
     setActiveProject((prev) => {
       const same = prev && JSON.stringify({ ...prev, updatedAt: 0 }) === JSON.stringify({ ...p, updatedAt: 0 });
       return same ? prev : { ...p, workspacePath: prev?.workspacePath ?? p.workspacePath };
@@ -783,7 +808,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       chapterBaseRef.current = disk;
       setChapterText(disk);
     }
-  }, [sessionId, view, refreshProjects, refreshFullChapters, markChapterDirty]);
+  }, [sessionId, view, refreshProjects, refreshFullChapters, markChapterDirty, refreshRequirements]);
 
   useEffect(() => {
     if (!sessionId || view !== 'workbench') return;
@@ -1698,11 +1723,25 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   }
 
   // ── Workbench: three columns ────────────────────────────────────────────
+  const requirementCounts = countRequirements(requirements.state === 'ok' ? requirements.data.items : []);
   return (
     <div className={`bw-root bw-workbench${workspaceDrawerOpen ? ' bw-drawer-open' : ''}`}>
       <div className="bw-topbar">
         <button className="bw-btn" onClick={() => setView('list')}>← 项目列表</button>
         <button className={`bw-btn${outlineOpen ? ' is-active' : ''}`} aria-pressed={outlineOpen} onClick={toggleOutline} title={outlineOpen ? '收起章节大纲' : '展开章节大纲'}>大纲</button>
+        <button
+          className={`bw-btn bw-req-toggle${requirementsOpen ? ' is-active' : ''}`}
+          aria-pressed={requirementsOpen}
+          onClick={toggleRequirements}
+          title={requirementsOpen ? '收起投标要求清单' : '展开投标要求清单'}
+        >
+          要求清单
+          {requirementCounts.total > 0 && (
+            <span className={`bw-req-count${requirementCounts.uncovered + requirementCounts.partial > 0 ? ' has-gaps' : ''}`}>
+              {requirementCounts.uncovered + requirementCounts.partial}/{requirementCounts.total}
+            </span>
+          )}
+        </button>
         <span className="bw-topbar-title">{activeProject?.name ?? '标书项目'}</span>
         <span className="bw-topbar-meta">
           <button
@@ -1872,6 +1911,14 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
             >{confirming ? '正在开始…' : '确认信息，开始写作 →'}</button>
           </div>
         </div>
+      )}
+      {requirementsOpen && (
+        <RequirementsPanel
+          read={requirements}
+          chapters={(activeProject?.chapters ?? []).map((c) => ({ id: c.id, title: c.title }))}
+          onJumpChapter={focusChapter}
+          onRefresh={sessionId ? () => void refreshRequirements(sessionId) : undefined}
+        />
       )}
       <div
         className={`bw-columns${outlineOpen ? '' : ' is-outline-collapsed'}`}
