@@ -6,8 +6,7 @@
  * 不启动 Electron，不读真实项目数据：所有工作区 IPC 都是 fixture。
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
-import BidWritingSurface from '../agents/bid-writing/surface/index.js';
+import { render, screen, fireEvent, waitFor, cleanup, act, within } from '@testing-library/react';import BidWritingSurface from '../agents/bid-writing/surface/index.js';
 import type { AgentSession } from '../src/surface/contract.js';
 import type { ProjectFile } from '../agents/bid-writing/surface/project-store.js';
 
@@ -355,5 +354,67 @@ describe('项目列表 — 需求摘要的落盘与过期标记', () => {
     expect(summary.covered).toBe(1);
     expect(summary.total).toBe(1);
     expect(summary.generatedAt).toBe(7);
+  });
+});
+
+describe('项目列表 — 读取失败不许伪装成「还没有项目」（S3 / P1-18）', () => {
+  it('目录读取失败：保留上次成功列表 + 独立错误态，重试成功后错误态消失', async () => {
+    const p = project();
+    const api = makeApi({ projects: [p] });
+    const handlers: Record<string, (payload: unknown) => void> = {};
+    api.on = vi.fn((channel: string, cb: (payload: unknown) => void) => {
+      handlers[channel] = cb;
+      return () => {};
+    });
+    await ready(api);
+    expect(await screen.findByTestId('project-row-bid-1')).toBeTruthy();
+
+    // 第二次刷新（工作区广播触发）时目录 IPC 拒绝。
+    api.listChatSessions.mockRejectedValue(new Error('目录不可用'));
+    await act(async () => { handlers['workspace-relocated']?.({ workspacePath: 'C:/w/elsewhere' }); });
+    const error = await screen.findByTestId('project-list-error');
+    expect(error.textContent).toContain('目录不可用');
+    expect(screen.getByTestId('project-list-retry')).toBeTruthy();
+    // 旧列表还在，且没有被说成「首次使用」。
+    expect(screen.getByTestId('project-row-bid-1')).toBeTruthy();
+    expect(screen.queryByTestId('project-empty-first-use')).toBeNull();
+
+    // 目录恢复后点重试：错误态消失，列表照旧。
+    api.listChatSessions.mockResolvedValue([{ id: 's1', workspacePath: p.workspacePath, updatedAt: 10 }]);
+    await act(async () => { fireEvent.click(screen.getByTestId('project-list-retry')); });
+    await waitFor(() => expect(screen.queryByTestId('project-list-error')).toBeNull());
+    expect(screen.getByTestId('project-row-bid-1')).toBeTruthy();
+  });
+
+  it('单个 project.json 读不出来：该行标「无法读取」，其它行照常', async () => {
+    const good = project({ id: 'a', name: '智慧园区', workspacePath: 'C:/w/a' });
+    const bad = project({ id: 'b', name: '地铁安检', workspacePath: 'C:/w/b' });
+    const api = makeApi({ projects: [good, bad] });
+    const inner = api.workspaceRead;
+    api.workspaceRead = vi.fn(async (arg: { sessionId: string; path: string }) => {
+      if (arg.sessionId === 's2' && arg.path === 'project.json') {
+        return { ok: false, code: 'INVALID', reason: 'corrupt' };
+      }
+      return inner(arg);
+    });
+    await ready(api);
+
+    const row = await screen.findByTestId('project-unreadable-row');
+    expect(row.getAttribute('data-workspace')).toBe('C:/w/b');
+    expect(within(row).getByText('无法读取')).toBeTruthy();
+    expect(within(row).getByTestId('project-unreadable-reason').textContent).toContain('project.json 读不出来');
+    // 读不出来的项目不给打开 / 导出动作（不拿未知状态骗用户）。
+    expect(within(row).queryByTestId('project-export-C:/w/b')).toBeNull();
+    // 其它项目照常，整份列表不因单个文件损坏落进错误态。
+    expect(screen.getByTestId('project-row-a')).toBeTruthy();
+    expect(screen.getByTestId('project-export-a')).toBeTruthy();
+    expect(screen.queryByTestId('project-list-error')).toBeNull();
+  });
+
+  it('空目录仍是「首次使用」空态（不是错误态）', async () => {
+    const api = makeApi({ projects: [] });
+    await ready(api);
+    expect(await screen.findByTestId('project-empty-first-use')).toBeTruthy();
+    expect(screen.queryByTestId('project-list-error')).toBeNull();
   });
 });

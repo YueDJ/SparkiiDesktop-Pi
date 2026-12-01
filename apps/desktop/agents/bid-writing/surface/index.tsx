@@ -23,6 +23,8 @@ import {
 } from './project-store.js';
 import { threeWayMerge } from './block-merge.js';
 import { loadIndex as loadVersionIndex, restoreFile, restoreVersion, snapshot, type VersionMeta } from './version-store.js';
+import { describeSaveOutcome, SNAPSHOT_RETRY_HINT, type SnapshotAttempt } from './save-outcome.js';
+import { createSessionLoadGuard, runExclusiveSessionLoad } from './session-load.js';
 import { buildIndex, loadIndex as loadMaterialIndex, loadMaterialDocs, retrieve } from './project-index.js';
 import { arrayBufferToBase64, importMaterialFiles, isTextFileName } from './material-import.js';
 import { extractSourceChips, sourceChip, type ContextBlock } from './context-lines.js';
@@ -32,6 +34,7 @@ import WysiwygEditor, { type ReadonlyChapter, type WysiwygScrollTarget } from '.
 import VersionPanel from './version-panel.js';
 import RequirementsPanel from './requirements-panel.js';
 import BidProjectListView from './project-list-view.js';
+import type { UnreadableProjectRef } from './project-list.js';
 import { readRequirementSummary, syncRequirementSummary } from './requirement-summary.js';
 import type { RequirementSummary } from './requirement-coverage.js';
 import {
@@ -494,6 +497,16 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   useEffect(() => { activeChapterRef.current = activeChapter; }, [activeChapter]);
   const [status, setStatus] = useState('');
   const [statusTone, setStatusTone] = useState<StatusTone>('info');
+  // S4 (P1-11)：会话加载代际票据——切会话就换代，过期请求的 setState 全部丢弃。
+  const sessionLoadGuardRef = useRef(createSessionLoadGuard());
+  // S1 (P1-17)：快照失败但正文已保存时，留着可重试的那一份归档内容。
+  const [snapshotRetry, setSnapshotRetry] = useState<{
+    sessionId: string;
+    file: string;
+    title: string;
+    content: string;
+    note: string;
+  } | null>(null);
   // 状态栏带语义色：失败不能和例行提示长得一样。
   const notify = useCallback((text: string, tone: StatusTone = 'info') => {
     setStatus(text);
@@ -536,6 +549,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   };
   const refreshRequirements = useCallback(async (sid: string) => {
     const next = await readRequirements(sid);
+    // S4：切会话后迟到的清单不许盖到新会话上。
+    if (sessionLoadGuardRef.current.activeSessionId() !== sid) return;
     setRequirements(next);
     // 核对结果落成项目内只读摘要（含 generatedAt），列表页只读它、不重算、不调模型。
     // generatedAt 取清单自己的 updatedAt：那是核对真正发生的时刻。
@@ -635,6 +650,10 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const chapterIdsRef = useRef<Set<string> | null>(null);
   // 项目列表首帧就是空态会把"正在加载"说成"还没有项目"。
   const [projectsLoading, setProjectsLoading] = useState(true);
+  // S3 (P1-18)：目录读取失败必须独立成态（可重试），不能伪装成「还没有项目」；
+  // 单个 project.json 读不出来的项目留在列表里标「无法读取」，不静默消失。
+  const [projectsError, setProjectsError] = useState<string | null>(null);
+  const [unreadableProjects, setUnreadableProjects] = useState<UnreadableProjectRef[]>([]);
   // 需求覆盖摘要：列表只读「已保存的核对结果」，按 project.updatedAt 缓存，不在列表里调模型。
   const [summaries, setSummaries] = useState<Record<string, RequirementSummary | null>>({});
   const summaryCacheRef = useRef(new Map<string, { updatedAt: number; summary: RequirementSummary | null }>());
@@ -672,20 +691,39 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         if (!prev || (row.updatedAt ?? 0) > (prev.updatedAt ?? 0)) byWorkspace.set(wp, row);
       }
       // One read per workspace, in parallel (independent read-only IPCs).
-      const loaded: ProjectFile[] = (await Promise.all(
-        [...byWorkspace].map(async ([wp, meta]) => {
-          const p = await readProject(meta.id);
-          return p ? { ...p, workspacePath: wp } : null;
+      // S3：单个项目读不出来（文件损坏/被占用/reject）只影响它自己那一行。
+      const outcomes = await Promise.all(
+        [...byWorkspace].map(async ([wp, meta]): Promise<{ project?: ProjectFile; unreadable?: UnreadableProjectRef }> => {
+          try {
+            const p = await readProject(meta.id);
+            if (p) return { project: { ...p, workspacePath: wp } };
+          } catch {
+            /* 单个项目读失败不拖垮整份列表：下面按「无法读取」留行。 */
+          }
+          const folder = wp.split(/[\\/]/).filter(Boolean).pop() ?? wp;
+          const label = String(meta.title ?? '').trim() || folder;
+          return {
+            unreadable: {
+              workspacePath: wp,
+              name: label,
+              updatedAt: meta.updatedAt ?? 0,
+              reason: 'project.json 读不出来（文件损坏、被占用或没有读取权限）',
+            },
+          };
         }),
-      )).filter((p): p is ProjectFile => p !== null);
+      );
+      const loaded = outcomes.flatMap((o) => (o.project ? [o.project] : []));
       // 列表页的导出 / 摘要读取按项目自己的会话走：记住每个工作区最新的会话 id。
       const sessions: Record<string, string> = {};
       for (const [wp, meta] of byWorkspace) sessions[wp] = meta.id;
       setWorkspaceSessions((prev) => ({ ...prev, ...sessions }));
       loaded.sort((a, b) => b.updatedAt - a.updatedAt);
       setProjects(loaded);
-    } catch {
-      setProjects([]);
+      setUnreadableProjects(outcomes.flatMap((o) => (o.unreadable ? [o.unreadable] : [])));
+      setProjectsError(null);
+    } catch (e) {
+      // S3：目录/读取异常保留上一次成功的列表，只把错误单独成态（带重试）。
+      setProjectsError(e instanceof Error && e.message ? e.message : '项目列表读取失败');
     } finally {
       setProjectsLoading(false);
     }
@@ -875,6 +913,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const refreshFullChapters = useCallback(async (sid: string, project: ProjectFile) => {
     const files = [...new Set(project.chapters.map((c) => c.file).filter((f): f is string => Boolean(f)))];
     const texts = await Promise.all(files.map((file) => readChapter(sid, file)));
+    // S4：这份全章快照属于哪条会话？切走了就整份丢弃，不拿旧项目的正文覆盖新项目。
+    if (sessionLoadGuardRef.current.activeSessionId() !== sid) return;
     // 正文基线：第一次读到磁盘内容时记下来；之后 `syncChapterStatusFromDisk`
     // 靠“同一文件的内容变了”认出智能体的写入（见那里的注释）。
     if (!chapterFileBasesRef.current) {
@@ -906,63 +946,114 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     setChapterDirty(next);
   }, []);
 
+  // 上一个会话的 activeProject 只用来处理「换会话时未保存的编辑」。用 ref 读，
+  // 不把它写进加载 effect 的依赖：否则加载完 setActiveProject 会再触发一次 effect，
+  // 变成"清空 → 重载 → 清空"的死循环。
+  const activeProjectIdRef = useRef<string | null>(null);
+  useEffect(() => { activeProjectIdRef.current = activeProject?.id ?? null; }, [activeProject]);
+
   // When a session is bound (draft=false), load its project + first chapter.
+  //
+  // S4 (P1-11)：这里有三条硬约束，缺一条就会"串项目"：
+  //   ① 切会话的**第一帧**就清空上一项目的残影（标题/大纲/正文/资料/要求）；
+  //   ② 每次加载领一张代际票据，过期请求的结果整体丢弃（runExclusiveSessionLoad）；
+  //   ③ 章节基线（chapterFileBasesRef / chapterIdsRef）属于上一个项目，必须一起重置，
+  //      否则新项目的每个章节都会被误判成"智能体刚写出来"而集体变草稿。
   useEffect(() => {
-    if (!sessionId) return;
+    const guard = sessionLoadGuardRef.current;
+    // 上一会话未保存的编辑：草稿文本已随每次输入落 localStorage，这里负责
+    // 项目级未保存标记 + 明确告知，不能让它静默消失。
+    const leavingProjectId = activeProjectIdRef.current;
+    const wasDirty = chapterDirtyRef.current;
+    // ① 先清空上一项目的残影：不等 IO 回来。
+    setActiveProject(null);
+    setActiveChapter(null);
+    setChapterText('');
+    setFullChapters([]);
+    setFocusedChapterId(null);
+    setEditingChapterId(null);
+    markChapterDirty(false);
+    chapterBaseRef.current = '';
+    chapterFileBasesRef.current = null;
+    chapterIdsRef.current = null;
+    setDraftChapterIds(new Set());
+    setKbDraftIds([]);
+    setSetupMaterials([]);
+    setSetupReq('');
+    setSetupBasic({ client: '', deadline: '', projectCode: '', template: '' });
+    setRequirements({ state: 'missing' });
+    setSnapshotRetry(null);
+    // ② 再补上一项目未保存的痕迹（同项目换会话时，大纲的未保存标记要还在）；
+    //    然后才让新会话的加载覆盖它。
+    if (wasDirty && leavingProjectId) {
+      setDraftChapterIds(listDraftChapterIds(leavingProjectId));
+      notify('当前章节有未保存修改，已暂存；点回该章节可继续编辑', 'info');
+    }
+
+    if (!sessionId) {
+      guard.leave();
+      return;
+    }
+    const token = guard.start(sessionId);
+    const isCurrent = () => guard.isCurrent(token);
     void (async () => {
-      const p = await readProject(sessionId);
-      if (p) {
-        setActiveProject(p);
-        setView('workbench');
-        void refreshFullChapters(sessionId, p);
-        // 要求清单跟着项目走：同一工作区里的每条对话读的都是同一份文件。
-        void refreshRequirements(sessionId);
-        // 草稿标记是项目级的（localStorage），切会话后仍然可见。
-        setDraftChapterIds(listDraftChapterIds(p.id));
-        // WP3 — 按 project.json 恢复会话的知识库绑定。平台的
-        // sessionKnowledgeSelections 是内存 Map（重启即失），这是持久真相源。
-        // 空数组也要显式设置（清空绑定），两条独立通道互不影响（不改 T1 索引）。
-        const boundIds = p.knowledgeBases.map((k) => k.datasetId);
-        setKbDraftIds(boundIds);
-        void api().setSessionKnowledge?.(sessionId, { mode: 'ids', datasetIds: boundIds });
-        // Remember chapter position per project (P5).
-        const saved = localStorage.getItem(`bw:chapter:${p.id}`);
-        const chapter = p.chapters.find((c) => c.id === saved) ?? p.chapters[0];
-        if (chapter?.file) {
-          const disk = await readChapter(sessionId, chapter.file);
-          setActiveChapter(chapter.id);
-          chapterBaseRef.current = disk;
-          setChapterText(disk);
-          markChapterDirty(false);
-        }
-        // Setup phase (P9): restore previously added material + requirements.
-        if (p.status === 'setup') {
-          const { files } = await loadMaterialDocs(sessionId);
-          setSetupMaterials(files);
-          const req = await api().workspaceRead({ sessionId, path: 'input/requirements.md' });
-          setSetupReq(req.ok && typeof req.content === 'string' ? req.content : '');
-          setSetupBasic({
-            client: p.client ?? '', deadline: p.deadline ?? '',
-            projectCode: p.projectCode ?? '', template: p.template ?? '',
-          });
-        }
+      const outcome = await runExclusiveSessionLoad({
+        guard,
+        token,
+        deps: {
+          readProject,
+          readChapter,
+          savedChapterId: (p) => {
+            try { return localStorage.getItem(`bw:chapter:${p.id}`); } catch { return null; }
+          },
+        },
+      });
+      if (outcome.status === 'stale') return;
+      if (outcome.status === 'missing') {
+        // 空会话（没有 project.json）：清空后回到项目列表，不装成"上一个项目"。
+        setView('list');
+        return;
+      }
+      const p = outcome.project;
+      setActiveProject(p);
+      setView('workbench');
+      void refreshFullChapters(sessionId, p);
+      // 要求清单跟着项目走：同一工作区里的每条对话读的都是同一份文件。
+      void refreshRequirements(sessionId);
+      // 草稿标记是项目级的（localStorage），切会话后仍然可见。
+      setDraftChapterIds(listDraftChapterIds(p.id));
+      // WP3 — 按 project.json 恢复会话的知识库绑定。平台的
+      // sessionKnowledgeSelections 是内存 Map（重启即失），这是持久真相源。
+      // 空数组也要显式设置（清空绑定），两条独立通道互不影响（不改 T1 索引）。
+      const boundIds = p.knowledgeBases.map((k) => k.datasetId);
+      setKbDraftIds(boundIds);
+      void api().setSessionKnowledge?.(sessionId, { mode: 'ids', datasetIds: boundIds });
+      // 回到上次停的那一章（项目级偏好），由 runExclusiveSessionLoad 一并读好正文。
+      if (outcome.chapterId) {
+        setActiveChapter(outcome.chapterId);
+        chapterBaseRef.current = outcome.chapterText;
+        setChapterText(outcome.chapterText);
+        markChapterDirty(false);
+      }
+      // Setup phase (P9): restore previously added material + requirements.
+      if (p.status === 'setup') {
+        const { files } = await loadMaterialDocs(sessionId);
+        if (!isCurrent()) return;
+        setSetupMaterials(files);
+        const req = await api().workspaceRead({ sessionId, path: 'input/requirements.md' });
+        if (!isCurrent()) return;
+        setSetupReq(req.ok && typeof req.content === 'string' ? req.content : '');
+        setSetupBasic({
+          client: p.client ?? '', deadline: p.deadline ?? '',
+          projectCode: p.projectCode ?? '', template: p.template ?? '',
+        });
       }
     })();
-  }, [sessionId, refreshFullChapters]);
+  }, [sessionId, refreshFullChapters, refreshRequirements, markChapterDirty, notify]);
 
   // 切会话（对话记录 / 侧栏）时，未保存的编辑不能让用户以为“保存了”：
-  // 退出编辑态回只读，并告知改动已暂存（草稿已随每次输入落 localStorage）。
-  const prevSessionRef = useRef(sessionId);
-  useEffect(() => {
-    const prev = prevSessionRef.current;
-    prevSessionRef.current = sessionId;
-    if (!prev || prev === sessionId) return;
-    if (!chapterDirtyRef.current) return;
-    setEditingChapterId(null);
-    if (activeProject) setDraftChapterIds(listDraftChapterIds(activeProject.id));
-    notify('当前章节有未保存修改，已暂存；点回该章节可继续编辑', 'info');
-    markChapterDirty(false);
-  }, [sessionId, activeProject, notify, markChapterDirty]);
+  // 这段已并入会话加载 effect——它必须在清空残影之后、加载新项目之前处理脏编辑，
+  // 否则 chapterDirtyRef 被清掉后就再也告知不了用户。
 
   // Load all sessions bound to the active project's workspace, sorted by updatedAt (P5).
   // 保留平台给的 title / firstMessage（而不是只留 id + 时间）：显示名由平台的
@@ -1236,10 +1327,13 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   // 流式期间 entries 每拍变化，用尾沿去抖：静默 1.5s 后才做一次重读。
   const reloadFromWorkspace = useCallback(async () => {
     if (!sessionId || view !== 'workbench') return;
+    const guard = sessionLoadGuardRef.current;
+    const isCurrent = () => guard.activeSessionId() === sessionId;
     const read = await readProject(sessionId);
-    if (!read) return;
+    if (!read || !isCurrent()) return;
     // 智能体刚写的正文 → 该章置「草稿」（在渲染前完成，免得进度/徽标慢一拍）。
     const p = await syncChapterStatusFromDisk(sessionId, read);
+    if (!isCurrent()) return;
     // 全文只读视图始终跟随磁盘；单章编辑态仍由 chapterDirtyRef 保护。
     void refreshFullChapters(sessionId, p);
     // 智能体写回 requirements.json 后，矩阵面板必须跟着刷新（不能停在打开时的快照）。
@@ -1261,6 +1355,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       return;
     }
     const disk = await readChapter(sessionId, target.file);
+    if (!isCurrent()) return;
     if (!currentCh) {
       setActiveChapter(target.id);
       localStorage.setItem(`bw:chapter:${p.id}`, target.id);
@@ -1879,8 +1974,13 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     if (!ch?.file) return;
     // Snapshot current on-disk content before overwriting (differential + dedup).
     const onDisk = await readChapter(sessionId, ch.file);
+    // S1 (P1-17)：快照结果单独记账——失败时正文照常写，但绝不宣称「已生成版本快照」。
+    let snapshotAttempt: SnapshotAttempt = 'skipped';
     if (onDisk && onDisk !== chapterText) {
-      await snapshot(sessionId, { [ch.file]: onDisk }, `编辑前 · ${ch.title}`);
+      const meta = await snapshot(sessionId, { [ch.file]: onDisk }, `编辑前 · ${ch.title}`);
+      snapshotAttempt = meta ? 'created' : 'failed';
+      // 留一份可重试的归档内容：磁盘已被新正文覆盖，重试只能靠内存里这份旧内容。
+      if (!meta) setSnapshotRetry({ sessionId, file: ch.file, title: ch.title, content: onDisk, note: `编辑前 · ${ch.title}` });
     }
     const ok = await writeChapter(sessionId, ch.file, chapterText);
     if (ok) {
@@ -1900,11 +2000,30 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       await writeProject(sessionId, project);
       setActiveProject(project);
     }
-    notify(
-      ok ? '已保存并生成版本快照' : '保存失败：没有写入权限、文件被占用或工作区不可用，请重试',
-      ok ? 'ok' : 'error',
-    );
+    const outcome = describeSaveOutcome({ wrote: ok, snapshot: snapshotAttempt });
+    notify(outcome.text, outcome.tone);
   }, [sessionId, activeProject, activeChapter, chapterText, markChapterDirty, notify]);
+
+  /** S1：快照失败后的补做——正文已经在盘上，这里只重写 output/versions 那一份归档。 */
+  const retrySnapshot = useCallback(async () => {
+    const pending = snapshotRetry;
+    if (!pending) return;
+    const meta = await snapshot(pending.sessionId, { [pending.file]: pending.content }, pending.note);
+    if (!meta) {
+      notify('版本快照仍未生成：工作区可能只读或被占用，稍后再试', 'error');
+      return;
+    }
+    setSnapshotRetry(null);
+    // 版本号跟索引走（面板/列表读的都是 output/versions/index.json）。
+    if (pending.sessionId === sessionId && activeProject) {
+      const vIndex = await loadVersionIndex(pending.sessionId);
+      setActiveProject({
+        ...activeProject,
+        version: vIndex.length ? Math.max(...vIndex.map((v) => v.version)) : activeProject.version,
+      });
+    }
+    notify(`已补生成版本快照 v${meta.version}`, 'ok');
+  }, [snapshotRetry, sessionId, activeProject, notify]);
 
   const conversation = useMemo(
     () => session.entries.map((e, i) => {
@@ -1943,7 +2062,9 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       setStatus(`检测到冲突（块 ${result.conflicts.join(', ')}）：已保留双方，请手动裁决`);
     }
     if (result.applied.length || result.conflicts.length) {
-      await snapshot(sessionId, { [ch.file]: current }, `合并前 · ${ch.title}`);
+      // S1：合并路径同样不能宣称快照已生成——分开记账，失败时留重试入口。
+      const snap = await snapshot(sessionId, { [ch.file]: current }, `合并前 · ${ch.title}`);
+      if (!snap) setSnapshotRetry({ sessionId, file: ch.file, title: ch.title, content: current, note: `合并前 · ${ch.title}` });
       const ok = await writeChapter(sessionId, ch.file, result.merged);
       setChapterText(result.merged);
       setFullChapters((prev) => prev.map((d) => d.chapterId === activeChapter ? { ...d, markdown: result.merged } : d));
@@ -1951,8 +2072,14 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       markChapterDirty(false);
       clearChapterDraft(activeProject.id, activeChapter);
       setDraftChapterIds(listDraftChapterIds(activeProject.id));
-      setStatus((prev) => prev.startsWith('检测到冲突') ? prev : (ok ? `已应用补丁（${result.applied.length} 块）` : '应用失败'));
-      setStatusTone(ok ? 'ok' : 'error');
+      const mergeText = ok && !snap ? `已应用补丁（${result.applied.length} 块），${SNAPSHOT_RETRY_HINT}` : null;
+      setStatus((prev) => {
+        if (prev.startsWith('检测到冲突')) {
+          return ok && !snap ? `${prev} · ${SNAPSHOT_RETRY_HINT}` : prev;
+        }
+        return mergeText ?? (ok ? `已应用补丁（${result.applied.length} 块）` : '应用失败');
+      });
+      setStatusTone(ok ? (snap ? 'ok' : 'error') : 'error');
     } else {
       notify('补丁无可应用变更', 'info');
     }
@@ -2247,6 +2374,9 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     return (
       <BidProjectListView
         projects={projects}
+        unreadable={unreadableProjects}
+        error={projectsError}
+        onRetry={() => void refreshProjects()}
         summaries={summaries}
         loading={projectsLoading}
         exportingId={exportingId}
@@ -2667,6 +2797,15 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
               </>
             )}
             {status && <span className={`bw-status bw-status-${statusTone}`}>{status}</span>}
+            {/* S1 (P1-17)：正文已保存但快照失败时，这里给一个真的能重做的入口。 */}
+            {snapshotRetry && (
+              <button
+                className="bw-btn bw-btn-small"
+                data-testid="snapshot-retry"
+                title={`重试为「${snapshotRetry.title}」补生成版本快照`}
+                onClick={() => void retrySnapshot()}
+              >重试版本快照（{snapshotRetry.title}）</button>
+            )}
           </div>
         </main>
 

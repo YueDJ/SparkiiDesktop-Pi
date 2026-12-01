@@ -10,6 +10,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   buildProjectListItem,
+  buildUnreadableProjectItem,
   deriveProjectState,
   filterProjectListItems,
   formatRelativeTime,
@@ -314,5 +315,49 @@ describe('页头统计与视图偏好', () => {
     expect(formatRelativeTime(NOW - 3 * 3_600_000, NOW)).toBe('3 小时前');
     expect(formatRelativeTime(NOW - 2 * DAY, NOW)).toBe('2 天前');
     expect(formatRelativeTime(NOW - 20 * DAY, NOW)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+});
+
+describe('读不出来的项目（P1-18 / S3）', () => {
+  const broken = buildUnreadableProjectItem({
+    workspacePath: 'C:/w/broken',
+    name: '坏项目',
+    updatedAt: NOW,
+    reason: 'project.json 读不出来',
+  }, NOW);
+  const healthy = buildProjectListItem(project({
+    id: 'a',
+    updatedAt: NOW,
+    deadline: null,
+    chapters: [{ id: '1', title: '投标函', file: '01-投标函.md', status: 'todo' }],
+  }), SAVED_SUMMARY, NOW);
+
+  it('无法读取的行有独立标记，不冒充四态、不编章节数字', () => {
+    expect(broken.unreadable).toBe(true);
+    expect(broken.stateLabel).toBe('无法读取');
+    expect(broken.name).toBe('坏项目');
+    expect(broken.chapters.total).toBe(0);
+    expect(broken.canExport).toBe(false);
+    expect(broken.nextChapterId).toBeNull();
+    expect(healthy.unreadable).toBe(false);
+  });
+
+  it('四态筛选和「仅看待补需求」不会把无法读取的项目伪装成命中', () => {
+    const all = [healthy, broken];
+    expect(filterProjectListItems(all, { query: '', state: 'all', onlyPending: false }).map((i) => i.id))
+      .toEqual(['a', broken.id]);
+    expect(filterProjectListItems(all, { query: '', state: 'drafting', onlyPending: false }).map((i) => i.id))
+      .toEqual(['a']);
+    expect(filterProjectListItems(all, { query: '', state: 'all', onlyPending: true }).map((i) => i.id))
+      .toEqual(['a']);
+  });
+
+  it('搜索能按项目名找到无法读取的行（用户要能定位它）', () => {
+    expect(filterProjectListItems([broken], { query: '坏项目', state: 'all', onlyPending: false }).map((i) => i.id))
+      .toEqual([broken.id]);
+  });
+
+  it('页头统计把无法读取的项目算进总数，但不计入编制中 / 7 天内截标', () => {
+    expect(projectListStats([healthy, broken])).toEqual({ total: 2, drafting: 1, dueSoon: 0 });
   });
 });

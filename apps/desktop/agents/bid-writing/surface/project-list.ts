@@ -13,6 +13,7 @@ import {
 } from './chapter-status.js';
 import {
   coverageFromSummary,
+  EMPTY_COVERAGE,
   type RequirementCoverage,
   type RequirementSummary,
 } from './requirement-coverage.js';
@@ -22,13 +23,15 @@ const DAY = 86_400_000;
 
 // ── 四态派生 ─────────────────────────────────────────────────────────────────
 
-export type ProjectDisplayState = 'setup' | 'drafting' | 'review' | 'exported';
+/** 四态 + 一个诊断态：`unreadable` 表示 project.json 读不出来（S3 / P1-18）。 */
+export type ProjectDisplayState = 'setup' | 'drafting' | 'review' | 'exported' | 'unreadable';
 
 export const PROJECT_STATE_LABEL: Record<ProjectDisplayState, string> = {
   setup: '准备中',
   drafting: '编制中',
   review: '待复核',
   exported: '已导出',
+  unreadable: '无法读取',
 };
 
 /**
@@ -174,6 +177,24 @@ export interface ProjectListItemVM {
   nextChapterId: string | null;
   /** 搜索只匹配这三项（项目名 / 甲方 / 编号）。 */
   searchText: string;
+  /**
+   * project.json 读不出来（目录里有这个工作区、会话也在，但文件损坏/不可读）。
+   * 这种行只展示「无法读取」+ 原因，不给打开 / 导出 / 进度动作，
+   * 也**不**参与四态筛选与「仅看待补需求」。
+   */
+  unreadable: boolean;
+  /** 读不出来的具体说法（正常行是 null）。 */
+  unreadableReason: string | null;
+}
+
+/** 目录里存在、但 project.json 读不出来的项目（由 index.tsx 的 refreshProjects 收集）。 */
+export interface UnreadableProjectRef {
+  workspacePath: string;
+  /** 会话标题；没有标题时用工作区目录名。 */
+  name: string;
+  updatedAt: number;
+  /** 行内展示的原因（不猜数据类型，只陈述事实）。 */
+  reason: string;
 }
 
 export function formatCoverageLabel(coverage: RequirementCoverage): string {
@@ -229,6 +250,43 @@ export function buildProjectListItem(
     canExport: state !== 'setup' && chapters.total > 0,
     nextChapterId: pickNextChapterId(project),
     searchText: [project.name, client ?? '', projectCode ?? ''].join(' ').toLowerCase(),
+    unreadable: false,
+    unreadableReason: null,
+  };
+}
+
+/**
+ * 「无法读取」行：心里有数、但不装懂。
+ *
+ * 单个 project.json 读不出来时，这一行必须留在列表里（用户要能看见它、定位工作区），
+ * 而不是像以前那样被静默过滤掉——项目“凭空消失”比报错更伤信任。
+ * 章节 / 覆盖 / 截标一律不编：文件读不出来，这些数字都是未知。
+ */
+export function buildUnreadableProjectItem(
+  ref: UnreadableProjectRef,
+  now: number = Date.now(),
+): ProjectListItemVM {
+  return {
+    id: ref.workspacePath,
+    name: ref.name,
+    client: null,
+    projectCode: null,
+    workspacePath: ref.workspacePath,
+    state: 'unreadable',
+    stateLabel: PROJECT_STATE_LABEL.unreadable,
+    updatedAt: ref.updatedAt,
+    updatedLabel: formatRelativeTime(ref.updatedAt, now),
+    deadline: { date: null, daysLeft: null, tone: 'none', label: '无法读取' },
+    chapters: buildChapters([]),
+    coverage: EMPTY_COVERAGE,
+    coverageLabel: '无法读取',
+    progressMismatch: null,
+    exported: false,
+    canExport: false,
+    nextChapterId: null,
+    searchText: [ref.name, ref.workspacePath].join(' ').toLowerCase(),
+    unreadable: true,
+    unreadableReason: ref.reason,
   };
 }
 

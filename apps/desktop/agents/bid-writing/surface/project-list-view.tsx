@@ -8,6 +8,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import {
   buildProjectListItem,
+  buildUnreadableProjectItem,
   describeChapters,
   filterProjectListItems,
   formatCoverageLabel,
@@ -23,6 +24,7 @@ import {
   type ProjectListPrefs,
   type ProjectSortKey,
   type ProjectStateFilter,
+  type UnreadableProjectRef,
 } from './project-list.js';
 import type { RequirementSummary } from './requirement-coverage.js';
 import type { ProjectFile } from './project-store.js';
@@ -34,6 +36,12 @@ export interface ProjectListExport {
 
 export interface BidProjectListViewProps {
   projects: ProjectFile[];
+  /** 目录里存在、但 project.json 读不出来的项目（S3）：留在列表里标「无法读取」。 */
+  unreadable?: UnreadableProjectRef[];
+  /** 目录/读取失败的原因（S3）：独立成态 + 重试，不与首次使用空态混用。 */
+  error?: string | null;
+  /** 重新读取整份列表（错误态的重试入口）。 */
+  onRetry?(): void;
   /** 项目内只读核对摘要，按 project.id 索引；没有就是「未核对」。 */
   summaries: Record<string, RequirementSummary | null>;
   loading: boolean;
@@ -229,6 +237,52 @@ function ChapterCell({ item }: { item: ProjectListItemVM }) {
   );
 }
 
+/**
+ * 「无法读取」行（S3 / P1-18）：项目还在目录里，只是 project.json 读不出来。
+ * 不编章节数字、不给导出/进度动作——只告诉用户这一行出了什么，以及正文没被删。
+ */
+function UnreadableProjectRow({ item, onRetry }: { item: ProjectListItemVM; onRetry?(): void }) {
+  return (
+    <div
+      className="bw-proj-item bw-proj-row"
+      data-testid="project-unreadable-row"
+      data-workspace={item.workspacePath}
+      data-state="unreadable"
+    >
+      <div className="bw-proj-identity">
+        <span className="bw-proj-name">{item.name}</span>
+        <div className="bw-proj-meta">
+          <span>无法读取项目文件</span>
+          <span className={`bw-badge ${item.state}`} data-testid="project-state-unreadable">{item.stateLabel}</span>
+        </div>
+        <div className="bw-proj-path"><span title={item.workspacePath}>{item.workspacePath}</span></div>
+        <div className="bw-proj-updated">更新于 {item.updatedLabel}</div>
+      </div>
+      <div className="bw-proj-chapters">
+        <div className="bw-proj-field-label">章节进度</div>
+        <div className="bw-proj-hint">文件读不出来，章节进度未知</div>
+      </div>
+      <div className="bw-proj-req">
+        <div className="bw-proj-field-label">需求响应</div>
+        <div className="bw-proj-hint">文件读不出来，核对结果未知</div>
+      </div>
+      <div className="bw-proj-next">
+        <div className="bw-proj-field-label">下一步</div>
+        <div className="bw-proj-hint" data-testid="project-unreadable-reason">
+          {item.unreadableReason ?? 'project.json 读不出来'}；正文文件不会因此被删除。
+        </div>
+        {onRetry && (
+          <button
+            className="bw-btn bw-btn-small bw-proj-inline"
+            data-testid="project-unreadable-retry"
+            onClick={(e) => act(e, onRetry)}
+          >重新读取</button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function ProjectRow(props: RowProps) {
   const { item, project, onOpen, variant } = props;
   return (
@@ -279,6 +333,9 @@ function ProjectEmptyState({ variant, onNewProject, onClearFilters }: {
 
 export default function BidProjectListView({
   projects,
+  unreadable,
+  error,
+  onRetry,
   summaries,
   loading,
   exportingId,
@@ -306,9 +363,14 @@ export default function BidProjectListView({
   };
 
   // 摘要按 project.updatedAt 缓存（见 index.tsx），这里只负责按 id 取。
+  // 「无法读取」的项目也进同一个 VM 列表：搜索/排序/筛选口径与正常行一致，
+  // 但它们的四态筛选与「仅看待补需求」不会命中（见 filterProjectListItems）。
   const allItems = useMemo(
-    () => projects.map((project) => buildProjectListItem(project, summaries[project.id] ?? null)),
-    [projects, summaries],
+    () => [
+      ...projects.map((project) => buildProjectListItem(project, summaries[project.id] ?? null)),
+      ...(unreadable ?? []).map((ref) => buildUnreadableProjectItem(ref)),
+    ],
+    [projects, summaries, unreadable],
   );
   const stats = useMemo(() => projectListStats(allItems), [allItems]);
   const items = useMemo(
@@ -349,6 +411,17 @@ export default function BidProjectListView({
         <button className="bw-btn bw-btn-primary" onClick={onNewProject}>＋ 新建项目</button>
       </div>
       {wizard}
+      {/* S3：目录/读取失败是**独立**的一态，绝不和「还没有项目」混用。 */}
+      {error && (
+        <div className="bw-status bw-status-error" role="alert" data-testid="project-list-error">
+          <span>项目列表读取失败：{error}。下面的内容可能是上一次读取的结果。</span>
+          {onRetry && (
+            <button className="bw-btn bw-btn-small" data-testid="project-list-retry" onClick={onRetry}>
+              重试
+            </button>
+          )}
+        </div>
+      )}
       {lastExport && (
         <div className="bw-export-banner" role="status" data-testid="project-export-banner">
           <span>已导出到「{lastExport.path}」</span>
@@ -425,6 +498,9 @@ export default function BidProjectListView({
       )}
       <div className={prefs.view === 'list' ? 'bw-proj-list' : 'bw-proj-cards'} data-testid="project-list-body">
         {items.map((item) => {
+          if (item.unreadable) {
+            return <UnreadableProjectRow key={item.id} item={item} onRetry={onRetry} />;
+          }
           const project = projectsById.get(item.id)!;
           return (
             <ProjectRow
@@ -439,7 +515,7 @@ export default function BidProjectListView({
         })}
       </div>
       {loading && <div className="bw-empty">正在加载项目…</div>}
-      {!loading && allItems.length === 0 && <ProjectEmptyState variant="first-use" onNewProject={onNewProject} onClearFilters={clearFilters} />}
+      {!loading && allItems.length === 0 && !error && <ProjectEmptyState variant="first-use" onNewProject={onNewProject} onClearFilters={clearFilters} />}
       {!loading && allItems.length > 0 && items.length === 0 && (
         <ProjectEmptyState variant="no-results" onNewProject={onNewProject} onClearFilters={clearFilters} />
       )}
