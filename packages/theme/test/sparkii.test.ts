@@ -42,4 +42,20 @@ describe('Sparkii V3 theme tokens', () => {
     expect(sparkiiLight.font['size-sm']).toBe('12px');
     expect(sparkiiLight.color.controlBorder).toBe('#E2E8F0');
   });
+
+  it('carries the eight-step type scale from DESIGN.md', () => {
+    expect([
+      sparkiiLight.font['size-xs'], sparkiiLight.font['size-sm'], sparkiiLight.font['size-md'],
+      sparkiiLight.font['size-lg'], sparkiiLight.font['size-xl'], sparkiiLight.font['size-2xl'],
+      sparkiiLight.font['size-3xl'], sparkiiLight.font['size-4xl'],
+    ]).toEqual(['11.5px', '12px', '13px', '14px', '15px', '18px', '22px', '28px']);
+  });
+
+  it('carries the neutral tiers and primary border that the surfaces consume', () => {
+    expect(sparkiiLight.color.surfaceSubtle).toBe('#F8FAFC');
+    expect(sparkiiLight.color.surfaceMuted).toBe('#F1F5F9');
+    expect(sparkiiLight.color.textTertiary).toBe('#5B6B80');
+    expect(sparkiiLight.color.primaryBorder).toBe('#BFDBFE');
+    expect(sparkiiDark.color.textTertiary).toBe('#93A4BB');
+  });
 });
