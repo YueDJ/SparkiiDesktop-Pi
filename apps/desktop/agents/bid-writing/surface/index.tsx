@@ -21,13 +21,14 @@ import {
   type Chapter,
   type ProjectFile,
 } from './project-store.js';
-import { parseBlocks, threeWayMerge } from './block-merge.js';
+import { threeWayMerge } from './block-merge.js';
 import { loadIndex as loadVersionIndex, restoreFile, snapshot } from './version-store.js';
 import { buildIndex, loadIndex as loadMaterialIndex, loadMaterialDocs, retrieve } from './project-index.js';
 import { extractSourceChips, sourceChip, type ContextBlock } from './context-lines.js';
 import { toolDenyLabel } from './denial-label.js';
 import { normalizeSpec, toSvg, toDrawioXml } from './figure-converter.js';
 import WysiwygEditor, { type ReadonlyChapter, type WysiwygScrollTarget } from './wysiwyg.js';
+import { chapterLevel } from './chapter-heads.js';
 import './styles.css';
 
 const AGENT_ID = 'bid-writing';
@@ -147,11 +148,16 @@ function buildChapterTree(chapters: Chapter[]): ChapterNode[] {
   return roots;
 }
 
-/** First block anchor of a chapter, for outline → full-text scroll. */
-function firstAnchorOf(chapterId: string, markdown: string): string {
-  const blocks = parseBlocks(markdown);
-  return `${chapterId}::${(blocks[0]?.id ?? 'blk-1')}`;
-}
+/**
+ * Build the read-only full text: one document per markdown file, each carrying
+ * the chapter heads that start inside it.
+ *
+ * Chapters may share a file (5.1–5.10 all live in 05-建设方案.md). Reading one
+ * document per chapter printed that whole file once per chapter, which is why
+ * the full text read as an endless run of identical blocks with no visible
+ * chapter starts. The file is read once here; the editor places each chapter
+ * head at its own `blockId`.
+ */
 
 const MAX_IMPORT_BYTES = 40 * 1024 * 1024;
 
@@ -474,13 +480,30 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     setActiveContext(extractSourceChips(session.entries));
   }, [session.entries]);
 
-  /** Reload the read-only whole-manuscript view, one fenced read per chapter. */
+  /**
+   * Reload the read-only whole-manuscript view: one fenced read per markdown
+   * file (not per chapter — siblings share files), plus the chapter heads that
+   * start inside each file.
+   */
   const refreshFullChapters = useCallback(async (sid: string, project: ProjectFile) => {
-    const docs = await Promise.all(
-      project.chapters
-        .filter((c) => Boolean(c.file))
-        .map(async (c): Promise<ReadonlyChapter> => ({ chapterId: c.id, markdown: await readChapter(sid, c.file!) })),
-    );
+    const files = [...new Set(project.chapters.map((c) => c.file).filter((f): f is string => Boolean(f)))];
+    const texts = await Promise.all(files.map((file) => readChapter(sid, file)));
+    const byFile = new Map<string, ReadonlyChapter>();
+    files.forEach((file, index) => {
+      byFile.set(file, { chapterId: '', markdown: texts[index], heads: [] });
+    });
+    const docs: ReadonlyChapter[] = [];
+    for (const c of project.chapters) {
+      if (!c.file) continue;
+      const doc = byFile.get(c.file);
+      if (!doc) continue;
+      // The file's first chapter is the one block clicks edit through.
+      if (doc.heads.length === 0) {
+        doc.chapterId = c.id;
+        docs.push(doc);
+      }
+      doc.heads.push({ chapterId: c.id, title: c.title, blockId: c.blockId, level: chapterLevel(c.id) });
+    }
     setFullChapters(docs);
   }, []);
 
@@ -559,7 +582,10 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     })();
   }, [activeProject, sessionId]);
 
-  /** Outline click: stay on the full view and scroll the chapter's first block to top. */
+  /**
+   * Outline click: stay on the full view and land on that chapter's head, so the
+   * jump visibly opens a chapter instead of looking like nothing moved.
+   */
   const focusChapter = useCallback((chId: string) => {
     // 退出编辑态但草稿已随输入落盘（localStorage），大纲会显示未保存标记。
     if (chapterDirtyRef.current && editingChapterId && editingChapterId !== chId) {
@@ -567,9 +593,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     }
     setEditingChapterId(null);
     setFocusedChapterId(chId);
-    const doc = fullChapters.find((d) => d.chapterId === chId);
-    setScrollTarget({ anchor: firstAnchorOf(chId, doc?.markdown ?? ''), nonce: Date.now() });
-  }, [fullChapters, editingChapterId, notify]);
+    setScrollTarget({ chapterId: chId, nonce: Date.now() });
+  }, [editingChapterId, notify]);
 
   /**
    * Block click: resolve chapterId → chapters[].file, then edit ONLY that file.

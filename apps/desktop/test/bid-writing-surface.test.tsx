@@ -204,7 +204,7 @@ describe('bid-writing surface (P1 skeleton)', () => {
     expect(screen.queryByPlaceholderText('在此撰写章节正文…')).toBeNull();
   });
 
-  it('builds a dotted chapter tree, scrolls to the anchor, and edits the resolved chapter', async () => {
+  it('builds a dotted chapter tree, lands on the chapter head, and edits the resolved chapter', async () => {
     const p = projectFixture({
       chapters: [
         { id: '1', title: '投标函', file: '01-投标函.md' },
@@ -232,12 +232,13 @@ describe('bid-writing surface (P1 skeleton)', () => {
     fireEvent.click(screen.getByLabelText('展开章节 3'));
     expect(screen.getByTestId('chapter-3.1')).toBeTruthy();
 
-    const anchor = document.querySelector('[data-anchor="3.2::blk-3-2"]') as HTMLElement;
+    const head = document.querySelector('[data-chapter-head="3.2"]') as HTMLElement;
     const scrollIntoView = vi.fn();
-    anchor.scrollIntoView = scrollIntoView;
+    head.scrollIntoView = scrollIntoView;
     fireEvent.click(screen.getByTestId('chapter-3.2'));
     expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start' });
 
+    const anchor = document.querySelector('[data-anchor="3.2::blk-3-2"]') as HTMLElement;
     await act(async () => { fireEvent.click(anchor); });
     const editor = await screen.findByPlaceholderText('在此撰写章节正文…') as HTMLTextAreaElement;
     expect(editor.value).toContain('接口正文');
@@ -774,5 +775,110 @@ describe('bid-writing chat isolation', () => {
     const title = readFileSync(join(dir, 'title.ts'), 'utf8');
     expect(title).toContain('FORKED 2026-11-23');
     expect(placeholderOf('')).toBe('标书对话');
+  });
+});
+
+describe('bid-writing 全文只读章首（chapter divider）', () => {
+  /**
+   * Real project shape: 5.1–5.10 all live in ONE file (05-建设方案.md) and each
+   * chapter starts at its own `blockId`. The full text must render that file
+   * once, with a recognisable head per chapter.
+   */
+  function sharedFileFixture() {
+    return {
+      chapters: [
+        { id: '1', title: '投标函', file: '01-投标函.md' },
+        { id: '2', title: '技术方案', file: '02-技术方案.md' },
+        { id: '2.1', title: '总体架构', file: '02-技术方案.md', blockId: 'blk-2-1' },
+        { id: '2.2', title: '接口设计', file: '02-技术方案.md', blockId: 'blk-2-2' },
+      ],
+      files: {
+        'output/manuscript/01-投标函.md': '# 投标函\n\n投标函正文',
+        'output/manuscript/02-技术方案.md':
+          '<!-- block:blk-2-1 -->\n## 2.1 总体架构\n\n架构正文\n\n<!-- block:blk-2-2 -->\n## 2.2 接口设计\n\n接口正文',
+      },
+    };
+  }
+
+  async function openSharedFileProject() {
+    const { chapters, files } = sharedFileFixture();
+    const p = projectFixture({ chapters });
+    const api = makeApi({ project: p, files });
+    (window as any).sparkii = api;
+    renderSurface(api, 's1');
+    await screen.findByText('章节大纲');
+    await waitFor(() => expect(document.querySelector('[data-chapter-head="2.2"]')).toBeTruthy());
+    return { api, p };
+  }
+
+  it('全文只读里章级标题可被识别（一级章首带章号与标题，二级 2.1/2.2 各自成首）', async () => {
+    await openSharedFileProject();
+
+    // 一级章：「第 1 章 投标函」，22px 契约字号档，正文里重复的 # 标题已让位。
+    const level1 = document.querySelector('[data-chapter-head="1"]') as HTMLElement;
+    expect(level1).toBeTruthy();
+    expect(level1.getAttribute('data-chapter-level')).toBe('1');
+    expect(level1.textContent).toContain('第 1 章');
+    expect(screen.getByRole('heading', { name: '投标函' })).toBeTruthy();
+
+    // 二级章：2.1 / 2.2 在同一个文件里各自有章首，层级 2。
+    const level2 = document.querySelector('[data-chapter-head="2.1"]') as HTMLElement;
+    expect(level2.getAttribute('data-chapter-level')).toBe('2');
+    expect(screen.getByRole('heading', { name: '总体架构' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '接口设计' })).toBeTruthy();
+    // 章首已经显示标题，markdown 里那行 "## 2.1 总体架构" 不再重复打印一遍。
+    expect(document.body.textContent).not.toContain('2.1 总体架构');
+    expect(document.body.textContent).not.toContain('2.2 接口设计');
+
+    // 共享文件只渲染一次：否则全文会把 05-建设方案.md 连印十遍。
+    expect(document.body.textContent?.match(/架构正文/g)?.length).toBe(1);
+    expect(document.body.textContent?.match(/接口正文/g)?.length).toBe(1);
+
+    // 字号走契约档（22 / 18），不写字面 px。
+    const css = readFileSync(join(process.cwd(), 'apps', 'desktop', 'agents', 'bid-writing', 'surface', 'styles.css'), 'utf8');
+    expect(css).toMatch(/\[data-chapter-level='1'\] \.bw-chapter-title \{ font-size: var\(--bw-font-2xl\)/);
+    expect(css).toMatch(/\[data-chapter-level='2'\] \.bw-chapter-title \{ font-size: var\(--bw-font-xl\)/);
+  });
+
+  it('章间分隔存在（每个章首一条分隔线，一级章用主色 2px 档）', async () => {
+    await openSharedFileProject();
+
+    const heads = Array.from(document.querySelectorAll('[data-chapter-head]'));
+    expect(heads.length).toBe(4);
+    for (const head of heads) {
+      const rule = head.querySelector('.bw-chapter-rule');
+      expect(rule).toBeTruthy();
+    }
+    // 一级章的分隔条是主色加粗档；二级是细则线 —— 一眼分出章 / 小节。
+    const css = readFileSync(join(process.cwd(), 'apps', 'desktop', 'agents', 'bid-writing', 'surface', 'styles.css'), 'utf8');
+    expect(css).toMatch(/\[data-chapter-level='1'\] \.bw-chapter-rule \{ height: 2px;[^}]*background: var\(--bw-primary-soft-2\)/);
+    expect(css).toMatch(/\.bw-chapter-rule \{ height: 1px;[^}]*background: var\(--bw-border-strong\)/);
+  });
+
+  it('点击大纲后落点可辨识（滚到章首而不是\"像没动\"，并短暂高亮）', async () => {
+    await openSharedFileProject();
+
+    const head = document.querySelector('[data-chapter-head="2.2"]') as HTMLElement;
+    const scrollIntoView = vi.fn();
+    head.scrollIntoView = scrollIntoView;
+    fireEvent.click(screen.getByTestId('chapter-2.2'));
+
+    // 落点就是章首本身：滚到它，而不是文件里第一个块。
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start' });
+    expect(head.className).toContain('bw-jump-flash');
+    // 大纲里被点中的章同步可见。
+    expect(screen.getByTestId('chapter-2.2').className).toContain('active');
+  });
+
+  it('重复标题只在完全相同时让位（stripRepeatedChapterHeading）', async () => {
+    const { stripRepeatedChapterHeading, chapterLevel } = await import('../agents/bid-writing/surface/chapter-heads.js');
+    expect(stripRepeatedChapterHeading('## 5.2 总体架构\n\n架构正文', '总体架构')).toBe('架构正文');
+    expect(stripRepeatedChapterHeading('# 一、厂商报名表\n\n占位说明', '厂商报名表')).toBe('占位说明');
+    // 标题不同 → 不动；整章只有标题 → 保留（否则这一章看起来是空的）。
+    expect(stripRepeatedChapterHeading('## 5.2 别的标题\n\n正文', '总体架构')).toBe('## 5.2 别的标题\n\n正文');
+    expect(stripRepeatedChapterHeading('# 投标函\n', '投标函')).toBe('# 投标函\n');
+    expect(chapterLevel('5.2')).toBe(2);
+    expect(chapterLevel('5')).toBe(1);
+    expect(chapterLevel('5.2.1')).toBe(3);
   });
 });
