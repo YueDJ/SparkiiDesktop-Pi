@@ -117,3 +117,41 @@ describe('bid-writing polish — 与 DESIGN.md 的一致性', () => {
     expect(plan.CHAT_MIN).toBe(320);
   });
 });
+
+describe('bid-writing 项目列表 — 表头与行列宽一致（真机 1280 回归）', () => {
+  const css = readFileSync(join(__dirname, '..', 'agents', 'bid-writing', 'surface', 'styles.css'), 'utf8');
+
+  it('表头与行引用同一个列宽变量，最后一列固定 250–260px', () => {
+    const grid = css.match(/--bw-proj-grid:\s*([^;]+);/);
+    expect(grid).toBeTruthy();
+    expect(grid![1]).toContain('minmax(250px, 260px)');
+    expect(grid![1]).not.toMatch(/auto\)?\s*$/);
+    // 两侧都用变量，而不是各写一份（各写一份正是列错位的原因）。
+    const columns = css.slice(css.indexOf('.bw-proj-columns {'), css.indexOf('}', css.indexOf('.bw-proj-columns {')));
+    const row = css.slice(css.indexOf('.bw-proj-row {'), css.indexOf('}', css.indexOf('.bw-proj-row {')));
+    expect(columns).toMatch(/grid-template-columns:\s*var\(--bw-proj-grid\)/);
+    expect(row).toMatch(/grid-template-columns:\s*var\(--bw-proj-grid\)/);
+    // 行有 1px 边框，表头补同样 1px 透明边框，列 x 才逐像素对齐。
+    expect(columns).toMatch(/border:\s*1px solid transparent/);
+  });
+
+  it('路径单行省略、复制按钮不换行', () => {
+    expect(css).toMatch(/\.bw-proj-path span \{[^}]*text-overflow:\s*ellipsis[^}]*white-space:\s*nowrap/);
+    expect(css).toMatch(/\.bw-proj-path span \{[^}]*min-width:\s*0/);
+    expect(css).toMatch(/\.bw-proj-path \.bw-link-btn \{[^}]*white-space:\s*nowrap/);
+  });
+
+  it('窄窗每段带小标签，条宽不出列', () => {
+    expect(css).toMatch(/\.bw-proj-field-label \{ display: none;/);
+    expect(css).toMatch(/\.bw-proj-card \.bw-proj-field-label \{ display: block; \}/);
+    const narrow = css.slice(css.indexOf('@media (max-width: 1180px)'));
+    expect(narrow).toMatch(/\.bw-proj-field-label \{ display: block; \}/);
+    expect(narrow).toMatch(/\.bw-seg \{ max-width: 360px; \}/);
+  });
+
+  it('截止剩余天数只有 7 天内橙、过期红，其余不加粗', () => {
+    expect(css).toMatch(/\.bw-proj-deadline b \{ font-weight: 400;/);
+    expect(css).toMatch(/\.bw-proj-deadline\[data-tone='soon'\] b \{[^}]*font-weight: 600[^}]*color: var\(--bw-warn\)/);
+    expect(css).toMatch(/\.bw-proj-deadline\[data-tone='overdue'\] b \{[^}]*color: var\(--bw-risk\)/);
+  });
+});

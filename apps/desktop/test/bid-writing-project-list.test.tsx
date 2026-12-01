@@ -174,6 +174,9 @@ describe('项目列表 — 页头与四列', () => {
     expect(screen.getByTestId('project-continue-bid-1')).toBeTruthy();
     expect(screen.getByTestId('project-progress-bid-1')).toBeTruthy();
     expect(screen.getByTestId('project-export-bid-1')).toBeTruthy();
+    // 窄窗两列时靠这三个小标签区分字段（宽窗有表头，标签本身不显示但必须在 DOM 里）。
+    const labels = [...document.querySelectorAll('[data-testid="project-row-bid-1"] .bw-proj-field-label')].map((n) => n.textContent);
+    expect(labels).toEqual(['章节进度', '需求响应', '下一步']);
     expect(screen.getByTestId('project-workspace-bid-1')).toBeTruthy();
   });
 

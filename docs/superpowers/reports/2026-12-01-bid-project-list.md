@@ -82,3 +82,11 @@ drafting 且任一 chapter.status=review  → 待复核
 - 智能体跑完漏项自检后，`output/requirements-summary.json` 是否出现，列表返回值与「结果可能过期」是否按预期出现。
 - 点行动作按钮是否只触发一次（不重复打开项目 / 不重复导出）。
 - 两种空态在真实空工作区与筛选无结果时的文案与按钮。
+
+## 9. 真机 1280 / 1024 布局回归
+
+- 表头与行共用 `--bw-proj-grid`（最后一列固定 `minmax(250px, 260px)`），表头补 1px 透明边框对齐行的 1px 边框。用 headless Chrome 加载真实 `styles.css` + 行 fixture 实测（`innerWidth` 1264）：表头 x `[31, 430.1, 701.6, 973]`，行 x `[31, 430.1, 701.6, 973]`，逐列一致。
+- 路径块 `flex: 1 1 auto` + `min-width: 0` 单行省略，复制按钮 `flex: none; white-space: nowrap`；实测行高 15px（单行）。
+- `innerWidth` 1008（1024 窗口）行折两列，`章节进度 / 需求响应 / 下一步` 小标签显示（卡片视图无表头，标签常显），四段条宽 360px 封顶，不出列。
+- 章节进度列（实测 255px）从一行挤三项改为「数字 → 定稿 / 总章数 → 四段条 → 图例」。
+- 截标剩余天数：默认 `font-weight: 400` + muted，仅 `soon`（0–7 天）橙且 600、`overdue` 红且 600；实测 29 天为 400 + muted，不再像强调色。

@@ -206,6 +206,27 @@ describe('computeRequirementCoverage — 有证据才算覆盖', () => {
   });
 });
 
+describe('截标剩余天数的强调规则', () => {
+  const toneAt = (iso: string) => buildProjectListItem(project({ deadline: iso }), null, NOW).deadline;
+
+  it('29 天不算强调（later），只有 7 天内才 soon', () => {
+    const later = toneAt('2026-02-08'); // 距离 2026-01-10 共 29 天
+    expect(later.daysLeft).toBe(29);
+    expect(later.tone).toBe('later');
+    expect(later.label).toBe('剩 29 天');
+    expect(toneAt('2026-01-17').tone).toBe('soon');
+    expect(toneAt('2026-01-17').daysLeft).toBe(7);
+  });
+
+  it('8 天回到 later，今天与过期各归各的色', () => {
+    expect(toneAt('2026-01-18').tone).toBe('later');
+    expect(toneAt('2026-01-10').tone).toBe('soon');
+    expect(toneAt('2026-01-10').label).toBe('今天截标');
+    expect(toneAt('2026-01-09').tone).toBe('overdue');
+    expect(toneAt('2026-01-09').label).toBe('已过期 1 天');
+  });
+});
+
 describe('筛选与排序', () => {
   const a = buildProjectListItem(project({ id: 'a', name: '智慧园区', client: '云栖科技', projectCode: 'ZB-001', updatedAt: NOW }), SAVED_SUMMARY, NOW);
   const b = buildProjectListItem(project({

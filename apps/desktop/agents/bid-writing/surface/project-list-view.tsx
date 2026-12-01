@@ -202,6 +202,7 @@ function ProjectIdentity({ item, project, onOpen, onCopyPath }: RowProps) {
 function ChapterCell({ item }: { item: ProjectListItemVM }) {
   return (
     <div className="bw-proj-chapters" data-testid={`project-chapters-${item.id}`}>
+      <div className="bw-proj-field-label">章节进度</div>
       <div className="bw-proj-chapters-head">
         <b>{item.chapters.outlineEmpty ? '0 / 0' : `${item.chapters.done} / ${item.chapters.total}`}</b>
         <span>{item.chapters.outlineEmpty ? '大纲尚未生成' : '定稿 / 总章数'}</span>
@@ -240,9 +241,13 @@ function ProjectRow(props: RowProps) {
       <ProjectIdentity {...props} />
       <ChapterCell item={item} />
       <div className="bw-proj-req">
+        <div className="bw-proj-field-label">需求响应</div>
         <CoverageMeter item={item} project={project} onStartCheck={props.onStartCheck} />
       </div>
-      <ProjectActions {...props} />
+      <div className="bw-proj-next">
+        <div className="bw-proj-field-label">下一步</div>
+        <ProjectActions {...props} />
+      </div>
     </div>
   );
 }
