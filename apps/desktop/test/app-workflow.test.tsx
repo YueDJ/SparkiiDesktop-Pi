@@ -250,6 +250,7 @@ describe('App workflow feedback', () => {
     await waitFor(() => expect(api.openChatSession).toHaveBeenCalledWith('c1'));
     fireEvent.contextMenu(screen.getByTestId('session-c1'));
     fireEvent.click(screen.getByRole('menuitem', { name: /删除/ }));
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
     remaining = [];
     await waitFor(() => expect(api.deleteChatSession).toHaveBeenCalledWith('c1'));
     await screen.findByTestId('review');

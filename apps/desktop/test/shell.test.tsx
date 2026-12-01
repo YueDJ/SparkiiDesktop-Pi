@@ -203,6 +203,7 @@ describe('Shell', () => {
     expect(props.onRenameSession).toHaveBeenCalledWith('general', 'g1', '新标题');
     fireEvent.contextMenu(screen.getByTestId('session-g1'));
     fireEvent.click(screen.getByRole('menuitem', { name: /删除/ }));
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
     expect(props.onDeleteSession).toHaveBeenCalledWith('general', 'g1');
   });
 

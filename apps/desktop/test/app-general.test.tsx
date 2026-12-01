@@ -263,6 +263,7 @@ describe('App general agent', () => {
     await waitFor(() => expect(screen.getByTestId('session-g1')).toBeTruthy());
     fireEvent.contextMenu(await screen.findByTestId('session-g1'));
     fireEvent.click(screen.getByRole('menuitem', { name: /删除/ }));
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
     await waitFor(() => expect(api.deleteChatSession).toHaveBeenCalledWith('g1'));
     await screen.findByTestId('composer-input');
   });
@@ -565,6 +566,92 @@ describe('App general agent', () => {
     act(() => channels['chat-event']({ type: 'runtime_error', sessionId: 'g1', message: 'api rate limit' }));
     await act(async () => { await Promise.resolve(); });
     expect(api.appendError).not.toHaveBeenCalled();
+  });
+});
+
+describe('App session deletion feedback', () => {
+  function oneSession() {
+    return [{ id: 'g1', profileId: 'general', title: '旧会话', workspaceKind: 'auto', workspacePath: 'C:/ws/old', model: null, piSessionFile: null, createdAt: 0, updatedAt: 1 }];
+  }
+
+  it('does not call IPC when the confirmation is cancelled', async () => {
+    const { api } = makeApi();
+    api.listChatSessions.mockResolvedValue(oneSession());
+    render(<App />);
+    await screen.findByTestId('session-g1');
+
+    fireEvent.contextMenu(screen.getByTestId('session-g1'));
+    fireEvent.click(screen.getByRole('menuitem', { name: /删除/ }));
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+
+    expect(api.deleteChatSession).not.toHaveBeenCalled();
+    expect(screen.getByTestId('session-g1')).toBeTruthy();
+  });
+
+  it('keeps the row and reports an error when the delete IPC fails', async () => {
+    const { api } = makeApi();
+    api.listChatSessions.mockResolvedValue(oneSession());
+    api.deleteChatSession.mockRejectedValue(new Error('delete failed'));
+    render(<App />);
+    await screen.findByTestId('session-g1');
+
+    fireEvent.contextMenu(screen.getByTestId('session-g1'));
+    fireEvent.click(screen.getByRole('menuitem', { name: /删除/ }));
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
+
+    expect(await screen.findByText(/删除会话失败.*delete failed/)).toBeTruthy();
+    await waitFor(() => expect(api.deleteChatSession).toHaveBeenCalledWith('g1'));
+    expect(screen.getByTestId('session-g1')).toBeTruthy();
+  });
+});
+
+describe('App startup identity and agent catalog', () => {
+  it('still lists agents when the local subject lookup fails', async () => {
+    const { api } = makeApi();
+    api.getLocalSubject.mockRejectedValue(new Error('identity db locked'));
+    render(<App />);
+
+    expect(await screen.findByTestId('agent-nav-general')).toBeTruthy();
+    expect(api.listAgents).toHaveBeenCalled();
+    expect(screen.queryByTestId('agent-catalog-error')).toBeNull();
+  });
+
+  it('shows a retryable catalog error instead of silently rendering an empty catalog', async () => {
+    const { api } = makeApi();
+    api.listAgents.mockRejectedValueOnce(new Error('catalog unreadable'));
+    render(<App />);
+
+    const error = await screen.findByTestId('agent-catalog-error');
+    expect(error.textContent).toContain('catalog unreadable');
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+
+    expect(await screen.findByTestId('agent-nav-general')).toBeTruthy();
+    expect(screen.queryByTestId('agent-catalog-error')).toBeNull();
+  });
+});
+
+describe('App session load errors', () => {
+  it('shows the snapshot error in the active surface and retries in place', async () => {
+    const { api } = makeApi();
+    api.listChatSessions.mockResolvedValue([
+      { id: 'g1', profileId: 'general', title: '旧会话', workspaceKind: 'auto', workspacePath: 'C:/ws/old', model: null, piSessionFile: null, createdAt: 0, updatedAt: 1 },
+    ]);
+    api.openChatSession.mockRejectedValueOnce(new Error('session file locked'));
+    render(<App />);
+    await screen.findByTestId('session-g1');
+    fireEvent.click(screen.getByTestId('session-g1'));
+
+    const banner = await screen.findByTestId('session-load-error');
+    expect(banner.textContent).toContain('session file locked');
+
+    api.openChatSession.mockResolvedValue({
+      entries: [{ type: 'message', id: 'm1', message: { role: 'user', content: [{ type: 'text', text: '恢复内容' }] } }],
+      streaming: false,
+    });
+    fireEvent.click(within(banner).getByRole('button', { name: '重试' }));
+
+    expect(await screen.findByText('恢复内容')).toBeTruthy();
+    expect(screen.queryByTestId('session-load-error')).toBeNull();
   });
 });
 

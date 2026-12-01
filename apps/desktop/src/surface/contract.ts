@@ -28,6 +28,12 @@ export interface AgentSession {
   streaming: boolean;
   status?: 'idle' | 'running' | 'done' | 'failed';
   result?: Record<string, unknown>;
+  /** 快照读取中（首次进入 / 切会话 / 压缩重开）。 */
+  loading?: boolean;
+  /** 快照读取失败的原因；非 null 时 entries 仍是上一次成功快照，可调用 retry。 */
+  error?: string | null;
+  /** 重新读取快照；失败期间到达的事件会按序回放。 */
+  retry?(): void;
   meta: {
     model?: string | null;
     contextUsage?: { tokens?: number | null; contextWindow?: number; percent?: number | null } | null;

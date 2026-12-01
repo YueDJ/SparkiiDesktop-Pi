@@ -1,5 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react';
 import { TextField } from '../primitives/TextField.js';
+import { Button } from '../primitives/Button.js';
+import { Modal } from '../primitives/Modal.js';
 import { PinIcon, ArchiveIcon, RestoreIcon, StopIcon, AgentGlyph, ChevronDownIcon, ChevronRightIcon } from '../icons/index.js';
 
 export interface SessionListItem {
@@ -48,7 +50,8 @@ export interface SessionListProps {
   onRenameCancel?(): void;
 }
 
-type MenuState = { x: number; y: number; agentId: string; sessionId: string; pinned: boolean; archived: boolean; running: boolean };
+type MenuState = { x: number; y: number; agentId: string; sessionId: string; sessionName: string; pinned: boolean; archived: boolean; running: boolean };
+type DeleteConfirm = { agentId: string; sessionId: string; agentName: string; sessionName: string };
 type DragState = { agentId: string; sessionId: string };
 
 export function SessionList({
@@ -56,6 +59,8 @@ export function SessionList({
   renaming = null, renameDraft = '', onRenameChange, onRenameCommit, onRenameCancel,
 }: SessionListProps) {
   const [menu, setMenu] = useState<MenuState | null>(null);
+  // 删除是不可恢复操作：先弹确认（带智能体名 / 会话名），确认后才交给宿主发 IPC。
+  const [confirmDelete, setConfirmDelete] = useState<DeleteConfirm | null>(null);
   const [expandedArchived, setExpandedArchived] = useState<Set<string>>(new Set());
   const [expandedMore, setExpandedMore] = useState<Set<string>>(new Set());
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -111,7 +116,7 @@ export function SessionList({
     setMenu({
       x: Math.max(4, Math.min(e.clientX, window.innerWidth - width - 4)),
       y: Math.max(4, Math.min(e.clientY, window.innerHeight - height - 4)),
-      agentId, sessionId: s.id,
+      agentId, sessionId: s.id, sessionName: s.name,
       pinned: !!s.pinned, archived: !!s.archived, running: !!s.running,
     });
   };
@@ -280,13 +285,40 @@ export function SessionList({
           {onDelete && (
             <>
               <div className="ui-menu-sep" />
-              <button type="button" role="menuitem" className="ui-menu-item ui-menu-item--danger" onClick={() => { onDelete(menu.agentId, menu.sessionId); setMenu(null); }}>
+              <button type="button" role="menuitem" className="ui-menu-item ui-menu-item--danger" onClick={() => {
+                const agentName = groups.find((g) => g.agentId === menu.agentId)?.agentName ?? menu.agentId;
+                setConfirmDelete({ agentId: menu.agentId, sessionId: menu.sessionId, agentName, sessionName: menu.sessionName });
+                setMenu(null);
+              }}>
                 <span className="ui-menu-icon">✕</span> <span>删除</span>
               </button>
             </>
           )}
         </div>
       )}
+
+      <Modal open={Boolean(confirmDelete)} title="删除会话" onClose={() => setConfirmDelete(null)}>
+        {confirmDelete && (
+          <div className="ui-session-delete-confirm" data-testid="session-delete-confirm">
+            <p style={{ margin: '0 0 8px' }}>确定删除会话「{confirmDelete.sessionName}」？</p>
+            <p className="ui-muted" style={{ margin: '0 0 8px' }}>智能体：{confirmDelete.agentName}</p>
+            <p className="ui-muted" style={{ margin: '0 0 12px' }}>删除后会话记录会从本机移除，不可恢复。</p>
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              <Button onClick={() => setConfirmDelete(null)}>取消</Button>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  const target = confirmDelete;
+                  setConfirmDelete(null);
+                  onDelete?.(target.agentId, target.sessionId);
+                }}
+              >
+                确认删除
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

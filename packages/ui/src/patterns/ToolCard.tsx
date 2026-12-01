@@ -10,6 +10,7 @@ export function ToolCard({
   toolName,
   input,
   result,
+  isError = false,
   awaitingApproval = false,
   detail,
   summary,
@@ -18,14 +19,17 @@ export function ToolCard({
   toolName: string;
   input: unknown;
   result?: unknown;
+  isError?: boolean;
   awaitingApproval?: boolean;
   detail?: ReactNode;
   summary?: string;
   defaultOpen?: boolean;
 }) {
   const [open, setOpen] = useState(defaultOpen);
-  const status = awaitingApproval ? 'approval' : result ? 'ok' : 'running';
-  const statusLabel = awaitingApproval ? '等待审批' : result ? '完成' : '运行中';
+  // 完成判定看"结果是否到达"而不是真假值：false / 0 / '' / null 都是合法结果。
+  // 等待审批优先于一切；错误态再优先于"完成"，别让有结果的失败被画成成功。
+  const status = awaitingApproval ? 'approval' : isError ? 'fail' : result !== undefined ? 'ok' : 'running';
+  const statusLabel = awaitingApproval ? '等待审批' : isError ? '失败' : result !== undefined ? '完成' : '运行中';
   const glyph = TOOL_GLYPH[toolName] ?? '⚙';
   const resultRec = (result ?? {}) as Record<string, unknown>;
   const runsOnHost = toolName === 'bash' || resultRec.executionBoundary === 'host';

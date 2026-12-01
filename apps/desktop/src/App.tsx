@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Shell, type ScreenId, type ShellAgent, type ShellSession, type UpdateStatusSummary } from './shell/Shell.js';
 import { UpdateDialog } from './shell/UpdateDialog.js';
 import { ErrorProvider, useErrors, type ErrorStoreAdapter, type RuntimePoolSummary, type DocumentParseSnapshot } from '@sparkii/ui';
@@ -173,6 +173,17 @@ function AgentFrame(props: {
     <div style={{ display: active ? 'block' : 'none', height: active ? '100%' : 'auto' }}>
       {active && (
         <PermissionModeProvider api={window.sparkii} agentId={agent.id} sessionId={sessionId}>
+          {session.error && (
+            <div
+              className="ui-session-load-error"
+              role="alert"
+              data-testid="session-load-error"
+              style={{ display: 'flex', alignItems: 'center', gap: 12, margin: '0 0 8px', padding: '6px 10px', border: '1px solid var(--color-riskBorder)', borderRadius: 'var(--radius-control)', color: 'var(--color-risk)', background: 'var(--color-riskBg)' }}
+            >
+              <span>会话读取失败：{session.error}</span>
+              <button type="button" className="ui-btn ui-btn--sm" onClick={() => session.retry?.()}>重试</button>
+            </div>
+          )}
           <Surface
             agent={agent}
             sessionId={sessionId}
@@ -198,6 +209,8 @@ function AppShell() {
   const [roles, setRoles] = useState<string[]>([]);
   const [knowledgeStatus, setKnowledgeStatus] = useState<{ baseUrl?: string; hasApiKey: boolean }>({ hasApiKey: false });
   const [agents, setAgents] = useState<ShellAgent[]>([]);
+  // 目录读取失败要单独可重试，不能和“本机身份”串成一条链，更不能伪装成“没有安装智能体”。
+  const [agentsError, setAgentsError] = useState<string | null>(null);
   const [sessions, setSessions] = useState<Record<string, ShellSession[]>>({});
   // 会话目录是否已首次返回：首页靠它区分「加载中」与「确实没有会话」。
   const [sessionsLoaded, setSessionsLoaded] = useState(false);
@@ -359,39 +372,46 @@ function AppShell() {
     return () => { off?.(); };
   }, [api]);
 
+  const loadAgents = useCallback(() => {
+    setAgentsError(null);
+    const pending = api.listAgents?.();
+    if (!pending?.then) return;
+    pending.then((list: Array<{ id: string; name: string; surfaceType?: string; projectScoped?: boolean; knowledge?: ShellAgent['knowledge'] }>) => {
+      if (!Array.isArray(list) || !list.length) return;
+      setAgents(list.map((a) => ({
+        id: a.id,
+        name: a.name,
+        status: 'idle' as const,
+        surfaceType: a.surfaceType,
+        projectScoped: a.projectScoped,
+        knowledge: a.knowledge,
+      })));
+    }).catch((e: any) => {
+      setAgentsError(String(e?.message ?? e ?? '智能体目录读取失败'));
+    });
+  }, [api]);
+
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const subject = await api.getLocalSubject();
-        if (cancelled) return;
-        setUserName(subject.userId);
-        setRoles(subject.roles ?? []);
-        api.getSettings?.().then((raw) => {
-          if (cancelled) return;
-          const rag = (raw as { rag?: { baseUrl?: string; hasApiKey?: boolean } } | null)?.rag ?? {};
-          setKnowledgeStatus({
-            baseUrl: typeof rag.baseUrl === 'string' ? rag.baseUrl : undefined,
-            hasApiKey: rag.hasApiKey === true,
-          });
-        }).catch(() => {});
-        api.listAgents?.().then((list: Array<{ id: string; name: string; surfaceType?: string; projectScoped?: boolean; knowledge?: ShellAgent['knowledge'] }>) => {
-          if (cancelled || !Array.isArray(list) || !list.length) return;
-          setAgents(list.map((a) => ({
-            id: a.id,
-            name: a.name,
-            status: 'idle' as const,
-            surfaceType: a.surfaceType,
-            projectScoped: a.projectScoped,
-            knowledge: a.knowledge,
-          })));
-        }).catch(() => {});
-      } catch {
-        // 本地主体初始化失败时仍保留默认壳,不阻塞渲染
-      }
-    })();
+    // 身份与目录并行、各自独立 catch：身份失败只影响姓名/角色。
+    api.getLocalSubject().then((subject) => {
+      if (cancelled) return;
+      setUserName(subject.userId);
+      setRoles(subject.roles ?? []);
+    }).catch(() => {
+      // 本地主体初始化失败时仍保留默认壳，不阻塞目录。
+    });
+    api.getSettings?.().then((raw) => {
+      if (cancelled) return;
+      const rag = (raw as { rag?: { baseUrl?: string; hasApiKey?: boolean } } | null)?.rag ?? {};
+      setKnowledgeStatus({
+        baseUrl: typeof rag.baseUrl === 'string' ? rag.baseUrl : undefined,
+        hasApiKey: rag.hasApiKey === true,
+      });
+    }).catch(() => {});
+    loadAgents();
     return () => { cancelled = true; };
-  }, [api]);
+  }, [api, loadAgents]);
 
   const exportAudit = (jsonl: string) => {
     // 服务器权威导出:使用主进程 diagnostics 返回的完整审计 JSONL
@@ -559,11 +579,18 @@ function AppShell() {
   };
 
   const onDeleteSession = (agentId: string, sessionId: string) => {
-    sessionOverridesRef.current.delete(sessionId);
-    api.deleteChatSession?.(sessionId).then(() => {
+    const job = api.deleteChatSession?.(sessionId);
+    if (!job?.then) return;
+    job.then(() => {
+      // 主进程确实删掉了才动本地状态：失败时假名字、行、当前会话都原样留着。
+      sessionOverridesRef.current.delete(sessionId);
       const work = currentRef.current;
       if (isSession(work) && work.sessionId === sessionId) commitCurrent(clearCurrentSession(work));
       refreshSessions(agentId);
+    }).catch((e: any) => {
+      reportError(`删除会话失败：${String(e?.message ?? e)}`, {
+        source: agents.find((a) => a.id === agentId)?.name ?? agentId,
+      });
     });
   };
 
@@ -812,6 +839,12 @@ function AppShell() {
         update={updateSummary ?? undefined}
         onUpdateClick={() => setUpdateDialogOpen(true)}
       >
+        {agentsError && (
+          <div className="ui-agent-catalog-error" role="alert" data-testid="agent-catalog-error" style={{ display: 'flex', alignItems: 'center', gap: 12, margin: '0 0 12px', padding: '8px 12px', border: '1px solid var(--color-riskBorder)', borderRadius: 'var(--radius-control)', color: 'var(--color-risk)', background: 'var(--color-riskBg)' }}>
+            <span>智能体目录读取失败：{agentsError}</span>
+            <button type="button" className="ui-btn ui-btn--sm" onClick={loadAgents}>重试</button>
+          </div>
+        )}
         {surfaceNode}
         {agentFrames}
       </Shell>

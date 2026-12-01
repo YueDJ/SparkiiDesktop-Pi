@@ -415,23 +415,103 @@ describe('useAgentSession', () => {
     expect(result.current.meta.currentStep).toBe('review');
   });
 
-  it('leaves an empty session when the snapshot read fails', async () => {
+  it('keeps the last successful snapshot when a later reopen fails and retries it', async () => {
+    let opens = 0;
     const on = vi.fn().mockReturnValue(() => {});
     (globalThis as any).window = {
       sparkii: {
-        openChatSession: vi.fn().mockRejectedValue(new Error('session file gone')),
+        openChatSession: vi.fn(async () => {
+          opens += 1;
+          if (opens === 2) throw new Error('session file locked');
+          return { entries: [{ type: 'message', id: 'm1', message: { role: 'user', content: [{ type: 'text', text: '请审核' }] } }], streaming: false };
+        }),
+        on,
+      },
+    };
+    const { result } = renderHook(() => useAgentSession('contract-review', 's1', 'live'));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(result.current.entries).toHaveLength(1);
+
+    const chatCb = on.mock.calls.find((c: any[]) => c[0] === 'chat-event')?.[1];
+    await act(async () => {
+      chatCb({ sessionId: 's1', type: 'compaction_end', aborted: false, willRetry: false });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    // 失败不清空旧内容，错误可见且可重试。
+    expect(result.current.entries).toHaveLength(1);
+    expect(result.current.error).toContain('session file locked');
+    expect(result.current.loading).toBe(false);
+    expect(typeof result.current.retry).toBe('function');
+
+    // 失败期间的事件先缓冲，不画在旧快照上。
+    await act(async () => {
+      chatCb({ sessionId: 's1', type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: '失败期间' }] } });
+    });
+    expect(result.current.entries).toHaveLength(1);
+
+    await act(async () => {
+      result.current.retry?.();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(opens).toBe(3);
+    expect(result.current.error).toBeNull();
+    expect(result.current.entries.map((e) => (e.kind === 'message' ? e.text : e.kind))).toEqual(['请审核', '失败期间']);
+  });
+
+  it('reports a first-load failure and replays buffered events after retry', async () => {
+    let opens = 0;
+    const on = vi.fn().mockReturnValue(() => {});
+    (globalThis as any).window = {
+      sparkii: {
+        openChatSession: vi.fn(async () => {
+          opens += 1;
+          if (opens === 1) throw new Error('session file gone');
+          return { entries: [], streaming: false };
+        }),
         on,
       },
     };
     const { result } = renderHook(() => useAgentSession('general', 's1', 'live'));
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
     expect(result.current.entries).toEqual([]);
-    expect(result.current.streaming).toBe(false);
+    expect(result.current.error).toContain('session file gone');
 
     const chatCb = on.mock.calls.find((c: any[]) => c[0] === 'chat-event')?.[1];
     await act(async () => {
       chatCb({ sessionId: 's1', type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: '再来' }] } });
     });
+    expect(result.current.entries).toEqual([]);
+
+    await act(async () => {
+      result.current.retry?.();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(result.current.error).toBeNull();
     expect(result.current.entries).toHaveLength(1);
+    expect(result.current.entries[0]).toMatchObject({ kind: 'message', text: '再来' });
+  });
+
+  it('keeps the previous session on screen when switching to a session that fails to open', async () => {
+    const on = vi.fn().mockReturnValue(() => {});
+    (globalThis as any).window = {
+      sparkii: {
+        openChatSession: vi.fn(async (sid: string) => {
+          if (sid === 's2') throw new Error('s2 unreadable');
+          return { entries: [{ type: 'message', id: 'm1', message: { role: 'user', content: [{ type: 'text', text: '旧会话内容' }] } }], streaming: false };
+        }),
+        on,
+      },
+    };
+    const { result, rerender } = renderHook(
+      ({ sid }: { sid: string }) => useAgentSession('general', sid, 'live'),
+      { initialProps: { sid: 's1' } },
+    );
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(result.current.entries).toHaveLength(1);
+
+    rerender({ sid: 's2' });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(result.current.entries).toHaveLength(1);
+    expect(result.current.error).toContain('s2 unreadable');
   });
 });

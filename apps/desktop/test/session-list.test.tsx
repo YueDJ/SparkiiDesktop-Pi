@@ -59,3 +59,33 @@ describe('SessionList preview', () => {
     expect(screen.queryByTestId('session-more-general')).toBeNull();
   });
 });
+
+describe('SessionList delete confirmation', () => {
+  it('shows the agent and session names and only deletes after confirmation', () => {
+    const onDelete = vi.fn();
+    render(
+      <SessionList
+        groups={[group('general', '通用智能体', ['会话 08-25'])]}
+        onOpen={vi.fn()}
+        onDelete={onDelete}
+      />,
+    );
+
+    fireEvent.contextMenu(screen.getByTestId('session-general-1'));
+    fireEvent.click(screen.getByRole('menuitem', { name: /删除/ }));
+    const dialog = screen.getByRole('dialog', { name: '删除会话' });
+    expect(dialog.textContent).toContain('通用智能体');
+    expect(dialog.textContent).toContain('会话 08-25');
+    expect(onDelete).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog', { name: '删除会话' })).toBeNull();
+
+    fireEvent.contextMenu(screen.getByTestId('session-general-1'));
+    fireEvent.click(screen.getByRole('menuitem', { name: /删除/ }));
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
+    expect(onDelete).toHaveBeenCalledWith('general', 'general-1');
+    expect(screen.queryByRole('dialog', { name: '删除会话' })).toBeNull();
+  });
+});
