@@ -94,7 +94,7 @@
 .contract-report-summary-item:first-child { padding-left: 0; }
 .contract-report-summary-item:last-child { border-right: none; padding-right: 0; }
 .contract-report-summary-item .num {
-  font-size: 24px;
+  font-size: var(--font-size-3xl);
   font-weight: 700;
   line-height: 1.1;
   letter-spacing: -.03em;
@@ -102,7 +102,7 @@
 }
 .contract-report-summary-item .label {
   color: var(--color-textMuted);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   letter-spacing: .06em;
   margin-top: 6px;
@@ -131,7 +131,7 @@
 .contract-report-table td { text-align: left; padding: 12px 10px; border-bottom: 1px solid var(--color-border); }
 .contract-report-table th {
   color: var(--color-textMuted);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   letter-spacing: .04em;
   background: var(--color-bg);
