@@ -78,4 +78,46 @@ describe("session-catalog", () => {
     });
     expect(spy).toHaveBeenCalledWith("/tmp/sessions");
   });
+
+  it("reuses summaries while the JSONL directory is unchanged", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sparkii-cat-cache-"));
+    const file = join(dir, "s.jsonl");
+    writeFileSync(file, "{}\n", "utf8");
+    const created = new Date("2026-08-26T00:00:00.000Z");
+    const modified = new Date("2026-08-26T00:01:00.000Z");
+    const spy = vi.spyOn(SessionManager, "listAll").mockResolvedValue([{
+      id: "s1", path: file, cwd: dir, name: "标题", created, modified,
+      messageCount: 1, firstMessage: "第一条消息", allMessagesText: "全部消息",
+    }] as any);
+
+    const first = await listPiSessions(dir);
+    first[0].firstMessage = "调用方修改";
+    first[0].modified.setTime(0);
+    const second = await listPiSessions(dir);
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(second[0].firstMessage).toBe("第一条消息");
+    expect(second[0].modified).toEqual(modified);
+
+    writeFileSync(file, "{}\n{}\n", "utf8");
+    await listPiSessions(dir);
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it("coalesces concurrent scans of the same directory", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sparkii-cat-concurrent-"));
+    const file = join(dir, "s.jsonl");
+    writeFileSync(file, "{}\n", "utf8");
+    let finish!: (sessions: any[]) => void;
+    const pending = new Promise<any[]>((resolve) => { finish = resolve; });
+    const spy = vi.spyOn(SessionManager, "listAll").mockReturnValue(pending);
+
+    const first = listPiSessions(dir);
+    const second = listPiSessions(dir);
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+    finish([]);
+
+    expect(await first).toEqual([]);
+    expect(await second).toEqual([]);
+  });
 });

@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { readdir, stat } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import {
   parseSessionEntries,
   SessionManager,
@@ -17,9 +19,44 @@ export interface PiSessionSummary {
   messageCount: number;
 }
 
-export async function listPiSessions(sessionDir: string): Promise<PiSessionSummary[]> {
-  const sessions: SessionInfo[] = await SessionManager.listAll(sessionDir);
+interface CatalogCacheEntry {
+  fingerprint: string;
+  sessions: PiSessionSummary[];
+  pending?: { fingerprint: string; promise: Promise<PiSessionSummary[]> };
+}
+
+const catalogCache = new Map<string, CatalogCacheEntry>();
+
+async function catalogFingerprint(sessionDir: string): Promise<string | null> {
+  try {
+    const names = (await readdir(sessionDir)).filter((name) => name.endsWith(".jsonl")).sort();
+    const stats = await Promise.all(names.map((name) => stat(join(sessionDir, name), { bigint: true })));
+    return names.map((name, index) => {
+      const info = stats[index];
+      return `${name}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+    }).join("\n");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "" : null;
+  }
+}
+
+function cloneSummaries(sessions: PiSessionSummary[]): PiSessionSummary[] {
   return sessions.map((session) => ({
+    ...session,
+    created: new Date(session.created),
+    modified: new Date(session.modified),
+  }));
+}
+
+export async function listPiSessions(sessionDir: string): Promise<PiSessionSummary[]> {
+  const dir = resolve(sessionDir);
+  const fingerprint = await catalogFingerprint(dir);
+  if (fingerprint === null) return [];
+  const cached = catalogCache.get(dir);
+  if (cached?.fingerprint === fingerprint && !cached.pending) return cloneSummaries(cached.sessions);
+  if (cached?.pending?.fingerprint === fingerprint) return cloneSummaries(await cached.pending.promise);
+
+  const promise = SessionManager.listAll(sessionDir).then((sessions: SessionInfo[]) => sessions.map((session) => ({
     id: session.id,
     path: session.path,
     cwd: session.cwd,
@@ -28,7 +65,24 @@ export async function listPiSessions(sessionDir: string): Promise<PiSessionSumma
     created: session.created,
     modified: session.modified,
     messageCount: session.messageCount,
-  }));
+  })));
+  catalogCache.set(dir, {
+    fingerprint: cached?.fingerprint ?? "",
+    sessions: cached?.sessions ?? [],
+    pending: { fingerprint, promise },
+  });
+  try {
+    const sessions = await promise;
+    if (catalogCache.get(dir)?.pending?.promise === promise) {
+      catalogCache.set(dir, { fingerprint, sessions });
+    }
+    return cloneSummaries(sessions);
+  } finally {
+    const current = catalogCache.get(dir);
+    if (current?.pending?.promise === promise) {
+      catalogCache.set(dir, { fingerprint: current.fingerprint, sessions: current.sessions });
+    }
+  }
 }
 
 export function readPiSessionMessages(filePath: string): Array<{ role: string; content: unknown }> {
