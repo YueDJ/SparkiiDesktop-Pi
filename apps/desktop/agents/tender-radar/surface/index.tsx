@@ -776,7 +776,11 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
           sanitizeOutgoing={redactContactData}
           disableSendReason={chatDisabledReason}
           emptyCopy={{ hint: '问我当前列表、某条商机的判断依据，或让我起草跟进话术。' }}
-          suggestions={['解释当前匹配度', '对比列表前两个商机', '起草团队跟进话术']}
+          suggestions={[
+            { label: '解释当前匹配度', prompt: '/explain_score 解释当前匹配度', skill: 'explain_score' },
+            { label: '对比列表前两个商机', prompt: '/compare_tenders 对比列表前两个商机', skill: 'compare_tenders' },
+            { label: '起草团队跟进话术', prompt: '/followup_draft 起草团队跟进话术', skill: 'followup_draft' },
+          ]}
           onSessionCreated={(sessionId: string) => { setEffectiveSessionId(sessionId); actionsRef.current.openSession(sessionId, '招标雷达'); }}
           renderApprovalCard={renderApprovalCard}
           onBeforeSend={beforeSend}

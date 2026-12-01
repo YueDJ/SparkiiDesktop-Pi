@@ -39,6 +39,8 @@ import {
   type ComposerAttachment,
 } from '@sparkii/ui';
 
+export type ChatSuggestion = string | { label: string; prompt: string; skill?: string };
+
 export type StandardChatProps = AgentSurfaceProps & {
   api?: SparkiiApi;
   active?: boolean;
@@ -66,8 +68,8 @@ export type StandardChatProps = AgentSurfaceProps & {
   disableSendReason?: string;
   /** Applied to every outgoing prompt (contact redaction). */
   sanitizeOutgoing?(text: string): string;
-  /** Empty-state prompts, e.g. "解释当前匹配度". */
-  suggestions?: string[];
+  /** 快捷建议：纯文本，或与技能绑定的 { label, prompt, skill } —— prompt 带 `/skill` 前缀以便时间线显示技能 chip。 */
+  suggestions?: ChatSuggestion[];
   /** Hide the built-in title header when the host renders its own. */
   hideSessionHeader?: boolean;
 };
@@ -116,8 +118,8 @@ function followingCustomsUntilMessage(entries: SessionEntry[], start: number): C
   return following;
 }
 
-function UserSkillMessage({ text }: { text: string }) {
-  const parsed = parseLeadingSkillSlash(text);
+function UserSkillMessage({ text, skillNames }: { text: string; skillNames?: readonly string[] }) {
+  const parsed = parseLeadingSkillSlash(text, skillNames);
   if (!parsed) return <ChatMessage role="user" text={text} />;
   return (
     <ChatMessage role="user" text={text}>
@@ -316,6 +318,9 @@ export function StandardChatSurface(props: StandardChatProps) {
   const modelRef = useRef(model);
   const sessionIdRef = useRef(sessionId);
   const isBusy = busy || session.streaming;
+  const suggestionItems = (suggestions ?? []).map((entry) => typeof entry === 'string' ? { label: entry, prompt: entry, skill: undefined } : entry);
+  const chatSkills = composerSkills !== undefined ? composerSkills : skills;
+  const skillNames = chatSkills === null ? undefined : chatSkills?.map((row) => row.name);
 
   useEffect(() => { modelRef.current = model; }, [model]);
   useEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
@@ -762,7 +767,7 @@ export function StandardChatSurface(props: StandardChatProps) {
     }
     if (!isChatEntry(entry) || !shouldShowEntry(entry, detailLevel)) continue;
     if (entry.kind === 'message') {
-      timeline.push(<UserSkillMessage key={entry.id} text={entry.text} />);
+      timeline.push(<UserSkillMessage key={entry.id} text={entry.text} skillNames={skillNames} />);
       visibleCount += 1;
       continue;
     }
@@ -823,10 +828,13 @@ export function StandardChatSurface(props: StandardChatProps) {
         {visibleCount === 0 && !isBusy && (
           <div className="chat-empty-inline">
             <div className="muted chat-hint">{emptyCopy?.hint ?? '开始对话，或让智能体在工作区里做点什么。'}</div>
-            {suggestions?.length ? (
+            {suggestionItems.length ? (
               <div className="chat-suggestions" data-testid="chat-suggestions">
-                {suggestions.map((text) => (
-                  <button key={text} type="button" disabled={Boolean(disableSendReason)} onClick={() => send(text)}>{text}</button>
+                {suggestionItems.map((item) => (
+                  <button key={item.label} type="button" disabled={Boolean(disableSendReason)} onClick={() => send(item.prompt)}>
+                    <span>{item.label}</span>
+                    {item.skill ? <small className="suggestion-skill">{item.skill}</small> : null}
+                  </button>
                 ))}
               </div>
             ) : null}

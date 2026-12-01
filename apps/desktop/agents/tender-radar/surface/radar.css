@@ -359,9 +359,12 @@ input[type=checkbox] { accent-color:var(--primary); }
 .chat-empty-inline { padding:18px 6px; display:grid; gap:12px; }
 .chat-suggestions { display:grid; gap:7px; }
 .chat-suggestions button {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
   text-align:left; border:1px solid var(--border); background:var(--surface-2); border-radius:var(--r-ctl);
   padding:9px 11px; font-size:var(--fs-sm); color:var(--text-2);
 }
+/* Which skill the button will invoke — the user should not have to guess from the sentence. */
+.chat-suggestions .suggestion-skill { flex:none; font-size:var(--fs-2xs); color:var(--text-3); font-variant-numeric:tabular-nums; }
 .chat-suggestions button:hover:not(:disabled) { border-color:var(--border-strong); color:var(--text); }
 .chat-fab {
   display:none; align-items:center; gap:6px; position:absolute; right:16px; bottom:16px; z-index:21;

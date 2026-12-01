@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -803,6 +803,30 @@ describe('Tender Radar surface', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '我的补充' }).getAttribute('aria-pressed')).toBe('true'));
     expect(screen.queryByTestId('privacy-hint')).toBeNull();
     await waitForPrivacyIdle();
+  });
+
+  it('binds the empty-state suggestions to the agent skills', async () => {
+    const transport = new TenderRadarMockTransport();
+    const { store } = memoryStore();
+    const sparkii = mockWindow();
+    sparkii.listAgentSkills = vi.fn(async () => ({ skills: [
+      { name: 'explain_score', description: '解释评分' },
+      { name: 'compare_tenders', description: '对比商机' },
+      { name: 'followup_draft', description: '起草跟进' },
+    ] }));
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    await screen.findByTestId('mock-badge');
+    const list = await screen.findByTestId('chat-suggestions');
+    const buttons = within(list).getAllByRole('button');
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      '解释当前匹配度explain_score',
+      '对比列表前两个商机compare_tenders',
+      '起草团队跟进话术followup_draft',
+    ]);
+    fireEvent.click(buttons[0]!);
+    await waitFor(() => expect(sparkii.promptSession).toHaveBeenCalled());
+    // 点击即带技能前缀发送，时间线才能画出「正在用哪个技能」的 chip。
+    expect(sparkii.promptSession.mock.calls[0][1]).toBe('/explain_score 解释当前匹配度');
   });
 
   it('binds the dark palette to the global html.dark selector', () => {

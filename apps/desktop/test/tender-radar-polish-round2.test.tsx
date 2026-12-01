@@ -2,8 +2,10 @@
  * Second polish round: discoverability and small frictions. Each block here pins one
  * finding from docs/superpowers/reviews/2026-12-01-tender-radar-polish-audit.md §5.
  */
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RadarChatSurface } from '../agents/tender-radar/surface/components/radar-chat-surface.js';
+import type { AgentSurfaceProps, SessionEntry } from '../src/surface/contract.js';
 import { RadarList } from '../agents/tender-radar/surface/components/radar-list.js';
 import {
   DEFAULT_FILTERS, STATUS_FILTER_LABELS, statusAppliesTo, statusFiltersFor,
@@ -85,5 +87,57 @@ describe('radar status filter follows the range', () => {
     expect(statusAppliesTo('team', 'viewed')).toBe(false);
     expect(statusAppliesTo('private', 'won')).toBe(false);
     expect(statusAppliesTo('private', 'all')).toBe(true);
+  });
+});
+
+const radarSkills = [
+  { name: 'explain_score', description: '解释评分' },
+  { name: 'compare_tenders', description: '对比商机' },
+  { name: 'followup_draft', description: '起草跟进' },
+];
+const noopActions: AgentSurfaceProps['actions'] = { newSession: vi.fn(), openSession: vi.fn(), startWorkflow: vi.fn(), review: vi.fn(), requestExport: vi.fn(), chooseDocument: vi.fn(), readDocumentBytes: vi.fn() };
+
+function chatApi() {
+  return {
+    getChatState: vi.fn(async () => ({ streaming: false, steering: [], followUp: [], contextUsage: null })),
+    getChatSession: vi.fn(async () => ({ workspacePath: null, workspaceKind: 'auto' as const })),
+    getSettings: vi.fn(async () => ({ chatDetailLevel: 'standard' })),
+    getModelOptions: vi.fn(async () => ({ defaultModel: 'deepseek-v4-flash', models: ['deepseek-v4-flash'], provider: 'deepseek', supportsImages: {}, compatibleModels: [] })),
+    listThinkingLevels: vi.fn(async () => ['low', 'medium']),
+    listAgentSkills: vi.fn(async () => ({ skills: radarSkills })),
+    setChatModel: vi.fn(async () => ({ ok: true })),
+    setChatThinkingLevel: vi.fn(async () => ({ ok: true })),
+    getPathForFile: vi.fn(() => 'C:/tmp/file'),
+    promptSession: vi.fn(async () => ({ ok: true })),
+    abortChat: vi.fn(async () => ({ ok: true })),
+    queueMutate: vi.fn(async () => ({ ok: true })),
+    allocateAutoWorkspace: vi.fn(async () => ({ workspacePath: null })),
+    on: vi.fn(() => () => undefined),
+  };
+}
+
+function renderChat(entries: SessionEntry[], suggestions?: Array<{ label: string; prompt: string; skill?: string }>) {
+  const api = chatApi();
+  (window as unknown as { sparkii: unknown }).sparkii = api;
+  render(<RadarChatSurface agent={{ id: 'tender-radar', name: '招标雷达', surfaceType: 'custom' }} sessionId="session-1" mode="live" session={{ entries, streaming: false, meta: {} }} actions={noopActions} api={api as never} suggestions={suggestions} />);
+  return api;
+}
+
+describe('radar chat skills are visible', () => {
+  it('renders the whole snake_case skill name in the timeline chip', async () => {
+    renderChat([{ kind: 'message', id: 'm-1', role: 'user', text: '/explain_score 解释当前匹配度' } as SessionEntry]);
+    const chip = await screen.findByTestId('timeline-skill-chip');
+    expect(chip.textContent).toBe('技能 · explain_score');
+    expect(screen.getByText('解释当前匹配度')).toBeTruthy();
+  });
+
+  it('shows which skill a suggestion will use and sends it with the skill prefix', async () => {
+    const api = renderChat([], [{ label: '解释当前匹配度', prompt: '/explain_score 解释当前匹配度', skill: 'explain_score' }]);
+    const list = await screen.findByTestId('chat-suggestions');
+    const explain = within(list).getAllByRole('button').find((button) => button.textContent?.includes('解释当前匹配度'));
+    expect(explain?.textContent).toContain('explain_score');
+    fireEvent.click(explain!);
+    expect(api.promptSession).toHaveBeenCalled();
+    expect(api.promptSession.mock.calls[0][1]).toBe('/explain_score 解释当前匹配度');
   });
 });
