@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useMemo, useState } from 'react';
 import type { RuntimePoolSummary } from '@sparkii/ui';
-import { Button, Countdown, RiskBadge, SearchIcon } from '@sparkii/ui';
+import { Button, Countdown, RiskBadge, SearchIcon, useCommandPalette } from '@sparkii/ui';
 import type { ShellAgent, ShellSession, ScreenId } from '../shell/Shell.js';
 import type { ApprovalProposalLike } from '../trust/types.js';
 import { present } from '../trust/present.js';
@@ -39,24 +39,18 @@ export interface HomeViewProps {
   onOpenSession?(agentId: string, sessionId: string): void;
   /** 「查看全部」：聚焦左栏会话搜索，不新造页面。 */
   onFocusSessionSearch?(): void;
+  /** 没有 Shell 上下文时的退路（单测）；真实界面用 Shell 提供的同一个面板。 */
+  onOpenCommandPalette?(): void;
 }
 
 const RECENT_LIMIT = 5;
-
-type PaletteEntry = {
-  key: string;
-  kind: 'command' | 'agent' | 'session';
-  label: string;
-  hint: string;
-  run(): void;
-};
 
 /**
  * 首页 = 开工工作台（设计说明 §2）：先继续，再处理，最后选择新工作。
  * 组件只组合区块，选择逻辑全部来自 home-model.ts 的纯函数。
  */
 export function HomeView(props: HomeViewProps) {
-  const { userName, agents, sessions = {}, sessionsLoaded = true, runtimePool, pendingApprovals, timeoutMs = 120000, now = Date.now(), onNavigate, onOpenSession, onFocusSessionSearch } = props;
+  const { userName, agents, sessions = {}, sessionsLoaded = true, runtimePool, pendingApprovals, timeoutMs = 120000, now = Date.now(), onNavigate, onOpenSession, onFocusSessionSearch, onOpenCommandPalette } = props;
   const sessionsLoading = sessionsLoaded === false;
 
   const work = useMemo(() => collectWorkItems(sessions, agents), [sessions, agents]);
@@ -64,9 +58,13 @@ export function HomeView(props: HomeViewProps) {
   const recent = useMemo(() => sortRecentWork(work, { limit: RECENT_LIMIT }), [work]);
   const groups = useMemo(() => groupAgentsBySurface(agents), [agents]);
 
-  const [menu, setMenu] = useState<'none' | 'command' | 'new-work'>('none');
-  const [query, setQuery] = useState('');
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [menu, setMenu] = useState<'none' | 'new-work'>('none');
+  const commandPalette = useCommandPalette();
+
+  const openCommandPalette = () => {
+    if (commandPalette) commandPalette.toggle();
+    else onOpenCommandPalette?.();
+  };
 
   const openWork = (item: WorkItem) => {
     if (onOpenSession) onOpenSession(item.agentId, item.sessionId);
@@ -80,67 +78,6 @@ export function HomeView(props: HomeViewProps) {
 
   const queue = runtimePool?.queue ?? [];
   const pendingCount = pendingApprovals.length + queue.length;
-
-  // 命令面板只搜三类东西：固定命令、已安装智能体、已加载到目录里的会话标题。
-  const entries: PaletteEntry[] = [
-    { key: 'cmd-approvals', kind: 'command', label: '打开审批中心', hint: '命令', run: () => onNavigate('approvals') },
-    { key: 'cmd-audit', kind: 'command', label: '打开审计记录', hint: '命令', run: () => onNavigate('audit') },
-    { key: 'cmd-settings', kind: 'command', label: '打开系统设置', hint: '命令', run: () => onNavigate('settings') },
-    ...agents.map((agent) => ({
-      key: `agent-${agent.id}`,
-      kind: 'agent' as const,
-      label: agent.name,
-      hint: agent.surfaceType === 'chat' ? '对话工作面 · 新建' : '平台工作面 · 新建',
-      run: () => onNavigate(agent.id),
-    })),
-    ...work.map((item) => ({
-      key: `session-${item.agentId}-${item.sessionId}`,
-      kind: 'session' as const,
-      label: item.title,
-      hint: `${item.agentName} · 会话`,
-      run: () => openWork(item),
-    })),
-  ];
-
-  const needle = query.trim().toLowerCase();
-  const matches = needle
-    ? entries.filter((entry) => `${entry.label} ${entry.hint}`.toLowerCase().includes(needle))
-    : entries;
-
-  useEffect(() => {
-    if (menu !== 'command') setQuery('');
-    setActiveIndex(0);
-  }, [menu, query]);
-
-  // Ctrl/Cmd+K 是设计契约里的命令入口；只在首页生效，不抢全局快捷键。
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
-        event.preventDefault();
-        setMenu((cur) => (cur === 'command' ? 'none' : 'command'));
-        return;
-      }
-      if (event.key === 'Escape') setMenu('none');
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
-
-  const onPaletteKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      setActiveIndex((i) => Math.min(matches.length - 1, i + 1));
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      setActiveIndex((i) => Math.max(0, i - 1));
-    } else if (event.key === 'Enter') {
-      event.preventDefault();
-      const entry = matches[activeIndex] ?? matches[0];
-      if (!entry) return;
-      setMenu('none');
-      entry.run();
-    }
-  };
 
   return (
     <div className="home-workspace">
@@ -158,44 +95,13 @@ export function HomeView(props: HomeViewProps) {
               type="button"
               className="home-command"
               aria-label="搜索或输入命令"
-              aria-expanded={menu === 'command'}
-              onClick={() => setMenu((cur) => (cur === 'command' ? 'none' : 'command'))}
+              aria-expanded={commandPalette?.isOpen ?? false}
+              onClick={openCommandPalette}
             >
               <SearchIcon />
               <span className="home-command-copy">搜索或输入命令…</span>
               <span className="home-command-key">Ctrl K</span>
             </button>
-            {menu === 'command' && (
-              <div className="home-palette" role="dialog" aria-label="命令面板">
-                <input
-                  autoFocus
-                  className="home-palette-input"
-                  value={query}
-                  placeholder="搜索命令、智能体或会话标题…"
-                  aria-label="搜索命令、智能体或会话标题"
-                  onChange={(e) => setQuery(e.target.value)}
-                  onKeyDown={onPaletteKeyDown}
-                />
-                <div className="home-palette-list" role="listbox">
-                  {matches.length === 0 && <p className="home-empty">没有匹配的命令、智能体或会话</p>}
-                  {matches.map((entry, index) => (
-                    <button
-                      key={entry.key}
-                      type="button"
-                      role="option"
-                      aria-selected={index === activeIndex}
-                      className={`home-palette-item${index === activeIndex ? ' is-active' : ''}`}
-                      onMouseEnter={() => setActiveIndex(index)}
-                      onClick={() => { setMenu('none'); entry.run(); }}
-                    >
-                      <span className="home-palette-label">{entry.label}</span>
-                      <span className="home-palette-hint">{entry.hint}</span>
-                    </button>
-                  ))}
-                </div>
-                <p className="home-palette-foot">只搜索命令、智能体与已加载的会话标题</p>
-              </div>
-            )}
           </div>
           <div className="home-command-wrap">
             <Button variant="primary" aria-expanded={menu === 'new-work'} onClick={() => setMenu((cur) => (cur === 'new-work' ? 'none' : 'new-work'))}>

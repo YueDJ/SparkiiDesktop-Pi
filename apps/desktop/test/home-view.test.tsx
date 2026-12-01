@@ -53,16 +53,21 @@ function renderHome(overrides: Partial<Parameters<typeof HomeView>[0]> = {}) {
 }
 
 describe('HomeView · 开工工作台', () => {
-  it('greets with the real pending count and opens the command entry by Ctrl K', () => {
-    renderHome();
+  it('greets with the real pending count and hands the command entry to the shell', () => {
+    const onOpenCommandPalette = vi.fn();
+    renderHome({ onOpenCommandPalette });
     expect(screen.getByText('上午好，chen')).toBeTruthy();
     expect(screen.getByText(/12月1日，星期二/)).toBeTruthy();
     // 2 条审批，没有排队任务
     expect(screen.getByText(/今天有 2 项待你处理/)).toBeTruthy();
     expect(screen.getByText('Ctrl K')).toBeTruthy();
 
+    // 面板本体在 Shell：首页只负责请求打开同一个面板，不再自己挂监听。
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-    expect(screen.getByPlaceholderText('搜索命令、智能体或会话标题…')).toBeTruthy();
+    expect(screen.queryByLabelText('命令面板')).toBeNull();
+    fireEvent.click(screen.getByLabelText('搜索或输入命令'));
+    expect(onOpenCommandPalette).toHaveBeenCalledTimes(1);
+    expect(screen.queryByLabelText('命令面板')).toBeNull();
   });
 
   it('resumes the latest recoverable work with its owning agent', () => {
@@ -176,17 +181,10 @@ describe('HomeView · 开工工作台', () => {
     expect(onNavigate).toHaveBeenCalledWith('bid');
   });
 
-  it('searches commands, agents and loaded session titles only', () => {
-    const { onOpenSession } = renderHome();
-    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-    const palette = screen.getByLabelText('命令面板');
-    const input = screen.getByPlaceholderText('搜索命令、智能体或会话标题…');
-    fireEvent.change(input, { target: { value: '审批' } });
-    expect(within(palette).getByText('打开审批中心')).toBeTruthy();
-    expect(within(palette).queryByText('供应商框架协议')).toBeNull();
-    fireEvent.change(input, { target: { value: '供应商' } });
-    fireEvent.keyDown(input, { key: 'Enter' });
-    expect(onOpenSession).toHaveBeenCalledWith('contract', 'c1');
-    expect(screen.queryByLabelText('命令面板')).toBeNull();
+  it('searches commands, agents and loaded session titles only in the shell palette', () => {
+    // 搜索本身已上提到 Shell，这里只确认首页不再自带第二份面板。
+    renderHome();
+    expect(screen.queryByRole('dialog', { name: '命令面板' })).toBeNull();
+    expect(screen.queryByPlaceholderText('搜索命令、智能体或会话标题…')).toBeNull();
   });
 });

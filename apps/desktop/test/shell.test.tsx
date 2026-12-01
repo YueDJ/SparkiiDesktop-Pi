@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-library/react';
 import { Shell, type ShellProps } from '../src/shell/Shell.js';
+import { HomeView } from '../src/platform/HomeView.js';
 
 afterEach(() => {
   cleanup();
@@ -217,6 +218,68 @@ describe('Shell', () => {
     fireEvent.click(screen.getByText('旧会话'));
     expect(props.onOpenSession).toHaveBeenCalledWith('general', 'g1');
     expect(props.onNavigate).not.toHaveBeenCalled();
+  });
+
+  it('opens the command palette on an agent surface with Ctrl+K and navigates from it', () => {
+    const props = makeProps();
+    render(<Shell {...props} />);
+    // 普通输入不触发面板。
+    fireEvent.keyDown(window, { key: 'k' });
+    expect(screen.queryByRole('dialog', { name: '命令面板' })).toBeNull();
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const palette = screen.getByRole('dialog', { name: '命令面板' });
+    const input = within(palette).getByLabelText('搜索命令、智能体或会话标题');
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: '审批' } });
+    expect(within(palette).queryByText('会话#2')).toBeNull();
+    fireEvent.click(within(palette).getByText('打开审批中心'));
+    expect(props.onNavigate).toHaveBeenCalledWith('approvals');
+    expect(screen.queryByRole('dialog', { name: '命令面板' })).toBeNull();
+  });
+
+  it('searches loaded session titles and opens the session instead of re-navigating', () => {
+    const props = makeProps();
+    props.onOpenSession = vi.fn();
+    render(<Shell {...props} />);
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const input = screen.getByLabelText('搜索命令、智能体或会话标题');
+    fireEvent.change(input, { target: { value: '会话#2' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(props.onOpenSession).toHaveBeenCalledWith('contract', 's2');
+    expect(props.onNavigate).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog', { name: '命令面板' })).toBeNull();
+  });
+
+  it('the home command button opens the same palette and Escape returns focus to it', () => {
+    const props = makeProps();
+    props.active = 'home';
+    props.onOpenSession = vi.fn();
+    render(
+      <Shell {...props}>
+        <HomeView
+          userName="chen"
+          agents={props.agents}
+          sessions={props.sessions}
+          pendingApprovals={[]}
+          onNavigate={props.onNavigate}
+          onOpenSession={props.onOpenSession}
+        />
+      </Shell>,
+    );
+    const trigger = screen.getByLabelText('搜索或输入命令');
+    trigger.focus();
+    fireEvent.click(trigger);
+    const palette = screen.getByRole('dialog', { name: '命令面板' });
+    // 与 Ctrl+K 是同一个面板：命令、智能体、已加载会话标题都在。
+    expect(within(palette).getByText('打开审计记录')).toBeTruthy();
+    expect(within(palette).getByText('合同审核')).toBeTruthy();
+    expect(within(palette).getByText('会话#3')).toBeTruthy();
+    expect(document.activeElement).toBe(within(palette).getByLabelText('搜索命令、智能体或会话标题'));
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: '命令面板' })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
   });
 
   it('subscribes to window-maximized and reads the initial state only once across re-renders', async () => {

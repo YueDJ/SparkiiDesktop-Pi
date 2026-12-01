@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { Button } from '../primitives/Button.js';
 import { IconButton } from '../primitives/IconButton.js';
 import { Badge } from '../primitives/Badge.js';
@@ -90,6 +90,28 @@ export interface ShellProps {
   children?: ReactNode;
 }
 
+interface CommandPaletteApi {
+  isOpen: boolean;
+  open(): void;
+  close(): void;
+  toggle(): void;
+}
+
+const CommandPaletteContext = createContext<CommandPaletteApi | null>(null);
+
+/** 面板本体在 Shell（全局可用）；首页只借这个句柄打开同一个面板。 */
+export function useCommandPalette(): CommandPaletteApi | null {
+  return useContext(CommandPaletteContext);
+}
+
+type PaletteEntry = {
+  key: string;
+  kind: 'command' | 'agent' | 'session';
+  label: string;
+  hint: string;
+  run(): void;
+};
+
 const MAX_AGENTS = 4;
 const TITLES: Partial<Record<ScreenId, string>> = {
   home: '工作台',
@@ -113,6 +135,12 @@ export function Shell(props: ShellProps) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [maximized, setMaximized] = useState(false);
+  // 命令面板挂在 Shell 上，所有表面（首页 / 合同 / 标书 / 雷达 / 采购）共用。
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState('');
+  const [paletteIndex, setPaletteIndex] = useState(0);
+  const paletteInputRef = useRef<HTMLInputElement | null>(null);
+  const paletteReturnRef = useRef<HTMLElement | null>(null);
   // The preload bridge returns a fresh proxy per `window.sparkii` access, so read it
   // once: a render-time read gives the effect a new dependency identity every render
   // and re-subscribes `window-maximized` / re-asks `windowIsMaximized` needlessly.
@@ -137,6 +165,103 @@ export function Shell(props: ShellProps) {
   useEffect(() => {
     if ((props.railSearchSignal ?? 0) > 0) setSearchOpen(true);
   }, [props.railSearchSignal]);
+
+  const openPalette = () => {
+    paletteReturnRef.current = (document.activeElement as HTMLElement | null) ?? null;
+    setPaletteQuery('');
+    setPaletteIndex(0);
+    setPaletteOpen(true);
+  };
+  const closePalette = () => setPaletteOpen(false);
+  const paletteApi = useMemo<CommandPaletteApi>(() => ({
+    isOpen: paletteOpen,
+    open: openPalette,
+    close: closePalette,
+    toggle: () => (paletteOpen ? closePalette() : openPalette()),
+  }), [paletteOpen]);
+
+  // Ctrl/Cmd+K 打开；Escape 关闭。放在 Shell 后，输入框里按 Ctrl+K 也照样打开，
+  // 其它按键原样放行，不吞普通输入。
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        if (paletteOpen) closePalette();
+        else openPalette();
+        return;
+      }
+      if (paletteOpen && event.key === 'Escape') {
+        event.preventDefault();
+        closePalette();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [paletteOpen]);
+
+  // 打开时焦点进搜索框；关闭后还给触发前的元素。
+  useEffect(() => {
+    if (!paletteOpen) return;
+    paletteInputRef.current?.focus();
+    return () => paletteReturnRef.current?.focus?.();
+  }, [paletteOpen]);
+
+  // 搜索范围保持不变：固定命令、已安装智能体、已加载到目录里的会话标题。
+  const paletteEntries = useMemo<PaletteEntry[]>(() => {
+    const list: PaletteEntry[] = [
+      { key: 'cmd-approvals', kind: 'command', label: '打开审批中心', hint: '命令', run: () => onNavigate('approvals') },
+      { key: 'cmd-audit', kind: 'command', label: '打开审计记录', hint: '命令', run: () => onNavigate('audit') },
+      { key: 'cmd-settings', kind: 'command', label: '打开系统设置', hint: '命令', run: () => onNavigate('settings') },
+    ];
+    for (const agent of agents) {
+      list.push({
+        key: `agent-${agent.id}`,
+        kind: 'agent',
+        label: agent.name,
+        hint: agent.surfaceType === 'chat' ? '对话工作面 · 新建' : '平台工作面 · 新建',
+        run: () => onNavigate(agent.id),
+      });
+    }
+    const agentIds = [...agents.map((a) => a.id), ...Object.keys(sessions).filter((id) => !agents.some((a) => a.id === id))];
+    for (const agentId of agentIds) {
+      const agentName = agents.find((a) => a.id === agentId)?.name ?? agentId;
+      for (const session of sessions[agentId] ?? []) {
+        if (session.archived || session.empty || !session.name?.trim()) continue;
+        list.push({
+          key: `session-${agentId}-${session.id}`,
+          kind: 'session',
+          label: session.name,
+          hint: `${agentName} · 会话`,
+          run: () => (onOpenSession ? onOpenSession(agentId, session.id) : onNavigate(agentId)),
+        });
+      }
+    }
+    return list;
+  }, [agents, sessions, onNavigate, onOpenSession]);
+
+  const paletteNeedle = paletteQuery.trim().toLowerCase();
+  const paletteMatches = paletteNeedle
+    ? paletteEntries.filter((entry) => `${entry.label} ${entry.hint}`.toLowerCase().includes(paletteNeedle))
+    : paletteEntries;
+
+  const runPaletteEntry = (entry: PaletteEntry) => {
+    closePalette();
+    entry.run();
+  };
+
+  const onPaletteKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setPaletteIndex((i) => Math.min(paletteMatches.length - 1, i + 1));
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setPaletteIndex((i) => Math.max(0, i - 1));
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      const entry = paletteMatches[paletteIndex] ?? paletteMatches[0];
+      if (entry) runPaletteEntry(entry);
+    }
+  };
 
   const activeAgent = agents.find((a) => a.id === active);
   const runningCount = agents.filter((a) => a.status === 'running').length;
@@ -247,6 +372,7 @@ export function Shell(props: ShellProps) {
   };
 
   return (
+    <CommandPaletteContext.Provider value={paletteApi}>
     <div className={`ui-shell${drawer === 'account' ? ' ui-shell--account-open' : ''}`}>
       <header
         className="ui-topbar"
@@ -450,6 +576,44 @@ export function Shell(props: ShellProps) {
       <Drawer open={drawer === 'errors'} title="报错中心" onClose={closeDrawer}>
         <ErrorCenterPanel />
       </Drawer>
+
+      {paletteOpen && (
+        <div
+          className="ui-palette-mask"
+          onClick={(e) => { if (e.target === e.currentTarget) closePalette(); }}
+        >
+          <div className="ui-palette" role="dialog" aria-modal="true" aria-label="命令面板">
+            <input
+              ref={paletteInputRef}
+              className="ui-field ui-palette-input"
+              value={paletteQuery}
+              placeholder="搜索命令、智能体或会话标题…"
+              aria-label="搜索命令、智能体或会话标题"
+              onChange={(e) => { setPaletteQuery(e.target.value); setPaletteIndex(0); }}
+              onKeyDown={onPaletteKeyDown}
+            />
+            <div className="ui-palette-list" role="listbox" aria-label="命令面板结果">
+              {paletteMatches.length === 0 && <p className="ui-palette-empty">没有匹配的命令、智能体或会话</p>}
+              {paletteMatches.map((entry, index) => (
+                <button
+                  key={entry.key}
+                  type="button"
+                  role="option"
+                  aria-selected={index === paletteIndex}
+                  className={`ui-palette-item${index === paletteIndex ? ' is-active' : ''}`}
+                  onMouseEnter={() => setPaletteIndex(index)}
+                  onClick={() => runPaletteEntry(entry)}
+                >
+                  <span className="ui-palette-label">{entry.label}</span>
+                  <span className="ui-palette-hint">{entry.hint}</span>
+                </button>
+              ))}
+            </div>
+            <p className="ui-palette-foot">只搜索命令、智能体与已加载的会话标题</p>
+          </div>
+        </div>
+      )}
     </div>
+    </CommandPaletteContext.Provider>
   );
 }

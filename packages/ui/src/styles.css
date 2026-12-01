@@ -114,6 +114,19 @@ button { font: inherit; color: inherit; }
 .ui-menu-item:hover, .ui-menu-item:focus, .ui-menu-item:focus-visible { background: var(--color-primaryBg); }
 .ui-menu-item-leading { display: inline-flex; align-items: center; flex: none; color: var(--color-textMuted); }
 .ui-menu-item-hint { margin-left: auto; color: var(--color-textMuted); font-size: var(--font-size-sm); }
+
+/* 全局命令面板（Ctrl/Cmd+K）：只搜命令、智能体与已加载的会话标题。 */
+.ui-palette-mask { position: fixed; inset: 0; z-index: var(--z-modal); display: flex; align-items: flex-start; justify-content: center; padding: 12vh var(--spacing-md) var(--spacing-md); background: var(--color-modalMask); }
+.ui-palette { display: grid; gap: var(--spacing-xs); width: min(560px, 100%); max-height: 100%; padding: var(--spacing-xs); border: 1px solid var(--color-borderStrong); border-radius: var(--radius-card); background: var(--color-surface); box-shadow: var(--shadow-overlay); overflow: hidden; }
+.ui-palette-input { width: 100%; }
+.ui-palette-list { display: grid; align-content: start; min-height: 0; max-height: min(360px, calc(100vh - 12vh - 160px)); overflow-y: auto; }
+.ui-palette-item { display: flex; align-items: center; gap: var(--spacing-xs); width: 100%; padding: 7px var(--spacing-xs); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--color-text); font: inherit; font-size: var(--font-size-sm); text-align: left; cursor: pointer; }
+.ui-palette-item:hover, .ui-palette-item.is-active { background: var(--color-primaryBg); }
+.ui-palette-label { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ui-palette-hint { margin-left: auto; color: var(--color-textMuted); font-size: var(--font-size-xs); white-space: nowrap; }
+.ui-palette-empty { margin: 0; padding: var(--spacing-sm) var(--spacing-xs); color: var(--color-textMuted); font-size: var(--font-size-sm); }
+.ui-palette-foot { margin: 0; padding: 0 var(--spacing-xs) 2px; color: var(--color-textMuted); font-size: var(--font-size-xs); }
+@media (max-width: 720px) { .ui-palette-mask { padding: 8vh var(--spacing-sm) var(--spacing-sm); } }
 .ui-menu-item-chevron { color: var(--color-textMuted); }
 
 .ui-chat-message { max-width: 82%; padding: var(--spacing-xs) var(--spacing-md); border-radius: var(--radius-card); line-height: 1.6; display: flex; flex-direction: column; gap: var(--spacing-xs); font-size: var(--font-size-md); }

@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { render, screen, cleanup, fireEvent, within } from '@testing-library/react';
 import { AgentNav, RuntimeCenter, StatusBar, Shell } from '@sparkii/ui';
 
@@ -330,5 +332,37 @@ describe('ui shell patterns', () => {
     expect(screen.getByText('常驻')).toBeTruthy();
     expect(screen.getByRole('img', { name: '运行 4，排队 2，空闲 0' })).toBeTruthy();
     expect(document.querySelectorAll('.ui-runtime-meter span')).toHaveLength(4);
+  });
+
+  it('shell owns the command palette so Ctrl+K and Escape work on every surface', () => {
+    render(
+      <Shell
+        active="contract"
+        agents={[{ id: 'contract', name: '合同审核', status: 'running' }]}
+        sessions={{ contract: [{ id: 's1', name: '会话#1', state: '比对中', time: '今天' }] }}
+        pendingApprovals={0}
+        onNavigate={vi.fn()}
+        onNewSession={vi.fn()}
+      >
+        <div>surface</div>
+      </Shell>,
+    );
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const palette = screen.getByRole('dialog', { name: '命令面板' });
+    expect(within(palette).getByText('打开系统设置')).toBeTruthy();
+    expect(within(palette).getByText('会话#1')).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: '命令面板' })).toBeNull();
+  });
+
+  it('palette width and height stay inside a 1024px window', () => {
+    const css = readFileSync(join(__dirname, '..', '..', '..', 'packages', 'ui', 'src', 'styles.css'), 'utf8');
+    const start = css.indexOf('.ui-palette {');
+    const rule = css.slice(start, css.indexOf('}', start));
+    expect(rule).toMatch(/width: min\(560px, 100%\)/);
+    expect(rule).toMatch(/max-height: 100%/);
+    const maskStart = css.indexOf('.ui-palette-mask {');
+    const mask = css.slice(maskStart, css.indexOf('}', maskStart));
+    expect(mask).toMatch(/padding: 12vh var\(--spacing-md\) var\(--spacing-md\)/);
   });
 });
