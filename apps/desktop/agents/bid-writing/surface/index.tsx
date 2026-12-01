@@ -28,6 +28,12 @@ import { createSessionLoadGuard, runExclusiveSessionLoad } from './session-load.
 import { buildIndex, loadIndex as loadMaterialIndex, loadMaterialDocs, retrieve } from './project-index.js';
 import { arrayBufferToBase64, importMaterialFiles, isTextFileName } from './material-import.js';
 import { extractSourceChips, sourceChip, type ContextBlock } from './context-lines.js';
+import {
+  collectEntryWrites,
+  newEntriesSince,
+  scanCursorOf,
+  type ScanCursor,
+} from './entry-writes.js';
 import { toolDenyLabel } from './denial-label.js';
 import { normalizeSpec, toSvg, toDrawioXml } from './figure-converter.js';
 import WysiwygEditor, { type ReadonlyChapter, type WysiwygScrollTarget } from './wysiwyg.js';
@@ -906,24 +912,15 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   }, [session.entries]);
 
   /**
-   * Reload the read-only whole-manuscript view: one fenced read per markdown
-   * file (not per chapter — siblings share files), plus the chapter heads that
-   * start inside each file.
+   * 全文只读视图的**纯**渲染：给定这一批正文（文件名 → 正文）就拼出整本。
+   * 它不再自己读盘 —— F3 之后正文只在 `syncChaptersFromDisk` 里读一次，
+   * 同一批数据既算章节状态又渲染全文，读次数从 2N 降到 N（只读变更章时降到 1）。
    */
-  const refreshFullChapters = useCallback(async (sid: string, project: ProjectFile) => {
+  const renderFullChapters = useCallback((project: ProjectFile, texts: Map<string, string>) => {
     const files = [...new Set(project.chapters.map((c) => c.file).filter((f): f is string => Boolean(f)))];
-    const texts = await Promise.all(files.map((file) => readChapter(sid, file)));
-    // S4：这份全章快照属于哪条会话？切走了就整份丢弃，不拿旧项目的正文覆盖新项目。
-    if (sessionLoadGuardRef.current.activeSessionId() !== sid) return;
-    // 正文基线：第一次读到磁盘内容时记下来；之后 `syncChapterStatusFromDisk`
-    // 靠“同一文件的内容变了”认出智能体的写入（见那里的注释）。
-    if (!chapterFileBasesRef.current) {
-      chapterFileBasesRef.current = new Map(files.map((file, index) => [file, texts[index]] as const));
-    }
-    if (!chapterIdsRef.current) chapterIdsRef.current = new Set(project.chapters.map((c) => c.id));
     const byFile = new Map<string, ReadonlyChapter>();
-    files.forEach((file, index) => {
-      byFile.set(file, { chapterId: '', markdown: texts[index], heads: [] });
+    files.forEach((file) => {
+      byFile.set(file, { chapterId: '', markdown: texts.get(file) ?? '', heads: [] });
     });
     const docs: ReadonlyChapter[] = [];
     for (const c of project.chapters) {
@@ -940,6 +937,91 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     setFullChapters(docs);
   }, []);
 
+  /**
+   * 重读章节正文 —— **状态机与全文视图共用这一次读取**（F3 / P1-10）。
+   *
+   * `only` 是"这一拍被智能体写过的文件"；`null` 表示整本重读（首载 / 恢复版本）。
+   * 缓存里没有的文件（新加的章节）总是要读，否则全文视图会缺章。
+   *
+   * ② 智能体写正文 → 自动置「草稿」：智能体走的是 write 工具（写文件），不经过界面，
+   * 所以只能靠“磁盘上的正文变了”来认 —— 同一文件的内容变了且该章不是草稿，
+   * 就落成草稿（定稿/待复核被重写同样回退：正文改了，之前的审定不再成立）。
+   * 首轮建大纲 + 写正文是同一个回合：新出现的章节 id 只要已经有正文也落草稿。
+   * 反之，老项目刚打开时既没有新 id、正文也没变，一律保持「未开始」——不做迁移。
+   *
+   * 基线语义没有变：`chapterFileBasesRef` 仍是"上一次读到的磁盘正文"。
+   */
+  const syncChaptersFromDisk = useCallback(async (
+    sid: string,
+    project: ProjectFile,
+    only: Set<string> | null,
+  ): Promise<ProjectFile> => {
+    const files = [...new Set(project.chapters.map((c) => c.file).filter((f): f is string => Boolean(f)))];
+    const previousFiles = chapterFileBasesRef.current;
+    const previousIds = chapterIdsRef.current;
+    const targets = only === null
+      ? files
+      : files.filter((file) => only.has(file) || !previousFiles?.has(file));
+    const texts = targets.length
+      ? await Promise.all(targets.map((file) => readChapter(sid, file)))
+      : [];
+    // S4：这份全章快照属于哪条会话？切走了就整份丢弃，不拿旧项目的正文覆盖新项目。
+    if (sessionLoadGuardRef.current.activeSessionId() !== sid) return project;
+    const snapshotNow = new Map(previousFiles ?? []);
+    targets.forEach((file, index) => snapshotNow.set(file, texts[index]));
+    // 大纲里已经没有的文件不再占基线（删章不删正文，但也不必再跟踪）。
+    for (const file of [...snapshotNow.keys()]) if (!files.includes(file)) snapshotNow.delete(file);
+    chapterFileBasesRef.current = snapshotNow;
+    chapterIdsRef.current = new Set(project.chapters.map((c) => c.id));
+    // ① 全文视图：与下面算状态的是同一份 `snapshotNow`，不再二次读盘。
+    renderFullChapters(project, snapshotNow);
+    // ② 状态机：首轮只建立基线，不做迁移（老项目打开时一律保持「未开始」）。
+    if (!previousFiles || !previousIds) return project;
+    const changed = new Set(
+      files.filter((file) => previousFiles.has(file) && previousFiles.get(file) !== snapshotNow.get(file)),
+    );
+    const stale = project.chapters.filter((chapter) => {
+      if (chapterStatusOf(chapter) === 'draft') return false;
+      if (chapter.file && changed.has(chapter.file)) return true;
+      // 上一拍还不存在的章节 + 已有正文 → 智能体刚把它写出来了。
+      return Boolean(
+        !previousIds.has(chapter.id)
+        && chapter.file
+        && hasChapterBody(snapshotNow.get(chapter.file) ?? ''),
+      );
+    });
+    if (stale.length === 0) return project;
+    const updated: ProjectFile = {
+      ...project,
+      chapters: setChapterStatus(project.chapters, stale.map((c) => c.id), 'draft'),
+    };
+    if (!(await writeProject(sid, updated))) return project;
+    return updated;
+  }, [renderFullChapters]);
+
+  /** 整本重读（首载 / 恢复版本 / 大纲重写之后的兜底）。 */
+  const refreshFullChapters = useCallback(
+    (sid: string, project: ProjectFile) => syncChaptersFromDisk(sid, project, null),
+    [syncChaptersFromDisk],
+  );
+
+  /**
+   * 项目列表的轻量更新（F3）：只替换当前这一行，不再 `listChatSessions` +
+   * 逐工作区读 project.json 地整表重扫。列表页本身仍走 `refreshProjects`。
+   */
+  const patchProjectRow = useCallback((next: ProjectFile) => {
+    setProjects((prev) => {
+      const index = prev.findIndex((p) => p.id === next.id);
+      if (index < 0) return prev;
+      // workspacePath 以会话目录为准（列表行的真相源是工作区，不是 project.json）。
+      const row = { ...next, workspacePath: prev[index].workspacePath };
+      const list = prev.slice();
+      list[index] = row;
+      list.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+      return list;
+    });
+  }, []);
+
   // 与 ref 同步的可视 dirty 状态（保存态必须看得见）。
   const markChapterDirty = useCallback((next: boolean) => {
     chapterDirtyRef.current = next;
@@ -950,6 +1032,13 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   // 不把它写进加载 effect 的依赖：否则加载完 setActiveProject 会再触发一次 effect，
   // 变成"清空 → 重载 → 清空"的死循环。
   const activeProjectIdRef = useRef<string | null>(null);
+  // 会话加载 effect 依赖 sessionId（而非 entries）才不会每拍重载；
+  // 但加载完要把扫描游标对齐到“当前这一份 entries”，所以留一个 ref。
+  const entriesRef = useRef(session.entries);
+  useEffect(() => { entriesRef.current = session.entries; }, [session.entries]);
+  // F3：时间线扫描游标（已经处理过多少条 entries）——见 reloadFromWorkspace。
+  const entryScanRef = useRef<ScanCursor | null>(null);
+
   useEffect(() => { activeProjectIdRef.current = activeProject?.id ?? null; }, [activeProject]);
 
   // When a session is bound (draft=false), load its project + first chapter.
@@ -1017,7 +1106,11 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       const p = outcome.project;
       setActiveProject(p);
       setView('workbench');
+      // 首载整本读一遍（建立 `chapterFileBasesRef` 基线 + 全文视图）。
       void refreshFullChapters(sessionId, p);
+      // F3：历史条目里的写入早就在磁盘上、也已经被上面这次整本读取覆盖，
+      // 扫描游标从当前末尾起步，后续停顿只看新增条目。
+      entryScanRef.current = scanCursorOf(entriesRef.current);
       // 要求清单跟着项目走：同一工作区里的每条对话读的都是同一份文件。
       void refreshRequirements(sessionId);
       // 草稿标记是项目级的（localStorage），切会话后仍然可见。
@@ -1163,11 +1256,14 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       return false;
     }
     setActiveProject(next);
-    void refreshFullChapters(sessionId, next);
-    void refreshProjects();
+    // 大纲变了：只补读缓存里没有的文件（新增章），不整本重读。
+    void syncChaptersFromDisk(sessionId, next, new Set());
+    // `writeProject` 刚把 updatedAt 写成 now，列表行跟着对齐（否则"最近更新"会停在旧值，
+    // 要等下一次整表 refreshProjects 才追上）。
+    patchProjectRow({ ...next, updatedAt: Date.now() });
     if (note) notify(note, 'ok');
     return true;
-  }, [sessionId, activeProject, notify, refreshFullChapters, refreshProjects]);
+  }, [sessionId, activeProject, notify, syncChaptersFromDisk, patchProjectRow]);
 
   /** ① 人在大纲里手动改状态。四态任意互转（含回退），不限制推进方向。 */
   const changeChapterStatus = useCallback((id: string, status: ChapterStatus) => {
@@ -1277,73 +1373,50 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     }
   }, [activeProject, sessionId, pendingDeleteId, focusedChapterId, editingChapterId, activeChapter, writeChapters, markChapterDirty]);
 
-  /**
-   * ② 智能体写正文 → 自动置「草稿」。
-   *
-   * 智能体走的是 write 工具（写文件），不经过界面，所以只能靠“磁盘上的正文变了”
-   * 来认：每次从工作区重读时留一份基线，同一文件的内容变了且该章不是草稿，
-   * 就落成草稿（定稿/待复核被重写同样回退 —— 正文改了，之前的审定不再成立）。
-   *
-   * 首轮建大纲 + 写正文是同一个回合：新出现的章节 id 只要已经有正文（不只是标题占位）
-   * 也落草稿，否则“智能体写完了还显示未开始”。反之，老项目刚打开时既没有新 id、
-   * 正文也没变，一律保持「未开始」——不做迁移。
-   */
-  const syncChapterStatusFromDisk = useCallback(async (
-    sid: string,
-    project: ProjectFile,
-  ): Promise<ProjectFile> => {
-    const files = [...new Set(project.chapters.map((c) => c.file).filter((f): f is string => Boolean(f)))];
-    const texts = await Promise.all(files.map((file) => readChapter(sid, file)));
-    const snapshotNow = new Map(files.map((file, index) => [file, texts[index]] as const));
-    const previousFiles = chapterFileBasesRef.current;
-    const previousIds = chapterIdsRef.current;
-    chapterFileBasesRef.current = snapshotNow;
-    chapterIdsRef.current = new Set(project.chapters.map((c) => c.id));
-    if (!previousFiles || !previousIds) return project;
-    const changed = new Set(
-      files.filter((file) => previousFiles.has(file) && previousFiles.get(file) !== snapshotNow.get(file)),
-    );
-    const stale = project.chapters.filter((chapter) => {
-      if (chapterStatusOf(chapter) === 'draft') return false;
-      if (chapter.file && changed.has(chapter.file)) return true;
-      // 上一拍还不存在的章节 + 已有正文 → 智能体刚把它写出来了。
-      return Boolean(
-        !previousIds.has(chapter.id)
-        && chapter.file
-        && hasChapterBody(snapshotNow.get(chapter.file) ?? ''),
-      );
-    });
-    if (stale.length === 0) return project;
-    const updated: ProjectFile = {
-      ...project,
-      chapters: setChapterStatus(project.chapters, stale.map((c) => c.id), 'draft'),
-    };
-    if (!(await writeProject(sid, updated))) return project;
-    return updated;
-  }, []);
-
-  // 大纲/正文实时跟随（v2 反馈⑤）：智能体通过 write 工具更新 project.json 与
-  // 章节文件后，工作台必须重读权威文件，而不是停在打开会话时的旧快照。
-  // 流式期间 entries 每拍变化，用尾沿去抖：静默 1.5s 后才做一次重读。
+  // ── 大纲/正文实时跟随（v2 反馈⑤）─────────────────────────────────────
+  // 智能体通过 write 工具更新 project.json 与章节文件后，工作台必须重读权威文件，
+  // 而不是停在打开会话时的旧快照。流式期间 entries 每拍变化，用尾沿去抖：
+  // 静默 1.5s 后才做一次重读。
+  //
+  // F3（P1-10）：一次停顿 = 1 次 project.json + 只重读**被写的那一章**。
+  // 被写文件从 `session.entries` 尾部这批新条目里认（`entry-writes.ts`），
+  // 不再"全章读两遍"（一次算状态、一次渲染），也不再整表重扫项目列表。
   const reloadFromWorkspace = useCallback(async () => {
     if (!sessionId || view !== 'workbench') return;
     const guard = sessionLoadGuardRef.current;
     const isCurrent = () => guard.activeSessionId() === sessionId;
+    // 这一拍写了什么（只扫上次之后的新条目；快照重建时退化为整份扫描）。
+    const pending = newEntriesSince(session.entries, entryScanRef.current);
+    const writes = collectEntryWrites(pending.entries);
+    // ① 一次 project.json 读（大纲/标题/进度的权威来源）。
     const read = await readProject(sessionId);
     if (!read || !isCurrent()) return;
-    // 智能体刚写的正文 → 该章置「草稿」（在渲染前完成，免得进度/徽标慢一拍）。
-    const p = await syncChapterStatusFromDisk(sessionId, read);
+    // ② 只重读被写过的章节；状态机与全文视图共用这一次读取。
+    //    识别口径：
+    //      · 流式进行中（尾沿停顿的高频路径）→ 只读这一拍被写的章；
+    //      · 回合结束（streaming=false）或认不出写入路径（bash/未知工具形状）
+    //        → 整本对账一次。这样“用 bash 改了正文”也能在收尾时落草稿，
+    //        代价是每回合一次，而不是每 1.5 秒一次。
+    const only = !session.streaming || writes.unattributed ? null : writes.chapterFiles;
+    const p = await syncChaptersFromDisk(sessionId, read, only);
+    // 游标在读完才向前推：读失败/没读到 project.json 时，这批写入信号不能提前丢掉
+    // （丢掉就只能等回合结束的整本对账才能把状态拉回来）。
+    entryScanRef.current = scanCursorOf(session.entries);
     if (!isCurrent()) return;
-    // 全文只读视图始终跟随磁盘；单章编辑态仍由 chapterDirtyRef 保护。
-    void refreshFullChapters(sessionId, p);
-    // 智能体写回 requirements.json 后，矩阵面板必须跟着刷新（不能停在打开时的快照）。
-    void refreshRequirements(sessionId);
+    // 要求清单只在"这一拍可能改了它"时重读（智能体写回 requirements.json /
+    // 重写 project.json 的抽取回合）；否则纯属白读一次 IPC。回合结束也补一次，
+    // 兼顾“用 bash 写回”这类不带路径信号的写入。
+    const touchesRequirements = !session.streaming
+      || writes.projectJson
+      || [...writes.paths].some((path) => /(^|\/)requirements\.(md|json)$/.test(path));
+    if (touchesRequirements || pending.reset) void refreshRequirements(sessionId);
     setActiveProject((prev) => {
       const same = prev && JSON.stringify({ ...prev, updatedAt: 0 }) === JSON.stringify({ ...p, updatedAt: 0 });
       return same ? prev : { ...p, workspacePath: prev?.workspacePath ?? p.workspacePath };
     });
-    void refreshProjects();
-    // 章节跟随：当前选中章节仍在 → 只重读文件内容；大纲被整体重建 → 落到第一章。
+    // 项目列表：只更新当前这一行，不 listChatSessions + 逐工作区重读（F3）。
+    patchProjectRow(p);
+    // 章节跟随：当前选中章节仍在 → 用同一批正文喂编辑器；大纲被整体重建 → 落到第一章。
     const currentCh = p.chapters.find((c) => c.id === activeChapterRef.current);
     const target = currentCh ?? p.chapters[0];
     if (!target?.file) {
@@ -1354,8 +1427,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       }
       return;
     }
-    const disk = await readChapter(sessionId, target.file);
-    if (!isCurrent()) return;
+    // 正文来自本章刚读过的快照：不再单为编辑器多读一遍盘。
+    const disk = chapterFileBasesRef.current?.get(target.file) ?? '';
     if (!currentCh) {
       setActiveChapter(target.id);
       localStorage.setItem(`bw:chapter:${p.id}`, target.id);
@@ -1369,7 +1442,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       chapterBaseRef.current = disk;
       setChapterText(disk);
     }
-  }, [sessionId, view, refreshProjects, refreshFullChapters, markChapterDirty, refreshRequirements, syncChapterStatusFromDisk]);
+  }, [session.entries, session.streaming, sessionId, view, patchProjectRow, markChapterDirty, refreshRequirements, syncChaptersFromDisk]);
 
   useEffect(() => {
     if (!sessionId || view !== 'workbench') return;
