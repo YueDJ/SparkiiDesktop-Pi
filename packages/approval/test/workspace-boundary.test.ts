@@ -6,7 +6,8 @@
  *   read anywhere            → allow (workspace.read / workspace.read-outside)
  *   structured write inside  → allow (workspace.crud)
  *   structured write outside → deny  (workspace.write-outside, actionable text)
- *   report.export            → allow (workspace.export) even outside
+ *   report.export inside     → allow (workspace.crud, same as any other write)
+ *   report.export outside    → deny  (workspace.write-outside; no per-tool exception)
  *   hard denies and every Profile that does NOT declare it stay unchanged.
  */
 import { describe, expect, it } from 'vitest';
@@ -173,13 +174,17 @@ describe('workspaceBoundary: strict — structured writes', () => {
     })).toMatchObject({ decision: 'deny', ruleId: 'workspace.write-outside' });
   });
 
-  it('allows report.export outside the workspace without a proposal', () => {
-    expect(evaluate(action('report.export', 'fs.write', [outside], {
-      approvalClass: 'human_required',
-    }))).toMatchObject({ decision: 'allow', ruleId: 'workspace.export' });
+  it('gives report.export no exception: inside is CRUD, outside is a denial', () => {
     expect(evaluate(action('report.export', 'fs.write', [inside], {
       approvalClass: 'human_required',
-    }))).toMatchObject({ decision: 'allow', ruleId: 'workspace.export' });
+    }))).toMatchObject({ decision: 'allow', ruleId: 'workspace.crud' });
+    expect(evaluate(action('report.export', 'fs.write', [outside], {
+      approvalClass: 'human_required',
+    }))).toMatchObject({
+      decision: 'deny',
+      ruleId: 'workspace.write-outside',
+      reason: WORKSPACE_WRITE_OUTSIDE_REASON,
+    });
   });
 
   it('keeps plan mode read-only', () => {

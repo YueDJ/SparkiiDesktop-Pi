@@ -57,6 +57,10 @@ export const WORKSPACE_WRITE_OUTSIDE_REASON =
  * The declaration exists because such an agent works entirely inside its
  * project workspace: reading is harmless, mutating outside it is impossible by
  * construction, and a human prompt for either is a bug rather than a safeguard.
+ * There is deliberately no per-tool exception here — not even for
+ * `report.export`: saving a report to a user-chosen location outside the
+ * workspace is a UI "save as" action, not an agent capability, so it stays an
+ * ordinary `fs.write` and the Workspace boundary holds for every tool name.
  * Returns `null` for shapes this rule does not own (Shell, connectors, domains,
  * task delegation) so those keep their existing decisions byte for byte.
  */
@@ -82,14 +86,6 @@ function strictWorkspaceBoundaryRule(
     };
   }
   if (action.capability !== 'fs.write') return null;
-  if (action.toolName === 'report.export') {
-    // The user picked the destination themselves; there is nothing to confirm.
-    return {
-      decision: 'allow',
-      ruleId: 'workspace.export',
-      reason: '用户主动选择的导出目标，已预授权',
-    };
-  }
   if (!action.resources.every((resource) => resource.kind === 'path')) return null;
   if (action.resources.length > 0 && withinGrant(grant, action)) {
     return {

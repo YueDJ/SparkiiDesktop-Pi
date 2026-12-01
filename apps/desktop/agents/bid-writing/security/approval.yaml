@@ -13,7 +13,11 @@
 #     a popup for it reads as a bug;
 #   - structured writes (write/edit/delete/move) outside the workspace are DENIED
 #     with an actionable message; inside the workspace they stay `workspace.crud`;
-#   - `report.export` is pre-authorized (the user picks the destination).
+#   - `report.export` gets NO exception: writing the DOCX into `output/final/`
+#     (inside the workspace) is ordinary `workspace.crud`, and exporting to a
+#     location outside the workspace is the UI "save as" action, not an agent
+#     tool capability — if that is ever needed it goes through the save dialog,
+#     never through this capability.
 # Hard denies (critical roots, trust anchors, .sparkii, the data dir) and Shell
 # policy are unchanged. The session `permission_mode` column stays but no longer
 # changes any decision here.

@@ -853,6 +853,30 @@ describe('declarative workspace boundary (strict)', () => {
     expect(h.auditEvents.some((event) => event.action === 'action.ask')).toBe(false);
   });
 
+  it('treats report.export exactly like any other write — no per-tool exception', async () => {
+    const h = await strict();
+    const inside = await h.router.route(
+      write({ path: 'C:/ws/output/final/投标文件.docx' }, 'report.export'),
+      's1',
+    );
+    expect(inside).toMatchObject({
+      status: 'executed',
+      decision: { decision: 'allow', ruleId: 'workspace.crud' },
+    });
+    const outside = await h.router.route(
+      write({ path: 'C:/Users/YDJ/Desktop/投标文件.docx' }, 'report.export'),
+      's1',
+    );
+    expect(outside).toMatchObject({
+      status: 'denied',
+      decision: { decision: 'deny', ruleId: 'workspace.write-outside' },
+      error: { code: 'POLICY_DENIED' },
+    });
+    expect(h.requestApproval).not.toHaveBeenCalled();
+    expect(h.review).not.toHaveBeenCalled();
+    expect(h.auditEvents.some((event) => event.action === 'action.ask')).toBe(false);
+  });
+
   it('produces the same decisions in ask and auto_review sessions', async () => {
     const ask = await strict();
     const auto = await harness({
