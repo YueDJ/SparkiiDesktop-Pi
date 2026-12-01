@@ -160,3 +160,38 @@ describe('bid-writing chat · 运行时拒绝 prompt 时', () => {
     expect(notice.textContent).toContain('stream interrupted by upstream proxy');
   });
 });
+
+describe('bid-writing chat · 发送失败不清空输入框（P1-2）', () => {
+  it('promptSession 返回 { ok: false } 时原话还在，可立即重发', async () => {
+    const { api } = makeApi({
+      promptSession: vi.fn().mockResolvedValue({ ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识库配置 SparkiiRAG' }),
+    });
+    (window as any).sparkii = api;
+    renderChat();
+
+    const input = (await screen.findByTestId('composer-input')) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '帮我写投标函' } });
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+
+    await waitFor(() => expect(api.promptSession).toHaveBeenCalled());
+    expect(await screen.findByTestId('send-blocked')).toBeTruthy();
+
+    expect(input.value).toBe('帮我写投标函');
+    expect(input.disabled).toBe(false);
+    // 历史记录里的 unsent 气泡仍然保留。
+    expect(screen.getByTestId('send-blocked-text').textContent).toContain('帮我写投标函');
+  });
+
+  it('没有可用模型时输入框同样留着原话', async () => {
+    const { api } = makeApi({ getModelOptions: vi.fn().mockResolvedValue({ defaultModel: null, models: [], provider: 'deepseek' }) });
+    (window as any).sparkii = api;
+    renderChat();
+
+    const input = (await screen.findByTestId('composer-input')) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '帮我写技术方案' } });
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+    await screen.findByTestId('send-blocked');
+
+    expect(input.value).toBe('帮我写技术方案');
+  });
+});

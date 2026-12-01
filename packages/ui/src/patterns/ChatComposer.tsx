@@ -25,6 +25,17 @@ export interface ComposerSkill {
   description: string;
 }
 
+/**
+ * 发送结果：只有 `ok` 为真时才清空草稿与附件。
+ * 传 `undefined`（或不返回 Promise 的旧式 fire-and-forget 调用方）按成功处理，
+ * 以免旧的调用点因为我方签名变严而丢掉草稿。
+ */
+export interface ComposerSendOutcome {
+  ok: boolean;
+}
+
+export type ComposerSendResult = ComposerSendOutcome | boolean | void;
+
 export interface ChatComposerProps {
   busy: boolean;
   stopping?: boolean;
@@ -42,8 +53,18 @@ export interface ChatComposerProps {
   hideAttachments?: boolean;
   /** Composer stays visible but cannot send (e.g. mock mode, missing entitlement). */
   disabledReason?: string;
-  onSend(text: string, attachments: ComposerAttachment[]): void;
+  /**
+   * 发送一条消息。返回 `{ ok: false }` / `false`（或 reject）时 composer 保留草稿与附件，
+   * 用户可以立即重发；只有成功才清空并释放图片预览 URL。
+   */
+  onSend(text: string, attachments: ComposerAttachment[]): ComposerSendResult | Promise<ComposerSendResult>;
   onStop(): void;
+}
+
+function sendSucceeded(result: ComposerSendResult): boolean {
+  if (result === undefined || result === null) return true;
+  if (typeof result === 'boolean') return result;
+  return result.ok !== false;
 }
 
 function trailingSlashToken(draft: string): { start: number; prefix: string } | null {
@@ -181,6 +202,10 @@ export function ChatComposer({ busy, stopping = false, workspacePath, onChooseWo
   const [highlight, setHighlight] = useState(0);
   const [menuDismissed, setMenuDismissed] = useState(false);
   const [cursor, setCursor] = useState(0);
+  const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
+  const filesRef = useRef<ComposerAttachment[]>([]);
+  filesRef.current = files;
   const inputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -237,12 +262,38 @@ export function ChatComposer({ busy, stopping = false, workspacePath, onChooseWo
     });
   };
 
+  // P2-9：卸载时把所有还没发出去的预览 URL 释放掉（带图切会话不再累积 Object URL）。
+  useEffect(() => () => {
+    filesRef.current.forEach((f) => { if (f.previewUrl) URL.revokeObjectURL(f.previewUrl); });
+    filesRef.current = [];
+  }, []);
+
   const send = () => {
     const text = draft.trim();
-    if (!text || disabledReason) return;
-    onSend(text, files);
-    setDraft('');
-    setFiles((xs) => { xs.forEach((f) => { if (f.previewUrl) URL.revokeObjectURL(f.previewUrl); }); return []; });
+    if (!text || disabledReason || sendingRef.current) return;
+    const outgoing = files;
+    sendingRef.current = true;
+    setSending(true);
+    // 失败时什么都不清：文字与附件都留着，预览 URL 也不 revoke，用户能直接重发。
+    const settle = (result: ComposerSendResult) => {
+      sendingRef.current = false;
+      setSending(false);
+      if (!sendSucceeded(result)) return;
+      setDraft((current) => (current.trim() === text ? '' : current));
+      setFiles((xs) => { xs.forEach((f) => { if (f.previewUrl) URL.revokeObjectURL(f.previewUrl); }); return []; });
+    };
+    let returned: ComposerSendResult | Promise<ComposerSendResult>;
+    try {
+      returned = onSend(text, outgoing);
+    } catch {
+      settle({ ok: false });
+      return;
+    }
+    if (returned && typeof (returned as Promise<ComposerSendResult>).then === 'function') {
+      void (returned as Promise<ComposerSendResult>).then(settle, () => settle({ ok: false }));
+      return;
+    }
+    settle(returned as ComposerSendResult);
   };
 
   const pickFiles = () => inputRef.current?.click();
@@ -271,7 +322,7 @@ export function ChatComposer({ busy, stopping = false, workspacePath, onChooseWo
   const sourceLabel = files.length ? dirname(files[0].path) : '';
   const hasDraft = Boolean(draft.trim());
   const canStop = busy && !hasDraft;
-  const canSend = hasDraft && !disabledReason;
+  const canSend = hasDraft && !disabledReason && !sending;
   const actionDisabled = stopping || (!canStop && !canSend);
 
   return (

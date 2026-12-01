@@ -177,3 +177,46 @@ describe('radar chat · 极简档下的工具调用摘要', () => {
     expect(screen.queryByText('radar.view.get')).toBeNull();
   });
 });
+
+describe('radar chat · 发送失败不清空输入框（P1-2）', () => {
+  it('promptSession 返回 { ok: false } 时原话还在，可立即重发', async () => {
+    const { api } = chatApi({ promptSession: vi.fn(async () => ({ ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识库配置 SparkiiRAG' })) });
+    renderChat(api);
+
+    const input = (await screen.findByTestId('composer-input')) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '这条商机对应的原文说了什么' } });
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+
+    await waitFor(() => expect(api.promptSession).toHaveBeenCalled());
+    expect(await screen.findByTestId('send-blocked')).toBeTruthy();
+
+    expect(input.value).toBe('这条商机对应的原文说了什么');
+    expect(input.disabled).toBe(false);
+    expect(screen.getByTestId('send-blocked-text').textContent).toContain('这条商机对应的原文说了什么');
+  });
+
+  it('隐私守卫拒发时同样不吞掉用户的原话', async () => {
+    const { api } = chatApi();
+    (window as unknown as { sparkii: unknown }).sparkii = api;
+    const onBeforeSend = vi.fn(async () => { throw new Error('隐私设置正在切换，请稍候再发送'); });
+    render(
+      <RadarChatSurface
+        agent={{ id: 'tender-radar', name: '招标雷达', surfaceType: 'custom' }}
+        sessionId="session-1"
+        mode="live"
+        session={{ entries: [], streaming: false, meta: {} }}
+        actions={actions}
+        api={api}
+        onBeforeSend={onBeforeSend}
+      />,
+    );
+
+    const input = (await screen.findByTestId('composer-input')) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '这条商机值得跟吗' } });
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+
+    await waitFor(() => expect(onBeforeSend).toHaveBeenCalled());
+    expect(api.promptSession).not.toHaveBeenCalled();
+    expect(input.value).toBe('这条商机值得跟吗');
+  });
+});

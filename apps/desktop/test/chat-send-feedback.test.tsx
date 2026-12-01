@@ -157,3 +157,42 @@ describe('平台对话区 · 知识库未配置时发送', () => {  it('说清�
     expect(notice.textContent).not.toContain('[object Object]');
   });
 });
+
+describe('平台对话区 · 发送失败不清空输入框（P1-2）', () => {
+  it('promptSession 返回 { ok: false } 时正文与附件都还在 composer 里', async () => {
+    const { api } = makeApi({
+      promptSession: vi.fn().mockResolvedValue({ ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识库配置 SparkiiRAG' }),
+    });
+    (globalThis as any).window.sparkii = api;
+    const view = renderChat();
+
+    const input = (await screen.findByTestId('composer-input')) as HTMLTextAreaElement;
+    const fileInput = view.container.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File([new Uint8Array([1, 2, 3])], '合同.pdf', { type: 'application/pdf' });
+    await act(async () => { fireEvent.change(fileInput, { target: { files: [file] } }); });
+    fireEvent.change(input, { target: { value: '这份文件的合规风险是什么' } });
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+
+    await waitFor(() => expect(api.promptSession).toHaveBeenCalled());
+    expect(await screen.findByTestId('send-blocked')).toBeTruthy();
+
+    // 输入框不再被清空：用户可以立即原地重发。
+    expect(input.value).toBe('这份文件的合规风险是什么');
+    expect(screen.getByTitle('C:/downloads/合同.pdf')).toBeTruthy();
+    // 历史记录里的 unsent 气泡保留（那是回放，不是草稿）。
+    expect(screen.getByTestId('send-blocked-text').textContent).toContain('合同.pdf');
+  });
+
+  it('没有可用模型时输入框同样留着原话', async () => {
+    const { api } = makeApi({ getModelOptions: vi.fn().mockResolvedValue({ defaultModel: null, models: [], provider: 'deepseek' }) });
+    (globalThis as any).window.sparkii = api;
+    renderChat();
+
+    const input = (await screen.findByTestId('composer-input')) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '汕昆高速的概括' } });
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+    await screen.findByTestId('send-blocked');
+
+    expect(input.value).toBe('汕昆高速的概括');
+  });
+});

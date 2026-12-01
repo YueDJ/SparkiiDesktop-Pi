@@ -39,6 +39,7 @@ import {
   type ChatEntry,
   type ChatDetailLevel,
   type ComposerAttachment,
+  type ComposerSendOutcome,
 } from '@sparkii/ui';
 import {
   MODEL_NOTICE,
@@ -611,7 +612,9 @@ export function StandardChatSurface(props: StandardChatProps) {
 
   const outgoing = (value: string): string => (sanitizeOutgoing ? sanitizeOutgoing(value) : value);
 
-  const send = (text: string, attachments: ComposerAttachment[] = []) => {
+  // 失败一律返回 { ok: false }，让 composer 保留草稿与附件（P1-2）：
+  // 发送前的守卫（onBeforeSend，雷达的隐私闸门）拒发也算失败，文字与附件都留着。
+  const send = async (text: string, attachments: ComposerAttachment[] = []): Promise<ComposerSendOutcome> => {
     jumpToLatest();
     const display = attachments.length ? `${attachments.map((a) => `📎 ${a.name}`).join(' ')}\n${text}` : text;
     const prompt = outgoing(display);
@@ -624,7 +627,7 @@ export function StandardChatSurface(props: StandardChatProps) {
       setUnsent(display);
       setSendNotice(MODEL_NOTICE);
       setBlockedForModel(true);
-      return;
+      return { ok: false };
     }
     setUnsent(null);
     setSendNotice(null);
@@ -637,24 +640,31 @@ export function StandardChatSurface(props: StandardChatProps) {
     if (isBusy && sessionId) {
       // 第 5 参（promptOptions）只在确实有时才出现，保持历史调用形状不变。
       const followUpExtra = withExtra(undefined);
-      const followUp = () => api.promptSession(
+      const followUp = async (): Promise<ComposerSendOutcome> => api.promptSession(
         sessionId,
         prompt,
         { behavior: 'followUp' },
         chatAttachments.length ? chatAttachments : undefined,
         ...(followUpExtra !== undefined ? [followUpExtra] : []),
       )
-        .catch((e: any) => reportError(String(e?.message ?? e), { source: agent.name }));
+        .then((res: any) => ({ ok: res?.ok !== false }))
+        .catch((e: any) => {
+          reportError(String(e?.message ?? e), { source: agent.name });
+          return { ok: false };
+        });
       if (onBeforeSend) {
-        void onBeforeSend().then(followUp).catch((e: any) => reportError(String(e?.message ?? e), { source: agent.name }));
-        return;
+        try {
+          await onBeforeSend();
+        } catch (e: any) {
+          reportError(String(e?.message ?? e), { source: agent.name });
+          return { ok: false };
+        }
       }
-      void followUp();
-      return;
+      return followUp();
     }
 
     setBusy(true);
-    const proceed = () => api.promptSession(
+    const proceed = async (): Promise<ComposerSendOutcome> => api.promptSession(
       sessionId,
       prompt,
       undefined,
@@ -678,7 +688,7 @@ export function StandardChatSurface(props: StandardChatProps) {
         reportError(String(res?.error ?? '发送失败'), { source: agent.name });
         setBlockedForModel(false);
         setBusy(false);
-        return;
+        return { ok: false };
       }
       setUnsent(null);
       setSendNotice(null);
@@ -687,22 +697,26 @@ export function StandardChatSurface(props: StandardChatProps) {
         actions.openSession(res.sessionId);
         onSessionCreated?.(res.sessionId, display);
       }
+      return { ok: true };
     }).catch((e: any) => {
       setUnsent(display);
       setSendNotice(noticeForPromptError(String(e?.message ?? e)));
       setBlockedForModel(false);
       reportError(String(e?.message ?? e), { source: agent.name });
       setBusy(false);
+      return { ok: false };
     });
 
     if (onBeforeSend) {
-      void onBeforeSend().then(proceed).catch((e: any) => {
+      try {
+        await onBeforeSend();
+      } catch (e: any) {
         reportError(String(e?.message ?? e), { source: agent.name });
         setBusy(false);
-      });
-      return;
+        return { ok: false };
+      }
     }
-    void proceed();
+    return proceed();
   };
 
   const stop = () => {

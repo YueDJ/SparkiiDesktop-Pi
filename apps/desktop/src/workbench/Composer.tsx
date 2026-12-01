@@ -1,4 +1,4 @@
-import { ChatComposer, type ComposerAttachment, type ContextUsage } from '@sparkii/ui';
+import { ChatComposer, type ComposerAttachment, type ComposerSendResult, type ContextUsage } from '@sparkii/ui';
 
 export interface ComposerProps {
   busy: boolean;
@@ -16,7 +16,7 @@ export interface ComposerProps {
   getLocalPath?(file: File): string;
   onChooseWorkspace(): void;
   onOpenWorkspace(): void;
-  onSend(text: string, attachments: ComposerAttachment[]): void;
+  onSend(text: string, attachments: ComposerAttachment[]): ComposerSendResult;
   onStop(): void;
 }
 
