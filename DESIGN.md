@@ -66,6 +66,9 @@
 
 1. 任务流式(合同审核):流程条 + 左报告/原文页签 + 右风险发现(W1);复核与导出(走审批);活动条。
 2. 对话式(法规问答):消息流 + 内联工具卡片可展开(C1);Composer(发送/停止三态、附件)。Composer 输入 `/` 列出当前智能体已装 skill；时间线将 destName 形 `/name` 画成技能 chip。说明书走 read 工具卡，不进用户气泡。
+   - 上下文占用用 18px 圆环 + 百分比（阈值 <70 主色 / <90 等待橙 / ≥90 风险红），完整 tokens 数值走 title 与读屏文本；不只靠文字铺满工具栏。
+   - 聚焦反馈在输入框容器上（`.ui-composer-card:focus-within`：主色边框 + focus 环），不在 textarea 上画 outline——卡片是 `overflow:hidden`，元素级描边只会被裁成一条线。
+   - 招标雷达与标书写作共用同一份对话区正文（物理副本，逐字一致，见 `test/chat-surface-parity.test.ts`），领域差异只经 props 注入（工具名文案、审批方式、空态形态、composer 插槽）。
 3. 仪表板式(舆情监控):指标卡行 → 主趋势图 → 明细表(D1);时间范围 + 刷新/定时。
 
 ## Approval Ritual

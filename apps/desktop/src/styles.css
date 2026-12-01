@@ -220,8 +220,8 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
 
 /* 通用聊天 */
 .chat-surface { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.chat-surface-head { display: flex; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--color-border); flex: none; }
-.chat-surface-head b { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.chat-surface-head { display: flex; align-items: center; gap: var(--spacing-xs); padding: 10px 14px; border-bottom: 1px solid var(--color-border); flex: none; min-width: 0; }
+.chat-surface-head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
 .chat-list { flex: 1; overflow-y: auto; padding: var(--spacing-md); display: flex; flex-direction: column; gap: var(--spacing-sm); }
 /* 回到最新：用户上翻阅读历史时钉在消息列表可视区右下角（sticky 相对滚动容器可视区，不会随内容滚走） */
 .chat-scroll-latest {
@@ -237,6 +237,20 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
 .chat-scroll-latest:hover { background: var(--color-controlBg); color: var(--color-text); }
 .chat-scroll-latest-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--color-primary); box-shadow: 0 0 0 2px var(--color-surface); }
 .chat-hint { text-align: center; margin-top: var(--spacing-lg); }
+/* 空态：行内提示 + 快捷建议（两个智能体的聊天区共用同一套观感）。 */
+.chat-empty-inline { padding: var(--spacing-lg) var(--spacing-xs); display: grid; gap: var(--spacing-sm); }
+.chat-empty-inline .chat-hint { margin-top: 0; font-size: var(--font-size-sm); line-height: 1.6; }
+.chat-suggestions { display: grid; gap: var(--spacing-xs); }
+.chat-suggestions button {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-xs);
+  text-align: left; border: 1px solid var(--color-border); background: var(--color-surfaceSubtle);
+  border-radius: var(--radius-control); padding: 9px 11px; color: var(--color-textSecondary);
+  font-size: var(--font-size-md); cursor: pointer;
+}
+.chat-suggestions button:hover:not(:disabled) { border-color: var(--color-borderStrong); color: var(--color-text); }
+.chat-suggestions button:disabled { opacity: .55; cursor: not-allowed; }
+/* Which skill the button will invoke — the user should not have to guess from the sentence. */
+.chat-suggestions .suggestion-skill { flex: none; font-size: var(--font-size-xs); color: var(--color-textTertiary); font-variant-numeric: tabular-nums; }
 .knowledge-source-divider { border: none; border-top: 1px solid var(--color-border); margin: var(--spacing-sm) 0; }
 .knowledge-sources { display: flex; flex-direction: column; align-items: flex-start; gap: var(--spacing-xs); }
 .knowledge-source-btn { border: none; background: none; padding: 0; color: var(--color-primary); cursor: pointer; font-size: var(--font-size-sm); text-align: left; }
@@ -251,7 +265,7 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
 .pi-lifecycle-card-label { color: inherit; font-weight: var(--font-weight-semibold); flex: none; }
 .pi-lifecycle-card-status { margin-left: auto; }
 .pi-lifecycle-card-detail { color: inherit; opacity: .85; white-space: pre-wrap; overflow-wrap: anywhere; }
-.chat-error { margin: 0 var(--spacing-md) var(--spacing-xs); padding: var(--spacing-xs) var(--spacing-sm); border-radius: var(--radius-control); background: var(--color-riskBg); color: var(--color-risk); font-size: var(--font-size-sm); }
+.chat-error { margin: 0 var(--spacing-md) var(--spacing-xs); padding: var(--spacing-xs) var(--spacing-sm); border-radius: var(--radius-control); background: var(--color-riskBg); color: var(--color-risk); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
 
 .chat-queue-area { display: flex; flex-direction: column; gap: var(--spacing-xs); padding: 0 var(--spacing-md) var(--spacing-xs); }
 .chat-queue-group, .chat-draft-queue { border: 1px solid var(--color-border); border-radius: var(--radius-card); background: var(--color-surface); padding: var(--spacing-xs) var(--spacing-sm); }

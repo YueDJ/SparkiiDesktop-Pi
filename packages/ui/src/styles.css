@@ -140,7 +140,7 @@ button { font: inherit; color: inherit; }
 .ui-recognition-quality { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: var(--font-size-xs); color: var(--color-textSecondary); }
 .ui-recognition-quality--compact { align-self: flex-start; max-width: min(480px, 92%); padding: 2px 0; }
 .ui-recognition-quality-file { color: var(--color-text); font-weight: var(--font-weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ui-recognition-quality-line { white-space: nowrap; }
+.ui-recognition-quality-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ui-recognition-quality--low .ui-recognition-quality-line,
 .ui-recognition-quality-warn { color: var(--color-warn); }
 .ui-recognition-quality-pages { margin-top: 2px; }
@@ -153,7 +153,9 @@ button { font: inherit; color: inherit; }
 .ui-composer-ws-btn:disabled { opacity: 0.5; cursor: default; }
 .ui-composer-ws-btn:disabled:hover { background: none; }
 .ui-composer-ws-name { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-textSecondary); }
-.ui-composer-card { border: 1px solid var(--color-borderStrong); border-radius: var(--radius-overlay); background: var(--color-surface); display: flex; flex-direction: column; overflow: hidden; }
+.ui-composer-card { border: 1px solid var(--color-borderStrong); border-radius: var(--radius-overlay); background: var(--color-surface); display: flex; flex-direction: column; overflow: hidden; transition: border-color var(--motion-fast) var(--motion-ease), box-shadow var(--motion-fast) var(--motion-ease); }
+/* 聚焦反馈放在卡片上：卡片自己 overflow:hidden，元素级 outline 只会被裁成一条线。 */
+.ui-composer-card:focus-within { border-color: var(--color-primary); box-shadow: 0 0 0 3px var(--color-controlFocusRing); }
 .ui-composer-skill-chip-row { display: flex; flex-wrap: wrap; gap: var(--spacing-xs); padding: var(--spacing-xs) var(--spacing-md) 0; }
 .ui-skill-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: var(--radius-pill); background: var(--color-primaryBg); color: var(--color-primary); font-size: var(--font-size-xs); }
 .ui-skill-chip-remove { border: none; background: none; color: inherit; cursor: pointer; padding: 0 2px; line-height: 1; border-radius: 50%; }
@@ -168,7 +170,7 @@ button { font: inherit; color: inherit; }
 .ui-chat-skill-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .ui-chat-message--user .ui-skill-chip { background: rgba(255,255,255,.18); color: var(--color-onPrimary); }
 .ui-composer-input { width: 100%; min-height: var(--control-textarea-min); max-height: 33vh; border: none; background: transparent; resize: none; overflow-y: auto; padding: var(--spacing-sm) var(--spacing-md); color: var(--color-text); font: var(--font-size-md)/1.5 var(--font-body); }
-.ui-composer-input:focus { border: none; box-shadow: none; outline: none; }
+.ui-composer-input:focus, .ui-composer-input:focus-visible { border: none; box-shadow: none; outline: none; }
 .ui-composer-input::placeholder { color: var(--color-textMuted); }
 .ui-composer-attachments { display: flex; flex-direction: column; gap: 4px; padding: var(--spacing-xs) var(--spacing-sm) 0; }
 .ui-composer-attachment-row { display: flex; flex-wrap: wrap; gap: var(--spacing-xs); }
@@ -189,15 +191,31 @@ button { font: inherit; color: inherit; }
 .ui-composer-file-type { color: var(--color-textMuted); font-size: var(--font-size-xs); }
 .ui-composer-file-remove { border: none; background: none; color: var(--color-textMuted); cursor: pointer; padding: 0 2px; font-size: var(--font-size-sm); line-height: 1; border-radius: 50%; width: 18px; height: 18px; flex: none; }
 .ui-composer-file-remove:hover { color: var(--color-risk); background: var(--color-riskBg); }
-.ui-composer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-xs); padding: 0 var(--spacing-xs) var(--spacing-xs) var(--spacing-sm); }
+.ui-composer-toolbar { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: var(--spacing-xs); row-gap: var(--spacing-xxs); padding: 0 var(--spacing-xs) var(--spacing-xs) var(--spacing-sm); }
 .ui-composer-toolbar-left, .ui-composer-toolbar-right { display: flex; align-items: center; gap: var(--spacing-xs); min-width: 0; }
-.ui-composer-context { flex: 1; min-width: 110px; max-width: 280px; display: flex; align-items: center; justify-content: center; gap: var(--spacing-xs); height: var(--control-height-sm); border-radius: var(--radius-pill); background: var(--color-controlBg); color: var(--color-textSecondary); font-size: var(--font-size-xs); padding: 0 var(--spacing-sm); white-space: nowrap; }
-.ui-composer-context-track { position: relative; width: 72px; height: 5px; border-radius: 999px; background: var(--color-controlBorder); overflow: hidden; flex: none; }
-.ui-composer-context-track > span { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--color-primary); transition: width var(--motion-fast) var(--motion-ease); }
-.ui-composer-context-text { font-variant-numeric: tabular-nums; }
-.ui-composer-context-empty, .ui-composer-context-compacting { color: var(--color-textMuted); }
+.ui-composer-toolbar-left { flex: 1 1 auto; }
+/* 窄容器（标书写字右栏只有 ~300px）里硬挤就会把插槽内容压成竖排文字：允许换行，右组整体折到下一行。 */
+.ui-composer-toolbar-right { flex: 0 0 auto; margin-left: auto; }
+/* 上下文占用：小圆环 + 百分比（原来的药丸放不下 “12,800 / 200,000 · 6%”）。 */
+.ui-composer-context { display: inline-flex; align-items: center; gap: 5px; flex: none; padding: 0; height: var(--control-height-sm); background: none; color: var(--color-textSecondary); font-size: var(--font-size-sm); line-height: 1; white-space: nowrap; cursor: default; }
+.ui-composer-context-ring { width: 18px; height: 18px; flex: none; transform: rotate(-90deg); }
+.ui-composer-context-track { fill: none; stroke: var(--color-controlBorder); stroke-width: 3; }
+.ui-composer-context-arc { fill: none; stroke: var(--color-primary); stroke-width: 3; stroke-linecap: round; transition: stroke-dashoffset var(--motion-fast) var(--motion-ease), stroke var(--motion-fast) var(--motion-ease); }
+.ui-composer-context-label { font-variant-numeric: tabular-nums; min-width: 2.4em; }
+.ui-composer-context--warn .ui-composer-context-arc { stroke: var(--color-warn); }
+.ui-composer-context--risk .ui-composer-context-arc { stroke: var(--color-risk); }
+.ui-composer-context--warn .ui-composer-context-label { color: var(--color-warn); }
+.ui-composer-context--risk .ui-composer-context-label { color: var(--color-risk); }
+.ui-composer-context--empty .ui-composer-context-label { color: var(--color-textMuted); }
+.ui-composer-context--busy { color: var(--color-warn); }
+.ui-composer-context--busy .ui-composer-context-track { stroke: var(--color-warn); opacity: .55; }
+.ui-composer-context--busy .ui-composer-context-ring { animation: ui-composer-context-pulse 1s var(--motion-ease) infinite; }
+@keyframes ui-composer-context-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) {
+  .ui-composer-context-arc { transition: none; }
+  .ui-composer-context--busy .ui-composer-context-ring { animation: none; }
+}
 .ui-composer-disabled { margin-top: 6px; padding: 6px 8px; border-radius: var(--radius-control); background: var(--color-warnBg); color: var(--color-warn); font-size: 12px; line-height: 1.4; }
-.ui-composer-context--compacting { background: var(--color-warnBg); color: var(--color-warn); }
 .ui-composer-plus { display: inline-flex; align-items: center; justify-content: center; flex: none; padding: 0; border: none; background: none; color: var(--color-textSecondary); border-radius: var(--radius-pill); width: var(--control-height-sm); height: var(--control-height-sm); cursor: pointer; }
 .ui-composer-plus svg { flex: none; }
 .ui-composer-plus:hover { background: var(--color-controlBg); color: var(--color-text); }
@@ -388,6 +406,18 @@ button { font: inherit; color: inherit; }
 .ui-workflow-step--done { background: var(--color-okBg); color: var(--color-ok); border-color: var(--color-okBorder); }
 .ui-workflow-step--failed { background: var(--color-riskBg); color: var(--color-risk); border-color: var(--color-riskBorder); }
 .ui-countdown { font-variant-numeric: tabular-nums; }
+/* 只给读屏看的文字（视觉上不占位）。 */
+.ui-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 .ui-countdown--hidden {
   position: absolute;
   width: 1px;

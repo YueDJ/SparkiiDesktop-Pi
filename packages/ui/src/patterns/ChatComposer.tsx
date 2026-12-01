@@ -100,9 +100,24 @@ function formatPercent(value: number | null | undefined): string {
 }
 
 function contextTitle(contextUsage: ContextUsage): string {
-  return `上下文 ${formatTokens(contextUsage.tokens)} / ${formatTokens(contextUsage.contextWindow)} tokens`;
+  return `上下文 ${formatTokens(contextUsage.tokens)} / ${formatTokens(contextUsage.contextWindow)} tokens · ${formatPercent(contextUsage.percent)}`;
 }
 
+/** 圆环几何：viewBox 20×20，半径 6.5，线宽 3 → 外径 16，留 2px 给圆头。 */
+const RING_RADIUS = 6.5;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+/** 阈值语义：<70 正常，<90 偏高，其余接近上限。与 DESIGN.md 的语义色对齐。 */
+function contextTone(percent: number): 'ok' | 'warn' | 'risk' {
+  if (percent >= 90) return 'risk';
+  if (percent >= 70) return 'warn';
+  return 'ok';
+}
+
+/**
+ * 上下文占用：一枚小圆环 + 百分比，不再把 “1,234,567 / 2,000,000 · 62%” 塞进药丸。
+ * 完整数值进 title 与读屏文本（视觉上不占位），所以窄面板里不会溢出。
+ */
 export function ContextUsageBar({
   contextUsage = null,
   isCompacting = false,
@@ -110,26 +125,52 @@ export function ContextUsageBar({
   contextUsage?: ContextUsage | null;
   isCompacting?: boolean;
 }) {
+  if (isCompacting) {
+    return (
+      <div className="ui-composer-context ui-composer-context--busy" data-testid="context-bar" title="正在压缩上下文…">
+        <svg className="ui-composer-context-ring" viewBox="0 0 20 20" aria-hidden="true">
+          <circle className="ui-composer-context-track" cx="10" cy="10" r={RING_RADIUS} />
+        </svg>
+        <span className="ui-composer-context-label">压缩中</span>
+        <span className="ui-visually-hidden">正在压缩上下文</span>
+      </div>
+    );
+  }
+
+  if (!contextUsage) {
+    return (
+      <div className="ui-composer-context ui-composer-context--empty" data-testid="context-bar" title="上下文暂不可用">
+        <svg className="ui-composer-context-ring" viewBox="0 0 20 20" aria-hidden="true">
+          <circle className="ui-composer-context-track" cx="10" cy="10" r={RING_RADIUS} />
+        </svg>
+        <span className="ui-composer-context-label">—</span>
+        <span className="ui-visually-hidden">上下文 —</span>
+      </div>
+    );
+  }
+
+  const percent = Math.max(0, Math.min(100, contextUsage.percent ?? 0));
   return (
     <div
-      className={`ui-composer-context${isCompacting ? ' ui-composer-context--compacting' : ''}`}
+      className={`ui-composer-context ui-composer-context--${contextTone(percent)}`}
       data-testid="context-bar"
-      title={contextUsage ? contextTitle(contextUsage) : '上下文暂不可用'}
+      title={contextTitle(contextUsage)}
     >
-      {isCompacting ? (
-        <span className="ui-composer-context-compacting">正在压缩上下文…</span>
-      ) : contextUsage ? (
-        <>
-          <span className="ui-composer-context-track" aria-hidden="true">
-            <span style={{ width: `${Math.max(0, Math.min(100, contextUsage.percent ?? 0))}%` }} />
-          </span>
-          <span className="ui-composer-context-text">
-            {formatTokens(contextUsage.tokens)} / {formatTokens(contextUsage.contextWindow)} · {formatPercent(contextUsage.percent)}
-          </span>
-        </>
-      ) : (
-        <span className="ui-composer-context-empty">上下文 —</span>
-      )}
+      <svg className="ui-composer-context-ring" viewBox="0 0 20 20" aria-hidden="true">
+        <circle className="ui-composer-context-track" cx="10" cy="10" r={RING_RADIUS} />
+        <circle
+          className="ui-composer-context-arc"
+          cx="10"
+          cy="10"
+          r={RING_RADIUS}
+          strokeDasharray={RING_CIRCUMFERENCE}
+          strokeDashoffset={RING_CIRCUMFERENCE * (1 - percent / 100)}
+        />
+      </svg>
+      <span className="ui-composer-context-label">{formatPercent(contextUsage.percent)}</span>
+      <span className="ui-visually-hidden">
+        上下文 {formatTokens(contextUsage.tokens)} / {formatTokens(contextUsage.contextWindow)} tokens
+      </span>
     </div>
   );
 }
@@ -371,6 +412,7 @@ export function ChatComposer({ busy, stopping = false, workspacePath, onChooseWo
 
         <div className="ui-composer-toolbar">
           <div className="ui-composer-toolbar-left">
+            <ContextUsageBar contextUsage={contextUsage} isCompacting={isCompacting} />
             {hideAttachments ? null : (
               <IconButton
                 label="上传文件"
@@ -396,7 +438,6 @@ export function ChatComposer({ busy, stopping = false, workspacePath, onChooseWo
             )}
             {toolbarExtra}
           </div>
-          <ContextUsageBar contextUsage={contextUsage} isCompacting={isCompacting} />
           <div className="ui-composer-toolbar-right">
             <ModelEffortControl {...modelProps} />
             <button
