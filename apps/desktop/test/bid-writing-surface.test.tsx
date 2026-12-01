@@ -1111,3 +1111,55 @@ describe('bid-writing 对话记录的可读名字', () => {
     expect(api.listChatSessions.mock.calls.length).toBe(reads + 1);
   });
 });
+
+describe('bid-writing 新建对话立即出现在对话记录里', () => {
+  it('newSession 之后立刻出现新条目（不等第一条消息落盘），切过去就是高亮行', async () => {
+    const p = projectFixture({ name: '协和医院智慧后勤平台' });
+    const created = '01a1f7a7-4444-70b1-87d6-a0f0726d5f4e';
+    const rows: any[] = [{ id: 's1', workspacePath: p.workspacePath, updatedAt: Date.now() - 60_000, title: p.name, firstMessage: '(no messages)', empty: true }];
+    const api = makeApi({ sessions: [], project: p });
+    api.listChatSessions = vi.fn(async () => rows);
+    // 主进程 createSession 会先建 chat_sessions 记录（includeEmpty 就能看到它），
+    // 但 Pi 的 jsonl 要等第一条消息才落盘 —— 这一步必须已经能让左栏多出一行。
+    api.createSession = vi.fn(async () => {
+      rows.push({ id: created, workspacePath: p.workspacePath, updatedAt: Date.now(), firstMessage: '(no messages)', empty: true });
+      return { ok: true, sessionId: created, workspacePath: p.workspacePath };
+    });
+    (window as any).sparkii = api;
+
+    const view = renderSurface(api, 's1', emptySession(), p.name);
+    await screen.findByText('章节大纲');
+    await waitFor(() => expect(document.querySelectorAll('.bw-conv-item')).toHaveLength(1));
+    const readsBefore = api.listChatSessions.mock.calls.length;
+
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText('新建对话'));
+    });
+
+    // 1) 新条目立刻出现，且用的是平台的空会话显示名（不是内部 id）。
+    await waitFor(() => expect(document.querySelectorAll('.bw-conv-item')).toHaveLength(2));
+    expect(api.listChatSessions.mock.calls.length).toBeGreaterThan(readsBefore);
+    const names = [...document.querySelectorAll('.bw-conv-name')].map((el) => el.textContent ?? '');
+    expect(names.some((text) => text.startsWith('新会话'))).toBe(true);
+    expect(names.join(' ')).not.toMatch(/01a1f7a7/);
+
+    // 2) 壳层把 sessionId 切到新会话后，这一行就是高亮的那一行。
+    view.rerender(
+      <BidWritingSurface
+        agent={{ id: 'bid-writing', name: '标书写作智能体', surfaceType: 'custom' }}
+        sessionId={created}
+        mode="live"
+        session={emptySession()}
+        actions={actions}
+        title={p.name}
+      />,
+    );
+    await waitFor(() => {
+      const active = document.querySelectorAll('.bw-conv-item.active');
+      expect(active).toHaveLength(1);
+      expect(active[0].textContent ?? '').toMatch(/^新会话/);
+    });
+    // 高亮靠 id 比对：主进程那一行必须是渲染层手里的 sessionId（不是文件里的 header.id）。
+    expect(api.createSession).toHaveBeenCalledWith(expect.objectContaining({ profileId: 'bid-writing', workspacePath: p.workspacePath }));
+  });
+});

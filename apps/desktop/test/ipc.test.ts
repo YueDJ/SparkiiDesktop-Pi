@@ -2400,6 +2400,68 @@ describe('ipc provider handlers', () => {
     expect(result[0].title).toBeUndefined();
   });
 
+  /**
+   * 真机复现：Pi 把会话 id 写进文件名，但文件内 header.id 会被 resume 改写。
+   * 样本：`2026-12-01T09-49-02-837Z_01a23101-f9f5-753a-9eaf-dd6e16a3b431.jsonl`
+   * 里第一条是 `{"type":"session",…,"id":"01a23102-e538-753a-9eaf-dd7254db1051"}`。
+   * 后果：`listChatSessions` 只按 id 关联 → 表里那条记录（渲染层手里的 sessionId）
+   * 成为一条 “(no messages)” 的空行，文件里那条真实消息被丢掉，
+   * 于是对话记录永远停在「新会话 · 刚刚」。
+   */
+  it('listChatSessions 用 pi_session_file 关联「文件名 id ≠ header.id」的会话', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    const sessionsDir = join(piAgentDir, 'sessions');
+    // 用户自选工作区：收养逻辑推不出 profileId，只能靠路径关联救回来。
+    const workspace = join(dataDir, 'ws-user-picked');
+    await mkdir(sessionsDir, { recursive: true });
+    await mkdir(workspace, { recursive: true });
+
+    const recordId = '01a23101-f9f5-753a-9eaf-dd6e16a3b431'; // 文件名后缀 = chat_sessions 主键
+    const headerId = '01a23102-e538-753a-9eaf-dd7254db1051'; // 文件内 header.id（Pi resume 后改写）
+    const sessionFile = join(sessionsDir, `2026-12-01T09-49-02-837Z_${recordId}.jsonl`);
+    const lines = [
+      { type: 'session', version: 3, id: headerId, timestamp: '2026-12-01T09:49:02.837Z', cwd: workspace },
+      {
+        type: 'message', id: 'm1', parentId: null, timestamp: '2026-12-01T09:50:00.000Z',
+        message: { role: 'user', content: [{ type: 'text', text: '开始新标书项目：智慧园区综合安防系统' }] },
+      },
+    ];
+    await writeFile(sessionFile, lines.map((line) => JSON.stringify(line)).join('\n') + '\n', 'utf8');
+
+    const rt = await makeRuntime({
+      dataDir, piAgentDir,
+      client: { send: async () => ({ success: true }) },
+    });
+    const rec = {
+      id: recordId, profileId: 'bid-writing', workspaceKind: 'auto' as const,
+      workspacePath: workspace, model: null, thinkingLevel: null, piSessionFile: sessionFile,
+      pinned: false, archived: false, sortOrder: null, createdAt: 1, updatedAt: 2,
+    };
+    Object.assign(rt.chatSessions as unknown as Record<string, unknown>, {
+      get: (id: string) => (id === recordId ? rec : null),
+      list: () => [rec],
+      rawPiSessionFile: (id: string) => (id === recordId ? sessionFile : undefined),
+    });
+
+    const handlers = await registeredHandlers();
+    const result = await handlers.get('sparkii:listChatSessions')!(null, 'bid-writing', { includeEmpty: true }) as Array<{
+      id: string; title?: string; firstMessage: string; workspacePath?: string; empty?: boolean; piFile?: string | null;
+    }>;
+    // 一条会话只能一行：既不能因为 id 对不上被丢掉，也不能额外补一条空行。
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({
+      id: recordId,
+      firstMessage: '开始新标书项目：智慧园区综合安防系统',
+      workspacePath: workspace,
+      empty: false,
+      piFile: sessionFile,
+    });
+    // 标题 = 首条用户消息的 20 字摘要（平台 sessionDisplayName 的输入就在这里）。
+    expect(result[0].title).toBeUndefined();
+  });
+
   it('listChatSessions survives a malformed project.json', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
     dirs.push(dataDir);

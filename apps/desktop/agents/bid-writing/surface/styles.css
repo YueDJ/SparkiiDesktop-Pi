@@ -151,14 +151,20 @@
 }
 .bw-topbar-meta { color: var(--bw-text-3); font-size: var(--bw-font-sm); margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
+/* 左大纲 / 中正文 / 拖拽条 / 右对话。
+   宽度规则不写在 CSS 里拍板：`column-plan.ts` 按容器实测宽度算「正文下限 360 >
+   对话区下限 320 > 大纲可见」这一条降级顺序，再把结果写进下面这三个变量。
+   这里的声明值只是首帧（还没量到宽度）的兜底，数值必须和 column-plan.ts 一致。 */
 .bw-columns {
   display: grid;
-  /* 左大纲 / 中正文 / 拖拽条 / 右对话。对话区常驻（用户要一边写一边改），
-     但宽度由用户拖：composer 至少 320px 才能装下工具条，中栏 minmax(0,1fr) 保证不被撑破。 */
-  /* 对话区宽度由宿主写内联变量（可拖拽）；这里给一个声明期默认值。 */
   --bw-chat-width: 360px;
-  grid-template-columns: 260px minmax(0, 1fr) 6px var(--bw-chat-width);
-  gap: 12px;
+  --bw-outline-width: 260px;
+  --bw-column-gap: 12px;
+  --bw-splitter-width: 6px;
+  --bw-outline-status-w: 52px;
+  /* 正文列自己再兜一层下限：即使规划那一帧算错，正文也不会被压成竖排。 */
+  grid-template-columns: var(--bw-outline-width) minmax(360px, 1fr) var(--bw-splitter-width) var(--bw-chat-width);
+  gap: var(--bw-column-gap);
   flex: 1;
   min-height: 0;
 }
@@ -170,7 +176,7 @@
   touch-action: none;
 }
 .bw-splitter:hover, .bw-splitter:focus-visible { background: var(--bw-border-strong); outline: none; }
-.bw-columns.is-outline-collapsed { grid-template-columns: 0 minmax(0, 1fr) 6px var(--bw-chat-width); }
+.bw-columns.is-outline-collapsed { grid-template-columns: 0 minmax(360px, 1fr) var(--bw-splitter-width) var(--bw-chat-width); }
 /* 注意：不能 display:none —— grid item 消失会把后面三栏往前挤（实测正文剩 26px）。
    保留占位、宽度 0、内容不可见。 */
 .bw-columns.is-outline-collapsed .bw-outline { width: 0; padding: 0; border: 0; overflow: hidden; visibility: hidden; }
@@ -220,7 +226,8 @@
 .bw-outline-title:hover { background: var(--bw-surface-2); }
 .bw-outline-title.active { background: var(--bw-primary-soft); color: var(--bw-primary); }
 .bw-outline-tree ul.bw-outline-tree { padding-left: 14px; }
-.bw-outline-row { display: flex; align-items: center; gap: 2px; }
+/* 行容器：操作区是绝对定位的覆盖层，所以这里要建立定位基准。 */
+.bw-outline-row { position: relative; display: flex; align-items: center; gap: 2px; }
 .bw-outline-caret, .bw-outline-caret-space { width: 16px; flex: 0 0 16px; text-align: center; color: var(--bw-meta); font-size: var(--bw-font-xs); }
 /* 点击区仍是整行高：padding 用 0、靠行高撑开，不占列宽。 */
 .bw-outline-caret { border: none; background: transparent; cursor: pointer; padding: 0; min-width: 0; display: inline-flex; align-items: center; justify-content: center; align-self: stretch; border-radius: var(--bw-r-control); }
@@ -239,7 +246,10 @@
    键盘/读屏也直接可用。外观压成徽标大小，颜色只表达“到哪一步了”。 */
 .bw-outline-status {
   flex: none;
-  max-width: 62px;
+  /* 宽度定死：操作区按这个数值贴到状态徽标左边，量不出来就会互相压。 */
+  width: var(--bw-outline-status-w);
+  box-sizing: border-box;
+  max-width: var(--bw-outline-status-w);
   appearance: none;
   border: 1px solid transparent;
   border-radius: var(--bw-r-pill);
@@ -257,10 +267,47 @@
 .bw-outline-status.is-final { color: var(--bw-ok); background: var(--bw-ok-bg); }
 .bw-outline-status:focus-visible { outline: 2px solid var(--bw-primary); outline-offset: 1px; }
 
-/* 行内操作：默认隐身（大纲窄），悬停/聚焦该行才出现；键盘 Tab 也能到。 */
-.bw-outline-actions { flex: none; display: inline-flex; gap: 0; opacity: 0; transition: opacity 120ms ease; }
+/* 行尾操作入口：默认隐身，悬停/聚焦该行才出现；键盘 Tab 也能到。
+   关键不是 opacity 而是「不占位」：之前六个按钮作为 flex 子项实测占 151px，
+   260px 列里的章节名因此被压到 20px（标题折成竖条，看上去就是空的）。
+   现在行里只留一个 24px 的「⋯」（动作在菜单里），绝对定位贴着行尾
+   （状态徽标左边），覆盖式浮现：标题宽度不变、行高不变。
+   opacity:0 而不是 display:none —— 键盘 Tab 还要能聚焦到它，
+   聚焦时 :focus-within 把它浮出来。pointer-events 只在浮现时打开，
+   免得隐身状态下挡住标题尾部的点击。 */
+.bw-outline-actions {
+  position: absolute;
+  top: 50%;
+  right: calc(var(--bw-outline-status-w) + 2px);
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  border-radius: var(--bw-r-control);
+  background: var(--bw-surface);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+  z-index: 1;
+}
 .bw-outline-row:hover .bw-outline-actions,
-.bw-outline-row:focus-within .bw-outline-actions { opacity: 1; }
+.bw-outline-row:focus-within .bw-outline-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+/* 「⋯」比旧按钮更紧凑：24px 的点击区，不往标题里再伸。 */
+.bw-outline-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  font-size: var(--bw-font-md);
+  line-height: 1;
+  letter-spacing: 0;
+}
+.bw-outline-more[aria-expanded="true"] { background: var(--bw-primary-soft); color: var(--bw-primary); }
 .bw-outline-act {
   border: none;
   background: transparent;
@@ -724,19 +771,24 @@
 
 /* 窄屏（≤1024px）：三栏压成三行，抽屉改为整宽覆盖 —— 否则正文列会被挤成零宽。
    产品语义（哪一栏在上）保持大纲 → 正文 → 对话的阅读顺序。 */
-/* 窄屏（≤1180px）：大纲先让位（收窄），对话区保底 320px，正文仍拿最大面积。 */
-@media (max-width: 1180px) {
-  .bw-columns { grid-template-columns: 220px minmax(0, 1fr) 6px var(--bw-chat-width); gap: 10px; }
-}
+/* 中窄屏（≤1180px）不再单独写网格：大纲收窄到 220px 由 column-plan.ts 按容器
+   实测宽度决定（容器 <1000 就换窄版），CSS 再写一份以视口为判据的规则会和
+   JS 算出来的宽度打架（各算各的，正文就又被压死）。 */
 @media (max-width: 1024px) {
   .bw-root { padding: 12px; }
-  .bw-columns {
+  /* `.bw-columns.is-outline-collapsed` 的选择器比 `.bw-columns` 重，
+     不一起写就会在“大纲已收起”时继续用四列模板（实测 1024 下正文 360 +
+     对话 320 溢出容器，对话列被压到 6px）。两份都写成单列。 */
+  .bw-columns,
+  .bw-columns.is-outline-collapsed {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr) minmax(240px, 0.9fr);
     overflow: auto;
   }
   .bw-splitter { display: none; }
   .bw-outline { max-height: 220px; }
+  /* 单列里大纲是一行；用户收起时直接不要这一行（不像宽屏那样必须留占位）。 */
+  .bw-columns.is-outline-collapsed .bw-outline { display: none; }
   .bw-col { min-height: 0; }
   .bw-workbench.bw-drawer-open { padding-right: 0; }
   .bw-ws-drawer { width: 100%; max-width: none; }

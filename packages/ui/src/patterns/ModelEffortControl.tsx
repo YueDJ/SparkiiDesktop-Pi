@@ -36,11 +36,21 @@ export function ModelEffortControl(props: ModelEffortProps) {
   const [sub, setSub] = useState<Submenu>('root');
   const currentModel = props.model ?? props.defaultModel ?? '默认';
   const currentLevel = props.thinkingLevel ? levelLabel(props.thinkingLevel) : '默认';
+  // 窄列（标书右栏 320px）里模型名会收成缩写，所以完整信息必须留在 title /
+  // aria-label 上：鼠标悬停和读屏都还能拿到它。
+  const summary = `模型：${currentModel} · 思考强度：${currentLevel}`;
   const close = () => { setOpen(false); setSub('root'); };
 
   return (
     <div ref={wrapperRef} className="ui-model-effort">
-      <button type="button" className="ui-model-effort-trigger" data-testid="model-effort-trigger" onClick={() => setOpen((v) => !v)}>
+      <button
+        type="button"
+        className="ui-model-effort-trigger"
+        data-testid="model-effort-trigger"
+        title={summary}
+        aria-label={summary}
+        onClick={() => setOpen((v) => !v)}
+      >
         <span className="ui-model-effort-model">{currentModel}</span>
         <span className="ui-model-effort-level">{currentLevel}</span>
         <ChevronDownIcon className="ui-model-effort-caret" />

@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { AgentSurfaceProps, CustomSessionEntry, SessionEntry } from '../../../src/surface/contract.js';
 import BidChatSurface from './bid-chat.js';
 import type { AssistantChatEntry } from './standard-chat-bid.js';
-import { ChatMessage, IconButton, Markdown, PlusIcon } from '@sparkii/ui';
+import { ChatMessage, IconButton, Markdown, Menu, MenuItem, PlusIcon } from '@sparkii/ui';
 import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
 import {
   ensureSkeleton,
@@ -51,6 +51,7 @@ import {
   type ChapterStatus,
 } from './chapter-status.js';
 import { chapterLevel } from './chapter-heads.js';
+import { planColumns, STACKED_BELOW } from './column-plan.js';
 // 会话显示名只有一处规则（title → 首条用户消息 20 字 → 「新会话 · 相对时间」）；
 // surface 直接复用平台的，不在这里另写一套（否则两处标题迟早漂移）。
 // 引的是独立模块而不是 App.js：否则 surfaces 会把壳层拖回自己的依赖图，
@@ -291,6 +292,47 @@ interface ChapterTreeProps {
   onCancelDelete?(): void;
 }
 
+/** 大纲行尾的「⋯」：六个章节操作收进菜单，行里只留一个入口。
+ *
+ * 之前这六个按钮是行内的常驻 flex 子项（实测 151px，透明但占位），260px 列里
+ * 把章节名压到 20px —— 标题折成竖条，看上去就是空的。直接把它们绝对定位贴行尾
+ * 也不行：151px 的覆盖层几乎盖满标题（实测 hover 后超过 x=36 的位置全被按钮拦截），
+ * 点章节选正文反而会点到“改名”。一列的宽度只够一个入口，所以收成菜单：
+ * 行尾 24px 的 ⋯，标题的点击区与可读宽度都保留，六个动作一个不少。 */
+function ChapterRowActions({ chapter, actions, onStartRename }: {
+  chapter: Chapter;
+  actions: OutlineActions;
+  onStartRename?(id: string, title: string): void;
+}) {
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const close = () => setOpen(false);
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="bw-outline-act bw-outline-more"
+        aria-label={`章节操作 ${chapter.id}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title={`章节操作：改状态、加子章节/同级、改名、上下移、删除（${chapter.id}）`}
+        onClick={() => setOpen((v) => !v)}
+      >⋯</button>
+      {open && (
+        <Menu open onClose={close} containerRef={triggerRef} placement="bottom" align="end">
+          <MenuItem label="新增子章节" hint={chapter.id} testId={`chapter-add-child-${chapter.id}`} onSelect={() => { close(); actions.onAddChild(chapter.id); }} />
+          <MenuItem label="新增同级章节" testId={`chapter-add-sibling-${chapter.id}`} onSelect={() => { close(); actions.onAddSibling(chapter.id); }} />
+          <MenuItem label="重命名" trailing="" testId={`chapter-rename-${chapter.id}`} onSelect={() => { close(); onStartRename?.(chapter.id, chapter.title); }} />
+          <MenuItem label="上移" trailing="" testId={`chapter-move-up-${chapter.id}`} onSelect={() => { close(); actions.onMove(chapter.id, 'up'); }} />
+          <MenuItem label="下移" trailing="" testId={`chapter-move-down-${chapter.id}`} onSelect={() => { close(); actions.onMove(chapter.id, 'down'); }} />
+          <MenuItem label="删除" trailing="" testId={`chapter-delete-${chapter.id}`} onSelect={() => { close(); actions.onRequestDelete(chapter.id); }} />
+        </Menu>
+      )}
+    </>
+  );
+}
+
 function ChapterTree({
   nodes, collapsed, onToggle, onSelect, focusedId, dirtyIds, actions,
   renamingId, onStartRename, onRenameDraft, onRenameCommit, onRenameCancel,
@@ -355,12 +397,11 @@ function ChapterTree({
               )}
               {actions && !renaming && (
                 <span className="bw-outline-actions">
-                  <button type="button" className="bw-outline-act" aria-label={`新增子章节 ${chapter.id}`} title="新增子章节" onClick={() => actions.onAddChild(chapter.id)}>＋子</button>
-                  <button type="button" className="bw-outline-act" aria-label={`新增同级章节 ${chapter.id}`} title="新增同级章节" onClick={() => actions.onAddSibling(chapter.id)}>＋同级</button>
-                  <button type="button" className="bw-outline-act" aria-label={`重命名章节 ${chapter.id}`} title="重命名（只改标题，id 与文件路径不变）" onClick={() => onStartRename?.(chapter.id, chapter.title)}>改名</button>
-                  <button type="button" className="bw-outline-act" aria-label={`上移章节 ${chapter.id}`} title="上移" onClick={() => actions.onMove(chapter.id, 'up')}>↑</button>
-                  <button type="button" className="bw-outline-act" aria-label={`下移章节 ${chapter.id}`} title="下移" onClick={() => actions.onMove(chapter.id, 'down')}>↓</button>
-                  <button type="button" className="bw-outline-act bw-outline-act-danger" aria-label={`删除章节 ${chapter.id}`} title="删除大纲条目（正文文件保留在磁盘上）" onClick={() => actions.onRequestDelete(chapter.id)}>删除</button>
+                  <ChapterRowActions
+                    chapter={chapter}
+                    actions={actions}
+                    onStartRename={onStartRename}
+                  />
                 </span>
               )}
             </div>
@@ -501,17 +542,58 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     const raw = Number(localStorage.getItem('bw:chatWidth'));
     return Number.isFinite(raw) && raw >= 320 && raw <= 560 ? raw : 360;
   });
+  // 三栏容器实测宽度：只靠 CSS 的话，“记忆里 539px” 会在窄窗口里把正文压死
+  // （1280 窗口实测正文只剩 117px）。所以宽度由 column-plan.ts 按容器的真实
+  // 余量重算，记忆值只当“上限意愿”，不是硬宽度。
+  const [columnsEl, setColumnsEl] = useState<HTMLDivElement | null>(null);
+  const [columnsWidth, setColumnsWidth] = useState(0);
+  useEffect(() => {
+    if (!columnsEl) return;
+    const read = () => setColumnsWidth(Math.round(columnsEl.getBoundingClientRect().width));
+    read();
+    if (typeof ResizeObserver === 'undefined') {
+      // jsdom / 老环境没有 ResizeObserver：退回窗口 resize，至少不让规划停在 0。
+      window.addEventListener('resize', read);
+      return () => window.removeEventListener('resize', read);
+    }
+    const observer = new ResizeObserver(read);
+    observer.observe(columnsEl);
+    return () => observer.disconnect();
+  }, [columnsEl]);
   const chatDragRef = useRef<{ startX: number; startWidth: number } | null>(null);
   // 大纲栏可收起：对话区常驻（360px）之后，中栏在 1280 屏只剩 ~300px，
   // 收掉大纲就能拿回 260px —— 写正文时大纲是参考，不是主任务。
+  // 存的是“用户的意愿”；窗口给不给得起由 column-plan.ts 决定（给不起先收大纲）。
   const [outlineOpen, setOutlineOpen] = useState(() => localStorage.getItem('bw:outline') !== 'closed');
-  const toggleOutline = () => {
-    setOutlineOpen((open) => {
-      try { localStorage.setItem('bw:outline', open ? 'closed' : 'open'); } catch { /* storage unavailable */ }
-      return !open;
-    });
+  const setOutlinePreference = (open: boolean) => {
+    setOutlineOpen(open);
+    try { localStorage.setItem('bw:outline', open ? 'open' : 'closed'); } catch { /* storage unavailable */ }
   };
   const clampChatWidth = (value: number) => Math.min(560, Math.max(320, Math.round(value)));
+  // 这一帧真正能给的宽度：正文下限 > 对话区下限 > 大纲可见。
+  // ≤1024px 是 CSS 的单列堆叠布局，宽度不再互相挤，规划也不该再收大纲。
+  const [stacked, setStacked] = useState(() => (
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia(`(max-width: ${STACKED_BELOW}px)`).matches
+      : false
+  ));
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const query = window.matchMedia(`(max-width: ${STACKED_BELOW}px)`);
+    const onChange = () => setStacked(query.matches);
+    onChange();
+    query.addEventListener?.('change', onChange);
+    return () => query.removeEventListener?.('change', onChange);
+  }, []);
+  const columnPlan = useMemo(
+    () => planColumns({
+      containerWidth: columnsWidth,
+      desiredChatWidth: chatWidth,
+      outlinePreferred: outlineOpen,
+      stacked,
+    }),
+    [columnsWidth, chatWidth, outlineOpen, stacked],
+  );
   const persistChatWidth = (value: number) => {
     try { localStorage.setItem('bw:chatWidth', String(value)); } catch { /* storage unavailable */ }
   };
@@ -1134,6 +1216,10 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         workspaceKind: 'auto',
       } as never) as PromptResult;
       if (res?.sessionId) {
+        // 新会话在 DB 里已经存在（includeEmpty 能看到它），但目录不会自己刷新：
+        // 不主动重取，用户点「新建对话」后左栏要等到第一条消息落盘才多出一行，
+        // 中间那段时间看上去就是“点了没反应”。先重取（新行立即出现），再切过去高亮。
+        await loadProjectSessions(workspacePath);
         openConversation(res.sessionId);
         notify('已新建对话', 'info');
         return;
@@ -1146,7 +1232,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       // 用户点了「＋」什么都不发生，连一句为什么都没有。
       notify(`新建对话失败：${e instanceof Error ? e.message : String(e)}`, 'error');
     }
-  }, [activeProject, openConversation, notify]);
+  }, [activeProject, openConversation, notify, loadProjectSessions]);
 
   // P10 — change the project's storage location (setup only). The whole
   // workspace is relocated by the platform (sessionId unchanged). Order is
@@ -2054,7 +2140,15 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     <div className={`bw-root bw-workbench${workspaceDrawerOpen ? ' bw-drawer-open' : ''}`}>
       <div className="bw-topbar">
         <button className="bw-btn" onClick={() => setView('list')}>← 项目列表</button>
-        <button className={`bw-btn${outlineOpen ? ' is-active' : ''}`} aria-pressed={outlineOpen} onClick={toggleOutline} title={outlineOpen ? '收起章节大纲' : '展开章节大纲'}>大纲</button>
+        <button
+          className={`bw-btn${columnPlan.outlineOpen ? ' is-active' : ''}`}
+          aria-pressed={columnPlan.outlineOpen}
+          data-testid="outline-toggle"
+          onClick={() => setOutlinePreference(!columnPlan.outlineOpen)}
+          title={columnPlan.outlineAutoCollapsed
+            ? '窗口太窄，大纲已自动收起（给正文让位）；腾出宽度后会自动回来'
+            : columnPlan.outlineOpen ? '收起章节大纲' : '展开章节大纲'}
+        >大纲</button>
         <button
           className={`bw-btn bw-req-toggle${requirementsOpen ? ' is-active' : ''}`}
           aria-pressed={requirementsOpen}
@@ -2250,8 +2344,15 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         />
       )}
       <div
-        className={`bw-columns${outlineOpen ? '' : ' is-outline-collapsed'}`}
-        style={{ ['--bw-chat-width' as string]: `${chatWidth}px` }}
+        ref={setColumnsEl}
+        className={`bw-columns${columnPlan.outlineOpen ? '' : ' is-outline-collapsed'}`}
+        data-testid="bw-columns"
+        data-columns-width={columnsWidth || undefined}
+        data-outline-auto-collapsed={columnPlan.outlineAutoCollapsed ? 'true' : undefined}
+        style={{
+          ['--bw-chat-width' as string]: `${columnPlan.chatWidth}px`,
+          ['--bw-outline-width' as string]: `${columnPlan.outlineWidth}px`,
+        }}
       >
         <aside className="bw-col bw-outline">
           <div className="bw-col-title">
@@ -2400,7 +2501,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           tabIndex={0}
           onPointerDown={(event) => {
             event.currentTarget.setPointerCapture(event.pointerId);
-            chatDragRef.current = { startX: event.clientX, startWidth: chatWidth };
+            chatDragRef.current = { startX: event.clientX, startWidth: columnPlan.chatWidth };
           }}
           onPointerMove={(event) => {
             const drag = chatDragRef.current;
@@ -2415,7 +2516,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
             const step = event.key === 'ArrowLeft' ? 24 : event.key === 'ArrowRight' ? -24 : 0;
             if (!step) return;
             event.preventDefault();
-            const next = clampChatWidth(chatWidth + step);
+            const next = clampChatWidth(columnPlan.chatWidth + step);
             setChatWidth(next);
             persistChatWidth(next);
           }}

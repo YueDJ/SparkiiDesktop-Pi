@@ -46,4 +46,30 @@ describe('bid-writing polish — 与 DESIGN.md 的一致性', () => {
     expect(media).toMatch(/\.bw-columns/);
     expect(media).toMatch(/bw-drawer-open/);
   });
+  it('keeps the row actions out of the layout and the manuscript above its floor', () => {
+    // 行内操作必须脱流：常驻的 flex 子项实测占 151px，把 260px 列里的章节名压到 20px。
+    const actions = css.slice(css.indexOf('.bw-outline-actions {'), css.indexOf('}', css.indexOf('.bw-outline-actions {')));
+    expect(actions).toMatch(/position:\s*absolute/);
+    expect(actions).toMatch(/pointer-events:\s*none/);
+    // 隐身时不能被 Tab 跳过（键盘要能浮现），所以不能用 display:none。
+    expect(actions).not.toMatch(/display:\s*none/);
+    expect(css).toMatch(/\.bw-outline-row:focus-within \.bw-outline-actions/);
+    // 正文列下限 360px + 规划变量：宽度由 column-plan.ts 决定，CSS 里只剩变量。
+    expect(css).toMatch(/grid-template-columns:\s*var\(--bw-outline-width\) minmax\(360px, 1fr\)/);
+    expect(css).toMatch(/\.bw-columns\.is-outline-collapsed \{[^}]*minmax\(360px, 1fr\)/);
+  });
+
+  it('keeps column-plan.ts numbers identical to the CSS variables', async () => {
+    const plan = await import('../agents/bid-writing/surface/column-plan.js');
+    const declared = (name: string) => {
+      const match = new RegExp(`--${name}:\\s*([0-9.]+)px`).exec(css);
+      return match ? Number.parseFloat(match[1]) : null;
+    };
+    expect(declared('bw-outline-width')).toBe(plan.OUTLINE_WIDE);
+    expect(declared('bw-column-gap')).toBe(plan.COLUMN_GAP);
+    expect(declared('bw-splitter-width')).toBe(plan.SPLITTER_WIDTH);
+    expect(declared('bw-outline-status-w')).toBe(52);
+    expect(plan.MANUSCRIPT_MIN).toBe(360);
+    expect(plan.CHAT_MIN).toBe(320);
+  });
 });

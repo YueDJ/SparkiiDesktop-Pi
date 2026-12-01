@@ -299,13 +299,23 @@ describe('章节状态 — 四态写盘、重读一致、老数据按未开始',
 });
 
 describe('大纲编辑 — 新增/改名/移动/删除', () => {
+  /**
+   * 六个行内操作现在收在行尾的「⋯」菜单里（行宽只够一个入口：常驻按钮会把
+   * 260px 列里的章节名压到 20px）。用例统一走「点 ⋯ → 选菜单项」，
+   * 顺带把“动作仍然一只手点到”这条契约固定住。
+   */
+  async function chooseRowAction(chapterId: string, action: string) {
+    fireEvent.click(screen.getByRole('button', { name: `章节操作 ${chapterId}` }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: new RegExp(`^${action}`) }));
+  }
+
   it('renames the title only: id and chapter file path never change', async () => {
     const api = makeApi();
     (window as any).sparkii = api;
     renderSurface();
     await waitForOutline();
 
-    fireEvent.click(screen.getByRole('button', { name: '重命名章节 3.1' }));
+    await chooseRowAction('3.1', '重命名');
     const input = screen.getByRole('textbox', { name: '章节标题 3.1' });
     fireEvent.change(input, { target: { value: '总体技术架构' } });
     fireEvent.keyDown(input, { key: 'Enter' });
@@ -337,7 +347,7 @@ describe('大纲编辑 — 新增/改名/移动/删除', () => {
     // 空章落一个标题占位，导出时不会是一片空白。
     expect(api.store.get('output/manuscript/02-新章节.md')).toContain('# 新章节');
 
-    fireEvent.click(screen.getByRole('button', { name: '新增子章节 3' }));
+    await chooseRowAction('3', '新增子章节');
     await waitFor(() => expect(api.project().chapters).toHaveLength(5));
     const child = api.project().chapters.find((c) => c.id === '3.2')!;
     expect(child.file).toBe('03-02-新章节.md');
@@ -351,11 +361,11 @@ describe('大纲编辑 — 新增/改名/移动/删除', () => {
     renderSurface();
     await waitForOutline();
 
-    fireEvent.click(screen.getByRole('button', { name: '上移章节 3' }));
+    await chooseRowAction('3', '上移');
     await waitFor(() => expect(api.project().chapters[0].id).toBe('3'));
     expect(api.project().chapters.map((c) => c.id)).toEqual(['3', '3.1', '1']);
 
-    fireEvent.click(screen.getByRole('button', { name: '下移章节 3' }));
+    await chooseRowAction('3', '下移');
     await waitFor(() => expect(api.project().chapters[0].id).toBe('1'));
     expect(api.project().chapters.map((c) => c.id)).toEqual(['1', '3', '3.1']);
     // 移动不碰状态，也不碰正文文件。
@@ -373,7 +383,7 @@ describe('大纲编辑 — 新增/改名/移动/删除', () => {
     await waitForOutline();
 
     const writesBefore = api.writes.length;
-    fireEvent.click(screen.getByRole('button', { name: '删除章节 3' }));
+    await chooseRowAction('3', '删除');
 
     // 删除必须确认，并且说清正文文件怎么办 + 有几条要求挂着。
     const confirm = await screen.findByRole('group', { name: '删除章节 3 确认' });
@@ -404,7 +414,7 @@ describe('大纲编辑 — 新增/改名/移动/删除', () => {
     renderSurface();
     await waitForOutline();
 
-    fireEvent.click(screen.getByRole('button', { name: '删除章节 3.1' }));
+    await chooseRowAction('3.1', '删除');
     await screen.findByRole('group', { name: '删除章节 3.1 确认' });
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(screen.queryByRole('group', { name: '删除章节 3.1 确认' })).toBeNull();

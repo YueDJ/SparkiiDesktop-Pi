@@ -2305,6 +2305,24 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     opts?: { includeEmpty?: boolean },
   ) => {
     const all = await listPiSessions(join(rt.piAgentDir, 'sessions'));
+    // 文件路径是会话的物理身份，`id` 不是 —— 两者真的会不一致：
+    // Pi 在首条消息落盘之前那个 jsonl 是**空文件**，被 `switch_session` resume 时
+    // 会给空文件补一个**新的** session id 写进 header，而文件名后缀还是创建时那个
+    // （真机样本：`…01a23101-….jsonl` 里 header 写的 `01a23102-…`）。
+    // 于是 `listPiSessions` 返回的 id 对不上 chat_sessions 表的主键：只按 id 关联
+    // 会把这条会话当孤儿 —— 收养时按工作区路径反推 profileId，推不出来（用户自选
+    // 工作区）就整条丢掉，行里只剩 DB 那条 “(no messages)” 的空记录，首条用户消息
+    // 永远进不了标题。所以加第二判据：`pi_session_file` 指向同一份 jsonl 就是同一条。
+    type ChatRow = NonNullable<ReturnType<typeof rt.chatSessions.get>>;
+    const normalizedPath = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const rawPiFile = (id: string): string | undefined => {
+      try { return rt.chatSessions.rawPiSessionFile(id); } catch { return undefined; }
+    };
+    const recordByFile = new Map<string, ChatRow>();
+    for (const row of rt.chatSessions.list()) {
+      const file = rawPiFile(row.id);
+      if (file) recordByFile.set(normalizedPath(file), row);
+    }
     const mapped: Array<{
       id: string;
       title?: string;
@@ -2318,15 +2336,24 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       sortOrder: number | null;
       empty?: boolean;
     }> = [];
+    const seenIds = new Set<string>();
+    const seenFiles = new Set<string>();
     for (const s of all) {
-      let rec = rt.chatSessions.get(s.id);
+      const fileKey = s.path ? normalizedPath(s.path) : undefined;
+      // 先按 id（精确创建路径），再按 jsonl 路径（id 被 Pi 改写过的旧会话）。
+      let rec: ChatRow | undefined = rt.chatSessions.get(s.id) ?? (fileKey ? recordByFile.get(fileKey) : undefined);
       if (!rec) {
         const adopted = await adoptOrphanPiSession(s);
         if (!adopted) continue; // 无法推断归属的会话不进入历史列表
         rec = rt.chatSessions.get(s.id);
       }
+      // 关联到表记录时用表主键当行 id：渲染层手里的 sessionId 就是它（高亮/打开都靠它），
+      // 否则才退回文件里的 id。首条消息与名字一律取文件内容。
+      const rowId = rec?.id ?? s.id;
+      seenIds.add(rowId);
+      if (fileKey) seenFiles.add(fileKey);
       mapped.push({
-        id: s.id,
+        id: rowId,
         title: s.name,
         firstMessage: s.firstMessage,
         profileId: rec?.profileId,
@@ -2343,9 +2370,12 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     // first Pi message is flushed. Generic callers may opt into those rows;
     // the default keeps the historical "empty chat drafts are invisible" rule.
     if (opts?.includeEmpty === true) {
-      const seen = new Set(mapped.map((m) => m.id));
       for (const rec of rt.chatSessions.list()) {
-        if (seen.has(rec.id)) continue;
+        if (seenIds.has(rec.id)) continue;
+        // 同一份 jsonl 已经作为上面某一行的来源出现过，就不能再补一条空行：
+        // 那正是“标题永远停在「新会话 · 刚刚」”的另一半原因。
+        const file = rawPiFile(rec.id);
+        if (file && seenFiles.has(normalizedPath(file))) continue;
         mapped.push({
           id: rec.id,
           title: undefined,
@@ -3328,14 +3358,21 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   ipcMain.handle('sparkii:deleteChatSession', async (_e, sessionId: string) => {
     const result = await withSessionDeletion(sessionId, async () => {
       const deletedSession = rt.chatSessions.get(sessionId);
+      // 文件名里的 id 与 header.id 可能不同（见 listChatSessions）：已有记录的
+      // `pi_session_file` 才是该删的那份 jsonl。必须在 delete 之前取，删完就查不到了。
+      let deletedFile: string | undefined;
+      try { deletedFile = rt.chatSessions.rawPiSessionFile(sessionId); } catch { deletedFile = undefined; }
       rt.memory?.markSourcesDeleted(sessionId, deletedSession?.workspacePath);
       rt.externalServices?.closeSession(sessionId);
       rt.agentDataSessions?.closeSession(sessionId);
       pendingContextPrefixes.delete(sessionId);
       rt.chatSessions.delete(sessionId);
       try {
-        const found = (await listPiSessions(join(rt.piAgentDir, 'sessions'))).find((s) => s.id === sessionId);
-        if (found) await rm(found.path, { force: true });
+        if (deletedFile) await rm(deletedFile, { force: true });
+        else {
+          const found = (await listPiSessions(join(rt.piAgentDir, 'sessions'))).find((s) => s.id === sessionId);
+          if (found) await rm(found.path, { force: true });
+        }
       } catch { /* ignore */ }
       return { ok: true };
     });
