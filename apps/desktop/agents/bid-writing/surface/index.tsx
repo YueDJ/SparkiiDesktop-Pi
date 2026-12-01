@@ -31,7 +31,9 @@ import WysiwygEditor, { type ReadonlyChapter, type WysiwygScrollTarget } from '.
 import { chapterLevel } from './chapter-heads.js';
 // 会话显示名只有一处规则（title → 首条用户消息 20 字 → 「新会话 · 相对时间」）；
 // surface 直接复用平台的，不在这里另写一套（否则两处标题迟早漂移）。
-import { sessionDisplayName } from '../../../src/App.js';
+// 引的是独立模块而不是 App.js：否则 surfaces 会把壳层拖回自己的依赖图，
+// 形成 App → surface-registry → surface → App 的环。
+import { sessionDisplayName } from '../../../src/session-display-name.js';
 import './styles.css';
 
 const AGENT_ID = 'bid-writing';

@@ -27,42 +27,13 @@ import {
 import { useAgentSession } from './surface/use-agent-session.js';
 import type { AgentSession, AgentSurfaceActions } from './surface/contract.js';
 
-/**
- * 主进程 `listChatSessions` 给「还没有任何消息」的会话填的占位首条消息
- * （`electron/main/ipc.ts`）。它只是目录 API 的标记，绝不该变成界面标题。
- */
-const NO_MESSAGES_FIRST_MESSAGE = '(no messages)';
-
-/** 空会话的辅助信息：新会话只补相对时间，让「刚建的」和「几天没动的」能区分。 */
-function relativeTimeLabel(updatedAt?: number): string {
-  const at = Number(updatedAt) || 0;
-  const diff = Date.now() - at;
-  if (!at || diff < 0) return '';
-  if (diff < 60_000) return '刚刚';
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
-  return new Date(at).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' });
-}
-
-/**
- * 侧栏 / 顶栏的会话显示名，只读派生，不回写任何地方。优先级：
- * 1. `title`：Pi jsonl 的会话名（用户改名或 Agent 公布，唯一真相）；
- * 2. 首条用户消息摘要：会话已经聊过、但还没有名字时的兜底；
- * 3. 「新会话 · 相对时间」：还没聊过的空会话（投标撰写这类项目会话在
- *    第 1 项上已经有项目名，不会走到这里）。
- * 绝不显示内部 id、UUID 片段、`(no messages)` 占位符或裸时间戳当标题。
- */
-export function sessionDisplayName(
-  s: { title?: string; firstMessage?: string; updatedAt?: number; empty?: boolean },
-): string {
-  if (s.title) return s.title;
-  const firstMessage = typeof s.firstMessage === 'string' ? s.firstMessage.trim() : '';
-  if (firstMessage && firstMessage !== NO_MESSAGES_FIRST_MESSAGE && s.empty !== true) {
-    return firstMessage.slice(0, 20);
-  }
-  const relative = relativeTimeLabel(s.updatedAt);
-  return relative ? `新会话 · ${relative}` : '新会话';
-}
+// 会话显示名只在 session-display-name.ts 定义一次，这里再导出，保持
+// `import { sessionDisplayName } from './App.js'` 的老调用点不变。
+// 不这样做的话，自定义 surface 为了用同一个命名规则只能反向 import App.js，
+// 形成 App → surface-registry → surface → App 的模块环。
+import { sessionDisplayName } from './session-display-name.js';
+export { sessionDisplayName };
+export type { SessionDisplayNameInput } from './session-display-name.js';
 
 /**
  * 会话内容事件：首条用户消息落盘，或一轮处理收尾。
