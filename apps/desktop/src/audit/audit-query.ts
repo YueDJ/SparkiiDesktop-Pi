@@ -59,11 +59,32 @@ export interface AuditPage {
   hasMore: boolean;
   total: number;
   facets: AuditFacets;
+  /**
+   * 智能体归属是否可用。false = 会话库读不到 `session_id → profileId`（真机上出现过的
+   * 情况），渲染层必须说明「当前无法按智能体筛选」，而不是默默只剩「全部」。
+   */
+  attributionAvailable?: boolean;
+}
+
+/** 渲染层视图：`pagingUnsupported` 表示「主进程返回了完整数组而不是一页」，必须提示用户。 */
+export interface AuditPageView extends AuditPage {
+  pagingUnsupported?: boolean;
 }
 
 /** 首屏条数：一屏表格几十行，100 条留出余量又不会一次挂满 DOM。 */
 export const AUDIT_PAGE_SIZE = 100;
 const MAX_PAGE_SIZE = 500;
+/** 无法归属到会话（sessionId 缺失或已删除）的审计行的桶，避免智能体下拉永远只有「全部」。 */
+export const UNATTRIBUTED_AGENT = '__unattributed__';
+/** 下拉里最多列多少个事件类型；真机数据量下 distinct 值可能上百。 */
+export const FACET_MENU_LIMIT = 12;
+
+export function clampAuditLimit(limit?: number): number {
+  const requested = Math.trunc(Number(limit ?? AUDIT_PAGE_SIZE));
+  return Number.isFinite(requested) && requested > 0
+    ? Math.min(requested, MAX_PAGE_SIZE)
+    : AUDIT_PAGE_SIZE;
+}
 
 const STORE_FILTER_KEYS = [
   'actor', 'action', 'resource', 'sessionId', 'taskId', 'actionId', 'capability',
@@ -98,7 +119,11 @@ export function matchesAuditResult(row: AuditQueryRow, result: AuditResultFilter
 }
 
 export function auditRowMatches(row: AuditQueryRow, filter: AuditQueryFilter = {}): boolean {
-  if (filter.agent && row.agentId !== filter.agent) return false;
+  if (filter.agent) {
+    if (filter.agent === UNATTRIBUTED_AGENT) {
+      if (row.agentId) return false;
+    } else if (row.agentId !== filter.agent) return false;
+  }
   if (filter.eventType && auditEventType(row) !== filter.eventType) return false;
   return matchesAuditResult(row, filter.result);
 }
@@ -137,9 +162,7 @@ export function paginateAuditRows<T extends AuditQueryRow>(
   options: { limit?: number; cursor?: string } = {},
 ): { rows: T[]; nextCursor: string | null; hasMore: boolean; total: number } {
   const requested = Math.trunc(options.limit ?? AUDIT_PAGE_SIZE);
-  const limit = Number.isFinite(requested) && requested > 0
-    ? Math.min(requested, MAX_PAGE_SIZE)
-    : AUDIT_PAGE_SIZE;
+  const limit = clampAuditLimit(requested);
   const sorted = rows.slice().sort(compareDesc);
   const cursor = decodeAuditCursor(options.cursor);
   // 无法解析的游标按「从头开始」处理，宁可重叠一条也不要卡死在空列表。
@@ -157,26 +180,39 @@ export function paginateAuditRows<T extends AuditQueryRow>(
   };
 }
 
-/** 分面按**完整数据集**统计，筛掉某一维时其余选项不会自己缩短。 */
+/**
+ * 分面按**完整数据集**统计，筛掉某一维时其余选项不会自己缩短。
+ * 选项按出现次数降序，渲染层只取前 N 个（`FACET_MENU_LIMIT`），不会把上百个
+ * distinct 事件类型全塞进下拉。
+ */
 export function auditFacets(rows: AuditQueryRow[]): AuditFacets {
   const agents = new Map<string, AuditFacetOption>();
   const eventTypes = new Map<string, number>();
   let notExecuted = 0;
+  let unattributed = 0;
   for (const row of rows) {
     if (row.agentId) {
       const seen = agents.get(row.agentId);
       if (seen) seen.count += 1;
       else agents.set(row.agentId, { value: row.agentId, label: row.agentName ?? row.agentId, count: 1 });
+    } else {
+      unattributed += 1;
     }
     const type = auditEventType(row);
     if (type) eventTypes.set(type, (eventTypes.get(type) ?? 0) + 1);
     if (isAuditDenied(row)) notExecuted += 1;
   }
+  const byCount = (a: AuditFacetOption, b: AuditFacetOption): number =>
+    b.count - a.count || a.label.localeCompare(b.label, 'zh-CN');
+  const agentOptions = [...agents.values()].sort(byCount);
+  if (unattributed > 0) {
+    agentOptions.push({ value: UNATTRIBUTED_AGENT, label: '未归属会话', count: unattributed });
+  }
   return {
-    agents: [...agents.values()].sort((a, b) => a.label.localeCompare(b.label, 'zh-CN')),
+    agents: agentOptions,
     eventTypes: [...eventTypes.entries()]
       .map(([value, count]) => ({ value, label: value, count }))
-      .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN')),
+      .sort(byCount),
     results: [
       { value: 'all', label: '全部结果', count: rows.length },
       { value: 'executed', label: '已执行', count: rows.length - notExecuted },
@@ -185,9 +221,32 @@ export function auditFacets(rows: AuditQueryRow[]): AuditFacets {
   };
 }
 
-export function buildAuditPage(rows: AuditQueryRow[], filter: AuditQueryFilter = {}): AuditPage {
+/** 下拉取前 N 个选项；当前选中的那一项即使掉出前 N 也保留，否则用户取消不了筛选。 */
+export function takeFacetOptions(
+  options: AuditFacetOption[],
+  limit = FACET_MENU_LIMIT,
+  keep?: string,
+): { options: AuditFacetOption[]; hidden: number } {
+  const kept = options.slice(0, Math.max(limit, 0));
+  const selected = keep ? options.find((option) => option.value === keep) : undefined;
+  if (selected && !kept.includes(selected)) kept.push(selected);
+  return { options: kept, hidden: Math.max(options.length - kept.length, 0) };
+}
+
+export function buildAuditPage(
+  rows: AuditQueryRow[],
+  filter: AuditQueryFilter = {},
+  options: { attributionAvailable?: boolean } = {},
+): AuditPage {
   const page = paginateAuditRows(filterAuditRows(rows, filter), filter);
-  return { ...page, facets: auditFacets(rows) };
+  const facets = auditFacets(rows);
+  return {
+    ...page,
+    facets,
+    ...(options.attributionAvailable === undefined
+      ? { attributionAvailable: facets.agents.some((option) => option.value !== UNATTRIBUTED_AGENT) }
+      : { attributionAvailable: options.attributionAvailable }),
+  };
 }
 
 export function isAuditPage(value: unknown): value is AuditPage {
@@ -197,29 +256,43 @@ export function isAuditPage(value: unknown): value is AuditPage {
 }
 
 /**
- * 渲染层入口：主进程分页返回 `AuditPage`；旧版本（或测试桩）返回数组时退回
- * 本地过滤，这样「筛选 / 空态 / 导出」在不支持分页的实现上也不会失灵。
+ * 渲染层入口。主进程分页返回 `AuditPage`；拿到**数组**时说明主进程没有分页（旧构建、
+ * 或分页参数没生效）：这类响应绝不能悄悄当成「一页」渲染——59k 行会一次挂满 DOM。
+ * 所以 `paged` 请求拿到数组时只保留前 `limit` 行，并打上 `pagingUnsupported` 让页面
+ * 明确告诉用户「主进程没返回分页结果」，而不是假装翻页成功。
  */
 export function normalizeAuditResponse(
   response: unknown,
   filter: AuditQueryFilter = {},
-): AuditPage {
+  options: { paged?: boolean } = {},
+): AuditPageView {
+  const limit = clampAuditLimit(filter.limit);
   if (isAuditPage(response)) {
     return {
-      rows: response.rows,
+      // 即使主进程分了页，也再夹一次：单页永远不超过 limit 行。
+      rows: response.rows.slice(0, limit),
       nextCursor: response.nextCursor ?? null,
       hasMore: Boolean(response.hasMore),
       total: typeof response.total === 'number' ? response.total : response.rows.length,
       facets: response.facets,
+      attributionAvailable: response.attributionAvailable
+        ?? response.facets.agents.some((option) => option.value !== UNATTRIBUTED_AGENT),
     };
   }
   const all = Array.isArray(response) ? (response as AuditQueryRow[]) : [];
   const filtered = filterAuditRows(all, filter);
+  const facets = auditFacets(all);
+  const attributionAvailable = facets.agents.some((option) => option.value !== UNATTRIBUTED_AGENT);
+  if (!options.paged) {
+    return { rows: filtered, nextCursor: null, hasMore: false, total: filtered.length, facets, attributionAvailable };
+  }
   return {
-    rows: filtered,
+    rows: filtered.slice(0, limit),
     nextCursor: null,
     hasMore: false,
     total: filtered.length,
-    facets: auditFacets(all),
+    facets,
+    attributionAvailable,
+    pagingUnsupported: true,
   };
 }

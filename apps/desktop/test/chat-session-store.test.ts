@@ -291,4 +291,20 @@ describe('ChatSessionStore', () => {
     expect(s.get('old')?.permissionMode).toBe('auto_review');
     s.close();
   });
+  it('profileBindings keeps the raw id → agent mapping so audit rows can be attributed', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sessions-bindings-'));
+    const s = new ChatSessionStore(join(dir, 'sessions.db'));
+    s.create({ id: 'sess-bid', profileId: 'bid-writing', workspaceKind: 'auto', workspacePath: 'C:/bid' });
+    s.create({ id: 'sess-contract', profileId: 'contract-review', workspaceKind: 'auto', workspacePath: 'C:/contract' });
+    expect(s.profileBindings()).toEqual([
+      { id: 'sess-bid', profileId: 'bid-writing' },
+      { id: 'sess-contract', profileId: 'contract-review' },
+    ]);
+    // 隐私删除登记后 list() 返回的是脱敏 id（真机上因此一条都 join 不上审计行）；
+    // profileBindings 必须仍然是原始 id，审计页的智能体维度才解析得出来。
+    s.registerRedactions(['sess-bid']);
+    expect(s.list().map((session) => session.id)).not.toContain('sess-bid');
+    expect(s.profileBindings().map((binding) => binding.id)).toContain('sess-bid');
+    s.close();
+  });
 });

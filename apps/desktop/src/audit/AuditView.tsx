@@ -2,10 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { AuditTimeline, Button, Card, SelectMenu } from '@sparkii/ui';
 import {
   AUDIT_PAGE_SIZE,
+  FACET_MENU_LIMIT,
   filterAuditRows,
   isAuditDenied,
   isAuditPage,
   normalizeAuditResponse,
+  takeFacetOptions,
   type AuditFacets,
   type AuditPage,
   type AuditQueryFilter,
@@ -52,6 +54,10 @@ export function AuditView(props: AuditViewProps) {
   const [moreError, setMoreError] = useState('');
   const [exportState, setExportState] = useState<'idle' | 'busy' | 'error'>('idle');
   const [exportError, setExportError] = useState('');
+  // 主进程没返回分页（返回了完整数组）时置真：只显示首页并明确告知，不假装翻页成功。
+  const [pagingUnsupported, setPagingUnsupported] = useState(false);
+  // 智能体归属能不能算出来（会话库读不到时为假）。
+  const [attributionAvailable, setAttributionAvailable] = useState(true);
   // 代际计数：筛选切换 / 重试后，旧请求的响应不许再写状态。
   const generation = useRef(0);
   const loadedOnce = useRef(false);
@@ -75,12 +81,14 @@ export function AuditView(props: AuditViewProps) {
     queryAudit({ ...filter, limit: AUDIT_PAGE_SIZE })
       .then((response) => {
         if (cancelled || gen !== generation.current) return;
-        const page = normalizeAuditResponse(response, filter);
+        const page = normalizeAuditResponse(response, filter, { paged: true });
         setRows(page.rows);
         setNextCursor(page.nextCursor);
         setHasMore(page.hasMore);
         setTotal(page.total);
         setFacets(page.facets);
+        setPagingUnsupported(Boolean(page.pagingUnsupported));
+        setAttributionAvailable(page.attributionAvailable !== false);
         loadedOnce.current = true;
         setStatus('ready');
         setRefreshing(false);
@@ -113,12 +121,14 @@ export function AuditView(props: AuditViewProps) {
     queryAudit({ ...filter, limit: AUDIT_PAGE_SIZE, cursor: nextCursor })
       .then((response) => {
         if (gen !== generation.current) return;
-        const page = normalizeAuditResponse(response, filter);
+        const page = normalizeAuditResponse(response, filter, { paged: true });
         setRows((previous) => [...previous, ...page.rows]);
         setNextCursor(page.nextCursor);
         setHasMore(page.hasMore);
         setTotal(page.total);
         setFacets(page.facets);
+        setPagingUnsupported(Boolean(page.pagingUnsupported));
+        setAttributionAvailable(page.attributionAvailable !== false);
       })
       .catch((cause: unknown) => {
         if (gen !== generation.current) return;
@@ -152,13 +162,15 @@ export function AuditView(props: AuditViewProps) {
   // 分页响应已被主进程筛过一遍，这里再滤一次是幂等的；旧版数组响应则全靠这一步。
   const filtered = filterAuditRows(rows, filter);
   const hasFilters = agent !== 'all' || eventType !== 'all' || result !== 'all';
+  const agentFacet = takeFacetOptions(facets.agents, FACET_MENU_LIMIT, agent === 'all' ? undefined : agent);
+  const eventTypeFacet = takeFacetOptions(facets.eventTypes, FACET_MENU_LIMIT, eventType === 'all' ? undefined : eventType);
   const agentOptions = [
-    { value: 'all', label: '全部智能体' },
-    ...facets.agents.map((option) => ({ value: option.value, label: `${option.label}（${option.count}）` })),
+    { value: 'all', label: attributionAvailable && facets.agents.length > 0 ? '全部智能体' : '全部智能体（暂不可用）' },
+    ...agentFacet.options.map((option) => ({ value: option.value, label: `${option.label}（${option.count}）` })),
   ];
   const eventTypeOptions = [
     { value: 'all', label: '全部事件类型' },
-    ...facets.eventTypes.map((option) => ({ value: option.value, label: `${option.label}（${option.count}）` })),
+    ...eventTypeFacet.options.map((option) => ({ value: option.value, label: `${option.label}（${option.count}）` })),
   ];
 
   return (
@@ -173,15 +185,15 @@ export function AuditView(props: AuditViewProps) {
       </div>
 
       <div className="audit-head">
-        {facets.agents.length > 0 && (
-          <SelectMenu
-            className="audit-filter"
-            aria-label="智能体"
-            value={agent}
-            options={agentOptions}
-            onChange={setAgent}
-          />
-        )}
+        {/* 智能体下拉永远在：分面解析不出来时也要能打开，并说明为什么只有「全部」。 */}
+        <SelectMenu
+          className="audit-filter"
+          aria-label="智能体"
+          value={agent}
+          options={agentOptions}
+          disabled={facets.agents.length === 0}
+          onChange={setAgent}
+        />
         {facets.eventTypes.length > 0 && (
           <SelectMenu
             className="audit-filter"
@@ -207,6 +219,34 @@ export function AuditView(props: AuditViewProps) {
       {exportState === 'error' && (
         <div className="audit-head">
           <span className="audit-denied" role="alert">{`导出失败：${exportError}`}</span>
+        </div>
+      )}
+
+      {status === 'ready' && pagingUnsupported && (
+        <div className="ui-muted" role="status">
+          {`主进程返回的是完整记录集（${total} 条）而不是一页，已只显示前 ${filtered.length} 条；请重启应用完成更新后再试。`}
+        </div>
+      )}
+
+      {status === 'ready' && !attributionAvailable && facets.agents.length > 0 && (
+        <div className="ui-muted" role="status">{
+          '会话归属暂不可用：只能按「全部智能体」或「未归属会话」筛选，其它维度不受影响。'
+        }</div>
+      )}
+
+      {status === 'ready' && facets.agents.length === 0 && (
+        <div className="ui-muted" role="status">当前无法按智能体筛选：会话库读不到会话归属。</div>
+      )}
+
+      {status === 'ready' && agentFacet.hidden > 0 && (
+        <div className="ui-muted" role="status">
+          {`智能体下拉只列出现次数最多的 ${FACET_MENU_LIMIT} 个（共 ${facets.agents.length} 个）。`}
+        </div>
+      )}
+
+      {status === 'ready' && eventTypeFacet.hidden > 0 && (
+        <div className="ui-muted" role="status">
+          {`事件类型下拉只列出现次数最多的 ${FACET_MENU_LIMIT} 个（共 ${facets.eventTypes.length} 个）。`}
         </div>
       )}
 

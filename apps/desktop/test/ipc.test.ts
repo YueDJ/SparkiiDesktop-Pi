@@ -222,6 +222,9 @@ async function makeRuntime(opts: {
   knowledgeToken?: (backend: string) => Promise<string | null>;
   setKnowledgeToken?: (backend: string, token: string) => Promise<void>;
   chatSession?: { profileId: string; model: string | null; piSessionFile?: string | null; kind?: string };
+  /** 测试用：会话 id → agent(profileId) 的原始映射（审计页智能体归属）。 */
+  profileBindings?: Array<{ id: string; profileId: string }>;
+  profileBindingsThrows?: boolean;
   profile?: unknown;
   agentOf?: (id: string) => unknown;
   agents?: Map<string, unknown>;
@@ -327,7 +330,18 @@ async function makeRuntime(opts: {
     security: opts.security,
     memory: opts.memory,
     externalServices: opts.externalServices,
-    chatSessions: { get: () => opts.chatSession ?? null, rawPiSessionFile: () => opts.chatSession?.piSessionFile ?? undefined, list: vi.fn(() => []), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
+    chatSessions: {
+      get: () => opts.chatSession ?? null,
+      rawPiSessionFile: () => opts.chatSession?.piSessionFile ?? undefined,
+      list: vi.fn(() => []),
+      profileBindings: vi.fn(() => {
+        if (opts.profileBindingsThrows) throw new Error('privacy registry unreadable');
+        return opts.profileBindings ?? [];
+      }),
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+    },
     dataDir: opts.dataDir,
     keyring: null as any,
     piAgentDir: opts.piAgentDir,
@@ -8234,3 +8248,110 @@ describe('window teardown', () => {
   });
 });
 
+describe('sparkii:queryAudit paging at production audit volume', () => {
+  // 真机 audit.db 约 5.9 万条，多数是 workspace-file.read。这里按同样的形状造数据，
+  // 用来锁住「limit 一定生效」「游标不重复」「导出仍然是完整数组」「智能体维度能对上」。
+  const TOTAL = 59_166;
+  const BASE_TS = 1_700_000_000_000;
+
+  function auditRows(count: number) {
+    return Array.from({ length: count }, (_, i) => ({
+      id: `evt-${String(i).padStart(6, '0')}`,
+      ts: BASE_TS - i,
+      actor: 'tester',
+      action: i % 4 === 0 ? 'workspace-file.read' : i % 4 === 1 ? 'tool.read' : i % 4 === 2 ? 'workspace-file.write' : 'report.export',
+      resource: `docs/文件-${i}.md`,
+      decision: i % 3 === 0 ? 'denied' : i % 3 === 1 ? 'allowed' : undefined,
+      sessionId: i % 5 === 0 ? 'sess-bid' : i % 5 === 1 ? 'sess-contract' : 'sess-deleted',
+      payloadSummary: JSON.stringify({ sessionId: 'x', projectPath: 'C:/w' }),
+    }));
+  }
+
+  async function runtimeWithAudit(extra: Record<string, unknown> = {}) {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-audit-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const rows = auditRows(TOTAL);
+    const audit = {
+      append: vi.fn(async (event: unknown) => event),
+      query: vi.fn(async () => rows),
+      redactValue: vi.fn((value: unknown) => ({ value, redacted: false })),
+      containsValue: vi.fn(() => false),
+    };
+    await makeRuntime({
+      dataDir,
+      piAgentDir,
+      client: new FakeHandle(),
+      audit,
+      profileBindings: [
+        { id: 'sess-bid', profileId: 'bid-writing' },
+        { id: 'sess-contract', profileId: 'contract-review' },
+      ],
+      ...extra,
+    } as any);
+    const handlers = await registeredHandlers();
+    const queryAudit = handlers.get('sparkii:queryAudit');
+    expect(queryAudit).toBeTypeOf('function');
+    return { queryAudit: queryAudit!, audit, rows };
+  }
+
+  it('returns exactly one page for limit requests and keeps the cursor stable', async () => {
+    const { queryAudit, audit } = await runtimeWithAudit();
+    const first = await queryAudit(null, { limit: 100 }) as any;
+    expect(Array.isArray(first)).toBe(false);
+    expect(first.rows).toHaveLength(100);
+    expect(first.total).toBe(TOTAL);
+    expect(first.hasMore).toBe(true);
+    expect(first.nextCursor).toBe(`1699999999901:evt-000099`);
+    // 主进程只回一页，但底层 AuditStore 仍是整表读（真机 5.9 万行），
+    // 这里断言的是「渲染层永远拿不到整表」。
+    expect(audit.query).toHaveBeenCalled();
+
+    const second = await queryAudit(null, { limit: 100, cursor: first.nextCursor }) as any;
+    expect(second.rows).toHaveLength(100);
+    expect(second.rows[0].id).toBe('evt-000100');
+    const firstIds = new Set(first.rows.map((row: { id: string }) => row.id));
+    expect(second.rows.some((row: { id: string }) => firstIds.has(row.id))).toBe(false);
+
+    const last = await queryAudit(null, { limit: 500, cursor: `1:zzz` }) as any;
+    expect(last.rows).toHaveLength(0);
+    expect(last.hasMore).toBe(false);
+    expect(last.nextCursor).toBeNull();
+  });
+
+  it('attributes pages to agents through the raw session bindings', async () => {
+    const { queryAudit } = await runtimeWithAudit();
+    const page = await queryAudit(null, { limit: 100 }) as any;
+    const agents = page.facets.agents.map((option: { value: string }) => option.value);
+    expect(agents).toEqual(expect.arrayContaining(['bid-writing', 'contract-review', '__unattributed__']));
+    const attributed = page.rows.find((row: any) => row.agentId);
+    expect(attributed.agentId).toBe('bid-writing');
+    // 未归属会话的行也要能被筛出来，而不是悄悄消失。
+    const orphans = await queryAudit(null, { limit: 20, agent: '__unattributed__' }) as any;
+    expect(orphans.rows).toHaveLength(20);
+    expect(orphans.rows.every((row: any) => row.agentId === undefined)).toBe(true);
+  });
+
+  it('keeps a usable page when the session library cannot be read', async () => {
+    const { queryAudit } = await runtimeWithAudit({ profileBindingsThrows: true });
+    const page = await queryAudit(null, { limit: 100 }) as any;
+    expect(page.rows).toHaveLength(100);
+    expect(page.facets.agents.map((option: { value: string }) => option.value)).toEqual(['__unattributed__']);
+    const filtered = await queryAudit(null, { limit: 100, agent: 'bid-writing' }) as any;
+    expect(filtered.rows).toHaveLength(0);
+    expect(filtered.total).toBe(0);
+  });
+
+  it('still returns the full array when no paging parameter is sent', async () => {
+    const { queryAudit } = await runtimeWithAudit();
+    const all = await queryAudit(null, {}) as unknown[];
+    expect(Array.isArray(all)).toBe(true);
+    expect(all).toHaveLength(TOTAL);
+    // 导出用的完整数组不带派生字段。
+    expect(all[0]).not.toHaveProperty('agentId');
+
+    const byResource = await queryAudit(null, { resource: 'docs/文件-1.md' }) as unknown[];
+    expect(Array.isArray(byResource)).toBe(true);
+  });
+});

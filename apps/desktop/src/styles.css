@@ -159,6 +159,8 @@ html, body { margin: 0; height: 100%; overflow-x: hidden; }
 .audit-filter { min-width: 130px; }
 .audit-card { padding: var(--spacing-md) var(--spacing-lg); }
 .audit-card-table { padding: 0; }
+/* 表格视图同样要能断行：动作名与会话 id 可能是没有断点的长串，不能把表格撑出横向滚动。 */
+.audit-card-table th, .audit-card-table td { overflow-wrap: anywhere; word-break: break-word; }
 .audit-denied { color: var(--color-risk); }
 .audit-executed { color: var(--color-ok); }
 table.tbl { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); }

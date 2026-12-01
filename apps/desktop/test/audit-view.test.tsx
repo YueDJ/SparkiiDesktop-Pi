@@ -177,3 +177,63 @@ describe('AuditView', () => {
     expect(jsonl).not.toContain('agentId');
   });
 });
+
+describe('AuditView — 真机回归（溢出 / 智能体维度 / 分页兜底）', () => {
+  it('never renders a full array as one page', async () => {
+    // 真机复现：主进程返回了整表数组而不是一页。渲染层必须只挂首页并说明。
+    const rows = longRows(5000);
+    const api = { queryAudit: vi.fn(async () => rows) } as any;
+    render(<AuditView api={api} />);
+    await screen.findByText(/完整记录集（5000 条）/);
+    expect(document.querySelectorAll('.ui-audit-item').length).toBe(AUDIT_PAGE_SIZE);
+    expect(screen.queryByText('加载更多')).toBeNull();
+  });
+
+  it('keeps the agent filter usable and explains when attribution is unavailable', async () => {
+    // 真机复现：会话库读不到 / 审计行的 sessionId 对不上会话 → 只能按「全部」或「未归属会话」筛。
+    const rows = longRows(4);
+    const api = {
+      queryAudit: vi.fn(async (filter: AuditQueryFilter) => buildAuditPage(rows, filter, { attributionAvailable: false })),
+    } as any;
+    render(<AuditView api={api} />);
+    await screen.findAllByText('tool.read');
+    const agentFilter = screen.getByLabelText('智能体') as HTMLButtonElement;
+    expect(agentFilter.disabled).toBe(false);
+    expect(agentFilter.textContent).toContain('全部智能体（暂不可用）');
+    fireEvent.click(agentFilter);
+    expect(screen.getByRole('menuitem', { name: /未归属会话/ })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: /标书写作/ })).toBeNull();
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(screen.getByText(/会话归属暂不可用/)).toBeTruthy();
+  });
+
+  it('folds the long JSON detail instead of blowing out the row width', async () => {
+    const longJson = `{"sessionId":"s-a","path":"C:/${'a'.repeat(3000)}"}`;
+    const api = pagedApi([{ id: 'e1', ts: 10, actor: 'local-user', action: 'workspace-file.read', sessionId: 's-a', payloadSummary: longJson }]);
+    render(<AuditView api={api} />);
+    await screen.findByText('workspace-file.read');
+    const detail = document.querySelector('.ui-audit-detail') as HTMLElement;
+    expect(detail).toBeTruthy();
+    expect(detail.textContent).toBe(longJson);
+    // 默认折起，点开展示全部。
+    expect(detail.className).not.toContain('is-expanded');
+    fireEvent.click(screen.getByText('展开详情'));
+    expect(document.querySelector('.ui-audit-detail')!.className).toContain('is-expanded');
+    fireEvent.click(screen.getByText('收起详情'));
+    expect(document.querySelector('.ui-audit-detail')!.className).not.toContain('is-expanded');
+  });
+
+  it('caps the event type menu at the most frequent options', async () => {
+    const rows: AuditQueryRow[] = Array.from({ length: 40 }, (_, i) => ({
+      id: `e-${i}`,
+      ts: 1000 - i,
+      actor: 'local-user',
+      action: `${String.fromCharCode(97 + (i % 20))}.event`,
+      sessionId: 's-a',
+    }));
+    const api = pagedApi(rows);
+    render(<AuditView api={api} />);
+    await screen.findByText('已显示 40 / 40 条');
+    expect(screen.getByText(/事件类型下拉只列出现次数最多的 12 个（共 20 个）/)).toBeTruthy();
+  });
+});

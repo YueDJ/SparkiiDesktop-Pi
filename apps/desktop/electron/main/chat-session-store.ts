@@ -222,6 +222,22 @@ export class ChatSessionStore {
     return row ? this.safeRecord(row) : undefined;
   }
 
+  /**
+   * 主进程内部用：`会话 id → agent(profileId)` 的**原始**映射，用来把审计行归属到智能体。
+   *
+   * 为什么不复用 `list()`：`list()` 返回的是**脱敏后**的 id（隐私删除会登记模式，
+   * `safeRecord` 把 id 换成标记），而审计行里的 `session_id` 是写入当时的原值、由
+   * 审计库自己的登记表脱敏——两套登记表各自为政，用 `list()` 的 id 去 join 审计行
+   * 在真机上一条也对不上（审计页智能体下拉因此整个不渲染）。这里直接读原始列，
+   * 保证 join 的两端同源；返回的原始 id 只在主进程内做归属计算，绝不回传渲染层
+   * （渲染层拿到的是 agentId / 展示名），也不参与任何隐私脱敏断言之外的输出。
+   */
+  profileBindings(): Array<{ id: string; profileId: string }> {
+    const rows = this.db.prepare('SELECT id, profile_id AS profileId FROM chat_sessions').all() as Array<{ id: string; profileId: string }>;
+    return rows.filter((row) => typeof row.id === 'string' && row.id.length > 0
+      && typeof row.profileId === 'string' && row.profileId.length > 0);
+  }
+
   update(id: string, patch: Partial<Pick<ChatSessionRecord, 'kind' | 'currentStep' | 'model' | 'thinkingLevel' | 'workspaceKind' | 'workspacePath' | 'piSessionFile' | 'inputs' | 'pinned' | 'archived' | 'sortOrder' | 'titleLockedByUser' | 'permissionMode'>>): ChatSessionRecord | undefined {
     const cur = this.rawRow(id) ?? this.rawRow(this.redact(id));
     if (!cur) return undefined;

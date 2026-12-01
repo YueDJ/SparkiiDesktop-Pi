@@ -3915,12 +3915,14 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const rows = await rt.audit.query(auditStoreFilter(filter)) as AuditQueryRow[];
     if (filter.limit === undefined && filter.cursor === undefined) return rows;
     // 审计表里没有 agent 列（不改表结构）：按 sessionId → 会话 profileId 临时解析。
+    // 必须用**原始** id（`profileBindings`），不能用会脱敏的 `list()`：审计行的
+    // sessionId 是审计库自己脱敏的原值，两套登记表不一致，真机上一条都 join 不上。
     // 会话库读不到时只是缺智能体维度，绝不因此让审计页整体失败。
     const agentsBySession = new Map<string, { id: string; name: string }>();
     try {
-      for (const session of rt.chatSessions.list()) {
-        const name = rt.profiles.get(session.profileId)?.profile.manifest.displayName ?? session.profileId;
-        agentsBySession.set(session.id, { id: session.profileId, name });
+      for (const binding of rt.chatSessions.profileBindings()) {
+        const name = rt.profiles.get(binding.profileId)?.profile.manifest.displayName ?? binding.profileId;
+        agentsBySession.set(binding.id, { id: binding.profileId, name });
       }
     } catch {
       agentsBySession.clear();
@@ -3929,7 +3931,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       const owner = row.sessionId ? agentsBySession.get(row.sessionId) : undefined;
       return owner ? { ...row, agentId: owner.id, agentName: owner.name } : row;
     });
-    return buildAuditPage(withAgents, filter);
+    return buildAuditPage(withAgents, filter, { attributionAvailable: agentsBySession.size > 0 });
   });
   ipcMain.handle('sparkii:getSettings', async () => {
     const settings = await loadSettings(rt.dataDir);

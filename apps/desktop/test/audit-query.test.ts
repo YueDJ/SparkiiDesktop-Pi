@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   AUDIT_PAGE_SIZE,
+  FACET_MENU_LIMIT,
+  UNATTRIBUTED_AGENT,
   auditEventType,
   auditFacets,
   auditStoreFilter,
@@ -10,6 +12,7 @@ import {
   filterAuditRows,
   normalizeAuditResponse,
   paginateAuditRows,
+  takeFacetOptions,
   type AuditQueryRow,
 } from '../src/audit/audit-query.js';
 
@@ -125,7 +128,8 @@ describe('audit query — 游标分页', () => {
     expect(page.total).toBe(2);
     expect(page.rows.map((row) => row.id)).toEqual(['2']);
     expect(page.hasMore).toBe(true);
-    expect(page.facets.agents.map((option) => `${option.value}:${option.count}`)).toEqual(['a:1', 'b:2']);
+    // 按出现次数降序：「未归属会话」桶垫底。
+    expect(page.facets.agents.map((option) => `${option.value}:${option.count}`)).toEqual(['b:2', 'a:1']);
     expect(auditFacets(all).results).toEqual([
       { value: 'all', label: '全部结果', count: 3 },
       { value: 'executed', label: '已执行', count: 1 },
@@ -145,7 +149,9 @@ describe('audit query — 响应归一化', () => {
     expect(view.hasMore).toBe(false);
     expect(view.nextCursor).toBeNull();
     expect(view.total).toBe(1);
-    expect(view.facets.agents).toEqual([]);
+    // 旧数组响应没有归属信息：只剩「未归属会话」桶，渲染层据此提示「无法按智能体筛选」。
+    expect(view.facets.agents.map((option) => option.value)).toEqual(['__unattributed__']);
+    expect(view.attributionAvailable).toBe(false);
   });
 
   it('分页响应原样透出，非对象 / 空值一律当空集合', () => {
@@ -153,5 +159,62 @@ describe('audit query — 响应归一化', () => {
     expect(normalizeAuditResponse(page).rows.length).toBe(1);
     expect(normalizeAuditResponse(null).rows).toEqual([]);
     expect(normalizeAuditResponse(undefined).total).toBe(0);
+  });
+});
+
+describe('audit query — 真机回归（全量数组 / 分面规模 / 未归属会话）', () => {
+  function realRows(count: number): AuditQueryRow[] {
+    return Array.from({ length: count }, (_, i) => ({
+      id: `evt-${String(i).padStart(6, '0')}`,
+      ts: 1_700_000_000_000 - i,
+      actor: 'local-user',
+      action: i % 2 === 0 ? 'workspace-file.read' : `type-${i % 40}.event`,
+      decision: i % 3 === 0 ? 'denied' : undefined,
+      agentId: i % 10 === 0 ? 'bid-writing' : undefined,
+      agentName: i % 10 === 0 ? '标书写作' : undefined,
+    }));
+  }
+
+  it('分页请求拿到完整数组时只保留首页并打上 pagingUnsupported', () => {
+    const all = realRows(59_166);
+    const view = normalizeAuditResponse(all, { limit: 100 }, { paged: true });
+    expect(view.rows).toHaveLength(100);
+    expect(view.total).toBe(59_166);
+    expect(view.hasMore).toBe(false);
+    expect(view.nextCursor).toBeNull();
+    expect(view.pagingUnsupported).toBe(true);
+  });
+
+  it('分页响应里即使塞了整表，渲染层也只取 limit 行', () => {
+    const all = realRows(1000);
+    const page = buildAuditPage(all, { limit: 100 });
+    const view = normalizeAuditResponse({ ...page, rows: all }, { limit: 100 }, { paged: true });
+    expect(view.rows).toHaveLength(100);
+    expect(view.pagingUnsupported).toBeUndefined();
+  });
+
+  it('事件类型分面按次数降序，下拉只取前 N 个且保留当前选中项', () => {
+    const rows = realRows(200);
+    const facets = auditFacets(rows);
+    expect(facets.eventTypes[0]).toEqual({ value: 'workspace-file', label: 'workspace-file', count: 100 });
+    expect(facets.eventTypes.length).toBeGreaterThan(FACET_MENU_LIMIT);
+    const top = takeFacetOptions(facets.eventTypes);
+    expect(top.options).toHaveLength(FACET_MENU_LIMIT);
+    expect(top.hidden).toBe(facets.eventTypes.length - FACET_MENU_LIMIT);
+
+    const last = facets.eventTypes[facets.eventTypes.length - 1];
+    const kept = takeFacetOptions(facets.eventTypes, FACET_MENU_LIMIT, last.value);
+    expect(kept.options.at(-1)!.value).toBe(last.value);
+    expect(kept.options).toHaveLength(FACET_MENU_LIMIT + 1);
+  });
+
+  it('未归属会话桶可筛选，且归属可用性单独标记', () => {
+    const rows = realRows(20);
+    const facets = auditFacets(rows);
+    expect(facets.agents.map((option) => option.value)).toEqual(['bid-writing', '__unattributed__']);
+    expect(filterAuditRows(rows, { agent: UNATTRIBUTED_AGENT })).toHaveLength(18);
+    expect(filterAuditRows(rows, { agent: 'bid-writing' })).toHaveLength(2);
+    expect(buildAuditPage(rows, { limit: 10 }).attributionAvailable).toBe(true);
+    expect(buildAuditPage(rows, { limit: 10 }, { attributionAvailable: false }).attributionAvailable).toBe(false);
   });
 });
