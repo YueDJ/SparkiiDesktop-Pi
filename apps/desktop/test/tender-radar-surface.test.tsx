@@ -127,7 +127,9 @@ describe('Tender Radar surface', () => {
     expect(store.snapshot().manual).toEqual([]);
     expect(store.snapshot().shared).toHaveLength(1);
     expect(sealed).toEqual(['王主任', '13800138000']);
-    await screen.findByText('已共享给团队：demo-tender-002');
+    const toast = await screen.findByText(/已共享给团队/);
+    // The tender id is an internal handle; the notice must not leak it to the user.
+    expect(toast.textContent).toBe('已共享给团队，可在团队列表查看');
   });
   it('falls back to polling after an SSE subscription failure', async () => {
     const transport = new TenderRadarMockTransport();

@@ -574,7 +574,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       await storeRef.current.archiveShared(item, result.tenderId);
       const local = storeRef.current.snapshot();
       setNotes(local.overlays);
-      setItems((current) => current.filter((entry) => entry.id !== item.id)); clearSelected(); setModal(null); setView('list'); setFilters({ ...DEFAULT_FILTERS, scope: 'team' }); setNotice(`已共享给团队：${result.tenderId}`); void load();
+      setItems((current) => current.filter((entry) => entry.id !== item.id)); clearSelected(); setModal(null); setView('list'); setFilters({ ...DEFAULT_FILTERS, scope: 'team' }); setNotice('已共享给团队，可在团队列表查看'); void load();
       return true;
     } catch (reason) { setDetailError(messageOf(reason)); return false; } finally { setBusy(false); }
   };
