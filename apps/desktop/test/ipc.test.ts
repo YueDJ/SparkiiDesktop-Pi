@@ -1587,6 +1587,50 @@ describe('ipc provider handlers', () => {
     expect(headers?.Authorization).toBe('Bearer sk-override');
   });
 
+  // item 15：设置页的「测试连接」打的是当前表单值。未保存的地址必须能探，
+  // Key 留空时回退到已保存的 Key；不传第三个参数时行为与之前一致。
+  it('listModels probes an unsaved form base URL and falls back to the stored key', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    await writeFile(
+      join(dataDir, 'settings.json'),
+      JSON.stringify({
+        activeProviderId: 'ollama',
+        providers: [
+          { id: 'ollama', name: '本地 Ollama', baseUrl: 'http://127.0.0.1:11434/v1', api: 'openai-completions' },
+        ],
+      }),
+      'utf8',
+    );
+    const client = { send: async () => ({ success: true }) };
+    const rt = await makeRuntime({ dataDir, piAgentDir, client });
+    (rt as unknown as { keyFor: (p: string) => Promise<string | null> }).keyFor = async () => 'sk-stored';
+
+    let url: string | undefined;
+    let headers: Record<string, string> | undefined;
+    const fetchMock = vi.fn(async (target: string, init?: RequestInit) => {
+      url = target;
+      headers = (init?.headers ?? {}) as Record<string, string>;
+      return { status: 200, ok: true, text: async () => JSON.stringify({ data: [{ id: 'm2' }] }) } as Response;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const handlers = await registeredHandlers();
+    const listModels = handlers.get('sparkii:listModels');
+    const result = (await listModels!(null, 'ollama', null, {
+      baseUrl: 'http://10.1.2.3:9000/v1',
+      api: 'openai-completions',
+    })) as { ok: boolean; models?: string[] };
+
+    expect(result.ok).toBe(true);
+    expect(result.models).toEqual(['m2']);
+    // 地址取表单值（未保存），Key 取已保存的
+    expect(url).toBe('http://10.1.2.3:9000/v1/models');
+    expect(headers?.Authorization).toBe('Bearer sk-stored');
+  });
+
   it('promptSession routes to settings active provider and default model when the session has no model', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
     dirs.push(dataDir);

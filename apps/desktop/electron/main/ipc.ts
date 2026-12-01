@@ -51,7 +51,7 @@ import {
   shouldAbortGeneration,
   type GroundingTurn,
 } from './rag-grounding.js';
-import { buildProviderList, findReservedProviderConflict, isReservedKnowledgeProviderId } from './provider-catalog.js';
+import { buildProviderList, findReservedProviderConflict, isReservedKnowledgeProviderId, type ProviderApi } from './provider-catalog.js';
 import { allocateAutoWorkspace, assertAgentId, ensureWorkspaceDir } from './workspace.js';
 import { relocateWorkspace, type RelocateResult } from './workspace-relocation.js';
 import { buildAgentSaddle } from './saddle.js';
@@ -1278,11 +1278,27 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     if (key) await client.send({ type: 'set_api_key', provider: providerId, apiKey: key });
   }
 
-  async function providerProbeTarget(providerId: string, apiKeyOverride?: string | null) {
+  /**
+   * 探测目标。第三个参数是**可选**的临时配置覆盖：设置页的「测试连接/拉模型」
+   * 要打用户刚填、还没保存的地址，否则新地址永远是 fetch failed。
+   * 不传时行为与之前完全一致（自定义服务商读 settings，内置读运行时目录）。
+   */
+  async function providerProbeTarget(
+    providerId: string,
+    apiKeyOverride?: string | null,
+    override?: { baseUrl?: string; api?: ProviderApi },
+  ) {
     const settings = await loadSettings(rt.dataDir);
     const custom = (settings.providers ?? []).find((p) => p.id === providerId);
     const apiKey = apiKeyOverride ?? (await rt.keyFor(providerId));
-    if (custom) return { baseUrl: custom.baseUrl, api: custom.api, apiKey };
+    const baseUrlOverride = typeof override?.baseUrl === 'string' && override.baseUrl.trim()
+      ? override.baseUrl.trim()
+      : undefined;
+    const apiOverride: ProviderApi | undefined =
+      override?.api === 'openai-completions' || override?.api === 'anthropic-messages' ? override.api : undefined;
+    if (custom) return { baseUrl: baseUrlOverride ?? custom.baseUrl, api: apiOverride ?? custom.api, apiKey };
+    // 还没保存过的自定义服务商：只有带上了表单地址才能探。
+    if (baseUrlOverride) return { baseUrl: baseUrlOverride, api: apiOverride, apiKey };
     const runtimeProviders = await withProbeSlot(async (client) => {
       const resp = await client.send({ type: 'list_providers' });
       if (!resp.success) throw new Error(resp.error ?? 'list_providers failed');
@@ -1290,7 +1306,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     });
     const base = runtimeProviders.find((p) => p.id === providerId);
     if (!base) throw new Error(`unknown provider ${providerId}`);
-    return { baseUrl: base.baseUrl, api: undefined, apiKey };
+    return { baseUrl: base.baseUrl, api: apiOverride, apiKey };
   }
 
 // 模型能力表：只登记有依据的事实，来源是 Pi 自己的模型目录
@@ -4053,9 +4069,9 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       return { ok: false, error: (e as Error).message };
     }
   });
-  ipcMain.handle('sparkii:listModels', async (_e, providerId: string, apiKey?: string | null) => {
+  ipcMain.handle('sparkii:listModels', async (_e, providerId: string, apiKey?: string | null, override?: { baseUrl?: string; api?: ProviderApi }) => {
     try {
-      const target = await providerProbeTarget(providerId, apiKey);
+      const target = await providerProbeTarget(providerId, apiKey, override);
       const result = await probeProviderModels({ providerId, ...target });
       return {
         ok: result.ok,
@@ -4068,9 +4084,9 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       return { ok: false, error: (e as Error).message };
     }
   });
-  ipcMain.handle('sparkii:testConnection', async (_e, providerId: string, apiKey?: string | null) => {
+  ipcMain.handle('sparkii:testConnection', async (_e, providerId: string, apiKey?: string | null, override?: { baseUrl?: string; api?: ProviderApi }) => {
     try {
-      const target = await providerProbeTarget(providerId, apiKey);
+      const target = await providerProbeTarget(providerId, apiKey, override);
       const result = await probeProviderModels({ providerId, ...target });
       return {
         ok: result.ok,

@@ -1,10 +1,11 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import type { AgentSurfaceProps, CustomSessionEntry, SessionEntry } from '../../../src/surface/contract.js';
 import { extractWorkflowResult } from '../../../src/surface/normalize.js';
 import type { EvaluationSnapshot, JoinedLine } from '../engine/types.js';
 import { sanitizeFindings, type Finding } from './findings.js';
 import { analysisProgress, hasReviewOutput } from './progress.js';
 import { bytesToBase64, documentFromHtml, reportExportPath, reportHtml } from './report-docx.js';
+import { ExportFeedbackLine, useExportFeedback } from '../../../src/surface/export-feedback.js';
 import { procurementSessionTitle } from './title.js';
 
 export type UiPage = 'pack' | 'run' | 'review';
@@ -185,6 +186,7 @@ function PlanTable({ lines, snap }: { lines: JoinedLine[]; snap: EvaluationSnaps
 
 export function Workbench({
   session,
+  sessionId,
   actions,
   title: sessionTitle,
   page,
@@ -197,6 +199,15 @@ export function Workbench({
   onBackToAnalyze: () => void;
   onEnterReview: () => void;
 }) {
+  const exportFeedback = useExportFeedback('财务采购审核');
+  const dismissExport = exportFeedback.dismiss;
+  const exportSession = useRef(sessionId ?? null);
+  // 切会话/切页面时把上一份「已导出 / 导出失败」清掉，不让旧结果看起来像这次的。
+  useEffect(() => {
+    if (exportSession.current === (sessionId ?? null)) return;
+    exportSession.current = sessionId ?? null;
+    dismissExport();
+  }, [sessionId, dismissExport]);
   const snap = useMemo(() => evaluationFromEntries(session.entries), [session.entries]);
   const findings = useMemo(
     () => sanitizeFindings(extractWorkflowResult(session.entries).review, snap),
@@ -236,16 +247,17 @@ export function Workbench({
 
   const exportReport = () => {
     if (!review || blocking) return;
-    void (async () => {
+    // 与合同审核共用同一套 busy/success/error：失败不再静默（原先 async IIFE 无 try）。
+    void exportFeedback.run(async () => {
       const html = reportHtml(findings, states);
       const bytes = await documentFromHtml(title, html);
-      actions.requestExport({
+      await actions.requestExport({
         title,
         format: 'docx',
         content: bytesToBase64(bytes),
         path: reportExportPath(session.meta.workspacePath, title),
       });
-    })();
+    }, `已导出 ${title}.docx`);
   };
 
   const stepNo = review ? 3 : 2;
@@ -337,8 +349,11 @@ export function Workbench({
               <div className="gate-actions">
                 <button className="btn" type="button" onClick={onBackToAnalyze}>返回分析</button>
                 <button className="btn" type="button" disabled={blocking} onClick={mergeReport}>写入意见</button>
-                <button className="btn primary" type="button" disabled={blocking} onClick={exportReport}>导出</button>
+                <button className="btn primary" type="button" disabled={blocking || exportFeedback.busy} onClick={exportReport}>
+                  {exportFeedback.busy ? '导出中…' : '导出'}
+                </button>
               </div>
+              <ExportFeedbackLine feedback={exportFeedback} testId="procurement-export-feedback" />
             </div>
           ) : (
             <div className="gate">

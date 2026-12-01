@@ -60,7 +60,11 @@ export interface AgentSurfaceActions {
   focusSession?(id: string): void;
   startWorkflow(payload: Record<string, unknown>): void | Promise<{ sessionId?: string }>;
   review(action: string, payload: Record<string, unknown>): void;
-  requestExport(payload?: Record<string, unknown>): void;
+  /**
+   * 请求导出。宿主在失败时必须 reject（而不是静默吞掉），surface 才能把
+   * busy/success/error 三态摆给用户。返回 void 的老实现仍然合法。
+   */
+  requestExport(payload?: Record<string, unknown>): void | Promise<void>;
   /** 平台文件对话框；返回用户选择的文件路径（取消时无 path）。 */
   chooseDocument(opts?: { extensions?: string[] }): Promise<{ path?: string }>;
   /**

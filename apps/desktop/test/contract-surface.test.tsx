@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
+import { ErrorProvider, createMemoryErrorStore } from '@sparkii/ui';
 import { ContractSurface, ContractAgentSurface } from '../agents/contract-review/surface/index.js';
 import { extractWorkflowResult, normalizeSessionEntries } from '../src/surface/normalize.js';
 
@@ -1013,6 +1014,49 @@ describe('ContractAgentSurface', () => {
     })));
     expect(onRequestExport.mock.calls[0][0].path).not.toMatch(/ws-draft/);
     delete (window as any).sparkii;
+  });
+
+  it('reports an export failure inline, keeps the button usable and offers retry', async () => {
+    // 之前这里只有一个 `.catch(() => {})`：失败时用户看不到任何东西。
+    const onRequestExport = vi.fn().mockRejectedValue(new Error('EACCES: permission denied'));
+    const entries = normalizeSessionEntries([
+      { type: 'custom', id: 'c1', customType: 'workflow_step_end', data: { stepId: 'review', status: 'completed', output: { riskFindings: [{ id: 'r1', title: '付款周期过长', level: 'high' }] } } },
+      { type: 'custom', id: 'c2', customType: 'workflow_step_end', data: { stepId: 'report', status: 'completed', output: { title: '合同审核报告', sections: [{ heading: '结论', body: '关注' }] } } },
+      { type: 'custom', id: 'c3', customType: 'workflow_state', data: { stepId: 'report', action: 'report_merged' } },
+    ]);
+    render(
+      // 带上真的 ErrorProvider：导出失败要同时进报错中心，不只留在行内。
+      <ErrorProvider store={createMemoryErrorStore()}>
+        <ContractAgentSurface
+          agent={agent}
+          sessionId="s-hist"
+          mode="history"
+          session={{
+            entries,
+            streaming: false,
+            status: 'done',
+            result: extractWorkflowResult(entries),
+            meta: { currentStep: 'report', workspacePath: 'C:/docs/Sparkii/workspaces/contract-review/ws-hist', workspaceKind: 'auto' },
+          }}
+          actions={{ ...makeActions(), requestExport: onRequestExport }}
+        />
+      </ErrorProvider>,
+    );
+
+    fireEvent.click(screen.getByText('导出报告'));
+    const alert = await screen.findByTestId('contract-export-feedback');
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(alert.textContent).toContain('导出失败：EACCES: permission denied');
+    // 错误中心也留一条（source = 合同审核智能体）
+    expect((await screen.findAllByText('导出失败：EACCES: permission denied')).length).toBeGreaterThan(1);
+
+    // 按钮恢复可点（busy 不会卡死），且能通过「重试」重跑同一个导出
+    const button = screen.getByText('导出报告') as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    onRequestExport.mockResolvedValueOnce(undefined);
+    fireEvent.click(screen.getByText('重试'));
+    await waitFor(() => expect(onRequestExport).toHaveBeenCalledTimes(2));
+    expect((await screen.findByTestId('contract-export-feedback')).textContent).toContain('已导出 合同审核报告.docx');
   });
 
   it('lists report risks by level with clause and position', () => {

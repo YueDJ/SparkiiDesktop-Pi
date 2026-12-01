@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Button,
   SelectMenu,
@@ -30,11 +30,13 @@ import { SettingsAppearancePane } from './SettingsAppearancePane.js';
 import { SettingsExternalServicesPane } from './SettingsExternalServicesPane.js';
 import { COMPANY_NAME, PRODUCT_NAME, RELEASE_CHANNEL } from '../branding.js';
 import { SettingsUpdatePane } from './SettingsUpdatePane.js';
+import { redactSecret } from '../surface/export-feedback.js';
 import type {
   KnowledgeBackendId,
   KnowledgeProbeOverride,
   KnowledgeProbeResult,
   KnowledgeSettingsPartial,
+  ProviderProbeOverrideInput,
   SparkiiApi,
 } from '../../electron/preload/api-types.js';
 
@@ -73,8 +75,8 @@ export interface SettingsApi {
   listAgents?(): Promise<Array<{ id: string; name: string; displayName?: string; knowledge?: { enabled?: boolean } }>>;
   getApiKey?(provider: string): Promise<string | null>;
   listProviders?(): Promise<ProviderEntry[]>;
-  listModels?(provider: string, apiKey?: string | null): Promise<{ ok: boolean; models?: string[]; httpStatus?: number; reason?: string; error?: string }>;
-  testConnection?(provider: string, apiKey?: string | null): Promise<{ ok: boolean; latencyMs?: number; httpStatus?: number; reason?: string; error?: string }>;
+  listModels?(provider: string, apiKey?: string | null, override?: ProviderProbeOverrideInput): Promise<{ ok: boolean; models?: string[]; httpStatus?: number; reason?: string; error?: string }>;
+  testConnection?(provider: string, apiKey?: string | null, override?: ProviderProbeOverrideInput): Promise<{ ok: boolean; latencyMs?: number; httpStatus?: number; reason?: string; error?: string }>;
   queryAudit?(filter: object): Promise<unknown[]>;
   diagnostics?(): Promise<{ logs: string }>;
   listUserSkills?: SkillsPaneApi['listUserSkills'];
@@ -222,6 +224,17 @@ function probeError(r: { reason?: string; error?: string }): string {
   return r.error ?? '连接失败';
 }
 
+/**
+ * IPC reject（路由没注册、主进程抛异常）和「服务商回了错」是两件事：
+ * 前者以前根本没人接，于是按钮永远转不停。这里把异常也转成同样可读的原因，
+ * 顺手把可能混进来的凭据片段脱敏。
+ */
+function probeFailureText(error: unknown): string {
+  const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  const text = redactSecret(raw).trim();
+  return text || '无法连接到主进程，请重试';
+}
+
 export function SettingsView(props: SettingsViewProps) {
   const { api, onExportAudit } = props;
   const { reportError } = useErrors();
@@ -237,6 +250,10 @@ export function SettingsView(props: SettingsViewProps) {
   const [connStatus, setConnStatus] = useState<ConnStatus>({ cls: '', text: '未测试' });
   const [fetching, setFetching] = useState(false);
   const [testing, setTesting] = useState(false);
+  // 拉模型 / 测试连接共用一个代际计数器：切服务商就作废在飞的旧请求，
+  // 否则旧响应回来会把新服务商的状态盖掉。
+  const probeGen = useRef(0);
+  const [probeErrorText, setProbeErrorText] = useState('');
   const [runtime, setRuntime] = useState<RuntimeState>(DEFAULT_RUNTIME);
   const [runtimeSaved, setRuntimeSaved] = useState<RuntimeState>(DEFAULT_RUNTIME);
   const [runtimeDirty, setRuntimeDirty] = useState(false);
@@ -305,6 +322,11 @@ export function SettingsView(props: SettingsViewProps) {
 
   const switchProvider = (id: string) => {
     const next = entries.find((e) => e.id === id);
+    // 旧一代的拉取/测试还在飞：直接作废，连按钮忙态一起清掉。
+    probeGen.current += 1;
+    setFetching(false);
+    setTesting(false);
+    setProbeErrorText('');
     setLlm((prev) => ({
       ...prev,
       providerId: id,
@@ -321,37 +343,83 @@ export function SettingsView(props: SettingsViewProps) {
       .catch(() => setLlm((prev) => (prev.providerId === id ? { ...prev, apiKey: '' } : prev)));
   };
 
+  /**
+   * 测试与拉模型都打**当前表单值**：地址、API 类型、Key 都取本页输入，
+   * 这样「新填了地址/Key 但还没保存」也能测。Key 为空时传 null，
+   * 由主进程回退到已保存的 Key（不会把 Keyring 里的内容读到 renderer）。
+   */
+  const probeTarget = () => {
+    const apiKey = llm.apiKey.trim();
+    const override = active?.kind === 'custom' && llm.customBaseUrl.trim()
+      ? { baseUrl: llm.customBaseUrl.trim(), api: llm.customApi }
+      : undefined;
+    return { providerId: llm.providerId, apiKey: apiKey || null, override };
+  };
+
   const fetchModels = async () => {
     if (!api?.listModels) { setInfo('IPC 未连接，无法拉取模型'); reportError('IPC 未连接，无法拉取模型', { source: '系统设置' }); return; }
+    const gen = ++probeGen.current;
+    const target = probeTarget();
     setFetching(true);
+    setProbeErrorText('');
     setModels([]);
     setConnStatus({ cls: '', text: '未测试' });
-    const r = await api.listModels(llm.providerId, llm.apiKey);
-    if (r.ok && r.models) {
-      setModels(r.models);
-      setInfo(`已联网拉取 ${r.models.length} 个模型`);
-    } else {
+    try {
+      const r = await api.listModels(target.providerId, target.apiKey, target.override);
+      if (gen !== probeGen.current) return;
+      if (r.ok && r.models) {
+        setModels(r.models);
+        setInfo(`已联网拉取 ${r.models.length} 个模型`);
+      } else {
+        const reason = probeError(r);
+        setModels([]);
+        setInfo(`拉取失败：${reason}`);
+        setProbeErrorText(`拉取失败：${reason}`);
+        reportError(`拉取失败：${reason}`, { source: '系统设置' });
+      }
+    } catch (e) {
+      if (gen !== probeGen.current) return;
+      const reason = probeFailureText(e);
       setModels([]);
-      setInfo(`拉取失败：${probeError(r)}`);
-      reportError(`拉取失败：${probeError(r)}`, { source: '系统设置' });
+      setInfo(`拉取失败：${reason}`);
+      setProbeErrorText(`拉取失败：${reason}`);
+      reportError(`拉取失败：${reason}`, { source: '系统设置' });
+    } finally {
+      // 只有当代请求才复位忙态；旧一代早就被 switchProvider 清过了。
+      if (gen === probeGen.current) setFetching(false);
     }
-    setFetching(false);
   };
 
   const testConnection = async () => {
     if (!api?.testConnection) { setInfo('IPC 未连接，无法测试'); reportError('IPC 未连接，无法测试', { source: '系统设置' }); return; }
+    const gen = ++probeGen.current;
+    const target = probeTarget();
     setTesting(true);
+    setProbeErrorText('');
     setConnStatus({ cls: 'wait', text: '连接中…' });
-    const r = await api.testConnection(llm.providerId, llm.apiKey);
-    if (r.ok) {
-      setConnStatus({ cls: 'ok', text: `已连接 · ${r.latencyMs ?? 0}ms` });
-      setInfo('测试完成：端点可达，Key 有效');
-    } else {
-      setConnStatus({ cls: 'fail', text: probeError(r) });
+    try {
+      const r = await api.testConnection(target.providerId, target.apiKey, target.override);
+      if (gen !== probeGen.current) return;
+      if (r.ok) {
+        setConnStatus({ cls: 'ok', text: `已连接 · ${r.latencyMs ?? 0}ms` });
+        setInfo('测试完成：端点可达，Key 有效');
+      } else {
+        const reason = probeError(r);
+        setConnStatus({ cls: 'fail', text: reason });
+        setInfo('测试失败');
+        setProbeErrorText(reason);
+        reportError(reason, { source: '系统设置' });
+      }
+    } catch (e) {
+      if (gen !== probeGen.current) return;
+      const reason = probeFailureText(e);
+      setConnStatus({ cls: 'fail', text: reason });
       setInfo('测试失败');
-      reportError(probeError(r), { source: '系统设置' });
+      setProbeErrorText(reason);
+      reportError(reason, { source: '系统设置' });
+    } finally {
+      if (gen === probeGen.current) setTesting(false);
     }
-    setTesting(false);
   };
 
   const saveLlm = async () => {
@@ -565,6 +633,16 @@ export function SettingsView(props: SettingsViewProps) {
               </div>
               <span className={`settings-conn settings-conn-${connStatus.cls || 'muted'}`}>{connStatus.text}</span>
             </div>
+            {/* 说明清楚：测的是本页填写值，不是磁盘上那份旧配置。 */}
+            <p className="ui-muted" data-testid="probe-target-note">
+              {active?.kind === 'custom'
+                ? '测试与拉取按本页的接口地址、API类型与 Key 发起（改完未保存也能测）；'
+                : '测试与拉取按本页的 Key 与当前服务商发起；'}
+              {llm.apiKey.trim() ? 'Key 取自上方的输入框。' : 'Key 留空时使用已保存的 Key。'}
+            </p>
+            {probeErrorText ? (
+              <p className="settings-probe-error" role="alert" data-testid="probe-error">{probeErrorText}</p>
+            ) : null}
           </SettingsSection>
 
           <SettingsSection title="模型列表">

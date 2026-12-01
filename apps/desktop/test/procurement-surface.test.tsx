@@ -142,6 +142,48 @@ describe('analyze and review workbench', () => {
     })));
   });
 
+  it('surfaces an export failure inline and keeps the button usable for retry', async () => {
+    const requestExport = vi.fn().mockRejectedValue(new Error('磁盘已满'));
+    const reviewed = {
+      ...session,
+      entries: [
+        ...session.entries,
+        { id: 'e2', kind: 'custom', customType: 'workflow_state', data: { action: 'risk_confirmed', payload: { riskId: 'r1' } } },
+      ],
+      meta: { currentStep: 'report', workspacePath: 'C:/ws/procurement' },
+    };
+    render(<ProcurementSurface sessionId="s1" mode="live" title="" session={reviewed as any} actions={{ review: vi.fn(), requestExport } as any} agent={agent} />);
+    fireEvent.click(screen.getByRole('button', { name: '进入复核' }));
+    fireEvent.click(screen.getByRole('button', { name: '导出' }));
+
+    const alert = await screen.findByTestId('procurement-export-feedback');
+    expect(alert.textContent).toContain('导出失败：磁盘已满');
+    const retry = screen.getByRole('button', { name: '导出' }) as HTMLButtonElement;
+    expect(retry.disabled).toBe(false);
+
+    requestExport.mockResolvedValueOnce(undefined);
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(requestExport).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(/已导出 .*\.docx/)).toBeTruthy();
+  });
+
+  it('confirms a successful export inline instead of staying silent', async () => {
+    const requestExport = vi.fn().mockResolvedValue(undefined);
+    const reviewed = {
+      ...session,
+      entries: [
+        ...session.entries,
+        { id: 'e2', kind: 'custom', customType: 'workflow_state', data: { action: 'risk_confirmed', payload: { riskId: 'r1' } } },
+      ],
+      meta: { currentStep: 'report', workspacePath: 'C:/ws/procurement' },
+    };
+    render(<ProcurementSurface sessionId="s1" mode="live" title="" session={reviewed as any} actions={{ review: vi.fn(), requestExport } as any} agent={agent} />);
+    fireEvent.click(screen.getByRole('button', { name: '进入复核' }));
+    fireEvent.click(screen.getByRole('button', { name: '导出' }));
+    expect((await screen.findByTestId('procurement-export-feedback')).textContent).toContain('已导出');
+    expect(screen.getByRole('button', { name: '导出' })).toBeTruthy();
+  });
+
   it('writes opinion via report_merged when high risk is cleared', () => {
     const review = vi.fn();
     const reviewed = {
@@ -475,5 +517,49 @@ describe('上传处就地拒绝超限文件（F4 / P1-12）', () => {
     expect(screen.queryByText('已上传需求计划')).toBeNull();
     expect((file as unknown as { arrayBuffer: any }).arrayBuffer).not.toHaveBeenCalled();
     expect((file as unknown as { text: any }).text).not.toHaveBeenCalled();
+  });
+});
+
+describe('procurement system-fetch entry points', () => {
+  function renderPack(over: Record<string, unknown> = {}) {
+    return render(<ProcurementSurface
+      sessionId={null} mode="live" title=""
+      session={{ entries: [], streaming: false, status: 'idle', meta: { currentStep: null } }}
+      actions={over as any}
+      agent={{ id: 'procurement-review', name: 'procurement-review', surfaceType: 'workflow' }}
+    />);
+  }
+
+  it('gives every disabled entry a title and an inline reason', () => {
+    renderPack();
+    const plan = screen.getByRole('button', { name: /从 OA 获取/ });
+    expect(plan).toBeDisabled();
+    expect(plan.getAttribute('title')).toContain('未接入企业 OA');
+    expect(screen.getByTestId('source-pending-plan-oa').getAttribute('title')).toContain('需要管理员配置');
+    expect(screen.getByTestId('source-pending-plan-oa').textContent).toContain('请先上传需求计划文件');
+    expect(screen.getByTestId('source-pending-facts').textContent).toContain('库存 / U8 取数尚未接入');
+    expect(screen.getByTestId('source-pending-stock').textContent).toContain('请上传库存导出表');
+    expect(screen.getByTestId('source-pending-u8').textContent).toContain('请上传历史成交导出表');
+    expect(screen.getByTestId('source-pending-transit').textContent).toContain('请上传在途采购导出表');
+    // 四个系统取数按钮本身的 title 也带原因，不是只靠行内小字。
+    expect(screen.getByRole('button', { name: /获取对照数据/ }).getAttribute('title')).toContain('需要管理员配置');
+    expect(screen.getByRole('button', { name: /从库存获取/ }).getAttribute('title')).toContain('库存系统未接入');
+    expect(screen.getByRole('button', { name: /从 U8 获取/ }).getAttribute('title')).toContain('U8 系统未接入');
+    expect(screen.getByRole('button', { name: /获取在途/ }).getAttribute('title')).toContain('OA 在途数据未接入');
+  });
+
+  it('jumps to the external-services settings pane when the host offers it', () => {
+    const openSettings = vi.fn();
+    renderPack({ openSettings, review: vi.fn(), requestExport: vi.fn() });
+    const note = screen.getByTestId('source-pending-plan-oa');
+    const jump = note.querySelector('button');
+    expect(jump?.textContent).toBe('去设置');
+    fireEvent.click(jump!);
+    expect(openSettings).toHaveBeenCalledWith('externalServices');
+  });
+
+  it('hides the jump when the host does not provide openSettings', () => {
+    renderPack();
+    expect(screen.getByTestId('source-pending-plan-oa').querySelector('button')).toBeNull();
   });
 });

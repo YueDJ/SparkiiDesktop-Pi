@@ -6,6 +6,7 @@ import { isWorkflowDraftBind, isWorkflowOpenFromDraft, sessionIdChange } from '.
 import { captureReportHtml, extractContractOutputsFromEntries, formatReport, parseRiskFindings, reportExportPath, resolveContractResult, resolveExportWorkspace } from './contract.js';
 import { contractSessionTitle } from './title.js';
 import { bytesToBase64, documentFromHtml } from './report-docx.js';
+import { ExportFeedbackLine, useExportFeedback } from '../../../src/surface/export-feedback.js';
 import { DocumentPreview, formatFileSize, kindLabel, type PreviewKind } from './DocumentPreview.js';
 import './styles.css';
 
@@ -335,6 +336,15 @@ function ModelEffortBar({
 
 export function ContractAgentSurface(props: AgentSurfaceProps) {
   const { sessionId, session: rawSession, actions } = props;
+  const exportFeedback = useExportFeedback('合同审核智能体');
+  const dismissExport = exportFeedback.dismiss;
+  const exportSession = useRef(sessionId ?? null);
+  // 换会话时清掉上一份导出反馈，避免旧结果被误读成这次的。
+  useEffect(() => {
+    if (exportSession.current === (sessionId ?? null)) return;
+    exportSession.current = sessionId ?? null;
+    dismissExport();
+  }, [sessionId, dismissExport]);
   const [discardSession, setDiscardSession] = useState(false);
   const prevSessionId = useRef(sessionId);
   // 点「新会话」后平台会短暂仍传入上一会话；丢弃后只展示空白草稿。
@@ -830,32 +840,25 @@ export function ContractAgentSurface(props: AgentSurfaceProps) {
                   })}
                 </div>
                 <div className="contract-risk-actions contract-report-actions">
-                  <button type="button" className="ui-btn ui-btn--primary" disabled={!reportMerged} onClick={() => {
-                    void (async () => {
-                      try {
-                        const html = previewRef.current ? captureReportHtml(previewRef.current) : '';
-                        const bytes = await documentFromHtml(report.title, html);
-                        actions.requestExport({
-                          title: report.title,
-                          format: 'docx',
-                          content: bytesToBase64(bytes),
-                          path: reportExportPath(resolveExportWorkspace({
-                            sessionId,
-                            metaPath: session.meta.workspacePath,
-                            prefsPath: runPrefs.workspacePath,
-                            prefsKind: runPrefs.workspaceKind,
-                          }), report.title),
-                        });
-                      } catch (e) {
-                        void sparkiiApi().appendError?.({
-                          id: `export-${Date.now()}`,
-                          message: e instanceof Error ? e.message : String(e),
-                          source: '合同审核智能体',
-                          createdAt: Date.now(),
-                        });
-                      }
-                    })();
-                  }}>导出报告</button>
+                  <button type="button" className="ui-btn ui-btn--primary" disabled={!reportMerged || exportFeedback.busy} onClick={() => {
+                    // 导出走与采购同一套三态：busy 禁按钮，失败进错误中心 + 行内原因与「重试」。
+                    void exportFeedback.run(async () => {
+                      const html = previewRef.current ? captureReportHtml(previewRef.current) : '';
+                      const bytes = await documentFromHtml(report.title, html);
+                      await actions.requestExport({
+                        title: report.title,
+                        format: 'docx',
+                        content: bytesToBase64(bytes),
+                        path: reportExportPath(resolveExportWorkspace({
+                          sessionId,
+                          metaPath: session.meta.workspacePath,
+                          prefsPath: runPrefs.workspacePath,
+                          prefsKind: runPrefs.workspaceKind,
+                        }), report.title),
+                      });
+                    }, `已导出 ${report.title}.docx`);
+                  }}>{exportFeedback.busy ? '导出中…' : '导出报告'}</button>
+                  <ExportFeedbackLine feedback={exportFeedback} testId="contract-export-feedback" />
                 </div>
               </>
             ) : reportPending ? (

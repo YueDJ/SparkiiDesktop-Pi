@@ -70,6 +70,59 @@ export function canStartFull(pack: PackUiState): boolean {
 
 const FILE_ACCEPT = '.csv,.txt,.xlsx';
 
+/**
+ * 未接入的数据源入口：按钮仍然 disabled，但「灰着」必须带原因。
+ * - `title`：悬浮/读屏能读到完整原因（含「需要管理员配置」）；
+ * - 行内小字：说明现在该走哪条路（上传文件）；
+ * - 宿主提供了 `openSettings` 时给一步到位的「去设置」。
+ * 三样都不出现的话，用户只能看到一个永远点不动的按钮。
+ */
+const ACT_NOTE_STYLE = {
+  display: 'flex',
+  flexWrap: 'wrap' as const,
+  alignItems: 'center',
+  gap: 6,
+  margin: 0,
+  flexBasis: '100%',
+  fontSize: 'var(--font-size-sm)',
+  lineHeight: 1.5,
+  color: 'var(--text-3)',
+};
+
+function SourcePendingNote({
+  testId,
+  label,
+  reason,
+  onOpenSettings,
+}: {
+  testId: string;
+  label: string;
+  reason: string;
+  onOpenSettings?: () => void;
+}) {
+  return (
+    <p className="act-note" data-testid={testId} title={reason} style={ACT_NOTE_STYLE}>
+      <span>「{label}」{reason}</span>
+      {onOpenSettings ? (
+        <button
+          type="button"
+          className="act-note-link"
+          onClick={onOpenSettings}
+          style={{
+            border: 0,
+            background: 'none',
+            padding: 0,
+            font: 'inherit',
+            color: 'var(--accent)',
+            textDecoration: 'underline',
+            cursor: 'pointer',
+          }}
+        >去设置</button>
+      ) : null}
+    </p>
+  );
+}
+
 const DOC_ICON = (
   <span className="ico" aria-hidden="true">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
@@ -287,6 +340,11 @@ export function PackPage({ files, onFile, actions, prefs, onPrefs }: PackPagePro
         ? '已上传领用'
         : null;
 
+  // 五个系统取数入口都没接入：保留按钮让用户知道以后有，但把原因和替代路径写清楚。
+  const openExternalServices = actions.openSettings
+    ? () => actions.openSettings?.('externalServices')
+    : undefined;
+
   return (
     <div className="procurement">
       <div className="page">
@@ -357,7 +415,7 @@ export function PackPage({ files, onFile, actions, prefs, onPrefs }: PackPagePro
                           ]}
                           onChange={(next) => onPrefs({ ...prefs, planRange: next })}
                         />
-                        <button className="act pull" type="button" disabled>从 OA 获取</button>
+                        <button className="act pull" type="button" disabled title="未接入企业 OA（需要管理员配置）">从 OA 获取</button>
                         <button className="act" type="button" onClick={() => planInput.current?.click()}>
                           {pack.planReady ? '更换文件' : '上传'}
                         </button>
@@ -370,6 +428,12 @@ export function PackPage({ files, onFile, actions, prefs, onPrefs }: PackPagePro
                           onChange={onFileChange('plan')}
                         />
                       </div>
+                      <SourcePendingNote
+                        testId="source-pending-plan-oa"
+                        label="从 OA 获取"
+                        reason="未接入企业 OA（需要管理员配置），请先上传需求计划文件。"
+                        onOpenSettings={openExternalServices}
+                      />
                     </div>
                   </div>
                 </section>
@@ -378,7 +442,13 @@ export function PackPage({ files, onFile, actions, prefs, onPrefs }: PackPagePro
                   <div className="dot">2</div>
                   <div className="stage-bar">
                     <p><b>对照数据</b>　库存、成交、在途。系统获取或上传均可。</p>
-                    <button className="btn primary" type="button" disabled>获取对照数据</button>
+                    <button className="btn primary" type="button" disabled title="库存 / U8 取数未接入（需要管理员配置）">获取对照数据</button>
+                    <SourcePendingNote
+                      testId="source-pending-facts"
+                      label="获取对照数据"
+                      reason="库存 / U8 取数尚未接入（需要管理员配置），请在上传栏逐项提供对照文件。"
+                      onOpenSettings={openExternalServices}
+                    />
                   </div>
                   <div className="conds">
                     <div className={`cond ${pack.qtyReady ? 'ready' : ''}`}>
@@ -404,7 +474,7 @@ export function PackPage({ files, onFile, actions, prefs, onPrefs }: PackPagePro
                           ]}
                           onChange={(next) => onPrefs({ ...prefs, usageDays: next as PackPrefs['usageDays'] })}
                         />
-                        <button className="act pull" type="button" disabled>从库存获取</button>
+                        <button className="act pull" type="button" disabled title="库存系统未接入（需要管理员配置）">从库存获取</button>
                         <button className="act" type="button" onClick={() => stockInput.current?.click()}>
                           {files.stock ? '更换库存' : '上传库存'}
                         </button>
@@ -414,6 +484,12 @@ export function PackPage({ files, onFile, actions, prefs, onPrefs }: PackPagePro
                         <input ref={stockInput} type="file" accept={FILE_ACCEPT} hidden aria-label="上传库存" onChange={onFileChange('stock')} />
                         <input ref={usageInput} type="file" accept={FILE_ACCEPT} hidden aria-label="上传领用" onChange={onFileChange('usage')} />
                       </div>
+                      <SourcePendingNote
+                        testId="source-pending-stock"
+                        label="从库存获取"
+                        reason="库存系统未接入（需要管理员配置），请上传库存导出表。"
+                        onOpenSettings={openExternalServices}
+                      />
                     </div>
 
                     <div className={`cond ${pack.priceReady ? 'ready' : ''}`}>
@@ -439,12 +515,18 @@ export function PackPage({ files, onFile, actions, prefs, onPrefs }: PackPagePro
                           ]}
                           onChange={(next) => onPrefs({ ...prefs, priceMonths: next as PackPrefs['priceMonths'] })}
                         />
-                        <button className="act pull" type="button" disabled>从 U8 获取</button>
+                        <button className="act pull" type="button" disabled title="U8 系统未接入（需要管理员配置）">从 U8 获取</button>
                         <button className="act" type="button" onClick={() => dealsInput.current?.click()}>
                           {pack.priceReady ? '更换文件' : '上传'}
                         </button>
                         <input ref={dealsInput} type="file" accept={FILE_ACCEPT} hidden aria-label="上传成交" onChange={onFileChange('deals')} />
                       </div>
+                      <SourcePendingNote
+                        testId="source-pending-u8"
+                        label="从 U8 获取"
+                        reason="U8 系统未接入（需要管理员配置），请上传历史成交导出表。"
+                        onOpenSettings={openExternalServices}
+                      />
                     </div>
 
                     <div className={`cond ${pack.timeReady ? 'ready' : ''}`}>
@@ -470,12 +552,18 @@ export function PackPage({ files, onFile, actions, prefs, onPrefs }: PackPagePro
                           ]}
                           onChange={(next) => onPrefs({ ...prefs, transitDays: next as PackPrefs['transitDays'] })}
                         />
-                        <button className="act pull" type="button" disabled aria-label="获取在途">从 OA 获取</button>
+                        <button className="act pull" type="button" disabled aria-label="获取在途" title="OA 在途数据未接入（需要管理员配置）">从 OA 获取</button>
                         <button className="act" type="button" onClick={() => transitInput.current?.click()}>
                           {pack.timeReady ? '更换文件' : '上传'}
                         </button>
                         <input ref={transitInput} type="file" accept={FILE_ACCEPT} hidden aria-label="上传在途" onChange={onFileChange('transit')} />
                       </div>
+                      <SourcePendingNote
+                        testId="source-pending-transit"
+                        label="从 OA 获取"
+                        reason="OA 在途数据未接入（需要管理员配置），请上传在途采购导出表。"
+                        onOpenSettings={openExternalServices}
+                      />
                     </div>
                   </div>
                 </section>

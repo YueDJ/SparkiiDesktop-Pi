@@ -290,3 +290,73 @@ describe('SettingsView about pane', () => {
     expect(screen.queryByText(/未签名/)).toBeNull();
   });
 });
+
+describe('SettingsView connection probes', () => {
+  it('re-enables fetch models after the IPC rejects and shows the concrete error', async () => {
+    const listModels = vi.fn().mockRejectedValue(new Error('Error invoking remote method: ECONNREFUSED'));
+    render(<SettingsView api={makeApi({ listModels })} />);
+    await screen.findByText('已加载本机配置');
+
+    fireEvent.click(screen.getByText('拉取模型列表（联网）'));
+
+    const alert = await screen.findByTestId('probe-error');
+    expect(alert.textContent).toContain('ECONNREFUSED');
+    const again = screen.getByText('拉取模型列表（联网）') as HTMLButtonElement;
+    expect(again.disabled).toBe(false);
+
+    fireEvent.click(again);
+    await waitFor(() => expect(listModels).toHaveBeenCalledTimes(2));
+  });
+
+  it('re-enables test connection after the IPC rejects', async () => {
+    const testConnection = vi.fn().mockRejectedValue(new Error('Error invoking remote method: boom'));
+    render(<SettingsView api={makeApi({ testConnection })} />);
+    await screen.findByText('已加载本机配置');
+
+    fireEvent.click(screen.getByText('测试连接'));
+
+    expect((await screen.findByTestId('probe-error')).textContent).toContain('boom');
+    const again = screen.getByText('测试连接') as HTMLButtonElement;
+    expect(again.disabled).toBe(false);
+    fireEvent.click(again);
+    await waitFor(() => expect(testConnection).toHaveBeenCalledTimes(2));
+  });
+
+  it('probes the current form values instead of the saved provider config', async () => {
+    const testConnection = vi.fn().mockResolvedValue({ ok: true, latencyMs: 12 });
+    render(<SettingsView api={makeApi({ testConnection })} />);
+    await screen.findByText('已加载本机配置');
+
+    fireEvent.click(screen.getByTestId('provider-select'));
+    fireEvent.click(screen.getByRole('menuitem', { name: /本地 Ollama/ }));
+
+    const baseUrl = screen.getByTestId('base-url-input') as HTMLTextAreaElement;
+    expect(baseUrl.value).toBe('http://127.0.0.1:11434/v1');
+    // 改完地址不保存就直接测：这是之前必然 fetch failed 的那条路。
+    fireEvent.change(baseUrl, { target: { value: 'http://10.0.0.9:8000/v1' } });
+    fireEvent.click(screen.getByText('测试连接'));
+
+    await waitFor(() => expect(testConnection).toHaveBeenCalledWith('ollama', null, {
+      baseUrl: 'http://10.0.0.9:8000/v1',
+      api: 'openai-completions',
+    }));
+    // Key 留空时由主进程回退到已保存的 Key，UI 必须说明这一点。
+    expect(screen.getByTestId('probe-target-note').textContent).toContain('Key 留空时使用已保存的 Key');
+  });
+
+  it('drops a stale probe response when the provider changes mid-flight', async () => {
+    let resolveFirst: (value: unknown) => void = () => {};
+    const listModels = vi.fn(() => new Promise((resolve) => { resolveFirst = resolve; }));
+    render(<SettingsView api={makeApi({ listModels })} />);
+    await screen.findByText('已加载本机配置');
+
+    fireEvent.click(screen.getByText('拉取模型列表（联网）'));
+    fireEvent.click(screen.getByTestId('provider-select'));
+    fireEvent.click(screen.getByRole('menuitem', { name: /本地 Ollama/ }));
+
+    resolveFirst({ ok: true, models: ['stale-model'] });
+    await waitFor(() => expect(screen.queryByText('stale-model')).toBeNull());
+    // 切服务商顺手清掉旧请求的忙态，按钮不会卡在「拉取中…」。
+    expect((screen.getByText('拉取模型列表（联网）') as HTMLButtonElement).disabled).toBe(false);
+  });
+});

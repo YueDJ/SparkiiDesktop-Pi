@@ -58,7 +58,8 @@ describe('SettingsView', () => {
 
     expect(screen.getAllByText('qwen2.5').length).toBeGreaterThan(0);
     expect(screen.getAllByText('llama3.1').length).toBeGreaterThan(0);
-    expect(api.listModels).toHaveBeenCalledWith('deepseek', '');
+    // Key 留空时传 null（而不是空串），主进程才能回退到已保存的 Key。
+    expect(api.listModels).toHaveBeenCalledWith('deepseek', null, undefined);
 
     fireEvent.click(screen.getByTestId('default-model-select'));
     expect(screen.getByRole('menuitem', { name: 'qwen2.5' })).toBeTruthy();
@@ -71,7 +72,7 @@ describe('SettingsView', () => {
     await screen.findByText('已加载本机配置');
     fireEvent.click(screen.getByText('测试连接'));
     await screen.findByText('已连接 · 86ms');
-    expect(api.testConnection).toHaveBeenCalledWith('deepseek', '');
+    expect(api.testConnection).toHaveBeenCalledWith('deepseek', null, undefined);
   });
 
   it('saves settings including canonical route keys via IPC', async () => {

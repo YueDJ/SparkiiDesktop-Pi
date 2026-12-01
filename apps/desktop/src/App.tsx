@@ -27,6 +27,7 @@ import {
 import { useAgentSession } from './surface/use-agent-session.js';
 import { isSessionContentEvent } from './surface/session-events.js';
 import type { AgentSession, AgentSurfaceActions } from './surface/contract.js';
+import { exportFailureMessage } from './surface/export-feedback.js';
 
 // project.json 名称缓存的保底重读间隔：会话没动过时不必每次目录刷新都读盘，
 // 但“只改了项目名”的项目最多一分钟后也能跟上。
@@ -712,6 +713,7 @@ function AppShell() {
   };
 
   // 账号抽屉的导出：复用审计页同一个导出动作，不另造一份导出实现。
+  // 失败不能再 `.catch(() => {})` 吞掉——用户点了导出什么都没发生，也没法知道为什么。
   const exportAuditFromDrawer = () => {
     if (!api.queryAudit) {
       navigate('audit');
@@ -719,7 +721,9 @@ function AppShell() {
     }
     api.queryAudit({})
       .then((rows) => exportAudit(rows.map((row) => JSON.stringify(row)).join('\n')))
-      .catch(() => {});
+      .catch((e: unknown) => {
+        reportError(exportFailureMessage(e), { source: '审计' });
+      });
   };
 
   const statusText = '';
@@ -796,7 +800,12 @@ function AppShell() {
       requestExport: (payload) => {
         const sid = currentSessionId(agentId);
         if (!sid) { commitCurrent(openPage('approvals')); return; }
-        void api.requestExportReport(sid, payload ?? {}).catch(() => {});
+        // 失败必须 reject 回给 surface：它负责 busy/error 三态与重试；
+        // 报错中心由 surface 侧的 useExportFeedback 统一写一条，避免重复。
+        return api.requestExportReport(sid, payload ?? {}).then((res) => {
+          if (res && res.ok === false) throw new Error('导出未获批准或写入失败');
+          if (res && res.approved === false) throw new Error('导出未获批准');
+        });
       },
       openSettings,
       chooseDocument: (opts) => api.chooseDocument(opts),

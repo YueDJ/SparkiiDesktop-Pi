@@ -157,6 +157,15 @@ export type KnowledgeSettingsPartial = {
 /** 探活可带入未保存的临时值（设置页"测试连接"先测后存）。 */
 export type KnowledgeProbeOverride = { baseUrl?: string; apiKey?: string | null };
 
+/**
+ * 大模型服务商的探活覆盖：地址与 API 类型取设置页当前表单值。
+ * Key 不进这里（仍走第二个参数），留空时主进程回退到已保存的 Key。
+ */
+export type ProviderProbeOverrideInput = {
+  baseUrl?: string;
+  api?: 'openai-completions' | 'anthropic-messages';
+};
+
 export type KnowledgeProbeError = {
   code: string;
   message: string;
@@ -598,8 +607,8 @@ export interface SparkiiApi {
   openRagDocument(args: { backend?: KnowledgeBackendId; datasetId: string; documentId: string; fileName?: string }): Promise<{ ok: boolean; path?: string; error?: string }>;
   getApiKey(provider: string): Promise<string | null>;
   listProviders(): Promise<ProviderEntryInfo[]>;
-  listModels(provider: string, apiKey?: string | null): Promise<{ ok: boolean; models?: string[]; httpStatus?: number; reason?: string; error?: string }>;
-  testConnection(provider: string, apiKey?: string | null): Promise<{ ok: boolean; latencyMs?: number; httpStatus?: number; reason?: string; error?: string }>;
+  listModels(provider: string, apiKey?: string | null, override?: ProviderProbeOverrideInput): Promise<{ ok: boolean; models?: string[]; httpStatus?: number; reason?: string; error?: string }>;
+  testConnection(provider: string, apiKey?: string | null, override?: ProviderProbeOverrideInput): Promise<{ ok: boolean; latencyMs?: number; httpStatus?: number; reason?: string; error?: string }>;
   diagnostics(): Promise<{ logs: string; audit: string }>;
   listErrors(): Promise<ErrorRecord[]>;
   appendError(rec: { id: string; message: string; source: string; createdAt: number }): Promise<ErrorRecord>;
