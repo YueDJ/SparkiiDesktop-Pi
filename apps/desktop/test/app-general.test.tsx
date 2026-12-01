@@ -5,13 +5,24 @@ import { App, sessionDisplayName, orderSessions, mapRuntimePool } from '../src/A
 afterEach(cleanup);
 
 describe('sessionDisplayName', () => {
-  it('prefers title, then firstMessage, then time, then a default', () => {
+  it('prefers the Pi session name, then the first message summary', () => {
     expect(sessionDisplayName({ title: 'PRD 标题', firstMessage: 'x', updatedAt: 1 })).toBe('PRD 标题');
     expect(sessionDisplayName({ firstMessage: '帮我写一个合同审核流程' })).toBe('帮我写一个合同审核流程'.slice(0, 20));
     expect(sessionDisplayName({ firstMessage: 'a'.repeat(30) })).toBe('a'.repeat(20));
     expect(sessionDisplayName({ title: '很长的标题'.repeat(5), firstMessage: 'x' })).toBe('很长的标题'.repeat(5));
-    expect(sessionDisplayName({ updatedAt: new Date(2026, 7, 26, 10, 30).getTime() })).toContain('08/26');
-    expect(sessionDisplayName({})).toBe('会话');
+  });
+
+  it('never shows the empty-session placeholder, an id, or a bare timestamp as the title', () => {
+    const updatedAt = new Date(2026, 7, 26, 10, 30).getTime();
+    expect(sessionDisplayName({ firstMessage: '(no messages)', updatedAt })).toBe('新会话 · 08/26');
+    expect(sessionDisplayName({ empty: true, firstMessage: '残留文本', updatedAt })).toBe('新会话 · 08/26');
+    expect(sessionDisplayName({ firstMessage: '(no messages)' })).toBe('新会话');
+    expect(sessionDisplayName({})).toBe('新会话');
+  });
+
+  it('keeps the project name as the title of an empty project session', () => {
+    expect(sessionDisplayName({ title: '智慧园区投标文件', firstMessage: '(no messages)', empty: true }))
+      .toBe('智慧园区投标文件');
   });
 });
 
@@ -123,6 +134,42 @@ describe('App general agent', () => {
     expect(screen.getByTestId('session-p1').textContent).toContain('智慧园区投标文件');
     fireEvent.click(screen.getByTestId('session-p1'));
     await waitFor(() => expect(screen.getByTestId('chat-title').textContent).toBe('智慧园区投标文件'));
+  });
+
+  it('refreshes the sidebar row from the empty placeholder to the first user message', async () => {
+    const { api, channels } = makeApi();
+    // 招标雷达这类 custom 但非 projectScoped 的智能体：会话先创建（还没有消息），
+    // 聊完之后侧栏那一行必须从 `(no messages)` 变成首条消息摘要。
+    const sessionId = '01a23003-7d2f-7c4b-9f0e-123456789abc';
+    const firstMessage = '帮我找智慧园区的招标公告，并对比去年的中标情况';
+    api.listAgents.mockResolvedValue([
+      { id: 'tender-radar', name: '招标雷达', surfaceType: 'custom' },
+    ]);
+    let persisted = false;
+    api.listChatSessions.mockImplementation(async () => (persisted
+      ? [{ id: sessionId, profileId: 'tender-radar', firstMessage, empty: false, workspacePath: 'C:/ws/r1', updatedAt: 200 }]
+      : [{ id: sessionId, profileId: 'tender-radar', firstMessage: '(no messages)', empty: true, workspacePath: 'C:/ws/r1', updatedAt: 100 }]));
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByTestId(`session-${sessionId}`)).toBeTruthy());
+    const rail = within(document.querySelector('.ui-rail-sessions') as HTMLElement);
+    // 空会话：既不露占位符，也不把内部 id / UUID 片段当标题。
+    expect(rail.queryByText('(no messages)')).toBeNull();
+    expect(rail.queryByText(/01a23003/)).toBeNull();
+    expect(rail.getByText(/^新会话/)).toBeTruthy();
+
+    // 用户发出第一条消息：主进程已把它写进 Pi jsonl，侧栏只收到一个 chat-event。
+    persisted = true;
+    act(() => channels['chat-event']({
+      sessionId,
+      type: 'message_start',
+      message: { role: 'user', content: [{ type: 'text', text: firstMessage }] },
+    }));
+
+    await waitFor(() => expect(screen.getByTestId(`session-${sessionId}`).textContent)
+      .toContain(firstMessage.slice(0, 20)));
+    expect(rail.queryByText('(no messages)')).toBeNull();
+    expect(rail.queryByText(/01a23003/)).toBeNull();
   });
 
   it('lists agents, creates a session, and streams a reply', async () => {

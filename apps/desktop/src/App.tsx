@@ -27,12 +27,57 @@ import {
 import { useAgentSession } from './surface/use-agent-session.js';
 import type { AgentSession, AgentSurfaceActions } from './surface/contract.js';
 
-export function sessionDisplayName(s: { title?: string; firstMessage?: string; updatedAt?: number }): string {
+/**
+ * 主进程 `listChatSessions` 给「还没有任何消息」的会话填的占位首条消息
+ * （`electron/main/ipc.ts`）。它只是目录 API 的标记，绝不该变成界面标题。
+ */
+const NO_MESSAGES_FIRST_MESSAGE = '(no messages)';
+
+/** 空会话的辅助信息：新会话只补相对时间，让「刚建的」和「几天没动的」能区分。 */
+function relativeTimeLabel(updatedAt?: number): string {
+  const at = Number(updatedAt) || 0;
+  const diff = Date.now() - at;
+  if (!at || diff < 0) return '';
+  if (diff < 60_000) return '刚刚';
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  return new Date(at).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' });
+}
+
+/**
+ * 侧栏 / 顶栏的会话显示名，只读派生，不回写任何地方。优先级：
+ * 1. `title`：Pi jsonl 的会话名（用户改名或 Agent 公布，唯一真相）；
+ * 2. 首条用户消息摘要：会话已经聊过、但还没有名字时的兜底；
+ * 3. 「新会话 · 相对时间」：还没聊过的空会话（投标撰写这类项目会话在
+ *    第 1 项上已经有项目名，不会走到这里）。
+ * 绝不显示内部 id、UUID 片段、`(no messages)` 占位符或裸时间戳当标题。
+ */
+export function sessionDisplayName(
+  s: { title?: string; firstMessage?: string; updatedAt?: number; empty?: boolean },
+): string {
   if (s.title) return s.title;
-  if (s.firstMessage) return String(s.firstMessage).slice(0, 20);
-  return s.updatedAt
-    ? new Date(s.updatedAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
-    : '会话';
+  const firstMessage = typeof s.firstMessage === 'string' ? s.firstMessage.trim() : '';
+  if (firstMessage && firstMessage !== NO_MESSAGES_FIRST_MESSAGE && s.empty !== true) {
+    return firstMessage.slice(0, 20);
+  }
+  const relative = relativeTimeLabel(s.updatedAt);
+  return relative ? `新会话 · ${relative}` : '新会话';
+}
+
+/**
+ * 会话内容事件：首条用户消息落盘，或一轮处理收尾。
+ * 侧栏的标题、首条消息摘要、活跃时间、排序全由 `listChatSessions` 决定，所以这些
+ * 事件到了就要重取一次目录；否则新会话会一直停在创建时的空行上（侧栏 `(no messages)`），
+ * 直到用户碰巧触发别的刷新（切换智能体 / 点历史）。
+ * 流式期间每段文字都刷一遍盘没意义，所以只看用户消息和轮次收尾。
+ */
+const SESSION_TURN_END_EVENTS = new Set(['agent_end', 'agent_settled']);
+
+function isSessionContentEvent(p: any): boolean {
+  const type = String(p?.type ?? '');
+  if (SESSION_TURN_END_EVENTS.has(type)) return true;
+  if (type !== 'message_start' && type !== 'message_end') return false;
+  return String(p?.message?.role ?? '') === 'user';
 }
 
 // 仅用于“首次构建 / 新出现会话”的默认排序：
@@ -205,6 +250,9 @@ function AppShell() {
     queue: [],
   });
   const [documentParse, setDocumentParse] = useState<DocumentParseSnapshot>({ status: 'stopped', waiting: [] });
+  // 会话目录需要重取的信号（每次自增）。只在收到会话内容事件时变，见 isSessionContentEvent()。
+  const [sessionListDirty, setSessionListDirty] = useState(0);
+  const sessionRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [updateState, setUpdateState] = useState<UpdateState | null>(null);
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
   const updateSummary = useMemo(() => mapUpdateSummary(updateState), [updateState]);
@@ -266,6 +314,11 @@ function AppShell() {
     if (p?.sessionId) {
       const ov = sessionOverridesRef.current.get(p.sessionId);
       if (ov) ov.updatedAt = Date.now();
+    }
+    // 内容事件 = 磁盘上的会话长出了新东西。通知目录重取（防抖在下面的 effect 里），
+    // 侧栏那个「聊过天但看起来没聊过」的空行才不会一直停在 `(no messages)`。
+    if (p?.sessionId && isSessionContentEvent(p)) {
+      setSessionListDirty((n) => n + 1);
     }
     // 主进程已经把这条写进 errors.db 并给了 id；用同一个 id 上报，错误中心只会有一行。
     if (p?.type === 'runtime_error' && typeof p?.errorId === 'string') {
@@ -415,7 +468,12 @@ function AppShell() {
         if (!profileId && isSession(work) && work.sessionId === s.id) profileId = work.agentId;
         // 空会话只对 custom（工作区绑定）智能体可见：chat 类保持"空草稿不进历史"。
         if (s.empty && !customAgents.has(profileId)) continue;
-        const diskName = sessionDisplayName({ title: s.title, firstMessage: s.firstMessage, updatedAt: s.updatedAt });
+        const diskName = sessionDisplayName({
+          title: s.title,
+          firstMessage: s.firstMessage,
+          updatedAt: s.updatedAt,
+          empty: s.empty === true,
+        });
         const override = sessionOverridesRef.current.get(s.id);
         const name = override?.name ?? diskName;
         if (override && diskName === override.name) sessionOverridesRef.current.delete(s.id);
@@ -485,6 +543,22 @@ function AppShell() {
       });
     }).catch(() => {});
   };
+
+  // 会话内容一变（首条消息落盘 / 一轮结束）就重取目录：标题、首条消息、活跃时间、
+  // 排序全在 listChatSessions 里，事件到了不重取就会停住旧快照。300ms 防抖把一轮对话
+  // 里的多个事件合并成一次读盘，不轮询。
+  useEffect(() => {
+    if (!sessionListDirty) return;
+    if (sessionRefreshTimerRef.current) clearTimeout(sessionRefreshTimerRef.current);
+    sessionRefreshTimerRef.current = setTimeout(() => {
+      sessionRefreshTimerRef.current = null;
+      refreshSessions();
+    }, 300);
+  }, [sessionListDirty]);
+
+  useEffect(() => () => {
+    if (sessionRefreshTimerRef.current) clearTimeout(sessionRefreshTimerRef.current);
+  }, []);
 
   const onNewSession = (agentId: string) => {
     commitCurrent(openNew(agentId));
