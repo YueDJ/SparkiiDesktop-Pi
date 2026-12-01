@@ -12,6 +12,11 @@ import {
   type SendNotice,
 } from './send-feedback.js';
 import {
+  compatibilityIndex,
+  modelRequirementNotice,
+  type ModelCompatibilityInfo,
+} from './model-capability-notice.js';
+import {
   Button,
   ChatMessage,
   ChatComposer,
@@ -288,7 +293,7 @@ export function StandardChatSurface(props: StandardChatProps) {
   const [provider, setProvider] = useState<string>('deepseek');
   const [supportsImages, setSupportsImages] = useState<Record<string, boolean>>({});
   const [visionWarning, setVisionWarning] = useState<string | null>(null);
-  const [compatibleModels, setCompatibleModels] = useState<Set<string>>(new Set());
+  const [modelCompatibility, setModelCompatibility] = useState<Record<string, ModelCompatibilityInfo>>({});
   const [modelWarning, setModelWarning] = useState<string | null>(null);
   // 发不出去时必须说话：notice 说明原因与去处，unsent 留住用户刚打的字。
   const [sendNotice, setSendNotice] = useState<SendNotice | null>(null);
@@ -483,7 +488,7 @@ export function StandardChatSurface(props: StandardChatProps) {
       setDefaultModel(nextDefault);
       setProvider(nextProvider);
       setSupportsImages(r.supportsImages ?? {});
-      setCompatibleModels(new Set(r.compatibleModels ?? []));
+      setModelCompatibility(compatibilityIndex(r.modelCompatibility));
       setModelOptionsLoaded(true);
       if (!sessionId) {
         setThinkingLevel(null);
@@ -504,6 +509,8 @@ export function StandardChatSurface(props: StandardChatProps) {
     setSendNotice(null);
     setUnsent(null);
     setBlockedForModel(false);
+    // 会话换了，上一个会话的判定结果不再适用：等下次发送时按当前模型重新判。
+    setModelWarning(null);
     setThinkingLevels([...THINKING_LEVELS]);
     setWorkspacePath(null);
     setWorkspaceKind('auto');
@@ -606,9 +613,7 @@ export function StandardChatSurface(props: StandardChatProps) {
     setVisionWarning(hasImage && selectedModel && supportsImages[selectedModelId] === false
       ? '当前模型不支持图片输入，发送后图片将被忽略，建议切换为支持视觉的模型。'
       : null);
-    setModelWarning(selectedModel && compatibleModels.size > 0 && !compatibleModels.has(selectedModelId)
-      ? '当前模型不满足该智能体的能力要求，部分功能可能不可用。'
-      : null);
+    setModelWarning(modelRequirementNotice(modelCompatibility[selectedModelId]));
 
     if (isBusy && sessionId) {
       // 第 5 参（promptOptions）只在确实有时才出现，保持历史调用形状不变。
@@ -744,9 +749,7 @@ export function StandardChatSurface(props: StandardChatProps) {
   const onModelChange = (next: string | null) => {
     setModel(next);
     setVisionWarning(null);
-    setModelWarning(next && compatibleModels.size > 0 && !compatibleModels.has(modelIdOf(next))
-      ? '当前模型不满足该智能体的能力要求，部分功能可能不可用。'
-      : null);
+    setModelWarning(modelRequirementNotice(modelCompatibility[modelIdOf(next)]));
     if (sessionId) void api.setChatModel(sessionId, next);
     refreshThinkingLevels(next);
   };

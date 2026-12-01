@@ -9,7 +9,7 @@ import { applyThinkingLevel, createBroker, modelTargetKey, resolveModelTarget, r
 import { documentReadAuditSummary, executeDocumentRead } from './document-read.js';
 import { executeOntologyTool, ontologyAuditSummary } from './ontology-tools.js';
 import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
-import { findCompatibleModels, type ModelCapability } from '@sparkii/model-router';
+import { explainModelCompatibility, findCompatibleModels, type ModelCapability } from '@sparkii/model-router';
 import { sortAgents } from './agent-catalog.js';
 import { resolveExportPath } from './export-path.js';
 import { loadSettings, saveSettings } from './settings.js';
@@ -1293,10 +1293,18 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     return { baseUrl: base.baseUrl, api: undefined, apiKey };
   }
 
+// 模型能力表：只登记有依据的事实，来源是 Pi 自己的模型目录
+// （node_modules/@earendil-works/pi-ai/dist/providers/data/deepseek.json）。
+// 例如 DeepSeek V4.1 Flash（deepseek-flash）那里写着 reasoning: true、
+// thinkingLevelMap low/high/max、contextWindow 1000000、input ["text","image"]，
+// 所以它同时具备 reasoning / thinking / longContext / vision，不能只记 chat+toolCall：
+// 漏登一项就会被当成「不支持」，弹出假的兼容性警告。
 const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
-  'deepseek-flash': ['chat', 'vision', 'toolCall'],
+  'deepseek-flash': ['chat', 'reasoning', 'longContext', 'vision', 'fast', 'toolCall', 'thinking'],
   'deepseek-v4-pro': ['chat', 'reasoning', 'longContext', 'toolCall', 'thinking'],
-  'deepseek-v4-flash': ['chat', 'fast', 'toolCall'],
+  // 同一个 Flash 模型的旧 ID（旧会话里可能还存着）。图片支持不在这里登记：
+  // 它由 list_models 的当次回报决定，不确定的不替模型表态。
+  'deepseek-v4-flash': ['chat', 'reasoning', 'longContext', 'fast', 'toolCall'],
   'deepseek-vision': ['chat', 'vision'],
 };
 
@@ -3238,16 +3246,21 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const requirements = agentId
       ? (rt.agentOf(agentId).manifest.modelRequirements ?? { requires: ['chat'] })
       : { requires: ['chat'] };
-    const descriptors = modelEntries.map((m) => ({
-      provider: providerId,
-      modelId: m.modelId,
-      capabilities: MODEL_CAPABILITY_DEFAULTS[m.modelId]
-        ?? ([
+    const descriptors = modelEntries.map((m) => {
+      const registered = MODEL_CAPABILITY_DEFAULTS[m.modelId];
+      return {
+        provider: providerId,
+        modelId: m.modelId,
+        // 未登记的模型只知道「能聊天」和「list_models 报的图片支持」，
+        // 其余能力一律记作「不知道」，由下游区分「未知」与「已知不支持」。
+        capabilities: registered ?? ([
           'chat',
           'toolCall',
           ...(m.supportsImages ? ['vision' as const] : []),
         ] as ModelCapability[]),
-    }));
+        capabilitiesRegistered: registered !== undefined,
+      };
+    });
     const compatible = findCompatibleModels(descriptors, requirements);
     const compatibleSet = new Set(compatible.map((m) => m.modelId));
     return {
@@ -3258,6 +3271,13 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       modelRequirements: requirements,
       compatibleModels: models.filter((modelId) => compatibleSet.has(modelId)),
       incompatibleModels: models.filter((modelId) => !compatibleSet.has(modelId)),
+      // 按模型给出「缺哪几项 + 能力是否登记过」，让界面能说清原因而不是笼统警告。
+      modelCompatibility: explainModelCompatibility(descriptors, requirements).map(({ modelId, compatible: ok, missing, registered }) => ({
+        modelId,
+        compatible: ok,
+        missing,
+        registered,
+      })),
     };
   });
 

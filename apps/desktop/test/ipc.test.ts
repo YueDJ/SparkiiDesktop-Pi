@@ -4371,6 +4371,60 @@ describe('ipc provider handlers', () => {
     expect(result.incompatibleModels).toEqual(['deepseek-vision']);
   });
 
+  it('registers reasoning for the current DeepSeek Flash and separates unknown models from unsupported ones', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-model-reasoning-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+
+    await makeRuntime({
+      dataDir,
+      piAgentDir,
+      client: {
+        send: async (command: any) => command.type === 'list_models'
+          ? {
+              success: true,
+              data: [
+                { modelId: 'deepseek-flash', supportsImages: true },
+                { modelId: 'deepseek-vision' },
+                { modelId: 'brand-new-model' },
+              ],
+            }
+          : { success: true },
+      },
+      agentOf: () => ({
+        id: 'bid-writing',
+        tools: [],
+        dir: join(dataDir, 'profiles', 'bid-writing'),
+        systemPrompt: 'test',
+        manifest: {
+          id: 'bid-writing',
+          version: '1.0.0',
+          surface: { type: 'custom' },
+          capabilities: { tools: [] },
+          // 与 apps/desktop/agents/bid-writing/manifest.yaml 一致。
+          modelRequirements: { requires: ['chat', 'reasoning', 'toolCall'] },
+        },
+      }),
+    });
+
+    const handlers = await registeredHandlers();
+    const result = await handlers.get('sparkii:getModelOptions')!(null, 'bid-writing') as {
+      compatibleModels: string[];
+      incompatibleModels: string[];
+      modelCompatibility: Array<{ modelId: string; compatible: boolean; missing: string[]; registered: boolean }>;
+    };
+
+    // deepseek-flash 在 Pi 的模型目录里是 reasoning: true，不该被判成不满足。
+    expect(result.compatibleModels).toContain('deepseek-flash');
+    const byModel = new Map(result.modelCompatibility.map((entry) => [entry.modelId, entry]));
+    expect(byModel.get('deepseek-flash')).toEqual({ modelId: 'deepseek-flash', compatible: true, missing: [], registered: true });
+    // 已知不支持：点名缺哪几项。
+    expect(byModel.get('deepseek-vision')).toEqual({ modelId: 'deepseek-vision', compatible: false, missing: ['reasoning', 'toolCall'], registered: true });
+    // 未登记：能力来自兜底推断，必须能跟「已知不支持」区分开。
+    expect(byModel.get('brand-new-model')).toEqual({ modelId: 'brand-new-model', compatible: false, missing: ['reasoning'], registered: false });
+  });
+
   it('promptSession refuses to create a session without profileId', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
     dirs.push(dataDir);

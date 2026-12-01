@@ -6,8 +6,24 @@ export interface ModelDescriptor {
   modelId: string;
   capabilities: ModelCapability[];
   thinkingLevels?: string[];
+  /**
+   * 能力是登记过的（显式声明）还是兜底推断出来的。
+   * 缺省视为已登记，保持既有调用方的语义不变。
+   */
+  capabilitiesRegistered?: boolean;
 }
 export interface ModelRequirement {
   requires: string[];
   prefers?: string[];
+}
+
+/** 单个模型对某组能力需求的判定结果（含「缺哪几项」）。 */
+export interface ModelCompatibility {
+  provider: string;
+  modelId: string;
+  compatible: boolean;
+  /** 需求里该模型没有的能力项；未登记模型也会有值，但含义是「无法确认」。 */
+  missing: ModelCapability[];
+  /** false = 能力表里没有这个模型，结论来自兜底推断，不等于「已知不支持」。 */
+  registered: boolean;
 }
