@@ -1,4 +1,4 @@
-import { Fragment, cloneElement, isValidElement, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { WheelEvent as ReactWheelEvent } from 'react';
 import type { AgentSurfaceProps, CustomSessionEntry, SessionEntry } from './contract.js';
 import type { ChatAttachment, SparkiiApi } from '../types/sparkii-api.js';
@@ -19,28 +19,30 @@ import {
 } from './model-capability-notice.js';
 import {
   Button,
-  ChatMessage,
   ChatComposer,
+  ChatMessage,
   ChatDetailLevelMenu,
-  ToolCard,
   ToolCallSummary,
-  LifecycleCard,
-  Markdown,
-  RecognitionQuality,
-  type RecognitionQualityValue,
   useErrors,
   THINKING_LEVELS,
   DEFAULT_CHAT_DETAIL_LEVEL,
   isChatDetailLevel,
-  isDocumentReadTool,
   isFoldedToolCall,
   shouldShowEntry,
-  unwrapToolResult,
-  parseLeadingSkillSlash,
   type ChatEntry,
   type ChatDetailLevel,
   type ComposerAttachment,
 } from '@sparkii/ui';
+import {
+  AssistantRow,
+  EventRow,
+  FoldedToolCard,
+  ToolRow,
+  UserRow,
+  type AssistantChatEntry,
+  type ToolChatEntry,
+} from './chat-timeline-rows.js';
+import { createFollowingCustomsIndex, type FollowingCustomsIndex } from './chat-following-customs.js';
 
 export type StandardChatProps = AgentSurfaceProps & {
   api?: SparkiiApi;
@@ -63,61 +65,10 @@ export type StandardChatProps = AgentSurfaceProps & {
   renderCustomEntry?(entry: CustomSessionEntry): ReactNode | null;
 };
 
-export type AssistantChatEntry = {
-  kind: 'message';
-  id: string;
-  role: 'assistant';
-  text: string;
-  thinking?: string;
-  streaming: boolean;
-};
+export type { AssistantChatEntry };
 
 function isChatEntry(e: SessionEntry): e is ChatEntry {
   return e.kind === 'message' || e.kind === 'tool' || e.kind === 'event';
-}
-
-function followingCustomsUntilMessage(entries: SessionEntry[], start: number): CustomSessionEntry[] {
-  const entry = entries[start];
-  if (entry?.kind !== 'message' || entry.role !== 'assistant') return [];
-  for (let j = start + 1; j < entries.length; j++) {
-    const next = entries[j];
-    if (next.kind === 'message' && next.role === 'assistant') return [];
-    if (next.kind === 'message' && next.role === 'user') break;
-  }
-  let lo = 0;
-  for (let j = start - 1; j >= 0; j--) {
-    const candidate = entries[j];
-    if (candidate?.kind === 'message' && candidate.role === 'user') {
-      lo = j + 1;
-      break;
-    }
-  }
-  let hi = entries.length;
-  for (let j = start + 1; j < entries.length; j++) {
-    const candidate = entries[j];
-    if (candidate?.kind === 'message' && candidate.role === 'user') {
-      hi = j;
-      break;
-    }
-  }
-  const following: CustomSessionEntry[] = [];
-  for (let j = lo; j < hi; j++) {
-    if (entries[j].kind === 'custom') following.push(entries[j] as CustomSessionEntry);
-  }
-  return following;
-}
-
-function UserSkillMessage({ text }: { text: string }) {
-  const parsed = parseLeadingSkillSlash(text);
-  if (!parsed) return <ChatMessage role="user" text={text} />;
-  return (
-    <ChatMessage role="user" text={text}>
-      <span className="ui-chat-skill-line">
-        <span className="ui-skill-chip" data-testid="timeline-skill-chip">技能 · {parsed.name}</span>
-        {parsed.rest ? <span>{parsed.rest}</span> : null}
-      </span>
-    </ChatMessage>
-  );
 }
 
 type QueueName = 'steering' | 'followUp';
@@ -782,6 +733,10 @@ export function StandardChatSurface(props: StandardChatProps) {
   // render it directly. There is no local/optimistic timeline, so the display stays 1:1 with the
   // session truth source.
   const entries = session.entries ?? [];
+  // 关联扫描只做一次遍历，流式追加只处理尾条（审计 P1-4）：不再每条 assistant 前后各扫一遍整表。
+  const followingCustomsRef = useRef<FollowingCustomsIndex | null>(null);
+  const followingCustoms = (followingCustomsRef.current ??= createFollowingCustomsIndex());
+  followingCustoms.update(entries);
   const hideCompletedTools = new Set(hideToolNames ?? []);
   // 模型没配好时先给一句前置提示（不是弹窗）：用户在按下发送前就知道会发生什么。
   const modelReady = hasConfiguredModel(model, defaultModel);
@@ -804,7 +759,7 @@ export function StandardChatSurface(props: StandardChatProps) {
   const foldedCustomIds = new Set<string>();
   // 极简档不画已完成的工具卡，但用户仍要能自查：把一次答复里被折叠的工具调用收起来，
   // 在答复末尾给一行「调用了 N 个工具 · 展开」（默认收起）。
-  let foldedTools: Array<Extract<ChatEntry, { kind: 'tool' }>> = [];
+  let foldedTools: ToolChatEntry[] = [];
   const flushFoldedTools = () => {
     if (foldedTools.length === 0) return;
     const group = foldedTools;
@@ -812,7 +767,7 @@ export function StandardChatSurface(props: StandardChatProps) {
     timeline.push(
       <ToolCallSummary key={`folded-tools:${group[0].id}`} count={group.length}>
         {group.map((entry) => (
-          <ToolCard key={entry.id} toolName={entry.toolName} input={entry.input} result={entry.result} isError={entry.isError === true} />
+          <FoldedToolCard key={entry.id} toolName={entry.toolName} input={entry.input} result={entry.result} isError={entry.isError === true} />
         ))}
       </ToolCallSummary>,
     );
@@ -821,17 +776,17 @@ export function StandardChatSurface(props: StandardChatProps) {
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     if (entry.kind === 'message' && entry.role === 'assistant') {
-      const following = followingCustomsUntilMessage(entries, i);
+      const following = followingCustoms.get(entry.id);
       if (renderAssistantMessage) {
         for (const custom of following) foldedCustomIds.add(custom.id);
       }
-      const rendered = renderAssistantMessage
-        ? renderAssistantMessage({ entry: entry as AssistantChatEntry, following })
-        : <ChatMessage role="assistant" text={entry.text} thinking={entry.thinking} streaming={entry.streaming}><Markdown text={entry.text} /></ChatMessage>;
       timeline.push(
-        isValidElement(rendered)
-          ? cloneElement(rendered, { key: entry.id })
-          : <Fragment key={entry.id}>{rendered}</Fragment>,
+        <AssistantRow
+          key={entry.id}
+          entry={entry as AssistantChatEntry}
+          following={following}
+          renderAssistantMessage={renderAssistantMessage}
+        />,
       );
       visibleCount += 1;
       continue;
@@ -855,50 +810,25 @@ export function StandardChatSurface(props: StandardChatProps) {
     if (entry.kind === 'message') {
       // 用户发话：上一轮答复到此为止，摘要落在用户这句话之前。
       flushFoldedTools();
-      timeline.push(<UserSkillMessage key={entry.id} text={entry.text} />);
+      timeline.push(<UserRow key={entry.id} text={entry.text} />);
       visibleCount += 1;
       continue;
     }
     if (entry.kind === 'event') {
-      timeline.push(<LifecycleCard key={entry.id} entry={entry} />);
+      timeline.push(<EventRow key={entry.id} entry={entry} />);
       visibleCount += 1;
       continue;
     }
     const completed = entry.result !== undefined && !entry.awaitingApproval;
     if (hideCompletedTools.has(entry.toolName) && completed && detailLevel !== 'debug') continue;
-    if (isDocumentReadTool(entry.toolName)) {
-      const data = unwrapToolResult(entry.result)?.data as
-        | { engine?: string; meta?: { quality?: RecognitionQualityValue; fileName?: string } }
-        | undefined;
-      const engine = data?.engine === 'native' || data?.engine === 'structure' ? data.engine : undefined;
-      const qualityBar = (
-        <RecognitionQuality
-          quality={data?.meta?.quality}
-          engine={engine}
-          fileName={data?.meta?.fileName}
-          compact={detailLevel === 'minimal'}
-        />
-      );
-      if (detailLevel === 'minimal' && engine === 'structure') {
-        timeline.push(<Fragment key={entry.id}>{qualityBar}</Fragment>);
-        visibleCount += 1;
-        continue;
-      }
-      timeline.push(
-        <Fragment key={entry.id}>
-          <ToolCard toolName={entry.toolName} input={entry.input} result={entry.result} isError={entry.isError === true} awaitingApproval={entry.awaitingApproval} defaultOpen={detailLevel === 'debug'} />
-          {qualityBar}
-          {entry.awaitingApproval && renderApprovalCard ? renderApprovalCard(entry) : null}
-        </Fragment>,
-      );
-      visibleCount += 1;
-      continue;
-    }
     timeline.push(
-      <Fragment key={entry.id}>
-        <ToolCard toolName={entry.toolName} input={entry.input} result={entry.result} isError={entry.isError === true} awaitingApproval={entry.awaitingApproval} defaultOpen={detailLevel === 'debug'} />
-        {entry.awaitingApproval && renderApprovalCard ? renderApprovalCard(entry) : null}
-      </Fragment>,
+      <ToolRow
+        key={entry.id}
+        entry={entry}
+        label={entry.toolName}
+        detailLevel={detailLevel}
+        renderApprovalCard={renderApprovalCard}
+      />,
     );
     visibleCount += 1;
   }
