@@ -31,6 +31,25 @@ function projectFixture(over: Partial<ProjectFile> = {}): ProjectFile {
   };
 }
 
+/** 要求清单：一条挂在章节 3（技术方案）上，用来验“点命中章节跳正文”。 */
+const REQUIREMENTS_JSON = JSON.stringify({
+  version: 1,
+  source: { file: 'input/招标文件.md', importedAt: 1796123456789 },
+  items: [{
+    id: 'R-001',
+    kind: 'scoring',
+    text: '技术方案针对性：优 5-8 分、良 3-5 分',
+    quote: '评分办法 技术部分 第 3 项',
+    points: 8,
+    mandatory: false,
+    chapterId: '3',
+    owner: '',
+    status: 'uncovered',
+    evidence: '',
+    note: '',
+  }],
+});
+
 function makeApi(opts: { project?: ProjectFile | null; sessions?: unknown[]; files?: Record<string, string> } = {}) {
   const project = opts.project === undefined ? projectFixture() : opts.project;
   const sessions = opts.sessions ?? [];
@@ -1251,5 +1270,96 @@ describe('bid-writing 窄窗（≤1024px）单栏 + 抽屉', () => {
     await screen.findByText('章节大纲');
     expect(columns().classList.contains('is-narrow')).toBe(false);
     expect(screen.queryByTestId('chat-toggle')).toBeNull();
+    // 宽窗下也是同一个顶栏、导出按钮就在栏里（display:contents 不改变布局）。
+    expect(screen.getByTestId('export-word').parentElement).toBe(screen.getByTestId('bw-topbar'));
+  });
+
+  it('窄窗顶栏：主操作「导出 Word」钉在右缘，不跟着横滚区滚走', async () => {
+    const p = projectFixture();
+    const api = makeApi({ sessions: [{ id: 's1', workspacePath: p.workspacePath, updatedAt: 10 }], project: p });
+    (window as any).sparkii = api;
+    stubNarrowWindow(true);
+    renderSurface(api, 's1');
+
+    await screen.findByText('章节大纲');
+    const topbar = screen.getByTestId('bw-topbar');
+    const scroll = screen.getByTestId('bw-topbar-scroll');
+    const exportBtn = screen.getByTestId('export-word');
+    // 横滚区里装的是工具条控件；导出按钮是它的**兄弟**，所以横滚也滚不走。
+    expect(scroll.contains(screen.getByTestId('outline-toggle'))).toBe(true);
+    expect(scroll.contains(screen.getByTestId('chat-toggle'))).toBe(true);
+    expect(scroll.contains(exportBtn)).toBe(false);
+    expect(exportBtn.parentElement).toBe(topbar);
+    // 一步可达且可辨：文字在、主操作样式在。
+    expect(exportBtn.textContent).toBe('导出 Word');
+    expect(exportBtn.className).toContain('bw-btn-primary');
+  });
+
+  it('窄窗：要求清单点「命中章节」跳正文时，抽屉自动收起（大纲 / 对话同款）', async () => {
+    const p = projectFixture();
+    const api = makeApi({
+      sessions: [{ id: 's1', workspacePath: p.workspacePath, updatedAt: 10 }],
+      project: p,
+      files: { 'input/requirements.json': REQUIREMENTS_JSON },
+    });
+    (window as any).sparkii = api;
+    localStorage.removeItem('bw:requirements');
+    stubNarrowWindow(true);
+    renderSurface(api, 's1');
+
+    await screen.findByText('章节大纲');
+    const jump = await waitFor(() => {
+      const el = document.querySelector('.bw-req-jump') as HTMLElement | null;
+      expect(el).toBeTruthy();
+      return el as HTMLElement;
+    });
+
+    // 对话抽屉开着时跳转：抽屉收起，正文才在屏幕上。
+    fireEvent.click(screen.getByTestId('chat-toggle'));
+    expect(columns().getAttribute('data-narrow-pane')).toBe('chat');
+    fireEvent.click(jump);
+    expect(columns().getAttribute('data-narrow-pane')).toBe('none');
+    expect(columns().classList.contains('is-drawer-chat')).toBe(false);
+    // 跳转本身发生了：大纲里该章成为焦点章（不只是把抽屉关了）。
+    await waitFor(() => {
+      const active = document.querySelector('.bw-outline-title.active');
+      expect(active?.getAttribute('data-testid')).toBe('chapter-3');
+    });
+
+    // 大纲抽屉开着时跳转，同样收起。
+    fireEvent.click(screen.getByTestId('outline-toggle'));
+    expect(columns().classList.contains('is-drawer-outline')).toBe(true);
+    fireEvent.click(document.querySelector('.bw-req-jump') as HTMLElement);
+    expect(columns().classList.contains('is-drawer-outline')).toBe(false);
+    expect(columns().getAttribute('data-narrow-pane')).toBe('none');
+  });
+
+  it('对话记录：显示名已是「新会话 · 时间」时，右侧不再重复时间列', async () => {
+    const p = projectFixture();
+    const recent = Date.now() - 9 * 60_000;
+    const api = makeApi({
+      sessions: [
+        { id: 's1', workspacePath: p.workspacePath, updatedAt: recent, empty: true },
+        { id: 's2', workspacePath: p.workspacePath, updatedAt: recent, title: '投标函措辞' },
+      ],
+      project: p,
+    });
+    (window as any).sparkii = api;
+    stubNarrowWindow(true);
+    renderSurface(api, 's1');
+
+    await screen.findByText('章节大纲');
+    await waitFor(() => expect(document.querySelectorAll('.bw-conv-item')).toHaveLength(2));
+    const rows = [...document.querySelectorAll('.bw-conv-item')] as HTMLElement[];
+    const nameOf = (row: HTMLElement) => row.querySelector('.bw-conv-name')?.textContent ?? '';
+
+    // 空会话：名字里已经有相对时间 → 时间列整个不渲染（同一句话不再说两遍）。
+    const fresh = rows.find((row) => nameOf(row).startsWith('新会话')) as HTMLElement;
+    expect(nameOf(fresh)).toBe('新会话 · 9 分钟前');
+    expect(fresh.querySelector('.bw-conv-time')).toBeNull();
+
+    // 有名字的会话：名字不携带时间 → 时间列照旧保留。
+    const named = rows.find((row) => nameOf(row) === '投标函措辞') as HTMLElement;
+    expect(named.querySelector('.bw-conv-time')?.textContent).toBe('9 分钟前');
   });
 });

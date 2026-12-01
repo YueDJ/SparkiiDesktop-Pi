@@ -1,0 +1,191 @@
+{
+  "ok": true,
+  "harness": "playwright chromium 145 (真实 CSS+组件, 页面里带 290px 侧栏，@media ≤600 收起)",
+  "rows": [
+    {
+      "width": 1024,
+      "viewport": {
+        "w": 1024,
+        "h": 800
+      },
+      "topbar": {
+        "h": 48,
+        "export": {
+          "x": 913,
+          "right": 1012,
+          "w": 99,
+          "visible": true
+        },
+        "strip": {
+          "x": "auto",
+          "y": "hidden",
+          "scrollW": 741,
+          "clientW": 603
+        }
+      },
+      "page": {
+        "docScrollW": 1024,
+        "docClientW": 1024
+      },
+      "columns": {
+        "gridCols": "710px",
+        "gridRows": "544px",
+        "narrow": "true",
+        "w": 710,
+        "h": 544
+      },
+      "manuscript": {
+        "w": 710,
+        "h": 544,
+        "ratio": 0.68
+      },
+      "drawers": {
+        "open": false,
+        "outlineW": 0,
+        "chatW": 0
+      },
+      "conversations": [
+        {
+          "name": "新会话 · 9 分钟前",
+          "time": null
+        },
+        {
+          "name": "投标函措辞调整",
+          "time": "3 小时前"
+        }
+      ]
+    },
+    {
+      "width": 1280,
+      "viewport": {
+        "w": 1280,
+        "h": 800
+      },
+      "topbar": {
+        "h": 52,
+        "export": {
+          "x": 1165,
+          "right": 1264,
+          "w": 99,
+          "visible": true
+        },
+        "strip": {
+          "x": "visible",
+          "y": "visible",
+          "scrollW": 0,
+          "clientW": 0
+        }
+      },
+      "page": {
+        "docScrollW": 1280,
+        "docClientW": 1280
+      },
+      "columns": {
+        "gridCols": "220px 360px 6px 336px",
+        "gridRows": "532px",
+        "narrow": null,
+        "w": 958,
+        "h": 532
+      },
+      "manuscript": {
+        "w": 360,
+        "h": 532,
+        "ratio": 0.665
+      },
+      "drawers": {
+        "open": false,
+        "outlineW": 220,
+        "chatW": 336
+      },
+      "conversations": [
+        {
+          "name": "新会话 · 9 分钟前",
+          "time": null
+        },
+        {
+          "name": "投标函措辞调整",
+          "time": "3 小时前"
+        }
+      ]
+    },
+    {
+      "width": 400,
+      "viewport": {
+        "w": 400,
+        "h": 800
+      },
+      "topbar": {
+        "h": 48,
+        "export": {
+          "x": 289,
+          "right": 388,
+          "w": 99,
+          "visible": true
+        },
+        "strip": {
+          "x": "auto",
+          "y": "hidden",
+          "scrollW": 741,
+          "clientW": 269
+        }
+      },
+      "page": {
+        "docScrollW": 400,
+        "docClientW": 400
+      },
+      "columns": {
+        "gridCols": "376px",
+        "gridRows": "544px",
+        "narrow": "true",
+        "w": 376,
+        "h": 544
+      },
+      "manuscript": {
+        "w": 376,
+        "h": 544,
+        "ratio": 0.68
+      },
+      "drawers": {
+        "open": false,
+        "outlineW": 0,
+        "chatW": 0
+      },
+      "conversations": [
+        {
+          "name": "新会话 · 9 分钟前",
+          "time": null
+        },
+        {
+          "name": "投标函措辞调整",
+          "time": "3 小时前"
+        }
+      ]
+    }
+  ],
+  "drawerAt1024": {
+    "1024-outline": {
+      "w": 340,
+      "h": 544,
+      "display": "flex"
+    },
+    "1024-chat": {
+      "w": 440,
+      "h": 544,
+      "toolbar": {
+        "w": 404,
+        "h": 42
+      },
+      "toolbarRows": 9,
+      "left": {
+        "w": 164,
+        "h": 28
+      }
+    },
+    "1024-after-jump-pane": "none",
+    "1280-closed": {
+      "outlineW": 220,
+      "chatW": 336,
+      "outlineDisplay": "flex"
+    }
+  }
+}

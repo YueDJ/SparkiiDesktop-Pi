@@ -70,6 +70,26 @@ describe('bid-writing polish — 与 DESIGN.md 的一致性', () => {
     expect(block('.bw-req-panel {')).toMatch(/max-height:\s*20vh/);
     expect(block('.bw-req-table-wrap {')).toMatch(/max-height:\s*none/);
   });
+  it('窄窗顶栏：只有工具条区横滚，导出 Word 钉在滚动区外', () => {
+    const media = css.slice(css.indexOf('@media (max-width: 1024px)'));
+    const rule = (selector: string) => media.slice(media.indexOf(selector), media.indexOf('}', media.indexOf(selector)));
+    // 横滚交给内层工具条；外层顶栏自己不再横滚，否则导出按钮会跟着滚出可视区。
+    const topbar = rule('.bw-topbar {');
+    expect(topbar).toMatch(/overflow:\s*hidden/);
+    expect(topbar).not.toMatch(/overflow-x:\s*auto/);
+    const scroll = rule('.bw-topbar-scroll {');
+    expect(scroll).toMatch(/overflow-x:\s*auto/);
+    // min-width:0 是“窄到 400px 也不撑出横向溢出条”的关键（滚动区能收缩）。
+    expect(scroll).toMatch(/min-width:\s*0/);
+    expect(media).toMatch(/\.bw-topbar-scroll > \* \{ flex: none; \}/);
+    // 主操作不参与横滚、不被压缩、文字不换行。
+    const exportBtn = rule('.bw-export {');
+    expect(exportBtn).toMatch(/flex:\s*none/);
+    expect(exportBtn).toMatch(/white-space:\s*nowrap/);
+    // 宽窗还是原来那一条：包装盒 display:contents，不引入第二行。
+    expect(css).toMatch(/\.bw-topbar-scroll \{ display: contents; \}/);
+  });
+
   it('keeps the row actions out of the layout and the manuscript above its floor', () => {
     // 行内操作必须脱流：常驻的 flex 子项实测占 151px，把 260px 列里的章节名压到 20px。
     const actions = css.slice(css.indexOf('.bw-outline-actions {'), css.indexOf('}', css.indexOf('.bw-outline-actions {')));

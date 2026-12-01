@@ -141,6 +141,10 @@
   margin-bottom: 12px;
   min-width: 0;
 }
+/* 宽窗顶栏还是一条：display:contents 让“横滚区”这个包装盒在布局上不存在
+   （子项仍是 topbar 的 flex item，间距与 margin-left:auto 全不变）。
+   窄窗里它才变成真正的滚动容器（见 @media ≤1024），导出 Word 留在它外面。 */
+.bw-topbar-scroll { display: contents; }
 .bw-topbar-title {
   font-weight: 600;
   font-size: var(--bw-font-lg);
@@ -825,14 +829,27 @@
      正文往下推。 */
   .bw-topbar {
     flex-wrap: nowrap;
+    gap: 8px;
+    overflow: hidden;
+    padding-bottom: 8px;
+  }
+  /* 只有工具条区横滚；它 min-width:0，所以窗口再窄也撑不破顶栏（不出横向溢出条）。 */
+  .bw-topbar-scroll {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: 1 1 auto;
+    min-width: 0;
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: thin;
-    padding-bottom: 8px;
+    overscroll-behavior-x: contain;
   }
-  .bw-topbar > * { flex: none; }
+  .bw-topbar-scroll > * { flex: none; }
   .bw-topbar-title { flex: 0 1 auto; max-width: 46%; }
   .bw-topbar-meta { margin-left: 0; }
+  /* 主操作「导出 Word」不参与横滚：钉在栏的右缘，窄窗下也一步可达（400px 同）。 */
+  .bw-export { flex: none; margin-left: 0; white-space: nowrap; }
 }
 
 /* ── 版本回看 ────────────────────────────────────────────────────────────────

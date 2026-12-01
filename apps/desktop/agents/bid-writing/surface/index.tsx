@@ -132,6 +132,12 @@ interface ChapterDraft {
 
 const DRAFT_PREFIX = 'bw:draft:';
 
+/**
+ * 「新会话 · 相对时间」这类显示名（平台的 `sessionDisplayName` 兜底）已经把时间
+ * 写在名字里了：列表右侧的时间列再显示一次，就是同一句话两遍。
+ */
+const SESSION_NAME_CARRIES_TIME = /^新会话\s*·/;
+
 function draftStorageKey(projectId: string, chapterId: string): string {
   return `${DRAFT_PREFIX}${projectId}:${chapterId}`;
 }
@@ -950,7 +956,11 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     setEditingChapterId(null);
     setFocusedChapterId(chId);
     setScrollTarget({ chapterId: chId, nonce: Date.now() });
-  }, [editingChapterId, notify]);
+    // 窄窗里大纲与对话是**覆盖式抽屉**：跳转后它们还盖在正文上，用户根本看不到
+    // 跳过去的那一章。所以凡是「跳到正文」的入口（大纲选章、要求清单的命中章节）
+    // 都顺手把抽屉收起来，让人一眼看到正文。
+    if (narrow) setNarrowPane(null);
+  }, [editingChapterId, narrow, notify]);
 
   /**
    * Block click: resolve chapterId → chapters[].file, then edit ONLY that file.
@@ -2149,93 +2159,97 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   ].filter(Boolean).join(' ');
   return (
     <div className={`bw-root bw-workbench${workspaceDrawerOpen ? ' bw-drawer-open' : ''}`}>
-      <div className="bw-topbar">
-        <button className="bw-btn" onClick={() => setView('list')}>← 项目列表</button>
-        <button
-          className={`bw-btn${(narrow ? narrowPane === 'outline' : columnPlan.outlineOpen) ? ' is-active' : ''}`}
-          aria-pressed={narrow ? narrowPane === 'outline' : columnPlan.outlineOpen}
-          data-testid="outline-toggle"
-          onClick={() => (narrow ? toggleNarrowPane('outline') : setOutlinePreference(!columnPlan.outlineOpen))}
-          title={narrow
-            ? (narrowPane === 'outline' ? '收起章节大纲（覆盖在正文上）' : '展开章节大纲（覆盖在正文上）')
-            : columnPlan.outlineAutoCollapsed
-              ? '窗口太窄，大纲已自动收起（给正文让位）；腾出宽度后会自动回来'
-              : columnPlan.outlineOpen ? '收起章节大纲' : '展开章节大纲'}
-        >大纲</button>
-        {narrow && (
+      <div className="bw-topbar" data-testid="bw-topbar">
+        {/* 窄窗（≤1024）里这一栏是一条横滚工具条：主操作「导出 Word」必须留在
+            滚动区之外、钉在右缘，否则它会被推到可视区外，用户不横滚就找不到。*/}
+        <div className="bw-topbar-scroll" data-testid="bw-topbar-scroll">
+          <button className="bw-btn" onClick={() => setView('list')}>← 项目列表</button>
           <button
-            className={`bw-btn${narrowPane === 'chat' ? ' is-active' : ''}`}
-            aria-pressed={narrowPane === 'chat'}
-            data-testid="chat-toggle"
-            onClick={() => toggleNarrowPane('chat')}
-            title={narrowPane === 'chat' ? '收起对话区（覆盖在正文上）' : '展开对话区（覆盖在正文上）'}
-          >对话</button>
-        )}
-        <button
-          className={`bw-btn bw-req-toggle${requirementsOpen ? ' is-active' : ''}`}
-          aria-pressed={requirementsOpen}
-          onClick={toggleRequirements}
-          title={requirementsOpen ? '收起投标要求清单' : '展开投标要求清单'}
-        >
-          要求清单
-          {requirementCounts.total > 0 && (
-            <span className={`bw-req-count${requirementCounts.uncovered + requirementCounts.partial > 0 ? ' has-gaps' : ''}`}>
-              {requirementCounts.uncovered + requirementCounts.partial}/{requirementCounts.total}
-            </span>
+            className={`bw-btn${(narrow ? narrowPane === 'outline' : columnPlan.outlineOpen) ? ' is-active' : ''}`}
+            aria-pressed={narrow ? narrowPane === 'outline' : columnPlan.outlineOpen}
+            data-testid="outline-toggle"
+            onClick={() => (narrow ? toggleNarrowPane('outline') : setOutlinePreference(!columnPlan.outlineOpen))}
+            title={narrow
+              ? (narrowPane === 'outline' ? '收起章节大纲（覆盖在正文上）' : '展开章节大纲（覆盖在正文上）')
+              : columnPlan.outlineAutoCollapsed
+                ? '窗口太窄，大纲已自动收起（给正文让位）；腾出宽度后会自动回来'
+                : columnPlan.outlineOpen ? '收起章节大纲' : '展开章节大纲'}
+          >大纲</button>
+          {narrow && (
+            <button
+              className={`bw-btn${narrowPane === 'chat' ? ' is-active' : ''}`}
+              aria-pressed={narrowPane === 'chat'}
+              data-testid="chat-toggle"
+              onClick={() => toggleNarrowPane('chat')}
+              title={narrowPane === 'chat' ? '收起对话区（覆盖在正文上）' : '展开对话区（覆盖在正文上）'}
+            >对话</button>
           )}
-        </button>
-        <span className="bw-topbar-title">{activeProject?.name ?? '标书项目'}</span>
-        <span className="bw-topbar-progress" data-testid="chapter-progress" title="章节进度：只有「定稿」计入">
-          {formatChapterProgress(projectProgress)}
-        </span>
-        <span className="bw-topbar-meta">
           <button
-            type="button"
-            className={`bw-version-open${versionPanelOpen ? ' is-active' : ''}`}
-            aria-haspopup="dialog"
-            aria-expanded={versionPanelOpen}
-            title="查看历史版本、预览并恢复"
-            onClick={() => setVersionPanelOpen(true)}
-          >版本 v{activeProject?.version ?? 1}</button>
-        </span>
-        <button className="bw-btn bw-workspace-btn" onClick={() => setWorkspaceDrawerOpen((v) => !v)}>工作区</button>
-        <span className="bw-kb-wrap">
-          <button className="bw-btn bw-kb-btn" onClick={openKnowledgePopover}>
-            知识库 {activeProject?.knowledgeBases.length ? <span className="bw-kb-count">{activeProject.knowledgeBases.length}</span> : null}
+            className={`bw-btn bw-req-toggle${requirementsOpen ? ' is-active' : ''}`}
+            aria-pressed={requirementsOpen}
+            onClick={toggleRequirements}
+            title={requirementsOpen ? '收起投标要求清单' : '展开投标要求清单'}
+          >
+            要求清单
+            {requirementCounts.total > 0 && (
+              <span className={`bw-req-count${requirementCounts.uncovered + requirementCounts.partial > 0 ? ' has-gaps' : ''}`}>
+                {requirementCounts.uncovered + requirementCounts.partial}/{requirementCounts.total}
+              </span>
+            )}
           </button>
-          {kbPopoverOpen && (
-            <div className="bw-kb-popover">
-              <div className="bw-kb-pop-head">
-                <b>公司知识库绑定</b>
-                <span className="bw-hint">任何阶段可改 · 不影响已写正文</span>
+          <span className="bw-topbar-title">{activeProject?.name ?? '标书项目'}</span>
+          <span className="bw-topbar-progress" data-testid="chapter-progress" title="章节进度：只有「定稿」计入">
+            {formatChapterProgress(projectProgress)}
+          </span>
+          <span className="bw-topbar-meta">
+            <button
+              type="button"
+              className={`bw-version-open${versionPanelOpen ? ' is-active' : ''}`}
+              aria-haspopup="dialog"
+              aria-expanded={versionPanelOpen}
+              title="查看历史版本、预览并恢复"
+              onClick={() => setVersionPanelOpen(true)}
+            >版本 v{activeProject?.version ?? 1}</button>
+          </span>
+          <button className="bw-btn bw-workspace-btn" onClick={() => setWorkspaceDrawerOpen((v) => !v)}>工作区</button>
+          <span className="bw-kb-wrap">
+            <button className="bw-btn bw-kb-btn" onClick={openKnowledgePopover}>
+              知识库 {activeProject?.knowledgeBases.length ? <span className="bw-kb-count">{activeProject.knowledgeBases.length}</span> : null}
+            </button>
+            {kbPopoverOpen && (
+              <div className="bw-kb-popover">
+                <div className="bw-kb-pop-head">
+                  <b>公司知识库绑定</b>
+                  <span className="bw-hint">任何阶段可改 · 不影响已写正文</span>
+                </div>
+                {kbConnected && ragDatasets.length > 0 ? (
+                  <ul className="bw-kb-list">
+                    {ragDatasets.map((d) => (
+                      <li key={d.id}>
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={kbDraftIds.includes(d.id)}
+                            onChange={() => setKbDraftIds((prev) => prev.includes(d.id) ? prev.filter((x) => x !== d.id) : [...prev, d.id])}
+                          />
+                          {d.name}
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <div className="bw-hint">未检测到可用知识库连接，可跳过（项目资料与写作仍可用）。</div>
+                )}
+                <div className="bw-hint">列表来自公司知识库；与项目资料互不影响。</div>
+                <div className="bw-kb-apply">
+                  <button className="bw-btn bw-btn-small" onClick={cancelKnowledgeDraft}>取消</button>
+                  <button className="bw-btn bw-btn-small bw-btn-primary" onClick={() => void applyKnowledgeBinding()}>应用绑定</button>
+                </div>
               </div>
-              {kbConnected && ragDatasets.length > 0 ? (
-                <ul className="bw-kb-list">
-                  {ragDatasets.map((d) => (
-                    <li key={d.id}>
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked={kbDraftIds.includes(d.id)}
-                          onChange={() => setKbDraftIds((prev) => prev.includes(d.id) ? prev.filter((x) => x !== d.id) : [...prev, d.id])}
-                        />
-                        {d.name}
-                      </label>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <div className="bw-hint">未检测到可用知识库连接，可跳过（项目资料与写作仍可用）。</div>
-              )}
-              <div className="bw-hint">列表来自公司知识库；与项目资料互不影响。</div>
-              <div className="bw-kb-apply">
-                <button className="bw-btn bw-btn-small" onClick={cancelKnowledgeDraft}>取消</button>
-                <button className="bw-btn bw-btn-small bw-btn-primary" onClick={() => void applyKnowledgeBinding()}>应用绑定</button>
-              </div>
-            </div>
-          )}
-        </span>
-        <button className="bw-btn bw-btn-primary bw-export" onClick={() => void exportProject()}>导出 Word</button>
+            )}
+          </span>
+        </div>
+        <button className="bw-btn bw-btn-primary bw-export" data-testid="export-word" onClick={() => void exportProject()}>导出 Word</button>
       </div>
       {workspaceDrawerOpen && (
         <aside className="bw-ws-drawer" aria-label="工作区抽屉">
@@ -2460,6 +2474,9 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           <div className="bw-conv-list">
             {visibleProjectSessions.map((s) => {
               const label = conversationLabel(s, projectNameOf(s.workspacePath) ?? activeProject?.name);
+              // 显示名本身已经是「新会话 · 9 分钟前」时，右侧再写一遍相对时间就是同一句话
+              // 说两遍（窄窗里更挤）。只在标题类显示名（会话名 / 首条消息）时保留时间列。
+              const time = SESSION_NAME_CARRIES_TIME.test(label) ? '' : relativeTime(s.updatedAt);
               return (
                 <button
                   key={s.id}
@@ -2468,7 +2485,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
                   onClick={() => openConversation(s.id)}
                 >
                   <span className="bw-conv-name">{label}</span>
-                  <span className="bw-conv-time">{relativeTime(s.updatedAt)}</span>
+                  {time && <span className="bw-conv-time">{time}</span>}
                 </button>
               );
             })}
