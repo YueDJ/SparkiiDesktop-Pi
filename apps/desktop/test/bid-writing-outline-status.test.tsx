@@ -172,7 +172,7 @@ describe('章节状态 — 四态写盘、重读一致、老数据按未开始',
         fireEvent.change(screen.getByTestId(`chapter-status-${id}`), { target: { value: status } });
       });
     };
-    // 未开始 → 草稿 → 待审 → 定稿，再回退（允许任意方向）。
+    // 未开始 → 草稿 → 待复核 → 定稿，再回退（允许任意方向）。
     await setStatus('1', 'draft');
     await waitFor(() => expect(api.project().chapters[0].status).toBe('draft'));
     await setStatus('1', 'review');
@@ -272,7 +272,7 @@ describe('章节状态 — 四态写盘、重读一致、老数据按未开始',
     (window as any).sparkii = api;
     const { rerender } = renderSurface();
     await waitForOutline();
-    // 打开项目只是建立基线：已有的待审/定稿不许被刷成草稿。
+    // 打开项目只是建立基线：已有的待复核/定稿不许被刷成草稿。
     expect(statusValue('1')).toBe('review');
     expect(statusValue('3')).toBe('final');
 

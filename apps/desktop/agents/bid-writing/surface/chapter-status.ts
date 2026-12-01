@@ -1,7 +1,7 @@
 /**
  * 章节状态机 + 大纲编辑的纯逻辑（不碰 IPC、不碰 React）。
  *
- * 状态：未开始 `todo` → 草稿 `draft` → 待审 `review` → 定稿 `final`。
+ * 状态：未开始 `todo` → 草稿 `draft` → 待复核 `review` → 定稿 `final`。
  * 回退不做特殊路径：任何状态都能被显式写成任意更早的状态（UI 用下拉，不是单向开关）。
  *
  * 老数据兼容：`project.json` 里没有 `status` 字段就是「未开始」，**读的时候不改盘、不迁移**；
@@ -12,7 +12,7 @@
  * 删除只删大纲条目，正文文件留在 `output/manuscript/` 里（见 `deleteChapter` 注释）。
  */
 
-/** 未开始 / 草稿 / 待审 / 定稿 —— 顺序即"推进方向"，索引越大越接近交付。 */
+/** 未开始 / 草稿 / 待复核 / 定稿 —— 顺序即"推进方向"，索引越大越接近交付。 */
 export type ChapterStatus = 'todo' | 'draft' | 'review' | 'final';
 
 export const CHAPTER_STATUSES: readonly ChapterStatus[] = ['todo', 'draft', 'review', 'final'];
@@ -20,7 +20,7 @@ export const CHAPTER_STATUSES: readonly ChapterStatus[] = ['todo', 'draft', 'rev
 export const CHAPTER_STATUS_LABEL: Record<ChapterStatus, string> = {
   todo: '未开始',
   draft: '草稿',
-  review: '待审',
+  review: '待复核',
   final: '定稿',
 };
 
@@ -56,7 +56,7 @@ export function chapterStatusOf(chapter: { status?: unknown }): ChapterStatus {
 }
 
 export interface ChapterProgress {
-  /** 已定稿章节数（只有 `final` 计入，草稿/待审都不算"写完了"）。 */
+  /** 已定稿章节数（只有 `final` 计入，草稿/待复核都不算"写完了"）。 */
   done: number;
   total: number;
 }

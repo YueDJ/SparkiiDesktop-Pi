@@ -39,7 +39,7 @@ const CHAPTERS: Chapter[] = [
 describe('章节状态 — 四态归一化', () => {
   it('keeps the four canonical values and their labels', () => {
     expect(CHAPTER_STATUSES).toEqual(['todo', 'draft', 'review', 'final']);
-    expect(CHAPTER_STATUS_LABEL).toEqual({ todo: '未开始', draft: '草稿', review: '待审', final: '定稿' });
+    expect(CHAPTER_STATUS_LABEL).toEqual({ todo: '未开始', draft: '草稿', review: '待复核', final: '定稿' });
     for (const status of CHAPTER_STATUSES) expect(normalizeChapterStatus(status)).toBe(status);
   });
 
