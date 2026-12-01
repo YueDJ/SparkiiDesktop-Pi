@@ -403,6 +403,9 @@ input[type=checkbox] { accent-color:var(--primary); }
   .tender-radar .chat-fab { display:flex; }
   .tender-radar .chat-panel.chat-open + .chat-fab { display:none; }
   .chat-collapse { display:inline-flex; }
+  /* The floating launcher sits bottom-right, right on top of the list footer: keep the last
+     row and 加载更多 reachable while the panel is collapsed. */
+  .tender-radar .radar-content { padding-bottom:76px; }
 }
 @container (max-width:1360px) {
   .tender-radar .scope-hint { display:none; }

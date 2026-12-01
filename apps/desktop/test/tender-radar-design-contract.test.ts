@@ -74,8 +74,14 @@ describe('tender radar follows the DESIGN.md contract', () => {
       .toEqual(expect.not.arrayContaining([9, 10, 11, 13]));
   });
 
-  it('keeps pill heights equal so badges and status pills line up in one row', () => {
-    const heightOf = (selector: string) => Number(new RegExp(`${selector}\\s*\\{[^}]*height:(\\d+)px`).exec(css)?.[1]);
+  it('keeps the last list row clear of the floating chat launcher', () => {
+    const narrow = css.slice(css.indexOf('@container (max-width:1439px)'));
+    const block = narrow.slice(0, narrow.indexOf('\n}'));
+    expect(block).toMatch(/\.chat-fab\s*\{\s*display:flex/);
+    expect(block).toMatch(/\.radar-content\s*\{[^}]*padding-bottom:\s*([4-9]\d)px/);
+  });
+
+  it('keeps pill heights equal so badges and status pills line up in one row', () => {    const heightOf = (selector: string) => Number(new RegExp(`${selector}\\s*\\{[^}]*height:(\\d+)px`).exec(css)?.[1]);
     expect(heightOf('\\.badge')).toBe(heightOf('\\.status-pill'));
   });
 });
