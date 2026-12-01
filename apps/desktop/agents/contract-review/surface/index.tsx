@@ -11,6 +11,11 @@ import './styles.css';
 
 const PREVIEW_EXTENSIONS = ['pdf', 'docx', 'txt', 'jpg', 'jpeg', 'png'];
 
+// 上下文用量的兜底轮询：只在会话真正跑起来时存在；事件（message_end / agent_end）
+// 是主路径，所以 3s 只是保险，并且和事件刷新至少错开这个间隔。
+const CONTEXT_REFRESH_INTERVAL_MS = 3000;
+const CONTEXT_REFRESH_MIN_GAP_MS = 500;
+
 type PreviewResult = { kind: PreviewKind; fileName: string; fileSize: number; bytes: ArrayBuffer };
 type PreviewError = 'missing' | 'unsupported' | 'too_large' | 'denied';
 
@@ -39,7 +44,7 @@ interface SparkiiWindowApi {
     provider?: string;
   }>;
   getChatSession?(sessionId: string): Promise<{ model?: string | null; thinkingLevel?: string | null; workspacePath?: string | null; workspaceKind?: 'auto' | 'user' }>;
-  getChatState?(sessionId: string): Promise<{ contextUsage?: { tokens?: number | null; contextWindow?: number; percent?: number | null } | null }>;
+  getChatState?(sessionId: string): Promise<{ streaming?: boolean; contextUsage?: { tokens?: number | null; contextWindow?: number; percent?: number | null } | null }>;
   setChatModel?(sessionId: string, model: string | null): Promise<unknown>;
   setChatThinkingLevel?(sessionId: string, level: string | null): Promise<unknown>;
   listThinkingLevels?(providerId: string, modelId: string): Promise<string[]>;
@@ -148,6 +153,11 @@ function ModelEffortBar({
   const [workspacePath, setWorkspacePath] = useState<string | null>(sessionId ? session.meta.workspacePath ?? null : null);
   const [workspaceKind, setWorkspaceKind] = useState<'auto' | 'user'>('auto');
   const [contextUsage, setContextUsage] = useState<{ tokens?: number | null; contextWindow?: number; percent?: number | null } | null>(session.meta.contextUsage ?? null);
+  // 会话是否在跑：props（父层事件驱动的 session 状态）或 getChatState 的 streaming。
+  const [streaming, setStreaming] = useState(session.streaming === true);
+  const running = session.streaming === true || session.status === 'running' || streaming;
+  const refreshRef = useRef<() => void>(() => {});
+  const lastRefreshAtRef = useRef(0);
 
   useEffect(() => {
     setModel(session.meta.model ?? null);
@@ -178,6 +188,8 @@ function ModelEffortBar({
       setContextUsage(null);
       setWorkspacePath(null);
       setWorkspaceKind('auto');
+      refreshRef.current = () => {};
+      setStreaming(false);
       let cancelled = false;
       void Promise.resolve(api.allocateAutoWorkspace?.(agentId)).then((r) => {
         if (!cancelled && r?.workspacePath) {
@@ -187,7 +199,13 @@ function ModelEffortBar({
       }).catch(() => {});
       return () => { cancelled = true; };
     }
+    lastRefreshAtRef.current = 0;
     const refresh = () => {
+      // `message_end` and the running fallback tick land within a few hundred ms of
+      // each other; without this guard the surface sends the same two RPCs twice.
+      const now = Date.now();
+      if (now - lastRefreshAtRef.current < CONTEXT_REFRESH_MIN_GAP_MS) return;
+      lastRefreshAtRef.current = now;
       void api.getChatSession?.(sessionId).then((rec) => {
         if (!rec) return;
         if (rec.workspacePath) setWorkspacePath(rec.workspacePath);
@@ -197,20 +215,40 @@ function ModelEffortBar({
       }).catch(() => {});
       void api.getChatState?.(sessionId).then((state) => {
         if (state?.contextUsage) setContextUsage(state.contextUsage);
+        // `streaming` decides whether the low-frequency fallback poll runs at all.
+        if (typeof state?.streaming === 'boolean') setStreaming(state.streaming);
       }).catch(() => {});
     };
+    refreshRef.current = refresh;
     refresh();
     const off = api.on?.('chat-event', (p: any) => {
       if (p?.sessionId !== sessionId) return;
       // `message_end` only: `message_update` fires every tick and would hammer the two RPCs.
       if (p?.type === 'agent_end' || p?.type === 'agent_settled' || p?.type === 'compaction_end' || p?.type === 'message_end') refresh();
     });
-    const timer = setInterval(refresh, 3000);
     return () => {
       off?.();
-      clearInterval(timer);
+      refreshRef.current = () => {};
     };
   }, [sessionId]);
+
+  // 兜底轮询只在真的跑着的时候存在：空闲（或页面隐藏）时表停掉，事件照旧驱动刷新。
+  useEffect(() => {
+    if (!sessionId || !running) return;
+    const tick = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      refreshRef.current();
+    };
+    const timer = setInterval(tick, CONTEXT_REFRESH_INTERVAL_MS);
+    const onVisibility = () => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') tick();
+    };
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(timer);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [sessionId, running]);
 
   const refreshThinkingLevels = (nextModel: string | null) => {
     const target = nextModel ?? defaultModel;

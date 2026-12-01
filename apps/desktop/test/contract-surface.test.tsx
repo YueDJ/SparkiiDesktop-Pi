@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
 import { ContractSurface, ContractAgentSurface } from '../agents/contract-review/surface/index.js';
 import { extractWorkflowResult, normalizeSessionEntries } from '../src/surface/normalize.js';
 
@@ -1146,5 +1146,96 @@ describe('ContractAgentSurface', () => {
     expect(bar.textContent).toContain('中');
     expect(bar.textContent).toContain('78%');
     expect(bar.closest('.contract-panel--doc')).toBeTruthy();
+  });
+});
+
+describe('ContractAgentSurface — context state polling (F6)', () => {
+  const agent = { id: 'contract-review', name: '合同审核智能体', surfaceType: 'workflow' as const };
+
+  function makeSurfaceApi(getChatState: ReturnType<typeof vi.fn>) {
+    const handlers: Record<string, (p: any) => void> = {};
+    return {
+      handlers,
+      api: {
+        getModelOptions: async () => ({ models: [], defaultModel: null, provider: 'deepseek' }),
+        getChatState,
+        getChatSession: async () => ({}),
+        getPermissionModeState: async () => ({ mode: 'ask', allowedModes: ['ask'], taskActive: false, hostShellAvailable: false, reviewerAvailable: false, limitations: [] }),
+        setChatPermissionMode: async (_id: string, mode: string) => ({ ok: true, mode }),
+        on: (channel: string, cb: (p: any) => void) => { handlers[channel] = cb; return () => {}; },
+      },
+    };
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    delete (window as any).sparkii;
+  });
+
+  it('stops the 3s fallback poll while the session is idle', async () => {
+    const getChatState = vi.fn().mockResolvedValue({ streaming: false });
+    const { api } = makeSurfaceApi(getChatState);
+    (window as any).sparkii = api;
+    vi.useFakeTimers();
+    render(
+      <ContractAgentSurface
+        agent={agent}
+        sessionId="s-idle"
+        mode="live"
+        session={{ entries: [], streaming: false, status: 'done', meta: {} }}
+        actions={{ newSession: vi.fn(), openSession: vi.fn(), startWorkflow: vi.fn(), review: vi.fn(), requestExport: vi.fn(), chooseDocument: vi.fn(), readDocumentBytes: vi.fn() }}
+      />,
+    );
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(getChatState).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(getChatState).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a low-frequency fallback poll while the session is running', async () => {
+    const getChatState = vi.fn().mockResolvedValue({ streaming: true });
+    const { api } = makeSurfaceApi(getChatState);
+    (window as any).sparkii = api;
+    vi.useFakeTimers();
+    render(
+      <ContractAgentSurface
+        agent={agent}
+        sessionId="s-live"
+        mode="live"
+        session={{ entries: [], streaming: true, status: 'running', meta: {} }}
+        actions={{ newSession: vi.fn(), openSession: vi.fn(), startWorkflow: vi.fn(), review: vi.fn(), requestExport: vi.fn(), chooseDocument: vi.fn(), readDocumentBytes: vi.fn() }}
+      />,
+    );
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(getChatState).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });
+    expect(getChatState.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('coalesces a message_end refresh with the running fallback tick', async () => {
+    const getChatState = vi.fn().mockResolvedValue({ streaming: true });
+    const { api, handlers } = makeSurfaceApi(getChatState);
+    (window as any).sparkii = api;
+    vi.useFakeTimers();
+    render(
+      <ContractAgentSurface
+        agent={agent}
+        sessionId="s-live"
+        mode="live"
+        session={{ entries: [], streaming: true, status: 'running', meta: {} }}
+        actions={{ newSession: vi.fn(), openSession: vi.fn(), startWorkflow: vi.fn(), review: vi.fn(), requestExport: vi.fn(), chooseDocument: vi.fn(), readDocumentBytes: vi.fn() }}
+      />,
+    );
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_900); });
+    const before = getChatState.mock.calls.length;
+    await act(async () => {
+      handlers['chat-event']?.({ sessionId: 's-live', type: 'message_end' });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    // message_end refreshes exactly once …
+    expect(getChatState.mock.calls.length).toBe(before + 1);
+    // … and the fallback tick right behind it does not repeat the same two RPCs.
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(getChatState.mock.calls.length).toBe(before + 1);
   });
 });
