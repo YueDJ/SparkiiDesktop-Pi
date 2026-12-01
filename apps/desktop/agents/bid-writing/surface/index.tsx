@@ -29,6 +29,7 @@ import { toolDenyLabel } from './denial-label.js';
 import { normalizeSpec, toSvg, toDrawioXml } from './figure-converter.js';
 import WysiwygEditor, { type ReadonlyChapter, type WysiwygScrollTarget } from './wysiwyg.js';
 import { chapterLevel } from './chapter-heads.js';
+import { PermissionModeSelect, usePermissionMode } from '../../../src/trust/PermissionModeSelect.js';
 // 会话显示名只有一处规则（title → 首条用户消息 20 字 → 「新会话 · 相对时间」）；
 // surface 直接复用平台的，不在这里另写一套（否则两处标题迟早漂移）。
 // 引的是独立模块而不是 App.js：否则 surfaces 会把壳层拖回自己的依赖图，
@@ -249,10 +250,10 @@ function ChapterTree({ nodes, collapsed, onToggle, onSelect, focusedId, dirtyIds
                 type="button"
                 data-testid={`chapter-${chapter.id}`}
                 className={focusedId === chapter.id ? 'active' : ''}
-                title={dirtyIds?.has(chapter.id) ? '本章有未保存的修改，点击可继续编辑' : undefined}
+                title={dirtyIds?.has(chapter.id) ? '本章有未保存的修改，点击可继续编辑' : `${chapter.id} · ${chapter.title}`}
                 onClick={() => onSelect(chapter.id)}
               >
-                {chapter.id} · {chapter.title}
+                <span className="bw-outline-label">{chapter.id} · {chapter.title}</span>
                 {dirtyIds?.has(chapter.id) && <span className="bw-outline-dirty" aria-label="有未保存的修改" />}
               </button>
             </div>
@@ -275,6 +276,8 @@ function ChapterTree({ nodes, collapsed, onToggle, onSelect, focusedId, dirtyIds
 
 export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: boolean; active?: boolean }) {
   const { sessionId, session, actions, agent, mode, title, draft: draftProp, active } = props;
+  // 审批方式也是一个会话级选择：首个 prompt 时随会话创建一起传下去（与平台对话区同一条路径）。
+  const { state: permissionModeState } = usePermissionMode();
   const [view, setView] = useState<View>('list');
   const [projects, setProjects] = useState<ProjectFile[]>([]);
   const [activeProject, setActiveProject] = useState<ProjectFile | null>(null);
@@ -343,6 +346,26 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   // P10 — workspace drawer + relocate (setup only). Drawer is available in any
   // phase to VIEW the path; the relocate action itself renders only in setup.
   const [workspaceDrawerOpen, setWorkspaceDrawerOpen] = useState(false);
+  // 右栏对话区宽度：用户拍的板是「常驻，因为要一直改」。
+  // 默认 360px（能装下带工具条的 composer），可拖拽 320–560px，写入 localStorage。
+  const [chatWidth, setChatWidth] = useState(() => {
+    const raw = Number(localStorage.getItem('bw:chatWidth'));
+    return Number.isFinite(raw) && raw >= 320 && raw <= 560 ? raw : 360;
+  });
+  const chatDragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  // 大纲栏可收起：对话区常驻（360px）之后，中栏在 1280 屏只剩 ~300px，
+  // 收掉大纲就能拿回 260px —— 写正文时大纲是参考，不是主任务。
+  const [outlineOpen, setOutlineOpen] = useState(() => localStorage.getItem('bw:outline') !== 'closed');
+  const toggleOutline = () => {
+    setOutlineOpen((open) => {
+      try { localStorage.setItem('bw:outline', open ? 'closed' : 'open'); } catch { /* storage unavailable */ }
+      return !open;
+    });
+  };
+  const clampChatWidth = (value: number) => Math.min(560, Math.max(320, Math.round(value)));
+  const persistChatWidth = (value: number) => {
+    try { localStorage.setItem('bw:chatWidth', String(value)); } catch { /* storage unavailable */ }
+  };
   // 项目列表首帧就是空态会把"正在加载"说成"还没有项目"。
   const [projectsLoading, setProjectsLoading] = useState(true);
   // P10 — lazy file tree for the right-side drawer entries (workspaceList is
@@ -1329,18 +1352,23 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     );
   }, [applyAiPatch]);
 
-  // 引用来源 chips：沿用旧版行为 —— 只要本轮时间线里有可归属来源就显示，
-  // 不依赖助手消息存在；放在 composer 工具栏插槽（消息列表与输入框之间）。
-  const sourcesExtra = useMemo(() => (
+  // 引用来源 chips：归属于「本轮检索到的资料」，不再塞进 composer 工具栏（那里宽度只有 260px，
+  // 一塞就把标题挤成竖排、把输入框撑成半屏高）。现在它是对话区上方一条可横向滚动的一行。
+  const citationsExtra = useMemo(() => (
     activeContext.length === 0 ? null : (
-      <div className="bw-sources">
-        <div className="bw-sources-title">引用来源（不可信数据，已隔离标注）</div>
-        {activeContext.map((b, i) => (
-          <span key={i} className="bw-source-chip" title={b.text.slice(0, 160)}>{sourceChip(b)}</span>
-        ))}
+      <div className="bw-citations" data-testid="bid-citations">
+        <span className="bw-citations-label" title="不可信数据，已在消息里隔离标注">本轮引用 {activeContext.length}</span>
+        <div className="bw-citations-list">
+          {activeContext.map((b, i) => (
+            <span key={i} className="bw-source-chip" title={b.text.slice(0, 240)}>{sourceChip(b)}</span>
+          ))}
+        </div>
       </div>
     )
   ), [activeContext]);
+
+  // composer 插槽只留审批方式这一个短控件（其余会撞上 300px 的列宽）。
+  const composerExtra = useMemo(() => <PermissionModeSelect />, []);
 
   // User-initiated export: compile all manuscript MD + images → DOCX (P4).
   const exportProject = useCallback(async () => {
@@ -1566,6 +1594,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     <div className={`bw-root bw-workbench${workspaceDrawerOpen ? ' bw-drawer-open' : ''}`}>
       <div className="bw-topbar">
         <button className="bw-btn" onClick={() => setView('list')}>← 项目列表</button>
+        <button className={`bw-btn${outlineOpen ? ' is-active' : ''}`} aria-pressed={outlineOpen} onClick={toggleOutline} title={outlineOpen ? '收起章节大纲' : '展开章节大纲'}>大纲</button>
         <span className="bw-topbar-title">{activeProject?.name ?? '标书项目'}</span>
         <span className="bw-topbar-meta">版本 v{activeProject?.version ?? 1}</span>
         <button className="bw-btn bw-workspace-btn" onClick={() => setWorkspaceDrawerOpen((v) => !v)}>工作区</button>
@@ -1727,7 +1756,10 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           </div>
         </div>
       )}
-      <div className="bw-columns">
+      <div
+        className={`bw-columns${outlineOpen ? '' : ' is-outline-collapsed'}`}
+        style={{ ['--bw-chat-width' as string]: `${chatWidth}px` }}
+      >
         <aside className="bw-col bw-outline">
           <div className="bw-col-title">章节大纲</div>
           <ChapterTree
@@ -1843,7 +1875,36 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
 
         {/* 右栏对话区使用标书专用物理副本 standard-chat-bid.tsx：
             与 general chat 不共用组件；标书只注入领域 UI（补丁应用、引用来源）。 */}
+        <div
+          className="bw-splitter"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整对话区宽度"
+          tabIndex={0}
+          onPointerDown={(event) => {
+            event.currentTarget.setPointerCapture(event.pointerId);
+            chatDragRef.current = { startX: event.clientX, startWidth: chatWidth };
+          }}
+          onPointerMove={(event) => {
+            const drag = chatDragRef.current;
+            if (!drag) return;
+            setChatWidth(clampChatWidth(drag.startWidth - (event.clientX - drag.startX)));
+          }}
+          onPointerUp={() => {
+            if (chatDragRef.current) persistChatWidth(chatWidth);
+            chatDragRef.current = null;
+          }}
+          onKeyDown={(event) => {
+            const step = event.key === 'ArrowLeft' ? 24 : event.key === 'ArrowRight' ? -24 : 0;
+            if (!step) return;
+            event.preventDefault();
+            const next = clampChatWidth(chatWidth + step);
+            setChatWidth(next);
+            persistChatWidth(next);
+          }}
+        />
         <aside className="bw-col bw-conversation">
+          {citationsExtra}
           <BidChatSurface
             agent={agent}
             sessionId={sessionId}
@@ -1854,11 +1915,13 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
             draft={draftProp}
             active={active}
             hideWorkspace
+            emptySessionView="create-session"
+            permissionMode={permissionModeState.mode}
             promptOptions={{ allowDegradedKnowledge: true }}
             emptyCopy={{ hint: '发送消息开始写作或微调…' }}
             onBeforeSend={guardSetupSend}
             renderAssistantMessage={renderAssistantMessage}
-            toolbarExtra={sourcesExtra}
+            toolbarExtra={composerExtra}
           />
         </aside>
       </div>

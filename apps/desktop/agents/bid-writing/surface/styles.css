@@ -149,15 +149,32 @@
   white-space: nowrap;
   min-width: 0;
 }
-.bw-topbar-meta { color: var(--bw-text-3); font-size: var(--bw-font-sm); margin-left: auto; white-space: nowrap; }
+.bw-topbar-meta { color: var(--bw-text-3); font-size: var(--bw-font-sm); margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
 .bw-columns {
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr) 300px;
+  /* 左大纲 / 中正文 / 拖拽条 / 右对话。对话区常驻（用户要一边写一边改），
+     但宽度由用户拖：composer 至少 320px 才能装下工具条，中栏 minmax(0,1fr) 保证不被撑破。 */
+  /* 对话区宽度由宿主写内联变量（可拖拽）；这里给一个声明期默认值。 */
+  --bw-chat-width: 360px;
+  grid-template-columns: 260px minmax(0, 1fr) 6px var(--bw-chat-width);
   gap: 12px;
   flex: 1;
   min-height: 0;
 }
+.bw-splitter {
+  align-self: stretch;
+  cursor: col-resize;
+  border-radius: var(--bw-r-pill);
+  background: transparent;
+  touch-action: none;
+}
+.bw-splitter:hover, .bw-splitter:focus-visible { background: var(--bw-border-strong); outline: none; }
+.bw-columns.is-outline-collapsed { grid-template-columns: 0 minmax(0, 1fr) 6px var(--bw-chat-width); }
+/* 注意：不能 display:none —— grid item 消失会把后面三栏往前挤（实测正文剩 26px）。
+   保留占位、宽度 0、内容不可见。 */
+.bw-columns.is-outline-collapsed .bw-outline { width: 0; padding: 0; border: 0; overflow: hidden; visibility: hidden; }
+.bw-topbar .bw-btn.is-active { border-color: var(--bw-primary); color: var(--bw-primary); background: var(--bw-primary-soft); }
 .bw-col {
   background: var(--bw-surface);
   border: 1px solid var(--bw-border-strong);
@@ -180,9 +197,15 @@
 /* 只有大纲真身滚动；嵌套 ul 再开滚动容器会把子级章节裁掉。 */
 .bw-outline > .bw-outline-tree { list-style: none; margin: 0; padding: 0; overflow: auto; min-height: 0; }
 .bw-outline-tree { list-style: none; margin: 0; padding: 0; }
-.bw-outline li button {
-  display: block;
-  width: 100%;
+/* 只管章节标题按钮。以前写成 `.bw-outline li button`，把拐点按钮也算进来：
+   拐点被强加了 10px 左右 padding，作为 16px 的 flex item 又多出 min-content 宽度，
+   于是“有子章节”的行整体右移了一截。 */
+.bw-outline-row > button:last-child {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   text-align: left;
   border: none;
   background: transparent;
@@ -191,22 +214,23 @@
   cursor: pointer;
   color: var(--bw-text);
 }
-.bw-outline li button:hover { background: var(--bw-surface-2); }
-.bw-outline li button.active { background: var(--bw-primary-soft); color: var(--bw-primary); }
+.bw-outline-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bw-outline-row > button:last-child > .bw-outline-dirty { flex: none; }
+.bw-outline-row > button:last-child:hover { background: var(--bw-surface-2); }
+.bw-outline-row > button:last-child.active { background: var(--bw-primary-soft); color: var(--bw-primary); }
 .bw-outline-tree ul.bw-outline-tree { padding-left: 14px; }
 .bw-outline-row { display: flex; align-items: center; gap: 2px; }
-.bw-outline-row > button:last-child { flex: 1; }
 .bw-outline-caret, .bw-outline-caret-space { width: 16px; flex: 0 0 16px; text-align: center; color: var(--bw-meta); font-size: var(--bw-font-xs); }
-.bw-outline-caret { border: none; background: transparent; cursor: pointer; padding: 4px 0; }
+/* 点击区仍是整行高：padding 用 0、靠行高撑开，不占列宽。 */
+.bw-outline-caret { border: none; background: transparent; cursor: pointer; padding: 0; min-width: 0; display: inline-flex; align-items: center; justify-content: center; align-self: stretch; border-radius: var(--bw-r-control); }
+.bw-outline-caret:hover { background: var(--bw-surface-2); color: var(--bw-text); }
 /* 未保存草稿标记（大纲行尾小圆点）。 */
 .bw-outline-dirty {
   display: inline-block;
   width: 6px;
   height: 6px;
-  margin-left: 6px;
   border-radius: var(--bw-r-pill);
   background: var(--bw-warn);
-  vertical-align: middle;
 }
 
 .bw-editor {
@@ -228,12 +252,20 @@
 .bw-editor-bar .bw-status { margin-top: 0; }
 
 /* 右栏复用平台 StandardChatSurface（与通用智能体同一套聊天机制）后的适配：
-   .chat-surface 自身是 height:100% 的纵向 flex，列内去掉多余内边距即可贴合。 */
+   .chat-surface 自身是高度 100% 的纵向 flex，列内去掉多余内边距即可贴合。 */
 .bw-conversation { padding: 0; overflow: hidden; }
-.bw-conversation .chat-surface { height: 100%; background: transparent; }
+.bw-conversation .chat-surface { flex: 1; min-height: 0; height: auto; background: transparent; }
 .bw-conversation .chat-surface-head { border-bottom: 1px solid var(--bw-border-strong); }
 .bw-conversation .chat-list { padding: 12px; }
 .bw-conversation .chat-queue-area { padding: 0 12px; }
+/* 本轮引用来源：对话区上方一行，横向滚动，不参与 composer 工具条布局。 */
+.bw-citations {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+  padding: 8px 12px; border-bottom: 1px solid var(--bw-border-strong); min-width: 0;
+}
+.bw-citations-label { flex: none; font-size: var(--bw-font-xs); color: var(--bw-text-3); }
+.bw-citations-list { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-x: auto; scrollbar-width: thin; padding-bottom: 2px; }
+.bw-citations .bw-source-chip { flex: none; margin: 0; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .bw-conversation .bw-apply-patch { margin-top: 8px; }
 .bw-messages { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
@@ -407,8 +439,6 @@
 .bw-mat-list li, .bw-kb-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border: 1px solid var(--bw-border-strong); border-radius: var(--bw-r-control); margin-bottom: 4px; font-size: var(--bw-font-sm); }
 .bw-kb-list li { justify-content: flex-start; }
 .bw-source-chip { display: inline-block; background: var(--bw-surface-3); border: 1px solid var(--bw-border-strong); color: var(--bw-text-2); border-radius: var(--bw-r-pill); padding: 2px 10px; font-size: var(--bw-font-xs); margin: 0 4px 4px 0; }
-.bw-sources { border-top: 1px solid var(--bw-border-strong); padding-top: 8px; margin-top: 8px; }
-.bw-sources-title { font-size: var(--bw-font-xs); color: var(--bw-text-3); margin-bottom: 4px; }
 
 /* Conversation composer (custom surface owns its input) */
 .bw-composer { display: flex; gap: 8px; align-items: flex-end; border-top: 1px solid var(--bw-border-strong); padding-top: 8px; margin-top: 8px; }
@@ -602,15 +632,20 @@
 .bw-kb-apply { display: flex; justify-content: flex-end; gap: 8px; }
 .bw-kb-inline { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
 
-/* 窄屏（≤1024px）：三栏压成两行，抽屉改为整宽覆盖 —— 否则正文列会被挤成零宽。
+/* 窄屏（≤1024px）：三栏压成三行，抽屉改为整宽覆盖 —— 否则正文列会被挤成零宽。
    产品语义（哪一栏在上）保持大纲 → 正文 → 对话的阅读顺序。 */
+/* 窄屏（≤1180px）：大纲先让位（收窄），对话区保底 320px，正文仍拿最大面积。 */
+@media (max-width: 1180px) {
+  .bw-columns { grid-template-columns: 220px minmax(0, 1fr) 6px var(--bw-chat-width); gap: 10px; }
+}
 @media (max-width: 1024px) {
   .bw-root { padding: 12px; }
   .bw-columns {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) minmax(240px, 0.9fr);
     overflow: auto;
   }
+  .bw-splitter { display: none; }
   .bw-outline { max-height: 220px; }
   .bw-col { min-height: 0; }
   .bw-workbench.bw-drawer-open { padding-right: 0; }

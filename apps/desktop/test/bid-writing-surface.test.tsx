@@ -422,7 +422,8 @@ describe('bid-writing surface — B2 two context lines (architect review)', () =
       meta: {},
     };
     renderSurface(api, 's1', session);
-    expect(await screen.findByText(/引用来源/)).toBeTruthy();
+    expect(await screen.findByTestId('bid-citations')).toBeTruthy();
+    expect(await screen.findByText(/本轮引用/)).toBeTruthy();
     expect(await screen.findByText('知识库 · 公司制度库')).toBeTruthy();
     expect(await screen.findByText('资料 · 招标文件.txt')).toBeTruthy();
   });

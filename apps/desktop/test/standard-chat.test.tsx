@@ -91,9 +91,11 @@ describe('StandardChatSurface (contract)', () => {
 
     expect(await screen.findByTestId('permission-mode-trigger')).toBeTruthy();
     const toolbar = document.querySelector('.ui-composer-toolbar-left');
-    expect(toolbar?.children[0]).toBe(screen.getByRole('button', { name: '上传文件' }));
-    expect(toolbar?.children[1].querySelector('[data-testid="composer-workspace"]')).toBeTruthy();
-    expect(toolbar?.children[2].querySelector('[data-testid="permission-mode-trigger"]')).toBeTruthy();
+    // 上下文圆环在最左（用户要求贴着左边缘，不再留一大段空白），其后是附件 / 工作区 / 审批方式。
+    expect(toolbar?.children[0]).toBe(screen.getByTestId('context-bar'));
+    expect(toolbar?.children[1]).toBe(screen.getByRole('button', { name: '上传文件' }));
+    expect(toolbar?.children[2].querySelector('[data-testid="composer-workspace"]')).toBeTruthy();
+    expect(toolbar?.children[3].querySelector('[data-testid="permission-mode-trigger"]')).toBeTruthy();
     expect(screen.queryByText('工作区可写')).toBeNull();
     expect(screen.queryByText('Host Git Bash')).toBeNull();
     expect(screen.queryByText('撤销本任务权限')).toBeNull();

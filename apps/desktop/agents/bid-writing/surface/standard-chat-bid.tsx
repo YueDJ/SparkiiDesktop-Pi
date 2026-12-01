@@ -2,25 +2,24 @@
  * FORKED 2026-11-23 from src/surface/standard-chat.tsx (platform chat).
  * Physical copy for the bid-writing agent: do not import the shared platform
  * component here. The bid-writing owner decides when to sync platform fixes.
+ *
+ * 同步 2026-12-02：正文与招标雷达对话区（agents/tender-radar/surface/components/
+ * radar-chat-surface.tsx）逐字一致 —— 空态、详略档 + 工具调用折叠、发送反馈、composer
+ * 全部同一份实现；工具名走同目录的 tool-labels.ts。两份文件只允许在顶部说明、
+ * import 深度、末尾导出别名上不同，由 test/chat-surface-parity.test.ts 兜底。
  */
 import { Fragment, cloneElement, isValidElement, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { WheelEvent as ReactWheelEvent } from 'react';
 import type { AgentSurfaceProps, CustomSessionEntry, SessionEntry } from '../../../src/surface/contract.js';
 import type { ChatAttachment, SparkiiApi } from '../../../src/types/sparkii-api.js';
-import { PermissionModeSelect, usePermissionMode } from '../../../src/trust/PermissionModeSelect.js';
-import {
-  MODEL_NOTICE,
-  RETRY_NOTICE,
-  hasConfiguredModel,
-  noticeForPromptError,
-  noticeForPromptResult,
-  type SendNotice,
-} from '../../../src/surface/send-feedback.js';
+import { toolLabel } from './tool-labels.js';
 import {
   Button,
   ChatMessage,
   ChatComposer,
+  ChatDetailLevelMenu,
   ToolCard,
+  ToolCallSummary,
   LifecycleCard,
   Markdown,
   RecognitionQuality,
@@ -30,13 +29,25 @@ import {
   DEFAULT_CHAT_DETAIL_LEVEL,
   isChatDetailLevel,
   isDocumentReadTool,
+  isFoldedToolCall,
   shouldShowEntry,
+  saveChatDetailLevel,
   unwrapToolResult,
   parseLeadingSkillSlash,
   type ChatEntry,
   type ChatDetailLevel,
   type ComposerAttachment,
 } from '@sparkii/ui';
+import {
+  MODEL_NOTICE,
+  RETRY_NOTICE,
+  hasConfiguredModel,
+  noticeForPromptError,
+  noticeForPromptResult,
+  type SendNotice,
+} from '../../../src/surface/send-feedback.js';
+
+export type ChatSuggestion = string | { label: string; prompt: string; skill?: string };
 
 export type StandardChatProps = AgentSurfaceProps & {
   api?: SparkiiApi;
@@ -57,6 +68,32 @@ export type StandardChatProps = AgentSurfaceProps & {
     following: CustomSessionEntry[];
   }): ReactNode;
   renderCustomEntry?(entry: CustomSessionEntry): ReactNode | null;
+  /** Radar panel chrome: context chip, privacy switches, close button. */
+  headerExtra?: ReactNode;
+  /** The radar agent has no filesystem tools, so uploading files would go nowhere. */
+  hideAttachments?: boolean;
+  /** Mock / unconfigured mode: composer stays visible but cannot send. */
+  disableSendReason?: string;
+  /** Applied to every outgoing prompt (contact redaction). */
+  sanitizeOutgoing?(text: string): string;
+  /** 快捷建议：纯文本，或与技能绑定的 { label, prompt, skill } —— prompt 带 `/skill` 前缀以便时间线显示技能 chip。 */
+  suggestions?: ChatSuggestion[];
+  /** Hide the built-in title header when the host renders its own. */
+  hideSessionHeader?: boolean;
+  /** 新建会话时随首个 prompt 传下去的审批方式（未传则不携带，交给内核默认）。 */
+  permissionMode?: string;
+  /**
+   * 没有会话也没有草稿时的首屏：
+   * - `composer`（默认）：仍画面板，发送器以 disableSendReason 置灰（雷达侧滑面板）；
+   * - `create-session`：换成“新建会话”引导屏（标书写字右栏）。
+   */
+  emptySessionView?: 'composer' | 'create-session';
+  /**
+   * 由宿主拼头部的面板（招标雷达侧滑面板）自己持有详略档：传入值后这里不再读写设置，
+   * 一切以宿主为准；不传则保持旧行为（自己读设置、自己写回）。
+   */
+  detailLevel?: ChatDetailLevel;
+  onDetailLevelChange?(level: ChatDetailLevel): void;
 };
 
 export type AssistantChatEntry = {
@@ -103,8 +140,8 @@ function followingCustomsUntilMessage(entries: SessionEntry[], start: number): C
   return following;
 }
 
-function UserSkillMessage({ text }: { text: string }) {
-  const parsed = parseLeadingSkillSlash(text);
+function UserSkillMessage({ text, skillNames }: { text: string; skillNames?: readonly string[] }) {
+  const parsed = parseLeadingSkillSlash(text, skillNames);
   if (!parsed) return <ChatMessage role="user" text={text} />;
   return (
     <ChatMessage role="user" text={text}>
@@ -277,7 +314,7 @@ function modelIdOf(value: string | null | undefined): string {
 }
 
 export function StandardChatSurface(props: StandardChatProps) {
-  const { agent, sessionId, session, actions, title, api: apiOverride, active = true, draft, onSessionCreated, renderApprovalCard, toolbarExtra, hideWorkspace, onBeforeSend, emptyCopy, hideToolNames, composerSkills, promptOptions, renderAssistantMessage, renderCustomEntry } = props;
+  const { agent, sessionId, session, actions, title, api: apiOverride, active = true, draft, onSessionCreated, renderApprovalCard, toolbarExtra, hideWorkspace, onBeforeSend, emptyCopy, hideToolNames, composerSkills, promptOptions, renderAssistantMessage, renderCustomEntry, headerExtra, hideAttachments, disableSendReason, sanitizeOutgoing, suggestions, hideSessionHeader, emptySessionView = 'composer' } = props;
   const api = apiOverride ?? (window.sparkii as SparkiiApi);
   const { reportError } = useErrors();
   const [busy, setBusy] = useState(false);
@@ -293,24 +330,30 @@ export function StandardChatSurface(props: StandardChatProps) {
   const [compatibleModels, setCompatibleModels] = useState<Set<string>>(new Set());
   const [modelWarning, setModelWarning] = useState<string | null>(null);
   // 发不出去时必须说话：notice 说明原因与去处，unsent 留住用户刚打的字。
+  // 与平台对话区（src/surface/standard-chat.tsx）对齐：雷达原先只认 runtime_error，
+  // 于是 prompt_error 一来，用户的话就消失了。
   const [sendNotice, setSendNotice] = useState<SendNotice | null>(null);
   const [unsent, setUnsent] = useState<string | null>(null);
-  // 模型选项是异步取的：加载完成前不知道"有没有配"，不能误判成没配而吞掉发送。
+  // 模型选项是异步取的：加载完成前不知道“有没有配”，不能误判成没配而吞掉发送。
   const [modelOptionsLoaded, setModelOptionsLoaded] = useState(false);
-  // 这次拦截是"发之前就知道没模型"造成的（而不是运行时回来的错）。
+  // 这次拦截是“发之前就知道没模型”造成的（而不是运行时回来的错）。
   const [blockedForModel, setBlockedForModel] = useState(false);
   const [thinkingLevels, setThinkingLevels] = useState<string[]>([...THINKING_LEVELS]);
   const [thinkingLevel, setThinkingLevel] = useState<string | null>(null);
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
   const [workspaceKind, setWorkspaceKind] = useState<'auto' | 'user'>('auto');
-  const { state: permissionModeState } = usePermissionMode();
   const [contextUsage, setContextUsage] = useState<{ tokens?: number | null; contextWindow?: number; percent?: number | null } | null>(null);
   const [isCompacting, setIsCompacting] = useState(false);
-  const [detailLevel, setDetailLevel] = useState<ChatDetailLevel>(DEFAULT_CHAT_DETAIL_LEVEL);
+  const [ownDetailLevel, setOwnDetailLevel] = useState<ChatDetailLevel>(DEFAULT_CHAT_DETAIL_LEVEL);
+  // 受控时以宿主给的档位为准；不受控时用自己的状态（孤立使用/测试）。
+  const detailLevel = props.detailLevel ?? ownDetailLevel;
   const [skills, setSkills] = useState<Array<{ name: string; description: string }> | null>(null);
   const modelRef = useRef(model);
   const sessionIdRef = useRef(sessionId);
   const isBusy = busy || session.streaming;
+  const suggestionItems = (suggestions ?? []).map((entry) => typeof entry === 'string' ? { label: entry, prompt: entry, skill: undefined } : entry);
+  const chatSkills = composerSkills !== undefined ? composerSkills : skills;
+  const skillNames = chatSkills === null ? undefined : chatSkills?.map((row) => row.name);
 
   useEffect(() => { modelRef.current = model; }, [model]);
   useEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
@@ -542,7 +585,7 @@ export function StandardChatSurface(props: StandardChatProps) {
         return;
       }
       if (p?.type === 'prompt_error') {
-        // Pi 的 prompt 是"先回成功再说"的：没模型 / 没 API Key 这类校验失败只会走这里回来
+        // Pi 的 prompt 是“先回成功再说”的：没模型 / 没 API Key 这类校验失败只会走这里回来
         // （见 packages/agent-host/src/pi-sdk-runtime.ts）。不接它，发送就彻底静默了。
         setBusy(false);
         setStopping(false);
@@ -574,10 +617,12 @@ export function StandardChatSurface(props: StandardChatProps) {
 
   useEffect(() => {
     if (!active) return;
+    // 受控（宿主画头部并持有档位）时不自己去读设置，避免两个真源。
+    if (props.detailLevel !== undefined) return;
     api.getSettings().then((raw: any) => {
-      if (isChatDetailLevel(raw?.chatDetailLevel)) setDetailLevel(raw.chatDetailLevel);
+      if (isChatDetailLevel(raw?.chatDetailLevel)) setOwnDetailLevel(raw.chatDetailLevel);
     }).catch(() => {});
-  }, [sessionId, draft, api, active]);
+  }, [sessionId, draft, api, active, props.detailLevel]);
 
   const getLocalPath = (file: File): string => api.getPathForFile(file);
 
@@ -588,9 +633,12 @@ export function StandardChatSurface(props: StandardChatProps) {
     return merged ? (merged as never) : undefined;
   };
 
+  const outgoing = (value: string): string => (sanitizeOutgoing ? sanitizeOutgoing(value) : value);
+
   const send = (text: string, attachments: ComposerAttachment[] = []) => {
     jumpToLatest();
     const display = attachments.length ? `${attachments.map((a) => `📎 ${a.name}`).join(' ')}\n${text}` : text;
+    const prompt = outgoing(display);
     const chatAttachments: ChatAttachment[] = attachments.map(({ path, name, size, type }) => ({ path, name, size, type }));
     const hasImage = attachments.some((a) => a.type?.startsWith('image/'));
     const selectedModel = model ?? defaultModel;
@@ -617,7 +665,7 @@ export function StandardChatSurface(props: StandardChatProps) {
       const followUpExtra = withExtra(undefined);
       const followUp = () => api.promptSession(
         sessionId,
-        display,
+        prompt,
         { behavior: 'followUp' },
         chatAttachments.length ? chatAttachments : undefined,
         ...(followUpExtra !== undefined ? [followUpExtra] : []),
@@ -634,7 +682,7 @@ export function StandardChatSurface(props: StandardChatProps) {
     setBusy(true);
     const proceed = () => api.promptSession(
       sessionId,
-      display,
+      prompt,
       undefined,
       chatAttachments.length ? chatAttachments : undefined,
       withExtra(sessionId ? undefined : {
@@ -643,19 +691,17 @@ export function StandardChatSurface(props: StandardChatProps) {
         workspaceKind,
         model,
         thinkingLevel,
-        // A draft has no session row yet, so the chosen mode travels with the
-        // first prompt instead of being written through IPC.
-        permissionMode: permissionModeState.mode,
+        ...(props.permissionMode ? { permissionMode: props.permissionMode } : {}),
       }),
     ).then((res: any) => {
-      if (!res?.ok && res?.ok !== undefined) {
+      if (res?.ok === false) {
         // 预检拒绝（如知识库未配置）要绑在发送位置说清，而不是只丢进错误中心。
         setUnsent(display);
         setSendNotice(
           noticeForPromptResult(res)
           ?? { reason: `这条消息没有发出：${String(res?.error ?? '发送失败')}`, pane: 'llm', actionLabel: '打开设置' },
         );
-        reportError(String(res.error ?? '发送失败'), { source: agent.name });
+        reportError(String(res?.error ?? '发送失败'), { source: agent.name });
         setBlockedForModel(false);
         setBusy(false);
         return;
@@ -708,7 +754,7 @@ export function StandardChatSurface(props: StandardChatProps) {
     const text = drafts[queue][index];
     if (!text) return;
     jumpToLatest();
-    const proceed = () => api.promptSession(sessionId, text, { behavior })
+    const proceed = () => api.promptSession(sessionId, outgoing(text), { behavior })
       .then(() => setDrafts((current) => {
         const next = { steering: [...current.steering], followUp: [...current.followUp] };
         next[queue].splice(index, 1);
@@ -737,6 +783,22 @@ export function StandardChatSurface(props: StandardChatProps) {
     if (sessionId) void api.setChatThinkingLevel(sessionId, next);
   };
 
+  // 详略档是一条平台设置：这里只把新选择写回同一份设置，不在会话里另存一份。
+  // 受控时交给宿主（面板头部那个入口），写入逻辑也只有 saveChatDetailLevel 一份。
+  const changeDetailLevel = (next: ChatDetailLevel) => {
+    if (props.detailLevel !== undefined) {
+      props.onDetailLevelChange?.(next);
+      return;
+    }
+    setOwnDetailLevel(next);
+    void saveChatDetailLevel(api, next).then(
+      (result) => {
+        if (!result.ok) reportError(result.error, { source: agent.name });
+      },
+      (e: any) => reportError(String(e?.message ?? e), { source: agent.name }),
+    );
+  };
+
   const chooseWorkspace = () => {
     api.chooseWorkspace({ defaultPath: workspacePath ?? undefined }).then(({ path }: any) => {
       if (path) {
@@ -763,7 +825,9 @@ export function StandardChatSurface(props: StandardChatProps) {
     ? (blockedForModel && modelReady ? RETRY_NOTICE : sendNotice)
     : (modelOptionsLoaded && !modelReady ? MODEL_NOTICE : null);
 
-  if (!sessionId && !draft) {
+  // 默认（composer）：没有会话也照画面板，发送器用 disableSendReason 置灰（雷达侧滑面板）。
+  // 只有明确要求 create-session 的宿主（标书写字右栏）才换成“新建会话”引导屏。
+  if (emptySessionView === 'create-session' && !sessionId && !draft) {
     return (
       <div className="chat-empty">
         <h3>{emptyCopy?.heading ?? agent.name}</h3>
@@ -776,6 +840,22 @@ export function StandardChatSurface(props: StandardChatProps) {
   const timeline: ReactNode[] = [];
   let visibleCount = 0;
   const foldedCustomIds = new Set<string>();
+  // 极简档不画已完成的工具卡，但用户仍要能自查：把一次答复里被折叠的工具调用收起来，
+  // 在答复末尾给一行“调用了 N 个工具 · 展开”（默认收起）。与平台对话区一致。
+  let foldedTools: Array<Extract<ChatEntry, { kind: 'tool' }>> = [];
+  const flushFoldedTools = () => {
+    if (foldedTools.length === 0) return;
+    const group = foldedTools;
+    foldedTools = [];
+    timeline.push(
+      <ToolCallSummary key={`folded-tools:${group[0].id}`} count={group.length}>
+        {group.map((entry) => (
+          <ToolCard key={entry.id} toolName={toolLabel(entry.toolName)} input={entry.input} result={entry.result} />
+        ))}
+      </ToolCallSummary>,
+    );
+    visibleCount += 1;
+  };
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     if (entry.kind === 'message' && entry.role === 'assistant') {
@@ -803,9 +883,17 @@ export function StandardChatSurface(props: StandardChatProps) {
       }
       continue;
     }
+    if (entry.kind === 'tool' && isFoldedToolCall(entry, detailLevel)) {
+      // 被详略档折叠的工具调用：别让它们彻底消失，先攒着，等这次答复说完再给一行摘要。
+      const completed = entry.result !== undefined && !entry.awaitingApproval;
+      if (!(hideCompletedTools.has(entry.toolName) && completed)) foldedTools.push(entry);
+      continue;
+    }
     if (!isChatEntry(entry) || !shouldShowEntry(entry, detailLevel)) continue;
     if (entry.kind === 'message') {
-      timeline.push(<UserSkillMessage key={entry.id} text={entry.text} />);
+      // 用户发话：上一轮答复到此为止，摘要落在用户这句话之前。
+      flushFoldedTools();
+      timeline.push(<UserSkillMessage key={entry.id} text={entry.text} skillNames={skillNames} />);
       visibleCount += 1;
       continue;
     }
@@ -836,7 +924,7 @@ export function StandardChatSurface(props: StandardChatProps) {
       }
       timeline.push(
         <Fragment key={entry.id}>
-          <ToolCard toolName={entry.toolName} input={entry.input} result={entry.result} awaitingApproval={entry.awaitingApproval} defaultOpen={detailLevel === 'debug'} />
+          <ToolCard toolName={toolLabel(entry.toolName)} input={entry.input} result={entry.result} awaitingApproval={entry.awaitingApproval} defaultOpen={detailLevel === 'debug'} />
           {qualityBar}
           {entry.awaitingApproval && renderApprovalCard ? renderApprovalCard(entry) : null}
         </Fragment>,
@@ -846,18 +934,25 @@ export function StandardChatSurface(props: StandardChatProps) {
     }
     timeline.push(
       <Fragment key={entry.id}>
-        <ToolCard toolName={entry.toolName} input={entry.input} result={entry.result} awaitingApproval={entry.awaitingApproval} defaultOpen={detailLevel === 'debug'} />
+        <ToolCard toolName={toolLabel(entry.toolName)} input={entry.input} result={entry.result} awaitingApproval={entry.awaitingApproval} defaultOpen={detailLevel === 'debug'} />
         {entry.awaitingApproval && renderApprovalCard ? renderApprovalCard(entry) : null}
       </Fragment>,
     );
     visibleCount += 1;
   }
+  flushFoldedTools();
 
   return (
     <div className="chat-surface">
-      <header className="chat-surface-head">
-        <b data-testid="chat-title">{title || '新对话'}</b>
-      </header>
+      {hideSessionHeader ? null : (
+        <header className="chat-surface-head">
+          <b data-testid="chat-title">{title || '新对话'}</b>
+          {headerExtra}
+          <div style={{ marginLeft: 'auto' }}>
+            <ChatDetailLevelMenu value={detailLevel} onChange={changeDetailLevel} />
+          </div>
+        </header>
+      )}
       <div className="chat-list" ref={listRef} onScroll={onListScroll} onWheel={onListWheel}>
         {timeline}
         {unsent !== null && (
@@ -875,7 +970,21 @@ export function StandardChatSurface(props: StandardChatProps) {
             )}
           </div>
         )}
-        {visibleCount === 0 && !isBusy && <div className="muted chat-hint">{emptyCopy?.hint ?? '开始对话，或让智能体在工作区里做点什么。'}</div>}
+        {visibleCount === 0 && !isBusy && (
+          <div className="chat-empty-inline">
+            <div className="muted chat-hint">{emptyCopy?.hint ?? '开始对话，或让智能体在工作区里做点什么。'}</div>
+            {suggestionItems.length ? (
+              <div className="chat-suggestions" data-testid="chat-suggestions">
+                {suggestionItems.map((item) => (
+                  <button key={item.label} type="button" disabled={Boolean(disableSendReason)} onClick={() => send(item.prompt)}>
+                    <span>{item.label}</span>
+                    {item.skill ? <small className="suggestion-skill">{item.skill}</small> : null}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        )}
         {detached && (
           <button type="button" className="chat-scroll-latest" data-testid="scroll-latest" onClick={jumpToLatest} title="回到最新">
             <span aria-hidden="true">↓</span> 回到最新
@@ -918,7 +1027,6 @@ export function StandardChatSurface(props: StandardChatProps) {
         toolbarExtra={(
           <>
             {toolbarExtra}
-            <PermissionModeSelect />
           </>
         )}
         hideWorkspace={hideWorkspace}
@@ -934,6 +1042,8 @@ export function StandardChatSurface(props: StandardChatProps) {
         contextUsage={contextUsage}
         isCompacting={isCompacting}
         skills={composerSkills !== undefined ? composerSkills : skills}
+        hideAttachments={hideAttachments}
+        disabledReason={disableSendReason}
         onSend={send}
         onStop={stop}
       />
