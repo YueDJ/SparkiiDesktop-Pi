@@ -28,6 +28,10 @@ import { useAgentSession } from './surface/use-agent-session.js';
 import { isSessionContentEvent } from './surface/session-events.js';
 import type { AgentSession, AgentSurfaceActions } from './surface/contract.js';
 
+// project.json 名称缓存的保底重读间隔：会话没动过时不必每次目录刷新都读盘，
+// 但“只改了项目名”的项目最多一分钟后也能跟上。
+const PROJECT_NAME_CACHE_TTL_MS = 60_000;
+
 // 会话显示名只在 session-display-name.ts 定义一次，这里再导出，保持
 // `import { sessionDisplayName } from './App.js'` 的老调用点不变。
 // 不这样做的话，自定义 surface 为了用同一个命名规则只能反向 import App.js，
@@ -242,6 +246,11 @@ function AppShell() {
   // 新会话、重命名、正在运行的会话在刷新时用这份覆盖值穿透滞后的后端快照，
   // 一旦后端确认(名称与时间一致/会话出现)即清除，避免多个各自为政的缓存。
   const sessionOverridesRef = useRef<Map<string, { name?: string; updatedAt?: number; agentId?: string }>>(new Map());
+  // project.json 的名称按工作区缓存：启动时的全量目录只读一次盘，之后的刷新只要
+  // 该工作区的会话没动过（mtime 代理）就不重读；TTL 兜住"只改了项目名"的情况。
+  const projectNameCacheRef = useRef<Map<string, { stamp: number; at: number; name?: string }>>(new Map());
+  // 启动只拉一次全量会话目录（不按智能体数量各拉一次）。
+  const catalogRefreshedRef = useRef(false);
   const currentRef = useRef<CurrentWork>(current);
   const commitCurrent = (next: CurrentWork) => {
     currentRef.current = next;
@@ -436,11 +445,13 @@ function AppShell() {
     URL.revokeObjectURL(url);
   };
 
-  const refreshSessions = (_agentId?: string) => {
+  const refreshSessions = (agentId?: string) => {
     // 目录只更新元数据 / 补行 / 删行，不写 active。高亮在传给 Shell 前从 current 派生。
     // includeEmpty：工作区绑定的自定义智能体（如标书写作）在首条消息落盘前
     // 就已经是一个真实的、用户可见的项目会话；空会话对 chat 类智能体仍不可见。
-    const listing = api.listChatSessions?.(undefined, { includeEmpty: true });
+    // 传 agentId 时主进程只回该 profile 的行（+ 尚未认领的孤儿行），单智能体操作
+    // 不再付全量目录的代价；启动时传 undefined 一次拿全。
+    const listing = api.listChatSessions?.(agentId, { includeEmpty: true });
     // 没有目录 API 或目录读取失败时，也把首页从骨架切到真实的空态，不永远加载中。
     if (!listing) {
       setSessionsLoaded(true);
@@ -460,6 +471,13 @@ function AppShell() {
       // path used by the surface — never from a bare filesystem path. Cached
       // per workspace so a multi-session project is only read once per refresh.
       const workspaceNames = new Map<string, string | undefined>();
+      // 每个工作区在本次目录里的最新活跃时间，用作名称缓存的失效戳。
+      const workspaceStamps = new Map<string, number>();
+      for (const s of list ?? []) {
+        if (!s.workspacePath) continue;
+        const key = String(s.workspacePath);
+        workspaceStamps.set(key, Math.max(workspaceStamps.get(key) ?? 0, Number(s.updatedAt) || 0));
+      }
       const work = currentRef.current;
       for (const s of list ?? []) {
         let profileId = s.profileId ?? sessionOverridesRef.current.get(s.id)?.agentId ?? '';
@@ -479,15 +497,21 @@ function AppShell() {
         if (projectAgents.has(profileId) && s.workspacePath) {
           const key = String(s.workspacePath);
           if (!workspaceNames.has(key)) {
-            let nameFromProject: string | undefined;
-            try {
-              const read = await api.workspaceRead?.({ sessionId: s.id, path: 'project.json' });
-              if (read?.ok && typeof read.content === 'string') {
-                const parsed = JSON.parse(read.content) as { name?: unknown };
-                if (typeof parsed?.name === 'string' && parsed.name.trim()) nameFromProject = parsed.name.trim();
-              }
-            } catch { /* keep the display-name fallback */ }
-            workspaceNames.set(key, nameFromProject);
+            const stamp = workspaceStamps.get(key) ?? 0;
+            const cached = projectNameCacheRef.current.get(key);
+            const stale = !cached || stamp > cached.stamp || Date.now() - cached.at > PROJECT_NAME_CACHE_TTL_MS;
+            if (stale) {
+              let nameFromProject: string | undefined;
+              try {
+                const read = await api.workspaceRead?.({ sessionId: s.id, path: 'project.json' });
+                if (read?.ok && typeof read.content === 'string') {
+                  const parsed = JSON.parse(read.content) as { name?: unknown };
+                  if (typeof parsed?.name === 'string' && parsed.name.trim()) nameFromProject = parsed.name.trim();
+                }
+              } catch { /* keep the display-name fallback */ }
+              projectNameCacheRef.current.set(key, { stamp, at: Date.now(), name: nameFromProject });
+            }
+            workspaceNames.set(key, projectNameCacheRef.current.get(key)?.name);
           }
           workspaceName = workspaceNames.get(key);
         }
@@ -508,6 +532,30 @@ function AppShell() {
         (fetchedByProfile[profileId] ??= []).push(item);
       }
       setSessions((prev) => {
+        if (agentId) {
+          // 按智能体刷新只替换那一桶：响应里本来就只有这个 profile 的行，
+          // 其它智能体的行没被覆盖，不能因为不在响应里就被当成已删除。
+          const kept: ShellSession[] = [];
+          const placed = new Set<string>();
+          for (const s of prev[agentId] ?? []) {
+            const f = fetchedById[s.id];
+            if (f) {
+              const { profileId: _pid, ...meta } = f;
+              kept.push({ ...s, ...meta });
+              placed.add(s.id);
+            } else if (sessionOverridesRef.current.has(s.id)) {
+              kept.push(s);
+              placed.add(s.id);
+            }
+          }
+          const fresh = (fetchedByProfile[agentId] ?? []).filter((f) => !placed.has(f.id));
+          const mapped = fresh.map(({ profileId: _pid, ...meta }) => meta);
+          const next = { ...prev };
+          const rows = stickyOrder([...orderSessions(mapped), ...kept]);
+          if (rows.length) next[agentId] = rows;
+          else delete next[agentId];
+          return next;
+        }
         const next: Record<string, ShellSession[]> = {};
         const placed = new Set<string>();
 
@@ -631,9 +679,12 @@ function AppShell() {
     sticky.filter((s) => !s.archived).forEach((s, i) => api.setSessionOrder?.(s.id, i, agentId));
   };
 
+  // 启动只拉一次全量目录：以前是 agents.map 逐个 refreshSessions，6 个智能体就是
+  // 6 轮全量 IPC（每轮还各读一遍 project.json）。会话数/智能体数量不影响启动代价。
   useEffect(() => {
-    if (!agents.length) return;
-    for (const a of agents) refreshSessions(a.id);
+    if (!agents.length || catalogRefreshedRef.current) return;
+    catalogRefreshedRef.current = true;
+    refreshSessions();
   }, [agents]);
 
   const derivedAgents = agents.map((a) => {

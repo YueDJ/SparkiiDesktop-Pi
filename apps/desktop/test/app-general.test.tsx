@@ -630,6 +630,56 @@ describe('App startup identity and agent catalog', () => {
   });
 });
 
+describe('App session catalog requests (F1)', () => {
+  it('lists the whole catalog once at startup and only refreshes the asked agent afterwards', async () => {
+    const { api } = makeApi();
+    api.listAgents.mockResolvedValue([
+      { id: 'general', name: '通用智能体', surfaceType: 'chat' },
+      { id: 'contract-review', name: '合同审核智能体', surfaceType: 'workflow' },
+      { id: 'bid-writing', name: '标书写作智能体', surfaceType: 'custom', projectScoped: true },
+    ]);
+    render(<App />);
+    await screen.findByTestId('home-greeting');
+
+    // One full listing for the whole app start, regardless of agent count.
+    await waitFor(() => expect(api.listChatSessions).toHaveBeenCalledTimes(1));
+    expect(api.listChatSessions).toHaveBeenCalledWith(undefined, { includeEmpty: true });
+
+    // Opening a history session asks main only for that agent's rows.
+    fireEvent.click(await screen.findByTestId('session-g1'));
+    await waitFor(() => expect(api.listChatSessions).toHaveBeenCalledWith('general', { includeEmpty: true }));
+
+    // Switching agents is not a catalog reason.
+    fireEvent.click(screen.getByTestId('agent-nav-contract-review'));
+    await waitFor(() => expect(screen.getByTestId('agent-nav-contract-review')).toBeTruthy());
+    expect(api.listChatSessions.mock.calls.filter(([profileId]) => profileId === undefined)).toHaveLength(1);
+  });
+
+  it('reads project.json once per workspace across repeated catalog refreshes', async () => {
+    const { api, channels } = makeApi();
+    api.listAgents.mockResolvedValue([
+      { id: 'bid-writing', name: '标书写作智能体', surfaceType: 'custom', projectScoped: true },
+    ]);
+    api.listChatSessions.mockResolvedValue([
+      { id: 'p1', profileId: 'bid-writing', firstMessage: '(no messages)', empty: true, workspacePath: 'C:/ws/A', updatedAt: 100 },
+      { id: 'p2', profileId: 'bid-writing', firstMessage: '(no messages)', empty: true, workspacePath: 'C:/ws/A', updatedAt: 200 },
+    ]);
+    api.workspaceRead.mockResolvedValue({ ok: true, content: JSON.stringify({ name: '智慧园区标书' }) });
+    const projectReads = () => api.workspaceRead.mock.calls.filter(([req]) => req?.path === 'project.json').length;
+
+    render(<App />);
+    await waitFor(() => expect(screen.getAllByText('智慧园区标书').length).toBeGreaterThan(0));
+    expect(projectReads()).toBe(1);
+
+    // Two content events → two debounced catalog refreshes; the name is already cached.
+    act(() => channels['chat-event']({ sessionId: 'p2', type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: '开始' }] } }));
+    await waitFor(() => expect(api.listChatSessions).toHaveBeenCalledTimes(2));
+    act(() => channels['chat-event']({ sessionId: 'p1', type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: '再改一次' }] } }));
+    await waitFor(() => expect(api.listChatSessions).toHaveBeenCalledTimes(3));
+    expect(projectReads()).toBe(1);
+  });
+});
+
 describe('App session load errors', () => {
   it('shows the snapshot error in the active surface and retries in place', async () => {
     const { api } = makeApi();
