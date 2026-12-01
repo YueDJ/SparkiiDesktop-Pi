@@ -1,50 +1,54 @@
 /* Bid-writing surface — DESIGN.md 契约：现代亲和 + 蓝色主色 + 大圆角。
    颜色一律走全局 theme 变量（--color-*），因此壳层切换暗色主题时本表面自动跟随；
-   兜底值 = DESIGN.md 浅色 token，保证表面单独渲染也不会刺眼。
-   字号固定为 DESIGN.md 刻度：11.5 / 12 / 13 / 14 / 15 / 18 / 22。 */
+   取值只有一处真源 packages/theme/src/sparkii.ts，这里不写十六进制兜底、不写字面字号。
+   字号固定为 DESIGN.md 刻度：11.5 / 12 / 13 / 14 / 15 / 18 / 22（--font-size-*）。 */
 .bw-root {
-  --bw-bg: var(--color-bg, #F5F7FB);
-  --bw-surface: var(--color-surface, #FFFFFF);
-  --bw-surface-2: var(--color-controlBg, #F8FAFC);
-  --bw-surface-3: var(--color-disabledBg, #F1F5F9);
-  --bw-border: var(--color-border, #EAF0F6);
-  --bw-border-strong: var(--color-borderStrong, #E2E8F0);
-  --bw-text: var(--color-text, #1E293B);
-  --bw-text-2: var(--color-textSecondary, #475569);
-  --bw-text-3: var(--color-textMuted, #64748B);
-  --bw-primary: var(--color-primary, #2563EB);
-  --bw-primary-hover: var(--color-primaryHover, #1D4ED8);
-  --bw-primary-soft: var(--color-primaryBg, #EFF6FF);
-  --bw-primary-soft-2: var(--color-controlBorder, #DBEAFE);
-  --bw-on-primary: var(--color-onPrimary, #FFFFFF);
-  --bw-warn: var(--color-warn, #C2410C);
-  --bw-warn-bg: var(--color-warnBg, #FFF7ED);
-  --bw-ok: var(--color-ok, #15803D);
-  --bw-ok-bg: var(--color-okBg, #F0FDF4);
-  --bw-risk: var(--color-risk, #B91C1C);
-  --bw-risk-bg: var(--color-riskBg, #FEF2F2);
-  --bw-code-bg: var(--color-toastBg, #0F172A);
-  --bw-code-text: var(--color-toastText, #E2E8F0);
-  --bw-shadow: var(--shadow-card, 0 2px 8px rgba(15, 23, 42, .04));
-  --bw-shadow-overlay: var(--shadow-overlay, 0 8px 24px rgba(15, 23, 42, .12));
-  --bw-r-card: var(--radius-card, 12px);
-  --bw-r-btn: var(--radius-button, 10px);
-  --bw-r-control: var(--radius-control, 8px);
-  --bw-r-overlay: var(--radius-overlay, 14px);
-  --bw-r-pill: var(--radius-pill, 999px);
-  --bw-font-xs: 11.5px;
-  --bw-font-sm: 12px;
-  --bw-font-md: 13px;
-  --bw-font-body: 14px;
-  --bw-font-lg: 15px;
-  --bw-font-xl: 18px;
-  --bw-font-2xl: 22px;
+  /* 别名层只是给下面的规则起短名：取值一律来自 packages/theme/src/sparkii.ts，
+     不写十六进制兜底 —— 主题变量在壳层渲染前就已注入，抄一份就等于制造第二个真源。 */
+  --bw-bg: var(--color-bg);
+  --bw-surface: var(--color-surface);
+  --bw-surface-2: var(--color-surfaceSubtle);
+  --bw-surface-3: var(--color-surfaceMuted);
+  --bw-border: var(--color-border);
+  --bw-border-strong: var(--color-borderStrong);
+  --bw-text: var(--color-text);
+  --bw-text-2: var(--color-textSecondary);
+  /* 三级文字要能承载正文（搜索摘要 / 提示 / 空态），用 AA 那一档；弱灰只留给纯元信息。 */
+  --bw-text-3: var(--color-textTertiary);
+  --bw-meta: var(--color-textMuted);
+  --bw-primary: var(--color-primary);
+  --bw-primary-hover: var(--color-primaryHover);
+  --bw-primary-soft: var(--color-primaryBg);
+  --bw-primary-soft-2: var(--color-primaryBorder);
+  --bw-on-primary: var(--color-onPrimary);
+  --bw-warn: var(--color-warn);
+  --bw-warn-bg: var(--color-warnBg);
+  --bw-ok: var(--color-ok);
+  --bw-ok-bg: var(--color-okBg);
+  --bw-risk: var(--color-risk);
+  --bw-risk-bg: var(--color-riskBg);
+  --bw-code-bg: var(--color-toastBg);
+  --bw-code-text: var(--color-toastText);
+  --bw-shadow: var(--shadow-card);
+  --bw-shadow-overlay: var(--shadow-overlay);
+  --bw-r-card: var(--radius-card);
+  --bw-r-btn: var(--radius-button);
+  --bw-r-control: var(--radius-control);
+  --bw-r-overlay: var(--radius-overlay);
+  --bw-r-pill: var(--radius-pill);
+  --bw-font-xs: var(--font-size-xs);
+  --bw-font-sm: var(--font-size-sm);
+  --bw-font-md: var(--font-size-md);
+  --bw-font-body: var(--font-size-lg);
+  --bw-font-lg: var(--font-size-xl);
+  --bw-font-xl: var(--font-size-2xl);
+  --bw-font-2xl: var(--font-size-3xl);
   position: relative;
   height: 100%;
   box-sizing: border-box;
   background: var(--bw-bg);
   color: var(--bw-text);
-  font-family: var(--font-body, system-ui, -apple-system, "Microsoft YaHei", sans-serif);
+  font-family: var(--font-body);
   font-size: var(--bw-font-body);
   padding: 16px;
   overflow: auto;
@@ -66,7 +70,7 @@
   padding: 8px 14px;
   cursor: pointer;
   font-size: var(--bw-font-body);
-  transition: background var(--motion-fast, 120ms) var(--motion-ease, ease-out);
+  transition: background var(--motion-fast) var(--motion-ease);
 }
 .bw-btn:hover { background: var(--bw-surface-2); }
 .bw-btn:disabled { opacity: .55; cursor: not-allowed; }
@@ -192,7 +196,7 @@
 .bw-outline-tree ul.bw-outline-tree { padding-left: 14px; }
 .bw-outline-row { display: flex; align-items: center; gap: 2px; }
 .bw-outline-row > button:last-child { flex: 1; }
-.bw-outline-caret, .bw-outline-caret-space { width: 16px; flex: 0 0 16px; text-align: center; color: var(--bw-text-3); font-size: var(--bw-font-xs); }
+.bw-outline-caret, .bw-outline-caret-space { width: 16px; flex: 0 0 16px; text-align: center; color: var(--bw-meta); font-size: var(--bw-font-xs); }
 .bw-outline-caret { border: none; background: transparent; cursor: pointer; padding: 4px 0; }
 /* 未保存草稿标记（大纲行尾小圆点）。 */
 .bw-outline-dirty {
@@ -253,9 +257,9 @@
 .bw-msg-text li { margin: 2px 0; }
 .bw-msg-text code {
   background: var(--bw-surface-3);
-  border-radius: 4px;
+  border-radius: var(--bw-r-control);
   padding: 1px 4px;
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-family: var(--font-mono);
   font-size: var(--bw-font-sm);
 }
 .bw-msg-text pre {
@@ -361,7 +365,7 @@
   padding: 1px 8px;
   font-size: var(--bw-font-xs);
 }
-.bw-save-check { width: 26px; height: 22px; border: 1px solid var(--bw-primary); background: var(--bw-primary-soft); color: var(--bw-primary); border-radius: 6px; cursor: pointer; line-height: 1; }
+.bw-save-check { width: 26px; height: 22px; border: 1px solid var(--bw-primary); background: var(--bw-primary-soft); color: var(--bw-primary); border-radius: var(--bw-r-control); cursor: pointer; line-height: 1; }
 .bw-save-check:hover { background: var(--bw-primary); color: var(--bw-on-primary); }
 .bw-wysiwyg-body { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 4px; cursor: text; }
 .bw-block { border: 1px solid transparent; border-radius: var(--bw-r-control); padding: 4px 8px; }
@@ -438,7 +442,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  animation: bw-drawer-in var(--motion-normal, 200ms) var(--motion-ease, ease-out);
+  animation: bw-drawer-in var(--motion-normal) var(--motion-ease);
 }
 @keyframes bw-drawer-in {
   from { transform: translateX(24px); opacity: .6; }
@@ -462,16 +466,16 @@
   font-size: var(--bw-font-xl);
   line-height: 1;
   padding: 2px 6px;
-  border-radius: 6px;
+  border-radius: var(--bw-r-control);
   cursor: pointer;
 }
 .bw-ws-close:hover { background: var(--bw-surface-3); color: var(--bw-text); }
 .bw-ws-path {
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-family: var(--font-mono);
   font-size: var(--bw-font-xs);
   color: var(--bw-text-2);
   background: var(--bw-surface-2);
-  border-radius: 7px;
+  border-radius: var(--bw-r-control);
   padding: 8px 10px;
   word-break: break-all;
   line-height: 1.5;
@@ -491,7 +495,7 @@
   width: 100%;
   border: none;
   background: transparent;
-  border-radius: 7px;
+  border-radius: var(--bw-r-control);
   padding-top: 5px;
   padding-bottom: 5px;
   padding-right: 8px;
@@ -516,10 +520,10 @@
   outline-offset: -4px;
   border-radius: var(--bw-r-control);
 }
-.bw-ws-caret { width: 12px; flex: none; color: var(--bw-text-3); transition: transform var(--motion-fast, 150ms) var(--motion-ease, ease-out); }
+.bw-ws-caret { width: 12px; flex: none; color: var(--bw-meta); transition: transform var(--motion-fast) var(--motion-ease); }
 .bw-ws-caret.open { transform: rotate(90deg); }
 .bw-ws-tree-row:has(.bw-ws-caret) { cursor: pointer; }
-.bw-ws-file-dot { width: 12px; flex: none; text-align: center; color: var(--bw-text-3); }
+.bw-ws-file-dot { width: 12px; flex: none; text-align: center; color: var(--bw-meta); }
 .bw-ws-tree-children { display: flex; flex-direction: column; }
 .bw-ws-preview {
   flex: none;
@@ -540,7 +544,7 @@
   background: var(--bw-surface);
   border: 1px solid var(--bw-border-strong);
   border-radius: var(--bw-r-control);
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-family: var(--font-mono);
   font-size: var(--bw-font-xs);
   line-height: 1.5;
   white-space: pre-wrap;

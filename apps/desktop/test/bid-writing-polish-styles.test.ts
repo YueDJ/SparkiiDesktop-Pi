@@ -6,6 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { sparkiiLight } from '@sparkii/theme';
 
 describe('bid-writing polish — 与 DESIGN.md 的一致性', () => {
   const css = readFileSync(join(__dirname, '..', 'agents', 'bid-writing', 'surface', 'styles.css'), 'utf8');
@@ -25,11 +26,15 @@ describe('bid-writing polish — 与 DESIGN.md 的一致性', () => {
 
   it('keeps the DESIGN.md type scale (11.5/12/13/14/15/18/22/28)', () => {
     const scale = [11.5, 12, 13, 14, 15, 18, 22, 28];
-    const declared = [...tokenBlock.matchAll(/--bw-font-[a-z0-9]+:\s*([0-9.]+)px/g)].map((m) => Number(m[1]));
+    // 刻度现在只存在于真源（packages/theme/src/sparkii.ts，DESIGN.md 同步声明），
+    // 表面只能引用 --font-size-*：别名的落地值必须落在刻度内，且不许再写字面字号。
+    const declared = [...tokenBlock.matchAll(/--bw-font-[a-z0-9]+:\s*var\((--font-size-[a-z0-9]+)\)/g)]
+      .map((m) => m[1].replace('--font-size-', 'size-'));
     expect(declared.length).toBeGreaterThan(0);
-    for (const size of declared) expect(scale).toContain(size);
+    for (const token of declared) expect(scale).toContain(Number.parseFloat(sparkiiLight.font[token]));
+    expect(tokenBlock).not.toMatch(/--bw-font-[a-z0-9]+:\s*[0-9.]+px/);
     // 正文以外的字号一律走令牌，不再写死 10/11/16/20px 这类刻度外数值。
-    for (const m of rest.matchAll(/font-size:\s*([0-9.]+)px/g)) expect(scale).toContain(Number(m[1]));
+    expect(rest).not.toMatch(/font-size:\s*[0-9.]+px/);
     expect(rest).not.toMatch(/font-size:\s*(10|11|16|20|24|26)px/);
   });
 
