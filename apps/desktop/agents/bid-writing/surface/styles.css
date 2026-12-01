@@ -657,3 +657,73 @@
   .bw-topbar { flex-wrap: wrap; }
   .bw-topbar-meta { margin-left: 0; }
 }
+
+/* ── 版本回看 ────────────────────────────────────────────────────────────────
+   顶栏的「版本 vN」是一个入口，不是一个只读标签：点开是历史版本列表 + 预览 + 恢复。
+   只新增面板本身的样式，三栏布局与聊天区不动；颜色一律走令牌、字号只用刻度。 */
+.bw-topbar-meta { display: inline-flex; }
+.bw-version-open {
+  border: 1px solid transparent; background: none; color: var(--bw-text-2);
+  font-family: inherit; font-size: var(--bw-font-sm); cursor: pointer;
+  padding: 2px 8px; border-radius: var(--bw-r-pill); white-space: nowrap;
+}
+.bw-version-open:hover { background: var(--bw-surface-2); color: var(--bw-text); }
+.bw-version-open.is-active { border-color: var(--bw-primary); color: var(--bw-primary); background: var(--bw-primary-soft); }
+
+.bw-version-backdrop {
+  position: fixed; inset: 0; z-index: 20;
+  display: grid; place-items: center; padding: 24px;
+  background: color-mix(in srgb, var(--bw-text) 22%, transparent);
+}
+.bw-version-panel {
+  width: min(920px, 100%); max-height: min(640px, 100%);
+  display: flex; flex-direction: column; gap: 12px;
+  padding: 16px; color: var(--bw-text);
+  background: var(--bw-surface); border: 1px solid var(--bw-border);
+  border-radius: var(--bw-r-overlay); box-shadow: var(--bw-shadow-overlay);
+  font-size: var(--bw-font-md);
+}
+.bw-version-head { display: flex; align-items: center; gap: 10px; }
+.bw-version-head .bw-hint { flex: 1; padding: 0; }
+.bw-version-body {
+  display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 12px; min-height: 0;
+}
+.bw-version-list {
+  list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: 4px; overflow: auto;
+}
+.bw-version-row {
+  width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px 8px; padding: 8px 10px; text-align: left; cursor: pointer;
+  color: var(--bw-text); font-family: inherit; font-size: var(--bw-font-sm);
+  background: var(--bw-surface-2); border: 1px solid transparent; border-radius: var(--bw-r-control);
+}
+.bw-version-row:hover { border-color: var(--bw-border-strong); }
+.bw-version-row.is-active { border-color: var(--bw-primary); background: var(--bw-primary-soft); }
+.bw-version-num { grid-row: span 2; align-self: center; font-weight: 600; }
+.bw-version-meta { color: var(--bw-text-2); }
+.bw-version-tag { color: var(--bw-primary); font-size: var(--bw-font-xs); }
+.bw-version-note { grid-column: 2 / -1; color: var(--bw-meta); font-size: var(--bw-font-xs); }
+.bw-version-side { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.bw-version-chapters { display: flex; flex-wrap: wrap; gap: 6px; }
+.bw-version-chapter {
+  padding: 3px 10px; cursor: pointer; font-family: inherit; font-size: var(--bw-font-xs);
+  color: var(--bw-text-2); background: var(--bw-surface);
+  border: 1px solid var(--bw-border); border-radius: var(--bw-r-pill);
+}
+.bw-version-chapter:hover { border-color: var(--bw-border-strong); color: var(--bw-text); }
+.bw-version-chapter.is-active { border-color: var(--bw-primary); color: var(--bw-primary); background: var(--bw-primary-soft); }
+.bw-version-preview {
+  flex: 1; min-height: 180px; overflow: auto; padding: 12px;
+  background: var(--bw-surface-2); border: 1px solid var(--bw-border); border-radius: var(--bw-r-card);
+}
+.bw-version-text {
+  margin: 0; white-space: pre-wrap; word-break: break-word;
+  font-family: var(--font-body); font-size: var(--bw-font-sm); color: var(--bw-text);
+}
+.bw-version-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.bw-version-actions .bw-hint { padding: 0; }
+@media (max-width: 1024px) {
+  .bw-version-body { grid-template-columns: minmax(0, 1fr); }
+  .bw-version-panel { max-height: 100%; }
+}

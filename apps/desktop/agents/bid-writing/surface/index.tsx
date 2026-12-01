@@ -22,13 +22,14 @@ import {
   type ProjectFile,
 } from './project-store.js';
 import { threeWayMerge } from './block-merge.js';
-import { loadIndex as loadVersionIndex, restoreFile, snapshot } from './version-store.js';
+import { loadIndex as loadVersionIndex, restoreFile, restoreVersion, snapshot, type VersionMeta } from './version-store.js';
 import { buildIndex, loadIndex as loadMaterialIndex, loadMaterialDocs, retrieve } from './project-index.js';
 import { arrayBufferToBase64, importMaterialFiles, isTextFileName } from './material-import.js';
 import { extractSourceChips, sourceChip, type ContextBlock } from './context-lines.js';
 import { toolDenyLabel } from './denial-label.js';
 import { normalizeSpec, toSvg, toDrawioXml } from './figure-converter.js';
 import WysiwygEditor, { type ReadonlyChapter, type WysiwygScrollTarget } from './wysiwyg.js';
+import VersionPanel from './version-panel.js';
 import { chapterLevel } from './chapter-heads.js';
 // 会话显示名只有一处规则（title → 首条用户消息 20 字 → 「新会话 · 相对时间」）；
 // surface 直接复用平台的，不在这里另写一套（否则两处标题迟早漂移）。
@@ -348,6 +349,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       : projectSessions;
   }, [projectSessions, convQuery, projectNameOf, activeProject?.name]);
   const [editingFigure, setEditingFigure] = useState<{ name: string; source: string } | null>(null);
+  // 版本回看面板：历史版本列表 + 预览 + 恢复（数据早就在 output/versions/，缺的是界面）。
+  const [versionPanelOpen, setVersionPanelOpen] = useState(false);
   // Setup phase (P9): inputs the user can revise before writing begins.
   const [setupReq, setSetupReq] = useState('');
   const [setupMaterials, setSetupMaterials] = useState<Array<{ name: string; text: string }>>([]);
@@ -1462,6 +1465,55 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     notify('已导出到「output/final/投标文件.docx」', 'ok');
   }, [sessionId, activeProject, notify]);
 
+  /**
+   * 「恢复这一版」— 写盘由 version-store 的 restoreVersion 负责（当前稿先存档，
+   * 恢复后的状态再存一条新版本，历史只增不改）。这里只做三件事：
+   * 拦住未保存的草稿（否则草稿会把恢复结果盖掉）、把恢复结果回灌到界面、刷新版本号。
+   * 注意：它不在 guardSetupSend 那个「先确认项目信息」的守卫里 ———— 恢复不是发消息；
+   * 但确认框在面板里，不会一击即换稿。
+   */
+  const restoreProjectVersion = useCallback(async (version: VersionMeta): Promise<boolean> => {
+    if (!sessionId || !activeProject) return false;
+    if (chapterDirtyRef.current || listDraftChapterIds(activeProject.id).size > 0) {
+      notify('有章节存在未保存的修改，请先保存后再恢复版本', 'error');
+      return false;
+    }
+    const current: Record<string, string> = {};
+    for (const ch of activeProject.chapters) {
+      if (!ch.file) continue;
+      current[ch.file] = await readChapter(sessionId, ch.file);
+    }
+    const result = await restoreVersion(
+      sessionId,
+      version.version,
+      current,
+      (path, content) => writeChapter(sessionId, path, content),
+      `恢复到 v${version.version}`,
+    );
+    if (!result.ok) {
+      notify(`恢复失败：${result.error === 'WRITE_FAILED' ? '没有写入权限或文件被占用' : '历史版本不可用'}`, 'error');
+      return false;
+    }
+    // 界面跟上磁盘：正文重读、全文只读视图重建、版本号对齐最新快照。
+    await refreshFullChapters(sessionId, activeProject);
+    const vIndex = await loadVersionIndex(sessionId);
+    const latest = vIndex.length ? Math.max(...vIndex.map((v) => v.version)) : activeProject.version;
+    const project = { ...activeProject, version: latest, updatedAt: Date.now() };
+    await writeProject(sessionId, project);
+    setActiveProject(project);
+    const activeFile = activeProject.chapters.find((c) => c.id === activeChapter)?.file;
+    if (activeFile) {
+      const disk = await readChapter(sessionId, activeFile);
+      chapterBaseRef.current = disk;
+      setChapterText(disk);
+      markChapterDirty(false);
+    }
+    notify(result.restored.length
+      ? `已恢复到 v${version.version}（${result.restored.length} 章改写），当前稿已另存为新版本`
+      : `v${version.version} 与当前稿一致，未改写任何章节`, 'ok');
+    return true;
+  }, [sessionId, activeProject, activeChapter, notify, refreshFullChapters, markChapterDirty]);
+
   // Generate a diagram from a graph JSON found in the latest assistant turn.
   const generateFigure = useCallback(async () => {
     if (!sessionId || !activeChapter) return;
@@ -1652,7 +1704,16 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         <button className="bw-btn" onClick={() => setView('list')}>← 项目列表</button>
         <button className={`bw-btn${outlineOpen ? ' is-active' : ''}`} aria-pressed={outlineOpen} onClick={toggleOutline} title={outlineOpen ? '收起章节大纲' : '展开章节大纲'}>大纲</button>
         <span className="bw-topbar-title">{activeProject?.name ?? '标书项目'}</span>
-        <span className="bw-topbar-meta">版本 v{activeProject?.version ?? 1}</span>
+        <span className="bw-topbar-meta">
+          <button
+            type="button"
+            className={`bw-version-open${versionPanelOpen ? ' is-active' : ''}`}
+            aria-haspopup="dialog"
+            aria-expanded={versionPanelOpen}
+            title="查看历史版本、预览并恢复"
+            onClick={() => setVersionPanelOpen(true)}
+          >版本 v{activeProject?.version ?? 1}</button>
+        </span>
         <button className="bw-btn bw-workspace-btn" onClick={() => setWorkspaceDrawerOpen((v) => !v)}>工作区</button>
         <span className="bw-kb-wrap">
           <button className="bw-btn bw-kb-btn" onClick={openKnowledgePopover}>
@@ -1980,6 +2041,15 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           />
         </aside>
       </div>
+      {versionPanelOpen && activeProject && sessionId && (
+        <VersionPanel
+          sessionId={sessionId}
+          chapters={activeProject.chapters}
+          currentVersion={activeProject.version}
+          onRestore={restoreProjectVersion}
+          onClose={() => setVersionPanelOpen(false)}
+        />
+      )}
       {editingFigure && (
         <div className="bw-modal-backdrop" onClick={() => setEditingFigure(null)}>
           <div className="bw-modal" onClick={(e) => e.stopPropagation()}>

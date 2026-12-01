@@ -15,6 +15,8 @@ export interface VersionMeta {
   note?: string;
   /** path -> short content hash for every manuscript file at this version */
   files: Record<string, string>;
+  /** manuscript size in bytes at this version (absent on versions recorded before it was tracked) */
+  bytes?: number;
 }
 
 export const VERSIONS_DIR = 'output/versions';
@@ -55,6 +57,11 @@ async function writeJson(sessionId: string, path: string, value: unknown): Promi
   return r.ok;
 }
 
+/** UTF-8 byte length of the manuscript (renderer-safe). */
+function byteLength(text: string): number {
+  return typeof TextEncoder === 'function' ? new TextEncoder().encode(text).length : text.length;
+}
+
 /**
  * Create a snapshot of the given manuscript files.
  * Returns the new version meta, or null on failure (fail closed).
@@ -82,12 +89,90 @@ export async function snapshot(
     if (!ok.ok) return null;
   }
 
-  const meta: VersionMeta = { version: nextVersion, createdAt: Date.now(), note, files: hashes };
+  const meta: VersionMeta = {
+    version: nextVersion,
+    createdAt: Date.now(),
+    note,
+    files: hashes,
+    bytes: Object.values(files).reduce((total, content) => total + byteLength(content), 0),
+  };
   const next = [...index, meta];
   // Retention: keep metadata for all versions, but cap the in-index list to N.
   const retained = next.length > DEFAULT_RETENTION ? next.slice(-DEFAULT_RETENTION) : next;
   if (!(await writeJson(sessionId, INDEX_FILE, retained))) return null;
   return meta;
+}
+
+/**
+ * Snapshot only when the content actually differs from the newest version.
+ * Returns the newest meta when nothing changed, so callers can treat "no new
+ * version" as success instead of creating a stream of empty versions.
+ */
+export async function snapshotIfChanged(
+  sessionId: string,
+  files: Record<string, string>,
+  note?: string,
+): Promise<VersionMeta | null> {
+  const index = await loadIndex(sessionId);
+  const latest = index[index.length - 1];
+  if (latest) {
+    const samePaths = Object.keys(files).length === Object.keys(latest.files).length
+      && Object.keys(files).every((path) => path in latest.files);
+    if (samePaths && Object.entries(files).every(([path, content]) => latest.files[path] === contentHash(content))) {
+      return latest;
+    }
+  }
+  return snapshot(sessionId, files, note);
+}
+
+export interface RestoreResult {
+  ok: boolean;
+  /** paths whose on-disk content was rewritten by this restore */
+  restored: string[];
+  /** version number of the new "after restore" snapshot */
+  version?: number;
+  error?: string;
+}
+
+/**
+ * Restore the manuscript to `version` — as a *new* current state, never by
+ * rewriting history:
+ *   1. archive what is on disk right now ("恢复 vN 前的当前稿") when it differs
+ *      from the newest snapshot, so the pre-restore draft stays recoverable;
+ *   2. read each current chapter back at `version` and write the ones that differ;
+ *   3. snapshot the restored state as a new version.
+ *
+ * Only files the current manuscript has are restored: a chapter that has since
+ * been dropped from `project.json` is not resurrected. Any write failure fails
+ * closed (the caller tells the user; nothing is silently overwritten).
+ */
+export async function restoreVersion(
+  sessionId: string,
+  version: number,
+  current: Record<string, string>,
+  write: (path: string, content: string) => Promise<boolean>,
+  note?: string,
+): Promise<RestoreResult> {
+  const index = await loadIndex(sessionId);
+  const target = index.filter((v) => v.version <= version).sort((a, b) => b.version - a.version)[0];
+  if (!target) return { ok: false, restored: [], error: 'TARGET_VERSION_MISSING' };
+
+  await snapshotIfChanged(sessionId, current, `恢复 v${version} 前的当前稿`);
+
+  const restored: string[] = [];
+  const next: Record<string, string> = { ...current };
+  for (const path of Object.keys(current)) {
+    const text = await restoreFile(sessionId, version, path);
+    if (text === null) continue;
+    next[path] = text;
+    if (current[path] === text) continue;
+    if (!(await write(path, text))) return { ok: false, restored, error: 'WRITE_FAILED' };
+    restored.push(path);
+  }
+
+  const meta = await snapshot(sessionId, next, note ?? `恢复到 v${version}`);
+  if (!meta) return { ok: false, restored, error: 'SNAPSHOT_FAILED' };
+  return { ok: true, restored, version: meta.version };
 }
 
 /**
