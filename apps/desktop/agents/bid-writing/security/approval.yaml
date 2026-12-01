@@ -6,6 +6,18 @@
 # `requireApproval` is a REQUIRED schema field; the empty list means "no tool is
 # gated by the retired tool-whitelist mechanism" — approvals still flow through
 # Task Grant / Capability Gateway / Workspace Admission, not this list.
+#
+# `workspaceBoundary: strict` is this Profile's fixed file policy (2026-12-01):
+#   - read anywhere (workspace, bound inputs, its own agent resources, plain
+#     outside paths) is ALLOWed and audited — reading never mutates anything, and
+#     a popup for it reads as a bug;
+#   - structured writes (write/edit/delete/move) outside the workspace are DENIED
+#     with an actionable message; inside the workspace they stay `workspace.crud`;
+#   - `report.export` is pre-authorized (the user picks the destination).
+# Hard denies (critical roots, trust anchors, .sparkii, the data dir) and Shell
+# policy are unchanged. The session `permission_mode` column stays but no longer
+# changes any decision here.
+workspaceBoundary: strict
 requireApproval: []
 timeoutMs: 300000
 highRiskDoubleConfirm: false

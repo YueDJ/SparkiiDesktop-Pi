@@ -75,6 +75,12 @@ export interface TaskGrant {
 export interface PlatformProfilePolicy {
   defaultPermissionMode: PlatformPermissionMode;
   allowedPermissionModes: PlatformPermissionMode[];
+  /**
+   * Declared by the Profile in `security/approval.yaml`. `strict` replaces the
+   * Human-approval path for file reads/writes with the fixed workspace rule
+   * (reads always allowed, mutations only inside the workspace).
+   */
+  workspaceBoundary?: 'strict';
   requireApproval?: string[];
   autoApprove?: string[];
   timeoutMs?: number;

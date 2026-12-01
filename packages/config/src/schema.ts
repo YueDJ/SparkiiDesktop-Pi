@@ -64,6 +64,7 @@ export const approvalPolicySchema = z.object({
   defaultPermissionMode: permissionModeSchema.optional(),
   allowedPermissionModes: z.array(permissionModeSchema).optional(),
   mode: z.enum(['standard', 'strict']).optional(),
+  workspaceBoundary: z.enum(['strict']).optional(),
 });
 
 /**

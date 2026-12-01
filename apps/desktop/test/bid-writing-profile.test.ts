@@ -11,9 +11,12 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { loadProfile } from '@sparkii/config';
+import { DEFAULT_TOOL_DESCRIPTORS } from '../electron/main/security/action-normalizer.js';
+import { normalizeProfilePolicy } from '../electron/main/security/profile-policy.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PROFILE_DIR = join(HERE, '..', 'agents', 'bid-writing');
+const GENERAL_DIR = join(HERE, '..', 'agents', 'general');
 
 describe('bid-writing profile — real platform loader', () => {
   it('satisfies every file loadProfile requires and resolves correctly', async () => {
@@ -45,5 +48,17 @@ describe('bid-writing profile — real platform loader', () => {
 
     // security policy parses
     expect(Array.isArray(p.security.roles)).toBe(true);
+  });
+
+  it('declares the fixed workspace boundary and nothing else opts in', async () => {
+    const bid = await loadProfile(PROFILE_DIR, { allowUnsigned: true });
+    expect(bid.security.approval.workspaceBoundary).toBe('strict');
+    expect(normalizeProfilePolicy(bid.security.approval, DEFAULT_TOOL_DESCRIPTORS))
+      .toMatchObject({ workspaceBoundary: 'strict' });
+
+    const general = await loadProfile(GENERAL_DIR, { allowUnsigned: true });
+    expect(general.security.approval.workspaceBoundary).toBeUndefined();
+    expect(normalizeProfilePolicy(general.security.approval, DEFAULT_TOOL_DESCRIPTORS))
+      .not.toHaveProperty('workspaceBoundary');
   });
 });

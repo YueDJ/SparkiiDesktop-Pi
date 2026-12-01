@@ -804,3 +804,72 @@ it('hands the audit store the full payload so redaction can run before the lengt
   const reviewerEvent = scoped.auditEvents.find((event) => event.action === 'reviewer.decision');
   expect(String(reviewerEvent?.payloadSummary)).toContain('_TAIL_AFTER_CAP');
 });
+
+/**
+ * A Profile that declares `workspaceBoundary: strict` (bid-writing) has no
+ * approval path for file tools: the Router must never emit `action.ask`, never
+ * open a proposal, and must audit every allow.
+ */
+describe('declarative workspace boundary (strict)', () => {
+  const strict = () => harness({ profilePolicy: { workspaceBoundary: 'strict' } });
+
+  it('lets an out-of-workspace read through with no proposal', async () => {
+    const h = await strict();
+    const result = await h.router.route(
+      write({ path: 'C:/app/apps/desktop/agents/bid-writing/agent/README.md' }, 'read'),
+      's1',
+    );
+    expect(result).toMatchObject({
+      status: 'executed',
+      decision: { decision: 'allow', ruleId: 'workspace.read-outside' },
+    });
+    expect(h.requestApproval).not.toHaveBeenCalled();
+    expect(h.review).not.toHaveBeenCalled();
+    expect(h.auditEvents.map((event) => event.action)).toEqual([
+      'action.allowed',
+      'action.executed',
+    ]);
+    expect(h.auditEvents.some((event) => event.action === 'action.ask')).toBe(false);
+  });
+
+  it('denies an out-of-workspace write with the actionable rule and no proposal', async () => {
+    const h = await strict();
+    const result = await h.router.route(
+      write({ path: 'C:/outside/a.txt', content: 'x' }),
+      's1',
+    );
+    expect(result).toMatchObject({
+      status: 'denied',
+      decision: {
+        decision: 'deny',
+        ruleId: 'workspace.write-outside',
+        reason: '本会话只能修改工作区内的文件：把要改的文件导入项目资料区后再修改。',
+      },
+      error: { code: 'POLICY_DENIED' },
+    });
+    expect(h.requestApproval).not.toHaveBeenCalled();
+    expect(h.review).not.toHaveBeenCalled();
+    expect(h.execute).not.toHaveBeenCalled();
+    expect(h.auditEvents.some((event) => event.action === 'action.ask')).toBe(false);
+  });
+
+  it('produces the same decisions in ask and auto_review sessions', async () => {
+    const ask = await strict();
+    const auto = await harness({
+      profilePolicy: { workspaceBoundary: 'strict' },
+      permissionMode: 'auto_review',
+    });
+    for (const request of [
+      write({ path: 'C:/ws/a.txt', content: 'x' }),
+      write({ path: 'C:/outside/a.txt', content: 'x' }),
+      write({ path: 'C:/outside/notes.md' }, 'read'),
+    ]) {
+      const fromAsk = await ask.router.route(request, 's1');
+      const fromAuto = await auto.router.route(request, 's1');
+      expect(fromAuto.decision).toEqual(fromAsk.decision);
+      expect(fromAuto.status).toBe(fromAsk.status);
+    }
+    expect(ask.auditEvents.some((event) => event.action === 'action.ask')).toBe(false);
+    expect(auto.auditEvents.some((event) => event.action === 'action.ask')).toBe(false);
+  });
+});

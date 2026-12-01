@@ -47,6 +47,64 @@ function withinGrant(grant: TaskGrant, action: SecurityAction): boolean {
   });
 }
 
+/** The single, actionable sentence a model sees when it writes outside its workspace. */
+export const WORKSPACE_WRITE_OUTSIDE_REASON =
+  '本会话只能修改工作区内的文件：把要改的文件导入项目资料区后再修改。';
+
+/**
+ * Fixed policy for a Profile that declared `workspaceBoundary: strict`.
+ *
+ * The declaration exists because such an agent works entirely inside its
+ * project workspace: reading is harmless, mutating outside it is impossible by
+ * construction, and a human prompt for either is a bug rather than a safeguard.
+ * Returns `null` for shapes this rule does not own (Shell, connectors, domains,
+ * task delegation) so those keep their existing decisions byte for byte.
+ */
+function strictWorkspaceBoundaryRule(
+  action: SecurityAction,
+  grant: TaskGrant,
+): PolicyOutcome | null {
+  if (action.capability === 'fs.read') {
+    // A read never mutates, so the workspace boundary does not gate it: record
+    // whose files were touched and let the model continue.
+    if (!action.resources.every((resource) => resource.kind === 'path')) return null;
+    if (action.resources.length > 0 && withinGrant(grant, action)) {
+      return {
+        decision: 'allow',
+        ruleId: 'workspace.read',
+        reason: '目标属于当前任务的只读范围',
+      };
+    }
+    return {
+      decision: 'allow',
+      ruleId: 'workspace.read-outside',
+      reason: '工作区外只读：读取不修改文件，记录审计后放行',
+    };
+  }
+  if (action.capability !== 'fs.write') return null;
+  if (action.toolName === 'report.export') {
+    // The user picked the destination themselves; there is nothing to confirm.
+    return {
+      decision: 'allow',
+      ruleId: 'workspace.export',
+      reason: '用户主动选择的导出目标，已预授权',
+    };
+  }
+  if (!action.resources.every((resource) => resource.kind === 'path')) return null;
+  if (action.resources.length > 0 && withinGrant(grant, action)) {
+    return {
+      decision: 'allow',
+      ruleId: 'workspace.crud',
+      reason: 'Workspace 内普通文件操作无需审批',
+    };
+  }
+  return {
+    decision: 'deny',
+    ruleId: 'workspace.write-outside',
+    reason: WORKSPACE_WRITE_OUTSIDE_REASON,
+  };
+}
+
 function grantNativeRule(action: SecurityAction): PolicyOutcome {
   if (action.capability === 'fs.read') {
     return {
@@ -125,6 +183,11 @@ export function evaluatePolicy(input: PolicyInput): PolicyOutcome {
       ruleId: 'platform.not-ready',
       reason: '平台无法证明所需的执行边界',
     };
+  }
+
+  if (profilePolicy.workspaceBoundary === 'strict') {
+    const strict = strictWorkspaceBoundaryRule(action, grant);
+    if (strict) return strict;
   }
 
   if (action.approvalClass === 'auto') {

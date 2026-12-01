@@ -83,5 +83,9 @@ export function normalizeProfilePolicy(
     ),
     timeoutMs: policy.timeoutMs,
     highRiskDoubleConfirm: policy.highRiskDoubleConfirm === true,
+    // Only an explicit declaration opts a Profile into the fixed boundary rule.
+    ...(policy.workspaceBoundary === 'strict'
+      ? { workspaceBoundary: 'strict' as const }
+      : {}),
   };
 }

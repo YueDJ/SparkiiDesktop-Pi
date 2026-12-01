@@ -52,6 +52,13 @@ export interface ApprovalPolicy {
   allowedPermissionModes?: PermissionModeId[];
   /** Legacy hint only. `strict` restricts the profile to Ask. */
   mode?: 'standard' | 'strict';
+  /**
+   * Fixed workspace-boundary policy for agents that live inside their project
+   * workspace: reads are always allowed (audited), structured writes outside the
+   * workspace are denied with an actionable message, `report.export` is
+   * pre-authorized. Declarative on purpose — other Profiles keep asking.
+   */
+  workspaceBoundary?: 'strict';
 }
 
 export interface AgentConfig {
