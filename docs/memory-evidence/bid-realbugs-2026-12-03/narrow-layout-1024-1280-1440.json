@@ -1,0 +1,316 @@
+{
+ "ok": true,
+ "failures": [],
+ "rows": [
+  {
+   "width": 1440,
+   "closed": {
+    "viewport": {
+     "w": 1440,
+     "h": 800
+    },
+    "columns": {
+     "x": 16,
+     "y": 252,
+     "w": 1118,
+     "h": 532,
+     "right": 1134,
+     "bottom": 784
+    },
+    "gridCols": "260px 456px 6px 360px",
+    "gridRows": "532px",
+    "narrow": null,
+    "pane": null,
+    "outline": {
+     "x": 16,
+     "y": 252,
+     "w": 260,
+     "h": 532,
+     "right": 276,
+     "bottom": 784
+    },
+    "chat": {
+     "x": 774,
+     "y": 252,
+     "w": 360,
+     "h": 532,
+     "right": 1134,
+     "bottom": 784
+    },
+    "manuscript": {
+     "x": 288,
+     "y": 252,
+     "w": 456,
+     "h": 532,
+     "right": 744,
+     "bottom": 784
+    },
+    "ratio": 0.665,
+    "overlapOutline": false,
+    "overlapChat": false,
+    "smallManuscriptLike": [],
+    "outlineTitle": {
+     "x": 47,
+     "y": 299,
+     "w": 162,
+     "h": 37,
+     "right": 209,
+     "bottom": 336
+    },
+    "outlineVisibleRows": 130,
+    "toolbar": {
+     "x": 792,
+     "y": 736,
+     "w": 324,
+     "h": 42,
+     "right": 1116,
+     "bottom": 778
+    },
+    "toolbarSingleRow": true,
+    "hasChatToggle": false
+   },
+   "drawers": null
+  },
+  {
+   "width": 1280,
+   "closed": {
+    "viewport": {
+     "w": 1280,
+     "h": 800
+    },
+    "columns": {
+     "x": 16,
+     "y": 273,
+     "w": 958,
+     "h": 511,
+     "right": 974,
+     "bottom": 784
+    },
+    "gridCols": "220px 360px 6px 336px",
+    "gridRows": "511px",
+    "narrow": null,
+    "pane": null,
+    "outline": {
+     "x": 16,
+     "y": 273,
+     "w": 220,
+     "h": 511,
+     "right": 236,
+     "bottom": 784
+    },
+    "chat": {
+     "x": 638,
+     "y": 273,
+     "w": 336,
+     "h": 511,
+     "right": 974,
+     "bottom": 784
+    },
+    "manuscript": {
+     "x": 248,
+     "y": 273,
+     "w": 360,
+     "h": 511,
+     "right": 608,
+     "bottom": 784
+    },
+    "ratio": 0.639,
+    "overlapOutline": false,
+    "overlapChat": false,
+    "smallManuscriptLike": [],
+    "outlineTitle": {
+     "x": 47,
+     "y": 320,
+     "w": 122,
+     "h": 37,
+     "right": 169,
+     "bottom": 357
+    },
+    "outlineVisibleRows": 130,
+    "toolbar": {
+     "x": 656,
+     "y": 736,
+     "w": 300,
+     "h": 42,
+     "right": 956,
+     "bottom": 778
+    },
+    "toolbarSingleRow": true,
+    "hasChatToggle": false
+   },
+   "drawers": null
+  },
+  {
+   "width": 1024,
+   "closed": {
+    "viewport": {
+     "w": 1024,
+     "h": 800
+    },
+    "columns": {
+     "x": 12,
+     "y": 244,
+     "w": 710,
+     "h": 544,
+     "right": 722,
+     "bottom": 788
+    },
+    "gridCols": "710px",
+    "gridRows": "544px",
+    "narrow": "true",
+    "pane": "none",
+    "outline": null,
+    "chat": null,
+    "manuscript": {
+     "x": 12,
+     "y": 244,
+     "w": 710,
+     "h": 544,
+     "right": 722,
+     "bottom": 788
+    },
+    "ratio": 0.68,
+    "overlapOutline": false,
+    "overlapChat": false,
+    "smallManuscriptLike": [],
+    "outlineTitle": {
+     "x": 0,
+     "y": 0,
+     "w": 0,
+     "h": 0,
+     "right": 0,
+     "bottom": 0
+    },
+    "outlineVisibleRows": 0,
+    "toolbar": {
+     "x": 0,
+     "y": 0,
+     "w": 0,
+     "h": 0,
+     "right": 0,
+     "bottom": 0
+    },
+    "toolbarSingleRow": true,
+    "hasChatToggle": true
+   },
+   "drawers": {
+    "outlineOpen": {
+     "viewport": {
+      "w": 1024,
+      "h": 800
+     },
+     "columns": {
+      "x": 12,
+      "y": 244,
+      "w": 710,
+      "h": 544,
+      "right": 722,
+      "bottom": 788
+     },
+     "gridCols": "710px",
+     "gridRows": "544px",
+     "narrow": "true",
+     "pane": "outline",
+     "outline": {
+      "x": 12,
+      "y": 244,
+      "w": 340,
+      "h": 544,
+      "right": 352,
+      "bottom": 788
+     },
+     "chat": null,
+     "manuscript": {
+      "x": 12,
+      "y": 244,
+      "w": 710,
+      "h": 544,
+      "right": 722,
+      "bottom": 788
+     },
+     "ratio": 0.68,
+     "overlapOutline": true,
+     "overlapChat": false,
+     "smallManuscriptLike": [],
+     "outlineTitle": {
+      "x": 43,
+      "y": 291,
+      "w": 242,
+      "h": 37,
+      "right": 285,
+      "bottom": 328
+     },
+     "outlineVisibleRows": 130,
+     "toolbar": {
+      "x": 0,
+      "y": 0,
+      "w": 0,
+      "h": 0,
+      "right": 0,
+      "bottom": 0
+     },
+     "toolbarSingleRow": true,
+     "hasChatToggle": true
+    },
+    "chatOpen": {
+     "viewport": {
+      "w": 1024,
+      "h": 800
+     },
+     "columns": {
+      "x": 12,
+      "y": 244,
+      "w": 710,
+      "h": 544,
+      "right": 722,
+      "bottom": 788
+     },
+     "gridCols": "710px",
+     "gridRows": "544px",
+     "narrow": "true",
+     "pane": "chat",
+     "outline": null,
+     "chat": {
+      "x": 282,
+      "y": 244,
+      "w": 440,
+      "h": 544,
+      "right": 722,
+      "bottom": 788
+     },
+     "manuscript": {
+      "x": 12,
+      "y": 244,
+      "w": 710,
+      "h": 544,
+      "right": 722,
+      "bottom": 788
+     },
+     "ratio": 0.68,
+     "overlapOutline": false,
+     "overlapChat": true,
+     "smallManuscriptLike": [],
+     "outlineTitle": {
+      "x": 0,
+      "y": 0,
+      "w": 0,
+      "h": 0,
+      "right": 0,
+      "bottom": 0
+     },
+     "outlineVisibleRows": 0,
+     "toolbar": {
+      "x": 300,
+      "y": 740,
+      "w": 404,
+      "h": 42,
+      "right": 704,
+      "bottom": 782
+     },
+     "toolbarSingleRow": true,
+     "hasChatToggle": true
+    }
+   }
+  }
+ ]
+}

@@ -41,10 +41,34 @@ describe('bid-writing polish — 与 DESIGN.md 的一致性', () => {
   it('scopes the outline scroll container and keeps a ≤1024px layout', () => {
     expect(rest).not.toMatch(/\.bw-outline ul\s*\{/);
     expect(css).toMatch(/@media \(max-width: 1024px\)/);
-    // 窄屏下 Workbench 不能因为抽屉padding 把正文挤成零宽。
+    // 窄屏下 Workbench 不能因为抽屉 padding 把正文挤成零宽。
     const media = css.slice(css.indexOf('@media (max-width: 1024px)'));
-    expect(media).toMatch(/\.bw-columns/);
     expect(media).toMatch(/bw-drawer-open/);
+    // 窄窗形态由 surface 的 matchMedia 打 `.is-narrow`（与同一断点），
+    // CSS 不再用媒体查询自己排网格：两份规则各算各的正是正文被挤没的原因。
+    expect(media).not.toMatch(/grid-template-rows:\s*auto minmax\(0, 1fr\) minmax\(240px/);
+    expect(css).toMatch(/\.bw-columns\.is-narrow \{/);
+  });
+
+  it('窄窗：正文独占一列，大纲/对话是覆盖式抽屉（不堆三行、不占高度）', () => {
+    const block = (selector: string) =>
+      css.slice(css.indexOf(selector), css.indexOf('}', css.indexOf(selector)));
+    // 单栏：一行一列，正文纵得整列；没有第二/三行给大纲和对话抢高度。
+    const narrow = block('.bw-columns.is-narrow {');
+    expect(narrow).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\)/);
+    expect(narrow).toMatch(/grid-template-rows:\s*minmax\(0, 1fr\)/);
+    expect(narrow).toMatch(/position:\s*relative/);
+    // 抽屉默认 display:none：零几何占位，不盖也不挤正文。
+    const drawers = block('.bw-columns.is-narrow .bw-outline,');
+    expect(drawers).toMatch(/position:\s*absolute/);
+    expect(drawers).toMatch(/display:\s*none/);
+    expect(css).toMatch(/\.bw-columns\.is-narrow\.is-drawer-outline \.bw-outline \{[^}]*display:\s*flex/);
+    expect(css).toMatch(/\.bw-columns\.is-narrow\.is-drawer-chat \.bw-conversation \{[^}]*display:\s*flex/);
+    // 旧的三行堆叠模板必须彻底没了（真机 1024 量到 rows 115/0/240、正文 26px）。
+    expect(css).not.toMatch(/minmax\(240px, 0\.9fr\)/);
+    // 要求清单不能把正文顶出可视区：面板总高封顶，超出的行在表内滚。
+    expect(block('.bw-req-panel {')).toMatch(/max-height:\s*20vh/);
+    expect(block('.bw-req-table-wrap {')).toMatch(/max-height:\s*none/);
   });
   it('keeps the row actions out of the layout and the manuscript above its floor', () => {
     // 行内操作必须脱流：常驻的 flex 子项实测占 151px，把 260px 列里的章节名压到 20px。

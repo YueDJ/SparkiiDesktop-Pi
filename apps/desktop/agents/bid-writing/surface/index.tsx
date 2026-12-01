@@ -571,7 +571,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   };
   const clampChatWidth = (value: number) => Math.min(560, Math.max(320, Math.round(value)));
   // 这一帧真正能给的宽度：正文下限 > 对话区下限 > 大纲可见。
-  // ≤1024px 是 CSS 的单列堆叠布局，宽度不再互相挤，规划也不该再收大纲。
+  // ≤1024px 是单栏形态（正文独占，大纲/对话变抽屉），宽度不再互相挤。
   const [stacked, setStacked] = useState(() => (
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia(`(max-width: ${STACKED_BELOW}px)`).matches
@@ -585,6 +585,17 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     query.addEventListener?.('change', onChange);
     return () => query.removeEventListener?.('change', onChange);
   }, []);
+  // 窄窗（≤1024）里大纲与对话不再各占一列：它们变成覆盖式抽屉，同一时刻至多开一个。
+  // 旧的「三行堆叠」把三块塞进同一个 grid 抢行高，实测正文只剩 26px 高（真机 1024）。
+  const narrow = stacked;
+  const [narrowPane, setNarrowPane] = useState<'outline' | 'chat' | null>(null);
+  useEffect(() => {
+    // 从窄窗回到宽窗时抽屉没有意义，关掉，免得下次再收窄时莫名弹开。
+    if (!narrow && narrowPane !== null) setNarrowPane(null);
+  }, [narrow, narrowPane]);
+  const toggleNarrowPane = (pane: 'outline' | 'chat') => {
+    setNarrowPane((current) => (current === pane ? null : pane));
+  };
   const columnPlan = useMemo(
     () => planColumns({
       containerWidth: columnsWidth,
@@ -2141,14 +2152,25 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       <div className="bw-topbar">
         <button className="bw-btn" onClick={() => setView('list')}>← 项目列表</button>
         <button
-          className={`bw-btn${columnPlan.outlineOpen ? ' is-active' : ''}`}
-          aria-pressed={columnPlan.outlineOpen}
+          className={`bw-btn${(narrow ? narrowPane === 'outline' : columnPlan.outlineOpen) ? ' is-active' : ''}`}
+          aria-pressed={narrow ? narrowPane === 'outline' : columnPlan.outlineOpen}
           data-testid="outline-toggle"
-          onClick={() => setOutlinePreference(!columnPlan.outlineOpen)}
-          title={columnPlan.outlineAutoCollapsed
-            ? '窗口太窄，大纲已自动收起（给正文让位）；腾出宽度后会自动回来'
-            : columnPlan.outlineOpen ? '收起章节大纲' : '展开章节大纲'}
+          onClick={() => (narrow ? toggleNarrowPane('outline') : setOutlinePreference(!columnPlan.outlineOpen))}
+          title={narrow
+            ? (narrowPane === 'outline' ? '收起章节大纲（覆盖在正文上）' : '展开章节大纲（覆盖在正文上）')
+            : columnPlan.outlineAutoCollapsed
+              ? '窗口太窄，大纲已自动收起（给正文让位）；腾出宽度后会自动回来'
+              : columnPlan.outlineOpen ? '收起章节大纲' : '展开章节大纲'}
         >大纲</button>
+        {narrow && (
+          <button
+            className={`bw-btn${narrowPane === 'chat' ? ' is-active' : ''}`}
+            aria-pressed={narrowPane === 'chat'}
+            data-testid="chat-toggle"
+            onClick={() => toggleNarrowPane('chat')}
+            title={narrowPane === 'chat' ? '收起对话区（覆盖在正文上）' : '展开对话区（覆盖在正文上）'}
+          >对话</button>
+        )}
         <button
           className={`bw-btn bw-req-toggle${requirementsOpen ? ' is-active' : ''}`}
           aria-pressed={requirementsOpen}
@@ -2345,10 +2367,19 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       )}
       <div
         ref={setColumnsEl}
-        className={`bw-columns${columnPlan.outlineOpen ? '' : ' is-outline-collapsed'}`}
+        className={`bw-columns${narrow ? ' is-narrow' : columnPlan.outlineOpen ? '' : ' is-outline-collapsed'}${narrow && narrowPane === 'outline' ? ' is-drawer-outline' : ''}${narrow && narrowPane === 'chat' ? ' is-drawer-chat' : ''}`}
         data-testid="bw-columns"
+        data-narrow={narrow ? 'true' : undefined}
+        data-narrow-pane={narrow ? narrowPane ?? 'none' : undefined}
         data-columns-width={columnsWidth || undefined}
         data-outline-auto-collapsed={columnPlan.outlineAutoCollapsed ? 'true' : undefined}
+        onKeyDown={(event) => {
+          // 抽屉是覆盖层，Esc 是关掉它的最短路径（顶栏按钮也还在）。
+          if (event.key === 'Escape' && narrow && narrowPane) {
+            event.stopPropagation();
+            setNarrowPane(null);
+          }
+        }}
         style={{
           ['--bw-chat-width' as string]: `${columnPlan.chatWidth}px`,
           ['--bw-outline-width' as string]: `${columnPlan.outlineWidth}px`,
@@ -2375,7 +2406,11 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
               if (next.has(id)) next.delete(id); else next.add(id);
               return next;
             })}
-            onSelect={focusChapter}
+            onSelect={(id) => {
+              focusChapter(id);
+              // 窄窗里大纲是抽屉：选完就收起来，把正文让回屏幕。
+              if (narrow) setNarrowPane(null);
+            }}
             actions={{
               onStatusChange: changeChapterStatus,
               onAddSibling: () => addOutlineChapter(null),

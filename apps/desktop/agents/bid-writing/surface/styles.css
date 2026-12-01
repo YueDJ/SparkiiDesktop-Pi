@@ -774,25 +774,64 @@
 /* 中窄屏（≤1180px）不再单独写网格：大纲收窄到 220px 由 column-plan.ts 按容器
    实测宽度决定（容器 <1000 就换窄版），CSS 再写一份以视口为判据的规则会和
    JS 算出来的宽度打架（各算各的，正文就又被压死）。 */
+/* 窄窗（≤1024px，由 surface 的 matchMedia 打上 `.is-narrow`）——正文独占一栏、
+   占满可用高度；大纲与对话变成覆盖式抽屉（默认不占位、不覆盖正文），
+   由顶栏「大纲 / 对话」切换。
+   旧形态把三块塞进同一个 grid 的三行（真机 1024 实测 rows 115/0/240，
+   正文只剩 26px 高，整块看上去就是没有），所以网格三行那套已经删掉。 */
+.bw-columns.is-narrow {
+  position: relative;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+}
+.bw-columns.is-narrow .bw-manuscript { grid-column: 1; grid-row: 1; min-height: 0; }
+.bw-columns.is-narrow .bw-splitter { display: none; }
+/* 抽屉默认 display:none：没有几何占位，正文既不被挤、也不被盖。 */
+.bw-columns.is-narrow .bw-outline,
+.bw-columns.is-narrow .bw-conversation {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 6;
+  display: none;
+  max-height: none;
+}
+.bw-columns.is-narrow.is-drawer-outline .bw-outline {
+  display: flex;
+  left: 0;
+  width: min(340px, 86%);
+  box-shadow: var(--bw-shadow-overlay);
+}
+.bw-columns.is-narrow.is-drawer-chat .bw-conversation {
+  display: flex;
+  right: 0;
+  width: min(440px, 94%);
+  box-shadow: var(--bw-shadow-overlay);
+}
+/* 窄窗下大纲不必再限 220px 高：抽屉自身占满一列，内部自己滚。 */
+.bw-columns.is-narrow .bw-outline { max-height: none; }
+
+/* 中窄屏（≤1180px）不再单独写网格：大纲收窄到 220px 由 column-plan.ts 按容器
+   实测宽度决定（容器 <1000 就换窄版），CSS 再写一份以视口为判据的规则会和
+   JS 算出来的宽度打架（各算各的，正文就又被压死）。 */
 @media (max-width: 1024px) {
   .bw-root { padding: 12px; }
-  /* `.bw-columns.is-outline-collapsed` 的选择器比 `.bw-columns` 重，
-     不一起写就会在“大纲已收起”时继续用四列模板（实测 1024 下正文 360 +
-     对话 320 溢出容器，对话列被压到 6px）。两份都写成单列。 */
-  .bw-columns,
-  .bw-columns.is-outline-collapsed {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr) minmax(240px, 0.9fr);
-    overflow: auto;
-  }
-  .bw-splitter { display: none; }
-  .bw-outline { max-height: 220px; }
-  /* 单列里大纲是一行；用户收起时直接不要这一行（不像宽屏那样必须留占位）。 */
-  .bw-columns.is-outline-collapsed .bw-outline { display: none; }
   .bw-col { min-height: 0; }
   .bw-workbench.bw-drawer-open { padding-right: 0; }
   .bw-ws-drawer { width: 100%; max-width: none; }
-  .bw-topbar { flex-wrap: wrap; }
+  /* 顶栏改成一条可横滚的工具条，而不是自由换行：换行时它在 960px 下会涨到 154px，
+     正文列高度从 61% 直接掉到 55%（真机同尺寸实测）。控件一个不少，只是不再把
+     正文往下推。 */
+  .bw-topbar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+    padding-bottom: 8px;
+  }
+  .bw-topbar > * { flex: none; }
+  .bw-topbar-title { flex: 0 1 auto; max-width: 46%; }
   .bw-topbar-meta { margin-left: 0; }
 }
 
@@ -881,6 +920,10 @@
   flex-direction: column;
   gap: 8px;
   min-height: 0;
+  /* 清单是参考面板，不能吃掉正文的高度：总高封顶 20vh，超出的行在表内滚。
+     真机实测：不封顶时它在 1280 窗口里占 326px，正文列只剩 345px（43% 视口高）。 */
+  max-height: 20vh;
+  overflow: hidden;
 }
 .bw-req-toggle { display: inline-flex; align-items: center; gap: 6px; }
 .bw-req-count {
@@ -904,7 +947,7 @@
 }
 .bw-req-empty .bw-hint { padding: 0; }
 .bw-req-corrupt { color: var(--bw-risk); background: var(--bw-risk-bg); }
-.bw-req-table-wrap { max-height: 34vh; overflow: auto; border-radius: var(--bw-r-control); }
+.bw-req-table-wrap { max-height: none; flex: 1 1 auto; min-height: 0; overflow: auto; border-radius: var(--bw-r-control); }
 .bw-req-table {
   width: 100%; border-collapse: collapse;
   font-size: var(--bw-font-xs); color: var(--bw-text);

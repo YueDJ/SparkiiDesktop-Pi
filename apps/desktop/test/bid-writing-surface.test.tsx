@@ -1163,3 +1163,93 @@ describe('bid-writing 新建对话立即出现在对话记录里', () => {
     expect(api.createSession).toHaveBeenCalledWith(expect.objectContaining({ profileId: 'bid-writing', workspacePath: p.workspacePath }));
   });
 });
+
+describe('bid-writing 窄窗（≤1024px）单栏 + 抽屉', () => {
+  const originalMatchMedia = window.matchMedia;
+  function stubNarrowWindow(matches: boolean) {
+    (window as any).matchMedia = (query: string) => ({
+      matches,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    });
+  }
+  afterEach(() => {
+    if (originalMatchMedia) (window as any).matchMedia = originalMatchMedia;
+    else delete (window as any).matchMedia;
+  });
+
+  const columns = () => document.querySelector('[data-testid="bw-columns"]') as HTMLElement;
+
+  it('窄窗把大纲与对话收成抽屉：默认都不占位，顶栏两个开关互斥打开', async () => {
+    const p = projectFixture();
+    const api = makeApi({ sessions: [{ id: 's1', workspacePath: p.workspacePath, updatedAt: 10 }], project: p });
+    (window as any).sparkii = api;
+    stubNarrowWindow(true);
+    renderSurface(api, 's1');
+
+    await screen.findByText('章节大纲');
+    // 单栏形态标记 + 打开的抽屉标记都挂在同一个容器上（CSS 只管几何，状态在类名里）。
+    expect(columns().classList.contains('is-narrow')).toBe(true);
+    expect(columns().getAttribute('data-narrow')).toBe('true');
+    expect(columns().getAttribute('data-narrow-pane')).toBe('none');
+    // 宽屏的「收起大纲」占位规则不能落在窄窗上（那正是把正文挤没的一半原因）。
+    expect(columns().classList.contains('is-outline-collapsed')).toBe(false);
+
+    const outlineToggle = screen.getByTestId('outline-toggle');
+    const chatToggle = screen.getByTestId('chat-toggle');
+    expect(outlineToggle.getAttribute('aria-pressed')).toBe('false');
+    expect(chatToggle.getAttribute('aria-pressed')).toBe('false');
+
+    // 大纲抽屉：打开 → 再点收起。
+    fireEvent.click(outlineToggle);
+    expect(columns().classList.contains('is-drawer-outline')).toBe(true);
+    expect(columns().getAttribute('data-narrow-pane')).toBe('outline');
+    fireEvent.click(outlineToggle);
+    expect(columns().classList.contains('is-drawer-outline')).toBe(false);
+
+    // 对话抽屉：同一时刻只能开一个（先开大纲再开对话 → 大纲自动让位）。
+    fireEvent.click(outlineToggle);
+    fireEvent.click(chatToggle);
+    expect(columns().classList.contains('is-drawer-chat')).toBe(true);
+    expect(columns().classList.contains('is-drawer-outline')).toBe(false);
+    expect(screen.getByTestId('chat-toggle').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('窄窗抽屉：选章节 / Esc 都会把抽屉收起来，正文拿回整屏', async () => {
+    const p = projectFixture();
+    const api = makeApi({ sessions: [{ id: 's1', workspacePath: p.workspacePath, updatedAt: 10 }], project: p });
+    (window as any).sparkii = api;
+    stubNarrowWindow(true);
+    renderSurface(api, 's1');
+
+    await screen.findByText('章节大纲');
+    fireEvent.click(screen.getByTestId('outline-toggle'));
+    expect(columns().classList.contains('is-drawer-outline')).toBe(true);
+    // 选一章：抽屉自动收起，读者直接落回正文。
+    fireEvent.click(screen.getByTestId('chapter-3'));
+    expect(columns().classList.contains('is-drawer-outline')).toBe(false);
+
+    // Esc 同样能关（抽屉是覆盖层，必须有一条不用鼠标的退路）。
+    fireEvent.click(screen.getByTestId('outline-toggle'));
+    expect(columns().classList.contains('is-drawer-outline')).toBe(true);
+    fireEvent.keyDown(screen.getByTestId('chapter-3'), { key: 'Escape' });
+    expect(columns().classList.contains('is-drawer-outline')).toBe(false);
+  });
+
+  it('宽窗不出现窄窗形态，也不多出「对话」开关', async () => {
+    const p = projectFixture();
+    const api = makeApi({ sessions: [{ id: 's1', workspacePath: p.workspacePath, updatedAt: 10 }], project: p });
+    (window as any).sparkii = api;
+    stubNarrowWindow(false);
+    renderSurface(api, 's1');
+
+    await screen.findByText('章节大纲');
+    expect(columns().classList.contains('is-narrow')).toBe(false);
+    expect(screen.queryByTestId('chat-toggle')).toBeNull();
+  });
+});
