@@ -16,7 +16,7 @@ describe('shell theme', () => {
     expect(style).not.toBeNull();
     expect(style!.textContent).toContain(':root {');
     expect(style!.textContent).toContain('.dark {');
-    expect(style!.textContent).toContain('--color-primary: #2563EB');
+    expect(style!.textContent).toContain('--color-primary: #16181C');
     expect(style!.textContent).toContain('--control-height-md');
   });
 

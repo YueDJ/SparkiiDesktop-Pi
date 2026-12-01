@@ -35,7 +35,8 @@ function resolveAlias(value: string, variant: 'light' | 'dark'): string {
 
 function quotedHexAfter(label: string): string[] {
   const line = design.split('\n').find((entry) => entry.includes(label)) ?? '';
-  return [...line.matchAll(/`#([0-9A-Fa-f]{6})`/g)].map((match) => `#${match[1].toUpperCase()}`);
+  // v2 的边框是 8 位 alpha 十六进制（`#00000014`），所以取值同时接受 6 位与 8 位。
+  return [...line.matchAll(/`#([0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?)`/g)].map((match) => `#${match[1].toUpperCase()}`);
 }
 
 const scale = (/字号刻度\s*([\d.\s/]+)px/.exec(design)?.[1] ?? '')
