@@ -81,9 +81,12 @@ describe('bid-writing chat · 没有可用模型时发送', () => {
 
     await sendText('帮我写投标函');
 
-    // 用户的输入不能被吞掉：它要留在对话区里。
-    const kept = await screen.findByTestId('send-blocked-text');
-    expect(kept.textContent).toContain('帮我写投标函');
+    // 用户的输入不能被吞掉：它在 composer 里；对话区只留一条不带正文的「未发送」标记。
+    const marker = await screen.findByTestId('send-unsent-marker');
+    expect(marker.textContent).toContain('未发送');
+    expect(marker.textContent).toContain('已保留在输入框');
+    expect(marker.textContent).not.toContain('帮我写投标函');
+    expect((screen.getByTestId('composer-input') as HTMLTextAreaElement).value).toBe('帮我写投标函');
 
     // 必须有一句人话：为什么没发出 + 下一步做什么。
     const notice = await screen.findByTestId('send-blocked');
@@ -110,7 +113,7 @@ describe('bid-writing chat · 没有可用模型时发送', () => {
 
     await waitFor(() => expect(api.promptSession).toHaveBeenCalled());
     expect(screen.queryByTestId('send-blocked')).toBeNull();
-    expect(screen.queryByTestId('send-blocked-text')).toBeNull();
+    expect(screen.queryByTestId('send-unsent-marker')).toBeNull();
   });
 });
 
@@ -178,8 +181,8 @@ describe('bid-writing chat · 发送失败不清空输入框（P1-2）', () => {
 
     expect(input.value).toBe('帮我写投标函');
     expect(input.disabled).toBe(false);
-    // 历史记录里的 unsent 气泡仍然保留。
-    expect(screen.getByTestId('send-blocked-text').textContent).toContain('帮我写投标函');
+    // 对话区只留一条不带正文的「未发送」标记（正文在 composer 里）。
+    expect(screen.getByTestId('send-unsent-marker').textContent).not.toContain('帮我写投标函');
   });
 
   it('没有可用模型时输入框同样留着原话', async () => {

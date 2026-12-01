@@ -255,6 +255,8 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
 .pi-lifecycle-card-status { margin-left: auto; }
 .pi-lifecycle-card-detail { color: inherit; opacity: .85; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-error { margin: 0 var(--spacing-md) var(--spacing-xs); padding: var(--spacing-xs) var(--spacing-sm); border-radius: var(--radius-control); background: var(--color-riskBg); color: var(--color-risk); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
+/* 发送失败只在这里标一条「未发送」：正文与附件留在 composer 里，对话区不重复正文。 */
+.chat-unsent-marker { margin: 0 var(--spacing-md); color: var(--color-textMuted); font-size: var(--font-size-sm); }
 /* 缺硬要求（requires）：banner 级，点名缺哪项 + 后果 + 去处；不拦发送。 */
 .chat-model-warning { display: flex; align-items: center; gap: var(--spacing-sm); margin: 0 var(--spacing-md) var(--spacing-xs); padding: var(--spacing-xs) var(--spacing-sm); border: 1px solid var(--color-warnBorder); border-radius: var(--radius-control); background: var(--color-warnBg); color: var(--color-warn); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
 .chat-model-warning > span { flex: 1; min-width: 0; }

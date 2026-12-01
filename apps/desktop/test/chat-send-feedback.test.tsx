@@ -68,14 +68,19 @@ async function sendText(text: string) {
 }
 
 describe('平台对话区 · 没有可用模型时发送', () => {
-  it('把用户输入留在对话里，并给出去「设置 → 大模型连接」的动作', async () => {
+  it('把用户输入留在输入框里，并给出去「设置 → 大模型连接」的动作', async () => {
     const { api } = makeApi({ getModelOptions: vi.fn().mockResolvedValue({ defaultModel: null, models: [], provider: 'deepseek' }) });
     (globalThis as any).window.sparkii = api;
     renderChat();
 
     await sendText('汕昆高速的概括');
 
-    expect((await screen.findByTestId('send-blocked-text')).textContent).toContain('汕昆高速的概括');
+    // 单一来源：正文只在 composer 里，对话区只留一条不带正文的「未发送」标记。
+    const marker = await screen.findByTestId('send-unsent-marker');
+    expect(marker.textContent).toContain('未发送');
+    expect(marker.textContent).toContain('已保留在输入框');
+    expect(marker.textContent).not.toContain('汕昆高速');
+    expect((screen.getByTestId('composer-input') as HTMLTextAreaElement).value).toBe('汕昆高速的概括');
     const notice = await screen.findByTestId('send-blocked');
     expect(notice.textContent).toContain('没有配置可用的模型');
     expect(notice.textContent).toContain('设置 → 大模型连接');
@@ -117,8 +122,9 @@ describe('平台对话区 · 没有可用模型时发送', () => {
 
     await waitFor(() => expect(screen.getByTestId('send-blocked').textContent).toContain('已经配置好了'));
     expect(screen.getByTestId('send-blocked').textContent).not.toContain('还没有配置可用的模型');
-    // 用户的原话还在，可直接重发。
-    expect(screen.getByTestId('send-blocked-text').textContent).toContain('汕昆高速的概括');
+    // 用户的原话还在 composer 里，可直接重发（对话区不再重复一遍正文）。
+    expect((screen.getByTestId('composer-input') as HTMLTextAreaElement).value).toBe('汕昆高速的概括');
+    expect(screen.getByTestId('send-unsent-marker').textContent).not.toContain('汕昆高速');
   });
 });
 
@@ -179,8 +185,10 @@ describe('平台对话区 · 发送失败不清空输入框（P1-2）', () => {
     // 输入框不再被清空：用户可以立即原地重发。
     expect(input.value).toBe('这份文件的合规风险是什么');
     expect(screen.getByTitle('C:/downloads/合同.pdf')).toBeTruthy();
-    // 历史记录里的 unsent 气泡保留（那是回放，不是草稿）。
-    expect(screen.getByTestId('send-blocked-text').textContent).toContain('合同.pdf');
+    // 对话区只留一条不带正文的「未发送」标记：附件名也不再被拼进气泡。
+    const marker = screen.getByTestId('send-unsent-marker');
+    expect(marker.textContent).toContain('未发送');
+    expect(marker.textContent).not.toContain('合同.pdf');
   });
 
   it('没有可用模型时输入框同样留着原话', async () => {

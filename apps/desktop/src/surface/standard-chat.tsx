@@ -20,7 +20,6 @@ import {
 import {
   Button,
   ChatComposer,
-  ChatMessage,
   ChatDetailLevelMenu,
   ToolCallSummary,
   useErrors,
@@ -250,9 +249,10 @@ export function StandardChatSurface(props: StandardChatProps) {
   const [modelNotice, setModelNotice] = useState<ModelNotice | null>(null);
   // 软偏好提示只是「换一个更好」的建议：用户关掉后，本次会话里同一个模型不再弹。
   const [dismissedHintModel, setDismissedHintModel] = useState<string | null>(null);
-  // 发不出去时必须说话：notice 说明原因与去处，unsent 留住用户刚打的字。
+  // 发不出去时必须说话：notice 说明原因与去处；正文与附件只留在 composer 里，
+  // 对话区只标一条「未发送」，不再把同一段文字画成第二个气泡（会像发了两遍）。
   const [sendNotice, setSendNotice] = useState<SendNotice | null>(null);
-  const [unsent, setUnsent] = useState<string | null>(null);
+  const [unsent, setUnsent] = useState(false);
   // 模型选项是异步取的：加载完成前不知道"有没有配"，不能误判成没配而吞掉发送。
   const [modelOptionsLoaded, setModelOptionsLoaded] = useState(false);
   // 这次拦截是"发之前就知道没模型"造成的（而不是运行时回来的错）。
@@ -462,7 +462,7 @@ export function StandardChatSurface(props: StandardChatProps) {
     setModel(null);
     setThinkingLevel(null);
     setSendNotice(null);
-    setUnsent(null);
+    setUnsent(false);
     setBlockedForModel(false);
     // 会话换了，上一个会话的判定结果不再适用：等下次发送时按当前模型重新判。
     setModelNotice(null);
@@ -557,14 +557,14 @@ export function StandardChatSurface(props: StandardChatProps) {
     const hasImage = attachments.some((a) => a.type?.startsWith('image/'));
     const selectedModel = model ?? defaultModel;
     const selectedModelId = modelIdOf(selectedModel);
-    // 没模型就不发：消息留在界面里，并说清为什么、下一步去哪里（不静默吞消息）。
+    // 没模型就不发：正文与附件留在 composer 里，并说清为什么、下一步去哪里（不静默吞消息）。
     if (modelOptionsLoaded && !hasConfiguredModel(model, defaultModel)) {
-      setUnsent(display);
+      setUnsent(true);
       setSendNotice(MODEL_NOTICE);
       setBlockedForModel(true);
       return { ok: false };
     }
-    setUnsent(null);
+    setUnsent(false);
     setSendNotice(null);
     setBlockedForModel(false);
     setVisionWarning(hasImage && selectedModel && supportsImages[selectedModelId] === false
@@ -617,7 +617,7 @@ export function StandardChatSurface(props: StandardChatProps) {
     ).then((res: any) => {
       if (!res?.ok && res?.ok !== undefined) {
         // 预检拒绝（如知识库未配置）要绑在发送位置说清，而不是只丢进错误中心。
-        setUnsent(display);
+        setUnsent(true);
         setSendNotice(
           noticeForPromptResult(res)
           ?? { reason: `这条消息没有发出：${String(res?.error ?? '发送失败')}`, pane: 'llm', actionLabel: '打开设置' },
@@ -627,7 +627,7 @@ export function StandardChatSurface(props: StandardChatProps) {
         setBusy(false);
         return { ok: false };
       }
-      setUnsent(null);
+      setUnsent(false);
       setSendNotice(null);
       setBlockedForModel(false);
       if (!sessionId && res?.sessionId) {
@@ -636,7 +636,7 @@ export function StandardChatSurface(props: StandardChatProps) {
       }
       return { ok: true };
     }).catch((e: any) => {
-      setUnsent(display);
+      setUnsent(true);
       setSendNotice(noticeForPromptError(String(e?.message ?? e)));
       setBlockedForModel(false);
       reportError(String(e?.message ?? e), { source: agent.name });
@@ -857,9 +857,9 @@ export function StandardChatSurface(props: StandardChatProps) {
       </header>
       <div className="chat-list" ref={listRef} onScroll={onListScroll} onWheel={onListWheel}>
         {timeline}
-        {unsent !== null && (
-          <div data-testid="send-blocked-text">
-            <ChatMessage role="user" text={unsent} />
+        {unsent && (
+          <div className="chat-unsent-marker" data-testid="send-unsent-marker">
+            未发送 · 内容与附件已保留在输入框
           </div>
         )}
         {activeNotice && (
