@@ -121,10 +121,10 @@ describe('bid-writing polish — 与 DESIGN.md 的一致性', () => {
 describe('bid-writing 项目列表 — 表头与行列宽一致（真机 1280 回归）', () => {
   const css = readFileSync(join(__dirname, '..', 'agents', 'bid-writing', 'surface', 'styles.css'), 'utf8');
 
-  it('表头与行引用同一个列宽变量，最后一列固定 250–260px', () => {
+  it('表头与行引用同一个列宽变量，操作列固定 300px', () => {
     const grid = css.match(/--bw-proj-grid:\s*([^;]+);/);
     expect(grid).toBeTruthy();
-    expect(grid![1]).toContain('minmax(250px, 260px)');
+    expect(grid![1]).toContain('minmax(300px, 300px)');
     expect(grid![1]).not.toMatch(/auto\)?\s*$/);
     // 两侧都用变量，而不是各写一份（各写一份正是列错位的原因）。
     const columns = css.slice(css.indexOf('.bw-proj-columns {'), css.indexOf('}', css.indexOf('.bw-proj-columns {')));

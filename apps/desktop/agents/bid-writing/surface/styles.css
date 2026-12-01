@@ -145,8 +145,9 @@
 
 /* 行固定四列：列对齐才能横向比较多个项目。 */
 .bw-list {
-  /* 表头与行共用同一套列宽：最后一列固定 250–260px，不让行内按钮把它撑宽（否则列会错位）。 */
-  --bw-proj-grid: minmax(220px, 1.5fr) minmax(150px, 1fr) minmax(170px, 1fr) minmax(250px, 260px);
+  /* 表头与行共用同一套列宽：操作列固定 300px，四个按钮（继续/进度/导出/打开工作区）一行放得下，
+     不再把「打开工作区」挤到第二行；身份列用 1fr 让出这 40px，总宽不变。 */
+  --bw-proj-grid: minmax(200px, 1fr) minmax(150px, 1fr) minmax(170px, 1fr) minmax(300px, 300px);
 }
 .bw-proj-columns {
   display: grid;
@@ -226,6 +227,8 @@
 .bw-proj-coverage-stale { color: var(--bw-warn); font-size: var(--bw-font-xs); }
 
 .bw-proj-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+/* 按钮自身不换行也不压缩：操作列 300px 内四个按钮必须同一行，行高才会一致。 */
+.bw-proj-actions .bw-btn { flex: none; white-space: nowrap; }
 .bw-proj-inline { margin-left: 0; }
 
 /* 空态：首次使用解释工作区并突出新建；筛选无结果只给清除筛选。 */
