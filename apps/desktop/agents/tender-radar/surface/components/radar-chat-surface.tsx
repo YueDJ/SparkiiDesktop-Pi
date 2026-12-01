@@ -17,6 +17,7 @@ import { Fragment, cloneElement, isValidElement, useEffect, useLayoutEffect, use
 import type { WheelEvent as ReactWheelEvent } from 'react';
 import type { AgentSurfaceProps, CustomSessionEntry, SessionEntry } from '../../../../src/surface/contract.js';
 import type { ChatAttachment, SparkiiApi } from '../../../../src/types/sparkii-api.js';
+import { radarToolLabel } from './tool-labels.js';
 import {
   ChatMessage,
   ChatComposer,
@@ -792,7 +793,7 @@ export function StandardChatSurface(props: StandardChatProps) {
       }
       timeline.push(
         <Fragment key={entry.id}>
-          <ToolCard toolName={entry.toolName} input={entry.input} result={entry.result} awaitingApproval={entry.awaitingApproval} defaultOpen={detailLevel === 'debug'} />
+          <ToolCard toolName={radarToolLabel(entry.toolName)} input={entry.input} result={entry.result} awaitingApproval={entry.awaitingApproval} defaultOpen={detailLevel === 'debug'} />
           {qualityBar}
           {entry.awaitingApproval && renderApprovalCard ? renderApprovalCard(entry) : null}
         </Fragment>,
@@ -802,7 +803,7 @@ export function StandardChatSurface(props: StandardChatProps) {
     }
     timeline.push(
       <Fragment key={entry.id}>
-        <ToolCard toolName={entry.toolName} input={entry.input} result={entry.result} awaitingApproval={entry.awaitingApproval} defaultOpen={detailLevel === 'debug'} />
+        <ToolCard toolName={radarToolLabel(entry.toolName)} input={entry.input} result={entry.result} awaitingApproval={entry.awaitingApproval} defaultOpen={detailLevel === 'debug'} />
         {entry.awaitingApproval && renderApprovalCard ? renderApprovalCard(entry) : null}
       </Fragment>,
     );
