@@ -26,6 +26,12 @@ export interface HomeViewProps {
   sessions?: Record<string, ShellSession[]>;
   runtimePool?: RuntimePoolSummary;
   pendingApprovals: ApprovalProposalLike[];
+  /**
+   * 会话目录是否已首次返回（App 在第一次 listChatSessions 成功后置 true）。
+   * false 时首页不画「还没有会话」这类空态，而是给骨架 —— 否则真机上前 2~3 秒
+   * 看起来像「没有工作」。缺省视为已加载，不改变别的调用方。
+   */
+  sessionsLoaded?: boolean;
   timeoutMs?: number;
   /** 测试注入的「现在」；缺省用本机时间。 */
   now?: number;
@@ -50,7 +56,8 @@ type PaletteEntry = {
  * 组件只组合区块，选择逻辑全部来自 home-model.ts 的纯函数。
  */
 export function HomeView(props: HomeViewProps) {
-  const { userName, agents, sessions = {}, runtimePool, pendingApprovals, timeoutMs = 120000, now = Date.now(), onNavigate, onOpenSession, onFocusSessionSearch } = props;
+  const { userName, agents, sessions = {}, sessionsLoaded = true, runtimePool, pendingApprovals, timeoutMs = 120000, now = Date.now(), onNavigate, onOpenSession, onFocusSessionSearch } = props;
+  const sessionsLoading = sessionsLoaded === false;
 
   const work = useMemo(() => collectWorkItems(sessions, agents), [sessions, agents]);
   const continueWork = useMemo(() => pickContinueWork(work), [work]);
@@ -214,7 +221,18 @@ export function HomeView(props: HomeViewProps) {
 
       <div className="home-focus">
         <section className="home-card home-continue" aria-label="继续上次工作">
-          {continueWork ? (
+          {sessionsLoading ? (
+            <>
+              <div className="home-eyebrow">
+                <span aria-hidden="true">↻</span>
+                <span>继续上次工作</span>
+              </div>
+              <div className="home-skeleton" role="status" aria-label="正在加载会话">
+                <span className="home-skeleton-line home-skeleton-line--title" />
+                <span className="home-skeleton-line" />
+              </div>
+            </>
+          ) : continueWork ? (
             <>
               <div className="home-eyebrow">
                 <span aria-hidden="true">↻</span>
@@ -364,7 +382,13 @@ export function HomeView(props: HomeViewProps) {
               <button type="button" className="home-link" onClick={() => onFocusSessionSearch()}>查看全部 →</button>
             )}
           </div>
-          {recent.length === 0 ? (
+          {sessionsLoading ? (
+            <div className="home-skeleton home-skeleton--rows" role="status" aria-label="正在加载会话">
+              <span className="home-skeleton-row" />
+              <span className="home-skeleton-row" />
+              <span className="home-skeleton-row" />
+            </div>
+          ) : recent.length === 0 ? (
             <p className="home-empty">还没有会话</p>
           ) : (
             <div className="home-recent-list">

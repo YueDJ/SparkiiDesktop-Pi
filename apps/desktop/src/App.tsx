@@ -199,6 +199,8 @@ function AppShell() {
   const [knowledgeStatus, setKnowledgeStatus] = useState<{ baseUrl?: string; hasApiKey: boolean }>({ hasApiKey: false });
   const [agents, setAgents] = useState<ShellAgent[]>([]);
   const [sessions, setSessions] = useState<Record<string, ShellSession[]>>({});
+  // 会话目录是否已首次返回：首页靠它区分「加载中」与「确实没有会话」。
+  const [sessionsLoaded, setSessionsLoaded] = useState(false);
   const [drawerDismissed, setDrawerDismissed] = useState(false);
   const { proposals, claimed, onDecided } = useApprovalInbox();
   const [runtimePool, setRuntimePool] = useState<RuntimePoolSummary>({
@@ -418,7 +420,14 @@ function AppShell() {
     // 目录只更新元数据 / 补行 / 删行，不写 active。高亮在传给 Shell 前从 current 派生。
     // includeEmpty：工作区绑定的自定义智能体（如标书写作）在首条消息落盘前
     // 就已经是一个真实的、用户可见的项目会话；空会话对 chat 类智能体仍不可见。
-    api.listChatSessions?.(undefined, { includeEmpty: true })?.then(async (list: any[]) => {
+    const listing = api.listChatSessions?.(undefined, { includeEmpty: true });
+    // 没有目录 API 或目录读取失败时，也把首页从骨架切到真实的空态，不永远加载中。
+    if (!listing) {
+      setSessionsLoaded(true);
+      return;
+    }
+    listing.then(async (list: any[]) => {
+      setSessionsLoaded(true);
       const customAgents = new Set(
         agents.filter((a) => a.surfaceType === 'custom').map((a) => a.id),
       );
@@ -511,7 +520,7 @@ function AppShell() {
         for (const profileId of Object.keys(next)) next[profileId] = stickyOrder(next[profileId]);
         return next;
       });
-    }).catch(() => {});
+    }).catch(() => setSessionsLoaded(true));
   };
 
   // 会话内容一变（首条消息落盘 / 一轮结束）就重取目录：标题、首条消息、活跃时间、
@@ -723,6 +732,7 @@ function AppShell() {
         userName={userName}
         agents={derivedAgents}
         sessions={sessions}
+        sessionsLoaded={sessionsLoaded}
         runtimePool={runtimePool}
         pendingApprovals={pendingList}
         onNavigate={navigate}

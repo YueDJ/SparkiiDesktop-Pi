@@ -161,6 +161,29 @@
 }
 .home-empty { margin: 0; color: var(--color-textMuted); font-size: var(--font-size-sm); }
 
+/* 会话目录未返回时的骨架：只占位，不写「没有」，更不编数字 */
+.home-skeleton { display: grid; align-content: start; gap: var(--spacing-xs); }
+.home-skeleton-line,
+.home-skeleton-row {
+  display: block;
+  height: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-controlBg);
+}
+.home-skeleton-line { width: 42%; }
+.home-skeleton-line--title { height: 20px; width: 64%; }
+.home-skeleton--rows { gap: 6px; }
+.home-skeleton-row { height: 44px; border-radius: var(--radius-control); }
+@media (prefers-reduced-motion: no-preference) {
+  .home-skeleton-line,
+  .home-skeleton-row { animation: home-skeleton-pulse 1.4s var(--motion-ease) infinite; }
+}
+@keyframes home-skeleton-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
 /* 第一视觉层级：继续上次工作 */
 .home-focus {
   display: grid;
@@ -241,7 +264,8 @@
   gap: var(--spacing-md);
   align-items: start;
 }
-.home-platform-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--spacing-xs); }
+/* 宽窗也只用两列：真实智能体名（「合同审核智能体」）放不进三列卡里的 74px。 */
+.home-platform-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--spacing-xs); }
 .home-chat-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--spacing-xs); }
 .home-tile {
   position: relative;
@@ -284,7 +308,16 @@
   font-weight: var(--font-weight-semibold);
 }
 .home-tile-copy { display: grid; gap: 2px; min-width: 0; }
-.home-tile-name { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* 宽窗允许名字换两行（真实名字比原型长）；1024 紧凑行恢复单行省略。 */
+.home-tile-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
 .home-tile-state { font-size: var(--font-size-xs); color: var(--color-textMuted); }
 .home-tile-state--running { color: var(--color-primaryInk); }
 .home-tile-state--running::before,
@@ -389,6 +422,11 @@
     padding: 7px 10px;
   }
   .home-tile-copy { grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--spacing-xs); }
+  .home-tile-name {
+    display: block;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
   .home-tile-desc { display: none; }
   .home-tile-new { align-self: center; margin: 0 6px 0 0; }
   .home-tile--chat { min-height: 48px; }

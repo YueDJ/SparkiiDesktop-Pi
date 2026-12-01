@@ -83,6 +83,21 @@ describe('HomeView · 开工工作台', () => {
     expect(within(card).queryByText(/上次停在/)).toBeNull();
   });
 
+  it('shows skeletons, not empty states, while the session directory is still loading', () => {
+    renderHome({ sessions: {}, sessionsLoaded: false });
+    expect(screen.getAllByLabelText('正在加载会话')).toHaveLength(2);
+    expect(screen.queryByText('还没有会话')).toBeNull();
+    expect(screen.queryByText(/还没有可恢复的会话/)).toBeNull();
+    expect(screen.queryByText('开始第一项工作')).toBeNull();
+  });
+
+  it('switches to the real empty states once the directory has loaded', () => {
+    renderHome({ sessions: {}, sessionsLoaded: true });
+    expect(screen.queryByLabelText('正在加载会话')).toBeNull();
+    expect(screen.getByText('还没有会话')).toBeTruthy();
+    expect(screen.getByText(/还没有可恢复的会话/)).toBeTruthy();
+  });
+
   it('degrades to "start the first work" when nothing is recoverable', () => {
     const { onNavigate } = renderHome({
       sessions: { contract: [session('c1', { name: '旧合同', archived: true, updatedAt: NOW })] },
