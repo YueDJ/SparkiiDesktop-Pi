@@ -38,8 +38,76 @@ function api(): SparkiiApi {
 
 interface SessionMeta {
   id: string;
+  title?: string;
   workspacePath?: string;
   updatedAt?: number;
+  empty?: boolean;
+}
+
+/** UI status line tone — keeps failures visually distinct from routine hints. */
+type StatusTone = 'info' | 'ok' | 'error';
+
+/**
+ * Unsaved chapter drafts are parked in localStorage instead of being held only
+ * in component state: switching conversation, leaving the project list or
+ * remounting the surface must not throw away what the user typed. A draft is
+ * only restored when its `baseText` still matches the chapter file on disk —
+ * if the agent rewrote the chapter, the disk copy wins and the draft is dropped.
+ */
+interface ChapterDraft {
+  chapterId: string;
+  text: string;
+  baseText: string;
+  savedAt: number;
+}
+
+const DRAFT_PREFIX = 'bw:draft:';
+
+function draftStorageKey(projectId: string, chapterId: string): string {
+  return `${DRAFT_PREFIX}${projectId}:${chapterId}`;
+}
+
+function readChapterDraft(projectId: string, chapterId: string): ChapterDraft | null {
+  try {
+    const raw = localStorage.getItem(draftStorageKey(projectId, chapterId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ChapterDraft;
+    return typeof parsed?.text === 'string' && typeof parsed.baseText === 'string' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeChapterDraft(projectId: string, draft: ChapterDraft): void {
+  try { localStorage.setItem(draftStorageKey(projectId, draft.chapterId), JSON.stringify(draft)); } catch { /* storage full */ }
+}
+
+function clearChapterDraft(projectId: string, chapterId: string): void {
+  try { localStorage.removeItem(draftStorageKey(projectId, chapterId)); } catch { /* storage unavailable */ }
+}
+
+/** Chapter ids that currently hold an unsaved draft for this project. */
+function listDraftChapterIds(projectId: string): Set<string> {
+  const ids = new Set<string>();
+  try {
+    const prefix = `${DRAFT_PREFIX}${projectId}:`;
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(prefix)) ids.add(key.slice(prefix.length));
+    }
+  } catch { /* storage unavailable */ }
+  return ids;
+}
+
+/** Coarse relative time for the conversation list (no locale-dependent seconds). */
+function relativeTime(ts?: number): string {
+  if (!ts) return '';
+  const diff = Date.now() - ts;
+  if (diff < 60_000) return '刚刚';
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)} 天前`;
+  return new Date(ts).toLocaleDateString();
 }
 
 /** promptSession also returns gate failures as `{ ok:false, code, error }`. */
@@ -110,12 +178,13 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
-function ChapterTree({ nodes, collapsed, onToggle, onSelect, focusedId }: {
+function ChapterTree({ nodes, collapsed, onToggle, onSelect, focusedId, dirtyIds }: {
   nodes: ChapterNode[];
   collapsed: Set<string>;
   onToggle(id: string): void;
   onSelect(id: string): void;
   focusedId?: string | null;
+  dirtyIds?: Set<string>;
 }) {
   return (
     <ul className="bw-outline-tree">
@@ -136,13 +205,22 @@ function ChapterTree({ nodes, collapsed, onToggle, onSelect, focusedId }: {
                 type="button"
                 data-testid={`chapter-${chapter.id}`}
                 className={focusedId === chapter.id ? 'active' : ''}
+                title={dirtyIds?.has(chapter.id) ? '本章有未保存的修改，点击可继续编辑' : undefined}
                 onClick={() => onSelect(chapter.id)}
               >
                 {chapter.id} · {chapter.title}
+                {dirtyIds?.has(chapter.id) && <span className="bw-outline-dirty" aria-label="有未保存的修改" />}
               </button>
             </div>
             {children.length > 0 && !isCollapsed && (
-              <ChapterTree nodes={children} collapsed={collapsed} onToggle={onToggle} onSelect={onSelect} focusedId={focusedId} />
+              <ChapterTree
+                nodes={children}
+                collapsed={collapsed}
+                onToggle={onToggle}
+                onSelect={onSelect}
+                focusedId={focusedId}
+                dirtyIds={dirtyIds}
+              />
             )}
           </li>
         );
@@ -158,6 +236,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const [activeProject, setActiveProject] = useState<ProjectFile | null>(null);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(1);
+  // 向导内联校验：错误不能只塞到底部状态栏（用户在弹层里看不到）。
+  const [wizardError, setWizardError] = useState('');
   const [draftName, setDraftName] = useState('');
   // §6.2 line two — project-private material uploaded into input/.
   const [draftMaterials, setDraftMaterials] = useState<Array<{ name: string; text: string }>>([]);
@@ -181,11 +261,27 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const [scrollTarget, setScrollTarget] = useState<WysiwygScrollTarget | null>(null);
   // 用户手动编辑过的章节未保存时，禁止自动刷新覆盖编辑内容。
   const chapterDirtyRef = useRef(false);
+  // 与 ref 同步的可见状态：保存态必须看得见（未保存 chip / 大纲标记）。
+  const [chapterDirty, setChapterDirty] = useState(false);
+  const [draftChapterIds, setDraftChapterIds] = useState<Set<string>>(new Set());
+  // 进入编辑时磁盘上的原文，用于判定草稿是否仍可安全恢复。
+  const chapterBaseRef = useRef('');
   const activeChapterRef = useRef<string | null>(null);
   useEffect(() => { activeChapterRef.current = activeChapter; }, [activeChapter]);
   const [status, setStatus] = useState('');
-  const [projectSessions, setProjectSessions] = useState<Array<{ id: string; updatedAt?: number }>>([]);
+  const [statusTone, setStatusTone] = useState<StatusTone>('info');
+  // 状态栏带语义色：失败不能和例行提示长得一样。
+  const notify = useCallback((text: string, tone: StatusTone = 'info') => {
+    setStatus(text);
+    setStatusTone(tone);
+  }, []);
+  const [projectSessions, setProjectSessions] = useState<SessionMeta[]>([]);
   const [convQuery, setConvQuery] = useState('');
+  // 对话记录按标题搜索（内部会话 UUID 不是用户语言）。
+  const visibleProjectSessions = useMemo(() => {
+    const q = convQuery.trim().toLowerCase();
+    return q ? projectSessions.filter((s) => (s.title ?? '').toLowerCase().includes(q)) : projectSessions;
+  }, [projectSessions, convQuery]);
   const [editingFigure, setEditingFigure] = useState<{ name: string; source: string } | null>(null);
   // Setup phase (P9): inputs the user can revise before writing begins.
   const [setupReq, setSetupReq] = useState('');
@@ -195,6 +291,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   // P10 — workspace drawer + relocate (setup only). Drawer is available in any
   // phase to VIEW the path; the relocate action itself renders only in setup.
   const [workspaceDrawerOpen, setWorkspaceDrawerOpen] = useState(false);
+  // 项目列表首帧就是空态会把"正在加载"说成"还没有项目"。
+  const [projectsLoading, setProjectsLoading] = useState(true);
   // P10 — lazy file tree for the right-side drawer entries (workspaceList is
   // fenced by P1; we only request directories the user actually expands).
   const [wsEntries, setWsEntries] = useState<Record<string, string[]>>({});
@@ -234,6 +332,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       setProjects(loaded);
     } catch {
       setProjects([]);
+    } finally {
+      setProjectsLoading(false);
     }
   }, []);
 
@@ -316,7 +416,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
             const r = await sparkii.parseDocumentPreview?.(abs, sessionId);
             if (cancelled) return;
             if (r && 'ok' in r && r.ok) {
-              setFilePreview({ kind: 'text', text: r.text || '（未解析出文本）', engine: r.engine });
+              setFilePreview({ kind: 'text', text: r.text || '（没有解析出文字）', engine: r.engine });
             } else {
               const reason = r && 'ok' in r && 'error' in r
                 ? String(r.error)
@@ -384,6 +484,12 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     setFullChapters(docs);
   }, []);
 
+  // 与 ref 同步的可视 dirty 状态（保存态必须看得见）。
+  const markChapterDirty = useCallback((next: boolean) => {
+    chapterDirtyRef.current = next;
+    setChapterDirty(next);
+  }, []);
+
   // When a session is bound (draft=false), load its project + first chapter.
   useEffect(() => {
     if (!sessionId) return;
@@ -393,6 +499,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         setActiveProject(p);
         setView('workbench');
         void refreshFullChapters(sessionId, p);
+        // 草稿标记是项目级的（localStorage），切会话后仍然可见。
+        setDraftChapterIds(listDraftChapterIds(p.id));
         // WP3 — 按 project.json 恢复会话的知识库绑定。平台的
         // sessionKnowledgeSelections 是内存 Map（重启即失），这是持久真相源。
         // 空数组也要显式设置（清空绑定），两条独立通道互不影响（不改 T1 索引）。
@@ -403,9 +511,11 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         const saved = localStorage.getItem(`bw:chapter:${p.id}`);
         const chapter = p.chapters.find((c) => c.id === saved) ?? p.chapters[0];
         if (chapter?.file) {
+          const disk = await readChapter(sessionId, chapter.file);
           setActiveChapter(chapter.id);
-          setChapterText(await readChapter(sessionId, chapter.file));
-          chapterDirtyRef.current = false;
+          chapterBaseRef.current = disk;
+          setChapterText(disk);
+          markChapterDirty(false);
         }
         // Setup phase (P9): restore previously added material + requirements.
         if (p.status === 'setup') {
@@ -422,6 +532,20 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     })();
   }, [sessionId, refreshFullChapters]);
 
+  // 切会话（对话记录 / 侧栏）时，未保存的编辑不能让用户以为“保存了”：
+  // 退出编辑态回只读，并告知改动已暂存（草稿已随每次输入落 localStorage）。
+  const prevSessionRef = useRef(sessionId);
+  useEffect(() => {
+    const prev = prevSessionRef.current;
+    prevSessionRef.current = sessionId;
+    if (!prev || prev === sessionId) return;
+    if (!chapterDirtyRef.current) return;
+    setEditingChapterId(null);
+    if (activeProject) setDraftChapterIds(listDraftChapterIds(activeProject.id));
+    notify('当前章节有未保存修改，已暂存；点回该章节可继续编辑', 'info');
+    markChapterDirty(false);
+  }, [sessionId, activeProject, notify, markChapterDirty]);
+
   // Load all sessions bound to the active project's workspace, sorted by updatedAt (P5).
   useEffect(() => {
     if (!activeProject) return;
@@ -429,7 +553,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       const rows = (await api().listChatSessions?.(AGENT_ID, { includeEmpty: true })) as SessionMeta[] | undefined;
       const mine = (rows ?? [])
         .filter((r) => r.workspacePath === activeProject.workspacePath)
-        .map((r) => ({ id: r.id, updatedAt: r.updatedAt }))
+        .map((r) => ({ id: r.id, title: r.title, updatedAt: r.updatedAt, empty: r.empty }))
         .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
       setProjectSessions(mine);
     })();
@@ -437,30 +561,52 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
 
   /** Outline click: stay on the full view and scroll the chapter's first block to top. */
   const focusChapter = useCallback((chId: string) => {
+    // 退出编辑态但草稿已随输入落盘（localStorage），大纲会显示未保存标记。
+    if (chapterDirtyRef.current && editingChapterId && editingChapterId !== chId) {
+      notify('已暂存未保存的修改，点回该章节可继续编辑', 'info');
+    }
     setEditingChapterId(null);
     setFocusedChapterId(chId);
     const doc = fullChapters.find((d) => d.chapterId === chId);
     setScrollTarget({ anchor: firstAnchorOf(chId, doc?.markdown ?? ''), nonce: Date.now() });
-  }, [fullChapters]);
+  }, [fullChapters, editingChapterId, notify]);
 
-  /** Block click: resolve chapterId → chapters[].file, then edit ONLY that file. */
+  /**
+   * Block click: resolve chapterId → chapters[].file, then edit ONLY that file.
+   * A parked draft for that chapter is restored when its base text still matches
+   * the file on disk (otherwise the agent’s rewrite wins and the draft is dropped).
+   */
   const editChapterFromBlock = useCallback(async (requestedId: string) => {
-    const chId = requestedId || activeChapter || activeProject?.chapters[0]?.id;
+    const chId = requestedId || focusedChapterId || activeChapter || activeProject?.chapters[0]?.id;
     if (!chId) return;
-    if (chapterDirtyRef.current && activeChapter && activeChapter !== chId) {
-      setStatus('当前章节有未保存修改，请先保存后再切换章节');
-      return;
-    }
     const ch = activeProject?.chapters.find((c) => c.id === chId);
     if (!sessionId || !ch?.file) return;
     const disk = await readChapter(sessionId, ch.file);
     setActiveChapter(chId);
-    setChapterText(disk);
-    chapterDirtyRef.current = false;
+    chapterBaseRef.current = disk;
     setFocusedChapterId(chId);
     setEditingChapterId(chId);
-    if (activeProject) localStorage.setItem(`bw:chapter:${activeProject.id}`, chId);
-  }, [sessionId, activeProject, activeChapter]);
+    if (activeProject) {
+      localStorage.setItem(`bw:chapter:${activeProject.id}`, chId);
+      const draft = readChapterDraft(activeProject.id, chId);
+      if (draft && draft.text !== disk) {
+        if (draft.baseText === disk) {
+          setChapterText(draft.text);
+          markChapterDirty(true);
+          notify('已恢复未保存的修改', 'info');
+        } else {
+          // 磁盘已被重写（智能体 / 另一窗口）：磁盘为准，丢掉过期草稿。
+          clearChapterDraft(activeProject.id, chId);
+          setChapterText(disk);
+          markChapterDirty(false);
+          setDraftChapterIds(listDraftChapterIds(activeProject.id));
+        }
+        return;
+      }
+      setChapterText(disk);
+      markChapterDirty(false);
+    }
+  }, [sessionId, activeProject, activeChapter, focusedChapterId, notify, markChapterDirty]);
 
   // 大纲/正文实时跟随（v2 反馈⑤）：智能体通过 write 工具更新 project.json 与
   // 章节文件后，工作台必须重读权威文件，而不是停在打开会话时的旧快照。
@@ -483,7 +629,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       if (p.chapters.length === 0 && activeChapterRef.current !== null) {
         setActiveChapter(null);
         setChapterText('');
-        chapterDirtyRef.current = false;
+        markChapterDirty(false);
       }
       return;
     }
@@ -491,13 +637,17 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     if (!currentCh) {
       setActiveChapter(target.id);
       localStorage.setItem(`bw:chapter:${p.id}`, target.id);
-      chapterDirtyRef.current = false;
+      chapterBaseRef.current = disk;
+      markChapterDirty(false);
       setChapterText(disk);
       return;
     }
     // 用户正在手动编辑且未保存时，绝不覆盖编辑器内容。
-    if (!chapterDirtyRef.current) setChapterText(disk);
-  }, [sessionId, view, refreshProjects, refreshFullChapters]);
+    if (!chapterDirtyRef.current) {
+      chapterBaseRef.current = disk;
+      setChapterText(disk);
+    }
+  }, [sessionId, view, refreshProjects, refreshFullChapters, markChapterDirty]);
 
   useEffect(() => {
     if (!sessionId || view !== 'workbench') return;
@@ -515,7 +665,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       workspaceKind: 'auto',
     } as never) as PromptResult;
     if (res.sessionId) actions.openSession(res.sessionId);
-    else setStatus(res.error ?? '创建会话失败');
+    else notify(res.error ?? '创建会话失败', 'error');
   }, [activeProject, actions]);
 
   // P10 — change the project's storage location (setup only). The whole
@@ -539,7 +689,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       const r = await sparkii.relocateWorkspace(sessionId, newPath);
       if (!r.ok) {
         const suffix = r.keptBothCopies ? '（已保留两份副本，旧目录仍可用）' : '';
-        setStatus(`搬迁失败：${r.code} · ${r.reason}${suffix}`);
+        notify(`搬迁失败：${r.code} · ${r.reason}${suffix}`, 'error');
         return;
       }
       const updated = { ...activeProject, workspacePath: r.workspacePath };
@@ -548,7 +698,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       await refreshProjects();
       setStatus(`工作区已搬到：${r.workspacePath}`);
     } catch (e) {
-      setStatus(`搬迁失败：${e instanceof Error ? e.message : String(e)}`);
+      notify(`搬迁失败：${e instanceof Error ? e.message : String(e)}`, 'error');
     }
   }, [sessionId, activeProject, refreshProjects]);
 
@@ -559,7 +709,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       await navigator.clipboard?.writeText(path);
       setStatus('工作区路径已复制');
     } catch {
-      setStatus('复制失败，请手动选择路径');
+      notify('复制失败，请手动选择路径', 'error');
     }
   }, [activeProject?.workspacePath]);
 
@@ -593,7 +743,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           bytesBase64: arrayBufferToBase64(file.bytes),
         });
         if (!written.ok) {
-          setStatus(`导入失败：${name} · ${written.code} · ${written.reason}`);
+          notify(`导入失败：${name} · ${written.code} · ${written.reason}`, 'error');
           continue;
         }
         saved.push(name);
@@ -627,7 +777,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       setSelectedWorkspaceFile(lastRel);
       setStatus(saved.length === 1 ? `已导入：${saved[0]}` : `已导入 ${saved.length} 个文件：${saved.join('、')}`);
     } catch (e) {
-      setStatus(`导入失败：${e instanceof Error ? e.message : String(e)}`);
+      notify(`导入失败：${e instanceof Error ? e.message : String(e)}`, 'error');
     }
   }, [sessionId, loadWorkspaceEntries]);
 
@@ -646,13 +796,13 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       setStatus('正在导入文件…');
       const bytes = await sparkii.readDocumentBytes?.(sourcePath, sessionId);
       if (!bytes || 'error' in bytes) {
-        setStatus(`导入失败：无法读取文件（${bytes?.error ?? 'unsupported'}）`);
+        notify(`导入失败：无法读取该文件（${bytes?.error ?? 'unsupported'}）`, 'error');
         return;
       }
       const name = bytes.fileName || sourcePath.split(/[\\/]/).pop() || 'imported';
       await persistWorkspaceFiles([{ name, bytes: bytes.bytes }], 'input');
     } catch (e) {
-      setStatus(`导入失败：${e instanceof Error ? e.message : String(e)}`);
+      notify(`导入失败：${e instanceof Error ? e.message : String(e)}`, 'error');
     }
   }, [sessionId, persistWorkspaceFiles]);
 
@@ -666,7 +816,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     const payload: Array<{ name: string; bytes: ArrayBuffer }> = [];
     for (const file of list) {
       if (file.size > MAX_IMPORT_BYTES) {
-        setStatus(`导入失败：${file.name} 超过 40 MB 限制`);
+        notify(`导入失败：${file.name} 超过 40 MB 限制`, 'error');
         return;
       }
       payload.push({ name: file.name, bytes: await file.arrayBuffer() });
@@ -736,7 +886,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     }));
     try {
       const r = await sparkii.setSessionKnowledge?.(sessionId, { mode: 'ids', datasetIds });
-      if (r && r.ok === false) { setStatus(`知识库绑定失败：${r.error ?? '未知错误'}`); return; }
+      if (r && r.ok === false) { notify(`知识库绑定失败：${r.error ?? '未知错误'}`, 'error'); return; }
       // F8 — 多 session 共享 workspacePath：把绑定同步到所有共享会话，
       // 否则其他窗口/会话的检索仍用旧绑定。project.json 已是共享真相源。
       for (const s of projectSessions) {
@@ -751,7 +901,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       setKbPopoverOpen(false);
       setStatus(datasetIds.length ? `已绑定 ${datasetIds.length} 个知识库` : '已清空知识库绑定');
     } catch (e) {
-      setStatus(`知识库绑定失败：${e instanceof Error ? e.message : String(e)}`);
+      notify(`知识库绑定失败：${e instanceof Error ? e.message : String(e)}`, 'error');
     }
   }, [sessionId, activeProject, kbDraftIds, ragDatasets, projectSessions, refreshProjects]);
 
@@ -787,7 +937,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       setDraftMaterials((prev) => [...prev, { name, text }]);
       setStatus(`已添加资料：${name}`);
     } catch {
-      setStatus('添加资料失败');
+      notify('添加资料失败', 'error');
     }
   }, []);
 
@@ -838,7 +988,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       setSetupMaterials(nextFiles);
       setStatus(`已添加资料：${name}`);
     } catch (e) {
-      setStatus(`添加资料失败：${e instanceof Error ? e.message : String(e)}`);
+      notify(`添加资料失败：${e instanceof Error ? e.message : String(e)}`, 'error');
     }
   }, [sessionId]);
 
@@ -891,15 +1041,30 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       if (res?.ok === false) setStatus(res.error ?? '开始写作失败');
       else setStatus('已开始协作写作');
     } catch (e) {
-      setStatus(`开始写作失败：${e instanceof Error ? e.message : String(e)}`);
+      notify(`开始写作失败：${e instanceof Error ? e.message : String(e)}`, 'error');
     } finally {
       setConfirming(false);
     }
   }, [sessionId, activeProject, setupReq, setupMaterials, setupBasic, refreshProjects]);
 
+  /** Wizard step guard: step 1 requires a project name (inline error, not a status-bar line). */
+  const nextWizardStep = useCallback(() => {
+    if (!draftName.trim()) {
+      setWizardError('请填写项目名称后再继续');
+      return;
+    }
+    setWizardError('');
+    setWizardStep((s) => (s + 1) as 2 | 3);
+  }, [draftName]);
+
   const createProject = useCallback(async () => {
     const name = draftName.trim();
-    if (!name) { setStatus('请填写项目名称'); return; }
+    if (!name) {
+      setWizardStep(1);
+      setWizardError('请填写项目名称后再继续');
+      return;
+    }
+    setWizardError('');
     const sparkii = api();
     try {
       const { workspacePath } = await sparkii.allocateAutoWorkspace(AGENT_ID);
@@ -912,7 +1077,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         workspaceKind: 'auto',
       } as never) as PromptResult;
       const newSessionId = res.sessionId;
-      if (!newSessionId) { setStatus(res.error ?? '创建会话失败'); return; }
+      if (!newSessionId) { notify(res.error ?? '创建会话失败', 'error'); return; }
       // §6.1 line one — persist selected knowledge bases into project.json.
       const selectedKb = ragDatasets
         .filter((d) => draftDatasetIds.includes(d.id))
@@ -961,7 +1126,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       actions.openSession(newSessionId);
       setStatus('项目已创建 · 请先补充信息，确认后再开始写作');
     } catch (e) {
-      setStatus(`创建失败：${e instanceof Error ? e.message : String(e)}`);
+      notify(`创建失败：${e instanceof Error ? e.message : String(e)}`, 'error');
     }
   }, [draftName, draftMaterials, draftDatasetIds, ragDatasets, refreshProjects, actions]);
 
@@ -985,12 +1150,12 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           // 后续 workspaceRead/Write 会报 WORKSPACE_NOT_CREATED。与 createProject 对齐。
           await ensureSkeleton(res.sessionId);
           actions.openSession(res.sessionId);
-        } else setStatus(res.error ?? '打开会话失败');
+        } else notify(res.error ?? '打开会话失败', 'error');
       }
       setActiveProject(p);
       setView('workbench');
     } catch (e) {
-      setStatus(`打开失败：${e instanceof Error ? e.message : String(e)}`);
+      notify(`打开失败：${e instanceof Error ? e.message : String(e)}`, 'error');
     }
   }, [actions]);
 
@@ -1005,15 +1170,21 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     }
     const ok = await writeChapter(sessionId, ch.file, chapterText);
     if (ok) {
-      chapterDirtyRef.current = false;
+      chapterBaseRef.current = chapterText;
+      markChapterDirty(false);
+      clearChapterDraft(activeProject.id, activeChapter);
+      setDraftChapterIds(listDraftChapterIds(activeProject.id));
       setFullChapters((prev) => prev.map((d) => d.chapterId === activeChapter ? { ...d, markdown: chapterText } : d));
       const vIndex = await loadVersionIndex(sessionId);
       const project = { ...activeProject, version: vIndex.length ? Math.max(...vIndex.map((v) => v.version)) : activeProject.version };
       await writeProject(sessionId, project);
       setActiveProject(project);
     }
-    setStatus(ok ? '已保存并生成版本快照' : '保存失败（工作区边界或 IO 错误）');
-  }, [sessionId, activeProject, activeChapter, chapterText]);
+    notify(
+      ok ? '已保存并生成版本快照' : '保存失败：没有写入权限、文件被占用或工作区不可用，请重试',
+      ok ? 'ok' : 'error',
+    );
+  }, [sessionId, activeProject, activeChapter, chapterText, markChapterDirty, notify]);
 
   const conversation = useMemo(
     () => session.entries.map((e, i) => {
@@ -1056,12 +1227,16 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       const ok = await writeChapter(sessionId, ch.file, result.merged);
       setChapterText(result.merged);
       setFullChapters((prev) => prev.map((d) => d.chapterId === activeChapter ? { ...d, markdown: result.merged } : d));
-      chapterDirtyRef.current = false;
+      chapterBaseRef.current = result.merged;
+      markChapterDirty(false);
+      clearChapterDraft(activeProject.id, activeChapter);
+      setDraftChapterIds(listDraftChapterIds(activeProject.id));
       setStatus((prev) => prev.startsWith('检测到冲突') ? prev : (ok ? `已应用补丁（${result.applied.length} 块）` : '应用失败'));
+      setStatusTone(ok ? 'ok' : 'error');
     } else {
-      setStatus('补丁无可应用变更');
+      notify('补丁无可应用变更', 'info');
     }
-  }, [sessionId, activeProject, activeChapter, aiPatch]);
+  }, [sessionId, activeProject, activeChapter, aiPatch, markChapterDirty, notify]);
 
   // 复用平台 StandardChatSurface 的助手气泡渲染：Markdown + thinking + 流式
   // 状态由平台处理，这里只追加标书工作台的领域 UI（块级补丁应用按钮）。
@@ -1096,7 +1271,12 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const exportProject = useCallback(async () => {
     if (!sessionId || !activeProject) return;
     const sparkii = api();
-    setStatus('正在导出…');
+    // 导出读的是磁盘文件：存在未保存草稿时先阻止，避免导出旧稿还报「已导出」。
+    if (chapterDirtyRef.current || listDraftChapterIds(activeProject.id).size > 0) {
+      notify('有章节存在未保存的修改，请先保存后再导出', 'error');
+      return;
+    }
+    notify('正在导出…', 'info');
     const chapters: Array<{ title: string; markdown: string }> = [];
     const imageRefs = new Set<string>();
     for (const ch of activeProject.chapters) {
@@ -1112,17 +1292,26 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       chapters,
       images: [...imageRefs],
     });
-    if (!r.ok) { setStatus('导出失败（工作区边界或编译错误）'); return; }
+    if (!r.ok) {
+      const reason = (r as { reason?: string }).reason ?? '文档转换失败';
+      notify(`导出失败：${reason}`, 'error');
+      return;
+    }
     const updated = { ...activeProject, status: 'exported' as const };
     await writeProject(sessionId, updated);
     setActiveProject(updated);
-    setStatus('已导出到 output/final/投标文件.docx');
-  }, [sessionId, activeProject]);
+    notify('已导出到「output/final/投标文件.docx」', 'ok');
+  }, [sessionId, activeProject, notify]);
 
   // Generate a diagram from a graph JSON found in the latest assistant turn.
   const generateFigure = useCallback(async () => {
     if (!sessionId || !activeChapter) return;
     const sparkii = api();
+    // 图表追加到“当前编辑章”：只读态下当前章不可见，不能背着用户写盘。
+    if (editingChapterId !== activeChapter) {
+      notify('请先点开要插入图表的章节再生成图表', 'error');
+      return;
+    }
     // Find a JSON object with nodes+edges in the conversation.
     let spec: ReturnType<typeof normalizeSpec> = null;
     for (let i = conversation.length - 1; i >= 0 && !spec; i--) {
@@ -1134,7 +1323,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         spec = normalizeSpec(parsed);
       } catch { /* not JSON */ }
     }
-    if (!spec) { setStatus('未在本轮对话中检测到图结构 JSON'); return; }
+    if (!spec) { notify('本轮对话里没有可用的图表结构', 'error'); return; }
     const name = `fig-${Date.now()}`;
     const svg = toSvg(spec);
     const xml = toDrawioXml(spec);
@@ -1148,16 +1337,26 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       svg,
       sourceXml: xml,
     });
-    if (!r.ok) { setStatus('图表渲染失败'); return; }
+    if (!r.ok) { notify('图表渲染失败，请重试', 'error'); return; }
     const md = `\n\n![${spec.title}](figures/${name}.png)\n`;
     const next = chapterText + md;
     setChapterText(next);
     // Persist the image reference immediately so a later export (which reads
     // from disk) sees it even if the user forgets to press Save (architect §3).
     const ch = activeProject?.chapters.find((c) => c.id === activeChapter);
-    if (ch?.file) await writeChapter(sessionId, ch.file, next);
-    setStatus(`已生成图表「${spec.title}」并插入正文（已落盘）`);
-  }, [sessionId, activeChapter, activeProject, chapterText, conversation]);
+    if (ch?.file) {
+      await writeChapter(sessionId, ch.file, next);
+      // 正文已落盘 → 没有未保存内容，清掉脏标记与草稿。
+      chapterBaseRef.current = next;
+      markChapterDirty(false);
+      if (activeProject) {
+        clearChapterDraft(activeProject.id, activeChapter);
+        setDraftChapterIds(listDraftChapterIds(activeProject.id));
+      }
+      setFullChapters((prev) => prev.map((d) => d.chapterId === activeChapter ? { ...d, markdown: next } : d));
+    }
+    notify(`已生成图表「${spec.title}」并插入正文`, 'ok');
+  }, [sessionId, activeChapter, activeProject, chapterText, conversation, editingChapterId, markChapterDirty, notify]);
 
   // §7.4 path 1 — point at an image to edit its source (draw.io / structured JSON).
   const editFigure = useCallback(async (src: string) => {
@@ -1165,7 +1364,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     const name = src.split('/').pop()?.replace(/\.png$/i, '') ?? '';
     const r = await api().workspaceRead({ sessionId, path: `output/figures/${name}.json` });
     if (!r.ok || typeof r.content !== 'string') {
-      setStatus('未找到该图的源（.json / .drawio）');
+      notify('没有找到这张图的可编辑源文件', 'error');
       return;
     }
     setEditingFigure({ name, source: r.content });
@@ -1174,7 +1373,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const saveFigureSource = useCallback(async () => {
     if (!sessionId || !editingFigure) return;
     const parsed = normalizeSpec(JSON.parse(editingFigure.source));
-    if (!parsed) { setStatus('图源 JSON 无效，未保存'); return; }
+    if (!parsed) { notify('图结构内容格式不对，未保存', 'error'); return; }
     const xml = toDrawioXml(parsed);
     await api().workspaceWrite({ sessionId, path: `output/figures/${editingFigure.name}.json`, content: JSON.stringify(parsed, null, 2) });
     await api().workspaceWrite({ sessionId, path: `output/figures/${editingFigure.name}.drawio`, content: xml });
@@ -1184,7 +1383,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       svg: toSvg(parsed),
       sourceXml: xml,
     });
-    if (!r.ok) { setStatus('图源已保存，但重渲染失败'); return; }
+    if (!r.ok) { notify('图源已保存，但重绘失败', 'error'); return; }
     setStatus('图源已更新并重渲染');
     setEditingFigure(null);
   }, [sessionId, editingFigure]);
@@ -1195,7 +1394,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const searchMaterials = useCallback(async () => {
     if (!sessionId || !materialQuery.trim()) return;
     const index = await loadMaterialIndex(sessionId);
-    if (!index) { setStatus('资料索引未建立（导入资料后会自动建立）'); return; }
+    if (!index) { notify('还没有可检索的资料，导入后会自动建立索引', 'error'); return; }
     const hits = retrieve(index, materialQuery, 5);
     setMaterialHits(hits.map((h) => ({ file: h.file, text: h.text, score: h.score })));
   }, [sessionId, materialQuery]);
@@ -1206,7 +1405,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       <div className="bw-root bw-list">
         <div className="bw-list-head">
           <h2>我的标书项目</h2>
-          <button className="bw-btn bw-btn-primary" onClick={() => { setWizardStep(1); setWizardOpen(true); }}>＋ 新建项目</button>
+          <button className="bw-btn bw-btn-primary" onClick={() => { setWizardStep(1); setWizardError(''); setWizardOpen(true); }}>＋ 新建项目</button>
         </div>
         {wizardOpen && (
           <div className="bw-wizard">
@@ -1218,7 +1417,14 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
             {wizardStep === 1 && (
               <>
                 <label>项目名称（必填）</label>
-                <input value={draftName} onChange={(e) => setDraftName(e.target.value)} placeholder="如：智慧园区智能化项目 · 投标文件" />
+                <input
+                  value={draftName}
+                  aria-invalid={Boolean(wizardError)}
+                  onChange={(e) => { setDraftName(e.target.value); if (wizardError) setWizardError(''); }}
+                  onKeyDown={(e) => { if (e.key === 'Enter') void nextWizardStep(); }}
+                  placeholder="如：智慧园区智能化项目 · 投标文件"
+                />
+                {wizardError && <div className="bw-field-error" role="alert">{wizardError}</div>}
               </>
             )}
             {wizardStep === 2 && (
@@ -1228,7 +1434,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
                   <button className="bw-btn" onClick={() => void addMaterial()}>＋ 添加资料</button>
                 </div>
                 {draftMaterials.length === 0
-                  ? <div className="bw-hint">未添加资料，可跳过。</div>
+                  ? <div className="bw-hint">还没有添加资料，可以跳过。</div>
                   : <ul className="bw-mat-list">{draftMaterials.map((m, i) => (
                       <li key={i}>{m.name}
                         <button className="bw-btn bw-btn-small" onClick={() => setDraftMaterials((p) => p.filter((_, j) => j !== i))}>移除</button>
@@ -1240,7 +1446,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
               <>
                 <label>公司知识库（可选，可稍后补录）</label>
                 {ragDatasets.length === 0
-                  ? <div className="bw-hint">未检测到可用知识库连接，可跳过（资料线仍可用）。</div>
+                  ? <div className="bw-hint">未检测到可用知识库连接，可跳过（用项目资料同样可以写作）。</div>
                   : <ul className="bw-kb-list">{ragDatasets.map((d) => (
                       <li key={d.id}>
                         <label>
@@ -1252,9 +1458,9 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
               </>
             )}
             <div className="bw-wizard-actions">
-              <button className="bw-btn" onClick={() => setWizardOpen(false)}>取消</button>
+              <button className="bw-btn" onClick={() => { setWizardOpen(false); setWizardError(''); }}>取消</button>
               {wizardStep > 1 && <button className="bw-btn" onClick={() => setWizardStep((s) => (s - 1) as 1 | 2)}>上一步</button>}
-              {wizardStep < 3 && <button className="bw-btn" onClick={() => setWizardStep((s) => (s + 1) as 2 | 3)}>下一步</button>}
+              {wizardStep < 3 && <button className="bw-btn" onClick={() => void nextWizardStep()}>下一步</button>}
               <button className="bw-btn bw-btn-primary" onClick={() => void createProject()}>创建</button>
             </div>
           </div>
@@ -1270,9 +1476,12 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
               <div className="bw-card-progress">章节 {p.progress.done}/{p.progress.total} · 版本 v{p.version}</div>
             </button>
           ))}
-          {projects.length === 0 && <div className="bw-empty">还没有项目，点"＋ 新建项目"开始。</div>}
+          {projectsLoading && <div className="bw-empty">正在加载项目…</div>}
+          {!projectsLoading && projects.length === 0 && (
+            <div className="bw-empty">还没有项目，点「＋ 新建项目」开始。</div>
+          )}
         </div>
-        {status && <div className="bw-status">{status}</div>}
+        {status && <div className={`bw-status bw-status-${statusTone}`}>{status}</div>}
       </div>
     );
   }
@@ -1313,7 +1522,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
               ) : (
                 <div className="bw-hint">未检测到可用知识库连接，可跳过（项目资料与写作仍可用）。</div>
               )}
-              <div className="bw-hint">来自知识库后端动态返回；与项目私有资料 input/ 是两条独立通道。</div>
+              <div className="bw-hint">列表来自公司知识库；与项目资料互不影响。</div>
               <div className="bw-kb-apply">
                 <button className="bw-btn bw-btn-small" onClick={cancelKnowledgeDraft}>取消</button>
                 <button className="bw-btn bw-btn-small bw-btn-primary" onClick={() => void applyKnowledgeBinding()}>应用绑定</button>
@@ -1347,7 +1556,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
                 <span className="bw-hint">开始写作后存放位置锁定</span>
               )}
             </div>
-            <div className="bw-hint">「＋ 导入文件」写入 input/；拖到文件夹写入该文件夹，拖到空白区写入根目录。input/ 内文本立即入索引，PDF/Word/图片由会话内文档工具按需解析。任何阶段可导入。</div>
+            <div className="bw-hint">「＋ 导入文件」放进项目资料目录（input/）；拖到文件夹就放进该文件夹，拖到空白处放进项目根目录。文本资料会立即建立检索索引，PDF/Word/图片在对话中按需解析。任何阶段都可以导入。</div>
           </div>
           <div
             className={`bw-ws-drawer-body${dropTarget === '' ? ' drop-target' : ''}`}
@@ -1388,7 +1597,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
                         {filePreview.text.length > 5000 && <div className="bw-hint">（仅显示前 5000 字）</div>}
                       </>
                     : <div className="bw-hint">
-                        {filePreview?.error ?? '二进制文件：正文由会话内文档工具按需解析。'}
+                        {filePreview?.error ?? '该文件无法直接预览，可以在对话中让智能体读取解析。'}
                       </div>}
             </div>
           )}
@@ -1412,7 +1621,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
               <div className="bw-col-title">参考资料（可选，可稍后补录）</div>
               <button className="bw-btn" onClick={() => void addSetupMaterial()}>＋ 添加资料</button>
               {setupMaterials.length === 0
-                ? <div className="bw-hint">未添加资料。</div>
+                ? <div className="bw-hint">还没有添加资料。</div>
                 : <ul className="bw-mat-list">{setupMaterials.map((m, i) => (
                     <li key={i}>{m.name}</li>
                   ))}</ul>}
@@ -1450,6 +1659,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
             nodes={buildChapterTree(activeProject?.chapters ?? [])}
             collapsed={collapsedChapters}
             focusedId={focusedChapterId}
+            dirtyIds={draftChapterIds}
             onToggle={(id) => setCollapsedChapters((prev) => {
               const next = new Set(prev);
               if (next.has(id)) next.delete(id); else next.add(id);
@@ -1458,7 +1668,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
             onSelect={focusChapter}
           />
           {(activeProject?.chapters ?? []).length === 0 && (
-            <div className="bw-hint">大纲尚未生成。开始写作后，智能体会根据标书要求制定章节大纲，并在这里实时显示。</div>
+            <div className="bw-hint">还没有大纲。开始写作后，智能体会按标书要求制定章节大纲，并在这里实时显示。</div>
           )}
           <div className="bw-col-title bw-conv-title">资料检索</div>
           <div className="bw-search">
@@ -1488,18 +1698,23 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
             />
           </div>
           <div className="bw-conv-list">
-            {projectSessions
-              .filter((s) => !convQuery.trim() || s.id.toLowerCase().includes(convQuery.trim().toLowerCase()))
-              .map((s) => (
+            {visibleProjectSessions.map((s) => {
+              const label = (s.title ?? '').trim() || '未命名会话';
+              return (
                 <button
                   key={s.id}
                   className={`bw-conv-item${s.id === sessionId ? ' active' : ''}`}
+                  title={s.title ? label : '这条会话还没有标题'}
                   onClick={() => actions.openSession(s.id)}
                 >
-                  <span>会话 {s.id.slice(0, 8)}</span>
-                  <span className="bw-hint">{s.updatedAt ? new Date(s.updatedAt).toLocaleString() : ''}</span>
+                  <span className="bw-conv-name">{label}</span>
+                  <span className="bw-conv-time">{relativeTime(s.updatedAt)}</span>
                 </button>
-              ))}
+              );
+            })}
+            {projectSessions.length > 0 && visibleProjectSessions.length === 0 && (
+              <div className="bw-hint">没有匹配的对话。</div>
+            )}
           </div>
         </aside>
 
@@ -1512,19 +1727,42 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           <WysiwygEditor
             value={chapterText}
             sessionId={sessionId}
-            onChange={(next: string) => { chapterDirtyRef.current = true; setChapterText(next); }}
+            dirty={chapterDirty}
+            onChange={(next: string) => {
+              setChapterText(next);
+              markChapterDirty(true);
+              if (activeProject && activeChapter) {
+                writeChapterDraft(activeProject.id, {
+                  chapterId: activeChapter,
+                  text: next,
+                  baseText: chapterBaseRef.current,
+                  savedAt: Date.now(),
+                });
+                setDraftChapterIds(listDraftChapterIds(activeProject.id));
+              }
+            }}
             onSave={async () => { await saveChapter(); setEditingChapterId(null); }}
             onEditFigure={(src) => void editFigure(src)}
             chapters={fullChapters}
             editingChapterId={editingChapterId}
             onEditChapter={(id) => void editChapterFromBlock(id)}
+            fallbackEditId={focusedChapterId ?? activeChapter}
             scrollTarget={scrollTarget ?? undefined}
             placeholder="在此撰写章节正文…"
           />
           <div className="bw-editor-bar">
-            <button className="bw-btn bw-btn-primary" onClick={() => void saveChapter()}>保存</button>
-            <button className="bw-btn" onClick={() => void generateFigure()}>从对话生成图表</button>
-            <span className="bw-status">{status}</span>
+            {editingChapterId && (
+              <>
+                <button
+                  className="bw-btn bw-btn-primary"
+                  onClick={async () => { await saveChapter(); setEditingChapterId(null); }}
+                >
+                  保存并返回
+                </button>
+                <button className="bw-btn" onClick={() => void generateFigure()}>从对话生成图表</button>
+              </>
+            )}
+            {status && <span className={`bw-status bw-status-${statusTone}`}>{status}</span>}
           </div>
         </main>
 
@@ -1553,7 +1791,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         <div className="bw-modal-backdrop" onClick={() => setEditingFigure(null)}>
           <div className="bw-modal" onClick={(e) => e.stopPropagation()}>
             <div className="bw-modal-title">编辑图表源 · {editingFigure.name}</div>
-            <div className="bw-modal-hint">修改图结构 JSON（节点/连线），保存后自动重绘 PNG 与 draw.io 源。</div>
+            <div className="bw-modal-hint">修改图的节点与连线，保存后自动重绘图片和可编辑源文件。</div>
             <textarea
               className="bw-figure-source"
               value={editingFigure.source}

@@ -84,6 +84,8 @@ export interface WysiwygProps {
   /** Current single-chapter source (used while editing). */
   value: string;
   sessionId: string | null;
+  /** True while the chapter source differs from the file on disk. */
+  dirty?: boolean;
   onChange: (next: string) => void;
   /** Checkmark action: caller saves the single chapter and snapshots it. */
   onSave?: () => void | Promise<void>;
@@ -94,12 +96,17 @@ export interface WysiwygProps {
   /** null = full read-only view; a chapter id = that chapter in source mode. */
   editingChapterId?: string | null;
   onEditChapter?: (chapterId: string) => void;
+  /**
+   * Chapter to edit when the click lands on the body's blank area (not on a
+   * block): the focused/active chapter — never "whichever chapter renders first".
+   */
+  fallbackEditId?: string | null;
   scrollTarget?: WysiwygScrollTarget;
 }
 
 export default function WysiwygEditor({
-  value, sessionId, onChange, onSave, onEditFigure, placeholder,
-  chapters, editingChapterId, onEditChapter, scrollTarget,
+  value, sessionId, dirty, onChange, onSave, onEditFigure, placeholder,
+  chapters, editingChapterId, onEditChapter, fallbackEditId, scrollTarget,
 }: WysiwygProps) {
   const [localEditing, setLocalEditing] = useState(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -126,7 +133,7 @@ export default function WysiwygEditor({
   }, [scrollTarget, editing, chapterBlocks]);
 
   const beginEdit = (chapterId?: string) => {
-    if (controlled) onEditChapter?.(chapterId ?? chapters?.[0]?.chapterId ?? '');
+    if (controlled) onEditChapter?.(chapterId ?? fallbackEditId ?? '');
     else setLocalEditing(true);
   };
 
@@ -169,7 +176,10 @@ export default function WysiwygEditor({
       <div className="bw-wysiwyg-bar">
         <span className="bw-wysiwyg-hint">{editing ? '编辑整章 Markdown' : '点击正文进入源码编辑'}</span>
         {editing && (
-          <button type="button" className="bw-save-check" title="保存并返回渲染态" aria-label="保存并返回渲染态" onClick={() => void handleSave()}>✓</button>
+          <>
+            {dirty && <span className="bw-dirty-chip">未保存</span>}
+            <button type="button" className="bw-save-check" title="保存并返回渲染态" aria-label="保存并返回渲染态" onClick={() => void handleSave()}>✓</button>
+          </>
         )}
       </div>
       {editing ? (
@@ -186,7 +196,8 @@ export default function WysiwygEditor({
           ref={bodyRef}
           onClick={(event) => {
             const fromBlock = (event.target as HTMLElement).closest('[data-chapter-id]');
-            beginEdit(fromBlock?.getAttribute('data-chapter-id') ?? chapters?.[0]?.chapterId);
+            // Blank area = the chapter the user is currently looking at.
+            beginEdit(fromBlock?.getAttribute('data-chapter-id') ?? fallbackEditId ?? undefined);
           }}
         >
           {chapterBlocks.length > 0
