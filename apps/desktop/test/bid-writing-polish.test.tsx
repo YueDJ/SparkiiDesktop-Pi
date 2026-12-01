@@ -253,15 +253,17 @@ describe('bid-writing polish — P2 交互与信息', () => {
     const api = makeApi({
       sessions: [
         { id: 's-9f1c2d3e-uuid', workspacePath: projectFixture().workspacePath, updatedAt: 1_700_000_000_000, title: '投标函改稿讨论' },
-        { id: 's-8a7b6c5d-uuid', workspacePath: projectFixture().workspacePath, updatedAt: 1_700_000_100_000 },
+        { id: 's-8a7b6c5d-uuid', workspacePath: projectFixture().workspacePath, updatedAt: 1_700_000_100_000, empty: true },
       ],
     });
     (window as any).sparkii = api;
     await openWorkbench(api);
     await waitFor(() => expect(screen.getByText('投标函改稿讨论')).toBeTruthy());
-    expect(screen.getByText('未命名会话')).toBeTruthy();
+    // 没有会话级标题的会话用项目名（不再是「未命名会话」，更不是编号）。
+    const names = Array.from(document.querySelectorAll('.bw-conv-name')).map((n) => n.textContent);
+    expect(names).toEqual(expect.arrayContaining(['投标函改稿讨论', '智慧园区投标文件']));
     // 内部 id 不得出现在界面文案里。
-    expect(document.querySelector('.bw-conv-list')?.textContent ?? '').not.toMatch(/s-9f1c2d3e|s-8a7b6c5d/);
+    expect(document.querySelector('.bw-conv-list')?.textContent ?? '').not.toMatch(/s-9f1c2d3e|s-8a7b6c5d|未命名/);
   });
 
   it('shows a loading state instead of a premature empty state', async () => {

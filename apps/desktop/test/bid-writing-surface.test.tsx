@@ -116,7 +116,12 @@ function emptySession(): AgentSession {
   return { entries: [], streaming: false, meta: {} };
 }
 
-function renderSurface(api: ReturnType<typeof makeApi>, sessionId: string | null = null, session: AgentSession = emptySession()) {
+function renderSurface(
+  api: ReturnType<typeof makeApi>,
+  sessionId: string | null = null,
+  session: AgentSession = emptySession(),
+  title?: string,
+) {
   return render(
     <BidWritingSurface
       agent={{ id: 'bid-writing', name: '标书写作智能体', surfaceType: 'custom' }}
@@ -124,6 +129,7 @@ function renderSurface(api: ReturnType<typeof makeApi>, sessionId: string | null
       mode="live"
       session={session}
       actions={actions}
+      title={title}
     />,
   );
 }
@@ -880,5 +886,44 @@ describe('bid-writing 全文只读章首（chapter divider）', () => {
     expect(chapterLevel('5.2')).toBe(2);
     expect(chapterLevel('5')).toBe(1);
     expect(chapterLevel('5.2.1')).toBe(3);
+  });
+});
+
+describe('bid-writing 对话记录的可读名字', () => {
+  it('新建项目显示项目名，首条消息落盘后显示摘要（不是编号、不是空）', async () => {
+    const p = projectFixture({ name: '协和医院智慧后勤平台' });
+    const sid = '01a1f7a7-7962-70b1-87d6-a0f0726d5f4e';
+    // 主进程读 project.json.name 补到 title 上；空会话带 (no messages) 占位。
+    const rows: any[] = [
+      { id: sid, workspacePath: p.workspacePath, updatedAt: 2, title: p.name, firstMessage: '(no messages)', empty: true },
+    ];
+    const api = makeApi({ sessions: [], project: p });
+    api.listChatSessions = vi.fn(async () => rows);
+    (window as any).sparkii = api;
+
+    const view = renderSurface(api, sid, emptySession(), p.name);
+    await screen.findByText('章节大纲');
+    const label = () => document.querySelector('.bw-conv-name')?.textContent ?? '';
+    // 还没有消息：显示项目名，且绝不出现内部 id。
+    await waitFor(() => expect(label()).toBe('协和医院智慧后勤平台'));
+    expect(label()).not.toMatch(/01a1f7a7/);
+
+    // 第一条消息落盘：平台目录重取后这一条有了首条消息，并把新的显示名作为 title
+    // 传下来；surface 必须跟着重读，不能停在创建时的旧快照上。
+    const text = '请把第五章的数字孪生基座升级写成可交付的实施路径，并给出里程碑';
+    rows[0] = { id: sid, workspacePath: p.workspacePath, updatedAt: 3, title: p.name, firstMessage: text, empty: false };
+    view.rerender(
+      <BidWritingSurface
+        agent={{ id: 'bid-writing', name: '标书写作智能体', surfaceType: 'custom' }}
+        sessionId={sid}
+        mode="live"
+        session={emptySession()}
+        actions={actions}
+        title={text.slice(0, 20)}
+      />,
+    );
+    await waitFor(() => expect(label()).toBe(text.slice(0, 20)));
+    expect(label()).not.toBe('');
+    expect(label()).not.toMatch(/01a1f7a7|^会话\s*\d/);
   });
 });

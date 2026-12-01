@@ -29,6 +29,9 @@ import { toolDenyLabel } from './denial-label.js';
 import { normalizeSpec, toSvg, toDrawioXml } from './figure-converter.js';
 import WysiwygEditor, { type ReadonlyChapter, type WysiwygScrollTarget } from './wysiwyg.js';
 import { chapterLevel } from './chapter-heads.js';
+// 会话显示名只有一处规则（title → 首条用户消息 20 字 → 「新会话 · 相对时间」）；
+// surface 直接复用平台的，不在这里另写一套（否则两处标题迟早漂移）。
+import { sessionDisplayName } from '../../../src/App.js';
 import './styles.css';
 
 const AGENT_ID = 'bid-writing';
@@ -40,9 +43,42 @@ function api(): SparkiiApi {
 interface SessionMeta {
   id: string;
   title?: string;
+  /** 首条用户消息：平台在会话还没有名字时用它当标题。 */
+  firstMessage?: string;
   workspacePath?: string;
   updatedAt?: number;
   empty?: boolean;
+}
+
+/** 主进程给「还没有任何消息」的会话填的占位首条消息（目录 API 的标记，不是正文）。 */
+const NO_MESSAGES = '(no messages)';
+
+/**
+ * 「对话记录」一行的显示名。
+ *
+ * 格式一律交给平台的 `sessionDisplayName`（20 字截断、「新会话 · 相对时间」、
+ * 过滤 `(no messages)` 占位全由它负责）；这里只决定"拿哪个字段当标题"：
+ *
+ * - title 与项目名不同：智能体或用户真的给这一条取过名字，照用；
+ * - 否则项目名（主进程会从 project.json.name 补到 title 上，它只说"哪个项目"，
+ *   不说"哪一条会话"）：还没聊过的空会话用它，刚建的项目一眼能认出来；
+ * - 已经聊过的会话改用首条消息摘要（同样交给平台截断），同项目的多条会话才分得开；
+ * - 什么都没有：平台回退到「新会话 · 相对时间」。
+ *
+ * 任何情况下都不显示内部 id / UUID 片段。
+ */
+function conversationLabel(meta: SessionMeta, projectName?: string): string {
+  const title = (meta.title ?? '').trim();
+  const project = (projectName ?? '').trim();
+  const firstMessage = (meta.firstMessage ?? '').trim();
+  const hasMessages = meta.empty !== true && firstMessage !== '' && firstMessage !== NO_MESSAGES;
+  const named = title && title !== project ? title : undefined;
+  return sessionDisplayName({
+    title: named ?? (hasMessages ? undefined : project || undefined),
+    firstMessage: meta.firstMessage,
+    updatedAt: meta.updatedAt,
+    empty: meta.empty,
+  });
 }
 
 /** UI status line tone — keeps failures visually distinct from routine hints. */
@@ -283,11 +319,19 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   }, []);
   const [projectSessions, setProjectSessions] = useState<SessionMeta[]>([]);
   const [convQuery, setConvQuery] = useState('');
-  // 对话记录按标题搜索（内部会话 UUID 不是用户语言）。
+  // 会话行要比对"这一行的 title 是不是只抄了项目名"。用项目列表里的 workspacePath
+  // → name，而不是 activeProject：切换项目的瞬间 activeProject 可能还是上一个。
+  const projectNameOf = useCallback((workspacePath?: string): string | undefined => {
+    if (!workspacePath) return undefined;
+    return projects.find((p) => p.workspacePath === workspacePath)?.name;
+  }, [projects]);
+  // 对话记录按显示名搜索（内部会话 UUID 不是用户语言，标题里的编号也不是）。
   const visibleProjectSessions = useMemo(() => {
     const q = convQuery.trim().toLowerCase();
-    return q ? projectSessions.filter((s) => (s.title ?? '').toLowerCase().includes(q)) : projectSessions;
-  }, [projectSessions, convQuery]);
+    return q
+      ? projectSessions.filter((s) => conversationLabel(s, projectNameOf(s.workspacePath) ?? activeProject?.name).toLowerCase().includes(q))
+      : projectSessions;
+  }, [projectSessions, convQuery, projectNameOf, activeProject?.name]);
   const [editingFigure, setEditingFigure] = useState<{ name: string; source: string } | null>(null);
   // Setup phase (P9): inputs the user can revise before writing begins.
   const [setupReq, setSetupReq] = useState('');
@@ -570,17 +614,21 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   }, [sessionId, activeProject, notify, markChapterDirty]);
 
   // Load all sessions bound to the active project's workspace, sorted by updatedAt (P5).
+  // 保留平台给的 title / firstMessage（而不是只留 id + 时间）：显示名由平台的
+  // sessionDisplayName 派生，surface 自己不再造标签。
+  // `title` 是平台传下来的当前会话显示名：消息落盘后平台会重取目录并把它改掉，
+  // 这里跟着重读一次，才不会停在"创建时那行"上。
   useEffect(() => {
     if (!activeProject) return;
     void (async () => {
       const rows = (await api().listChatSessions?.(AGENT_ID, { includeEmpty: true })) as SessionMeta[] | undefined;
       const mine = (rows ?? [])
         .filter((r) => r.workspacePath === activeProject.workspacePath)
-        .map((r) => ({ id: r.id, title: r.title, updatedAt: r.updatedAt, empty: r.empty }))
+        .map((r) => ({ id: r.id, title: r.title, firstMessage: r.firstMessage, updatedAt: r.updatedAt, empty: r.empty }))
         .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
       setProjectSessions(mine);
     })();
-  }, [activeProject, sessionId]);
+  }, [activeProject, sessionId, title]);
 
   /**
    * Outline click: stay on the full view and land on that chapter's head, so the
@@ -1724,12 +1772,12 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           </div>
           <div className="bw-conv-list">
             {visibleProjectSessions.map((s) => {
-              const label = (s.title ?? '').trim() || '未命名会话';
+              const label = conversationLabel(s, projectNameOf(s.workspacePath) ?? activeProject?.name);
               return (
                 <button
                   key={s.id}
                   className={`bw-conv-item${s.id === sessionId ? ' active' : ''}`}
-                  title={s.title ? label : '这条会话还没有标题'}
+                  title={label}
                   onClick={() => actions.openSession(s.id)}
                 >
                   <span className="bw-conv-name">{label}</span>
