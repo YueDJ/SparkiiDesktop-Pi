@@ -136,6 +136,9 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const privacyRevisionRef = useRef(0);
   const privacyBlockedRef = useRef(false);
   const [privacyBlocked, setPrivacyBlocked] = useState(false);
+  /** First-opt-in note: the switches themselves cannot say what “允许进入模型” means. */
+  const [privacyHint, setPrivacyHint] = useState<string | null>(null);
+  const privacyHintShownRef = useRef(false);
   useEffect(() => { privacyRef.current = privacy; }, [privacy]);
   const [newsItem, setNewsItem] = useState<NewsItem | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -622,6 +625,10 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       privacyBlockedRef.current = false; setPrivacyBlocked(false);
       if (transition.isolated || recoverFromBlock) await ensureSession();
       setNotice(next.privateModelAllowed || next.personalContextAllowed ? '已允许相关内容进入对话' : '已禁止相关内容进入对话');
+      if (value && !privacyHintShownRef.current) {
+        privacyHintShownRef.current = true;
+        setPrivacyHint(key === 'privateModelAllowed' ? '开启后模型可读到我的商机' : '开启后模型可读到我的补充');
+      }
     } catch (reason) {
       if (!persisted) {
         privacyRef.current = previous; setPrivacy(previous);
@@ -733,8 +740,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     ? '招标雷达尚未配置，暂不能对话。请到 设置 → 外部服务 连接服务。'
     : (!effectiveSessionId ? (privacyBlocked ? '隐私设置未完成，对话已暂停；请重试后再发送。' : '正在准备对话…') : undefined);
   const privacySwitches = <div className="chat-privacy-switches" aria-label="对话数据开关">
-    <button className={`icon-btn ${privacy.privateModelAllowed ? 'active' : ''}`} title="允许我的商机进入对话" aria-label="我的商机" aria-pressed={privacy.privateModelAllowed} disabled={busy} onClick={() => void changePrivacy('privateModelAllowed', !privacy.privateModelAllowed)}><Icon name="user" /></button>
-    <button className={`icon-btn ${privacy.personalContextAllowed ? 'active' : ''}`} title="允许我的补充进入对话" aria-label="我的补充" aria-pressed={privacy.personalContextAllowed} disabled={busy} onClick={() => void changePrivacy('personalContextAllowed', !privacy.personalContextAllowed)}><Icon name="lock" /></button>
+    {([['privateModelAllowed', 'user', '商机'], ['personalContextAllowed', 'lock', '补充']] as const).map(([key, icon, label]) => <button key={key} className={`privacy-toggle ${privacy[key] ? 'on' : ''}`} title={`允许我的${label}进入对话`} aria-label={`我的${label}`} aria-pressed={privacy[key]} disabled={busy} onClick={() => void changePrivacy(key, !privacy[key])}><Icon name={icon} size={12} /><span className="privacy-label">{label}</span><span className="privacy-state" aria-hidden="true">{privacy[key] ? '开' : '关'}</span></button>)}
   </div>;
   return <main className="tender-radar" data-testid="tender-radar" data-mode={modeLabel ?? 'unconfigured'}>
     <header className="radar-topbar"><div className="sync-status"><span className={`sync-dot ${offline ? 'offline' : ''}`} /><span>{loading ? '同步中' : offline ? '离线' : '已同步'}</span></div><div className="topbar-center"><span>招标雷达</span>{modeLabel === 'mock' ? <span className="badge purple" data-testid="mock-badge">演示数据</span> : null}</div></header>
@@ -753,6 +759,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
           <button className="icon-btn chat-collapse" aria-label="收起聊天" onClick={() => setChatOpen(false)}><Icon name="close" /></button>
         </div>
       </header>
+      {privacyHint ? <div className="chat-privacy-hint" data-testid="privacy-hint" role="status"><Icon name="lock" size={11} /><span>{privacyHint}</span><button className="icon-btn" aria-label="关闭说明" onClick={() => setPrivacyHint(null)}><Icon name="close" size={11} /></button></div> : null}
       <div className="chat-panel-body">
         <RadarChatSurface
           agent={agent}

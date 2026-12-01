@@ -766,6 +766,45 @@ describe('Tender Radar surface', () => {
     expect(screen.getByTestId('radar-chat').className).toContain('chat-open');
   });
 
+  it('shows what each privacy switch exposes instead of an icon-only toggle', async () => {
+    const transport = new TenderRadarMockTransport();
+    const { store } = memoryStore();
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    await screen.findByTestId('mock-badge');
+    await waitForPrivacyIdle();
+    const mine = screen.getByRole('button', { name: '我的商机' });
+    // 可见短标签 + 明确的开/关文字，关闭态不能只靠颜色深浅
+    expect(mine.textContent).toContain('商机');
+    expect(mine.textContent).toContain('关');
+    expect(screen.getByRole('button', { name: '我的补充' }).textContent).toContain('补充');
+    fireEvent.click(mine);
+    await waitFor(() => expect(mine.getAttribute('aria-pressed')).toBe('true'));
+    expect(mine.textContent).toContain('开');
+    expect(screen.getByTestId('privacy-hint').textContent).toContain('开启后模型可读到我的商机');
+    await waitForPrivacyIdle();
+  });
+
+  it('explains the first opt-in once and lets the user close the note', async () => {
+    const transport = new TenderRadarMockTransport();
+    const { store } = memoryStore();
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    await screen.findByTestId('mock-badge');
+    await waitForPrivacyIdle();
+    fireEvent.click(screen.getByRole('button', { name: '我的补充' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '我的补充' }).getAttribute('aria-pressed')).toBe('true'));
+    expect(screen.getByTestId('privacy-hint').textContent).toContain('开启后模型可读到我的补充');
+    fireEvent.click(screen.getByRole('button', { name: '关闭说明' }));
+    expect(screen.queryByTestId('privacy-hint')).toBeNull();
+    await waitForPrivacyIdle();
+    fireEvent.click(screen.getByRole('button', { name: '我的补充' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '我的补充' }).getAttribute('aria-pressed')).toBe('false'));
+    await waitForPrivacyIdle();
+    fireEvent.click(screen.getByRole('button', { name: '我的补充' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '我的补充' }).getAttribute('aria-pressed')).toBe('true'));
+    expect(screen.queryByTestId('privacy-hint')).toBeNull();
+    await waitForPrivacyIdle();
+  });
+
   it('binds the dark palette to the global html.dark selector', () => {
     const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', 'agents/tender-radar/surface/radar.css'), 'utf8');
     expect(css).toMatch(/html\.dark \.tender-radar\s*\{/);

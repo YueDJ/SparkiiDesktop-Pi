@@ -338,7 +338,23 @@ input[type=checkbox] { accent-color:var(--primary); }
 }
 .chat-collapse { display:none; }
 .chat-privacy-switches { display:flex; gap:2px; }
-.chat-privacy-switches .icon-btn.active { background:var(--primary-soft); color:var(--primary); }
+/* Icon-only toggles hid the concept and the state: keep a short visible label and spell the state out. */
+.privacy-toggle {
+  display:flex; align-items:center; gap:4px; height:26px; padding:0 8px;
+  border:1px solid var(--border-strong); border-radius:var(--r-ctl);
+  background:var(--surface); color:var(--text-2); font-size:var(--fs-2xs);
+}
+.privacy-toggle:hover:not(:disabled) { border-color:var(--primary); }
+.privacy-toggle .privacy-label { font-weight:600; }
+.privacy-toggle .privacy-state { color:var(--text-3); font-variant-numeric:tabular-nums; }
+.privacy-toggle.on { border-color:var(--primary); background:var(--primary-soft); color:var(--primary); }
+.privacy-toggle.on .privacy-state { color:var(--primary); }
+.chat-privacy-hint {
+  display:flex; align-items:center; gap:6px; flex:0 0 auto; padding:8px 14px;
+  border-bottom:1px solid var(--border); background:var(--primary-soft); color:var(--primary);
+  font-size:var(--fs-2xs);
+}
+.chat-privacy-hint > span { flex:1; }
 .chat-loading { display:flex; align-items:center; justify-content:center; gap:8px; height:100%; color:var(--text-3); font-size:var(--fs-sm); }
 .chat-empty-inline { padding:18px 6px; display:grid; gap:12px; }
 .chat-suggestions { display:grid; gap:7px; }
