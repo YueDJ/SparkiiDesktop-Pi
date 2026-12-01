@@ -1,6 +1,6 @@
 .contract-header { padding: 10px 18px; border-bottom: 1px solid var(--color-border); }
-.contract-header-title { font-size: 14px; font-weight: 700; letter-spacing: -.01em; }
-.contract-header-subtitle { color: var(--color-textMuted); font-size: 12px; }
+.contract-header-title { font-size: var(--font-size-lg); font-weight: 700; letter-spacing: -.01em; }
+.contract-header-subtitle { color: var(--color-textMuted); font-size: var(--font-size-sm); }
 
 .contract-split.left-collapsed .contract-panel--doc .contract-panel-head b,
 .contract-split.left-collapsed .contract-panel--doc .contract-panel-head .ui-recognition-quality,
@@ -18,7 +18,7 @@
 .contract-split.right-collapsed .contract-panel--risk .contract-panel-rail-label { display: block; }
 
 .contract-doc-meta { color: var(--color-textMuted); font-size: var(--font-size-xs); margin-top: 2px; }
-.contract-doc-body { color: var(--color-textSecondary); font-size: 13px; line-height: 1.85; margin-top: var(--spacing-md); }
+.contract-doc-body { color: var(--color-textSecondary); font-size: var(--font-size-md); line-height: 1.85; margin-top: var(--spacing-md); }
 .contract-doc-note { color: var(--color-textMuted); font-size: var(--font-size-sm); }
 .contract-doc-preview { margin: 0; }
 .contract-doc-preview--txt {
@@ -64,7 +64,7 @@
   border-bottom: 1px solid var(--color-border);
 }
 .contract-report-mock-title {
-  font-size: 22px;
+  font-size: var(--font-size-3xl);
   font-weight: 700;
   letter-spacing: -.02em;
   line-height: 1.25;
@@ -72,7 +72,7 @@
 }
 .contract-report-mock-meta {
   color: var(--color-textMuted);
-  font-size: 13px;
+  font-size: var(--font-size-md);
   line-height: 1.4;
   margin-top: 8px;
 }
@@ -111,7 +111,7 @@
 .contract-report-section:last-child { margin-bottom: 0; }
 .contract-report-section h4 {
   margin: 0 0 10px;
-  font-size: 14px;
+  font-size: var(--font-size-lg);
   font-weight: 650;
   letter-spacing: -.01em;
   color: var(--color-text);
@@ -120,13 +120,13 @@
 .contract-report-section li {
   margin: 0;
   color: var(--color-textSecondary);
-  font-size: 14px;
+  font-size: var(--font-size-lg);
   line-height: 1.85;
 }
 .contract-report-section ul,
 .contract-report-section ol { margin: 0; padding-left: 1.25em; }
 .contract-report-section li + li { margin-top: 6px; }
-.contract-report-table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.55; }
+.contract-report-table { width: 100%; border-collapse: collapse; font-size: var(--font-size-md); line-height: 1.55; }
 .contract-report-table th,
 .contract-report-table td { text-align: left; padding: 12px 10px; border-bottom: 1px solid var(--color-border); }
 .contract-report-table th {
@@ -140,7 +140,7 @@
 .contract-report-table th:last-child { text-align: right; }
 .contract-report-table .contract-risk-meta {
   margin-top: 4px;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
   color: var(--color-textMuted);
 }
