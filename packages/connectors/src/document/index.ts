@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 import { ConnectorError, type Connector, type ToolHandler } from '../types.js';
+import { docxToMarkdown, workbookToMarkdown } from './native-markdown.js';
 import type { ParsedDocument } from './types.js';
 
 export type {
@@ -12,7 +13,15 @@ export type {
 } from './types.js';
 export { averageQuality, recognitionLevel } from './quality.js';
 export { shouldUseStructure } from './route.js';
-export { pdfPagesToMarkdown, probePdf, xlsxToMarkdown } from './native-markdown.js';
+export {
+  docxToMarkdown,
+  pdfPagesToMarkdown,
+  probePdf,
+  sheetToMarkdown,
+  workbookToMarkdown,
+  xlsxToMarkdown,
+} from './native-markdown.js';
+export { htmlToMarkdown } from './html-markdown.js';
 
 export async function parseDocument(path: string): Promise<ParsedDocument> {
   const ext = extname(path).toLowerCase();
@@ -50,15 +59,14 @@ async function parsePdf(path: string, buf: Buffer, fileName: string): Promise<Pa
 }
 
 async function parseDocx(path: string, buf: Buffer, fileName: string): Promise<ParsedDocument> {
-  const mammoth = await import('mammoth');
-  const { value } = await mammoth.extractRawText({ buffer: buf });
-  return { text: value, kind: 'docx', engine: 'native', meta: { fileName } };
+  const text = await docxToMarkdown(buf);
+  return { text, kind: 'docx', engine: 'native', meta: { fileName } };
 }
 
 async function parseXlsx(path: string, buf: Buffer, fileName: string): Promise<ParsedDocument> {
   const XLSX = await import('xlsx');
   const wb = XLSX.read(buf, { type: 'buffer' });
-  const text = wb.SheetNames.map((n) => XLSX.utils.sheet_to_csv(wb.Sheets[n])).join('\n');
+  const text = workbookToMarkdown(wb);
   return { text, kind: 'xlsx', engine: 'native', meta: { fileName } };
 }
 
