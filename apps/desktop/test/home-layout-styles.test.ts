@@ -31,12 +31,24 @@ describe('home workspace — 铺满窗口而不是停在左上', () => {
   });
 
   it('大屏按可用宽度长列，而不是拉长同一列', () => {
-    // 智能体格子从固定 2 列改成 auto-fit：248px 是真实智能体名放得下的下限。
-    expect(css).toMatch(/\.home-platform-grid \{ display: grid; grid-template-columns: repeat\(auto-fit, minmax\(248px, 1fr\)\)/);
-    expect(css).toMatch(/\.home-chat-grid \{ display: grid; grid-template-columns: repeat\(auto-fit, minmax\(248px, 1fr\)\)/);
-    // 1180 以下仍是单列紧凑行（真机窄窗形态不回退）。
+    // 智能体格子是 auto-fit：160px 让 1280 的智能体卡（内容区约 502px）能三家并排，
+    // 「平台工作面 3 张 + 对话工作面 2 张」正好落在首屏内（以前 248 只能两列，
+    // 多出的一行把对话工作面推到首屏外）。
+    expect(css).toMatch(/\.home-platform-grid \{ display: grid; grid-template-columns: repeat\(auto-fit, minmax\(160px, 1fr\)\)/);
+    expect(css).toMatch(/\.home-chat-grid \{ display: grid; grid-template-columns: repeat\(auto-fit, minmax\(232px, 1fr\)\)/);
+    // 1180 以下仍是单列紧凑行（真机窄窗形态不回退），对话面两列以省下一行高度。
     const narrow = css.slice(css.indexOf('@media (max-width: 1180px)'));
     expect(narrow).toMatch(/\.home-platform-grid \{ grid-template-columns: minmax\(0, 1fr\)/);
+    expect(narrow).toMatch(/\.home-chat-grid \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
+  });
+
+  it('一屏：工作区高度跟随容器，卡片与列表在内部截断', () => {
+    // 真机旧账：`min-height: 100%` 只保证至少满屏，内容一多就整页滚（1280×800 实测
+    // 935.9 vs 684，多 250），把「对话工作面」推到首屏外。
+    expect(rule('.home-workspace {')).toMatch(/height:\s*100%/);
+    expect(rule('.home-card {')).toMatch(/min-height:\s*0/);
+    expect(rule('.home-agents {').length >= 0).toBe(true);
+    expect(css).toMatch(/\.home-agents \{ overflow-y: auto; \}/);
   });
 
   it('最近会话在卡片内部滚，不把整页撑高', () => {

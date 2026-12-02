@@ -15,6 +15,10 @@
   width: 100%;
   min-width: 0;
   min-height: 100%;
+  /* 一屏：高度跟随工作区，页面本身不出纵向滚动条。内容比一屏高时，
+     压缩的是下半区卡片自己（最近会话在卡内滚、智能体区溢出时卡内滚），
+     而不是把整页擑高、把「对话工作面」推到首屏以外。 */
+  height: 100%;
   color: var(--color-text);
 }
 
@@ -128,6 +132,8 @@
   background: var(--color-surface);
   box-shadow: var(--shadow-card);
   min-width: 0;
+  /* 卡片的 grid 行高度由容器决定，内容超出时卡内处理，不把整行擑高。 */
+  min-height: 0;
 }
 .home-card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-sm); }
 .home-card-title {
@@ -275,8 +281,10 @@
 }
 /* 卡片按可用宽度长：大屏不是把两块卡片拉成 700px 的空条，而是多长出一列。
    最小值取真实智能体名（「合同审核智能体」）放得下的宽度；1180 以下仍回到单列。 */
-.home-platform-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(248px, 1fr)); gap: var(--spacing-xs); }
-.home-chat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(248px, 1fr)); gap: var(--spacing-xs); }
+.home-platform-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--spacing-xs); }
+.home-chat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(232px, 1fr)); gap: var(--spacing-xs); }
+/* 智能体区不往窗外顶：真放不下时在本卡内滚，不挤占最近会话。 */
+.home-agents { overflow-y: auto; }
 .home-tile {
   position: relative;
   display: grid;
@@ -375,7 +383,7 @@
 
 /* 最近会话：跨智能体恢复索引，每行必须显示归属智能体。
    卡片本身吃满剩余高度，行多了在卡片内部滚，不再把整页撑高。 */
-.home-recent { grid-template-rows: auto minmax(0, 1fr); }
+.home-recent { grid-template-rows: auto minmax(0, 1fr); min-height: 0; }
 .home-recent-list { display: grid; align-content: start; min-height: 0; overflow-y: auto; }
 .home-recent-row {
   display: grid;
@@ -442,5 +450,8 @@
   .home-tile-desc { display: none; }
   .home-tile-new { align-self: center; margin: 0 6px 0 0; }
   .home-tile--chat { min-height: 48px; }
+  /* 对话工作面在窄窗两列：五个智能体（3 平台 + 2 对话）也要在首屏内放得下，
+     否则智能体卡会被追卡内滚，而它的下一层就是「最近会话」。 */
+  .home-chat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .home-card { padding: var(--spacing-md); }
 }

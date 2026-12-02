@@ -186,6 +186,7 @@ function ProjectIdentity({ item, project, onOpen, onCopyPath }: RowProps) {
       <button
         className="bw-proj-name"
         data-testid={`project-open-${item.id}`}
+        title={item.name}
         onClick={(e) => act(e, () => onOpen(project))}
       >{item.name}</button>
       <div className="bw-proj-meta">
