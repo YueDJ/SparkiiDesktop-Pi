@@ -430,6 +430,16 @@ describe('ui shell patterns', () => {
     expect(onNavigate).toHaveBeenCalledWith('settings');
   });
 
+  it('narrows the rail to 184px at 1024 so the work surface keeps its width', () => {
+    const css = readFileSync(join(__dirname, '..', '..', '..', 'packages', 'ui', 'src', 'styles.css'), 'utf8');
+    const shellMain = css.slice(css.indexOf('.ui-shell-main {'), css.indexOf('}', css.indexOf('.ui-shell-main {')));
+    expect(shellMain).toMatch(/grid-template-columns:\s*240px 1fr/);
+    // 窄窗（≤1100，含 1024）左栏 184px：规则就紧跟在 .ui-shell-main 后面。
+    const after = css.slice(css.indexOf('.ui-shell-main {'));
+    const narrow = after.slice(after.indexOf('@media (max-width: 1100px)'), after.indexOf('}', after.indexOf('@media (max-width: 1100px)')));
+    expect(narrow).toMatch(/\.ui-shell-main \{[^}]*grid-template-columns:\s*184px 1fr/);
+  });
+
   it('palette width and height stay inside a 1024px window', () => {
     const css = readFileSync(join(__dirname, '..', '..', '..', 'packages', 'ui', 'src', 'styles.css'), 'utf8');
     const start = css.indexOf('.ui-palette {');

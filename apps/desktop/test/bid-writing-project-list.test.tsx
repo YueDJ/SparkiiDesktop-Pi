@@ -179,6 +179,15 @@ describe('项目列表 — 页头与四列', () => {
     expect(screen.getByTestId('project-workspace-bid-1')).toBeTruthy();
   });
 
+  it('中文长项目名省略时带完整 title 提示', async () => {
+    const longName = '城市轨道交通信号系统运维服务采购项目（2027—2029 年度）';
+    const api = makeApi({ projects: [project({ id: 'long', name: longName })] });
+    await ready(api);
+    const name = await screen.findByTestId('project-open-long');
+    expect(name.textContent).toBe(longName);
+    expect(name.getAttribute('title')).toBe(longName);
+  });
+
   it('0/0 不画 0%：显示「大纲尚未生成，先确认资料与补充需求」且没有分段条', async () => {
     const api = makeApi({
       projects: [project({ id: 'a', status: 'setup', chapters: [], progress: { done: 0, total: 0 } })],
