@@ -139,6 +139,47 @@ describe('settings redesign', () => {
     expect(screen.queryByText('界面语言')).toBeNull();
   });
 
+  it('已停在设置里时的深链：请求 audit 落审计、请求 update 落软件更新', async () => {
+    const api = baseApi();
+    const { rerender } = render(<SettingsView api={api} />);
+    // 先停在默认页（大模型连接）。
+    await screen.findByText('已加载本机配置');
+    expect(screen.getByRole('heading', { name: '大模型连接' })).toBeTruthy();
+
+    // 命令面板「打开审计记录」：设置页已经挂载，initialPane 不会再读一遍，必须靠请求号生效。
+    rerender(<SettingsView api={api} paneRequest={{ pane: 'audit', nonce: 1 }} />);
+    expect(await screen.findByRole('heading', { name: '审计' })).toBeTruthy();
+    await waitFor(() => expect(api.queryAudit).toHaveBeenCalled());
+
+    // 状态栏更新 pill → 软件更新。
+    rerender(<SettingsView api={api} paneRequest={{ pane: 'update', nonce: 2 }} />);
+    expect(await screen.findByRole('heading', { name: '软件更新' })).toBeTruthy();
+
+    // 用户自己走回大模型连接，再请求同一个 audit：请求号变了，就要再生效。
+    fireEvent.click(screen.getByRole('button', { name: '大模型连接' }));
+    expect(await screen.findByRole('heading', { name: '大模型连接' })).toBeTruthy();
+    rerender(<SettingsView api={api} paneRequest={{ pane: 'audit', nonce: 3 }} />);
+    expect(await screen.findByRole('heading', { name: '审计' })).toBeTruthy();
+
+    // 不认识的 pane 不白屏、不把用户搜在未知页上：回默认页，与 initialPane 同语义。
+    rerender(<SettingsView api={api} paneRequest={{ pane: 'nope', nonce: 4 }} />);
+    expect(await screen.findByRole('heading', { name: '大模型连接' })).toBeTruthy();
+  });
+
+  it('审批决定后审计 pane 就地重拉（筛选与视图不被重置）', async () => {
+    const api = baseApi();
+    const { rerender } = render(<SettingsView api={api} initialPane="audit" />);
+    await waitFor(() => expect(api.queryAudit).toHaveBeenCalled());
+    // 先把视图切到表格：重拉后这个选择必须还在（说明是重拉不是整页重挂）。
+    fireEvent.click(screen.getByRole('button', { name: '表格' }));
+    const before = api.queryAudit.mock.calls.length;
+
+    rerender(<SettingsView api={api} initialPane="audit" auditRevision={1} />);
+    await waitFor(() => expect(api.queryAudit.mock.calls.length).toBeGreaterThan(before));
+    // 还停在表格视图：说明是就地重拉，不是把 AuditView 整页重挂（那会把筛选与视图都打回默认）。
+    expect(document.querySelector('table.tbl')).toBeTruthy();
+  });
+
   it('底部保存栏：改动后显示未保存，保存成功后归零', async () => {
     const api = baseApi();
     render(<SettingsView api={api} />);

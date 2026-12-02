@@ -24,6 +24,11 @@ export interface AuditViewApi {
 export interface AuditViewProps {
   api: AuditViewApi;
   onExport?(jsonl: string): void;
+  /**
+   * 数据版本号：审批决定后由设置页自增，就地重拉当前筛选下的第一页。
+   * 重拉而不是整页重挂：筛选项、时间线 / 表格选择都保留，用户不会被从正在看的列表里踢出来。
+   */
+  revision?: number;
 }
 
 function failureMessage(error: unknown): string {
@@ -104,7 +109,7 @@ export function AuditView(props: AuditViewProps) {
         setRefreshing(false);
       });
     return () => { cancelled = true; };
-  }, [queryAudit, filter, retryToken]);
+  }, [queryAudit, filter, retryToken, props.revision]);
 
   // 分面里已经没有当前选中的智能体 / 事件类型（例如会话库一时读不到）时回退到「全部」，
   // 否则用户会被困在一个永远没有结果、也没有取消入口的筛选里。

@@ -564,6 +564,43 @@ describe('App general agent', () => {
     document.documentElement.classList.remove('dark');
   });
 
+  it('已停在 设置 → 大模型连接 时，命令面板「打开审计记录」也落审计', async () => {
+    makeApi();
+    render(<App />);
+    await screen.findByTestId('home-greeting');
+    fireEvent.click(screen.getByRole('button', { name: '账号' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: '账号' })).getByRole('button', { name: /^设置/ }));
+    expect(await screen.findByRole('heading', { name: '大模型连接' })).toBeTruthy();
+
+    // 设置页已经挂载：initialPane 不会再读一遍，深链必须靠请求号生效。
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    fireEvent.click(within(screen.getByRole('dialog', { name: '命令面板' })).getByText('打开审计记录'));
+    expect(await screen.findByRole('heading', { name: '审计' })).toBeTruthy();
+  });
+
+  it('停在 设置 → 审计 时，审批决定会就地刷新审计列表', async () => {
+    const { api, channels } = makeApi();
+    render(<App />);
+    await screen.findByTestId('home-greeting');
+    fireEvent.click(screen.getByRole('button', { name: '账号' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: '账号' })).getByRole('button', { name: /^设置/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '审计' }));
+    await waitFor(() => expect(api.queryAudit).toHaveBeenCalled());
+    const before = api.queryAudit.mock.calls.length;
+
+    // 一条例行审批到达，用户就地允许：审计数据变了，列表得跟上。
+    await act(async () => {
+      channels['approval']({
+        id: 'w1', requestId: 'wr1', summary: '写入 hello.txt', toolName: 'write', risk: 'write',
+        createdAt: Date.now(), sessionId: 's1', status: 'pending', payload: { path: 'hello.txt' },
+      });
+    });
+    const panel = screen.getByRole('dialog', { name: '需要你确认' });
+    fireEvent.click(within(panel).getByText('允许'));
+
+    await waitFor(() => expect(api.queryAudit.mock.calls.length).toBeGreaterThan(before));
+  });
+
   it('reports a main-process runtime_error once, reusing its errorId', async () => {
     const { api, channels } = makeApi();
     render(<App />);

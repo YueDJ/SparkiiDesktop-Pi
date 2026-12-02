@@ -142,11 +142,28 @@ export interface SettingsViewProps {
    */
   initialPane?: string;
   /**
+   * 已挂载时的「打开某个 pane」请求（命令面板的审计、状态栏更新 pill）。
+   * `initialPane` 只在 useState 初始化时读一次，人已经在设置里时再请求不会生效 ——
+   * 所以这里带一个自增的 `nonce`：同一个 pane 连请两次也算两次新请求。
+   */
+  paneRequest?: SettingsPaneRequest;
+  /**
+   * 审计数据的版本号：审批决定后由 App 自增，审计 pane 据此重拉
+   * （正停在审计页时也要看到新记录，不能指望用户离开再进）。
+   */
+  auditRevision?: number;
+  /**
    * 主题选择。真源在宿主 App（themeChoice + setTheme），抽屉与这里显示同一份；
    * 不传时（单测 / 单独渲染）才自己读一次存档，避免外观 pane 变成死控件。
    */
   themeChoice?: ThemeChoice;
   onThemeChange?(choice: ThemeChoice): void;
+}
+
+/** 一次「打开设置并落到某页」的请求：`nonce` 自增，重复请求同一个 pane 也再生效。 */
+export interface SettingsPaneRequest {
+  pane?: string;
+  nonce: number;
 }
 
 const PANE_GROUPS = [
@@ -539,6 +556,20 @@ export function SettingsView(props: SettingsViewProps) {
     setPane(next);
   };
 
+  /**
+   * 已挂载时的深链：命令面板「打开审计记录」（pane=audit）、状态栏更新 pill（pane=update）
+   * 在设置页已经打开时也必须落到位。initialPane 只在 useState 初始化时读一次，管不到这种情况。
+   * 请求号自增，所以重复请求同一个 pane 也算新请求；非法 pane 回默认页，与 initialPane 同语义。
+   * 走 goPane 而不是直接 setPane：脏页仍然先问一句，不悄悄丢掉未保存的改动。
+   */
+  const consumedPaneRequest = useRef(0);
+  useEffect(() => {
+    const request = props.paneRequest;
+    if (!request || request.nonce === consumedPaneRequest.current) return;
+    consumedPaneRequest.current = request.nonce;
+    goPane(isKnownPane(request.pane) ? request.pane : DEFAULT_PANE);
+  }, [props.paneRequest]);
+
   const nav = (
     <>
       {PANE_GROUPS.map((group) => (
@@ -791,7 +822,7 @@ export function SettingsView(props: SettingsViewProps) {
           {(() => {
             const queryAudit = api?.queryAudit;
             return queryAudit
-              ? <AuditView api={{ queryAudit }} onExport={onExportAudit} />
+              ? <AuditView api={{ queryAudit }} onExport={onExportAudit} revision={props.auditRevision} />
               : <div className="ui-muted">审计接口不可用</div>;
           })()}
         </>

@@ -3,7 +3,7 @@ import { Shell, type ScreenId, type ShellAgent, type ShellSession, type UpdateSt
 import { UpdateDialog } from './shell/UpdateDialog.js';
 import { ErrorProvider, useErrors, type ErrorStoreAdapter, type RuntimePoolSummary, type DocumentParseSnapshot } from '@sparkii/ui';
 import type { SparkiiApi, UpdateProgress, UpdateState } from './types/sparkii-api.js';
-import { SettingsView } from './shell/SettingsView.js';
+import { SettingsView, type SettingsPaneRequest } from './shell/SettingsView.js';
 import { readSavedTheme, setTheme, type ThemeChoice } from './shell/theme.js';
 import { ApprovalCenter } from './trust/ApprovalCenter.js';
 import { ApprovalDrawer } from './trust/ApprovalDrawer.js';
@@ -224,7 +224,7 @@ function AppShell() {
   // 会话目录是否已首次返回：首页靠它区分「加载中」与「确实没有会话」。
   const [sessionsLoaded, setSessionsLoaded] = useState(false);
   const [drawerDismissed, setDrawerDismissed] = useState(false);
-  const { proposals, claimed } = useApprovalInbox();
+  const { proposals, claimed, onDecided } = useApprovalInbox();
   const [runtimePool, setRuntimePool] = useState<RuntimePoolSummary>({
     active: 0,
     queued: 0,
@@ -240,11 +240,13 @@ function AppShell() {
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
   const updateSummary = useMemo(() => mapUpdateSummary(updateState), [updateState]);
   /**
-   * 进入设置页时落在哪个 pane。状态栏更新 pill 要直达「关于」（R1 · B-2：
-   * 只跳设置页会停在「大模型连接」，§7.5 的入口等于没做完）；
-   * 其它方式进设置则回到默认 pane，不让这个落点粘住。
+   * 设置页的落点请求：`{ pane, nonce }`。nonce 每次自增，所以「人已经在设置里」时再请求
+   * （命令面板的审计、状态栏更新 pill）也会生效，连点同一个 pane 也算新请求。
+   * 首次进入设置时它同时充当 initialPane（见 `<SettingsView>` 的调用处）。
    */
-  const [settingsPane, setSettingsPane] = useState<string | undefined>(undefined);
+  const [settingsPane, setSettingsPane] = useState<SettingsPaneRequest | undefined>(undefined);
+  // 审计数据的版本号：审批决定后自增，正停在 设置 → 审计 时也要看到新记录。
+  const [auditRevision, setAuditRevision] = useState(0);
   // 首页「查看全部」只是把焦点交回左栏会话搜索（不新造页面），用自增信号驱动 Shell。
   const [railSearchSignal, setRailSearchSignal] = useState(0);
   // 本地尚未被后端确认的会话状态（名称 / 最近活动时间 / 所属智能体）。
@@ -281,6 +283,10 @@ function AppShell() {
     [proposals, claimed],
   );
   const pendingList = useMemo(() => [...proposals.values()], [proposals]);
+
+  // 审批决定（允许 / 拒绝 / 超时）后审计数据会变：把版本号推给审计 pane。
+  // 这是事件驱动的自增，不是轮询；没开设置页时只是多一个数字，不拉任何数据。
+  useEffect(() => onDecided(() => setAuditRevision((v) => v + 1)), [onDecided]);
 
   // Main emits the result only to the invoking window, so every caller of the
   // generic API navigates without a surface-local DOM event convention.
@@ -724,14 +730,15 @@ function AppShell() {
       refreshSessions(s);
       return;
     }
-    // 常规入口进设置 ⇒ 回到默认 pane，不让更新 pill 的落点粘住。
-    if (s === 'settings') setSettingsPane(undefined);
+    // 常规入口进设置 ⇒ 回到默认 pane，不让上一次的落点粘住。
+    if (s === 'settings') setSettingsPane((prev) => ({ nonce: (prev?.nonce ?? 0) + 1 }));
     commitCurrent(openPage(s));
   };
 
-  // 聊天区的"发不出去"提示靠它一步跳到对应设置页（大模型连接 / 知识库）。
+  // 聊天区的"发不出去"提示靠它一步跳到对应设置页（大模型连接 / 知识库）；
+  // 命令面板的「打开审计记录」、状态栏更新 pill 也走它 —— 已经停在设置页时同样生效。
   const openSettings = (pane?: string) => {
-    setSettingsPane(pane);
+    setSettingsPane((prev) => ({ pane, nonce: (prev?.nonce ?? 0) + 1 }));
     commitCurrent(openPage('settings'));
   };
 
@@ -828,7 +835,9 @@ function AppShell() {
       <SettingsView
         api={api}
         onExportAudit={exportAudit}
-        initialPane={settingsPane}
+        initialPane={settingsPane?.pane}
+        paneRequest={settingsPane}
+        auditRevision={auditRevision}
         themeChoice={themeChoice}
         onThemeChange={changeTheme}
       />
