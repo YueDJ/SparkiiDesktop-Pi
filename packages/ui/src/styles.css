@@ -240,9 +240,13 @@ button { font: inherit; color: inherit; }
 .ui-composer-plus { display: inline-flex; align-items: center; justify-content: center; flex: none; padding: 0; border: none; background: none; color: var(--color-textSecondary); border-radius: var(--radius-pill); width: var(--control-height-sm); height: var(--control-height-sm); cursor: pointer; }
 .ui-composer-plus svg { flex: none; }
 .ui-composer-plus:hover { background: var(--color-controlBg); color: var(--color-text); }
-.ui-composer-send { width: var(--control-height-md); height: var(--control-height-md); border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; border: none; background: var(--color-primary); color: var(--color-onPrimary); cursor: pointer; flex: none; transition: background var(--motion-fast) var(--motion-ease), opacity var(--motion-fast) var(--motion-ease); }
+/* 发送键：底色与图标是成对的令牌——primary/onPrimary、disabledBg/textMuted。
+   禁用态以前用 `opacity:.35` 把整颗键（底 + 图标）一起减光，图标与底色落到同
+   一明度，看上去就是一块灰；现在只换底色与图标色，形状与图标轮廓都还在。 */
+.ui-composer-send { width: var(--control-height-md); height: var(--control-height-md); border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; border: none; background: var(--color-primary); color: var(--color-onPrimary); cursor: pointer; flex: none; transition: background var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease); }
 .ui-composer-send:hover:not(:disabled) { background: var(--color-primaryHover); }
-.ui-composer-send:disabled { opacity: .35; cursor: not-allowed; }
+.ui-composer-send:active:not(:disabled) { background: var(--color-primaryActive); }
+.ui-composer-send:disabled { background: var(--color-disabledBg); color: var(--color-textMuted); cursor: not-allowed; }
 .ui-composer-stop { border: 1px solid var(--color-risk); background: var(--color-surface); color: var(--color-risk); border-radius: var(--radius-pill); padding: 3px 10px; font-size: var(--font-size-xs); cursor: pointer; }
 .ui-composer-stop:disabled { opacity: .5; cursor: not-allowed; }
 .ui-composer-stop:not(:disabled):hover { background: var(--color-riskBg); }

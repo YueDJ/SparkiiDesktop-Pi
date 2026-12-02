@@ -40,9 +40,21 @@ html.dark .tender-radar {
 .tender-radar button,
 .tender-radar input,
 .tender-radar select,
-.tender-radar textarea { font:inherit; color:inherit; }
+.tender-radar textarea { font:inherit; }
+/* 颜色只补给雷达自己画的控件。共用组件（`ui-*` 类）自己声明颜色，而 `.tender-radar button`
+   是 (0,1,1)，会盖掉 `.ui-composer-send` (0,1,0) 的 `color:var(--color-onPrimary)`：白箭头
+   改成正文色后与近黑圆底同明度，整颗键只剩一块灰。
+   排除用 `:where()` 包住：它不贡献特异性，这条规则仍是 (0,1,1)，
+   `.btn.primary` (0,2,0) 之类的表面规则照旧胜过它。 */
+.tender-radar button:where(:not([class*="ui-"])),
+.tender-radar input,
+.tender-radar select,
+.tender-radar textarea { color:inherit; }
 .tender-radar button { cursor:pointer; }
-.tender-radar button:disabled { cursor:not-allowed; opacity:.48; }
+.tender-radar button:disabled { cursor:not-allowed; }
+/* 48% 透明度只给雷达自己画的控件；共用组件的禁用外观（含发送键的
+   disabledBg/textMuted 配对）归它自己管，否则图标会连底一起被减光。 */
+.tender-radar button:disabled:where(:not([class*="ui-"])) { opacity:.48; }
 /* 只管雷达自己画的控件。共用组件（composer 输入框、Button、表单）带 `ui-*` 类，
    自己负责聚焦反馈；否则这里的 2px outline 会在 `.ui-composer-card{overflow:hidden}`
    里被裁成输入框下方一条蓝线。 */
