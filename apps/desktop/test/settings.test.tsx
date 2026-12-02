@@ -120,3 +120,16 @@ describe('SettingsView', () => {
     }
   });
 });
+
+describe('审计的唯一家', () => {
+  it('initialPane="audit" 仍然落在 设置 → 记录与更新 → 审计', async () => {
+    const queryAudit = vi.fn().mockResolvedValue([]);
+    render(<SettingsView api={makeApi({ queryAudit })} initialPane="audit" />);
+    // 页头还是「审计」，读数由审计 pane 自己拉。
+    expect(await screen.findByRole('heading', { name: '审计' })).toBeTruthy();
+    await waitFor(() => expect(queryAudit).toHaveBeenCalled());
+    expect(await screen.findByText('暂无审计记录')).toBeTruthy();
+    // 顶层审计屏已退场：设置页是唯一能到审计的地方。
+    expect(screen.getByText('记录与更新')).toBeTruthy();
+  });
+});
