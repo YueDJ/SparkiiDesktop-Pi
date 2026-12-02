@@ -550,14 +550,14 @@ export function Shell(props: ShellProps) {
             */}
             <div className="ui-account-theme">
               <span className="ui-account-theme-label">外观</span>
-              <div className="ui-account-seg" role="radiogroup" aria-label="外观">
+              <div className="ui-seg" role="radiogroup" aria-label="外观">
                 {THEME_CHOICES.map((choice) => (
                   <button
                     key={choice.value}
                     type="button"
                     role="radio"
                     aria-checked={themeChoice === choice.value}
-                    className={`ui-account-seg-btn${themeChoice === choice.value ? ' is-on' : ''}`}
+                    className={`ui-seg-btn${themeChoice === choice.value ? ' is-on' : ''}`}
                     onClick={() => props.onThemeChange?.(choice.value)}
                   >
                     {choice.label}

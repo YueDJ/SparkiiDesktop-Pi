@@ -499,6 +499,42 @@ button { font: inherit; color: inherit; }
 .ui-settings-savebar-status { flex: 1 1 auto; min-width: 0; color: var(--color-textMuted); font-size: var(--font-size-sm); }
 .ui-settings-savebar.is-dirty .ui-settings-savebar-status { color: var(--color-warn); }
 .ui-settings-savebar-status.is-error { color: var(--color-risk); }
+/* 外观预览卡（设置 → 外观）：三列等宽，卡片 raised 底 + 1px 边；选中卡用 accent 边 + accent 10% 底。
+   mini 里的颜色是**固定字面值**（token v2 的浅 / 深值），预览不跟着当前主题反转：
+   浅色卡永远画浅色界面，深色卡永远画深色界面，跟随系统卡左右各一半。 */
+.ui-theme-previews { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--spacing-sm); margin-top: var(--spacing-sm); }
+.ui-theme-card {
+  display: block; width: 100%; padding: var(--spacing-xs);
+  border: 1px solid var(--color-border); border-radius: var(--radius-card);
+  background: var(--color-controlBg); color: var(--color-textSecondary); text-align: left; cursor: pointer;
+}
+.ui-theme-card:hover { border-color: var(--color-borderStrong); }
+.ui-theme-card:focus-visible { outline: 2px solid var(--color-controlFocusRing); outline-offset: 1px; }
+.ui-theme-card.is-current { border-color: var(--color-primaryBorder); background: var(--color-primaryBg); }
+.ui-theme-card-label { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-xs); margin-top: var(--spacing-xs); font-size: var(--font-size-sm); }
+.ui-theme-card-name { color: inherit; }
+.ui-theme-card.is-current .ui-theme-card-name { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.ui-theme-card-state { flex: none; color: var(--color-textMuted); font-size: var(--font-size-xs); }
+.ui-theme-mini {
+  display: block; height: 78px; overflow: hidden; border-radius: var(--radius-control);
+  border: 1px solid #2A2B30; background: #F2F3F5;
+}
+.ui-theme-mini-bar { display: block; height: 11px; border-bottom: 1px solid rgba(0, 0, 0, .08); background: #FFFFFF; }
+.ui-theme-mini-body { display: grid; grid-template-columns: 24px minmax(0, 1fr); height: 67px; }
+.ui-theme-mini-rail { border-right: 1px solid rgba(0, 0, 0, .08); background: #FFFFFF; }
+.ui-theme-mini-main { display: grid; grid-auto-rows: 8px; align-content: start; gap: 5px; padding: var(--spacing-xs); }
+.ui-theme-mini-line { display: block; border-radius: 3px; background: rgba(0, 0, 0, .07); }
+.ui-theme-mini-hero { display: block; height: 18px; border: 1px solid rgba(37, 99, 235, .22); border-radius: 3px; background: rgba(37, 99, 235, .10); }
+.ui-theme-mini--dark { background: #09090A; }
+.ui-theme-mini--dark .ui-theme-mini-bar { background: #121316; border-bottom-color: rgba(255, 255, 255, .07); }
+.ui-theme-mini--dark .ui-theme-mini-rail { background: #121316; border-right-color: rgba(255, 255, 255, .07); }
+.ui-theme-mini--dark .ui-theme-mini-line { background: rgba(255, 255, 255, .09); }
+.ui-theme-mini--dark .ui-theme-mini-hero { border-color: rgba(127, 166, 255, .34); background: rgba(127, 166, 255, .16); }
+.ui-theme-mini--system { background: linear-gradient(90deg, #F2F3F5 0 50%, #09090A 50% 100%); }
+.ui-theme-mini--system .ui-theme-mini-bar { background: linear-gradient(90deg, #FFFFFF 0 50%, #121316 50% 100%); border-bottom-color: rgba(255, 255, 255, .07); }
+.ui-theme-mini--system .ui-theme-mini-rail { background: linear-gradient(90deg, #FFFFFF 0 50%, #121316 50% 100%); border-right-color: rgba(255, 255, 255, .07); }
+.ui-theme-mini--system .ui-theme-mini-line { background: linear-gradient(90deg, rgba(0, 0, 0, .07) 0 50%, rgba(255, 255, 255, .09) 50% 100%); }
+.ui-theme-mini--system .ui-theme-mini-hero { border-color: rgba(127, 166, 255, .34); background: linear-gradient(90deg, rgba(37, 99, 235, .10) 0 50%, rgba(127, 166, 255, .16) 50% 100%); }
 @media (max-width: 720px) {
   .ui-settings-layout { grid-template-columns: 150px minmax(0, 1fr); gap: var(--spacing-md); }
   .ui-settings-row { grid-template-columns: minmax(0, 1fr); align-items: stretch; gap: var(--spacing-xs); }
@@ -593,21 +629,22 @@ button { font: inherit; color: inherit; }
   border: 1px solid var(--color-border); border-radius: var(--radius-card); background: var(--color-surface);
 }
 .ui-account-theme-label { flex: 1 1 auto; min-width: 0; color: var(--color-text); font-size: var(--font-size-md); }
-.ui-account-seg {
+/* 三段控件（浅色 / 深色 / 跟随系统）：账号抽屉与 设置 → 外观 共用同一副外观，
+   抽屉里靠 white-space 与不缩的 flex 保证 360px 内不换行、不截断。 */
+.ui-seg {
   display: flex; flex: none; gap: 2px; padding: 2px;
   border: 1px solid var(--color-borderStrong); border-radius: var(--radius-control);
   background: var(--color-surface);
 }
-/* 三档必须容纳「跟随系统」四个字：不换行、不截断，靠 white-space 与不缩的 flex 保证。 */
-.ui-account-seg-btn {
+.ui-seg-btn {
   display: inline-flex; align-items: center; justify-content: center;
   height: 26px; padding: 0 8px; border: 0; border-radius: var(--radius-control);
   background: transparent; color: var(--color-textSecondary);
   font-family: inherit; font-size: var(--font-size-xs); white-space: nowrap; cursor: pointer;
 }
-.ui-account-seg-btn:hover { color: var(--color-text); }
-.ui-account-seg-btn:focus-visible { outline: 2px solid var(--color-controlFocusRing); outline-offset: 1px; }
-.ui-account-seg-btn.is-on {
+.ui-seg-btn:hover { color: var(--color-text); }
+.ui-seg-btn:focus-visible { outline: 2px solid var(--color-controlFocusRing); outline-offset: 1px; }
+.ui-seg-btn.is-on {
   background: var(--color-surfaceMuted); color: var(--color-text); font-weight: var(--font-weight-semibold);
   /* 浅色下两档灰白相差很小，用一层描边把选中态坐实（不新增 token）。 */
   box-shadow: inset 0 0 0 1px var(--color-border);

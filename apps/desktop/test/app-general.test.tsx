@@ -546,16 +546,18 @@ describe('App general agent', () => {
     expect(document.documentElement.classList.contains('dark')).toBe(true);
     expect(localStorage.getItem('sparkii-theme')).toBe('dark');
 
-    // 进设置 → 外观：看到的是抽屉里刚选的那一档。
+    // 进设置 → 外观：看到的是抽屉里刚选的那一档（分段控件与预览卡都标当前）。
     fireEvent.click(within(account).getByRole('button', { name: /^设置/ }));
     fireEvent.click(await screen.findByRole('button', { name: '外观' }));
-    expect(screen.getByRole('combobox', { name: '主题' }).textContent).toContain('深色');
+    const paneGroup = screen.getByRole('radiogroup', { name: '主题' });
+    expect(within(paneGroup).getByRole('radio', { name: '深色' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('button', { name: /^深色/ }).getAttribute('aria-pressed')).toBe('true');
 
-    // 在设置页改成浅色，回抽屉看同一份选择。
-    fireEvent.click(screen.getByRole('combobox', { name: '主题' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: '浅色' }));
+    // 在设置页点浅色预览卡：抽屉与这里还是同一份选择。
+    fireEvent.click(screen.getByRole('button', { name: /^浅色/ }));
     expect(localStorage.getItem('sparkii-theme')).toBe('light');
     expect(document.documentElement.classList.contains('dark')).toBe(false);
+    expect(within(paneGroup).getByRole('radio', { name: '浅色' }).getAttribute('aria-checked')).toBe('true');
     fireEvent.click(screen.getByRole('button', { name: '账号' }));
     const reopened = screen.getByRole('dialog', { name: '账号' });
     expect(within(reopened).getByRole('radio', { name: '浅色' }).getAttribute('aria-checked')).toBe('true');

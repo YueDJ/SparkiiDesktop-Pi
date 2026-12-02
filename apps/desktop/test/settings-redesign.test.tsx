@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
 import { SettingsView } from '../src/shell/SettingsView.js';
 import { SettingsUpdatePane } from '../src/shell/SettingsUpdatePane.js';
 import { UpdateDialog } from '../src/shell/UpdateDialog.js';
@@ -93,8 +93,7 @@ describe('settings redesign', () => {
     render(<SettingsView api={baseApi()} />);
     await screen.findByText('已加载本机配置');
     fireEvent.click(screen.getByRole('button', { name: '外观' }));
-    fireEvent.click(screen.getByLabelText('主题'));
-    fireEvent.click(screen.getByRole('menuitem', { name: '深色' }));
+    fireEvent.click(screen.getByRole('radio', { name: '深色' }));
 
     expect(document.documentElement.classList.contains('dark')).toBe(true);
     expect(localStorage.getItem('sparkii-theme')).toBe('dark');
@@ -110,11 +109,11 @@ describe('settings redesign', () => {
         onThemeChange={onThemeChange}
       />,
     );
-    await screen.findByRole('combobox', { name: '主题' });
+    const group = await screen.findByRole('radiogroup', { name: '主题' });
     // 宿主说深色：抽屉与这一页显示同一个选择。
-    expect(screen.getByRole('combobox', { name: '主题' }).textContent).toContain('深色');
-    fireEvent.click(screen.getByRole('combobox', { name: '主题' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: '跟随系统' }));
+    expect(within(group).getByRole('radio', { name: '深色' }).getAttribute('aria-checked')).toBe('true');
+    expect(within(group).getByRole('radio', { name: '浅色' }).getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(within(group).getByRole('radio', { name: '跟随系统' }));
     expect(onThemeChange).toHaveBeenCalledWith('system');
     // 写存储是宿主（App 的 setTheme）的事，面板自己不再落一份。
     expect(localStorage.getItem('sparkii-theme')).toBeNull();

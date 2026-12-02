@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { useState } from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { initTheme, readSavedTheme, resolveTheme, setTheme, type ThemeChoice } from '../src/shell/theme.js';
 import { SettingsAppearancePane } from '../src/shell/SettingsAppearancePane.js';
 
@@ -119,10 +119,9 @@ describe('shell theme', () => {
   it('appearance pane offers light, dark and system and applies the system choice', () => {
     const media = stubMatchMedia(true);
     render(<AppearanceHarness />);
-    fireEvent.click(screen.getByRole('combobox', { name: '主题' }));
-    expect(screen.getByRole('menuitem', { name: /浅色/ })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: /深色/ })).toBeTruthy();
-    fireEvent.click(screen.getByRole('menuitem', { name: /跟随系统/ }));
+    const group = screen.getByRole('radiogroup', { name: '主题' });
+    expect(within(group).getAllByRole('radio').map((radio) => radio.textContent)).toEqual(['浅色', '深色', '跟随系统']);
+    fireEvent.click(within(group).getByRole('radio', { name: '跟随系统' }));
 
     expect(localStorage.getItem('sparkii-theme')).toBe('system');
     expect(document.documentElement.classList.contains('dark')).toBe(true);
@@ -135,7 +134,45 @@ describe('shell theme', () => {
     localStorage.setItem('sparkii-theme', 'dark');
     render(<SettingsAppearancePane choice="light" onChange={() => {}} />);
     // 存储里是 dark，但宿主说浅色：面板必须显示宿主的浅色，不能自读一份。
-    expect(screen.getByRole('combobox', { name: '主题' }).textContent).toContain('浅色');
+    const group = screen.getByRole('radiogroup', { name: '主题' });
+    expect(within(group).getByRole('radio', { name: '浅色' }).getAttribute('aria-checked')).toBe('true');
+    expect(within(group).getByRole('radio', { name: '深色' }).getAttribute('aria-checked')).toBe('false');
     expect(document.documentElement.classList.contains('dark')).toBe(false);
+  });
+
+  it('三张预览卡与三段控件是同一个选择：点深色卡片就生效，卡片自己标「当前」', () => {
+    stubMatchMedia(false);
+    render(<AppearanceHarness initial="light" />);
+    const cards = screen.getByRole('group', { name: '主题预览' });
+    const darkCard = () => within(cards).getByRole('button', { name: /^深色/ });
+    expect(within(cards).getAllByRole('button')).toHaveLength(3);
+    expect(darkCard().getAttribute('aria-pressed')).toBe('false');
+    expect(within(cards).getByRole('button', { name: /^浅色/ }).getAttribute('aria-pressed')).toBe('true');
+    // 未选中的卡写它的说明，选中的写「当前」。
+    expect(darkCard().textContent).toContain('可选');
+    expect(within(cards).getByRole('button', { name: /^浅色/ }).textContent).toContain('当前');
+
+    fireEvent.click(darkCard());
+
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(localStorage.getItem('sparkii-theme')).toBe('dark');
+    expect(darkCard().getAttribute('aria-pressed')).toBe('true');
+    expect(darkCard().textContent).toContain('当前');
+    // 三段控件同步到同一个选择。
+    expect(screen.getByRole('radio', { name: '深色' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('radio', { name: '浅色' }).getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('预览卡自身的配色不跟着当前主题反转：深色卡永远画深色', () => {
+    stubMatchMedia(false);
+    const { container, rerender } = render(<SettingsAppearancePane choice="light" onChange={() => {}} />);
+    const darkMini = () => container.querySelector('.ui-theme-mini--dark') as HTMLElement;
+    expect(darkMini()).toBeTruthy();
+    expect(container.querySelector('.ui-theme-mini--light')).toBeTruthy();
+    expect(container.querySelector('.ui-theme-mini--system')).toBeTruthy();
+    // 卡片用的是固定的浅 / 深 class，而不是当前主题的 token；换选择不改变它们的类名。
+    rerender(<SettingsAppearancePane choice="dark" onChange={() => {}} />);
+    expect(darkMini()).toBeTruthy();
+    expect(container.querySelector('.ui-theme-mini--light')).toBeTruthy();
   });
 });
