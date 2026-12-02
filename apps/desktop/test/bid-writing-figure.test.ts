@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { inflateSync } from 'node:zlib';
-import { normalizeSpec, toSvg, toDrawioXml, layout } from '../agents/bid-writing/surface/figure-converter.js';
+import { normalizeSpec, toSvg, toDrawioXml, layout, EXPORT_PALETTE } from '../agents/bid-writing/surface/figure-converter.js';
 import {
   createRenderDiagramService,
   embedSourceXml,
@@ -53,6 +53,16 @@ describe('figure-converter (product §7)', () => {
     expect(xml).toContain('应用层');
     expect(xml).toContain('edge="1"');
     expect(xml).toContain('</mxfile>');
+  });
+
+  it('keeps export assets on the fixed light palette, never on theme tokens', () => {
+    // 导出物要被打印/贴进 Word/发给客户，深色主题不能把它们染黑。
+    expect(EXPORT_PALETTE.background).toBe('#FFFFFF');
+    expect(EXPORT_PALETTE.text).toBe('#1E293B');
+    expect(EXPORT_PALETTE.textSecondary).toBe('#475569');
+    expect(toSvg(spec!)).toContain('fill="#FFFFFF"');
+    expect(toSvg(spec!)).toContain('fill="#475569"');
+    expect(toDrawioXml(spec!)).toContain('fillColor=#EFF6FF;strokeColor=#2563EB;');
   });
 });
 

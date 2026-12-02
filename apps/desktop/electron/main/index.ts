@@ -1,4 +1,5 @@
-import { app, BrowserWindow, Menu, nativeImage, net, powerMonitor, shell } from 'electron';
+import { app, BrowserWindow, Menu, nativeImage, nativeTheme, net, powerMonitor, shell } from 'electron';
+import { sparkiiDark, sparkiiLight } from '@sparkii/theme';
 import { mkdirSync, readdirSync, existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -29,6 +30,32 @@ let win: BrowserWindow | null = null;
 const isUpdating: { value: boolean } = { value: false };
 let updateService: UpdateService | null = null;
 let updateScheduling: SchedulingHandle | null = null;
+
+/** 与渲染进程 shell/theme.ts 共用的唯一存储键；主进程不再维护第二份主题状态。 */
+const THEME_STORAGE_KEY = 'sparkii-theme';
+
+/**
+ * BrowserWindow 的底色要在窗口显示前就跟渲染进程一致，否则深色启动会先闪一帧浅色。
+ * 主题选择只在渲染进程的 localStorage['sparkii-theme'] 里，所以窗口先隐藏加载，
+ * 读到该键后再定底色并显示；读不到（首次启动 / 存储不可用）就保持浅色兜底。
+ */
+async function applyWindowBackground(target: BrowserWindow): Promise<void> {
+  let saved: unknown = null;
+  try {
+    saved = await target.webContents.executeJavaScript(
+      `localStorage.getItem(${JSON.stringify(THEME_STORAGE_KEY)})`,
+      true,
+    );
+  } catch {
+    saved = null;
+  }
+  const dark = saved === 'dark' || (saved === 'system' && nativeTheme.shouldUseDarkColors);
+  try {
+    target.setBackgroundColor(dark ? sparkiiDark.color.bg : sparkiiLight.color.bg);
+  } catch {
+    /* 窗口已销毁时无需再改底色 */
+  }
+}
 
 function resolveWindowIcon() {
   const candidates = [
@@ -214,7 +241,8 @@ app.whenReady().then(async () => {
     frame: false,
     title: 'Sparkii',
     autoHideMenuBar: true,
-    backgroundColor: '#F5F7FB',
+    show: false,
+    backgroundColor: sparkiiLight.color.bg,
     icon: resolveWindowIcon(),
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: join(__dirname, '../preload/index.cjs') },
   });
@@ -280,6 +308,11 @@ app.whenReady().then(async () => {
     openExternalIfWeb(url);
   });
 
-  if (devServerUrl) await win.loadURL(devServerUrl);
-  else await win.loadFile(join(__dirname, '../../dist/index.html'));
+  try {
+    if (devServerUrl) await win.loadURL(devServerUrl);
+    else await win.loadFile(join(__dirname, '../../dist/index.html'));
+    await applyWindowBackground(win);
+  } finally {
+    if (!win.isDestroyed()) win.show();
+  }
 });

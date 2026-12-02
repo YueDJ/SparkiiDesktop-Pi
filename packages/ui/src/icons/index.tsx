@@ -321,6 +321,7 @@ export function SparkiiMark(p: IconProps) {
   return (
     <svg width={width} height={height} viewBox="108 108 296 296" fill="none" aria-hidden {...rest}>
       <defs>
+        {/* 品牌标识：这组渐变是品牌资产，固定不随浅/深主题换色（图标、导出物与界面共用）。 */}
         <linearGradient id="sparkii-mark-g" x1="108" y1="108" x2="404" y2="404" gradientUnits="userSpaceOnUse">
           <stop offset="0" stopColor="#4C8DFF" />
           <stop offset="0.55" stopColor="#2563EB" />
