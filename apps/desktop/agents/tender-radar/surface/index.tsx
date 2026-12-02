@@ -23,6 +23,7 @@ import {
 } from './model.js';
 import { privacyTransition } from './privacy-session.js';
 import { createSendGuard } from './send-guard.js';
+import { adoptionPrivacy, parseSessionFlags, samePrivacy, serializeSessionFlags, sessionFlagsPath } from './session-history.js';
 import {
   ChatDetailLevelMenu,
   DEFAULT_CHAT_DETAIL_LEVEL,
@@ -91,6 +92,10 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const pendingSessionRef = useRef<Promise<string | null> | null>(null);
   const privacyEpochRef = useRef(0);
   useEffect(() => { sessionRef.current = effectiveSessionId; }, [effectiveSessionId]);
+  // 侧栏点历史时宿主把这条会话的 id 传下来；采用前先按 session-history.ts 的规则核隐私状态。
+  const incomingSessionId = props.sessionId ?? null;
+  const incomingRef = useRef<string | null>(incomingSessionId);
+  const [adoption, setAdoption] = useState<{ sessionId: string; next: PrivacyFlags; copy: string } | null>(null);
   const [items, setItems] = useState<Opportunity[]>([]);
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
   const [selected, setSelected] = useState<Opportunity | null>(null);
@@ -181,6 +186,35 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     );
   }, []);
 
+  // 会话的隐私账本：只有开/关两个标记，写在 agent data 的 privacy/ 下（与主进程的
+  // privacy/sessions/<id>.json 同级）。读/写失败一律按"没有记录"处理，绝不让它阻断对话。
+  const readSessionFlags = useCallback(async (sessionId: string): Promise<PrivacyFlags | null> => {
+    const api = sparkii();
+    if (typeof api.agentDataRead !== 'function') return null;
+    try {
+      const result = await api.agentDataRead('tender-radar', sessionFlagsPath(sessionId));
+      return result.ok ? parseSessionFlags(result.content) : null;
+    } catch { return null; }
+  }, []);
+  const writeSessionFlags = useCallback(async (sessionId: string, next: PrivacyFlags): Promise<void> => {
+    const api = sparkii();
+    if (typeof api.agentDataWrite !== 'function') return;
+    try { await api.agentDataWrite('tender-radar', sessionFlagsPath(sessionId), serializeSessionFlags(next, new Date().toISOString())); }
+    catch { /* 账本是"提个醒"用的，写不进去就下次再问 */ }
+  }, []);
+  const adoptSession = useCallback((sessionId: string) => {
+    pendingSessionRef.current = null;
+    sessionRef.current = sessionId;
+    setEffectiveSessionId(sessionId);
+    void writeSessionFlags(sessionId, privacyRef.current);
+  }, [writeSessionFlags]);
+  // 取消采用后把宿主切回原来那条会话：面板和侧栏选中的必须是同一条。
+  const restoreFrame = useCallback((sessionId: string) => {
+    const handlers = actionsRef.current;
+    if (handlers.focusSession) handlers.focusSession(sessionId);
+    else handlers.openSession(sessionId, '招标雷达');
+  }, []);
+
   const ensureSession = useCallback(async (): Promise<string | null> => {
     if (sessionRef.current) return sessionRef.current;
     if (pendingSessionRef.current) return pendingSessionRef.current;
@@ -199,13 +233,17 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
           }
           return null;
         }
-        sessionRef.current = result.sessionId; setEffectiveSessionId(result.sessionId); actionsRef.current.openSession(result.sessionId, '招标雷达');
+        sessionRef.current = result.sessionId; setEffectiveSessionId(result.sessionId);
+        // 宿主已经绑在另一条（历史）会话上时，新会话必须真的切过去，否则面板和侧栏会分叉。
+        if (incomingRef.current && incomingRef.current !== result.sessionId) restoreFrame(result.sessionId);
+        else actionsRef.current.openSession(result.sessionId, '招标雷达');
+        void writeSessionFlags(result.sessionId, privacyRef.current);
         return result.sessionId;
       } catch (reason) { setNotice(describeError(reason)); return null; }
     })();
     pendingSessionRef.current = pending;
     try { return await pending; } finally { if (pendingSessionRef.current === pending) pendingSessionRef.current = null; }
-  }, []);
+  }, [restoreFrame, writeSessionFlags]);
 
   const loadSettings = useCallback(async () => {
     const client = apiRef.current.client;
@@ -292,17 +330,47 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     } finally { loadingMoreRef.current = false; if (mounted.current) setLoadingMore(false); }
   }, [nextCursor, items.length]);
 
-  // Never adopt an incoming historical session: unknown history may contain private context.
-  // NOTE(重构): 目前是挂载即建会话 — 每进一次雷达就多一条「新会话」，并占掉一个进程池槽位。
-  // 正确的做法是「打开面板/首条消息才建」，但那要同步改 tender-radar-surface 的 10 个
-  // 隐私用例（它们断言的是 createSession 次数）。已列入本轮 UX 重设的清单，不在修 Bug 时偷改。
-  useEffect(() => { void ensureSession(); }, [ensureSession]);
+  // 侧栏点历史 → 面板就用这条会话：读它的条目、接着聊，不再 createSession。
+  // 只有确实没有可用会话（新会话 / 无历史）时才建新的。
+  // 采用前先核这条会话的隐私账本：与当前开关不同就先问（session-history.ts）。
+  useEffect(() => {
+    if (loading || !incomingSessionId) return undefined;
+    if (sessionRef.current === incomingSessionId) return undefined;
+    if (privacyChangingRef.current || privacyBlockedRef.current) return undefined;
+    let cancelled = false;
+    void (async () => {
+      const recorded = await readSessionFlags(incomingSessionId);
+      if (cancelled) return;
+      const decision = adoptionPrivacy(privacyRef.current, recorded);
+      if (decision.differs) {
+        setAdoption({ sessionId: incomingSessionId, next: decision.next, copy: decision.copy });
+        return;
+      }
+      adoptSession(incomingSessionId);
+    })();
+    return () => { cancelled = true; };
+  }, [incomingSessionId, loading, readSessionFlags, adoptSession]);
+  // 宿主把 frame 退回草稿（侧栏「新建对话」）：旧会话留在历史里可回访，面板换一条新的。
+  const previousIncomingRef = useRef<string | null>(incomingSessionId);
+  useEffect(() => {
+    incomingRef.current = incomingSessionId;
+    const previous = previousIncomingRef.current;
+    previousIncomingRef.current = incomingSessionId;
+    if (!previous || incomingSessionId) return;
+    setAdoption(null);
+    pendingSessionRef.current = null;
+    sessionRef.current = null; setEffectiveSessionId(null);
+    void ensureSession();
+  }, [incomingSessionId, ensureSession]);
+  // 只有没有传入会话时才建：有了历史会话就不再多产生一条「新会话」。
+  useEffect(() => { if (incomingSessionId) return; void ensureSession(); }, [ensureSession, incomingSessionId]);
   // Recovery after a privacy tombstone (or any other reset) leaves the panel without a
   // session; open a fresh one so the composer cannot dead-end on "正在准备对话…".
+  // 传入的历史会话在核对/确认中时不算"没有会话"，不能抢着建新的。
   useEffect(() => {
-    if (loading || effectiveSessionId || privacyBlocked || privacyChangingRef.current) return;
+    if (incomingSessionId || loading || effectiveSessionId || privacyBlocked || privacyChangingRef.current) return;
     void ensureSession();
-  }, [loading, effectiveSessionId, privacyBlocked, ensureSession]);
+  }, [incomingSessionId, loading, effectiveSessionId, privacyBlocked, ensureSession]);
 
   const selectedId = selected?.id ?? null;
   const replaceSelected = useCallback((next: Opportunity | null | ((current: Opportunity | null) => Opportunity | null)) => {
@@ -420,6 +488,17 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     if (!sessionId || typeof api.connectorLocalAction !== 'function') return;
     void api.connectorLocalAction('tender-radar', 'view.clear', {}, sessionId).catch(() => undefined);
   }, []);
+  // 切会话时把上一条的视图快照清掉：那个 session 已经离开屏幕，私有行列不能还在主进程里
+  // 等 10 分钟 TTL 过期。
+  const previousSnapshotSessionRef = useRef<string | null>(null);
+  useEffect(() => {
+    const previous = previousSnapshotSessionRef.current;
+    previousSnapshotSessionRef.current = effectiveSessionId;
+    if (!previous || previous === effectiveSessionId) return;
+    const api = platformApi();
+    if (typeof api.connectorLocalAction !== 'function') return;
+    void api.connectorLocalAction('tender-radar', 'view.clear', {}, previous).catch(() => undefined);
+  }, [effectiveSessionId]);
 
   const saveNote = async (item: Opportunity, text: string, anchor?: string, noteId?: string): Promise<void> => {
     setBusy(true); setDetailError(null);
@@ -637,13 +716,14 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       return true;
     } catch (reason) { setDetailError(describeError(reason)); return false; } finally { setBusy(false); }
   };
-  const changePrivacy = async (key: keyof PrivacyFlags, value: boolean) => {
-    if (privacyChangingRef.current || (privacyBlockedRef.current && value)) return;
+  /** 推一次开关到本地存储（prepare → commit）、必要时轮换会话；成功返回 true。 */
+  const applyPrivacyFlags = async (next: PrivacyFlags): Promise<boolean> => {
+    if (privacyChangingRef.current) return false;
+    if (privacyBlockedRef.current && (next.privateModelAllowed || next.personalContextAllowed)) return false;
     const recoverFromBlock = privacyBlockedRef.current;
     privacyChangingRef.current = true;
     privacyRevisionRef.current += 1;
     const previous = privacyRef.current;
-    const next = { ...previous, [key]: value };
     const transition = privacyTransition(previous, next, Boolean(sessionRef.current));
     setBusy(true); setDetailError(null);
     let persisted = false;
@@ -664,12 +744,11 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       }
       await storeRef.current.commitPrivacy(next, prepared.revision);
       privacyBlockedRef.current = false; setPrivacyBlocked(false);
+      // 开关跟着会话走：当前会话的账本要跟上，否则回访时会被当成"状态不同"再问一次。
+      if (sessionRef.current) void writeSessionFlags(sessionRef.current, next);
       if (transition.isolated || recoverFromBlock) await ensureSession();
       setNotice(next.privateModelAllowed || next.personalContextAllowed ? '已允许相关内容进入对话' : '已禁止相关内容进入对话');
-      if (value && !privacyHintShownRef.current) {
-        privacyHintShownRef.current = true;
-        setPrivacyHint(key === 'privateModelAllowed' ? '开启后模型可读到我的商机' : '开启后模型可读到我的补充');
-      }
+      return true;
     } catch (reason) {
       if (!persisted) {
         privacyRef.current = previous; setPrivacy(previous);
@@ -679,10 +758,44 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       const message = describeError(reason);
       setDetailError(message);
       setNotice(message);
+      return false;
     } finally {
       privacyChangingRef.current = false;
       setBusy(false);
     }
+  };
+  const changePrivacy = (key: keyof PrivacyFlags, value: boolean) => {
+    if (privacyChangingRef.current || (privacyBlockedRef.current && value)) return;
+    void (async () => {
+      if (!await applyPrivacyFlags({ ...privacyRef.current, [key]: value })) return;
+      if (value && !privacyHintShownRef.current) {
+        privacyHintShownRef.current = true;
+        setPrivacyHint(key === 'privateModelAllowed' ? '开启后模型可读到我的商机' : '开启后模型可读到我的补充');
+      }
+    })();
+  };
+  /** 用户确认采用这条历史会话：先把开关对齐到会话记录的（只会放宽），再真的切过去。 */
+  const confirmAdoption = async () => {
+    const pending = adoption;
+    if (!pending) return;
+    setAdoption(null);
+    if (!samePrivacy(privacyRef.current, pending.next)) {
+      if (!await applyPrivacyFlags(pending.next)) {
+        const current = sessionRef.current;
+        if (current) restoreFrame(current);
+        return;
+      }
+    }
+    adoptSession(pending.sessionId);
+    setNotice('已采用这条历史对话');
+  };
+  /** 取消采用：留在当前会话，并把宿主切回来，侧栏与面板不分叉。 */
+  const cancelAdoption = () => {
+    const pending = adoption;
+    setAdoption(null);
+    const current = sessionRef.current;
+    setNotice('已留在当前对话');
+    if (current && current !== pending?.sessionId) restoreFrame(current);
   };
   // Sending carries no injected context: privacy is enforced by radar.view.get and the
   // personal tools on the main side. The guard only stops sends during a privacy flip.
@@ -825,7 +938,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
             { label: '对比列表前两个商机', prompt: '/compare_tenders 对比列表前两个商机', skill: 'compare_tenders' },
             { label: '起草团队跟进话术', prompt: '/followup_draft 起草团队跟进话术', skill: 'followup_draft' },
           ]}
-          onSessionCreated={(sessionId: string) => { setEffectiveSessionId(sessionId); actionsRef.current.openSession(sessionId, '招标雷达'); }}
+          onSessionCreated={(sessionId: string) => { adoptSession(sessionId); if (incomingRef.current && incomingRef.current !== sessionId) restoreFrame(sessionId); else actionsRef.current.openSession(sessionId, '招标雷达'); }}
           renderApprovalCard={renderApprovalCard}
           onBeforeSend={beforeSend}
         />
@@ -836,6 +949,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     {notice ? <RadarToast message={notice} onClose={() => setNotice(null)} /> : null}
     <ManualDrawer open={manualOpen} onClose={() => setManualOpen(false)} onSave={saveManual} onRecognize={recognize} privateModelAllowed={privacy.privateModelAllowed} onPrivacyChange={(value) => void changePrivacy('privateModelAllowed', value)} busy={busy} />
     {modal?.kind === 'generate' ? <ConfirmModal title={modal.item.hasDetail ? '重新生成团队详评' : '生成团队详评'} confirmLabel="确认并生成" busy={busy} onClose={() => setModal(null)} onConfirm={() => void generate(modal.item)}>{modal.quota ? <div className="quota-warning">额度已用完，继续生成可能产生超额费用。</div> : null}<p>预计成本 ¥{modal.cost ?? 2} · 约 1–3 分钟 · 缓存优先</p><p className="form-hint">本次操作将消耗团队详评额度，取消不会发起请求。</p></ConfirmModal> : null}
+    {adoption ? <ConfirmModal title="采用这条历史对话" confirmLabel="采用并继续" busy={busy} onClose={cancelAdoption} onConfirm={() => void confirmAdoption()}><p>{adoption.copy}</p><p className="form-hint"><Icon name="lock" size={11} />取消会留在当前对话；已经发生过的对话不会因采用而改写。</p></ConfirmModal> : null}
     {modal?.kind === 'share' ? <ConfirmModal title="共享给团队" confirmLabel="确认共享" busy={busy} onClose={() => setModal(null)} onConfirm={() => void share(modal.item)}><p>{modal.item.title}</p><p className="form-hint"><Icon name="lock" size={11} />联系人、电话和我的补充不会共享</p></ConfirmModal> : null}
     {modal?.kind === 'export' ? <ConfirmModal title="导出简报" confirmLabel="打开导出文件" busy={false} onClose={() => setModal(null)} onConfirm={() => { if (modal.url) window.open(modal.url, '_blank', 'noopener,noreferrer'); setModal(null); }}><p>团队详评导出已就绪。</p></ConfirmModal> : null}
     {newsItem ? <ConfirmModal title={newsItem.title} confirmLabel="打开原文" busy={false} onClose={() => setNewsItem(null)} onConfirm={() => { const url = safeExternalUrl(newsItem.url); if (url) window.open(url, '_blank', 'noopener,noreferrer'); else setNotice('新闻链接无效'); setNewsItem(null); }}><p>{newsItem.summary}</p><p className="form-hint">{newsItem.source} · {formatWhen(newsItem.publishedAt)}</p></ConfirmModal> : null}
