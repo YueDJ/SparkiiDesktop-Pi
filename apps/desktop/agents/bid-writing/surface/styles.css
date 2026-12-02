@@ -25,10 +25,16 @@
   --bw-on-primary: var(--color-onPrimary);
   --bw-warn: var(--color-warn);
   --bw-warn-bg: var(--color-warnBg);
+  --bw-warn-border: var(--color-warnBorder);
+  --bw-warn-ink: var(--color-warnInk);
   --bw-ok: var(--color-ok);
   --bw-ok-bg: var(--color-okBg);
+  --bw-ok-border: var(--color-okBorder);
+  --bw-ok-ink: var(--color-okInk);
   --bw-risk: var(--color-risk);
   --bw-risk-bg: var(--color-riskBg);
+  --bw-risk-border: var(--color-riskBorder);
+  --bw-risk-ink: var(--color-riskInk);
   --bw-code-bg: var(--color-toastBg);
   --bw-code-text: var(--color-toastText);
   --bw-shadow: var(--shadow-card);
@@ -273,7 +279,25 @@
   .bw-proj-cards { grid-template-columns: minmax(0, 1fr); }
 }
 
-.bw-badge.review { background: var(--bw-warn-bg); color: var(--bw-warn); }
+/* 项目四态徽标：pill + 同色 8~14% 底 + 同色描边，文字用 ink 档。
+   四态不只靠颜色区分：文字本身写的就是「准备中 / 编制中 / 待复核 / 已导出」。 */
+.bw-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border: 1px solid var(--bw-border-strong);
+  border-radius: var(--bw-r-pill);
+  background: var(--bw-surface-3);
+  color: var(--bw-text-2);
+  font-size: var(--bw-font-xs);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+}
+.bw-badge.setup { background: var(--bw-surface-3); border-color: var(--bw-border-strong); color: var(--bw-text-2); }
+.bw-badge.drafting { background: var(--bw-primary-soft); border-color: var(--bw-primary-soft-2); color: var(--bw-accent-ink); }
+.bw-badge.review { background: var(--bw-warn-bg); border-color: var(--bw-warn-border); color: var(--bw-warn-ink); }
+.bw-badge.exported { background: var(--bw-ok-bg); border-color: var(--bw-ok-border); color: var(--bw-ok-ink); }
+.bw-badge.unreadable { background: var(--bw-risk-bg); border-color: var(--bw-risk-border); color: var(--bw-risk-ink); }
 .bw-empty { color: var(--bw-text-3); padding: 32px; text-align: center; grid-column: 1 / -1; }
 
 /* 缓存空着时的骨架行：外壳先立着，读到的真行逐行替掉它（不编数字）。 */
@@ -281,7 +305,8 @@
 .bw-skeleton-line {
   display: block;
   height: 10px;
-  border-radius: 5px;
+  /* 弧度取契约 token（条高 10px，pill 就是两端半圆），不自造 5px。 */
+  border-radius: var(--radius-pill);
   background: linear-gradient(90deg, var(--bw-border) 0%, var(--bw-border-strong) 50%, var(--bw-border) 100%);
   background-size: 200% 100%;
   animation: bw-skeleton-sweep 1.2s ease-in-out infinite;
@@ -438,8 +463,9 @@
 }
 .bw-outline-status.is-todo { color: var(--bw-meta); background: var(--bw-surface-3); }
 .bw-outline-status.is-draft { color: var(--bw-accent-ink); background: var(--bw-primary-soft); }
-.bw-outline-status.is-review { color: var(--bw-warn); background: var(--bw-warn-bg); }
-.bw-outline-status.is-final { color: var(--bw-ok); background: var(--bw-ok-bg); }
+/* 徽标/状态文字压在同色 10~14% 底上一律用 ink 档（浅色比底色深一档才能过 AA）。 */
+.bw-outline-status.is-review { color: var(--bw-warn-ink); background: var(--bw-warn-bg); }
+.bw-outline-status.is-final { color: var(--bw-ok-ink); background: var(--bw-ok-bg); }
 .bw-outline-status:focus-visible { outline: 2px solid var(--bw-accent); outline-offset: 1px; }
 
 /* 行尾操作入口：默认隐身，悬停/聚焦该行才出现；键盘 Tab 也能到。
@@ -720,7 +746,7 @@
 .bw-dirty-chip {
   margin-left: auto;
   background: var(--bw-warn-bg);
-  color: var(--bw-warn);
+  color: var(--bw-warn-ink);
   border-radius: var(--bw-r-pill);
   padding: 1px 8px;
   font-size: var(--bw-font-xs);

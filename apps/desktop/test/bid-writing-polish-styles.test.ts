@@ -173,3 +173,30 @@ describe('bid-writing 项目列表 — 表头与行列宽一致（真机 1280 �
     expect(css).toMatch(/\.bw-proj-deadline\[data-tone='overdue'\] b \{[^}]*color: var\(--bw-risk\)/);
   });
 });
+
+describe('bid-writing 项目四态徽标 — 同色底 + ink 字', () => {
+  const css = readFileSync(join(__dirname, '..', 'agents', 'bid-writing', 'surface', 'styles.css'), 'utf8');
+  const rule = (selector: string) => css.slice(css.indexOf(selector), css.indexOf('}', css.indexOf(selector)));
+
+  it('四态各有自己的令牌底色与 ink 文字（浅色压在同色底上仍过 AA）', () => {
+    expect(rule('.bw-badge.setup {')).toMatch(/color:\s*var\(--bw-text-2\)/);
+    expect(rule('.bw-badge.drafting {')).toMatch(/background:\s*var\(--bw-primary-soft\)[^}]*color:\s*var\(--bw-accent-ink\)/);
+    // 待复核曾经直接用 --bw-warn 压 10% 橙底：headless 实测 #C2410C on rgb(249,236,231) = 4.48:1，
+    // 差一点没过 AA，所以徽标文字一律取 ink 档（浅色 #A8390A / 深色同值）。
+    expect(rule('.bw-badge.review {')).toMatch(/background:\s*var\(--bw-warn-bg\)[^}]*color:\s*var\(--bw-warn-ink\)/);
+    expect(rule('.bw-badge.exported {')).toMatch(/background:\s*var\(--bw-ok-bg\)[^}]*color:\s*var\(--bw-ok-ink\)/);
+    expect(rule('.bw-badge.unreadable {')).toMatch(/background:\s*var\(--bw-risk-bg\)[^}]*color:\s*var\(--bw-risk-ink\)/);
+    // 徽标是 pill，不是方角块。
+    expect(rule('.bw-badge {')).toMatch(/border-radius:\s*var\(--bw-r-pill\)/);
+  });
+
+  it('大纲栏章节状态的告警/完成态同样用 ink 档', () => {
+    expect(css).toMatch(/\.bw-outline-status\.is-review \{ color: var\(--bw-warn-ink\)/);
+    expect(css).toMatch(/\.bw-outline-status\.is-final \{ color: var\(--bw-ok-ink\)/);
+    expect(css).toMatch(/\.bw-dirty-chip \{[^}]*color: var\(--bw-warn-ink\)/);
+  });
+
+  it('骨架条弧度走 token，不自造 5px', () => {
+    expect(rule('.bw-skeleton-line {')).toMatch(/border-radius:\s*var\(--radius-pill\)/);
+  });
+});
