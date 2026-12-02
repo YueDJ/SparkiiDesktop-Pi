@@ -445,7 +445,7 @@ export default function BidProjectListView({
       )}
       <div className="bw-toolbar" role="search">
         <input
-          className="bw-search"
+          className="bw-list-search"
           type="search"
           aria-label="搜索项目"
           placeholder="搜索项目名 / 甲方 / 项目编号"

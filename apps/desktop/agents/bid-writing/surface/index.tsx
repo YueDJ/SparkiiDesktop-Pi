@@ -2983,7 +2983,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
             <div className="bw-hint">还没有大纲。开始写作后，智能体会按标书要求制定章节大纲，并在这里实时显示。</div>
           )}
           <div className="bw-col-title bw-conv-title">资料检索</div>
-          <div className="bw-search">
+          <div className="bw-outline-search">
             <input
               value={materialQuery}
               onChange={(e) => setMaterialQuery(e.target.value)}
@@ -3001,7 +3001,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           <div className="bw-col-title bw-conv-title">
             对话记录
           </div>
-          <div className="bw-search">
+          <div className="bw-outline-search">
             <input
               value={convQuery}
               onChange={(e) => setConvQuery(e.target.value)}

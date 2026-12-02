@@ -103,6 +103,24 @@ describe('bid-writing polish — 与 DESIGN.md 的一致性', () => {
     expect(css).toMatch(/\.bw-columns\.is-outline-collapsed \{[^}]*minmax\(360px, 1fr\)/);
   });
 
+  it('大纲栏的两条检索行不借用项目列表工具条的搜索样式', () => {
+    // 同一个 `.bw-search` 既当过工具条的 <input>（flex/min-width/border/padding）
+    // 又当过大纲栏的检索行容器；在纵向 flex 里 flex-basis 变高度，
+    // 真机 2560×1440 把盒子拉到 229.5px 高（1280 也有 71px）。
+    const tsx = readFileSync(join(__dirname, '..', 'agents', 'bid-writing', 'surface', 'index.tsx'), 'utf8');
+    expect(tsx).toContain('className="bw-outline-search"');
+    expect(tsx).not.toContain('className="bw-search"');
+    expect(css).not.toMatch(/\.bw-search \{/);
+    expect(css).toMatch(/\.bw-list-search \{[^}]*flex:\s*1 1 220px/);
+    const row = css.slice(css.indexOf('.bw-outline-search {'), css.indexOf('}', css.indexOf('.bw-outline-search {')));
+    // 宽度上限就是栏宽本身，不靠 min-width 把盒子撑出栏外。
+    expect(row).toMatch(/max-width:\s*100%/);
+    expect(row).toMatch(/min-width:\s*0/);
+    expect(row).toMatch(/display:\s*flex/);
+    // 「搜索」按钮不压缩、不折行（折行会让这一行比另一行高 14px）。
+    expect(css).toMatch(/\.bw-outline-search \.bw-btn \{[^}]*flex:\s*none[^}]*white-space:\s*nowrap/);
+  });
+
   it('keeps column-plan.ts numbers identical to the CSS variables', async () => {
     const plan = await import('../agents/bid-writing/surface/column-plan.js');
     const declared = (name: string) => {
