@@ -124,10 +124,11 @@
 
 | 运行 | 结果 | 失败文件 |
 | --- | --- | --- |
-| PR #88 `46868385074` | 15 failed / 314 passed / 4 skipped | 15 个 |
+| PR #88 代码提交 `46868385074` | 15 failed / 314 passed / 4 skipped | 15 个 |
+| PR #88 最新 head `46869543236` | 15 failed / 314 passed / 4 skipped | 同一组 15 个 |
 | main `46867766666`（基线） | 15 failed / 314 passed / 4 skipped | 同一组 15 个 |
 
-对两份失败文件清单做 `comm` 比对：**main only = 0，PR only = 0**。失败集中在 Windows 路径/更新/工作区迁移类：
+对三份失败文件清单做 `comm` 比对：**main only = 0，PR only = 0**。失败集中在 Windows 路径/更新/工作区迁移类：
 `action-normalizer`、`document-access`、`memory-truth-batch`、`runtime-action-router`、`task-grant-factory`、`tender-radar-model`、`update-watchdog`、`update/{install-transaction,power-cut,service,snapshot,updater-adapter}`、`workspace-file-service.integration`、`workspace-relocation`、`agent-host/tool-registry`。
 没有主题/UI 用例新增失败；本次改到的 `bid-writing-figure` 与 `shell-theme` 在 CI 中通过。
 
