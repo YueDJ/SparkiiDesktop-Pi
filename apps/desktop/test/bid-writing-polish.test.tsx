@@ -275,7 +275,7 @@ describe('bid-writing polish — P2 交互与信息', () => {
     api.listChatSessions = vi.fn(() => new Promise((resolve) => { resolveSessions = resolve; }));
     (window as any).sparkii = api;
     renderSurface(api, null);
-    expect(screen.getByText('正在加载项目…')).toBeTruthy();
+    expect(screen.getByText('正在读取项目…')).toBeTruthy();
     expect(screen.queryByText(/还没有项目/)).toBeNull();
     await act(async () => { resolveSessions([]); });
     expect(await screen.findByText(/还没有项目/)).toBeTruthy();

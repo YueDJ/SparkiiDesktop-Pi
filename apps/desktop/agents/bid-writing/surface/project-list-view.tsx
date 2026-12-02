@@ -76,6 +76,9 @@ function writePrefs(prefs: ProjectListPrefs): void {
   }
 }
 
+/** 缓存空着时的骨架行数：只占位，不编数（目录回来后就replace成真行）。 */
+const SKELETON_ROWS = [0, 1, 2];
+
 /** 按钮上的点击不再冒泡成行点击：否则一次导出会顺手把项目打开两遍。 */
 function act(event: { stopPropagation(): void }, fn: () => void): void {
   event.stopPropagation();
@@ -385,6 +388,9 @@ export default function BidProjectListView({
     [projects],
   );
   const hasFilters = Boolean(query.trim()) || prefs.state !== 'all' || onlyPending;
+  // 缓存空着（真首次 / 被清掉）时也不能干等目录：先把外壳 + 骨架行画出来，
+  // 目录与 project.json 到了再逐行补（真机上目录那一相可能要好几秒）。
+  const showSkeleton = loading && allItems.length === 0;
   const clearFilters = (): void => {
     setQuery('');
     setOnlyPending(false);
@@ -405,7 +411,9 @@ export default function BidProjectListView({
         <div>
           <h2>我的标书项目</h2>
           <div className="bw-list-stats" data-testid="project-list-stats">
-            共 {stats.total} 个项目 · 编制中 {stats.drafting} · 7 天内截标 {stats.dueSoon}
+            {showSkeleton
+              ? '正在读取项目…'
+              : `共 ${stats.total} 个项目 · 编制中 ${stats.drafting} · 7 天内截标 ${stats.dueSoon}`}
           </div>
         </div>
         <button className="bw-btn bw-btn-primary" onClick={onNewProject}>＋ 新建项目</button>
@@ -491,12 +499,28 @@ export default function BidProjectListView({
           <button className="bw-link-btn" data-testid="project-clear-filters" onClick={clearFilters}>清除筛选</button>
         </div>
       )}
-      {prefs.view === 'list' && items.length > 0 && (
+      {prefs.view === 'list' && (items.length > 0 || showSkeleton) && (
         <div className="bw-proj-columns" aria-hidden="true">
           <span>项目与工作区</span><span>章节进度</span><span>需求响应</span><span>下一步操作</span>
         </div>
       )}
       <div className={prefs.view === 'list' ? 'bw-proj-list' : 'bw-proj-cards'} data-testid="project-list-body">
+        {showSkeleton && SKELETON_ROWS.map((_, index) => (
+          <div
+            key={`project-skeleton-${index}`}
+            className="bw-proj-item bw-proj-row bw-proj-skeleton"
+            data-testid="project-row-skeleton"
+            aria-hidden="true"
+          >
+            <div className="bw-proj-identity">
+              <span className="bw-skeleton-line bw-skeleton-line-lg" />
+              <span className="bw-skeleton-line bw-skeleton-line-sm" />
+            </div>
+            <div className="bw-proj-chapters"><span className="bw-skeleton-line" /></div>
+            <div className="bw-proj-req"><span className="bw-skeleton-line" /></div>
+            <div className="bw-proj-next"><span className="bw-skeleton-line bw-skeleton-line-sm" /></div>
+          </div>
+        ))}
         {items.map((item) => {
           if (item.unreadable) {
             return <UnreadableProjectRow key={item.id} item={item} onRetry={onRetry} />;
@@ -514,7 +538,8 @@ export default function BidProjectListView({
           );
         })}
       </div>
-      {loading && <div className="bw-empty">正在加载项目…</div>}
+      {/* 加载中的说法只留一处（页头统计那一行）+ 骨架行；两句一样的文案没意义。 */}
+      {loading && <div className="bw-empty bw-list-reading" data-testid="project-list-loading">目录与项目文件读取中，读完的项目会逐行出现</div>}
       {!loading && allItems.length === 0 && !error && <ProjectEmptyState variant="first-use" onNewProject={onNewProject} onClearFilters={clearFilters} />}
       {!loading && allItems.length > 0 && items.length === 0 && (
         <ProjectEmptyState variant="no-results" onNewProject={onNewProject} onClearFilters={clearFilters} />

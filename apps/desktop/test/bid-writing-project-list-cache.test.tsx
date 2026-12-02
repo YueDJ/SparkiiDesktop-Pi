@@ -391,6 +391,64 @@ describe('17 个项目的列表打开次数（缓存 + 按需读取）', () => {
     expect(second.totalReads()).toBe(0);
   }, 20000);
 
+  it('缓存两小时前（远过 TTL）：仍然同步画 17 行，复查只在后台', async () => {
+    // 真机反辽：TTL 一到就“又吃一次冷启动”——这里钉住它不再发生：
+    // TTL 只决定后台要不要复查，不决定能不能上屏。
+    const first = makeListApi(SEVENTEEN);
+    const view = await openList(first.api);
+    await waitFor(() => expect(Object.values(cacheSnapshot())).toHaveLength(17));
+    view.unmount();
+    ageCache(2 * 60 * 60 * 1000); // 两小时前读的：远过 120s TTL
+
+    const second = makeListApi(SEVENTEEN);
+    let openDirectory: (() => void) | null = null;
+    second.api.listChatSessions = vi.fn(() => new Promise((resolve) => {
+      openDirectory = () => resolve(SEVENTEEN.map((p, index) => ({
+        id: `s${index + 1}`, workspacePath: p.workspacePath, title: p.name, updatedAt: 10,
+      })));
+    }));
+    renderList(second.api);
+
+    // 目录一次都没回：17 行已经在屏上（不是骨架行）。
+    expect(screen.getByTestId('project-row-p17')).toBeTruthy();
+    expect(screen.getByTestId('chapter-meter-p1').getAttribute('aria-label')).toContain('定稿 3');
+    expect(screen.queryByTestId('project-row-skeleton')).toBeNull();
+    expect(second.totalReads()).toBe(0);
+
+    // 目录回来后：开始后台复查（17 project.json + 17 摘要），但行一直在屏上。
+    await act(async () => { openDirectory!(); });
+    await waitFor(() => expect(second.projectReads()).toBe(17));
+    expect(screen.getByTestId('project-row-p17')).toBeTruthy();
+    expect(screen.getByTestId('project-state-p1').textContent).toBe('待复核');
+  }, 30000);
+
+  it('缓存为空（真首次）：外壳 + 占位先出，行随后逐行补，不谎报「共 0 个项目」', async () => {
+    const fixture = makeListApi(SEVENTEEN);
+    let openDirectory: (() => void) | null = null;
+    fixture.api.listChatSessions = vi.fn(() => new Promise((resolve) => {
+      openDirectory = () => resolve(SEVENTEEN.map((p, index) => ({
+        id: `s${index + 1}`, workspacePath: p.workspacePath, title: p.name, updatedAt: 10,
+      })));
+    }));
+    renderList(fixture.api);
+
+    // 目录还没回：外壳 / 四列表头 / 骨架行 / 占位文案已经在（不等目录）。
+    expect(screen.getByTestId('project-list-body')).toBeTruthy();
+    expect(document.querySelector('.bw-proj-columns')).toBeTruthy();
+    expect(screen.getAllByTestId('project-row-skeleton').length).toBeGreaterThan(0);
+    expect(screen.getByTestId('project-list-stats').textContent).toContain('正在读取项目');
+    expect(screen.getByTestId('project-list-stats').textContent).not.toContain('共 0 个项目');
+    expect(screen.getByTestId('project-list-loading').textContent).toContain('逐行出现');
+    expect(screen.queryByTestId('project-empty-first-use')).toBeNull();
+
+    // 目录回来：骨架行退场，真行逐行补上。
+    await act(async () => { openDirectory!(); });
+    await waitFor(() => expect(screen.getByTestId('project-row-p17')).toBeTruthy());
+    expect(screen.queryByTestId('project-row-skeleton')).toBeNull();
+    expect(screen.queryByTestId('project-list-loading')).toBeNull();
+    expect(screen.getByTestId('project-list-stats').textContent).toContain('共 17 个项目');
+  }, 30000);
+
   it('重新挂载时壳层把会话 updatedAt 抬到 Date.now()：也不重读（30s 节流）', async () => {
     const first = makeListApi(SEVENTEEN);
     const view = await openList(first.api);

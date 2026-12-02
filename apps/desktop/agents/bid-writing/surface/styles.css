@@ -273,6 +273,26 @@
 .bw-badge.review { background: var(--bw-warn-bg); color: var(--bw-warn); }
 .bw-empty { color: var(--bw-text-3); padding: 32px; text-align: center; grid-column: 1 / -1; }
 
+/* 缓存空着时的骨架行：外壳先立着，读到的真行逐行替掉它（不编数字）。 */
+.bw-proj-skeleton { pointer-events: none; opacity: .55; }
+.bw-skeleton-line {
+  display: block;
+  height: 10px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, var(--bw-border) 0%, var(--bw-border-strong) 50%, var(--bw-border) 100%);
+  background-size: 200% 100%;
+  animation: bw-skeleton-sweep 1.2s ease-in-out infinite;
+}
+.bw-skeleton-line-lg { height: 14px; width: 62%; margin-bottom: 8px; }
+.bw-skeleton-line-sm { height: 9px; width: 38%; }
+@keyframes bw-skeleton-sweep {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bw-skeleton-line { animation: none; }
+}
+
 /* 状态栏三态：例行提示 / 成功 / 失败，颜色即语义。 */
 .bw-status { color: var(--bw-text-2); font-size: var(--bw-font-sm); margin-top: 8px; }
 .bw-status-ok { color: var(--bw-ok); }
