@@ -439,3 +439,42 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
 .permission-mode-select-trigger svg { flex: none; }
 .permission-mode-select-trigger[aria-expanded='true'] { background: var(--color-primaryBg); color: var(--color-primaryInk); }
 .permission-mode-select-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 白屏兜底：surface 或整棵 App 渲染失败时的一屏提示。
+   颜色 / 圆角 / 间距全部走 token，浅色与深色都跟随主题，不新增写死色值。 */
+.ui-surface-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-md);
+  margin: var(--spacing-sm);
+  padding: var(--spacing-sm) var(--spacing-md);
+  border: 1px solid var(--color-riskBorder);
+  border-radius: var(--radius-control);
+  background: var(--color-riskBg);
+  color: var(--color-risk);
+}
+.ui-surface-error-text { min-width: 0; }
+.ui-surface-error-title { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.ui-surface-error-hint { margin-top: 2px; font-size: var(--font-size-sm); color: var(--color-textSecondary); }
+.ui-root-error {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  padding: var(--spacing-lg);
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+.ui-error-card {
+  width: 100%;
+  max-width: 520px;
+  padding: var(--spacing-lg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+}
+.ui-error-title { margin: 0 0 var(--spacing-xs); font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.ui-error-detail { margin: 0 0 var(--spacing-sm); color: var(--color-textSecondary); font-size: var(--font-size-sm); }
+.ui-error-diagnostic { overflow-wrap: anywhere; font-family: var(--font-mono); }
+.ui-error-actions { display: flex; flex-wrap: wrap; gap: var(--spacing-sm); margin-top: var(--spacing-md); }

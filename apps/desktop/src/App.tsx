@@ -12,6 +12,8 @@ import { ApprovalInboxProvider, useApprovalInbox } from './trust/ApprovalInbox.j
 import { PermissionModeProvider } from './trust/PermissionModeSelect.js';
 import { HomeView } from './platform/HomeView.js';
 import { useAgentSurface } from './platform/surface-registry.js';
+import { SurfaceBoundary } from './shell/error-boundary.js';
+import { currentThemeName, diag } from './platform/surface-diagnostics.js';
 import {
   bindSession,
   clearCurrentSession,
@@ -167,38 +169,52 @@ function AgentFrame(props: {
   sessionId: string | null;
   mode: 'live' | 'history';
   buildActions: (agentId: string, session: AgentSession) => AgentSurfaceActions;
+  onSurfaceError?: (message: string, agentId: string) => void;
   title?: string;
 }) {
   const { agent, active, draft, sessionId, mode, buildActions, title } = props;
   const session = useAgentSession(agent.id, sessionId, mode);
   const { Surface } = useAgentSurface(agent.id);
+  // 表面只在 active 时挂载：这一对日志就是「切智能体」的挂载/卸载时间线。
+  // 带主题快照，白屏发生时能直接判断是不是刚切过外观。
+  useEffect(() => {
+    if (!active) return undefined;
+    diag('surface-activate', { agentId: agent.id, sessionId, theme: currentThemeName(), surfaceType: agent.surfaceType });
+    return () => diag('surface-deactivate', { agentId: agent.id, sessionId });
+  }, [active, agent.id, agent.surfaceType, sessionId]);
   if (!Surface) return null;
   return (
     <div style={{ display: active ? 'block' : 'none', height: active ? '100%' : 'auto' }}>
       {active && (
-        <PermissionModeProvider api={window.sparkii} agentId={agent.id} sessionId={sessionId}>
-          {session.error && (
-            <div
-              className="ui-session-load-error"
-              role="alert"
-              data-testid="session-load-error"
-              style={{ display: 'flex', alignItems: 'center', gap: 12, margin: '0 0 8px', padding: '6px 10px', border: '1px solid var(--color-riskBorder)', borderRadius: 'var(--radius-control)', color: 'var(--color-risk)', background: 'var(--color-riskBg)' }}
-            >
-              <span>会话读取失败：{session.error}</span>
-              <button type="button" className="ui-btn ui-btn--sm" onClick={() => session.retry?.()}>重试</button>
-            </div>
-          )}
-          <Surface
-            agent={agent}
-            sessionId={sessionId}
-            mode={mode}
-            session={session}
-            actions={buildActions(agent.id, session)}
-            title={title}
-            draft={draft}
-            active
-          />
-        </PermissionModeProvider>
+        <SurfaceBoundary
+          agentId={agent.id}
+          resetKey={sessionId ?? 'draft'}
+          onError={props.onSurfaceError}
+        >
+          <PermissionModeProvider api={window.sparkii} agentId={agent.id} sessionId={sessionId}>
+            {session.error && (
+              <div
+                className="ui-session-load-error"
+                role="alert"
+                data-testid="session-load-error"
+                style={{ display: 'flex', alignItems: 'center', gap: 12, margin: '0 0 8px', padding: '6px 10px', border: '1px solid var(--color-riskBorder)', borderRadius: 'var(--radius-control)', color: 'var(--color-risk)', background: 'var(--color-riskBg)' }}
+              >
+                <span>会话读取失败：{session.error}</span>
+                <button type="button" className="ui-btn ui-btn--sm" onClick={() => session.retry?.()}>重试</button>
+              </div>
+            )}
+            <Surface
+              agent={agent}
+              sessionId={sessionId}
+              mode={mode}
+              session={session}
+              actions={buildActions(agent.id, session)}
+              title={title}
+              draft={draft}
+              active
+            />
+          </PermissionModeProvider>
+        </SurfaceBoundary>
       )}
     </div>
   );
@@ -220,6 +236,11 @@ function AppShell() {
   const [agents, setAgents] = useState<ShellAgent[]>([]);
   // 目录读取失败要单独可重试，不能和“本机身份”串成一条链，更不能伪装成“没有安装智能体”。
   const [agentsError, setAgentsError] = useState<string | null>(null);
+  // surface 抛错时写进错误中心：白屏的现场证据必须能在「通知」里回看，而不是只在 console。
+  const reportSurfaceError = useCallback((message: string, agentId: string) => {
+    const name = agents.find((agent) => agent.id === agentId)?.name ?? agentId;
+    reportError(message, { source: name });
+  }, [agents, reportError]);
   const [sessions, setSessions] = useState<Record<string, ShellSession[]>>({});
   // 会话目录是否已首次返回：首页靠它区分「加载中」与「确实没有会话」。
   const [sessionsLoaded, setSessionsLoaded] = useState(false);
@@ -861,6 +882,7 @@ function AppShell() {
         sessionId={sid}
         mode={mine?.mode ?? 'live'}
         buildActions={buildActions}
+        onSurfaceError={reportSurfaceError}
         title={sid ? (sessions[a.id] ?? []).find((s) => s.id === sid)?.name : undefined}
       />
     );

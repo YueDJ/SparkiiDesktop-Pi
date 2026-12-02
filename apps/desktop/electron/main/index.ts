@@ -219,6 +219,36 @@ app.whenReady().then(async () => {
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: join(__dirname, '../preload/index.cjs') },
   });
   registerIpc(rt, () => (win && !win.isDestroyed() ? win : null), logger);
+  /**
+   * 白屏诊断：渲染进程 / GPU 崩溃、preload 失败、主文档加载失败都必须落到主进程日志。
+   * 窗口只剩主题底色时，React 抛错由 renderer 的 `[sparkii:diag]` 行定位；
+   * 渲染进程直接没了则只有这里能留下 reason 与 exitCode，两者不能混为一谈。
+   */
+  const surface = win.webContents;
+  surface.on('render-process-gone', (_event, details) => {
+    void logger.log({ level: 'error', msg: 'renderer process gone', ctx: { reason: details.reason, exitCode: details.exitCode } });
+  });
+  surface.on('preload-error', (_event, preloadPath, error) => {
+    void logger.log({ level: 'error', msg: 'renderer preload failed', ctx: { preloadPath, error: error.message } });
+  });
+  surface.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    void logger.log({ level: 'error', msg: 'renderer page load failed', ctx: { errorCode, errorDescription, validatedURL, isMainFrame } });
+  });
+  surface.on('unresponsive', () => {
+    void logger.log({ level: 'warn', msg: 'renderer unresponsive', ctx: {} });
+  });
+  surface.on('responsive', () => {
+    void logger.log({ level: 'info', msg: 'renderer responsive again', ctx: {} });
+  });
+  // GPU / utility 子进程重启也要留痕：canvas/pdf 预览把 GPU 打挂时，窗口同样会空白。
+  app.on('child-process-gone', (_event, details) => {
+    if (details.type === 'Utility' && details.reason === 'clean-exit') return;
+    void logger.log({
+      level: details.reason === 'clean-exit' ? 'info' : 'error',
+      msg: 'child process gone',
+      ctx: { processType: details.type, reason: details.reason, exitCode: details.exitCode, serviceName: details.serviceName },
+    });
+  });
   // isUpdating 时该钩子直接放行（不 preventDefault、不二次 quit），避免与更新关机协议抢退出（§7.7 步骤 1）。
   installDocumentParseQuitHook(app, undefined, () => isUpdating.value);
   app.on('before-quit', () => {
