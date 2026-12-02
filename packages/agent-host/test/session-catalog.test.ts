@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { listPiSessions, readPiSessionEntries, readPiSessionMessages } from "../src/session-catalog.js";
+import { listPiSessions, readPiSessionEntries, readPiSessionMessages, resetSessionCatalogStats, sessionCatalogStats } from "../src/session-catalog.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -119,5 +119,43 @@ describe("session-catalog", () => {
 
     expect(await first).toEqual([]);
     expect(await second).toEqual([]);
+  });
+
+  it("parses a 20-file directory once and serves repeats from the fingerprint cache", async () => {
+    resetSessionCatalogStats();
+    const dir = mkdtempSync(join(tmpdir(), "sparkii-cat-20-"));
+    const files: string[] = [];
+    for (let index = 0; index < 20; index += 1) {
+      const file = join(dir, `s${index}.jsonl`);
+      files.push(file);
+      writeFileSync(
+        file,
+        [
+          JSON.stringify({ type: "session", version: 3, id: `s${index}`, timestamp: "2026-08-26T00:00:00.000Z", cwd: dir }),
+          JSON.stringify({ type: "message", id: "m1", parentId: null, timestamp: "2026-08-26T00:00:01.000Z", message: { role: "user", content: `hi ${index}` } }),
+        ].join("\n"),
+        "utf8",
+      );
+    }
+
+    const first = await listPiSessions(dir);
+    expect(first).toHaveLength(20);
+    expect(sessionCatalogStats.parses).toBe(1);
+
+    const started = Date.now();
+    const second = await listPiSessions(dir);
+    const elapsed = Date.now() - started;
+
+    expect(second).toHaveLength(20);
+    // 同一目录二次调用：不再解析任何 JSONL，只剩 readdir + stat 指纹。
+    expect(sessionCatalogStats.parses).toBe(1);
+    expect(sessionCatalogStats.cacheHits).toBe(1);
+    expect(elapsed).toBeLessThan(300);
+
+    // 改一份文件（内容长度变了）就必须重新解析，并拿到新内容。
+    writeFileSync(files[0], `${JSON.stringify({ type: "session", version: 3, id: "s0", timestamp: "2026-08-26T00:00:00.000Z", cwd: dir })}\n${JSON.stringify({ type: "message", id: "m1", parentId: null, timestamp: "2026-08-26T00:00:01.000Z", message: { role: "user", content: "hi 0" } })}\n${JSON.stringify({ type: "message", id: "m2", parentId: "m1", timestamp: "2026-08-26T00:00:02.000Z", message: { role: "user", content: "changed" } })}\n`, "utf8");
+    const third = await listPiSessions(dir);
+    expect(sessionCatalogStats.parses).toBe(2);
+    expect(third.find((session) => session.id === "s0")?.messageCount).toBe(2);
   });
 });

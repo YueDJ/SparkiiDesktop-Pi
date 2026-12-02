@@ -27,6 +27,36 @@ interface CatalogCacheEntry {
 
 const catalogCache = new Map<string, CatalogCacheEntry>();
 
+/**
+ * Cheap, per-process counters for the directory cache. They exist so a
+ * regression can be pinned by a test ("the second call must not re-parse") and
+ * so the session-list performance report has numbers instead of guesses.
+ */
+export interface SessionCatalogStats {
+  /** listPiSessions invocations. */
+  scans: number;
+  /** Full JSONL directory parses (SessionManager.listAll). */
+  parses: number;
+  /** Scans served from the fingerprint cache. */
+  cacheHits: number;
+  /** Scans that joined an in-flight parse of the same directory. */
+  coalesced: number;
+}
+
+export const sessionCatalogStats: SessionCatalogStats = {
+  scans: 0,
+  parses: 0,
+  cacheHits: 0,
+  coalesced: 0,
+};
+
+export function resetSessionCatalogStats(): void {
+  sessionCatalogStats.scans = 0;
+  sessionCatalogStats.parses = 0;
+  sessionCatalogStats.cacheHits = 0;
+  sessionCatalogStats.coalesced = 0;
+}
+
 async function catalogFingerprint(sessionDir: string): Promise<string | null> {
   try {
     const names = (await readdir(sessionDir)).filter((name) => name.endsWith(".jsonl")).sort();
@@ -50,11 +80,18 @@ function cloneSummaries(sessions: PiSessionSummary[]): PiSessionSummary[] {
 
 export async function listPiSessions(sessionDir: string): Promise<PiSessionSummary[]> {
   const dir = resolve(sessionDir);
+  sessionCatalogStats.scans += 1;
   const fingerprint = await catalogFingerprint(dir);
   if (fingerprint === null) return [];
   const cached = catalogCache.get(dir);
-  if (cached?.fingerprint === fingerprint && !cached.pending) return cloneSummaries(cached.sessions);
-  if (cached?.pending?.fingerprint === fingerprint) return cloneSummaries(await cached.pending.promise);
+  if (cached?.fingerprint === fingerprint && !cached.pending) {
+    sessionCatalogStats.cacheHits += 1;
+    return cloneSummaries(cached.sessions);
+  }
+  if (cached?.pending?.fingerprint === fingerprint) {
+    sessionCatalogStats.coalesced += 1;
+    return cloneSummaries(await cached.pending.promise);
+  }
 
   const promise = SessionManager.listAll(sessionDir).then((sessions: SessionInfo[]) => sessions.map((session) => ({
     id: session.id,
@@ -71,6 +108,7 @@ export async function listPiSessions(sessionDir: string): Promise<PiSessionSumma
     sessions: cached?.sessions ?? [],
     pending: { fingerprint, promise },
   });
+  sessionCatalogStats.parses += 1;
   try {
     const sessions = await promise;
     if (catalogCache.get(dir)?.pending?.promise === promise) {
