@@ -11,7 +11,9 @@ import { ErrorCenterPanel, useErrors } from './ErrorCenter.js';
 import { TextField } from '../primitives/TextField.js';
 import { UserIcon, ShieldIcon, ChevronRightIcon, SearchIcon, CloseIcon, MinimizeIcon, MaximizeIcon, WindowRestoreIcon, BellIcon, SparkiiMark } from '../icons/index.js';
 
-export type PlatformScreen = 'home' | 'approvals' | 'audit' | 'settings';
+export type PlatformScreen = 'home' | 'approvals' | 'settings';
+/** 主题三档：与宿主 `apps/desktop/src/shell/theme.ts` 的 ThemeChoice 值域一致。 */
+export type ShellThemeChoice = 'light' | 'dark' | 'system';
 export type ScreenId = PlatformScreen | string;
 export type AgentStatus = 'running' | 'idle' | 'queued';
 
@@ -61,10 +63,15 @@ export interface ShellProps {
   userRole?: string;
   /** 只读的 SparkiiRAG 部署配置状态；渲染进程永远拿不到 Key 原文。 */
   knowledge?: { baseUrl?: string; hasApiKey: boolean };
-  /** 打开设置页并落到指定分组（外观 / 知识库）；缺省回落到系统设置首页。 */
+  /** 打开设置页并落到指定分组（外观 / 知识库 / 审计）；缺省回落到设置首页。 */
   onOpenSettings?(pane?: string): void;
-  /** 账号抽屉里的审计导出；缺省时跳到审计页。 */
-  onExportAudit?(): void;
+  /**
+   * 账号抽屉「外观」三段控件的当前选择。真源在宿主（App），这里只负责显示；
+   * 缺省按浅色高亮，保证不传也能渲染。
+   */
+  themeChoice?: ShellThemeChoice;
+  /** 抽屉里点了三档中的一档：立即生效，不关抽屉、不导航。 */
+  onThemeChange?(choice: ShellThemeChoice): void;
   /**
    * 外部请求聚焦左栏会话搜索（首页「查看全部」）。每条自增信号触发一次打开 + 聚焦，
    * 首页因此不用另造第二个会话管理页面。
@@ -116,9 +123,15 @@ const MAX_AGENTS = 4;
 const TITLES: Partial<Record<ScreenId, string>> = {
   home: '工作台',
   approvals: '审批中心',
-  audit: '审计',
-  settings: '系统设置',
+  settings: '设置',
 };
+
+/** 抽屉「外观」的三档：控件反映的是选择，不是当前实际生效的浅 / 深。 */
+const THEME_CHOICES: ReadonlyArray<{ value: ShellThemeChoice; label: string }> = [
+  { value: 'light', label: '浅色' },
+  { value: 'dark', label: '深色' },
+  { value: 'system', label: '跟随系统' },
+];
 
 type DrawerKind = 'queue' | 'account' | 'errors' | null;
 
@@ -127,7 +140,7 @@ function isRunningStatus(status: string | undefined): boolean {
 }
 
 export function Shell(props: ShellProps) {
-  const { active, agents, sessions, pendingApprovals, statusText = '', runtimePool, documentParse = EMPTY_DOCUMENT_PARSE, userName = 'admin', userRole = '审核员', knowledge, onNavigate, onNewSession, onOpenSession, children } = props;
+  const { active, agents, sessions, pendingApprovals, statusText = '', runtimePool, documentParse = EMPTY_DOCUMENT_PARSE, userName = 'admin', userRole = '审核员', knowledge, themeChoice = 'light', onNavigate, onNewSession, onOpenSession, children } = props;
   const { unreadCount, toast, dismissToast } = useErrors();
   const [drawer, setDrawer] = useState<DrawerKind>(null);
   const [renaming, setRenaming] = useState<{ agentId: string; sessionId: string } | null>(null);
@@ -210,8 +223,10 @@ export function Shell(props: ShellProps) {
   const paletteEntries = useMemo<PaletteEntry[]>(() => {
     const list: PaletteEntry[] = [
       { key: 'cmd-approvals', kind: 'command', label: '打开审批中心', hint: '命令', run: () => onNavigate('approvals') },
-      { key: 'cmd-audit', kind: 'command', label: '打开审计记录', hint: '命令', run: () => onNavigate('audit') },
-      { key: 'cmd-settings', kind: 'command', label: '打开系统设置', hint: '命令', run: () => onNavigate('settings') },
+      // 审计只在「设置 → 记录与更新 → 审计」有一个家：命令面板直接落到那个 pane，
+      // 宿主没接线时才退回设置首页。
+      { key: 'cmd-audit', kind: 'command', label: '打开审计记录', hint: '命令', run: () => (props.onOpenSettings ? props.onOpenSettings('audit') : onNavigate('settings')) },
+      { key: 'cmd-settings', kind: 'command', label: '打开设置', hint: '命令', run: () => onNavigate('settings') },
     ];
     for (const agent of agents) {
       list.push({
@@ -237,7 +252,7 @@ export function Shell(props: ShellProps) {
       }
     }
     return list;
-  }, [agents, sessions, onNavigate, onOpenSession]);
+  }, [agents, sessions, onNavigate, onOpenSession, props.onOpenSettings]);
 
   const paletteNeedle = paletteQuery.trim().toLowerCase();
   const paletteMatches = paletteNeedle
@@ -529,18 +544,28 @@ export function Shell(props: ShellProps) {
 
           <section className="ui-account-section" aria-label="应用设置">
             <div className="ui-account-label">应用设置</div>
-            <button
-              type="button"
-              className="ui-account-action"
-              onClick={() => {
-                closeDrawer();
-                if (props.onOpenSettings) props.onOpenSettings('appearance');
-                else onNavigate('settings');
-              }}
-            >
-              <span><span className="ui-account-action-name">外观与显示</span><span className="ui-account-action-sub">浅色 / 深色 / 跟随系统</span></span>
-              <ChevronRightIcon />
-            </button>
+            {/*
+              外观是控件，不是入口：外形（三档控件、没有 ›）必须等于行为（点了就地生效）。
+              不关抽屉、不导航 —— 改完就想看到结果，跳页只会让人改完再退回来。
+            */}
+            <div className="ui-account-theme">
+              <span className="ui-account-theme-label">外观</span>
+              <div className="ui-account-seg" role="radiogroup" aria-label="外观">
+                {THEME_CHOICES.map((choice) => (
+                  <button
+                    key={choice.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={themeChoice === choice.value}
+                    className={`ui-account-seg-btn${themeChoice === choice.value ? ' is-on' : ''}`}
+                    onClick={() => props.onThemeChange?.(choice.value)}
+                  >
+                    {choice.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {/* 设置只有一个门：门上的名字就是页面的名字。导出审计记录只在 设置 → 审计。 */}
             <button
               type="button"
               className="ui-account-action"
@@ -550,19 +575,7 @@ export function Shell(props: ShellProps) {
                 else onNavigate('settings');
               }}
             >
-              <span><span className="ui-account-action-name">系统设置</span><span className="ui-account-action-sub">模型 · 隐私 · 运行</span></span>
-              <ChevronRightIcon />
-            </button>
-            <button
-              type="button"
-              className="ui-account-action"
-              onClick={() => {
-                closeDrawer();
-                if (props.onExportAudit) props.onExportAudit();
-                else onNavigate('audit');
-              }}
-            >
-              <span><span className="ui-account-action-name">导出审计记录</span><span className="ui-account-action-sub">JSONL · 本机审计库</span></span>
+              <span><span className="ui-account-action-name">设置</span><span className="ui-account-action-sub">模型 · 知识库 · 审计 · 关于</span></span>
               <ChevronRightIcon />
             </button>
           </section>
@@ -573,7 +586,8 @@ export function Shell(props: ShellProps) {
         </div>
       </Drawer>
 
-      <Drawer open={drawer === 'errors'} title="报错中心" onClose={closeDrawer}>
+      {/* 铃铛叫「通知」，面板标题也必须是「通知」：条目仍按错误呈现，等有非错误通知再分类。 */}
+      <Drawer open={drawer === 'errors'} title="通知" onClose={closeDrawer}>
         <ErrorCenterPanel />
       </Drawer>
 

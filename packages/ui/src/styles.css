@@ -586,6 +586,30 @@ button { font: inherit; color: inherit; }
 .ui-account-action:hover { background: var(--color-controlBg); }
 .ui-account-action-name { display: block; }
 .ui-account-action-sub { display: block; margin-top: 2px; color: var(--color-textMuted); font-size: var(--font-size-xs); }
+/* 抽屉「外观」：一行标签 + 三段控件。行高与 .ui-account-action 对齐，360px 抽屉内不换行。 */
+.ui-account-theme {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-sm); min-width: 0;
+  min-height: 46px; padding: var(--spacing-xs) var(--spacing-xs) var(--spacing-xs) var(--spacing-sm);
+  border: 1px solid var(--color-border); border-radius: var(--radius-card); background: var(--color-surface);
+}
+.ui-account-theme-label { flex: 1 1 auto; min-width: 0; color: var(--color-text); font-size: var(--font-size-md); }
+.ui-account-seg {
+  display: flex; flex: none; gap: 2px; padding: 2px;
+  border: 1px solid var(--color-borderStrong); border-radius: var(--radius-control);
+  background: var(--color-surfaceMuted);
+}
+/* 三档必须容纳「跟随系统」四个字：不换行、不截断，靠 white-space 与不缩的 flex 保证。 */
+.ui-account-seg-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 26px; padding: 0 8px; border: 0; border-radius: var(--radius-control);
+  background: transparent; color: var(--color-textSecondary);
+  font-family: inherit; font-size: var(--font-size-xs); white-space: nowrap; cursor: pointer;
+}
+.ui-account-seg-btn:hover { color: var(--color-text); }
+.ui-account-seg-btn:focus-visible { outline: 2px solid var(--color-controlFocusRing); outline-offset: 1px; }
+.ui-account-seg-btn.is-on {
+  background: var(--color-controlBg); color: var(--color-text); font-weight: var(--font-weight-semibold);
+}
 .ui-account-note { margin: 0; color: var(--color-textMuted); font-size: var(--font-size-xs); line-height: 1.5; }
 
 /* 1024 宽度下账号抽屉从顶栏下方展开，窗口控制区仍然可点。 */

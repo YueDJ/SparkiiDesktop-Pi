@@ -182,9 +182,12 @@ describe('Shell', () => {
     expect(screen.getByText('未配置 API Key')).toBeTruthy();
     expect(screen.queryByText('本机 · 已加密')).toBeNull();
     expect(screen.queryByRole('button', { name: '修改密码' })).toBeNull();
-    expect(screen.getByRole('button', { name: /导出审计记录/ })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /外观与显示/ })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /系统设置/ })).toBeTruthy();
+    // 抽屉只剩一行「设置」门；外观是控件，不是导航行。
+    expect(screen.getByRole('button', { name: /^设置/ })).toBeTruthy();
+    expect(screen.getByRole('radiogroup', { name: '外观' })).toBeTruthy();
+    expect(screen.queryByText('外观与显示')).toBeNull();
+    expect(screen.queryByText('系统设置')).toBeNull();
+    expect(screen.queryByText('导出审计记录')).toBeNull();
     expect(dialog.querySelector('.ui-kv')).toBeNull();
   });
 

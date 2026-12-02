@@ -35,7 +35,9 @@ describe('ErrorCenter through Shell', () => {
   it('shows an empty error drawer without a unread kicker', () => {
     renderShell();
     fireEvent.click(screen.getByRole('button', { name: /通知/ }));
-    expect(screen.getByRole('dialog', { name: '报错中心' })).toBeTruthy();
+    // 铃铛入口叫「通知」，面板标题也必须是「通知」，不再叫「报错中心」。
+    expect(screen.getByRole('dialog', { name: '通知' })).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: '报错中心' })).toBeNull();
     expect(screen.getByRole('heading', { name: '暂无报错记录' })).toBeTruthy();
     expect(screen.queryByText(/条未读/)).toBeNull();
   });

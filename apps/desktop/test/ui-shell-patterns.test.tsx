@@ -118,7 +118,7 @@ describe('ui shell patterns', () => {
 
   it('account drawer shows real identity, knowledge configuration and app settings', () => {
     const onOpenSettings = vi.fn();
-    const onExportAudit = vi.fn();
+    const onThemeChange = vi.fn();
     render(
       <Shell
         active="contract"
@@ -132,7 +132,8 @@ describe('ui shell patterns', () => {
         onNavigate={vi.fn()}
         onNewSession={vi.fn()}
         onOpenSettings={onOpenSettings}
-        onExportAudit={onExportAudit}
+        themeChoice="dark"
+        onThemeChange={onThemeChange}
       />,
     );
     fireEvent.click(screen.getByRole('button', { name: '账号' }));
@@ -154,20 +155,50 @@ describe('ui shell patterns', () => {
     expect(screen.getByText('已配置 API Key')).toBeTruthy();
     expect(screen.getByText(/rag\.company\.example/)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: /外观与显示/ }));
-    expect(onOpenSettings).toHaveBeenLastCalledWith('appearance');
-    fireEvent.click(screen.getByRole('button', { name: '账号' }));
+    // 应用设置只剩一行「设置」门：旧的三行（外观与显示 / 系统设置 / 导出审计记录）全部消失。
+    const settingsRow = within(dialog).getByRole('button', { name: /^设置/ });
+    for (const gone of ['外观与显示', '系统设置', '导出审计记录']) {
+      expect(within(dialog).queryByText(gone)).toBeNull();
+    }
 
-    fireEvent.click(screen.getByRole('button', { name: /系统设置/ }));
+    // 外观是控件：三档都在，当前档高亮，点了就地生效且不导航、不关抽屉。
+    const group = within(dialog).getByRole('radiogroup', { name: '外观' });
+    const radios = within(group).getAllByRole('radio');
+    expect(radios.map((r) => r.textContent)).toEqual(['浅色', '深色', '跟随系统']);
+    expect(within(group).getByRole('radio', { name: '深色' }).getAttribute('aria-checked')).toBe('true');
+    expect(within(group).getByRole('radio', { name: '浅色' }).getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(within(group).getByRole('radio', { name: '跟随系统' }));
+    expect(onThemeChange).toHaveBeenCalledWith('system');
+    expect(onOpenSettings).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: '账号' })).toBeTruthy();
+
+    fireEvent.click(settingsRow);
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
     expect(onOpenSettings).toHaveBeenLastCalledWith();
+    expect(screen.queryByRole('dialog', { name: '账号' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '账号' }));
 
     fireEvent.click(screen.getByRole('button', { name: /管理知识库配置/ }));
     expect(onOpenSettings).toHaveBeenLastCalledWith('knowledge');
-    fireEvent.click(screen.getByRole('button', { name: '账号' }));
+  });
 
-    fireEvent.click(screen.getByRole('button', { name: /导出审计记录/ }));
-    expect(onExportAudit).toHaveBeenCalledTimes(1);
+  it('drawer appearance keeps light as the default checked choice when no theme is wired', () => {
+    render(
+      <Shell
+        active="contract"
+        agents={[{ id: 'contract', name: '合同审核', status: 'running' }]}
+        sessions={{ contract: [] }}
+        pendingApprovals={0}
+        onNavigate={vi.fn()}
+        onNewSession={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '账号' }));
+    const group = screen.getByRole('radiogroup', { name: '外观' });
+    expect(within(group).getByRole('radio', { name: '浅色' }).getAttribute('aria-checked')).toBe('true');
+    // 没接 onThemeChange 也不能炸：三档仍然是可聚焦的按钮。
+    fireEvent.click(within(group).getByRole('radio', { name: '深色' }));
+    expect(screen.getByRole('dialog', { name: '账号' })).toBeTruthy();
   });
 
   it('account drawer reports an unconfigured knowledge connection without inventing a login', () => {
@@ -349,10 +380,47 @@ describe('ui shell patterns', () => {
     );
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     const palette = screen.getByRole('dialog', { name: '命令面板' });
-    expect(within(palette).getByText('打开系统设置')).toBeTruthy();
+    expect(within(palette).getByText('打开设置')).toBeTruthy();
     expect(within(palette).getByText('会话#1')).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('dialog', { name: '命令面板' })).toBeNull();
+  });
+
+  it('palette 「打开审计记录」opens settings on the audit pane instead of a top-level screen', () => {
+    const onOpenSettings = vi.fn();
+    const onNavigate = vi.fn();
+    render(
+      <Shell
+        active="contract"
+        agents={[{ id: 'contract', name: '合同审核', status: 'running' }]}
+        sessions={{ contract: [] }}
+        pendingApprovals={0}
+        onNavigate={onNavigate}
+        onNewSession={vi.fn()}
+        onOpenSettings={onOpenSettings}
+      />,
+    );
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    fireEvent.click(within(screen.getByRole('dialog', { name: '命令面板' })).getByText('打开审计记录'));
+    expect(onOpenSettings).toHaveBeenCalledWith('audit');
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it('palette falls back to the settings screen when the host does not wire onOpenSettings', () => {
+    const onNavigate = vi.fn();
+    render(
+      <Shell
+        active="contract"
+        agents={[{ id: 'contract', name: '合同审核', status: 'running' }]}
+        sessions={{ contract: [] }}
+        pendingApprovals={0}
+        onNavigate={onNavigate}
+        onNewSession={vi.fn()}
+      />,
+    );
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    fireEvent.click(within(screen.getByRole('dialog', { name: '命令面板' })).getByText('打开审计记录'));
+    expect(onNavigate).toHaveBeenCalledWith('settings');
   });
 
   it('palette width and height stay inside a 1024px window', () => {
