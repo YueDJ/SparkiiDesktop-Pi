@@ -6,8 +6,15 @@
 
 .home-workspace {
   display: grid;
+  /* 三行 = 页头 / 第一视觉层级 / 智能体 + 最近会话；最后一行动态吃满剩余高度。 */
+  grid-template-rows: auto auto minmax(0, 1fr);
   gap: var(--spacing-md);
-  max-width: 1180px;
+  /* 页面跟着窗口长。旧账是 max-width: 1180px：窗口最大化后整页钉在左上，1920 屏
+     右侧白 460px、下方白 373px，看起来像“没铺满”。可读性上限只落在正文文字块上
+     （.home-continue-copy），不再限制整页。 */
+  width: 100%;
+  min-width: 0;
+  min-height: 100%;
   color: var(--color-text);
 }
 
@@ -210,7 +217,8 @@
   align-items: center;
   gap: var(--spacing-md);
 }
-.home-continue-copy { min-width: 0; display: grid; gap: 6px; }
+/* 整页不限宽之后，长中文标题靠行宽上限保持可读；上限只加在文字块上，卡片本身仍铺满。 */
+.home-continue-copy { min-width: 0; display: grid; gap: 6px; max-width: 72ch; }
 .home-continue-title {
   margin: 0;
   font-size: var(--font-size-2xl);
@@ -262,11 +270,13 @@
   display: grid;
   grid-template-columns: minmax(0, 1.28fr) minmax(300px, 1fr);
   gap: var(--spacing-md);
-  align-items: start;
+  align-items: stretch;
+  min-height: 0;
 }
-/* 宽窗也只用两列：真实智能体名（「合同审核智能体」）放不进三列卡里的 74px。 */
-.home-platform-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--spacing-xs); }
-.home-chat-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--spacing-xs); }
+/* 卡片按可用宽度长：大屏不是把两块卡片拉成 700px 的空条，而是多长出一列。
+   最小值取真实智能体名（「合同审核智能体」）放得下的宽度；1180 以下仍回到单列。 */
+.home-platform-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(248px, 1fr)); gap: var(--spacing-xs); }
+.home-chat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(248px, 1fr)); gap: var(--spacing-xs); }
 .home-tile {
   position: relative;
   display: grid;
@@ -363,8 +373,10 @@
   cursor: pointer;
 }
 
-/* 最近会话：跨智能体恢复索引，每行必须显示归属智能体 */
-.home-recent-list { display: grid; }
+/* 最近会话：跨智能体恢复索引，每行必须显示归属智能体。
+   卡片本身吃满剩余高度，行多了在卡片内部滚，不再把整页撑高。 */
+.home-recent { grid-template-rows: auto minmax(0, 1fr); }
+.home-recent-list { display: grid; align-content: start; min-height: 0; overflow-y: auto; }
 .home-recent-row {
   display: grid;
   grid-template-columns: 28px minmax(0, 1fr) auto;
