@@ -96,6 +96,12 @@ function makeApi(opts: { project?: ProjectFile | null; sessions?: unknown[]; fil
       return { ok: true, op: 'list', path, entries: [...new Set([...defaults, ...stored])] };
     }),
     workspaceMkdir: vi.fn().mockResolvedValue({ ok: true, op: 'mkdir', path: '' }),
+    workspaceDelete: vi.fn(async ({ path }: { path: string }) => {
+      for (const key of [...store.keys()]) {
+        if (key === path || key.startsWith(`${path}/`) || key === `${path}#bytes`) store.delete(key);
+      }
+      return { ok: true, op: 'delete', path };
+    }),
     setChatTitle: vi.fn().mockResolvedValue({ ok: true }),
     listRagDatasets: vi.fn().mockResolvedValue({ ok: true, datasets: [] }),
     setSessionKnowledge: vi.fn().mockResolvedValue({ ok: true }),
@@ -1361,5 +1367,93 @@ describe('bid-writing 窄窗（≤1024px）单栏 + 抽屉', () => {
     // 有名字的会话：名字不携带时间 → 时间列照旧保留。
     const named = rows.find((row) => nameOf(row) === '投标函措辞') as HTMLElement;
     expect(named.querySelector('.bw-conv-time')?.textContent).toBe('9 分钟前');
+  });
+});
+
+/**
+ * 招标雷达 → 标书写作的一键导入：空会话 + 工作区里的交接单 → 准备阶段立项卡。
+ * Owner 拍板：导入后不自动开写，用户点「确认信息，开始写作」才发首条 prompt。
+ */
+describe('bid-writing 招标雷达交接单导入', () => {
+  const WORKSPACE = 'C:/docs/Sparkii/workspaces/bid-writing/radar-1';
+  const DIR = '.sparkii-attachments/context-11111111-2222-3333-4444-555555555555';
+  const TITLE = '某园区直饮水设备采购';
+
+  function handoffFiles(): Record<string, string> {
+    const handoff = {
+      sparkiiHandoff: 1,
+      createdAt: 1700000000000,
+      promptContext: {
+        targetTenderId: 'team-1',
+        tender: {
+          id: 'team-1',
+          title: TITLE,
+          buyer: '某园区管委会',
+          region: '浙江杭州',
+          category: '设备采购',
+          budget: 1200000,
+          deadline: '2026-12-31 09:30:00',
+          summary: '采购直饮水设备一批，含三年维保。',
+          version: 2,
+          sources: [{ url: 'https://example.test/tender/team-1' }],
+        },
+      },
+      files: [{ name: '招标公告.txt', path: `${WORKSPACE}/${DIR}/招标公告.txt` }],
+    };
+    return {
+      [`${DIR}/handoff.json`]: JSON.stringify(handoff),
+      // makeApi 的 workspaceReadBytes 约定：`<path>#bytes` 是 base64 原件。
+      [`${DIR}/招标公告.txt#bytes`]: Buffer.from('招标文件正文：技术方案占 40 分。', 'utf8').toString('base64'),
+    };
+  }
+
+  function sessionWithWorkspace(): AgentSession {
+    return { entries: [], streaming: false, meta: { workspacePath: WORKSPACE } };
+  }
+
+  it('imports the handoff into a prefilled setup card without sending any prompt', async () => {
+    const api = makeApi({ sessions: [], project: null, files: handoffFiles() });
+    (window as any).sparkii = api;
+    renderSurface(api, 's1', sessionWithWorkspace());
+
+    expect(await screen.findByText(/准备阶段 · 尚未开始写作/)).toBeTruthy();
+    // 立项卡三个字段已按商机预填，项目名来自公告标题。
+    expect((screen.getByLabelText('甲方') as HTMLInputElement).value).toBe('某园区管委会');
+    expect((screen.getByLabelText('截止日期') as HTMLInputElement).value).toBe('2026-12-31');
+    expect((screen.getByLabelText('项目编号') as HTMLInputElement).value).toBe('team-1');
+    // 资料清单里能看到导入的招标公告与来源说明。
+    const materials = document.querySelector('.bw-mat-list')?.textContent ?? '';
+    expect(materials).toContain('招标公告.txt');
+    expect(materials).toContain('来源-招标雷达.md');
+    // 交接单已消化：project.json 是 setup，目录被删，标题落库。
+    const written = JSON.parse(api.workspaceWrite.mock.calls.find((c: any[]) => c[0].path === 'project.json')![0].content);
+    expect(written.name).toBe(TITLE);
+    expect(written.status).toBe('setup');
+    expect(api.setChatTitle).toHaveBeenCalledWith('s1', TITLE, 'agent');
+    expect(api.workspaceDelete).toHaveBeenCalledWith({ sessionId: 's1', path: DIR });
+    // 导入不等于开写：一条 prompt 都没发。
+    expect(api.promptSession).not.toHaveBeenCalled();
+    expect(screen.getByText(new RegExp(`已从招标雷达导入：${TITLE}`))).toBeTruthy();
+  });
+
+  it('confirmed setup dispatches the first prompt with the imported project name', async () => {
+    const api = makeApi({ sessions: [], project: null, files: handoffFiles() });
+    (window as any).sparkii = api;
+    renderSurface(api, 's1', sessionWithWorkspace());
+    await screen.findByText(/准备阶段 · 尚未开始写作/);
+    await act(async () => { fireEvent.click(screen.getByText(/确认信息，开始写作/)); });
+    await waitFor(() => {
+      expect(api.promptSession).toHaveBeenCalledTimes(1);
+      expect(api.promptSession.mock.calls[0][1]).toContain(TITLE);
+    });
+  });
+
+  it('an empty session with no handoff still lands on the project list', async () => {
+    const api = makeApi({ sessions: [], project: null });
+    (window as any).sparkii = api;
+    renderSurface(api, 's1', sessionWithWorkspace());
+    expect(await screen.findByText('我的标书项目')).toBeTruthy();
+    expect(api.promptSession).not.toHaveBeenCalled();
+    expect(api.workspaceWrite.mock.calls.some((c: any[]) => c[0].path === 'project.json')).toBe(false);
   });
 });

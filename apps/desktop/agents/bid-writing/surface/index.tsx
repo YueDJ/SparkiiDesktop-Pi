@@ -25,6 +25,7 @@ import { threeWayMerge } from './block-merge.js';
 import { loadIndex as loadVersionIndex, restoreFile, restoreVersion, snapshot, type VersionMeta } from './version-store.js';
 import { describeSaveOutcome, SNAPSHOT_RETRY_HINT, type SnapshotAttempt } from './save-outcome.js';
 import { createSessionLoadGuard, runExclusiveSessionLoad } from './session-load.js';
+import { importTenderHandoff, readTenderHandoff } from './tender-handoff.js';
 import { buildIndex, loadIndex as loadMaterialIndex, loadMaterialDocs, retrieve } from './project-index.js';
 import { arrayBufferToBase64, importMaterialFiles, isTextFileName } from './material-import.js';
 import { extractSourceChips, sourceChip, type ContextBlock } from './context-lines.js';
@@ -622,6 +623,11 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const [statusTone, setStatusTone] = useState<StatusTone>('info');
   // S4 (P1-11)：会话加载代际票据——切会话就换代，过期请求的 setState 全部丢弃。
   const sessionLoadGuardRef = useRef(createSessionLoadGuard());
+  // 招标雷达交接单：同一会话只尝试导一次（导入成功后靠下面这次重载进入准备阶段，
+  // 第二次加载已能读到 project.json，不会再落进这个分支）。
+  const handoffImportedRef = useRef<Set<string>>(new Set());
+  // 交接单导入成功后的“再走一次加载”：加一触发同一个加载 effect。
+  const [handoffReload, setHandoffReload] = useState(0);
   // S1 (P1-17)：快照失败但正文已保存时，留着可重试的那一份归档内容。
   const [snapshotRetry, setSnapshotRetry] = useState<{
     sessionId: string;
@@ -1305,7 +1311,35 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       });
       if (outcome.status === 'stale') return;
       if (outcome.status === 'missing') {
-        // 空会话（没有 project.json）：清空后回到项目列表，不装成"上一个项目"。
+        // 空会话（没有 project.json）：先看有没有招标雷达交接单（同目录 handoff.json）。
+        // 有就当场落成 setup 项目，再重走一次加载路径自然进入准备阶段。
+        const workspacePath = session.meta.workspacePath;
+        if (workspacePath && mode !== 'history' && !handoffImportedRef.current.has(sessionId)) {
+          handoffImportedRef.current.add(sessionId);
+          setStatus('正在从招标雷达导入商机…');
+          try {
+            const found = await readTenderHandoff({ api: api(), workspacePath }, sessionId);
+            if (!isCurrent()) return;
+            if (found) {
+              const imported = await importTenderHandoff({
+                api: api(), sessionId, workspacePath, dir: found.dir, handoff: found.handoff,
+              });
+              if (!isCurrent()) return;
+              const count = imported.saved.length;
+              notify(`已从招标雷达导入：${imported.project.name}（附件 ${count} 个）；确认信息后点「开始写作」`);
+              setHandoffReload((value) => value + 1);
+              return;
+            }
+          } catch (reason) {
+            if (!isCurrent()) return;
+            // 导入失败：不写 project.json、不删交接单，下次进来可重试。
+            notify(`招标商机导入失败：${reason instanceof Error ? reason.message : String(reason)}`, 'error');
+            setView('list');
+            return;
+          }
+          setStatus('');
+        }
+        // 没有交接单（或历史视图）：清空后回到项目列表，不装成“上一个项目”。
         setView('list');
         return;
       }
@@ -1348,7 +1382,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         });
       }
     })();
-  }, [sessionId, refreshFullChapters, refreshRequirements, markChapterDirty, notify]);
+  }, [sessionId, refreshFullChapters, refreshRequirements, markChapterDirty, notify, mode, session.meta.workspacePath, handoffReload]);
 
   // 切会话（对话记录 / 侧栏）时，未保存的编辑不能让用户以为“保存了”：
   // 这段已并入会话加载 effect——它必须在清空残影之后、加载新项目之前处理脏编辑，

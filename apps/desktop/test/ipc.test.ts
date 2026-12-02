@@ -2031,6 +2031,18 @@ describe('ipc provider handlers', () => {
     const stagedRoots = await readdir(join(workspacePath, '.sparkii-attachments'));
     expect(stagedRoots).toHaveLength(1);
     expect(new Uint8Array(await readFile(join(workspacePath, '.sparkii-attachments', stagedRoots[0], 'tender.pdf')))).toEqual(new Uint8Array([1, 2, 3]));
+    // 交接单：口径是主进程核实后的版本（不是渲染层自带的那一份）。
+    const handoffRaw = await readFile(join(workspacePath, '.sparkii-attachments', stagedRoots[0], 'handoff.json'), 'utf8');
+    const handoff = JSON.parse(handoffRaw);
+    expect(handoff.sparkiiHandoff).toBe(1);
+    expect(handoff.promptContext).toEqual({
+      targetTenderId: 'team-1', tender: { id: 'team-1', privacy: 'team', title: '团队商机' },
+    });
+    expect(handoffRaw).not.toContain('伪造标题');
+    expect(handoff.files).toEqual([{
+      name: 'tender.pdf',
+      path: join(workspacePath, '.sparkii-attachments', stagedRoots[0], 'tender.pdf'),
+    }]);
     await handlers.get('sparkii:promptSession')!(null, 'bid-context-session', '请读取附件', undefined, [], { allowDegradedKnowledge: true });
     const prompt = sent.find((command) => command.type === 'prompt');
     expect(prompt.message).toContain('团队商机');

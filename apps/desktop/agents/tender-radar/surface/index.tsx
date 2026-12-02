@@ -824,21 +824,20 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     if (isPrivate(item)) return;
     const api = platformApi();
     const open = (api as OpenAgentApi).openAgentWithContext;
-    if (typeof api.connectorValidateTarget !== 'function' || typeof open !== 'function') { setNotice('创建投标项目暂不可用'); return; }
+    if (typeof api.connectorValidateTarget !== 'function' || typeof open !== 'function') { setNotice('导入到标书写作暂不可用'); return; }
+    setBusy(true);
     try {
       const checked = await api.connectorValidateTarget(SERVICE, item.id, 'button');
       if (!checked.ok) { setNotice(describeError(checked.error ?? '目标校验失败')); return; }
+      // 不再自带一份 promptContext：主进程会用平台核实过的商机元信息重建交接单
+      // （handoff.json），在这里拼一份只会是另一份可能过期的“假数据”。
       const result = await open('bid-writing', {
-        promptContext: {
-          tenderId: item.id, title: item.title, tenderVersion: item.version,
-          buyer: item.buyer, region: item.region, category: item.category,
-          budget: item.budget, deadline: item.deadline, summary: item.summary,
-          sources: item.sources, attachments: teamAttachments(item),
-        },
         externalTarget: { service: SERVICE, targetTenderId: item.id, action: 'button' },
       }, []);
-      if (!result.ok) setNotice(result.error ?? '创建投标项目暂不可用');
+      if (!result.ok) setNotice(result.error ?? '导入到标书写作暂不可用');
+      else setNotice(`已导入到标书写作：${item.title}，确认信息后开始写作`);
     } catch (reason) { setNotice(describeError(reason)); }
+    finally { setBusy(false); }
   };
   const deleteLocalContact = async (ownerId: string) => {
     setBusy(true); setDetailError(null);

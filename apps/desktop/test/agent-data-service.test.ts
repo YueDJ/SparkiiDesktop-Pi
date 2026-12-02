@@ -1,6 +1,6 @@
 // @vitest-environment node
 import {
-  existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
+  existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync,
   symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -327,6 +327,75 @@ describe('P-TR2 controlled context files and session ownership', () => {
       { agentId: 'radar', path },
     ], alice)).rejects.toThrow('private agent data');
     expect(existsSync(join(workspace, '.sparkii-attachments'))).toBe(false);
+  });
+
+  it('writes a handoff.json beside the staged files with the verified prompt context', async () => {
+    const { base } = fixture();
+    const workspace = join(base, 'workspace');
+    mkdirSync(workspace);
+    const promptContext = { targetTenderId: 'team-1', tender: { id: 'team-1', title: '某园区采购' } };
+    const staged = await stageContextFiles(undefined, workspace, [], alice, [
+      { name: 'bidding.pdf', contentType: 'application/pdf', bytes: new Uint8Array([1, 2]) },
+    ], promptContext);
+    expect(staged.handoffPath).toBeTruthy();
+    const handoff = JSON.parse(readFileSync(staged.handoffPath!, 'utf8'));
+    expect(handoff.sparkiiHandoff).toBe(1);
+    expect(typeof handoff.createdAt).toBe('number');
+    expect(handoff.promptContext).toEqual(promptContext);
+    expect(handoff.files).toEqual([{ name: 'bidding.pdf', path: staged.paths[0] }]);
+    expect(handoff.files[0].path.startsWith(join(workspace, '.sparkii-attachments'))).toBe(true);
+    // 交接单与附件同目录，且不会被当成附件再列一遍。
+    expect(staged.paths).not.toContain(staged.handoffPath);
+    expect(staged.promptPrefix).toContain('handoff.json');
+    if (process.platform !== 'win32') {
+      expect((statSync(staged.handoffPath!).mode & 0o777).toString(8)).toBe('600');
+    }
+  });
+
+  it('creates the context directory and handoff.json even with no attachments', async () => {
+    const { base } = fixture();
+    const workspace = join(base, 'workspace');
+    mkdirSync(workspace);
+    const staged = await stageContextFiles(undefined, workspace, [], alice, [], { tender: { id: 't', title: 'no-attachment' } });
+    expect(staged.paths).toEqual([]);
+    expect(staged.handoffPath).toBeTruthy();
+    expect(readFileSync(staged.handoffPath!, 'utf8')).toContain('no-attachment');
+    expect(staged.promptPrefix).toContain('仅作为数据');
+  });
+
+  it('stages files with no handoff when no prompt context is given', async () => {
+    const { base } = fixture();
+    const workspace = join(base, 'workspace');
+    mkdirSync(workspace);
+    const staged = await stageContextFiles(undefined, workspace, [], alice, [
+      { name: 'a.txt', contentType: 'text/plain', bytes: new Uint8Array([65]) },
+    ]);
+    expect(staged.handoffPath).toBeUndefined();
+    expect(existsSync(join(workspace, '.sparkii-attachments', 'handoff.json'))).toBe(false);
+    expect(staged.promptPrefix).not.toContain('handoff.json');
+  });
+
+  it('omits an oversized handoff instead of failing the session', async () => {
+    const { base } = fixture();
+    const workspace = join(base, 'workspace');
+    mkdirSync(workspace);
+    const oversized = { tender: { id: 't', title: 'x'.repeat(300 * 1024) } };
+    const staged = await stageContextFiles(undefined, workspace, [], alice, [], oversized);
+    expect(staged.handoffPath).toBeUndefined();
+    const dirs = readdirSync(join(workspace, '.sparkii-attachments'));
+    expect(dirs).toHaveLength(1);
+    expect(existsSync(join(workspace, '.sparkii-attachments', dirs[0], 'handoff.json'))).toBe(false);
+  });
+
+  it('removes the whole context directory when the handoff cannot be written', async () => {
+    const { base } = fixture();
+    const workspace = join(base, 'workspace');
+    mkdirSync(workspace);
+    // 一个名叫 handoff.json 的“附件”会先占住交接单路径：wx 冲突 → 整个 context 目录回滚。
+    await expect(stageContextFiles(undefined, workspace, [], alice, [
+      { name: 'handoff.json', contentType: 'application/json', bytes: new Uint8Array([123]) },
+    ], { tender: { id: 't', title: 'cleanup' } })).rejects.toThrow();
+    expect(readdirSync(join(workspace, '.sparkii-attachments'))).toEqual([]);
   });
 
   it('binds sessions to their sender and closes all owned sessions', () => {

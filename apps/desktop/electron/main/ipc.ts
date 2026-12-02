@@ -2221,13 +2221,17 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     externalFiles: readonly ContextFileBytes[] = [],
   ): Promise<void> {
     const contextPrefix = promptContextPrefix(context.promptContext);
-    if (!context.files?.length && !externalFiles.length) {
+    // 交接单（handoff.json）只在真有 promptContext 或外部文件时才落盘：无附件时
+    // 仍建目录 + 交接单，下游 agent 才有东西可接。
+    if (!context.files?.length && !externalFiles.length && context.promptContext === undefined) {
       if (contextPrefix) pendingContextPrefixes.set(sessionId, contextPrefix);
       return;
     }
     const principal = rt.agentDataSessions?.currentDesktop(rt.subject.userId);
-    if (!principal) throw new Error('trusted desktop principal is unavailable');
-    const staged = await stageContextFiles(rt.agentData, workspacePath ?? '', context.files, principal, externalFiles);
+    if (context.files?.length && !principal) throw new Error('trusted desktop principal is unavailable');
+    const staged = await stageContextFiles(
+      rt.agentData, workspacePath ?? '', context.files, principal, externalFiles, context.promptContext,
+    );
     const prefix = [contextPrefix, staged.promptPrefix].filter(Boolean).join('\n\n');
     if (prefix) pendingContextPrefixes.set(sessionId, prefix);
   }

@@ -623,18 +623,20 @@ describe('Tender Radar surface', () => {
     expect(deleteSealed).toHaveBeenCalledTimes(2);
     expect(await store.readContact(saved.id)).toEqual({});
   });
-  it('validates the immutable team target before opening bid writing', async () => {
+  it('validates the immutable team target before importing into bid writing', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
     const sparkii = mockWindow();
     renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
-    fireEvent.click(screen.getByRole('button', { name: '创建投标项目' }));
+    fireEvent.click(screen.getByRole('button', { name: '导入到标书写作' }));
     await waitFor(() => expect(sparkii.connectorValidateTarget).toHaveBeenCalledWith('tender-radar', 'demo-tender-001', 'button'));
-    await waitFor(() => expect(sparkii.openAgentWithContext).toHaveBeenCalledWith('bid-writing', expect.objectContaining({
-      promptContext: expect.objectContaining({ tenderId: 'demo-tender-001', title: '[演示] 某园区直饮水设备采购' }),
+    // 只传 externalTarget：主进程会用平台核实过的商机元信息重建 promptContext
+    // （并写成交接单），渲染层不再拼一份可能过期的“假数据”。
+    await waitFor(() => expect(sparkii.openAgentWithContext).toHaveBeenCalledWith('bid-writing', {
       externalTarget: { service: 'tender-radar', targetTenderId: 'demo-tender-001', action: 'button' },
-    }), []));
+    }, []));
+    await screen.findByText('已导入到标书写作：[演示] 某园区直饮水设备采购，确认信息后开始写作');
   });
   it('does not create a bid session when target validation fails', async () => {
     const transport = new TenderRadarMockTransport();
@@ -643,7 +645,7 @@ describe('Tender Radar surface', () => {
     sparkii.connectorValidateTarget.mockResolvedValueOnce({ ok: false, error: { message: '目标不是团队商机' } });
     renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
-    fireEvent.click(screen.getByRole('button', { name: '创建投标项目' }));
+    fireEvent.click(screen.getByRole('button', { name: '导入到标书写作' }));
     await screen.findByText('目标不是团队商机');
     expect(sparkii.openAgentWithContext).not.toHaveBeenCalled();
   });
