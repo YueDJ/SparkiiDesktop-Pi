@@ -596,7 +596,7 @@ button { font: inherit; color: inherit; }
 .ui-account-seg {
   display: flex; flex: none; gap: 2px; padding: 2px;
   border: 1px solid var(--color-borderStrong); border-radius: var(--radius-control);
-  background: var(--color-surfaceMuted);
+  background: var(--color-surface);
 }
 /* 三档必须容纳「跟随系统」四个字：不换行、不截断，靠 white-space 与不缩的 flex 保证。 */
 .ui-account-seg-btn {
@@ -608,7 +608,9 @@ button { font: inherit; color: inherit; }
 .ui-account-seg-btn:hover { color: var(--color-text); }
 .ui-account-seg-btn:focus-visible { outline: 2px solid var(--color-controlFocusRing); outline-offset: 1px; }
 .ui-account-seg-btn.is-on {
-  background: var(--color-controlBg); color: var(--color-text); font-weight: var(--font-weight-semibold);
+  background: var(--color-surfaceMuted); color: var(--color-text); font-weight: var(--font-weight-semibold);
+  /* 浅色下两档灰白相差很小，用一层描边把选中态坐实（不新增 token）。 */
+  box-shadow: inset 0 0 0 1px var(--color-border);
 }
 .ui-account-note { margin: 0; color: var(--color-textMuted); font-size: var(--font-size-xs); line-height: 1.5; }
 
