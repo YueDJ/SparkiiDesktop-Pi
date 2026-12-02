@@ -22,7 +22,9 @@
         "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\account-drawer-1280x800-light.png",
         "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\settings-1280x800-light.png",
         "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\palette-1280x800-light.png",
-        "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\surfaces-1280x800-light.png"
+        "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\surfaces-1280x800-light.png",
+        "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\toast-1280x800-light.png",
+        "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\tooltip-1280x800-light.png"
       ],
       "measurements": {
         "home": {
@@ -353,7 +355,7 @@
             },
             ".bw-proj-path": {
               "selector": ".bw-proj-path",
-              "text": "C:\\Users\\YDJ\\Documents\\Sparkii\\workspaces\\bid-writing\\open-heron-96m复制路径",
+              "text": "C:\\Users\\YDJ\\Documents\\Sparkii\\workspaces\\bid-writing\\glad-willow-zp2复制路径",
               "width": 200,
               "height": 18,
               "scrollWidth": 200,
@@ -649,7 +651,7 @@
             },
             ".bw-proj-path": {
               "selector": ".bw-proj-path",
-              "text": "C:\\Users\\YDJ\\Documents\\Sparkii\\workspaces\\bid-writing\\open-heron-96m复制路径",
+              "text": "C:\\Users\\YDJ\\Documents\\Sparkii\\workspaces\\bid-writing\\glad-willow-zp2复制路径",
               "width": 200,
               "height": 18,
               "scrollWidth": 200,
@@ -1371,8 +1373,8 @@
           },
           "themeClass": "",
           "document": {
-            "scrollWidth": 1270,
-            "clientWidth": 1270,
+            "scrollWidth": 1280,
+            "clientWidth": 1280,
             "overflowX": false
           },
           "boxes": {
@@ -1394,13 +1396,13 @@
             },
             "[data-probe=\"tooltip\"]": {
               "selector": "[data-probe=\"tooltip\"]",
-              "text": "更新",
+              "text": "↑",
               "width": 24,
               "height": 24,
               "scrollWidth": 89,
               "clientWidth": 22,
               "overflowX": true,
-              "lines": 2,
+              "lines": 1,
               "whiteSpace": "normal",
               "fontSize": "11.5px",
               "color": "#a8390a",
@@ -1501,25 +1503,53 @@
           "toast": {
             "background": "rgb(22, 24, 28)",
             "color": "rgb(255, 255, 255)",
+            "borderTopWidth": "0px",
             "borderTopColor": "rgb(255, 255, 255)",
+            "borderRightWidth": "0px",
+            "borderRightColor": "rgb(255, 255, 255)",
+            "borderBottomWidth": "0px",
+            "borderBottomColor": "rgb(255, 255, 255)",
+            "borderLeftWidth": "0px",
+            "borderLeftColor": "rgb(255, 255, 255)",
             "boxShadow": "rgba(16, 18, 23, 0.18) 0px 18px 48px 0px"
           },
           "tooltipText": {
             "background": "rgb(22, 24, 28)",
             "color": "rgb(255, 255, 255)",
+            "borderTopWidth": "0px",
             "borderTopColor": "rgb(255, 255, 255)",
+            "borderRightWidth": "0px",
+            "borderRightColor": "rgb(255, 255, 255)",
+            "borderBottomWidth": "0px",
+            "borderBottomColor": "rgb(255, 255, 255)",
+            "borderLeftWidth": "0px",
+            "borderLeftColor": "rgb(255, 255, 255)",
             "boxShadow": "rgba(16, 18, 23, 0.18) 0px 18px 48px 0px"
           },
           "tooltipArrow": {
             "background": "rgb(22, 24, 28)",
             "color": "rgb(168, 57, 10)",
+            "borderTopWidth": "0px",
             "borderTopColor": "rgb(168, 57, 10)",
+            "borderRightWidth": "0px",
+            "borderRightColor": "rgb(168, 57, 10)",
+            "borderBottomWidth": "0px",
+            "borderBottomColor": "rgb(168, 57, 10)",
+            "borderLeftWidth": "0px",
+            "borderLeftColor": "rgb(168, 57, 10)",
             "boxShadow": "none"
           },
           "menu": {
             "background": "rgb(255, 255, 255)",
             "color": "rgb(20, 22, 26)",
+            "borderTopWidth": "1px",
             "borderTopColor": "rgba(0, 0, 0, 0.14)",
+            "borderRightWidth": "1px",
+            "borderRightColor": "rgba(0, 0, 0, 0.14)",
+            "borderBottomWidth": "1px",
+            "borderBottomColor": "rgba(0, 0, 0, 0.14)",
+            "borderLeftWidth": "1px",
+            "borderLeftColor": "rgba(0, 0, 0, 0.14)",
             "boxShadow": "rgba(16, 18, 23, 0.18) 0px 18px 48px 0px"
           },
           "shellBackground": "rgb(242, 243, 245)"
@@ -1539,7 +1569,9 @@
         "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\account-drawer-1280x800-dark.png",
         "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\settings-1280x800-dark.png",
         "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\palette-1280x800-dark.png",
-        "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\surfaces-1280x800-dark.png"
+        "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\surfaces-1280x800-dark.png",
+        "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\toast-1280x800-dark.png",
+        "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\tooltip-1280x800-dark.png"
       ],
       "measurements": {
         "home": {
@@ -1870,7 +1902,7 @@
             },
             ".bw-proj-path": {
               "selector": ".bw-proj-path",
-              "text": "C:\\Users\\YDJ\\Documents\\Sparkii\\workspaces\\bid-writing\\open-heron-96m复制路径",
+              "text": "C:\\Users\\YDJ\\Documents\\Sparkii\\workspaces\\bid-writing\\glad-willow-zp2复制路径",
               "width": 200,
               "height": 18,
               "scrollWidth": 200,
@@ -2166,7 +2198,7 @@
             },
             ".bw-proj-path": {
               "selector": ".bw-proj-path",
-              "text": "C:\\Users\\YDJ\\Documents\\Sparkii\\workspaces\\bid-writing\\open-heron-96m复制路径",
+              "text": "C:\\Users\\YDJ\\Documents\\Sparkii\\workspaces\\bid-writing\\glad-willow-zp2复制路径",
               "width": 200,
               "height": 18,
               "scrollWidth": 200,
@@ -2888,16 +2920,16 @@
           },
           "themeClass": "dark",
           "document": {
-            "scrollWidth": 1270,
-            "clientWidth": 1270,
+            "scrollWidth": 1280,
+            "clientWidth": 1280,
             "overflowX": false
           },
           "boxes": {
             "[data-probe=\"toast\"]": {
               "selector": "[data-probe=\"toast\"]",
               "text": "已复制工作区路径",
-              "width": 128,
-              "height": 34,
+              "width": 130,
+              "height": 36,
               "scrollWidth": 128,
               "clientWidth": 128,
               "overflowX": false,
@@ -2911,13 +2943,13 @@
             },
             "[data-probe=\"tooltip\"]": {
               "selector": "[data-probe=\"tooltip\"]",
-              "text": "更新",
+              "text": "↑",
               "width": 24,
               "height": 24,
-              "scrollWidth": 89,
+              "scrollWidth": 91,
               "clientWidth": 22,
               "overflowX": true,
-              "lines": 2,
+              "lines": 1,
               "whiteSpace": "normal",
               "fontSize": "11.5px",
               "color": "#d9a05b",
@@ -3018,25 +3050,53 @@
           "toast": {
             "background": "rgb(33, 34, 38)",
             "color": "rgb(237, 239, 242)",
-            "borderTopColor": "rgb(237, 239, 242)",
+            "borderTopWidth": "1px",
+            "borderTopColor": "rgba(255, 255, 255, 0.12)",
+            "borderRightWidth": "1px",
+            "borderRightColor": "rgba(255, 255, 255, 0.12)",
+            "borderBottomWidth": "1px",
+            "borderBottomColor": "rgba(255, 255, 255, 0.12)",
+            "borderLeftWidth": "1px",
+            "borderLeftColor": "rgba(255, 255, 255, 0.12)",
             "boxShadow": "rgba(0, 0, 0, 0.62) 0px 18px 48px 0px"
           },
           "tooltipText": {
             "background": "rgb(33, 34, 38)",
             "color": "rgb(237, 239, 242)",
-            "borderTopColor": "rgb(237, 239, 242)",
+            "borderTopWidth": "1px",
+            "borderTopColor": "rgba(255, 255, 255, 0.12)",
+            "borderRightWidth": "1px",
+            "borderRightColor": "rgba(255, 255, 255, 0.12)",
+            "borderBottomWidth": "1px",
+            "borderBottomColor": "rgba(255, 255, 255, 0.12)",
+            "borderLeftWidth": "1px",
+            "borderLeftColor": "rgba(255, 255, 255, 0.12)",
             "boxShadow": "rgba(0, 0, 0, 0.62) 0px 18px 48px 0px"
           },
           "tooltipArrow": {
             "background": "rgb(33, 34, 38)",
             "color": "rgb(217, 160, 91)",
-            "borderTopColor": "rgb(217, 160, 91)",
+            "borderTopWidth": "1px",
+            "borderTopColor": "rgba(0, 0, 0, 0)",
+            "borderRightWidth": "1px",
+            "borderRightColor": "rgba(255, 255, 255, 0.12)",
+            "borderBottomWidth": "1px",
+            "borderBottomColor": "rgba(255, 255, 255, 0.12)",
+            "borderLeftWidth": "1px",
+            "borderLeftColor": "rgba(0, 0, 0, 0)",
             "boxShadow": "none"
           },
           "menu": {
             "background": "rgb(18, 19, 22)",
             "color": "rgb(237, 239, 242)",
+            "borderTopWidth": "1px",
             "borderTopColor": "rgba(255, 255, 255, 0.12)",
+            "borderRightWidth": "1px",
+            "borderRightColor": "rgba(255, 255, 255, 0.12)",
+            "borderBottomWidth": "1px",
+            "borderBottomColor": "rgba(255, 255, 255, 0.12)",
+            "borderLeftWidth": "1px",
+            "borderLeftColor": "rgba(255, 255, 255, 0.12)",
             "boxShadow": "rgba(0, 0, 0, 0.62) 0px 18px 48px 0px"
           },
           "shellBackground": "rgb(9, 9, 10)"
@@ -3056,7 +3116,9 @@
         "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\account-drawer-1024x768-light.png",
         "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\settings-1024x768-light.png",
         "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\palette-1024x768-light.png",
-        "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\surfaces-1024x768-light.png"
+        "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\surfaces-1024x768-light.png",
+        "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\toast-1024x768-light.png",
+        "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\tooltip-1024x768-light.png"
       ],
       "measurements": {
         "home": {
@@ -3387,7 +3449,7 @@
             },
             ".bw-proj-path": {
               "selector": ".bw-proj-path",
-              "text": "C:\\Users\\YDJ\\Documents\\Sparkii\\workspaces\\bid-writing\\open-heron-96m复制路径",
+              "text": "C:\\Users\\YDJ\\Documents\\Sparkii\\workspaces\\bid-writing\\glad-willow-zp2复制路径",
               "width": 355,
               "height": 18,
               "scrollWidth": 355,
@@ -3683,7 +3745,7 @@
             },
             ".bw-proj-path": {
               "selector": ".bw-proj-path",
-              "text": "C:\\Users\\YDJ\\Documents\\Sparkii\\workspaces\\bid-writing\\open-heron-96m复制路径",
+              "text": "C:\\Users\\YDJ\\Documents\\Sparkii\\workspaces\\bid-writing\\glad-willow-zp2复制路径",
               "width": 355,
               "height": 18,
               "scrollWidth": 355,
@@ -4405,8 +4467,8 @@
           },
           "themeClass": "",
           "document": {
-            "scrollWidth": 1014,
-            "clientWidth": 1014,
+            "scrollWidth": 1024,
+            "clientWidth": 1024,
             "overflowX": false
           },
           "boxes": {
@@ -4428,13 +4490,13 @@
             },
             "[data-probe=\"tooltip\"]": {
               "selector": "[data-probe=\"tooltip\"]",
-              "text": "更新",
+              "text": "↑",
               "width": 24,
               "height": 24,
               "scrollWidth": 89,
               "clientWidth": 22,
               "overflowX": true,
-              "lines": 2,
+              "lines": 1,
               "whiteSpace": "normal",
               "fontSize": "11.5px",
               "color": "#a8390a",
@@ -4535,25 +4597,53 @@
           "toast": {
             "background": "rgb(22, 24, 28)",
             "color": "rgb(255, 255, 255)",
+            "borderTopWidth": "0px",
             "borderTopColor": "rgb(255, 255, 255)",
+            "borderRightWidth": "0px",
+            "borderRightColor": "rgb(255, 255, 255)",
+            "borderBottomWidth": "0px",
+            "borderBottomColor": "rgb(255, 255, 255)",
+            "borderLeftWidth": "0px",
+            "borderLeftColor": "rgb(255, 255, 255)",
             "boxShadow": "rgba(16, 18, 23, 0.18) 0px 18px 48px 0px"
           },
           "tooltipText": {
             "background": "rgb(22, 24, 28)",
             "color": "rgb(255, 255, 255)",
+            "borderTopWidth": "0px",
             "borderTopColor": "rgb(255, 255, 255)",
+            "borderRightWidth": "0px",
+            "borderRightColor": "rgb(255, 255, 255)",
+            "borderBottomWidth": "0px",
+            "borderBottomColor": "rgb(255, 255, 255)",
+            "borderLeftWidth": "0px",
+            "borderLeftColor": "rgb(255, 255, 255)",
             "boxShadow": "rgba(16, 18, 23, 0.18) 0px 18px 48px 0px"
           },
           "tooltipArrow": {
             "background": "rgb(22, 24, 28)",
             "color": "rgb(168, 57, 10)",
+            "borderTopWidth": "0px",
             "borderTopColor": "rgb(168, 57, 10)",
+            "borderRightWidth": "0px",
+            "borderRightColor": "rgb(168, 57, 10)",
+            "borderBottomWidth": "0px",
+            "borderBottomColor": "rgb(168, 57, 10)",
+            "borderLeftWidth": "0px",
+            "borderLeftColor": "rgb(168, 57, 10)",
             "boxShadow": "none"
           },
           "menu": {
             "background": "rgb(255, 255, 255)",
             "color": "rgb(20, 22, 26)",
+            "borderTopWidth": "1px",
             "borderTopColor": "rgba(0, 0, 0, 0.14)",
+            "borderRightWidth": "1px",
+            "borderRightColor": "rgba(0, 0, 0, 0.14)",
+            "borderBottomWidth": "1px",
+            "borderBottomColor": "rgba(0, 0, 0, 0.14)",
+            "borderLeftWidth": "1px",
+            "borderLeftColor": "rgba(0, 0, 0, 0.14)",
             "boxShadow": "rgba(16, 18, 23, 0.18) 0px 18px 48px 0px"
           },
           "shellBackground": "rgb(242, 243, 245)"
@@ -4573,7 +4663,9 @@
         "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\account-drawer-1024x768-dark.png",
         "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\settings-1024x768-dark.png",
         "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\palette-1024x768-dark.png",
-        "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\surfaces-1024x768-dark.png"
+        "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\surfaces-1024x768-dark.png",
+        "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\toast-1024x768-dark.png",
+        "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\theme-closeout\\docs\\superpowers\\reports\\shots\\2026-12-05-theme-closeout\\tooltip-1024x768-dark.png"
       ],
       "measurements": {
         "home": {
@@ -4904,7 +4996,7 @@
             },
             ".bw-proj-path": {
               "selector": ".bw-proj-path",
-              "text": "C:\\Users\\YDJ\\Documents\\Sparkii\\workspaces\\bid-writing\\open-heron-96m复制路径",
+              "text": "C:\\Users\\YDJ\\Documents\\Sparkii\\workspaces\\bid-writing\\glad-willow-zp2复制路径",
               "width": 355,
               "height": 18,
               "scrollWidth": 355,
@@ -5200,7 +5292,7 @@
             },
             ".bw-proj-path": {
               "selector": ".bw-proj-path",
-              "text": "C:\\Users\\YDJ\\Documents\\Sparkii\\workspaces\\bid-writing\\open-heron-96m复制路径",
+              "text": "C:\\Users\\YDJ\\Documents\\Sparkii\\workspaces\\bid-writing\\glad-willow-zp2复制路径",
               "width": 355,
               "height": 18,
               "scrollWidth": 355,
@@ -5922,16 +6014,16 @@
           },
           "themeClass": "dark",
           "document": {
-            "scrollWidth": 1014,
-            "clientWidth": 1014,
+            "scrollWidth": 1024,
+            "clientWidth": 1024,
             "overflowX": false
           },
           "boxes": {
             "[data-probe=\"toast\"]": {
               "selector": "[data-probe=\"toast\"]",
               "text": "已复制工作区路径",
-              "width": 128,
-              "height": 34,
+              "width": 130,
+              "height": 36,
               "scrollWidth": 128,
               "clientWidth": 128,
               "overflowX": false,
@@ -5945,13 +6037,13 @@
             },
             "[data-probe=\"tooltip\"]": {
               "selector": "[data-probe=\"tooltip\"]",
-              "text": "更新",
+              "text": "↑",
               "width": 24,
               "height": 24,
-              "scrollWidth": 89,
+              "scrollWidth": 91,
               "clientWidth": 22,
               "overflowX": true,
-              "lines": 2,
+              "lines": 1,
               "whiteSpace": "normal",
               "fontSize": "11.5px",
               "color": "#d9a05b",
@@ -6052,25 +6144,53 @@
           "toast": {
             "background": "rgb(33, 34, 38)",
             "color": "rgb(237, 239, 242)",
-            "borderTopColor": "rgb(237, 239, 242)",
+            "borderTopWidth": "1px",
+            "borderTopColor": "rgba(255, 255, 255, 0.12)",
+            "borderRightWidth": "1px",
+            "borderRightColor": "rgba(255, 255, 255, 0.12)",
+            "borderBottomWidth": "1px",
+            "borderBottomColor": "rgba(255, 255, 255, 0.12)",
+            "borderLeftWidth": "1px",
+            "borderLeftColor": "rgba(255, 255, 255, 0.12)",
             "boxShadow": "rgba(0, 0, 0, 0.62) 0px 18px 48px 0px"
           },
           "tooltipText": {
             "background": "rgb(33, 34, 38)",
             "color": "rgb(237, 239, 242)",
-            "borderTopColor": "rgb(237, 239, 242)",
+            "borderTopWidth": "1px",
+            "borderTopColor": "rgba(255, 255, 255, 0.12)",
+            "borderRightWidth": "1px",
+            "borderRightColor": "rgba(255, 255, 255, 0.12)",
+            "borderBottomWidth": "1px",
+            "borderBottomColor": "rgba(255, 255, 255, 0.12)",
+            "borderLeftWidth": "1px",
+            "borderLeftColor": "rgba(255, 255, 255, 0.12)",
             "boxShadow": "rgba(0, 0, 0, 0.62) 0px 18px 48px 0px"
           },
           "tooltipArrow": {
             "background": "rgb(33, 34, 38)",
             "color": "rgb(217, 160, 91)",
-            "borderTopColor": "rgb(217, 160, 91)",
+            "borderTopWidth": "1px",
+            "borderTopColor": "rgba(0, 0, 0, 0)",
+            "borderRightWidth": "1px",
+            "borderRightColor": "rgba(255, 255, 255, 0.12)",
+            "borderBottomWidth": "1px",
+            "borderBottomColor": "rgba(255, 255, 255, 0.12)",
+            "borderLeftWidth": "1px",
+            "borderLeftColor": "rgba(0, 0, 0, 0)",
             "boxShadow": "none"
           },
           "menu": {
             "background": "rgb(18, 19, 22)",
             "color": "rgb(237, 239, 242)",
+            "borderTopWidth": "1px",
             "borderTopColor": "rgba(255, 255, 255, 0.12)",
+            "borderRightWidth": "1px",
+            "borderRightColor": "rgba(255, 255, 255, 0.12)",
+            "borderBottomWidth": "1px",
+            "borderBottomColor": "rgba(255, 255, 255, 0.12)",
+            "borderLeftWidth": "1px",
+            "borderLeftColor": "rgba(255, 255, 255, 0.12)",
             "boxShadow": "rgba(0, 0, 0, 0.62) 0px 18px 48px 0px"
           },
           "shellBackground": "rgb(9, 9, 10)"

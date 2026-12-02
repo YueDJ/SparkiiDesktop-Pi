@@ -70,9 +70,12 @@
 
 逐项检查：账号抽屉与遮罩、审批抽屉、运行中心抽屉、命令面板、toast、tooltip、下拉菜单、更新提示条。
 
+- 账号抽屉：**有意不加 scrim**，保持 `transparent` backdrop（只负责点击关闭）。账号抽屉是侧栏式预览：里面就是「外观」三档就地切换控件，用户要一边切一边看背后界面变化；加 scrim 会把被预览的对象压暗。DESIGN.md 的「点击遮罩关闭」针对审批 / 运行中心 / 命令面板这类阻断式抽屉，不适用于账号抽屉。它靠 `surface` + `borderStrong` + `shadow-overlay` 立起来。
 - 账号抽屉、审批抽屉、运行中心抽屉：`background: var(--color-surface)`、`border-left: var(--color-borderStrong)`、`box-shadow: var(--shadow-overlay)`。
 - 命令面板：`background: var(--color-surface)`，遮罩 `var(--color-modalMask)`，边框 `var(--color-borderStrong)`。
-- toast：`var(--color-toastBg/toastText)`；tooltip 文字/箭头同 `toastBg`；下拉菜单 `var(--color-surface)` + `borderStrong`；更新提示条 `warnBg/okBg` + `warnBorder/okBorder`。
+- toast：`var(--color-toastBg/toastText)`；深色另加 1px `borderStrong`（浅色不加）。
+- tooltip：气泡与箭头同 `toastBg`；深色气泡描 1px `borderStrong`，箭头只描露在下半部的两条边（`border-right` + `border-bottom`），上移 1.8px 让最宽点落到气泡底边，并抬到气泡之上：箭口无横线、气泡内也不会冒出多余描边。
+- 下拉菜单 `var(--color-surface)` + `borderStrong`；更新提示条 `warnBg/okBg` + `warnBorder/okBorder`。
 - 唯一写死的白是用户主色气泡上的 chip（`rgba(255,255,255,.18)`），深色下主色反白会让 chip 几乎不可见；已换成 `color-mix(onPrimary 18%)`，不新增 token。
 - 浅色更新徽标文字对比度不足 4.5：`warn` 4.48、`ok` 4.39；换成已有的 `warnInk/okInk` 后 5.05 / 5.78。深色两档同值，无视觉变化。
 
@@ -80,9 +83,9 @@
 
 | 项 | 浅色 | 深色 | 说明 |
 | --- | --- | --- | --- |
-| 遮罩 + 卡片（命令面板） | 面板 `#FFFFFF` / 遮罩合成 `#AAACAE`，2.28:1 | 面板 `#121316` / 遮罩合成 `#040405`，1.10:1 | 深色靠 `borderStrong`（白 12%）+ `shadow-overlay` 定边 |
-| toast 与背景 | `#16181C` / `#F2F3F5`，高对比 | `#212226` / `#09090A`，**1.25:1** | 文字对比度 13.8:1；面与面只靠阴影分离 |
-| tooltip 箭头与边 | 箭头/气泡 `#16181C`，边无描边 | 箭头/气泡 `#212226`，边无描边，与背景 **1.25:1** | 文字 13.8:1；箭头与气泡同色，无接缝 |
+| 遮罩 + 卡片（命令面板） | 面板 `#FFFFFF` / 遮罩合成 `#AAACAE`，2.28:1 | 面板 `#121316` / 遮罩合成 `#040405`，1.10:1 | 深色靠 `borderStrong`（白 12%）+ `shadow-overlay` 定边；遮罩不再加深 |
+| toast 与背景 | `#16181C` / `#F2F3F5`，高对比 | `#212226` / `#09090A`，面色 1.25:1 | **深色加 1px `borderStrong`**（`rgba(255,255,255,.12)`），浅色 0px；文字 13.8:1 |
+| tooltip 箭头与边 | 箭头/气泡 `#16181C`，0px 描边 | 气泡 1px `borderStrong`；箭头 `border-right/bottom` 各 1px | 箭头 `z-index: calc(var(--z-toast) + 1)`，并上移 1.8px；箭口横线被箭头填充盖住，气泡内无多余描边；文字 13.8:1 |
 
 ### 关键文字对比度（≥4.5:1）
 
@@ -109,6 +112,8 @@
 - `settings-*.png`：设置 → 外观描述行
 - `palette-*.png`：命令面板 + 遮罩
 - `surfaces-*.png`：toast / tooltip / menu 的 CSS 探针（同一套 token 下的实际渲染）
+- `toast-*.png`：toast 单独特写（深色可见 1px `borderStrong` 描边）
+- `tooltip-*.png`：tooltip 气泡 + 箭头特写（深色可见气泡与箭头的连续描边）
 
 原始量尺：`evidence.json`；可复现脚本：`evidence.mjs`（真实 Electron，seed 三个标书项目）。
 截图使用 `prefers-color-scheme` 模拟系统浅/深，选择档位固定为 `system`。
@@ -131,11 +136,17 @@ PR 比基线多 2 个 passed，正是本 PR 新增的 `bid-writing-figure` 导�
 `action-normalizer`、`document-access`、`memory-truth-batch`、`runtime-action-router`、`task-grant-factory`、`tender-radar-model`、`update-watchdog`、`update/{install-transaction,power-cut,service,snapshot,updater-adapter}`、`workspace-file-service.integration`、`workspace-relocation`、`agent-host/tool-registry`。
 没有主题/UI 用例新增失败；本次改到的 `bid-writing-figure` 与 `shell-theme` 在 CI 中通过。
 
-## 需要设计侧确认的点
+## 设计结论（已判）
 
-1. **账号抽屉没有遮罩**：`.ui-drawer-backdrop` 是 `background: transparent`（只负责点击关闭），浅/深都没有 scrim。要不要给抽屉一层 `--color-modalMask`？本次未加。
-2. **`rgba(255,255,255,.18)` 的替代**：已用 `color-mix(in srgb, var(--color-onPrimary) 18%, transparent)`，没有专用 token。请确认这是“用户主色气泡上的次级 chip”想要的写法。
-3. **更新徽标文字改 Ink**：浅色从 `warn/ok` 改为 `warnInk/okInk` 才过 4.5:1（4.48/4.39 → 5.05/5.78）。请确认可接受这一点点加深。
-4. **深色 toast / tooltip 与背景的分离度**：`#212226` vs `#09090A` = 1.25:1，仅靠 `shadow-overlay`，没有描边。若要更“立”起来，需要设计决定是否加 `--color-borderStrong` 描边（tooltip 箭头也要同步描边）。
-5. **深色命令面板与遮罩的分离度**：面板 `#121316` vs 遮罩合成 `#040405` = 1.10:1，靠 12% 白描边。请确认这是期望的深色层级。
-6. **`--font-size-xs` 已是 11.5px**：如果主线预期是“从 11 改到 11.5”，说明该改动已在之前的 token v2 PR 落地；本次没有重复改动，DESIGN.md 也未动。
+1. **账号抽屉不加遮罩**：维持 `transparent` backdrop；报告已补上「阻断式抽屉才用 scrim，账号抽屉是侧栏预览」的区分。
+2. **`color-mix(in srgb, var(--color-onPrimary) 18%, transparent)` 认可**：不需要单开 token。
+3. **更新徽标改 `warnInk/okInk` 认可**：浅色 4.48/4.39 → 5.05/5.78，视觉只一点点。
+4. **深色 toast / tooltip 加描边：已改**：只对深色加 1px `--color-borderStrong`；浅色不变（0px）。tooltip 箭头只描可见的下缘两条边，并上移 1.8px 与气泡底边对齐，箭口无横线、气泡内无多余描边。
+   - `.dark .ui-toast { border: 1px solid var(--color-borderStrong); }`
+   - `.dark .ui-update-chip[data-tip]::after { border: 1px solid var(--color-borderStrong); }`
+   - `.dark .ui-update-chip[data-tip]::before { border: 1px solid transparent; border-color: transparent var(--color-borderStrong) var(--color-borderStrong) transparent; bottom: calc(100% + 4.83px); z-index: calc(var(--z-toast) + 1); }`
+5. **深色命令面板 1.10:1 + 12% 白描边：确认为期望层级**，遮罩不加深。
+
+## 仍需知会
+
+- **`--font-size-xs` 已是 11.5px**：如果主线预期是「从 11 改到 11.5」，说明该改动已在之前的 token v2 PR 落地；本次没有重复改动，DESIGN.md 也未动。

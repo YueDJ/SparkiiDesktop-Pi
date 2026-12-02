@@ -318,31 +318,74 @@ try {
         const toast = document.createElement('div');
         toast.className = 'ui-toast';
         toast.dataset.probe = 'toast';
+        toast.style.bottom = '96px';
         toast.textContent = '已复制工作区路径';
         document.body.appendChild(toast);
         const chip = document.createElement('span');
         chip.className = 'ui-update-chip ui-update-chip--available ui-update-chip--action';
         chip.dataset.tip = '有新版本可用';
         chip.dataset.probe = 'tooltip';
-        chip.textContent = '更新';
+        chip.style.position = 'fixed';
+        chip.style.top = '180px';
+        chip.style.left = '260px';
+        chip.textContent = '↑';
         document.body.appendChild(chip);
         const menu = document.createElement('div');
         menu.className = 'ui-menu';
         menu.dataset.probe = 'menu';
+        menu.style.position = 'fixed';
+        menu.style.top = '240px';
+        menu.style.left = '260px';
         menu.textContent = '置顶会话';
         document.body.appendChild(menu);
       });
+      // 悬停才显形：tooltip 的伪元素默认 opacity:0，截图必须真的 hover 上去。
+      await page.hover('[data-probe="tooltip"]');
+      await page.waitForTimeout(400);
       run.measurements.surfaces = await page.evaluate(measureInPage, [
         '[data-probe="toast"]', '[data-probe="tooltip"]', '[data-probe="menu"]',
       ]);
       run.screenshots.push(shotName('surfaces', size.name, scheme));
       await page.screenshot({ path: shotName('surfaces', size.name, scheme) });
+      // 单独特写：toast 与 tooltip 各一张，方便直接看描边与接缝。
+      const clips = await page.evaluate(() => {
+        const rect = (sel) => {
+          const r = document.querySelector(sel)?.getBoundingClientRect();
+          return r ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
+        };
+        return { toast: rect('[data-probe="toast"]'), tooltip: rect('[data-probe="tooltip"]') };
+      });
+      if (clips.toast) {
+        await page.screenshot({
+          path: shotName('toast', size.name, scheme),
+          clip: { x: Math.max(0, clips.toast.x - 24), y: Math.max(0, clips.toast.y - 24), width: Math.min(clips.toast.width + 48, size.w), height: clips.toast.height + 48 },
+        });
+      }
+      if (clips.tooltip) {
+        await page.screenshot({
+          path: shotName('tooltip', size.name, scheme),
+          clip: { x: Math.max(0, clips.tooltip.x - 40), y: Math.max(0, clips.tooltip.y - 100), width: 320, height: 150 },
+        });
+      }
+      run.screenshots.push(shotName('toast', size.name, scheme), shotName('tooltip', size.name, scheme));
       run.notes.surfacesExtra = await page.evaluate(() => {
         const read = (sel, pseudo) => {
           const el = document.querySelector(sel);
           if (!el) return null;
           const cs = getComputedStyle(el, pseudo);
-          return { background: cs.backgroundColor, color: cs.color, borderTopColor: cs.borderTopColor, boxShadow: cs.boxShadow };
+          return {
+            background: cs.backgroundColor,
+            color: cs.color,
+            borderTopWidth: cs.borderTopWidth,
+            borderTopColor: cs.borderTopColor,
+            borderRightWidth: cs.borderRightWidth,
+            borderRightColor: cs.borderRightColor,
+            borderBottomWidth: cs.borderBottomWidth,
+            borderBottomColor: cs.borderBottomColor,
+            borderLeftWidth: cs.borderLeftWidth,
+            borderLeftColor: cs.borderLeftColor,
+            boxShadow: cs.boxShadow,
+          };
         };
         return {
           toast: read('[data-probe="toast"]'),
