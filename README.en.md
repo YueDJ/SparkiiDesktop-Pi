@@ -101,6 +101,8 @@ pnpm build         # build all packages
 
 The app entry point is `apps/desktop/electron/main/index.ts`; in development, connect the Vite dev server via the `VITE_DEV_SERVER_URL` env var. On first run the app seeds a local demo account `admin / admin123` (development/demo only).
 
+`start.cmd` prints the build provenance before building: `[INFO] Source: <branch> @ <short-sha>`. If the checkout is behind its upstream (or `origin/main` when no upstream is set), it also prints `[WARN] This checkout is N commit(s) behind origin/main.` and tells you to `git pull` first — it only warns, it never pulls, so your working tree is left untouched. The version under Settings → About comes from `apps/desktop/package.json` (currently 0.1.7) and does **not** distinguish builds; use the short hash in the startup log instead.
+
 Auto-update can only be verified in a **packaged / installed** build: `start.cmd` is an unpackaged development build and the updater is inactive there. For local verification use `start-packaged.cmd`, which automatically embeds `%USERPROFILE%\.sparkii-release-keys\public-key.json` when present (or set `SPARKII_RELEASE_KEYS_FILE` explicitly).
 
 End-to-end acceptance (real model calls, 120s+ approval wait):

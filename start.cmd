@@ -13,6 +13,56 @@ set "ROOT=%~dp0"
 if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
 set "APP_DIR=%ROOT%\apps\desktop"
 
+rem ===== Build provenance =====
+rem A real-device report ("the send button is still a blank grey disc") turned
+rem out to be an old checkout: start.cmd happily built code that was 5 commits
+rem behind origin/main, so the send-button fix (#87) was never in the bundle.
+rem Never pull here (that would touch the user's working tree); print branch +
+rem short SHA + how far behind the upstream is, so the startup log and any
+rem screenshot can be matched to a concrete build.
+cd /d "%ROOT%"
+set "GIT_BRANCH="
+set "GIT_HASH="
+set "GIT_BEHIND="
+set "GIT_TRACKED="
+where git >nul 2>nul
+if errorlevel 1 (
+    echo [INFO] git is not on PATH; build provenance is unavailable.
+    goto :provenance_done
+)
+for /f "delims=" %%b in ('git rev-parse --abbrev-ref HEAD 2^>nul') do set "GIT_BRANCH=%%b"
+for /f "delims=" %%h in ('git rev-parse --short HEAD 2^>nul') do set "GIT_HASH=%%h"
+rem Behind-count uses the branch upstream when it exists, else origin/main.
+for /f "delims=" %%c in ('git rev-list --count HEAD..@{u} 2^>nul') do (
+    set "GIT_BEHIND=%%c"
+    set "GIT_TRACKED=@{u}"
+)
+if not defined GIT_BEHIND (
+    for /f "delims=" %%c in ('git rev-list --count HEAD..origin/main 2^>nul') do (
+        set "GIT_BEHIND=%%c"
+        set "GIT_TRACKED=origin/main"
+    )
+)
+if not defined GIT_HASH goto :provenance_no_git
+echo [INFO] Checkout: %ROOT%
+echo [INFO] Source: %GIT_BRANCH% @ %GIT_HASH%
+if not defined GIT_BEHIND goto :provenance_done
+if "%GIT_BEHIND%"=="0" goto :provenance_done
+rem Show the real upstream name instead of the literal @{u}.
+if "%GIT_TRACKED%"=="@{u}" for /f "delims=" %%u in ('git rev-parse --abbrev-ref @{u} 2^>nul') do set "GIT_TRACKED=%%u"
+echo.
+echo [WARN] This checkout is %GIT_BEHIND% commit(s) behind %GIT_TRACKED%.
+echo [WARN] Run "git pull" and start again, otherwise you are looking at old code.
+echo [WARN] (Symptom on builds before #87: the tender-radar send button is a
+echo [WARN]  blank grey disc with no arrow in light and dark mode.)
+echo.
+goto :provenance_done
+
+:provenance_no_git
+echo [INFO] Not a git checkout; build provenance is unavailable.
+
+:provenance_done
+
 rem Local builds must embed the release public key, otherwise every update
 rem manifest fails signature verification (fail closed). The public key is not
 rem secret; reuse the local release-key folder when the env var is not set.
