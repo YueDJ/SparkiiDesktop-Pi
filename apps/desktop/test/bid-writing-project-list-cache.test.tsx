@@ -18,6 +18,7 @@ import { writeProject } from '../agents/bid-writing/surface/project-store.js';
 import {
   buildProjectListCacheEntry,
   cacheEntryIsFresh,
+  cacheEntryNeedsRead,
   forgetCachedProject,
   mapBounded,
   planProjectListPaint,
@@ -25,6 +26,10 @@ import {
   writeProjectListCache,
   PROJECT_LIST_CACHE_KEY,
   PROJECT_LIST_CACHE_TTL_MS,
+  PROJECT_LIST_STAMP_RECHECK_MS,
+  readListPhaseMarks,
+  resetListPhaseMarks,
+  seedProjectListPaint,
   type ProjectListCache,
   type ProjectListCacheEntry,
   type ProjectListPaintTarget,
@@ -34,6 +39,7 @@ afterEach(() => {
   cleanup();
   delete (window as any).sparkii;
   localStorage.clear();
+  resetListPhaseMarks();
 });
 
 // ── fixtures ────────────────────────────────────────────────────────────────
@@ -188,6 +194,18 @@ function cacheSnapshot(): ProjectListCache {
   return JSON.parse(localStorage.getItem(PROJECT_LIST_CACHE_KEY) ?? '{}') as ProjectListCache;
 }
 
+/** 把缓存里的“上次读盘时间”往前拨，等价于“已经过了 N 毫秒”。 */
+function ageCache(ms: number, only?: string[]): void {
+  const snapshot = cacheSnapshot();
+  const at = Date.now() - ms;
+  for (const [key, entry] of Object.entries(snapshot)) {
+    if (only && !only.includes(key)) continue;
+    entry.checkedAt = at;
+    entry.savedAt = at;
+  }
+  localStorage.setItem(PROJECT_LIST_CACHE_KEY, JSON.stringify(snapshot));
+}
+
 // ── 纯逻辑：缓存失效口径 ────────────────────────────────────────────────────
 
 function target(over: Partial<ProjectListPaintTarget> = {}): ProjectListPaintTarget {
@@ -198,8 +216,10 @@ function entryOf(over: Partial<ProjectListCacheEntry> = {}): ProjectListCacheEnt
   return {
     workspacePath: 'C:/w/p1',
     sessionId: 's1',
+    name: '项目 1',
     stamp: 10,
     savedAt: 1_000,
+    checkedAt: 1_000,
     updatedAt: 2,
     project: project(1),
     unreadableReason: null,
@@ -210,12 +230,20 @@ function entryOf(over: Partial<ProjectListCacheEntry> = {}): ProjectListCacheEnt
 }
 
 describe('项目列表缓存 — 新鲜度与失效口径', () => {
-  it('会话 stamp 没动且没过 TTL 才算新；stamp 前进或过 TTL 都要重读', () => {
+  it('戳前进不等于立刻重读：距上次读盘不到 30s 就还用缓存（重新挂载不该全量重扫）', () => {
     const entry = entryOf();
-    expect(cacheEntryIsFresh(entry, 10, 1_000 + PROJECT_LIST_CACHE_TTL_MS - 1)).toBe(true);
-    expect(cacheEntryIsFresh(entry, 10, 1_000 + PROJECT_LIST_CACHE_TTL_MS + 1)).toBe(false);
-    expect(cacheEntryIsFresh(entry, 11, 1_000 + 1)).toBe(false);
+    // 戳没动、没过 TTL → 不重读。
+    expect(cacheEntryNeedsRead(entry, 10, 1_000 + 1)).toBe(false);
+    // 壳层会把 updatedAt 抬到 Date.now()（切走再切回就会这样）：
+    // 这里以前是硬失效，真机上一次重新挂载就把 34 次读全付了。
+    expect(cacheEntryNeedsRead(entry, 11, 1_000 + 5_000)).toBe(false);
+    // 距上次真读达 30s 才再看一眼（数据可能真变了）。
+    expect(cacheEntryNeedsRead(entry, 11, 1_000 + PROJECT_LIST_STAMP_RECHECK_MS)).toBe(true);
+    // 过兜底 TTL：不管戳，无条件重读。
+    expect(cacheEntryNeedsRead(entry, 10, 1_000 + PROJECT_LIST_CACHE_TTL_MS)).toBe(true);
+    expect(cacheEntryIsFresh(entry, 11, 1_000 + 5_000)).toBe(true);
     expect(cacheEntryIsFresh(undefined, 10, 1_000)).toBe(false);
+    expect(cacheEntryNeedsRead(undefined, 10, 1_000)).toBe(true);
   });
 
   it('首屏先画缓存，过期的也画，只是同时也进需要重读的名单', () => {
@@ -264,6 +292,33 @@ describe('项目列表缓存 — 新鲜度与失效口径', () => {
     expect(changed.updatedAt).toBe(99);
   });
 
+  it('同步种子（不读目录、不读盘）：行 / 无法读取行 / 会话 id 都直接从缓存来', () => {
+    const cache: ProjectListCache = {
+      'C:/w/p1': entryOf(),
+      'C:/w/p2': entryOf({
+        workspacePath: 'C:/w/p2',
+        sessionId: 's2',
+        project: project(2, { workspacePath: 'C:/w/p2', updatedAt: 9 }),
+      }),
+      'C:/w/p3': entryOf({
+        workspacePath: 'C:/w/p3',
+        sessionId: 's3',
+        project: null,
+        unreadableReason: 'project.json 读不出来',
+        name: '地铁安检',
+      }),
+    };
+    const seed = seedProjectListPaint(cache);
+    // 新到旧的顺序（p2 updatedAt 9 > p1 updatedAt 2）。
+    expect(seed.rows.map((row) => row.id)).toEqual(['p2', 'p1']);
+    expect(seed.rows[1].workspacePath).toBe('C:/w/p1');
+    expect(seed.unreadable).toHaveLength(1);
+    expect(seed.unreadable[0].name).toBe('地铁安检');
+    expect(seed.sessions).toEqual({ 'C:/w/p1': 's1', 'C:/w/p2': 's2', 'C:/w/p3': 's3' });
+    // 种子不负责读盘：待读名单永远是空的。
+    expect(seed.needsRead).toHaveLength(0);
+  });
+
   it('坏 JSON / 坏条目一律丢掉，不让缓存把列表弄成空白', () => {
     const storage = { getItem: () => '{not json', setItem: () => {} };
     expect(readProjectListCache(storage)).toEqual({});
@@ -307,7 +362,84 @@ describe('有限并发（不是 17 个一起冲）', () => {
 // ── 集成：列表首屏 / 二次打开 / 失效 / 失败路径 ──────────────────────────────
 
 describe('17 个项目的列表打开次数（缓存 + 按需读取）', () => {
-  it('首次打开：每个工作区只读 1 次 project.json，总读次数有上限', async () => {
+  it('缓存命中时**同步**渲染 rows：会话目录还没回，17 行已经在屏上了', async () => {
+    // 真机证据：列表外壳 271ms 就在，但行要 17.3s —— 行当时还在等 refresh。
+    // 这里把目录 IPC 卡死不放，断言行已经全部可见。
+    const first = makeListApi(SEVENTEEN);
+    const seeded = await openList(first.api);
+    await waitFor(() => expect(Object.values(cacheSnapshot())).toHaveLength(17));
+    seeded.unmount();
+
+    const second = makeListApi(SEVENTEEN);
+    let openDirectory: (() => void) | null = null;
+    second.api.listChatSessions = vi.fn(() => new Promise((resolve) => {
+      openDirectory = () => resolve(SEVENTEEN.map((p, index) => ({
+        id: `s${index + 1}`, workspacePath: p.workspacePath, title: p.name, updatedAt: 10,
+      })));
+    }));
+    renderList(second.api);
+
+    // 目录一次都没回，行也必须已经全部在屏上（首帧就是缓存快照）。
+    for (const index of [1, 9, 17]) {
+      expect(screen.getByTestId(`project-row-p${index}`)).toBeTruthy();
+    }
+    expect(screen.getByTestId('chapter-meter-p1').getAttribute('aria-label')).toContain('定稿 3');
+    expect(second.totalReads()).toBe(0);
+    expect(openDirectory).not.toBeNull();
+    await act(async () => { openDirectory!(); });
+    // 目录回来后也不该因为“校对”而多读：戳没动。
+    expect(second.totalReads()).toBe(0);
+  }, 20000);
+
+  it('重新挂载时壳层把会话 updatedAt 抬到 Date.now()：也不重读（30s 节流）', async () => {
+    const first = makeListApi(SEVENTEEN);
+    const view = await openList(first.api);
+    await waitFor(() => expect(Object.values(cacheSnapshot())).toHaveLength(17));
+    view.unmount();
+
+    // App.tsx 的 sessionOverrides 会写 updatedAt: Date.now()：17 个戳全前进。
+    const stamps = new Map<string, number>(SEVENTEEN.map((p) => [p.workspacePath, Date.now()]));
+    const second = makeListApi(SEVENTEEN, { stamps });
+    renderList(second.api);
+    await screen.findByTestId('project-row-p17');
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(second.totalReads()).toBe(0);
+  }, 20000);
+
+  it('目录里已经没有的项目：首帧先画，目录对账后从列表里撤下去', async () => {
+    const first = makeListApi(SEVENTEEN);
+    const view = await openList(first.api);
+    await waitFor(() => expect(Object.values(cacheSnapshot())).toHaveLength(17));
+    view.unmount();
+
+    const remaining = SEVENTEEN.slice(0, 16);
+    const second = makeListApi(remaining);
+    renderList(second.api);
+    await waitFor(() => expect(screen.queryByTestId('project-row-p17')).toBeNull());
+    expect(screen.getByTestId('project-row-p1')).toBeTruthy();
+    expect(screen.getByTestId('project-list-stats').textContent).toContain('共 16 个项目');
+  }, 20000);
+
+  it('分相打点：缓存命中渲染 / 目录 / project.json 读 / 摘要读都有记录', async () => {
+    const fixture = makeListApi(SEVENTEEN);
+    await openList(fixture.api);
+    await waitFor(() => expect(Object.values(cacheSnapshot())).toHaveLength(17));
+
+    const marks = readListPhaseMarks();
+    const phases = new Set(marks.map((mark) => mark.phase));
+    expect(phases.has('cache-paint')).toBe(true);
+    expect(phases.has('directory')).toBe(true);
+    expect(phases.has('project-read')).toBe(true);
+    expect(phases.has('summary-read')).toBe(true);
+    // project.json 读只有 17 次（没有第二轮整表重扫）。
+    expect(marks.filter((mark) => mark.phase === 'project-read')).toHaveLength(17);
+    // 真机不启 DevTools 也能读：window.__bwProjectListPerf.marks()。
+    const perf = (window as any).__bwProjectListPerf;
+    expect(typeof perf?.marks).toBe('function');
+    expect(perf.marks().length).toBe(marks.length);
+  }, 20000);
+
+  it('首次打开（无缓存）：每个工作区只读 1 次 project.json，总读次数有上限', async () => {
     const fixture = makeListApi(SEVENTEEN);
     await openList(fixture.api);
 
@@ -399,17 +531,19 @@ describe('17 个项目的列表打开次数（缓存 + 按需读取）', () => {
     expect(screen.getByTestId('project-continue-p1')).toBeTruthy();
   }, 20000);
 
-  it('只有变了的那一个工作区重读：会话有新条目 + project.json 换了内容', async () => {
+  it('只有变了的那一个工作区重读：会话戳前进 + 距上次读盘已过 30s', async () => {
     const first = makeListApi(SEVENTEEN);
     const view = await openList(first.api);
     await waitFor(() => expect(Object.values(cacheSnapshot())).toHaveLength(17));
     view.unmount();
 
-    // 第 5 个项目被智能体写过：project.json 变了、会话 updatedAt 也前进了。
+    // 第 5 个项目被智能体写过：project.json 变了、会话 updatedAt 也前进了；
+    // 而且隔了 30s 以上（否则戳抖动只会被节流，不会真的重读）。
     const changed = SEVENTEEN.map((p, i) => (i === 4
       ? project(5, { name: '项目 5（已改）', status: 'exported', updatedAt: 77 })
       : p));
     const stamps = new Map<string, number>([['C:/w/p5', 11]]);
+    ageCache(PROJECT_LIST_STAMP_RECHECK_MS - 1);
     const second = makeListApi(changed, { stamps });
     renderList(second.api);
 
@@ -499,4 +633,80 @@ describe('失败路径不回退（S3）', () => {
     expect(again.getAttribute('data-workspace')).toBe('C:/w/p7');
     expect(second.totalReads()).toBe(0);
   }, 20000);
+});
+
+// ── 分相计时（按需跑：BID_LIST_PERF=1） ──────────────────────────────────────
+//
+// 真机每读一次 P1 工作区文件 ≈ 0.29–0.40s，而且主进程是串行的。这里用同一模型
+// （严格串行、每次读 300ms）把「缓存命中渲染 / 目录 / project.json 读 / 摘要读」
+// 分开计时，用来回答“慢在哪一相”。默认跳过，免得每次跑测试多花十几秒。
+const PERF = process.env.BID_LIST_PERF === '1';
+
+/** 所有工作区读排成一条队、每次 300ms —— 复现主进程侧的串行行为。 */
+function withSerialLatency<T extends { api: any }>(fixture: T, readMs = 300): T {
+  let chain: Promise<unknown> = Promise.resolve();
+  const inner = fixture.api.workspaceRead;
+  fixture.api.workspaceRead = vi.fn((arg: { sessionId: string; path: string }) => {
+    const run = chain.then(
+      () => new Promise((resolve) => setTimeout(resolve, readMs)).then(() => inner(arg)),
+    );
+    chain = run.then(() => undefined, () => undefined);
+    return run;
+  });
+  return fixture;
+}
+
+function elapsedSince(started: number): number {
+  return Math.round(performance.now() - started);
+}
+
+describe.skipIf(!PERF)('分相计时（真机模型：串行 + 每次读 300ms）', () => {
+  it('缓存命中：首行与全量各自的耗时，以及每一相花了多少', async () => {
+    const warmUp = await openList(makeListApi(SEVENTEEN).api);
+    await waitFor(() => expect(Object.values(cacheSnapshot())).toHaveLength(17));
+    warmUp.unmount();
+    resetListPhaseMarks();
+
+    // 目录 IPC 也要时间：真机上它自己还会为没标题的会话读 project.json。
+    const second = withSerialLatency(makeListApi(SEVENTEEN));
+    const dirInner = second.api.listChatSessions;
+    second.api.listChatSessions = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return dirInner();
+    });
+
+    const started = performance.now();
+    renderList(second.api);
+    await waitFor(() => {
+      expect(document.querySelectorAll('[data-testid^="project-row-p"]').length).toBe(17);
+    }, { timeout: 30000 });
+    const firstRowMs = elapsedSince(started);
+    const marks = readListPhaseMarks();
+    console.log(`[perf][warm] 17 行可见 ${firstRowMs}ms，读盘 ${second.totalReads()} 次`,
+      JSON.stringify(marks.map((m) => `${m.phase}:${m.ms}ms${m.detail ? ` (${m.detail})` : ''}`)));
+    expect(second.totalReads()).toBe(0);
+  }, 60000);
+
+  it('冷缓存：首行 / 全量 / 各相的耗时（这一条才是“首次打开”的真实下限）', async () => {
+    // 上一条用例里可能还有在途的读（真机也会这样：早先的 refresh 迟到落地），
+    // 先让它们跑完再清，免得这条用例拿到别人写进来的缓存。
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)); });
+    localStorage.clear();
+    resetListPhaseMarks();
+    const fixture = withSerialLatency(makeListApi(SEVENTEEN));
+    const started = performance.now();
+    renderList(fixture.api);
+    await waitFor(() => {
+      expect(document.querySelectorAll('[data-testid^="project-row-p"]').length).toBeGreaterThan(0);
+    }, { timeout: 30000 });
+    const firstRowMs = elapsedSince(started);
+    await waitFor(() => expect(screen.getByTestId('project-row-p17')).toBeTruthy(), { timeout: 30000 });
+    const allRowsMs = elapsedSince(started);
+    await waitFor(() => expect(Object.values(cacheSnapshot()).length).toBe(17), { timeout: 30000 });
+    const marks = readListPhaseMarks();
+    const sum = (phase: string) => Math.round(marks.filter((m) => m.phase === phase).reduce((acc, m) => acc + m.ms, 0));
+    console.log(`[perf][cold] 首行 ${firstRowMs}ms，17 行 ${allRowsMs}ms，读盘 ${fixture.totalReads()} 次`,
+      `directory:${sum('directory')}ms project-read:${sum('project-read')}ms summary-read:${sum('summary-read')}ms`);
+    expect(fixture.projectReads()).toBe(17);
+  }, 120000);
 });

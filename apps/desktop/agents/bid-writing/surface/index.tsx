@@ -48,10 +48,15 @@ import {
   PROJECT_LIST_READ_CONCURRENCY,
   putProjectListEntry,
   readProjectListCache,
+  readListPhaseMarks,
+  recordListPhase,
   rememberProjectListRow,
   rememberProjectListSummary,
+  resetListPhaseMarks,
+  seedProjectListPaint,
   type ProjectListCache,
   type ProjectListCacheEntry,
+  type ProjectListPaint,
   type ProjectListPaintTarget,
 } from './project-list-cache.js';
 import { readRequirementSummary, syncRequirementSummary } from './requirement-summary.js';
@@ -167,23 +172,92 @@ function draftStorageKey(projectId: string, chapterId: string): string {
   return `${DRAFT_PREFIX}${projectId}:${chapterId}`;
 }
 
+/** 打点用的时钟（jsdom / node 都有 performance；没有就退到 Date.now）。 */
+function nowMs(): number {
+  const perf = (globalThis as { performance?: { now?: () => number } }).performance;
+  return typeof perf?.now === 'function' ? perf.now() : Date.now();
+}
+
 /**
- * 读一个工作区的 `project.json` 并折成一条列表缓存记录（列表的唯一读盘入口）。
+ * 同一个工作区“同一版”的读盘在途时就去重。
+ *
+ * 真机上 surface 在一次打开里会挂载不止一次（壳层重建），两份 refresh 会各读一遗；
+ * 合并后第二份直接拿第一份的结果，读次数不再乘 2。
+ */
+const inFlightListReads = new Map<string, Promise<ProjectListCacheEntry>>();
+
+/** 摘要读的去重表（见 readSummaryOnce）。 */
+const inFlightSummaries = new Map<string, Promise<RequirementSummary | null>>();
+
+/**
+ * 读一个工作区的 `project.json`（需要时连已保存的核对摘要一起读）并折成一条缓存记录。
  *
  * 读不到 / 抛错都不抛给调用方：S3 的「单项目无法读取行」就是这条记录的
  * `unreadableReason`，它同样会被缓存 —— 重扫时这一行不会先消失再出现。
+ *
+ * 摘要在这里顺手读掉（同一条 lane 里的第二次读）：否则要等 rows 上屏后由 effect 再开一批，
+ * 而“每次 publish 都重跑 effect”会让 17 个项目变成上百次读（真机 90+ 次读的来源）。
  */
 async function readProjectListEntry(
   target: ProjectListPaintTarget,
   previous: ProjectListCacheEntry | undefined,
+  /** project.json 一到就回调一次：让这一行**先**上屏，摘要随后再补。 */
+  onProject?: (entry: ProjectListCacheEntry) => void,
 ): Promise<ProjectListCacheEntry> {
-  let project: ProjectFile | null = null;
-  try {
-    project = await readProject(target.sessionId);
-  } catch {
-    project = null;
+  const key = `${target.sessionId}|${target.stamp}`;
+  const shared = inFlightListReads.get(key);
+  if (shared) {
+    const entry = await shared;
+    recordListPhase('project-read', 0, `${target.workspacePath} coalesced`);
+    return entry;
   }
-  return buildProjectListCacheEntry({ target, project, previous });
+  const started = nowMs();
+  const run = (async (): Promise<ProjectListCacheEntry> => {
+    let project: ProjectFile | null = null;
+    try {
+      project = await readProject(target.sessionId);
+    } catch {
+      project = null;
+    }
+    const entry = buildProjectListCacheEntry({ target, project, previous });
+    // 先让行上屏（四段条 / 状态已经齐了），摘要回来再刷一次。
+    // 真机上每次读约 0.3s 且主进程串行：少等这一次读就是首屏差的那一秒。
+    onProject?.(entry);
+    if (!entry.project) return entry;
+    const startedSummary = nowMs();
+    const summary = await readSummaryOnce(target.sessionId, Number(entry.project.updatedAt));
+    recordListPhase('summary-read', nowMs() - startedSummary, `${target.workspacePath} inline`);
+    return { ...entry, summaryFor: Number(entry.project.updatedAt), summary };
+  })();
+  inFlightListReads.set(key, run);
+  try {
+    const entry = await run;
+    recordListPhase(
+      'project-read',
+      nowMs() - started,
+      `${target.workspacePath} ${entry.project ? 'ok' : 'fail'}`,
+    );
+    return entry;
+  } finally {
+    inFlightListReads.delete(key);
+  }
+}
+
+/**
+ * 摘要读的去重表：effect 会因“逐行上屏”而多次重跑，同一版 project.json 的摘要
+ * 只读一次（否则冷启动变成 O(N²) 次读 —— 真机 25s 里很大一部分就是它）。
+ */
+async function readSummaryOnce(sessionId: string, updatedAt: number): Promise<RequirementSummary | null> {
+  const key = `${sessionId}|${updatedAt}`;
+  const shared = inFlightSummaries.get(key);
+  if (shared) return shared;
+  const run = readRequirementSummary(sessionId);
+  inFlightSummaries.set(key, run);
+  try {
+    return await run;
+  } finally {
+    inFlightSummaries.delete(key);
+  }
 }
 
 function readChapterDraft(projectId: string, chapterId: string): ChapterDraft | null {
@@ -497,7 +571,18 @@ function ChapterTree({
 export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: boolean; active?: boolean }) {
   const { sessionId, session, actions, agent, mode, title, draft: draftProp, active } = props;
   const [view, setView] = useState<View>('list');
-  const [projects, setProjects] = useState<ProjectFile[]>([]);
+  // 首屏同步种子：第一次 render 之前就把上次的快照铺开（0 次 IPC、0 次读盘）。
+  // 真机 7.3s / 17.3s 都是因为“画行”被挂在 `await listChatSessions` 后面，而那个 IPC
+  // 自己会为每个还没标题的会话去读 project.json（主进程的标题回退）。种子把这个顺序拆开了。
+  const listSeedRef = useRef<ProjectListPaint | null>(null);
+  if (!listSeedRef.current) {
+    const startedSeed = nowMs();
+    const seed = seedProjectListPaint();
+    recordListPhase('cache-paint', nowMs() - startedSeed, `rows=${seed.rows.length} unreadable=${seed.unreadable.length}`);
+    listSeedRef.current = seed;
+  }
+  const listSeed = listSeedRef.current;
+  const [projects, setProjects] = useState<ProjectFile[]>(listSeed.rows);
   const [activeProject, setActiveProject] = useState<ProjectFile | null>(null);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(1);
@@ -687,16 +772,20 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const chapterFileBasesRef = useRef<Map<string, string> | null>(null);
   const chapterIdsRef = useRef<Set<string> | null>(null);
   // 项目列表首帧就是空态会把"正在加载"说成"还没有项目"。
-  const [projectsLoading, setProjectsLoading] = useState(true);
+  // 缓存已经给了行就不算加载中：骨架和真实行抢一帧，是上一版“行等刷新”的根源。
+  const [projectsLoading, setProjectsLoading] = useState(
+    listSeed.rows.length === 0 && listSeed.unreadable.length === 0,
+  );
   // S3 (P1-18)：目录读取失败必须独立成态（可重试），不能伪装成「还没有项目」；
   // 单个 project.json 读不出来的项目留在列表里标「无法读取」，不静默消失。
   const [projectsError, setProjectsError] = useState<string | null>(null);
-  const [unreadableProjects, setUnreadableProjects] = useState<UnreadableProjectRef[]>([]);
+  const [unreadableProjects, setUnreadableProjects] = useState<UnreadableProjectRef[]>(listSeed.unreadable);
   // 需求覆盖摘要：列表只读「已保存的核对结果」，按 project.updatedAt 缓存，不在列表里调模型。
   const [summaries, setSummaries] = useState<Record<string, RequirementSummary | null>>({});
   const summaryCacheRef = useRef(new Map<string, { updatedAt: number; summary: RequirementSummary | null }>());
   // 每个工作区最新的会话 id：列表页导出/读取摘要都要按项目自己的会话走。
-  const [workspaceSessions, setWorkspaceSessions] = useState<Record<string, string>>({});
+  // 首屏用缓存里的会话 id 先顶上（目录回来后再校对）。
+  const [workspaceSessions, setWorkspaceSessions] = useState<Record<string, string>>(listSeed.sessions);
   const [exportingId, setExportingId] = useState<string | null>(null);
   const [lastExport, setLastExport] = useState<{ projectId: string; path: string } | null>(null);
   const summaryDirtyRef = useRef(false);
@@ -716,15 +805,20 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
 
-  // 项目列表：先吃持久缓存画首屏（0 次文件读），再后台按需补读变更行。
+  // 项目列表：首屏已经在 useState 里用缓存同步铺开了（见 listSeed），
+  // 这里只做“目录对账 + 按需补读”。
   //
   // 真机基线：17 个工作区 = 17 次 project.json + 17 次摘要，每次挂载都重付一遍
-  //（首次 9.8s，切走再切回 13.6s）。现在只有“没缓存 / 会话 stamp 变了 / 过了 TTL /
-  // 刚写过盘” 的工作区才读盘，且并发 4 路、读到一行刷一行。
+  //（首次 9.8s，切走再切回 13.6s）。现在只有“没缓存 / 会话戳前进了且距上次读达 30s /
+  // 过 TTL / 刚写过盘” 的工作区才读盘，4 路并发、读到一行刷一行，从不阻塞首屏。
   const refreshProjects = useCallback(async (options?: { force?: boolean }) => {
     const sparkii = api();
     try {
+      const startedDirectory = nowMs();
       const rows = (await sparkii.listChatSessions?.(AGENT_ID, { includeEmpty: true })) as SessionMeta[] | undefined;
+      // 这个 IPC 本身可能包含主进程侧的 project.json 标题回退读（逐会话串行），
+      // 所以它的耗时单列一相：真机上它就很可能是首屏的那个大头。
+      recordListPhase('directory', nowMs() - startedDirectory, `rows=${rows?.length ?? 0}`);
       const byWorkspace = new Map<string, SessionMeta>();
       for (const row of rows ?? []) {
         const wp = String(row.workspacePath ?? '').trim();
@@ -744,11 +838,18 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         fallbackName: String(meta.title ?? '').trim() || (wp.split(/[\\/]/).filter(Boolean).pop() ?? wp),
       }));
 
-      // ① 首屏：缓存里有就立刻画（含四段条与需求覆盖），过期的也先画，后台再换。
+      // ① 目录对账：缓存里有的行原封不动地重新铺一遍（仅限目录里还在的工作区），
+      //    过期的也先画，后台再换。首屏那次已经在 useState 里画完了。
       const stored: ProjectListCache = readProjectListCache();
+      const startedPaint = nowMs();
       const paint = planProjectListPaint(targets, stored, {
         force: options?.force === true,
       });
+      recordListPhase(
+        'cache-paint',
+        nowMs() - startedPaint,
+        `reconciled rows=${paint.rows.length} needsRead=${paint.needsRead.length}`,
+      );
       const projectsByPath = new Map<string, ProjectFile>(
         paint.rows.map((project) => [project.workspacePath, project] as const),
       );
@@ -759,19 +860,18 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         setProjects([...projectsByPath.values()].sort((a, b) => b.updatedAt - a.updatedAt));
         setUnreadableProjects([...unreadableByPath.values()]);
       };
-      if (paint.rows.length > 0 || paint.unreadable.length > 0) {
-        publish();
-        // 已有可画的行就不算「正在加载」：内容先上屏，剩下的在后台补齐。
-        setProjectsLoading(false);
-      }
+      // 目录是真相：把已经不在目录里的种子行撤下去（删掉的项目不留在列表里）。
+      publish();
+      // loading 只在“一行都没有、但还有东西在读”时为真：
+      // 有缓存行 / 有无法读取行 → 立刻当已加载；真的空且无待读 → 走空态。
+      setProjectsLoading(
+        paint.rows.length === 0 && paint.unreadable.length === 0 && paint.needsRead.length > 0,
+      );
 
       // ② 后台补齐：只读需要读的工作区，有限并发，读到多就刷多少。
       // S3：单个项目读不出来（文件损坏/被占用/reject）只影响它自己那一行。
       const cache: ProjectListCache = stored;
-      await mapBounded(paint.needsRead, PROJECT_LIST_READ_CONCURRENCY, async (target) => {
-        const entry = await readProjectListEntry(target, cache[target.workspacePath]);
-        // 逐条合并写回：不整份覆盖，避免抹掉摘要 effect 刚写进另一条工作区的记录。
-        putProjectListEntry(entry);
+      const applyEntry = (target: ProjectListPaintTarget, entry: ProjectListCacheEntry) => {
         if (entry.project) {
           projectsByPath.set(target.workspacePath, { ...entry.project, workspacePath: target.workspacePath });
           unreadableByPath.delete(target.workspacePath);
@@ -785,6 +885,18 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           });
         }
         publish();
+      };
+      await mapBounded(paint.needsRead, PROJECT_LIST_READ_CONCURRENCY, async (target) => {
+        const entry = await readProjectListEntry(
+          target,
+          cache[target.workspacePath],
+          // ① project.json 一到：这一行先上屏（不用等摘要）。
+          (partial) => applyEntry(target, partial),
+        );
+        // 逐条合并写回：不整份覆盖，避免抹掉摘要 effect 刚写进另一条工作区的记录。
+        putProjectListEntry(entry);
+        // ② 摘要也回来了：同一个工作区再刷一次（覆盖列变成真实数字）。
+        applyEntry(target, entry);
       });
       publish();
       setProjectsError(null);
@@ -799,6 +911,18 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   useEffect(() => {
     void refreshProjects();
   }, [refreshProjects]);
+
+  // 分相打点对真机可见：DevTools 里 `__bwProjectListPerf.marks()` 读最近一次的耗时。
+  // 只记耗时与条数，不记文件内容（报告里的“分相”数字就是这么来的）。
+  useEffect(() => {
+    const holder = window as unknown as {
+      __bwProjectListPerf?: { marks(): unknown; clear(): void };
+    };
+    holder.__bwProjectListPerf = {
+      marks: () => readListPhaseMarks(),
+      clear: () => resetListPhaseMarks(),
+    };
+  }, []);
 
   /**
    * 列表页的需求覆盖摘要：只读**可见项目**的 `output/requirements-summary.json`，
@@ -841,14 +965,18 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     }
     let cancelled = false;
     void (async () => {
+      const startedSummaries = nowMs();
       await mapBounded(stale, PROJECT_LIST_READ_CONCURRENCY, async (project) => {
         const sid = workspaceSessions[project.workspacePath];
         if (!sid) return;
-        const summary = await readRequirementSummary(sid);
+        // readSummaryOnce：同一版 project.json 的摘要在 in-flight 时合并，
+        // 不会因为“逐行上屏 → effect 重跑”而变成 O(N²) 次读。
+        const summary = await readSummaryOnce(sid, Number(project.updatedAt));
         cache.set(project.id, { updatedAt: project.updatedAt, summary });
         // ② 顺手写回持久缓存：下次打开列表连摘要都不用读。
         rememberProjectListSummary(project, summary);
       });
+      recordListPhase('summary-read', nowMs() - startedSummaries, `count=${stale.length}`);
       if (!cancelled) setSummaries(collect());
     })();
     return () => { cancelled = true; };

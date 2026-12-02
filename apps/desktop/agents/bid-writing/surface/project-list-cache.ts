@@ -28,6 +28,16 @@ export const PROJECT_LIST_CACHE_KEY = 'bw:project-list:cache:v1';
 /** 兜底寿命：mtime 代理看不见的改动（外部进程改 project.json）最多旧这么久。 */
 export const PROJECT_LIST_CACHE_TTL_MS = 120_000;
 
+/**
+ * 会话戳前进时的重读节流（真机教训）。
+ *
+ * `listChatSessions` 的 `updatedAt` 是 jsonl mtime，**但壳层会用自己的覆盖值把它抬到
+ * `Date.now()`**（`App.tsx` 的 `sessionOverridesRef`：新建会话 / 重命名 / 绑定都会写一次），
+ * 所以“切走再切回”本身就可能让 17 个戳全前进。拿它当硬失效条件 = 每次重新挂载都全量重读。
+ * 改成：戳前进只是“值得再看一眼”的提示，30s 内已经读过的就不再读。
+ */
+export const PROJECT_LIST_STAMP_RECHECK_MS = 30_000;
+
 /** 缓存条目上限（工作区数）：超了按 savedAt 丢最老的，不让存储无界增长。 */
 export const PROJECT_LIST_CACHE_MAX = 64;
 
@@ -42,10 +52,14 @@ export interface ProjectListCacheEntry {
   workspacePath: string;
   /** 这条工作区当前用的会话 id（导出 / 摘要读取都按它走）。 */
   sessionId: string;
+  /** 会话标题；没有就工作区目录名。首屏只能靠它给行起名（不能等目录 IPC）。 */
+  name: string;
   /** 读这份数据时，会话目录里的 `updatedAt` —— mtime 代理，用于判断「有没有人动过」。 */
   stamp: number;
-  /** 写进缓存的时间（TTL 从它算）。 */
+  /** 缓存被更新的时间（含工作台行补丁）；TTL 与排序用它。 */
   savedAt: number;
+  /** **真的去读盘**的时间：戳抖动时靠它节流（见 PROJECT_LIST_STAMP_RECHECK_MS）。 */
+  checkedAt: number;
   /** 行的「最近活动」时间（会话 updatedAt；读到项目后用项目自己的 updatedAt）。 */
   updatedAt: number;
   /** 读到的整份 `project.json`（含章节状态，列表的四段条靠它）；读不出来时 null。 */
@@ -111,6 +125,10 @@ export function readProjectListCache(
     if (!isEntry(value)) continue;
     out[key] = {
       ...value,
+      name: typeof value.name === 'string' && value.name.trim()
+        ? value.name
+        : folderNameOf(value.workspacePath),
+      checkedAt: Number.isFinite(value.checkedAt) ? value.checkedAt : value.savedAt,
       updatedAt: Number.isFinite(value.updatedAt) ? value.updatedAt : value.savedAt,
       project: value.project ?? null,
       unreadableReason: typeof value.unreadableReason === 'string' ? value.unreadableReason : null,
@@ -119,6 +137,11 @@ export function readProjectListCache(
     };
   }
   return out;
+}
+
+/** 工作区目录名（没有会话标题时的行名）。 */
+export function folderNameOf(workspacePath: string): string {
+  return workspacePath.split(/[\\/]/).filter(Boolean).pop() ?? workspacePath;
 }
 
 /** 写回（按 savedAt 截断到上限）。存储满 / 被禁用时静默降级。 */
@@ -140,17 +163,38 @@ export function writeProjectListCache(
   }
 }
 
-/** 缓存还新吗：会话没动过（stamp 没落后）且没过兜底 TTL。 */
+/**
+ * 这条缓存需要重读盘吗？
+ *
+ *  - 没过 TTL、戳也没动 → 不需要（重新挂载时这就是 0 次读）；
+ *  - 戳前进了 → 可能有人写过项目，但戳本身会因为壳层覆盖而拖尾，
+ *    所以季制到「距上次真读达 stampRecheckMs」才重读；
+ *  - 过了 TTL → 无条件重读。
+ */
+export function cacheEntryNeedsRead(
+  entry: ProjectListCacheEntry | undefined,
+  sessionStamp: number,
+  now: number = Date.now(),
+  ttlMs: number = PROJECT_LIST_CACHE_TTL_MS,
+  stampRecheckMs: number = PROJECT_LIST_STAMP_RECHECK_MS,
+): boolean {
+  if (!entry) return true;
+  if (!Number.isFinite(entry.savedAt)) return true;
+  const sinceRead = now - (Number.isFinite(entry.checkedAt) ? entry.checkedAt : entry.savedAt);
+  if (sinceRead >= ttlMs) return true;
+  if (Number(sessionStamp) > entry.stamp) return sinceRead >= stampRecheckMs;
+  return false;
+}
+
+/** 反向说法（测试与阅读方便）：不需要重读就是“够新”。 */
 export function cacheEntryIsFresh(
   entry: ProjectListCacheEntry | undefined,
   sessionStamp: number,
   now: number = Date.now(),
   ttlMs: number = PROJECT_LIST_CACHE_TTL_MS,
+  stampRecheckMs: number = PROJECT_LIST_STAMP_RECHECK_MS,
 ): boolean {
-  if (!entry) return false;
-  if (!Number.isFinite(entry.savedAt)) return false;
-  if (Number(sessionStamp) > entry.stamp) return false;
-  return now - entry.savedAt < ttlMs;
+  return !cacheEntryNeedsRead(entry, sessionStamp, now, ttlMs, stampRecheckMs);
 }
 
 /** 一条工作区的画行输入（来自会话目录，不读盘）。 */
@@ -170,6 +214,8 @@ export interface ProjectListPaint {
   unreadable: UnreadableProjectRef[];
   /** 需要读盘（没缓存 / 过期 / 被强制失效）的工作区。 */
   needsRead: ProjectListPaintTarget[];
+  /** 工作区 → 会话 id（首屏就能拿去读摘要 / 导出，不必等目录 IPC）。 */
+  sessions: Record<string, string>;
 }
 
 export function unreadableReasonOf(): string {
@@ -185,33 +231,67 @@ export function unreadableReasonOf(): string {
 export function planProjectListPaint(
   targets: ReadonlyArray<ProjectListPaintTarget>,
   cache: ProjectListCache,
-  options: { now?: number; force?: boolean; ttlMs?: number } = {},
+  options: { now?: number; force?: boolean; ttlMs?: number; stampRecheckMs?: number } = {},
 ): ProjectListPaint {
   const now = options.now ?? Date.now();
   const rows: ProjectFile[] = [];
   const unreadable: UnreadableProjectRef[] = [];
   const needsRead: ProjectListPaintTarget[] = [];
+  const sessions: Record<string, string> = {};
   for (const target of targets) {
     const entry = cache[target.workspacePath];
-    if (!entry || options.force === true || !cacheEntryIsFresh(entry, target.stamp, now, options.ttlMs)) {
+    if (options.force === true || cacheEntryNeedsRead(entry, target.stamp, now, options.ttlMs, options.stampRecheckMs)) {
       needsRead.push(target);
     }
     // 过期 / 被强制重读的条目**仍然先画出来**：用户看的是“上次的数据 + 后台刷新”，
     // 而不是重扫期间整份列表先消失再逐行长回来。
     if (!entry) continue;
+    sessions[target.workspacePath] = target.sessionId;
     if (entry.project) {
       // workspacePath 以会话目录为准（列表行的真相源是工作区，不是 project.json）。
       rows.push({ ...entry.project, workspacePath: target.workspacePath });
     } else if (entry.unreadableReason) {
       unreadable.push({
         workspacePath: target.workspacePath,
-        name: target.fallbackName || target.workspacePath,
+        name: target.fallbackName || entry.name || target.workspacePath,
         updatedAt: entry.updatedAt,
         reason: entry.unreadableReason,
       });
     }
   }
-  return { rows, unreadable, needsRead };
+  return { rows, unreadable, needsRead, sessions };
+}
+
+/**
+ * **首屏同步种子**：不读目录、不读盘、不 await，只把上次的快照铺开。
+ *
+ * 真机 7.3s 才出行的原因就是之前把首屏挂在 `await listChatSessions` 后面：
+ * 那个 IPC 本身会为每个还没标题的会话去读 `project.json`（`ipc.ts` 的标题回退），
+ * 17 个工作区就串行付一遍。这里把“画行”与“校对目录”彻底拆开：
+ * 先画（本函数），目录回来后再对账（`planProjectListPaint`）。
+ */
+export function seedProjectListPaint(
+  cache: ProjectListCache = readProjectListCache(),
+): ProjectListPaint {
+  const rows: ProjectFile[] = [];
+  const unreadable: UnreadableProjectRef[] = [];
+  const sessions: Record<string, string> = {};
+  for (const entry of Object.values(cache)) {
+    if (!entry?.workspacePath) continue;
+    sessions[entry.workspacePath] = entry.sessionId;
+    if (entry.project) {
+      rows.push({ ...entry.project, workspacePath: entry.workspacePath });
+    } else if (entry.unreadableReason) {
+      unreadable.push({
+        workspacePath: entry.workspacePath,
+        name: entry.name || folderNameOf(entry.workspacePath),
+        updatedAt: entry.updatedAt,
+        reason: entry.unreadableReason,
+      });
+    }
+  }
+  rows.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  return { rows, unreadable, needsRead: [], sessions };
 }
 
 /** 读盘结果 → 一条缓存记录。摘要只在 `project.updatedAt` 没变时沿用，变了就当没读过。 */
@@ -231,8 +311,10 @@ export function buildProjectListCacheEntry(input: {
   return {
     workspacePath: input.target.workspacePath,
     sessionId: input.target.sessionId,
+    name: input.target.fallbackName || previous?.name || folderNameOf(input.target.workspacePath),
     stamp: input.target.stamp,
     savedAt: now,
+    checkedAt: now,
     updatedAt,
     project,
     unreadableReason: project ? null : unreadableReasonOf(),
@@ -310,8 +392,11 @@ export function rememberProjectListRow(
   cache[project.workspacePath] = {
     ...entry,
     project,
+    name: project.name || entry.name,
     updatedAt,
     savedAt: Date.now(),
+    // 工作台刚写过的这一行是“我们自己的数据”，不用再读一次盘来校对。
+    checkedAt: Date.now(),
     unreadableReason: null,
     summaryFor: keepSummary ? entry.summaryFor : null,
     summary: keepSummary ? entry.summary : null,
@@ -340,4 +425,52 @@ export async function mapBounded<T, R>(
   };
   await Promise.all(Array.from({ length: lanes }, () => run()));
   return results;
+}
+
+// ── 分相打点（真机与测试共用） ────────────────────────────────────────────────
+
+/**
+ * 列表打开的分相：缓存命中渲染 / 会话目录 / project.json 读 / 需求摘要读。
+ *
+ * 真机 7.3s 那次没法只靠猜定位，所以留一条极轻的打点：
+ * 只记耗时与条数，不记文件内容。DevTools 里 `__bwProjectListPerf.marks()` 就能读；
+ * 测试里也直接调 `readListPhaseMarks()`。
+ */
+export type ProjectListPhase = 'cache-paint' | 'directory' | 'project-read' | 'summary-read';
+
+export interface ProjectListPhaseMark {
+  phase: ProjectListPhase;
+  /** 这一相花了多少毫秒（跨多次读的阶段是累计值）。 */
+  ms: number;
+  at: number;
+  /** 条数 / 说明（例如读了几次、命中几行）。 */
+  detail?: string;
+}
+
+const PHASE_MARKS: ProjectListPhaseMark[] = [];
+const PHASE_MARK_LIMIT = 400;
+
+export function recordListPhase(
+  phase: ProjectListPhase,
+  ms: number,
+  detail?: string,
+  now: number = Date.now(),
+): ProjectListPhaseMark {
+  const mark: ProjectListPhaseMark = {
+    phase,
+    ms: Math.max(0, Math.round(ms * 10) / 10),
+    at: now,
+    ...(detail ? { detail } : {}),
+  };
+  PHASE_MARKS.push(mark);
+  if (PHASE_MARKS.length > PHASE_MARK_LIMIT) PHASE_MARKS.splice(0, PHASE_MARKS.length - PHASE_MARK_LIMIT);
+  return mark;
+}
+
+export function readListPhaseMarks(): ProjectListPhaseMark[] {
+  return [...PHASE_MARKS];
+}
+
+export function resetListPhaseMarks(): void {
+  PHASE_MARKS.length = 0;
 }
