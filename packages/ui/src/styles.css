@@ -3,6 +3,14 @@ html, body, #root { height: 100%; }
 body { margin: 0; font: var(--font-size-md)/1.5 var(--font-body); color: var(--color-text); background: var(--color-bg); }
 button { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--color-primaryText); outline-offset: 2px; }
+/* 控件（按钮 / 抽屉行 / 输入框）的焦点是契约里的 3px 环 + 1px 强调边：
+   只靠 2px 外描边在大圆角按钮上会与边线混在一起，环靠 box-shadow 才能不推挤布局。 */
+.ui-btn:focus-visible, .ui-icon-btn:focus-visible, .ui-account-action:focus-visible,
+.ui-dismiss:focus-visible, .ui-window-btn:focus-visible {
+  outline: none;
+  border-color: var(--color-primaryText);
+  box-shadow: 0 0 0 3px var(--color-controlFocusRing);
+}
 
 .ui-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--spacing-xs);
@@ -584,9 +592,8 @@ button { font: inherit; color: inherit; }
 }
 .ui-account-name { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ui-account-role {
-  display: inline-flex; align-items: center; margin-top: 2px;
-  padding: 2px 8px; border-radius: var(--radius-pill);
-  background: var(--color-controlBg); color: var(--color-textSecondary); font-size: var(--font-size-xs);
+  display: block; margin-top: 2px;
+  color: var(--color-textSecondary); font-size: var(--font-size-xs);
 }
 .ui-account-facts { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; }
 .ui-account-facts > div { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-sm); font-size: var(--font-size-sm); }

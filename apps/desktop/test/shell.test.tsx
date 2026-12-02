@@ -177,9 +177,14 @@ describe('Shell', () => {
     expect(dialog.className).toContain('ui-drawer--sm');
     expect(screen.getByText('admin')).toBeTruthy();
     expect(screen.getByText(/审核员/)).toBeTruthy();
-    expect(screen.getByText(/系统 Keyring/)).toBeTruthy();
-    expect(screen.getByText(/会话库/)).toBeTruthy();
-    expect(screen.getByText('未配置 API Key')).toBeTruthy();
+    // 本机身份只保留姓名 + 角色 + 一行身份标注。
+    expect(screen.queryByText(/系统 Keyring/)).toBeNull();
+    expect(screen.queryByText(/会话库/)).toBeNull();
+    // 平台连接：未配置就是未连接 + 去配置，不伪造个人登录。
+    expect(screen.getByText('未连接')).toBeTruthy();
+    expect(screen.getByText('API Key 未配置')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '去配置' })).toBeTruthy();
+    expect(screen.queryByText(/登录 SparkiiRAG/)).toBeNull();
     expect(screen.queryByText('本机 · 已加密')).toBeNull();
     expect(screen.queryByRole('button', { name: '修改密码' })).toBeNull();
     // 抽屉只剩一行「设置」门；外观是控件，不是导航行。

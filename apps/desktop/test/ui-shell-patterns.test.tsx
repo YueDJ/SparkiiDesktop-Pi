@@ -146,14 +146,19 @@ describe('ui shell patterns', () => {
     expect(screen.getByText('本机身份')).toBeTruthy();
     expect(screen.getByText('平台连接')).toBeTruthy();
     expect(screen.getByText('应用设置')).toBeTruthy();
-    expect(screen.getByText(/系统 Keyring/)).toBeTruthy();
-    expect(screen.getByText('会话库')).toBeTruthy();
-    expect(screen.getByText(/未加密/)).toBeTruthy();
+    // 本机身份只有姓名 + 角色 + 一行身份标注；旧的「登录凭据 / 会话库未加密 / 审计归属」分项不再占位。
+    expect(screen.queryByText(/系统 Keyring/)).toBeNull();
+    expect(screen.queryByText('会话库')).toBeNull();
+    expect(screen.queryByText(/未加密/)).toBeNull();
     expect(screen.queryByText('本机 · 已加密')).toBeNull();
     expect(screen.queryByText('修改密码')).toBeNull();
 
-    expect(screen.getByText('已配置 API Key')).toBeTruthy();
-    expect(screen.getByText(/rag\.company\.example/)).toBeTruthy();
+    // 平台连接按真实配置状态：已连接 + 服务地址 + 凭据行（不伪造个人登录）。
+    expect(screen.getByText('已连接')).toBeTruthy();
+    expect(screen.getByText('服务地址')).toBeTruthy();
+    expect(screen.getByText('API Key 已配置')).toBeTruthy();
+    expect(screen.getAllByText(/rag\.company\.example/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/登录 SparkiiRAG/)).toBeNull();
 
     // 应用设置只剩一行「设置」门：旧的三行（外观与显示 / 系统设置 / 导出审计记录）全部消失。
     const settingsRow = within(dialog).getByRole('button', { name: /^设置/ });
@@ -217,8 +222,10 @@ describe('ui shell patterns', () => {
       />,
     );
     fireEvent.click(screen.getByRole('button', { name: '账号' }));
-    expect(screen.getByText('未配置')).toBeTruthy();
-    expect(screen.getByText('未配置 API Key')).toBeTruthy();
+    expect(screen.getByText('未连接')).toBeTruthy();
+    expect(screen.getByText('未配置服务地址')).toBeTruthy();
+    expect(screen.getByText('API Key 未配置')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '去配置' })).toBeTruthy();
     expect(screen.queryByText(/登录 SparkiiRAG/)).toBeNull();
   });
 
