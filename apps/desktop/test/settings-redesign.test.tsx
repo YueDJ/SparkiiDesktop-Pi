@@ -100,6 +100,33 @@ describe('settings redesign', () => {
     expect(localStorage.getItem('sparkii-theme')).toBe('dark');
   });
 
+  it('外观 pane 与宿主共用同一份主题选择（受控，不再自读 localStorage）', async () => {
+    const onThemeChange = vi.fn();
+    render(
+      <SettingsView
+        api={baseApi()}
+        initialPane="appearance"
+        themeChoice="dark"
+        onThemeChange={onThemeChange}
+      />,
+    );
+    await screen.findByRole('combobox', { name: '主题' });
+    // 宿主说深色：抽屉与这一页显示同一个选择。
+    expect(screen.getByRole('combobox', { name: '主题' }).textContent).toContain('深色');
+    fireEvent.click(screen.getByRole('combobox', { name: '主题' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '跟随系统' }));
+    expect(onThemeChange).toHaveBeenCalledWith('system');
+    // 写存储是宿主（App 的 setTheme）的事，面板自己不再落一份。
+    expect(localStorage.getItem('sparkii-theme')).toBeNull();
+  });
+
+  it('设置导航组名是「外观与关于」，「偏好与关于」不再出现', async () => {
+    render(<SettingsView api={baseApi()} />);
+    await screen.findByText('已加载本机配置');
+    expect(screen.getByText('外观与关于')).toBeTruthy();
+    expect(screen.queryByText('偏好与关于')).toBeNull();
+  });
+
   it('删除假控件：没有崩溃自动恢复 / 界面语言 / 数据与隐私 / 审批与安全', async () => {
     render(<SettingsView api={baseApi()} />);
     await screen.findByText('已加载本机配置');

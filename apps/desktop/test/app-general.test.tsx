@@ -522,7 +522,7 @@ describe('App general agent', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '账号' }));
     const account = screen.getByRole('dialog', { name: '账号' });
-    fireEvent.click(within(account).getByRole('button', { name: /系统设置/ }));
+    fireEvent.click(within(account).getByRole('button', { name: /^设置/ }));
     expect(screen.getByTestId('session-g1').className).not.toMatch(/current/);
 
     fireEvent.click(screen.getByText('Sparkii'));
@@ -530,6 +530,38 @@ describe('App general agent', () => {
     await screen.findByTestId('composer-input');
     expect(screen.getByTestId('chat-title').textContent).toBe('新对话');
     expect(screen.getByTestId('session-g1').className).not.toMatch(/current/);
+  });
+
+  it('drawer 外观三档与设置页外观是同一份选择、同一份 localStorage', async () => {
+    localStorage.removeItem('sparkii-theme');
+    document.documentElement.classList.remove('dark');
+    render(<App />);
+    await screen.findByTestId('home-greeting');
+
+    fireEvent.click(screen.getByRole('button', { name: '账号' }));
+    const account = screen.getByRole('dialog', { name: '账号' });
+    fireEvent.click(within(account).getByRole('radio', { name: '深色' }));
+    // 就地生效：抽屉不关、页面不跳，html 与存储同时变。
+    expect(screen.getByRole('dialog', { name: '账号' })).toBeTruthy();
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(localStorage.getItem('sparkii-theme')).toBe('dark');
+
+    // 进设置 → 外观：看到的是抽屉里刚选的那一档。
+    fireEvent.click(within(account).getByRole('button', { name: /^设置/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '外观' }));
+    expect(screen.getByRole('combobox', { name: '主题' }).textContent).toContain('深色');
+
+    // 在设置页改成浅色，回抽屉看同一份选择。
+    fireEvent.click(screen.getByRole('combobox', { name: '主题' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '浅色' }));
+    expect(localStorage.getItem('sparkii-theme')).toBe('light');
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: '账号' }));
+    const reopened = screen.getByRole('dialog', { name: '账号' });
+    expect(within(reopened).getByRole('radio', { name: '浅色' }).getAttribute('aria-checked')).toBe('true');
+
+    localStorage.removeItem('sparkii-theme');
+    document.documentElement.classList.remove('dark');
   });
 
   it('reports a main-process runtime_error once, reusing its errorId', async () => {

@@ -4,12 +4,12 @@ import { UpdateDialog } from './shell/UpdateDialog.js';
 import { ErrorProvider, useErrors, type ErrorStoreAdapter, type RuntimePoolSummary, type DocumentParseSnapshot } from '@sparkii/ui';
 import type { SparkiiApi, UpdateProgress, UpdateState } from './types/sparkii-api.js';
 import { SettingsView } from './shell/SettingsView.js';
+import { readSavedTheme, setTheme, type ThemeChoice } from './shell/theme.js';
 import { ApprovalCenter } from './trust/ApprovalCenter.js';
 import { ApprovalDrawer } from './trust/ApprovalDrawer.js';
 import { HighRiskApprovalDialog } from './trust/HighRiskApprovalDialog.js';
 import { ApprovalInboxProvider, useApprovalInbox } from './trust/ApprovalInbox.js';
 import { PermissionModeProvider } from './trust/PermissionModeSelect.js';
-import { AuditView } from './audit/AuditView.js';
 import { HomeView } from './platform/HomeView.js';
 import { useAgentSurface } from './platform/surface-registry.js';
 import {
@@ -27,7 +27,6 @@ import {
 import { useAgentSession } from './surface/use-agent-session.js';
 import { isSessionContentEvent } from './surface/session-events.js';
 import type { AgentSession, AgentSurfaceActions } from './surface/contract.js';
-import { exportFailureMessage } from './surface/export-feedback.js';
 
 // project.json 名称缓存的保底重读间隔：会话没动过时不必每次目录刷新都读盘，
 // 但“只改了项目名”的项目最多一分钟后也能跟上。
@@ -209,7 +208,12 @@ function AppShell() {
   const api = window.sparkii;
   const { reportError } = useErrors();
   const [userName, setUserName] = useState('');
-  const [auditVersion, setAuditVersion] = useState(0);
+  // 主题的唯一状态：抽屉三档控件与设置页外观 pane 都读它、写它，存储仍是 localStorage['sparkii-theme']。
+  const [themeChoice, setThemeChoice] = useState<ThemeChoice>(() => readSavedTheme());
+  const changeTheme = useCallback((choice: ThemeChoice) => {
+    setTheme(choice);
+    setThemeChoice(choice);
+  }, []);
   const [current, setCurrent] = useState<CurrentWork>(() => openPage('home'));
   const [roles, setRoles] = useState<string[]>([]);
   const [knowledgeStatus, setKnowledgeStatus] = useState<{ baseUrl?: string; hasApiKey: boolean }>({ hasApiKey: false });
@@ -220,7 +224,7 @@ function AppShell() {
   // 会话目录是否已首次返回：首页靠它区分「加载中」与「确实没有会话」。
   const [sessionsLoaded, setSessionsLoaded] = useState(false);
   const [drawerDismissed, setDrawerDismissed] = useState(false);
-  const { proposals, claimed, onDecided } = useApprovalInbox();
+  const { proposals, claimed } = useApprovalInbox();
   const [runtimePool, setRuntimePool] = useState<RuntimePoolSummary>({
     active: 0,
     queued: 0,
@@ -277,8 +281,6 @@ function AppShell() {
     [proposals, claimed],
   );
   const pendingList = useMemo(() => [...proposals.values()], [proposals]);
-
-  useEffect(() => onDecided(() => setAuditVersion((v) => v + 1)), [onDecided]);
 
   // Main emits the result only to the invoking window, so every caller of the
   // generic API navigates without a surface-local DOM event convention.
@@ -712,20 +714,7 @@ function AppShell() {
     await api.cancelQueuedSession(queueId);
   };
 
-  // 账号抽屉的导出：复用审计页同一个导出动作，不另造一份导出实现。
-  // 失败不能再 `.catch(() => {})` 吞掉——用户点了导出什么都没发生，也没法知道为什么。
-  const exportAuditFromDrawer = () => {
-    if (!api.queryAudit) {
-      navigate('audit');
-      return;
-    }
-    api.queryAudit({})
-      .then((rows) => exportAudit(rows.map((row) => JSON.stringify(row)).join('\n')))
-      .catch((e: unknown) => {
-        reportError(exportFailureMessage(e), { source: '审计' });
-      });
-  };
-
+  // 账号抽屉的导出已删除：导出与读审计同屏，只留在 设置 → 记录与更新 → 审计 的页头。
   const statusText = '';
 
   const navigate = (s: ScreenId) => {
@@ -835,11 +824,14 @@ function AppShell() {
         />
       </div>
     ),
-    audit: (
-      <AuditView key={auditVersion} api={api} onExport={exportAudit} />
-    ),
     settings: (
-      <SettingsView api={api} onExportAudit={exportAudit} initialPane={settingsPane} />
+      <SettingsView
+        api={api}
+        onExportAudit={exportAudit}
+        initialPane={settingsPane}
+        themeChoice={themeChoice}
+        onThemeChange={changeTheme}
+      />
     ),
   };
 
@@ -879,7 +871,8 @@ function AppShell() {
         userRole={roles.length ? roles.join(' · ') : '审核员'}
         knowledge={knowledgeStatus}
         onOpenSettings={openSettings}
-        onExportAudit={exportAuditFromDrawer}
+        themeChoice={themeChoice}
+        onThemeChange={changeTheme}
         railSearchSignal={railSearchSignal}
         onNavigate={navigate}
         onNewSession={onNewSession}

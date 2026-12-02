@@ -1,7 +1,22 @@
 import { describe, it, expect, afterEach } from 'vitest';
+import { useState } from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { initTheme, readSavedTheme, resolveTheme, setTheme } from '../src/shell/theme.js';
+import { initTheme, readSavedTheme, resolveTheme, setTheme, type ThemeChoice } from '../src/shell/theme.js';
 import { SettingsAppearancePane } from '../src/shell/SettingsAppearancePane.js';
+
+/** 外观 pane 完全受控：宿主（App）持有选择，这里照 App 的接法搭一个壳。 */
+function AppearanceHarness({ initial = 'system' as ThemeChoice }) {
+  const [choice, setChoice] = useState<ThemeChoice>(initial);
+  return (
+    <SettingsAppearancePane
+      choice={choice}
+      onChange={(next) => {
+        setTheme(next);
+        setChoice(next);
+      }}
+    />
+  );
+}
 
 function stubMatchMedia(initialDark: boolean) {
   const listeners = new Set<(event: MediaQueryListEvent) => void>();
@@ -103,7 +118,7 @@ describe('shell theme', () => {
 
   it('appearance pane offers light, dark and system and applies the system choice', () => {
     const media = stubMatchMedia(true);
-    render(<SettingsAppearancePane />);
+    render(<AppearanceHarness />);
     fireEvent.click(screen.getByRole('combobox', { name: '主题' }));
     expect(screen.getByRole('menuitem', { name: /浅色/ })).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: /深色/ })).toBeTruthy();
@@ -112,6 +127,15 @@ describe('shell theme', () => {
     expect(localStorage.getItem('sparkii-theme')).toBe('system');
     expect(document.documentElement.classList.contains('dark')).toBe(true);
     media.setDark(false);
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
+  });
+
+  it('appearance pane is controlled: the current choice comes from the host, not from its own storage', () => {
+    stubMatchMedia(false);
+    localStorage.setItem('sparkii-theme', 'dark');
+    render(<SettingsAppearancePane choice="light" onChange={() => {}} />);
+    // 存储里是 dark，但宿主说浅色：面板必须显示宿主的浅色，不能自读一份。
+    expect(screen.getByRole('combobox', { name: '主题' }).textContent).toContain('浅色');
     expect(document.documentElement.classList.contains('dark')).toBe(false);
   });
 });

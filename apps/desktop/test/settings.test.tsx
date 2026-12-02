@@ -38,7 +38,7 @@ describe('SettingsView', () => {
     expect(screen.queryByRole('button', { name: '数据与隐私' })).toBeNull();
     expect(screen.queryByRole('button', { name: '审批与安全' })).toBeNull();
     expect(screen.getByRole('button', { name: '软件更新' })).toBeTruthy();
-    for (const group of ['模型与知识', '运行', '记录与更新', '偏好与关于']) {
+    for (const group of ['模型与知识', '运行', '记录与更新', '外观与关于']) {
       expect(screen.getByText(group)).toBeTruthy();
     }
   });

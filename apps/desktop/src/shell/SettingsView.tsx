@@ -27,6 +27,7 @@ import { SettingsKnowledgePane } from './SettingsKnowledgePane.js';
 import { SettingsMemoryPane } from './SettingsMemoryPane.js';
 import { SettingsDocumentParsePane } from './SettingsDocumentParsePane.js';
 import { SettingsAppearancePane } from './SettingsAppearancePane.js';
+import { readSavedTheme, setTheme, type ThemeChoice } from './theme.js';
 import { SettingsExternalServicesPane } from './SettingsExternalServicesPane.js';
 import { COMPANY_NAME, PRODUCT_NAME, RELEASE_CHANNEL } from '../branding.js';
 import { SettingsUpdatePane } from './SettingsUpdatePane.js';
@@ -140,13 +141,19 @@ export interface SettingsViewProps {
    * 非法值一律忽略并回到默认 pane，绝不因为外部传了个怪字符串就白屏。
    */
   initialPane?: string;
+  /**
+   * 主题选择。真源在宿主 App（themeChoice + setTheme），抽屉与这里显示同一份；
+   * 不传时（单测 / 单独渲染）才自己读一次存档，避免外观 pane 变成死控件。
+   */
+  themeChoice?: ThemeChoice;
+  onThemeChange?(choice: ThemeChoice): void;
 }
 
 const PANE_GROUPS = [
   { label: '模型与知识', panes: ['llm', 'knowledge', 'memory', 'documentParse'] as const },
   { label: '运行', panes: ['runtime', 'skills', 'externalServices'] as const },
   { label: '记录与更新', panes: ['audit', 'update'] as const },
-  { label: '偏好与关于', panes: ['appearance', 'about'] as const },
+  { label: '外观与关于', panes: ['appearance', 'about'] as const },
 ];
 
 const PANES = PANE_GROUPS.flatMap((group) => group.panes);
@@ -239,6 +246,17 @@ export function SettingsView(props: SettingsViewProps) {
   const { api, onExportAudit } = props;
   const { reportError } = useErrors();
   const [pane, setPane] = useState<Pane>(isKnownPane(props.initialPane) ? props.initialPane : DEFAULT_PANE);
+  // 宿主没接线时的兑底：读一次存档、写回同一份 localStorage。
+  const [standaloneTheme, setStandaloneTheme] = useState<ThemeChoice>(() => readSavedTheme());
+  const themeChoice = props.themeChoice ?? standaloneTheme;
+  const changeTheme = (next: ThemeChoice) => {
+    if (props.onThemeChange) {
+      props.onThemeChange(next);
+      return;
+    }
+    setTheme(next);
+    setStandaloneTheme(next);
+  };
   const [entries, setEntries] = useState<ProviderEntry[]>([]);
   const [llm, setLlm] = useState<LlmState>(EMPTY_LLM);
   const [llmSaved, setLlmSaved] = useState<LlmState>(EMPTY_LLM);
@@ -765,7 +783,7 @@ export function SettingsView(props: SettingsViewProps) {
         />
       )}
 
-      {pane === 'appearance' && <SettingsAppearancePane />}
+      {pane === 'appearance' && <SettingsAppearancePane choice={themeChoice} onChange={changeTheme} />}
 
       {pane === 'audit' && (
         <>
