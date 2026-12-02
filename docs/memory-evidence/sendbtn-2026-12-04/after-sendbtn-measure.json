@@ -1,0 +1,776 @@
+{
+  "url": "http://127.0.0.1:52162/",
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "label": "after",
+  "themes": {
+    "light": {
+      "states": {
+        "disabled": {
+          "screenshot": "after-radar-chat-light-disabled-1280x800.png",
+          "computed": {
+            "disabled": true,
+            "ariaLabel": "发送",
+            "background": "rgb(233, 235, 238)",
+            "color": "rgb(100, 106, 114)",
+            "opacity": "1",
+            "borderRadius": "50%",
+            "width": "34px",
+            "height": "34px",
+            "boxShadow": "none",
+            "border": "0px none rgb(100, 106, 114)",
+            "transition": "background 0.12s ease-out, color 0.12s ease-out",
+            "iconStroke": "rgb(100, 106, 114)",
+            "iconSize": [
+              16,
+              16
+            ],
+            "ancestorOpacityChain": []
+          },
+          "pixels": {
+            "bg": [
+              233,
+              235,
+              238
+            ],
+            "iconCore": [
+              102,
+              108,
+              116
+            ],
+            "iconPixels": 166,
+            "sampledPixels": 4624,
+            "imageWidth": 68,
+            "bgHex": "#E9EBEE",
+            "iconHex": "#666C74"
+          },
+          "contrast": 4.44,
+          "declaredPairContrast": 4.57,
+          "geometry": {
+            "card": {
+              "x": 877,
+              "y": 688,
+              "w": 387,
+              "h": 108,
+              "scrollW": 385,
+              "clientW": 385,
+              "scrollH": 106,
+              "clientH": 106
+            },
+            "toolbar": {
+              "x": 878,
+              "y": 753,
+              "w": 385,
+              "h": 42,
+              "scrollW": 385,
+              "clientW": 385,
+              "scrollH": 42,
+              "clientH": 42
+            },
+            "button": {
+              "x": 1221,
+              "y": 753,
+              "w": 34,
+              "h": 34,
+              "scrollW": 34,
+              "clientW": 34,
+              "scrollH": 34,
+              "clientH": 34
+            },
+            "panel": {
+              "x": 860,
+              "y": 82,
+              "w": 420,
+              "h": 718,
+              "scrollW": 419,
+              "clientW": 419,
+              "scrollH": 718,
+              "clientH": 718
+            },
+            "surface": {
+              "x": 861,
+              "y": 135,
+              "w": 419,
+              "h": 665,
+              "scrollW": 419,
+              "clientW": 419,
+              "scrollH": 665,
+              "clientH": 665
+            },
+            "horizontalOverflow": [],
+            "bodyOverflow": false
+          }
+        },
+        "enabled": {
+          "screenshot": "after-radar-chat-light-enabled-1280x800.png",
+          "computed": {
+            "disabled": false,
+            "ariaLabel": "发送",
+            "background": "rgb(22, 24, 28)",
+            "color": "rgb(255, 255, 255)",
+            "opacity": "1",
+            "borderRadius": "50%",
+            "width": "34px",
+            "height": "34px",
+            "boxShadow": "none",
+            "border": "0px none rgb(255, 255, 255)",
+            "transition": "background 0.12s ease-out, color 0.12s ease-out",
+            "iconStroke": "rgb(255, 255, 255)",
+            "iconSize": [
+              16,
+              16
+            ],
+            "ancestorOpacityChain": []
+          },
+          "pixels": {
+            "bg": [
+              22,
+              24,
+              28
+            ],
+            "iconCore": [
+              251,
+              251,
+              251
+            ],
+            "iconPixels": 166,
+            "sampledPixels": 4624,
+            "imageWidth": 68,
+            "bgHex": "#16181C",
+            "iconHex": "#FBFBFB"
+          },
+          "contrast": 17.18,
+          "declaredPairContrast": 17.77,
+          "geometry": {
+            "card": {
+              "x": 877,
+              "y": 688,
+              "w": 387,
+              "h": 108,
+              "scrollW": 385,
+              "clientW": 385,
+              "scrollH": 106,
+              "clientH": 106
+            },
+            "toolbar": {
+              "x": 878,
+              "y": 753,
+              "w": 385,
+              "h": 42,
+              "scrollW": 385,
+              "clientW": 385,
+              "scrollH": 42,
+              "clientH": 42
+            },
+            "button": {
+              "x": 1221,
+              "y": 753,
+              "w": 34,
+              "h": 34,
+              "scrollW": 34,
+              "clientW": 34,
+              "scrollH": 34,
+              "clientH": 34
+            },
+            "panel": {
+              "x": 860,
+              "y": 82,
+              "w": 420,
+              "h": 718,
+              "scrollW": 419,
+              "clientW": 419,
+              "scrollH": 718,
+              "clientH": 718
+            },
+            "surface": {
+              "x": 861,
+              "y": 135,
+              "w": 419,
+              "h": 665,
+              "scrollW": 419,
+              "clientW": 419,
+              "scrollH": 665,
+              "clientH": 665
+            },
+            "horizontalOverflow": [],
+            "bodyOverflow": false
+          }
+        }
+      },
+      "shots": [
+        "after-radar-chat-light-disabled-1280x800.png",
+        "after-radar-chat-light-enabled-1280x800.png"
+      ],
+      "rest": {
+        "background": "rgb(22, 24, 28)",
+        "color": "rgb(255, 255, 255)",
+        "disabled": false,
+        "hovered": false,
+        "pressed": false
+      },
+      "hover": {
+        "background": "rgb(35, 38, 43)",
+        "color": "rgb(255, 255, 255)",
+        "disabled": false,
+        "hovered": true,
+        "pressed": false
+      },
+      "active": {
+        "background": "rgb(46, 50, 56)",
+        "color": "rgb(255, 255, 255)",
+        "disabled": false,
+        "hovered": true,
+        "pressed": true
+      },
+      "disabledHover": {
+        "background": "rgb(233, 235, 238)",
+        "color": "rgb(100, 106, 114)",
+        "disabled": true,
+        "hovered": true,
+        "pressed": false
+      },
+      "buttons": [
+        {
+          "cls": "",
+          "label": "demo演示新闻",
+          "color": "rgb(78, 84, 92)",
+          "opacity": "1",
+          "background": "rgba(0, 0, 0, 0)"
+        },
+        {
+          "cls": "btn",
+          "label": "刷新",
+          "color": "rgb(20, 22, 26)",
+          "opacity": "1",
+          "background": "rgb(255, 255, 255)"
+        },
+        {
+          "cls": "btn primary",
+          "label": "手动添加商机",
+          "color": "rgb(255, 255, 255)",
+          "opacity": "1",
+          "background": "rgb(22, 24, 28)"
+        },
+        {
+          "cls": "kpi-card card",
+          "label": "已加载商机1继续滚动加载更多",
+          "color": "rgb(20, 22, 26)",
+          "opacity": "1",
+          "background": "rgb(255, 255, 255)"
+        },
+        {
+          "cls": "kpi-card card",
+          "label": "强匹配1匹配度 ≥ 80",
+          "color": "rgb(20, 22, 26)",
+          "opacity": "1",
+          "background": "rgb(255, 255, 255)"
+        },
+        {
+          "cls": "kpi-card card",
+          "label": "7 天内截止0需要优先处理",
+          "color": "rgb(20, 22, 26)",
+          "opacity": "1",
+          "background": "rgb(255, 255, 255)"
+        },
+        {
+          "cls": "kpi-card card",
+          "label": "跟进中0本地与团队状态",
+          "color": "rgb(20, 22, 26)",
+          "opacity": "1",
+          "background": "rgb(255, 255, 255)"
+        },
+        {
+          "cls": "seg active",
+          "label": "全部",
+          "color": "rgb(20, 22, 26)",
+          "opacity": "1",
+          "background": "rgb(255, 255, 255)"
+        },
+        {
+          "cls": "seg ",
+          "label": "团队",
+          "color": "rgb(20, 22, 26)",
+          "opacity": "1",
+          "background": "rgba(0, 0, 0, 0)"
+        },
+        {
+          "cls": "seg ",
+          "label": "我的",
+          "color": "rgb(20, 22, 26)",
+          "opacity": "1",
+          "background": "rgba(0, 0, 0, 0)"
+        },
+        {
+          "cls": "btn small filter-toggle",
+          "label": "筛选",
+          "color": "rgb(20, 22, 26)",
+          "opacity": "1",
+          "background": "rgb(255, 255, 255)"
+        },
+        {
+          "cls": "icon-btn",
+          "label": "查看 [演示] 某园区直饮水设备采购",
+          "color": "rgb(20, 22, 26)",
+          "opacity": "1",
+          "background": "rgba(0, 0, 0, 0)"
+        },
+        {
+          "cls": "btn small",
+          "label": "加载更多",
+          "color": "rgb(20, 22, 26)",
+          "opacity": "1",
+          "background": "rgb(255, 255, 255)"
+        },
+        {
+          "cls": "privacy-toggle ",
+          "label": "我的商机",
+          "color": "rgb(20, 22, 26)",
+          "opacity": "1",
+          "background": "rgb(255, 255, 255)"
+        },
+        {
+          "cls": "privacy-toggle ",
+          "label": "我的补充",
+          "color": "rgb(20, 22, 26)",
+          "opacity": "1",
+          "background": "rgb(255, 255, 255)"
+        },
+        {
+          "cls": "ui-select-menu-trigger ui-btn ui-btn--sm",
+          "label": "聊天信息详细程度",
+          "color": "rgb(20, 22, 26)",
+          "opacity": "1",
+          "background": "rgb(255, 255, 255)"
+        },
+        {
+          "cls": "icon-btn chat-collapse",
+          "label": "收起聊天",
+          "color": "rgb(20, 22, 26)",
+          "opacity": "1",
+          "background": "rgba(0, 0, 0, 0)"
+        },
+        {
+          "cls": "",
+          "label": "解释当前匹配度explain_score",
+          "color": "rgb(78, 84, 92)",
+          "opacity": "1",
+          "background": "rgb(247, 248, 250)"
+        },
+        {
+          "cls": "",
+          "label": "对比列表前两个商机compare_tenders",
+          "color": "rgb(78, 84, 92)",
+          "opacity": "1",
+          "background": "rgb(247, 248, 250)"
+        },
+        {
+          "cls": "",
+          "label": "起草团队跟进话术followup_draft",
+          "color": "rgb(78, 84, 92)",
+          "opacity": "1",
+          "background": "rgb(247, 248, 250)"
+        },
+        {
+          "cls": "ui-model-effort-trigger",
+          "label": "模型：deepseek-v4-flash · 思",
+          "color": "rgb(20, 22, 26)",
+          "opacity": "1",
+          "background": "rgba(0, 0, 0, 0)"
+        },
+        {
+          "cls": "chat-fab",
+          "label": "打开聊天",
+          "color": "rgb(20, 22, 26)",
+          "opacity": "1",
+          "background": "rgb(255, 255, 255)"
+        }
+      ]
+    },
+    "dark": {
+      "states": {
+        "disabled": {
+          "screenshot": "after-radar-chat-dark-disabled-1280x800.png",
+          "computed": {
+            "disabled": true,
+            "ariaLabel": "发送",
+            "background": "rgb(33, 34, 38)",
+            "color": "rgb(140, 143, 148)",
+            "opacity": "1",
+            "borderRadius": "50%",
+            "width": "34px",
+            "height": "34px",
+            "boxShadow": "none",
+            "border": "0px none rgb(140, 143, 148)",
+            "transition": "background 0.12s ease-out, color 0.12s ease-out",
+            "iconStroke": "rgb(140, 143, 148)",
+            "iconSize": [
+              16,
+              16
+            ],
+            "ancestorOpacityChain": []
+          },
+          "pixels": {
+            "bg": [
+              33,
+              34,
+              38
+            ],
+            "iconCore": [
+              138,
+              141,
+              146
+            ],
+            "iconPixels": 166,
+            "sampledPixels": 4624,
+            "imageWidth": 68,
+            "bgHex": "#212226",
+            "iconHex": "#8A8D92"
+          },
+          "contrast": 4.77,
+          "declaredPairContrast": 4.9,
+          "geometry": {
+            "card": {
+              "x": 877,
+              "y": 688,
+              "w": 387,
+              "h": 108,
+              "scrollW": 385,
+              "clientW": 385,
+              "scrollH": 106,
+              "clientH": 106
+            },
+            "toolbar": {
+              "x": 878,
+              "y": 753,
+              "w": 385,
+              "h": 42,
+              "scrollW": 385,
+              "clientW": 385,
+              "scrollH": 42,
+              "clientH": 42
+            },
+            "button": {
+              "x": 1221,
+              "y": 753,
+              "w": 34,
+              "h": 34,
+              "scrollW": 34,
+              "clientW": 34,
+              "scrollH": 34,
+              "clientH": 34
+            },
+            "panel": {
+              "x": 860,
+              "y": 82,
+              "w": 420,
+              "h": 718,
+              "scrollW": 419,
+              "clientW": 419,
+              "scrollH": 718,
+              "clientH": 718
+            },
+            "surface": {
+              "x": 861,
+              "y": 135,
+              "w": 419,
+              "h": 665,
+              "scrollW": 419,
+              "clientW": 419,
+              "scrollH": 665,
+              "clientH": 665
+            },
+            "horizontalOverflow": [],
+            "bodyOverflow": false
+          }
+        },
+        "enabled": {
+          "screenshot": "after-radar-chat-dark-enabled-1280x800.png",
+          "computed": {
+            "disabled": false,
+            "ariaLabel": "发送",
+            "background": "rgb(232, 234, 238)",
+            "color": "rgb(10, 11, 13)",
+            "opacity": "1",
+            "borderRadius": "50%",
+            "width": "34px",
+            "height": "34px",
+            "boxShadow": "none",
+            "border": "0px none rgb(10, 11, 13)",
+            "transition": "background 0.12s ease-out, color 0.12s ease-out",
+            "iconStroke": "rgb(10, 11, 13)",
+            "iconSize": [
+              16,
+              16
+            ],
+            "ancestorOpacityChain": []
+          },
+          "pixels": {
+            "bg": [
+              232,
+              234,
+              238
+            ],
+            "iconCore": [
+              13,
+              15,
+              17
+            ],
+            "iconPixels": 166,
+            "sampledPixels": 4624,
+            "imageWidth": 68,
+            "bgHex": "#E8EAEE",
+            "iconHex": "#0D0F11"
+          },
+          "contrast": 15.94,
+          "declaredPairContrast": 16.35,
+          "geometry": {
+            "card": {
+              "x": 877,
+              "y": 688,
+              "w": 387,
+              "h": 108,
+              "scrollW": 385,
+              "clientW": 385,
+              "scrollH": 106,
+              "clientH": 106
+            },
+            "toolbar": {
+              "x": 878,
+              "y": 753,
+              "w": 385,
+              "h": 42,
+              "scrollW": 385,
+              "clientW": 385,
+              "scrollH": 42,
+              "clientH": 42
+            },
+            "button": {
+              "x": 1221,
+              "y": 753,
+              "w": 34,
+              "h": 34,
+              "scrollW": 34,
+              "clientW": 34,
+              "scrollH": 34,
+              "clientH": 34
+            },
+            "panel": {
+              "x": 860,
+              "y": 82,
+              "w": 420,
+              "h": 718,
+              "scrollW": 419,
+              "clientW": 419,
+              "scrollH": 718,
+              "clientH": 718
+            },
+            "surface": {
+              "x": 861,
+              "y": 135,
+              "w": 419,
+              "h": 665,
+              "scrollW": 419,
+              "clientW": 419,
+              "scrollH": 665,
+              "clientH": 665
+            },
+            "horizontalOverflow": [],
+            "bodyOverflow": false
+          }
+        }
+      },
+      "shots": [
+        "after-radar-chat-dark-disabled-1280x800.png",
+        "after-radar-chat-dark-enabled-1280x800.png"
+      ],
+      "rest": {
+        "background": "rgb(232, 234, 238)",
+        "color": "rgb(10, 11, 13)",
+        "disabled": false,
+        "hovered": false,
+        "pressed": false
+      },
+      "hover": {
+        "background": "rgb(244, 245, 247)",
+        "color": "rgb(10, 11, 13)",
+        "disabled": false,
+        "hovered": true,
+        "pressed": false
+      },
+      "active": {
+        "background": "rgb(255, 255, 255)",
+        "color": "rgb(10, 11, 13)",
+        "disabled": false,
+        "hovered": true,
+        "pressed": true
+      },
+      "disabledHover": {
+        "background": "rgb(33, 34, 38)",
+        "color": "rgb(140, 143, 148)",
+        "disabled": true,
+        "hovered": true,
+        "pressed": false
+      },
+      "buttons": [
+        {
+          "cls": "",
+          "label": "demo演示新闻",
+          "color": "rgb(166, 169, 174)",
+          "opacity": "1",
+          "background": "rgba(0, 0, 0, 0)"
+        },
+        {
+          "cls": "btn",
+          "label": "刷新",
+          "color": "rgb(237, 239, 242)",
+          "opacity": "1",
+          "background": "rgb(18, 19, 22)"
+        },
+        {
+          "cls": "btn primary",
+          "label": "手动添加商机",
+          "color": "rgb(10, 11, 13)",
+          "opacity": "1",
+          "background": "rgb(232, 234, 238)"
+        },
+        {
+          "cls": "kpi-card card",
+          "label": "已加载商机1继续滚动加载更多",
+          "color": "rgb(237, 239, 242)",
+          "opacity": "1",
+          "background": "rgb(18, 19, 22)"
+        },
+        {
+          "cls": "kpi-card card",
+          "label": "强匹配1匹配度 ≥ 80",
+          "color": "rgb(237, 239, 242)",
+          "opacity": "1",
+          "background": "rgb(18, 19, 22)"
+        },
+        {
+          "cls": "kpi-card card",
+          "label": "7 天内截止0需要优先处理",
+          "color": "rgb(237, 239, 242)",
+          "opacity": "1",
+          "background": "rgb(18, 19, 22)"
+        },
+        {
+          "cls": "kpi-card card",
+          "label": "跟进中0本地与团队状态",
+          "color": "rgb(237, 239, 242)",
+          "opacity": "1",
+          "background": "rgb(18, 19, 22)"
+        },
+        {
+          "cls": "seg active",
+          "label": "全部",
+          "color": "rgb(237, 239, 242)",
+          "opacity": "1",
+          "background": "rgb(18, 19, 22)"
+        },
+        {
+          "cls": "seg ",
+          "label": "团队",
+          "color": "rgb(237, 239, 242)",
+          "opacity": "1",
+          "background": "rgba(0, 0, 0, 0)"
+        },
+        {
+          "cls": "seg ",
+          "label": "我的",
+          "color": "rgb(237, 239, 242)",
+          "opacity": "1",
+          "background": "rgba(0, 0, 0, 0)"
+        },
+        {
+          "cls": "btn small filter-toggle",
+          "label": "筛选",
+          "color": "rgb(237, 239, 242)",
+          "opacity": "1",
+          "background": "rgb(18, 19, 22)"
+        },
+        {
+          "cls": "icon-btn",
+          "label": "查看 [演示] 某园区直饮水设备采购",
+          "color": "rgb(237, 239, 242)",
+          "opacity": "1",
+          "background": "rgba(0, 0, 0, 0)"
+        },
+        {
+          "cls": "btn small",
+          "label": "加载更多",
+          "color": "rgb(237, 239, 242)",
+          "opacity": "1",
+          "background": "rgb(18, 19, 22)"
+        },
+        {
+          "cls": "privacy-toggle ",
+          "label": "我的商机",
+          "color": "rgb(237, 239, 242)",
+          "opacity": "1",
+          "background": "rgb(18, 19, 22)"
+        },
+        {
+          "cls": "privacy-toggle ",
+          "label": "我的补充",
+          "color": "rgb(237, 239, 242)",
+          "opacity": "1",
+          "background": "rgb(18, 19, 22)"
+        },
+        {
+          "cls": "ui-select-menu-trigger ui-btn ui-btn--sm",
+          "label": "聊天信息详细程度",
+          "color": "rgb(237, 239, 242)",
+          "opacity": "1",
+          "background": "rgb(18, 19, 22)"
+        },
+        {
+          "cls": "icon-btn chat-collapse",
+          "label": "收起聊天",
+          "color": "rgb(237, 239, 242)",
+          "opacity": "1",
+          "background": "rgba(0, 0, 0, 0)"
+        },
+        {
+          "cls": "",
+          "label": "解释当前匹配度explain_score",
+          "color": "rgb(166, 169, 174)",
+          "opacity": "1",
+          "background": "rgb(21, 22, 26)"
+        },
+        {
+          "cls": "",
+          "label": "对比列表前两个商机compare_tenders",
+          "color": "rgb(166, 169, 174)",
+          "opacity": "1",
+          "background": "rgb(21, 22, 26)"
+        },
+        {
+          "cls": "",
+          "label": "起草团队跟进话术followup_draft",
+          "color": "rgb(166, 169, 174)",
+          "opacity": "1",
+          "background": "rgb(21, 22, 26)"
+        },
+        {
+          "cls": "ui-model-effort-trigger",
+          "label": "模型：deepseek-v4-flash · 思",
+          "color": "rgb(237, 239, 242)",
+          "opacity": "1",
+          "background": "rgba(0, 0, 0, 0)"
+        },
+        {
+          "cls": "chat-fab",
+          "label": "打开聊天",
+          "color": "rgb(237, 239, 242)",
+          "opacity": "1",
+          "background": "rgb(18, 19, 22)"
+        }
+      ]
+    }
+  },
+  "console": [],
+  "badNetwork": []
+}

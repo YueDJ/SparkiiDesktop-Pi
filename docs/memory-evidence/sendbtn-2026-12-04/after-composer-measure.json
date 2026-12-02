@@ -1,0 +1,58 @@
+{
+  "url": "http://127.0.0.1:51991/",
+  "label": "after",
+  "themes": {
+    "light": {
+      "disabled": {
+        "computed": {
+          "background": "rgb(233, 235, 238)",
+          "color": "rgb(100, 106, 114)",
+          "opacity": "1",
+          "disabled": true
+        },
+        "bg": "#E9EBEE",
+        "icon": "#666C74",
+        "iconPixels": 166,
+        "contrast": 4.44
+      },
+      "enabled": {
+        "computed": {
+          "background": "rgb(22, 24, 28)",
+          "color": "rgb(255, 255, 255)",
+          "opacity": "1",
+          "disabled": false
+        },
+        "bg": "#16181C",
+        "icon": "#FBFBFB",
+        "iconPixels": 166,
+        "contrast": 17.18
+      }
+    },
+    "dark": {
+      "disabled": {
+        "computed": {
+          "background": "rgb(33, 34, 38)",
+          "color": "rgb(140, 143, 148)",
+          "opacity": "1",
+          "disabled": true
+        },
+        "bg": "#212226",
+        "icon": "#8A8D92",
+        "iconPixels": 166,
+        "contrast": 4.77
+      },
+      "enabled": {
+        "computed": {
+          "background": "rgb(232, 234, 238)",
+          "color": "rgb(10, 11, 13)",
+          "opacity": "1",
+          "disabled": false
+        },
+        "bg": "#E8EAEE",
+        "icon": "#0D0F11",
+        "iconPixels": 166,
+        "contrast": 15.94
+      }
+    }
+  }
+}
