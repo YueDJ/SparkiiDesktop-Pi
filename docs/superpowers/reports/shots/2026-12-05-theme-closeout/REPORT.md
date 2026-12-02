@@ -101,7 +101,7 @@
 ## 证据截图
 
 目录：`docs/superpowers/reports/shots/2026-12-05-theme-closeout/`
-每套四张（`light` / `dark` × `1280x800` / `1024x768`）：
+每个尺寸 × 主题组合（`light` / `dark` × `1280x800` / `1024x768`）覆盖以下状态：
 
 - `home-*.png`：首页最近会话两行
 - `workspace-*.png`：标书列表 + 侧栏会话历史（3 行）
@@ -118,8 +118,18 @@
 - `pnpm typecheck`：通过（9 个 workspace）。
 - `pnpm lint`：0 error，37 warning（与基线相同的既有 warning，未新增）。
 - 相关测试：`packages/theme/test`、`bid-writing-figure`、`shell-theme`、`settings-redesign`、`bid-writing-polish-styles`、`surface-token-drift` 全绿（86 + 9 用例）。
-- 全量 `pnpm test`：本机跑两次分别 7 / 4 个失败，集中在 `pi-runtime-pool-skill-isolation`、`pi-sdk-host-tools`、`windows-sandbox-spike`、`memory-truth-probe-daemon` 以及两个 chat-stream 性能超时；这些在 **HEAD（未改代码）** 上同样复现 2 个，属本机/CI 既有红，与本次改动无关。
-- `origin/main` 的 ubuntu CI 本来就是红的；本 PR 未改变 `pnpm test` 的 CI 入口，也没有新增失败用例。
+- 本机全量 `pnpm test`：两次分别 7 / 4 个失败，集中在 `pi-runtime-pool-skill-isolation`、`pi-sdk-host-tools`、`windows-sandbox-spike`、`memory-truth-probe-daemon` 以及两个 chat-stream 性能超时；其中 2 个在 **HEAD（未改代码）** 上同样复现，属本机既有红。
+
+### GitHub CI（ubuntu，按基线比对）
+
+| 运行 | 结果 | 失败文件 |
+| --- | --- | --- |
+| PR #88 `46868385074` | 15 failed / 314 passed / 4 skipped | 15 个 |
+| main `46867766666`（基线） | 15 failed / 314 passed / 4 skipped | 同一组 15 个 |
+
+对两份失败文件清单做 `comm` 比对：**main only = 0，PR only = 0**。失败集中在 Windows 路径/更新/工作区迁移类：
+`action-normalizer`、`document-access`、`memory-truth-batch`、`runtime-action-router`、`task-grant-factory`、`tender-radar-model`、`update-watchdog`、`update/{install-transaction,power-cut,service,snapshot,updater-adapter}`、`workspace-file-service.integration`、`workspace-relocation`、`agent-host/tool-registry`。
+没有主题/UI 用例新增失败；本次改到的 `bid-writing-figure` 与 `shell-theme` 在 CI 中通过。
 
 ## 需要设计侧确认的点
 
