@@ -364,6 +364,21 @@ export function Shell(props: ShellProps) {
   }, [agents, sessions, runningSessionIds]);
 
   const closeDrawer = () => setDrawer(null);
+
+  // 「平台连接」只呈现真实存在的部署配置状态：已配置 API Key 即视为可用连接，
+  // 未配置就给一个直达知识库设置的入口。没有组织 / 租户数据源时不画这一行。
+  const ragAddress = knowledge?.baseUrl?.trim() ?? '';
+  const ragConnected = knowledge?.hasApiKey === true;
+  const openSettingsPane = (pane?: string) => {
+    closeDrawer();
+    if (!props.onOpenSettings) {
+      onNavigate('settings');
+      return;
+    }
+    // 不传 pane 等于「回到默认分组」，调用方靠参数个数区分，不要塞一个 undefined。
+    if (pane) props.onOpenSettings(pane);
+    else props.onOpenSettings();
+  };
   const openDrawer = (kind: Exclude<DrawerKind, null>) => {
     setDrawer((cur) => (cur === kind ? null : kind));
     if (toast) dismissToast(toast.id);
@@ -504,11 +519,6 @@ export function Shell(props: ShellProps) {
                 <span className="ui-account-role">{userRole} · Desktop 本机账号</span>
               </div>
             </div>
-            <dl className="ui-account-facts">
-              <div><dt><ShieldIcon width={14} height={14} /> 登录凭据</dt><dd>系统 Keyring</dd></div>
-              <div><dt>会话库</dt><dd>本机存储 · 未加密</dd></div>
-              <div><dt>审计归属</dt><dd>本机账号</dd></div>
-            </dl>
           </section>
 
           <section className="ui-account-section" aria-label="平台连接">
@@ -518,27 +528,28 @@ export function Shell(props: ShellProps) {
                 <span className="ui-account-service-logo" aria-hidden="true">RAG</span>
                 <div className="ui-account-connection-copy">
                   <div className="ui-account-service-name">SparkiiRAG</div>
-                  <div className="ui-account-service-sub">{knowledge?.baseUrl?.trim() || '未配置服务地址'}</div>
+                  <div className="ui-account-service-sub" title={ragAddress || undefined}>
+                    {ragAddress || '未配置服务地址'}
+                  </div>
                 </div>
-                <span className={`ui-account-state ${knowledge?.hasApiKey ? 'is-ok' : 'is-idle'}`}>
-                  {knowledge?.hasApiKey ? '已配置 API Key' : '未配置 API Key'}
+                {/* 不伪造个人登录：当前只有部署 API Key，徽标只反映真实配置状态。 */}
+                <span className={`ui-account-state ${ragConnected ? 'is-ok' : 'is-idle'}`}>
+                  {ragConnected ? '已连接' : '未连接'}
                 </span>
               </div>
               <dl className="ui-account-facts">
-                <div><dt>API Key</dt><dd>{knowledge?.hasApiKey ? '已配置' : '未配置'}</dd></div>
-                <div><dt>管理模式</dt><dd>系统设置 → 知识库</dd></div>
+                <div><dt>服务地址</dt><dd title={ragAddress || undefined}>{ragAddress || '未配置'}</dd></div>
+                <div><dt>凭据</dt><dd>{ragConnected ? 'API Key 已配置' : 'API Key 未配置'}</dd></div>
               </dl>
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => {
-                  closeDrawer();
-                  if (props.onOpenSettings) props.onOpenSettings('knowledge');
-                  else onNavigate('settings');
-                }}
-              >
-                管理知识库配置
-              </Button>
+              {ragConnected ? (
+                <Button variant="secondary" size="sm" onClick={() => openSettingsPane('knowledge')}>
+                  管理知识库配置
+                </Button>
+              ) : (
+                <Button variant="primary" size="sm" onClick={() => openSettingsPane('knowledge')}>
+                  去配置
+                </Button>
+              )}
             </div>
           </section>
 
