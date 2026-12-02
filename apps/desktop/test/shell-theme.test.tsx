@@ -127,6 +127,9 @@ describe('shell theme', () => {
     expect(document.documentElement.classList.contains('dark')).toBe(true);
     media.setDark(false);
     expect(document.documentElement.classList.contains('dark')).toBe(false);
+    // 系统外观变化只改实际主题，不改用户的选择，也不把高亮挪走。
+    expect(within(group).getByRole('radio', { name: '跟随系统' }).getAttribute('aria-checked')).toBe('true');
+    expect(localStorage.getItem('sparkii-theme')).toBe('system');
   });
 
   it('appearance pane is controlled: the current choice comes from the host, not from its own storage', () => {
