@@ -1,115 +1,163 @@
-# 标书项目列表：缓存 + 按需读取（打开时间 9.8s / 13.6s → 秒级）
+# 标书项目列表：缓存 + 按需读取（第二轮——真机 17.3s / 25s 的两个真凶）
 
 日期：2026-12-03
 范围：`apps/desktop/agents/bid-writing/surface/*` 与其测试
 基线：`main` @ `56ba695`
-实现：`6497e20`（perf(bid-writing): cache the project list snapshot per workspace）
+第一版：`6497e20` + 报告 `6c89a98`
+第二版：`c9f947e`（perf(bid-writing): paint the cached list before the session directory）
 
-## 结论
+## 这一轮修的是什么（先看结论）
 
-慢的不是算，是**读**。每次面板挂载，`refreshProjects` 都会：
+第一版把「读次数」降下来了，但真机上一次重新挂载还是 17.3s、下一次 25s 一行都没有。
+分相打点 + 桩计时后，真凶有三个，都不是“缓存没做对”，而是**首屏被别的东西挡住了**：
 
-1. `listChatSessions('bid-writing')` 拿全部工作区；
-2. 对每个工作区读一次 `project.json`（17 次）；
-3. 列表页的摘要 effect 再对每个项目读一次 `output/requirements-summary.json`（17 次）。
+### 真凶 1：首屏被 `await listChatSessions` 挡在后面
 
-合计 **34 次 P1 工作区读**。每一次都要过 `Workspace Admission`（`admitWorkspace` 的 canonical 解析、目标路径逐级 reparse 探测、Windows 上的 `lstat(nlink)` 硬链检查）、一次 `readFile`，再写一条审计。主进程侧是**串行**的：17 个 `Promise.all` 并不缩短总时长，只是把队列排满。
+第一版把「画缓存行」写在了 `refreshProjects` 里，而 `refreshProjects` 第一行是
+`await sparkii.listChatSessions(...)`。这个目录 IPC 本身并不便宜：主进程
+`apps/desktop/electron/main/ipc.ts:2425-2433` 对**每个还没有标题的会话**都要走一次
+fenced `workspaceRead('project.json')` 去补标题（逐行串行）。17 个真实项目里只要有若干个
+会话还没落标题，这一相就是十几次串行读。
 
-真机数据正好符合"总时长 ≈ 读次数 × 每次成本"：
+所以「列表外壳 271ms 出来了、行要 17.3s」不是渲染慢，是**行在等目录 IPC**。
 
-- 首次 9.8s / 34 次 ≈ 0.29s per read
-- 切走再切回 13.6s / 34 次 ≈ 0.40s per read（第二轮更慢，说明它排在刚做过的那一轮 IO 之后）
+### 真凶 2：会话 `updatedAt` 会抖，第一版拿它当硬失效 → 每次重新挂载全量重扫
 
-所以问题的本质是：**列表没有跨挂载的记忆，每次挂载都把同一份磁盘数据重读两遍。**
+`App.tsx` 的会话覆盖值（`sessionOverridesRef`）在新建会话 / 重命名 / 绑定时写
+`updatedAt: Date.now()`（`App.tsx:262`、`:319`、`:339`），刷新目录时又取
+`Math.max(目录值, 覆盖值)`。于是「切到招标雷达再切回来」这件事本身就可能让 17 个
+`updatedAt` 全部前进 —— 第一版把「戳前进」当硬失效条件，重新挂载必然 17 个工作区全 miss，
+再付一次 34 次读。
+
+### 真凶 3：摘要 effect 重跑成 O(N²) 次读（25s 那个数就是它）
+
+第一版是「读到一行就 `publish()`」，而摘要 effect 依赖 `projects`。于是：
+
+```
+17 行逐行上屏 → effect 重跑 17 次 → 每次都为“还没有摘要的项目”开一批新读
+```
+
+批次之间没有去重，冷缓存时实测 **90 次**工作区读（17 project.json + 73 摘要），
+按真机每读 0.3–0.4s 串行算就是 27–36s —— 和「25s 一行都没有，25–30s 突然全出来」吻合。
 
 ## 改法
 
-### 1. 按工作区的持久摘要缓存（`project-list-cache.ts` 新增）
+### 1. 缓存命中时**同步**渲染 rows（第一次 `await` 之前）
 
-`localStorage['bw:project-list:cache:v1']` 里按 `workspacePath` 存一条快照：
+`index.tsx` 用 `useState` 初始化器把缓存快照铺开（`seedProjectListPaint()`）：
+第一次 render 就有 17 行、四段条、覆盖、`workspaceSessions`，**0 次 IPC、0 次读盘**。
+`projectsLoading` 初值也跟着缓存走（有行就不是“加载中”）。目录 IPC 随后回来只做对账：
+把已删除的工作区从列表里撤掉、补上新工作区。
 
+### 2. 会话戳前进不再等于立刻重读（戳抖动 → 30s 节流）
+
+`cacheEntryNeedsRead()`：
+
+| 条件 | 是否重读 |
+| --- | --- |
+| 没缓存 | 重读 |
+| 戳没动、没过 TTL（120s） | 不读 |
+| 戳前进了，但距上次真读 < 30s（`PROJECT_LIST_STAMP_RECHECK_MS`） | 不读（这就是重新挂载 0 次读的原因） |
+| 戳前进了，且距上次真读 ≥ 30s | 重读（真有人动过项目） |
+| 距上次真读 ≥ TTL（120s） | 无条件重读 |
+| `writeProject` 写过 | 立刻作废（导出 / 保存 / 改章节 / 改大纲 / 切项目都走这条写路径） |
+| 错误态点「重试」 | `force` 跳过缓存，真的重读一遍 |
+
+条目里新增 `checkedAt`（上次**真读**盘的时间），与 `savedAt`（被更新的时间）分开：
+工作台的行补丁会刷新 `savedAt`，但不会假装“我刚读过盘”。
+
+### 3. 摘要随 project.json 一起读，并做 in-flight 去重
+
+- `readProjectListEntry()` 在 `project.json` 之后**同一条 lane** 里把摘要也读掉
+  （`readSummaryOnce()`），条目直接带上 `summaryFor + summary`，摘要 effect 随后无事可做；
+- `readSummaryOnce()` / `readProjectListEntry()` 都有 in-flight 表：
+  同一版 `project.json`、同一次读盘在途时合并，effect 重跑或 surface 重复挂载都不会把读次数乘上去；
+- 行在 `project.json` 到手时**先上屏**（`onProject` 回调），摘要回来再刷一次 ——
+  冷缓存首行因此只要 1 次读，而不是 2 次。
+
+### 4. 分相打点（真机可直接读）
+
+`project-list-cache.ts` 里有一张极轻的打点表，四个相：
+`cache-paint`（缓存命中渲染）、`directory`（会话目录 IPC）、`project-read`、`summary-read`。
+只记耗时与条数、不记文件内容。真机 DevTools 里：
+
+```js
+__bwProjectListPerf.marks()   // [{ phase, ms, at, detail }, ...]
+__bwProjectListPerf.clear()
 ```
-{ workspacePath, sessionId, stamp, savedAt, updatedAt,
-  project: ProjectFile | null,       // 上次读到的整份 project.json（含章节四态）
-  unreadableReason: string | null,   // S3「无法读取」行也进缓存，重扫时不会先消失
-  summaryFor: number | null,         // 这份摘要对应 project.json 的哪个 updatedAt
-  summary: RequirementSummary|null } // 上次读到的 output/requirements-summary.json
-```
-
-`stamp` 用会话目录的 `updatedAt` 作为 `project.json` mtime 的代理 —— 与 `apps/desktop/src/App.tsx` 里项目名缓存（`projectNameCacheRef` + `PROJECT_NAME_CACHE_TTL_MS`）同一口径；`summaryFor` 让「没读过」和「读过了、没有摘要」互不冒充，覆盖降级照旧显示「未核对」。
-
-`planProjectListPaint()` 是纯函数：给它「会话目录目标 + 缓存」，它返回
-
-- `rows`：**首屏就能画的项目**（过期的也画，后台再换）；
-- `unreadable`：首屏就能画的「无法读取」行；
-- `needsRead`：没缓存 / `stamp` 落后 / 过了 TTL / 被强制重试的工作区。
-
-### 2. 首屏零文件读 + 后台按需补读，读到一行刷一行
-
-`refreshProjects` 现在的顺序是：目录 IPC → `planProjectListPaint` → 立刻 `setProjects(cached)` 并取消 loading → 只对 `needsRead` 读盘 → 每读完一个工作区就 `publish()` 一次，并 `putProjectListEntry()` 逐条合并写回缓存。
-
-- 冷缓存时也不再「等 17 个工作区全读完才出列表」：第一行一读到就上屏（用测试钉住了这个顺序）。
-- 过期条目仍然先上屏，重扫期间列表不会整体消失再逐行长回来。
-
-> 章节明细本来就在 `project.json` 里（列表要算四段进度），所以「不为每个项目读全部章节」= 首屏不再为每一行读 `project.json`：缓存命中时，列表的章节四段、需求覆盖、截标、四态**全部**来自快照。章节正文（`output/manuscript/*.md`）从来不在列表路径上，仍然只在打开工作台时按章读（F3 的 `syncChaptersFromDisk`）。
-
-### 3. 有限并发
-
-`mapBounded(items, 4, worker)`：`PROJECT_LIST_READ_CONCURRENCY = 4`。列表的 17 次 `project.json`、17 次摘要都走它，不再一次性 17 路起跳；单条读失败只影响它自己那一行。
-
-### 4. 摘要也进缓存
-
-摘要 effect 先吃持久缓存（`summaryFor === project.updatedAt` 才算数），读到后 `rememberProjectListSummary()` 写回。于是第二次打开列表连 17 次摘要读也归零。
 
 ## 量化对照
 
-读文件次数来自新增测试（jsdom + fixture 的 17 个项目 × 19 章，`workspaceRead` 计数），"改前"一列由**同一条代码路径 + 缓存不可用**（`localStorage` stub 不落盘）实测得出，等价于改前的行为。
+### 分相计时（测试内可复现；真机模型：主进程串行、每次读 300ms）
 
-| 场景 | 改前 project.json 读 | 改前总读 | 改后 project.json 读 | 改后总读 | 改前实测耗时 | 改后 |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| 首次打开（本机有上一轮缓存） | 17 | 34 | **0** | **0** | 9.8s | 首屏只剩 1 次目录 IPC + 渲染 |
-| 二次打开（切走再切回） | 17 | 34 | **0** | **0** | 13.6s | 同上（缓存命中，0 次文件读） |
-| 冷缓存（全新机器 / 清过存储） | 17 | 34 | 17 | 34 | 9.8s 全量完成后才出列表 | 第一行约 0.3s 上屏，其余按 4 路补完（总计仍是 34 次读，主进程串行决定上限） |
-| 一个项目变了（会话有新条目） | 17 | 34 | **1** | 1–2 | 9.8s～13.6s | 一次读的量级 |
-| 导出 / 保存后（`writeProject`） | 17 | 34 | **1** | 1–2 | 9.8s～13.6s | 只有被写的那一个工作区重读，其余照旧吃缓存 |
-| 点「重试」（错误态） | 17 | 34 | 17 | 34 | — | 强制跳过缓存，真的重读一遍（修好的文件立刻能显示） |
+跑法：`BID_LIST_PERF=1 pnpm vitest run apps/desktop/test/bid-writing-project-list-cache.test.tsx`
+（默认跳过这两条，免得每次多花十几秒）。
 
-耗时换算口径：以真机每读 ≈ 0.29–0.40s（9.8s / 34、13.6s / 34）为常数推算，未在真机上复测；"改后"的确定性部分是读次数（测试钉死）与"首屏不等读盘"（测试钉死）。
+| 相 | 缓存命中（重新挂载） | 冷缓存（首次，无缓存） |
+| --- | ---: | ---: |
+| `cache-paint`（同步渲染 rows） | **0.2–0.6ms** | —（无缓存可画） |
+| `directory`（会话目录 IPC，含主进程标题回退） | 见下方注 | 3ms（桩里没有标题回退；真机上这一相可能有 N 次读） |
+| `project-read` × 17 | **0 次** | 17 次 |
+| `summary-read` × 17 | **0 次** | 17 次 |
+| 首行可见 | **28ms**（目录还没回就已经在屏上） | **334ms**（= 1 次读） |
+| 17 行全部可见 | 28ms | **10.2s**（= 34 次串行读 × 0.3s，真机同量级） |
 
-## 失效规则（缺一不可）
+注：`directory` 在桩里只等 200ms；真机上它包含「没标题的会话各读一次 project.json」，
+这正是真凶 1。**这一相已经不影响首屏了**（行在目录回来之前就画完了）。
 
-1. **`project.json` 变了**：`writeProject` 是唯一写路径，写成功即 `forgetCachedProject(next)`（按 `workspacePath` 和 `project.id` 双键匹配）。导出、保存正文、改章节状态、改大纲全部走这条路径。
-2. **别人动了项目**：会话目录 `updatedAt` 前进（智能体用 write 工具改 `project.json`、新会话条目）→ `stamp` 落后 → 该工作区重读。
-3. **兜底 TTL**：`PROJECT_LIST_CACHE_TTL_MS = 120_000`。外部进程改了 `project.json`、会话却没有新条目时（代理看不见），2 分钟后刷新一次。
-4. **切换项目 / 工作台改动**：工作台 `patchProjectRow` 会把最新一行写回缓存（`rememberProjectListRow`），下次打开列表直接是工作台里那一份，不回退到写盘前的旧行。
-5. **错误态重试**：`refreshProjects({ force: true })` 跳过缓存，直接重读全部工作区（否则修好的 `project.json` 会一直显示「无法读取」）。
+### 读文件次数（测试钉住，17 个项目 × 19 章）
+
+| 场景 | 第一版 | 第二版 |
+| --- | ---: | ---: |
+| 首次打开，缓存命中（本机有上一轮缓存） | 0（但要等目录 IPC 才能画） | **0**，且**同步**画出行（不等目录） |
+| 切走再切回（重新挂载） | 17–34（戳抖 → 全 miss） | **0**（30s 节流 + 同步首屏） |
+| 冷缓存首次 | 34（且行要等全部读完） | 34（首行只要 1 次读 ≈ 334ms） |
+| 一个项目真的变了（戳前进 + 距上次读 ≥30s） | 1 | **1** |
+| 导出 / 保存后（`writeProject`） | 1 | **1** |
+| 冷缓存 + 逐行上屏（摘要 effect 重跑） | **90**（O(N²)，实测） | **34**（in-flight 去重 + 摘要随行读） |
+| 错误态点重试 | 17 | 17（强制重读，修好的文件立刻能显示） |
+
+真机耗时换算：以每读 0.29–0.40s（9.8s / 34、13.6s / 34）为常数，
+第二版的「二次打开」= 同步画行（< 1 帧）+ 0 次读 → **远低于 1.5s 目标**；
+冷缓存仍受「34 次串行读」这条物理上限约束（≈10s），但首行 0.3s 就上屏。
+
+## 失效规则（第二版）
+
+1. **`writeProject` 写成功** → `forgetCachedProject(next)`（按 `workspacePath` + `project.id` 双键）。导出、保存正文、改章节状态、改大纲全走这条路。
+2. **会话 `updatedAt` 前进**（智能体 write 工具 / 新会话条目）→ 只是“值得再看一眼”，距上次真读 ≥ 30s 才重读。
+3. **兜底 TTL 120s** → 无条件重读（外部进程改 `project.json`、戳代理看不见时）。
+4. **目录对账** → 不在目录里的工作区从列表里撤下去；新工作区没缓存走读盘路径。
+5. **错误态重试** → `force`，跳过缓存重读全部。
 
 ## 没有回退的行为
 
-- S3 目录读失败：保留当前列表（现在来自缓存，内容一致）+ 独立错误态 + 重试入口；重试成功后错误态消失。
-- S3 单项目读不出来：仍留「无法读取」行（不给打开 / 导出 / 进度动作），且这行也进缓存 —— 重扫时不会先消失再出现。
-- 0/0 不画百分比、需求覆盖未核对降级、四态派生、章节明细与 `progress` 不一致的诊断口径：未改（缓存存的是同一份 `project.json`，`buildProjectListItem` 照旧计算）。
+- S3 目录读失败：保留当前列表 + 独立错误态 + 重试；
+- S3 单项目读不出来：「无法读取」行（不给打开/导出/进度动作），这行也进缓存，重扫不闪；
+- 0/0 不画百分比、覆盖未核对降级、四态派生、章节明细与 `progress` 不一致的诊断：口径未改；
+- 「正在加载」与空态不混：只有「一行都没有、且还有东西在读」才是 loading。
 
 ## 测试
 
-`apps/desktop/test/bid-writing-project-list-cache.test.tsx`（15 例）：
+`apps/desktop/test/bid-writing-project-list-cache.test.tsx`（20 例 + 2 例按需跳过的计时）：
 
-- 首次打开：`project.json` 恰好 17 次、总读 ≤ 40（不再有第二轮整表重扫）；
-- 二次打开：`workspaceRead` **0 次**，四段条 / 覆盖 / 状态照旧；
-- 冷缓存：只放行第一个工作区的读时，那一行已经可见，其余行不拖住它；
-- 只变了 1 个工作区：`project.json` 读 = 1；
-- `writeProject` 后该行缓存失效、重读 = 1；
-- 目录失败保留列表 + 重试真的重读 17 次；单项目读失败留「无法读取」行且二次打开仍从缓存画出；
-- 纯逻辑：TTL / stamp / 坏 JSON / 摘要随 `updatedAt` 失效 / `forgetCachedProject` / `mapBounded` 并发上限；
-- 对照：缓存不可用时两次挂载各 34 次读（＝改前）。
+- **会话目录卡死不放，17 行也必须已经在屏上**（钉死真凶 1）；
+- 重新挂载时把 17 个 `updatedAt` 全抬到 `Date.now()`：仍 0 次读（钉死真凶 2）；
+- 冷缓存 34 次读、不再出现 O(N²)（钉死真凶 3）；
+- 分相打点四相齐全、`window.__bwProjectListPerf` 可读；
+- 目录里删掉的项目先画后撤；首行渐进上屏；二次打开 0 次读；单项目变更 1 次读；`writeProject` 失效；失败路径可重试/「无法读取」；
+- 纯逻辑：新鲜度表（含 30s 节流）、同步种子、TTL、坏 JSON、摘要随 `updatedAt` 失效、`forgetCachedProject`、`mapBounded` 并发上限。
 
-`pnpm -r --if-present run typecheck` 全绿；`bid-writing` 相关套件全部通过（project-list、project-list-cache、requirements、surface、p2、outline-status、session-load、snapshot-save、polish、send-feedback、session-generation、chapter-status、reload-reads、version-panel、wysiwyg）。
+`pnpm -r --if-present run typecheck` 全绿；bid-writing 套件（project-list、cache、requirements、surface、p2、outline-status、session-load、snapshot-save、polish、send-feedback、session-generation、reload-reads、version-panel、wysiwyg）全过。
 
 ## 真机待验点
 
-1. 冷启动后第一次点「标书写作智能体」：应看到列表立刻出现（旧缓存），随后没有额外的读盘抖动；第二次进入应再无 34 次读。
-2. 全新机器 / 清过 `localStorage` 的首次打开：第一行应在约 0.3s 内出现，其余按 4 路补完；这条路径不可能比 34 次读更快（主进程串行），要再降就得在主进程合并读取（本次约束不允许）。
-3. 智能体用 write 工具改了 `project.json`（会话有新条目）后回到列表：该行的四段条 / 状态必须变。
-4. 列表页直接导出：导出后该行应显示「已导出」（`writeProject` → 失效 → 重读）。
-5. 把某个 `project.json` 弄坏：该行「无法读取」+ 列表不整体报错；修好后点重试（错误态出现时）应立刻恢复。
-6. 存储被禁用 / 配额满（隐私模式）：列表仍可用，只是每次都按冷缓存路径走。
+1. 冷启动 → 点「标书写作智能体」：行应该在**目录还没刷新完**时就在屏上（`cache-paint` 个位数 ms）。DevTools 跑 `__bwProjectListPerf.marks()`，看 `directory` 是不是那个大头。
+2. 切到招标雷达再切回来：`project-read` / `summary-read` 应该是 0 条 mark。
+3. 隔 30s 以上再切回来：应看到 1–若干条 `project-read`（戳前进后的节流复查），但首屏不受影响。
+4. 智能体写正文 → 回列表：30s 内看到的是缓存、30s 后自动变；若走了 `writeProject`（保存/改状态/导出）则立刻变。
+5. 真机若 `directory` 仍然很大：那是主进程给没标题的会话补标题时读 `project.json`（`ipc.ts:2425-2433`），已经不在首屏路径上；要继续压下去得改主进程（本次约束不允许）。
+
+## 提交
+
+- 第一版：`6497e20`（perf(bid-writing): cache the project list snapshot per workspace）+ 报告 `6c89a98`
+- 第二版：`c9f947e`（perf(bid-writing): paint the cached list before the session directory）
