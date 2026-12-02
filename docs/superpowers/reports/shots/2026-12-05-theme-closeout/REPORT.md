@@ -124,7 +124,7 @@
 
 | 运行 | 结果 | 失败文件 |
 | --- | --- | --- |
-| PR #88 最新 head（`aed7a8e`，run `46870249823`） | **15 failed / 316 passed / 4 skipped** | 15 个 |
+| PR #88 代码提交后的完整运行（`aed7a8e`，run `46870249823`） | **15 failed / 316 passed / 4 skipped** | 15 个 |
 | main 基线（`46867766666`） | 15 failed / 314 passed / 4 skipped | 同一组 15 个 |
 
 PR 比基线多 2 个 passed，正是本 PR 新增的 `bid-writing-figure` 导出色断言与 `shell-theme` 跟随系统高亮断言；失败文件清单 `comm` 比对：**main only = 0，PR only = 0**。失败集中在 Windows 路径/更新/工作区迁移类：
