@@ -25,7 +25,7 @@ import { threeWayMerge } from './block-merge.js';
 import { loadIndex as loadVersionIndex, restoreFile, restoreVersion, snapshot, type VersionMeta } from './version-store.js';
 import { describeSaveOutcome, SNAPSHOT_RETRY_HINT, type SnapshotAttempt } from './save-outcome.js';
 import { createSessionLoadGuard, runExclusiveSessionLoad } from './session-load.js';
-import { importTenderHandoff, readTenderHandoff } from './tender-handoff.js';
+import { handoffImportNotice, importTenderHandoff, readTenderHandoff } from './tender-handoff.js';
 import { buildIndex, loadIndex as loadMaterialIndex, loadMaterialDocs, retrieve } from './project-index.js';
 import { arrayBufferToBase64, importMaterialFiles, isTextFileName } from './material-import.js';
 import { extractSourceChips, sourceChip, type ContextBlock } from './context-lines.js';
@@ -1326,7 +1326,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
               });
               if (!isCurrent()) return;
               const count = imported.saved.length;
-              notify(`已从招标雷达导入：${imported.project.name}（附件 ${count} 个）；确认信息后点「开始写作」`);
+              notify(handoffImportNotice(imported.project.name, count));
               setHandoffReload((value) => value + 1);
               return;
             }

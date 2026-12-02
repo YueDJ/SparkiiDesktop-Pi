@@ -191,12 +191,17 @@ export async function readTenderHandoff(
   return { dir: newest.dir, handoff: accepted };
 }
 
-/** 立项卡预填：项目名=公告标题、甲方=采购人、截止=截止日、编号=商机 id。 */
+/**
+ * 立项卡预填：项目名=公告标题、甲方=采购人、截止=截止日。
+ *
+ * 项目编号**不预填**：商机 id 是平台内部标识（32 位十六进制），在卡片上看着像乱码，
+ * 也不是招标文件里的投标编号。它只保留在 `input/来源-招标雷达.md` 的留痕里。
+ */
 export function prefillProject(tender: TenderSummary): {
   name: string;
   client: string | null;
   deadline: string | null;
-  projectCode: string;
+  projectCode: null;
   template: null;
   knowledgeBases: [];
 } {
@@ -207,10 +212,16 @@ export function prefillProject(tender: TenderSummary): {
     name,
     client: asString(tender.buyer) ?? null,
     deadline,
-    projectCode: String(tender.id),
+    projectCode: null,
     template: null,
     knowledgeBases: [],
   };
+}
+
+/** 导入完成后的一行提示：没有资料时就不说“（资料 0 份）”。 */
+export function handoffImportNotice(projectName: string, materialCount: number): string {
+  const detail = materialCount > 0 ? `（资料 ${materialCount} 份）` : '';
+  return `已从招标雷达导入：${projectName}${detail}；确认信息后点「开始写作」`;
 }
 
 function moneyText(budget: unknown): string {
@@ -353,7 +364,6 @@ export async function importTenderHandoff(deps: TenderHandoffImportDeps): Promis
       workspacePath,
       client: prefill.client ?? undefined,
       deadline: prefill.deadline ?? undefined,
-      projectCode: prefill.projectCode,
       template: undefined,
       knowledgeBases: prefill.knowledgeBases,
     }),

@@ -1417,10 +1417,10 @@ describe('bid-writing 招标雷达交接单导入', () => {
     renderSurface(api, 's1', sessionWithWorkspace());
 
     expect(await screen.findByText(/准备阶段 · 尚未开始写作/)).toBeTruthy();
-    // 立项卡三个字段已按商机预填，项目名来自公告标题。
+    // 立项卡：甲方/截止已按商机预填；项目编号留空（商机 id 不是投标编号）。
     expect((screen.getByLabelText('甲方') as HTMLInputElement).value).toBe('某园区管委会');
     expect((screen.getByLabelText('截止日期') as HTMLInputElement).value).toBe('2026-12-31');
-    expect((screen.getByLabelText('项目编号') as HTMLInputElement).value).toBe('team-1');
+    expect((screen.getByLabelText('项目编号') as HTMLInputElement).value).toBe('');
     // 资料清单里能看到导入的招标公告与来源说明。
     const materials = document.querySelector('.bw-mat-list')?.textContent ?? '';
     expect(materials).toContain('招标公告.txt');
@@ -1433,7 +1433,8 @@ describe('bid-writing 招标雷达交接单导入', () => {
     expect(api.workspaceDelete).toHaveBeenCalledWith({ sessionId: 's1', path: DIR });
     // 导入不等于开写：一条 prompt 都没发。
     expect(api.promptSession).not.toHaveBeenCalled();
-    expect(screen.getByText(new RegExp(`已从招标雷达导入：${TITLE}`))).toBeTruthy();
+    // 提示说清资料份数（有资料时），不留“附件 0 个”这种噪声。
+    expect(screen.getByText('已从招标雷达导入：某园区直饮水设备采购（资料 1 份）；确认信息后点「开始写作」')).toBeTruthy();
   });
 
   it('confirmed setup dispatches the first prompt with the imported project name', async () => {

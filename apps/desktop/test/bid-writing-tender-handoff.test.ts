@@ -8,6 +8,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   collapsePath,
+  handoffImportNotice,
   importTenderHandoff,
   prefillProject,
   readTenderHandoff,
@@ -187,16 +188,26 @@ describe('prefillProject', () => {
       name: '某园区直饮水设备采购',
       client: '某园区管委会',
       deadline: '2026-12-31',
-      projectCode: 'team-1',
+      projectCode: null,
       template: null,
       knowledgeBases: [],
     });
+    // 商机 id 不是投标编号：不往卡片上写，只在来源说明里留痕。
+    expect(prefill.projectCode).toBeNull();
   });
 
   it('falls back to an unnamed project and keeps the name bounded', () => {
     expect(prefillProject({ id: 't', title: '   ' }).name).toBe('未命名投标项目');
     expect(prefillProject({ id: 't', title: '标'.repeat(200) }).name).toHaveLength(120);
     expect(prefillProject({ id: 't', title: 'x', deadline: '待确认' }).deadline).toBeNull();
+  });
+});
+
+describe('handoffImportNotice', () => {
+  it('counts the imported material, and says nothing when there is none', () => {
+    expect(handoffImportNotice('某园区采购', 2)).toBe('已从招标雷达导入：某园区采购（资料 2 份）；确认信息后点「开始写作」');
+    expect(handoffImportNotice('某园区采购', 0)).toBe('已从招标雷达导入：某园区采购；确认信息后点「开始写作」');
+    expect(handoffImportNotice('某园区采购', 0)).not.toContain('0 份');
   });
 });
 
@@ -259,13 +270,13 @@ describe('importTenderHandoff', () => {
     expect(note).toContain('补充说明.txt');
     expect(fs.text.get('input/manifest.md')).toContain('来源-招标雷达.md');
 
-    // project.json：status=setup，立项卡四个字段已预填。
+    // project.json：status=setup，立项卡三项已预填（编号留空，由用户自己填）。
     const project = JSON.parse(fs.text.get('project.json')!);
     expect(project.status).toBe('setup');
     expect(project.name).toBe('某园区直饮水设备采购');
     expect(project.client).toBe('某园区管委会');
     expect(project.deadline).toBe('2026-12-31');
-    expect(project.projectCode).toBe('team-1');
+    expect(project.projectCode).toBeNull();
     expect(project.template).toBeNull();
     expect(project.knowledgeBases).toEqual([]);
     expect(project.workspacePath).toBe(WORKSPACE);
