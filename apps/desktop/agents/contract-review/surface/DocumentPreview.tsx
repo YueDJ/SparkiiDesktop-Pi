@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
+import { diagChunkFailure } from '../../../src/platform/surface-diagnostics.js';
 
 export type PreviewKind = 'pdf' | 'docx' | 'xlsx' | 'txt' | 'image';
 
@@ -60,7 +61,8 @@ function PdfPreview({ bytes }: { bytes: ArrayBuffer }) {
           if (!ctx) continue;
           await page.render({ canvas, canvasContext: ctx, viewport }).promise;
         }
-      } catch {
+      } catch (error) {
+        diagChunkFailure('pdfjs-dist', error);
         if (!cancelled) root.textContent = '无法渲染该 PDF。';
       }
     })();
@@ -90,7 +92,8 @@ function DocxPreview({ bytes }: { bytes: ArrayBuffer }) {
           renderFootnotes: true,
           renderEndnotes: true,
         });
-      } catch {
+      } catch (error) {
+        diagChunkFailure('docx-preview', error);
         if (!cancelled) root.textContent = '无法渲染该 Word 文档。';
       }
     })();
