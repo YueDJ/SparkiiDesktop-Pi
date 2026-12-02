@@ -91,6 +91,7 @@ import {
 import { createTaskGrant } from './security/task-grant-factory.js';
 import type { TaskAdmissionToken, TaskOwner } from './security/task-lifecycle.js';
 import { createWorkspaceFileService, type WorkspaceFileOp } from './security/workspace-file-service.js';
+import { createProjectTitleResolver } from './chat-session-titles.js';
 import { createRenderDiagramService } from './security/render-diagram-service.js';
 import { createElectronSvgRenderer } from './security/electron-svg-renderer.js';
 import { compileDocx } from './security/docx-compile-service.js';
@@ -914,6 +915,11 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     audit: rt.audit,
     security: rt.security,
     subjectUserId: rt.subject?.userId ?? 'agent',
+  });
+  // 会话列表的 project.json 标题回退：按工作区去重 + 4 路并发 + mtime 缓存。
+  // 内容仍走 fenced 服务（按 sessionId），缓存只按 workspacePath 记结果。
+  const resolveProjectTitles = createProjectTitleResolver({
+    readProjectFile: (sessionId) => workspaceFiles.execute('read', { sessionId, path: 'project.json' }),
   });
   const workspaceFileHandler = (op: WorkspaceFileOp) =>
     async (_e: unknown, req: { sessionId: string; path: string; content?: string; bytesBase64?: string; to?: string }) =>
@@ -2339,15 +2345,22 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     // 工作区）就整条丢掉，行里只剩 DB 那条 “(no messages)” 的空记录，首条用户消息
     // 永远进不了标题。所以加第二判据：`pi_session_file` 指向同一份 jsonl 就是同一条。
     type ChatRow = NonNullable<ReturnType<typeof rt.chatSessions.get>>;
+    // 同一段 IPC 里原来要 list() 两遍、再按 id 逐条 get()/rawPiSessionFile()（每行 2~3 条
+    // SQL + 脱敏），20 条会话就是几十次往返；现在只取一次快照，后续都查内存表。
+    const rows: ChatRow[] = rt.chatSessions.list();
     const normalizedPath = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
     const rawPiFile = (id: string): string | undefined => {
       try { return rt.chatSessions.rawPiSessionFile(id); } catch { return undefined; }
     };
+    const recordById = new Map<string, ChatRow>();
     const recordByFile = new Map<string, ChatRow>();
-    for (const row of rt.chatSessions.list()) {
+    for (const row of rows) {
+      recordById.set(row.id, row);
       const file = rawPiFile(row.id);
       if (file) recordByFile.set(normalizedPath(file), row);
     }
+    // 快照里没有才回落到 get()（它还会试一次脱敏后的 id 作主键）。
+    const recordOf = (id: string): ChatRow | undefined => recordById.get(id) ?? rt.chatSessions.get(id);
     const mapped: Array<{
       id: string;
       title?: string;
@@ -2366,11 +2379,11 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     for (const s of all) {
       const fileKey = s.path ? normalizedPath(s.path) : undefined;
       // 先按 id（精确创建路径），再按 jsonl 路径（id 被 Pi 改写过的旧会话）。
-      let rec: ChatRow | undefined = rt.chatSessions.get(s.id) ?? (fileKey ? recordByFile.get(fileKey) : undefined);
+      let rec: ChatRow | undefined = recordOf(s.id) ?? (fileKey ? recordByFile.get(fileKey) : undefined);
       if (!rec) {
         const adopted = await adoptOrphanPiSession(s);
         if (!adopted) continue; // 无法推断归属的会话不进入历史列表
-        rec = rt.chatSessions.get(s.id);
+        rec = recordOf(s.id);
       }
       // 关联到表记录时用表主键当行 id：渲染层手里的 sessionId 就是它（高亮/打开都靠它），
       // 否则才退回文件里的 id。首条消息与名字一律取文件内容。
@@ -2395,7 +2408,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     // first Pi message is flushed. Generic callers may opt into those rows;
     // the default keeps the historical "empty chat drafts are invisible" rule.
     if (opts?.includeEmpty === true) {
-      for (const rec of rt.chatSessions.list()) {
+      for (const rec of rows) {
         if (seenIds.has(rec.id)) continue;
         // 同一份 jsonl 已经作为上面某一行的来源出现过，就不能再补一条空行：
         // 那正是“标题永远停在「新会话 · 刚刚」”的另一半原因。
@@ -2422,15 +2435,11 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     // sessionId — never by bare workspacePath. No business/agent branching:
     // any session workspace containing project.json gets its name field used.
     // Missing/unreadable files fall through silently to the original logic.
-    for (const row of mapped) {
-      if (row.title) continue;
-      try {
-        const result = await workspaceFiles.execute('read', { sessionId: row.id, path: 'project.json' });
-        if (!result.ok || typeof result.content !== 'string') continue;
-        const parsed = JSON.parse(result.content) as { name?: unknown };
-        if (typeof parsed?.name === 'string' && parsed.name.trim()) row.title = parsed.name.trim();
-      } catch { /* keep the original display fallback */ }
-    }
+    //
+    // 这段原来是逐会话串行的 fenced 读：一次准入要走上百次规范路径探测（见
+    // chat-session-titles.ts 头注释），8 个会话串起来就是秒级。现在按工作区去重、
+    // 4 路并发、并按 project.json 的 mtime 缓存——缓存命中时只剩 stat。
+    await resolveProjectTitles.apply(mapped);
     const filtered = profileId
       ? mapped.filter((m) => m.profileId === profileId || m.profileId === undefined)
       : mapped;

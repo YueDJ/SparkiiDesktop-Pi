@@ -240,6 +240,8 @@ async function makeRuntime(opts: {
   memory?: unknown;
   register?: typeof registerIpc;
   externalServices?: unknown;
+  /** 测试用：替换默认的 chat_sessions 假实现（会话列表性能用例要真快照）。 */
+  chatSessions?: unknown;
 }): Promise<Runtime> {
   // 一根进程一根管子：牌子（活 sessionId）由池子持有，acquire/release/rename 改它。
   let boundSessionId: string | null = null;
@@ -330,7 +332,7 @@ async function makeRuntime(opts: {
     security: opts.security,
     memory: opts.memory,
     externalServices: opts.externalServices,
-    chatSessions: {
+    chatSessions: opts.chatSessions ?? {
       get: () => opts.chatSession ?? null,
       rawPiSessionFile: () => opts.chatSession?.piSessionFile ?? undefined,
       list: vi.fn(() => []),
@@ -2553,8 +2555,163 @@ describe('ipc provider handlers', () => {
     expect(result[0].title).toBeUndefined();
   });
 
-  it('getChatState does not acquire when a session has no lease', async () => {
-    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+  /**
+   * 会话列表性能回归（docs/superpowers/reports/2026-12-03-session-list-perf.md）：
+   * 20 个会话 / 10 个工作区，project.json 标题回退必须按工作区去重、并发有上限、
+   * 并按 mtime 缓存 —— 预热后一次列表不应该再碰 fenced 服务（真机上一次准入要
+   * 上百次规范路径探测）。
+   */
+  it('listChatSessions reads project.json once per workspace and never twice when warm', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-list-perf-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    const sessionsDir = join(piAgentDir, 'sessions');
+    await mkdir(sessionsDir, { recursive: true });
+
+    const key = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    let inspects = 0;
+    const pathProbe = {
+      inspect: async (target: string) => {
+        inspects += 1;
+        return {
+          displayPath: target, canonicalPath: target, identity: `object:${key(target)}`,
+          nearestExistingAncestor: target, isDirectory: true, isReparsePoint: false, exists: true, linkCount: 1,
+        };
+      },
+      isSameOrDescendant: async (root: string, target: string) => {
+        inspects += 2;
+        return key(target) === key(root) || key(target).startsWith(`${key(root)}/`);
+      },
+      isSameObject: async (a: string, b: string) => {
+        inspects += 2;
+        return key(a) === key(b);
+      },
+    };
+    const auditAppend = vi.fn(async (event: unknown) => event);
+
+    // 20 个会话铺在 10 个工作区上，每个工作区一份 project.json，jsonl 无 name。
+    const records: Array<Record<string, unknown>> = [];
+    const workspaces: string[] = [];
+    for (let workspaceIndex = 0; workspaceIndex < 10; workspaceIndex += 1) {
+      const workspace = join(dataDir, `ws-${workspaceIndex}`);
+      workspaces.push(workspace);
+      await mkdir(workspace, { recursive: true });
+      await writeFile(join(workspace, 'project.json'), JSON.stringify({ name: `标书 ${workspaceIndex}` }), 'utf8');
+      for (let sessionIndex = 0; sessionIndex < 2; sessionIndex += 1) {
+        const id = `perf-${workspaceIndex}-${sessionIndex}`;
+        const file = join(sessionsDir, `2026-08-26T00-00-0${sessionIndex}-000Z_${id}.jsonl`);
+        await writeFile(
+          file,
+          [
+            JSON.stringify({ type: 'session', version: 3, id, timestamp: '2026-08-26T00:00:00.000Z', cwd: workspace }),
+            JSON.stringify({ type: 'message', id: 'm1', parentId: null, timestamp: '2026-08-26T00:00:01.000Z', message: { role: 'user', content: `hi ${id}` } }),
+          ].join('\n'),
+          'utf8',
+        );
+        records.push({
+          id, profileId: 'bid-writing', kind: 'chat', currentStep: null,
+          workspaceKind: 'auto', workspacePath: workspace,
+          model: null, thinkingLevel: null, piSessionFile: file, inputs: null,
+          pinned: sessionIndex === 1, archived: false, sortOrder: null,
+          titleLockedByUser: false, permissionMode: 'ask',
+          createdAt: 1, updatedAt: 1_000 + workspaceIndex * 10 + sessionIndex,
+        });
+      }
+    }
+    const store = {
+      list: vi.fn(() => records),
+      get: vi.fn((id: string) => records.find((record) => record.id === id) ?? null),
+      rawPiSessionFile: vi.fn((id: string) => String(records.find((record) => record.id === id)?.piSessionFile ?? '')),
+      profileBindings: vi.fn(() => []),
+      create: vi.fn(), update: vi.fn(), delete: vi.fn(),
+    };
+    // store 必须在 registerIpc 之前注入：fenced 服务在注册时就抓住了 chatSessions。
+    const rt = await makeRuntime({
+      dataDir, piAgentDir,
+      client: { send: async () => ({ success: true }) },
+      chatSessions: store,
+      security: {
+        profilePolicies: new Map(), taskGrants: { onRevoke: () => () => {} },
+        hostShellReport: { version: 'v1', status: 'available', backend: 'host', executionBoundary: 'host', limitations: [] },
+        taskLifecycle: { active: vi.fn(() => undefined), end: vi.fn(async () => {}) },
+        pathProbe,
+        protectedRoots: [
+          { path: 'C:/', policy: 'boundary' as const },
+          { path: 'C:/Windows', policy: 'closure' as const },
+          { path: 'C:/Program Files', policy: 'closure' as const },
+          { path: 'C:/ProgramData', policy: 'closure' as const },
+        ],
+      },
+      audit: { append: auditAppend },
+    });
+    expect(rt).toBeTruthy();
+
+    const handlers = await registeredHandlers();
+    const listCalls = () => auditAppend.mock.calls
+      .map((call) => call[0] as { action?: string; decision?: string; payloadSummary?: string })
+      .filter((event) => event.action === 'workspace-file.read' && event.decision === 'allowed');
+
+    const startedCold = Date.now();
+    const first = await handlers.get('sparkii:listChatSessions')!(null, 'bid-writing') as Array<Record<string, unknown>>;
+    const coldElapsed = Date.now() - startedCold;
+    expect(first).toHaveLength(20);
+    expect(new Set(first.map((row) => row.title)).size).toBe(10);
+    // 返回形状不变：字段一个不多一个不少。
+    expect(Object.keys(first[0]).sort()).toEqual([
+      'archived', 'empty', 'firstMessage', 'id', 'piFile', 'pinned',
+      'profileId', 'sortOrder', 'title', 'updatedAt', 'workspacePath',
+    ]);
+    const coldReads = listCalls().length;
+    const coldInspects = inspects;
+    expect(coldReads).toBeLessThanOrEqual(10);
+
+    const startedWarm = Date.now();
+    const second = await handlers.get('sparkii:listChatSessions')!(null, 'bid-writing') as Array<Record<string, unknown>>;
+    const warmElapsed = Date.now() - startedWarm;
+    expect(second).toHaveLength(20);
+    expect(second.map((row) => row.title)).toEqual(first.map((row) => row.title));
+    // 缓存命中：一次 fenced 读都不再发生，探测次数也不增。
+    expect(listCalls().length).toBe(coldReads);
+    expect(inspects).toBe(coldInspects);
+    expect(warmElapsed).toBeLessThan(300);
+    console.log(`[session-list-perf] ipc listChatSessions 20 sessions / 10 workspaces: cold=${coldElapsed}ms (${coldReads} fenced reads), warm=${warmElapsed}ms (0 reads)`);
+
+    // project.json 改名：mtime 变了，下一次调用必须拿到新值（只重读这一个工作区）。
+    const changedWorkspace = workspaces[0];
+    const changedFile = join(changedWorkspace, 'project.json');
+    await writeFile(changedFile, JSON.stringify({ name: '改名后的标书' }), 'utf8');
+    const future = new Date(Date.now() + 5_000);
+    const { utimes } = await import('node:fs/promises');
+    await utimes(changedFile, future, future);
+
+    const third = await handlers.get('sparkii:listChatSessions')!(null, 'bid-writing') as Array<Record<string, unknown>>;
+    expect(third.filter((row) => row.workspacePath === changedWorkspace).map((row) => row.title))
+      .toEqual(['改名后的标书', '改名后的标书']);
+    expect(listCalls().length).toBe(coldReads + 1);
+
+    // 新增会话：目录指纹变了 → 重新解析，新行按同一工作区的缓存标题出现，不新增读。
+    const newId = 'perf-new-session';
+    const newFile = join(sessionsDir, `2026-08-27T00-00-00-000Z_${newId}.jsonl`);
+    await writeFile(
+      newFile,
+      [
+        JSON.stringify({ type: 'session', version: 3, id: newId, timestamp: '2026-08-27T00:00:00.000Z', cwd: workspaces[1] }),
+        JSON.stringify({ type: 'message', id: 'm1', parentId: null, timestamp: '2026-08-27T00:00:01.000Z', message: { role: 'user', content: 'new' } }),
+      ].join('\n'),
+      'utf8',
+    );
+    records.push({
+      ...records[2], id: newId, workspacePath: workspaces[1], piSessionFile: newFile,
+      updatedAt: 9_999,
+    });
+
+    const fourth = await handlers.get('sparkii:listChatSessions')!(null, 'bid-writing') as Array<Record<string, unknown>>;
+    expect(fourth).toHaveLength(21);
+    expect(fourth[0]).toMatchObject({ id: newId, title: '标书 1' });
+    expect(listCalls().length).toBe(coldReads + 1);
+  });
+
+  it('getChatState does not acquire when a session has no lease', async () => {    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
     dirs.push(dataDir);
     const piAgentDir = join(dataDir, 'pi-agent');
     await mkdir(piAgentDir, { recursive: true });
