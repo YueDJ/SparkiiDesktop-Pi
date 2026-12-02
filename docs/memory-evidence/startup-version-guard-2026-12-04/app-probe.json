@@ -1,0 +1,636 @@
+{
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "states": {
+    "light": {
+      "empty": {
+        "shot": "app-radar-chat-light-empty-1280x800.png",
+        "state": "empty",
+        "pixels": {
+          "bg": "#E9EBEE",
+          "icon": "#696F76",
+          "iconPixels": 52,
+          "contrast": 4.25
+        },
+        "disabled": true,
+        "ariaLabel": "发送",
+        "background": "rgb(233, 235, 238)",
+        "color": "rgb(100, 106, 114)",
+        "opacity": "1",
+        "filter": "none",
+        "border": "0px none rgb(100, 106, 114)",
+        "rect": {
+          "x": 1191,
+          "y": 666,
+          "w": 34,
+          "h": 34
+        },
+        "svg": {
+          "stroke": "rgb(100, 106, 114)",
+          "fill": "none",
+          "strokeWidth": "2px",
+          "color": "rgb(100, 106, 114)",
+          "rect": {
+            "w": 16,
+            "h": 16
+          }
+        },
+        "ancestorChain": [
+          {
+            "node": ".ui-composer-send",
+            "color": "rgb(100, 106, 114)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer-toolbar-right",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer-toolbar",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer-card",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".chat-surface",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".chat-panel-body",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": "#radar-chat-panel",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".radar-workspace",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".tender-radar",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          }
+        ],
+        "tokens": {
+          "--color-primary": "#16181C",
+          "--color-onPrimary": "#FFFFFF",
+          "--color-disabledBg": "#E9EBEE",
+          "--color-textMuted": "#646A72",
+          "--color-text": "#14161A"
+        },
+        "disabledReason": "招标雷达尚未配置，暂不能对话。请到 设置 → 外部服务 连接服务。"
+      },
+      "typed": {
+        "shot": "app-radar-chat-light-typed-1280x800.png",
+        "state": "typed",
+        "pixels": {
+          "bg": "#E9EBEE",
+          "icon": "#696F76",
+          "iconPixels": 52,
+          "contrast": 4.25
+        },
+        "disabled": true,
+        "ariaLabel": "发送",
+        "background": "rgb(233, 235, 238)",
+        "color": "rgb(100, 106, 114)",
+        "opacity": "1",
+        "filter": "none",
+        "border": "0px none rgb(100, 106, 114)",
+        "rect": {
+          "x": 1191,
+          "y": 666,
+          "w": 34,
+          "h": 34
+        },
+        "svg": {
+          "stroke": "rgb(100, 106, 114)",
+          "fill": "none",
+          "strokeWidth": "2px",
+          "color": "rgb(100, 106, 114)",
+          "rect": {
+            "w": 16,
+            "h": 16
+          }
+        },
+        "ancestorChain": [
+          {
+            "node": ".ui-composer-send",
+            "color": "rgb(100, 106, 114)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer-toolbar-right",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer-toolbar",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer-card",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".chat-surface",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".chat-panel-body",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": "#radar-chat-panel",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".radar-workspace",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".tender-radar",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          }
+        ],
+        "tokens": {
+          "--color-primary": "#16181C",
+          "--color-onPrimary": "#FFFFFF",
+          "--color-disabledBg": "#E9EBEE",
+          "--color-textMuted": "#646A72",
+          "--color-text": "#14161A"
+        },
+        "disabledReason": "招标雷达尚未配置，暂不能对话。请到 设置 → 外部服务 连接服务。"
+      },
+      "enabledProbe": {
+        "shot": "app-radar-chat-light-enabled-probe-1280x800.png",
+        "state": "enabled-probe",
+        "pixels": {
+          "bg": "#16181C",
+          "icon": "#F7F7F7",
+          "iconPixels": 55,
+          "contrast": 16.59
+        },
+        "disabled": false,
+        "ariaLabel": "发送",
+        "background": "rgb(22, 24, 28)",
+        "color": "rgb(255, 255, 255)",
+        "opacity": "1",
+        "filter": "none",
+        "border": "0px none rgb(255, 255, 255)",
+        "rect": {
+          "x": 1191,
+          "y": 666,
+          "w": 34,
+          "h": 34
+        },
+        "svg": {
+          "stroke": "rgb(255, 255, 255)",
+          "fill": "none",
+          "strokeWidth": "2px",
+          "color": "rgb(255, 255, 255)",
+          "rect": {
+            "w": 16,
+            "h": 16
+          }
+        },
+        "ancestorChain": [
+          {
+            "node": ".ui-composer-send",
+            "color": "rgb(255, 255, 255)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer-toolbar-right",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer-toolbar",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer-card",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".chat-surface",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".chat-panel-body",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": "#radar-chat-panel",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".radar-workspace",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".tender-radar",
+            "color": "rgb(20, 22, 26)",
+            "opacity": "1",
+            "filter": "none"
+          }
+        ],
+        "tokens": {
+          "--color-primary": "#16181C",
+          "--color-onPrimary": "#FFFFFF",
+          "--color-disabledBg": "#E9EBEE",
+          "--color-textMuted": "#646A72",
+          "--color-text": "#14161A"
+        },
+        "disabledReason": "招标雷达尚未配置，暂不能对话。请到 设置 → 外部服务 连接服务。"
+      }
+    },
+    "dark": {
+      "empty": {
+        "shot": "app-radar-chat-dark-empty-1280x800.png",
+        "state": "empty",
+        "pixels": {
+          "bg": "#212226",
+          "icon": "#888B90",
+          "iconPixels": 52,
+          "contrast": 4.65
+        },
+        "disabled": true,
+        "ariaLabel": "发送",
+        "background": "rgb(33, 34, 38)",
+        "color": "rgb(140, 143, 148)",
+        "opacity": "1",
+        "filter": "none",
+        "border": "0px none rgb(140, 143, 148)",
+        "rect": {
+          "x": 1191,
+          "y": 666,
+          "w": 34,
+          "h": 34
+        },
+        "svg": {
+          "stroke": "rgb(140, 143, 148)",
+          "fill": "none",
+          "strokeWidth": "2px",
+          "color": "rgb(140, 143, 148)",
+          "rect": {
+            "w": 16,
+            "h": 16
+          }
+        },
+        "ancestorChain": [
+          {
+            "node": ".ui-composer-send",
+            "color": "rgb(140, 143, 148)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer-toolbar-right",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer-toolbar",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer-card",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".chat-surface",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".chat-panel-body",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": "#radar-chat-panel",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".radar-workspace",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".tender-radar",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          }
+        ],
+        "tokens": {
+          "--color-primary": "#E8EAEE",
+          "--color-onPrimary": "#0A0B0D",
+          "--color-disabledBg": "#212226",
+          "--color-textMuted": "#8C8F94",
+          "--color-text": "#EDEFF2"
+        },
+        "disabledReason": "招标雷达尚未配置，暂不能对话。请到 设置 → 外部服务 连接服务。"
+      },
+      "typed": {
+        "shot": "app-radar-chat-dark-typed-1280x800.png",
+        "state": "typed",
+        "pixels": {
+          "bg": "#212226",
+          "icon": "#888B90",
+          "iconPixels": 52,
+          "contrast": 4.65
+        },
+        "disabled": true,
+        "ariaLabel": "发送",
+        "background": "rgb(33, 34, 38)",
+        "color": "rgb(140, 143, 148)",
+        "opacity": "1",
+        "filter": "none",
+        "border": "0px none rgb(140, 143, 148)",
+        "rect": {
+          "x": 1191,
+          "y": 666,
+          "w": 34,
+          "h": 34
+        },
+        "svg": {
+          "stroke": "rgb(140, 143, 148)",
+          "fill": "none",
+          "strokeWidth": "2px",
+          "color": "rgb(140, 143, 148)",
+          "rect": {
+            "w": 16,
+            "h": 16
+          }
+        },
+        "ancestorChain": [
+          {
+            "node": ".ui-composer-send",
+            "color": "rgb(140, 143, 148)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer-toolbar-right",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer-toolbar",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer-card",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".chat-surface",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".chat-panel-body",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": "#radar-chat-panel",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".radar-workspace",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".tender-radar",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          }
+        ],
+        "tokens": {
+          "--color-primary": "#E8EAEE",
+          "--color-onPrimary": "#0A0B0D",
+          "--color-disabledBg": "#212226",
+          "--color-textMuted": "#8C8F94",
+          "--color-text": "#EDEFF2"
+        },
+        "disabledReason": "招标雷达尚未配置，暂不能对话。请到 设置 → 外部服务 连接服务。"
+      },
+      "enabledProbe": {
+        "shot": "app-radar-chat-dark-enabled-probe-1280x800.png",
+        "state": "enabled-probe",
+        "pixels": {
+          "bg": "#E8EAEE",
+          "icon": "#121314",
+          "iconPixels": 55,
+          "contrast": 15.44
+        },
+        "disabled": false,
+        "ariaLabel": "发送",
+        "background": "rgb(232, 234, 238)",
+        "color": "rgb(10, 11, 13)",
+        "opacity": "1",
+        "filter": "none",
+        "border": "0px none rgb(10, 11, 13)",
+        "rect": {
+          "x": 1191,
+          "y": 666,
+          "w": 34,
+          "h": 34
+        },
+        "svg": {
+          "stroke": "rgb(10, 11, 13)",
+          "fill": "none",
+          "strokeWidth": "2px",
+          "color": "rgb(10, 11, 13)",
+          "rect": {
+            "w": 16,
+            "h": 16
+          }
+        },
+        "ancestorChain": [
+          {
+            "node": ".ui-composer-send",
+            "color": "rgb(10, 11, 13)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer-toolbar-right",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer-toolbar",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer-card",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".ui-composer",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".chat-surface",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".chat-panel-body",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": "#radar-chat-panel",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".radar-workspace",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          },
+          {
+            "node": ".tender-radar",
+            "color": "rgb(237, 239, 242)",
+            "opacity": "1",
+            "filter": "none"
+          }
+        ],
+        "tokens": {
+          "--color-primary": "#E8EAEE",
+          "--color-onPrimary": "#0A0B0D",
+          "--color-disabledBg": "#212226",
+          "--color-textMuted": "#8C8F94",
+          "--color-text": "#EDEFF2"
+        },
+        "disabledReason": "招标雷达尚未配置，暂不能对话。请到 设置 → 外部服务 连接服务。"
+      }
+    }
+  },
+  "console": [],
+  "app": {
+    "productVersion": "0.1.7",
+    "electron": "44.0.0",
+    "userData": "C:\\Users\\YDJ\\AppData\\Local\\Temp\\sparkii-app-probe-LMfFrm"
+  }
+}
