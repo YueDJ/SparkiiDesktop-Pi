@@ -41,6 +41,19 @@ import VersionPanel from './version-panel.js';
 import RequirementsPanel from './requirements-panel.js';
 import BidProjectListView from './project-list-view.js';
 import type { UnreadableProjectRef } from './project-list.js';
+import {
+  buildProjectListCacheEntry,
+  mapBounded,
+  planProjectListPaint,
+  PROJECT_LIST_READ_CONCURRENCY,
+  putProjectListEntry,
+  readProjectListCache,
+  rememberProjectListRow,
+  rememberProjectListSummary,
+  type ProjectListCache,
+  type ProjectListCacheEntry,
+  type ProjectListPaintTarget,
+} from './project-list-cache.js';
 import { readRequirementSummary, syncRequirementSummary } from './requirement-summary.js';
 import type { RequirementSummary } from './requirement-coverage.js';
 import {
@@ -152,6 +165,25 @@ const SESSION_NAME_CARRIES_TIME = /^新会话\s*·/;
 
 function draftStorageKey(projectId: string, chapterId: string): string {
   return `${DRAFT_PREFIX}${projectId}:${chapterId}`;
+}
+
+/**
+ * 读一个工作区的 `project.json` 并折成一条列表缓存记录（列表的唯一读盘入口）。
+ *
+ * 读不到 / 抛错都不抛给调用方：S3 的「单项目无法读取行」就是这条记录的
+ * `unreadableReason`，它同样会被缓存 —— 重扫时这一行不会先消失再出现。
+ */
+async function readProjectListEntry(
+  target: ProjectListPaintTarget,
+  previous: ProjectListCacheEntry | undefined,
+): Promise<ProjectListCacheEntry> {
+  let project: ProjectFile | null = null;
+  try {
+    project = await readProject(target.sessionId);
+  } catch {
+    project = null;
+  }
+  return buildProjectListCacheEntry({ target, project, previous });
 }
 
 function readChapterDraft(projectId: string, chapterId: string): ChapterDraft | null {
@@ -684,8 +716,12 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
 
-  // Load all bid-writing sessions, group by workspacePath, read each project.json.
-  const refreshProjects = useCallback(async () => {
+  // 项目列表：先吃持久缓存画首屏（0 次文件读），再后台按需补读变更行。
+  //
+  // 真机基线：17 个工作区 = 17 次 project.json + 17 次摘要，每次挂载都重付一遍
+  //（首次 9.8s，切走再切回 13.6s）。现在只有“没缓存 / 会话 stamp 变了 / 过了 TTL /
+  // 刚写过盘” 的工作区才读盘，且并发 4 路、读到一行刷一行。
+  const refreshProjects = useCallback(async (options?: { force?: boolean }) => {
     const sparkii = api();
     try {
       const rows = (await sparkii.listChatSessions?.(AGENT_ID, { includeEmpty: true })) as SessionMeta[] | undefined;
@@ -696,36 +732,61 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         const prev = byWorkspace.get(wp);
         if (!prev || (row.updatedAt ?? 0) > (prev.updatedAt ?? 0)) byWorkspace.set(wp, row);
       }
-      // One read per workspace, in parallel (independent read-only IPCs).
-      // S3：单个项目读不出来（文件损坏/被占用/reject）只影响它自己那一行。
-      const outcomes = await Promise.all(
-        [...byWorkspace].map(async ([wp, meta]): Promise<{ project?: ProjectFile; unreadable?: UnreadableProjectRef }> => {
-          try {
-            const p = await readProject(meta.id);
-            if (p) return { project: { ...p, workspacePath: wp } };
-          } catch {
-            /* 单个项目读失败不拖垮整份列表：下面按「无法读取」留行。 */
-          }
-          const folder = wp.split(/[\\/]/).filter(Boolean).pop() ?? wp;
-          const label = String(meta.title ?? '').trim() || folder;
-          return {
-            unreadable: {
-              workspacePath: wp,
-              name: label,
-              updatedAt: meta.updatedAt ?? 0,
-              reason: 'project.json 读不出来（文件损坏、被占用或没有读取权限）',
-            },
-          };
-        }),
-      );
-      const loaded = outcomes.flatMap((o) => (o.project ? [o.project] : []));
       // 列表页的导出 / 摘要读取按项目自己的会话走：记住每个工作区最新的会话 id。
       const sessions: Record<string, string> = {};
       for (const [wp, meta] of byWorkspace) sessions[wp] = meta.id;
       setWorkspaceSessions((prev) => ({ ...prev, ...sessions }));
-      loaded.sort((a, b) => b.updatedAt - a.updatedAt);
-      setProjects(loaded);
-      setUnreadableProjects(outcomes.flatMap((o) => (o.unreadable ? [o.unreadable] : [])));
+      const targets: ProjectListPaintTarget[] = [...byWorkspace].map(([wp, meta]) => ({
+        workspacePath: wp,
+        sessionId: meta.id,
+        stamp: Number(meta.updatedAt) || 0,
+        // 「无法读取」行的名字：会话标题，没有就用工作区目录名。
+        fallbackName: String(meta.title ?? '').trim() || (wp.split(/[\\/]/).filter(Boolean).pop() ?? wp),
+      }));
+
+      // ① 首屏：缓存里有就立刻画（含四段条与需求覆盖），过期的也先画，后台再换。
+      const stored: ProjectListCache = readProjectListCache();
+      const paint = planProjectListPaint(targets, stored, {
+        force: options?.force === true,
+      });
+      const projectsByPath = new Map<string, ProjectFile>(
+        paint.rows.map((project) => [project.workspacePath, project] as const),
+      );
+      const unreadableByPath = new Map<string, UnreadableProjectRef>(
+        paint.unreadable.map((ref) => [ref.workspacePath, ref] as const),
+      );
+      const publish = () => {
+        setProjects([...projectsByPath.values()].sort((a, b) => b.updatedAt - a.updatedAt));
+        setUnreadableProjects([...unreadableByPath.values()]);
+      };
+      if (paint.rows.length > 0 || paint.unreadable.length > 0) {
+        publish();
+        // 已有可画的行就不算「正在加载」：内容先上屏，剩下的在后台补齐。
+        setProjectsLoading(false);
+      }
+
+      // ② 后台补齐：只读需要读的工作区，有限并发，读到多就刷多少。
+      // S3：单个项目读不出来（文件损坏/被占用/reject）只影响它自己那一行。
+      const cache: ProjectListCache = stored;
+      await mapBounded(paint.needsRead, PROJECT_LIST_READ_CONCURRENCY, async (target) => {
+        const entry = await readProjectListEntry(target, cache[target.workspacePath]);
+        // 逐条合并写回：不整份覆盖，避免抹掉摘要 effect 刚写进另一条工作区的记录。
+        putProjectListEntry(entry);
+        if (entry.project) {
+          projectsByPath.set(target.workspacePath, { ...entry.project, workspacePath: target.workspacePath });
+          unreadableByPath.delete(target.workspacePath);
+        } else {
+          projectsByPath.delete(target.workspacePath);
+          unreadableByPath.set(target.workspacePath, {
+            workspacePath: target.workspacePath,
+            name: target.fallbackName || target.workspacePath,
+            updatedAt: entry.updatedAt,
+            reason: entry.unreadableReason ?? 'project.json 读不出来',
+          });
+        }
+        publish();
+      });
+      publish();
       setProjectsError(null);
     } catch (e) {
       // S3：目录/读取异常保留上一次成功的列表，只把错误单独成态（带重试）。
@@ -743,6 +804,9 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
    * 列表页的需求覆盖摘要：只读**可见项目**的 `output/requirements-summary.json`，
    * 按 `project.updatedAt` 缓存（同一份 project.json 不重复读），一次并行读出，不形成阻塞式 N+1。
    * 列表绝不在这里调用模型，也不从 requirements.json 重算——那是工作台的事。
+   *
+   * 摘要也跟着列表缓存落盘：第二次打开列表时，只要 project.json 没变，
+   * 这 17 次摘要读也一并归零（“未核对”与“读过了但没摘要”仍靠 summaryFor 分开）。
    */
   useEffect(() => {
     if (view !== 'list') return;
@@ -751,6 +815,16 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       summaryDirtyRef.current = false;
     }
     const cache = summaryCacheRef.current;
+    // ① 先用持久缓存里的摘要填内存缓存：同一版 project.json 不再读盘。
+    const stored = readProjectListCache();
+    for (const project of projects) {
+      const hit = cache.get(project.id);
+      if (hit && hit.updatedAt === project.updatedAt) continue;
+      const entry = stored[project.workspacePath];
+      if (entry && entry.summaryFor !== null && entry.summaryFor === Number(project.updatedAt)) {
+        cache.set(project.id, { updatedAt: project.updatedAt, summary: entry.summary });
+      }
+    }
     const collect = (): Record<string, RequirementSummary | null> => {
       const next: Record<string, RequirementSummary | null> = {};
       for (const project of projects) next[project.id] = cache.get(project.id)?.summary ?? null;
@@ -767,12 +841,14 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     }
     let cancelled = false;
     void (async () => {
-      await Promise.all(stale.map(async (project) => {
+      await mapBounded(stale, PROJECT_LIST_READ_CONCURRENCY, async (project) => {
         const sid = workspaceSessions[project.workspacePath];
         if (!sid) return;
         const summary = await readRequirementSummary(sid);
         cache.set(project.id, { updatedAt: project.updatedAt, summary });
-      }));
+        // ② 顺手写回持久缓存：下次打开列表连摘要都不用读。
+        rememberProjectListSummary(project, summary);
+      });
       if (!cancelled) setSummaries(collect());
     })();
     return () => { cancelled = true; };
@@ -1010,6 +1086,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
    * 逐工作区读 project.json 地整表重扫。列表页本身仍走 `refreshProjects`。
    */
   const patchProjectRow = useCallback((next: ProjectFile) => {
+    // 列表缓存跟着这一行走：否则下次挂载会拿写盘前的旧行盖回来。
+    rememberProjectListRow(next);
     setProjects((prev) => {
       const index = prev.findIndex((p) => p.id === next.id);
       if (index < 0) return prev;
@@ -2449,7 +2527,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         projects={projects}
         unreadable={unreadableProjects}
         error={projectsError}
-        onRetry={() => void refreshProjects()}
+        // 错误态的重试 = 真的再读一遍盘：强制跳过缓存（否则修好的文件永远显示不出来）。
+        onRetry={() => void refreshProjects({ force: true })}
         summaries={summaries}
         loading={projectsLoading}
         exportingId={exportingId}

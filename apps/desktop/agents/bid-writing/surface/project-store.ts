@@ -5,6 +5,7 @@
  */
 import type { SparkiiApi, WorkspaceFileResult } from '../../../src/types/sparkii-api.js';
 import { chapterProgress, chapterStatusOf, type ChapterStatus } from './chapter-status.js';
+import { forgetCachedProject } from './project-list-cache.js';
 
 export interface Chapter {
   id: string;
@@ -119,6 +120,9 @@ export async function writeProject(sessionId: string, project: ProjectFile): Pro
     path: PROJECT_FILE,
     content: JSON.stringify(next, null, 2),
   });
+  // 唯一写路径 = 唯一失效点：project.json 一变，列表的持久缓存立刻作废，
+  // 下一次打开列表必然重读这一行（导出 / 保存 / 改章节状态 / 换项目都走这里）。
+  if (r.ok) forgetCachedProject(next);
   return r.ok;
 }
 

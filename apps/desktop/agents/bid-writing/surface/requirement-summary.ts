@@ -23,7 +23,10 @@ function api(): SparkiiApi {
 
 /** 读摘要：没有 / 读不懂都回 null（列表回到「未核对」，不猜分数）。 */
 export async function readRequirementSummary(sessionId: string): Promise<RequirementSummary | null> {
-  const r: WorkspaceFileResult = await api().workspaceRead({
+  // 列表在后台读摘要时可能刚好被卸载（window.sparkii 已摘掉）：当成「没有摘要」而不是抛错。
+  const read = api().workspaceRead;
+  if (typeof read !== 'function') return null;
+  const r: WorkspaceFileResult = await read({
     sessionId,
     path: REQUIREMENT_SUMMARY_FILE,
   });

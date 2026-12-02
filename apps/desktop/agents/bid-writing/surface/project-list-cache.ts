@@ -1,0 +1,343 @@
+/**
+ * 标书项目列表的持久摘要缓存（真机 17 个项目 9.8s / 13.6s → 1–2s 级）。
+ *
+ * 问题不在算，在**读**：每次面板挂载都 `listChatSessions` + 逐工作区读
+ * `project.json`，再逐项目读 `output/requirements-summary.json` —— 17 个工作区
+ * 34 次 P1 工作区读，每次都要过 Workspace Admission（canonical + 逐级 reparse 探测）、
+ * 打开文件、写审计。切到别的智能体再切回来等于把这一整套重付一遍。
+ *
+ * 这里的做法：把"上次读到的 project.json + 已保存的核对摘要"按工作区存进
+ * localStorage，列表首屏**先用它画**（0 次文件读），再在后台按需补读。
+ *
+ * 失效规则（三条，缺一不可）：
+ *  1. `project.json` 变了：`writeProject` 是唯一写路径，写成功就丢掉这条缓存
+ *     （见 `forgetCachedProject`），下次刷新必然重读；
+ *  2. 别人动了项目（智能体 write 工具 / 别的窗口）：会话目录的 `updatedAt` 是
+ *     mtime 的代理（与 `App.tsx` 的项目名缓存同口径），`stamp` 落后就重读；
+ *  3. 兜底 TTL：`project.json` 被外部改了、会话却没有任何新条目时（mtime 代理看不见），
+ *     `PROJECT_LIST_CACHE_TTL_MS` 之后仍会重读一次。
+ *
+ * 纯逻辑 + 可注入 storage：不碰 IPC、不碰 React，测试不需要 jsdom 之外的脚手架。
+ */
+import type { RequirementSummary } from './requirement-coverage.js';
+import type { UnreadableProjectRef } from './project-list.js';
+import type { ProjectFile } from './project-store.js';
+
+export const PROJECT_LIST_CACHE_KEY = 'bw:project-list:cache:v1';
+
+/** 兜底寿命：mtime 代理看不见的改动（外部进程改 project.json）最多旧这么久。 */
+export const PROJECT_LIST_CACHE_TTL_MS = 120_000;
+
+/** 缓存条目上限（工作区数）：超了按 savedAt 丢最老的，不让存储无界增长。 */
+export const PROJECT_LIST_CACHE_MAX = 64;
+
+/**
+ * 后台补读的并发上限。P1 每次读都要过准入 + 审计（主进程侧排队），
+ * 无限并发只是把队列堆得更长；4 路足够让 17 个项目在后台陆续补完。
+ */
+export const PROJECT_LIST_READ_CONCURRENCY = 4;
+
+/** 一条工作区的列表快照：上次读到的 project.json + 已保存的核对摘要。 */
+export interface ProjectListCacheEntry {
+  workspacePath: string;
+  /** 这条工作区当前用的会话 id（导出 / 摘要读取都按它走）。 */
+  sessionId: string;
+  /** 读这份数据时，会话目录里的 `updatedAt` —— mtime 代理，用于判断「有没有人动过」。 */
+  stamp: number;
+  /** 写进缓存的时间（TTL 从它算）。 */
+  savedAt: number;
+  /** 行的「最近活动」时间（会话 updatedAt；读到项目后用项目自己的 updatedAt）。 */
+  updatedAt: number;
+  /** 读到的整份 `project.json`（含章节状态，列表的四段条靠它）；读不出来时 null。 */
+  project: ProjectFile | null;
+  /** 读不出来时的说法（S3：这一行不许因为缓存而消失）。正常行是 null。 */
+  unreadableReason: string | null;
+  /** 摘要对应的是哪一版 `project.updatedAt`：对不上就当没读过（不拿旧分数骗人）。 */
+  summaryFor: number | null;
+  /** 已保存的核对摘要（`output/requirements-summary.json`）；没读过 / 没有都是 null。 */
+  summary: RequirementSummary | null;
+}
+
+export type ProjectListCache = Record<string, ProjectListCacheEntry>;
+
+/** 只用到这两个方法，便于测试注入（node 环境没有 localStorage）。 */
+export interface ProjectListCacheStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+function defaultStorage(): ProjectListCacheStorage | null {
+  try {
+    const store = (globalThis as { localStorage?: ProjectListCacheStorage }).localStorage;
+    return store ?? null;
+  } catch {
+    // 隐私模式 / 存储被禁用：缓存退化成"本次会话没有"，列表照旧可用。
+    return null;
+  }
+}
+
+function isEntry(value: unknown): value is ProjectListCacheEntry {
+  if (!value || typeof value !== 'object') return false;
+  const entry = value as Partial<ProjectListCacheEntry>;
+  return typeof entry.workspacePath === 'string'
+    && entry.workspacePath.length > 0
+    && typeof entry.stamp === 'number'
+    && Number.isFinite(entry.stamp)
+    && typeof entry.savedAt === 'number'
+    && Number.isFinite(entry.savedAt);
+}
+
+/** 宽容读取：坏 JSON / 坏条目一律丢掉，绝不让缓存把列表弄成空白。 */
+export function readProjectListCache(
+  storage: ProjectListCacheStorage | null = defaultStorage(),
+): ProjectListCache {
+  if (!storage) return {};
+  let raw: string | null = null;
+  try {
+    raw = storage.getItem(PROJECT_LIST_CACHE_KEY);
+  } catch {
+    return {};
+  }
+  if (!raw) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return {};
+  }
+  if (!parsed || typeof parsed !== 'object') return {};
+  const out: ProjectListCache = {};
+  for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!isEntry(value)) continue;
+    out[key] = {
+      ...value,
+      updatedAt: Number.isFinite(value.updatedAt) ? value.updatedAt : value.savedAt,
+      project: value.project ?? null,
+      unreadableReason: typeof value.unreadableReason === 'string' ? value.unreadableReason : null,
+      summaryFor: Number.isFinite(value.summaryFor as number) ? value.summaryFor : null,
+      summary: value.summary ?? null,
+    };
+  }
+  return out;
+}
+
+/** 写回（按 savedAt 截断到上限）。存储满 / 被禁用时静默降级。 */
+export function writeProjectListCache(
+  cache: ProjectListCache,
+  storage: ProjectListCacheStorage | null = defaultStorage(),
+): void {
+  if (!storage) return;
+  const entries = Object.values(cache)
+    .filter((entry) => entry && typeof entry.workspacePath === 'string')
+    .sort((a, b) => b.savedAt - a.savedAt)
+    .slice(0, PROJECT_LIST_CACHE_MAX);
+  const next: ProjectListCache = {};
+  for (const entry of entries) next[entry.workspacePath] = entry;
+  try {
+    storage.setItem(PROJECT_LIST_CACHE_KEY, JSON.stringify(next));
+  } catch {
+    /* 配额满 / 存储禁用：这次不落盘，列表仍然正确（只是下次要重读）。 */
+  }
+}
+
+/** 缓存还新吗：会话没动过（stamp 没落后）且没过兜底 TTL。 */
+export function cacheEntryIsFresh(
+  entry: ProjectListCacheEntry | undefined,
+  sessionStamp: number,
+  now: number = Date.now(),
+  ttlMs: number = PROJECT_LIST_CACHE_TTL_MS,
+): boolean {
+  if (!entry) return false;
+  if (!Number.isFinite(entry.savedAt)) return false;
+  if (Number(sessionStamp) > entry.stamp) return false;
+  return now - entry.savedAt < ttlMs;
+}
+
+/** 一条工作区的画行输入（来自会话目录，不读盘）。 */
+export interface ProjectListPaintTarget {
+  workspacePath: string;
+  sessionId: string;
+  /** 会话目录里的 updatedAt（mtime 代理）。 */
+  stamp: number;
+  /** 「无法读取」行用的名字：会话标题，没有就工作区目录名。 */
+  fallbackName: string;
+}
+
+export interface ProjectListPaint {
+  /** 首屏就能画的项目（含过期条目 —— 过期也先画，后台再换）。 */
+  rows: ProjectFile[];
+  /** 首屏就能画的「无法读取」行（S3：不许因为重扫而先消失）。 */
+  unreadable: UnreadableProjectRef[];
+  /** 需要读盘（没缓存 / 过期 / 被强制失效）的工作区。 */
+  needsRead: ProjectListPaintTarget[];
+}
+
+export function unreadableReasonOf(): string {
+  return 'project.json 读不出来（文件损坏、被占用或没有读取权限）';
+}
+
+/**
+ * 首屏计划：一次同步计算，决定「画哪些行 / 还要读哪些工作区」。
+ *
+ * `force` 用于错误态的重试：用户点重试就是要求真的再读一遍盘，
+ * 不能因为缓存"还新"就原地返回（否则修好的文件永远显示不出来）。
+ */
+export function planProjectListPaint(
+  targets: ReadonlyArray<ProjectListPaintTarget>,
+  cache: ProjectListCache,
+  options: { now?: number; force?: boolean; ttlMs?: number } = {},
+): ProjectListPaint {
+  const now = options.now ?? Date.now();
+  const rows: ProjectFile[] = [];
+  const unreadable: UnreadableProjectRef[] = [];
+  const needsRead: ProjectListPaintTarget[] = [];
+  for (const target of targets) {
+    const entry = cache[target.workspacePath];
+    if (!entry || options.force === true || !cacheEntryIsFresh(entry, target.stamp, now, options.ttlMs)) {
+      needsRead.push(target);
+    }
+    // 过期 / 被强制重读的条目**仍然先画出来**：用户看的是“上次的数据 + 后台刷新”，
+    // 而不是重扫期间整份列表先消失再逐行长回来。
+    if (!entry) continue;
+    if (entry.project) {
+      // workspacePath 以会话目录为准（列表行的真相源是工作区，不是 project.json）。
+      rows.push({ ...entry.project, workspacePath: target.workspacePath });
+    } else if (entry.unreadableReason) {
+      unreadable.push({
+        workspacePath: target.workspacePath,
+        name: target.fallbackName || target.workspacePath,
+        updatedAt: entry.updatedAt,
+        reason: entry.unreadableReason,
+      });
+    }
+  }
+  return { rows, unreadable, needsRead };
+}
+
+/** 读盘结果 → 一条缓存记录。摘要只在 `project.updatedAt` 没变时沿用，变了就当没读过。 */
+export function buildProjectListCacheEntry(input: {
+  target: ProjectListPaintTarget;
+  project: ProjectFile | null;
+  previous?: ProjectListCacheEntry;
+  now?: number;
+}): ProjectListCacheEntry {
+  const now = input.now ?? Date.now();
+  const project = input.project;
+  const updatedAt = project ? (Number(project.updatedAt) || input.target.stamp) : input.target.stamp;
+  const previous = input.previous;
+  const keepSummary = Boolean(previous)
+    && previous!.summaryFor !== null
+    && previous!.summaryFor === updatedAt;
+  return {
+    workspacePath: input.target.workspacePath,
+    sessionId: input.target.sessionId,
+    stamp: input.target.stamp,
+    savedAt: now,
+    updatedAt,
+    project,
+    unreadableReason: project ? null : unreadableReasonOf(),
+    summaryFor: keepSummary ? previous!.summaryFor : null,
+    summary: keepSummary ? previous!.summary : null,
+  };
+}
+
+/**
+ * 单条写回（读 → 改 → 写）。逐条合并而不是整份覆盖：
+ * 摘要 effect 可能刚把另一条工作区的摘要写进去，整份覆盖会把它抹掉（等于白读一次盘）。
+ */
+export function putProjectListEntry(
+  entry: ProjectListCacheEntry,
+  storage: ProjectListCacheStorage | null = defaultStorage(),
+): void {
+  const cache = readProjectListCache(storage);
+  cache[entry.workspacePath] = entry;
+  writeProjectListCache(cache, storage);
+}
+
+/**
+ * `writeProject` 成功后的失效：唯一写路径，写盘即作废（导出/保存/切项目都走它）。
+ * 同时按工作区路径和项目 id 匹配：`project.json` 里的 workspacePath 可能与
+ * 会话所在的工作区目录不一致（行的真相源是会话目录），两个键都试一遍才不会漏。
+ */
+export function forgetCachedProject(
+  project: Pick<ProjectFile, 'workspacePath' | 'id'> | string | null | undefined,
+): void {
+  const wantedPath = typeof project === 'string'
+    ? String(project).trim()
+    : String(project?.workspacePath ?? '').trim();
+  const wantedId = typeof project === 'string' ? '' : String(project?.id ?? '').trim();
+  if (!wantedPath && !wantedId) return;
+  const cache = readProjectListCache();
+  let dropped = false;
+  for (const [key, entry] of Object.entries(cache)) {
+    const hitsPath = Boolean(wantedPath) && (key === wantedPath || entry.workspacePath === wantedPath);
+    const hitsId = Boolean(wantedId) && entry.project?.id === wantedId;
+    if (!hitsPath && !hitsId) continue;
+    delete cache[key];
+    dropped = true;
+  }
+  if (dropped) writeProjectListCache(cache);
+}
+
+/** 把已保存的核对摘要记到缓存上（列表下次打开连摘要都不用再读一次）。 */
+export function rememberProjectListSummary(
+  project: Pick<ProjectFile, 'workspacePath' | 'updatedAt'>,
+  summary: RequirementSummary | null,
+  storage: ProjectListCacheStorage | null = defaultStorage(),
+): void {
+  const cache = readProjectListCache(storage);
+  const entry = cache[project.workspacePath];
+  if (!entry) return;
+  // 只有"摘要读的就是当前这版 project.json"才记下来，否则等于给旧文件配新分数。
+  if (!entry.project || Number(entry.project.updatedAt) !== Number(project.updatedAt)) return;
+  cache[project.workspacePath] = { ...entry, summaryFor: Number(project.updatedAt), summary };
+  writeProjectListCache(cache, storage);
+}
+
+/**
+ * 工作台里刚换掉的那一行（`patchProjectRow`）：让列表快照跟上，
+ * 但不新造条目 —— 没有会话戳就无从判断新鲜度，那种情况交给下一次读盘。
+ */
+export function rememberProjectListRow(
+  project: ProjectFile,
+  storage: ProjectListCacheStorage | null = defaultStorage(),
+): void {
+  const cache = readProjectListCache(storage);
+  const entry = cache[project.workspacePath];
+  if (!entry) return;
+  const updatedAt = Number(project.updatedAt) || entry.updatedAt;
+  const keepSummary = entry.summaryFor !== null && entry.summaryFor === updatedAt;
+  cache[project.workspacePath] = {
+    ...entry,
+    project,
+    updatedAt,
+    savedAt: Date.now(),
+    unreadableReason: null,
+    summaryFor: keepSummary ? entry.summaryFor : null,
+    summary: keepSummary ? entry.summary : null,
+  };
+  writeProjectListCache(cache, storage);
+}
+
+/**
+ * 有限并发 map：按顺序取任务，最多 `limit` 个在途。
+ * 单个任务抛错不影响其它任务（调用方各自兜住自己的失败）。
+ */
+export async function mapBounded<T, R>(
+  items: ReadonlyArray<T>,
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  const lanes = Math.max(1, Math.min(Math.floor(limit) || 1, items.length || 1));
+  let cursor = 0;
+  const run = async (): Promise<void> => {
+    for (;;) {
+      const index = cursor++;
+      if (index >= items.length) return;
+      results[index] = await worker(items[index], index);
+    }
+  };
+  await Promise.all(Array.from({ length: lanes }, () => run()));
+  return results;
+}
