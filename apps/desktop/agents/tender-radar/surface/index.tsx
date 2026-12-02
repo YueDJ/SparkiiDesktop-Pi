@@ -349,7 +349,9 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       adoptSession(incomingSessionId);
     })();
     return () => { cancelled = true; };
-  }, [incomingSessionId, loading, readSessionFlags, adoptSession]);
+    // effectiveSessionId / privacyBlocked 是「这一拍不能采用」的解除信号：隐私轮换或墓碑恢复
+    // 结束时它们会变，采用那一拍被跳过的话必须在这里重来，否则侧栏与面板会停在两条会话上。
+  }, [incomingSessionId, loading, effectiveSessionId, privacyBlocked, readSessionFlags, adoptSession]);
   // 宿主把 frame 退回草稿（侧栏「新建对话」）：旧会话留在历史里可回访，面板换一条新的。
   const previousIncomingRef = useRef<string | null>(incomingSessionId);
   useEffect(() => {
@@ -795,7 +797,9 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     setAdoption(null);
     const current = sessionRef.current;
     setNotice('已留在当前对话');
-    if (current && current !== pending?.sessionId) restoreFrame(current);
+    if (current) { if (current !== pending?.sessionId) restoreFrame(current); return; }
+    // 还没有自己的会话（面板刚打开就从侧栏点了历史）：没有「当前对话」可留，建一条新的。
+    void ensureSession();
   };
   // Sending carries no injected context: privacy is enforced by radar.view.get and the
   // personal tools on the main side. The guard only stops sends during a privacy flip.

@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useEffect, useMemo, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -61,7 +62,7 @@ function mockWindow() {
   const sparkii = {
     createSession, promptSession, abortChat, isolateSession: vi.fn(async () => ({ ok: true as const })), connectorValidateTarget,
     connectorGetConfig, connectorSaveConfig, openAgentWithContext, connectorLocalAction,
-    openChatSession: vi.fn(async () => ({ entries: [] })), on: vi.fn((channel: string, listener: (payload: unknown) => void) => {
+    openChatSession: vi.fn(async (_sessionId: string) => ({ entries: [] as unknown[] })), on: vi.fn((channel: string, listener: (payload: unknown) => void) => {
       (listeners[channel] ??= new Set()).add(listener);
       return () => { listeners[channel]?.delete(listener); };
     }), completeText: vi.fn(),
@@ -78,8 +79,8 @@ function mockWindow() {
     queueMutate: vi.fn(async () => ({ ok: true, steering: [], followUp: [] })),
     allocateAutoWorkspace: vi.fn(async () => ({ workspacePath: 'C:/ws/radar' })),
     getPathForFile: vi.fn(() => 'C:/tmp/file'),
-    agentDataRead: vi.fn(async () => ({ ok: false as const, error: 'missing' })),
-    agentDataWrite: vi.fn(async () => ({ ok: true as const })),
+    agentDataRead: vi.fn(async (_agent: string, _path: string) => ({ ok: false as const, error: 'missing' }) as { ok: boolean; content?: string; error?: string }),
+    agentDataWrite: vi.fn(async (_agent: string, _path: string, _content: string) => ({ ok: true as const })),
     openAttachmentFile: vi.fn(async () => ({ ok: true as const, path: 'C:/tmp/x' })),
     listPendingApprovals: vi.fn(async () => []),
     decideApproval: vi.fn(async () => ({ ok: true as const, status: 'approved' as const })),
@@ -91,6 +92,41 @@ function mockWindow() {
 function renderSurface(ui: Parameters<typeof render>[0]) {
   const api = (window as unknown as { sparkii: never }).sparkii;
   return render(<ApprovalInboxProvider api={api}>{ui}</ApprovalInboxProvider>);
+}
+/** 会话隐私账本落在与主进程 privacy/sessions/<id>.json 同级的 agent data 上。 */
+function sessionLedger(sparkii: ReturnType<typeof mockWindow>, files = new Map<string, string>()) {
+  sparkii.agentDataRead.mockImplementation(async (_agent, path) => files.has(path)
+    ? { ok: true, content: files.get(path)! }
+    : { ok: false, error: 'missing' });
+  sparkii.agentDataWrite.mockImplementation(async (_agent, path, content) => { files.set(path, content); return { ok: true as const }; });
+  return files;
+}
+/**
+ * 宿主壳层的最小替身：surface 调 openSession / focusSession 就换 `sessionId`
+ * （与 App.tsx 的 bindCurrentSession / onOpenSession 一致），侧栏与面板因此同一条。
+ */
+function renderWithHost(options: {
+  initial: string | null;
+  sparkii: ReturnType<typeof mockWindow>;
+  store: PersonalStore;
+  transport?: TenderRadarTransport;
+  control?: { switchTo(sessionId: string | null): void; sessionId?: string | null };
+}) {
+  const { initial, sparkii, store, transport, control } = options;
+  const radarApi = new RadarApi(sparkii, transport ?? new TenderRadarMockTransport());
+  const actions = { open: vi.fn(), focus: vi.fn() };
+  function Host() {
+    const [sessionId, setSessionId] = useState<string | null>(initial);
+    if (control) control.switchTo = (next) => setSessionId(next);
+    useEffect(() => { if (control) control.sessionId = sessionId; }, [sessionId]);
+    const hostActions = useMemo<AgentSurfaceProps['actions']>(() => ({
+      ...noopActions,
+      openSession: (id: string) => { actions.open(id); setSessionId(id); },
+      focusSession: (id: string) => { actions.focus(id); setSessionId(id); },
+    }), []);
+    return <TenderRadarSurface {...props} sessionId={sessionId} actions={hostActions} radarApi={radarApi} personalStore={store} />;
+  }
+  return { ...renderSurface(<Host />), actions };
 }
 async function waitForPrivacyIdle() {
   await waitFor(() => {
@@ -283,6 +319,8 @@ describe('Tender Radar surface', () => {
     const sparkii = mockWindow();
     const view = renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     await screen.findByTestId('mock-badge');
+    // 计数口径（新行为）：宿主没传历史会话才会在挂载时新建一条（本用例 sessionId=null）；
+    // 点侧栏历史走「采用」，不新建（见下方 session history 用例）。
     await waitFor(() => expect(sparkii.createSession).toHaveBeenCalledTimes(1));
     expect(sparkii.createSession).toHaveBeenCalledWith({ profileId: 'tender-radar', allowDegradedKnowledge: true });
     sparkii.abortChat.mockRejectedValueOnce(new Error('abort failed'));
@@ -884,5 +922,111 @@ describe('Tender Radar surface', () => {
     for (const background of [dark.bg, dark.surface, dark.surfaceMuted]) {
       expect(contrast(dark.textMuted, background)).toBeGreaterThanOrEqual(4.5);
     }
+  });
+
+  // 「先把对话存下来」：点侧栏历史就采用那条会话，开关按会话走，切会话不串内容。
+  describe('session history', () => {
+    it('opens the session picked in the sidebar instead of creating a new one', async () => {
+      const sparkii = mockWindow();
+      const { store } = memoryStore();
+      const ledger = sessionLedger(sparkii);
+      sparkii.openChatSession.mockImplementation(async (sessionId: string) => ({
+        entries: sessionId === 'hist-1'
+          ? [{ type: 'message', id: 'h1', message: { role: 'user', content: [{ type: 'text', text: '上周问过的商机' }] } }]
+          : [],
+      }));
+      renderWithHost({ initial: 'hist-1', sparkii, store });
+      await screen.findByText('上周问过的商机');
+      expect(sparkii.openChatSession).toHaveBeenCalledWith('hist-1');
+      // 新行为：有历史会话就不再「挂载即新建」。
+      expect(sparkii.createSession).not.toHaveBeenCalled();
+      fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '接着说' } });
+      fireEvent.click(screen.getByRole('button', { name: '发送' }));
+      await waitFor(() => expect(sparkii.promptSession).toHaveBeenCalledTimes(1));
+      expect(sparkii.promptSession.mock.calls[0][0]).toBe('hist-1');
+      // 采用时把当前开关记到这条会话上：下次回访不必再问。
+      expect(ledger.get('privacy/session-flags/hist-1.json')).toContain('"privateModelAllowed":false');
+    });
+    it('asks before adopting a session whose privacy state differs, and widens on confirm', async () => {
+      const sparkii = mockWindow();
+      const { store } = memoryStore();
+      const ledger = sessionLedger(sparkii);
+      ledger.set('privacy/session-flags/hist-2.json', JSON.stringify({ privateModelAllowed: true, personalContextAllowed: false, recordedAt: '2026-12-01T00:00:00.000Z' }));
+      renderWithHost({ initial: 'hist-2', sparkii, store });
+      const dialog = await screen.findByRole('dialog', { name: '采用这条历史对话' });
+      expect(dialog.textContent).toContain('我的商机');
+      // 确认之前不切换、也不新建。
+      expect(sparkii.openChatSession).not.toHaveBeenCalled();
+      expect(sparkii.createSession).not.toHaveBeenCalled();
+      fireEvent.click(within(dialog).getByRole('button', { name: '采用并继续' }));
+      await waitFor(() => expect(sparkii.openChatSession).toHaveBeenCalledWith('hist-2'));
+      await waitForPrivacyIdle();
+      expect(screen.getByRole('button', { name: '我的商机' }).getAttribute('aria-pressed')).toBe('true');
+      expect(screen.getByRole('button', { name: '我的补充' }).getAttribute('aria-pressed')).toBe('false');
+      expect(ledger.get('privacy/session-flags/hist-2.json')).toContain('"privateModelAllowed":true');
+      expect(sparkii.createSession).not.toHaveBeenCalled();
+    });
+    it('stays on the current session when the adoption is cancelled', async () => {
+      const sparkii = mockWindow();
+      const { store } = memoryStore();
+      const ledger = sessionLedger(sparkii);
+      const control = { switchTo: (_sessionId: string | null) => {}, sessionId: null as string | null };
+      const view = renderWithHost({ initial: 'curr-1', sparkii, store, control });
+      await waitFor(() => expect(sparkii.openChatSession).toHaveBeenCalledWith('curr-1'));
+      ledger.set('privacy/session-flags/hist-3.json', JSON.stringify({ privateModelAllowed: true, personalContextAllowed: true }));
+      act(() => control.switchTo('hist-3'));
+      const dialog = await screen.findByRole('dialog', { name: '采用这条历史对话' });
+      expect(control.sessionId).toBe('hist-3');
+      fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: '采用这条历史对话' })).toBeNull());
+      // 取消要把宿主切回原来那条：侧栏高亮和面板不能分叉。
+      await waitFor(() => expect(control.sessionId).toBe('curr-1'));
+      expect(sparkii.createSession).not.toHaveBeenCalled();
+      // 开关没被这条历史会话改掉，发送仍落在原来那条会话上。
+      expect(screen.getByRole('button', { name: '我的商机' }).getAttribute('aria-pressed')).toBe('false');
+      fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '还是这条' } });
+      fireEvent.click(screen.getByRole('button', { name: '发送' }));
+      await waitFor(() => expect(sparkii.promptSession).toHaveBeenCalledTimes(1));
+      expect(sparkii.promptSession.mock.calls[0][0]).toBe('curr-1');
+      view.unmount();
+    });
+    it('creates a fresh session when the adoption is cancelled before any session exists', async () => {
+      const sparkii = mockWindow();
+      const { store } = memoryStore();
+      sessionLedger(sparkii).set('privacy/session-flags/hist-4.json', JSON.stringify({ privateModelAllowed: true, personalContextAllowed: false }));
+      renderWithHost({ initial: 'hist-4', sparkii, store });
+      const dialog = await screen.findByRole('dialog', { name: '采用这条历史对话' });
+      fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+      await waitFor(() => expect(sparkii.createSession).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect((screen.getByTestId('composer-input') as HTMLTextAreaElement).disabled).toBe(false), { timeout: 3000 });
+      fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '新开一条' } });
+      fireEvent.click(screen.getByRole('button', { name: '发送' }));
+      await waitFor(() => expect(sparkii.promptSession).toHaveBeenCalledTimes(1));
+      expect(sparkii.promptSession.mock.calls[0][0]).toBe('session-1');
+    });
+    it('keeps each session’s flags and never re-adopts the session it rotated away from', async () => {
+      const sparkii = mockWindow();
+      const { store } = memoryStore();
+      const enabled = { privateModelAllowed: true, personalContextAllowed: false };
+      const prepared = await store.preparePrivacy(enabled);
+      await store.commitPrivacy(enabled, prepared.revision);
+      const ledger = sessionLedger(sparkii);
+      ledger.set('privacy/session-flags/hist-5.json', JSON.stringify({ ...enabled, recordedAt: '2026-12-01T00:00:00.000Z' }));
+      renderWithHost({ initial: 'hist-5', sparkii, store });
+      await waitFor(() => expect(sparkii.openChatSession).toHaveBeenCalledWith('hist-5'));
+      await waitForPrivacyIdle();
+      fireEvent.click(screen.getByRole('button', { name: '我的商机' }));
+      await waitFor(() => expect(sparkii.isolateSession).toHaveBeenCalledWith('hist-5'));
+      await waitFor(() => expect(sparkii.createSession).toHaveBeenCalledTimes(1));
+      await waitForPrivacyIdle();
+      // 新会话有自己的账本（两个都是关），历史会话的记录原样留着。
+      expect(ledger.get('privacy/session-flags/session-1.json')).toContain('"privateModelAllowed":false');
+      expect(ledger.get('privacy/session-flags/hist-5.json')).toContain('"privateModelAllowed":true');
+      await waitFor(() => expect((screen.getByTestId('composer-input') as HTMLTextAreaElement).disabled).toBe(false), { timeout: 3000 });
+      fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '切换后再问' } });
+      fireEvent.click(screen.getByRole('button', { name: '发送' }));
+      await waitFor(() => expect(sparkii.promptSession).toHaveBeenCalledTimes(1));
+      expect(sparkii.promptSession.mock.calls[0][0]).toBe('session-1');
+    });
   });
 });
