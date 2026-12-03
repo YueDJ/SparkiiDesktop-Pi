@@ -22,15 +22,24 @@ export const FIGURE_PRINT_DPI = 300;
 /** 出图目标像素宽 = 1831（640×550 的图 → scale ≈ 2.861，即 spike 验过的 1831×1574）。 */
 export const FIGURE_TARGET_WIDTH_PX = Math.round((FIGURE_BODY_WIDTH_PX * FIGURE_PRINT_DPI) / 96);
 
-/** 把 `sourceWidth` 逻辑 px 的图放大到打印目标宽所需的倍率（不缩小，最小 1x）。 */
+/**
+ * 把 `sourceWidth` 逻辑 px 的图变成打印目标宽 1831px 所需的倍率。
+ *
+ * 这是**精确**倍率，不夹在 ≥1：源图比 1831 还宽时按 <1 缩小（2040 → 0.897）。
+ * 理由是这个目标宽本来就是承诺本身 —— 1831px 贴在 15.5cm 版心上就是 300ppi，
+ * 源图再宽只是多出来的像素：既不会更清楚（打印已到 300ppi，多出的量被丢掉），
+ * 又会让目标框超出屏幕（Windows offscreen 窗口宽被夹到 1920），把宽图变成
+ * 根本画不出来的图。CSS `zoom` 缩小是**重新光栅化**（不是重采样），中文标签
+ * 仍是按最终像素画出来的矢量字形，实测颜色数没有退化（见验证报告）。
+ */
 export function figurePrintScale(sourceWidth: number): number {
   const width = Number.isFinite(sourceWidth) && sourceWidth >= 1 ? sourceWidth : 1;
-  return Math.max(1, FIGURE_TARGET_WIDTH_PX / width);
+  return FIGURE_TARGET_WIDTH_PX / width;
 }
 
 /**
  * `renderDiagram` 要用的渲染框：`width`/`height` 是 SVG 自己的逻辑尺寸（布局盒），
- * `scale` 把它放大到打印目标像素宽。尺寸解析与夹取口径同
+ * `scale` 把它缩放（源图比目标宽时 <1）到打印目标像素宽 1831px。尺寸解析与夹取口径同
  * `render-diagram-service.ts` 的 `svgDimensions()`（1..4096，找不到就 800×500）。
  */
 export function figureRenderTarget(svg: string): { width: number; height: number; scale: number } {

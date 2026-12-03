@@ -34,6 +34,7 @@
  */
 import { BrowserWindow } from 'electron';
 import { shellDocument, type OffscreenRenderer } from './render-diagram-service.js';
+import { planTiles, tilePlacement } from './render-tiles.js';
 
 /** Total budget for one page to reach a stable layout. */
 const READY_TIMEOUT_MS = 15_000;
@@ -57,6 +58,8 @@ interface Viewport {
   /** Actual content box in device px (the OS may clamp what we asked for). */
   width: number;
   height: number;
+  /** What we asked the OS for: a reuse that asked for at least as much is fine. */
+  requestedWidth: number;
   dead: boolean;
 }
 
@@ -103,13 +106,15 @@ function dropViewport(): void {
 }
 
 function ensureViewport(boxWidth: number, boxHeight: number): Viewport {
-  // Width is the only thing that matters for reuse: the OS caps the window
-  // height well below what we ask for, so a shorter window is not a reason to
-  // rebuild one (the tile path copes with any height). Rebuilding is the
+  // The OS caps both axes to the work area (this machine: 1920 wide, ~1032 tall
+  // of usable offscreen height), so a target wider or taller than the screen is
+  // NOT a reason to throw — the tile path scrolls the page and stitches. Reuse
+  // is keyed on what we previously *asked* for: a window that asked for 2040
+  // and got clamped to 1920 can serve any target up to 2040. Rebuilding is the
   // fragile path here — after the first window is destroyed, navigations fail
   // with ERR_FAILED — so it happens only for a dead window or a wider figure.
-  if (viewport && !viewport.dead && viewport.width >= boxWidth) return viewport;
-  const wantWidth = Math.max(boxWidth, viewport && !viewport.dead ? viewport.width : 0);
+  if (viewport && !viewport.dead && viewport.requestedWidth >= boxWidth) return viewport;
+  const wantWidth = Math.max(boxWidth, viewport && !viewport.dead ? viewport.requestedWidth : 0);
   const wantHeight = Math.min(MAX_WINDOW_HEIGHT, Math.max(boxHeight, MIN_WINDOW_HEIGHT));
   dropViewport();
   const win = new BrowserWindow({
@@ -124,7 +129,7 @@ function ensureViewport(boxWidth: number, boxHeight: number): Viewport {
     },
   });
   const [width, height] = win.getContentSize();
-  const created: Viewport = { win, width, height, dead: false };
+  const created: Viewport = { win, width, height, requestedWidth: wantWidth, dead: false };
   viewport = created;
   win.on('closed', () => {
     created.dead = true;
@@ -254,13 +259,17 @@ async function captureBox(view: Viewport, boxWidth: number, boxHeight: number): 
 }
 
 /**
- * Taller than the window: walk down the page in viewport-sized tiles and stitch
- * them on a canvas in the same document (detached, so it cannot reflow the
- * figure).
+ * Too big for one capture (wider and/or taller than the window): walk the page
+ * in viewport-sized tiles — horizontally *and* vertically — and stitch them on
+ * a canvas in the same document (detached, so it cannot reflow the figure).
+ *
+ * Both axes are needed: a 2040px-wide flowchart does not fit an offscreen
+ * window on a 1920px screen, and refusing it would make every wide figure
+ * unrenderable at print resolution.
  *
  * The scroll offset is read back and the tile is drawn where the content
- * actually landed: the last tile cannot scroll any further than
- * `contentHeight - viewportHeight`, so it overlaps its predecessor instead of
+ * actually landed: the last tile in an axis cannot scroll any further than
+ * `contentSize - viewportSize`, so it overlaps its predecessor instead of
  * being drawn at a phantom offset (which silently duplicated/dropped rows).
  */
 async function captureTiles(
@@ -270,25 +279,23 @@ async function captureTiles(
   boxHeight: number,
 ): Promise<Buffer> {
   const { webContents } = view.win;
-  const tileHeight = Math.max(1, painted.height);
-  const maxScroll = Math.max(0, boxHeight - tileHeight);
-  const limit = Math.ceil(boxHeight / tileHeight) + 2;
-  const tiles: Array<{ y: number; url: string }> = [];
-  for (let index = 0; index * tileHeight < boxHeight && tiles.length < limit; index += 1) {
-    const wanted = Math.min(index * tileHeight, maxScroll);
+  const plan = planTiles({ boxWidth, boxHeight, tileWidth: painted.width, tileHeight: painted.height });
+  const tiles: Array<{ x: number; y: number; url: string }> = [];
+  for (const tile of plan.tiles) {
     // With CSS zoom in effect, scroll offsets are in device px (not CSS px).
-    const scrolled = await webContents
+    const landed = await webContents
       .executeJavaScript(`(() => {
-        window.scrollTo(0, ${wanted});
-        return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(window.scrollY))));
+        window.scrollTo(${tile.scrollX}, ${tile.scrollY});
+        return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(
+          () => resolve({ x: window.scrollX, y: window.scrollY }))));
       })()`)
-      .catch(() => null);
-    if (scrolled === null) throw new Error('render: could not scroll the page for a tile capture');
-    const y = Math.max(0, Math.min(boxHeight - 1, Math.round(Number(scrolled))));
-    const height = Math.min(tileHeight, boxHeight - y);
-    const image = await webContents.capturePage({ x: 0, y: 0, width: boxWidth, height });
-    tiles.push({ y, url: image.toDataURL() });
+      .catch(() => null) as { x: number; y: number } | null;
+    if (!landed) throw new Error('render: could not scroll the page for a tile capture');
+    const { x, y, width, height } = tilePlacement(plan, landed);
+    const image = await webContents.capturePage({ x: 0, y: 0, width, height });
+    tiles.push({ x, y, url: image.toDataURL() });
   }
+
   const stitched = await webContents.executeJavaScript(`(async () => {
     const canvas = document.createElement('canvas');
     canvas.width = ${boxWidth};
@@ -300,7 +307,7 @@ async function captureTiles(
       const img = new Image();
       img.src = tile.url;
       await img.decode();
-      ctx.drawImage(img, 0, tile.y);
+      ctx.drawImage(img, tile.x, tile.y);
     }
     return canvas.toDataURL('image/png');
   })()`);
@@ -316,17 +323,13 @@ async function renderOnce(html: string, width: number, height: number, scale: nu
     throw new Error(`render: ${boxWidth}x${boxHeight}px exceeds the ${MAX_BOX_PX}px render cap`);
   }
   const view = ensureViewport(boxWidth, boxHeight);
-  if (boxWidth > view.width) {
-    throw new Error(`render: ${boxWidth}px wide target does not fit the ${view.width}px wide render window`);
-  }
   const token = `r${++navSeq}`;
   await navigate(view, html, token);
   await waitForLayout(view, token);
   const painted = await applyZoom(view, scale);
-  if (boxWidth > painted.width) {
-    throw new Error(`render: ${boxWidth}px wide target exceeds the ${painted.width}px painted page`);
-  }
-  return boxHeight <= painted.height
+  // One capture covers the box (the common case); anything wider or taller than
+  // the window is tiled and stitched, then checked for the exact pixel size.
+  return boxWidth <= painted.width && boxHeight <= painted.height
     ? captureBox(view, boxWidth, boxHeight)
     : captureTiles(view, painted, boxWidth, boxHeight);
 }
