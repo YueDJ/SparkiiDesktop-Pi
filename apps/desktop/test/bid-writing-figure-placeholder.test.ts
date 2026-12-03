@@ -6,7 +6,7 @@
  *  2. 占位图：A4 纵向 1:1.414（577 × 816），三行字齐全（名称 / 建议 / 可双击替换），
  *     灰虚线框在，且字色字号来自共用外框（不另起一套规范）；
  *  3. 去重：同一素材名多处引用只渲染一张、只提醒一次；文件名由名称决定（同名同文件）；
- *  4. 导出体检：`本稿有 N 处素材待插入（提醒补充材料，不影响导出）：…` 这条要能被识别成「提醒」而不是「错误」，
+ *  4. 导出体检：`本稿有 N 处素材待插入：…` 这条要能被识别成「提醒」而不是「错误」，
  *     并且改写后的正文进 `compileDocx` 后确实占一个图号（图号各自独立）。
  */
 import { describe, it, expect, vi } from 'vitest';
@@ -134,7 +134,7 @@ describe('去重与改写', () => {
         pendingFigureRef('营业执照（副本）'),
         pendingFigureRef('资质证书'),
       ]);
-      expect(prepared.warnings).toEqual([`本稿有 2 处素材待插入（提醒补充材料，不影响导出）：营业执照（副本）、资质证书`]);
+      expect(prepared.warnings).toEqual([`本稿有 2 处素材待插入：营业执照（副本）、资质证书`]);
       // 正文里所有 pending: 都被换掉了（两处同名 → 同一个引用）。
       const all = prepared.chapters.map((c) => c.markdown).join('\n');
       expect(all).not.toContain('pending:');
@@ -183,7 +183,7 @@ describe('去重与改写', () => {
 
 describe('导出体检口径', () => {
   it('「素材待插入」是提醒，不是「引用了不存在的图」那种错误', () => {
-    expect(isPendingMaterialWarning('本稿有 2 处素材待插入（提醒补充材料，不影响导出）：营业执照（副本）、资质证书')).toBe(true);
+    expect(isPendingMaterialWarning('本稿有 2 处素材待插入：营业执照（副本）、资质证书')).toBe(true);
     expect(isPendingMaterialWarning('正文引用了不存在的图 figures/x.png（第 3 段）')).toBe(false);
     expect(isPendingMaterialWarning('数据图「产能」未注明数据来源')).toBe(false);
     expect(pendingMaterialWarning([])).toBeNull();

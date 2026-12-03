@@ -77,10 +77,15 @@ export function isPendingMaterialWarning(warning: string): boolean {
   return /^本稿有 \d+ 处素材待插入/.test(String(warning ?? ''));
 }
 
-/** 一条导出体检的汇总文案：`本稿有 2 处素材待插入（提醒补充材料，不影响导出）：营业执照（副本）、资质证书`。 */
+/**
+ * 一条导出体检的汇总文案：`本稿有 2 处素材待插入：营业执照（副本）、资质证书`。
+ *
+ * 措辞不用「缺少 / 缺失 / 失败」：这是让人**补材料**的提醒，导出本身是成功的
+ * （界面另外用一条独立横幅写「素材待插入（不影响导出）」把它和错误类体检分开）。
+ */
 export function pendingMaterialWarning(materials: Array<{ name: string }>): string | null {
   if (!materials.length) return null;
-  return `${PENDING_WARNING_PREFIX} ${materials.length} ${PENDING_WARNING_TAIL}（提醒补充材料，不影响导出）：${materials
+  return `${PENDING_WARNING_PREFIX} ${materials.length} ${PENDING_WARNING_TAIL}：${materials
     .map((m) => m.name)
     .join('、')}`;
 }
