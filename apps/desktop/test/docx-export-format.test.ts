@@ -10,6 +10,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   compileDocx,
+  imageDisplaySize,
   parseManuscript,
   tocEntries,
 } from '../electron/main/security/docx-compile-service.js';
@@ -73,6 +74,39 @@ describe('docx 表格编译', () => {
     for (const text of ['应用层', '门户', '多出来的一列', '结尾段落。']) {
       expect(xml).toContain(text);
     }
+  });
+});
+
+describe('图片显示宽度', () => {
+  /** IHDR-only PNG: the compiler reads width/height and nothing else. */
+  const png = (width: number, height: number): Buffer => {
+    const bytes = Buffer.alloc(33);
+    bytes.set(Buffer.from('89504e470d0a1a0a', 'hex'), 0);
+    bytes.writeUInt32BE(13, 8);
+    bytes.set(Buffer.from('IHDR', 'ascii'), 12);
+    bytes.writeUInt32BE(width, 16);
+    bytes.writeUInt32BE(height, 20);
+    return bytes;
+  };
+
+  it('fills the body width, not the raster width (1831px figure → 586px on the page)', () => {
+    // 586 logical px @96dpi = 15.5cm; docx stores it as 586 * 9525 EMU.
+    expect(imageDisplaySize({ w: 1831, h: 1574 })).toEqual({ width: 586, height: 504 });
+    // 640px (the old raster-pixel rule drew these 16.4cm wide, past the margin).
+    expect(imageDisplaySize({ w: 640, h: 550 })).toEqual({ width: 586, height: 504 });
+    // Smaller than the body width: keep the pixels we have, never upscale.
+    expect(imageDisplaySize({ w: 400, h: 200 })).toEqual({ width: 400, height: 200 });
+  });
+
+  it('writes that width into the docx image extent', async () => {
+    const r = await compileDocx(
+      [{ title: '技术方案', markdown: '![](figures/arch.png)' }],
+      [{ ref: 'figures/arch.png', data: png(1831, 1574) }],
+      '智慧园区投标文件',
+    );
+    expect(r.ok).toBe(true);
+    const xml = zipText(r.docx!, 'word/document.xml');
+    expect(xml).toContain('<wp:extent cx="5581650" cy="4800600"');
   });
 });
 

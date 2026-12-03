@@ -49,8 +49,24 @@ export interface TocEntry {
 }
 
 const TOC_TITLE = '目录';
-/** A4 portrait body width in twips (11906 - 2 * 1440). */
+/**
+ * Table frame width in twips. The A4 text box is 11906 - 2 * 1440 = 9026 twips
+ * (15.92cm with docx's default 1in margins); the table is drawn 26 twips
+ * (0.05cm) narrower so a bordered table never lands on the page margin. Do not
+ * "fix" it to 9026 — the gap is deliberate.
+ */
 const TABLE_WIDTH_DXA = 9000;
+
+/**
+ * Figure display width, in logical px at 96dpi (docx's own image unit:
+ * 1px = 9525 EMU). 586px = 6.10in = 15.5cm, the print width the delivery
+ * sample was measured at (299.9 ppi on A4, no margin overflow).
+ *
+ * It is a touch narrower than the 9000-twip table frame (15.88cm) on purpose:
+ * 15.5cm is the width the delivery sample was measured at and it keeps a clear
+ * gap to the margin, and a figure a hair small beats one 0.9cm over the edge.
+ */
+const FIGURE_WIDTH_PX = 586;
 
 /** Resolve the width for an embedded image from its pixel dimensions if available. */
 function imageSize(data: Buffer): { w: number; h: number } | null {
@@ -61,6 +77,20 @@ function imageSize(data: Buffer): { w: number; h: number } | null {
     if (w > 0 && h > 0) return { w, h };
   }
   return null;
+}
+
+/**
+ * Display box for a figure, in logical px at 96dpi.
+ *
+ * Raster pixels are NOT display pixels: a 640px figure and a 1831px figure both
+ * print at the same 15.5cm, only sharper. So a figure wider than the body width
+ * is scaled *down* to fill it exactly, and a figure narrower than the body width
+ * keeps its own pixel size — upscaling would only make it blurrier.
+ */
+export function imageDisplaySize(dims: { w: number; h: number }): { width: number; height: number } {
+  const width = Math.max(1, Math.min(dims.w, FIGURE_WIDTH_PX));
+  const height = Math.max(1, Math.round((dims.h * width) / dims.w));
+  return { width, height };
 }
 
 /**
@@ -372,14 +402,15 @@ export async function compileDocx(
           const data = byRef.get(block.ref) ?? byRef.get(block.ref.replace(/^\.\//, ''));
           if (!data) break; // missing image: skip, never fail the export
           const dims = imageSize(data) ?? { w: 600, h: 300 };
-          const scale = Math.min(1, 620 / dims.w);
+          const size = imageDisplaySize(dims);
           children.push(new Paragraph({
             alignment: AlignmentType.CENTER,
             pageBreakBefore: breakBefore || undefined,
             children: [new ImageRun({
               type: 'png',
               data: new Uint8Array(data),
-              transformation: { width: Math.round(dims.w * scale), height: Math.round(dims.h * scale) },
+              // docx takes px @96dpi here (1px = 9525 EMU), not raster pixels.
+              transformation: { width: size.width, height: size.height },
               altText: { name: block.alt || block.ref, title: block.alt || '图', description: block.alt || '' },
             })],
           }));
