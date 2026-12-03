@@ -1,6 +1,13 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { normalizeSpec, toSvg, toDrawioXml, layout, EXPORT_PALETTE } from '../agents/bid-writing/surface/figure-converter.js';
+import {
+  FIGURE_TARGET_WIDTH_PX,
+  figurePrintScale,
+  figureRenderTarget,
+} from '../shared/figure-print.js';
 import {
   createRenderDiagramService,
   embedSourceXml,
@@ -88,23 +95,61 @@ describe('P7 render service', () => {
     expect(decoded).toBe(source);
   });
 
+  it('asks for the print target, not for an accidental 2x', () => {
+    // 口径：版心 586px @96dpi × 300dpi → 1831px 宽；640×550 的图正好 scale ≈ 2.861。
+    expect(FIGURE_TARGET_WIDTH_PX).toBe(1831);
+    expect(figurePrintScale(640)).toBeCloseTo(2.861, 3);
+    expect(figurePrintScale(1831)).toBe(1);
+    expect(figurePrintScale(4096)).toBe(1); // 已经比目标宽，不缩小
+
+    const target = figureRenderTarget(toSvg(spec!));
+    const boxWidth = Math.round(target.width * target.scale);
+    expect(target.width).toBeGreaterThan(0);
+    expect(boxWidth).toBe(FIGURE_TARGET_WIDTH_PX);
+    // 比例不变：高宽比与原 SVG 一致
+    const svg = toSvg(spec!);
+    const sourceWidth = Number(/width="(\d+)/.exec(svg)![1]);
+    const sourceHeight = Number(/height="(\d+)/.exec(svg)![1]);
+    expect(Math.abs(Math.round(target.height * target.scale) - Math.round(sourceHeight * (boxWidth / sourceWidth)))).toBeLessThanOrEqual(1);
+  });
+
+  it('both bid-surface call sites hand that target to renderDiagram', () => {
+    // 两处调用之前只传了 svg，服务只能按原像素出图（A4 上 99-210 ppi）。
+    const surface = readFileSync(
+      join(__dirname, '..', 'agents', 'bid-writing', 'surface', 'index.tsx'),
+      'utf8',
+    );
+    const calls = [...surface.matchAll(/renderDiagram\(\{/g)].map((m) => surface.slice(m.index!, m.index! + 420));
+    expect(calls.length).toBe(2);
+    for (const call of calls) expect(call).toContain('...figureRenderTarget(svg)');
+  });
+
   it('renders via injected renderer and fails closed on empty svg', async () => {
     let called = 0;
+    let box = { width: 0, height: 0 };
     const fake: OffscreenRenderer = {
       async renderHtml(html, width, height, scale) {
         called++;
-        expect(html).toContain('<svg width="100" height="50">');
-        expect([width, height, scale]).toEqual([100, 50, 2]);
+        expect(html).toContain('<svg width="640" height="550">');
+        box = { width: Math.round(width * scale), height: Math.round(height * scale) };
         return Buffer.from('PNGDATA');
       },
     };
     const svc = createRenderDiagramService(fake);
-    const ok = await svc.render({ svg: '<svg width="100" height="50"></svg>' });
+    // No width/height/scale from the caller (the shape that used to fall back to 2x).
+    const ok = await svc.render({ svg: '<svg width="640" height="550"></svg>' });
     expect(ok.ok).toBe(true);
     expect(ok.png?.toString()).toBe('PNGDATA');
     expect(called).toBe(1);
+    expect(box.width).toBeGreaterThanOrEqual(1831);
+    expect(box.height).toBeGreaterThanOrEqual(1574);
+
+    // An explicit request still wins (the bid surface sends exactly this).
+    const explicit = await svc.render({ svg: '<svg width="640" height="550"></svg>', width: 640, height: 550, scale: 1 });
+    expect(explicit.ok).toBe(true);
+    expect(box).toEqual({ width: 640, height: 550 });
+
     const bad = await svc.render({ svg: '   ' });
     expect(bad.ok).toBe(false);
-    expect(called).toBe(1);
   });
 });

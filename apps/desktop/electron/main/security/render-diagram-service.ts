@@ -10,6 +10,7 @@
  * destination path; this service only does deterministic rendering + encoding.
  */
 import { deflateSync } from 'node:zlib';
+import { figurePrintScale } from '../../../shared/figure-print.js';
 
 export interface RenderRequest {
   svg: string;
@@ -94,7 +95,11 @@ export function createRenderDiagramService(renderer: OffscreenRenderer) {
         const dims = svgDimensions(req.svg);
         const width = req.width ?? dims.width;
         const height = req.height ?? dims.height;
-        const scale = req.scale ?? 2;
+        // Default to the print target, never to a lossy "2x": a 640px wide
+        // figure at scale 2 is only ~210 ppi once docx lays it out at the body
+        // width. Callers may still pass an explicit scale (the bid surface does,
+        // via shared/figure-print.ts) and that always wins.
+        const scale = req.scale ?? figurePrintScale(width);
         // The SVG entry is a thin wrapper over the HTML one: same renderer,
         // same behaviour towards the caller (IPC `renderDiagram` is unchanged).
         let png = await renderer.renderHtml(shellDocument(req.svg), width, height, scale);

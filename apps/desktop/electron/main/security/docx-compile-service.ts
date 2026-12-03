@@ -15,6 +15,8 @@
  *    else falls back to plain paragraphs, so a half-written table never loses
  *    text.
  */
+import { FIGURE_BODY_WIDTH_PX } from '../../../shared/figure-print.js';
+
 export interface CompileImage {
   /** Reference as written in Markdown, e.g. figures/arch-3-2.png */
   ref: string;
@@ -59,14 +61,12 @@ const TABLE_WIDTH_DXA = 9000;
 
 /**
  * Figure display width, in logical px at 96dpi (docx's own image unit:
- * 1px = 9525 EMU). 586px = 6.10in = 15.5cm, the print width the delivery
- * sample was measured at (299.9 ppi on A4, no margin overflow).
- *
- * It is a touch narrower than the 9000-twip table frame (15.88cm) on purpose:
- * 15.5cm is the width the delivery sample was measured at and it keeps a clear
- * gap to the margin, and a figure a hair small beats one 0.9cm over the edge.
+ * 1px = 9525 EMU). It is a touch narrower than the 9000-twip table frame
+ * (15.88cm) on purpose: 15.5cm is the width the delivery sample was measured
+ * at, it keeps a clear gap to the margin, and a figure a hair small beats one
+ * 0.9cm over the edge.
  */
-const FIGURE_WIDTH_PX = 586;
+const FIGURE_WIDTH_PX = FIGURE_BODY_WIDTH_PX;
 
 /** Resolve the width for an embedded image from its pixel dimensions if available. */
 function imageSize(data: Buffer): { w: number; h: number } | null {

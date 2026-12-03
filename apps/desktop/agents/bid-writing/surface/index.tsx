@@ -37,6 +37,7 @@ import {
 } from './entry-writes.js';
 import { toolDenyLabel } from './denial-label.js';
 import { normalizeSpec, toSvg, toDrawioXml } from './figure-converter.js';
+import { figureRenderTarget } from '../../../shared/figure-print.js';
 import WysiwygEditor, { type ReadonlyChapter, type WysiwygScrollTarget } from './wysiwyg.js';
 import VersionPanel from './version-panel.js';
 import RequirementsPanel from './requirements-panel.js';
@@ -2560,6 +2561,9 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       sessionId,
       path: `output/figures/${name}.png`,
       svg,
+      // 打印分辨率口径只有一处（shared/figure-print.ts）：不传这组参数就只能
+      // 按 SVG 原像素出图，A4 上只有 99-210 ppi。
+      ...figureRenderTarget(svg),
       sourceXml: xml,
     });
     if (!r.ok) { notify('图表渲染失败，请重试', 'error'); return; }
@@ -2602,10 +2606,12 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     const xml = toDrawioXml(parsed);
     await api().workspaceWrite({ sessionId, path: `output/figures/${editingFigure.name}.json`, content: JSON.stringify(parsed, null, 2) });
     await api().workspaceWrite({ sessionId, path: `output/figures/${editingFigure.name}.drawio`, content: xml });
+    const svg = toSvg(parsed);
     const r = await api().renderDiagram({
       sessionId,
       path: `output/figures/${editingFigure.name}.png`,
-      svg: toSvg(parsed),
+      svg,
+      ...figureRenderTarget(svg),
       sourceXml: xml,
     });
     if (!r.ok) { notify('图源已保存，但重绘失败', 'error'); return; }
