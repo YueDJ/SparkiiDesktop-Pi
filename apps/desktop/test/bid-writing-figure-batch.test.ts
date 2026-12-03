@@ -8,8 +8,8 @@
 import { describe, it, expect } from 'vitest';
 import { Buffer } from 'node:buffer';
 import { embedSourceXml } from '../electron/main/security/render-diagram-service.js';
-import { normalizeSpec, toSvg } from '../agents/bid-writing/surface/figure-converter.js';
-import { figureRenderTarget } from '../shared/figure-print.js';
+import { normalizeSpec } from '../agents/bid-writing/surface/figure-converter.js';
+import { htmlRenderTarget, toHtml } from '../agents/bid-writing/surface/figure-html.js';
 import {
   describeFigureBatch,
   figureNamesOf,
@@ -33,7 +33,7 @@ const SPEC = {
   edges: [{ from: 'plat', to: 'app', label: '提供服务' }],
 };
 
-const TARGET = figureRenderTarget(toSvg(normalizeSpec(SPEC)!));
+const TARGET = htmlRenderTarget(toHtml(normalizeSpec(SPEC)!));
 const TARGET_WIDTH = Math.round(TARGET.width * TARGET.scale);
 
 const MXFILE = '<mxfile><diagram>x</diagram></mxfile>';

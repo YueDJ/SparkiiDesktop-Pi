@@ -122,15 +122,20 @@ describe('P7 render service', () => {
     expect(Math.abs(Math.round(target.height * target.scale) - Math.round(sourceHeight * (boxWidth / sourceWidth)))).toBeLessThanOrEqual(1);
   });
 
-  it('both bid-surface call sites hand that target to renderDiagram', () => {
-    // 两处调用之前只传了 svg，服务只能按原像素出图（A4 上 99-210 ppi）。
+  it('both bid-surface call sites hand the toHtml layout box to renderDiagram', () => {
+    // 两处调用之前只传了 svg，服务只能按原像素出图（A4 上 99-210 ppi）；
+    // 现在目标框由 HTML 模板的布局盒算（586 → 1831），不再从 SVG 字串里解析。
     const surface = readFileSync(
       join(__dirname, '..', 'agents', 'bid-writing', 'surface', 'index.tsx'),
       'utf8',
     );
-    const calls = [...surface.matchAll(/renderDiagram\(\{/g)].map((m) => surface.slice(m.index!, m.index! + 420));
+    const calls = [...surface.matchAll(/renderDiagram\(\{/g)].map((m) => surface.slice(m.index!, m.index! + 460));
     expect(calls.length).toBe(2);
-    for (const call of calls) expect(call).toContain('...figureRenderTarget(svg)');
+    for (const call of calls) {
+      expect(call).toContain('...target');
+      expect(call).toContain('html:');
+    }
+    expect(surface.match(/const target = htmlRenderTarget\(figure\)/g)).toHaveLength(2);
   });
 
   it('renders via injected renderer and fails closed on empty svg', async () => {
