@@ -22,8 +22,12 @@
  *    else falls back to plain paragraphs, so a half-written table never loses
  *    text.
  */
-import { BODY_WIDTH_PX, BODY_WIDTH_TWIP } from '../../../shared/docx-metrics.js';
-import { DEFAULT_BID_PROFILE, type DocxFormatProfile } from './docx-format-profile.js';
+import { BODY_WIDTH_PX, BODY_WIDTH_TWIP, TWIP_PER_PX } from '../../../shared/docx-metrics.js';
+import {
+  DEFAULT_BID_PROFILE,
+  bodyWidthTwipOf,
+  type DocxFormatProfile,
+} from './docx-format-profile.js';
 
 export interface CompileImage {
   /** Reference as written in Markdown, e.g. figures/arch-3-2.png */
@@ -110,9 +114,13 @@ const REF_PLACEHOLDER = /\{\{\s*(fig|tab)\s*:\s*([^}]+?)\s*\}\}/g;
 /** 正文里已经写死的字面编号：`图 1-2` / `表 3-1`（也容全角横线与减号）。 */
 const LITERAL_LABEL = /([图表])\s*(\d+)\s*[-－—]\s*(\d+)/g;
 /**
- * Table frame width in twips — the body width (A4 11906 − left 1797 − right 1440 = 8669),
+ * Table frame width in twips — the body width of the *current profile*
+ * (default: A4 11906 − left 1797 − right 1440 = 8669, i.e. `BODY_WIDTH_TWIP`),
  * not a number of its own. A bordered table that is wider lands on the right page
- * margin; the old 9000 was 331 twip (0.58cm) past it.
+ * margin; the old hard-coded 9000 was 331 twip (0.58cm) past it.
+ *
+ * 招标文件改了页边距时表宽必须跟着变：`bodyWidthTwipOf(profile)` 与 `w:pgMar`
+ * 用的是同一条式子，二者不可能各说各话。
  */
 const TABLE_WIDTH_DXA = BODY_WIDTH_TWIP;
 
@@ -122,6 +130,14 @@ const TABLE_WIDTH_DXA = BODY_WIDTH_TWIP;
  * text box prints over the right margin.
  */
 const FIGURE_WIDTH_PX = BODY_WIDTH_PX;
+
+/**
+ * 按当前 profile 的版心算出的图宽上限（逻辑 px）：边距变窄时**不**放大图片
+ * （出图侧仍按 577px 渲染，放大只会糊），边距变宽时缩到新版心内。
+ */
+function figureWidthPxOf(profile: DocxFormatProfile): number {
+  return Math.min(FIGURE_WIDTH_PX, Math.floor(bodyWidthTwipOf(profile) / TWIP_PER_PX));
+}
 
 /** Resolve the width for an embedded image from its pixel dimensions if available. */
 function imageSize(data: Buffer): { w: number; h: number } | null {
@@ -142,8 +158,12 @@ function imageSize(data: Buffer): { w: number; h: number } | null {
  * width is scaled *down* to fill it exactly, and a figure narrower than the body
  * width keeps its own pixel size — upscaling would only make it blurrier.
  */
-export function imageDisplaySize(dims: { w: number; h: number }): { width: number; height: number } {
-  const width = Math.max(1, Math.min(dims.w, FIGURE_WIDTH_PX));
+export function imageDisplaySize(
+  dims: { w: number; h: number },
+  /** 版心内可用的显示宽（逻辑 px）；缺省 = 默认版心 577px。 */
+  maxWidthPx: number = FIGURE_WIDTH_PX,
+): { width: number; height: number } {
+  const width = Math.max(1, Math.min(dims.w, maxWidthPx));
   const height = Math.max(1, Math.round((dims.h * width) / dims.w));
   return { width, height };
 }
@@ -637,6 +657,18 @@ export async function compileDocx(
     // 首行缩进：Word 认 firstLineChars（字符单位），WPS 只认 firstLine（twip）——两个都写：
     // 200 = 2 字符 × 12pt × 20 twip/pt = 480 twip。
     const firstLineTwip = Math.round((profile.firstLineChars / 100) * (profile.bodySizeHalfPt / 2) * 20);
+    // 版心宽与图宽都从 profile 推（默认 8669 twip / 577px）：页边距改了这两个数必须一起改，
+    // 否则表格压右页边距。
+    const bodyWidthDxa = bodyWidthTwipOf(profile);
+    const figureWidthPx = figureWidthPxOf(profile);
+    /** 题注间距：贴图/贴表的一侧紧（before/after = 120），朝外一侧松（240）。 */
+    const captionSpacingOf = (kind: 'figure' | 'table') => {
+      const tight = kind === 'figure' ? profile.captionGap.figureBefore : profile.captionGap.tableAfter;
+      const loose = kind === 'figure' ? profile.captionGap.figureAfter : profile.captionGap.tableBefore;
+      return profile.captionPlacement[kind] === 'above'
+        ? { before: loose, after: tight }
+        : { before: tight, after: loose };
+    };
     // WPS 12 不继承 docDefaults 里的段落属性（缩进/行距），只在段落自己身上认；
     // 所以样式表写一份（Word 用），正文段落再显式写一份（WPS 用），两边都按 200 + 360。
     const bodyIndent = { firstLineChars: profile.firstLineChars, firstLine: firstLineTwip };
@@ -694,9 +726,10 @@ export async function compileDocx(
 
     /** 题注段落：居中、宋体五号（sz=21）、带 bookmark 供 PAGEREF。
      *
-     * 图题在图下、表题在表上，间距不对称（都取 profile.captionGap）：
-     * 图题 `before` 小 `after` 大，表题反过来。图题后面紧跟表题时，两段间距 =
-     * 图题 after + 表题 before——真机上「图 2-2 的题注下沿顶着表 2-1 的表题」就是这段缺口。
+     * 默认图题在图下、表题在表上（招标文件规定反了就按 `profile.captionPlacement`）；
+     * 间距不对称：贴图/贴表的一侧紧（`before`/`after` = 120），朝外一侧松（240）。
+     * 图题后面紧跟表题时，两段间距 = 图题 after + 表题 before——真机上「图 2-2 的题注
+     * 下沿顶着表 2-1 的表题」就是这段缺口。
      */
     const captionParagraph = (
       entry: CaptionEntry,
@@ -704,9 +737,7 @@ export async function compileDocx(
       opts: { keepNext?: boolean } = {},
     ) => new Paragraph({
       alignment: AlignmentType.CENTER,
-      spacing: kind === 'figure'
-        ? { before: profile.captionGap.figureBefore, after: profile.captionGap.figureAfter }
-        : { before: profile.captionGap.tableBefore, after: profile.captionGap.tableAfter },
+      spacing: captionSpacingOf(kind),
       keepNext: opts.keepNext || undefined,
       indent: { firstLineChars: 0, firstLine: 0 },
       children: bookmarkedRun(entry.bookmark, new TextRun({
@@ -728,7 +759,7 @@ export async function compileDocx(
         }
         return line;
       });
-      const widths = columnWidths(logicalRows[0] ?? [], logicalRows.slice(1), TABLE_WIDTH_DXA);
+      const widths = columnWidths(logicalRows[0] ?? [], logicalRows.slice(1), bodyWidthDxa);
       const rows = merged.rows.map((row, ri) => {
         let col = 0;
         const cells = row.map((cell) => {
@@ -793,7 +824,7 @@ export async function compileDocx(
           spacing: { after: 60 },
           // 右制表位固定在版心右边界（twip）：制表位是从左页边距算的，不随段落缩进移动，
           // 所以一/二/三级目录的点线都停在同一条竖线上（从缩进里再减一次会让二级短 320）。
-          tabStops: [{ type: TabStopType.RIGHT, position: TABLE_WIDTH_DXA, leader: LeaderType.DOT }],
+          tabStops: [{ type: TabStopType.RIGHT, position: bodyWidthDxa, leader: LeaderType.DOT }],
           children: [
             ...inlineRuns(entry.text),
             new TextRun({ children: [new Tab()] }),
@@ -818,7 +849,7 @@ export async function compileDocx(
           indent: { firstLineChars: 0, firstLine: 0 },
           spacing: { after: 60 },
           // 点线到版心右边界（twip）：`图 1-1 系统总体架构 ...... 3`
-          tabStops: [{ type: TabStopType.RIGHT, position: TABLE_WIDTH_DXA, leader: LeaderType.DOT }],
+          tabStops: [{ type: TabStopType.RIGHT, position: bodyWidthDxa, leader: LeaderType.DOT }],
           children: [
             new TextRun({ text: [entry.label, entry.text].filter(Boolean).join(' ') }),
             new TextRun({ children: [new Tab()] }),
@@ -869,19 +900,28 @@ export async function compileDocx(
         case 'table':
           // 表题在表上方（keepNext：不许和表格分到两页）。没写 `表：` 也要编号，
           // 只是题注文字为空——空题比断号强（重排连续性是硬要求）。
-          if (caption) children.push(captionParagraph(caption, 'table', { keepNext: true }));
+          // 招标要求「表题在表下」时句序倒过来（表在前、题在后）。
+          if (caption && profile.captionPlacement.table === 'above') {
+            children.push(captionParagraph(caption, 'table', { keepNext: true }));
+          }
           children.push(renderTable(block));
+          if (caption && profile.captionPlacement.table === 'below') {
+            children.push(captionParagraph(caption, 'table'));
+          }
           break;
         case 'image': {
           const data = imageData(block.ref);
           if (!data) break; // missing image: skip, never fail the export
           const dims = imageSize(data) ?? { w: 600, h: 300 };
-          const size = imageDisplaySize(dims);
+          const size = imageDisplaySize(dims, figureWidthPx);
+          const captionAbove = Boolean(caption) && profile.captionPlacement.figure === 'above';
+          // 图题在图上时：题注先出（keepNext 把它和下面的图绑在一起）。
+          if (captionAbove) children.push(captionParagraph(caption!, 'figure', { keepNext: true }));
           children.push(new Paragraph({
             alignment: AlignmentType.CENTER,
             indent: { firstLineChars: 0, firstLine: 0 },
             pageBreakBefore: breakBefore || undefined,
-            keepNext: caption ? true : undefined,
+            keepNext: caption && !captionAbove ? true : undefined,
             children: [new ImageRun({
               type: 'png',
               data: new Uint8Array(data),
@@ -890,8 +930,8 @@ export async function compileDocx(
               altText: { name: block.alt || block.ref, title: block.alt || '图', description: block.alt || '' },
             })],
           }));
-          // 图题在图下方：`图 1-1 {alt}`，居中、宋体五号、带 bookmark。
-          if (caption) children.push(captionParagraph(caption, 'figure'));
+          // 图题在图下方（默认）：`图 1-1 {alt}`，居中、宋体五号、带 bookmark。
+          if (caption && !captionAbove) children.push(captionParagraph(caption, 'figure'));
           break;
         }
         case 'bullet':
@@ -945,20 +985,29 @@ export async function compileDocx(
     const coverHeader = new Header({ children: [new Paragraph({ children: [] })] });
 
     // ── 页脚：第 X 页 / 共 Y 页（宋体 9pt，封面不显示）────────────────────
+    // 「封面不计页码」：页码从 0 开始，正文首页才是第 1 页。NUMPAGES 始终含封面，
+    // 所以这种模式下不再写「共 Y 页」——宁可少一句，也不能印一个比实际多 1 的总页数。
     const footerType = { font: profile.font, size: profile.footerSizeHalfPt };
-    const pageFooter = new Footer({
-      children: [new Paragraph({
-        alignment: AlignmentType.CENTER,
-        indent: { firstLineChars: 0, firstLine: 0 },
-        children: [
-          new TextRun({ text: '第 ', ...footerType }),
-          new TextRun({ children: [PageNumber.CURRENT], ...footerType }),
-          new TextRun({ text: ' 页 / 共 ', ...footerType }),
-          new TextRun({ children: [PageNumber.TOTAL_PAGES], ...footerType }),
-          new TextRun({ text: ' 页', ...footerType }),
-        ],
-      })],
-    });
+    const countCover = profile.pageNumbering.countCover;
+    const pageFooter = profile.pageNumbering.shown
+      ? new Footer({
+        children: [new Paragraph({
+          alignment: AlignmentType.CENTER,
+          indent: { firstLineChars: 0, firstLine: 0 },
+          children: [
+            new TextRun({ text: '第 ', ...footerType }),
+            new TextRun({ children: [PageNumber.CURRENT], ...footerType }),
+            ...(countCover
+              ? [
+                new TextRun({ text: ' 页 / 共 ', ...footerType }),
+                new TextRun({ children: [PageNumber.TOTAL_PAGES], ...footerType }),
+                new TextRun({ text: ' 页', ...footerType }),
+              ]
+              : [new TextRun({ text: ' 页', ...footerType })]),
+          ],
+        })],
+      })
+      : new Footer({ children: [new Paragraph({ children: [] })] });
     const coverFooter = new Footer({ children: [new Paragraph({ children: [] })] });
 
     // ── 样式：中文投标默认规格（字体三元组 + 小四 + 1.5 倍行距 + 首行缩进 2 字）──
@@ -1013,6 +1062,8 @@ export async function compileDocx(
               orientation: profile.page.orientation,
             },
             margin: { ...profile.margins },
+            // 封面不计页码：正文首页 = 第 1 页（封面被 titlePage 隐藏了页脚，但它仍占一页）。
+            ...(countCover ? {} : { pageNumbers: { start: 0 } }),
           },
         },
         headers: { default: pageHeader, first: coverHeader },

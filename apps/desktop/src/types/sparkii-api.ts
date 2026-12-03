@@ -11,6 +11,7 @@ export type {
   UpdateProgress,
   WorkspaceFileRequest,
   WorkspaceFileResult,
+  CompileDocxResult,
   RelocateWorkspaceResult,
   WorkspaceRelocatedEvent,
 } from '../../electron/preload/api-types.js';

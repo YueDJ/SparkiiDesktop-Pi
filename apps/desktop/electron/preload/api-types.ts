@@ -311,8 +311,12 @@ export type WorkspaceFileResult =
   | { ok: true; op: string; path: string; content?: string; bytesBase64?: string; entries?: string[] }
   | { ok: false; code: 'DENIED' | 'INVALID' | 'IO_FAILED' | 'NO_SESSION' | 'NO_WORKSPACE'; reason: string };
 
-/** 导出编译结果：写入结果 + 导出体检（正文引用/字面编号对不上时的提示）。 */
-export type CompileDocxResult = WorkspaceFileResult & { warnings?: string[] };
+/** 导出编译结果：写入结果 + 导出体检（正文引用/字面编号对不上时的提示）+ 本次格式摘要。 */
+export type CompileDocxResult = WorkspaceFileResult & {
+  warnings?: string[];
+  /** 本次导出实际按哪套格式走（来自 `input/requirements.json` 的 `kind:'format'` 条目）。 */
+  format?: import('../../shared/docx-format-summary.js').CompileFormatSummary;
+};
 
 /** P10 — generic workspace-root relocation result (no agent/business semantics). */
 export type RelocateWorkspaceResult =

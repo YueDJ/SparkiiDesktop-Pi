@@ -95,6 +95,7 @@ import { createProjectTitleResolver } from './chat-session-titles.js';
 import { createRenderDiagramService } from './security/render-diagram-service.js';
 import { createElectronSvgRenderer } from './security/electron-svg-renderer.js';
 import { compileDocx } from './security/docx-compile-service.js';
+import { resolveCompileProfile } from './security/docx-compile-profile.js';
 import { createRuntimeActionRouter } from './security/runtime-action-router.js';
 import { authorizeDocumentReadPaths } from './security/document-access.js';
 import { ShellGrantStore } from './security/shell-grant-store.js';
@@ -921,6 +922,11 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
   const resolveProjectTitles = createProjectTitleResolver({
     readProjectFile: (sessionId) => workspaceFiles.execute('read', { sessionId, path: 'project.json' }),
   });
+  /** 读工作区文本（读不到 / 不是文本 → undefined）：导出时读 `input/requirements.json` 用。 */
+  const readWorkspaceText = async (sessionId: string, path: string): Promise<string | undefined> => {
+    const result = await workspaceFiles.execute('read', { sessionId, path });
+    return result.ok && typeof result.content === 'string' ? result.content : undefined;
+  };
   const workspaceFileHandler = (op: WorkspaceFileOp) =>
     async (_e: unknown, req: { sessionId: string; path: string; content?: string; bytesBase64?: string; to?: string }) =>
       workspaceFiles.execute(op, {
@@ -1044,10 +1050,14 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         images.push({ ref: String(ref), data: Buffer.from(read.bytesBase64, 'base64') });
       }
     }
+    // 招标文件的格式要求（`input/requirements.json` 里 `kind:'format'`）→ 本次导出的 profile：
+    // 读不到就默认中文投标格式；识别不了的条款进 warnings，绝不猜。
+    const formatProfile = await resolveCompileProfile((path) => readWorkspaceText(sessionId, path));
     const compiled = await compileDocx(
       (req?.chapters ?? []).map((c) => ({ title: String(c.title ?? ''), markdown: String(c.markdown ?? '') })),
       images,
       String(req?.title ?? 'document'),
+      formatProfile.profile,
     );
     if (!compiled.ok || !compiled.docx) {
       return { ok: false, code: 'COMPILE_FAILED', reason: compiled.error ?? 'compile failed' };
@@ -1057,9 +1067,13 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       path: String(req?.outPath ?? 'output/final/document.docx'),
       bytesBase64: compiled.docx.toString('base64'),
     });
-    // 导出体检（正文引用了不存在的图、字面编号对不上）随文件一起回给 UI：
+    // 导出体检（正文引用了不存在的图、字面编号对不上、格式要求没识别）随文件一起回给 UI：
     // 不阻断导出，但用户必须看见。
-    return { ...written, warnings: compiled.warnings };
+    return {
+      ...written,
+      warnings: [...formatProfile.warnings, ...compiled.warnings],
+      format: formatProfile.summary,
+    };
   });
   // ── end export ────────────────────────────────────────────────────────────
 
