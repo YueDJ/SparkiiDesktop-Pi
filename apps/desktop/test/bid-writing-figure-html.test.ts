@@ -13,8 +13,14 @@ import { normalizeSpec, toSvg, EXPORT_PALETTE } from '../agents/bid-writing/surf
 import {
   FIGURE_HTML_MAX_HEIGHT,
   FIGURE_HTML_WIDTH,
+  LR_MIN_CHANNEL,
+  LR_MIN_COL,
+  bandsOf,
   htmlRenderTarget,
+  lrPlan,
+  tbPlan,
   toHtml,
+  type Lane,
 } from '../agents/bid-writing/surface/figure-html.js';
 import { FIGURE_BODY_WIDTH_PX, FIGURE_TARGET_WIDTH_PX } from '../shared/figure-print.js';
 import {
@@ -58,6 +64,10 @@ const TOPO = {
     { from: 'sw1', to: 'acc' },
     { from: 'sw2', to: 'srv' },
     { from: 'acc', to: 'wifi' },
+    // 同层对等链路（没有 label：只画线不标字）
+    { from: 'acc', to: 'srv' },
+    // 跨层直连（隔了两层：标签前面要补目标层名）
+    { from: 'fw', to: 'srv', label: '运维专线' },
   ],
 };
 
@@ -325,5 +335,159 @@ describe('历史兼容', () => {
     expect(converter).toContain('仅历史兼容');
     // 老测试还用 toSvg，所以它还必须是导出的。
     expect(typeof toSvg).toBe('function');
+  });
+});
+
+const countOf = (html: string, needle: string) => html.split(needle).length - 1;
+/** 通道：lane 竖直不重叠、横向 offset 各不同（同层多条边不许叠在一根线上）。 */
+const expectLanesApart = (lanes: Lane[], where: string) => {
+  for (let i = 1; i < lanes.length; i += 1) {
+    expect(lanes[i].top, `${where} lane ${i} 的 top 必须在下一条之上`).toBeGreaterThanOrEqual(
+      lanes[i - 1].top + lanes[i - 1].height,
+    );
+  }
+  expect(new Set(lanes.map((lane) => lane.offset)).size, `${where} offset 必须各不相同`).toBe(lanes.length);
+};
+
+describe('连接件：每条边都画成箭头（拓扑不再压成「关系：A → B」文字行）', () => {
+  it('topology 的每条边都落到通道 lane 或层内对等链路上，页脚没有关系串', () => {
+    const s = spec(TOPO);
+    const html = toHtml(s).html;
+    // 旧的汇总文字行：删掉。
+    expect(html).not.toContain('关系：');
+    expect(html).not.toContain('→');
+    const bars = countOf(html, 'class="bus');
+    const peers = countOf(html, 'class="peer"');
+    // 同层两条（acc→wifi / acc→srv）走对等链路条，其余 5 条在两层边界的通道里。
+    expect(peers).toBe(2);
+    expect(bars).toBe(5);
+    expect(bars + peers).toBe(s.edges.length);
+  });
+
+  it('没有 label 的边只画线不标字：说明块数量 = 有 label 的边数', () => {
+    const s = spec(TOPO);
+    const html = toHtml(s).html;
+    const labelled = s.edges.filter((edge) => edge.label?.trim()).length;
+    expect(labelled).toBe(3);
+    expect(countOf(html, 'class="cap"')).toBe(labelled);
+  });
+
+  it('跨层的边在标签里补上目标层名（否则箭头会被读成只到下一层）', () => {
+    const html = toHtml(spec(TOPO)).html;
+    // fw（安全区）→ srv（接入层）跨过核心层。
+    expect(html).toContain('接入层：运维专线');
+    // 相邻层的边不加前缀。
+    expect(html).toContain('>10G<');
+  });
+
+  it('每条有 label 的边都还带着自己的文字（一条边都不许丢）', () => {
+    const s = spec(TOPO);
+    const html = toHtml(s).html;
+    for (const edge of s.edges) if (edge.label) expect(html, edge.label).toContain(edge.label);
+  });
+
+  it('多栏（超高时才分栏）也不退回文字：对等链路兜底，边仍然画出来', () => {
+    const tower = spec({
+      type: 'topology',
+      title: '超长拓扑',
+      layout: 'TB',
+      nodes: Array.from({ length: 30 }, (_, i) => ({ id: `n${i}`, label: `节点 ${i + 1}` })),
+      edges: Array.from({ length: 29 }, (_, i) => ({ from: `n${i}`, to: `n${i + 1}`, label: `链路 ${i + 1}` })),
+    });
+    const html = toHtml(tower).html;
+    expect(html).not.toContain('关系：');
+    expect(countOf(html, 'class="bus') + countOf(html, 'class="peer"')).toBe(tower.edges.length);
+  });
+});
+
+describe('横向（LR）：连接段 ≥ 56px、标签在通道内折行、多条边错开', () => {
+  const LR = () => spec({ ...ARCH, layout: 'LR' });
+
+  it('4 个分层仍然走 LR（不降级），通道宽度 ≥ LR_MIN_CHANNEL', () => {
+    const s = LR();
+    const bands = bandsOf(s);
+    const lr = lrPlan(s, bands, s.edges);
+    expect(lr.fits).toBe(true);
+    expect(lr.channels).toHaveLength(bands.length - 1);
+    for (const channel of lr.channels) {
+      expect(channel.lanes.length, '每个边界都该有边').toBeGreaterThan(0);
+      expect(channel.width).toBeGreaterThanOrEqual(LR_MIN_CHANNEL);
+      // 线长 = 通道宽 − 两侧各 2px 内缩：**横向连接段最小 56px**。
+      expect(channel.width - 4).toBeGreaterThanOrEqual(56);
+    }
+    // 列宽也要够写字（不小于 LR_MIN_COL），否则就是该降级的图。
+    for (const column of lr.columns) expect(column.width).toBeGreaterThanOrEqual(LR_MIN_COL);
+    const html = toHtml(s).html;
+    expect(html).toContain('class="fig lr"');
+    for (const channel of lr.channels) {
+      expect(html).toContain(`class="connlr" style="flex:0 0 ${channel.width}px"`);
+    }
+    // 每条边一条 lane（也就是一条横线），标签与线分处上下，不再竖排。
+    expect(countOf(html, 'class="ln')).toBe(s.edges.length);
+    expect(countOf(html, 'class="cap"')).toBe(s.edges.filter((edge) => edge.label).length);
+    expect(html).not.toContain('writing-mode');
+  });
+
+  it('同一通道的多条边：offset 各不同、lane 竖直不重叠', () => {
+    const s = LR();
+    const lr = lrPlan(s, bandsOf(s), s.edges);
+    const multi = lr.channels.filter((channel) => channel.lanes.length > 1);
+    expect(multi.length).toBeGreaterThan(0);
+    for (const channel of lr.channels) expectLanesApart(channel.lanes, `LR boundary ${channel.boundary}`);
+
+    const tb = tbPlan(spec(ARCH), bandsOf(spec(ARCH)), spec(ARCH).edges, 1);
+    const dense = [...tb.channels.values()].filter((channel) => channel.lanes.length > 1);
+    expect(dense.length).toBeGreaterThan(0);
+    for (const [boundary, channel] of tb.channels) expectLanesApart(channel.lanes, `TB boundary ${boundary}`);
+  });
+
+  it('标签过长（>10 汉字）在通道内折行：不截断、不加省略号', () => {
+    const long = '图表渲染服务（同步返回 PNG 并写入工作区产物目录）';
+    const s = spec({
+      type: 'architecture',
+      title: '长标签横向',
+      layout: 'LR',
+      nodes: [
+        { id: 'a', label: '编排层', group: '编排层' },
+        { id: 'b', label: '渲染层', group: '渲染层' },
+        { id: 'c', label: '产物层', group: '产物层' },
+      ],
+      edges: [
+        { from: 'a', to: 'b', label: long },
+        { from: 'b', to: 'c', label: '落盘' },
+      ],
+    });
+    const html = toHtml(s).html;
+    expect(html).toContain(long);
+    expect(html).not.toContain('…');
+    const lr = lrPlan(s, bandsOf(s), s.edges);
+    const lane = lr.channels[0].lanes[0];
+    expect(lane.lines).toBeGreaterThan(1);
+    // 折行后仍在通道能装的范围内（lane 高度就是标签行加线）。
+    expect(lr.channels[0].height).toBeGreaterThanOrEqual(lane.height);
+  });
+
+  it('LR 放不下（层太多）时显式降级到 TB，并在页脚写明原因', () => {
+    const six = {
+      type: 'architecture' as const,
+      title: '六层架构',
+      layout: 'LR' as const,
+      nodes: ['接入层', '网关层', '服务层', '缓存层', '存储层', '运维层'].map((label, i) => ({
+        id: `n${i}`,
+        label,
+        group: label,
+      })),
+      edges: Array.from({ length: 5 }, (_, i) => ({ from: `n${i}`, to: `n${i + 1}`, label: `第 ${i + 1} 段` })),
+    };
+    const s = spec(six);
+    expect(lrPlan(s, bandsOf(s), s.edges).fits).toBe(false);
+    const figure = toHtml(s);
+    expect(figure.html).toContain('class="fig tb"');
+    expect(figure.html).toContain('已自动改为纵向');
+    expect(figure.html).toContain(`${LR_MIN_COL}px`);
+    // 降级后仍然每条边都有箭头，没有关系串。
+    expect(figure.html).not.toContain('关系：');
+    expect(countOf(figure.html, 'class="bus')).toBe(s.edges.length);
+    expect(figure.height).toBeLessThanOrEqual(FIGURE_HTML_MAX_HEIGHT);
   });
 });

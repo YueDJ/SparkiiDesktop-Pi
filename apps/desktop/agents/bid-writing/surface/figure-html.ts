@@ -9,7 +9,14 @@
  *  - 出图仍走 `renderDiagram` → 离屏 Chromium（300ppi / `FIGURE_TARGET_WIDTH_PX`），这里只给布局盒。
  *
  * 为什么不用 `toSvg()`：SVG 里的 `<text>` 不折行，旧布局把标签固定居中在 240×70 的
- * 框里、按 16px 字号一把画出去——25 个汉字的中文标签必然溢出（见交付报告里的对照图）。
+ * 框里、按 16px 字号一把画出去——同一个 25 个汉字的标签必然溢出（见交付报告里的对照图）。
+ *
+ * 连接线的两条硬规则（P2C）：
+ *  1. **每条边都画成一个箭头**，不再汇总成「关系：A → B」一行文字：层间的边落在层边界
+ *     的通道里（`dir: down/up`，跨层时的标签补上目标层名），同层的边画在本层的对等链路条
+ *     上（`dir: peer`，两端节点名写在图上）。
+ *  2. 同一通道里**一条边一条 lane**：竖向依次排开、横向 offset 错开；标签占右侧一条
+ *     竖列（LR 是线上方一条），因此线不压标签、标签不压相邻卡片。
  *
  * 确定性（同一 spec → 同一像素）：
  *  - 无随机 id、无时间戳、无动画；class 名是常量；
@@ -57,9 +64,32 @@ const REL_GAP = 4;
 const CHIP_W = 62;
 const BAND_GAP = 8;
 const COL_GAP = 24;
-const LR_CONN_W = 46;
 
-interface Metrics {
+/**
+ * 横向（LR）版的列间通道：**横向连接段最小 56px**（与竖向连接段同一口径）。
+ * 通道两侧各内缩 2px，所以通道最小 60px 时线长恰好 56px。
+ */
+export const LR_MIN_CHANNEL = 60;
+/** 通道里线的左右内缩（线长 = 通道宽 − 2 × 内缩）。 */
+const LR_LINE_INSET = 2;
+/** 一条通道最多加多宽（再宽列就装不下节点了）。 */
+const LR_MAX_CHANNEL = 96;
+/** 没有边的层边界只留一条缝，不白占 56px。 */
+const LR_EMPTY_CHANNEL = 24;
+/** LR 的列最小宽度：比这窄就放不下节点，显式降级到 TB（不许悄悄挤在一起）。 */
+export const LR_MIN_COL = 88;
+
+/** 同通道里多条边的横向错开步长（px）；边太多时收紧，保证线仍分得开。 */
+const LANE_STEP = 8;
+const LANE_STEP_DENSE = 4;
+/** 通道内上下内边距、相邻 lane 之间的间距（TB 的线不走流，pad 只需喘口气）。 */
+const LANE_PAD_TB = 4;
+const LANE_PAD_LR = 8;
+const LANE_GAP = 6;
+/** 层内对等链路条的一行高度（节点名小方块 + 横向箭头）。 */
+const PEER_ROW_H = 17;
+
+export interface Metrics {
   /** 节点内边距（上下）。 */
   padY: number;
   /** 同层节点间距。 */
@@ -170,6 +200,8 @@ interface RowPlan {
 interface BandPlan {
   band: Band;
   rows: RowPlan[];
+  /** 本层内的对等链路（同层两端的边）：画在 rows 下面，仍然是箭头，不是文字行。 */
+  peers: Route[];
   height: number;
 }
 
@@ -207,162 +239,304 @@ function naturalWidth(node: GraphNode): number {
   return Math.max(150, Math.ceil(content) + 3 + 18 + 10);
 }
 
-function planBand(band: Band, contentW: number, m: Metrics, hasChips: boolean): BandPlan {
+function planBand(band: Band, contentW: number, m: Metrics, hasChips: boolean, peers: Route[]): BandPlan {
   const perRow = hasChips ? 4 : 3;
   const rows = chunk(band.nodes, perRow).map((row) => planRow(row, contentW, m));
-  const height = rows.reduce((sum, row) => sum + row.height, 0) + (rows.length - 1) * m.gap;
-  return { band, rows, height };
+  const body = rows.reduce((sum, row) => sum + row.height, 0) + (rows.length - 1) * m.gap;
+  const height = body + (peers.length ? m.gap + peersHeight(peers, contentW) : 0);
+  return { band, rows, peers, height };
 }
 
-/** 边落在哪一层边界上（层 i 与 i+1 之间）；同层 / 自环返回 null。 */
-function boundaryOf(fromBand: number, toBand: number): number | null {
-  if (fromBand === toBand) return null;
-  return Math.min(fromBand, toBand);
+/** 对等链路条里一行多高：端点小方块 17px，标签折行时按行数长。 */
+function peerRowHeight(route: Route, width: number): number {
+  if (!route.label) return PEER_ROW_H;
+  const inner = Math.max(48, Math.floor(width * 0.28) - 12);
+  return Math.max(PEER_ROW_H, lineCount(route.label, inner, FONT.sub) * LINE.sub + 2);
 }
 
-interface EdgeIndex {
-  /** 边界 → 折进连接件的边标签（保持 spec 顺序）。 */
-  boundary: Map<number, string[]>;
-  /** 同层 / 自环 / 被分栏拆开的边：页脚用一条紧凑关系串表达。 */
-  relations: string[];
+function peersHeight(peers: Route[], width: number): number {
+  if (!peers.length) return 0;
+  return peers.reduce((sum, route) => sum + peerRowHeight(route, width), 0) + (peers.length - 1) * 4;
 }
 
-function indexEdges(spec: DiagramSpec, bands: Band[], edges: GraphEdge[], keepBoundary: (boundary: number) => boolean): EdgeIndex {
-  const bandOf = new Map<string, number>();
-  bands.forEach((band, index) => band.nodes.forEach((node) => bandOf.set(node.id, index)));
-  const boundary = new Map<number, string[]>();
-  const relations: string[] = [];
+/* ─────────────────── 边的走线：每条边都画成箭头，不再有「关系：」文字行 ─────────────────── */
+
+/** 一条边在图上的画法：箭头方向 + 标签文字（空串 = 只画线不标字）。 */
+export interface Route {
+  edge: GraphEdge;
+  /** `down`/`up` = 层间通道里的竖箭头；`peer` = 层内对等链路（横向小箭头）。 */
+  dir: 'down' | 'up' | 'peer';
+  /** 标注文字；空串 = 这条边没有 label，只画线。 */
+  label: string;
+  /** 两端节点的显示名：层内对等链路必须在图上写出来，否则不知道这条线连的是谁。 */
+  fromLabel: string;
+  toLabel: string;
+}
+
+/** 通道里的一条 lane：一条边一个位置，线与标签都不和邻居叠。 */
+export interface Lane extends Route {
+  /** 标签折行数（0 = 没有标签）。 */
+  lines: number;
+  /** lane 高度（CSS px）。 */
+  height: number;
+  /** 竖直起点（相对通道内容顶）；同通道内严格递增、互不重叠。 */
+  top: number;
+  /** 线的横向偏移（相对通道中线，px，整数）：同通道多条边因此错开。 */
+  offset: number;
+}
+
+/** 走线表：每条边要么落在某个层边界的通道里，要么落在某个层内的对等链路条上。 */
+export interface RouteTable {
+  /** key = 上侧层（band 下标）；value = 落在这个层边界上的边（保持 spec 顺序）。 */
+  channels: Map<number, Route[]>;
+  /** key = band 下标；value = 层内对等链路。 */
+  peers: Map<number, Route[]>;
+}
+
+function bandIndexOf(bands: Band[]): Map<string, number> {
+  const index = new Map<string, number>();
+  bands.forEach((band, position) => band.nodes.forEach((node) => index.set(node.id, position)));
+  return index;
+}
+
+/**
+ * 标签文字：有 label 就照写；**隔层**的边在前面补上目标层名——
+ * 画在第 1 层边界上的箭头如果不写目标层，读者会以为它只到第 2 层。
+ * 没有 label 的边一律不写字（只画线）。
+ */
+function routeLabelOf(spec: DiagramSpec, bands: Band[], edge: GraphEdge, from: number, to: number): string {
+  const raw = edge.label?.trim() ?? '';
+  if (!raw) return '';
+  if (to <= from + 1 && to >= from - 1) return raw;
+  const layer = bands[to]?.label ?? spec.nodes.find((node) => node.id === edge.to)?.label ?? '';
+  return layer ? `${layer}：${raw}` : raw;
+}
+
+/**
+ * 每条边都拿到一个画法（绝不再汇总成「关系：A → B」一行文字）。
+ *
+ * `below` / `above` 回答“这一层的下面/上面还有没有相邻层可落”：单栏 TB 恒为真；
+ * 分栏时同一栏里不相邻的层没有通道可落，那条边退回本层的对等链路条（仍然是箭头）。
+ */
+function routeEdges(
+  spec: DiagramSpec,
+  bands: Band[],
+  edges: GraphEdge[],
+  below: (band: number) => boolean,
+  above: (band: number) => boolean,
+): RouteTable {
+  const index = bandIndexOf(bands);
+  const channels = new Map<number, Route[]>();
+  const peers = new Map<number, Route[]>();
+  const push = (map: Map<number, Route[]>, key: number, route: Route) => {
+    const list = map.get(key);
+    if (list) list.push(route);
+    else map.set(key, [route]);
+  };
+  const nameOf = (id: string) => spec.nodes.find((node) => node.id === id)?.label ?? id;
   for (const edge of edges) {
-    const from = bandOf.get(edge.from);
-    const to = bandOf.get(edge.to);
+    const from = index.get(edge.from);
+    const to = index.get(edge.to);
     if (from === undefined || to === undefined) continue;
-    const index = boundaryOf(from, to);
-    const label = edge.label?.trim();
-    if (index !== null && keepBoundary(index)) {
-      const list = boundary.get(index);
-      if (list) {
-        if (label && !list.includes(label)) list.push(label);
-      } else boundary.set(index, label ? [label] : []);
-      continue;
-    }
-    relations.push(`${edgeLabelOf(spec, edge)}${label ? `（${label}）` : ''}`);
+    const route: Route = {
+      edge,
+      dir: 'down',
+      label: routeLabelOf(spec, bands, edge, from, to),
+      fromLabel: nameOf(edge.from),
+      toLabel: nameOf(edge.to),
+    };
+    if (from === to) push(peers, from, { ...route, dir: 'peer' });
+    else if (to > from) push(below(from) ? channels : peers, from, route);
+    else if (above(from)) push(channels, from - 1, { ...route, dir: 'up' });
+    else push(peers, from, { ...route, dir: 'peer' });
   }
-  return { boundary, relations };
+  return { channels, peers };
 }
 
-function edgeLabelOf(spec: DiagramSpec, edge: GraphEdge): string {
-  const name = (id: string) => spec.nodes.find((node) => node.id === id)?.label ?? id;
-  return `${name(edge.from)} → ${name(edge.to)}`;
+/** lane 高度：TB 的竖线是独立绝对定位的（只占标签行），LR 的横线在流里（多占 4px）。 */
+function laneHeightOf(lines: number, mode: 'tb' | 'lr'): number {
+  if (!lines) return 2;
+  return lines * LINE.sub + (mode === 'lr' ? 4 : 0);
 }
 
-function connectorHeight(labels: string[], capWidth: number, m: Metrics): number {
-  if (!labels.length) return m.connMin;
-  const text = labels.join(' / ');
-  const lines = lineCount(text, capWidth, FONT.sub);
-  return Math.max(m.connMin, 4 + lines * LINE.sub + 4);
+/**
+ * 一个层间通道的 lane 规划：
+ *  - 每条边一条 lane，竖直方向依次往下排（`top` 严格递增、互不重叠）；
+ *  - 横向 offset 以通道中线为中心错开（整数 px），同通道多条线不重合；
+ *  - 标签排在通道右半侧一条竖列里，因此标签永远压不到线上。
+ */
+function planLane(
+  routes: Route[],
+  capWidth: (spread: number) => number,
+  connMin: number,
+  mode: 'tb' | 'lr',
+): { lanes: Lane[]; height: number; spread: number } {
+  const step = routes.length > 8 ? LANE_STEP_DENSE : LANE_STEP;
+  const spread = ((routes.length - 1) * step) / 2;
+  const width = Math.max(40, capWidth(spread));
+  const pad = mode === 'lr' ? LANE_PAD_LR : LANE_PAD_TB;
+  let top = pad;
+  const lanes = routes.map((route, position) => {
+    const lines = route.label ? lineCount(route.label, width, FONT.sub) : 0;
+    const height = laneHeightOf(lines, mode);
+    const lane: Lane = { ...route, lines, height, top, offset: (2 * position - (routes.length - 1)) * (step / 2) };
+    top += height + LANE_GAP;
+    return lane;
+  });
+  const content = lanes.length ? top - LANE_GAP + pad : pad * 2;
+  return { lanes, height: Math.max(connMin, content), spread };
 }
 
-function capWidthOf(connWidth: number): number {
-  return Math.max(40, Math.floor(connWidth / 2) - 14);
+/** 中线左右的 px 偏移写成 CSS（负数写成 `calc(50% - 8px)`，不写 `+ -8px`）。 */
+function offCenter(offset: number): string {
+  if (!offset) return '50%';
+  return offset > 0 ? `calc(50% + ${offset}px)` : `calc(50% - ${-offset}px)`;
 }
 
 /** TB：层从上往下堆；层数太多（估计高度超上限）时把层分成多栏并排。 */
+interface TbChannel {
+  lanes: Lane[];
+  height: number;
+  spread: number;
+}
+
 interface TbLayout {
   columns: number;
   stacks: Array<{ bands: BandPlan[]; height: number }>;
-  labels: Map<number, string[]>;
-  relations: string[];
+  /** key = 上侧层的 band 下标。 */
+  channels: Map<number, TbChannel>;
+  peers: Map<number, Route[]>;
   height: number;
 }
 
-function planTb(spec: DiagramSpec, bands: Band[], edges: GraphEdge[], columns: number, m: Metrics): TbLayout {
+export function tbPlan(spec: DiagramSpec, bands: Band[], edges: GraphEdge[], columns: number, m: Metrics = NORMAL): TbLayout {
   const hasChips = bands.some((band) => band.label !== null);
   const colW = (FIGURE_HTML_WIDTH - (columns - 1) * COL_GAP) / columns;
   const contentW = colW - (hasChips ? CHIP_W + BAND_GAP : 0);
-  // `.conn` 在 stack 里带 70px 左外边距（让开分层标签），所以说明文字可用宽度是右半侧。
-  const capW = capWidthOf(contentW);
 
-  const bandPlans = bands.map((band) => planBand(band, contentW, m, hasChips));
-  // 分栏后跨栏的边没有连接件可落，退回页脚关系串。
-  const stackOf = new Map<number, number>();
+  // 1) 先按“还没有对等链路条”的高度分栏：分栏是几何问题，不该被走线反推。
+  const bare = bands.map((band) => planBand(band, contentW, m, hasChips, []));
   const stacks: Array<{ bands: BandPlan[]; height: number }> = Array.from({ length: columns }, () => ({ bands: [], height: 0 }));
-  if (columns === 1) {
-    bandPlans.forEach((plan, index) => {
-      stacks[0].bands.push(plan);
-      stackOf.set(index, 0);
-    });
-  } else {
+  const slotOf = new Map<number, { stack: number; position: number }>();
+  bare.forEach((plan, index) => {
     // 均高分配：每次把下一层放进当前最矮的一栏（同高取左），确定性且不抖。
-    bandPlans.forEach((plan, index) => {
-      let target = 0;
-      for (let i = 1; i < stacks.length; i += 1) if (stacks[i].height < stacks[target].height) target = i;
-      stacks[target].bands.push(plan);
-      stacks[target].height += plan.height;
-      stackOf.set(index, target);
+    let target = 0;
+    for (let i = 1; i < stacks.length; i += 1) if (stacks[i].height < stacks[target].height) target = i;
+    slotOf.set(index, { stack: target, position: stacks[target].bands.length });
+    stacks[target].bands.push(plan);
+    stacks[target].height += plan.height;
+  });
+
+  // 2) 走线：同一栏里下面还有层才有通道，否则退回本层的对等链路条。
+  const table = routeEdges(
+    spec,
+    bands,
+    edges,
+    (band) => {
+      const slot = slotOf.get(band);
+      if (!slot) return false;
+      return slot.position < stacks[slot.stack].bands.length - 1;
+    },
+    (band) => (slotOf.get(band)?.position ?? 0) > 0,
+  );
+
+  // 3) 把对等链路条算进层高（挂在该层 rows 下面）。
+  bands.forEach((band, index) => {
+    const slot = slotOf.get(index);
+    if (!slot) return;
+    stacks[slot.stack].bands[slot.position] = planBand(band, contentW, m, hasChips, table.peers.get(index) ?? []);
+  });
+
+  // 4) 每条层边界一个通道：lane 规划 + 通道高度。
+  const channels = new Map<number, TbChannel>();
+  for (const stack of stacks) {
+    stack.bands.forEach((plan, position) => {
+      if (!stack.bands[position + 1]) return;
+      const global = bands.indexOf(plan.band);
+      channels.set(
+        global,
+        planLane(table.channels.get(global) ?? [], (spread) => contentW / 2 - spread - 14, m.connMin, 'tb'),
+      );
     });
   }
-
-  const labels = new Map<number, string[]>();
-  // 只有「栏内真正相邻」的层边界才有连接件，其余边退回页脚关系串。
-  const edgeIndex = indexEdges(spec, bands, edges, (boundary) => {
-    const plan = bandPlans[boundary];
-    if (!plan) return false;
-    const stack = stacks[stackOf.get(boundary) ?? 0];
-    const position = stack.bands.indexOf(plan);
-    const next = stack.bands[position + 1];
-    return Boolean(next) && bands.indexOf(next.band) === boundary + 1;
-  });
-  for (const [boundary, list] of edgeIndex.boundary) labels.set(boundary, list);
 
   let height = 0;
   for (const stack of stacks) {
     let stackHeight = 0;
     stack.bands.forEach((plan, position) => {
       stackHeight += plan.height;
+      if (!stack.bands[position + 1]) return;
       const global = bands.indexOf(plan.band);
-      const next = stack.bands[position + 1];
-      if (next) stackHeight += connectorHeight(labels.get(global) ?? [], capW, m);
+      stackHeight += channels.get(global)?.height ?? m.connMin;
     });
     stack.height = stackHeight;
     height = Math.max(height, stackHeight);
   }
 
-  return { columns, stacks, labels, relations: edgeIndex.relations, height };
+  return { columns, stacks, channels, peers: table.peers, height };
 }
 
-/** LR：层从左往右排成列；连接件是横向箭头（标签竖排，免得挤成一条）。 */
+/** LR：层从左往右排成列；列间通道里是横向箭头 + 折行标签。 */
 interface LrColumn {
   band: Band;
+  width: number;
   nodes: Array<{ node: GraphNode; height: number }>;
+  peers: Route[];
   height: number;
 }
 
-interface LrLayout {
+export interface LrChannel {
+  boundary: number;
+  width: number;
+  height: number;
+  lanes: Lane[];
+}
+
+export interface LrLayout {
   columns: LrColumn[];
-  labels: string[][];
-  relations: string[];
+  channels: LrChannel[];
+  peers: Map<number, Route[]>;
+  /** 列宽装不下（层太多）时为 false：调用方显式降级到 TB，不许把列挤扁。 */
+  fits: boolean;
   height: number;
 }
 
-function planLr(spec: DiagramSpec, bands: Band[], edges: GraphEdge[], m: Metrics): LrLayout {
-  const colW = (FIGURE_HTML_WIDTH - (bands.length - 1) * LR_CONN_W) / bands.length;
-  const plans = bands.map((band) => {
-    const inner = Math.max(48, Math.floor(colW) - 3 - 18);
+/**
+ * 通道宽度：先看标签要多宽（最长标签打算两行折完），再夹在
+ * `[LR_MIN_CHANNEL, LR_MAX_CHANNEL]`——**横向连接段至少 56px** 是硬下限。
+ */
+function channelWidthOf(routes: Route[]): number {
+  if (!routes.length) return LR_EMPTY_CHANNEL;
+  const widest = routes.reduce((max, route) => Math.max(max, route.label ? textWidth(route.label, FONT.sub) : 0), 0);
+  return Math.max(LR_MIN_CHANNEL, Math.min(LR_MAX_CHANNEL, Math.ceil(widest / 2) + 8));
+}
+
+export function lrPlan(spec: DiagramSpec, bands: Band[], edges: GraphEdge[], m: Metrics = NORMAL): LrLayout {
+  const table = routeEdges(spec, bands, edges, () => true, () => true);
+  const widths = bands.slice(1).map((_, position) => channelWidthOf(table.channels.get(position) ?? []));
+  const width = Math.max(48, Math.floor((FIGURE_HTML_WIDTH - widths.reduce((sum, w) => sum + w, 0)) / Math.max(1, bands.length)));
+  const inner = Math.max(40, width - 3 - 18);
+
+  const columns = bands.map((band, position) => {
     const nodes = band.nodes.map((node) => ({ node, height: nodeHeight(node, inner, m) }));
-    const chip = band.label ? lineCount(band.label, colW - 8, FONT.band) * LINE.band + 8 + 8 : 0;
-    const height = chip + nodes.reduce((sum, item) => sum + item.height, 0) + Math.max(0, nodes.length - 1) * m.gap;
-    return { band, nodes, height };
+    const peers = table.peers.get(position) ?? [];
+    const chip = band.label ? lineCount(band.label, width - 10, FONT.band) * LINE.band + 8 + 8 : 0;
+    const body = nodes.reduce((sum, item) => sum + item.height, 0) + Math.max(0, nodes.length - 1) * m.gap;
+    return { band, width, nodes, peers, height: chip + body + (peers.length ? m.gap + peersHeight(peers, width) : 0) };
   });
 
-  const index = indexEdges(spec, bands, edges, (boundary) => boundary < bands.length - 1);
-  const labels = bands.slice(0, -1).map((_, position) => index.boundary.get(position) ?? []);
-  let height = Math.max(...plans.map((plan) => plan.height), 0);
-  for (const list of labels) {
-    if (!list.length) continue;
-    // 竖排标签的高度 ≈ 单行文字的自然宽度。
-    height = Math.max(height, Math.round(textWidth(list.join(' / '), FONT.sub)) + 16);
-  }
-  return { columns: plans, labels, relations: index.relations, height };
+  const channels: LrChannel[] = widths.map((channelWidth, position) => {
+    const planned = planLane(
+      table.channels.get(position) ?? [],
+      () => channelWidth - 2 * LR_LINE_INSET - 4,
+      m.connMin,
+      'lr',
+    );
+    return { boundary: position, width: channelWidth, height: planned.height, lanes: planned.lanes };
+  });
+
+  const height = Math.max(0, ...columns.map((column) => column.height), ...channels.map((channel) => channel.height));
+  return { columns, channels, peers: table.peers, fits: width >= LR_MIN_COL, height };
 }
 
 /** 时序图：参与者成列、消息成行；行高按每条消息的标签折行算。 */
@@ -407,19 +581,19 @@ function footerSummary(spec: DiagramSpec): string {
   return `${spec.nodes.length} 个节点 · ${spec.edges.length} 条关系`;
 }
 
-function footerHeight(relations: string[]): number {
-  const relLines = relations.length ? lineCount(relations.join(' · '), FIGURE_HTML_WIDTH - 2, FONT.sub) : 0;
-  return FOOT_BOX + LINE.sub + (relLines ? REL_GAP + relLines * LINE.sub : 0);
+function footerHeight(notes: string[]): number {
+  const noteLines = notes.length ? lineCount(notes.join(' · '), FIGURE_HTML_WIDTH - 2, FONT.sub) : 0;
+  return FOOT_BOX + LINE.sub + (noteLines ? REL_GAP + noteLines * LINE.sub : 0);
 }
 
-function heightOf(spec: DiagramSpec, body: number, relations: string[]): number {
+function heightOf(spec: DiagramSpec, body: number, notes: string[]): number {
   const titleLines = lineCount(spec.title, FIGURE_HTML_WIDTH - 90, FONT.title);
   return (
     PAD_TOP +
     titleLines * LINE.title +
     HEAD_BOX +
     Math.ceil(body) +
-    footerHeight(relations) +
+    footerHeight(notes) +
     PAD_BOTTOM
   );
 }
@@ -449,17 +623,48 @@ function stackHtml(plans: Array<{ plan: BandPlan; connector: string | null }>, h
       const rows = plan.rows
         .map((row) => `<div class="row${row.nodes.length === 1 ? ' solo' : ''}">${row.nodes.map((node, i) => boxHtml(node, row.weights[i], false, row.nodes.length === 1)).join('')}</div>`)
         .join('');
-      const band = `<div class="band">${hasChips ? chipHtml(plan.band.label) : ''}<div class="rows">${rows}</div></div>`;
+      const band = `<div class="band">${hasChips ? chipHtml(plan.band.label) : ''}<div class="rows">${rows}${peersHtml(plan.peers)}</div></div>`;
       return band + (connector ?? '');
     })
     .join('');
 }
 
-function connectorHtml(labels: string[], hasChips: boolean, colWidth: number, m: Metrics): string {
-  const connWidth = colWidth - (hasChips ? CHIP_W + BAND_GAP : 0);
-  const height = connectorHeight(labels, capWidthOf(connWidth), m);
-  const cap = labels.length ? `<div class="cap">${esc(labels.join(' / '))}</div>` : '';
-  return `<div class="conn${hasChips ? '' : ' wide'}" style="min-height:${height}px"><div class="stem"></div>${cap}</div>`;
+/** 层内对等链路：`[源] ——箭头——> [目标]`，标签写在线上面，不压线。 */
+function peersHtml(routes: Route[]): string {
+  if (!routes.length) return '';
+  const rows = routes.map((route) => {
+    const cap = route.label ? `<div class="pt">${esc(route.label)}</div>` : '';
+    return `<div class="peer"><span class="pn">${esc(route.fromLabel)}</span><span class="pa">${cap}<div class="pl"></div></span><span class="pn">${esc(route.toLabel)}</span></div>`;
+  });
+  return `<div class="peers">${rows.join('')}</div>`;
+}
+
+/** TB 层间通道：每条边一根竖箭头（各自 offset）+ 右侧一条标签列（每标签一个 lane）。 */
+function tbChannelHtml(channel: TbChannel, hasChips: boolean): string {
+  const buses = channel.lanes.length
+    ? channel.lanes
+        .map((lane) => `<div class="bus${lane.dir === 'up' ? ' up' : ''}" style="left:${offCenter(lane.offset)}"></div>`)
+        .join('')
+    : `<div class="bus" style="left:50%"></div>`;
+  const caps = channel.lanes
+    .filter((lane) => lane.label)
+    .map(
+      (lane) =>
+        `<div class="cap" style="left:calc(50% + ${channel.spread + 10}px);top:${lane.top}px;max-width:calc(50% - ${channel.spread + 14}px)">${esc(lane.label)}</div>`,
+    )
+    .join('');
+  return `<div class="conn${hasChips ? '' : ' wide'}" style="min-height:${channel.height}px">${buses}${caps}</div>`;
+}
+
+/** LR 列间通道：每条边一条 lane（自己的 y），标签在线上方折行，箭头在右端（回流朝左）。 */
+function lrChannelHtml(channel: LrChannel): string {
+  const lanes = channel.lanes
+    .map(
+      (lane) =>
+        `<div class="lane">${lane.label ? `<div class="cap">${esc(lane.label)}</div>` : ''}<div class="ln${lane.dir === 'up' ? ' up' : ''}"></div></div>`,
+    )
+    .join('');
+  return `<div class="connlr" style="flex:0 0 ${channel.width}px">${lanes}</div>`;
 }
 
 /**
@@ -485,17 +690,27 @@ function structureCss(): string {
 .box .s{font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);overflow-wrap:anywhere;white-space:normal}
 .conn{position:relative;flex:1 1 auto;min-height:var(--conn-min);margin-left:${CHIP_W + BAND_GAP}px}
 .conn.wide{margin-left:0}
-.conn .stem{position:absolute;left:50%;top:0;bottom:0}
-.conn .stem::before{content:"";position:absolute;left:-0.75px;top:0;bottom:8px;border-left:1.5px solid var(--line)}
-.conn .stem::after{content:"";position:absolute;left:-5.75px;bottom:0;border-left:5px solid transparent;border-right:5px solid transparent;border-top:7px solid var(--line)}
-.conn .cap{position:absolute;left:calc(50% + 10px);top:4px;max-width:calc(50% - 14px);font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);overflow-wrap:anywhere;white-space:normal}
+.conn .bus{position:absolute;top:0;bottom:0;width:0}
+.conn .bus::before{content:"";position:absolute;left:-0.75px;top:0;bottom:8px;border-left:1.5px solid var(--line)}
+.conn .bus::after{content:"";position:absolute;left:-5.75px;bottom:0;border-left:5px solid transparent;border-right:5px solid transparent;border-top:7px solid var(--line)}
+.conn .bus.up::before{top:8px;bottom:0}
+.conn .bus.up::after{top:0;bottom:auto;border-top:0;border-bottom:7px solid var(--line)}
+.conn .cap{position:absolute;font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);overflow-wrap:anywhere;white-space:normal}
+.peers{display:flex;flex-direction:column;gap:4px}
+.peer{display:flex;align-items:stretch;gap:6px;min-width:0}
+.peer .pn{flex:0 1 auto;max-width:36%;box-sizing:border-box;display:flex;align-items:center;padding:0 5px;border:1px solid var(--rule);border-radius:4px;background:#fff;font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);overflow-wrap:anywhere;white-space:normal}
+.peer .pa{flex:1 1 auto;min-width:26px;display:flex;flex-direction:column;justify-content:center;gap:1px}
+.peer .pa .pt{font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);text-align:center;overflow-wrap:anywhere;white-space:normal}
+.peer .pa .pl{position:relative;height:0;border-top:1.5px solid var(--line);margin:0 2px}
+.peer .pa .pl::after{content:"";position:absolute;right:0;top:-5.75px;border-top:5px solid transparent;border-bottom:5px solid transparent;border-left:7px solid var(--line)}
 .colstack{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:var(--gap)}
 .colstack .box{flex:0 0 auto}
-.connlr{position:relative;flex:0 0 ${LR_CONN_W}px}
-.connlr .stem{position:absolute;left:0;right:0;top:50%}
-.connlr .stem::before{content:"";position:absolute;left:0;right:8px;top:-0.75px;border-top:1.5px solid var(--line)}
-.connlr .stem::after{content:"";position:absolute;right:0;top:-4.25px;border-top:5px solid transparent;border-bottom:5px solid transparent;border-left:7px solid var(--line)}
-.connlr .cap{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);writing-mode:vertical-rl;font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);white-space:nowrap}
+.connlr{flex:0 0 auto;display:flex;flex-direction:column;justify-content:space-evenly;gap:${LANE_GAP}px;padding:4px 0}
+.connlr .lane{display:flex;flex-direction:column;gap:2px;min-width:0}
+.connlr .cap{font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);text-align:center;overflow-wrap:anywhere;white-space:normal;padding:0 2px}
+.connlr .ln{position:relative;height:0;border-top:1.5px solid var(--line);margin:0 ${LR_LINE_INSET}px}
+.connlr .ln::after{content:"";position:absolute;right:0;top:-5.75px;border-top:5px solid transparent;border-bottom:5px solid transparent;border-left:7px solid var(--line)}
+.connlr .ln.up::after{right:auto;left:0;border-left:0;border-right:7px solid var(--line)}
 .seqgrid{flex:1 1 auto;position:relative;display:grid;grid-template-columns:repeat(var(--lanes),minmax(0,1fr));row-gap:14px;padding-bottom:2px}
 .lifeline{position:absolute;top:0;bottom:0;width:1px;background:var(--lane);left:calc((var(--i) + 0.5) * 100% / var(--lanes))}
 .phead{position:relative;z-index:1;margin:0 6px;box-sizing:border-box;border:1.5px solid var(--stroke);background:var(--fill);border-radius:8px;padding:6px 8px;display:flex;flex-direction:column;justify-content:center;gap:3px;min-height:42px;text-align:center}
@@ -511,8 +726,8 @@ function structureCss(): string {
 `;
 }
 
-function htmlDocument(spec: DiagramSpec, height: number, body: string, footer: string, m: Metrics): string {
-  const layoutClass = spec.type === 'sequence' ? 'seq' : spec.layout === 'LR' ? 'lr' : 'tb';
+function htmlDocument(spec: DiagramSpec, height: number, body: string, footer: string, m: Metrics, layout: 'TB' | 'LR'): string {
+  const layoutClass = spec.type === 'sequence' ? 'seq' : layout === 'LR' ? 'lr' : 'tb';
   return figureShell({
     spec,
     kind: KIND[spec.type],
@@ -526,13 +741,27 @@ function htmlDocument(spec: DiagramSpec, height: number, body: string, footer: s
   });
 }
 
-function footerHtml(spec: DiagramSpec, relations: string[]): string {
-  const summary = footerSummary(spec);
-  const rel = relations.length ? `<div class="rel">关系：${esc(relations.join(' · '))}</div>` : '';
-  return `<div class="ftr"><div>${esc(summary)}</div>${rel}</div>`;
+/**
+ * LR 降级提示：层太多时列宽会低于 `LR_MIN_COL`（或总高超上限），
+ * 这时**显式**改成纵向排版并把原因写在页脚——不许隐式把列挤扁。
+ */
+function degradeNote(bands: Band[]): string {
+  return `本图 ${bands.length} 个分层在横向（LR）下放不下（列宽不足 ${LR_MIN_COL}px 或超出图高上限），已自动改为纵向（TB）排版`;
 }
 
-function bodyHtmlFor(spec: DiagramSpec, bands: Band[], metrics: Metrics, columns: number): { body: string; relations: string[]; height: number } {
+function footerHtml(spec: DiagramSpec, notes: string[]): string {
+  const summary = footerSummary(spec);
+  const note = notes.length ? `<div class="rel">${esc(notes.join(' · '))}</div>` : '';
+  return `<div class="ftr"><div>${esc(summary)}</div>${note}</div>`;
+}
+
+function bodyHtmlFor(
+  spec: DiagramSpec,
+  bands: Band[],
+  metrics: Metrics,
+  columns: number,
+  layout: 'TB' | 'LR',
+): { body: string; height: number } {
   if (spec.type === 'sequence') {
     const seq = planSequence(spec);
     const heads = seq.heads
@@ -560,40 +789,40 @@ function bodyHtmlFor(spec: DiagramSpec, bands: Band[], metrics: Metrics, columns
       `<div class="seqgrid" style="--lanes:${seq.lanes};grid-template-rows:${rows
         .map((row, position) => (position === 0 ? `${row}px` : `minmax(${row}px, 1fr)`))
         .join(' ')}">${lifelines}${heads}${messages}</div>`;
-    return { body: `<div class="body seq">${grid}</div>`, relations: [], height: seq.height };
+    return { body: `<div class="body seq">${grid}</div>`, height: seq.height };
   }
 
-  if (spec.layout === 'LR') {
-    const lr = planLr(spec, bands, spec.edges, metrics);
+  if (layout === 'LR') {
+    const lr = lrPlan(spec, bands, spec.edges, metrics);
     const parts: string[] = [];
     lr.columns.forEach((column, position) => {
       const chip = column.band.label ? `<div class="chipcol">${esc(column.band.label)}</div>` : '';
       const boxes = column.nodes
         .map((item) => boxHtml(item.node, nodeWeight(item.node), true, false))
         .join('');
-      parts.push(`<div class="colstack">${chip}${boxes}</div>`);
-      const labels = lr.labels[position];
-      if (position < lr.columns.length - 1) {
-        const cap = labels?.length ? `<div class="cap">${esc(labels.join(' / '))}</div>` : '';
-        parts.push(`<div class="connlr"><div class="stem"></div>${cap}</div>`);
-      }
+      parts.push(`<div class="colstack">${chip}${boxes}${peersHtml(column.peers)}</div>`);
+      const channel = lr.channels[position];
+      if (channel) parts.push(lrChannelHtml(channel));
     });
-    return { body: `<div class="body lr">${parts.join('')}</div>`, relations: lr.relations, height: lr.height };
+    return { body: `<div class="body lr">${parts.join('')}</div>`, height: lr.height };
   }
 
-  const tb = planTb(spec, bands, spec.edges, columns, metrics);
+  const tb = tbPlan(spec, bands, spec.edges, columns, metrics);
   const hasChips = bands.some((band) => band.label !== null);
-  const colWidth = (FIGURE_HTML_WIDTH - (columns - 1) * COL_GAP) / columns;
   const stacks = tb.stacks.map((stack) => {
     const plans = stack.bands.map((plan, position) => {
       const next = stack.bands[position + 1];
       if (!next) return { plan, connector: null };
       const global = bands.indexOf(plan.band);
-      return { plan, connector: connectorHtml(tb.labels.get(global) ?? [], hasChips, colWidth, metrics) };
+      const channel = tb.channels.get(global);
+      return {
+        plan,
+        connector: tbChannelHtml(channel ?? { lanes: [], height: metrics.connMin, spread: 0 }, hasChips),
+      };
     });
     return `<div class="stack">${stackHtml(plans, hasChips)}</div>`;
   });
-  return { body: `<div class="body tb">${stacks.join('')}</div>`, relations: tb.relations, height: tb.height };
+  return { body: `<div class="body tb">${stacks.join('')}</div>`, height: tb.height };
 }
 
 /**
@@ -622,27 +851,53 @@ export function toHtml(spec: DiagramSpec): HtmlFigure {
     return { html, width: FIGURE_HTML_WIDTH, height };
   }
   const bands = bandsOf(spec);
+  // 版式先定：LR 放不下（列宽 < LR_MIN_COL）就显式降级到 TB，并在页脚写明白。
+  const wantsLr =
+    spec.layout === 'LR' && spec.type !== 'sequence' && lrPlan(spec, bands, spec.edges, NORMAL).fits;
+  let layout: 'TB' | 'LR' = wantsLr ? 'LR' : 'TB';
+  let notes = wantsLr || spec.layout !== 'LR' || spec.type === 'sequence' ? [] : [degradeNote(bands)];
+
+  let result = attempt(spec, bands, layout, notes);
+  if (layout === 'LR' && result.total > FIGURE_HTML_MAX_HEIGHT) {
+    // 列宽够了但总高超上限（节点太多）：同样显式降级，不夹平。
+    layout = 'TB';
+    notes = [degradeNote(bands)];
+    result = attempt(spec, bands, layout, notes);
+  }
+
+  const height = Math.min(FIGURE_HTML_MAX_HEIGHT, Math.max(120, Math.ceil(result.total)));
+  const html = htmlDocument(spec, height, result.body, footerHtml(spec, notes), result.metrics, layout);
+  return { html, width: FIGURE_HTML_WIDTH, height };
+}
+
+/**
+ * 一次完整布局尝试：先普通再紧凑，先少栏再多栏；返回“装得进上限的最优解”。
+ * 高度上限是 `FIGURE_HTML_MAX_HEIGHT`（超过就分栏/紧凑，仍超就夹住）。
+ */
+function attempt(
+  spec: DiagramSpec,
+  bands: Band[],
+  layout: 'TB' | 'LR',
+  notes: string[],
+): { body: string; total: number; metrics: Metrics } {
   const passes: Metrics[] = [NORMAL, COMPACT];
-  let chosen: { body: string; relations: string[]; total: number; metrics: Metrics } | null = null;
+  let chosen: { body: string; total: number; metrics: Metrics } | null = null;
 
   for (const metrics of passes) {
-    const maxColumns = spec.type === 'sequence' ? 1 : 4;
+    const maxColumns = spec.type === 'sequence' || layout === 'LR' ? 1 : 4;
     for (let columns = 1; columns <= maxColumns; columns += 1) {
-      const plan = bodyHtmlFor(spec, bands, metrics, columns);
-      const total = heightOf(spec, plan.height, plan.relations);
-      if (!chosen || total < chosen.total) chosen = { ...plan, total, metrics };
+      const plan = bodyHtmlFor(spec, bands, metrics, columns, layout);
+      const total = heightOf(spec, plan.height, notes);
+      if (!chosen || total < chosen.total) chosen = { body: plan.body, total, metrics };
       if (total <= FIGURE_HTML_MAX_HEIGHT) {
-        chosen = { ...plan, total, metrics };
+        chosen = { body: plan.body, total, metrics };
         break;
       }
     }
     if (chosen && chosen.total <= FIGURE_HTML_MAX_HEIGHT) break;
   }
 
-  const result = chosen ?? { ...bodyHtmlFor(spec, bands, NORMAL, 1), metrics: NORMAL, total: 0 };
-  const height = Math.min(FIGURE_HTML_MAX_HEIGHT, Math.max(120, Math.ceil(result.total)));
-  const html = htmlDocument(spec, height, result.body, footerHtml(spec, result.relations), result.metrics);
-  return { html, width: FIGURE_HTML_WIDTH, height };
+  return chosen ?? { ...bodyHtmlFor(spec, bands, NORMAL, 1, layout), metrics: NORMAL, total: 0 };
 }
 
 /**
