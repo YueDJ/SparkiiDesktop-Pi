@@ -608,14 +608,15 @@ function planSequence(spec: DiagramSpec): SeqLayout {
 }
 
 /**
- * 页脚：结构图**默认什么都不印**。
+ * 页脚：结构图**默认什么都不印**——图内不解释任何渲染/统计信息。
  *
- * 「6 个节点 · 6 条关系」是开发视角的统计元信息，不是图的内容——图题已经说明这是什么图，
- * 再印一行统计数字，读者（评审专家）会把它当成图的一部分。数据图那边同口径
- * （见 `figure-chart-html.ts` 的 `CHART_FOOTER_SUMMARY`）。
+ * 两条都属于「我方引擎的行话」，不是图的内容：
+ *  - 「6 个节点 · 6 条关系」是开发视角的统计元信息；
+ *  - 「4 个分层横向放不下，已自动改为纵向（TB）排版」是布局引擎的决策过程。
+ * 投标文件里读者（评审专家）宁可看到一张安静的图，也不需要知道我们是怎么排的。
+ * 数据图那边同口径（见 `figure-chart-html.ts` 的 `CHART_FOOTER_SUMMARY`）。
  *
- * 页脚只给**读者需要知道的图内信息**留位置：目前只有一种——LR 放不下、已自动转 TB。
- * 需要调试时把下面这个开关打开（默认关），生产输出保持空白。
+ * 要调试（看统计行 + 转版说明）就把下面这个开关打开（默认关），生产输出保持空白。
  */
 export const STRUCTURE_FOOTER_SUMMARY = false;
 
@@ -623,9 +624,13 @@ function footerSummary(spec: DiagramSpec): string {
   return `${spec.nodes.length} 个节点 · ${spec.edges.length} 条关系`;
 }
 
-/** 页脚要印的行（调试开关 + 排版说明）；空数组 = 不印页脚。 */
+/**
+ * 页脚要印的行：默认一行也不印（连 `.ftr` 整块都不出）。
+ * 开关打开时把统计行与排版说明（`notes`）一起印出来，方便对照图看引擎做了什么。
+ */
 function footerLines(spec: DiagramSpec, notes: string[]): string[] {
-  return [...(STRUCTURE_FOOTER_SUMMARY ? [footerSummary(spec)] : []), ...notes];
+  if (!STRUCTURE_FOOTER_SUMMARY) return [];
+  return [footerSummary(spec), ...notes];
 }
 
 function footerHeight(spec: DiagramSpec, notes: string[]): number {

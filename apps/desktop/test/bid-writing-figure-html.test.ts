@@ -512,8 +512,8 @@ describe('横向（LR）：卡片 ≥200px、连接段 ≥56px、标签在通道
     expect(lrPlan(s, bandsOf(s), s.edges).fits).toBe(false);
     const figure = toHtml(s);
     expect(figure.html).toContain('class="fig tb"');
-    expect(figure.html).toContain('已自动改为纵向');
-    expect(figure.html).toContain(`${LR_MIN_COL}px`);
+    // 转版说明只在调试开关后面，默认图里一个字都不解释。
+    expect(figure.html).not.toContain('已自动改为纵向');
     // 降级后仍然每条边都有箭头，没有关系串。
     expect(figure.html).not.toContain('关系：');
     expect(countOf(figure.html, 'class="bus')).toBe(s.edges.length);
@@ -521,18 +521,18 @@ describe('横向（LR）：卡片 ≥200px、连接段 ≥56px、标签在通道
   });
 });
 
-describe('页脚不印统计元信息（「N 个节点 · N 条关系」是开发视角，不是图的内容）', () => {
-  it('所有结构图默认页脚为空，连 .ftr 都不出（不留空横线）', () => {
+describe('图内不解释渲染决策：结构图默认一行页脚都不印', () => {
+  it('所有结构图（含降级转 TB 的）默认页脚为空，连 .ftr 都不出', () => {
     for (const [name, input] of SPECS) {
       const html = toHtml(spec(input)).html;
       expect(html, name).not.toContain('个节点 ·');
       expect(html, name).not.toContain('条关系');
-      // 唯一的例外是排版说明（LR 降级），那里才出页脚。
-      if (!html.includes('已自动改为纵向')) expect(html, name).not.toContain('class="ftr"');
+      expect(html, name).not.toContain('已自动改为纵向');
+      expect(html, name).not.toContain('class="ftr"');
     }
   });
 
-  it('真要调试时只有一个默认关闭的开关，打开才印', () => {
+  it('真要调试时只有一个默认关闭的开关，打开才印（统计行 + 转版说明）', () => {
     // 与数据图同口径（`CHART_FOOTER_SUMMARY` = false）。
     expect(STRUCTURE_FOOTER_SUMMARY).toBe(false);
     const source = readFileSync(
@@ -540,18 +540,23 @@ describe('页脚不印统计元信息（「N 个节点 · N 条关系」是开�
       'utf8',
     );
     expect(source).toContain('export const STRUCTURE_FOOTER_SUMMARY = false');
+    // 调试开关后面那句话还在（只是默认不印）。
     expect(source).toContain('function footerLines(');
+    expect(source).toContain('if (!STRUCTURE_FOOTER_SUMMARY) return []');
+    expect(source).toContain('已自动改为纵向');
   });
 
-  it('页脚仍然留给读者需要知道的图内信息：LR 降级说明', () => {
+  it('LR 转 TB 的决策本身不受影响：安静地转，不在图上写字', () => {
     const four = spec({ ...ARCH, layout: 'LR' });
     // 4 个分层：4×200 + 3×56 = 968 > 577 → 卡片会被挤到 92px → 必须降级。
     expect(lrPlan(four, bandsOf(four), four.edges).fits).toBe(false);
     const html = toHtml(four).html;
     expect(html).toContain('class="fig tb"');
-    expect(html).toContain('class="ftr"');
-    expect(html).toContain('已自动改为纵向');
-    expect(html).not.toContain('个节点 ·');
+    expect(html).not.toContain('class="fig lr"');
+    expect(html).not.toContain('已自动改为纵向');
+    expect(html).not.toContain('class="ftr"');
+    // 每一条边仍然画成箭头（降级不改走线）。
+    expect(countOf(html, 'class="bus') + countOf(html, 'class="peer"')).toBe(four.edges.length);
   });
 });
 
