@@ -320,7 +320,18 @@ describe('项目列表 — 行内动作', () => {
   });
 
   it('导出体检：正文引用指错的那条在列表页横幅里看得见', async () => {
-    const api = makeApi({ compileDelay: true });
+    // 四章都有正文：否则「有 N 个章节还没有正文」也会占一条提示，这条断言的 1 条就成 2 条。
+    const api = makeApi({
+      compileDelay: true,
+      files: {
+        s1: {
+          'output/manuscript/01-投标函.md': '投标函正文。',
+          'output/manuscript/02-技术方案.md': '技术方案正文。',
+          'output/manuscript/03-商务响应.md': '商务响应正文。',
+          'output/manuscript/04-服务承诺.md': '服务承诺正文。',
+        },
+      },
+    });
     await ready(api);
     const button = await screen.findByTestId('project-export-bid-1') as HTMLButtonElement;
     await act(async () => { fireEvent.click(button); });

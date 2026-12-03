@@ -21,6 +21,7 @@ import {
   type Chapter,
   type ProjectFile,
 } from './project-store.js';
+import { buildExportChapters } from './export-sections.js';
 import { threeWayMerge } from './block-merge.js';
 import { loadIndex as loadVersionIndex, restoreFile, restoreVersion, snapshot, type VersionMeta } from './version-store.js';
 import { describeSaveOutcome, SNAPSHOT_RETRY_HINT, type SnapshotAttempt } from './save-outcome.js';
@@ -2271,21 +2272,16 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     }
     setExportingId(p.id);
     try {
-      const chapters: Array<{ title: string; markdown: string }> = [];
-      const imageRefs = new Set<string>();
-      for (const chapter of p.chapters) {
-        if (!chapter.file) continue;
-        const markdown = await readChapter(sid, chapter.file);
-        chapters.push({ title: chapter.title, markdown });
-        for (const m of markdown.matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)) imageRefs.add(m[1]);
-      }
+      // 一个正文文件只读一次、只出一个章节：多个大纲条目共用同一个 `.md` 时，
+      // 按条目循环读整篇会把同一份正文导出 N 次（真机验收的 29 页里约 20 页重复）。
+      const built = await buildExportChapters(p.chapters, (file) => readChapter(sid, file));
       const outPath = 'output/final/投标文件.docx';
       const r = await api().compileDocx({
         sessionId: sid,
         outPath,
         title: p.name,
-        chapters,
-        images: [...imageRefs],
+        chapters: built.chapters,
+        images: built.imageRefs,
       });
       if (!r.ok) {
         const reason = (r as { reason?: string }).reason ?? '文档转换失败';
@@ -2294,8 +2290,9 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       }
       // 已导出不是终态：只翻状态，项目继续可编辑，列表行改显「继续编辑 / 再次导出」。
       await writeProject(sid, { ...p, status: 'exported' });
-      // 导出体检 = docx 编译报的（编号/引用）+ 数据图来源体检（P2a）。
+      // 导出体检 = docx 编译报的（编号/引用）+ 数据图来源体检（P2a）+ 跳过空章的说明。
       const warnings = [
+        ...built.warnings,
         ...((r as { warnings?: string[] }).warnings ?? []),
         ...(await figureSourceWarnings(api(), sid)),
       ];
@@ -2503,20 +2500,14 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     notify('正在导出…', 'info');
     // 上一次导出的格式摘要不能留着：本次结果出来前界面不应该声称「按某套格式导出」。
     setExportFormat(null);
-    const chapters: Array<{ title: string; markdown: string }> = [];
-    const imageRefs = new Set<string>();
-    for (const ch of activeProject.chapters) {
-      if (!ch.file) continue;
-      const md = await readChapter(sessionId, ch.file);
-      chapters.push({ title: ch.title, markdown: md });
-      for (const m of md.matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)) imageRefs.add(m[1]);
-    }
+    // 按正文文件归并：共用同一个 `.md` 的多个大纲条目只产出一个章节，文件只读一次。
+    const built = await buildExportChapters(activeProject.chapters, (file) => readChapter(sessionId, file));
     const r = await sparkii.compileDocx({
       sessionId,
       outPath: 'output/final/投标文件.docx',
       title: activeProject.name,
-      chapters,
-      images: [...imageRefs],
+      chapters: built.chapters,
+      images: built.imageRefs,
     });
     if (!r.ok) {
       const reason = (r as { reason?: string }).reason ?? '文档转换失败';
@@ -2527,6 +2518,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     await writeProject(sessionId, updated);
     setActiveProject(updated);
     const warnings = [
+      ...built.warnings,
       ...((r as { warnings?: string[] }).warnings ?? []),
       ...(await figureSourceWarnings(sparkii, sessionId)),
     ];
