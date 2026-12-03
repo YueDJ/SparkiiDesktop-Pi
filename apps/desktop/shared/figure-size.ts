@@ -43,7 +43,8 @@ export const FIGURE_CAP_BASIS_PX = 816;
  * 各类型的高度上限（逻辑 px @96dpi）：
  *  - `data`（柱/线/饼/雷达）0.30 → 245px：数据图不需要高，高了全是浪费；
  *  - `gantt` 0.38 → 310px：任务多时确实要高度，但别吃满页；
- *  - `pending`（素材占位）0.40 → 330px：占位只是「这里缺东西」，不替将来的扫描件占整页；
+ *  - `pending`（素材占位）0.32 → 261px：占位只是「这里缺东西」，不替将来的扫描件占整页
+ *    （第 3 批：0.40 / 330px 时最后一张占位图仍然会把一整页占掉、空 63%，再矮一档）；
  *  - `structure`（架构/拓扑/流程/时序）0.46 → 375px：信息密度高，允许更高；
  *  - `unknown`（认不出来源的图，比如用户自己贴的照片）512px = 第 1 批的 0.55 版心高：
  *    对不认识的图不擅自缩小（一张营业执照扫描件本来就该占大半页）。
@@ -54,7 +55,7 @@ export const FIGURE_CAP_BASIS_PX = 816;
 export const FIGURE_HEIGHT_CAP_PX: Record<FigureKind, number> = {
   data: Math.round(0.3 * FIGURE_CAP_BASIS_PX), // 245
   gantt: Math.round(0.38 * FIGURE_CAP_BASIS_PX), // 310
-  pending: Math.round(0.4 * FIGURE_CAP_BASIS_PX), // 330
+  pending: Math.round(0.32 * FIGURE_CAP_BASIS_PX), // 261
   structure: Math.round(0.46 * FIGURE_CAP_BASIS_PX), // 375
   unknown: 512,
 };
@@ -84,6 +85,7 @@ const FONT_PT_EPSILON = 0.05;
  *
  * 顺序就是规范的档位梯度（数据图最严 → 结构图最宽），最后兜到 512px；
  * 512 那一档不再往上升——它就是第 1 批已验收的「一页放得下的最大图」。
+ * 档位按数值排序（占位档 261 比甘特 310 低，写死的数组顺序靠不住）。
  */
 export function figureRelaxLadder(kind: FigureKind): number[] {
   const steps = [
@@ -94,7 +96,7 @@ export function figureRelaxLadder(kind: FigureKind): number[] {
     FIGURE_HEIGHT_CAP_PX.unknown,
   ];
   const cap = FIGURE_HEIGHT_CAP_PX[kind];
-  const ladder = steps.filter((step) => step >= cap);
+  const ladder = [...new Set(steps)].sort((a, b) => a - b).filter((step) => step >= cap);
   return ladder.length ? ladder : [cap];
 }
 

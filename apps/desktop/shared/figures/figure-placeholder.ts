@@ -35,16 +35,16 @@ export const PLACEHOLDER_NOTE = '导出后可双击本图替换成实际素材';
  * 第三行小字后面的那句话：占位**不替**未来的扫描件占位整页。
  *
  * 这句话是给写正文的人看的：以前占位图是 A4 整页高（816px），一张就吃掉整页，
- * 正文后面半页空白。现在占位只要 0.40 × 版心高（330px），真图一换上来，
+ * 正文后面半页空白。现在占位只要 0.32 × 版心高（261px），真图一换上来，
  * Word 自己会重排——版面不该为一个还没影的扫描件先空着。
  */
 export const PLACEHOLDER_REFLOW_HINT = '实际素材可能占整页，替换后版面会自动调整';
 /** 占位图版心宽：与其它图同一条口径（`shared/figure-print.ts`）。 */
 export const PLACEHOLDER_WIDTH = FIGURE_BODY_WIDTH_PX;
 /**
- * 占位图盒高 = 素材占位档的高度上限（规范第 2 批：0.40 × 版心高 = 330px）。
+ * 占位图盒高 = 素材占位档的高度上限（规范第 3 批：0.32 × 版心高 = 261px）。
  *
- * 这个尺寸就是渲染尺寸（不是渲染完再缩）：占位图里的字按 330px 高的盒子排版，
+ * 这个尺寸就是渲染尺寸（不是渲染完再缩）：占位图里的字按 261px 高的盒子排版，
  * 所以打印时图内最小字号仍然是 9pt，不会因为「图变小了」而糊掉。
  */
 export const PLACEHOLDER_HEIGHT = FIGURE_HEIGHT_CAP_PX.pending;
@@ -160,7 +160,7 @@ function placeholderCss(): string {
 }
 
 /**
- * 一张占位图：版心宽 × 0.40 版心高（577 × 330），标题区写素材名，主体是一个灰虚线空框，
+ * 一张占位图：版心宽 × 0.32 版心高（577 × 261），标题区写素材名，主体是一个灰虚线空框，
  * 框里四行字（此处插入…/ 建议规格 / 可双击替换 / 替换后版面自动调整）。
  */
 export function renderPlaceholderHtml(name: string, hint: string = DEFAULT_PENDING_HINT): PlaceholderFigure {

@@ -485,7 +485,7 @@ describe('数据图：不影响结构图与 .drawio', () => {
       ],
       edges: [{ from: 'b', to: 'a', label: '提供服务' }],
     })).html;
-    expect(arch).toContain('class="fig tb"');
+    expect(arch).toMatch(/class="fig tb( |")/);
     expect(arch).toContain('class="chip"');
     expect(arch).toContain('class="conn"');
     expect(arch).not.toContain('class="body chart"');

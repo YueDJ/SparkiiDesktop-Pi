@@ -3,7 +3,7 @@
  *
  * 这个套件锁四件事：
  *  1. 语法：`pending:名称` / `pending:名称?建议：…` 拆得对，非占位引用一律不管；
- *  2. 占位图：版心宽 × 0.40 版心高（577 × 326），四行字齐全（名称 / 建议 / 可双击替换 /
+ *  2. 占位图：版心宽 × 0.32 版心高（577 × 261），四行字齐全（名称 / 建议 / 可双击替换 /
  *     替换后版面自动调整），灰虚线框在，且字色字号来自共用外框（不另起一套规范）；
  *  3. 去重：同一素材名多处引用只渲染一张、只提醒一次；文件名由名称决定（同名同文件）；
  *  4. 导出体检：`本稿有 N 处素材待插入：…` 这条要能被识别成「提醒」而不是「错误」，
@@ -83,14 +83,14 @@ describe('pending: 语法', () => {
 });
 
 describe('占位图模板', () => {
-  it('版心宽 577，高 = 0.40 × 版心高 816 = 326（不再是 A4 整页 816）', () => {
+  it('版心宽 577，高 = 0.32 × 版心高 816 = 261（不再是 A4 整页 816）', () => {
     const figure = renderPlaceholderHtml('营业执照（副本）');
     expect(figure.width).toBe(PLACEHOLDER_WIDTH);
     expect(figure.width).toBe(577);
     expect(figure.height).toBe(PLACEHOLDER_HEIGHT);
-    // 0.40 × 816 = 326.4 → 326（规范里「约 330px」是同一档的圆整说法）。
-    expect(figure.height).toBe(326);
-    expect(figure.height / FIGURE_CAP_BASIS_PX).toBeCloseTo(0.4, 2);
+    // 第 3 批：0.32 × 816 = 261.12 → 261（第 2 批的 0.40/326 仍会把最后一页空掉 63%）。
+    expect(figure.height).toBe(261);
+    expect(figure.height / FIGURE_CAP_BASIS_PX).toBeCloseTo(0.32, 2);
   });
 
   it('四行字与灰虚线框都在：一眼看出「这不是成品图」，且说清替换后会重排', () => {

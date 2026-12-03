@@ -244,8 +244,8 @@ describe('toHtml — 布局盒、四类模板、单一视觉规范', () => {
   it('TB / LR 两种版式都支持（类名与连接件方向不同）', () => {
     const tb = toHtml(spec({ ...ARCH, layout: 'TB' })).html;
     const lr = toHtml(spec(LR2)).html;
-    expect(tb).toContain('class="fig tb"');
-    expect(lr).toContain('class="fig lr"');
+    expect(tb).toMatch(/class="fig tb( |")/);
+    expect(lr).toMatch(/class="fig lr( |")/);
     expect(tb).toContain('class="conn"');
     expect(lr).toContain('class="connlr"');
   });
@@ -445,7 +445,7 @@ describe('横向（LR）：卡片 ≥200px、连接段 ≥56px、标签在通道
     for (const column of lr.columns) expect(column.width).toBeGreaterThanOrEqual(LR_MIN_COL);
     expect(LR_MIN_COL).toBe(200);
     const html = toHtml(s).html;
-    expect(html).toContain('class="fig lr"');
+    expect(html).toMatch(/class="fig lr( |")/);
     for (const channel of lr.channels) {
       expect(html).toContain(`class="connlr" style="flex:0 0 ${channel.width}px"`);
     }
@@ -512,7 +512,7 @@ describe('横向（LR）：卡片 ≥200px、连接段 ≥56px、标签在通道
     const s = spec(six);
     expect(lrPlan(s, bandsOf(s), s.edges).fits).toBe(false);
     const figure = toHtml(s);
-    expect(figure.html).toContain('class="fig tb"');
+    expect(figure.html).toMatch(/class="fig tb( |")/);
     // 转版说明只在调试开关后面，默认图里一个字都不解释。
     expect(figure.html).not.toContain('已自动改为纵向');
     // 降级后仍然每条边都有箭头，没有关系串。
@@ -552,7 +552,7 @@ describe('图内不解释渲染决策：结构图默认一行页脚都不印', (
     // 4 个分层：4×200 + 3×56 = 968 > 577 → 卡片会被挤到 92px → 必须降级。
     expect(lrPlan(four, bandsOf(four), four.edges).fits).toBe(false);
     const html = toHtml(four).html;
-    expect(html).toContain('class="fig tb"');
+    expect(html).toMatch(/class="fig tb( |")/);
     expect(html).not.toContain('class="fig lr"');
     expect(html).not.toContain('已自动改为纵向');
     expect(html).not.toContain('class="ftr"');

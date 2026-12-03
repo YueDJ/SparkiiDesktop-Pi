@@ -33,6 +33,7 @@
  */
 import { isDataFigure, type DiagramSpec, type GraphEdge, type GraphNode } from './figure-converter.js';
 import { FIGURE_BODY_WIDTH_PX, figurePrintScale } from '../../../shared/figure-print.js';
+import { FIGURE_HEIGHT_CAP_PX } from '../../../shared/figure-size.js';
 import { FOOT_BOX, FONT, LINE, PAD_BOTTOM, PAD_TOP, esc, figureShell, frameHeight, headOf, headerHeight, lineCount, textWidth, type Head } from '../../../shared/figures/figure-frame.js';
 import { chartFigure, dataUnitOf } from './figure-chart-html.js';
 
@@ -124,6 +125,15 @@ function titleFits(label: string, inner: number): boolean {
 
 const NORMAL: Metrics = { padY: 8, gap: 10, minNodeH: 52, connMin: 34, compact: false };
 const COMPACT: Metrics = { padY: 6, gap: 8, minNodeH: 44, connMin: 22, compact: true };
+/**
+ * 第三档（第 3 批）：**只压间距，不压字**。
+ *
+ * 结构图的类型上限是 375px（0.46 版心高），而图 8-1 这种多层图实测天然 508px。
+ * 以前只有 NORMAL/COMPACT 两档，且“装得进 4000px 就收”，根本轮不到压——于是编译器
+ * 只能把整图缩到 375（字从 9pt 缩到 6.6pt）。这一档把层内边距、层间距、连接件高度
+ * 一起收紧（字号刻度不动）：`padY 8→4`、`gap 10→6`、`minNodeH 52→38`、`connMin 34→16`。
+ */
+const TIGHT: Metrics = { padY: 4, gap: 6, minNodeH: 38, connMin: 16, compact: true };
 
 
 const KIND: Record<DiagramSpec['type'], string> = {
@@ -932,34 +942,41 @@ export function toHtml(spec: DiagramSpec): HtmlFigure {
 }
 
 /**
- * 一次完整布局尝试：先普通再紧凑，先少栏再多栏；返回“装得进上限的最优解”。
- * 高度上限是 `FIGURE_HTML_MAX_HEIGHT`（超过就分栏/紧凑，仍超就夹住）。
+ * 一次完整布局尝试：**先少栏、再紧档**，返回“装得进**类型上限**的最优解”。
+ *
+ * 顺序是产品决定：层数/栏数是版面结构（一变读者就认不出这是同一张图），
+ * 间距/内边距只是疏密。所以 1 栏先试 NORMAL → COMPACT → TIGHT 三档，
+ * 三档都装不下 375px 才分 2 栏（再不行 3、4 栏）。
+ *
+ * `FIGURE_HTML_MAX_HEIGHT`（4000）只当兜底：超过它是渲染/印刷层面的畸形图，不是排版的输。
  */
 function attempt(
   spec: DiagramSpec,
   bands: Band[],
   layout: 'TB' | 'LR',
   notes: string[],
+  target: number = FIGURE_HEIGHT_CAP_PX.structure,
 ): { body: string; total: number; metrics: Metrics } {
-  const passes: Metrics[] = [NORMAL, COMPACT];
+  const passes: Metrics[] = [NORMAL, COMPACT, TIGHT];
   const head = headOf(spec, undefined, KIND[spec.type]);
-  let chosen: { body: string; total: number; metrics: Metrics } | null = null;
+  const columnsOf = () => (spec.type === 'sequence' || layout === 'LR' ? 1 : 4);
+  let best: { body: string; total: number; metrics: Metrics } | null = null;
 
-  for (const metrics of passes) {
-    const maxColumns = spec.type === 'sequence' || layout === 'LR' ? 1 : 4;
-    for (let columns = 1; columns <= maxColumns; columns += 1) {
+  for (let columns = 1; columns <= columnsOf(); columns += 1) {
+    let bestHere: { body: string; total: number; metrics: Metrics } | null = null;
+    for (const metrics of passes) {
       const plan = bodyHtmlFor(spec, bands, metrics, columns, layout);
       const total = heightOf(spec, plan.height, notes, head);
-      if (!chosen || total < chosen.total) chosen = { body: plan.body, total, metrics };
-      if (total <= FIGURE_HTML_MAX_HEIGHT) {
-        chosen = { body: plan.body, total, metrics };
-        break;
-      }
+      if (!bestHere || total < bestHere.total) bestHere = { body: plan.body, total, metrics };
+      // 命中类型上限就收（同栏数下 NORMAL → COMPACT → TIGHT 已从松到紧试过）。
+      if (total <= target) break;
     }
-    if (chosen && chosen.total <= FIGURE_HTML_MAX_HEIGHT) break;
+    const hit = bestHere && bestHere.total <= target;
+    if (bestHere && (!best || bestHere.total < best.total)) best = bestHere;
+    if (hit) break;
   }
 
-  return chosen ?? { ...bodyHtmlFor(spec, bands, NORMAL, 1, layout), metrics: NORMAL, total: 0 };
+  return best ?? { ...bodyHtmlFor(spec, bands, NORMAL, 1, layout), metrics: NORMAL, total: 0 };
 }
 
 /**

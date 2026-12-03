@@ -166,10 +166,45 @@ const LITERAL_LABEL = /([图表])\s*(\d+)\s*[-－—]\s*(\d+)/g;
 const TABLE_WIDTH_DXA = BODY_WIDTH_TWIP;
 
 /**
- * 一列的最小宽度（twip）＝ 左右单元格边距（默认 108×2）＋ 五号字两个汉字。
- * 再窄就不是一列了：真机上「单位」列被压到 90 twip，那一列只剩半截。
+ * 单元格左右内边距（twip）＝ **108**（0.19cm，Word 的默认值）。
+ *
+ * 为什么要显式写进 docx（第 3 批）：不写 `w:tblCellMar` 时，Word/WPS 会拿「表样式」
+ * 或自己的默认值兜底——真机上 WPS 12 就按 0 处理，「序号｜设备名称」「数量｜单位」
+ * 两处表头紧贴边框（解压 docx 数 `w:tblCellMar` 块数 = 0）。归零的内边距也会把下面
+ * 列的宽窄算法一起带偏：列宽只够容纳文字，不含边距，于是字一定贴边。
+ *
+ * 上下写 0：行高由单倍行距（`SINGLE_LINE_TWIP`）定，不再叠一层上下内边距——
+ * 那会让 3 行表比正文段落高出一截，一页少放两行。
  */
-export const TABLE_COLUMN_MIN_DXA = 720;
+export const TABLE_CELL_MARGIN_DXA = 108;
+
+/**
+ * 一列的最小宽度（twip）＝ 左右单元格边距（108×2）＋ 五号字**两个汉字**（≈ 420）。
+ * 再窄就不是一列了：真机上「单位」列被压到 90 twip，那一列只剩半截。
+ *
+ * 720 是「两个汉字不带边距」的老口径——含边距后表头（尤其两字表头 + 居中）在 WPS 里
+ * 仍然贴边，所以下限提到 **900**（第 3 批）。单个列的下限还会被它**自己的表头文字**
+ * 抬高（见 `columnFloorDxa()`）：表头比「两个汉字」长时就按表头算。
+ */
+export const TABLE_COLUMN_MIN_DXA = 900;
+
+/**
+ * 一个「半个汉字」宽多少 twip：五号字（10.5pt）一个汉字 = 210 twip，CJK 记 2 个单位。
+ *
+ * 与 `displayWidth()` 的「CJK 算 2、拉丁算 1」同一把尺子：所以 1 个单位 = 105 twip。
+ */
+export const TABLE_HALF_CJK_DXA = 105;
+
+/**
+ * 一列的宽度下限（twip）：能**完整容纳该列表头**的一行字，且不小于 `TABLE_COLUMN_MIN_DXA`。
+ *
+ * 表头是这一列最不能折行的内容（「设备名称」「数量」折成两行比列窄更难看），所以
+ * 下限按表头自身的显示宽度算：`displayWidth × 105 + 左右边距 216`，再取 900 的底。
+ * 长表头（「规格型号（mm）」）因此会把这一列钉得更宽，短表头（「序号」）回到 900。
+ */
+export function columnFloorDxa(headerCell: string): number {
+  return Math.max(TABLE_COLUMN_MIN_DXA, displayWidth(headerCell) * TABLE_HALF_CJK_DXA + TABLE_CELL_MARGIN_DXA * 2);
+}
 
 /**
  * 表格线宽（docx 的 border `size` = 1/8 pt）：1pt = 8、0.75pt = 6、0.5pt = 4、1.5pt = 12。
@@ -674,18 +709,19 @@ export function columnWidths(
     const longest = Math.max(displayWidth(cell), ...rows.map((r) => displayWidth(r[ci] ?? '')));
     return Math.min(48, Math.max(4, longest));
   });
-  // 版心均分时连 720 都分不到（列数 > 12）：下限跟着版心走，绝不反过来撑破版心。
-  const floor = Math.min(TABLE_COLUMN_MIN_DXA, Math.floor(total / columns));
+  // 每列的下限按**它自己的表头**算（第 3 批）；列多到版心均分连下限都分不到时
+  // （列数 > 9）下限让位于版心，绝不反过来撑破版心。
+  const floors = header.map((cell) => Math.min(columnFloorDxa(cell), Math.floor(total / columns)));
   const pinned = new Array<boolean>(columns).fill(false);
-  let widths: number[] = weights.map(() => floor);
+  let widths: number[] = [...floors];
   for (;;) {
-    const fixed = pinned.filter(Boolean).length;
-    const free = total - floor * fixed;
+    const pinnedWidth = floors.reduce((sum, floor, i) => (pinned[i] ? sum + floor : sum), 0);
+    const free = total - pinnedWidth;
     const freeWeight = weights.reduce((sum, w, i) => (pinned[i] ? sum : sum + w), 0) || 1;
-    widths = weights.map((w, i) => (pinned[i] ? floor : (free * w) / freeWeight));
+    widths = weights.map((w, i) => (pinned[i] ? floors[i] : (free * w) / freeWeight));
     let narrowed = false;
     for (let i = 0; i < columns; i += 1) {
-      if (!pinned[i] && widths[i] < floor) {
+      if (!pinned[i] && widths[i] < floors[i]) {
         pinned[i] = true;
         narrowed = true;
       }
@@ -1042,6 +1078,14 @@ export async function compileDocx(
         width: { size: tableWidth, type: WidthType.DXA },
         layout: TableLayoutType.FIXED,
         columnWidths: widths,
+        // 单元格内边距**显式写进 docx**（左右 108 twip = 0.19cm，上下 0）：
+        // 不写这块时 WPS 12 按 0 处理，表头文字紧贴边框（第 3 批的真机毛病）。
+        margins: {
+          top: 0,
+          bottom: 0,
+          left: TABLE_CELL_MARGIN_DXA,
+          right: TABLE_CELL_MARGIN_DXA,
+        },
         borders: tableBorders,
         rows,
       });
@@ -1136,6 +1180,8 @@ export async function compileDocx(
         heading: HeadingLevel.HEADING_1,
         alignment: AlignmentType.CENTER,
         pageBreakBefore: newPage || undefined,
+        // 清单与小标题不许被页界拆开（与目录页合并后，小标题落在页底的情况真会出现）。
+        keepNext: true,
       }));
       for (const entry of entries) {
         children.push(new Paragraph({
@@ -1151,8 +1197,12 @@ export async function compileDocx(
         }));
       }
     };
-    if (numbering.figures.length > 0) captionList('图目录', numbering.figures, true);
-    if (numbering.tables.length > 0) captionList('表目录', numbering.tables, numbering.figures.length === 0);
+    // 图目录 / 表目录**紧跟标题目录，不另起页**（第 3 批）：以前图目录固定另起一页，
+    // 于是「目录 / 图目录+表目录」两页各空掉一半（真机 54.9% + 53.7%）。三份清单
+    // 本来就都是点线 + 页码，装得下就同页；装不下时由 Word 自己顺排到下一页。
+    // 没有标题目录（单章节稿子）时才需要自己另起一页，否则会顶着封面。
+    if (numbering.figures.length > 0) captionList('图目录', numbering.figures, !hasToc);
+    if (numbering.tables.length > 0) captionList('表目录', numbering.tables, !hasToc && numbering.figures.length === 0);
 
     // 为保可读性（图内最小字号 9pt）超出建议高度的图：汇总成**一条**体检，
     // 不让每张数据图都在导出体检里刷一行（那样用户就不看了）。

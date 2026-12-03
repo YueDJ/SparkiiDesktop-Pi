@@ -20,14 +20,23 @@
  */
 import { EXPORT_PALETTE, type DiagramSpec, type FigureType, isDataFigure } from './figure-converter.js';
 import { FIGURE_BODY_WIDTH_PX } from '../../../shared/figure-print.js';
-import { FONT, LINE, esc, lineCount, textWidth, tokensOf } from '../../../shared/figures/figure-frame.js';
+import { FIGURE_HEIGHT_CAP_PX, type FigureKind } from '../../../shared/figure-size.js';
+import { FONT, LINE, esc, frameHeight, headOf, lineCount, textWidth, tokensOf } from '../../../shared/figures/figure-frame.js';
 
 /** 图体内边距：左右各 16px（与标题区的视觉留白对齐）。 */
 const CHART_PAD = 16;
 /** SVG 画布宽（= 版心 − 两侧内边距）。 */
 const CHART_W = FIGURE_BODY_WIDTH_PX - CHART_PAD * 2;
-/** 绘图区高度（不含图例与类目名）。 */
+/**
+ * 绘图区高度的上限（不含图例与类目名）：240px 是第 1/2 批的天然尺寸。
+ *
+ * **现在只是上限**——实际高度由 `plotHeightOf()` 按「整图不超过类型上限」倒算：
+ * 第 2 批实测数据图天然 379px（上限 245），只能靠缩放挤进去，而缩到 245 就把 9pt
+ * 的字缩成 5.8pt。字不能缩，那就让**图自己变扁**：绘图区让出多余的高度。
+ */
 const PLOT_H = 240;
+/** 绘图区高度的下限：再矮就看不出趋势（245 上限下实际落在 84~100）。 */
+const PLOT_H_MIN = 84;
 /** 图例行高（与 `LINE.sub` 一致的整数行高，12px 字号）。 */
 const LEGEND_H = 18;
 
@@ -60,6 +69,39 @@ const KIND: Record<FigureType, string> = {
   'chart-radar': '雷达图',
   gantt: '甘特图',
 };
+
+/* ── 尺寸预算 ───────────────────────────────────────────────────────────── */
+
+/**
+ * 渲染误差余量（px）：图的逻辑高会经 PNG 像素（×300/96）再折回逻辑高，
+ * 四舍五入可能多出 1px；留 6px 才不会因为 1px 触发「为保字号的放宽阶梯」。
+ */
+const BUDGET_MARGIN_PX = 6;
+
+/**
+ * 一张图**主体**能用的高度（px）：类型上限 − 共用框（图头 + 图页脚）− 固定块。
+ *
+ * 第 3 批的核心动作：以前主体高度是写死的（`PLOT_H = 240`、甘特行高 24），整图
+ * 天然 379 / 537px，远超类型上限 245 / 310；编译器为保 9pt 只能放宽上限，于是上限
+ * 形同虚设。现在反过来算：**先留出字要的位置，再把剩下的高度给绘图区**。
+ *
+ * 上限表只在 `shared/figure-size.ts` 一处（`FIGURE_HEIGHT_CAP_PX`），这里不写数。
+ */
+function bodyBudgetOf(spec: DiagramSpec, kind: FigureKind, fixed: number): number {
+  const frame = frameHeight(
+    spec.title,
+    FIGURE_BODY_WIDTH_PX,
+    1,
+    headOf(spec, dataUnitOf(spec), KIND[spec.type]),
+  );
+  return Math.max(0, FIGURE_HEIGHT_CAP_PX[kind] - BUDGET_MARGIN_PX - frame - fixed);
+}
+
+/** 绘图区高度：能装就装满，但不超过 `PLOT_H`，也不低过 `PLOT_H_MIN`。 */
+function plotHeightOf(spec: DiagramSpec, kind: FigureKind, fixed: number): number {
+  const budget = bodyBudgetOf(spec, kind, fixed);
+  return Math.max(PLOT_H_MIN, Math.min(PLOT_H, Math.floor(budget)));
+}
 
 export interface ChartFigure {
   /** 内联 SVG（画布宽 `CHART_W`，高度算出来）。 */
@@ -412,10 +454,21 @@ interface AxisPlan {
   grid: string;
 }
 
+/**
+ * 绘图区宽度（**与高度无关**）：y 轴刻度槽 + 右端 4px 余量。
+ *
+ * 单拎出来是因为「类目名折几行」决定了标签区高度，而标签区高度又要从绘图区高度里
+ * 让出来——先算宽、再算高，一轮就算完（不必先拿个假高度去试）。
+ */
+function plotWidthOf(scale: Scale): number {
+  const gutter = Math.max(...scale.ticks.map((tick) => textWidth(formatValue(tick), FONT.sub))) + 10;
+  return Math.max(80, CHART_W - gutter - 4);
+}
+
 function axisOf(scale: Scale, left: number, top: number, height: number): AxisPlan {
   const gutter = Math.max(...scale.ticks.map((tick) => textWidth(formatValue(tick), FONT.sub))) + 10;
   const x = left + gutter;
-  const width = Math.max(80, left + CHART_W - x - 4);
+  const width = plotWidthOf(scale);
   const bottom = top + height;
   const span = scale.max - scale.min || 1;
   const y = (value: number) => bottom - ((value - scale.min) / span) * height;
@@ -470,19 +523,21 @@ function barChart(spec: DiagramSpec): ChartFigure {
   const scale = scaleOf(axisValues.length ? axisValues : [0], spec.axis);
   // 截断（spec 显式给了 min）必须在图内说明，否则读者会以为波动有一整轴那么大。
   const noteH = scale.truncated !== null ? LINE.sub + 2 : 0;
-  const axis = axisOf(scale, 0, legend.height + noteH, PLOT_H);
-  const note = scale.truncated !== null
-    ? text(2, legend.height + LINE.sub, `纵轴自 ${formatValue(scale.truncated)} 起`, { size: FONT.sub, fill: INK2 })
-    : '';
 
-  const slotW = axis.width / n;
+  // 类目名折行（最多 3 行，**绝不省略**）：标签区高度跟着实际行数走（adapter）。
+  const slotW = plotWidthOf(scale) / n;
   const innerW = Math.max(6, slotW - 12);
   const barW = stacked ? innerW : Math.max(2, (innerW - (m - 1) * 3) / m);
-  // 类目名折行（最多 3 行，**绝不省略**）：标签区高度跟着实际行数走（adapter）。
   const labels = categories.map((name) => wrapCategoryLabel(name, innerW, FONT.sub));
   const labelLines = Math.max(1, ...labels.map((lines) => lines.length));
   const labelH = labelLines * LINE.sub + 8;
-  const height = legend.height + noteH + PLOT_H + labelH;
+  // 绘图区吃掉剩下的高度：整图（图头 + 图例 + 绘图区 + 类目名 + 页脚）落在类型上限内。
+  const plotH = plotHeightOf(spec, 'data', legend.height + noteH + labelH);
+  const axis = axisOf(scale, 0, legend.height + noteH, plotH);
+  const note = scale.truncated !== null
+    ? text(2, legend.height + LINE.sub, `纵轴自 ${formatValue(scale.truncated)} 起`, { size: FONT.sub, fill: INK2 })
+    : '';
+  const height = legend.height + noteH + plotH + labelH;
 
   const parts: string[] = [];
   parts.push(axis.grid);
@@ -571,21 +626,23 @@ function lineChart(spec: DiagramSpec): ChartFigure {
   // 那时图里会印「纵轴自 99.25 起」——截断这件事必须读者看得见。
   const scale = scaleOf(all.length ? all : [0], spec.axis);
   const noteH = scale.truncated !== null ? LINE.sub + 2 : 0;
-  const axis = axisOf(scale, 0, legend.height + noteH, PLOT_H);
   const note = scale.truncated !== null
     ? text(2, legend.height + LINE.sub, `纵轴自 ${formatValue(scale.truncated)} 起`, { size: FONT.sub, fill: INK2 })
     : '';
+  // 与柱状图同一口径：先按绘图区宽折类目名（宽与高无关），再把剩下的高度给绘图区。
+  const plotW = plotWidthOf(scale);
+  const labels = categories.map((name) => wrapCategoryLabel(name, Math.max(30, plotW / n - 4), FONT.sub));
+  const labelLines = Math.max(1, ...labels.map((lines) => lines.length));
+  const labelH = labelLines * LINE.sub + 8;
+  const plotH = plotHeightOf(spec, 'data', legend.height + noteH + labelH);
+  const axis = axisOf(scale, 0, legend.height + noteH, plotH);
+  const height = legend.height + noteH + plotH + labelH;
   const slotW = axis.width / n;
   const step = n > 1 ? axis.width / (n - 1) : 0;
   const xOf = (ci: number) => (n > 1 ? axis.x + ci * step : axis.x + axis.width / 2);
   // 首尾两个类目要贴边对齐（middle 锚定会让标签越出画布右边，也会压到 y 轴刻度）。
   const edgeAnchor = (ci: number): 'start' | 'middle' | 'end' =>
     (n === 1 ? 'middle' : ci === 0 ? 'start' : ci === n - 1 ? 'end' : 'middle');
-
-  const labels = categories.map((name) => wrapCategoryLabel(name, Math.max(30, slotW - 4), FONT.sub));
-  const labelLines = Math.max(1, ...labels.map((lines) => lines.length));
-  const labelH = labelLines * LINE.sub + 8;
-  const height = legend.height + noteH + PLOT_H + labelH;
 
   const parts: string[] = [];
   parts.push(axis.grid);
@@ -705,7 +762,7 @@ interface PieSlice {
  * 试不成就把所有小扇区合成一个「其他 X%」，明细逐条列在图例里——
  * 图上只留读得清的标签，信息一条不少。
  */
-function pieSlicesOf(items: Array<{ name: string; value: number }>, total: number): PieSlice[] {
+function pieSlicesOf(items: Array<{ name: string; value: number }>, total: number, outer: number): PieSlice[] {
   const slices: PieSlice[] = items.map((item, index) => ({
     name: item.name,
     value: item.value,
@@ -715,7 +772,7 @@ function pieSlicesOf(items: Array<{ name: string; value: number }>, total: numbe
   }));
   const small = slices.filter((slice) => slice.percent < PIE_SMALL_PERCENT);
   if (!small.length) return slices;
-  if (outsideLabelsFit(slices)) return slices;
+  if (outsideLabelsFit(slices, outer)) return slices;
   // 合并：小项并进「其他」，其余保持原顺序（确定性）。
   const merged: PieSlice = {
     name: '其他',
@@ -733,11 +790,11 @@ function pieSlicesOf(items: Array<{ name: string; value: number }>, total: numbe
  * 小扇区能不能安全地放外置标签：标签盒必须留在「饼和图例之间」那条带子里，
  * 且彼此不重叠（上下至少差一行）。任何一条不满足就退回合并。
  */
-function outsideLabelsFit(slices: PieSlice[]): boolean {
-  const outer = 108;
+function outsideLabelsFit(slices: PieSlice[], outer: number): boolean {
   const cx = CHART_PAD + outer - CHART_PAD / 2;
   const legendX = cx + outer + 22;
-  const cy = 120; // 与 pieChart 的圆心同一口径（顶部 12 + 半径/图例高度的一半）
+  // 与 pieChart 的圆心同一口径（顶部 12 + 半径/图例高度的一半；这里按半径算，更保守）。
+  const cy = 12 + outer;
   const boxes: Array<{ left: number; right: number; top: number; bottom: number }> = [];
   for (const slice of slices) {
     if (slice.percent >= PIE_SMALL_PERCENT) continue;
@@ -758,6 +815,17 @@ function outsideLabelsFit(slices: PieSlice[]): boolean {
   return true;
 }
 
+/**
+ * 饼图半径：从数据图高度上限倒算（`bodyH = max(直径, 图例高) + 24`，那 24 是上下呼吸），
+ * 夹在 72…108。
+ *
+ * 图例比直径高时（多扇区 / 「其他」有明细）半径不是撑高的那个，`bodyH` 仍由图例行数
+ * 决定——那时图就不在 245px 上限内，要由编译器的放宽阶梯报出来（宁可报，也不缩字）。
+ */
+function pieOuterOf(spec: DiagramSpec): number {
+  return Math.max(72, Math.min(108, Math.floor((bodyBudgetOf(spec, 'data', 0) - 24) / 2)));
+}
+
 function pieChart(spec: DiagramSpec): ChartFigure {
   const items = (spec.items ?? [])
     .filter((item) => typeof item.value === 'number' && (item.value as number) > 0)
@@ -765,9 +833,11 @@ function pieChart(spec: DiagramSpec): ChartFigure {
   if (!items.length) return emptyFigure('（没有饼图数据：spec 缺 items 或值全为 0）');
   const donut = spec.donut === true;
   const total = items.reduce((sum, item) => sum + item.value, 0);
-  const slices = pieSlicesOf(items, total);
-  const outer = 108;
-  const inner = donut ? 62 : 0;
+  const outer = pieOuterOf(spec);
+  const slices = pieSlicesOf(items, total, outer);
+  // 饼图也一样得让出高度：直径从类型上限倒算（下限 72px 半径，再小就分不清扇区）。
+  // 不是在后面缩整张图——缩图就等于缩字。
+  const inner = donut ? Math.round(outer * 0.575) : 0;
   const diameter = outer * 2;
   const cx = CHART_PAD + outer - CHART_PAD / 2;
   const legendX = cx + outer + 22;
@@ -947,7 +1017,9 @@ function radarChart(spec: DiagramSpec): ChartFigure {
     return emptyFigure('（雷达图至少需要 3 个指标与 1 个系列）');
   }
   const n = indicators.length;
-  const radius = 118;
+  // 雷达图同样按上限倒算半径（上下留：顶部标签 30 + 底部 24）。
+  const legend = legendOf(0, series.map((s) => s.name));
+  const radius = Math.max(80, Math.min(118, Math.floor((bodyBudgetOf(spec, 'data', legend.height) - 54) / 2)));
   const cx = CHART_W / 2;
   const top = 30;
   const cy = top + radius;
@@ -991,7 +1063,6 @@ function radarChart(spec: DiagramSpec): ChartFigure {
     }));
   });
 
-  const legend = legendOf(0, series.map((s) => s.name));
   series.forEach((s, si) => {
     const points = indicators.map((indicator, index) => {
       const value = s.values[index];
@@ -1171,9 +1242,8 @@ function ganttChart(spec: DiagramSpec): ChartFigure {
     176,
     Math.max(96, Math.max(...rows.map((row) => textWidth(row.name, FONT.node))) + 18),
   );
-  const axisH = 22;
-  const ROW_H = 24;
-  const GROUP_H = 20;
+  const axisH = 20;
+  const GROUP_H = 16;
 
   const groups: Array<{ key: string; rows: GanttRow[] }> = [];
   rows.forEach((row) => {
@@ -1181,6 +1251,16 @@ function ganttChart(spec: DiagramSpec): ChartFigure {
     if (found) found.rows.push(row);
     else groups.push({ key: row.group, rows: [row] });
   });
+
+  // 行高从甘特图上限倒算（第 3 批）：以前写死 24px，3 个分组 10 个任务就是 537px，
+  // 超出上限 310 一大截，编译器只能放宽。现在把剩下的高度平均到每一行，
+  // 夹在 16…24：16px 是「13px 条 + 上下各 1.5px」的硬底，再矮条形就粘在一起。
+  const groupBands = groups.filter((group) => Boolean(group.key)).length;
+  const budget = bodyBudgetOf(spec, 'gantt', axisH);
+  const rowH = Math.max(
+    16,
+    Math.min(24, Math.floor((budget - groupBands * GROUP_H) / Math.max(1, rows.length))),
+  );
 
   const bodyTop = 0;
   let y = bodyTop;
@@ -1199,17 +1279,17 @@ function ganttChart(spec: DiagramSpec): ChartFigure {
     }
     group.rows.forEach((row) => {
       const rowTop = y;
-      parts.push(text(2, rowTop + ROW_H / 2 + 4, fitOneLine(row.name, nameW - 6, FONT.node), {
+      parts.push(text(2, rowTop + rowH / 2 + 4, fitOneLine(row.name, nameW - 6, FONT.node), {
         size: FONT.node, fill: INK,
       }));
       const x1 = xOf(row.start);
       if (row.milestone) {
         // 里程碑：菱形（不占工期，画在起点上）
-        parts.push(`<path d="M${x1} ${rowTop + ROW_H / 2 - 6} L${x1 + 6} ${rowTop + ROW_H / 2} L${x1} ${rowTop + ROW_H / 2 + 6} L${x1 - 6} ${rowTop + ROW_H / 2} Z" fill="${strokeOf(groupIndex)}" stroke="${strokeOf(groupIndex)}"/>`);
+        parts.push(`<path d="M${x1} ${rowTop + rowH / 2 - 6} L${x1 + 6} ${rowTop + rowH / 2} L${x1} ${rowTop + rowH / 2 + 6} L${x1 - 6} ${rowTop + rowH / 2} Z" fill="${strokeOf(groupIndex)}" stroke="${strokeOf(groupIndex)}"/>`);
       } else {
         const x2 = Math.max(x1 + 2, xOf(row.start + row.days));
-        const barH = 13;
-        const barY = rowTop + (ROW_H - barH) / 2;
+        const barH = Math.min(13, Math.max(9, rowH - 6));
+        const barY = rowTop + (rowH - barH) / 2;
         const id = `pt-${groupIndex}`;
         if (groupIndex % 5 !== 0) patternIds.push(id);
         parts.push(
@@ -1218,7 +1298,7 @@ function ganttChart(spec: DiagramSpec): ChartFigure {
           }`,
         );
       }
-      y += ROW_H;
+      y += rowH;
     });
     // 分组之间的分隔线（浅，不与网格抢）
     parts.push(`<line x1="0" y1="${y}" x2="${CHART_W}" y2="${y}" stroke="${GRID}" stroke-width="1"/>`);

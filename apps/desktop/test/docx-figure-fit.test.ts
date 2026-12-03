@@ -2,7 +2,7 @@
  * 第 2 批：图高按类型设上限 + 图内最小字号 9pt（`shared/figure-size.ts`）。
  *
  * 钉住五件事：
- *  1. 档位：数据图 245 / 甘特 310 / 素材占位 326 / 结构图 375 / 认不出来源的图 512；
+ *  1. 档位：数据图 245 / 甘特 310 / 素材占位 261 / 结构图 375 / 认不出来源的图 512；
  *  2. 缩放永远等比（宽跟着缩、居中），绝不压扁；
  *  3. 天然尺寸在上限内 → 不缩、不放宽、不发 warning；
  *  4. 为保 9pt 按放宽阶梯一档一档往上让（`relaxedSteps`），让完仍超 → 512 硬上限；
@@ -31,17 +31,17 @@ const FLOW = { w: 1803, h: 1416 }; // 577 × 453
 const BODY_W = 577;
 
 describe('档位（规范第 2 批的分档表）', () => {
-  it('基准 816px；数据 245 / 甘特 310 / 占位 326 / 结构 375 / 未知 512', () => {
+  it('基准 816px；数据 245 / 甘特 310 / 占位 261 / 结构 375 / 未知 512', () => {
     expect(FIGURE_CAP_BASIS_PX).toBe(816);
-    expect(FIGURE_HEIGHT_CAP_PX).toEqual({ data: 245, gantt: 310, pending: 326, structure: 375, unknown: 512 });
-    // 规范写的「约 330px」= 0.40 × 816 的圆整说法，同一档。
-    expect(FIGURE_HEIGHT_CAP_PX.pending / FIGURE_CAP_BASIS_PX).toBeCloseTo(0.4, 2);
+    expect(FIGURE_HEIGHT_CAP_PX).toEqual({ data: 245, gantt: 310, pending: 261, structure: 375, unknown: 512 });
+    // 第 3 批：占位图再矮一档（0.40 → 0.32 × 816 = 261）。
+    expect(FIGURE_HEIGHT_CAP_PX.pending / FIGURE_CAP_BASIS_PX).toBeCloseTo(0.32, 2);
   });
 
   it('放宽阶梯从本档一路升到 512，且不越档', () => {
-    expect(figureRelaxLadder('data')).toEqual([245, 310, 326, 375, 512]);
-    expect(figureRelaxLadder('gantt')).toEqual([310, 326, 375, 512]);
-    expect(figureRelaxLadder('pending')).toEqual([326, 375, 512]);
+    expect(figureRelaxLadder('data')).toEqual([245, 261, 310, 375, 512]);
+    expect(figureRelaxLadder('gantt')).toEqual([310, 375, 512]);
+    expect(figureRelaxLadder('pending')).toEqual([261, 310, 375, 512]);
     expect(figureRelaxLadder('structure')).toEqual([375, 512]);
     expect(figureRelaxLadder('unknown')).toEqual([512]);
   });
@@ -67,32 +67,33 @@ describe('档位（规范第 2 批的分档表）', () => {
 });
 
 describe('fitFigureSize：上限 / 等比 / 放宽', () => {
-  it('素材占位按渲染尺寸出图：577 × 326 不再吃整页，也不缩', () => {
+  it('素材占位按渲染尺寸出图：577 × 261 不再吃整页，也不缩', () => {
     const fit = fitFigureSize({
       kind: 'pending',
       dims: { w: PLACEHOLDER_WIDTH, h: PLACEHOLDER_HEIGHT },
       maxWidthPx: BODY_W,
     });
-    expect(fit).toMatchObject({ width: 577, height: 326, scale: 1, relaxedSteps: 0 });
+    expect(fit).toMatchObject({ width: 577, height: 261, scale: 1, relaxedSteps: 0 });
   });
 
-  it('数据图天然 379px 就已经贴 9pt 下限：缩不了，按 512 档出图并记账', () => {
+  it('旧盘上的 379px 数据图（第 2 批遗留 PNG）：一路放宽到 512，不缩（要 warning）', () => {
     const fit = fitFigureSize({ kind: 'data', dims: DATA_CHART, maxWidthPx: BODY_W });
-    // 245px 那一档要把 379 压到 0.65 → 图内字掉到 5.8pt，优先保字号 → 一路放宽到 512。
+    // 第 3 批后模板自己把数据图画到 245px 内，这张 379 是**没重渲的旧图**：
+    // 245/261/310/375 四档都要缩字，最后停在 512 那一档的天然尺寸（scale 1）。
     expect(fit.suggestedCapPx).toBe(245);
     expect(fit.capPx).toBe(512);
     expect(fit.height).toBe(379);
     expect(fit.scale).toBe(1);
-    expect(fit.relaxedSteps).toBeGreaterThan(0);
+    expect(fit.relaxedSteps).toBe(4);
     expect(fit.minFontPt).toBeCloseTo(9, 5);
   });
 
   it('字号有余量的数据图（设计字号 16px）真的会被缩到上限附近', () => {
     const fit = fitFigureSize({ kind: 'data', dims: DATA_CHART, maxWidthPx: BODY_W, minFontPx: 16 });
-    // 245 档 → 0.646 < 底线 0.75；310 档 → 0.818 ≥ 0.75，收工。
+    // 245 档 → 0.646、261 档 → 0.688 都 < 底线 0.75；310 档 → 0.818 ≥ 0.75，收工。
     expect(fit.capPx).toBe(310);
     expect(fit.height).toBe(310);
-    expect(fit.relaxedSteps).toBe(1);
+    expect(fit.relaxedSteps).toBe(2);
     expect(fit.minFontPt).toBeGreaterThanOrEqual(FIGURE_MIN_FONT_PT - 0.05);
     // 等比：宽按同一倍率缩。
     expect(fit.width / fit.height).toBeCloseTo(1803 / 1184, 2);
