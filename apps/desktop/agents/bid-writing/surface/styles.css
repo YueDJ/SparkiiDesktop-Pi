@@ -762,6 +762,17 @@
   color: var(--bw-accent-ink);
   width: 100%;
 }
+/* 块归属不符：按钮换成这句红字（点了也只会被拒，不如直接说清楚哪一块该去哪一章）。 */
+.bw-patch-rejected {
+  margin: 8px 0;
+  padding: 6px 8px;
+  font-size: var(--bw-font-xs);
+  line-height: 1.5;
+  color: var(--bw-risk-ink);
+  background: var(--bw-risk-bg);
+  border: 1px solid var(--bw-risk-border);
+  border-radius: var(--bw-r-btn);
+}
 /* 大纲栏里的两条检索行（资料检索 / 搜索对话）：宽度就是大纲栏可用宽度，
    左缘与大纲项对齐；不继承工具条那份 flex-basis / min-width，所以既不会在
    纵向上被拉伸成空框，也不会在栏宽 <160px 时溢出栏外。 */

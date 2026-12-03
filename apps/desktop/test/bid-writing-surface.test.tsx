@@ -1458,3 +1458,57 @@ describe('bid-writing 招标雷达交接单导入', () => {
     expect(api.workspaceWrite.mock.calls.some((c: any[]) => c[0].path === 'project.json')).toBe(false);
   });
 });
+
+describe('bid-writing surface — P0 块归属校验（对话总结不许写进别章正文）', () => {
+  /** 真机那份大纲的病灶形状：8.5 → 10-…md，8.14 → 12-…md，当前打开 8.14。 */
+  const ownershipProject = () => projectFixture({
+    chapters: [
+      { id: '8.14', title: '实施计划与项目管理', file: '12-建设方案-实施运维保障.md', status: 'draft' },
+      { id: '8.5', title: '能耗与环境管理', file: '10-建设方案-业务模块.md', status: 'draft' },
+    ],
+  });
+
+  const sessionWith = (text: string): AgentSession => ({
+    entries: [{ kind: 'message', id: 'a1', role: 'assistant', text } as any],
+    streaming: false,
+    meta: {},
+  });
+
+  it('块 id 属于 8.5、当前章是 8.14：应用按钮换成拒绝说明，正文文件一个字节都没写', async () => {
+    const api = makeApi({
+      project: ownershipProject(),
+      files: { 'output/manuscript/12-建设方案-实施运维保障.md': '<!-- block:blk-8-14 -->\n## 8.14 实施计划\n\n按 28 周实施。' },
+    });
+    (window as any).sparkii = api;
+    renderSurface(api, 's1', sessionWith(
+      '已写完 8.5，下面是补丁：\n\n<!-- block:blk-8-5 -->\n`，正文约 1150 字。要不要我把没有正文的章节批量退回 todo？',
+    ));
+    await screen.findByText('章节大纲');
+    const alert = await screen.findByTestId('patch-rejected');
+    expect(alert.textContent).toContain('补丁未写入');
+    expect(alert.textContent).toContain('blk-8-5');
+    expect(alert.textContent).toContain('8.5「能耗与环境管理」');
+    expect(alert.textContent).toContain('10-建设方案-业务模块.md');
+    expect(alert.textContent).toContain('12-建设方案-实施运维保障.md');
+    // 按钮不出现（点了也只会被拒），且没有任何正文写入。
+    expect(document.querySelector('.bw-apply-patch')).toBeNull();
+    expect(api.workspaceWrite.mock.calls.some((c: any[]) => String(c[0].path).includes('output/manuscript/'))).toBe(false);
+  });
+
+  it('归属正确的补丁照旧给按钮并写进本章文件', async () => {
+    const api = makeApi({
+      project: ownershipProject(),
+      files: { 'output/manuscript/12-建设方案-实施运维保障.md': '<!-- block:blk-8-14 -->\n## 8.14 实施计划\n\n旧正文。' },
+    });
+    (window as any).sparkii = api;
+    renderSurface(api, 's1', sessionWith('<!-- block:blk-8-14 -->\n## 8.14 实施计划\n\n新正文。'));
+    await screen.findByText('章节大纲');
+    expect(screen.queryByTestId('patch-rejected')).toBeNull();
+    const button = await screen.findByText('应用本轮章节补丁（块级合并）');
+    await act(async () => { fireEvent.click(button); });
+    await waitFor(() => {
+      const write = api.workspaceWrite.mock.calls.find((c: any[]) => c[0].path === 'output/manuscript/12-建设方案-实施运维保障.md');
+      expect(String(write?.[0].content)).toContain('新正文。');
+    });
+  });
+});

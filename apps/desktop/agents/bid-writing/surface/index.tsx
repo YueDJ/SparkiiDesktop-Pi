@@ -23,6 +23,7 @@ import {
 } from './project-store.js';
 import { buildExportChapters } from './export-sections.js';
 import { threeWayMerge } from './block-merge.js';
+import { checkPatchOwnership, patchRejectionMessage, patchTailOf } from './block-ownership.js';
 import { loadIndex as loadVersionIndex, restoreFile, restoreVersion, snapshot, type VersionMeta } from './version-store.js';
 import { describeSaveOutcome, SNAPSHOT_RETRY_HINT, type SnapshotAttempt } from './save-outcome.js';
 import { createSessionLoadGuard, runExclusiveSessionLoad } from './session-load.js';
@@ -2398,20 +2399,42 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   // Detect a block-scoped AI patch in the latest assistant turn.
   const aiPatch = useMemo(() => {
     for (let i = conversation.length - 1; i >= 0; i--) {
-      const t = conversation[i].text;
-      if (t.includes('<!-- block:')) {
-        const marker = t.indexOf('<!-- block:');
-        return t.slice(marker);
-      }
+      const patch = patchTailOf(conversation[i].text);
+      if (patch) return patch;
     }
     return '';
   }, [conversation]);
+
+  /** 补丁要落进哪一章：块归属校验的比对基准（文件 + 章名，只用于报错文案）。 */
+  const patchTarget = useMemo(() => {
+    const chapter = activeProject?.chapters.find((c) => c.id === activeChapter);
+    return {
+      file: String(chapter?.file ?? '').trim(),
+      chapterId: activeChapter,
+      title: String(chapter?.title ?? ''),
+    };
+  }, [activeProject, activeChapter]);
 
   // Apply the AI patch with a three-way merge against the latest version baseline.
   const applyAiPatch = useCallback(async () => {
     if (!sessionId || !activeProject || !activeChapter || !aiPatch) return;
     const ch = activeProject.chapters.find((c) => c.id === activeChapter);
     if (!ch?.file) return;
+    // P0：块 id 写着它属于哪一节，补丁**只能**落进那一节的正文文件。归属不符
+    // （或核不出来）则一块都不写盘，并把「哪块、属于哪章、当前是哪章」说清楚——
+    // 静默丢弃会让用户以为已经改好了，而对话总结被合进 8.14 正是这么进的 PDF。
+    const ownership = checkPatchOwnership(aiPatch, activeProject.chapters, {
+      file: ch.file,
+      chapterId: activeChapter,
+      title: ch.title,
+    });
+    if (ownership.rejected.length || ownership.unresolved.length) {
+      const message = patchRejectionMessage(ownership, { file: ch.file, chapterId: activeChapter, title: ch.title });
+      setStatus(message);
+      setStatusTone('error');
+      notify(message, 'error');
+      return;
+    }
     const current = await readChapter(sessionId, ch.file);
     const vIndex = await loadVersionIndex(sessionId);
     const baseVersion = vIndex.length ? vIndex[vIndex.length - 1].version : 0;
@@ -2447,18 +2470,28 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   // 复用平台 StandardChatSurface 的助手气泡渲染：Markdown + thinking + 流式
   // 状态由平台处理，这里只追加标书工作台的领域 UI（块级补丁应用按钮）。
   const renderAssistantMessage = useCallback(({ entry }: { entry: AssistantChatEntry; following: CustomSessionEntry[] }) => {
-    const hasPatch = entry.text.includes('<!-- block:');
+    const patch = patchTailOf(entry.text);
+    // 归属不符：按钮不出现（点了也只会被拒），改成一条红字说明——静默丢弃不行。
+    const ownership = patch && patchTarget.file
+      ? checkPatchOwnership(patch, activeProject?.chapters ?? [], patchTarget)
+      : null;
+    const blocked = Boolean(ownership && (ownership.rejected.length || ownership.unresolved.length));
     return (
       <ChatMessage role="assistant" text={entry.text} thinking={entry.thinking} streaming={entry.streaming}>
         <Markdown text={entry.text} />
-        {hasPatch && (
+        {patch && !blocked && (
           <button className="bw-btn bw-apply-patch" onClick={() => void applyAiPatch()}>
             应用本轮章节补丁（块级合并）
           </button>
         )}
+        {blocked && ownership && (
+          <div className="bw-patch-rejected" role="alert" data-testid="patch-rejected">
+            {patchRejectionMessage(ownership, patchTarget)}
+          </div>
+        )}
       </ChatMessage>
     );
-  }, [applyAiPatch]);
+  }, [applyAiPatch, activeProject, patchTarget]);
 
   // 引用来源 chips：归属于「本轮检索到的资料」，不再塞进 composer 工具栏（那里宽度只有 260px，
   // 一塞就把标题挤成竖排、把输入框撑成半屏高）。现在它是对话区上方一条可横向滚动的一行。

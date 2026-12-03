@@ -18,10 +18,13 @@
  *    文件在导出序列里的位置。
  *  - 正文为空（只有空行/块锚点）的文件跳过并进 warnings：不要导出一张只印着标题
  *    的空章。
+ *  - 正文健康检查（`manuscript-health.ts`）：聊天口气/工作区路径/交付说明清单
+ *    进了正文就进 warnings（章名 + 行号 + 片段），**不自动删**——正文是作者的稿子。
  *
  * 文件内的 `## 8.3.1 …` 小标题照旧由 docx 编译器按正文标题渲染；不在这里改写正文。
  */
 import type { Chapter } from './project-store.js';
+import { manuscriptHealthWarnings } from './manuscript-health.js';
 
 /** 交给 `compileDocx()` 的一章：标题 + 正文（+ 章号，图号用）。 */
 export interface ExportChapter {
@@ -147,5 +150,7 @@ export async function buildExportChapters(
     ? [`有 ${skipped.length} 个章节还没有正文，本次导出跳过：${skipped.slice(0, 6).join('、')}`
       + (skipped.length > 6 ? ' 等' : '')]
     : [];
+  // 正文健康检查：不阻断导出（稿子照出），但聊天话/工作区路径进了交件必须点名。
+  warnings.push(...manuscriptHealthWarnings(out.map(({ title, markdown }) => ({ title, markdown }))));
   return { chapters: out, imageRefs: [...imageRefs], warnings };
 }
