@@ -468,6 +468,8 @@ export interface SparkiiApi {
     title: string;
     chapters: Array<{ title: string; markdown: string; number?: number }>;
     images: string[];
+    /** 封面可用字段：只写 project.json 里已有的项（没有的来源印 pending: 占位）。 */
+    cover?: { projectCode?: string | null };
   }): Promise<CompileDocxResult>;
   getPermissionModeState(agentId: string, sessionId?: string | null): Promise<PermissionModeState>;
   setChatPermissionMode(

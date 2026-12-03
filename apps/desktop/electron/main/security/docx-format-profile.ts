@@ -38,6 +38,13 @@ export type FigureNumbering = '1-1' | '1.1' | '图1';
 export type CaptionPlacement = 'above' | 'below';
 
 /**
+ * 表格线型（《标书成品视觉规范》C1）：
+ *  - `grid`（默认）：全框 + 分级黑线，外框/表头下线 1pt、内部 0.5pt；
+ *  - `three-line`：三线表，顶/底 1.5pt、栏目线 0.75pt、无竖线（招标要求点名时切）。
+ */
+export type TableBorderStyle = 'grid' | 'three-line';
+
+/**
  * 题注段落的段前/段后间距，单位 twip（1pt = 20 twip）。
  *
  * 图题在图**下**、表题在表**上**，所以两侧的呼吸不对称：图题要紧贴图（before 小）、
@@ -81,6 +88,8 @@ export interface DocxFormatProfile {
   blockGap: number;
   /** 表格单元格字号，half-point。 */
   tableTextSizeHalfPt: number;
+  /** 表格线型：全框分级黑线（默认）或三线表。 */
+  tableBorderStyle: TableBorderStyle;
   headerSizeHalfPt: number;
   footerSizeHalfPt: number;
   figureNumbering: FigureNumbering;
@@ -112,6 +121,8 @@ export const DEFAULT_BID_PROFILE: DocxFormatProfile = {
   // 表格下沿与后续正文之间留 12pt，正文不顶着表格下框线开始。
   blockGap: 240,
   tableTextSizeHalfPt: 21,
+  // 评审席上的投标文件以全框线为主；三线表是学术惯例，由招标条款点名切换。
+  tableBorderStyle: 'grid',
   headerSizeHalfPt: 18,
   footerSizeHalfPt: 18,
   figureNumbering: '1-1',
@@ -306,6 +317,17 @@ function captionPlacementOf(
 }
 
 /**
+ * 表格线型：条款点名「三线表」→ three-line；点名「全框线」→ grid。
+ * 只在出现表格语境时认，避免「框架图的框线」这类句子把表格线型改走。
+ */
+function tableBorderStyleOf(text: string): TableBorderStyle | undefined {
+  if (!/(?:表格|表体|三线表|框线|表线)/.test(text)) return undefined;
+  if (/三线表|三线式/.test(text)) return 'three-line';
+  if (/(?:全框|全线|封闭框|网格(?:线|框))/.test(text)) return 'grid';
+  return undefined;
+}
+
+/**
  * 页码：`封面不计数` / `正文从第 1 页开始` → 封面不计；`封面计入页码` → 封面计入。
  * 返回 undefined = 这条没规定页码。
  */
@@ -402,6 +424,11 @@ export function resolveProfile(requirements: unknown): ResolvedDocxProfile {
     if (placement) {
       if (placement.figure) profile.captionPlacement.figure = placement.figure;
       if (placement.table) profile.captionPlacement.table = placement.table;
+      matched++;
+    }
+    const tableBorderStyle = tableBorderStyleOf(text);
+    if (tableBorderStyle) {
+      profile.tableBorderStyle = tableBorderStyle;
       matched++;
     }
     const pageNumbering = pageNumberingOf(text);

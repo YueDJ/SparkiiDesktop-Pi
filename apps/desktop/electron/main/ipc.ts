@@ -1039,6 +1039,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       title: string;
       chapters: Array<{ title: string; markdown: string; number?: number }>;
       images: string[];
+      cover?: { projectCode?: string | null };
     },
   ) => {
     const sessionId = String(req?.sessionId ?? '');
@@ -1091,7 +1092,13 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       }
     }
     const formatProfile = await resolveCompileProfile((path) => readWorkspaceText(sessionId, path));
-    const compiled = await compileDocx(prepared.chapters, images, String(req?.title ?? 'document'), formatProfile.profile);
+    const compiled = await compileDocx(
+      prepared.chapters,
+      images,
+      String(req?.title ?? 'document'),
+      formatProfile.profile,
+      { projectCode: req?.cover?.projectCode ?? null },
+    );
     if (!compiled.ok || !compiled.docx) {
       return { ok: false, code: 'COMPILE_FAILED', reason: compiled.error ?? 'compile failed' };
     }

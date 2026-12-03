@@ -88,6 +88,16 @@ describe('resolveProfile — 识别 kind:format', () => {
     expect(p.unresolved).toEqual([]);
   });
 
+  it('表格线型：默认全框，点名「三线表」才切换', () => {
+    expect(resolveProfile(undefined).tableBorderStyle).toBe('grid');
+    const three = resolveProfile({ items: [{ kind: 'format', text: '表格采用三线表' }] });
+    expect(three.tableBorderStyle).toBe('three-line');
+    expect(three.unresolved).toEqual([]);
+    // 不点名线型的句子不许把它改走。
+    const other = resolveProfile({ items: [{ kind: 'format', text: '表格居中排列' }] });
+    expect(other.tableBorderStyle).toBe('grid');
+  });
+
   it('编号「图1」与「页眉注明项目名称」都能识别', () => {
     const p = resolveProfile({
       items: [

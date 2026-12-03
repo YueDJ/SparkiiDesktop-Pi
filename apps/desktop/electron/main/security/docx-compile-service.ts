@@ -57,6 +57,15 @@ export interface CompileResult {
   warnings: string[];
 }
 
+/**
+ * 封面能用到的真实字段（《视觉规范》E1/H-2 的产品决定）：只写 `project.json` 里
+ * 已有的项，不新建公司档案。没有来源的要素一律印 `pending:` 占位，等人填。
+ */
+export interface CompileCover {
+  /** 招标编号/项目编号（project.json → projectCode）。 */
+  projectCode?: string | null;
+}
+
 export type CellAlign = 'left' | 'center' | 'right';
 
 /**
@@ -137,11 +146,35 @@ const TABLE_WIDTH_DXA = BODY_WIDTH_TWIP;
 export const TABLE_COLUMN_MIN_DXA = 720;
 
 /**
+ * 表格线宽（docx 的 border `size` = 1/8 pt）：1pt = 8、0.75pt = 6、0.5pt = 4、1.5pt = 12。
+ *
+ * 《视觉规范》C1 的产品决定：默认「全框 + 分级黑线」（外框 1pt / 表头下线 1pt / 内部 0.5pt，
+ * 全黑，不再用 808080）；招标条款点名「三线表」时切 three-line（顶底 1.5pt / 栏目线 0.75pt /
+ * 无竖线）。表头底纹只在 grid 下保留极浅一档 F7F7F7（三线表无底纹）。
+ */
+const GRID_BORDER = { outer: 8, header: 8, inner: 4 } as const;
+const THREE_LINE_BORDER = { outer: 12, header: 6 } as const;
+const TABLE_BORDER_COLOR = '000000';
+/** 表内与题注单倍行距（twip）：表格是矩阵不是段落，1.5 倍会让 3 行表高出约 40%。 */
+const SINGLE_LINE_TWIP = 240;
+
+/**
  * Figure display width, in logical px at 96dpi (docx's own image unit:
  * 1px = 9525 EMU). Same body width as the table frame: a figure wider than the
  * text box prints over the right margin.
  */
 const FIGURE_WIDTH_PX = BODY_WIDTH_PX;
+
+/**
+ * 图显示高度的上限（逻辑 px）：0.55 × 版心高 698pt = 384pt = 512px @96dpi。
+ *
+ * 《视觉规范》D6 写的是「≤384 px（≈0.55 版心高 = 288 pt）」——括号里的两个数对不上：
+ * 384px = 288pt，而 0.55 × 698pt = 384pt。按「图+图题必须同页」的本意取 0.55 版心高，
+ * 即 384pt = 512px。取 384px 会把现有 500px 高的图全部缩到 384/500 = 77%，
+ * 并推翻「显示宽 577px」这个已验收锚点（无必要地变小）。
+ * 超高的竖长图（1:2 以上）按高缩放、宽随之变小、居中。
+ */
+export const FIGURE_MAX_HEIGHT_PX = 512;
 
 /**
  * 按当前 profile 的版心算出的图宽上限（逻辑 px）：边距变窄时**不**放大图片
@@ -174,9 +207,16 @@ export function imageDisplaySize(
   dims: { w: number; h: number },
   /** 版心内可用的显示宽（逻辑 px）；缺省 = 默认版心 577px。 */
   maxWidthPx: number = FIGURE_WIDTH_PX,
+  /** 显示高上限（逻辑 px）；缺省 = 0.55 版心高（512px）。 */
+  maxHeightPx: number = FIGURE_MAX_HEIGHT_PX,
 ): { width: number; height: number } {
   const width = Math.max(1, Math.min(dims.w, maxWidthPx));
-  const height = Math.max(1, Math.round((dims.h * width) / dims.w));
+  let height = Math.max(1, Math.round((dims.h * width) / dims.w));
+  // 先按宽缩放，再限高（等比）：竖长图不能占满整页把图题挤到下一页。
+  if (height > maxHeightPx) {
+    height = maxHeightPx;
+    return { width: Math.max(1, Math.round((dims.w * height) / dims.h)), height };
+  }
   return { width, height };
 }
 
@@ -217,18 +257,55 @@ export function splitTableRow(line: string): string[] | null {
   return cells;
 }
 
-/** `|---|:---:|---:|` → per-column alignment; null when it is not a separator. */
-function parseSeparator(line: string, columns: number): CellAlign[] | null {
+/** `|---|:---:|---:|` → 逐列对齐；`null` = 该列没写 `:`（留给 `inferAlign()` 兜底）。 */
+function parseSeparator(line: string, columns: number): Array<CellAlign | null> | null {
   const cells = splitTableRow(line);
   if (!cells || cells.length !== columns) return null;
-  const align: CellAlign[] = [];
+  const align: Array<CellAlign | null> = [];
   for (const cell of cells) {
     if (!/^:?-{1,}:?$/.test(cell)) return null;
     const left = cell.startsWith(':');
     const right = cell.endsWith(':');
+    // 没写冒号的列不能当场定成 left：数字列要靠内容推断（《视觉规范》C4）。
+    if (!left && !right) {
+      align.push(null);
+      continue;
+    }
     align.push(left && right ? 'center' : right ? 'right' : 'left');
   }
   return align;
+}
+
+/**
+ * 数字形态：`419` / `5.76` / `±0.5` / `≤20%` / `1,200` / `2026-04-01` 都算。
+ * 至少含一个数字才算（`-`、`（）` 这种纯符号不算数字列）。
+ */
+const NUMERIC_CELL = /^[\d.,%±<>≤≥~／/（）()-]+$/;
+
+/**
+ * C4 对齐兜底：一列里 ≥80% 的非空单元格是数字形态 → 右对齐，否则左对齐。
+ * markdown 显式写了 `:---:` / `---:` 的列以显式为准（现状行为不变）。
+ *
+ * 为什么需要：数字左对齐时位数参差不齐，评审席上「419 / 66 / 264」比不出来。
+ */
+export function inferAlign(
+  header: string[],
+  rows: string[][],
+  explicit: Array<CellAlign | null>,
+): CellAlign[] {
+  const columns = Math.max(header.length, ...rows.map((row) => row.length));
+  return Array.from({ length: columns }, (_, col) => {
+    const given = explicit[col];
+    if (given) return given;
+    // 合并标记 `<` / `^` 不是数据（它们是网格结构），不参与 80% 分母：
+    // 否则「序号」列只要有两行被纵向合并就掉到 75%，整列改回左对齐。
+    const values = rows
+      .map((row) => (row[col] ?? '').trim())
+      .filter((value) => value !== '' && value !== '^' && value !== '<');
+    if (values.length === 0) return 'left';
+    const numeric = values.filter((value) => /\d/.test(value) && NUMERIC_CELL.test(value)).length;
+    return numeric / values.length >= 0.8 ? 'right' : 'left';
+  });
 }
 
 interface TableBlock {
@@ -250,8 +327,8 @@ interface TableBlock {
 export function parseTableBlock(lines: string[], start: number): TableBlock | null {
   const header = splitTableRow(lines[start] ?? '');
   if (!header || header.length < 2) return null;
-  const align = parseSeparator(lines[start + 1] ?? '', header.length);
-  if (!align) return null;
+  const separator = parseSeparator(lines[start + 1] ?? '', header.length);
+  if (!separator) return null;
   const rows: string[][] = [];
   let i = start + 2;
   for (; i < lines.length; i++) {
@@ -260,7 +337,7 @@ export function parseTableBlock(lines: string[], start: number): TableBlock | nu
     if (cells.length !== header.length) return null;
     rows.push(cells);
   }
-  return { header, align, rows, next: i };
+  return { header, align: inferAlign(header, rows, separator), rows, next: i };
 }
 
 /** Markdown subset → blocks. Section titles become level-1 headings. */
@@ -698,6 +775,8 @@ export async function compileDocx(
   title: string,
   /** 排版规格；默认值就是中文投标规格，招标文件有格式要求时传 `resolveProfile()` 的结果。 */
   profile: DocxFormatProfile = DEFAULT_BID_PROFILE,
+  /** 封面可用字段（招标编号…）；没有来源的封面要素印 `pending:` 占位。 */
+  cover: CompileCover = {},
 ): Promise<CompileResult> {
   try {
     const {
@@ -808,7 +887,8 @@ export async function compileDocx(
       opts: { keepNext?: boolean } = {},
     ) => new Paragraph({
       alignment: AlignmentType.CENTER,
-      spacing: captionSpacingOf(kind),
+      // C3：题注也吃单倍行距（以前只设了 before/after，继承了正文 1.5 倍）。
+      spacing: { ...captionSpacingOf(kind), line: SINGLE_LINE_TWIP, lineRule: 'auto' as const },
       keepNext: opts.keepNext || undefined,
       indent: { firstLineChars: 0, firstLine: 0 },
       children: bookmarkedRun(entry.bookmark, new TextRun({
@@ -831,48 +911,126 @@ export async function compileDocx(
         return line;
       });
       const widths = columnWidths(logicalRows[0] ?? [], logicalRows.slice(1), bodyWidthDxa);
+      // 线型只在 profile 里定一次（F12：一页里不许出现两种表格线型）。
+      const threeLine = profile.tableBorderStyle === 'three-line';
+      const borderSize = threeLine ? THREE_LINE_BORDER : GRID_BORDER;
+      const none = { style: BorderStyle.NONE, size: 0, color: TABLE_BORDER_COLOR };
+      const line = (size: number) => ({ style: BorderStyle.SINGLE, size, color: TABLE_BORDER_COLOR });
+      const tableBorders = threeLine
+        ? {
+          top: line(borderSize.outer),
+          bottom: line(borderSize.outer),
+          left: none,
+          right: none,
+          insideHorizontal: none,
+          insideVertical: none,
+        }
+        : {
+          top: line(borderSize.outer),
+          bottom: line(borderSize.outer),
+          left: line(borderSize.outer),
+          right: line(borderSize.outer),
+          insideHorizontal: line(GRID_BORDER.inner),
+          insideVertical: line(GRID_BORDER.inner),
+        };
       const rows = merged.rows.map((row, ri) => {
         let col = 0;
         const cells = row.map((cell) => {
           const span = Math.min(cell.colSpan, Math.max(1, widths.length - col));
           const width = widths.slice(col, col + span).reduce((a, b) => a + b, 0);
           const cellAlign = block.align[col] ?? 'left';
+          // C8：合并表头（跨列且在第一行）居中加粗 + 下框线，否则评审分不清
+          // 「一个跨 3 列的表头」和「后面 2 列空着」。
+          const mergedHeader = ri === 0 && span > 1;
           col += span;
           return new TableCell({
             width: { size: width, type: WidthType.DXA },
             columnSpan: span > 1 ? span : undefined,
             verticalMerge: cell.vMerge === 'none' ? undefined
               : cell.vMerge === 'restart' ? VerticalMergeType.RESTART : VerticalMergeType.CONTINUE,
-            shading: ri === 0 ? { fill: 'F2F2F2', type: ShadingType.CLEAR, color: 'auto' } : undefined,
+            // C2：grid 保留极浅一档底纹；三线表不加底纹（学术惯例）。
+            shading: !threeLine && ri === 0
+              ? { fill: 'F7F7F7', type: ShadingType.CLEAR, color: 'auto' }
+              : undefined,
+            // 表头下线：grid 1pt、三线表 0.75pt（表体内线在 table 级已去掉）。
+            borders: ri === 0 ? { bottom: line(borderSize.header) } : undefined,
             children: [new Paragraph({
-              alignment: alignOf(cellAlign),
+              alignment: mergedHeader ? AlignmentType.CENTER : alignOf(cellAlign),
+              // C3：表内单倍行距（五号字 1.5 倍 → 行盒 ≈21pt， 3 行表高约 +40%）。
+              spacing: { line: SINGLE_LINE_TWIP, lineRule: 'auto', before: 0, after: 0 },
               indent: { firstLineChars: 0, firstLine: 0 },
               children: inlineRuns(cell.text, { bold: ri === 0, size: profile.tableTextSizeHalfPt }),
             })],
           });
         });
-        return new TableRow({ tableHeader: ri === 0, children: cells });
+        // C5：一行不许被劈成两页（半行字挪到下一页是评审最容易看到的不专业）。
+        return new TableRow({ tableHeader: ri === 0, cantSplit: true, children: cells });
       });
+      const tableWidth = widths.reduce((a, b) => a + b, 0);
+      // C6：导出后自检（不阻断）。列宽算法本来就保证总和 = 版心，这里防的是以后
+      // 有人改了 columnWidths 或页边距却没同步。
+      if (tableWidth !== bodyWidthDxa) {
+        warnings.push(`表格列宽总和 ${tableWidth} twip ≠ 版心 ${bodyWidthDxa} twip，导出后可能压右页边距。`);
+      }
       return new Table({
         // 宽度写成 dxa（= 列宽之和，即 A4 正文宽）；不用百分比，避免 Word/WPS
         // 对 "100%" 这类写法扯皮。FIXED 布局让列宽说了算，不被自动布局改写。
-        width: { size: widths.reduce((a, b) => a + b, 0), type: WidthType.DXA },
+        width: { size: tableWidth, type: WidthType.DXA },
         layout: TableLayoutType.FIXED,
         columnWidths: widths,
-        borders: {
-          top: { style: BorderStyle.SINGLE, size: 4, color: '808080' },
-          bottom: { style: BorderStyle.SINGLE, size: 4, color: '808080' },
-          left: { style: BorderStyle.SINGLE, size: 4, color: '808080' },
-          right: { style: BorderStyle.SINGLE, size: 4, color: '808080' },
-          insideHorizontal: { style: BorderStyle.SINGLE, size: 4, color: '808080' },
-          insideVertical: { style: BorderStyle.SINGLE, size: 4, color: '808080' },
-        },
+        borders: tableBorders,
         rows,
       });
     };
 
+    // ── 封面（E1，本批只做有来源的要素）──────────────────────────────────
+    // 字体只用 2 种（黑体 + 宋体），不用色块/装饰线。真实数据只有项目名与
+    // projectCode；投标人/地址/联系人/日期/正副本**没有输入来源**，一律印
+    // `pending:` 占位（导出后人工在 Word 里搜索 pending: 逐项替换），不凭空编。
+    const pending = (label: string) => `pending:${label}`;
+    const coverSize = { title: 44, doc: 52, type: 44, meta: 32 };
+    const coverLine = (
+      text: string,
+      opts: {
+        font: DocxFormatProfile['font'];
+        size: number;
+        bold?: boolean;
+        before?: number;
+        after?: number;
+        align?: (typeof AlignmentType)[keyof typeof AlignmentType];
+      },
+    ) => new Paragraph({
+      alignment: opts.align ?? AlignmentType.CENTER,
+      spacing: {
+        before: opts.before ?? 0,
+        after: opts.after ?? 0,
+        line: SINGLE_LINE_TWIP,
+        lineRule: 'auto' as const,
+      },
+      indent: { firstLineChars: 0, firstLine: 0 },
+      children: [new TextRun({
+        text,
+        font: opts.font,
+        size: opts.size,
+        bold: opts.bold || undefined,
+        color: '000000',
+      })],
+    });
+    const projectCode = String(cover.projectCode ?? '').trim();
     const children: import('docx').FileChild[] = [
-      new Paragraph({ text: title, heading: HeadingLevel.TITLE, alignment: AlignmentType.CENTER }),
+      // 右上角：正本 / 副本（无来源 → 占位）。
+      coverLine(pending('正本或副本'), { font: profile.headingFont, size: coverSize.meta, align: AlignmentType.RIGHT }),
+      // 上 1/4：项目名称（全称）。
+      coverLine(title, { font: profile.headingFont, size: coverSize.title, before: 1920 }),
+      // 中部：投标文件 + 文件类型。
+      coverLine('投标文件', { font: profile.headingFont, size: coverSize.doc, before: 960 }),
+      coverLine(pending('文件类型（技术标 / 商务标）'), { font: profile.headingFont, size: coverSize.type, before: 240 }),
+      // 下 1/3：招标编号（有 projectCode 就印，没有就占位）。
+      coverLine(`招标编号：${projectCode || pending('招标编号')}`, { font: profile.font, size: coverSize.meta, before: 2400 }),
+      // 下 1/4：投标人名称（盖章位）。
+      coverLine(`投标人：${pending('投标人全称（盖章）')}`, { font: profile.font, size: coverSize.meta, before: 600 }),
+      // 最下：成文日期（中文数字写法：二〇二五年十二月）。
+      coverLine(pending('投标日期（例：二〇二五年十二月）'), { font: profile.font, size: coverSize.meta, before: 1200 }),
     ];
 
     // ── 目录（与图目录同构：标题行 + TAB 点线 + PAGEREF 页码）──────────
@@ -961,7 +1119,12 @@ export async function compileDocx(
           const runs = inlineRuns(text);
           children.push(new Paragraph({
             heading: level,
-            pageBreakBefore: breakBefore || undefined,
+            // B3：一级标题另起页（标书按章翻），二级及以下不另起页。
+            pageBreakBefore: breakBefore || block.level === 1 || undefined,
+            // B3：标题不许落在页底最后一行（keepNext）+ 显式 widowControl
+            // （不依赖 Word/WPS 各自不同的默认值）。
+            keepNext: true,
+            widowControl: true,
             children: name
               ? [new BookmarkStart(name, linkId), ...runs, new BookmarkEnd(linkId)] as unknown as import('docx').ParagraphChild[]
               : runs,
@@ -991,6 +1154,8 @@ export async function compileDocx(
           children.push(new Paragraph({
             alignment: AlignmentType.CENTER,
             indent: { firstLineChars: 0, firstLine: 0 },
+            // D5：图前留白 12pt（以前没有 before，图紧贴正文末行）。
+            spacing: { before: 240, after: 0 },
             pageBreakBefore: breakBefore || undefined,
             keepNext: caption && !captionAbove ? true : undefined,
             children: [new ImageRun({
@@ -1082,9 +1247,31 @@ export async function compileDocx(
     const coverFooter = new Footer({ children: [new Paragraph({ children: [] })] });
 
     // ── 样式：中文投标默认规格（字体三元组 + 小四 + 1.5 倍行距 + 首行缩进 2 字）──
-    const headingStyle = (size: number) => ({
-      run: { font: profile.headingFont, size, bold: false, color: '000000' },
-      paragraph: { spacing: { before: 240, after: 240 }, indent: { firstLineChars: 0, firstLine: 0 } },
+    // B4：标题段间距梯度（上松下紧）——段前 > 段后，标题才「属于」下面的正文。
+    // 硬编码在 compile 层，不进 profile：招标文件只规定字号字体，不规定段间距。
+    const HEADING_SPACING = {
+      h1: { before: 480, after: 240 },
+      h2: { before: 240, after: 120 },
+      h3: { before: 120, after: 60 },
+      h4: { before: 60, after: 0 },
+    } as const;
+    const headingStyle = (
+      size: number,
+      spacing: { before: number; after: number },
+      opts: { font?: DocxFormatProfile['font']; bold?: boolean } = {},
+    ) => ({
+      run: {
+        font: opts.font ?? profile.headingFont,
+        size,
+        bold: opts.bold ?? false,
+        color: '000000',
+      },
+      paragraph: {
+        spacing,
+        keepNext: true,
+        widowControl: true,
+        indent: { firstLineChars: 0, firstLine: 0 },
+      },
     });
 
     const doc = new Document({
@@ -1105,10 +1292,14 @@ export async function compileDocx(
               indent: { firstLineChars: 0, firstLine: 0 },
             },
           },
-          heading1: headingStyle(profile.headingSizesHalfPt.h1),
-          heading2: headingStyle(profile.headingSizesHalfPt.h2),
-          heading3: headingStyle(profile.headingSizesHalfPt.h3),
-          heading4: headingStyle(profile.headingSizesHalfPt.h3),
+          heading1: headingStyle(profile.headingSizesHalfPt.h1, HEADING_SPACING.h1),
+          heading2: headingStyle(profile.headingSizesHalfPt.h2, HEADING_SPACING.h2),
+          heading3: headingStyle(profile.headingSizesHalfPt.h3, HEADING_SPACING.h3),
+          // B2：四级标题必须与三级「看起来不一样」——宋体加粗小四（黑体常规留给 1–3 级）。
+          heading4: headingStyle(profile.headingSizesHalfPt.h3, HEADING_SPACING.h4, {
+            font: profile.font,
+            bold: true,
+          }),
         },
       },
       numbering: {

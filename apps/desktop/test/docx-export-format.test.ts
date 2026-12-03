@@ -98,6 +98,14 @@ describe('图片显示宽度', () => {
     expect(imageDisplaySize({ w: 400, h: 200 })).toEqual({ width: 400, height: 200 });
   });
 
+  it('竖长图限高（D6）：0.55 版心高 = 512 px，等比缩宽（不再占满整页）', () => {
+    // 1:2 的竖长图：按宽缩放会得到 1154px 高（整页）。
+    const tall = imageDisplaySize({ w: 1000, h: 2000 });
+    expect(tall).toEqual({ width: 256, height: 512 });
+    // 现有 577×502 的图不受影响（< 512），显示宽 577 锚点不被打扰。
+    expect(imageDisplaySize({ w: 1803, h: 1573 })).toEqual({ width: 577, height: 503 });
+  });
+
   it('writes that width into the docx image extent', async () => {
     const r = await compileDocx(
       [{ title: '技术方案', markdown: '![](figures/arch.png)' }],
@@ -108,6 +116,21 @@ describe('图片显示宽度', () => {
     const xml = zipText(r.docx!, 'word/document.xml');
     // 577 * 9525 = 5495925 EMU wide, 503 * 9525 = 4791075 EMU high.
     expect(xml).toContain('<wp:extent cx="5495925" cy="4791075"');
+  });
+
+  it('图段落前留 12pt（D5）：图不再紧贴正文末行', async () => {
+    const r = await compileDocx(
+      [{ title: '技术方案', markdown: '正文一句。\n\n![](figures/arch.png)' }],
+      [{ ref: 'figures/arch.png', data: png(1803, 1573) }],
+      '智慧园区投标文件',
+    );
+    expect(r.ok).toBe(true);
+    const xml = zipText(r.docx!, 'word/document.xml');
+    const imageParagraph = [...xml.matchAll(/<w:p>[\s\S]*?<\/w:p>/g)]
+      .map((m) => m[0])
+      .find((p) => p.includes('<w:drawing>'));
+    expect(imageParagraph).toBeTruthy();
+    expect(imageParagraph!).toContain('<w:spacing w:after="0" w:before="240"');
   });
 });
 

@@ -2282,6 +2282,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         title: p.name,
         chapters: built.chapters,
         images: built.imageRefs,
+        cover: { projectCode: p.projectCode },
       });
       if (!r.ok) {
         const reason = (r as { reason?: string }).reason ?? '文档转换失败';
@@ -2508,6 +2509,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       title: activeProject.name,
       chapters: built.chapters,
       images: built.imageRefs,
+      cover: { projectCode: activeProject.projectCode },
     });
     if (!r.ok) {
       const reason = (r as { reason?: string }).reason ?? '文档转换失败';
