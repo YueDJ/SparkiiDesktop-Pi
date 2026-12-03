@@ -38,9 +38,9 @@ describe('bid-writing profile — real platform loader', () => {
     expect(bidWritingAgentTools).toEqual(p.agent.tools);
     expect(p.agent.tools).toContain('document.read');
 
-    // agent/skills/** — all five skills present with frontmatter descriptions
+    // agent/skills/** — 排版纪律（typography）与五个写作技能都在，且带 frontmatter description
     expect(p.agent.skills.map((s) => s.name).sort()).toEqual([
-      'chapter_draft', 'diagram', 'outline', 'requirement_check', 'requirements_extract',
+      'chapter_draft', 'diagram', 'outline', 'requirement_check', 'requirements_extract', 'typography',
     ]);
     expect(p.agent.skills.every((s) => Boolean(s.description))).toBe(true);
 
