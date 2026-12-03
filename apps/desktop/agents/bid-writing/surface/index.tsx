@@ -669,7 +669,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       : projectSessions;
   }, [projectSessions, convQuery, projectNameOf, activeProject?.name]);
   const [editingFigure, setEditingFigure] = useState<{ name: string; source: string } | null>(null);
-  // 老项目图表批量重渲（图本来就是旧口径 640px 宽 → 现在按 1831px 重出）。
+  // 老项目图表批量重渲（图本来就是旧口径 640px 宽 → 现在按 1806px 重出）。
   const [figureBatchBusy, setFigureBatchBusy] = useState(false);
   const [figureBatchReport, setFigureBatchReport] = useState<FigureBatchResult | null>(null);
   // 版本回看面板：历史版本列表 + 预览 + 恢复（数据早就在 output/versions/，缺的是界面）。
@@ -3153,7 +3153,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
               className="bw-btn"
               data-testid="figures-rerender"
               disabled={figureBatchBusy}
-              title="把已有图表按 300ppi（1831px 宽）重出一遍；正文引用、图序不变，人工换过的图不覆盖"
+              title="把已有图表按 300ppi（1806px 宽）重出一遍；正文引用、图序不变，人工换过的图不覆盖"
               onClick={() => void rerenderFigures()}
             >{figureBatchBusy ? '重渲中…' : '重渲图表（300ppi）'}</button>
             {status && <span className={`bw-status bw-status-${statusTone}`}>{status}</span>}

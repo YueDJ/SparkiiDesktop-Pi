@@ -1,0 +1,319 @@
+/**
+ * 中文投标文件默认排版规格 + 招标要求的格式映射（P1a）。
+ *
+ * 默认值来自两次真机 spike（WPS 12 导 PDF + 解压 docx 读 XML + Word 16 读字体）：
+ * A4 纵向、上下 2.54cm / 左 3.17cm（留装订线）、正文宋体小四 1.5 倍行距首行缩进 2 字符、
+ * 一级黑体三号 / 二级四号 / 三级小四、图题表题宋体五号、页眉项目名 9pt 加下框线、
+ * 页脚「第 X 页 / 共 Y 页」9pt。见 docs/superpowers/reports/2026-12-03-bid-docx-layout-spike.md。
+ *
+ * `resolveProfile()` 只消费 `input/requirements.json` 里 `kind:'format'` 的条目，把能
+ * 识别的字体/字号/行距/页边距/编号形式/页眉文字映射进 profile；**识别不了的原样忽略并
+ * 记进 `unresolved`，绝不猜**（招标文件的格式条款优先于我们的默认值，但读不懂的条款
+ * 不能变成「看起来满足」）。
+ */
+import { TWIP_PER_CM } from '../../../shared/docx-metrics.js';
+
+/** docx 的字体三元组：只写 ascii 中文会掉默认拉丁字体，只写 eastAsia 数字英文会变宋体西文。 */
+export interface DocxFontTriple {
+  ascii: string;
+  eastAsia: string;
+  hAnsi: string;
+}
+
+/** 页边距，单位 twip（1cm = 566.929 twip）。 */
+export interface DocxPageMargins {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+  header: number;
+  footer: number;
+  gutter: number;
+}
+
+/** 图/表编号形式：`1-1`（章-序）、`1.1`（章.序）、`图1`（连续编号）。 */
+export type FigureNumbering = '1-1' | '1.1' | '图1';
+
+export interface DocxFormatProfile {
+  /** 正文西文/中文/复杂文种字体。 */
+  font: DocxFontTriple;
+  /** 标题字体（默认黑体；招标文件规定标题字体时改这里）。 */
+  headingFont: DocxFontTriple;
+  /** 正文字号，half-point（小四 12pt → 24）。 */
+  bodySizeHalfPt: number;
+  /** 行距：1.5 倍 = line 360 + lineRule auto；固定 22 磅 = 440 + exact。 */
+  line: number;
+  lineRule: 'auto' | 'exact' | 'atLeast';
+  /** 首行缩进，1/100 字符（200 = 2 字符）。 */
+  firstLineChars: number;
+  page: { width: number; height: number; orientation: 'portrait' | 'landscape' };
+  margins: DocxPageMargins;
+  /** 一/二/三级标题字号，half-point。 */
+  headingSizesHalfPt: { h1: number; h2: number; h3: number };
+  titleSizeHalfPt: number;
+  /** 图题/表题字号，half-point（五号 10.5pt → 21）。 */
+  captionSizeHalfPt: number;
+  /** 表格单元格字号，half-point。 */
+  tableTextSizeHalfPt: number;
+  headerSizeHalfPt: number;
+  footerSizeHalfPt: number;
+  figureNumbering: FigureNumbering;
+  /** 页眉文字；缺省 = 项目名（导出时的文档标题）。 */
+  headerText?: string;
+}
+
+/** 默认中文投标规格 —— 与 spike 样张逐项一致。 */
+export const DEFAULT_BID_PROFILE: DocxFormatProfile = {
+  font: { ascii: 'Times New Roman', eastAsia: '宋体', hAnsi: 'Times New Roman' },
+  headingFont: { ascii: 'Times New Roman', eastAsia: '黑体', hAnsi: 'Times New Roman' },
+  bodySizeHalfPt: 24,
+  line: 360,
+  lineRule: 'auto',
+  firstLineChars: 200,
+  // A4 纵向 11906 × 16838 twip。
+  page: { width: 11906, height: 16838, orientation: 'portrait' },
+  // Word 中文版「普通」页边距 + 左装订线：版心 8669 twip = 15.29cm。
+  margins: { top: 1440, right: 1440, bottom: 1440, left: 1797, header: 851, footer: 992, gutter: 0 },
+  headingSizesHalfPt: { h1: 32, h2: 28, h3: 24 },
+  titleSizeHalfPt: 44,
+  captionSizeHalfPt: 21,
+  tableTextSizeHalfPt: 21,
+  headerSizeHalfPt: 18,
+  footerSizeHalfPt: 18,
+  figureNumbering: '1-1',
+};
+
+export type ResolvedDocxProfile = DocxFormatProfile & {
+  /** 有 `kind:'format'` 但一条规则都没识别出来的条目正文（原样，供人工核对）。 */
+  unresolved: string[];
+};
+
+interface FormatRequirement {
+  text: string;
+}
+
+/** 接受 RequirementsFile / 原始 JSON 对象 / items 数组 / 原始 JSON 文本。 */
+function formatRequirements(requirements: unknown): FormatRequirement[] {
+  let root: unknown = requirements;
+  if (typeof root === 'string') {
+    try {
+      root = JSON.parse(root);
+    } catch {
+      return [];
+    }
+  }
+  if (!root || typeof root !== 'object') return [];
+  const items = Array.isArray(root)
+    ? root
+    : Array.isArray((root as { items?: unknown }).items)
+      ? (root as { items: unknown[] }).items
+      : [];
+  const out: FormatRequirement[] = [];
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Record<string, unknown>;
+    const kind = String(item.kind ?? '').toLowerCase();
+    const isFormat = kind === 'format' || kind.includes('format') || kind.includes('格式');
+    if (!isFormat) continue;
+    const text = String(item.text ?? item.requirement ?? '').trim();
+    if (text) out.push({ text });
+  }
+  return out;
+}
+
+const FONT_NAMES: Array<[RegExp, string]> = [
+  [/仿宋(?:_GB2312)?/i, '仿宋'],
+  [/楷体(?:_GB2312)?/i, '楷体'],
+  [/黑体/i, '黑体'],
+  [/宋体/i, '宋体'],
+];
+
+/** 中文号数 / 磅值 → half-point。查找顺序：先具体号数，再磅值。 */
+const SIZE_LABELS: Array<[RegExp, number]> = [
+  [/小四/, 24],
+  [/四号/, 28],
+  [/小三/, 30],
+  [/三号/, 32],
+  [/小二/, 36],
+  [/二号/, 44],
+  [/小五/, 18],
+  [/五号/, 21],
+  [/(?:10\.5)\s*(?:磅|pt)/i, 21],
+  [/(?:11)\s*(?:磅|pt)/i, 22],
+  [/(?:12)\s*(?:磅|pt)/i, 24],
+  [/(?:14)\s*(?:磅|pt)/i, 28],
+  [/(?:16)\s*(?:磅|pt)/i, 32],
+];
+
+function sizeOf(text: string): number | undefined {
+  for (const [pattern, halfPt] of SIZE_LABELS) if (pattern.test(text)) return halfPt;
+  return undefined;
+}
+
+/** 「正文/字号/字体」语境下的正文字号；图题表题页眉页脚的单条要求不改正文。 */
+function bodySizeOf(text: string): number | undefined {
+  if (/(?:图题|表题|图注|表注|页眉|页脚)/.test(text) && !/正文/.test(text)) return undefined;
+  if (!/(?:正文|全文|字号|字体|文字)/.test(text)) return undefined;
+  return sizeOf(text);
+}
+
+function fontNameOf(text: string): string | undefined {
+  for (const [pattern, name] of FONT_NAMES) if (pattern.test(text)) return name;
+  return undefined;
+}
+
+/** 「正文/全文」体例下的字体；只规定标题/图题/页眉的条目不 hack 正文。 */
+function bodyFontOf(text: string): string | undefined {
+  if (!/(?:正文|全文|所有文字|字体|字型)/.test(text)) return undefined;
+  const scoped = /标题|图题|表题|图注|表注|页眉|页脚/.test(text);
+  if (scoped && !/(?:正文|全文|所有文字)/.test(text)) return undefined;
+  return fontNameOf(text);
+}
+
+function headingFontOf(text: string): string | undefined {
+  if (!/标题/.test(text)) return undefined;
+  if (/(?:图题|表题|图注|表注|图表标题|页眉|页脚)/.test(text) && !/(?:正文|全文)/.test(text)) return undefined;
+  return fontNameOf(text);
+}
+
+/** 1.5 倍 / 1.25 倍 / 单倍 / 固定 22 磅。 */
+function lineSpacingOf(text: string): { line: number; lineRule: 'auto' | 'exact' } | undefined {
+  if (!/(?:行距|行间距)/.test(text)) return undefined;
+  const multiple = /(\d+(?:\.\d+)?)\s*倍/.exec(text);
+  if (multiple) return { line: Math.round(Number(multiple[1]) * 240), lineRule: 'auto' };
+  if (/单倍/.test(text)) return { line: 240, lineRule: 'auto' };
+  const fixed = /固定值?\s*(\d+(?:\.\d+)?)\s*(?:磅|pt)/i.exec(text);
+  if (fixed) return { line: Math.round(Number(fixed[1]) * 20), lineRule: 'exact' };
+  return undefined;
+}
+
+function toTwip(value: string, unit: string): number | undefined {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return undefined;
+  const u = unit.toLowerCase();
+  if (u === 'cm' || u === '厘米') return Math.round(n * TWIP_PER_CM);
+  if (u === 'mm' || u === '毫米') return Math.round((n * TWIP_PER_CM) / 10);
+  if (u === 'inch' || u === 'in' || u === '英寸') return Math.round(n * 1440);
+  return undefined;
+}
+
+type MarginKey = 'top' | 'right' | 'bottom' | 'left';
+
+/** 页边距 / 装订线；返回识别到的字段数（0 = 没识别）。 */
+function applyMargins(profile: DocxFormatProfile, text: string): number {
+  if (!/(?:边距|装订线|gutter)/i.test(text)) return 0;
+  let applied = 0;
+  const pattern = /(上下|左右|上|下|左|右)(?:边距)?\s*[:：为]?\s*(\d+(?:\.\d+)?)\s*(cm|厘米|mm|毫米|inch|in|英寸)/gi;
+  for (let m = pattern.exec(text); m; m = pattern.exec(text)) {
+    const twip = toTwip(m[2], m[3]);
+    if (twip === undefined) continue;
+    const key = m[1];
+    if (key === '上下') {
+      profile.margins.top = twip;
+      profile.margins.bottom = twip;
+    } else if (key === '左右') {
+      profile.margins.left = twip;
+      profile.margins.right = twip;
+    } else {
+      const typed: Record<string, MarginKey> = { 上: 'top', 下: 'bottom', 左: 'left', 右: 'right' };
+      profile.margins[typed[key]] = twip;
+    }
+    applied++;
+  }
+  const gutter = /(?:装订线|gutter)[^0-9]{0,8}(\d+(?:\.\d+)?)\s*(cm|厘米|mm|毫米|inch|in|英寸)/i.exec(text);
+  if (gutter) {
+    const twip = toTwip(gutter[1], gutter[2]);
+    if (twip !== undefined) {
+      profile.margins.gutter = twip;
+      applied++;
+    }
+  }
+  return applied;
+}
+
+function figureNumberingOf(text: string): FigureNumbering | undefined {
+  if (!/(?:编号|图号|表号|序号)/.test(text)) return undefined;
+  if (/1\s*[-－]\s*1/.test(text)) return '1-1';
+  if (/1\.1/.test(text)) return '1.1';
+  if (/(?:^|[^\d])图\s*1(?![\d\-－.])/.test(text)) return '图1';
+  return undefined;
+}
+
+/**
+ * 页眉文字：返回 undefined = 识别为「用项目名」（导出时的文档标题）；null = 没识别。
+ */
+function headerTextOf(text: string): string | undefined | null {
+  const m = /页眉[^。；;]{0,10}?(?:[:：为是]\s*)?[「“"']?([^，。；;」”"'\n]{2,40})/.exec(text);
+  if (!m) return null;
+  const value = m[1].trim();
+  if (!value) return null;
+  // 「页眉注明项目名称」这类条款没有给出字面文字，交给导出时的项目名。
+  if (/项目名|项目名称|工程名称|招标项目|文件名称|标书名称/.test(value)) return undefined;
+  return value;
+}
+
+/**
+ * 算出导出用的 profile：默认中文投标规格 + `kind:'format'` 条目里能识别的覆盖项。
+ * 识别不出来的条目进 `unresolved`（不改 profile，不猜）。
+ */
+export function resolveProfile(requirements: unknown): ResolvedDocxProfile {
+  const profile: DocxFormatProfile = {
+    ...DEFAULT_BID_PROFILE,
+    font: { ...DEFAULT_BID_PROFILE.font },
+    headingFont: { ...DEFAULT_BID_PROFILE.headingFont },
+    page: { ...DEFAULT_BID_PROFILE.page },
+    margins: { ...DEFAULT_BID_PROFILE.margins },
+    headingSizesHalfPt: { ...DEFAULT_BID_PROFILE.headingSizesHalfPt },
+  };
+  const unresolved: string[] = [];
+  for (const requirement of formatRequirements(requirements)) {
+    const text = requirement.text;
+    let matched = 0;
+
+    const bodySize = bodySizeOf(text);
+    if (bodySize !== undefined) {
+      profile.bodySizeHalfPt = bodySize;
+      matched++;
+    }
+    const bodyFont = bodyFontOf(text);
+    if (bodyFont) {
+      profile.font.eastAsia = bodyFont;
+      // 「全文/所有文字」也管标题；只写「正文」的条款不动标题字体。
+      if (/(?:全文|所有文字)/.test(text)) profile.headingFont.eastAsia = bodyFont;
+      matched++;
+    }
+    const headingFont = headingFontOf(text);
+    if (headingFont) {
+      profile.headingFont.eastAsia = headingFont;
+      matched++;
+    }
+    const spacing = lineSpacingOf(text);
+    if (spacing) {
+      profile.line = spacing.line;
+      profile.lineRule = spacing.lineRule;
+      matched++;
+    }
+    const margins = applyMargins(profile, text);
+    if (margins > 0) matched += margins;
+    if (/(?:图题|表题|图注|表注|图表?标题)/.test(text)) {
+      const captionSize = sizeOf(text);
+      if (captionSize !== undefined) {
+        profile.captionSizeHalfPt = captionSize;
+        matched++;
+      }
+    }
+    const numbering = figureNumberingOf(text);
+    if (numbering) {
+      profile.figureNumbering = numbering;
+      matched++;
+    }
+    const headerText = headerTextOf(text);
+    if (headerText !== null) {
+      if (headerText !== undefined) profile.headerText = headerText;
+      matched++;
+    }
+
+    if (matched === 0) unresolved.push(text);
+  }
+  return { ...profile, unresolved };
+}

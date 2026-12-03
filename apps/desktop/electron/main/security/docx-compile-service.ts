@@ -15,7 +15,8 @@
  *    else falls back to plain paragraphs, so a half-written table never loses
  *    text.
  */
-import { FIGURE_BODY_WIDTH_PX } from '../../../shared/figure-print.js';
+import { BODY_WIDTH_PX, BODY_WIDTH_TWIP } from '../../../shared/docx-metrics.js';
+import { DEFAULT_BID_PROFILE, type DocxFormatProfile } from './docx-format-profile.js';
 
 export interface CompileImage {
   /** Reference as written in Markdown, e.g. figures/arch-3-2.png */
@@ -42,6 +43,8 @@ export type ManuscriptBlock =
   | { kind: 'heading'; level: 1 | 2 | 3 | 4; text: string }
   | { kind: 'paragraph'; text: string }
   | { kind: 'bullet'; text: string }
+  | { kind: 'ordered'; text: string }
+  | { kind: 'quote'; text: string }
   | { kind: 'image'; alt: string; ref: string }
   | { kind: 'table'; header: string[]; align: CellAlign[]; rows: string[][] };
 
@@ -52,21 +55,18 @@ export interface TocEntry {
 
 const TOC_TITLE = '目录';
 /**
- * Table frame width in twips. The A4 text box is 11906 - 2 * 1440 = 9026 twips
- * (15.92cm with docx's default 1in margins); the table is drawn 26 twips
- * (0.05cm) narrower so a bordered table never lands on the page margin. Do not
- * "fix" it to 9026 — the gap is deliberate.
+ * Table frame width in twips — the body width (A4 11906 − left 1797 − right 1440 = 8669),
+ * not a number of its own. A bordered table that is wider lands on the right page
+ * margin; the old 9000 was 331 twip (0.58cm) past it.
  */
-const TABLE_WIDTH_DXA = 9000;
+const TABLE_WIDTH_DXA = BODY_WIDTH_TWIP;
 
 /**
  * Figure display width, in logical px at 96dpi (docx's own image unit:
- * 1px = 9525 EMU). It is a touch narrower than the 9000-twip table frame
- * (15.88cm) on purpose: 15.5cm is the width the delivery sample was measured
- * at, it keeps a clear gap to the margin, and a figure a hair small beats one
- * 0.9cm over the edge.
+ * 1px = 9525 EMU). Same body width as the table frame: a figure wider than the
+ * text box prints over the right margin.
  */
-const FIGURE_WIDTH_PX = FIGURE_BODY_WIDTH_PX;
+const FIGURE_WIDTH_PX = BODY_WIDTH_PX;
 
 /** Resolve the width for an embedded image from its pixel dimensions if available. */
 function imageSize(data: Buffer): { w: number; h: number } | null {
@@ -82,10 +82,10 @@ function imageSize(data: Buffer): { w: number; h: number } | null {
 /**
  * Display box for a figure, in logical px at 96dpi.
  *
- * Raster pixels are NOT display pixels: a 640px figure and a 1831px figure both
- * print at the same 15.5cm, only sharper. So a figure wider than the body width
- * is scaled *down* to fill it exactly, and a figure narrower than the body width
- * keeps its own pixel size — upscaling would only make it blurrier.
+ * Raster pixels are NOT display pixels: a 640px figure and a 1806px figure both
+ * print at the same body width, only sharper. So a figure wider than the body
+ * width is scaled *down* to fill it exactly, and a figure narrower than the body
+ * width keeps its own pixel size — upscaling would only make it blurrier.
  */
 export function imageDisplaySize(dims: { w: number; h: number }): { width: number; height: number } {
   const width = Math.max(1, Math.min(dims.w, FIGURE_WIDTH_PX));
@@ -223,6 +223,19 @@ export function parseManuscript(sections: CompileSection[]): ManuscriptBlock[] {
         blocks.push({ kind: 'bullet', text: bullet[1] });
         continue;
       }
+      // Ordered list: 1. / 1) — rendered as a real Word numbered list, the
+      // ordinal must not survive as literal text.
+      const ordered = /^\d{1,2}[.)]\s+(.*)$/.exec(line);
+      if (ordered) {
+        blocks.push({ kind: 'ordered', text: ordered[1] });
+        continue;
+      }
+      // Block quote: `> text` — left border + indent, the `>` is markup only.
+      const quote = /^>\s?(.*)$/.exec(line);
+      if (quote && quote[1].trim()) {
+        blocks.push({ kind: 'quote', text: quote[1] });
+        continue;
+      }
       blocks.push({ kind: 'paragraph', text: line });
     }
   }
@@ -253,9 +266,13 @@ export function tocEntries(blocks: ManuscriptBlock[]): TocEntry[] {
   return entries;
 }
 
-/** Strip **bold** / `code` markers — used for width measuring. */
+/** Strip **bold** / *italic* / `code` / [text](url) markers — used for width measuring. */
 function stripInline(text: string): string {
-  return text.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1');
+  return text
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1');
 }
 
 /** East-Asian characters occupy roughly two Latin character widths. */
@@ -268,15 +285,19 @@ function displayWidth(text: string): number {
 }
 
 /** Proportional column widths (twips) from the longest cell in each column. */
-export function columnWidths(header: string[], rows: string[][]): number[] {
+export function columnWidths(
+  header: string[],
+  rows: string[][],
+  total: number = TABLE_WIDTH_DXA,
+): number[] {
   const weights = header.map((cell, ci) => {
     const longest = Math.max(displayWidth(cell), ...rows.map((r) => displayWidth(r[ci] ?? '')));
     return Math.min(48, Math.max(4, longest));
   });
-  const total = weights.reduce((a, b) => a + b, 0) || 1;
-  const widths = weights.map((w) => Math.max(720, Math.round((TABLE_WIDTH_DXA * w) / total)));
+  const weightSum = weights.reduce((a, b) => a + b, 0) || 1;
+  const widths = weights.map((w) => Math.max(720, Math.round((total * w) / weightSum)));
   // Correct rounding drift so the table still spans the body width.
-  const drift = TABLE_WIDTH_DXA - widths.reduce((a, b) => a + b, 0);
+  const drift = total - widths.reduce((a, b) => a + b, 0);
   widths[widths.length - 1] += drift;
   return widths;
 }
@@ -289,29 +310,65 @@ export async function compileDocx(
   sections: CompileSection[],
   images: CompileImage[],
   title: string,
+  /** 排版规格；默认值就是中文投标规格，招标文件有格式要求时传 `resolveProfile()` 的结果。 */
+  profile: DocxFormatProfile = DEFAULT_BID_PROFILE,
 ): Promise<CompileResult> {
   try {
     const {
       Document, Packer, Paragraph, HeadingLevel, ImageRun, TextRun, AlignmentType,
-      Table, TableRow, TableCell, WidthType, BorderStyle, Footer, PageNumber, ShadingType,
-      TableLayoutType,
+      Table, TableRow, TableCell, WidthType, BorderStyle, Footer, Header, PageNumber, ShadingType,
+      TableLayoutType, ExternalHyperlink, LevelFormat,
     } = await import('docx');
     const byRef = new Map(images.map((i) => [i.ref.replace(/\\/g, '/'), i.data]));
     const blocks = parseManuscript(sections);
     const toc = tocEntries(blocks);
+    // 每个连续的有序列表单独编号：两个列表之间隔着正文时，第二个从 1 重新开始。
+    const orderedListOf = new Map<number, number>();
+    let listCount = 0;
+    for (const [index, block] of blocks.entries()) {
+      if (block.kind !== 'ordered') continue;
+      const previous = blocks[index - 1];
+      if (!previous || previous.kind !== 'ordered') listCount++;
+      orderedListOf.set(index, listCount);
+    }
+    // 首行缩进：Word 认 firstLineChars（字符单位），WPS 只认 firstLine（twip）——两个都写：
+    // 200 = 2 字符 × 12pt × 20 twip/pt = 480 twip。
+    const firstLineTwip = Math.round((profile.firstLineChars / 100) * (profile.bodySizeHalfPt / 2) * 20);
+    // WPS 12 不继承 docDefaults 里的段落属性（缩进/行距），只在段落自己身上认；
+    // 所以样式表写一份（Word 用），正文段落再显式写一份（WPS 用），两边都按 200 + 360。
+    const bodyIndent = { firstLineChars: profile.firstLineChars, firstLine: firstLineTwip };
+    const bodySpacing = { line: profile.line, lineRule: profile.lineRule, after: 0 };
 
-    /** Inline runs for a table cell: **bold** and `code`. */
-    const cellRuns = (text: string, bold = false) => {
-      const runs: import('docx').TextRun[] = [];
-      const pattern = /\*\*([^*]+)\*\*|`([^`]+)`/g;
+    type InlineChild = import('docx').TextRun | import('docx').ExternalHyperlink;
+
+    /**
+     * Inline Markdown → docx runs: **bold**, *italic*, `code`, [text](url).
+     * One implementation for body paragraphs, list items, headings and table
+     * cells — two regexes would drift and leave markers in the delivered file.
+     */
+    const inlineRuns = (text: string, opts: { bold?: boolean; size?: number } = {}): InlineChild[] => {
+      const bold = opts.bold ?? false;
+      const runs: InlineChild[] = [];
+      const pattern = /\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)/g;
+      const plain = (value: string) => new TextRun({ text: value, bold: bold || undefined, size: opts.size });
       let last = 0;
       for (let m = pattern.exec(text); m; m = pattern.exec(text)) {
-        if (m.index > last) runs.push(new TextRun({ text: text.slice(last, m.index), bold }));
-        if (m[1] !== undefined) runs.push(new TextRun({ text: m[1], bold: true }));
-        else runs.push(new TextRun({ text: m[2], font: 'Consolas' }));
+        if (m.index > last) runs.push(plain(text.slice(last, m.index)));
+        if (m[1] !== undefined) {
+          runs.push(new TextRun({ text: m[1], bold: true, size: opts.size }));
+        } else if (m[2] !== undefined) {
+          runs.push(new TextRun({ text: m[2], bold: bold || undefined, italics: true, size: opts.size }));
+        } else if (m[3] !== undefined) {
+          runs.push(new TextRun({ text: m[3], bold: bold || undefined, font: 'Consolas', size: opts.size }));
+        } else {
+          runs.push(new ExternalHyperlink({
+            link: m[5],
+            children: [new TextRun({ text: m[4], style: 'Hyperlink', size: opts.size })],
+          }));
+        }
         last = m.index + m[0].length;
       }
-      if (last < text.length) runs.push(new TextRun({ text: text.slice(last), bold }));
+      if (last < text.length) runs.push(plain(text.slice(last)));
       return runs;
     };
 
@@ -320,7 +377,7 @@ export async function compileDocx(
       : code === 'right' ? AlignmentType.RIGHT : AlignmentType.LEFT);
 
     const renderTable = (block: Extract<ManuscriptBlock, { kind: 'table' }>) => {
-      const widths = columnWidths(block.header, block.rows);
+      const widths = columnWidths(block.header, block.rows, TABLE_WIDTH_DXA);
       const rows = [block.header, ...block.rows].map((cells, ri) => new TableRow({
         tableHeader: ri === 0,
         children: cells.map((cell, ci) => new TableCell({
@@ -328,7 +385,8 @@ export async function compileDocx(
           shading: ri === 0 ? { fill: 'F2F2F2', type: ShadingType.CLEAR, color: 'auto' } : undefined,
           children: [new Paragraph({
             alignment: alignOf(block.align[ci] ?? 'left'),
-            children: cellRuns(cell, ri === 0),
+            indent: { firstLineChars: 0, firstLine: 0 },
+            children: inlineRuns(cell, { bold: ri === 0, size: profile.tableTextSizeHalfPt }),
           })],
         })),
       }));
@@ -366,7 +424,7 @@ export async function compileDocx(
       }));
       for (const entry of toc) {
         children.push(new Paragraph({
-          indent: { left: (entry.level - 1) * 320 },
+          indent: { left: (entry.level - 1) * 320, firstLineChars: 0, firstLine: 0 },
           spacing: { after: 60 },
           children: [new TextRun({ text: entry.text })],
         }));
@@ -376,7 +434,7 @@ export async function compileDocx(
     // ── 正文 ────────────────────────────────────────────────────────────────
     // 封面只放标题，正文一律另起一页（封面是第一页，不跟正文挤在一起）。
     let firstBody = true;
-    for (const block of blocks) {
+    for (const [index, block] of blocks.entries()) {
       const breakBefore = firstBody && block.kind !== 'table' && block.kind !== 'image';
       if (firstBody && (block.kind === 'table' || block.kind === 'image')) {
         children.push(new Paragraph({ pageBreakBefore: true, children: [] }));
@@ -389,9 +447,9 @@ export async function compileDocx(
             : block.level === 2 ? HeadingLevel.HEADING_2
               : block.level === 3 ? HeadingLevel.HEADING_3 : HeadingLevel.HEADING_4;
           children.push(new Paragraph({
-            text: block.text,
             heading: level,
             pageBreakBefore: breakBefore || undefined,
+            children: inlineRuns(block.text),
           }));
           break;
         }
@@ -405,6 +463,7 @@ export async function compileDocx(
           const size = imageDisplaySize(dims);
           children.push(new Paragraph({
             alignment: AlignmentType.CENTER,
+            indent: { firstLineChars: 0, firstLine: 0 },
             pageBreakBefore: breakBefore || undefined,
             children: [new ImageRun({
               type: 'png',
@@ -419,35 +478,123 @@ export async function compileDocx(
         case 'bullet':
           children.push(new Paragraph({
             pageBreakBefore: breakBefore || undefined,
-            children: [new TextRun({ text: `• ${block.text}` })],
+            spacing: bodySpacing,
+            indent: { left: 480, hanging: 240 },
+            children: [new TextRun({ text: '• ' }), ...inlineRuns(block.text)],
+          }));
+          break;
+        case 'ordered':
+          // 真 Word 编号列表：序号由 numbering 生成，不能以文本形式留在段落里。
+          children.push(new Paragraph({
+            pageBreakBefore: breakBefore || undefined,
+            spacing: bodySpacing,
+            numbering: { reference: `bid-ordered-${(orderedListOf.get(index) ?? 1) - 1}`, level: 0 },
+            children: inlineRuns(block.text),
+          }));
+          break;
+        case 'quote':
+          children.push(new Paragraph({
+            pageBreakBefore: breakBefore || undefined,
+            spacing: bodySpacing,
+            indent: { left: 480, firstLineChars: 0, firstLine: 0 },
+            border: { left: { style: BorderStyle.SINGLE, size: 12, color: 'A6A6A6', space: 8 } },
+            children: inlineRuns(block.text),
           }));
           break;
         default:
           children.push(new Paragraph({
             pageBreakBefore: breakBefore || undefined,
-            children: [new TextRun({ text: block.text })],
+            spacing: bodySpacing,
+            indent: bodyIndent,
+            children: inlineRuns(block.text),
           }));
       }
     }
 
-    // ── 页脚：第 X 页 / 共 Y 页（封面不显示）────────────────────────────────
+    // ── 页眉：项目名（宋体 9pt 居中 + 下框线），封面（首页）不显示 ────────
+    const headerText = (profile.headerText ?? '').trim() || title.trim();
+    const pageHeader = new Header({
+      children: [new Paragraph({
+        alignment: AlignmentType.CENTER,
+        indent: { firstLineChars: 0, firstLine: 0 },
+        border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: '000000', space: 1 } },
+        children: [new TextRun({ text: headerText, font: profile.font, size: profile.headerSizeHalfPt })],
+      })],
+    });
+    const coverHeader = new Header({ children: [new Paragraph({ children: [] })] });
+
+    // ── 页脚：第 X 页 / 共 Y 页（宋体 9pt，封面不显示）────────────────────
+    const footerType = { font: profile.font, size: profile.footerSizeHalfPt };
     const pageFooter = new Footer({
       children: [new Paragraph({
         alignment: AlignmentType.CENTER,
+        indent: { firstLineChars: 0, firstLine: 0 },
         children: [
-          new TextRun({ text: '第 ' }),
-          new TextRun({ children: [PageNumber.CURRENT] }),
-          new TextRun({ text: ' 页 / 共 ' }),
-          new TextRun({ children: [PageNumber.TOTAL_PAGES] }),
-          new TextRun({ text: ' 页' }),
+          new TextRun({ text: '第 ', ...footerType }),
+          new TextRun({ children: [PageNumber.CURRENT], ...footerType }),
+          new TextRun({ text: ' 页 / 共 ', ...footerType }),
+          new TextRun({ children: [PageNumber.TOTAL_PAGES], ...footerType }),
+          new TextRun({ text: ' 页', ...footerType }),
         ],
       })],
     });
     const coverFooter = new Footer({ children: [new Paragraph({ children: [] })] });
 
+    // ── 样式：中文投标默认规格（字体三元组 + 小四 + 1.5 倍行距 + 首行缩进 2 字）──
+    const headingStyle = (size: number) => ({
+      run: { font: profile.headingFont, size, bold: false, color: '000000' },
+      paragraph: { spacing: { before: 240, after: 240 }, indent: { firstLineChars: 0, firstLine: 0 } },
+    });
+
     const doc = new Document({
+      styles: {
+        default: {
+          document: {
+            run: { font: profile.font, size: profile.bodySizeHalfPt },
+            paragraph: {
+              spacing: { line: profile.line, lineRule: profile.lineRule, after: 0 },
+              indent: { firstLineChars: profile.firstLineChars },
+            },
+          },
+          title: {
+            run: { font: profile.font, size: profile.titleSizeHalfPt, bold: false, color: '000000' },
+            paragraph: {
+              alignment: AlignmentType.CENTER,
+              spacing: { before: 240, after: 240 },
+              indent: { firstLineChars: 0, firstLine: 0 },
+            },
+          },
+          heading1: headingStyle(profile.headingSizesHalfPt.h1),
+          heading2: headingStyle(profile.headingSizesHalfPt.h2),
+          heading3: headingStyle(profile.headingSizesHalfPt.h3),
+          heading4: headingStyle(profile.headingSizesHalfPt.h3),
+        },
+      },
+      numbering: {
+        config: Array.from({ length: Math.max(1, listCount) }, (_, index) => ({
+          reference: `bid-ordered-${index}`,
+          levels: [{
+            level: 0,
+            format: LevelFormat.DECIMAL,
+            text: '%1.',
+            alignment: AlignmentType.START,
+            style: { paragraph: { indent: { left: 640, hanging: 320 } } },
+          }],
+        })),
+      },
       sections: [{
-        properties: { titlePage: true },
+        properties: {
+          titlePage: true,
+          page: {
+            size: {
+              width: profile.page.width,
+              height: profile.page.height,
+              orientation: profile.page.orientation,
+            },
+            margin: { ...profile.margins },
+          },
+        },
+        headers: { default: pageHeader, first: coverHeader },
         footers: { default: pageFooter, first: coverFooter },
         children,
       }],
