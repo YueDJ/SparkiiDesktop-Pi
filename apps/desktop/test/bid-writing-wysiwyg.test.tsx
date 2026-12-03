@@ -44,6 +44,53 @@ describe('WYSIWYG editor (B1 / architect review round 2)', () => {
     });
   });
 
+  it('renders `pending:` material refs as a placeholder block without asking for bytes', async () => {
+    // 占位 PNG 只有导出时才写进 output/figures/：写作阶段去读它必然是断图，
+    // 所以断言的是「一次 workspaceReadBytes 都不发」。
+    const workspaceReadBytes = vi.fn().mockResolvedValue({ ok: false, code: 'NOT_FOUND', reason: 'missing' });
+    (window as any).sparkii = { workspaceReadBytes };
+    render(
+      <WysiwygEditor
+        value={'# 资质\n\n![营业执照（副本）](pending:营业执照（副本）)\n\n![资质证书](figures/cert.png)'}
+        sessionId="sess-1"
+        onChange={() => {}}
+        onEditFigure={() => {}}
+        placeholder="正文"
+      />,
+    );
+    // 占位块在，断图不在：正文里没有指向 pending: 的 <img src="pending:…">。
+    const pending = document.querySelector('[data-pending-figure]') as HTMLElement;
+    expect(pending).toBeTruthy();
+    expect(pending.textContent).toContain('营业执照（副本）');
+    expect(pending.textContent).toContain('素材待插入');
+    expect(pending.textContent).toContain('导出后可在 Word 里双击替换');
+    expect(document.querySelector('img[src^="pending:"]')).toBeNull();
+    // 真图照旧读字节，占位图一次都不读。
+    await waitFor(() => {
+      expect(workspaceReadBytes).toHaveBeenCalledWith({ sessionId: 'sess-1', path: 'output/figures/cert.png' });
+    });
+    const pendingReads = workspaceReadBytes.mock.calls.filter(([arg]: [any]) => String(arg?.path ?? '').includes('pending'));
+    expect(pendingReads).toHaveLength(0);
+  });
+
+  it('falls back to 未命名素材 when a `pending:` ref has an empty alt', async () => {
+    const workspaceReadBytes = vi.fn().mockResolvedValue({ ok: true, bytesBase64: '' });
+    (window as any).sparkii = { workspaceReadBytes };
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    render(
+      <WysiwygEditor value={'![ ](pending:营业执照（副本）)'} sessionId="sess-1" onChange={() => {}} onEditFigure={() => {}} placeholder="正文" />,
+    );
+    const pending = document.querySelector('[data-pending-figure]') as HTMLElement;
+    expect(pending).toBeTruthy();
+    expect(pending.getAttribute('data-pending-figure')).toBe('未命名素材');
+    // 引用里写了名称就放进 tooltip：正文不让名字消失，也不替用户编一个。
+    expect(pending.getAttribute('title')).toContain('营业执照（副本）');
+    expect(pending.textContent).toContain('未命名素材');
+    expect(workspaceReadBytes).not.toHaveBeenCalled();
+    // 空 alt 是正常输入：控制台不许出错误。
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
   it('clicking the rendered body opens whole-chapter source preserving markdown byte-for-byte', async () => {
     (window as any).sparkii = {};
     const md = '# 标题\n\n正文带 **加粗** 与 ![图](figures/a.png)';

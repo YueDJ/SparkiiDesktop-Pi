@@ -871,6 +871,54 @@
 .bw-fig-img { max-width: 100%; border: 1px solid var(--bw-border-strong); border-radius: var(--bw-r-control); cursor: pointer; }
 .bw-fig-ph { display: inline-block; padding: 16px; border: 1px dashed var(--bw-border-strong); border-radius: var(--bw-r-control); color: var(--bw-text-3); cursor: pointer; }
 .bw-fig-edit { border: none; background: transparent; color: var(--bw-accent); font-size: var(--bw-font-xs); cursor: pointer; }
+/* 素材占位块（`pending:`）：导出前盘上没有这张 PNG，所以不画成 <img>，就地画成块。
+   A4 纵向比例（宽:高 = 1:1.414）+ 高度封顶 320px：编辑区不会被一张占位图撑满。
+   底/边/圆角与图块同一套（浅灰底 + 虚线边 + control 圆角），一眼看出“这是空位”。 */
+.bw-fig-pending {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-sizing: border-box;
+  /* 320px ÷ √2 ≈ 226px：宽先取满可用的 226px，容器更窄时跟着缩，比例不变。 */
+  width: min(100%, 226px);
+  aspect-ratio: 1 / 1.414;
+  max-height: 320px;
+  margin: 8px 0;
+  padding: 20px 12px;
+  border: 1.5px dashed var(--bw-border-strong);
+  border-radius: var(--bw-r-control);
+  background: var(--bw-surface-2);
+  text-align: center;
+}
+.bw-fig-pending-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 0 6px;
+  border: 1px solid var(--bw-warn-border);
+  border-radius: var(--bw-r-pill);
+  background: var(--bw-warn-bg);
+  color: var(--bw-warn-ink);
+  font-size: var(--bw-font-xs);
+  font-weight: var(--font-weight-medium);
+}
+.bw-fig-pending-name { font-size: var(--bw-font-md); font-weight: var(--font-weight-semibold); color: var(--bw-text); line-height: 1.4; word-break: break-word; }
+.bw-fig-pending-tag { font-size: var(--bw-font-sm); font-weight: var(--font-weight-medium); color: var(--bw-warn-ink); }
+.bw-fig-pending-note { font-size: var(--bw-font-xs); color: var(--bw-text-3); line-height: 1.4; }
+/* 文件树里的占位图行：`pending-<slug>.png` 是导出的副产物，不是用户的图。 */
+.bw-ws-pending-tag {
+  margin-left: auto;
+  padding: 0 6px;
+  border: 1px solid var(--bw-warn-border);
+  border-radius: var(--bw-r-pill);
+  background: var(--bw-warn-bg);
+  color: var(--bw-warn-ink);
+  font-size: var(--bw-font-xs);
+  white-space: nowrap;
+}
 
 /* Wizard steps + material/KB pickers (B2) */
 .bw-wizard-steps { display: flex; gap: 12px; margin-bottom: 12px; font-size: var(--bw-font-sm); color: var(--bw-text-3); }

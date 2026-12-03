@@ -8,11 +8,55 @@
  * rendered view. No per-block inline textarea and no mode tabs.
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
 import { parseBlocks, type Block } from './block-merge.js';
 import { stripRepeatedChapterHeading } from './chapter-heads.js';
+import { isPendingRef, parsePendingRef } from './figure-placeholder.js';
+
+/**
+ * `pending:` 素材占位在编辑器里的样子（P2b）。
+ *
+ * 真实的占位 PNG 是**导出时**才由主进程渲染进 `output/figures/pending-*.png` 的，
+ * 写作阶段盘上根本没有那个文件。以前这里按普通图去 `workspaceReadBytes`，读不到就
+ * 在正文里留一个断图图标——用户会以为稿子坏了。所以占位引用一律**不去请求字节**，
+ * 就地画成块：
+ *   - 虚线框 + 浅灰底 + A4 纵向比例（宽:高 ≈ 1:1.414），但高度封顶（不撑满编辑区）；
+ *   - 三行字：素材名称 / 「素材待插入」/ 「导出后可在 Word 里双击替换」；
+ *   - 右上角一个 warning 语义的小徽标「待插入」——这不是错误，不能用红色。
+ *
+ * 只出现在渲染态；源码态下的 `pending:` 引用一字不改（正文也不该被这里改写）。
+ */
+/**
+ * react-markdown 会把链接目标里的非 ASCII 字符百分号转义（`pending:营业执照` →
+ * `pending:%E8%90%A5…`）。展示前先还原，解不开就原样用（不抛错）。
+ */
+function readableRef(ref: string): string {
+  try { return decodeURIComponent(ref); } catch { return ref; }
+}
+
+function PendingFigure({ src, alt }: { src: string; alt: string }) {
+  // 名称为空是常见输入（`![](pending:营业执照)` / `![ ](pending:)`）：一律静默兜底成
+  // 「未命名素材」，不抛错、不打 console —— 空白 alt 不该让整章预览报警。
+  // 引用里如果带了名称，就放进 tooltip，不在正文里自作主张改掉它。
+  const parsed = parsePendingRef(readableRef(src));
+  const name = alt.trim() || '未命名素材';
+  return (
+    <div
+      className="bw-fig-pending"
+      role="figure"
+      aria-label={`素材待插入：${name}`}
+      data-pending-figure={name}
+      title={parsed ? `素材待插入：${parsed.name}（建议：${parsed.hint}）` : '素材待插入（引用里没有写素材名称）'}
+    >
+      <span className="bw-fig-pending-badge">待插入</span>
+      <span className="bw-fig-pending-name">{name}</span>
+      <span className="bw-fig-pending-tag">素材待插入</span>
+      <span className="bw-fig-pending-note">导出后可在 Word 里双击替换</span>
+    </div>
+  );
+}
 
 function api(): SparkiiApi {
   return ((window as unknown as { sparkii?: SparkiiApi }).sparkii ?? {}) as SparkiiApi;
@@ -188,16 +232,25 @@ export default function WysiwygEditor({
         <div className="bw-block-view">
           <ReactMarkdown
             remarkPlugins={[remarkGfm]}
+            // react-markdown 的默认 URL 白名单会把 `pending:…` 这种自定义协议**清空**，
+            // 占位引用就变成一张 src="" 的图。这里只给 `pending:` 开一个口，其余 URL 仍走默认符白名单。
+            urlTransform={(url) => (isPendingRef(url) ? url : defaultUrlTransform(url))}
             components={{
-              img: ({ src, alt }) => (
-                <VisibleImage
-                  src={String(src ?? '')}
-                  alt={String(alt ?? '图')}
-                  sessionId={sessionId}
-                  onEditStart={() => beginEdit(chapterId)}
-                  onEdit={onEditFigure}
-                />
-              ),
+              img: ({ src, alt }) => {
+                const source = String(src ?? '');
+                const altText = String(alt ?? '');
+                // 素材占位不读字节（盘上还没有这张 PNG），就地画占位块。
+                if (isPendingRef(source)) return <PendingFigure src={source} alt={altText} />;
+                return (
+                  <VisibleImage
+                    src={source}
+                    alt={altText || '图'}
+                    sessionId={sessionId}
+                    onEditStart={() => beginEdit(chapterId)}
+                    onEdit={onEditFigure}
+                  />
+                );
+              },
             }}
           >
             {body}

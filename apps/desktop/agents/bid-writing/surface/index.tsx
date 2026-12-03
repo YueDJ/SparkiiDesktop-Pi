@@ -47,6 +47,7 @@ import {
 } from './figure-batch.js';
 import { figureSourceWarnings } from './figure-source-warnings.js';
 import { isPendingMaterialWarning } from './pending-figures.js';
+import { isPendingFigureFile } from './figure-placeholder.js';
 import WysiwygEditor, { type ReadonlyChapter, type WysiwygScrollTarget } from './wysiwyg.js';
 import VersionPanel from './version-panel.js';
 import RequirementsPanel from './requirements-panel.js';
@@ -1923,13 +1924,20 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       const isDir = !name.includes('.');
       const expanded = Boolean(wsExpanded[path]);
       const selected = selectedWorkspaceFile === path;
+      // 导出的素材占位图（`pending-*.png`）就地标一行：它不是用户的图，
+      // 双击预览能看，但该换的是素材本体（导出后在 Word 里换）。
+      const pendingFigure = !isDir && isPendingFigureFile(name);
       return (
         <div key={path} className="bw-ws-tree-node">
           <button
             type="button"
             className={`bw-ws-tree-row${selected ? ' selected' : ''}${dropTarget === path ? ' drop-target' : ''}`}
             style={{ paddingLeft: 8 + depth * 14 }}
-            title={isDir ? `拖入文件到 ${path}/` : path}
+            title={isDir
+              ? `拖入文件到 ${path}/`
+              : pendingFigure
+                ? `${path}（素材占位图：导出时按当前素材名称重画，导出后可在 Word 里双击替换）`
+                : path}
             onClick={() => isDir ? toggleWorkspaceNode(path) : setSelectedWorkspaceFile(path)}
             onDragOver={(e) => {
               if (!isDir) return;
@@ -1949,6 +1957,9 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
               ? <span className={`bw-ws-caret${expanded ? ' open' : ''}`}>▶</span>
               : <span className="bw-ws-file-dot">·</span>}
             <span>{name}</span>
+            {pendingFigure && (
+              <span className="bw-ws-pending-tag" data-testid="ws-pending-figure">素材占位</span>
+            )}
           </button>
           {isDir && expanded && (
             <div className="bw-ws-tree-children">{renderWorkspaceTree(path, depth + 1)}</div>

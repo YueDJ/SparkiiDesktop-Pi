@@ -57,6 +57,17 @@ export function parsePendingRef(ref: string): PendingRef | null {
 }
 
 /**
+ * 这是不是一条 `pending:` 引用（**只看前缀**）。
+ *
+ * 与 `parsePendingRef()` 的区别：那个在名称为空时返回 `null`（导出链路没有名字就
+ * 不渲染占位图）；编辑器预览相反——`![](pending:)` 也得画成占位块，不然用户看到的
+ * 是断图。所以这里只问「前缀对不对」，名称兜底交给显示层（`未命名素材`）。
+ */
+export function isPendingRef(ref: string): boolean {
+  return String(ref ?? '').trim().toLowerCase().startsWith(PENDING_PREFIX);
+}
+
+/**
  * 素材名 → 文件名片段：保留可读部分（人工替换时能对上名字）+ 8 位短哈希。
  * 哈希保证「不同素材名撞不出同一个文件、同一素材名永远同一个文件」。
  */
@@ -78,6 +89,16 @@ export function pendingFigureRef(name: string): string {
 /** `pending-<slug>.png`。 */
 export function pendingFigureFile(name: string): string {
   return `pending-${placeholderSlug(name)}.png`;
+}
+
+/**
+ * 这个文件名是不是导出的素材占位图（`pending-<slug>.png`）。
+ *
+ * 文件树里要给它打「素材占位」标：它是导出的副产物，不是用户画的图——
+ * 混在 `output/figures/` 里不标，用户会以为自己的图库多了一张真图。
+ */
+export function isPendingFigureFile(file: string): boolean {
+  return /^pending-[^/\\]+\.png$/i.test(String(file ?? '').trim());
 }
 
 /** 指纹旁挂文件：只用于「同一素材的提示变了要重渲」，不是图的源（不进 `*.json`）。 */

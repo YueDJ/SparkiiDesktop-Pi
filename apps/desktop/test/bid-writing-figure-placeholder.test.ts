@@ -15,6 +15,8 @@ import {
   PLACEHOLDER_HEIGHT,
   PLACEHOLDER_NOTE,
   PLACEHOLDER_WIDTH,
+  isPendingFigureFile,
+  isPendingRef,
   parsePendingRef,
   pendingFigureFile,
   pendingFigureRef,
@@ -210,5 +212,20 @@ describe('导出体检口径', () => {
     expect(prepared.chapters[0].markdown).toBe('![架构](figures/a.png)\n正文。');
     expect(prepared.warnings).toEqual([]);
     expect(prepared.materials).toEqual([]);
+  });
+
+  // 编辑器预览靠这两个「只看形状」的判定：`pending:` 前缀（不去读字节）、
+  // `pending-*.png`（文件树打「素材占位」标）。
+  it('isPendingRef 只看前缀（空名称也算占位），isPendingFigureFile 只认 pending-*.png', () => {
+    expect(isPendingRef('pending:营业执照（副本）')).toBe(true);
+    expect(isPendingRef('  PENDING:营业执照 ')).toBe(true);
+    expect(isPendingRef('pending:')).toBe(true);
+    expect(isPendingRef('figures/arch.png')).toBe(false);
+    expect(isPendingRef('https://example.com/a.png')).toBe(false);
+    expect(isPendingFigureFile('pending-营业执照-c1a2b3c4.png')).toBe(true);
+    expect(isPendingFigureFile('pending-x.PNG')).toBe(true);
+    expect(isPendingFigureFile('arch.png')).toBe(false);
+    expect(isPendingFigureFile('pending-x.txt')).toBe(false);
+    expect(isPendingFigureFile('')).toBe(false);
   });
 });
