@@ -154,8 +154,24 @@ describe('figure-batch — 哪些图进批量', () => {
     expect((fs.files['output/figures/fig-manual.png'] as Uint8Array).length).toBe(png(1200, 800).length);
   });
 
-  it('跳过没有 .json 的图（只有 .png / 只有 .drawio），不凭空造图', async () => {
+  it('跳过素材占位图（pending-）：它们没有 .json 源，但不算「无结构化源」', async () => {
     const fs = {
+      files: {
+        'output/figures/fig-old.json': JSON.stringify(SPEC),
+        'output/figures/fig-old.png': png(640, 550, MXFILE),
+        'output/figures/pending-营业执照（副本）-1c0255ca.png': png(1803, 2550, MXFILE),
+      } as Record<string, Uint8Array | string>,
+    };
+    const { api, renderCalls } = makeApi(fs);
+    const result = await rerenderProjectFigures({ sessionId: 'sess', api });
+    expect(renderCalls.map((c) => c.path)).toEqual([renderTargetPath('fig-old')]);
+    expect(result.skipped).toEqual([
+      expect.objectContaining({ name: 'pending-营业执照（副本）-1c0255ca', code: 'PLACEHOLDER' }),
+    ]);
+    expect(summarizeFigureBatch(result)).toContain('素材占位 1');
+  });
+
+  it('跳过没有 .json 的图（只有 .png / 只有 .drawio），不凭空造图', async () => {    const fs = {
       files: {
         'output/figures/fig-png-only.png': png(640, 550, MXFILE),
         'output/figures/fig-drawio-only.drawio': '<mxfile/>',

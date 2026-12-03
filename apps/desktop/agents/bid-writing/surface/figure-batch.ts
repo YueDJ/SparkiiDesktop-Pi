@@ -61,7 +61,9 @@ export type FigureSkipCode =
   /** `.json` 在，但 `normalizeSpec()` 不认。 */
   | 'BAD_SOURCE'
   /** PNG 里没有内嵌源：人工替换过的图，绝不覆盖。 */
-  | 'MANUAL_EDIT';
+  | 'MANUAL_EDIT'
+  /** P2b 素材占位图（`pending-`）：导出时按需重画，不归批量重渲管。 */
+  | 'PLACEHOLDER';
 
 export interface FigureSkip {
   name: string;
@@ -224,6 +226,16 @@ export async function rerenderProjectFigures(deps: FigureBatchDeps): Promise<Fig
   // ── 第一遍：分类（只读）。分类决定"要重渲几张"，进度才有 x/y 的分母。 ──
   const plans: RenderPlan[] = [];
   for (const name of names) {
+    // 素材占位图（P2b）没有 .json 源：导出时会按当前名称/提示重画，这里跳过它，
+    // 不把它混进「无结构化源」里，让用户以为自己的图有问题。
+    if (name.startsWith('pending-')) {
+      result.skipped.push({
+        name,
+        code: 'PLACEHOLDER',
+        reason: '素材占位图（导出时按需重画），不参与批量重渲',
+      });
+      continue;
+    }
     if (!entries.has(`${name}.png`)) {
       result.skipped.push({
         name,
@@ -331,6 +343,7 @@ const SKIP_LABEL: Record<FigureSkipCode, string> = {
   NO_SOURCE: '无结构化源',
   BAD_SOURCE: '源不可识别',
   MANUAL_EDIT: '人工替换',
+  PLACEHOLDER: '素材占位',
 };
 
 /** 一行结论（成功 / 分类跳过 / 失败），失败绝不静默。 */
