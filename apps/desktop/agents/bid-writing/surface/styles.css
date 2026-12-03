@@ -270,6 +270,32 @@
 .bw-export-warnings[open] {
   flex-basis: 100%;
 }
+
+/* 素材待插入（P2b）：提醒，不是错误。灰虚线 + 中性底，与上面的蓝色「导出完成/体检」
+   横幅区分开——缺素材不阻断导出，替换占位图后再导一次就 OK。 */
+.bw-export-banner.bw-export-pending {
+  border: 1px dashed var(--bw-border-strong);
+  background: var(--bw-surface-2);
+  color: var(--bw-text-2);
+}
+
+.bw-export-pending-list {
+  margin: 0;
+  padding-left: 18px;
+}
+
+/* 列表页那一条的首行：先讲清「这是提醒补材料，不是导出失败」，下面才是清单。 */
+.bw-export-pending-head {
+  list-style: none;
+  margin-left: -18px;
+  color: var(--bw-text-2);
+}
+
+.bw-export-pending-tip {
+  color: var(--bw-text-3);
+  font-size: var(--bw-font-xs);
+}
+
 .bw-export-warnings summary {
   cursor: pointer;
 }

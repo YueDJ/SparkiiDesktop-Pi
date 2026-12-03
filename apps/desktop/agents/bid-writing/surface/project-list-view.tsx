@@ -28,6 +28,7 @@ import {
 } from './project-list.js';
 import type { RequirementSummary } from './requirement-coverage.js';
 import ExportFormatNote from './export-format-note.js';
+import { isPendingMaterialWarning } from './pending-figures.js';
 import type { ProjectFile } from './project-store.js';
 import type { CompileFormatSummary } from '../../../shared/docx-format-summary.js';
 
@@ -441,11 +442,19 @@ export default function BidProjectListView({
         <div className="bw-export-banner" role="status" data-testid="project-export-banner">
           <span>已导出到「{lastExport.path}」</span>
           <ExportFormatNote format={lastExport.format} />
-          {lastExport.warnings && lastExport.warnings.length > 0 && (
+          {lastExport.warnings?.some(isPendingMaterialWarning) && (
+            <ul className="bw-export-pending-list" data-testid="project-export-pending-materials">
+              <li className="bw-export-pending-head">素材待补充（不影响导出）：在 Word 里双击占位图即可换成实际素材</li>
+              {lastExport.warnings.filter(isPendingMaterialWarning).map((warning, index) => (
+                <li key={index}>{warning}</li>
+              ))}
+            </ul>
+          )}
+          {lastExport.warnings && lastExport.warnings.filter((warning) => !isPendingMaterialWarning(warning)).length > 0 && (
             <details className="bw-export-warnings" data-testid="project-export-warnings">
-              <summary>{lastExport.warnings.length} 条提示（请逐条核对）</summary>
+              <summary>{lastExport.warnings.filter((warning) => !isPendingMaterialWarning(warning)).length} 条提示（请逐条核对）</summary>
               <ul>
-                {lastExport.warnings.map((warning, index) => (
+                {lastExport.warnings.filter((warning) => !isPendingMaterialWarning(warning)).map((warning, index) => (
                   <li key={index}>{warning}</li>
                 ))}
               </ul>

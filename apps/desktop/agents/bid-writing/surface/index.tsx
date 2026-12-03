@@ -46,6 +46,7 @@ import {
   type FigureBatchResult,
 } from './figure-batch.js';
 import { figureSourceWarnings } from './figure-source-warnings.js';
+import { isPendingMaterialWarning } from './pending-figures.js';
 import WysiwygEditor, { type ReadonlyChapter, type WysiwygScrollTarget } from './wysiwyg.js';
 import VersionPanel from './version-panel.js';
 import RequirementsPanel from './requirements-panel.js';
@@ -813,6 +814,13 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const [exportWarnings, setExportWarnings] = useState<string[]>([]);
   /** 本次导出实际用的格式（主进程从招标要求解出来的）；null = 还没导出过。 */
   const [exportFormat, setExportFormat] = useState<CompileFormatSummary | null>(null);
+  // 导出体检分两类显示：素材待插入是「提醒补材料」（不影响导出），
+  // 其余（引用了不存在的图 / 字面编号对不上 / 格式要求没识别）才是要逐条核对的体检。
+  const pendingExportWarnings = useMemo(() => exportWarnings.filter(isPendingMaterialWarning), [exportWarnings]);
+  const otherExportWarnings = useMemo(
+    () => exportWarnings.filter((warning) => !isPendingMaterialWarning(warning)),
+    [exportWarnings],
+  );
   const summaryDirtyRef = useRef(false);
   // P10 — lazy file tree for the right-side drawer entries (workspaceList is
   // fenced by P1; we only request directories the user actually expands).
@@ -2913,16 +2921,28 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         </div>
         <button className="bw-btn bw-btn-primary bw-export" data-testid="export-word" onClick={() => void exportProject()}>导出 Word</button>
       </div>
-      {(exportFormat || exportWarnings.length > 0) && (
+      {pendingExportWarnings.length > 0 && (
+        <div className="bw-export-banner bw-export-pending" role="status" data-testid="export-pending-materials">
+          <span>素材待插入（不影响导出）</span>
+          <ul className="bw-export-pending-list">
+            {pendingExportWarnings.map((warning, index) => (
+              <li key={index}>{warning}</li>
+            ))}
+          </ul>
+          <span className="bw-export-pending-tip">在 Word 里双击占位图即可换成实际素材</span>
+          <button className="bw-link-btn" onClick={() => setExportWarnings([])}>知道了</button>
+        </div>
+      )}
+      {(exportFormat || otherExportWarnings.length > 0) && (
         <div className="bw-export-banner" role="status" data-testid="export-warnings">
           <ExportFormatNote format={exportFormat ?? undefined} />
-          {exportWarnings.length > 0 && (
+          {otherExportWarnings.length > 0 && (
             <>
-              <span>导出完成，{exportWarnings.length} 条提示（请逐条核对）</span>
+              <span>导出完成，{otherExportWarnings.length} 条提示（请逐条核对）</span>
               <details className="bw-export-warnings">
                 <summary>查看</summary>
                 <ul>
-                  {exportWarnings.map((warning, index) => (
+                  {otherExportWarnings.map((warning, index) => (
                     <li key={index}>{warning}</li>
                   ))}
                 </ul>
