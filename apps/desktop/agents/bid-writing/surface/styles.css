@@ -1217,3 +1217,32 @@
   .bw-req-table-wrap { max-height: 28vh; }
   .bw-req-text { max-width: 26ch; }
 }
+
+/* ── 图表批量重渲结果 ──────────────────────────────────────────────────────
+   老项目里的图还是 640×550（A4 上 99ppi）的旧口径，「重渲图表」按 1831px
+   重出一遍后把结果摆出来：成功/跳过分类/失败各自成行，失败不许静默。 */
+.bw-figure-batch-backdrop {
+  position: fixed; inset: 0; z-index: 20;
+  display: grid; place-items: center; padding: 24px;
+  background: color-mix(in srgb, var(--bw-text) 22%, transparent);
+}
+.bw-figure-batch-panel {
+  width: min(720px, 100%); max-height: min(70vh, 100%);
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 16px; color: var(--bw-text);
+  background: var(--bw-surface); border: 1px solid var(--bw-border);
+  border-radius: var(--bw-r-overlay); box-shadow: var(--bw-shadow-overlay);
+  font-size: var(--bw-font-md);
+}
+.bw-figure-batch-head { display: flex; align-items: center; gap: 10px; }
+.bw-figure-batch-head .bw-hint { flex: 1; padding: 0; }
+.bw-figure-batch-lines {
+  list-style: none; margin: 0; padding: 8px 10px; overflow: auto;
+  display: flex; flex-direction: column; gap: 4px;
+  font-size: var(--bw-font-sm); color: var(--bw-text);
+  background: var(--bw-surface-2); border: 1px solid var(--bw-border);
+  border-radius: var(--bw-r-card);
+}
+.bw-figure-batch-ok { color: var(--bw-ok); }
+.bw-figure-batch-fail { color: var(--bw-risk); }
+.bw-figure-batch-skip { color: var(--bw-text-2); }

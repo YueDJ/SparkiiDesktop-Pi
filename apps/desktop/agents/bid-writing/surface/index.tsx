@@ -37,6 +37,12 @@ import {
 } from './entry-writes.js';
 import { toolDenyLabel } from './denial-label.js';
 import { normalizeSpec, toSvg, toDrawioXml } from './figure-converter.js';
+import {
+  describeFigureBatch,
+  rerenderProjectFigures,
+  summarizeFigureBatch,
+  type FigureBatchResult,
+} from './figure-batch.js';
 import { figureRenderTarget } from '../../../shared/figure-print.js';
 import WysiwygEditor, { type ReadonlyChapter, type WysiwygScrollTarget } from './wysiwyg.js';
 import VersionPanel from './version-panel.js';
@@ -663,6 +669,9 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       : projectSessions;
   }, [projectSessions, convQuery, projectNameOf, activeProject?.name]);
   const [editingFigure, setEditingFigure] = useState<{ name: string; source: string } | null>(null);
+  // 老项目图表批量重渲（图本来就是旧口径 640px 宽 → 现在按 1831px 重出）。
+  const [figureBatchBusy, setFigureBatchBusy] = useState(false);
+  const [figureBatchReport, setFigureBatchReport] = useState<FigureBatchResult | null>(null);
   // 版本回看面板：历史版本列表 + 预览 + 恢复（数据早就在 output/versions/，缺的是界面）。
   const [versionPanelOpen, setVersionPanelOpen] = useState(false);
   // 投标要求矩阵（只读）：数据源是工作区的 input/requirements.json。
@@ -2619,6 +2628,30 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     setEditingFigure(null);
   }, [sessionId, editingFigure]);
 
+  /**
+   * 「重渲图表」— 把项目里已有的图按当前打印口径重出一遍（正文引用不动）。
+   * 只动 `output/figures/*.png`：没有结构化源、PNG 里没有内嵌源（人工替换过的图）
+   * 都在 figure-batch 里分类跳过，失败逐条进清单，绝不静默。
+   */
+  const rerenderFigures = useCallback(async () => {
+    if (!sessionId || !activeProject || figureBatchBusy) return;
+    setFigureBatchBusy(true);
+    notify(`正在重渲图表…`, 'info');
+    try {
+      const result = await rerenderProjectFigures({
+        sessionId,
+        api: api(),
+        onProgress: ({ done, total, name }) => notify(`正在重渲 ${done}/${total}（${name}）`, 'info'),
+      });
+      setFigureBatchReport(result);
+      notify(summarizeFigureBatch(result), result.failed.length || result.notice ? 'error' : 'ok');
+    } catch (e) {
+      notify(`重渲图表失败：${e instanceof Error ? e.message : String(e)}`, 'error');
+    } finally {
+      setFigureBatchBusy(false);
+    }
+  }, [sessionId, activeProject, figureBatchBusy, notify]);
+
   // On-demand retrieval over the project material index (T1).
   const [materialQuery, setMaterialQuery] = useState('');
   const [materialHits, setMaterialHits] = useState<Array<{ file: string; text: string; score: number }>>([]);
@@ -3116,6 +3149,13 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
                 <button className="bw-btn" onClick={() => void generateFigure()}>从对话生成图表</button>
               </>
             )}
+            <button
+              className="bw-btn"
+              data-testid="figures-rerender"
+              disabled={figureBatchBusy}
+              title="把已有图表按 300ppi（1831px 宽）重出一遍；正文引用、图序不变，人工换过的图不覆盖"
+              onClick={() => void rerenderFigures()}
+            >{figureBatchBusy ? '重渲中…' : '重渲图表（300ppi）'}</button>
             {status && <span className={`bw-status bw-status-${statusTone}`}>{status}</span>}
             {/* S1 (P1-17)：正文已保存但快照失败时，这里给一个真的能重做的入口。 */}
             {snapshotRetry && (
@@ -3189,6 +3229,38 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           onRestore={restoreProjectVersion}
           onClose={() => setVersionPanelOpen(false)}
         />
+      )}
+      {figureBatchReport && (
+        <div className="bw-figure-batch-backdrop" onClick={() => setFigureBatchReport(null)}>
+          <div
+            className="bw-figure-batch-panel"
+            data-testid="figure-batch-report"
+            role="dialog"
+            aria-label="图表重渲结果"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bw-figure-batch-head">
+              <strong>重渲图表结果</strong>
+              <span className="bw-hint">耗时 {(figureBatchReport.durationMs / 1000).toFixed(1)}s</span>
+              <button className="bw-btn bw-btn-small" onClick={() => setFigureBatchReport(null)}>关闭</button>
+            </div>
+            <div className="bw-hint">{summarizeFigureBatch(figureBatchReport)}</div>
+            <ul className="bw-figure-batch-lines">
+              {describeFigureBatch(figureBatchReport).map((line) => (
+                <li
+                  key={line}
+                  className={
+                    line.startsWith('✗')
+                      ? 'bw-figure-batch-fail'
+                      : line.startsWith('✓')
+                        ? 'bw-figure-batch-ok'
+                        : 'bw-figure-batch-skip'
+                  }
+                >{line}</li>
+              ))}
+            </ul>
+          </div>
+        </div>
       )}
       {editingFigure && (
         <div className="bw-modal-backdrop" onClick={() => setEditingFigure(null)}>
