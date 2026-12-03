@@ -26,9 +26,24 @@ export interface RenderResult {
   error?: string;
 }
 
-/** Minimal surface of Electron BrowserWindow we depend on (injectable for tests). */
+/**
+ * Minimal surface of the offscreen renderer (injectable for tests).
+ *
+ * `renderHtml` takes a self-contained HTML document — a plain SVG is just the
+ * simplest document there is (see `shellDocument`), so the same capability
+ * serves hand-written HTML and ECharts figures without a second entry point.
+ *
+ * `width`/`height` are the document's layout box in logical px at 96dpi;
+ * `scale` is the pixel multiplier. The returned PNG must be exactly
+ * `round(width * scale)` × `round(height * scale)` pixels.
+ */
 export interface OffscreenRenderer {
-  renderSvg(svg: string, width: number, height: number, scale: number): Promise<Buffer>;
+  renderHtml(html: string, width: number, height: number, scale: number): Promise<Buffer>;
+}
+
+/** Wrap an HTML/SVG fragment in the neutral white export shell. */
+export function shellDocument(body: string): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:#fff}</style></head><body>${body}</body></html>`;
 }
 
 /** CRC32 for PNG chunks. */
@@ -80,7 +95,9 @@ export function createRenderDiagramService(renderer: OffscreenRenderer) {
         const width = req.width ?? dims.width;
         const height = req.height ?? dims.height;
         const scale = req.scale ?? 2;
-        let png = await renderer.renderSvg(req.svg, width, height, scale);
+        // The SVG entry is a thin wrapper over the HTML one: same renderer,
+        // same behaviour towards the caller (IPC `renderDiagram` is unchanged).
+        let png = await renderer.renderHtml(shellDocument(req.svg), width, height, scale);
         if (req.sourceXml) png = embedSourceXml(png, req.sourceXml);
         return { ok: true, png };
       } catch (error) {

@@ -91,7 +91,12 @@ describe('P7 render service', () => {
   it('renders via injected renderer and fails closed on empty svg', async () => {
     let called = 0;
     const fake: OffscreenRenderer = {
-      async renderSvg() { called++; return Buffer.from('PNGDATA'); },
+      async renderHtml(html, width, height, scale) {
+        called++;
+        expect(html).toContain('<svg width="100" height="50">');
+        expect([width, height, scale]).toEqual([100, 50, 2]);
+        return Buffer.from('PNGDATA');
+      },
     };
     const svc = createRenderDiagramService(fake);
     const ok = await svc.render({ svg: '<svg width="100" height="50"></svg>' });
