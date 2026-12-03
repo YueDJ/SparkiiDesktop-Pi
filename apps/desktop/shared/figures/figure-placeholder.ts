@@ -158,15 +158,14 @@ export function renderPlaceholderHtml(name: string, hint: string = DEFAULT_PENDI
   const footer = `<div class="ftr"><div class="frow"><span>素材占位图 · 非成品图</span><span class="fsrc">待插入实际素材</span></div></div>`;
   const html = figureShell({
     spec,
-    kind: '素材占位',
+    // 占位图不是成品图：标题（素材名）与「素材占位」标签都印，不跟正文图的三段默认值走。
+    head: { title: true, label: '素材占位' },
     height: PLACEHOLDER_HEIGHT,
     body,
     footer,
     figClass: 'ph',
     extraCss: placeholderCss(),
     width: PLACEHOLDER_WIDTH,
-    // 占位图不是成品图：标题区就是「素材名」，必须印（不跟正文图一起默认关）。
-    showTitle: true,
   });
   return { html, width: PLACEHOLDER_WIDTH, height: PLACEHOLDER_HEIGHT };
 }

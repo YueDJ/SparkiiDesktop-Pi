@@ -37,10 +37,16 @@ const INK2 = P.textSecondary;
 const GRID = P.neutral.rule;
 const AXIS = P.neutral.line;
 
-/** 数据图的右上角标签：有单位就显示单位（结构图那边显示类型名）。 */
+/** 数据图的右上角标签：有单位就显示单位（甘特图的 unit 是时间轴粒度，不是量纲）。 */
+export function dataUnitOf(spec: DiagramSpec): string | undefined {
+  if (spec.type === 'gantt') return undefined;
+  const unit = String(spec.unit ?? '').trim();
+  return unit ? `单位：${unit}` : undefined;
+}
+
+/** 历史名（= 单位优先、否则类型名）：保留给旧调用点，新代码用 `dataUnitOf()` + 三段开关。 */
 export function dataKindOf(spec: DiagramSpec): string {
-  if (spec.type !== 'gantt' && spec.unit) return `单位：${spec.unit}`;
-  return KIND[spec.type];
+  return dataUnitOf(spec) ?? KIND[spec.type];
 }
 
 const KIND: Record<FigureType, string> = {

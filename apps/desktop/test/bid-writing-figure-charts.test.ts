@@ -134,11 +134,12 @@ describe('数据图：类型注册与出图', () => {
     expect(normalizeSpec(null)).toBeNull();
   });
 
-  it('标题区与页脚沿用同一套：标题 14/700、单位在右上、来源在右下小字', () => {
-    // 图内标题默认不印（P0-item 106：题注已承担标题），打开开关オ看标题区。
+  it('图头与页脚沿用同一套：标题 14/700、单位在右上、来源在右下小字', () => {
+    // 图头三段：标题默认关（题注承担）、单位默认开（量纲是信息）、类型名默认关。
     const off = toHtml(spec(BAR)).html;
-    expect(off).not.toContain('class="hd"');
-    expect(off).not.toContain('单位：台（套）');
+    expect(off).not.toContain('class="ttl"');
+    expect(off).toContain('单位：台（套）');
+    expect(off).not.toContain('柱状图');
     const html = toHtml(spec({ ...BAR, showInnerTitle: true })).html;
     expect(html).toContain('font-size:14px');
     expect(html).toContain('font-size:11.5px');

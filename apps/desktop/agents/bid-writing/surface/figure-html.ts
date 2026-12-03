@@ -33,8 +33,8 @@
  */
 import { isDataFigure, type DiagramSpec, type GraphEdge, type GraphNode } from './figure-converter.js';
 import { FIGURE_BODY_WIDTH_PX, figurePrintScale } from '../../../shared/figure-print.js';
-import { FOOT_BOX, FONT, LINE, PAD_BOTTOM, PAD_TOP, esc, figureShell, frameHeight, headerHeight, lineCount, showsInnerTitle, textWidth } from '../../../shared/figures/figure-frame.js';
-import { chartFigure, dataKindOf } from './figure-chart-html.js';
+import { FOOT_BOX, FONT, LINE, PAD_BOTTOM, PAD_TOP, esc, figureShell, frameHeight, headOf, headerHeight, lineCount, textWidth, type Head } from '../../../shared/figures/figure-frame.js';
+import { chartFigure, dataUnitOf } from './figure-chart-html.js';
 
 /** 文字量算与折行是两套模板共用的（见 `figure-frame.ts`）；historically 从这里导出，保留。 */
 export { lineCount };
@@ -639,10 +639,10 @@ function footerHeight(spec: DiagramSpec, notes: string[]): number {
   return FOOT_BOX + lineCount(lines.join(' · '), FIGURE_HTML_WIDTH - 2, FONT.sub) * LINE.sub;
 }
 
-function heightOf(spec: DiagramSpec, body: number, notes: string[]): number {
+function heightOf(spec: DiagramSpec, body: number, notes: string[], head: Head): number {
   return (
     PAD_TOP +
-    headerHeight(spec.title, FIGURE_HTML_WIDTH, showsInnerTitle(spec)) +
+    headerHeight(spec.title, FIGURE_HTML_WIDTH, head) +
     Math.ceil(body) +
     footerHeight(spec, notes) +
     PAD_BOTTOM
@@ -788,7 +788,8 @@ function htmlDocument(spec: DiagramSpec, height: number, body: string, footer: s
   const layoutClass = spec.type === 'sequence' ? 'seq' : layout === 'LR' ? 'lr' : 'tb';
   return figureShell({
     spec,
-    kind: KIND[spec.type],
+    // 结构图没有「单位」这个概念：Unit 段传 undefined，不为统一硬塞。
+    head: headOf(spec, undefined, KIND[spec.type]),
     height,
     body,
     footer,
@@ -796,7 +797,6 @@ function htmlDocument(spec: DiagramSpec, height: number, body: string, footer: s
     styleVars: styleVars(m),
     extraCss: structureCss(),
     width: FIGURE_HTML_WIDTH,
-    showTitle: showsInnerTitle(spec),
   });
 }
 
@@ -890,24 +890,24 @@ function bodyHtmlFor(
  * 高度超过上限时先分栏、再紧凑、最后夹住（见 `FIGURE_HTML_MAX_HEIGHT`）。
  */
 export function toHtml(spec: DiagramSpec): HtmlFigure {
-  // 数据图/甘特图：svg 画数据，外层还是同一套标题区/页脚共用框。
+  // 数据图/甘特图：svg 画数据，外层还是同一套图头/页脚共用框。
   if (isDataFigure(spec.type)) {
     const chart = chartFigure(spec);
-    // 主体高度 + 共用框（标题区/页脚）：少算这一步会让 .fig 内容溢出、footer 被裁。
+    const head = headOf(spec, dataUnitOf(spec), KIND[spec.type]);
+    // 主体高度 + 共用框（图头/页脚）：少算这一步会让 .fig 内容溢出、footer 被裁。
     const height = Math.min(
       FIGURE_HTML_MAX_HEIGHT,
-      Math.max(120, Math.ceil(frameHeight(spec.title, FIGURE_HTML_WIDTH, 1, showsInnerTitle(spec)) + chart.height)),
+      Math.max(120, Math.ceil(frameHeight(spec.title, FIGURE_HTML_WIDTH, 1, head) + chart.height)),
     );
     const html = figureShell({
       spec,
-      kind: dataKindOf(spec),
+      head,
       height,
       body: `<div class="body chart">${chart.svg}</div>`,
       footer: chart.footer,
       figClass: 'chart',
       extraCss: chart.css,
       width: FIGURE_HTML_WIDTH,
-      showTitle: showsInnerTitle(spec),
     });
     return { html, width: FIGURE_HTML_WIDTH, height };
   }
@@ -942,13 +942,14 @@ function attempt(
   notes: string[],
 ): { body: string; total: number; metrics: Metrics } {
   const passes: Metrics[] = [NORMAL, COMPACT];
+  const head = headOf(spec, undefined, KIND[spec.type]);
   let chosen: { body: string; total: number; metrics: Metrics } | null = null;
 
   for (const metrics of passes) {
     const maxColumns = spec.type === 'sequence' || layout === 'LR' ? 1 : 4;
     for (let columns = 1; columns <= maxColumns; columns += 1) {
       const plan = bodyHtmlFor(spec, bands, metrics, columns, layout);
-      const total = heightOf(spec, plan.height, notes);
+      const total = heightOf(spec, plan.height, notes, head);
       if (!chosen || total < chosen.total) chosen = { body: plan.body, total, metrics };
       if (total <= FIGURE_HTML_MAX_HEIGHT) {
         chosen = { body: plan.body, total, metrics };

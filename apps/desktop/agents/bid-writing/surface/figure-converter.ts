@@ -91,13 +91,17 @@ export interface DiagramSpec {
   /** 柱/线的数值单位（如「台（套）」）；甘特图里表示时间轴粒度 week|month。 */
   unit?: string;
   /**
-   * 图内标题（左上角标题 + 右上角类型/单位标签）要不要印。
+   * 图头三段开关（各自独立，默认值按「读者需不需要」定；见图 `figure-frame.ts` 的 `HeadOptions`）。
    *
-   * **默认关**：标书里的标题由图题承担（图下「图 8-1 总体技术架构」），
-   * 图内再印一遍就是重复（P0-item 106）。只有当这张图要**单独拿去 PPT/报告**
-   * 用、脱离正文题注也要看得懂时，才在 spec 里写 `"showInnerTitle": true`。
+   * | 区段 | 字段 | 默认 | 理由 |
+   * | --- | --- | --- | --- |
+   * | 左上标题（「主要设备配置数量」） | `showInnerTitle` | 关 | 与图下题注重复 |
+   * | 右上单位（「单位：台（个/套）」） | `showInnerUnit` | 开 | 图里没有单位，读者读不懂量级 |
+   * | 右上类型标签（「架构图」/「柱状图」） | `showInnerKind` | 关 | 内部术语，读者不需要 |
    */
   showInnerTitle?: boolean;
+  showInnerUnit?: boolean;
+  showInnerKind?: boolean;
 }
 
 /**
@@ -164,6 +168,8 @@ function normalizeDataFigure(s: Partial<DiagramSpec>, type: DataFigureType): Dia
   if (unit) spec.unit = unit;
   if (s.showValues !== undefined) spec.showValues = s.showValues !== false;
   if (s.showInnerTitle === true) spec.showInnerTitle = true;
+  if (s.showInnerUnit === false) spec.showInnerUnit = false;
+  if (s.showInnerKind === true) spec.showInnerKind = true;
   // 纵轴范围只认显式写法（min/max 都必须是有限数），否则一律走缺省 0 起。
   const axisMin = num(s.axis?.min);
   const axisMax = num(s.axis?.max);
@@ -240,6 +246,8 @@ export function normalizeSpec(input: unknown): DiagramSpec | null {
     edges,
     style: { palette, language: s.style?.language ?? 'zh-CN' },
     ...(s.showInnerTitle === true ? { showInnerTitle: true } : {}),
+    ...(s.showInnerUnit === false ? { showInnerUnit: false } : {}),
+    ...(s.showInnerKind === true ? { showInnerKind: true } : {}),
   };
 }
 

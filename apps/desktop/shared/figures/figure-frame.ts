@@ -149,16 +149,56 @@ export function titleLines(title: string, width: number): number {
 }
 
 /**
- * 图内标题**默认不印**：标书里的「图 8-1 总体技术架构」由题注承担，图内再印一遍就是重复
- * （P0-item 106）。要单独导图去 PPT 用时才把 `spec.showInnerTitle` 设成 `true`。
+ * 图头三段开关（P0-item 106 的第二版）：三段各自独立，默认值按「读者需不需要」定。
+ *
+ * | 区段 | 字段 | 默认 | 理由 |
+ * | --- | --- | --- | --- |
+ * | 左上标题（「主要设备配置数量」） | `showInnerTitle` | **关** | 与图下题注重复 |
+ * | 右上单位（「单位：台（个/套）」） | `showInnerUnit` | **开** | 图里没有单位，读者读不懂量级 |
+ * | 右上类型标签（「架构图」/「柱状图」） | `showInnerKind` | **关** | 内部术语，读者不需要 |
+ *
+ * 结构图没有「单位」这个概念，调用方不传 `unit`，那一段自然空着（不为统一硬塞）。
  */
-export function showsInnerTitle(spec: { showInnerTitle?: boolean }): boolean {
-  return spec.showInnerTitle === true;
+export interface HeadOptions {
+  showInnerTitle?: boolean;
+  showInnerUnit?: boolean;
+  showInnerKind?: boolean;
 }
 
-/** 标题区高度（含下边距与分隔线）：不印标题时是 **0**，不把标题区留成空白。 */
-export function headerHeight(title: string, width: number, showTitle = false): number {
-  return showTitle ? titleLines(title, width) * LINE.title + HEAD_BOX : 0;
+/** 算好的图头：要不要印标题、右上印什么标签（`null` = 不印）。 */
+export interface Head {
+  /** 左上标题（含标题下的分隔线）。 */
+  title: boolean;
+  /** 右上标签文案；`null` = 不印。单位优先于类型名。 */
+  label: string | null;
+}
+
+/**
+ * 图头三段 → 实际要印的两块（标题 / 右上标签）。
+ *
+ * `unit` 由调用方按图类型给（只有数据图/甘特图之外的图表才有单位概念）；
+ * 单位默认**开**，类型名默认**关**。两者不会同时出现（右上只有一列）。
+ */
+export function headOf(
+  spec: HeadOptions,
+  unit: string | undefined,
+  kind: string | undefined,
+): Head {
+  const showUnit = spec.showInnerUnit !== false;
+  const showKind = spec.showInnerKind === true;
+  const label = showUnit && unit ? unit : showKind && kind ? kind : null;
+  return { title: spec.showInnerTitle === true, label };
+}
+
+/**
+ * 图头高度（标题行/标签行 + 下边距 + 分隔线）。
+ * 两块都不印时是 **0**：不把图头留成空白。
+ */
+export function headerHeight(title: string, width: number, head: Head = { title: false, label: null }): number {
+  const titleHeight = head.title ? titleLines(title, width) * LINE.title : 0;
+  const labelHeight = head.label ? LINE.kind : 0;
+  const row = Math.max(titleHeight, labelHeight);
+  return row > 0 ? row + HEAD_BOX : 0;
 }
 
 /** 调色板：`style.palette` 不认时退回 blue（与结构图同口径）。 */
@@ -180,6 +220,7 @@ html,body{margin:0;padding:0;background:${EXPORT_PALETTE.background}}
 body{width:${width}px;color:var(--ink);font-family:"Microsoft YaHei","微软雅黑","PingFang SC","Hiragino Sans GB","Noto Sans CJK SC",sans-serif;-webkit-font-smoothing:antialiased}
 .fig{width:${width}px;box-sizing:border-box;padding:${PAD_TOP}px 0 ${PAD_BOTTOM}px;display:flex;flex-direction:column;align-items:stretch}
 .hd{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:0 0 8px;border-bottom:1px solid var(--rule);margin-bottom:12px}
+.hd.r{justify-content:flex-end}
 .ttl{font-size:${FONT.title}px;line-height:${LINE.title}px;font-weight:700;color:var(--ink);overflow-wrap:anywhere;white-space:normal}
 .kind{flex:0 0 auto;font-size:${FONT.kind}px;line-height:${LINE.kind}px;color:var(--ink2);white-space:nowrap}
 .ftr{margin-top:12px;padding-top:8px;border-top:1px solid var(--rule);display:flex;flex-direction:column;gap:4px;font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2)}
@@ -190,8 +231,8 @@ body{width:${width}px;color:var(--ink);font-family:"Microsoft YaHei","微软雅�
 
 export interface ShellOptions {
   spec: DiagramSpec;
-  /** 右上角标签：结构图是类型名，数据图优先显示单位。 */
-  kind: string;
+  /** 图头（要不要标题、右上印什么）：由 `headOf()` 算好传进来，高度与 HTML 不会各说各话。 */
+  head: Head;
   /** 布局盒高度（`toHtml()` 算出来的数，不是 CSS 自适应）。 */
   height: number;
   /** 主体 HTML（结构图的分层/泳道，或数据图的一张内联 SVG）。 */
@@ -205,39 +246,49 @@ export interface ShellOptions {
   /** 各模板自己的布局类样式。 */
   extraCss?: string;
   width: number;
-  /** 图内标题（含右上角类型/单位标签）要不要印；**默认不印**（题注已承担标题）。 */
-  showTitle?: boolean;
+}
+
+/**
+ * 图头 HTML：标题在左、右上一列标签。三段都不印时整块不出（不留空白、不出分隔线）。
+ * 只印右上标签时靠右（`.hd.r`）——单独的标签贴左边像漏了半句话。
+ */
+function headHtml(spec: DiagramSpec, head: Head): string {
+  const title = head.title ? `<div class="ttl">${esc(spec.title)}</div>` : '';
+  const label = head.label ? `<div class="kind">${esc(head.label)}</div>` : '';
+  if (!title && !label) return '';
+  return `<div class="hd${head.title ? '' : ' r'}">${title}${label}</div>`;
 }
 
 /**
  * 完整 HTML 文档：`<head>` 里是共用底样式 + 模板自己的布局样式，
- * `body` 里是标题区 / 主体 / 页脚三段（宽度固定，高度由调用方算好写成 px）。
- *
- * `showTitle` 缺省 = **不印图内标题**（题注在图下，图里再印一遍就是重）。
+ * `body` 里是图头 / 主体 / 页脚三段（宽度固定，高度由调用方算好写成 px）。
  */
 export function figureShell(opts: ShellOptions): string {
   const css = baseCss(opts.spec, opts.width) + (opts.extraCss ?? '');
-  const head = opts.showTitle === true
-    ? `<div class="hd"><div class="ttl">${esc(opts.spec.title)}</div><div class="kind">${esc(opts.kind)}</div></div>`
-    : '';
+  const head = headHtml(opts.spec, opts.head);
   const classes = ['fig', opts.figClass].filter(Boolean).join(' ');
   const style = [`height:${opts.height}px`, opts.styleVars ?? ''].filter(Boolean).join(';');
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${esc(opts.spec.title)}</title><style>${css}</style></head><body><div class="${classes}" style="${style}">${head}${opts.body}${opts.footer}</div><script>window.__figureReady=(async()=>{if(document.fonts)await document.fonts.ready;await new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r)))})();window.__figureReady.then(()=>{window.__figureReadyState=true},(e)=>{window.__figureError=String(e)});</script></body></html>`;
 }
 
 /**
- * 布局盒总高 = 上边距 + 标题区 + 主体 + 页脚 + 下边距。
+ * 布局盒总高 = 上边距 + 图头 + 主体 + 页脚 + 下边距。
  *
  * 数据图**必须**用它算高度：`chartFigure().height` 只是主体（SVG）的高度，
- * 忘了加标题区/页脚会让 `.fig` 的内容比它自己的高度高出一截——出图时被裁掉，
+ * 忘了加图头/页脚会让 `.fig` 的内容比它自己的高度高出一截——出图时被裁掉，
  * 而 PNG 尺寸看起来还是"对的"（这是最容易漏的一种错，样本图里 footer 会被切）。
  *
- * `showTitle` 缺省 = 不印图内标题，标题区高度算 **0**（不留空白）。
+ * `head` 两块都不印时高度算 **0**（不留空白）。
  */
-export function frameHeight(title: string, width: number, footerLines = 1, showTitle = false): number {
+export function frameHeight(
+  title: string,
+  width: number,
+  footerLines = 1,
+  head: Head = { title: false, label: null },
+): number {
   return (
     PAD_TOP +
-    headerHeight(title, width, showTitle) +
+    headerHeight(title, width, head) +
     Math.max(1, Math.ceil(footerLines)) * LINE.sub +
     FOOT_BOX +
     PAD_BOTTOM
