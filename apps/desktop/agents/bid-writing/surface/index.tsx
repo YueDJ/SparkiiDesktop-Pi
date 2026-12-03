@@ -49,6 +49,8 @@ import { figureSourceWarnings } from './figure-source-warnings.js';
 import WysiwygEditor, { type ReadonlyChapter, type WysiwygScrollTarget } from './wysiwyg.js';
 import VersionPanel from './version-panel.js';
 import RequirementsPanel from './requirements-panel.js';
+import ExportFormatNote from './export-format-note.js';
+import type { CompileFormatSummary } from '../../../shared/docx-format-summary.js';
 import BidProjectListView from './project-list-view.js';
 import type { UnreadableProjectRef } from './project-list.js';
 import {
@@ -809,6 +811,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   // 工作台导出体检：正文引用了不存在的图、字面编号与重排后对不上——导出照成，
   // 但必须让用户看见（一行提示 + 可展开明细）。
   const [exportWarnings, setExportWarnings] = useState<string[]>([]);
+  /** 本次导出实际用的格式（主进程从招标要求解出来的）；null = 还没导出过。 */
+  const [exportFormat, setExportFormat] = useState<CompileFormatSummary | null>(null);
   const summaryDirtyRef = useRef(false);
   // P10 — lazy file tree for the right-side drawer entries (workspaceList is
   // fenced by P1; we only request directories the user actually expands).
@@ -2276,7 +2280,12 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         ...((r as { warnings?: string[] }).warnings ?? []),
         ...(await figureSourceWarnings(api(), sid)),
       ];
-      setLastExport({ projectId: p.id, path: outPath, warnings });
+      setLastExport({
+        projectId: p.id,
+        path: outPath,
+        warnings,
+        ...(((r as { format?: CompileFormatSummary }).format) ? { format: (r as { format?: CompileFormatSummary }).format } : {}),
+      });
       notify(warnings.length > 0 ? `已导出到「${outPath}」，${warnings.length} 条提示` : `已导出到「${outPath}」`, 'ok');
       await refreshProjects();
     } catch (e) {
@@ -2473,6 +2482,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       return;
     }
     notify('正在导出…', 'info');
+    // 上一次导出的格式摘要不能留着：本次结果出来前界面不应该声称「按某套格式导出」。
+    setExportFormat(null);
     const chapters: Array<{ title: string; markdown: string }> = [];
     const imageRefs = new Set<string>();
     for (const ch of activeProject.chapters) {
@@ -2501,6 +2512,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       ...(await figureSourceWarnings(sparkii, sessionId)),
     ];
     setExportWarnings(warnings);
+    setExportFormat(((r as { format?: CompileFormatSummary }).format) ?? null);
     notify(warnings.length > 0
       ? `已导出到「output/final/投标文件.docx」，${warnings.length} 条提示`
       : '已导出到「output/final/投标文件.docx」', 'ok');
@@ -2901,18 +2913,29 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         </div>
         <button className="bw-btn bw-btn-primary bw-export" data-testid="export-word" onClick={() => void exportProject()}>导出 Word</button>
       </div>
-      {exportWarnings.length > 0 && (
+      {(exportFormat || exportWarnings.length > 0) && (
         <div className="bw-export-banner" role="status" data-testid="export-warnings">
-          <span>导出完成，{exportWarnings.length} 条提示（编号/引用可能对不上）</span>
-          <details className="bw-export-warnings">
-            <summary>查看</summary>
-            <ul>
-              {exportWarnings.map((warning, index) => (
-                <li key={index}>{warning}</li>
-              ))}
-            </ul>
-          </details>
-          <button className="bw-link-btn" onClick={() => setExportWarnings([])}>知道了</button>
+          <ExportFormatNote format={exportFormat ?? undefined} />
+          {exportWarnings.length > 0 && (
+            <>
+              <span>导出完成，{exportWarnings.length} 条提示（编号/引用可能对不上）</span>
+              <details className="bw-export-warnings">
+                <summary>查看</summary>
+                <ul>
+                  {exportWarnings.map((warning, index) => (
+                    <li key={index}>{warning}</li>
+                  ))}
+                </ul>
+              </details>
+            </>
+          )}
+          <button
+            className="bw-link-btn"
+            onClick={() => {
+              setExportWarnings([]);
+              setExportFormat(null);
+            }}
+          >知道了</button>
         </div>
       )}
       {workspaceDrawerOpen && (

@@ -334,6 +334,37 @@ describe('项目列表 — 行内动作', () => {
     expect(warnings.textContent).toContain('1 条提示');
     expect(warnings.textContent).toContain('正文引用了不存在的图 fig-9999');
   });
+
+  it('导出格式：横幅显示摘要行与逐条对照，没识别的条款在提示里点名', async () => {
+    const api = makeApi({ compileDelay: true });
+    await ready(api);
+    const button = await screen.findByTestId('project-export-bid-1') as HTMLButtonElement;
+    await act(async () => { fireEvent.click(button); });
+    await act(async () => {
+      api.resolveCompile({
+        ok: true,
+        warnings: ['有 1 条格式要求没识别，请人工核对：「页码用罗马数字编排」'],
+        format: {
+          line: '本次导出格式：仿宋小四 / 固定 22 磅行距 / 左边距 3.00cm / 图号 1-1（来源：招标要求 2 条）',
+          fromRequirements: true,
+          requirementCount: 2,
+          unresolved: ['页码用罗马数字编排'],
+          bindings: [
+            { text: '正文仿宋小四', settings: ['正文字体 仿宋', '正文字号 小四'] },
+            { text: '页码用罗马数字编排', settings: [] },
+          ],
+        },
+      });
+    });
+    const banner = await screen.findByTestId('project-export-banner');
+    expect(banner.textContent).toContain('本次导出格式：仿宋小四');
+    expect(banner.textContent).toContain('来源：招标要求 2 条');
+    const details = await screen.findByTestId('export-format-details');
+    expect(details.textContent).toContain('正文字体 仿宋');
+    expect(details.textContent).toContain('未识别：本次没应用到文件里，需人工核对');
+    const warnings = await screen.findByTestId('project-export-warnings');
+    expect(warnings.textContent).toContain('有 1 条格式要求没识别');
+  });
 });
 
 describe('项目列表 — 需求摘要的落盘与过期标记', () => {

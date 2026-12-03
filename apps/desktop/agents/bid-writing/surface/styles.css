@@ -270,7 +270,6 @@
 .bw-export-warnings[open] {
   flex-basis: 100%;
 }
-
 .bw-export-warnings summary {
   cursor: pointer;
 }
@@ -278,6 +277,53 @@
 .bw-export-warnings ul {
   margin: 6px 0 0;
   padding-left: 18px;
+}
+
+/* 本次导出格式：摘要一行 + 逐条对照（要求原文 → 落到的设置）。 */
+.bw-export-format {
+  flex-basis: 100%;
+  display: flex;
+  gap: 4px 12px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.bw-export-format-details[open] {
+  flex-basis: 100%;
+}
+
+.bw-export-format-details summary {
+  cursor: pointer;
+}
+
+.bw-export-format-details ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  list-style: none;
+}
+
+.bw-export-format-details li + li {
+  margin-top: 6px;
+}
+
+.bw-export-format-req,
+.bw-export-format-dst {
+  display: block;
+}
+
+.bw-export-format-req {
+  color: var(--bw-text);
+}
+
+.bw-export-format-dst {
+  font-size: var(--bw-font-xs);
+  color: var(--bw-text-3);
+}
+
+/* 没识别的条款必须看起来像问题，不能和「已应用」同一灰度。 */
+.bw-export-format-dst-missed {
+  color: var(--bw-warn-ink);
 }
 
 /* 1024 级别的窄窗：四列折成两列；卡片继续双列。 */
