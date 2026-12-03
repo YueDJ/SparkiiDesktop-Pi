@@ -16,3 +16,4 @@ export {
 } from '../../apps/desktop/agents/bid-writing/surface/figure-converter.js';
 export { createElectronSvgRenderer } from '../../apps/desktop/electron/main/security/electron-svg-renderer.js';
 export { shellDocument, svgDimensions } from '../../apps/desktop/electron/main/security/render-diagram-service.js';
+export { FIGURE_TARGET_WIDTH_PX } from '../../apps/desktop/shared/figure-print.js';

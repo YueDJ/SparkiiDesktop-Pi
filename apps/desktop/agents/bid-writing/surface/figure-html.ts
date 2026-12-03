@@ -6,7 +6,7 @@
  *  - 本模块只把同一份结构变成一张 HTML：节点宽度按内容权重分配（`flex-grow`），
  *    长中文标签交给浏览器折行（`white-space:normal` + `overflow-wrap:anywhere`），
  *    连线用 CSS 形状画（矢量的 SVG 只负责 .drawio，不在这里排字）。
- *  - 出图仍走 `renderDiagram` → 离屏 Chromium（300ppi / 1831px），这里只给布局盒。
+ *  - 出图仍走 `renderDiagram` → 离屏 Chromium（300ppi / `FIGURE_TARGET_WIDTH_PX`），这里只给布局盒。
  *
  * 为什么不用 `toSvg()`：SVG 里的 `<text>` 不折行，旧布局把标签固定居中在 240×70 的
  * 框里、按 16px 字号一把画出去——25 个汉字的中文标签必然溢出（见交付报告里的对照图）。
@@ -26,13 +26,13 @@ import { FIGURE_BODY_WIDTH_PX, figurePrintScale } from '../../../shared/figure-p
 export interface HtmlFigure {
   /** 完整 HTML 文档（自带样式，`shellDocument` 不需要再包）。 */
   html: string;
-  /** 布局盒宽（逻辑 px @96dpi）：A4 版心 586。 */
+  /** 布局盒宽（逻辑 px @96dpi）：A4 版心 `FIGURE_BODY_WIDTH_PX`。 */
   width: number;
   /** 布局盒高：由内容算出来，封顶 `FIGURE_HTML_MAX_HEIGHT`。 */
   height: number;
 }
 
-/** 版心宽：与 `shared/figure-print.ts` 同一个来源，不在别处再写一个 586。 */
+/** 版心宽：与 `shared/figure-print.ts` 同一个来源，不在别处再写一个数字。 */
 export const FIGURE_HTML_WIDTH = FIGURE_BODY_WIDTH_PX;
 
 /**
@@ -683,7 +683,7 @@ function bodyHtmlFor(spec: DiagramSpec, bands: Band[], metrics: Metrics, columns
 }
 
 /**
- * 结构 → HTML 渲染物。宽度固定 586（版心），高度按内容算。
+ * 结构 → HTML 渲染物。宽度固定为版心宽（`FIGURE_HTML_WIDTH`），高度按内容算。
  * 高度超过上限时先分栏、再紧凑、最后夹住（见 `FIGURE_HTML_MAX_HEIGHT`）。
  */
 export function toHtml(spec: DiagramSpec): HtmlFigure {
@@ -713,7 +713,7 @@ export function toHtml(spec: DiagramSpec): HtmlFigure {
 
 /**
  * 渲染请求的布局盒 + 倍率：与 `toSvg()` 时代的 `figureRenderTarget()` 同一口径
- * （目标像素宽仍是 `FIGURE_TARGET_WIDTH_PX` = 1831，渲染器自己分片）。
+ * （目标像素宽仍是 `FIGURE_TARGET_WIDTH_PX`，渲染器自己分片）。
  */
 export function htmlRenderTarget(figure: { width: number; height: number }): { width: number; height: number; scale: number } {
   return { width: figure.width, height: figure.height, scale: figurePrintScale(figure.width) };

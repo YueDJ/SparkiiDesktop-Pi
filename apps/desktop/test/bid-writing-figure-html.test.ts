@@ -1,10 +1,10 @@
 /**
  * 结构图渲染物从手写 SVG 换成 HTML+CSS 模板（owner 方向 B）。
  *
- * 这里锁的是"排版交给浏览器"这件事本身：布局盒固定 586 逻辑 px（A4 版心）、
+ * 这里锁的是"排版交给浏览器"这件事本身：布局盒宽 = 版心逻辑 px（A4 版心）、
  * 高度按内容给、节点宽度按内容权重自适应（不是固定 240px）、长中文标签换行而不是溢出、
  * 四种类型各一套模板但共用一份视觉规范，并且同一 spec 两次生成同一份 HTML。
- * 真机 1831px 出图与像素级比对见交付报告（spike/figure-html/）。
+ * 真机 300ppi 出图与像素级比对见交付报告（spike/figure-html/）。
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -16,7 +16,7 @@ import {
   htmlRenderTarget,
   toHtml,
 } from '../agents/bid-writing/surface/figure-html.js';
-import { FIGURE_TARGET_WIDTH_PX } from '../shared/figure-print.js';
+import { FIGURE_BODY_WIDTH_PX, FIGURE_TARGET_WIDTH_PX } from '../shared/figure-print.js';
 import {
   createRenderDiagramService,
   type OffscreenRenderer,
@@ -96,7 +96,7 @@ const SEQ = {
     { from: 'ui', to: 'main', label: 'renderDiagram(html)' },
     { from: 'main', to: 'disk', label: 'writeBytes' },
     { from: 'disk', to: 'main', label: 'ok' },
-    { from: 'main', to: 'ui', label: 'PNG 1831px' },
+    { from: 'main', to: 'ui', label: 'PNG 1803px' },
     { from: 'ui', to: 'u', label: '提示完成' },
   ],
 };
@@ -130,10 +130,10 @@ const spec = (input: unknown) => {
 };
 
 describe('toHtml — 布局盒、四类模板、单一视觉规范', () => {
-  it('每种类型都是完整文档，布局盒宽 586 逻辑 px（版心）', () => {
+  it('每种类型都是完整文档，布局盒宽 = A4 版心（单一来源）', () => {
     for (const [name, input] of SPECS) {
       const figure = toHtml(spec(input));
-      expect(figure.width, name).toBe(586);
+      expect(figure.width, name).toBe(FIGURE_BODY_WIDTH_PX);
       expect(figure.width, name).toBe(FIGURE_HTML_WIDTH);
       expect(figure.height, name).toBeGreaterThan(80);
       expect(figure.height, name).toBeLessThanOrEqual(FIGURE_HTML_MAX_HEIGHT);
@@ -243,7 +243,7 @@ describe('toHtml — 布局盒、四类模板、单一视觉规范', () => {
 });
 
 describe('渲染口径与调用点', () => {
-  it('htmlRenderTarget 把 586 拉到 1831 像素宽（打印口径不变）', () => {
+  it('htmlRenderTarget 把版心宽拉到打印目标像素宽（口径不变）', () => {
     const figure = toHtml(spec(ARCH));
     const target = htmlRenderTarget(figure);
     expect(target.width).toBe(figure.width);
@@ -295,7 +295,12 @@ describe('renderDiagram 的 html 分支（兼容老 svg 调用）', () => {
     };
     const service = createRenderDiagramService(fake);
     const doc = '<!doctype html><html><body><div class="fig">x</div></body></html>';
-    const byHtml = await service.render({ html: doc, width: 586, height: 200, scale: FIGURE_TARGET_WIDTH_PX / 586 });
+    const byHtml = await service.render({
+      html: doc,
+      width: FIGURE_HTML_WIDTH,
+      height: 200,
+      scale: FIGURE_TARGET_WIDTH_PX / FIGURE_HTML_WIDTH,
+    });
     expect(byHtml.ok).toBe(true);
     expect(seen[0]).toBe(doc);
 

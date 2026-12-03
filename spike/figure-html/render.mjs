@@ -6,7 +6,7 @@
  *   node_modules/.pnpm/.../electron.exe spike/figure-html/render.mjs
  *
  * Writes to spike/figure-html/out/:
- *   <id>.png             — 1831px wide render (the print target)
+ *   <id>.png             — render at the print target width (FIGURE_TARGET_WIDTH_PX)
  *   crop-zh-300x200.png  — 1:1 crop of the long-label node (Chinese crispness)
  *   contact-sheet.png    — all samples on one sheet for eyeballing consistency
  *   results.json         — sizes, hashes, layout measurements, overflow checks
@@ -18,6 +18,8 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
   createElectronSvgRenderer,
+  FIGURE_HTML_WIDTH,
+  FIGURE_TARGET_WIDTH_PX,
   htmlRenderTarget,
   normalizeSpec,
   shellDocument,
@@ -76,7 +78,7 @@ function pixelChecks(file, layout, scale) {
     return bitmap[i] < 250 || bitmap[i + 1] < 250 || bitmap[i + 2] < 250;
   };
   const chipLeft = layout.boxes.length && layout.boxes[0].x === 70;
-  const centerX = Math.round(((chipLeft ? 70 : 0) + 586) / 2 * scale);
+  const centerX = Math.round(((chipLeft ? 70 : 0) + FIGURE_HTML_WIDTH) / 2 * scale);
   const bands = [...new Set(layout.boxes.map((box) => box.y))].sort((a, b) => a - b);
   const arrows = [];
   for (let i = 0; i < bands.length - 1; i += 1) {
@@ -97,7 +99,7 @@ function pixelChecks(file, layout, scale) {
   return { chipLeft, arrows, chipSample };
 }
 
-/** Measure the layout the browser actually produced (zoom 1, 586px wide). */
+/** Measure the layout the browser actually produced (zoom 1, body width). */
 async function measure(probe, html) {
   await probe.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
   return probe.webContents.executeJavaScript(`(async () => {
@@ -159,7 +161,7 @@ try {
   const probe = new BrowserWindow({
     show: false,
     useContentSize: true,
-    width: 586,
+    width: FIGURE_HTML_WIDTH,
     height: 1200,
     webPreferences: { nodeIntegration: false, contextIsolation: true },
   });
@@ -229,7 +231,7 @@ try {
   const flowSpec = normalizeSpec(SPECS.find((sample) => sample.id === 'flowchart').spec);
   const legacySvg = toSvg(flowSpec);
   const legacyDims = svgDimensions(legacySvg);
-  const legacyScale = 1831 / legacyDims.width;
+  const legacyScale = FIGURE_TARGET_WIDTH_PX / legacyDims.width;
   const legacy = await renderer.renderHtml(
     shellDocument(legacySvg),
     legacyDims.width,
