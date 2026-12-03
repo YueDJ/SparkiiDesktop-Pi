@@ -45,6 +45,7 @@ import {
   summarizeFigureBatch,
   type FigureBatchResult,
 } from './figure-batch.js';
+import { figureSourceWarnings } from './figure-source-warnings.js';
 import WysiwygEditor, { type ReadonlyChapter, type WysiwygScrollTarget } from './wysiwyg.js';
 import VersionPanel from './version-panel.js';
 import RequirementsPanel from './requirements-panel.js';
@@ -2270,7 +2271,11 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       }
       // 已导出不是终态：只翻状态，项目继续可编辑，列表行改显「继续编辑 / 再次导出」。
       await writeProject(sid, { ...p, status: 'exported' });
-      const warnings = (r as { warnings?: string[] }).warnings ?? [];
+      // 导出体检 = docx 编译报的（编号/引用）+ 数据图来源体检（P2a）。
+      const warnings = [
+        ...((r as { warnings?: string[] }).warnings ?? []),
+        ...(await figureSourceWarnings(api(), sid)),
+      ];
       setLastExport({ projectId: p.id, path: outPath, warnings });
       notify(warnings.length > 0 ? `已导出到「${outPath}」，${warnings.length} 条提示` : `已导出到「${outPath}」`, 'ok');
       await refreshProjects();
@@ -2491,7 +2496,10 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     const updated = { ...activeProject, status: 'exported' as const };
     await writeProject(sessionId, updated);
     setActiveProject(updated);
-    const warnings = (r as { warnings?: string[] }).warnings ?? [];
+    const warnings = [
+      ...((r as { warnings?: string[] }).warnings ?? []),
+      ...(await figureSourceWarnings(sparkii, sessionId)),
+    ];
     setExportWarnings(warnings);
     notify(warnings.length > 0
       ? `已导出到「output/final/投标文件.docx」，${warnings.length} 条提示`
@@ -2629,7 +2637,13 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
 
   const saveFigureSource = useCallback(async () => {
     if (!sessionId || !editingFigure) return;
-    const parsed = normalizeSpec(JSON.parse(editingFigure.source));
+    let parsed: ReturnType<typeof normalizeSpec> = null;
+    try {
+      parsed = normalizeSpec(JSON.parse(editingFigure.source));
+    } catch {
+      notify('图源不是合法 JSON，未保存', 'error');
+      return;
+    }
     if (!parsed) { notify('图结构内容格式不对，未保存', 'error'); return; }
     const xml = toDrawioXml(parsed);
     await api().workspaceWrite({ sessionId, path: `output/figures/${editingFigure.name}.json`, content: JSON.stringify(parsed, null, 2) });
@@ -3306,7 +3320,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         <div className="bw-modal-backdrop" onClick={() => setEditingFigure(null)}>
           <div className="bw-modal" onClick={(e) => e.stopPropagation()}>
             <div className="bw-modal-title">编辑图表源 · {editingFigure.name}</div>
-            <div className="bw-modal-hint">修改图的节点与连线，保存后自动重绘图片和可编辑源文件。</div>
+            <div className="bw-modal-hint">直接改这张图的 JSON 源（结构图改节点与连线，数据图改 categories / series / source），保存后自动重绘图片和可编辑源文件。</div>
             <textarea
               className="bw-figure-source"
               value={editingFigure.source}
