@@ -131,6 +131,12 @@ const LITERAL_LABEL = /([图表])\s*(\d+)\s*[-－—]\s*(\d+)/g;
 const TABLE_WIDTH_DXA = BODY_WIDTH_TWIP;
 
 /**
+ * 一列的最小宽度（twip）＝ 左右单元格边距（默认 108×2）＋ 五号字两个汉字。
+ * 再窄就不是一列了：真机上「单位」列被压到 90 twip，那一列只剩半截。
+ */
+export const TABLE_COLUMN_MIN_DXA = 720;
+
+/**
  * Figure display width, in logical px at 96dpi (docx's own image unit:
  * 1px = 9525 EMU). Same body width as the table frame: a figure wider than the
  * text box prints over the right margin.
@@ -529,22 +535,74 @@ function displayWidth(text: string): number {
   return width;
 }
 
-/** Proportional column widths (twips) from the longest cell in each column. */
+/**
+ * 表格列宽（twip）——按内容比例分配，**总和恒等于版心宽**（`total`，默认 8669）。
+ *
+ * 两条硬规则（P0-item 105）：
+ *  1. 每列先按「该列最长内容」分权重（CJK 算 2、拉丁算 1，夹在 4..48）；
+ *     不管列数多少、内容多长，**总和都等于版心**，一个 twip 都不许超（旧写法给
+ *     每列套 720 的下限，5 列长内容时总和 9299、漂移全塞给最后一列 →「单位」列只剩 90）。
+ *  2. 有列被比例分得比下限还窄时：把那些列**钉在下限**，剩下的宽按权重再分给其余的列；
+ *     反复直到没有列低于下限。内容最长的列拿到剩下的全部空间，长文字在单元格内折行
+ *     （Word 的表格单元格本来就折行，这里只是把列宽让出来）。
+ */
 export function columnWidths(
   header: string[],
   rows: string[][],
   total: number = TABLE_WIDTH_DXA,
 ): number[] {
+  const columns = header.length;
+  if (columns === 0) return [];
   const weights = header.map((cell, ci) => {
     const longest = Math.max(displayWidth(cell), ...rows.map((r) => displayWidth(r[ci] ?? '')));
     return Math.min(48, Math.max(4, longest));
   });
-  const weightSum = weights.reduce((a, b) => a + b, 0) || 1;
-  const widths = weights.map((w) => Math.max(720, Math.round((total * w) / weightSum)));
-  // Correct rounding drift so the table still spans the body width.
-  const drift = total - widths.reduce((a, b) => a + b, 0);
-  widths[widths.length - 1] += drift;
-  return widths;
+  // 版心均分时连 720 都分不到（列数 > 12）：下限跟着版心走，绝不反过来撑破版心。
+  const floor = Math.min(TABLE_COLUMN_MIN_DXA, Math.floor(total / columns));
+  const pinned = new Array<boolean>(columns).fill(false);
+  let widths: number[] = weights.map(() => floor);
+  for (;;) {
+    const fixed = pinned.filter(Boolean).length;
+    const free = total - floor * fixed;
+    const freeWeight = weights.reduce((sum, w, i) => (pinned[i] ? sum : sum + w), 0) || 1;
+    widths = weights.map((w, i) => (pinned[i] ? floor : (free * w) / freeWeight));
+    let narrowed = false;
+    for (let i = 0; i < columns; i += 1) {
+      if (!pinned[i] && widths[i] < floor) {
+        pinned[i] = true;
+        narrowed = true;
+      }
+    }
+    if (!narrowed) break;
+  }
+  return roundToTotal(widths, total);
+}
+
+/**
+ * 取整到 twip，且**总和正好等于** `total`。
+ *
+ * 小数部分大的列先补 1（并列时给更宽的那列）：误差始终在 ±1 twip 以内，
+ * 不会像旧写法那样把全部漂移都塞给最后一列（「单位」列因此只剩 90 twip，
+ * 真机 PDF 里那半截列就是这么来的）。
+ */
+function roundToTotal(values: number[], total: number): number[] {
+  const floors = values.map((value) => Math.max(1, Math.floor(value)));
+  let rest = Math.round(total) - floors.reduce((a, b) => a + b, 0);
+  const order = values
+    .map((value, index) => ({ index, frac: value - Math.floor(value), value }))
+    .sort((a, b) => b.frac - a.frac || b.value - a.value || a.index - b.index);
+  for (let k = 0; rest > 0; k += 1) {
+    floors[order[k % order.length].index] += 1;
+    rest -= 1;
+  }
+  // rest < 0 只会来自上面 1 twip 的地板（列数比版心 twip 还多）：从最窄的列里扣。
+  for (let k = 0; rest < 0; k += 1) {
+    const idx = order[(order.length - 1 - (k % order.length) + order.length) % order.length].index;
+    if (floors[idx] <= 1) break;
+    floors[idx] -= 1;
+    rest += 1;
+  }
+  return floors;
 }
 
 /** 合并模型里的一格（已解成 docx 能直接用的属性）。 */
