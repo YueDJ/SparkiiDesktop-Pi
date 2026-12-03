@@ -16,7 +16,7 @@
  * 为什么 svg 而不是像结构图那样用 flex 盒子：数据图要的是**坐标精确**（网格线、
  * 扇区角度、折线拐点、甘特条与时间轴刻度对齐）。这些用 CSS 盒子做只能近似，
  * 而 SVG 的 `<text>` 不折行这个毛病在这里可控——标签是我们自己按像素量过的，
- * 放过不下就换行（`fitLines`）、竖排或省略，不像结构图那样是不可预知的长中文。
+ * 放过不下就换行（`wrapCategoryLabel`）、竖排或省略，不像结构图那样是不可预知的长中文。
  */
 import { EXPORT_PALETTE, type DiagramSpec, type FigureType, isDataFigure } from './figure-converter.js';
 import { FIGURE_BODY_WIDTH_PX } from '../../../shared/figure-print.js';
@@ -128,6 +128,104 @@ function fitOneLine(text: string, maxWidth: number, fontPx: number): string {
     out += ch;
   }
   return `${out}…`;
+}
+
+/**
+ * 横轴类目名最多折几行。2 行不够就 3 行；再长也继续折（宁可图高一点，不丢字）。
+ */
+export const CATEGORY_LABEL_MAX_LINES = 3;
+
+/**
+ * 类目名折行——**绝不用省略号丢字**（P0-item 107）。
+ *
+ * 「二氧化碳传感器」在 9 个类目时每行只装得下 3 个汉字，旧写法 `fitLines(..., 2)` 会把
+ * 它截成「二氧化碳传感…」；评审看到省略号会以为我们漏了字。这里：
+ *  1. 先按宽度贪心折行（中文按字、拉丁按词，行首禁则标点不单独起行）；
+ *  2. 折出来的行数超过 `maxLines` 就**均分**到 `maxLines` 行（不截字）；
+ *  3. 实际行数由本函数返回，调用方据此算横轴标签区高度（`labelH`）——区高自适应。
+ *
+ * 竖排（rotate）不采用：投标图里竖排中文更难读，折行才是正文里的常规排版。
+ */
+export function wrapCategoryLabel(
+  text: string,
+  maxWidth: number,
+  fontPx: number,
+  maxLines: number = CATEGORY_LABEL_MAX_LINES,
+): string[] {
+  const width = Math.max(8, maxWidth);
+  const tokens = tokensOf(text).filter((token) => token !== ' ');
+  const lines: string[] = [];
+  let line = '';
+  for (const token of tokens) {
+    const tokenWidth = textWidth(token, fontPx);
+    if (tokenWidth > width) {
+      // 单个 token 比整行还宽（超长英文型号）：按字符硬切，切够为止。
+      if (line) {
+        lines.push(line);
+        line = '';
+      }
+      let piece = '';
+      for (const ch of token) {
+        if (piece && textWidth(piece + ch, fontPx) > width) {
+          lines.push(piece);
+          piece = ch;
+          continue;
+        }
+        piece += ch;
+      }
+      line = piece;
+      continue;
+    }
+    if (line && textWidth(line + token, fontPx) > width) {
+      lines.push(line);
+      line = token;
+      continue;
+    }
+    line += token;
+  }
+  if (line) lines.push(line);
+  if (!lines.length) return [text];
+  if (lines.length <= Math.max(1, maxLines)) return avoidOrphan(lines, text);
+  return balanceLines(lines, maxLines);
+}
+
+/** 全是汉字（无拉丁词）：只有这样才敢按字均分，不然会把英文型号拆断。 */
+function isCjkOnly(text: string): boolean {
+  return !/[A-Za-z0-9]/.test(text);
+}
+
+/**
+ * 把已有的贪心行结果按字均分——只为除掉两行时的孤字末行。
+ * 「智能电表」贪心得到 3+1，均分成 2+2 才像话：「表」单独一行没人想看。
+ * 三行的情况不动：贪心的 二氧化/碳传感/器 比均分的 二氧化/碳传/感器 好读
+ * （后者把「传感器」拦腰砍在中间）。
+ */
+function avoidOrphan(lines: string[], text: string): string[] {
+  if (lines.length !== 2) return lines;
+  const chars = [...lines.join('')];
+  if ([...lines[lines.length - 1]].length !== 1) return lines;
+  if (!isCjkOnly(text) || lines.length * 2 > chars.length) return lines;
+  return evenSplit(chars, lines.length);
+}
+
+/** 把字符按行数**均分**（多出来的字优先给前面几行），不截字、不拆意。 */
+function evenSplit(chars: string[], lines: number): string[] {
+  const base = Math.floor(chars.length / lines);
+  const extra = chars.length % lines;
+  const out: string[] = [];
+  let at = 0;
+  for (let k = 0; k < lines; k += 1) {
+    const take = base + (k < extra ? 1 : 0);
+    if (take <= 0) continue;
+    out.push(chars.slice(at, at + take).join(''));
+    at += take;
+  }
+  return out;
+}
+
+/** 行数超上限：把已有各行按字数均分到 `maxLines` 行（不截字，只重新分行）。 */
+function balanceLines(lines: string[], maxLines: number): string[] {
+  return evenSplit([...lines.join('')], maxLines);
 }
 
 function text(x: number, y: number, content: string, opts: TextOpts = {}): string {
@@ -374,8 +472,9 @@ function barChart(spec: DiagramSpec): ChartFigure {
   const slotW = axis.width / n;
   const innerW = Math.max(6, slotW - 12);
   const barW = stacked ? innerW : Math.max(2, (innerW - (m - 1) * 3) / m);
-  // 类目名：放过两行；两行还放不下就截断加省略号（不转 45°——投标图里竖排中文更难读）。
-  const labelLines = Math.max(1, ...categories.map((name) => fitLines(name, innerW, FONT.sub, 2).length));
+  // 类目名折行（最多 3 行，**绝不省略**）：标签区高度跟着实际行数走（adapter）。
+  const labels = categories.map((name) => wrapCategoryLabel(name, innerW, FONT.sub));
+  const labelLines = Math.max(1, ...labels.map((lines) => lines.length));
   const labelH = labelLines * LINE.sub + 8;
   const height = legend.height + noteH + PLOT_H + labelH;
 
@@ -428,9 +527,8 @@ function barChart(spec: DiagramSpec): ChartFigure {
         }
       }
     }
-    // 类目名（最多两行，居中）
-    const lines = fitLines(categories[ci], innerW, FONT.sub, 2);
-    lines.forEach((line, li) => {
+    // 类目名（折行，居中；不转 45°——投标图里竖排中文更难读）
+    labels[ci].forEach((line, li) => {
       parts.push(text(slotX + slotW / 2, axis.bottom + 16 + li * LINE.sub, line, {
         size: FONT.sub, fill: INK2, anchor: 'middle',
       }));
@@ -478,7 +576,8 @@ function lineChart(spec: DiagramSpec): ChartFigure {
   const edgeAnchor = (ci: number): 'start' | 'middle' | 'end' =>
     (n === 1 ? 'middle' : ci === 0 ? 'start' : ci === n - 1 ? 'end' : 'middle');
 
-  const labelLines = Math.max(1, ...categories.map((name) => fitLines(name, Math.max(30, slotW - 4), FONT.sub, 2).length));
+  const labels = categories.map((name) => wrapCategoryLabel(name, Math.max(30, slotW - 4), FONT.sub));
+  const labelLines = Math.max(1, ...labels.map((lines) => lines.length));
   const labelH = labelLines * LINE.sub + 8;
   const height = legend.height + noteH + PLOT_H + labelH;
 
@@ -526,7 +625,7 @@ function lineChart(spec: DiagramSpec): ChartFigure {
   });
   parts.push(`<line x1="${axis.x}" y1="${axis.bottom}" x2="${axis.x + axis.width}" y2="${axis.bottom}" stroke="${AXIS}" stroke-width="1.2"/>`);
   categories.forEach((name, ci) => {
-    fitLines(name, Math.max(30, slotW - 4), FONT.sub, 2).forEach((line, li) => {
+    labels[ci].forEach((line, li) => {
       parts.push(text(xOf(ci), axis.bottom + 16 + li * LINE.sub, line, {
         size: FONT.sub, fill: INK2, anchor: edgeAnchor(ci),
       }));
