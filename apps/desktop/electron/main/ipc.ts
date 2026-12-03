@@ -1037,7 +1037,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       sessionId: string;
       outPath: string;
       title: string;
-      chapters: Array<{ title: string; markdown: string }>;
+      chapters: Array<{ title: string; markdown: string; number?: number }>;
       images: string[];
     },
   ) => {
@@ -1045,6 +1045,8 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     const chapters: PendingChapter[] = (req?.chapters ?? []).map((c) => ({
       title: String(c.title ?? ''),
       markdown: String(c.markdown ?? ''),
+      // 章号只透传：图号靠它（大纲一级章号），占位图改写不碰它。
+      ...(Number.isInteger(c.number) ? { number: Number(c.number) } : {}),
     }));
     // P2b：素材占位（`pending:名称`）先换成本次导出的真实图片块——缺素材不再堵导出。
     // 正文文件不动；占位 PNG 与其它图一样走受控写入（Workspace Admission + audit）。

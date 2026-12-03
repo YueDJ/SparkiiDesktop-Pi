@@ -39,6 +39,11 @@ export interface CompileImage {
 export interface CompileSection {
   title: string;
   markdown: string;
+  /**
+   * 章号：调用方按大纲的一级章号给（`8.3` 那一节 → 8），图号/表号用它。
+   * 不给就按「章节下标 + 1」算（老口径，仍然是对的：传进来的每项就是一章）。
+   */
+  number?: number;
 }
 
 export interface CompileResult {
@@ -56,8 +61,9 @@ export type CellAlign = 'left' | 'center' | 'right';
 
 /**
  * Parsed manuscript — the shape the DOCX renderer walks (and the tests pin).
- * `chapter` 是章节下标 + 1（不是「数到了几个一级标题」）：章里的 `# xxx` 小节标题
- * 不该把图号推进到下一章。
+ * `chapter` 是章节章号（调用方给的 `section.number`，缺省 = 章节下标 + 1；不是
+ * 「数到了几个一级标题」）：章里的 `# xxx` 小节标题不该把图号推进到下一章。
+ * 同一个一级章拆成多个 section 时各段给同一个 `number`，图号在这一章里连续数。
  */
 export type ManuscriptBlock =
   | { kind: 'heading'; level: 1 | 2 | 3 | 4; text: string; chapter: number }
@@ -255,10 +261,14 @@ export function parseTableBlock(lines: string[], start: number): TableBlock | nu
 export function parseManuscript(sections: CompileSection[]): ManuscriptBlock[] {
   const blocks: ManuscriptBlock[] = [];
   for (const [sectionIndex, section] of sections.entries()) {
-    // 章号 = 章节下标 + 1：章文件里的 `# xxx` 小节标题不会把图号推到下一章。
-    const chapter = sectionIndex + 1;
+    // 章号优先用调用方给的一级章号（8.3 → 8），缺省才是章节下标 + 1：章文件里的
+    // `# xxx` 小节标题不会把图号推到下一章。
+    const given = Number(section.number);
+    const chapter = Number.isInteger(given) && given > 0 ? given : sectionIndex + 1;
     const title = String(section.title ?? '').trim();
-    blocks.push({ kind: 'heading', level: 1, text: title, chapter });
+    // 空标题不产出一个标题块：渲染出来就是一行空的章头（空标题条目已在上游归并掉，
+    // 这里是第二道闸）。
+    if (title) blocks.push({ kind: 'heading', level: 1, text: title, chapter });
     // A chapter file often starts by repeating its own title as a heading; keep
     // the text in the body (it is the author's manuscript) but flag it so the
     // 目录 does not list the same chapter twice.
@@ -266,12 +276,15 @@ export function parseManuscript(sections: CompileSection[]): ManuscriptBlock[] {
     let leadBlock = true;
     const lines = String(section.markdown ?? '').replace(/\r/g, '').split('\n');
     for (let i = 0; i < lines.length; i++) {
-      const first = leadBlock;
-      leadBlock = false;
       const line = lines[i].trim();
       if (!line) continue;
       // Anchor comments → skip.
       if (line.startsWith('<!--')) continue;
+      // `leadBlock` 只被**真块**吃掉：正文文件第一行是 `<!-- block:blk-8-3 -->` 这种
+      // 锚点，以前锚点先把「第一块」这个名额用掉了，紧跟其后的 `## 8.3 …` 就被当成
+      // 普通小节标题留下来 —— 章标题与它一模一样，同一行字印两遍。
+      const first = leadBlock;
+      leadBlock = false;
 
       const table = parseTableBlock(lines, i);
       if (table) {
@@ -381,9 +394,9 @@ export function tocEntriesWithBookmarks(blocks: ManuscriptBlock[]): {
 /**
  * 给每个图片块/表格块分配 `图 {章}-{序}` / `表 {章}-{序}`。
  *
- * 章 = 块所在的章节下标 + 1（`parseManuscript` 已经记在 block.chapter 上），
- * 序 = 该章内图/表各自从 1 开始。没嵌进来的图（文件缺失）不占号——否则正文
- * 会指向一个根本没出现在文档里的图号。
+ * 章 = 块所属 section 的章号（调用方给的 `section.number`，缺省下标 + 1，记在
+ * `block.chapter` 上），序 = 该章内图/表各自从 1 开始。没嵌进来的图（文件缺失）
+ * 不占号——否则正文会指向一个根本没出现在文档里的图号。
  */
 export function numberCaptions(
   blocks: ManuscriptBlock[],

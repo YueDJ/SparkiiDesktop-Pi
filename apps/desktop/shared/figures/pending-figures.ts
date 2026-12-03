@@ -29,6 +29,8 @@ export const PENDING_FIGURES_DIR = 'output/figures';
 export interface PendingChapter {
   title: string;
   markdown: string;
+  /** 章号（大纲的一级章号，图号用）；这里只**原样透传**，不参与占位图改写。 */
+  number?: number;
 }
 
 export interface PendingMaterial {
@@ -160,7 +162,7 @@ export async function preparePendingFigures(
   }
   const refByName = new Map(materials.map((m) => [m.name, m.ref]));
   const rewritten = chapters.map((chapter) => ({
-    title: chapter.title,
+    ...chapter,
     markdown: rewritePendingRefs(chapter.markdown, (name) => refByName.get(name) ?? null),
   }));
   const warnings: string[] = [];

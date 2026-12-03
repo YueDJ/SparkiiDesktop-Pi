@@ -466,7 +466,7 @@ export interface SparkiiApi {
     sessionId: string;
     outPath: string;
     title: string;
-    chapters: Array<{ title: string; markdown: string }>;
+    chapters: Array<{ title: string; markdown: string; number?: number }>;
     images: string[];
   }): Promise<CompileDocxResult>;
   getPermissionModeState(agentId: string, sessionId?: string | null): Promise<PermissionModeState>;
