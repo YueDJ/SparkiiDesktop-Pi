@@ -318,6 +318,22 @@ describe('项目列表 — 行内动作', () => {
     await waitFor(() => expect(screen.getByTestId('project-export-bid-1').textContent).toContain('再次导出'));
     expect((screen.getByTestId('project-export-bid-1') as HTMLButtonElement).disabled).toBe(false);
   });
+
+  it('导出体检：正文引用指错的那条在列表页横幅里看得见', async () => {
+    const api = makeApi({ compileDelay: true });
+    await ready(api);
+    const button = await screen.findByTestId('project-export-bid-1') as HTMLButtonElement;
+    await act(async () => { fireEvent.click(button); });
+    await act(async () => {
+      api.resolveCompile({
+        ok: true,
+        warnings: ['正文引用了不存在的图 fig-9999（第 3 段）'],
+      });
+    });
+    const warnings = await screen.findByTestId('project-export-warnings');
+    expect(warnings.textContent).toContain('1 条提示');
+    expect(warnings.textContent).toContain('正文引用了不存在的图 fig-9999');
+  });
 });
 
 describe('项目列表 — 需求摘要的落盘与过期标记', () => {

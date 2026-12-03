@@ -266,6 +266,20 @@
   font-size: var(--bw-font-sm);
 }
 
+/* 导出体检：一行摘要 + 可展开的清单（正文引用了不存在的图、字面编号对不上）。 */
+.bw-export-warnings[open] {
+  flex-basis: 100%;
+}
+
+.bw-export-warnings summary {
+  cursor: pointer;
+}
+
+.bw-export-warnings ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
 /* 1024 级别的窄窗：四列折成两列；卡片继续双列。 */
 @media (max-width: 1180px) {
   .bw-proj-columns { display: none; }

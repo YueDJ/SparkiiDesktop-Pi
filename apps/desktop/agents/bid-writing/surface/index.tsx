@@ -804,7 +804,10 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   // 首屏用缓存里的会话 id 先顶上（目录回来后再校对）。
   const [workspaceSessions, setWorkspaceSessions] = useState<Record<string, string>>(listSeed.sessions);
   const [exportingId, setExportingId] = useState<string | null>(null);
-  const [lastExport, setLastExport] = useState<{ projectId: string; path: string } | null>(null);
+  const [lastExport, setLastExport] = useState<{ projectId: string; path: string; warnings?: string[] } | null>(null);
+  // 工作台导出体检：正文引用了不存在的图、字面编号与重排后对不上——导出照成，
+  // 但必须让用户看见（一行提示 + 可展开明细）。
+  const [exportWarnings, setExportWarnings] = useState<string[]>([]);
   const summaryDirtyRef = useRef(false);
   // P10 — lazy file tree for the right-side drawer entries (workspaceList is
   // fenced by P1; we only request directories the user actually expands).
@@ -2267,8 +2270,9 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       }
       // 已导出不是终态：只翻状态，项目继续可编辑，列表行改显「继续编辑 / 再次导出」。
       await writeProject(sid, { ...p, status: 'exported' });
-      setLastExport({ projectId: p.id, path: outPath });
-      notify(`已导出到「${outPath}」`, 'ok');
+      const warnings = (r as { warnings?: string[] }).warnings ?? [];
+      setLastExport({ projectId: p.id, path: outPath, warnings });
+      notify(warnings.length > 0 ? `已导出到「${outPath}」，${warnings.length} 条提示` : `已导出到「${outPath}」`, 'ok');
       await refreshProjects();
     } catch (e) {
       notify(`导出失败：${e instanceof Error ? e.message : String(e)}`, 'error');
@@ -2487,7 +2491,11 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     const updated = { ...activeProject, status: 'exported' as const };
     await writeProject(sessionId, updated);
     setActiveProject(updated);
-    notify('已导出到「output/final/投标文件.docx」', 'ok');
+    const warnings = (r as { warnings?: string[] }).warnings ?? [];
+    setExportWarnings(warnings);
+    notify(warnings.length > 0
+      ? `已导出到「output/final/投标文件.docx」，${warnings.length} 条提示`
+      : '已导出到「output/final/投标文件.docx」', 'ok');
   }, [sessionId, activeProject, notify]);
 
   /**
@@ -2879,6 +2887,20 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         </div>
         <button className="bw-btn bw-btn-primary bw-export" data-testid="export-word" onClick={() => void exportProject()}>导出 Word</button>
       </div>
+      {exportWarnings.length > 0 && (
+        <div className="bw-export-banner" role="status" data-testid="export-warnings">
+          <span>导出完成，{exportWarnings.length} 条提示（编号/引用可能对不上）</span>
+          <details className="bw-export-warnings">
+            <summary>查看</summary>
+            <ul>
+              {exportWarnings.map((warning, index) => (
+                <li key={index}>{warning}</li>
+              ))}
+            </ul>
+          </details>
+          <button className="bw-link-btn" onClick={() => setExportWarnings([])}>知道了</button>
+        </div>
+      )}
       {workspaceDrawerOpen && (
         <aside className="bw-ws-drawer" aria-label="工作区抽屉">
           <div className="bw-ws-drawer-head">

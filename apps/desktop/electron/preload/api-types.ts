@@ -311,6 +311,9 @@ export type WorkspaceFileResult =
   | { ok: true; op: string; path: string; content?: string; bytesBase64?: string; entries?: string[] }
   | { ok: false; code: 'DENIED' | 'INVALID' | 'IO_FAILED' | 'NO_SESSION' | 'NO_WORKSPACE'; reason: string };
 
+/** 导出编译结果：写入结果 + 导出体检（正文引用/字面编号对不上时的提示）。 */
+export type CompileDocxResult = WorkspaceFileResult & { warnings?: string[] };
+
 /** P10 — generic workspace-root relocation result (no agent/business semantics). */
 export type RelocateWorkspaceResult =
   | { ok: true; workspacePath: string }
@@ -461,7 +464,7 @@ export interface SparkiiApi {
     title: string;
     chapters: Array<{ title: string; markdown: string }>;
     images: string[];
-  }): Promise<WorkspaceFileResult>;
+  }): Promise<CompileDocxResult>;
   getPermissionModeState(agentId: string, sessionId?: string | null): Promise<PermissionModeState>;
   setChatPermissionMode(
     sessionId: string,

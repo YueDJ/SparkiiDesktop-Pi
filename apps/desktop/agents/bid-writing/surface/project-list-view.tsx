@@ -32,6 +32,8 @@ import type { ProjectFile } from './project-store.js';
 export interface ProjectListExport {
   projectId: string;
   path: string;
+  /** 导出体检：正文引用了不存在的图/表、字面编号与重排结果对不上。 */
+  warnings?: string[];
 }
 
 export interface BidProjectListViewProps {
@@ -434,6 +436,16 @@ export default function BidProjectListView({
       {lastExport && (
         <div className="bw-export-banner" role="status" data-testid="project-export-banner">
           <span>已导出到「{lastExport.path}」</span>
+          {lastExport.warnings && lastExport.warnings.length > 0 && (
+            <details className="bw-export-warnings" data-testid="project-export-warnings">
+              <summary>{lastExport.warnings.length} 条提示（编号/引用可能对不上）</summary>
+              <ul>
+                {lastExport.warnings.map((warning, index) => (
+                  <li key={index}>{warning}</li>
+                ))}
+              </ul>
+            </details>
+          )}
           <button
             className="bw-btn bw-btn-small"
             onClick={() => {

@@ -1052,11 +1052,14 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     if (!compiled.ok || !compiled.docx) {
       return { ok: false, code: 'COMPILE_FAILED', reason: compiled.error ?? 'compile failed' };
     }
-    return workspaceFiles.execute('writeBytes', {
+    const written = await workspaceFiles.execute('writeBytes', {
       sessionId,
       path: String(req?.outPath ?? 'output/final/document.docx'),
       bytesBase64: compiled.docx.toString('base64'),
     });
+    // 导出体检（正文引用了不存在的图、字面编号对不上）随文件一起回给 UI：
+    // 不阻断导出，但用户必须看见。
+    return { ...written, warnings: compiled.warnings };
   });
   // ── end export ────────────────────────────────────────────────────────────
 
