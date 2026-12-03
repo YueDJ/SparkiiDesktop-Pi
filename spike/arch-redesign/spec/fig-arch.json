@@ -1,0 +1,113 @@
+{
+  "type": "architecture",
+  "title": "总体技术架构",
+  "layout": "TB",
+  "nodes": [
+    {
+      "id": "view",
+      "label": "展示层",
+      "group": "展示层",
+      "items": [
+        "综合管理驾驶舱",
+        "BIM三维孪生场景",
+        "大屏与移动端"
+      ],
+      "icon": "monitor"
+    },
+    {
+      "id": "app",
+      "label": "应用层",
+      "group": "应用层",
+      "items": [
+        "能耗与环境管理",
+        "设备及管网全生命周期",
+        "大型设备运行监控",
+        "一站式工单",
+        "物业管理"
+      ],
+      "icon": "app"
+    },
+    {
+      "id": "twin",
+      "label": "孪生基座层",
+      "group": "孪生基座层",
+      "items": [
+        "模型轻量化发布",
+        "构件与台账绑定",
+        "空间与设备编码映射"
+      ],
+      "icon": "layers"
+    },
+    {
+      "id": "data",
+      "label": "数据层",
+      "group": "数据层",
+      "items": [
+        "时序库",
+        "关系库",
+        "主数据与数据质量"
+      ],
+      "icon": "database"
+    },
+    {
+      "id": "access",
+      "label": "接入层",
+      "group": "接入层",
+      "items": [
+        "IoT接入网关",
+        "串口服务器采集",
+        "IBMS只读对接",
+        "API接口网关"
+      ],
+      "icon": "cloud"
+    },
+    {
+      "id": "std",
+      "label": "标准规范体系",
+      "group": "两大体系",
+      "items": [
+        "建模标准",
+        "编码规则",
+        "数据字典"
+      ],
+      "icon": "file"
+    },
+    {
+      "id": "sec",
+      "label": "安全保障体系",
+      "group": "两大体系",
+      "items": [
+        "等级保护三级",
+        "权限与审计",
+        "备份与容灾"
+      ],
+      "icon": "shield"
+    }
+  ],
+  "edges": [
+    {
+      "from": "access",
+      "to": "data",
+      "label": "统一采集"
+    },
+    {
+      "from": "data",
+      "to": "twin",
+      "label": "数据服务"
+    },
+    {
+      "from": "twin",
+      "to": "app",
+      "label": "构件与实时绑定"
+    },
+    {
+      "from": "app",
+      "to": "view",
+      "label": "指标与场景输出"
+    }
+  ],
+  "style": {
+    "palette": "blue",
+    "language": "zh-CN"
+  }
+}
