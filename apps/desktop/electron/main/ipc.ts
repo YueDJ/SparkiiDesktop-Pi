@@ -987,10 +987,21 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
   const diagramRenderer = createRenderDiagramService(createElectronSvgRenderer());
   ipcMain.handle('sparkii:renderDiagram', async (
     _e,
-    req: { sessionId: string; path: string; svg: string; sourceXml?: string; width?: number; height?: number; scale?: number },
+    req: {
+      sessionId: string;
+      path: string;
+      svg?: string;
+      html?: string;
+      sourceXml?: string;
+      width?: number;
+      height?: number;
+      scale?: number;
+    },
   ) => {
     const rendered = await diagramRenderer.render({
-      svg: String(req?.svg ?? ''),
+      // 二选一：结构图模板走 `html`，历史调用继续用 `svg`（服务层校验）。
+      ...(typeof req?.svg === 'string' ? { svg: req.svg } : {}),
+      ...(typeof req?.html === 'string' ? { html: req.html } : {}),
       ...(typeof req?.sourceXml === 'string' ? { sourceXml: req.sourceXml } : {}),
       ...(typeof req?.width === 'number' ? { width: req.width } : {}),
       ...(typeof req?.height === 'number' ? { height: req.height } : {}),

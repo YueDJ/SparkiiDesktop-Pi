@@ -441,11 +441,14 @@ export interface SparkiiApi {
   workspaceDelete(req: WorkspaceFileRequest): Promise<WorkspaceFileResult>;
   workspaceRename(req: WorkspaceFileRequest): Promise<WorkspaceFileResult>;
   workspaceMove(req: WorkspaceFileRequest): Promise<WorkspaceFileResult>;
-  /** Generic SVG → PNG render (bundled Chromium) written into the fixed workspace. */
+  /** Generic SVG/HTML → PNG render (bundled Chromium) written into the fixed workspace. */
   renderDiagram(req: {
     sessionId: string;
     path: string;
-    svg: string;
+    /** 历史调用：手写/生成的 SVG 片段（服务层会套白底 shell）。 */
+    svg?: string;
+    /** 新口径：自包含 HTML 文档（结构图模板），给了它就整份用它。 */
+    html?: string;
     sourceXml?: string;
     width?: number;
     height?: number;

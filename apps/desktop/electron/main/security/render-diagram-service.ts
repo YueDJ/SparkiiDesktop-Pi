@@ -13,7 +13,13 @@ import { deflateSync } from 'node:zlib';
 import { figurePrintScale } from '../../../shared/figure-print.js';
 
 export interface RenderRequest {
-  svg: string;
+  /** 手写/生成的 SVG（历史调用；`html` 优先）。 */
+  svg?: string;
+  /**
+   * 自包含 HTML 文档（结构图的新渲染物，见 `figure-html.ts`）。
+   * 给了它就整份用它，不再套 `shellDocument()`——模板自己带样式与 `<html>`。
+   */
+  html?: string;
   width?: number;
   height?: number;
   scale?: number;
@@ -89,10 +95,12 @@ export function createRenderDiagramService(renderer: OffscreenRenderer) {
   return {
     async render(req: RenderRequest): Promise<RenderResult> {
       try {
-        if (typeof req?.svg !== 'string' || !req.svg.trim()) {
-          return { ok: false, error: 'svg required' };
+        // 渲染源二选一：`html`（新口径，结构图模板）优先，否则退回 `svg`。
+        const document = typeof req?.html === 'string' && req.html.trim() ? req.html : null;
+        if (!document && (typeof req?.svg !== 'string' || !req.svg.trim())) {
+          return { ok: false, error: 'html or svg required' };
         }
-        const dims = svgDimensions(req.svg);
+        const dims = document ? { width: 800, height: 500 } : svgDimensions(req.svg ?? '');
         const width = req.width ?? dims.width;
         const height = req.height ?? dims.height;
         // Default to the print target, never to a lossy "2x": a 640px wide
@@ -102,7 +110,7 @@ export function createRenderDiagramService(renderer: OffscreenRenderer) {
         const scale = req.scale ?? figurePrintScale(width);
         // The SVG entry is a thin wrapper over the HTML one: same renderer,
         // same behaviour towards the caller (IPC `renderDiagram` is unchanged).
-        let png = await renderer.renderHtml(shellDocument(req.svg), width, height, scale);
+        let png = await renderer.renderHtml(document ?? shellDocument(req.svg ?? ''), width, height, scale);
         if (req.sourceXml) png = embedSourceXml(png, req.sourceXml);
         return { ok: true, png };
       } catch (error) {
