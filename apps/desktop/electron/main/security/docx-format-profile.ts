@@ -34,6 +34,25 @@ export interface DocxPageMargins {
 /** 图/表编号形式：`1-1`（章-序）、`1.1`（章.序）、`图1`（连续编号）。 */
 export type FigureNumbering = '1-1' | '1.1' | '图1';
 
+/**
+ * 题注段落的段前/段后间距，单位 twip（1pt = 20 twip）。
+ *
+ * 图题在图**下**、表题在表**上**，所以两侧的呼吸不对称：图题要紧贴图（before 小）、
+ * 与后面的内容拉开（after 大）；表题反过来（before 大、after 小——afters 才是与表格的距离）。
+ * 图题后面紧跟表题时，两段间距 = 图题 after + 表题 before，这就是真机上「图 2-2 与
+ * 表 2-1 贴在一起」的那处缺口。
+ */
+export interface DocxCaptionGap {
+  /** 图题段前间距（图与图题之间）。 */
+  figureBefore: number;
+  /** 图题段后间距（图题与后续内容之间）。 */
+  figureAfter: number;
+  /** 表题段前间距（表题与上面的内容之间）。 */
+  tableBefore: number;
+  /** 表题段后间距（表题与表格之间）。 */
+  tableAfter: number;
+}
+
 export interface DocxFormatProfile {
   /** 正文西文/中文/复杂文种字体。 */
   font: DocxFontTriple;
@@ -53,6 +72,10 @@ export interface DocxFormatProfile {
   titleSizeHalfPt: number;
   /** 图题/表题字号，half-point（五号 10.5pt → 21）。 */
   captionSizeHalfPt: number;
+  /** 图题/表题段落的段前段后间距（twip）。 */
+  captionGap: DocxCaptionGap;
+  /** 图/表之后紧接正文时，那个正文段落的段前间距（twip，12pt = 240）。 */
+  blockGap: number;
   /** 表格单元格字号，half-point。 */
   tableTextSizeHalfPt: number;
   headerSizeHalfPt: number;
@@ -77,6 +100,10 @@ export const DEFAULT_BID_PROFILE: DocxFormatProfile = {
   headingSizesHalfPt: { h1: 32, h2: 28, h3: 24 },
   titleSizeHalfPt: 44,
   captionSizeHalfPt: 21,
+  // 图题 6pt/12pt、表题 12pt/6pt（真机 p6：图题与紧随其后的表题之间要留呼吸）。
+  captionGap: { figureBefore: 120, figureAfter: 240, tableBefore: 240, tableAfter: 120 },
+  // 表格下沿与后续正文之间留 12pt，正文不顶着表格下框线开始。
+  blockGap: 240,
   tableTextSizeHalfPt: 21,
   headerSizeHalfPt: 18,
   footerSizeHalfPt: 18,
@@ -264,6 +291,7 @@ export function resolveProfile(requirements: unknown): ResolvedDocxProfile {
     page: { ...DEFAULT_BID_PROFILE.page },
     margins: { ...DEFAULT_BID_PROFILE.margins },
     headingSizesHalfPt: { ...DEFAULT_BID_PROFILE.headingSizesHalfPt },
+    captionGap: { ...DEFAULT_BID_PROFILE.captionGap },
   };
   const unresolved: string[] = [];
   for (const requirement of formatRequirements(requirements)) {

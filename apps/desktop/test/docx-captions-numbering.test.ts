@@ -18,6 +18,7 @@ import {
   parseManuscript,
   resolveReferences,
 } from '../electron/main/security/docx-compile-service.js';
+import { DEFAULT_BID_PROFILE } from '../electron/main/security/docx-format-profile.js';
 import { zipText } from './zip-entry.js';
 
 /** 1x1 transparent PNG（够用：图显示宽按 IHDR 算）。 */
@@ -36,8 +37,7 @@ async function compile(sections: Array<{ title: string; markdown: string }>, ima
   return { r, xml: zipText(r.docx!, 'word/document.xml') };
 }
 
-const THREE_CHAPTERS = [
-  { title: '总体技术方案', markdown: '架构见 {{fig:fig-1733}}。\n\n![系统总体架构](figures/fig-1733.png)\n\n部署见 {{fig:fig-2048.png}}。\n\n![部署拓扑](figures/fig-2048.png)' },
+const THREE_CHAPTERS = [  { title: '总体技术方案', markdown: '架构见 {{fig:fig-1733}}。\n\n![系统总体架构](figures/fig-1733.png)\n\n部署见 {{fig:fig-2048.png}}。\n\n![部署拓扑](figures/fig-2048.png)' },
   { title: '设备配置', markdown: '## 配置原则\n\n布置见 {{fig:fig-3072}}。\n\n![设备布置](figures/fig-3072.png)' },
   { title: '实施计划', markdown: '本章不配图。' },
 ];
@@ -251,5 +251,146 @@ describe('图目录 / 表目录', () => {
     const { xml } = await compile([{ title: '实施计划', markdown: '正文。' }]);
     expect(xml).not.toContain('图目录');
     expect(xml).not.toContain('表目录');
+  });
+});
+
+/** 含 needle 的整个 `<w:p>`（`which='last'`：正文在目录/图表目录之后）。 */
+function paragraphWith(xml: string, needle: string, which: 'first' | 'last' = 'last'): string {
+  const at = which === 'first' ? xml.indexOf(needle) : xml.lastIndexOf(needle);
+  expect(at).toBeGreaterThan(-1);
+  return xml.slice(xml.lastIndexOf('<w:p>', at), xml.indexOf('</w:p>', at) + 6);
+}
+
+/** 允属性顺序变化的 spacing 断言：图题 before=120 after=240。 */
+const spacingOf = (before: number, after: number) =>
+  new RegExp(`<w:spacing (?=[^>]*w:before="${before}")(?=[^>]*w:after="${after}")[^>]*/>`);
+
+describe('标题目录与图目录同构（P1c）', () => {
+  const TOC_SECTIONS = [
+    { title: '投标函', markdown: '投标函正文。' },
+    { title: '技术方案', markdown: '## 总体架构\n技术方案正文。' },
+  ];
+
+  it('目录行：标题 + TAB 点线 + PAGEREF，标题段落带同名 bookmark', async () => {
+    const { xml } = await compile(TOC_SECTIONS);
+    const line = paragraphWith(xml, '技术方案', 'first');
+    // 点线制表位到版心右边界（8669 twip），与图目录同一套写法。
+    expect(line).toContain('<w:tabs><w:tab w:val="right" w:pos="8669" w:leader="dot"/></w:tabs>');
+    expect(line).toContain('<w:tab/>');
+    expect(line).toContain('PAGEREF _toc_2');
+    // 目录行本身就是标题文字（不是空行）。
+    expect(line).toContain('>技术方案');
+    // 正文里的标题段落带同一个 bookmark，PAGEREF 才不是「错误!未定义书签」。
+    expect(xml).toContain('<w:bookmarkStart w:name="_toc_2"');
+    // 仍然不用 TOC 域：WPS 不需「更新域」。
+    expect(xml).not.toContain('TOC \\o');
+  });
+
+  it('逐级缩进保留：二级标题目录行 left=320，点线仍在同一条右边线', async () => {
+    const { xml } = await compile(TOC_SECTIONS);
+    const line = paragraphWith(xml, '总体架构', 'first');
+    expect(line).toContain('<w:ind w:left="320" w:firstLine="0" w:firstLineChars="0"/>');
+    // 制表位不随缩进缩短（从左页边距算），三种级别点线都停在版心右边界。
+    expect(line).toContain('w:pos="8669"');
+  });
+
+  it('每个 PAGEREF 都有对应的 bookmark，域未刷新也不会出现错误提示', async () => {
+    const { xml } = await compile(TOC_SECTIONS.concat([
+      { title: '实施计划', markdown: '表：进度表\n\n| 阶段 | 时间 |\n| --- | --- |\n| 一 | 1 月 |' },
+    ]));
+    const names = new Set([...xml.matchAll(/PAGEREF (_[A-Za-z0-9_]+)/g)].map((m) => m[1]));
+    expect(names.size).toBeGreaterThan(3);
+    for (const name of names) {
+      expect(xml).toContain(`<w:bookmarkStart w:name="${name}"`);
+    }
+    expect(xml).not.toContain('错误!未定义书签');
+  });
+});
+
+describe('单章节稿也出图表目录（P1c）', () => {
+  const ONE_CHAPTER = [{
+    title: '技术方案',
+    markdown: [
+      '系统总体架构见 {{fig:fig-1733}}。',
+      '',
+      '![系统总体架构](figures/fig-1733.png)',
+      '',
+      '![部署拓扑](figures/fig-2048.png)',
+      '',
+      '表：主要设备清单',
+      '',
+      '| 序号 | 设备 |',
+      '| --- | --- |',
+      '| 1 | 交换机 |',
+    ].join('\n'),
+  }];
+
+  it('章节数 = 1 也照样输出图目录/表目录，条目带 PAGEREF', async () => {
+    const { xml } = await compile(ONE_CHAPTER);
+    expect(xml).toContain('图目录');
+    expect(xml).toContain('表目录');
+    expect(xml).toContain('PAGEREF _fig_1_1');
+    expect(xml).toContain('PAGEREF _tab_1_1');
+    // 只有一个标题：不单独开标题目录页。
+    expect(xml).not.toContain('PAGEREF _toc_1');
+  });
+
+  it('单章没图没表：两张清单一概不出，也没有任何 PAGEREF', async () => {
+    const { xml } = await compile([{ title: '实施计划', markdown: '正文。' }]);
+    expect(xml).not.toContain('图目录');
+    expect(xml).not.toContain('表目录');
+    expect(xml).not.toContain('PAGEREF');
+  });
+
+  it('单章只有表：只出表目录，不凭空出图目录', async () => {
+    const { xml } = await compile([{
+      title: '设备配置',
+      markdown: '表：设备清单\n\n| 序号 | 设备 |\n| --- | --- |\n| 1 | 交换机 |',
+    }], []);
+    expect(xml).not.toContain('图目录');
+    expect(xml).toContain('表目录');
+    expect(xml).toContain('PAGEREF _tab_1_1');
+  });
+});
+
+describe('题注与图表后的间距（P1c）', () => {
+  const MD = '系统总体架构见 {{fig:fig-1733}}。\n\n![系统总体架构](figures/fig-1733.png)\n\n表：设备清单\n\n| 序号 | 设备 |\n| --- | --- |\n| 1 | 交换机 |\n\n上表的数据按单机柜满配统计。';
+
+  it('图题 6pt/12pt、表题 12pt/6pt（走 profile.captionGap）', async () => {
+    const { xml } = await compile([{ title: '技术方案', markdown: MD }]);
+    // 图题：上 120（6pt）下 240（12pt）——与紧随其后的表题拉开。
+    expect(paragraphWith(xml, '图 1-1 系统总体架构')).toMatch(spacingOf(120, 240));
+    // 表题：上 240（12pt）下 120（6pt）——贴近它自己的表。
+    expect(paragraphWith(xml, '表 1-1 设备清单')).toMatch(spacingOf(240, 120));
+  });
+
+  it('表格后接正文：该正文段段前留 12pt（profile.blockGap）', async () => {
+    const { xml } = await compile([{ title: '技术方案', markdown: MD }]);
+    const paragraph = paragraphWith(xml, '上表的数据按单机柜满配统计');
+    expect(paragraph).toMatch(spacingOf(DEFAULT_BID_PROFILE.blockGap, 0));
+    // 行距照旧写在同一个 spacing 里（没被间距覆盖掉）。
+    expect(paragraph).toContain('w:line="360"');
+  });
+
+  it('间距是规格项：换一份 profile 值就跟着变', async () => {
+    const r = await compileDocx(
+      [{ title: '技术方案', markdown: MD }],
+      [
+        { ref: 'figures/fig-1733.png', data: PNG },
+        { ref: 'figures/fig-2048.png', data: PNG },
+        { ref: 'figures/fig-3072.png', data: PNG },
+      ],
+      '智慧园区投标文件',
+      {
+        ...DEFAULT_BID_PROFILE,
+        captionGap: { figureBefore: 40, figureAfter: 60, tableBefore: 80, tableAfter: 20 },
+        blockGap: 30,
+      },
+    );
+    expect(r.ok).toBe(true);
+    const xml = zipText(r.docx!, 'word/document.xml');
+    expect(paragraphWith(xml, '图 1-1 系统总体架构')).toMatch(spacingOf(40, 60));
+    expect(paragraphWith(xml, '表 1-1 设备清单')).toMatch(spacingOf(80, 20));
+    expect(paragraphWith(xml, '上表的数据按单机柜满配统计')).toMatch(spacingOf(30, 0));
   });
 });

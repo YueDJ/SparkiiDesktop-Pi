@@ -28,11 +28,27 @@ describe('默认中文投标规格', () => {
     expect(DEFAULT_BID_PROFILE.figureNumbering).toBe('1-1');
   });
 
+  it('题注间距与图表后的正文间距是可配置项（不是写死的两个数字）', () => {
+    // 图题 6pt/12pt，表题 12pt/6pt，表格与后续正文之间 12pt。
+    expect(DEFAULT_BID_PROFILE.captionGap).toEqual({
+      figureBefore: 120, figureAfter: 240, tableBefore: 240, tableAfter: 120,
+    });
+    expect(DEFAULT_BID_PROFILE.blockGap).toBe(240);
+  });
+
   it('没有要求时原样返回默认值，unresolved 为空', () => {
     const resolved = resolveProfile(undefined);
     expect(resolved.font).toEqual(DEFAULT_BID_PROFILE.font);
     expect(resolved.bodySizeHalfPt).toBe(24);
+    expect(resolved.captionGap).toEqual(DEFAULT_BID_PROFILE.captionGap);
     expect(resolved.unresolved).toEqual([]);
+  });
+
+  it('resolveProfile 不共享 captionGap 对象：改结果不会污染默认值', () => {
+    const a = resolveProfile(undefined);
+    a.captionGap.figureAfter = 999;
+    expect(DEFAULT_BID_PROFILE.captionGap.figureAfter).toBe(240);
+    expect(resolveProfile(undefined).captionGap.figureAfter).toBe(240);
   });
 });
 

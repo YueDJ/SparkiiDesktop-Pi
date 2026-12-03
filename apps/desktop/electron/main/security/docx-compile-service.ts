@@ -6,8 +6,9 @@
  * a table of contents page and page numbers in the footer.
  *
  * Format decisions (see the delivery report for the trade-offs):
- *  - 目录 is a static list of headings, no page numbers and no TOC field: Word/
- *    WPS show it correctly on first open, nothing to "update".
+ *  - 目录与图目录/表目录同构：`标题 <TAB 点线> <PAGEREF>`，页码是 PAGEREF 域，
+ *    标题段落带 `_toc_<序>` bookmark；域没刷新时只是页码空着，文字与点线照常显示。
+ *    不用 TOC 域：WPS 12 无视 `w:updateFields`，还得用户手动「更新域」。
  *  - 图题/表题与编号也在导出期静态重排（P1b）：`图 {章}-{序}` / `表 {章}-{序}`，
  *    章 = 章节下标 + 1，序 = 该章内图/表各自从 1 开始。不用 SEQ/REF 域：WPS 12 无视
  *    `w:updateFields`，同一份文件 WPS 导 PDF 仍是旧号（spike 实测）。
@@ -323,14 +324,38 @@ function plainHeadingText(text: string): string {
  * `parseManuscript`, so a chapter is never listed twice.
  */
 export function tocEntries(blocks: ManuscriptBlock[]): TocEntry[] {
-  const entries: TocEntry[] = [];
-  for (const block of blocks) {
+  return tocEntriesWithBookmarks(blocks).entries.map(({ level, text }) => ({ level, text }));
+}
+
+/** 目录行：标题条目 + 它的 bookmark（`PAGEREF` 的目标）。 */
+export interface TocBookmarkEntry extends TocEntry {
+  bookmark: string;
+}
+
+/**
+ * 标题条目 + 每个标题段落的 bookmark，一次算完。
+ *
+ * 目录行（`标题 …… 页码`）与正文里的标题段落必须引用**同一个**名字，所以这里同时
+ * 返回 `bookmarkOf`（块下标 → 名字）。目录与正文各数一遍标题的写法迟早会错位（比如
+ * 中间加了跳过空标题的判断），一次算完没有这个问题。
+ *
+ * 名字用 `_toc_<序>`：Word 的书签名 ≤ 40 字符、不带空格，中文标题不能直接当名字。
+ */
+export function tocEntriesWithBookmarks(blocks: ManuscriptBlock[]): {
+  entries: TocBookmarkEntry[];
+  bookmarkOf: Map<number, string>;
+} {
+  const entries: TocBookmarkEntry[] = [];
+  const bookmarkOf = new Map<number, string>();
+  for (const [index, block] of blocks.entries()) {
     if (block.kind !== 'heading') continue;
     const text = block.text.trim();
     if (!text) continue;
-    entries.push({ level: block.level, text });
+    const bookmark = `_toc_${entries.length + 1}`;
+    entries.push({ level: block.level, text, bookmark });
+    bookmarkOf.set(index, bookmark);
   }
-  return entries;
+  return { entries, bookmarkOf };
 }
 
 /**
@@ -594,7 +619,8 @@ export async function compileDocx(
     const byRef = new Map(images.map((i) => [i.ref.replace(/\\/g, '/'), i.data]));
     const imageData = (ref: string) => byRef.get(ref) ?? byRef.get(ref.replace(/^\.\//, ''));
     const blocks = parseManuscript(sections);
-    const toc = tocEntries(blocks);
+    // 目录行与正文标题共用一份 bookmark（`_toc_<序>`）：两边各数一道标题迟早错位。
+    const { entries: toc, bookmarkOf: headingBookmark } = tocEntriesWithBookmarks(blocks);
     // 图题/表题与正文引用：导出期静态重排（不用 SEQ/REF 域，WPS 下域不刷新）。
     const numbering = numberCaptions(blocks, { imageExists: (ref) => Boolean(imageData(ref)) });
     const resolved = resolveReferences(blocks, numbering);
@@ -666,13 +692,21 @@ export async function compileDocx(
       return [new BookmarkStart(name, linkId), run, new BookmarkEnd(linkId)] as unknown as import('docx').ParagraphChild[];
     };
 
-    /** 题注段落：居中、宋体五号（sz=21）、间距 6pt（120 twip），带 bookmark 供 PAGEREF。 */
+    /** 题注段落：居中、宋体五号（sz=21）、带 bookmark 供 PAGEREF。
+     *
+     * 图题在图下、表题在表上，间距不对称（都取 profile.captionGap）：
+     * 图题 `before` 小 `after` 大，表题反过来。图题后面紧跟表题时，两段间距 =
+     * 图题 after + 表题 before——真机上「图 2-2 的题注下沿顶着表 2-1 的表题」就是这段缺口。
+     */
     const captionParagraph = (
       entry: CaptionEntry,
+      kind: 'figure' | 'table',
       opts: { keepNext?: boolean } = {},
     ) => new Paragraph({
       alignment: AlignmentType.CENTER,
-      spacing: { before: 120, after: 120 },
+      spacing: kind === 'figure'
+        ? { before: profile.captionGap.figureBefore, after: profile.captionGap.figureAfter }
+        : { before: profile.captionGap.tableBefore, after: profile.captionGap.tableAfter },
       keepNext: opts.keepNext || undefined,
       indent: { firstLineChars: 0, firstLine: 0 },
       children: bookmarkedRun(entry.bookmark, new TextRun({
@@ -739,7 +773,10 @@ export async function compileDocx(
       new Paragraph({ text: title, heading: HeadingLevel.TITLE, alignment: AlignmentType.CENTER }),
     ];
 
-    // ── 目录（静态：只列标题，不写页码，Word/WPS 打开即正确）───────────────
+    // ── 目录（与图目录同构：标题行 + TAB 点线 + PAGEREF 页码）──────────
+    // 标题段落带 `_toc_<序>` bookmark，目录行用 PAGEREF 取页码：Word 与 WPS 都会自动刷。
+    // 不用 TOC 域（WPS 下要吃「更新域」，样式还被重排）。域未刷新时只是页码空着，
+    // 文字与点线照常显示（不会出现空行，也不会「错误!未定义书签」——目标就在本文里）。
     // 只有两处以上标题才值得单独一页；单章节的稿子直接进正文。
     const hasToc = toc.length > 1;
     if (hasToc) {
@@ -750,17 +787,25 @@ export async function compileDocx(
         pageBreakBefore: true,
       }));
       for (const entry of toc) {
+        const left = (entry.level - 1) * 320;
         children.push(new Paragraph({
-          indent: { left: (entry.level - 1) * 320, firstLineChars: 0, firstLine: 0 },
+          indent: { left, firstLineChars: 0, firstLine: 0 },
           spacing: { after: 60 },
-          children: [new TextRun({ text: entry.text })],
+          // 右制表位固定在版心右边界（twip）：制表位是从左页边距算的，不随段落缩进移动，
+          // 所以一/二/三级目录的点线都停在同一条竖线上（从缩进里再减一次会让二级短 320）。
+          tabStops: [{ type: TabStopType.RIGHT, position: TABLE_WIDTH_DXA, leader: LeaderType.DOT }],
+          children: [
+            ...inlineRuns(entry.text),
+            new TextRun({ children: [new Tab()] }),
+            new TextRun({ children: [new PageReference(entry.bookmark)] }),
+          ],
         }));
       }
     }
 
     // ── 图目录 / 表目录（在标题目录之后；没有图/表就不输出该清单）────────
-    // 页码用 PAGEREF 域（Word 与 WPS 都会自动刷），不用 TOC 域。
-    // 只有单章节的稿子没有「目录」页，也就不单独开一张图表目录页。
+    // 页码范围 PAGEREF 域（Word 与 WPS 都会自动刷），不用 TOC 域。
+    // 要不要出这两张清单只看「有没有图/表」，与章节数无关：只写一章的稿子照样要图目录。
     const captionList = (listTitle: string, entries: CaptionEntry[], newPage: boolean) => {
       children.push(new Paragraph({
         text: listTitle,
@@ -782,8 +827,8 @@ export async function compileDocx(
         }));
       }
     };
-    if (hasToc && numbering.figures.length > 0) captionList('图目录', numbering.figures, true);
-    if (hasToc && numbering.tables.length > 0) captionList('表目录', numbering.tables, numbering.figures.length === 0);
+    if (numbering.figures.length > 0) captionList('图目录', numbering.figures, true);
+    if (numbering.tables.length > 0) captionList('表目录', numbering.tables, numbering.figures.length === 0);
 
     // ── 正文 ────────────────────────────────────────────────────────────────
     // 封面只放标题，正文一律另起一页（封面是第一页，不跟正文挤在一起）。
@@ -796,23 +841,35 @@ export async function compileDocx(
       firstBody = false;
       const caption = numbering.blockCaption.get(index);
       const text = resolved.text.get(index) ?? ('text' in block ? block.text : '');
+      // 表格下沿与后续正文之间留 12pt（profile.blockGap）：正文不顶着表格下框线开始。
+      // 其它块后面保持原样（正文段之间不要凭空多出间距）。
+      const previous = blocks[index - 1];
+      const textSpacing = previous && previous.kind === 'table'
+        ? { ...bodySpacing, before: profile.blockGap }
+        : bodySpacing;
 
       switch (block.kind) {
         case 'heading': {
           const level = block.level === 1 ? HeadingLevel.HEADING_1
             : block.level === 2 ? HeadingLevel.HEADING_2
               : block.level === 3 ? HeadingLevel.HEADING_3 : HeadingLevel.HEADING_4;
+          // 标题段落带 bookmark：目录行的 PAGEREF 指向它。
+          const name = headingBookmark.get(index);
+          const linkId = name ? bookmarkIdGen() : 0;
+          const runs = inlineRuns(text);
           children.push(new Paragraph({
             heading: level,
             pageBreakBefore: breakBefore || undefined,
-            children: inlineRuns(text),
+            children: name
+              ? [new BookmarkStart(name, linkId), ...runs, new BookmarkEnd(linkId)] as unknown as import('docx').ParagraphChild[]
+              : runs,
           }));
           break;
         }
         case 'table':
           // 表题在表上方（keepNext：不许和表格分到两页）。没写 `表：` 也要编号，
           // 只是题注文字为空——空题比断号强（重排连续性是硬要求）。
-          if (caption) children.push(captionParagraph(caption, { keepNext: true }));
+          if (caption) children.push(captionParagraph(caption, 'table', { keepNext: true }));
           children.push(renderTable(block));
           break;
         case 'image': {
@@ -834,13 +891,13 @@ export async function compileDocx(
             })],
           }));
           // 图题在图下方：`图 1-1 {alt}`，居中、宋体五号、带 bookmark。
-          if (caption) children.push(captionParagraph(caption));
+          if (caption) children.push(captionParagraph(caption, 'figure'));
           break;
         }
         case 'bullet':
           children.push(new Paragraph({
             pageBreakBefore: breakBefore || undefined,
-            spacing: bodySpacing,
+            spacing: textSpacing,
             // 列表不能继承正文的首行缩进：显式清零，整体左缩进 480 twip（约 0.85cm）。
             indent: { firstLine: 0, firstLineChars: 0, left: 480 },
             children: [new TextRun({ text: '• ' }), ...inlineRuns(text)],
@@ -850,7 +907,7 @@ export async function compileDocx(
           // 真 Word 编号列表：序号由 numbering 生成，不能以文本形式留在段落里。
           children.push(new Paragraph({
             pageBreakBefore: breakBefore || undefined,
-            spacing: bodySpacing,
+            spacing: textSpacing,
             indent: { firstLine: 0, firstLineChars: 0, left: 480 },
             numbering: { reference: `bid-ordered-${(orderedListOf.get(index) ?? 1) - 1}`, level: 0 },
             children: inlineRuns(text),
@@ -859,7 +916,7 @@ export async function compileDocx(
         case 'quote':
           children.push(new Paragraph({
             pageBreakBefore: breakBefore || undefined,
-            spacing: bodySpacing,
+            spacing: textSpacing,
             indent: { left: 480, firstLineChars: 0, firstLine: 0 },
             border: { left: { style: BorderStyle.SINGLE, size: 12, color: 'A6A6A6', space: 8 } },
             children: inlineRuns(text),
@@ -868,7 +925,7 @@ export async function compileDocx(
         default:
           children.push(new Paragraph({
             pageBreakBefore: breakBefore || undefined,
-            spacing: bodySpacing,
+            spacing: textSpacing,
             indent: bodyIndent,
             children: inlineRuns(text),
           }));
