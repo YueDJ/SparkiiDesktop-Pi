@@ -20,8 +20,13 @@
  *    估计出来的行数与浏览器实际折行一致；万一估少了，节点只会变高（CSS 自适应），
  *    不会截断文字（`overflow-wrap:anywhere` 兜底）。
  */
-import { EXPORT_PALETTE, type DiagramSpec, type GraphEdge, type GraphNode } from './figure-converter.js';
+import { isDataFigure, type DiagramSpec, type GraphEdge, type GraphNode } from './figure-converter.js';
 import { FIGURE_BODY_WIDTH_PX, figurePrintScale } from '../../../shared/figure-print.js';
+import { FOOT_BOX, FONT, HEAD_BOX, LINE, PAD_BOTTOM, PAD_TOP, esc, figureShell, frameHeight, lineCount, textWidth } from './figure-frame.js';
+import { chartFigure, dataKindOf } from './figure-chart-html.js';
+
+/** 文字量算与折行是两套模板共用的（见 `figure-frame.ts`）；historically 从这里导出，保留。 */
+export { lineCount };
 
 export interface HtmlFigure {
   /** 完整 HTML 文档（自带样式，`shellDocument` 不需要再包）。 */
@@ -45,17 +50,8 @@ export const FIGURE_HTML_WIDTH = FIGURE_BODY_WIDTH_PX;
  */
 export const FIGURE_HTML_MAX_HEIGHT = 4000;
 
-/** 字号刻度来自 `packages/theme`（font.size-*），导出物固定浅色，不跟 UI 主题。 */
-const FONT = { title: 14, kind: 11.5, node: 13, sub: 11.5, band: 12 } as const;
-/** 整数行高：浏览器算出来的行盒高度是整数，布局盒高度才可推算。 */
-const LINE = { title: 18, kind: 15, node: 17, sub: 15, band: 16 } as const;
+/** 字号刻度与行高来自共用框（`figure-frame.ts`），这里不再重复定义。 */
 
-const PAD_TOP = 2;
-const PAD_BOTTOM = 6;
-/** 标题区：padding-bottom 8 + 1px 分隔线，再留 12 的下边距。 */
-const HEAD_BOX = 8 + 1 + 12;
-/** 页脚：12 上边距 + 8 内边距 + 1px 分隔线。 */
-const FOOT_BOX = 12 + 8 + 1;
 const REL_GAP = 4;
 
 const CHIP_W = 62;
@@ -78,106 +74,20 @@ interface Metrics {
 const NORMAL: Metrics = { padY: 8, gap: 10, minNodeH: 52, connMin: 34, compact: false };
 const COMPACT: Metrics = { padY: 6, gap: 8, minNodeH: 44, connMin: 22, compact: true };
 
+
 const KIND: Record<DiagramSpec['type'], string> = {
   architecture: '架构图',
   topology: '网络拓扑',
   flowchart: '流程图',
   sequence: '时序图',
+  'chart-bar': '柱状图',
+  'chart-line': '折线图',
+  'chart-pie': '饼图',
+  'chart-radar': '雷达图',
+  gantt: '甘特图',
 };
 
-/** 行首禁则：这些标点不单独起行（与浏览器的中文折行习惯对齐）。 */
-const CJK = /[\u2E80-\u9FFF\u3000-\u303F\uFF00-\uFFEF\uAC00-\uD7AF]/;
-const NO_LINE_START = /[，。、；：！？）》」』】％%.,;:!?)\]}]/;
-
-function esc(value: string): string {
-  return String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-/**
- * 单个字符的宽度（em）。CJK/全角恒为 1em（与字体无关）；拉丁按字面宽度分档，
- * 只用于**高度估算**与节点宽度权重，不影响浏览器真正的折行（那由 CSS 决定）。
- */
-function charEm(ch: string): number {
-  const code = ch.codePointAt(0) ?? 0;
-  if (CJK.test(ch)) return 1;
-  if (code > 0xffff) return 1;
-  if (ch === ' ') return 0.3;
-  if ("iljtfrI.,:;!|'`()[]".includes(ch)) return 0.32;
-  if ('MW@%m'.includes(ch)) return 0.9;
-  if (ch >= 'A' && ch <= 'Z') return 0.68;
-  if (ch >= '0' && ch <= '9') return 0.58;
-  return 0.56;
-}
-
-function textWidth(text: string, fontPx: number): number {
-  let width = 0;
-  for (const ch of text) width += charEm(ch) * fontPx;
-  return width;
-}
-
-/** 折行 token：CJK 单字、拉丁单词、空格；行首禁则标点粘在前一个 token 上。 */
-function tokensOf(text: string): string[] {
-  const out: string[] = [];
-  let word = '';
-  const flush = () => {
-    if (word) out.push(word);
-    word = '';
-  };
-  for (const ch of text) {
-    if (ch === ' ') {
-      flush();
-      out.push(' ');
-      continue;
-    }
-    if (CJK.test(ch)) {
-      flush();
-      out.push(ch);
-      continue;
-    }
-    if (NO_LINE_START.test(ch)) {
-      flush();
-      if (out.length && out[out.length - 1] !== ' ') out[out.length - 1] += ch;
-      else out.push(ch);
-      continue;
-    }
-    word += ch;
-  }
-  flush();
-  return out;
-}
-
-/**
- * 一段文字在 `maxWidth` 内折成几行。与 CSS 的 `overflow-wrap:anywhere` 对齐：
- * 超长拉丁单词在任意位置断开（宁可断词，也不许溢出节点框）。
- */
-export function lineCount(text: string, maxWidth: number, fontPx: number): number {
-  const width = Math.max(8, maxWidth);
-  let lines = 1;
-  let line = 0;
-  for (const token of tokensOf(text)) {
-    if (token === ' ') {
-      if (line > 0) line += charEm(' ') * fontPx;
-      continue;
-    }
-    const tokenWidth = textWidth(token, fontPx);
-    if (line > 0 && line + tokenWidth > width) {
-      lines += 1;
-      line = 0;
-    }
-    if (tokenWidth > width) {
-      const extra = Math.ceil(tokenWidth / width) - 1;
-      lines += extra;
-      line = tokenWidth - extra * width;
-      continue;
-    }
-    line += tokenWidth;
-  }
-  return lines;
-}
+/** 行首禁则与字符量算已移到 `figure-frame.ts`（两套模板共用）。 */
 
 function itemsText(node: GraphNode): string {
   return node.items?.length ? node.items.join(' · ') : '';
@@ -552,19 +462,12 @@ function connectorHtml(labels: string[], hasChips: boolean, colWidth: number, m:
   return `<div class="conn${hasChips ? '' : ' wide'}" style="min-height:${height}px"><div class="stem"></div>${cap}</div>`;
 }
 
-function htmlDocument(spec: DiagramSpec, height: number, body: string, footer: string, m: Metrics): string {
-  const palette = (EXPORT_PALETTE.canvas as Record<string, { fill: string; stroke: string; text: string }>)[
-    spec.style?.palette ?? 'blue'
-  ] ?? EXPORT_PALETTE.canvas.blue;
-  const neutral = EXPORT_PALETTE.neutral;
-  const css = `
-:root{--fill:${palette.fill};--stroke:${palette.stroke};--ink:${palette.text};--ink2:${EXPORT_PALETTE.textSecondary};--line:${neutral.line};--rule:${neutral.rule};--lane:${neutral.lifeline}}
-html,body{margin:0;padding:0;background:${EXPORT_PALETTE.background}}
-body{width:${FIGURE_HTML_WIDTH}px;color:var(--ink);font-family:"Microsoft YaHei","微软雅黑","PingFang SC","Hiragino Sans GB","Noto Sans CJK SC",sans-serif;-webkit-font-smoothing:antialiased}
-.fig{width:${FIGURE_HTML_WIDTH}px;height:${height}px;box-sizing:border-box;padding:${PAD_TOP}px 0 ${PAD_BOTTOM}px;display:flex;flex-direction:column;align-items:stretch}
-.hd{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:0 0 8px;border-bottom:1px solid var(--rule);margin-bottom:12px}
-.ttl{font-size:${FONT.title}px;line-height:${LINE.title}px;font-weight:700;color:var(--ink);overflow-wrap:anywhere;white-space:normal}
-.kind{flex:0 0 auto;font-size:${FONT.kind}px;line-height:${LINE.kind}px;color:var(--ink2);white-space:nowrap}
+/**
+ * 结构图各版式自己的布局类。**共用框**（底色/字体/标题区/页脚）在
+ * `figure-frame.ts` 的 `baseCss()` 里，与数据图同一份。
+ */
+function structureCss(): string {
+  return `
 .body{flex:1 1 auto;display:flex;gap:${COL_GAP}px;align-items:stretch;min-height:0}
 .body.lr{gap:0}
 .body.seq{flex-direction:column}
@@ -603,13 +506,24 @@ body{width:${FIGURE_HTML_WIDTH}px;color:var(--ink);font-family:"Microsoft YaHei"
 .msg .mline{position:relative;height:0;border-top:1.5px solid var(--line);margin:0 8px}
 .msg .mline::after{content:"";position:absolute;right:0;top:-5px;border-top:5px solid transparent;border-bottom:5px solid transparent;border-left:7px solid var(--line)}
 .msg[data-dir="rtl"] .mline::after{right:auto;left:0;border-left:0;border-right:7px solid var(--line)}
-.ftr{margin-top:12px;padding-top:8px;border-top:1px solid var(--rule);display:flex;flex-direction:column;gap:${REL_GAP}px;font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2)}
+.ftr{gap:${REL_GAP}px}
 .ftr .rel{overflow-wrap:anywhere;white-space:normal}
 `;
-  const title = `<div class="hd"><div class="ttl">${esc(spec.title)}</div><div class="kind">${KIND[spec.type]}</div></div>`;
+}
+
+function htmlDocument(spec: DiagramSpec, height: number, body: string, footer: string, m: Metrics): string {
   const layoutClass = spec.type === 'sequence' ? 'seq' : spec.layout === 'LR' ? 'lr' : 'tb';
-  const classes = ['fig', layoutClass, ...(m.compact ? ['compact'] : [])].join(' ');
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${esc(spec.title)}</title><style>${css}</style></head><body><div class="${classes}" style="${styleVars(m)}">${title}${body}${footer}</div><script>window.__figureReady=(async()=>{if(document.fonts)await document.fonts.ready;await new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r)))})();window.__figureReady.then(()=>{window.__figureReadyState=true},(e)=>{window.__figureError=String(e)});</script></body></html>`;
+  return figureShell({
+    spec,
+    kind: KIND[spec.type],
+    height,
+    body,
+    footer,
+    figClass: [layoutClass, ...(m.compact ? ['compact'] : [])].join(' '),
+    styleVars: styleVars(m),
+    extraCss: structureCss(),
+    width: FIGURE_HTML_WIDTH,
+  });
 }
 
 function footerHtml(spec: DiagramSpec, relations: string[]): string {
@@ -687,6 +601,26 @@ function bodyHtmlFor(spec: DiagramSpec, bands: Band[], metrics: Metrics, columns
  * 高度超过上限时先分栏、再紧凑、最后夹住（见 `FIGURE_HTML_MAX_HEIGHT`）。
  */
 export function toHtml(spec: DiagramSpec): HtmlFigure {
+  // 数据图/甘特图：svg 画数据，外层还是同一套标题区/页脚共用框。
+  if (isDataFigure(spec.type)) {
+    const chart = chartFigure(spec);
+    // 主体高度 + 共用框（标题区/页脚）：少算这一步会让 .fig 内容溢出、footer 被裁。
+    const height = Math.min(
+      FIGURE_HTML_MAX_HEIGHT,
+      Math.max(120, Math.ceil(frameHeight(spec.title, FIGURE_HTML_WIDTH) + chart.height)),
+    );
+    const html = figureShell({
+      spec,
+      kind: dataKindOf(spec),
+      height,
+      body: `<div class="body chart">${chart.svg}</div>`,
+      footer: chart.footer,
+      figClass: 'chart',
+      extraCss: chart.css,
+      width: FIGURE_HTML_WIDTH,
+    });
+    return { html, width: FIGURE_HTML_WIDTH, height };
+  }
   const bands = bandsOf(spec);
   const passes: Metrics[] = [NORMAL, COMPACT];
   let chosen: { body: string; relations: string[]; total: number; metrics: Metrics } | null = null;
@@ -714,7 +648,53 @@ export function toHtml(spec: DiagramSpec): HtmlFigure {
 /**
  * 渲染请求的布局盒 + 倍率：与 `toSvg()` 时代的 `figureRenderTarget()` 同一口径
  * （目标像素宽仍是 `FIGURE_TARGET_WIDTH_PX`，渲染器自己分片）。
- */
-export function htmlRenderTarget(figure: { width: number; height: number }): { width: number; height: number; scale: number } {
+ */export function htmlRenderTarget(figure: { width: number; height: number }): { width: number; height: number; scale: number } {
   return { width: figure.width, height: figure.height, scale: figurePrintScale(figure.width) };
+}
+
+/**
+ * 数据图体检 —— 导出体检（`{ok,docx,warnings}`）里那几条「图」的提示就来自这里。
+ *
+ * 只查**能查清的事实**（不猜数据对不对）：
+ *  1. 没有 `source`：数据图必须写明出处（表 2-1 / input/requirements.json / 我方业绩统计）；
+ *  2. 一个数都没有：图还是要画（画成空图），但必须告诉用户这张图是空的；
+ *  3. 系列数据点少于类目：缺的类目不画（不插值、不补 0），也要说一句。
+ *
+ * 结构图（架构/拓扑/流程/时序）不体检：它们画的是关系，没有「数据来源」这回事。
+ */
+export function figureWarnings(spec: DiagramSpec): string[] {
+  if (!isDataFigure(spec.type)) return [];
+  const out: string[] = [];
+  const title = spec.title;
+  if (!String(spec.source ?? '').trim()) out.push(`数据图「${title}」未注明数据来源`);
+
+  const hasValue = (values: Array<number | null> | undefined) =>
+    Boolean(values?.some((value) => typeof value === 'number'));
+
+  if (spec.type === 'chart-bar' || spec.type === 'chart-line') {
+    const categories = spec.categories ?? [];
+    const series = spec.series ?? [];
+    if (!categories.length || !series.some((s) => hasValue(s.values))) {
+      out.push(`数据图「${title}」没有任何数据`);
+      return out;
+    }
+    series.forEach((s, index) => {
+      if (s.values.length < categories.length) {
+        out.push(
+          `数据图「${title}」第 ${index + 1} 个系列（${s.name}）只有 ${s.values.length} 个数据点，少于 ${categories.length} 个类目，缺的类目不画`,
+        );
+      }
+    });
+  } else if (spec.type === 'chart-pie') {
+    if (!(spec.items ?? []).some((item) => typeof item.value === 'number')) {
+      out.push(`数据图「${title}」没有任何数据`);
+    }
+  } else if (spec.type === 'chart-radar') {
+    if (!(spec.indicators ?? []).length || !(spec.series ?? []).some((s) => hasValue(s.values))) {
+      out.push(`数据图「${title}」没有任何数据`);
+    }
+  } else if (!(spec.tasks ?? []).length) {
+    out.push(`数据图「${title}」没有任何数据`);
+  }
+  return out;
 }

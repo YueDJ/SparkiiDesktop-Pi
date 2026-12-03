@@ -21,13 +21,70 @@ export interface GraphEdge {
   to: string;
   label?: string;
 }
+/** 结构图（画节点与连线，不画数据）。 */
+export type StructureType = 'architecture' | 'topology' | 'flowchart' | 'sequence';
+/** 数据图 + 甘特图（只画 spec 给的数，来源必须写在 `source` 里）。 */
+export type DataFigureType = 'chart-bar' | 'chart-line' | 'chart-pie' | 'chart-radar' | 'gantt';
+export type FigureType = StructureType | DataFigureType;
+
+export const STRUCTURE_TYPES: readonly StructureType[] = ['architecture', 'topology', 'flowchart', 'sequence'];
+export const DATA_FIGURE_TYPES: readonly DataFigureType[] = ['chart-bar', 'chart-line', 'chart-pie', 'chart-radar', 'gantt'];
+
+/** 数据图分支（含甘特图）：这些类型必须有 `source`，见 `figure-html.ts` 的 `figureWarnings()`。 */
+export function isDataFigure(type: FigureType | string | undefined | null): type is DataFigureType {
+  return typeof type === 'string' && (DATA_FIGURE_TYPES as readonly string[]).includes(type);
+}
+
+/** 一个系列（柱/线/雷达共用）。`null` = 这个类目没有数（不画、也不当 0）。 */
+export interface ChartSeries {
+  name: string;
+  values: Array<number | null>;
+}
+
+/** 饼图/环图的一项。`null` = 缺值（不画扇区）。 */
+export interface PieItem {
+  name: string;
+  value: number | null;
+}
+
+/** 雷达图的一个指标与其满分值。 */
+export interface RadarIndicator {
+  name: string;
+  max: number;
+}
+
+/** 甘特图的一行任务；`start`/`duration` 保持字符串，由图表模板解析（第3周 / 2026-04-01 / 2周 / 3天）。 */
+export interface GanttTask {
+  name: string;
+  start: string;
+  duration: string;
+  group?: string;
+  milestone?: boolean;
+}
+
 export interface DiagramSpec {
-  type: 'architecture' | 'topology' | 'flowchart' | 'sequence';
+  type: FigureType;
   title: string;
   layout: 'TB' | 'LR';
+  /** 结构图专用；数据图恒为空数组（保持老调用点不必缩窄类型）。 */
   nodes: GraphNode[];
   edges: GraphEdge[];
   style?: { palette?: string; language?: string };
+  /** 数据图/甘特图的数据来源（硬要求）：渲染在右下角；缺失由 `figureWarnings()` 报警。 */
+  source?: string;
+  /** chart-bar / chart-line / chart-radar */
+  categories?: string[];
+  series?: ChartSeries[];
+  /** chart-pie */
+  items?: PieItem[];
+  indicators?: RadarIndicator[];
+  tasks?: GanttTask[];
+  stacked?: boolean;
+  donut?: boolean;
+  smooth?: boolean;
+  showValues?: boolean;
+  /** 柱/线的数值单位（如「台（套）」）；甘特图里表示时间轴粒度 week|month。 */
+  unit?: string;
 }
 
 /**
@@ -35,26 +92,130 @@ export interface DiagramSpec {
  * 不能跟随用户界面的深色主题。这些值是导出资产，不是 UI token；
  * 改主题时不要动这里，也不要把它接成 var(--color-*)。
  */
+const CANVAS = {
+  blue: { fill: '#EFF6FF', stroke: '#2563EB', text: '#1E293B' },
+  green: { fill: '#F0FDF4', stroke: '#15803D', text: '#1E293B' },
+  orange: { fill: '#FFF7ED', stroke: '#C2410C', text: '#1E293B' },
+} as const;
+
+const NEUTRAL = { line: '#94A3B8', rule: '#E2E8F0', lifeline: '#CBD5E1' } as const;
+
 export const EXPORT_PALETTE = {
   background: '#FFFFFF',
   text: '#1E293B',
   textSecondary: '#475569',
-  canvas: {
-    blue: { fill: '#EFF6FF', stroke: '#2563EB', text: '#1E293B' },
-    green: { fill: '#F0FDF4', stroke: '#15803D', text: '#1E293B' },
-    orange: { fill: '#FFF7ED', stroke: '#C2410C', text: '#1E293B' },
-  },
-  /** 连接线/分隔线/泳道线（与语义色无关的中性灰，四种类型共用）。 */
-  neutral: { line: '#94A3B8', rule: '#E2E8F0', lifeline: '#CBD5E1' },
+  canvas: CANVAS,
+  /** 连接线/分隔线/泳道线（与语义色无关的中性灰，所有类型共用）。 */
+  neutral: NEUTRAL,
+  /**
+   * 数据图（柱/线/饼/雷达/甘特）的系列色序。
+   *
+   * 这里**不新增色值**：前三个就是 `canvas` 的三个描边色，第 4/5 个借用正文次要色与
+   * 中性线色——系列超过 3 个时宁可借中性灰，也不另起一套色板（打印/黑白仍靠纹理区分）。
+   */
+  series: [CANVAS.blue.stroke, CANVAS.green.stroke, CANVAS.orange.stroke, '#475569', NEUTRAL.line] as const,
+  /** 数据来源小字（图右下角）：比次要色再淡一档，不抢坐标轴数字。 */
+  source: '#8A8F98',
   /** .drawio 默认节点样式；与内嵌图的 blue 组一致。 */
   drawio: { fill: '#EFF6FF', stroke: '#2563EB' },
 } as const;
 
 const PALETTE: Record<string, { fill: string; stroke: string; text: string }> = EXPORT_PALETTE.canvas;
 
+/** 数据图的缺省标题（模型偶尔只给数据，不给标题）。 */
+const DATA_TITLE: Record<DataFigureType, string> = {
+  'chart-bar': '数据对比',
+  'chart-line': '趋势变化',
+  'chart-pie': '构成占比',
+  'chart-radar': '能力自评',
+  gantt: '实施计划',
+};
+
+/**
+ * 数值归一：接受 number / `"1,200"` / `"12%"` / 空串。
+ *
+ * 返回 `null` 表示**缺失**：缺就是缺，不当 0（产品硬要求：不把 0 当缺、也不把缺当 0）。
+ */
+function num(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'string') return null;
+  const text = value.trim().replace(/,/g, '').replace(/[%％]$/, '');
+  if (!text) return null;
+  const parsed = Number(text);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function seriesOf(raw: unknown): ChartSeries[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ChartSeries[] = [];
+  raw.forEach((entry, index) => {
+    const s = (entry ?? {}) as Partial<ChartSeries>;
+    const values = Array.isArray(s.values) ? s.values.map(num) : [];
+    if (!values.length) return;
+    out.push({ name: String(s.name ?? `系列 ${index + 1}`), values });
+  });
+  return out;
+}
+
+/** 数据图归一：**永远返回一个 spec**（能画的画、缺的留空），拒绝只在 structural 分支。 */
+function normalizeDataFigure(s: Partial<DiagramSpec>, type: DataFigureType): DiagramSpec {
+  const spec: DiagramSpec = {
+    type,
+    title: String(s.title ?? '').trim() || DATA_TITLE[type],
+    layout: 'TB',
+    nodes: [],
+    edges: [],
+    style: { palette: PALETTE[String(s.style?.palette ?? '')] ? String(s.style?.palette) : 'blue', language: s.style?.language ?? 'zh-CN' },
+    source: String(s.source ?? '').trim(),
+  };
+  const unit = s.unit === undefined || s.unit === null ? '' : String(s.unit).trim();
+  if (unit) spec.unit = unit;
+  if (s.showValues !== undefined) spec.showValues = s.showValues !== false;
+  if (type === 'chart-bar' || type === 'chart-line') {
+    spec.categories = Array.isArray(s.categories) ? s.categories.map((c) => String(c ?? '')) : [];
+    spec.series = seriesOf(s.series);
+    if (type === 'chart-bar') spec.stacked = s.stacked === true;
+    else spec.smooth = s.smooth === true;
+    return spec;
+  }
+  if (type === 'chart-pie') {
+    spec.items = (Array.isArray(s.items) ? s.items : []).map((entry, index) => ({
+      name: String((entry as Partial<PieItem>)?.name ?? `项 ${index + 1}`),
+      value: num((entry as Partial<PieItem>)?.value),
+    }));
+    spec.donut = s.donut === true;
+    return spec;
+  }
+  if (type === 'chart-radar') {
+    spec.indicators = (Array.isArray(s.indicators) ? s.indicators : []).map((entry, index) => {
+      const indicator = (entry ?? {}) as Partial<RadarIndicator>;
+      const max = num(indicator.max);
+      return { name: String(indicator.name ?? `指标 ${index + 1}`), max: max !== null && max > 0 ? max : 10 };
+    });
+    spec.series = seriesOf(s.series);
+    return spec;
+  }
+  // gantt：start/duration 原样保留成字符串，解析在图表模板（figure-chart-html.ts）里做。
+  spec.tasks = (Array.isArray(s.tasks) ? s.tasks : []).map((entry, index) => {
+    const task = (entry ?? {}) as Partial<GanttTask>;
+    const out: GanttTask = {
+      name: String(task.name ?? `任务 ${index + 1}`),
+      start: task.start === undefined || task.start === null ? '' : String(task.start).trim(),
+      duration: task.duration === undefined || task.duration === null ? '' : String(task.duration).trim(),
+    };
+    if (task.group) out.group = String(task.group);
+    if (task.milestone === true) out.milestone = true;
+    return out;
+  });
+  return spec;
+}
+
 export function normalizeSpec(input: unknown): DiagramSpec | null {
   const s = input as Partial<DiagramSpec>;
-  if (!s || !Array.isArray(s.nodes) || !Array.isArray(s.edges)) return null;
+  if (!s || typeof s !== 'object') return null;
+  // 数据图/甘特图不需要 nodes/edges：先按类型分派，走各自的数据字段。
+  if (isDataFigure(s.type)) return normalizeDataFigure(s, s.type);
+  if (!Array.isArray(s.nodes) || !Array.isArray(s.edges)) return null;
   if (!s.nodes.length) return null;
   const nodes: GraphNode[] = s.nodes.map((n, i) => ({
     id: String(n.id ?? `n${i}`),
@@ -115,6 +276,11 @@ function esc(value: string): string {
  * `toHtml()`；这个函数只有老测试还在用，`.drawio` 源由 `toDrawioXml()` 生成，与它无关。
  */
 export function toSvg(spec: DiagramSpec): string {
+  // 数据图不走 SVG 路径（数据图是 figure-chart-html.ts 的图，toSvg 本已只留历史兼容）：
+  // 给一个最小的合法 SVG，不把空 nodes 的图算成 -Infinity 尺寸。
+  if (isDataFigure(spec.type)) {
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="577" height="120" viewBox="0 0 577 120"><rect width="100%" height="100%" fill="${EXPORT_PALETTE.background}"/><text x="24" y="40" font-family="Microsoft YaHei, sans-serif" font-size="14" font-weight="bold" fill="${EXPORT_PALETTE.text}">${esc(spec.title)}</text><text x="24" y="62" font-family="Microsoft YaHei, sans-serif" font-size="11.5" fill="${EXPORT_PALETTE.textSecondary}">数据图请用 figure-html.ts 的 toHtml() 出图</text></svg>`;
+  }
   const c = PALETTE[spec.style?.palette ?? 'blue'] ?? PALETTE.blue;
   const placed = layout(spec);
   const maxX = Math.max(...placed.map((p) => p.x + p.w), 400) + 60;
@@ -152,6 +318,20 @@ export function toSvg(spec: DiagramSpec): string {
 
 /** Emit draw.io mxGraph XML (editable source, `.drawio`). */
 export function toDrawioXml(spec: DiagramSpec): string {
+  // 数据图/甘特图没有可拖拽的节点，但 `.drawio` 必须仍是**非空**源：批量重渲靠
+  // PNG 里有没有内嵌源区分「我们画的图」与「人工替换的图」，空串会让一张自己的图
+  // 下次被误判成人工替换、从此不再重渲。这里给一个可读的占位节点 + 一句说明。
+  if (isDataFigure(spec.type)) {
+    const note = `数据图由 HTML 模板渲染，请在 .json 里改数：${spec.type}`;
+    return [
+      `<mxfile host="Sparkii" agent="bid-writing" version="1">`,
+      `<diagram id="${esc(spec.title)}" name="${esc(spec.title)}">`,
+      `<mxGraphModel dx="800" dy="600" grid="0"><root>`,
+      `<mxCell id="0"/><mxCell id="1" parent="0"/>`,
+      `<mxCell id="t" value="${esc(`${spec.title}\\n${note}`)}" style="rounded=1;whiteSpace=wrap;html=1;fillColor=${EXPORT_PALETTE.drawio.fill};strokeColor=${EXPORT_PALETTE.drawio.stroke};" vertex="1" parent="1"><mxGeometry x="80" y="60" width="320" height="80" as="geometry"/></mxCell>`,
+      `</root></mxGraphModel></diagram></mxfile>`,
+    ].join('');
+  }
   const placed = layout(spec);
   const cells = placed.map((p, i) => {
     const value = p.node.items?.length

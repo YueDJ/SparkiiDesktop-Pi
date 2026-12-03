@@ -1,0 +1,219 @@
+/**
+ * 图表模板的**共用框**（标题区 / 单位标签 / 页脚 / 字号刻度 / 文字量算）。
+ *
+ * 为什么单拉一个文件：结构图（`figure-html.ts`）与数据图（`figure-chart-html.ts`）
+ * 必须是"同一套视觉规范"——字号刻度、圆角、边框、调色板只能有一处定义。
+ * 如果两份模板各写一份字号和颜色，下次改打印规格时一定会drift（而且没人会去看）。
+ *
+ * 这里只放**两个渲染物共用**的东西：不写任何结构图/数据图专属的布局。
+ */
+import { EXPORT_PALETTE, type DiagramSpec } from './figure-converter.js';
+
+/** 字号刻度来自 `packages/theme`（font.size-*），导出物固定浅色，不跟 UI 主题。 */
+export const FONT = { title: 14, kind: 11.5, node: 13, sub: 11.5, band: 12 } as const;
+/** 整数行高：浏览器算出来的行盒高度是整数，布局盒高度才可推算。 */
+export const LINE = { title: 18, kind: 15, node: 17, sub: 15, band: 16 } as const;
+
+export const PAD_TOP = 2;
+export const PAD_BOTTOM = 6;
+/** 标题区：padding-bottom 8 + 1px 分隔线，再留 12 的下边距。 */
+export const HEAD_BOX = 8 + 1 + 12;
+/** 页脚：12 上边距 + 8 内边距 + 1px 分隔线。 */
+export const FOOT_BOX = 12 + 8 + 1;
+
+/** 行首禁则：这些标点不单独起行（与浏览器的中文折行习惯对齐）。 */
+const CJK = /[\u2E80-\u9FFF\u3000-\u303F\uFF00-\uFFEF\uAC00-\uD7AF]/;
+const NO_LINE_START = /[，。、；：！？）》」』】％%.,;:!?)\]}]/;
+
+export function esc(value: string): string {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * 单个字符的宽度（em）。CJK/全角恒为 1em（与字体无关）；拉丁按字面宽度分档，
+ * 只用于**高度估算**与节点宽度权重，不影响浏览器真正的折行（那由 CSS 决定）。
+ */
+export function charEm(ch: string): number {
+  const code = ch.codePointAt(0) ?? 0;
+  if (CJK.test(ch)) return 1;
+  if (code > 0xffff) return 1;
+  if (ch === ' ') return 0.3;
+  if ("iljtfrI.,:;!|'`()[]".includes(ch)) return 0.32;
+  if ('MW@%m'.includes(ch)) return 0.9;
+  if (ch >= 'A' && ch <= 'Z') return 0.68;
+  if (ch >= '0' && ch <= '9') return 0.58;
+  return 0.56;
+}
+
+export function textWidth(text: string, fontPx: number): number {
+  let width = 0;
+  for (const ch of text) width += charEm(ch) * fontPx;
+  return width;
+}
+
+/** 折行 token：CJK 单字、拉丁单词、空格；行首禁则标点粘在前一个 token 上。 */
+export function tokensOf(text: string): string[] {
+  const out: string[] = [];
+  let word = '';
+  const flush = () => {
+    if (word) out.push(word);
+    word = '';
+  };
+  for (const ch of text) {
+    if (ch === ' ') {
+      flush();
+      out.push(' ');
+      continue;
+    }
+    if (CJK.test(ch)) {
+      flush();
+      out.push(ch);
+      continue;
+    }
+    if (NO_LINE_START.test(ch)) {
+      flush();
+      if (out.length && out[out.length - 1] !== ' ') out[out.length - 1] += ch;
+      else out.push(ch);
+      continue;
+    }
+    word += ch;
+  }
+  flush();
+  return out;
+}
+
+/**
+ * 一段文字在 `maxWidth` 内折成几行。与 CSS 的 `overflow-wrap:anywhere` 对齐：
+ * 超长拉丁单词在任意位置断开（宁可断词，也不许溢出节点框）。
+ */
+export function lineCount(text: string, maxWidth: number, fontPx: number): number {
+  const width = Math.max(8, maxWidth);
+  let lines = 1;
+  let line = 0;
+  for (const token of tokensOf(text)) {
+    if (token === ' ') {
+      if (line > 0) line += charEm(' ') * fontPx;
+      continue;
+    }
+    const tokenWidth = textWidth(token, fontPx);
+    if (line > 0 && line + tokenWidth > width) {
+      lines += 1;
+      line = 0;
+    }
+    if (tokenWidth > width) {
+      const extra = Math.ceil(tokenWidth / width) - 1;
+      lines += extra;
+      line = tokenWidth - extra * width;
+      continue;
+    }
+    line += tokenWidth;
+  }
+  return lines;
+}
+
+/** 按宽度把文字切成最多 `maxLines` 行（图表标签用；超出部分交给调用方截断）。 */
+export function wrapText(text: string, maxWidth: number, fontPx: number, maxLines: number): string[] {
+  const lines: string[] = [];
+  let line = '';
+  for (const token of tokensOf(text)) {
+    if (token === ' ') {
+      if (line) line += ' ';
+      continue;
+    }
+    const next = line + token;
+    if (line && textWidth(next, fontPx) > maxWidth) {
+      lines.push(line);
+      line = token;
+      if (lines.length === maxLines) return lines;
+      continue;
+    }
+    line = next;
+  }
+  if (line && lines.length < maxLines) lines.push(line);
+  return lines.length ? lines : [text];
+}
+
+/** 标题折几行（标题区宽度 = 版心宽 − 右侧单位/类型标签）。 */
+export function titleLines(title: string, width: number): number {
+  return lineCount(title, width - 90, FONT.title);
+}
+
+/** 调色板：`style.palette` 不认时退回 blue（与结构图同口径）。 */
+export function paletteOf(spec: DiagramSpec): { fill: string; stroke: string; text: string } {
+  const canvas = EXPORT_PALETTE.canvas as Record<string, { fill: string; stroke: string; text: string }>;
+  return canvas[spec.style?.palette ?? 'blue'] ?? EXPORT_PALETTE.canvas.blue;
+}
+
+/**
+ * 共用底样式：底色/字体/标题区/页脚。结构图与数据图都从这里起，
+ * 各自只追加自己的布局类（`.box` / `.chart` 等）。
+ */
+export function baseCss(spec: DiagramSpec, width: number): string {
+  const palette = paletteOf(spec);
+  const neutral = EXPORT_PALETTE.neutral;
+  return `
+:root{--fill:${palette.fill};--stroke:${palette.stroke};--ink:${palette.text};--ink2:${EXPORT_PALETTE.textSecondary};--line:${neutral.line};--rule:${neutral.rule};--lane:${neutral.lifeline};--src:${EXPORT_PALETTE.source}}
+html,body{margin:0;padding:0;background:${EXPORT_PALETTE.background}}
+body{width:${width}px;color:var(--ink);font-family:"Microsoft YaHei","微软雅黑","PingFang SC","Hiragino Sans GB","Noto Sans CJK SC",sans-serif;-webkit-font-smoothing:antialiased}
+.fig{width:${width}px;box-sizing:border-box;padding:${PAD_TOP}px 0 ${PAD_BOTTOM}px;display:flex;flex-direction:column;align-items:stretch}
+.hd{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:0 0 8px;border-bottom:1px solid var(--rule);margin-bottom:12px}
+.ttl{font-size:${FONT.title}px;line-height:${LINE.title}px;font-weight:700;color:var(--ink);overflow-wrap:anywhere;white-space:normal}
+.kind{flex:0 0 auto;font-size:${FONT.kind}px;line-height:${LINE.kind}px;color:var(--ink2);white-space:nowrap}
+.ftr{margin-top:12px;padding-top:8px;border-top:1px solid var(--rule);display:flex;flex-direction:column;gap:4px;font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2)}
+.ftr .frow{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.ftr .fsrc{flex:0 0 auto;font-family:"SimSun","宋体",serif;font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:${EXPORT_PALETTE.source};white-space:nowrap;max-width:70%;overflow:hidden;text-overflow:ellipsis}
+`;
+}
+
+export interface ShellOptions {
+  spec: DiagramSpec;
+  /** 右上角标签：结构图是类型名，数据图优先显示单位。 */
+  kind: string;
+  /** 布局盒高度（`toHtml()` 算出来的数，不是 CSS 自适应）。 */
+  height: number;
+  /** 主体 HTML（结构图的分层/泳道，或数据图的一张内联 SVG）。 */
+  body: string;
+  /** 页脚 HTML（自带 `.ftr` 容器）。 */
+  footer: string;
+  /** `.fig` 上的附加类名（`tb` / `lr` / `seq` / `chart`）。 */
+  figClass: string;
+  /** `toHtml()` 的紧凑模式变量（结构图需要；数据图传空串）。 */
+  styleVars?: string;
+  /** 各模板自己的布局类样式。 */
+  extraCss?: string;
+  width: number;
+}
+
+/**
+ * 完整 HTML 文档：`<head>` 里是共用底样式 + 模板自己的布局样式，
+ * `body` 里是标题区 / 主体 / 页脚三段（宽度固定，高度由调用方算好写成 px）。
+ */
+export function figureShell(opts: ShellOptions): string {
+  const css = baseCss(opts.spec, opts.width) + (opts.extraCss ?? '');
+  const title = `<div class="hd"><div class="ttl">${esc(opts.spec.title)}</div><div class="kind">${esc(opts.kind)}</div></div>`;
+  const classes = ['fig', opts.figClass].filter(Boolean).join(' ');
+  const style = [`height:${opts.height}px`, opts.styleVars ?? ''].filter(Boolean).join(';');
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${esc(opts.spec.title)}</title><style>${css}</style></head><body><div class="${classes}" style="${style}">${title}${opts.body}${opts.footer}</div><script>window.__figureReady=(async()=>{if(document.fonts)await document.fonts.ready;await new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r)))})();window.__figureReady.then(()=>{window.__figureReadyState=true},(e)=>{window.__figureError=String(e)});</script></body></html>`;
+}
+
+/**
+ * 布局盒总高 = 上边距 + 标题区 + 主体 + 页脚 + 下边距。
+ *
+ * 数据图**必须**用它算高度：`chartFigure().height` 只是主体（SVG）的高度，
+ * 忘了加标题区/页脚会让 `.fig` 的内容比它自己的高度高出一截——出图时被裁掉，
+ * 而 PNG 尺寸看起来还是"对的"（这是最容易漏的一种错，样本图里 footer 会被切）。
+ */
+export function frameHeight(title: string, width: number, footerLines = 1): number {
+  return (
+    PAD_TOP +
+    titleLines(title, width) * LINE.title +
+    HEAD_BOX +
+    Math.max(1, Math.ceil(footerLines)) * LINE.sub +
+    FOOT_BOX +
+    PAD_BOTTOM
+  );
+}
