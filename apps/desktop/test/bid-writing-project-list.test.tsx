@@ -346,6 +346,52 @@ describe('项目列表 — 行内动作', () => {
     expect(warnings.textContent).toContain('正文引用了不存在的图 fig-9999');
   });
 
+  it('正文体检：命中按高/中/低分组，横幅报高严重度条数', async () => {
+    const api = makeApi({
+      compileDelay: true,
+      files: {
+        s1: {
+          'output/manuscript/01-投标函.md': '投标函正文。\n\n图源在 output/figures/fig-x.json 里。',
+          'output/manuscript/02-技术方案.md': '技术方案正文。',
+          'output/manuscript/03-商务响应.md': '商务响应正文。',
+          'output/manuscript/04-服务承诺.md': '服务承诺正文。',
+        },
+      },
+    });
+    await ready(api);
+    const button = await screen.findByTestId('project-export-bid-1') as HTMLButtonElement;
+    await act(async () => { fireEvent.click(button); });
+    await act(async () => { api.resolveCompile({ ok: true }); });
+    // 横幅：只把高严重度条数摆在明面上。
+    const summary = await screen.findByTestId('project-export-findings-summary');
+    expect(summary.textContent).toContain('高 1');
+    expect(summary.textContent).toContain('高严重度请先改');
+    // 明细：高分组里能看见「裸文件路径」与章名行号。
+    const high = await screen.findByTestId('manuscript-findings-high');
+    expect(high.textContent).toContain('裸文件路径');
+    expect(high.textContent).toContain('《投标函》第 3 行');
+  });
+
+  it('残留占位语法会拦住导出（错的语法不该交出去）', async () => {
+    const api = makeApi({
+      compileDelay: true,
+      files: {
+        s1: {
+          'output/manuscript/01-投标函.md': '投标函正文。\n\n验收记录见 pending:节能验收截图。',
+          'output/manuscript/02-技术方案.md': '技术方案正文。',
+          'output/manuscript/03-商务响应.md': '商务响应正文。',
+          'output/manuscript/04-服务承诺.md': '服务承诺正文。',
+        },
+      },
+    });
+    await ready(api);
+    const button = await screen.findByTestId('project-export-bid-1') as HTMLButtonElement;
+    await act(async () => { fireEvent.click(button); });
+    await waitFor(() => expect(document.querySelector('.bw-status')?.textContent).toMatch(/残留占位语法/));
+    expect(api.compileDocx).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('project-export-banner')).toBeNull();
+  });
+
   it('导出格式：横幅显示摘要行与逐条对照，没识别的条款在提示里点名', async () => {
     const api = makeApi({ compileDelay: true });
     await ready(api);

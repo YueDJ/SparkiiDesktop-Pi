@@ -1,21 +1,26 @@
 /**
- * 导出体检里的**正文健康检查**（P0 的标：聊天话进了交件）。
+ * 导出前的**正文体检**（只报不删）——把「这段该不该写进标书」变成可检查的规则。
  *
- * 真机第二轮：`12-建设方案-实施运维保障.md` 里被合并进一段对话总结
- * （「正文约 1150 字…」「要不要我把没有正文的章节批量退回 todo？」）
- * 加一串交付说明清单（`output/figures/fig-energy-devices.json — chart-bar…`），
- * 整段印进 PDF 第 18 页。归属校验（`block-ownership.ts`）挡住的是**以后**再写进去；
- * 已经躺在盘上的脏字得让人看见才能删——所以这里只报不改：
- * **绝不自动删正文**（删错一句比留一句更糟，正文是作者的稿子）。
+ * 病灶来自真机，两轮端到端各撞了一次：
+ *  - `12-建设方案-实施运维保障.md` 里躺着「正文约 1150 字…」+ 交付清单
+ *    （`output/figures/fig-energy-devices.json — chart-bar…`）+「要不要我把没有
+ *    正文的章节批量退回 todo？」，整段印进了 PDF；
+ *  - `09-…md` 里「具体清单见表：主要设备清单」这种病句。
+ * 排版管得住版面，管不住内容：所以这里把内容毛病拆成**一条规则一个纯函数**，
+ * 每条命中都带 `code / severity / chapter / line / excerpt(≤40 字)`，界面按严重度
+ * 分组展示，横幅只报高严重度的条数。
  *
- * 判据（三类，任一命中即一条）：
- *  1. 对话/操作口气：`要不要我`、`如需我…`、`已为你`、`我已…`、`本轮`、`TODO`、`已生成`、`以下是`…
- *  2. 裸文件路径：散文里的 `output/figures/x.json`、`*.drawio`、`figures/x.png`——
- *     图片块 `![…](…)` 与图/表引用 `{{fig:…}}` 里的路径是正当写法，先剔掉再查；
- *  3. 交付说明清单：`- output/figures/… — chart-bar，11 个类目…` 这类「清单体」。
- * 告警要带**章名 + 行号 + 片段（≤40 字）**，够人直接跳过去删。
+ * 硬约束：
+ *  1. **只报不改**。正文是作者的稿子，删错一句比留一句更糟；块归属校验
+ *     （`block-ownership.ts`）管的是「以后别再写进去」，这里管的是「已经进去的」。
+ *  2. **不为难用户**。可疑但可能正经的说法（「如需要，我方可在 7 日内到场」）
+ *     一律不报——误报灌满界面，人就再也不看体检了。
+ *  3. 纯函数、无 I/O：导出链路与单测用同一份口径。
  *
- * 纯函数、无 I/O；不读盘、不改正文。
+ * 严重度：`high` = 交出去会丢脸/被质疑（对话口气、裸路径、自我指涉、数字冲突）；
+ * `medium` = 需要人工确认（数字无出处、空章、残留占位）；`low` = 只提示
+ * （与图表重复的叙述、空话密度）。导出**不阻断**，唯一例外是
+ * `PLACEHOLDER_LEAK`（`pending:` / 空 `{{fig:}}` 漏在散文里，交出去就是错的语法）。
  */
 
 export interface HealthChapter {
@@ -24,125 +29,657 @@ export interface HealthChapter {
   markdown: string;
 }
 
-/** 命中类别：报错文案里要区分「聊天口气」和「工作区路径」。 */
-export type HealthReason = 'dialog' | 'path' | 'delivery-list';
+export type HealthSeverity = 'high' | 'medium' | 'low';
 
-export interface HealthHit {
+/** 检查项代码（界面分组、报告统计、单测都用它）。 */
+export type HealthCode =
+  | 'DIALOGUE'
+  | 'PATHS'
+  | 'SELFREF'
+  | 'NO_SOURCE'
+  | 'FIG_DUP'
+  | 'NUM_CONFLICT'
+  | 'EMPTY_CHAPTER'
+  | 'PLACEHOLDER_LEAK'
+  | 'BOILERPLATE';
+
+/** 一条命中。定位必须够人直接跳过去：章名 + 行号 + ≤40 字片段。 */
+export interface ManuscriptFinding {
+  code: HealthCode;
+  severity: HealthSeverity;
   chapter: string;
-  /** 1-based 行号（人在编辑器里能直接跳）。 */
+  /** 1-based 行号；`EMPTY_CHAPTER` 没有可指的行，用 0。 */
   line: number;
-  /** 段落片段，≤40 字。 */
-  snippet: string;
-  reason: HealthReason;
+  /** 命中处的正文片段（≤40 字）。 */
+  excerpt: string;
+  /** 一行话（横幅/明细里显示）：`【高】对话口气 ·《章》第 7 行「…」`。 */
+  message: string;
+  /** 建议怎么改（一句话）。 */
+  suggestion: string;
+  /** 阻断导出（只有 `PLACEHOLDER_LEAK` 会置位）。 */
+  blocking?: boolean;
 }
 
-/**
- * 对话/操作口气。故意只收**只有聊天里才会出现**的说法：
- * `如需` 单独出现是正经标书话（「如需现场勘察，应提前报备」），所以要求它带
- * 第一/第二人称或「请告知」——不然导出体检会被误报灌满，用户就不看了。
- */
-const DIALOGUE_PATTERNS: RegExp[] = [
-  /要不要我/,
-  /(?:需要|让)我(?:帮|来|把|再|直接)/,
-  /我可以(?:帮|为|直接|再|先)/,
-  /已为你/,
-  /我已(?:经)?(?:按|把|改|写|生成|补|核对|更新)/,
-  /本轮(?:已|的|共|对话|改动)/,
-  /** 模型的自我汇报（「正文约 1150 字」「共写了 3 个块」）也是聊天话，不属于标书。 */
-  /正文约\s*\d+\s*字/,
-  /(?:共|已)(?:写|补|改|生成)(?:了)?\s*\d+\s*(?:字|块|个块|小节)/,
-  /\bTODO\b/,
-  /待办/,
-  /已生成/,
-  /以下是/,
-  /如需(?:我|你|进一步|更多|调整|补充)/,
-  /如需.{0,16}(?:请告知|告诉我|随时)/,
-  /(?:请|麻烦)你?(?:确认|告诉我)(?:后|一下)/,
-];
+export const CODE_LABEL: Record<HealthCode, string> = {
+  DIALOGUE: '对话/元叙述口气',
+  PATHS: '裸文件路径',
+  SELFREF: '自我指涉/交付说明',
+  NO_SOURCE: '数字无出处',
+  FIG_DUP: '与图表重复的叙述',
+  NUM_CONFLICT: '前后数字不一致',
+  EMPTY_CHAPTER: '章还没有正文（只有标题）',
+  PLACEHOLDER_LEAK: '残留占位语法',
+  BOILERPLATE: '空话密度',
+};
 
-/** 图片块 / 图引用：正文里唯一允许出现文件路径的位置。 */
-const ALLOWED_PATH_REF = /!\[[^\]]*\]\([^)]*\)|\{\{(?:fig|tab):[^}]*\}\}/g;
+const CODE_SEVERITY: Record<HealthCode, HealthSeverity> = {
+  DIALOGUE: 'high',
+  PATHS: 'high',
+  SELFREF: 'high',
+  NO_SOURCE: 'medium',
+  FIG_DUP: 'low',
+  NUM_CONFLICT: 'high',
+  EMPTY_CHAPTER: 'medium',
+  PLACEHOLDER_LEAK: 'medium',
+  BOILERPLATE: 'low',
+};
 
-/** 工作区路径：`output/...`、`figures/...`、任意 `*.json|drawio|png|jpe?g|svg` 文件名。 */
-const PATH_PATTERNS: RegExp[] = [
-  /(?:^|[\s（(【「、，,:：])output[\\/][^\s）)】」]*/,
-  /(?:^|[\s（(【「、，,:：])figures[\\/][^\s）)】」]*/,
-  /[A-Za-z0-9_.\-\\/]*\.(?:json|drawio|png|jpe?g|svg|bmp)\b/,
-];
+const CODE_SUGGESTION: Record<HealthCode, string> = {
+  DIALOGUE: '删掉这句聊天话，正文只留标书语言',
+  PATHS: '换成「依据：招标文件第 X 章」这类可对外引述的说法，路径只留在工作区里',
+  SELFREF: '删掉字数/小节数/改动说明，它是给人的汇报，不是标书内容',
+  NO_SOURCE: '补「依据：…」或改引图/表，让每个数字都有出处',
+  FIG_DUP: '改成「如图 X-Y 所示」/「见上表」，不要逐条复述已有数据',
+  NUM_CONFLICT: '人工核定同一个指标的准数，全篇统一（本规则只报候选）',
+  EMPTY_CHAPTER: '先写正文，或把该章退回 todo，免得导出留一张空页',
+  PLACEHOLDER_LEAK: '把 pending:/空引用换成真实图块或删掉整句占位',
+  BOILERPLATE: '把空话换成本项目的具体做法、指标和责任人',
+};
 
-/** 清单体：`- **图表约定**`、`- output/figures/x.json — chart-bar，11 个类目`。 */
-const BULLET = /^\s*(?:[-*+]|\d+[.)])\s+/;
+const SEVERITY_RANK: Record<HealthSeverity, number> = { high: 0, medium: 1, low: 2 };
 
 const SNIPPET_MAX = 40;
 
-function snippetOf(text: string): string {
+/** 数字+单位：只收这些单位（`周/天/米` 太常见于正经行文，收了就是误报灌水）。 */
+const UNIT = '(?:台|套|个|只|路|对|万元|%)';
+const UNIT_VALUE = new RegExp(`(\\d[\\d,]*(?:\\.\\d+)?)\\s*${UNIT}`, 'g');
+/** 「名称 + 数字 + 单位」——图/表重复与跨章数字冲突都靠它抽候选。 */
+const NAMED_VALUE = new RegExp(
+  `([\\u4e00-\\u9fa5A-Za-z][\\u4e00-\\u9fa5A-Za-z0-9\\-]{0,11})[\\s　]*[（(]?\\s*(\\d[\\d,]*(?:\\.\\d+)?)\\s*${UNIT}`,
+  'g',
+);
+
+// ── 行/块切分 ───────────────────────────────────────────────────────────────
+
+interface Block {
+  /** 块首行号（1-based）。 */
+  startLine: number;
+  lines: string[];
+  kind: 'prose' | 'list' | 'table';
+}
+
+const BULLET = /^\s*(?:[-*+]|\d+[.)])\s+/;
+const TABLE_ROW = /^\s*\|/;
+const HEADING = /^\s*#{1,6}\s+/;
+/** 块锚点注释不是正文。 */
+const ANCHOR_ONLY = /^<!--.*-->$/;
+
+function cleanLines(markdown: string): string[] {
+  return String(markdown ?? '').replace(/\r/g, '').split('\n');
+}
+
+function isBlank(line: string): boolean {
+  return line.trim().length === 0;
+}
+
+/** 正文切成块：空行分隔；表行、列表、散文各成一类（行号保留）。 */
+export function blocksOf(markdown: string): Block[] {
+  const blocks: Block[] = [];
+  let buffer: { no: number; text: string }[] = [];
+  const flush = () => {
+    if (!buffer.length) return;
+    const first = buffer[0].text.trim();
+    const kind: Block['kind'] = TABLE_ROW.test(first)
+      ? 'table'
+      : BULLET.test(first)
+        ? 'list'
+        : 'prose';
+    blocks.push({ startLine: buffer[0].no, lines: buffer.map((entry) => entry.text), kind });
+    buffer = [];
+  };
+  for (const [index, text] of cleanLines(markdown).entries()) {
+    const trimmed = text.trim();
+    if (isBlank(text) || ANCHOR_ONLY.test(trimmed)) {
+      flush();
+      continue;
+    }
+    // 标题独立成块：它不属于下面那段散文。
+    if (HEADING.test(trimmed)) {
+      flush();
+      blocks.push({ startLine: index + 1, lines: [text], kind: 'prose' });
+      continue;
+    }
+    buffer.push({ no: index + 1, text });
+  }
+  flush();
+  return blocks;
+}
+
+/** 正文里有没有可导出的内容（空行、块锚点、光秃的标题都不算正文）。 */
+function hasBody(markdown: string): boolean {
+  return cleanLines(markdown).some((line) => {
+    const text = line.trim();
+    return text.length > 0 && !ANCHOR_ONLY.test(text) && !HEADING.test(text);
+  });
+}
+
+// ── 片段 ────────────────────────────────────────────────────────────────────
+
+/** 命中处周围 ≤40 字的片段（整行太长时以命中点为心，别让人对着行首发呆）。 */
+function snippetAround(text: string, at: number): string {
   const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
   const chars = [...flat];
-  return chars.length <= SNIPPET_MAX ? flat : `${chars.slice(0, SNIPPET_MAX - 1).join('')}…`;
+  if (chars.length <= SNIPPET_MAX) return flat;
+  const start = Math.max(0, Math.min(at - 8, chars.length - SNIPPET_MAX + 1));
+  const head = start > 0 ? '…' : '';
+  const tail = start + SNIPPET_MAX - 1 < chars.length ? '…' : '';
+  const width = SNIPPET_MAX - head.length - tail.length;
+  const slice = chars.slice(start, start + width).join('');
+  return `${head}${slice}${tail}`;
 }
 
-function pathHitIn(line: string): boolean {
-  const prose = line.replace(ALLOWED_PATH_REF, ' ').replace(/\|/g, ' ');
-  return PATH_PATTERNS.some((pattern) => pattern.test(prose));
+function snippetOf(text: string): string {
+  return snippetAround(text, 0);
 }
 
-/** 单行判据（导出体检与测试共用同一份口径）。 */
-export function healthReasonOf(line: string): HealthReason | null {
-  const text = String(line ?? '').replace(/\r/g, '');
-  const trimmed = text.trim();
-  if (!trimmed) return null;
-  // 块锚点注释、空注释行不是正文。
-  if (/^<!--.*-->$/.test(trimmed)) return null;
-  if (DIALOGUE_PATTERNS.some((pattern) => pattern.test(trimmed))) return 'dialog';
-  // 清单体先判：它同时带路径，但病因是「交付说明清单」。
-  if (BULLET.test(trimmed) && pathHitIn(trimmed)) return 'delivery-list';
-  if (pathHitIn(trimmed)) return 'path';
+/** 命中点在第几个字符（多字节安全）。 */
+function charIndexAt(text: string, codeUnitIndex: number): number {
+  return [...text.slice(0, codeUnitIndex)].length;
+}
+
+function finding(
+  chapter: HealthChapter,
+  code: HealthCode,
+  line: number,
+  excerpt: string,
+  overrides: Partial<Pick<ManuscriptFinding, 'severity' | 'suggestion' | 'blocking' | 'chapter'>> = {},
+): ManuscriptFinding {
+  const title = String(overrides.chapter ?? chapter.title ?? '').trim() || '（无题章节）';
+  const severity = overrides.severity ?? CODE_SEVERITY[code];
+  const label = CODE_LABEL[code];
+  const where = line > 0 ? `第 ${line} 行` : '整章';
+  return {
+    code,
+    severity,
+    chapter: title,
+    line,
+    excerpt,
+    message: `【${{ high: '高', medium: '中', low: '低' }[severity]}】${label} ·《${title}》${where}「${excerpt}」`,
+    suggestion: overrides.suggestion ?? CODE_SUGGESTION[code],
+    ...(overrides.blocking ? { blocking: true } : {}),
+  };
+}
+
+// ── DIALOGUE ────────────────────────────────────────────────────────────────
+
+/**
+ * 只有聊天里才会出现的说法——命中即报，不用看上下文。
+ * `如需` 不在这里：它是正经标书话（「如需现场勘察，应提前 3 个工作日报备」）。
+ */
+const DIALOGUE_STRONG: RegExp[] = [
+  /要不要我/,
+  /(?:让|需要)我(?:帮|来|把|再|直接|先)/,
+  /我可以(?:帮|为|直接|再|先)/,
+  /已为你/,
+  /我已(?:经)?(?:按|把)(?:你|您)/,
+  /我已(?:经)?(?:改|写|生成|补|核对|更新|完成)(?:了)?/,
+  /本轮(?:已|的|共|对话|改动)/,
+  /\bTODO\b/,
+  /待办(?:事项|清单)\s*[:：]/,
+  /已生成/,
+  /按你说的/,
+  /(?:你|您)给的(?:原文|资料|数字|要求|内容)/,
+  /(?:请|麻烦)(?:你|您)?(?:确认|告诉我)(?:后|一下)/,
+  /正文约\s*\d+\s*字/,
+];
+
+/**
+ * 需要看位置的口气：`以下是`、`如需我…` 出现在**句首**才是元叙述；
+ * 「如需进一步细化接口点表，请在开工前给出确认意见」是正经要求，不报。
+ */
+const DIALOGUE_POSITIONAL: RegExp[] = [
+  /以下是/,
+  /如需(?:我|你|您)/,
+  /如需.{0,16}(?:请告知|告知我|告诉我|随时)/,
+  /(?:需要|希望)(?:你|您)(?:确认|补充|告诉我)/,
+];
+
+/** 句首（行首或 。！？；： 之后，允许前导 markdown 标记）命中。 */
+function matchesAtSentenceStart(line: string, pattern: RegExp): RegExpExecArray | null {
+  const global = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`);
+  for (let match = global.exec(line); match; match = global.exec(line)) {
+    const prefix = line.slice(0, match.index).replace(/[#>*\-+\s　「『（(【[]*\d*[.、)）】」』]*$/u, '');
+    if (prefix.length === 0 || /[。！？；;：:、]$/.test(prefix)) return match;
+    if (global.lastIndex === match.index) global.lastIndex += 1;
+  }
   return null;
 }
 
-/** 逐行体检一份正文，返回命中（行号 + 片段 + 类别）。 */
-export function manuscriptHealthHits(chapter: HealthChapter): HealthHit[] {
-  const title = String(chapter.title ?? '').trim();
-  const hits: HealthHit[] = [];
-  const lines = String(chapter.markdown ?? '').replace(/\r/g, '').split('\n');
-  for (const [index, line] of lines.entries()) {
-    const reason = healthReasonOf(line);
-    if (reason) hits.push({ chapter: title, line: index + 1, snippet: snippetOf(line), reason });
+export function dialogueFindings(chapter: HealthChapter): ManuscriptFinding[] {
+  const out: ManuscriptFinding[] = [];
+  for (const [index, raw] of cleanLines(chapter.markdown).entries()) {
+    const line = raw.trim();
+    if (!line || ANCHOR_ONLY.test(line)) continue;
+    const strong = DIALOGUE_STRONG.map((pattern) => pattern.exec(line)).find(Boolean);
+    const positional = strong ? null : DIALOGUE_POSITIONAL.map((p) => matchesAtSentenceStart(line, p)).find(Boolean);
+    const hit = strong ?? positional;
+    if (!hit) continue;
+    out.push(finding(chapter, 'DIALOGUE', index + 1, snippetAround(line, charIndexAt(line, hit.index))));
   }
-  return hits;
+  return out;
 }
 
-const REASON_LABEL: Record<HealthReason, string> = {
-  dialog: '对话/操作口气',
-  path: '工作区文件路径',
-  'delivery-list': '交付说明清单',
-};
+// ── PATHS ───────────────────────────────────────────────────────────────────
+
+/** 图片块 / 图引用 / 表引用：正文里唯一允许出现文件路径的位置。 */
+const ALLOWED_PATH_REF = /!\[[^\]]*\]\([^)]*\)|\{\{(?:fig|tab):[^}]*\}\}/g;
+
+/** 工作区路径：`output/…`、`input/…`、`figures/…`，以及任意 `*.json|drawio|md|…` 文件名。 */
+const PATH_PATTERN =
+  /(?:output|input|figures)[\\/][^\s）)】」、，；;]*|[A-Za-z0-9_.\-\\/]+\.(?:json|drawio|md|txt|docx|doc|pdf|xlsx|png|jpe?g|svg|bmp)\b/;
+
+/** 去掉行内的图块/图引用后再查（`见 {{fig:fig-arch.png}}` 是正当写法）。 */
+function proseOfLine(line: string): string {
+  return line.replace(ALLOWED_PATH_REF, ' ');
+}
+
+export function pathFindings(chapter: HealthChapter): ManuscriptFinding[] {
+  const out: ManuscriptFinding[] = [];
+  for (const [index, raw] of cleanLines(chapter.markdown).entries()) {
+    const line = raw.trim();
+    if (!line || ANCHOR_ONLY.test(line)) continue;
+    const prose = proseOfLine(line);
+    const hit = PATH_PATTERN.exec(prose);
+    if (!hit) continue;
+    out.push(finding(chapter, 'PATHS', index + 1, snippetAround(line, charIndexAt(line, hit.index))));
+  }
+  return out;
+}
+
+// ── SELFREF ─────────────────────────────────────────────────────────────────
+
+const SELFREF_PATTERNS: RegExp[] = [
+  /本章(?:约)?\s*\d+\s*字/,
+  /正文约\s*\d+\s*字/,
+  /共\s*\d+\s*(?:个)?小节/,
+  /(?:共|已)(?:写|补|改|生成)(?:了)?\s*\d+\s*(?:字|块|个块|小节)/,
+  /已写入(?:[^。]{0,20})?(?:\.md|正文|章节|文件)/,
+  /未改动(?:他人)?(?:字段|内容)/,
+  /未修改其他(?:章节|字段)/,
+];
+
+export function selfRefFindings(chapter: HealthChapter): ManuscriptFinding[] {
+  const out: ManuscriptFinding[] = [];
+  for (const [index, raw] of cleanLines(chapter.markdown).entries()) {
+    const line = raw.trim();
+    if (!line || ANCHOR_ONLY.test(line)) continue;
+    const hit = SELFREF_PATTERNS.map((pattern) => pattern.exec(line)).find(Boolean);
+    if (!hit) continue;
+    out.push(finding(chapter, 'SELFREF', index + 1, snippetAround(line, charIndexAt(line, hit.index))));
+  }
+  return out;
+}
+
+// ── PLACEHOLDER_LEAK ────────────────────────────────────────────────────────
+
+/** 漏在散文里的占位语法：`pending:`、空 `{{fig:}}`/`{{tab:}}`、未替换的 `{{变量}}`。 */
+const PENDING_IN_PROSE = /pending:/;
+const PLACEHOLDER_PATTERNS: RegExp[] = [
+  /\{\{\s*(?:fig|tab)\s*:\s*\}\}/,
+  /\{\{(?!\s*(?:fig|tab)\s*:)[^}]{0,40}\}\}/,
+];
+
+export function placeholderLeakFindings(chapter: HealthChapter): ManuscriptFinding[] {
+  const out: ManuscriptFinding[] = [];
+  for (const [index, raw] of cleanLines(chapter.markdown).entries()) {
+    const line = raw.trim();
+    if (!line || ANCHOR_ONLY.test(line)) continue;
+    // 图片块里的 `pending:名称` 是 P2b 的正当占位语法（导出前换成占位图），不算漏；
+    // 空的 `{{fig:}}` 则在图片块里也换不出图，照样要报（所以只对 pending: 去图块）。
+    const hit = PENDING_IN_PROSE.exec(proseOfLine(line)) ?? PLACEHOLDER_PATTERNS.map((p) => p.exec(line)).find(Boolean);
+    if (!hit) continue;
+    out.push(
+      finding(chapter, 'PLACEHOLDER_LEAK', index + 1, snippetAround(line, charIndexAt(line, hit.index)), {
+        blocking: true,
+      }),
+    );
+  }
+  return out;
+}
+
+// ── NO_SOURCE ───────────────────────────────────────────────────────────────
+
+const SOURCE_MARK = /依据\s*[:：]|\bsource\b|出处\s*[:：]|资料来源/i;
+const FIG_TAB_REF = /!\[[^\]]*\]\([^)]*\)|\{\{(?:fig|tab):/;
+const NO_SOURCE_MIN = 2;
+
+function unitValues(text: string): string[] {
+  return [...text.matchAll(UNIT_VALUE)].map((match) => normalizeNumber(match[1]));
+}
+
+function normalizeNumber(raw: string): string {
+  return String(raw ?? '').replace(/,/g, '').replace(/^0+(?=\d)/, '');
+}
 
 /**
- * 导出体检行：一章一条，带章名、行号、片段。没命中就一条都不给。
- * 每类病各取**首条**做样例（最多 3 条）：同一章里十条清单体不该把「对话口气」
- * 那条样本挤掉——三类病因都要让人一眼看到。
- * 例：`正文体检：《实施计划与项目管理》疑似非标书语言 4 处（对话/操作口气、交付说明清单），
- * 请人工核对后删除：第 7 行「，正文约 1150 字，五个小节…」；第 8 行「- `output/figures/…」…`
+ * 数字无出处：**散文段落**里 ≥2 个带单位的数字，既没有「依据：」、也没引图/表。
+ * 只查散文块——层级说明那种 bullet 列表天然在讲设计，逐条要出处没意义。
+ */
+export function noSourceFindings(chapter: HealthChapter): ManuscriptFinding[] {
+  const blocks = blocksOf(chapter.markdown);
+  const out: ManuscriptFinding[] = [];
+  for (const [index, block] of blocks.entries()) {
+    if (block.kind !== 'prose') continue;
+    const text = block.lines.join('\n');
+    if (HEADING.test(block.lines[0].trim())) continue;
+    if (SOURCE_MARK.test(text) || FIG_TAB_REF.test(text)) continue;
+    const values = unitValues(text);
+    if (values.length < NO_SOURCE_MIN) continue;
+    // 前一块给了图/表引用（「……见 {{fig:x}}」下一段讲细节）就算有出处。
+    const previous = blocks[index - 1];
+    if (previous && FIG_TAB_REF.test(previous.lines.join('\n'))) continue;
+    out.push(
+      finding(chapter, 'NO_SOURCE', block.startLine, snippetOf(block.lines[0]), {
+        suggestion: `${CODE_SUGGESTION.NO_SOURCE}（本段 ${values.length} 个带单位的数字）`,
+      }),
+    );
+  }
+  return out;
+}
+
+// ── FIG_DUP ─────────────────────────────────────────────────────────────────
+
+const FIG_DUP_MIN_ITEMS = 5;
+const FIG_DUP_MIN_SHARE = 0.6;
+
+interface NamedValue {
+  name: string;
+  value: string;
+  unit: string;
+  tableKey: string;
+}
+
+function namedValues(text: string): NamedValue[] {
+  const out: NamedValue[] = [];
+  for (const match of text.matchAll(NAMED_VALUE)) {
+    const name = match[1];
+    if (!/[\u4e00-\u9fa5]/.test(name)) continue;
+    const unit = match[0].slice(-1) === '%' ? '%' : match[0].trim().slice(-1);
+    out.push({ name, value: normalizeNumber(match[2]), unit, tableKey: `${normalizeNumber(match[2])}|${unit}` });
+  }
+  return out;
+}
+
+/** 表格里的「数值|单位」语料（`| 1 | 智能电表 | … | 419 | 台 |`）。 */
+function tableValueKeys(markdown: string): Set<string> {
+  const keys = new Set<string>();
+  for (const match of String(markdown ?? '').matchAll(new RegExp(`\\|\\s*(\\d[\\d,]*(?:\\.\\d+)?)\\s*\\|\\s*${UNIT}\\s*\\|`, 'g'))) {
+    const unit = match[0].trim().replace(/^\|/, '').split('|')[1]?.trim() ?? '';
+    keys.add(`${normalizeNumber(match[1])}|${unit}`);
+  }
+  return keys;
+}
+
+/**
+ * 与图表重复的叙述：正文把图/表里已有的类目与数值又逐条罗列一遍（≥5 项，且其中
+ * ≥60% 的「数值+单位」在图/表语料里出现过）。低严重度，只提示改成「如图 X-Y 所示」。
+ * 语料**跨章**收集：8.3 复述 8.5 的表也算重复。
+ */
+export function figureDupFindings(chapter: HealthChapter, context: HealthChapter[] = []): ManuscriptFinding[] {
+  const corpus = new Set<string>();
+  for (const source of [chapter, ...context]) {
+    for (const value of tableValueKeys(source.markdown)) corpus.add(value);
+  }
+  return figureDupFindingsWithCorpus(chapter, corpus);
+}
+
+/** 全稿汇总时语料只建一次（不然每章都把全稿的表重新扫一遍）。 */
+function figureDupFindingsWithCorpus(chapter: HealthChapter, corpus: Set<string>): ManuscriptFinding[] {
+  if (!corpus.size) return [];
+  const out: ManuscriptFinding[] = [];
+  for (const block of blocksOf(chapter.markdown)) {
+    if (block.kind !== 'prose') continue;
+    const text = block.lines.join('\n');
+    const items = namedValues(text).filter((item) => item.unit);
+    if (items.length < FIG_DUP_MIN_ITEMS) continue;
+    const repeated = items.filter((item) => corpus.has(item.tableKey)).length;
+    if (repeated / items.length < FIG_DUP_MIN_SHARE) continue;
+    out.push(
+      finding(chapter, 'FIG_DUP', block.startLine, snippetOf(block.lines[0]), {
+        suggestion: `${CODE_SUGGESTION.FIG_DUP}（本段 ${items.length} 项，其中 ${repeated} 项与图/表数值重复）`,
+      }),
+    );
+  }
+  return out;
+}
+
+// ── NUM_CONFLICT ────────────────────────────────────────────────────────────
+
+/** 名称归一键：去掉装饰性前缀后取末 4 字（`智能温控面板`→`温控面板`）。 */
+function nameKey(name: string): string {
+  const cleaned = name
+    .replace(/[\s　]/g, '')
+    .replace(/^(?:本项目|项目|智能|全院|院内|主要)+/, '')
+    .replace(/[（(].*?[)）]/g, '');
+  const chars = [...cleaned];
+  return chars.length > 4 ? chars.slice(-4).join('') : cleaned;
+}
+
+/** 表格行里的「名称 + 数值 + 单位」（跳过 `序号` 列与合并单元格 `^`）。 */
+function tableNamedValues(markdown: string): Array<{ name: string; value: string; unit: string; line: number }> {
+  const out: Array<{ name: string; value: string; unit: string; line: number }> = [];
+  for (const [index, raw] of cleanLines(markdown).entries()) {
+    const line = raw.trim();
+    if (!TABLE_ROW.test(line)) continue;
+    const cells = line.split('|').slice(1, -1).map((cell) => cell.trim());
+    if (cells.every((cell) => /^:?-{2,}:?$/.test(cell) || cell === '')) continue;
+    const valueIndex = cells.findIndex((cell) => /^\d[\d,]*(?:\.\d+)?$/.test(cell));
+    if (valueIndex < 0) continue;
+    const unit = cells.slice(valueIndex + 1).find((cell) => new RegExp(`^${UNIT}$`).test(cell));
+    if (!unit) continue;
+    const name = cells.slice(0, valueIndex).find((cell) => /[\u4e00-\u9fa5]/.test(cell) && cell !== '^');
+    if (!name) continue;
+    out.push({ name, value: normalizeNumber(cells[valueIndex]), unit, line: index + 1 });
+  }
+  return out;
+}
+
+/**
+ * 前后数字不一致：同一指标（同名词）在不同位置的数值不同。
+ * **只报候选，不改正文**——粗粒度比对，准数得人来定。
+ */
+export function numberConflictFindings(chapters: HealthChapter[]): ManuscriptFinding[] {
+  interface Occurrence {
+    chapter: HealthChapter;
+    line: number;
+    value: string;
+    unit: string;
+    name: string;
+  }
+  const byKey = new Map<string, Occurrence[]>();
+  const push = (occurrence: Occurrence) => {
+    const key = nameKey(occurrence.name);
+    if ([...key].length < 2) return;
+    const found = byKey.get(key);
+    if (found) found.push(occurrence);
+    else byKey.set(key, [occurrence]);
+  };
+  for (const chapter of chapters) {
+    for (const [index, raw] of cleanLines(chapter.markdown).entries()) {
+      const line = raw.trim();
+      if (!line || ANCHOR_ONLY.test(line) || TABLE_ROW.test(line)) continue;
+      for (const item of namedValues(proseOfLine(line))) {
+        push({ chapter, line: index + 1, value: item.value, unit: item.unit, name: item.name });
+      }
+    }
+    for (const row of tableNamedValues(chapter.markdown)) {
+      push({ chapter, line: row.line, value: row.value, unit: row.unit, name: row.name });
+    }
+  }
+  const out: ManuscriptFinding[] = [];
+  for (const occurrences of byKey.values()) {
+    const values = [...new Set(occurrences.map((occurrence) => occurrence.value))];
+    if (values.length < 2) continue;
+    const first = occurrences[0];
+    const shown = occurrences
+      .slice(0, 3)
+      .map((occurrence) => `${occurrence.value} ${occurrence.unit}`)
+      .join(' ≠ ');
+    const excerpt = snippetOf(`${first.name} ${shown}`);
+    out.push(
+      finding(first.chapter, 'NUM_CONFLICT', first.line, excerpt, {
+        suggestion: `${CODE_SUGGESTION.NUM_CONFLICT}（${occurrences.length} 处：${occurrences
+          .slice(0, 3)
+          .map((occurrence) => `${occurrence.chapter}第 ${occurrence.line} 行`)
+          .join('、')}）`,
+      }),
+    );
+  }
+  return out;
+}
+
+// ── EMPTY_CHAPTER ───────────────────────────────────────────────────────────
+
+/** 章有标题无正文：导出侧本来就跳过空章，这里只提醒（中，行号 0）。
+ * 比导出侧严一点：只有标题没有正文的章也算「该写没写」（导出时会印出一张空页）。
+ */
+export function emptyChapterFindings(chapters: HealthChapter[]): ManuscriptFinding[] {
+  const out: ManuscriptFinding[] = [];
+  for (const chapter of chapters) {
+    if (hasBody(chapter.markdown)) continue;
+    out.push(finding(chapter, 'EMPTY_CHAPTER', 0, snippetOf(chapter.title)));
+  }
+  return out;
+}
+
+// ── BOILERPLATE ─────────────────────────────────────────────────────────────
+
+const BOILERPLATE_WORDS = [
+  '高度重视',
+  '全力以赴',
+  '力争',
+  '切实',
+  '扎实',
+  '全面',
+  '深入',
+  '严格',
+  '认真',
+  '积极',
+  '有效',
+  '确保',
+  '强化',
+  '提升',
+  '打造',
+  '赋能',
+  '狠抓',
+  '层层',
+  '高质量',
+  '高水平',
+];
+const BOILERPLATE_MIN = 4;
+
+/** 空话密度：一段里空话 ≥4 次（只提示，不判错）。 */
+export function boilerplateFindings(chapter: HealthChapter): ManuscriptFinding[] {
+  const out: ManuscriptFinding[] = [];
+  for (const block of blocksOf(chapter.markdown)) {
+    if (block.kind === 'table') continue;
+    const text = block.lines.join('');
+    let count = 0;
+    for (const word of BOILERPLATE_WORDS) {
+      count += text.split(word).length - 1;
+    }
+    if (count < BOILERPLATE_MIN) continue;
+    out.push(
+      finding(chapter, 'BOILERPLATE', block.startLine, snippetOf(block.lines[0]), {
+        suggestion: `${CODE_SUGGESTION.BOILERPLATE}（本段空话 ${count} 次）`,
+      }),
+    );
+  }
+  return out;
+}
+
+// ── 汇总 ────────────────────────────────────────────────────────────────────
+
+/**
+ * 全稿体检：9 条规则跑一遍，按 严重度 → 章节顺序 → 行号 → 规则 排序。
+ * 导出链路（`export-sections.ts`）与单测共用这一个入口。
+ */
+export function manuscriptHealthFindings(chapters: HealthChapter[]): ManuscriptFinding[] {
+  const chapterOrder = new Map<HealthChapter, number>();
+  chapters.forEach((chapter, index) => chapterOrder.set(chapter, index));
+  // 图/表数值语料全稿只建一次（FIG_DUP 跨章比对用）。
+  const tableCorpus = new Set<string>();
+  for (const chapter of chapters) {
+    for (const value of tableValueKeys(chapter.markdown)) tableCorpus.add(value);
+  }
+  const findings: ManuscriptFinding[] = [];
+  for (const chapter of chapters) {
+    findings.push(...dialogueFindings(chapter));
+    findings.push(...pathFindings(chapter));
+    findings.push(...selfRefFindings(chapter));
+    findings.push(...noSourceFindings(chapter));
+    findings.push(...figureDupFindingsWithCorpus(chapter, tableCorpus));
+    findings.push(...placeholderLeakFindings(chapter));
+    findings.push(...boilerplateFindings(chapter));
+  }
+  findings.push(...numberConflictFindings(chapters));
+  findings.push(...emptyChapterFindings(chapters));
+  return findings.sort((left, right) => {
+    const bySeverity = SEVERITY_RANK[left.severity] - SEVERITY_RANK[right.severity];
+    if (bySeverity !== 0) return bySeverity;
+    const leftOrder = orderOf(left);
+    const rightOrder = orderOf(right);
+    if (leftOrder !== rightOrder) return leftOrder - rightOrder;
+    if (left.line !== right.line) return left.line - right.line;
+    return left.code.localeCompare(right.code);
+  });
+
+  function orderOf(item: ManuscriptFinding): number {
+    const match = chapters.find((chapter) => (chapter.title || '（无题章节）') === item.chapter);
+    return match ? (chapterOrder.get(match) ?? 0) : 0;
+  }
+}
+
+/** 按严重度分档计数（横幅用：高 N / 中 N / 低 N）。 */
+export function severityCounts(findings: ManuscriptFinding[]): Record<HealthSeverity, number> {
+  const counts: Record<HealthSeverity, number> = { high: 0, medium: 0, low: 0 };
+  for (const item of findings) counts[item.severity] += 1;
+  return counts;
+}
+
+/** 阻断导出的命中（目前只有漏出的占位语法）。 */
+export function blockingFindings(findings: ManuscriptFinding[]): ManuscriptFinding[] {
+  return findings.filter((item) => item.blocking);
+}
+
+/** 按严重度分组（界面明细用，顺序固定为 高/中/低）。 */
+export function groupBySeverity(
+  findings: ManuscriptFinding[],
+): Array<{ severity: HealthSeverity; label: string; findings: ManuscriptFinding[] }> {
+  const labels: Record<HealthSeverity, string> = { high: '高', medium: '中', low: '低' };
+  return (['high', 'medium', 'low'] as HealthSeverity[])
+    .map((severity) => ({
+      severity,
+      label: labels[severity],
+      findings: findings.filter((item) => item.severity === severity),
+    }))
+    .filter((group) => group.findings.length > 0);
+}
+
+/**
+ * 兼容旧界面：命中 → 一行行文本（`message` + 建议）。
+ * 新界面用 `manuscriptHealthFindings()` 的结构化结果分组展示。
  */
 export function manuscriptHealthWarnings(chapters: HealthChapter[]): string[] {
-  const warnings: string[] = [];
-  for (const chapter of chapters) {
-    const hits = manuscriptHealthHits(chapter);
-    if (!hits.length) continue;
-    const label = hits[0].chapter || '（无题章节）';
-    const reasons = [...new Set(hits.map((hit) => REASON_LABEL[hit.reason]))].join('、');
-    const seen = new Set<HealthReason>();
-    const samples: HealthHit[] = [];
-    for (const hit of hits) {
-      if (seen.has(hit.reason)) continue;
-      seen.add(hit.reason);
-      samples.push(hit);
-      if (samples.length === 3) break;
-    }
-    const shown = samples.map((hit) => `第 ${hit.line} 行「${hit.snippet}」`).join('；');
-    const more = hits.length > samples.length ? ` 等 ${hits.length} 处` : '';
-    warnings.push(`正文体检：《${label}》疑似非标书语言 ${hits.length} 处（${reasons}），请人工核对后删除：${shown}${more}`);
-  }
-  return warnings;
+  return manuscriptHealthFindings(chapters).map((item) => `${item.message}。建议：${item.suggestion}`);
 }

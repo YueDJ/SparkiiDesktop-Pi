@@ -29,6 +29,8 @@ import {
 import type { RequirementSummary } from './requirement-coverage.js';
 import ExportFormatNote from './export-format-note.js';
 import { isPendingMaterialWarning } from '../../../shared/figures/pending-figures.js';
+import { ManuscriptFindingsList, describeFindings } from './manuscript-findings.js';
+import { severityCounts, type ManuscriptFinding } from './manuscript-health.js';
 import type { ProjectFile } from './project-store.js';
 import type { CompileFormatSummary } from '../../../shared/docx-format-summary.js';
 
@@ -37,6 +39,8 @@ export interface ProjectListExport {
   path: string;
   /** 导出体检：正文引用了不存在的图/表、字面编号与重排结果对不上。 */
   warnings?: string[];
+  /** 结构化正文体检（高/中/低分组展示）。 */
+  findings?: ManuscriptFinding[];
   /** 本次导出实际按哪套格式走（来自招标要求；没有就是默认中文投标格式）。 */
   format?: CompileFormatSummary;
 }
@@ -450,13 +454,26 @@ export default function BidProjectListView({
               ))}
             </ul>
           )}
-          {lastExport.warnings && lastExport.warnings.filter((warning) => !isPendingMaterialWarning(warning)).length > 0 && (
+          {lastExport.findings && lastExport.findings.length > 0 && (
+            <span data-testid="project-export-findings-summary">
+              {describeFindings(lastExport.findings)}
+              {severityCounts(lastExport.findings).high > 0 && '（高严重度请先改）'}
+            </span>
+          )}
+          {((lastExport.findings?.length ?? 0) > 0
+            || (lastExport.warnings && lastExport.warnings.filter((warning) => !isPendingMaterialWarning(warning)).length > 0)) && (
             <details className="bw-export-warnings" data-testid="project-export-warnings">
-              <summary>{lastExport.warnings.filter((warning) => !isPendingMaterialWarning(warning)).length} 条提示（请逐条核对）</summary>
+              <summary>
+                {(lastExport.findings?.length ?? 0)
+                  + (lastExport.warnings?.filter((warning) => !isPendingMaterialWarning(warning)).length ?? 0)} 条提示（请逐条核对）
+              </summary>
+              <ManuscriptFindingsList findings={lastExport.findings ?? []} />
               <ul>
-                {lastExport.warnings.filter((warning) => !isPendingMaterialWarning(warning)).map((warning, index) => (
-                  <li key={index}>{warning}</li>
-                ))}
+                {(lastExport.warnings ?? [])
+                  .filter((warning) => !isPendingMaterialWarning(warning))
+                  .map((warning, index) => (
+                    <li key={index}>{warning}</li>
+                  ))}
               </ul>
             </details>
           )}

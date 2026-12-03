@@ -231,6 +231,21 @@ describe('bid-writing polish — P1 未保存改动', () => {
     expect(api.compileDocx).not.toHaveBeenCalled();
     expect(document.querySelector('.bw-status')?.textContent).toMatch(/保存/);
   });
+
+  it('正文里漏出 pending: 时导出被拦住（错的语法不该交出去）', async () => {
+    const api = makeApi({
+      files: { ...MANUSCRIPT, 'output/manuscript/03-技术方案.md': '方案正文。\n\n验收记录见 pending:节能验收截图。' },
+    });
+    (window as any).sparkii = api;
+    await openWorkbench(api);
+    await act(async () => { fireEvent.click(screen.getByText('导出 Word')); });
+    // 拦住：不编译、不出「已导出」横幅，只给一条能定位的拦住原因。
+    expect(api.compileDocx).not.toHaveBeenCalled();
+    const blocked = await screen.findByTestId('export-blocked');
+    expect(blocked.className).toContain('bw-export-blocked');
+    expect(blocked.textContent).toContain('残留占位语法');
+    expect(blocked.textContent).toContain('技术方案');
+  });
 });
 
 describe('bid-writing polish — P2 交互与信息', () => {

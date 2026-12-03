@@ -305,6 +305,43 @@
   padding-left: 18px;
 }
 
+/* 正文体检明细：按 高/中/低 分组（高严重度用告警色，低用中性色）。
+   一条一行：命中（章名 + 行号 + 片段）在前，建议在后——先看哪里错，再看怎么改。 */
+.bw-manuscript-findings {
+  flex-basis: 100%;
+  margin: 6px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bw-manuscript-group-head {
+  font-weight: 600;
+  font-size: var(--bw-font-xs);
+  letter-spacing: 0.02em;
+}
+.bw-manuscript-group.is-high .bw-manuscript-group-head { color: var(--bw-risk, #b42318); }
+.bw-manuscript-group.is-medium .bw-manuscript-group-head { color: var(--bw-accent-ink); }
+.bw-manuscript-group.is-low .bw-manuscript-group-head { color: var(--bw-text-3); }
+.bw-manuscript-list {
+  margin: 2px 0 0;
+  padding-left: 18px;
+  font-size: var(--bw-font-sm);
+}
+.bw-manuscript-msg { color: var(--bw-text); }
+.bw-manuscript-suggestion {
+  margin-left: 6px;
+  color: var(--bw-text-3);
+  font-size: var(--bw-font-xs);
+}
+.bw-manuscript-suggestion::before { content: '→ '; }
+
+/* 体检拦住导出（残留占位语法）：跟「导出完成」的蓝横幅区分开。 */
+.bw-export-banner.bw-export-blocked {
+  border: 1px solid var(--bw-risk, #b42318);
+  background: var(--bw-risk-bg);
+  color: var(--bw-risk, #b42318);
+}
+
 /* 本次导出格式：摘要一行 + 逐条对照（要求原文 → 落到的设置）。 */
 .bw-export-format {
   flex-basis: 100%;

@@ -149,11 +149,16 @@ describe('导出章节归并（一个文件 = 一章）', () => {
       { id: '8.1', title: '', file: '08-建设方案.md' },
       { id: '8.2', title: '', file: '08-建设方案.md' },
     ];
-    // 还没写正文：跳过，不留一张只印着标题的空页。
+    // 还没写正文：跳过，不留一张只印着标题的空页，并在体检里点名（EMPTY_CHAPTER）。
     const blank = await buildExportChapters(emptyTitled, reader({ '08-建设方案.md': '\n' }));
     expect(blank.chapters).toEqual([]);
     expect(blank.warnings).toHaveLength(1);
-    expect(blank.warnings[0]).toContain('1 个章节还没有正文');
+    expect(blank.findings).toHaveLength(1);
+    expect(blank.findings[0].code).toBe('EMPTY_CHAPTER');
+    expect(blank.findings[0].severity).toBe('medium');
+    expect(blank.findings[0].chapter).toBe('项目整体建设方案');
+    expect(blank.warnings[0]).toContain('还没有正文');
+    expect(blank.warnings[0]).toContain('项目整体建设方案');
 
     // 写了正文：三条空/非空标题归并成一章，标题取父条目，空标题不会各自成章。
     const written = await buildExportChapters(

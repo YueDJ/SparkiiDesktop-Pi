@@ -48,6 +48,8 @@ import {
   type FigureBatchResult,
 } from './figure-batch.js';
 import { figureSourceWarnings } from './figure-source-warnings.js';
+import { blockingFindings, type ManuscriptFinding } from './manuscript-health.js';
+import { ManuscriptFindingsList, describeFindings } from './manuscript-findings.js';
 import { isPendingMaterialWarning } from '../../../shared/figures/pending-figures.js';
 import { isPendingFigureFile } from '../../../shared/figures/figure-placeholder.js';
 import WysiwygEditor, { type ReadonlyChapter, type WysiwygScrollTarget } from './wysiwyg.js';
@@ -811,10 +813,20 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   // 首屏用缓存里的会话 id 先顶上（目录回来后再校对）。
   const [workspaceSessions, setWorkspaceSessions] = useState<Record<string, string>>(listSeed.sessions);
   const [exportingId, setExportingId] = useState<string | null>(null);
-  const [lastExport, setLastExport] = useState<{ projectId: string; path: string; warnings?: string[] } | null>(null);
+  const [lastExport, setLastExport] = useState<{
+    projectId: string;
+    path: string;
+    warnings?: string[];
+    /** 结构化正文体检（按严重度分组展示；横幅只报高严重度条数）。 */
+    findings?: ManuscriptFinding[];
+  } | null>(null);
   // 工作台导出体检：正文引用了不存在的图、字面编号与重排后对不上——导出照成，
   // 但必须让用户看见（一行提示 + 可展开明细）。
   const [exportWarnings, setExportWarnings] = useState<string[]>([]);
+  /** 结构化正文体检命中（9 条规则，带章名/行号/片段）。 */
+  const [exportFindings, setExportFindings] = useState<ManuscriptFinding[]>([]);
+  /** 导出被拦住的原因（只有残留占位语法会拦：交出去就是错的语法）。 */
+  const [exportBlocked, setExportBlocked] = useState<string | null>(null);
   /** 本次导出实际用的格式（主进程从招标要求解出来的）；null = 还没导出过。 */
   const [exportFormat, setExportFormat] = useState<CompileFormatSummary | null>(null);
   // 导出体检分两类显示：素材待插入是「提醒补材料」（不影响导出），
@@ -2277,6 +2289,15 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       // 按条目循环读整篇会把同一份正文导出 N 次（真机验收的 29 页里约 20 页重复）。
       const built = await buildExportChapters(p.chapters, (file) => readChapter(sid, file));
       const outPath = 'output/final/投标文件.docx';
+      // 体检**不阻断**导出（稿子照出），唯一例外：残留占位语法（pending:/空 {{fig:}}）。
+      const blocked = blockingFindings(built.findings);
+      if (blocked.length) {
+        notify(
+          `导出被拦住：正文里有 ${blocked.length} 处残留占位语法（如《${blocked[0].chapter}》第 ${blocked[0].line} 行），改完再导`,
+          'error',
+        );
+        return;
+      }
       const r = await api().compileDocx({
         sessionId: sid,
         outPath,
@@ -2302,6 +2323,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         projectId: p.id,
         path: outPath,
         warnings,
+        findings: built.findings,
         ...(((r as { format?: CompileFormatSummary }).format) ? { format: (r as { format?: CompileFormatSummary }).format } : {}),
       });
       notify(warnings.length > 0 ? `已导出到「${outPath}」，${warnings.length} 条提示` : `已导出到「${outPath}」`, 'ok');
@@ -2536,6 +2558,18 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     setExportFormat(null);
     // 按正文文件归并：共用同一个 `.md` 的多个大纲条目只产出一个章节，文件只读一次。
     const built = await buildExportChapters(activeProject.chapters, (file) => readChapter(sessionId, file));
+    // 残留占位语法是唯一会拦住导出的体检项：交出去就是错的语法。
+    const blocked = blockingFindings(built.findings);
+    if (blocked.length) {
+      setExportFormat(null);
+      setExportWarnings(built.warnings);
+      setExportFindings(built.findings);
+      setExportBlocked(
+        `正文里有 ${blocked.length} 处残留占位语法（如《${blocked[0].chapter}》第 ${blocked[0].line} 行「${blocked[0].excerpt}」），改完再导`,
+      );
+      return;
+    }
+    setExportBlocked(null);
     const r = await sparkii.compileDocx({
       sessionId,
       outPath: 'output/final/投标文件.docx',
@@ -2558,6 +2592,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       ...(await figureSourceWarnings(sparkii, sessionId)),
     ];
     setExportWarnings(warnings);
+    setExportFindings(built.findings);
     setExportFormat(((r as { format?: CompileFormatSummary }).format) ?? null);
     notify(warnings.length > 0
       ? `已导出到「output/final/投标文件.docx」，${warnings.length} 条提示`
@@ -2971,26 +3006,40 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           <button className="bw-link-btn" onClick={() => setExportWarnings([])}>知道了</button>
         </div>
       )}
-      {(exportFormat || otherExportWarnings.length > 0) && (
-        <div className="bw-export-banner" role="status" data-testid="export-warnings">
-          <ExportFormatNote format={exportFormat ?? undefined} />
-          {otherExportWarnings.length > 0 && (
-            <>
-              <span>导出完成，{otherExportWarnings.length} 条提示（请逐条核对）</span>
-              <details className="bw-export-warnings">
-                <summary>查看</summary>
+      {(exportBlocked || exportFormat || otherExportWarnings.length > 0 || exportFindings.length > 0) && (
+        <div
+          className={`bw-export-banner${exportBlocked ? ' bw-export-blocked' : ''}`}
+          role="status"
+          data-testid={exportBlocked ? 'export-blocked' : 'export-warnings'}
+        >
+          {exportBlocked ? <span>{exportBlocked}</span> : <ExportFormatNote format={exportFormat ?? undefined} />}
+          {exportFindings.length > 0 && (
+            <span data-testid="export-findings-summary">
+              {describeFindings(exportFindings)}
+              {exportFindings.filter((item) => item.severity === 'high').length > 0 && '（高严重度请先改）'}
+            </span>
+          )}
+          {(exportFindings.length > 0 || otherExportWarnings.length > 0) && (
+            <details className="bw-export-warnings">
+              <summary>
+                {exportFindings.length + otherExportWarnings.length} 条提示（请逐条核对）
+              </summary>
+              <ManuscriptFindingsList findings={exportFindings} />
+              {otherExportWarnings.length > 0 && (
                 <ul>
                   {otherExportWarnings.map((warning, index) => (
                     <li key={index}>{warning}</li>
                   ))}
                 </ul>
-              </details>
-            </>
+              )}
+            </details>
           )}
           <button
             className="bw-link-btn"
             onClick={() => {
               setExportWarnings([]);
+              setExportFindings([]);
+              setExportBlocked(null);
               setExportFormat(null);
             }}
           >知道了</button>

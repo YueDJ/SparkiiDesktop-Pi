@@ -18,13 +18,15 @@
  *    文件在导出序列里的位置。
  *  - 正文为空（只有空行/块锚点）的文件跳过并进 warnings：不要导出一张只印着标题
  *    的空章。
- *  - 正文健康检查（`manuscript-health.ts`）：聊天口气/工作区路径/交付说明清单
- *    进了正文就进 warnings（章名 + 行号 + 片段），**不自动删**——正文是作者的稿子。
+ *  - 正文体检（`manuscript-health.ts`）：9 条规则（对话口气/裸路径/自我指涉/数字无
+ *    出处/图表重复/数字冲突/空章/占位残留/空话）逐章跑一遍，命中进 `findings`
+ *    （带 code/severity/章名/行号/片段），**不自动删**——正文是作者的稿子。
+ *    `warnings` 是这些命中的一行话版本（旧界面/通知照旧用）。
  *
  * 文件内的 `## 8.3.1 …` 小标题照旧由 docx 编译器按正文标题渲染；不在这里改写正文。
  */
 import type { Chapter } from './project-store.js';
-import { manuscriptHealthWarnings } from './manuscript-health.js';
+import { manuscriptHealthFindings, type ManuscriptFinding } from './manuscript-health.js';
 
 /** 交给 `compileDocx()` 的一章：标题 + 正文（+ 章号，图号用）。 */
 export interface ExportChapter {
@@ -40,8 +42,10 @@ export interface BuildExportChaptersResult {
   chapters: ExportChapter[];
   /** 正文里引用到的图片（首次出现顺序，已去重）。 */
   imageRefs: string[];
-  /** 导出体检行（本次是「哪些章节还没写正文、被跳过」）。 */
+  /** 导出体检行（`findings` 的一行话版本，界面横幅/通知用）。 */
   warnings: string[];
+  /** 结构化正文体检命中（含空章提醒），界面按严重度分组展示。 */
+  findings: ManuscriptFinding[];
 }
 
 /** 同一个 `file` 的条目归成一组（组的顺序 = 该文件第一次出现在大纲里的位置）。 */
@@ -125,13 +129,14 @@ export async function buildExportChapters(
   const texts = await Promise.all(groups.map((group) => read(group.file)));
   const out: ExportChapter[] = [];
   const imageRefs = new Set<string>();
-  const skipped: string[] = [];
+  /** 被跳过的空章（`EMPTY_CHAPTER` 体检要它们的名字与文件）。 */
+  const emptyChapters: Array<{ title: string; markdown: string }> = [];
   for (const [index, group] of groups.entries()) {
     const markdown = String(texts[index] ?? '');
     if (!hasExportableContent(markdown)) {
       // 还没写正文的章：一张只印着标题的空页对客户没有意义，跳过并说清楚。
       const label = String(group.entries[0]?.title ?? '').trim() || group.file;
-      skipped.push(label);
+      emptyChapters.push({ title: label, markdown: '' });
       continue;
     }
     const title = pickChapterTitle(group.entries, markdown);
@@ -146,11 +151,11 @@ export async function buildExportChapters(
     });
     for (const match of markdown.matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)) imageRefs.add(match[1]);
   }
-  const warnings = skipped.length
-    ? [`有 ${skipped.length} 个章节还没有正文，本次导出跳过：${skipped.slice(0, 6).join('、')}`
-      + (skipped.length > 6 ? ' 等' : '')]
-    : [];
-  // 正文健康检查：不阻断导出（稿子照出），但聊天话/工作区路径进了交件必须点名。
-  warnings.push(...manuscriptHealthWarnings(out.map(({ title, markdown }) => ({ title, markdown }))));
-  return { chapters: out, imageRefs: [...imageRefs], warnings };
+  // 正文体检：不阻断导出（稿子照出），但内容毛病必须点名；空章也只报不删。
+  const findings = manuscriptHealthFindings([
+    ...out.map(({ title, markdown }) => ({ title, markdown })),
+    ...emptyChapters,
+  ]);
+  const warnings = findings.map((item) => `${item.message}。建议：${item.suggestion}`);
+  return { chapters: out, imageRefs: [...imageRefs], warnings, findings };
 }
