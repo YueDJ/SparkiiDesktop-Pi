@@ -15,6 +15,7 @@ import {
   FIGURE_HTML_WIDTH,
   LR_MIN_CHANNEL,
   LR_MIN_COL,
+  STRUCTURE_FOOTER_SUMMARY,
   bandsOf,
   htmlRenderTarget,
   lrPlan,
@@ -43,6 +44,25 @@ const ARCH = {
     { from: 'web', to: 'agent', label: 'IPC（invoke / event）' },
     { from: 'agent', to: 'db', label: 'SQLite' },
     { from: 'bid', to: 'conv' },
+  ],
+};
+
+/** 两层横向：卡片能拿到 ≥ 200px，才有资格走 LR（三层以上放不下，见降级测试）。 */
+const LR2 = {
+  type: 'architecture' as const,
+  title: '标书图形链路',
+  layout: 'LR' as const,
+  nodes: [
+    { id: 'win', label: '主窗口 / 工作台', group: '表现层', items: ['会话 · 产物预览'] },
+    { id: 'bid', label: '标书编写界面', group: '表现层', items: ['章节树 · 图表面板'] },
+    { id: 'agent', label: 'bid-writing 智能体', group: '业务层', items: ['大纲 · 正文 · 图表'] },
+    { id: 'conv', label: '图表转换器', group: '业务层' },
+  ],
+  edges: [
+    { from: 'win', to: 'agent', label: 'IPC（invoke / event）' },
+    { from: 'bid', to: 'agent', label: '提交图表请求' },
+    { from: 'bid', to: 'conv', label: '图结构 JSON' },
+    { from: 'win', to: 'conv', label: '导出请求（含章节范围与图宽）' },
   ],
 };
 
@@ -126,7 +146,8 @@ const EXTREME = {
 
 const SPECS: Array<[string, unknown]> = [
   ['architecture TB', ARCH],
-  ['architecture LR', { ...ARCH, layout: 'LR' }],
+  ['architecture LR', LR2],
+  ['architecture LR 四层（降级）', { ...ARCH, layout: 'LR' }],
   ['topology', TOPO],
   ['flowchart', FLOW],
   ['sequence', SEQ],
@@ -177,8 +198,12 @@ describe('toHtml — 布局盒、四类模板、单一视觉规范', () => {
     // 旧 SVG 的罪魁：每个节点固定 240px 宽、16px 字号、不测文字。
     expect(html).not.toMatch(/width:\s*240px/);
     expect(html).not.toMatch(/width="240"/);
-    expect(html).toContain('overflow-wrap:anywhere');
+    expect(html).toContain('overflow-wrap:break-word');
+    expect(html).toContain('word-break:normal');
     expect(html).toContain('white-space:normal');
+    // 节点/标签的文字规则里不再用 `anywhere`（它会连英文单词一起拆）；图题那一行是整宽单行，
+    // 共用框里保留 `anywhere` 不在此管。
+    expect(html).not.toContain('.box .t{font-size:13px;line-height:17px;font-weight:700;color:var(--ink);overflow-wrap:anywhere');
     expect(html).toContain('max-width:100%');
     // 节点宽度是 flex 权重（内容自适应），不是 px 定宽。
     expect(html).toContain('flex:');
@@ -217,7 +242,7 @@ describe('toHtml — 布局盒、四类模板、单一视觉规范', () => {
 
   it('TB / LR 两种版式都支持（类名与连接件方向不同）', () => {
     const tb = toHtml(spec({ ...ARCH, layout: 'TB' })).html;
-    const lr = toHtml(spec({ ...ARCH, layout: 'LR' })).html;
+    const lr = toHtml(spec(LR2)).html;
     expect(tb).toContain('class="fig tb"');
     expect(lr).toContain('class="fig lr"');
     expect(tb).toContain('class="conn"');
@@ -400,10 +425,10 @@ describe('连接件：每条边都画成箭头（拓扑不再压成「关系：A
   });
 });
 
-describe('横向（LR）：连接段 ≥ 56px、标签在通道内折行、多条边错开', () => {
-  const LR = () => spec({ ...ARCH, layout: 'LR' });
+describe('横向（LR）：卡片 ≥200px、连接段 ≥56px、标签在通道内折行、多条边错开', () => {
+  const LR = () => spec(LR2);
 
-  it('4 个分层仍然走 LR（不降级），通道宽度 ≥ LR_MIN_CHANNEL', () => {
+  it('两层走 LR（不降级）：卡片 ≥ 200px、通道 ≥ LR_MIN_CHANNEL', () => {
     const s = LR();
     const bands = bandsOf(s);
     const lr = lrPlan(s, bands, s.edges);
@@ -415,8 +440,9 @@ describe('横向（LR）：连接段 ≥ 56px、标签在通道内折行、多�
       // 线长 = 通道宽 − 两侧各 2px 内缩：**横向连接段最小 56px**。
       expect(channel.width - 4).toBeGreaterThanOrEqual(56);
     }
-    // 列宽也要够写字（不小于 LR_MIN_COL），否则就是该降级的图。
+    // 卡片宽度：< 200px 就会把中文拦腰断开（「主窗口 / 工 作台」），所以是硬下限。
     for (const column of lr.columns) expect(column.width).toBeGreaterThanOrEqual(LR_MIN_COL);
+    expect(LR_MIN_COL).toBe(200);
     const html = toHtml(s).html;
     expect(html).toContain('class="fig lr"');
     for (const channel of lr.channels) {
@@ -441,6 +467,13 @@ describe('横向（LR）：连接段 ≥ 56px、标签在通道内折行、多�
     for (const [boundary, channel] of tb.channels) expectLanesApart(channel.lanes, `TB boundary ${boundary}`);
   });
 
+  it('标题能整行装下就锁成一行：不为了凑行把词拆开', () => {
+    const html = toHtml(LR()).html;
+    // 卡片 240px 时这些标题都装得下 → nowrap。
+    expect(html).toContain('<div class="t nowrap">主窗口 / 工作台</div>');
+    expect(html).toContain('<div class="t nowrap">bid-writing 智能体</div>');
+  });
+
   it('标签过长（>10 汉字）在通道内折行：不截断、不加省略号', () => {
     const long = '图表渲染服务（同步返回 PNG 并写入工作区产物目录）';
     const s = spec({
@@ -450,12 +483,8 @@ describe('横向（LR）：连接段 ≥ 56px、标签在通道内折行、多�
       nodes: [
         { id: 'a', label: '编排层', group: '编排层' },
         { id: 'b', label: '渲染层', group: '渲染层' },
-        { id: 'c', label: '产物层', group: '产物层' },
       ],
-      edges: [
-        { from: 'a', to: 'b', label: long },
-        { from: 'b', to: 'c', label: '落盘' },
-      ],
+      edges: [{ from: 'a', to: 'b', label: long }],
     });
     const html = toHtml(s).html;
     expect(html).toContain(long);
@@ -467,7 +496,7 @@ describe('横向（LR）：连接段 ≥ 56px、标签在通道内折行、多�
     expect(lr.channels[0].height).toBeGreaterThanOrEqual(lane.height);
   });
 
-  it('LR 放不下（层太多）时显式降级到 TB，并在页脚写明原因', () => {
+  it('LR 放不下（卡片会被挤到 <200px）时显式降级到 TB，不拿切碎的字换横向', () => {
     const six = {
       type: 'architecture' as const,
       title: '六层架构',
@@ -489,5 +518,52 @@ describe('横向（LR）：连接段 ≥ 56px、标签在通道内折行、多�
     expect(figure.html).not.toContain('关系：');
     expect(countOf(figure.html, 'class="bus')).toBe(s.edges.length);
     expect(figure.height).toBeLessThanOrEqual(FIGURE_HTML_MAX_HEIGHT);
+  });
+});
+
+describe('页脚不印统计元信息（「N 个节点 · N 条关系」是开发视角，不是图的内容）', () => {
+  it('所有结构图默认页脚为空，连 .ftr 都不出（不留空横线）', () => {
+    for (const [name, input] of SPECS) {
+      const html = toHtml(spec(input)).html;
+      expect(html, name).not.toContain('个节点 ·');
+      expect(html, name).not.toContain('条关系');
+      // 唯一的例外是排版说明（LR 降级），那里才出页脚。
+      if (!html.includes('已自动改为纵向')) expect(html, name).not.toContain('class="ftr"');
+    }
+  });
+
+  it('真要调试时只有一个默认关闭的开关，打开才印', () => {
+    // 与数据图同口径（`CHART_FOOTER_SUMMARY` = false）。
+    expect(STRUCTURE_FOOTER_SUMMARY).toBe(false);
+    const source = readFileSync(
+      join(__dirname, '..', 'agents', 'bid-writing', 'surface', 'figure-html.ts'),
+      'utf8',
+    );
+    expect(source).toContain('export const STRUCTURE_FOOTER_SUMMARY = false');
+    expect(source).toContain('function footerLines(');
+  });
+
+  it('页脚仍然留给读者需要知道的图内信息：LR 降级说明', () => {
+    const four = spec({ ...ARCH, layout: 'LR' });
+    // 4 个分层：4×200 + 3×56 = 968 > 577 → 卡片会被挤到 92px → 必须降级。
+    expect(lrPlan(four, bandsOf(four), four.edges).fits).toBe(false);
+    const html = toHtml(four).html;
+    expect(html).toContain('class="fig tb"');
+    expect(html).toContain('class="ftr"');
+    expect(html).toContain('已自动改为纵向');
+    expect(html).not.toContain('个节点 ·');
+  });
+});
+
+describe('列高要把块间距算进去（少算就是裁切）', () => {
+  it('LR 列高 = 标签块 + gap + 节点块（不是标签块直接接节点）', () => {
+    const s = spec(LR2);
+    const lr = lrPlan(s, bandsOf(s), s.edges);
+    const column = lr.columns[0];
+    expect(column.band.label, '这一列有分层标签').toBeTruthy();
+    const cards =
+      column.nodes.reduce((sum, item) => sum + item.height, 0) + (column.nodes.length - 1) * 10;
+    // 标签块自己 + 它与节点块之间的一个 gap，都必须在列高里。
+    expect(column.height).toBeGreaterThanOrEqual(cards + 10 + 8);
   });
 });

@@ -4,7 +4,7 @@
  * 分工：
  *  - `figure-converter.ts` 负责 schema（nodes / edges / group / type）与 `.drawio` 可编辑源；
  *  - 本模块只把同一份结构变成一张 HTML：节点宽度按内容权重分配（`flex-grow`），
- *    长中文标签交给浏览器折行（`white-space:normal` + `overflow-wrap:anywhere`），
+ *    长中文标签交给浏览器折行（`white-space:normal` + `overflow-wrap:break-word`），
  *    连线用 CSS 形状画（矢量的 SVG 只负责 .drawio，不在这里排字）。
  *  - 出图仍走 `renderDiagram` → 离屏 Chromium（300ppi / `FIGURE_TARGET_WIDTH_PX`），这里只给布局盒。
  *
@@ -18,6 +18,10 @@
  *  2. 同一通道里**一条边一条 lane**：竖向依次排开、横向 offset 错开；标签占右侧一条
  *     竖列（LR 是线上方一条），因此线不压标签、标签不压相邻卡片。
  *
+ * **已知取舍（别误读）**：箭头是「这两个相邻层之间有这样一条关系」，**不是点对点连接**——
+ * 纯 HTML 流布局没有端口坐标，线不会接到具体节点的框上，多箭头之间也只按 lane 顺序
+ * （上→下 / 左→右）对标签。真要读「谁连谁」看层内对等链路条（那里写了端点名）或 `.drawio` 源。
+ *
  * 确定性（同一 spec → 同一像素）：
  *  - 无随机 id、无时间戳、无动画；class 名是常量；
  *  - 行高写成整数 px（13px/17px、11.5px/15px），所以浏览器给出的行盒高度是可数的；
@@ -25,7 +29,7 @@
  *    `document.fonts.ready`，本文件也保留 `window.__figureReady` 供别的宿主复用。
  *  - 宽度按内容权重分配（权重由字符 advance 求和得到），所以长标签的节点更宽，
  *    估计出来的行数与浏览器实际折行一致；万一估少了，节点只会变高（CSS 自适应），
- *    不会截断文字（`overflow-wrap:anywhere` 兜底）。
+ *    不会截断文字（`overflow-wrap:break-word` 兜底）。
  */
 import { isDataFigure, type DiagramSpec, type GraphEdge, type GraphNode } from './figure-converter.js';
 import { FIGURE_BODY_WIDTH_PX, figurePrintScale } from '../../../shared/figure-print.js';
@@ -76,15 +80,22 @@ const LR_LINE_INSET = 2;
 const LR_MAX_CHANNEL = 96;
 /** 没有边的层边界只留一条缝，不白占 56px。 */
 const LR_EMPTY_CHANNEL = 24;
-/** LR 的列最小宽度：比这窄就放不下节点，显式降级到 TB（不许悄悄挤在一起）。 */
-export const LR_MIN_COL = 88;
+/**
+ * LR 的卡片最小宽度。**92px 太窄就会把中文拦腰断开**（「主窗口 / 工 作台」「标书编写界 面」），
+ * 这不是折行策略能救的，是宽度不够，所以定成硬下限：
+ * 2 层：2×200 + 56 = 456 ≤ 577 装得下；
+ * 3 层：3×200 + 2×56 = 712 > 577 → 自动转 TB 并在页脚说明（宁可用纵向，也不用切碎的字换横向）。
+ */
+export const LR_MIN_COL = 200;
+/** 卡片文字区的左右内缩（边框 3px + 内边距 18px，与 `.box` 的样式一致）。 */
+const CARD_INSET = 21;
 
 /** 同通道里多条边的横向错开步长（px）；边太多时收紧，保证线仍分得开。 */
 const LANE_STEP = 8;
 const LANE_STEP_DENSE = 4;
 /** 通道内上下内边距、相邻 lane 之间的间距（TB 的线不走流，pad 只需喘口气）。 */
 const LANE_PAD_TB = 4;
-const LANE_PAD_LR = 8;
+const LANE_PAD_LR = 4;
 const LANE_GAP = 6;
 /** 层内对等链路条的一行高度（节点名小方块 + 横向箭头）。 */
 const PEER_ROW_H = 17;
@@ -99,6 +110,16 @@ export interface Metrics {
   connMin: number;
   /** 紧凑模式：窄栏时把字距/行距一起收紧。 */
   compact: boolean;
+}
+
+/**
+ * 卡片文字区的宽度（= 卡片宽 − 边框 3 − 内边距 18）。
+ *
+ * 标题要不要 `nowrap`（一行不许折）就看它：只当**整行标签能装进最窄的卡片**时才锁行，
+ * 否则宁可让浏览器正常折行——锁行又装不下会变成溢出，那是更严重的错。
+ */
+function titleFits(label: string, inner: number): boolean {
+  return inner > 0 && textWidth(label, FONT.node) + 8 <= inner;
 }
 
 const NORMAL: Metrics = { padY: 8, gap: 10, minNodeH: 52, connMin: 34, compact: false };
@@ -195,6 +216,8 @@ interface RowPlan {
   nodes: GraphNode[];
   weights: number[];
   height: number;
+  /** 本行里最窄那张卡片的文字宽（px）：决定标题能不能锁成一行。 */
+  inner: number;
 }
 
 interface BandPlan {
@@ -218,16 +241,16 @@ function planRow(nodes: GraphNode[], avail: number, m: Metrics): RowPlan {
   if (nodes.length === 1) {
     // 单节点行：宽度跟内容走（封顶 avail），不把整行铺满；长标签才会真折行。
     const width = Math.min(avail, naturalWidth(nodes[0]));
-    return { nodes, weights, height: nodeHeight(nodes[0], width - 1, m) };
+    return { nodes, weights, height: nodeHeight(nodes[0], width - 1, m), inner: width - CARD_INSET };
   }
+  const widths = nodes.map((_, index) => Math.max(40, Math.floor((free * weights[index]) / total) - 1));
   const height = Math.max(
     ...nodes.map((node, index) => {
       // 与浏览器同口径：宽度 = free × weight / Σweight；估高时再压 1px 保守一点。
-      const width = Math.max(40, Math.floor((free * weights[index]) / total) - 1);
-      return nodeHeight(node, width, m);
+      return nodeHeight(node, widths[index], m);
     }),
   );
-  return { nodes, weights, height };
+  return { nodes, weights, height, inner: Math.min(...widths) - CARD_INSET };
 }
 
 /**
@@ -515,14 +538,21 @@ export function lrPlan(spec: DiagramSpec, bands: Band[], edges: GraphEdge[], m: 
   const table = routeEdges(spec, bands, edges, () => true, () => true);
   const widths = bands.slice(1).map((_, position) => channelWidthOf(table.channels.get(position) ?? []));
   const width = Math.max(48, Math.floor((FIGURE_HTML_WIDTH - widths.reduce((sum, w) => sum + w, 0)) / Math.max(1, bands.length)));
-  const inner = Math.max(40, width - 3 - 18);
+  const inner = Math.max(40, width - CARD_INSET);
 
   const columns = bands.map((band, position) => {
     const nodes = band.nodes.map((node) => ({ node, height: nodeHeight(node, inner, m) }));
     const peers = table.peers.get(position) ?? [];
-    const chip = band.label ? lineCount(band.label, width - 10, FONT.band) * LINE.band + 8 + 8 : 0;
-    const body = nodes.reduce((sum, item) => sum + item.height, 0) + Math.max(0, nodes.length - 1) * m.gap;
-    return { band, width, nodes, peers, height: chip + body + (peers.length ? m.gap + peersHeight(peers, width) : 0) };
+    // 列内是垂直堆叠（`.colstack{gap:var(--gap)}`）：分层标签、节点堆、对等链路条
+    // 每块之间都隔一个 gap——这就是浏览器真正的高度，不能少算（少算就是裁切）。
+    const chip = band.label ? lineCount(band.label, width - 10, FONT.band) * LINE.band + 8 : 0;
+    const blocks = [
+      chip,
+      nodes.reduce((sum, item) => sum + item.height, 0) + Math.max(0, nodes.length - 1) * m.gap,
+      peers.length ? peersHeight(peers, width) : 0,
+    ].filter((value) => value > 0);
+    const height = blocks.reduce((sum, value) => sum + value, 0) + Math.max(0, blocks.length - 1) * m.gap;
+    return { band, width, nodes, peers, height };
   });
 
   const channels: LrChannel[] = widths.map((channelWidth, position) => {
@@ -577,13 +607,31 @@ function planSequence(spec: DiagramSpec): SeqLayout {
   return { lanes, heads, headHeight, messages, height };
 }
 
+/**
+ * 页脚：结构图**默认什么都不印**。
+ *
+ * 「6 个节点 · 6 条关系」是开发视角的统计元信息，不是图的内容——图题已经说明这是什么图，
+ * 再印一行统计数字，读者（评审专家）会把它当成图的一部分。数据图那边同口径
+ * （见 `figure-chart-html.ts` 的 `CHART_FOOTER_SUMMARY`）。
+ *
+ * 页脚只给**读者需要知道的图内信息**留位置：目前只有一种——LR 放不下、已自动转 TB。
+ * 需要调试时把下面这个开关打开（默认关），生产输出保持空白。
+ */
+export const STRUCTURE_FOOTER_SUMMARY = false;
+
 function footerSummary(spec: DiagramSpec): string {
   return `${spec.nodes.length} 个节点 · ${spec.edges.length} 条关系`;
 }
 
-function footerHeight(notes: string[]): number {
-  const noteLines = notes.length ? lineCount(notes.join(' · '), FIGURE_HTML_WIDTH - 2, FONT.sub) : 0;
-  return FOOT_BOX + LINE.sub + (noteLines ? REL_GAP + noteLines * LINE.sub : 0);
+/** 页脚要印的行（调试开关 + 排版说明）；空数组 = 不印页脚。 */
+function footerLines(spec: DiagramSpec, notes: string[]): string[] {
+  return [...(STRUCTURE_FOOTER_SUMMARY ? [footerSummary(spec)] : []), ...notes];
+}
+
+function footerHeight(spec: DiagramSpec, notes: string[]): number {
+  const lines = footerLines(spec, notes);
+  if (!lines.length) return 0;
+  return FOOT_BOX + lineCount(lines.join(' · '), FIGURE_HTML_WIDTH - 2, FONT.sub) * LINE.sub;
 }
 
 function heightOf(spec: DiagramSpec, body: number, notes: string[]): number {
@@ -593,7 +641,7 @@ function heightOf(spec: DiagramSpec, body: number, notes: string[]): number {
     titleLines * LINE.title +
     HEAD_BOX +
     Math.ceil(body) +
-    footerHeight(notes) +
+    footerHeight(spec, notes) +
     PAD_BOTTOM
   );
 }
@@ -602,11 +650,16 @@ function styleVars(m: Metrics): string {
   return `--pad-y:${m.padY}px;--gap:${m.gap}px;--min-node-h:${m.minNodeH}px;--conn-min:${m.connMin}px`;
 }
 
-function boxHtml(node: GraphNode, weight: number, lr: boolean, solo: boolean): string {
+/**
+ * 一张卡片。`inner` = 这张卡片（同一行里最窄那张）的文字宽：标题能整行装下就
+ * 给它 `nowrap`（避免「主窗口 / 工 作台」这种为了凑行把词拆开），装不下就正常折行。
+ */
+function boxHtml(node: GraphNode, weight: number, lr: boolean, solo: boolean, inner: number): string {
   const items = itemsText(node);
   // 单节点行：宽度 = min(100%, 自然宽度)——内容自适应，不是固定 px 框。
   const flex = lr ? '0 0 auto' : solo ? `0 0 auto;width:min(100%,${naturalWidth(node)}px)` : `${weight} 1 0`;
-  return `<div class="box" style="flex:${flex}"><div class="t">${esc(node.label)}</div>${
+  const title = titleFits(node.label, inner) ? 't nowrap' : 't';
+  return `<div class="box" style="flex:${flex}"><div class="${title}">${esc(node.label)}</div>${
     items ? `<div class="s">${esc(items)}</div>` : ''
   }</div>`;
 }
@@ -621,7 +674,7 @@ function stackHtml(plans: Array<{ plan: BandPlan; connector: string | null }>, h
   return plans
     .map(({ plan, connector }) => {
       const rows = plan.rows
-        .map((row) => `<div class="row${row.nodes.length === 1 ? ' solo' : ''}">${row.nodes.map((node, i) => boxHtml(node, row.weights[i], false, row.nodes.length === 1)).join('')}</div>`)
+        .map((row) => `<div class="row${row.nodes.length === 1 ? ' solo' : ''}">${row.nodes.map((node, i) => boxHtml(node, row.weights[i], false, row.nodes.length === 1, row.inner)).join('')}</div>`)
         .join('');
       const band = `<div class="band">${hasChips ? chipHtml(plan.band.label) : ''}<div class="rows">${rows}${peersHtml(plan.peers)}</div></div>`;
       return band + (connector ?? '');
@@ -639,6 +692,7 @@ function peersHtml(routes: Route[]): string {
   return `<div class="peers">${rows.join('')}</div>`;
 }
 
+/** TB 层间通道：每条边一根竖箭头（各自 offset）+ 右侧一条标签列（每标签一个 lane）。 */
 /** TB 层间通道：每条边一根竖箭头（各自 offset）+ 右侧一条标签列（每标签一个 lane）。 */
 function tbChannelHtml(channel: TbChannel, hasChips: boolean): string {
   const buses = channel.lanes.length
@@ -678,16 +732,17 @@ function structureCss(): string {
 .body.seq{flex-direction:column}
 .stack{flex:1 1 0;min-width:0;display:flex;flex-direction:column}
 .band{display:flex;align-items:stretch;gap:${BAND_GAP}px;flex:0 0 auto}
-.chip,.chipcol{box-sizing:border-box;border-radius:8px;background:var(--stroke);color:#fff;font-size:${FONT.band}px;line-height:${LINE.band}px;font-weight:700;text-align:center;overflow-wrap:anywhere;white-space:normal}
+.chip,.chipcol{box-sizing:border-box;border-radius:8px;background:var(--stroke);color:#fff;font-size:${FONT.band}px;line-height:${LINE.band}px;font-weight:700;text-align:center;overflow-wrap:break-word;word-break:normal;white-space:normal}
 .chip{flex:0 0 ${CHIP_W}px;display:flex;align-items:center;justify-content:center;padding:2px}
 .chip.blank{background:transparent}
-.chipcol{padding:4px 3px;margin-bottom:8px}
+.chipcol{padding:4px 3px}
 .rows{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:var(--gap)}
 .row{display:flex;align-items:stretch;gap:var(--gap)}
 .row.solo{justify-content:center}
 .box{flex:1 1 0;min-width:0;max-width:100%;box-sizing:border-box;border:1.5px solid var(--stroke);background:var(--fill);border-radius:8px;padding:var(--pad-y) 9px;display:flex;flex-direction:column;justify-content:center;gap:3px;min-height:var(--min-node-h)}
-.box .t{font-size:${FONT.node}px;line-height:${LINE.node}px;font-weight:700;color:var(--ink);overflow-wrap:anywhere;white-space:normal}
-.box .s{font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);overflow-wrap:anywhere;white-space:normal}
+.box .t{font-size:${FONT.node}px;line-height:${LINE.node}px;font-weight:700;color:var(--ink);overflow-wrap:break-word;word-break:normal;white-space:normal}
+.box .t.nowrap{white-space:nowrap}
+.box .s{font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);overflow-wrap:break-word;word-break:normal;white-space:normal}
 .conn{position:relative;flex:1 1 auto;min-height:var(--conn-min);margin-left:${CHIP_W + BAND_GAP}px}
 .conn.wide{margin-left:0}
 .conn .bus{position:absolute;top:0;bottom:0;width:0}
@@ -695,34 +750,34 @@ function structureCss(): string {
 .conn .bus::after{content:"";position:absolute;left:-5.75px;bottom:0;border-left:5px solid transparent;border-right:5px solid transparent;border-top:7px solid var(--line)}
 .conn .bus.up::before{top:8px;bottom:0}
 .conn .bus.up::after{top:0;bottom:auto;border-top:0;border-bottom:7px solid var(--line)}
-.conn .cap{position:absolute;font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);overflow-wrap:anywhere;white-space:normal}
+.conn .cap{position:absolute;font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);overflow-wrap:break-word;word-break:normal;white-space:normal}
 .peers{display:flex;flex-direction:column;gap:4px}
 .peer{display:flex;align-items:stretch;gap:6px;min-width:0}
-.peer .pn{flex:0 1 auto;max-width:36%;box-sizing:border-box;display:flex;align-items:center;padding:0 5px;border:1px solid var(--rule);border-radius:4px;background:#fff;font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);overflow-wrap:anywhere;white-space:normal}
+.peer .pn{flex:0 1 auto;max-width:36%;box-sizing:border-box;display:flex;align-items:center;padding:0 5px;border:1px solid var(--rule);border-radius:4px;background:#fff;font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);overflow-wrap:break-word;word-break:normal;white-space:normal}
 .peer .pa{flex:1 1 auto;min-width:26px;display:flex;flex-direction:column;justify-content:center;gap:1px}
-.peer .pa .pt{font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);text-align:center;overflow-wrap:anywhere;white-space:normal}
+.peer .pa .pt{font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);text-align:center;overflow-wrap:break-word;word-break:normal;white-space:normal}
 .peer .pa .pl{position:relative;height:0;border-top:1.5px solid var(--line);margin:0 2px}
 .peer .pa .pl::after{content:"";position:absolute;right:0;top:-5.75px;border-top:5px solid transparent;border-bottom:5px solid transparent;border-left:7px solid var(--line)}
 .colstack{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:var(--gap)}
 .colstack .box{flex:0 0 auto}
 .connlr{flex:0 0 auto;display:flex;flex-direction:column;justify-content:space-evenly;gap:${LANE_GAP}px;padding:4px 0}
 .connlr .lane{display:flex;flex-direction:column;gap:2px;min-width:0}
-.connlr .cap{font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);text-align:center;overflow-wrap:anywhere;white-space:normal;padding:0 2px}
+.connlr .cap{font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);text-align:center;overflow-wrap:break-word;word-break:normal;white-space:normal;padding:0 2px}
 .connlr .ln{position:relative;height:0;border-top:1.5px solid var(--line);margin:0 ${LR_LINE_INSET}px}
 .connlr .ln::after{content:"";position:absolute;right:0;top:-5.75px;border-top:5px solid transparent;border-bottom:5px solid transparent;border-left:7px solid var(--line)}
 .connlr .ln.up::after{right:auto;left:0;border-left:0;border-right:7px solid var(--line)}
 .seqgrid{flex:1 1 auto;position:relative;display:grid;grid-template-columns:repeat(var(--lanes),minmax(0,1fr));row-gap:14px;padding-bottom:2px}
 .lifeline{position:absolute;top:0;bottom:0;width:1px;background:var(--lane);left:calc((var(--i) + 0.5) * 100% / var(--lanes))}
 .phead{position:relative;z-index:1;margin:0 6px;box-sizing:border-box;border:1.5px solid var(--stroke);background:var(--fill);border-radius:8px;padding:6px 8px;display:flex;flex-direction:column;justify-content:center;gap:3px;min-height:42px;text-align:center}
-.phead .t{font-size:${FONT.node}px;line-height:${LINE.node}px;font-weight:700;overflow-wrap:anywhere;white-space:normal}
-.phead .s{font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);overflow-wrap:anywhere;white-space:normal}
+.phead .t{font-size:${FONT.node}px;line-height:${LINE.node}px;font-weight:700;overflow-wrap:break-word;word-break:normal;white-space:normal}
+.phead .s{font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);overflow-wrap:break-word;word-break:normal;white-space:normal}
 .msg{position:relative;z-index:1;display:flex;flex-direction:column;justify-content:center;gap:2px;min-width:0}
-.msg .mlabel{align-self:center;max-width:100%;box-sizing:border-box;padding:0 4px;font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);text-align:center;overflow-wrap:anywhere;white-space:normal}
+.msg .mlabel{align-self:center;max-width:100%;box-sizing:border-box;padding:0 4px;font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);text-align:center;overflow-wrap:break-word;word-break:normal;white-space:normal}
 .msg .mline{position:relative;height:0;border-top:1.5px solid var(--line);margin:0 8px}
 .msg .mline::after{content:"";position:absolute;right:0;top:-5px;border-top:5px solid transparent;border-bottom:5px solid transparent;border-left:7px solid var(--line)}
 .msg[data-dir="rtl"] .mline::after{right:auto;left:0;border-left:0;border-right:7px solid var(--line)}
 .ftr{gap:${REL_GAP}px}
-.ftr .rel{overflow-wrap:anywhere;white-space:normal}
+.ftr .rel{overflow-wrap:break-word;word-break:normal;white-space:normal}
 `;
 }
 
@@ -750,9 +805,10 @@ function degradeNote(bands: Band[]): string {
 }
 
 function footerHtml(spec: DiagramSpec, notes: string[]): string {
-  const summary = footerSummary(spec);
-  const note = notes.length ? `<div class="rel">${esc(notes.join(' · '))}</div>` : '';
-  return `<div class="ftr"><div>${esc(summary)}</div>${note}</div>`;
+  const lines = footerLines(spec, notes);
+  // 没有要印的内容就整块不出页脚：不留空横线，也不占高度。
+  if (!lines.length) return '';
+  return `<div class="ftr"><div class="rel">${esc(lines.join(' · '))}</div></div>`;
 }
 
 function bodyHtmlFor(
@@ -798,7 +854,7 @@ function bodyHtmlFor(
     lr.columns.forEach((column, position) => {
       const chip = column.band.label ? `<div class="chipcol">${esc(column.band.label)}</div>` : '';
       const boxes = column.nodes
-        .map((item) => boxHtml(item.node, nodeWeight(item.node), true, false))
+        .map((item) => boxHtml(item.node, nodeWeight(item.node), true, false, column.width - CARD_INSET))
         .join('');
       parts.push(`<div class="colstack">${chip}${boxes}${peersHtml(column.peers)}</div>`);
       const channel = lr.channels[position];
