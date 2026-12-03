@@ -83,6 +83,11 @@ export interface DiagramSpec {
   donut?: boolean;
   smooth?: boolean;
   showValues?: boolean;
+  /**
+   * 纵轴范围。**缺省 min = 0**（柱/线都一样）：截断纵轴会让读者误判波动幅度，
+   * 所以必须由 spec 显式写 `axis: { min }`，且图上会印「纵轴自 X 起」。
+   */
+  axis?: { min?: number; max?: number };
   /** 柱/线的数值单位（如「台（套）」）；甘特图里表示时间轴粒度 week|month。 */
   unit?: string;
 }
@@ -171,6 +176,15 @@ function normalizeDataFigure(s: Partial<DiagramSpec>, type: DataFigureType): Dia
   const unit = s.unit === undefined || s.unit === null ? '' : String(s.unit).trim();
   if (unit) spec.unit = unit;
   if (s.showValues !== undefined) spec.showValues = s.showValues !== false;
+  // 纵轴范围只认显式写法（min/max 都必须是有限数），否则一律走缺省 0 起。
+  const axisMin = num(s.axis?.min);
+  const axisMax = num(s.axis?.max);
+  if (axisMin !== null || axisMax !== null) {
+    spec.axis = {
+      ...(axisMin !== null ? { min: axisMin } : {}),
+      ...(axisMax !== null ? { max: axisMax } : {}),
+    };
+  }
   if (type === 'chart-bar' || type === 'chart-line') {
     spec.categories = Array.isArray(s.categories) ? s.categories.map((c) => String(c ?? '')) : [];
     spec.series = seriesOf(s.series);

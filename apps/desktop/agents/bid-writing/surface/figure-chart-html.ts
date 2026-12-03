@@ -243,6 +243,8 @@ interface Scale {
   min: number;
   max: number;
   ticks: number[];
+  /** 显式截断时的纵轴起值（> 0），否则 null；非 null 就必须在图内标注。 */
+  truncated: number | null;
 }
 
 /** 1 / 2 / 2.5 / 5 × 10^k 的"整齐"刻度（投标图不要 0.37 这种刻度）。 */
@@ -255,23 +257,39 @@ function niceStep(range: number, target: number): number {
   return step * magnitude;
 }
 
-function scaleOf(values: number[], target = 4, zeroBaseline = true): Scale {
+/**
+ * 纵轴范围。
+ *
+ * **缺省 min = 0**（柱和线一样）：截断纵轴会放大视觉波动，可用率 99.5~99.99 从 0 起
+ * 才是诚实的读法。要截断必须 spec 显式写 `axis.min`，那种图会在图内印「纵轴自 X 起」。
+ */
+function scaleOf(values: number[], config?: { min?: number; max?: number }, target = 4): Scale {
   const finite = values.filter((value) => Number.isFinite(value));
   const rawMax = finite.length ? Math.max(...finite) : 0;
   const rawMin = finite.length ? Math.min(...finite) : 0;
-  const min = zeroBaseline ? Math.min(0, rawMin) : rawMin;
-  const max = Math.max(rawMax, min + 1, 1e-9);
+  const forcedMin = typeof config?.min === 'number' && Number.isFinite(config.min) ? config.min : null;
+  const forcedMax = typeof config?.max === 'number' && Number.isFinite(config.max) ? config.max : null;
+  const min = forcedMin !== null ? forcedMin : Math.min(0, rawMin);
+  // 全 0 / 所有值相同 → 跨度为 0：给 0..1 的正常区间，不然刻度会变成 1e-9 级、
+  // 标签全印 "0" 还跑到画布外面（极值样本踩过）。
+  const max = forcedMax !== null
+    ? forcedMax
+    : (rawMax - min < 1e-9 ? min + 1 : rawMax);
   const step = niceStep(max - min, target);
-  const low = Math.floor(min / step) * step;
-  const high = Math.ceil(max / step) * step;
+  // 显式给的 min/max 原样用（作者写 99.25 就是 99.25，不能偷偷改成 99.2）。
+  const low = forcedMin !== null ? min : Math.floor(min / step) * step;
+  const high = forcedMax !== null ? Math.max(max, low + step) : Math.ceil(max / step) * step;
+  // 刻度以 low 为锚点按步长递增：截断时第一个刻度就是作者写的那个数。
   const ticks: number[] = [];
-  // 用整数倍步长累加，避免 0.1+0.2 的浮点毛刺进刻度标签。
-  const first = Math.round(low / step);
-  const last = Math.round(high / step);
-  for (let k = first; k <= last; k += 1) ticks.push(Number((k * step).toFixed(10)));
-  const top = high === low ? low + step : high;
+  for (let k = 0; k < 64; k += 1) {
+    const tick = Number((low + k * step).toFixed(10));
+    if (tick > high + 1e-9) break;
+    ticks.push(tick);
+  }
+  if (ticks.length < 2) ticks.push(Number((low + step).toFixed(10)));
   // 顶部留白 12%：最高那根柱/那个点的数值标签必须写在自己上方，不留白就写不下。
-  return { min: low, max: top + (top - low) * 0.12, ticks };
+  const headroom = forcedMax !== null ? 0 : (high - low) * 0.12;
+  return { min: low, max: high + headroom, ticks, truncated: forcedMin !== null && low > 0 ? low : null };
 }
 
 interface AxisPlan {
@@ -290,8 +308,7 @@ interface AxisPlan {
   grid: string;
 }
 
-function axisOf(values: number[], left: number, top: number, height: number, zeroBaseline = true): AxisPlan {
-  const scale = scaleOf(values, 4, zeroBaseline);
+function axisOf(scale: Scale, left: number, top: number, height: number): AxisPlan {
   const gutter = Math.max(...scale.ticks.map((tick) => textWidth(formatValue(tick), FONT.sub))) + 10;
   const x = left + gutter;
   const width = Math.max(80, left + CHART_W - x - 4);
@@ -346,7 +363,13 @@ function barChart(spec: DiagramSpec): ChartFigure {
 
   const legend = legendOf(0, series.map((s) => s.name));
   const axisValues = stacked ? totals : values.flat().filter((value): value is number => typeof value === 'number');
-  const axis = axisOf(axisValues.length ? axisValues : [0], 0, legend.height, PLOT_H);
+  const scale = scaleOf(axisValues.length ? axisValues : [0], spec.axis);
+  // 截断（spec 显式给了 min）必须在图内说明，否则读者会以为波动有一整轴那么大。
+  const noteH = scale.truncated !== null ? LINE.sub + 2 : 0;
+  const axis = axisOf(scale, 0, legend.height + noteH, PLOT_H);
+  const note = scale.truncated !== null
+    ? text(2, legend.height + LINE.sub, `纵轴自 ${formatValue(scale.truncated)} 起`, { size: FONT.sub, fill: INK2 })
+    : '';
 
   const slotW = axis.width / n;
   const innerW = Math.max(6, slotW - 12);
@@ -354,7 +377,7 @@ function barChart(spec: DiagramSpec): ChartFigure {
   // 类目名：放过两行；两行还放不下就截断加省略号（不转 45°——投标图里竖排中文更难读）。
   const labelLines = Math.max(1, ...categories.map((name) => fitLines(name, innerW, FONT.sub, 2).length));
   const labelH = labelLines * LINE.sub + 8;
-  const height = legend.height + PLOT_H + labelH;
+  const height = legend.height + noteH + PLOT_H + labelH;
 
   const parts: string[] = [];
   parts.push(axis.grid);
@@ -417,7 +440,7 @@ function barChart(spec: DiagramSpec): ChartFigure {
   parts.push(`<line x1="${axis.x}" y1="${axis.bottom}" x2="${axis.x + axis.width}" y2="${axis.bottom}" stroke="${AXIS}" stroke-width="1.2"/>`);
 
   const summary = `${m} 个系列 · ${n} 个类目${stacked ? ' · 堆叠' : ''}`;
-  return figure(spec, height, defsOf(0, m) + legend.html + parts.join(''), summary);
+  return figure(spec, height, defsOf(0, m) + legend.html + note + parts.join(''), summary);
 }
 
 /** 一根柱：浅色底 + 描边 + 纹理（黑白可读的第二标识）。 */
@@ -440,8 +463,14 @@ function lineChart(spec: DiagramSpec): ChartFigure {
   const m = series.length;
   const legend = legendOf(0, series.map((s) => s.name));
   const all = series.flatMap((s) => s.values.filter((value): value is number => typeof value === 'number'));
-  // 折线不强行从 0 起：可用率 99.5~99.99 从 0 起画就是一条贴顶的直线（看图的人什么也读不出）。
-  const axis = axisOf(all.length ? all : [0], 0, legend.height, PLOT_H, false);
+  // 缺省 min=0：可用率 99.5~99.99 老老实实画成贴顶的一条线；要看细节就显式写 axis.min，
+  // 那时图里会印「纵轴自 99.25 起」——截断这件事必须读者看得见。
+  const scale = scaleOf(all.length ? all : [0], spec.axis);
+  const noteH = scale.truncated !== null ? LINE.sub + 2 : 0;
+  const axis = axisOf(scale, 0, legend.height + noteH, PLOT_H);
+  const note = scale.truncated !== null
+    ? text(2, legend.height + LINE.sub, `纵轴自 ${formatValue(scale.truncated)} 起`, { size: FONT.sub, fill: INK2 })
+    : '';
   const slotW = axis.width / n;
   const step = n > 1 ? axis.width / (n - 1) : 0;
   const xOf = (ci: number) => (n > 1 ? axis.x + ci * step : axis.x + axis.width / 2);
@@ -451,12 +480,19 @@ function lineChart(spec: DiagramSpec): ChartFigure {
 
   const labelLines = Math.max(1, ...categories.map((name) => fitLines(name, Math.max(30, slotW - 4), FONT.sub, 2).length));
   const labelH = labelLines * LINE.sub + 8;
-  const height = legend.height + PLOT_H + labelH;
+  const height = legend.height + noteH + PLOT_H + labelH;
 
   const parts: string[] = [];
   parts.push(axis.grid);
-  // 数值标签防重叠：同一个 x 附近已经放过标签就往上抬一层，两层都撞就省略。
-  const placed: Array<{ x: number; w: number; tier: number }> = [];
+  // 数值标签防重叠：先把 y 轴刻度的盒子占住，再逐点试「上方三层 → 下方一行」，
+  // 全撞就省略——宁可少写几个数，也不许两块字压在一起。
+  type Box = { l: number; r: number; t: number; b: number };
+  const boxes: Box[] = axis.scale.ticks.map((tick) => {
+    const ty = axis.y(tick);
+    const width = textWidth(formatValue(tick), FONT.sub);
+    return { l: axis.x - 6 - width, r: axis.x - 2, t: ty - 11, b: ty + 4 };
+  });
+  const hits = (box: Box) => boxes.some((other) => box.l < other.r && box.r > other.l && box.t < other.b && box.b > other.t);
   series.forEach((s, si) => {
     const points = categories.map((_, ci) => {
       const value = s.values[ci];
@@ -475,12 +511,17 @@ function lineChart(spec: DiagramSpec): ChartFigure {
       const label = formatValue(point.value);
       const w = textWidth(label, FONT.sub);
       if (w + 4 > slotW) return; // 类目太密：整张图就别写数值了（写上去必撞）
-      let tier = 0;
-      while (tier < 2 && placed.some((p) => p.x === point.x && p.tier === tier)) tier += 1;
-      if (tier >= 2) return;
-      placed.push({ x: point.x, w, tier });
-      const labelY = point.y - 7 - tier * LINE.sub;
-      parts.push(text(point.x, labelY, label, { size: FONT.sub, fill: INK, anchor: edgeAnchor(ci) }));
+      const anchor = edgeAnchor(ci);
+      const left = anchor === 'start' ? point.x : anchor === 'end' ? point.x - w : point.x - w / 2;
+      const candidates: Box[] = [0, 1, 2].map((tier) => {
+        const baseline = point.y - 7 - tier * (LINE.sub + 4);
+        return { l: left, r: left + w, t: baseline - 13, b: baseline + 3 };
+      });
+      candidates.push({ l: left, r: left + w, t: point.y + 9, b: point.y + 24 }); // 下方一行
+      const chosen = candidates.find((box) => box.t > axis.top + 1 && box.b < axis.bottom - 1 && !hits(box));
+      if (!chosen) return;
+      boxes.push(chosen);
+      parts.push(text(point.x, chosen.b - 3, label, { size: FONT.sub, fill: INK, anchor }));
     });
   });
   parts.push(`<line x1="${axis.x}" y1="${axis.bottom}" x2="${axis.x + axis.width}" y2="${axis.bottom}" stroke="${AXIS}" stroke-width="1.2"/>`);
@@ -493,7 +534,7 @@ function lineChart(spec: DiagramSpec): ChartFigure {
   });
 
   const summary = `${m} 个系列 · ${n} 个类目`;
-  return figure(spec, height, defsOf(0, m) + legend.html + parts.join(''), summary);
+  return figure(spec, height, defsOf(0, m) + legend.html + note + parts.join(''), summary);
 }
 
 /** 折线路径：默认直线；`smooth:true` 时才用 Catmull-Rom → 三次贝塞尔（确定性）。 */
@@ -538,69 +579,152 @@ function markerOf(x: number, y: number, index: number): string {
 
 /* ── 饼图 / 环图 ────────────────────────────────────────────────────────── */
 
+/** 占比低于这个值的扇区：不画扇区内标签，宁可并进「其他」，也不让标签互相踩。 */
+const PIE_SMALL_PERCENT = 8;
+
+interface PieSlice {
+  name: string;
+  value: number;
+  percent: number;
+  /** 合并进「其他」的明细（图例里逐条列出来）。 */
+  details: string[];
+  /** 纹理编号：合并项的纹理单独给，避免和真扇区撞。 */
+  pattern: number;
+}
+
+/**
+ * 扇区数据 → 可画扇区。
+ *
+ * 小扇区（< 8%）的百分比标签放不下（3° 的扇形里塞不下「3.6%」，引线又会穿过别的扇区），
+ * 所以规则是：先试**外置标签**（引导线不交叉、不压别扇区、不进图例区）；
+ * 试不成就把所有小扇区合成一个「其他 X%」，明细逐条列在图例里——
+ * 图上只留读得清的标签，信息一条不少。
+ */
+function pieSlicesOf(items: Array<{ name: string; value: number }>, total: number): PieSlice[] {
+  const slices: PieSlice[] = items.map((item, index) => ({
+    name: item.name,
+    value: item.value,
+    percent: (item.value / total) * 100,
+    details: [],
+    pattern: index,
+  }));
+  const small = slices.filter((slice) => slice.percent < PIE_SMALL_PERCENT);
+  if (!small.length) return slices;
+  if (outsideLabelsFit(slices)) return slices;
+  // 合并：小项并进「其他」，其余保持原顺序（确定性）。
+  const merged: PieSlice = {
+    name: '其他',
+    value: small.reduce((sum, slice) => sum + slice.value, 0),
+    percent: small.reduce((sum, slice) => sum + slice.percent, 0),
+    details: small.map((slice) => `${slice.name} ${formatValue(slice.value)}（${slice.percent.toFixed(1)}%）`),
+    pattern: 5,
+  };
+  const kept = slices.filter((slice) => slice.percent >= PIE_SMALL_PERCENT);
+  // 「其他」放在最后（读者习惯：大头在前、零碎在后）。
+  return [...kept, merged];
+}
+
+/**
+ * 小扇区能不能安全地放外置标签：标签盒必须留在「饼和图例之间」那条带子里，
+ * 且彼此不重叠（上下至少差一行）。任何一条不满足就退回合并。
+ */
+function outsideLabelsFit(slices: PieSlice[]): boolean {
+  const outer = 108;
+  const cx = CHART_PAD + outer - CHART_PAD / 2;
+  const legendX = cx + outer + 22;
+  const cy = 120; // 与 pieChart 的圆心同一口径（顶部 12 + 半径/图例高度的一半）
+  const boxes: Array<{ left: number; right: number; top: number; bottom: number }> = [];
+  for (const slice of slices) {
+    if (slice.percent >= PIE_SMALL_PERCENT) continue;
+    const mid = -90 + (slice.percent / 100) * 360; // 只看角度宽度，位置取保守中点
+    const rad = (mid * Math.PI) / 180;
+    const x = cx + Math.cos(rad) * (outer + 14);
+    const y = cy + Math.sin(rad) * (outer + 14);
+    const width = textWidth(`${slice.percent.toFixed(1)}%`, FONT.sub) + 4;
+    const left = Math.cos(rad) >= 0 ? x : x - width;
+    const box = { left, right: left + width, top: y - 13, bottom: y + 2 };
+    // 带子 = 画布左右边距 … 图例左边界；高度也必须在画布里。
+    if (box.left < 2 || box.right > legendX - 6 || box.top < 2 || box.bottom > cy + outer) return false;
+    if (boxes.some((other) => box.left < other.right && box.right > other.left && box.top < other.bottom && box.bottom > other.top)) {
+      return false;
+    }
+    boxes.push(box);
+  }
+  return true;
+}
+
 function pieChart(spec: DiagramSpec): ChartFigure {
-  const items = (spec.items ?? []).filter((item) => typeof item.value === 'number' && (item.value as number) > 0);
+  const items = (spec.items ?? [])
+    .filter((item) => typeof item.value === 'number' && (item.value as number) > 0)
+    .map((item) => ({ name: item.name, value: item.value as number }));
   if (!items.length) return emptyFigure('（没有饼图数据：spec 缺 items 或值全为 0）');
   const donut = spec.donut === true;
-  const total = items.reduce((sum, item) => sum + (item.value as number), 0);
+  const total = items.reduce((sum, item) => sum + item.value, 0);
+  const slices = pieSlicesOf(items, total);
   const outer = 108;
   const inner = donut ? 62 : 0;
   const diameter = outer * 2;
   const cx = CHART_PAD + outer - CHART_PAD / 2;
   const legendX = cx + outer + 22;
   const legendW = CHART_W - legendX;
-  const rows = items.length * LEGEND_H;
+  // 图例行数 = 扇区数 + 「其他」的明细行数。
+  const legendRows = slices.reduce((sum, slice) => sum + 1 + slice.details.length, 0);
+  const rows = legendRows * LEGEND_H;
   const bodyH = Math.max(diameter, rows) + 24;
   const cy = 12 + Math.max(diameter, rows) / 2;
 
   const parts: string[] = [];
   let angle = -90;
   const labels: string[] = [];
-  items.forEach((item, index) => {
-    const value = item.value as number;
-    const sweep = (value / total) * 360;
+  slices.forEach((slice) => {
+    const sweep = (slice.percent / 100) * 360;
     const end = angle + sweep;
-    const slice = arcPath(cx, cy, outers(outer, inner), angle, end);
-    parts.push(
-      `<path d="${slice}" fill="${fillOf(index)}" stroke="${strokeOf(index)}" stroke-width="1.2"/>${
-        index % 5 === 0 ? '' : `<path d="${slice}" fill="url(#pt-${index})"/>`
-      }`,
-    );
-    const percent = total > 0 ? (value / total) * 100 : 0;
-    const percentLabel = `${percent >= 10 || percent === 0 ? percent.toFixed(1) : percent.toFixed(1)}%`;
-    const mid = (angle + end) / 2;
+    const path = arcPath(cx, cy, outers(outer, inner), angle, end);
+    // 扇区用 EXPORT_PALETTE 的**实色**（与结构图的实色分组标签一致），
+    // 白色 1.5px 描边把相邻扇区分开；斜纹只在灰度下起作用，用白色低对比叠一层。
+    parts.push(`<path d="${path}" fill="${sliceColor(slice.pattern)}" stroke="${P.background}" stroke-width="1.5"/>`);
+    const hatch = pieHatch(slice.pattern);
+    if (hatch) parts.push(`<path d="${path}" fill="url(#${hatch})"/>`);
+    const mid = angle + sweep / 2;
     const rad = (mid * Math.PI) / 180;
-    if (sweep >= 18) {
-      // 扇区够大：百分比写在扇区里（离圆心 0.68R），不引辅助线。
-      const rx = cx + Math.cos(rad) * outer * 0.68;
-      const ry = cy + Math.sin(rad) * outer * 0.68;
-      labels.push(text(rx, ry + 4, percentLabel, { size: FONT.sub, fill: INK, anchor: 'middle', bold: true }));
+    if (slice.percent >= PIE_SMALL_PERCENT) {
+      // 够大的扇区：百分比写在扇区里（0.68R 处，深色底配白字）。
+      labels.push(text(cx + Math.cos(rad) * outer * 0.68, cy + Math.sin(rad) * outer * 0.68 + 4, `${slice.percent.toFixed(1)}%`, {
+        size: FONT.sub, fill: inkOn(sliceColor(slice.pattern)), anchor: 'middle', bold: true,
+      }));
     } else {
-      // 细扇区：百分比挪到外面，引一条短线（否则字挤在 3° 的扇形里读不出）。
-      const x1 = cx + Math.cos(rad) * (outer + 4);
-      const y1 = cy + Math.sin(rad) * (outer + 4);
-      const x2 = cx + Math.cos(rad) * (outer + 14);
-      const y2 = cy + Math.sin(rad) * (outer + 14);
+      // 走到这里只可能是「外置放得下」的那一种：引导线从扇区边缘拉出一小段。
+      const x1 = cx + Math.cos(rad) * (outer + 3);
+      const y1 = cy + Math.sin(rad) * (outer + 3);
+      const x2 = cx + Math.cos(rad) * (outer + 13);
+      const y2 = cy + Math.sin(rad) * (outer + 13);
+      const right = Math.cos(rad) >= 0;
       labels.push(`<line x1="${round(x1)}" y1="${round(y1)}" x2="${round(x2)}" y2="${round(y2)}" stroke="${AXIS}" stroke-width="1"/>`);
-      labels.push(text(x2 + (Math.cos(rad) >= 0 ? 2 : -2), y2 + 4, percentLabel, {
-        size: FONT.sub, fill: INK2, anchor: Math.cos(rad) >= 0 ? 'start' : 'end',
+      labels.push(text(x2 + (right ? 3 : -3), y2 + 4, `${slice.percent.toFixed(1)}%`, {
+        size: FONT.sub, fill: INK2, anchor: right ? 'start' : 'end',
       }));
     }
     angle = end;
   });
 
-  // 图例（右侧）：名称 + 原值 + 百分比（三个都写，黑白打印也不丢信息）。
+  // 图例（右侧）：名称 + 原值 + 百分比；「其他」下面逐条列明细。
   const legend: string[] = [];
-  items.forEach((item, index) => {
-    const value = item.value as number;
-    const y = 12 + index * LEGEND_H;
-    const percent = total > 0 ? ((value / total) * 100).toFixed(1) : '0.0';
-    const label = fitOneLine(item.name, legendW - 74, FONT.sub);
-    legend.push(swatch(legendX, y + 2, index, `pt-${index}`));
-    legend.push(text(legendX + 20, y + 11, label, { size: FONT.sub, fill: INK2 }));
-    legend.push(text(CHART_W - 4, y + 11, `${formatValue(value)}（${percent}%）`, {
+  let row = 0;
+  slices.forEach((slice) => {
+    const y = 12 + row * LEGEND_H;
+    legend.push(pieSwatch(legendX, y + 2, slice.pattern));
+    legend.push(text(legendX + 20, y + 11, fitOneLine(slice.name, legendW - 74, FONT.sub), { size: FONT.sub, fill: INK2 }));
+    legend.push(text(CHART_W - 4, y + 11, `${formatValue(slice.value)}（${slice.percent.toFixed(1)}%）`, {
       size: FONT.sub, fill: INK2, anchor: 'end',
     }));
+    row += 1;
+    slice.details.forEach((detail) => {
+      const detailY = 12 + row * LEGEND_H;
+      legend.push(text(legendX + 20, detailY + 10, `· ${fitOneLine(detail, legendW - 26, FONT.sub)}`, {
+        size: FONT.sub, fill: INK2,
+      }));
+      row += 1;
+    });
   });
 
   if (donut) {
@@ -610,8 +734,72 @@ function pieChart(spec: DiagramSpec): ChartFigure {
   }
 
   const summary = `${items.length} 项 · 合计 ${formatValue(total)}`;
-  const svgParts = [defsOf(0, items.length), ...parts, ...labels, ...legend].join('');
+  const defs = pieDefs(slices.map((slice) => slice.pattern));
+  const svgParts = [defs, ...parts, ...labels, ...legend].join('');
   return figure(spec, bodyH, svgParts, summary);
+}
+
+/** 扇区实色：前 5 个直接用 EXPORT_PALETTE.series；「其他」用中性灰。 */
+function sliceColor(pattern: number): string {
+  return pattern >= 5 ? P.neutral.line : strokeOf(pattern);
+}
+
+/** WCAG 相对亮度（sRGB → 线性）：用来在实色扇区上选字色。 */
+function relativeLuma(hex: string): number {
+  const value = Number.parseInt(hex.replace('#', ''), 16);
+  const channel = (raw: number) => {
+    const c = raw / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const r = channel((value >> 16) & 0xff);
+  const g = channel((value >> 8) & 0xff);
+  const b = channel(value & 0xff);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** 实色底上选字色：白字/墨字谁的对比度高就用谁（#94A3B8 上白字只有 2.5:1，要换黑）。 */
+function inkOn(fill: string): string {
+  const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  const base = relativeLuma(fill);
+  return contrast(base, relativeLuma(P.text)) >= contrast(base, 1) ? P.text : P.background;
+}
+
+/** 扇区斜纹 id（0 = 实色无纹）。 */
+function pieHatch(pattern: number): string | null {
+  return pattern === 0 ? null : `ph-${pattern}`;
+}
+
+/**
+ * 斜纹定义：白色低密度线条，**只叠在实色上面**。
+ *
+ * 为什么还要它：EXPORT_PALETTE 的蓝/绿/橙在灰度下的亮度只差 4~11 级
+ * （95.7 / 100.4 / 88.6），纯色扇区转黑白后几乎一样深。斜纹把亮度拉开一档，
+ * 间距按扇区序号递减（12→9→7px），既是纹理也是第二标识。
+ */
+function pieDefs(patterns: number[]): string {
+  const ids = [...new Set(patterns)].filter((pattern) => pattern !== 0);
+  if (!ids.length) return '';
+  const color = P.background;
+  const defs = ids.map((pattern) => {
+    const id = `ph-${pattern}`;
+    const spacing = [0, 12, 9, 7, 9, 10][pattern % 6] || 9;
+    if (pattern % 6 === 4) {
+      return `<pattern id="${id}" width="${spacing}" height="${spacing}" patternUnits="userSpaceOnUse"><circle cx="${spacing / 2}" cy="${spacing / 2}" r="1.4" fill="${color}" opacity="0.75"/></pattern>`;
+    }
+    const second = pattern % 6 === 2
+      ? `<line x1="0" y1="0" x2="${spacing}" y2="0" stroke="${color}" stroke-width="1" opacity="0.75"/>`
+      : '';
+    return `<pattern id="${id}" width="${spacing}" height="${spacing}" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="${spacing}" stroke="${color}" stroke-width="1" opacity="0.75"/>${second}</pattern>`;
+  });
+  return `<defs>${defs.join('')}</defs>`;
+}
+
+/** 图例色块：实色 + 同款斜纹（与扇区一致，黑白打印也对得上）。 */
+function pieSwatch(x: number, y: number, pattern: number): string {
+  const hatch = pieHatch(pattern);
+  return `<rect x="${x}" y="${y}" width="14" height="10" rx="2" fill="${sliceColor(pattern)}" stroke="${P.neutral.line}" stroke-width="0.8"/>${
+    hatch ? `<rect x="${x}" y="${y}" width="14" height="10" rx="2" fill="url(#${hatch})"/>` : ''
+  }`;
 }
 
 /** 环半径（饼图 inner=0 时退回圆心）。 */
@@ -960,11 +1148,20 @@ const CHART_CSS = `
 .ftr .fsum{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 `;
 
-/** 页脚：左边概览，右边数据来源（宋体 11.5px 灰，右下角）。 */
+/**
+ * 页脚：**只印数据来源**（宋体 11.5px 灰，右下角）。
+ *
+ * 左边那句「3 个系列 · 6 个类目」是开发视角的统计元信息，不是图的内容——
+ * 正文的图题已经说明了这是什么图，图里再印一行统计数字会让评标专家以为是数据。
+ * 需要调试时把 `CHART_FOOTER_SUMMARY` 打开（默认关），生产输出保持空白。
+ */
+export const CHART_FOOTER_SUMMARY = false;
+
 function footerOf(spec: DiagramSpec, summary: string): string {
   const source = String(spec.source ?? '').trim();
   const label = source ? `数据来源：${source}` : '数据来源：未注明';
-  return `<div class="ftr"><div class="frow"><div class="fsum">${esc(summary)}</div><div class="fsrc">${esc(label)}</div></div></div>`;
+  const left = CHART_FOOTER_SUMMARY ? `<div class="fsum">${esc(summary)}</div>` : '';
+  return `<div class="ftr"><div class="frow">${left}<div class="fsrc">${esc(label)}</div></div></div>`;
 }
 
 /**

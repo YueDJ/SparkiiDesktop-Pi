@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { EXPORT_PALETTE, isDataFigure, normalizeSpec, toDrawioXml } from '../agents/bid-writing/surface/figure-converter.js';
 import { FIGURE_HTML_MAX_HEIGHT, FIGURE_HTML_WIDTH, figureWarnings, htmlRenderTarget, toHtml } from '../agents/bid-writing/surface/figure-html.js';
-import { chartFigure, formatValue, ganttRows, parseGanttDuration, parseGanttStart } from '../agents/bid-writing/surface/figure-chart-html.js';
+import { chartFigure, CHART_FOOTER_SUMMARY, formatValue, ganttRows, parseGanttDuration, parseGanttStart } from '../agents/bid-writing/surface/figure-chart-html.js';
 import { FIGURE_BODY_WIDTH_PX } from '../shared/figure-print.js';
 
 const BAR = {
@@ -211,7 +211,9 @@ describe('数据图：只画 spec 给的数', () => {
   it('饼图的百分比按原值算，且合计 100%', () => {
     const html = toHtml(spec(PIE)).html;
     const percents = [...html.matchAll(/>([\d.]+)%</g)].map((m) => Number(m[1]));
-    expect(percents).toHaveLength(6);
+    // 3.6% 与 6.0% 两个小扇区并进了「其他 9.7%」（见下面「小扇区」那条）。
+    expect(percents).toHaveLength(5);
+    expect(percents.every((value) => value >= 8)).toBe(true);
     expect(percents.reduce((sum, value) => sum + value, 0)).toBeCloseTo(100, 0);
     // 环比饼图多一条「合计」并在内环写总量
     const donut = toHtml(spec({ ...PIE, donut: true })).html;
@@ -240,8 +242,10 @@ describe('数据图：黑白可读的第二标识', () => {
     expect(line).toMatch(/<rect[^>]*stroke=/);     // 系列 2：方点
 
     const pie = toHtml(spec(PIE)).html;
-    expect(pie).toContain('url(#pt-1)');
-    expect(pie.match(/%/g)!.length).toBeGreaterThanOrEqual(6);
+    // 饼图的第二标识是「实色 + 白色低密度斜纹」：纹理由 pieDefs 生成（ph-*），不是柱图那套 pt-*。
+    expect(pie).toContain('<pattern id="ph-');
+    expect(pie).toContain('url(#ph-');
+    expect(pie.match(/%/g)!.length).toBeGreaterThanOrEqual(5);
   });
 
   it('图例里每个系列都有名字（中文图例）', () => {
@@ -289,6 +293,81 @@ describe('数据图：来源体检（导出 warnings 的来源）', () => {
     // 数据图前端到 compileDocx 侧的 warnings 通道，不改 docx 编译器
     const compile = readFileSync(join(__dirname, '..', 'electron', 'main', 'security', 'docx-compile-service.ts'), 'utf8');
     expect(compile).not.toContain('chart-bar');
+  });
+});
+
+describe('数据图：图上不印统计元信息（P2a 复核反馈 1）', () => {
+  it('页脚只留数据来源，不印「N 个系列 · N 个类目」这类给开发看的数字', () => {
+    for (const [name, input] of ALL) {
+      const html = toHtml(spec(input)).html;
+      const footer = /<div class="ftr">([\s\S]*?)<\/div><\/div><\/div>/.exec(html)?.[1] ?? '';
+      expect(footer, name).not.toMatch(/个系列|个类目|个任务|个分组|个指标|项 · 合计/);
+      expect(footer, name).toContain('数据来源：');
+    }
+    // 说明开关默认关；打开时才印（只用于调试，不进生产输出）。
+    expect(CHART_FOOTER_SUMMARY).toBe(false);
+  });
+});
+
+describe('数据图：饼图小扇区不打架（P2a 复核反馈 2）', () => {
+  const html = () => toHtml(spec(PIE)).html;
+
+  it('占比 < 8% 的扇区不画扇区内标签，并入「其他」并在图例列明细', () => {
+    const out = html();
+    expect(out).toContain('<text x="');
+    expect(out).toContain('9.7%'); // 3.6% + 6.0% 合并后的标签
+    expect(out).not.toMatch(/>3\.6%</); // 小扇区不再单独贴标签
+    expect(out).not.toMatch(/>6\.0%</);
+    // 「其他」在图例里列出明细（名称 + 原值 + 百分比）
+    expect(out).toContain('· 培训与文档 180（3.6%）');
+    expect(out).toContain('· 三年质保 300（6.0%）');
+  });
+
+  it('扇区用 EXPORT_PALETTE 实色（与结构图实色标签同一套），不是淡色填充', () => {
+    const out = html();
+    const fills = [...out.matchAll(/<path d="M[^"]*" fill="(#[0-9A-F]{6})"/g)].map((m) => m[1]);
+    expect(fills.length).toBeGreaterThanOrEqual(5);
+    for (const fill of fills) {
+      expect(EXPORT_PALETTE.series as readonly string[]).toContain(fill);
+    }
+    // 灰度靠白色低密度斜纹拉亮度差（蓝/绿/橙的灰度亮度只差 4~11 级）。
+    expect(out).toMatch(/<pattern id="ph-\d+"[^>]*>[^<]*<line[^>]*stroke="#FFFFFF"/);
+  });
+
+  it('大扇区（>= 8%）的百分比仍然写在扇区里', () => {
+    const out = html();
+    for (const percent of ['37.5%', '25.0%', '17.3%', '10.5%']) expect(out).toContain(`>${percent}</text>`);
+  });
+});
+
+describe('数据图：纵轴默认 0 起，截断必须显式且图内标注（反馈 4）', () => {
+  it('折线缺省纵轴 min=0（不偷偷截断）', () => {
+    const out = toHtml(spec(LINE)).html;
+    expect(out).toMatch(/>0<\/text>/);
+    expect(out).not.toContain('纵轴自');
+  });
+
+  it('显式 axis.min 才截断，并在图内印「纵轴自 X 起」', () => {
+    const out = toHtml(spec({ ...LINE, axis: { min: 99.25 } })).html;
+    expect(out).toContain('纵轴自 99.25 起');
+    expect(out).toMatch(/>99\.25<\/text>/); // 第一个刻度就是作者写的那个数
+    expect(out).not.toMatch(/>0<\/text>/);
+  });
+
+  it('柱状图同规则：缺省 0 起，显式 axis.min 才截断并标注', () => {
+    expect(toHtml(spec(BAR)).html).not.toContain('纵轴自');
+    const truncated = toHtml(spec({ ...BAR, axis: { min: 10 } })).html;
+    expect(truncated).toContain('纵轴自 10 起');
+  });
+
+  it('极值：全 0 的图不会被算出 1e-9 级刻度（刻度标签不跑出画布）', () => {
+    const out = toHtml(spec({
+      type: 'chart-bar', title: '全 0', source: 's', categories: ['甲', '乙'],
+      series: [{ name: 'A', values: [0, 0] }],
+    })).html;
+    // 0..1 的正常区间：刻度里不会有重复的 0，也不会出现 0.00 这种
+    expect([...out.matchAll(/text-anchor="end" fill="#475569">([^<]+)</g)].map((m) => m[1]))
+      .toEqual(['0', '0.25', '0.5', '0.75', '1']);
   });
 });
 
