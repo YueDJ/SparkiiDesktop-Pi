@@ -148,6 +148,19 @@ export function titleLines(title: string, width: number): number {
   return lineCount(title, width - 90, FONT.title);
 }
 
+/**
+ * 图内标题**默认不印**：标书里的「图 8-1 总体技术架构」由题注承担，图内再印一遍就是重复
+ * （P0-item 106）。要单独导图去 PPT 用时才把 `spec.showInnerTitle` 设成 `true`。
+ */
+export function showsInnerTitle(spec: { showInnerTitle?: boolean }): boolean {
+  return spec.showInnerTitle === true;
+}
+
+/** 标题区高度（含下边距与分隔线）：不印标题时是 **0**，不把标题区留成空白。 */
+export function headerHeight(title: string, width: number, showTitle = false): number {
+  return showTitle ? titleLines(title, width) * LINE.title + HEAD_BOX : 0;
+}
+
 /** 调色板：`style.palette` 不认时退回 blue（与结构图同口径）。 */
 export function paletteOf(spec: DiagramSpec): { fill: string; stroke: string; text: string } {
   const canvas = EXPORT_PALETTE.canvas as Record<string, { fill: string; stroke: string; text: string }>;
@@ -192,18 +205,24 @@ export interface ShellOptions {
   /** 各模板自己的布局类样式。 */
   extraCss?: string;
   width: number;
+  /** 图内标题（含右上角类型/单位标签）要不要印；**默认不印**（题注已承担标题）。 */
+  showTitle?: boolean;
 }
 
 /**
  * 完整 HTML 文档：`<head>` 里是共用底样式 + 模板自己的布局样式，
  * `body` 里是标题区 / 主体 / 页脚三段（宽度固定，高度由调用方算好写成 px）。
+ *
+ * `showTitle` 缺省 = **不印图内标题**（题注在图下，图里再印一遍就是重）。
  */
 export function figureShell(opts: ShellOptions): string {
   const css = baseCss(opts.spec, opts.width) + (opts.extraCss ?? '');
-  const title = `<div class="hd"><div class="ttl">${esc(opts.spec.title)}</div><div class="kind">${esc(opts.kind)}</div></div>`;
+  const head = opts.showTitle === true
+    ? `<div class="hd"><div class="ttl">${esc(opts.spec.title)}</div><div class="kind">${esc(opts.kind)}</div></div>`
+    : '';
   const classes = ['fig', opts.figClass].filter(Boolean).join(' ');
   const style = [`height:${opts.height}px`, opts.styleVars ?? ''].filter(Boolean).join(';');
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${esc(opts.spec.title)}</title><style>${css}</style></head><body><div class="${classes}" style="${style}">${title}${opts.body}${opts.footer}</div><script>window.__figureReady=(async()=>{if(document.fonts)await document.fonts.ready;await new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r)))})();window.__figureReady.then(()=>{window.__figureReadyState=true},(e)=>{window.__figureError=String(e)});</script></body></html>`;
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${esc(opts.spec.title)}</title><style>${css}</style></head><body><div class="${classes}" style="${style}">${head}${opts.body}${opts.footer}</div><script>window.__figureReady=(async()=>{if(document.fonts)await document.fonts.ready;await new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r)))})();window.__figureReady.then(()=>{window.__figureReadyState=true},(e)=>{window.__figureError=String(e)});</script></body></html>`;
 }
 
 /**
@@ -212,12 +231,13 @@ export function figureShell(opts: ShellOptions): string {
  * 数据图**必须**用它算高度：`chartFigure().height` 只是主体（SVG）的高度，
  * 忘了加标题区/页脚会让 `.fig` 的内容比它自己的高度高出一截——出图时被裁掉，
  * 而 PNG 尺寸看起来还是"对的"（这是最容易漏的一种错，样本图里 footer 会被切）。
+ *
+ * `showTitle` 缺省 = 不印图内标题，标题区高度算 **0**（不留空白）。
  */
-export function frameHeight(title: string, width: number, footerLines = 1): number {
+export function frameHeight(title: string, width: number, footerLines = 1, showTitle = false): number {
   return (
     PAD_TOP +
-    titleLines(title, width) * LINE.title +
-    HEAD_BOX +
+    headerHeight(title, width, showTitle) +
     Math.max(1, Math.ceil(footerLines)) * LINE.sub +
     FOOT_BOX +
     PAD_BOTTOM

@@ -165,6 +165,8 @@ export function renderPlaceholderHtml(name: string, hint: string = DEFAULT_PENDI
     figClass: 'ph',
     extraCss: placeholderCss(),
     width: PLACEHOLDER_WIDTH,
+    // 占位图不是成品图：标题区就是「素材名」，必须印（不跟正文图一起默认关）。
+    showTitle: true,
   });
   return { html, width: PLACEHOLDER_WIDTH, height: PLACEHOLDER_HEIGHT };
 }

@@ -90,6 +90,14 @@ export interface DiagramSpec {
   axis?: { min?: number; max?: number };
   /** 柱/线的数值单位（如「台（套）」）；甘特图里表示时间轴粒度 week|month。 */
   unit?: string;
+  /**
+   * 图内标题（左上角标题 + 右上角类型/单位标签）要不要印。
+   *
+   * **默认关**：标书里的标题由图题承担（图下「图 8-1 总体技术架构」），
+   * 图内再印一遍就是重复（P0-item 106）。只有当这张图要**单独拿去 PPT/报告**
+   * 用、脱离正文题注也要看得懂时，才在 spec 里写 `"showInnerTitle": true`。
+   */
+  showInnerTitle?: boolean;
 }
 
 /**
@@ -155,6 +163,7 @@ function normalizeDataFigure(s: Partial<DiagramSpec>, type: DataFigureType): Dia
   const unit = s.unit === undefined || s.unit === null ? '' : String(s.unit).trim();
   if (unit) spec.unit = unit;
   if (s.showValues !== undefined) spec.showValues = s.showValues !== false;
+  if (s.showInnerTitle === true) spec.showInnerTitle = true;
   // 纵轴范围只认显式写法（min/max 都必须是有限数），否则一律走缺省 0 起。
   const axisMin = num(s.axis?.min);
   const axisMax = num(s.axis?.max);
@@ -230,6 +239,7 @@ export function normalizeSpec(input: unknown): DiagramSpec | null {
     nodes,
     edges,
     style: { palette, language: s.style?.language ?? 'zh-CN' },
+    ...(s.showInnerTitle === true ? { showInnerTitle: true } : {}),
   };
 }
 

@@ -33,7 +33,7 @@
  */
 import { isDataFigure, type DiagramSpec, type GraphEdge, type GraphNode } from './figure-converter.js';
 import { FIGURE_BODY_WIDTH_PX, figurePrintScale } from '../../../shared/figure-print.js';
-import { FOOT_BOX, FONT, HEAD_BOX, LINE, PAD_BOTTOM, PAD_TOP, esc, figureShell, frameHeight, lineCount, textWidth } from '../../../shared/figures/figure-frame.js';
+import { FOOT_BOX, FONT, LINE, PAD_BOTTOM, PAD_TOP, esc, figureShell, frameHeight, headerHeight, lineCount, showsInnerTitle, textWidth } from '../../../shared/figures/figure-frame.js';
 import { chartFigure, dataKindOf } from './figure-chart-html.js';
 
 /** 文字量算与折行是两套模板共用的（见 `figure-frame.ts`）；historically 从这里导出，保留。 */
@@ -640,11 +640,9 @@ function footerHeight(spec: DiagramSpec, notes: string[]): number {
 }
 
 function heightOf(spec: DiagramSpec, body: number, notes: string[]): number {
-  const titleLines = lineCount(spec.title, FIGURE_HTML_WIDTH - 90, FONT.title);
   return (
     PAD_TOP +
-    titleLines * LINE.title +
-    HEAD_BOX +
+    headerHeight(spec.title, FIGURE_HTML_WIDTH, showsInnerTitle(spec)) +
     Math.ceil(body) +
     footerHeight(spec, notes) +
     PAD_BOTTOM
@@ -798,6 +796,7 @@ function htmlDocument(spec: DiagramSpec, height: number, body: string, footer: s
     styleVars: styleVars(m),
     extraCss: structureCss(),
     width: FIGURE_HTML_WIDTH,
+    showTitle: showsInnerTitle(spec),
   });
 }
 
@@ -897,7 +896,7 @@ export function toHtml(spec: DiagramSpec): HtmlFigure {
     // 主体高度 + 共用框（标题区/页脚）：少算这一步会让 .fig 内容溢出、footer 被裁。
     const height = Math.min(
       FIGURE_HTML_MAX_HEIGHT,
-      Math.max(120, Math.ceil(frameHeight(spec.title, FIGURE_HTML_WIDTH) + chart.height)),
+      Math.max(120, Math.ceil(frameHeight(spec.title, FIGURE_HTML_WIDTH, 1, showsInnerTitle(spec)) + chart.height)),
     );
     const html = figureShell({
       spec,
@@ -908,6 +907,7 @@ export function toHtml(spec: DiagramSpec): HtmlFigure {
       figClass: 'chart',
       extraCss: chart.css,
       width: FIGURE_HTML_WIDTH,
+      showTitle: showsInnerTitle(spec),
     });
     return { html, width: FIGURE_HTML_WIDTH, height };
   }

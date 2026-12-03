@@ -135,14 +135,18 @@ describe('数据图：类型注册与出图', () => {
   });
 
   it('标题区与页脚沿用同一套：标题 14/700、单位在右上、来源在右下小字', () => {
-    const html = toHtml(spec(BAR)).html;
+    // 图内标题默认不印（P0-item 106：题注已承担标题），打开开关オ看标题区。
+    const off = toHtml(spec(BAR)).html;
+    expect(off).not.toContain('class="hd"');
+    expect(off).not.toContain('单位：台（套）');
+    const html = toHtml(spec({ ...BAR, showInnerTitle: true })).html;
     expect(html).toContain('font-size:14px');
     expect(html).toContain('font-size:11.5px');
     expect(html).toContain('font-family:"Microsoft YaHei"');
     expect(html).toContain('单位：台（套）');
     expect(html).toContain('class="hd"');
     expect(html).toContain('class="kind"');
-    // 来源必须是右下角的小字：宋体 11.5px + 指定灰
+    // 来源必须是右下角的小字：宋体 11.5px + 指定灰（与标题开关无关）
     expect(html).toContain('class="fsrc"');
     expect(html).toContain('font-family:"SimSun","宋体"');
     expect(html).toContain(EXPORT_PALETTE.source);
