@@ -34,6 +34,9 @@ export interface DocxPageMargins {
 /** 图/表编号形式：`1-1`（章-序）、`1.1`（章.序）、`图1`（连续编号）。 */
 export type FigureNumbering = '1-1' | '1.1' | '图1';
 
+/** 题注相对图/表的位置（默认图题在图下、表题在表上）。 */
+export type CaptionPlacement = 'above' | 'below';
+
 /**
  * 题注段落的段前/段后间距，单位 twip（1pt = 20 twip）。
  *
@@ -81,6 +84,10 @@ export interface DocxFormatProfile {
   headerSizeHalfPt: number;
   footerSizeHalfPt: number;
   figureNumbering: FigureNumbering;
+  /** 图题/表题相对图/表的位置（招标文件规定「表题在表上方」这类条款时改这里）。 */
+  captionPlacement: { figure: CaptionPlacement; table: CaptionPlacement };
+  /** 页脚页码：`countCover` = 封面是否计入「第 X 页」；false = 正文从第 1 页起。 */
+  pageNumbering: { shown: boolean; countCover: boolean };
   /** 页眉文字；缺省 = 项目名（导出时的文档标题）。 */
   headerText?: string;
 }
@@ -108,6 +115,8 @@ export const DEFAULT_BID_PROFILE: DocxFormatProfile = {
   headerSizeHalfPt: 18,
   footerSizeHalfPt: 18,
   figureNumbering: '1-1',
+  captionPlacement: { figure: 'below', table: 'above' },
+  pageNumbering: { shown: true, countCover: true },
 };
 
 export type ResolvedDocxProfile = DocxFormatProfile & {
@@ -203,13 +212,14 @@ function headingFontOf(text: string): string | undefined {
   return fontNameOf(text);
 }
 
-/** 1.5 倍 / 1.25 倍 / 单倍 / 固定 22 磅。 */
+/** 1.5 倍 / 1.25 倍 / 单倍 / 固定 22 磅 / 行距 28 磅（不带「固定」也是固定值）。 */
 function lineSpacingOf(text: string): { line: number; lineRule: 'auto' | 'exact' } | undefined {
   if (!/(?:行距|行间距)/.test(text)) return undefined;
   const multiple = /(\d+(?:\.\d+)?)\s*倍/.exec(text);
   if (multiple) return { line: Math.round(Number(multiple[1]) * 240), lineRule: 'auto' };
   if (/单倍/.test(text)) return { line: 240, lineRule: 'auto' };
-  const fixed = /固定值?\s*(\d+(?:\.\d+)?)\s*(?:磅|pt)/i.exec(text);
+  // 「固定值 22 磅」与「行距 28 磅」同义：都是固定行高（exact）。
+  const fixed = /(?:固定值?\s*)?(\d+(?:\.\d+)?)\s*(?:磅|pt)/i.exec(text);
   if (fixed) return { line: Math.round(Number(fixed[1]) * 20), lineRule: 'exact' };
   return undefined;
 }
@@ -267,6 +277,57 @@ function figureNumberingOf(text: string): FigureNumbering | undefined {
 }
 
 /**
+ * 题注位置：`表题在表格上方` / `图题置于图下方`。返回 undefined = 这条没规定位置。
+ *
+ * 只在同一句里出现「图题/表题」时才看方位词：`表格下方的正文` 这种别的句子不许改题注。
+ */
+function captionPlacementOf(
+  text: string,
+): { figure?: CaptionPlacement; table?: CaptionPlacement } | undefined {
+  const out: { figure?: CaptionPlacement; table?: CaptionPlacement } = {};
+  const side = (segment: string): CaptionPlacement | undefined => {
+    // 先判「下方/之下」（含「下」字的地方更多），再判上方；同句两边都写 = 没规定。
+    const below = /(?:下方|之下|下面|下边|在下)/.test(segment);
+    const above = /(?:上方|之上|上面|上边|在上)/.test(segment);
+    if (below === above) return undefined;
+    return below ? 'below' : 'above';
+  };
+  const table = /表\s*题[^。；;]{0,12}?(?:[在置放于]{1,2}\s*)?(?:表格?|表)?\s*(下方|之下|下面|下边|在上|上方|之上|上面|上边|在下)/.exec(text);
+  if (table) {
+    const placement = side(table[1]);
+    if (placement) out.table = placement;
+  }
+  const figure = /图\s*题[^。；;]{0,12}?(?:[在置放于]{1,2}\s*)?(?:图)?\s*(下方|之下|下面|下边|在上|上方|之上|上面|上边|在下)/.exec(text);
+  if (figure) {
+    const placement = side(figure[1]);
+    if (placement) out.figure = placement;
+  }
+  return out.figure || out.table ? out : undefined;
+}
+
+/**
+ * 页码：`封面不计数` / `正文从第 1 页开始` → 封面不计；`封面计入页码` → 封面计入。
+ * 返回 undefined = 这条没规定页码。
+ */
+function pageNumberingOf(text: string): { shown: boolean; countCover: boolean } | undefined {
+  if (!/(?:页码|页脚编号|第\s*\d+\s*页)/.test(text)) return undefined;
+  if (/封面[^。；;]{0,10}(?:不|勿|免)(?:计入|计|计页|编|标|显示|编号|计算)/.test(text)) {
+    return { shown: true, countCover: false };
+  }
+  if (/(?:正文|第\s*1\s*页)[^。；;]{0,12}(?:开始|起)(?:编|标)?(?:页码|页|号)?/.test(text)) {
+    return { shown: true, countCover: false };
+  }
+  if (/封面[^。；;]{0,10}(?:计入|计算|开始|起|编号)/.test(text)) {
+    return { shown: true, countCover: true };
+  }
+  // 「全文不编页码」：封面的判断在上面，这里剩下的才是真的不要页码。
+  if (/(?:不|无|免)[^。；;]{0,4}(?:编|标|设|显示|加)?[^。；;]{0,4}(?:页码|页脚)/.test(text)) {
+    return { shown: false, countCover: true };
+  }
+  return undefined;
+}
+
+/**
  * 页眉文字：返回 undefined = 识别为「用项目名」（导出时的文档标题）；null = 没识别。
  */
 function headerTextOf(text: string): string | undefined | null {
@@ -292,6 +353,8 @@ export function resolveProfile(requirements: unknown): ResolvedDocxProfile {
     margins: { ...DEFAULT_BID_PROFILE.margins },
     headingSizesHalfPt: { ...DEFAULT_BID_PROFILE.headingSizesHalfPt },
     captionGap: { ...DEFAULT_BID_PROFILE.captionGap },
+    captionPlacement: { ...DEFAULT_BID_PROFILE.captionPlacement },
+    pageNumbering: { ...DEFAULT_BID_PROFILE.pageNumbering },
   };
   const unresolved: string[] = [];
   for (const requirement of formatRequirements(requirements)) {
@@ -335,6 +398,17 @@ export function resolveProfile(requirements: unknown): ResolvedDocxProfile {
       profile.figureNumbering = numbering;
       matched++;
     }
+    const placement = captionPlacementOf(text);
+    if (placement) {
+      if (placement.figure) profile.captionPlacement.figure = placement.figure;
+      if (placement.table) profile.captionPlacement.table = placement.table;
+      matched++;
+    }
+    const pageNumbering = pageNumberingOf(text);
+    if (pageNumbering) {
+      profile.pageNumbering = pageNumbering;
+      matched++;
+    }
     const headerText = headerTextOf(text);
     if (headerText !== null) {
       if (headerText !== undefined) profile.headerText = headerText;
@@ -344,4 +418,20 @@ export function resolveProfile(requirements: unknown): ResolvedDocxProfile {
     if (matched === 0) unresolved.push(text);
   }
   return { ...profile, unresolved };
+}
+
+/**
+ * 版心宽（twip）= 页宽 − 左边距 − 右边距 − 装订线。
+ *
+ * 默认值算出来必须等于 `shared/docx-metrics.ts` 的 `BODY_WIDTH_TWIP`（11906 − 1797 −
+ * 1440 = 8669）：表格框线与图宽都从这条式子取，改了页边距而表宽不动就是「表压右页边距」。
+ */
+export function bodyWidthTwipOf(profile: DocxFormatProfile): number {
+  const { left, right, gutter } = profile.margins;
+  return Math.max(1, Math.round(profile.page.width - left - right - gutter));
+}
+
+/** 在 profile 里识别出来的格式条目正文（含识别不了的：它们也算「招标要求」）。 */
+export function formatRequirementTexts(requirements: unknown): string[] {
+  return formatRequirements(requirements).map((requirement) => requirement.text);
 }
