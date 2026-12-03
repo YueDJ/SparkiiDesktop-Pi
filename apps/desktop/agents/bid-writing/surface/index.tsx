@@ -46,8 +46,8 @@ import {
   type FigureBatchResult,
 } from './figure-batch.js';
 import { figureSourceWarnings } from './figure-source-warnings.js';
-import { isPendingMaterialWarning } from './pending-figures.js';
-import { isPendingFigureFile } from './figure-placeholder.js';
+import { isPendingMaterialWarning } from '../../../shared/figures/pending-figures.js';
+import { isPendingFigureFile } from '../../../shared/figures/figure-placeholder.js';
 import WysiwygEditor, { type ReadonlyChapter, type WysiwygScrollTarget } from './wysiwyg.js';
 import VersionPanel from './version-panel.js';
 import RequirementsPanel from './requirements-panel.js';

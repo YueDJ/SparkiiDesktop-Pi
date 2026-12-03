@@ -28,7 +28,7 @@ import {
 } from './project-list.js';
 import type { RequirementSummary } from './requirement-coverage.js';
 import ExportFormatNote from './export-format-note.js';
-import { isPendingMaterialWarning } from './pending-figures.js';
+import { isPendingMaterialWarning } from '../../../shared/figures/pending-figures.js';
 import type { ProjectFile } from './project-store.js';
 import type { CompileFormatSummary } from '../../../shared/docx-format-summary.js';
 

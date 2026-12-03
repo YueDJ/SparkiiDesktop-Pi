@@ -1,13 +1,19 @@
 /**
  * 图表模板的**共用框**（标题区 / 单位标签 / 页脚 / 字号刻度 / 文字量算）。
  *
+ * 位置：`shared/figures/`（与 `shared/figure-print.ts`、`shared/docx-metrics.ts` 同一层）。
+ * 主进程的导出链路与智能体层的模板都要用它，所以它不能待在智能体层，
+ * 否则 main 进程就得 import agents（见 `test/arch-no-agents-import.test.ts`）。
+ *
  * 为什么单拉一个文件：结构图（`figure-html.ts`）与数据图（`figure-chart-html.ts`）
  * 必须是"同一套视觉规范"——字号刻度、圆角、边框、调色板只能有一处定义。
  * 如果两份模板各写一份字号和颜色，下次改打印规格时一定会drift（而且没人会去看）。
  *
  * 这里只放**两个渲染物共用**的东西：不写任何结构图/数据图专属的布局。
  */
-import { EXPORT_PALETTE, type DiagramSpec } from './figure-converter.js';
+import { EXPORT_PALETTE } from './figure-palette.js';
+/** 只用到 `title` 与 `style.palette`；`import type` 编译后没有运行时依赖。 */
+import type { DiagramSpec } from '../../agents/bid-writing/surface/figure-converter.js';
 
 /** 字号刻度来自 `packages/theme`（font.size-*），导出物固定浅色，不跟 UI 主题。 */
 export const FONT = { title: 14, kind: 11.5, node: 13, sub: 11.5, band: 12 } as const;

@@ -20,7 +20,7 @@
  */
 import { EXPORT_PALETTE, type DiagramSpec, type FigureType, isDataFigure } from './figure-converter.js';
 import { FIGURE_BODY_WIDTH_PX } from '../../../shared/figure-print.js';
-import { FONT, LINE, esc, lineCount, textWidth, tokensOf } from './figure-frame.js';
+import { FONT, LINE, esc, lineCount, textWidth, tokensOf } from '../../../shared/figures/figure-frame.js';
 
 /** 图体内边距：左右各 16px（与标题区的视觉留白对齐）。 */
 const CHART_PAD = 16;

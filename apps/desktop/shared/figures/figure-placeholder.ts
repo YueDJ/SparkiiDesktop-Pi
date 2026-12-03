@@ -11,13 +11,18 @@
  * 视觉上必须一眼看出**这不是成品图**（白底 + 灰虚线框 + 浅灰底 + 三行字），
  * 外框/字号/配色复用 `figure-frame.ts`（同一套标题区与页脚，不另起一套规范）。
  *
+ * 位置：`shared/figures/`——它服务的是**主进程的导出链路**（`electron/main/ipc.ts`），
+ * 不是某个智能体的 UI。
+ *
  * 语法（`ref` 以 `pending:` 开头即占位；`?` 后面是给人工看的建议规格）：
  *   ![营业执照（副本）](pending:营业执照（副本）)
  *   ![营业执照（副本）](pending:营业执照（副本）?建议：A4 彩色扫描 300dpi)
  */
-import { EXPORT_PALETTE, type DiagramSpec } from './figure-converter.js';
-import { FIGURE_BODY_WIDTH_PX } from '../../../shared/figure-print.js';
+import { EXPORT_PALETTE } from './figure-palette.js';
+import { FIGURE_BODY_WIDTH_PX } from '../figure-print.js';
 import { esc, figureShell } from './figure-frame.js';
+/** 占位图只需要 `type` / `title` / `style.palette` / `layout`；type-only，无运行时依赖。 */
+import type { DiagramSpec } from '../../agents/bid-writing/surface/figure-converter.js';
 
 /** `ref` 前缀：`figures/xx.png` 是成品图，`pending:xx` 是待插入素材。 */
 export const PENDING_PREFIX = 'pending:';

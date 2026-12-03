@@ -21,7 +21,7 @@ import {
   pendingFigureFile,
   pendingFigureRef,
   renderPlaceholderHtml,
-} from '../agents/bid-writing/surface/figure-placeholder.js';
+} from '../shared/figures/figure-placeholder.js';
 import {
   collectPendingMaterials,
   isPendingMaterialWarning,
@@ -29,7 +29,7 @@ import {
   preparePendingFigures,
   rewritePendingRefs,
   type PendingFigureIo,
-} from '../agents/bid-writing/surface/pending-figures.js';
+} from '../shared/figures/pending-figures.js';
 import { compileDocx } from '../electron/main/security/docx-compile-service.js';
 
 // 1x1 transparent PNG

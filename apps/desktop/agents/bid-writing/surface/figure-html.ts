@@ -33,7 +33,7 @@
  */
 import { isDataFigure, type DiagramSpec, type GraphEdge, type GraphNode } from './figure-converter.js';
 import { FIGURE_BODY_WIDTH_PX, figurePrintScale } from '../../../shared/figure-print.js';
-import { FOOT_BOX, FONT, HEAD_BOX, LINE, PAD_BOTTOM, PAD_TOP, esc, figureShell, frameHeight, lineCount, textWidth } from './figure-frame.js';
+import { FOOT_BOX, FONT, HEAD_BOX, LINE, PAD_BOTTOM, PAD_TOP, esc, figureShell, frameHeight, lineCount, textWidth } from '../../../shared/figures/figure-frame.js';
 import { chartFigure, dataKindOf } from './figure-chart-html.js';
 
 /** 文字量算与折行是两套模板共用的（见 `figure-frame.ts`）；historically 从这里导出，保留。 */

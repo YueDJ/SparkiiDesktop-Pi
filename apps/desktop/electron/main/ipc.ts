@@ -96,8 +96,8 @@ import { createRenderDiagramService } from './security/render-diagram-service.js
 import { createElectronSvgRenderer } from './security/electron-svg-renderer.js';
 import { compileDocx } from './security/docx-compile-service.js';
 import { resolveCompileProfile } from './security/docx-compile-profile.js';
-import { renderPlaceholderHtml } from '../../agents/bid-writing/surface/figure-placeholder.js';
-import { preparePendingFigures, type PendingChapter } from '../../agents/bid-writing/surface/pending-figures.js';
+import { renderPlaceholderHtml } from '../../shared/figures/figure-placeholder.js';
+import { preparePendingFigures, type PendingChapter } from '../../shared/figures/pending-figures.js';
 import { figurePrintScale } from '../../shared/figure-print.js';
 import { createRuntimeActionRouter } from './security/runtime-action-router.js';
 import { authorizeDocumentReadPaths } from './security/document-access.js';
