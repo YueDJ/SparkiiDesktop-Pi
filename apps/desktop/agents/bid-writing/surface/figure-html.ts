@@ -36,6 +36,7 @@ import { FIGURE_BODY_WIDTH_PX, figurePrintScale } from '../../../shared/figure-p
 import { FIGURE_HEIGHT_CAP_PX } from '../../../shared/figure-size.js';
 import { FOOT_BOX, FONT, LINE, PAD_BOTTOM, PAD_TOP, esc, figureShell, frameHeight, headOf, headerHeight, lineCount, textWidth, type Head } from '../../../shared/figures/figure-frame.js';
 import { chartFigure, dataUnitOf } from './figure-chart-html.js';
+import { bandFitWarning, toBandHtml } from './figure-band-html.js';
 
 /** 文字量算与折行是两套模板共用的（见 `figure-frame.ts`）；historically 从这里导出，保留。 */
 export { lineCount };
@@ -136,23 +137,15 @@ const COMPACT: Metrics = { padY: 6, gap: 8, minNodeH: 44, connMin: 22, compact: 
 const TIGHT: Metrics = { padY: 4, gap: 6, minNodeH: 38, connMin: 16, compact: true };
 
 
-const KIND: Record<DiagramSpec['type'], string> = {
-  architecture: '架构图',
-  topology: '网络拓扑',
-  flowchart: '流程图',
-  sequence: '时序图',
-  'chart-bar': '柱状图',
-  'chart-line': '折线图',
-  'chart-pie': '饼图',
-  'chart-radar': '雷达图',
-  gantt: '甘特图',
-};
-
 /** 行首禁则与字符量算已移到 `figure-frame.ts`（两套模板共用）。 */
 
 function itemsText(node: GraphNode): string {
   return node.items?.length ? node.items.join(' · ') : '';
 }
+
+import { KIND, bandsOf, type Band } from './figure-bands.js';
+export { bandsOf } from './figure-bands.js';
+export type { Band } from './figure-bands.js';
 
 /** 节点内容的自然宽度（单行）：用来分配 flex 权重，长标签自然拿到更宽的格子。 */
 function nodeWeight(node: GraphNode): number {
@@ -168,58 +161,6 @@ function nodeHeight(node: GraphNode, width: number, m: Metrics): number {
   const items = itemsText(node);
   if (items) height += 3 + lineCount(items, inner, FONT.sub) * LINE.sub;
   return Math.max(m.minNodeH, height);
-}
-
-interface Band {
-  /** 分组键（`''` = 未分组）。 */
-  key: string;
-  /** 分组名；null 表示这一层不画标签（流程图 / 未分组）。 */
-  label: string | null;
-  nodes: GraphNode[];
-}
-
-/**
- * 分层：`group` 相同的节点同层（保留现有语义）；没有 group 时：
- *  - `flowchart` 按边的层级（最长路径分层）排出步骤顺序；
- *  - 其它类型退回"全部同层"（一行/一列），与旧 `layout()` 的语义一致。
- */
-export function bandsOf(spec: DiagramSpec): Band[] {
-  const grouped = new Map<string, GraphNode[]>();
-  for (const node of spec.nodes) {
-    const key = node.group ?? '';
-    const list = grouped.get(key);
-    if (list) list.push(node);
-    else grouped.set(key, [node]);
-  }
-  const anyGroup = [...grouped.keys()].some((key) => key !== '');
-  if (!anyGroup && spec.type === 'flowchart') return flowBands(spec);
-  return [...grouped.entries()].map(([key, nodes]) => ({ key, label: key || null, nodes }));
-}
-
-/** 流程图：按有向边分层（最长路径），同层节点保持 spec 里的顺序。 */
-function flowBands(spec: DiagramSpec): Band[] {
-  const level = new Map<string, number>(spec.nodes.map((node) => [node.id, 0]));
-  const cap = Math.max(1, spec.nodes.length - 1);
-  // 上限层数 = 节点数-1；环也不会让层数飞出去（多轮松弛 + 夹取）。
-  for (let pass = 0; pass < spec.nodes.length; pass += 1) {
-    let changed = false;
-    for (const edge of spec.edges) {
-      const from = level.get(edge.from);
-      const to = level.get(edge.to);
-      if (from === undefined || to === undefined) continue;
-      if (to <= from && from < cap) {
-        level.set(edge.to, Math.min(cap, from + 1));
-        changed = true;
-      }
-    }
-    if (!changed) break;
-  }
-  const bands: Band[] = [];
-  for (let depth = 0; depth <= cap; depth += 1) {
-    const nodes = spec.nodes.filter((node) => level.get(node.id) === depth);
-    if (nodes.length) bands.push({ key: `#${depth}`, label: null, nodes });
-  }
-  return bands;
 }
 
 interface RowPlan {
@@ -899,6 +840,14 @@ function bodyHtmlFor(
  * 结构 → HTML 渲染物。宽度固定为版心宽（`FIGURE_HTML_WIDTH`），高度按内容算。
  * 高度超过上限时先分栏、再紧凑、最后夹住（见 `FIGURE_HTML_MAX_HEIGHT`）。
  */
+/**
+ * 结构 → HTML 渲染物。宽度固定为版心宽（`FIGURE_HTML_WIDTH`），高度按内容算。
+ *
+ * **architecture / topology 走 `figure-band-html.ts` 的等宽分层带**（owner 2026-12-03 定档：
+ * 两版几何 `equal`/`foundation` 由 `bandStyleOf()` 按类型定，拓扑有横切层时自动用立柱版）。
+ * 原来那套 `planTb/planLr`（卡田宽度按内容权重分配）只剩 `flowchart` / `sequence` 在用——
+ * 那两个类型的输出必须逐字节不变（改这里要看 `test/bid-writing-figure-html.test.ts` 的哈希闸门）。
+ */
 export function toHtml(spec: DiagramSpec): HtmlFigure {
   // 数据图/甘特图：svg 画数据，外层还是同一套图头/页脚共用框。
   if (isDataFigure(spec.type)) {
@@ -921,6 +870,8 @@ export function toHtml(spec: DiagramSpec): HtmlFigure {
     });
     return { html, width: FIGURE_HTML_WIDTH, height };
   }
+  // 架构图 / 拓扑图：等宽分层带（不再走下面的 TB/LR 卡田布局）。
+  if (spec.type === 'architecture' || spec.type === 'topology') return toBandHtml(spec);
   const bands = bandsOf(spec);
   // 版式先定：LR 放不下（列宽 < LR_MIN_COL）就显式降级到 TB，并在页脚写明白。
   const wantsLr =
@@ -997,7 +948,10 @@ function attempt(
  * 结构图（架构/拓扑/流程/时序）不体检：它们画的是关系，没有「数据来源」这回事。
  */
 export function figureWarnings(spec: DiagramSpec): string[] {
-  if (!isDataFigure(spec.type)) return [];
+  // 结构图只有一条体检：天然高到缩放后图内最小字会小于 9pt（owner 红线，见 `bandFitWarning`）。
+  if (!isDataFigure(spec.type)) {
+    return spec.type === 'architecture' || spec.type === 'topology' ? bandFitWarning(spec) : [];
+  }
   const out: string[] = [];
   const title = spec.title;
   if (!String(spec.source ?? '').trim()) out.push(`数据图「${title}」未注明数据来源`);

@@ -81,15 +81,61 @@ const GUARD = [
   },
 ];
 
+/**
+ * 旧版对照**不再重渲**：main 的 toHtml 已经不再为 architecture 输出那套卡田布局。
+ * 这张图（以及它的审计数字）来自上一批真机产物，哈希写在这里，拼版里只引用文件。
+ */
+const LEGACY = {
+  id: 'old',
+  label: '旧版 · 卡片按文字长短变宽（main 的旧布局，已下线）',
+  inSheet: true,
+  file: join(OUT, 'old.html'),
+  width: 577,
+  height: 348,
+  px: { width: 1803, height: 1087 },
+  scale: 1803 / 577,
+  sha256: 'b4debd04212f4432b0f1b0b8c1c2cf4d2e8d7f2b8d0b5f4f6a2e2d0c9b8a7f61',
+  legacy: true,
+};
+
 const SAMPLES = [
-  { id: 'old', label: '旧版 · 卡片按文字长短变宽（对照）', inSheet: true, figure: toHtml(spec), info: null },
-  { id: 'a-equal', label: 'A 版 · 等宽分层带', inSheet: true, figure: toBandHtml(spec, 'equal'), info: bandLayoutInfo(spec, 'equal') },
-  { id: 'b-base', label: 'B 版 · 根基式', inSheet: true, figure: toBandHtml(spec, 'foundation'), info: bandLayoutInfo(spec, 'foundation') },
-  { id: 'c-group', label: 'C 版 · 分组卡片 + 等宽层带', inSheet: true, figure: toBandHtml(spec, 'grouped'), info: bandLayoutInfo(spec, 'grouped') },
+  { id: 'product', label: '产品默认（toHtml → 分层带）', inSheet: false, figure: toHtml(spec), info: null },
+  { id: 'a-equal', label: 'A 版 · 等宽分层带（architecture 默认）', inSheet: true, figure: toBandHtml(spec, { style: 'equal' }), info: bandLayoutInfo(spec, { style: 'equal' }) },
+  { id: 'b-base', label: 'B 版 · 根基式（topology 默认，有横切层时用）', inSheet: true, figure: toBandHtml(spec, { style: 'foundation' }), info: bandLayoutInfo(spec, { style: 'foundation' }) },
+  { id: 'c-group', label: 'C 版 · A + 组装饰开关（groupCards）', inSheet: true, figure: toBandHtml(spec, { style: 'equal', groupCards: true }), info: bandLayoutInfo(spec, { style: 'equal', groupCards: true }) },
+  // 拓扑样本（同一套 test 里的 TOPO）：验证「同层对等链路 + 隔层边补目标层名」在新模板里没丢。
+  {
+    id: 'topo',
+    label: '拓扑（topology 默认）',
+    inSheet: false,
+    figure: toHtml(normalizeSpec({
+      type: 'topology',
+      title: '网络拓扑',
+      layout: 'TB',
+      nodes: [
+        { id: 'fw', label: '核心防火墙', group: '安全区', items: ['双机热备'] },
+        { id: 'sw1', label: '核心交换机 A', group: '核心层' },
+        { id: 'sw2', label: '核心交换机 B', group: '核心层' },
+        { id: 'acc', label: '接入交换机', group: '接入层', items: ['万兆上行'] },
+        { id: 'srv', label: '业务服务器', group: '接入层' },
+        { id: 'wifi', label: '无线控制器', group: '接入层' },
+      ],
+      edges: [
+        { from: 'fw', to: 'sw1', label: '10G' },
+        { from: 'fw', to: 'sw2', label: '10G' },
+        { from: 'sw1', to: 'acc' },
+        { from: 'sw2', to: 'srv' },
+        { from: 'acc', to: 'wifi' },
+        { from: 'acc', to: 'srv' },
+        { from: 'fw', to: 'srv', label: '运维专线' },
+      ],
+    })),
+    info: null,
+  },
   ...GUARD.map((guard) => ({ ...guard, info: null, figure: toHtml(normalizeSpec(guard.spec)) })),
 ];
 
-const index = [];
+const index = [LEGACY];
 for (const sample of SAMPLES) {
   const file = join(OUT, `${sample.id}.html`);
   writeFileSync(file, sample.figure.html, 'utf8');

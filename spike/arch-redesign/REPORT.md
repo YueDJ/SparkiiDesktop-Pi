@@ -1,6 +1,9 @@
 # 架构图重做 — 等宽分层带（调研 + 三版真图对比）
 
-分支 `YueDJ/arch-redesign`（base `main` @ `2bcce74`）。只新增一个模板模块
+分支 `YueDJ/arch-redesign`（base `main`，定档前的设计批基于 `2bcce74`/`7f107c7`）。
+
+> **owner 已定档**：A（等宽分层带）为 architecture 默认；topology 默认 B（有横切层时立柱，没有就退回 A）；
+> C 不再做独立风格，改成 A 的 `groupCards` 装饰开关（默认关）。实现见 §10。只新增一个模板模块
 `apps/desktop/agents/bid-writing/surface/figure-band-html.ts`，
 `figure-html.ts` / `figure-frame.ts` / `figure-palette.ts` 一行未动（见 §6 闸门）。
 
@@ -166,10 +169,68 @@ Electron 渲染器一致：1803/577。）
 
 ## 9. 没做的 / 留下的坑
 
-- **没接产品默认**：`toHtml()` 仍走旧的 TB/LR，`toBandHtml()` 只是新增可选模板（等 owner 定档）；
+- **没接产品默认**：本批之前 `toHtml()` 仍走旧的 TB/LR（**§10 已接**）；
 - **没跑 typecheck、也没加 vitest 用例**：这个 worktree 没装 `node_modules`（没有 `tsc`/vitest），
   两样都验证不了，所以不交未经检验的断言；实现批次请先跑 `pnpm typecheck` 与新增用例
   （建议锁：层内格子等宽、总高 ≤ 375、HTML 两次生成同哈希、图内无 `.hd/.ftr`）；
 - **隔层的边不画**：本 spec 没有这种边，旧模板也是这个取舍（HTML 流布局没有端口坐标）；
 - **C 在这份 spec 上与 A 差别小**（每层只有一个节点，见 §3）；
 - **B 的格子比版心少 5px**：那是框的内边距 + 边框，框本身铺到 577。
+
+## 10. 实现批（owner 定档 A 之后）
+
+### 10.1 定档与接产品
+
+| 项 | 改法 | 文件 |
+|---|---|---|
+| architecture 默认 | `toBandHtml()` 的 `equal`（满宽层带 + 左端色块 + 层内 N 等分） | `surface/figure-band-html.ts` |
+| topology 默认 | `bandStyleOf()` → `foundation`；**没有与边无关的层就内部退回 `equal`**（类名跟着几何走，`banded equal`） | 同上 |
+| C 收成装饰 | 不再是 `BandStyle`，改成 `toBandHtml(spec, { groupCards: true })`：同节点的相邻格子加浅底卡片 + 组名，默认关 | 同上 |
+| 分派 | `toHtml()` 顶部：`architecture`/`topology` → `toBandHtml()`；`flowchart`/`sequence` 走原路径 | `surface/figure-html.ts` |
+| 分层口径 | `bandsOf()`/`flowBands()`/`KIND` 拆到新文件，两个模板共用（顺带解开 `figure-html ↔ figure-band-html` 的循环） | `surface/figure-bands.ts`（新） |
+| 9pt 红线 | `bandFitWarning()` + `figureWarnings()`：天然高超过 `375/0.75 = 500px` 时点名"缩放后图内最小字会小于 9pt" | 同上 / `figure-html.ts` |
+| 老 TB/LR | `planTb/planLr` 保留，但**只服务 `flowchart`/`sequence`**；删掉会改到共用 CSS 的字节（= 破坏 flowchart 逐字节不变），所以留着并注明 | `figure-html.ts` |
+
+边的三条规则（不丢信息，与旧 TB 同口径）：相邻层 → 层间竖箭头；**隔层** → 落在靠下那个边界上、标签补目标层名；**同层** → 层内对等链路条（两端写名字）。
+
+### 10.2 测试（`test/bid-writing-figure-html.test.ts`，新增 7 条）
+
+同层格子宽高差（每层只有一种高度，整数 px）、层带宽度 = 577（`bandCellWidth` 的 N 等分算术 + `repeat(N,minmax(0,1fr))`）、
+图内每个 `font-size` ≥ 12px（9pt）、层数为 1 不退化、`groupCards` 开关（关 = 无 `.grp/.gl`，开 = 5 张卡 + 4 条组名）、
+拓扑横切层 → 立柱（`frame pillar` ×2）、`flowchart`/`sequence` **逐字节哈希闸门**。
+
+- `pnpm --dir apps/desktop run typecheck`：`tsconfig.json` + `tsconfig.electron.json` 双工程通过。
+- 套件：figure-html 35、figure-charts + figure 47、figure-batch 45、visual-batch3 + placeholder 19、docx-figure-fit + category-labels 22 —— 全绿。
+- **两处本来就在 main 上红**（与本批无关，已用 `git stash` 在未改动的 main 上复现）：
+  `bid-writing-polish-styles` 的"不得出现原始色值"（`styles.css` 里 `var(--bw-risk, #b42318)` 的兜底色），
+  `figure-inner-title` 的"数据图图头差 37px"（图表主体把图头高度吸收了）。都没动。
+
+### 10.3 真机复验（`spike/arch-redesign/e2e/20261203-1809/`）
+
+路径：复制协和项目 → 重渲 5 张图 → 导 docx → **WPS 12** 导 PDF → pdfjs 逐页出图。
+
+| 步骤 | 结果 |
+|---|---|
+| 复制 | `project/`（原目录只读未动） |
+| 重渲 | `fig-arch 577×370 → 1803×1156`；fig-devices/energy-devices 750、fig-energy-flow 1122、fig-gantt 1153（与上一批同尺寸，说明另外三类没被波及） |
+| 导出 | `after.docx` 1,117,400 字节，3 章 / 7951 字 / 7 张图，254ms |
+| PDF | `after.pdf` 1,461,524 字节；**页数 14**（与上一批一致） |
+| 图 8-1 | 正文页 **p03**（p02 是图目录里的条目）；题注抽出来的原文是 `图8-1总体技术架构` |
+| 图区 | p03 上按品牌蓝找到图区包围盒 `885×563 @ (170,685)`（144dpi）≈ 版心 577 逻辑 px，未越页 |
+| 逐字节 | docx 的 `word/media` 里那张图 sha256 = **6d7ec1397c769805**，与 §4 审计过的 A 版 PNG **完全相同** —— 页面上放的就是本次重渲的图，不是旧位图 |
+
+截图（绝对路径）：
+
+- `C:\Users\YDJ\orca\workspaces\SparkiiDesktop-Pi\anthias\spike\arch-redesign\e2e\20261203-1809\pages\page-03.png`（整页）
+- `C:\Users\YDJ\orca\workspaces\SparkiiDesktop-Pi\anthias\spike\arch-redesign\e2e\20261203-1809\page-03-figure.png`（只裁图区）
+
+踩到的一个坑（记下来省下一次）：WPS COM 第一次在**深路径**下报"文档打开失败"（三次重试都失败），
+把同一份 docx 复制到 `%TEMP%\wpsprobe\` 再导就成功——不是 docx 的问题，是 WPS 那次的开档抖动。
+
+### 10.4 这一版已知的边界
+
+- **层数很多时不再分栏**：A 每层约 55–70px，10 层以上天然高就超过 500px，缩放后图内最小字会掉到 9pt 以下；
+  现在不夹平、也不偷偷分栏，由 `bandFitWarning()` 在导出体检里点名（30 层链路的用例锁了这条行为）。
+  真要撑 10+ 层，需要另开一版"分栏/折叠"设计，不在本批。
+- `topology` 的立柱只在"有 1–2 个与边无关的层"时成立（超过两根退回 A）；
+- 隔层的边只画在靠下的边界上（标签带目标层名），不画贯穿箭头——HTML 流布局没有端口坐标。

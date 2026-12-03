@@ -1,34 +1,35 @@
 /**
- * 分层架构图（`architecture` / `topology`）的**等宽分层带**模板 —— 设计稿，三版可选（spike）。
+ * 分层架构图（`architecture` / `topology`）的**等宽分层带**模板。
  *
  * 为什么另起一个模块：`figure-html.ts` 的 TB/LR 把节点宽度按内容权重分配（`nodeWeight` →
  * `flex-grow`），所以"一层只有一个节点"时卡片宽度跟着文字长短走，一排浮动的盒子——不像
  * 分层架构图。owner 的口径是"宽度由层级结构决定、文字在格子里折行"，那是另一套几何
- * （满宽层带 + 层内 N 等分）。改在旧模板里会顺手动到流程图/时序图的既有输出，
- * 所以这里只**新增**：`figure-html.ts` 一行不改，`flowchart`/`sequence` 逐字节不变。
+ * （满宽层带 + 层内 N 等分）。
  *
- * 三版（`BandStyle`）：
- *  - `equal`（A 等宽分层带）：每层一条满宽横带，左端层名色块，层内组件 N 等分，
- *    3 个三等分、5 个五等分，格子等宽等高，文字折行；层间留固定间距画竖箭头；
- *  - `foundation`（B 根基式）：最底下那层当地基（满宽、加重的框），台身上是带图例的
- *    大分组框（组内再分小格），与边无关的层（标准规范/安全保障这类"体系"）变成贯穿
- *    台身两侧的立柱——视觉上就是"在根基上建房子"；
- *  - `grouped`（C 分组卡片 + 等宽层带）：层带仍满宽（左端仍有色块），层内先按节点分组
- *    （轻微底色 + 边框 + 组名），组内再等分——层次多、组件少时，分组比纯等分更容易读。
+ * 两版几何（`BandStyle`，owner 定档：architecture 走 `equal`，topology 走 `foundation`）：
+ *  - `equal`（A 等宽分层带）：每层一条满宽横带，左端层名色块，层内组件 N 等分
+ *    （3 个三等分、5 个五等分），格子等宽等高，文字折行；层间固定间距画竖箭头；
+ *  - `foundation`（B 根基式）：与边无关的层（标准规范/安全保障这类"体系"、"区域"）
+ *    变成贯穿主体两侧的立柱，最底层当地基（满宽、加重的框），其余层是带图例的分组框。
+ *    **没有这种横切层时自动退回 `equal`**——所以 topology 默认给 foundation 也不会画出怪图。
  *
- * 三版共同遵守的硬约束（与产品口径一致）：
- *  - 布局盒宽 = 版心宽 `FIGURE_HTML_WIDTH`（577 逻辑 px），最后一格贴到右边界，不留空边；
+ * 可选的组装饰（`groupCards`，默认关）：层带里同一节点的相邻格子加一圈浅底外框 + 组名。
+ * 默认只有一种视觉（owner：`C 不做成独立风格`），需要"层里还能看出组"时才打开。
+ *
+ * 共同遵守的硬约束：
+ *  - 布局盒宽 = 版心宽 `FIGURE_BODY_WIDTH_PX`（577 逻辑 px），最后一格贴到右边界，不留空边；
  *  - 层内格子**等宽等高**（等高在同层内成立；跨层按各层文字量取本层最大高度）；
  *  - 文字超长折行，不缩字号、不省略号；图内最小字 12px（= 9pt），字号刻度全部来自
- *    `figure-frame.ts` 的 `FONT`；
- *  - 图内不印标题、不印统计元信息（题注负责）；
+ *    `figure-frame.ts` 的 `FONT`；**不许为了塞内容把字号压到 9pt 以下**（装不下就报
+ *    `bandFitWarning()`，由导出体检点名）；
+ *  - 图内不印标题、不印统计、不印单位（结构图没有"单位"这回事）：题注负责；
  *  - 确定性：所有高度由本模块**算**出来并写成整数 px（不靠运行时测量），无随机 id、
  *    无时间戳、无动画。
  *
- * 高度：结构图的类型上限是 `FIGURE_HEIGHT_CAP_PX.structure`（375）。先按 NORMAL 量，
- * 装不下换 TIGHT（只压内边距/间距，字号刻度不动），还装不下就**按天然高度出图**并在
- * `bandLayoutInfo()` 里报 `over`——设计稿不夹平（夹平会把字挤出去），由选型决定要不要
- * 走 `figure-size.ts` 的缩图阶梯。
+ * 边的三条规则（与旧 TB 一致，不丢信息）：
+ *  1. **相邻层**的边 → 层间通道里一根竖箭头（多边横向错开），标签在箭头右侧；
+ *  2. **隔层**的边 → 画在靠下那个边界上，标签前面补目标层名（否则会被读成只到下一层）；
+ *  3. **同层**的边 → 层内对等链路条（`[源] ——标签——> [目标]`），写在格子下面。
  */
 import { type DiagramSpec, type GraphEdge, isDataFigure } from './figure-converter.js';
 import { FIGURE_BODY_WIDTH_PX } from '../../../shared/figure-print.js';
@@ -44,10 +45,18 @@ import {
   headerHeight,
   lineCount,
 } from '../../../shared/figures/figure-frame.js';
-import { bandsOf, type HtmlFigure } from './figure-html.js';
+import { KIND, bandsOf, type Band } from './figure-bands.js';
+import type { HtmlFigure } from './figure-html.js';
 
-/** 层带的三版几何。 */
-export type BandStyle = 'equal' | 'foundation' | 'grouped';
+/** 层带的两版几何。 */
+export type BandStyle = 'equal' | 'foundation';
+
+/** 渲染选项：`style` 不传就按图的类型定档（见 `bandStyleOf`）。 */
+export interface BandOptions {
+  style?: BandStyle;
+  /** 组装饰：层带里按节点分组加浅底卡片 + 组名（默认关）。 */
+  groupCards?: boolean;
+}
 
 /** 版心宽（与 `figure-html.ts` 同源）：不在本文件里再写一个 577。 */
 export const BAND_WIDTH = FIGURE_BODY_WIDTH_PX;
@@ -69,6 +78,10 @@ const PILLAR_W = 110;
 const LEGEND_TOP = 14;
 /** B 的台身（立柱夹持的那段）最多装几格：4 格以上就撑不住立柱，留在满宽区。 */
 const CORE_MAX_CELLS = 3;
+/** 太扁的图看起来像一行字：给个下限（不影响正常图，正常图都比它高）。 */
+const MIN_FIGURE_H = 100;
+/** 层内对等链路条一行的高度。 */
+const PEER_ROW_H = 17;
 
 /** 一档间距（字号刻度不在这里，见 `figure-frame.ts`）。 */
 interface BandMetrics {
@@ -84,7 +97,7 @@ interface BandMetrics {
   connMin: number;
   /** 分组框（B 的框）内边距。 */
   framePad: number;
-  /** 组卡片（C 的卡）内边距。 */
+  /** 组卡片（`groupCards` 打开时的卡）内边距。 */
   cardPad: number;
 }
 
@@ -111,14 +124,24 @@ interface Group {
   cells: Cell[];
 }
 
-/** 一层：左端层名 + 一或多个组。 */
+/** 层内对等链路（同层两端的边）：必须在图上写出两端名字，否则不知道连的是谁。 */
+interface PeerEdge {
+  label: string;
+  fromLabel: string;
+  toLabel: string;
+  /** 标签折几行。 */
+  lines: number;
+}
+
+/** 一层：左端层名 + 一或多个组（+ 可选的对等链路条）。 */
 interface Layer {
   /** 层名；`null` = 不印色块（未分组的退化情况）。 */
   label: string | null;
   groups: Group[];
-  /** 这一层是不是"组卡片"（C）：卡片自带内边距与边框，层高要多算这一圈。 */
+  /** 这一层是不是"组卡片"（`groupCards`）：卡片自带内边距与边框，层高要多算这一圈。 */
   card: boolean;
-  /** 这一层多高（= 最高的格子 + 卡片那一圈）。 */
+  peers: PeerEdge[];
+  /** 这一层多高（= 最高的格子 + 卡片那一圈 + 对等链路条）。 */
   height: number;
 }
 
@@ -166,27 +189,32 @@ function slotWidth(total: number, count: number, gap: number): number {
   return (total - (count - 1) * gap) / count;
 }
 
+/** 这一层的组卡片上有没有图例（图例压在卡片线上，会向上占 `LEGEND_TOP`）。 */
+function legendOf(layer: Layer): string | null {
+  for (const group of layer.groups) if (group.label) return group.label;
+  return null;
+}
+
 /**
  * 把一层量成一个 `Layer`。
  *
- * `grouped` = true 时按节点分组（C）：每个节点一张卡片，卡片等分整条内容区，
- * 卡片里再等分该节点的 `items`；否则整层就是一行等分格子（A/B）。
+ * `groupCards` = true 时按节点分组：每个节点一张卡片，卡片等分整条内容区，
+ * 卡片里再等分该节点的 `items`；否则整层就是一行等分格子。
  * 同层所有格子取同一高度（层内等宽等高），跨层不互相拉高。
  */
 function layerOf(
   band: { label: string | null; nodes: ReadonlyArray<{ label: string; items?: string[] }> },
   contentW: number,
   m: BandMetrics,
-  grouped: boolean,
+  groupCards: boolean,
   /** 格子宽（默认按一行等分算）；立柱那种"竖着堆"的格子每个都拿满宽。 */
   cellWidthOverride?: number,
 ): Layer {
-  const card = grouped;
+  const card = groupCards;
   const ring = card ? 2 * m.cardPad + 2 : 0;
-  const slot = (total: number, count: number) =>
-    cellWidthOverride ?? slotWidth(total, count, m.cellGap);
+  const slot = (total: number, count: number) => cellWidthOverride ?? slotWidth(total, count, m.cellGap);
   let groups: Group[];
-  if (grouped && band.nodes.length > 1) {
+  if (groupCards && band.nodes.length > 1) {
     const cardW = slotWidth(contentW, band.nodes.length, m.cellGap);
     const inner = cardW - ring;
     groups = band.nodes.map((node) => {
@@ -205,44 +233,92 @@ function layerOf(
   // 层内等高：本层所有组的所有格子取同一个高度。
   const cellH = Math.max(m.minCellH, ...groups.flatMap((group) => group.cells.map((cell) => cell.height)));
   for (const group of groups) for (const cell of group.cells) cell.height = cellH;
-  return { label: band.label, groups, card, height: cellH + ring };
+  return { label: band.label, groups, card, peers: [], height: cellH + ring };
+}
+
+/** 节点 id → 显示名（同层对等链路要在图上写出两端名字）。 */
+function labelsOf(bands: Band[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const band of bands) for (const node of band.nodes) map.set(node.id, node.label);
+  return map;
+}
+
+/** 对等链路条里一行多高：两端名字 17px，标签折行时按行数长。 */
+function peerHeight(peer: PeerEdge): number {
+  if (!peer.label) return PEER_ROW_H;
+  return Math.max(PEER_ROW_H, peer.lines * LINE.sub + 2);
+}
+
+/** 一层的对等链路条总高。 */
+function peersHeight(peers: PeerEdge[]): number {
+  if (!peers.length) return 0;
+  return peers.reduce((sum, peer) => sum + peerHeight(peer), 0) + (peers.length - 1) * 4;
 }
 
 /* ─────────────────────────── 边的走线 ─────────────────────────── */
 
+interface Routes {
+  connectors: Connector[];
+  peers: PeerEdge[][];
+}
+
 /**
- * 相邻两层之间的通道（`layers` 与 `ids` 都是**从上到下**的顺序）。
- * 返回长度 `layers.length - 1` 的数组：第 i 条是第 i 层与第 i+1 层之间的通道。
- * `up = true` 表示箭头朝上（目标层在上面）——本 spec 的边都是从下层指向上层。
- * 隔层的边不在这里画（纯 HTML 流布局没有端口坐标，画在第 2 层边界上会读错层）。
+ * 走线（`layers` 与 `ids` 都是**从上到下**的顺序）。
+ *
+ *  - 相邻层的边 → 第 i 层与第 i+1 层之间的通道；
+ *  - 隔层的边 → 落在靠下的那个边界上，标签补目标层名；
+ *  - 同层的边 → 该层的对等链路条。
  */
-function connectorsOf(layers: Layer[], ids: string[][], edges: GraphEdge[], m: BandMetrics): Connector[] {
+function routesOf(
+  layers: Layer[],
+  ids: string[][],
+  edges: GraphEdge[],
+  m: BandMetrics,
+  /** 节点 id → 显示名（对等链路两端要在图上写出名字）。 */
+  labels: Map<string, string>,
+): Routes {
   const index = new Map<string, number>();
   ids.forEach((list, position) => list.forEach((id) => index.set(id, position)));
-  const out: Connector[] = [];
-  for (let boundary = 0; boundary < layers.length - 1; boundary += 1) {
-    const found: Array<{ label: string; up: boolean }> = [];
-    for (const edge of edges) {
-      const from = index.get(edge.from);
-      const to = index.get(edge.to);
-      if (from === undefined || to === undefined) continue;
-      if (Math.abs(from - to) !== 1) continue;
-      if (Math.min(from, to) !== boundary) continue;
-      found.push({ label: edge.label?.trim() ?? '', up: to < from });
-    }
-    // 没有边就只留一条细缝，不白占 18-24px（旧模板的 `LR_EMPTY_CHANNEL` 同思路）。
-    if (!found.length) {
-      out.push({ edges: [], height: 6 });
+  const bucketed: GraphEdge[][] = Array.from({ length: Math.max(0, layers.length - 1) }, () => []);
+  const peers: PeerEdge[][] = layers.map(() => []);
+  for (const edge of edges) {
+    const from = index.get(edge.from);
+    const to = index.get(edge.to);
+    if (from === undefined || to === undefined) continue;
+    const raw = edge.label?.trim() ?? '';
+    if (from === to) {
+      const labelWidth = Math.max(40, CONTENT_W * 0.28);
+      peers[from].push({
+        label: raw,
+        fromLabel: labels.get(edge.from) ?? edge.from,
+        toLabel: labels.get(edge.to) ?? edge.to,
+        lines: raw ? lineCount(raw, labelWidth, FONT.sub) : 0,
+      });
       continue;
     }
+    // 落点：相邻层用它们自己的边界；隔层的边落在靠下那个边界上。
+    const boundary = Math.min(from, to);
+    bucketed[boundary]?.push(
+      raw && Math.abs(from - to) > 1
+        ? { ...edge, label: `${layers[to].label ?? edge.to}：${raw}` }
+        : edge,
+    );
+  }
+  const connectors: Connector[] = bucketed.map((list) => {
+    if (!list.length) return { edges: [], height: 6 };
+    const found = list.map((edge) => ({
+      label: edge.label?.trim() ?? '',
+      up: (index.get(edge.to) ?? 0) < (index.get(edge.from) ?? 0),
+    }));
     const laneH = LINE.sub + 2;
-    out.push({
+    return {
       edges: found,
       height: Math.max(m.connMin, found.length * laneH + (found.length - 1) * 2 + 4),
-    });
-  }
-  return out;
+    };
+  });
+  return { connectors, peers };
 }
+
 
 /* ─────────────────────────── HTML 片段 ─────────────────────────── */
 
@@ -254,18 +330,28 @@ function cellHtml(cell: Cell): string {
 
 /** 一行 N 等分的格子（宽度交给 `1fr`，格子之间等宽、等高）。 */
 function gridHtml(cells: Cell[]): string {
-  return `<div class="grid" style="grid-template-columns:repeat(${cells.length},minmax(0,1fr))">${cells
+  return `<div class="row" style="grid-template-columns:repeat(${cells.length},minmax(0,1fr))">${cells
     .map(cellHtml)
     .join('')}</div>`;
 }
 
-/** 这一层的组卡片上有没有图例（图例压在卡片线上，会向上占 `LEGEND_TOP`）。 */
-function legendOf(layer: Layer): string | null {
-  for (const group of layer.groups) if (group.label) return group.label;
-  return null;
+/** 层内对等链路：`[源] ————标签————> [目标]`，标签写在线上面，不压线。 */
+function peersHtml(peers: PeerEdge[]): string {
+  if (!peers.length) return '';
+  const rows = peers
+    .map(
+      (peer) =>
+        `<div class="peer" style="height:${peerHeight(peer)}px"><span class="pn">${esc(
+          peer.fromLabel,
+        )}</span><span class="pa">${peer.label ? `<span class="pt">${esc(peer.label)}</span>` : ''}<i class="pl"></i></span><span class="pn">${esc(
+          peer.toLabel,
+        )}</span></div>`,
+    )
+    .join('');
+  return `<div class="peers">${rows}</div>`;
 }
 
-/** 层带：左端层名色块 + 内容区（内容区是组网格；A/B 只有一个组）。 */
+/** 层带：左端层名色块 + 内容区（组行 + 可选的对等链路条）。 */
 function layerHtml(layer: Layer, m: BandMetrics): string {
   const groups = layer.groups
     .map((group) =>
@@ -278,9 +364,12 @@ function layerHtml(layer: Layer, m: BandMetrics): string {
     .join('');
   const columns =
     layer.groups.length > 1 ? `grid-template-columns:repeat(${layer.groups.length},minmax(0,1fr))` : '';
+  const body = layer.groups.length > 1 || layer.card
+    ? `<div class="row" style="${columns}">${groups}</div>`
+    : groups;
   return `<div class="layer" style="height:${layer.height}px"><div class="chip">${esc(
     layer.label ?? '',
-  )}</div><div class="body" style="${columns}">${groups}</div></div>`;
+  )}</div><div class="body">${body}${peersHtml(layer.peers)}</div></div>`;
 }
 
 /** 一条通道：每条边一根竖箭头（多边时横向错开），标签在箭头右侧（不压线）。 */
@@ -313,17 +402,21 @@ function columnedConnHtml(connector: Connector): string {
   ).replace('class="conn"', 'class="inner"')}</div></div>`;
 }
 
-/** 带图例的框（B 的大分组框/地基）：图例压在框线上，所以不额外占高度。 */
+/** 带图例的框（B 的分组框/地基）：图例压在框线上，所以不额外占高度。 */
 function frameHtml(layer: Layer, m: BandMetrics, extraClass = ''): string {
   const height = layer.height + 2 * m.framePad + 2;
   return `<div class="frame${extraClass}" style="height:${height}px;padding:${m.framePad}px"><span class="gl">${esc(
     layer.label ?? '',
-  )}</span>${layer.groups.map((group) => gridHtml(group.cells)).join('')}</div>`;
+  )}</span><div class="body">${layer.groups
+    .map((group) => gridHtml(group.cells))
+    .join('')}${peersHtml(layer.peers)}</div></div>`;
 }
 
-/* ─────────────────────────── 三版几何 ─────────────────────────── */
+/* ─────────────────────────── 两版几何 ─────────────────────────── */
 
 interface Layout {
+  /** 实际用上的几何（foundation 没有横切层时会退回 equal——类名要跟几何一致）。 */
+  style: BandStyle;
   rows: Row[];
   /** 内容总高（不含图头/上下留白）。 */
   height: number;
@@ -332,34 +425,44 @@ interface Layout {
   connectors: Connector[];
 }
 
-/** A / C：层带从上到下堆，层间一条通道。 */
-function stackLayout(spec: DiagramSpec, bands: ReturnType<typeof bandsOf>, m: BandMetrics, grouped: boolean): Layout {
-  const layers = bands.map((band) => layerOf(band, CONTENT_W, m, grouped));
+/** A：层带从上到下堆，层间一条通道。 */
+function stackLayout(
+  spec: DiagramSpec,
+  bands: Band[],
+  m: BandMetrics,
+  groupCards: boolean,
+): Layout {
+  const layers = bands.map((band) => layerOf(band, CONTENT_W, m, groupCards));
   const ids = bands.map((band) => band.nodes.map((node) => node.id));
-  const connectors = connectorsOf(layers, ids, spec.edges, m);
+  const routes = routesOf(layers, ids, spec.edges, m, labelsOf(bands));
+  layers.forEach((layer, position) => {
+    layer.peers = routes.peers[position] ?? [];
+    layer.height += layer.peers.length ? m.cellGap + peersHeight(layer.peers) : 0;
+  });
   const rows: Row[] = [];
   layers.forEach((layer, position) => {
     rows.push({ html: layerHtml(layer, m), height: layer.height });
-    const connector = connectors[position];
+    const connector = routes.connectors[position];
     if (!connector) return;
     // 下一层的组名要压在卡片线上（向上占 13px），通道至少留这么高，否则图例会压到上一层的字。
     const next = layers[position + 1];
     const height = Math.max(connector.height, next && legendOf(next) ? LEGEND_TOP : 0);
-    connectors[position] = { ...connector, height };
-    rows.push({ html: connHtml(connectors[position], CHIP_W + CHIP_GAP), height });
+    routes.connectors[position] = { ...connector, height };
+    rows.push({ html: connHtml({ ...connector, height }, CHIP_W + CHIP_GAP), height });
   });
-  return { rows, height: rows.reduce((sum, row) => sum + row.height, 0), layers, connectors };
+  return { style: 'equal', rows, height: rows.reduce((sum, row) => sum + row.height, 0), layers, connectors: routes.connectors };
 }
 
 /**
  * B：根基式。
  *
- * 1. 与边无关的层（标准规范/安全保障这类"体系"）→ 立柱，夹住台身两侧；
- * 2. 其余层按边的深度排：最深的在上（屋顶），最浅的在下（地基）；
- * 3. 屋顶与地基满宽（地基的框加重）；台身只收窄格数少（≤ `CORE_MAX_CELLS`）的层——
- *    4 格以上在立柱夹持下会窄到把字切碎，宁可留在满宽区，也不切字。
+ * 1. 与边无关的层（标准规范/安全保障这类"体系"、"区域"）→ 每根立柱一个孤立节点，夹住台身两侧；
+ * 2. 其余层按边的深度排：最深的在上（屋顶），最浅的在下（地基，满宽 + 加重的框）；
+ * 3. 台身只收窄"格数 ≤ `CORE_MAX_CELLS`"的层——4 格以上在立柱夹持下会窄到把字切碎，
+ *    宁可留在满宽区，也不切字；
+ * 4. 没有孤立层（例如每层都有边的拓扑）时自动退回 A。
  */
-function foundationLayout(spec: DiagramSpec, bands: ReturnType<typeof bandsOf>, m: BandMetrics): Layout {
+function foundationLayout(spec: DiagramSpec, bands: Band[], m: BandMetrics): Layout {
   const bandOf = new Map<string, number>();
   bands.forEach((band, index) => band.nodes.forEach((node) => bandOf.set(node.id, index)));
   const touched = new Set<number>();
@@ -394,10 +497,11 @@ function foundationLayout(spec: DiagramSpec, bands: ReturnType<typeof bandsOf>, 
     return (depth.get(bi) ?? 0) - (depth.get(ai) ?? 0) || ai - bi;
   });
   if (ordered.length < 3 || !pillars.length) return stackLayout(spec, bands, m, false);
+
   const roofBand = ordered[0];
   const baseBand = ordered[ordered.length - 1];
   const innerBands = ordered.slice(1, -1);
-  const cellCount = (band: (typeof bands)[number]) => cellsOf(band.nodes).length;
+  const cellCount = (band: Band) => cellsOf(band.nodes).length;
   const coreBands = innerBands.filter((band) => cellCount(band) <= CORE_MAX_CELLS);
   const wideBands = innerBands.filter((band) => cellCount(band) > CORE_MAX_CELLS);
 
@@ -410,21 +514,26 @@ function foundationLayout(spec: DiagramSpec, bands: ReturnType<typeof bandsOf>, 
   const wides = wideBands.map((band) => layerOf(band, bodyInner, m, false));
   const cores = coreBands.map((band) => layerOf(band, coreInner, m, false));
   // 立柱里每根柱子 = 一个孤立节点（标准规范体系、安全保障体系），节点名当图例，
-  // 它的 items 竖着堆。超过两根就没有地方摆了，退回 A 的层带。
+  // 它的 items 竖着堆。超过两根就没地方摆了，退回 A。
   const pillarUnits = pillars.flatMap((band) => band.nodes.map((node) => ({ label: node.label, nodes: [node] })));
   if (pillarUnits.length > 2) return stackLayout(spec, bands, m, false);
   const pillarCellW = PILLAR_W - 2 * m.framePad - 2;
-  // 立柱里的格子是**竖着堆**的（不是一行等分），所以每个格子都拿满立柱内宽去量。
   const pillarLayers = pillarUnits.map((unit) => layerOf(unit, pillarCellW, m, false, pillarCellW));
 
-  // 通道按"从上到下"的视觉顺序算：屋顶 → 满宽层 → 台身层 → 地基。
+  // 走线按"从上到下"的视觉顺序：屋顶 → 满宽层 → 台身层 → 地基。
   const visual = [roof, ...wides, ...cores, base];
   const ids = [roofBand, ...wideBands, ...coreBands, baseBand].map((band) => band.nodes.map((node) => node.id));
-  const connectors = connectorsOf(visual, ids, spec.edges, m);
+  const routes = routesOf(visual, ids, spec.edges, m, labelsOf(bands));
+  visual.forEach((layer, position) => {
+    layer.peers = routes.peers[position] ?? [];
+    layer.height += layer.peers.length ? m.cellGap + peersHeight(layer.peers) : 0;
+  });
 
   const coreHeight =
     cores.reduce((sum, layer) => sum + layer.height + 2 * m.framePad + 2, 0) +
-    connectors.slice(1 + wides.length, cores.length + wides.length).reduce((sum, connector) => sum + connector.height, 0);
+    routes.connectors
+      .slice(1 + wides.length, cores.length + wides.length)
+      .reduce((sum, connector) => sum + connector.height, 0);
   // 立柱的高度是"格子竖着堆"的结果：n 个格子 + n-1 条缝 + 框自己那一圈。
   const pillarNeed = Math.max(
     0,
@@ -451,15 +560,15 @@ function foundationLayout(spec: DiagramSpec, bands: ReturnType<typeof bandsOf>, 
   const rows: Row[] = [];
   rows.push({ html: `<div class="sp" style="height:${LEGEND_TOP}px"></div>`, height: LEGEND_TOP });
   rows.push({ html: frameHtml(roof, m), height: roof.height + 2 * m.framePad + 2 });
-  rows.push({ html: connHtml(connectors[0], 0), height: connectors[0]?.height ?? 0 });
+  rows.push({ html: connHtml(routes.connectors[0], 0), height: routes.connectors[0]?.height ?? 0 });
   wides.forEach((layer, position) => {
     rows.push({ html: frameHtml(layer, m), height: layer.height + 2 * m.framePad + 2 });
-    const connector = connectors[position + 1];
+    const connector = routes.connectors[position + 1];
     if (connector) rows.push({ html: connHtml(connector, 0), height: connector.height });
   });
   const coreHtml = cores
     .map((layer, position) => {
-      const connector = connectors[1 + wides.length + position];
+      const connector = routes.connectors[1 + wides.length + position];
       return frameHtml(layer, m) + (connector && position < cores.length - 1 ? connHtml(connector, 0) : '');
     })
     .join('');
@@ -471,14 +580,15 @@ function foundationLayout(spec: DiagramSpec, bands: ReturnType<typeof bandsOf>, 
       height: bodyHeight,
     });
   }
-  const lastConnector = connectors[connectors.length - 1];
-  rows.push({ html: columnedConnHtml(lastConnector), height: lastConnector?.height ?? 0 });
+  const lastConnector = routes.connectors[routes.connectors.length - 1] ?? { edges: [], height: 6 };
+  rows.push({ html: columnedConnHtml(lastConnector), height: lastConnector.height });
   rows.push({ html: frameHtml(base, m, ' base'), height: base.height + 2 * m.framePad + 4 });
   return {
+    style: 'foundation',
     rows,
     height: rows.reduce((sum, row) => sum + row.height, 0),
     layers: [roof, ...wides, ...cores, base],
-    connectors,
+    connectors: routes.connectors,
   };
 }
 
@@ -486,7 +596,7 @@ function foundationLayout(spec: DiagramSpec, bands: ReturnType<typeof bandsOf>, 
 
 /**
  * 分层带自己的布局类。共用框（底色/字体/图头/页脚）仍来自 `figure-frame.ts` 的
- * `baseCss()`，与数据图同一份；这里只写"带 + 格子 + 箭头"。
+ * `baseCss()`，与数据图同一份；这里只写"带 + 格子 + 箭头 + 对等链路"。
  */
 function bandCss(): string {
   return `
@@ -494,8 +604,8 @@ function bandCss(): string {
 .sp{flex:0 0 auto}
 .layer{display:grid;grid-template-columns:${CHIP_W}px minmax(0,1fr);gap:${CHIP_GAP}px;align-items:stretch;flex:0 0 auto}
 .chip{box-sizing:border-box;height:100%;border-radius:8px;background:var(--stroke);color:#fff;font-size:${FONT.band}px;line-height:${LINE.band}px;font-weight:700;display:flex;align-items:center;justify-content:center;text-align:center;padding:2px 4px;overflow-wrap:break-word;word-break:normal;white-space:normal}
-.body{min-width:0;display:grid;gap:var(--cell-gap);align-items:stretch}
-.grid{display:grid;gap:var(--cell-gap);align-items:stretch;min-width:0}
+.body{min-width:0;display:flex;flex-direction:column;gap:var(--cell-gap)}
+.row{display:grid;gap:var(--cell-gap);align-items:stretch;min-width:0}
 .cell{box-sizing:border-box;border:${CELL_BORDER}px solid var(--stroke);background:var(--fill);border-radius:8px;padding:var(--pad-y) var(--pad-x);display:flex;flex-direction:column;justify-content:center;gap:${TITLE_SUB_GAP}px;min-width:0}
 .cell .ct{font-size:${FONT.node}px;line-height:${LINE.node}px;font-weight:600;color:var(--ink);overflow-wrap:break-word;word-break:normal;white-space:normal}
 .cell .cs{font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);overflow-wrap:break-word;word-break:normal;white-space:normal}
@@ -504,7 +614,7 @@ function bandCss(): string {
 .frame.base{border-width:2px;background:#EEF2F7}
 .frame.base .cell{background:#fff}
 .gl{position:absolute;top:-14px;left:8px;padding:0 4px;background:#fff;color:var(--ink2);font-size:${FONT.band}px;line-height:${LINE.band}px;font-weight:700;white-space:nowrap}
-.main{display:grid;gap:var(--cell-gap);align-items:stretch;flex:0 0 auto}
+.main{display:grid;gap:var(--cell-gap);align-items:stretch;flex:0 0 auto;min-width:0}
 .core{min-width:0;display:flex;flex-direction:column}
 .stack{display:flex;flex-direction:column;gap:var(--cell-gap);height:100%}
 .conn{position:relative;flex:0 0 auto}
@@ -516,19 +626,33 @@ function bandCss(): string {
 .stem::after{content:"";position:absolute;left:-4.25px;bottom:0;border-left:4.25px solid transparent;border-right:4.25px solid transparent;border-top:7px solid var(--line)}
 .stem.up::after{top:0;bottom:auto;border-top:0;border-bottom:7px solid var(--line)}
 .cap{position:absolute;left:calc(50% + 10px);max-width:calc(50% - 16px);font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);overflow-wrap:break-word;word-break:normal;white-space:normal}
+.peers{display:flex;flex-direction:column;gap:4px;min-width:0}
+.peer{display:flex;align-items:stretch;gap:6px;min-width:0}
+.peer .pn{flex:0 1 auto;max-width:36%;box-sizing:border-box;display:flex;align-items:center;padding:0 5px;border:1px solid var(--rule);border-radius:4px;background:#fff;font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);overflow-wrap:break-word;word-break:normal;white-space:normal}
+.peer .pa{flex:1 1 auto;min-width:26px;display:flex;flex-direction:column;justify-content:center;gap:1px}
+.peer .pa .pt{font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);text-align:center;overflow-wrap:break-word;word-break:normal;white-space:normal}
+.peer .pa .pl{position:relative;height:0;border-top:1.5px solid var(--line);margin:0 2px}
+.peer .pa .pl::after{content:"";position:absolute;right:0;top:-5.75px;border-top:5px solid transparent;border-bottom:5px solid transparent;border-left:7px solid var(--line)}
 `;
 }
 
 /** 整份 HTML：共用框 + 分层带的布局类。 */
-function documentOf(spec: DiagramSpec, layout: Layout, m: BandMetrics, height: number, style: BandStyle): string {
+function documentOf(
+  spec: DiagramSpec,
+  layout: Layout,
+  m: BandMetrics,
+  height: number,
+  style: BandStyle,
+  groupCards: boolean,
+): string {
   return figureShell({
     spec,
     // 图内不印标题、不印统计：题注负责（与旧结构图同口径，两段都关）。
-    head: headOf(spec, undefined, undefined),
+    head: headOf(spec, undefined, KIND[spec.type]),
     height,
     body: `<div class="bands">${layout.rows.map((row) => row.html).join('')}</div>`,
     footer: '',
-    figClass: `banded ${style}`,
+    figClass: `banded ${style}${groupCards ? ' grouped' : ''}`,
     styleVars: `--pad-y:${m.padY}px;--pad-x:${m.padX}px;--cell-gap:${m.cellGap}px;--conn-min:${m.connMin}px`,
     extraCss: bandCss(),
     width: BAND_WIDTH,
@@ -539,37 +663,62 @@ function documentOf(spec: DiagramSpec, layout: Layout, m: BandMetrics, height: n
 function attempt(
   spec: DiagramSpec,
   style: BandStyle,
+  groupCards: boolean,
 ): { layout: Layout; m: BandMetrics; height: number; over: boolean } {
   const bands = bandsOf(spec);
-  const head = headOf(spec, undefined, undefined);
+  const head = headOf(spec, undefined, KIND[spec.type]);
   let last: { layout: Layout; m: BandMetrics; height: number; over: boolean } | null = null;
   for (const m of [NORMAL, TIGHT]) {
     const layout =
-      style === 'foundation' ? foundationLayout(spec, bands, m) : stackLayout(spec, bands, m, style === 'grouped');
+      style === 'foundation' ? foundationLayout(spec, bands, m) : stackLayout(spec, bands, m, groupCards);
     const total = PAD_TOP + headerHeight(spec.title, BAND_WIDTH, head) + layout.height + PAD_BOTTOM;
-    const height = Math.ceil(total);
+    const height = Math.max(MIN_FIGURE_H, Math.ceil(total));
     last = { layout, m, height, over: height > FIGURE_HEIGHT_CAP_PX.structure };
     if (!last.over) return last;
   }
-  // 两档都装不下：按天然高度出图（不夹平——夹平会把字挤出去）。选型时再决定是否走缩图阶梯。
+  // 两档都装不下：按天然高度出图（不夹平——夹平会把字挤出去），由 `bandFitWarning` 点名。
   return last!;
+}
+
+/**
+ * 图的类型 → 默认几何：拓扑里"区域/安全域/体系"是横切结构，交给 `foundation` 判（没有就
+ * 自动退回 `equal`）；其余（架构）一律 `equal`。
+ */
+export function bandStyleOf(spec: DiagramSpec): BandStyle {
+  return spec.type === 'topology' ? 'foundation' : 'equal';
 }
 
 /**
  * `architecture` / `topology` 的等宽分层带渲染物。
  *
- * 默认 `equal`（A）；`foundation`（B）与 `grouped`（C）用于对比与选型，
- * 接进产品前由 owner 定档（本批次不动 `toHtml()` 的默认选型）。
+ * 默认几何由 `bandStyleOf()` 定档（不传 `style` 就是这个默认）；`groupCards` 默认关。
  */
-export function toBandHtml(spec: DiagramSpec, style: BandStyle = 'equal'): HtmlFigure {
+export function toBandHtml(spec: DiagramSpec, options: BandOptions = {}): HtmlFigure {
   if (isDataFigure(spec.type)) throw new Error('figure-band-html 只负责架构图/拓扑图');
-  const { layout, m, height } = attempt(spec, style);
-  return { html: documentOf(spec, layout, m, height, style), width: BAND_WIDTH, height };
+  const style = options.style ?? bandStyleOf(spec);
+  const groupCards = options.groupCards === true;
+  const { layout, m, height } = attempt(spec, style, groupCards);
+  return { html: documentOf(spec, layout, m, height, layout.style, groupCards), width: BAND_WIDTH, height };
+}
+
+/**
+ * 9pt 红线体检：结构图上限 375px，编译器按"上限 / 天然高度"缩图；缩到 0.75 以下
+ * （12px → 9pt 以下）就不该装不知道。这是**唯一**会为结构图报的一条提示。
+ */
+export function bandFitWarning(spec: DiagramSpec): string[] {
+  if (isDataFigure(spec.type)) return [];
+  const { height } = attempt(spec, bandStyleOf(spec), false);
+  const limit = FIGURE_HEIGHT_CAP_PX.structure / 0.75;
+  if (height <= limit) return [];
+  return [
+    `结构图「${spec.title}」有 ${bandsOf(spec).length} 层，天然高 ${height}px，超过结构图上限 ${FIGURE_HEIGHT_CAP_PX.structure}px 的 ${Math.round((height / limit) * 100)}%，按上限缩放后图内最小字会小于 9pt`,
+  ];
 }
 
 /** 审计用：一版的实际几何（层高、通道高、组数、格子文字行数）。 */
 export interface BandLayoutInfo {
   style: BandStyle;
+  groupCards: boolean;
   height: number;
   /** 结构图上限（375）：`over` 时这一版天生更高，要说明理由。 */
   cap: number;
@@ -579,14 +728,18 @@ export interface BandLayoutInfo {
     label: string | null;
     height: number;
     groups: Array<{ label: string | null; cells: Array<{ title: string; lines: number; height: number }> }>;
+    peers: Array<{ label: string; from: string; to: string }>;
   }>;
   connectors: Array<{ edges: string[]; height: number }>;
 }
 
-export function bandLayoutInfo(spec: DiagramSpec, style: BandStyle = 'equal'): BandLayoutInfo {
-  const { layout, m, height, over } = attempt(spec, style);
+export function bandLayoutInfo(spec: DiagramSpec, options: BandOptions = {}): BandLayoutInfo {
+  const style = options.style ?? bandStyleOf(spec);
+  const groupCards = options.groupCards === true;
+  const { layout, m, height, over } = attempt(spec, style, groupCards);
   return {
-    style,
+    style: layout.style,
+    groupCards,
     height,
     cap: FIGURE_HEIGHT_CAP_PX.structure,
     over,
@@ -598,6 +751,7 @@ export function bandLayoutInfo(spec: DiagramSpec, style: BandStyle = 'equal'): B
         label: group.label,
         cells: group.cells.map((cell) => ({ title: cell.title, lines: cell.lines, height: cell.height })),
       })),
+      peers: layer.peers.map((peer) => ({ label: peer.label, from: peer.fromLabel, to: peer.toLabel })),
     })),
     connectors: layout.connectors.map((connector) => ({
       edges: connector.edges.map((edge) => edge.label),
@@ -605,3 +759,11 @@ export function bandLayoutInfo(spec: DiagramSpec, style: BandStyle = 'equal'): B
     })),
   };
 }
+
+/** 只在测试与审计里用：内容区宽（最后一格贴边的那个宽度）。 */
+export const BAND_CONTENT_WIDTH = CONTENT_W;
+
+/** 只在测试与审计里用：一行 N 等分时每个格子的宽度。 */
+export const bandCellWidth = slotWidth;
+
+

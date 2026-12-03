@@ -485,9 +485,10 @@ describe('数据图：不影响结构图与 .drawio', () => {
       ],
       edges: [{ from: 'b', to: 'a', label: '提供服务' }],
     })).html;
-    expect(arch).toMatch(/class="fig tb( |")/);
+    // 架构图自本批起走等宽分层带（owner 定档 A），仍然是结构图那一套：层名色块 + 层间箭头。
+    expect(arch).toMatch(/class="fig banded equal( |")/);
     expect(arch).toContain('class="chip"');
-    expect(arch).toContain('class="conn"');
+    expect(arch).toMatch(/class="conn( |")/);
     expect(arch).not.toContain('class="body chart"');
   });
 });

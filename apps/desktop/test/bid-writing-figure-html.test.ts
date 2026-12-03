@@ -8,6 +8,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { normalizeSpec, toSvg, EXPORT_PALETTE } from '../agents/bid-writing/surface/figure-converter.js';
 import {
@@ -17,12 +18,22 @@ import {
   LR_MIN_COL,
   STRUCTURE_FOOTER_SUMMARY,
   bandsOf,
+  figureWarnings,
   htmlRenderTarget,
   lrPlan,
   tbPlan,
   toHtml,
   type Lane,
 } from '../agents/bid-writing/surface/figure-html.js';
+import {
+  BAND_CONTENT_WIDTH,
+  BAND_WIDTH,
+  bandCellWidth,
+  bandFitWarning,
+  bandLayoutInfo,
+  bandStyleOf,
+  toBandHtml,
+} from '../agents/bid-writing/surface/figure-band-html.js';
 import { FIGURE_BODY_WIDTH_PX, FIGURE_TARGET_WIDTH_PX } from '../shared/figure-print.js';
 import {
   createRenderDiagramService,
@@ -47,9 +58,13 @@ const ARCH = {
   ],
 };
 
-/** 两层横向：卡片能拿到 ≥ 200px，才有资格走 LR（三层以上放不下，见降级测试）。 */
+/**
+ * 两层横向：卡片能拿到 ≥ 200px，才有资格走 LR（三层以上放不下，见降级测试）。
+ *
+ * 用 `flowchart`：架构/拓扑自本批起走等宽分层带（与 LR 无关），而 LR 这条路径仍归流程图服务。
+ */
 const LR2 = {
-  type: 'architecture' as const,
+  type: 'flowchart' as const,
   title: '标书图形链路',
   layout: 'LR' as const,
   nodes: [
@@ -146,8 +161,8 @@ const EXTREME = {
 
 const SPECS: Array<[string, unknown]> = [
   ['architecture TB', ARCH],
-  ['architecture LR', LR2],
-  ['architecture LR 四层（降级）', { ...ARCH, layout: 'LR' }],
+  ['flowchart LR', LR2],
+  ['architecture（layout:LR 已不影响几何）', { ...ARCH, layout: 'LR' }],
   ['topology', TOPO],
   ['flowchart', FLOW],
   ['sequence', SEQ],
@@ -241,13 +256,17 @@ describe('toHtml — 布局盒、四类模板、单一视觉规范', () => {
     expect(flow.match(/class="band"/g)).toHaveLength(4);
   });
 
-  it('TB / LR 两种版式都支持（类名与连接件方向不同）', () => {
-    const tb = toHtml(spec({ ...ARCH, layout: 'TB' })).html;
-    const lr = toHtml(spec(LR2)).html;
+  it('TB / LR 两种版式都支持（流程图仍在用；架构/拓扑已改走分层带）', () => {
+    const tb = toHtml(spec({ ...FLOW, layout: 'TB' })).html;
+    const lr = toHtml(spec({ ...LR2, layout: 'LR' })).html;
     expect(tb).toMatch(/class="fig tb( |")/);
     expect(lr).toMatch(/class="fig lr( |")/);
-    expect(tb).toContain('class="conn"');
+    expect(tb).toMatch(/class="conn( |")/);
     expect(lr).toContain('class="connlr"');
+    // 架构/拓扑不再有 TB/LR 之分：宽度由层级结构（每层几格）定，与 layout 字段无关。
+    for (const layout of ['TB', 'LR'] as const) {
+      expect(toHtml(spec({ ...ARCH, layout })).html, layout).toContain('class="fig banded equal');
+    }
   });
 
   it('sequence 用列（grid）而不是流程图那套：参与者成列、消息成行', () => {
@@ -376,18 +395,19 @@ const expectLanesApart = (lanes: Lane[], where: string) => {
 };
 
 describe('连接件：每条边都画成箭头（拓扑不再压成「关系：A → B」文字行）', () => {
-  it('topology 的每条边都落到通道 lane 或层内对等链路上，页脚没有关系串', () => {
+  it('每条边要么是层间箭头、要么是层内对等链路，一条都不丢', () => {
     const s = spec(TOPO);
     const html = toHtml(s).html;
     // 旧的汇总文字行：删掉。
     expect(html).not.toContain('关系：');
     expect(html).not.toContain('→');
-    const bars = countOf(html, 'class="bus');
+    const stems = countOf(html, 'class="stem');
     const peers = countOf(html, 'class="peer"');
-    // 同层两条（acc→wifi / acc→srv）走对等链路条，其余 5 条在两层边界的通道里。
+    // 同层两条（acc→wifi / acc→srv）走对等链路条，其余 5 条压在两个层间通道里
+    // （隔层的 fw→srv 落在靠下那个边界上，所以通道里是 3 + 2）。
     expect(peers).toBe(2);
-    expect(bars).toBe(5);
-    expect(bars + peers).toBe(s.edges.length);
+    expect(stems).toBe(5);
+    expect(stems + peers).toBe(s.edges.length);
   });
 
   it('没有 label 的边只画线不标字：说明块数量 = 有 label 的边数', () => {
@@ -412,7 +432,7 @@ describe('连接件：每条边都画成箭头（拓扑不再压成「关系：A
     for (const edge of s.edges) if (edge.label) expect(html, edge.label).toContain(edge.label);
   });
 
-  it('多栏（超高时才分栏）也不退回文字：对等链路兜底，边仍然画出来', () => {
+  it('层数很多时不再分栏：按天然高度出图，每一条边仍然画出来，并明说 9pt 红线', () => {
     const tower = spec({
       type: 'topology',
       title: '超长拓扑',
@@ -422,7 +442,10 @@ describe('连接件：每条边都画成箭头（拓扑不再压成「关系：A
     });
     const html = toHtml(tower).html;
     expect(html).not.toContain('关系：');
-    expect(countOf(html, 'class="bus') + countOf(html, 'class="peer"')).toBe(tower.edges.length);
+    expect(countOf(html, 'class="stem') + countOf(html, 'class="peer"')).toBe(tower.edges.length);
+    // 30 层天然比 375px 高：不夹平（夹平会把字挤出去），改为导出体检点名。
+    expect(figureWarnings(tower).join(' ')).toContain('9pt');
+    expect(bandFitWarning(tower)).toHaveLength(1);
   });
 });
 
@@ -499,14 +522,10 @@ describe('横向（LR）：卡片 ≥200px、连接段 ≥56px、标签在通道
 
   it('LR 放不下（卡片会被挤到 <200px）时显式降级到 TB，不拿切碎的字换横向', () => {
     const six = {
-      type: 'architecture' as const,
-      title: '六层架构',
+      type: 'flowchart' as const,
+      title: '六层流程',
       layout: 'LR' as const,
-      nodes: ['接入层', '网关层', '服务层', '缓存层', '存储层', '运维层'].map((label, i) => ({
-        id: `n${i}`,
-        label,
-        group: label,
-      })),
+      nodes: ['接入层', '网关层', '服务层', '缓存层', '存储层', '运维层'].map((label, i) => ({ id: `n${i}`, label })),
       edges: Array.from({ length: 5 }, (_, i) => ({ from: `n${i}`, to: `n${i + 1}`, label: `第 ${i + 1} 段` })),
     };
     const s = spec(six);
@@ -548,7 +567,7 @@ describe('图内不解释渲染决策：结构图默认一行页脚都不印', (
   });
 
   it('LR 转 TB 的决策本身不受影响：安静地转，不在图上写字', () => {
-    const four = spec({ ...ARCH, layout: 'LR' });
+    const four = spec({ ...FLOW, layout: 'LR' });
     // 4 个分层：4×200 + 3×56 = 968 > 577 → 卡片会被挤到 92px → 必须降级。
     expect(lrPlan(four, bandsOf(four), four.edges).fits).toBe(false);
     const html = toHtml(four).html;
@@ -571,5 +590,144 @@ describe('列高要把块间距算进去（少算就是裁切）', () => {
       column.nodes.reduce((sum, item) => sum + item.height, 0) + (column.nodes.length - 1) * 10;
     // 标签块自己 + 它与节点块之间的一个 gap，都必须在列高里。
     expect(column.height).toBeGreaterThanOrEqual(cards + 10 + 8);
+  });
+});
+
+/**
+ * 架构图/拓扑图的**等宽分层带**（owner 2026-12-03 定档：A 为默认，拓扑有横切层时用 B）。
+ *
+ * 这里锁的是 owner 的原话："宽度由层级结构决定，文字在格子里折行"——格子宽度只跟
+ * "这一层几格"有关，与文字长短无关；同层格子等宽等高；图内最小字不许低于 9pt。
+ * 真机 300ppi 出图与像素审计见 `spike/arch-redesign/`（REPORT.md、results.json、pixels.json）。
+ */
+describe('架构/拓扑：等宽分层带（A 默认；拓扑有横切层时 B）', () => {
+  const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+
+  it('architecture → equal，topology → foundation；没有孤立层时 foundation 内部退回同一套几何', () => {
+    expect(bandStyleOf(spec(ARCH))).toBe('equal');
+    expect(bandStyleOf(spec(TOPO))).toBe('foundation');
+    // 架构：一条满宽层带 + 左端色块，与 layout 字段无关（TB/LR 都不再影响几何）。
+    for (const layout of ['TB', 'LR'] as const) {
+      expect(toHtml(spec({ ...ARCH, layout })).html, layout).toContain('class="fig banded equal');
+    }
+    // 拓扑：TOPO 每一层都有边 → 没有立柱可做 → foundation 内部退回 equal（不画框）。
+    const topo = toHtml(spec(TOPO)).html;
+    expect(topo).toContain('class="fig banded equal');
+    expect(topo).not.toContain('class="frame');
+    // 真有横切层（标准规范/安全保障这类与边无关的层）时才出立柱。
+    const crossCut = spec({
+      type: 'topology',
+      title: '带横切层的拓扑',
+      layout: 'TB',
+      nodes: [
+        { id: 'a', label: '核心区', group: '核心区' },
+        { id: 'b', label: '汇聚区', group: '汇聚区' },
+        { id: 'c', label: '接入区', group: '接入区' },
+        { id: 'sec', label: '安全防护体系', group: '安全防护体系', items: ['边界防护', '入侵检测'] },
+        { id: 'ops', label: '运维管理体系', group: '运维管理体系', items: ['监控告警', '变更管理'] },
+      ],
+      edges: [
+        { from: 'a', to: 'b', label: '万兆' },
+        { from: 'b', to: 'c', label: '千兆' },
+      ],
+    });
+    const pillarHtml = toHtml(crossCut).html;
+    expect(pillarHtml).toContain('class="fig banded foundation');
+    expect(countOf(pillarHtml, 'class="frame pillar')).toBe(2);
+    expect(pillarHtml).toContain('安全防护体系');
+    expect(pillarHtml).toContain('运维管理体系');
+  });
+
+  it('层带宽度 = 577：N 等分之后最后一格贴右边界，不留空边', () => {
+    expect(BAND_WIDTH).toBe(FIGURE_BODY_WIDTH_PX);
+    expect(BAND_WIDTH).toBe(577);
+    // 内容区 = 577 − 层名色块 76 − 缝 8；N 个格子 + N−1 条缝 正好等于内容区。
+    expect(BAND_WIDTH - BAND_CONTENT_WIDTH).toBe(76 + 8);
+    for (const count of [1, 2, 3, 4, 5, 7]) {
+      const width = bandCellWidth(BAND_CONTENT_WIDTH, count, 6);
+      expect(width * count + (count - 1) * 6).toBeCloseTo(BAND_CONTENT_WIDTH, 6);
+      expect(width).toBeGreaterThan(0);
+    }
+    const html = toHtml(spec(ARCH)).html;
+    // 层内是 N 等分（1fr），不是按内容权重分配像素宽。
+    expect(html).toContain('grid-template-columns:repeat(2,minmax(0,1fr))');
+    expect(html).toContain('grid-template-columns:repeat(1,minmax(0,1fr))');
+    expect(html).not.toContain('flex-grow');
+    expect(html).not.toContain('flex:1 1 0');
+  });
+
+  it('同层格子等宽等高：每层只有一种格子宽度/高度，且高度是整数 px', () => {
+    for (const style of ['equal', 'foundation'] as const) {
+      for (const groupCards of [false, true]) {
+        const info = bandLayoutInfo(spec(ARCH), { style, groupCards });
+        for (const layer of info.layers) {
+          const heights = layer.groups.flatMap((group) => group.cells.map((cell) => cell.height));
+          expect(new Set(heights).size, `${style}/${groupCards} ${layer.label}`).toBe(1);
+          for (const height of heights) expect(Number.isInteger(height)).toBe(true);
+        }
+      }
+    }
+    // 宽度：CSS 1fr 的算术口径就是 bandCellWidth（N 等分 + N−1 条缝 = 内容区）。
+    const counts = bandLayoutInfo(spec(ARCH)).layers.map((layer) => layer.groups[0].cells.length);
+    expect(counts).toEqual([2, 2, 1]);
+    expect(new Set(counts.map((count) => Math.round(bandCellWidth(BAND_CONTENT_WIDTH, count, 6)))).size).toBeGreaterThan(1);
+  });
+
+  it('图内最小字 ≥ 9pt（12px）：任何 font-size 都不低于梯底，且不印标题/统计/单位', () => {
+    for (const [name, input] of [['arch', ARCH], ['topo', TOPO], ['extreme', EXTREME]] as const) {
+      const html = toHtml(spec(input)).html;
+      const sizes = [...html.matchAll(/font-size:(\d+(?:\.\d+)?)px/g)].map((match) => Number(match[1]));
+      expect(sizes.length, name).toBeGreaterThan(0);
+      for (const size of sizes) expect(size, name).toBeGreaterThanOrEqual(12);
+      // 题注负责标题；统计元信息与"单位"都不该出现在结构图里。
+      expect(html, name).not.toContain('class="hd"');
+      expect(html, name).not.toContain('class="ftr"');
+      expect(html, name).not.toContain('class="kind"');
+      expect(html, name).not.toContain('单位：');
+    }
+  });
+
+  it('层数为 1 时不退化：单层图就是一整条满宽带，格子等分、不留空边', () => {
+    const one = spec({
+      type: 'architecture',
+      title: '单层',
+      layout: 'TB',
+      nodes: [{ id: 'app', label: '应用层', group: '应用层', items: ['甲应用', '乙应用', '丙应用', '丁应用'] }],
+      edges: [],
+    });
+    const figure = toBandHtml(one);
+    expect(figure.width).toBe(577);
+    expect(figure.height).toBeLessThan(200);
+    expect(figure.html).toContain('class="chip">应用层</div>');
+    expect(figure.html).toContain('grid-template-columns:repeat(4,minmax(0,1fr))');
+    expect(figure.html).not.toContain('class="conn"');
+    const info = bandLayoutInfo(one);
+    expect(info.layers).toHaveLength(1);
+    expect(info.connectors).toHaveLength(0);
+    expect(info.layers[0].groups[0].cells).toHaveLength(4);
+  });
+
+  it('group 装饰是可选开关：默认关（只有一种视觉），打开才出浅底卡片与组名', () => {
+    const off = toHtml(spec(ARCH)).html;
+    expect(off).not.toContain('class="grp"');
+    expect(off).not.toContain('class="gl"');
+    expect(off).not.toContain('grouped');
+    const on = toBandHtml(spec(ARCH), { groupCards: true }).html;
+    expect(on).toContain('grouped');
+    expect(on).toContain('class="grp"');
+    // 每个节点一张卡片：表现层 2 + 业务层 2 + 数据层 1 = 5 张；前两层有组名，数据层那张不印组名。
+    expect(countOf(on, 'class="grp"')).toBe(5);
+    expect(countOf(on, 'class="gl"')).toBe(4);
+    expect(on).toContain('class="gl">主窗口工作台<');
+    // 开关不改变格子几何（宽度仍由层级结构定）。
+    const info = bandLayoutInfo(spec(ARCH), { groupCards: true });
+    expect(info.groupCards).toBe(true);
+    expect(info.layers.map((layer) => layer.groups.length)).toEqual([2, 2, 1]);
+  });
+
+  it('flowchart / sequence 逐字节不变（本批只接管 architecture / topology 的分派）', () => {
+    // 基线取自 main @ 7f107c7 的 toHtml 输出（重构前记录，见 spike/arch-redesign/out/.guard-hashes.json）。
+    expect(sha256(toHtml(spec(FLOW)).html)).toBe('207745f9317accaea8a7cc0ef7649522fac5ae03d4e58735b4578a07f1fe94d5');
+    expect(sha256(toHtml(spec(SEQ)).html)).toBe('cbbc2a006d2ace3d3f4879aa9e24e0ec538f55d440b31c9845fe3ecb70b080ef');
   });
 });
