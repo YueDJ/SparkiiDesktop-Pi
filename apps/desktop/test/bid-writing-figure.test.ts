@@ -14,6 +14,7 @@ import {
   svgDimensions,
   type OffscreenRenderer,
 } from '../electron/main/security/render-diagram-service.js';
+import { planTiles, tilePlacement } from '../electron/main/security/render-tiles.js';
 
 const spec = normalizeSpec({
   type: 'architecture',
@@ -100,12 +101,20 @@ describe('P7 render service', () => {
     expect(FIGURE_TARGET_WIDTH_PX).toBe(1831);
     expect(figurePrintScale(640)).toBeCloseTo(2.861, 3);
     expect(figurePrintScale(1831)).toBe(1);
-    expect(figurePrintScale(4096)).toBe(1); // 已经比目标宽，不缩小
+    // 源图比目标宽时按 <1 缩小到 1831：超过 300ppi 的像素打印时会被丢掉，
+    // 留着只会让目标框超出屏幕（宽图根本出不来）。
+    expect(figurePrintScale(2040)).toBeCloseTo(1831 / 2040, 6);
+    expect(figurePrintScale(4096)).toBeCloseTo(1831 / 4096, 6);
 
     const target = figureRenderTarget(toSvg(spec!));
     const boxWidth = Math.round(target.width * target.scale);
     expect(target.width).toBeGreaterThan(0);
     expect(boxWidth).toBe(FIGURE_TARGET_WIDTH_PX);
+    // 宽图（2040）也一样：目标框还是 1831，不会长出屏幕去。
+    const wide = figureRenderTarget('<svg width="2040" height="360"></svg>');
+    expect(wide.scale).toBeCloseTo(1831 / 2040, 6);
+    expect(Math.round(wide.width * wide.scale)).toBe(1831);
+    expect(Math.round(wide.height * wide.scale)).toBe(Math.round((360 * 1831) / 2040));
     // 比例不变：高宽比与原 SVG 一致
     const svg = toSvg(spec!);
     const sourceWidth = Number(/width="(\d+)/.exec(svg)![1]);
@@ -151,5 +160,48 @@ describe('P7 render service', () => {
 
     const bad = await svc.render({ svg: '   ' });
     expect(bad.ok).toBe(false);
+  });
+});
+
+describe('宽/高超出窗口时的分片计划 (render-tiles)', () => {
+  /** 某一点是否被至少一片拍到（按 plan 的滚动落点与片宽/片高算）。 */
+  const covers = (plan: ReturnType<typeof planTiles>, px: number, py: number): boolean =>
+    plan.tiles.some((tile) =>
+      px >= tile.scrollX && px < Math.min(tile.scrollX + tile.width, plan.boxWidth) &&
+      py >= tile.scrollY && py < Math.min(tile.scrollY + tile.height, plan.boxHeight));
+
+  const view = { width: 1920, height: 1032 }; // 本机 offscreen 窗口的实际天花板
+
+  it('横向：2040×360 的目标在 1920 宽的窗口里拍 2 列，拼回一张不漏', () => {
+    const plan = planTiles({ boxWidth: 2040, boxHeight: 360, tileWidth: view.width, tileHeight: view.height });
+    expect(plan.tiles).toHaveLength(2);
+    expect(plan.tiles.map((t) => [t.scrollX, t.scrollY])).toEqual([[0, 0], [120, 0]]);
+    for (const px of [0, 1, 959, 1919, 1920, 2039]) expect(covers(plan, px, 0)).toBe(true);
+    expect(covers(plan, 2040, 0)).toBe(false); // 出界的点当然不算
+  });
+
+  it('纵向不变：1831×3980 仍是 1 列 × 4 行', () => {
+    const plan = planTiles({ boxWidth: 1831, boxHeight: 3980, tileWidth: view.width, tileHeight: view.height });
+    expect(plan.tiles.map((t) => t.scrollY)).toEqual([0, 1032, 2064, 2948]);
+    for (const py of [0, 1031, 1032, 3979]) expect(covers(plan, 0, py)).toBe(true);
+  });
+
+  it('两轴都超：2600×2400 走 2×3 网格，四角都被覆盖', () => {
+    const plan = planTiles({ boxWidth: 2600, boxHeight: 2400, tileWidth: view.width, tileHeight: view.height });
+    expect(plan.tiles).toHaveLength(6);
+    for (const [px, py] of [[0, 0], [2599, 0], [0, 2399], [2599, 2399], [1919, 1031], [1920, 1032]]) {
+      expect(covers(plan, px, py)).toBe(true);
+    }
+  });
+
+  it('落点被夹住时按实际落点算尺寸，拼图仍是精确的 box', () => {
+    const plan = planTiles({ boxWidth: 2600, boxHeight: 2400, tileWidth: view.width, tileHeight: view.height });
+    // 页面滚不到 2600-1920 以后：回读到的落点被滚动极限夹住，尺寸不变。
+    expect(tilePlacement(plan, { x: 5000, y: 5000 })).toEqual({ x: 680, y: 1368, width: 1920, height: 1032 });
+    // 正常落点原样保留（不自己造偏移）。
+    expect(tilePlacement(plan, { x: 600, y: 1300 })).toEqual({ x: 600, y: 1300, width: 1920, height: 1032 });
+    // 比一屏小的目标：一片拍完，尺寸就是目标本身。
+    const single = planTiles({ boxWidth: 800, boxHeight: 600, tileWidth: view.width, tileHeight: view.height });
+    expect(tilePlacement(single, { x: 0, y: 0 })).toEqual({ x: 0, y: 0, width: 800, height: 600 });
   });
 });
