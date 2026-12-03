@@ -98,6 +98,7 @@ import { compileDocx } from './security/docx-compile-service.js';
 import { resolveCompileProfile } from './security/docx-compile-profile.js';
 import { renderPlaceholderHtml } from '../../shared/figures/figure-placeholder.js';
 import { preparePendingFigures, type PendingChapter } from '../../shared/figures/pending-figures.js';
+import { figureKindOfRef, figureKindOfSpecType, type FigureKind } from '../../shared/figure-size.js';
 import { figurePrintScale } from '../../shared/figure-print.js';
 import { createRuntimeActionRouter } from './security/runtime-action-router.js';
 import { authorizeDocumentReadPaths } from './security/document-access.js';
@@ -1081,6 +1082,29 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       ...(req?.images ?? []).filter((ref) => !String(ref).trim().toLowerCase().startsWith('pending:')),
       ...prepared.materials.map((material) => material.ref),
     ];
+    /**
+     * 图类型（规范第 2 批的高度档位）：`output/figures/<name>.json` 就是那张图的 spec，
+     * `type` 直接说明它是数据图/甘特/结构图。读不到（没有 .json、人工换过的图、
+     * 素材占位）就按引用名兜底——`pending-*` 是素材占位，其余一律 `unknown`
+     * （对认不出来源的图不擅自缩）。
+     */
+    const figureKindOf = async (ref: string): Promise<FigureKind> => {
+      const fromName = figureKindOfRef(ref);
+      if (fromName === 'pending') return 'pending';
+      const base = String(ref)
+        .replace(/\\/g, '/')
+        .split('/')
+        .pop()
+        ?.replace(/\.png$/i, '');
+      if (!base) return 'unknown';
+      const source = await readWorkspaceText(sessionId, `output/figures/${base}.json`);
+      if (!source) return 'unknown';
+      try {
+        return figureKindOfSpecType((JSON.parse(source) as { type?: unknown }).type);
+      } catch {
+        return 'unknown';
+      }
+    };
     for (const ref of [...new Set(refs)]) {
       const cleanRef = String(ref).replace(/^\.\//, '').replace(/\\/g, '/');
       const rel = cleanRef.startsWith('figures/')
@@ -1088,7 +1112,11 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         : `output/manuscript/${cleanRef}`;
       const read = await workspaceFiles.execute('readBytes', { sessionId, path: rel });
       if (read.ok && read.bytesBase64) {
-        images.push({ ref: String(ref), data: Buffer.from(read.bytesBase64, 'base64') });
+        images.push({
+          ref: String(ref),
+          data: Buffer.from(read.bytesBase64, 'base64'),
+          kind: await figureKindOf(String(ref)),
+        });
       }
     }
     const formatProfile = await resolveCompileProfile((path) => readWorkspaceText(sessionId, path));

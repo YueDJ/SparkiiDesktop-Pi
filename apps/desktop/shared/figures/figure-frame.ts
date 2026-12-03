@@ -15,10 +15,17 @@ import { EXPORT_PALETTE } from './figure-palette.js';
 /** 只用到 `title` 与 `style.palette`；`import type` 编译后没有运行时依赖。 */
 import type { DiagramSpec } from '../../agents/bid-writing/surface/figure-converter.js';
 
-/** 字号刻度来自 `packages/theme`（font.size-*），导出物固定浅色，不跟 UI 主题。 */
-export const FONT = { title: 14, kind: 11.5, node: 13, sub: 11.5, band: 12 } as const;
+/**
+ * 字号刻度来自 `packages/theme`（font.size-*），导出物固定浅色，不跟 UI 主题。
+ *
+ * 规范第 2 批（图内最小字号 9pt）：梯底从 11.5px（= 8.625pt）提到 **12px**——
+ * 12 × 0.75 = 9pt（小五）。图缩小后字号只会更小，所以梯底就是打印下限，
+ * 不能再留一个 8.625pt 的台阶（那是圆整的产物，不是可读的字）。
+ * 梯子：14（图题）/ 13（节点）/ 12（次要文字、刻度）。
+ */
+export const FONT = { title: 14, kind: 12, node: 13, sub: 12, band: 12 } as const;
 /** 整数行高：浏览器算出来的行盒高度是整数，布局盒高度才可推算。 */
-export const LINE = { title: 18, kind: 15, node: 17, sub: 15, band: 16 } as const;
+export const LINE = { title: 18, kind: 16, node: 17, sub: 16, band: 16 } as const;
 
 export const PAD_TOP = 2;
 export const PAD_BOTTOM = 6;

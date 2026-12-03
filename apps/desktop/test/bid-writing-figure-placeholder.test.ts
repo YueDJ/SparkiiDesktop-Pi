@@ -3,17 +3,19 @@
  *
  * 这个套件锁四件事：
  *  1. 语法：`pending:名称` / `pending:名称?建议：…` 拆得对，非占位引用一律不管；
- *  2. 占位图：A4 纵向 1:1.414（577 × 816），三行字齐全（名称 / 建议 / 可双击替换），
- *     灰虚线框在，且字色字号来自共用外框（不另起一套规范）；
+ *  2. 占位图：版心宽 × 0.40 版心高（577 × 326），四行字齐全（名称 / 建议 / 可双击替换 /
+ *     替换后版面自动调整），灰虚线框在，且字色字号来自共用外框（不另起一套规范）；
  *  3. 去重：同一素材名多处引用只渲染一张、只提醒一次；文件名由名称决定（同名同文件）；
  *  4. 导出体检：`本稿有 N 处素材待插入：…` 这条要能被识别成「提醒」而不是「错误」，
  *     并且改写后的正文进 `compileDocx` 后确实占一个图号（图号各自独立）。
  */
 import { describe, it, expect, vi } from 'vitest';
+import { FIGURE_CAP_BASIS_PX } from '../shared/figure-size.js';
 import {
   DEFAULT_PENDING_HINT,
   PLACEHOLDER_HEIGHT,
   PLACEHOLDER_NOTE,
+  PLACEHOLDER_REFLOW_HINT,
   PLACEHOLDER_WIDTH,
   isPendingFigureFile,
   isPendingRef,
@@ -81,20 +83,24 @@ describe('pending: 语法', () => {
 });
 
 describe('占位图模板', () => {
-  it('A4 纵向 1 : 1.414 —— 版心宽 577，高 816', () => {
+  it('版心宽 577，高 = 0.40 × 版心高 816 = 326（不再是 A4 整页 816）', () => {
     const figure = renderPlaceholderHtml('营业执照（副本）');
     expect(figure.width).toBe(PLACEHOLDER_WIDTH);
     expect(figure.width).toBe(577);
     expect(figure.height).toBe(PLACEHOLDER_HEIGHT);
-    expect(figure.height).toBe(816);
-    expect(figure.height / figure.width).toBeCloseTo(Math.SQRT2, 2);
+    // 0.40 × 816 = 326.4 → 326（规范里「约 330px」是同一档的圆整说法）。
+    expect(figure.height).toBe(326);
+    expect(figure.height / FIGURE_CAP_BASIS_PX).toBeCloseTo(0.4, 2);
   });
 
-  it('三行字与灰虚线框都在：一眼看出「这不是成品图」', () => {
+  it('四行字与灰虚线框都在：一眼看出「这不是成品图」，且说清替换后会重排', () => {
     const { html } = renderPlaceholderHtml('营业执照（副本）', 'A4 彩色扫描 300dpi');
     expect(html).toContain('此处插入：营业执照（副本）');
     expect(html).toContain('建议：A4 彩色扫描 300dpi');
     expect(html).toContain(PLACEHOLDER_NOTE);
+    // 第 2 条：占位不替未来的扫描件占满整页（换真图后 Word 自己重排）。
+    expect(html).toContain(PLACEHOLDER_REFLOW_HINT);
+    expect(PLACEHOLDER_REFLOW_HINT).toContain('实际素材可能占整页');
     expect(html).toContain('1.5px dashed #8A8F98');
     expect(html).toContain('#F7F8FA');
     // 素材名里的 & 之类必须转义（不能把标题区拆坏）。

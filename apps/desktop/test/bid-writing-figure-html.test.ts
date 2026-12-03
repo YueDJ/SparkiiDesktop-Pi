@@ -209,7 +209,7 @@ describe('toHtml — 布局盒、四类模板、单一视觉规范', () => {
     expect(html).toContain('flex:');
   });
 
-  it('视觉规范单一：字号刻度 14/13/12/11.5，颜色只来自 EXPORT_PALETTE', () => {
+  it('视觉规范单一：字号刻度 14/13/12（梯底 12px = 9pt），颜色只来自 EXPORT_PALETTE', () => {
     for (const palette of ['blue', 'green', 'orange'] as const) {
       const html = toHtml(spec({ ...ARCH, style: { palette } })).html;
       const stroke = EXPORT_PALETTE.canvas[palette].stroke;
@@ -223,7 +223,8 @@ describe('toHtml — 布局盒、四类模板、单一视觉规范', () => {
       }
     }
     const html = toHtml(spec(ARCH)).html;
-    for (const size of ['font-size:14px', 'font-size:13px', 'font-size:12px', 'font-size:11.5px']) {
+    // 梯底 12px（见 《视觉规范》第 2 批：图内最小字号 9pt），11.5px = 8.625pt 已被移除。
+    for (const size of ['font-size:14px', 'font-size:13px', 'font-size:12px']) {
       expect(html).toContain(size);
     }
     expect(html).toContain('font-family:"Microsoft YaHei"');

@@ -23,6 +23,13 @@
  *    text.
  */
 import { BODY_WIDTH_PX, BODY_WIDTH_TWIP, TWIP_PER_PX } from '../../../shared/docx-metrics.js';
+import { EXPORT_PALETTE } from '../../../shared/figures/figure-palette.js';
+import {
+  FIGURE_HEIGHT_CAP_PX,
+  figureKindOfRef,
+  fitFigureSize,
+  type FigureKind,
+} from '../../../shared/figure-size.js';
 import {
   DEFAULT_BID_PROFILE,
   bodyWidthTwipOf,
@@ -34,6 +41,11 @@ export interface CompileImage {
   ref: string;
   /** PNG bytes */
   data: Buffer;
+  /**
+   * 图类型（规范第 2 批的档位）：调用方从 `output/figures/<name>.json` 的 `type` 解。
+   * 不传就按引用名兜底（`pending-*` → 素材占位，其余 → `unknown` = 不擅自缩）。
+   */
+  kind?: FigureKind;
 }
 
 export interface CompileSection {
@@ -81,7 +93,12 @@ export type ManuscriptBlock =
   | { kind: 'ordered'; text: string; chapter: number }
   | { kind: 'quote'; text: string; chapter: number }
   | { kind: 'image'; alt: string; ref: string; chapter: number }
-  | { kind: 'table'; header: string[]; align: CellAlign[]; rows: string[][]; caption: string; chapter: number };
+  | { kind: 'table'; header: string[]; align: CellAlign[]; rows: string[][]; caption: string; chapter: number }
+  /**
+   * 表下注（规范 C7）：紧跟在表格块下方的那行 `[^表 8-1] 数据来源：…`。
+   * `text` 已经是去掉了 `[^…]` 锚与行首「注：」的正文（只印「数据来源：…」）。
+   */
+  | { kind: 'tableNote'; text: string; chapter: number };
 
 export interface TocEntry {
   level: 1 | 2 | 3 | 4;
@@ -123,6 +140,15 @@ const TOC_TITLE = '目录';
 /** 表题行：`表：设备清单` / `表: 设备清单`，独占一行，紧贴在表格块上方。 */
 const TABLE_CAPTION_LINE = /^表\s*[：:]\s*(.*)$/;
 
+/**
+ * 表下注（规范 C7）：`[^表 8-1] 数据来源：input/requirements.json 第 3 条`。
+ *
+ * 只把**紧跟表格块下方**的那一行当表下注（位置定语义）：`[^…]` 是锚（不印），
+ * 行首误写的「注：」也去掉（规范要求不出「注：」字样）。没有 `[^…]` 的普通
+ * 「数据来源：…」行保持原样，不抢正文。
+ */
+const TABLE_NOTE_LINE = /^\[\^[^\]\n]*\]\s*(.*)$/;
+
 /** 正文引用占位符：`{{fig:fig-1733.png}}` / `{{tab:设备清单}}`。 */
 const REF_PLACEHOLDER = /\{\{\s*(fig|tab)\s*:\s*([^}]+?)\s*\}\}/g;
 
@@ -157,6 +183,11 @@ const THREE_LINE_BORDER = { outer: 12, header: 6 } as const;
 const TABLE_BORDER_COLOR = '000000';
 /** 表内与题注单倍行距（twip）：表格是矩阵不是段落，1.5 倍会让 3 行表高出约 40%。 */
 const SINGLE_LINE_TWIP = 240;
+/**
+ * 表下注/图下来源的灰色：与图下「数据来源」小字同一值（`EXPORT_PALETTE.source`，
+ * docx 的 color 不带 `#`）。两处必须一样淡，否则同一份文件里两种注。
+ */
+const EXPORT_SOURCE_COLOR = EXPORT_PALETTE.source.replace('#', '');
 
 /**
  * Figure display width, in logical px at 96dpi (docx's own image unit:
@@ -166,15 +197,14 @@ const SINGLE_LINE_TWIP = 240;
 const FIGURE_WIDTH_PX = BODY_WIDTH_PX;
 
 /**
- * 图显示高度的上限（逻辑 px）：0.55 × 版心高 698pt = 384pt = 512px @96dpi。
+ * 图显示高度的上限（逻辑 px）——**不再是一个数**：按图类型分档（《视觉规范》第 2 批）。
  *
- * 《视觉规范》D6 写的是「≤384 px（≈0.55 版心高 = 288 pt）」——括号里的两个数对不上：
- * 384px = 288pt，而 0.55 × 698pt = 384pt。按「图+图题必须同页」的本意取 0.55 版心高，
- * 即 384pt = 512px。取 384px 会把现有 500px 高的图全部缩到 384/500 = 77%，
- * 并推翻「显示宽 577px」这个已验收锚点（无必要地变小）。
- * 超高的竖长图（1:2 以上）按高缩放、宽随之变小、居中。
+ * 分档表、字号下限（9pt = 12px）、放宽阶梯全在 `shared/figure-size.ts`：
+ * 数据图 245 / 甘特 310 / 素材占位 326 / 结构图 375 / 认不出来源的图 512。
+ * 第 1 批的 512 保留为 `unknown` 那一档（对用户自己贴的照片不擅自缩），也是放宽阶梯的
+ * 顶端——超出这一档才真的没地方可让。
  */
-export const FIGURE_MAX_HEIGHT_PX = 512;
+export const FIGURE_MAX_HEIGHT_PX = FIGURE_HEIGHT_CAP_PX.unknown;
 
 /**
  * 按当前 profile 的版心算出的图宽上限（逻辑 px）：边距变窄时**不**放大图片
@@ -380,7 +410,17 @@ export function parseManuscript(sections: CompileSection[]): ManuscriptBlock[] {
           blocks.pop();
         }
         blocks.push({ kind: 'table', header: table.header, align: table.align, rows: table.rows, caption, chapter });
-        i = table.next - 1;
+        // 表下注：表格块下方紧跟的 `[^表 x-x] 数据来源：…`（中间允许空行，不允许其它内容）。
+        let cursor = table.next;
+        while (cursor < lines.length && !lines[cursor].trim()) cursor += 1;
+        const note = TABLE_NOTE_LINE.exec(lines[cursor]?.trim() ?? '');
+        const noteText = note ? note[1].trim().replace(/^注\s*[：:]\s*/, '').trim() : '';
+        if (noteText) {
+          blocks.push({ kind: 'tableNote', text: noteText, chapter });
+          i = cursor;
+        } else {
+          i = table.next - 1;
+        }
         continue;
       }
       // Image: ![alt](ref)
@@ -788,6 +828,12 @@ export async function compileDocx(
     } = await import('docx');
     const byRef = new Map(images.map((i) => [i.ref.replace(/\\/g, '/'), i.data]));
     const imageData = (ref: string) => byRef.get(ref) ?? byRef.get(ref.replace(/^\.\//, ''));
+    /** 图类型（档位）：调用方从 `output/figures/<name>.json` 的 `type` 解出来。 */
+    const kindByRef = new Map(
+      images
+        .filter((i) => i.kind)
+        .map((i) => [i.ref.replace(/\\/g, '/'), i.kind as FigureKind] as const),
+    );
     const blocks = parseManuscript(sections);
     // 目录行与正文标题共用一份 bookmark（`_toc_<序>`）：两边各数一道标题迟早错位。
     const { entries: toc, bookmarkOf: headingBookmark } = tocEntriesWithBookmarks(blocks);
@@ -873,6 +919,24 @@ export async function compileDocx(
       const linkId = bookmarkIdGen();
       return [new BookmarkStart(name, linkId), run, new BookmarkEnd(linkId)] as unknown as import('docx').ParagraphChild[];
     };
+
+    /**
+     * 表下注（规范 C7）：小五宋体 9pt、灰、左对齐、与表格间距 3pt（60 twip）。
+     *
+     * 与图下「数据来源」小字同一视觉：同一灰色、同一字号、同样不写「注：」。
+     * 不写 firstLineChars：笔记不该首行缩进（缩进会让它看着像正文）。
+     */
+    const tableNoteParagraph = (text: string) => new Paragraph({
+      alignment: AlignmentType.LEFT,
+      spacing: { before: 60, after: 0, line: SINGLE_LINE_TWIP, lineRule: 'auto' },
+      indent: { firstLineChars: 0, firstLine: 0 },
+      children: [new TextRun({
+        text,
+        size: 18, // 小五 = 9pt（half-point 18）
+        color: EXPORT_SOURCE_COLOR,
+        font: profile.font,
+      })],
+    });
 
     /** 题注段落：居中、宋体五号（sz=21）、带 bookmark 供 PAGEREF。
      *
@@ -1090,6 +1154,10 @@ export async function compileDocx(
     if (numbering.figures.length > 0) captionList('图目录', numbering.figures, true);
     if (numbering.tables.length > 0) captionList('表目录', numbering.tables, numbering.figures.length === 0);
 
+    // 为保可读性（图内最小字号 9pt）超出建议高度的图：汇总成**一条**体检，
+    // 不让每张数据图都在导出体检里刷一行（那样用户就不看了）。
+    const oversizedFigures: Array<{ label: string; height: number; suggested: number }> = [];
+
     // ── 正文 ────────────────────────────────────────────────────────────────
     // 封面只放标题，正文一律另起一页（封面是第一页，不跟正文挤在一起）。
     let firstBody = true;
@@ -1104,7 +1172,7 @@ export async function compileDocx(
       // 表格下沿与后续正文之间留 12pt（profile.blockGap）：正文不顶着表格下框线开始。
       // 其它块后面保持原样（正文段之间不要凭空多出间距）。
       const previous = blocks[index - 1];
-      const textSpacing = previous && previous.kind === 'table'
+      const textSpacing = previous && (previous.kind === 'table' || previous.kind === 'tableNote')
         ? { ...bodySpacing, before: profile.blockGap }
         : bodySpacing;
 
@@ -1147,7 +1215,19 @@ export async function compileDocx(
           const data = imageData(block.ref);
           if (!data) break; // missing image: skip, never fail the export
           const dims = imageSize(data) ?? { w: 600, h: 300 };
-          const size = imageDisplaySize(dims, figureWidthPx);
+          // 类型：引用名是 `pending-*` 就是素材占位（名称权威），否则看调用方从 spec 里解的。
+          const kind: FigureKind = figureKindOfRef(block.ref) === 'pending'
+            ? 'pending'
+            : (kindByRef.get(block.ref.replace(/\\/g, '/')) ?? 'unknown');
+          const fit = fitFigureSize({ kind, dims, maxWidthPx: figureWidthPx });
+          // 为保 9pt 往放宽阶梯上让过档：记下来，最后汇总成一条体检。
+          if (fit.relaxedSteps > 0) {
+            oversizedFigures.push({
+              label: caption?.label ?? (block.alt || block.ref),
+              height: fit.height,
+              suggested: fit.suggestedCapPx,
+            });
+          }
           const captionAbove = Boolean(caption) && profile.captionPlacement.figure === 'above';
           // 图题在图上时：题注先出（keepNext 把它和下面的图绑在一起）。
           if (captionAbove) children.push(captionParagraph(caption!, 'figure', { keepNext: true }));
@@ -1162,7 +1242,8 @@ export async function compileDocx(
               type: 'png',
               data: new Uint8Array(data),
               // docx takes px @96dpi here (1px = 9525 EMU), not raster pixels.
-              transformation: { width: size.width, height: size.height },
+              // 宽高已按类型上限等比缩过（`fitFigureSize`）：段落居中，图跟着居中。
+              transformation: { width: fit.width, height: fit.height },
               altText: { name: block.alt || block.ref, title: block.alt || '图', description: block.alt || '' },
             })],
           }));
@@ -1170,6 +1251,11 @@ export async function compileDocx(
           if (caption && !captionAbove) children.push(captionParagraph(caption, 'figure'));
           break;
         }
+        case 'tableNote':
+          // 表下注（规范 C7）：`[^表 8-1] 数据来源：…` 渲染成小五宋体（9pt）、灰、
+          // 左对齐、与表格间距 3pt；`[^…]` 只是锚，不印；「注：」也不印。
+          children.push(tableNoteParagraph(block.text));
+          break;
         case 'bullet':
           children.push(new Paragraph({
             pageBreakBefore: breakBefore || undefined,
@@ -1206,6 +1292,15 @@ export async function compileDocx(
             children: inlineRuns(text),
           }));
       }
+    }
+    if (oversizedFigures.length) {
+      // 一条汇总，不是每张图一行：数据图天然就贴着 9pt 下限，不然导出体检会变成噪声。
+      const names = oversizedFigures.slice(0, 3).map((f) => `${f.label}（${f.height}px）`).join('、');
+      const more = oversizedFigures.length > 3 ? ` 等 ${oversizedFigures.length} 张` : '';
+      warnings.push(
+        `这 ${oversizedFigures.length} 张图超出建议高度（${oversizedFigures[0].suggested}px）：` +
+        `${names}${more} 为保可读性（图内最小字号 9pt）已放宽高度上限；要更矮的图需改出图模板。`,
+      );
     }
 
     // ── 页眉：项目名（宋体 9pt 居中 + 下框线），封面（首页）不显示 ────────

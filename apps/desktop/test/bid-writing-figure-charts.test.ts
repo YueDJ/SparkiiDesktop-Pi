@@ -142,12 +142,12 @@ describe('数据图：类型注册与出图', () => {
     expect(off).not.toContain('柱状图');
     const html = toHtml(spec({ ...BAR, showInnerTitle: true })).html;
     expect(html).toContain('font-size:14px');
-    expect(html).toContain('font-size:11.5px');
+    expect(html).toContain('font-size:12px');
     expect(html).toContain('font-family:"Microsoft YaHei"');
     expect(html).toContain('单位：台（套）');
     expect(html).toContain('class="hd"');
     expect(html).toContain('class="kind"');
-    // 来源必须是右下角的小字：宋体 11.5px + 指定灰（与标题开关无关）
+    // 来源必须是右下角的小字：宋体 12px（= 9pt）+ 指定灰（与标题开关无关）
     expect(html).toContain('class="fsrc"');
     expect(html).toContain('font-family:"SimSun","宋体"');
     expect(html).toContain(EXPORT_PALETTE.source);

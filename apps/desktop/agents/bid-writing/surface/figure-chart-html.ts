@@ -28,7 +28,7 @@ const CHART_PAD = 16;
 const CHART_W = FIGURE_BODY_WIDTH_PX - CHART_PAD * 2;
 /** 绘图区高度（不含图例与类目名）。 */
 const PLOT_H = 240;
-/** 图例行高（与 11.5px 字号的整数行高一致）。 */
+/** 图例行高（与 `LINE.sub` 一致的整数行高，12px 字号）。 */
 const LEGEND_H = 18;
 
 const P = EXPORT_PALETTE;
@@ -66,7 +66,7 @@ export interface ChartFigure {
   svg: string;
   /** 模板专属的几条样式（`.body.chart` 等）；共用框在 `figure-frame.ts`。 */
   css: string;
-  /** 页脚：左边一行概览，右边**数据来源**（宋体 11.5px 灰，右下角）。 */
+  /** 页脚：左边一行概览，右边**数据来源**（宋体 12px 灰，右下角）。 */
   footer: string;
   /** 图体高度（不含标题区/页脚，由 `toHtml()` 加起来）。 */
   height: number;
@@ -1254,7 +1254,7 @@ const CHART_CSS = `
 `;
 
 /**
- * 页脚：**只印数据来源**（宋体 11.5px 灰，右下角）。
+ * 页脚：**只印数据来源**（宋体 12px 灰，右下角）。
  *
  * 左边那句「3 个系列 · 6 个类目」是开发视角的统计元信息，不是图的内容——
  * 正文的图题已经说明了这是什么图，图里再印一行统计数字会让评标专家以为是数据。

@@ -18,6 +18,8 @@
  */
 import {
   DEFAULT_PENDING_HINT,
+  PLACEHOLDER_HEIGHT,
+  PLACEHOLDER_WIDTH,
   parsePendingRef,
   pendingFigureRef,
   pendingStampFile,
@@ -147,7 +149,10 @@ export async function preparePendingFigures(
     const ref = pendingFigureRef(material.name);
     const pngPath = `${PENDING_FIGURES_DIR}/${ref.replace(/^figures\//, '')}`;
     const stampPath = `${PENDING_FIGURES_DIR}/${pendingStampFile(material.name)}`;
-    const stamp = `${material.name}\n${material.hint}\n`;
+    // 指纹除了「名称 + 提示」还带**占位图尺寸**：规范改了占位图的高度（第 2 批：
+    // A4 整页 816px → 0.40 版心高 330px）时，老项目盘上那张 816px 的旧占位图
+    // 必须重渲，否则「改名/改提示才重渲」会让旧尺寸的占位图永远赖在稿子里。
+    const stamp = `${material.name}\n${material.hint}\n${PLACEHOLDER_WIDTH}x${PLACEHOLDER_HEIGHT}\n`;
     let rendered = false;
     const upToDate = (await io.exists(pngPath)) && (await io.stampOf(stampPath)) === stamp;
     if (!upToDate) {

@@ -20,6 +20,7 @@
  */
 import { EXPORT_PALETTE } from './figure-palette.js';
 import { FIGURE_BODY_WIDTH_PX } from '../figure-print.js';
+import { FIGURE_HEIGHT_CAP_PX } from '../figure-size.js';
 import { esc, figureShell } from './figure-frame.js';
 /** 占位图只需要 `type` / `title` / `style.palette` / `layout`；type-only，无运行时依赖。 */
 import type { DiagramSpec } from '../../agents/bid-writing/surface/figure-converter.js';
@@ -30,10 +31,23 @@ export const PENDING_PREFIX = 'pending:';
 export const DEFAULT_PENDING_HINT = 'A4 扫描件，300dpi';
 /** 第三行小字：告诉人工这张图是可以被替换的。 */
 export const PLACEHOLDER_NOTE = '导出后可双击本图替换成实际素材';
+/**
+ * 第三行小字后面的那句话：占位**不替**未来的扫描件占位整页。
+ *
+ * 这句话是给写正文的人看的：以前占位图是 A4 整页高（816px），一张就吃掉整页，
+ * 正文后面半页空白。现在占位只要 0.40 × 版心高（330px），真图一换上来，
+ * Word 自己会重排——版面不该为一个还没影的扫描件先空着。
+ */
+export const PLACEHOLDER_REFLOW_HINT = '实际素材可能占整页，替换后版面会自动调整';
 /** 占位图版心宽：与其它图同一条口径（`shared/figure-print.ts`）。 */
 export const PLACEHOLDER_WIDTH = FIGURE_BODY_WIDTH_PX;
-/** A4 纵向 1 : 1.414 —— 高 = round(577 × √2) = 816。 */
-export const PLACEHOLDER_HEIGHT = Math.round(PLACEHOLDER_WIDTH * Math.SQRT2);
+/**
+ * 占位图盒高 = 素材占位档的高度上限（规范第 2 批：0.40 × 版心高 = 330px）。
+ *
+ * 这个尺寸就是渲染尺寸（不是渲染完再缩）：占位图里的字按 330px 高的盒子排版，
+ * 所以打印时图内最小字号仍然是 9pt，不会因为「图变小了」而糊掉。
+ */
+export const PLACEHOLDER_HEIGHT = FIGURE_HEIGHT_CAP_PX.pending;
 /** 虚线框描边（灰）与浅灰底；白底来自共用外框。 */
 const BOX_LINE = EXPORT_PALETTE.source; // #8A8F98
 const BOX_FILL = '#F7F8FA';
@@ -138,23 +152,23 @@ export interface PlaceholderFigure {
 /** 占位图专属样式（只加布局类，字号/配色仍来自 `figure-frame.ts` 的共用底样式）。 */
 function placeholderCss(): string {
   return `
-.ph .phbox{flex:1 1 auto;min-height:240px;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:32px 28px;border:1.5px dashed ${BOX_LINE};border-radius:6px;background:${BOX_FILL}}
+.ph .phbox{flex:1 1 auto;min-height:150px;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:18px 28px;border:1.5px dashed ${BOX_LINE};border-radius:6px;background:${BOX_FILL}}
 .ph .phmain{font-size:15px;line-height:22px;font-weight:700;color:${EXPORT_PALETTE.text};text-align:center;overflow-wrap:anywhere}
 .ph .phhint{font-size:12px;line-height:18px;color:${EXPORT_PALETTE.textSecondary};text-align:center;overflow-wrap:anywhere}
-.ph .phnote{font-size:11.5px;line-height:17px;color:${BOX_LINE};text-align:center}
+.ph .phnote{font-size:12px;line-height:17px;color:${BOX_LINE};text-align:center;overflow-wrap:anywhere}
 `;
 }
 
 /**
- * 一张占位图：A4 纵向（577 × 816），标题区写素材名，主体是一个灰虚线空框，
- * 框里三行字（此处插入…/ 建议规格 / 可双击替换）。
+ * 一张占位图：版心宽 × 0.40 版心高（577 × 330），标题区写素材名，主体是一个灰虚线空框，
+ * 框里四行字（此处插入…/ 建议规格 / 可双击替换 / 替换后版面自动调整）。
  */
 export function renderPlaceholderHtml(name: string, hint: string = DEFAULT_PENDING_HINT): PlaceholderFigure {
   const material = String(name ?? '').trim() || '待补充素材';
   const advice = String(hint ?? '').trim() || DEFAULT_PENDING_HINT;
   // 占位图不是「画出来的图」：它没有 spec 数据，只借共用外框（标题区/页脚/字号）。
   const spec: DiagramSpec = { type: 'architecture', title: material, layout: 'TB', nodes: [], edges: [] };
-  const body = `<div class="phbox"><div class="phmain">此处插入：${esc(material)}</div><div class="phhint">建议：${esc(advice)}</div><div class="phnote">${esc(PLACEHOLDER_NOTE)}</div></div>`;
+  const body = `<div class="phbox"><div class="phmain">此处插入：${esc(material)}</div><div class="phhint">建议：${esc(advice)}</div><div class="phnote">${esc(PLACEHOLDER_NOTE)}</div><div class="phnote">${esc(PLACEHOLDER_REFLOW_HINT)}</div></div>`;
   const footer = `<div class="ftr"><div class="frow"><span>素材占位图 · 非成品图</span><span class="fsrc">待插入实际素材</span></div></div>`;
   const html = figureShell({
     spec,
