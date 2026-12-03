@@ -13,7 +13,7 @@ import remarkGfm from 'remark-gfm';
 import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
 import { parseBlocks, type Block } from './block-merge.js';
 import { stripRepeatedChapterHeading } from './chapter-heads.js';
-import { isPendingRef, parsePendingRef } from './figure-placeholder.js';
+import { isPendingRef, parsePendingRef } from '../../../shared/figures/figure-placeholder.js';
 
 /**
  * `pending:` 素材占位在编辑器里的样子（P2b）。
