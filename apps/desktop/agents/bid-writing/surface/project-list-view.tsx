@@ -443,7 +443,7 @@ export default function BidProjectListView({
           <ExportFormatNote format={lastExport.format} />
           {lastExport.warnings && lastExport.warnings.length > 0 && (
             <details className="bw-export-warnings" data-testid="project-export-warnings">
-              <summary>{lastExport.warnings.length} 条提示（编号/引用可能对不上）</summary>
+              <summary>{lastExport.warnings.length} 条提示（请逐条核对）</summary>
               <ul>
                 {lastExport.warnings.map((warning, index) => (
                   <li key={index}>{warning}</li>

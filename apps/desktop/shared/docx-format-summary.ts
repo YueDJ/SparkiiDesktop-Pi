@@ -71,8 +71,8 @@ export function cmLabelOf(twip: number): string {
 export function lineLabelOf(line: number, lineRule: 'auto' | 'exact' | 'atLeast'): string {
   if (lineRule === 'auto') {
     if (line === 240) return '单倍行距';
-    const multiple = line / 240;
-    return `${Number.isInteger(multiple) ? multiple : multiple.toFixed(2)} 倍行距`;
+    // 360/240 = 1.5，不要写成 1.50：摘要里的数字是给人核对的，不是小数位数比赛。
+    return `${Math.round((line / 240) * 100) / 100} 倍行距`;
   }
   const pounds = line / 20;
   const value = Number.isInteger(pounds) ? pounds : pounds.toFixed(1);

@@ -2918,7 +2918,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           <ExportFormatNote format={exportFormat ?? undefined} />
           {exportWarnings.length > 0 && (
             <>
-              <span>导出完成，{exportWarnings.length} 条提示（编号/引用可能对不上）</span>
+              <span>导出完成，{exportWarnings.length} 条提示（请逐条核对）</span>
               <details className="bw-export-warnings">
                 <summary>查看</summary>
                 <ul>

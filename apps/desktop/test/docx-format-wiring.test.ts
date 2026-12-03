@@ -136,6 +136,18 @@ describe('resolveCompileProfile：招标要求 → profile', () => {
     expect(resolved.summary.line).toContain('来源：招标要求 2 条');
   });
 
+  it('正文字号：四号 → sz=28（A 的「小四」与默认一致，字号变化靠这条钉住）', async () => {
+    const { profile } = await resolveCompileProfile(
+      readerOf(JSON.stringify({ version: 1, items: [{ kind: 'format', text: '正文使用四号字体' }] })),
+    );
+    expect(profile.bodySizeHalfPt).toBe(28);
+    const { bytes, document } = await compileWith(profile, '系统分三层。');
+    // 字号落在 docDefaults（styles.xml）上，段落 run 继承它；首行缩进 2 字符跟着字号算
+    // （四号 14pt → 2×14pt×20 = 560 twip），两者必须同步。
+    expect(zipText(bytes, 'word/styles.xml')).toContain('<w:sz w:val="28"/>');
+    expect(document).toContain('w:firstLine="560"');
+  });
+
   it('页边距改了：版心从 profile 推出来，与默认常量对得上', async () => {
     const resolved = await resolveCompileProfile(readerOf(JSON.stringify(PROJECT_A)));
     expect(bodyWidthTwipOf(resolved.profile)).toBe(BODY_A);
