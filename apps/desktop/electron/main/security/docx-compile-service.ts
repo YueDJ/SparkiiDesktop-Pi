@@ -8,6 +8,12 @@
  * Format decisions (see the delivery report for the trade-offs):
  *  - 目录 is a static list of headings, no page numbers and no TOC field: Word/
  *    WPS show it correctly on first open, nothing to "update".
+ *  - 图题/表题与编号也在导出期静态重排（P1b）：`图 {章}-{序}` / `表 {章}-{序}`，
+ *    章 = 章节下标 + 1，序 = 该章内图/表各自从 1 开始。不用 SEQ/REF 域：WPS 12 无视
+ *    `w:updateFields`，同一份文件 WPS 导 PDF 仍是旧号（spike 实测）。
+ *  - 图目录/表目录用 PAGEREF 域取页码（Word 与 WPS 都会自动刷），不用 TOC 域。
+ *  - 表格 `<`/`^` 合并单元格照 `w:gridSpan` / `w:vMerge` 写；vMerge 续行必须补空单元格，
+ *    否则列错位。
  *  - Page numbers are real PAGE / NUMPAGES fields. Word repaginates them itself;
  *    WPS may need one 「更新域」 before the total shows up.
  *  - A Markdown table only becomes a `<w:tbl>` when it is a *complete* table
@@ -34,26 +40,74 @@ export interface CompileResult {
   ok: boolean;
   docx?: Buffer;
   error?: string;
+  /**
+   * 导出体检：正文引用了不存在的图/表、正文里的字面编号与重排后的编号对不上。
+   * 一条都不阻断导出——稿子照出，但用户必须看见（UI 侧要显示这几行）。
+   */
+  warnings: string[];
 }
 
 export type CellAlign = 'left' | 'center' | 'right';
 
-/** Parsed manuscript — the shape the DOCX renderer walks (and the tests pin). */
+/**
+ * Parsed manuscript — the shape the DOCX renderer walks (and the tests pin).
+ * `chapter` 是章节下标 + 1（不是「数到了几个一级标题」）：章里的 `# xxx` 小节标题
+ * 不该把图号推进到下一章。
+ */
 export type ManuscriptBlock =
-  | { kind: 'heading'; level: 1 | 2 | 3 | 4; text: string }
-  | { kind: 'paragraph'; text: string }
-  | { kind: 'bullet'; text: string }
-  | { kind: 'ordered'; text: string }
-  | { kind: 'quote'; text: string }
-  | { kind: 'image'; alt: string; ref: string }
-  | { kind: 'table'; header: string[]; align: CellAlign[]; rows: string[][] };
+  | { kind: 'heading'; level: 1 | 2 | 3 | 4; text: string; chapter: number }
+  | { kind: 'paragraph'; text: string; chapter: number }
+  | { kind: 'bullet'; text: string; chapter: number }
+  | { kind: 'ordered'; text: string; chapter: number }
+  | { kind: 'quote'; text: string; chapter: number }
+  | { kind: 'image'; alt: string; ref: string; chapter: number }
+  | { kind: 'table'; header: string[]; align: CellAlign[]; rows: string[][]; caption: string; chapter: number };
 
 export interface TocEntry {
   level: 1 | 2 | 3 | 4;
   text: string;
 }
 
+/** 一张图/一张表在本次导出里得到的号。 */
+export interface CaptionEntry {
+  /** 导出后的编号，如 `图 1-2`。 */
+  label: string;
+  /** 题注文字：图的 `alt` / 表的 `表：` 后面那句话（没有就是空串）。 */
+  text: string;
+  /** 题注段落的 bookmark 名（PAGEREF 的目标；Word 书名 ≤ 40 字符、不带空格）。 */
+  bookmark: string;
+  chapter: number;
+  seq: number;
+  /** 正文 `{{fig:name}}` / `{{tab:name}}` 的查找键。 */
+  name: string;
+}
+
+/** 编号结果：顺序与正文一致，`blockCaption` 让渲染器按块下标找到自己的号。 */
+export interface CaptionNumbering {
+  figures: CaptionEntry[];
+  tables: CaptionEntry[];
+  blockCaption: Map<number, CaptionEntry>;
+}
+
+/**
+ * 图片引用 → 引用键：取 basename、去扩展名（`figures/fig-1733.png` → `fig-1733`）。
+ * 正文里的 `{{fig:...}}` 两种写法（带不带扩展名）都能对上。
+ */
+export function figureKey(ref: string): string {
+  const base = String(ref ?? '').replace(/\\/g, '/').split('/').pop() ?? '';
+  return base.replace(/\.[A-Za-z0-9]{1,5}$/, '').trim();
+}
+
 const TOC_TITLE = '目录';
+
+/** 表题行：`表：设备清单` / `表: 设备清单`，独占一行，紧贴在表格块上方。 */
+const TABLE_CAPTION_LINE = /^表\s*[：:]\s*(.*)$/;
+
+/** 正文引用占位符：`{{fig:fig-1733.png}}` / `{{tab:设备清单}}`。 */
+const REF_PLACEHOLDER = /\{\{\s*(fig|tab)\s*:\s*([^}]+?)\s*\}\}/g;
+
+/** 正文里已经写死的字面编号：`图 1-2` / `表 3-1`（也容全角横线与减号）。 */
+const LITERAL_LABEL = /([图表])\s*(\d+)\s*[-－—]\s*(\d+)/g;
 /**
  * Table frame width in twips — the body width (A4 11906 − left 1797 − right 1440 = 8669),
  * not a number of its own. A bordered table that is wider lands on the right page
@@ -156,6 +210,9 @@ interface TableBlock {
  * Parse a complete table starting at `start`. Half-formed tables (no separator,
  * ragged column counts) return null so the caller keeps the raw lines as
  * paragraphs — losing a cell is worse than losing the table formatting.
+ *
+ * 列数按**原始格数**算：`<` 占一格但并入左侧单元格，所以一行占的网格列数还是它
+ * 的原始格数（分组表头 `技术参数 | <` 与正文行的普通两格所占列数一致）。
  */
 export function parseTableBlock(lines: string[], start: number): TableBlock | null {
   const header = splitTableRow(lines[start] ?? '');
@@ -176,9 +233,11 @@ export function parseTableBlock(lines: string[], start: number): TableBlock | nu
 /** Markdown subset → blocks. Section titles become level-1 headings. */
 export function parseManuscript(sections: CompileSection[]): ManuscriptBlock[] {
   const blocks: ManuscriptBlock[] = [];
-  for (const section of sections) {
+  for (const [sectionIndex, section] of sections.entries()) {
+    // 章号 = 章节下标 + 1：章文件里的 `# xxx` 小节标题不会把图号推到下一章。
+    const chapter = sectionIndex + 1;
     const title = String(section.title ?? '').trim();
-    blocks.push({ kind: 'heading', level: 1, text: title });
+    blocks.push({ kind: 'heading', level: 1, text: title, chapter });
     // A chapter file often starts by repeating its own title as a heading; keep
     // the text in the body (it is the author's manuscript) but flag it so the
     // 目录 does not list the same chapter twice.
@@ -195,14 +254,22 @@ export function parseManuscript(sections: CompileSection[]): ManuscriptBlock[] {
 
       const table = parseTableBlock(lines, i);
       if (table) {
-        blocks.push({ kind: 'table', header: table.header, align: table.align, rows: table.rows });
+        // 表题约定：紧邻表格块的上一行独占一行且以 `表：`/`表:` 开头。
+        // 它是题注来源，不是正文段落——从 blocks 里摘掉，渲染成表上方的题注。
+        const previous = blocks[blocks.length - 1];
+        let caption = '';
+        if (previous && previous.kind === 'paragraph' && TABLE_CAPTION_LINE.test(previous.text)) {
+          caption = previous.text.replace(TABLE_CAPTION_LINE, '$1').trim();
+          blocks.pop();
+        }
+        blocks.push({ kind: 'table', header: table.header, align: table.align, rows: table.rows, caption, chapter });
         i = table.next - 1;
         continue;
       }
       // Image: ![alt](ref)
       const img = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(line);
       if (img) {
-        blocks.push({ kind: 'image', alt: img[1], ref: img[2].trim() });
+        blocks.push({ kind: 'image', alt: img[1], ref: img[2].trim(), chapter });
         continue;
       }
       // Headings: # … ####
@@ -214,29 +281,29 @@ export function parseManuscript(sections: CompileSection[]): ManuscriptBlock[] {
         // 屏幕上那块标题已经由章节头渲染过了，导出再打一遍就是同一行字出现两次，
         // 用户回 Word 第一件事就是删它。只丢这个开头的重复标题，其余一律不动。
         if (first && titleKey && plainHeadingText(text) === titleKey) continue;
-        blocks.push({ kind: 'heading', level, text });
+        blocks.push({ kind: 'heading', level, text, chapter });
         continue;
       }
       // Bullet: - / *
       const bullet = /^[-*]\s+(.*)$/.exec(line);
       if (bullet) {
-        blocks.push({ kind: 'bullet', text: bullet[1] });
+        blocks.push({ kind: 'bullet', text: bullet[1], chapter });
         continue;
       }
       // Ordered list: 1. / 1) — rendered as a real Word numbered list, the
       // ordinal must not survive as literal text.
       const ordered = /^\d{1,2}[.)]\s+(.*)$/.exec(line);
       if (ordered) {
-        blocks.push({ kind: 'ordered', text: ordered[1] });
+        blocks.push({ kind: 'ordered', text: ordered[1], chapter });
         continue;
       }
       // Block quote: `> text` — left border + indent, the `>` is markup only.
       const quote = /^>\s?(.*)$/.exec(line);
       if (quote && quote[1].trim()) {
-        blocks.push({ kind: 'quote', text: quote[1] });
+        blocks.push({ kind: 'quote', text: quote[1], chapter });
         continue;
       }
-      blocks.push({ kind: 'paragraph', text: line });
+      blocks.push({ kind: 'paragraph', text: line, chapter });
     }
   }
   return blocks;
@@ -264,6 +331,126 @@ export function tocEntries(blocks: ManuscriptBlock[]): TocEntry[] {
     entries.push({ level: block.level, text });
   }
   return entries;
+}
+
+/**
+ * 给每个图片块/表格块分配 `图 {章}-{序}` / `表 {章}-{序}`。
+ *
+ * 章 = 块所在的章节下标 + 1（`parseManuscript` 已经记在 block.chapter 上），
+ * 序 = 该章内图/表各自从 1 开始。没嵌进来的图（文件缺失）不占号——否则正文
+ * 会指向一个根本没出现在文档里的图号。
+ */
+export function numberCaptions(
+  blocks: ManuscriptBlock[],
+  opts: { imageExists?: (ref: string) => boolean } = {},
+): CaptionNumbering {
+  const counters = new Map<number, { fig: number; tab: number }>();
+  const counterOf = (chapter: number) => {
+    let counter = counters.get(chapter);
+    if (!counter) {
+      counter = { fig: 0, tab: 0 };
+      counters.set(chapter, counter);
+    }
+    return counter;
+  };
+  const figures: CaptionEntry[] = [];
+  const tables: CaptionEntry[] = [];
+  const blockCaption = new Map<number, CaptionEntry>();
+  for (const [index, block] of blocks.entries()) {
+    if (block.kind === 'image') {
+      if (opts.imageExists && !opts.imageExists(block.ref)) continue;
+      const counter = counterOf(block.chapter);
+      counter.fig += 1;
+      const entry: CaptionEntry = {
+        label: `图 ${block.chapter}-${counter.fig}`,
+        text: block.alt.trim(),
+        bookmark: `_fig_${block.chapter}_${counter.fig}`,
+        chapter: block.chapter,
+        seq: counter.fig,
+        name: figureKey(block.ref),
+      };
+      figures.push(entry);
+      blockCaption.set(index, entry);
+      continue;
+    }
+    if (block.kind === 'table') {
+      const counter = counterOf(block.chapter);
+      counter.tab += 1;
+      const entry: CaptionEntry = {
+        label: `表 ${block.chapter}-${counter.tab}`,
+        text: block.caption.trim(),
+        bookmark: `_tab_${block.chapter}_${counter.tab}`,
+        chapter: block.chapter,
+        seq: counter.tab,
+        name: block.caption.trim(),
+      };
+      tables.push(entry);
+      blockCaption.set(index, entry);
+    }
+  }
+  return { figures, tables, blockCaption };
+}
+
+/** 正文里带字的那几种块（用于「第 N 段」定位与引用改写）。 */
+function blockText(block: ManuscriptBlock): string | null {
+  return 'text' in block ? block.text : null;
+}
+
+/**
+ * 正文引用改写 + 两条体检：
+ *  1. `{{fig:name}}` / `{{tab:name}}` 找不到对应的图/表 → 落成 `图 ?` 并告警；
+ *  2. 正文里已经写死的 `图 1-2` / `表 3-1` 与本次重排后的编号对不上 → 告警。
+ *
+ * 两条都**不阻断导出**：稿子照出，问题交给用户看。
+ */
+export function resolveReferences(
+  blocks: ManuscriptBlock[],
+  numbering: CaptionNumbering,
+): { text: Map<number, string>; warnings: string[] } {
+  const figuresByName = new Map<string, CaptionEntry>();
+  for (const entry of numbering.figures) {
+    if (entry.name && !figuresByName.has(entry.name)) figuresByName.set(entry.name, entry);
+  }
+  const tablesByName = new Map<string, CaptionEntry>();
+  for (const entry of numbering.tables) {
+    if (entry.name && !tablesByName.has(entry.name)) tablesByName.set(entry.name, entry);
+  }
+  const validLabels = new Set<string>([
+    ...numbering.figures.map((e) => e.label),
+    ...numbering.tables.map((e) => e.label),
+  ]);
+
+  const text = new Map<number, string>();
+  const warnings: string[] = [];
+  let ordinal = 0;
+  for (const [index, block] of blocks.entries()) {
+    const raw = blockText(block);
+    if (raw === null) continue;
+    ordinal += 1;
+    // 占位符先记一份去掉它的原文，供字面编号检查（否则我们自己换上去的新号
+    // 会被当成「作者写死的号」再报一遍）。
+    const literalScan = raw.replace(REF_PLACEHOLDER, '');
+    const replaced = raw.replace(REF_PLACEHOLDER, (match, kind: string, rawName: string) => {
+      const name = rawName.trim();
+      const entry = kind === 'fig'
+        ? figuresByName.get(figureKey(name)) ?? figuresByName.get(name)
+        : tablesByName.get(name);
+      if (!entry) {
+        const label = kind === 'fig' ? '图' : '表';
+        warnings.push(`正文引用了不存在的${label} ${name}（第 ${ordinal} 段）`);
+        return `${label} ?`;
+      }
+      return entry.label;
+    });
+    for (const m of literalScan.matchAll(LITERAL_LABEL)) {
+      const label = `${m[1]} ${m[2]}-${m[3]}`;
+      if (!validLabels.has(label)) {
+        warnings.push(`正文里的字面编号 ${label} 与本次重排后的编号对不上（第 ${ordinal} 段）`);
+      }
+    }
+    text.set(index, replaced);
+  }
+  return { text, warnings };
 }
 
 /** Strip **bold** / *italic* / `code` / [text](url) markers — used for width measuring. */
@@ -302,6 +489,89 @@ export function columnWidths(
   return widths;
 }
 
+/** 合并模型里的一格（已解成 docx 能直接用的属性）。 */
+export interface MergeCell {
+  text: string;
+  /** 横向合并占几列（≥1）。 */
+  colSpan: number;
+  /** 纵向合并：首格 restart、续行 continue、不合并 none。 */
+  vMerge: 'none' | 'restart' | 'continue';
+}
+
+export interface MergedTable {
+  /** 逻辑列数（= 各列 colSpan 之和的最大值）。 */
+  columns: number;
+  /** 行序：第一行是表头。 */
+  rows: MergeCell[][];
+}
+
+/**
+ * Markdown 合并语法 → docx 属性：
+ *  - 单元格内容为 `<`：与**左**侧单元格横向合并（columnSpan 累加）；
+ *  - 单元格内容为 `^`：与**上**方单元格纵向合并（vMerge continue），
+ *    上一行对应格自动变成 restart；
+ *  - 其余照常。
+ *
+ * 行首的孤立 `<` 第一列无处可并，原样当文字保留（不吞内容）。
+ * 续行仍然占一格（vMerge continue 的空单元格）：少一格 Word 会把后面的列
+ * 整体左移，两页对比就错列了。
+ */
+export function mergeCells(header: string[], rows: string[][]): MergedTable {
+  const source = [header, ...rows].map((cells) => {
+    const specs: MergeCell[] = [];
+    for (const raw of cells) {
+      const cell = raw.trim();
+      if (cell === '<' && specs.length > 0) {
+        specs[specs.length - 1].colSpan += 1;
+        continue;
+      }
+      specs.push({
+        text: cell === '^' ? '' : cell,
+        colSpan: 1,
+        vMerge: cell === '^' ? 'continue' : 'none',
+      });
+    }
+    return specs;
+  });
+  const columns = Math.max(1, ...source.map((row) => row.reduce((sum, cell) => sum + cell.colSpan, 0)));
+  // 短行补空单元格：列数对齐是 FIXED 布局的前提。
+  for (const row of source) {
+    let filled = row.reduce((sum, cell) => sum + cell.colSpan, 0);
+    while (filled < columns) {
+      row.push({ text: '', colSpan: 1, vMerge: 'none' });
+      filled += 1;
+    }
+  }
+  // 竖向合并：续行指向上一行覆盖同一逻辑列的那一格，并把那一格标成 restart。
+  for (const cell of source[0] ?? []) {
+    if (cell.vMerge === 'continue') cell.vMerge = 'none';
+  }
+  for (let ri = 1; ri < source.length; ri++) {
+    let col = 0;
+    for (const cell of source[ri]) {
+      if (cell.vMerge === 'continue') {
+        let aboveCol = 0;
+        let above: MergeCell | undefined;
+        for (const candidate of source[ri - 1]) {
+          if (col >= aboveCol && col < aboveCol + candidate.colSpan) {
+            above = candidate;
+            break;
+          }
+          aboveCol += candidate.colSpan;
+        }
+        if (above) {
+          if (above.vMerge === 'none') above.vMerge = 'restart';
+        } else {
+          // 上面没有可接的格子：当普通空单元格，不让 XML 里出现孤立的 continue。
+          cell.vMerge = 'none';
+        }
+      }
+      col += cell.colSpan;
+    }
+  }
+  return { columns, rows: source };
+}
+
 /**
  * Compile sections into a DOCX buffer. `docx` is dynamically imported so this
  * module stays importable in tests that don't need the real library.
@@ -317,11 +587,18 @@ export async function compileDocx(
     const {
       Document, Packer, Paragraph, HeadingLevel, ImageRun, TextRun, AlignmentType,
       Table, TableRow, TableCell, WidthType, BorderStyle, Footer, Header, PageNumber, ShadingType,
-      TableLayoutType, ExternalHyperlink, LevelFormat,
+      TableLayoutType, ExternalHyperlink, LevelFormat, PageReference, Tab,
+      TabStopType, LeaderType, VerticalMergeType, BookmarkStart, BookmarkEnd,
+      bookmarkUniqueNumericIdGen,
     } = await import('docx');
     const byRef = new Map(images.map((i) => [i.ref.replace(/\\/g, '/'), i.data]));
+    const imageData = (ref: string) => byRef.get(ref) ?? byRef.get(ref.replace(/^\.\//, ''));
     const blocks = parseManuscript(sections);
     const toc = tocEntries(blocks);
+    // 图题/表题与正文引用：导出期静态重排（不用 SEQ/REF 域，WPS 下域不刷新）。
+    const numbering = numberCaptions(blocks, { imageExists: (ref) => Boolean(imageData(ref)) });
+    const resolved = resolveReferences(blocks, numbering);
+    const warnings = [...resolved.warnings];
     // 每个连续的有序列表单独编号：两个列表之间隔着正文时，第二个从 1 重新开始。
     const orderedListOf = new Map<number, number>();
     let listCount = 0;
@@ -376,20 +653,70 @@ export async function compileDocx(
       ? AlignmentType.CENTER
       : code === 'right' ? AlignmentType.RIGHT : AlignmentType.LEFT);
 
+    /**
+     * 题注 bookmark（PAGEREF 的目标）。
+     *
+     * 不用 `new Bookmark({...})`：它每个实例自带一个从 1 开头的 id 生成器，多张图
+     * 会得到重复的 `w:id`（Word 对这种文件并不放心）。这里共用一个生成器，
+     * id 逐个递增，名字用 `_fig_1_2` / `_tab_3_1`。
+     */
+    const bookmarkIdGen = bookmarkUniqueNumericIdGen();
+    const bookmarkedRun = (name: string, run: import('docx').TextRun): import('docx').ParagraphChild[] => {
+      const linkId = bookmarkIdGen();
+      return [new BookmarkStart(name, linkId), run, new BookmarkEnd(linkId)] as unknown as import('docx').ParagraphChild[];
+    };
+
+    /** 题注段落：居中、宋体五号（sz=21）、间距 6pt（120 twip），带 bookmark 供 PAGEREF。 */
+    const captionParagraph = (
+      entry: CaptionEntry,
+      opts: { keepNext?: boolean } = {},
+    ) => new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 120, after: 120 },
+      keepNext: opts.keepNext || undefined,
+      indent: { firstLineChars: 0, firstLine: 0 },
+      children: bookmarkedRun(entry.bookmark, new TextRun({
+        text: [entry.label, entry.text].filter(Boolean).join(' '),
+        font: profile.font,
+        size: profile.captionSizeHalfPt,
+      })),
+    });
+
     const renderTable = (block: Extract<ManuscriptBlock, { kind: 'table' }>) => {
-      const widths = columnWidths(block.header, block.rows, TABLE_WIDTH_DXA);
-      const rows = [block.header, ...block.rows].map((cells, ri) => new TableRow({
-        tableHeader: ri === 0,
-        children: cells.map((cell, ci) => new TableCell({
-          width: { size: widths[ci], type: WidthType.DXA },
-          shading: ri === 0 ? { fill: 'F2F2F2', type: ShadingType.CLEAR, color: 'auto' } : undefined,
-          children: [new Paragraph({
-            alignment: alignOf(block.align[ci] ?? 'left'),
-            indent: { firstLineChars: 0, firstLine: 0 },
-            children: inlineRuns(cell, { bold: ri === 0, size: profile.tableTextSizeHalfPt }),
-          })],
-        })),
-      }));
+      // 合并后的逻辑列：列宽按逻辑列算（被合并的列只有首格带字），
+      // 再把每格宽度改成它跨过的那几列之和——总数依旧等于版心 8669 twip。
+      const merged = mergeCells(block.header, block.rows);
+      const logicalRows = merged.rows.map((row) => {
+        const line: string[] = [];
+        for (const cell of row) {
+          line.push(cell.text);
+          for (let k = 1; k < cell.colSpan; k++) line.push('');
+        }
+        return line;
+      });
+      const widths = columnWidths(logicalRows[0] ?? [], logicalRows.slice(1), TABLE_WIDTH_DXA);
+      const rows = merged.rows.map((row, ri) => {
+        let col = 0;
+        const cells = row.map((cell) => {
+          const span = Math.min(cell.colSpan, Math.max(1, widths.length - col));
+          const width = widths.slice(col, col + span).reduce((a, b) => a + b, 0);
+          const cellAlign = block.align[col] ?? 'left';
+          col += span;
+          return new TableCell({
+            width: { size: width, type: WidthType.DXA },
+            columnSpan: span > 1 ? span : undefined,
+            verticalMerge: cell.vMerge === 'none' ? undefined
+              : cell.vMerge === 'restart' ? VerticalMergeType.RESTART : VerticalMergeType.CONTINUE,
+            shading: ri === 0 ? { fill: 'F2F2F2', type: ShadingType.CLEAR, color: 'auto' } : undefined,
+            children: [new Paragraph({
+              alignment: alignOf(cellAlign),
+              indent: { firstLineChars: 0, firstLine: 0 },
+              children: inlineRuns(cell.text, { bold: ri === 0, size: profile.tableTextSizeHalfPt }),
+            })],
+          });
+        });
+        return new TableRow({ tableHeader: ri === 0, children: cells });
+      });
       return new Table({
         // 宽度写成 dxa（= 列宽之和，即 A4 正文宽）；不用百分比，避免 Word/WPS
         // 对 "100%" 这类写法扯皮。FIXED 布局让列宽说了算，不被自动布局改写。
@@ -431,6 +758,33 @@ export async function compileDocx(
       }
     }
 
+    // ── 图目录 / 表目录（在标题目录之后；没有图/表就不输出该清单）────────
+    // 页码用 PAGEREF 域（Word 与 WPS 都会自动刷），不用 TOC 域。
+    // 只有单章节的稿子没有「目录」页，也就不单独开一张图表目录页。
+    const captionList = (listTitle: string, entries: CaptionEntry[], newPage: boolean) => {
+      children.push(new Paragraph({
+        text: listTitle,
+        heading: HeadingLevel.HEADING_1,
+        alignment: AlignmentType.CENTER,
+        pageBreakBefore: newPage || undefined,
+      }));
+      for (const entry of entries) {
+        children.push(new Paragraph({
+          indent: { firstLineChars: 0, firstLine: 0 },
+          spacing: { after: 60 },
+          // 点线到版心右边界（twip）：`图 1-1 系统总体架构 ...... 3`
+          tabStops: [{ type: TabStopType.RIGHT, position: TABLE_WIDTH_DXA, leader: LeaderType.DOT }],
+          children: [
+            new TextRun({ text: [entry.label, entry.text].filter(Boolean).join(' ') }),
+            new TextRun({ children: [new Tab()] }),
+            new TextRun({ children: [new PageReference(entry.bookmark)] }),
+          ],
+        }));
+      }
+    };
+    if (hasToc && numbering.figures.length > 0) captionList('图目录', numbering.figures, true);
+    if (hasToc && numbering.tables.length > 0) captionList('表目录', numbering.tables, numbering.figures.length === 0);
+
     // ── 正文 ────────────────────────────────────────────────────────────────
     // 封面只放标题，正文一律另起一页（封面是第一页，不跟正文挤在一起）。
     let firstBody = true;
@@ -440,6 +794,8 @@ export async function compileDocx(
         children.push(new Paragraph({ pageBreakBefore: true, children: [] }));
       }
       firstBody = false;
+      const caption = numbering.blockCaption.get(index);
+      const text = resolved.text.get(index) ?? ('text' in block ? block.text : '');
 
       switch (block.kind) {
         case 'heading': {
@@ -449,15 +805,18 @@ export async function compileDocx(
           children.push(new Paragraph({
             heading: level,
             pageBreakBefore: breakBefore || undefined,
-            children: inlineRuns(block.text),
+            children: inlineRuns(text),
           }));
           break;
         }
         case 'table':
+          // 表题在表上方（keepNext：不许和表格分到两页）。没写 `表：` 也要编号，
+          // 只是题注文字为空——空题比断号强（重排连续性是硬要求）。
+          if (caption) children.push(captionParagraph(caption, { keepNext: true }));
           children.push(renderTable(block));
           break;
         case 'image': {
-          const data = byRef.get(block.ref) ?? byRef.get(block.ref.replace(/^\.\//, ''));
+          const data = imageData(block.ref);
           if (!data) break; // missing image: skip, never fail the export
           const dims = imageSize(data) ?? { w: 600, h: 300 };
           const size = imageDisplaySize(dims);
@@ -465,6 +824,7 @@ export async function compileDocx(
             alignment: AlignmentType.CENTER,
             indent: { firstLineChars: 0, firstLine: 0 },
             pageBreakBefore: breakBefore || undefined,
+            keepNext: caption ? true : undefined,
             children: [new ImageRun({
               type: 'png',
               data: new Uint8Array(data),
@@ -473,6 +833,8 @@ export async function compileDocx(
               altText: { name: block.alt || block.ref, title: block.alt || '图', description: block.alt || '' },
             })],
           }));
+          // 图题在图下方：`图 1-1 {alt}`，居中、宋体五号、带 bookmark。
+          if (caption) children.push(captionParagraph(caption));
           break;
         }
         case 'bullet':
@@ -481,7 +843,7 @@ export async function compileDocx(
             spacing: bodySpacing,
             // 列表不能继承正文的首行缩进：显式清零，整体左缩进 480 twip（约 0.85cm）。
             indent: { firstLine: 0, firstLineChars: 0, left: 480 },
-            children: [new TextRun({ text: '• ' }), ...inlineRuns(block.text)],
+            children: [new TextRun({ text: '• ' }), ...inlineRuns(text)],
           }));
           break;
         case 'ordered':
@@ -491,7 +853,7 @@ export async function compileDocx(
             spacing: bodySpacing,
             indent: { firstLine: 0, firstLineChars: 0, left: 480 },
             numbering: { reference: `bid-ordered-${(orderedListOf.get(index) ?? 1) - 1}`, level: 0 },
-            children: inlineRuns(block.text),
+            children: inlineRuns(text),
           }));
           break;
         case 'quote':
@@ -500,7 +862,7 @@ export async function compileDocx(
             spacing: bodySpacing,
             indent: { left: 480, firstLineChars: 0, firstLine: 0 },
             border: { left: { style: BorderStyle.SINGLE, size: 12, color: 'A6A6A6', space: 8 } },
-            children: inlineRuns(block.text),
+            children: inlineRuns(text),
           }));
           break;
         default:
@@ -508,7 +870,7 @@ export async function compileDocx(
             pageBreakBefore: breakBefore || undefined,
             spacing: bodySpacing,
             indent: bodyIndent,
-            children: inlineRuns(block.text),
+            children: inlineRuns(text),
           }));
       }
     }
@@ -602,8 +964,8 @@ export async function compileDocx(
       }],
     });
     const docx = await Packer.toBuffer(doc);
-    return { ok: true, docx: Buffer.from(docx) };
+    return { ok: true, docx: Buffer.from(docx), warnings };
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    return { ok: false, error: error instanceof Error ? error.message : String(error), warnings: [] };
   }
 }
