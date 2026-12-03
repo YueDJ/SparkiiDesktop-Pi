@@ -113,3 +113,5 @@ PROBE_N=5 node spike/figure-html/run-probe.mjs   # 确定性探针（需用 elec
 - TB 为了压高度会分栏，跨栏的边画不成箭头，退回页脚「关系：A → B」串（正常 spec 不会触发）。
 - 没有在真机 Sparkii 窗口里手动点一遍「生成图表」（需要真实工作区会话）；IPC 口径由单测 +
   同一渲染器的真机出图覆盖。
+
+> 来源：`YueDJ/figure-html-templates` 分支的 `spike/figure-html/`（验收脚本与样本图未入库，样本可用该分支复现）。
