@@ -4,7 +4,7 @@
  * 钉住五件事：
  *  1. 字体三元组（ascii/eastAsia/hAnsi）+ 小四 sz=24 真的写进了文档；
  *  2. A4 + 中文投标页边距（左 1797）落在 sectPr 上，版心 8669 twip；
- *  3. 表宽/列宽之和 == 版心宽（不再压右页边距）；图显示宽 578px；
+ *  3. 表宽/列宽之和 == 版心宽（不再压右页边距）；图显示宽 577px；
  *  4. 正文行内 Markdown（粗/斜/代码/链接）不再字面落进 Word；
  *  5. 有序列表是真编号（numbering.xml decimal），引用块是左边线，`>` 不进正文。
  */
@@ -26,9 +26,10 @@ async function compile(markdown: string, title = '智慧园区投标文件') {
 }
 
 describe('docx 版式地基', () => {
-  it('版心口径：8669 twip = 578px，是唯一来源', () => {
+  it('版心口径：8669 twip → 577px（向下取整），是唯一来源', () => {
     expect(BODY_WIDTH_TWIP).toBe(8669);
-    expect(BODY_WIDTH_PX).toBe(578);
+    expect(BODY_WIDTH_PX).toBe(577);
+    expect(BODY_WIDTH_PX * 15).toBeLessThanOrEqual(BODY_WIDTH_TWIP);
     // A4 11906 − 左 1797 − 右 1440 = 8669
     expect(11906 - 1797 - 1440).toBe(BODY_WIDTH_TWIP);
   });
@@ -88,12 +89,12 @@ describe('docx 版式地基', () => {
     expect(gridCols.reduce((a, b) => a + b, 0)).toBe(BODY_WIDTH_TWIP);
   });
 
-  it('图显示宽 578px（= 版心 8669 twip / 15）', async () => {
+  it('图显示宽 577px（= 版心 8669 twip 向下取整到 15 的倍数）', async () => {
     const png = Buffer.alloc(33);
     png.set(Buffer.from('89504e470d0a1a0a', 'hex'), 0);
     png.writeUInt32BE(13, 8);
     png.set(Buffer.from('IHDR', 'ascii'), 12);
-    png.writeUInt32BE(1806, 16);
+    png.writeUInt32BE(1803, 16);
     png.writeUInt32BE(1573, 20);
     const r = await compileDocx(
       [{ title: '技术方案', markdown: '![](figures/arch.png)' }],
@@ -101,8 +102,8 @@ describe('docx 版式地基', () => {
       '智慧园区投标文件',
     );
     const document = zipText(r.docx!, 'word/document.xml');
-    // 578 * 9525 = 5505450 EMU
-    expect(document).toContain('<wp:extent cx="5505450"');
+    // 577 * 9525 = 5495925 EMU
+    expect(document).toContain('<wp:extent cx="5495925"');
   });
 });
 

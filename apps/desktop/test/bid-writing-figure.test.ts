@@ -97,24 +97,24 @@ describe('P7 render service', () => {
   });
 
   it('asks for the print target, not for an accidental 2x', () => {
-    // 口径：版心 578px @96dpi × 300dpi → 1806px 宽；640×550 的图正好 scale ≈ 2.822。
-    expect(FIGURE_TARGET_WIDTH_PX).toBe(1806);
-    expect(figurePrintScale(640)).toBeCloseTo(2.821875, 5);
-    expect(figurePrintScale(1806)).toBe(1);
-    // 源图比目标宽时按 <1 缩小到 1806：超过 300ppi 的像素打印时会被丢掉，
+    // 口径：版心 577px @96dpi × 300dpi → 1803px 宽；640×550 的图正好 scale ≈ 2.817。
+    expect(FIGURE_TARGET_WIDTH_PX).toBe(1803);
+    expect(figurePrintScale(640)).toBeCloseTo(2.8171875, 5);
+    expect(figurePrintScale(1803)).toBe(1);
+    // 源图比目标宽时按 <1 缩小到 1803：超过 300ppi 的像素打印时会被丢掉，
     // 留着只会让目标框超出屏幕（宽图根本出不来）。
-    expect(figurePrintScale(2040)).toBeCloseTo(1806 / 2040, 6);
-    expect(figurePrintScale(4096)).toBeCloseTo(1806 / 4096, 6);
+    expect(figurePrintScale(2040)).toBeCloseTo(1803 / 2040, 6);
+    expect(figurePrintScale(4096)).toBeCloseTo(1803 / 4096, 6);
 
     const target = figureRenderTarget(toSvg(spec!));
     const boxWidth = Math.round(target.width * target.scale);
     expect(target.width).toBeGreaterThan(0);
     expect(boxWidth).toBe(FIGURE_TARGET_WIDTH_PX);
-    // 宽图（2040）也一样：目标框还是 1806，不会长出屏幕去。
+    // 宽图（2040）也一样：目标框还是 1803，不会长出屏幕去。
     const wide = figureRenderTarget('<svg width="2040" height="360"></svg>');
-    expect(wide.scale).toBeCloseTo(1806 / 2040, 6);
-    expect(Math.round(wide.width * wide.scale)).toBe(1806);
-    expect(Math.round(wide.height * wide.scale)).toBe(Math.round((360 * 1806) / 2040));
+    expect(wide.scale).toBeCloseTo(1803 / 2040, 6);
+    expect(Math.round(wide.width * wide.scale)).toBe(1803);
+    expect(Math.round(wide.height * wide.scale)).toBe(Math.round((360 * 1803) / 2040));
     // 比例不变：高宽比与原 SVG 一致
     const svg = toSvg(spec!);
     const sourceWidth = Number(/width="(\d+)/.exec(svg)![1]);
@@ -150,8 +150,8 @@ describe('P7 render service', () => {
     expect(ok.ok).toBe(true);
     expect(ok.png?.toString()).toBe('PNGDATA');
     expect(called).toBe(1);
-    expect(box.width).toBeGreaterThanOrEqual(1806);
-    expect(box.height).toBeGreaterThanOrEqual(1552);
+    expect(box.width).toBeGreaterThanOrEqual(1803);
+    expect(box.height).toBeGreaterThanOrEqual(1549);
 
     // An explicit request still wins (the bid surface sends exactly this).
     const explicit = await svc.render({ svg: '<svg width="640" height="550"></svg>', width: 640, height: 550, scale: 1 });

@@ -82,7 +82,7 @@ function imageSize(data: Buffer): { w: number; h: number } | null {
 /**
  * Display box for a figure, in logical px at 96dpi.
  *
- * Raster pixels are NOT display pixels: a 640px figure and a 1806px figure both
+ * Raster pixels are NOT display pixels: a 640px figure and a 1803px figure both
  * print at the same body width, only sharper. So a figure wider than the body
  * width is scaled *down* to fill it exactly, and a figure narrower than the body
  * width keeps its own pixel size — upscaling would only make it blurrier.
@@ -479,7 +479,8 @@ export async function compileDocx(
           children.push(new Paragraph({
             pageBreakBefore: breakBefore || undefined,
             spacing: bodySpacing,
-            indent: { left: 480, hanging: 240 },
+            // 列表不能继承正文的首行缩进：显式清零，整体左缩进 480 twip（约 0.85cm）。
+            indent: { firstLine: 0, firstLineChars: 0, left: 480 },
             children: [new TextRun({ text: '• ' }), ...inlineRuns(block.text)],
           }));
           break;
@@ -488,6 +489,7 @@ export async function compileDocx(
           children.push(new Paragraph({
             pageBreakBefore: breakBefore || undefined,
             spacing: bodySpacing,
+            indent: { firstLine: 0, firstLineChars: 0, left: 480 },
             numbering: { reference: `bid-ordered-${(orderedListOf.get(index) ?? 1) - 1}`, level: 0 },
             children: inlineRuns(block.text),
           }));
@@ -578,7 +580,7 @@ export async function compileDocx(
             format: LevelFormat.DECIMAL,
             text: '%1.',
             alignment: AlignmentType.START,
-            style: { paragraph: { indent: { left: 640, hanging: 320 } } },
+            style: { paragraph: { indent: { left: 480, hanging: 240 } } },
           }],
         })),
       },

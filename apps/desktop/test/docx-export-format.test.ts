@@ -89,11 +89,11 @@ describe('图片显示宽度', () => {
     return bytes;
   };
 
-  it('fills the body width, not the raster width (1806px figure → 578px on the page)', () => {
-    // 578 logical px @96dpi = 8669 twip = 15.29cm; docx stores it as 578 * 9525 EMU.
-    expect(imageDisplaySize({ w: 1806, h: 1573 })).toEqual({ width: 578, height: 503 });
+  it('fills the body width, not the raster width (1803px figure → 577px on the page)', () => {
+    // 577 logical px @96dpi = 8655 twip (14 twip inside the 8669 body); docx stores 577 * 9525 EMU.
+    expect(imageDisplaySize({ w: 1803, h: 1573 })).toEqual({ width: 577, height: 503 });
     // 640px (the old raster-pixel rule drew these 16.4cm wide, past the right margin).
-    expect(imageDisplaySize({ w: 640, h: 550 })).toEqual({ width: 578, height: 497 });
+    expect(imageDisplaySize({ w: 640, h: 550 })).toEqual({ width: 577, height: 496 });
     // Smaller than the body width: keep the pixels we have, never upscale.
     expect(imageDisplaySize({ w: 400, h: 200 })).toEqual({ width: 400, height: 200 });
   });
@@ -101,13 +101,13 @@ describe('图片显示宽度', () => {
   it('writes that width into the docx image extent', async () => {
     const r = await compileDocx(
       [{ title: '技术方案', markdown: '![](figures/arch.png)' }],
-      [{ ref: 'figures/arch.png', data: png(1806, 1573) }],
+      [{ ref: 'figures/arch.png', data: png(1803, 1573) }],
       '智慧园区投标文件',
     );
     expect(r.ok).toBe(true);
     const xml = zipText(r.docx!, 'word/document.xml');
-    // 578 * 9525 = 5505450 EMU wide, 503 * 9525 = 4791075 EMU high.
-    expect(xml).toContain('<wp:extent cx="5505450" cy="4791075"');
+    // 577 * 9525 = 5495925 EMU wide, 503 * 9525 = 4791075 EMU high.
+    expect(xml).toContain('<wp:extent cx="5495925" cy="4791075"');
   });
 });
 
