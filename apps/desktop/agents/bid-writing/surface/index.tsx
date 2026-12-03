@@ -36,14 +36,15 @@ import {
   type ScanCursor,
 } from './entry-writes.js';
 import { toolDenyLabel } from './denial-label.js';
-import { normalizeSpec, toSvg, toDrawioXml } from './figure-converter.js';
+import { normalizeSpec, toDrawioXml } from './figure-converter.js';
+import { htmlRenderTarget, toHtml } from './figure-html.js';
 import {
   describeFigureBatch,
+  readRenderedWidth,
   rerenderProjectFigures,
   summarizeFigureBatch,
   type FigureBatchResult,
 } from './figure-batch.js';
-import { figureRenderTarget } from '../../../shared/figure-print.js';
 import WysiwygEditor, { type ReadonlyChapter, type WysiwygScrollTarget } from './wysiwyg.js';
 import VersionPanel from './version-panel.js';
 import RequirementsPanel from './requirements-panel.js';
@@ -2560,22 +2561,32 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     }
     if (!spec) { notify('本轮对话里没有可用的图表结构', 'error'); return; }
     const name = `fig-${Date.now()}`;
-    const svg = toSvg(spec);
+    // 渲染物 = HTML+CSS 模板（排版交给浏览器）；`.drawio` 仍是可编辑源，照旧生成。
+    const figure = toHtml(spec);
     const xml = toDrawioXml(spec);
     // Persist BOTH editable sources: draw.io XML (source of truth) and the
     // structured JSON used by the point-and-edit panel (§7.4 path 1).
     await sparkii.workspaceWrite({ sessionId, path: `output/figures/${name}.drawio`, content: xml });
     await sparkii.workspaceWrite({ sessionId, path: `output/figures/${name}.json`, content: JSON.stringify(spec, null, 2) });
+    const target = htmlRenderTarget(figure);
     const r = await sparkii.renderDiagram({
       sessionId,
       path: `output/figures/${name}.png`,
-      svg,
+      html: figure.html,
       // 打印分辨率口径只有一处（shared/figure-print.ts）：不传这组参数就只能
-      // 按 SVG 原像素出图，A4 上只有 99-210 ppi。
-      ...figureRenderTarget(svg),
+      // 按源像素出图，A4 上只有 99-210 ppi。
+      ...target,
       sourceXml: xml,
     });
     if (!r.ok) { notify('图表渲染失败，请重试', 'error'); return; }
+    // 出图自检：回读 PNG 的 IHDR，宽必须正好是 1831（round(586 × scale)）。
+    // 渲染器"说成功"只代表写了文件，尺寸才是 300ppi 这个承诺本身。
+    const expectedWidth = Math.round(target.width * target.scale);
+    const written = await readRenderedWidth(sparkii, sessionId, `output/figures/${name}.png`);
+    if (written.width !== expectedWidth) {
+      notify(`图表尺寸不对（${written.width ?? written.reason}px，应为 ${expectedWidth}px），未插入正文`, 'error');
+      return;
+    }
     const md = `\n\n![${spec.title}](figures/${name}.png)\n`;
     const next = chapterText + md;
     setChapterText(next);
@@ -2615,15 +2626,22 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     const xml = toDrawioXml(parsed);
     await api().workspaceWrite({ sessionId, path: `output/figures/${editingFigure.name}.json`, content: JSON.stringify(parsed, null, 2) });
     await api().workspaceWrite({ sessionId, path: `output/figures/${editingFigure.name}.drawio`, content: xml });
-    const svg = toSvg(parsed);
+    const figure = toHtml(parsed);
+    const target = htmlRenderTarget(figure);
     const r = await api().renderDiagram({
       sessionId,
       path: `output/figures/${editingFigure.name}.png`,
-      svg,
-      ...figureRenderTarget(svg),
+      html: figure.html,
+      ...target,
       sourceXml: xml,
     });
     if (!r.ok) { notify('图源已保存，但重绘失败', 'error'); return; }
+    const expectedWidth = Math.round(target.width * target.scale);
+    const written = await readRenderedWidth(api(), sessionId, `output/figures/${editingFigure.name}.png`);
+    if (written.width !== expectedWidth) {
+      notify(`图源已保存，但出图尺寸不对（${written.width ?? written.reason}px，应为 ${expectedWidth}px）`, 'error');
+      return;
+    }
     setStatus('图源已更新并重渲染');
     setEditingFigure(null);
   }, [sessionId, editingFigure]);

@@ -44,6 +44,8 @@ export const EXPORT_PALETTE = {
     green: { fill: '#F0FDF4', stroke: '#15803D', text: '#1E293B' },
     orange: { fill: '#FFF7ED', stroke: '#C2410C', text: '#1E293B' },
   },
+  /** 连接线/分隔线/泳道线（与语义色无关的中性灰，四种类型共用）。 */
+  neutral: { line: '#94A3B8', rule: '#E2E8F0', lifeline: '#CBD5E1' },
   /** .drawio 默认节点样式；与内嵌图的 blue 组一致。 */
   drawio: { fill: '#EFF6FF', stroke: '#2563EB' },
 } as const;
@@ -107,7 +109,11 @@ function esc(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-/** Render the diagram to an SVG string (viewBox sized to content). */
+/**
+ * 仅历史兼容，勿用于新图：SVG 的 `<text>` 不折行，标签会被固定框裁掉/溢出。
+ * 产品路径（标书面板生成、编辑重渲、批量重渲）已全部改走 `figure-html.ts` 的
+ * `toHtml()`；这个函数只有老测试还在用，`.drawio` 源由 `toDrawioXml()` 生成，与它无关。
+ */
 export function toSvg(spec: DiagramSpec): string {
   const c = PALETTE[spec.style?.palette ?? 'blue'] ?? PALETTE.blue;
   const placed = layout(spec);

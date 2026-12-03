@@ -7,8 +7,8 @@
  * 用户点一下重渲即可把旧图升级到新口径。
  *
  * 三条硬规则（不要自由发挥）：
- *  1. 只重渲有结构化源的图：`.json` → `normalizeSpec()` → `toSvg()` →
- *     `figureRenderTarget()` → `renderDiagram()`，覆盖同名 `.png`；
+ *  1. 只重渲有结构化源的图：`.json` → `normalizeSpec()` → `toHtml()` →
+ *     `htmlRenderTarget()` → `renderDiagram()`，覆盖同名 `.png`；
  *     `.json` / `.drawio` 一律不改。
  *  2. 没有 `.json` 的图跳掉（只有 `.drawio` 或只有 `.png` 时无法脱离 draw.io 重渲）。
  *  3. PNG 里没有内嵌 draw.io 源（tEXt `mxfile`）的图视为**用户自己换过的图**，
@@ -23,8 +23,8 @@
  * 实际出图还是 1x）。重渲前已经是目标宽度的图会在 `alreadyAtTarget` 里点名。
  */
 import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
-import { normalizeSpec, toDrawioXml, toSvg } from './figure-converter.js';
-import { figureRenderTarget } from '../../../shared/figure-print.js';
+import { normalizeSpec, toDrawioXml } from './figure-converter.js';
+import { htmlRenderTarget, toHtml } from './figure-html.js';
 
 export const FIGURES_DIR = 'output/figures';
 /** 只读、从不写：批量动作的证据位（md 哈希由验证脚本核对）。 */
@@ -161,10 +161,27 @@ function base64ToBytes(base64: string | undefined): Uint8Array | null {
   return bytes;
 }
 
-/** 计划里要重渲的一张图：分类时就把 spec / SVG / 目标框算好。 */
+/**
+ * 出图自检：读回 PNG 的 IHDR 像素宽。
+ *
+ * 渲染 IPC 说 ok 只代表写了文件；尺寸才是「300ppi」这个承诺本身。批量重渲与
+ * 标书面板的新图走同一支（面板那边不合口径就报错，不静默插一张糊图）。
+ */
+export async function readRenderedWidth(
+  api: { workspaceReadBytes: FigureBatchApi['workspaceReadBytes'] },
+  sessionId: string,
+  path: string,
+): Promise<{ width: number | null; reason?: string }> {
+  const read = await api.workspaceReadBytes({ sessionId, path });
+  const bytes = read.ok ? base64ToBytes(read.bytesBase64) : null;
+  if (!bytes) return { width: null, reason: read.ok ? '内容为空' : read.reason };
+  return { width: pngWidth(bytes) };
+}
+
+/** 计划里要重渲的一张图：分类时就把 spec / HTML / 目标框算好。 */
 interface RenderPlan {
   name: string;
-  svg: string;
+  html: string;
   sourceXml: string;
   width: number;
   height: number;
@@ -253,13 +270,13 @@ export async function rerenderProjectFigures(deps: FigureBatchDeps): Promise<Fig
       });
       continue;
     }
-    const svg = toSvg(spec);
-    const target = figureRenderTarget(svg);
+    const figure = toHtml(spec);
+    const target = htmlRenderTarget(figure);
     const targetWidth = Math.round(target.width * target.scale);
     const previousWidth = pngWidth(bytes);
     plans.push({
       name,
-      svg,
+      html: figure.html,
       sourceXml: toDrawioXml(spec),
       ...target,
       targetWidth,
@@ -275,7 +292,7 @@ export async function rerenderProjectFigures(deps: FigureBatchDeps): Promise<Fig
     const rendered = await api.renderDiagram({
       sessionId,
       path: renderTargetPath(plan.name),
-      svg: plan.svg,
+      html: plan.html,
       width: plan.width,
       height: plan.height,
       scale: plan.scale,
