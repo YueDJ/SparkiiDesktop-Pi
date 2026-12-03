@@ -96,6 +96,9 @@ import { createRenderDiagramService } from './security/render-diagram-service.js
 import { createElectronSvgRenderer } from './security/electron-svg-renderer.js';
 import { compileDocx } from './security/docx-compile-service.js';
 import { resolveCompileProfile } from './security/docx-compile-profile.js';
+import { renderPlaceholderHtml } from '../../agents/bid-writing/surface/figure-placeholder.js';
+import { preparePendingFigures, type PendingChapter } from '../../agents/bid-writing/surface/pending-figures.js';
+import { figurePrintScale } from '../../shared/figure-print.js';
 import { createRuntimeActionRouter } from './security/runtime-action-router.js';
 import { authorizeDocumentReadPaths } from './security/document-access.js';
 import { ShellGrantStore } from './security/shell-grant-store.js';
@@ -1039,8 +1042,43 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     },
   ) => {
     const sessionId = String(req?.sessionId ?? '');
+    const chapters: PendingChapter[] = (req?.chapters ?? []).map((c) => ({
+      title: String(c.title ?? ''),
+      markdown: String(c.markdown ?? ''),
+    }));
+    // P2b：素材占位（`pending:名称`）先换成本次导出的真实图片块——缺素材不再堵导出。
+    // 正文文件不动；占位 PNG 与其它图一样走受控写入（Workspace Admission + audit）。
+    const prepared = await preparePendingFigures(chapters, {
+      exists: async (path) => (await workspaceFiles.execute('readBytes', { sessionId, path })).ok,
+      stampOf: async (path) => {
+        const read = await workspaceFiles.execute('read', { sessionId, path });
+        return read.ok && typeof read.content === 'string' ? read.content : null;
+      },
+      render: async ({ name, hint, pngPath, stampPath, stamp }) => {
+        const figure = renderPlaceholderHtml(name, hint);
+        const rendered = await diagramRenderer.render({
+          html: figure.html,
+          width: figure.width,
+          height: figure.height,
+          scale: figurePrintScale(figure.width),
+        });
+        if (!rendered.ok || !rendered.png) return { ok: false, reason: rendered.error ?? 'render failed' };
+        const png = await workspaceFiles.execute('writeBytes', {
+          sessionId,
+          path: pngPath,
+          bytesBase64: rendered.png.toString('base64'),
+        });
+        if (!png.ok) return { ok: false, reason: png.reason ?? 'write failed' };
+        await workspaceFiles.execute('write', { sessionId, path: stampPath, content: stamp });
+        return { ok: true };
+      },
+    });
     const images = [];
-    for (const ref of req?.images ?? []) {
+    const refs = [
+      ...(req?.images ?? []).filter((ref) => !String(ref).trim().toLowerCase().startsWith('pending:')),
+      ...prepared.materials.map((material) => material.ref),
+    ];
+    for (const ref of [...new Set(refs)]) {
       const cleanRef = String(ref).replace(/^\.\//, '').replace(/\\/g, '/');
       const rel = cleanRef.startsWith('figures/')
         ? `output/${cleanRef}`
@@ -1050,15 +1088,8 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         images.push({ ref: String(ref), data: Buffer.from(read.bytesBase64, 'base64') });
       }
     }
-    // 招标文件的格式要求（`input/requirements.json` 里 `kind:'format'`）→ 本次导出的 profile：
-    // 读不到就默认中文投标格式；识别不了的条款进 warnings，绝不猜。
     const formatProfile = await resolveCompileProfile((path) => readWorkspaceText(sessionId, path));
-    const compiled = await compileDocx(
-      (req?.chapters ?? []).map((c) => ({ title: String(c.title ?? ''), markdown: String(c.markdown ?? '') })),
-      images,
-      String(req?.title ?? 'document'),
-      formatProfile.profile,
-    );
+    const compiled = await compileDocx(prepared.chapters, images, String(req?.title ?? 'document'), formatProfile.profile);
     if (!compiled.ok || !compiled.docx) {
       return { ok: false, code: 'COMPILE_FAILED', reason: compiled.error ?? 'compile failed' };
     }
@@ -1068,10 +1099,10 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       bytesBase64: compiled.docx.toString('base64'),
     });
     // 导出体检（正文引用了不存在的图、字面编号对不上、格式要求没识别）随文件一起回给 UI：
-    // 不阻断导出，但用户必须看见。
+    // 不阻断导出，但用户必须看见。素材待插入的汇总（P2b）排在最后：它是提醒，不是错误。
     return {
       ...written,
-      warnings: [...formatProfile.warnings, ...compiled.warnings],
+      warnings: [...formatProfile.warnings, ...compiled.warnings, ...prepared.warnings],
       format: formatProfile.summary,
     };
   });
