@@ -28,6 +28,7 @@ import {
 } from './project-list.js';
 import type { RequirementSummary } from './requirement-coverage.js';
 import ExportFormatNote from './export-format-note.js';
+import { NoticeStack, StatusSlot } from './feedback.js';
 import { isPendingMaterialWarning } from '../../../shared/figures/pending-figures.js';
 import { ManuscriptFindingsList, describeFindings } from './manuscript-findings.js';
 import { severityCounts, type ManuscriptFinding } from './manuscript-health.js';
@@ -431,6 +432,9 @@ export default function BidProjectListView({
         <button className="bw-btn bw-btn-primary" onClick={onNewProject}>＋ 新建项目</button>
       </div>
       {wizard}
+      {/* 渠道 3 / 4：列表页的读盘失败与导出结果是浮层（fixed），不在列表上方插行。 */}
+      {(error || lastExport) && (
+      <NoticeStack testId="project-list-notices">
       {/* S3：目录/读取失败是**独立**的一态，绝不和「还没有项目」混用。 */}
       {error && (
         <div className="bw-status bw-status-error" role="alert" data-testid="project-list-error">
@@ -486,6 +490,8 @@ export default function BidProjectListView({
           >打开工作区</button>
           <button className="bw-link-btn" onClick={onDismissExport}>知道了</button>
         </div>
+      )}
+      </NoticeStack>
       )}
       <div className="bw-toolbar" role="search">
         <input
@@ -588,7 +594,7 @@ export default function BidProjectListView({
       {!loading && allItems.length > 0 && items.length === 0 && (
         <ProjectEmptyState variant="no-results" onNewProject={onNewProject} onClearFilters={clearFilters} />
       )}
-      {status && <div className={`bw-status bw-status-${statusTone ?? 'info'}`}>{status}</div>}
+      {status && <StatusSlot text={status} tone={statusTone as 'info' | 'ok' | 'error' | undefined} testId="project-list-status" />}
     </div>
   );
 }

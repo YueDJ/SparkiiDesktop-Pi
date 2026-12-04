@@ -48,6 +48,7 @@ import {
   type FigureBatchResult,
 } from './figure-batch.js';
 import { figureSourceWarnings } from './figure-source-warnings.js';
+import { NoticeStack, PayloadDialog, StatusSlot } from './feedback.js';
 import { blockingFindings, type ManuscriptFinding } from './manuscript-health.js';
 import { ManuscriptFindingsList, describeFindings } from './manuscript-findings.js';
 import { isPendingMaterialWarning } from '../../../shared/figures/pending-figures.js';
@@ -679,6 +680,10 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       : projectSessions;
   }, [projectSessions, convQuery, projectNameOf, activeProject?.name]);
   const [editingFigure, setEditingFigure] = useState<{ name: string; source: string } | null>(null);
+  // 渠道 4：明细（payload / 日志 / 图元源码）只进弹窗，摘要留主界面。
+  // 放在状态条旁边是为了让 `notify()` 里万一是长内容时有一个确定的去处，
+  // 而不是把原文塞进固定槽位或正文。
+  const [detailPayload, setDetailPayload] = useState<{ title: string; summary?: string; payload: string } | null>(null);
   // 老项目图表批量重渲（图本来就是旧口径 640px 宽 → 现在按 1803px 重出）。
   const [figureBatchBusy, setFigureBatchBusy] = useState(false);
   const [figureBatchReport, setFigureBatchReport] = useState<FigureBatchResult | null>(null);
@@ -2994,56 +2999,66 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         </div>
         <button className="bw-btn bw-btn-primary bw-export" data-testid="export-word" onClick={() => void exportProject()}>导出 Word</button>
       </div>
-      {pendingExportWarnings.length > 0 && (
-        <div className="bw-export-banner bw-export-pending" role="status" data-testid="export-pending-materials">
-          <span>素材待插入（不影响导出）</span>
-          <ul className="bw-export-pending-list">
-            {pendingExportWarnings.map((warning, index) => (
-              <li key={index}>{warning}</li>
-            ))}
-          </ul>
-          <span className="bw-export-pending-tip">在 Word 里双击占位图即可换成实际素材</span>
-          <button className="bw-link-btn" onClick={() => setExportWarnings([])}>知道了</button>
-        </div>
-      )}
-      {(exportBlocked || exportFormat || otherExportWarnings.length > 0 || exportFindings.length > 0) && (
-        <div
-          className={`bw-export-banner${exportBlocked ? ' bw-export-blocked' : ''}`}
-          role="status"
-          data-testid={exportBlocked ? 'export-blocked' : 'export-warnings'}
-        >
-          {exportBlocked ? <span>{exportBlocked}</span> : <ExportFormatNote format={exportFormat ?? undefined} />}
-          {exportFindings.length > 0 && (
-            <span data-testid="export-findings-summary">
-              {describeFindings(exportFindings)}
-              {exportFindings.filter((item) => item.severity === 'high').length > 0 && '（高严重度请先改）'}
-            </span>
-          )}
-          {(exportFindings.length > 0 || otherExportWarnings.length > 0) && (
-            <details className="bw-export-warnings">
-              <summary>
-                {exportFindings.length + otherExportWarnings.length} 条提示（请逐条核对）
-              </summary>
-              <ManuscriptFindingsList findings={exportFindings} />
-              {otherExportWarnings.length > 0 && (
-                <ul>
-                  {otherExportWarnings.map((warning, index) => (
-                    <li key={index}>{warning}</li>
-                  ))}
-                </ul>
-              )}
-            </details>
-          )}
-          <button
-            className="bw-link-btn"
-            onClick={() => {
-              setExportWarnings([]);
-              setExportFindings([]);
-              setExportBlocked(null);
-              setExportFormat(null);
-            }}
-          >知道了</button>
-        </div>
+      {/* 导出结果 / 素材待插入：飘在右下角的浮层（`NoticeStack` 是 fixed），不再在顶栏
+          下面插一行把三栏整体压下去。摘要一行 + 「逐条核对」详情 + 「知道了」都在浮层里。 */}
+      {(pendingExportWarnings.length > 0
+        || exportBlocked
+        || exportFormat
+        || otherExportWarnings.length > 0
+        || exportFindings.length > 0) && (
+      <NoticeStack testId="workbench-notices">
+        {pendingExportWarnings.length > 0 && (
+          <div className="bw-export-banner bw-export-pending" role="status" data-testid="export-pending-materials">
+            <span>素材待插入（不影响导出）</span>
+            <ul className="bw-export-pending-list">
+              {pendingExportWarnings.map((warning, index) => (
+                <li key={index}>{warning}</li>
+              ))}
+            </ul>
+            <span className="bw-export-pending-tip">在 Word 里双击占位图即可换成实际素材</span>
+            <button className="bw-link-btn" onClick={() => setExportWarnings([])}>知道了</button>
+          </div>
+        )}
+        {(exportBlocked || exportFormat || otherExportWarnings.length > 0 || exportFindings.length > 0) && (
+          <div
+            className={`bw-export-banner${exportBlocked ? ' bw-export-blocked' : ''}`}
+            role="status"
+            data-testid={exportBlocked ? 'export-blocked' : 'export-warnings'}
+          >
+            {exportBlocked ? <span>{exportBlocked}</span> : <ExportFormatNote format={exportFormat ?? undefined} />}
+            {exportFindings.length > 0 && (
+              <span data-testid="export-findings-summary">
+                {describeFindings(exportFindings)}
+                {exportFindings.filter((item) => item.severity === 'high').length > 0 && '（高严重度请先改）'}
+              </span>
+            )}
+            {(exportFindings.length > 0 || otherExportWarnings.length > 0) && (
+              <details className="bw-export-warnings">
+                <summary>
+                  {exportFindings.length + otherExportWarnings.length} 条提示（请逐条核对）
+                </summary>
+                <ManuscriptFindingsList findings={exportFindings} />
+                {otherExportWarnings.length > 0 && (
+                  <ul>
+                    {otherExportWarnings.map((warning, index) => (
+                      <li key={index}>{warning}</li>
+                    ))}
+                  </ul>
+                )}
+              </details>
+            )}
+            <button
+              className="bw-link-btn"
+              onClick={() => {
+                setExportWarnings([]);
+                setExportFindings([]);
+                setExportBlocked(null);
+                setExportFormat(null);
+              }}
+            >知道了</button>
+          </div>
+        )}
+      </NoticeStack>
       )}
       {workspaceDrawerOpen && (
         <aside className="bw-ws-drawer" aria-label="工作区抽屉">
@@ -3340,7 +3355,13 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
               title="把已有图表按 300ppi（1803px 宽）重出一遍；正文引用、图序不变，人工换过的图不覆盖"
               onClick={() => void rerenderFigures()}
             >{figureBatchBusy ? '重渲中…' : '重渲图表（300ppi）'}</button>
-            {status && <span className={`bw-status bw-status-${statusTone}`}>{status}</span>}
+            {/* 渠道 2：固定槽位。空着也占位，提示出现/消失都不推挤正文（旧写法
+                `{status && <span>}` 一出现就把编辑区顶上去一点）。 */}
+            <StatusSlot
+              text={status}
+              tone={statusTone}
+              onDetail={(full) => setDetailPayload({ title: '提示详情', payload: full })}
+            />
             {/* S1 (P1-17)：正文已保存但快照失败时，这里给一个真的能重做的入口。 */}
             {snapshotRetry && (
               <button
@@ -3446,23 +3467,30 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           </div>
         </div>
       )}
-      {editingFigure && (
-        <div className="bw-modal-backdrop" onClick={() => setEditingFigure(null)}>
-          <div className="bw-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="bw-modal-title">编辑图表源 · {editingFigure.name}</div>
-            <div className="bw-modal-hint">直接改这张图的 JSON 源（结构图改节点与连线，数据图改 categories / series / source），保存后自动重绘图片和可编辑源文件。</div>
-            <textarea
-              className="bw-figure-source"
-              value={editingFigure.source}
-              onChange={(e) => setEditingFigure({ ...editingFigure, source: e.target.value })}
-            />
-            <div className="bw-modal-actions">
-              <button className="bw-btn" onClick={() => setEditingFigure(null)}>取消</button>
-              <button className="bw-btn bw-btn-primary" onClick={() => void saveFigureSource()}>保存并重绘</button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* 渠道 4：图元源码进弹窗（定高滚动 + 复制）。这一块以前是**裸 DOM**：
+          `.bw-modal-*` 一个 CSS 都没有，点「编辑图源」时 `output/figures/<name>.json`
+          的全文作为一段普通块追加到工作台末尾，页面整体上移、正文里出现一坨裸 JSON。 */}
+      <PayloadDialog
+        open={Boolean(editingFigure)}
+        title={`编辑图表源 · ${editingFigure?.name ?? ''}`}
+        summary={editingFigure ? `图源：output/figures/${editingFigure.name}.json（${editingFigure.source.length} 字）` : ''}
+        hint="直接改这张图的 JSON 源（结构图改节点与连线，数据图改 categories / series / source），保存后自动重绘图片与可编辑源文件。"
+        payload={editingFigure?.source ?? ''}
+        editable
+        onChange={(next) => setEditingFigure((prev) => (prev ? { ...prev, source: next } : prev))}
+        onClose={() => setEditingFigure(null)}
+        testId="figure-source-dialog"
+        actions={<button className="bw-btn bw-btn-primary" onClick={() => void saveFigureSource()}>保存并重绘</button>}
+      />
+      {/* 渠道 4 的通用出口：状态条上认出来是 payload 的提示，详情在这里看、可复制。 */}
+      <PayloadDialog
+        open={Boolean(detailPayload)}
+        title={detailPayload?.title ?? '提示详情'}
+        summary={detailPayload?.summary}
+        payload={detailPayload?.payload ?? ''}
+        onClose={() => setDetailPayload(null)}
+        testId="notice-detail-dialog"
+      />
     </div>
   );
 }

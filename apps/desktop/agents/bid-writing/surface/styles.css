@@ -449,6 +449,171 @@
 .bw-status-ok { color: var(--bw-ok); }
 .bw-status-error { color: var(--bw-risk); }
 
+/* ── 界面反馈渠道（DESIGN.md「界面反馈渠道」） ──────────────────────────────
+   渠道 2：状态条是**固定槽位**——常驻占位、定高、单行省略。提示出现或消失都只换
+   文本，不换高度，主内容区因此零位移（旧写法是 {status && <span>}：一出现就把
+   编辑区顶上去一点，长内容还会把工具条撑成两行）。 */
+.bw-status-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 18px;
+  line-height: 18px;
+  font-size: var(--bw-font-sm);
+  color: var(--bw-text-2);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.bw-status-slot-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bw-status-slot-more {
+  flex: none;
+  border: 0;
+  background: none;
+  padding: 0 2px;
+  font: inherit;
+  color: var(--bw-accent-ink);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.bw-status-slot-ok { color: var(--bw-ok); }
+.bw-status-slot-error { color: var(--bw-risk); }
+
+/* 渠道 3 / 4 的容器：浮层，不在文档流里。出现、消失、变高都不推挤正文。 */
+.bw-notice-stack {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 30;
+  width: min(440px, calc(100vw - 48px));
+  max-height: min(60vh, calc(100vh - 48px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: auto;
+  pointer-events: none;
+}
+.bw-notice-stack > * { pointer-events: auto; }
+
+/* 浮层里的导出提示：保留原来的横幅语义色，但不再是顶部一条会把正文压下去的横幅。 */
+.bw-notice-stack .bw-export-banner {
+  margin-bottom: 0;
+  box-shadow: var(--bw-shadow-overlay);
+  background: var(--bw-surface);
+  align-items: flex-start;
+}
+.bw-notice-stack .bw-export-banner.bw-export-pending { background: var(--bw-surface-2); }
+.bw-notice-stack .bw-export-banner.bw-export-blocked { background: var(--bw-surface); }
+
+/* 渠道 3：一句话结果。3–6s 自动消失；展开详情时停表（见 feedback.tsx）。 */
+.bw-notice-toast {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--bw-border);
+  border-radius: var(--bw-r-card);
+  background: var(--bw-surface);
+  color: var(--bw-text);
+  box-shadow: var(--bw-shadow-overlay);
+  font-size: var(--bw-font-sm);
+}
+.bw-notice-toast-ok { border-color: var(--bw-ok-border); }
+.bw-notice-toast-error { border-color: var(--bw-risk-border); }
+.bw-notice-toast-head { display: flex; align-items: flex-start; gap: 8px; }
+.bw-notice-toast-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.bw-notice-toast-close {
+  flex: none;
+  border: 0;
+  background: none;
+  color: var(--bw-text-2);
+  font: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.bw-notice-toast-detail {
+  max-height: 240px;
+  overflow: auto;
+  border-top: 1px solid var(--bw-border);
+  padding-top: 6px;
+}
+.bw-notice-toast-detail ul {
+  margin: 0 0 6px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--bw-text-2);
+}
+
+/* ── 渠道 4：明细弹窗 ───────────────────────────────────────────────────────
+   这一组类名以前**一个样式都没有**：点「编辑图源」时，图表源 JSON 作为一段普通
+   DOM 追加到工作台末尾，页面整体上移、正文里出现一大坨裸 JSON。 */
+.bw-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: color-mix(in srgb, var(--bw-text) 22%, transparent);
+}
+.bw-modal {
+  width: min(720px, 100%);
+  max-height: min(72vh, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  color: var(--bw-text);
+  background: var(--bw-surface);
+  border: 1px solid var(--bw-border);
+  border-radius: var(--bw-r-overlay);
+  box-shadow: var(--bw-shadow-overlay);
+  font-size: var(--bw-font-md);
+}
+.bw-modal-head { display: flex; align-items: center; gap: 10px; }
+.bw-modal-title { flex: 1; min-width: 0; font-weight: 600; font-size: var(--bw-font-lg); }
+.bw-modal-close {
+  flex: none;
+  border: 0;
+  background: none;
+  color: var(--bw-text-2);
+  font: inherit;
+  font-size: var(--bw-font-lg);
+  cursor: pointer;
+  padding: 0 4px;
+}
+.bw-modal-summary { color: var(--bw-text); font-size: var(--bw-font-sm); }
+.bw-modal-hint { color: var(--bw-text-3); font-size: var(--bw-font-xs); }
+.bw-modal-payload {
+  flex: 1;
+  min-height: 200px;
+  max-height: 46vh;
+  margin: 0;
+  padding: 10px;
+  overflow: auto;
+  resize: vertical;
+  background: var(--bw-surface-2);
+  border: 1px solid var(--bw-border);
+  border-radius: var(--bw-r-card);
+  color: var(--bw-text);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: var(--bw-font-xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+textarea.bw-modal-payload { width: 100%; box-sizing: border-box; }
+.bw-modal-actions { display: flex; align-items: center; gap: 8px; }
+.bw-modal-actions-gap { flex: 1; }
+
 .bw-workbench { display: flex; flex-direction: column; overflow: hidden; }
 .bw-topbar {
   display: flex;
@@ -707,6 +872,8 @@
 }
 .bw-editor-bar { display: flex; align-items: center; gap: 12px; margin-top: 10px; min-height: 32px; }
 .bw-editor-bar .bw-status { margin-top: 0; }
+/* 工具条本身定高：状态条永远占同一格，按钮不因提示出现而位移。 */
+.bw-editor-bar { height: 32px; }
 
 /* 右栏复用平台 StandardChatSurface（与通用智能体同一套聊天机制）后的适配：
    .chat-surface 自身是高度 100% 的纵向 flex，列内去掉多余内边距即可贴合。 */

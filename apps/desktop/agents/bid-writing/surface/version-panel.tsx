@@ -10,6 +10,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { loadIndex, restoreFile, type VersionMeta } from './version-store.js';
+import { StatusSlot } from './feedback.js';
 
 export interface VersionPanelChapter {
   id: string;
@@ -187,7 +188,8 @@ export default function VersionPanel({
                 <div className="bw-hint">这一版里没有这一章的内容。</div>
               )}
             </div>
-            {error && <div className="bw-status bw-status-error" role="alert">{error}</div>}
+            {/* 渠道 2：固定槽位（面板是定高列，错误不能把下面的按钮顶下去）。 */}
+            <StatusSlot text={error} tone="error" testId="version-panel-error" />
             <div className="bw-version-actions">
               <span className="bw-hint">恢复后当前稿另存为新版本，随时可以再回到它。</span>
               <button
