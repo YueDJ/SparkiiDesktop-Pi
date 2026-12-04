@@ -1,0 +1,485 @@
+{
+  "generatedAt": "2026-12-04T08:53:57.705Z",
+  "rows": [
+    {
+      "mode": "before",
+      "scenario": "figure",
+      "width": 1440,
+      "baseline": {
+        "headTop": 122,
+        "columnsTop": 77,
+        "columnsHeight": 707,
+        "editorBarTop": 735,
+        "editorBarHeight": 37,
+        "manuscriptHeight": 707,
+        "editorHeight": 636,
+        "lastParaTop": 407,
+        "editorBottom": 725,
+        "bodyScrollHeight": 800
+      },
+      "shown": {
+        "headTop": 122,
+        "columnsTop": 77,
+        "columnsHeight": 588,
+        "editorBarTop": 590,
+        "editorBarHeight": 63,
+        "manuscriptHeight": 588,
+        "editorHeight": 491,
+        "lastParaTop": 407,
+        "editorBottom": 580,
+        "bodyScrollHeight": 800
+      },
+      "dom": {
+        "figureSourceBox": {
+          "top": 707,
+          "height": 36,
+          "inWorkbenchFlow": true
+        },
+        "jsonInsideDialog": false,
+        "manuscriptHasJson": true,
+        "statusHeight": 63,
+        "statusHasJson": true
+      },
+      "closed": {
+        "headTop": 122,
+        "columnsTop": 77,
+        "columnsHeight": 707,
+        "editorBarTop": 735,
+        "editorBarHeight": 37,
+        "manuscriptHeight": 707,
+        "editorHeight": 636,
+        "lastParaTop": 407,
+        "editorBottom": 725,
+        "bodyScrollHeight": 800
+      },
+      "delta": {
+        "headTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": -119,
+        "editorBarTop": -145,
+        "editorHeight": -145,
+        "editorBottom": -145,
+        "bodyScrollHeight": 0
+      },
+      "returnsToBaseline": true
+    },
+    {
+      "mode": "before",
+      "scenario": "export",
+      "width": 1440,
+      "baseline": {
+        "headTop": 122,
+        "columnsTop": 77,
+        "columnsHeight": 707,
+        "editorBarTop": 735,
+        "editorBarHeight": 37,
+        "manuscriptHeight": 707,
+        "editorHeight": 636,
+        "lastParaTop": 407,
+        "editorBottom": 725,
+        "bodyScrollHeight": 800
+      },
+      "shown": {
+        "headTop": 171,
+        "columnsTop": 126,
+        "columnsHeight": 658,
+        "editorBarTop": 735,
+        "editorBarHeight": 37,
+        "manuscriptHeight": 658,
+        "editorHeight": 587,
+        "lastParaTop": 456,
+        "editorBottom": 725,
+        "bodyScrollHeight": 800
+      },
+      "dom": {
+        "figureSourceBox": null,
+        "jsonInsideDialog": false,
+        "manuscriptHasJson": false,
+        "statusHeight": 0,
+        "statusHasJson": false
+      },
+      "closed": {
+        "headTop": 122,
+        "columnsTop": 77,
+        "columnsHeight": 707,
+        "editorBarTop": 735,
+        "editorBarHeight": 37,
+        "manuscriptHeight": 707,
+        "editorHeight": 636,
+        "lastParaTop": 407,
+        "editorBottom": 725,
+        "bodyScrollHeight": 800
+      },
+      "delta": {
+        "headTop": 49,
+        "columnsTop": 49,
+        "columnsHeight": -49,
+        "editorBarTop": 0,
+        "editorHeight": -49,
+        "editorBottom": 0,
+        "bodyScrollHeight": 0
+      },
+      "returnsToBaseline": true
+    },
+    {
+      "mode": "after",
+      "scenario": "figure",
+      "width": 1440,
+      "baseline": {
+        "headTop": 122,
+        "columnsTop": 77,
+        "columnsHeight": 707,
+        "editorBarTop": 740,
+        "editorBarHeight": 32,
+        "manuscriptHeight": 707,
+        "editorHeight": 641,
+        "lastParaTop": 407,
+        "editorBottom": 730,
+        "bodyScrollHeight": 800
+      },
+      "shown": {
+        "headTop": 122,
+        "columnsTop": 77,
+        "columnsHeight": 707,
+        "editorBarTop": 740,
+        "editorBarHeight": 32,
+        "manuscriptHeight": 707,
+        "editorHeight": 641,
+        "lastParaTop": 407,
+        "editorBottom": 730,
+        "bodyScrollHeight": 800
+      },
+      "dom": {
+        "figureSourceBox": {
+          "top": 334,
+          "height": 200,
+          "inWorkbenchFlow": false
+        },
+        "jsonInsideDialog": true,
+        "manuscriptHasJson": false,
+        "statusHeight": 18,
+        "statusHasJson": false
+      },
+      "closed": {
+        "headTop": 122,
+        "columnsTop": 77,
+        "columnsHeight": 707,
+        "editorBarTop": 740,
+        "editorBarHeight": 32,
+        "manuscriptHeight": 707,
+        "editorHeight": 641,
+        "lastParaTop": 407,
+        "editorBottom": 730,
+        "bodyScrollHeight": 800
+      },
+      "delta": {
+        "headTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorHeight": 0,
+        "editorBottom": 0,
+        "bodyScrollHeight": 0
+      },
+      "returnsToBaseline": true
+    },
+    {
+      "mode": "after",
+      "scenario": "export",
+      "width": 1440,
+      "baseline": {
+        "headTop": 122,
+        "columnsTop": 77,
+        "columnsHeight": 707,
+        "editorBarTop": 740,
+        "editorBarHeight": 32,
+        "manuscriptHeight": 707,
+        "editorHeight": 641,
+        "lastParaTop": 407,
+        "editorBottom": 730,
+        "bodyScrollHeight": 800
+      },
+      "shown": {
+        "headTop": 122,
+        "columnsTop": 77,
+        "columnsHeight": 707,
+        "editorBarTop": 740,
+        "editorBarHeight": 32,
+        "manuscriptHeight": 707,
+        "editorHeight": 641,
+        "lastParaTop": 407,
+        "editorBottom": 730,
+        "bodyScrollHeight": 800
+      },
+      "dom": {
+        "figureSourceBox": null,
+        "jsonInsideDialog": false,
+        "manuscriptHasJson": false,
+        "statusHeight": 18,
+        "statusHasJson": false
+      },
+      "closed": {
+        "headTop": 122,
+        "columnsTop": 77,
+        "columnsHeight": 707,
+        "editorBarTop": 740,
+        "editorBarHeight": 32,
+        "manuscriptHeight": 707,
+        "editorHeight": 641,
+        "lastParaTop": 407,
+        "editorBottom": 730,
+        "bodyScrollHeight": 800
+      },
+      "delta": {
+        "headTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorHeight": 0,
+        "editorBottom": 0,
+        "bodyScrollHeight": 0
+      },
+      "returnsToBaseline": true
+    },
+    {
+      "mode": "before",
+      "scenario": "figure",
+      "width": 1024,
+      "baseline": {
+        "headTop": 114,
+        "columnsTop": 69,
+        "columnsHeight": 719,
+        "editorBarTop": 739,
+        "editorBarHeight": 37,
+        "manuscriptHeight": 719,
+        "editorHeight": 648,
+        "lastParaTop": 483,
+        "editorBottom": 729,
+        "bodyScrollHeight": 800
+      },
+      "shown": {
+        "headTop": 114,
+        "columnsTop": 69,
+        "columnsHeight": 600,
+        "editorBarTop": 489,
+        "editorBarHeight": 168,
+        "manuscriptHeight": 600,
+        "editorHeight": 398,
+        "lastParaTop": 483,
+        "editorBottom": 479,
+        "bodyScrollHeight": 800
+      },
+      "dom": {
+        "figureSourceBox": {
+          "top": 711,
+          "height": 36,
+          "inWorkbenchFlow": true
+        },
+        "jsonInsideDialog": false,
+        "manuscriptHasJson": true,
+        "statusHeight": 168,
+        "statusHasJson": true
+      },
+      "closed": {
+        "headTop": 114,
+        "columnsTop": 69,
+        "columnsHeight": 719,
+        "editorBarTop": 739,
+        "editorBarHeight": 37,
+        "manuscriptHeight": 719,
+        "editorHeight": 648,
+        "lastParaTop": 483,
+        "editorBottom": 729,
+        "bodyScrollHeight": 800
+      },
+      "delta": {
+        "headTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": -119,
+        "editorBarTop": -250,
+        "editorHeight": -250,
+        "editorBottom": -250,
+        "bodyScrollHeight": 0
+      },
+      "returnsToBaseline": true
+    },
+    {
+      "mode": "before",
+      "scenario": "export",
+      "width": 1024,
+      "baseline": {
+        "headTop": 114,
+        "columnsTop": 69,
+        "columnsHeight": 719,
+        "editorBarTop": 739,
+        "editorBarHeight": 37,
+        "manuscriptHeight": 719,
+        "editorHeight": 648,
+        "lastParaTop": 483,
+        "editorBottom": 729,
+        "bodyScrollHeight": 800
+      },
+      "shown": {
+        "headTop": 163,
+        "columnsTop": 118,
+        "columnsHeight": 670,
+        "editorBarTop": 739,
+        "editorBarHeight": 37,
+        "manuscriptHeight": 670,
+        "editorHeight": 599,
+        "lastParaTop": 532,
+        "editorBottom": 729,
+        "bodyScrollHeight": 800
+      },
+      "dom": {
+        "figureSourceBox": null,
+        "jsonInsideDialog": false,
+        "manuscriptHasJson": false,
+        "statusHeight": 0,
+        "statusHasJson": false
+      },
+      "closed": {
+        "headTop": 114,
+        "columnsTop": 69,
+        "columnsHeight": 719,
+        "editorBarTop": 739,
+        "editorBarHeight": 37,
+        "manuscriptHeight": 719,
+        "editorHeight": 648,
+        "lastParaTop": 483,
+        "editorBottom": 729,
+        "bodyScrollHeight": 800
+      },
+      "delta": {
+        "headTop": 49,
+        "columnsTop": 49,
+        "columnsHeight": -49,
+        "editorBarTop": 0,
+        "editorHeight": -49,
+        "editorBottom": 0,
+        "bodyScrollHeight": 0
+      },
+      "returnsToBaseline": true
+    },
+    {
+      "mode": "after",
+      "scenario": "figure",
+      "width": 1024,
+      "baseline": {
+        "headTop": 114,
+        "columnsTop": 69,
+        "columnsHeight": 719,
+        "editorBarTop": 744,
+        "editorBarHeight": 32,
+        "manuscriptHeight": 719,
+        "editorHeight": 653,
+        "lastParaTop": 483,
+        "editorBottom": 734,
+        "bodyScrollHeight": 800
+      },
+      "shown": {
+        "headTop": 114,
+        "columnsTop": 69,
+        "columnsHeight": 719,
+        "editorBarTop": 744,
+        "editorBarHeight": 32,
+        "manuscriptHeight": 719,
+        "editorHeight": 653,
+        "lastParaTop": 483,
+        "editorBottom": 734,
+        "bodyScrollHeight": 800
+      },
+      "dom": {
+        "figureSourceBox": {
+          "top": 334,
+          "height": 200,
+          "inWorkbenchFlow": false
+        },
+        "jsonInsideDialog": true,
+        "manuscriptHasJson": false,
+        "statusHeight": 18,
+        "statusHasJson": false
+      },
+      "closed": {
+        "headTop": 114,
+        "columnsTop": 69,
+        "columnsHeight": 719,
+        "editorBarTop": 744,
+        "editorBarHeight": 32,
+        "manuscriptHeight": 719,
+        "editorHeight": 653,
+        "lastParaTop": 483,
+        "editorBottom": 734,
+        "bodyScrollHeight": 800
+      },
+      "delta": {
+        "headTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorHeight": 0,
+        "editorBottom": 0,
+        "bodyScrollHeight": 0
+      },
+      "returnsToBaseline": true
+    },
+    {
+      "mode": "after",
+      "scenario": "export",
+      "width": 1024,
+      "baseline": {
+        "headTop": 114,
+        "columnsTop": 69,
+        "columnsHeight": 719,
+        "editorBarTop": 744,
+        "editorBarHeight": 32,
+        "manuscriptHeight": 719,
+        "editorHeight": 653,
+        "lastParaTop": 483,
+        "editorBottom": 734,
+        "bodyScrollHeight": 800
+      },
+      "shown": {
+        "headTop": 114,
+        "columnsTop": 69,
+        "columnsHeight": 719,
+        "editorBarTop": 744,
+        "editorBarHeight": 32,
+        "manuscriptHeight": 719,
+        "editorHeight": 653,
+        "lastParaTop": 483,
+        "editorBottom": 734,
+        "bodyScrollHeight": 800
+      },
+      "dom": {
+        "figureSourceBox": null,
+        "jsonInsideDialog": false,
+        "manuscriptHasJson": false,
+        "statusHeight": 18,
+        "statusHasJson": false
+      },
+      "closed": {
+        "headTop": 114,
+        "columnsTop": 69,
+        "columnsHeight": 719,
+        "editorBarTop": 744,
+        "editorBarHeight": 32,
+        "manuscriptHeight": 719,
+        "editorHeight": 653,
+        "lastParaTop": 483,
+        "editorBottom": 734,
+        "bodyScrollHeight": 800
+      },
+      "delta": {
+        "headTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorHeight": 0,
+        "editorBottom": 0,
+        "bodyScrollHeight": 0
+      },
+      "returnsToBaseline": true
+    }
+  ]
+}
