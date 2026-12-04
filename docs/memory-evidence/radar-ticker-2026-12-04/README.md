@@ -72,7 +72,7 @@ pnpm -r --if-present run typecheck                          # desktop + ui 均 D
 
 - `app-radar-ticker-{light,dark}-1280x800.png`：删标题行 + 有资讯的整窗（浅/深）。
 - `app-radar-ticker-{light,dark}-frame-01..08.png`：连续 8 帧（350ms 间隔）证明在滚动。
-- ：6–10 秒口径的连续采样（10 帧 × 800ms ≈ 7.8s，跨多次接缝）。
+- `app-radar-ticker-light-film-01..10.png`：6–10 秒口径的连续采样（10 帧 × 800ms ≈ 7.8s，跨多次接缝）。
 - `before-app-radar-ticker-{light,dark}-1280x800.png`、`before-app-radar-ticker-1024x800.png`：删标题行前的同机位截图（含 `已同步 + 招标雷达` 行）。
 - `app-radar-ticker-empty-{light,dark}-1280x800.png`：未配置服务时的占位态。
 - `app-radar-ticker-1024x800.png`、`app-other-agent-general-1280x800.png`。
