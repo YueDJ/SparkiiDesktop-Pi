@@ -145,6 +145,22 @@ describe('Tender Radar surface', () => {
     expect(screen.getByText('我的私有商机')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: /我的/ })[0]).toBeTruthy();
   });
+  it('顶部标题行已删：同步健康只剩 ticker 里的状态点，演示数据 badge 仍在', async () => {
+    const transport = new TenderRadarMockTransport();
+    const { store } = memoryStore();
+    mockWindow();
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    await screen.findByTestId('mock-badge');
+    // 旧的那一行（已同步 + 招标雷达）整行不见，主题面直接以 ticker 开头。
+    expect(document.querySelector('.radar-topbar')).toBeNull();
+    expect(document.querySelector('.topbar-center')).toBeNull();
+    const dot = document.querySelector('.ticker-status');
+    expect(dot).toBeTruthy();
+    expect(dot!.getAttribute('data-tone')).toBe('ok');
+    expect(dot!.getAttribute('title')).toBe('已同步');
+    // 演示数据 badge 没跟着那一行一起消失，仍在 ticker 标签里。
+    expect(document.querySelector('.ticker-label [data-testid="mock-badge"]')).toBeTruthy();
+  });
   it('shares manual business fields while keeping contacts only in the local sidecar', async () => {
     const transport = new TenderRadarMockTransport();
     const { store, sealed } = memoryStore();

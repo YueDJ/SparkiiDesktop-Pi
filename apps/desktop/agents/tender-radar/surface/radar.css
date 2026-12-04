@@ -69,28 +69,72 @@ html.dark .tender-radar {
 .tender-radar ::-webkit-scrollbar-thumb { background:var(--border-strong); border-radius:999px; }
 
 /* shell */
-.tender-radar .radar-topbar {
-  height:46px; flex:0 0 46px; display:flex; align-items:center; justify-content:space-between;
-  padding:0 18px; background:var(--surface); border-bottom:1px solid var(--border); gap:10px;
-}
-.tender-radar .sync-status { display:flex; align-items:center; gap:7px; color:var(--text-2); font-size:var(--fs-xs); }
-.sync-dot { width:7px; height:7px; border-radius:50%; background:var(--green); }
-.sync-dot.offline { background:var(--amber); }
-.topbar-center { display:flex; align-items:center; gap:9px; font-size:var(--fs-md); font-weight:650; }
+/* 顶部「已同步 / 招标雷达」标题行已删：那行是招标雷达 surface 自己的，不是壳层共用。
+   同步健康现在只在 ticker 标签里占一个 6px 状态点（见 .ticker-status），
+   正常为弱色、同步中/离线才变琥珀，不再单独占一条横幅或标题带。 */
+/* 产业动态 ticker —— 股票行情式横向跑马灯。
+   高度恒定 44px 单行：空数据与满数据都占同一格，不推动下面的列表。
+   位置只由 .ticker-track 的 transform 承担（合成层，不触发布局），点击命中仍在
+   原来的 <button> 上；复制跑段 aria-hidden 且不可聚焦。
+
+   接缝不跳帧：.ticker-run 用 gap 连字符、尾部再留同样一段 padding-right，两份
+   跑段等宽，位移正好等于一份 ⇒ 循环处首尾间距与条内间距一致。
+   速度由 JS 写成 distance / 50px·s⁻¹，长文本自动更慢。
+   两侧渐隐走 mask 透明过渡，与主题无关（不写死任何颜色）。 */
 .tender-radar .ticker {
-  height:36px; flex:0 0 36px; display:flex; align-items:center;
+  height:44px; flex:0 0 44px; display:flex; align-items:stretch;
   border-bottom:1px solid var(--border); background:var(--surface-2); overflow:hidden;
+  --ticker-gap:56px;
 }
 .ticker-label {
-  height:100%; display:flex; align-items:center; padding:0 16px; font-size:var(--fs-xs);
-  font-weight:700; color:var(--text-3); border-right:1px solid var(--border); white-space:nowrap;
+  display:flex; align-items:center; gap:8px; padding:0 16px; font-size:var(--fs-xs);
+  font-weight:700; color:var(--text-3); border-right:1px solid var(--border); white-space:nowrap; flex:0 0 auto;
 }
-.ticker-items { display:flex; overflow-x:auto; scrollbar-width:none; }
-.ticker-items::-webkit-scrollbar { display:none; }
-.ticker-items button { white-space:nowrap; border:0; background:none; padding:0 15px; font-size:var(--fs-sm); color:var(--text-2); }
-.ticker-items button:hover { color:var(--accent); }
-.ticker-cat { color:var(--accent); margin-right:7px; font-size:var(--fs-2xs); }
-.ticker-empty { padding:0 15px; color:var(--text-3); font-size:var(--fs-sm); }
+/* 同步健康：以任务渠道表的最低成本方式表达 —— 正常时近乎不存在的弱色点，
+   同步中/离线才用琥珀（与旧 .sync-dot.offline 同一语义色）。tooltip 走 title。 */
+.ticker-status { width:6px; height:6px; border-radius:50%; background:var(--green); flex:0 0 auto; }
+.ticker-status[data-tone="warn"], .ticker-status[data-tone="busy"] { background:var(--amber); }
+.ticker-status[data-tone="busy"] { animation:tr-status-pulse 1.4s var(--motion-ease, ease) infinite; }
+.ticker-viewport {
+  position:relative; flex:1; min-width:0; display:flex; align-items:center;
+  overflow:hidden; scrollbar-width:none;
+  -webkit-mask-image:linear-gradient(to right, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+  mask-image:linear-gradient(to right, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+}
+.ticker-viewport::-webkit-scrollbar { display:none; }
+/* 减弱动态偏好：不滚动，改成静态 + 左右翻页（滚动条仍然不出现）。 */
+.ticker[data-reduced="true"] .ticker-viewport { overflow-x:auto; }
+.ticker-track { display:flex; width:max-content; }
+.ticker-track[data-animating="true"] {
+  animation:tr-ticker var(--ticker-duration) linear infinite;
+  animation-delay:var(--ticker-delay, 0s);
+  will-change:transform;
+}
+/* 悬停 / 键盘 focus / 触摸按下 / 标签页隐藏 ⇒ 只切播放状态，不动 React 树。 */
+.ticker[data-paused="true"] .ticker-track { animation-play-state:paused; }
+.ticker-run { display:flex; align-items:center; gap:var(--ticker-gap); padding-right:var(--ticker-gap); }
+/* 选择器带上 .tender-radar 才能压过基座那条 `.tender-radar button{color:inherit}`（0,1,1），
+   否则条目会落到正文主色，而不是旧版资讯条的次级灰。 */
+.tender-radar .ticker-item {
+  display:inline-flex; align-items:baseline; gap:7px;
+  white-space:nowrap; border:0; background:none; padding:0;
+  font-size:var(--fs-sm); color:var(--text-2);
+}
+button.ticker-item { cursor:pointer; }
+button.ticker-item:hover, button.ticker-item:focus-visible { color:var(--accent); }
+.ticker-cat { color:var(--accent); font-size:var(--fs-2xs); }
+.ticker-empty { padding:0 18px; color:var(--text-3); font-size:var(--fs-sm); white-space:nowrap; }
+.ticker-pager { display:flex; align-items:center; gap:2px; padding:0 8px; border-left:1px solid var(--border); flex:0 0 auto; }
+.ticker-pager .icon-btn { width:26px; height:26px; }
+@keyframes tr-ticker {
+  from { transform:translate3d(0, 0, 0); }
+  to { transform:translate3d(calc(var(--ticker-distance) * -1), 0, 0); }
+}
+@keyframes tr-status-pulse { 0%, 100% { opacity:1; } 50% { opacity:.35; } }
+@media (prefers-reduced-motion: reduce) {
+  .ticker-track[data-animating="true"] { animation:none; will-change:auto; }
+  .ticker-status[data-tone="busy"] { animation:none; }
+}
 .radar-workspace { flex:1; min-height:0; display:flex; position:relative; }
 .radar-content { flex:1; min-width:0; overflow:auto; padding:20px 22px 28px; }
 .radar-list-view { max-width:1440px; margin:0 auto; }

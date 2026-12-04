@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { NewsItem } from '@sparkii/connectors';
 import { Icon } from './icons.js';
 import { parseAnnouncementLocally, type PrivateOpportunity } from '../model.js';
 import { formatFileSize } from './document-preview.js';
@@ -90,8 +89,4 @@ export function ConfirmModal({ title, children, confirmLabel = '确认', busy, o
 export function Layer({ title, onClose, children, wide = false, badge }: { title: string; onClose(): void; children: ReactNode; wide?: boolean; badge?: string }) {
   const ref = useDialog(true, onClose);
   return <div className="layer-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><aside ref={ref} className={`drawer ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}><header className="drawer-head"><h2>{title}</h2>{badge ? <span className="badge outline">{badge}</span> : null}<button className="icon-btn" aria-label="关闭" onClick={onClose}><Icon name="close" /></button></header><div className="drawer-body">{children}</div></aside></div>;
-}
-export function Ticker({ news, onOpen }: { news: NewsItem[]; onOpen(item: NewsItem): void }) {
-  if (!news.length) return <div className="ticker"><span className="ticker-label">产业动态</span><div className="ticker-items"><span className="ticker-empty">暂无动态</span></div></div>;
-  return <div className="ticker"><span className="ticker-label">产业动态</span><div className="ticker-items">{news.slice(0, 12).map((item) => <button key={item.id} onClick={() => onOpen(item)}><span className="ticker-cat">{item.category}</span>{item.title}</button>)}</div></div>;
 }

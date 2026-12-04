@@ -12,7 +12,8 @@ import { RadarList, type RadarCounts, type RadarFacets } from './components/rada
 import { RadarDetail, type AttachmentBytes, type DetailActions } from './components/radar-detail.js';
 import { RadarChatSurface } from './components/radar-chat-surface.js';
 import { RadarToast } from './components/radar-toast.js';
-import { ConfirmModal, ManualDrawer, Ticker, type ManualInput } from './components/radar-forms.js';
+import { ConfirmModal, ManualDrawer, type ManualInput } from './components/radar-forms.js';
+import { Ticker } from './components/radar-ticker.js';
 import { SERVICE, describeError, platformApi, RadarApi } from './api-client.js';
 import { PersonalStore } from './personal-store.js';
 import {
@@ -900,8 +901,13 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     {([['privateModelAllowed', 'user', '商机'], ['personalContextAllowed', 'lock', '补充']] as const).map(([key, icon, label]) => <button key={key} className={`privacy-toggle ${privacy[key] ? 'on' : ''}`} title={`允许我的${label}进入对话`} aria-label={`我的${label}`} aria-pressed={privacy[key]} disabled={busy} onClick={() => void changePrivacy(key, !privacy[key])}><Icon name={icon} size={12} /><span className="privacy-label">{label}</span><span className="privacy-state" aria-hidden="true">{privacy[key] ? '开' : '关'}</span></button>)}
   </div>;
   return <main className="tender-radar" data-testid="tender-radar" data-mode={modeLabel ?? 'unconfigured'}>
-    <header className="radar-topbar"><div className="sync-status"><span className={`sync-dot ${offline ? 'offline' : ''}`} /><span>{loading ? '同步中' : offline ? '离线' : '已同步'}</span></div><div className="topbar-center"><span>招标雷达</span>{modeLabel === 'mock' ? <span className="badge purple" data-testid="mock-badge">演示数据</span> : null}</div></header>
-    <Ticker news={news} onOpen={setNewsItem} />
+    <Ticker
+      news={news}
+      onOpen={setNewsItem}
+      // 顶部标题行（已同步 / 招标雷达）已删：同步健康降级成 ticker 左端一个 6px 状态点，异常才显眼；演示数据 badge 留在这条里。
+      status={{ text: loading ? '同步中' : offline ? '离线' : '已同步', tone: offline ? 'warn' : loading ? 'busy' : 'ok' }}
+      badge={modeLabel === 'mock' ? <span className="badge purple" data-testid="mock-badge">演示数据</span> : null}
+    />
     {settingsError ? <div className="state-banner error settings-banner" role="alert">{settingsError}</div> : null}
     <div className="radar-workspace"><div className="radar-content">
       {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} /></>}
