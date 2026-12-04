@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
 import BidWritingSurface from '../agents/bid-writing/surface/index.js';
-import { NoticeStack, NoticeToast, PayloadDialog, StatusSlot, looksLikePayload, oneLine } from '../agents/bid-writing/surface/feedback.js';
+import { NoticeStack, NoticeToast, PayloadDialog, StatusSlot, looksLikePayload, middleEllipsis, oneLine } from '../agents/bid-writing/surface/feedback.js';
 import type { AgentSession } from '../src/surface/contract.js';
 import type { ProjectFile } from '../agents/bid-writing/surface/project-store.js';
 
@@ -147,8 +147,25 @@ describe('反馈渠道 — 码表口径（纯函数）', () => {
     expect(looksLikePayload('{"ok":false,"reason":"render failed"}')).toBe(true);
     expect(looksLikePayload('已导出到「output/final/投标文件.docx」')).toBe(false);
     const line = oneLine(FIGURE_SPEC);
-    expect(line).toContain('详情');
+    expect(line).toContain('内容较长');
     expect(line).not.toContain('"nodes"');
+  });
+
+  it('摘要里不写动作词（否则会和渠道自己的按钮读成「…查看 详情」）', () => {
+    const line = oneLine(FIGURE_SPEC);
+    expect(line).not.toContain('详情');
+    expect(line).not.toContain('点「');
+    expect(line).toMatch(/^内容较长（\d+ 字）$/);
+  });
+
+  it('路径中间省略：尾巴留文件名，头留目录', () => {
+    const long = 'output/figures/fig-very-long-hyphenated-architecture-name-v2.png.json';
+    const shown = middleEllipsis(long, 32);
+    expect(shown.length).toBeLessThanOrEqual(32);
+    expect(shown).toContain('…');
+    expect(shown.startsWith('output/')).toBe(true);
+    expect(shown.endsWith('.json')).toBe(true);
+    expect(middleEllipsis('output/figures/fig-arch.json')).toBe('output/figures/fig-arch.json');
   });
 
   it('一句话按上限截断，短句原样保留', () => {
@@ -171,16 +188,18 @@ describe('反馈渠道 — 固定槽位状态条', () => {
     expect(slot.textContent).toContain('正在导出…');
   });
 
-  it('payload 型提示只给摘要 + 「详情」按钮（原文交给弹窗）', () => {
+  it('payload 型提示只给摘要 + 「详情」按钮（原文交给弹窗，不重复动作词）', () => {
     const onDetail = vi.fn();
     render(<StatusSlot text={FIGURE_SPEC} onDetail={onDetail} />);
     const slot = screen.getByTestId('status-slot');
     expect(slot.textContent).not.toContain('"nodes"');
+    // 读起来不能是「…点详情查看 详情」：摘要里没有动作词，动作只有按钮。
+    expect(slot.textContent).toMatch(/^内容较长（\d+ 字）详情$/);
     fireEvent.click(screen.getByTestId('status-slot-detail'));
     expect(onDetail).toHaveBeenCalledWith(FIGURE_SPEC);
   });
 
-  it('CSS 契约：槽位定高不换行、浮层 fixed 脱流（这两条就是「零位移」的实现）', () => {
+  it('CSS 契约：槽位定高不换行、浮层 fixed 脱流、遮罩是一层看得见的纱', () => {
     const slot = STYLES.slice(STYLES.indexOf('.bw-status-slot {'));
     expect(slot.split('}')[0]).toContain('height: 18px');
     expect(slot.split('}')[0]).toContain('white-space: nowrap');
@@ -188,6 +207,20 @@ describe('反馈渠道 — 固定槽位状态条', () => {
     expect(stack.split('}')[0]).toContain('position: fixed');
     const backdrop = STYLES.slice(STYLES.indexOf('.bw-modal-backdrop {'));
     expect(backdrop.split('}')[0]).toContain('position: fixed');
+    expect(backdrop.split('}')[0]).toContain('var(--bw-scrim)');
+    // 遮罩不能用写文字色合成的淡纱（深色主题下会变成发光的白纱）。
+    expect(STYLES).not.toContain('var(--bw-text) 22%, transparent');
+    // 纱的取值在令牌块里，浅色 0.35–0.5，深色另行覆盖。
+    const tokenBlock = STYLES.slice(STYLES.indexOf('.bw-root'), STYLES.indexOf('}', STYLES.indexOf('.bw-root')) + 1);
+    expect(tokenBlock).toMatch(/--bw-scrim: rgb\(15 23 42 \/ 4[05]%\)/);
+    expect(STYLES).toMatch(/\.dark \.bw-root \{ --bw-scrim: rgb\(0 0 0 \/ \d+%\)/);
+    // 卡片：surface 底 + 边 + 圆角 + 浮层阴影。
+    const card = STYLES.slice(STYLES.indexOf('.bw-modal {'));
+    const cardRule = card.split('}')[0];
+    expect(cardRule).toContain('background: var(--bw-surface)');
+    expect(cardRule).toContain('box-shadow: var(--bw-shadow-overlay)');
+    expect(cardRule).toContain('border-radius: var(--bw-r-overlay)');
+    expect(cardRule).toContain('padding: 20px');
   });
 });
 
@@ -217,6 +250,59 @@ describe('反馈渠道 — 明细进弹窗/浮层，主内容零位移', () => {
     fireEvent.click(screen.getByTestId('figure-source-dialog-close'));
     await waitFor(() => expect(screen.queryByTestId('figure-source-dialog')).toBeNull());
     expect(flowSnapshot()).toBe(before);
+  });
+
+  it('弹窗标题/路径/提醒按口径：高级、一行路径、≤20 字提醒，没有工程师话', async () => {
+    const api = makeApi();
+    await openWorkbench(api);
+    const edit = await screen.findByText('编辑图源');
+    await act(async () => { fireEvent.click(edit); });
+    const dialog = await screen.findByTestId('figure-source-dialog');
+    expect(dialog.getAttribute('aria-label')).toBe('编辑图源（高级）');
+    expect(screen.getByTestId('figure-source-dialog-meta').textContent).toBe('output/figures/arch.json');
+    const hint = dialog.querySelector('.bw-modal-hint')!;
+    expect(hint.textContent!.length).toBeLessThanOrEqual(20);
+    // 给工程师看的那段（categories / series / source）不进用户界面。
+    expect(dialog.textContent).not.toContain('categories');
+    expect(dialog.textContent).not.toContain('可编辑源文件');
+    // 按钮行：复制在左，取消与保存在右。
+    const actions = dialog.querySelector('.bw-modal-actions')!;
+    const order = [...actions.querySelectorAll('button')].map((b) => b.textContent);
+    expect(order[0]).toContain('复制');
+    expect(order[order.length - 1]).toContain('保存并重绘');
+    expect(order).toContain('取消');
+  });
+
+  it('Esc / 点遮罩 / × 都能关；焦点进弹窗，关掉后回到「编辑图源」按钮', async () => {
+    const api = makeApi();
+    await openWorkbench(api);
+    const trigger = (await screen.findByText('编辑图源')) as HTMLButtonElement;
+    trigger.focus();
+    await act(async () => { fireEvent.click(trigger); });
+    const dialog = await screen.findByTestId('figure-source-dialog');
+    // 焦点进弹窗（落在代码区，可直接改）。
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(screen.getByTestId('figure-source-dialog-payload'));
+    // 打开时背景不滚动。
+    expect(document.body.style.overflow).toBe('hidden');
+
+    await act(async () => { fireEvent.keyDown(document, { key: 'Escape' }); });
+    await waitFor(() => expect(screen.queryByTestId('figure-source-dialog')).toBeNull());
+    // 关掉后：背景恢复滚动，焦点回到触发它的那个按钮（它还在，因为图源编辑不再切源码态）。
+    expect(document.body.style.overflow).toBe('');
+    expect(document.activeElement).toBe(trigger);
+
+    // 点遮罩关闭。
+    await act(async () => { fireEvent.click(trigger); });
+    await screen.findByTestId('figure-source-dialog');
+    await act(async () => { fireEvent.click(screen.getByTestId('figure-source-dialog-backdrop')); });
+    await waitFor(() => expect(screen.queryByTestId('figure-source-dialog')).toBeNull());
+
+    // × 关闭。
+    await act(async () => { fireEvent.click(trigger); });
+    await screen.findByTestId('figure-source-dialog');
+    await act(async () => { fireEvent.click(screen.getByTestId('figure-source-dialog-close')); });
+    await waitFor(() => expect(screen.queryByTestId('figure-source-dialog')).toBeNull());
   });
 
   it('导出提示走浮层：横幅不在三栏流里，页面容器不多一行', async () => {

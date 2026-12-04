@@ -1,0 +1,666 @@
+{
+  "generatedAt": "2026-12-04T09:02:44.058Z",
+  "note": "injects packages/theme tokens like apps/desktop/src/shell/theme.ts",
+  "rows": [
+    {
+      "mode": "before",
+      "width": 1440,
+      "dark": false,
+      "baseline": {
+        "headTop": 119,
+        "columnsTop": 78,
+        "columnsHeight": 706,
+        "editorBarTop": 739,
+        "editorHeight": 638,
+        "backdrop": null,
+        "card": null,
+        "backdropStyle": null,
+        "cardStyle": null,
+        "topbarCoveredByBackdrop": null
+      },
+      "shown": {
+        "headTop": 119,
+        "columnsTop": 78,
+        "columnsHeight": 706,
+        "editorBarTop": 739,
+        "editorHeight": 638,
+        "backdrop": {
+          "top": 0,
+          "left": 0,
+          "w": 1440,
+          "h": 800
+        },
+        "card": {
+          "top": 220,
+          "left": 343,
+          "w": 754,
+          "h": 360
+        },
+        "backdropStyle": {
+          "background": "color(srgb 0.0784314 0.0862745 0.101961 / 0.22)",
+          "zIndex": "30"
+        },
+        "cardStyle": {
+          "background": "rgb(255, 255, 255)",
+          "radius": "14px",
+          "shadow": "rgba(16, 18, 23, 0.18) 0px 18px 48px 0px",
+          "border": "1px"
+        },
+        "topbarCoveredByBackdrop": true
+      },
+      "delta": {
+        "headTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorHeight": 0
+      },
+      "returnsToBaseline": true
+    },
+    {
+      "mode": "before",
+      "width": 1440,
+      "dark": true,
+      "baseline": {
+        "headTop": 119,
+        "columnsTop": 78,
+        "columnsHeight": 706,
+        "editorBarTop": 739,
+        "editorHeight": 638,
+        "backdrop": null,
+        "card": null,
+        "backdropStyle": null,
+        "cardStyle": null,
+        "topbarCoveredByBackdrop": null
+      },
+      "shown": {
+        "headTop": 119,
+        "columnsTop": 78,
+        "columnsHeight": 706,
+        "editorBarTop": 739,
+        "editorHeight": 638,
+        "backdrop": {
+          "top": 0,
+          "left": 0,
+          "w": 1440,
+          "h": 800
+        },
+        "card": {
+          "top": 220,
+          "left": 343,
+          "w": 754,
+          "h": 360
+        },
+        "backdropStyle": {
+          "background": "color(srgb 0.929412 0.937255 0.94902 / 0.22)",
+          "zIndex": "30"
+        },
+        "cardStyle": {
+          "background": "rgb(18, 19, 22)",
+          "radius": "14px",
+          "shadow": "rgba(0, 0, 0, 0.62) 0px 18px 48px 0px",
+          "border": "1px"
+        },
+        "topbarCoveredByBackdrop": true
+      },
+      "delta": {
+        "headTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorHeight": 0
+      },
+      "returnsToBaseline": true
+    },
+    {
+      "mode": "after",
+      "width": 1440,
+      "dark": false,
+      "baseline": {
+        "headTop": 119,
+        "columnsTop": 78,
+        "columnsHeight": 706,
+        "editorBarTop": 739,
+        "editorHeight": 638,
+        "backdrop": null,
+        "card": null,
+        "backdropStyle": null,
+        "cardStyle": null,
+        "topbarCoveredByBackdrop": null
+      },
+      "shown": {
+        "headTop": 119,
+        "columnsTop": 78,
+        "columnsHeight": 706,
+        "editorBarTop": 739,
+        "editorHeight": 638,
+        "backdrop": {
+          "top": 0,
+          "left": 0,
+          "w": 1440,
+          "h": 800
+        },
+        "card": {
+          "top": 204.5,
+          "left": 339,
+          "w": 762,
+          "h": 391
+        },
+        "backdropStyle": {
+          "background": "rgba(15, 23, 42, 0.45)",
+          "zIndex": "60"
+        },
+        "cardStyle": {
+          "background": "rgb(255, 255, 255)",
+          "radius": "14px",
+          "shadow": "rgba(16, 18, 23, 0.18) 0px 18px 48px 0px, rgba(0, 0, 0, 0.08) 0px 0px 0px 1px",
+          "border": "1px"
+        },
+        "topbarCoveredByBackdrop": true
+      },
+      "delta": {
+        "headTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorHeight": 0
+      },
+      "returnsToBaseline": true
+    },
+    {
+      "mode": "after",
+      "width": 1440,
+      "dark": true,
+      "baseline": {
+        "headTop": 119,
+        "columnsTop": 78,
+        "columnsHeight": 706,
+        "editorBarTop": 739,
+        "editorHeight": 638,
+        "backdrop": null,
+        "card": null,
+        "backdropStyle": null,
+        "cardStyle": null,
+        "topbarCoveredByBackdrop": null
+      },
+      "shown": {
+        "headTop": 119,
+        "columnsTop": 78,
+        "columnsHeight": 706,
+        "editorBarTop": 739,
+        "editorHeight": 638,
+        "backdrop": {
+          "top": 0,
+          "left": 0,
+          "w": 1440,
+          "h": 800
+        },
+        "card": {
+          "top": 204.5,
+          "left": 339,
+          "w": 762,
+          "h": 391
+        },
+        "backdropStyle": {
+          "background": "rgba(0, 0, 0, 0.58)",
+          "zIndex": "60"
+        },
+        "cardStyle": {
+          "background": "rgb(18, 19, 22)",
+          "radius": "14px",
+          "shadow": "rgba(0, 0, 0, 0.62) 0px 18px 48px 0px, rgba(255, 255, 255, 0.07) 0px 0px 0px 1px",
+          "border": "1px"
+        },
+        "topbarCoveredByBackdrop": true
+      },
+      "delta": {
+        "headTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorHeight": 0
+      },
+      "returnsToBaseline": true
+    },
+    {
+      "mode": "before",
+      "width": 1204,
+      "dark": false,
+      "baseline": {
+        "headTop": 119,
+        "columnsTop": 78,
+        "columnsHeight": 706,
+        "editorBarTop": 739,
+        "editorHeight": 638,
+        "backdrop": null,
+        "card": null,
+        "backdropStyle": null,
+        "cardStyle": null,
+        "topbarCoveredByBackdrop": null
+      },
+      "shown": {
+        "headTop": 119,
+        "columnsTop": 78,
+        "columnsHeight": 706,
+        "editorBarTop": 739,
+        "editorHeight": 638,
+        "backdrop": {
+          "top": 0,
+          "left": 0,
+          "w": 1204,
+          "h": 800
+        },
+        "card": {
+          "top": 220,
+          "left": 225,
+          "w": 754,
+          "h": 360
+        },
+        "backdropStyle": {
+          "background": "color(srgb 0.0784314 0.0862745 0.101961 / 0.22)",
+          "zIndex": "30"
+        },
+        "cardStyle": {
+          "background": "rgb(255, 255, 255)",
+          "radius": "14px",
+          "shadow": "rgba(16, 18, 23, 0.18) 0px 18px 48px 0px",
+          "border": "1px"
+        },
+        "topbarCoveredByBackdrop": true
+      },
+      "delta": {
+        "headTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorHeight": 0
+      },
+      "returnsToBaseline": true
+    },
+    {
+      "mode": "before",
+      "width": 1204,
+      "dark": true,
+      "baseline": {
+        "headTop": 119,
+        "columnsTop": 78,
+        "columnsHeight": 706,
+        "editorBarTop": 739,
+        "editorHeight": 638,
+        "backdrop": null,
+        "card": null,
+        "backdropStyle": null,
+        "cardStyle": null,
+        "topbarCoveredByBackdrop": null
+      },
+      "shown": {
+        "headTop": 119,
+        "columnsTop": 78,
+        "columnsHeight": 706,
+        "editorBarTop": 739,
+        "editorHeight": 638,
+        "backdrop": {
+          "top": 0,
+          "left": 0,
+          "w": 1204,
+          "h": 800
+        },
+        "card": {
+          "top": 220,
+          "left": 225,
+          "w": 754,
+          "h": 360
+        },
+        "backdropStyle": {
+          "background": "color(srgb 0.929412 0.937255 0.94902 / 0.22)",
+          "zIndex": "30"
+        },
+        "cardStyle": {
+          "background": "rgb(18, 19, 22)",
+          "radius": "14px",
+          "shadow": "rgba(0, 0, 0, 0.62) 0px 18px 48px 0px",
+          "border": "1px"
+        },
+        "topbarCoveredByBackdrop": true
+      },
+      "delta": {
+        "headTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorHeight": 0
+      },
+      "returnsToBaseline": true
+    },
+    {
+      "mode": "after",
+      "width": 1204,
+      "dark": false,
+      "baseline": {
+        "headTop": 119,
+        "columnsTop": 78,
+        "columnsHeight": 706,
+        "editorBarTop": 739,
+        "editorHeight": 638,
+        "backdrop": null,
+        "card": null,
+        "backdropStyle": null,
+        "cardStyle": null,
+        "topbarCoveredByBackdrop": null
+      },
+      "shown": {
+        "headTop": 119,
+        "columnsTop": 78,
+        "columnsHeight": 706,
+        "editorBarTop": 739,
+        "editorHeight": 638,
+        "backdrop": {
+          "top": 0,
+          "left": 0,
+          "w": 1204,
+          "h": 800
+        },
+        "card": {
+          "top": 204.5,
+          "left": 221,
+          "w": 762,
+          "h": 391
+        },
+        "backdropStyle": {
+          "background": "rgba(15, 23, 42, 0.45)",
+          "zIndex": "60"
+        },
+        "cardStyle": {
+          "background": "rgb(255, 255, 255)",
+          "radius": "14px",
+          "shadow": "rgba(16, 18, 23, 0.18) 0px 18px 48px 0px, rgba(0, 0, 0, 0.08) 0px 0px 0px 1px",
+          "border": "1px"
+        },
+        "topbarCoveredByBackdrop": true
+      },
+      "delta": {
+        "headTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorHeight": 0
+      },
+      "returnsToBaseline": true
+    },
+    {
+      "mode": "after",
+      "width": 1204,
+      "dark": true,
+      "baseline": {
+        "headTop": 119,
+        "columnsTop": 78,
+        "columnsHeight": 706,
+        "editorBarTop": 739,
+        "editorHeight": 638,
+        "backdrop": null,
+        "card": null,
+        "backdropStyle": null,
+        "cardStyle": null,
+        "topbarCoveredByBackdrop": null
+      },
+      "shown": {
+        "headTop": 119,
+        "columnsTop": 78,
+        "columnsHeight": 706,
+        "editorBarTop": 739,
+        "editorHeight": 638,
+        "backdrop": {
+          "top": 0,
+          "left": 0,
+          "w": 1204,
+          "h": 800
+        },
+        "card": {
+          "top": 204.5,
+          "left": 221,
+          "w": 762,
+          "h": 391
+        },
+        "backdropStyle": {
+          "background": "rgba(0, 0, 0, 0.58)",
+          "zIndex": "60"
+        },
+        "cardStyle": {
+          "background": "rgb(18, 19, 22)",
+          "radius": "14px",
+          "shadow": "rgba(0, 0, 0, 0.62) 0px 18px 48px 0px, rgba(255, 255, 255, 0.07) 0px 0px 0px 1px",
+          "border": "1px"
+        },
+        "topbarCoveredByBackdrop": true
+      },
+      "delta": {
+        "headTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorHeight": 0
+      },
+      "returnsToBaseline": true
+    },
+    {
+      "mode": "before",
+      "width": 1024,
+      "dark": false,
+      "baseline": {
+        "headTop": 111,
+        "columnsTop": 70,
+        "columnsHeight": 718,
+        "editorBarTop": 743,
+        "editorHeight": 650,
+        "backdrop": null,
+        "card": null,
+        "backdropStyle": null,
+        "cardStyle": null,
+        "topbarCoveredByBackdrop": null
+      },
+      "shown": {
+        "headTop": 111,
+        "columnsTop": 70,
+        "columnsHeight": 718,
+        "editorBarTop": 743,
+        "editorHeight": 650,
+        "backdrop": {
+          "top": 0,
+          "left": 0,
+          "w": 1024,
+          "h": 800
+        },
+        "card": {
+          "top": 220,
+          "left": 135,
+          "w": 754,
+          "h": 360
+        },
+        "backdropStyle": {
+          "background": "color(srgb 0.0784314 0.0862745 0.101961 / 0.22)",
+          "zIndex": "30"
+        },
+        "cardStyle": {
+          "background": "rgb(255, 255, 255)",
+          "radius": "14px",
+          "shadow": "rgba(16, 18, 23, 0.18) 0px 18px 48px 0px",
+          "border": "1px"
+        },
+        "topbarCoveredByBackdrop": true
+      },
+      "delta": {
+        "headTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorHeight": 0
+      },
+      "returnsToBaseline": true
+    },
+    {
+      "mode": "before",
+      "width": 1024,
+      "dark": true,
+      "baseline": {
+        "headTop": 111,
+        "columnsTop": 70,
+        "columnsHeight": 718,
+        "editorBarTop": 743,
+        "editorHeight": 650,
+        "backdrop": null,
+        "card": null,
+        "backdropStyle": null,
+        "cardStyle": null,
+        "topbarCoveredByBackdrop": null
+      },
+      "shown": {
+        "headTop": 111,
+        "columnsTop": 70,
+        "columnsHeight": 718,
+        "editorBarTop": 743,
+        "editorHeight": 650,
+        "backdrop": {
+          "top": 0,
+          "left": 0,
+          "w": 1024,
+          "h": 800
+        },
+        "card": {
+          "top": 220,
+          "left": 135,
+          "w": 754,
+          "h": 360
+        },
+        "backdropStyle": {
+          "background": "color(srgb 0.929412 0.937255 0.94902 / 0.22)",
+          "zIndex": "30"
+        },
+        "cardStyle": {
+          "background": "rgb(18, 19, 22)",
+          "radius": "14px",
+          "shadow": "rgba(0, 0, 0, 0.62) 0px 18px 48px 0px",
+          "border": "1px"
+        },
+        "topbarCoveredByBackdrop": true
+      },
+      "delta": {
+        "headTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorHeight": 0
+      },
+      "returnsToBaseline": true
+    },
+    {
+      "mode": "after",
+      "width": 1024,
+      "dark": false,
+      "baseline": {
+        "headTop": 111,
+        "columnsTop": 70,
+        "columnsHeight": 718,
+        "editorBarTop": 743,
+        "editorHeight": 650,
+        "backdrop": null,
+        "card": null,
+        "backdropStyle": null,
+        "cardStyle": null,
+        "topbarCoveredByBackdrop": null
+      },
+      "shown": {
+        "headTop": 111,
+        "columnsTop": 70,
+        "columnsHeight": 718,
+        "editorBarTop": 743,
+        "editorHeight": 650,
+        "backdrop": {
+          "top": 0,
+          "left": 0,
+          "w": 1024,
+          "h": 800
+        },
+        "card": {
+          "top": 204.5,
+          "left": 131,
+          "w": 762,
+          "h": 391
+        },
+        "backdropStyle": {
+          "background": "rgba(15, 23, 42, 0.45)",
+          "zIndex": "60"
+        },
+        "cardStyle": {
+          "background": "rgb(255, 255, 255)",
+          "radius": "14px",
+          "shadow": "rgba(16, 18, 23, 0.18) 0px 18px 48px 0px, rgba(0, 0, 0, 0.08) 0px 0px 0px 1px",
+          "border": "1px"
+        },
+        "topbarCoveredByBackdrop": true
+      },
+      "delta": {
+        "headTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorHeight": 0
+      },
+      "returnsToBaseline": true
+    },
+    {
+      "mode": "after",
+      "width": 1024,
+      "dark": true,
+      "baseline": {
+        "headTop": 111,
+        "columnsTop": 70,
+        "columnsHeight": 718,
+        "editorBarTop": 743,
+        "editorHeight": 650,
+        "backdrop": null,
+        "card": null,
+        "backdropStyle": null,
+        "cardStyle": null,
+        "topbarCoveredByBackdrop": null
+      },
+      "shown": {
+        "headTop": 111,
+        "columnsTop": 70,
+        "columnsHeight": 718,
+        "editorBarTop": 743,
+        "editorHeight": 650,
+        "backdrop": {
+          "top": 0,
+          "left": 0,
+          "w": 1024,
+          "h": 800
+        },
+        "card": {
+          "top": 204.5,
+          "left": 131,
+          "w": 762,
+          "h": 391
+        },
+        "backdropStyle": {
+          "background": "rgba(0, 0, 0, 0.58)",
+          "zIndex": "60"
+        },
+        "cardStyle": {
+          "background": "rgb(18, 19, 22)",
+          "radius": "14px",
+          "shadow": "rgba(0, 0, 0, 0.62) 0px 18px 48px 0px, rgba(255, 255, 255, 0.07) 0px 0px 0px 1px",
+          "border": "1px"
+        },
+        "topbarCoveredByBackdrop": true
+      },
+      "delta": {
+        "headTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorHeight": 0
+      },
+      "returnsToBaseline": true
+    }
+  ]
+}

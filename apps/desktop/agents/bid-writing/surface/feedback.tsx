@@ -40,14 +40,26 @@ export function looksLikePayload(text: string): boolean {
 }
 
 /**
- * 一行摘要：压平空白、按需截断；认出来是 payload 时**不搬运原文**，只说去哪看。
+ * 一行摘要：压平空白、按需截断；认出来是 payload 时**不搬运原文**，只留一句摘要。
  * 状态条、toast 标题、弹窗摘要都走这里，保证同一条提示在各渠道口径一致。
+ *
+ * 这里**不写任何动作词**（旧版写过「点「详情」查看」，而渠道自己又渲染一个「详情」
+ * 按钮，页面上就读成「…点「详情」查看 详情」）。动作只由按钮承担。
  */
 export function oneLine(text: string, max = MAX_SUMMARY): string {
   const raw = String(text ?? '');
-  if (looksLikePayload(raw)) return `内容较长（${raw.trim().length} 字），点「详情」查看`;
+  if (looksLikePayload(raw)) return `内容较长（${raw.trim().length} 字）`;
   const flat = raw.replace(/\s+/g, ' ').trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+/** 中间省略的路径：`output/…/fig-arch.json`（尾巴是文件名，比截断尾部有用）。 */
+export function middleEllipsis(path: string, max = 52): string {
+  const raw = String(path ?? '').trim();
+  if (raw.length <= max) return raw;
+  const tail = raw.slice(-Math.floor(max * 0.55));
+  const head = raw.slice(0, max - tail.length - 1);
+  return `${head}…${tail}`;
 }
 
 function copyText(text: string): Promise<void> {
@@ -191,10 +203,15 @@ export function NoticeToast({
  *
  * 摘要留主界面，原文进这里：`position: fixed` 的遮罩 + 定高滚动区，自带复制按钮。
  * `editable` 时开的是 textarea（图元源码要能改），否则是只读 `<pre>`。
+ *
+ * 三件“能被看出来”的事：遮罩（背景变暗、盖住顶栏）、卡片（surface 底 + 边框 + 圆角 +
+ * 浮层阴影）、代码区（定高滚动 + mono）。行为：Esc / 点遮罩 / × 都能关；打开时背景不滚动；
+ * 焦点进弹窗（`aria-modal`），关掉后回到触发它的那个按钮。
  */
 export function PayloadDialog({
   open,
   title,
+  meta,
   summary,
   payload,
   editable = false,
@@ -206,6 +223,8 @@ export function PayloadDialog({
 }: {
   open: boolean;
   title: string;
+  /** 标题下面那一行：文件路径（mono 小字，中间省略）。 */
+  meta?: string;
   summary?: string;
   payload: string;
   editable?: boolean;
@@ -213,11 +232,54 @@ export function PayloadDialog({
   onClose(): void;
   actions?: ReactNode;
   testId?: string;
+  /** ≤ 20 字的一句话提醒（给使用者看，不写实现细节）。 */
   hint?: string;
 }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+
+  // 开：记住谁触发的、把焦点搬进弹窗、锁背景滚动；关：原封不动还回去。
+  useEffect(() => {
+    if (!open) return;
+    returnFocusRef.current = (document.activeElement as HTMLElement | null) ?? null;
+    const body = document.body;
+    const previousOverflow = body.style.overflow;
+    body.style.overflow = 'hidden';
+    // 焦点进弹窗：可编辑的直接落在代码区（打开就是为了改），只读的落在×上。
+    // 不用 `querySelector('button')`——第一个按钮是标题行的 ×，会让人以为焦点没进去。
+    const target = dialogRef.current?.querySelector<HTMLElement>('textarea, pre[tabindex], .bw-modal-payload')
+      ?? dialogRef.current?.querySelector<HTMLElement>('.bw-modal-close');
+    target?.focus();
+    return () => {
+      body.style.overflow = previousOverflow;
+      const back = returnFocusRef.current;
+      returnFocusRef.current = null;
+      if (!back || !back.isConnected) return;
+      // 还焦点要等这一轮 commit 把弹窗（以及里面的焦点）真的摘掉：
+      // 在清理函数里同步 focus() 会被紧接着的卸载再吹回 body。
+      if (typeof queueMicrotask === 'function') {
+        queueMicrotask(() => { if (back.isConnected) back.focus(); });
+      } else {
+        back.focus();
+      }
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   const copy = useCallback(() => {
     void copyText(payload).then(() => {
       setCopied(true);
@@ -227,19 +289,21 @@ export function PayloadDialog({
   }, [payload]);
   if (!open) return null;
   return (
-    <div className="bw-modal-backdrop" onClick={onClose}>
+    <div className="bw-modal-backdrop" onClick={onClose} data-testid={`${testId}-backdrop`}>
       <div
         className="bw-modal"
         role="dialog"
         aria-modal="true"
         aria-label={title}
         data-testid={testId}
+        ref={dialogRef}
         onClick={(event) => event.stopPropagation()}
       >
         <div className="bw-modal-head">
           <b className="bw-modal-title">{title}</b>
           <button type="button" className="bw-modal-close" aria-label="关闭" data-testid={`${testId}-close`} onClick={onClose}>×</button>
         </div>
+        {meta ? <div className="bw-modal-meta" data-testid={`${testId}-meta`} title={meta}>{middleEllipsis(meta)}</div> : null}
         {summary ? <div className="bw-modal-summary" data-testid={`${testId}-summary`}>{oneLine(summary, 200)}</div> : null}
         {hint ? <div className="bw-modal-hint">{hint}</div> : null}
         {editable ? (
@@ -248,18 +312,19 @@ export function PayloadDialog({
             data-testid={`${testId}-payload`}
             value={payload}
             spellCheck={false}
+            aria-label={`${title} 内容`}
             onChange={(event) => onChange?.(event.target.value)}
           />
         ) : (
-          <pre className="bw-modal-payload" data-testid={`${testId}-payload`}>{payload}</pre>
+          <pre className="bw-modal-payload" data-testid={`${testId}-payload`} tabIndex={-1}>{payload}</pre>
         )}
         <div className="bw-modal-actions">
           <button type="button" className="bw-link-btn" data-testid={`${testId}-copy`} onClick={copy}>
             {copied ? '已复制' : '复制'}
           </button>
           <span className="bw-modal-actions-gap" />
+          <button type="button" className="bw-btn" data-testid={`${testId}-cancel`} onClick={onClose}>取消</button>
           {actions}
-          <button type="button" className="bw-btn" onClick={onClose}>关闭</button>
         </div>
       </div>
     </div>

@@ -2733,6 +2733,10 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     setEditingFigure({ name, source: r.content });
   }, [sessionId]);
 
+  // 稳定引用：WysiwygEditor 用它做 markdown `img` 组件的依赖，每次新建函数会
+  // 让图块（含「编辑图源」按钮）被卸载重建，焦点跟着掉回 body。
+  const openFigureSource = useCallback((src: string) => { void editFigure(src); }, [editFigure]);
+
   const saveFigureSource = useCallback(async () => {
     if (!sessionId || !editingFigure) return;
     let parsed: ReturnType<typeof normalizeSpec> = null;
@@ -3328,7 +3332,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
               }
             }}
             onSave={async () => { await saveChapter(); setEditingChapterId(null); }}
-            onEditFigure={(src) => void editFigure(src)}
+            onEditFigure={openFigureSource}
             chapters={fullChapters}
             editingChapterId={editingChapterId}
             onEditChapter={(id) => void editChapterFromBlock(id)}
@@ -3472,9 +3476,9 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           的全文作为一段普通块追加到工作台末尾，页面整体上移、正文里出现一坨裸 JSON。 */}
       <PayloadDialog
         open={Boolean(editingFigure)}
-        title={`编辑图表源 · ${editingFigure?.name ?? ''}`}
-        summary={editingFigure ? `图源：output/figures/${editingFigure.name}.json（${editingFigure.source.length} 字）` : ''}
-        hint="直接改这张图的 JSON 源（结构图改节点与连线，数据图改 categories / series / source），保存后自动重绘图片与可编辑源文件。"
+        title="编辑图源（高级）"
+        meta={editingFigure ? `output/figures/${editingFigure.name}.json` : ''}
+        hint="改动需结构合法，保存后自动重绘"
         payload={editingFigure?.source ?? ''}
         editable
         onChange={(next) => setEditingFigure((prev) => (prev ? { ...prev, source: next } : prev))}

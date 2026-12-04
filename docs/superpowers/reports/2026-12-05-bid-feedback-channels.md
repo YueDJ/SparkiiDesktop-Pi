@@ -124,3 +124,99 @@ DOM 对账（同一次测量）：修前 `textarea.bw-figure-source` 在 `.bw-wo
   `radar-chat-surface.tsx`（`chat-surface-parity.test.ts` 逐字锁两份副本）。
 - `StatusSlot` 的「详情」只在 `looksLikePayload()` 认出来时出现；一行就能说完的提示
   不给多余入口（避免每个提示都挂按钮）。
+
+---
+
+# 退回一轮：视觉不合格 → 修视觉口径 + 补真机（Electron）证据
+
+owner 看了上一轮的截图（`after-figure-1440-notice.png`）：弹窗透明、无遮罩、无卡片、
+"内容较长（330 字），点「详情」查看 **详情**" 文案重复。
+
+## 1. 先判伪：透明是**证据失真**，不是产品 bug（已用真 token 复跑证实）
+
+根因：我的量尺 harness 只挂了 `apps/desktop/agents/bid-writing/surface/styles.css`，
+没挂壳层注入的全局主题变量。`apps/desktop/src/shell/theme.ts:19` 会在 `<head>` 写
+`cssVariables(sparkiiLight)` + `cssVariables(sparkiiDark, '.dark')`（`packages/theme/src/tokens.ts:21`），
+`.bw-root` 里的 `--bw-surface / --bw-shadow-overlay / --bw-r-overlay` 全是
+`var(--color-* / --shadow-* / --radius-*)` 别名——没有那一份，`background / box-shadow /
+border-radius` 全部解析成空值，卡片自然透明、没有阴影与圆角。
+
+复跑（`docs/memory-evidence/feedback-channels-2026-12-05/round2/harness-measure.json`，
+注入与壳层同一份 token 后，用**上一轮提交的代码与 CSS**）：
+
+| 版本 | 卡片底色 | 圆角 | 遮罩 |
+|---|---|---|---|
+| 上一轮（旧 CSS） | `rgb(255,255,255)`（深色 `rgb(18,19,22)`） | 14px | `color(srgb .078 .086 .102 / 0.22)`（深色是 `.93` 白纱） |
+| 本轮（新 CSS） | 同上（surface 底没变） | 14px | `rgba(15,23,42,.45)`（深色 `rgba(0,0,0,.58)`） |
+
+结论：**上一轮截图的透明是我的量尺缺 token 造成的**；但同一份数字也暴露两个真问题：
+遮罩只有 22% 淡纱，且深色主题下是「文字色合成」= 一层发光白纱。这两条按 owner 的口径改了。
+
+## 2. 视觉与交互口径（已落下代码，并写进 DESIGN.md 渠道表下面）
+
+- 遮罩：`--bw-scrim` 令牌，浅色 `rgb(15 23 42 / 45%)`、深色 `rgb(0 0 0 / 58%)`（`.dark .bw-root` 覆盖），
+  `z-index: 60`；版本面板与重渲结果面板的遮罩也统一走这一层（原来也是 22%）。
+- 卡片：`surface` 底 + 1px 边框 + `--bw-r-overlay` 圆角 + `--bw-shadow-overlay`，
+  宽 `min(720px, 100%)`、内边距 20px、最高 78vh；标题行右侧 ×；底部按钮**右对齐**（复制在左，取消、保存在右）。
+- 标题：`编辑图源（高级）`；标题下面**只放一行路径**（mono 小字、中间省略：`middleEllipsis`）。
+- 工程师文案删除：原来那句「结构图改节点与连线，数据图改 categories / series / source…」
+  压成 15 字提醒「改动需结构合法，保存后自动重绘」。
+- 行为：Esc / 点遮罩 / × 都能关；打开时 `body{overflow:hidden}` 背景不滚动；
+  焦点进弹窗（可编辑的落在代码区），关掉后回到触发它的「编辑图源」按钮。
+- 顺带修掉两个让焦点无法归还的坑：① 点图不再把章节切成源码态（`wysiwyg.tsx` 里
+  `startEdit` 不再调 `onEditStart`）；② markdown 的 `img` 组件身份改成 `useMemo`
+  稳定引用、`onEditFigure` 用 `useCallback`（否则每次父级渲染都重建图块，按钮一被卸载焦点就掉回 body）。
+- 文案重复：`oneLine()` 遇到 payload 只返回「内容较长（N 字）」，动作词交给渠道自己的按钮；
+  状态条、toast、弹窗摘要、图块占位统一口径。
+
+## 3. 真机（Electron）证据 —— `electron/`
+
+从本 worktree 构建（`pnpm build:renderer` + `pnpm build:main`），独立 `--user-data-dir` 与
+`SPARKII_DATA_DIR` 都放在 worktree 内的 `.tmp-electron/`（写盘前断言前缀，脚本内 `assertInsideWorktree`），
+模型侧一步没走：用应用自己的 IPC（`createSession` / `workspaceWrite` / `renderDiagram`）造了一个
+带图的项目，然后正常点开会话与「编辑图源」。
+
+脚本：Playwright `_electron.launch` 接管真实窗口（窗口用 `BrowserWindow.setBounds` 真resize，
+不是视口仿真；被测窗口是 `isVisible()` 那一扇），量 `getBoundingClientRect()`。
+
+| 主题 | 窗口 | 正文首行长 top | 章节标题 top | 三栏 top/高 | 编辑区条 top | 正文滚动条 | 焦点回按钮 |
+|---|---|---|---|---|---|---|---|
+| 浅色 | 1440×860 | 0 | 0 | 0 / 0 | 0 | 0 | ✅ |
+| 浅色 | 1204×860 | 0 | 0 | 0 / 0 | 0 | 0 | ✅ |
+| 浅色 | 1024×860 | 0 | 0 | 0 / 0 | 0 | 0 | ✅ |
+| 深色 | 1440×860 | 0 | 0 | 0 / 0 | 0 | 0 | ✅ |
+| 深色 | 1204×860 | 0 | 0 | 0 / 0 | 0 | 0 | ✅ |
+| 深色 | 1024×860 | 0 | 0 | 0 / 0 | 0 | 0 | ✅ |
+
+弹窗本体（1440 浅色）：遮罩 `rgba(15, 23, 42, 0.45)`、`z-index: 60`、矩形 `0,0 1440×860`
+（`document.elementFromPoint(12,12)` 命中的就是遮罩 → 盖住顶栏）；卡片 `720×397 @ (360, 231)`、
+底色 `rgb(255,255,255)`、圆角 `14px`；标题 `编辑图源（高级）`；路径行 `output/figures/fig-arch.json`；
+提醒 15 字；按钮 `[复制, 取消, 保存并重绘]`；打开期间 `body.overflow = hidden`；
+打开后焦点 `bw-modal-payload bw-figure-source`，Esc 关掉后 `document.activeElement.className = bw-fig-edit`；
+点遮罩关闭、点 × 关闭各验一次（均 true）。
+
+截图（浅/深 × 1440/1204/1024，notice 与 closed 各一张，共 12 张）：
+`docs/memory-evidence/feedback-channels-2026-12-05/electron/electron-{light,dark}-{1440,1204,1024}-{notice,closed}.png`，
+原始数字 `electron/electron-measure.json`。
+
+## 4. 这轮改了哪些文件
+
+- `apps/desktop/agents/bid-writing/surface/feedback.tsx`：`oneLine` 去掉动作词、新增 `middleEllipsis`；
+  `PayloadDialog` 加 `meta` 行、Esc、滚动锁、焦点进出、取消按钮、按钮右对齐。
+- `apps/desktop/agents/bid-writing/surface/styles.css`：`--bw-scrim` 令牌（含 `.dark` 覆盖）、
+  三处遮罩改用令牌、卡片/路径行/代码区/按钮行按口径重写。
+- `apps/desktop/agents/bid-writing/surface/index.tsx`：图源弹窗标题/路径/提醒、`onEditFigure` 稳定引用。
+- `apps/desktop/agents/bid-writing/surface/wysiwyg.tsx`：点图不再切源码态；`img` 组件稳定身份。
+- `apps/desktop/test/bid-writing-feedback-channels.test.tsx`：新增「摘要不含动作词」「路径中间省略」
+  「标题/路径/提醒/按钮顺序」「Esc/遮罩/× 关闭 + 焦点归还 + 背景不滚动」用例（13 条全过）。
+- `DESIGN.md`：渠道表下面新增「模态与遮罩口径」一节。
+
+## 5. 误判与遗留（如实记）
+
+- 上一轮 `after-*.png` / `before-*.png` 属于缺 token 的量尺，保留作历史，**结论作废**；
+  有效数字看 `round2/`（harness，带 token）与 `electron/`（真机）。
+- 真机初次尝试用 `BrowserWindow.getAllWindows()[0]` 拿到的是隐藏窗口（应用有 2 扇窗），
+  尺寸没生效；改成 `isVisible()` 那扇后才是真窗口 resize，证据里记了 `winInfo`。
+- 真机上「打开弹窗」的点击用 DOM `dispatchEvent('click')`：Playwright 的自动滚动会先把正文
+  滚 195px，那是测试工具的位移，不是弹窗的（`probe2` 里逐层 rect 已确认）。产品侧另有一条
+  硬断言：打开前后 `.bw-wysiwyg-body` 的 `scrollTop` 差为 0。

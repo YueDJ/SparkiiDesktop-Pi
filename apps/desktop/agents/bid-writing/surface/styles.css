@@ -51,6 +51,9 @@
   --bw-font-lg: var(--font-size-xl);
   --bw-font-xl: var(--font-size-2xl);
   --bw-font-2xl: var(--font-size-3xl);
+  /* 遮罩纱：两套主题都用深色纱（0.45）。浅色下它把正文压暗，深色下再压一档；
+     反过来用“文字色”合成，深色主题就会是一层发光的白纱——那不是模态。 */
+  --bw-scrim: rgb(15 23 42 / 45%);
   position: relative;
   height: 100%;
   box-sizing: border-box;
@@ -61,6 +64,9 @@
   padding: 16px;
   overflow: auto;
 }
+
+/* 深色主题下同一层纱要更重：浅色画布本身亮，0.45 就够看出“浮起来”。 */
+.dark .bw-root { --bw-scrim: rgb(0 0 0 / 58%); }
 
 .bw-list-head {
   display: flex;
@@ -554,28 +560,30 @@
 
 /* ── 渠道 4：明细弹窗 ───────────────────────────────────────────────────────
    这一组类名以前**一个样式都没有**：点「编辑图源」时，图表源 JSON 作为一段普通
-   DOM 追加到工作台末尾，页面整体上移、正文里出现一大坨裸 JSON。 */
+   DOM 追加到工作台末尾，页面整体上移、正文里出现一大坨裸 JSON。
+   四件东西必须一眼可见：遮罩（背景变暗、盖到顶栏）、卡片（surface 底 + 1px 边 +
+   圆角 + 浮层阴影）、代码区（定高滚动）、按钮行（复制在左、取消/保存在右）。 */
 .bw-modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 30;
+  z-index: 60;
   display: grid;
   place-items: center;
   padding: 24px;
-  background: color-mix(in srgb, var(--bw-text) 22%, transparent);
+  background: var(--bw-scrim);
 }
 .bw-modal {
   width: min(720px, 100%);
-  max-height: min(72vh, 100%);
+  max-height: min(78vh, 100%);
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 16px;
+  padding: 20px;
   color: var(--bw-text);
   background: var(--bw-surface);
-  border: 1px solid var(--bw-border);
+  border: 1px solid var(--bw-border-strong);
   border-radius: var(--bw-r-overlay);
-  box-shadow: var(--bw-shadow-overlay);
+  box-shadow: var(--bw-shadow-overlay), 0 0 0 1px var(--bw-border);
   font-size: var(--bw-font-md);
 }
 .bw-modal-head { display: flex; align-items: center; gap: 10px; }
@@ -587,30 +595,43 @@
   color: var(--bw-text-2);
   font: inherit;
   font-size: var(--bw-font-lg);
+  line-height: 1;
   cursor: pointer;
-  padding: 0 4px;
+  padding: 4px 6px;
+  border-radius: var(--bw-r-control);
+}
+.bw-modal-close:hover { background: var(--bw-surface-2); color: var(--bw-text); }
+/* 标题下面那一行只给路径：mono 小字，中间省略（尾巴是文件名，比截掉尾巴有用）。 */
+.bw-modal-meta {
+  color: var(--bw-text-3);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-size: var(--bw-font-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .bw-modal-summary { color: var(--bw-text); font-size: var(--bw-font-sm); }
 .bw-modal-hint { color: var(--bw-text-3); font-size: var(--bw-font-xs); }
 .bw-modal-payload {
   flex: 1;
-  min-height: 200px;
-  max-height: 46vh;
+  min-height: 220px;
+  max-height: 48vh;
   margin: 0;
-  padding: 10px;
+  padding: 12px;
   overflow: auto;
   resize: vertical;
-  background: var(--bw-surface-2);
-  border: 1px solid var(--bw-border);
+  background: var(--bw-code-bg, var(--bw-surface-2));
+  border: 1px solid var(--bw-border-strong);
   border-radius: var(--bw-r-card);
   color: var(--bw-text);
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
   font-size: var(--bw-font-xs);
-  line-height: 1.5;
+  line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 textarea.bw-modal-payload { width: 100%; box-sizing: border-box; }
+/* 按钮行：复制/已复制在左，取消与主动作（保存并重绘）在右，间距 8。 */
 .bw-modal-actions { display: flex; align-items: center; gap: 8px; }
 .bw-modal-actions-gap { flex: 1; }
 
@@ -1429,7 +1450,8 @@ textarea.bw-modal-payload { width: 100%; box-sizing: border-box; }
 .bw-version-backdrop {
   position: fixed; inset: 0; z-index: 20;
   display: grid; place-items: center; padding: 24px;
-  background: color-mix(in srgb, var(--bw-text) 22%, transparent);
+  /* 遮罩走同一层纱（浅色 0.45 / 深色 0.58），22% 淡到看不出这是模态。 */
+  background: var(--bw-scrim);
 }
 .bw-version-panel {
   width: min(920px, 100%); max-height: min(640px, 100%);
@@ -1573,7 +1595,8 @@ textarea.bw-modal-payload { width: 100%; box-sizing: border-box; }
 .bw-figure-batch-backdrop {
   position: fixed; inset: 0; z-index: 20;
   display: grid; place-items: center; padding: 24px;
-  background: color-mix(in srgb, var(--bw-text) 22%, transparent);
+  /* 遮罩走同一层纱（浅色 0.45 / 深色 0.58），22% 淡到看不出这是模态。 */
+  background: var(--bw-scrim);
 }
 .bw-figure-batch-panel {
   width: min(720px, 100%); max-height: min(70vh, 100%);

@@ -1,0 +1,978 @@
+{
+  "generatedAt": "2026-12-04T09:10:30.485Z",
+  "worktree": "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\chan-notice",
+  "userDataDir": "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\chan-notice\\.tmp-electron\\userdata",
+  "dataDir": "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\chan-notice\\.tmp-electron\\data",
+  "rows": [
+    {
+      "channel": "light",
+      "width": 1440,
+      "sized": {
+        "windowResizeApplied": true,
+        "winInfo": {
+          "count": 2,
+          "visible": [
+            {
+              "id": 2,
+              "visible": false,
+              "size": [
+                1496,
+                887
+              ]
+            },
+            {
+              "id": 1,
+              "visible": true,
+              "size": [
+                1441,
+                861
+              ]
+            }
+          ],
+          "bounds": {
+            "x": 40,
+            "y": 40,
+            "width": 1441,
+            "height": 861
+          },
+          "id": 1
+        },
+        "windowViewport": {
+          "w": 1440,
+          "h": 860
+        },
+        "viewport": {
+          "w": 1440,
+          "h": 860
+        }
+      },
+      "before": {
+        "headTop": 177.92,
+        "firstParaTop": 258.08,
+        "columnsTop": 275.67,
+        "columnsHeight": 516.33,
+        "editorBarTop": 747.33,
+        "editorScrollTop": 195.3333282470703,
+        "rootScrollTop": 0,
+        "rootScrollHeight": 744,
+        "manuscriptScrollTop": 0,
+        "docScrollTop": 0,
+        "rootOverflow": "hidden",
+        "bodyScroll": 860,
+        "htmlOverflow": "hidden auto",
+        "backdrop": null,
+        "backdropBg": null,
+        "backdropZ": null,
+        "card": null,
+        "cardBg": null,
+        "cardShadow": null,
+        "cardRadius": null,
+        "cardTitle": null,
+        "cardMeta": null,
+        "cardHint": null,
+        "activeTestId": null,
+        "activeClass": "bw-fig-edit",
+        "dialogLabel": null,
+        "topLeftHit": "ui-topbar",
+        "cardButtons": []
+      },
+      "after": {
+        "headTop": 177.92,
+        "firstParaTop": 258.08,
+        "columnsTop": 275.67,
+        "columnsHeight": 516.33,
+        "editorBarTop": 747.33,
+        "editorScrollTop": 195.3333282470703,
+        "rootScrollTop": 0,
+        "rootScrollHeight": 744,
+        "manuscriptScrollTop": 0,
+        "docScrollTop": 0,
+        "rootOverflow": "hidden",
+        "bodyScroll": 860,
+        "htmlOverflow": "hidden",
+        "backdrop": {
+          "top": 0,
+          "left": 0,
+          "w": 1440,
+          "h": 860
+        },
+        "backdropBg": "rgba(15, 23, 42, 0.45)",
+        "backdropZ": "60",
+        "card": {
+          "top": 231.42,
+          "left": 360,
+          "w": 720,
+          "h": 397.17
+        },
+        "cardBg": "rgb(255, 255, 255)",
+        "cardShadow": "rgba(16, 18, 23, 0.18) 0px 18px 48px 0px, rgba(0, 0, 0, 0.08) 0px 0px 0px 1px",
+        "cardRadius": "14px",
+        "cardTitle": "编辑图源（高级）",
+        "cardMeta": "output/figures/fig-arch.json",
+        "cardHint": "改动需结构合法，保存后自动重绘",
+        "activeTestId": "figure-source-dialog-payload",
+        "activeClass": "bw-modal-payload bw-figure-source",
+        "dialogLabel": "编辑图源（高级）",
+        "topLeftHit": "bw-modal-backdrop",
+        "cardButtons": [
+          "复制",
+          "取消",
+          "保存并重绘"
+        ]
+      },
+      "closed": {
+        "headTop": 177.92,
+        "firstParaTop": 258.08,
+        "columnsTop": 275.67,
+        "columnsHeight": 516.33,
+        "editorBarTop": 747.33,
+        "editorScrollTop": 195.3333282470703,
+        "rootScrollTop": 0,
+        "rootScrollHeight": 744,
+        "manuscriptScrollTop": 0,
+        "docScrollTop": 0,
+        "rootOverflow": "hidden",
+        "bodyScroll": 860,
+        "htmlOverflow": "hidden auto",
+        "backdrop": null,
+        "backdropBg": null,
+        "backdropZ": null,
+        "card": null,
+        "cardBg": null,
+        "cardShadow": null,
+        "cardRadius": null,
+        "cardTitle": null,
+        "cardMeta": null,
+        "cardHint": null,
+        "activeTestId": null,
+        "activeClass": "bw-fig-edit",
+        "dialogLabel": null,
+        "topLeftHit": "ui-topbar",
+        "cardButtons": []
+      },
+      "delta": {
+        "headTop": 0,
+        "firstParaTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorScrollTop": 0,
+        "wysiwygBodyScroll": 0,
+        "rootScrollTop": 0
+      },
+      "focusedBeforeOpen": "bw-fig-edit",
+      "focusReturned": true
+    },
+    {
+      "channel": "light",
+      "width": 1204,
+      "sized": {
+        "windowResizeApplied": true,
+        "winInfo": {
+          "count": 2,
+          "visible": [
+            {
+              "id": 2,
+              "visible": false,
+              "size": [
+                1496,
+                887
+              ]
+            },
+            {
+              "id": 1,
+              "visible": true,
+              "size": [
+                1205,
+                861
+              ]
+            }
+          ],
+          "bounds": {
+            "x": 40,
+            "y": 40,
+            "width": 1205,
+            "height": 861
+          },
+          "id": 1
+        },
+        "windowViewport": {
+          "w": 1204,
+          "h": 860
+        },
+        "viewport": {
+          "w": 1204,
+          "h": 860
+        }
+      },
+      "before": {
+        "headTop": 177.92,
+        "firstParaTop": 258.08,
+        "columnsTop": 275.67,
+        "columnsHeight": 516.33,
+        "editorBarTop": 747.33,
+        "editorScrollTop": 195.3333282470703,
+        "rootScrollTop": 0,
+        "rootScrollHeight": 744,
+        "manuscriptScrollTop": 0,
+        "docScrollTop": 0,
+        "rootOverflow": "hidden",
+        "bodyScroll": 860,
+        "htmlOverflow": "hidden auto",
+        "backdrop": null,
+        "backdropBg": null,
+        "backdropZ": null,
+        "card": null,
+        "cardBg": null,
+        "cardShadow": null,
+        "cardRadius": null,
+        "cardTitle": null,
+        "cardMeta": null,
+        "cardHint": null,
+        "activeTestId": null,
+        "activeClass": "bw-fig-edit",
+        "dialogLabel": null,
+        "topLeftHit": "ui-topbar",
+        "cardButtons": []
+      },
+      "after": {
+        "headTop": 177.92,
+        "firstParaTop": 258.08,
+        "columnsTop": 275.67,
+        "columnsHeight": 516.33,
+        "editorBarTop": 747.33,
+        "editorScrollTop": 195.3333282470703,
+        "rootScrollTop": 0,
+        "rootScrollHeight": 744,
+        "manuscriptScrollTop": 0,
+        "docScrollTop": 0,
+        "rootOverflow": "hidden",
+        "bodyScroll": 860,
+        "htmlOverflow": "hidden",
+        "backdrop": {
+          "top": 0,
+          "left": 0,
+          "w": 1204,
+          "h": 860
+        },
+        "backdropBg": "rgba(15, 23, 42, 0.45)",
+        "backdropZ": "60",
+        "card": {
+          "top": 231.42,
+          "left": 242,
+          "w": 720,
+          "h": 397.17
+        },
+        "cardBg": "rgb(255, 255, 255)",
+        "cardShadow": "rgba(16, 18, 23, 0.18) 0px 18px 48px 0px, rgba(0, 0, 0, 0.08) 0px 0px 0px 1px",
+        "cardRadius": "14px",
+        "cardTitle": "编辑图源（高级）",
+        "cardMeta": "output/figures/fig-arch.json",
+        "cardHint": "改动需结构合法，保存后自动重绘",
+        "activeTestId": "figure-source-dialog-payload",
+        "activeClass": "bw-modal-payload bw-figure-source",
+        "dialogLabel": "编辑图源（高级）",
+        "topLeftHit": "bw-modal-backdrop",
+        "cardButtons": [
+          "复制",
+          "取消",
+          "保存并重绘"
+        ]
+      },
+      "closed": {
+        "headTop": 177.92,
+        "firstParaTop": 258.08,
+        "columnsTop": 275.67,
+        "columnsHeight": 516.33,
+        "editorBarTop": 747.33,
+        "editorScrollTop": 195.3333282470703,
+        "rootScrollTop": 0,
+        "rootScrollHeight": 744,
+        "manuscriptScrollTop": 0,
+        "docScrollTop": 0,
+        "rootOverflow": "hidden",
+        "bodyScroll": 860,
+        "htmlOverflow": "hidden auto",
+        "backdrop": null,
+        "backdropBg": null,
+        "backdropZ": null,
+        "card": null,
+        "cardBg": null,
+        "cardShadow": null,
+        "cardRadius": null,
+        "cardTitle": null,
+        "cardMeta": null,
+        "cardHint": null,
+        "activeTestId": null,
+        "activeClass": "bw-fig-edit",
+        "dialogLabel": null,
+        "topLeftHit": "ui-topbar",
+        "cardButtons": []
+      },
+      "delta": {
+        "headTop": 0,
+        "firstParaTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorScrollTop": 0,
+        "wysiwygBodyScroll": 0,
+        "rootScrollTop": 0
+      },
+      "focusedBeforeOpen": "bw-fig-edit",
+      "focusReturned": true
+    },
+    {
+      "channel": "light",
+      "width": 1024,
+      "sized": {
+        "windowResizeApplied": true,
+        "winInfo": {
+          "count": 2,
+          "visible": [
+            {
+              "id": 2,
+              "visible": false,
+              "size": [
+                1496,
+                887
+              ]
+            },
+            {
+              "id": 1,
+              "visible": true,
+              "size": [
+                1025,
+                861
+              ]
+            }
+          ],
+          "bounds": {
+            "x": 40,
+            "y": 40,
+            "width": 1025,
+            "height": 861
+          },
+          "id": 1
+        },
+        "windowViewport": {
+          "w": 1024,
+          "h": 860
+        },
+        "viewport": {
+          "w": 1024,
+          "h": 860
+        }
+      },
+      "before": {
+        "headTop": 189.92,
+        "firstParaTop": 270.08,
+        "columnsTop": 277.67,
+        "columnsHeight": 518.33,
+        "editorBarTop": 751.33,
+        "editorScrollTop": 185.3333282470703,
+        "rootScrollTop": 0,
+        "rootScrollHeight": 744,
+        "manuscriptScrollTop": 0,
+        "docScrollTop": 0,
+        "rootOverflow": "hidden",
+        "bodyScroll": 860,
+        "htmlOverflow": "hidden auto",
+        "backdrop": null,
+        "backdropBg": null,
+        "backdropZ": null,
+        "card": null,
+        "cardBg": null,
+        "cardShadow": null,
+        "cardRadius": null,
+        "cardTitle": null,
+        "cardMeta": null,
+        "cardHint": null,
+        "activeTestId": null,
+        "activeClass": "bw-fig-edit",
+        "dialogLabel": null,
+        "topLeftHit": "ui-topbar",
+        "cardButtons": []
+      },
+      "after": {
+        "headTop": 189.92,
+        "firstParaTop": 270.08,
+        "columnsTop": 277.67,
+        "columnsHeight": 518.33,
+        "editorBarTop": 751.33,
+        "editorScrollTop": 185.3333282470703,
+        "rootScrollTop": 0,
+        "rootScrollHeight": 744,
+        "manuscriptScrollTop": 0,
+        "docScrollTop": 0,
+        "rootOverflow": "hidden",
+        "bodyScroll": 860,
+        "htmlOverflow": "hidden",
+        "backdrop": {
+          "top": 0,
+          "left": 0,
+          "w": 1024,
+          "h": 860
+        },
+        "backdropBg": "rgba(15, 23, 42, 0.45)",
+        "backdropZ": "60",
+        "card": {
+          "top": 231.42,
+          "left": 152,
+          "w": 720,
+          "h": 397.17
+        },
+        "cardBg": "rgb(255, 255, 255)",
+        "cardShadow": "rgba(16, 18, 23, 0.18) 0px 18px 48px 0px, rgba(0, 0, 0, 0.08) 0px 0px 0px 1px",
+        "cardRadius": "14px",
+        "cardTitle": "编辑图源（高级）",
+        "cardMeta": "output/figures/fig-arch.json",
+        "cardHint": "改动需结构合法，保存后自动重绘",
+        "activeTestId": "figure-source-dialog-payload",
+        "activeClass": "bw-modal-payload bw-figure-source",
+        "dialogLabel": "编辑图源（高级）",
+        "topLeftHit": "bw-modal-backdrop",
+        "cardButtons": [
+          "复制",
+          "取消",
+          "保存并重绘"
+        ]
+      },
+      "closed": {
+        "headTop": 189.92,
+        "firstParaTop": 270.08,
+        "columnsTop": 277.67,
+        "columnsHeight": 518.33,
+        "editorBarTop": 751.33,
+        "editorScrollTop": 185.3333282470703,
+        "rootScrollTop": 0,
+        "rootScrollHeight": 744,
+        "manuscriptScrollTop": 0,
+        "docScrollTop": 0,
+        "rootOverflow": "hidden",
+        "bodyScroll": 860,
+        "htmlOverflow": "hidden auto",
+        "backdrop": null,
+        "backdropBg": null,
+        "backdropZ": null,
+        "card": null,
+        "cardBg": null,
+        "cardShadow": null,
+        "cardRadius": null,
+        "cardTitle": null,
+        "cardMeta": null,
+        "cardHint": null,
+        "activeTestId": null,
+        "activeClass": "bw-fig-edit",
+        "dialogLabel": null,
+        "topLeftHit": "ui-topbar",
+        "cardButtons": []
+      },
+      "delta": {
+        "headTop": 0,
+        "firstParaTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorScrollTop": 0,
+        "wysiwygBodyScroll": 0,
+        "rootScrollTop": 0
+      },
+      "focusedBeforeOpen": "bw-fig-edit",
+      "focusReturned": true
+    },
+    {
+      "channel": "dark",
+      "width": 1440,
+      "sized": {
+        "windowResizeApplied": true,
+        "winInfo": {
+          "count": 2,
+          "visible": [
+            {
+              "id": 2,
+              "visible": false,
+              "size": [
+                1496,
+                887
+              ]
+            },
+            {
+              "id": 1,
+              "visible": true,
+              "size": [
+                1441,
+                861
+              ]
+            }
+          ],
+          "bounds": {
+            "x": 40,
+            "y": 40,
+            "width": 1441,
+            "height": 861
+          },
+          "id": 1
+        },
+        "windowViewport": {
+          "w": 1440,
+          "h": 860
+        },
+        "viewport": {
+          "w": 1440,
+          "h": 860
+        }
+      },
+      "before": {
+        "headTop": 177.92,
+        "firstParaTop": 258.08,
+        "columnsTop": 275.67,
+        "columnsHeight": 516.33,
+        "editorBarTop": 747.33,
+        "editorScrollTop": 195.3333282470703,
+        "rootScrollTop": 0,
+        "rootScrollHeight": 744,
+        "manuscriptScrollTop": 0,
+        "docScrollTop": 0,
+        "rootOverflow": "hidden",
+        "bodyScroll": 860,
+        "htmlOverflow": "hidden auto",
+        "backdrop": null,
+        "backdropBg": null,
+        "backdropZ": null,
+        "card": null,
+        "cardBg": null,
+        "cardShadow": null,
+        "cardRadius": null,
+        "cardTitle": null,
+        "cardMeta": null,
+        "cardHint": null,
+        "activeTestId": null,
+        "activeClass": "bw-fig-edit",
+        "dialogLabel": null,
+        "topLeftHit": "ui-topbar",
+        "cardButtons": []
+      },
+      "after": {
+        "headTop": 177.92,
+        "firstParaTop": 258.08,
+        "columnsTop": 275.67,
+        "columnsHeight": 516.33,
+        "editorBarTop": 747.33,
+        "editorScrollTop": 195.3333282470703,
+        "rootScrollTop": 0,
+        "rootScrollHeight": 744,
+        "manuscriptScrollTop": 0,
+        "docScrollTop": 0,
+        "rootOverflow": "hidden",
+        "bodyScroll": 860,
+        "htmlOverflow": "hidden",
+        "backdrop": {
+          "top": 0,
+          "left": 0,
+          "w": 1440,
+          "h": 860
+        },
+        "backdropBg": "rgba(0, 0, 0, 0.58)",
+        "backdropZ": "60",
+        "card": {
+          "top": 231.42,
+          "left": 360,
+          "w": 720,
+          "h": 397.17
+        },
+        "cardBg": "rgb(18, 19, 22)",
+        "cardShadow": "rgba(0, 0, 0, 0.62) 0px 18px 48px 0px, rgba(255, 255, 255, 0.07) 0px 0px 0px 1px",
+        "cardRadius": "14px",
+        "cardTitle": "编辑图源（高级）",
+        "cardMeta": "output/figures/fig-arch.json",
+        "cardHint": "改动需结构合法，保存后自动重绘",
+        "activeTestId": "figure-source-dialog-payload",
+        "activeClass": "bw-modal-payload bw-figure-source",
+        "dialogLabel": "编辑图源（高级）",
+        "topLeftHit": "bw-modal-backdrop",
+        "cardButtons": [
+          "复制",
+          "取消",
+          "保存并重绘"
+        ]
+      },
+      "closed": {
+        "headTop": 177.92,
+        "firstParaTop": 258.08,
+        "columnsTop": 275.67,
+        "columnsHeight": 516.33,
+        "editorBarTop": 747.33,
+        "editorScrollTop": 195.3333282470703,
+        "rootScrollTop": 0,
+        "rootScrollHeight": 744,
+        "manuscriptScrollTop": 0,
+        "docScrollTop": 0,
+        "rootOverflow": "hidden",
+        "bodyScroll": 860,
+        "htmlOverflow": "hidden auto",
+        "backdrop": null,
+        "backdropBg": null,
+        "backdropZ": null,
+        "card": null,
+        "cardBg": null,
+        "cardShadow": null,
+        "cardRadius": null,
+        "cardTitle": null,
+        "cardMeta": null,
+        "cardHint": null,
+        "activeTestId": null,
+        "activeClass": "bw-fig-edit",
+        "dialogLabel": null,
+        "topLeftHit": "ui-topbar",
+        "cardButtons": []
+      },
+      "delta": {
+        "headTop": 0,
+        "firstParaTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorScrollTop": 0,
+        "wysiwygBodyScroll": 0,
+        "rootScrollTop": 0
+      },
+      "focusedBeforeOpen": "bw-fig-edit",
+      "focusReturned": true
+    },
+    {
+      "channel": "dark",
+      "width": 1204,
+      "sized": {
+        "windowResizeApplied": true,
+        "winInfo": {
+          "count": 2,
+          "visible": [
+            {
+              "id": 2,
+              "visible": false,
+              "size": [
+                1496,
+                887
+              ]
+            },
+            {
+              "id": 1,
+              "visible": true,
+              "size": [
+                1205,
+                861
+              ]
+            }
+          ],
+          "bounds": {
+            "x": 40,
+            "y": 40,
+            "width": 1205,
+            "height": 861
+          },
+          "id": 1
+        },
+        "windowViewport": {
+          "w": 1204,
+          "h": 860
+        },
+        "viewport": {
+          "w": 1204,
+          "h": 860
+        }
+      },
+      "before": {
+        "headTop": 177.92,
+        "firstParaTop": 258.08,
+        "columnsTop": 275.67,
+        "columnsHeight": 516.33,
+        "editorBarTop": 747.33,
+        "editorScrollTop": 195.3333282470703,
+        "rootScrollTop": 0,
+        "rootScrollHeight": 744,
+        "manuscriptScrollTop": 0,
+        "docScrollTop": 0,
+        "rootOverflow": "hidden",
+        "bodyScroll": 860,
+        "htmlOverflow": "hidden auto",
+        "backdrop": null,
+        "backdropBg": null,
+        "backdropZ": null,
+        "card": null,
+        "cardBg": null,
+        "cardShadow": null,
+        "cardRadius": null,
+        "cardTitle": null,
+        "cardMeta": null,
+        "cardHint": null,
+        "activeTestId": null,
+        "activeClass": "bw-fig-edit",
+        "dialogLabel": null,
+        "topLeftHit": "ui-topbar",
+        "cardButtons": []
+      },
+      "after": {
+        "headTop": 177.92,
+        "firstParaTop": 258.08,
+        "columnsTop": 275.67,
+        "columnsHeight": 516.33,
+        "editorBarTop": 747.33,
+        "editorScrollTop": 195.3333282470703,
+        "rootScrollTop": 0,
+        "rootScrollHeight": 744,
+        "manuscriptScrollTop": 0,
+        "docScrollTop": 0,
+        "rootOverflow": "hidden",
+        "bodyScroll": 860,
+        "htmlOverflow": "hidden",
+        "backdrop": {
+          "top": 0,
+          "left": 0,
+          "w": 1204,
+          "h": 860
+        },
+        "backdropBg": "rgba(0, 0, 0, 0.58)",
+        "backdropZ": "60",
+        "card": {
+          "top": 231.42,
+          "left": 242,
+          "w": 720,
+          "h": 397.17
+        },
+        "cardBg": "rgb(18, 19, 22)",
+        "cardShadow": "rgba(0, 0, 0, 0.62) 0px 18px 48px 0px, rgba(255, 255, 255, 0.07) 0px 0px 0px 1px",
+        "cardRadius": "14px",
+        "cardTitle": "编辑图源（高级）",
+        "cardMeta": "output/figures/fig-arch.json",
+        "cardHint": "改动需结构合法，保存后自动重绘",
+        "activeTestId": "figure-source-dialog-payload",
+        "activeClass": "bw-modal-payload bw-figure-source",
+        "dialogLabel": "编辑图源（高级）",
+        "topLeftHit": "bw-modal-backdrop",
+        "cardButtons": [
+          "复制",
+          "取消",
+          "保存并重绘"
+        ]
+      },
+      "closed": {
+        "headTop": 177.92,
+        "firstParaTop": 258.08,
+        "columnsTop": 275.67,
+        "columnsHeight": 516.33,
+        "editorBarTop": 747.33,
+        "editorScrollTop": 195.3333282470703,
+        "rootScrollTop": 0,
+        "rootScrollHeight": 744,
+        "manuscriptScrollTop": 0,
+        "docScrollTop": 0,
+        "rootOverflow": "hidden",
+        "bodyScroll": 860,
+        "htmlOverflow": "hidden auto",
+        "backdrop": null,
+        "backdropBg": null,
+        "backdropZ": null,
+        "card": null,
+        "cardBg": null,
+        "cardShadow": null,
+        "cardRadius": null,
+        "cardTitle": null,
+        "cardMeta": null,
+        "cardHint": null,
+        "activeTestId": null,
+        "activeClass": "bw-fig-edit",
+        "dialogLabel": null,
+        "topLeftHit": "ui-topbar",
+        "cardButtons": []
+      },
+      "delta": {
+        "headTop": 0,
+        "firstParaTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorScrollTop": 0,
+        "wysiwygBodyScroll": 0,
+        "rootScrollTop": 0
+      },
+      "focusedBeforeOpen": "bw-fig-edit",
+      "focusReturned": true
+    },
+    {
+      "channel": "dark",
+      "width": 1024,
+      "sized": {
+        "windowResizeApplied": true,
+        "winInfo": {
+          "count": 2,
+          "visible": [
+            {
+              "id": 2,
+              "visible": false,
+              "size": [
+                1496,
+                887
+              ]
+            },
+            {
+              "id": 1,
+              "visible": true,
+              "size": [
+                1025,
+                861
+              ]
+            }
+          ],
+          "bounds": {
+            "x": 40,
+            "y": 40,
+            "width": 1025,
+            "height": 861
+          },
+          "id": 1
+        },
+        "windowViewport": {
+          "w": 1024,
+          "h": 860
+        },
+        "viewport": {
+          "w": 1024,
+          "h": 860
+        }
+      },
+      "before": {
+        "headTop": 189.92,
+        "firstParaTop": 270.08,
+        "columnsTop": 277.67,
+        "columnsHeight": 518.33,
+        "editorBarTop": 751.33,
+        "editorScrollTop": 185.3333282470703,
+        "rootScrollTop": 0,
+        "rootScrollHeight": 744,
+        "manuscriptScrollTop": 0,
+        "docScrollTop": 0,
+        "rootOverflow": "hidden",
+        "bodyScroll": 860,
+        "htmlOverflow": "hidden auto",
+        "backdrop": null,
+        "backdropBg": null,
+        "backdropZ": null,
+        "card": null,
+        "cardBg": null,
+        "cardShadow": null,
+        "cardRadius": null,
+        "cardTitle": null,
+        "cardMeta": null,
+        "cardHint": null,
+        "activeTestId": null,
+        "activeClass": "bw-fig-edit",
+        "dialogLabel": null,
+        "topLeftHit": "ui-topbar",
+        "cardButtons": []
+      },
+      "after": {
+        "headTop": 189.92,
+        "firstParaTop": 270.08,
+        "columnsTop": 277.67,
+        "columnsHeight": 518.33,
+        "editorBarTop": 751.33,
+        "editorScrollTop": 185.3333282470703,
+        "rootScrollTop": 0,
+        "rootScrollHeight": 744,
+        "manuscriptScrollTop": 0,
+        "docScrollTop": 0,
+        "rootOverflow": "hidden",
+        "bodyScroll": 860,
+        "htmlOverflow": "hidden",
+        "backdrop": {
+          "top": 0,
+          "left": 0,
+          "w": 1024,
+          "h": 860
+        },
+        "backdropBg": "rgba(0, 0, 0, 0.58)",
+        "backdropZ": "60",
+        "card": {
+          "top": 231.42,
+          "left": 152,
+          "w": 720,
+          "h": 397.17
+        },
+        "cardBg": "rgb(18, 19, 22)",
+        "cardShadow": "rgba(0, 0, 0, 0.62) 0px 18px 48px 0px, rgba(255, 255, 255, 0.07) 0px 0px 0px 1px",
+        "cardRadius": "14px",
+        "cardTitle": "编辑图源（高级）",
+        "cardMeta": "output/figures/fig-arch.json",
+        "cardHint": "改动需结构合法，保存后自动重绘",
+        "activeTestId": "figure-source-dialog-payload",
+        "activeClass": "bw-modal-payload bw-figure-source",
+        "dialogLabel": "编辑图源（高级）",
+        "topLeftHit": "bw-modal-backdrop",
+        "cardButtons": [
+          "复制",
+          "取消",
+          "保存并重绘"
+        ]
+      },
+      "closed": {
+        "headTop": 189.92,
+        "firstParaTop": 270.08,
+        "columnsTop": 277.67,
+        "columnsHeight": 518.33,
+        "editorBarTop": 751.33,
+        "editorScrollTop": 185.3333282470703,
+        "rootScrollTop": 0,
+        "rootScrollHeight": 744,
+        "manuscriptScrollTop": 0,
+        "docScrollTop": 0,
+        "rootOverflow": "hidden",
+        "bodyScroll": 860,
+        "htmlOverflow": "hidden auto",
+        "backdrop": null,
+        "backdropBg": null,
+        "backdropZ": null,
+        "card": null,
+        "cardBg": null,
+        "cardShadow": null,
+        "cardRadius": null,
+        "cardTitle": null,
+        "cardMeta": null,
+        "cardHint": null,
+        "activeTestId": null,
+        "activeClass": "bw-fig-edit",
+        "dialogLabel": null,
+        "topLeftHit": "ui-topbar",
+        "cardButtons": []
+      },
+      "delta": {
+        "headTop": 0,
+        "firstParaTop": 0,
+        "columnsTop": 0,
+        "columnsHeight": 0,
+        "editorBarTop": 0,
+        "editorScrollTop": 0,
+        "wysiwygBodyScroll": 0,
+        "rootScrollTop": 0
+      },
+      "focusedBeforeOpen": "bw-fig-edit",
+      "focusReturned": true
+    }
+  ],
+  "focus": {
+    "afterOpen": "bw-modal-payload bw-figure-source",
+    "afterClose": "bw-fig-edit"
+  },
+  "seed": {
+    "ok": true,
+    "sessionId": "01a24051-ca92-730c-9484-a272c9e8c1ab",
+    "workspacePath": "C:\\Users\\YDJ\\Documents\\Sparkii\\workspaces\\bid-writing\\open-oak-wk5",
+    "rendered": {
+      "ok": true,
+      "op": "writeBytes",
+      "path": "output/figures/fig-arch.png"
+    }
+  },
+  "backdropClickCloses": true,
+  "closeButtonCloses": true
+}

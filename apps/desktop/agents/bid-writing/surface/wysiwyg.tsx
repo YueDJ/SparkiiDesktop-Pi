@@ -67,11 +67,10 @@ interface VisibleImageProps {
   alt: string;
   sessionId: string | null;
   onEdit: (src: string) => void;
-  onEditStart: () => void;
 }
 
 /** Render a workspace image as a visible block by loading bytes via P1 read. */
-function VisibleImage({ src, alt, sessionId, onEdit, onEditStart }: VisibleImageProps) {
+function VisibleImage({ src, alt, sessionId, onEdit }: VisibleImageProps) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     let objectUrl: string | null = null;
@@ -101,8 +100,9 @@ function VisibleImage({ src, alt, sessionId, onEdit, onEditStart }: VisibleImage
     return () => { cancelled = true; if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [src, sessionId]);
   const startEdit = (event: { stopPropagation(): void }) => {
-    event.stopPropagation(); // figure editing must not switch the chapter to source mode
-    onEditStart();
+    // 拦掉冒泡，也**不进**章节源码态：图源编辑是个弹窗，正文该留在渲染态
+    // （不然弹窗一关，被点的那个「编辑图源」按钮已经不在了，焦点无处可回）。
+    event.stopPropagation();
     onEdit(src);
   };
   return (
@@ -212,6 +212,27 @@ export default function WysiwygEditor({
     else setLocalEditing(true);
   };
 
+  /**
+   * markdown 的 `img` 组件身份必须稳定：每次 render 新建一个组件函数，react-markdown
+   * 会当成新类型把 img（连带图块里的「编辑图源」按钮）卸载重建 —— 卸载重建会把焦点
+   * 扔回 body，图源弹窗关掉后焦点就没有“原按钮”可回。依赖只有 sessionId 与回调。 */
+  const markdownComponents = useMemo(() => ({
+    img: ({ src, alt }: { src?: string; alt?: string }) => {
+      const source = String(src ?? '');
+      const altText = String(alt ?? '');
+      // 素材占位不读字节（盘上还没有这张 PNG），就地画占位块。
+      if (isPendingRef(source)) return <PendingFigure src={source} alt={altText} />;
+      return (
+        <VisibleImage
+          src={source}
+          alt={altText || '图'}
+          sessionId={sessionId}
+          onEdit={onEditFigure}
+        />
+      );
+    },
+  }), [sessionId, onEditFigure]);
+
   const handleSave = async () => {
     try { await onSave?.(); } finally { if (!controlled) setLocalEditing(false); }
   };
@@ -235,23 +256,7 @@ export default function WysiwygEditor({
             // react-markdown 的默认 URL 白名单会把 `pending:…` 这种自定义协议**清空**，
             // 占位引用就变成一张 src="" 的图。这里只给 `pending:` 开一个口，其余 URL 仍走默认符白名单。
             urlTransform={(url) => (isPendingRef(url) ? url : defaultUrlTransform(url))}
-            components={{
-              img: ({ src, alt }) => {
-                const source = String(src ?? '');
-                const altText = String(alt ?? '');
-                // 素材占位不读字节（盘上还没有这张 PNG），就地画占位块。
-                if (isPendingRef(source)) return <PendingFigure src={source} alt={altText} />;
-                return (
-                  <VisibleImage
-                    src={source}
-                    alt={altText || '图'}
-                    sessionId={sessionId}
-                    onEditStart={() => beginEdit(chapterId)}
-                    onEdit={onEditFigure}
-                  />
-                );
-              },
-            }}
+            components={markdownComponents}
           >
             {body}
           </ReactMarkdown>
