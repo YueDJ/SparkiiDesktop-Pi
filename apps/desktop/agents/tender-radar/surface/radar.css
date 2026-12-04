@@ -20,6 +20,12 @@
   --gray:var(--color-textMuted); --gray-soft:var(--color-surfaceMuted);
   /* 私有 / 本地标记是 radar 自己的语义，契约没有对应令牌（暗色见下方覆盖）。 */
   --purple:#6D28D9; --purple-soft:#F5F3FF;
+  /* 标签格右侧的柔投影也没有平台令牌：浅色用正文色 30%（阴影），深色用画布色
+     （比带子更深）—— 两套都读成「暗一点的边」，且不引入第二份调色板。 */
+  --ticker-shadow:color-mix(in srgb, var(--text) 30%, transparent);
+  /* 带子底色：浅色用表面弱底，深色升一阶（surfaceMuted），否则与画布只差 12 个灰度，
+     读不出「这 44px 是一条带」。 */
+  --ticker-bg:var(--surface-2);
   --shadow-sm:var(--shadow-card); --shadow-md:var(--shadow-overlay);
   --r-overlay:var(--radius-overlay); --r-card:var(--radius-card);
   --r-btn:var(--radius-button); --r-ctl:var(--radius-control); --r-pill:var(--radius-pill);
@@ -35,6 +41,8 @@
 /* 私有 / 本地标记没有平台令牌，暗色下需要单独提亮；其余一律走主题源。 */
 html.dark .tender-radar {
   --purple:#C4B5FD; --purple-soft:#251A45;
+  --ticker-shadow:color-mix(in srgb, var(--bg) 92%, transparent);
+  --ticker-bg:var(--surface-3);
 }
 .tender-radar * { box-sizing:border-box; }
 .tender-radar button,
@@ -74,21 +82,29 @@ html.dark .tender-radar {
    正常为弱色、同步中/离线才变琥珀，不再单独占一条横幅或标题带。 */
 /* 产业动态 ticker —— 股票行情式横向跑马灯。
    高度恒定 44px 单行：空数据与满数据都占同一格，不推动下面的列表。
+   上下各 1px 边框把这条带子框出来（深色下 --surface-2 与画布几乎同值，只靠底色读不出"一条带"）。
    位置只由 .ticker-track 的 transform 承担（合成层，不触发布局），点击命中仍在
    原来的 <button> 上；复制跑段 aria-hidden 且不可聚焦。
 
-   接缝不跳帧：.ticker-run 用 gap 连字符、尾部再留同样一段 padding-right，两份
-   跑段等宽，位移正好等于一份 ⇒ 循环处首尾间距与条内间距一致。
+   接缝不跳帧：.ticker-run 内部 gap 56px；尾部仅留 8px、头部 lead 48px，两者相加仍是
+   56px 的接缝间距，所以复制多少份都能无缝循环，而 t=0 / 静态时第一条不会骑在渐隐区。
    速度由 JS 写成 distance / 50px·s⁻¹，长文本自动更慢。
-   两侧渐隐走 mask 透明过渡，与主题无关（不写死任何颜色）。 */
+   两侧渐隐 48px（约 3 个字）走 mask 透明过渡，与主题无关。 */
 .tender-radar .ticker {
   height:44px; flex:0 0 44px; display:flex; align-items:stretch;
-  border-bottom:1px solid var(--border); background:var(--surface-2); overflow:hidden;
+  border-top:1px solid var(--border); border-bottom:1px solid var(--border);
+  background:var(--ticker-bg); overflow:hidden;
   --ticker-gap:56px;
+  /* 渐隐宽度 == 跑段 lead padding：t=0 时第一条整条落在不透明区里。 */
+  --ticker-fade:48px;
 }
 .ticker-label {
+  position:relative; z-index:1;
   display:flex; align-items:center; gap:8px; padding:0 16px; font-size:var(--fs-xs);
   font-weight:700; color:var(--text-3); border-right:1px solid var(--border); white-space:nowrap; flex:0 0 auto;
+  /* 不透明底 + 右侧柔投影：滚过来的文字消失在标签格下面，而不是贴着分隔线露半个字。 */
+  background:var(--ticker-bg);
+  box-shadow:10px 0 12px -10px var(--ticker-shadow);
 }
 /* 同步健康：以任务渠道表的最低成本方式表达 —— 正常时近乎不存在的弱色点，
    同步中/离线才用琥珀（与旧 .sync-dot.offline 同一语义色）。tooltip 走 title。 */
@@ -98,8 +114,13 @@ html.dark .tender-radar {
 .ticker-viewport {
   position:relative; flex:1; min-width:0; display:flex; align-items:center;
   overflow:hidden; scrollbar-width:none;
-  -webkit-mask-image:linear-gradient(to right, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
-  mask-image:linear-gradient(to right, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+  -webkit-mask-image:linear-gradient(to right, transparent 0, #000 var(--ticker-fade), #000 calc(100% - var(--ticker-fade)), transparent 100%);
+  mask-image:linear-gradient(to right, transparent 0, #000 var(--ticker-fade), #000 calc(100% - var(--ticker-fade)), transparent 100%);
+}
+/* 空态：带子还在（上下边框、44px 高），但右半段渐隐到透明 —— 读作「暂时没内容」而不是一条空槽。 */
+.ticker[data-empty="true"] {
+  -webkit-mask-image:linear-gradient(to right, #000 0, #000 45%, transparent 97%);
+  mask-image:linear-gradient(to right, #000 0, #000 45%, transparent 97%);
 }
 .ticker-viewport::-webkit-scrollbar { display:none; }
 /* 减弱动态偏好：不滚动，改成静态 + 左右翻页（滚动条仍然不出现）。 */
@@ -112,7 +133,12 @@ html.dark .tender-radar {
 }
 /* 悬停 / 键盘 focus / 触摸按下 / 标签页隐藏 ⇒ 只切播放状态，不动 React 树。 */
 .ticker[data-paused="true"] .ticker-track { animation-play-state:paused; }
-.ticker-run { display:flex; align-items:center; gap:var(--ticker-gap); padding-right:var(--ticker-gap); }
+.ticker-run {
+  display:flex; align-items:center; gap:var(--ticker-gap);
+  /* lead = 渐隐宽；尾部补足到 gap，使「尾部 + 下一段 lead」正好等于 56px 的接缝间距。 */
+  padding-left:var(--ticker-fade);
+  padding-right:calc(var(--ticker-gap) - var(--ticker-fade));
+}
 /* 选择器带上 .tender-radar 才能压过基座那条 `.tender-radar button{color:inherit}`（0,1,1），
    否则条目会落到正文主色，而不是旧版资讯条的次级灰。 */
 .tender-radar .ticker-item {
@@ -123,7 +149,7 @@ html.dark .tender-radar {
 button.ticker-item { cursor:pointer; }
 button.ticker-item:hover, button.ticker-item:focus-visible { color:var(--accent); }
 .ticker-cat { color:var(--accent); font-size:var(--fs-2xs); }
-.ticker-empty { padding:0 18px; color:var(--text-3); font-size:var(--fs-sm); white-space:nowrap; }
+.ticker-empty { padding:0 var(--ticker-fade); color:var(--text-3); font-size:var(--fs-sm); white-space:nowrap; }
 .ticker-pager { display:flex; align-items:center; gap:2px; padding:0 8px; border-left:1px solid var(--border); flex:0 0 auto; }
 .ticker-pager .icon-btn { width:26px; height:26px; }
 @keyframes tr-ticker {

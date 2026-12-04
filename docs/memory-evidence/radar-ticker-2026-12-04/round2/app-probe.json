@@ -1,0 +1,398 @@
+{
+  "rounds": {
+    "empty": {
+      "light": {
+        "shot": "round2-app-empty-light-1440x900.png",
+        "mode": "unconfigured",
+        "height": 44,
+        "empty": "true",
+        "paused": "false",
+        "reduced": null,
+        "fade": 48,
+        "borderTop": "0.666667px rgba(0, 0, 0, 0.08)",
+        "borderBottom": "0.666667px rgba(0, 0, 0, 0.08)",
+        "tickerBg": "rgb(247, 248, 250)",
+        "pageBg": "rgba(0, 0, 0, 0)",
+        "labelBg": "rgb(247, 248, 250)",
+        "labelShadow": "color(srgb 0.0784314 0.0862745 0.101961 / 0.3) 10px 0px 12px -10px",
+        "labelZ": "1",
+        "labelRight": 354.67,
+        "firstItemLeft": null,
+        "firstItemLead": null,
+        "viewportMask": "linear-gradient(to right, rgba(0, 0, 0, 0) 0px, rgb(0, 0, 0) 48px, rgb(0, 0, 0) calc(100% - 48px), rgba(0, 0, 0, 0) 100%)",
+        "bandMask": "linear-gradient(90deg, rgb(0, 0, 0) 0px, rgb(0, 0, 0) 45%, rgba(0, 0, 0, 0) 97%)",
+        "items": 0,
+        "runs": 0,
+        "cloneItems": 0,
+        "distance": "",
+        "duration": "",
+        "animating": null,
+        "playState": null,
+        "shift": null,
+        "pager": 0,
+        "docOverflow": 0,
+        "viewportWidth": 1055,
+        "runWidth": null,
+        "t0": null,
+        "band": {
+          "width": 1725,
+          "samples": {
+            "10%": [
+              247,
+              248,
+              250
+            ],
+            "25%": [
+              247,
+              248,
+              250
+            ],
+            "45%": [
+              247,
+              248,
+              250
+            ],
+            "60%": [
+              245,
+              247,
+              248
+            ],
+            "75%": [
+              245,
+              245,
+              247
+            ],
+            "90%": [
+              243,
+              244,
+              245
+            ],
+            "99%": [
+              242,
+              243,
+              245
+            ]
+          }
+        }
+      },
+      "dark": {
+        "shot": "round2-app-empty-dark-1440x900.png",
+        "mode": "unconfigured",
+        "height": 44,
+        "empty": "true",
+        "paused": "false",
+        "reduced": null,
+        "fade": 48,
+        "borderTop": "0.666667px rgba(255, 255, 255, 0.07)",
+        "borderBottom": "0.666667px rgba(255, 255, 255, 0.07)",
+        "tickerBg": "rgb(33, 34, 38)",
+        "pageBg": "rgba(0, 0, 0, 0)",
+        "labelBg": "rgb(33, 34, 38)",
+        "labelShadow": "color(srgb 0.0352941 0.0352941 0.0392157 / 0.92) 10px 0px 12px -10px",
+        "labelZ": "1",
+        "labelRight": 354.67,
+        "firstItemLeft": null,
+        "firstItemLead": null,
+        "viewportMask": "linear-gradient(to right, rgba(0, 0, 0, 0) 0px, rgb(0, 0, 0) 48px, rgb(0, 0, 0) calc(100% - 48px), rgba(0, 0, 0, 0) 100%)",
+        "bandMask": "linear-gradient(90deg, rgb(0, 0, 0) 0px, rgb(0, 0, 0) 45%, rgba(0, 0, 0, 0) 97%)",
+        "items": 0,
+        "runs": 0,
+        "cloneItems": 0,
+        "distance": "",
+        "duration": "",
+        "animating": null,
+        "playState": null,
+        "shift": null,
+        "pager": 0,
+        "docOverflow": 0,
+        "viewportWidth": 1055,
+        "runWidth": null,
+        "t0": null,
+        "band": {
+          "width": 1725,
+          "samples": {
+            "10%": [
+              33,
+              34,
+              38
+            ],
+            "25%": [
+              33,
+              34,
+              38
+            ],
+            "45%": [
+              33,
+              34,
+              38
+            ],
+            "60%": [
+              27,
+              27,
+              30
+            ],
+            "75%": [
+              19,
+              19,
+              22
+            ],
+            "90%": [
+              12,
+              13,
+              14
+            ],
+            "99%": [
+              9,
+              9,
+              10
+            ]
+          }
+        }
+      }
+    },
+    "full": {
+      "light-1440": {
+        "shot": "round2-app-ticker-light-1440x900.png",
+        "mode": "mock",
+        "height": 44,
+        "empty": null,
+        "paused": "false",
+        "reduced": "false",
+        "fade": 48,
+        "borderTop": "0.666667px rgba(0, 0, 0, 0.08)",
+        "borderBottom": "0.666667px rgba(0, 0, 0, 0.08)",
+        "tickerBg": "rgb(247, 248, 250)",
+        "pageBg": "rgba(0, 0, 0, 0)",
+        "labelBg": "rgb(247, 248, 250)",
+        "labelShadow": "color(srgb 0.0784314 0.0862745 0.101961 / 0.3) 10px 0px 12px -10px",
+        "labelZ": "1",
+        "labelRight": 424.67,
+        "firstItemLeft": 374.33,
+        "firstItemLead": -50.34,
+        "viewportMask": "linear-gradient(to right, rgba(0, 0, 0, 0) 0px, rgb(0, 0, 0) 48px, rgb(0, 0, 0) calc(100% - 48px), rgba(0, 0, 0, 0) 100%)",
+        "bandMask": "none",
+        "items": 1,
+        "runs": 8,
+        "cloneItems": 7,
+        "distance": "147px",
+        "duration": "2.940s",
+        "animating": "true",
+        "playState": "running",
+        "shift": -98.34,
+        "pager": 0,
+        "docOverflow": 0,
+        "viewportWidth": 985,
+        "runWidth": 146.97,
+        "drift": {
+          "shiftPerSecond": -50.83,
+          "paused": "false",
+          "playState": "running"
+        },
+        "t0": {
+          "fade": 48,
+          "labelRight": 424.67,
+          "firstItemLeft": 472.67,
+          "lead": 48,
+          "required": 472.67,
+          "complete": true
+        }
+      },
+      "dark-1440": {
+        "shot": "round2-app-ticker-dark-1440x900.png",
+        "mode": "mock",
+        "height": 44,
+        "empty": null,
+        "paused": "false",
+        "reduced": "false",
+        "fade": 48,
+        "borderTop": "0.666667px rgba(255, 255, 255, 0.07)",
+        "borderBottom": "0.666667px rgba(255, 255, 255, 0.07)",
+        "tickerBg": "rgb(33, 34, 38)",
+        "pageBg": "rgba(0, 0, 0, 0)",
+        "labelBg": "rgb(33, 34, 38)",
+        "labelShadow": "color(srgb 0.0352941 0.0352941 0.0392157 / 0.92) 10px 0px 12px -10px",
+        "labelZ": "1",
+        "labelRight": 424.67,
+        "firstItemLeft": 436,
+        "firstItemLead": 11.33,
+        "viewportMask": "linear-gradient(to right, rgba(0, 0, 0, 0) 0px, rgb(0, 0, 0) 48px, rgb(0, 0, 0) calc(100% - 48px), rgba(0, 0, 0, 0) 100%)",
+        "bandMask": "none",
+        "items": 1,
+        "runs": 8,
+        "cloneItems": 7,
+        "distance": "147px",
+        "duration": "2.940s",
+        "animating": "true",
+        "playState": "running",
+        "shift": -36.67,
+        "pager": 0,
+        "docOverflow": 0,
+        "viewportWidth": 985,
+        "runWidth": 146.97,
+        "drift": {
+          "shiftPerSecond": -50,
+          "paused": "false",
+          "playState": "running"
+        },
+        "t0": {
+          "fade": 48,
+          "labelRight": 424.67,
+          "firstItemLeft": 472.67,
+          "lead": 48,
+          "required": 472.67,
+          "complete": true
+        }
+      },
+      "light-1024": {
+        "shot": "round2-app-ticker-light-1024x800.png",
+        "mode": "mock",
+        "height": 44,
+        "empty": null,
+        "paused": "false",
+        "reduced": "false",
+        "fade": 48,
+        "borderTop": "0.666667px rgba(0, 0, 0, 0.08)",
+        "borderBottom": "0.666667px rgba(0, 0, 0, 0.08)",
+        "tickerBg": "rgb(247, 248, 250)",
+        "pageBg": "rgba(0, 0, 0, 0)",
+        "labelBg": "rgb(247, 248, 250)",
+        "labelShadow": "color(srgb 0.0784314 0.0862745 0.101961 / 0.3) 10px 0px 12px -10px",
+        "labelZ": "1",
+        "labelRight": 368.67,
+        "firstItemLeft": 375.83,
+        "firstItemLead": 7.17,
+        "viewportMask": "linear-gradient(to right, rgba(0, 0, 0, 0) 0px, rgb(0, 0, 0) 48px, rgb(0, 0, 0) calc(100% - 48px), rgba(0, 0, 0, 0) 100%)",
+        "bandMask": "none",
+        "items": 1,
+        "runs": 8,
+        "cloneItems": 7,
+        "distance": "147px",
+        "duration": "2.940s",
+        "animating": "true",
+        "playState": "running",
+        "shift": -40.83,
+        "pager": 0,
+        "docOverflow": 0,
+        "viewportWidth": 625,
+        "runWidth": 146.97,
+        "t0": {
+          "fade": 48,
+          "labelRight": 368.67,
+          "firstItemLeft": 416.67,
+          "lead": 48,
+          "required": 416.67,
+          "complete": true
+        }
+      },
+      "dark-1024": {
+        "shot": "round2-app-ticker-dark-1024x800.png",
+        "mode": "mock",
+        "height": 44,
+        "empty": null,
+        "paused": "false",
+        "reduced": "false",
+        "fade": 48,
+        "borderTop": "0.666667px rgba(255, 255, 255, 0.07)",
+        "borderBottom": "0.666667px rgba(255, 255, 255, 0.07)",
+        "tickerBg": "rgb(33, 34, 38)",
+        "pageBg": "rgba(0, 0, 0, 0)",
+        "labelBg": "rgb(33, 34, 38)",
+        "labelShadow": "color(srgb 0.0352941 0.0352941 0.0392157 / 0.92) 10px 0px 12px -10px",
+        "labelZ": "1",
+        "labelRight": 368.67,
+        "firstItemLeft": 376.67,
+        "firstItemLead": 8,
+        "viewportMask": "linear-gradient(to right, rgba(0, 0, 0, 0) 0px, rgb(0, 0, 0) 48px, rgb(0, 0, 0) calc(100% - 48px), rgba(0, 0, 0, 0) 100%)",
+        "bandMask": "none",
+        "items": 1,
+        "runs": 8,
+        "cloneItems": 7,
+        "distance": "147px",
+        "duration": "2.940s",
+        "animating": "true",
+        "playState": "running",
+        "shift": -40,
+        "pager": 0,
+        "docOverflow": 0,
+        "viewportWidth": 625,
+        "runWidth": 146.97,
+        "t0": {
+          "fade": 48,
+          "labelRight": 368.67,
+          "firstItemLeft": 416.67,
+          "lead": 48,
+          "required": 416.67,
+          "complete": true
+        }
+      }
+    },
+    "reduced": {
+      "shot": "round2-app-ticker-reduced-1440x900.png",
+      "mode": "mock",
+      "height": 44,
+      "empty": null,
+      "paused": "false",
+      "reduced": "true",
+      "fade": 48,
+      "borderTop": "0.666667px rgba(0, 0, 0, 0.08)",
+      "borderBottom": "0.666667px rgba(0, 0, 0, 0.08)",
+      "tickerBg": "rgb(247, 248, 250)",
+      "pageBg": "rgba(0, 0, 0, 0)",
+      "labelBg": "rgb(247, 248, 250)",
+      "labelShadow": "color(srgb 0.0784314 0.0862745 0.101961 / 0.3) 10px 0px 12px -10px",
+      "labelZ": "1",
+      "labelRight": 424.67,
+      "firstItemLeft": 472.67,
+      "firstItemLead": 48,
+      "viewportMask": "linear-gradient(to right, rgba(0, 0, 0, 0) 0px, rgb(0, 0, 0) 48px, rgb(0, 0, 0) calc(100% - 48px), rgba(0, 0, 0, 0) 100%)",
+      "bandMask": "none",
+      "items": 1,
+      "runs": 1,
+      "cloneItems": 0,
+      "distance": "",
+      "duration": "",
+      "animating": null,
+      "playState": null,
+      "shift": 0,
+      "pager": 2,
+      "docOverflow": 0,
+      "viewportWidth": 915,
+      "runWidth": 146.97,
+      "t0": {
+        "fade": 48,
+        "labelRight": 424.67,
+        "firstItemLeft": 472.67,
+        "lead": 48,
+        "required": 472.67,
+        "complete": true
+      }
+    },
+    "motion": {
+      "frames": [
+        -5.83,
+        -27.5,
+        -48.33,
+        -70,
+        -90.83,
+        -111.67,
+        -133.34,
+        -7.17
+      ],
+      "hover": {
+        "paused": "true",
+        "playState": "paused",
+        "shiftDelta": 0
+      },
+      "afterHover": {
+        "shiftPerSecond": -49.99,
+        "paused": "false",
+        "playState": "running"
+      }
+    }
+  },
+  "console": [],
+  "app": {
+    "version": "0.1.7",
+    "electron": "44.0.0"
+  }
+}

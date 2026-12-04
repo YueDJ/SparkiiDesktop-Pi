@@ -86,3 +86,10 @@ cd apps/desktop && pnpm build:renderer && node scripts/build-main.mjs && cd ../.
 node docs/memory-evidence/radar-ticker-2026-12-04/app-probe-ticker.mjs
 node docs/memory-evidence/radar-ticker-2026-12-04/ui-probe-ticker.mjs
 ```
+
+## 5. 视觉第二轮（同分支追加）
+
+owner 逐张看截图后提的五处边缘处理：跑段 lead padding（t=0 第一条完整）、渐隐 18→48px、
+标签格不透明底 + 柔投影（文字消失在格下）、深色带子升一档底色 + 上下 1px 双框、
+空态右侧渐隐到透明。逐条实测数字与 1440/1024 浅深截图、reduced-motion、空态截图见
+[`round2/README.md`](round2/README.md)。
