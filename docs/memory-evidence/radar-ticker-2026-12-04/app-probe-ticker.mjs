@@ -135,6 +135,17 @@ try {
           if (index < 7) await page.waitForTimeout(350);
         }
         report.states[theme].film = { intervalMs: 350, clip, frames };
+        // 6–10 秒的连续采样（10 帧 × 800ms ≈ 8s），覆盖多次循环接缝。
+        if (theme === 'light') {
+          const longFrames = [];
+          for (let index = 0; index < 10; index += 1) {
+            const frame = `app-radar-ticker-light-film-${String(index + 1).padStart(2, '0')}.png`;
+            await page.screenshot({ path: join(evidenceDir, frame), clip });
+            longFrames.push({ frame, shift: (await read(page)).shift, at: Date.now() });
+            if (index < 9) await page.waitForTimeout(800);
+          }
+          report.states[theme].longFilm = { intervalMs: 800, seconds: (longFrames.at(-1).at - longFrames[0].at) / 1000, clip, frames: longFrames };
+        }
       }
 
       // ③ 悬停暂停：指针停在条上 1s，位移应为 0；移开后恢复。

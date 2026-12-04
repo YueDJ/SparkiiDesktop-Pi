@@ -46,7 +46,7 @@
       "runWidth": null,
       "docOverflow": 0
     },
-    "emptyDataDir": "C:\\Users\\YDJ\\AppData\\Local\\Temp\\sparkii-ticker-probe-g0hjmQ",
+    "emptyDataDir": "C:\\Users\\YDJ\\AppData\\Local\\Temp\\sparkii-ticker-probe-Ciubc2",
     "light": {
       "shot": "app-radar-ticker-light-1280x800.png",
       "mode": "mock",
@@ -64,11 +64,11 @@
       "duration": "2.940s",
       "animating": "true",
       "playState": "running",
-      "shift": -95.03,
+      "shift": -96.67,
       "runWidth": 146.97,
       "docOverflow": 0,
       "drift": {
-        "shiftPerSecond": -50,
+        "shiftPerSecond": -51.68,
         "paused": "false",
         "playState": "running"
       },
@@ -98,10 +98,10 @@
             "duration": "2.940s",
             "animating": "true",
             "playState": "running",
-            "shift": -18.87,
+            "shift": -20.52,
             "runWidth": 146.97,
             "docOverflow": 0,
-            "at": 1796375203798
+            "at": 1796375280126
           },
           {
             "frame": "app-radar-ticker-light-frame-02.png",
@@ -120,10 +120,10 @@
             "duration": "2.940s",
             "animating": "true",
             "playState": "running",
-            "shift": -39.7,
+            "shift": -42.19,
             "runWidth": 146.97,
             "docOverflow": 0,
-            "at": 1796375204215
+            "at": 1796375280547
           },
           {
             "frame": "app-radar-ticker-light-frame-03.png",
@@ -142,10 +142,10 @@
             "duration": "2.940s",
             "animating": "true",
             "playState": "running",
-            "shift": -60.54,
+            "shift": -63.02,
             "runWidth": 146.97,
             "docOverflow": 0,
-            "at": 1796375204633
+            "at": 1796375280966
           },
           {
             "frame": "app-radar-ticker-light-frame-04.png",
@@ -164,10 +164,10 @@
             "duration": "2.940s",
             "animating": "true",
             "playState": "running",
-            "shift": -81.37,
+            "shift": -83.85,
             "runWidth": 146.97,
             "docOverflow": 0,
-            "at": 1796375205049
+            "at": 1796375281388
           },
           {
             "frame": "app-radar-ticker-light-frame-05.png",
@@ -186,10 +186,10 @@
             "duration": "2.940s",
             "animating": "true",
             "playState": "running",
-            "shift": -102.2,
+            "shift": -104.69,
             "runWidth": 146.97,
             "docOverflow": 0,
-            "at": 1796375205465
+            "at": 1796375281802
           },
           {
             "frame": "app-radar-ticker-light-frame-06.png",
@@ -208,10 +208,10 @@
             "duration": "2.940s",
             "animating": "true",
             "playState": "running",
-            "shift": -123.03,
+            "shift": -124.69,
             "runWidth": 146.97,
             "docOverflow": 0,
-            "at": 1796375205883
+            "at": 1796375282210
           },
           {
             "frame": "app-radar-ticker-light-frame-07.png",
@@ -230,10 +230,10 @@
             "duration": "2.940s",
             "animating": "true",
             "playState": "running",
-            "shift": -142.2,
+            "shift": -146.35,
             "runWidth": 146.97,
             "docOverflow": 0,
-            "at": 1796375206274
+            "at": 1796375282630
           },
           {
             "frame": "app-radar-ticker-light-frame-08.png",
@@ -252,10 +252,72 @@
             "duration": "2.940s",
             "animating": "true",
             "playState": "running",
-            "shift": -16.88,
+            "shift": -20.21,
             "runWidth": 146.97,
             "docOverflow": 0,
-            "at": 1796375206695
+            "at": 1796375283049
+          }
+        ]
+      },
+      "longFilm": {
+        "intervalMs": 800,
+        "seconds": 7.768,
+        "clip": {
+          "x": 260,
+          "y": 64,
+          "width": 990,
+          "height": 44
+        },
+        "frames": [
+          {
+            "frame": "app-radar-ticker-light-film-01.png",
+            "shift": -21.85,
+            "at": 1796375283093
+          },
+          {
+            "frame": "app-radar-ticker-light-film-02.png",
+            "shift": -65.19,
+            "at": 1796375283954
+          },
+          {
+            "frame": "app-radar-ticker-light-film-03.png",
+            "shift": -108.52,
+            "at": 1796375284820
+          },
+          {
+            "frame": "app-radar-ticker-light-film-04.png",
+            "shift": -5.69,
+            "at": 1796375285707
+          },
+          {
+            "frame": "app-radar-ticker-light-film-05.png",
+            "shift": -49.03,
+            "at": 1796375286572
+          },
+          {
+            "frame": "app-radar-ticker-light-film-06.png",
+            "shift": -91.53,
+            "at": 1796375287425
+          },
+          {
+            "frame": "app-radar-ticker-light-film-07.png",
+            "shift": -134.03,
+            "at": 1796375288277
+          },
+          {
+            "frame": "app-radar-ticker-light-film-08.png",
+            "shift": -30.36,
+            "at": 1796375289134
+          },
+          {
+            "frame": "app-radar-ticker-light-film-09.png",
+            "shift": -72.86,
+            "at": 1796375289994
+          },
+          {
+            "frame": "app-radar-ticker-light-film-10.png",
+            "shift": -116.2,
+            "at": 1796375290861
           }
         ]
       }
@@ -277,7 +339,7 @@
       "duration": "2.940s",
       "animating": "true",
       "playState": "running",
-      "shift": -51.87,
+      "shift": -7.54,
       "runWidth": 146.97,
       "docOverflow": 0,
       "drift": {
@@ -311,10 +373,10 @@
             "duration": "2.940s",
             "animating": "true",
             "playState": "running",
-            "shift": -121.88,
+            "shift": -77.53,
             "runWidth": 146.97,
             "docOverflow": 0,
-            "at": 1796375208793
+            "at": 1796375293018
           },
           {
             "frame": "app-radar-ticker-dark-frame-02.png",
@@ -333,10 +395,10 @@
             "duration": "2.940s",
             "animating": "true",
             "playState": "running",
-            "shift": -142.72,
+            "shift": -98.37,
             "runWidth": 146.97,
             "docOverflow": 0,
-            "at": 1796375209211
+            "at": 1796375293431
           },
           {
             "frame": "app-radar-ticker-dark-frame-03.png",
@@ -355,10 +417,10 @@
             "duration": "2.940s",
             "animating": "true",
             "playState": "running",
-            "shift": -16.54,
+            "shift": -118.38,
             "runWidth": 146.97,
             "docOverflow": 0,
-            "at": 1796375209628
+            "at": 1796375293840
           },
           {
             "frame": "app-radar-ticker-dark-frame-04.png",
@@ -377,10 +439,10 @@
             "duration": "2.940s",
             "animating": "true",
             "playState": "running",
-            "shift": -37.38,
+            "shift": -139.21,
             "runWidth": 146.97,
             "docOverflow": 0,
-            "at": 1796375210042
+            "at": 1796375294247
           },
           {
             "frame": "app-radar-ticker-dark-frame-05.png",
@@ -399,10 +461,10 @@
             "duration": "2.940s",
             "animating": "true",
             "playState": "running",
-            "shift": -58.21,
+            "shift": -12.21,
             "runWidth": 146.97,
             "docOverflow": 0,
-            "at": 1796375210459
+            "at": 1796375294655
           },
           {
             "frame": "app-radar-ticker-dark-frame-06.png",
@@ -421,10 +483,10 @@
             "duration": "2.940s",
             "animating": "true",
             "playState": "running",
-            "shift": -78.22,
+            "shift": -33.04,
             "runWidth": 146.97,
             "docOverflow": 0,
-            "at": 1796375210870
+            "at": 1796375295065
           },
           {
             "frame": "app-radar-ticker-dark-frame-07.png",
@@ -443,10 +505,10 @@
             "duration": "2.940s",
             "animating": "true",
             "playState": "running",
-            "shift": -98.22,
+            "shift": -53.88,
             "runWidth": 146.97,
             "docOverflow": 0,
-            "at": 1796375211269
+            "at": 1796375295484
           },
           {
             "frame": "app-radar-ticker-dark-frame-08.png",
@@ -465,10 +527,10 @@
             "duration": "2.940s",
             "animating": "true",
             "playState": "running",
-            "shift": -119.05,
+            "shift": -74.71,
             "runWidth": 146.97,
             "docOverflow": 0,
-            "at": 1796375211688
+            "at": 1796375295897
           }
         ]
       }
@@ -490,11 +552,11 @@
       "duration": "2.940s",
       "animating": "true",
       "playState": "running",
-      "shift": -86.22,
+      "shift": -43.55,
       "runWidth": 146.97,
       "docOverflow": 0
     },
-    "mockDataDir": "C:\\Users\\YDJ\\AppData\\Local\\Temp\\sparkii-ticker-probe-NkCBLJ"
+    "mockDataDir": "C:\\Users\\YDJ\\AppData\\Local\\Temp\\sparkii-ticker-probe-6Cm7zm"
   },
   "console": [],
   "hoverPause": {
@@ -503,7 +565,7 @@
     "shiftDelta": 0
   },
   "afterHover": {
-    "shiftPerSecond": -50.83,
+    "shiftPerSecond": -49.99,
     "paused": "false",
     "playState": "running"
   },

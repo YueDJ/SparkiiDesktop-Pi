@@ -55,6 +55,7 @@ pnpm -r --if-present run typecheck                          # desktop + ui 均 D
 | --- | --- |
 | 匀速 40–60 px/s | 真应用 −50.0 / −50.8 px/s（浅/深）；组件 12 条长资讯 −50.0 / −50.8 / 1024 窗 −51.0 px/s |
 | 长文本按长度拉长 | 跑段 5099px ⇒ duration 101.98s；真应用 147px ⇒ 2.94s（都 = 宽度 / 50） |
+| 滚动可读性 | 真应用 10 帧 × 800ms 连续采样（7.77s，跨 3 次接缝），每帧左移 ≈43 px，回卷那一帧按 distance 归位 |
 | 接缝间距 48–64px | `seamGap = 56`，条内 `itemGap = 56`（相等 ⇒ 不跳帧）；8 帧轨迹单调左移，跨接缝那一帧按 distance 回卷 |
 | 悬停暂停 | 真应用 `data-paused=true`、`playState=paused`、1s 位移 0.00px；移开恢复 −50.8 px/s |
 | 键盘 focus 暂停 | 组件级 `focus` ⇒ paused=true，`blur` ⇒ false |
@@ -71,6 +72,7 @@ pnpm -r --if-present run typecheck                          # desktop + ui 均 D
 
 - `app-radar-ticker-{light,dark}-1280x800.png`：删标题行 + 有资讯的整窗（浅/深）。
 - `app-radar-ticker-{light,dark}-frame-01..08.png`：连续 8 帧（350ms 间隔）证明在滚动。
+- ：6–10 秒口径的连续采样（10 帧 × 800ms ≈ 7.8s，跨多次接缝）。
 - `before-app-radar-ticker-{light,dark}-1280x800.png`、`before-app-radar-ticker-1024x800.png`：删标题行前的同机位截图（含 `已同步 + 招标雷达` 行）。
 - `app-radar-ticker-empty-{light,dark}-1280x800.png`：未配置服务时的占位态。
 - `app-radar-ticker-1024x800.png`、`app-other-agent-general-1280x800.png`。
