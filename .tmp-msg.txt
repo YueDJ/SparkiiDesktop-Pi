@@ -1,0 +1,18 @@
+fix(bid): keep the figure source readable on its dark code surface
+
+`.bw-modal-payload` 用 toastBg 当底（浅色 #16181C），字色却写的是 --bw-text
+（#14161A）：对比度 1.02:1，图源代码在弹窗里就是一块看不见的黑色块。
+
+字色改 --bw-code-text（浅色 #FFFFFF / 深色 #EDEFF2），与聊天里 `.bw-msg-text pre`
+同一套口径；补 caret-color 与 ::selection（accent 底 + on-primary 字，两套主题都
+≥4.5）。底面不动——产品里代码块就是深色，改底会跟聊天里的代码块分裂。
+
+新增 bid-writing-code-contrast.test.ts：沿 --bw-* 别名链把实际声明的
+background/color 追到 packages/theme 的真实令牌值，两套主题各算一次 WCAG 对比度
+（改前浅色 1.02 红、改后 17.77 绿，深色 13.8），外加一条全文件 guard：拿
+--bw-code-bg 当底的规则不许再用 --bw-text 当字色（当前只有 .bw-modal-payload，
+聊天代码块早已是 --bw-code-text）。
+
+真机（浅色，真实窗口 1440/1024）：计算值 color rgb(255,255,255) / background
+rgb(22,24,28) / caret-color rgb(255,255,255)，截图与读数在
+docs/memory-evidence/feedback-channels-2026-12-05/electron/round3/。

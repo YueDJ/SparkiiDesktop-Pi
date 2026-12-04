@@ -623,7 +623,11 @@
   background: var(--bw-code-bg, var(--bw-surface-2));
   border: 1px solid var(--bw-border-strong);
   border-radius: var(--bw-r-card);
-  color: var(--bw-text);
+  /* 代码区是深底（`--bw-code-bg` = 主题的 toastBg），字色必须走 `--bw-code-text`（toastText）。
+     曾经在这里写 `var(--bw-text)`：浅色下 #14161A 的正文色压在 #16181C 的深底上，
+     对比度 1.02:1 —— 截图里就是一块“看不见的黑色块”。与聊天里的 `.bw-msg-text pre` 同一套口径。 */
+  color: var(--bw-code-text);
+  caret-color: var(--bw-code-text);
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
   font-size: var(--bw-font-xs);
   line-height: 1.55;
@@ -631,6 +635,11 @@
   overflow-wrap: anywhere;
 }
 textarea.bw-modal-payload { width: 100%; box-sizing: border-box; }
+/* 选中段也得看得见：深底上不能直接沿用页面全局的浅色选中底。 */
+.bw-modal-payload::selection {
+  background: var(--bw-accent);
+  color: var(--bw-on-primary);
+}
 /* 按钮行：复制/已复制在左，取消与主动作（保存并重绘）在右，间距 8。 */
 .bw-modal-actions { display: flex; align-items: center; gap: 8px; }
 .bw-modal-actions-gap { flex: 1; }

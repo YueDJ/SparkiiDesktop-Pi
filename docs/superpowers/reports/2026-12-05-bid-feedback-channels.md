@@ -220,3 +220,25 @@ border-radius` 全部解析成空值，卡片自然透明、没有阴影与圆�
 - 真机上「打开弹窗」的点击用 DOM `dispatchEvent('click')`：Playwright 的自动滚动会先把正文
   滚 195px，那是测试工具的位移，不是弹窗的（`probe2` 里逐层 rect 已确认）。产品侧另有一条
   硬断言：打开前后 `.bw-wysiwyg-body` 的 `scrollTop` 差为 0。
+
+## 6. 第 3 轮：代码区可读性（浅色深底深字）
+
+- 病灶：`styles.css` 的 `.bw-modal-payload` 用 `--bw-code-bg`（浅色 `#16181C`）当底，
+  字色却写 `--bw-text`（`#14161A`）→ 对比度 **1.02:1**，图源代码在弹窗里就是一块黑块。
+- 改：字色 `--bw-code-text`（浅色 `#FFFFFF` / 深色 `#EDEFF2`），补 `caret-color` 与
+  `::selection`（`--bw-accent` 底 + `--bw-on-primary` 字，两套主题都 ≥4.5）；**底面没动**
+  （与聊天里 `.bw-msg-text pre` 同一套口径，产品里代码块就是深色）。
+- 对比度（WCAG，浅色 `#16181C` 底 / 深色 `#212226` 底）：浅色 **1.02 → 17.77**、深色 **13.80**。
+- 测试：新增 `apps/desktop/test/bid-writing-code-contrast.test.ts`（4 条）——沿 `--bw-*`
+  别名链把 `.bw-modal-payload` 声明的 background/color 追到 `packages/theme` 的真实令牌值再算
+  对比度，两套主题各一次；把字色改回 `--bw-text` 时浅色那条会红（实测 `expected '#14161a'
+  to be '#ffffff'`，guard 同时点名 `.bw-modal-payload`），改后 4/4 绿。
+- grep 结论：全仓除 `.bw-modal-payload` 外，没有别的元素拿 `--bw-code-bg` 当底再配
+  `--bw-text`（`.bw-msg-text pre` 本来就是 `--bw-code-text`；`packages/ui` 的 `.ui-payload`
+  用的是 `--color-controlBg` + `--color-textSecondary`，不在这条链上）。这条结论已写成
+  guard 用例，以后新增代码块样式会被同一条规则拦下。
+- 真机（浅色，真实窗口）：`.bw-modal-payload` 计算值 `color rgb(255,255,255)` /
+  `background rgb(22,24,28)` / `caret-color rgb(255,255,255)`，等于 17.77:1；
+  截图 `docs/memory-evidence/feedback-channels-2026-12-05/electron/round3/electron-light-{1440,1024}-dialog.png`
+  （1440: 卡片 720×397、代码区 679×220；1024: 代码区 679×220，均无横向溢出），
+  机器 DPI 150%，截图是 1.5× 超采样。深色未重拍（第 2 轮已确认）。
