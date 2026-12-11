@@ -1,0 +1,1377 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sparkii Desktop · 平台登录与配置自动下发 · 形态稿</title>
+<style>
+/* ============================================================
+   Token 契约：DESIGN.md / packages/theme（v2 色板）
+   字号只允许 11.5 / 12 / 13 / 14 / 15 / 18 / 22 / 28
+   圆角：卡片 12 · 按钮 10 · 小控件 8 · pill 999
+   蓝色 #2563EB 只做链接 / 状态，不做按钮与大面积底色
+   ============================================================ */
+:root{
+  --canvas:#F2F3F5; --surface:#FFFFFF; --elevated:#FFFFFF; --control:#F7F8FA; --field-bg:#FFFFFF;
+  --line:rgba(0,0,0,.08); --line-strong:rgba(0,0,0,.14); --line-input:rgba(0,0,0,.18);
+  --ink:#14161A; --ink-2:#4E545C; --ink-3:#646A72;
+  --accent:#2563EB; --accent-ink:#1D4ED8; --accent-soft:rgba(37,99,235,.10); --accent-line:rgba(37,99,235,.28);
+  --btn:#16181C; --btn-hover:#23262B; --btn-ink:#FFFFFF;
+  --ok:#15803D; --ok-ink:#126B33; --ok-soft:rgba(21,128,61,.09); --ok-line:rgba(21,128,61,.20);
+  --warn:#C2410C; --warn-ink:#A8390A; --warn-soft:rgba(194,65,12,.10); --warn-line:rgba(194,65,12,.22);
+  --risk:#B91C1C; --risk-ink:#A32222; --risk-soft:rgba(185,28,28,.08); --risk-line:rgba(185,28,28,.20);
+  --focus:rgba(37,99,235,.45);
+  --hover:rgba(0,0,0,.035); --hover-strong:rgba(0,0,0,.06);
+  --mask:rgba(15,23,42,.45);
+  --shadow-card:0 1px 2px rgba(16,18,23,.06);
+  --shadow-overlay:0 18px 48px rgba(16,18,23,.18);
+  --doc-bg:#E4E5E8;
+  --font:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Consolas,monospace;
+}
+[data-theme="dark"]{
+  --canvas:#09090A; --surface:#121316; --elevated:#191A1D; --control:#212226; --field-bg:#191A1D;
+  --line:rgba(255,255,255,.07); --line-strong:rgba(255,255,255,.12); --line-input:rgba(255,255,255,.16);
+  --ink:#EDEFF2; --ink-2:#A6A9AE; --ink-3:#8C8F94;
+  --accent:#7FA6FF; --accent-ink:#7FA6FF; --accent-soft:rgba(127,166,255,.14); --accent-line:rgba(127,166,255,.30);
+  --btn:#E8EAEE; --btn-hover:#F4F5F7; --btn-ink:#0A0B0D;
+  --ok:#4CBB87; --ok-ink:#4CBB87; --ok-soft:rgba(76,187,135,.14); --ok-line:rgba(76,187,135,.22);
+  --warn:#D9A05B; --warn-ink:#D9A05B; --warn-soft:rgba(217,160,91,.14); --warn-line:rgba(217,160,91,.22);
+  --risk:#E57373; --risk-ink:#E57373; --risk-soft:rgba(229,115,115,.14); --risk-line:rgba(229,115,115,.22);
+  --focus:rgba(127,166,255,.55);
+  --hover:rgba(255,255,255,.045); --hover-strong:rgba(255,255,255,.07);
+  --mask:rgba(0,0,0,.58);
+  --shadow-card:inset 0 1px 0 rgba(255,255,255,.04),0 1px 2px rgba(0,0,0,.5);
+  --shadow-overlay:0 18px 48px rgba(0,0,0,.62),0 0 0 1px rgba(255,255,255,.06);
+  --doc-bg:#060607;
+}
+
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--doc-bg);color:var(--ink);font:14px/1.5 var(--font);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer}
+h1,h2,h3,p{margin:0}
+input{font:inherit}
+:focus{outline:none}
+a{color:var(--accent-ink)}
+
+/* ---------- 文档外框（截图时隐藏） ---------- */
+.doc-head{max-width:1440px;margin:0 auto;padding:28px 0 10px;color:var(--ink)}
+.doc-head h1{font-size:22px;font-weight:650;letter-spacing:-.01em}
+.doc-head .doc-sub{margin-top:6px;font-size:12px;color:var(--ink-3)}
+.doc-head .doc-legend{margin-top:14px;display:flex;flex-wrap:wrap;gap:8px 16px;font-size:11.5px;color:var(--ink-3)}
+.doc-head .doc-legend code{font-family:var(--mono);font-size:11.5px;color:var(--ink-2)}
+.toolbar{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:10px;max-width:1440px;margin:16px auto 24px;padding:10px 12px;border:1px solid var(--line-strong);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-card)}
+.toolbar .tb-label{font-size:11.5px;color:var(--ink-3);letter-spacing:.04em}
+.seg{display:flex;gap:2px;padding:3px;border:1px solid var(--line-strong);border-radius:10px;background:var(--control)}
+.seg button{height:28px;padding:0 12px;border:0;border-radius:8px;background:transparent;color:var(--ink-2);font-size:12px}
+.seg button[aria-pressed="true"]{background:var(--surface);color:var(--ink);font-weight:600;box-shadow:var(--shadow-card)}
+.toolbar .tb-note{margin-left:auto;font-size:11.5px;color:var(--ink-3)}
+
+.spec{max-width:1440px;margin:0 auto 40px}
+.spec-head{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;margin:0 0 10px}
+.spec-kicker{font-size:11.5px;color:var(--ink-3);font-weight:600;letter-spacing:.04em}
+.spec-title{margin-top:3px;font-size:15px;font-weight:650}
+.anno{position:absolute;left:24px;bottom:16px;font:11.5px var(--mono);color:var(--ink-3)}
+.spec-note{max-width:660px;font:11.5px/1.6 var(--mono);color:var(--ink-3);text-align:right}
+.frame{position:relative;width:100%;max-width:1440px;height:900px;overflow:hidden;border:1px solid var(--line-strong);border-radius:12px;background:var(--canvas);box-shadow:var(--shadow-overlay)}
+
+/* ---------- 截图模式 ---------- */
+body.shot-mode{background:var(--canvas)}
+body.shot-mode .doc-head,body.shot-mode .toolbar,body.shot-mode .spec-head{display:none}
+body.shot-mode .spec{margin:0;max-width:none}
+body.shot-mode .frame{max-width:none;height:900px;border:0;border-radius:0;box-shadow:none}
+
+/* ---------- 通用壳层 ---------- */
+.titlebar{height:40px;display:flex;align-items:center;justify-content:space-between;padding:0 14px 0 16px;background:var(--surface);border-bottom:1px solid var(--line)}
+.titlebar .tb-left{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--ink-2)}
+.appmark{display:grid;place-items:center;width:22px;height:22px;border-radius:8px;background:var(--btn);color:var(--btn-ink);font-size:12px;font-weight:700}
+.win{display:flex;align-items:center;gap:14px;color:var(--ink-3);font-size:13px}
+
+.topbar{height:48px;display:flex;align-items:center;justify-content:space-between;padding:0 12px 0 16px;background:var(--surface);border-bottom:1px solid var(--line);flex:0 0 auto}
+.brand{display:flex;align-items:center;gap:12px}
+.brand .mark{display:grid;place-items:center;width:26px;height:26px;border-radius:8px;background:var(--btn);color:var(--btn-ink);font-size:15px;font-weight:700}
+.brand .name{font-size:15px;font-weight:650}
+.brand .crumb{padding-left:12px;border-left:1px solid var(--line-strong);font-size:13px;color:var(--ink-2)}
+.top-actions{display:flex;align-items:center;gap:4px}
+.tbtn{height:30px;padding:0 9px;border:0;border-radius:8px;background:transparent;color:var(--ink-2);font-size:12px}
+.tbtn:hover{background:var(--hover)}
+.tbtn:focus-visible{box-shadow:0 0 0 3px var(--focus)}
+.avatar{position:relative;display:grid;place-items:center;width:22px;height:22px;border-radius:999px;background:var(--control);color:var(--ink-2);font-size:11.5px;font-weight:650}
+.avatar::after{content:"";position:absolute;right:-1px;bottom:-1px;width:6px;height:6px;border:1px solid var(--surface);border-radius:999px;background:var(--ink-3)}
+.avatar.online{background:var(--btn);color:var(--btn-ink)}
+.avatar.online::after{background:var(--ok)}
+.avatar.offline::after{background:var(--ink-3)}
+.win-ctrl{display:flex;gap:12px;margin-left:8px;padding-left:10px;border-left:1px solid var(--line-strong);color:var(--ink-3);font-size:13px}
+
+.statusbar{height:28px;display:flex;align-items:center;justify-content:space-between;padding:0 14px;border-top:1px solid var(--line);background:var(--surface);color:var(--ink-3);font-size:11.5px;font-variant-numeric:tabular-nums}
+.statusbar strong{color:var(--ink-2);font-weight:550}
+
+/* ---------- 按钮 / 输入 ---------- */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:34px;padding:0 13px;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface);color:var(--ink);font-size:13px;font-weight:550;white-space:nowrap}
+.btn:hover{background:var(--hover)}
+.btn.primary{border-color:var(--btn);background:var(--btn);color:var(--btn-ink)}
+.btn.primary:hover{background:var(--btn-hover);border-color:var(--btn-hover)}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--ink-2)}
+.btn.ghost:hover{background:var(--hover);color:var(--ink)}
+.btn.danger{border-color:var(--risk-line);background:transparent;color:var(--risk-ink)}
+.btn.danger:hover{background:var(--risk-soft)}
+.btn.small{height:28px;padding:0 10px;font-size:12px;border-radius:8px}
+.btn.block{width:100%}
+.btn[disabled],.btn[aria-disabled="true"]{opacity:.42;cursor:not-allowed}
+.btn[disabled]:hover,.btn[aria-disabled="true"]:hover{background:var(--surface)}
+.btn.primary[disabled]:hover{background:var(--btn)}
+.btn:focus-visible{box-shadow:0 0 0 3px var(--focus)}
+.link{border:0;background:transparent;padding:0;color:var(--accent-ink);font-size:12px}
+.link:hover{text-decoration:underline}
+.link:focus-visible{box-shadow:0 0 0 3px var(--focus);border-radius:4px}
+.link.muted{color:var(--ink-2)}
+
+.field{margin-bottom:14px}
+.field:last-of-type{margin-bottom:0}
+.label{display:flex;align-items:center;gap:6px;margin-bottom:6px;font-size:12px;font-weight:550;color:var(--ink-2)}
+.input{display:flex;align-items:center;gap:6px;height:38px;padding:0 10px;border:1px solid var(--line-input);border-radius:10px;background:var(--field-bg)}
+.input input{flex:1;min-width:0;height:100%;border:0;background:transparent;color:var(--ink);font-size:13px}
+.input input::placeholder{color:var(--ink-3)}
+.input:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--focus)}
+.input.invalid{border-color:var(--risk);box-shadow:none}
+.input.invalid:focus-within{box-shadow:0 0 0 3px var(--risk-soft)}
+.input .pwbtn{border:0;background:transparent;color:var(--ink-3);font-size:11.5px;padding:2px 4px;border-radius:8px}
+.input .pwbtn:hover{background:var(--hover);color:var(--ink-2)}
+.input .pwbtn:focus-visible{box-shadow:0 0 0 3px var(--focus)}
+.helper{margin:6px 0 0;font-size:11.5px;line-height:1.45;color:var(--ink-3)}
+/* 错误行固定预留高度：出现/消失不位移（DESIGN.md 反馈渠道硬规则） */
+.msgslot{min-height:26px;display:flex;flex-direction:column;justify-content:center;gap:3px;margin:10px 0 10px}
+.msg{display:flex;align-items:flex-start;gap:6px;font-size:12px;line-height:1.45;color:var(--risk-ink)}
+.msg .ico{flex:0 0 auto;font-size:12px;line-height:1.3}
+.msg.warn{color:var(--warn-ink)}
+.msg.info{color:var(--ink-2)}
+.msg small{display:block;margin-top:2px;font-size:11.5px;color:var(--ink-3)}
+
+.check{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--ink-2);background:transparent;border:0;padding:0}
+.check .box{display:grid;place-items:center;width:15px;height:15px;border:1px solid var(--line-input);border-radius:4px;font-size:11.5px;color:transparent}
+.check.on .box{background:var(--btn);border-color:var(--btn);color:var(--btn-ink)}
+.check:focus-visible .box{box-shadow:0 0 0 3px var(--focus)}
+.kbd{padding:1px 5px;border:1px solid var(--line-strong);border-radius:4px;background:var(--control);color:var(--ink-3);font:11.5px var(--mono)}
+
+/* ---------- 登录页 ---------- */
+.stage{display:grid;place-items:center;height:calc(100% - 40px);padding:28px 24px;overflow:hidden}
+.login-col{width:100%;max-width:404px}
+.login-head{display:flex;flex-direction:column;align-items:flex-start}
+.login-head .mark{display:grid;place-items:center;width:38px;height:38px;border-radius:10px;background:var(--btn);color:var(--btn-ink);font-size:18px;font-weight:700}
+.login-head h1{margin-top:16px;font-size:22px;font-weight:650;letter-spacing:-.01em}
+.login-head .sub{margin-top:6px;font-size:12px;line-height:1.6;color:var(--ink-2);max-width:340px}
+.card{margin-top:20px;padding:20px;border:1px solid var(--line-strong);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-card)}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px}
+.addr-line{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--ink-3);margin-bottom:16px;padding-bottom:14px;border-bottom:1px solid var(--line)}
+.addr-line .host{color:var(--ink-2);font-weight:550}
+.addr-line .dot{width:6px;height:6px;border-radius:999px;background:var(--ok)}
+.addr-line .sep{color:var(--line-input)}
+.addr-line .push{margin-left:auto}
+.login-foot{margin-top:16px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:12px;color:var(--ink-3)}
+.login-foot .hint{margin-left:auto;display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--ink-3)}
+
+/* ---------- 错误态画廊 ---------- */
+.gallery{padding:20px 22px;height:100%;overflow:hidden;display:flex;flex-direction:column;justify-content:center}
+.gallery-head{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:14px}
+.gallery-title{font-size:18px;font-weight:650}
+.gallery-sub{font-size:11.5px;color:var(--ink-3);font-family:var(--mono)}
+.err-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.state{display:flex;flex-direction:column}
+.state-tag{margin-bottom:7px;font:11.5px var(--mono);color:var(--ink-3)}
+.state-tag b{color:var(--ink-2);font-weight:600}
+.state-card{flex:1;display:flex;flex-direction:column;padding:14px;border:1px solid var(--line-strong);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-card)}
+.state-card .state-foot{margin-top:auto;padding-top:10px;border-top:1px solid var(--line);display:flex;justify-content:center}
+.state-card .state-foot .link{font-size:11.5px}
+.state-card .mini-title{font-size:13px;font-weight:650;margin-bottom:9px}
+.state-card .field{margin-bottom:9px}
+.state-card .label{font-size:11.5px;margin-bottom:4px;color:var(--ink-3)}
+.state-card .input{height:32px}
+.state-card .input input{font-size:12px}
+.state-card .msgslot{min-height:46px;margin:8px 0 8px}
+.state-card .btn{height:32px;font-size:12px}
+.state-card .addr-mini{margin-bottom:9px;font-size:11.5px;color:var(--ink-3)}
+.state-actions{display:flex;gap:6px}
+.state-actions .btn{flex:1;padding:0 8px}
+.net-hint{margin-top:7px;font-size:11.5px;color:var(--warn-ink);line-height:1.4}
+
+/* ---------- 整页阻断（115） ---------- */
+.blocked{height:100%;display:grid;place-items:center;padding:40px 24px}
+.blocked-col{width:100%;max-width:480px}
+.blocked .mark{display:grid;place-items:center;width:38px;height:38px;border-radius:10px;background:var(--btn);color:var(--btn-ink);font-size:18px;font-weight:700}
+.blocked h1{margin-top:16px;font-size:28px;font-weight:650;letter-spacing:-.015em}
+.blocked p{margin-top:10px;font-size:14px;line-height:1.65;color:var(--ink-2)}
+.blocked .verline{margin-top:8px;font-size:11.5px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.blocked .actions{display:flex;gap:10px;margin-top:24px}
+.blocked .foot{margin-top:18px;font-size:11.5px;color:var(--ink-3)}
+.blocked-foot{margin-top:20px;display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--ink-3)}
+.blocked-foot .sep{color:var(--ink-3)}
+
+/* ---------- 设置 ---------- */
+.shell{display:flex;flex-direction:column;height:100%}
+.set-body{flex:1;display:grid;grid-template-columns:220px minmax(0,1fr);overflow:hidden}
+.set-nav{padding:14px 10px;background:var(--surface);border-right:1px solid var(--line);overflow:hidden}
+.nav-group{margin-bottom:14px}
+.nav-label{padding:0 8px 6px;font-size:11.5px;font-weight:600;letter-spacing:.04em;color:var(--ink-3)}
+.nav-item{display:flex;align-items:center;gap:8px;width:100%;height:32px;padding:0 8px;border:0;border-radius:8px;background:transparent;color:var(--ink-2);font-size:13px;text-align:left}
+.nav-item:hover{background:var(--hover)}
+.nav-item.active{background:var(--control);color:var(--ink);font-weight:600}
+.nav-item:focus-visible{box-shadow:0 0 0 3px var(--focus)}
+.set-pane{padding:24px 28px;background:var(--canvas);overflow:hidden}
+.pane-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+.pane-title{font-size:18px;font-weight:650;letter-spacing:-.01em}
+.pane-sub{margin-top:6px;font-size:12px;color:var(--ink-2);max-width:520px}
+.src{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;border-radius:999px;border:1px solid var(--line-strong);background:var(--control);color:var(--ink-2);font-size:11.5px;font-weight:550;white-space:nowrap}
+.src .sd{width:6px;height:6px;border-radius:999px;background:var(--ink-3)}
+.src.platform{border-color:var(--accent-line);background:var(--accent-soft);color:var(--accent-ink)}
+.src.platform .sd{background:var(--accent)}
+.src.degraded{border-color:var(--warn-line);background:var(--warn-soft);color:var(--warn-ink)}
+.src.degraded .sd{background:var(--warn)}
+.src.local .sd{background:var(--ok)}
+.banner{margin-top:16px;display:flex;align-items:flex-start;gap:8px;padding:9px 12px;border:1px solid var(--line-strong);border-radius:10px;background:var(--control);color:var(--ink-2);font-size:12px;line-height:1.5}
+.banner.warn{border-color:var(--warn-line);background:var(--warn-soft);color:var(--warn-ink)}
+.banner .bi{flex:0 0 auto;font-size:12px;opacity:.8}
+.origin{margin-top:12px;display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.origin .sep{color:var(--line-input)}
+.origin .push{margin-left:auto}
+.group{margin-top:14px;padding:16px;border:1px solid var(--line-strong);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-card)}
+.group-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.group-title{font-size:15px;font-weight:650}
+.list{border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:12px;padding:11px 12px;border-bottom:1px solid var(--line);background:var(--surface)}
+.row:last-child{border-bottom:0}
+.row:hover{background:var(--hover)}
+.row-name{font-size:13px;font-weight:600;color:var(--ink)}
+.row-meta{margin-top:2px;font-size:11.5px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.row-name,.row-meta{display:block}
+.row.is-default{background:var(--control)}
+.row.is-default .row-name{font-weight:650}
+.row-rail{display:flex;align-items:center;gap:10px}
+.pill{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border:1px solid var(--line-strong);border-radius:999px;background:var(--control);color:var(--ink-2);font-size:11.5px;font-weight:550;white-space:nowrap}
+.pill.write{border-color:var(--accent-line);background:var(--accent-soft);color:var(--accent-ink)}
+.pill.ok{border-color:var(--ok-line);background:var(--ok-soft);color:var(--ok-ink)}
+.pill.warn{border-color:var(--warn-line);background:var(--warn-soft);color:var(--warn-ink)}
+.radio{display:grid;place-items:center;width:16px;height:16px;border:1px solid var(--line-input);border-radius:999px;background:var(--field-bg)}
+.radio.on{border-color:var(--btn)}
+.radio.on::after{content:"";width:8px;height:8px;border-radius:999px;background:var(--btn)}
+.radio.off{opacity:.45}
+.row.choose{cursor:pointer;grid-template-columns:auto minmax(0,1fr) auto}
+.row.choose:focus-visible{box-shadow:inset 0 0 0 2px var(--accent-line)}
+.note{margin-top:10px;font-size:11.5px;color:var(--ink-3);display:flex;align-items:center;gap:6px}
+.empty{margin-top:14px;display:grid;justify-items:center;gap:8px;padding:28px 24px 26px;border:1px dashed var(--line-strong);border-radius:12px;background:var(--surface);text-align:center}
+.empty .glyph{display:grid;place-items:center;width:34px;height:34px;border:1px solid var(--line-strong);border-radius:10px;background:var(--control);color:var(--ink-2);font-size:15px}
+.empty h3{margin-top:4px;font-size:15px;font-weight:650}
+.empty p{max-width:360px;font-size:12px;line-height:1.65;color:var(--ink-2)}
+.empty .actions{margin-top:6px;display:flex;gap:8px;align-items:center}
+.kv{display:grid;grid-template-columns:96px minmax(0,1fr);gap:8px 12px;font-size:12px;padding-top:12px;margin-top:12px;border-top:1px solid var(--line)}
+.kv dt{color:var(--ink-3)}
+.kv dd{margin:0;color:var(--ink)}
+.masked{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 9px;border:1px solid var(--line);border-radius:8px;background:var(--control);color:var(--ink-2);font:11.5px var(--mono)}
+.field-line{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}
+.field-line .fl-value{text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.field-line>:last-child{margin-left:2px}
+.field-line:last-child{border-bottom:0}
+.field-line .fl-label{font-size:12px;color:var(--ink-2)}
+.field-line .fl-value{font-size:12px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.dis{opacity:.45}
+
+/* ---------- 主壳 + 标书页 + 抽屉 ---------- */
+.shell-body{display:grid;grid-template-columns:208px minmax(0,1fr);flex:1;min-height:0}
+.rail{display:flex;flex-direction:column;padding:12px 10px;background:var(--surface);border-right:1px solid var(--line);overflow:hidden}
+.rail-label{padding:4px 8px 8px;font-size:11.5px;font-weight:600;letter-spacing:.04em;color:var(--ink-3)}
+.navrow{display:flex;align-items:center;gap:9px;min-height:34px;padding:6px 9px;border:0;border-radius:8px;background:transparent;color:var(--ink-2);font-size:13px;text-align:left;width:100%}
+.navrow.active{background:var(--control);color:var(--ink);font-weight:600}
+.navrow:hover{background:var(--hover)}
+.navglyph{display:grid;place-items:center;flex:0 0 22px;width:22px;height:22px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);font-size:11.5px;font-weight:650;color:var(--ink-2)}
+.navrow.active .navglyph{border-color:var(--btn);background:var(--btn);color:var(--btn-ink)}
+.local-badge{margin-top:auto;padding:8px 9px;border:1px solid var(--line);border-radius:8px;background:var(--control);font-size:11.5px;color:var(--ink-3);display:flex;align-items:center;gap:6px}
+.local-badge .sd{width:6px;height:6px;border-radius:999px;background:var(--ink-3)}
+.surface{padding:22px 26px;overflow:hidden;display:flex;flex-direction:column;min-width:0}
+.page-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+.page-title{font-size:22px;font-weight:650;letter-spacing:-.015em}
+.page-sub{margin-top:6px;font-size:12px;color:var(--ink-3)}
+.cols{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:16px;margin-top:18px;min-height:0;align-items:start}
+.panel{padding:15px 16px;border:1px solid var(--line-strong);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-card);min-width:0}
+.panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px}
+.panel-title{font-size:13px;font-weight:650}
+.panel-note{margin-top:2px;font-size:11.5px;color:var(--ink-3)}
+.proj{display:grid;grid-template-columns:26px minmax(0,1fr) auto;align-items:center;gap:10px;width:100%;padding:9px 8px;border:0;border-radius:8px;background:transparent;text-align:left}
+.proj:hover{background:var(--hover)}
+.proj:focus-visible{box-shadow:0 0 0 3px var(--focus)}
+.proj .ico{display:grid;place-items:center;width:26px;height:26px;border:1px solid var(--line-strong);border-radius:8px;background:var(--control);font-size:11.5px;font-weight:650;color:var(--ink-2)}
+.proj-name{display:block;font-size:12px;font-weight:550}
+.proj-meta{display:block;margin-top:2px;font-size:11.5px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.proj-go{font-size:11.5px;color:var(--ink-3)}
+.col{display:flex;flex-direction:column;gap:16px;min-width:0}
+.locked{padding:14px 0 2px}
+.locked .lr{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:600;color:var(--ink-2)}
+.locked .lockico{display:grid;place-items:center;width:18px;height:18px;border:1px solid var(--line-strong);border-radius:6px;background:var(--control);color:var(--ink-3);font-size:11.5px}
+.locked p{margin-top:6px;font-size:11.5px;line-height:1.55;color:var(--ink-3)}
+.locked .actions{margin-top:12px;display:flex;align-items:center;gap:10px}
+
+.mask{position:absolute;inset:0;background:var(--mask);z-index:5}
+.drawer{position:absolute;top:0;right:0;bottom:0;z-index:6;width:360px;display:flex;flex-direction:column;background:var(--surface);border-left:1px solid var(--line-strong);box-shadow:var(--shadow-overlay);border-radius:14px 0 0 14px}
+.drawer-head{display:flex;align-items:center;justify-content:space-between;height:56px;padding:0 16px;border-bottom:1px solid var(--line)}
+.drawer-title{font-size:15px;font-weight:650}
+.xbtn{display:grid;place-items:center;width:28px;height:28px;border:0;border-radius:8px;background:transparent;color:var(--ink-3);font-size:18px}
+.xbtn:hover{background:var(--hover);color:var(--ink)}
+.xbtn:focus-visible{box-shadow:0 0 0 3px var(--focus)}
+.drawer-body{flex:1;padding:16px;overflow:hidden}
+.dsec{margin:16px 0 8px;font-size:11.5px;font-weight:600;letter-spacing:.04em;color:var(--ink-3)}
+.dsec:first-child{margin-top:0}
+.identity{display:flex;align-items:center;gap:12px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--control)}
+.identity .ava{display:grid;place-items:center;width:40px;height:40px;border-radius:12px;background:var(--btn);color:var(--btn-ink);font-size:18px;font-weight:650}
+.identity .nm{font-size:15px;font-weight:650}
+.identity .mt{margin-top:3px;font-size:11.5px;color:var(--ink-3)}
+.conn{padding:13px;border:1px solid var(--line-strong);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-card)}
+.conn-head{display:flex;align-items:center;gap:10px}
+.conn-logo{display:grid;place-items:center;flex:0 0 32px;width:32px;height:32px;border:1px solid var(--line-strong);border-radius:10px;background:var(--control);font-size:11.5px;font-weight:700;color:var(--ink-2)}
+.conn-copy{min-width:0;flex:1}
+.conn-name{display:block;font-size:14px;font-weight:650}
+.conn-sub{display:block;margin-top:2px;font-size:11.5px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.conn-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:14px}
+.drawer-note{margin-top:9px;font-size:11.5px;line-height:1.5;color:var(--ink-3)}
+.setrow{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:44px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:var(--control);font-size:12px;color:var(--ink)}
+.setrow + .setrow{margin-top:8px}
+.setrow .val{font-size:11.5px;color:var(--ink-3)}
+.seg.small button{height:26px;padding:0 10px;font-size:11.5px}
+.drawer-foot{padding:10px 16px;border-top:1px solid var(--line);font-size:11.5px;color:var(--ink-3);display:flex;justify-content:space-between}
+
+/* ---------- 1024 适配（不崩，只收紧） ---------- */
+@media (max-width:1120px){
+  .doc-head,.toolbar,.spec{padding-left:16px;padding-right:16px}
+  .frame{height:900px}
+  .stage{padding:22px 18px}
+  .set-body{grid-template-columns:186px minmax(0,1fr)}
+  .set-pane{padding:18px 20px}
+  .shell-body{grid-template-columns:184px minmax(0,1fr)}
+  .surface{padding:18px 20px}
+  .cols{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:12px}
+  .err-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+  .gallery{padding:14px 16px}
+  .state-card{padding:11px}
+  .state-card .mini-title{font-size:12px}
+  .state-card .msgslot{min-height:42px}
+  .gallery-title{font-size:15px}
+  .gallery-sub{font-size:11.5px;max-width:520px;text-align:right}
+  .drawer{width:340px}
+  .spec-note{max-width:420px}
+  .kv{grid-template-columns:88px minmax(0,1fr)}
+}
+</style>
+</head>
+<body>
+
+<div class="doc-head">
+  <h1>平台登录 + 配置自动下发 · 形态稿</h1>
+  <p class="doc-sub">2026-12-11 · 桌面端登录 SparkiiRAG，登录后自动下发知识库数据集与招标雷达能力；不登录时本地 Agent 与已有项目照常可用。全部为静态形态稿，无产品代码。</p>
+  <div class="doc-legend">
+    <span>字号 <code>11.5 / 12 / 13 / 14 / 15 / 18 / 22 / 28</code></span>
+    <span>圆角 <code>卡片 12 · 按钮 10 · 小控件 8 · pill 999</code></span>
+    <span>画布 <code>#F2F3F5</code> / 深色 <code>#09090A</code></span>
+    <span>主按钮 <code>#16181C</code> · 深色反白 <code>#E8EAEE</code></span>
+    <span>蓝 <code>#2563EB</code> 只做链接 / 状态</span>
+    <span>服务端 message 不出现在界面，只按码出文案</span>
+  </div>
+</div>
+
+<div class="toolbar">
+  <span class="tb-label">外观</span>
+  <div class="seg" role="group" aria-label="形态稿外观">
+    <button type="button" data-theme-btn="light" aria-pressed="true">浅色</button>
+    <button type="button" data-theme-btn="dark" aria-pressed="false">深色</button>
+  </div>
+  <span class="tb-label">对齐</span>
+  <div class="seg" role="group" aria-label="稿面宽度">
+    <button type="button" data-width-btn="1440" aria-pressed="true">1440</button>
+    <button type="button" data-width-btn="1024" aria-pressed="false">1024</button>
+  </div>
+  <span class="tb-note">深色不是浅色的反相：边框白色 alpha 更透明、阴影换成内描边；主按钮两套互为反相。</span>
+</div>
+
+<!-- ============================================================
+     01 登录 · 首启态
+     ============================================================ -->
+<section class="spec" data-screen="login-first">
+  <div class="spec-head">
+    <div><div class="spec-kicker">01 · 登录</div><div class="spec-title">登录 · 首启态（没有站内记忆）</div></div>
+    <div class="spec-note">首启无「记住我」；地址必填并带 IT helper，Enter 提交。错误行高度已预留，出现时不顶动按钮。</div>
+  </div>
+  <div class="frame">
+    <div class="titlebar">
+      <div class="tb-left"><span class="appmark">S</span>Sparkii Desktop</div>
+      <div class="win"><span>—</span><span>▢</span><span>✕</span></div>
+    </div>
+    <div class="stage">
+      <div class="login-col">
+        <div class="login-head">
+          <span class="mark">S</span>
+          <h1>登录 SparkiiRAG</h1>
+          <p class="sub">登录后自动下发知识库数据集与招标雷达能力。不登录也能用本地 Agent 和已有项目。</p>
+        </div>
+        <form class="card" onsubmit="return false">
+          <div class="field">
+            <label class="label" for="f1-addr">平台地址</label>
+            <div class="input"><input id="f1-addr" type="url" value="https://rag.yourcorp.com" spellcheck="false"></div>
+            <p class="helper">向 IT 索取，例如 https://rag.yourcorp.com</p>
+          </div>
+          <div class="field">
+            <label class="label" for="f1-user">账号</label>
+            <div class="input"><input id="f1-user" type="text" placeholder="工号或邮箱" autocomplete="username" spellcheck="false"></div>
+          </div>
+          <div class="field">
+            <label class="label" for="f1-pass">密码</label>
+            <div class="input">
+              <input id="f1-pass" type="password" placeholder="请输入密码" autocomplete="current-password">
+              <button class="pwbtn" type="button" aria-label="显示密码" aria-pressed="false">显示</button>
+            </div>
+          </div>
+          <div class="msgslot" aria-live="polite"></div>
+          <button class="btn primary block" type="submit">登录</button>
+        </form>
+        <div class="login-foot">
+          <button class="link muted" type="button">先不登录，只用本地 Agent</button>
+          <span class="hint">Enter 登录 <span class="kbd">↵</span></span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================
+     02 登录 · 常驻态
+     ============================================================ -->
+<section class="spec" data-screen="login-return">
+  <div class="spec-head">
+    <div><div class="spec-kicker">02 · 登录</div><div class="spec-title">登录 · 常驻态（最常见）</div></div>
+    <div class="spec-note">地址折叠成一行弱信息「平台 rag.yourcorp.com · 修改」；主视觉只剩账号 / 密码 / 记住我 / 登录；底部文字出口「先不登录」。</div>
+  </div>
+  <div class="frame">
+    <div class="titlebar">
+      <div class="tb-left"><span class="appmark">S</span>Sparkii Desktop</div>
+      <div class="win"><span>—</span><span>▢</span><span>✕</span></div>
+    </div>
+    <div class="stage">
+      <div class="login-col">
+        <div class="login-head">
+          <span class="mark">S</span>
+          <h1>登录 SparkiiRAG</h1>
+          <p class="sub">用平台账号登录，知识库与招标雷达配置会自动同步到本机。</p>
+        </div>
+        <form class="card" onsubmit="return false">
+          <div class="addr-line">
+            <span class="dot"></span>
+            <span>平台</span>
+            <span class="host">rag.yourcorp.com</span>
+            <span class="sep">·</span>
+            <button class="link push" type="button">修改</button>
+          </div>
+          <div class="field">
+            <label class="label" for="f2-user">账号</label>
+            <div class="input"><input id="f2-user" type="text" value="zhangwei@yourcorp.com" autocomplete="username" spellcheck="false"></div>
+          </div>
+          <div class="field">
+            <label class="label" for="f2-pass">密码</label>
+            <div class="input" style="border-color:var(--accent);box-shadow:0 0 0 3px var(--focus)">
+              <input id="f2-pass" type="password" value="sparkii2026" autocomplete="current-password" autofocus>
+              <button class="pwbtn" type="button" aria-label="显示密码" aria-pressed="false">显示</button>
+            </div>
+            <p class="helper">密码由平台管理员发放，客户端不保存明文。</p>
+          </div>
+          <div class="msgslot" aria-live="polite"></div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px">
+            <button class="check on" type="button" aria-pressed="true"><span class="box">✓</span>记住我</button>
+            <span style="font-size:11.5px;color:var(--ink-3)">仅记住账号与地址</span>
+          </div>
+          <button class="btn primary block" type="submit">登录</button>
+        </form>
+        <div class="login-foot">
+          <button class="link muted" type="button">先不登录，只用本地 Agent</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================
+     03 登录 · 五种错误态（同一屏，行内提示）
+     ============================================================ -->
+<section class="spec" data-screen="errors">
+  <div class="spec-head">
+    <div><div class="spec-kicker">03 · 登录</div><div class="spec-title">登录 · 五种错误态（行内提示，不弹窗）</div></div>
+    <div class="spec-note">同一张登录页的五种结果，未出现真正的服务端 message；业务失败不出「本机平台服务可能未启动」，只有单机试点 + 网络失败才出。</div>
+  </div>
+  <div class="frame">
+    <div class="gallery">
+      <div class="gallery-head">
+        <div class="gallery-title">登录失败 · 状态矩阵</div>
+        <div class="gallery-sub">109 / 403 account_disabled / 403 client_access_disabled / 112 / network</div>
+      </div>
+      <div class="err-grid">
+
+        <div class="state">
+          <div class="state-tag"><b>109</b> · 账号或密码不正确</div>
+          <div class="state-card">
+            <div class="mini-title">登录 SparkiiRAG</div>
+            <div class="addr-mini">平台 rag.yourcorp.com · 修改</div>
+            <div class="field"><div class="label">账号</div><div class="input invalid"><input value="zhangwei@yourcorp.com" readonly tabindex="-1"></div></div>
+            <div class="field"><div class="label">密码</div><div class="input invalid"><input type="password" value="wrongpass" readonly tabindex="-1"><button class="pwbtn" type="button" tabindex="-1">显示</button></div></div>
+            <div class="msgslot"><div class="msg" role="alert"><span class="ico">!</span><span>账号或密码不正确</span></div></div>
+            <button class="btn primary block" type="button">登录</button>
+            <div class="state-foot"><button class="link muted" type="button">先不登录，只用本地 Agent</button></div>
+          </div>
+        </div>
+
+        <div class="state">
+          <div class="state-tag"><b>403</b> account_disabled · 账号已被停用</div>
+          <div class="state-card">
+            <div class="mini-title">登录 SparkiiRAG</div>
+            <div class="addr-mini">平台 rag.yourcorp.com · 修改</div>
+            <div class="field"><div class="label">账号</div><div class="input"><input value="zhangwei@yourcorp.com" readonly tabindex="-1"></div></div>
+            <div class="field"><div class="label">密码</div><div class="input"><input type="password" value="sparkii2026" readonly tabindex="-1"><button class="pwbtn" type="button" tabindex="-1">显示</button></div></div>
+            <div class="msgslot"><div class="msg" role="alert"><span class="ico">!</span><span>账号已被停用<small>请联系平台管理员恢复，再用该账号登录。</small></span></div></div>
+            <button class="btn primary block" type="button">登录</button>
+            <div class="state-foot"><button class="link muted" type="button">先不登录，只用本地 Agent</button></div>
+          </div>
+        </div>
+
+        <div class="state">
+          <div class="state-tag"><b>403</b> client_access_disabled · 未开通客户端接入</div>
+          <div class="state-card">
+            <div class="mini-title">登录 SparkiiRAG</div>
+            <div class="addr-mini">平台 rag.yourcorp.com · 修改</div>
+            <div class="field"><div class="label">账号</div><div class="input"><input value="zhangwei@yourcorp.com" readonly tabindex="-1"></div></div>
+            <div class="field"><div class="label">密码</div><div class="input"><input type="password" value="sparkii2026" readonly tabindex="-1"><button class="pwbtn" type="button" tabindex="-1">显示</button></div></div>
+            <div class="msgslot"><div class="msg" role="alert"><span class="ico">!</span><span>未开通客户端接入<small>账号本身可用，但尚未允许桌面端接入，请联系 IT 开通。</small></span></div></div>
+            <button class="btn primary block" type="button">登录</button>
+            <div class="state-foot"><button class="link muted" type="button">先不登录，只用本地 Agent</button></div>
+          </div>
+        </div>
+
+        <div class="state">
+          <div class="state-tag"><b>112</b> expired · 登录已失效</div>
+          <div class="state-card">
+            <div class="mini-title">登录 SparkiiRAG</div>
+            <div class="addr-mini">平台 rag.yourcorp.com · 修改</div>
+            <div class="field"><div class="label">账号</div><div class="input"><input value="zhangwei@yourcorp.com" readonly tabindex="-1"></div></div>
+            <div class="field"><div class="label">密码</div><div class="input" style="border-color:var(--accent);box-shadow:0 0 0 3px var(--focus)"><input type="password" placeholder="请重新输入密码"><button class="pwbtn" type="button" tabindex="-1">显示</button></div></div>
+            <div class="msgslot"><div class="msg warn" role="alert"><span class="ico">↻</span><span>登录已失效，请重新登录<small>保留上次用户名，只需要重输密码。</small></span></div></div>
+            <button class="btn primary block" type="button">重新登录</button>
+            <div class="state-foot"><button class="link muted" type="button">先不登录，只用本地 Agent</button></div>
+          </div>
+        </div>
+
+        <div class="state">
+          <div class="state-tag"><b>network</b> · 无法连接平台（单机试点部署）</div>
+          <div class="state-card">
+            <div class="mini-title">登录 SparkiiRAG</div>
+            <div class="addr-mini">平台 127.0.0.1:8443 · 修改</div>
+            <div class="field"><div class="label">账号</div><div class="input"><input value="zhangwei" readonly tabindex="-1"></div></div>
+            <div class="field"><div class="label">密码</div><div class="input"><input type="password" value="sparkii2026" readonly tabindex="-1"><button class="pwbtn" type="button" tabindex="-1">显示</button></div></div>
+            <div class="msgslot">
+              <div class="msg" role="alert"><span class="ico">!</span><span>无法连接平台<small>地址可达性未知，不影响本地 Agent 使用。</small></span></div>
+            </div>
+            <div class="state-actions"><button class="btn primary" type="button">重试</button><button class="btn" type="button">先用本地 Agent</button></div>
+            <div class="net-hint">本机平台服务可能未启动，请联系 IT 确认</div>
+            <div class="state-foot"><button class="link muted" type="button">先不登录，只用本地 Agent</button></div>
+          </div>
+        </div>
+
+        <div class="state">
+          <div class="state-tag">对照 · 业务失败（不出现「本机平台服务未启动」）</div>
+          <div class="state-card">
+            <div class="mini-title">登录 SparkiiRAG</div>
+            <div class="addr-mini">平台 rag.yourcorp.com · 修改</div>
+            <div class="field"><div class="label">账号</div><div class="input"><input value="zhangwei@yourcorp.com" readonly tabindex="-1"></div></div>
+            <div class="field"><div class="label">密码</div><div class="input"><input type="password" value="sparkii2026" readonly tabindex="-1"><button class="pwbtn" type="button" tabindex="-1">显示</button></div></div>
+            <div class="msgslot"><div class="msg" role="alert"><span class="ico">!</span><span>账号或密码不正确<small>平台已应答，只是凭据不对。</small></span></div></div>
+            <button class="btn primary block" type="button">登录</button>
+            <div class="state-foot"><button class="link muted" type="button">先不登录，只用本地 Agent</button></div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================
+     04 整页阻断 · 115 客户端版本过低
+     ============================================================ -->
+<section class="spec" data-screen="blocked-115">
+  <div class="spec-head">
+    <div><div class="spec-kicker">04 · 整页阻断</div><div class="spec-title">客户端版本过低（115）</div></div>
+    <div class="spec-note">走应用内更新：主按钮去「设置 → 软件更新」，不走浏览器下载；不给任何登录输入。115 只拦平台登录，本地 Agent 与本地项目照用，所以页脚留「先用本地 Agent」。</div>
+  </div>
+  <div class="frame">
+    <div class="titlebar">
+      <div class="tb-left"><span class="appmark">S</span>Sparkii Desktop</div>
+      <div class="win"><span>—</span><span>▢</span><span>✕</span></div>
+    </div>
+    <div class="blocked">
+      <div class="blocked-col">
+        <span class="mark">S</span>
+        <h1>客户端版本过低</h1>
+        <p>当前版本 3.1.8 低于平台要求的最低版本，暂时无法登录平台。本机已有项目不受影响，更新完成后会自动回到这里。</p>
+        <p class="verline">需要 3.2.0 · 当前 3.1.8</p>
+        <div class="actions">
+          <button class="btn primary" type="button">前往软件更新</button>
+          <button class="btn" type="button">联系 IT</button>
+        </div>
+        <div class="blocked-foot">
+          <span>只影响平台登录</span>
+          <span class="sep">·</span>
+          <button class="link" type="button">先不登录，只用本地 Agent</button>
+        </div>
+        <div class="anno">注：版本号为示例，真实值由平台 client_policy 下发（现在生产 min_client_version 为空＝不拦）。</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================
+     05 设置 → 知识库 · 已登录（只读，平台下发）
+     ============================================================ -->
+<section class="spec" data-screen="kb-connected">
+  <div class="spec-head">
+    <div><div class="spec-kicker">05 · 设置 / 知识库</div><div class="spec-title">知识库 · 已登录（只读 + 来源行）</div></div>
+    <div class="spec-note">数据集与权限由平台下发，客户端只读；默认库是本机选择（本地维护），页面只标「默认库保存在本机」。</div>
+  </div>
+  <div class="frame">
+    <div class="shell">
+      <div class="topbar">
+        <div class="brand"><span class="mark">S</span><span class="name">Sparkii</span><span class="crumb">设置</span></div>
+        <div class="top-actions"><button class="tbtn">审批</button><button class="tbtn">通知</button><button class="tbtn" aria-label="账号"><span class="avatar online">张</span></button><div class="win-ctrl"><span>—</span><span>▢</span><span>✕</span></div></div>
+      </div>
+      <div class="set-body">
+        <aside class="set-nav" data-active="知识库"></aside>
+        <main class="set-pane">
+          <div class="pane-head">
+            <div>
+              <div class="pane-title">知识库</div>
+              <p class="pane-sub">数据集、权限与校验时间都来自平台；本机只能选择默认库。</p>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-head">
+              <div><div class="group-title">平台数据集</div></div>
+              <span class="src platform"><span class="sd"></span>由平台下发</span>
+            </div>
+            <div class="origin">
+              <span>由平台下发</span><span class="sep">·</span><span>张伟</span><span class="sep">·</span><span>10:24 校验</span>
+              <button class="link push" type="button">刷新</button>
+            </div>
+            <div class="list" style="margin-top:10px">
+              <div class="row choose is-default">
+                <span class="radio on"></span>
+                <span><span class="row-name">企业资质与案例库</span><span class="row-meta">128 份文档 · 默认库</span></span>
+                <span class="row-rail"><span class="pill">只读</span></span>
+              </div>
+              <div class="row choose">
+                <span class="radio"></span>
+                <span><span class="row-name">招标文件模板库</span><span class="row-meta">46 份文档</span></span>
+                <span class="row-rail"><span class="pill write">可写</span></span>
+              </div>
+              <div class="row choose">
+                <span class="radio"></span>
+                <span><span class="row-name">行业法规库</span><span class="row-meta">312 份文档</span></span>
+                <span class="row-rail"><span class="pill">只读</span></span>
+              </div>
+            </div>
+            <div class="note">默认库保存在本机 · 单选只影响本机写作时优先检索哪个数据集</div>
+          </div>
+
+          <div class="group">
+            <div class="group-head">
+              <div class="group-title">本机知识库</div>
+              <span class="src local"><span class="sd"></span>本机</span>
+            </div>
+            <div class="field-line"><span class="fl-label">本地知识库目录</span><span class="fl-value">C:\Users\chen\Documents\sparkii-kb</span><span><button class="link" type="button">打开目录</button></span></div>
+            <div class="field-line"><span class="fl-label">已索引文档</span><span class="fl-value">219 份</span><span></span></div>
+          </div>
+
+          <div class="group">
+            <div class="group-head">
+              <div class="group-title">同步与缓存</div>
+              <span class="src local"><span class="sd"></span>本机</span>
+            </div>
+            <div class="field-line"><span class="fl-label">上次校验</span><span class="fl-value">今天 10:24</span><span></span></div>
+            <div class="field-line"><span class="fl-label">已下载文档</span><span class="fl-value">1.8 GB · 486 份</span><span><button class="link" type="button">清理缓存</button></span></div>
+            <div class="field-line"><span class="fl-label">登录凭据</span><span class="fl-value">保存在系统凭证库</span><span></span></div>
+          </div>
+        </main>
+      </div>
+      <footer class="statusbar"><span>知识库已同步 · 10:24</span><div><strong>本地 219 份 · 平台 486 份</strong></div></footer>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================
+     06 设置 → 知识库 · 未登录（登录入口 + 来源说明，无输入框）
+     ============================================================ -->
+<section class="spec" data-screen="kb-signed-out">
+  <div class="spec-head">
+    <div><div class="spec-kicker">06 · 设置 / 知识库</div><div class="spec-title">知识库 · 未登录（不显示任何平台数据）</div></div>
+    <div class="spec-note">没有地址 / Key / 租户输入框：只给来源说明与一个登录入口。上次缓存也不显示；本机目录照常可用。</div>
+  </div>
+  <div class="frame">
+    <div class="shell">
+      <div class="topbar">
+        <div class="brand"><span class="mark">S</span><span class="name">Sparkii</span><span class="crumb">设置</span></div>
+        <div class="top-actions"><button class="tbtn">审批</button><button class="tbtn">通知</button><button class="tbtn" aria-label="账号"><span class="avatar offline">未</span></button><div class="win-ctrl"><span>—</span><span>▢</span><span>✕</span></div></div>
+      </div>
+      <div class="set-body">
+        <aside class="set-nav" data-active="知识库"></aside>
+        <main class="set-pane">
+          <div class="pane-head">
+            <div>
+              <div class="pane-title">知识库</div>
+              <p class="pane-sub">未登录时看不到平台数据集，也不会显示上次缓存。</p>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-head">
+              <div class="group-title">平台数据集</div>
+              <span class="src"><span class="sd"></span>未登录</span>
+            </div>
+            <div class="empty" style="margin-top:0">
+              <span class="glyph">☁</span>
+              <h3>登录后自动下发知识库</h3>
+              <p>用平台账号登录后，你有权限的数据集与权限标记会自动同步到本机，无需再填写地址或密钥。</p>
+              <div class="actions"><button class="btn primary" type="button">登录 SparkiiRAG</button></div>
+              <p style="font-size:11.5px;color:var(--ink-3);margin-top:2px">本地 Agent 与已有项目不受影响</p>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-head">
+              <div class="group-title">本机知识库</div>
+              <span class="src local"><span class="sd"></span>本机</span>
+            </div>
+            <div class="field-line"><span class="fl-label">本地知识库目录</span><span class="fl-value">C:\Users\chen\Documents\sparkii-kb</span><span><button class="link" type="button">打开目录</button></span></div>
+            <div class="field-line"><span class="fl-label">已索引文档</span><span class="fl-value">219 份</span></div>
+          </div>
+        </main>
+      </div>
+      <footer class="statusbar"><span>本地模式 · 云端能力需登录</span><div><strong>本地 219 份</strong></div></footer>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================
+     07 设置 → 知识库 · 112 就地降级
+     ============================================================ -->
+<section class="spec" data-screen="kb-expired">
+  <div class="spec-head">
+    <div><div class="spec-kicker">07 · 设置 / 知识库</div><div class="spec-title">知识库 · 112 就地降级（不清屏，刷新与新取禁用）</div></div>
+    <div class="spec-note">已显示的列表保留为上次校验结果；「刷新」与「同步新数据集」都画成禁用态，唯一动作是重新登录。默认库仍可改，因为它是本机选择。</div>
+  </div>
+  <div class="frame">
+    <div class="shell">
+      <div class="topbar">
+        <div class="brand"><span class="mark">S</span><span class="name">Sparkii</span><span class="crumb">设置</span></div>
+        <div class="top-actions"><button class="tbtn">审批</button><button class="tbtn">通知</button><button class="tbtn" aria-label="账号"><span class="avatar offline">张</span></button><div class="win-ctrl"><span>—</span><span>▢</span><span>✕</span></div></div>
+      </div>
+      <div class="set-body">
+        <aside class="set-nav" data-active="知识库"></aside>
+        <main class="set-pane">
+          <div class="pane-head">
+            <div>
+              <div class="pane-title">知识库</div>
+              <p class="pane-sub">登录已失效，下面显示的是 10:24 校验到的结果。</p>
+            </div>
+          </div>
+
+          <div class="banner warn"><span class="bi">↻</span><span>登录已失效，列表为上次校验结果。重新登录后可刷新。</span><button class="link" style="margin-left:auto;color:var(--warn-ink)" type="button">重新登录</button></div>
+
+          <div class="group">
+            <div class="group-head">
+              <div class="group-title">平台数据集</div>
+              <span class="src degraded"><span class="sd"></span>平台数据暂不可用，可重新登录</span>
+            </div>
+            <div class="origin">
+              <span>由平台下发</span><span class="sep">·</span><span>张伟</span><span class="sep">·</span><span>10:24 校验</span>
+              <span class="push" style="display:flex;gap:8px;align-items:center">
+                <button class="btn small" type="button" disabled>同步新数据集</button>
+                <button class="btn small" type="button" disabled>刷新</button>
+              </span>
+            </div>
+            <div class="list" style="margin-top:10px">
+              <div class="row choose is-default">
+                <span class="radio on"></span>
+                <span><span class="row-name">企业资质与案例库</span><span class="row-meta">128 份文档 · 默认库</span></span>
+                <span class="row-rail"><span class="pill">只读</span></span>
+              </div>
+              <div class="row choose">
+                <span class="radio"></span>
+                <span><span class="row-name">招标文件模板库</span><span class="row-meta">46 份文档</span></span>
+                <span class="row-rail"><span class="pill write">可写</span></span>
+              </div>
+              <div class="row choose">
+                <span class="radio"></span>
+                <span><span class="row-name">行业法规库</span><span class="row-meta">312 份文档</span></span>
+                <span class="row-rail"><span class="pill">只读</span></span>
+              </div>
+            </div>
+            <div class="note">默认库保存在本机 · 断线期间仍可用已下载文档写作</div>
+          </div>
+
+          <div class="group">
+            <div class="group-head">
+              <div class="group-title">本机知识库</div>
+              <span class="src local"><span class="sd"></span>本机</span>
+            </div>
+            <div class="field-line"><span class="fl-label">本地知识库目录</span><span class="fl-value">C:\Users\chen\Documents\sparkii-kb</span><span><button class="link" type="button">打开目录</button></span></div>
+            <div class="field-line"><span class="fl-label">已索引文档</span><span class="fl-value">219 份</span><span></span></div>
+          </div>
+
+          <div class="group">
+            <div class="group-head">
+              <div class="group-title">同步与缓存</div>
+              <span class="src local"><span class="sd"></span>本机</span>
+            </div>
+            <div class="field-line"><span class="fl-label">上次校验</span><span class="fl-value">今天 10:24</span><span></span></div>
+            <div class="field-line"><span class="fl-label">已下载文档</span><span class="fl-value">1.8 GB · 486 份</span><span></span></div>
+            <div class="field-line"><span class="fl-label">登录凭据</span><span class="fl-value">已失效，待重新登录</span><span></span></div>
+          </div>
+        </main>
+      </div>
+      <footer class="statusbar"><span>未登录 · 列表为 10:24 校验结果</span><div><strong>刷新已暂停</strong></div></footer>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================
+     08 设置 → 招标雷达 · 有服务
+     ============================================================ -->
+<section class="spec" data-screen="radar-ok">
+  <div class="spec-head">
+    <div><div class="spec-kicker">08 · 设置 / 招标雷达</div><div class="spec-title">招标雷达 · 已登录且有服务</div></div>
+    <div class="spec-note">雷达与平台同源同端口反代（server{base_url, api_prefix, radar_prefix}），界面不出现任何地址字段，只有能力 / 订阅 / 校验时间。</div>
+  </div>
+  <div class="frame">
+    <div class="shell">
+      <div class="topbar">
+        <div class="brand"><span class="mark">S</span><span class="name">Sparkii</span><span class="crumb">设置</span></div>
+        <div class="top-actions"><button class="tbtn">审批</button><button class="tbtn">通知</button><button class="tbtn" aria-label="账号"><span class="avatar online">张</span></button><div class="win-ctrl"><span>—</span><span>▢</span><span>✕</span></div></div>
+      </div>
+      <div class="set-body">
+        <aside class="set-nav" data-active="招标雷达"></aside>
+        <main class="set-pane">
+          <div class="pane-head">
+            <div>
+              <div class="pane-title">招标雷达</div>
+              <p class="pane-sub">雷达服务随平台登录下发，与平台同源，不需要单独配置地址。</p>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-head">
+              <div class="group-title">雷达服务</div>
+              <span class="src platform"><span class="sd"></span>由平台下发</span>
+            </div>
+            <div class="origin">
+              <span>由平台下发</span><span class="sep">·</span><span>张伟</span><span class="sep">·</span><span>10:24 校验</span>
+              <button class="link push" type="button">刷新</button>
+            </div>
+            <div class="list" style="margin-top:10px">
+              <div class="row" style="grid-template-columns:minmax(0,1fr) auto">
+                <span><span class="row-name">招标雷达服务</span><span class="row-meta">随平台下发 · 同源反代 · 无需地址</span></span>
+                <span class="row-rail"><span class="pill ok">已连接</span></span>
+              </div>
+              <div class="row" style="grid-template-columns:minmax(0,1fr) auto">
+                <span><span class="row-name">能力</span><span class="row-meta">商机检索 · 订阅推送 · 截标提醒</span></span>
+                <span class="row-rail"><span class="pill">3 项</span></span>
+              </div>
+              <div class="row" style="grid-template-columns:minmax(0,1fr) auto">
+                <span><span class="row-name">最近一次同步</span><span class="row-meta">今天 10:24 · 新增 3 条商机</span></span>
+                <span class="row-rail"><button class="link" type="button">查看商机</button></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-head">
+              <div class="group-title">订阅（由平台下发）</div>
+              <span class="src platform"><span class="sd"></span>由平台下发</span>
+            </div>
+            <div class="list">
+              <div class="row" style="grid-template-columns:minmax(0,1fr) auto"><span><span class="row-name">智慧园区 · 华东</span><span class="row-meta">关键词 4 个</span></span><span class="row-rail"><span class="pill">启用</span></span></div>
+              <div class="row" style="grid-template-columns:minmax(0,1fr) auto"><span><span class="row-name">政务云 · 全国</span><span class="row-meta">关键词 6 个</span></span><span class="row-rail"><span class="pill">启用</span></span></div>
+              <div class="row" style="grid-template-columns:minmax(0,1fr) auto"><span><span class="row-name">数据中心 · 华南</span><span class="row-meta">关键词 2 个</span></span><span class="row-rail"><span class="pill">启用</span></span></div>
+            </div>
+            <div class="note">订阅只能在平台侧修改，改动会在下次校验时下发到本机。</div>
+          </div>
+
+          <div class="group">
+            <div class="group-head">
+              <div class="group-title">最近商机</div>
+              <span class="src platform"><span class="sd"></span>由平台下发</span>
+            </div>
+            <div class="list">
+              <div class="row" style="grid-template-columns:minmax(0,1fr) auto"><span><span class="row-name">某市智慧园区综合管理平台采购</span><span class="row-meta">华东 · 截标 12月18日 · 预算 860 万</span></span><span class="row-rail"><span class="pill ok">新</span></span></div>
+              <div class="row" style="grid-template-columns:minmax(0,1fr) auto"><span><span class="row-name">区级政务云资源池迁移服务</span><span class="row-meta">全国 · 截标 12月22日 · 预算 420 万</span></span><span class="row-rail"><span class="pill">已读</span></span></div>
+              <div class="row" style="grid-template-columns:minmax(0,1fr) auto"><span><span class="row-name">数据中心低压配电改造</span><span class="row-meta">华南 · 截标 12月26日 · 预算 180 万</span></span><span class="row-rail"><span class="pill">已读</span></span></div>
+            </div>
+          </div>
+        </main>
+      </div>
+      <footer class="statusbar"><span>雷达已连接 · 10:24</span><div><strong>今日新增 3 条商机</strong></div></footer>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================
+     09 设置 → 招标雷达 · 平台未提供雷达能力
+     ============================================================ -->
+<section class="spec" data-screen="radar-missing">
+  <div class="spec-head">
+    <div><div class="spec-kicker">09 · 设置 / 招标雷达</div><div class="spec-title">招标雷达 · 平台未提供雷达能力</div></div>
+    <div class="spec-note">能力缺失而非地址缺失，所以不出现地址、不报错、导航项不留半灰入口；只有一句说明与本地出口。</div>
+  </div>
+  <div class="frame">
+    <div class="shell">
+      <div class="topbar">
+        <div class="brand"><span class="mark">S</span><span class="name">Sparkii</span><span class="crumb">设置</span></div>
+        <div class="top-actions"><button class="tbtn">审批</button><button class="tbtn">通知</button><button class="tbtn" aria-label="账号"><span class="avatar online">张</span></button><div class="win-ctrl"><span>—</span><span>▢</span><span>✕</span></div></div>
+      </div>
+      <div class="set-body">
+        <aside class="set-nav" data-active="招标雷达"></aside>
+        <main class="set-pane">
+          <div class="pane-head">
+            <div>
+              <div class="pane-title">招标雷达</div>
+              <p class="pane-sub">雷达能力由平台开通，客户端不提供单独配置。</p>
+            </div>
+            <span class="src platform"><span class="sd"></span>由平台下发</span>
+          </div>
+
+          <div class="origin" style="margin-top:14px">
+            <span>由平台下发</span><span class="sep">·</span><span>张伟</span><span class="sep">·</span><span>10:24 校验</span>
+          </div>
+
+          <div class="empty" style="margin-top:12px;padding:44px 24px">
+            <span class="glyph">◎</span>
+            <h3>平台未提供雷达能力</h3>
+            <p>当前平台没有为你的账号开通招标雷达能力，所以这里没有商机数据。这不影响其他功能，也不需要用地址或密钥补齐。</p>
+            <p style="font-size:11.5px;color:var(--ink-3)">如需开通，请联系平台管理员；本地 Agent 与已有项目不受影响。</p>
+          </div>
+
+          <div class="group">
+            <div class="group-head">
+              <div class="group-title">商机缓存</div>
+              <span class="src local"><span class="sd"></span>本机</span>
+            </div>
+            <div class="field-line"><span class="fl-label">上次商机缓存</span><span class="fl-value">无 · 平台未提供能力</span><span></span></div>
+          </div>
+        </main>
+      </div>
+      <footer class="statusbar"><span>平台未提供雷达能力</span><div><strong>其他功能可用</strong></div></footer>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================
+     10 未登录浏览 · 标书写作页
+     ============================================================ -->
+<section class="spec" data-screen="bid-signed-out">
+  <div class="spec-head">
+    <div><div class="spec-kicker">10 · 未登录浏览</div><div class="spec-title">标书写作 · 未登录（本地照常，云端登录后可用）</div></div>
+    <div class="spec-note">本地项目列表照常可点开；云端数据集与商机列表只写「登录后可用」，全页只有一个登录入口，不重复堆按钮。</div>
+  </div>
+  <div class="frame">
+    <div class="shell">
+      <div class="topbar">
+        <div class="brand"><span class="mark">S</span><span class="name">Sparkii</span><span class="crumb">工作台</span></div>
+        <div class="top-actions"><button class="tbtn">审批</button><button class="tbtn">通知</button><button class="tbtn" aria-label="账号"><span class="avatar offline">未</span></button><div class="win-ctrl"><span>—</span><span>▢</span><span>✕</span></div></div>
+      </div>
+      <div class="shell-body">
+        <aside class="rail">
+          <div class="rail-label">智能体</div>
+          <button class="navrow"><span class="navglyph">合</span>合同审核</button>
+          <button class="navrow active"><span class="navglyph">标</span>标书写作</button>
+          <button class="navrow"><span class="navglyph">讯</span>招标雷达</button>
+          <button class="navrow"><span class="navglyph">问</span>法规问答</button>
+          <div class="rail-label" style="margin-top:16px">本地项目</div>
+          <button class="navrow"><span class="navglyph">园</span>智慧园区</button>
+          <button class="navrow"><span class="navglyph">政</span>政务云迁移</button>
+          <div class="local-badge"><span class="sd"></span>本地模式 · 未登录</div>
+        </aside>
+        <main class="surface">
+          <div class="page-head">
+            <div>
+              <div class="page-title">标书写作</div>
+              <p class="page-sub">本地项目照常打开与保存；云端数据集与商机需要登录。</p>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center"><button class="btn" type="button">打开本地文件</button><button class="btn primary" type="button">新建项目</button></div>
+          </div>
+          <div class="cols" style="flex:1">
+            <section class="panel">
+              <div class="panel-head"><div><div class="panel-title">本地项目</div><div class="panel-note">保存在本机 · 未登录也能继续写作</div></div><button class="link" type="button">全部</button></div>
+              <div style="margin-top:10px">
+                <button class="proj"><span class="ico">园</span><span><span class="proj-name">智慧园区智能化项目</span><span class="proj-meta">8 / 12 章定稿 · 今天 10:24</span></span><span class="proj-go">打开 ›</span></button>
+                <button class="proj"><span class="ico">政</span><span><span class="proj-name">政务云迁移服务</span><span class="proj-meta">3 / 9 章 · 昨天 17:02</span></span><span class="proj-go">打开 ›</span></button>
+                <button class="proj"><span class="ico">数</span><span><span class="proj-name">数据中心扩容采购</span><span class="proj-meta">未开始 · 昨天 09:12</span></span><span class="proj-go">打开 ›</span></button>
+                <button class="proj"><span class="ico">运</span><span><span class="proj-name">运维外包框架</span><span class="proj-meta">12 / 12 章 · 11月28日</span></span><span class="proj-go">打开 ›</span></button>
+              </div>
+              <div class="note" style="margin-top:12px">本地项目不会上传；登录后可以选择性同步。</div>
+              <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">
+                <div class="panel-note" style="margin-bottom:6px">上次停在</div>
+                <button class="proj"><span class="ico">3.2</span><span><span class="proj-name">总体架构</span><span class="proj-meta">1,240 字 · 今天 10:24</span></span><span class="proj-go">继续 ›</span></button>
+                <button class="proj"><span class="ico">4.1</span><span><span class="proj-name">实施计划</span><span class="proj-meta">860 字 · 昨天 17:02</span></span><span class="proj-go">打开 ›</span></button>
+              </div>
+            </section>
+            <div class="col">
+              <section class="panel">
+                <div class="panel-head"><div class="panel-title">云端数据集</div><span class="pill">登录后可用</span></div>
+                <div class="locked">
+                  <div class="lr"><span class="lockico">锁</span>登录后可用</div>
+                  <p>登录 SparkiiRAG 后，平台会把你有权限的数据集自动下发到本机，写作时可直接引用。</p>
+                  <div class="actions">
+                    <button class="btn primary small" type="button">登录 SparkiiRAG</button>
+                    <span style="font-size:11.5px;color:var(--ink-3)">不登录不影响本地写作</span>
+                  </div>
+                </div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><div class="panel-title">商机列表</div><span class="pill">登录后可用</span></div>
+                <div class="locked">
+                  <div class="lr"><span class="lockico">锁</span>登录后可用</div>
+                  <p>登录后显示平台推送的商机、订阅与截标提醒。</p>
+                </div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><div class="panel-title">本机能力</div><span class="src local"><span class="sd"></span>本机</span></div>
+                <div class="field-line"><span class="fl-label">本地模型</span><span class="fl-value">qwen2.5-14b · 已连接</span><span></span></div>
+                <div class="field-line"><span class="fl-label">文档解析</span><span class="fl-value">可用</span><span></span></div>
+                <div class="field-line"><span class="fl-label">审计记录</span><span class="fl-value">本机保存</span><span></span></div>
+              </section>
+            </div>
+          </div>
+        </main>
+      </div>
+      <footer class="statusbar"><span>本地模式</span><div><strong>云端能力需登录</strong></div></footer>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================
+     11 账号抽屉 · 已连接
+     ============================================================ -->
+<section class="spec" data-screen="account-drawer">
+  <div class="spec-head">
+    <div><div class="spec-kicker">11 · 账号抽屉</div><div class="spec-title">账号抽屉 · 已连接（本机身份 / 平台连接 / 应用设置）</div></div>
+    <div class="spec-note">360px 抽屉：本机身份与平台账号分开；平台连接给账号、租户、能力、校验时间、刷新；断开是危险项，必须二次确认（按钮为 outline 红，不是实心红）。</div>
+  </div>
+  <div class="frame">
+    <div class="shell">
+      <div class="topbar">
+        <div class="brand"><span class="mark">S</span><span class="name">Sparkii</span><span class="crumb">工作台</span></div>
+        <div class="top-actions"><button class="tbtn">审批</button><button class="tbtn">通知</button><button class="tbtn" aria-label="账号" aria-expanded="true"><span class="avatar online">张</span></button><div class="win-ctrl"><span>—</span><span>▢</span><span>✕</span></div></div>
+      </div>
+      <div class="shell-body">
+        <aside class="rail">
+          <div class="rail-label">智能体</div>
+          <button class="navrow"><span class="navglyph">合</span>合同审核</button>
+          <button class="navrow active"><span class="navglyph">标</span>标书写作</button>
+          <button class="navrow"><span class="navglyph">讯</span>招标雷达</button>
+          <button class="navrow"><span class="navglyph">问</span>法规问答</button>
+          <div class="rail-label" style="margin-top:16px">本地项目</div>
+          <button class="navrow"><span class="navglyph">园</span>智慧园区</button>
+        </aside>
+        <main class="surface">
+          <div class="page-head"><div><div class="page-title">标书写作</div><p class="page-sub">智慧园区智能化项目 · 8 / 12 章定稿</p></div><button class="btn primary" type="button">继续写作</button></div>
+          <div class="cols" style="flex:1">
+            <section class="panel"><div class="panel-title">本地项目</div><div class="panel-note">保存在本机</div>
+              <div style="margin-top:10px"><button class="proj"><span class="ico">园</span><span><span class="proj-name">智慧园区智能化项目</span><span class="proj-meta">8 / 12 章定稿 · 今天 10:24</span></span><span class="proj-go">打开 ›</span></button>
+              <button class="proj"><span class="ico">政</span><span><span class="proj-name">政务云迁移服务</span><span class="proj-meta">3 / 9 章 · 昨天 17:02</span></span><span class="proj-go">打开 ›</span></button></div>
+            </section>
+            <section class="panel"><div class="panel-title">云端数据集</div><div class="panel-note">由平台下发</div>
+              <div style="margin-top:8px" class="list">
+                <div class="row" style="grid-template-columns:minmax(0,1fr) auto"><span><span class="row-name">企业资质与案例库</span><span class="row-meta">128 份 · 默认库</span></span><span class="pill">只读</span></div>
+                <div class="row" style="grid-template-columns:minmax(0,1fr) auto"><span><span class="row-name">招标文件模板库</span><span class="row-meta">46 份</span></span><span class="pill write">可写</span></div>
+              </div>
+            </section>
+          </div>
+        </main>
+      </div>
+      <footer class="statusbar"><span>知识库已同步 · 10:24</span><div><strong>运行 0/4</strong></div></footer>
+    </div>
+    <div class="mask"></div>
+    <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+      <div class="drawer-head">
+        <div class="drawer-title" id="drawer-title">账号</div>
+        <button class="xbtn" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="drawer-body">
+        <div class="dsec">本机身份</div>
+        <div class="identity">
+          <span class="ava">陈</span>
+          <div><div class="nm">陈晨</div><div class="mt">本机账户 · 管理员 · 本机数据不上传</div></div>
+        </div>
+
+        <div class="dsec">平台连接</div>
+        <div class="conn">
+          <div class="conn-head">
+            <span class="conn-logo">SR</span>
+            <div class="conn-copy"><span class="conn-name">SparkiiRAG</span><span class="conn-sub">zhangwei@yourcorp.com</span></div>
+            <span class="pill ok">已连接</span>
+          </div>
+          <dl class="kv">
+            <dt>账号</dt><dd>zhangwei@yourcorp.com</dd>
+            <dt>租户</dt><dd>华东区 · Sparkii 试点</dd>
+            <dt>能力</dt><dd>知识库 · 招标雷达</dd>
+            <dt>校验时间</dt><dd>今天 10:24</dd>
+          </dl>
+          <div class="conn-actions">
+            <button class="btn small" type="button">刷新配置</button>
+            <button class="btn small danger" type="button">断开连接</button>
+          </div>
+          <p class="drawer-note">断开需二次确认；断开后已下载的文档留在本机，云端能力停止。</p>
+        </div>
+
+        <div class="dsec">应用设置</div>
+        <div class="setrow"><span>外观</span>
+          <span class="seg small"><button type="button" aria-pressed="true">浅色</button><button type="button" aria-pressed="false">深色</button><button type="button" aria-pressed="false">跟随系统</button></span>
+        </div>
+        <div class="setrow"><span>设置</span><span class="val">›</span></div>
+
+        <div class="dsec">本机数据</div>
+        <div class="setrow"><span>审计记录</span><span class="val">本机保存</span></div>
+        <div class="setrow"><span>模型与文档</span><span class="val">本机运行，不上传</span></div>
+      </div>
+      <div class="drawer-foot"><span>Sparkii Desktop</span><span>v3.2.1</span></div>
+    </aside>
+  </div>
+</section>
+
+<!-- ============================================================
+     12 设置 → 知识库 · 旧版连接过渡态
+     ============================================================ -->
+<section class="spec" data-screen="kb-legacy">
+  <div class="spec-head">
+    <div><div class="spec-kicker">12 · 设置 / 知识库</div><div class="spec-title">知识库 · 旧版连接过渡态（登录后自动切换）</div></div>
+    <div class="spec-note">来源标签写「旧版连接方式 · 登录后自动切换」；地址明文显示，只有 Key 掩码并只留尾部 4 位；整组不可编辑，唯一动作是「去登录」；顶部一条中性信息条，不是错误。</div>
+  </div>
+  <div class="frame">
+    <div class="shell">
+      <div class="topbar">
+        <div class="brand"><span class="mark">S</span><span class="name">Sparkii</span><span class="crumb">设置</span></div>
+        <div class="top-actions"><button class="tbtn">审批</button><button class="tbtn">通知</button><button class="tbtn" aria-label="账号"><span class="avatar offline">陈</span></button><div class="win-ctrl"><span>—</span><span>▢</span><span>✕</span></div></div>
+      </div>
+      <div class="set-body">
+        <aside class="set-nav" data-active="知识库"></aside>
+        <main class="set-pane">
+          <div class="pane-head">
+            <div>
+              <div class="pane-title">知识库</div>
+              <p class="pane-sub">本机还留着旧版连接方式，登录平台后会自动切换成平台下发。</p>
+            </div>
+          </div>
+
+          <div class="banner" style="margin-top:14px"><span class="bi">i</span><span>账号登录上线后，本机现有连接会自动切换，无需手动删除或重新填写。</span></div>
+
+          <div class="group">
+            <div class="group-head">
+              <div class="group-title">旧版连接（升级前使用）</div>
+              <span class="src"><span class="sd"></span>旧版连接方式 · 登录后自动切换</span>
+            </div>
+            <div class="list">
+              <div class="row" style="grid-template-columns:minmax(0,1fr) auto">
+                <span><span class="row-name">已保存的地址</span><span class="row-meta">旧版连接凭据 · 只读</span></span>
+                <span class="row-rail"><span class="masked">https://rag.yourcorp.com</span></span>
+              </div>
+              <div class="row" style="grid-template-columns:minmax(0,1fr) auto">
+                <span><span class="row-name">已保存的 Key</span><span class="row-meta">旧版连接凭据 · 只读 · 只显示尾部 4 位</span></span>
+                <span class="row-rail"><span class="masked">••••••••••••4f2a</span></span>
+              </div>
+              <div class="row" style="grid-template-columns:minmax(0,1fr) auto">
+                <span><span class="row-name">企业资质与案例库</span><span class="row-meta">128 份文档 · 上次同步 11月30日 16:40</span></span>
+                <span class="row-rail"><span class="pill">只读</span></span>
+              </div>
+              <div class="row" style="grid-template-columns:minmax(0,1fr) auto">
+                <span><span class="row-name">招标文件模板库</span><span class="row-meta">46 份文档 · 上次同步 11月30日 16:40</span></span>
+                <span class="row-rail"><span class="pill">只读</span></span>
+              </div>
+              <div class="row" style="grid-template-columns:minmax(0,1fr) auto">
+                <span><span class="row-name">旧凭据</span><span class="row-meta">登录后停止使用，30 天后自动清除</span></span>
+                <span class="row-rail"><span class="pill">不参与自动连接</span></span>
+              </div>
+            </div>
+            <div class="note" style="justify-content:space-between">
+              <span>旧版连接不能在此编辑，避免两套凭据并存。</span>
+              <button class="btn primary small" type="button">去登录</button>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-head">
+              <div class="group-title">本机知识库</div>
+              <span class="src local"><span class="sd"></span>本机</span>
+            </div>
+            <div class="field-line"><span class="fl-label">本地知识库目录</span><span class="fl-value">C:\Users\chen\Documents\sparkii-kb</span><span><button class="link" type="button">打开目录</button></span></div>
+            <div class="field-line"><span class="fl-label">已索引文档</span><span class="fl-value">219 份</span><span></span></div>
+          </div>
+
+        </main>
+      </div>
+      <footer class="statusbar"><span>旧版连接方式 · 待登录切换</span><div><strong>本地 219 份 · 平台 174 份</strong></div></footer>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================
+     13 登录页 · 平台版本不支持账号登录（本机有旧凭据）
+     ============================================================ -->
+<section class="spec" data-screen="platform-unsupported">
+  <div class="spec-head">
+    <div><div class="spec-kicker">13 · 登录（整页替代内容）</div><div class="spec-title">平台版本不支持账号登录 · 本机有旧连接</div></div>
+    <div class="spec-note">不是错误行：整页替代登录表单，不给输入框。和「网络不可达」（仍显示表单 + 重试）是两种画面，不能画成一类；升级版本用变量态写法，屏下注明数值由平台下发。</div>
+  </div>
+  <div class="frame">
+    <div class="titlebar">
+      <div class="tb-left"><span class="appmark">S</span>Sparkii Desktop</div>
+      <div class="win"><span>—</span><span>▢</span><span>✕</span></div>
+    </div>
+    <div class="blocked">
+      <div class="blocked-col">
+        <span class="mark">S</span>
+        <h1 style="font-size:22px">当前平台版本不支持账号登录</h1>
+        <p>请联系 IT 将平台升级到 3.2.0 及以上。升级完成前，本机已保存的旧连接仍然可用。</p>
+        <div class="actions" style="margin-top:22px">
+          <button class="btn primary" type="button">继续使用本机已保存的连接</button>
+          <button class="btn ghost" type="button">先用本地 Agent</button>
+        </div>
+        <div style="margin-top:20px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--control);display:flex;align-items:center;gap:10px">
+          <span class="masked">旧连接 · https://rag.yourcorp.com</span>
+          <span style="font-size:11.5px;color:var(--ink-3)">上次使用 11月30日 16:40 · 只读</span>
+        </div>
+        <p class="foot">升级后首次打开会自动切换到账号登录，不需要重新填写地址。</p>
+        <div class="anno">注：版本号为示例，真实值由平台 client_policy 下发（现在生产 min_client_version 为空＝不拦）。</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================
+     14 登录页 · 平台版本不支持账号登录（本机无旧凭据）
+     ============================================================ -->
+<section class="spec" data-screen="platform-unsupported-no-creds">
+  <div class="spec-head">
+    <div><div class="spec-kicker">14 · 登录（整页替代内容）</div><div class="spec-title">平台版本不支持账号登录 · 本机没有旧连接</div></div>
+    <div class="spec-note">主文案只讲「管理员配置」这一件事（升级的事归 13 屏讲，不在这里重复）；没有死路主按钮：「查看部署说明」是次要入口，配置路径可复制；仍然不给账号密码输入。</div>
+  </div>
+  <div class="frame">
+    <div class="titlebar">
+      <div class="tb-left"><span class="appmark">S</span>Sparkii Desktop</div>
+      <div class="win"><span>—</span><span>▢</span><span>✕</span></div>
+    </div>
+    <div class="blocked">
+      <div class="blocked-col">
+        <span class="mark">S</span>
+        <h1 style="font-size:22px">当前平台版本不支持账号登录</h1>
+        <p>客户端接入配置由管理员统一下发：配置写在本机文件或环境变量里，界面不提供地址与密钥输入，也不需要你在客户端登录。</p>
+        <div class="actions" style="margin-top:22px">
+          <button class="btn" type="button">查看部署说明</button>
+          <button class="btn ghost" type="button">先用本地 Agent</button>
+        </div>
+        <div style="margin-top:20px;padding:12px 14px;border:1px dashed var(--line-strong);border-radius:12px;background:var(--control)">
+          <div style="font-size:12px;color:var(--ink-2)">本机没有可用的旧连接</div>
+          <div style="margin-top:4px;font-size:11.5px;color:var(--ink-3)">配置文件位置 <span style="font-family:var(--mono)">%APPDATA%\Sparkii\client.json</span>，可由管理员下发后覆盖。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+(function(){
+  var q = new URLSearchParams(location.search);
+
+  /* 设置页左栏（与 SettingsView.PANE_GROUPS 一致） */
+  var NAV = [
+    ['模型与知识', ['大模型连接','知识库','记忆','文档解析']],
+    ['运行', ['智能体与运行','技能','外部服务','招标雷达']],
+    ['记录与更新', ['审计','软件更新']],
+    ['外观与关于', ['外观','关于']]
+  ];
+  document.querySelectorAll('.set-nav').forEach(function(nav){
+    var active = nav.dataset.active || '';
+    var html = '';
+    NAV.forEach(function(g){
+      html += '<div class="nav-group"><div class="nav-label">'+g[0]+'</div>';
+      g[1].forEach(function(item){
+        html += '<button type="button" class="nav-item'+(item===active?' active':'')+'">'+item+'</button>';
+      });
+      html += '</div>';
+    });
+    nav.innerHTML = html;
+  });
+
+  /* 外观 */
+  function applyTheme(t){
+    document.documentElement.dataset.theme = t;
+    document.querySelectorAll('[data-theme-btn]').forEach(function(b){
+      b.setAttribute('aria-pressed', String(b.dataset.themeBtn === t));
+    });
+  }
+  document.querySelectorAll('[data-theme-btn]').forEach(function(b){
+    b.addEventListener('click', function(){ applyTheme(b.dataset.themeBtn); });
+  });
+  if (q.get('theme')) applyTheme(q.get('theme'));
+
+  /* 稿面宽度：1024 只收紧，不换骨架 */
+  function applyWidth(w){
+    document.querySelectorAll('[data-width-btn]').forEach(function(b){
+      b.setAttribute('aria-pressed', String(b.dataset.widthBtn === String(w)));
+    });
+    document.querySelectorAll('.spec, .frame').forEach(function(el){
+      el.style.maxWidth = (String(w) === '1024' ? '1024px' : '1440px');
+    });
+  }
+  document.querySelectorAll('[data-width-btn]').forEach(function(b){
+    b.addEventListener('click', function(){ applyWidth(b.dataset.widthBtn); });
+  });
+  if (q.get('width')) applyWidth(q.get('width'));
+
+  /* 截图模式：?shot=<screen>&theme=dark&width=1024 */
+  var shot = q.get('shot');
+  if (shot){
+    document.body.classList.add('shot-mode');
+    document.querySelectorAll('.spec').forEach(function(s){
+      if (s.dataset.screen !== shot) s.remove();
+    });
+    var keep = document.querySelector('.spec').querySelector('.frame');
+    if (q.get('width') === '1024') keep.style.maxWidth = '1024px';
+  }
+
+  /* 密码显示 / 隐藏 + 记住我，都应可用 */
+  document.querySelectorAll('.pwbtn').forEach(function(b){
+    b.addEventListener('click', function(){
+      var input = b.parentElement.querySelector('input');
+      if (!input) return;
+      var show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      b.textContent = show ? '隐藏' : '显示';
+      b.setAttribute('aria-pressed', String(show));
+    });
+  });
+  document.querySelectorAll('.check').forEach(function(c){
+    c.addEventListener('click', function(){
+      var on = c.classList.toggle('on');
+      c.setAttribute('aria-pressed', String(on));
+    });
+  });
+  document.querySelectorAll('.row.choose').forEach(function(r){
+    r.addEventListener('click', function(){
+      var list = r.parentElement;
+      list.querySelectorAll('.radio').forEach(function(x){ x.classList.remove('on'); });
+      r.querySelector('.radio').classList.add('on');
+    });
+  });
+})();
+</script>
+</body>
+</html>
