@@ -603,12 +603,13 @@ export class PlatformSession {
    * 「已做过选择」的标记。它没有新增字段，仍落在封闭的落盘清单里。
    */
   async dismissGate(): Promise<{ ok: boolean }> {
-    if (this.firstRun) {
-      const settings = await loadSettings(this.options.dataDir);
-      if (settings.platform === undefined) {
-        await saveSettings(this.options.dataDir, { ...settings, platform: {} }).catch(() => undefined);
-      }
-    }
+    // 显式事实，不是空对象：能回答「哪天跳过的」，也能与新字段共存。
+    // 它不抑制下一次启动的登录门（无票启动仍然出登录门）。
+    const settings = await loadSettings(this.options.dataDir);
+    await saveSettings(this.options.dataDir, {
+      ...settings,
+      platform: { ...(settings.platform ?? {}), skippedLoginAt: iso(this.now()) },
+    }).catch(() => undefined);
     this.firstRun = false;
     this.emit();
     return { ok: true };

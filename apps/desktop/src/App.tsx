@@ -932,10 +932,13 @@ function AppShell() {
 
   // 登录门只在这三种情形出现：首启无票、用户主动点登录、平台侧整页阻断（115 / 不支持登录）。
   // 后续启动无票不出门（D9）；112/401 只在就地降级，不弹整页。
+  // 登录门只在这三种情形出现：无票启动（首启与回访一致）、用户主动点登录、平台侧整页阻断
+  // （115 / 不支持登录）。「先不登录」只记录 skippedLoginAt，不抑制下次启动的门；
+  // 112/401 只在就地降级，不弹整页。
   const gateVisible = Boolean(platformStatus) && !platformGateDismissed && (
     Boolean(platformStatus?.blocked)
     || platformGateOpen
-    || Boolean(platformStatus?.firstRun && platformStatus.state === 'loggedOut')
+    || platformStatus?.state === 'loggedOut'
   );
 
   if (!platformChecked) {

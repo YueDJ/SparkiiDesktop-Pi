@@ -421,12 +421,28 @@ describe('platform session misc', () => {
     expect(normalizePlatformBaseUrl('https://rag.corp.com/?x=1')).toBeNull();
   });
 
-  it('writes the first-run dismissal marker only when nothing was stored', async () => {
-    const { session } = await setup({ fetchImpl: () => json({}) });
+  it('records an explicit skippedLoginAt fact instead of an empty platform object', async () => {
+    const { session, secrets } = await setup({ fetchImpl: () => json({}) });
     await session.init();
     await session.dismissGate();
-    expect((await loadSettings(dir)).platform).toEqual({});
+    const platform = (await loadSettings(dir)).platform;
+    expect(Object.keys(platform ?? {})).toEqual(['skippedLoginAt']);
+    expect(Date.parse(platform?.skippedLoginAt ?? '')).not.toBeNaN();
     expect(session.status().firstRun).toBe(false);
+    // 下一次启动仍然是无票状态（登录门由 App 按 state==='loggedOut' 决定）。
+    const again = new PlatformSession({
+      dataDir: dir,
+      secrets,
+      clientVersion: '3.1.8',
+      fetchImpl: (async () => json({})) as typeof fetch,
+      deviceName: 'DESKTOP-1 / tester',
+      probeTimeoutMs: 50,
+      requestTimeoutMs: 50,
+    });
+    sessions.push(again);
+    const status = await again.init();
+    expect(status.state).toBe('loggedOut');
+    expect(status.firstRun).toBe(false);
   });
 
   it('runs the superseded transaction after a successful login and rolls back on failure', async () => {
