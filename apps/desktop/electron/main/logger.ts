@@ -48,7 +48,18 @@ export class Logger {
     return this.containsRegisteredSecret(text) ? this.malformedPlaceholder() : text;
   }
   private redactText(text: string): string {
-    return this.redactions.redact(text, this.redactionMarker());
+    return this.redactions.redact(this.scrubCredentials(text), this.redactionMarker());
+  }
+
+  /**
+   * 凭据类词法脱敏（设计 v1.2 §3.3 第 5 条）：平台票与 Bearer 头不许进日志，
+   * 即使调用方已经漏传了明文。先按形状替换，再走登记文本的脱敏。
+   */
+  private scrubCredentials(text: string): string {
+    const marker = this.redactionMarker();
+    return text
+      .replace(/spk_[A-Za-z0-9_-]+/g, marker)
+      .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, (_match, prefix: string) => `${prefix}${marker}`);
   }
   /** 只替换 JSON 字符串值；明确 schema 键保持不变，动态键由统一输出验证拦截。 */
   private redactValue(value: unknown): unknown {
