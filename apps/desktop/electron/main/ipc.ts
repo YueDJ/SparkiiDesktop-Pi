@@ -279,6 +279,9 @@ function userLibraryAgent(rt: Runtime): AgentRuntime | null {
 
 export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, logger: Logger) {
   const broker = createBroker(rt, getWindow);
+  // 测试桩可能没有 app.getVersion；版本只用于请求头，缺省不应阻断知识链路。
+  const clientVersion = (): string => rt.appVersion
+    ?? (typeof app.getVersion === 'function' ? app.getVersion() : '0.0.0');
   const pendingContextPrefixes = new Map<string, string>();
   const subscriptionOwners = new Map<string, { owner: string; senderId?: number }>();
   const senderId = (event: IpcMainInvokeEvent | null | undefined): number | undefined => event?.sender?.id;
@@ -1870,7 +1873,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const rag = platform ? { ...settingsRag, baseUrl: platform.baseUrl } : settingsRag;
     assertBinding();
     const credential = platform ? platform.credential : await rt.knowledgeToken(backend);
-    const client = knowledgeClientFor(backend, rag, credential, app.getVersion());
+    const client = knowledgeClientFor(backend, rag, credential, clientVersion());
     if (!client) {
       const label = backend === 'sparkiionto' ? 'API Token' : 'API Key';
       return { ok: false, error: { code: 'CONNECTOR_DENIED', message: `未配置 ${label}` } };
@@ -2062,7 +2065,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         return result.data;
       },
       persistDefault: (id) => persistDefaultDataset(profileId, backend, id, assertBinding),
-      clientVersion: app.getVersion(),
+      clientVersion: clientVersion(),
     });
     assertBinding();
     if (!out.ok) {
@@ -2130,7 +2133,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       if (!platform) return { ok: false, code: 'PLATFORM_SESSION_EXPIRED', error: '平台登录已失效，请重新登录' };
       if (backend !== 'sparkiirag') return { ok: true };
       try {
-        const datasets = await new SparkiiRagClient({ baseUrl: platform.baseUrl, apiKey: platform.credential, clientVersion: app.getVersion() }).listDatasets();
+        const datasets = await new SparkiiRagClient({ baseUrl: platform.baseUrl, apiKey: platform.credential, clientVersion: clientVersion() }).listDatasets();
         if (datasets.length === 0) return { ok: false, code: 'PLATFORM_UNREACHABLE', error: '平台没有可用的数据集' };
         return { ok: true };
       } catch (e) {
@@ -2145,7 +2148,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         return { ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识库配置 SparkiiRAG' };
       }
       try {
-        const datasets = await new SparkiiRagClient({ baseUrl: rag.baseUrl, apiKey: credential, clientVersion: app.getVersion() }).listDatasets();
+        const datasets = await new SparkiiRagClient({ baseUrl: rag.baseUrl, apiKey: credential, clientVersion: clientVersion() }).listDatasets();
         if (datasets.length === 0) {
           return { ok: false, code: 'CONNECTOR_DENIED', error: '请先在 SparkiiRAG 建库' };
         }
@@ -2158,7 +2161,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       return { ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识库配置 SparkiiOnto' };
     }
     try {
-      const client = knowledgeClientFor(backend, rag, credential, app.getVersion());
+      const client = knowledgeClientFor(backend, rag, credential, clientVersion());
       const datasets = await client!.listDatasets();
       if (datasets.length === 0) {
         return { ok: false, code: 'CONNECTOR_DENIED', error: '请先在 SparkiiOnto 建域' };

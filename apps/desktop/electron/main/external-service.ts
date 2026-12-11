@@ -571,7 +571,7 @@ export class ExternalServiceHub {
       const authenticated = await this.effectiveToken(service, config);
       config = authenticated.config;
       if (config.mode === 'live' && !authenticated.platform && !this.getConfig(serviceId).configured) throw new ConnectorServiceError('NOT_CONFIGURED', 'live service is not configured; mock fallback is disabled');
-      let token = authenticated.token;
+      const token = authenticated.token;
       const usingPlatform = authenticated.platform === true;
       const controller = new AbortController();
       operationId = signalId ?? randomUUID();
