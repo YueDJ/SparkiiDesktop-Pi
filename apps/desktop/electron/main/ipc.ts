@@ -9,6 +9,7 @@ import { applyThinkingLevel, createBroker, modelTargetKey, resolveModelTarget, r
 import { documentReadAuditSummary, executeDocumentRead } from './document-read.js';
 import { executeOntologyTool, ontologyAuditSummary } from './ontology-tools.js';
 import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
+import { scrubKnowledgeSessionFile } from './knowledge-scrub.js';
 import { explainModelCompatibility, findCompatibleModels, type ModelCapability } from '@sparkii/model-router';
 import { sortAgents } from './agent-catalog.js';
 import { resolveExportPath } from './export-path.js';
@@ -1722,6 +1723,9 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
           }
         }
         void persistHitTurn(sessionId);
+        // 一轮结束后立刻剥掉磁盘上的知识正文（第 2 档：写盘后立即重写）；
+        // 启动清扫兜崩溃残留，两者用同一段 scrub 代码。
+        void scrubSessionKnowledge(sessionId);
         memoryExtraction?.noteSettled(sessionId);
         // 迟到的 settled 不属于本轮，仍可调度 idle 释放空闲槽位，但绝不碰 Grant。
         if (!hasCurrentWorkflowRun(sessionId)) {
@@ -1790,6 +1794,32 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const open = openSessions.get(sessionId);
     if (!open) return;
     await open.slot.client.send({ type: 'append_workflow_entry', customType: KNOWLEDGE_TURN, data });
+  }
+
+  /**
+   * 把该会话 jsonl 里残留的知识正文剥掉（两路：我们写的 knowledge_turn + Pi 写的 tool result）。
+   * 清扫失败不静默：结构化日志 + error-store（设置 → 诊断可见）。
+   */
+  async function scrubSessionKnowledge(sessionId: string): Promise<void> {
+    let file = rt.chatSessions.rawPiSessionFile(sessionId);
+    if (!file) {
+      const open = openSessions.get(sessionId);
+      if (open) {
+        const state = await open.slot.client.send({ type: 'get_state' }).catch(() => undefined);
+        const next = (state?.data as { sessionFile?: string } | undefined)?.sessionFile;
+        if (next) file = next;
+      }
+    }
+    if (!file) return;
+    const result = await scrubKnowledgeSessionFile(file);
+    if (result.ok) return;
+    void logger.log({ level: 'warn', msg: 'knowledge session scrub failed', ctx: { sessionId, error: result.error } });
+    rt.errors.append({
+      id: `scrub-${sessionId}-${Date.now()}`,
+      message: `会话知识正文清扫失败：${result.error ?? 'unknown'}`,
+      source: 'knowledge-scrub.session',
+      createdAt: Date.now(),
+    });
   }
 
   async function persistHitTurn(sessionId: string): Promise<void> {
@@ -4431,6 +4461,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     audit: await rt.audit.exportJsonl(),
     runtime: await verifyRuntime(process.env),
     platform: rt.platform.diagnostics(),
+    knowledgeScrub: rt.knowledgeScrub?.diagnostics(),
   }));
 
   // ── 平台登录门（设计 v1.2 §3.3 / §3.5）────────────────────────────────────

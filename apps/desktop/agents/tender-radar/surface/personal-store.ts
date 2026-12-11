@@ -143,7 +143,6 @@ function normalize(raw: Partial<PersonalStoreData>): PersonalStoreData {
     overlays,
     isolatedSessions: Array.isArray(raw?.isolatedSessions) ? raw.isolatedSessions.filter((id): id is string => typeof id === 'string') : [],
     privacy: { privateModelAllowed: raw?.privacy?.privateModelAllowed === true, personalContextAllowed: raw?.privacy?.personalContextAllowed === true },
-    cachedTenders: Array.isArray(raw?.cachedTenders) ? raw.cachedTenders.flatMap((entry) => { const item = normalizeTender(entry); return item ? [item] : []; }) : [],
   };
 }
 class LocalActionError extends Error {
@@ -233,15 +232,6 @@ export class PersonalStore {
   async archiveShared(item: PrivateOpportunity, tenderId: string): Promise<void> {
     const result = await this.action<PersonalStoreData>('personal.archive', { item, tenderId });
     this.apply(result);
-  }
-  /** Disposable team cache; the server remains the source of truth. */
-  async cacheTenders(tenders: Tender[]): Promise<void> {
-    try {
-      const result = await this.action<PersonalStoreData>('personal.cache', { tenders });
-      this.apply(result);
-    } catch {
-      delete this.data.cachedTenders;
-    }
   }
   private attachmentPath(ownerId: string, attachmentId: string): string {
     return `personal/attachments/${encodeURIComponent(ownerId)}/${encodeURIComponent(attachmentId)}.bin`;

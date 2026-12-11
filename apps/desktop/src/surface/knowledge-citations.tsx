@@ -9,7 +9,8 @@ export type KnowledgeCitation = {
   documentId: string;
   documentName: string;
   datasetId: string;
-  snippet: string;
+  /** 落盘已剥离正文（设计 v1.2 §4.3）；历史 JSONL 里可能还有。 */
+  snippet?: string;
   /** 出处归属的后端；缺省 = `sparkiirag`（历史 JSONL 没有这个字段）。 */
   backend?: 'sparkiirag' | 'sparkiionto';
 };
@@ -48,7 +49,7 @@ function asCitation(item: unknown, fallbackIndex: number): KnowledgeCitation | n
     documentId,
     documentName,
     datasetId: String(rec.datasetId ?? ''),
-    snippet: String(rec.snippet ?? ''),
+    ...(typeof rec.snippet === 'string' && rec.snippet ? { snippet: rec.snippet } : {}),
     ...backendTag(rec),
   };
 }
@@ -84,6 +85,8 @@ export function KnowledgeAnswerBubble(props: {
   onOpenDocument?(doc: KnowledgeTurnData['documents'][number]): void;
 }) {
   const { text, thinking, streaming, documents, citations, onOpenDocument } = props;
+  // 会话已剥离正文：恢复时明说「命中 N 段、正文需在线重取」，不静默空白。
+  const bodyMissing = Boolean(citations?.length) && citations!.every((citation) => !citation.snippet);
   const sources = citations && citations.length > 0
     ? citations.map((c) => ({
       key: `${c.index}:${c.datasetId}:${c.documentId}`,
@@ -108,6 +111,11 @@ export function KnowledgeAnswerBubble(props: {
       {sources.length > 0 ? (
         <>
           <hr className="knowledge-source-divider" />
+          {bodyMissing && (
+            <p className="knowledge-source-note" data-testid="knowledge-body-online">
+              命中 {citations!.length} 段 · 正文需在线重取
+            </p>
+          )}
           <div className="knowledge-sources">
             {sources.map((source) => (
               <button

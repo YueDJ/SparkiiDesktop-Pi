@@ -139,16 +139,26 @@ export function shouldAbortGeneration(turn: GroundingTurn): boolean {
   return turn.searchCalled && turn.miss;
 }
 
+/**
+ * 落盘形态（设计 v1.2 §4.3 第 5 条）：citations 只留出处元数据，**去掉片段正文**。
+ * 正文只在当轮模型上下文里；恢复会话时按「命中 N 段、正文需在线重取」渲染。
+ */
+export type PersistedKnowledgeCitation = Omit<KnowledgeCitation, 'snippet'>;
+
 export function knowledgeTurnPayload(turn: GroundingTurn): {
   refused: boolean;
   text?: string;
   documents: GroundingTurn['documents'];
-  citations: KnowledgeCitation[];
+  citations: PersistedKnowledgeCitation[];
 } {
   if (turn.miss) {
     return { refused: true, text: RAG_REFUSE_TEXT, documents: [], citations: [] };
   }
-  return { refused: false, documents: turn.documents, citations: turn.citations };
+  return {
+    refused: false,
+    documents: turn.documents,
+    citations: turn.citations.map(({ snippet: _snippet, ...citation }) => citation),
+  };
 }
 
 export function isVisibleAssistantEnd(message: unknown): boolean {

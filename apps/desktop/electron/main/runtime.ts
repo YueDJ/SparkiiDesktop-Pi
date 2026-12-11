@@ -29,6 +29,7 @@ import { MemoryService } from "./memory/service.js";
 import { readWindowsReparseAttributes } from "./memory/truth-path.js";
 import { Keyring } from "./keyring.js";
 import { PlatformSession } from "./platform-session.js";
+import type { KnowledgeScrubber } from "./knowledge-scrub.js";
 import { AgentDataService, AgentDataSessionRegistry } from "./agent-data-service.js";
 import { assembleExternalServices } from "./external-service-registry.js";
 import type { ExternalServiceHub } from "./external-service.js";
@@ -73,6 +74,8 @@ export interface Runtime {
   profiles: Map<string, ProfileRuntime>;
   /** 平台登录会话（票的唯一出口；renderer 只拿派生视图）。 */
   platform: PlatformSession;
+  /** 启动清扫 + 诊断（会话 JSONL 的知识正文）。装配层在 index.ts 注入。 */
+  knowledgeScrub?: KnowledgeScrubber;
   agents: Map<string, AgentRuntime>;
   gate: ApprovalGate; executor: ConnectorExecutor; audit: AuditStore;
   pool: PiRuntimePool; subject: Subject;

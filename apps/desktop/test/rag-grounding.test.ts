@@ -61,12 +61,14 @@ describe('rag grounding', () => {
     });
     const payload = knowledgeTurnPayload(turn);
     expect(payload.documents).toHaveLength(1);
-    expect(payload.citations.map((c) => ({ index: c.index, snippet: c.snippet }))).toEqual([
-      { index: 1, snippet: '汕梅高速改扩建 TJ5 标段' },
-      { index: 2, snippet: '墩柱共 490 根' },
-      { index: 3, snippet: '桥梁 3189.4m/17 座' },
-      { index: 4, snippet: '编制依据' },
+    // 落盘形态不包含片段正文：citations 只有出处元数据（设计 v1.2 §4.3）。
+    expect(payload.citations).toEqual([
+      { index: 1, documentId: 'd1', documentName: 'TJ5.docx', datasetId: 'law' },
+      { index: 2, documentId: 'd1', documentName: 'TJ5.docx', datasetId: 'law' },
+      { index: 3, documentId: 'd1', documentName: 'TJ5.docx', datasetId: 'law' },
+      { index: 4, documentId: 'd1', documentName: 'TJ5.docx', datasetId: 'law' },
     ]);
+    expect(JSON.stringify(payload)).not.toContain('汕梅高速改扩建');
   });
 
   it('starts a new turn after the previous one is sealed', () => {

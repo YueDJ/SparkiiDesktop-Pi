@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assemble, type Runtime } from './runtime.js';
 import { registerIpc } from './ipc.js';
+import { KnowledgeScrubber } from './knowledge-scrub.js';
 import { installDocumentParseQuitHook } from './document-parse-quit.js';
 import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
 import { Logger } from './logger.js';
@@ -230,6 +231,18 @@ app.whenReady().then(async () => {
     version: app.getVersion(),
   });
   // 读取本机登录状态是同步的（只读 settings + keyring），网络探测走后台，不阻塞首屏。
+  // 会话 JSONL 的知识正文：启动清扫（崩溃残留也走同一条路径），失败必须可见。
+  const knowledgeScrub = new KnowledgeScrubber({
+    dirs: [join(dataDir, 'pi-agent', 'sessions')],
+    log: (level, msg, ctx) => { void logger.log({ level, msg, ctx }); },
+    registerError: (rec) => {
+      rt.errors.append({ id: `scrub-${Date.now()}-${Math.random().toString(36).slice(2)}`, message: rec.message, source: rec.source, createdAt: Date.now() });
+    },
+  });
+  rt.knowledgeScrub = knowledgeScrub;
+  void knowledgeScrub.sweep().catch((e) => {
+    void logger.log({ level: 'error', msg: 'knowledge scrub sweep failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
+  });
   await rt.platform.init().catch((e) => {
     void logger.log({ level: 'error', msg: 'platform init failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
   });

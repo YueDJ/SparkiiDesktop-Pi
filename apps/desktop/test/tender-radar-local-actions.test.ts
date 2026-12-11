@@ -167,8 +167,12 @@ describe('tender radar local actions', () => {
     const result = await hub.invokeLocalAction(OWNER, 'tender-radar', 'personal.load', {});
     expect(result.ok).toBe(true);
     expect(result.ok ? result.data : undefined).toMatchObject({
-      manual: [], overlays: { 'T-2': [] }, cachedTenders: [validTender],
+      manual: [], overlays: { 'T-2': [] },
     });
+    // 平台商机副本已删除：读到旧键时原位清理，磁盘上不再保留。
+    expect(result.ok ? result.data : {}).not.toHaveProperty('cachedTenders');
+    const stored = await agentData.read('tender-radar', 'personal/store.json', { principalId: 'user-1', sessionId: 'session-1' });
+    expect(stored.ok ? stored.content : '').not.toContain('cachedTenders');
   });
 
   it('fails closed when persisted privacy metadata is malformed', async () => {

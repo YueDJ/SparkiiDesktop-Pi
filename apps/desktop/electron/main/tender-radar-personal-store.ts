@@ -17,7 +17,6 @@ export interface LocalStore {
   privacy?: { privateModelAllowed?: boolean; personalContextAllowed?: boolean };
   privacyRevision?: number;
   privacyState?: 'active' | 'revoking';
-  cachedTenders?: unknown[];
 }
 
 const failure = (code: string, message: string): ToolResult => ({ ok: false, error: { code, message } });
@@ -34,8 +33,6 @@ const scoreBands = new Set(['strong', 'follow', 'watch', 'reject', 'excluded']);
 const scoreConfidence = new Set(['high', 'medium', 'low']);
 const analysisTypes = new Set(['quick', 'detail', 'team']);
 const analysisStatuses = new Set(['queued', 'running', 'succeeded', 'failed', 'cancelled']);
-const tenderKinds = new Set(['intent', 'announcement', 'correction', 'result', 'manual']);
-const followUpStatuses = new Set(['new', 'following', 'won', 'lost', 'paused']);
 
 function cleanScore(input: unknown): Record<string, unknown> | undefined {
   const value = object(input);
@@ -69,65 +66,6 @@ function cleanAnalysisSummary(input: unknown): LocalItem['analysisSummary'] | un
     ...(version !== undefined ? { version } : {}),
     ...(typeof value.status === 'string' && analysisStatuses.has(value.status) ? { status: value.status as 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' } : {}),
     ...(str(value.createdAt, 64) ? { createdAt: value.createdAt } : {}),
-  };
-}
-
-export function cleanCachedTender(input: unknown): Record<string, unknown> | undefined {
-  const value = object(input);
-  if (!value || !safeLocalId(value.id) || typeof value.title !== 'string' || typeof value.buyer !== 'string'
-    || typeof value.region !== 'string' || typeof value.category !== 'string' || typeof value.summary !== 'string'
-    || typeof value.publishedAt !== 'string' || typeof value.updatedAt !== 'string'
-    || !Number.isSafeInteger(value.version) || typeof value.hasDetail !== 'boolean' || value.privacy !== 'team'
-    || typeof value.kind !== 'string' || !tenderKinds.has(value.kind) || !Array.isArray(value.sources)) return undefined;
-  const sources = value.sources.flatMap((entry) => {
-    const source = object(entry);
-    return source && safeLocalId(source.id) && typeof source.name === 'string' ? [{
-      id: source.id, name: source.name,
-      ...(str(source.sourceId, 200) ? { sourceId: source.sourceId } : {}),
-      ...(str(source.sourceUrl, 2048) ? { sourceUrl: source.sourceUrl } : {}),
-    }] : [];
-  });
-  if (sources.length !== value.sources.length) return undefined;
-  const budget = object(value.budget);
-  if (value.budget !== undefined && (!budget || typeof budget.amount !== 'number' || !Number.isFinite(budget.amount) || budget.currency !== 'CNY')) return undefined;
-  const score = cleanScore(value.score);
-  if (value.score !== undefined && !score) return undefined;
-  const analysisSummary = cleanAnalysisSummary(value.analysisSummary);
-  if (value.analysisSummary !== undefined && !analysisSummary) return undefined;
-  const followUp = object(value.followUp);
-  if (value.followUp !== undefined && (!followUp || typeof followUp.status !== 'string' || !followUpStatuses.has(followUp.status) || typeof followUp.updatedAt !== 'string'
-    || (followUp.ownerUserId !== undefined && typeof followUp.ownerUserId !== 'string') || (followUp.note !== undefined && typeof followUp.note !== 'string'))) return undefined;
-  const claim = object(value.claim);
-  if (value.claim !== undefined && (!claim || typeof claim.userId !== 'string' || typeof claim.userName !== 'string' || typeof claim.claimedAt !== 'string'
-    || (claim.expiresAt !== undefined && typeof claim.expiresAt !== 'string'))) return undefined;
-  const rawAttachments = value.attachments;
-  if (rawAttachments !== undefined && !Array.isArray(rawAttachments)) return undefined;
-  const attachments = Array.isArray(rawAttachments) ? rawAttachments.flatMap((entry) => {
-    const file = object(entry);
-    return file && safeLocalId(file.id) && typeof file.name === 'string' && typeof file.contentType === 'string'
-      && ['pending', 'parsing', 'parsed', 'failed'].includes(String(file.parseStatus))
-      && (file.size === undefined || typeof file.size === 'number' && Number.isFinite(file.size) && file.size >= 0)
-      ? [{ id: file.id, name: file.name, contentType: file.contentType, parseStatus: file.parseStatus, ...(file.size !== undefined ? { size: file.size } : {}) }] : [];
-  }) : undefined;
-  if (rawAttachments !== undefined && (!attachments || attachments.length !== rawAttachments.length)) return undefined;
-  const rawVersions = value.versions;
-  if (rawVersions !== undefined && !Array.isArray(rawVersions)) return undefined;
-  const versions = Array.isArray(rawVersions) ? rawVersions.flatMap((entry) => {
-    const version = object(entry);
-    return version && Number.isSafeInteger(version.version) && typeof version.publishedAt === 'string' && Array.isArray(version.changedFields)
-      && version.changedFields.every((field) => typeof field === 'string')
-      ? [{ version: version.version, publishedAt: version.publishedAt, changedFields: version.changedFields }] : [];
-  }) : undefined;
-  if (rawVersions !== undefined && (!versions || versions.length !== rawVersions.length)) return undefined;
-  return {
-    id: value.id, title: value.title, kind: value.kind, buyer: value.buyer, region: value.region, category: value.category,
-    publishedAt: value.publishedAt, updatedAt: value.updatedAt, version: value.version, sources, summary: value.summary,
-    hasDetail: value.hasDetail, privacy: 'team',
-    ...(str(value.deadline, 10) ? { deadline: value.deadline } : {}),
-    ...(budget ? { budget: { amount: budget.amount, currency: 'CNY' } } : {}),
-    ...(score ? { score } : {}), ...(analysisSummary ? { analysisSummary } : {}),
-    ...(followUp ? { followUp } : {}), ...(claim ? { claim } : {}),
-    ...(attachments ? { attachments } : {}), ...(versions ? { versions } : {}),
   };
 }
 
@@ -187,10 +125,6 @@ export function parseLocalStore(raw: unknown): LocalStore {
     const item = parseLocalItem(record.item);
     return item ? [{ privateId: record.privateId, tenderId: record.tenderId, ...(str(record.sharedAt, 64) ? { sharedAt: record.sharedAt } : {}), item }] : [];
   }) : [];
-  const cachedTenders = Array.isArray(parsed.cachedTenders) ? parsed.cachedTenders.flatMap((entry) => {
-    const tender = cleanCachedTender(entry);
-    return tender ? [tender] : [];
-  }) : undefined;
   return {
     manual: parsed.manual.flatMap((entry) => {
       const item = parseLocalItem(entry);
@@ -205,7 +139,6 @@ export function parseLocalStore(raw: unknown): LocalStore {
     },
     privacyRevision: parsed.privacyRevision as number | undefined ?? 0,
     privacyState: parsed.privacyState === 'revoking' ? 'revoking' : 'active',
-    ...(cachedTenders !== undefined ? { cachedTenders } : {}),
   };
 }
 
@@ -296,7 +229,19 @@ export function createTenderRadarPersonalStore(store: AgentDataService) {
       if (result.error.code === 'NOT_FOUND') return { ok: true, data: emptyStore() };
       return { ok: false, result: failure(result.error.code, 'local private store is unavailable') };
     }
-    try { return { ok: true, data: parseLocalStore(JSON.parse(result.content)) }; }
+    try {
+      const parsed = JSON.parse(result.content) as Record<string, unknown>;
+      const data = parseLocalStore(JSON.parse(result.content));
+      // 旧版本把平台商机写进 personal/store.json；读到就原位重写掉这个键（一次性迁移）。
+      if (Object.prototype.hasOwnProperty.call(parsed, 'cachedTenders')) {
+        await store.mutate('tender-radar', STORE_PATH, principal, (current) => {
+          const rec = current ? JSON.parse(current) as Record<string, unknown> : {};
+          delete rec.cachedTenders;
+          return JSON.stringify(rec);
+        }).catch(() => undefined);
+      }
+      return { ok: true, data };
+    }
     catch { return { ok: false, result: failure('LOCAL_STORE_INVALID', 'local private store is invalid') }; }
   };
   const mutate = async <T>(

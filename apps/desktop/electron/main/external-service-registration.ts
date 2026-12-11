@@ -375,10 +375,6 @@ export function tenderRadarTargetCatalog(rt: Runtime): NonNullable<ExternalServi
     try {
       const store = parseLocalStore(JSON.parse(result.content ?? ''));
       const ids = [
-        ...(store.cachedTenders ?? []).map((tender) => {
-          const value = tender && typeof tender === 'object' && !Array.isArray(tender) ? tender as Record<string, unknown> : null;
-          return typeof value?.id === 'string' ? value.id : '';
-        }),
         ...store.shared.map((record) => {
           const value = record && typeof record === 'object' ? record as Record<string, unknown> : null;
           return typeof value?.tenderId === 'string' ? value.tenderId : '';

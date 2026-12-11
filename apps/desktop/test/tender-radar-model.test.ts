@@ -109,7 +109,7 @@ describe('Tender Radar privacy and scope', () => {
     const data = await store.load();
     expect(data.manual).toEqual([]);
     expect(data.overlays).toEqual({ T2: [] });
-    expect(data.cachedTenders).toEqual([]);
+    expect('cachedTenders' in data).toBe(false);
   });
   it('excludes personal notes from local exports', () => {
     const notes: PersonalNote[] = [{ id: 'n', tenderId: 'M1', text: '私人批注不能导出', createdAt: '', basedOn: 0 }];
