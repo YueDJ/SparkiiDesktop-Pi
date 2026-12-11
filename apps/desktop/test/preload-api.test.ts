@@ -22,6 +22,7 @@ describe('sparkii api shape', () => {
       'connectorGetConfig', 'connectorSaveConfig', 'connectorDeleteCredential', 'connectorRequest', 'connectorCancel', 'connectorSubscribe', 'connectorUnsubscribe', 'connectorValidateTarget', 'connectorLocalAction', 'openAgentWithContext',
       'getRuntimePool', 'getDocumentParse', 'stopDocumentParse', 'releaseDocumentParse', 'cancelDocumentParseLoad', 'saveDocumentParseSettings', 'listDocumentParseModules', 'retryDocumentParse', 'importDocumentParseModule', 'downloadDocumentParseModule', 'cancelQueuedSession', 'releaseSessionSlot',
       'getPathForFile',
+      'platformStatus', 'platformLogin', 'platformLogout', 'platformRetry', 'platformDismiss', 'platformProbe', 'platformRefreshKnowledge',
       'windowMinimize', 'windowToggleMaximize', 'windowClose', 'windowIsMaximized',
       'getAppVersion', 'getUpdateState', 'checkForUpdate', 'downloadUpdate', 'cancelDownload', 'installUpdate', 'clearDownloaded', 'deferUpdate', 'skipUpdate', 'getUpdateSettings', 'saveUpdateSettings', 'resetInstallId',
     ];

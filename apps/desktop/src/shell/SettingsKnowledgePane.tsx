@@ -405,6 +405,8 @@ export function SettingsKnowledgePane({ api, onDirtyChange, onOpenPlatformLogin 
         </p>
       )}
 
+      {!platformManaged && (
+        <>
       <SettingsSection
         testId="knowledge-rag-group"
         title="SparkiiRAG"
@@ -563,14 +565,18 @@ export function SettingsKnowledgePane({ api, onDirtyChange, onOpenPlatformLogin 
           </>
         )}
       </SettingsSection>
+        </>
+      )}
 
-      <SettingsSaveBar
-        dirty={ragDirty || ontoDirty}
-        saving={saving}
-        status={savedMessage}
-        error={saveError}
-        onSave={() => void save()}
-      />
+      {!platformManaged && (
+        <SettingsSaveBar
+          dirty={ragDirty || ontoDirty}
+          saving={saving}
+          status={savedMessage}
+          error={saveError}
+          onSave={() => void save()}
+        />
+      )}
     </>
   );
 }

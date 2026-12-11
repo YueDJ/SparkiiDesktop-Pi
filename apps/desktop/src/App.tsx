@@ -230,20 +230,35 @@ function AppShell() {
   const [platformStatus, setPlatformStatus] = useState<PlatformStatusView | null>(null);
   const [platformGateOpen, setPlatformGateOpen] = useState(false);
   const [platformGateDismissed, setPlatformGateDismissed] = useState(false);
+  const [platformChecked, setPlatformChecked] = useState(false);
   const [appVersion, setAppVersion] = useState('');
   useEffect(() => {
     let cancelled = false;
-    void api.platformStatus().then((status) => { if (!cancelled) setPlatformStatus(status); }).catch(() => undefined);
-    void api.getAppVersion().then((version) => { if (!cancelled) setAppVersion(version); }).catch(() => undefined);
-    const off = api.on('platform-status', (payload) => {
-      if (!cancelled) setPlatformStatus(payload as PlatformStatusView);
-    });
+    // 单测 / 旧 preload 没有平台通道时按「未登录但不出门」渲染，不上登录门。
+    const status = (api as { platformStatus?: () => Promise<PlatformStatusView> }).platformStatus;
+    if (typeof status !== 'function') {
+      setPlatformChecked(true);
+    } else {
+      void status().then((value) => { if (!cancelled) setPlatformStatus(value); })
+        .catch(() => undefined)
+        .finally(() => { if (!cancelled) setPlatformChecked(true); });
+    }
+    const version = (api as { getAppVersion?: () => Promise<string> }).getAppVersion;
+    if (typeof version === 'function') {
+      void version().then((value) => { if (!cancelled) setAppVersion(value); }).catch(() => undefined);
+    }
+    const off = typeof api.on === 'function'
+      ? api.on('platform-status', (payload) => {
+        if (!cancelled) setPlatformStatus(payload as PlatformStatusView);
+      })
+      : undefined;
     return () => { cancelled = true; off?.(); };
   }, [api]);
   const dismissPlatformGate = useCallback(() => {
     setPlatformGateDismissed(true);
     setPlatformGateOpen(false);
-    void api.platformDismiss().catch(() => undefined);
+    const dismiss = (api as { platformDismiss?: () => Promise<unknown> }).platformDismiss;
+    if (typeof dismiss === 'function') void dismiss.call(api).catch(() => undefined);
   }, [api]);
   const openPlatformLogin = useCallback(() => {
     setPlatformGateDismissed(false);
@@ -923,14 +938,14 @@ function AppShell() {
     || Boolean(platformStatus?.firstRun && platformStatus.state === 'loggedOut')
   );
 
-  if (platformStatus === null) {
+  if (!platformChecked) {
     return <div className="platform-gate" aria-busy="true" />;
   }
 
   if (gateVisible) {
     return (
       <LoginGate
-        status={platformStatus}
+        status={platformStatus as PlatformStatusView}
         appVersion={appVersion}
         onSubmit={async (input) => {
           const result = await api.platformLogin(input);

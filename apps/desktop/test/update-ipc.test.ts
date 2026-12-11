@@ -87,6 +87,14 @@ function fakeRuntime(dataDir: string) {
     knowledgeToken: async () => null,
     setKnowledgeToken: async () => {},
     agentOf: () => ({}),
+    platform: {
+      subscribe: () => () => {},
+      status: () => ({ state: 'loggedOut', baseUrl: '', source: 'local', features: { tenderRadar: false }, datasets: [], firstRun: false, remembered: true }),
+      diagnostics: () => ({}),
+      platformSessionExists: () => false,
+      knowledgeConnection: () => null,
+      handleAuthFailure: async () => {},
+    },
   } as any;
 }
 

@@ -110,6 +110,14 @@ async function makeRuntime(opts: { dataDir: string; keyFor?: (id: string) => Pro
     setKey: vi.fn(async () => {}),
     knowledgeToken: opts.knowledgeToken ?? (async () => null),
     setKnowledgeToken: vi.fn(async () => {}),
+    platform: {
+      subscribe: () => () => {},
+      status: () => ({ state: 'loggedOut', baseUrl: '', source: 'local', features: { tenderRadar: false }, datasets: [], firstRun: false, remembered: true }),
+      diagnostics: () => ({}),
+      platformSessionExists: () => false,
+      knowledgeConnection: () => null,
+      handleAuthFailure: async () => {},
+    },
   };
   registerIpc(
     rt as never,

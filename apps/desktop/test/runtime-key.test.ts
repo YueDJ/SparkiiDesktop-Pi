@@ -21,17 +21,17 @@ afterEach(() => {
 });
 
 describe('runtime key store', () => {
-  it('reads apiKey:<providerId> on first use and serves the rest from cache', async () => {
+  it('reads apiKey.<providerId> on first use and serves the rest from cache', async () => {
     dir = mkdtempSync(join(tmpdir(), 'runtime-key-'));
     const keyring = new Keyring(join(dir, 'keyring'), fakeSafeStorage());
-    await keyring.set('apiKey:deepseek', 'sk-first');
+    await keyring.set('apiKey.deepseek', 'sk-first');
     const spy = vi.spyOn(keyring, 'get');
 
     const store = createKeyStore(keyring);
     expect(await store.keyFor('deepseek')).toBe('sk-first');
     expect(await store.keyFor('deepseek')).toBe('sk-first');
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy).toHaveBeenCalledWith('apiKey:deepseek');
+    expect(spy).toHaveBeenCalledWith('apiKey.deepseek');
   });
 
   it('setKey writes the keyring and makes keyFor return the new key without re-reading', async () => {
