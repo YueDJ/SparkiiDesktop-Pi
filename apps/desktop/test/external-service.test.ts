@@ -139,14 +139,14 @@ describe('P-TR3 configuration and credential privacy', () => {
     expect(hub.getConfig('radar')).toMatchObject({ mode: 'live', baseUrl: 'https://radar.example', configured: false });
   });
 
-  it.each(['https://radar.example', 'http://localhost:8080', 'http://127.0.0.1', 'http://10.2.3.4', 'http://192.168.1.2', 'http://172.16.0.1', 'http://[::1]:8080'])('accepts controlled origin %s', async (baseUrl) => {
+  it.each(['https://radar.example', 'http://radar.example', 'http://172.32.0.1', 'http://localhost:8080', 'http://127.0.0.1', 'http://10.2.3.4', 'http://192.168.1.2', 'http://172.16.0.1', 'http://[::1]:8080'])('accepts an http(s) origin %s', async (baseUrl) => {
     const { hub } = fixture();
     expect(await hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl, token: TOKEN })).toMatchObject({ ok: true });
   });
 
-  it.each(['http://radar.example', 'http://172.32.0.1', 'https://user:pass@radar.example', 'https://radar.example/path', 'https://radar.example?x=1', 'https://radar.example#x', 'file:///tmp/x', '//radar.example'])('rejects unsafe base URL %s', async (baseUrl) => {
+  it.each(['https://user:pass@radar.example', 'http://user:pass@radar.example', 'https://radar.example/path', 'http://radar.example/v1', 'https://radar.example?x=1', 'https://radar.example#x', 'file:///tmp/x', '//radar.example', 'ftp://radar.example'])('rejects unsafe base URL %s', async (baseUrl) => {
     const { hub, fetchImpl } = fixture();
-    expect(await hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl, token: TOKEN })).toMatchObject({ ok: false });
+    expect(await hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl, token: TOKEN })).toMatchObject({ ok: false, error: { code: 'INVALID_BASE_URL' } });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
@@ -225,6 +225,13 @@ describe('user token exchange and verified roles', () => {
     vi.mocked(fetchImpl).mockResolvedValue(json({ accessToken: 'user-token' }));
     expect(await missingExpiry.hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl: 'https://radar.example', token: TOKEN }))
       .toMatchObject({ ok: false, error: { code: 'USER_TOKEN_EXCHANGE_FAILED' } });
+  });
+
+  it('reports an unreachable service as CONNECTOR_IO instead of a generic denial', async () => {
+    const fetchImpl = vi.fn(async () => { throw new TypeError('fetch failed'); }) as unknown as typeof fetch;
+    const { hub } = fixture(fetchImpl, userDefinition(), 'alice');
+    expect(await hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl: 'http://radar.example', token: TOKEN }))
+      .toMatchObject({ ok: false, error: { code: 'CONNECTOR_IO' } });
   });
 });
 

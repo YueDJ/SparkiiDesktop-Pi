@@ -90,6 +90,16 @@ describe('Settings external services pane', () => {
     expect((screen.getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('explains the specific cause instead of the generic denial message', async () => {
+    const connectorSaveConfig = vi.fn().mockResolvedValue({ ok: false, error: { code: 'ROLE_DENIED', message: 'external service configuration denied' } });
+    const api = makeApi({ connectorSaveConfig });
+    await openPane(api);
+    fireEvent.change(screen.getByTestId('radar-base-url-input'), { target: { value: 'http://10.0.0.8:8080' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(await screen.findByText(/没有 admin 角色/)).toBeTruthy();
+    expect(screen.queryByText('external service configuration denied')).toBeNull();
+  });
+
   it('rejects an out-of-range timeout before calling connectorSaveConfig', async () => {
     const connectorSaveConfig = vi.fn().mockResolvedValue(LIVE_CONFIG);
     const api = makeApi({ connectorSaveConfig });

@@ -130,14 +130,15 @@ function retryAfterMs(value: string | undefined): number | undefined {
   const date = Date.parse(value);
   return Number.isFinite(date) ? Math.max(0, Math.min(date - Date.now(), 30_000)) : undefined;
 }
+function invalidBaseUrl(message: string): Error {
+  return Object.assign(new Error(message), { code: 'INVALID_BASE_URL' });
+}
 function validateBaseUrl(raw: unknown): URL {
-  if (typeof raw !== 'string' || !raw || raw.length > 2048) throw new Error('baseUrl is required');
-  const url = new URL(raw);
+  if (typeof raw !== 'string' || !raw || raw.length > 2048) throw invalidBaseUrl('baseUrl is required');
+  let url: URL;
+  try { url = new URL(raw); } catch { throw invalidBaseUrl('baseUrl must be an http(s) origin'); }
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash
-    || url.pathname !== '/' || !url.hostname) throw new Error('baseUrl must be an HTTPS origin');
-  const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]'
-    || /^10\./.test(url.hostname) || /^192\.168\./.test(url.hostname) || /^172\.(1[6-9]|2\d|3[01])\./.test(url.hostname);
-  if (url.protocol !== 'https:' && !local) throw new Error('cleartext HTTP is allowed only for loopback/private development origins');
+    || url.pathname !== '/' || !url.hostname) throw invalidBaseUrl('baseUrl must be an http(s) origin');
   return url;
 }
 function validatePath(raw: unknown): string {
@@ -455,10 +456,12 @@ export class ExternalServiceHub {
       const service = this.service(serviceId);
       if (!raw || !['mock', 'live'].includes(raw.mode)) throw new Error('invalid connector mode');
       if (raw.timeoutMs !== undefined && (!Number.isInteger(raw.timeoutMs) || raw.timeoutMs < 1000 || raw.timeoutMs > 120_000)) throw new Error('invalid connector timeout');
-      if (raw.token !== undefined && (typeof raw.token !== 'string' || !raw.token || raw.token.length > 64 * 1024 || /[\r\n\0]/.test(raw.token))) throw new Error('invalid credential');
+      if (raw.token !== undefined && (typeof raw.token !== 'string' || !raw.token || raw.token.length > 64 * 1024 || /[\r\n\0]/.test(raw.token))) {
+        throw Object.assign(new Error('invalid credential'), { code: 'INVALID_CREDENTIAL' });
+      }
       const previous = this.readConfig(service, true);
       const baseUrl = raw.baseUrl === undefined ? previous.baseUrl : validateBaseUrl(raw.baseUrl).origin;
-      if (raw.mode === 'live' && !baseUrl) throw new Error('live mode requires baseUrl');
+      if (raw.mode === 'live' && !baseUrl) throw invalidBaseUrl('live mode requires baseUrl');
       const origin = baseUrl ? validateBaseUrl(baseUrl).origin : '';
       let tokenEncrypted = previous.tokenEncrypted;
       let tokenOrigin = previous.tokenOrigin;
@@ -471,7 +474,9 @@ export class ExternalServiceHub {
         tokenEncrypted = undefined;
         tokenOrigin = undefined;
       }
-      if (raw.mode === 'live' && service.credentialRequired && !tokenEncrypted) throw new Error('live mode requires a credential');
+      if (raw.mode === 'live' && service.credentialRequired && !tokenEncrypted) {
+        throw Object.assign(new Error('live mode requires a credential'), { code: 'MISSING_CREDENTIAL' });
+      }
       const candidate: StoredConfig = { mode: raw.mode, ...(baseUrl ? { baseUrl } : {}), ...(raw.timeoutMs !== undefined ? { timeoutMs: raw.timeoutMs } : {}), ...(tokenEncrypted ? { tokenEncrypted } : {}), ...(tokenOrigin ? { tokenOrigin } : {}) };
       const authenticated = await this.assertConfigRole(service, candidate, raw.token);
       await this.audit(owner, 'config.save', serviceId, 'allowed');
@@ -479,8 +484,9 @@ export class ExternalServiceHub {
       await this.audit(owner, 'config.saved', serviceId, 'allowed', { mode: raw.mode });
       return this.getConfig(serviceId);
     } catch (e) {
-      await this.audit(owner, 'config.denied', String(serviceId), 'denied').catch(() => undefined);
-      return { ok: false, error: { code: (e as Error & { code?: string }).code ?? 'INVALID_CONFIG', message: 'external service configuration denied' } };
+      const code = (e as Error & { code?: string }).code ?? 'INVALID_CONFIG';
+      await this.audit(owner, 'config.denied', String(serviceId), 'denied', { code }).catch(() => undefined);
+      return { ok: false, error: { code, message: 'external service configuration denied' } };
     }
   }
 
@@ -532,13 +538,18 @@ export class ExternalServiceHub {
     const body = request.json !== undefined
       ? JSON.stringify(request.json)
       : multipart?.body ?? (request.bytes ? Uint8Array.from(request.bytes).buffer : undefined);
-    const response = await this.fetchImpl(this.url(config, request), {
-      method: request.method,
-      headers,
-      body,
-      redirect: 'error',
-      signal,
-    });
+    let response: Response;
+    try {
+      response = await this.fetchImpl(this.url(config, request), {
+        method: request.method,
+        headers,
+        body,
+        redirect: 'error',
+        signal,
+      });
+    } catch (e) {
+      throw isCancelled(e) ? abortError() : new ConnectorServiceError('CONNECTOR_IO', 'external service is unreachable');
+    }
     if (response.redirected || (response.status >= 300 && response.status < 400)) {
       throw new ConnectorServiceError('REDIRECT_DENIED', 'external service redirects are not allowed');
     }
