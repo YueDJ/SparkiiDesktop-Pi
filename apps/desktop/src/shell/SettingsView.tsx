@@ -158,6 +158,8 @@ export interface SettingsViewProps {
    */
   themeChoice?: ThemeChoice;
   onThemeChange?(choice: ThemeChoice): void;
+  /** 登录门的入口：由宿主 App 控制（设置里的「登录 / 重新登录」）。 */
+  onOpenPlatformLogin?(): void;
 }
 
 /** 一次「打开设置并落到某页」的请求：`nonce` 自增，重复请求同一个 pane 也再生效。 */
@@ -714,6 +716,7 @@ export function SettingsView(props: SettingsViewProps) {
       {pane === 'knowledge' && (
         <SettingsKnowledgePane
           api={api}
+          onOpenPlatformLogin={props.onOpenPlatformLogin}
           onDirtyChange={(dirty) => setChildDirty((prev) => (prev.knowledge === dirty ? prev : { ...prev, knowledge: dirty }))}
         />
       )}

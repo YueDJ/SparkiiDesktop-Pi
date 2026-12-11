@@ -11,6 +11,8 @@ import { HighRiskApprovalDialog } from './trust/HighRiskApprovalDialog.js';
 import { ApprovalInboxProvider, useApprovalInbox } from './trust/ApprovalInbox.js';
 import { PermissionModeProvider } from './trust/PermissionModeSelect.js';
 import { HomeView } from './platform/HomeView.js';
+import { LoginGate } from './platform/LoginGate.js';
+import type { PlatformStatusView } from '../electron/preload/api-types.js';
 import { useAgentSurface } from './platform/surface-registry.js';
 import { SurfaceBoundary } from './shell/error-boundary.js';
 import { currentThemeName, diag } from './platform/surface-diagnostics.js';
@@ -224,6 +226,29 @@ function AppShell() {
   const api = window.sparkii;
   const { reportError } = useErrors();
   const [userName, setUserName] = useState('');
+  // 平台登录门：本机状态先读、网络探测在 Main 后台跑（启动路径不 await 网络）。
+  const [platformStatus, setPlatformStatus] = useState<PlatformStatusView | null>(null);
+  const [platformGateOpen, setPlatformGateOpen] = useState(false);
+  const [platformGateDismissed, setPlatformGateDismissed] = useState(false);
+  const [appVersion, setAppVersion] = useState('');
+  useEffect(() => {
+    let cancelled = false;
+    void api.platformStatus().then((status) => { if (!cancelled) setPlatformStatus(status); }).catch(() => undefined);
+    void api.getAppVersion().then((version) => { if (!cancelled) setAppVersion(version); }).catch(() => undefined);
+    const off = api.on('platform-status', (payload) => {
+      if (!cancelled) setPlatformStatus(payload as PlatformStatusView);
+    });
+    return () => { cancelled = true; off?.(); };
+  }, [api]);
+  const dismissPlatformGate = useCallback(() => {
+    setPlatformGateDismissed(true);
+    setPlatformGateOpen(false);
+    void api.platformDismiss().catch(() => undefined);
+  }, [api]);
+  const openPlatformLogin = useCallback(() => {
+    setPlatformGateDismissed(false);
+    setPlatformGateOpen(true);
+  }, []);
   // 主题的唯一状态：抽屉三档控件与设置页外观 pane 都读它、写它，存储仍是 localStorage['sparkii-theme']。
   const [themeChoice, setThemeChoice] = useState<ThemeChoice>(() => readSavedTheme());
   const changeTheme = useCallback((choice: ThemeChoice) => {
@@ -861,6 +886,7 @@ function AppShell() {
         auditRevision={auditRevision}
         themeChoice={themeChoice}
         onThemeChange={changeTheme}
+        onOpenPlatformLogin={openPlatformLogin}
       />
     ),
   };
@@ -888,6 +914,40 @@ function AppShell() {
     );
   });
   const surfaceNode = current.type === 'page' ? (surfaces[current.page] ?? null) : null;
+
+  // 登录门只在这三种情形出现：首启无票、用户主动点登录、平台侧整页阻断（115 / 不支持登录）。
+  // 后续启动无票不出门（D9）；112/401 只在就地降级，不弹整页。
+  const gateVisible = Boolean(platformStatus) && !platformGateDismissed && (
+    Boolean(platformStatus?.blocked)
+    || platformGateOpen
+    || Boolean(platformStatus?.firstRun && platformStatus.state === 'loggedOut')
+  );
+
+  if (platformStatus === null) {
+    return <div className="platform-gate" aria-busy="true" />;
+  }
+
+  if (gateVisible) {
+    return (
+      <LoginGate
+        status={platformStatus}
+        appVersion={appVersion}
+        onSubmit={async (input) => {
+          const result = await api.platformLogin(input);
+          if (result.ok) {
+            setPlatformGateOpen(false);
+            setPlatformGateDismissed(true);
+          }
+          return result;
+        }}
+        onDismiss={dismissPlatformGate}
+        onOpenUpdate={() => {
+          dismissPlatformGate();
+          openSettings('update');
+        }}
+      />
+    );
+  }
 
   return (
     <>

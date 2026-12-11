@@ -16,7 +16,9 @@ import type {
   KnowledgeProbeResult,
   KnowledgeSettingsPartial,
   OntologyGraphProbeResult,
+  PlatformStatusView,
 } from '../../electron/preload/api-types.js';
+import { PlatformSection } from './PlatformSection.js';
 
 /** “知识库”两块分组（SparkiiRAG + SparkiiOnto）共用的 IPC 面。 */
 export type KnowledgePaneApi = {
@@ -35,6 +37,10 @@ export type KnowledgePaneApi = {
   listKnowledgeDatasets?(backend: KnowledgeBackendId, override?: KnowledgeProbeOverride): Promise<KnowledgeProbeResult>;
   listAgents?(): Promise<AgentSummary[]>;
   probeOntologyGraph?(): Promise<OntologyGraphProbeResult>;
+  platformStatus?(): Promise<PlatformStatusView>;
+  platformRefreshKnowledge?(): Promise<{ ok: boolean; error?: string }>;
+  platformLogout?(): Promise<{ ok: boolean }>;
+  on?(channel: string, cb: (payload: unknown) => void): () => void;
 };
 
 /** 兼容旧导出名（RAG 单组时期），调用点无需改名。 */
@@ -182,11 +188,23 @@ function readOnto(raw: unknown): OntoState {
   };
 }
 
-export function SettingsKnowledgePane({ api, onDirtyChange }: {
+export function SettingsKnowledgePane({ api, onDirtyChange, onOpenPlatformLogin }: {
   api?: KnowledgePaneApi;
   onDirtyChange?(dirty: boolean): void;
+  onOpenPlatformLogin?(): void;
 }) {
   const { reportError } = useErrors();
+  // 平台接入开启时，旧手填连接不再作为任何连接凭据（设计 v1.2 §6.5），界面也不给输入框。
+  const [platformManaged, setPlatformManaged] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    const apply = (status: PlatformStatusView) => {
+      if (!cancelled) setPlatformManaged(status.state === 'live' || status.state === 'degraded' || status.state === 'probing');
+    };
+    void api?.platformStatus?.().then(apply).catch(() => undefined);
+    const off = api?.on?.('platform-status', (payload) => apply(payload as PlatformStatusView));
+    return () => { cancelled = true; off?.(); };
+  }, [api]);
   const [rag, setRag] = useState<RagState>(DEFAULT_RAG);
   const [apiKey, setApiKey] = useState('');
   const [info, setInfo] = useState('');
@@ -378,6 +396,14 @@ export function SettingsKnowledgePane({ api, onDirtyChange }: {
   return (
     <>
       <SettingsPageHeader title="知识库" />
+
+      <PlatformSection api={api} onOpenLogin={onOpenPlatformLogin} />
+
+      {platformManaged && (
+        <p className="ui-muted settings-hint" data-testid="legacy-connection-superseded">
+          已启用平台下发：下面的旧连接设置不再参与连接，凭据仅在迁移诊断期保留。
+        </p>
+      )}
 
       <SettingsSection
         testId="knowledge-rag-group"
