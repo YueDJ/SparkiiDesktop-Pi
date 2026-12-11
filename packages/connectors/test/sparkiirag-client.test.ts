@@ -57,6 +57,17 @@ describe('SparkiiRagClient', () => {
     expect(seen.every((headers) => Boolean(headers['x-request-id']))).toBe(true);
   });
 
+  it('keeps the platform envelope reason for access-disabled mapping', async () => {
+    const fetchImpl = vi.fn(async () => json({ code: 403, data: { reason: 'client_access_disabled' }, message: 'denied' }, 403));
+    const client = new SparkiiRagClient({ baseUrl: 'http://x', apiKey: 'sk', fetch: fetchImpl as typeof fetch });
+    await expect(client.listDatasets()).rejects.toMatchObject({
+      code: 'CONNECTOR_DENIED',
+      status: 403,
+      remoteCode: 403,
+      remoteReason: 'client_access_disabled',
+    });
+  });
+
   it('clamps retrieve page_size between 1 and 20', async () => {
     const bodies: number[] = [];
     const fetchImpl = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {

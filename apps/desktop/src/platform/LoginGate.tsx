@@ -16,7 +16,7 @@ export interface LoginGateProps {
 const ERROR_COPY: Record<PlatformLoginErrorCode, string> = {
   BAD_CREDENTIALS: '账号或密码不正确',
   ACCOUNT_DISABLED: '账号已被停用',
-  CLIENT_ACCESS_DISABLED: '未开通客户端接入',
+  CLIENT_ACCESS_DISABLED: '该部署未开放客户端接入',
   FORBIDDEN: '没有登录权限',
   SESSION_EXPIRED: '登录已失效，请重新登录',
   SESSION_REVOKED: '登录已失效，请重新登录',
@@ -89,6 +89,24 @@ export function LoginGate({ status, appVersion, onSubmit, onDismiss, onOpenUpdat
           <p className="platform-gate-lead">当前平台版本不支持账号登录，请联系管理员升级平台。</p>
           <p className="platform-gate-blocked-note">
             只影响平台登录 · <button type="button" className="platform-gate-link" onClick={onDismiss}>先不登录，只用本地 Agent</button>
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // 部署关闭了客户端接入：登录端点同样被挡，重新登录永远不会成功，所以只给本地能力。
+  if (status.blocked === 'access') {
+    return (
+      <div className="platform-gate" data-testid="platform-gate-access-disabled">
+        <div className="platform-gate-panel platform-gate-panel--blocked">
+          <span className="platform-gate-logo" aria-hidden="true">S</span>
+          <h1 className="platform-gate-title">暂时无法登录</h1>
+          <p className="platform-gate-lead">
+            该部署未开放客户端接入。云端内容与招标雷达暂不可用，本地 Agent 与已有项目照常。
+          </p>
+          <p className="platform-gate-blocked-note">
+            只影响平台能力 · <button type="button" className="platform-gate-link" onClick={onDismiss}>先不登录，只用本地 Agent</button>
           </p>
         </div>
       </div>

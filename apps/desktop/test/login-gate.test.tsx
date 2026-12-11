@@ -71,7 +71,7 @@ describe('login gate', () => {
   it('describes both 403 reasons differently and the network failure', async () => {
     for (const [code, copy] of [
       ['ACCOUNT_DISABLED', '账号已被停用'],
-      ['CLIENT_ACCESS_DISABLED', '未开通客户端接入'],
+      ['CLIENT_ACCESS_DISABLED', '该部署未开放客户端接入'],
       ['SESSION_EXPIRED', '登录已失效，请重新登录'],
       ['NETWORK', '无法连接平台'],
     ] as const) {
@@ -103,6 +103,17 @@ describe('login gate', () => {
     renderGate({ ...FIRST_RUN, blocked: 'unsupported' });
     expect(screen.getByText(/当前平台版本不支持账号登录/)).toBeTruthy();
     expect(screen.queryByLabelText('密码')).toBeNull();
+  });
+
+  it('shows access disabled as a block with local-only, never a re-login action', () => {
+    const { onDismiss } = renderGate({ ...FIRST_RUN, blocked: 'access' });
+    expect(screen.getByTestId('platform-gate-access-disabled')).toBeTruthy();
+    expect(screen.getByText(/该部署未开放客户端接入/)).toBeTruthy();
+    expect(screen.queryByLabelText('密码')).toBeNull();
+    expect(screen.queryByRole('button', { name: '重新登录' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '登录' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '先不登录，只用本地 Agent' }));
+    expect(onDismiss).toHaveBeenCalled();
   });
 
   it('tells a revoked device to log in again, not to contact an administrator', () => {

@@ -217,6 +217,28 @@ describe('platform ticket and verified roles (no 12h exchange)', () => {
     expect(spoof).toMatchObject({ ok: false });
   });
 
+  it('maps radar ACCESS_DISABLED to the access-disabled copy without touching the session', async () => {
+    const onPlatformAccessDisabled = vi.fn();
+    const fetchImpl = vi.fn(async () => json({ error: { code: 'ACCESS_DISABLED', message: 'client access disabled' } }, { status: 403 })) as unknown as typeof fetch;
+    const base = mkdtempSync(join(tmpdir(), 'sparkii-access-disabled-'));
+    bases.push(base);
+    const hub = new ExternalServiceHub({
+      dataDir: join(base, 'data'),
+      audit: { append: vi.fn(async (event: unknown) => event) } as unknown as AuditStore,
+      safeStorage: fakeStorage(),
+      fetchImpl,
+      platformTicket: () => 'spk_platform',
+      platformBaseUrl: () => 'https://radar.example',
+      onPlatformAccessDisabled,
+    });
+    hub.register(definition());
+    const result = await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders' });
+    expect(result).toMatchObject({ ok: false, error: { code: 'PLATFORM_ACCESS_DISABLED', message: '该部署未开放客户端接入' } });
+    expect(onPlatformAccessDisabled).toHaveBeenCalledTimes(1);
+    // 只重放一次的平台票逻辑不会把 403 当成 401 去重试。
+    expect(vi.mocked(fetchImpl)).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects a non-admin role at save time and never calls an exchange endpoint', async () => {
     const fetchImpl = vi.fn(async (input: string | URL | Request) => {
       const url = new URL(String(input));

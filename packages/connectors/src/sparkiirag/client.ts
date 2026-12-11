@@ -120,11 +120,15 @@ export class SparkiiRagClient {
   }
 
   private assertOk(payload: unknown, status?: number): void {
-    const record = payload !== null && typeof payload === 'object' ? payload as { code?: unknown; message?: unknown } : {};
+    const record = payload !== null && typeof payload === 'object' ? payload as { code?: unknown; message?: unknown; data?: unknown } : {};
     if (record.code != null && Number(record.code) !== 0) {
+      // 平台信封的枚举位是 data.reason；雷达信封的 error.code 与本解析器无关。
+      const data = record.data !== null && typeof record.data === 'object' ? record.data as { reason?: unknown } : null;
+      const remoteReason = typeof data?.reason === 'string' ? data.reason : undefined;
       throw new ConnectorError('CONNECTOR_DENIED', String(record.message ?? 'SparkiiRAG request failed'), {
         ...(status !== undefined ? { status } : {}),
         remoteCode: Number(record.code),
+        ...(remoteReason ? { remoteReason } : {}),
       });
     }
   }

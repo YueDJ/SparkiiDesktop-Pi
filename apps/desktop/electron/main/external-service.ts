@@ -99,6 +99,8 @@ export interface ExternalServiceOptions {
   clientVersion?: string;
   /** 平台模式下的同源地址（来自 bootstrap.server.base_url）：雷达地址随平台下发。 */
   platformBaseUrl?(): string | null;
+  /** 雷达信封 error.code=ACCESS_DISABLED：部署关闭客户端接入，不是会话失效。 */
+  onPlatformAccessDisabled?(): void;
 }
 interface StoredConfig {
   mode: ConnectorMode | 'disabled'; baseUrl?: string; timeoutMs?: number;
@@ -308,6 +310,17 @@ export class ExternalServiceHub {
       renameSync(temp, file);
       if (!lstatSync(file, { bigint: true }).isFile()) throw new Error('unsafe service config');
     } finally { rmSync(temp, { force: true }); }
+  }
+
+  /** 雷达信封的唯一枚举位是 error.code；平台信封的 data.reason 不在这条路径上解析。 */
+  private radarErrorCode(result: HttpResult): string | undefined {
+    const data = result.data !== null && typeof result.data === 'object' && !Array.isArray(result.data)
+      ? result.data as { error?: unknown }
+      : null;
+    const error = data?.error;
+    if (!error || typeof error !== 'object' || Array.isArray(error)) return undefined;
+    const code = (error as { code?: unknown }).code;
+    return typeof code === 'string' ? code : undefined;
   }
 
   private token(config: StoredConfig): string | undefined {
@@ -590,6 +603,11 @@ export class ExternalServiceHub {
           if (controller.signal.aborted) throw abortError();
           try {
             result = await this.once(service, config, request, controller, token);
+            // 雷达信封：error.code=ACCESS_DISABLED（整个 /v1/* 共用），与平台信封的 data.reason 互不映射。
+            if (usingPlatform && this.radarErrorCode(result) === 'ACCESS_DISABLED') {
+              this.options.onPlatformAccessDisabled?.();
+              return requestError('PLATFORM_ACCESS_DISABLED', '该部署未开放客户端接入', { status: result.status, requestId });
+            }
             if (result.status === 401 && usingPlatform) {
               if (!refreshed) {
                 // 契约 §3.2：至多一次重放，不带任何换票动作，仍 401 就地降级。
@@ -655,14 +673,24 @@ export class ExternalServiceHub {
       if (config.mode === 'live' && !authenticated.platform && !this.getConfig(serviceId).configured) throw new ConnectorServiceError('NOT_CONFIGURED', 'live service is not configured; mock fallback is disabled');
       if (!service.mockSubscribe && config.mode === 'mock') throw new Error('service has no mock SSE transport');
       const token = authenticated.token;
+      const usingPlatform = authenticated.platform === true;
       const controller = new AbortController();
       subscriptionId = randomUUID();
       this.subscriptions.set(subscriptionId, { service: serviceId, subscriptionId, owner, controller });
       this.subscriptionOwners.set(owner, subscriptionId);
       await this.audit(owner, 'subscribe', serviceId, 'allowed', { subscriptionId });
-      void this.runSubscription(service, config, request, token, controller, emit, subscriptionId).catch(async (e) => {
+      void this.runSubscription(service, config, request, token, controller, emit, subscriptionId, usingPlatform).catch(async (e) => {
         await this.audit(owner, 'subscribe.failed', serviceId, 'failed', { subscriptionId }).catch(() => undefined);
-        if (!controller.signal.aborted) emit({ type: 'error', error: { code: e instanceof ConnectorServiceError ? e.code : 'SSE_IO', message: 'SSE stream failed' } }, subscriptionId);
+        if (!controller.signal.aborted) {
+          const accessDisabled = usingPlatform && e instanceof ConnectorServiceError && e.code === 'ACCESS_DISABLED';
+          emit({
+            type: 'error',
+            error: {
+              code: accessDisabled ? 'ACCESS_DISABLED' : e instanceof ConnectorServiceError ? e.code : 'SSE_IO',
+              message: accessDisabled ? '该部署未开放客户端接入' : 'SSE stream failed',
+            },
+          }, subscriptionId);
+        }
       }).finally(() => {
         this.subscriptions.delete(subscriptionId);
         if (this.subscriptionOwners.get(owner) === subscriptionId) this.subscriptionOwners.delete(owner);
@@ -680,6 +708,7 @@ export class ExternalServiceHub {
   private async runSubscription(
     service: ExternalServiceDefinition, config: StoredConfig, request: ConnectorRequest,
     token: string | undefined, controller: AbortController, emit: (event: unknown, subscriptionId: string) => void, subscriptionId: string,
+    usingPlatform: boolean,
   ): Promise<void> {
     let lastEventId: string | undefined;
     let reconnectMs = 1000;
@@ -700,6 +729,10 @@ export class ExternalServiceHub {
         reconnectMs = Math.min(reconnectMs * 2, 30_000);
       } catch (e) {
         if (controller.signal.aborted || e instanceof ConnectorServiceError && ['ABORTED', 'REDIRECT_DENIED'].includes(e.code)) return;
+        if (e instanceof ConnectorServiceError && e.code === 'ACCESS_DISABLED') {
+          if (usingPlatform) this.options.onPlatformAccessDisabled?.();
+          throw e;
+        }
         if (attempt === 2) throw e;
         await delay(reconnectMs, controller.signal);
         reconnectMs = Math.min(reconnectMs * 2, 30_000);
@@ -717,7 +750,15 @@ export class ExternalServiceHub {
     try {
       const response = await this.fetchImpl(this.url(config, request), { method: 'GET', headers, redirect: 'error', signal: streamSignal });
       if (response.redirected || (response.status >= 300 && response.status < 400)) throw new ConnectorServiceError('REDIRECT_DENIED', 'SSE redirects are not allowed');
-      if (!response.ok || !response.body) throw new ConnectorServiceError(response.status === 401 ? 'SSE_AUTH' : header(Object.fromEntries(response.headers.entries()), 'retry-after') ? 'SSE_RETRY' : 'SSE_IO', 'SSE connection failed');
+      if (!response.ok || !response.body) {
+        if (response.status === 403) {
+          const payload = await response.json().catch(() => null) as { error?: { code?: unknown } } | null;
+          if (payload?.error?.code === 'ACCESS_DISABLED') {
+            throw new ConnectorServiceError('ACCESS_DISABLED', 'deployment client access is disabled');
+          }
+        }
+        throw new ConnectorServiceError(response.status === 401 ? 'SSE_AUTH' : header(Object.fromEntries(response.headers.entries()), 'retry-after') ? 'SSE_RETRY' : 'SSE_IO', 'SSE connection failed');
+      }
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';

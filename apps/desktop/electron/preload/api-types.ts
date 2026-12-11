@@ -453,8 +453,8 @@ export interface PlatformStatusView {
   datasets: PlatformDatasetView[];
   /** 首启且未做选择：界面据此在启动时出登录门（后续启动不出）。 */
   firstRun: boolean;
-  /** 整页阻断：版本过低，或平台不提供账号登录。 */
-  blocked?: 'version' | 'unsupported';
+  /** 整页阻断：版本过低、平台不提供账号登录，或部署未开放客户端接入。 */
+  blocked?: 'version' | 'unsupported' | 'access';
   requiredVersion?: string;
   /** 机器可读的状态附注（界面只按它选文案，不显示服务端 message）。 */
   notice?: 'access_disabled' | 'account_disabled' | 'auth_not_active' | 'server_error';

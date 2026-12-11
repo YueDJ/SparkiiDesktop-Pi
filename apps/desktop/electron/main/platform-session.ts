@@ -143,12 +143,42 @@ function iso(ms: number): string {
   return new Date(ms).toISOString();
 }
 
+/**
+ * 平台模式下知识库请求的失败归类。两套信封各写各的：
+ *  · 平台信封只认 data.reason=client_access_disabled（不是会话失效，不清票、不提示重登）；
+ *  · 401 / 112 才走会话失效序列；
+ *  · 5xx / 传输失败只报「无法连接平台」。
+ */
+export function platformKnowledgeFailure(
+  error: unknown,
+  platform: {
+    platformSessionExists(): boolean;
+    noteAccessDisabled(): void;
+    handleAuthFailure(reason: 'expired' | 'revoked'): Promise<void> | void;
+  },
+): { code: string; message: string } | null {
+  if (!platform.platformSessionExists()) return null;
+  const rec = (error ?? {}) as { code?: string; status?: number; remoteCode?: number; remoteReason?: string };
+  if (rec.remoteReason === 'client_access_disabled') {
+    platform.noteAccessDisabled();
+    return { code: 'PLATFORM_ACCESS_DISABLED', message: '该部署未开放客户端接入' };
+  }
+  if (rec.status === 401 || rec.remoteCode === 112 || rec.remoteCode === 401) {
+    void platform.handleAuthFailure('expired');
+    return { code: 'PLATFORM_SESSION_EXPIRED', message: '平台登录已失效，请重新登录' };
+  }
+  if ((typeof rec.status === 'number' && rec.status >= 500) || rec.code === 'CONNECTOR_IO') {
+    return { code: 'PLATFORM_UNREACHABLE', message: '无法连接平台，请稍后重试' };
+  }
+  return null;
+}
+
 export class PlatformSession {
   private state: PlatformState = 'loggedOut';
   private stored: StoredSession | null = null;
   private model: BootstrapModel | null = null;
   private firstRun = false;
-  private blocked: 'version' | 'unsupported' | null = null;
+  private blocked: 'version' | 'unsupported' | 'access' | null = null;
   private requiredVersion: string | undefined;
   private notice: PlatformStatusView['notice'];
   private failure: PlatformStatusView['failure'];
@@ -261,6 +291,28 @@ export class PlatformSession {
   }
 
   /**
+   * 403 `client_access_disabled`：部署的客户端接入开关关闭。它不是会话失效——
+   * 票仍然有效，重新登录也永远不会成功（登录端点同样被这个开关挡住）。
+   * 表现：云端内容灰显、只留本地能力；已有票保留，恢复开关后无需重登。
+   */
+  noteAccessDisabled(): void {
+    this.failure = undefined;
+    if (!this.stored?.token) {
+      this.state = 'loggedOut';
+      this.blocked = 'access';
+      this.notice = undefined;
+    } else {
+      this.state = 'degraded';
+      this.notice = 'access_disabled';
+    }
+    this.emit();
+  }
+
+  accessDisabled(): boolean {
+    return this.blocked === 'access' || this.notice === 'access_disabled';
+  }
+
+  /**
    * 平台 HTTP 返回 401 / 112 时的唯一入口。顺序是规格的一部分（§3.5）：
    * ① 先落状态 ② abort 票相关请求 ③ 删票与内存配置 ④ 保留地址 / 邮箱
    * ⑤ revoked 写标记并只许用户点击触发 ⑥ 不 reload、不切路由。
@@ -269,6 +321,8 @@ export class PlatformSession {
     const previousSessionId = this.stored?.sessionId ?? this.model?.session.sessionId;
     // ① 先落状态，避免 UI 读到半清空状态。
     this.state = reason === 'revoked' ? 'revoked' : 'expired';
+    this.blocked = null;
+    this.requiredVersion = undefined;
     this.notice = undefined;
     this.failure = undefined;
     this.emit();
@@ -438,6 +492,10 @@ export class PlatformSession {
     }
     const reason = str(object(envelope?.data)?.reason, 64);
     const mapped = mapLoginFailure(code, reason, object(envelope?.data));
+    if (code === 403 && reason === 'client_access_disabled') {
+      // 登录端点被同一个接入开关挡住：给整页「未开放」，不给可重试的死循环。
+      this.noteAccessDisabled();
+    }
     this.options.onAudit?.({
       action: 'client_login_failed',
       detail: { code: String(code), ...(reason ? { reason } : {}) },
@@ -535,12 +593,15 @@ export class PlatformSession {
     }
     if (code === 403) {
       const reason = str(object(envelope?.data)?.reason, 64);
-      this.notice = reason === 'account_disabled' ? 'account_disabled'
-        : reason === 'client_access_disabled' ? 'access_disabled' : 'access_disabled';
-      await this.handleAuthFailure('expired');
-      this.notice = reason === 'account_disabled' ? 'account_disabled' : 'access_disabled';
-      this.emit();
-      return 'blocked';
+      if (reason === 'account_disabled') {
+        await this.handleAuthFailure('expired');
+        this.notice = 'account_disabled';
+        this.emit();
+        return 'blocked';
+      }
+      // client_access_disabled（或未知 403）：部署闸门，不清票、不提示重新登录。
+      this.noteAccessDisabled();
+      return 'degraded';
     }
     if (code === 321) {
       this.notice = 'auth_not_active';

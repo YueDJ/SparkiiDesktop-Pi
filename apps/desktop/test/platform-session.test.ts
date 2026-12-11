@@ -2,12 +2,13 @@ import { generateKeyPairSync } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   PlatformSession,
   DEVICE_ID_KEY,
   PLATFORM_SESSION_KEY,
   normalizePlatformBaseUrl,
+  platformKnowledgeFailure,
 } from '../electron/main/platform-session.js';
 import { loadSettings, saveSettings, type AppSettings } from '../electron/main/settings.js';
 
@@ -163,6 +164,23 @@ describe('platform session state machine', () => {
     expect(session.diagnostics().lastRequestId).toBe('srv-123');
   });
 
+  it('accepts an empty server.base_url and never treats it as a download origin', async () => {
+    const secrets = new MemorySecrets();
+    const { session } = await setup({
+      secrets,
+      fetchImpl: (url) => url.endsWith('/api/v1/client/bootstrap')
+        ? json({ code: 0, data: { ...BOOTSTRAP.data, server: { ...BOOTSTRAP.data.server, base_url: '' } } })
+        : json({ code: 404 }, 404),
+    });
+    await primeReturning(secrets);
+    await session.init();
+    await session.bootstrap();
+    expect(session.status().state).toBe('live');
+    // 空串是允许的（只用于校验回显）；API 调用回落到用户填写的登录地址，不拼下载链接。
+    expect(session.status().baseUrl).toBe('https://rag.corp.com');
+    expect(session.knowledgeConnection()).toEqual({ baseUrl: 'https://rag.corp.com', credential: 'spk_secret' });
+  });
+
   it('keeps the ticket and enters degraded on a network failure or non-JSON response', async () => {
     const secrets = new MemorySecrets();
     let html = false;
@@ -249,6 +267,55 @@ describe('platform session state machine', () => {
     expect(session.ticket()).toBeNull();
   });
 
+  it('keeps the ticket and shows access disabled, not a re-login prompt', async () => {
+    const secrets = new MemorySecrets();
+    let accessDisabled = true;
+    const { session } = await setup({
+      secrets,
+      fetchImpl: (url) => {
+        if (!url.endsWith('/api/v1/client/bootstrap')) return json({ code: 0 });
+        return accessDisabled
+          ? json({ code: 403, data: { reason: 'client_access_disabled' } })
+          : json(BOOTSTRAP);
+      },
+    });
+    await primeReturning(secrets);
+    await session.init();
+    await session.bootstrap();
+    expect(session.status().state).toBe('degraded');
+    expect(session.status().notice).toBe('access_disabled');
+    expect(session.accessDisabled()).toBe(true);
+    // 票与地址都保留：这是部署闸门，不是会话失效。
+    expect(session.ticket()).toBe('spk_secret');
+    expect(secrets.data.has(PLATFORM_SESSION_KEY)).toBe(true);
+    expect(session.status().baseUrl).toBe('https://rag.corp.com');
+    expect(session.status().state).not.toBe('expired');
+    expect((await loadSettings(dir)).platform?.revoked).toBeUndefined();
+    // 运维重新打开开关后，同一个会话直接恢复，不需要用户重新登录。
+    accessDisabled = false;
+    await session.retry();
+    expect(session.status().state).toBe('live');
+    expect(session.status().notice).toBeUndefined();
+    expect(session.accessDisabled()).toBe(false);
+  });
+
+  it('blocks a login when client access is disabled and offers no retry loop', async () => {
+    const secrets = new MemorySecrets();
+    const { session } = await setup({
+      secrets,
+      fetchImpl: (url) => url.endsWith('/public_key')
+        ? json({ pem: PEM })
+        : json({ code: 403, data: { reason: 'client_access_disabled' } }),
+    });
+    await session.init();
+    const result = await session.login({ baseUrl: 'https://rag.corp.com', email: 'a@b.c', password: 'x' });
+    expect(result).toEqual({ ok: false, code: 'CLIENT_ACCESS_DISABLED' });
+    expect(session.status().blocked).toBe('access');
+    expect(session.status().state).toBe('loggedOut');
+    expect(session.accessDisabled()).toBe(true);
+    expect(secrets.data.has(PLATFORM_SESSION_KEY)).toBe(false);
+  });
+
   it('treats 401 as expired and does not write a revoked marker', async () => {
     const secrets = new MemorySecrets();
     const { session } = await setup({
@@ -265,6 +332,44 @@ describe('platform session state machine', () => {
     const settings = await loadSettings(dir);
     expect(settings.platform?.revoked).toBeUndefined();
     expect(settings.platform?.baseUrl).toBe('https://rag.corp.com');
+  });
+});
+
+describe('platform knowledge failure mapping', () => {
+  const make = (exists = true) => ({
+    platformSessionExists: vi.fn(() => exists),
+    noteAccessDisabled: vi.fn(),
+    handleAuthFailure: vi.fn(async () => {}),
+  });
+
+  it('maps the platform envelope reason client_access_disabled without expiring the session', () => {
+    const platform = make();
+    expect(platformKnowledgeFailure({ remoteReason: 'client_access_disabled', remoteCode: 403, status: 403 }, platform))
+      .toEqual({ code: 'PLATFORM_ACCESS_DISABLED', message: '该部署未开放客户端接入' });
+    expect(platform.noteAccessDisabled).toHaveBeenCalledTimes(1);
+    expect(platform.handleAuthFailure).not.toHaveBeenCalled();
+  });
+
+  it('only 401 / 112 trigger the session-expired sequence', () => {
+    const platform = make();
+    expect(platformKnowledgeFailure({ status: 401 }, platform)).toMatchObject({ code: 'PLATFORM_SESSION_EXPIRED' });
+    expect(platformKnowledgeFailure({ remoteCode: 112 }, platform)).toMatchObject({ code: 'PLATFORM_SESSION_EXPIRED' });
+    expect(platform.handleAuthFailure).toHaveBeenCalledTimes(2);
+    expect(platform.noteAccessDisabled).not.toHaveBeenCalled();
+  });
+
+  it('treats transport failure as unreachable and does nothing for an unrelated error', () => {
+    const platform = make();
+    expect(platformKnowledgeFailure({ code: 'CONNECTOR_IO' }, platform)).toMatchObject({ code: 'PLATFORM_UNREACHABLE' });
+    expect(platformKnowledgeFailure({ code: 'CONNECTOR_DENIED' }, platform)).toBeNull();
+    expect(platform.handleAuthFailure).not.toHaveBeenCalled();
+    expect(platform.noteAccessDisabled).not.toHaveBeenCalled();
+  });
+
+  it('does nothing when there is no platform session', () => {
+    const platform = make(false);
+    expect(platformKnowledgeFailure({ remoteReason: 'client_access_disabled' }, platform)).toBeNull();
+    expect(platform.noteAccessDisabled).not.toHaveBeenCalled();
   });
 });
 

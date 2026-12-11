@@ -111,6 +111,8 @@ export function PlatformSection({ api, onOpenLogin }: {
   const connected = status?.state === 'live';
   const degraded = status?.state === 'degraded';
   const loggedOut = !status || status.state === 'loggedOut' || status.state === 'expired' || status.state === 'revoked';
+  // 接入关闭是部署闸门，不是会话失效：不提示重新登录，只灰显云端、保留本地能力。
+  const accessDisabled = status?.blocked === 'access' || status?.notice === 'access_disabled';
   const datasetIds = status?.datasets.map((dataset) => dataset.id) ?? [];
   const datasetKey = datasetIds.join("|");
   const selectionValid = Boolean(selected) && datasetIds.includes(selected);
@@ -195,24 +197,40 @@ export function PlatformSection({ api, onOpenLogin }: {
             </div>
           </>
         ) : degraded ? (
-          <>
-            <p className="platform-setting-note platform-setting-note--risk" role="status">无法连接平台</p>
-            <div className="platform-setting-actions">
-              <Button variant="secondary" size="sm" onClick={() => void retry()} disabled={busy}>重试</Button>
-              <Button variant="ghost" size="sm" onClick={onOpenLogin} disabled={!onOpenLogin}>重新登录</Button>
-            </div>
-          </>
+          accessDisabled ? (
+            <>
+              <p className="platform-setting-note platform-setting-note--risk" role="status">该部署未开放客户端接入</p>
+              <p className="platform-setting-note">云端内容与招标雷达暂不可用；本地 Agent 与本地项目照常。</p>
+              <div className="platform-setting-actions">
+                <Button variant="secondary" size="sm" onClick={() => void retry()} disabled={busy}>重试</Button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="platform-setting-note platform-setting-note--risk" role="status">无法连接平台</p>
+              <div className="platform-setting-actions">
+                <Button variant="secondary" size="sm" onClick={() => void retry()} disabled={busy}>重试</Button>
+                <Button variant="ghost" size="sm" onClick={onOpenLogin} disabled={!onOpenLogin}>重新登录</Button>
+              </div>
+            </>
+          )
         ) : (
-          <>
-            <p className="platform-setting-note">
-              {status?.state === 'revoked' ? '该设备已被撤销，请重新登录。'
-                : status?.state === 'expired' ? '登录已失效，请重新登录。'
-                  : '未登录。登录后自动下发知识库数据集与招标雷达能力。'}
+          accessDisabled ? (
+            <p className="platform-setting-note platform-setting-note--risk" role="status">
+              该部署未开放客户端接入。云端内容与招标雷达暂不可用；本地 Agent 与本地项目照常。
             </p>
-            <div className="platform-setting-actions">
-              <Button variant="primary" size="sm" onClick={onOpenLogin} disabled={!onOpenLogin}>登录</Button>
-            </div>
-          </>
+          ) : (
+            <>
+              <p className="platform-setting-note">
+                {status?.state === 'revoked' ? '该设备已被撤销，请重新登录。'
+                  : status?.state === 'expired' ? '登录已失效，请重新登录。'
+                    : '未登录。登录后自动下发知识库数据集与招标雷达能力。'}
+              </p>
+              <div className="platform-setting-actions">
+                <Button variant="primary" size="sm" onClick={onOpenLogin} disabled={!onOpenLogin}>登录</Button>
+              </div>
+            </>
+          )
         )}
         {error && <p className="platform-setting-error" role="alert">{error}</p>}
       </section>
@@ -228,7 +246,7 @@ export function PlatformSection({ api, onOpenLogin }: {
             <p className="platform-setting-note">随平台下发 · 同源反代，界面无地址</p>
           </div>
           <span className={`platform-setting-pill ${connected && status?.features.tenderRadar ? 'platform-setting-pill--ok' : ''}`}>
-            {loggedOut ? '未登录' : connected && !status?.features.tenderRadar ? '平台未提供' : connected ? '已连接' : '待重试'}
+            {accessDisabled ? '未开放接入' : loggedOut ? '未登录' : connected && !status?.features.tenderRadar ? '平台未提供' : connected ? '已连接' : '待重试'}
           </span>
         </div>
         <div className="platform-setting-row">

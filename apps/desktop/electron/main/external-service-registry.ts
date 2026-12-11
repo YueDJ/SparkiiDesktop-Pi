@@ -37,6 +37,7 @@ export function assembleExternalServices(
     platformBaseUrl: () => rt.platform.knowledgeConnection()?.baseUrl ?? null,
     // 112 / 401 的动作顺序由 platform-session 负责；这里只报告。
     onPlatformAuthFailure: () => { void rt.platform.handleAuthFailure('expired'); },
+    onPlatformAccessDisabled: () => { rt.platform.noteAccessDisabled(); },
   });
   for (const plugin of externalServicePlugins) {
     if (rt.agents.has(plugin.agentId)) plugin.register(hub, rt);

@@ -10,6 +10,7 @@ import { documentReadAuditSummary, executeDocumentRead } from './document-read.j
 import { executeOntologyTool, ontologyAuditSummary } from './ontology-tools.js';
 import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
 import { scrubKnowledgeSessionFile } from './knowledge-scrub.js';
+import { platformKnowledgeFailure as mapPlatformKnowledgeFailure } from './platform-session.js';
 import { explainModelCompatibility, findCompatibleModels, type ModelCapability } from '@sparkii/model-router';
 import { sortAgents } from './agent-catalog.js';
 import { resolveExportPath } from './export-path.js';
@@ -2111,16 +2112,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
    * 一个模型可读、界面可展示的稳定错误码（会话继续，不打断本地任务）。
    */
   function platformKnowledgeFailure(error: unknown): { code: string; message: string } | null {
-    if (!rt.platform.platformSessionExists()) return null;
-    const rec = (error ?? {}) as { code?: string; status?: number; remoteCode?: number };
-    if (rec.status === 401 || rec.remoteCode === 112 || rec.remoteCode === 401) {
-      void rt.platform.handleAuthFailure('expired');
-      return { code: 'PLATFORM_SESSION_EXPIRED', message: '平台登录已失效，请重新登录' };
-    }
-    if ((typeof rec.status === 'number' && rec.status >= 500) || rec.code === 'CONNECTOR_IO') {
-      return { code: 'PLATFORM_UNREACHABLE', message: '无法连接平台，请稍后重试' };
-    }
-    return null;
+    return mapPlatformKnowledgeFailure(error, rt.platform);
   }
 
   /** 会话前探活：按该 profile 的后端取配置与凭据（`bm25` 不需要探活）。 */

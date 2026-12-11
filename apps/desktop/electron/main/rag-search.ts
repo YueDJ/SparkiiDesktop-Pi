@@ -162,12 +162,16 @@ export async function runMainKnowledgeSearch(opts: {
       persistDefault: opts.persistDefault,
     });
   } catch (e) {
-    const err = e as { code?: string; message?: string };
+    const err = e as { code?: string; message?: string; status?: number; remoteCode?: number; remoteReason?: string };
     return {
       ok: false,
       error: {
         code: err instanceof ConnectorError ? err.code : 'CONNECTOR_IO',
         message: err.message ?? String(e),
+        // 平台登录/接入闸门要用原始状态与信封枚举；不向上层吐正文或服务端 message。
+        ...(typeof err.status === 'number' ? { status: err.status } : {}),
+        ...(typeof err.remoteCode === 'number' ? { remoteCode: err.remoteCode } : {}),
+        ...(typeof err.remoteReason === 'string' ? { remoteReason: err.remoteReason } : {}),
       },
     };
   }

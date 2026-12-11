@@ -56,6 +56,20 @@ describe('platform dataset default', () => {
     expect(JSON.stringify(saved)).not.toContain('128');
   });
 
+  it('shows the access-disabled copy without a re-login button', async () => {
+    const api = makeApi({
+      platformStatus: vi.fn().mockResolvedValue({
+        ...LIVE, state: 'degraded', notice: 'access_disabled', source: 'platform',
+      }),
+    });
+    render(<PlatformSection api={api} />);
+    expect(await screen.findByText('该部署未开放客户端接入')).toBeTruthy();
+    expect(screen.getByText(/本地 Agent 与本地项目照常/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '重新登录' })).toBeNull();
+    expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
+    expect(screen.getByText('未开放接入')).toBeTruthy();
+  });
+
   it('clears a stale default when the platform sends no datasets', async () => {
     const api = makeApi({
       platformStatus: vi.fn().mockResolvedValue({ ...LIVE, datasets: [] }),
