@@ -13,7 +13,8 @@ SHOTS=(
   "01-login-first:login-first"
   "02-login-return:login-return"
   "03-login-errors:errors"
-  "04-kb-connected:kb-connected"
+  "04-blocked-version:blocked-version"
+  "05-kb-connected:kb-connected"
 )
 
 shoot() { # $1=name $2=screen $3=theme $4=width
@@ -42,7 +43,7 @@ for entry in "${SHOTS[@]}"; do
 done
 
 # 1024 + 深色：抽两张验证暗色下也不崩
-for entry in 02-login-return:login-return 04-kb-connected:kb-connected; do
+for entry in 02-login-return:login-return 05-kb-connected:kb-connected; do
   name="${entry%%:*}"; screen="${entry##*:}"
   selected "$screen" || continue
   shoot "$name" "$screen" dark 1024

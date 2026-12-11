@@ -177,7 +177,7 @@ body.shot-mode .frame{max-width:none;height:900px;border:0;border-radius:0;box-s
 .nav-item:hover{background:var(--hover)}
 .nav-item.active{background:var(--control);color:var(--ink);font-weight:600}
 .nav-item:focus-visible{box-shadow:0 0 0 3px var(--focus)}
-.set-pane{padding:24px 28px;background:var(--canvas);overflow:hidden}
+.set-pane{padding:20px 28px;background:var(--canvas);overflow:hidden}
 .pane-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
 .pane-title{font-size:18px;font-weight:650;letter-spacing:-.01em}
 .pane-sub{margin-top:6px;font-size:12px;color:var(--ink-2);max-width:520px}
@@ -188,11 +188,11 @@ body.shot-mode .frame{max-width:none;height:900px;border:0;border-radius:0;box-s
 .origin{margin-top:12px;display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--ink-3);font-variant-numeric:tabular-nums}
 .origin .sep{color:var(--line-input)}
 .origin .push{margin-left:auto}
-.group{margin-top:14px;padding:16px;border:1px solid var(--line-strong);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-card)}
+.group{margin-top:12px;padding:14px;border:1px solid var(--line-strong);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-card)}
 .group-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
 .group-title{font-size:15px;font-weight:650}
 .list{border:1px solid var(--line);border-radius:10px;overflow:hidden}
-.row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:12px;padding:11px 12px;border-bottom:1px solid var(--line);background:var(--surface)}
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:12px;padding:10px 12px;border-bottom:1px solid var(--line);background:var(--surface)}
 .row:last-child{border-bottom:0}
 .row:hover{background:var(--hover)}
 .row-name{font-size:13px;font-weight:600;color:var(--ink)}
@@ -210,6 +210,15 @@ body.shot-mode .frame{max-width:none;height:900px;border:0;border-radius:0;box-s
 .row.choose{cursor:pointer;grid-template-columns:auto minmax(0,1fr) auto}
 .row.choose:focus-visible{box-shadow:inset 0 0 0 2px var(--accent-line)}
 .note{margin-top:10px;font-size:11.5px;color:var(--ink-3);display:flex;align-items:center;gap:6px}
+
+/* ---------- 整页阻断（版本不匹配：115 + 平台不支持登录） ---------- */
+.blocked{height:calc(100% - 40px);display:grid;place-items:center;padding:40px 24px}
+.blocked-col{width:100%;max-width:460px}
+.blocked .mark{display:grid;place-items:center;width:38px;height:38px;border-radius:10px;background:var(--btn);color:var(--btn-ink);font-size:18px;font-weight:700}
+.blocked h1{margin-top:16px;font-size:22px;font-weight:650;letter-spacing:-.01em}
+.blocked p{margin-top:10px;font-size:14px;line-height:1.6;color:var(--ink-2)}
+.blocked .actions{display:flex;gap:10px;margin-top:22px}
+.blocked-foot{margin-top:18px;display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--ink-3)}
 
 /* ---------- 1024 适配（不崩，只收紧） ---------- */
 @media (max-width:1120px){
@@ -420,12 +429,41 @@ body.shot-mode .frame{max-width:none;height:900px;border:0;border-radius:0;box-s
 </section>
 
 <!-- ============================================================
-     04 设置 → 登录后接通（知识库 + 招标雷达就位）
+     04 整页阻断 · 版本不匹配（115 + 平台不支持账号登录，合并一屏）
+     ============================================================ -->
+<section class="spec" data-screen="blocked-version">
+  <div class="spec-head">
+    <div><div class="spec-kicker">04 · 整页阻断</div><div class="spec-title">版本不匹配 · 暂时无法登录</div></div>
+    <div class="spec-note">一句原因 + 一个动作，没有登录输入、没有重试链路，屏下保留「先不登录」（阻断只影响平台登录）。客户端过低 → 动作「前往软件更新」（应用内更新）；平台侧过低 → 同一张屏只换原因行「当前平台版本不支持账号登录」与动作「联系管理员」。版本号是示例，真实值由平台 client_policy 下发（现在生产 min_client_version 为空＝不拦）。</div>
+  </div>
+  <div class="frame">
+    <div class="titlebar">
+      <div class="tb-left"><span class="appmark">S</span>Sparkii Desktop</div>
+      <div class="win"><span>—</span><span>▢</span><span>✕</span></div>
+    </div>
+    <div class="blocked">
+      <div class="blocked-col">
+        <span class="mark">S</span>
+        <h1>暂时无法登录</h1>
+        <p>客户端版本低于平台要求（需要 3.2.0 · 当前 3.1.8），处理完才能登录。</p>
+        <div class="actions"><button class="btn primary" type="button">前往软件更新</button></div>
+        <div class="blocked-foot">
+          <span>只影响平台登录</span>
+          <span class="sep">·</span>
+          <button class="link" type="button">先不登录，只用本地 Agent</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================
+     05 设置 → 登录后接通（知识库 + 招标雷达就位）
      ============================================================ -->
 <section class="spec" data-screen="kb-connected">
   <div class="spec-head">
-    <div><div class="spec-kicker">04 · 设置 / 登录后接通</div><div class="spec-title">登录一次，知识库与招标雷达一起就位</div></div>
-    <div class="spec-note">数据集、权限与雷达能力都由平台下发；本机只选默认库。界面不出现地址、API Key、租户与任何连接配置项。</div>
+    <div><div class="spec-kicker">05 · 设置 / 登录后接通</div><div class="spec-title">登录一次，知识库与招标雷达一起就位</div></div>
+    <div class="spec-note">数据集、权限与雷达能力都由平台下发，只存服务端、不落本地；本机只选默认库。平台没开通雷达能力时不改界面（入口照常，打开是现有空态）。本机知识库目录是另一件事，只收用户自己放进去的文件。界面不出现地址、API Key、租户与任何连接配置项。</div>
   </div>
   <div class="frame">
     <div class="shell">
@@ -491,7 +529,20 @@ body.shot-mode .frame{max-width:none;height:900px;border:0;border-radius:0;box-s
                 <span class="row-rail"><span class="pill">已推送</span></span>
               </div>
             </div>
-            <div class="note">平台没开通雷达能力时不改界面：入口照常显示，打开是现有的「没有连接上」空态</div>
+          </div>
+
+          <div class="group">
+            <div class="group-head">
+              <div><div class="group-title">本机知识库</div></div>
+              <span class="src"><span class="sd"></span>本机</span>
+            </div>
+            <div class="list">
+              <div class="row" style="grid-template-columns:minmax(0,1fr) auto">
+                <span><span class="row-name">本地知识库目录</span><span class="row-meta">C:\Users\chen\Documents\sparkii-kb · 219 份文件</span></span>
+                <span class="row-rail"><button class="link" type="button">打开目录</button></span>
+              </div>
+            </div>
+            <div class="note">只收你自己放进去的文件，与平台数据集无关；平台数据不下发到本地</div>
           </div>
         </main>
       </div>
