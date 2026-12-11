@@ -53,6 +53,26 @@ export interface AppSettings {
     autoDownload?: false;
   };
   /**
+   * 平台登录后只允许这四类非密钥字段落盘（设计 v1.2 §3.3）：
+   * `baseUrl` / `email` / `lastLoginAt` / `revoked`。票与设备 ID 在 keyring，
+   * 数据集、features、policy 等一律只在内存（`platform-session.ts` 的 read model）。
+   * 空对象是「首启已选择先不登录」的标记，不承载任何其它含义。
+   */
+  platform?: {
+    baseUrl?: string;
+    email?: string;
+    lastLoginAt?: string;
+    revoked?: { at: string; sessionId?: string };
+  };
+  /**
+   * 旧手填连接的迁移状态。`supersededAt` 一写入，旧凭据在数据层就取不出来；
+   * `purgedAt` 是 30 天清理完成的时间，只作诊断。
+   */
+  legacy?: {
+    supersededAt?: string;
+    purgedAt?: string;
+  };
+  /**
    * Only the operational knobs of the platform reviewer live here. The system
    * prompt, the policy version and the output schema stay in reviewer-policy.ts.
    */
