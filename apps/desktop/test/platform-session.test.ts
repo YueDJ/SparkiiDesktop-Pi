@@ -267,6 +267,45 @@ describe('platform session state machine', () => {
     expect(session.ticket()).toBeNull();
   });
 
+  it('my-refresh-reports-the-deployment-gate', async () => {
+    // 接入关闭是部署闸门，不是网络问题：刷新必须报 PLATFORM_ACCESS_DISABLED，
+    // 否则面板会把「该部署未开放客户端接入」和「无法连接平台」同时打在屏幕上。
+    const secrets = new MemorySecrets();
+    const { session } = await setup({
+      secrets,
+      fetchImpl: (url) => (url.endsWith('/api/v1/client/bootstrap')
+        ? json({ code: 403, data: { reason: 'client_access_disabled' } })
+        : json({ code: 0 })),
+    });
+    await primeReturning(secrets);
+    await session.init();
+    await session.bootstrap();
+    expect(await session.refreshKnowledge()).toEqual({ ok: false, error: 'PLATFORM_ACCESS_DISABLED' });
+    expect(session.status().state).toBe('degraded');
+    expect(session.ticket()).toBe('spk_secret');
+  });
+
+  it('my-refresh-names-a-revoked-device', async () => {
+    const secrets = new MemorySecrets();
+    let revoked = false;
+    const { session } = await setup({
+      secrets,
+      fetchImpl: (url) => {
+        if (!url.endsWith('/api/v1/client/bootstrap')) return json({ code: 0 });
+        return revoked
+          ? json({ code: 112, data: { reason: 'revoked' } })
+          : json(BOOTSTRAP);
+      },
+    });
+    await primeReturning(secrets);
+    await session.init();
+    await session.bootstrap();
+    expect(session.status().state).toBe('live');
+    revoked = true;
+    expect(await session.refreshKnowledge()).toEqual({ ok: false, error: 'SESSION_REVOKED' });
+    expect(session.status().state).toBe('revoked');
+  });
+
   it('keeps the ticket and shows access disabled, not a re-login prompt', async () => {
     const secrets = new MemorySecrets();
     let accessDisabled = true;

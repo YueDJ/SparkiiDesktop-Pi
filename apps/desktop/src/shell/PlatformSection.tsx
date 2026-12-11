@@ -132,9 +132,12 @@ export function PlatformSection({ api, onOpenLogin }: {
     try {
       const result = await api?.platformRefreshKnowledge?.();
       if (result && !result.ok) {
-        setError(result.error === 'PLATFORM_SESSION_EXPIRED' ? '登录已失效，请重新登录'
-          : result.error === 'SESSION_REVOKED' ? '该设备已被撤销，请重新登录'
-            : '无法连接平台');
+        // 只有「真的连不上」才值得多一行错误。接入关闭是部署闸门、设备注销是管理员动作、
+        // 登录过期是票到期：这三种卡片正文里已经各有一句准确的话，再叠一行
+        // 「无法连接平台 / 登录已失效」只会把用户引到错的下一步（真机 2026-12-11 复现）。
+        setError(result.error === 'PLATFORM_UNREACHABLE' || result.error === 'CONNECTOR_IO'
+          ? '无法连接平台'
+          : '');
       }
       await load();
       await loadChoice();
@@ -222,7 +225,7 @@ export function PlatformSection({ api, onOpenLogin }: {
           ) : (
             <>
               <p className="platform-setting-note">
-                {status?.state === 'revoked' ? '该设备已被撤销，请重新登录。'
+                {status?.state === 'revoked' ? '该设备已被注销，请重新登录。'
                   : status?.state === 'expired' ? '登录已失效，请重新登录。'
                     : '未登录。登录后自动下发知识库数据集与招标雷达能力。'}
               </p>

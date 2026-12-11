@@ -631,7 +631,16 @@ export class PlatformSession {
     if (!this.stored?.token) return { ok: false, error: 'NOT_CONNECTED' };
     if (this.state === 'revoked') return { ok: false, error: 'SESSION_REVOKED' };
     const result = await this.bootstrap();
-    return result === 'ok' ? { ok: true } : { ok: false, error: result === 'degraded' ? 'PLATFORM_UNREACHABLE' : 'PLATFORM_SESSION_EXPIRED' };
+    if (result === 'ok') return { ok: true };
+    // 刷新的失败理由不止「网络」与「过期」两种。接入关闭是部署闸门、设备注销是管理员动作，
+    // 三者的下一步动作不同，报错文案也必须不同：混成 PLATFORM_UNREACHABLE 时界面会一边写
+    // 「该部署未开放客户端接入」一边又顶一句「无法连接平台」（真机 2026-12-11 实测）。
+    // 走 status() 而不是直接读字段：bootstrap 会在这条路径上改状态（revoked / expired）。
+    const after = this.status().state;
+    if (after === 'revoked') return { ok: false, error: 'SESSION_REVOKED' };
+    if (this.accessDisabled()) return { ok: false, error: 'PLATFORM_ACCESS_DISABLED' };
+    if (after === 'expired') return { ok: false, error: 'PLATFORM_SESSION_EXPIRED' };
+    return { ok: false, error: 'PLATFORM_UNREACHABLE' };
   }
 
   // ── 登出 / 首启标记 ─────────────────────────────────────────────────────

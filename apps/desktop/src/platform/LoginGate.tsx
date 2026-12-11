@@ -150,7 +150,7 @@ export function LoginGate({ status, appVersion, onSubmit, onDismiss, onOpenUpdat
         </p>
 
         {status.revokedAt && (
-          <p className="platform-gate-revoked" role="status">该设备先前已被撤销，请重新登录。</p>
+          <p className="platform-gate-revoked" role="status">该设备先前已被注销，请重新登录。</p>
         )}
 
         <form

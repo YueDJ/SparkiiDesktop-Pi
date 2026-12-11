@@ -118,7 +118,7 @@ describe('login gate', () => {
 
   it('tells a revoked device to log in again, not to contact an administrator', () => {
     renderGate({ ...RETURNING, state: 'revoked', revokedAt: '2026-12-11T00:00:00Z' });
-    expect(screen.getByText('该设备先前已被撤销，请重新登录。')).toBeTruthy();
+    expect(screen.getByText('该设备先前已被注销，请重新登录。')).toBeTruthy();
     expect(screen.queryByText(/联系管理员/)).toBeNull();
   });
 
