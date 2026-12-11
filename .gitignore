@@ -35,3 +35,6 @@ apps/desktop/runtime/document-parse/*
 apps/desktop/src/types/*.js
 apps/desktop/src/types/*.js.map
 /start-packaged.cmd
+
+# real-machine acceptance artifacts (screenshots + transcripts)
+.acceptance-out/
