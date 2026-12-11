@@ -13,7 +13,7 @@
  * 不 import electron：只碰文件与 JSON，单测可跑。
  */
 
-import { open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const KNOWLEDGE_TURN = 'knowledge_turn';

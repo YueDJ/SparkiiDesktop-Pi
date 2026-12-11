@@ -14,7 +14,6 @@
 import { constants, createPublicKey, publicEncrypt, randomUUID } from 'node:crypto';
 import { userInfo } from 'node:os';
 import type {
-  PlatformLoginErrorCode,
   PlatformLoginResult,
   PlatformStatusView,
 } from '../preload/api-types.js';

@@ -687,7 +687,7 @@ export interface SparkiiApi {
   diagnostics(): Promise<{ logs: string; audit: string }>;
   /** 平台登录门的只读状态（不含票面值 / 密码）。 */
   platformStatus(): Promise<PlatformStatusView>;
-  platformLogin(input: { baseUrl: string; email: string; password: string }): Promise<PlatformLoginResult>;
+  platformLogin(input: { baseUrl: string; email: string; password: string; remember?: boolean }): Promise<PlatformLoginResult>;
   platformLogout(): Promise<{ ok: boolean }>;
   /** 用户点「重试」：重新拉一次 bootstrap（不清票）。 */
   platformRetry(): Promise<{ ok: boolean }>;
