@@ -600,3 +600,34 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
   color: var(--color-textMuted);
   font-size: var(--font-size-xs);
 }
+
+/* 平台默认数据集单选：点整行选中，只保存选择。 */
+.platform-setting-dataset-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  cursor: pointer;
+}
+.platform-setting-dataset-row:hover {
+  background: var(--color-surfaceSubtle);
+}
+.platform-setting-dataset-row.is-selected {
+  background: var(--color-primaryBg);
+}
+.platform-setting-dataset-row input[type='radio'] {
+  margin: 0;
+  accent-color: var(--color-primaryText);
+}
+.platform-setting-dataset-row .platform-setting-dataset-name {
+  flex: 1;
+  min-width: 0;
+}
+.platform-setting-dataset-row input:disabled {
+  cursor: default;
+}
+.platform-setting-datasets li:has(.platform-setting-dataset-row) {
+  display: block;
+  padding: 0;
+}

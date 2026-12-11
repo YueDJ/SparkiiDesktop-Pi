@@ -1,0 +1,86 @@
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { PlatformSection } from '../src/shell/PlatformSection.js';
+import type { PlatformStatusView } from '../electron/preload/api-types.js';
+
+afterEach(cleanup);
+
+const LIVE: PlatformStatusView = {
+  state: 'live',
+  baseUrl: 'https://rag.corp.com',
+  displayName: '张三',
+  source: 'platform',
+  features: { tenderRadar: true },
+  datasets: [
+    { id: 'ds_1', name: '企业资质与案例库', docCount: 128 },
+    { id: 'ds_2', name: '招标文件模板库', docCount: 46 },
+  ],
+  firstRun: false,
+  remembered: true,
+};
+
+function makeApi(over: Record<string, unknown> = {}) {
+  return {
+    platformStatus: vi.fn().mockResolvedValue(LIVE),
+    platformRefreshKnowledge: vi.fn().mockResolvedValue({ ok: true }),
+    platformLogout: vi.fn().mockResolvedValue({ ok: true }),
+    getSettings: vi.fn().mockResolvedValue({
+      rag: { bindings: [{ agentId: 'knowledge-qa', defaultDatasetId: 'ds_1' }] },
+    }),
+    listAgents: vi.fn().mockResolvedValue([
+      { id: 'knowledge-qa', knowledge: { enabled: true, backend: 'sparkiirag' } },
+      { id: 'bid-writing', knowledge: { enabled: true, backend: 'sparkiirag' } },
+    ]),
+    saveRagSettings: vi.fn().mockResolvedValue({ ok: true }),
+    on: () => () => {},
+    ...over,
+  } as any;
+}
+
+describe('platform dataset default', () => {
+  it('shows the platform datasets and saves only the binding choice', async () => {
+    const api = makeApi();
+    render(<PlatformSection api={api} />);
+    await screen.findByText('招标文件模板库');
+    expect((screen.getByTestId('platform-dataset-ds_1').querySelector('input') as HTMLInputElement).checked).toBe(true);
+
+    fireEvent.click(screen.getByTestId('platform-dataset-ds_2'));
+    await waitFor(() => expect(api.saveRagSettings).toHaveBeenCalled());
+    const saved = api.saveRagSettings.mock.calls[0][0] as { bindings: Array<{ agentId: string; defaultDatasetId: string }> };
+    expect(saved.bindings).toEqual(expect.arrayContaining([
+      { agentId: 'knowledge-qa', defaultDatasetId: 'ds_2' },
+      { agentId: 'bid-writing', defaultDatasetId: 'ds_2' },
+    ]));
+    // 只保存选择：不出现文档正文 / content 字段。
+    expect(JSON.stringify(saved)).not.toContain('content');
+    expect(JSON.stringify(saved)).not.toContain('128');
+  });
+
+  it('clears a stale default when the platform sends no datasets', async () => {
+    const api = makeApi({
+      platformStatus: vi.fn().mockResolvedValue({ ...LIVE, datasets: [] }),
+      getSettings: vi.fn().mockResolvedValue({
+        rag: { bindings: [{ agentId: 'knowledge-qa', defaultDatasetId: 'ds_old' }] },
+      }),
+    });
+    render(<PlatformSection api={api} />);
+    await screen.findByText('平台没有可用的数据集。');
+    await waitFor(() => expect(api.saveRagSettings).toHaveBeenCalled());
+    const saved = api.saveRagSettings.mock.calls[0][0] as { bindings: Array<{ agentId: string; defaultDatasetId: string }> };
+    expect(saved.bindings).toEqual([]);
+  });
+
+  it('clears a default that disappeared from the current platform list', async () => {
+    const api = makeApi({
+      getSettings: vi.fn().mockResolvedValue({
+        rag: { bindings: [{ agentId: 'knowledge-qa', defaultDatasetId: 'ds_gone' }] },
+      }),
+    });
+    render(<PlatformSection api={api} />);
+    await screen.findByText('企业资质与案例库');
+    await waitFor(() => expect(api.saveRagSettings).toHaveBeenCalled());
+    const saved = api.saveRagSettings.mock.calls[0][0] as { bindings: unknown[] };
+    expect(saved.bindings).toEqual([]);
+    expect(screen.getByTestId('platform-dataset-ds_1').querySelector('input')).toHaveProperty('checked', false);
+  });
+});

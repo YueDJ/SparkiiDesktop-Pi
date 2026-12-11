@@ -1,11 +1,18 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@sparkii/ui';
 import type { PlatformStatusView } from '../../electron/preload/api-types.js';
+
+type KnowledgeBinding = { agentId: string; defaultDatasetId: string };
+type PlatformAgent = { id: string; knowledge?: { enabled?: boolean; backend?: string } };
 
 export type PlatformSectionApi = {
   platformStatus?(): Promise<PlatformStatusView>;
   platformRefreshKnowledge?(): Promise<{ ok: boolean; error?: string }>;
   platformLogout?(): Promise<{ ok: boolean }>;
+  getSettings?(): Promise<unknown>;
+  listAgents?(): Promise<PlatformAgent[]>;
+  /** 只写 `rag.bindings`（选择），绝不写平台文档或副本。 */
+  saveRagSettings?(partial: { bindings?: KnowledgeBinding[] }): Promise<unknown>;
   on?(channel: string, cb: (payload: unknown) => void): () => void;
 };
 
@@ -13,6 +20,9 @@ export type PlatformSectionApi = {
  * 设置 → 知识库 顶部的「平台下发」区（形态稿 05）。
  * 数据集与能力都是内存 read model 的派生视图：这里没有、也不许出现已下载 / 同步 / 缓存字样，
  * 因为磁盘上根本没有平台文档副本。
+ *
+ * 默认库只保存「选哪个数据集」：写到 `settings.rag.bindings`，不写任何文档内容。
+ * 平台下发的数据集为空、或已选 id 不在当前列表里时，清掉旧选择而不是继续显示一个不存在的库。
  */
 export function PlatformSection({ api, onOpenLogin }: {
   api?: PlatformSectionApi;
@@ -21,6 +31,11 @@ export function PlatformSection({ api, onOpenLogin }: {
   const [status, setStatus] = useState<PlatformStatusView | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [bindings, setBindings] = useState<KnowledgeBinding[]>([]);
+  const [targets, setTargets] = useState<string[]>([]);
+  const [selected, setSelected] = useState('');
+  const [choiceBusy, setChoiceBusy] = useState(false);
+  const choiceLoaded = useRef(false);
 
   const load = useCallback(async () => {
     try {
@@ -30,14 +45,83 @@ export function PlatformSection({ api, onOpenLogin }: {
     }
   }, [api]);
 
+  const loadChoice = useCallback(async () => {
+    try {
+      const raw = await api?.getSettings?.() as { rag?: { bindings?: unknown } } | undefined;
+      const stored = Array.isArray(raw?.rag?.bindings)
+        ? raw.rag.bindings.flatMap((entry) => {
+          const rec = entry as { agentId?: unknown; defaultDatasetId?: unknown };
+          return typeof rec.agentId === 'string' && typeof rec.defaultDatasetId === 'string' && rec.defaultDatasetId
+            ? [{ agentId: rec.agentId, defaultDatasetId: rec.defaultDatasetId }]
+            : [];
+        })
+        : [];
+      const agents = await api?.listAgents?.() ?? [];
+      const knowledgeAgents = agents
+        .filter((agent) => (agent.knowledge?.backend ?? 'sparkiirag') === 'sparkiirag' && agent.knowledge?.enabled !== false)
+        .map((agent) => agent.id);
+      // 没拿到智能体目录时退回已存 bindings，避免把用户的选择当成不存在。
+      const nextTargets = knowledgeAgents.length ? knowledgeAgents : [...new Set(stored.map((item) => item.agentId))];
+      setBindings(stored);
+      setTargets(nextTargets);
+      const values = [...new Set(nextTargets
+        .map((agentId) => stored.find((item) => item.agentId === agentId)?.defaultDatasetId)
+        .filter((value): value is string => Boolean(value)))];
+      setSelected(values.length === 1 ? values[0] : '');
+    } catch {
+      setBindings([]);
+      setTargets([]);
+      setSelected('');
+    } finally {
+      choiceLoaded.current = true;
+    }
+  }, [api]);
+
   useEffect(() => {
     let cancelled = false;
     void load().then(() => { if (cancelled) setStatus(null); });
+    void loadChoice();
     const off = api?.on?.('platform-status', (payload) => {
       if (!cancelled) setStatus(payload as PlatformStatusView);
     });
     return () => { cancelled = true; off?.(); };
-  }, [api, load]);
+  }, [api, load, loadChoice]);
+
+  const choose = useCallback(async (datasetId: string) => {
+    if (choiceBusy) return;
+    setChoiceBusy(true);
+    setError('');
+    try {
+      const kept = bindings.filter((item) => !targets.includes(item.agentId));
+      // 只保存选择：空选择 = 删掉这些智能体的默认库绑定，不留旧值。
+      const next = datasetId
+        ? [...kept, ...targets.map((agentId) => ({ agentId, defaultDatasetId: datasetId }))]
+        : kept;
+      const result = await api?.saveRagSettings?.({ bindings: next }) as { ok?: boolean; error?: string } | undefined;
+      if (result && result.ok === false) throw new Error(result.error ?? 'save failed');
+      setBindings(next);
+      setSelected(datasetId);
+    } catch {
+      setError('默认库保存失败，请重试');
+    } finally {
+      setChoiceBusy(false);
+    }
+  }, [api, bindings, choiceBusy, targets]);
+
+  const connected = status?.state === 'live';
+  const degraded = status?.state === 'degraded';
+  const loggedOut = !status || status.state === 'loggedOut' || status.state === 'expired' || status.state === 'revoked';
+  const datasetIds = status?.datasets.map((dataset) => dataset.id) ?? [];
+  const datasetKey = datasetIds.join("|");
+  const selectionValid = Boolean(selected) && datasetIds.includes(selected);
+
+  // 平台下发为空、或已选库不再下发：清掉旧选择（只在成功读取本机选择后跑一次/变化时跑）。
+  useEffect(() => {
+    if (!connected || !choiceLoaded.current) return;
+    if (!selected) return;
+    if (datasetIds.includes(selected)) return;
+    void choose('');
+  }, [choose, connected, datasetKey, selected]);
 
   const retry = async () => {
     if (busy) return;
@@ -51,6 +135,7 @@ export function PlatformSection({ api, onOpenLogin }: {
             : '无法连接平台');
       }
       await load();
+      await loadChoice();
     } catch {
       setError('无法连接平台');
     } finally {
@@ -60,12 +145,8 @@ export function PlatformSection({ api, onOpenLogin }: {
 
   const logout = async () => {
     setBusy(true);
-    try { await api?.platformLogout?.(); await load(); } finally { setBusy(false); }
+    try { await api?.platformLogout?.(); await load(); await loadChoice(); } finally { setBusy(false); }
   };
-
-  const connected = status?.state === 'live';
-  const degraded = status?.state === 'degraded';
-  const loggedOut = !status || status.state === 'loggedOut' || status.state === 'expired' || status.state === 'revoked';
 
   return (
     <>
@@ -82,18 +163,32 @@ export function PlatformSection({ api, onOpenLogin }: {
               {status?.expiresAt ? <span>· 登录有效期至 {formatDate(status.expiresAt)}</span> : null}
             </div>
             {status?.datasets.length ? (
-              <ul className="platform-setting-datasets">
+              <ul className="platform-setting-datasets" role="radiogroup" aria-label="默认数据集">
                 {status.datasets.map((dataset) => (
                   <li key={dataset.id}>
-                    <span className="platform-setting-dataset-name">{dataset.name}</span>
-                    <span className="platform-setting-dataset-count">{dataset.docCount} 份文档</span>
+                    <label
+                      className={`platform-setting-dataset-row${selectionValid && selected === dataset.id ? ' is-selected' : ''}`}
+                      data-testid={`platform-dataset-${dataset.id}`}
+                    >
+                      <input
+                        type="radio"
+                        name="platform-default-dataset"
+                        checked={selectionValid && selected === dataset.id}
+                        disabled={choiceBusy || targets.length === 0}
+                        onChange={() => void choose(dataset.id)}
+                      />
+                      <span className="platform-setting-dataset-name">{dataset.name}</span>
+                      <span className="platform-setting-dataset-count">{dataset.docCount} 份文档</span>
+                    </label>
                   </li>
                 ))}
               </ul>
             ) : (
               <p className="platform-setting-note">平台没有可用的数据集。</p>
             )}
-            <p className="platform-setting-note">数据集与权限随登录实时取；本机只保存「默认选哪个数据集」这一个选择。</p>
+            <p className="platform-setting-note">
+              数据集与权限随登录实时取；默认库只保存「选哪个数据集」这一件事，不保存任何文档。
+            </p>
             <div className="platform-setting-actions">
               <Button variant="secondary" size="sm" onClick={() => void retry()} disabled={busy}>刷新</Button>
               <Button variant="ghost" size="sm" onClick={() => void logout()} disabled={busy}>登出</Button>
