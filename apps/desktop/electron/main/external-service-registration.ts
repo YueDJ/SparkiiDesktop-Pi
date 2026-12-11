@@ -448,7 +448,6 @@ export function registerTenderRadarExternalService(hub: ExternalServiceHub, rt: 
     remoteExecutor: tenderRadarRemoteExecutor(rt),
     rendererAction: tenderRadarRendererAction(),
     configRole: 'admin',
-    userToken: { path: '/v1/auth/token' },
     targetArgument: 'targetTenderId',
     targetCatalog: tenderRadarTargetCatalog(rt),
     contextFiles: tenderRadarContextFiles(),
