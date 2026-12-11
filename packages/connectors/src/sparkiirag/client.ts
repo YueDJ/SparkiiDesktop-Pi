@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { ConnectorError } from '../types.js';
 import { mapDatasets, mapRetrieval } from './map.js';
 import type { SparkiiRagDataset, SparkiiRagRetrieveInput, RetrievalResult } from './types.js';
@@ -13,12 +14,14 @@ export class SparkiiRagClient {
   private readonly apiKey: string;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
+  private readonly clientVersion: string | undefined;
 
-  constructor(opts: { baseUrl: string; apiKey: string; fetch?: typeof fetch; timeoutMs?: number }) {
+  constructor(opts: { baseUrl: string; apiKey: string; fetch?: typeof fetch; timeoutMs?: number; clientVersion?: string }) {
     this.baseUrl = opts.baseUrl.replace(/\/+$/, '');
     this.apiKey = opts.apiKey;
     this.fetchImpl = opts.fetch ?? fetch;
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.clientVersion = opts.clientVersion;
   }
 
   async health(): Promise<{ ok: boolean }> {
@@ -97,7 +100,12 @@ export class SparkiiRagClient {
 
   private async send(url: string, init: RequestInit): Promise<Response> {
     try {
-      return await this.fetchImpl(url, { ...init, signal: AbortSignal.timeout(this.timeoutMs) });
+      const headers = {
+        ...(init.headers as Record<string, string> | undefined ?? {}),
+        ...(this.clientVersion ? { 'x-client-version': this.clientVersion } : {}),
+        'x-request-id': randomUUID(),
+      };
+      return await this.fetchImpl(url, { ...init, headers, signal: AbortSignal.timeout(this.timeoutMs) });
     } catch (error) {
       throw new ConnectorError('CONNECTOR_IO', error instanceof Error ? error.message : String(error));
     }

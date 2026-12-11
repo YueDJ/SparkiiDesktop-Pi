@@ -158,6 +158,7 @@ export class PlatformSession {
   private readonly listeners = new Set<(status: PlatformStatusView) => void>();
   private readonly running = new Set<AbortController>();
   private cleanupFailure: string | undefined;
+  private lastRequestId: string | undefined;
   private persistedBaseUrl = '';
   private persistedEmail: string | undefined;
   private abortGeneration = 0;
@@ -226,8 +227,12 @@ export class PlatformSession {
   }
 
   /** 供设置 → 诊断使用：清理失败的可见载体（不静默）。 */
-  diagnostics(): { legacyCleanupFailure?: string } {
-    return this.cleanupFailure ? { legacyCleanupFailure: this.cleanupFailure } : {};
+  diagnostics(): { legacyCleanupFailure?: string; lastRequestId?: string } {
+    return {
+      ...(this.cleanupFailure ? { legacyCleanupFailure: this.cleanupFailure } : {}),
+      // 报障时用它对服务端日志；界面先不展示。
+      ...(this.lastRequestId ? { lastRequestId: this.lastRequestId } : {}),
+    };
   }
 
   // ── 票存取（唯一出口） ──────────────────────────────────────────────────
@@ -714,9 +719,11 @@ export class PlatformSession {
     try {
       const headers: Record<string, string> = {
         accept: 'application/json',
-        // 契约 §6.4 第 12 条：新客户端每次请求都带版本，供中间件版本闸使用。
+        // 契约 §6.4 第 12/13 条：每次请求都带版本与请求 id；服务端回写的 id 会覆盖传入值。
         'x-client-version': this.options.clientVersion,
+        'x-request-id': randomUUID(),
       };
+      const sentRequestId = headers['x-request-id'];
       if (opts.authToken) headers.authorization = `Bearer ${opts.authToken}`;
       if (opts.json !== undefined) headers['content-type'] = 'application/json';
       let response: Response;
@@ -735,6 +742,8 @@ export class PlatformSession {
       }
       // ① 传输层：HTTP >= 500 与非 JSON 一律网络/服务不可用，不清票、不降级（M3）。
       if (response.status >= 500) return { ok: false, kind: 'server' };
+      // 服务端生成的 X-Request-Id 才是可与日志对上的那个；入站值只作本轮兜底。
+      this.lastRequestId = response.headers.get('x-request-id') || sentRequestId;
       const type = response.headers.get('content-type') ?? '';
       if (!type.includes('application/json')) return { ok: false, kind: 'server' };
       let json: unknown = null;

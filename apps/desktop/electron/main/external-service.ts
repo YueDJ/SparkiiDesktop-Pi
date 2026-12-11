@@ -95,6 +95,10 @@ export interface ExternalServiceOptions {
   legacyBlocked?(): Promise<boolean> | boolean;
   /** 平台票被判 401/112：顺序由 platform-session 负责，这里只报告。 */
   onPlatformAuthFailure?(): void;
+  /** 应用版本：每个平台/雷达请求都带 x-client-version（契约第 ③ 步版本闸）。 */
+  clientVersion?: string;
+  /** 平台模式下的同源地址（来自 bootstrap.server.base_url）：雷达地址随平台下发。 */
+  platformBaseUrl?(): string | null;
 }
 interface StoredConfig {
   mode: ConnectorMode | 'disabled'; baseUrl?: string; timeoutMs?: number;
@@ -110,7 +114,7 @@ interface HttpResult { status: number; headers: Record<string, string>; data: un
 
 const SERVICE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const FORBIDDEN_HEADERS = new Set([
-  'authorization', 'proxy-authorization', 'host', 'cookie', 'set-cookie', 'connection',
+  'authorization', 'proxy-authorization', 'host', 'cookie', 'set-cookie', 'connection', 'x-client-version', 'x-request-id',
   'content-length', 'transfer-encoding', 'upgrade', 'proxy-connection', 'te', 'trailer',
 ]);
 const SENSITIVE_RESPONSE_HEADERS = new Set(['authorization', 'proxy-authorization', 'set-cookie', 'cookie']);
@@ -319,8 +323,11 @@ export class ExternalServiceHub {
     // 旧连接闸门（设计 v1.2 §6.5 第 1 条）：平台票存在或已标 superseded，旧 Key 取不出来。
     if (config.mode === 'disabled' || await this.options.legacyBlocked?.()) return { config, token: undefined };
     const platform = await this.options.platformTicket?.() ?? null;
-    // 平台票就是 /v1/* 的唯一凭据：没有换票，也没有 12h 票落盘。
-    if (platform) return { config, token: platform, platform: true };
+    // 平台票就是 /v1/* 的唯一凭据：没有换票，也没有 12h 票落盘；地址随平台下发。
+    if (platform) {
+      const baseUrl = config.baseUrl ?? this.options.platformBaseUrl?.() ?? undefined;
+      return { config: baseUrl ? { ...config, baseUrl, mode: 'live' } : config, token: platform, platform: true };
+    }
     return { config, token: this.token(config) };
   }
 
@@ -484,6 +491,8 @@ export class ExternalServiceHub {
 
   private async http(config: StoredConfig, request: ConnectorRequest, signal: AbortSignal, token: string | undefined): Promise<HttpResult> {
     const headers: Record<string, string> = { ...request.headers, accept: request.headers?.accept ?? 'application/json' };
+    if (this.options.clientVersion) headers['x-client-version'] = this.options.clientVersion;
+    headers['x-request-id'] = randomUUID();
     if (token) headers.authorization = `Bearer ${token}`;
     if (request.json !== undefined) headers['content-type'] = request.headers?.['content-type'] ?? 'application/json';
     if (request.idempotencyKey) headers['idempotency-key'] = request.idempotencyKey;
@@ -558,10 +567,10 @@ export class ExternalServiceHub {
       const request = validateRequest(raw);
       let config = this.readConfig(service);
       if (config.mode === 'disabled') throw new ConnectorServiceError('NOT_CONFIGURED', 'legacy connection is superseded');
-      if (config.mode === 'live' && !this.getConfig(serviceId).configured) throw new ConnectorServiceError('NOT_CONFIGURED', 'live service is not configured; mock fallback is disabled');
       if (!config.mode || !['mock', 'live'].includes(config.mode)) throw new Error('invalid connector mode');
       const authenticated = await this.effectiveToken(service, config);
       config = authenticated.config;
+      if (config.mode === 'live' && !authenticated.platform && !this.getConfig(serviceId).configured) throw new ConnectorServiceError('NOT_CONFIGURED', 'live service is not configured; mock fallback is disabled');
       let token = authenticated.token;
       const usingPlatform = authenticated.platform === true;
       const controller = new AbortController();
@@ -641,10 +650,10 @@ export class ExternalServiceHub {
       if (request.method !== 'GET') throw new Error('SSE subscriptions must use GET');
       let config = this.readConfig(service);
       if (config.mode === 'disabled') throw new ConnectorServiceError('NOT_CONFIGURED', 'legacy connection is superseded');
-      if (config.mode === 'live' && !this.getConfig(serviceId).configured) throw new ConnectorServiceError('NOT_CONFIGURED', 'live service is not configured; mock fallback is disabled');
-      if (!service.mockSubscribe && config.mode === 'mock') throw new Error('service has no mock SSE transport');
       const authenticated = await this.effectiveToken(service, config);
       config = authenticated.config;
+      if (config.mode === 'live' && !authenticated.platform && !this.getConfig(serviceId).configured) throw new ConnectorServiceError('NOT_CONFIGURED', 'live service is not configured; mock fallback is disabled');
+      if (!service.mockSubscribe && config.mode === 'mock') throw new Error('service has no mock SSE transport');
       const token = authenticated.token;
       const controller = new AbortController();
       subscriptionId = randomUUID();
@@ -700,6 +709,8 @@ export class ExternalServiceHub {
 
   private async *sse(config: StoredConfig, request: ConnectorRequest, token: string | undefined, signal: AbortSignal, lastEventId?: string): AsyncGenerator<unknown> {
     const headers: Record<string, string> = { ...request.headers, accept: 'text/event-stream' };
+    if (this.options.clientVersion) headers['x-client-version'] = this.options.clientVersion;
+    headers['x-request-id'] = randomUUID();
     if (token) headers.authorization = `Bearer ${token}`;
     if (lastEventId) headers['last-event-id'] = lastEventId;
     const streamSignal = AbortSignal.any([signal, AbortSignal.timeout(config.timeoutMs ?? DEFAULT_TIMEOUT)]);

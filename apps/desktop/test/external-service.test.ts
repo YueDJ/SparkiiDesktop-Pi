@@ -22,6 +22,14 @@ function fakeStorage(available = true) {
   };
 }
 
+function headerRecord(init?: RequestInit): Record<string, string> {
+  const raw = init?.headers;
+  if (!raw) return {};
+  if (raw instanceof Headers) return Object.fromEntries(raw.entries());
+  if (Array.isArray(raw)) return Object.fromEntries(raw);
+  return { ...(raw as Record<string, string>) };
+}
+
 function json(data: unknown, init: ResponseInit = {}): Response {
   return new Response(JSON.stringify(data), { status: init.status ?? 200, headers: { 'content-type': 'application/json', ...init.headers } });
 }
@@ -179,6 +187,34 @@ describe('platform ticket and verified roles (no 12h exchange)', () => {
     expect(calls).not.toContain('/v1/auth/token');
     // 12h 票与兑换凭据都不再落盘。
     expect(readFileSync(join(dataDir, 'external-services', 'radar.json'), 'utf8')).not.toContain('userToken');
+  });
+
+  it('sends x-client-version on platform requests and refuses renderer spoofing', async () => {
+    const seen: Array<Record<string, string>> = [];
+    const fetchImpl = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      seen.push(headerRecord(init));
+      return json({ ok: true });
+    }) as unknown as typeof fetch;
+    const base = mkdtempSync(join(tmpdir(), 'sparkii-version-header-'));
+    bases.push(base);
+    const hub = new ExternalServiceHub({
+      dataDir: join(base, 'data'),
+      audit: { append: vi.fn(async (event: unknown) => event) } as unknown as AuditStore,
+      safeStorage: fakeStorage(),
+      fetchImpl,
+      platformTicket: () => 'spk_platform',
+      platformBaseUrl: () => 'https://radar.example',
+      clientVersion: '3.1.8',
+    });
+    hub.register(definition());
+    expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders' })).toMatchObject({ ok: true });
+    expect(seen[0]['x-client-version']).toBe('3.1.8');
+    expect(seen[0]['x-request-id']).toBeTruthy();
+    // renderer 不能自带/覆盖版本头（属于受保护头）。
+    const spoof = await hub.request('session:a', 'radar', {
+      method: 'GET', path: '/v1/tenders', headers: { 'x-client-version': '9.9.9' },
+    });
+    expect(spoof).toMatchObject({ ok: false });
   });
 
   it('rejects a non-admin role at save time and never calls an exchange endpoint', async () => {

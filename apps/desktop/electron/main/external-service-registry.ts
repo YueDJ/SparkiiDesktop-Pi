@@ -33,6 +33,8 @@ export function assembleExternalServices(
     // 来源闸门：平台登录存在或旧连接已 superseded 时，旧 Key 取不出来。
     legacyBlocked: async () => rt.platform.platformSessionExists()
       || Boolean((await loadSettings(rt.dataDir)).legacy?.supersededAt),
+    ...(rt.appVersion ? { clientVersion: rt.appVersion } : {}),
+    platformBaseUrl: () => rt.platform.knowledgeConnection()?.baseUrl ?? null,
     // 112 / 401 的动作顺序由 platform-session 负责；这里只报告。
     onPlatformAuthFailure: () => { void rt.platform.handleAuthFailure('expired'); },
   });

@@ -76,6 +76,8 @@ export interface Runtime {
   platform: PlatformSession;
   /** 启动清扫 + 诊断（会话 JSONL 的知识正文）。装配层在 index.ts 注入。 */
   knowledgeScrub?: KnowledgeScrubber;
+  /** 应用版本：所有平台与雷达请求的 x-client-version。 */
+  appVersion?: string;
   agents: Map<string, AgentRuntime>;
   gate: ApprovalGate; executor: ConnectorExecutor; audit: AuditStore;
   pool: PiRuntimePool; subject: Subject;
@@ -450,6 +452,7 @@ export async function assemble(opts: {
     profiles, agents, gate, executor, audit, pool,
     subject: { userId: userInfo().username, roles: ["admin", "reviewer"] },
     chatSessions, errors, memory, dataDir: opts.dataDir, keyring, piAgentDir,
+    appVersion: opts.version,
     agentData, agentDataSessions,
     profileOf: (id) => {
       const pr = profiles.get(id);

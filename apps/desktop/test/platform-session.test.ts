@@ -146,6 +146,23 @@ describe('platform session state machine', () => {
     expect(serialized).not.toMatch(/"(token|ticket|password)"/);
   });
 
+  it('sends x-request-id and keeps the server-issued id in diagnostics', async () => {
+    const secrets = new MemorySecrets();
+    const { session } = await setup({
+      secrets,
+      fetchImpl: (url, init) => {
+        expect(new Headers(init.headers as HeadersInit).get('x-request-id')).toBeTruthy();
+        return url.endsWith('/api/v1/client/bootstrap')
+          ? json(BOOTSTRAP, 200, { 'x-request-id': 'srv-123' })
+          : json({ code: 404 }, 404);
+      },
+    });
+    await primeReturning(secrets);
+    await session.init();
+    await session.bootstrap();
+    expect(session.diagnostics().lastRequestId).toBe('srv-123');
+  });
+
   it('keeps the ticket and enters degraded on a network failure or non-JSON response', async () => {
     const secrets = new MemorySecrets();
     let html = false;
