@@ -188,7 +188,8 @@ export class PlatformSession {
     this.revokedAt = settings.platform?.revoked?.at;
     this.stored = await this.readStored();
     this.state = this.stored?.token ? 'probing' : 'loggedOut';
-    this.deviceId = (await this.readDeviceId()) ?? undefined;
+    // 设备 ID 在首启生成并落 keyring（不是凭据，但不可搬运）；换机/拷贝数据目录后解不开时会换新。
+    this.deviceId = (await this.ensureDeviceId()) ?? undefined;
     // 30 天清理只在启动跑，失败不影响启动，但必须留痕。
     void this.cleanupLegacy().catch((error) => this.reportCleanupFailure(error));
     return this.status();
@@ -332,7 +333,7 @@ export class PlatformSession {
 
   // ── 登录 ────────────────────────────────────────────────────────────────
 
-  async login(input: { baseUrl: string; email: string; password: string }): Promise<PlatformLoginResult> {
+  async login(input: { baseUrl: string; email: string; password: string; remember?: boolean }): Promise<PlatformLoginResult> {
     const baseUrl = normalizePlatformBaseUrl(input.baseUrl);
     if (!baseUrl) return { ok: false, code: 'INVALID_URL' };
     const email = input.email.trim();
@@ -406,12 +407,14 @@ export class PlatformSession {
       delete platform.revoked;
       await saveSettings(this.options.dataDir, {
         ...settings,
-        platform: { ...platform, baseUrl, email: stored.email, lastLoginAt: iso(this.now()) },
+        platform: input.remember === false
+          ? { baseUrl, lastLoginAt: iso(this.now()) }
+          : { ...platform, baseUrl, email: stored.email, lastLoginAt: iso(this.now()) },
       }).catch(() => undefined);
       this.revokedAt = undefined;
       this.firstRun = false;
       this.persistedBaseUrl = baseUrl;
-      this.persistedEmail = stored.email;
+      this.persistedEmail = input.remember === false ? undefined : stored.email;
       this.state = 'probing';
       this.emit();
       this.options.onAudit?.({
