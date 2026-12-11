@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* 生成 contact-sheet.html：把 shots/ 里 41 张截图排成缩略拼版（浅 / 深两栏，每张下标注屏号与尺寸）。
+/* 生成 contact-sheet.html：把 shots/ 里的截图排成缩略拼版（浅 / 深两栏，每张下标注屏号与尺寸）。
    用法：node make-contact-sheet.js
    然后用无头 Chrome 截 contact-sheet.png（见 shots.sh / README）。 */
 const fs = require('fs');
@@ -11,18 +11,8 @@ const SHOTS = path.join(DIR, 'shots');
 const NAMES = {
   '01': '登录 · 首启态',
   '02': '登录 · 常驻态',
-  '03': '登录 · 五种错误态',
-  '04': '115 · 客户端版本过低',
-  '05': '知识库 · 已登录',
-  '06': '知识库 · 未登录',
-  '07': '知识库 · 112 降级',
-  '08': '招标雷达 · 有服务',
-  '09': '招标雷达 · 未提供能力',
-  '10': '标书写作 · 未登录',
-  '11': '账号抽屉 · 已连接',
-  '12': '知识库 · 旧连接过渡',
-  '13': '平台不支持登录 · 有旧连接',
-  '14': '平台不支持登录 · 无旧连接',
+  '03': '登录 · 失败态',
+  '04': '登录后接通 · 知识库 + 雷达',
 };
 
 const files = fs.readdirSync(SHOTS).filter((f) => f.endsWith('.png')).sort();
