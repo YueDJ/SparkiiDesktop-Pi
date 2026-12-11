@@ -69,11 +69,15 @@ async function setup(opts: {
   if (opts.settings) await saveSettings(dir, opts.settings);
   const secrets = opts.secrets ?? new MemorySecrets();
   const events: string[] = [];
+  const counter = { calls: 0 };
   const session = new PlatformSession({
     dataDir: dir,
     secrets,
     clientVersion: '3.1.8',
-    fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => opts.fetchImpl(String(input), init ?? {})) as typeof fetch,
+    fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      counter.calls += 1;
+      return opts.fetchImpl(String(input), init ?? {});
+    }) as typeof fetch,
     now: opts.now,
     deviceName: 'DESKTOP-1 / tester',
     onAudit: (event) => events.push(event.action),
@@ -81,7 +85,12 @@ async function setup(opts: {
     requestTimeoutMs: 50,
   });
   sessions.push(session);
-  return { session, secrets, events };
+  return {
+    session,
+    secrets,
+    events,
+    counter,
+  };
 }
 
 async function storeTicket(secrets: MemorySecrets) {
@@ -151,6 +160,9 @@ describe('platform session state machine', () => {
     await session.bootstrap();
     expect(session.status().state).toBe('degraded');
     expect(session.status().failure).toBe('network');
+    // 断网时列表区是 0 行：内存 read model 从未建立，磁盘上也没有那批数据。
+    expect(session.status().datasets).toEqual([]);
+    expect(session.status().source).toBe('local');
     expect(secrets.data.has(PLATFORM_SESSION_KEY)).toBe(true);
     html = true;
     await session.bootstrap();
@@ -160,7 +172,7 @@ describe('platform session state machine', () => {
 
   it('runs the 112 revoked sequence in order: state, abort, clear ticket, keep address', async () => {
     const secrets = new MemorySecrets();
-    const { session, events } = await setup({
+    const { session, events, counter } = await setup({
       secrets,
       fetchImpl: (url) => {
         if (url.endsWith('/api/v1/client/bootstrap')) return json({ code: 112, data: { reason: 'revoked' } });
@@ -183,6 +195,11 @@ describe('platform session state machine', () => {
     expect(settings.platform?.email).toBe('zhang@corp.com');
     expect(settings.platform?.revoked).toMatchObject({ sessionId: 's-1' });
     expect(events).toContain('client_session_revoked');
+    // revoked 不自动重试：再调 start() 也不会发请求（只有用户点登录可以）。
+    const callsBefore = counter.calls;
+    session.start();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(counter.calls).toBe(callsBefore);
   });
 
   it('aborts in-flight platform requests when the session is revoked', async () => {
@@ -294,8 +311,11 @@ describe('platform login', () => {
     const settings = await loadSettings(dir);
     expect(settings.platform?.email).toBe('a@b.c');
     expect(settings.platform?.lastLoginAt).toBeTruthy();
-    // Password never reaches settings.json.
-    expect(await readFile(join(dir, 'settings.json'), 'utf8')).not.toContain('secret-pw');
+    // Password / ticket / dataset names never reach settings.json.
+    const settingsText = await readFile(join(dir, 'settings.json'), 'utf8');
+    expect(settingsText).not.toContain('secret-pw');
+    expect(settingsText).not.toContain('spk_new');
+    expect(settingsText).not.toContain('公司制度');
     expect(events).toContain('client_login_success');
   });
 

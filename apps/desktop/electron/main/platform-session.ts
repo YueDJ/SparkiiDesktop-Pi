@@ -711,7 +711,11 @@ export class PlatformSession {
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, opts.timeoutMs);
     try {
-      const headers: Record<string, string> = { accept: 'application/json' };
+      const headers: Record<string, string> = {
+        accept: 'application/json',
+        // 契约 §6.4 第 12 条：新客户端每次请求都带版本，供中间件版本闸使用。
+        'x-client-version': this.options.clientVersion,
+      };
       if (opts.authToken) headers.authorization = `Bearer ${opts.authToken}`;
       if (opts.json !== undefined) headers['content-type'] = 'application/json';
       let response: Response;
