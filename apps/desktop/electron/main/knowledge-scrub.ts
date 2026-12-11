@@ -18,6 +18,16 @@ import { join } from 'node:path';
 
 const KNOWLEDGE_TURN = 'knowledge_turn';
 const KNOWLEDGE_TOOL = 'knowledge.search';
+/**
+ * 磁盘上的工具名不止一种写法：连接器注册的是 `knowledge.search`，而 Pi 运行时把
+ * 工具名当 function name 下发（点号非法），回写会话时记的是 `knowledge_search`。
+ * 真机 2026-12-11 的实测就是这么漏的：只认点号形式时，检索正文整段落进了会话 jsonl。
+ */
+const KNOWLEDGE_TOOL_NAMES = new Set([KNOWLEDGE_TOOL, KNOWLEDGE_TOOL.replace('.', '_')]);
+
+function isKnowledgeSearchTool(name: unknown): boolean {
+  return typeof name === 'string' && KNOWLEDGE_TOOL_NAMES.has(name.trim());
+}
 
 export interface ScrubFailure { path: string; error: string }
 export interface ScrubResult { ok: boolean; changed: boolean; error?: string }
@@ -69,7 +79,7 @@ function stripCitation(citation: unknown): { value: unknown; changed: boolean } 
 }
 
 function scrubToolResult(message: Record<string, unknown>): boolean {
-  if (message.toolName !== KNOWLEDGE_TOOL) return false;
+  if (!isKnowledgeSearchTool(message.toolName)) return false;
   if (!Array.isArray(message.content)) return false;
   let changed = false;
   const content = message.content.map((part) => {

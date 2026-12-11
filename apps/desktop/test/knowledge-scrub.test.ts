@@ -79,6 +79,25 @@ describe('knowledge session scrub', () => {
     expect(parsed[2].message.toolName).toBe('knowledge.search');
   });
 
+  it('removes bodies when the runtime records the tool under its wire name', () => {
+    // The Pi runtime registers knowledge.search as `knowledge_search` (function
+    // names cannot carry a dot), so the entry on disk uses that spelling. A real
+    // run on 2026-12-11 left every chunk body in the session jsonl because the
+    // scrub only knew the connector's dotted name.
+    const wireNamed = {
+      ...toolResultEntry,
+      message: { ...toolResultEntry.message, toolName: 'knowledge_search' },
+    };
+    const { text, changed } = scrubKnowledgeSessionText(jsonl([userEntry, wireNamed]));
+    expect(changed).toBe(true);
+    expect(text).not.toContain(SNIPPET);
+    expect(text).not.toContain('第二段正文');
+    expect(text).toContain(OTHER);
+    const parsed = text.trim().split('\n').map((line) => JSON.parse(line));
+    expect(JSON.parse(parsed[1].message.content[0].text)).toMatchObject({ redacted: true, hits: 2 });
+    expect(parsed[1].message.toolName).toBe('knowledge_search');
+  });
+
   it('leaves non-knowledge tool results and truncated crash residue untouched', () => {
     const bash = {
       type: 'message', id: 'e3', parentId: null, timestamp: 't',
