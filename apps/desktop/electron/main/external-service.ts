@@ -85,11 +85,26 @@ export interface ExternalServiceOptions {
   confirmAction?(owner: string, serviceId: string, action: string, summary: string): Promise<boolean>;
   desktopUser?(): string;
   now?: () => number;
+  /**
+   * 平台票（设计 v1.2 §3.3 / D1）：平台模式下 `/v1/*` 直接吃 `spk_`，不再换 12h 票；
+   * 返回值只在本进程内使用，绝不交给 renderer。
+   */
+  platformTicket?(): Promise<string | null> | string | null;
+  /**
+   * 旧连接闸门：平台登录存在或 `legacy.supersededAt` 已写时，旧 Key 取不出来。
+   * 这是「界面上没有输入框」与「数据层不再使用旧 Key」之间唯一可靠的那道门。
+   */
+  legacyBlocked?(): Promise<boolean> | boolean;
+  /** 平台票被判 401/112：顺序由 platform-session 负责，这里只报告。 */
+  onPlatformAuthFailure?(): void;
 }
 interface StoredConfig {
-  mode: ConnectorMode; baseUrl?: string; timeoutMs?: number;
+  mode: ConnectorMode | 'disabled'; baseUrl?: string; timeoutMs?: number;
   tokenEncrypted?: string; tokenOrigin?: string;
   userTokenEncrypted?: string; userTokenOrigin?: string; userTokenExpiresAt?: number; userTokenUserId?: string;
+  /** superseded 事务写入；旧连接只保留地址与凭据供诊断，永不参与连接。 */
+  superseded?: boolean;
+  purgedAt?: string;
 }
 export interface ExternalServiceIdentity { userId: string; tenantId: string; roles: string[] }
 interface Operation { controller: AbortController; owner: string }
@@ -278,7 +293,7 @@ export class ExternalServiceHub {
     let parsed: StoredConfig;
     try { parsed = JSON.parse(readFileSync(file, 'utf8')) as StoredConfig; }
     catch { throw Object.assign(new Error('service config is corrupt'), { code: 'CONFIG_CORRUPT' }); }
-    if (!parsed || !['mock', 'live'].includes(parsed.mode)) throw Object.assign(new Error('service config is corrupt'), { code: 'CONFIG_CORRUPT' });
+    if (!parsed || !['mock', 'live', 'disabled'].includes(parsed.mode)) throw Object.assign(new Error('service config is corrupt'), { code: 'CONFIG_CORRUPT' });
     if (parsed.baseUrl !== undefined) validateBaseUrl(parsed.baseUrl);
     if (parsed.timeoutMs !== undefined && (!Number.isInteger(parsed.timeoutMs) || parsed.timeoutMs < 1000 || parsed.timeoutMs > 120_000)) throw new Error('invalid service timeout');
     if (parsed.tokenEncrypted !== undefined && (typeof parsed.tokenEncrypted !== 'string' || parsed.tokenEncrypted.length > 1024 * 1024)) throw new Error('invalid encrypted credential');
@@ -360,7 +375,14 @@ export class ExternalServiceHub {
     } finally { clearTimeout(timeout); }
   }
 
-  private async ensureUserToken(service: ExternalServiceDefinition, config: StoredConfig): Promise<{ config: StoredConfig; token?: string }> {
+  private async ensureUserToken(service: ExternalServiceDefinition, config: StoredConfig): Promise<{ config: StoredConfig; token?: string; platform?: boolean }> {
+    // 旧连接闸门（设计 v1.2 §6.5 第 1 条）：平台票存在或已标 superseded，旧 Key 取不出来。
+    if (config.mode === 'disabled' || await this.options.legacyBlocked?.()) return { config, token: undefined };
+    const platform = await this.options.platformTicket?.() ?? null;
+    if (platform) {
+      // 平台票就是 `/v1/*` 的唯一凭据：不换票、不落盘、不进 renderer。
+      return { config, token: platform, platform: true };
+    }
     if (!service.userToken || config.mode === 'mock') return { config, token: this.token(config) };
     if (config.userTokenEncrypted && config.userTokenExpiresAt !== undefined
       && config.userTokenUserId === this.options.desktopUser?.()
@@ -382,13 +404,15 @@ export class ExternalServiceHub {
   }
 
   private async assertConfigRole(service: ExternalServiceDefinition, config: StoredConfig, tokenOverride?: string): Promise<StoredConfig> {
-    if (!service.configRole || config.mode === 'mock') return config;
-    const authenticated = service.userToken
+    if (!service.configRole || config.mode === 'mock' || config.mode === 'disabled') return config;
+    const platform = await this.options.platformTicket?.() ?? null;
+    const authenticated = service.userToken && !platform
       ? await this.exchangeUserToken(service, config, tokenOverride, false)
       : config;
-    const token = service.userToken
-      ? this.options.safeStorage.decryptString(Buffer.from(authenticated.userTokenEncrypted!, 'base64'))
-      : tokenOverride ?? this.token(config);
+    const token = platform
+      ?? (service.userToken
+        ? this.options.safeStorage.decryptString(Buffer.from(authenticated.userTokenEncrypted!, 'base64'))
+        : tokenOverride ?? this.token(config));
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), config.timeoutMs ?? DEFAULT_TIMEOUT);
     try {
@@ -443,11 +467,41 @@ export class ExternalServiceHub {
     const config = this.readConfig(service);
     const hasToken = Boolean(config.tokenEncrypted);
     return {
-      ok: true, mode: config.mode,
-      configured: config.mode === 'mock' || Boolean(config.baseUrl && (!service.credentialRequired || hasToken)),
+      ok: true, mode: config.mode === 'disabled' ? 'mock' : config.mode,
+      // superseded 的旧连接只作诊断，永远不算「已配置」。
+      configured: config.mode !== 'disabled' && (config.mode === 'mock' || Boolean(config.baseUrl && (!service.credentialRequired || hasToken))),
       ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
       ...(config.timeoutMs ? { timeoutMs: config.timeoutMs } : {}),
     };
+  }
+
+  /** 旧连接 superseded 事务第 ② 步：改 disabled + superseded，保留地址与凭据供诊断。 */
+  async supersedeLegacy(): Promise<void> {
+    for (const service of this.services.values()) {
+      if (!existsSync(this.configFile(service.id))) continue;
+      const config = this.readConfig(service, true);
+      this.writeConfig(service, { ...config, mode: 'disabled', superseded: true });
+    }
+  }
+
+  /** 30 天清理：删掉旧凭据（票 / 兑换凭据），保留 baseUrl 与 supersededAt。 */
+  async purgeLegacyCredentials(): Promise<void> {
+    for (const service of this.services.values()) {
+      if (!existsSync(this.configFile(service.id))) continue;
+      const config = this.readConfig(service, true);
+      const {
+        tokenEncrypted: _token, tokenOrigin: _tokenOrigin,
+        userTokenEncrypted: _userToken, userTokenOrigin: _userTokenOrigin,
+        userTokenExpiresAt: _userTokenExpiresAt, userTokenUserId: _userTokenUserId,
+        ...rest
+      } = config;
+      this.writeConfig(service, {
+        ...rest,
+        mode: 'disabled',
+        superseded: true,
+        purgedAt: new Date(this.options.now?.() ?? Date.now()).toISOString(),
+      });
+    }
   }
 
   async saveConfig(owner: string, serviceId: string, raw: { mode: ConnectorMode; baseUrl?: string; timeoutMs?: number; token?: string }): Promise<ConnectorConfigResult> {
@@ -595,11 +649,13 @@ export class ExternalServiceHub {
       const request = validateRequest(raw);
       if (service.userToken && request.path === service.userToken.path) throw new ConnectorServiceError('ACTION_DENIED', 'token exchange is main-owned');
       let config = this.readConfig(service);
+      if (config.mode === 'disabled') throw new ConnectorServiceError('NOT_CONFIGURED', 'legacy connection is superseded');
       if (config.mode === 'live' && !this.getConfig(serviceId).configured) throw new ConnectorServiceError('NOT_CONFIGURED', 'live service is not configured; mock fallback is disabled');
       if (!config.mode || !['mock', 'live'].includes(config.mode)) throw new Error('invalid connector mode');
       const authenticated = await this.ensureUserToken(service, config);
       config = authenticated.config;
       let token = authenticated.token;
+      const usingPlatform = authenticated.platform === true;
       const controller = new AbortController();
       operationId = signalId ?? randomUUID();
       if (this.operations.has(operationId)) throw new ConnectorServiceError('OPERATION_EXISTS', 'signal id is already registered');
@@ -617,6 +673,15 @@ export class ExternalServiceHub {
           if (controller.signal.aborted) throw abortError();
           try {
             result = await this.once(service, config, request, controller, token);
+            if (result.status === 401 && usingPlatform) {
+              if (!refreshed) {
+                // 契约 §3.2：至多一次重放，不带任何换票动作，仍 401 就地降级。
+                refreshed = true;
+                continue;
+              }
+              this.options.onPlatformAuthFailure?.();
+              return requestError('PLATFORM_SESSION_EXPIRED', '平台登录已失效，请重新登录', { status: 401, requestId });
+            }
             if (result.status === 401 && service.userToken && !refreshed) {
               const { userTokenEncrypted: _encrypted, userTokenOrigin: _origin, userTokenExpiresAt: _expiry, userTokenUserId: _userId, ...withoutUserToken } = config;
               config = withoutUserToken;
@@ -677,6 +742,7 @@ export class ExternalServiceHub {
       const request = validateRequest(raw);
       if (request.method !== 'GET') throw new Error('SSE subscriptions must use GET');
       let config = this.readConfig(service);
+      if (config.mode === 'disabled') throw new ConnectorServiceError('NOT_CONFIGURED', 'legacy connection is superseded');
       if (config.mode === 'live' && !this.getConfig(serviceId).configured) throw new ConnectorServiceError('NOT_CONFIGURED', 'live service is not configured; mock fallback is disabled');
       if (!service.mockSubscribe && config.mode === 'mock') throw new Error('service has no mock SSE transport');
       const authenticated = await this.ensureUserToken(service, config);

@@ -4382,7 +4382,38 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     logs: await logger.export(),
     audit: await rt.audit.exportJsonl(),
     runtime: await verifyRuntime(process.env),
+    platform: rt.platform.diagnostics(),
   }));
+
+  // ── 平台登录门（设计 v1.2 §3.3 / §3.5）────────────────────────────────────
+  // 只暴露派生视图：这里没有、也不许新增任何返回票面值或密码的 channel。
+  rt.platform.subscribe((status) => {
+    getWindow()?.webContents.send('sparkii:event:platform-status', status);
+  });
+  ipcMain.handle('sparkii:platformStatus', () => rt.platform.status());
+  ipcMain.handle('sparkii:platformLogin', async (_e, input: unknown) => {
+    const rec = (input ?? {}) as { baseUrl?: unknown; email?: unknown; password?: unknown; remember?: unknown };
+    if (typeof rec.baseUrl !== 'string' || rec.baseUrl.length > 2048
+      || typeof rec.email !== 'string' || rec.email.length > 320
+      || typeof rec.password !== 'string' || rec.password.length > 1024) {
+      return { ok: false, code: 'BAD_CREDENTIALS' };
+    }
+    return rt.platform.login({
+      baseUrl: rec.baseUrl,
+      email: rec.email,
+      password: rec.password,
+      remember: rec.remember !== false,
+    });
+  });
+  ipcMain.handle('sparkii:platformLogout', () => rt.platform.logout());
+  ipcMain.handle('sparkii:platformRetry', () => rt.platform.retry());
+  ipcMain.handle('sparkii:platformDismiss', () => rt.platform.dismissGate());
+  ipcMain.handle('sparkii:platformProbe', async (_e, input?: { baseUrl?: unknown }) => {
+    const baseUrl = typeof input?.baseUrl === 'string' && input.baseUrl.length <= 2048 ? input.baseUrl : undefined;
+    const probe = await rt.platform.probePublicKey({ ...(baseUrl ? { baseUrl } : {}), force: true });
+    return { kind: probe.kind };
+  });
+  ipcMain.handle('sparkii:platformRefreshKnowledge', () => rt.platform.refreshKnowledge());
   ipcMain.handle('sparkii:listErrors', () => rt.errors.list());
   ipcMain.handle('sparkii:appendError', (_e, rec: { id: string; message: string; source: string; createdAt: number }) => rt.errors.append(rec));
   ipcMain.handle('sparkii:clearError', (_e, id: string) => { rt.errors.clearOne(id); return { ok: true }; });

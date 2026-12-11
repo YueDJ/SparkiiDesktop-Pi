@@ -1,5 +1,6 @@
 import { dialog } from 'electron';
 import { userInfo } from 'node:os';
+import { loadSettings } from './settings.js';
 import { ExternalServiceHub } from './external-service.js';
 import { externalServicePlugins } from './external-service-plugins.js';
 import type { Runtime } from './runtime.js';
@@ -13,7 +14,8 @@ export function assembleExternalServices(
     dataDir: rt.dataDir,
     audit: rt.audit,
     safeStorage,
-    desktopUser: () => userInfo().username,
+    // 认领判据以平台 `user.id` 为准（设计 v1.2 §0.2 / M5），不再用 OS 用户名。
+    desktopUser: () => rt.platform.platformUserId() ?? userInfo().username,
     confirmAction: async (_owner, _serviceId, _action, summary) => {
       const result = await dialog.showMessageBox({
         type: 'warning',
@@ -26,6 +28,13 @@ export function assembleExternalServices(
       });
       return result.response === 1;
     },
+    // `/v1/*` 直接吃平台票：没有换票、没有 12h 票落盘。
+    platformTicket: () => rt.platform.ticket(),
+    // 来源闸门：平台登录存在或旧连接已 superseded 时，旧 Key 取不出来。
+    legacyBlocked: async () => rt.platform.platformSessionExists()
+      || Boolean((await loadSettings(rt.dataDir)).legacy?.supersededAt),
+    // 112 / 401 的动作顺序由 platform-session 负责；这里只报告。
+    onPlatformAuthFailure: () => { void rt.platform.handleAuthFailure('expired'); },
   });
   for (const plugin of externalServicePlugins) {
     if (rt.agents.has(plugin.agentId)) plugin.register(hub, rt);
