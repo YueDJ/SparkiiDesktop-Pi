@@ -72,11 +72,11 @@ export class SparkiiRagClient {
     const type = res.headers.get('content-type') ?? '';
     if (type.includes('application/json')) {
       const payload = await this.parseJson(res);
-      this.assertOk(payload);
-      throw new ConnectorError('CONNECTOR_IO', 'document fetch returned JSON instead of file bytes');
+      this.assertOk(payload, res.status);
+      throw new ConnectorError('CONNECTOR_IO', 'document fetch returned JSON instead of file bytes', { status: res.status });
     }
     if (!res.ok) {
-      throw new ConnectorError('CONNECTOR_IO', `document fetch failed: ${res.status}`);
+      throw new ConnectorError('CONNECTOR_IO', `document fetch failed: ${res.status}`, { status: res.status });
     }
     return new Uint8Array(await res.arrayBuffer());
   }
@@ -88,9 +88,9 @@ export class SparkiiRagClient {
   private async requestJson(url: string, init: RequestInit): Promise<unknown> {
     const res = await this.send(url, init);
     const payload = await this.parseJson(res);
-    this.assertOk(payload);
+    this.assertOk(payload, res.status);
     if (!res.ok) {
-      throw new ConnectorError('CONNECTOR_IO', `HTTP ${res.status}`);
+      throw new ConnectorError('CONNECTOR_IO', `HTTP ${res.status}`, { status: res.status });
     }
     return payload;
   }
@@ -111,10 +111,13 @@ export class SparkiiRagClient {
     }
   }
 
-  private assertOk(payload: unknown): void {
+  private assertOk(payload: unknown, status?: number): void {
     const record = payload !== null && typeof payload === 'object' ? payload as { code?: unknown; message?: unknown } : {};
     if (record.code != null && Number(record.code) !== 0) {
-      throw new ConnectorError('CONNECTOR_DENIED', String(record.message ?? 'SparkiiRAG request failed'));
+      throw new ConnectorError('CONNECTOR_DENIED', String(record.message ?? 'SparkiiRAG request failed'), {
+        ...(status !== undefined ? { status } : {}),
+        remoteCode: Number(record.code),
+      });
     }
   }
 }

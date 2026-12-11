@@ -13,7 +13,16 @@ export interface ToolDef {
 }
 export interface Connector { id: string; tools: ToolDef[]; init(cfg: unknown): Promise<void>; }
 export class ConnectorError extends Error {
-  constructor(public code: 'CONNECTOR_UNSUPPORTED' | 'CONNECTOR_IO' | 'CONNECTOR_DENIED', message: string) {
+  /** HTTP status / 平台信封里的 code 只用于平台登录降级判定，不改变既有 code 语义。 */
+  readonly status: number | undefined;
+  readonly remoteCode: number | undefined;
+  constructor(
+    public code: 'CONNECTOR_UNSUPPORTED' | 'CONNECTOR_IO' | 'CONNECTOR_DENIED',
+    message: string,
+    detail?: { status?: number; remoteCode?: number },
+  ) {
     super(message);
+    this.status = detail?.status;
+    this.remoteCode = detail?.remoteCode;
   }
 }

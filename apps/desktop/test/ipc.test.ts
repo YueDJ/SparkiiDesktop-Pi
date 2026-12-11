@@ -329,6 +329,28 @@ async function makeRuntime(opts: {
     },
     __setRuntimeGeneration: (generation: number) => { runtimeGeneration = generation; },
     subject: { userId: 'tester', roles: ['admin'] },
+    // 平台登录门 stub：本文件只测既有通道，不驱动真实 PlatformSession。
+    platform: {
+      subscribe: vi.fn(() => () => {}),
+      status: vi.fn(() => ({
+        state: 'loggedOut', baseUrl: '', source: 'local', features: { tenderRadar: false },
+        datasets: [], firstRun: false, remembered: true,
+      })),
+      diagnostics: vi.fn(() => ({})),
+      platformSessionExists: vi.fn(() => false),
+      knowledgeConnection: vi.fn(() => null),
+      platformUserId: vi.fn(() => undefined),
+      ticket: vi.fn(() => null),
+      handleAuthFailure: vi.fn(async () => {}),
+      login: vi.fn(async () => ({ ok: false, code: 'BAD_CREDENTIALS' })),
+      logout: vi.fn(async () => ({ ok: true })),
+      retry: vi.fn(async () => ({ ok: false })),
+      dismissGate: vi.fn(async () => ({ ok: true })),
+      probePublicKey: vi.fn(async () => ({ kind: 'ok' })),
+      refreshKnowledge: vi.fn(async () => ({ ok: false })),
+      init: vi.fn(async () => ({})),
+      start: vi.fn(),
+    },
     security: opts.security,
     memory: opts.memory,
     externalServices: opts.externalServices,
@@ -502,7 +524,7 @@ describe('ipc provider handlers', () => {
     await mkdir(piAgentDir, { recursive: true });
     const keyring = new Keyring(join(dataDir, 'keyring'), fakeSafeStorage());
     const setKey = vi.fn(async (providerId: string, key: string) => {
-      await keyring.set(`apiKey:${providerId}`, key);
+      await keyring.set(`apiKey.${providerId}`, key);
     });
     const client = { send: async () => ({ success: true }) };
     const rt = await makeRuntime({ dataDir, piAgentDir, client, setKey });
@@ -523,7 +545,7 @@ describe('ipc provider handlers', () => {
       ollama: { baseUrl: 'http://127.0.0.1:11434/v1', api: 'openai-completions' },
     });
     expect(cfg.providers.deepseek).toBeUndefined();
-    expect(await keyring.get('apiKey:ollama')).toBe('sk-ollama');
+    expect(await keyring.get('apiKey.ollama')).toBe('sk-ollama');
     expect(rt.pool.broadcast as unknown as ReturnType<typeof vi.fn>).toHaveBeenCalledWith({
       type: 'set_api_key',
       provider: 'ollama',

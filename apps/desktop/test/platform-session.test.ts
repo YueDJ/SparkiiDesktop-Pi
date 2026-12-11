@@ -185,6 +185,36 @@ describe('platform session state machine', () => {
     expect(events).toContain('client_session_revoked');
   });
 
+  it('aborts in-flight platform requests when the session is revoked', async () => {
+    const secrets = new MemorySecrets();
+    let release: (() => void) | undefined;
+    const { session } = await setup({
+      secrets,
+      fetchImpl: (url, init) => {
+        if (!url.endsWith('/api/v1/client/bootstrap')) return json({ code: 0 });
+        // Hang until the registry aborts this request.
+        return new Promise<Response>((_resolve, reject) => {
+          const signal = init.signal as AbortSignal | undefined;
+          release = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+          signal?.addEventListener('abort', () => release?.(), { once: true });
+        });
+      },
+    });
+    await primeReturning(secrets);
+    await session.init();
+    const pending = session.bootstrap();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const sequence: string[] = [];
+    (session as unknown as { options: { onStatus?: (status: { state: string }) => void } }).options.onStatus =
+      (status) => sequence.push(status.state);
+    await session.handleAuthFailure('revoked');
+    await pending;
+    // State is written before the abort/cleanup, and the cloud request was cut.
+    expect(sequence[0]).toBe('revoked');
+    expect(session.status().state).toBe('revoked');
+    expect(session.ticket()).toBeNull();
+  });
+
   it('treats 401 as expired and does not write a revoked marker', async () => {
     const secrets = new MemorySecrets();
     const { session } = await setup({

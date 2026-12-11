@@ -1835,10 +1835,11 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     assertBinding: () => void = () => {},
   ): Promise<{ ok: true; path: string } | { ok: false; error: { code: string; message: string } }> {
     assertBinding();
-    const rag = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
+    const platform = backend === 'sparkiirag' ? platformKnowledge() : null;
+    const settingsRag = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
+    const rag = platform ? { ...settingsRag, baseUrl: platform.baseUrl } : settingsRag;
     assertBinding();
-    const credential = await rt.knowledgeToken(backend);
-    assertBinding();
+    const credential = platform ? platform.credential : await rt.knowledgeToken(backend);
     const client = knowledgeClientFor(backend, rag, credential);
     if (!client) {
       const label = backend === 'sparkiionto' ? 'API Token' : 'API Key';
@@ -1856,6 +1857,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       assertBinding();
       return { ok: true, path: cached.path };
     } catch (e) {
+      const mapped = platformKnowledgeFailure(e);
+      if (mapped) return { ok: false, error: mapped };
       return { ok: false, error: { code: 'CONNECTOR_IO', message: (e as Error).message } };
     }
   }
@@ -1996,9 +1999,15 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }
     const knowledge = knowledgeFromManifest(rt.profileOf(profileId).profile.manifest);
     const backend = remoteKnowledgeBackend(knowledge.backend);
-    const rag = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
+    const platform = backend === 'sparkiirag' ? platformKnowledge() : null;
+    const settingsRag = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
+    const rag = platform ? { ...settingsRag, baseUrl: platform.baseUrl } : settingsRag;
     assertBinding();
-    const apiKey = knowledge.backend === 'bm25' ? null : await rt.knowledgeToken(backend);
+    const apiKey = knowledge.backend === 'bm25'
+      ? null
+      : platform
+        ? platform.credential
+        : await rt.knowledgeToken(backend);
     assertBinding();
     const searchTool = knowledgeConnector.tools.find((t) => t.name === 'knowledge.search')!;
     const out = await runMainKnowledgeSearch({
@@ -2025,6 +2034,10 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       persistDefault: (id) => persistDefaultDataset(profileId, backend, id, assertBinding),
     });
     assertBinding();
+    if (!out.ok) {
+      const mapped = platformKnowledgeFailure(out.error);
+      if (mapped) return { ok: false, error: mapped };
+    }
     await rt.audit.append({
       actor: rt.subject.userId,
       action: 'tool.read',
@@ -2054,11 +2067,46 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     return out;
   }
 
+  /** 平台模式下的知识库连接；未登录返回 null。 */
+  function platformKnowledge(): { baseUrl: string; credential: string } | null {
+    return rt.platform.knowledgeConnection();
+  }
+
+  /**
+   * 112/401 的动作序列由 platform-session 统一执行；这里只把工具结果换成
+   * 一个模型可读、界面可展示的稳定错误码（会话继续，不打断本地任务）。
+   */
+  function platformKnowledgeFailure(error: unknown): { code: string; message: string } | null {
+    if (!rt.platform.platformSessionExists()) return null;
+    const rec = (error ?? {}) as { code?: string; status?: number; remoteCode?: number };
+    if (rec.status === 401 || rec.remoteCode === 112 || rec.remoteCode === 401) {
+      void rt.platform.handleAuthFailure('expired');
+      return { code: 'PLATFORM_SESSION_EXPIRED', message: '平台登录已失效，请重新登录' };
+    }
+    if ((typeof rec.status === 'number' && rec.status >= 500) || rec.code === 'CONNECTOR_IO') {
+      return { code: 'PLATFORM_UNREACHABLE', message: '无法连接平台，请稍后重试' };
+    }
+    return null;
+  }
+
   /** 会话前探活：按该 profile 的后端取配置与凭据（`bm25` 不需要探活）。 */
   async function assertKnowledgeReady(profileId: string): Promise<{ ok: true } | { ok: false; code: string; error: string }> {
     const knowledge = knowledgeFromManifest(rt.profileOf(profileId).profile.manifest);
     if (knowledge.backend === 'bm25') return { ok: true };
     const backend = remoteKnowledgeBackend(knowledge.backend);
+    const platform = platformKnowledge();
+    if (rt.platform.platformSessionExists()) {
+      if (!platform) return { ok: false, code: 'PLATFORM_SESSION_EXPIRED', error: '平台登录已失效，请重新登录' };
+      if (backend !== 'sparkiirag') return { ok: true };
+      try {
+        const datasets = await new SparkiiRagClient({ baseUrl: platform.baseUrl, apiKey: platform.credential }).listDatasets();
+        if (datasets.length === 0) return { ok: false, code: 'PLATFORM_UNREACHABLE', error: '平台没有可用的数据集' };
+        return { ok: true };
+      } catch (e) {
+        const mapped = platformKnowledgeFailure(e);
+        return { ok: false, code: mapped?.code ?? 'PLATFORM_UNREACHABLE', error: mapped?.message ?? '无法连接平台，请稍后重试' };
+      }
+    }
     const rag = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
     const credential = await rt.knowledgeToken(backend);
     if (backend === 'sparkiirag') {
