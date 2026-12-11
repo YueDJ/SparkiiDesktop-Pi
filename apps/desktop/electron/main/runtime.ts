@@ -147,8 +147,13 @@ export interface KnowledgeSecretStore {
   setKnowledgeToken(backend: KnowledgeBackendId, token: string): Promise<void>;
 }
 
-/** 知识后端凭据命名空间：与模型服务商的 `apiKey:<provider>` 完全隔离。 */
-export const KNOWLEDGE_SECRET_PREFIX = "knowledge:";
+/** 知识后端凭据命名空间：与模型服务商的 `apiKey.<provider>` 完全隔离。
+ *
+ * 历史上用的是 `knowledge:<backend>`；冒号在 Windows 上是 ADS（见 keyring.ts），
+ * 因此改成 `knowledge.<backend>`，旧名只读一次并迁移。
+ */
+export const KNOWLEDGE_SECRET_PREFIX = "knowledge.";
+const LEGACY_KNOWLEDGE_SECRET_PREFIX = "knowledge:";
 
 export function createKeyStore(keyring: Keyring): KeyStore {
   const keyCache = new Map<string, string>();
@@ -179,8 +184,12 @@ export function createKnowledgeSecretStore(keyring: Keyring, apiKeys: KeyStore):
       const cached = tokenCache.get(backend);
       if (cached !== undefined) return cached;
       const token = await keyring.get(`${KNOWLEDGE_SECRET_PREFIX}${backend}`);
-      if (token !== null) tokenCache.set(backend, token);
-      return token;
+      if (token !== null) { tokenCache.set(backend, token); return token; }
+      const legacy = await keyring.getLegacy(`${LEGACY_KNOWLEDGE_SECRET_PREFIX}${backend}`);
+      if (legacy === null) return null;
+      await keyring.set(`${KNOWLEDGE_SECRET_PREFIX}${backend}`, legacy).catch(() => undefined);
+      tokenCache.set(backend, legacy);
+      return legacy;
     },
     async setKnowledgeToken(backend: KnowledgeBackendId, token: string): Promise<void> {
       if (backend === "sparkiirag") {
