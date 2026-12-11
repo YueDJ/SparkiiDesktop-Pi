@@ -164,8 +164,15 @@ export function platformKnowledgeFailure(
     return { code: 'PLATFORM_ACCESS_DISABLED', message: '该部署未开放客户端接入' };
   }
   if (rec.status === 401 || rec.remoteCode === 112 || rec.remoteCode === 401) {
-    void platform.handleAuthFailure('expired');
-    return { code: 'PLATFORM_SESSION_EXPIRED', message: '平台登录已失效，请重新登录' };
+    // 112 的 data.reason 决定下一步动作：设备被注销时要说「该设备已被注销」，
+    // 登录过期才说「登录已失效」。两者都返回同一个工具错误码（契约单轨），
+    // 但状态机必须分开落，否则界面会把用户引到错误的路。
+    const reason = rec.remoteReason === 'revoked' ? 'revoked' : 'expired';
+    void platform.handleAuthFailure(reason);
+    return {
+      code: 'PLATFORM_SESSION_EXPIRED',
+      message: reason === 'revoked' ? '该设备已被注销，请重新登录' : '平台登录已失效，请重新登录',
+    };
   }
   if ((typeof rec.status === 'number' && rec.status >= 500) || rec.code === 'CONNECTOR_IO') {
     return { code: 'PLATFORM_UNREACHABLE', message: '无法连接平台，请稍后重试' };

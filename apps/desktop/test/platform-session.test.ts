@@ -358,6 +358,24 @@ describe('platform knowledge failure mapping', () => {
     expect(platform.noteAccessDisabled).not.toHaveBeenCalled();
   });
 
+  it('separates a revoked device from an expired ticket', () => {
+    // 112 的 data.reason 决定下一步动作：注销要说「该设备已被注销」，过期才说登录失效。
+    // 真机 2026-12-11 跑出来的是两者都被报成「登录已失效，请重新登录」。
+    const revoked = make();
+    expect(platformKnowledgeFailure({ remoteCode: 112, remoteReason: 'revoked', status: 200 }, revoked))
+      .toEqual({ code: 'PLATFORM_SESSION_EXPIRED', message: '该设备已被注销，请重新登录' });
+    expect(revoked.handleAuthFailure).toHaveBeenCalledWith('revoked');
+
+    const expired = make();
+    expect(platformKnowledgeFailure({ remoteCode: 112, remoteReason: 'expired', status: 200 }, expired))
+      .toEqual({ code: 'PLATFORM_SESSION_EXPIRED', message: '平台登录已失效，请重新登录' });
+    expect(expired.handleAuthFailure).toHaveBeenCalledWith('expired');
+
+    const bare = make();
+    expect(platformKnowledgeFailure({ remoteCode: 112, status: 200 }, bare).message).toBe('平台登录已失效，请重新登录');
+    expect(bare.handleAuthFailure).toHaveBeenCalledWith('expired');
+  });
+
   it('treats transport failure as unreachable and does nothing for an unrelated error', () => {
     const platform = make();
     expect(platformKnowledgeFailure({ code: 'CONNECTOR_IO' }, platform)).toMatchObject({ code: 'PLATFORM_UNREACHABLE' });
