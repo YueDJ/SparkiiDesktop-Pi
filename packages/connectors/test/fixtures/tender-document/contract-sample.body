@@ -1,0 +1,26 @@
+{
+  "tenderId": "demo-tender-001",
+  "contentHash": "sha256:9f2c0f9b7c4f0c5d1f5f6a4e2b3c8d7e1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6d",
+  "status": "ok",
+  "contentGaps": [
+    { "source": "announcement", "ord": 3 },
+    { "source": "attachment", "attachmentId": "att-0001", "ord": 2 }
+  ],
+  "source": {
+    "kind": "archived",
+    "name": "广州公共资源交易中心",
+    "url": "https://example.invalid/notice/demo-tender-001",
+    "fetchedAt": "2026-12-01T09:30:00Z"
+  },
+  "pages": [
+    { "page": 0, "text": "一、项目基本情况。", "source": "announcement", "paragraph": 1, "ord": 1 },
+    { "page": 0, "text": "采购人拟采购直饮水设备一批，", "source": "announcement", "paragraph": 1, "ord": 2 },
+    { "page": 0, "text": "预算 86.00 万元。", "source": "announcement", "paragraph": 2, "ord": 4 },
+    { "page": 0, "text": "二、申请人的资格要求。", "source": "announcement", "paragraph": 3, "ord": 5 },
+    { "page": 1, "text": "第一章 招标公告。", "source": "attachment", "attachmentId": "att-0001", "pageCount": 3, "displayName": "招标文件", "ord": 1 },
+    { "page": 2, "text": "第二章 投标人须知。", "source": "attachment", "attachmentId": "att-0001", "pageCount": 3, "displayName": "招标文件", "ord": 3 },
+    { "page": 3, "text": "第三章 评标办法。", "source": "attachment", "attachmentId": "att-0001", "pageCount": 3, "displayName": "招标文件", "ord": 4 },
+    { "page": 1, "text": "评分细则：技术分 60 分。", "source": "attachment", "attachmentId": "att-0002", "pageCount": 1, "ord": 1 },
+    { "page": 0, "text": "扫描件的文字层：维保期 3 年。", "source": "attachment_text", "attachmentId": "att-0002", "ord": 1 }
+  ]
+}

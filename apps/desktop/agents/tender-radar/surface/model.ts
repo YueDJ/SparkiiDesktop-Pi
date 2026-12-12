@@ -334,13 +334,61 @@ function addUnit(marks: Map<number, Set<string>>, at: number, unit: string): voi
   marks.set(at, units);
 }
 
-const gapOrd = (gap: TenderContentGap): number | undefined => (typeof gap.ord === 'number' ? gap.ord : undefined);
-const gapParagraph = (gap: TenderContentGap): number | undefined => (typeof gap.paragraph === 'number' ? gap.paragraph : undefined);
+/**
+ * 平台缺口的归属。组键 = `attachmentId ?? source`；客户端不替缺口挑组（挑就是编）。
+ */
+type GapTarget =
+  | { group: 'announcement' }
+  | { group: 'attachment'; attachmentId: string }
+  | { group: 'attachment_text' };
+
+function gapTarget(gap: TenderContentGap): GapTarget | null {
+  if (gap.source === 'announcement') return { group: 'announcement' };
+  if (gap.source === 'attachment_text') return { group: 'attachment_text' };
+  if (gap.source === 'attachment' && gap.attachmentId) return { group: 'attachment', attachmentId: gap.attachmentId };
+  return null;
+}
+
+/**
+ * 缺口的位置信号：`ord` 是被丢掉那块自己的序号，组内从 1 开始、跳段落也连续（平台确认）；
+ * 公告额外认 `paragraph`（段号只在段内成立，所以 `ord` 优先）；附件与文字层只认 `ord`。
+ * 两个都没有 → 这条缺口定位不了，计入「未定位」。
+ */
+function gapPosition(gap: TenderContentGap, group: GapTarget['group']): { key: 'ord' | 'paragraph'; value: number } | null {
+  if (typeof gap.ord === 'number') return { key: 'ord', value: gap.ord };
+  if (group === 'announcement' && typeof gap.paragraph === 'number') return { key: 'paragraph', value: gap.paragraph };
+  return null;
+}
+
+/** 把一条平台缺口按它自己的序号放入标记表；没有位置信号就不画（交给 tooltip 的「未定位」）。 */
+function markPlatformGap(
+  marks: Map<number, Set<string>>,
+  draft: DraftBlock[],
+  gap: TenderContentGap,
+  group: GapTarget['group'],
+): void {
+  const position = gapPosition(gap, group);
+  if (!position) return;
+  const at = position.key === 'ord'
+    ? insertAt(draft, position.value, minOrd)
+    : insertAt(draft, position.value, (block) => block.paragraph);
+  addUnit(marks, at, `${position.key}:${position.value}`);
+}
 
 /**
  * 公告：按数组顺序（page 恒 0，不是顺序依据），相邻且 paragraph 相同的 chunk 直接拼。
- * 缺口标记只从确定性的信号来：ord 跳号优先，没有 ord 才回落到段号跳号；两者都成立也只有一处标记。
- * 平台 contentGaps 里带 source 的缺口落到同一组，和跳号检测按序号去重（同一处只标一次）。
+ *
+ * 缺口位置以平台的 `contentGaps[].ord` 为准（它是「被丢掉那块自己的序号」，位置是平台给的）；
+ * 平台只给了 `paragraph` 时才用段号（段号只在段内成立，ord 优先）。两者都没有就不画标记，
+ * 只在「依据」的 tooltip 里计一次「未定位」。
+ *
+ * 客户端不重推平台已经说过的事：`contentGaps` 只要存在（含 `[]`）就以平台为准。
+ * 组内序号连续性检测只服务一种数据：结构化了 pages 却没有 `contentGaps` 字段的夹具/历史回包
+ * （真实老平台没有 `source`，走的是 legacy 按页渲染，不会两边同时说话）。
+ *
+ * `ord` 的语义（平台侧确认，`34da030f` 实测：公告组 1–4，某个 PDF 组 1–37）：
+ * **按来源组从 1 开始、组内跳段落也连续**。所以跨组不能比较（组键 = `attachmentId ?? source`），
+ * 而组内段号跳号与 ord 跳号可能同时成立：只标一次，取 ord 位置（更精确）。
  */
 function announcementGroup(chunks: DocumentPage[], gaps: TenderContentGap[] | undefined): DocumentGroup {
   const draft: DraftBlock[] = [];
@@ -350,9 +398,12 @@ function announcementGroup(chunks: DocumentPage[], gaps: TenderContentGap[] | un
     else draft.push({ parts: [chunk], ...(typeof chunk.paragraph === 'number' ? { paragraph: chunk.paragraph } : {}) });
   }
   const marks = new Map<number, Set<string>>();
-  // 缺口只在两个条件同时成立时插：平台说这段有缺口（contentGaps 非空），并且组内序号能确定性证伪。
-  // 平台说没有缺口（`[]`）时正文不画标记，否则会和「依据」里的「未发现缺失」自相矛盾。
-  if (gaps?.length) {
+  if (gaps) {
+    for (const gap of gaps) {
+      if (gapTarget(gap)?.group === 'announcement') markPlatformGap(marks, draft, gap, 'announcement');
+    }
+  } else {
+    // 夹具/历史回包：平台没给缺口字段，只能看组内序号连续性（ord 优先，回落段号）。
     const ords = chunks.flatMap((chunk) => (typeof chunk.ord === 'number' ? [chunk.ord] : []));
     if (ords.length) {
       for (const missing of missingBetween(ords, Math.min(...ords))) {
@@ -364,22 +415,22 @@ function announcementGroup(chunks: DocumentPage[], gaps: TenderContentGap[] | un
         addUnit(marks, insertAt(draft, missing, (block) => block.paragraph), `para:${missing}`);
       }
     }
-    gaps.forEach((gap, index) => {
-      if (gap.source !== 'announcement') return;
-      const ord = gapOrd(gap);
-      const paragraph = gapParagraph(gap);
-      const at = ord !== undefined
-        ? insertAt(draft, ord, minOrd)
-        : paragraph !== undefined ? insertAt(draft, paragraph, (block) => block.paragraph) : draft.length;
-      const unit = ord !== undefined ? `ord:${ord}` : paragraph !== undefined ? `para:${paragraph}` : `gap:${index}`;
-      addUnit(marks, at, unit);
-    });
   }
   return { key: 'announcement', kind: 'announcement', title: '公告正文', blocks: blocksOf(draft, marks) };
 }
 
-/** 一个附件一页一块：按 page 升序；同页多 chunk 直接拼（它们是同一页的连续切片）。 */
-function attachmentGroup(chunks: DocumentPage[], gaps: TenderContentGap[], attachmentId: string, index: number | null): DocumentGroup {
+/**
+ * 一个附件一页一块：按 page 升序；同页多 chunk 直接拼（它们是同一页的连续切片）。
+ * `meta` 是 `attachments[]` 里那一行的平台元数据（pageCount / displayName）：
+ * chunk 上带就以 chunk 为准，chunk 没带时用附件行兵（同名同源，不自己数页、不拿正文首行当文件名）。
+ */
+function attachmentGroup(
+  chunks: DocumentPage[],
+  gaps: TenderContentGap[],
+  attachmentId: string,
+  index: number | null,
+  meta?: DocumentAttachmentMeta,
+): DocumentGroup {
   const byPage = new Map<number, DocumentPage[]>();
   for (const chunk of chunks) {
     const bucket = byPage.get(chunk.page) ?? [];
@@ -388,13 +439,14 @@ function attachmentGroup(chunks: DocumentPage[], gaps: TenderContentGap[], attac
   }
   const draft: DraftBlock[] = [...byPage.keys()].sort((a, b) => a - b).map((page) => ({ parts: byPage.get(page)! }));
   const marks = new Map<number, Set<string>>();
-  gaps.forEach((gap, gapIndex) => {
-    if (gap.source !== 'attachment' || (gap.attachmentId ?? undefined) !== attachmentId) return;
-    const ord = gapOrd(gap);
-    addUnit(marks, ord !== undefined ? insertAt(draft, ord, minOrd) : draft.length, ord !== undefined ? `ord:${ord}` : `gap:${gapIndex}`);
-  });
-  const pageCount = chunks.find((chunk) => typeof chunk.pageCount === 'number')?.pageCount;
-  const displayName = chunks.find((chunk) => chunk.displayName)?.displayName;
+  // 附件组只认 ord（页号不是缺口序号），跨组不比较。
+  for (const gap of gaps) {
+    const target = gapTarget(gap);
+    if (target?.group !== 'attachment' || target.attachmentId !== attachmentId) continue;
+    markPlatformGap(marks, draft, gap, 'attachment');
+  }
+  const pageCount = chunks.find((chunk) => typeof chunk.pageCount === 'number')?.pageCount ?? meta?.pageCount;
+  const displayName = chunks.find((chunk) => chunk.displayName)?.displayName ?? meta?.displayName;
   // 段头：附件 N（M 页）；不在 attachments[] 里的不给序号，单独标出来。
   const title = index === null
     ? `${displayName ?? '附件'}${pageCount !== undefined ? `（${pageCount} 页）` : ''}`
@@ -415,11 +467,10 @@ function attachmentGroup(chunks: DocumentPage[], gaps: TenderContentGap[], attac
 function textLayerGroup(chunks: DocumentPage[], gaps: TenderContentGap[]): DocumentGroup {
   const draft: DraftBlock[] = chunks.map((chunk) => ({ parts: [chunk] }));
   const marks = new Map<number, Set<string>>();
-  gaps.forEach((gap, index) => {
-    if (gap.source !== 'attachment_text') return;
-    const ord = gapOrd(gap);
-    addUnit(marks, ord !== undefined ? insertAt(draft, ord, minOrd) : draft.length, ord !== undefined ? `ord:${ord}` : `gap:${index}`);
-  });
+  for (const gap of gaps) {
+    if (gapTarget(gap)?.group !== 'attachment_text') continue;
+    markPlatformGap(marks, draft, gap, 'attachment_text');
+  }
   return { key: 'attachment-text', kind: 'attachment_text', title: '附件文本（未取得文件）', blocks: blocksOf(draft, marks) };
 }
 
@@ -451,27 +502,29 @@ function legacyGroups(pages: readonly DocumentPage[]): DocumentGroup[] {
 }
 
 /**
- * 原文分组。`attachmentIds` 是 `attachments[]` 的顺序：附件序号按它来，不在里面的排最后。
+ * 原文分组。`attachments` 是 `attachments[]` 的顺序与平台元数据：附件序号按它来，不在里面的排最后。
  * `document.contentGaps` 缺失（老服务端）时完全不提缺口；`[]` 与缺失是两件事。
  */
-export function documentGroups(document: TenderDocument, attachmentIds: readonly string[] = []): DocumentGroup[] {
+export function documentGroups(document: TenderDocument, attachments: readonly DocumentAttachmentMeta[] = []): DocumentGroup[] {
+  const attachmentIds = attachments.map((attachment) => attachment.id);
+  const metaOf = (id: string) => attachments.find((attachment) => attachment.id === id);
   const pages = document.pages ?? [];
   if (!hasStructuredPages(pages)) return legacyGroups(pages);
   const gaps = document.contentGaps;
   const groups: DocumentGroup[] = [];
   const announcement = pages.filter((page) => page.source === 'announcement');
   if (announcement.length) groups.push(announcementGroup(announcement, gaps));
-  const attachments = new Map<string, DocumentPage[]>();
+  const byAttachment = new Map<string, DocumentPage[]>();
   for (const page of pages) {
     if (page.source !== 'attachment' || !page.attachmentId) continue;
-    const bucket = attachments.get(page.attachmentId) ?? [];
+    const bucket = byAttachment.get(page.attachmentId) ?? [];
     bucket.push(page);
-    attachments.set(page.attachmentId, bucket);
+    byAttachment.set(page.attachmentId, bucket);
   }
-  const ordered = [...new Set(attachmentIds)].filter((id) => attachments.has(id));
-  const unlisted = [...attachments.keys()].filter((id) => !attachmentIds.includes(id));
-  for (const id of ordered) groups.push(attachmentGroup(attachments.get(id)!, gaps ?? [], id, attachmentIds.indexOf(id)));
-  for (const id of unlisted) groups.push(attachmentGroup(attachments.get(id)!, gaps ?? [], id, null));
+  const ordered = [...new Set(attachmentIds)].filter((id) => byAttachment.has(id));
+  const unlisted = [...byAttachment.keys()].filter((id) => !attachmentIds.includes(id));
+  for (const id of ordered) groups.push(attachmentGroup(byAttachment.get(id)!, gaps ?? [], id, attachmentIds.indexOf(id), metaOf(id)));
+  for (const id of unlisted) groups.push(attachmentGroup(byAttachment.get(id)!, gaps ?? [], id, null, metaOf(id)));
   const textLayer = pages.filter((page) => page.source === 'attachment_text');
   if (textLayer.length) groups.push(textLayerGroup(textLayer, gaps ?? []));
   const unlabeled = pages.filter((page) => page.source === undefined);
@@ -479,22 +532,32 @@ export function documentGroups(document: TenderDocument, attachmentIds: readonly
   return groups;
 }
 
+/** 原文分组只需要 `attachments[]` 的两件平台元数据，不把文件名（内容哈希）带进原文。 */
+export interface DocumentAttachmentMeta {
+  id: string;
+  /** 该附件总页数（平台给）；chunk 上没带时用它。 */
+  pageCount?: number;
+  /** 平台识别出的名字（招标文件 / 评分办法）；识别不出来就没有。 */
+  displayName?: string;
+}
+
 /**
- * 平台报了缺口、但我们定位不到任何一组的处数。这些缺口不画在别的组里，只在 tooltip 里说明。
+ * 平台报了缺口、但我们画不到任何一组的处数：组归属拿不到，或者拿到了却没有位置信号（无 ord/段落号）。
+ * 这些缺口不画在别的组里，只在 tooltip 里说明。与分组共用 `gapTarget` / `gapPosition`，不另写一套判据。
  */
 export function unlocatedGapCount(document: TenderDocument | null | undefined): number {
   const gaps = document?.contentGaps;
   if (!gaps?.length) return 0;
   const pages = document!.pages ?? [];
+  const hasAnnouncement = pages.some((page) => page.source === 'announcement');
+  const hasTextLayer = pages.some((page) => page.source === 'attachment_text');
+  const attachmentIds = new Set(pages.flatMap((page) => (page.source === 'attachment' && page.attachmentId ? [page.attachmentId] : [])));
   return gaps.filter((gap) => {
-    if (gap.source === 'announcement') return !pages.some((page) => page.source === 'announcement');
-    if (gap.source === 'attachment') {
-      const id = gap.attachmentId;
-      return !id || !pages.some((page) => page.source === 'attachment' && page.attachmentId === id);
-    }
-    if (gap.source === 'attachment_text') return !pages.some((page) => page.source === 'attachment_text');
-    // 没有 source：不替它挑一组。
-    return true;
+    const target = gapTarget(gap);
+    if (!target || !gapPosition(gap, target.group)) return true;
+    if (target.group === 'announcement') return !hasAnnouncement;
+    if (target.group === 'attachment_text') return !hasTextLayer;
+    return !attachmentIds.has(target.attachmentId);
   }).length;
 }
 

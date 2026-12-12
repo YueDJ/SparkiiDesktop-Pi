@@ -167,6 +167,10 @@ export interface TenderAttachment {
   contentType: string;
   size?: number;
   parseStatus: 'pending' | 'parsing' | 'parsed' | 'failed';
+  /** 该附件总页数（平台解析后才有）；附件段头「（M 页）」在没有 chunk 级 pageCount 时读它。 */
+  pageCount?: number;
+  /** 平台识别出的名字（招标文件 / 评分办法），白名单命中才有；识别不出来不给。 */
+  displayName?: string;
 }
 
 export interface TenderAward {

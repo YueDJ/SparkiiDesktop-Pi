@@ -187,6 +187,18 @@ describe('original document · attachments by attachmentId', () => {
     expect(unlisted.querySelector('.doc-att-jump')).toBeNull();
   });
 
+  it('falls back to the attachment row pageCount and displayName when the chunk does not carry them', async () => {
+    // 平台把 pageCount/displayName 也放在 attachments[] 那一行上；chunk 没带时用附件行的，不自己数页。
+    const body = await openOriginal({
+      tenderId: 'D1',
+      contentGaps: [],
+      pages: [{ page: 1, text: '附件正文', source: 'attachment', attachmentId: 'a1', ord: 1 }],
+    } as TenderDocument, [{ ...attachment('a1'), pageCount: 4, displayName: '评分办法' }]);
+    const group = groupsOf(body).find((entry) => entry.kind === 'attachment')!;
+    expect(group.title).toBe('附件 1（4 页）');
+    expect((body.querySelector('.doc-att-name') as HTMLElement).textContent).toBe('评分办法');
+  });
+
   it('jumps to the attachment tab and highlights that row from the document header', async () => {
     const body = await openOriginal({
       tenderId: 'D1',
@@ -238,7 +250,7 @@ describe('original document · recovered text and unlabeled rows', () => {
 });
 
 describe('original document · gap markers', () => {
-  it('marks an ord gap before the first chunk past the hole and counts the hole', async () => {
+  it('places a platform gap by its own ord, before the first chunk past it', async () => {
     const body = await openOriginal({
       tenderId: 'D1',
       contentGaps: [{ source: 'announcement', ord: 3 }, { source: 'announcement', ord: 4 }],
@@ -251,7 +263,22 @@ describe('original document · gap markers', () => {
     expect(blockSequence(body)).toEqual(['段一', '段二', 'gap(2)', '段五']);
   });
 
-  it('falls back to paragraph jumps when no chunk carries ord', async () => {
+  it('marks a gap only the platform can see: the dropped chunk was the last one', async () => {
+    // ord 1,2,3 都在，平台报 ord 4 缺：序列里没有任何「更大的 ord」，连续性推不出来，只能读平台的位置。
+    const body = await openOriginal({
+      tenderId: 'D1',
+      contentGaps: [{ source: 'announcement', ord: 4 }],
+      pages: [
+        { page: 0, text: '段一', source: 'announcement', paragraph: 1, ord: 1 },
+        { page: 0, text: '段二', source: 'announcement', paragraph: 2, ord: 2 },
+        { page: 0, text: '段三', source: 'announcement', paragraph: 3, ord: 3 },
+      ],
+    } as TenderDocument);
+    expect(blockSequence(body)).toEqual(['段一', '段二', '段三', 'gap(1)']);
+    expect(evidence()).toContain('原文有缺失（1 处）');
+  });
+
+  it('locates a paragraph-only gap by paragraph', async () => {
     const body = await openOriginal({
       tenderId: 'D1',
       contentGaps: [{ source: 'announcement', paragraph: 2 }, { source: 'announcement', paragraph: 3 }],
@@ -281,42 +308,44 @@ describe('original document · gap markers', () => {
     expect(blockSequence(tail)).toEqual(['段一', 'gap(1)']);
   });
 
-  it('marks an ord gap and a paragraph gap only once when both are true', async () => {
+  it('uses the platform position, not a local paragraph guess, when both signals exist', async () => {
     const body = await openOriginal({
       tenderId: 'D1',
-      contentGaps: [{ source: 'announcement', ord: 3 }, { source: 'announcement', ord: 4 }],
+      contentGaps: [{ source: 'announcement', ord: 4 }],
       pages: [
         { page: 0, text: '段一', source: 'announcement', paragraph: 1, ord: 1 },
         { page: 0, text: '段二', source: 'announcement', paragraph: 2, ord: 2 },
-        // 段号只跳到 4，ord 跳到 5：两个信号都成立，只按 ord 位置标一次。
+        // 段号只跳到 4，ord 跳到 5：标记位置按平台的 ord（4）算，不按段号算。
         { page: 0, text: '段四', source: 'announcement', paragraph: 4, ord: 5 },
       ],
     } as TenderDocument);
-    expect(blockSequence(body)).toEqual(['段一', '段二', 'gap(2)', '段四']);
-    expect(gapBlocks(body)).toEqual(['announcement:2']);
+    expect(blockSequence(body)).toEqual(['段一', '段二', 'gap(1)', '段四']);
+    expect(gapBlocks(body)).toEqual(['announcement:1']);
   });
 
-  it('does not double mark when a platform gap and an ord jump point at the same hole', async () => {
+  it('does not run a second derivation when the platform already reported gaps', async () => {
+    // 平台只报一处（ord 2）；客户端不再自己数出 ord 3、ord 4 两个洞。
     const body = await openOriginal({
       tenderId: 'D1',
-      contentGaps: [{ source: 'announcement', ord: 3 }, { source: 'announcement', ord: 4 }],
+      contentGaps: [{ source: 'announcement', ord: 2 }],
       pages: [
         { page: 0, text: '段一', source: 'announcement', paragraph: 1, ord: 1 },
-        { page: 0, text: '段二', source: 'announcement', paragraph: 2, ord: 2 },
+        { page: 0, text: '段三', source: 'announcement', paragraph: 2, ord: 3 },
         { page: 0, text: '段五', source: 'announcement', paragraph: 3, ord: 5 },
       ],
     } as TenderDocument);
-    expect(gapBlocks(body)).toEqual(['announcement:2']);
+    expect(gapBlocks(body)).toEqual(['announcement:1']);
+    expect(blockSequence(body)).toEqual(['段一', 'gap(1)', '段三', '段五']);
   });
 
   it('paints a gap only inside the group the platform located it in', async () => {
     const body = await openOriginal({
       tenderId: 'D1',
-      contentGaps: [{ source: 'attachment', attachmentId: 'a1', ord: 4 }],
+      contentGaps: [{ source: 'attachment', attachmentId: 'a1', ord: 2 }],
       pages: [
         { page: 0, text: '公告正文', source: 'announcement', paragraph: 1, ord: 1 },
-        { page: 1, text: '附件一页', source: 'attachment', attachmentId: 'a1', pageCount: 2, ord: 2 },
-        { page: 2, text: '附件二页', source: 'attachment', attachmentId: 'a1', pageCount: 2, ord: 5 },
+        { page: 1, text: '附件一页', source: 'attachment', attachmentId: 'a1', pageCount: 2, ord: 1 },
+        { page: 2, text: '附件二页', source: 'attachment', attachmentId: 'a1', pageCount: 2, ord: 3 },
       ],
     } as TenderDocument, [attachment('a1')]);
     const groups = groupsOf(body);
@@ -325,6 +354,20 @@ describe('original document · gap markers', () => {
     expect(announcement.blocks.filter((block) => block.kind === 'gap')).toHaveLength(0);
     expect(attachmentGroup.blocks.map((block) => (block.kind === 'gap' ? `gap(${block.count})` : block.text)))
       .toEqual(['附件一页', 'gap(1)', '附件二页']);
+  });
+
+  it('does not compare ord across groups', async () => {
+    // 两个附件各自从 1 开始（平台确认的语义）：a1 的 ord 1 与 a2 的 ord 1 不是同一个序号。
+    const body = await openOriginal({
+      tenderId: 'D1',
+      contentGaps: [],
+      pages: [
+        { page: 1, text: '甲一', source: 'attachment', attachmentId: 'a1', pageCount: 1, ord: 1 },
+        { page: 1, text: '乙一', source: 'attachment', attachmentId: 'a2', pageCount: 1, ord: 1 },
+      ],
+    } as TenderDocument, [attachment('a1'), attachment('a2')]);
+    expect(gapBlocks(body)).toEqual([]);
+    expect(groupsOf(body).map((group) => group.attachmentId)).toEqual(['a1', 'a2']);
   });
 });
 
@@ -340,33 +383,53 @@ describe('original document · gaps and status on the evidence ladder', () => {
   } as TenderDocument);
 
   it('says nothing about gaps when an old server sends no contentGaps field', async () => {
-    const body = await openOriginal(announcementDoc());
+    const body = await openOriginal(announcementDoc({
+      pages: [
+        { page: 0, text: '段一', source: 'announcement', paragraph: 1, ord: 1 },
+        { page: 0, text: '段二', source: 'announcement', paragraph: 2, ord: 2 },
+      ],
+    }));
     expect(evidence()).not.toContain('有缺失');
-    // 字段缺失 = 完全不提缺口：正文里也不画缺口标记。
     expect(gapBlocks(body)).toEqual([]);
   });
 
-  it('walks the ladder to “未发现缺失” when contentGaps is an empty array', async () => {
+  it('keeps continuity detection for payloads without contentGaps (fixtures, old servers)', async () => {
+    // 没有平台缺口字段时，客户端只能看组内序号连续性（这一条只服务这种历史回包）。
+    const body = await openOriginal(announcementDoc());
+    expect(blockSequence(body)).toEqual(['段一', 'gap(1)', '段三']);
+  });
+
+  it('does not re-derive holes once the platform reported gaps', async () => {
     const body = await openOriginal(announcementDoc({ contentGaps: [] }));
+    expect(blockSequence(body)).toEqual(['段一', '段三']);
     expect(evidence()).toContain('原文未发现缺失');
-    expect(gapBlocks(body)).toEqual([]);
   });
 
   it('uses the platform gap count on the ladder main line instead of counting the holes itself', async () => {
     const body = await openOriginal(announcementDoc({ contentGaps: [{ source: 'announcement', ord: 2 }, { source: 'announcement', ord: 8 }] }));
-    // 主行处数只取 contentGaps.length；正文只标能证明的位置（ord 2 的洞 + 平台报的组尾 8）。
+    // 主行处数只取 contentGaps.length；正文按平台给的位置画（ord 2 在段三之前、ord 8 落到组末）。
     expect(evidence()).toContain('原文有缺失（2 处）');
     expect(evidence()).not.toContain('未发现缺失');
     expect(gapBlocks(body)).toEqual(['announcement:1', 'announcement:1']);
+    expect(blockSequence(body)).toEqual(['段一', 'gap(1)', '段三', 'gap(1)']);
   });
 
-  it('explains unlocated gaps in the tooltip instead of painting them somewhere else', async () => {
+  it('explains gaps without any position signal in the tooltip instead of painting them somewhere else', async () => {
     const body = await openOriginal(announcementDoc({
       pages: [
         { page: 0, text: '段一', source: 'announcement', paragraph: 1, ord: 1 },
         { page: 0, text: '段二', source: 'announcement', paragraph: 2, ord: 2 },
       ],
       contentGaps: [{ ord: 4 }],
+    }));
+    expect(evidence()).toContain('原文有缺失（1 处）');
+    expect(tooltip()).toContain('另有 1 处未定位');
+    expect(gapBlocks(body)).toEqual([]);
+  });
+
+  it('explains a gap whose attachment is not in the document at all', async () => {
+    const body = await openOriginal(announcementDoc({
+      contentGaps: [{ source: 'attachment', attachmentId: 'ghost', ord: 2 }],
     }));
     expect(evidence()).toContain('原文有缺失（1 处）');
     expect(tooltip()).toContain('另有 1 处未定位');

@@ -219,11 +219,39 @@ export function normalizeTimeline(raw: unknown): TenderTimelineItem[] {
     .filter((item): item is TenderTimelineItem => item !== null);
 }
 
-export function normalizeDocument(raw: unknown): TenderDocument {
+/**
+ * 客户端认识的 document / pages[] / contentGaps[] / source 键。多出来的键进 `unmapped`：
+ * 「平台发了但客户端没认」与「决定不用」（见测试里的 CLIENT_IGNORES）是两件事，不能混。
+ * 这张表只服务一件事：字段漂移时红在一个地方，而不是像 attachmentId 那样悄无声息少几个月。
+ */
+const DOCUMENT_KEYS = ['tenderId', 'pages', 'contentHash', 'status', 'contentGaps', 'source'] as const;
+const DOCUMENT_PAGE_KEYS = ['page', 'text', 'source', 'attachmentId', 'pageCount', 'paragraph', 'displayName', 'ord'] as const;
+const CONTENT_GAP_KEYS = ['source', 'attachmentId', 'ord', 'paragraph'] as const;
+const DOCUMENT_SOURCE_KEYS = ['kind', 'name', 'url', 'fetchedAt'] as const;
+
+/**
+ * 归一化结果：`unmapped` 是回包里客户端没有分支去认的键（`pages[2].heading` 这种带路径的）。
+ * 它只在测试里断言，**不写日志**：上线后刷“不认识的键”是运维噪声，该看见它的是写代码的人。
+ */
+export interface NormalizedDocument {
+  document: TenderDocument;
+  unmapped: string[];
+}
+
+function collectUnmapped(target: string[], prefix: string, value: unknown, known: readonly string[]): void {
+  for (const key of Object.keys(record(value))) {
+    if (!(known as readonly string[]).includes(key)) target.push(prefix ? `${prefix}.${key}` : key);
+  }
+}
+
+export function normalizeDocumentWithReport(raw: unknown): NormalizedDocument {
   const source = record(raw);
+  const unmapped: string[] = [];
+  collectUnmapped(unmapped, '', source, DOCUMENT_KEYS);
   const pages = list(source.pages).flatMap((entry, index) => {
     const page = record(entry);
     if (typeof page.text !== 'string') return [];
+    collectUnmapped(unmapped, `pages[${index}]`, page, DOCUMENT_PAGE_KEYS);
     const pageSource: DocumentPage['source'] | undefined = page.source === 'announcement'
       || page.source === 'attachment' || page.source === 'attachment_text' ? page.source : undefined;
     // 数组顺序是公告唯一的顺序依据；这里绝不按 page 重排。
@@ -245,7 +273,12 @@ export function normalizeDocument(raw: unknown): TenderDocument {
     ? source.status
     : undefined;
   // 空数组也是事实（平台比过、没有缺口），不能折成缺失。
-  const contentGaps = Array.isArray(source.contentGaps) ? source.contentGaps.map((gap) => record(gap)) as TenderDocument['contentGaps'] : undefined;
+  const contentGaps = Array.isArray(source.contentGaps) ? source.contentGaps.map((gap, index) => {
+    collectUnmapped(unmapped, `contentGaps[${index}]`, gap, CONTENT_GAP_KEYS);
+    return record(gap);
+  }) as TenderDocument['contentGaps'] : undefined;
+  // 顺序与文档结构一致：顶层 → pages[] → contentGaps[] → source，测试与日志读起来是同一棵树。
+  collectUnmapped(unmapped, 'source', rawSource, DOCUMENT_SOURCE_KEYS);
   const document: TenderDocument = {
     tenderId: text(source.tenderId) ?? '',
     pages,
@@ -261,7 +294,11 @@ export function normalizeDocument(raw: unknown): TenderDocument {
       },
     } : {}),
   };
-  return document;
+  return { document, unmapped };
+}
+
+export function normalizeDocument(raw: unknown): TenderDocument {
+  return normalizeDocumentWithReport(raw).document;
 }
 
 export function normalizeSimilarCase(raw: unknown): SimilarCase | null {

@@ -9,7 +9,7 @@ import {
   bandLabel, buildChangeFeed, deadlineState, decisionOf, dimensionLabel, documentGroups, evidenceBasis, factsOf, formatWhen,
   hasStructuredPages, isPrivate, parseDocumentAnchor,
   LOCAL_STATUS_NAMES, moneyText, openableInPlace, partialNotice, tabsFor, teamAttachments,
-  type ChangeEntry, type DeadlineState, type Decision, type DetailTab, type FactRow, type Opportunity, type PartialNotice, type PersonalNote,
+  type ChangeEntry, type DeadlineState, type Decision, type DetailTab, type DocumentAttachmentMeta, type FactRow, type Opportunity, type PartialNotice, type PersonalNote,
 } from '../model.js';
 
 export interface AttachmentBytes { name: string; bytes: Uint8Array; contentType?: string }
@@ -158,14 +158,14 @@ function FitPanel({ item, busy, actions, pendingExpired, onRefresh, analysis, do
  * - 新形状 → 公告 / 各附件 / 附件文本 / 未标注来源分区，公告不标页码。
  * 段头与正文都只读 model 的 `documentGroups`，渲染层不做任何排序或补写。
  */
-function DocumentBody({ document, attachmentIds, focusAnchor, onShowAttachment }: {
+function DocumentBody({ document, attachments, focusAnchor, onShowAttachment }: {
   document: TenderDocument;
-  attachmentIds: readonly string[];
+  attachments: readonly DocumentAttachmentMeta[];
   focusAnchor?: string | null;
   onShowAttachment?(attachmentId: string): void;
 }) {
   const legacy = !hasStructuredPages(document.pages);
-  const groups = documentGroups(document, attachmentIds);
+  const groups = documentGroups(document, attachments);
   return <div className="doc-paper" data-testid="document-body" data-shape={legacy ? 'legacy' : 'structured'}>
     <h2>{legacy ? '原文' : '招标原文'}</h2>
     {legacy ? <p className="doc-note">这是平台现有的原文摘录，可能只包含部分内容。</p> : null}
@@ -336,7 +336,6 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
   const staleNotes = !privateItem && analysis ? notes.filter((note) => note.basedOn < analysis.version) : [];
   const activeAnalysis = progress && ['queued', 'running'].includes(progress.status) ? progress : null;
   const attachments = privateItem ? item.attachments : teamAttachments(item);
-  const attachmentIds = attachments.map((file) => file.id);
   const deadline = deadlineState(item);
   const decision = decisionOf(item);
   const changeFeed = isPrivate(item) ? [] : buildChangeFeed(item, timeline);
@@ -382,7 +381,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
         ? <div className="empty-state" data-testid="original-unavailable"><span className="empty-icon"><Icon name="doc" /></span><h3>原文暂不可用</h3><p className="muted">这次没有读到原文；若上方有错误提示，可按提示重试。</p></div>
         : document.pages.length === 0
           ? <div className="empty-state" data-testid="original-empty"><span className="empty-icon"><Icon name="doc" /></span><h3>平台还没有收录这条商机的原文</h3><p className="muted">原文需要平台抓取并解析后才可阅读，本机无法补全。</p></div>
-          : <DocumentBody document={document} attachmentIds={attachmentIds} focusAnchor={focusAnchor} onShowAttachment={(attachmentId) => { setHighlightAttachment(attachmentId); setFocusAnchor(null); setTab('attachments'); }} />}</div> : null}
+          : <DocumentBody document={document} attachments={attachments} focusAnchor={focusAnchor} onShowAttachment={(attachmentId) => { setHighlightAttachment(attachmentId); setFocusAnchor(null); setTab('attachments'); }} />}</div> : null}
       {tab === 'attachments' ? <div role="tabpanel" id="radar-panel-attachments" aria-labelledby="radar-tab-attachments">{attachments.length ? <section className="attach-list"><p className="attach-hint">{privateItem ? '文件已随商机保存到本机；可直接打开，无需先下载。' : '团队附件首次打开会读取一次，小于 2 MB 的文件随后缓存在本机。'}</p>{attachments.map((file) => {
         const name = file.name;
         const local = privateItem;

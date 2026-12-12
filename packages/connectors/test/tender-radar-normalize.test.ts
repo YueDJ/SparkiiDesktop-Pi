@@ -144,6 +144,18 @@ describe('normalizeDocument / normalizeSimilarCases', () => {
     expect(normalizeDocument({ pages: 'bad' }).pages).toEqual([]);
   });
 
+  it('keeps the attachment pageCount and displayName the platform sends', () => {
+    // 附件行上的平台元数据（附件 N（M 页）与识别名）一直透传，只是类型里漏了两个字段。
+    const detail = normalizeTender({
+      id: 'T1', title: '标题', attachments: [
+        { id: 'a1', name: 'hash.pdf', contentType: 'application/pdf', parseStatus: 'parsed', pageCount: 4, displayName: '评分办法' },
+      ],
+    });
+    expect(detail.attachments).toEqual([
+      { id: 'a1', name: 'hash.pdf', contentType: 'application/pdf', parseStatus: 'parsed', pageCount: 4, displayName: '评分办法' },
+    ]);
+  });
+
   it('keeps similar-case award facts when the platform sends them', () => {
     const cases = normalizeSimilarCases([
       { id: 'c1', kind: 'award', title: '同类中标', similarity: 0.8, summary: '', winnerName: '甲公司', winnerMoney: 12_000, awardedAt: '2026-10-01' },
