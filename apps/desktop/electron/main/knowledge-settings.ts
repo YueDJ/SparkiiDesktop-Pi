@@ -144,3 +144,37 @@ export async function patchKnowledgeSettings(
   });
   return knowledgeBackendSettings('sparkiionto', await loadSettings(dataDir));
 }
+
+/**
+ * 知识库连接的唯一解析点（设计 v8 §2.0/§2.2）：平台托管时地址与凭据一律取平台会话，
+ * 本机旧配置一次也不参与；托管但无票时显式失败，**绝不回落旧 Key**。
+ * 本机本体（SparkiiOnto）在托管态不提供：它没有平台同源路径，静默放行只会跑到一半才报错。
+ */
+export type KnowledgeConnectionRoute =
+  | { ok: true; platform: boolean; baseUrl: string; credential: string | null }
+  | { ok: false; platform: true; code: string; message: string };
+
+export function resolveKnowledgeConnection(input: {
+  backend: KnowledgeBackendId;
+  managedByPlatform(): boolean;
+  knowledgeConnection(): { baseUrl: string; credential: string } | null;
+  localBaseUrl: string;
+  localCredential: string | null;
+}): KnowledgeConnectionRoute {
+  if (!input.managedByPlatform()) {
+    return { ok: true, platform: false, baseUrl: input.localBaseUrl, credential: input.localCredential };
+  }
+  const connection = input.knowledgeConnection();
+  if (!connection) {
+    return { ok: false, platform: true, code: 'PLATFORM_SESSION_EXPIRED', message: '平台登录已失效，请重新登录' };
+  }
+  if (input.backend !== 'sparkiirag') {
+    return {
+      ok: false,
+      platform: true,
+      code: 'PLATFORM_BACKEND_UNSUPPORTED',
+      message: '平台模式下只提供 SparkiiRAG 数据集，本机本体连接不可用',
+    };
+  }
+  return { ok: true, platform: true, baseUrl: connection.baseUrl, credential: connection.credential };
+}

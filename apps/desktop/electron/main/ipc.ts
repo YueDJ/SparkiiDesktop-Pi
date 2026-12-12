@@ -26,6 +26,7 @@ import {
   knowledgeBackendSettings,
   patchKnowledgeSettings,
   remoteKnowledgeBackend,
+  resolveKnowledgeConnection,
   type KnowledgeBackendId,
   type KnowledgeSettingsPartial,
 } from './knowledge-settings.js';
@@ -115,10 +116,27 @@ async function probeKnowledgeConnection(
   override?: KnowledgeProbeOverride,
 ): Promise<KnowledgeProbeResult> {
   const settings = await loadSettings(rt.dataDir);
+  const local = knowledgeBackendSettings(backend, settings);
+  const localCredential = await rt.knowledgeToken(backend);
+  const route = resolveKnowledgeConnection({
+    backend,
+    managedByPlatform: () => rt.platform.managedByPlatform(),
+    knowledgeConnection: () => rt.platform.knowledgeConnection(),
+    localBaseUrl: local.baseUrl,
+    localCredential,
+  });
+  if (!route.ok) {
+    return {
+      ok: false,
+      backend,
+      error: { code: route.code, message: route.message, reason: 'invalid_config' },
+    };
+  }
   return probeKnowledgeBackend(backend, {
-    baseUrl: knowledgeBackendSettings(backend, settings).baseUrl,
-    credential: await rt.knowledgeToken(backend),
-    override,
+    baseUrl: route.baseUrl,
+    credential: route.credential,
+    // 托管态不接未保存的旧地址/旧 Key（界面本来也没有输入框，防的是旧 IPC 调用）。
+    ...(!route.platform && override ? { override } : {}),
   });
 }
 
@@ -1869,11 +1887,19 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     assertBinding: () => void = () => {},
   ): Promise<{ ok: true; path: string } | { ok: false; error: { code: string; message: string } }> {
     assertBinding();
-    const platform = backend === 'sparkiirag' ? platformKnowledge() : null;
     const settingsRag = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
-    const rag = platform ? { ...settingsRag, baseUrl: platform.baseUrl } : settingsRag;
+    const localCredential = await rt.knowledgeToken(backend);
+    const route = resolveKnowledgeConnection({
+      backend,
+      managedByPlatform: () => rt.platform.managedByPlatform(),
+      knowledgeConnection: () => rt.platform.knowledgeConnection(),
+      localBaseUrl: settingsRag.baseUrl,
+      localCredential,
+    });
+    if (!route.ok) return { ok: false, error: { code: route.code, message: route.message } };
+    const rag = { ...settingsRag, baseUrl: route.baseUrl };
     assertBinding();
-    const credential = platform ? platform.credential : await rt.knowledgeToken(backend);
+    const credential = route.credential;
     const client = knowledgeClientFor(backend, rag, credential, clientVersion());
     if (!client) {
       const label = backend === 'sparkiionto' ? 'API Token' : 'API Key';
@@ -2006,6 +2032,10 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       if (!ontoTool) {
         return { ok: false, error: { code: 'CONNECTOR_DENIED', message: 'unhandled' } };
       }
+      // 托管态必须明确失败，不能走到一半才报「未配置」（原实现静默放行）。
+      if (rt.platform.managedByPlatform()) {
+        return { ok: false, error: { code: 'PLATFORM_BACKEND_UNSUPPORTED', message: MANAGED_ONTOLOGY_MESSAGE } };
+      }
       const settings = await loadSettings(rt.dataDir);
       assertBinding();
       const credential = await rt.knowledgeToken('sparkiionto');
@@ -2033,15 +2063,22 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }
     const knowledge = knowledgeFromManifest(rt.profileOf(profileId).profile.manifest);
     const backend = remoteKnowledgeBackend(knowledge.backend);
-    const platform = backend === 'sparkiirag' ? platformKnowledge() : null;
     const settingsRag = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
-    const rag = platform ? { ...settingsRag, baseUrl: platform.baseUrl } : settingsRag;
-    assertBinding();
-    const apiKey = knowledge.backend === 'bm25'
-      ? null
-      : platform
-        ? platform.credential
-        : await rt.knowledgeToken(backend);
+    let rag = settingsRag;
+    let apiKey: string | null = null;
+    // `bm25` 是本机语料，平台态下也照常工作（本地能力不被云端掉线拖死）。
+    if (knowledge.backend !== 'bm25') {
+      const route = resolveKnowledgeConnection({
+        backend,
+        managedByPlatform: () => rt.platform.managedByPlatform(),
+        knowledgeConnection: () => rt.platform.knowledgeConnection(),
+        localBaseUrl: settingsRag.baseUrl,
+        localCredential: await rt.knowledgeToken(backend),
+      });
+      if (!route.ok) return { ok: false, error: { code: route.code, message: route.message } };
+      rag = { ...settingsRag, baseUrl: route.baseUrl };
+      apiKey = route.credential;
+    }
     assertBinding();
     const searchTool = knowledgeConnector.tools.find((t) => t.name === 'knowledge.search')!;
     const out = await runMainKnowledgeSearch({
@@ -2102,10 +2139,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     return out;
   }
 
-  /** 平台模式下的知识库连接；未登录返回 null。 */
-  function platformKnowledge(): { baseUrl: string; credential: string } | null {
-    return rt.platform.knowledgeConnection();
-  }
+  /** 托管态下本机本体的统一拒绝文案（与 resolveKnowledgeConnection 逐字一致）。 */
+  const MANAGED_ONTOLOGY_MESSAGE = '平台模式下只提供 SparkiiRAG 数据集，本机本体连接不可用';
 
   /**
    * 112/401 的动作序列由 platform-session 统一执行；这里只把工具结果换成
@@ -2120,12 +2155,19 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const knowledge = knowledgeFromManifest(rt.profileOf(profileId).profile.manifest);
     if (knowledge.backend === 'bm25') return { ok: true };
     const backend = remoteKnowledgeBackend(knowledge.backend);
-    const platform = platformKnowledge();
-    if (rt.platform.platformSessionExists()) {
-      if (!platform) return { ok: false, code: 'PLATFORM_SESSION_EXPIRED', error: '平台登录已失效，请重新登录' };
-      if (backend !== 'sparkiirag') return { ok: true };
+    const local = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
+    const route = resolveKnowledgeConnection({
+      backend,
+      managedByPlatform: () => rt.platform.managedByPlatform(),
+      knowledgeConnection: () => rt.platform.knowledgeConnection(),
+      localBaseUrl: local.baseUrl,
+      localCredential: await rt.knowledgeToken(backend),
+    });
+    if (!route.ok) return { ok: false, code: route.code, error: route.message };
+    if (route.platform) {
+      // 托管态只剩 SparkiiRAG（本机本体由 resolveKnowledgeConnection 显式拒绝）。
       try {
-        const datasets = await new SparkiiRagClient({ baseUrl: platform.baseUrl, apiKey: platform.credential, clientVersion: clientVersion() }).listDatasets();
+        const datasets = await new SparkiiRagClient({ baseUrl: route.baseUrl, apiKey: route.credential!, clientVersion: clientVersion() }).listDatasets();
         if (datasets.length === 0) return { ok: false, code: 'PLATFORM_UNREACHABLE', error: '平台没有可用的数据集' };
         return { ok: true };
       } catch (e) {
@@ -2133,8 +2175,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         return { ok: false, code: mapped?.code ?? 'PLATFORM_UNREACHABLE', error: mapped?.message ?? '无法连接平台，请稍后重试' };
       }
     }
-    const rag = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
-    const credential = await rt.knowledgeToken(backend);
+    const rag = { ...local, baseUrl: route.baseUrl };
+    const credential = route.credential;
     if (backend === 'sparkiirag') {
       if (!rag.baseUrl || !credential) {
         return { ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识库配置 SparkiiRAG' };
@@ -3742,6 +3784,9 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }))),
   );
   ipcMain.handle('sparkii:probeOntologyGraph', async () => {
+    if (rt.platform.managedByPlatform()) {
+      return { ok: false, error: '平台模式下只提供 SparkiiRAG 数据集，本机本体连接不可用' };
+    }
     const result = await executeOntologyTool({
       toolName: 'ontology.graph_summary',
       args: {},
