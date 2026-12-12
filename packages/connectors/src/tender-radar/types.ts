@@ -144,6 +144,16 @@ export interface TenderScore {
   modelVersion: string;
 }
 
+/** Why a tender has no score yet. A state, not a fact: never goes into TenderFacts. */
+export type ScoreUnavailableCode =
+  | 'not_queued' | 'pending' | 'budget' | 'model_unbound' | 'rubric_invalid'
+  | 'model_output' | 'provider' | 'timeout' | 'failed';
+export interface ScoreUnavailable {
+  code: ScoreUnavailableCode;
+  reason: string;
+  retryable: boolean;
+}
+
 export interface TenderSource {
   id: string;
   name: string;
@@ -159,10 +169,41 @@ export interface TenderAttachment {
   parseStatus: 'pending' | 'parsing' | 'parsed' | 'failed';
 }
 
+export interface TenderAward {
+  winnerName: string;
+  money?: Money;
+  awardedAt?: string;
+}
+
+/**
+ * Platform facts that arrive on the tender but are not part of the list contract.
+ * All optional: an older server simply sends none of them.
+ */
+export interface TenderFacts {
+  bidNo?: string;
+  bidMethod?: string;
+  agencyName?: string;
+  signupDeadline?: string;
+  categoryNames?: string[];
+  brandNames?: string[];
+  awards?: TenderAward[];
+  hasBidFile?: boolean;
+  summary?: string;
+}
+
+/** One field a published version changed; values exist only when the server sends them. */
+export interface TenderChange {
+  field: string;
+  from?: unknown;
+  to?: unknown;
+}
+
 export interface TenderVersion {
   version: number;
   publishedAt: string;
+  /** Server raw value: may be an array or a map behind the type, never render it directly. */
   changedFields: string[];
+  changes?: TenderChange[];
 }
 
 export interface Tender {
@@ -179,7 +220,9 @@ export interface Tender {
   version: number;
   sources: TenderSource[];
   summary: string;
+  facts?: TenderFacts;
   score?: TenderScore;
+  scoreUnavailable?: ScoreUnavailable;
   hasDetail: boolean;
   privacy: 'team';
   claim?: TenderClaim;
@@ -193,14 +236,28 @@ export interface TenderDetail extends Tender {
 }
 
 export interface DocumentPage {
+  /** 公告与 attachment_text 恒为 0；附件才有真实页号。 */
   page: number;
   text: string;
+  /** Wave 3 will group by this; Wave 1 only carries the type. Legacy payloads may omit it. */
+  source: 'announcement' | 'attachment' | 'attachment_text';
+  /** source === 'attachment' 时必填。 */
+  attachmentId?: string;
+  /** source === 'attachment' 时必填：该附件组的总页数。 */
+  pageCount?: number;
+  /** source === 'announcement' 时必填：解析器的段落号（段号会重复）。 */
+  paragraph?: number;
+  /** 白名单命中才有，否则无。 */
+  displayName?: string;
+  /** chunk 落库序号；服务端已按 page_number ASC, ord ASC 排序。 */
+  ord?: number;
 }
 
 export interface TenderDocument {
   tenderId: string;
   pages: DocumentPage[];
   contentHash?: string;
+  source?: { kind: 'archived' | 'evidence'; name?: string; url?: string; fetchedAt?: string };
 }
 
 export type TimelineKind = 'published' | 'correction' | 'claimed' | 'analysis' | 'status' | 'news';
@@ -221,6 +278,9 @@ export interface SimilarCase {
   similarity: number;
   summary: string;
   sourceUrl?: string;
+  winnerName?: string;
+  winnerMoney?: Money;
+  awardedAt?: string;
 }
 
 export interface TenderClaim {
@@ -290,6 +350,8 @@ export interface AnalysisCitation {
   title: string;
   locator?: string;
   excerpt?: string;
+  /** R/F（招标要求 / 招标事实）也是 tender_document，只有这个字段能分辨。 */
+  ref?: 'evidence' | 'requirement' | 'fact';
 }
 
 export interface AnalysisSection {
@@ -317,6 +379,10 @@ export interface Analysis {
   triggeredBy: string;
   createdAt: string;
   completedAt?: string;
+  /** Partially successful analysis (e.g. body parsed, requirements missing). Wave 1: type only. */
+  partial?: boolean;
+  /** Opaque platform warnings; kept for later waves, never rendered raw. */
+  warnings?: unknown[];
   tokens?: number;
   estimatedCost?: number;
   cost?: number;

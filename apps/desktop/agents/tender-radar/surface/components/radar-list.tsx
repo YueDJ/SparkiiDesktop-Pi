@@ -10,7 +10,7 @@ export function money(value?: number): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '待确认';
   return `¥${(value / 10_000).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} 万`;
 }
-export function score(item: Opportunity) { return item.score ? <span className={`score-band ${item.score.band}`}><b>{item.score.total}</b><small>{bandNames[item.score.band]}</small></span> : <span className="muted">待评分</span>; }
+export function score(item: Opportunity) { return item.score ? <span className={`score-band ${item.score.band}`}><b>{item.score.total}</b><small>{bandNames[item.score.band]}</small></span> : <span className="muted" data-testid="list-unscored">未评分</span>; }
 export function PrivacyBadge({ item }: { item: Opportunity }) { return isPrivate(item) ? <span className="badge purple"><Icon name="lock" size={10} />我的</span> : <span className="badge outline">团队</span>; }
 function TenderRow({ item, onOpen, measure, selected }: { item: Opportunity; onOpen(item: Opportunity): void; measure?: (node: HTMLTableRowElement | null) => void; selected?: boolean }) {
   const left = daysLeft(item.deadline);

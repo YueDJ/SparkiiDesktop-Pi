@@ -1,0 +1,233 @@
+/**
+ * 服务端 wire 形状 → 客户端类型。这里盯的是「老服务端不崩、新字段不丢、机器值不进人话层」。
+ * 今天 client.ts 把 wire 值直接当类型返回，所以每条解码都要有反例（map、字符串、缺字段）。
+ */
+import { describe, expect, it } from 'vitest';
+import { TenderRadarClient } from '../src/tender-radar/client.js';
+import { createTenderRadarMockTransport } from '../src/tender-radar/mock.js';
+import {
+  normalizeDocument,
+  normalizeSimilarCases,
+  normalizeTender,
+  normalizeTimeline,
+  normalizeTimelineItem,
+  normalizeVersion,
+} from '../src/tender-radar/normalize.js';
+
+describe('normalizeTender', () => {
+  it('accepts a numeric budget and collects platform facts into one object', () => {
+    const tender = normalizeTender({
+      id: 'T1', title: '直饮水采购', budget: 800_000,
+      bidNo: 'ZB-2026-001', bidMethod: '公开招标', agencyName: '某代理机构',
+      signupDeadline: '2026-12-10', categoryNames: ['直饮水', '开水器'], brandNames: ['A.O.'],
+      hasBidFile: true, summary: '平台摘要',
+      winnerNames: ['甲公司', '乙公司'], winnerMoneys: [100, { amount: 200, currency: 'CNY' }],
+    });
+    expect(tender.budget).toEqual({ amount: 800_000, currency: 'CNY' });
+    expect(tender.facts).toEqual({
+      bidNo: 'ZB-2026-001', bidMethod: '公开招标', agencyName: '某代理机构',
+      signupDeadline: '2026-12-10', categoryNames: ['直饮水', '开水器'], brandNames: ['A.O.'],
+      hasBidFile: true, summary: '平台摘要',
+      awards: [
+        { winnerName: '甲公司', money: { amount: 100, currency: 'CNY' } },
+        { winnerName: '乙公司', money: { amount: 200, currency: 'CNY' } },
+      ],
+    });
+    // wire 顶层键只活在 facts 里，不让类型假装 Tender 有这些字段。
+    expect(tender).not.toHaveProperty('bidNo');
+    expect(tender).not.toHaveProperty('winnerNames');
+  });
+
+  it('never invents a winner name and pairs only where both sides exist', () => {
+    const namesOnly = normalizeTender({ winnerNames: ['甲', '乙', '丙'], winnerMoneys: [1] });
+    expect(namesOnly.facts?.awards?.map((award) => award.winnerName)).toEqual(['甲', '乙', '丙']);
+    expect(namesOnly.facts?.awards?.[0].money).toEqual({ amount: 1, currency: 'CNY' });
+    expect(namesOnly.facts?.awards?.[1].money).toBeUndefined();
+    expect(namesOnly.facts?.awards?.[2].money).toBeUndefined();
+
+    // 只有金额、没有名字：宁可不要，也不补空名。
+    expect(normalizeTender({ winnerMoneys: [1, 2] }).facts).toBeUndefined();
+    expect(normalizeTender({ winnerNames: ['', '乙'], winnerMoneys: [1, 2] }).facts?.awards)
+      .toEqual([{ winnerName: '乙', money: { amount: 2, currency: 'CNY' } }]);
+  });
+
+  it('keeps an old server working when it sends no facts at all', () => {
+    const tender = normalizeTender({ id: 'old', title: '旧服务端', budget: { amount: 1, currency: 'CNY' } });
+    expect(tender.facts).toBeUndefined();
+    expect(tender.budget).toEqual({ amount: 1, currency: 'CNY' });
+    expect(() => normalizeTender(null)).not.toThrow();
+    expect(normalizeTender(undefined).facts).toBeUndefined();
+  });
+
+  it('decodes versions with the array and the map shape differently', () => {
+    const arrayForm = normalizeVersion({ version: 2, publishedAt: '2026-11-01', change_fields: ['budget', 'deadline'] });
+    expect(arrayForm.changedFields).toEqual(['budget', 'deadline']);
+    expect(arrayForm.changes).toBeUndefined();
+
+    const mapForm = normalizeVersion({ version: 1, publishedAt: '2026-11-02', change_fields: { budget: true, deadline: true, title: false } });
+    expect(mapForm.changedFields).toEqual([]);
+    expect(mapForm.changes).toEqual([{ field: 'budget' }, { field: 'deadline' }]);
+
+    const tender = normalizeTender({ versions: [
+      { version: 1, published_at: '2026-11-01', change_fields: [] },
+      { version: 2, publishedAt: '2026-11-02', change_fields: { budget: true } },
+    ] });
+    expect(tender.versions?.[0]).toMatchObject({ changedFields: [] });
+    expect(tender.versions?.[1]).toMatchObject({ changes: [{ field: 'budget' }] });
+  });
+});
+
+describe('normalizeTimelineItem', () => {
+  const base = { id: 'e1', kind: 'analysis', occurredAt: '2026-11-27T08:00:00.000Z', title: '生成团队详评' };
+
+  it('drops a machine status word from detail but keeps the readable event', () => {
+    for (const detail of ['succeeded', 'queued', 'running', 'failed', 'cancelled']) {
+      const item = normalizeTimelineItem({ ...base, detail });
+      expect(item).toMatchObject({ id: 'e1', title: '生成团队详评' });
+      expect(item?.detail).toBeUndefined();
+    }
+  });
+
+  it('drops the whole row when it is JSON rather than a sentence', () => {
+    expect(normalizeTimelineItem({ ...base, detail: '{"stage":"reading","progress":70}' })).toBeNull();
+    expect(normalizeTimelineItem({ ...base, detail: '[]' })).toBeNull();
+    expect(normalizeTimelineItem({ ...base, detail: [] })).toBeNull();
+    expect(normalizeTimelineItem({ ...base, detail: {} })).toBeNull();
+  });
+
+  it('keeps human text and rejects rows nobody can render', () => {
+    expect(normalizeTimelineItem({ ...base, detail: '张工认领了这条商机' })?.detail).toBe('张工认领了这条商机');
+    expect(normalizeTimelineItem({ ...base, kind: 'unknown-kind' })).toBeNull();
+    expect(normalizeTimelineItem({ ...base, title: '  ' })).toBeNull();
+    expect(normalizeTimelineItem(null)).toBeNull();
+  });
+
+  it('normalizes a whole list and tolerates a non-array payload', () => {
+    expect(normalizeTimeline([{ ...base }, { ...base, id: 'e2', detail: 'succeeded' }])).toHaveLength(2);
+    expect(normalizeTimeline({ items: [] })).toEqual([]);
+    expect(normalizeTimeline(null)).toEqual([]);
+  });
+});
+
+describe('normalizeDocument / normalizeSimilarCases', () => {
+  it('keeps pages and the document source', () => {
+    const document = normalizeDocument({
+      tenderId: 'T1', pages: [{ page: 1, text: '正文' }],
+      source: { kind: 'archived', name: '归档原文', url: 'https://example.invalid/doc', fetchedAt: '2026-11-01' },
+    });
+    expect(document.pages).toEqual([{ page: 1, text: '正文' }]);
+    expect(document.source).toEqual({ kind: 'archived', name: '归档原文', url: 'https://example.invalid/doc', fetchedAt: '2026-11-01' });
+    // 未知 kind 不臆测成 archived/evidence。
+    expect(normalizeDocument({ source: { kind: 'other' } }).source).toBeUndefined();
+    expect(normalizeDocument({ pages: 'bad' }).pages).toEqual([]);
+  });
+
+  it('keeps similar-case award facts when the platform sends them', () => {
+    const cases = normalizeSimilarCases([
+      { id: 'c1', kind: 'award', title: '同类中标', similarity: 0.8, summary: '', winnerName: '甲公司', winnerMoney: 12_000, awardedAt: '2026-10-01' },
+      { id: 'c2', kind: 'case', title: '旧案例', similarity: '0.5' },
+      null,
+    ]);
+    expect(cases[0]).toMatchObject({ winnerName: '甲公司', winnerMoney: { amount: 12_000, currency: 'CNY' }, awardedAt: '2026-10-01' });
+    expect(cases[1]).toMatchObject({ id: 'c2', similarity: 0.5 });
+    expect(cases).toHaveLength(2);
+  });
+});
+
+describe('demo fixture · 12 opportunities decode end to end', () => {
+  const client = () => new TenderRadarClient({ transport: createTenderRadarMockTransport() });
+
+  it('mixes scored/unscored rows and near/far deadlines', async () => {
+    const list = await client().listTenders();
+    expect(list.items).toHaveLength(15);
+    expect(list.items.filter((item) => item.score).length).toBeGreaterThan(0);
+    expect(list.items.filter((item) => !item.score).length).toBeGreaterThan(0);
+    const days = list.items.map((item) => {
+      if (!item.deadline) return null;
+      const [year, month, day] = item.deadline.split('-').map(Number);
+      const today = new Date();
+      return Math.round((new Date(year!, month! - 1, day!).getTime() - new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()) / 86_400_000);
+    });
+    expect(days.filter((left) => left !== null && left >= 0 && left <= 3).length).toBe(3);
+    expect(days.some((left) => left !== null && left > 20)).toBe(true);
+  });
+
+  it('has both unavailable shapes plus a real zero score', async () => {
+    const rows = await client().listTenders();
+    const retryable = rows.items.find((item) => item.id === 'demo-tender-013');
+    const pending = rows.items.find((item) => item.id === 'demo-tender-014');
+    const zero = rows.items.find((item) => item.id === 'demo-tender-015');
+    expect(retryable?.scoreUnavailable).toEqual({ code: 'timeout', reason: '评分服务超时，可重新评分', retryable: true });
+    expect(retryable?.score).toBeUndefined();
+    expect(pending?.scoreUnavailable).toEqual({ code: 'pending', reason: '平台正在评分，请稍后查看', retryable: false });
+    expect(pending?.score).toBeUndefined();
+    expect(zero?.score).toMatchObject({ total: 0, band: 'reject' });
+    expect(zero?.scoreUnavailable).toBeUndefined();
+  });
+
+  it('shows the array and map change_fields leaving different results', async () => {
+    const arrayForm = await client().getTender('demo-tender-001');
+    const mapForm = await client().getTender('demo-tender-003');
+    expect(arrayForm.versions[0]).toMatchObject({ changedFields: [] });
+    expect(arrayForm.versions[0].changes).toBeUndefined();
+    expect(mapForm.versions[1]?.changedFields).toEqual([]);
+    expect(mapForm.versions[1]?.changes).toEqual([{ field: 'budget' }, { field: 'deadline' }]);
+  });
+
+  it('keeps one full facts row and drops the raw status words / JSON from a timeline', async () => {
+    const withFacts = await client().getTender('demo-tender-001');
+    expect(withFacts.facts).toMatchObject({ bidNo: 'DEMO-ZB-2026-001', bidMethod: '公开招标', hasBidFile: true });
+    const timeline = await client().getTenderTimeline('demo-tender-002');
+    expect(timeline).toHaveLength(4);
+    expect(timeline.some((item) => item.detail === 'succeeded')).toBe(false);
+    expect(JSON.stringify(timeline)).not.toContain('stage');
+  });
+
+  it('has an opportunity with no original pages and no attachments', async () => {
+    const document = await client().getTenderDocument('demo-tender-006');
+    expect(document.pages).toEqual([]);
+    expect((await client().getTender('demo-tender-006')).attachments).toEqual([]);
+    expect(await client().getSimilarCases('demo-tender-006')).toEqual([]);
+  });
+});
+
+describe('scoreUnavailable · 状态与评分互斥', () => {
+  it('drops scoreUnavailable whenever a real score is present', () => {
+    const both = normalizeTender({
+      id: 'T1',
+      score: { total: 0, band: 'reject', type: 'quick', confidence: 'high', dimensions: [], reasons: [], risks: [], blockers: [], rubricVersion: 'v', modelVersion: 'v' },
+      scoreUnavailable: { code: 'timeout', reason: '评分服务超时', retryable: true },
+    });
+    expect(both.score?.band).toBe('reject');
+    expect(both.scoreUnavailable).toBeUndefined();
+  });
+
+  it('keeps a well-formed unavailable reason and rejects an unknown code', () => {
+    const decoded = normalizeTender({ scoreUnavailable: { code: 'pending', reason: '平台正在评分', retryable: false } });
+    expect(decoded.scoreUnavailable).toEqual({ code: 'pending', reason: '平台正在评分', retryable: false });
+    expect(normalizeTender({ scoreUnavailable: { code: 'unknown', reason: 'x', retryable: true } }).scoreUnavailable).toBeUndefined();
+    expect(normalizeTender({ scoreUnavailable: { code: 'timeout', retryable: 'yes' } }).scoreUnavailable).toBeUndefined();
+  });
+});
+
+describe('DocumentPage wire fields (Wave 3 type only)', () => {
+  it('keeps array order, repeated page 0 rows and the optional source fields', () => {
+    const document = normalizeDocument({
+      tenderId: 'T1',
+      pages: [
+        { page: 0, text: '公告第一段' },
+        { page: 0, text: '公告第二段', source: 'announcement', paragraph: 2 },
+        { page: 1, text: '附件第 1 页', source: 'attachment', attachmentId: 'a1', pageCount: 3 },
+        { page: 1, text: '另一个附件', source: 'attachment', attachmentId: 'a2' },
+        { page: 0, text: '附件文字层', source: 'attachment_text', attachmentId: 'a3', displayName: '需求.pdf', ord: 7 },
+      ],
+    });
+    expect(document.pages.map((page) => page.text)).toEqual(['公告第一段', '公告第二段', '附件第 1 页', '另一个附件', '附件文字层']);
+    expect(document.pages.map((page) => page.page)).toEqual([0, 0, 1, 1, 0]);
+    expect(document.pages[1]).toMatchObject({ source: 'announcement', paragraph: 2 });
+    expect(document.pages[2]).toMatchObject({ source: 'attachment', attachmentId: 'a1', pageCount: 3 });
+    expect(document.pages[4]).toMatchObject({ source: 'attachment_text', displayName: '需求.pdf', ord: 7 });
+    expect(document.pages[2]).not.toHaveProperty('attachmentName');
+    expect(document.pages[0]).not.toHaveProperty('source');
+  });
+});

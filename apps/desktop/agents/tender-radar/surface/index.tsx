@@ -101,6 +101,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
   const [selected, setSelected] = useState<Opportunity | null>(null);
   const [lastViewedId, setLastViewedId] = useState<string | null>(null);
+  /** 详情刷新计数：pending 退化后的「刷新」与打开详情都走同一条加载路径。 */
+  const [detailRevision, setDetailRevision] = useState(0);
   const selectedRef = useRef<Opportunity | null>(null);
   const selectionEpochRef = useRef(0);
   const generationControllerRef = useRef<AbortController | null>(null);
@@ -417,7 +419,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     };
     void load();
     return () => { alive = false; controller.abort(); };
-  }, [selectedId, replaceSelected]);
+  }, [selectedId, replaceSelected, detailRevision]);
   const baseItems = useMemo(() => items.filter((item) => filters.scope === 'all' || (filters.scope === 'private' ? isPrivate(item) : !isPrivate(item))), [items, filters.scope]);
   const visibleItems = useMemo(() => filterOpportunities(items, filters), [items, filters]);
   const counts: RadarCounts = useMemo(() => ({
@@ -908,7 +910,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     />
     {settingsError ? <div className="state-banner error settings-banner" role="alert">{settingsError}</div> : null}
     <div className="radar-workspace"><div className="radar-content">
-      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} /></>}
+      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} /></>}
     </div>
     <aside id="radar-chat-panel" className={`chat-panel ${chatOpen ? 'chat-open' : ''}`} aria-label="招标雷达对话" data-testid="radar-chat">
       <header className="chat-panel-head">

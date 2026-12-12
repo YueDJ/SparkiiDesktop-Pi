@@ -2,6 +2,7 @@ import {
   TenderRadarError,
   type Analysis,
   type AnalysisProgress,
+  type AnalysisSummary,
   type CurrentUser,
   type Digest,
   type NewsItem,
@@ -9,14 +10,19 @@ import {
   type SharedOpportunityResult,
   type SimilarCase,
   type SourceHealth,
-  type Tender,
+  type TenderAttachment,
   type TenderDetail,
+  type TenderFacts,
+  type TenderKind,
   type TenderRadarSseEvent,
   type TenderRadarSseOptions,
   type TenderRadarTransport,
   type TenderRadarTransportRequest,
   type TenderRadarTransportResponse,
+  type TenderScore,
+  type ScoreUnavailable,
   type TenderTimelineItem,
+  type TenderVersion,
   type TenantConfig,
   type UploadAttachmentResult,
   type Usage,
@@ -28,29 +34,196 @@ export const TENDER_RADAR_DEMO_NOTICE = '演示 fixture 数据，仅用于开发
 
 const timestamp = '2026-11-27T08:00:00.000Z';
 
-const tender: TenderDetail = {
+/* ------------------------------------------------------------------ *
+ * 演示 fixture：12 条商机，混合有分/未分、3 天内/远期/已截止，
+ * 其中 1 条带完整 facts、1 条 versions 是 map 形状、1 条 timeline 带原始状态词。
+ * 日期按「今天」相对生成，所以浏览器里永远能同时看到近截止与远期。
+ * ------------------------------------------------------------------ */
+const fixtureNow = Date.now();
+function fixtureDay(offset: number): string {
+  const date = new Date(fixtureNow);
+  date.setHours(0, 0, 0, 0);
+  date.setDate(date.getDate() + offset);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+function fixtureAt(offsetDays: number, hour = 9): string {
+  const date = new Date(fixtureNow);
+  date.setHours(hour, 0, 0, 0);
+  date.setDate(date.getDate() + offsetDays);
+  return date.toISOString();
+}
+const demoScore = (
+  total: number, band: 'strong' | 'follow' | 'watch' | 'reject',
+  reasons: string[], risks: string[] = [], blockers: string[] = [],
+): TenderScore => ({
+  type: 'quick', total, band, confidence: 'high',
+  dimensions: [
+    { key: '品类匹配', score: 28, max: 30, reason: '品类与直饮水设备高度重合', evidence: [] },
+    { key: '场景/客户', score: 12, max: 15, reason: '医院场景已有同类交付', evidence: [] },
+    { key: '规模/预算', score: 11, max: 15, reason: '预算与常规项目量级接近', evidence: [] },
+    { key: '资质门槛', score: 6, max: 15, reason: '需提供安装资质与水质检测报告', evidence: [] },
+    { key: '区域/服务', score: 9, max: 10, reason: '本地有服务网点', evidence: [] },
+    { key: '时间/可投性', score: 7, max: 10, reason: '报名窗口只剩 3 天', evidence: [] },
+    { key: '竞争/历史', score: 4, max: 5, reason: '历史中标以本地代理为主', evidence: [] },
+  ],
+  reasons, risks, blockers, rubricVersion: 'demo', modelVersion: 'demo',
+});
+
+function demoTender(args: {
+  id: string; title: string; kind?: TenderKind; buyer: string; region: string; category: string;
+  budget?: number; deadlineOffset: number; score?: TenderScore; facts?: TenderFacts;
+  scoreUnavailable?: ScoreUnavailable;
+  attachments?: TenderAttachment[]; versions?: TenderVersion[]; version?: number;
+  hasDetail?: boolean; summary?: string; analysisSummary?: AnalysisSummary;
+}): TenderDetail {
+  const publishedAt = fixtureAt(-8);
+  return {
+    id: args.id, title: args.title, kind: args.kind ?? 'announcement', buyer: args.buyer, region: args.region,
+    category: args.category,
+    ...(args.budget === undefined ? {} : { budget: { amount: args.budget, currency: 'CNY' as const } }),
+    deadline: fixtureDay(args.deadlineOffset), publishedAt, updatedAt: publishedAt, version: args.version ?? 1,
+    sources: [{ id: 'demo-source', name: '演示招标来源', sourceUrl: 'https://example.invalid/demo' }],
+    summary: args.summary ?? '演示标讯，不对应任何真实采购项目。',
+    ...(args.score ? { score: args.score } : {}),
+    ...(args.scoreUnavailable ? { scoreUnavailable: args.scoreUnavailable } : {}),
+    ...(args.facts ? { facts: args.facts } : {}),
+    hasDetail: args.hasDetail ?? Boolean(args.score),
+    privacy: 'team',
+    ...(args.analysisSummary ? { analysisSummary: args.analysisSummary } : {}),
+    attachments: args.attachments ?? [],
+    versions: args.versions ?? [{ version: 1, publishedAt, changedFields: [] }],
+  };
+}
+
+const tender: TenderDetail = demoTender({
   id: 'demo-tender-001',
   title: '[演示] 某园区直饮水设备采购',
-  kind: 'announcement',
-  buyer: '演示采购单位',
-  region: '演示市',
-  category: '直饮水',
-  budget: { amount: 800_000, currency: 'CNY' },
-  deadline: '2026-12-20',
-  publishedAt: timestamp,
-  updatedAt: timestamp,
-  version: 1,
-  sources: [{ id: 'demo-source', name: '演示招标来源', sourceUrl: 'https://example.invalid/demo' }],
-  summary: '这是演示标讯，不对应任何真实采购项目。',
-  score: {
-    type: 'quick', total: 86, band: 'strong', confidence: 'high', dimensions: [],
-    reasons: ['演示匹配理由'], risks: ['演示风险'], blockers: [], rubricVersion: 'demo', modelVersion: 'demo',
+  buyer: '演示采购单位', region: '演示市', category: '直饮水', budget: 800_000,
+  deadlineOffset: 8,
+  score: demoScore(86, 'strong', ['近三年有同规模直饮水项目经验', '设备清单与自有产品线一致'], ['现场安装窗口只有 5 天']),
+  // 完整 facts：首屏事实表在演示数据里没有一行是「平台未提供」。
+  facts: {
+    bidNo: 'DEMO-ZB-2026-001', bidMethod: '公开招标', agencyName: '演示招标代理有限公司',
+    signupDeadline: fixtureDay(3), categoryNames: ['直饮水设备', '开水器'], brandNames: ['A.O. 史密斯', '美的'],
+    awards: [], hasBidFile: true, summary: '采购 60 台直饮水设备，含 3 年维保。',
   },
-  hasDetail: true,
-  privacy: 'team',
-  analysisSummary: { analysisId: 'demo-analysis-001', type: 'team', version: 1, status: 'succeeded', createdAt: timestamp },
   attachments: [{ id: 'demo-attachment-001', name: '演示需求.pdf', contentType: 'application/pdf', parseStatus: 'parsed' }],
-  versions: [{ version: 1, publishedAt: timestamp, changedFields: [] }],
+  hasDetail: true,
+  analysisSummary: { analysisId: 'demo-analysis-001', type: 'team', version: 1, status: 'succeeded', createdAt: timestamp },
+  summary: '这是演示标讯，不对应任何真实采购项目。',
+});
+
+const demoTenders: TenderDetail[] = [
+  tender,
+  demoTender({
+    id: 'demo-tender-002', title: '[演示] 某医院直饮水年度维保', buyer: '演示市人民医院', region: '演示市',
+    category: '维保服务', budget: 260_000, deadlineOffset: 3,
+    score: demoScore(72, 'follow', ['维保服务与现有服务清单匹配'], ['需要本地驻场人员']),
+    summary: '年度维保，含滤芯更换与水质检测。',
+  }),
+  demoTender({
+    id: 'demo-tender-003', title: '[演示] 某高校开水器更新（未评分）', buyer: '演示大学', region: '演示市',
+    category: '开水器', budget: 1_200_000, deadlineOffset: 2,
+    // 服务端把 change_fields 发成 map；这里保留 wire 形状给 normalize 回归测试。
+    version: 2,
+    versions: [
+      { version: 1, publishedAt: fixtureAt(-9), changedFields: [] },
+      { version: 2, publishedAt: fixtureAt(-2), changedFields: [], change_fields: { budget: true, deadline: true } } as unknown as TenderVersion,
+    ],
+    summary: '更换 120 台开水器，含旧机拆除。',
+  }),
+  demoTender({
+    id: 'demo-tender-004', title: '[演示] 某写字楼商用净水租赁', buyer: '演示置业有限公司', region: '演示市',
+    category: '商用净水', budget: 960_000, deadlineOffset: 25,
+    score: demoScore(91, 'strong', ['租赁模式与客户预算匹配', '已有同楼宇案例']),
+  }),
+  demoTender({
+    id: 'demo-tender-005', title: '[演示] 某园区直饮水设备维保', buyer: '演示产业园管委会', region: '演示市',
+    category: '维保服务', budget: 90_000, deadlineOffset: 30,
+    score: demoScore(28, 'reject', ['服务半径超出本地覆盖'], [], ['要求 2 小时到场，本地无网点']),
+  }),
+  demoTender({
+    id: 'demo-tender-006', title: '[演示] 某中学直饮水改造（原文未收录）', buyer: '演示中学', region: '演示市',
+    category: '直饮水', deadlineOffset: 11, hasDetail: false,
+    summary: '改造 3 栋教学楼的直饮水管线。',
+  }),
+  demoTender({
+    id: 'demo-tender-007', title: '[演示] 某水务集团净水设备（未评分）', buyer: '演示水务集团', region: '演示市',
+    category: '商用净水', budget: 3_400_000, deadlineOffset: 1,
+  }),
+  demoTender({
+    id: 'demo-tender-008', title: '[演示] 某医院开水器维保服务', buyer: '演示市中医院', region: '演示市',
+    category: '维保服务', budget: 150_000, deadlineOffset: 45,
+    score: demoScore(58, 'watch', ['维保频次与人员配置勉强匹配'], ['预算偏低']),
+  }),
+  demoTender({
+    id: 'demo-tender-009', title: '[演示] 某产业园净水系统（已截止）', buyer: '演示产业园', region: '演示市',
+    category: '商用净水', budget: 500_000, deadlineOffset: -4,
+  }),
+  demoTender({
+    id: 'demo-tender-010', title: '[演示] 某大厦直饮水设备', buyer: '演示大厦管理处', region: '演示市',
+    category: '直饮水', budget: 720_000, deadlineOffset: 60,
+    score: demoScore(84, 'strong', ['设备参数完全满足', '有同类大厦案例']),
+  }),
+  demoTender({
+    id: 'demo-tender-011', title: '[演示] 某学校净水滤芯采购（未评分）', buyer: '演示实验小学', region: '演示市',
+    category: '直饮水', budget: 60_000, deadlineOffset: 18,
+  }),
+  demoTender({
+    id: 'demo-tender-012', title: '[演示] 某酒店直饮水改造（中标结果）', kind: 'result', buyer: '演示酒店管理公司',
+    region: '演示市', category: '直饮水', budget: 480_000, deadlineOffset: 9,
+    score: demoScore(68, 'follow', ['改造范围与产品线匹配'], ['酒店营业期间施工受限']),
+    facts: {
+      bidNo: 'DEMO-ZB-2026-012', agencyName: '演示招标代理有限公司',
+      awards: [{ winnerName: '演示环境工程有限公司', money: { amount: 462_000, currency: 'CNY' } }],
+      hasBidFile: false,
+    },
+  }),
+  // 未分态 A：可重算（timeout 是可恢复的）。
+  demoTender({
+    id: 'demo-tender-013', title: '[演示] 某园区净水设备采购（评分超时）', buyer: '演示园区运营公司',
+    region: '演示市', category: '商用净水', budget: 640_000, deadlineOffset: 6,
+    scoreUnavailable: { code: 'timeout', reason: '评分服务超时，可重新评分', retryable: true },
+  }),
+  // 未分态 B：平台正在评分（不可重算、无按钮，与 A 的观感必须不同）。
+  demoTender({
+    id: 'demo-tender-014', title: '[演示] 某医院净水系统改造（正在评分）', buyer: '演示市中心医院',
+    region: '演示市', category: '直饮水', budget: 1_800_000, deadlineOffset: 4,
+    scoreUnavailable: { code: 'pending', reason: '平台正在评分，请稍后查看', retryable: false },
+  }),
+  // 有效评分为 0 分：绝不能被当成「未评分」。
+  demoTender({
+    id: 'demo-tender-015', title: '[演示] 某工厂纯水设备（0 分结论）', buyer: '演示制造有限公司',
+    region: '演示市', category: '商用净水', budget: 2_600_000, deadlineOffset: 14,
+    score: demoScore(0, 'reject', ['不在产品覆盖范围'], ['无同类项目经验']),
+  }),
+];
+
+/** demo-tender-002 故意带原始状态词与 JSON：normalize 之后应该只剩人话。 */
+const demoTimeline: Record<string, unknown[]> = {
+  'demo-tender-001': [
+    { id: 'demo-event-001', kind: 'published', occurredAt: fixtureAt(-8), title: '演示标讯发布' },
+  ],
+  'demo-tender-002': [
+    { id: 'demo-event-201', kind: 'published', occurredAt: fixtureAt(-6), title: '公告发布' },
+    { id: 'demo-event-202', kind: 'analysis', occurredAt: fixtureAt(-5), title: '生成团队详评', detail: 'succeeded' },
+    { id: 'demo-event-203', kind: 'correction', occurredAt: fixtureAt(-4), title: '更正公告', detail: '{"field":"budget"}' },
+    { id: 'demo-event-204', kind: 'claimed', occurredAt: fixtureAt(-3), title: '认领', actor: '演示用户' },
+    { id: 'demo-event-205', kind: 'status', occurredAt: fixtureAt(-2), title: '状态变更', detail: 'following' },
+  ],
+  'demo-tender-003': [
+    { id: 'demo-event-301', kind: 'published', occurredAt: fixtureAt(-9), title: '公告发布' },
+    { id: 'demo-event-302', kind: 'correction', occurredAt: fixtureAt(-2), title: '更正公告', detail: '调整预算与截止时间' },
+  ],
+};
+
+const demoSimilar: Record<string, SimilarCase[]> = {
+  'demo-tender-001': [
+    { id: 'demo-case-001', kind: 'case', title: '演示相似案例', similarity: 0.82, summary: '演示案例摘要' },
+  ],
+  'demo-tender-012': [
+    { id: 'demo-case-012', kind: 'award', title: '演示同类中标', similarity: 0.76, summary: '同类酒店改造中标', winnerName: '演示环境工程有限公司', winnerMoney: { amount: 462_000, currency: 'CNY' }, awardedAt: fixtureAt(-30) },
+  ],
 };
 
 const progress: AnalysisProgress = {
@@ -80,12 +253,9 @@ export const TENDER_RADAR_DEMO_FIXTURE = Object.freeze({
   me: {
     userId: 'demo-user', displayName: '演示用户', tenantId: 'demo-tenant', roles: ['sales'], permissions: [],
   } satisfies CurrentUser,
-  timeline: [
-    { id: 'demo-event-001', kind: 'published', occurredAt: timestamp, title: '演示标讯发布' },
-  ] satisfies TenderTimelineItem[],
-  similar: [
-    { id: 'demo-case-001', kind: 'case', title: '演示相似案例', similarity: 0.82, summary: '演示案例摘要' },
-  ] satisfies SimilarCase[],
+  timeline: demoTimeline['demo-tender-001'] as TenderTimelineItem[],
+  similar: demoSimilar['demo-tender-001'] satisfies SimilarCase[],
+  tenders: demoTenders,
   news: [
     { id: 'demo-news-001', category: 'demo', title: '演示新闻', summary: '演示摘要', url: 'https://example.invalid/news', publishedAt: timestamp, source: '演示来源' },
   ] satisfies NewsItem[],
@@ -197,19 +367,34 @@ export class TenderRadarMockTransport implements TenderRadarTransport {
     if (path === '/v1/tenders') {
       const cursor = request.query?.cursor;
       if (cursor === 'end') return response({ items: [], page: { hasMore: false } }) as TenderRadarTransportResponse<T>;
-      const summary: Tender = this.fixture.tender;
-      return response({ items: [summary], page: { cursor: 'end', hasMore: true } }) as TenderRadarTransportResponse<T>;
+      return response({ items: this.fixture.tenders, page: { cursor: 'end', hasMore: true } }) as TenderRadarTransportResponse<T>;
     }
-    if (path === `/v1/tenders/${this.fixture.tender.id}`) return response(this.fixture.tender) as TenderRadarTransportResponse<T>;
-    if (path === `/v1/tenders/${this.fixture.tender.id}/document`) {
-      return response({ tenderId: this.fixture.tender.id, pages: [{ page: 1, text: TENDER_RADAR_DEMO_NOTICE }] }) as TenderRadarTransportResponse<T>;
+    const tenderMatch = /^\/v1\/tenders\/([^/]+)$/.exec(path);
+    if (tenderMatch) {
+      const found = this.fixture.tenders.find((entry) => entry.id === decodeURIComponent(tenderMatch[1]!));
+      return found ? response(found) as TenderRadarTransportResponse<T> : notFound() as TenderRadarTransportResponse<T>;
     }
-    if (path === `/v1/tenders/${this.fixture.tender.id}/attachments/${this.fixture.tender.attachments[0].id}`) {
+    const documentMatch = /^\/v1\/tenders\/([^/]+)\/document$/.exec(path);
+    if (documentMatch) {
+      const id = decodeURIComponent(documentMatch[1]!);
+      // demo-tender-006 故意没有原文：空态截图与测试用。
+      const pages = id === 'demo-tender-006' ? [] : [{ page: 1, text: TENDER_RADAR_DEMO_NOTICE }];
+      return response({ tenderId: id, pages }) as TenderRadarTransportResponse<T>;
+    }
+    if (path === `/v1/tenders/${this.fixture.tender.id}/attachments/${this.fixture.tender.attachments[0]!.id}`) {
       return response(new TextEncoder().encode(TENDER_RADAR_DEMO_NOTICE)) as TenderRadarTransportResponse<T>;
     }
-    if (path === `/v1/tenders/${this.fixture.tender.id}/timeline`) return response(this.fixture.timeline) as TenderRadarTransportResponse<T>;
-    if (path === `/v1/tenders/${this.fixture.tender.id}/similar`) return response(this.fixture.similar) as TenderRadarTransportResponse<T>;
-    if (path === `/v1/tenders/${this.fixture.tender.id}/analyses` && request.method === 'POST') {
+    const timelineMatch = /^\/v1\/tenders\/([^/]+)\/timeline$/.exec(path);
+    if (timelineMatch) {
+      const id = decodeURIComponent(timelineMatch[1]!);
+      return response(demoTimeline[id] ?? []) as TenderRadarTransportResponse<T>;
+    }
+    const similarMatch = /^\/v1\/tenders\/([^/]+)\/similar$/.exec(path);
+    if (similarMatch) {
+      const id = decodeURIComponent(similarMatch[1]!);
+      return response(demoSimilar[id] ?? []) as TenderRadarTransportResponse<T>;
+    }
+    if (/^\/v1\/tenders\/[^/]+\/analyses$/.test(path) && request.method === 'POST') {
       return response({ analysisId: this.fixture.analysis.analysisId, tenderId: this.fixture.tender.id, tenderVersion: 1, status: 'queued', cached: false, visibility: 'team' }) as TenderRadarTransportResponse<T>;
     }
     if (path === `/v1/analyses/${this.fixture.analysis.analysisId}`) return response(this.fixture.analysis) as TenderRadarTransportResponse<T>;
@@ -221,11 +406,11 @@ export class TenderRadarMockTransport implements TenderRadarTransport {
     if (path === `/v1/analyses/${this.fixture.analysis.analysisId}/export`) {
       return response({ exportId: 'demo-export-001', url: 'https://example.invalid/demo-export', expiresAt: '2026-11-28T08:00:00.000Z' }) as TenderRadarTransportResponse<T>;
     }
-    if (path === `/v1/tenders/${this.fixture.tender.id}/claim`) {
+    if (/^\/v1\/tenders\/[^/]+\/claim$/.test(path)) {
       if (request.method === 'DELETE') return response({ released: true }) as TenderRadarTransportResponse<T>;
       return response({ userId: 'demo-user', userName: '演示用户', claimedAt: timestamp }) as TenderRadarTransportResponse<T>;
     }
-    if (path === `/v1/tenders/${this.fixture.tender.id}/status`) {
+    if (/^\/v1\/tenders\/[^/]+\/status$/.test(path)) {
       return response({ status: 'following', updatedAt: timestamp, ...record(request.json) }) as TenderRadarTransportResponse<T>;
     }
     if (path === '/v1/opportunities') {

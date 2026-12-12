@@ -1,4 +1,4 @@
-import type { ScoreBand, Tender, TenderAttachment, TenderScore } from '@sparkii/connectors';
+import type { DocumentPage, ScoreBand, ScoreUnavailableCode, Tender, TenderAttachment, TenderFacts, TenderScore, TenderTimelineItem, TenderVersion } from '@sparkii/connectors';
 import { redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
 
 export { containsContactData, redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
@@ -83,8 +83,23 @@ export function daysLeft(deadline?: string, now = Date.now()): number | null {
 function itemBudget(item: Opportunity): number { return isPrivate(item) ? item.budget ?? -1 : item.budget?.amount ?? -1; }
 function itemTimestamp(item: Opportunity): number { const value = isPrivate(item) ? item.createdAt : item.publishedAt; const parsed = Date.parse(value); return Number.isFinite(parsed) ? parsed : 0; }
 function deadlineTimestamp(item: Opportunity): number { const parsed = Date.parse(`${item.deadline?.slice(0, 10) ?? ''}T00:00:00Z`); return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY; }
+function scoredTotal(item: Opportunity): number | null {
+  const total = item.score?.total;
+  return typeof total === 'number' && Number.isFinite(total) ? total : null;
+}
+/**
+ * 推荐排序：有分且未截止 → 未评分且未截止 → 已截止 / 无截止。
+ * 未评分不按 -1 沉底，而是按截止时间升序排；已截止的排最后（不能再投，也不该占首屏）。
+ */
+function recommendedRank(item: Opportunity, now: number): number {
+  const left = daysLeft(item.deadline, now);
+  if (left === null || left < 0) return 2;
+  return scoredTotal(item) === null ? 1 : 0;
+}
 export function filterOpportunities(items: Opportunity[], filters: Filters): Opportunity[] {
   const query = filters.q.trim().toLocaleLowerCase();
+  // 排序只读一次“今天”，避免比较器跨午夜前后不一致。
+  const now = Date.now();
   return items.filter((item) => {
     if (filters.scope === 'team' && isPrivate(item)) return false;
     if (filters.scope === 'private' && !isPrivate(item)) return false;
@@ -102,12 +117,299 @@ export function filterOpportunities(items: Opportunity[], filters: Filters): Opp
     if (filters.sort === 'deadline') return deadlineTimestamp(a) - deadlineTimestamp(b);
     if (filters.sort === 'score') return (b.score?.total ?? -1) - (a.score?.total ?? -1);
     if (filters.sort === 'budget') return itemBudget(b) - itemBudget(a);
-    return (b.score?.total ?? -1) - (a.score?.total ?? -1) || deadlineTimestamp(a) - deadlineTimestamp(b);
+    const rank = recommendedRank(a, now) - recommendedRank(b, now);
+    if (rank !== 0) return rank;
+    const scored = scoredTotal(b) ?? 0;
+    const other = scoredTotal(a) ?? 0;
+    return scored - other || deadlineTimestamp(a) - deadlineTimestamp(b);
   });
 }
-export function teamTabs(): DetailTab[] { return ['team', 'personal', 'original', 'attachments', 'timeline', 'cases']; }
+// 团队侧只去掉 timeline（「我的补充」是既有功能，保留）；时间线并入 team 面板底部折叠区。
+export function teamTabs(): DetailTab[] { return ['team', 'personal', 'original', 'attachments', 'cases']; }
+// 本地时间线产品已定「留在原处」：私有行保留自己的 tab，不并入团队面板折叠区。
 export function privateTabs(): DetailTab[] { return ['team', 'personal', 'attachments', 'timeline']; }
 export function tabsFor(item: Opportunity): DetailTab[] { return isPrivate(item) ? privateTabs() : teamTabs(); }
+
+/* ------------------------------------------------------------------ *
+ * 决策页：事实表 / 结论 / 截止 / 维度名 / 变更流。纯函数，渲染层只读这里。
+ * ------------------------------------------------------------------ */
+
+export interface FactRow {
+  key: string;
+  label: string;
+  value: string;
+  hint?: string;
+  tone: 'value' | 'missing' | 'none';
+}
+export interface Decision {
+  verdict: 'bid' | 'watch' | 'skip' | 'unscored';
+  label: string;
+  reasons: string[];
+  nextAction: string;
+  /** 只有平台说 retryable 才给重算入口；pending 永远不给。 */
+  retry: boolean;
+  /** 只进 tooltip / 明细，不进正文；未知 code 一律不给。 */
+  code?: ScoreUnavailableCode;
+}
+export interface DeadlineState {
+  state: 'open' | 'closed' | 'signup-closed' | 'unknown';
+  label: string;
+  days: number | null;
+  signupDays: number | null;
+}
+export interface ChangeEntry { id: string; at: string; title: string; detail?: string }
+export interface DocumentGroup {
+  key: string;
+  title: string;
+  text: string;
+  kind: 'page' | 'announcement' | 'attachment' | 'unlabeled';
+}
+
+/**
+ * 原文分组只有一条分支：
+ * - 老形状（没有任何 source）→ 按 page 分组，保持今天的渲染；
+ * - 新形状 → 公告合并成一段，附件按 attachmentId + page 分，无 source 的条目单独置尾；
+ * - 混合数据也走新形状，但不会把无 source 的条目并进公告（不替它编来源）。
+ * 数组顺序是公告唯一的顺序依据，这里不做按 page 重排。
+ */
+export function groupDocumentPages(pages: DocumentPage[]): DocumentGroup[] {
+  const structured = pages.some((page) => page.source !== undefined);
+  if (!structured) {
+    const groups = new Map<number, string[]>();
+    for (const page of pages) {
+      const bucket = groups.get(page.page) ?? [];
+      bucket.push(page.text);
+      groups.set(page.page, bucket);
+    }
+    return [...groups.entries()].map(([number, texts]) => ({
+      key: `page-${number}`,
+      title: `第 ${number} 页`,
+      text: texts.join('\n\n'),
+      kind: 'page',
+    }));
+  }
+  const announcement = pages.filter((page) => page.source === 'announcement').map((page) => page.text);
+  const groups: DocumentGroup[] = [];
+  if (announcement.length) {
+    groups.push({ key: 'announcement', title: '公告正文', text: announcement.join('\n\n'), kind: 'announcement' });
+  }
+  const attachments = new Map<string, { name: string; page: number; pageCount?: number; texts: string[] }>();
+  for (const page of pages) {
+    if (page.source !== 'attachment' && page.source !== 'attachment_text') continue;
+    const attachmentId = page.attachmentId ?? 'attachment';
+    const key = `${attachmentId}:${page.source === 'attachment_text' ? 'text' : page.page}`;
+    const name = page.displayName ?? '附件';
+    const bucket = attachments.get(key) ?? { name, page: page.page, ...(page.pageCount !== undefined ? { pageCount: page.pageCount } : {}), texts: [] };
+    bucket.texts.push(page.text);
+    attachments.set(key, bucket);
+  }
+  const attachmentKeys = [...attachments.keys()];
+  for (const key of attachmentKeys) {
+    const group = attachments.get(key)!;
+    const isTextLayer = key.endsWith(':text');
+    groups.push({
+      key: `attachment-${key}`,
+      title: isTextLayer ? `${group.name} · 文字层` : `${group.name} · 第 ${group.page} 页`,
+      text: group.texts.join('\n\n'),
+      kind: 'attachment',
+    });
+  }
+  const unlabeled = pages.filter((page) => page.source === undefined).map((page) => page.text);
+  if (unlabeled.length) {
+    groups.push({ key: 'unlabeled', title: '未标注来源的内容', text: unlabeled.join('\n\n'), kind: 'unlabeled' });
+  }
+  return groups;
+}
+
+const PLATFORM_MISSING = '平台未提供';
+const LOCAL_MISSING = '未录入';
+
+export function moneyText(amount?: number): string | undefined {
+  if (typeof amount !== 'number' || !Number.isFinite(amount)) return undefined;
+  return `¥${(amount / 10_000).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} 万`;
+}
+
+function factRow(key: string, label: string, raw: string | undefined, hint: string): FactRow {
+  const value = raw?.trim();
+  return value ? { key, label, value, tone: 'value' } : { key, label, value: '—', hint, tone: 'missing' };
+}
+function absentRow(key: string, label: string, value: string): FactRow {
+  return { key, label, value, tone: 'none' };
+}
+
+/**
+ * 私有行与团队行共用同一张表的唯一入口。私有行只拿本地字段，绝不出现平台字段的空行。
+ */
+export function factsOf(item: Opportunity): FactRow[] {
+  if (isPrivate(item)) {
+    return [
+      factRow('buyer', '采购人', item.buyer, LOCAL_MISSING),
+      factRow('region', '地区', item.region, LOCAL_MISSING),
+      factRow('category', '品类', item.category, LOCAL_MISSING),
+      factRow('budget', '预算', moneyText(item.budget), LOCAL_MISSING),
+      factRow('deadline', '截止时间', item.deadline, LOCAL_MISSING),
+      factRow('description', '标的说明', item.description?.replace(/\s+/g, ' ').slice(0, 160), LOCAL_MISSING),
+    ];
+  }
+  const facts: TenderFacts = item.facts ?? {};
+  const awards = facts.awards?.length
+    ? facts.awards
+      .map((award) => `${award.winnerName}${award.money ? ` ${moneyText(award.money.amount)}` : ''}`)
+      .join('；')
+    : undefined;
+  return [
+    factRow('buyer', '采购人', item.buyer, PLATFORM_MISSING),
+    factRow('region', '地区', item.region, PLATFORM_MISSING),
+    factRow('categoryNames', '品类', facts.categoryNames?.join('、') ?? item.category, PLATFORM_MISSING),
+    factRow('budget', '预算', moneyText(item.budget?.amount), PLATFORM_MISSING),
+    factRow('deadline', '公告截止', item.deadline, PLATFORM_MISSING),
+    factRow('signupDeadline', '报名截止', facts.signupDeadline, PLATFORM_MISSING),
+    factRow('bidNo', '招标编号', facts.bidNo, PLATFORM_MISSING),
+    factRow('bidMethod', '采购方式', facts.bidMethod, PLATFORM_MISSING),
+    factRow('agencyName', '代理机构', facts.agencyName, PLATFORM_MISSING),
+    factRow('brandNames', '品牌要求', facts.brandNames?.join('、'), PLATFORM_MISSING),
+    factRow('hasBidFile', '标书文件', facts.hasBidFile === undefined ? undefined : facts.hasBidFile ? '已提供' : '未提供', PLATFORM_MISSING),
+    awards
+      ? { key: 'awards', label: '中标结果', value: awards, tone: 'value' }
+      : item.kind === 'result'
+        ? { key: 'awards', label: '中标结果', value: '—', hint: '平台还没有收录中标结果', tone: 'missing' }
+        : absentRow('awards', '中标结果', '尚未开标'),
+  ];
+}
+
+/**
+ * 结论只从「分数 + 硬门槛 + 截止」来。没有分数就没有依据：
+ * unscored 分支不输出投标 / 观望 / 放弃这类建议。
+ */
+export function decisionOf(item: Opportunity, now = Date.now()): Decision {
+  const total = scoredTotal(item);
+  if (total === null) {
+    const unavailable = isPrivate(item) ? undefined : item.scoreUnavailable;
+    const pending = unavailable?.code === 'pending';
+    const reason = unavailable?.reason.trim() || (isPrivate(item) ? '还没有本地评分' : '平台还没有评分结果');
+    // 有 scoreUnavailable 时只信它：没有字段（旧服务端）才保留原来的「生成评分」入口。
+    const retry = unavailable ? unavailable.retryable && !pending : !isPrivate(item);
+    return {
+      verdict: 'unscored',
+      label: pending ? '平台正在评分' : '还没评分',
+      reasons: [reason],
+      nextAction: pending ? '等平台评分完成' : retry ? '重算评分' : '按平台说明处理后再看',
+      retry,
+      ...(unavailable ? { code: unavailable.code } : {}),
+    };
+  }
+  const score = item.score as TenderScore;
+  const left = daysLeft(item.deadline, now);
+  if (left !== null && left < 0) {
+    return { verdict: 'skip', label: '已过截止', reasons: [`公告截止已过 ${-left} 天`], nextAction: '归档，不再投入', retry: false };
+  }
+  const blockers = (score.blockers ?? []).map((entry) => entry.trim()).filter(Boolean);
+  if (blockers.length) {
+    return { verdict: 'skip', label: '存在硬性门槛', reasons: blockers.slice(0, 2), nextAction: '先确认门槛是否可满足', retry: false };
+  }
+  const reasons = (score.reasons ?? []).map((entry) => entry.trim()).filter(Boolean).slice(0, 2);
+  if (!reasons.length) reasons.push(`匹配度 ${total}`);
+  if (score.band === 'strong') {
+    return {
+      verdict: 'bid', label: '建议投标', reasons,
+      nextAction: left !== null && left <= 7 ? `优先推进，${left} 天内截止` : '安排投标准备', retry: false,
+    };
+  }
+  if (score.band === 'follow') {
+    return { verdict: 'watch', label: '先跟进', reasons, nextAction: '补齐资质与案例后再定', retry: false };
+  }
+  if (score.band === 'watch') {
+    return { verdict: 'watch', label: '建议观望', reasons, nextAction: '等公告补充或更明确的评分', retry: false };
+  }
+  return { verdict: 'skip', label: '不建议投入', reasons, nextAction: '跳过，把时间留给有分的商机', retry: false };
+}
+
+/** 两个截止分开算：报名截止已过、公告截止未到时，不能再显示「还有 N 天」。 */
+export function deadlineState(item: Opportunity, now = Date.now()): DeadlineState {
+  const left = daysLeft(item.deadline, now);
+  const signup = isPrivate(item) ? null : daysLeft(item.facts?.signupDeadline, now);
+  if (left === null && signup === null) {
+    return { state: 'unknown', label: '截止时间未提供', days: null, signupDays: null };
+  }
+  if (signup !== null && signup < 0 && (left === null || left >= 0)) {
+    return { state: 'signup-closed', label: '报名已截止', days: left, signupDays: signup };
+  }
+  if (left !== null && left < 0) {
+    return { state: 'closed', label: `已截止 ${-left} 天`, days: left, signupDays: signup };
+  }
+  const label = left === null
+    ? `报名还有 ${signup} 天`
+    : left === 0 ? '今天截止' : `还有 ${left} 天`;
+  return { state: 'open', label, days: left, signupDays: signup };
+}
+
+/**
+ * 服务端的维度键没有 7 维中文字典。有 reason 就用 reason；
+ * 键识别不出且没有 reason 就整项不显示，绝不出现「category 12/30」。
+ */
+export function dimensionLabel(key: string, reason?: string): string | null {
+  // 本地规则评分的 reason 是一句通用说明，认得出的维度名优先；服务端的英文键靠 reason。
+  if (DIMENSIONS.some(([name]) => name === key)) return key;
+  const trimmed = reason?.trim();
+  return trimmed || null;
+}
+
+const CHANGE_FIELD_LABELS: Record<string, string> = {
+  budget: '预算', deadline: '截止时间', signupDeadline: '报名截止', title: '标题',
+  buyer: '采购人', region: '地区', category: '品类', summary: '摘要',
+};
+const changeFieldLabel = (field: string): string => CHANGE_FIELD_LABELS[field] ?? field;
+
+function changeValue(value: unknown): string | undefined {
+  if (typeof value === 'string' || typeof value === 'number') {
+    const rendered = String(value).trim();
+    return rendered || undefined;
+  }
+  // 对象 / 数组原样打印就是 JSON，宁可不显示值。
+  return typeof value === 'boolean' ? String(value) : undefined;
+}
+
+/** 时间线 + 版本 → 人话。识别不了的条目整条不显示。 */
+export function buildChangeFeed(item: Opportunity, timeline: TenderTimelineItem[]): ChangeEntry[] {
+  if (isPrivate(item)) {
+    return item.timeline.map((entry) => ({ id: entry.id, at: entry.at, title: entry.title, ...(entry.detail ? { detail: entry.detail } : {}) }));
+  }
+  const entries: ChangeEntry[] = [];
+  const versions: TenderVersion[] = 'versions' in item && Array.isArray(item.versions) ? item.versions : [];
+  for (const version of versions) {
+    const fields = [...new Set([
+      ...(version.changes ?? []).map((change) => change.field),
+      ...(version.changedFields ?? []),
+    ].filter(Boolean))];
+    const changes = (version.changes ?? []).map((change) => {
+      const from = changeValue(change.from);
+      const to = changeValue(change.to);
+      const label = changeFieldLabel(change.field);
+      return from !== undefined && to !== undefined ? `${label}：${from} → ${to}` : label;
+    });
+    const detail = changes.length ? `变更：${changes.join('、')}` : fields.length ? `变更：${fields.map(changeFieldLabel).join('、')}` : undefined;
+    entries.push({ id: `version-${version.version}`, at: version.publishedAt, title: `发布 v${version.version}`, ...(detail ? { detail } : {}) });
+  }
+  for (const event of timeline) {
+    const suffix = event.detail ? { detail: event.detail } : {};
+    if (event.kind === 'published') entries.push({ id: event.id, at: event.occurredAt, title: '公告发布', ...suffix });
+    else if (event.kind === 'correction') entries.push({ id: event.id, at: event.occurredAt, title: '修正', ...suffix });
+    else if (event.kind === 'claimed') entries.push({ id: event.id, at: event.occurredAt, title: `${event.actor?.trim() || '同事'}认领`, ...suffix });
+    else if (event.kind === 'analysis') entries.push({ id: event.id, at: event.occurredAt, title: '生成 / 重算详评', ...suffix });
+    else if (event.kind === 'status') {
+      const status = event.detail?.trim();
+      entries.push({ id: event.id, at: event.occurredAt, title: `状态改为 ${status ? STATUS_FILTER_LABELS[status as FilterStatus] ?? status : '已更新'}` });
+    } else if (event.kind === 'news') entries.push({ id: event.id, at: event.occurredAt, title: '相关动态', ...suffix });
+  }
+  return entries.sort((a, b) => {
+    const left = Date.parse(a.at);
+    const right = Date.parse(b.at);
+    if (!Number.isFinite(left) && !Number.isFinite(right)) return 0;
+    if (!Number.isFinite(left)) return 1;
+    if (!Number.isFinite(right)) return -1;
+    return left - right;
+  });
+}
 const DIMENSIONS: Array<[string, number]> = [['品类匹配', 30], ['场景/客户', 15], ['规模/预算', 15], ['资质门槛', 15], ['区域/服务', 10], ['时间/可投性', 10], ['竞争/历史', 5]];
 export function scoreLocally(input: Pick<PrivateOpportunity, 'title' | 'description' | 'category' | 'region' | 'budget' | 'deadline'>): TenderScore {
   const text = `${input.title} ${input.description ?? ''}`.toLocaleLowerCase();

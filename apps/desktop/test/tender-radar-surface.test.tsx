@@ -698,10 +698,10 @@ describe('Tender Radar surface', () => {
     const { store } = memoryStore();
     renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     await screen.findByText('[演示] 某园区直饮水设备采购');
-    expect(screen.getByText(/已加载 1 条/)).toBeTruthy();
+    expect(screen.getByText(/已加载 15 条/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
     await waitFor(() => expect(transport.requests.some((request) => request.path === '/v1/tenders' && request.query?.cursor === 'end')).toBe(true), { timeout: 5000 });
-    await waitFor(() => expect(screen.getByText(/共 1 条/)).toBeTruthy(), { timeout: 5000 });
+    await waitFor(() => expect(screen.getByText(/共 15 条/)).toBeTruthy(), { timeout: 5000 });
     expect(screen.queryByRole('button', { name: '加载更多' })).toBeNull();
   });
   it('opens and previews a team attachment with its original name', async () => {
