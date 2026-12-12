@@ -31,6 +31,6 @@
 
 ## 4. PR 与 checks
 
-- PR：https://github.com/YueDJ/SparkiiDesktop-Pi/pull/97（`YueDJ/design-opportunity-decision-page` → `main`，仅 2 个 docs 文件）
-- `test` 检查 **FAILURE**，但与本次改动无关：失败点是 `apps/desktop/test/update/service.test.ts`（2 条，SIGNATURE_INVALID / 断言）与 `apps/desktop/test/update/snapshot.test.ts`（1 条，时间戳精度）。`main` 最近 5 次运行（#92–#96，含已合并的 PR）同样是这三条失败，属 main 上既有问题，需要单独修。
+- PR：https://github.com/YueDJ/SparkiiDesktop-Pi/pull/97（`YueDJ/design-opportunity-decision-page` → `main`，仅 3 个 docs 文件：`index.html` / `NOTES.md` / `REPORT.md`）
+- 检查 `test`：**FAILURE**，与本次改动无关（PR 只含 `docs/design/radar-detail-decision/` 三个文档）。最近一次运行 `48958460716` 的失败点是 `packages/agent-host/test/tool-registry.test.ts`（6 条 path fence）、`apps/desktop/test/update/service.test.ts`（2 条）、`apps/desktop/test/update/snapshot.test.ts`（1 条）；`main` 最近 5 次运行（#92–#96，含已合并的 PR）同样是这些用例失败，属 main 上既有问题，需单独修，不在本 PR 范围内。仓库没有只跑 docs 的 job，所以 docs-only PR 也会带上整条 `pnpm test`。
 - 待 owner 拍的点在 NOTES §6（mini-list 是否收起、`excluded` 档的文案与颜色、中标同行是否显示我方记录、时间线是否「有未读变更时自动展开一次」、事实句由模板还是模型生成等）。
