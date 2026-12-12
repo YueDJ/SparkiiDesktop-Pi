@@ -4,13 +4,13 @@
 
 | 文件 | 内容 |
 |---|---|
-| `docs/design/radar-detail-decision/index.html` | 设计说明 + **14 张** 1440×900 画面。两列排布，点任意画面 1:1 放大（Esc 关闭）；`?theme=dark` 深色、`?shot=<screen>` 单屏截图（`detail-full / detail-thin / team-review / timeline-open / original-doc / material-missing / peers-cases / peers-empty / detail-excluded / attachments / chat-collapsed / chat-open / chat-context-menu / chat-history`） |
+| `docs/design/radar-detail-decision/index.html` | 设计说明 + **15 张** 1440×900 画面。两列排布，点任意画面 1:1 放大（Esc 关闭）；`?theme=dark` 深色、`?shot=<screen>` 单屏截图（`detail-full / detail-thin / team-review / timeline-open / original-doc / material-missing / peers-cases / peers-empty / detail-excluded / attachments / chat-collapsed / chat-open / chat-context-menu / chat-history / chat-context-chips`） |
 | `docs/design/radar-detail-decision/NOTES.md` | owner 已拍板的 10 条（§0 决策表）、每个区块的数据来源字段、缺失与三/四态绘制规则、与现有组件的复用落点、对话面板规格（§8：入口 / 尺寸 / 持久化 / 为什么不做成挤压列）、数据侧缺口 10 条 |
 | `docs/design/radar-detail-decision/REPORT.md` | 本文件 |
 
 只新增这三个文档，未改 `apps/`、未加页面、未动导航与设置。分支 `YueDJ/design-opportunity-decision-page`，PR 复用 **#97**（没有另开）。
 
-### 各轮改了什么（首版 8 屏 → 10 屏 → 12 屏 → 14 屏）
+### 各轮改了什么（首版 8 屏 → 10 屏 → 12 屏 → 14 屏 → 15 屏）
 
 | 屏 | 改动 |
 |---|---|
@@ -27,7 +27,8 @@
 | **11 `chat-collapsed`（新）** | 收起态的规格屏：入口只有<b>右下角一颗 48px 圆形浮动按钮</b>（气泡图标，距右 20 / 距底 20，有未读才在右上角加橙点）；表头不放「对话」，全局只此一处；右栏 350px 常驻不动；列表底部沿用 `padding-bottom:76px` 给按钮与 toast 留位。屏内把入口 / 未读 / 列表页 / 详情页 / 尺寸 / 默认值列成一张实现口径卡 |
 | **12 `chat-open`（新）** | 展开态：从按钮上方 12px 弹出 **420 × min(640, 76vh)** 的浮动卡片（不是整条右抽屉），圆角 + 阴影 + 边框分层、无全屏遮罩，后面的招标原文照常可见；关闭＝按钮本身变 ×（同一个锚点）／Esc／点卡片外，卡片头不再放第二个 ×。卡片头改两行：第一行 `对话 · 演示 · 上下文下拉 · ＋新对话 · ☰历史`（420 宽只放图标 + 可截断的上下文 chip，≥520 宽才出文字标签），第二行两个隐私开关 + 详情级别；消息流里有一行不可点的「上下文已切换为：…」分隔 |
 | **13 `chat-context-menu`（新）** | 上下文下拉展开：三项（当前商机 / 当前列表 N 条（含筛选）/ 不带上下文），每项一行标题 + 一行「带什么」副标题，当前项打勾并带浅底 |
-| **14 `chat-history`（新）** | 历史会话：5 行，每行标题 + 相对时间 + **最后使用的上下文**；按最近使用排序，点一条继续；「新对话」不删历史、不弹确认，列表里也没有删除/重命名这类操作按钮 |
+| **14 `chat-history`（新）** | 历史会话：7 行，每行标题 + 相对时间 + **最后使用的上下文**；含两个边缘态 —— 会话记的商机被删/不在当前列表时标题后标「（已不可用）」并写一行原因（仍可打开、只是不带该上下文），老会话没有 lastContext 时写「未知」（不默认成「当前列表」）。按最近使用排序，「新对话」不删历史、不弹确认 |
+| **15 `chat-context-chips`（新）** | 上下文 chip 三态组件对照：`当前商机：<截断标题>` / `当前列表：12 条` 都有 chip 底与 ▾；`不带上下文` **去掉 chip 底、换弱色文字**，读起来不像一个对象，避免被当成另一条可切换的商机 |
 
 ## 2. 首屏为什么这么排
 
