@@ -2,10 +2,12 @@
  * 版本回看（UI）— 组件级回归。
  *
  * 版本快照本来就存在（`version-store.ts`），但用户看不到、也回不去，
- * 于是「旧稿读丢了就重写一遍」（审计 §4 差距 8）。这里钉住三件事：
+ * 于是「旧稿读丢了就重写一遍」（审计 §4 差距 8）。这里钉住四件事：
  *  1. 历史版本列表：时间 + 章节数 + 大小 + 备注，最新在前；
  *  2. 预览某一版的正文（读的是该版本的快照，不是当前稿）；
- *  3. 「恢复这一版」必须经确认才回调，取消则不动任何文件。
+ *  3. 「恢复这一版」必须经确认才回调，取消则不动任何文件；
+ *  4. 预览读取失败 / 取消竞态下面板必须诚实：spinner 停、错误说出来、
+ *     不往进程里漏 unhandled rejection（见文件末尾那组用例）。
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -147,5 +149,155 @@ describe('恢复这一版', () => {
 
     await waitFor(() => expect(screen.getByTestId('version-restore')).toBeTruthy());
     expect(onRestore).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * 可控的读取替身：`index.json` 立刻返回，其余每次快照读取都挂起，由用例自己决定
+ * 什么时候成功 / 失败。
+ *
+ * 「读完之前面板已经卸载」「慢读回来时用户已经切了章」这类竞态只有这样才排得稳：
+ * 用 `vi.fn(async () => { throw … })` 只能测「一上来就失败」，测不到「取消之后才失败」。
+ */
+function controllableStore(files: Record<string, string>) {
+  const pending = new Map<string, { resolve(value: unknown): void; reject(reason: unknown): void }>();
+  const readResult = (path: string) => ({ ok: true as const, op: 'read', path, content: files[path] });
+  const workspaceRead = vi.fn(({ path }: { path: string }) => (path === 'output/versions/index.json'
+    ? Promise.resolve(readResult(path))
+    : new Promise<unknown>((resolve, reject) => { pending.set(path, { resolve, reject }); })));
+  (window as any).sparkii = {
+    workspaceRead,
+    workspaceWrite: vi.fn(async ({ path }: { path: string }) => ({ ok: true, op: 'write', path })),
+  };
+  return {
+    workspaceRead,
+    /** 等到组件真的发出了这条读取，后面的「成功后 / 失败后」才不是和空气赛跑。 */
+    async waitForRead(path: string) {
+      await waitFor(() => {
+        if (!pending.has(path)) throw new Error(`组件还没发起这条读取：${path}`);
+      });
+    },
+    resolveRead(path: string) { pending.get(path)?.resolve(readResult(path)); },
+    rejectRead(path: string, reason: unknown) { pending.get(path)?.reject(reason); },
+  };
+}
+
+/**
+ * 进程级 unhandled rejection 探针。
+ *
+ * `void (async () => …)()` 里没人接的失败不会冒回当前用例的调用栈，而是脱出测试、
+ * 变成进程级 unhandled rejection —— 这就是把 CI 弄红两次的那个形状，普通断言看不见它。
+ * 要断言「它没有发生」，只能挂进程监听器，并在事件循环把 rejection 派发完之后再看。
+ */
+function watchUnhandledRejections() {
+  const seen: unknown[] = [];
+  const proc = (globalThis as unknown as {
+    process: { on(e: string, f: (r: unknown) => void): void; off(e: string, f: (r: unknown) => void): void };
+  }).process;
+  const onRejection = (reason: unknown) => { seen.push(reason); };
+  proc.on('unhandledRejection', onRejection);
+  return {
+    seen,
+    /** Node 在微任务清空之后才派发 `unhandledRejection`；多等几轮宏任务足够。 */
+    async settle() {
+      for (let i = 0; i < 3; i += 1) await new Promise((resolve) => { setTimeout(resolve, 0); });
+    },
+    stop() { proc.off('unhandledRejection', onRejection); },
+  };
+}
+
+describe('预览读取失败 / 取消竞态', () => {
+  it('stops the spinner and shows the read error instead of spinning forever', async () => {
+    const store = controllableStore(history());
+    const rejections = watchUnhandledRejections();
+    try {
+      renderPanel();
+      const snapshot = 'output/versions/v2/01-投标函.md';
+      await store.waitForRead(snapshot);
+      // 先确认它确实进过加载态：否则「spinner 停了」这句话可能是空的（从来没转过）。
+      expect(screen.getByTestId('version-preview').textContent).toContain('正在读取…');
+
+      store.rejectRead(snapshot, new Error('读取版本快照失败：EACCES'));
+
+      // 用户能看见错误，而不是面板安静地停在「正在读取…」。
+      await waitFor(() => expect(screen.getByTestId('version-panel-error').getAttribute('data-empty'))
+        .toBe('false'));
+      expect(screen.getByTestId('version-panel-error').textContent).toContain('读取版本快照失败');
+      // 加载态必须结束（spinner 不再显示）。
+      expect(screen.getByTestId('version-preview').textContent).not.toContain('正在读取…');
+
+      // 失败不许脱出面板变成进程级 unhandled rejection。
+      await rejections.settle();
+      expect(rejections.seen.map(String)).toEqual([]);
+    } finally {
+      rejections.stop();
+    }
+  });
+
+  it('does not leak a rejection when the read fails after the panel is unmounted', async () => {
+    const store = controllableStore(history());
+    const rejections = watchUnhandledRejections();
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      renderPanel();
+      const snapshot = 'output/versions/v2/01-投标函.md';
+      await store.waitForRead(snapshot);
+
+      // 用户关掉面板 —— effect 清理把 cancelled 置真，读取还在飞。
+      cleanup();
+      store.rejectRead(snapshot, new Error('workspaceRead is not a function'));
+      await rejections.settle();
+
+      // 取消之后才失败的读取既不该漏成 unhandled rejection（CI 就是被这一条弄红的），
+      // 也不该再往面板的 state 上写。注意：React 19 已经不再为「卸载后 setState」
+      // 发那句告警了（它只是静默 no-op），所以「有没有告警」不能当主要判据 ——
+      // 这里的 console.error 全量留底只是保证取消路径不带任何告警噪音，
+      // 真正的红/绿由上面那条 unhandled rejection 决定；
+      // 「取消后的失败不得改写面板」由下一例（已挂载但已切章）直接断言 DOM。
+      expect(rejections.seen.map(String)).toEqual([]);
+      expect(consoleError.mock.calls.map((args) => args.map(String).join(' '))).toEqual([]);
+    } finally {
+      consoleError.mockRestore();
+      rejections.stop();
+    }
+  });
+
+  it('ignores a stale read that fails after the panel switched chapters', async () => {
+    const store = controllableStore(history());
+    const rejections = watchUnhandledRejections();
+    try {
+      renderPanel();
+      const stale = 'output/versions/v2/01-投标函.md';
+      await store.waitForRead(stale);
+
+      // 慢读还在飞的时候用户切了章：这一章的读取先回来并渲染成功。
+      fireEvent.click(screen.getByTestId('version-preview-chapter-3'));
+      const fresh = 'output/versions/v2/03-技术方案.md';
+      await store.waitForRead(fresh);
+      store.resolveRead(fresh);
+      await waitFor(() => expect(screen.getByTestId('version-preview').textContent)
+        .toContain('第二版技术方案正文。'));
+
+      // 旧读取现在才失败：它已经是被取消的那一次，不许改写面板。
+      store.rejectRead(stale, new Error('慢读失败'));
+      await rejections.settle();
+
+      expect(rejections.seen.map(String)).toEqual([]);
+      expect(screen.getByTestId('version-preview').textContent).toContain('第二版技术方案正文。');
+      expect(screen.getByTestId('version-panel-error').getAttribute('data-empty')).toBe('true');
+    } finally {
+      rejections.stop();
+    }
+  });
+
+  it('still shows the preview text and no error when the read succeeds', async () => {
+    makeStore(history());
+    renderPanel();
+    const preview = screen.getByTestId('version-preview');
+
+    await waitFor(() => expect(preview.textContent).toContain('第一版投标函正文。'));
+    expect(preview.textContent).not.toContain('正在读取…');
+    expect(screen.getByTestId('version-panel-error').getAttribute('data-empty')).toBe('true');
+    expect(screen.getByTestId('version-panel-error').textContent).toBe('');
   });
 });
