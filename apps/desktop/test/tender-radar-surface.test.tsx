@@ -10,6 +10,7 @@ import TenderRadarSurface from '../agents/tender-radar/surface/index.js';
 import { ApprovalInboxProvider } from '../src/trust/ApprovalInbox.js';
 import { RadarApi } from '../agents/tender-radar/surface/api-client.js';
 import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js';
+import { installMemoryStorage } from './fixtures/memory-storage.js';
 import { createTenderRadarLocalActions } from '../electron/main/tender-radar-local-actions.js';
 import { TenderRadarViewSnapshots } from '../electron/main/tender-radar-view-snapshot.js';
 import { RadarList } from '../agents/tender-radar/surface/components/radar-list.js';
@@ -139,12 +140,13 @@ async function waitForPrivacyIdle() {
   });
 }
 const props: AgentSurfaceProps = { agent: { id: 'tender-radar', name: '招标雷达', surfaceType: 'custom' }, sessionId: null, mode: 'live', session: { entries: [], streaming: false, meta: {} }, actions: noopActions };
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 describe('Tender Radar surface', () => {
   beforeEach(() => {
     mockWindow();
     // 面板开关会落到 localStorage：每个用例当成「第一次进这个页面」。
-    localStorage.clear();
+    // 显式装内存实现，不依赖运行环境带不带全局 localStorage（Node 26 上就没有）。
+    installMemoryStorage();
   });
   it('filters scopes and only shows private manual opportunities in 我的', () => {
     const items: Opportunity[] = [{ id: 'T1', title: '团队商机', kind: 'manual', buyer: '', region: '广州', category: '直饮水', publishedAt: '', updatedAt: '', version: 1, sources: [], summary: '', hasDetail: false, privacy: 'team' }, privateItem];

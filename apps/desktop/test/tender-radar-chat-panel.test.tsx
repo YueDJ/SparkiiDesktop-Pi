@@ -13,10 +13,11 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TenderRadarMockTransport } from '@sparkii/connectors/src/tender-radar/index.js';
-import TenderRadarSurface from '../agents/tender-radar/surface/index.js';
+import TenderRadarSurface, { CHAT_OPEN_STORAGE_KEY } from '../agents/tender-radar/surface/index.js';
 import { ApprovalInboxProvider } from '../src/trust/ApprovalInbox.js';
 import { RadarApi } from '../agents/tender-radar/surface/api-client.js';
 import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js';
+import { installMemoryStorage } from './fixtures/memory-storage.js';
 import type { AgentSurfaceProps } from '../src/surface/contract.js';
 
 const noopActions: AgentSurfaceProps['actions'] = {
@@ -91,12 +92,21 @@ const panel = () => screen.getByTestId('radar-chat');
 const fab = () => screen.getByRole('button', { name: '打开聊天' });
 const waitForShell = async () => { await screen.findByTestId('mock-badge'); };
 
+/**
+ * 显式装一个内存 Storage（apps/desktop/test/fixtures/memory-storage.ts）。
+ * 不依赖环境自带一个全局 localStorage：Node 26 把它注册成实验性全局后，jsdom 不再铺自己那份，
+ * 同一份测试在那台机器上就挂在 `Cannot read properties of undefined (reading 'clear')`。
+ */
+let storage: Storage;
 beforeEach(() => {
   // 开关落在 localStorage 上：每个用例从一个「第一次进这个页面」的浏览器开始。
-  localStorage.clear();
+  storage = installMemoryStorage();
   mockWindow();
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 describe('聊天面板 · 默认收起', () => {
   it('首次进页面只有 FAB：没有卡片、aria-expanded=false、面板 inert', async () => {
@@ -190,7 +200,7 @@ describe('聊天面板 · 状态持久化', () => {
     const first = renderSurface();
     await waitForShell();
     fireEvent.click(fab());
-    expect(localStorage.getItem('radar:chatOpen')).toBe('open');
+    expect(storage.getItem(CHAT_OPEN_STORAGE_KEY)).toBe('open');
     first.unmount();
 
     renderSurface();
@@ -204,7 +214,7 @@ describe('聊天面板 · 状态持久化', () => {
     await waitForShell();
     fireEvent.click(fab());
     fireEvent.keyDown(window, { key: 'Escape' });
-    expect(localStorage.getItem('radar:chatOpen')).toBe('closed');
+    expect(storage.getItem(CHAT_OPEN_STORAGE_KEY)).toBe('closed');
     first.unmount();
 
     renderSurface();
