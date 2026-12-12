@@ -32,13 +32,13 @@
 | 项 | 实测结果 | 说明 |
 | --- | --- | --- |
 | `platformStatus()` | `state: live`，`baseUrl: http://1.94.55.61`，`email: sadmin@cyml.com`，`displayName: sadmin`，`tenderRadar: true`，`expiresAt: 2027-01-11`，`remembered: true` | **不是 degraded**：bootstrap 拿到了。v1 §7-2 的担心不成立 |
-| 平台下发数据集 | **只有 1 个：`2aa31cacf9a04a54bc4343b490dcbf53`「Test」（1 份文档）** | 见 §6-1，这是"问答里看不到知识库"的第二层原因 |
+| 平台下发数据集 | **只有 1 个：`2aa31cacf9a04a54bc4343b490dcbf53`「Test」（1 份文档）** | 见 §6（等平台答复第 1 条），这是"问答里看不到知识库"的第二层原因 |
 | 账号抽屉「平台连接」 | `http://127.0.0.1:9380`、`已连接`、`凭据 · API Key 已配置` | **owner 说的 9380 就在这里**（该 section 的 `aria-label` 就叫「平台连接」，`Shell.tsx:524`），截图 `%TEMP%/wiringprobe/drawer.png` |
 | 设置 → 知识库 | 平台区正常（sadmin / 2027-01-11 / Test / 刷新 / 登出）；`rag-base-url-input` 计数 0；`legacy-connection-superseded` 提示存在；整页不含 `127.0.0.1:9380` | 旧表单确实已隐藏，9380 不可能来自这一页 |
 | `settings.json` | `platform.baseUrl=http://1.94.55.61`、`platform.email=sadmin@cyml.com`、`lastLoginAt`；`rag.baseUrl` 仍是 `http://127.0.0.1:9380`；`rag.bindings` 指向 `bfb09d74…`（knowledge-qa）与 `778bb786…`（tender-radar）；**没有 `legacy.supersededAt`** | bindings 与平台下发的 `Test` 完全不相交 |
-| `external-services/tender-radar.json` | `mode: live`、`baseUrl: http://1.94.55.61`、`tokenEncrypted` 有值、**`userTokenEncrypted/userTokenUserId:"YDJ"` 残留**（2026-12-11 的过期票） | 文件 mtime `2026-12-11 17:20`，**登录（12-12 10:52）没有改它** → `supersedeLegacyIfNeeded()` 没跑（见 §6-6） |
+| `external-services/tender-radar.json` | `mode: live`、`baseUrl: http://1.94.55.61`、`tokenEncrypted` 有值、**`userTokenEncrypted/userTokenUserId:"YDJ"` 残留**（2026-12-11 的过期票） | 文件 mtime `2026-12-11 17:20`，**登录（12-12 10:52）没有改它** → `supersedeLegacyIfNeeded()` 没跑（见 §2.4） |
 | 平台端点（无凭据 curl） | `/api/v1/system/healthz` 200；`/api/v1/client/login/public_key` 200（pem 非空）；`/api/v1/client/bootstrap` 401 平台信封；`/v1/tenders` 401 `AUTHENTICATION_REQUIRED`；`/v1/me` 同 | 路由与反代都在，雷达端点在，**不是平台没部署** |
-| `rag-cache/` | 存在，含 1 个 31MB 的 docx（2026-09-09）+ `sparkiirag/` 子目录 | 打开原文的本地缓存（`ipc.ts:1885`）；与"不缓存知识正文"冲突，见 §6-7 |
+| `rag-cache/` | 存在，含 1 个 31MB 的 docx（2026-09-09）+ `sparkiirag/` 子目录 | 打开原文的本地缓存（`ipc.ts:1885`）；与"不缓存知识正文"冲突，**已转出单独立项**（见 §6） |
 
 ---
 
@@ -118,6 +118,19 @@
 
 ---
 
+### 2.4 旧连接 `superseded` 的幂等重试（实现要求，已定）
+
+现状：`supersedeLegacyIfNeeded()` 只在登录成功且 `bootstrap === 'ok'` 时执行一次（`platform-session.ts:492`），**不重试**。实测 owner 这台机器上它从未执行（§0.1）。后果是安全边界漏掉一牢：`legacyKeyBlocked()` 只剩 `platformSessionExists()` 这一半，降级/登出后旧 Key 复活，且 30 天清理永远不会开始计时。
+
+**改成幂等重试**，三个触发点各尝试一次：① 登录成功后 ② 每次启动 ③ bootstrap 从非 `ok` 转 `ok` 时。规则：
+
+- 成功才写 `legacy.supersededAt`（写入仍是一次原子 settings 写，后面同样跟着 `disableLegacyServices` + 清内存引用）；
+- 失败**只记日志、不影响启动**，也不回滚登录（与现在“登录失败就回滚”的语义拉开：迁移是副作用，不是登录前提）；
+- 幂等：已有 `supersededAt` 直接返回；带一个"本次进程只试一次"的标记，避免网络抖动时无限重试；
+- 写入后 `legacyKeyBlocked()` 就不依赖“有票”也能成立，这是 §2.0 幂等闸门能收住的前提。
+
+---
+
 ## 3. 设置页 IA
 
 ### 3.1 问题
@@ -160,6 +173,7 @@
 | 6 | 管理员撤销该设备 | 就地降级、不 reload、会话不断；**抽屉与设置仍显示"已被注销"、仍不出现手填地址/Key**（B3 的判据） |
 | 7 | 登出 | 抽屉回"未登录 + 本机身份"；问答/雷达入口在、内容空；**旧连接不被静默使用**（第 5 条的提示仍显示"已停用"或已清理） |
 | 8 | 未登录 + 旧配置文件存在 | 设置里只有「由管理员配置」说明，没有地址/Key 输入框 |
+| 9 | 登录时故意让 bootstrap 失败（或旧机器直接升级），然后重启 | 启动后 `settings.json` 出现 `legacy.supersededAt`，`external-services/*.json` 变 `disabled`（§2.4 的三个触发点至少有一个生效）；再重启一次不重复写 |
 
 ### 4.1 验收脚本要补的场景
 
@@ -184,10 +198,11 @@
 | --- | --- | --- | --- |
 | 0 | 审计/诊断加 `origin`（S1） | 没有它，后面每一步都只能靠抓包判断"票到没到" | 低；纯增量字段 |
 | 1 | **拆谓词 + 让 `effectiveToken` 的平台分支可达（B1）**，单独一个可回滚提交 | 这是雷达唯一的真根因；先拆"票可达"，再谈"地址正确"，否则出问题分不清是票、前缀还是反代 | 中；回滚面清晰（只动 `effectiveToken` 与 registry 谓词）。**必须带一条用 registry 同款选项的测试**（`legacyBlocked` 由 `platformSessionExists` 推导），否则同类回归不会被发现 |
+| 1b | **`supersedeLegacyIfNeeded()` 改成幂等重试**（已定，详见 §2.4） | 它是"旧 Key 会不会复活"的安全边界，不能寄希望于"登录那一刻网络恰好正常" | 低；幂等、失败只记日志不阻塞启动 |
 | 2 | `managedByPlatform()` 持久化标记 + 三处判据统一（B3） | 不先钉死托管语义，后面每改一处都会在降级态长回旁路 | 中；需要新增一个设置字段，注意与 30 天清理的交互 |
 | 3 | `probeKnowledgeConnection` + `workflow` 两处接入平台（第 1、2b 行） | 一处逻辑、两处入口，问答/选择器/标书导入同时对齐 | 中；要同时处理 `sparkiionto` 的"静默放行"（第 3 行），否则等于只修一半 |
 | 4 | `getConfig` 去掉 `disabled→mock`、加 `managed/source`（B2） | 这一步之后，"还是 mock"才会真的消失 | 中；两个消费者（设置页 + 雷达 surface `api-client.ts:170`）要一起改 |
-| 5 | 地址/前缀接 bootstrap（`radar_base_url` + `radar_prefix` + `api_prefix`）+ 单机试点字段 | 有了 0-4，这一步才可验证 | 中高；依赖平台答复（§6-2/§6-3） |
+| 5 | 地址/前缀接 bootstrap（`radar_base_url` + `radar_prefix` + `api_prefix`）+ 单机试点字段 | 有了 0-4，这一步才可验证 | 中高；依赖平台答复（§6 等平台答复第 2、3 条） |
 | 6 | 抽屉接 `platformStatus`（身份 + 地址 + 状态 + 来源三态） | owner 一眼可见；放在 1-5 之后可以一起验收，不会白改 | 低 |
 | 7 | 删外部服务页 + 「知识库」改名「知识与数据」+ 旧连接降级为存在性提示（B4） | 必须最后：删页之前它是唯一能自查雷达的地方 | 低（但**不能提前**） |
 | 8 | 旧配置写入点字段级闸门（§2.1）+ 更新源/模型路由的显式结论（第 11、12 行） | 收尾，防旁路重生 | 低 |
@@ -195,15 +210,24 @@
 
 ---
 
-## 6. 需要平台侧配合 / 需要拍板
+## 6. 平台依赖 / 已定口径 / 已转出
 
-1. **数据集只有「Test」一个**（实测）。这决定了"接好线之后 owner 能看到什么"。需要确认：是 tenant 的 `knowledge_datasets` 只配了 Test，还是 super admin 的 dataset ACL 只有它；owner 真实的知识库要能看到，必须在平台侧配/授权。**这一条不解决，接线做完仍然"看不到知识库"**。
-2. **`radar_base_url` 是否在华为云下发**：`/v1/tenders` 实测 401（路由在，反代在），说明同源反代可用；但契约里的可选字段是否已实现仍未确认（评审也只见到 `radar_prefix`）。
-3. **`features.tenderRadar=true` 已确认**（实测），所以第 4 条验收不会退化成"平台未提供"。
-4. **`api_prefix` 是否可能非 `/api/v1`**：桌面端现在硬编码；若企业部署要改前缀，需要平台明确并下发。
-5. **`/v1/me` 与认领态的 `user.id`** 语义一致性（`external-service-registry.ts:18` 已改比平台 id）。
-6. **`supersedeLegacyIfNeeded()` 只在登录且 `bootstrap === 'ok'` 时执行**（`platform-session.ts:492`），且**没有重试**：owner 这台机器 `settings.json` 里**没有 `legacy.supersededAt`**，`tender-radar.json` 的 mtime 停在登录前一天（§0.1）——证据一致。后果：bootstrap 失败过一次，旧连接就永远不会被标记为 superseded，`legacyKeyBlocked` 只剩 `platformSessionExists` 这一半，降级/登出后旧 Key 立刻复活。**这是要单独拍板的**：改成"下次启动补做"还是"登录后独立于 bootstrap 结果"。
-7. **`rag-cache/` 是知识正文的磁盘副本**（`ipc.ts:1885`，实测有 31MB docx）。它和"磁盘不留知识正文"的口径冲突；属于同一个 owner 约束下的另一个落点，建议并入设计 v1.5 的 no-cache 口径一起处理，不要留在本轮接线里当"历史遗留"。
+### 等平台答复（不解决就开工也会返工）
+
+1. **数据集只下发了一个「Test」**（实测 `2aa31cac…`，1 份文档）。需确认是 tenant 的 `knowledge_datasets` 只配了它，还是 super admin 的 dataset ACL 只有它；owner 真实要看的库必须在平台侧配/授权。**已转给平台侧；本计划不拿本地 `bindings` 去兜**（那是绕过授权）。
+2. **`radar_base_url` 是否已实现并下发**：`/v1/tenders` 实测 401（路由与反代都在），说明同源可用；但契约里那个可选字段仍未确认（评审也只见到 `radar_prefix`）。
+3. **`api_prefix` 是否可能非 `/api/v1`**：桌面端现在硬编码（`platform-session.ts:376/424/549`）；若企业部署要改前缀，需要平台明确并下发。
+4. **`/v1/me` 与认领态的 `user.id` 是否同一套 id**（`external-service-registry.ts:18` 已改比平台 id）。
+
+### 已定（不再问，直接做）
+
+- `supersedeLegacyIfNeeded()` 改成幂等重试（三个触发点，失败不影响启动）→ §2.4、§5 步 1b。
+- `features.tenderRadar = true` 已实测确认，验收不会退化成"平台未提供"。
+- 本批次**不引入** `dataDirFor`（S8）。
+
+### 已转出 / 单独立项
+
+- **`rag-cache/` 里的知识正文副本**（`ipc.ts:1885`，实测 31MB docx）：与"磁盘不留知识正文"冲突，但**不并入本批次**——接线与存储口径混在一个批次会不可回滚。已记为独立待办，跟设计 v1.5 的 no-cache 口径一起处理。
 
 ---
 
@@ -217,7 +241,7 @@
 新发现的两个待确认（不阻塞开工，但影响验收口径）：
 
 1. 「外部服务页显示 mock」在现有文件上**复现不出来**：文件现值 `mode: live`。两种可能——他看时确实是 mock（后来自己切过），或者他切 live 时被 `:457`/`:347` 拒绝从而看起来"改不动"。验收前需要用真机再确认一次他看到的原话对应哪个状态。
-2. 30 天清理的触发链依赖 `supersededAt`，而这台机器上它从未被写过（§6-6），所以"30 天后清理"在这条路径上**根本没有开始计时**。
+2. 30 天清理的触发链依赖 `supersededAt`，而这台机器上它从未被写过（§2.4 / §6），所以"30 天后清理"在这条路径上**根本没有开始计时**——改幂等重试后自然开始计时，验收时把“清理计时器存在”也算一条（可读 `settings.legacy.supersededAt`）。
 
 ---
 
