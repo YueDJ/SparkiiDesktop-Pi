@@ -272,7 +272,6 @@ function AppShell() {
   }, []);
   const [current, setCurrent] = useState<CurrentWork>(() => openPage('home'));
   const [roles, setRoles] = useState<string[]>([]);
-  const [knowledgeStatus, setKnowledgeStatus] = useState<{ baseUrl?: string; hasApiKey: boolean }>({ hasApiKey: false });
   const [agents, setAgents] = useState<ShellAgent[]>([]);
   // 目录读取失败要单独可重试，不能和“本机身份”串成一条链，更不能伪装成“没有安装智能体”。
   const [agentsError, setAgentsError] = useState<string | null>(null);
@@ -480,14 +479,6 @@ function AppShell() {
     }).catch(() => {
       // 本地主体初始化失败时仍保留默认壳，不阻塞目录。
     });
-    api.getSettings?.().then((raw) => {
-      if (cancelled) return;
-      const rag = (raw as { rag?: { baseUrl?: string; hasApiKey?: boolean } } | null)?.rag ?? {};
-      setKnowledgeStatus({
-        baseUrl: typeof rag.baseUrl === 'string' ? rag.baseUrl : undefined,
-        hasApiKey: rag.hasApiKey === true,
-      });
-    }).catch(() => {});
     loadAgents();
     return () => { cancelled = true; };
   }, [api, loadAgents]);
@@ -978,7 +969,8 @@ function AppShell() {
         runtimePool={runtimePool}
         userName={userName}
         userRole={roles.length ? roles.join(' · ') : '审核员'}
-        knowledge={knowledgeStatus}
+        platform={platformStatus ?? undefined}
+        onPlatformLogin={openPlatformLogin}
         onOpenSettings={openSettings}
         themeChoice={themeChoice}
         onThemeChange={changeTheme}
