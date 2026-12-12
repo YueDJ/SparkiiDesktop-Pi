@@ -48,11 +48,20 @@
 | 11 | `14-switch-account.mjs` | A 登出清托管、B 登录后身份与数据集跟着换（需 `PLATFORM_ACCOUNTS_FILE` 的 `b` 角色；未设则 SKIP） |
 | 12 | `15-rollback-managed.mjs` | 删掉 keyring 里的平台票后重启：`managed` 仍在、界面说「登录已失效」、旧 Key 取不出来（验收 11/16；等价态复现，不是原 `rollbackLogin` 触发路径） |
 | 13 | `16-supersede.mjs` | 登录后写 `legacy.supersededAt`、旧雷达文件变 `disabled`；重启不重写（验收 9） |
+| 14 | `17-permissions.mjs` | 两种账号的真实授权矩阵：无成员行账号 `/v1/tenders` 与 `tenant.update` 都 403 `FORBIDDEN`；销售读 200、`tenant.update` 403；share/upload 用无效 body 回 400（不写数据，也永不是 403）——验收 13/14 的服务端一半 |
 
-## 只能用华为云 + 两种账号验的项
+## 需要华为云真实数据才能判的两项
 
-验收 13/14（`PUT /v1/config/tenant` 403、`POST /v1/uploads` / `/v1/opportunities` 200）依赖平台真实授权：
-13 需要「无 `radar_member` 且非管理员」的账号，14 需要「有 `radar_member` 的普通销售」。
-403 的客户端文案统一为「无权限」，不写角色名。这两条不进上面的自动套件，需人工用两种账号各跑一遍。
+- **验收 3（问到只有平台库才有的答案）**：远端现网只有演示库 `Test`（1 份文档），且它的内容不是企业规章制度语料；
+  `06-knowledge-nocache.mjs` 会拿到 0 命中并如实拒绝，因此无法断言“带出处”。等平台侧把真实语料库授权给验收账号后，
+  用 `DATASET_ID=<库 id>` 重跑该场景即可；检索链路本身（平台 origin + 平台票 + 命中 0 也如实返回）已验证。
+- **验收 14 的 share/upload 真 200**：为避免写 `radar_tender`（无删除接口），套件用无效 body 只验 400，
+  证明客户端没有角色预拦、服务端也没回 403；真 200 需 owner 在临时账号下手动点一次并接受会有记录残留。
+
+## 权限矩阵（自动）
+
+验收 13/14 的服务端语义由 `17-permissions.mjs` 用两个账号直接验：无 `radar_member` 的非管理员 → `/v1/*` 全是
+403 `FORBIDDEN`；有 `radar_member` 的销售 → 读 200、`tenant.update` 403、share/upload 不 403。
+客户端只有一条权限支路：403 → 「无权限」，不写角色名（单测 `tender-radar-polish.test.tsx` 锁住）。
 
 产物：`.acceptance-out/log-*.txt` 与 `.acceptance-out/shots/*.png`（已 gitignore）。
