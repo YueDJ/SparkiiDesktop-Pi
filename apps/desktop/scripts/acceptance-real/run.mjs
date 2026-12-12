@@ -47,6 +47,7 @@ const SCENARIOS = [
   { id: '12', file: '15-rollback-managed.mjs', title: 'lost ticket keeps managed state and the old key stays blocked' },
   { id: '13', file: '16-supersede.mjs', title: 'legacy supersede runs once, disables old files, stays idempotent' },
   { id: '14', file: '17-permissions.mjs', title: 'two-account permission matrix: 403 FORBIDDEN / reads 200 / no role gate on writes', needsApp: false },
+  { id: '15', file: '18-owner-legacy-file.mjs', title: 'owner repro: public-cleartext legacy radar file still reaches the platform and lists tenders' },
 ];
 
 function health(url) {

@@ -243,6 +243,74 @@ describe('platform ticket and verified roles (no 12h exchange)', () => {
     expect(JSON.stringify(events)).not.toContain('127.0.0.1:8000');
   });
 
+  it('reads and supersedes a legacy file whose baseUrl is the platform cleartext origin', async () => {
+    const seen: string[] = [];
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      seen.push(new URL(String(input)).origin);
+      return json({ ok: true });
+    }) as unknown as typeof fetch;
+    const base = mkdtempSync(join(tmpdir(), 'sparkii-legacy-cleartext-'));
+    bases.push(base);
+    const dataDir = join(base, 'data');
+    const ticket = 'spk_platform';
+    const hub = new ExternalServiceHub({
+      dataDir, audit: { append: vi.fn(async (event: unknown) => event) } as unknown as AuditStore,
+      safeStorage: fakeStorage(), fetchImpl, platformTicket: () => ticket,
+      platformRoute: () => true, platformManaged: () => true, legacyBlocked: () => true,
+      platformBaseUrl: () => 'http://203.0.113.9',
+      platformLoginOrigin: () => 'http://203.0.113.9',
+    });
+    hub.register(definition());
+    mkdirSync(join(dataDir, 'external-services'), { recursive: true });
+    // 真机复现（owner 的 tender-radar.json）：旧文件里就是平台同一个明文 origin。
+    // 读配置时必须用与请求相同的白名单，否则 getConfig / supersede 都会直接抛
+    // 'cleartext HTTP is allowed only for loopback/private development origins'。
+    writeFileSync(join(dataDir, 'external-services', 'radar.json'), JSON.stringify({
+      mode: 'live', baseUrl: 'http://203.0.113.9',
+      tokenEncrypted: fakeStorage().encryptString('legacy-key').toString('base64'),
+      tokenOrigin: 'http://203.0.113.9',
+    }));
+    expect(hub.getConfig('radar')).toMatchObject({ configured: true, baseUrl: 'http://203.0.113.9' });
+    expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders' })).toMatchObject({ ok: true });
+    expect(seen).toEqual(['http://203.0.113.9']);
+
+    await hub.supersedeLegacy();
+    const stored = JSON.parse(readFileSync(join(dataDir, 'external-services', 'radar.json'), 'utf8')) as Record<string, unknown>;
+    expect(stored).toMatchObject({ mode: 'disabled', superseded: true, baseUrl: 'http://203.0.113.9' });
+  });
+
+  it('maps a plain-text 404 to ROUTE_NOT_FOUND and logs the server request id', async () => {
+    const fetchImpl = vi.fn(async () => new Response('404 page not found', {
+      status: 404,
+      headers: { 'content-type': 'text/plain', 'x-request-id': 'srv-req-123' },
+    })) as unknown as typeof fetch;
+    const base = mkdtempSync(join(tmpdir(), 'sparkii-route-404-'));
+    bases.push(base);
+    const dataDir = join(base, 'data');
+    const log = vi.fn();
+    const ticket = 'spk_platform';
+    const hub = new ExternalServiceHub({
+      dataDir, audit: { append: vi.fn(async (event: unknown) => event) } as unknown as AuditStore,
+      safeStorage: fakeStorage(), fetchImpl, platformTicket: () => ticket,
+      platformRoute: () => true, platformManaged: () => true, legacyBlocked: () => true,
+      platformBaseUrl: () => 'https://radar.example',
+      platformLoginOrigin: () => 'https://radar.example',
+      log,
+    });
+    hub.register(definition());
+    mkdirSync(join(dataDir, 'external-services'), { recursive: true });
+    writeFileSync(join(dataDir, 'external-services', 'radar.json'), JSON.stringify({ mode: 'live', baseUrl: 'https://radar.example' }));
+    const result = await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/does-not-exist' });
+    // `/v1` 未匹配路径是纯文本 404，不是信封：不能崩在 JSON 解析上。
+    expect(result).toMatchObject({ ok: false, error: { code: 'ROUTE_NOT_FOUND', status: 404 } });
+    const failed = log.mock.calls.filter(([, msg]) => msg === 'external_request_failed');
+    expect(failed).toHaveLength(1);
+    expect(failed[0][2]).toMatchObject({
+      service: 'radar', path: '/v1/does-not-exist', origin: 'https://radar.example',
+      status: 404, requestId: 'srv-req-123', errorCode: 'ROUTE_NOT_FOUND', nonJson: 'text/plain',
+    });
+  });
+
   it('treats a superseded (disabled) config as platform-managed instead of failing', async () => {
     const fetchImpl = vi.fn(async () => json({ ok: true })) as unknown as typeof fetch;
     const base = mkdtempSync(join(tmpdir(), 'sparkii-platform-disabled-'));

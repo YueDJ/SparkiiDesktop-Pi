@@ -304,7 +304,10 @@ export class ExternalServiceHub {
   }
 
   private credentialOrigin(config: StoredConfig): string {
-    return config.baseUrl ? validateBaseUrl(config.baseUrl).origin : '';
+    // 旧文件里可能存着平台同一个明文 origin（owner 的 tender-radar.json 就是
+    // `http://1.94.55.61`）：读取时要与请求路径用同一条白名单，否者连
+    // supersede 都无法读取旧文件（真机日志：legacy superseded failed: cleartext…）。
+    return config.baseUrl ? validateBaseUrl(config.baseUrl, this.plaintextPlatformOrigin()).origin : '';
   }
 
   private assertCredentialOrigin(config: StoredConfig): void {
@@ -325,7 +328,7 @@ export class ExternalServiceHub {
     try { parsed = JSON.parse(readFileSync(file, 'utf8')) as StoredConfig; }
     catch { throw Object.assign(new Error('service config is corrupt'), { code: 'CONFIG_CORRUPT' }); }
     if (!parsed || !['mock', 'live', 'disabled'].includes(parsed.mode)) throw Object.assign(new Error('service config is corrupt'), { code: 'CONFIG_CORRUPT' });
-    if (parsed.baseUrl !== undefined) validateBaseUrl(parsed.baseUrl);
+    if (parsed.baseUrl !== undefined) validateBaseUrl(parsed.baseUrl, this.plaintextPlatformOrigin());
     if (parsed.timeoutMs !== undefined && (!Number.isInteger(parsed.timeoutMs) || parsed.timeoutMs < 1000 || parsed.timeoutMs > 120_000)) throw new Error('invalid service timeout');
     if (parsed.tokenEncrypted !== undefined && (typeof parsed.tokenEncrypted !== 'string' || parsed.tokenEncrypted.length > 1024 * 1024)) throw new Error('invalid encrypted credential');
     if (parsed.tokenOrigin !== undefined && (typeof parsed.tokenOrigin !== 'string' || parsed.tokenOrigin.length > 2048)) throw new Error('invalid credential origin');
@@ -585,7 +588,7 @@ export class ExternalServiceHub {
     return bytes;
   }
 
-  private async http(config: StoredConfig, request: ConnectorRequest, signal: AbortSignal, token: string | undefined): Promise<HttpResult> {
+  private async http(serviceId: string, config: StoredConfig, request: ConnectorRequest, signal: AbortSignal, token: string | undefined): Promise<HttpResult> {
     const headers: Record<string, string> = { ...request.headers, accept: request.headers?.accept ?? 'application/json' };
     if (this.options.clientVersion) headers['x-client-version'] = this.options.clientVersion;
     headers['x-request-id'] = randomUUID();
@@ -613,6 +616,21 @@ export class ExternalServiceHub {
     const rawHeaders = Object.fromEntries(response.headers.entries());
     const safeHeaders = Object.fromEntries(Object.entries(rawHeaders).filter(([key]) => !SENSITIVE_RESPONSE_HEADERS.has(key.toLowerCase())));
     const data = await this.responseData(response);
+    // 每个请求都记服务端生成的 X-Request-Id：一个 id 可同时对上 ragflow 与 radar 日志。
+    // 只记状态、枚举码、origin，不落票/口令/响应正文。
+    const requestId = header(safeHeaders, 'x-request-id') ?? headers['x-request-id'];
+    const origin = originOf(config.baseUrl);
+    const routeMissing = response.status === 404 && typeof data === 'string';
+    const errorCode = response.status >= 400
+      ? this.radarErrorCode({ status: response.status, headers: safeHeaders, data }) ?? (routeMissing ? 'ROUTE_NOT_FOUND' : undefined)
+      : undefined;
+    this.options.log?.(response.status >= 400 ? 'warn' : 'info',
+      response.status >= 400 ? 'external_request_failed' : 'external_request', {
+        service: serviceId, method: request.method, path: request.path, origin,
+        status: response.status, requestId,
+        ...(routeMissing ? { nonJson: 'text/plain' } : {}),
+        ...(errorCode ? { errorCode } : {}),
+      });
     return { status: response.status, headers: safeHeaders, data };
   }
 
@@ -621,7 +639,7 @@ export class ExternalServiceHub {
       const result = await service.mockTransport({ ...request, signal: controller.signal });
       return { ...result, headers: Object.fromEntries(Object.entries(result.headers ?? {}).filter(([key]) => !SENSITIVE_RESPONSE_HEADERS.has(key.toLowerCase()))) };
     }
-    return this.http(config, request, controller.signal, token);
+    return this.http(service.id, config, request, controller.signal, token);
   }
 
   async request(owner: string, serviceId: string, raw: ConnectorRequest, signalId?: string): Promise<ConnectorRequestResult> {
@@ -657,6 +675,7 @@ export class ExternalServiceHub {
   private async transportRequest(owner: string, serviceId: string, raw: ConnectorRequest, signalId?: string): Promise<ConnectorRequestResult> {
     const requestId = randomUUID();
     let operationId = '';
+    let failureOrigin: string | undefined;
     let registeredController: AbortController | undefined;
     try {
       const service = this.service(serviceId);
@@ -665,6 +684,7 @@ export class ExternalServiceHub {
       // 先拆谓词让平台分支可达（B1）：平台票在时旧闸门不再早退。
       const authenticated = await this.effectiveToken(service, config);
       config = authenticated.config;
+      failureOrigin = originOf(config.baseUrl);
       // 平台态下 supersede 写的 `disabled` 是「平台接管」，不是失败；仅非平台时硬失败。
       if (config.mode === 'disabled' && !authenticated.platform) throw new ConnectorServiceError('NOT_CONFIGURED', 'legacy connection is superseded');
       if (!config.mode || !['mock', 'live'].includes(config.mode)) throw new Error('invalid connector mode');
@@ -692,6 +712,13 @@ export class ExternalServiceHub {
           if (controller.signal.aborted) throw abortError();
           try {
             result = await this.once(service, config, request, controller, token);
+            // `/v1` 未匹配路径是**纯文本 404**（4xx 但不是信封）：按路由不存在处理，
+            // 不要当成 JSON 信封或权限错误；requestId 仍取服务端回写值。
+            if (result.status === 404 && typeof result.data === 'string') {
+              return requestError('ROUTE_NOT_FOUND', '平台未提供该接口（404 纯文本）', {
+                status: 404, requestId: header(result.headers, 'x-request-id') ?? requestId,
+              });
+            }
             // 雷达信封：error.code=ACCESS_DISABLED（整个 /v1/* 共用），与平台信封的 data.reason 互不映射。
             if (usingPlatform && this.radarErrorCode(result) === 'ACCESS_DISABLED') {
               this.options.onPlatformAccessDisabled?.();
@@ -733,6 +760,10 @@ export class ExternalServiceHub {
       } finally { clearTimeout(timeout); }
     } catch (e) {
       const err = e instanceof ConnectorServiceError ? e : new ConnectorServiceError((e as Error & { code?: string }).code ?? 'CONNECTOR_DENIED', 'external service request denied');
+      // 失败可定位：枚举码/origin + 同一个 requestId；不落票或正文。
+      this.options.log?.('warn', 'external_request_failed', {
+        service: serviceId, origin: failureOrigin, requestId, errorCode: err.code,
+      });
       await this.audit(owner, 'request.denied', String(serviceId), err.code === 'ABORTED' ? 'failed' : 'denied', { requestId }).catch(() => undefined);
       return requestError(err.code, err.message, { requestId, retryable: err.code === 'CONNECTOR_IO' });
     } finally {
@@ -839,6 +870,11 @@ export class ExternalServiceHub {
     const streamSignal = AbortSignal.any([signal, AbortSignal.timeout(config.timeoutMs ?? DEFAULT_TIMEOUT)]);
     try {
       const response = await this.fetchImpl(this.url(config, request), { method: 'GET', headers, redirect: 'error', signal: streamSignal });
+      // SSE 也记同一个 requestId/origin，便于把断流对回服务端日志。
+      this.options.log?.(response.ok ? 'info' : 'warn', response.ok ? 'external_sse' : 'external_sse_failed', {
+        path: request.path, origin: originOf(config.baseUrl), status: response.status,
+        requestId: response.headers.get('x-request-id') ?? headers['x-request-id'],
+      });
       if (response.redirected || (response.status >= 300 && response.status < 400)) throw new ConnectorServiceError('REDIRECT_DENIED', 'SSE redirects are not allowed');
       if (!response.ok || !response.body) {
         if (response.status === 403) {
