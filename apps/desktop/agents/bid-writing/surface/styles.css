@@ -1479,6 +1479,14 @@ textarea.bw-modal-payload { width: 100%; box-sizing: border-box; }
   list-style: none; margin: 0; padding: 0;
   display: flex; flex-direction: column; gap: 4px; overflow: auto;
 }
+/* 索引读失败：一行观察 + 「重试」留在列表里。它占的是列表的滚动区，
+   下面的「恢复这一版」不会被顶走（面板是定高列）。 */
+.bw-version-fail {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 8px 10px; border: 1px solid var(--bw-risk); border-radius: var(--bw-r-control);
+  background: var(--bw-surface-2);
+}
+.bw-version-fail .bw-status { margin-top: 0; flex: 1 1 160px; }
 .bw-version-row {
   width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 2px 8px; padding: 8px 10px; text-align: left; cursor: pointer;

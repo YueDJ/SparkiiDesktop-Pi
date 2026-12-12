@@ -7,7 +7,12 @@
  *  2. 预览某一版的正文（读的是该版本的快照，不是当前稿）；
  *  3. 「恢复这一版」必须经确认才回调，取消则不动任何文件；
  *  4. 预览读取失败 / 取消竞态下面板必须诚实：spinner 停、错误说出来、
- *     不往进程里漏 unhandled rejection（见文件末尾那组用例）。
+ *     不往进程里漏 unhandled rejection（见「预览读取失败 / 取消竞态」）。
+ *
+ * 另外钉住两条**失败时的形状**（同族缺陷：`await` 之后才清状态、且没有 catch）：
+ *  5. 版本索引读失败 → 「正在读取版本…」必须结束，给可见错误 + 真的能重试的入口；
+ *  6. 恢复失败 → 按钮必须从「正在恢复…」恢复，错误可见且可再试一次；
+ * 两条都要求：卸载后迟到的失败不写状态、也不留 unhandled rejection。
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -299,5 +304,63 @@ describe('预览读取失败 / 取消竞态', () => {
     expect(preview.textContent).not.toContain('正在读取…');
     expect(screen.getByTestId('version-panel-error').getAttribute('data-empty')).toBe('true');
     expect(screen.getByTestId('version-panel-error').textContent).toBe('');
+  });
+});
+
+/**
+ * 同族缺陷之一：版本索引的读取在 `await` 之后才写状态、且没有 catch。
+ * 失败时用户看到的是**永久**「正在读取版本…」，而我们连一条指向它的错误都没有。
+ * （预览那一支已由「预览读取失败 / 取消竞态」钉住，这一组补的是索引本身。）
+ */
+describe('版本索引读取失败', () => {
+  it('结束加载态、显示可重试的失败态，且不漏 unhandled rejection', async () => {
+    const rejections = watchUnhandledRejections();
+    try {
+      const { api } = makeStore(history());
+      const readOk = api.workspaceRead.getMockImplementation();
+      api.workspaceRead.mockRejectedValue(new Error('EACCES: 工作区不可读'));
+      renderPanel();
+
+      // 红：读失败后这一行永远在——用户没有别的路可走。
+      await waitFor(() => expect(screen.queryByText('正在读取版本…')).toBeNull());
+
+      const error = screen.getByTestId('version-index-error');
+      expect(error.getAttribute('role')).toBe('alert');
+      // 文案只说能验证的观察 + 下一步做什么。
+      expect(error.textContent).toContain('版本列表读取失败');
+      expect(error.textContent).toContain('EACCES');
+      expect(error.textContent).not.toContain('未知错误');
+      // 失败不是「还没有历史版本」——那是另一个结论（缺失 ≠ 空）。
+      expect(screen.queryByText(/还没有历史版本/)).toBeNull();
+
+      // 重试入口是真的再读一遍，不是只把文案换掉。
+      api.workspaceRead.mockImplementation(readOk!);
+      fireEvent.click(screen.getByTestId('version-index-retry'));
+      expect(await screen.findByTestId('version-row-2')).toBeTruthy();
+      expect(screen.queryByTestId('version-index-error')).toBeNull();
+
+      await rejections.settle();
+      expect(rejections.seen.map(String)).toEqual([]);
+    } finally {
+      rejections.stop();
+    }
+  });
+
+  it('卸载之后才失败：不写状态、不漏 unhandled rejection', async () => {
+    const rejections = watchUnhandledRejections();
+    try {
+      const { api } = makeStore(history());
+      let fail!: (reason: unknown) => void;
+      api.workspaceRead.mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+      const { unmount } = render(
+        <VersionPanel sessionId="s1" chapters={CHAPTERS} currentVersion={2} onRestore={vi.fn()} onClose={vi.fn()} />,
+      );
+      unmount();
+      fail(new Error('面板已关闭'));
+      await rejections.settle();
+      expect(rejections.seen.map(String)).toEqual([]);
+    } finally {
+      rejections.stop();
+    }
   });
 });

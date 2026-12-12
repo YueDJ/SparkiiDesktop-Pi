@@ -11,6 +11,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { loadIndex, restoreFile, type VersionMeta } from './version-store.js';
 import { StatusSlot } from './feedback.js';
+import { runWithLoading, withDetail } from './run-with-loading.js';
+
+/** 索引读失败时的文案：说发生了什么 + 下一步做什么（`docs/design/evidence-rules.md`）。 */
+const INDEX_READ_FAILED = '版本列表读取失败，请重新打开这个项目；若持续失败，检查平台连接';
 
 export interface VersionPanelChapter {
   id: string;
@@ -51,21 +55,38 @@ export default function VersionPanel({
   const [selected, setSelected] = useState<number | null>(null);
   const [chapterFile, setChapterFile] = useState<string | null>(null);
   const [text, setText] = useState('');
+  const [indexLoading, setIndexLoading] = useState(true);
+  const [indexError, setIndexError] = useState('');
+  const [indexReload, setIndexReload] = useState(0);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [error, setError] = useState('');
 
+  /**
+   * 版本索引：失败时**必须**结束「正在读取版本…」，并且给一个真的会再读一遍的入口。
+   * 失败不写成空列表——「还没读到」和「确认没有历史版本」是两个结论。
+   */
   useEffect(() => {
     let cancelled = false;
-    void (async () => {
-      const index = await loadIndex(sessionId);
-      if (cancelled) return;
-      const newestFirst = [...index].sort((a, b) => b.version - a.version);
-      setVersions(newestFirst);
-      setSelected(newestFirst[0]?.version ?? null);
-    })();
+    setIndexLoading(true);
+    setIndexError('');
+    void runWithLoading(() => loadIndex(sessionId), {
+      // 面板已关：迟到的结果/失败一个字节都不写。
+      isCancelled: () => cancelled,
+      onValue: (index) => {
+        const newestFirst = [...index].sort((a, b) => b.version - a.version);
+        setVersions(newestFirst);
+        setSelected(newestFirst[0]?.version ?? null);
+      },
+      onError: (detail) => {
+        setVersions(null);
+        setSelected(null);
+        setIndexError(withDetail(INDEX_READ_FAILED, detail));
+      },
+      onSettled: () => setIndexLoading(false),
+    });
     return () => { cancelled = true; };
-  }, [sessionId]);
+  }, [sessionId, indexReload]);
 
   const current = useMemo(
     () => versions?.find((v) => v.version === selected) ?? null,
@@ -137,8 +158,19 @@ export default function VersionPanel({
         </div>
         <div className="bw-version-body">
           <ul className="bw-version-list">
-            {versions === null && <li className="bw-hint">正在读取版本…</li>}
-            {versions?.length === 0 && <li className="bw-hint">还没有历史版本：保存一次章节就会生成第一版。</li>}
+            {indexLoading && <li className="bw-hint">正在读取版本…</li>}
+            {!indexLoading && indexError && (
+              <li className="bw-version-fail" role="alert" data-testid="version-index-error">
+                <span className="bw-status bw-status-error">{indexError}</span>
+                <button
+                  type="button"
+                  className="bw-btn bw-btn-small"
+                  data-testid="version-index-retry"
+                  onClick={() => setIndexReload((value) => value + 1)}
+                >重试</button>
+              </li>
+            )}
+            {!indexLoading && !indexError && versions?.length === 0 && <li className="bw-hint">还没有历史版本：保存一次章节就会生成第一版。</li>}
             {versions?.map((v) => {
               const count = Object.keys(v.files).length;
               return (
