@@ -29,11 +29,17 @@ import {
   ChatDetailLevelMenu,
   DEFAULT_CHAT_DETAIL_LEVEL,
   isChatDetailLevel,
+  isComposing,
   saveChatDetailLevel,
   type ChatDetailLevel,
 } from '@sparkii/ui';
 import './radar.css';
 
+/** 聊天面板开关的存档键：同一台机器上回访招标雷达页读回上次的开关，首次进页面是收起。 */
+const CHAT_OPEN_KEY = 'radar:chatOpen';
+function readChatOpen(): boolean {
+  try { return localStorage.getItem(CHAT_OPEN_KEY) === 'open'; } catch { return false; }
+}
 export interface TenderRadarSurfaceProps extends AgentSurfaceProps { radarApi?: RadarApi; personalStore?: PersonalStore }
 interface OpenAgentApi { openAgentWithContext?(agentId: string, context: Record<string, unknown>, files?: unknown[]): Promise<{ ok: boolean; error?: string }> }
 type ModalState = { kind: 'generate'; item: Tender; cost?: number; quota?: boolean } | { kind: 'share'; item: PrivateOpportunity } | { kind: 'export'; item: Opportunity; url?: string } | null;
@@ -131,21 +137,69 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [progress, setProgress] = useState<AnalysisProgress | null>(null);
   const [notes, setNotes] = useState<Record<string, PersonalNote[]>>({});
   const [contactRevision, setContactRevision] = useState(0);
-  const [chatOpen, setChatOpen] = useState(false);
+  // 面板默认收起，两种宽度同一条规则：收起不占位，展开是浮在正文右侧的卡片。上次的开关记在
+  // localStorage（与 bid-writing 的 bw:outline 同一条路子，不另引入存储），同一智能体页回来保持原样。
+  const [chatOpen, setChatOpen] = useState(readChatOpen);
+  /** 未读只是一个圆点、没有数字：收起期间收到新内容才亮，展开即视为已读。 */
+  const [chatUnread, setChatUnread] = useState(false);
+  const chatPanelRef = useRef<HTMLElement | null>(null);
   const chatLauncherRef = useRef<HTMLButtonElement | null>(null);
-  // Below 1440px the chat panel slides over the content, so it needs the same keyboard exit as
-  // every other overlay: Escape closes it and hands focus back to the launcher. A dialog on top
-  // keeps its own Escape (its handler stops propagation, this guard covers the rest).
+  // 只有「真打开过」之后的关闭才把焦点送回按钮：裸 effect 会在首屏挂载时把焦点抢到 FAB。
+  const chatWasOpenRef = useRef(false);
+  const chatSeenRef = useRef<string | null>(null);
+  const chatSignature = useMemo(() => {
+    const entries = session.entries ?? [];
+    return `${entries.length}:${(entries[entries.length - 1] as { id?: string } | undefined)?.id ?? ''}`;
+  }, [session.entries]);
+  useEffect(() => {
+    try { localStorage.setItem(CHAT_OPEN_KEY, chatOpen ? 'open' : 'closed'); } catch { /* storage unavailable */ }
+  }, [chatOpen]);
+  // 展开/收起两个方向都在这里收口：展开把焦点交给输入框（面板从不可交互变回可交互），
+  // 收起把焦点还给启动按钮。守卫用 chatWasOpenRef，首屏「本来就是收起」不能触发聚焦。
+  useEffect(() => {
+    if (chatOpen) {
+      chatWasOpenRef.current = true;
+      setChatUnread(false);
+      const input = chatPanelRef.current?.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]');
+      (input && !input.disabled ? input : chatPanelRef.current)?.focus();
+      return;
+    }
+    if (!chatWasOpenRef.current) return;
+    chatWasOpenRef.current = false;
+    chatLauncherRef.current?.focus();
+  }, [chatOpen]);
+  // 收起期间来了新条目才点亮圆点。0 条 → N 条的那一批是铺底（进页面的历史快照、切会话后的
+  // 新快照），是「阅读起点」而不是给用户看的未读，不能一点亮就顶着个红点。
+  useEffect(() => {
+    const previous = chatSeenRef.current;
+    chatSeenRef.current = chatSignature;
+    if (previous === null || previous.startsWith('0:')) return;
+    if (chatOpen) return;
+    if (previous !== chatSignature) setChatUnread(true);
+  }, [chatSignature, chatOpen]);
+  // 面板是浮层：Escape 收起、点面板外收起。对话框/抽屉/toast 浮在面板之上，落在它们身上的
+  // 点击与按键不算「点外面」——那会把用户的两件事揉成一件。
   useEffect(() => {
     if (!chatOpen) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      // 输入法组字中的 Esc 是「取消候选」，不是关面板：与对话框/toast/列表行同一份 helper。
+      if (isComposing(event)) return;
       if (document.querySelector('[aria-modal="true"]')) return;
       setChatOpen(false);
-      chatLauncherRef.current?.focus();
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (!target || chatPanelRef.current?.contains(target)) return;
+      if (target.closest('[aria-modal="true"], .layer-overlay, .modal-overlay, .ui-menu, .toast')) return;
+      setChatOpen(false);
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+    };
   }, [chatOpen]);
   const [privacy, setPrivacy] = useState<PrivacyFlags>({ privateModelAllowed: false, personalContextAllowed: false });
   const privacyRef = useRef(privacy);
@@ -912,7 +966,18 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     <div className="radar-workspace"><div className="radar-content">
       {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} /></>}
     </div>
-    <aside id="radar-chat-panel" className={`chat-panel ${chatOpen ? 'chat-open' : ''}`} aria-label="招标雷达对话" data-testid="radar-chat">
+    {/* 收起态不用 display:none：面板继续参与布局，聊天里的滚动/测量（自动贴底、消息高度）
+        才不会因为开关而失真。可见性交给 CSS 的 visibility + 位移，交互交给 inert。 */}
+    <aside
+      id="radar-chat-panel"
+      ref={chatPanelRef}
+      className={`chat-panel ${chatOpen ? 'chat-open' : ''}`}
+      aria-label="招标雷达对话"
+      data-testid="radar-chat"
+      data-state={chatOpen ? 'open' : 'closed'}
+      inert={!chatOpen}
+      tabIndex={-1}
+    >
       <header className="chat-panel-head">
         <b>对话</b>
         {modeLabel === 'mock' ? <span className="badge purple" title="演示数据，回答不代表真实商机">演示</span> : null}
@@ -953,9 +1018,25 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         />
       </div>
     </aside>
-    <button ref={chatLauncherRef} className="chat-fab" aria-label="打开聊天" aria-expanded={chatOpen} aria-controls="radar-chat-panel" onClick={() => setChatOpen(true)}><Icon name="chat" />聊天</button>
-    </div>
+    {/* FAB 常驻渲染：它带着 aria-expanded，删掉它就读不出真实状态。展开时靠 inert 退场
+        （既不在 tab 序，也点不到），收起时同一次提交里恢复，focus() 不再空转。 */}
+    <button
+      ref={chatLauncherRef}
+      className="chat-fab"
+      aria-label="打开聊天"
+      aria-expanded={chatOpen}
+      aria-controls="radar-chat-panel"
+      inert={chatOpen}
+      onClick={() => setChatOpen(true)}
+    >
+      <Icon name="chat" />聊天
+      {chatUnread ? <span className="chat-fab-dot" data-testid="chat-unread" aria-hidden="true" /> : null}
+      {chatUnread ? <span className="ui-sr-only">有新消息</span> : null}
+    </button>
+    {/* toast 与 FAB 同一个定位基准（.radar-workspace）：它只需要在启动按钮之上，
+        而启动按钮是这个工作区里的绝对定位元素，不是视口元素。 */}
     {notice ? <RadarToast message={notice} onClose={() => setNotice(null)} /> : null}
+    </div>
     <ManualDrawer open={manualOpen} onClose={() => setManualOpen(false)} onSave={saveManual} onRecognize={recognize} privateModelAllowed={privacy.privateModelAllowed} onPrivacyChange={(value) => void changePrivacy('privateModelAllowed', value)} busy={busy} />
     {modal?.kind === 'generate' ? <ConfirmModal title={modal.item.hasDetail ? '重新生成团队详评' : '生成团队详评'} confirmLabel="确认并生成" busy={busy} onClose={() => setModal(null)} onConfirm={() => void generate(modal.item)}>{modal.quota ? <div className="quota-warning">额度已用完，继续生成可能产生超额费用。</div> : null}<p>预计成本 ¥{modal.cost ?? 2} · 约 1–3 分钟 · 缓存优先</p><p className="form-hint">本次操作将消耗团队详评额度，取消不会发起请求。</p></ConfirmModal> : null}
     {adoption ? <ConfirmModal title="采用这条历史对话" confirmLabel="采用并继续" busy={busy} onClose={cancelAdoption} onConfirm={() => void confirmAdoption()}><p>{adoption.copy}</p><p className="form-hint"><Icon name="lock" size={11} />取消会留在当前对话；已经发生过的对话不会因采用而改写。</p></ConfirmModal> : null}

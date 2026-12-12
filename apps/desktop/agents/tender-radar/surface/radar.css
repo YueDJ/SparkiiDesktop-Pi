@@ -33,6 +33,9 @@
   --fs-base:var(--font-size-lg); --fs-md:var(--font-size-xl); --fs-lg:var(--font-size-2xl);
   --fs-xl:var(--font-size-3xl); --fs-2xl:var(--font-size-4xl);
   --row-height:64px;
+  /* 底部让位的唯一数字：右下角启动按钮（和展开后的卡片）会盖住正文底部这条带，
+     列表底部、详情报告底部、toast 都读这一个值，不各写一份。 */
+  --fab-clearance:76px;
   --font:var(--font-body);
   container-type:inline-size; height:100%; min-height:0; display:flex; flex-direction:column;
   overflow:hidden; background:var(--bg); color:var(--text);
@@ -162,7 +165,7 @@ button.ticker-item:hover, button.ticker-item:focus-visible { color:var(--accent)
   .ticker-status[data-tone="busy"] { animation:none; }
 }
 .radar-workspace { flex:1; min-height:0; display:flex; position:relative; }
-.radar-content { flex:1; min-width:0; overflow:auto; padding:20px 22px 28px; }
+.radar-content { flex:1; min-width:0; overflow:auto; padding:20px 22px var(--fab-clearance); }
 .radar-list-view { max-width:1440px; margin:0 auto; }
 .radar-heading { display:flex; align-items:center; justify-content:space-between; margin-bottom:16px; gap:12px; }
 .eyebrow { font-size:var(--fs-2xs); letter-spacing:.14em; color:var(--text-3); font-weight:700; }
@@ -316,7 +319,7 @@ input[type=checkbox] { accent-color:var(--accent); }
 .mini-list button.active { background:var(--primary-soft); color:var(--primary-ink); }
 .mini-list small { display:block; color:var(--text-3); margin-top:3px; }
 .report-pane { flex:1; min-width:0; background:var(--surface); border:1px solid var(--border); border-radius:var(--r-card); box-shadow:var(--shadow-sm); overflow:auto; }
-.report-wrap { max-width:960px; margin:0 auto; padding:22px 26px 34px; }
+.report-wrap { max-width:960px; margin:0 auto; padding:22px 26px var(--fab-clearance); }
 .detail-title-row { display:flex; align-items:flex-start; gap:9px; }
 .detail-title-row h1 { font-size:var(--fs-lg); line-height:1.4; letter-spacing:-.02em; overflow-wrap:anywhere; }
 .detail-meta { color:var(--text-3); font-size:var(--fs-xs); margin-top:6px; }
@@ -487,11 +490,31 @@ input[type=checkbox] { accent-color:var(--accent); }
 .case-meta { font-size:var(--fs-2xs); color:var(--text-3); margin:8px 0; }
 .case-card a { font-size:var(--fs-2xs); display:inline-flex; gap:4px; align-items:center; }
 
-/* chat panel: the platform chat surface lives inside this shell */
+/* chat panel: the platform chat surface lives inside this shell.
+
+   面板在任何宽度下都是同一张浮动卡片：收起不占位（不挤压正文、不改正文宽度与折行），
+   展开是右侧卡片——宽 420、相对 .radar-workspace 最多 96%、高不超过 76vh、圆角+阴影+边框、
+   没有全屏遮罩。它盖在 .radar-content 之上，正文的 scrollWidth 与首行 x 坐标都因此不变。
+
+   已知取舍：卡片会遮住正文右侧 420px，宽屏下用户可关掉再读原文；这是本版取舍，不是缺陷。
+
+   `top` 与 `bottom` 都设（+ margin-top:auto 让它贴底）：只设 top 而高度自动时，卡片下面的
+   空白会变成一块看不见的「点外部关闭」热区；两个都设，卡片盒子的边界就是它看起来的边界。
+   收起态用 visibility + 位移而不是 display:none，聊天的布局与测量必须一直活着（自动贴底、
+   消息高度这些依赖真实尺寸）。 */
 .chat-panel {
-  width:420px; flex:0 0 420px; min-height:0; display:flex; flex-direction:column;
-  background:var(--surface); border-left:1px solid var(--border);
+  position:absolute; right:16px; top:16px; bottom:16px; margin-top:auto;
+  width:420px; max-width:96%; max-height:76vh; z-index:22;
+  display:flex; flex-direction:column; min-height:0;
+  background:var(--surface); border:1px solid var(--border); border-radius:var(--r-overlay);
+  box-shadow:var(--shadow-md);
+  visibility:hidden; opacity:0; transform:translateY(10px); pointer-events:none;
+  /* 不动 visibility：它一旦参与过渡，展开后那次 focus() 会跑在「还算 hidden」的那一帧上，
+     静默失败。可见性立即翻转，位移与淡入交给 opacity/transform。 */
+  transition:opacity .16s ease, transform .16s ease;
 }
+.chat-panel.chat-open { visibility:visible; opacity:1; transform:none; pointer-events:auto; }
+@media (prefers-reduced-motion: reduce) { .chat-panel { transition:none; } }
 .chat-panel-head {
   display:flex; align-items:center; gap:9px; padding:11px 13px; flex:none;
   border-bottom:1px solid var(--border); min-width:0;
@@ -505,7 +528,7 @@ input[type=checkbox] { accent-color:var(--accent); }
   display:block; max-width:200px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
   font-size:var(--fs-2xs); color:var(--text-3);
 }
-.chat-collapse { display:none; }
+.chat-collapse { display:inline-flex; }
 .chat-privacy-switches { display:flex; gap:2px; }
 /* Icon-only toggles hid the concept and the state: keep a short visible label and spell the state out. */
 .privacy-toggle {
@@ -526,9 +549,16 @@ input[type=checkbox] { accent-color:var(--accent); }
 .chat-privacy-hint > span { flex:1; }
 .chat-loading { display:flex; align-items:center; justify-content:center; gap:8px; height:100%; color:var(--text-3); font-size:var(--fs-sm); }
 .chat-fab {
-  display:none; align-items:center; gap:6px; position:absolute; right:16px; bottom:16px; z-index:21;
+  display:flex; align-items:center; gap:6px; position:absolute; right:16px; bottom:16px; z-index:21;
   height:36px; padding:0 14px; border:1px solid var(--border-strong); border-radius:999px;
   background:var(--surface); box-shadow:var(--shadow-md); font-size:var(--fs-sm);
+}
+/* 展开时 FAB 不是可见控件：inert 已把它移出 tab 序与命中测试，opacity 只负责视觉退场。
+   不用 display/visibility 藏——那会让 focus() 变成空操作，收起后的焦点归还就不成立了。 */
+.chat-fab[inert] { opacity:0; pointer-events:none; }
+.chat-fab-dot {
+  width:7px; height:7px; border-radius:50%; background:var(--red);
+  box-shadow:0 0 0 2px var(--surface);
 }
 
 /* drawers and modals */
@@ -558,7 +588,9 @@ input[type=checkbox] { accent-color:var(--accent); }
 .modal-foot { display:flex; justify-content:flex-end; gap:8px; padding:13px 18px; border-top:1px solid var(--border); }
 .quota-warning { padding:9px; border-radius:var(--r-ctl); background:var(--amber-soft); color:var(--amber); }
 .toast {
-  position:fixed; bottom:22px; left:50%; transform:translateX(-50%); z-index:80;
+  /* FAB 坐在 .radar-workspace 里 bottom:16、高 36（上沿距工作区底 52px）。toast 用同一个基准
+     抬到 76+12：两者同时出现时提示全文可读、FAB 仍可点。FAB 自身的位置不动。 */
+  position:absolute; bottom:calc(var(--fab-clearance) + 12px); left:50%; transform:translateX(-50%); z-index:80;
   display:flex; align-items:center; gap:10px; max-width:80vw; padding:11px 15px; border-radius:var(--r-btn);
   background:var(--text); color:var(--surface); box-shadow:var(--shadow-md); font-size:var(--fs-sm);
 }
@@ -576,14 +608,8 @@ input[type=checkbox] { accent-color:var(--accent); }
 .tender-radar .local-contact .error-text { display:block; margin-top:4px; }
 
 @container (max-width:1439px) {
-  .tender-radar .chat-panel { display:none; position:absolute; right:0; top:0; bottom:0; width:420px; max-width:96%; z-index:20; box-shadow:var(--shadow-md); }
-  .tender-radar .chat-panel.chat-open { display:flex; }
-  .tender-radar .chat-fab { display:flex; }
-  .tender-radar .chat-panel.chat-open + .chat-fab { display:none; }
-  .chat-collapse { display:inline-flex; }
-  /* The floating launcher sits bottom-right, right on top of the list footer: keep the last
-     row and 加载更多 reachable while the panel is collapsed. */
-  .tender-radar .radar-content { padding-bottom:76px; }
+  /* 面板与 FAB 的规则已经不在容器查询里了：任何宽度都是「收起不占位 + 展开浮动卡片」。
+     这条断点给窄侧栏留下的是别的收缩规则，见下面 1360/1180/900 三档。 */
 }
 @container (max-width:1360px) {
   .tender-radar .scope-hint { display:none; }
@@ -591,8 +617,8 @@ input[type=checkbox] { accent-color:var(--accent); }
 }
 @container (max-width:1180px) {
   .tender-radar .mini-list { display:none; }
-  .tender-radar .radar-content { padding:16px; }
-  .tender-radar .report-wrap { padding:18px; }
+  .tender-radar .radar-content { padding:16px 16px var(--fab-clearance); }
+  .tender-radar .report-wrap { padding:18px 18px var(--fab-clearance); }
   .tender-radar .personal-wrap, .tender-radar .case-grid { grid-template-columns:1fr; }
   .tender-radar .opportunity-title { max-width:280px; }
 }
