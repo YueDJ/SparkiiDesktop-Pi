@@ -219,6 +219,9 @@ describe('头部 · 布局断点按卡片宽度', () => {
     expect(screen.getByTestId('context-chip')).toBeTruthy();
     expect(screen.getByTestId('privacy-lock')).toBeTruthy();
     expect(screen.getByTestId('chat-head-more')).toBeTruthy();
+    // 新对话按钮两种布局都在行 1；历史在一行布局里只在 ⋯ 里，没有第二个入口。
+    expect(screen.getByTestId('chat-head-new')).toBeTruthy();
+    expect(screen.queryByTestId('chat-head-history')).toBeNull();
     expect(screen.queryByTestId('chat-head-settings')).toBeNull();
     // 不做“CSS 藏起来的一份”：开关只在锁/⋯ 的浮层里渲染。
     expect(screen.queryByRole('button', { name: '我的商机' })).toBeNull();
@@ -239,6 +242,9 @@ describe('头部 · 布局断点按卡片宽度', () => {
     // 第二行就是设置区，所以不再有 ⋯：同一个功能不留第二个入口。
     expect(screen.queryByTestId('chat-head-more')).toBeNull();
     expect(screen.queryByTestId('chat-head-menu')).toBeNull();
+    // 历史在两行布局里是行 1 的独立按钮（不再藏在 ⋯ 里，而 ⋯ 已经不渲染）。
+    expect(screen.getByTestId('chat-head-history')).toBeTruthy();
+    expect(screen.getByTestId('chat-head-new')).toBeTruthy();
   });
 
   it('两行布局界面上不摆半句话：完整说明进 title 与 aria-describedby，一字不删', async () => {
@@ -279,8 +285,8 @@ describe('头部 · 布局断点按卡片宽度', () => {
     expect(within(menu).getByRole('button', { name: '我的商机' })).toBeTruthy();
     expect(within(menu).getByRole('button', { name: '我的补充' })).toBeTruthy();
     expect(menu.textContent).toContain('「商机」让模型读到我的私有商机');
-    // 面板本身不渲染历史/新建入口（留给 2c）。
-    expect(within(menu).queryByLabelText(/历史/)).toBeNull();
+    // 一行布局里历史也在这同一个入口里（历史 / 详情级别 / 隐私明细）。
+    expect(within(menu).getByTestId('session-history')).toBeTruthy();
   });
 });
 

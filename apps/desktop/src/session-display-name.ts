@@ -13,10 +13,11 @@
  */
 const NO_MESSAGES_FIRST_MESSAGE = '(no messages)';
 
-/** 空会话的辅助信息：新会话只补相对时间，让「刚建的」和「几天没动的」能区分。 */
-function relativeTimeLabel(updatedAt?: number): string {
+/** 空会话的辅助信息：新会话只补相对时间，让「刚建的」和「几天没动的」能区分。
+ *  导出是给自定义 surface 的历史列表用的：相对时间只有这一份口径，别在别处再写一套。 */
+export function relativeTimeLabel(updatedAt?: number, now = Date.now()): string {
   const at = Number(updatedAt) || 0;
-  const diff = Date.now() - at;
+  const diff = now - at;
   if (!at || diff < 0) return '';
   if (diff < 60_000) return '刚刚';
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
