@@ -242,9 +242,12 @@ code{font-family:var(--mono)}
 .cp-sw.on{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-ink)}
 .cp-lvl{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 7px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);font-size:11px;color:var(--ink-2)}
 /* 卡片头部两行：第一行会话级（上下文 / 新对话 / 历史），第二行对话参数（隐私开关 / 详情级别） */
-.cp-head{display:flex;flex-direction:column;gap:6px;padding:8px 10px 8px 12px}
+.cp-head{display:flex;flex-direction:column;gap:6px;padding:7px 8px 7px 12px}
+.cp-head .cp-row2{display:none}
+.chat-card.wide .cp-row2{display:flex}
 .cp-row1,.cp-row2{display:flex;align-items:center;gap:6px;min-width:0}
-.cp-ctx-btn{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:196px;height:24px;padding:0 8px;border:1px solid var(--line-strong);border-radius:999px;background:var(--control);font-size:11.5px;color:var(--ink-2);cursor:pointer}
+.cp-row1>b{flex:0 0 auto;white-space:nowrap}
+.cp-ctx-btn{display:inline-flex;align-items:center;gap:4px;flex:1 1 auto;min-width:0;height:24px;padding:0 8px;border:1px solid var(--line-strong);border-radius:999px;background:var(--control);font-size:11.5px;color:var(--ink-2);cursor:pointer}
 .cp-ctx-btn:hover{background:var(--hover)}
 .cp-ctx-btn.on{background:var(--surface);border-color:var(--line-input);color:var(--ink)}
 .cp-ctx-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -264,7 +267,7 @@ code{font-family:var(--mono)}
 .chat-card.wide .cp-ibtn{width:auto;padding:0 8px}
 .chat-card.wide .cp-ibtn .bt-lbl{display:inline}
 /* 上下文下拉（三项，当前项打勾） */
-.cp-menu{position:absolute;left:12px;top:82px;z-index:3;width:306px;padding:4px;display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--line-strong);border-radius:10px;box-shadow:0 18px 48px rgba(16,18,23,.18)}
+.cp-menu{position:absolute;left:12px;top:46px;z-index:3;width:306px;padding:4px;display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--line-strong);border-radius:10px;box-shadow:0 18px 48px rgba(16,18,23,.18)}
 [data-theme="dark"] .cp-menu{box-shadow:0 18px 48px rgba(0,0,0,.7),0 0 0 1px rgba(255,255,255,.06)}
 .cp-menu-item{display:flex;align-items:flex-start;gap:8px;width:100%;padding:7px 8px;border:0;border-radius:7px;background:transparent;text-align:left}
 .cp-menu-item:hover{background:var(--hover)}
@@ -285,6 +288,33 @@ code{font-family:var(--mono)}
 .ctx-sep{display:flex;align-items:center;gap:8px;flex:0 0 auto;padding:1px 0;font-size:11px;color:var(--ink-3);user-select:none}
 .ctx-sep::before,.ctx-sep::after{content:"";flex:1;height:1px;background:var(--line-strong)}
 .ctx-sep span{max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 常驻锁图标：表示当前隐私状态（两开＝锁闭；任一关＝解锁） */
+.cp-lock{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;flex:0 0 auto;padding:0;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--ink-2)}
+.cp-lock:hover{background:var(--hover)}
+.cp-lock .lk{position:relative;width:11px;height:9px;border:1.5px solid currentColor;border-radius:2px}
+.cp-lock .lk::before{content:"";position:absolute;left:2px;top:-5px;width:5px;height:5px;border:1.5px solid currentColor;border-bottom:0;border-radius:4px 4px 0 0}
+.cp-lock.off{color:var(--warn)}
+.cp-lock.off .lk::before{left:6px}
+.cp-dots{font-size:13px;line-height:1;margin-top:-4px;letter-spacing:1px}
+/* ⋯ 更多菜单：会话 / 详情级别 / 隐私明细（设置都在这里，不占头部） */
+.cp-menu.more{left:auto;right:10px;top:44px;width:300px;padding:6px 0 0}
+.cp-menu-h{padding:6px 12px 4px;font-size:10.5px;letter-spacing:.04em;color:var(--ink-3)}
+.cp-menu-row{display:flex;align-items:center;gap:8px;width:100%;padding:8px 12px;border:0;border-radius:0;background:transparent;text-align:left;font-size:12px;color:var(--ink)}
+.cp-menu-row:hover{background:var(--hover)}
+.cp-menu-row .sub{margin-left:auto;font-size:11px;color:var(--ink-3)}
+.cp-menu-row .st{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:999px;font-size:10.5px;background:var(--control);border:1px solid var(--line-strong);color:var(--ink-3)}
+.cp-menu-row .st.on{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-ink)}
+.cp-menu-row .ms{display:block;margin-top:1px;font-size:11px;color:var(--ink-3)}
+.cp-menu-row .mr-main{min-width:0;flex:1}
+.cp-seg{display:flex;gap:2px;margin:2px 12px 8px;padding:3px;border:1px solid var(--line-strong);border-radius:8px;background:var(--control)}
+.cp-seg span{flex:1;display:inline-flex;align-items:center;justify-content:center;height:22px;border-radius:6px;font-size:11.5px;color:var(--ink-2)}
+.cp-seg span.on{background:var(--surface);color:var(--ink);font-weight:600;box-shadow:var(--shadow-card)}
+.cp-menu-f{padding:7px 12px;border-top:1px solid var(--line);font-size:10.5px;color:var(--ink-3)}
+/* ≥520 的头部示意（屏 15） */
+.cp-wide-demo{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px dashed var(--line-strong);border-radius:10px;background:var(--surface)}
+.cp-wide-demo .cp-row2{display:flex}
+.cp-wide-demo .bt-lbl{display:inline;font-size:11.5px;white-space:nowrap}
+.cp-wide-demo .cp-ibtn{width:auto;padding:0 8px}
 /* 上下文 chip 的第三态：不带上下文（无 chip 底、弱色，读起来不像一个对象） */
 .cp-ctx-btn.off{background:transparent;border-color:transparent;padding-left:4px;color:var(--ink-3);font-weight:400}
 .cp-ctx-btn.off .cp-caret{color:var(--ink-3)}
@@ -519,7 +549,7 @@ code{font-family:var(--mono)}
     <span>画布 <code>#F2F3F5</code> / 深色 <code>#09090A</code></span>
     <span>缺字段一律 <code>未提供 / 未公布</code>，不显示 0 分</span>
     <span>示例数据：我方用「深圳宇岳向上科技有限公司 / yuyuexs.com」，采购人与中标记录为演示数据</span>
-    <span>15 张画面 · 稿面 1440 × 900 · 两列排布 · 点任意画面放大</span>
+    <span>16 张画面 · 稿面 1440 × 900 · 两列排布 · 点任意画面放大</span>
     <span>已按 owner 2026-12-12 拍板的 10 条口径改（详见 <a href="NOTES.md">NOTES.md</a> §0）</span>
     <span>字段、缺失画法、复用关系与争议点见 <a href="NOTES.md">NOTES.md</a></span>
   </div>
@@ -1721,19 +1751,17 @@ code{font-family:var(--mono)}
     <header class="cp-head">
       <div class="cp-row1">
         <b>对话</b>
-        <span class="pill gray">演示</span>
         <button class="cp-ctx-btn" title="当前商机：深圳市南山区人民医院 商用直饮水机采购及三年维保服务" aria-haspopup="menu">
-          <span class="cp-ctx-txt">当前商机 · 南山区人民医院</span><span class="cp-caret">▾</span>
+          <span class="cp-ctx-txt">当前商机：南山区人民医院 商用直饮水机采购及…</span><span class="cp-caret">▾</span>
         </button>
-        <span class="cp-hgap"></span>
+        <button class="cp-lock off" title="隐私：商机 开 · 补充 关（点开看明细）" aria-label="隐私设置"><span class="lk" aria-hidden="true"></span></button>
         <button class="cp-ibtn" title="新对话（不清空历史）" aria-label="新对话"><span class="cp-plus" aria-hidden="true">+</span><span class="bt-lbl">新对话</span></button>
-        <button class="cp-ibtn" title="历史会话" aria-label="历史"><span class="cp-list" aria-hidden="true"></span><span class="bt-lbl">历史</span></button>
+        <button class="cp-ibtn" title="更多（历史 / 详情级别 / 隐私）" aria-label="更多" aria-haspopup="menu"><span class="cp-dots" aria-hidden="true">⋯</span><span class="bt-lbl">更多</span></button>
       </div>
       <div class="cp-row2">
         <span class="cp-sw on" title="允许我的商机进入对话">商机 开</span>
         <span class="cp-sw" title="允许我的补充进入对话">补充 关</span>
         <span class="cp-lvl">标准 ▾</span>
-        <span class="cp-row2-hint">上下文决定带哪些材料</span>
       </div>
     </header>
     <div class="cp-body">
@@ -1828,19 +1856,17 @@ code{font-family:var(--mono)}
     <header class="cp-head">
       <div class="cp-row1">
         <b>对话</b>
-        <span class="pill gray">演示</span>
         <button class="cp-ctx-btn on" aria-expanded="true" title="当前商机：深圳市南山区人民医院 商用直饮水机采购及三年维保服务" aria-haspopup="menu">
-          <span class="cp-ctx-txt">当前商机 · 南山区人民医院</span><span class="cp-caret">▾</span>
+          <span class="cp-ctx-txt">当前商机：南山区人民医院 商用直饮水机采购及…</span><span class="cp-caret">▾</span>
         </button>
-        <span class="cp-hgap"></span>
+        <button class="cp-lock off" title="隐私：商机 开 · 补充 关（点开看明细）" aria-label="隐私设置"><span class="lk" aria-hidden="true"></span></button>
         <button class="cp-ibtn" title="新对话（不清空历史）" aria-label="新对话"><span class="cp-plus" aria-hidden="true">+</span><span class="bt-lbl">新对话</span></button>
-        <button class="cp-ibtn" title="历史会话" aria-label="历史"><span class="cp-list" aria-hidden="true"></span><span class="bt-lbl">历史</span></button>
+        <button class="cp-ibtn" title="更多（历史 / 详情级别 / 隐私）" aria-label="更多" aria-haspopup="menu"><span class="cp-dots" aria-hidden="true">⋯</span><span class="bt-lbl">更多</span></button>
       </div>
       <div class="cp-row2">
         <span class="cp-sw on" title="允许我的商机进入对话">商机 开</span>
         <span class="cp-sw" title="允许我的补充进入对话">补充 关</span>
         <span class="cp-lvl">标准 ▾</span>
-        <span class="cp-row2-hint">上下文决定带哪些材料</span>
       </div>
     </header>
     <div class="cp-menu" role="menu" aria-label="切换上下文">
@@ -1947,19 +1973,17 @@ code{font-family:var(--mono)}
     <header class="cp-head">
       <div class="cp-row1">
         <b>对话</b>
-        <span class="pill gray">演示</span>
         <button class="cp-ctx-btn" title="当前商机：深圳市南山区人民医院 商用直饮水机采购及三年维保服务" aria-haspopup="menu">
-          <span class="cp-ctx-txt">当前商机 · 南山区人民医院</span><span class="cp-caret">▾</span>
+          <span class="cp-ctx-txt">当前商机：南山区人民医院 商用直饮水机采购及…</span><span class="cp-caret">▾</span>
         </button>
-        <span class="cp-hgap"></span>
+        <button class="cp-lock off" title="隐私：商机 开 · 补充 关（点开看明细）" aria-label="隐私设置"><span class="lk" aria-hidden="true"></span></button>
         <button class="cp-ibtn" title="新对话（不清空历史）" aria-label="新对话"><span class="cp-plus" aria-hidden="true">+</span><span class="bt-lbl">新对话</span></button>
-        <button class="cp-ibtn on" title="历史会话" aria-label="历史"><span class="cp-list" aria-hidden="true"></span><span class="bt-lbl">历史</span></button>
+        <button class="cp-ibtn" title="更多（历史 / 详情级别 / 隐私）" aria-label="更多" aria-haspopup="menu"><span class="cp-dots" aria-hidden="true">⋯</span><span class="bt-lbl">更多</span></button>
       </div>
       <div class="cp-row2">
         <span class="cp-sw on" title="允许我的商机进入对话">商机 开</span>
         <span class="cp-sw" title="允许我的补充进入对话">补充 关</span>
         <span class="cp-lvl">标准 ▾</span>
-        <span class="cp-row2-hint">上下文决定带哪些材料</span>
       </div>
     </header>
     <div class="cp-hist">
@@ -2087,6 +2111,146 @@ code{font-family:var(--mono)}
       </div>
       <div class="cd-note"><b>无 chip 底、弱色文字</b>：它不是一个对象，只是「关掉了上下文」。三种文本同宽时不换行、只截断。</div>
     </div>
+    <div class="chip-demo">
+      <span class="cd-h">04 · 常驻锁图标（隐私状态）</span>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <span style="display:flex;align-items:center;gap:8px"><button class="cp-lock" aria-label="隐私：全部开启"><span class="lk" aria-hidden="true"></span></button><span class="cd-note" style="margin:0">锁闭 · 商机 开 · 补充 开</span></span>
+        <span style="display:flex;align-items:center;gap:8px"><button class="cp-lock off" aria-label="隐私：有项关闭"><span class="lk" aria-hidden="true"></span></button><span class="cd-note" style="margin:0">解锁（橙）· 商机 开 · 补充 关</span></span>
+      </div>
+      <div class="cd-note">锁闭＝两项都开；<b>解锁（橙）＝有任一项关着</b>。它常驻显示当前状态，点开是明细（在 ⋯ 里），开关不只在菜单里。</div>
+    </div>
+    <div class="chip-demo">
+      <span class="cd-h">05 · ≥520 宽：回到两行</span>
+      <div class="cp-wide-demo">
+        <div class="cp-row1">
+          <b style="font-size:12.5px">对话</b>
+          <button class="cp-ctx-btn" style="flex:1 1 auto"><span class="cp-ctx-txt">当前商机：南山区人民医院 商用直饮水机采购及…</span><span class="cp-caret">▾</span></button>
+          <button class="cp-lock off"><span class="lk" aria-hidden="true"></span></button>
+          <button class="cp-ibtn"><span class="cp-plus">+</span><span class="bt-lbl" style="display:inline">新对话</span></button>
+          <button class="cp-ibtn"><span class="cp-list"></span><span class="bt-lbl" style="display:inline">历史</span></button>
+          <button class="cp-ibtn"><span class="cp-dots">⋯</span></button>
+        </div>
+        <div class="cp-row2">
+          <span class="cp-sw on">商机 开</span><span class="cp-sw">补充 关</span><span class="cp-lvl">标准 ▾</span>
+        </div>
+      </div>
+      <div class="cd-note">宽了才把「新对话 / 历史」放成文字；<b>设置类（详情级别 / 隐私明细）永远不进第一行</b>，都收在 ⋯ 里。</div>
+    </div>
+  </aside>
+</div>
+
+<!-- ⑯ 对话卡片 · ⋯ 更多菜单（历史 / 详情级别 / 隐私明细） -->
+<div class="frame" id="s-chat-more" data-screen="chat-more-menu" data-list="shenzhen" data-chat="open">
+  <div class="pane">
+    <header class="dh compact">
+      <button class="back">◀</button>
+      <h1>深圳市南山区人民医院 商用直饮水机采购及三年维保服务</h1>
+      <span class="mini-meta">广东深圳 · 86.00 万</span>
+      <span class="acts"><button class="btn small">取消认领</button><button class="btn small primary">重新生成</button><button class="btn small ghost">导出</button></span>
+    </header>
+    <section class="decision mini">
+      <span class="m-verdict">建议投标</span>
+      <span class="m-sep"></span>
+      <span class="m-txt"><b style="font-weight:650;font-variant-numeric:tabular-nums">82</b>/100 较强 · 报名剩 3 天 · 下一步：3 天内报名，缺资质要走联合体或分包</span>
+      <span class="m-right"><span class="tag">判断依据 ▾</span><button class="btn small">去原文确认</button></span>
+    </section>
+    <nav class="tabsbar">
+      <button class="tab">团队详评 <span class="cnt">v3</span></button>
+      <button class="tab"><span class="lock">🔒</span>我的补充 <span class="cnt">2</span></button>
+      <button class="tab active">招标原文</button>
+      <button class="tab">附件 <span class="cnt">0</span></button>
+      <button class="tab">相似案例 <span class="cnt">3</span></button>
+    </nav>
+    <div class="cols">
+      <div class="panel">
+        <div class="doc" style="flex:1;min-height:0">
+          <div class="doc-h">
+            <b>采购公告正文</b>
+            <span>v3 · 18 段 · 3 120 字</span>
+            <span class="spacer"><span>搜索</span><span class="kbd">Ctrl F</span><button class="btn small ghost">复制全文</button><button class="btn small">在本机打开</button></span>
+          </div>
+          <div class="doc-body">
+            <div class="doc-text">
+              <h2>深圳市南山区人民医院商用直饮水机采购及三年维保服务项目采购公告</h2>
+              <div class="center">项目编号：NSYY-2026-ZC-0417　·　来源：深圳政府采购网　·　公告日期：2026-12-06</div>
+              <p><span class="pnum">段 1</span><b>一、项目概况。</b>　为满足院本部及 3 个院区饮水需求，采购商用直饮水机 48 台及三年整机维保服务，含滤芯更换、水质检测与故障响应。</p>
+              <p><span class="pnum">段 2</span><b>二、技术参数。</b>　出水水质符合《生活饮用水水质处理器卫生安全与功能评价规范》；单台产水量不低于 400G；具备分质供水（直饮 / 常温）与无菌储水功能。<span class="hl">以上参数中，无菌储水与分质供水为实质性响应要求，不满足按无效标处理。</span><a class="anchor">⌁ 引用到批注</a></p>
+              <p><span class="pnum">段 3</span><b>三、投标人资格。</b>　1）具有独立法人资格；2）<span class="hl">具备建筑机电安装工程专业承包三级及以上资质</span>；3）近三年具有不少于 2 个同类项目业绩（合同金额 50 万元以上）；4）未被列入失信被执行人名单。</p>
+              <p><span class="pnum">段 4</span><b>四、联合体。</b>　<span class="hl">本项目不接受联合体投标，允许将安装工程分包给具备相应资质的单位，分包比例不超过合同金额 30%。</span><a class="anchor">⌁ 引用到批注</a></p>
+              <p><span class="pnum">段 5</span><b>五、时间安排。</b>　报名：12 月 11 日 17:00 截止；投标文件递交：12 月 15 日 17:00 截止；开标：12 月 16 日 09:30。</p>
+            </div>
+          </div>
+          <div class="doc-src"><span>来源 深圳政府采购网</span><b>·</b><span>抓取于 12-07 09:40</span><b>·</b><span>正文付费抓取 · 试点批次</span></div>
+        </div>
+      </div>
+      <aside class="rail">
+        <div class="card">
+          <div class="card-h">从原文里读出来的三件事 <span class="sub">可引用</span></div>
+          <div class="card-b" style="display:flex;flex-direction:column;gap:8px;font-size:12px;line-height:1.6;color:var(--ink-2)">
+            <div><span class="pill green">利好</span> 不接受联合体，但<b>允许分包 30%</b> —— 资质缺口可以靠分包补。</div>
+            <div><span class="pill red">硬门槛</span> 无菌储水与分质供水是<b>实质性要求</b>，我们的机型要确认是否满足。</div>
+            <div><span class="pill gray">待核</span> 业绩要求「合同金额 50 万以上、近三年 2 个」，我们有 2024 年 42.60 万那条，可能不够。</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h">原文与附件</div>
+          <div class="matrow"><span class="mdot ok"></span><div class="mmat"><div class="mt">招标原文 <span class="pill green">有正文</span></div><div class="md">v3 · 18 段 · 12-07 09:40 抓取</div></div><button class="btn small ghost mact">打开</button></div>
+          <div class="matrow"><span class="mdot admin"></span><div class="mmat"><div class="mt">附件 <span class="na">0 个</span></div><div class="md">来源未发布；入库需管理员开启</div></div></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <aside class="chat-card" role="dialog" aria-label="招标雷达对话">
+    <header class="cp-head">
+      <div class="cp-row1">
+        <b>对话</b>
+        <button class="cp-ctx-btn" title="当前商机：深圳市南山区人民医院 商用直饮水机采购及三年维保服务" aria-haspopup="menu">
+          <span class="cp-ctx-txt">当前商机：南山区人民医院 商用直饮水机采购及…</span><span class="cp-caret">▾</span>
+        </button>
+        <button class="cp-lock off" title="隐私：商机 开 · 补充 关（点开看明细）" aria-label="隐私设置"><span class="lk" aria-hidden="true"></span></button>
+        <button class="cp-ibtn" title="新对话（不清空历史）" aria-label="新对话"><span class="cp-plus" aria-hidden="true">+</span><span class="bt-lbl">新对话</span></button>
+        <button class="cp-ibtn on" aria-expanded="true" title="更多（历史 / 详情级别 / 隐私）" aria-label="更多" aria-haspopup="menu"><span class="cp-dots" aria-hidden="true">⋯</span><span class="bt-lbl">更多</span></button>
+      </div>
+      <div class="cp-row2">
+        <span class="cp-sw on" title="允许我的商机进入对话">商机 开</span>
+        <span class="cp-sw" title="允许我的补充进入对话">补充 关</span>
+        <span class="cp-lvl">标准 ▾</span>
+      </div>
+    </header>
+    <div class="cp-menu more" role="menu" aria-label="更多">
+      <div class="cp-menu-h">会话</div>
+      <button class="cp-menu-row" role="menuitem"><span class="mr-main">历史会话</span><span class="sub">12 个</span></button>
+      <div class="cp-menu-h">详情级别</div>
+      <div class="cp-seg" role="group" aria-label="详情级别"><span class="on">标准</span><span>精简</span><span>详细</span></div>
+      <div class="cp-menu-h">隐私明细</div>
+      <button class="cp-menu-row" role="menuitemcheckbox" aria-checked="true"><span class="mr-main">商机<span class="ms">当前商机、团队详评、原文段可进入对话</span></span><span class="st on">开</span></button>
+      <button class="cp-menu-row" role="menuitemcheckbox" aria-checked="false"><span class="mr-main">补充<span class="ms">我的批注与本地联系人不会带进来</span></span><span class="st">关</span></button>
+      <div class="cp-menu-f">演示数据 · 回答不代表真实商机</div>
+    </div>
+    <div class="cp-body">
+      <div class="ctx-sep" role="separator" aria-label="上下文已切换"><span>上下文已切换为：深圳市南山区人民医院 商用直饮水机采购及三年维保服务</span></div>
+      <div class="msg mine"><span class="who">周敏</span><div class="bubble">这条的资质缺口，用分包能不能补？报名只剩 3 天来得及吗？</div></div>
+      <div class="msg">
+        <span class="who">招标雷达</span>
+        <div class="bubble">能补，但要卡时间：公告只禁止联合体，<b>没禁止分包</b>（比例 ≤ 合同额 30%）。48 台安装工程约占 18–22%，在允许区间内 —— 「持证厂商投标 + 我们做安装与三年维保」可行。<br>分包协议要随投标文件一起交，3 天内只能先签框架意向，正式协议开标后补。</div>
+        <div class="cites"><span class="pill gray">原文 段 4</span><span class="pill gray">团队详评 v3 · 判断</span></div>
+      </div>
+      <div class="msg">
+        <span class="who">招标雷达</span>
+        <div class="bubble">提醒一处：段 2 把「无菌储水」写成实质性响应，这条不能靠分包绕 —— 400G 机型要先确认检测报告里有这一项。</div>
+        <div class="cites"><span class="pill gray">原文 段 2</span></div>
+      </div>
+    </div>
+    <div class="cp-sug">
+      <button>解释当前匹配度</button>
+      <button>对比列表前两个商机</button>
+      <button>起草跟进话术</button>
+    </div>
+    <div class="cp-compose">
+      <div class="cp-input"><span>问我这条商机的判断依据、报价区间或跟进话术</span><button class="send">发送</button></div>
+      <div class="cp-foot"><span>只带当前商机与团队可见内容</span><span class="spacer">右下角按钮 / Esc / 点卡片外都能收起</span></div>
+    </div>
   </aside>
 </div>
 
@@ -2110,7 +2274,8 @@ var SPEC_NOTES = {
   'chat-open': ['', '展开态：从按钮上方 12px 弹出一张 <b>420 × min(640,76vh)</b> 的浮动卡片（不是整条右抽屉），圆角 + 阴影 + 边框分层、<b>无全屏遮罩</b>，后面的招标原文照常可见。按钮本身变成 ×（同一个位置）；Esc 与点卡片外也能关；卡片头两行：第一行 对话 / 演示 / <b>可点的上下文下拉</b> / ＋新对话 / ☰历史（420 宽只放图标 + 可截断的上下文 chip，≥520 宽才出文字标签），第二行两个隐私开关 + 详情级别；消息流里有一行不可点的「上下文已切换为：…」分隔。'],
   'chat-context-menu': ['', '上下文是可点的下拉，三项只有一字之差但带的东西完全不同：当前商机（带详评 / 原文 / 中标同行）、当前列表（带筛选后的标题与分数）、不带上下文。当前项打勾并带浅底，副标题写清「带什么」，选完在消息流里插一行不可点的分隔提示。'],
   'chat-history': ['', '历史列表按最近使用排序，每行三件事：标题、相对时间、<b>最后使用的上下文</b>。两种边缘态必须画：会话记的商机被删或不在当前列表 → 标题后加「（已不可用）」+ 一行说明（仍可打开，只是不带该上下文）；老会话没有 lastContext → 写「未知」，<b>不要默认成「当前列表」</b>，那是替它编历史。点一条继续；「新对话」不删历史、也不弹确认。'],
-  'chat-context-chips': ['', '组件对照：同一个 chip 有三种文本。前两种是「对象」（商机 / 列表），有自己的 chip 底；第三种「不带上下文」<b>去掉 chip 底、换弱色文字</b>，读起来不像一个对象——否则用户会以为它也是一条可切换的「商机」。等宽时只截断不换行，全名走 title。']
+  'chat-context-chips': ['', '组件对照：同一个 chip 有三种文本。前两种是「对象」（商机 / 列表），有自己的 chip 底；第三种「不带上下文」<b>去掉 chip 底、换弱色文字</b>，读起来不像一个对象——否则用户会以为它也是一条可切换的「商机」。等宽时只截断不换行，全名走 title。另有常驻锁图标的两态（锁闭＝两项隐私都开；解锁橙＝有任一项关着）与 ≥520 宽的头部示意（动作变文字、设置仍收在 ⋯）。'],
+  'chat-more-menu': ['', '⋯ 是设置的家：历史会话、详情级别、两个隐私开关的明细（各带一行说明）。它与上下文下拉是<b>两个不同入口</b>——点 chip 出来的是「带什么材料」，点 ⋯ 出来的是「怎么对话」；两张菜单不同时打开。420 宽放不下这些东西，所以动作（＋）留在头部、设置全进这里。']
 };
 
 
@@ -2251,7 +2416,8 @@ var SPEC_NOTES = {
     'chat-open': '12 · 对话  展开（420 × min(640,76vh) 浮动卡片）',
     'chat-context-menu': '13 · 对话  上下文下拉（三项，当前项打勾）',
     'chat-history': '14 · 对话  历史会话（含已不可用 / 未知两种边缘态）',
-    'chat-context-chips': '15 · 对话  上下文 chip 三态（组件对照）'
+    'chat-context-chips': '15 · 对话  头部组件对照（chip 三态 / 锁两态 / ≥520 两行）',
+    'chat-more-menu': '16 · 对话  ⋯ 更多菜单（历史 / 详情级别 / 隐私明细）'
   };
 
   SCREENS.forEach(function(frame){
