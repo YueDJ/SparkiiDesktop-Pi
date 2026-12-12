@@ -679,6 +679,8 @@ button { font: inherit; color: inherit; }
   box-shadow: inset 0 0 0 1px var(--color-border);
 }
 .ui-account-note { margin: 0; color: var(--color-textMuted); font-size: var(--font-size-xs); line-height: 1.5; }
+/* 退出登录失败只回一行行内错误：抽屉不关、不弹整页。 */
+.ui-account-error { margin: 0; color: var(--color-risk); font-size: var(--font-size-xs); line-height: 1.5; }
 
 /* 1024 宽度下账号抽屉从顶栏下方展开，窗口控制区仍然可点。 */
 @media (max-width: 1100px) {

@@ -39,7 +39,8 @@ export type KnowledgePaneApi = {
   probeOntologyGraph?(): Promise<OntologyGraphProbeResult>;
   platformStatus?(): Promise<PlatformStatusView>;
   platformRefreshKnowledge?(): Promise<{ ok: boolean; error?: string }>;
-  platformLogout?(): Promise<{ ok: boolean }>;
+  /** 与抽屉同语义：「退出登录」带上 `clearManaged: true`，连托管标记一起清。 */
+  platformLogout?(input?: { clearManaged?: boolean }): Promise<{ ok: boolean }>;
   on?(channel: string, cb: (payload: unknown) => void): () => void;
 };
 

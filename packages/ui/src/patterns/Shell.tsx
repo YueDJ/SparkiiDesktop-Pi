@@ -69,6 +69,12 @@ export interface ShellProps {
   platform?: ShellPlatformIdentity;
   /** 未托管时「登录」入口（打开平台登录门）。 */
   onPlatformLogin?(): void;
+  /**
+   * 托管态抽屉的「退出登录」。宿主负责带 `clearManaged: true` 调主进程（清票 + 清托管标记）。
+   * 成功与否以返回值判断：`platform-status` 事件把 `managed` 翻成 false 后，抽屉就地变未登录视图，
+   * 所以这里不关抽屉、不导航；失败只回一行行内错误。
+   */
+  onPlatformLogout?(): Promise<PlatformLogoutResult>;
   /** 打开设置页并落到指定分组（外观 / 知识库 / 审计）；缺省回落到设置首页。 */
   onOpenSettings?(pane?: string): void;
   /**
@@ -142,6 +148,9 @@ const THEME_CHOICES: ReadonlyArray<{ value: ShellThemeChoice; label: string }> =
 type DrawerKind = 'queue' | 'account' | 'errors' | null;
 
 /** 抽屉只需要的平台身份字段（来自 `PlatformStatusView`，不引入 Main 的类型）。 */
+/** 退出登录的返回值：只关心成功与否，失败文案由 Shell 就地写（不弹整页）。 */
+export type PlatformLogoutResult = { ok: boolean; error?: string };
+
 export interface ShellPlatformIdentity {
   state: 'loggedOut' | 'probing' | 'live' | 'degraded' | 'expired' | 'revoked';
   /** 托管 = 票未清（含 expired/revoked/回滚后的无票态）；决定是否给手填入口。 */
@@ -183,6 +192,9 @@ export function Shell(props: ShellProps) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [maximized, setMaximized] = useState(false);
+  // 退出登录的一次性本地状态：成功不留痕（视图随 platform.managed 翻转），失败只回一行行内错误。
+  const [logoutBusy, setLogoutBusy] = useState(false);
+  const [logoutError, setLogoutError] = useState('');
   // 命令面板挂在 Shell 上，所有表面（首页 / 合同 / 标书 / 雷达 / 采购）共用。
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
@@ -400,6 +412,26 @@ export function Shell(props: ShellProps) {
 
   const closeDrawer = () => setDrawer(null);
 
+  useEffect(() => {
+    setLogoutBusy(false);
+    setLogoutError('');
+  }, [platform?.managed, drawer]);
+
+  const logoutPlatform = async () => {
+    if (!props.onPlatformLogout || logoutBusy) return;
+    setLogoutBusy(true);
+    setLogoutError('');
+    try {
+      const result = await props.onPlatformLogout();
+      // 成功什么都不用做：platform-status 会把 managed 翻成 false，抽屉原地换成未登录视图。
+      if (!result?.ok) setLogoutError('退出登录失败，请重试');
+    } catch {
+      setLogoutError('退出登录失败，请重试');
+    } finally {
+      setLogoutBusy(false);
+    }
+  };
+
   // 「平台连接」只呈现真实存在的部署配置状态：真源是 platformStatus()，
   // 不再读 settings.rag / hasApiKey——那会在平台态显示 127.0.0.1:9380（S2）。
   const openSettingsPane = (pane?: string) => {
@@ -578,7 +610,27 @@ export function Shell(props: ShellProps) {
                     重新登录
                   </Button>
                 )}
+                {/*
+                  退出登录是抽屉里的常驻出口，不是设置里的隐藏项：必须是带文字的按钮（不是图标），
+                  用比「管理知识与数据」更弱的一档，和主行动作分开。点了就地变未登录，所以不弹二次确认。
+                */}
+                {props.onPlatformLogout && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="ui-account-logout"
+                    data-testid="platform-logout"
+                    onClick={() => void logoutPlatform()}
+                    disabled={logoutBusy}
+                  >
+                    {logoutBusy ? '退出中…' : '退出登录'}
+                  </Button>
+                )}
               </div>
+              <p className="ui-account-note" data-testid="platform-logout-note">
+                退出后知识库与招标雷达需重新登录
+              </p>
+              {logoutError && <p className="ui-account-error" role="alert" data-testid="platform-logout-error">{logoutError}</p>}
             </section>
           ) : (
             <>

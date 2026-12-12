@@ -8,7 +8,7 @@ type PlatformAgent = { id: string; knowledge?: { enabled?: boolean; backend?: st
 export type PlatformSectionApi = {
   platformStatus?(): Promise<PlatformStatusView>;
   platformRefreshKnowledge?(): Promise<{ ok: boolean; error?: string }>;
-  platformLogout?(): Promise<{ ok: boolean }>;
+  platformLogout?(input?: { clearManaged?: boolean }): Promise<{ ok: boolean }>;
   getSettings?(): Promise<unknown>;
   listAgents?(): Promise<PlatformAgent[]>;
   /** 只写 `rag.bindings`（选择），绝不写平台文档或副本。 */
@@ -151,8 +151,20 @@ export function PlatformSection({ api, onOpenLogin }: {
   };
 
   const logout = async () => {
+    if (busy) return;
     setBusy(true);
-    try { await api?.platformLogout?.(); await load(); await loadChoice(); } finally { setBusy(false); }
+    setError('');
+    try {
+      // 与账号抽屉同一个语义：用户主动退出 = 连托管标记一起清，下次启动回到未登录，不再给手填。
+      const result = await api?.platformLogout?.({ clearManaged: true });
+      if (result && result.ok === false) throw new Error('logout failed');
+      await load();
+      await loadChoice();
+    } catch {
+      setError('退出登录失败，请重试');
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -200,7 +212,7 @@ export function PlatformSection({ api, onOpenLogin }: {
             </p>
             <div className="platform-setting-actions">
               <Button variant="secondary" size="sm" onClick={() => void retry()} disabled={busy}>刷新</Button>
-              <Button variant="ghost" size="sm" onClick={() => void logout()} disabled={busy}>登出</Button>
+              <Button variant="ghost" size="sm" onClick={() => void logout()} disabled={busy}>退出登录</Button>
             </div>
           </>
         ) : degraded ? (

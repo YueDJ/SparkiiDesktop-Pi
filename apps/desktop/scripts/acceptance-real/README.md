@@ -49,6 +49,7 @@
 | 12 | `15-rollback-managed.mjs` | 删掉 keyring 里的平台票后重启：`managed` 仍在、界面说「登录已失效」、旧 Key 取不出来（验收 11/16；等价态复现，不是原 `rollbackLogin` 触发路径） |
 | 13 | `16-supersede.mjs` | 登录后写 `legacy.supersededAt`、旧雷达文件变 `disabled`；重启不重写（验收 9） |
 | 14 | `17-permissions.mjs` | 两种账号的真实授权矩阵：无成员行账号 `/v1/tenders` 与 `tenant.update` 都 403 `FORBIDDEN`；销售读 200、`tenant.update` 403；share/upload 用无效 body 回 400（不写数据，也永不是 403）——验收 13/14 的服务端一半 |
+| —（单独跑） | `19-account-drawer-logout.mjs` | 托管态（`legacy.managedSince`，无票）账号抽屉里有带文字的「退出登录」与代价说明；一次点击后**抽屉不关**、就地换成未登录视图（平台身份/服务地址消失、本机身份 + 平台连接未登录 + 登录），`settings.json` 的 `legacy.managedSince` 真被清掉；不需要平台栈（`node scripts/acceptance-real/19-account-drawer-logout.mjs`） |
 
 ## 需要华为云真实数据才能判的两项
 

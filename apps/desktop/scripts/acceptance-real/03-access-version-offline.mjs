@@ -43,7 +43,7 @@ const setPolicy = (json) => sql(`insert into system_settings (name,create_time,c
   await shot(page, '13-access-restored');
 
   // 3) the full-page variant: closed deployment + no ticket + a login attempt
-  await page.getByRole('button', { name: '登出', exact: true }).first().click({ timeout: 20000 }).catch(() => say('   no 登出 button'));
+  await page.getByRole('button', { name: '退出登录', exact: true }).first().click({ timeout: 20000 }).catch(() => say('   no 退出登录 button'));
   await page.waitForTimeout(2500);
   say('3) after logout (gate, expecting 登录 form):', brief(await status(page)));
   await setAccess('false');
