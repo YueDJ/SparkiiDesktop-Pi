@@ -191,19 +191,17 @@ export interface TenderFacts {
   summary?: string;
 }
 
-/** One field a published version changed; values exist only when the server sends them. */
-export interface TenderChange {
-  field: string;
-  from?: unknown;
-  to?: unknown;
-}
-
 export interface TenderVersion {
   version: number;
   publishedAt: string;
   /** Server raw value: may be an array or a map behind the type, never render it directly. */
   changedFields: string[];
-  changes?: TenderChange[];
+  /**
+   * Platform-written Chinese sentences ("预算 300万→260万"). Render verbatim, never rebuild.
+   * Three states are different facts: `undefined` = old server sent nothing, `[]` = the
+   * platform compared the snapshots and found no field diff, non-empty = real changes.
+   */
+  changes?: string[];
 }
 
 export interface Tender {

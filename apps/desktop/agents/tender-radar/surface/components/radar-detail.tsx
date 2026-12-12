@@ -159,10 +159,12 @@ function DocumentBody({ document }: { document: TenderDocument }) {
 }
 
 function ChangeFeed({ entries }: { entries: ChangeEntry[] }) {
-  return <div className="timeline change-feed">{entries.map((entry) => <div className="tl-item done" key={entry.id}>
+  return <div className="timeline change-feed" data-testid="change-feed">{entries.map((entry) => <div className="tl-item done" key={entry.id} data-testid="change-entry">
     <div className="tl-time">{formatWhen(entry.at)}</div>
     <div className="tl-title">{entry.title}</div>
-    {entry.detail ? <div className="tl-text">{entry.detail}</div> : null}
+    {entry.details?.length
+      ? entry.details.map((line, index) => <div className="tl-text" key={`${entry.id}-${index}`} data-testid="change-detail">{line}</div>)
+      : entry.detail ? <div className="tl-text" data-testid="change-detail">{entry.detail}</div> : null}
   </div>)}</div>;
 }
 function parseStatusLabel(status?: string): string {
@@ -333,10 +335,10 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
         }} onClick={() => { setTab(key); if (key === 'original') void loadDocument(); }}>{key === 'personal' ? <Icon name="lock" size={11} /> : null}{labels[key]}{key === 'team' && analysis ? <span className="tab-count">v{analysis.version}</span> : null}{key === 'personal' && notes.length ? <span className="tab-count">{notes.length}</span> : null}{key === 'attachments' && attachments.length ? <span className="tab-count">{attachments.length}</span> : null}</button>;
       })}</div>
       {tab === 'team' ? <div role="tabpanel" id="radar-panel-team" aria-labelledby="radar-tab-team"><TeamReport item={item} analysis={analysis} progress={activeAnalysis} busy={busy} actions={actions} feedbackSent={feedbackSent} onFeedback={(worthwhile) => { setFeedbackSent(worthwhile ? 'yes' : 'no'); actions.feedback(item, worthwhile); }} />
-        {privateItem ? null : <details className="tl-fold" data-testid="team-timeline-fold">
+        {privateItem ? null : timelineLoading || changeFeed.length ? <details className="tl-fold" data-testid="team-timeline-fold">
           <summary><span>变更与行动</span><small className="muted">{timelineLoading ? '读取中…' : `${changeFeed.length} 条`}</small></summary>
-          {timelineLoading ? <p className="muted">正在读取平台的变更记录…</p> : changeFeed.length ? <ChangeFeed entries={changeFeed} /> : <p className="muted">平台还没有这条商机的变更记录。</p>}
-        </details>}
+          {timelineLoading ? <p className="muted">正在读取平台的变更记录…</p> : <ChangeFeed entries={changeFeed} />}
+        </details> : null}
       </div> : null}
       {tab === 'personal' ? <div role="tabpanel" id="radar-panel-personal" aria-labelledby="radar-tab-personal"><section className="personal-wrap">{staleNotes.length ? <div className="state-banner offline" role="status">部分批注基于旧版详评，未自动合并。</div> : null}<div className="personal-editor"><h3>我的补充 / 修改</h3><textarea aria-label="我的补充" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="记录判断、需要确认的点…" /><input aria-label="批注定位" value={anchor} onChange={(event) => setAnchor(event.target.value)} placeholder="批注定位（选填）" /><div className="pe-actions"><span>{notes.length} 条批注 · 仅保存在本机</span><button className="btn primary small" disabled={!draft.trim() || busy} onClick={() => void save()}>{editing ? '更新' : '保存'}</button>{editing ? <button className="btn small" onClick={() => { setEditing(null); setDraft(''); }}>取消</button> : null}</div></div><div><div className="section-head"><h3>我的批注</h3><span className="local-tag"><Icon name="lock" size={10} /></span></div>{notes.length ? <div className="note-list">{notes.map((note) => <div className="note-card" key={note.id}><div className="nc-head"><span className="nc-anchor">{note.anchor || '全文补充'}</span><span className="local-tag"><Icon name="lock" size={10} /></span><button className="icon-btn" aria-label="编辑" onClick={() => { setEditing(note.id); setDraft(note.text); setAnchor(note.anchor ?? ''); }}><Icon name="edit" size={13} /></button><button className="icon-btn" aria-label="删除" disabled={busy} onClick={() => setConfirming({ title: '删除批注', body: '批注只保存在本机，删除后无法恢复。', confirmLabel: '删除', run: () => actions.deleteNote(item, note.id) })}><Icon name="trash" size={13} /></button></div><div className="nc-text">{note.text}</div><div className="nc-meta">{formatWhen(note.createdAt)} · 基于 v{note.basedOn}</div></div>)}</div> : <div className="empty-state"><span className="empty-icon"><Icon name="edit" /></span><h3>还没有批注</h3></div>}</div></section></div> : null}
       {/* 原文版本由服务端保证：/document 只返回当前版本（tender.CurrentVersion）的 chunk，客户端不做任何版本过滤。 */}

@@ -204,7 +204,13 @@ export interface DeadlineState {
   days: number | null;
   signupDays: number | null;
 }
-export interface ChangeEntry { id: string; at: string; title: string; detail?: string }
+export interface ChangeEntry {
+  id: string; at: string; title: string;
+  /** One readable sentence (legacy path). */
+  detail?: string;
+  /** Platform sentences, rendered one per line and never re-formatted. */
+  details?: string[];
+}
 export interface DocumentGroup {
   key: string;
   title: string;
@@ -433,13 +439,20 @@ const CHANGE_FIELD_LABELS: Record<string, string> = {
 };
 const changeFieldLabel = (field: string): string => CHANGE_FIELD_LABELS[field] ?? field;
 
-function changeValue(value: unknown): string | undefined {
-  if (typeof value === 'string' || typeof value === 'number') {
-    const rendered = String(value).trim();
-    return rendered || undefined;
-  }
-  // 对象 / 数组原样打印就是 JSON，宁可不显示值。
-  return typeof value === 'boolean' ? String(value) : undefined;
+/**
+ * 版本差异有三种输入，不能合并成一个兜底：
+ * - `changes` 有内容 → 平台写好的中文句子，逐条原样直出；
+ * - `changes: []` → 平台确认这个版本没有字段差异，只保留「发布 vN」；
+ * - `changes` 缺失（老服务端）→ 只知道字段动过，说「字段有更新」，一个数值都不编。
+ */
+function versionChange(version: TenderVersion): Pick<ChangeEntry, 'detail' | 'details'> {
+  const sentences = Array.isArray(version.changes)
+    ? version.changes.map((note) => note.trim()).filter(Boolean)
+    : undefined;
+  if (sentences?.length) return { details: sentences };
+  if (sentences !== undefined) return {};
+  const fields = [...new Set((version.changedFields ?? []).filter(Boolean))];
+  return fields.length ? { detail: `字段有更新：${fields.map(changeFieldLabel).join('、')}` } : {};
 }
 
 /** 时间线 + 版本 → 人话。识别不了的条目整条不显示。 */
@@ -450,18 +463,7 @@ export function buildChangeFeed(item: Opportunity, timeline: TenderTimelineItem[
   const entries: ChangeEntry[] = [];
   const versions: TenderVersion[] = 'versions' in item && Array.isArray(item.versions) ? item.versions : [];
   for (const version of versions) {
-    const fields = [...new Set([
-      ...(version.changes ?? []).map((change) => change.field),
-      ...(version.changedFields ?? []),
-    ].filter(Boolean))];
-    const changes = (version.changes ?? []).map((change) => {
-      const from = changeValue(change.from);
-      const to = changeValue(change.to);
-      const label = changeFieldLabel(change.field);
-      return from !== undefined && to !== undefined ? `${label}：${from} → ${to}` : label;
-    });
-    const detail = changes.length ? `变更：${changes.join('、')}` : fields.length ? `变更：${fields.map(changeFieldLabel).join('、')}` : undefined;
-    entries.push({ id: `version-${version.version}`, at: version.publishedAt, title: `发布 v${version.version}`, ...(detail ? { detail } : {}) });
+    entries.push({ id: `version-${version.version}`, at: version.publishedAt, title: `发布 v${version.version}`, ...versionChange(version) });
   }
   for (const event of timeline) {
     const suffix = event.detail ? { detail: event.detail } : {};
@@ -474,15 +476,17 @@ export function buildChangeFeed(item: Opportunity, timeline: TenderTimelineItem[
       entries.push({ id: event.id, at: event.occurredAt, title: `状态改为 ${status ? STATUS_FILTER_LABELS[status as FilterStatus] ?? status : '已更新'}` });
     } else if (event.kind === 'news') entries.push({ id: event.id, at: event.occurredAt, title: '相关动态', ...suffix });
   }
+  // 变更流按时间从新到旧：打开详情先看到最新一条，而不是从最早的事件往下翻。
   return entries.sort((a, b) => {
     const left = Date.parse(a.at);
     const right = Date.parse(b.at);
     if (!Number.isFinite(left) && !Number.isFinite(right)) return 0;
     if (!Number.isFinite(left)) return 1;
     if (!Number.isFinite(right)) return -1;
-    return left - right;
+    return right - left;
   });
 }
+
 const DIMENSIONS: Array<[string, number]> = [['品类匹配', 30], ['场景/客户', 15], ['规模/预算', 15], ['资质门槛', 15], ['区域/服务', 10], ['时间/可投性', 10], ['竞争/历史', 5]];
 /** 可显示的评分档位；`excluded` 是状态不是分数档，永不进徽标/筛选项。 */
 export const SCORE_BANDS = ['strong', 'follow', 'watch', 'reject'] as const;

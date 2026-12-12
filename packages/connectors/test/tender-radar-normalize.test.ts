@@ -65,15 +65,27 @@ describe('normalizeTender', () => {
     expect(arrayForm.changes).toBeUndefined();
 
     const mapForm = normalizeVersion({ version: 1, publishedAt: '2026-11-02', change_fields: { budget: true, deadline: true, title: false } });
-    expect(mapForm.changedFields).toEqual([]);
-    expect(mapForm.changes).toEqual([{ field: 'budget' }, { field: 'deadline' }]);
+    // 老 map 形状只保留“哪些字段动过”，不把值搬进渲染层。
+    expect(mapForm.changedFields).toEqual(['budget', 'deadline']);
+    expect(mapForm.changes).toBeUndefined();
 
     const tender = normalizeTender({ versions: [
       { version: 1, published_at: '2026-11-01', change_fields: [] },
       { version: 2, publishedAt: '2026-11-02', change_fields: { budget: true } },
     ] });
     expect(tender.versions?.[0]).toMatchObject({ changedFields: [] });
-    expect(tender.versions?.[1]).toMatchObject({ changes: [{ field: 'budget' }] });
+    expect(tender.versions?.[1]).toMatchObject({ changedFields: ['budget'] });
+  });
+
+  it('keeps platform sentences verbatim and keeps an empty array as its own fact', () => {
+    const notes = normalizeVersion({ version: 3, publishedAt: '2026-11-03', changes: ['预算 300万→260万', ' 截止时间 12-01→12-05 ', ''] });
+    expect(notes.changes).toEqual(['预算 300万→260万', '截止时间 12-01→12-05']);
+    expect(notes.changedFields).toEqual([]);
+
+    // 空数组表示平台确实比过且没有差异，不能折成“字段缺失”。
+    expect(normalizeVersion({ version: 3, publishedAt: '2026-11-03', changes: [] }).changes).toEqual([]);
+    // 非数组（老服务端什么都没发）保持 undefined。
+    expect(normalizeVersion({ version: 3, publishedAt: '2026-11-03' }).changes).toBeUndefined();
   });
 });
 
@@ -165,13 +177,13 @@ describe('demo fixture · 12 opportunities decode end to end', () => {
     expect(zero?.scoreUnavailable).toBeUndefined();
   });
 
-  it('shows the array and map change_fields leaving different results', async () => {
+  it('keeps the legacy map shape as field names without inventing values', async () => {
     const arrayForm = await client().getTender('demo-tender-001');
     const mapForm = await client().getTender('demo-tender-003');
     expect(arrayForm.versions[0]).toMatchObject({ changedFields: [] });
     expect(arrayForm.versions[0].changes).toBeUndefined();
-    expect(mapForm.versions[1]?.changedFields).toEqual([]);
-    expect(mapForm.versions[1]?.changes).toEqual([{ field: 'budget' }, { field: 'deadline' }]);
+    expect(mapForm.versions[1]?.changedFields).toEqual(['budget', 'deadline']);
+    expect(mapForm.versions[1]?.changes).toBeUndefined();
   });
 
   it('keeps one full facts row and drops the raw status words / JSON from a timeline', async () => {

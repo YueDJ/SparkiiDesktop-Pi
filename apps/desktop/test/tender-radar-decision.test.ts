@@ -171,7 +171,8 @@ describe('buildChangeFeed', () => {
     ...baseTeam,
     versions: [
       { version: 1, publishedAt: '2026-11-01T08:00:00.000Z', changedFields: [] },
-      { version: 2, publishedAt: '2026-11-03T08:00:00.000Z', changedFields: ['budget'], changes: [{ field: 'budget' }] },
+      { version: 2, publishedAt: '2026-11-03T08:00:00.000Z', changedFields: [], changes: ['预算 300万→260万'] },
+      { version: 3, publishedAt: '2026-11-04T08:00:00.000Z', changedFields: ['deadline'] },
     ],
   } as TenderDetail;
   const timeline: TenderTimelineItem[] = [
@@ -182,10 +183,13 @@ describe('buildChangeFeed', () => {
     { id: 'e5', kind: 'mystery' as never, occurredAt: '2026-11-06T09:00:00.000Z', title: '看不懂' },
   ];
 
-  it('keeps a version row even without a field diff', () => {
+  it('renders platform sentences verbatim and keeps a version row with no diff', () => {
     const feed = buildChangeFeed(versionTender, []);
-    expect(feed.map((entry) => entry.title)).toEqual(['发布 v1', '发布 v2']);
-    expect(feed[1].detail).toContain('预算');
+    // 从新到旧：打开详情先看到最近一次发布。
+    expect(feed.map((entry) => entry.title)).toEqual(['发布 v3', '发布 v2', '发布 v1']);
+    expect(feed[1].details).toEqual(['预算 300万→260万']);
+    expect(feed[0].detail).toBe('字段有更新：截止时间');
+    expect(feed[2].detail).toBeUndefined();
   });
 
   it('turns kinds into sentences and drops the rows nobody can explain', () => {
