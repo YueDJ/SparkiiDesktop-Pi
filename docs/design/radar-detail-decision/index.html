@@ -413,6 +413,15 @@ code{font-family:var(--mono)}
 .ptable tr.self td{background:transparent}
 .me{display:inline-flex;align-items:center;height:15px;padding:0 5px;margin-right:6px;border-radius:999px;border:1px solid var(--line-strong);background:transparent;font-size:10.5px;font-weight:400;color:var(--ink-3);vertical-align:1px}
 .ptable .med{font-size:11px;color:var(--ink-3)}
+/* 命中项标签：只写命中了哪几项，不写相关度、不给百分比 */
+.hit{display:inline-flex;align-items:center;height:17px;padding:0 6px;border:1px solid var(--line-strong);border-radius:999px;background:var(--control);font-size:10.5px;color:var(--ink-2);white-space:nowrap}
+.hit.only{background:transparent;border-style:dashed;color:var(--ink-3)}
+.ptable.hits th,.ptable.hits td{padding:7px 8px}
+.ptable.hits th:nth-child(2){width:46px}
+.ptable.hits th:nth-child(3){width:178px}
+.ptable.hits th:nth-child(4){width:64px}
+.ptable.hits th:nth-child(5){width:80px}
+.chits{margin-top:3px}
 .pfoot{display:block;line-height:1.55;padding:7px 12px;border-top:1px solid var(--line);font-size:11.5px;color:var(--ink-3)}
 .pfoot b{color:var(--ink-2);font-weight:600;font-variant-numeric:tabular-nums}
 
@@ -1252,46 +1261,50 @@ code{font-family:var(--mono)}
     <div class="cols">
       <div class="panel" style="overflow:hidden">
         <div class="card">
-          <div class="card-h">同地域 · 同品类 · 同金额档的中标记录 <span class="sub">广东深圳 · 商用净水 · 50–150 万 · 近 12 个月</span><span class="more">导出 CSV</span></div>
-          <table class="ptable wide">
-            <thead><tr><th>中标人</th><th>场景</th><th style="text-align:right">中标价</th><th style="text-align:right">结果公告</th></tr></thead>
+          <div class="card-h">同品类 · 同区域的中标记录 <span class="sub">广东深圳 · 商用净水 · 近 12 个月 · 按相似度排序，不展示相关度</span><span class="more">导出 CSV</span></div>
+          <table class="ptable hits">
+            <thead><tr><th>中标人</th><th>场景</th><th>命中</th><th style="text-align:right">中标价</th><th style="text-align:right">结果公告</th></tr></thead>
             <tbody>
-              <tr><td class="name">深***水设备有限公司</td><td>三甲医院</td><td class="num">92.40 万</td><td class="num">2026-03-05</td></tr>
-              <tr><td class="name">深***技股份有限公司</td><td>高校</td><td class="num">78.60 万</td><td class="num">2026-06-18</td></tr>
-              <tr><td class="name">广***净水科技有限公司</td><td>办公园区</td><td class="num">61.20 万</td><td class="num">2025-11-21</td></tr>
-              <tr class="self"><td class="name"><span class="me">我方</span>深圳宇岳向上科技有限公司</td><td>区属医院（维保）</td><td class="num">42.60 万</td><td class="num">2025-09-08</td></tr>
-              <tr><td class="name">深***环保工程有限公司</td><td>社区卫生中心</td><td class="num">55.80 万</td><td class="num">2025-08-14</td></tr>
-              <tr><td class="name">深***水设备有限公司</td><td>三甲医院·维保</td><td class="num">88.00 万</td><td class="num">2025-10-09</td></tr>
+              <tr><td class="name">深***水设备有限公司</td><td title="三甲医院">三甲</td><td><span class="hit">同品类 · 同区域 · 金额接近</span></td><td class="num">92.40 万</td><td class="num">2026-03-05</td></tr>
+              <tr><td class="name">深***技股份有限公司</td><td title="高校">高校</td><td><span class="hit">同品类 · 同区域 · 金额接近</span></td><td class="num">78.60 万</td><td class="num">2026-06-18</td></tr>
+              <tr><td class="name">广***净水科技有限公司</td><td title="办公园区">园区</td><td><span class="hit">同品类 · 同区域</span></td><td class="num">61.20 万</td><td class="num">2025-11-21</td></tr>
+              <tr class="self"><td class="name"><span class="me">我方</span>深圳宇岳向上科技有限公司</td><td title="区属医院（维保）">区属</td><td><span class="hit">同品类 · 同区域</span></td><td class="num">42.60 万</td><td class="num">2025-09-08</td></tr>
+              <tr><td class="name">深***环保工程有限公司</td><td title="社区卫生中心">社区</td><td><span class="hit">同品类 · 同区域 · 金额接近</span></td><td class="num">55.80 万</td><td class="num">2025-08-14</td></tr>
+              <tr><td class="name">深***水设备有限公司</td><td title="三甲医院（含 3 年维保）">三甲</td><td><span class="hit">同品类 · 同区域 · 金额接近</span></td><td class="num">88.00 万</td><td class="num">2025-10-09</td></tr>
+              <tr><td class="name">佛***饮水设备有限公司</td><td title="三甲医院">三甲</td><td><span class="hit only">仅同品类</span></td><td class="num">74.20 万</td><td class="num">2026-01-22</td></tr>
             </tbody>
           </table>
-          <div class="pfoot">同档 6 条 · 区间 <b>42.60–92.40 万</b> · 中位 <b>67.90 万</b> · 本条预算 <b>86.00 万</b> 落在区间上沿</div>
+          <div class="pfoot">依据：品类 ✓ · 地区 ✓ · <b>金额未纳入比较</b> —— 预算缺失或未公布的行只列它命中的两项（「同品类 · 同区域」），不代表它「不够像」；顺序仍按相似度排。</div>
           <div class="range">
-            <div class="rlabels"><span>42.60 万</span><span>中位 67.90 万</span><span>92.40 万</span></div>
+            <div class="rlabels"><span>42.60 万</span><span>中位 74.20 万</span><span>92.40 万</span></div>
             <div class="rbar"><div class="rfill" style="left:0;right:0"></div><div class="rmark" style="left:87%"></div></div>
             <div class="rnote">竖线是本条预算 <b>86.00 万</b> —— 落在区间上沿，若按中位压价，需在维保上让出约 12 万</div>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-h">相似案例 <span class="count">3 条 · 相似度 ≥ 60%</span><span class="more">排序：相似度 ▾</span></div>
+          <div class="card-h">相似案例 <span class="count">3 条 · 按相似度排序</span><span class="more">排序：相似度 ▾</span></div>
           <div class="case-grid">
             <div class="case">
-              <div class="ct"><span>罗湖区人民医院 直饮水机采购</span><b>78%</b></div>
-              <div class="cm">同为深圳三甲、48 台规模，含 3 年维保；中标 <b>84.60 万</b>，由本地服务商中标。</div>
+              <div class="ct"><span>罗湖区人民医院 直饮水机采购</span></div>
+              <div class="chits"><span class="hit">同品类 · 同区域 · 金额接近</span></div>
+              <div class="cm">深圳三甲、48 台、含 3 年维保；中标 <b>84.60 万</b>。</div>
               <div class="cf">2026-01 · 同城 · 同品类</div>
             </div>
             <div class="case">
-              <div class="ct"><span>宝安区妇幼保健院 净水改造</span><b>71%</b></div>
-              <div class="cm">36 台、预算 72 万；要求无菌储水，最终 2 家响应、1 家有效。</div>
+              <div class="ct"><span>宝安区妇幼保健院 净水改造</span></div>
+              <div class="chits"><span class="hit">同品类 · 同区域</span></div>
+              <div class="cm">36 台、预算 72 万；2 家响应、1 家有效。</div>
               <div class="cf">2025-12 · 同城 · 同品类</div>
             </div>
             <div class="case">
-              <div class="ct"><span>深圳职业技术学院 直饮水工程</span><b>63%</b></div>
-              <div class="cm">同为深圳、预算 98 万；由 <b>深***技</b> 中标 78.60 万。</div>
-              <div class="cf">2026-06 · 同城 · 跨场景</div>
+              <div class="ct"><span>广州市第一人民医院 直饮水改造</span></div>
+              <div class="chits"><span class="hit only">仅同品类</span></div>
+              <div class="cm">三甲、预算 98 万；<b>深***技</b> 中标 78.60 万。</div>
+              <div class="cf">2026-06 · 跨市 · 跨场景</div>
             </div>
           </div>
-          <div class="pfoot">相似度 = 品类 40% + 地区 25% + 金额档 20% + 时间窗口 15%；只排在库里已入库的案例，不跨省补位</div>
+          <div class="pfoot">排序按相似度（品类 / 地区 / 金额 / 时间窗口加权）；界面只写命中了哪几项，<b>不写「高度相关 / 相关」，也不给百分比</b> —— 没填预算不会让一条记录看起来「不像」。</div>
         </div>
       </div>
       <aside class="rail">
@@ -1300,7 +1313,7 @@ code{font-family:var(--mono)}
           <div class="card-b" style="font-size:12px;line-height:1.62;color:var(--ink-2)">
             <b style="color:var(--ink)">深***水设备</b> 在同城同品类拿走 2 条、都在 88 万以上，且是「三甲 + 三年维保」这个组合；报价若低于 80 万，大概率触发它的价格战。
           </div>
-          <div class="sumline"><span>同档 6 条</span><span class="sep">·</span><span>最高 <b>92.40 万</b></span><span class="sep">·</span><span>最低 <b>42.60 万</b></span><span class="sep">·</span><span>中位 <b>67.90 万</b></span></div>
+          <div class="sumline"><span>这 7 条</span><span class="sep">·</span><span>最高 <b>92.40 万</b></span><span class="sep">·</span><span>最低 <b>42.60 万</b></span><span class="sep">·</span><span>中位 <b>74.20 万</b></span></div>
         </div>
         <div class="card">
           <div class="card-h">关键事实</div>
@@ -1356,20 +1369,20 @@ code{font-family:var(--mono)}
             <h3>东莞近 12 个月没有办公饮水的中标记录</h3>
             <p>不是筛选太窄：东莞办公饮水这个品类在平台里只有 3 条意向、0 条中标公告。来源站点只稳定收录省级与市级公共资源公告，镇街/园区自采的成交结果经常不挂网。</p>
             <dl class="q">
-              <dt>为什么没有</dt><dd>本区域本品类还没有中标公告入库；我们已经把金额档放宽（不限档位），结果仍是 0。</dd>
+              <dt>为什么没有</dt><dd>本区域本品类还没有中标公告入库；命中条件已经放宽到 <b>「仅同品类」</b>，结果仍是 0。</dd>
               <dt>什么时候有</dt><dd>中标公告一般在开标后 <b>7–30 天</b> 入库；同类项目最早一条预计 12 月下旬。</dd>
-              <dt>谁能让它有</dt><dd><b>不需要管理员</b> —— 这是数据覆盖问题，不是权限问题。想立刻看到同类价格，可以看「相似案例」里放宽到同省的记录。</dd>
+              <dt>谁能让它有</dt><dd><b>不需要管理员</b> —— 这是数据覆盖问题，不是权限问题。想立刻看到同类价格，可以看「相似案例」里「仅同品类」那几条。</dd>
             </dl>
-            <div class="acts"><button class="btn">放宽到广东省</button><button class="btn ghost">看平台入库说明</button></div>
+            <div class="acts"><button class="btn">放宽到「仅同品类」</button><button class="btn ghost">看平台入库说明</button></div>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-h">相似案例 <span class="count">0 条 · 已放宽到同省</span><span class="more">放宽条件</span></div>
+          <div class="card-h">相似案例 <span class="count">0 条 · 已放宽到「仅同品类」</span><span class="more">放宽条件</span></div>
           <div class="state" style="padding:18px">
             <span class="ico">例</span>
             <h3>没有可对齐的案例</h3>
-            <p>相似度 ≥ 60% 的案例为 0；把地区放宽到广东省、时间放宽到 24 个月后仍是 0。办公饮水在我们库里只有 3 条意向、没有历史结果。</p>
+            <p>按「同品类 · 同区域」找是 0；先放宽到「同品类 · 同区域 · 金额接近」、再放宽到「仅同品类」，时间放到 24 个月，仍然是 0。办公饮水在我们库里只有 3 条意向、没有历史结果。</p>
             <dl class="q">
               <dt>为什么没有</dt><dd>这个品类在我们的知识库里还没有成交样本；商用净水（医院 / 学校）有 6 条，但场景不同，引过来会误导报价。</dd>
               <dt>什么时候有</dt><dd>本条开标并入库结果后，它会成为第一条；也可以等下一批来源同步（每天 09:00 / 21:00）。</dd>
@@ -2274,8 +2287,8 @@ var SPEC_NOTES = {
   'timeline-open': ['', '有未读的公告更正时自动展开一次并标「未读」（打开后标已读），无变更则保持折叠。标签是语义化的：公告更正 / 团队动作 / 我的补充 / 公告发布。右侧多一张「这条时间线说明了什么」——时间线本身不是内容，推断才是。'],
   'original-doc': ['', '公告正文没有分页（实测 page 恒为 0），所以按段落读：段号做锚点、小节之间正常段距、不显示页码也不翻页。右列留给「从原文里读出来的三件事」；批注锚点就是段号。附件 PDF 才有页码，见画面 10。'],
   'material-missing': ['', '同一位置的「暂时没有 / 需要管理员开启」：原因、什么时候会有、谁能让它有、现在能做什么，四行写完；队列位次不承诺时间，也没有「催一下」这种假动作。管理员路径具体到「设置 → 招标雷达 → 附件」。右侧栏把三态规则画出来，提示实现者这不是一次性文案。'],
-  'peers-cases': ['', '中标同行给了整块宽度：表 + 区间条 + 一句「这条落在哪」，市场位置一眼能看懂；我方那行只加一个极轻的「我方」标记，不做团队维度汇总。下方是相似案例卡，两块的排序口径都写在卡片脚注里。'],
-  'peers-empty': ['', '空态区分「数据没有 / 能力没开 / 筛选太窄」三种原因，各自给不同动作：放宽到同省、跨品类参考、或什么都不用做（不是权限问题）。不放「暂无数据」，也不放示例行。'],
+  'peers-cases': ['', '中标同行给了整块宽度：表 + 区间条 + 一句「这条落在哪」，市场位置一眼能看懂；每行多一列<b>命中项</b>（同品类 · 同区域 / … · 金额接近 / 仅同品类），<b>不写相关度、不给百分比</b>——相似度只做排序键。我方那行只加一个极轻的「我方」标记，不做团队维度汇总。下方是相似案例卡，同样用命中项而不是百分比；依据行写「金额未纳入比较」，解释的是这一行为什么只列两项。'],
+  'peers-empty': ['', '空态区分「数据没有 / 能力没开 / 筛选太窄」三种原因，各自给不同动作：放宽到「仅同品类」、跨品类参考、或什么都不用做（不是权限问题）。空态里同样不出现「相关度 / 百分比 / 档位」，只说命中条件和放宽顺序。不放「暂无数据」，也不放示例行。'],
   'detail-excluded': ['', '第四种状态：excluded（硬性资格不满足）独立成红底「不适合投标」+ 一句排除原因，不压进「放弃」。分项分数只标「仅供参考、不参与排序」，也不给「加入跟进」这种默认动作；能做的只剩分包 / 转介绍 / 忽略三件。<b>注意</b>：这一态只吃 <code>score.blockers[]</code>，而该字段今天恒空（模型把硬性条款写进了 risks），所以画面是提示词修好后的目标形态；blockers 只是字符串、没有原文锚点，因此排除项不标段号、也不提供跳转。'],
   'attachments': ['', '附件命名：附件 N（M 页），平台能识别时再加 displayName（招标文件 / 评分办法）；没有名字就只给序号，不拿内容哈希当文件名。PDF 预览才有「附件 2 · 第 2 页 / 共 38 页」这种分页，公告正文永远按段落读。'],
   'chat-collapsed': ['', '收起态：对话入口只有<b>右下角一颗 48px 圆形浮动按钮</b>（气泡图标，距右 20 / 距底 20，有未读才在右上角加橙点），表头不再放「对话」。右栏 350px 保持常驻、正文宽度不受影响；列表页同一个位置、同一个组件，底部已经预留 padding-bottom:76px。'],
