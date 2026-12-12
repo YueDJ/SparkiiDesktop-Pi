@@ -364,3 +364,66 @@ describe('版本索引读取失败', () => {
     }
   });
 });
+
+/**
+ * 同族缺陷之二：`restore()` 在 `await onRestore()` 之后才 `setRestoring(false)`，且没有 catch。
+ * 拒绝时按钮永远停在「正在恢复…」，正文有没有被改用户也不知道。
+ */
+describe('恢复失败', () => {
+  it('按钮从「正在恢复…」恢复可用、错误可见、可直接重试', async () => {
+    const rejections = watchUnhandledRejections();
+    try {
+      makeStore(history());
+      vi.stubGlobal('confirm', vi.fn(() => true));
+      const onRestore = vi.fn(async () => { throw new Error('EBUSY: 目标文件被占用'); });
+      renderPanel(onRestore);
+
+      fireEvent.click(await screen.findByTestId('version-row-1'));
+      await screen.findByTestId('version-preview');
+      fireEvent.click(screen.getByTestId('version-restore'));
+
+      // 红：失败后按钮一直是 disabled 的「正在恢复…」。
+      await waitFor(() => expect(screen.getByTestId('version-restore').textContent).toContain('恢复这一版'));
+      expect(screen.getByTestId('version-restore').hasAttribute('disabled')).toBe(false);
+
+      const error = screen.getByTestId('version-panel-error');
+      expect(error.textContent).toContain('恢复该版本失败');
+      expect(error.textContent).toContain('当前章节内容未改动');
+      expect(error.textContent).toContain('EBUSY');
+
+      // 同一个按钮就是重试入口：下一次成功，错误必须消失。
+      onRestore.mockResolvedValueOnce(true);
+      fireEvent.click(screen.getByTestId('version-restore'));
+      await waitFor(() => expect(onRestore).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(screen.getByTestId('version-panel-error').getAttribute('data-empty')).toBe('true'));
+
+      await rejections.settle();
+      expect(rejections.seen.map(String)).toEqual([]);
+    } finally {
+      rejections.stop();
+    }
+  });
+
+  it('卸载之后才失败：不写状态、不漏 unhandled rejection', async () => {
+    const rejections = watchUnhandledRejections();
+    try {
+      makeStore(history());
+      vi.stubGlobal('confirm', vi.fn(() => true));
+      let fail!: (reason: unknown) => void;
+      const onRestore = vi.fn(() => new Promise<boolean>((_resolve, reject) => { fail = reject; }));
+      const { unmount } = render(
+        <VersionPanel sessionId="s1" chapters={CHAPTERS} currentVersion={2} onRestore={onRestore} onClose={vi.fn()} />,
+      );
+      fireEvent.click(await screen.findByTestId('version-row-1'));
+      await screen.findByTestId('version-preview');
+      fireEvent.click(screen.getByTestId('version-restore'));
+      await waitFor(() => expect(onRestore).toHaveBeenCalledTimes(1));
+      unmount();
+      fail(new Error('面板已关闭'));
+      await rejections.settle();
+      expect(rejections.seen.map(String)).toEqual([]);
+    } finally {
+      rejections.stop();
+    }
+  });
+});

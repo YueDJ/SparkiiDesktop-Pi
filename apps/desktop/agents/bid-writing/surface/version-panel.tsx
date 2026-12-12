@@ -8,13 +8,15 @@
  * 恢复一律走「先给当前稿留一条新版本 → 再写回目标版本 → 恢复后的状态再收一条
  * 新版本」，历史只增不改。确认框在组件内，避免误点一下就把正文换掉。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loadIndex, restoreFile, type VersionMeta } from './version-store.js';
 import { StatusSlot } from './feedback.js';
 import { runWithLoading, withDetail } from './run-with-loading.js';
 
 /** 索引读失败时的文案：说发生了什么 + 下一步做什么（`docs/design/evidence-rules.md`）。 */
 const INDEX_READ_FAILED = '版本列表读取失败，请重新打开这个项目；若持续失败，检查平台连接';
+/** 恢复失败：先安抚「正文没动」，再告诉他同一个按钮就是重试入口。 */
+const RESTORE_FAILED = '恢复该版本失败，当前章节内容未改动；可以再点一次「恢复这一版」重试';
 
 export interface VersionPanelChapter {
   id: string;
@@ -61,6 +63,12 @@ export default function VersionPanel({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [error, setError] = useState('');
+  // 面板是否还挂着：恢复走完前用户可能已经把它关了，那时一个状态都不许写。
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
 
   /**
    * 版本索引：失败时**必须**结束「正在读取版本…」，并且给一个真的会再读一遍的入口。
@@ -127,7 +135,7 @@ export default function VersionPanel({
     chapters.find((c) => c.file === file) ?? { id: file, title: file }
   ), [chapters]);
 
-  const restore = useCallback(async () => {
+  const restore = useCallback(() => {
     if (!current) return;
     // 确认放在守卫之外（恢复不是「发消息」，不该被「先确认项目信息」拦住），
     // 但绝不静默换稿：用户得先看到要回到哪一版。
@@ -137,9 +145,13 @@ export default function VersionPanel({
     if (!ok) return;
     setRestoring(true);
     setError('');
-    const done = await onRestore(current);
-    setRestoring(false);
-    if (!done) setError('恢复失败：没有写入权限、文件被占用或工作区不可用，请重试');
+    void runWithLoading(() => onRestore(current), {
+      isCancelled: () => !aliveRef.current,
+      // 回调返回 false 也是失败（写盘被拒），只不一定是异常。
+      onValue: (done) => { if (!done) setError(RESTORE_FAILED); },
+      onError: (detail) => setError(withDetail(RESTORE_FAILED, detail)),
+      onSettled: () => setRestoring(false),
+    });
   }, [current, onRestore]);
 
   return (
