@@ -3,7 +3,7 @@
 // "no plaintext credential" greps.
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { account, freshDataDir, launchApp, platformUrl, say, shot, status, waitStatus, brief, statOf, readJson } from './lib.mjs';
+import { account, freshDataDir, launchApp, openSettings, platformUrl, say, shot, status, waitStatus, brief, statOf, readJson } from './lib.mjs';
 
 const BASE = platformUrl;
 const { email: EMAIL, password: PASSWORD } = account('default');
@@ -72,13 +72,9 @@ await shot(page, '06-after-login');
 const full = await status(page);
 say('   full status:', JSON.stringify(full, null, 1));
 
-// Settings → 知识库 pane: platform datasets must render rows.
-await page.getByRole('button', { name: /设置/ }).first().click({ timeout: 15000 }).catch(async () => {
-  say('   settings button not found by name, trying keyboard');
-  await page.keyboard.press('Control+Comma');
-});
-await page.waitForTimeout(1200);
-await page.getByText('知识库', { exact: true }).first().click({ timeout: 15000 }).catch(() => say('   knowledge nav not found'));
+// Settings → 知识与数据 pane: platform datasets must render rows.
+await openSettings(page);
+await page.getByText('知识与数据', { exact: true }).first().click({ timeout: 15000 }).catch(() => say('   knowledge nav not found'));
 await page.waitForTimeout(1500);
 await shot(page, '07-settings-knowledge-pane');
 const paneText = await page.locator('[data-testid=platform-kb-section]').innerText().catch(() => '<no platform-kb-section>');

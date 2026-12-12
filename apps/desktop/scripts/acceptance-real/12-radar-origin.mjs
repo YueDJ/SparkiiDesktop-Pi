@@ -37,12 +37,16 @@ await shot(page, '12-radar-origin');
 
 const diagnostics = await page.evaluate(() => window.sparkii.diagnostics());
 const audit = String(diagnostics.audit || '');
-const requests = audit.split('\n').filter((line) => line.includes('connector.request') || line.includes('connector.request.completed'));
+const requests = audit.split('\n').filter((line) => line.includes('"action":"connector.request"'));
+const completed = audit.split('\n').filter((line) => line.includes('"action":"connector.request.completed"'));
 say('radar audit lines:', requests.slice(-6).join('\n'));
+say('radar completed lines:', completed.slice(-4).join('\n'));
 check('radar issued at least one request', requests.length > 0, String(requests.length));
 check('every audited radar request carries the platform origin',
   Boolean(platformOrigin) && requests.every((line) => line.includes(`origin=${platformOrigin}`)),
   platformOrigin);
+check('at least one radar request completed with 200 (real data, not just an attempt)',
+  completed.some((line) => /status=200/.test(line)), String(completed.length));
 check('stale local origin never appears in diagnostics', !JSON.stringify(diagnostics).includes('127.0.0.1:8000'));
 await app.close();
 reportChecks('12-radar-origin');

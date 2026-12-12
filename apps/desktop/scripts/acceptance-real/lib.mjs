@@ -211,7 +211,7 @@ export async function openSettings(page) {
 export async function openKnowledgePane(page) {
   const opened = await openSettings(page);
   if (!opened) return '<settings did not open>';
-  await page.getByText('知识库', { exact: true }).last().click({ timeout: 15000 }).catch(() => {});
+  await page.getByText('知识与数据', { exact: true }).last().click({ timeout: 15000 }).catch(() => {});
   await page.waitForTimeout(1200);
   return page.locator('[data-testid=platform-kb-section]').innerText().catch(() => '<no platform-kb-section>');
 }
@@ -295,7 +295,11 @@ export async function loginIfNeeded(page, opts = {}) {
   const password = opts.password || creds.password;
   const gate = await page.$('[data-testid=platform-gate]');
   if (!gate) return null;
-  await page.fill('input[name=platform-address]', base);
+  // 回访机器的地址是折叠的：此时没有 platform-address 输入框，不要硬填。
+  const address = page.locator('input[name=platform-address]');
+  if (await address.count() > 0 && await address.first().isVisible().catch(() => false)) {
+    await address.fill(base);
+  }
   await page.fill('input[name=username]', email);
   await page.fill('input[name=password]', password);
   await page.getByRole('button', { name: '登录', exact: true }).click();
@@ -312,8 +316,8 @@ export async function openAccountDrawer(page) {
 
 /** Open settings → knowledge pane (the renamed "知识与数据" in plan v8 step 7). */
 export async function openKnowledgeSettings(page) {
-  await page.keyboard.press('Control+Comma');
-  await page.waitForTimeout(1200);
-  await page.getByText('知识库', { exact: true }).first().click({ timeout: 15000 });
+  const opened = await openSettings(page);
+  if (!opened) throw new Error('settings did not open');
+  await page.getByText('知识与数据', { exact: true }).first().click({ timeout: 15000 });
   await page.waitForTimeout(1200);
 }

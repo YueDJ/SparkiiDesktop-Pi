@@ -37,6 +37,13 @@ say('status after restart:', JSON.stringify({ state: current.state, managed: cur
 check('state is not live', current.state !== 'live', current.state);
 check('managed marker survived', current.managed === true, String(current.managed));
 
+// 无票启动会出登录门（D9）。托管标记仍为真：点「先不登录」进入应用，
+// 设置页仍不得冒出旧地址/Key 输入框。
+const skip = page.getByRole('button', { name: '先不登录，只用本地 Agent' });
+if (await skip.isVisible().catch(() => false)) {
+  await skip.click();
+  await page.waitForTimeout(1200);
+}
 await openKnowledgeSettings(page);
 const counts = await page.evaluate(() => ({
   ragBase: document.querySelectorAll('[data-testid=rag-base-url-input]').length,

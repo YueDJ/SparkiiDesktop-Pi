@@ -46,6 +46,7 @@ const SCENARIOS = [
   { id: '11', file: '14-switch-account.mjs', title: 'account switch follows identity + datasets (needs PLATFORM_ACCOUNTS_FILE)', localOnly: false },
   { id: '12', file: '15-rollback-managed.mjs', title: 'lost ticket keeps managed state and the old key stays blocked' },
   { id: '13', file: '16-supersede.mjs', title: 'legacy supersede runs once, disables old files, stays idempotent' },
+  { id: '14', file: '17-permissions.mjs', title: 'two-account permission matrix: 403 FORBIDDEN / reads 200 / no role gate on writes' },
 ];
 
 function health(url) {
