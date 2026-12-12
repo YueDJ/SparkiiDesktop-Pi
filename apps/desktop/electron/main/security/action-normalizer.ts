@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { dirname, isAbsolute, resolve } from 'node:path';
 import {
+  dirnamePath,
+  isAbsolutePath,
+  pathKeyOf,
+  resolvePath,
   hashPayload,
   isTrustAnchorPath,
   type ActionApprovalClass,
@@ -212,10 +215,6 @@ export function externalToolDescriptors(
   });
 }
 
-function pathKey(value: string): string {
-  return value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-}
-
 function freezePayload(value: unknown): unknown {
   const clone = structuredClone(value);
   const deepFreeze = (entry: unknown): void => {
@@ -228,9 +227,9 @@ function freezePayload(value: unknown): unknown {
 }
 
 function isSameOrParent(left: string, right: string): boolean {
-  const a = pathKey(left);
-  const b = pathKey(right);
-  return a === b || a === pathKey(dirname(b));
+  const a = pathKeyOf(left);
+  const b = pathKeyOf(right);
+  return a === b || a === pathKeyOf(dirnamePath(b));
 }
 
 async function classifyPath(
@@ -238,9 +237,11 @@ async function classifyPath(
   grant: TaskGrant,
   options: ActionNormalizerOptions,
 ): Promise<ResourceRef> {
-  const absolute = isAbsolute(rawTarget)
+  // 路径形态可能跟宿主平台不一致（win32 工作区 + POSIX 上的单测/CI）；
+  // 用平台中立原语，不要直接用 `node:path` 的 isAbsolute/resolve。
+  const absolute = isAbsolutePath(rawTarget)
     ? rawTarget
-    : resolve(grant.workspaceRoot, rawTarget);
+    : resolvePath(grant.workspaceRoot, rawTarget);
   let inspected;
   try {
     inspected = await options.probe.inspect(absolute);
@@ -252,7 +253,7 @@ async function classifyPath(
   }
 
   const canonical = inspected.canonicalPath;
-  const parent = await options.probe.inspect(dirname(canonical));
+  const parent = await options.probe.inspect(dirnamePath(canonical));
   if (inspected.isReparsePoint || parent.isReparsePoint) {
     throw new ActionNormalizationError('INVALID_TARGET', 'reparse-point paths are not allowed');
   }

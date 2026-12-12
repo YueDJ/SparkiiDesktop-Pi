@@ -7,5 +7,6 @@ export * from './reviewer.js';
 export * from './task-grant-registry.js';
 export * from './trust-anchor.js';
 export * from './workspace-admission.js';
+export * from './platform-path.js';
 export * from './sandbox.js';
 export * from './capability-gateway.js';
