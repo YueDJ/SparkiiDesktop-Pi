@@ -66,7 +66,13 @@ export type ConnectorMode = 'mock' | 'live';
 export interface ConnectorPublicConfig {
   ok: true;
   configured: boolean;
-  mode: ConnectorMode;
+  mode: ConnectorMode | 'disabled';
+  /** 来源：平台托管时地址与凭据都来自平台会话，旧文件只供诊断（不再翻译成 mock）。 */
+  source: 'platform' | 'local';
+  /** 平台托管（含 expired/revoked 的无票态）。托管态永不渲染手填入口。 */
+  managed: boolean;
+  /** 旧连接已被 supersede：只保留存在性，不参与连接。 */
+  superseded?: boolean;
   baseUrl?: string;
   timeoutMs?: number;
 }

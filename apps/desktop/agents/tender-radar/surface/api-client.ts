@@ -10,7 +10,7 @@ import {
 } from '@sparkii/connectors/src/tender-radar/index.js';
 
 export const SERVICE = 'tender-radar';
-export type ConnectorConfig = { ok: true; configured: boolean; mode: 'mock' | 'live'; baseUrl?: string; timeoutMs?: number } | { ok: false; error: ConnectorError };
+export type ConnectorConfig = { ok: true; configured: boolean; mode: 'mock' | 'live' | 'disabled'; source?: 'platform' | 'local'; managed?: boolean; superseded?: boolean; baseUrl?: string; timeoutMs?: number } | { ok: false; error: ConnectorError };
 export type ConnectorSaveInput = { mode: 'mock' | 'live'; baseUrl?: string; timeoutMs?: number; token?: string };
 export type ConnectorError = string | { code: string; status?: number; message: string };
 export type ConnectorResponse<T = unknown> = { ok: true; status: number; headers: Record<string, string>; data: T; requestId?: string } | { ok: false; status?: number; error: ConnectorError };
@@ -173,8 +173,9 @@ export class RadarApi {
       this.mode = null; this.configured = false; this.config = config.ok ? config : null;
       throw new TenderRadarError('SERVICE_UNAVAILABLE', config.ok ? '招标雷达尚未配置' : typeof config.error === 'string' ? config.error : config.error.message);
     }
-    this.mode = config.mode; this.configured = true; this.config = config;
-    return config.mode;
+    this.mode = config.mode === 'mock' ? 'mock' : 'live'; this.configured = true; this.config = config;
+    // 平台托管的连接没有 mock/live 之分：界面只关心能不能取数据。
+    return this.mode;
   }
 }
 export function messageOf(error: unknown): string {

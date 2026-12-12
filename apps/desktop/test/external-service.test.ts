@@ -251,6 +251,10 @@ describe('platform ticket and verified roles (no 12h exchange)', () => {
     writeFileSync(join(dataDir, 'external-services', 'radar.json'), JSON.stringify({
       mode: 'disabled', baseUrl: 'https://old.example', superseded: true,
     }));
+    // 托管态：文件里的 disabled 是平台接管，界面要说「由平台提供」而不是「已停用」。
+    expect(hub.getConfig('radar')).toMatchObject({
+      configured: true, mode: 'disabled', superseded: true, source: 'platform', managed: true, baseUrl: 'https://platform.example',
+    });
     expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders' })).toMatchObject({ ok: true });
     const [, init] = vi.mocked(fetchImpl).mock.calls[0];
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer spk_platform');

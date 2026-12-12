@@ -36,6 +36,7 @@ export function SettingsExternalServicesPane({ api, onDirtyChange }: {
   const [form, setForm] = useState<ServiceForm>(DEFAULT_FORM);
   const [token, setToken] = useState('');
   const [configured, setConfigured] = useState<boolean | null>(null);
+  const [superseded, setSuperseded] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -53,7 +54,9 @@ export function SettingsExternalServicesPane({ api, onDirtyChange }: {
       const config = await api.connectorGetConfig(SERVICE);
       if (config.ok) {
         setConfigured(config.configured);
-        setForm({ mode: config.mode, baseUrl: config.baseUrl ?? '', timeoutMs: String(config.timeoutMs ?? 30000) });
+        // `disabled` 不再被翻译成 mock：照实展示为已停用，表单回到 live。
+        setSuperseded(config.mode === 'disabled' || config.superseded === true);
+        setForm({ mode: config.mode === 'mock' ? 'mock' : 'live', baseUrl: config.baseUrl ?? '', timeoutMs: String(config.timeoutMs ?? 30000) });
       } else {
         setConfigured(false);
         setError(config.error.message);
@@ -96,7 +99,8 @@ export function SettingsExternalServicesPane({ api, onDirtyChange }: {
         return;
       }
       setConfigured(result.configured);
-      setForm({ mode: result.mode, baseUrl: result.baseUrl ?? '', timeoutMs: String(result.timeoutMs ?? Number(form.timeoutMs)) });
+      setSuperseded(result.mode === 'disabled' || result.superseded === true);
+      setForm({ mode: result.mode === 'mock' ? 'mock' : 'live', baseUrl: result.baseUrl ?? '', timeoutMs: String(result.timeoutMs ?? Number(form.timeoutMs)) });
       setToken('');
       setDirty(false);
       setInfo('连接配置已保存');
@@ -133,6 +137,7 @@ export function SettingsExternalServicesPane({ api, onDirtyChange }: {
   const issue = timeoutIssue(form.timeoutMs);
   const status = !loaded ? '正在加载…'
     : configured === null ? '状态未知'
+    : superseded && !configured ? '旧连接已停用'
     : !configured ? '未配置'
     : form.mode === 'mock' ? 'Mock 模式（演示数据）' : 'Live 已配置';
 

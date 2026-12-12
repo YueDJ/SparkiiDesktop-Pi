@@ -414,11 +414,22 @@ export class ExternalServiceHub {
     const service = this.service(serviceId);
     const config = this.readConfig(service);
     const hasToken = Boolean(config.tokenEncrypted);
+    const managed = this.options.platformManaged?.() === true;
+    // B2：不再把 `disabled` 翻译成 `mock`——那个谎言让「旧连接已停用」在界面上
+    // 长得像「正在演示数据」。真相分两个字段说：mode 原样回带，managed/source 说明来源。
+    const configured = managed || (config.mode !== 'disabled'
+      && (config.mode === 'mock' || Boolean(config.baseUrl && (!service.credentialRequired || hasToken))));
+    const baseUrl = managed
+      ? this.options.platformBaseUrl?.() ?? config.baseUrl
+      : config.baseUrl;
     return {
-      ok: true, mode: config.mode === 'disabled' ? 'mock' : config.mode,
-      // superseded 的旧连接只作诊断，永远不算「已配置」。
-      configured: config.mode !== 'disabled' && (config.mode === 'mock' || Boolean(config.baseUrl && (!service.credentialRequired || hasToken))),
-      ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
+      ok: true,
+      configured,
+      mode: config.mode,
+      source: managed ? 'platform' : 'local',
+      managed,
+      ...(config.mode === 'disabled' ? { superseded: true } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
       ...(config.timeoutMs ? { timeoutMs: config.timeoutMs } : {}),
     };
   }
