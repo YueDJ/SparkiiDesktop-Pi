@@ -63,6 +63,53 @@ export type SortKey = 'recommended' | 'latest' | 'deadline' | 'score' | 'budget'
 export interface Filters { q: string; category: string; region: string; band: string; status: string; urgent: boolean; hasDetail: boolean; scope: Scope; sort: SortKey }
 export const DEFAULT_FILTERS: Filters = { q: '', category: 'all', region: 'all', band: 'all', status: 'all', urgent: false, hasDetail: false, scope: 'all', sort: 'recommended' };
 export const isPrivate = (item: Opportunity): item is PrivateOpportunity => item.kind === 'private';
+/**
+ * 「这一轮对话带什么上下文」是用户的显式选择，不再靠“有没有选中商机”推。
+ *
+ * `none` 是用户主动的“不给上下文”，和 `list`（给当前列表）是两件事：模型必须能分清
+ * “用户不想给”与“面板状态拿不到”（后者是快照过期/TTL）。
+ */
+export type ContextMode = 'tender' | 'list' | 'none';
+export const CONTEXT_MODES: readonly ContextMode[] = ['tender', 'list', 'none'];
+export function isContextMode(value: unknown): value is ContextMode {
+  return (CONTEXT_MODES as readonly unknown[]).includes(value);
+}
+/**
+ * 筛选摘要：上下文 chip 的「当前列表」项与下拉项共用一句话。
+ * 没有筛选时直说“未筛选”，不编造一个空字符串让界面出现「」这种空洞。
+ */
+export function summarizeFilters(filters: Filters): string {
+  const parts: string[] = [];
+  if (filters.scope === 'team') parts.push('团队');
+  else if (filters.scope === 'private') parts.push('我的');
+  if (filters.q.trim()) parts.push(`搜「${redactContactData(filters.q.trim())}」`);
+  if (filters.category !== 'all') parts.push(`品类 ${filters.category}`);
+  if (filters.region !== 'all') parts.push(`地区 ${filters.region}`);
+  if (filters.band !== 'all') parts.push(bandLabel(filters.band) ?? '匹配度');
+  if (filters.status !== 'all') parts.push(STATUS_FILTER_LABELS[filters.status as FilterStatus] ?? filters.status);
+  if (filters.urgent) parts.push('仅紧急');
+  if (filters.hasDetail) parts.push('已有详评');
+  return parts.length ? parts.join(' · ') : '未筛选';
+}
+export interface ContextOption { mode: ContextMode; label: string; disabled?: boolean }
+/**
+ * chip 下拉的三项。文案把「会送给模型的是什么」写进标签里，不靠颜色或图标暗示。
+ * 没有选中商机时「当前商机」不可选（宁缺一个禁用项，也不要选完什么都不会发生的空项）。
+ */
+export function contextOptions(args: { selectedTitle?: string | null; count: number; summary: string }): ContextOption[] {
+  const title = args.selectedTitle?.trim();
+  return [
+    title
+      ? { mode: 'tender', label: `当前商机：${title}` }
+      : { mode: 'tender', label: '当前商机：尚未打开商机', disabled: true },
+    { mode: 'list', label: `当前列表：${args.count} 条 · ${args.summary}` },
+    { mode: 'none', label: '不带上下文' },
+  ];
+}
+/** 消息流里的界面分隔行文案：说的是“从下一条起”，不是“已经改了历史”。 */
+export function contextSwitchNote(label: string): string {
+  return `${label} · 从下一条消息起生效`;
+}
 export function teamAttachments(item: Tender): TenderAttachment[] {
   return 'attachments' in item && Array.isArray(item.attachments) ? item.attachments : [];
 }
@@ -487,8 +534,22 @@ export function buildViewSnapshot(args: {
   filters: Filters; visible: Opportunity[]; selected: Opportunity | null; counts: ViewSnapshotCounts;
   privacy: PrivacyFlags; selectedDetail?: { analysisVersion?: number; analysisStatus?: string; attachments?: number; tab?: string } | null;
   ui: { view: 'list' | 'detail'; offline: boolean; mode: 'mock' | 'live' | null; detailError?: string | null; chatOpen: boolean };
+  contextMode?: ContextMode;
 }) {
   const allowPrivate = args.privacy.privateModelAllowed;
+  const contextMode: ContextMode = args.contextMode ?? 'list';
+  // 「不带上下文」= 推空内容而不是停推。停推会让 TTL（10 分钟）到期后 radar.view.get 变成
+  // “没有快照”，模型就分不清“用户不想给上下文”和“面板状态拿不到”。所以心跳照发，
+  // 只是 visible/selected 清空、筛选条件不带（那些是行内容的线索），计数照留。
+  const noContext = contextMode === 'none';
+  const shell = {
+    scope: args.filters.scope,
+    contextMode,
+    counts: args.counts,
+    ui: { ...args.ui, detailError: args.ui.detailError ? redactContactData(args.ui.detailError) : undefined },
+    privacy: { privateModelAllowed: allowPrivate, personalContextAllowed: args.privacy.personalContextAllowed },
+  };
+  if (noContext) return { ...shell, filters: {}, hiddenPrivateItems: 0, visible: [], selected: null };
   // Count what is withheld so the model knows the view is partial instead of assuming
   // "no private rows = nothing private on screen".
   const hiddenPrivateItems = allowPrivate ? 0 : args.visible.filter((item) => isPrivate(item)).length;
@@ -502,17 +563,14 @@ export function buildViewSnapshot(args: {
     ? { ...modelOpportunity(args.selected), ...(args.selectedDetail ?? {}) }
     : null;
   return {
-    scope: args.filters.scope,
+    ...shell,
     filters: {
       q: redactContactData(args.filters.q), category: args.filters.category, region: args.filters.region, band: args.filters.band,
       status: args.filters.status, urgent: args.filters.urgent, hasDetail: args.filters.hasDetail, sort: args.filters.sort,
     },
-    counts: args.counts,
     hiddenPrivateItems,
     visible,
     selected,
-    ui: { ...args.ui, detailError: args.ui.detailError ? redactContactData(args.ui.detailError) : undefined },
-    privacy: { privateModelAllowed: allowPrivate, personalContextAllowed: args.privacy.personalContextAllowed },
   };
 }
 /** Strip path separators and reserved characters so a Windows/macOS save dialog cannot fail silently. */

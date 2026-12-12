@@ -510,7 +510,9 @@ input[type=checkbox] { accent-color:var(--accent); }
    消息高度这些依赖真实尺寸）。 */
 .chat-panel {
   position:absolute; right:16px; top:16px; bottom:16px; margin-top:auto;
-  width:420px; max-width:96%; max-height:76vh; z-index:22;
+  /* 宽度规则（产品定的）：容器 ≥900 时卡片固定 420；<900 时是容器的 96%，不再受 420 上限。
+     两条规则都写在 @container 里（见文件末尾），此处给的是窄侧栏的底数。 */
+  width:96%; max-height:76vh; z-index:22;
   display:flex; flex-direction:column; min-height:0;
   background:var(--surface); border:1px solid var(--border); border-radius:var(--r-overlay);
   box-shadow:var(--shadow-md);
@@ -521,19 +523,78 @@ input[type=checkbox] { accent-color:var(--accent); }
 }
 .chat-panel.chat-open { visibility:visible; opacity:1; transform:none; pointer-events:auto; }
 @media (prefers-reduced-motion: reduce) { .chat-panel { transition:none; } }
+/* 头部两种布局都由 index.tsx 按卡片实测宽度决定（data-layout），这里只管画：
+   一行 —— 对话 · 上下文 chip · 三态锁 · ⋯ · ×；
+   两行 —— 第一行同上但去锁与 ⋯，第二行是详情级别 + 两个隐私开关。
+   为什么断点看卡片不看窗口：卡片宽度本身随窗口变（≥900 固定 420、<900 是 96%），
+   而头部要在“卡片里放得下几个控件”上断；按窗口断会出现 520 宽的卡片里挤两行控件。 */
 .chat-panel-head {
-  display:flex; align-items:center; gap:9px; padding:11px 13px; flex:none;
-  border-bottom:1px solid var(--border); min-width:0;
+  display:flex; flex-direction:column; gap:6px; padding:11px 13px; flex:none;
+  border-bottom:1px solid var(--border); min-width:0; position:relative;
 }
-.chat-panel-head b { font-size:var(--fs-md); font-weight:650; flex:none; }
+.chat-head-row { display:flex; align-items:center; gap:8px; min-width:0; }
+.chat-head-main > b { font-size:var(--fs-md); font-weight:650; flex:none; }
+.chat-head-actions { display:flex; align-items:center; gap:2px; margin-left:auto; flex:none; }
+.chat-head-settings { gap:10px; flex-wrap:nowrap; }
+.chat-head-section { display:flex; align-items:center; gap:6px; min-width:0; }
+.chat-head-section.chat-head-privacy { flex:1; min-width:0; }
+.chat-head-label { font-size:var(--fs-2xs); color:var(--text-3); flex:none; }
+.chat-head-note {
+  flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  font-size:var(--fs-2xs); color:var(--text-3); margin:0;
+}
+.chat-head-menu .chat-head-section { flex-wrap:wrap; row-gap:6px; }
+.chat-head-menu .chat-head-note { white-space:normal; overflow:visible; flex:1 1 100%; }
+.chat-head-menu .chat-privacy-switches { flex-wrap:wrap; }
+.chat-head-menu {
+  position:absolute; top:calc(100% - 2px); right:10px; z-index:30; width:min(320px, calc(100% - 20px));
+  display:flex; flex-direction:column; gap:10px; padding:12px;
+  background:var(--surface); border:1px solid var(--border-strong); border-radius:var(--r-overlay);
+  box-shadow:var(--shadow-md);
+}
+.chat-head-menu:focus { outline:none; }
+.chat-head-more { font-size:var(--fs-md); line-height:1; width:26px; height:26px; }
+.privacy-lock { display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px; }
+/* 三态锁的形状差异在 SVG 里（闭合 / 带缺口 / 锁梁抬起）；颜色只做辅助，不作为唯一区分。 */
+.privacy-lock[data-shape="half"] svg { color:var(--amber); }
+.privacy-lock[data-shape="open"] svg { color:var(--primary-ink); }
 .chat-panel-body { flex:1; min-height:0; display:flex; flex-direction:column; }
 .chat-panel-body .chat-surface { flex:1; min-height:0; }
 .chat-panel-actions { display:flex; align-items:center; gap:4px; margin-left:auto; flex:none; }
 .chat-head-side { display:flex; align-items:center; gap:6px; margin-left:auto; min-width:0; }
+/* 上下文 chip 占满头部剩下的横宽：长商机标题靠 ellipsis 收尾，全名在 title 里。 */
+.context-chip-wrap { position:relative; flex:1; min-width:0; }
 .context-chip {
-  display:block; max-width:200px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
-  font-size:var(--fs-2xs); color:var(--text-3);
+  display:flex; align-items:center; gap:4px; width:100%; max-width:100%; height:26px;
+  padding:0 8px; border:1px solid var(--border); border-radius:var(--r-ctl);
+  background:var(--surface-2); color:var(--text-2); font-size:var(--fs-2xs); text-align:left;
 }
+.context-chip:hover { border-color:var(--border-strong); }
+.context-chip[data-mode="none"] { color:var(--text-3); border-style:dashed; }
+.context-chip-text { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.context-chip-caret { flex:none; color:var(--text-3); }
+.context-chip-menu {
+  position:absolute; top:calc(100% + 4px); left:0; z-index:30; width:max(220px, 100%); max-width:min(360px, 78vw);
+  display:flex; flex-direction:column; padding:4px;
+  background:var(--surface); border:1px solid var(--border-strong); border-radius:var(--r-overlay);
+  box-shadow:var(--shadow-md);
+}
+.context-chip-item {
+  display:flex; align-items:center; gap:8px; padding:7px 9px; text-align:left;
+  border:0; border-radius:var(--r-ctl); background:none; color:var(--text); font-size:var(--fs-2xs);
+}
+.context-chip-item:hover:not(:disabled) { background:var(--surface-2); }
+.context-chip-item:disabled { color:var(--text-3); cursor:not-allowed; }
+.context-chip-item[aria-checked="true"] { font-weight:650; }
+.context-chip-item-text { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.context-chip-check { flex:none; color:var(--primary-ink); }
+/* 消息流里的上下文切换分隔行：视觉在消息流里，数据不在会话记录里（不是 SessionEntry）。 */
+.chat-context-divider {
+  display:flex; align-items:center; gap:8px; margin:10px 0; color:var(--text-3);
+  font-size:var(--fs-2xs);
+}
+.chat-context-divider:before, .chat-context-divider:after { content:""; flex:1; height:1px; background:var(--border); }
+.chat-context-divider > span { flex:0 1 auto; max-width:70%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .chat-collapse { display:inline-flex; }
 .chat-privacy-switches { display:flex; gap:2px; }
 /* Icon-only toggles hid the concept and the state: keep a short visible label and spell the state out. */
@@ -543,7 +604,7 @@ input[type=checkbox] { accent-color:var(--accent); }
   background:var(--surface); color:var(--text-2); font-size:var(--fs-2xs);
 }
 .privacy-toggle:hover:not(:disabled) { border-color:var(--accent); }
-.privacy-toggle .privacy-label { font-weight:600; }
+.privacy-toggle .privacy-label { font-weight:600; white-space:nowrap; }
 .privacy-toggle .privacy-state { color:var(--text-3); font-variant-numeric:tabular-nums; }
 .privacy-toggle.on { border-color:var(--accent); background:var(--primary-soft); color:var(--primary-ink); }
 .privacy-toggle.on .privacy-state { color:var(--primary-ink); }
@@ -616,6 +677,13 @@ input[type=checkbox] { accent-color:var(--accent); }
 @container (max-width:1439px) {
   /* 面板与 FAB 的规则已经不在容器查询里了：任何宽度都是「收起不占位 + 展开浮动卡片」。
      这条断点给窄侧栏留下的是别的收缩规则，见下面 1360/1180/900 三档。 */
+}
+/* 卡片宽度规则（产品已定）：容器 ≥900 → 固定 420；<900 → 96%，不再受 420 上限。
+   基础规则里的 width:96% 就是窄档，这里只补宽档；两档不互相叠加（min-width 与基础值）
+   才不会有“到底哪个生效”的第二种解释。头部两行断点不在这里：它看卡片实际宽度（≥520），
+   由 index.tsx 的 ResizeObserver 决定，因为 96% 的卡片可以比 420 更宽，也可能更窄。 */
+@container (min-width:900px) {
+  .chat-panel { width:420px; }
 }
 @container (max-width:1360px) {
   .tender-radar .scope-hint { display:none; }

@@ -86,6 +86,8 @@ export type StandardChatProps = AgentSurfaceProps & {
   sanitizeOutgoing?(text: string): string;
   /** 快捷建议：纯文本，或与技能绑定的 { label, prompt, skill } —— prompt 带 `/skill` 前缀以便时间线显示技能 chip。 */
   suggestions?: ChatSuggestion[];
+  /** 界面分隔行（上下文切换）：afterEntryId 之后插一行，只活在渲染树里。 */
+  contextMarkers?: Array<{ id: string; afterEntryId: string | null; label: string }>;
   /** Hide the built-in title header when the host renders its own. */
   hideSessionHeader?: boolean;
   /** 新建会话时随首个 prompt 传下去的审批方式（未传则不携带，交给内核默认）。 */
@@ -272,7 +274,7 @@ function modelIdOf(value: string | null | undefined): string {
 }
 
 export function StandardChatSurface(props: StandardChatProps) {
-  const { agent, sessionId, session, actions, title, api: apiOverride, active = true, draft, onSessionCreated, renderApprovalCard, toolbarExtra, hideWorkspace, onBeforeSend, emptyCopy, hideToolNames, composerSkills, promptOptions, renderAssistantMessage, renderCustomEntry, headerExtra, hideAttachments, disableSendReason, sanitizeOutgoing, suggestions, hideSessionHeader, emptySessionView = 'composer' } = props;
+  const { agent, sessionId, session, actions, title, api: apiOverride, active = true, draft, onSessionCreated, renderApprovalCard, toolbarExtra, hideWorkspace, onBeforeSend, emptyCopy, hideToolNames, composerSkills, promptOptions, renderAssistantMessage, renderCustomEntry, headerExtra, hideAttachments, disableSendReason, sanitizeOutgoing, suggestions, hideSessionHeader, emptySessionView = 'composer', contextMarkers } = props;
   const api = apiOverride ?? (window.sparkii as SparkiiApi);
   const { reportError } = useErrors();
   const [busy, setBusy] = useState(false);
@@ -818,6 +820,29 @@ export function StandardChatSurface(props: StandardChatProps) {
   }
 
   const timeline: ReactNode[] = [];
+  // 界面分隔行（上下文切换）：只活在消息流里，不是 SessionEntry —— 不落库、不进模型上下文。
+  // 按 afterEntryId 挂在“切换那一刻的最后一条”后面；会话变了（条目对不上）就挂到末尾，
+  // 宁可位置差一行，也不要把它插到别人会话的中间。
+  const markersByEntry = new Map<string, Array<{ id: string; label: string }>>();
+  const danglingMarkers: Array<{ id: string; label: string }> = [];
+  const entryIds = new Set(entries.map((entry) => entry.id));
+  for (const marker of contextMarkers ?? []) {
+    if (!marker.afterEntryId) { danglingMarkers.push({ id: marker.id, label: marker.label }); continue; }
+    if (!entryIds.has(marker.afterEntryId)) { danglingMarkers.push({ id: marker.id, label: marker.label }); continue; }
+    const list = markersByEntry.get(marker.afterEntryId) ?? [];
+    list.push({ id: marker.id, label: marker.label });
+    markersByEntry.set(marker.afterEntryId, list);
+  }
+  const pushMarkers = (list: Array<{ id: string; label: string }> | undefined) => {
+    for (const marker of list ?? []) {
+      timeline.push(
+        <div key={marker.id} className="chat-context-divider" role="separator" aria-label={marker.label} data-testid="chat-context-divider">
+          <span>{marker.label}</span>
+        </div>,
+      );
+    }
+  };
+  pushMarkers(danglingMarkers);
   let visibleCount = 0;
   const foldedCustomIds = new Set<string>();
   // 极简档不画已完成的工具卡，但用户仍要能自查：把一次答复里被折叠的工具调用收起来，
@@ -837,6 +862,8 @@ export function StandardChatSurface(props: StandardChatProps) {
     visibleCount += 1;
   };
   for (let i = 0; i < entries.length; i++) {
+    // 分隔行插在「切换时最后一条」之后：循环里到处是 continue，所以在这里补上一条的尾巴。
+    if (i > 0) pushMarkers(markersByEntry.get(entries[i - 1]!.id));
     const entry = entries[i];
     if (entry.kind === 'message' && entry.role === 'assistant') {
       const following = followingCustoms.get(entry.id);
@@ -896,6 +923,7 @@ export function StandardChatSurface(props: StandardChatProps) {
     visibleCount += 1;
   }
   flushFoldedTools();
+  if (entries.length > 0) pushMarkers(markersByEntry.get(entries[entries.length - 1]!.id));
 
   return (
     <div className="chat-surface">

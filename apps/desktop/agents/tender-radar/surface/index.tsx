@@ -14,12 +14,15 @@ import { RadarChatSurface } from './components/radar-chat-surface.js';
 import { RadarToast } from './components/radar-toast.js';
 import { ConfirmModal, ManualDrawer, type ManualInput } from './components/radar-forms.js';
 import { Ticker } from './components/radar-ticker.js';
+import { ContextChip } from './components/context-chip.js';
+import { ChatHeadMenu } from './components/chat-head-menu.js';
+import { PrivacyLock, privacyAnnouncement } from './components/privacy-lock.js';
 import { SERVICE, describeError, platformApi, RadarApi } from './api-client.js';
 import { PersonalStore } from './personal-store.js';
 import {
-  DEFAULT_FILTERS, LOCAL_STATUS_NAMES, buildViewSnapshot, containsContactData, daysLeft, filterOpportunities, formatWhen,
-  isPrivate, localExport, parseAnnouncementLocally, redactContactData, safeFilename, scoreLocally, teamAttachments,
-  type Filters, type LocalAttachment, type LocalFollowUpStatus, type Opportunity, type PersonalNote, type PrivacyFlags,
+  DEFAULT_FILTERS, LOCAL_STATUS_NAMES, buildViewSnapshot, containsContactData, contextOptions, contextSwitchNote, daysLeft, filterOpportunities, formatWhen,
+  isPrivate, localExport, parseAnnouncementLocally, redactContactData, safeFilename, scoreLocally, summarizeFilters, teamAttachments,
+  type ContextMode, type Filters, type LocalAttachment, type LocalFollowUpStatus, type Opportunity, type PersonalNote, type PrivacyFlags,
   type PrivateOpportunity,
 } from './model.js';
 import { privacyTransition } from './privacy-session.js';
@@ -40,6 +43,8 @@ const CHAT_OPEN_KEY = 'radar:chatOpen';
 function readChatOpen(): boolean {
   try { return localStorage.getItem(CHAT_OPEN_KEY) === 'open'; } catch { return false; }
 }
+/** 卡片两行头部的断点：按卡片自己的宽度算，不按窗口（见 radar.css 顶部注释）。 */
+const CHAT_TWO_ROW_MIN_WIDTH = 520;
 export interface TenderRadarSurfaceProps extends AgentSurfaceProps { radarApi?: RadarApi; personalStore?: PersonalStore }
 interface OpenAgentApi { openAgentWithContext?(agentId: string, context: Record<string, unknown>, files?: unknown[]): Promise<{ ok: boolean; error?: string }> }
 type ModalState = { kind: 'generate'; item: Tender; cost?: number; quota?: boolean } | { kind: 'share'; item: PrivateOpportunity } | { kind: 'export'; item: Opportunity; url?: string } | null;
@@ -147,6 +152,28 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   // 只有「真打开过」之后的关闭才把焦点送回按钮：裸 effect 会在首屏挂载时把焦点抢到 FAB。
   const chatWasOpenRef = useRef(false);
   const chatSeenRef = useRef<string | null>(null);
+  /**
+   * 卡片实际宽度：两行头部的断点按它算（≥520 两行）。
+   *
+   * 为什么不交给 CSS 容器查询：断点要看的是「卡片有多宽」，不是窗口；而卡片宽度又取决于
+   * 窗口（≥900 固定 420，<900 是 96%）。断在 React 里，隐私开关才能真的只渲染一份：
+   * 窄卡片时它们在浮层里，宽卡片时它们就在第二行（CSS 藏起来的一份仍然会被读到）。
+   * 量不到宽度（jsdom / 无 ResizeObserver）时按两行画：宁可多一行，也不要把两个隐私开关
+   * 藏进一个没人打开过的浮层。
+   */
+  const [cardWidth, setCardWidth] = useState<number | null>(null);
+  const twoRow = cardWidth === null || cardWidth >= CHAT_TWO_ROW_MIN_WIDTH;
+  useEffect(() => {
+    const node = chatPanelRef.current;
+    if (!node || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width;
+      if (typeof width !== 'number') return;
+      setCardWidth((current) => current !== null && Math.abs(current - width) < 0.5 ? current : width);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
   const chatSignature = useMemo(() => {
     const entries = session.entries ?? [];
     return `${entries.length}:${(entries[entries.length - 1] as { id?: string } | undefined)?.id ?? ''}`;
@@ -202,6 +229,17 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     };
   }, [chatOpen]);
   const [privacy, setPrivacy] = useState<PrivacyFlags>({ privateModelAllowed: false, personalContextAllowed: false });
+  // 上下文模式：用户从 chip 里显式选。'none' 表示“不想给上下文”，与“面板状态拿不到”是两件事。
+  const [contextMode, setContextMode] = useState<ContextMode>('list');
+  /** 消息流里的界面分隔行：只活在渲染树里，不落库、不进模型上下文。 */
+  const [contextMarkers, setContextMarkers] = useState<Array<{ id: string; sessionId: string; afterEntryId: string | null; label: string }>>([]);
+  // 头部的两个浮层入口（锁 / ⋯）与屏幕阅读器播报：锁在两行布局里不渲染，开关就在第二行。
+  const headLockRef = useRef<HTMLButtonElement | null>(null);
+  const headMenuRef = useRef<HTMLButtonElement | null>(null);
+  const privacyRowRef = useRef<HTMLDivElement | null>(null);
+  // 'settings' 是 ⋯（详情级别 + 隐私明细），'privacy' 是锁（只有两个开关 + 说明）。
+  const [headMenu, setHeadMenu] = useState<'settings' | 'privacy' | null>(null);
+  const [privacyAnnounce, setPrivacyAnnounce] = useState('');
   const privacyRef = useRef(privacy);
   const privacyChangingRef = useRef(false);
   const privacyRevisionRef = useRef(0);
@@ -500,11 +538,48 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     dueWithin7d: modelAllowedBase.filter((item) => { const left = daysLeft(item.deadline); return left !== null && left >= 0 && left <= 7; }).length,
     following: modelAllowedBase.filter((item) => isPrivate(item) ? item.status === 'following' : item.followUp?.status === 'following').length,
   }), [modelAllowedBase, visibleItems, privacy.privateModelAllowed]);
+  const contextChipOptions = useMemo(
+    () => contextOptions({ selectedTitle: selected?.title ?? null, count: visibleItems.length, summary: summarizeFilters(filters) }),
+    [selected?.title, visibleItems.length, filters],
+  );
+  const contextChipLabel = contextChipOptions.find((option) => option.mode === contextMode)?.label ?? '当前列表';
+  /**
+   * 切换上下文：对话不清空、已发生的对话不改写，只在消息流里插一行界面分隔，
+   * 从下一条消息起生效。分隔行不是 SessionEntry（不落库），也不进 prompt。
+   */
+  const changeContextMode = (next: ContextMode) => {
+    if (next === contextMode) return;
+    const option = contextChipOptions.find((entry) => entry.mode === next);
+    if (!option || option.disabled) return;
+    const entries = session.entries ?? [];
+    const lastEntryId = (entries[entries.length - 1] as { id?: string } | undefined)?.id ?? null;
+    const sessionId = effectiveSessionId ?? '';
+    setContextMode(next);
+    setContextMarkers((current) => [
+      ...current.filter((marker) => marker.sessionId === sessionId).slice(-19),
+      { id: id('ctx'), sessionId, afterEntryId: lastEntryId, label: contextSwitchNote(option.label) },
+    ]);
+  };
+  // 只展示当前会话的分隔行：换一条会话，上一条的分隔行不该跟着走。
+  const visibleContextMarkers = useMemo(
+    () => contextMarkers.filter((marker) => marker.sessionId === (effectiveSessionId ?? '')),
+    [contextMarkers, effectiveSessionId],
+  );
+  /** 锁：窄卡片里它是两个开关的入口；两行布局里开关就在第二行，锁只送焦点。 */
+  const openPrivacyDetail = () => {
+    if (twoRow) {
+      privacyRowRef.current?.querySelector<HTMLElement>('[data-privacy-switch]')?.focus();
+      return;
+    }
+    setHeadMenu((current) => (current === 'privacy' ? null : 'privacy'));
+  };
   const openItem = (item: Opportunity) => {
     // Survives 返回列表 (which clears `selected`) so the list can show where you were.
     setLastViewedId(item.id);
     selectionEpochRef.current += 1;
     replaceSelected(item); setView('detail'); setDetailError(null);
+    // 打开商机 = 上下文从「当前列表」换成「当前商机」。用户显式选的「不带上下文」不动。
+    setContextMode((current) => current === 'none' ? current : 'tender');
     if (isPrivate(item)) { setAnalysis(null); setProgress(null); }
   };
   const selectedNotes = selected ? notes[selected.id] ?? [] : [];
@@ -524,6 +599,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     const push = () => {
       const payload = buildViewSnapshot({
         filters, visible: visibleItems, selected, counts: snapshotCounts, privacy: privacyRef.current,
+        // 切换上下文立即重推一次（它在这句 effect 的依赖里），不等下一个心跳节拍。
+        contextMode,
         selectedDetail: selected && !isPrivate(selected) ? {
           analysisVersion: selected.analysisSummary?.version,
           analysisStatus: selected.analysisSummary?.status,
@@ -536,9 +613,10 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     const timer = setTimeout(push, 200);
     // Heartbeat: the snapshot TTL is 10 minutes, so an idle panel must refresh itself or
     // the model would be told the screen is gone while it is still on screen.
+    // contextMode 在依赖里：用户切换上下文时立即重推（including 'none'，它不清空 counts、不停心跳）。
     const heartbeat = setInterval(push, 60_000);
     return () => { clearTimeout(timer); clearInterval(heartbeat); };
-  }, [effectiveSessionId, filters, visibleItems, selected, snapshotCounts, privacy, view, offline, modeLabel, detailError, chatOpen]);
+  }, [effectiveSessionId, filters, visibleItems, selected, snapshotCounts, privacy, view, offline, modeLabel, detailError, chatOpen, contextMode]);
   useEffect(() => () => {
     const api = platformApi();
     const sessionId = sessionRef.current;
@@ -825,6 +903,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     if (privacyChangingRef.current || (privacyBlockedRef.current && value)) return;
     void (async () => {
       if (!await applyPrivacyFlags({ ...privacyRef.current, [key]: value })) return;
+      // 开关上的「开/关」小字对读屏用户不可见：状态变了播报一次。
+      setPrivacyAnnounce(privacyAnnouncement(key, value));
       if (value && !privacyHintShownRef.current) {
         privacyHintShownRef.current = true;
         setPrivacyHint(key === 'privateModelAllowed' ? '开启后模型可读到我的商机' : '开启后模型可读到我的补充');
@@ -952,7 +1032,20 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     ? '招标雷达尚未配置，暂不能对话。请先在 设置 → 知识与数据 登录平台。'
     : (!effectiveSessionId ? (privacyBlocked ? '隐私设置未完成，对话已暂停；请重试后再发送。' : '正在准备对话…') : undefined);
   const privacySwitches = <div className="chat-privacy-switches" aria-label="对话数据开关">
-    {([['privateModelAllowed', 'user', '商机'], ['personalContextAllowed', 'lock', '补充']] as const).map(([key, icon, label]) => <button key={key} className={`privacy-toggle ${privacy[key] ? 'on' : ''}`} title={`允许我的${label}进入对话`} aria-label={`我的${label}`} aria-pressed={privacy[key]} disabled={busy} onClick={() => void changePrivacy(key, !privacy[key])}><Icon name={icon} size={12} /><span className="privacy-label">{label}</span><span className="privacy-state" aria-hidden="true">{privacy[key] ? '开' : '关'}</span></button>)}
+    {([['privateModelAllowed', 'user', '商机'], ['personalContextAllowed', 'lock', '补充']] as const).map(([key, icon, label]) => <button key={key} data-privacy-switch={key} className={`privacy-toggle ${privacy[key] ? 'on' : ''}`} title={`允许我的${label}进入对话`} aria-label={`我的${label}`} aria-pressed={privacy[key]} disabled={busy} onClick={() => void changePrivacy(key, !privacy[key])}><Icon name={icon} size={12} /><span className="privacy-label">{label}</span><span className="privacy-state" aria-hidden="true">{privacy[key] ? '开' : '关'}</span></button>)}
+  </div>;
+  // 设置区只渲染一份：两行布局放第二行，一行布局放进锁/⋯的浮层——不做“CSS 藏起来的一份”，
+  // 那样读屏和 Tab 序里会出现两个同名开关。
+  const detailSection = <div className="chat-head-section" data-testid="chat-head-detail">
+    <span className="chat-head-label">详情级别</span>
+    <ChatDetailLevelMenu compact value={detailLevel} onChange={changeDetailLevel} />
+  </div>;
+  const privacySection = <div className="chat-head-section chat-head-privacy" data-testid="privacy-detail">
+    <span className="chat-head-label">隐私明细</span>
+    {privacySwitches}
+    <p className="chat-head-note" title="「商机」让模型读到我的私有商机；「补充」让本地批注与联系线索作为上下文。两个都关时模型只读团队数据，且不会把任何私有内容写进快照。">
+      「商机」让模型读到我的私有商机；「补充」让本地批注与联系线索作为上下文。两个都关时模型只读团队数据。
+    </p>
   </div>;
   return <main className="tender-radar" data-testid="tender-radar" data-mode={modeLabel ?? 'unconfigured'}>
     <Ticker
@@ -964,7 +1057,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     />
     {settingsError ? <div className="state-banner error settings-banner" role="alert">{settingsError}</div> : null}
     <div className="radar-workspace"><div className="radar-content">
-      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} /></>}
+      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); setContextMode((current) => (current === 'tender' ? 'list' : current)); }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} /></>}
     </div>
     {/* 收起态不用 display:none：面板继续参与布局，聊天里的滚动/测量（自动贴底、消息高度）
         才不会因为开关而失真。可见性交给 CSS 的 visibility + 位移，交互交给 inert。 */}
@@ -978,15 +1071,33 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       inert={!chatOpen}
       tabIndex={-1}
     >
-      <header className="chat-panel-head">
-        <b>对话</b>
-        {modeLabel === 'mock' ? <span className="badge purple" title="演示数据，回答不代表真实商机">演示</span> : null}
-        <span className="context-chip" title={selected ? selected.title : '当前列表'}>{selected ? selected.title : '当前列表'}</span>
-        <div className="chat-panel-actions">
-          {privacySwitches}
-          <ChatDetailLevelMenu compact value={detailLevel} onChange={changeDetailLevel} />
-          <button className="icon-btn chat-collapse" aria-label="收起聊天" onClick={() => setChatOpen(false)}><Icon name="close" /></button>
+      <header className="chat-panel-head" data-testid="chat-panel-head" data-layout={twoRow ? 'two-row' : 'one-row'}>
+        <div className="chat-head-row chat-head-main">
+          <b>对话</b>
+          {modeLabel === 'mock' ? <span className="badge purple" title="演示数据，回答不代表真实商机">演示</span> : null}
+          <ContextChip value={contextMode} label={contextChipLabel} options={contextChipOptions} onSelect={changeContextMode} />
+          <div className="chat-head-actions">
+            {/* 两行布局里两个开关就在第二行，锁要说的那句话已经由它们说了，不再重复一颗锁。 */}
+            {twoRow ? null : <PrivacyLock flags={privacy} expanded={headMenu === 'privacy'} onOpen={openPrivacyDetail} buttonRef={headLockRef} />}
+            {/* ⋯ 只在窄卡片里存在：宽卡片的东西都在第二行，菜单只会把同一组控件再复制一份。 */}
+            {twoRow ? null : <button ref={headMenuRef} type="button" className="icon-btn chat-head-more" data-testid="chat-head-more" aria-label="对话设置" aria-haspopup="dialog" aria-expanded={headMenu === 'settings'} onClick={() => setHeadMenu((current) => (current === 'settings' ? null : 'settings'))}>⋯</button>}
+            <button className="icon-btn chat-collapse" aria-label="收起聊天" onClick={() => setChatOpen(false)}><Icon name="close" /></button>
+          </div>
         </div>
+        {twoRow ? <div className="chat-head-row chat-head-settings" data-testid="chat-head-settings" ref={privacyRowRef}>{detailSection}{privacySection}</div> : null}
+        {twoRow ? null : (
+          <ChatHeadMenu
+            open={headMenu !== null}
+            section={headMenu === 'privacy' ? 'privacy' : 'all'}
+            label={headMenu === 'privacy' ? '隐私明细' : '对话设置'}
+            onClose={() => setHeadMenu(null)}
+            returnFocusRef={headMenu === 'privacy' ? headLockRef : headMenuRef}
+          >
+            {headMenu === 'privacy' ? privacySection : <>{detailSection}{privacySection}</>}
+          </ChatHeadMenu>
+        )}
+        {/* 开关状态变化播报一次；空着时不出声。 */}
+        <div className="ui-sr-only" role="status" aria-live="polite" data-testid="privacy-announcement">{privacyAnnounce}</div>
       </header>
       {privacyHint ? <div className="chat-privacy-hint" data-testid="privacy-hint" role="status"><Icon name="lock" size={11} /><span>{privacyHint}</span><button className="icon-btn" aria-label="关闭说明" onClick={() => setPrivacyHint(null)}><Icon name="close" size={11} /></button></div> : null}
       <div className="chat-panel-body">
@@ -1001,6 +1112,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
           hideWorkspace
           hideAttachments
           hideSessionHeader
+          contextMarkers={visibleContextMarkers}
           detailLevel={detailLevel}
           onDetailLevelChange={changeDetailLevel}
           promptOptions={{ allowDegradedKnowledge: true }}

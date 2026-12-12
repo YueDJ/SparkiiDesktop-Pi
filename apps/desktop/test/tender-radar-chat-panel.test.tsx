@@ -266,11 +266,12 @@ describe('聊天面板 · 未读圆点', () => {
 describe('聊天面板 · 样式契约', () => {
   const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', 'agents/tender-radar/surface/radar.css'), 'utf8');
 
-  it('任何宽度都是浮动卡片：不占位、不超过 96%、高不超过 76vh、圆角与阴影', () => {
+  it('宽度规则：容器 ≥900 固定 420，<900 是 96% 且不再受 420 上限', () => {
     const rule = /\.chat-panel\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
     expect(rule).toContain('position:absolute');
-    expect(rule).toContain('width:420px');
-    expect(rule).toContain('max-width:96%');
+    // 窄档就是基础规则：96%，没有 420 上限压在上面。
+    expect(rule).toContain('width:96%');
+    expect(rule).not.toContain('max-width');
     expect(rule).toContain('max-height:76vh');
     expect(rule).toContain('border-radius:var(--r-overlay)');
     expect(rule).toContain('box-shadow:var(--shadow-md)');
@@ -279,8 +280,19 @@ describe('聊天面板 · 样式契约', () => {
     expect(rule).toContain('bottom:16px');
     // 收起态不占位，也不再是 flex 兄弟（不挤压正文）。
     expect(rule).not.toContain('flex:0 0 420px');
+    // 宽档是单独的容器查询，两档不叠加。
+    expect(css).toMatch(/@container \(min-width:900px\)\s*\{\s*\.chat-panel\s*\{[^}]*width:420px/);
     // 定位基准是工作区，不是整个页面。
     expect(css).toMatch(/\.radar-workspace\s*\{[^}]*position:relative/);
+  });
+
+  it('头部两行断点看卡片实际宽度（不是窗口）：一行/两行由 React 按测量值决定', () => {
+    // 头部两种布局的控件集合不同（锁 / ⋯ 只在一行，开关在两行），所以不能靠 CSS 藏一半：
+    // 藏起来的那一份仍在 DOM、仍在 Tab 序里。断点写在 surface 里，值 520。
+    expect(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', 'agents/tender-radar/surface/index.tsx'), 'utf8'))
+      .toContain('CHAT_TWO_ROW_MIN_WIDTH = 520');
+    // CSS 里不得再出现“按窗口宽度断头部”的写法。
+    expect(css).not.toMatch(/@media[^{]*min-width[^{]*\.chat-panel-head/);
   });
 
   it('收起态用 visibility + 位移，不用 display:none（聊天里的测量必须活着）', () => {

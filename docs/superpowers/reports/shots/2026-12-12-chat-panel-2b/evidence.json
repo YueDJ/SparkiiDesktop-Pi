@@ -1,0 +1,494 @@
+{
+  "harness": "Playwright _electron, real built app, tender-radar connector in mock mode",
+  "sweep": [
+    400,
+    480,
+    560,
+    700,
+    800,
+    899,
+    901,
+    1000,
+    1100,
+    1200,
+    1920
+  ],
+  "runs": [
+    {
+      "windowWidth": 400,
+      "viewport": {
+        "w": 400,
+        "h": 900
+      },
+      "containerWidth": 265,
+      "workspaceWidth": 265,
+      "cardWidth": 254,
+      "expectedCardWidth": 254,
+      "layout": "one-row",
+      "rowCount": 1,
+      "distinctRowTops": 1,
+      "titleY": 163,
+      "settingsY": null,
+      "lockShape": "closed",
+      "lockAriaLabel": "私有数据未进模型 · 个人上下文关闭",
+      "hasMoreButton": true,
+      "switchCount": 0,
+      "checks": {
+        "cardWidthMatchesRule": true,
+        "layoutMatchesCardWidth": true,
+        "rowCountMatchesLayout": true,
+        "rowsActuallyStack": true,
+        "controlsMatchLayout": true
+      }
+    },
+    {
+      "windowWidth": 480,
+      "viewport": {
+        "w": 480,
+        "h": 900
+      },
+      "containerWidth": 265,
+      "workspaceWidth": 265,
+      "cardWidth": 254,
+      "expectedCardWidth": 254,
+      "layout": "one-row",
+      "rowCount": 1,
+      "distinctRowTops": 1,
+      "titleY": 163,
+      "settingsY": null,
+      "lockShape": "closed",
+      "lockAriaLabel": "私有数据未进模型 · 个人上下文关闭",
+      "hasMoreButton": true,
+      "switchCount": 0,
+      "checks": {
+        "cardWidthMatchesRule": true,
+        "layoutMatchesCardWidth": true,
+        "rowCountMatchesLayout": true,
+        "rowsActuallyStack": true,
+        "controlsMatchLayout": true
+      }
+    },
+    {
+      "windowWidth": 560,
+      "viewport": {
+        "w": 560,
+        "h": 900
+      },
+      "containerWidth": 326,
+      "workspaceWidth": 326,
+      "cardWidth": 313,
+      "expectedCardWidth": 313,
+      "layout": "one-row",
+      "rowCount": 1,
+      "distinctRowTops": 1,
+      "titleY": 163,
+      "settingsY": null,
+      "lockShape": "closed",
+      "lockAriaLabel": "私有数据未进模型 · 个人上下文关闭",
+      "hasMoreButton": true,
+      "switchCount": 0,
+      "checks": {
+        "cardWidthMatchesRule": true,
+        "layoutMatchesCardWidth": true,
+        "rowCountMatchesLayout": true,
+        "rowsActuallyStack": true,
+        "controlsMatchLayout": true
+      }
+    },
+    {
+      "windowWidth": 700,
+      "viewport": {
+        "w": 700,
+        "h": 900
+      },
+      "containerWidth": 466,
+      "workspaceWidth": 466,
+      "cardWidth": 447,
+      "expectedCardWidth": 447,
+      "layout": "one-row",
+      "rowCount": 1,
+      "distinctRowTops": 1,
+      "titleY": 163,
+      "settingsY": null,
+      "lockShape": "closed",
+      "lockAriaLabel": "私有数据未进模型 · 个人上下文关闭",
+      "hasMoreButton": true,
+      "switchCount": 0,
+      "checks": {
+        "cardWidthMatchesRule": true,
+        "layoutMatchesCardWidth": true,
+        "rowCountMatchesLayout": true,
+        "rowsActuallyStack": true,
+        "controlsMatchLayout": true
+      }
+    },
+    {
+      "windowWidth": 800,
+      "viewport": {
+        "w": 800,
+        "h": 900
+      },
+      "containerWidth": 566,
+      "workspaceWidth": 566,
+      "cardWidth": 543,
+      "expectedCardWidth": 543,
+      "layout": "two-row",
+      "rowCount": 2,
+      "distinctRowTops": 2,
+      "titleY": 163,
+      "settingsY": 196,
+      "lockShape": null,
+      "lockAriaLabel": null,
+      "hasMoreButton": false,
+      "switchCount": 2,
+      "checks": {
+        "cardWidthMatchesRule": true,
+        "layoutMatchesCardWidth": true,
+        "rowCountMatchesLayout": true,
+        "rowsActuallyStack": true,
+        "controlsMatchLayout": true
+      }
+    },
+    {
+      "windowWidth": 899,
+      "viewport": {
+        "w": 899,
+        "h": 900
+      },
+      "containerWidth": 665,
+      "workspaceWidth": 665,
+      "cardWidth": 638,
+      "expectedCardWidth": 638,
+      "layout": "two-row",
+      "rowCount": 2,
+      "distinctRowTops": 2,
+      "titleY": 163,
+      "settingsY": 196,
+      "lockShape": null,
+      "lockAriaLabel": null,
+      "hasMoreButton": false,
+      "switchCount": 2,
+      "checks": {
+        "cardWidthMatchesRule": true,
+        "layoutMatchesCardWidth": true,
+        "rowCountMatchesLayout": true,
+        "rowsActuallyStack": true,
+        "controlsMatchLayout": true
+      }
+    },
+    {
+      "windowWidth": 901,
+      "viewport": {
+        "w": 901,
+        "h": 900
+      },
+      "containerWidth": 667,
+      "workspaceWidth": 667,
+      "cardWidth": 640,
+      "expectedCardWidth": 640,
+      "layout": "two-row",
+      "rowCount": 2,
+      "distinctRowTops": 2,
+      "titleY": 163,
+      "settingsY": 196,
+      "lockShape": null,
+      "lockAriaLabel": null,
+      "hasMoreButton": false,
+      "switchCount": 2,
+      "checks": {
+        "cardWidthMatchesRule": true,
+        "layoutMatchesCardWidth": true,
+        "rowCountMatchesLayout": true,
+        "rowsActuallyStack": true,
+        "controlsMatchLayout": true
+      }
+    },
+    {
+      "windowWidth": 1000,
+      "viewport": {
+        "w": 1000,
+        "h": 900
+      },
+      "containerWidth": 766,
+      "workspaceWidth": 766,
+      "cardWidth": 735,
+      "expectedCardWidth": 735,
+      "layout": "two-row",
+      "rowCount": 2,
+      "distinctRowTops": 2,
+      "titleY": 163,
+      "settingsY": 196,
+      "lockShape": null,
+      "lockAriaLabel": null,
+      "hasMoreButton": false,
+      "switchCount": 2,
+      "checks": {
+        "cardWidthMatchesRule": true,
+        "layoutMatchesCardWidth": true,
+        "rowCountMatchesLayout": true,
+        "rowsActuallyStack": true,
+        "controlsMatchLayout": true
+      }
+    },
+    {
+      "windowWidth": 1100,
+      "viewport": {
+        "w": 1100,
+        "h": 900
+      },
+      "containerWidth": 866,
+      "workspaceWidth": 866,
+      "cardWidth": 831,
+      "expectedCardWidth": 831,
+      "layout": "two-row",
+      "rowCount": 2,
+      "distinctRowTops": 2,
+      "titleY": 163,
+      "settingsY": 196,
+      "lockShape": null,
+      "lockAriaLabel": null,
+      "hasMoreButton": false,
+      "switchCount": 2,
+      "checks": {
+        "cardWidthMatchesRule": true,
+        "layoutMatchesCardWidth": true,
+        "rowCountMatchesLayout": true,
+        "rowsActuallyStack": true,
+        "controlsMatchLayout": true
+      }
+    },
+    {
+      "windowWidth": 1200,
+      "viewport": {
+        "w": 1200,
+        "h": 900
+      },
+      "containerWidth": 910,
+      "workspaceWidth": 910,
+      "cardWidth": 420,
+      "expectedCardWidth": 420,
+      "layout": "one-row",
+      "rowCount": 1,
+      "distinctRowTops": 1,
+      "titleY": 163,
+      "settingsY": null,
+      "lockShape": "closed",
+      "lockAriaLabel": "私有数据未进模型 · 个人上下文关闭",
+      "hasMoreButton": true,
+      "switchCount": 0,
+      "checks": {
+        "cardWidthMatchesRule": true,
+        "layoutMatchesCardWidth": true,
+        "rowCountMatchesLayout": true,
+        "rowsActuallyStack": true,
+        "controlsMatchLayout": true
+      }
+    },
+    {
+      "windowWidth": 1920,
+      "viewport": {
+        "w": 1920,
+        "h": 900
+      },
+      "containerWidth": 1630,
+      "workspaceWidth": 1630,
+      "cardWidth": 420,
+      "expectedCardWidth": 420,
+      "layout": "one-row",
+      "rowCount": 1,
+      "distinctRowTops": 1,
+      "titleY": 163,
+      "settingsY": null,
+      "lockShape": "closed",
+      "lockAriaLabel": "私有数据未进模型 · 个人上下文关闭",
+      "hasMoreButton": true,
+      "switchCount": 0,
+      "checks": {
+        "cardWidthMatchesRule": true,
+        "layoutMatchesCardWidth": true,
+        "rowCountMatchesLayout": true,
+        "rowsActuallyStack": true,
+        "controlsMatchLayout": true
+      }
+    },
+    {
+      "providerConfig": "ok",
+      "shots": {
+        "one-row": {
+          "file": "one-row-1920-card420.png",
+          "window": 1920,
+          "cardWidth": 420,
+          "layout": "one-row",
+          "rows": 1
+        },
+        "oneRowChipMenu": {
+          "file": "one-row-chip-menu.png",
+          "items": [
+            {
+              "mode": "tender",
+              "label": "当前商机：尚未打开商机",
+              "disabled": true
+            },
+            {
+              "mode": "list",
+              "label": "当前列表：15 条 · 未筛选",
+              "disabled": false
+            },
+            {
+              "mode": "none",
+              "label": "不带上下文",
+              "disabled": false
+            }
+          ],
+          "focus": {
+            "testid": null,
+            "label": null,
+            "privacySwitch": null,
+            "role": "menuitemradio",
+            "menuMode": "list",
+            "pressed": null
+          },
+          "menu": {
+            "x": 1553,
+            "y": 235,
+            "w": 220,
+            "h": 117,
+            "right": 1773,
+            "bottom": 352
+          },
+          "cardWidth": 420,
+          "escapeReturnsFocus": true,
+          "escapeClosedMenu": true,
+          "escapeKeptPanelOpen": true
+        },
+        "two-row": {
+          "file": "two-row-899-card638.png",
+          "window": 899,
+          "cardWidth": 638,
+          "layout": "two-row",
+          "rows": 2
+        },
+        "twoRowPrivacy": {
+          "file": "two-row-privacy-on.png",
+          "announcement": "我的商机进入模型已开启",
+          "switchLabels": [
+            "我的商机",
+            "我的补充"
+          ],
+          "cardWidth": 638
+        },
+        "narrow": {
+          "file": "narrow-400-card254.png",
+          "window": 400,
+          "cardWidth": 254,
+          "layout": "one-row",
+          "rows": 1
+        },
+        "narrowLock": {
+          "file": "narrow-privacy-menu.png",
+          "cardWidth": 254,
+          "lockShape": "half",
+          "lockAriaLabel": "私有数据可进模型 · 个人上下文关闭",
+          "lockTitle": "我的商机进入模型：开 · 个人上下文：关",
+          "focusPrivacySwitch": "privateModelAllowed",
+          "menu": {
+            "x": 210,
+            "y": 180,
+            "w": 232,
+            "h": 135,
+            "right": 442,
+            "bottom": 315
+          },
+          "escapeReturnsFocus": true
+        },
+        "lockShapes": [
+          {
+            "file": "lock-closed.png",
+            "zoomedFile": "lock-zoom-closed.png",
+            "state": "closed",
+            "cardWidth": 254,
+            "shape": "closed",
+            "ariaLabel": "私有数据未进模型 · 个人上下文关闭",
+            "title": "我的商机进入模型：关 · 个人上下文：关",
+            "shackle": "M8 10V7a4 4 0 0 1 8 0v3",
+            "body": "M5 10h14v10H5V10Z",
+            "announcement": "我的商机进入模型已关闭"
+          },
+          {
+            "file": "lock-half.png",
+            "zoomedFile": "lock-zoom-half.png",
+            "state": "half",
+            "cardWidth": 254,
+            "shape": "half",
+            "ariaLabel": "私有数据可进模型 · 个人上下文关闭",
+            "title": "我的商机进入模型：开 · 个人上下文：关",
+            "shackle": "M8 10V7a4 4 0 0 1 8 0",
+            "body": "M5 10h14v10H5V10Z",
+            "announcement": "我的商机进入模型已开启"
+          },
+          {
+            "file": "lock-open.png",
+            "zoomedFile": "lock-zoom-open.png",
+            "state": "open",
+            "cardWidth": 254,
+            "shape": "open",
+            "ariaLabel": "私有数据可进模型 · 个人上下文开启",
+            "title": "我的商机进入模型：开 · 个人上下文：开",
+            "shackle": "M8 6V5a4 4 0 0 1 8 0v1",
+            "body": "M5 12h14v8H5V12Z",
+            "announcement": "个人上下文已开启"
+          }
+        ]
+      },
+      "detailChip": {
+        "window": 1920,
+        "cardWidth": 420,
+        "chip": {
+          "text": "当前商机：[演示] 某写字楼商用净水租赁",
+          "title": "当前商机：[演示] 某写字楼商用净水租赁",
+          "width": 213,
+          "truncated": true,
+          "dataMode": "tender"
+        },
+        "itemsWhileTender": [
+          {
+            "mode": "tender",
+            "label": "当前商机：[演示] 某写字楼商用净水租赁",
+            "disabled": false
+          },
+          {
+            "mode": "list",
+            "label": "当前列表：15 条 · 未筛选",
+            "disabled": false
+          },
+          {
+            "mode": "none",
+            "label": "不带上下文",
+            "disabled": false
+          }
+        ],
+        "afterSwitchToNone": {
+          "text": "不带上下文",
+          "title": "不带上下文",
+          "width": 213,
+          "truncated": false,
+          "dataMode": "none"
+        },
+        "divider": {
+          "text": "不带上下文 · 从下一条消息起生效",
+          "ariaLabel": "不带上下文 · 从下一条消息起生效",
+          "rect": {
+            "x": 1471,
+            "y": 318,
+            "w": 386,
+            "h": 18,
+            "right": 1857,
+            "bottom": 336
+          },
+          "inList": true
+        },
+        "dividerShot": "one-row-context-divider.png"
+      }
+    }
+  ]
+}
