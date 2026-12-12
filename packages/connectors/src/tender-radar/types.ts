@@ -191,19 +191,17 @@ export interface TenderFacts {
   summary?: string;
 }
 
-/** One field a published version changed; values exist only when the server sends them. */
-export interface TenderChange {
-  field: string;
-  from?: unknown;
-  to?: unknown;
-}
-
 export interface TenderVersion {
   version: number;
   publishedAt: string;
   /** Server raw value: may be an array or a map behind the type, never render it directly. */
   changedFields: string[];
-  changes?: TenderChange[];
+  /**
+   * Platform-written Chinese sentences ("预算 300万→260万"). Render verbatim, never rebuild.
+   * Three states are different facts: `undefined` = old server sent nothing, `[]` = the
+   * platform compared the snapshots and found no field diff, non-empty = real changes.
+   */
+  changes?: string[];
 }
 
 export interface Tender {
@@ -257,7 +255,21 @@ export interface TenderDocument {
   tenderId: string;
   pages: DocumentPage[];
   contentHash?: string;
+  /** Platform's read of the original document for the current version. */
+  status?: TenderDocumentStatus;
+  /** Holes in the stored text; only `length` is meaningful to the client. */
+  contentGaps?: TenderContentGap[];
   source?: { kind: 'archived' | 'evidence'; name?: string; url?: string; fetchedAt?: string };
+}
+
+/** `ok` = current version has readable text; `missing` = no version does; `outdated` = only superseded versions do. */
+export type TenderDocumentStatus = 'ok' | 'missing' | 'outdated';
+
+/** One missing stretch of stored text; `paragraph` is only anchored inside one paragraph. */
+export interface TenderContentGap {
+  source?: 'announcement' | 'attachment' | 'attachment_text';
+  ord?: number;
+  paragraph?: number;
 }
 
 export type TimelineKind = 'published' | 'correction' | 'claimed' | 'analysis' | 'status' | 'news';
@@ -361,6 +373,13 @@ export interface AnalysisSection {
   citations: string[];
 }
 
+/** `code` values the client knows how to say in Chinese; anything else stays unlabelled. */
+export interface AnalysisWarning {
+  code?: string;
+  /** Platform sentence for the same code; the client shows its own copy, keyed by code. */
+  message?: string;
+}
+
 export interface Analysis {
   analysisId: string;
   tenderId: string;
@@ -381,8 +400,8 @@ export interface Analysis {
   completedAt?: string;
   /** Partially successful analysis (e.g. body parsed, requirements missing). Wave 1: type only. */
   partial?: boolean;
-  /** Opaque platform warnings; kept for later waves, never rendered raw. */
-  warnings?: unknown[];
+  /** Platform warnings; only `code` is read, and only through the known-label table. */
+  warnings?: AnalysisWarning[];
   tokens?: number;
   estimatedCost?: number;
   cost?: number;

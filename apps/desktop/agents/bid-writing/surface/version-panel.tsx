@@ -86,10 +86,18 @@ export default function VersionPanel({
     let cancelled = false;
     setPreviewLoading(true);
     void (async () => {
-      const restored = await restoreFile(sessionId, current.version, chapterFile);
-      if (cancelled) return;
-      setText(restored ?? '');
-      setPreviewLoading(false);
+      try {
+        const restored = await restoreFile(sessionId, current.version, chapterFile);
+        if (cancelled) return;
+        setText(restored ?? '');
+      } catch (reason) {
+        // 面板卸载后（或测试拆掉 IPC）才失败的读取不该变成 unhandled rejection。
+        if (cancelled) return;
+        setText('');
+        setError(reason instanceof Error ? reason.message : String(reason));
+      } finally {
+        if (!cancelled) setPreviewLoading(false);
+      }
     })();
     return () => { cancelled = true; };
   }, [sessionId, current, chapterFile]);

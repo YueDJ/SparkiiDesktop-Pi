@@ -8,7 +8,7 @@
  * older server must not crash the page.
  */
 import type {
-  DocumentPage, Money, ScoreUnavailable, ScoreUnavailableCode, SimilarCase, Tender, TenderAward, TenderChange,
+  DocumentPage, Money, ScoreUnavailable, ScoreUnavailableCode, SimilarCase, Tender, TenderAward,
   TenderDetail, TenderDocument, TenderFacts, TenderTimelineItem, TenderVersion, TimelineKind,
 } from './types.js';
 
@@ -99,18 +99,28 @@ function factsFrom(source: Record<string, unknown>): TenderFacts | undefined {
   return Object.keys(facts).length ? facts : undefined;
 }
 
-function changesOf(value: unknown): TenderChange[] | undefined {
-  const changes: TenderChange[] = [];
+/** 老 wire 的 map 形状只告诉我们哪些字段动过；值不再往界面搬，避免自己编 before/after。 */
+function changedFieldNames(value: unknown): string[] {
+  const fields: string[] = [];
   for (const [field, raw] of Object.entries(record(value))) {
     // `false` marks an unchanged field in the map shape; skip it.
     if (raw === false || raw === null || raw === undefined) continue;
-    const change: TenderChange = { field };
-    const detail = record(raw);
-    if ('from' in detail) change.from = detail.from;
-    if ('to' in detail) change.to = detail.to;
-    changes.push(change);
+    fields.push(field);
   }
-  return changes.length ? changes : undefined;
+  return fields;
+}
+
+/**
+ * 平台写好的中文变更句子。`undefined` 表示老服务端根本没发这个键；
+ * 空数组是平台比对后确认“无差异”，必须保留成 `[]` 而不是折成缺失。
+ */
+function changeSentences(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.flatMap((entry) => {
+    if (typeof entry !== 'string') return [];
+    const sentence = entry.trim();
+    return sentence ? [sentence] : [];
+  });
 }
 
 const SCORE_UNAVAILABLE_CODES: ReadonlySet<string> = new Set<ScoreUnavailableCode>([
@@ -134,11 +144,10 @@ export function normalizeVersion(raw: unknown): TenderVersion {
   const publishedAt = text(source.publishedAt) ?? text(source.published_at) ?? '';
   // 服务端现在叫 change_fields；老 wire 名字一起兜住，避免解码层再丢一次。
   const changed = source.change_fields ?? source.changed_fields ?? source.changedFields;
-  if (Array.isArray(changed)) {
-    return { version, publishedAt, changedFields: textList(changed) ?? [] };
-  }
-  const changes = changesOf(changed);
-  return { version, publishedAt, changedFields: [], ...(changes ? { changes } : {}) };
+  const changedFields = Array.isArray(changed) ? textList(changed) ?? [] : changedFieldNames(changed);
+  // 人话差异是独立字段：缺失 / 空数组 / 有内容 是三种事实。
+  const changes = changeSentences(source.changes);
+  return { version, publishedAt, changedFields, ...(changes === undefined ? {} : { changes }) };
 }
 
 const WIRE_ONLY_KEYS = [
@@ -232,10 +241,17 @@ export function normalizeDocument(raw: unknown): TenderDocument {
   });
   const rawSource = record(source.source);
   const kind = rawSource.kind === 'archived' || rawSource.kind === 'evidence' ? rawSource.kind : undefined;
+  const status: TenderDocument['status'] = source.status === 'ok' || source.status === 'missing' || source.status === 'outdated'
+    ? source.status
+    : undefined;
+  // 空数组也是事实（平台比过、没有缺口），不能折成缺失。
+  const contentGaps = Array.isArray(source.contentGaps) ? source.contentGaps.map((gap) => record(gap)) as TenderDocument['contentGaps'] : undefined;
   const document: TenderDocument = {
     tenderId: text(source.tenderId) ?? '',
     pages,
     ...(text(source.contentHash) ? { contentHash: text(source.contentHash) } : {}),
+    ...(status ? { status } : {}),
+    ...(contentGaps === undefined ? {} : { contentGaps }),
     ...(kind ? {
       source: {
         kind,
