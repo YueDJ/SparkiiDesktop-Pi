@@ -142,7 +142,6 @@ CSS 藏一份会出现两个同名开关（读屏、`getByRole` 都会撞车）�
 本机（Node 26）跑绿的命令与结果：
 
 ```powershell
-$env:NODE_OPTIONS="--localstorage-file=$env:TEMP\ls.json --experimental-webstorage"
 pnpm exec vitest run --no-file-parallelism apps/desktop/test/tender-radar apps/desktop/test/chat-surface-parity.test.ts
 # Test Files 23 passed (23) / Tests 327 passed (327)
 ```
@@ -181,9 +180,9 @@ pnpm exec vitest run --no-file-parallelism apps/desktop/test/tender-radar apps/d
 2. 历史 / 新对话留给 2c：`⋯` 里现在只有详情级别与隐私明细，没有 `＋`、没有历史入口占位。
 3. `standard-chat-bid.tsx` 跟着改了同一段（`chat-surface-parity.test.ts` 要求两份副本逐字一致）。
    bid 不传 `contextMarkers`，行为不变；这是“FORKED 副本同步”的既定做法。
-4. 本机是 Node 26：`localStorage` 需要 `--localstorage-file`（Node 的 WebStorage 实现），
-   否则 `apps/desktop` 里所有用 `localStorage` 的用例在**未改动的 main 上**也会红。
-   CI 用 Node 22，不受影响；本机跑测试请带上上面那条 `NODE_OPTIONS`。
+4. 本机 Node 26 的 `localStorage` 坑已由 main 的 `test/fixtures/memory-storage.ts` 解决
+   （Node 26 把 `localStorage` 注册成实验性全局，jsdom 就不再铺自己那份）；本分支的两份新测试
+   都走 `installMemoryStorage()`，所以不需要任何 `NODE_OPTIONS`。
 5. 与本题无关、在 `main` 上就红的既有用例（未在本次范围内修）：`surface-token-drift`（3）、
    `bid-writing-polish-styles`（1）、`figure-inner-title`（1）、`packages/agent-host` 的两条运行时用例、
    `document-read` 的原生 docx 一条。均已用 `git stash` 在 base 上复现。

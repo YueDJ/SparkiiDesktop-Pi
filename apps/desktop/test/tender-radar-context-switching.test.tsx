@@ -17,6 +17,7 @@ import { ApprovalInboxProvider } from '../src/trust/ApprovalInbox.js';
 import { RadarApi } from '../agents/tender-radar/surface/api-client.js';
 import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js';
 import type { AgentSurfaceProps } from '../src/surface/contract.js';
+import { installMemoryStorage } from './fixtures/memory-storage.js';
 
 const noopActions: AgentSurfaceProps['actions'] = {
   newSession: vi.fn(),
@@ -124,12 +125,15 @@ const shacklePath = () => lock().querySelector('[data-part="shackle"]')!.getAttr
 const bodyPath = () => lock().querySelector('[data-part="body"]')!.getAttribute('d');
 
 beforeEach(() => {
-  localStorage.clear();
+  // 面板开关落在 localStorage 上：装一份显式内存实现，不依赖运行环境带不带全局 localStorage
+  // （Node 26 把它注册成实验性全局后，jsdom 不再铺自己那份）。
+  installMemoryStorage();
   mockWindow();
 });
 afterEach(() => {
   cleanup();
   delete (globalThis as unknown as { ResizeObserver?: unknown }).ResizeObserver;
+  vi.unstubAllGlobals();
 });
 
 describe('头部 · 三态锁（窄卡片）', () => {
