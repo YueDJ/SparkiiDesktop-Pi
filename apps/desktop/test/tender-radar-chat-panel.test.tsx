@@ -305,6 +305,7 @@ describe('聊天面板 · 样式契约', () => {
     expect(css).not.toMatch(/@media[^{]*min-width[^{]*\.chat-panel-head/);
   });
 
+  // 变异探针验证过（docs/operations/mutation-audit.md）——重写这个用例后需要重新探针。
   it('收起态用 visibility + 位移，不用 display:none（聊天里的测量必须活着）', () => {
     const rule = /\.chat-panel\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
     expect(rule).toContain('visibility:hidden');

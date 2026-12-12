@@ -67,6 +67,7 @@ async function loadOriginalThenBack() {
 afterEach(cleanup);
 
 describe('partial analysis · known reasons', () => {
+  // 变异探针验证过（docs/operations/mutation-audit.md）——重写这个用例后需要重新探针。
   it('labels skipped budget with its own sentence and the severity-first badge', () => {
     renderDetail(analysisOf({ partial: true, codes: ['skipped_budget'] }));
     expect(screen.getByTestId('partial-badge').textContent).toBe('部分完成：本次未读取原文');

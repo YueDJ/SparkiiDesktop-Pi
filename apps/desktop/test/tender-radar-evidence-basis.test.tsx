@@ -125,6 +125,7 @@ describe('evidence basis · priority ladder', () => {
     expect(basis().textContent).toContain('原文未发现缺失');
   });
 
+  // 变异探针验证过（docs/operations/mutation-audit.md）——重写这个用例后需要重新探针。
   it('stays neutral before the document is loaded', () => {
     renderBasis(analysisOf(), documentOf());
     expect(basis().textContent).toContain('依据：平台原文');

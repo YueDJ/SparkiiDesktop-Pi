@@ -6,15 +6,193 @@
 还绿的不是 flaky，是**无效** —— 它看起来在保护某条行为，实际什么都没保护，
 而且会让"rerun 到绿"看起来有效（规则见 `docs/design/evidence-rules.md` 第 5 条）。
 
-| 日期 | 测试文件 | 探针（删/改了什么） | 结果 | 结论 |
-|---|---|---|---|---|
-| 2026-12-13 | `apps/desktop/test/chat-fork-allowlist.test.ts` | 注释掉雷达宿主 `apps/desktop/agents/tender-radar/surface/index.tsx` 里已登记且 `passedBy: radar` 的 `sanitizeOutgoing={redactContactData}` | 红（2 failed / 12） | 有效：C4 报「radar 宿主没有接 sanitizeOutgoing（required）」，C5 报「radar 的 sanitizeOutgoing 没有初始化表达式」。删线即隐私回归，测试抓到了。 |
-| 2026-12-13 | `apps/desktop/test/tender-radar-chat-panel.test.tsx` | 把 `apps/desktop/agents/tender-radar/surface/radar.css` 里 `.chat-panel` 收起态的 `visibility:hidden` 改回 `display:none` | 红（1 failed / 16） | 有效：样式契约用例报 `expected '…' to contain 'visibility:hidden'`。收起态一旦回到 `display:none`，聊天里的测量与「关闭后 focus 回得来」都会静默坏掉。 |
-| 2026-12-13 | `apps/desktop/test/tender-radar-partial-analysis.test.tsx` | 让渲染忽略 `partial`：`radar-detail.tsx` 里 `const partial = partialNotice(analysis, gapCount)` 改成恒为 `null` | 红（6 failed / 9） | 有效：徽标、三个已知原因、严重度顺序、未知 code 降级、导出入口标记全部变红（`expected '' to contain '部分完成'`）。 |
-| 2026-12-13 | `apps/desktop/test/tender-radar-evidence-basis.test.tsx` | 让依据区在"未加载原文"时也说「未发现缺失」：`model.ts` 的 `evidenceBasis` 末行改成 `main: '原文未发现缺失'`（丢掉 `loaded ? … : '平台原文'` 这一层） | 红（3 failed / 8） | 有效：`expected '依据：原文未发现缺失' to contain '依据：平台原文'`，含"未加载"、"换商机"、"重载失败"三条否定式断言。 |
-| 2026-12-13 | `apps/desktop/test/bid-writing-run-with-loading.test.ts` | 去掉 helper 里的 `catch`：`apps/desktop/agents/bid-writing/surface/run-with-loading.ts` 删掉整个 `catch (reason) { … }` 分支（`finally` 保留） | 红（3 failed / 9） | 有效：失败路径 `Error: EACCES: 权限不足` 直接 reject，`void runWithLoading(...)` 变成 unhandled rejection（`expected [ Error: EPERM ] to deeply equal []`），卸载守卫那条也跟着红。 |
+## 结论表
 
-**无效候选：无。** 五个探针全部变红，且恢复后全部回绿（见下）。
+**这张表绑定的是「测试用例标题」（`describe > it` 的完整名字），不是文件名。**
+用例一被重写，它就从"已验证"变回"未验证" —— 文件名没变，保护的那条行为可能已经换了一条，
+所以判断依据必须是标题；每个被绑定的用例上方还有一行注释指向本文件（见文末「锚点」）。
+
+| 日期 | 测试文件 | 测试用例（`describe > it`） | 探针（删/改了什么） | 结果 | 结论 |
+|---|---|---|---|---|---|
+| 2026-12-13 | `apps/desktop/test/chat-fork-allowlist.test.ts` | `C4 宿主接线：谁传了哪几根线，就是用户看到的那几处差异 > 两侧宿主的 JSX 属性集与 passedBy / forbidden 完全一致`<br>`C5 安全绑定：允许差异的理由要能落到 profile 上 > 外发脱敏必须接上，且接的是脱敏器本体` | `apps/desktop/agents/tender-radar/surface/index.tsx:1271`：把雷达宿主已登记且 `passedBy: radar` 的 `sanitizeOutgoing={redactContactData}` 整行注释掉 | 红（2 failed / 12） | 有效：删线即隐私回归，两条用例同时抓到（C4 报"没接"，C5 报"没有初始化表达式"）。 |
+| 2026-12-13 | `apps/desktop/test/tender-radar-chat-panel.test.tsx` | `聊天面板 · 样式契约 > 收起态用 visibility + 位移，不用 display:none（聊天里的测量必须活着）` | `apps/desktop/agents/tender-radar/surface/radar.css:532`：`.chat-panel` 收起态的 `visibility:hidden` 改回 `display:none` | 红（1 failed / 16） | 有效：`display:none` 会让聊天里的测量与「关闭后 focus 回得来」静默坏掉，样式契约用例立刻红。 |
+| 2026-12-13 | `apps/desktop/test/tender-radar-partial-analysis.test.tsx` | `partial analysis · known reasons > labels skipped budget with its own sentence and the severity-first badge`<br>`partial analysis · known reasons > labels announcement gaps and only writes the gap count the platform sent`<br>`partial analysis · known reasons > labels requirements not extracted with its own sentence`<br>`partial analysis · known reasons > orders every present reason by platform severity inside one container`<br>`partial analysis · unknown code > falls back to “部分完成” and never leaks the raw code or an English enum`<br>`partial analysis · export stays available > keeps the export entry enabled and marks it when partial is true` | `apps/desktop/agents/tender-radar/surface/components/radar-detail.tsx:318`：`const partial = partialNotice(analysis, gapCount)` 改成恒为 `null`（渲染忽略 `partial`） | 红（6 failed / 9） | 有效：徽标、三个已知原因、严重度顺序、未知 code 降级、导出入口标记六条全红。 |
+| 2026-12-13 | `apps/desktop/test/tender-radar-evidence-basis.test.tsx` | `evidence basis · priority ladder > stays neutral before the document is loaded`<br>`evidence basis · data-derived, not a sticky flag > does not carry “未发现缺失” into another tender`<br>`evidence basis · data-derived, not a sticky flag > returns to neutral when a reload fails, instead of keeping the old verdict` | `apps/desktop/agents/tender-radar/surface/model.ts:555`：`evidenceBasis` 末行改成恒返回 `main: '原文未发现缺失'`（丢掉 `loaded ? … : '平台原文'` 这一层） | 红（3 failed / 8） | 有效：未加载、换商机、重载失败三条否定式断言全红。 |
+| 2026-12-13 | `apps/desktop/test/bid-writing-run-with-loading.test.ts` | `runWithLoading — 失败路径 > 先给错误，再收尾；返回 failed 而不是 reject`<br>``runWithLoading — 失败路径 > 调用点自己抛错也不会再漏出去（`void runWithLoading(...)` 不会变成 unhandled rejection）``<br>`runWithLoading — 卸载 / 取消守卫 > 卸载之后才失败：不写状态、不报错、不清 loading（连 onSettled 都不调）` | `apps/desktop/agents/bid-writing/surface/run-with-loading.ts:71`：删掉整个 `catch (reason) { … }` 分支共 7 行（`finally` 保留），让拒绝直接漏出去 | 红（3 failed / 9） | 有效：失败路径不再归一、`void runWithLoading(...)` 变成 unhandled rejection，卸载守卫那条也跟着红。 |
+
+**无效候选：无。** 五个探针全部变红，且恢复后全部回绿（见文末「本次记录的环境」）。
+
+## 红的样子（取证）
+
+下面每段都是**探针打上之后**真实跑出来的输出，不是转述。取证方式逐段注明：
+五段都是 2026-12-13 为补录本文件而**按同一探针改动复现重跑**所得
+（首次探针的原始输出没有随记录归档，所以不冒充"原始截屏"）。
+
+<details>
+<summary>① chat-fork-allowlist.test.ts —— 删掉雷达宿主的 sanitizeOutgoing</summary>
+
+改动（一句话）：`apps/desktop/agents/tender-radar/surface/index.tsx:1271` 把
+`sanitizeOutgoing={redactContactData}` 换成一行注释。
+
+```
+× 两侧宿主的 JSX 属性集与 passedBy / forbidden 完全一致
+× 外发脱敏必须接上，且接的是脱敏器本体
+
+ FAIL  ... > C4 宿主接线：谁传了哪几根线，就是用户看到的那几处差异 > 两侧宿主的 JSX 属性集与 passedBy / forbidden 完全一致
+AssertionError: C4 有 1 处不符合白名单：
+  - radar 宿主没有接 sanitizeOutgoing（required）：雷达对话会引用商机联系人，外发前必须脱敏；这条线删掉即隐私回归，由 tender-radar-chat-privacy-wiring.test.tsx 再兜一层行为
+: expected [ Array(1) ] to deeply equal []
+
+ FAIL  ... > C5 安全绑定：允许差异的理由要能落到 profile 上 > 外发脱敏必须接上，且接的是脱敏器本体
+AssertionError: C5 脱敏 有 1 处不符合白名单：
+  - radar 的 sanitizeOutgoing 没有初始化表达式（安全项不能用 {...} 透传）
+: expected [ Array(1) ] to deeply equal []
+
+Tests  2 failed | 10 passed (12)
+```
+
+取证方式：复现重跑（2026-12-13），与首次探针结果一致（2 failed / 12）。
+
+</details>
+
+<details>
+<summary>② tender-radar-chat-panel.test.tsx —— 收起态改回 display:none</summary>
+
+改动（一句话）：`apps/desktop/agents/tender-radar/surface/radar.css:532` 把 `.chat-panel` 的
+`visibility:hidden` 换成 `display:none`。
+
+```
+× 收起态用 visibility + 位移，不用 display:none（聊天里的测量必须活着）
+
+ FAIL  ... > 聊天面板 · 样式契约 > 收起态用 visibility + 位移，不用 display:none（聊天里的测量必须活着）
+AssertionError: expected '\r\n  position:absolute; right:16px; …' to contain 'visibility:hidden'
+
+- visibility:hidden
++ display:none; opacity:0; transform:translateY(10px); pointer-events:none; /* MUTATION PROBE: collapse by display */
+
+Tests  1 failed | 15 passed (16)
+```
+
+（Received 块原文是整条 `.chat-panel` 规则（十几行）；上面只摘了与探针有关的那一行，
+`'\r\n  position:absolute; right:16px; …'` 里的 `…` 是 vitest 自己截断的。）
+
+取证方式：复现重跑（2026-12-13），与首次探针结果一致（1 failed / 16）。
+
+</details>
+
+<details>
+<summary>③ tender-radar-partial-analysis.test.tsx —— 渲染忽略 partial</summary>
+
+改动（一句话）：`apps/desktop/agents/tender-radar/surface/components/radar-detail.tsx:318`
+把 `const partial = partialNotice(analysis, gapCount)` 改成恒为 `null`（保留类型标注，
+这样它是"渲染忽略 partial"而不是类型错误）。
+
+```
+× labels skipped budget with its own sentence and the severity-first badge
+× labels announcement gaps and only writes the gap count the platform sent
+× labels requirements not extracted with its own sentence
+× orders every present reason by platform severity inside one container
+× falls back to “部分完成” and never leaks the raw code or an English enum
+× keeps the export entry enabled and marks it when partial is true
+
+ FAIL  ... > partial analysis · known reasons > labels skipped budget with its own sentence and the severity-first badge
+TestingLibraryElementError: Unable to find an element by: [data-testid="partial-badge"]
+
+ FAIL  ... > partial analysis · export stays available > keeps the export entry enabled and marks it when partial is true
+AssertionError: expected '' to contain '部分完成'
+
+Tests  6 failed | 3 passed (9)
+```
+
+（前五条报 `data-testid="partial-badge"` / `report-partial` 找不到元素；最后一条是导出入口
+`title` 的空值断言。）取证方式：复现重跑（2026-12-13），与首次探针结果一致（6 failed / 9）。
+
+</details>
+
+<details>
+<summary>④ tender-radar-evidence-basis.test.tsx —— 未加载原文也说「未发现缺失」</summary>
+
+改动（一句话）：`apps/desktop/agents/tender-radar/surface/model.ts:555` 把
+`if (!details.length) return { main: loaded ? '原文未发现缺失' : '平台原文', details };`
+改成恒返回 `main: '原文未发现缺失'`。
+
+```
+× stays neutral before the document is loaded
+× does not carry “未发现缺失” into another tender
+× returns to neutral when a reload fails, instead of keeping the old verdict
+
+ FAIL  ... > evidence basis · priority ladder > stays neutral before the document is loaded
+AssertionError: expected '依据：原文未发现缺失' to contain '依据：平台原文'
+
+Tests  3 failed | 5 passed (8)
+```
+
+三条报错逐字相同（都是 `expected '依据：原文未发现缺失' to contain '依据：平台原文'`），
+因为三处否定式断言钉的是同一件事：没有"已加载且属于这条商机"的文档，就不许出现「未发现缺失」。
+取证方式：复现重跑（2026-12-13），与首次探针结果一致（3 failed / 8）。
+
+</details>
+
+<details>
+<summary>⑤ bid-writing-run-with-loading.test.ts —— 去掉 helper 的 catch</summary>
+
+改动（一句话）：`apps/desktop/agents/bid-writing/surface/run-with-loading.ts:71` 删掉
+`catch (reason) { … }` 整个分支（7 行），只留 `} finally {`。
+
+```
+× 先给错误，再收尾；返回 failed 而不是 reject
+× 调用点自己抛错也不会再漏出去（`void runWithLoading(...)` 不会变成 unhandled rejection）
+× 卸载之后才失败：不写状态、不报错、不清 loading（连 onSettled 都不调）
+
+ FAIL  ... > runWithLoading — 失败路径 > 先给错误，再收尾；返回 failed 而不是 reject
+Error: EACCES: 权限不足
+
+ FAIL  ... > runWithLoading — 失败路径 > 调用点自己抛错也不会再漏出去（`void runWithLoading(...)` 不会变成 unhandled rejection）
+AssertionError: expected [ Error: EPERM ] to deeply equal []
+
+Tests  3 failed | 6 passed (9)
+```
+
+取证方式：复现重跑（2026-12-13），与首次探针结果一致（3 failed / 9）。
+注意这里第二条红的是**未处理拒绝**（`Error: EPERM` 冒到进程里），正是本期最容易
+"用例看着绿、进程退出 1"的那类红。
+
+</details>
+
+## 什么时候这条记录就不再成立
+
+**改了断言、换了夹具、或者重写了用例体 —— 对应那一行立刻作废，标记为「待重新验证」，
+不许继续当成已验证。**
+
+具体做法：
+
+1. 在结论表里给那一行的「结论」列前面加上 `⚠ 待重新验证（<日期>，<原因：重写了断言/换了夹具/改了行为>）`，
+   **不要删掉原来的结论** —— 保留"它曾经红过、红在哪"这一半信息。
+2. 按文末五步重跑一次探针；变红就把新的 `<details>` 段落整段替换掉（旧的没意义了），
+   在段落里写明这次是"复现重跑"还是"原始输出"以及日期。
+3. 只有重新变红，才去掉 `⚠ 待重新验证`。
+
+反过来说：**只改文件名、移动文件、或者改 describe 的措辞** 同样会让锚点失配 ——
+标题变了就等于换了一条用例，同样要走上面三步（这也是为什么表里写的是完整标题而不是文件）。
+
+## 锚点：用例上方的那行注释
+
+被探针验证过的用例，上方都有一行注释：
+
+```ts
+// 变异探针验证过（docs/operations/mutation-audit.md）——重写这个用例后需要重新探针。
+```
+
+它只是一句路标，不参与断言、不改变行为；作用是让改这条用例的人在自己的 diff 里
+就看到"这里有过一次探针"。目前落在：
+
+| 文件 | 用例 | 位置 |
+|---|---|---|
+| `apps/desktop/test/chat-fork-allowlist.test.ts` | `C5 … > 外发脱敏必须接上，且接的是脱敏器本体` | `it(` 上一行（C4 与它同一次探针一起红，见上表） |
+| `apps/desktop/test/tender-radar-chat-panel.test.tsx` | `聊天面板 · 样式契约 > 收起态用 visibility + 位移…` | `it(` 上一行 |
+| `apps/desktop/test/tender-radar-partial-analysis.test.tsx` | `partial analysis · known reasons > labels skipped budget…` | `it(` 上一行（同一次探针红 6 条，见上表） |
+| `apps/desktop/test/tender-radar-evidence-basis.test.tsx` | `evidence basis · priority ladder > stays neutral before the document is loaded` | `it(` 上一行（同一次探针红 3 条，见上表） |
+| `apps/desktop/test/bid-writing-run-with-loading.test.ts` | `runWithLoading — 失败路径 > 先给错误，再收尾；返回 failed 而不是 reject` | `it(` 上一行（同一次探针红 3 条，见上表） |
 
 ## 探针的操作步骤与恢复方式
 
@@ -28,6 +206,8 @@
    **不要**顺手改测试断言或夹具 —— 探针只动被测行为那一侧。
 3. **跑**：仍然只跑那个测试文件，记录结果（红/绿 + 关键报错一行）。看的是用例的 failed 数，
    不是"有没有输出 Error"：未处理的 rejection 会让 vitest 退出 1，而用例可能仍显示通过。
+   **把失败用例标题与一条关键报错原文贴进本文件的 `<details>` 段落**（见上文「红的样子」）——
+   这正是本文件能反驳"当时真红过吗"的唯一依据，别只写"红 2/12"。
 4. **恢复**：`git checkout -- <探针改过的文件>`，然后再跑一次，确认**回绿**。
    只恢复探针文件，不要 `git checkout -- .`（那会顺手把别人的改动也扔掉）。
 5. **收尾**：全部结束后 `git status --porcelain` 必须是干净的
@@ -42,3 +222,5 @@
 - 基线绿：五个文件第一次一起跑 **5 passed / 54 tests**。
 - 探针结果：5/5 变红；恢复后五个文件各自再跑，逐个回绿（12 / 16 / 9 / 8 / 9）。
 - 探针结束后 `git status --porcelain` 为空（无残留探针、无 exe 噪声）。
+- 2026-12-13 补录「红的样子」时，在 `main`（`a43c64c6`）上按同一探针改动**复现重跑**了一次：
+  五个文件基线仍 54 passed，五个探针仍全红且 failed 数与上表逐条一致，恢复后仍全绿。

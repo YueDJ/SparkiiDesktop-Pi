@@ -32,6 +32,7 @@ describe('runWithLoading — 成功路径', () => {
 });
 
 describe('runWithLoading — 失败路径', () => {
+  // 变异探针验证过（docs/operations/mutation-audit.md）——重写这个用例后需要重新探针。
   it('先给错误，再收尾；返回 failed 而不是 reject', async () => {
     const order: string[] = [];
     const outcome = await runWithLoading<number>(async () => { throw new Error('EACCES: 权限不足'); }, {

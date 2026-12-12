@@ -631,6 +631,7 @@ describe('C4 宿主接线：谁传了哪几根线，就是用户看到的那几�
 
 // ── C5 安全绑定 ──────────────────────────────────────────────────────────────
 describe('C5 安全绑定：允许差异的理由要能落到 profile 上', () => {
+  // 变异探针验证过（docs/operations/mutation-audit.md）——重写这个用例后需要重新探针。
   it('外发脱敏必须接上，且接的是脱敏器本体', () => {
     const problems: string[] = [];
     const wiring = { radar: hostAttributes('radar', pair.sides.radar), bid: hostAttributes('bid', pair.sides.bid) };
