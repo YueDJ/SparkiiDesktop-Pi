@@ -1615,3 +1615,58 @@ describe('会话加载失败', () => {
     }
   });
 });
+
+describe('新增章节写盘失败', () => {
+  it('写被拒：错误与重试文案可见，且不留指向不存在文件的章节', async () => {
+    const tracker = trackRejections();
+    try {
+      const api = makeApi({ sessions: [], project: projectFixture() });
+      const writeOk = api.workspaceWrite.getMockImplementation()!;
+      (window as any).sparkii = api;
+      renderSurface(api, 's1');
+      await screen.findByText('章节大纲');
+      expect(screen.queryAllByTestId(/^chapter-status-/).length).toBe(2);
+
+      // 红：点了像没点——没有提示，还多一条 unhandled rejection。
+      api.workspaceWrite.mockRejectedValue(new Error('ENOSPC: 磁盘已满'));
+      fireEvent.click(screen.getByLabelText('新增章节'));
+
+      await waitFor(() => expect(screen.getByTestId('status-slot').textContent).toContain('新增章节失败'));
+      const status = screen.getByTestId('status-slot').textContent ?? '';
+      expect(status).toContain('ENOSPC');
+      expect(status).toContain('再点一次');
+      expect(status).not.toContain('未知错误');
+      // 没有半成品：大纲（project.json）一个字节都没写，列表还是原来两章。
+      expect(api.workspaceWrite.mock.calls.some((c: any[]) => c[0].path === 'project.json')).toBe(false);
+      expect(screen.queryAllByTestId(/^chapter-status-/).length).toBe(2);
+
+      // 重试：同一个按钮，恢复后可补上。
+      api.workspaceWrite.mockImplementation(writeOk);
+      fireEvent.click(screen.getByLabelText('新增章节'));
+      await waitFor(() => expect(screen.queryAllByTestId(/^chapter-status-/).length).toBe(3));
+
+      await flushRejections();
+      expect(tracker.seen).toEqual([]);
+    } finally {
+      tracker.stop();
+    }
+  });
+
+  it('正文文件写不进去（ok:false）时不把章节写进 project.json', async () => {
+    const api = makeApi({ sessions: [], project: projectFixture() });
+    const writeOk = api.workspaceWrite.getMockImplementation()!;
+    api.workspaceWrite.mockImplementation(async (arg: any) => (
+      String(arg.path).startsWith('output/manuscript/')
+        ? { ok: false, op: 'write', path: arg.path, code: 'DENIED' }
+        : writeOk(arg)
+    ));
+    (window as any).sparkii = api;
+    renderSurface(api, 's1');
+    await screen.findByText('章节大纲');
+    fireEvent.click(screen.getByLabelText('新增章节'));
+    await waitFor(() => expect(screen.getByTestId('status-slot').textContent).toContain('新增章节失败'));
+    // 章节文件没落地，就不许在 project.json 里留一个指向它的条目。
+    expect(api.workspaceWrite.mock.calls.some((c: any[]) => c[0].path === 'project.json')).toBe(false);
+    expect(screen.queryAllByTestId(/^chapter-status-/).length).toBe(2);
+  });
+});

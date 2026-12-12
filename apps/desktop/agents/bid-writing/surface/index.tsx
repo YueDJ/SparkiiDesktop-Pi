@@ -171,6 +171,11 @@ type StatusTone = 'info' | 'ok' | 'error';
  * 读的是工作区里的 project.json 与当前章节正文，两者任一读不到都落到这里。
  */
 const SESSION_LOAD_FAILED = '项目读取失败：没能读到这个项目的 project.json 或当前章节正文，可以重试一次';
+/**
+ * 新增章节写不进去时：先说结果（大纲没变），再给下一步（同一个按钮重试）。
+ * 这个按钮没有 loading 态，静默失败就完全等于「点了没反应」。
+ */
+const ADD_CHAPTER_FAILED = '新增章节失败，大纲未改动；可以再点一次「＋ 新增章节」重试';
 
 /**
  * Unsaved chapter drafts are parked in localStorage instead of being held only
@@ -1619,22 +1624,36 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       return;
     }
     const { chapters, chapter } = added;
-    void (async () => {
+    void runWithLoading(async () => {
       // 先落一个空的正文文件（与建项目时的骨架写法一致），再写 project.json。
-      if (chapter.file) await writeChapter(sessionId, chapter.file, `# ${chapter.title}\n\n`);
-      const ok = await writeChapters(chapters, `已新增章节 ${chapter.id} · ${chapter.title}，点「改名」可改标题`);
-      if (!ok) return;
-      setPendingDeleteId(null);
-      setFocusedChapterId(chapter.id);
-      if (parentId) {
-        setCollapsedChapters((prev) => {
-          if (!prev.has(parentId)) return prev;
-          const nextCollapsed = new Set(prev);
-          nextCollapsed.delete(parentId);
-          return nextCollapsed;
-        });
+      // 正文文件没落地就写大纲，会留下一条指向不存在文件的章节——既没得重试也看不见。
+      if (chapter.file && !(await writeChapter(sessionId, chapter.file, `# ${chapter.title}\n\n`))) {
+        return 'chapter-refused' as const;
       }
-    })();
+      const ok = await writeChapters(chapters, `已新增章节 ${chapter.id} · ${chapter.title}，点「改名」可改标题`);
+      return ok ? ('ok' as const) : ('outline-refused' as const);
+    }, {
+      // 写盘拒绝（IPC 抛错）：不吞、不留一条 unhandled rejection，直接写进状态条。
+      onError: (detail) => notify(withDetail(ADD_CHAPTER_FAILED, detail), 'error'),
+      onValue: (result) => {
+        if (result === 'chapter-refused') {
+          notify(ADD_CHAPTER_FAILED, 'error');
+          return;
+        }
+        // 大纲写失败已经由 writeChapters 自己报了（「大纲未保存…」），不重复。
+        if (result !== 'ok') return;
+        setPendingDeleteId(null);
+        setFocusedChapterId(chapter.id);
+        if (parentId) {
+          setCollapsedChapters((prev) => {
+            if (!prev.has(parentId)) return prev;
+            const nextCollapsed = new Set(prev);
+            nextCollapsed.delete(parentId);
+            return nextCollapsed;
+          });
+        }
+      },
+    });
   }, [activeProject, sessionId, writeChapters, notify]);
 
   const moveOutlineChapter = useCallback((id: string, direction: 'up' | 'down') => {
