@@ -10,6 +10,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { resetAuditThrottle } from '../../electron/main/update/audit.js';
@@ -193,17 +194,30 @@ describe('createLocalFeedExecutor.request()', () => {
     protocol: 'file:', hostname: '', path,
   });
 
+  // 从真实 file:// URL 派生 options，与 electron-updater 在 file:// 上的实际形态一致（hostname 为空）。
+  // 注意：这里不能手工给绝对路径加 '/'（`}/${p}`）——Linux 上 p 本身已以 '/' 开头，
+  // 拼出来是 `//tmp/…`，`file://tmp/…` 会把第一段 'tmp' 当成 host，
+  // electron-updater/Node 随后抛 ERR_INVALID_FILE_URL_HOST（Windows 因盘符才侥幸通过）。
+  const fileOptsFrom = (fileUrl: string | URL): RequestOptions => {
+    const u = typeof fileUrl === 'string' ? new URL(fileUrl) : fileUrl;
+    return fileOpts(u.pathname);
+  };
+
   it('只接受约定本地 latest.yml 路径（含 ?noCache= query）→ 返回派生文件 Buffer', async () => {
-    // 模拟 configureRequestUrl 写入的 options：path 带 ?noCache=
-    const p = latestYmlPath(dir).replace(/\\/g, '/');
-    const opts: RequestOptions = fileOpts(`/${p}?noCache=abc`);
+    // 模拟 configureRequestUrl 写入的 options：path 来自真实 URL（feedUrl + latest.yml），带 ?noCache=
+    const base = fileOptsFrom(new URL('latest.yml', feedUrl));
+    const opts: RequestOptions = { ...base, path: `${base.path}?noCache=abc` };
+    // 不依赖平台的守卫：href 必须是 file:///…（三个斜杠，host 为空）。
+    // 旧写法 `/${p}` 在 Linux（p 本身已以 '/' 开头）会拼出 `//tmp/…`，host 变 'tmp'；
+    // Windows 只是因 p 是 `C:/…` 才凑出单个 `/`，属于侥幸——这里的断言把这个假设写死。
+    expect(new URL(`file:${opts.path ?? ''}`).host).toBe('');
     const buf = await executor.request(opts);
     expect(buf.toString('utf8')).toBe(YML);
   });
 
   it('file: 但路径非 latest.yml（越界）→ 抛错 fail closed', async () => {
-    const p = join(dir, 'updates', 'feed', 'other.yml').replace(/\\/g, '/');
-    await expect(executor.request(fileOpts(`/${p}`))).rejects.toThrow();
+    const outside = pathToFileURL(join(dir, 'updates', 'feed', 'other.yml'));
+    await expect(executor.request(fileOptsFrom(outside))).rejects.toThrow();
   });
 
   it('其它 scheme（http/https）→ 抛错 fail closed', async () => {
