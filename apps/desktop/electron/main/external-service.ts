@@ -341,14 +341,17 @@ export class ExternalServiceHub {
 
 
   private async effectiveToken(_service: ExternalServiceDefinition, config: StoredConfig): Promise<{ config: StoredConfig; token?: string; platform?: boolean }> {
-    // 旧连接闸门（设计 v1.2 §6.5 第 1 条）：平台票存在或已标 superseded，旧 Key 取不出来。
-    if (config.mode === 'disabled' || await this.options.legacyBlocked?.()) return { config, token: undefined };
+    // ① 平台路由优先（B1）：有票就带平台票。原先旧闸门在平台分支之上，
+    //    而「有票」恰好也满足旧闸门，于是平台分支永远不可达、雷达带着空 token 出去。
     const platform = await this.options.platformTicket?.() ?? null;
-    // 平台票就是 /v1/* 的唯一凭据：没有换票，也没有 12h 票落盘；地址随平台下发。
-    if (platform) {
-      const baseUrl = config.baseUrl ?? this.options.platformBaseUrl?.() ?? undefined;
+    if (platform !== null && (this.options.platformRoute?.() ?? true)) {
+      // P1：平台态下地址一律取平台下发的同源 origin。旧文件里的 host 是旧连接，
+      // 不能因为它存在就优先（否则「本机恰好已经改对」的机器绿灯、其它机器复发）。
+      const baseUrl = this.options.platformBaseUrl?.() ?? config.baseUrl ?? undefined;
       return { config: baseUrl ? { ...config, baseUrl, mode: 'live' } : config, token: platform, platform: true };
     }
+    // ② 旧连接闸门：disabled，或平台托管 / 已 superseded 时旧 Key 取不出来。
+    if (config.mode === 'disabled' || await this.options.legacyBlocked?.()) return { config, token: undefined };
     return { config, token: this.token(config) };
   }
 
@@ -587,10 +590,12 @@ export class ExternalServiceHub {
       const service = this.service(serviceId);
       const request = validateRequest(raw);
       let config = this.readConfig(service);
-      if (config.mode === 'disabled') throw new ConnectorServiceError('NOT_CONFIGURED', 'legacy connection is superseded');
-      if (!config.mode || !['mock', 'live'].includes(config.mode)) throw new Error('invalid connector mode');
+      // 先拆谓词让平台分支可达（B1）：平台票在时旧闸门不再早退。
       const authenticated = await this.effectiveToken(service, config);
       config = authenticated.config;
+      // 平台态下 supersede 写的 `disabled` 是「平台接管」，不是失败；仅非平台时硬失败。
+      if (config.mode === 'disabled' && !authenticated.platform) throw new ConnectorServiceError('NOT_CONFIGURED', 'legacy connection is superseded');
+      if (!config.mode || !['mock', 'live'].includes(config.mode)) throw new Error('invalid connector mode');
       if (config.mode === 'live' && !authenticated.platform && !this.getConfig(serviceId).configured) throw new ConnectorServiceError('NOT_CONFIGURED', 'live service is not configured; mock fallback is disabled');
       const token = authenticated.token;
       const usingPlatform = authenticated.platform === true;
@@ -675,9 +680,10 @@ export class ExternalServiceHub {
       const request = validateRequest(raw);
       if (request.method !== 'GET') throw new Error('SSE subscriptions must use GET');
       let config = this.readConfig(service);
-      if (config.mode === 'disabled') throw new ConnectorServiceError('NOT_CONFIGURED', 'legacy connection is superseded');
       const authenticated = await this.effectiveToken(service, config);
       config = authenticated.config;
+      // 平台态下 supersede 写的 `disabled` 是「平台接管」，不是失败。
+      if (config.mode === 'disabled' && !authenticated.platform) throw new ConnectorServiceError('NOT_CONFIGURED', 'legacy connection is superseded');
       if (config.mode === 'live' && !authenticated.platform && !this.getConfig(serviceId).configured) throw new ConnectorServiceError('NOT_CONFIGURED', 'live service is not configured; mock fallback is disabled');
       if (!service.mockSubscribe && config.mode === 'mock') throw new Error('service has no mock SSE transport');
       const token = authenticated.token;

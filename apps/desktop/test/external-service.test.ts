@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AuditStore } from '@sparkii/approval';
@@ -175,10 +175,17 @@ describe('platform ticket and verified roles (no 12h exchange)', () => {
     bases.push(base);
     const dataDir = join(base, 'data');
     const audit = { append: vi.fn(async (event: unknown) => event) } as unknown as AuditStore;
+    // 与装配根一致：三个选项从**同一个**平台会话事实推导。旧测试造了
+    // `platformTicket: 'spk' + legacyBlocked: false`——生产不可能出现（有票恰好
+    // 会让闸门为真），于是它一直在给“平台分支不可达”发绿灯。
+    const ticket: string | null = 'spk_platform';
     const hub = new ExternalServiceHub({
       dataDir, audit, safeStorage: fakeStorage(), fetchImpl,
-      platformTicket: () => 'spk_platform',
-      legacyBlocked: () => false,
+      platformTicket: () => ticket,
+      platformRoute: () => ticket !== null,
+      platformManaged: () => ticket !== null,
+      legacyBlocked: () => ticket !== null,
+      platformBaseUrl: () => 'https://radar.example',
     });
     hub.register(userDefinition());
     expect(await hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl: 'https://radar.example', token: TOKEN })).toMatchObject({ ok: true });
@@ -187,6 +194,62 @@ describe('platform ticket and verified roles (no 12h exchange)', () => {
     expect(calls).not.toContain('/v1/auth/token');
     // 12h 票与兑换凭据都不再落盘。
     expect(readFileSync(join(dataDir, 'external-services', 'radar.json'), 'utf8')).not.toContain('userToken');
+  });
+
+  it('routes to the platform origin even when the stored file still points at an old host (P1)', async () => {
+    const origins: string[] = [];
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      origins.push(new URL(String(input)).origin);
+      return json({ ok: true });
+    }) as unknown as typeof fetch;
+    const base = mkdtempSync(join(tmpdir(), 'sparkii-platform-origin-'));
+    bases.push(base);
+    const dataDir = join(base, 'data');
+    const events: Array<Record<string, unknown>> = [];
+    const audit = {
+      append: vi.fn(async (event: Record<string, unknown>) => { events.push(event); return event; }),
+    } as unknown as AuditStore;
+    const ticket = 'spk_platform';
+    const hub = new ExternalServiceHub({
+      dataDir, audit, safeStorage: fakeStorage(), fetchImpl,
+      platformTicket: () => ticket,
+      platformRoute: () => true,
+      platformManaged: () => true,
+      legacyBlocked: () => true,
+      platformBaseUrl: () => 'https://platform.example',
+    });
+    hub.register(definition());
+    // 旧文件里还是旧 host：平台态下它必须一次也不被使用。
+    mkdirSync(join(dataDir, 'external-services'), { recursive: true });
+    writeFileSync(join(dataDir, 'external-services', 'radar.json'), JSON.stringify({
+      mode: 'live', baseUrl: 'http://127.0.0.1:8000', tokenEncrypted: Buffer.from('enc:' + TOKEN).toString('base64'), tokenOrigin: 'http://127.0.0.1:8000',
+    }));
+    expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders' })).toMatchObject({ ok: true });
+    expect(origins).toEqual(['https://platform.example']);
+  });
+
+  it('treats a superseded (disabled) config as platform-managed instead of failing', async () => {
+    const fetchImpl = vi.fn(async () => json({ ok: true })) as unknown as typeof fetch;
+    const base = mkdtempSync(join(tmpdir(), 'sparkii-platform-disabled-'));
+    bases.push(base);
+    const dataDir = join(base, 'data');
+    const hub = new ExternalServiceHub({
+      dataDir, audit: { append: vi.fn(async (event: unknown) => event) } as unknown as AuditStore,
+      safeStorage: fakeStorage(), fetchImpl,
+      platformTicket: () => 'spk_platform',
+      platformRoute: () => true,
+      platformManaged: () => true,
+      legacyBlocked: () => true,
+      platformBaseUrl: () => 'https://platform.example',
+    });
+    hub.register(definition());
+    mkdirSync(join(dataDir, 'external-services'), { recursive: true });
+    writeFileSync(join(dataDir, 'external-services', 'radar.json'), JSON.stringify({
+      mode: 'disabled', baseUrl: 'https://old.example', superseded: true,
+    }));
+    expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders' })).toMatchObject({ ok: true });
+    const [, init] = vi.mocked(fetchImpl).mock.calls[0];
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer spk_platform');
   });
 
   it('sends x-client-version on platform requests and refuses renderer spoofing', async () => {
