@@ -401,6 +401,13 @@ input[type=checkbox] { accent-color:var(--accent); }
 .doc-source { margin:8px 0 0; font-size:var(--fs-2xs); color:var(--text-3); }
 .doc-note { margin:6px 0 12px; font-size:var(--fs-2xs); color:var(--text-3); }
 .doc-paper section p { white-space:pre-wrap; }
+.doc-group { margin-top:16px; }
+.doc-group-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px; }
+.doc-att-name { font-size:var(--fs-2xs); color:var(--text-3); }
+.doc-att-jump { margin-left:auto; }
+.doc-gap { margin:4px 0; padding:2px 8px; font-size:var(--fs-2xs); color:var(--amber); background:var(--amber-soft); border-radius:var(--radius-pill); display:inline-block; }
+.doc-focus { outline:1px solid var(--accent); outline-offset:4px; border-radius:var(--r-ctl); }
+.nc-jump { border:0; background:none; padding:0; cursor:pointer; text-decoration:underline; }
 .tabs { display:flex; gap:20px; border-bottom:1px solid var(--border); margin-top:16px; overflow:auto; }
 .tab {
   height:41px; display:flex; align-items:center; gap:5px; padding:0; border:0;
@@ -460,7 +467,7 @@ input[type=checkbox] { accent-color:var(--accent); }
 .doc-paper { padding:20px; background:var(--surface-2); border:1px solid var(--border); border-radius:var(--r-card); margin-top:18px; }
 .doc-paper h2 { font-size:var(--fs-lg); }
 .doc-meta { font-size:var(--fs-2xs); color:var(--text-3); margin:7px 0 18px; }
-.doc-paper h4 { font-size:var(--fs-sm); margin:16px 0 6px; }
+.doc-paper h4 { font-size:var(--fs-sm); margin:0; }
 .doc-paper p { font-size:var(--fs-sm); color:var(--text-2); white-space:pre-wrap; line-height:1.75; }
 
 /* attachments */
@@ -479,6 +486,7 @@ input[type=checkbox] { accent-color:var(--accent); }
 .attach-name { font-size:var(--fs-sm); font-weight:550; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .attach-meta { font-size:var(--fs-2xs); color:var(--text-3); margin-top:2px; }
 .attach-row[aria-busy="true"] .attach-meta { color:var(--accent); font-variant-numeric:tabular-nums; }
+.attach-row.highlight { background:var(--primary-soft); border-radius:var(--r-ctl); }
 .attach-actions { display:flex; gap:6px; flex:none; }
 .attach-preview { min-height:320px; }
 .radar-doc-preview { display:block; width:100%; }

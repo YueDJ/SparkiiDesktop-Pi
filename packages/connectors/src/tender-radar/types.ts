@@ -268,6 +268,8 @@ export type TenderDocumentStatus = 'ok' | 'missing' | 'outdated';
 /** One missing stretch of stored text; `paragraph` is only anchored inside one paragraph. */
 export interface TenderContentGap {
   source?: 'announcement' | 'attachment' | 'attachment_text';
+  /** attachment / attachment_text 缺口归属哪个附件；没有就只能算「未定位」。 */
+  attachmentId?: string;
   ord?: number;
   paragraph?: number;
 }

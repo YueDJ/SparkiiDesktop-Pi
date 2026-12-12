@@ -131,6 +131,9 @@ describe('normalizeDocument / normalizeSimilarCases', () => {
     expect(document.pages).toEqual([{ page: 1, text: '正文' }]);
     expect(document.status).toBe('outdated');
     expect(document.contentGaps).toHaveLength(1);
+    // 缺口归属（attachmentId）原样透传：客户端靠它把标记画进对应附件组。
+    expect(normalizeDocument({ contentGaps: [{ source: 'attachment', attachmentId: 'a1', ord: 7 }] }).contentGaps)
+      .toEqual([{ source: 'attachment', attachmentId: 'a1', ord: 7 }]);
     expect(document.source).toEqual({ kind: 'archived', name: '归档原文', url: 'https://example.invalid/doc', fetchedAt: '2026-11-01' });
     // 未知 status 不臆测成 ok/missing；空数组是“比过、没缺口”的事实，保留成 []。
     expect(normalizeDocument({ status: 'weird', contentGaps: [] }).status).toBeUndefined();

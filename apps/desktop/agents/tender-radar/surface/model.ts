@@ -1,4 +1,4 @@
-import type { Analysis, DocumentPage, ScoreBand, ScoreUnavailableCode, Tender, TenderAttachment, TenderDocument, TenderFacts, TenderScore, TenderTimelineItem, TenderVersion } from '@sparkii/connectors';
+import type { Analysis, DocumentPage, ScoreBand, ScoreUnavailableCode, Tender, TenderAttachment, TenderContentGap, TenderDocument, TenderFacts, TenderScore, TenderTimelineItem, TenderVersion } from '@sparkii/connectors';
 import { redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
 
 export { containsContactData, redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
@@ -211,67 +211,291 @@ export interface ChangeEntry {
   /** Platform sentences, rendered one per line and never re-formatted. */
   details?: string[];
 }
+/* ------------------------------------------------------------------ *
+ * 招标原文：按来源分区（公告 / 各附件 / 附件文本 / 未标注来源）。
+ *
+ * 只有一条分支：`hasStructuredPages`。老平台（pages 里没有 source）走 legacy 按页渲染；
+ * 新平台按 source 分区；混合数据也走分区，但无 source 的条目单独成组（不替它编来源）。
+ * 分组键是 `attachmentId`：两个 PDF 都有第 1/2/3 页，只按 page 分会互相吞。
+ * ------------------------------------------------------------------ */
+
+export type DocumentGroupKind = 'page' | 'announcement' | 'attachment' | 'attachment_text' | 'unlabeled';
+
+/** 原文里的一块：正文，或一个缺口标记（缺口只在确定性成立时插）。 */
+export interface DocumentBlock {
+  kind: 'text' | 'gap';
+  text: string;
+  /** gap 块合并进来的缺口个数；只数落在这个位置的缺口单元，不数正文。 */
+  count?: number;
+  /** 段号/页号锚点：`announcement:p2` / `att:a1:p3`；legacy 与无来源的块没有锚点。 */
+  anchor?: string;
+}
+
 export interface DocumentGroup {
   key: string;
+  kind: DocumentGroupKind;
   title: string;
-  text: string;
-  kind: 'page' | 'announcement' | 'attachment' | 'unlabeled';
+  /** 附件的平台识别名（白名单命中才有）；段头追加它，tooltip 说明「按招标文件内容识别」。 */
+  displayName?: string;
+  attachmentId?: string;
+  /** 附件组总页数，直接读 chunk 的 `pageCount`，不自己数页。 */
+  pageCount?: number;
+  /** 附件是否出现在 `attachments[]` 里；false → 段头标「未出现在附件列表」且不给序号。 */
+  listed?: boolean;
+  /** legacy 页组的页码。 */
+  page?: number;
+  blocks: DocumentBlock[];
+}
+
+/** 有没有结构化 source；混合数据也算（无 source 的条目会单独成组）。 */
+export function hasStructuredPages(pages: readonly DocumentPage[]): boolean {
+  return pages.some((page) => page.source !== undefined);
+}
+
+export type DocumentAnchor =
+  | { kind: 'announcement'; paragraph: number }
+  | { kind: 'attachment'; attachmentId: string; page: number };
+
+/** 锚点只由平台字段生成：公告存段号（page 恒 0），附件存 attachmentId + 真实页码。 */
+export function documentAnchor(
+  page: Pick<DocumentPage, 'source' | 'page' | 'attachmentId' | 'paragraph'>,
+): string | null {
+  if (page.source === 'announcement' && typeof page.paragraph === 'number') return `announcement:p${page.paragraph}`;
+  if ((page.source === 'attachment' || page.source === 'attachment_text') && page.attachmentId) {
+    return `att:${page.attachmentId}:p${page.page}`;
+  }
+  return null;
+}
+
+/** 解析锚点；解析不出来（批注里手写的自由文本）返回 null，绝不猜它的含义。 */
+export function parseDocumentAnchor(anchor: string | null | undefined): DocumentAnchor | null {
+  const value = anchor?.trim();
+  if (!value) return null;
+  const announcement = /^announcement:p(\d+)$/.exec(value);
+  if (announcement) return { kind: 'announcement', paragraph: Number(announcement[1]) };
+  const attachment = /^att:(.+):p(\d+)$/.exec(value);
+  if (attachment) return { kind: 'attachment', attachmentId: attachment[1]!, page: Number(attachment[2]) };
+  return null;
+}
+
+export const documentGapLabel = (count: number): string => `（内容缺失 ${count} 处）`;
+
+/** 正在合并的一段（公告的一段 / 附件的一页 / 文字层的一条）与它的原始 chunk。 */
+interface DraftBlock { parts: DocumentPage[]; paragraph?: number }
+
+function draftText(block: DraftBlock): string {
+  // 同段 chunk 之间不加分隔符；整段拼完才 trim 一次（逐块 trim 会吃掉边界空格）。
+  return block.parts.map((part) => part.text).join('').trim();
+}
+
+function blocksOf(draft: DraftBlock[], marks: Map<number, Set<string>>): DocumentBlock[] {
+  const blocks: DocumentBlock[] = [];
+  for (let index = 0; index <= draft.length; index += 1) {
+    const units = marks.get(index);
+    if (units?.size) blocks.push({ kind: 'gap', text: documentGapLabel(units.size), count: units.size });
+    const block = draft[index];
+    if (!block) continue;
+    const anchor = documentAnchor(block.parts[0]!);
+    blocks.push({ kind: 'text', text: draftText(block), ...(anchor ? { anchor } : {}) });
+  }
+  return blocks;
+}
+
+/** 缺掉的序号：只看组内已有的最小/最大序号之间的洞，不猜组外。 */
+function missingBetween(values: number[], floor: number): number[] {
+  const present = [...new Set(values)].sort((a, b) => a - b);
+  if (!present.length) return [];
+  const seen = new Set(present);
+  const from = Math.min(floor, present[0]!);
+  const missing: number[] = [];
+  for (let value = from; value <= present[present.length - 1]!; value += 1) {
+    if (!seen.has(value)) missing.push(value);
+  }
+  return missing;
+}
+
+function minOrd(block: DraftBlock): number | undefined {
+  const ords = block.parts.flatMap((part) => (typeof part.ord === 'number' ? [part.ord] : []));
+  return ords.length ? Math.min(...ords) : undefined;
+}
+
+/** 缺口插在「第一个序号大于它的块」之前；没有更大的序号就落到组末。 */
+function insertAt(draft: DraftBlock[], missing: number, pick: (block: DraftBlock) => number | undefined): number {
+  for (let index = 0; index < draft.length; index += 1) {
+    const value = pick(draft[index]!);
+    if (value !== undefined && value > missing) return index;
+  }
+  return draft.length;
+}
+
+function addUnit(marks: Map<number, Set<string>>, at: number, unit: string): void {
+  const units = marks.get(at) ?? new Set<string>();
+  units.add(unit);
+  marks.set(at, units);
+}
+
+const gapOrd = (gap: TenderContentGap): number | undefined => (typeof gap.ord === 'number' ? gap.ord : undefined);
+const gapParagraph = (gap: TenderContentGap): number | undefined => (typeof gap.paragraph === 'number' ? gap.paragraph : undefined);
+
+/**
+ * 公告：按数组顺序（page 恒 0，不是顺序依据），相邻且 paragraph 相同的 chunk 直接拼。
+ * 缺口标记只从确定性的信号来：ord 跳号优先，没有 ord 才回落到段号跳号；两者都成立也只有一处标记。
+ * 平台 contentGaps 里带 source 的缺口落到同一组，和跳号检测按序号去重（同一处只标一次）。
+ */
+function announcementGroup(chunks: DocumentPage[], gaps: TenderContentGap[] | undefined): DocumentGroup {
+  const draft: DraftBlock[] = [];
+  for (const chunk of chunks) {
+    const last = draft[draft.length - 1];
+    if (last && typeof chunk.paragraph === 'number' && last.paragraph === chunk.paragraph) last.parts.push(chunk);
+    else draft.push({ parts: [chunk], ...(typeof chunk.paragraph === 'number' ? { paragraph: chunk.paragraph } : {}) });
+  }
+  const marks = new Map<number, Set<string>>();
+  // 缺口只在两个条件同时成立时插：平台说这段有缺口（contentGaps 非空），并且组内序号能确定性证伪。
+  // 平台说没有缺口（`[]`）时正文不画标记，否则会和「依据」里的「未发现缺失」自相矛盾。
+  if (gaps?.length) {
+    const ords = chunks.flatMap((chunk) => (typeof chunk.ord === 'number' ? [chunk.ord] : []));
+    if (ords.length) {
+      for (const missing of missingBetween(ords, Math.min(...ords))) {
+        addUnit(marks, insertAt(draft, missing, minOrd), `ord:${missing}`);
+      }
+    } else {
+      const paragraphs = chunks.flatMap((chunk) => (typeof chunk.paragraph === 'number' ? [chunk.paragraph] : []));
+      for (const missing of missingBetween(paragraphs, 1)) {
+        addUnit(marks, insertAt(draft, missing, (block) => block.paragraph), `para:${missing}`);
+      }
+    }
+    gaps.forEach((gap, index) => {
+      if (gap.source !== 'announcement') return;
+      const ord = gapOrd(gap);
+      const paragraph = gapParagraph(gap);
+      const at = ord !== undefined
+        ? insertAt(draft, ord, minOrd)
+        : paragraph !== undefined ? insertAt(draft, paragraph, (block) => block.paragraph) : draft.length;
+      const unit = ord !== undefined ? `ord:${ord}` : paragraph !== undefined ? `para:${paragraph}` : `gap:${index}`;
+      addUnit(marks, at, unit);
+    });
+  }
+  return { key: 'announcement', kind: 'announcement', title: '公告正文', blocks: blocksOf(draft, marks) };
+}
+
+/** 一个附件一页一块：按 page 升序；同页多 chunk 直接拼（它们是同一页的连续切片）。 */
+function attachmentGroup(chunks: DocumentPage[], gaps: TenderContentGap[], attachmentId: string, index: number | null): DocumentGroup {
+  const byPage = new Map<number, DocumentPage[]>();
+  for (const chunk of chunks) {
+    const bucket = byPage.get(chunk.page) ?? [];
+    bucket.push(chunk);
+    byPage.set(chunk.page, bucket);
+  }
+  const draft: DraftBlock[] = [...byPage.keys()].sort((a, b) => a - b).map((page) => ({ parts: byPage.get(page)! }));
+  const marks = new Map<number, Set<string>>();
+  gaps.forEach((gap, gapIndex) => {
+    if (gap.source !== 'attachment' || (gap.attachmentId ?? undefined) !== attachmentId) return;
+    const ord = gapOrd(gap);
+    addUnit(marks, ord !== undefined ? insertAt(draft, ord, minOrd) : draft.length, ord !== undefined ? `ord:${ord}` : `gap:${gapIndex}`);
+  });
+  const pageCount = chunks.find((chunk) => typeof chunk.pageCount === 'number')?.pageCount;
+  const displayName = chunks.find((chunk) => chunk.displayName)?.displayName;
+  // 段头：附件 N（M 页）；不在 attachments[] 里的不给序号，单独标出来。
+  const title = index === null
+    ? `${displayName ?? '附件'}${pageCount !== undefined ? `（${pageCount} 页）` : ''}`
+    : `附件 ${index + 1}${pageCount !== undefined ? `（${pageCount} 页）` : ''}`;
+  return {
+    key: `attachment-${attachmentId}`,
+    kind: 'attachment',
+    title,
+    ...(displayName ? { displayName } : {}),
+    attachmentId,
+    ...(pageCount !== undefined ? { pageCount } : {}),
+    listed: index !== null,
+    blocks: blocksOf(draft, marks),
+  };
+}
+
+/** 附件文本（未取得文件）：自成一组，排在各附件之后，不混进公告。 */
+function textLayerGroup(chunks: DocumentPage[], gaps: TenderContentGap[]): DocumentGroup {
+  const draft: DraftBlock[] = chunks.map((chunk) => ({ parts: [chunk] }));
+  const marks = new Map<number, Set<string>>();
+  gaps.forEach((gap, index) => {
+    if (gap.source !== 'attachment_text') return;
+    const ord = gapOrd(gap);
+    addUnit(marks, ord !== undefined ? insertAt(draft, ord, minOrd) : draft.length, ord !== undefined ? `ord:${ord}` : `gap:${index}`);
+  });
+  return { key: 'attachment-text', kind: 'attachment_text', title: '附件文本（未取得文件）', blocks: blocksOf(draft, marks) };
+}
+
+/** 无 source 的条目（混合数据）：单独一组排在最后，不并进公告。 */
+function unlabeledGroup(chunks: DocumentPage[]): DocumentGroup {
+  return {
+    key: 'unlabeled',
+    kind: 'unlabeled',
+    title: '未标注来源的内容',
+    blocks: chunks.map((chunk) => ({ kind: 'text', text: chunk.text.trim() })),
+  };
+}
+
+/** legacy（老平台没有 source）：按 page 分组，保持今天的按页渲染。 */
+function legacyGroups(pages: readonly DocumentPage[]): DocumentGroup[] {
+  const byPage = new Map<number, string[]>();
+  for (const page of pages) {
+    const bucket = byPage.get(page.page) ?? [];
+    bucket.push(page.text);
+    byPage.set(page.page, bucket);
+  }
+  return [...byPage.entries()].map(([number, texts]) => ({
+    key: `page-${number}`,
+    kind: 'page' as const,
+    title: `第 ${number} 页`,
+    page: number,
+    blocks: [{ kind: 'text' as const, text: texts.join('\n\n') }],
+  }));
 }
 
 /**
- * 原文分组只有一条分支：
- * - 老形状（没有任何 source）→ 按 page 分组，保持今天的渲染；
- * - 新形状 → 公告合并成一段，附件按 attachmentId + page 分，无 source 的条目单独置尾；
- * - 混合数据也走新形状，但不会把无 source 的条目并进公告（不替它编来源）。
- * 数组顺序是公告唯一的顺序依据，这里不做按 page 重排。
+ * 原文分组。`attachmentIds` 是 `attachments[]` 的顺序：附件序号按它来，不在里面的排最后。
+ * `document.contentGaps` 缺失（老服务端）时完全不提缺口；`[]` 与缺失是两件事。
  */
-export function groupDocumentPages(pages: DocumentPage[]): DocumentGroup[] {
-  const structured = pages.some((page) => page.source !== undefined);
-  if (!structured) {
-    const groups = new Map<number, string[]>();
-    for (const page of pages) {
-      const bucket = groups.get(page.page) ?? [];
-      bucket.push(page.text);
-      groups.set(page.page, bucket);
-    }
-    return [...groups.entries()].map(([number, texts]) => ({
-      key: `page-${number}`,
-      title: `第 ${number} 页`,
-      text: texts.join('\n\n'),
-      kind: 'page',
-    }));
-  }
-  const announcement = pages.filter((page) => page.source === 'announcement').map((page) => page.text);
+export function documentGroups(document: TenderDocument, attachmentIds: readonly string[] = []): DocumentGroup[] {
+  const pages = document.pages ?? [];
+  if (!hasStructuredPages(pages)) return legacyGroups(pages);
+  const gaps = document.contentGaps;
   const groups: DocumentGroup[] = [];
-  if (announcement.length) {
-    groups.push({ key: 'announcement', title: '公告正文', text: announcement.join('\n\n'), kind: 'announcement' });
-  }
-  const attachments = new Map<string, { name: string; page: number; pageCount?: number; texts: string[] }>();
+  const announcement = pages.filter((page) => page.source === 'announcement');
+  if (announcement.length) groups.push(announcementGroup(announcement, gaps));
+  const attachments = new Map<string, DocumentPage[]>();
   for (const page of pages) {
-    if (page.source !== 'attachment' && page.source !== 'attachment_text') continue;
-    const attachmentId = page.attachmentId ?? 'attachment';
-    const key = `${attachmentId}:${page.source === 'attachment_text' ? 'text' : page.page}`;
-    const name = page.displayName ?? '附件';
-    const bucket = attachments.get(key) ?? { name, page: page.page, ...(page.pageCount !== undefined ? { pageCount: page.pageCount } : {}), texts: [] };
-    bucket.texts.push(page.text);
-    attachments.set(key, bucket);
+    if (page.source !== 'attachment' || !page.attachmentId) continue;
+    const bucket = attachments.get(page.attachmentId) ?? [];
+    bucket.push(page);
+    attachments.set(page.attachmentId, bucket);
   }
-  const attachmentKeys = [...attachments.keys()];
-  for (const key of attachmentKeys) {
-    const group = attachments.get(key)!;
-    const isTextLayer = key.endsWith(':text');
-    groups.push({
-      key: `attachment-${key}`,
-      title: isTextLayer ? `${group.name} · 文字层` : `${group.name} · 第 ${group.page} 页`,
-      text: group.texts.join('\n\n'),
-      kind: 'attachment',
-    });
-  }
-  const unlabeled = pages.filter((page) => page.source === undefined).map((page) => page.text);
-  if (unlabeled.length) {
-    groups.push({ key: 'unlabeled', title: '未标注来源的内容', text: unlabeled.join('\n\n'), kind: 'unlabeled' });
-  }
+  const ordered = [...new Set(attachmentIds)].filter((id) => attachments.has(id));
+  const unlisted = [...attachments.keys()].filter((id) => !attachmentIds.includes(id));
+  for (const id of ordered) groups.push(attachmentGroup(attachments.get(id)!, gaps ?? [], id, attachmentIds.indexOf(id)));
+  for (const id of unlisted) groups.push(attachmentGroup(attachments.get(id)!, gaps ?? [], id, null));
+  const textLayer = pages.filter((page) => page.source === 'attachment_text');
+  if (textLayer.length) groups.push(textLayerGroup(textLayer, gaps ?? []));
+  const unlabeled = pages.filter((page) => page.source === undefined);
+  if (unlabeled.length) groups.push(unlabeledGroup(unlabeled));
   return groups;
+}
+
+/**
+ * 平台报了缺口、但我们定位不到任何一组的处数。这些缺口不画在别的组里，只在 tooltip 里说明。
+ */
+export function unlocatedGapCount(document: TenderDocument | null | undefined): number {
+  const gaps = document?.contentGaps;
+  if (!gaps?.length) return 0;
+  const pages = document!.pages ?? [];
+  return gaps.filter((gap) => {
+    if (gap.source === 'announcement') return !pages.some((page) => page.source === 'announcement');
+    if (gap.source === 'attachment') {
+      const id = gap.attachmentId;
+      return !id || !pages.some((page) => page.source === 'attachment' && page.attachmentId === id);
+    }
+    if (gap.source === 'attachment_text') return !pages.some((page) => page.source === 'attachment_text');
+    // 没有 source：不替它挑一组。
+    return true;
+  }).length;
 }
 
 const PLATFORM_MISSING = '平台未提供';
@@ -551,7 +775,12 @@ export function evidenceBasis(
   if (loaded?.status === 'missing') details.push('平台还没有这条商机的原文');
   if (loaded?.status === 'outdated') details.push('公告已更新，正文还没重新抓取');
   const gaps = loaded?.contentGaps?.length ?? 0;
-  if (gaps > 0) details.push(`原文有缺失（${gaps} 处）`);
+  if (gaps > 0) {
+    details.push(`原文有缺失（${gaps} 处）`);
+    // 处数只取平台数；定位不到的缺口不画进任何一组，在这里说明。
+    const unlocated = unlocatedGapCount(loaded);
+    if (unlocated > 0) details.push(`另有 ${unlocated} 处未定位`);
+  }
   if (!details.length) return { main: loaded ? '原文未发现缺失' : '平台原文', details };
   return { main: details[0], details };
 }

@@ -6,7 +6,8 @@ import { PrivacyBadge } from './radar-list.js';
 import { ConfirmModal, Layer } from './radar-forms.js';
 import { DocumentPreview, formatFileSize, kindLabel, previewKindOf, type PreviewKind } from './document-preview.js';
 import {
-  bandLabel, buildChangeFeed, deadlineState, decisionOf, dimensionLabel, evidenceBasis, factsOf, formatWhen, groupDocumentPages, isPrivate,
+  bandLabel, buildChangeFeed, deadlineState, decisionOf, dimensionLabel, documentGroups, evidenceBasis, factsOf, formatWhen,
+  hasStructuredPages, isPrivate, parseDocumentAnchor,
   LOCAL_STATUS_NAMES, moneyText, openableInPlace, partialNotice, tabsFor, teamAttachments,
   type ChangeEntry, type DeadlineState, type Decision, type DetailTab, type FactRow, type Opportunity, type PartialNotice, type PersonalNote,
 } from '../model.js';
@@ -151,14 +152,36 @@ function FitPanel({ item, busy, actions, pendingExpired, onRefresh, analysis, do
   </section>;
 }
 
-/** 原文只分一条分支：老形状照旧按页渲染，新形状按 source 分组；混合数据不替无 source 的条目编来源。 */
-function DocumentBody({ document }: { document: TenderDocument }) {
-  const legacy = !document.pages.some((page) => page.source !== undefined);
-  const groups = groupDocumentPages(document.pages);
+/**
+ * 原文：一个渲染器内部分支。
+ * - 老形状（pages 里没有 source）→ 按 page 分组、显示页码，一行中性说明，绝不写「暂不完整」；
+ * - 新形状 → 公告 / 各附件 / 附件文本 / 未标注来源分区，公告不标页码。
+ * 段头与正文都只读 model 的 `documentGroups`，渲染层不做任何排序或补写。
+ */
+function DocumentBody({ document, attachmentIds, focusAnchor, onShowAttachment }: {
+  document: TenderDocument;
+  attachmentIds: readonly string[];
+  focusAnchor?: string | null;
+  onShowAttachment?(attachmentId: string): void;
+}) {
+  const legacy = !hasStructuredPages(document.pages);
+  const groups = documentGroups(document, attachmentIds);
   return <div className="doc-paper" data-testid="document-body" data-shape={legacy ? 'legacy' : 'structured'}>
     <h2>{legacy ? '原文' : '招标原文'}</h2>
     {legacy ? <p className="doc-note">这是平台现有的原文摘录，可能只包含部分内容。</p> : null}
-    {groups.map((group) => <section key={group.key} data-doc-group={group.kind}><h4>{group.title}</h4><p>{group.text}</p></section>)}
+    {groups.map((group) => <section key={group.key} className="doc-group" data-doc-group={group.kind} data-attachment-id={group.attachmentId}>
+      <header className="doc-group-head">
+        <h4>{group.title}</h4>
+        {group.displayName ? <span className="doc-att-name" title="按招标文件内容识别">{group.displayName}</span> : null}
+        {group.listed === false ? <span className="badge outline" title="原文里有这个附件，但附件列表里没有它">未出现在附件列表</span> : null}
+        {group.listed && group.attachmentId && onShowAttachment
+          ? <button className="btn small ghost doc-att-jump" onClick={() => onShowAttachment(group.attachmentId!)}><Icon name="paperclip" size={12} />查看附件</button>
+          : null}
+      </header>
+      {group.blocks.map((block, index) => block.kind === 'gap'
+        ? <p className="doc-gap" key={`gap-${index}`} data-doc-gap={block.count}>{block.text}</p>
+        : <p key={`text-${index}`} className={block.anchor && block.anchor === focusAnchor ? 'doc-focus' : undefined} data-doc-anchor={block.anchor}>{block.text}</p>)}
+    </section>)}
   </div>;
 }
 
@@ -178,11 +201,11 @@ function parseStatusLabel(status?: string): string {
   // No status at all means the service never told us; do not claim the file is queued.
   return '解析状态未知';
 }
-function AttachmentRow({ name, size, meta, kind, local, reading, onPreview, onOpen, onSave, busy }: {
-  name: string; size?: number; meta: string; kind: PreviewKind | null; local: boolean; reading?: boolean;
+function AttachmentRow({ name, size, meta, kind, local, reading, highlight, onPreview, onOpen, onSave, busy }: {
+  name: string; size?: number; meta: string; kind: PreviewKind | null; local: boolean; reading?: boolean; highlight?: boolean;
   onPreview?(): void; onOpen(): void; onSave(): void; busy: boolean;
 }) {
-  return <div className="attach-row" data-testid="attachment-row" aria-busy={reading ? 'true' : undefined}>
+  return <div className={`attach-row${highlight ? ' highlight' : ''}`} data-testid="attachment-row" data-highlighted={highlight ? 'true' : 'false'} aria-busy={reading ? 'true' : undefined}>
     <span className={`attach-icon attach-kind-${kind ?? 'file'}`} aria-hidden="true">{kind ? kindLabel(kind) : <Icon name="doc" size={14} />}</span>
     <div className="attach-main">
       <div className="attach-name" title={name}>{name}</div>
@@ -216,6 +239,10 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
   const [preview, setPreview] = useState<{ name: string; kind: PreviewKind; bytes: ArrayBuffer } | null>(null);
   /** Which attachment row is fetching bytes; the row shows progress and its actions stay disabled. */
   const [fileBusyId, setFileBusyId] = useState<string | null>(null);
+  /** 原文段头的「查看附件」落到附件 tab：切过去并高亮那一行（同一组件内，不发新请求）。 */
+  const [highlightAttachment, setHighlightAttachment] = useState<string | null>(null);
+  /** 批注 anchor（announcement:p2 / att:<id>:p3）定位到原文里的那一块。 */
+  const [focusAnchor, setFocusAnchor] = useState<string | null>(null);
   /** Which verdict was already sent for this report; the strip is single-use to keep counts honest. */
   const [feedbackSent, setFeedbackSent] = useState<'yes' | 'no' | null>(null);
   const fileBusy = fileBusyId !== null;
@@ -245,7 +272,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
     onRefreshDetail?.();
   };
   useEffect(() => {
-    setTab('team'); setDocument(null); setTimeline([]); setCases([]); setDraft(''); setAnchor(''); setEditing(null); setContact(null); setContactError(null); setPreview(null); setFeedbackSent(null); onError(null);
+    setTab('team'); setDocument(null); setTimeline([]); setCases([]); setDraft(''); setAnchor(''); setEditing(null); setContact(null); setContactError(null); setPreview(null); setFeedbackSent(null); setHighlightAttachment(null); setFocusAnchor(null); onError(null);
   }, [item.id, onError]);
   useEffect(() => {
     if (!localContactAvailable) return;
@@ -309,6 +336,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
   const staleNotes = !privateItem && analysis ? notes.filter((note) => note.basedOn < analysis.version) : [];
   const activeAnalysis = progress && ['queued', 'running'].includes(progress.status) ? progress : null;
   const attachments = privateItem ? item.attachments : teamAttachments(item);
+  const attachmentIds = attachments.map((file) => file.id);
   const deadline = deadlineState(item);
   const decision = decisionOf(item);
   const changeFeed = isPrivate(item) ? [] : buildChangeFeed(item, timeline);
@@ -348,17 +376,18 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
           {timelineLoading ? <p className="muted">正在读取平台的变更记录…</p> : <ChangeFeed entries={changeFeed} />}
         </details> : null}
       </div> : null}
-      {tab === 'personal' ? <div role="tabpanel" id="radar-panel-personal" aria-labelledby="radar-tab-personal"><section className="personal-wrap">{staleNotes.length ? <div className="state-banner offline" role="status">部分批注基于旧版详评，未自动合并。</div> : null}<div className="personal-editor"><h3>我的补充 / 修改</h3><textarea aria-label="我的补充" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="记录判断、需要确认的点…" /><input aria-label="批注定位" value={anchor} onChange={(event) => setAnchor(event.target.value)} placeholder="批注定位（选填）" /><div className="pe-actions"><span>{notes.length} 条批注 · 仅保存在本机</span><button className="btn primary small" disabled={!draft.trim() || busy} onClick={() => void save()}>{editing ? '更新' : '保存'}</button>{editing ? <button className="btn small" onClick={() => { setEditing(null); setDraft(''); }}>取消</button> : null}</div></div><div><div className="section-head"><h3>我的批注</h3><span className="local-tag"><Icon name="lock" size={10} /></span></div>{notes.length ? <div className="note-list">{notes.map((note) => <div className="note-card" key={note.id}><div className="nc-head"><span className="nc-anchor">{note.anchor || '全文补充'}</span><span className="local-tag"><Icon name="lock" size={10} /></span><button className="icon-btn" aria-label="编辑" onClick={() => { setEditing(note.id); setDraft(note.text); setAnchor(note.anchor ?? ''); }}><Icon name="edit" size={13} /></button><button className="icon-btn" aria-label="删除" disabled={busy} onClick={() => setConfirming({ title: '删除批注', body: '批注只保存在本机，删除后无法恢复。', confirmLabel: '删除', run: () => actions.deleteNote(item, note.id) })}><Icon name="trash" size={13} /></button></div><div className="nc-text">{note.text}</div><div className="nc-meta">{formatWhen(note.createdAt)} · 基于 v{note.basedOn}</div></div>)}</div> : <div className="empty-state"><span className="empty-icon"><Icon name="edit" /></span><h3>还没有批注</h3></div>}</div></section></div> : null}
+      {tab === 'personal' ? <div role="tabpanel" id="radar-panel-personal" aria-labelledby="radar-tab-personal"><section className="personal-wrap">{staleNotes.length ? <div className="state-banner offline" role="status">部分批注基于旧版详评，未自动合并。</div> : null}<div className="personal-editor"><h3>我的补充 / 修改</h3><textarea aria-label="我的补充" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="记录判断、需要确认的点…" /><input aria-label="批注定位" value={anchor} onChange={(event) => setAnchor(event.target.value)} placeholder="批注定位（选填）" /><div className="pe-actions"><span>{notes.length} 条批注 · 仅保存在本机</span><button className="btn primary small" disabled={!draft.trim() || busy} onClick={() => void save()}>{editing ? '更新' : '保存'}</button>{editing ? <button className="btn small" onClick={() => { setEditing(null); setDraft(''); }}>取消</button> : null}</div></div><div><div className="section-head"><h3>我的批注</h3><span className="local-tag"><Icon name="lock" size={10} /></span></div>{notes.length ? <div className="note-list">{notes.map((note) => <div className="note-card" key={note.id}><div className="nc-head">{parseDocumentAnchor(note.anchor) ? <button className="nc-anchor nc-jump" title="在招标原文里定位" onClick={() => { setFocusAnchor(note.anchor ?? null); setTab('original'); if (!document) void loadDocument(); }}>{note.anchor}</button> : <span className="nc-anchor">{note.anchor || '全文补充'}</span>}<span className="local-tag"><Icon name="lock" size={10} /></span><button className="icon-btn" aria-label="编辑" onClick={() => { setEditing(note.id); setDraft(note.text); setAnchor(note.anchor ?? ''); }}><Icon name="edit" size={13} /></button><button className="icon-btn" aria-label="删除" disabled={busy} onClick={() => setConfirming({ title: '删除批注', body: '批注只保存在本机，删除后无法恢复。', confirmLabel: '删除', run: () => actions.deleteNote(item, note.id) })}><Icon name="trash" size={13} /></button></div><div className="nc-text">{note.text}</div><div className="nc-meta">{formatWhen(note.createdAt)} · 基于 v{note.basedOn}</div></div>)}</div> : <div className="empty-state"><span className="empty-icon"><Icon name="edit" /></span><h3>还没有批注</h3></div>}</div></section></div> : null}
       {/* 原文版本由服务端保证：/document 只返回当前版本（tender.CurrentVersion）的 chunk，客户端不做任何版本过滤。 */}
       {tab === 'original' ? <div role="tabpanel" id="radar-panel-original" aria-labelledby="radar-tab-original">{privateItem ? null : loading ? <Loading label="正在读取招标原文…" /> : !document
         ? <div className="empty-state" data-testid="original-unavailable"><span className="empty-icon"><Icon name="doc" /></span><h3>原文暂不可用</h3><p className="muted">这次没有读到原文；若上方有错误提示，可按提示重试。</p></div>
         : document.pages.length === 0
           ? <div className="empty-state" data-testid="original-empty"><span className="empty-icon"><Icon name="doc" /></span><h3>平台还没有收录这条商机的原文</h3><p className="muted">原文需要平台抓取并解析后才可阅读，本机无法补全。</p></div>
-          : <DocumentBody document={document} />}</div> : null}
+          : <DocumentBody document={document} attachmentIds={attachmentIds} focusAnchor={focusAnchor} onShowAttachment={(attachmentId) => { setHighlightAttachment(attachmentId); setFocusAnchor(null); setTab('attachments'); }} />}</div> : null}
       {tab === 'attachments' ? <div role="tabpanel" id="radar-panel-attachments" aria-labelledby="radar-tab-attachments">{attachments.length ? <section className="attach-list"><p className="attach-hint">{privateItem ? '文件已随商机保存到本机；可直接打开，无需先下载。' : '团队附件首次打开会读取一次，小于 2 MB 的文件随后缓存在本机。'}</p>{attachments.map((file) => {
         const name = file.name;
         const local = privateItem;
         return <AttachmentRow key={file.id} name={name} size={file.size} meta={local ? '本地附件' : parseStatusLabel('parseStatus' in file ? file.parseStatus : undefined)} kind={previewKindOf(name, 'contentType' in file ? file.contentType : file.type)} local={local}
+          highlight={highlightAttachment === file.id}
           busy={busy || fileBusy}
           reading={fileBusyId === file.id}
           onPreview={() => openPreview(file.id)}
