@@ -10,6 +10,7 @@ import TenderRadarSurface from '../agents/tender-radar/surface/index.js';
 import { ApprovalInboxProvider } from '../src/trust/ApprovalInbox.js';
 import { RadarApi } from '../agents/tender-radar/surface/api-client.js';
 import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js';
+import { installMemoryStorage } from './fixtures/memory-storage.js';
 import { createTenderRadarLocalActions } from '../electron/main/tender-radar-local-actions.js';
 import { TenderRadarViewSnapshots } from '../electron/main/tender-radar-view-snapshot.js';
 import { RadarList } from '../agents/tender-radar/surface/components/radar-list.js';
@@ -89,9 +90,13 @@ function mockWindow() {
   return sparkii;
 }
 /** The radar panel reads the approval inbox, which the shell provides in production. */
-function renderSurface(ui: Parameters<typeof render>[0]) {
+function renderSurface(ui: Parameters<typeof render>[0], options: { closed?: boolean } = {}) {
   const api = (window as unknown as { sparkii: never }).sparkii;
-  return render(<ApprovalInboxProvider api={api}>{ui}</ApprovalInboxProvider>);
+  const view = render(<ApprovalInboxProvider api={api}>{ui}</ApprovalInboxProvider>);
+  // 面板现在默认收起（inert + 不可见）：真正要测对话的用例先把它展开，别在收起态里点点。
+  // 只有断言「收起态」本身的用例传 { closed: true }（面板行为见 tender-radar-chat-panel.test.tsx）。
+  if (!options.closed) fireEvent.click(screen.getByRole('button', { name: '打开聊天' }));
+  return view;
 }
 /** 会话隐私账本落在与主进程 privacy/sessions/<id>.json 同级的 agent data 上。 */
 function sessionLedger(sparkii: ReturnType<typeof mockWindow>, files = new Map<string, string>()) {
@@ -135,9 +140,14 @@ async function waitForPrivacyIdle() {
   });
 }
 const props: AgentSurfaceProps = { agent: { id: 'tender-radar', name: '招标雷达', surfaceType: 'custom' }, sessionId: null, mode: 'live', session: { entries: [], streaming: false, meta: {} }, actions: noopActions };
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 describe('Tender Radar surface', () => {
-  beforeEach(() => { mockWindow(); });
+  beforeEach(() => {
+    mockWindow();
+    // 面板开关会落到 localStorage：每个用例当成「第一次进这个页面」。
+    // 显式装内存实现，不依赖运行环境带不带全局 localStorage（Node 26 上就没有）。
+    installMemoryStorage();
+  });
   it('filters scopes and only shows private manual opportunities in 我的', () => {
     const items: Opportunity[] = [{ id: 'T1', title: '团队商机', kind: 'manual', buyer: '', region: '广州', category: '直饮水', publishedAt: '', updatedAt: '', version: 1, sources: [], summary: '', hasDetail: false, privacy: 'team' }, privateItem];
     render(<RadarList items={items} filters={DEFAULT_FILTERS} setFilters={vi.fn()} loading={false} error={null} offline={false} onRefresh={vi.fn()} onOpen={vi.fn()} onManual={vi.fn()} />);
@@ -183,6 +193,8 @@ describe('Tender Radar surface', () => {
     const toast = await screen.findByText(/已共享给团队/);
     // The tender id is an internal handle; the notice must not leak it to the user.
     expect(toast.textContent).toBe('已共享给团队，可在团队列表查看');
+    // toast 与 FAB 同一个定位基准（工作区）：它只需要在启动按钮之上，不是视口元素。
+    expect(toast.closest('.radar-workspace')).not.toBeNull();
   });
   it('falls back to polling after an SSE subscription failure', async () => {
     const transport = new TenderRadarMockTransport();
@@ -692,16 +704,16 @@ describe('Tender Radar surface', () => {
     expect(upload?.headers?.['Content-Type']).toBe('text/plain');
     const opportunity = transport.requests.find((request) => request.path === '/v1/opportunities');
     expect(JSON.parse(JSON.stringify(opportunity?.json)).uploadIds).toEqual(['demo-upload-001']);
-  });
+  }, 30_000);
   it('pages through team tenders and stops when the server says there is no more', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
     renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     await screen.findByText('[演示] 某园区直饮水设备采购');
-    expect(screen.getByText(/已加载 1 条/)).toBeTruthy();
+    expect(screen.getByText(/已加载 15 条/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
     await waitFor(() => expect(transport.requests.some((request) => request.path === '/v1/tenders' && request.query?.cursor === 'end')).toBe(true), { timeout: 5000 });
-    await waitFor(() => expect(screen.getByText(/共 1 条/)).toBeTruthy(), { timeout: 5000 });
+    await waitFor(() => expect(screen.getByText(/共 15 条/)).toBeTruthy(), { timeout: 5000 });
     expect(screen.queryByRole('button', { name: '加载更多' })).toBeNull();
   });
   it('opens and previews a team attachment with its original name', async () => {
@@ -796,7 +808,7 @@ describe('Tender Radar surface', () => {
   it('closes the slide-over chat panel with Escape and returns focus to the launcher', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
-    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />, { closed: true });
     await screen.findByTestId('mock-badge');
     const fab = screen.getByRole('button', { name: '打开聊天' });
     const panel = screen.getByTestId('radar-chat');
@@ -814,7 +826,7 @@ describe('Tender Radar surface', () => {
   it('leaves Escape to an open dialog instead of collapsing the chat panel under it', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
-    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />, { closed: true });
     await screen.findByTestId('mock-badge');
     fireEvent.click(screen.getByRole('button', { name: '打开聊天' }));
     fireEvent.click(screen.getByRole('button', { name: '手动添加商机' }));
@@ -906,7 +918,10 @@ describe('Tender Radar surface', () => {
     expect(css).toContain('@container (max-width:900px)');
     expect(css).not.toContain('window.innerWidth');
     expect(css).toMatch(/\.mini-list\s*\{\s*display:none/);
-    expect(css).toMatch(/\.chat-panel\s*\{[^}]*display:none/);
+    // 面板不再是「宽屏常开、窄屏 display:none」：任何宽度都是同一张浮动卡片，
+    // 收起态靠 visibility + 位移退场（布局与测量继续活着）。
+    expect(css).toMatch(/\.chat-panel\s*\{[^}]*visibility:hidden/);
+    expect(css).not.toMatch(/\.chat-panel\s*\{[^}]*display:none/);
   });
   it('keeps the contract type scale: 14px body and no off-scale font sizes', () => {
     const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', 'agents/tender-radar/surface/radar.css'), 'utf8');

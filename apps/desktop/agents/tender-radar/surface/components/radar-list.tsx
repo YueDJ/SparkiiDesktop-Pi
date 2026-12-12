@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isComposing } from '@sparkii/ui';
 import { Icon } from './icons.js';
-import { daysLeft, isPrivate, LOCAL_ONLY_STATUSES, STATUS_FILTER_LABELS, statusAppliesTo, statusFiltersFor, type Filters, type FilterStatus, type Opportunity, type Scope } from '../model.js';
+import { bandLabel, daysLeft, isPrivate, LOCAL_ONLY_STATUSES, SCORE_BANDS, STATUS_FILTER_LABELS, statusAppliesTo, statusFiltersFor, type Filters, type FilterStatus, type Opportunity, type Scope } from '../model.js';
 
-const bandNames: Record<string, string> = { strong: '强匹配', follow: '可跟进', watch: '观察', reject: '不匹配', excluded: '已排除' };
 const statusNames: Record<string, string> = STATUS_FILTER_LABELS;
 export interface RadarFacets { categories: string[]; regions: string[] }
 export interface RadarCounts { total: number; strong: number; dueWithin7d: number; following: number }
@@ -10,12 +10,12 @@ export function money(value?: number): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '待确认';
   return `¥${(value / 10_000).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} 万`;
 }
-export function score(item: Opportunity) { return item.score ? <span className={`score-band ${item.score.band}`}><b>{item.score.total}</b><small>{bandNames[item.score.band]}</small></span> : <span className="muted">待评分</span>; }
+export function score(item: Opportunity) { const label = bandLabel(item.score?.band); return item.score ? <span className={`score-band ${item.score.band}`}><b>{item.score.total}</b>{label ? <small>{label}</small> : null}</span> : <span className="muted" data-testid="list-unscored">未评分</span>; }
 export function PrivacyBadge({ item }: { item: Opportunity }) { return isPrivate(item) ? <span className="badge purple"><Icon name="lock" size={10} />我的</span> : <span className="badge outline">团队</span>; }
 function TenderRow({ item, onOpen, measure, selected }: { item: Opportunity; onOpen(item: Opportunity): void; measure?: (node: HTMLTableRowElement | null) => void; selected?: boolean }) {
   const left = daysLeft(item.deadline);
   // Returning from the detail view should say which row was just read.
-  return <tr ref={measure} className={isPrivate(item) ? 'private-row' : ''} aria-selected={selected ? 'true' : 'false'} onClick={() => onOpen(item)} tabIndex={0} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(item); } }}>
+  return <tr ref={measure} className={isPrivate(item) ? 'private-row' : ''} aria-selected={selected ? 'true' : 'false'} onClick={() => onOpen(item)} tabIndex={0} onKeyDown={(event) => { if (isComposing(event.nativeEvent)) return; if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(item); } }}>
     <td>{score(item)}</td><td><div className="opportunity-title" title={item.title}>{item.title}</div><div className="opportunity-meta">{item.buyer || '待补充'}<span className="sep">·</span>{item.region}<PrivacyBadge item={item} /></div></td><td>{item.category}</td><td className="budget-col">{money(isPrivate(item) ? item.budget : item.budget?.amount)}</td><td><span className={left !== null && left <= 7 && left >= 0 ? 'urgent-text' : ''}>{item.deadline?.slice(5) ?? '待确认'}</span>{left !== null ? <small className="deadline-days">{left < 0 ? '已截止' : `${left} 天`}</small> : null}</td><td>{isPrivate(item) ? <><span className={`status-pill ${item.status === 'following' ? 'ok' : ''}`}>{statusNames[item.status ?? 'new']}</span><span className="badge purple" title="本地状态"><Icon name="lock" size={10} /></span></> : <span className={`status-pill ${item.followUp?.status === 'following' ? 'ok' : ''}`}>{statusNames[item.followUp?.status ?? 'new']}</span>}</td><td><button className="icon-btn" aria-label={`查看 ${item.title}`} onClick={(event) => { event.stopPropagation(); onOpen(item); }}><Icon name="arrow" /></button></td>
   </tr>;
 }
@@ -73,7 +73,7 @@ export function RadarList({ items, facets, counts, filters, setFilters, loading,
   const activeFilters: Array<{ key: string; label: string; clear(): void }> = [];
   if (filters.category !== 'all') activeFilters.push({ key: 'category', label: `品类：${filters.category}`, clear: () => patch({ category: 'all' }) });
   if (filters.region !== 'all') activeFilters.push({ key: 'region', label: `地区：${filters.region}`, clear: () => patch({ region: 'all' }) });
-  if (filters.band !== 'all') activeFilters.push({ key: 'band', label: bandNames[filters.band] ?? filters.band, clear: () => patch({ band: 'all' }) });
+  if (filters.band !== 'all') activeFilters.push({ key: 'band', label: bandLabel(filters.band) ?? '未知档位', clear: () => patch({ band: 'all' }) });
   if (filters.status !== 'all') activeFilters.push({ key: 'status', label: statusNames[filters.status] ?? filters.status, clear: () => patch({ status: 'all' }) });
   if (filters.urgent) activeFilters.push({ key: 'urgent', label: '仅紧急', clear: () => patch({ urgent: false }) });
   if (filters.hasDetail) activeFilters.push({ key: 'hasDetail', label: '已有详评', clear: () => patch({ hasDetail: false }) });
@@ -128,7 +128,7 @@ export function RadarList({ items, facets, counts, filters, setFilters, loading,
               <select aria-label="地区筛选" value={filters.region} onChange={(event) => patch({ region: event.target.value })}><option value="all">全部地区</option>{regions.map((value) => <option key={value}>{value}</option>)}</select>
             </label>
             <label className="filter-field">匹配度
-              <select aria-label="匹配度筛选" value={filters.band} onChange={(event) => patch({ band: event.target.value })}><option value="all">全部匹配度</option>{Object.entries(bandNames).map(([key, value]) => <option key={key} value={key}>{value}</option>)}</select>
+              <select aria-label="匹配度筛选" value={filters.band} onChange={(event) => patch({ band: event.target.value })}><option value="all">全部匹配度</option>{SCORE_BANDS.map((key) => <option key={key} value={key}>{bandLabel(key)}</option>)}</select>
             </label>
             <label className="filter-field">状态
               <select aria-label="状态筛选" value={statusAppliesTo(filters.scope, filters.status) ? filters.status : 'all'} onChange={(event) => patch({ status: event.target.value })}><option value="all">全部状态</option>{statusOptions.map((key) => <option key={key} value={key}>{statusNames[key]}</option>)}</select>

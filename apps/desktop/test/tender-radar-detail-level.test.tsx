@@ -12,6 +12,7 @@ import TenderRadarSurface from '../agents/tender-radar/surface/index.js';
 import { ApprovalInboxProvider } from '../src/trust/ApprovalInbox.js';
 import { RadarApi } from '../agents/tender-radar/surface/api-client.js';
 import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js';
+import { installMemoryStorage } from './fixtures/memory-storage.js';
 import type { AgentSurfaceProps } from '../src/surface/contract.js';
 
 const noopActions: AgentSurfaceProps['actions'] = {
@@ -89,10 +90,15 @@ function mockWindow(over: Record<string, unknown> = {}) {
   return sparkii;
 }
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('radar chat panel · 详略档入口', () => {
-  beforeEach(() => { mockWindow(); });
+  beforeEach(() => {
+    mockWindow();
+    // 面板开关记在 localStorage 上：每个用例从「第一次进这个页面」开始（显式内存实现，
+    // 不依赖运行环境带不带全局 localStorage）。
+    installMemoryStorage();
+  });
 
   it('面板头部能切换详略档，切换写回同一份设置，工具卡随之折叠/展开', async () => {
     const sparkii = mockWindow();
@@ -112,12 +118,9 @@ describe('radar chat panel · 详略档入口', () => {
     );
     await screen.findByTestId('mock-badge');
 
-    // 面板此刻还没有会话：点一句建议，让对话开起来（快照里带这次答复的两张工具卡）。
+    // 面板默认收起：先展开（会话快照里带这次答复的两张工具卡）。
+    fireEvent.click(screen.getByRole('button', { name: '打开聊天' }));
     const panel = screen.getByTestId('radar-chat');
-    const suggestion = within(panel).getAllByRole('button').find((button) => button.textContent?.includes('解释当前匹配度'));
-    fireEvent.click(suggestion!);
-    await waitFor(() => expect(sparkii.promptSession).toHaveBeenCalled());
-
     // 档位入口在面板头部那排会话级控件里，默认跟着设置走（标准）。
     const menu = await within(panel).findByTestId('chat-detail-level-menu');
     expect(menu.textContent).toContain('标准');

@@ -40,7 +40,13 @@ describe.each(SURFACES)('$file', ({ file, hex }) => {
 
   it('hardcodes no colour outside the allowlist', () => {
     const allowed = new Set(hex.map((value) => value.toLowerCase()));
-    const hardcoded = [...css.matchAll(/#[0-9a-fA-F]{3,8}\b/g)]
+    // `mask-image` 的 `#000` 是**不透明度档位**（alpha stencil），不画到屏幕上，
+    // 也不参与调色板：它只决定哪一段看得见。把它当“硬编码颜色”判红，会把
+    // 一条永远不该跟着主题走的掩码修成跟主题走（暗色下反而会錯）。
+    // 所以这条扫描只看**真正上色**的声明；其余声明（background/color/border…）
+    // 仍然逐字扫描，allowlist 之外一个 hex 也不放过。
+    const painted = css.replace(/^[ \t]*(?:-webkit-)?mask(?:-image)?\s*:[^;}]*[;}]?/gm, '');
+    const hardcoded = [...painted.matchAll(/#[0-9a-fA-F]{3,8}\b/g)]
       .map((match) => match[0].toLowerCase())
       .filter((value) => !allowed.has(value));
     expect(hardcoded).toEqual([]);

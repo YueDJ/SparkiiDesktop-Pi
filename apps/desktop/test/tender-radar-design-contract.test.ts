@@ -122,10 +122,10 @@ describe('tender radar follows the DESIGN.md contract', () => {
   });
 
   it('keeps the last list row clear of the floating chat launcher', () => {
-    const narrow = css.slice(css.indexOf('@container (max-width:1439px)'));
-    const block = narrow.slice(0, narrow.indexOf('\n}'));
-    expect(block).toMatch(/\.chat-fab\s*\{\s*display:flex/);
-    expect(block).toMatch(/\.radar-content\s*\{[^}]*padding-bottom:\s*([4-9]\d)px/);
+    // 启动按钮在任何宽度都在（收起是默认态），所以底部让位也在基础规则里，不再挂在断点上。
+    expect(css).toMatch(/\.chat-fab\s*\{[^}]*display:flex/);
+    expect(css).toContain('--fab-clearance:76px');
+    expect(css).toMatch(/\.radar-content\s*\{[^}]*padding:20px 22px var\(--fab-clearance\)/);
   });
 
   it('keeps pill heights equal so badges and status pills line up in one row', () => {    const heightOf = (selector: string) => Number(new RegExp(`${selector}\\s*\\{[^}]*height:(\\d+)px`).exec(css)?.[1]);

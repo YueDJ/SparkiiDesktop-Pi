@@ -1,0 +1,197 @@
+{
+  "harness": "Playwright _electron, real app, mock connector, panel open, .radar-content scrolled to bottom",
+  "runs": [
+    {
+      "size": "900",
+      "contentScrollTop": 1114,
+      "atBottom": true,
+      "card": {
+        "x": 434,
+        "y": 129,
+        "w": 420,
+        "h": 623,
+        "right": 854,
+        "bottom": 752
+      },
+      "footer": {
+        "x": 221,
+        "y": 642,
+        "w": 622,
+        "h": 49,
+        "right": 843,
+        "bottom": 691
+      },
+      "footerText": "已加载 15 条 · 继续滚动加载",
+      "footerTextRect": {
+        "x": 235,
+        "y": 657,
+        "w": 151,
+        "h": 19,
+        "right": 386,
+        "bottom": 676
+      },
+      "loadMore": {
+        "rect": {
+          "x": 759,
+          "y": 653,
+          "w": 70,
+          "h": 28,
+          "right": 829,
+          "bottom": 681
+        },
+        "insideCard": true,
+        "hit": "textarea.ui-textarea.ui-composer-input"
+      },
+      "lastRowRightCell": {
+        "rect": {
+          "x": 785,
+          "y": 559,
+          "w": 58,
+          "h": 83,
+          "right": 843,
+          "bottom": 642
+        },
+        "insideCard": true
+      },
+      "lastRowStatusCell": {
+        "rect": {
+          "x": 706,
+          "y": 559,
+          "w": 79,
+          "h": 83,
+          "right": 785,
+          "bottom": 642
+        },
+        "insideCard": true
+      }
+    },
+    {
+      "size": "1440",
+      "contentScrollTop": 737,
+      "atBottom": true,
+      "card": {
+        "x": 974,
+        "y": 148,
+        "w": 420,
+        "h": 684,
+        "right": 1394,
+        "bottom": 832
+      },
+      "footer": {
+        "x": 277,
+        "y": 722,
+        "w": 1106,
+        "h": 49,
+        "right": 1383,
+        "bottom": 771
+      },
+      "footerText": "已加载 15 条 · 继续滚动加载",
+      "footerTextRect": {
+        "x": 291,
+        "y": 738,
+        "w": 151,
+        "h": 19,
+        "right": 442,
+        "bottom": 756
+      },
+      "loadMore": {
+        "rect": {
+          "x": 1299,
+          "y": 733,
+          "w": 70,
+          "h": 28,
+          "right": 1369,
+          "bottom": 761
+        },
+        "insideCard": true,
+        "hit": "textarea.ui-textarea.ui-composer-input"
+      },
+      "lastRowRightCell": {
+        "rect": {
+          "x": 1293,
+          "y": 651,
+          "w": 90,
+          "h": 71,
+          "right": 1383,
+          "bottom": 722
+        },
+        "insideCard": true
+      },
+      "lastRowStatusCell": {
+        "rect": {
+          "x": 1170,
+          "y": 651,
+          "w": 122,
+          "h": 71,
+          "right": 1293,
+          "bottom": 722
+        },
+        "insideCard": true
+      }
+    },
+    {
+      "size": "1920",
+      "contentScrollTop": 561,
+      "atBottom": true,
+      "card": {
+        "x": 1454,
+        "y": 191,
+        "w": 420,
+        "h": 821,
+        "right": 1874,
+        "bottom": 1012
+      },
+      "footer": {
+        "x": 351,
+        "y": 902,
+        "w": 1438,
+        "h": 49,
+        "right": 1789,
+        "bottom": 951
+      },
+      "footerText": "已加载 15 条 · 继续滚动加载",
+      "footerTextRect": {
+        "x": 365,
+        "y": 918,
+        "w": 151,
+        "h": 19,
+        "right": 516,
+        "bottom": 936
+      },
+      "loadMore": {
+        "rect": {
+          "x": 1705,
+          "y": 913,
+          "w": 70,
+          "h": 28,
+          "right": 1775,
+          "bottom": 941
+        },
+        "insideCard": true,
+        "hit": "textarea.ui-textarea.ui-composer-input"
+      },
+      "lastRowRightCell": {
+        "rect": {
+          "x": 1672,
+          "y": 831,
+          "w": 117,
+          "h": 71,
+          "right": 1789,
+          "bottom": 902
+        },
+        "insideCard": true
+      },
+      "lastRowStatusCell": {
+        "rect": {
+          "x": 1513,
+          "y": 831,
+          "w": 159,
+          "h": 71,
+          "right": 1672,
+          "bottom": 902
+        },
+        "insideCard": true
+      }
+    }
+  ]
+}

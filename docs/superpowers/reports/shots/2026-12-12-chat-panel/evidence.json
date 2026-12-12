@@ -1,0 +1,635 @@
+{
+  "harness": "Playwright _electron, real built app, tender-radar connector in mock mode",
+  "sizes": [
+    "900x820",
+    "1440x900",
+    "1920x1080"
+  ],
+  "runs": [
+    {
+      "size": "900",
+      "viewport": "900x820",
+      "closed": {
+        "viewport": {
+          "w": 900,
+          "h": 820
+        },
+        "focus": {
+          "tag": "BUTTON",
+          "testid": "agent-nav-tender-radar",
+          "label": null
+        },
+        "toast": {
+          "rect": {
+            "x": 371,
+            "y": 598,
+            "w": 333,
+            "h": 82,
+            "right": 704,
+            "bottom": 680
+          },
+          "cssBottom": "88px",
+          "position": "absolute",
+          "zIndex": "80",
+          "overlapsFab": false,
+          "readable": true
+        },
+        "state": "closed",
+        "panel": {
+          "rect": {
+            "x": 434,
+            "y": 139,
+            "w": 420,
+            "h": 623,
+            "right": 854,
+            "bottom": 762
+          },
+          "visibility": "hidden",
+          "width": "420px",
+          "maxWidth": "96%",
+          "maxHeight": "623.2px",
+          "borderRadius": "14px",
+          "boxShadow": "rgba(16, 18, 23, 0.18) 0px 18px 48px 0px",
+          "border": "1px",
+          "display": "flex",
+          "inert": true,
+          "workspaceRight": 870,
+          "workspaceBottom": 768
+        },
+        "content": {
+          "scrollWidth": 656,
+          "clientWidth": 656,
+          "scrollHeight": 1774
+        },
+        "firstRowX": 221,
+        "titleX": 320,
+        "chatList": {
+          "scrollHeight": 444,
+          "clientHeight": 444,
+          "width": 418
+        },
+        "fab": {
+          "rect": {
+            "x": 774,
+            "y": 716,
+            "w": 80,
+            "h": 36,
+            "right": 854,
+            "bottom": 752
+          },
+          "hit": "self",
+          "inert": false
+        },
+        "loadMore": {
+          "rect": {
+            "x": 759,
+            "y": 653,
+            "w": 70,
+            "h": 28,
+            "right": 829,
+            "bottom": 681
+          },
+          "hit": "self"
+        },
+        "focusIsLauncher": false
+      },
+      "open": {
+        "viewport": {
+          "w": 900,
+          "h": 820
+        },
+        "focus": {
+          "tag": "TEXTAREA",
+          "testid": "composer-input",
+          "label": null
+        },
+        "toast": {
+          "rect": {
+            "x": 371,
+            "y": 598,
+            "w": 333,
+            "h": 82,
+            "right": 704,
+            "bottom": 680
+          },
+          "cssBottom": "88px",
+          "position": "absolute",
+          "zIndex": "80",
+          "overlapsFab": false,
+          "readable": true
+        },
+        "state": "open",
+        "panel": {
+          "rect": {
+            "x": 434,
+            "y": 129,
+            "w": 420,
+            "h": 623,
+            "right": 854,
+            "bottom": 752
+          },
+          "visibility": "visible",
+          "width": "420px",
+          "maxWidth": "96%",
+          "maxHeight": "623.2px",
+          "borderRadius": "14px",
+          "boxShadow": "rgba(16, 18, 23, 0.18) 0px 18px 48px 0px",
+          "border": "1px",
+          "display": "flex",
+          "inert": false,
+          "workspaceRight": 870,
+          "workspaceBottom": 768
+        },
+        "content": {
+          "scrollWidth": 656,
+          "clientWidth": 656,
+          "scrollHeight": 1774
+        },
+        "firstRowX": 221,
+        "titleX": 320,
+        "chatList": {
+          "scrollHeight": 444,
+          "clientHeight": 444,
+          "width": 418
+        },
+        "fab": {
+          "rect": {
+            "x": 774,
+            "y": 716,
+            "w": 80,
+            "h": 36,
+            "right": 854,
+            "bottom": 752
+          },
+          "hit": "button.ui-composer-send",
+          "inert": true
+        },
+        "loadMore": {
+          "rect": {
+            "x": 759,
+            "y": 653,
+            "w": 70,
+            "h": 28,
+            "right": 829,
+            "bottom": 681
+          },
+          "hit": "textarea.ui-textarea.ui-composer-input"
+        },
+        "focusIsComposer": true
+      },
+      "tabOrder": {
+        "steps": 60,
+        "enteredPanel": false,
+        "sample": [
+          "BUTTON:标书写作智能体",
+          "BUTTON:搜索会话",
+          "BUTTON:招标雷达",
+          "BUTTON:demo演示新闻",
+          "BUTTON:刷新",
+          "BUTTON:手动添加商机",
+          "BUTTON:已加载商机15继续滚动加载更多",
+          "BUTTON:强匹配3匹配度 ≥ 80"
+        ]
+      },
+      "screenshots": {
+        "closed": "closed-900.png",
+        "open": "open-900.png"
+      },
+      "checks": {
+        "contentScrollWidthUnchanged": true,
+        "firstRowXUnchanged": true,
+        "titleXUnchanged": true,
+        "chatScrollHeightUnchanged": true,
+        "chatLayoutAliveWhileCollapsed": true,
+        "cardWidth420": true,
+        "cardWithinWorkspace96": true,
+        "cardHeightUnder76vh": true,
+        "cardBottomAnchored": true,
+        "cardVisibleWhenOpen": true,
+        "cardHiddenWhenClosed": true,
+        "panelInertWhenClosed": true,
+        "fabHitWhenClosed": true,
+        "loadMoreHitWhenClosed": true,
+        "loadMoreHitWhenOpen": false
+      }
+    },
+    {
+      "size": "1440",
+      "viewport": "1440x900",
+      "closed": {
+        "viewport": {
+          "w": 1440,
+          "h": 900
+        },
+        "focus": {
+          "tag": "BUTTON",
+          "testid": null,
+          "label": "打开聊天"
+        },
+        "toast": {
+          "rect": {
+            "x": 548,
+            "y": 698,
+            "w": 575,
+            "h": 62,
+            "right": 1123,
+            "bottom": 760
+          },
+          "cssBottom": "88px",
+          "position": "absolute",
+          "zIndex": "80",
+          "overlapsFab": false,
+          "readable": true
+        },
+        "state": "closed",
+        "panel": {
+          "rect": {
+            "x": 974,
+            "y": 158,
+            "w": 420,
+            "h": 684,
+            "right": 1394,
+            "bottom": 842
+          },
+          "visibility": "hidden",
+          "width": "420px",
+          "maxWidth": "96%",
+          "maxHeight": "684px",
+          "borderRadius": "14px",
+          "boxShadow": "rgba(16, 18, 23, 0.18) 0px 18px 48px 0px",
+          "border": "1px",
+          "display": "flex",
+          "inert": true,
+          "workspaceRight": 1410,
+          "workspaceBottom": 848
+        },
+        "content": {
+          "scrollWidth": 1140,
+          "clientWidth": 1140,
+          "scrollHeight": 1477
+        },
+        "firstRowX": 277,
+        "titleX": 431,
+        "chatList": {
+          "scrollHeight": 505,
+          "clientHeight": 505,
+          "width": 418
+        },
+        "fab": {
+          "rect": {
+            "x": 1314,
+            "y": 796,
+            "w": 80,
+            "h": 36,
+            "right": 1394,
+            "bottom": 832
+          },
+          "hit": "self",
+          "inert": false
+        },
+        "loadMore": {
+          "rect": {
+            "x": 1299,
+            "y": 733,
+            "w": 70,
+            "h": 28,
+            "right": 1369,
+            "bottom": 761
+          },
+          "hit": "self"
+        },
+        "focusIsLauncher": true
+      },
+      "open": {
+        "viewport": {
+          "w": 1440,
+          "h": 900
+        },
+        "focus": {
+          "tag": "TEXTAREA",
+          "testid": "composer-input",
+          "label": null
+        },
+        "toast": {
+          "rect": {
+            "x": 548,
+            "y": 698,
+            "w": 575,
+            "h": 62,
+            "right": 1123,
+            "bottom": 760
+          },
+          "cssBottom": "88px",
+          "position": "absolute",
+          "zIndex": "80",
+          "overlapsFab": false,
+          "readable": true
+        },
+        "state": "open",
+        "panel": {
+          "rect": {
+            "x": 974,
+            "y": 148,
+            "w": 420,
+            "h": 684,
+            "right": 1394,
+            "bottom": 832
+          },
+          "visibility": "visible",
+          "width": "420px",
+          "maxWidth": "96%",
+          "maxHeight": "684px",
+          "borderRadius": "14px",
+          "boxShadow": "rgba(16, 18, 23, 0.18) 0px 18px 48px 0px",
+          "border": "1px",
+          "display": "flex",
+          "inert": false,
+          "workspaceRight": 1410,
+          "workspaceBottom": 848
+        },
+        "content": {
+          "scrollWidth": 1140,
+          "clientWidth": 1140,
+          "scrollHeight": 1477
+        },
+        "firstRowX": 277,
+        "titleX": 431,
+        "chatList": {
+          "scrollHeight": 505,
+          "clientHeight": 505,
+          "width": 418
+        },
+        "fab": {
+          "rect": {
+            "x": 1314,
+            "y": 796,
+            "w": 80,
+            "h": 36,
+            "right": 1394,
+            "bottom": 832
+          },
+          "hit": "button.ui-composer-send",
+          "inert": true
+        },
+        "loadMore": {
+          "rect": {
+            "x": 1299,
+            "y": 733,
+            "w": 70,
+            "h": 28,
+            "right": 1369,
+            "bottom": 761
+          },
+          "hit": "textarea.ui-textarea.ui-composer-input"
+        },
+        "focusIsComposer": true
+      },
+      "tabOrder": {
+        "steps": 60,
+        "enteredPanel": false,
+        "sample": [
+          "BUTTON:打开运行中心，当前运行 1/4，排队 0",
+          "BUTTON:Sparkii",
+          "BUTTON: 审批 ",
+          "BUTTON:通知",
+          "BUTTON:账号",
+          "BUTTON:最小化",
+          "BUTTON:最大化",
+          "BUTTON:关闭"
+        ]
+      },
+      "screenshots": {
+        "closed": "closed-1440.png",
+        "open": "open-1440.png"
+      },
+      "checks": {
+        "contentScrollWidthUnchanged": true,
+        "firstRowXUnchanged": true,
+        "titleXUnchanged": true,
+        "chatScrollHeightUnchanged": true,
+        "chatLayoutAliveWhileCollapsed": true,
+        "cardWidth420": true,
+        "cardWithinWorkspace96": true,
+        "cardHeightUnder76vh": true,
+        "cardBottomAnchored": true,
+        "cardVisibleWhenOpen": true,
+        "cardHiddenWhenClosed": true,
+        "panelInertWhenClosed": true,
+        "fabHitWhenClosed": true,
+        "loadMoreHitWhenClosed": true,
+        "loadMoreHitWhenOpen": false
+      }
+    },
+    {
+      "size": "1920",
+      "viewport": "1920x1080",
+      "closed": {
+        "viewport": {
+          "w": 1920,
+          "h": 1080
+        },
+        "focus": {
+          "tag": "BUTTON",
+          "testid": null,
+          "label": "打开聊天"
+        },
+        "toast": {
+          "rect": {
+            "x": 735,
+            "y": 898,
+            "w": 680,
+            "h": 42,
+            "right": 1415,
+            "bottom": 940
+          },
+          "cssBottom": "88px",
+          "position": "absolute",
+          "zIndex": "80",
+          "overlapsFab": false,
+          "readable": true
+        },
+        "state": "closed",
+        "panel": {
+          "rect": {
+            "x": 1454,
+            "y": 201,
+            "w": 420,
+            "h": 821,
+            "right": 1874,
+            "bottom": 1022
+          },
+          "visibility": "hidden",
+          "width": "420px",
+          "maxWidth": "96%",
+          "maxHeight": "820.8px",
+          "borderRadius": "14px",
+          "boxShadow": "rgba(16, 18, 23, 0.18) 0px 18px 48px 0px",
+          "border": "1px",
+          "display": "flex",
+          "inert": true,
+          "workspaceRight": 1890,
+          "workspaceBottom": 1028
+        },
+        "content": {
+          "scrollWidth": 1620,
+          "clientWidth": 1620,
+          "scrollHeight": 1481
+        },
+        "firstRowX": 351,
+        "titleX": 547,
+        "chatList": {
+          "scrollHeight": 642,
+          "clientHeight": 642,
+          "width": 418
+        },
+        "fab": {
+          "rect": {
+            "x": 1794,
+            "y": 976,
+            "w": 80,
+            "h": 36,
+            "right": 1874,
+            "bottom": 1012
+          },
+          "hit": "self",
+          "inert": false
+        },
+        "loadMore": {
+          "rect": {
+            "x": 1705,
+            "y": 913,
+            "w": 70,
+            "h": 28,
+            "right": 1775,
+            "bottom": 941
+          },
+          "hit": "self"
+        },
+        "focusIsLauncher": true
+      },
+      "open": {
+        "viewport": {
+          "w": 1920,
+          "h": 1080
+        },
+        "focus": {
+          "tag": "TEXTAREA",
+          "testid": "composer-input",
+          "label": null
+        },
+        "toast": {
+          "rect": {
+            "x": 735,
+            "y": 898,
+            "w": 680,
+            "h": 42,
+            "right": 1415,
+            "bottom": 940
+          },
+          "cssBottom": "88px",
+          "position": "absolute",
+          "zIndex": "80",
+          "overlapsFab": false,
+          "readable": true
+        },
+        "state": "open",
+        "panel": {
+          "rect": {
+            "x": 1454,
+            "y": 191,
+            "w": 420,
+            "h": 821,
+            "right": 1874,
+            "bottom": 1012
+          },
+          "visibility": "visible",
+          "width": "420px",
+          "maxWidth": "96%",
+          "maxHeight": "820.8px",
+          "borderRadius": "14px",
+          "boxShadow": "rgba(16, 18, 23, 0.18) 0px 18px 48px 0px",
+          "border": "1px",
+          "display": "flex",
+          "inert": false,
+          "workspaceRight": 1890,
+          "workspaceBottom": 1028
+        },
+        "content": {
+          "scrollWidth": 1620,
+          "clientWidth": 1620,
+          "scrollHeight": 1481
+        },
+        "firstRowX": 351,
+        "titleX": 547,
+        "chatList": {
+          "scrollHeight": 642,
+          "clientHeight": 642,
+          "width": 418
+        },
+        "fab": {
+          "rect": {
+            "x": 1794,
+            "y": 976,
+            "w": 80,
+            "h": 36,
+            "right": 1874,
+            "bottom": 1012
+          },
+          "hit": "button.ui-composer-send",
+          "inert": true
+        },
+        "loadMore": {
+          "rect": {
+            "x": 1705,
+            "y": 913,
+            "w": 70,
+            "h": 28,
+            "right": 1775,
+            "bottom": 941
+          },
+          "hit": "textarea.ui-textarea.ui-composer-input"
+        },
+        "focusIsComposer": true
+      },
+      "tabOrder": {
+        "steps": 60,
+        "enteredPanel": false,
+        "sample": [
+          "BUTTON:打开运行中心，当前运行 1/4，排队 0",
+          "BUTTON:Sparkii",
+          "BUTTON: 审批 ",
+          "BUTTON:通知",
+          "BUTTON:账号",
+          "BUTTON:最小化",
+          "BUTTON:最大化",
+          "BUTTON:关闭"
+        ]
+      },
+      "screenshots": {
+        "closed": "closed-1920.png",
+        "open": "open-1920.png"
+      },
+      "checks": {
+        "contentScrollWidthUnchanged": true,
+        "firstRowXUnchanged": true,
+        "titleXUnchanged": true,
+        "chatScrollHeightUnchanged": true,
+        "chatLayoutAliveWhileCollapsed": true,
+        "cardWidth420": true,
+        "cardWithinWorkspace96": true,
+        "cardHeightUnder76vh": true,
+        "cardBottomAnchored": true,
+        "cardVisibleWhenOpen": true,
+        "cardHiddenWhenClosed": true,
+        "panelInertWhenClosed": true,
+        "fabHitWhenClosed": true,
+        "loadMoreHitWhenClosed": true,
+        "loadMoreHitWhenOpen": false
+      }
+    },
+    {
+      "providerConfig": "ok",
+      "mockBadge": 1
+    }
+  ]
+}

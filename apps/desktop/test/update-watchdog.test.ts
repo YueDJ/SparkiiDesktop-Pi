@@ -9,7 +9,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -353,19 +353,31 @@ describe('update-watchdog.mjs（§7.7 安装事务 watchdog / 契约 §6 CLI）'
       parentGoneAt: '2026-11-07T05:00:00.000Z', spawnedAt: '2026-11-07T05:00:01.000Z',
       writtenAt: '2026-11-07T05:00:02.000Z', writer: 'watchdog',
     };
-    writeFileSync(result, JSON.stringify(first, null, 2), 'utf8');
 
-    // 占住读句柄的子进程：libuv 打开文件时不带 FILE_SHARE_DELETE ⇒ 后来的 rename 会 EPERM。
-    const holder = spawn(process.execPath, ['-e', `
-      const fs = require('node:fs');
-      const fd = fs.openSync(${JSON.stringify(result)}, 'r');
-      fs.writeFileSync(${JSON.stringify(ready)}, 'ready');
-      setTimeout(() => { fs.closeSync(fd); }, 20_000);
-    `], { stdio: 'ignore' });
-    extraChildren.push(holder);
-    const deadline = Date.now() + 10_000;
-    while (!existsSync(ready) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
-    expect(existsSync(ready), '占句柄的子进程没起来').toBe(true);
+    // 现场：让 `renameSync(tmp, result)` 必失败。两种平台得各用各的办法——
+    // 被验证的代码路径（rename 抛错 ⇒ 让位、删掉自己的 .tmp、不改判、留说明）是同一条。
+    const viaHandle = process.platform === 'win32';
+    let holder: ChildProcess | null = null;
+    if (viaHandle) {
+      // win32 真现场：libuv 打开文件时不带 FILE_SHARE_DELETE ⇒ 后来的 rename 会 EPERM。
+      writeFileSync(result, JSON.stringify(first, null, 2), 'utf8');
+      holder = spawn(process.execPath, ['-e', `
+        const fs = require('node:fs');
+        const fd = fs.openSync(${JSON.stringify(result)}, 'r');
+        fs.writeFileSync(${JSON.stringify(ready)}, 'ready');
+        setTimeout(() => { fs.closeSync(fd); }, 20_000);
+      `], { stdio: 'ignore' });
+      extraChildren.push(holder);
+      const deadline = Date.now() + 10_000;
+      while (!existsSync(ready) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+      expect(existsSync(ready), '占句柄的子进程没起来').toBe(true);
+    } else {
+      // POSIX 没有“读句柄挡住 rename”这回事（unlink 语义）。能确定性挡住 rename 的
+      // 只有目标位置本身是个非空目录（EISDIR/ENOTEMPTY）。占据者里放同一份先赢结果，
+      // 于是“不覆盖 / 不改判”的断言仍逐字有效。
+      mkdirSync(result);
+      writeFileSync(join(result, 'first.json'), JSON.stringify(first, null, 2), 'utf8');
+    }
 
     const parent = spawnParent(50);
     await parent.exited;
@@ -377,12 +389,17 @@ describe('update-watchdog.mjs（§7.7 安装事务 watchdog / 契约 §6 CLI）'
     // ①不改判：watchdog 仍按安装器退出码透传（让位不等于失败，也不等于成功）。
     expect(run.code).toBe(1);
     // ②不覆盖：先赢方那份一字未动。
-    expect(JSON.parse(readFileSync(result, 'utf8')).packageSha512).toBe('SHA-FIRST-WINS');
+    if (viaHandle) {
+      expect(JSON.parse(readFileSync(result, 'utf8')).packageSha512).toBe('SHA-FIRST-WINS');
+    } else {
+      expect(statSync(result).isDirectory(), '占据者被换成了文件').toBe(true);
+      expect(JSON.parse(readFileSync(join(result, 'first.json'), 'utf8')).packageSha512).toBe('SHA-FIRST-WINS');
+    }
     // ③不留垃圾：自己的 .tmp 必须被清掉（这正是 I-52 修的东西）。
     expect(readdirSync(dir).filter((e) => e.endsWith('.tmp')), run.stderr).toHaveLength(0);
     // ④留下可判读的让位说明（运维据此知道结果文件属于另一个写入方）。
     expect(run.stderr).toMatch(/让位|占用|EPERM|EBUSY/i);
-    holder.kill();
+    holder?.kill();
   }, 60_000);
 
   // M4（审核报告 §4）：验签后到执行之间本机换包。watchdog 必须在 spawn 前重算 sha512

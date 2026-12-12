@@ -39,6 +39,8 @@ export interface SanitizedViewSnapshot {
   capturedAt: string;
   ageMs: number;
   scope: 'all' | 'team' | 'private';
+  /** 用户选的“这一轮对话带什么上下文”。'none' = 用户明说不给，不是快照缺失。 */
+  contextMode: 'tender' | 'list' | 'none';
   filters: { q?: string; category?: string; region?: string; band?: string; status?: string; urgent?: boolean; hasDetail?: boolean; sort?: string };
   counts: { visible: number; total: number; strong: number; dueWithin7d: number; following: number };
   visible: SanitizedViewOpportunity[];
@@ -63,6 +65,7 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const DEADLINE = /^20\d{2}-\d{2}-\d{2}$/;
 const BANDS = new Set(['strong', 'follow', 'watch', 'reject', 'excluded']);
 const SCOPES = new Set(['all', 'team', 'private']);
+const CONTEXT_MODES = new Set(['tender', 'list', 'none']);
 const SORTS = new Set(['recommended', 'latest', 'deadline', 'score', 'budget']);
 const FOLLOW_UP = new Set(['new', 'viewed', 'ignored', 'following', 'following-team', 'won', 'lost', 'paused']);
 const ANALYSIS_STATUS = new Set(['queued', 'running', 'succeeded', 'failed', 'cancelled']);
@@ -126,6 +129,12 @@ export function sanitizeViewSnapshot(
 ): SanitizedViewSnapshot | null {
   const value = object(input);
   if (!value) return null;
+  // 'none' 是用户“不想给上下文”：主进程不信渲染进程“我已经清空了”的自述，行与筛选一律扔掉，
+  // 只留 contextMode 与计数（模型要能区分“用户不给”和“拿不到快照”）。缺字段时按旧快照读作 'list'。
+  const contextMode: SanitizedViewSnapshot['contextMode'] = typeof value.contextMode === 'string' && CONTEXT_MODES.has(value.contextMode)
+    ? value.contextMode as SanitizedViewSnapshot['contextMode']
+    : 'list';
+  const noContext = contextMode === 'none';
   const sourceVisible = Array.isArray(value.visible) ? value.visible : [];
   const allowed: SanitizedViewOpportunity[] = [];
   let hiddenPrivateItems = 0;
@@ -141,7 +150,7 @@ export function sanitizeViewSnapshot(
 
   let selected: SanitizedViewSnapshot['selected'] = null;
   const rawSelected = object(value.selected);
-  if (rawSelected) {
+  if (rawSelected && !noContext) {
     const base = sanitizeOpportunity(rawSelected);
     const isPrivate = base ? base.private === true || privateIds.has(base.id) : false;
     if (base && (!isPrivate || privacy.privateModelAllowed)) {
@@ -166,13 +175,15 @@ export function sanitizeViewSnapshot(
   const rawFilters = object(value.filters) ?? {};
   const rawUi = object(value.ui) ?? {};
   const filters: SanitizedViewSnapshot['filters'] = {};
-  for (const key of ['q', 'category', 'region', 'band', 'status'] as const) {
+  for (const key of noContext ? [] as const : ['q', 'category', 'region', 'band', 'status'] as const) {
     const text = clipped(rawFilters[key], key === 'q' ? 60 : 40);
     if (text) filters[key] = text;
   }
-  if (typeof rawFilters.urgent === 'boolean') filters.urgent = rawFilters.urgent;
-  if (typeof rawFilters.hasDetail === 'boolean') filters.hasDetail = rawFilters.hasDetail;
-  if (typeof rawFilters.sort === 'string' && SORTS.has(rawFilters.sort)) filters.sort = rawFilters.sort;
+  if (!noContext) {
+    if (typeof rawFilters.urgent === 'boolean') filters.urgent = rawFilters.urgent;
+    if (typeof rawFilters.hasDetail === 'boolean') filters.hasDetail = rawFilters.hasDetail;
+    if (typeof rawFilters.sort === 'string' && SORTS.has(rawFilters.sort)) filters.sort = rawFilters.sort;
+  }
 
   const ui: SanitizedViewSnapshot['ui'] = {
     view: rawUi.view === 'detail' ? 'detail' : 'list',
@@ -190,12 +201,14 @@ export function sanitizeViewSnapshot(
     capturedAt: new Date(meta.capturedAt).toISOString(),
     ageMs: Math.max(0, (meta.now ?? Date.now()) - meta.capturedAt),
     scope: typeof value.scope === 'string' && SCOPES.has(value.scope) ? value.scope as SanitizedViewSnapshot['scope'] : 'all',
+    contextMode,
     filters,
-    counts: privateScopeHidden ? ZERO_COUNTS : clampedCounts(rawCounts, visible, hiddenTotal),
-    visible,
-    hiddenPrivateItems: hiddenTotal,
-    truncated,
-    selected,
+    // 计数不是行内容：'none' 也照留，否则模型会把“切到不带上下文”读成“列表空了”。
+    counts: privateScopeHidden ? ZERO_COUNTS : clampedCounts(rawCounts, noContext ? [] : visible, noContext ? 0 : hiddenTotal),
+    visible: noContext ? [] : visible,
+    hiddenPrivateItems: noContext ? 0 : hiddenTotal,
+    truncated: noContext ? false : truncated,
+    selected: noContext ? null : selected,
     ui,
     // Echo main's persisted flags, never the renderer's claim.
     privacy: { privateModelAllowed: privacy.privateModelAllowed, personalContextAllowed: privacy.personalContextAllowed },

@@ -1,0 +1,145 @@
+{
+  "version": 1,
+  "pairs": [
+    {
+      "id": "chat-surface/radar-vs-bid",
+      "sides": {
+        "radar": {
+          "file": "apps/desktop/agents/tender-radar/surface/components/radar-chat-surface.tsx",
+          "export": "RadarChatSurface",
+          "implExport": "StandardChatSurface",
+          "hosts": ["apps/desktop/agents/tender-radar/surface/index.tsx"],
+          "hostTag": "RadarChatSurface",
+          "passthrough": [],
+          "profile": "apps/desktop/agents/tender-radar/security/approval.yaml"
+        },
+        "bid": {
+          "file": "apps/desktop/agents/bid-writing/surface/standard-chat-bid.tsx",
+          "export": "StandardChatSurface",
+          "implExport": "StandardChatSurface",
+          "hosts": ["apps/desktop/agents/bid-writing/surface/index.tsx"],
+          "hostTag": "BidChatSurface",
+          "passthrough": ["apps/desktop/agents/bid-writing/surface/bid-chat.tsx"],
+          "profile": "apps/desktop/agents/bid-writing/security/approval.yaml"
+        }
+      },
+      "body": {
+        "rule": "declarations-identical",
+        "normalizations": ["stripLeadingComment", "collapseSrcRelativeDepth", "exportAliasName"],
+        "headerFields": ["FORKED-FROM", "FORKED-AT", "COUNTERPART", "OWNER", "LAST-SYNCED", "ALLOWED-PARAMS"],
+        "requiredDeclarations": [
+          "ChatSuggestion",
+          "StandardChatProps",
+          "AssistantChatEntry",
+          "StandardChatSurface",
+          "isChatEntry",
+          "QueueName",
+          "QueueMap",
+          "QueueGroupProps",
+          "QueueGroup",
+          "DraftQueueProps",
+          "DraftQueue",
+          "resolveThinkingTarget",
+          "modelIdOf"
+        ],
+        "divergentBlocks": []
+      },
+      "exports": [
+        {
+          "name": "StandardChatSurface",
+          "kind": "value",
+          "radar": "required",
+          "bid": "required",
+          "importerRequired": false,
+          "reason": "两侧的实现名（与平台副本同名），真正的对外入口是各自的别名或 default"
+        },
+        {
+          "name": "default",
+          "kind": "default",
+          "radar": "required",
+          "bid": "required",
+          "importerRequired": false,
+          "reason": "两侧 default 今天都没有导入方，保留是为了与平台副本同形状、不引入无谓漂移"
+        },
+        {
+          "name": "StandardChatProps",
+          "kind": "type",
+          "radar": "required",
+          "bid": "required",
+          "structurallyEqual": true,
+          "importerRequired": false,
+          "reason": "props 契约本身就是被检查的对象；类型导出无人 import 属于正常形状保留"
+        },
+        {
+          "name": "ChatSuggestion",
+          "kind": "type",
+          "radar": "required",
+          "bid": "required",
+          "structurallyEqual": true,
+          "importerRequired": false,
+          "usedBy": "props.suggestions",
+          "reason": "只被本文件 props.suggestions 引用，没有外部导入方；它是契约的一部分"
+        },
+        {
+          "name": "AssistantChatEntry",
+          "kind": "type-reexport",
+          "radar": "required",
+          "bid": "required",
+          "importerRequired": false,
+          "reason": "运行时无副作用；标书宿主用它标注 renderAssistantMessage 的参数类型"
+        },
+        {
+          "name": "RadarChatSurface",
+          "kind": "value",
+          "radar": "required",
+          "bid": "forbidden",
+          "aliasOf": "StandardChatSurface",
+          "importerRequired": true,
+          "reason": "雷达宿主与三个测试按这个别名导入；改名必须同时改掉这四个导入方"
+        }
+      ],
+      "props": [
+        { "name": "agent", "inType": "both", "passedBy": "both", "state": "required", "action": "keep", "reason": "AgentSurfaceProps contract 基线，两侧宿主都必须传" },
+        { "name": "sessionId", "inType": "both", "passedBy": "both", "state": "required", "action": "keep", "reason": "AgentSurfaceProps contract 基线，决定把 prompt 发给哪条会话" },
+        { "name": "session", "inType": "both", "passedBy": "both", "state": "required", "action": "keep", "reason": "AgentSurfaceProps contract 基线，时间线的唯一数据源" },
+        { "name": "actions", "inType": "both", "passedBy": "both", "state": "required", "action": "keep", "reason": "AgentSurfaceProps contract 基线，会话动作由壳层注入" },
+        { "name": "mode", "inType": "both", "passedBy": "both", "state": "required", "action": "keep", "reason": "AgentSurfaceProps contract 基线，区分演示数据与真实平台" },
+        { "name": "title", "inType": "both", "passedBy": "both", "state": "required", "action": "keep", "reason": "AgentSurfaceProps contract 基线，头部标题由宿主给（雷达按是否选中商机变化）" },
+
+        { "name": "active", "inType": "both", "passedBy": "both", "state": "required", "action": "keep", "reason": "宿主掌握可见性；两侧都传，用于收起时不抢焦" },
+        { "name": "hideWorkspace", "inType": "both", "passedBy": "both", "state": "required", "action": "keep", "reason": "两个面板都不提供工作区切换，两侧都传 true" },
+        { "name": "emptyCopy", "inType": "both", "passedBy": "both", "state": "required", "action": "keep", "reason": "空态文案按业务写：雷达是行内提示，标书是新建会话引导屏，同一个槽位两种写法" },
+        { "name": "onBeforeSend", "inType": "both", "passedBy": "both", "state": "required", "action": "keep", "reason": "发送前守卫：雷达是隐私闸门，标书是项目初始化守卫" },
+        { "name": "promptOptions", "inType": "both", "passedBy": "both", "state": "required", "action": "keep", "reason": "两侧都传 allowDegradedKnowledge，允许降级检索的知识上下文" },
+        { "name": "onSessionCreated", "inType": "both", "passedBy": "both", "state": "required", "action": "keep", "reason": "雷达宿主用它 adoptSession 并恢复帧；标书由 bid-chat 包装层注入做两阶段命名" },
+        { "name": "api", "inType": "both", "passedBy": "none", "state": "optional", "action": "keep", "reason": "只给测试注入替身用，生产宿主一律不传，因此不算死 prop" },
+        { "name": "draft", "inType": "both", "passedBy": "bid", "state": "required", "action": "keep", "reason": "标书右栏在项目已打开但会话还没建好的那一帧就要渲染草稿态" },
+        { "name": "renderApprovalCard", "inType": "both", "passedBy": "radar", "state": "required", "action": "keep", "reason": "两侧的审批对象是两类东西：雷达是平台侧写操作，标书是文件写入，卡片要描述各自的对象" },
+        { "name": "emptySessionView", "inType": "both", "passedBy": "bid", "state": "required", "action": "keep", "reason": "标书空态是新建会话引导屏，雷达空态是行内提示加三条技能建议" },
+        { "name": "permissionMode", "inType": "both", "passedBy": "bid", "state": "required", "action": "keep", "security": true, "guard": "profile.allowedPermissionModes", "reason": "标书用 auto_review 且 profile 允许；雷达 profile 只允许 ask，所以雷达禁止接线" },
+        { "name": "renderAssistantMessage", "inType": "both", "passedBy": "bid", "state": "required", "action": "keep", "reason": "标书要渲染补丁应用与引用来源，雷达没有这个概念" },
+        { "name": "headerExtra", "inType": "both", "passedBy": "bid", "state": "required", "action": "keep", "reason": "标书用它在内建头部塞新建对话按钮；雷达自绘头部，与 hideSessionHeader 互斥" },
+        { "name": "hideAttachments", "inType": "both", "passedBy": "radar", "state": "required", "action": "keep", "reason": "雷达智能体没有文件工具，上传了也去不了任何地方" },
+        { "name": "disableSendReason", "inType": "both", "passedBy": "radar", "state": "required", "action": "keep", "reason": "未登录平台或隐私未就绪时前置置灰并说明原因，标书用引导屏代替" },
+        { "name": "sanitizeOutgoing", "inType": "both", "passedBy": "radar", "state": "required", "action": "keep", "security": true, "valueIdentifier": "redactContactData", "reason": "雷达对话会引用商机联系人，外发前必须脱敏；这条线删掉即隐私回归，由 tender-radar-chat-privacy-wiring.test.tsx 再兜一层行为" },
+        { "name": "suggestions", "inType": "both", "passedBy": "radar", "state": "required", "action": "keep", "reason": "雷达空态的三条技能快捷建议，标书用新建会话引导屏" },
+        { "name": "contextMarkers", "inType": "both", "passedBy": "radar", "state": "required", "action": "keep", "reason": "雷达面板的上下文切换要插一条界面分隔行；标书没有上下文切换，只在类型里保留形状" },
+        { "name": "hideSessionHeader", "inType": "both", "passedBy": "radar", "state": "required", "action": "keep", "reason": "雷达宿主自绘头部（上下文 chip、隐私开关、详略档、收起），所以隐藏内建头部" },
+        { "name": "detailLevel", "inType": "both", "passedBy": "radar", "state": "required", "action": "keep", "pair": "onDetailLevelChange", "reason": "头部由谁画，详略档入口就归谁：雷达受控，标书走组件内建菜单" },
+        { "name": "onDetailLevelChange", "inType": "both", "passedBy": "radar", "state": "required", "action": "keep", "pair": "detailLevel", "reason": "与 detailLevel 同进同出，只传一个会让受控与非受控混用" }
+      ],
+      "forbidden": [
+        { "side": "radar", "prop": "permissionMode", "why": "security/approval.yaml 只允许 ask，profile-policy.test.ts 有断言；雷达接线这个 prop 就是安全回归" },
+        { "side": "radar", "prop": "emptySessionView", "why": "雷达空态是行内提示加技能建议，换成新建会话引导屏会盖住未登录平台的说明" }
+      ],
+      "antiVacuity": {
+        "everyPropInTypeMustBeListed": true,
+        "minRequiredPerSide": 8,
+        "reasonMinLength": 10,
+        "reasonDenylist": ["不同", "分叉", "fork", "历史原因", "TODO"],
+        "staleEntriesAreRed": true,
+        "debt": []
+      }
+    }
+  ]
+}

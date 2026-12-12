@@ -699,8 +699,16 @@ describe('truth batch journal', () => {
     mkdirSync(join(dir, 'agents'), { recursive: true });
     writeFileSync(target, 'ORIGINAL_TRUTH_B1');
     const changes = new Map<string, string>([[target, 'FIRST_ALIAS_WRITE']]);
-    changes.set(join(dir, 'agents', '..', 'user.json'), 'SECOND_ALIAS_WRITE');
+    // 现场必须是「两个写法不同、但指向同一份真相文件」：
+    // ① `path.join(dir,'agents','..','user.json')` 会被 join 自己折成 target，
+    //    Map 直接合成一条，重复检测根本不会被走到（Linux 上原先就是这样假的）；
+    // ② 符号链接/硬链接也不行：路径守卫会在更早的地方就用「真相路径包含链接」拒掉，
+    //    验到的不是「重复目标」那条判据。
+    // 所以用**字符串拼出来的等价写法**（`./` 段）：键不同，resolve/canonicalize 后相同。
+    changes.set(`${dir}/./user.json`, 'SECOND_ALIAS_WRITE');
     if (process.platform === 'win32') changes.set(join(dir, 'USER.JSON'), 'THIRD_CASE_ALIAS_WRITE');
+    // 前置条件：至少两条写法不同但目标相同的键，否则重复检测不可能被触发。
+    expect(changes.size).toBeGreaterThan(1);
 
     expect(() => commitTruthBatch(dataDir, changes)).toThrow(/重复目标/);
     expect(readFileSync(target, 'utf8')).toBe('ORIGINAL_TRUTH_B1');

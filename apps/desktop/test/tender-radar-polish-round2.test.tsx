@@ -312,3 +312,25 @@ describe('radar chat skills are visible', () => {
     expect(api.promptSession.mock.calls[0][1]).toBe('/explain_score 解释当前匹配度');
   });
 });
+
+describe('citation labels', () => {
+  it('labels a citation by ref and never leaks the raw kind enum', () => {
+    const analysis = {
+      ...teamAnalysis,
+      sections: [{ number: 1, title: '结论', markdown: '可以投。', citations: ['c-req', 'c-plain'] }],
+      citations: [
+        { id: 'c-req', kind: 'tender_document', ref: 'requirement', title: '资质要求', locator: '第 2 段' },
+        { id: 'c-plain', kind: 'knowledge', title: '历史案例' },
+      ],
+    } as unknown as Parameters<typeof RadarDetail>[0]['analysis'];
+    render(<RadarDetail
+      item={teamTender} items={[teamTender]} notes={[]} analysis={analysis} progress={null} busy={false} error={null}
+      onError={vi.fn()} onSelect={vi.fn()} actions={detailActions()} localContactAvailable={false}
+    />);
+    expect(screen.getByText('招标要求')).toBeTruthy();
+    for (const raw of ['tender_document', 'knowledge', 'inference']) {
+      expect(screen.queryByText(raw)).toBeNull();
+    }
+    expect(screen.getByText(/历史案例/)).toBeTruthy();
+  });
+});

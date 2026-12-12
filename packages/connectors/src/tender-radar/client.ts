@@ -37,6 +37,9 @@ import {
   type Usage,
 } from './types.js';
 import { containsContactData } from './redaction.js';
+import {
+  normalizeDocument, normalizeSimilarCases, normalizeTender, normalizeTimeline,
+} from './normalize.js';
 
 export * from './types.js';
 
@@ -199,11 +202,13 @@ export class TenderRadarClient {
   }
 
   getTender(tenderId: string, options: TenderRadarRequestOptions = {}): Promise<TenderDetail> {
-    return this.request<TenderDetail>(this.read(`/v1/tenders/${this.id(tenderId)}`, options));
+    return this.request<unknown>(this.read(`/v1/tenders/${this.id(tenderId)}`, options))
+      .then(normalizeTender);
   }
 
   getTenderDocument(tenderId: string, options: TenderRadarRequestOptions = {}): Promise<TenderDocument> {
-    return this.request<TenderDocument>(this.read(`/v1/tenders/${this.id(tenderId)}/document`, options));
+    return this.request<unknown>(this.read(`/v1/tenders/${this.id(tenderId)}/document`, options))
+      .then(normalizeDocument);
   }
 
   getTenderAttachment(
@@ -217,11 +222,13 @@ export class TenderRadarClient {
   }
 
   getTenderTimeline(tenderId: string, options: TenderRadarRequestOptions = {}): Promise<TenderTimelineItem[]> {
-    return this.request<TenderTimelineItem[]>(this.read(`/v1/tenders/${this.id(tenderId)}/timeline`, options));
+    return this.request<unknown>(this.read(`/v1/tenders/${this.id(tenderId)}/timeline`, options))
+      .then(normalizeTimeline);
   }
 
   getSimilarCases(tenderId: string, options: TenderRadarRequestOptions = {}): Promise<SimilarCase[]> {
-    return this.request<SimilarCase[]>(this.read(`/v1/tenders/${this.id(tenderId)}/similar`, options));
+    return this.request<unknown>(this.read(`/v1/tenders/${this.id(tenderId)}/similar`, options))
+      .then(normalizeSimilarCases);
   }
 
   createAnalysis(

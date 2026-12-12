@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { join, resolve } from 'node:path';
 import {
   admitWorkspace,
+  joinPath,
+  resolveSinglePath,
   type PlatformPermissionMode,
   type PlanMode,
   type ProtectedRoot,
@@ -97,7 +98,7 @@ export async function createTaskGrant(
     .replace(/\\/g, '/')
     .replace(/\/+$/, '')
     .toLowerCase();
-  const scratchParentKey = resolve(input.scratchParent)
+  const scratchParentKey = resolveSinglePath(input.scratchParent)
     .replace(/\\/g, '/')
     .replace(/\/+$/, '')
     .toLowerCase();
@@ -136,7 +137,8 @@ export async function createTaskGrant(
     workspaceRoot: admission.canonicalPath,
     workspaceIdentity: admission.identity,
     inputRoots,
-    scratchRoot: join(resolve(input.scratchParent), taskId, 'scratch'),
+    // 形态感知：win32 形态的 scratchParent 在 POSIX 上也要拼出 win32 路径。
+    scratchRoot: joinPath(resolveSinglePath(input.scratchParent), taskId, 'scratch'),
     networkDomains: [],
     externalCapabilities: [],
     createdAt,

@@ -15,5 +15,18 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      # 工作区搜索工具是产品依赖，不是测试替身：agent-host 的 grep/find 直接
+      # spawn `rg` / `fd`（workspace-search-tools.ts）。镜像里没有它们时，
+      # recursive path fence 那组用例只会看到 `spawn rg ENOENT`——那是环境缺件，
+      # 不是代码缺陷，所以在这里补齐，而不是把用例 skip 掉。
+      - name: Install workspace search binaries (rg, fd)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ripgrep fd-find
+          # Ubuntu/Debian 的包名叫 fd-find，装出来的可执行文件叫 fdfind；
+          # 产品调的是 `fd`，补一个链接让两条路径指向同一个二进制。
+          sudo ln -sf "$(command -v fdfind)" /usr/local/bin/fd
+          rg --version
+          fd --version
       - run: pnpm install --frozen-lockfile
       - run: pnpm test

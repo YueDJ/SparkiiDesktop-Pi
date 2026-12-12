@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { isComposing } from '@sparkii/ui';
 import { Icon } from './icons.js';
 
 /** Long enough to read a sentence, short enough not to sit on the corner of the screen. */
@@ -15,6 +16,8 @@ export function RadarToast({ message, onClose, timeoutMs = TOAST_TIMEOUT_MS }: {
     const timer = setTimeout(() => onCloseRef.current(), timeoutMs);
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      // Esc 在输入法里是"取消候选"，不该把正在读的提示关掉。
+      if (isComposing(event)) return;
       // A dialog on top owns Escape; its own handler closes the dialog first.
       if (document.querySelector('[aria-modal="true"]')) return;
       onCloseRef.current();

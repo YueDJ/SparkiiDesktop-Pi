@@ -1,0 +1,277 @@
+/**
+ * Wire → type decoding for the Tender Radar connector.
+ *
+ * `client.ts` used to hand the transport payload straight back as a type: fine while the
+ * server matched it, wrong the moment a field changes shape (budget as a number,
+ * `change_fields` as a map, analysis statuses inside `detail`). Everything here is
+ * total: an unknown payload returns an empty-ish value instead of throwing, because an
+ * older server must not crash the page.
+ */
+import type {
+  DocumentPage, Money, ScoreUnavailable, ScoreUnavailableCode, SimilarCase, Tender, TenderAward, TenderChange,
+  TenderDetail, TenderDocument, TenderFacts, TenderTimelineItem, TenderVersion, TimelineKind,
+} from './types.js';
+
+const TIMELINE_KINDS: ReadonlySet<string> = new Set<TimelineKind>([
+  'published', 'correction', 'claimed', 'analysis', 'status', 'news',
+]);
+
+/** Values that describe a machine state, not an event. 服务端把状态词塞进 detail 时不该出现在时间线里。 */
+const STATUS_WORDS: ReadonlySet<string> = new Set([
+  'succeeded', 'queued', 'running', 'failed', 'cancelled',
+]);
+
+function record(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function text(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function list(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function money(value: unknown): Money | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return { amount: value, currency: 'CNY' };
+  const source = record(value);
+  if (typeof source.amount === 'number' && Number.isFinite(source.amount)) {
+    return { amount: source.amount, currency: 'CNY' };
+  }
+  return undefined;
+}
+
+function textList(value: unknown): string[] | undefined {
+  const items = list(value).map(text).filter((entry): entry is string => entry !== undefined);
+  return items.length ? items : undefined;
+}
+
+/**
+ * Pair `winnerNames` with `winnerMoneys` by index. A name without a money keeps the award
+ * (money is optional); a money without a name is dropped — a blank winner name is worse
+ * than a missing one.
+ */
+function awards(source: Record<string, unknown>): TenderAward[] | undefined {
+  // 已经解码过的 awards 数组（演示 fixture / 新版服务端）优先；否则按序号配名字与金额。
+  if (Array.isArray(source.awards)) {
+    const decoded = source.awards.flatMap((entry) => {
+      const award = record(entry);
+      const winnerName = text(award.winnerName) ?? text(award.name);
+      if (!winnerName) return [];
+      const value = money(award.money);
+      const awardedAt = text(award.awardedAt);
+      return [{ winnerName, ...(value ? { money: value } : {}), ...(awardedAt ? { awardedAt } : {}) }];
+    });
+    return decoded.length ? decoded : undefined;
+  }
+  const names = list(source.winnerNames);
+  const moneys = list(source.winnerMoneys);
+  const awardsOut: TenderAward[] = [];
+  for (let index = 0; index < names.length; index += 1) {
+    const winnerName = text(names[index]);
+    if (!winnerName) continue;
+    const value = money(moneys[index]);
+    awardsOut.push(value ? { winnerName, money: value } : { winnerName });
+  }
+  return awardsOut.length ? awardsOut : undefined;
+}
+
+const FACT_KEYS = ['bidNo', 'bidMethod', 'agencyName', 'signupDeadline', 'summary'] as const;
+
+function factsFrom(source: Record<string, unknown>): TenderFacts | undefined {
+  const facts: TenderFacts = {};
+  for (const key of FACT_KEYS) {
+    const value = text(source[key]);
+    if (value !== undefined) facts[key] = value;
+  }
+  const categoryNames = textList(source.categoryNames);
+  if (categoryNames) facts.categoryNames = categoryNames;
+  const brandNames = textList(source.brandNames);
+  if (brandNames) facts.brandNames = brandNames;
+  const awardsOut = awards(source);
+  if (awardsOut) facts.awards = awardsOut;
+  if (typeof source.hasBidFile === 'boolean') facts.hasBidFile = source.hasBidFile;
+  return Object.keys(facts).length ? facts : undefined;
+}
+
+function changesOf(value: unknown): TenderChange[] | undefined {
+  const changes: TenderChange[] = [];
+  for (const [field, raw] of Object.entries(record(value))) {
+    // `false` marks an unchanged field in the map shape; skip it.
+    if (raw === false || raw === null || raw === undefined) continue;
+    const change: TenderChange = { field };
+    const detail = record(raw);
+    if ('from' in detail) change.from = detail.from;
+    if ('to' in detail) change.to = detail.to;
+    changes.push(change);
+  }
+  return changes.length ? changes : undefined;
+}
+
+const SCORE_UNAVAILABLE_CODES: ReadonlySet<string> = new Set<ScoreUnavailableCode>([
+  'not_queued', 'pending', 'budget', 'model_unbound', 'rubric_invalid',
+  'model_output', 'provider', 'timeout', 'failed',
+]);
+
+/** 未评分是状态不是事实字段：只在没有 score 时才解码保留。 */
+function decodeScoreUnavailable(raw: unknown): ScoreUnavailable | undefined {
+  const source = record(raw);
+  const code = text(source.code);
+  if (!code || !SCORE_UNAVAILABLE_CODES.has(code)) return undefined;
+  if (typeof source.reason !== 'string' || typeof source.retryable !== 'boolean') return undefined;
+  return { code: code as ScoreUnavailableCode, reason: source.reason.trim(), retryable: source.retryable };
+}
+
+export function normalizeVersion(raw: unknown): TenderVersion {
+  const source = record(raw);
+  const numeric = typeof source.version === 'number' ? source.version : Number(source.version);
+  const version = Number.isFinite(numeric) ? numeric : 0;
+  const publishedAt = text(source.publishedAt) ?? text(source.published_at) ?? '';
+  // 服务端现在叫 change_fields；老 wire 名字一起兜住，避免解码层再丢一次。
+  const changed = source.change_fields ?? source.changed_fields ?? source.changedFields;
+  if (Array.isArray(changed)) {
+    return { version, publishedAt, changedFields: textList(changed) ?? [] };
+  }
+  const changes = changesOf(changed);
+  return { version, publishedAt, changedFields: [], ...(changes ? { changes } : {}) };
+}
+
+const WIRE_ONLY_KEYS = [
+  'bidNo', 'bidMethod', 'agencyName', 'signupDeadline', 'categoryNames', 'brandNames',
+  'winnerNames', 'winnerMoneys', 'hasBidFile',
+] as const;
+
+export function normalizeTender(raw: unknown): TenderDetail {
+  const source = record(raw);
+  const tender: Record<string, unknown> = { ...source };
+  // 顶层这些键只该活在 facts 里；留着会让渲染层又看见两份真源。
+  for (const key of WIRE_ONLY_KEYS) delete tender[key];
+  const budget = money(source.budget);
+  if (budget) tender.budget = budget; else delete tender.budget;
+  // 顶层 wire 字段（真实服务端）与已解码的 facts（演示 fixture）都收进同一份 facts。
+  // 有 score 时 scoreUnavailable 只是过时的状态：绝不两条都往渲染层发。
+  if (Object.keys(record(source.score)).length) {
+    delete tender.scoreUnavailable;
+  } else {
+    const unavailable = decodeScoreUnavailable(source.scoreUnavailable);
+    if (unavailable) tender.scoreUnavailable = unavailable; else delete tender.scoreUnavailable;
+  }
+  const facts = { ...(factsFrom(record(source.facts)) ?? {}), ...(factsFrom(source) ?? {}) };
+  if (Object.keys(facts).length) tender.facts = facts; else delete tender.facts;
+  if (Array.isArray(source.versions)) tender.versions = source.versions.map(normalizeVersion);
+  return tender as unknown as TenderDetail;
+}
+
+/** A detail payload is a list today; tolerate a `{items: []}` envelope too. */
+export function normalizeTenderList(raw: unknown): Tender[] {
+  const items = Array.isArray(raw) ? raw : list(record(raw).items);
+  return items.map((item) => normalizeTender(item) as unknown as Tender);
+}
+
+function looksLikeJson(value: string): boolean {
+  const trimmed = value.trim();
+  return trimmed.startsWith('{') || trimmed.startsWith('[');
+}
+
+export function normalizeTimelineItem(raw: unknown): TenderTimelineItem | null {
+  const source = record(raw);
+  const kind = text(source.kind);
+  const title = text(source.title);
+  if (!kind || !TIMELINE_KINDS.has(kind) || !title) return null;
+  const rawDetail = source.detail;
+  let detail: string | undefined;
+  if (typeof rawDetail === 'string') {
+    if (looksLikeJson(rawDetail)) return null;
+    const trimmed = rawDetail.trim();
+    if (trimmed && !STATUS_WORDS.has(trimmed.toLowerCase())) detail = trimmed;
+  } else if (rawDetail !== undefined && rawDetail !== null) {
+    // [] / {} / 任意对象：渲染不出人话，整条不要。
+    return null;
+  }
+  return {
+    id: text(source.id) ?? `${kind}-${text(source.occurredAt) ?? ''}-${title}`,
+    kind: kind as TimelineKind,
+    occurredAt: text(source.occurredAt) ?? '',
+    title,
+    ...(detail ? { detail } : {}),
+    ...(text(source.actor) ? { actor: text(source.actor) } : {}),
+  };
+}
+
+export function normalizeTimeline(raw: unknown): TenderTimelineItem[] {
+  const items = Array.isArray(raw) ? raw : list(record(raw).items);
+  return items
+    .map(normalizeTimelineItem)
+    .filter((item): item is TenderTimelineItem => item !== null);
+}
+
+export function normalizeDocument(raw: unknown): TenderDocument {
+  const source = record(raw);
+  const pages = list(source.pages).flatMap((entry, index) => {
+    const page = record(entry);
+    if (typeof page.text !== 'string') return [];
+    const pageSource: DocumentPage['source'] | undefined = page.source === 'announcement'
+      || page.source === 'attachment' || page.source === 'attachment_text' ? page.source : undefined;
+    // 数组顺序是公告唯一的顺序依据；这里绝不按 page 重排。
+    return [{
+      page: typeof page.page === 'number' ? page.page : index,
+      text: page.text,
+      // 老 payload 可能还没有 source；原样缺失（渲染层据此走「原文暂不完整」）。
+      ...(pageSource ? { source: pageSource } : {}),
+      ...(text(page.attachmentId) ? { attachmentId: text(page.attachmentId) } : {}),
+      ...(pageSource === 'attachment' && typeof page.pageCount === 'number' ? { pageCount: page.pageCount } : {}),
+      ...(pageSource === 'announcement' && typeof page.paragraph === 'number' ? { paragraph: page.paragraph } : {}),
+      ...(text(page.displayName) ? { displayName: text(page.displayName) } : {}),
+      ...(typeof page.ord === 'number' ? { ord: page.ord } : {}),
+    } as DocumentPage];
+  });
+  const rawSource = record(source.source);
+  const kind = rawSource.kind === 'archived' || rawSource.kind === 'evidence' ? rawSource.kind : undefined;
+  const document: TenderDocument = {
+    tenderId: text(source.tenderId) ?? '',
+    pages,
+    ...(text(source.contentHash) ? { contentHash: text(source.contentHash) } : {}),
+    ...(kind ? {
+      source: {
+        kind,
+        ...(text(rawSource.name) ? { name: text(rawSource.name) } : {}),
+        ...(text(rawSource.url) ? { url: text(rawSource.url) } : {}),
+        ...(text(rawSource.fetchedAt) ? { fetchedAt: text(rawSource.fetchedAt) } : {}),
+      },
+    } : {}),
+  };
+  return document;
+}
+
+export function normalizeSimilarCase(raw: unknown): SimilarCase | null {
+  const source = record(raw);
+  const id = text(source.id);
+  const title = text(source.title);
+  if (!id || !title) return null;
+  const similarity = typeof source.similarity === 'number' ? source.similarity : Number(source.similarity);
+  const kind = source.kind === 'tender' || source.kind === 'award' || source.kind === 'case' ? source.kind : 'case';
+  const winnerMoney = money(source.winnerMoney);
+  return {
+    id,
+    kind,
+    title,
+    similarity: Number.isFinite(similarity) ? similarity : 0,
+    summary: text(source.summary) ?? '',
+    ...(text(source.sourceUrl) ? { sourceUrl: text(source.sourceUrl) } : {}),
+    ...(text(source.winnerName) ? { winnerName: text(source.winnerName) } : {}),
+    ...(winnerMoney ? { winnerMoney } : {}),
+    ...(text(source.awardedAt) ? { awardedAt: text(source.awardedAt) } : {}),
+  };
+}
+
+export function normalizeSimilarCases(raw: unknown): SimilarCase[] {
+  const items = Array.isArray(raw) ? raw : list(record(raw).items);
+  return items
+    .map(normalizeSimilarCase)
+    .filter((item): item is SimilarCase => item !== null);
+}

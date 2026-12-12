@@ -14,26 +14,41 @@ import { RadarChatSurface } from './components/radar-chat-surface.js';
 import { RadarToast } from './components/radar-toast.js';
 import { ConfirmModal, ManualDrawer, type ManualInput } from './components/radar-forms.js';
 import { Ticker } from './components/radar-ticker.js';
+import { ContextChip } from './components/context-chip.js';
+import { ChatHeadMenu } from './components/chat-head-menu.js';
+import { SessionHistoryPanel, type SessionHistoryRow } from './components/session-history-panel.js';
+import { PrivacyLock, privacyAnnouncement } from './components/privacy-lock.js';
 import { SERVICE, describeError, platformApi, RadarApi } from './api-client.js';
 import { PersonalStore } from './personal-store.js';
+import { sessionDisplayName, relativeTimeLabel } from '../../../src/session-display-name.js';
 import {
-  DEFAULT_FILTERS, LOCAL_STATUS_NAMES, buildViewSnapshot, containsContactData, daysLeft, filterOpportunities, formatWhen,
-  isPrivate, localExport, parseAnnouncementLocally, redactContactData, safeFilename, scoreLocally, teamAttachments,
-  type Filters, type LocalAttachment, type LocalFollowUpStatus, type Opportunity, type PersonalNote, type PrivacyFlags,
+  DEFAULT_FILTERS, LOCAL_STATUS_NAMES, buildViewSnapshot, containsContactData, contextOptions, contextSwitchNote, daysLeft, filterOpportunities, formatWhen,
+  isPrivate, localExport, parseAnnouncementLocally, redactContactData, safeFilename, scoreLocally, summarizeFilters, teamAttachments,
+  type ContextMode, type Filters, type LocalAttachment, type LocalFollowUpStatus, type Opportunity, type PersonalNote, type PrivacyFlags,
   type PrivateOpportunity,
 } from './model.js';
 import { privacyTransition } from './privacy-session.js';
 import { createSendGuard } from './send-guard.js';
-import { adoptionPrivacy, parseSessionFlags, samePrivacy, serializeSessionFlags, sessionFlagsPath } from './session-history.js';
+import { adoptionPrivacy, historyContextLabel, parseSessionRecord, samePrivacy, serializeSessionFlags, sessionFlagsPath, sortSessionsRecentFirst, type LastContext } from './session-history.js';
 import {
   ChatDetailLevelMenu,
   DEFAULT_CHAT_DETAIL_LEVEL,
   isChatDetailLevel,
+  isComposing,
   saveChatDetailLevel,
   type ChatDetailLevel,
 } from '@sparkii/ui';
 import './radar.css';
 
+/** 聊天面板开关的存档键：同一台机器上回访招标雷达页读回上次的开关，首次进页面是收起。
+ *  导出是给测试用的单一口径：改 key 的时候测试跟着改，而不是两边各存一份字符串、
+ *  改完还各自绿着。 */
+export const CHAT_OPEN_STORAGE_KEY = 'radar:chatOpen';
+function readChatOpen(): boolean {
+  try { return localStorage.getItem(CHAT_OPEN_STORAGE_KEY) === 'open'; } catch { return false; }
+}
+/** 卡片两行头部的断点：按卡片自己的宽度算，不按窗口（见 radar.css 顶部注释）。 */
+const CHAT_TWO_ROW_MIN_WIDTH = 520;
 export interface TenderRadarSurfaceProps extends AgentSurfaceProps { radarApi?: RadarApi; personalStore?: PersonalStore }
 interface OpenAgentApi { openAgentWithContext?(agentId: string, context: Record<string, unknown>, files?: unknown[]): Promise<{ ok: boolean; error?: string }> }
 type ModalState = { kind: 'generate'; item: Tender; cost?: number; quota?: boolean } | { kind: 'share'; item: PrivateOpportunity } | { kind: 'export'; item: Opportunity; url?: string } | null;
@@ -101,6 +116,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
   const [selected, setSelected] = useState<Opportunity | null>(null);
   const [lastViewedId, setLastViewedId] = useState<string | null>(null);
+  /** 详情刷新计数：pending 退化后的「刷新」与打开详情都走同一条加载路径。 */
+  const [detailRevision, setDetailRevision] = useState(0);
   const selectedRef = useRef<Opportunity | null>(null);
   const selectionEpochRef = useRef(0);
   const generationControllerRef = useRef<AbortController | null>(null);
@@ -129,23 +146,123 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [progress, setProgress] = useState<AnalysisProgress | null>(null);
   const [notes, setNotes] = useState<Record<string, PersonalNote[]>>({});
   const [contactRevision, setContactRevision] = useState(0);
-  const [chatOpen, setChatOpen] = useState(false);
+  // 面板默认收起，两种宽度同一条规则：收起不占位，展开是浮在正文右侧的卡片。上次的开关记在
+  // localStorage（与 bid-writing 的 bw:outline 同一条路子，不另引入存储），同一智能体页回来保持原样。
+  const [chatOpen, setChatOpen] = useState(readChatOpen);
+  /** 未读只是一个圆点、没有数字：收起期间收到新内容才亮，展开即视为已读。 */
+  const [chatUnread, setChatUnread] = useState(false);
+  const chatPanelRef = useRef<HTMLElement | null>(null);
   const chatLauncherRef = useRef<HTMLButtonElement | null>(null);
-  // Below 1440px the chat panel slides over the content, so it needs the same keyboard exit as
-  // every other overlay: Escape closes it and hands focus back to the launcher. A dialog on top
-  // keeps its own Escape (its handler stops propagation, this guard covers the rest).
+  // 只有「真打开过」之后的关闭才把焦点送回按钮：裸 effect 会在首屏挂载时把焦点抢到 FAB。
+  const chatWasOpenRef = useRef(false);
+  const chatSeenRef = useRef<string | null>(null);
+  /**
+   * 卡片实际宽度：两行头部的断点按它算（≥520 两行）。
+   *
+   * 为什么不交给 CSS 容器查询：断点要看的是「卡片有多宽」，不是窗口；而卡片宽度又取决于
+   * 窗口（≥900 固定 420，<900 是 96%）。断在 React 里，隐私开关才能真的只渲染一份：
+   * 窄卡片时它们在浮层里，宽卡片时它们就在第二行（CSS 藏起来的一份仍然会被读到）。
+   * 量不到宽度（jsdom / 无 ResizeObserver）时按两行画：宁可多一行，也不要把两个隐私开关
+   * 藏进一个没人打开过的浮层。
+   */
+  const [cardWidth, setCardWidth] = useState<number | null>(null);
+  const twoRow = cardWidth === null || cardWidth >= CHAT_TWO_ROW_MIN_WIDTH;
+  useEffect(() => {
+    const node = chatPanelRef.current;
+    if (!node || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width;
+      if (typeof width !== 'number') return;
+      setCardWidth((current) => current !== null && Math.abs(current - width) < 0.5 ? current : width);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  // 卡片变宽成两行（或反之）时，浮层不能留下来：两行布局的第二行就是设置区，没有浮层这种东西。
+  useEffect(() => { if (twoRow) setHeadMenu(null); }, [twoRow]);
+  // 反过来，变回一行时行 1 的「历史」按钮消失：带着开着的浮层走就是一处看不见的入口。
+  useEffect(() => { if (!twoRow) setHistoryOpen(false); }, [twoRow]);
+  const chatSignature = useMemo(() => {
+    const entries = session.entries ?? [];
+    return `${entries.length}:${(entries[entries.length - 1] as { id?: string } | undefined)?.id ?? ''}`;
+  }, [session.entries]);
+  useEffect(() => {
+    try { localStorage.setItem(CHAT_OPEN_STORAGE_KEY, chatOpen ? 'open' : 'closed'); } catch { /* storage unavailable */ }
+  }, [chatOpen]);
+  // 展开/收起两个方向都在这里收口：展开把焦点交给输入框（面板从不可交互变回可交互），
+  // 收起把焦点还给启动按钮。守卫用 chatWasOpenRef，首屏「本来就是收起」不能触发聚焦。
+  useEffect(() => {
+    if (chatOpen) {
+      chatWasOpenRef.current = true;
+      setChatUnread(false);
+      const input = chatPanelRef.current?.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]');
+      (input && !input.disabled ? input : chatPanelRef.current)?.focus();
+      return;
+    }
+    if (!chatWasOpenRef.current) return;
+    chatWasOpenRef.current = false;
+    chatLauncherRef.current?.focus();
+  }, [chatOpen]);
+  // 收起期间来了新条目才点亮圆点。0 条 → N 条的那一批是铺底（进页面的历史快照、切会话后的
+  // 新快照），是「阅读起点」而不是给用户看的未读，不能一点亮就顶着个红点。
+  useEffect(() => {
+    const previous = chatSeenRef.current;
+    chatSeenRef.current = chatSignature;
+    if (previous === null || previous.startsWith('0:')) return;
+    if (chatOpen) return;
+    if (previous !== chatSignature) setChatUnread(true);
+  }, [chatSignature, chatOpen]);
+  // 面板是浮层：Escape 收起、点面板外收起。对话框/抽屉/toast 浮在面板之上，落在它们身上的
+  // 点击与按键不算「点外面」——那会把用户的两件事揉成一件。
   useEffect(() => {
     if (!chatOpen) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      // 输入法组字中的 Esc 是「取消候选」，不是关面板：与对话框/toast/列表行同一份 helper。
+      if (isComposing(event)) return;
       if (document.querySelector('[aria-modal="true"]')) return;
       setChatOpen(false);
-      chatLauncherRef.current?.focus();
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (!target || chatPanelRef.current?.contains(target)) return;
+      if (target.closest('[aria-modal="true"], .layer-overlay, .modal-overlay, .ui-menu, .toast')) return;
+      setChatOpen(false);
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+    };
   }, [chatOpen]);
   const [privacy, setPrivacy] = useState<PrivacyFlags>({ privateModelAllowed: false, personalContextAllowed: false });
+  // 上下文模式：用户从 chip 里显式选。'none' 表示“不想给上下文”，与“面板状态拿不到”是两件事。
+  const [contextMode, setContextMode] = useState<ContextMode>('list');
+  /** 消息流里的界面分隔行：只活在渲染树里，不落库、不进模型上下文。 */
+  const [contextMarkers, setContextMarkers] = useState<Array<{ id: string; sessionId: string; afterEntryId: string | null; label: string }>>([]);
+  // 头部的两个浮层入口（锁 / ⋯）与屏幕阅读器播报：锁在两行布局里不渲染，开关就在第二行。
+  const headLockRef = useRef<HTMLButtonElement | null>(null);
+  const headMenuRef = useRef<HTMLButtonElement | null>(null);
+  const historyBtnRef = useRef<HTMLButtonElement | null>(null);
+  const privacyRowRef = useRef<HTMLDivElement | null>(null);
+  // 'settings' 是 ⋯（历史对话 + 详情级别 + 隐私明细），'privacy' 是锁（只有两个开关 + 说明）。
+  const [headMenu, setHeadMenu] = useState<'settings' | 'privacy' | null>(null);
+  /**
+   * 历史会话列表：数据来自壳层的 `listChatSessions`，展开时现读一次、关上就丢。
+   * 不另存一份目录（不缓存副本、不轮询）：壳层侧栏就是真相源，面板只借一行时读一次。
+   */
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyRows, setHistoryRows] = useState<Array<{ id: string; title?: string; firstMessage?: string; updatedAt?: number; empty?: boolean }>>([]);
+  const [historyContexts, setHistoryContexts] = useState<Record<string, LastContext | null>>({});
+  const [historyLoading, setHistoryLoading] = useState(false);
+  /** 至少成功读过一次（避免首帧先把「还没有历史对话」闪一下再出列表）。 */
+  const [historyRead, setHistoryRead] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  /** 「＋」的 busy 态：从点下到新会话真的被采用为止，连点不会再开第二条。 */
+  const [newChatBusy, setNewChatBusy] = useState(false);
+  const newChatRef = useRef<{ from: string | null } | null>(null);
+  const [privacyAnnounce, setPrivacyAnnounce] = useState('');
   const privacyRef = useRef(privacy);
   const privacyChangingRef = useRef(false);
   const privacyRevisionRef = useRef(0);
@@ -187,22 +304,32 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     );
   }, []);
 
-  // 会话的隐私账本：只有开/关两个标记，写在 agent data 的 privacy/ 下（与主进程的
-  // privacy/sessions/<id>.json 同级）。读/写失败一律按"没有记录"处理，绝不让它阻断对话。
-  const readSessionFlags = useCallback(async (sessionId: string): Promise<PrivacyFlags | null> => {
+  // 会话的隐私账本：开/关两个标记（采用前必须核对）+ 最后用过的上下文，写在 agent data 的
+  // privacy/ 下（与主进程的 privacy/sessions/<id>.json 同级）。读/写失败一律按"没有记录"处理，
+  // 绝不让它阻断对话。
+  const readSessionRecord = useCallback(async (sessionId: string): Promise<ReturnType<typeof parseSessionRecord>> => {
     const api = sparkii();
     if (typeof api.agentDataRead !== 'function') return null;
     try {
       const result = await api.agentDataRead('tender-radar', sessionFlagsPath(sessionId));
-      return result.ok ? parseSessionFlags(result.content) : null;
+      return result.ok ? parseSessionRecord(result.content) : null;
     } catch { return null; }
   }, []);
-  const writeSessionFlags = useCallback(async (sessionId: string, next: PrivacyFlags): Promise<void> => {
+  const readSessionFlags = useCallback(async (sessionId: string): Promise<PrivacyFlags | null> => {
+    return (await readSessionRecord(sessionId))?.privacy ?? null;
+  }, [readSessionRecord]);
+  /**
+   * 写一份账本。`lastContext` 不传 = 保留原来那条（改隐私开关不能把「最后用的上下文」顺手抹掉）；
+   * 传 null = 确实没有。读不到旧记录就当没有。
+   */
+  const writeSessionFlags = useCallback(async (sessionId: string, next: PrivacyFlags, lastContext?: LastContext | null): Promise<void> => {
     const api = sparkii();
     if (typeof api.agentDataWrite !== 'function') return;
-    try { await api.agentDataWrite('tender-radar', sessionFlagsPath(sessionId), serializeSessionFlags(next, new Date().toISOString())); }
-    catch { /* 账本是"提个醒"用的，写不进去就下次再问 */ }
-  }, []);
+    try {
+      const kept = lastContext === undefined ? (await readSessionRecord(sessionId))?.lastContext ?? null : lastContext;
+      await api.agentDataWrite('tender-radar', sessionFlagsPath(sessionId), serializeSessionFlags(next, new Date().toISOString(), kept));
+    } catch { /* 账本是"提个醒"用的，写不进去就下次再问 */ }
+  }, [readSessionRecord]);
   const adoptSession = useCallback((sessionId: string) => {
     pendingSessionRef.current = null;
     sessionRef.current = sessionId;
@@ -351,7 +478,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     // effectiveSessionId / privacyBlocked 是「这一拍不能采用」的解除信号：隐私轮换或墓碑恢复
     // 结束时它们会变，采用那一拍被跳过的话必须在这里重来，否则侧栏与面板会停在两条会话上。
   }, [incomingSessionId, loading, effectiveSessionId, privacyBlocked, readSessionFlags, adoptSession]);
-  // 宿主把 frame 退回草稿（侧栏「新建对话」）：旧会话留在历史里可回访，面板换一条新的。
+  // 宿主把 frame 退回草稿（侧栏「新建对话」/ 面板头部的「＋」）：旧会话留在历史里可回访，面板换一条新的。
   const previousIncomingRef = useRef<string | null>(incomingSessionId);
   useEffect(() => {
     incomingRef.current = incomingSessionId;
@@ -361,8 +488,20 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     setAdoption(null);
     pendingSessionRef.current = null;
     sessionRef.current = null; setEffectiveSessionId(null);
-    void ensureSession();
-  }, [incomingSessionId, ensureSession]);
+    const started = newChatRef.current;
+    void ensureSession().then((created) => {
+      if (created || !started) return;
+      // 「＋」没建出新会话：提示已经由 ensureSession 进了 setNotice，这里把宿主与面板都退回
+      // 用户原来那条——失败不能让当前对话凭空消失（侧栏高亮也必须跟着回去）。
+      newChatRef.current = null; setNewChatBusy(false);
+      if (started.from) restoreFrame(started.from);
+    });
+  }, [incomingSessionId, ensureSession, restoreFrame]);
+  // 新会话真被采用（effectiveSessionId 有了值）才解除「＋」的 busy。
+  useEffect(() => {
+    if (!newChatRef.current || !effectiveSessionId) return;
+    newChatRef.current = null; setNewChatBusy(false);
+  }, [effectiveSessionId]);
   // 只有没有传入会话时才建：有了历史会话就不再多产生一条「新会话」。
   useEffect(() => { if (incomingSessionId) return; void ensureSession(); }, [ensureSession, incomingSessionId]);
   // Recovery after a privacy tombstone (or any other reset) leaves the panel without a
@@ -417,7 +556,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     };
     void load();
     return () => { alive = false; controller.abort(); };
-  }, [selectedId, replaceSelected]);
+  }, [selectedId, replaceSelected, detailRevision]);
   const baseItems = useMemo(() => items.filter((item) => filters.scope === 'all' || (filters.scope === 'private' ? isPrivate(item) : !isPrivate(item))), [items, filters.scope]);
   const visibleItems = useMemo(() => filterOpportunities(items, filters), [items, filters]);
   const counts: RadarCounts = useMemo(() => ({
@@ -444,11 +583,116 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     dueWithin7d: modelAllowedBase.filter((item) => { const left = daysLeft(item.deadline); return left !== null && left >= 0 && left <= 7; }).length,
     following: modelAllowedBase.filter((item) => isPrivate(item) ? item.status === 'following' : item.followUp?.status === 'following').length,
   }), [modelAllowedBase, visibleItems, privacy.privateModelAllowed]);
+  const contextChipOptions = useMemo(
+    () => contextOptions({ selectedTitle: selected?.title ?? null, count: visibleItems.length, summary: summarizeFilters(filters) }),
+    [selected?.title, visibleItems.length, filters],
+  );
+  const contextChipLabel = contextChipOptions.find((option) => option.mode === contextMode)?.label ?? '当前列表';
+  /**
+   * 把「最后用的上下文」记到当前会话的账本里（写一次，不落对话行、不进 prompt）。
+   * 上下文切换是它唯一的写入点：历史列表看到的是最后一次，而不是第一次。
+   */
+  const recordLastContext = useCallback((next: ContextMode) => {
+    const sessionId = sessionRef.current;
+    if (!sessionId) return;
+    const tenderId = next === 'tender' ? selectedRef.current?.id : undefined;
+    void writeSessionFlags(sessionId, privacyRef.current, tenderId ? { mode: next, tenderId } : { mode: next });
+  }, [writeSessionFlags]);
+  /**
+   * 切换上下文：对话不清空、已发生的对话不改写，只在消息流里插一行界面分隔，
+   * 从下一条消息起生效。分隔行不是 SessionEntry（不落库），也不进 prompt。
+   */
+  const changeContextMode = (next: ContextMode) => {
+    if (next === contextMode) return;
+    const option = contextChipOptions.find((entry) => entry.mode === next);
+    if (!option || option.disabled) return;
+    const entries = session.entries ?? [];
+    const lastEntryId = (entries[entries.length - 1] as { id?: string } | undefined)?.id ?? null;
+    const sessionId = effectiveSessionId ?? '';
+    setContextMode(next);
+    recordLastContext(next);
+    setContextMarkers((current) => [
+      ...current.filter((marker) => marker.sessionId === sessionId).slice(-19),
+      { id: id('ctx'), sessionId, afterEntryId: lastEntryId, label: contextSwitchNote(option.label) },
+    ]);
+  };
+  // 只展示当前会话的分隔行：换一条会话，上一条的分隔行不该跟着走。
+  const visibleContextMarkers = useMemo(
+    () => contextMarkers.filter((marker) => marker.sessionId === (effectiveSessionId ?? '')),
+    [contextMarkers, effectiveSessionId],
+  );
+  /** 锁：窄卡片里它是两个开关的入口；两行布局里开关就在第二行，锁只送焦点。 */
+  const openPrivacyDetail = () => {
+    if (twoRow) {
+      privacyRowRef.current?.querySelector<HTMLElement>('[data-privacy-switch]')?.focus();
+      return;
+    }
+    setHeadMenu((current) => (current === 'privacy' ? null : 'privacy'));
+  };
+  /** 一行布局里历史住在 ⋯ 浮层里；两行布局是行 1 的独立「历史」按钮。两处不共存。 */
+  const historyVisible = twoRow ? historyOpen : headMenu === 'settings';
+  const loadHistory = useCallback(async () => {
+    const api = sparkii();
+    if (typeof api.listChatSessions !== 'function') {
+      setHistoryRows([]); setHistoryError('历史对话暂不可用');
+      return;
+    }
+    setHistoryLoading(true);
+    try {
+      // 壳层的会话目录就是真相源：展开时现读一次，不留缓存副本、也不轮询。
+      const rows = sortSessionsRecentFirst(await api.listChatSessions('tender-radar'));
+      if (!mounted.current) return;
+      const records = await Promise.all(rows.map((row) => readSessionRecord(row.id)));
+      if (!mounted.current) return;
+      setHistoryRows(rows);
+      setHistoryContexts(Object.fromEntries(rows.map((row, index) => [row.id, records[index]?.lastContext ?? null])));
+      setHistoryError(null);
+      setHistoryRead(true);
+    } catch (reason) {
+      if (mounted.current) { setHistoryRows([]); setHistoryError(`历史对话读取失败：${describeError(reason)}`); }
+    } finally {
+      if (mounted.current) setHistoryLoading(false);
+    }
+  }, [readSessionRecord]);
+  useEffect(() => { if (historyVisible) void loadHistory(); }, [historyVisible, loadHistory]);
+  const historyItems = useMemo<SessionHistoryRow[]>(() => historyRows.map((row) => ({
+    id: row.id,
+    title: sessionDisplayName(row),
+    when: relativeTimeLabel(row.updatedAt),
+    // 「最后使用的上下文」，不是「当时的」：查不到那条商机就说它不可用，不默认成当前列表。
+    context: historyContextLabel(historyContexts[row.id] ?? null, (tenderId) => items.find((item) => item.id === tenderId)?.title),
+    active: row.id === effectiveSessionId,
+  })), [historyRows, historyContexts, items, effectiveSessionId]);
+  /**
+   * 点历史一条 = 点侧栏那一行：走宿主的采用路径 restoreFrame → focusSession / openSession
+   * → incomingSessionId → readSessionFlags → adoptionPrivacy（隐私不一致时才弹采用确认）。
+   * 这里绝不直接 setEffectiveSessionId：那等于绕过隐私账本静默采用一条旧会话。
+   */
+  const openHistorySession = (sessionId: string) => {
+    setHistoryOpen(false); setHeadMenu(null);
+    restoreFrame(sessionId);
+  };
+  /**
+   * 「＋」新建对话：走壳层现成的 actions.newSession()（帧回到草稿），新会话由下面那条
+   * 草稿 effect 经 ensureSession 建出来。busy 期间再点直接返回：连点不得开出两条会话。
+   * 失败只进 setNotice，并把宿主与面板退回原来那条（见草稿 effect）。
+   */
+  const startNewConversation = () => {
+    if (newChatRef.current) return;
+    setHistoryOpen(false); setHeadMenu(null);
+    const from = sessionRef.current;
+    if (!from) { actionsRef.current.newSession(); return; }
+    newChatRef.current = { from };
+    setNewChatBusy(true);
+    actionsRef.current.newSession();
+  };
   const openItem = (item: Opportunity) => {
     // Survives 返回列表 (which clears `selected`) so the list can show where you were.
     setLastViewedId(item.id);
     selectionEpochRef.current += 1;
     replaceSelected(item); setView('detail'); setDetailError(null);
+    // 打开商机 = 上下文从「当前列表」换成「当前商机」。用户显式选的「不带上下文」不动。
+    if (contextMode !== 'none') { setContextMode('tender'); recordLastContext('tender'); }
     if (isPrivate(item)) { setAnalysis(null); setProgress(null); }
   };
   const selectedNotes = selected ? notes[selected.id] ?? [] : [];
@@ -468,6 +712,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     const push = () => {
       const payload = buildViewSnapshot({
         filters, visible: visibleItems, selected, counts: snapshotCounts, privacy: privacyRef.current,
+        // 切换上下文立即重推一次（它在这句 effect 的依赖里），不等下一个心跳节拍。
+        contextMode,
         selectedDetail: selected && !isPrivate(selected) ? {
           analysisVersion: selected.analysisSummary?.version,
           analysisStatus: selected.analysisSummary?.status,
@@ -480,9 +726,10 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     const timer = setTimeout(push, 200);
     // Heartbeat: the snapshot TTL is 10 minutes, so an idle panel must refresh itself or
     // the model would be told the screen is gone while it is still on screen.
+    // contextMode 在依赖里：用户切换上下文时立即重推（including 'none'，它不清空 counts、不停心跳）。
     const heartbeat = setInterval(push, 60_000);
     return () => { clearTimeout(timer); clearInterval(heartbeat); };
-  }, [effectiveSessionId, filters, visibleItems, selected, snapshotCounts, privacy, view, offline, modeLabel, detailError, chatOpen]);
+  }, [effectiveSessionId, filters, visibleItems, selected, snapshotCounts, privacy, view, offline, modeLabel, detailError, chatOpen, contextMode]);
   useEffect(() => () => {
     const api = platformApi();
     const sessionId = sessionRef.current;
@@ -769,6 +1016,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     if (privacyChangingRef.current || (privacyBlockedRef.current && value)) return;
     void (async () => {
       if (!await applyPrivacyFlags({ ...privacyRef.current, [key]: value })) return;
+      // 开关上的「开/关」小字对读屏用户不可见：状态变了播报一次。
+      setPrivacyAnnounce(privacyAnnouncement(key, value));
       if (value && !privacyHintShownRef.current) {
         privacyHintShownRef.current = true;
         setPrivacyHint(key === 'privateModelAllowed' ? '开启后模型可读到我的商机' : '开启后模型可读到我的补充');
@@ -895,8 +1144,38 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const chatDisabledReason = !loading && modeLabel === null
     ? '招标雷达尚未配置，暂不能对话。请先在 设置 → 知识与数据 登录平台。'
     : (!effectiveSessionId ? (privacyBlocked ? '隐私设置未完成，对话已暂停；请重试后再发送。' : '正在准备对话…') : undefined);
-  const privacySwitches = <div className="chat-privacy-switches" aria-label="对话数据开关">
-    {([['privateModelAllowed', 'user', '商机'], ['personalContextAllowed', 'lock', '补充']] as const).map(([key, icon, label]) => <button key={key} className={`privacy-toggle ${privacy[key] ? 'on' : ''}`} title={`允许我的${label}进入对话`} aria-label={`我的${label}`} aria-pressed={privacy[key]} disabled={busy} onClick={() => void changePrivacy(key, !privacy[key])}><Icon name={icon} size={12} /><span className="privacy-label">{label}</span><span className="privacy-state" aria-hidden="true">{privacy[key] ? '开' : '关'}</span></button>)}
+  /** 隐私明细的完整说明：只写一份，界面上要么完整显示（浮层里换行），要么进 title / aria-describedby。 */
+  const PRIVACY_DETAIL_NOTE = '「商机」让模型读到我的私有商机；「补充」让本地批注与联系线索作为上下文。两个都关时模型只读团队数据，且不会把私有内容写进快照。';
+  const PRIVACY_NOTE_ID = 'radar-privacy-detail-note';
+  const privacySwitches = (describedBy?: string) => <div className="chat-privacy-switches" aria-label="对话数据开关">
+    {([
+      ['privateModelAllowed', 'user', '商机', '允许我的私有商机进入模型答复；关闭后模型只读团队数据，私有商机不进快照。'],
+      ['personalContextAllowed', 'lock', '补充', '允许本地批注与联系线索作为对话上下文；关闭后模型读不到我的补充。'],
+    ] as const).map(([key, icon, label, title]) => <button key={key} data-privacy-switch={key} className={`privacy-toggle ${privacy[key] ? 'on' : ''}`} title={title} aria-label={`我的${label}`} aria-describedby={describedBy} aria-pressed={privacy[key]} disabled={busy} onClick={() => void changePrivacy(key, !privacy[key])}><Icon name={icon} size={12} /><span className="privacy-label">{label}</span><span className="privacy-state" aria-hidden="true">{privacy[key] ? '开' : '关'}</span></button>)}
+  </div>;
+  // 设置区只渲染一份：两行布局放第二行，一行布局放进锁/⋯的浮层——不做“CSS 藏起来的一份”，
+  // 那样读屏和 Tab 序里会出现两个同名开关。
+  const detailSection = <div className="chat-head-section" data-testid="chat-head-detail">
+    <span className="chat-head-label">详情级别</span>
+    <ChatDetailLevelMenu compact value={detailLevel} onChange={changeDetailLevel} />
+  </div>;
+  /**
+   * 隐私明细的两种排版：
+   *  - 两行布局的第二行只有一行高的位置：界面上不摆半句话，完整说明进开关的 title
+   *    和一条 aria-describedby 的隐藏说明（读屏能拿到全文，界面不被截断的句子占位）；
+   *  - 浮层（一行布局的锁 / ⋯）里有换行空间：把同一句完整说明直接显示出来。
+   * 两处用同一个字符串：不存在“界面上是一句、title 里是另一句”的两份文案。
+   */
+  const privacySection = (compact: boolean) => <div className="chat-head-section chat-head-privacy" data-testid="privacy-detail">
+    <span className="chat-head-label">隐私明细</span>
+    {privacySwitches(PRIVACY_NOTE_ID)}
+    {compact
+      ? <span id={PRIVACY_NOTE_ID} className="ui-sr-only" data-testid="privacy-detail-note">{PRIVACY_DETAIL_NOTE}</span>
+      : <p id={PRIVACY_NOTE_ID} className="chat-head-note" data-testid="privacy-detail-note">{PRIVACY_DETAIL_NOTE}</p>}
+  </div>;
+  /** 历史列表只渲染一份：一行布局在 ⋯ 里，两行布局在自己的浮层里（不会两处都有）。 */
+  const historySection = <div className="chat-head-section chat-head-history-section" data-testid="chat-head-history-section">
+    <SessionHistoryPanel rows={historyItems} loading={historyLoading || !historyRead} error={historyError} onPick={openHistorySession} />
   </div>;
   return <main className="tender-radar" data-testid="tender-radar" data-mode={modeLabel ?? 'unconfigured'}>
     <Ticker
@@ -908,18 +1187,69 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     />
     {settingsError ? <div className="state-banner error settings-banner" role="alert">{settingsError}</div> : null}
     <div className="radar-workspace"><div className="radar-content">
-      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} /></>}
+      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} /></>}
     </div>
-    <aside id="radar-chat-panel" className={`chat-panel ${chatOpen ? 'chat-open' : ''}`} aria-label="招标雷达对话" data-testid="radar-chat">
-      <header className="chat-panel-head">
-        <b>对话</b>
-        {modeLabel === 'mock' ? <span className="badge purple" title="演示数据，回答不代表真实商机">演示</span> : null}
-        <span className="context-chip" title={selected ? selected.title : '当前列表'}>{selected ? selected.title : '当前列表'}</span>
-        <div className="chat-panel-actions">
-          {privacySwitches}
-          <ChatDetailLevelMenu compact value={detailLevel} onChange={changeDetailLevel} />
-          <button className="icon-btn chat-collapse" aria-label="收起聊天" onClick={() => setChatOpen(false)}><Icon name="close" /></button>
+    {/* 收起态不用 display:none：面板继续参与布局，聊天里的滚动/测量（自动贴底、消息高度）
+        才不会因为开关而失真。可见性交给 CSS 的 visibility + 位移，交互交给 inert。 */}
+    <aside
+      id="radar-chat-panel"
+      ref={chatPanelRef}
+      className={`chat-panel ${chatOpen ? 'chat-open' : ''}`}
+      aria-label="招标雷达对话"
+      data-testid="radar-chat"
+      data-state={chatOpen ? 'open' : 'closed'}
+      inert={!chatOpen}
+      tabIndex={-1}
+    >
+      <header className="chat-panel-head" data-testid="chat-panel-head" data-layout={twoRow ? 'two-row' : 'one-row'}>
+        <div className="chat-head-row chat-head-main">
+          <b>对话</b>
+          {modeLabel === 'mock' ? <span className="badge purple" title="演示数据，回答不代表真实商机">演示</span> : null}
+          <ContextChip value={contextMode} label={contextChipLabel} options={contextChipOptions} onSelect={changeContextMode} />
+          <div className="chat-head-actions">
+            {/* 锁只在窄卡片里：两行布局里两个开关就在第二行，状态由它们直接说清。 */}
+            {twoRow ? null : <PrivacyLock flags={privacy} expanded={headMenu === 'privacy'} onOpen={openPrivacyDetail} buttonRef={headLockRef} />}
+            {/* 「＋」两种布局都在行 1：新对话是每时每刻都可能要做的事。 */}
+            <button
+              type="button"
+              data-testid="chat-head-new"
+              className="icon-btn chat-head-new"
+              aria-label="新建对话"
+              title="新建对话"
+              disabled={newChatBusy}
+              aria-busy={newChatBusy}
+              onClick={startNewConversation}
+            ><Icon name="plus" size={14} /></button>
+            {/* 两行布局里「历史」是行 1 的独立按钮；一行布局里它住在 ⋯ 浮层里（不两处都有）。 */}
+            {twoRow ? <button ref={historyBtnRef} type="button" data-testid="chat-head-history" className="icon-btn chat-head-history" aria-label="历史对话" aria-haspopup="dialog" aria-expanded={historyOpen} onClick={() => setHistoryOpen((current) => !current)}>历史</button> : null}
+            {/* ⋯ 只在一行布局里：两行布局的第二行本身就是设置区，同一个功能不留第二个入口。
+                菜单是“空间不够时的降级”，空间够时设置该摊开在第二行。 */}
+            {twoRow ? null : <button ref={headMenuRef} type="button" className="icon-btn chat-head-more" data-testid="chat-head-more" aria-label="对话设置" aria-haspopup="dialog" aria-expanded={headMenu === 'settings'} onClick={() => setHeadMenu((current) => (current === 'settings' ? null : 'settings'))}>⋯</button>}
+            <button className="icon-btn chat-collapse" aria-label="收起聊天" onClick={() => setChatOpen(false)}><Icon name="close" /></button>
+          </div>
         </div>
+        {/* 两行布局的第二行：详情级别 + 两个隐私开关。这一行必须始终展开、开关常驻可见 ——
+            两行布局不放锁的前提就是「状态由控件自己表达」；一旦这一行可折叠/默认收起，
+            锁就必须回到行 1（「锁没了」和「设置收起来了」不能同时成立）。 */}
+        {twoRow ? <div className="chat-head-row chat-head-settings" data-testid="chat-head-settings" ref={privacyRowRef}>{detailSection}{privacySection(true)}</div> : null}
+        {twoRow ? <ChatHeadMenu
+          open={historyOpen}
+          section="history"
+          label="历史对话"
+          onClose={() => setHistoryOpen(false)}
+          returnFocusRef={historyBtnRef}
+        >{historySection}</ChatHeadMenu> : null}
+        {twoRow ? null : <ChatHeadMenu
+          open={headMenu !== null}
+          section={headMenu === 'privacy' ? 'privacy' : 'all'}
+          label={headMenu === 'privacy' ? '隐私明细' : '对话设置'}
+          onClose={() => setHeadMenu(null)}
+          returnFocusRef={headMenu === 'privacy' ? headLockRef : headMenuRef}
+        >
+          {headMenu === 'privacy' ? privacySection(false) : <>{historySection}{detailSection}{privacySection(false)}</>}
+        </ChatHeadMenu>}
+        {/* 开关状态变化播报一次；空着时不出声。 */}
+        <div className="ui-sr-only" role="status" aria-live="polite" data-testid="privacy-announcement">{privacyAnnounce}</div>
       </header>
       {privacyHint ? <div className="chat-privacy-hint" data-testid="privacy-hint" role="status"><Icon name="lock" size={11} /><span>{privacyHint}</span><button className="icon-btn" aria-label="关闭说明" onClick={() => setPrivacyHint(null)}><Icon name="close" size={11} /></button></div> : null}
       <div className="chat-panel-body">
@@ -934,6 +1264,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
           hideWorkspace
           hideAttachments
           hideSessionHeader
+          contextMarkers={visibleContextMarkers}
           detailLevel={detailLevel}
           onDetailLevelChange={changeDetailLevel}
           promptOptions={{ allowDegradedKnowledge: true }}
@@ -951,9 +1282,25 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         />
       </div>
     </aside>
-    <button ref={chatLauncherRef} className="chat-fab" aria-label="打开聊天" aria-expanded={chatOpen} aria-controls="radar-chat-panel" onClick={() => setChatOpen(true)}><Icon name="chat" />聊天</button>
-    </div>
+    {/* FAB 常驻渲染：它带着 aria-expanded，删掉它就读不出真实状态。展开时靠 inert 退场
+        （既不在 tab 序，也点不到），收起时同一次提交里恢复，focus() 不再空转。 */}
+    <button
+      ref={chatLauncherRef}
+      className="chat-fab"
+      aria-label="打开聊天"
+      aria-expanded={chatOpen}
+      aria-controls="radar-chat-panel"
+      inert={chatOpen}
+      onClick={() => setChatOpen(true)}
+    >
+      <Icon name="chat" />聊天
+      {chatUnread ? <span className="chat-fab-dot" data-testid="chat-unread" aria-hidden="true" /> : null}
+      {chatUnread ? <span className="ui-sr-only">有新消息</span> : null}
+    </button>
+    {/* toast 与 FAB 同一个定位基准（.radar-workspace）：它只需要在启动按钮之上，
+        而启动按钮是这个工作区里的绝对定位元素，不是视口元素。 */}
     {notice ? <RadarToast message={notice} onClose={() => setNotice(null)} /> : null}
+    </div>
     <ManualDrawer open={manualOpen} onClose={() => setManualOpen(false)} onSave={saveManual} onRecognize={recognize} privateModelAllowed={privacy.privateModelAllowed} onPrivacyChange={(value) => void changePrivacy('privateModelAllowed', value)} busy={busy} />
     {modal?.kind === 'generate' ? <ConfirmModal title={modal.item.hasDetail ? '重新生成团队详评' : '生成团队详评'} confirmLabel="确认并生成" busy={busy} onClose={() => setModal(null)} onConfirm={() => void generate(modal.item)}>{modal.quota ? <div className="quota-warning">额度已用完，继续生成可能产生超额费用。</div> : null}<p>预计成本 ¥{modal.cost ?? 2} · 约 1–3 分钟 · 缓存优先</p><p className="form-hint">本次操作将消耗团队详评额度，取消不会发起请求。</p></ConfirmModal> : null}
     {adoption ? <ConfirmModal title="采用这条历史对话" confirmLabel="采用并继续" busy={busy} onClose={cancelAdoption} onConfirm={() => void confirmAdoption()}><p>{adoption.copy}</p><p className="form-hint"><Icon name="lock" size={11} />取消会留在当前对话；已经发生过的对话不会因采用而改写。</p></ConfirmModal> : null}
