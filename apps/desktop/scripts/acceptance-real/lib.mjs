@@ -1,6 +1,6 @@
 // Shared helpers for the real-machine acceptance runs (Playwright + real Electron).
 // Evidence only: nothing here is imported by the app.
-import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -16,8 +16,20 @@ export const { _electron: electron } = desktopRequire('@playwright/test');
 /** Run artifacts (screenshots + transcripts). Overridable so CI keeps them apart. */
 export const artifactDir = process.env.ACCEPTANCE_ARTIFACTS || join(repoRoot, '.acceptance-out');
 export const shotDir = join(artifactDir, 'shots');
+
+// ── target: local stack (default) or a real remote deployment ──────────────
+// --target=remote points every scenario at PLATFORM_URL (default http://1.94.55.61)
+// and skips the local-stack certificate assumption. Local-only scenarios (DB/admin
+// actions) are skipped by run.mjs when the target is remote.
+export const targetArg = process.argv.find((a) => a.startsWith('--target='));
+export const platformTarget = (process.env.PLATFORM_TARGET || (targetArg ? targetArg.slice('--target='.length) : 'local')).toLowerCase();
+export const targetIsRemote = platformTarget === 'remote';
+export const platformUrl = process.env.PLATFORM_URL
+  || (targetIsRemote ? 'http://1.94.55.61' : 'https://127.0.0.1');
+
 /** The local stack uses a self-signed certificate; a deployment uses the corporate CA. */
-export const caPath = process.env.ACCEPTANCE_CA || join(artifactDir, 'certs', 'ca.pem');
+export const caPath = process.env.ACCEPTANCE_CA
+  || (targetIsRemote ? '' : join(artifactDir, 'certs', 'ca.pem'));
 
 export function writeArtifact(name, text) {
   mkdirSync(artifactDir, { recursive: true });
@@ -68,7 +80,7 @@ export async function launchApp(dataDir, extraEnv = {}) {
     env: {
       ...process.env,
       SPARKII_DATA_DIR: dataDir,
-      NODE_EXTRA_CA_CERTS: caPath,
+      ...(caPath && existsSync(caPath) ? { NODE_EXTRA_CA_CERTS: caPath } : {}),
       ...extraEnv,
     },
   });
@@ -241,11 +253,46 @@ export async function waitForStack({ up, timeoutMs = 120000, caFile, url }) {
   return false;
 }
 
+/** Read a secret from a file (never echoed). Missing file -> empty string. */
+export function readSecret(file) {
+  if (!file) return '';
+  try { return readFileSync(file, 'utf8').trim(); } catch { return ''; }
+}
+
+/**
+ * Credentials for one role. Never put a password on the command line or in chat:
+ *   PLATFORM_ACCOUNTS_FILE=/path/accounts.json  { "sales": { "email": "...", "passwordFile": "..." }, "plain": {...} }
+ * or PLATFORM_<ROLE>_EMAIL / PLATFORM_<ROLE>_PASSWORD / *_FILE.
+ * Roles used by the suite: default, b, sales, plain.
+ */
+export function account(role = 'default') {
+  const roleUp = role === 'default' ? '' : `${role.toUpperCase()}_`;
+  const accountsFile = process.env.PLATFORM_ACCOUNTS_FILE;
+  if (accountsFile) {
+    try {
+      const all = JSON.parse(readFileSync(accountsFile, 'utf8'));
+      const entry = all[role] || (role === 'default' ? all.default : null);
+      if (entry) {
+        return {
+          email: entry.email || readSecret(entry.emailFile),
+          password: entry.password || readSecret(entry.passwordFile),
+        };
+      }
+    } catch { /* fall through to env */ }
+  }
+  const envEmail = process.env[`PLATFORM_${roleUp}EMAIL`] || readSecret(process.env[`PLATFORM_${roleUp}EMAIL_FILE`]);
+  const envPassword = process.env[`PLATFORM_${roleUp}PASSWORD`] || readSecret(process.env[`PLATFORM_${roleUp}PASSWORD_FILE`]);
+  const fallbackEmail = role === 'default' ? 'radar-verify@local.test' : '';
+  const fallbackPassword = role === 'default' ? 'CredInt!2026' : '';
+  return { email: envEmail || fallbackEmail, password: envPassword || fallbackPassword };
+}
+
 /** Fill the first-start gate (if present) and wait for a settled platform state. */
 export async function loginIfNeeded(page, opts = {}) {
-  const base = opts.base || process.env.PLATFORM_URL || 'https://127.0.0.1';
-  const email = opts.email || process.env.PLATFORM_EMAIL || 'radar-verify@local.test';
-  const password = opts.password || process.env.PLATFORM_PASSWORD || 'CredInt!2026';
+  const creds = account(opts.role || 'default');
+  const base = opts.base || platformUrl;
+  const email = opts.email || creds.email;
+  const password = opts.password || creds.password;
   const gate = await page.$('[data-testid=platform-gate]');
   if (!gate) return null;
   await page.fill('input[name=platform-address]', base);

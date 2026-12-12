@@ -1,35 +1,41 @@
 #!/usr/bin/env node
 // One command for the real-machine acceptance suite.
 //
-//   pnpm --filter @sparkii/desktop acceptance:real              # everything
-//   pnpm --filter @sparkii/desktop acceptance:real -- --only=3,4  # selected
+//   pnpm --filter @sparkii/desktop acceptance:real                         # local stack
+//   pnpm --filter @sparkii/desktop acceptance:real -- --target=remote      # http://1.94.55.61
+//   pnpm --filter @sparkii/desktop acceptance:real -- --only=0             # reachability probe
 //
-// The suite drives the real Electron app (Playwright `_electron`, main + renderer)
-// against the local platform stack and asserts what the design's D-items require.
+// Remote runs talk to a real deployment (and may create records); local-only
+// scenarios (DB/admin switches, device revoke) are skipped there.
+//
+// The suite drives the real Electron app (Playwright `_electron`, main + renderer).
 // It is deliberately not a unit test: the 2026-12-11 round found a knowledge-body
 // leak that every unit test passed through.
 //
 // Preconditions it refuses to fake:
-//   · the stack answers {PLATFORM_URL}/api/v1/system/healthz with 200
+//   · the target answers {PLATFORM_URL}/api/v1/system/healthz with 200
 //   · dist-electron and dist are newer than the sources they were built from
+//     (only when a selected scenario needs the app; the probe does not)
 // Anything missing prints the command that fixes it.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { get } from 'node:https';
+import { get as httpGet } from 'node:http';
+import { get as httpsGet } from 'node:https';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { artifactDir, desktopDir, say } from './lib.mjs';
+import { artifactDir, caPath, desktopDir, platformTarget, platformUrl, say, targetIsRemote } from './lib.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const PLATFORM_URL = process.env.PLATFORM_URL || 'https://127.0.0.1';
-const CA = process.env.ACCEPTANCE_CA;
+const PLATFORM_URL = platformUrl;
+const CA = caPath;
 
 const SCENARIOS = [
+  { id: '0', file: '00-target-probe.mjs', title: 'target reachable: healthz + public_key + bootstrap 401', needsApp: false },
   { id: '1', file: '09-local-agent.mjs', title: 'gate dismissed -> local agent answers, no platform session' },
   { id: '2', file: '01-gate-login.mjs', title: 'first-start gate, login, bootstrap, no plaintext credential' },
-  { id: '3', file: '02-revoke-relogin.mjs', title: 'revoke: no reload, no retries, revoked copy, re-login audit' },
-  { id: '4', file: '03-access-version-offline.mjs', title: 'access switch, platform unreachable, recovery' },
-  { id: '5', file: '04-access-page-version.mjs', title: 'closed deployment / version gate: full-page blocks' },
+  { id: '3', file: '02-revoke-relogin.mjs', title: 'revoke: no reload, no retries, revoked copy, re-login audit', localOnly: true },
+  { id: '4', file: '03-access-version-offline.mjs', title: 'access switch, platform unreachable, recovery', localOnly: true },
+  { id: '5', file: '04-access-page-version.mjs', title: 'closed deployment / version gate: full-page blocks', localOnly: true },
   { id: '6', file: '06-knowledge-nocache.mjs', title: 'knowledge retrieval: real tool call, no body on disk' },
   // Plan v8 §4.1: identity/address, dataset parity, radar ticket, managed invisibility,
   // account switch, rollback state. 12 also covers acceptance 15 (stale file baseUrl).
@@ -37,20 +43,20 @@ const SCENARIOS = [
   { id: '8', file: '11-dataset-parity.mjs', title: 'QA dataset ids === platformStatus dataset ids' },
   { id: '9', file: '12-radar-origin.mjs', title: 'radar requests reach the platform origin despite a stale file baseUrl' },
   { id: '10', file: '13-managed-invisible.mjs', title: 'managed (live and logged-out): no manual address/key, no mock/live' },
-  { id: '11', file: '14-switch-account.mjs', title: 'account switch follows identity + datasets (needs PLATFORM_EMAIL_B)' },
+  { id: '11', file: '14-switch-account.mjs', title: 'account switch follows identity + datasets (needs PLATFORM_ACCOUNTS_FILE)', localOnly: false },
   { id: '12', file: '15-rollback-managed.mjs', title: 'lost ticket keeps managed state and the old key stays blocked' },
   { id: '13', file: '16-supersede.mjs', title: 'legacy supersede runs once, disables old files, stays idempotent' },
 ];
 
 function health(url) {
   return new Promise((resolve) => {
-    const options = CA && existsSync(CA) ? { ca: readFileSync(CA) } : {};
-    const req = get(`${url}/api/v1/system/healthz`, options, (res) => {
+    const options = CA && existsSync(CA) && url.startsWith('https:') ? { ca: readFileSync(CA) } : {};
+    const request = (url.startsWith('http://') ? httpGet : httpsGet)(`${url}/api/v1/system/healthz`, options, (res) => {
       res.resume();
       resolve(res.statusCode ?? 0);
     });
-    req.on('error', () => resolve(0));
-    req.setTimeout(5000, () => { req.destroy(); resolve(0); });
+    request.on('error', () => resolve(0));
+    request.setTimeout(5000, () => { request.destroy(); resolve(0); });
   });
 }
 
@@ -83,25 +89,49 @@ function staleBuild() {
 
 const onlyArg = process.argv.find((a) => a.startsWith('--only='));
 const only = onlyArg ? new Set(onlyArg.slice('--only='.length).split(',').map((s) => s.trim())) : null;
-const selected = SCENARIOS.filter((s) => !only || only.has(s.id));
+const requested = SCENARIOS.filter((s) => !only || only.has(s.id));
+const skipped = [];
+const selected = requested.filter((scenario) => {
+  // Local-only scenarios mutate the local stack's DB (revoke / access switch / min version).
+  // They must never run against a real deployment.
+  if (targetIsRemote && scenario.localOnly) {
+    skipped.push(scenario);
+    return false;
+  }
+  return true;
+});
 
 mkdirSync(artifactDir, { recursive: true });
 say(`artifacts: ${artifactDir}`);
+say(`target:    ${platformTarget}`);
 say(`platform:  ${PLATFORM_URL}`);
+if (targetIsRemote) {
+  say('REMOTE TARGET: scenarios run against a real deployment. Local-only scenarios are skipped;');
+  say('use temporary accounts, do not run destructive actions, and keep records identifiable for cleanup.');
+}
 
 const status = await health(PLATFORM_URL);
 if (status !== 200) {
   say(`\nREFUSING TO RUN: ${PLATFORM_URL}/api/v1/system/healthz -> ${status || 'no answer'}`);
-  say('Start the local stack first (platform repo: docs/design/platform-unify/LOCAL-STACK-RADAR.md)');
-  say('and point ACCEPTANCE_CA at its certificate if it is self-signed.');
+  if (targetIsRemote) {
+    say('Check the remote deployment address: --target=remote [PLATFORM_URL=http://1.94.55.61]');
+  } else {
+    say('Start the local stack first (platform repo: docs/design/platform-unify/LOCAL-STACK-RADAR.md)');
+    say('and point ACCEPTANCE_CA at its certificate if it is self-signed.');
+  }
   process.exit(2);
 }
 
-const stale = staleBuild();
-if (stale) {
-  say(`\nREFUSING TO RUN: ${stale}`);
-  say('Build the app first:  pnpm --filter @sparkii/desktop build:renderer && pnpm --filter @sparkii/desktop build:main');
-  process.exit(2);
+// The reachability probe is HTTP-only; do not demand a build for it.
+if (selected.some((scenario) => scenario.needsApp !== false)) {
+  const stale = staleBuild();
+  if (stale) {
+    say(`\nREFUSING TO RUN: ${stale}`);
+    say('Build the app first:  pnpm --filter @sparkii/desktop build:renderer && pnpm --filter @sparkii/desktop build:main');
+    process.exit(2);
+  }
+} else {
+  say('build check skipped: selected scenarios do not launch the app');
 }
 
 const results = [];
@@ -110,7 +140,12 @@ for (const scenario of selected) {
   const started = Date.now();
   const run = spawnSync(process.execPath, [join(here, scenario.file)], {
     cwd: desktopDir,
-    env: { ...process.env, PLATFORM_URL },
+    env: {
+      ...process.env,
+      PLATFORM_URL,
+      PLATFORM_TARGET: platformTarget,
+      ...(CA && existsSync(CA) ? { NODE_EXTRA_CA_CERTS: CA } : {}),
+    },
     encoding: 'utf8',
   });
   const output = `${run.stdout || ''}${run.stderr || ''}`;
@@ -123,6 +158,9 @@ for (const scenario of selected) {
 
 say('\n=== summary');
 for (const r of results) say(`  ${r.ok ? 'PASS' : 'FAIL'} [${r.id}] ${r.title} (${r.seconds}s)`);
+for (const s of skipped) say(`  SKIP [${s.id}] ${s.title} (local-only scenario, target=${platformTarget})`);
 const failed = results.filter((r) => !r.ok).length;
-say(failed === 0 ? `\n${results.length}/${results.length} scenarios passed` : `\n${failed} scenario(s) failed`);
+say(failed === 0
+  ? `\n${results.length}/${results.length} scenarios passed${skipped.length ? ` (${skipped.length} skipped)` : ''}`
+  : `\n${failed} scenario(s) failed`);
 process.exit(failed === 0 ? 0 : 1);

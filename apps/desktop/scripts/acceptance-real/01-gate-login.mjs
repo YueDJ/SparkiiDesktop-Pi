@@ -1,12 +1,12 @@
 // Items 1 + 2 + 3: first-start gate, local-only path, then a real login against
-// the local stack, bootstrap payload, and the "no plaintext credential" greps.
+// the target platform (local stack or --target=remote), bootstrap payload, and the
+// "no plaintext credential" greps.
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { freshDataDir, launchApp, say, shot, status, waitStatus, brief, statOf, readJson } from './lib.mjs';
+import { account, freshDataDir, launchApp, platformUrl, say, shot, status, waitStatus, brief, statOf, readJson } from './lib.mjs';
 
-const BASE = process.env.PLATFORM_URL || 'https://127.0.0.1';
-const EMAIL = process.env.PLATFORM_EMAIL || 'radar-verify@local.test';
-const PASSWORD = process.env.PLATFORM_PASSWORD || 'CredInt!2026';
+const BASE = platformUrl;
+const { email: EMAIL, password: PASSWORD } = account('default');
 const dataDir = process.env.DATA_DIR || freshDataDir('a');
 say(`dataDir=${dataDir}`);
 

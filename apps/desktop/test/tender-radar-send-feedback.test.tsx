@@ -139,9 +139,9 @@ describe('radar chat · 发不出去时必须说话', () => {
     expect(actions.openSettings).toHaveBeenCalledWith('llm');
   });
 
-  it('预检拒绝（知识库没配）也绑在发送位置说清，并跳到「设置 → 知识库」', async () => {
+  it('预检拒绝（知识库没配）也绑在发送位置说清，并跳到「设置 → 知识与数据」', async () => {
     const { api } = chatApi({
-      promptSession: vi.fn(async () => ({ ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识库配置 SparkiiRAG' })),
+      promptSession: vi.fn(async () => ({ ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识与数据配置 SparkiiRAG' })),
     });
     renderChat(api);
 
@@ -149,7 +149,7 @@ describe('radar chat · 发不出去时必须说话', () => {
 
     const notice = await screen.findByTestId('send-blocked');
     expect(notice.textContent).toContain('SparkiiRAG');
-    expect(notice.textContent).toContain('设置 → 知识库');
+    expect(notice.textContent).toContain('设置 → 知识与数据');
     expect(notice.textContent).not.toContain('[object Object]');
     expect((await screen.findByTestId('send-unsent-marker')).textContent).not.toContain('这条商机对应的原文说了什么');
     expect((screen.getByTestId('composer-input') as HTMLTextAreaElement).value).toBe('这条商机对应的原文说了什么');
@@ -185,7 +185,7 @@ describe('radar chat · 极简档下的工具调用摘要', () => {
 
 describe('radar chat · 发送失败不清空输入框（P1-2）', () => {
   it('promptSession 返回 { ok: false } 时原话还在，可立即重发', async () => {
-    const { api } = chatApi({ promptSession: vi.fn(async () => ({ ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识库配置 SparkiiRAG' })) });
+    const { api } = chatApi({ promptSession: vi.fn(async () => ({ ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识与数据配置 SparkiiRAG' })) });
     renderChat(api);
 
     const input = (await screen.findByTestId('composer-input')) as HTMLTextAreaElement;

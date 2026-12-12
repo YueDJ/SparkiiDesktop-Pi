@@ -1,11 +1,11 @@
 // Acceptance 7/14: account switch. A logs out and clears managed, B logs in; identity and
-// dataset list follow B. Needs a second account: set PLATFORM_EMAIL_B / PLATFORM_PASSWORD_B.
-import { check, freshDataDir, launchApp, loginIfNeeded, openAccountDrawer, reportChecks, say, status, waitStatus } from './lib.mjs';
+// dataset list follow B. Needs a second account: PLATFORM_ACCOUNTS_FILE with a "b" role,
+// or PLATFORM_B_EMAIL / PLATFORM_B_PASSWORD(_FILE). Passwords never go through chat.
+import { account, check, freshDataDir, launchApp, loginIfNeeded, openAccountDrawer, reportChecks, say, status, waitStatus } from './lib.mjs';
 
-const emailB = process.env.PLATFORM_EMAIL_B;
-const passwordB = process.env.PLATFORM_PASSWORD_B;
-if (!emailB || !passwordB) {
-  say('SKIP: set PLATFORM_EMAIL_B / PLATFORM_PASSWORD_B to run the account-switch scenario.');
+const b = account('b');
+if (!b.email || !b.password) {
+  say('SKIP: set PLATFORM_ACCOUNTS_FILE (role "b") or PLATFORM_B_EMAIL / PLATFORM_B_PASSWORD(_FILE).');
   process.exit(0);
 }
 
@@ -23,8 +23,8 @@ await waitStatus(page, (s) => s.managed === false && s.state === 'loggedOut', 15
 await openAccountDrawer(page);
 await page.getByRole('button', { name: '登录' }).click();
 await page.waitForSelector('[data-testid=platform-gate]', { timeout: 15000 });
-const b = await loginIfNeeded(page, { email: emailB, password: passwordB });
-check('B logged in', b?.state === 'live', b?.state);
+const bStatus = await loginIfNeeded(page, { role: 'b' });
+check('B logged in', bStatus?.state === 'live', bStatus?.state);
 const after = await status(page);
 check('identity switched to B', Boolean(after.email) && after.email !== aEmail, `${aEmail} -> ${after.email}`);
 check('dataset list follows B', Array.isArray(after.datasets));

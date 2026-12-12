@@ -1,7 +1,13 @@
 // Acceptance 11 + 16: managedSince survives a lost ticket, the settings page still refuses a
 // manual address/key, and the old local key cannot be used (legacyKeyBlocked includes
-// managedByPlatform). The rollback state is reproduced by deleting the stored platform ticket
-// while keeping the managed marker — the same state rollbackLogin leaves behind.
+// managedByPlatform).
+//
+// NOTE: this is an **equivalent state**, not the original trigger path. Plan v7 acceptance 16
+// described making bootstrap fail to reach rollbackLogin; step 1b removed the only caller of
+// rollbackLogin (migration is no longer a login precondition), so that trigger is unreachable.
+// Deleting the stored ticket while keeping the managed marker reproduces exactly the state
+// rollbackLogin used to leave behind (managedSince=1 + no ticket + supersededAt=0). It must not
+// be read as "bootstrap failure rolls the login back" — it does not.
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { check, freshDataDir, launchApp, loginIfNeeded, openKnowledgeSettings, reportChecks, say, shot, status } from './lib.mjs';
