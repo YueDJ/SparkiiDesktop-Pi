@@ -241,9 +241,52 @@ code{font-family:var(--mono)}
 .cp-sw{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 7px;border:1px solid var(--line-strong);border-radius:999px;background:var(--surface);font-size:11px;color:var(--ink-3)}
 .cp-sw.on{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-ink)}
 .cp-lvl{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 7px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);font-size:11px;color:var(--ink-2)}
+/* 卡片头部两行：第一行会话级（上下文 / 新对话 / 历史），第二行对话参数（隐私开关 / 详情级别） */
+.cp-head{display:flex;flex-direction:column;gap:6px;padding:8px 10px 8px 12px}
+.cp-row1,.cp-row2{display:flex;align-items:center;gap:6px;min-width:0}
+.cp-ctx-btn{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:196px;height:24px;padding:0 8px;border:1px solid var(--line-strong);border-radius:999px;background:var(--control);font-size:11.5px;color:var(--ink-2);cursor:pointer}
+.cp-ctx-btn:hover{background:var(--hover)}
+.cp-ctx-btn.on{background:var(--surface);border-color:var(--line-input);color:var(--ink)}
+.cp-ctx-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cp-caret{flex:0 0 auto;font-size:9px;color:var(--ink-3)}
+.cp-hgap{margin-left:auto}
+.cp-ibtn{display:inline-flex;align-items:center;justify-content:center;gap:5px;width:26px;height:26px;flex:0 0 auto;padding:0;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--ink-2)}
+.cp-ibtn:hover{background:var(--hover)}
+.cp-ibtn.on{background:var(--hover-2);border-color:var(--line-strong);color:var(--ink)}
+.cp-ibtn .bt-lbl{display:none;font-size:11.5px;white-space:nowrap}
+.cp-plus{font-size:16px;line-height:1;margin-top:-2px}
+.cp-list{position:relative;width:11px;height:8px;border-top:1.5px solid currentColor;border-bottom:1.5px solid currentColor}
+.cp-list::after{content:"";position:absolute;left:0;right:0;top:2px;height:1.5px;background:currentColor}
+.cp-row2 .cp-sw{height:21px}
+.cp-row2 .cp-lvl{height:21px}
+.cp-row2-hint{margin-left:auto;font-size:10.5px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 宽卡片（≥520）才出文字标签 */
+.chat-card.wide .cp-ibtn{width:auto;padding:0 8px}
+.chat-card.wide .cp-ibtn .bt-lbl{display:inline}
+/* 上下文下拉（三项，当前项打勾） */
+.cp-menu{position:absolute;left:12px;top:82px;z-index:3;width:306px;padding:4px;display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--line-strong);border-radius:10px;box-shadow:0 18px 48px rgba(16,18,23,.18)}
+[data-theme="dark"] .cp-menu{box-shadow:0 18px 48px rgba(0,0,0,.7),0 0 0 1px rgba(255,255,255,.06)}
+.cp-menu-item{display:flex;align-items:flex-start;gap:8px;width:100%;padding:7px 8px;border:0;border-radius:7px;background:transparent;text-align:left}
+.cp-menu-item:hover{background:var(--hover)}
+.cp-menu-item .mt{display:block;font-size:12px;line-height:1.35;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:230px}
+.cp-menu-item .ms{display:block;margin-top:2px;font-size:11px;line-height:1.4;color:var(--ink-3)}
+.cp-menu-item .ck{margin-left:auto;padding-top:1px;font-size:11px;color:var(--accent-ink);flex:0 0 auto}
+.cp-menu-item.cur{background:var(--control)}
+/* 历史会话 */
+.cp-hist{flex:1;min-height:0;overflow:hidden;background:var(--canvas);display:flex;flex-direction:column}
+.cp-hist-h{display:flex;align-items:center;gap:6px;padding:9px 12px 7px;font-size:11px;color:var(--ink-3)}
+.cp-hist-row{display:flex;flex-direction:column;gap:3px;width:100%;padding:8px 12px;border:0;border-top:1px solid var(--line);background:transparent;text-align:left}
+.cp-hist-row:hover{background:var(--hover)}
+.cp-hist-row .ht{font-size:12px;font-weight:550;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cp-hist-row .hm{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--ink-3)}
+.cp-hist-row .hm .sep{color:var(--line-strong)}
+.cp-hist-row.on{box-shadow:inset 2px 0 0 var(--accent)}
+/* 消息流里的上下文分隔：不可点、不可回复 */
+.ctx-sep{display:flex;align-items:center;gap:8px;flex:0 0 auto;padding:1px 0;font-size:11px;color:var(--ink-3);user-select:none}
+.ctx-sep::before,.ctx-sep::after{content:"";flex:1;height:1px;background:var(--line-strong)}
+.ctx-sep span{max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cp-body{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px;padding:12px;background:var(--canvas);overflow-y:auto;scrollbar-width:none}
 .cp-body::-webkit-scrollbar{display:none}
-.cp-hint{font-size:11px;color:var(--ink-3);line-height:1.5}
 .msg{display:flex;flex-direction:column;gap:4px;align-items:flex-start;flex:0 0 auto}
 .msg.mine{align-items:flex-end}
 .msg .who{font-size:11px;color:var(--ink-3)}
@@ -465,7 +508,7 @@ code{font-family:var(--mono)}
     <span>画布 <code>#F2F3F5</code> / 深色 <code>#09090A</code></span>
     <span>缺字段一律 <code>未提供 / 未公布</code>，不显示 0 分</span>
     <span>示例数据：我方用「深圳宇岳向上科技有限公司 / yuyuexs.com」，采购人与中标记录为演示数据</span>
-    <span>12 张画面 · 稿面 1440 × 900 · 两列排布 · 点任意画面放大</span>
+    <span>14 张画面 · 稿面 1440 × 900 · 两列排布 · 点任意画面放大</span>
     <span>已按 owner 2026-12-12 拍板的 10 条口径改（详见 <a href="NOTES.md">NOTES.md</a> §0）</span>
     <span>字段、缺失画法、复用关系与争议点见 <a href="NOTES.md">NOTES.md</a></span>
   </div>
@@ -1665,17 +1708,25 @@ code{font-family:var(--mono)}
 
   <aside class="chat-card" role="dialog" aria-label="招标雷达对话">
     <header class="cp-head">
-      <b>对话</b>
-      <span class="pill gray">演示</span>
-      <span class="cp-ctx" title="当前商机：深圳市南山区人民医院 商用直饮水机采购及三年维保服务">当前商机</span>
-      <span class="cp-actions">
+      <div class="cp-row1">
+        <b>对话</b>
+        <span class="pill gray">演示</span>
+        <button class="cp-ctx-btn" title="当前商机：深圳市南山区人民医院 商用直饮水机采购及三年维保服务" aria-haspopup="menu">
+          <span class="cp-ctx-txt">当前商机 · 南山区人民医院</span><span class="cp-caret">▾</span>
+        </button>
+        <span class="cp-hgap"></span>
+        <button class="cp-ibtn" title="新对话（不清空历史）" aria-label="新对话"><span class="cp-plus" aria-hidden="true">+</span><span class="bt-lbl">新对话</span></button>
+        <button class="cp-ibtn" title="历史会话" aria-label="历史"><span class="cp-list" aria-hidden="true"></span><span class="bt-lbl">历史</span></button>
+      </div>
+      <div class="cp-row2">
         <span class="cp-sw on" title="允许我的商机进入对话">商机 开</span>
         <span class="cp-sw" title="允许我的补充进入对话">补充 关</span>
         <span class="cp-lvl">标准 ▾</span>
-      </span>
+        <span class="cp-row2-hint">上下文决定带哪些材料</span>
+      </div>
     </header>
     <div class="cp-body">
-      <p class="cp-hint">上下文：当前商机 + 团队详评 v3 + 已抓取的原文段 4；我的补充不会带进来（开关关）。</p>
+      <div class="ctx-sep" role="separator" aria-label="上下文已切换"><span>上下文已切换为：深圳市南山区人民医院 商用直饮水机采购及三年维保服务</span></div>
       <div class="msg mine"><span class="who">周敏</span><div class="bubble">这条的资质缺口，用分包能不能补？报名只剩 3 天来得及吗？</div></div>
       <div class="msg">
         <span class="who">招标雷达</span>
@@ -1684,7 +1735,7 @@ code{font-family:var(--mono)}
       </div>
       <div class="msg">
         <span class="who">招标雷达</span>
-        <div class="bubble">提醒一处：段 2 把「无菌储水」写成实质性响应，这条不能靠分包绕。我们的 400G 机型要先去确认检测报告里有没有这一项。</div>
+        <div class="bubble">提醒一处：段 2 把「无菌储水」写成实质性响应，这条不能靠分包绕 —— 400G 机型要先确认检测报告里有这一项。</div>
         <div class="cites"><span class="pill gray">原文 段 2</span></div>
       </div>
     </div>
@@ -1696,6 +1747,233 @@ code{font-family:var(--mono)}
     <div class="cp-compose">
       <div class="cp-input"><span>问我这条商机的判断依据、报价区间或跟进话术</span><button class="send">发送</button></div>
       <div class="cp-foot"><span>只带当前商机与团队可见内容</span><span class="spacer">右下角按钮 / Esc / 点卡片外都能收起</span></div>
+    </div>
+  </aside>
+</div>
+
+<!-- ⑬ 对话卡片 · 上下文下拉（三项，当前项打勾） -->
+<div class="frame" id="s-chat-context" data-screen="chat-context-menu" data-list="shenzhen" data-chat="open">
+  <div class="pane">
+    <header class="dh compact">
+      <button class="back">◀</button>
+      <h1>深圳市南山区人民医院 商用直饮水机采购及三年维保服务</h1>
+      <span class="mini-meta">广东深圳 · 86.00 万</span>
+      <span class="acts"><button class="btn small">取消认领</button><button class="btn small primary">重新生成</button><button class="btn small ghost">导出</button></span>
+    </header>
+    <section class="decision mini">
+      <span class="m-verdict">建议投标</span>
+      <span class="m-sep"></span>
+      <span class="m-txt"><b style="font-weight:650;font-variant-numeric:tabular-nums">82</b>/100 较强 · 报名剩 3 天 · 下一步：3 天内报名，缺资质要走联合体或分包</span>
+      <span class="m-right"><span class="tag">判断依据 ▾</span><button class="btn small">去原文确认</button></span>
+    </section>
+    <nav class="tabsbar">
+      <button class="tab">团队详评 <span class="cnt">v3</span></button>
+      <button class="tab"><span class="lock">🔒</span>我的补充 <span class="cnt">2</span></button>
+      <button class="tab active">招标原文</button>
+      <button class="tab">附件 <span class="cnt">0</span></button>
+      <button class="tab">相似案例 <span class="cnt">3</span></button>
+    </nav>
+    <div class="cols">
+      <div class="panel">
+        <div class="doc" style="flex:1;min-height:0">
+          <div class="doc-h">
+            <b>采购公告正文</b>
+            <span>v3 · 18 段 · 3 120 字</span>
+            <span class="spacer"><span>搜索</span><span class="kbd">Ctrl F</span><button class="btn small ghost">复制全文</button><button class="btn small">在本机打开</button></span>
+          </div>
+          <div class="doc-body">
+            <div class="doc-text">
+              <h2>深圳市南山区人民医院商用直饮水机采购及三年维保服务项目采购公告</h2>
+              <div class="center">项目编号：NSYY-2026-ZC-0417　·　来源：深圳政府采购网　·　公告日期：2026-12-06</div>
+              <p><span class="pnum">段 1</span><b>一、项目概况。</b>　为满足院本部及 3 个院区饮水需求，采购商用直饮水机 48 台及三年整机维保服务，含滤芯更换、水质检测与故障响应。</p>
+              <p><span class="pnum">段 2</span><b>二、技术参数。</b>　出水水质符合《生活饮用水水质处理器卫生安全与功能评价规范》；单台产水量不低于 400G；具备分质供水（直饮 / 常温）与无菌储水功能。<span class="hl">以上参数中，无菌储水与分质供水为实质性响应要求，不满足按无效标处理。</span><a class="anchor">⌁ 引用到批注</a></p>
+              <p><span class="pnum">段 3</span><b>三、投标人资格。</b>　1）具有独立法人资格；2）<span class="hl">具备建筑机电安装工程专业承包三级及以上资质</span>；3）近三年具有不少于 2 个同类项目业绩（合同金额 50 万元以上）；4）未被列入失信被执行人名单。</p>
+              <p><span class="pnum">段 4</span><b>四、联合体。</b>　<span class="hl">本项目不接受联合体投标，允许将安装工程分包给具备相应资质的单位，分包比例不超过合同金额 30%。</span><a class="anchor">⌁ 引用到批注</a></p>
+              <p><span class="pnum">段 5</span><b>五、时间安排。</b>　报名：12 月 11 日 17:00 截止；投标文件递交：12 月 15 日 17:00 截止；开标：12 月 16 日 09:30。</p>
+            </div>
+          </div>
+          <div class="doc-src"><span>来源 深圳政府采购网</span><b>·</b><span>抓取于 12-07 09:40</span><b>·</b><span>正文付费抓取 · 试点批次</span></div>
+        </div>
+      </div>
+      <aside class="rail">
+        <div class="card">
+          <div class="card-h">从原文里读出来的三件事 <span class="sub">可引用</span></div>
+          <div class="card-b" style="display:flex;flex-direction:column;gap:8px;font-size:12px;line-height:1.6;color:var(--ink-2)">
+            <div><span class="pill green">利好</span> 不接受联合体，但<b>允许分包 30%</b> —— 资质缺口可以靠分包补。</div>
+            <div><span class="pill red">硬门槛</span> 无菌储水与分质供水是<b>实质性要求</b>，我们的机型要确认是否满足。</div>
+            <div><span class="pill gray">待核</span> 业绩要求「合同金额 50 万以上、近三年 2 个」，我们有 2024 年 42.60 万那条，可能不够。</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h">原文与附件</div>
+          <div class="matrow"><span class="mdot ok"></span><div class="mmat"><div class="mt">招标原文 <span class="pill green">有正文</span></div><div class="md">v3 · 18 段 · 12-07 09:40 抓取</div></div><button class="btn small ghost mact">打开</button></div>
+          <div class="matrow"><span class="mdot admin"></span><div class="mmat"><div class="mt">附件 <span class="na">0 个</span></div><div class="md">来源未发布；入库需管理员开启</div></div></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <aside class="chat-card" role="dialog" aria-label="招标雷达对话">
+    <header class="cp-head">
+      <div class="cp-row1">
+        <b>对话</b>
+        <span class="pill gray">演示</span>
+        <button class="cp-ctx-btn on" aria-expanded="true" title="当前商机：深圳市南山区人民医院 商用直饮水机采购及三年维保服务" aria-haspopup="menu">
+          <span class="cp-ctx-txt">当前商机 · 南山区人民医院</span><span class="cp-caret">▾</span>
+        </button>
+        <span class="cp-hgap"></span>
+        <button class="cp-ibtn" title="新对话（不清空历史）" aria-label="新对话"><span class="cp-plus" aria-hidden="true">+</span><span class="bt-lbl">新对话</span></button>
+        <button class="cp-ibtn" title="历史会话" aria-label="历史"><span class="cp-list" aria-hidden="true"></span><span class="bt-lbl">历史</span></button>
+      </div>
+      <div class="cp-row2">
+        <span class="cp-sw on" title="允许我的商机进入对话">商机 开</span>
+        <span class="cp-sw" title="允许我的补充进入对话">补充 关</span>
+        <span class="cp-lvl">标准 ▾</span>
+        <span class="cp-row2-hint">上下文决定带哪些材料</span>
+      </div>
+    </header>
+    <div class="cp-menu" role="menu" aria-label="切换上下文">
+      <button class="cp-menu-item cur" role="menuitemradio" aria-checked="true">
+        <span><span class="mt">当前商机：南山区人民医院 商用直饮水机…</span><span class="ms">带团队详评 v3、原文段 4、中标同行</span></span>
+        <span class="ck" aria-hidden="true">✓</span>
+      </button>
+      <button class="cp-menu-item" role="menuitemradio" aria-checked="false">
+        <span><span class="mt">当前列表：12 条（深圳 · 商用净水）</span><span class="ms">带筛选后的商机标题与分数，不带单条详情</span></span>
+      </button>
+      <button class="cp-menu-item" role="menuitemradio" aria-checked="false">
+        <span><span class="mt">不带上下文</span><span class="ms">只按通用知识与已装技能回答</span></span>
+      </button>
+    </div>
+    <div class="cp-body">
+      <div class="ctx-sep" role="separator" aria-label="上下文已切换"><span>上下文已切换为：深圳市南山区人民医院 商用直饮水机采购及三年维保服务</span></div>
+      <div class="msg mine"><span class="who">周敏</span><div class="bubble">这条的资质缺口，用分包能不能补？报名只剩 3 天来得及吗？</div></div>
+      <div class="msg">
+        <span class="who">招标雷达</span>
+        <div class="bubble">能补，但要卡时间：公告只禁止联合体，<b>没禁止分包</b>（比例 ≤ 合同额 30%）。48 台安装工程约占 18–22%，在允许区间内 —— 「持证厂商投标 + 我们做安装与三年维保」可行。<br>分包协议要随投标文件一起交，3 天内只能先签框架意向，正式协议开标后补。</div>
+        <div class="cites"><span class="pill gray">原文 段 4</span><span class="pill gray">团队详评 v3 · 判断</span></div>
+      </div>
+      <div class="msg">
+        <span class="who">招标雷达</span>
+        <div class="bubble">提醒一处：段 2 把「无菌储水」写成实质性响应，这条不能靠分包绕 —— 400G 机型要先确认检测报告里有这一项。</div>
+        <div class="cites"><span class="pill gray">原文 段 2</span></div>
+      </div>
+    </div>
+    <div class="cp-sug">
+      <button>解释当前匹配度</button>
+      <button>对比列表前两个商机</button>
+      <button>起草跟进话术</button>
+    </div>
+    <div class="cp-compose">
+      <div class="cp-input"><span>问我这条商机的判断依据、报价区间或跟进话术</span><button class="send">发送</button></div>
+      <div class="cp-foot"><span>只带当前商机与团队可见内容</span><span class="spacer">右下角按钮 / Esc / 点卡片外都能收起</span></div>
+    </div>
+  </aside>
+</div>
+
+<!-- ⑭ 对话卡片 · 历史会话（标题 / 相对时间 / 最后使用的上下文） -->
+<div class="frame" id="s-chat-history" data-screen="chat-history" data-list="shenzhen" data-chat="open">
+  <div class="pane">
+    <header class="dh compact">
+      <button class="back">◀</button>
+      <h1>深圳市南山区人民医院 商用直饮水机采购及三年维保服务</h1>
+      <span class="mini-meta">广东深圳 · 86.00 万</span>
+      <span class="acts"><button class="btn small">取消认领</button><button class="btn small primary">重新生成</button><button class="btn small ghost">导出</button></span>
+    </header>
+    <section class="decision mini">
+      <span class="m-verdict">建议投标</span>
+      <span class="m-sep"></span>
+      <span class="m-txt"><b style="font-weight:650;font-variant-numeric:tabular-nums">82</b>/100 较强 · 报名剩 3 天 · 下一步：3 天内报名，缺资质要走联合体或分包</span>
+      <span class="m-right"><span class="tag">判断依据 ▾</span><button class="btn small">去原文确认</button></span>
+    </section>
+    <nav class="tabsbar">
+      <button class="tab">团队详评 <span class="cnt">v3</span></button>
+      <button class="tab"><span class="lock">🔒</span>我的补充 <span class="cnt">2</span></button>
+      <button class="tab active">招标原文</button>
+      <button class="tab">附件 <span class="cnt">0</span></button>
+      <button class="tab">相似案例 <span class="cnt">3</span></button>
+    </nav>
+    <div class="cols">
+      <div class="panel">
+        <div class="doc" style="flex:1;min-height:0">
+          <div class="doc-h">
+            <b>采购公告正文</b>
+            <span>v3 · 18 段 · 3 120 字</span>
+            <span class="spacer"><span>搜索</span><span class="kbd">Ctrl F</span><button class="btn small ghost">复制全文</button><button class="btn small">在本机打开</button></span>
+          </div>
+          <div class="doc-body">
+            <div class="doc-text">
+              <h2>深圳市南山区人民医院商用直饮水机采购及三年维保服务项目采购公告</h2>
+              <div class="center">项目编号：NSYY-2026-ZC-0417　·　来源：深圳政府采购网　·　公告日期：2026-12-06</div>
+              <p><span class="pnum">段 1</span><b>一、项目概况。</b>　为满足院本部及 3 个院区饮水需求，采购商用直饮水机 48 台及三年整机维保服务，含滤芯更换、水质检测与故障响应。</p>
+              <p><span class="pnum">段 2</span><b>二、技术参数。</b>　出水水质符合《生活饮用水水质处理器卫生安全与功能评价规范》；单台产水量不低于 400G；具备分质供水（直饮 / 常温）与无菌储水功能。<span class="hl">以上参数中，无菌储水与分质供水为实质性响应要求，不满足按无效标处理。</span><a class="anchor">⌁ 引用到批注</a></p>
+              <p><span class="pnum">段 3</span><b>三、投标人资格。</b>　1）具有独立法人资格；2）<span class="hl">具备建筑机电安装工程专业承包三级及以上资质</span>；3）近三年具有不少于 2 个同类项目业绩（合同金额 50 万元以上）；4）未被列入失信被执行人名单。</p>
+              <p><span class="pnum">段 4</span><b>四、联合体。</b>　<span class="hl">本项目不接受联合体投标，允许将安装工程分包给具备相应资质的单位，分包比例不超过合同金额 30%。</span><a class="anchor">⌁ 引用到批注</a></p>
+              <p><span class="pnum">段 5</span><b>五、时间安排。</b>　报名：12 月 11 日 17:00 截止；投标文件递交：12 月 15 日 17:00 截止；开标：12 月 16 日 09:30。</p>
+            </div>
+          </div>
+          <div class="doc-src"><span>来源 深圳政府采购网</span><b>·</b><span>抓取于 12-07 09:40</span><b>·</b><span>正文付费抓取 · 试点批次</span></div>
+        </div>
+      </div>
+      <aside class="rail">
+        <div class="card">
+          <div class="card-h">从原文里读出来的三件事 <span class="sub">可引用</span></div>
+          <div class="card-b" style="display:flex;flex-direction:column;gap:8px;font-size:12px;line-height:1.6;color:var(--ink-2)">
+            <div><span class="pill green">利好</span> 不接受联合体，但<b>允许分包 30%</b> —— 资质缺口可以靠分包补。</div>
+            <div><span class="pill red">硬门槛</span> 无菌储水与分质供水是<b>实质性要求</b>，我们的机型要确认是否满足。</div>
+            <div><span class="pill gray">待核</span> 业绩要求「合同金额 50 万以上、近三年 2 个」，我们有 2024 年 42.60 万那条，可能不够。</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h">原文与附件</div>
+          <div class="matrow"><span class="mdot ok"></span><div class="mmat"><div class="mt">招标原文 <span class="pill green">有正文</span></div><div class="md">v3 · 18 段 · 12-07 09:40 抓取</div></div><button class="btn small ghost mact">打开</button></div>
+          <div class="matrow"><span class="mdot admin"></span><div class="mmat"><div class="mt">附件 <span class="na">0 个</span></div><div class="md">来源未发布；入库需管理员开启</div></div></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <aside class="chat-card" role="dialog" aria-label="招标雷达对话">
+    <header class="cp-head">
+      <div class="cp-row1">
+        <b>对话</b>
+        <span class="pill gray">演示</span>
+        <button class="cp-ctx-btn" title="当前商机：深圳市南山区人民医院 商用直饮水机采购及三年维保服务" aria-haspopup="menu">
+          <span class="cp-ctx-txt">当前商机 · 南山区人民医院</span><span class="cp-caret">▾</span>
+        </button>
+        <span class="cp-hgap"></span>
+        <button class="cp-ibtn" title="新对话（不清空历史）" aria-label="新对话"><span class="cp-plus" aria-hidden="true">+</span><span class="bt-lbl">新对话</span></button>
+        <button class="cp-ibtn on" title="历史会话" aria-label="历史"><span class="cp-list" aria-hidden="true"></span><span class="bt-lbl">历史</span></button>
+      </div>
+      <div class="cp-row2">
+        <span class="cp-sw on" title="允许我的商机进入对话">商机 开</span>
+        <span class="cp-sw" title="允许我的补充进入对话">补充 关</span>
+        <span class="cp-lvl">标准 ▾</span>
+        <span class="cp-row2-hint">上下文决定带哪些材料</span>
+      </div>
+    </header>
+    <div class="cp-hist">
+      <div class="cp-hist-h"><span>本智能体的历史会话 · 12</span><span style="margin-left:auto">按最近使用排序</span></div>
+      <button class="cp-hist-row">
+        <span class="ht">这条能不能用分包补资质？</span>
+        <span class="hm"><span>今天 10:18</span><span class="sep">·</span><span>上下文：南山区人民医院</span></span>
+      </button>
+      <button class="cp-hist-row">
+        <span class="ht">把列表前三个商机按截止时间排一下</span>
+        <span class="hm"><span>今天 09:41</span><span class="sep">·</span><span>上下文：当前列表 95 条</span></span>
+      </button>
+      <button class="cp-hist-row">
+        <span class="ht">惠州三院那条为什么没有评分</span>
+        <span class="hm"><span>昨天 17:02</span><span class="sep">·</span><span>上下文：惠州三院 维保服务</span></span>
+      </button>
+      <button class="cp-hist-row">
+        <span class="ht">起草一份医院场景的跟进话术</span>
+        <span class="hm"><span>昨天 14:26</span><span class="sep">·</span><span>上下文：不带上下文</span></span>
+      </button>
+      <button class="cp-hist-row">
+        <span class="ht">深圳近半年中标价中位是多少</span>
+        <span class="hm"><span>12-09 11:07</span><span class="sep">·</span><span>上下文：当前列表 12 条</span></span>
+      </button>
+      <div class="cp-hist-h" style="border-top:1px solid var(--line);margin-top:auto">点一条继续；新对话不会删掉这些记录</div>
     </div>
   </aside>
 </div>
@@ -1717,7 +1995,9 @@ var SPEC_NOTES = {
   'detail-excluded': ['', '第四种状态：excluded（硬性资格不满足）独立成红底「不适合投标」+ 一句排除原因，不压进「放弃」。分项分数只标「仅供参考、不参与排序」，也不给「加入跟进」这种默认动作；能做的只剩分包 / 转介绍 / 忽略三件。<b>注意</b>：这一态只吃 <code>score.blockers[]</code>，而该字段今天恒空（模型把硬性条款写进了 risks），所以画面是提示词修好后的目标形态；blockers 只是字符串、没有原文锚点，因此排除项不标段号、也不提供跳转。'],
   'attachments': ['', '附件命名：附件 N（M 页），平台能识别时再加 displayName（招标文件 / 评分办法）；没有名字就只给序号，不拿内容哈希当文件名。PDF 预览才有「附件 2 · 第 2 页 / 共 38 页」这种分页，公告正文永远按段落读。'],
   'chat-collapsed': ['', '收起态：对话入口只有<b>右下角一颗 48px 圆形浮动按钮</b>（气泡图标，距右 20 / 距底 20，有未读才在右上角加橙点），表头不再放「对话」。右栏 350px 保持常驻、正文宽度不受影响；列表页同一个位置、同一个组件，底部已经预留 padding-bottom:76px。'],
-  'chat-open': ['', '展开态：从按钮上方 12px 弹出一张 <b>420 × min(640,76vh)</b> 的浮动卡片（不是整条右抽屉），圆角 + 阴影 + 边框分层、<b>无全屏遮罩</b>，后面的招标原文照常可见。按钮本身变成 ×（同一个位置）；Esc 与点卡片外也能关；卡片内保留上下文 chip、两个隐私开关、详情级别、建议问句与输入框。']
+  'chat-open': ['', '展开态：从按钮上方 12px 弹出一张 <b>420 × min(640,76vh)</b> 的浮动卡片（不是整条右抽屉），圆角 + 阴影 + 边框分层、<b>无全屏遮罩</b>，后面的招标原文照常可见。按钮本身变成 ×（同一个位置）；Esc 与点卡片外也能关；卡片头两行：第一行 对话 / 演示 / <b>可点的上下文下拉</b> / ＋新对话 / ☰历史（420 宽只放图标 + 可截断的上下文 chip，≥520 宽才出文字标签），第二行两个隐私开关 + 详情级别；消息流里有一行不可点的「上下文已切换为：…」分隔。'],
+  'chat-context-menu': ['', '上下文是可点的下拉，三项只有一字之差但带的东西完全不同：当前商机（带详评 / 原文 / 中标同行）、当前列表（带筛选后的标题与分数）、不带上下文。当前项打勾并带浅底，副标题写清「带什么」，选完在消息流里插一行不可点的分隔提示。'],
+  'chat-history': ['', '历史列表按最近使用排序，每行三件事：标题、相对时间、<b>最后使用的上下文</b>（换过上下文也从这里看得出来）。点一条继续该会话；「新对话」不删历史、也不弹确认。']
 };
 
 
@@ -1855,7 +2135,9 @@ var SPEC_NOTES = {
     'detail-excluded': '09 · 首屏  硬性排除（excluded）',
     'attachments': '10 · 附件 tab（附件 N · M 页）',
     'chat-collapsed': '11 · 对话  默认收起（右下角浮动按钮）',
-    'chat-open': '12 · 对话  展开（420px 浮层压住右栏）'
+    'chat-open': '12 · 对话  展开（420 × min(640,76vh) 浮动卡片）',
+    'chat-context-menu': '13 · 对话  上下文下拉（三项，当前项打勾）',
+    'chat-history': '14 · 对话  历史会话（标题 / 时间 / 最后上下文）'
   };
 
   SCREENS.forEach(function(frame){

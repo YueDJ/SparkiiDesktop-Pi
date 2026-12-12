@@ -4,13 +4,13 @@
 
 | 文件 | 内容 |
 |---|---|
-| `docs/design/radar-detail-decision/index.html` | 设计说明 + **12 张** 1440×900 画面。两列排布，点任意画面 1:1 放大（Esc 关闭）；`?theme=dark` 深色、`?shot=<screen>` 单屏截图（`detail-full / detail-thin / team-review / timeline-open / original-doc / material-missing / peers-cases / peers-empty / detail-excluded / attachments / chat-collapsed / chat-open`） |
+| `docs/design/radar-detail-decision/index.html` | 设计说明 + **14 张** 1440×900 画面。两列排布，点任意画面 1:1 放大（Esc 关闭）；`?theme=dark` 深色、`?shot=<screen>` 单屏截图（`detail-full / detail-thin / team-review / timeline-open / original-doc / material-missing / peers-cases / peers-empty / detail-excluded / attachments / chat-collapsed / chat-open / chat-context-menu / chat-history`） |
 | `docs/design/radar-detail-decision/NOTES.md` | owner 已拍板的 10 条（§0 决策表）、每个区块的数据来源字段、缺失与三/四态绘制规则、与现有组件的复用落点、对话面板规格（§8：入口 / 尺寸 / 持久化 / 为什么不做成挤压列）、数据侧缺口 10 条 |
 | `docs/design/radar-detail-decision/REPORT.md` | 本文件 |
 
 只新增这三个文档，未改 `apps/`、未加页面、未动导航与设置。分支 `YueDJ/design-opportunity-decision-page`，PR 复用 **#97**（没有另开）。
 
-### 各轮改了什么（首版 8 屏 → 10 屏 → 12 屏）
+### 各轮改了什么（首版 8 屏 → 10 屏 → 12 屏 → 14 屏）
 
 | 屏 | 改动 |
 |---|---|
@@ -25,7 +25,9 @@
 | **09 `detail-excluded`（新）** | `excluded` 独立第四态：红底「不适合投标」+ **两条排除项只显示条文本身**（不带段号/来源，因为 `blockers[]` 是字符串数组、没有原文锚点）+「匹配分 54 仅供参考、不参与排序」；下一步只给「复制排除项 / 分包 / 转介绍 / 忽略」，不给「加入跟进」；顺带画出四态口径。**前提**：这一态只吃 `score.blockers[]`，而该字段今天恒空（170 条有效评分里 77 条为空、band=reject 的 123 条也没写 blockers），所以它是提示词修复后才可能出现的目标形态 |
 | **10 `attachments`（新）** | 附件 tab：`附件 1（12 页）· 招标文件` 与只有序号的 `附件 2（38 页）`；PDF 预览的分页明确标成 `附件 2 · 第 2 页 / 共 38 页`；右栏说明「附件 tab 与原文段头共用一套渲染、哈希文件名不上界面」 |
 | **11 `chat-collapsed`（新）** | 收起态的规格屏：入口只有<b>右下角一颗 48px 圆形浮动按钮</b>（气泡图标，距右 20 / 距底 20，有未读才在右上角加橙点）；表头不放「对话」，全局只此一处；右栏 350px 常驻不动；列表底部沿用 `padding-bottom:76px` 给按钮与 toast 留位。屏内把入口 / 未读 / 列表页 / 详情页 / 尺寸 / 默认值列成一张实现口径卡 |
-| **12 `chat-open`（新）** | 展开态：从按钮上方 12px 弹出 **420 × min(640, 76vh)** 的浮动卡片（不是整条右抽屉），圆角 + 阴影 + 边框分层、无全屏遮罩，后面的招标原文照常可见；关闭＝按钮本身变 ×（同一个锚点）／Esc／点卡片外，卡片头不再放第二个 ×；卡片内保留上下文 chip、两个隐私开关、详情级别、建议问句与输入框 |
+| **12 `chat-open`（新）** | 展开态：从按钮上方 12px 弹出 **420 × min(640, 76vh)** 的浮动卡片（不是整条右抽屉），圆角 + 阴影 + 边框分层、无全屏遮罩，后面的招标原文照常可见；关闭＝按钮本身变 ×（同一个锚点）／Esc／点卡片外，卡片头不再放第二个 ×。卡片头改两行：第一行 `对话 · 演示 · 上下文下拉 · ＋新对话 · ☰历史`（420 宽只放图标 + 可截断的上下文 chip，≥520 宽才出文字标签），第二行两个隐私开关 + 详情级别；消息流里有一行不可点的「上下文已切换为：…」分隔 |
+| **13 `chat-context-menu`（新）** | 上下文下拉展开：三项（当前商机 / 当前列表 N 条（含筛选）/ 不带上下文），每项一行标题 + 一行「带什么」副标题，当前项打勾并带浅底 |
+| **14 `chat-history`（新）** | 历史会话：5 行，每行标题 + 相对时间 + **最后使用的上下文**；按最近使用排序，点一条继续；「新对话」不删历史、不弹确认，列表里也没有删除/重命名这类操作按钮 |
 
 ## 2. 首屏为什么这么排
 
