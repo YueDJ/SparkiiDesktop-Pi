@@ -177,6 +177,7 @@ code{font-family:var(--mono)}
 .verdict.go{background:var(--ok-soft);color:var(--ok-ink);border:1px solid var(--ok-line)}
 .verdict.hold{background:var(--warn-soft);color:var(--warn-ink);border:1px solid var(--warn-line)}
 .verdict.none{background:var(--control);color:var(--ink-2);border:1px solid var(--line-strong)}
+.verdict.excluded{background:var(--risk-soft);color:var(--risk-ink);border:1px solid var(--risk-line)}
 .score-inline{display:flex;align-items:baseline;gap:4px;font-variant-numeric:tabular-nums}
 .score-inline b{font-size:18px;font-weight:650;letter-spacing:-.01em}
 .score-inline span{font-size:12px;color:var(--ink-2)}
@@ -257,15 +258,15 @@ code{font-family:var(--mono)}
 .ptable td{padding:7px 10px;border-bottom:1px solid var(--line);color:var(--ink-2);vertical-align:middle}
 .ptable td.num{text-align:right;font-variant-numeric:tabular-nums;color:var(--ink);white-space:nowrap}
 .ptable{table-layout:fixed}
-.ptable th+th{width:78px}
-.ptable th+th+th{width:86px}
+.ptable th+th{width:68px}
+.ptable th+th+th{width:64px}
 .ptable.wide th:nth-child(2){width:118px}
 .ptable.wide th:nth-child(3){width:76px}
 .ptable.wide th:nth-child(4){width:92px}
 .ptable td.name{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ptable tr:last-child td{border-bottom:0}
-.ptable tr.self td{background:var(--ok-soft)}
-.ptable tr.self td.name{color:var(--ok-ink);font-weight:600}
+.ptable tr.self td{background:transparent}
+.me{display:inline-flex;align-items:center;height:15px;padding:0 5px;margin-right:6px;border-radius:999px;border:1px solid var(--line-strong);background:transparent;font-size:10.5px;font-weight:400;color:var(--ink-3);vertical-align:1px}
 .ptable .med{font-size:11px;color:var(--ink-3)}
 .pfoot{display:block;line-height:1.55;padding:7px 12px;border-top:1px solid var(--line);font-size:11.5px;color:var(--ink-3)}
 .pfoot b{color:var(--ink-2);font-weight:600;font-variant-numeric:tabular-nums}
@@ -346,6 +347,32 @@ code{font-family:var(--mono)}
 .doc-text p{margin:0 0 8px}
 .doc-text .hl{background:var(--warn-soft);border-bottom:1px solid var(--warn-line);padding:0 1px}
 .doc-text .anchor{display:inline-flex;align-items:center;gap:3px;margin-left:4px;font-size:10.5px;color:var(--accent-ink);border-bottom:0;vertical-align:2px}
+.doc-text p{position:relative;padding-left:34px}
+.doc-text p .pnum{position:absolute;left:0;top:3px;display:inline-flex;align-items:center;justify-content:center;min-width:26px;height:16px;border-radius:4px;background:var(--control);border:1px solid var(--line);font-size:10.5px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.att-list{display:flex;flex-direction:column}
+.att-row{display:flex;align-items:center;gap:10px;padding:10px 12px;border-top:1px solid var(--line);font-size:12px;min-width:0}
+.att-row:first-child{border-top:0}
+.att-ico{flex:0 0 auto;display:grid;place-items:center;width:28px;height:32px;border-radius:6px;border:1px solid var(--line-strong);background:var(--control);font-size:10.5px;font-weight:600;color:var(--ink-2);letter-spacing:.02em}
+.att-main{flex:1;min-width:0}
+.att-name{display:flex;align-items:center;gap:6px;color:var(--ink);font-weight:600;min-width:0}
+.att-name span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.att-name .dn{font-weight:600}
+.att-name .seqonly{color:var(--ink-2);font-weight:400}
+.att-meta{margin-top:2px;font-size:11.5px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.att-meta b{color:var(--ink-2);font-weight:600}
+.att-acts{flex:0 0 auto;display:flex;gap:6px}
+.pager{display:flex;align-items:center;gap:8px;padding:7px 12px;border-bottom:1px solid var(--line);background:var(--control);font-size:11.5px;color:var(--ink-2)}
+.pager b{color:var(--ink);font-weight:600}
+.pager .pg{padding:2px 4px;border-bottom:2px solid transparent;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.pager .pg.on{border-bottom-color:var(--ink);color:var(--ink);font-weight:600}
+.pager .spacer{margin-left:auto;display:flex;align-items:center;gap:8px}
+.unread{display:inline-flex;align-items:center;gap:4px;height:17px;padding:0 6px;border-radius:999px;background:var(--warn-soft);border:1px solid var(--warn-line);font-size:10.5px;font-weight:600;color:var(--warn-ink)}
+.excl{display:flex;flex-direction:column;gap:7px;padding-top:10px;border-top:1px solid var(--line)}
+.excl-row{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:8px;align-items:start;font-size:12.5px;line-height:1.55;color:var(--ink-2)}
+.excl-row .x{display:grid;place-items:center;width:15px;height:15px;margin-top:2px;border-radius:4px;background:var(--risk-soft);color:var(--risk-ink);font-size:10px;font-weight:700}
+.excl-row b{color:var(--ink);font-weight:600}
+.excl-row .src{font-size:11px;color:var(--ink-3);white-space:nowrap;padding-top:2px}
+.excl-note{font-size:11.5px;color:var(--ink-3)}
 .doc-src{display:flex;align-items:center;gap:8px;padding:7px 12px;border-top:1px solid var(--line);background:var(--control);font-size:11.5px;color:var(--ink-3)}
 .doc-src b{color:var(--ink-2);font-weight:600}
 
@@ -385,7 +412,8 @@ code{font-family:var(--mono)}
     <span>画布 <code>#F2F3F5</code> / 深色 <code>#09090A</code></span>
     <span>缺字段一律 <code>未提供 / 未公布</code>，不显示 0 分</span>
     <span>示例数据：我方用「深圳宇岳向上科技有限公司 / yuyuexs.com」，采购人与中标记录为演示数据</span>
-    <span>稿面 1440 × 900 · 两列排布 · 点任意画面放大</span>
+    <span>10 张画面 · 稿面 1440 × 900 · 两列排布 · 点任意画面放大</span>
+    <span>已按 owner 2026-12-12 拍板的 10 条口径改（详见 <a href="NOTES.md">NOTES.md</a> §0）</span>
     <span>字段、缺失画法、复用关系与争议点见 <a href="NOTES.md">NOTES.md</a></span>
   </div>
   <div class="doc-open">
@@ -509,7 +537,7 @@ code{font-family:var(--mono)}
             </div>
           </div>
           <div class="basis"><span class="pill amber">依据</span>来源摘要字段 + 2 份团队批注 · <b>未使用原文</b>（正文抓取试点中）</div>
-          <button class="disclosure"><span class="chev">▸</span><b>变更与行动</b>（时间线）<span class="sum"><span>公告更正 1</span><span>团队动作 4</span><span>12-04 → 12-07</span></span></button>
+          <button class="disclosure"><span class="chev">▸</span><b>变更与行动</b>（时间线）<span class="sum"><span>公告更正 1</span><span>团队动作 4</span><span>已读</span></span></button>
         </div>
         <div class="card" style="opacity:.92">
           <div class="card-h">我的批注 <span class="sub">本机保存，不随团队共享</span><span class="more">2 条 →</span></div>
@@ -526,7 +554,7 @@ code{font-family:var(--mono)}
               <tr><td class="name">深***水设备有限公司</td><td class="num">92.40 万</td><td class="num">2026-03</td></tr>
               <tr><td class="name">深***技股份有限公司</td><td class="num">78.60 万</td><td class="num">2026-06</td></tr>
               <tr><td class="name">广***净水科技有限公司</td><td class="num">61.20 万</td><td class="num">2025-11</td></tr>
-              <tr class="self"><td class="name">深圳宇岳向上科技有限公司</td><td class="num">42.60 万</td><td class="num">2025-09</td></tr>
+              <tr class="self"><td class="name"><span class="me">我方</span>深圳宇岳向上科技有限公司</td><td class="num">42.60 万</td><td class="num">2025-09</td></tr>
             </tbody>
           </table>
           <div class="pfoot">区间 <b>42.60–92.40 万</b> · 中位 <b>78.60 万</b> · 本条档位 <b>50–150 万</b></div>
@@ -548,7 +576,7 @@ code{font-family:var(--mono)}
 
         <div class="card">
           <div class="card-h">原文与附件 <span class="count">原文排队 3 · 附件 0</span></div>
-          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">招标原文 <span class="na">未抓取</span></div><div class="md">试点批次排队第 3，<b>预计 12-09 前</b></div></div><button class="btn small ghost mact">去原文</button></div>
+          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">招标原文 <span class="na">未抓取</span></div><div class="md">试点批次排队第 3 位（不承诺时间）</div></div><button class="btn small ghost mact">去原文</button></div>
           <div class="matrow"><span class="mdot admin"></span><div class="mmat"><div class="mt">附件 <span class="na">0 个</span></div><div class="md">来源未发布；入库需管理员在<b>设置 → 招标雷达 → 附件</b>打开</div></div></div>
         </div>
       </aside>
@@ -605,7 +633,7 @@ code{font-family:var(--mono)}
       </div>
       <div class="nextstep">
         <span class="lbl">下一步</span>
-        <span class="txt">先补齐<b>预算、报名截止、文件获取方式</b>三个字段 —— 单一来源公告通常把它们写在正文第 1 页。</span>
+        <span class="txt">先补齐<b>预算、报名截止、文件获取方式</b>三个字段 —— 单一来源公告通常把它们写在前几段。</span>
         <span class="acts"><button class="btn small">去原文确认</button><button class="btn small">申请抓取原文</button></span>
       </div>
     </section>
@@ -666,7 +694,7 @@ code{font-family:var(--mono)}
 
         <div class="card">
           <div class="card-h">原文与附件</div>
-          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">招标原文 <span class="na">未抓取</span></div><div class="md">试点批次每天 20 条，本条未排上；<b>预计 12-10 前后</b>。</div></div><button class="btn small ghost mact">申请</button></div>
+          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">招标原文 <span class="na">未抓取</span></div><div class="md">试点批次每天 20 条，本条未排上；排在 <b>第 7 位</b>，不承诺时间。</div></div><button class="btn small ghost mact">申请</button></div>
           <div class="matrow"><span class="mdot admin"></span><div class="mmat"><div class="mt">附件 <span class="na">0 个</span></div><div class="md">附件入库需要管理员在 <b>设置 → 招标雷达 → 附件</b> 打开。</div></div></div>
           <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">相似案例 <span class="na">0 条</span></div><div class="md">同品类只入库了 2 条意向，还没有可对齐的案例。</div></div></div>
         </div>
@@ -768,7 +796,7 @@ code{font-family:var(--mono)}
             </div>
           </div>
           <div class="basis"><span class="pill amber">依据</span>来源摘要字段 + 2 份团队批注 · <b>未使用原文</b>（正文抓取试点中） · 置信中是因为缺原文</div>
-          <button class="disclosure"><span class="chev">▸</span><b>变更与行动</b>（时间线）<span class="sum"><span>公告更正 1</span><span>团队动作 4</span><span>12-04 → 12-07</span></span></button>
+          <button class="disclosure"><span class="chev">▸</span><b>变更与行动</b>（时间线）<span class="sum"><span>公告更正 1</span><span>团队动作 4</span><span>已读</span></span></button>
           <div class="fbk">这条详评对你有用吗<span class="fb-acts"><button class="btn small">值得</button><button class="btn small ghost">不值得</button></span></div>
         </div>
       </div>
@@ -782,7 +810,7 @@ code{font-family:var(--mono)}
               <tr><td class="name">深***水设备有限公司</td><td class="num">92.40 万</td><td class="num">2026-03</td></tr>
               <tr><td class="name">深***技股份有限公司</td><td class="num">78.60 万</td><td class="num">2026-06</td></tr>
               <tr><td class="name">广***净水科技有限公司</td><td class="num">61.20 万</td><td class="num">2025-11</td></tr>
-              <tr class="self"><td class="name">深圳宇岳向上科技有限公司</td><td class="num">42.60 万</td><td class="num">2025-09</td></tr>
+              <tr class="self"><td class="name"><span class="me">我方</span>深圳宇岳向上科技有限公司</td><td class="num">42.60 万</td><td class="num">2025-09</td></tr>
             </tbody>
           </table>
           <div class="pfoot">区间 <b>42.60–92.40 万</b> · 中位 <b>78.60 万</b></div>
@@ -800,7 +828,7 @@ code{font-family:var(--mono)}
         </div>
         <div class="card">
           <div class="card-h">原文与附件</div>
-          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">招标原文 <span class="na">未抓取</span></div><div class="md">排队第 3 · 预计 <b>12-09 前</b></div></div><button class="btn small ghost mact">来源</button></div>
+          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">招标原文 <span class="na">未抓取</span></div><div class="md">排队第 3 位（不承诺时间）</div></div><button class="btn small ghost mact">来源</button></div>
           <div class="matrow"><span class="mdot admin"></span><div class="mmat"><div class="mt">附件 <span class="na">0 个</span></div><div class="md">需管理员开启附件入库</div></div></div>
         </div>
       </aside>
@@ -844,7 +872,7 @@ code{font-family:var(--mono)}
               </ul>
             </div>
           </div>
-          <button class="disclosure" style="background:var(--hover)"><span class="chev">▾</span><b>变更与行动</b>（时间线）<span class="sum"><span>5 条</span><span>收起</span></span></button>
+          <button class="disclosure" style="background:var(--warn-soft)"><span class="chev">▾</span><b>变更与行动</b>（时间线）<span class="unread">未读 1 · 已自动展开</span><span class="sum"><span>5 条</span><span>收起</span></span></button>
           <div class="tl">
             <div class="tl-item">
               <div class="tl-date">12-07 09:12</div>
@@ -854,7 +882,7 @@ code{font-family:var(--mono)}
             <div class="tl-item">
               <div class="tl-date">12-06 16:40</div>
               <div class="tl-line"><span class="tl-pt warn"></span></div>
-              <div class="tl-main"><div class="tt">公告更正：预算与报名截止变了 <span class="pill amber">公告更正</span><span class="pill gray">v2 → v3</span></div><div class="tx">预算由 78.00 万改为 <b>86.00 万</b>；报名截止由 12-09 顺延到 <b>12-11 17:00</b>。详评已按 v3 重算，v2 不再展示。</div></div>
+              <div class="tl-main"><div class="tt">公告更正：预算与报名截止变了 <span class="unread">未读</span><span class="pill amber">公告更正</span><span class="pill gray">v2 → v3</span></div><div class="tx">预算由 78.00 万改为 <b>86.00 万</b>；报名截止由 12-09 顺延到 <b>12-11 17:00</b>。详评已按 v3 重算，v2 不再展示。</div></div>
             </div>
             <div class="tl-item">
               <div class="tl-date">12-06 15:02</div>
@@ -872,7 +900,7 @@ code{font-family:var(--mono)}
               <div class="tl-main"><div class="tt">来源首次收录 <span class="pill gray">公告发布</span></div><div class="tx">深圳政府采购网 · 采购意向公开 · 来源 ID SZGP-2026-12041。</div></div>
             </div>
           </div>
-          <div class="fbk">变更与行动不占首屏，进来才看<span class="fb-acts"><button class="btn small ghost">只看团队动作</button></span></div>
+          <div class="fbk">有未读的公告更正时自动展开一次，看过即标已读；无变更则默认折叠<span class="fb-acts"><button class="btn small ghost">只看团队动作</button><button class="btn small ghost">标为已读</button></span></div>
         </div>
       </div>
       <aside class="rail">
@@ -896,7 +924,7 @@ code{font-family:var(--mono)}
         </div>
         <div class="card">
           <div class="card-h">原文与附件</div>
-          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">招标原文 <span class="na">未抓取</span></div><div class="md">更正后的 v3 正文同样没抓；<b>先看来源公告第 2 页</b>。</div></div><button class="btn small ghost mact">来源</button></div>
+          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">招标原文 <span class="na">未抓取</span></div><div class="md">更正后的 v3 正文同样没抓；<b>先看来源公告第 4–6 段</b>。</div></div><button class="btn small ghost mact">来源</button></div>
           <div class="matrow"><span class="mdot admin"></span><div class="mmat"><div class="mt">附件 <span class="na">0 个</span></div><div class="md">需管理员开启附件入库</div></div></div>
         </div>
       </aside>
@@ -930,20 +958,20 @@ code{font-family:var(--mono)}
       <div class="panel">
         <div class="doc" style="flex:1;min-height:0">
           <div class="doc-h">
-            <b>招标文件（正文）</b>
-            <span>v3 · 38 页 · 12.4 万字</span>
+            <b>采购公告正文</b>
+            <span>v3 · 18 段 · 3 120 字</span>
             <span class="spacer"><span>搜索</span><span class="kbd">Ctrl F</span><button class="btn small ghost">复制全文</button><button class="btn small">在本机打开</button></span>
           </div>
           <div class="doc-body">
-            <div class="doc-page"><span class="pg">1</span><span class="pg on">2</span><span class="pg">3</span><span class="pg">4</span><span class="pg">…</span><span class="pg">38</span><span style="margin-left:6px">第 2 页 / 共 38 页</span></div>
             <div class="doc-text">
-              <h2>第三章 采购需求</h2>
-              <div class="center">项目编号：NSYY-2026-ZC-0417</div>
-              <p><b>一、项目概况</b>　为满足院本部及 3 个院区饮水需求，采购商用直饮水机 48 台及三年整机维保服务，含滤芯更换、水质检测与故障响应。</p>
-              <p><b>二、技术参数</b>　出水水质符合《生活饮用水水质处理器卫生安全与功能评价规范》；单台产水量不低于 400G；具备分质供水（直饮 / 常温）与无菌储水功能。<span class="hl">以上参数中，无菌储水与分质供水为实质性响应要求，不满足按无效标处理。</span><a class="anchor">⌁ 引用到批注</a></p>
-              <p><b>三、投标人资格</b>　1）具有独立法人资格；2）<span class="hl">具备建筑机电安装工程专业承包三级及以上资质</span>；3）近三年具有不少于 2 个同类项目业绩（合同金额 50 万元以上）；4）未被列入失信被执行人名单。</p>
-              <p><b>四、联合体</b>　<span class="hl">本项目不接受联合体投标，允许将安装工程分包给具备相应资质的单位，分包比例不超过合同金额 30%。</span><a class="anchor">⌁ 引用到批注</a></p>
-              <p><b>五、时间安排</b>　报名：12 月 11 日 17:00 截止；投标文件递交：12 月 15 日 17:00 截止；开标：12 月 16 日 09:30。</p>
+              <h2>深圳市南山区人民医院商用直饮水机采购及三年维保服务项目采购公告</h2>
+              <div class="center">项目编号：NSYY-2026-ZC-0417　·　来源：深圳政府采购网　·　公告日期：2026-12-06</div>
+              <p><span class="pnum">段 1</span><b>一、项目概况。</b>　为满足院本部及 3 个院区饮水需求，采购商用直饮水机 48 台及三年整机维保服务，含滤芯更换、水质检测与故障响应。</p>
+              <p><span class="pnum">段 2</span><b>二、技术参数。</b>　出水水质符合《生活饮用水水质处理器卫生安全与功能评价规范》；单台产水量不低于 400G；具备分质供水（直饮 / 常温）与无菌储水功能。<span class="hl">以上参数中，无菌储水与分质供水为实质性响应要求，不满足按无效标处理。</span><a class="anchor">⌁ 引用到批注</a></p>
+              <p><span class="pnum">段 3</span><b>三、投标人资格。</b>　1）具有独立法人资格；2）<span class="hl">具备建筑机电安装工程专业承包三级及以上资质</span>；3）近三年具有不少于 2 个同类项目业绩（合同金额 50 万元以上）；4）未被列入失信被执行人名单。</p>
+              <p><span class="pnum">段 4</span><b>四、联合体。</b>　<span class="hl">本项目不接受联合体投标，允许将安装工程分包给具备相应资质的单位，分包比例不超过合同金额 30%。</span><a class="anchor">⌁ 引用到批注</a></p>
+              <p><span class="pnum">段 5</span><b>五、时间安排。</b>　报名：12 月 11 日 17:00 截止；投标文件递交：12 月 15 日 17:00 截止；开标：12 月 16 日 09:30。</p>
+              <p><span class="pnum">段 6</span><b>六、获取方式。</b>　报名材料：营业执照、资质证书、法定代表人授权书；通过深圳市公共资源交易平台线上提交。联系人：李工（联系方式按来源站点规则脱敏）。</p>
             </div>
           </div>
           <div class="doc-src"><span>来源 深圳政府采购网</span><b>·</b><span>抓取于 12-07 09:40</span><b>·</b><span>正文付费抓取 · 试点批次</span><b>·</b><span>与公告 v3 一致</span></div>
@@ -961,7 +989,7 @@ code{font-family:var(--mono)}
         </div>
         <div class="card">
           <div class="card-h">原文与附件</div>
-          <div class="matrow"><span class="mdot ok"></span><div class="mmat"><div class="mt">招标原文 <span class="pill green">有正文</span></div><div class="md">v3 · 38 页 · 12-07 09:40 抓取</div></div><button class="btn small ghost mact">打开</button></div>
+          <div class="matrow"><span class="mdot ok"></span><div class="mmat"><div class="mt">招标原文 <span class="pill green">有正文</span></div><div class="md">v3 · 18 段 · 12-07 09:40 抓取</div></div><button class="btn small ghost mact">打开</button></div>
           <div class="matrow"><span class="mdot admin"></span><div class="mmat"><div class="mt">附件 <span class="na">0 个</span></div><div class="md">来源站点未发布附件；需管理员开启附件入库</div></div></div>
           <div class="matrow"><span class="mdot ok"></span><div class="mmat"><div class="mt">相似案例 <span class="pill green">3 条</span></div><div class="md">2 条同城医院 · 1 条同品类学校</div></div><button class="btn small ghost mact">去看</button></div>
         </div>
@@ -998,14 +1026,14 @@ code{font-family:var(--mono)}
           <div class="state">
             <span class="ico">文</span>
             <h3>这条商机的正文还没抓取</h3>
-            <p>原文正文按试点批次付费抓取，每天 20 条，按「剩余天数 + 是否被认领」排序。本条排队第 <b>3</b> 位。</p>
+            <p>原文正文按试点批次付费抓取，每天 20 条；本条还没排到。</p>
             <dl class="q">
               <dt>为什么没有</dt><dd>正文抓取要按篇付费，目前只对试点批次开放；本条不在已抓取的 2 条里。</dd>
-              <dt>什么时候有</dt><dd>按队列，<b>预计 12-09 12:00 前</b>；抓取成功后这里会显示「有正文」，团队详评也会重算。</dd>
+              <dt>什么时候有</dt><dd><b>不承诺具体时间</b>：按「剩余天数 + 是否被认领」排序，本条排第 <b>3</b> 位；试点批次每天跑 20 条。抓取成功后这里会显示「有正文」，团队详评也会重算。</dd>
               <dt>谁能让它有</dt><dd>管理员在 <b>设置 → 招标雷达 → 正文抓取</b> 调整试点范围或提高每日上限后，普通成员无需操作。</dd>
               <dt>现在能做什么</dt><dd>打开来源公告（免费）先看正文；把关键条款记进「我的补充」，只有本机可见。</dd>
             </dl>
-            <div class="acts"><button class="btn">打开来源公告</button><button class="btn">催一下（排队提前）</button><button class="btn ghost">我的补充</button></div>
+            <div class="acts"><button class="btn">打开来源公告</button><button class="btn ghost">我的补充</button></div>
           </div>
           <div class="basis"><span class="pill gray">来源</span>深圳政府采购网 · 该页可见正文，我们没有抓取权限 · 公告 v3 · 更新 12-06</div>
         </div>
@@ -1015,10 +1043,10 @@ code{font-family:var(--mono)}
           <div class="state" style="padding:16px 18px">
             <span class="ico">附</span>
             <h3>附件库还没有这条商机的文件</h3>
-            <p>来源站点没有给出附件链接（意向阶段常见）；附件入库这个能力目前也没有对团队打开。</p>
+            <p>来源站点没有给出附件链接（意向阶段常见）；附件入库这个能力目前也没有对团队打开。入库后的文件统一显示成<b>「附件 N（M 页）」</b>，平台能识别时在序号后加名字（如「招标文件」）。</p>
             <dl class="q">
               <dt>为什么没有</dt><dd>意向公开一般只有一段文字，没有招标文件；附件库当前全团队 0 行。</dd>
-              <dt>什么时候有</dt><dd>进入正式公告并发布招标文件后才会出现；通常在本条预计的 12 月中旬。</dd>
+              <dt>什么时候有</dt><dd>进入正式公告并发布招标文件后才会出现；有文件后这里会变成「附件 1（12 页）」这种序号，不再用文件名占位。</dd>
               <dt>谁能开启</dt><dd>需要管理员在 <b>设置 → 招标雷达 → 附件</b> 打开「附件入库」；打开后按天同步。</dd>
               <dt>现在能做什么</dt><dd>在来源页手动下载文件放到本机；这些文件不会进入团队附件库，也不会自动同步给别人。</dd>
             </dl>
@@ -1043,7 +1071,7 @@ code{font-family:var(--mono)}
         <div class="card">
           <div class="card-h">三态说明 <span class="sub">页面内所有内容区共用</span></div>
           <div class="matrow"><span class="mdot ok"></span><div class="mmat"><div class="mt">有内容</div><div class="md">正文 / 附件 / 案例在手：显示正文与数量，动作是「打开 / 引用 / 下载」。</div></div></div>
-          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">暂时没有</div><div class="md">说清<b>为什么</b>和<b>什么时候会有</b>，给一个等待中的动作（排队位次 / 预计时间）。</div></div></div>
+          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">暂时没有</div><div class="md">说清<b>为什么</b>和<b>什么时候会有</b>，只给队列位次、不挠时间，并给一个等待中的动作。</div></div></div>
           <div class="matrow"><span class="mdot admin"></span><div class="mmat"><div class="mt">需要管理员开启</div><div class="md">说清<b>谁能开</b>（具体到设置路径），不是「请联系管理员」了事。</div></div></div>
         </div>
         <div class="card">
@@ -1087,12 +1115,12 @@ code{font-family:var(--mono)}
               <tr><td class="name">深***水设备有限公司</td><td>三甲医院</td><td class="num">92.40 万</td><td class="num">2026-03-05</td></tr>
               <tr><td class="name">深***技股份有限公司</td><td>高校</td><td class="num">78.60 万</td><td class="num">2026-06-18</td></tr>
               <tr><td class="name">广***净水科技有限公司</td><td>办公园区</td><td class="num">61.20 万</td><td class="num">2025-11-21</td></tr>
-              <tr class="self"><td class="name">深圳宇岳向上科技有限公司</td><td>区属医院（维保）</td><td class="num">42.60 万</td><td class="num">2025-09-08</td></tr>
+              <tr class="self"><td class="name"><span class="me">我方</span>深圳宇岳向上科技有限公司</td><td>区属医院（维保）</td><td class="num">42.60 万</td><td class="num">2025-09-08</td></tr>
               <tr><td class="name">深***环保工程有限公司</td><td>社区卫生中心</td><td class="num">55.80 万</td><td class="num">2025-08-14</td></tr>
               <tr><td class="name">深***水设备有限公司</td><td>三甲医院·维保</td><td class="num">88.00 万</td><td class="num">2025-10-09</td></tr>
             </tbody>
           </table>
-          <div class="pfoot">同档 6 条 · 区间 <b>42.60–92.40 万</b> · 中位 <b>67.90 万</b> · 我们 1 条为维保类，整机类尚未中标</div>
+          <div class="pfoot">同档 6 条 · 区间 <b>42.60–92.40 万</b> · 中位 <b>67.90 万</b> · 本条预算 <b>86.00 万</b> 落在区间上沿</div>
           <div class="range">
             <div class="rlabels"><span>42.60 万</span><span>中位 67.90 万</span><span>92.40 万</span></div>
             <div class="rbar"><div class="rfill" style="left:0;right:0"></div><div class="rmark" style="left:87%"></div></div>
@@ -1128,7 +1156,7 @@ code{font-family:var(--mono)}
           <div class="card-b" style="font-size:12px;line-height:1.62;color:var(--ink-2)">
             <b style="color:var(--ink)">深***水设备</b> 在同城同品类拿走 2 条、都在 88 万以上，且是「三甲 + 三年维保」这个组合；报价若低于 80 万，大概率触发它的价格战。
           </div>
-          <div class="sumline"><span>我们中标 <b>1</b> 条</span><span class="sep">·</span><span>均为维保类</span><span class="sep">·</span><span>整机类 0 条</span></div>
+          <div class="sumline"><span>同档 6 条</span><span class="sep">·</span><span>最高 <b>92.40 万</b></span><span class="sep">·</span><span>最低 <b>42.60 万</b></span><span class="sep">·</span><span>中位 <b>67.90 万</b></span></div>
         </div>
         <div class="card">
           <div class="card-h">关键事实</div>
@@ -1142,7 +1170,7 @@ code{font-family:var(--mono)}
         </div>
         <div class="card">
           <div class="card-h">原文与附件</div>
-          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">招标原文 <span class="na">未抓取</span></div><div class="md">排队第 3 · 预计 12-09 前</div></div></div>
+          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">招标原文 <span class="na">未抓取</span></div><div class="md">排队第 3 位（不承诺时间）</div></div></div>
           <div class="matrow"><span class="mdot admin"></span><div class="mmat"><div class="mt">附件 <span class="na">0 个</span></div><div class="md">需管理员开启附件入库</div></div></div>
         </div>
       </aside>
@@ -1223,7 +1251,7 @@ code{font-family:var(--mono)}
         </div>
         <div class="card">
           <div class="card-h">原文与附件</div>
-          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">招标原文 <span class="na">未抓取</span></div><div class="md">排队第 11 · 预计 12-12 前后</div></div><button class="btn small ghost mact">申请</button></div>
+          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">招标原文 <span class="na">未抓取</span></div><div class="md">排队第 11 位（不承诺时间）</div></div><button class="btn small ghost mact">申请</button></div>
           <div class="matrow"><span class="mdot admin"></span><div class="mmat"><div class="mt">附件 <span class="na">0 个</span></div><div class="md">需管理员开启附件入库</div></div></div>
         </div>
         <div class="card">
@@ -1237,20 +1265,207 @@ code{font-family:var(--mono)}
   </div>
 </div>
 
+<!-- ⑨ 首屏 · 硬性排除（excluded 是独立状态，不压进「放弃」） -->
+<div class="frame" id="s-excluded" data-screen="detail-excluded" data-list="excluded">
+  <div class="pane">
+    <header class="dh compact">
+      <button class="back">◀</button>
+      <h1>深圳市第二人民医院 医用直饮水系统采购（含安装与 5 年维保）</h1>
+      <span class="mini-meta">广东深圳 · 240.00 万</span>
+      <span class="acts"><button class="btn small">认领商机</button><button class="btn small ghost">导出</button><button class="btn small ghost">标记已忽略</button></span>
+    </header>
+
+    <section class="decision">
+      <div class="d-row">
+        <span class="verdict excluded">不适合投标</span>
+        <span class="score-inline"><b>54</b><span>/ 100 · 仅供参考</span></span>
+        <span class="tag">硬性排除 · 优先级高于分数</span>
+        <span class="d-right">剩 <b>12</b> 天 · 报名剩 <b>8</b> 天</span>
+      </div>
+      <p class="factline">深圳市第二人民医院拟采购医用直饮水系统 <b>22</b> 套（含安装与 5 年维保），预算 <b>240.00 万元</b>，广东深圳；<b>12 月 16 日 17:00</b> 报名截止，<b>12 月 20 日 17:00</b> 投标截止。</p>
+      <div class="excl">
+        <div class="excl-row"><span class="x">✕</span><span><b>资质不具备：</b>投标人须持《医疗器械经营许可证》（二类）并提供生产厂家针对本项目的授权书；我们没有二类经营许可，也拿不到厂家项目授权。</span><span class="src">段 9 · 原文</span></div>
+        <div class="excl-row"><span class="x">✕</span><span><b>门槛越级：</b>注册资本不低于 5 000 万元，且近三年同类项目业绩不少于 3 个（单项 ≥ 200 万）。</span><span class="src">段 3 · 原文</span></div>
+        <p class="excl-note">匹配分 54/100 仅供参考，不参与排序：硬性资格不满足时，价格与品类优势都换不成中标。</p>
+      </div>
+      <div class="nextstep">
+        <span class="lbl">下一步</span>
+        <span class="txt">不投这条。只剩三件事可做：<b>由持证厂商投标、我们做安装分包</b>（段 4 未禁止分包）／转给合作方／标记已忽略。</span>
+        <span class="acts"><button class="btn small">看排除条款</button><button class="btn small ghost">标记已忽略</button></span>
+      </div>
+    </section>
+
+    <nav class="tabsbar">
+      <button class="tab active">团队详评</button>
+      <button class="tab"><span class="lock">🔒</span>我的补充 <span class="cnt">1</span></button>
+      <button class="tab">招标原文</button>
+      <button class="tab">附件 <span class="cnt">1</span></button>
+      <button class="tab">相似案例 <span class="cnt">2</span></button>
+    </nav>
+
+    <div class="cols">
+      <div class="panel">
+        <div class="card">
+          <div class="rep-h"><b>团队详评</b><span class="meta">未生成 · 被硬性排除，不再花额度</span></div>
+          <div class="card-b" style="display:flex;flex-direction:column;gap:8px;font-size:12.5px;line-height:1.6;color:var(--ink-2)">
+            <div><span class="pill red">排除</span> <b>不以评分定去向</b>：本条两条资格条款都不满足，评分只用于同类项目排序，不能推翻排除结论。</div>
+            <div><span class="pill gray">依据</span> 原文段 3（业绩与注册资本）、段 9（医疗器械经营许可与厂家授权），来自 12-07 抓取的 v1 正文。</div>
+            <div><span class="pill green">还有一条路</span> 段 4 只禁止联合体，没禁止分包 —— 找持证厂商做投标主体、我们承接安装与维保，是可谈的。</div>
+          </div>
+          <div class="basis"><span class="pill gray">动作</span>不生成详评（预计 ¥2）· 点「看排除条款」跳到原文段 3 与段 9</div>
+        </div>
+        <div class="card">
+          <div class="card-h">四态口径 <span class="sub">建议投标 / 建议观望 / 建议放弃 / 不适合投标</span></div>
+          <div class="card-b" style="font-size:12px;line-height:1.62;color:var(--ink-2)">
+            <b style="color:var(--ink)">不适合投标</b>只由硬性资格触发（资质、许可、业绩门槛、注册资本、地域限制），红底 + 一句排除原因，且不给「加入跟进」的默认动作；<b style="color:var(--ink)">建议放弃</b>是分数落点（reject），仍可跟进、仍可报价。
+          </div>
+        </div>
+      </div>
+
+      <aside class="rail">
+        <div class="card">
+          <div class="card-h">同地域 · 同品类 · 同金额档 <span class="count">150–500 万</span></div>
+          <table class="ptable">
+            <thead><tr><th>中标人</th><th style="text-align:right">中标价</th><th style="text-align:right">时间</th></tr></thead>
+            <tbody>
+              <tr><td class="name">广***医疗科技有限公司</td><td class="num">231.60 万</td><td class="num">2026-04</td></tr>
+              <tr><td class="name">深***医用工程有限公司</td><td class="num">208.00 万</td><td class="num">2025-11</td></tr>
+              <tr><td class="name">广***医疗科技有限公司</td><td class="num">256.40 万</td><td class="num">2025-08</td></tr>
+            </tbody>
+          </table>
+          <div class="pfoot">这个档位的 3 条中标人全部持二类医疗器械经营许可 · 我们不在其中</div>
+        </div>
+        <div class="card">
+          <div class="card-h">关键事实 <span class="count">6 项</span></div>
+          <dl class="kv">
+            <dt>采购方式</dt><dd>公开招标</dd>
+            <dt>项目编号</dt><dd>SZEY-2026-YL-0208</dd>
+            <dt>预算金额</dt><dd>240.00 万元</dd>
+            <dt>报名截止</dt><dd>2026-12-16 17:00<small>剩 8 天</small></dd>
+            <dt>投标截止</dt><dd>2026-12-20 17:00<small>剩 12 天</small></dd>
+            <dt>代理机构</dt><dd>深圳交易集团有限公司</dd>
+          </dl>
+        </div>
+        <div class="card">
+          <div class="card-h">原文与附件</div>
+          <div class="matrow"><span class="mdot ok"></span><div class="mmat"><div class="mt">招标原文 <span class="pill green">有正文</span></div><div class="md">v1 · 14 段 · 12-07 09:12 抓取</div></div><button class="btn small ghost mact">打开</button></div>
+          <div class="matrow"><span class="mdot ok"></span><div class="mmat"><div class="mt">附件 1（12 页）· 招标文件</div><div class="md">PDF · 8.4 MB · 已解析</div></div><button class="btn small ghost mact">预览</button></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+</div>
+
+<!-- ⑩ 附件 tab · 「附件 N（M 页）」+ 只有附件才有 PDF 分页 -->
+<div class="frame" id="s-attachments" data-screen="attachments" data-list="shenzhen">
+  <div class="pane">
+    <header class="dh compact">
+      <button class="back">◀</button>
+      <h1>深圳市南山区人民医院 商用直饮水机采购及三年维保服务</h1>
+      <span class="mini-meta">广东深圳 · 86.00 万</span>
+      <span class="acts"><button class="btn small">取消认领</button><button class="btn small primary">重新生成</button><button class="btn small ghost">导出</button></span>
+    </header>
+    <section class="decision mini">
+      <span class="m-verdict">建议投标</span>
+      <span class="m-sep"></span>
+      <span class="m-txt"><b style="font-weight:650;font-variant-numeric:tabular-nums">82</b>/100 较强 · 报名剩 3 天 · 下一步：3 天内报名，缺资质要走联合体或分包</span>
+      <span class="m-right"><span class="tag">判断依据 ▾</span><button class="btn small">去原文确认</button></span>
+    </section>
+    <nav class="tabsbar">
+      <button class="tab">团队详评 <span class="cnt">v3</span></button>
+      <button class="tab"><span class="lock">🔒</span>我的补充 <span class="cnt">2</span></button>
+      <button class="tab">招标原文</button>
+      <button class="tab active">附件 <span class="cnt">2</span></button>
+      <button class="tab">相似案例 <span class="cnt">3</span></button>
+    </nav>
+    <div class="cols">
+      <div class="panel">
+        <div class="card">
+          <div class="card-h">附件 <span class="sub">团队附件库 · 2 个</span><span class="more">全部下载</span></div>
+          <div class="att-list">
+            <div class="att-row">
+              <span class="att-ico" aria-hidden="true">PDF</span>
+              <div class="att-main">
+                <div class="att-name"><span class="dn">附件 1（12 页）· 招标文件</span></div>
+                <div class="att-meta">8.4 MB · PDF · <b>已解析</b> · 入库 12-06 22:10</div>
+              </div>
+              <div class="att-acts"><button class="btn small">预览</button><button class="btn small ghost">在本机打开</button><button class="btn small ghost">下载</button></div>
+            </div>
+            <div class="att-row">
+              <span class="att-ico" aria-hidden="true">PDF</span>
+              <div class="att-main">
+                <div class="att-name"><span class="seqonly">附件 2（38 页）</span></div>
+                <div class="att-meta">4.1 MB · PDF · <b>已解析</b> · 平台未识别文件名，只给序号</div>
+              </div>
+              <div class="att-acts"><button class="btn small">预览</button><button class="btn small ghost">在本机打开</button><button class="btn small ghost">下载</button></div>
+            </div>
+          </div>
+          <div class="pfoot">命名规则：<b>附件 N（M 页）</b>，平台能识别时在序号后加名字（招标文件 / 评分办法 / 合同范本）；文档名是内容哈希，不展示、不下载成文件名。</div>
+        </div>
+
+        <div class="card" style="flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden">
+          <div class="pager">
+            <b>附件 2</b><span>（38 页）</span>
+            <span class="pg">1</span><span class="pg on">2</span><span class="pg">3</span><span class="pg">4</span><span class="pg">…</span><span class="pg">38</span>
+            <span style="margin-left:4px">第 2 页 / 共 38 页</span>
+            <span class="spacer"><button class="btn small ghost">上一页</button><button class="btn small ghost">下一页</button></span>
+          </div>
+          <div class="doc-body" style="padding:12px 16px">
+            <div class="doc-text" style="max-width:none">
+              <p style="padding-left:0"><b>第四章 评分办法（综合评分法）</b>　总分 100 分：价格 30 分、技术 30 分、商务 25 分、服务与维保 15 分。</p>
+              <p style="padding-left:0"><b>4.1 价格分（30 分）</b>　满足招标文件要求且投标价格最低的得 30 分，其他按（最低价 / 投标价）× 30 计算，保留两位小数。</p>
+              <p style="padding-left:0"><b>4.2 技术分（30 分）</b>　400G 反渗透（8 分）、分质供水（6 分）、无菌储水（6 分）、水质在线监测（5 分）、同类医院案例（5 分）。<span class="hl">无菌储水缺少证明材料按 0 分计，不影响无效标认定（以第一册技术标为准）。</span></p>
+              <p style="padding-left:0"><b>4.3 商务分（25 分）</b>　业绩 12 分、体系认证 6 分（ISO9001 / ISO14001）、信用等级 7 分。</p>
+              <p style="padding-left:0"><b>4.4 服务与维保（15 分）</b>　响应时效 4 小时（5 分）、备机保障（4 分）、三年维保方案（6 分）。</p>
+            </div>
+          </div>
+          <div class="doc-src"><span>附件 2 · 38 页 · 预览为只读</span><b>·</b><span>PDF 才分页；公告正文按段落读（见「招标原文」）</span></div>
+        </div>
+      </div>
+
+      <aside class="rail">
+        <div class="card">
+          <div class="card-h">一套渲染，两处共用 <span class="sub">附件 tab / 原文段头</span></div>
+          <div class="card-b" style="font-size:12px;line-height:1.62;color:var(--ink-2)">
+            标题一律是 <b style="color:var(--ink)">附件 N（M 页）</b>，可选的 <b style="color:var(--ink)">displayName</b> 跟在序号后面。没有 displayName 就只显示序号，不拿哈希文件名凑。原文那屏的段头同样只写段号，不写页码。
+          </div>
+          <div class="sumline"><span>两个附件</span><span class="sep">·</span><span>1 个有名字</span><span class="sep">·</span><span>1 个只有序号</span></div>
+        </div>
+        <div class="card">
+          <div class="card-h">关键事实</div>
+          <dl class="kv">
+            <dt>预算金额</dt><dd>86.00 万元</dd>
+            <dt>报名截止</dt><dd>2026-12-11 17:00<small>剩 3 天</small></dd>
+            <dt>投标截止</dt><dd>2026-12-15 17:00<small>剩 7 天</small></dd>
+            <dt>代理机构</dt><dd>深圳市国际招标有限公司</dd>
+          </dl>
+        </div>
+        <div class="card">
+          <div class="card-h">原文与附件</div>
+          <div class="matrow"><span class="mdot ok"></span><div class="mmat"><div class="mt">招标原文 <span class="pill green">有正文</span></div><div class="md">v3 · 18 段 · 12-07 09:40 抓取</div></div><button class="btn small ghost mact">打开</button></div>
+          <div class="matrow"><span class="mdot ok"></span><div class="mmat"><div class="mt">附件 2 个 <span class="pill green">已解析</span></div><div class="md">附件 1（12 页）· 招标文件 / 附件 2（38 页）</div></div></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+</div>
+
 <script>
 (function(){
   var q = new URLSearchParams(location.search);
 
 /* 每屏的设计说明（kicker 用画面上方的编号标题，spec-note 用这里） */
 var SPEC_NOTES = {
-  'detail-full': ['', '判断行 + 一句事实句 + 7 维分项 + 一条下一步，全在首屏。右侧栏固定三项：关键事实、同档中标记录、原文与附件；「更正 / 认领」这类流水折叠进团队详评，不进首屏。'],
-  'detail-thin': ['', '同一骨架的缺数据版本：没有分项就写「未评分 / 评分失败」，7 个格子留空且不给 0，dims 全为「—」；判断位写「暂不定级」，下一步改成补字段。缺失字段统一画成虚线圈「未提供 / 未公布」。'],
-  'team-review': ['', '页面向下滚之后，判断区收成一条 44px 的横条（建议 + 分数 + 剩余天数 + 下一步），标题行同时变紧凑；时间线是团队详评底部的一个折叠行，默认关，标题里直接报数（公告更正 1 · 团队动作 4）。'],
-  'timeline-open': ['', '折叠展开后就是原来那条时间线，只是换了语义标签：公告更正 / 团队动作 / 我的补充 / 公告发布。右侧多一张「这条时间线说明了什么」——时间线本身不是内容，推断才是。'],
-  'original-doc': ['', '原文占满左列、右列留给「从原文里读出来的三件事」。关键句可高亮并「引用到批注」，页眉写清版本、页数、抓取时间与来源，避免和公告版本混淆。'],
-  'material-missing': ['', '同一位置的「暂时没有 / 需要管理员开启」：原因、什么时候会有、谁能让它有、现在能做什么，四行写完；管理员路径具体到「设置 → 招标雷达 → 附件」。右侧栏把三态规则画出来，告诉实现者这不是一次性文案。'],
-  'peers-cases': ['', '中标同行给了整块宽度：表 + 区间条 + 一句「这条落在哪」，市场位置一眼能看懂；下方是相似案例卡。两块的排序口径都写在卡片脚注里。'],
-  'peers-empty': ['', '空态区分「数据没有 / 能力没开 / 筛选太窄」三种原因，各自给不同动作：放宽到同省、跨品类参考、或什么都不用做（不是权限问题）。不放「暂无数据」，也不放示例行。']
+  'detail-full': ['', '判断行 + 一句事实句 + 7 维分项 + 一条下一步，全在首屏。左栏当前列表保留（连续看商机），7 维格只放 label 与 分数/max，理由不进格子；右栏固定三项：同档中标记录、关键事实、原文与附件；「更正 / 认领」这类流水折叠进团队详评，不进首屏。'],
+  'detail-thin': ['', '同一骨架的缺数据版本：没有分项就写「未评分 / 评分失败」，7 个格子留虚线空 track 且不给 0；判断位写「暂不定级」，下一步改成补字段。缺失字段统一画成虚线圈「未提供 / 未公布」。'],
+  'team-review': ['', '页面向下滚之后，判断区收成一条 44px 的横条（建议 + 分数 + 剩余天数 + 下一步），标题行同时变紧凑；时间线是团队详评底部的一个折叠行，默认关、标「已读」，标题里直接报数（公告更正 1 · 团队动作 4）。'],
+  'timeline-open': ['', '有未读的公告更正时自动展开一次并标「未读」（打开后标已读），无变更则保持折叠。标签是语义化的：公告更正 / 团队动作 / 我的补充 / 公告发布。右侧多一张「这条时间线说明了什么」——时间线本身不是内容，推断才是。'],
+  'original-doc': ['', '公告正文没有分页（实测 page 恒为 0），所以按段落读：段号做锚点、小节之间正常段距、不显示页码也不翻页。右列留给「从原文里读出来的三件事」；批注锚点就是段号。附件 PDF 才有页码，见画面 10。'],
+  'material-missing': ['', '同一位置的「暂时没有 / 需要管理员开启」：原因、什么时候会有、谁能让它有、现在能做什么，四行写完；队列位次不承诺时间，也没有「催一下」这种假动作。管理员路径具体到「设置 → 招标雷达 → 附件」。右侧栏把三态规则画出来，提示实现者这不是一次性文案。'],
+  'peers-cases': ['', '中标同行给了整块宽度：表 + 区间条 + 一句「这条落在哪」，市场位置一眼能看懂；我方那行只加一个极轻的「我方」标记，不做团队维度汇总。下方是相似案例卡，两块的排序口径都写在卡片脚注里。'],
+  'peers-empty': ['', '空态区分「数据没有 / 能力没开 / 筛选太窄」三种原因，各自给不同动作：放宽到同省、跨品类参考、或什么都不用做（不是权限问题）。不放「暂无数据」，也不放示例行。'],
+  'detail-excluded': ['', '第四种状态：excluded（硬性资格不满足）独立成红底「不适合投标」+ 一句排除原因，不压进「放弃」。分项分数只标「仅供参考、不参与排序」，也不给「加入跟进」这种默认动作；能做的只剩分包 / 转介绍 / 忽略三件。'],
+  'attachments': ['', '附件命名：附件 N（M 页），平台能识别时再加 displayName（招标文件 / 评分办法）；没有名字就只给序号，不拿内容哈希当文件名。PDF 预览才有「附件 2 · 第 2 页 / 共 38 页」这种分页，公告正文永远按段落读。']
 };
 
 
@@ -1273,12 +1488,13 @@ var SPEC_NOTES = {
         ['东莞市松山湖管委会 办公饮水设备更新', '66 · 办公饮水'],
         ['广州白云机场 T2 开水器更新采购', '71 · 开水器'],
         ['深圳职业技术学院 直饮水设备采购', '58 · 直饮水'],
-        ['佛山市第一人民医院 净水设备维保', '未评分 · 维保服务']
+        ['深圳市第二人民医院 医用直饮水系统采购', '排除 · 医用直饮水']
       ],
       active: 0
     },
     huizhou: { rows: null, active: 1 },
-    dongguan: { rows: null, active: 2 }
+    dongguan: { rows: null, active: 2 },
+    excluded: { rows: null, active: 5 }
   };
 
   function make(tag, cls, html){
@@ -1372,7 +1588,9 @@ var SPEC_NOTES = {
     'original-doc': '05 · 招标原文 · 有正文',
     'material-missing': '06 · 原文 / 附件 · 暂不可用',
     'peers-cases': '07 · 相似案例 / 中标同行 · 有数据',
-    'peers-empty': '08 · 相似案例 / 中标同行 · 空态'
+    'peers-empty': '08 · 相似案例 / 中标同行 · 空态',
+    'detail-excluded': '09 · 首屏  硬性排除（excluded）',
+    'attachments': '10 · 附件 tab（附件 N · M 页）'
   };
 
   SCREENS.forEach(function(frame){
