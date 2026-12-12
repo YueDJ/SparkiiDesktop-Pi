@@ -2538,7 +2538,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   // 对话区头部右上角的「新建对话」：一个项目里会开很多条对话（一条写一章 / 改一段 /
   // 问一句），入口得在正在聊的那一栏上，而不是左栏列表的标题旁边。
   // 这里走共享对话区已有的 `headerExtra` 插槽（雷达侧滑面板也用它），不往两份逐字
-  // 一致的正文里加分支（chat-surface-parity.test.ts 在锁那件事）：壳层拿到的是一个
+  // 一致的正文里加分支（chat-fork-allowlist.test.ts 在锁那件事）：壳层拿到的是一个
   // 具体按钮，怎么摆由标书自己的 styles.css 定（order 把它放到最右）。
   const chatHeadExtra = useMemo(() => (
     <IconButton

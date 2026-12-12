@@ -3,12 +3,21 @@
  * Physical copy for the bid-writing agent: do not import the shared platform
  * component here. The bid-writing owner decides when to sync platform fixes.
  *
+ * FORKED-FROM: src/surface/standard-chat.tsx
+ * FORKED-AT: 2026-11-23
+ * COUNTERPART: agents/tender-radar/surface/components/radar-chat-surface.tsx
+ * OWNER: bid-writing
+ * LAST-SYNCED: 2026-12-02
+ * ALLOWED-PARAMS: contextMarkers, detailLevel, disableSendReason, draft, emptySessionView, headerExtra, hideAttachments, hideSessionHeader, onDetailLevelChange, permissionMode, renderApprovalCard, renderAssistantMessage, sanitizeOutgoing, suggestions
+ * （上面六个键由 test/chat-fork-allowlist.test.ts 校验：ALLOWED-PARAMS 必须与白名单里
+ *  passedBy=radar|bid 的那组 prop 一致，所以这条注释不会烂成过期的自由文本。）
+ *
  * 同步 2026-12-02：正文与招标雷达对话区（agents/tender-radar/surface/components/
  * radar-chat-surface.tsx）逐字一致 —— 空态、详略档 + 工具调用折叠、发送反馈、composer
  * 全部同一份实现；工具名走同目录的 tool-labels.ts。两份文件只允许在顶部说明、
- * import 深度、末尾导出别名上不同，由 test/chat-surface-parity.test.ts 兜底。
+ * import 深度、末尾导出别名上不同，由 test/chat-fork-allowlist.test.ts 兜底。
  */
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { WheelEvent as ReactWheelEvent } from 'react';
 import type { AgentSurfaceProps, CustomSessionEntry, SessionEntry } from '../../../src/surface/contract.js';
 import type { ChatAttachment, SparkiiApi } from '../../../src/types/sparkii-api.js';
@@ -63,20 +72,16 @@ export type StandardChatProps = AgentSurfaceProps & {
   draft?: boolean;
   onSessionCreated?(sessionId: string, userText: string): void;
   renderApprovalCard?(entry: Extract<SessionEntry, { kind: 'tool' }>): ReactNode;
-  toolbarExtra?: ReactNode;
   hideWorkspace?: boolean;
   onBeforeSend?(): Promise<void>;
   emptyCopy?: { heading?: string; body?: string; hint?: string };
-  hideToolNames?: string[];
-  composerSkills?: Array<{ name: string; description: string }> | null;
   /** 附加到每次 promptSession 的 context（如 allowDegradedKnowledge），与内置字段合并。 */
   promptOptions?: Record<string, unknown>;
   renderAssistantMessage?(args: {
     entry: AssistantChatEntry;
     following: CustomSessionEntry[];
   }): ReactNode;
-  renderCustomEntry?(entry: CustomSessionEntry): ReactNode | null;
-  /** Radar panel chrome: context chip, privacy switches, close button. */
+  /** 宿主自绘整块头部时用 hideSessionHeader；这个插槽是给内建头部塞零散控件用的（标书塞「新建对话」）。 */
   headerExtra?: ReactNode;
   /** The radar agent has no filesystem tools, so uploading files would go nowhere. */
   hideAttachments?: boolean;
@@ -274,7 +279,7 @@ function modelIdOf(value: string | null | undefined): string {
 }
 
 export function StandardChatSurface(props: StandardChatProps) {
-  const { agent, sessionId, session, actions, title, api: apiOverride, active = true, draft, onSessionCreated, renderApprovalCard, toolbarExtra, hideWorkspace, onBeforeSend, emptyCopy, hideToolNames, composerSkills, promptOptions, renderAssistantMessage, renderCustomEntry, headerExtra, hideAttachments, disableSendReason, sanitizeOutgoing, suggestions, hideSessionHeader, emptySessionView = 'composer', contextMarkers } = props;
+  const { agent, sessionId, session, actions, title, api: apiOverride, active = true, draft, onSessionCreated, renderApprovalCard, hideWorkspace, onBeforeSend, emptyCopy, promptOptions, renderAssistantMessage, headerExtra, hideAttachments, disableSendReason, sanitizeOutgoing, suggestions, hideSessionHeader, emptySessionView = 'composer', contextMarkers } = props;
   const api = apiOverride ?? (window.sparkii as SparkiiApi);
   const { reportError } = useErrors();
   const [busy, setBusy] = useState(false);
@@ -315,16 +320,14 @@ export function StandardChatSurface(props: StandardChatProps) {
   const sessionIdRef = useRef(sessionId);
   const isBusy = busy || session.streaming;
   const suggestionItems = (suggestions ?? []).map((entry) => typeof entry === 'string' ? { label: entry, prompt: entry, skill: undefined } : entry);
-  const chatSkills = composerSkills !== undefined ? composerSkills : skills;
   const skillNames = useMemo(
-    () => (chatSkills === null ? undefined : chatSkills?.map((row) => row.name)),
-    [chatSkills],
+    () => (skills === null ? undefined : skills?.map((row) => row.name)),
+    [skills],
   );
 
   useEffect(() => { modelRef.current = model; }, [model]);
   useEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
   useEffect(() => {
-    if (composerSkills !== undefined) return;
     if (!sessionId && !draft) return;
     setSkills(null);
     let cancelled = false;
@@ -360,7 +363,7 @@ export function StandardChatSurface(props: StandardChatProps) {
       cancelled = true;
       window.removeEventListener('focus', load);
     };
-  }, [agent.id, agent.name, api, composerSkills, draft, reportError, sessionId]);
+  }, [agent.id, agent.name, api, draft, reportError, sessionId]);
 
   // ---- 消息列表自动跟随最新内容 ----
   // 跟随态：新内容到达自动贴底；用户上翻离开底部超过阈值后进入脱离态：绝不抢用户的滚动，
@@ -800,7 +803,6 @@ export function StandardChatSurface(props: StandardChatProps) {
   const followingCustomsRef = useRef<FollowingCustomsIndex | null>(null);
   const followingCustoms = (followingCustomsRef.current ??= createFollowingCustomsIndex());
   followingCustoms.update(entries);
-  const hideCompletedTools = new Set(hideToolNames ?? []);
   // 模型没配好时先给一句前置提示（不是弹窗）：用户在按下发送前就知道会发生什么。
   const modelReady = hasConfiguredModel(model, defaultModel);
   const activeNotice: SendNotice | null = sendNotice
@@ -844,7 +846,6 @@ export function StandardChatSurface(props: StandardChatProps) {
   };
   pushMarkers(danglingMarkers);
   let visibleCount = 0;
-  const foldedCustomIds = new Set<string>();
   // 极简档不画已完成的工具卡，但用户仍要能自查：把一次答复里被折叠的工具调用收起来，
   // 在答复末尾给一行“调用了 N 个工具 · 展开”（默认收起）。与平台对话区一致。
   let foldedTools: ToolChatEntry[] = [];
@@ -867,9 +868,6 @@ export function StandardChatSurface(props: StandardChatProps) {
     const entry = entries[i];
     if (entry.kind === 'message' && entry.role === 'assistant') {
       const following = followingCustoms.get(entry.id);
-      if (renderAssistantMessage) {
-        for (const custom of following) foldedCustomIds.add(custom.id);
-      }
       timeline.push(
         <AssistantRow
           key={entry.id}
@@ -881,19 +879,11 @@ export function StandardChatSurface(props: StandardChatProps) {
       visibleCount += 1;
       continue;
     }
-    if (entry.kind === 'custom') {
-      if (foldedCustomIds.has(entry.id)) continue;
-      const custom = renderCustomEntry?.(entry) ?? null;
-      if (custom) {
-        timeline.push(<Fragment key={entry.id}>{custom}</Fragment>);
-        visibleCount += 1;
-      }
-      continue;
-    }
+    // 自定义条目只由 renderAssistantMessage 画在助手段内部；没有自定义渲染器时直接跳过。
+    if (entry.kind === 'custom') continue;
     if (entry.kind === 'tool' && isFoldedToolCall(entry, detailLevel)) {
       // 被详略档折叠的工具调用：别让它们彻底消失，先攒着，等这次答复说完再给一行摘要。
-      const completed = entry.result !== undefined && !entry.awaitingApproval;
-      if (!(hideCompletedTools.has(entry.toolName) && completed)) foldedTools.push(entry);
+      foldedTools.push(entry);
       continue;
     }
     if (!isChatEntry(entry) || !shouldShowEntry(entry, detailLevel)) continue;
@@ -909,8 +899,6 @@ export function StandardChatSurface(props: StandardChatProps) {
       visibleCount += 1;
       continue;
     }
-    const completed = entry.result !== undefined && !entry.awaitingApproval;
-    if (hideCompletedTools.has(entry.toolName) && completed && detailLevel !== 'debug') continue;
     timeline.push(
       <ToolRow
         key={entry.id}
@@ -1024,11 +1012,6 @@ export function StandardChatSurface(props: StandardChatProps) {
         getLocalPath={getLocalPath}
         onChooseWorkspace={chooseWorkspace}
         onOpenWorkspace={openWorkspace}
-        toolbarExtra={(
-          <>
-            {toolbarExtra}
-          </>
-        )}
         hideWorkspace={hideWorkspace}
         modelProps={{
           model,
@@ -1041,7 +1024,7 @@ export function StandardChatSurface(props: StandardChatProps) {
         }}
         contextUsage={contextUsage}
         isCompacting={isCompacting}
-        skills={composerSkills !== undefined ? composerSkills : skills}
+        skills={skills}
         hideAttachments={hideAttachments}
         disabledReason={disableSendReason}
         onSend={send}
@@ -1051,5 +1034,4 @@ export function StandardChatSurface(props: StandardChatProps) {
   );
 }
 
-export const standardChatSurface = StandardChatSurface;
 export default StandardChatSurface;

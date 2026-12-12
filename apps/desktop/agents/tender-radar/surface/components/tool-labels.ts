@@ -9,7 +9,7 @@
  *
  * 约定：聊天的物理副本（radar-chat-surface.tsx / bid-writing 的 standard-chat-bid.tsx）
  * 都从同目录的 `./tool-labels.js` 取 `toolLabel`：各自写自己工具集的人话文案，
- * 组件正文因此可以逐字一致（见 test/chat-surface-parity.test.ts）。
+ * 组件正文因此可以逐字一致（见 test/chat-fork-allowlist.test.ts）。
  */
 const LABELS: Record<string, string> = {
   'tender.search': '检索商机',
