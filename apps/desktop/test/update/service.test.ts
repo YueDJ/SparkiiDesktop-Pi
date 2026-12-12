@@ -4,10 +4,10 @@
 
 import { spawn } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { resetAuditThrottle } from '../../electron/main/update/audit.js';
@@ -354,6 +354,17 @@ describe('UpdateService（A 关门面）', () => {
     await warm.checkForUpdate(true);                       // 真写出合法的 update-state.json
     const statePath = stateFilePath(dir);
     if (!existsSync(statePath)) throw new Error('前置条件失败：状态文件没被写出，本条现场无法成立');
+    if (process.platform !== 'win32') {
+      // POSIX：rename 不被读句柄阻挡（unlink 语义），因此"写不回"的现场改成
+      // **目录不可写**：原子写的 tmp 在 mkdir 后就落不下来（EACCES），同样走到
+      // “结构化拒绝 + 留审计 + 不抬 tamper 闩锁”这条产品路径。
+      // 注意盯的是状态文件所在目录（`<dataDir>/updates/`），不是 dataDir 根：
+      // chmod 不递归，盯错层等于没挡。
+      const stateDir = dirname(statePath);
+      const restore = statSync(stateDir).mode & 0o7777;
+      chmodSync(stateDir, 0o500);
+      return () => { chmodSync(stateDir, restore); };
+    }
     const ready = join(dir, 'state-holder-ready.txt');
     const holder = spawn(process.execPath, ['-e', `
       const fs = require('node:fs');

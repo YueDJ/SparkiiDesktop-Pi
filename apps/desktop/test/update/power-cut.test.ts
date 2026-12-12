@@ -255,6 +255,8 @@ function txnFixture(spawnObserver?: () => void): TxnProbe {
     shutdownController: { runOnce: async () => [], hasRun: () => true },
     release: makeRelease(),
     readRegistry: async () => REG_TEXT,
+    // 同 install-transaction：Windows 现场的平台门禁显式给定，否则 Linux CI 跑的是旁路。
+    platform: 'win32',
     txnId: 'txn-powercut-1',
     pid: 4321,
     execPath: 'D:\\software\\SparkiiPi\\Sparkii.exe',   // 必须落在注册表指向的安装目录内（不变量 4 / R2 · B3）

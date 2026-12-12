@@ -44,6 +44,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { appendFile, copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import {
+  dirnamePath,
+  isAbsolutePath,
+  isSameOrDescendantPath,
+  joinPath,
+  relativePath,
+  resolveSinglePath,
+} from '@sparkii/approval';
 import { fileURLToPath } from 'node:url';
 import { logUpdateEvent } from './audit.js';
 import { compareVersions } from './decision.js';
@@ -156,6 +164,12 @@ export interface InstallDeps {
   audit?: AuditLike;
   // ---- 注入缝（单测：全程不真 spawn、不读真机注册表、不依赖真实磁盘余量） ----
   readRegistry?: RegistryReader;
+  /**
+   * 注册表/NSIS 平台门禁（`resolveInstallDirectoryWith` 的 `platform`）。
+   * 缺省 `process.platform`，生产行为不变；单测传 `'win32'` 才能在 Linux CI 上跑的
+   * 是「Windows 安装事务」本身，而不是「非 win32 ⇒ 一律 null」那条旁路。
+   */
+  platform?: NodeJS.Platform;
   spawn?: SpawnFn;
   execPath?: string;
   pid?: number;
@@ -534,11 +548,11 @@ export function assertInstallDirAnchored(
   candidateDir: string,
   execPath: string | undefined,
 ): { ok: true; runningDir: string } | { ok: false; reason: string; runningDir: string | null } {
-  const runningDir = dirname(String(execPath ?? ''));
+  const runningDir = dirnamePath(String(execPath ?? ''));
   if (!execPath || !runningDir || runningDir === '.' || runningDir === sep) {
     return { ok: false, reason: 'EXEC_PATH_UNAVAILABLE', runningDir: null };
   }
-  const norm = (p: string): string => resolve(p).replace(/[\\/]+$/g, '').toLowerCase();
+  const norm = (p: string): string => resolveSinglePath(p).replace(/[\\/]+$/g, '').toLowerCase();
   const cand = norm(candidateDir);
   const run = norm(runningDir);
   if (!cand || !run) return { ok: false, reason: 'PATH_UNPARSABLE', runningDir };
@@ -638,15 +652,8 @@ export function locateWatchdogBinary(resourcePath: string, override?: string): s
 
 /** child 是否落在 parent 目录树内（win32 大小写不敏感；按路径段边界判断）。 */
 export function isPathInside(child: string, parent: string): boolean {
-  const norm = (p: string): string => resolve(p).replace(/[\\/]+$/g, '');
-  const c = norm(child);
-  const p = norm(parent);
-  if (!p) return false;
-  const ci = process.platform === 'win32';
-  const cc = ci ? c.toLowerCase() : c;
-  const pp = ci ? p.toLowerCase() : p;
-  if (cc === pp) return true;
-  return cc.startsWith(`${pp}\\`) || cc.startsWith(`${pp}/`);
+  // 形态感知：win32 形态的路径在 POSIX 宿主上也要按 win32 语义判（CI 跑在 Linux 上）。
+  return isSameOrDescendantPath(parent, child);
 }
 
 /**
@@ -656,13 +663,13 @@ export function isPathInside(child: string, parent: string): boolean {
  * 两者都在安装目录内 ⇒ null（fail closed，绝不带着必被杀掉的载体进入安装）。
  */
 export function deployedWatchdogPath(dataDir: string, installDir: string | null): string | null {
-  const candidates = [join(updatesDir(dataDir), WATCHDOG_DEPLOY_SUBDIR)];
-  const appDataRoot = dirname(resolve(dataDir));
-  if (appDataRoot && resolve(appDataRoot) !== resolve(dataDir)) {
-    candidates.push(join(appDataRoot, 'runtime', WATCHDOG_DEPLOY_SUBDIR));
+  const candidates = [joinPath(updatesDir(dataDir), WATCHDOG_DEPLOY_SUBDIR)];
+  const appDataRoot = dirnamePath(resolveSinglePath(dataDir));
+  if (appDataRoot && resolveSinglePath(appDataRoot) !== resolveSinglePath(dataDir)) {
+    candidates.push(joinPath(appDataRoot, 'runtime', WATCHDOG_DEPLOY_SUBDIR));
   }
   for (const dir of candidates) {
-    const target = join(dir, WATCHDOG_EXE_FILENAME);
+    const target = joinPath(dir, WATCHDOG_EXE_FILENAME);
     if (!installDir || !isPathInside(target, installDir)) return target;
   }
   return null;
@@ -823,16 +830,10 @@ async function resolveSnapshotForTransaction(
 
 /** 形态门禁：child 必须**恰好**是 parent 的直接子文件（不变量 4，更深的子目录也拒绝）。 */
 function isDirectChildOf(childPath: string, parentDir: string): boolean {
-  const ci = process.platform === 'win32';
-  const strip = (p: string): string => p.replace(/[\\/]+$/, '');
-  const child = strip(resolve(childPath));
-  const parent = strip(resolve(parentDir));
-  if (child === parent) return false;                    // 目录本身不是安装包
-  const c = ci ? child.toLowerCase() : child;
-  const p = ci ? parent.toLowerCase() : parent;
-  if (!c.startsWith(`${p}\\`) && !c.startsWith(`${p}/`)) return false;
-  const rest = c.slice(p.length + 1);
-  return rest.length > 0 && !rest.includes('\\') && !rest.includes('/');
+  const child = relativePath(resolveSinglePath(parentDir), resolveSinglePath(childPath));
+  if (!child || child === '.' || child === '..') return false;    // 目录本身不是安装包
+  if (isAbsolutePath(child)) return false;                        // 根本不在 parent 之下
+  return !child.includes('\\') && !child.includes('/');       // 更深一层：也拒
 }
 
 /** 只消费已验签清单：要求它与本次请求的目标版本一致（不一致即 fail closed）。 */
@@ -951,6 +952,7 @@ export async function runInstallTransaction(
   const installDir = await resolveInstallDirectoryWith(req.appId, {
     readRegistry: deps.readRegistry,
     logger,
+    ...(deps.platform ? { platform: deps.platform } : {}),
   });
   if (!installDir) {
     return blocked('INSTALL_BLOCKED', '安装目录解析失败：fail closed，不传 /D、拒绝自管安装（请人工确认卸载注册表）');

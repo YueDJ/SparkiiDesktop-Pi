@@ -221,13 +221,18 @@ export async function snapshotDataDirWithDeps(
       const dst = join(tmpDir, ...f.relPath.split('/'));
       await mkdir(dirname(dst), { recursive: true });
       await copy(f.absPath, dst);
-      // m8：哈希/字节/时间一律取**拷贝后的 dst**，不取源路径。原先 hashFileSha256(f.absPath)
+      // m8：哈希/字节一律取**拷贝后的 dst**，不取源路径。原先 hashFileSha256(f.absPath)
       // 与 copy 之间有一个窗口：源在这期间被写者改动 ⇒ manifest 记的哈希 ≠ 快照里的字节
       // （恢复时 fail-safe 拒绝，但快照内部不一致）。dst 在 tmp 目录里、发布前无人可写，
       // 因此「记录的就是快照实际持有的字节」。
+      //
+      // 时间戳是例外：`copyFile()` 在 POSIX 上**不搬 mtime**（Windows 的 CopyFile 会搬），
+      // 取 dst 的 mtime 会让 `mtimeMs` 在 Linux 上变成「备份时刻」、在 Windows 上变成
+      // 「源文件的最后修改时间」——同一个字段两个含义，跨平台对不上。这里用走目录时
+      // 已经读到的源 mtime：它描述的是「被备份的那份数据是什么时候的」，还原后可直接用。
       const dstStat = await stat(dst);
       manifestEntries.push({
-        path: f.relPath, sha256: await hashFileSha256(dst), bytes: dstStat.size, mtimeMs: dstStat.mtimeMs,
+        path: f.relPath, sha256: await hashFileSha256(dst), bytes: dstStat.size, mtimeMs: f.mtimeMs,
       });
     }
     const manifest: SnapshotManifest = {
