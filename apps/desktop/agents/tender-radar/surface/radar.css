@@ -530,8 +530,8 @@ input[type=checkbox] { accent-color:var(--accent); }
 .chat-panel.chat-open { visibility:visible; opacity:1; transform:none; pointer-events:auto; }
 @media (prefers-reduced-motion: reduce) { .chat-panel { transition:none; } }
 /* 头部两种布局都由 index.tsx 按卡片实测宽度决定（data-layout），这里只管画：
-   一行 —— 对话 · 上下文 chip · 三态锁 · ⋯ · ×；
-   两行 —— 第一行同上但去锁与 ⋯，第二行是详情级别 + 两个隐私开关。
+   一行 —— 对话 · 上下文 chip · 三态锁 · ＋ · ⋯ · ×；
+   两行 —— 第一行 对话 · chip · ＋ · 历史 · ×，第二行是详情级别 + 两个隐私开关（不放锁、不放 ⋯）。
    为什么断点看卡片不看窗口：卡片宽度本身随窗口变（≥900 固定 420、<900 是 96%），
    而头部要在“卡片里放得下几个控件”上断；按窗口断会出现 520 宽的卡片里挤两行控件。 */
 .chat-panel-head {
@@ -562,6 +562,25 @@ input[type=checkbox] { accent-color:var(--accent); }
 }
 .chat-head-menu:focus { outline:none; }
 .chat-head-more { font-size:var(--fs-md); line-height:1; width:26px; height:26px; }
+/* 行 1 的两个会话入口：＋ 是图标键，历史是文字键（文字比图标更不需要猜）。 */
+.chat-head-new { width:26px; height:26px; }
+.chat-head-new:disabled { cursor:progress; opacity:.6; }
+.chat-head-history { width:auto; height:26px; padding:0 8px; font-size:var(--fs-2xs); }
+/* 历史列表：标题 + 相对时间 + 最后用过的上下文；只一列，长了就在浮层里滚。 */
+.chat-head-history-section { display:block; min-width:0; }
+.chat-history { display:flex; flex-direction:column; gap:4px; min-width:0; }
+.chat-history-list { display:flex; flex-direction:column; gap:2px; max-height:180px; overflow:auto; }
+.chat-history-item {
+  display:flex; flex-direction:column; gap:2px; padding:6px 8px; text-align:left;
+  border:0; border-radius:var(--r-ctl); background:none; color:var(--text);
+}
+.chat-history-item:hover { background:var(--surface-2); }
+.chat-history-item[data-active="true"] { background:var(--primary-soft); }
+.chat-history-title { font-size:var(--fs-2xs); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.chat-history-meta { display:flex; align-items:center; gap:6px; min-width:0; font-size:var(--fs-2xs); color:var(--text-3); }
+.chat-history-time { flex:none; }
+.chat-history-context { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.chat-history-state { margin:0; font-size:var(--fs-2xs); color:var(--text-3); }
 .privacy-lock { display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px; }
 /* 三态锁的形状差异在 SVG 里（闭合 / 带缺口 / 锁梁抬起）；颜色只做辅助，不作为唯一区分。 */
 .privacy-lock[data-shape="half"] svg { color:var(--amber); }
