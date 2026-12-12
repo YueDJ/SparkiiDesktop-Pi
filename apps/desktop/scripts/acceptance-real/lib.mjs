@@ -240,3 +240,33 @@ export async function waitForStack({ up, timeoutMs = 120000, caFile, url }) {
   }
   return false;
 }
+
+/** Fill the first-start gate (if present) and wait for a settled platform state. */
+export async function loginIfNeeded(page, opts = {}) {
+  const base = opts.base || process.env.PLATFORM_URL || 'https://127.0.0.1';
+  const email = opts.email || process.env.PLATFORM_EMAIL || 'radar-verify@local.test';
+  const password = opts.password || process.env.PLATFORM_PASSWORD || 'CredInt!2026';
+  const gate = await page.$('[data-testid=platform-gate]');
+  if (!gate) return null;
+  await page.fill('input[name=platform-address]', base);
+  await page.fill('input[name=username]', email);
+  await page.fill('input[name=password]', password);
+  await page.getByRole('button', { name: '登录', exact: true }).click();
+  return waitStatus(page, (s) => s.state === 'live' || s.state === 'degraded' || Boolean(s.blocked), 30000);
+}
+
+/** Open the account drawer and return its dialog locator. */
+export async function openAccountDrawer(page) {
+  await page.getByTitle('账号').click();
+  const dialog = page.getByRole('dialog', { name: '账号' });
+  await dialog.waitFor({ timeout: 15000 });
+  return dialog;
+}
+
+/** Open settings → knowledge pane (the renamed "知识与数据" in plan v8 step 7). */
+export async function openKnowledgeSettings(page) {
+  await page.keyboard.press('Control+Comma');
+  await page.waitForTimeout(1200);
+  await page.getByText('知识库', { exact: true }).first().click({ timeout: 15000 });
+  await page.waitForTimeout(1200);
+}

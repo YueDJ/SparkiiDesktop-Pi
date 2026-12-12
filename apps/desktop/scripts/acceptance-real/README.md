@@ -27,5 +27,17 @@
 | 4 | `03-access-version-offline.mjs` | 接入关闭只说部署闸门（不混「无法连接平台」）；断网降级不清票；恢复后一次重试回 live |
 | 5 | `04-access-page-version.mjs` | 关闭接入/版本过低都是整页阻断、0 输入框、无「登录」入口、有升级动作 |
 | 6 | `06-knowledge-nocache.mjs` | 真工具调用拿到命中；5 条真实片段在 `dataDir` **0 命中**；界面给「命中 N 段 · 正文需在线重取」 |
+| 7 | `10-identity-and-address.mjs` | 抽屉显示平台身份/邮箱/平台 origin；整页无 `127.0.0.1:9380`、无 API Key 徽标 |
+| 8 | `11-dataset-parity.mjs` | 问答面 `listRagDatasets` 的 id 集合 === `platformStatus().datasets` |
+| 9 | `12-radar-origin.mjs` | 把 `tender-radar.json` 的 `baseUrl` 改成 `http://127.0.0.1:8000` 后重启，审计里雷达请求 origin 仍是平台 host，`127.0.0.1:8000` 0 命中（验收 4 + 15） |
+| 10 | `13-managed-invisible.mjs` | 托管态（含登出后仍托管）知识与数据页无地址/Key 输入框、无 mock/live、无 9380；显式 `clearManaged` 才回到未托管（验收 5/6/8/11） |
+| 11 | `14-switch-account.mjs` | A 登出清托管、B 登录后身份与数据集跟着换（需 `PLATFORM_EMAIL_B` / `PLATFORM_PASSWORD_B`；未设则 SKIP） |
+| 12 | `15-rollback-managed.mjs` | 删掉 keyring 里的平台票后重启：`managed` 仍在、界面说「登录已失效」、旧 Key 取不出来（验收 11/16） |
+
+## 只能用华为云 + 两种账号验的项
+
+验收 13/14（`PUT /v1/config/tenant` 403、`POST /v1/uploads` / `/v1/opportunities` 200）依赖平台真实授权：
+13 需要「无 `radar_member` 且非管理员」的账号，14 需要「有 `radar_member` 的普通销售」。
+403 的客户端文案统一为「无权限」，不写角色名。这两条不进上面的自动套件，需人工用两种账号各跑一遍。
 
 产物：`.acceptance-out/log-*.txt` 与 `.acceptance-out/shots/*.png`（已 gitignore）。

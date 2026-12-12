@@ -31,6 +31,15 @@ const SCENARIOS = [
   { id: '4', file: '03-access-version-offline.mjs', title: 'access switch, platform unreachable, recovery' },
   { id: '5', file: '04-access-page-version.mjs', title: 'closed deployment / version gate: full-page blocks' },
   { id: '6', file: '06-knowledge-nocache.mjs', title: 'knowledge retrieval: real tool call, no body on disk' },
+  // Plan v8 §4.1: identity/address, dataset parity, radar ticket, managed invisibility,
+  // account switch, rollback state. 12 also covers acceptance 15 (stale file baseUrl).
+  { id: '7', file: '10-identity-and-address.mjs', title: 'drawer: platform identity + platform origin, no 9380 / API-key badge' },
+  { id: '8', file: '11-dataset-parity.mjs', title: 'QA dataset ids === platformStatus dataset ids' },
+  { id: '9', file: '12-radar-origin.mjs', title: 'radar requests reach the platform origin despite a stale file baseUrl' },
+  { id: '10', file: '13-managed-invisible.mjs', title: 'managed (live and logged-out): no manual address/key, no mock/live' },
+  { id: '11', file: '14-switch-account.mjs', title: 'account switch follows identity + datasets (needs PLATFORM_EMAIL_B)' },
+  { id: '12', file: '15-rollback-managed.mjs', title: 'lost ticket keeps managed state and the old key stays blocked' },
+  { id: '13', file: '16-supersede.mjs', title: 'legacy supersede runs once, disables old files, stays idempotent' },
 ];
 
 function health(url) {
