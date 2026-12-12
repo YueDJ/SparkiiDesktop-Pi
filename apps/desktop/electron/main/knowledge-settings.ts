@@ -1,5 +1,5 @@
 import { ONTO_VECTOR_SIMILARITY_WEIGHT, normalizeOntoBaseUrl } from '@sparkii/connectors';
-import { loadSettings, saveSettings, type AppSettings } from './settings.js';
+import { loadSettings, updateSettings, type AppSettings } from './settings.js';
 import {
   DEFAULT_RAG_BASE_URL,
   patchRagSettings,
@@ -125,21 +125,22 @@ export async function patchKnowledgeSettings(
     return knowledgeBackendSettings('sparkiirag', await loadSettings(dataDir));
   }
 
-  const prev = await loadSettings(dataDir);
-  const current = knowledgeBackendSettings('sparkiionto', prev);
-  let baseUrl = current.baseUrl;
-  if (typeof partial.baseUrl === 'string' && partial.baseUrl.trim()) {
-    const check = checkKnowledgeBaseUrl(partial.baseUrl);
-    if (!check.ok) throw new Error(`知识库地址无效：${check.reason}`);
-    baseUrl = check.baseUrl;
-  }
-  await saveSettings(dataDir, {
-    ...prev,
-    sparkiionto: {
-      baseUrl,
-      similarityThreshold: partial.similarityThreshold ?? current.similarityThreshold,
-      bindings: partial.bindings ?? current.bindings,
-    },
+  await updateSettings(dataDir, (latest) => {
+    const current = knowledgeBackendSettings('sparkiionto', latest);
+    let baseUrl = current.baseUrl;
+    if (typeof partial.baseUrl === 'string' && partial.baseUrl.trim()) {
+      const check = checkKnowledgeBaseUrl(partial.baseUrl);
+      if (!check.ok) throw new Error(`知识库地址无效：${check.reason}`);
+      baseUrl = check.baseUrl;
+    }
+    return {
+      ...latest,
+      sparkiionto: {
+        baseUrl,
+        similarityThreshold: partial.similarityThreshold ?? current.similarityThreshold,
+        bindings: partial.bindings ?? current.bindings,
+      },
+    };
   });
   return knowledgeBackendSettings('sparkiionto', await loadSettings(dataDir));
 }

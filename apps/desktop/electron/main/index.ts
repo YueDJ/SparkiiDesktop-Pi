@@ -12,7 +12,7 @@ import { Logger } from './logger.js';
 import { attachRecovery } from './recovery.js';
 import { sweepAttachmentTemp } from './open-attachment.js';
 import { defaultDataDir } from './paths.js';
-import { loadSettings, saveSettings } from './settings.js';
+import { loadSettings, updateSettings } from './settings.js';
 import { ensureRuntime, runtimeArchivePath, runtimeToolsPath, verifyRuntime } from './runtime-provision.js';
 import { initUpdateService, type UpdateDeps, type UpdateService } from './update/service.js';
 import { snapshotDataDir } from './update/installer.js';
@@ -142,9 +142,9 @@ async function setupUpdateService(dataDir: string, logger: Logger): Promise<void
     },
     loadSettings: async () => (await loadSettings(dataDir)) as unknown as AppSettingsLike,
     saveSettings: async (patch) => {
-      // 保留既有 merge 语义（§7.4）：先读全量，再浅合并补丁落盘。
-      const current = await loadSettings(dataDir);
-      await saveSettings(dataDir, { ...current, ...(patch as Record<string, unknown>) });
+      // 保留既有 merge 语义（§7.4）：读-改-写都在 settings 队列里完成，
+      // 不会把同时落盘的平台/迁移字段整文件抹掉。
+      await updateSettings(dataDir, (current) => ({ ...current, ...(patch as Record<string, unknown>) }));
     },
     keyringSecret: async () => hmacSecret,
     // §6.3 第 4 条的下限判别锚：区分「首次装机」与「状态文件被删」。

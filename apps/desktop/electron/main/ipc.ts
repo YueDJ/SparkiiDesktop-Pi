@@ -15,7 +15,7 @@ import { explainModelCompatibility, findCompatibleModels, type ModelCapability }
 import { sortAgents } from './agent-catalog.js';
 import { resolveExportPath } from './export-path.js';
 import { auditStoreFilter, buildAuditPage, type AuditQueryFilter, type AuditQueryRow } from '../../src/audit/audit-query.js';
-import { loadSettings, saveSettings } from './settings.js';
+import { loadSettings, updateSettings, type AppSettings } from './settings.js';
 import { getUpdateService, hasUpdateService } from './update/service.js';
 import { isSafeVersionSegment } from './update/dirs.js';
 import type { UpdateActionResult, UpdateSettingsPatch, UpdateSettingsPublic, UpdateState } from '../preload/api-types.js';
@@ -3135,9 +3135,11 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       assertBinding();
       const target = resolveSessionModel(settings, rec);
       if (target) {
-        const next = { ...(settings.modelThinkingLevels ?? {}), [`${target.provider}/${target.modelId}`]: level };
         assertBinding();
-        await saveSettings(rt.dataDir, { ...settings, modelThinkingLevels: next });
+        await updateSettings(rt.dataDir, (latest) => ({
+          ...latest,
+          modelThinkingLevels: { ...(latest.modelThinkingLevels ?? {}), [`${target.provider}/${target.modelId}`]: level },
+        }));
         assertBinding();
       }
     }
@@ -4145,7 +4147,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     return buildProviderList(runtimeProviders, settings.providers ?? []);
   });
   ipcMain.handle('sparkii:saveSettings', async (_e, settings: unknown) => {
-    const s = settings as Parameters<typeof saveSettings>[1] & {
+    const s = settings as AppSettings & {
       apiKey?: string;
       rag?: unknown;
       sparkiionto?: unknown;
@@ -4160,14 +4162,13 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       };
     }
     const { apiKey, rag: _dropRag, sparkiionto: _dropOnto, documentParse: _dropDp, ...rest } = s;
-    const prev = await loadSettings(rt.dataDir);
-    await saveSettings(rt.dataDir, {
+    await updateSettings(rt.dataDir, (prev) => ({
       ...prev,
       ...rest,
       rag: prev.rag,
       sparkiionto: prev.sparkiionto,
       documentParse: prev.documentParse,
-    });
+    }));
     if (rest.logLevel) logger.level = rest.logLevel;
     if (s.activeProviderId) {
       await rt.setKey(s.activeProviderId, apiKey ?? '');

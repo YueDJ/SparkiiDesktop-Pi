@@ -1,4 +1,4 @@
-import { loadSettings, saveSettings, type AppSettings } from './settings.js';
+import { updateSettings, type AppSettings } from './settings.js';
 
 export type DocumentParseSettings = {
   idleMinutes: number;
@@ -33,16 +33,18 @@ export async function saveDocumentParseSettings(
   dataDir: string,
   partial: Partial<DocumentParseSettings>,
 ): Promise<DocumentParseSettings> {
-  const prev = await loadSettings(dataDir);
-  const current = documentParseFromSettings(prev);
-  const next: DocumentParseSettings = {
-    idleMinutes: partial.idleMinutes !== undefined
-      ? clampIdleMinutes(partial.idleMinutes)
-      : current.idleMinutes,
-    keepResident: typeof partial.keepResident === 'boolean'
-      ? partial.keepResident
-      : current.keepResident,
-  };
-  await saveSettings(dataDir, { ...prev, documentParse: next });
+  let next: DocumentParseSettings = DEFAULT_DOCUMENT_PARSE;
+  await updateSettings(dataDir, (prev) => {
+    const current = documentParseFromSettings(prev);
+    next = {
+      idleMinutes: partial.idleMinutes !== undefined
+        ? clampIdleMinutes(partial.idleMinutes)
+        : current.idleMinutes,
+      keepResident: typeof partial.keepResident === 'boolean'
+        ? partial.keepResident
+        : current.keepResident,
+    };
+    return { ...prev, documentParse: next };
+  });
   return next;
 }

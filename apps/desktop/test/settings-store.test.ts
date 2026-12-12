@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadApiKey, loadSettings, saveApiKey, saveSettings } from '../electron/main/settings.js';
+import { loadApiKey, loadSettings, saveApiKey, saveSettings, updateSettings } from '../electron/main/settings.js';
 import { Keyring } from '../electron/main/keyring.js';
 
 vi.mock('electron', () => ({ safeStorage: {} }));
@@ -106,5 +106,47 @@ describe('settings store', () => {
       .toBe('https://api.kimi.com/coding/v1');
     expect(await readFile(join(d, 'settings.json'), 'utf8'))
       .toContain('https://api.kimi.com/coding/v1');
+  });
+});
+
+describe('settings write serialization', () => {
+  // settings.json 是整文件覆盖：登录、旧连接迁移、默认库绑定会同时写。
+  // 没有队列时，两个「读-改-写」交错会让后写的把先写的字段整个抹掉。
+  it('keeps both fields when two read-modify-write calls race', async () => {
+    const d = await makeDir();
+    await saveSettings(d, { maxAgents: 1 });
+    await Promise.all([
+      updateSettings(d, (current) => ({ ...current, legacy: { supersededAt: '2026-01-01T00:00:00.000Z' } })),
+      updateSettings(d, (current) => ({
+        ...current,
+        rag: { bindings: [{ agentId: 'knowledge-qa', defaultDatasetId: 'kb-1' }] },
+      })),
+    ]);
+    const loaded = await loadSettings(d);
+    expect(loaded.maxAgents).toBe(1);
+    expect(loaded.legacy?.supersededAt).toBe('2026-01-01T00:00:00.000Z');
+    expect(loaded.rag?.bindings).toEqual([{ agentId: 'knowledge-qa', defaultDatasetId: 'kb-1' }]);
+  });
+
+  it('hands the mutator the latest snapshot, not a stale read', async () => {
+    const d = await makeDir();
+    await saveSettings(d, {});
+    const reads: Array<number | undefined> = [];
+    await Promise.all([
+      updateSettings(d, (current) => { reads.push(current.maxAgents); return { ...current, maxAgents: 2 }; }),
+      updateSettings(d, (current) => { reads.push(current.maxAgents); return { ...current, providers: [] }; }),
+    ]);
+    expect(reads).toContain(2);
+    expect((await loadSettings(d)).providers).toEqual([]);
+    expect((await loadSettings(d)).maxAgents).toBe(2);
+  });
+
+  it('a rejected mutation does not poison the queue', async () => {
+    const d = await makeDir();
+    await saveSettings(d, { maxAgents: 1 });
+    await expect(updateSettings(d, () => { throw new Error('boom'); })).rejects.toThrow('boom');
+    await updateSettings(d, (current) => ({ ...current, maxAgents: 3 }));
+    expect((await loadSettings(d)).maxAgents).toBe(3);
+    expect((await loadSettings(d)).legacy).toBeUndefined();
   });
 });

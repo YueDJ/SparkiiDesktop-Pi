@@ -1,4 +1,4 @@
-import { loadSettings, saveSettings, type AppSettings } from './settings.js';
+import { updateSettings, type AppSettings } from './settings.js';
 
 export const DEFAULT_RAG_BASE_URL = 'http://127.0.0.1:9380';
 
@@ -68,16 +68,18 @@ export async function patchRagSettings(
   dataDir: string,
   partial: Partial<RagSettings>,
 ): Promise<RagSettings> {
-  const prev = await loadSettings(dataDir);
-  const current = ragFromSettings(prev);
-  const next: RagSettings = {
-    baseUrl: typeof partial.baseUrl === 'string' && partial.baseUrl.trim()
-      ? partial.baseUrl.replace(/\/+$/, '')
-      : current.baseUrl,
-    similarityThreshold: partial.similarityThreshold ?? current.similarityThreshold,
-    vectorSimilarityWeight: partial.vectorSimilarityWeight ?? current.vectorSimilarityWeight,
-    bindings: partial.bindings ?? current.bindings,
-  };
-  await saveSettings(dataDir, { ...prev, rag: next });
-  return next;
+  let next: RagSettings | undefined;
+  await updateSettings(dataDir, (prev) => {
+    const current = ragFromSettings(prev);
+    next = {
+      baseUrl: typeof partial.baseUrl === 'string' && partial.baseUrl.trim()
+        ? partial.baseUrl.replace(/\/+$/, '')
+        : current.baseUrl,
+      similarityThreshold: partial.similarityThreshold ?? current.similarityThreshold,
+      vectorSimilarityWeight: partial.vectorSimilarityWeight ?? current.vectorSimilarityWeight,
+      bindings: partial.bindings ?? current.bindings,
+    };
+    return { ...prev, rag: next };
+  });
+  return next!;
 }

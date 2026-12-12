@@ -129,26 +129,75 @@ function keyringPart(id: string): string {
 const apiKeyName = (providerId: string): string => `apiKey.${keyringPart(providerId)}`;
 const legacyApiKeyName = (providerId: string): string => `apiKey:${providerId}`;
 
+function normalizeSettings(settings: AppSettings): AppSettings {
+  return settings.providers
+    ? { ...settings, providers: settings.providers.map(normalizeCustomProvider) }
+    : settings;
+}
+
+/**
+ * 进程内串行队列（设计 v8 §2.0 / 步 1a）。
+ *
+ * `settings.json` 是**整文件覆盖**，而写它的人不止一个：平台登录、旧连接迁移、
+ * 默认库绑定、更新设置……两个「读 → 改 → 写」交错时后写的会把先写的字段整个抹掉
+ * （真机上表现为默认库莫名丢失）。所有写入都经这里排队，`updateSettings` 的
+ * 读-改-写在同一格队列里完成，因此不会读到别人改之前的旧快照。
+ *
+ * 队列按 `dataDir` 分开：单测会并发使用多个临时目录，不能互相阻塞。
+ */
+const settingsQueues = new Map<string, Promise<void>>();
+
+function enqueue<T>(dataDir: string, task: () => Promise<T>): Promise<T> {
+  const previous = settingsQueues.get(dataDir) ?? Promise.resolve();
+  // 前一个任务失败不能毒化队列：后一个照常执行。
+  const run = previous.then(task, task);
+  const tail = run.then(() => undefined, () => undefined);
+  settingsQueues.set(dataDir, tail);
+  void tail.then(() => {
+    if (settingsQueues.get(dataDir) === tail) settingsQueues.delete(dataDir);
+  });
+  return run;
+}
+
+async function writeSettingsFile(dataDir: string, settings: AppSettings): Promise<void> {
+  await mkdir(dataDir, { recursive: true });
+  await writeFile(join(dataDir, 'settings.json'), JSON.stringify(normalizeSettings(settings), null, 2), 'utf8');
+}
+
 export async function loadSettings(dataDir: string): Promise<AppSettings> {
   try {
     const settings = JSON.parse(await readFile(join(dataDir, 'settings.json'), 'utf8')) as AppSettings;
-    return settings.providers
-      ? { ...settings, providers: settings.providers.map(normalizeCustomProvider) }
-      : settings;
+    return normalizeSettings(settings);
   } catch {
     return {};
   }
 }
 
+/**
+ * 整文件覆盖写。仍然保留（调用点若只持有完整快照就用它），
+ * 但与 `updateSettings` 共用同一条串行队列。
+ */
 export async function saveSettings(
   dataDir: string,
   settings: AppSettings,
 ): Promise<void> {
-  await mkdir(dataDir, { recursive: true });
-  const normalized = settings.providers
-    ? { ...settings, providers: settings.providers.map(normalizeCustomProvider) }
-    : settings;
-  await writeFile(join(dataDir, 'settings.json'), JSON.stringify(normalized, null, 2), 'utf8');
+  await enqueue(dataDir, () => writeSettingsFile(dataDir, settings));
+}
+
+/**
+ * 原子读-改-写：`mutate` 拿到的是队列里的最新快照，返回值落盘后再释放队列。
+ * 所有「先 load 再 save」的调用点都应改用它，否则串行化只挡住了写、挡不住过期的读。
+ */
+export async function updateSettings(
+  dataDir: string,
+  mutate: (current: AppSettings) => AppSettings | Promise<AppSettings>,
+): Promise<AppSettings> {
+  return enqueue(dataDir, async () => {
+    const current = await loadSettings(dataDir);
+    const next = normalizeSettings(await mutate(current));
+    await writeSettingsFile(dataDir, next);
+    return next;
+  });
 }
 
 export async function loadApiKey(keyring: Keyring, providerId: string): Promise<string | null> {
