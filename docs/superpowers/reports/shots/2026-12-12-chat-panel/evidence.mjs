@@ -14,7 +14,7 @@
  * 跑法（仓库根，先构建）：
  *   pnpm --filter @sparkii/desktop build:renderer
  *   node apps/desktop/scripts/build-main.mjs
- *   node docs/superpowers/reports/shots/2026-12-05-chat-panel/evidence.mjs
+ *   node docs/superpowers/reports/shots/2026-12-12-chat-panel/evidence.mjs
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

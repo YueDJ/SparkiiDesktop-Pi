@@ -2,7 +2,7 @@
  * 招标雷达 · 聊天面板 = 默认收起的浮动卡片。
  *
  * 这里只测「行为与状态」，几何（scrollWidth / 卡片盒 / tab 序实测 / 遮挡）由
- * docs/superpowers/reports/shots/2026-12-05-chat-panel/evidence.mjs 在真实 Electron + CDP 里量，
+ * docs/superpowers/reports/shots/2026-12-12-chat-panel/evidence.mjs 在真实 Electron + CDP 里量，
  * 因为 jsdom 不跑容器查询、也没有布局。分工：
  *   - 本文件：默认收起、开关、Esc / 点外部 / ×、aria-expanded、inert、焦点归还、持久化、未读圆点、IME。
  *   - evidence.mjs：900 / 1440 / 1920 三档的 scrollWidth、卡片几何、Tab 序、加载更多未被遮挡、scrollHeight。

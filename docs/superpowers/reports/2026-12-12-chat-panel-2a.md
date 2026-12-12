@@ -16,7 +16,7 @@ item 201 的第一个提交。只做面板行为与样式：不做上下文切�
 | `apps/desktop/test/tender-radar-surface.test.tsx` | `renderSurface` 默认先点开面板（`{ closed: true }` 给收起态用例）；容器查询断言改成新契约；toast 与 FAB 同一基准的结构断言 |
 | `apps/desktop/test/tender-radar-detail-level.test.tsx` | 用例先展开面板（收起态里点点是假交互） |
 | `apps/desktop/test/tender-radar-design-contract.test.ts` | 「列表最后一行让位」改成基础规则 + `--fab-clearance` |
-| `docs/superpowers/reports/shots/2026-12-05-chat-panel/` | 真机证据：`evidence.mjs`、`evidence.json`、六张截图 |
+| `docs/superpowers/reports/shots/2026-12-12-chat-panel/` | 真机证据：`evidence.mjs`、`evidence.json`、六张截图 |
 
 ## 顺带修掉的无障碍错误
 
