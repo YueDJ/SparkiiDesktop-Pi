@@ -1,4 +1,4 @@
-# 桌面端 ↔ 平台接线梳理 + 设置页 IA（计划稿 v4）
+# 桌面端 ↔ 平台接线梳理 + 设置页 IA（计划稿 v5）
 
 - 起因：owner 在真机上用新版桌面端连华为云（`http://1.94.55.61`，super admin）后提了四条。
 - 状态：**只出计划**，本文件之外零改动；经架构评审与 owner 过目后才动代码。
@@ -6,7 +6,8 @@
   - v1：`main` @ `bea2563`，提交 `a465cc8`。
   - **v2**：按架构评审四条阻断（B1–B4）与五个漏面重写；并补入一轮真机实测（§0.1）。评审逐条核过 30 处引用、26 处对得上，4 处行号已按实测修正。
   - **v3**：supersede 改幂等重试（§2.4）、rag-cache 转出单独立项、§6 分三组。
-  - **v4（本稿）**：平台四问答完——`radar_base_url` 不实现不下发、`api_prefix` 固定 `/api/v1`、`user.id` 单一来源、现网只有 1 个演示库；§6 第一组清空。
+  - **v5（本稿）**：第二轮评审——B1 补 `:582`/`:670` 的 disabled 硬失败、B3 补 `managedSince` 的删点与触发点③预算、C6 改准地址构造措辞、C7 删两条客户端越权路径、C8 补来源三态的实现步骤。
+  - v4：平台四问答完——`radar_base_url` 不实现不下发、`api_prefix` 固定 `/api/v1`、`user.id` 单一来源、现网只有 1 个演示库；§6 第一组清空。
 - 行号都在 `bea2563` 上复核过；标「实测」的来自真机运行（§0.1），其余是读码。
 
 ---
@@ -61,11 +62,11 @@
 | 5 | 设置 → 知识库 · 旧表单 | `settings.rag` + `testKnowledgeConnection` | **否** | 隐藏判据 `SettingsKnowledgePane.tsx:198-205`（**不含 expired/revoked**，见 B3）；`testRagConnection`/`testKnowledgeConnection` 共用旧探活（`ipc.ts:4219/4222/4225`） |
 | 6 | 账号抽屉 ·「平台连接」 | `Shell` 的 `knowledge` prop ← `App.tsx:483-490` 读 `raw.rag` | **否** | `Shell.tsx:370-371`、`524-552`；且 `hasApiKey` 来自 `ipc.ts:4126` 的 `rt.keyFor('sparkiirag')`，**不过来源闸门**（对比 `runtime.ts:195-199`）→ 平台态仍会显示"已连接 / API Key 已配置"（v1 漏；评审 S2） |
 | 7 | 账号抽屉 · 身份 | `api.getLocalSubject()` | **否** | `App.tsx:475-482`；`Shell.tsx:144` 缺省角色「审核员」 |
-| 8 | 招标雷达 · 请求 | `effectiveToken`：**`legacyBlocked` 早退后 token 为空**，平台分支不可达 | 名义上是、实际不是 | `external-service.ts:335-344`（B1）；接线 `external-service-registry.ts:32-41` |
+| 8 | 招标雷达 · 请求 | `effectiveToken`：**`legacyBlocked` 早退后 token 为空**，平台分支不可达；**且 `:582`/`:670` 对 `mode === 'disabled'` 直接抛 `NOT_CONFIGURED`** | 名义上是、实际不是 | `external-service.ts:335-344`（B1 主因）+ `:582`、`:670`（B1 连带：supersede 的后果正是把配置文件写成 `disabled`）；接线 `external-service-registry.ts:32-41` |
 | 8b | 招标雷达 · 设置页显示 | `getConfig` 读 `external-services/tender-radar.json`，**把 `disabled` 翻译成 `mock`** | **否** | `external-service.ts:396-404`，关键在 `:400` 的三元映射（B2）。v1 误引 `:442`（那是 `saveConfig` 内的 `readConfig`） |
-| 9 | 雷达前缀 / 雷达独立地址 | `radar_prefix` 只解析不消费；`radar_base_url` 全仓零命中 | **否** | `platform-session.ts:47,933-934`。**平台已答复：`radar_base_url` 不实现也不下发**（契约 PR #28 → main `3d6b617fc`），桌面端**固定同源 `base_url + radar_prefix`**，本计划与实现里都不出现该字段 |
+| 9 | 雷达地址（**没有 `radar_base_url`**） | `radar_prefix` 只解析不消费；`radar_base_url` 全仓零命中 | **否** | `platform-session.ts:47,933-934`。平台已答复：该字段不实现也不下发（契约 PR #28 → main `3d6b617fc`）。**地址构造的准确说法**（C6）：scheme + host 来自 `server.base_url`（它必须是纯 origin，`validateBaseUrl` 要求 `pathname === '/'`），**路径前缀是客户端常量 `/v1`**（`validatePath` 要求 `/v1/` 开头），**不是字符串拼接 `base_url + radar_prefix`**；`radar_prefix` 只用于校验/诊断 |
 | 9b | **平台接口前缀** | `api_prefix` 同样只解析，登录/bootstrap 全用硬编码 `/api/v1` | — | `platform-session.ts:933` 解析 vs `:376/:424/:549` 硬编码。**平台已答复：恒为 `/api/v1`、本期不可配置** ⇒ 三处硬编码安全，**不改**（v1 曾列为 S4，现关闭） |
-| 10 | **单机试点** | `features.singleMachinePilot` 桌面端零解析 | **否** | 全仓 grep 0 命中；契约 §5/§9 把展示义务给了客户端 → §3.2 的"来源三态"第三态现在无法实现（评审 S5）。**且试点也必须是同源反代**：非同源试点本期不具线上能力 |
+| 10 | **单机试点** | `features.singleMachinePilot` 桌面端零解析 | **否** | 全仓 grep 0 命中；契约 §5/§9 把展示义务给了客户端 → §3.2 的"来源三态"第三态现在无法实现（评审 S5）。**且试点也必须是同源反代**：非同源试点本期不具线上能力。**实现步骤已补（C8）**：§5 步 5b |
 | 11 | **模型路由** | 契约已定：`gateway_base_url` 空 → 回落本地手配 + 设置页一行"平台未提供模型路由" | **否** | 桌面端零消费（`llm_mode` 只出现在 `test/platform-session.test.ts:45`）。v1 标"本期外"是判错了：**这是已定的客户端义务**（评审补） |
 | 12 | **更新源地址** | `settings.update.baseUrl` / `DEFAULT_UPDATE_URL` | **否** | `update/config.ts:9,63-84`：第三个未被收口的地址真源。要么接平台，要么显式写"本期不接 + 理由"（评审补） |
 | 13 | 账号/会话数据隔离 | `dataDir` 平铺，`paths.ts:6` 的 `dataDirFor` **零调用点** | — | 本批次**不得引入** `dataDirFor` 调用（评审 S8） |
@@ -89,12 +90,17 @@
 | --- | --- | --- |
 | `managedByPlatform()` | **票未清即托管**（含 `expired`/`revoked`）。决定"界面给不给手填入口" | 替掉 `SettingsKnowledgePane.tsx:200-205` 的 `state ∈ {live,degraded,probing}` |
 | `legacyKeyBlocked()` | 旧 Key 取不出来。= `platformSessionExists() \|\| supersededAt` | `runtime.ts:195-199`（保留语义） |
-| `platformRoute()` | `/v1/*` 可用：有票即可（地址**固定同源** `base_url + radar_prefix`，不看 `radar_base_url`）。决定"请求带不带平台票" | 新建；`effectiveToken` 先判它再判旧闸门 |
+| `platformRoute()` | `/v1/*` 可用：有票即可（scheme+host 来自 `server.base_url`，**路径是客户端常量 `/v1`**；不看 `radar_base_url`）。决定"请求带不带平台票" | 新建；`effectiveToken` 先判它再判旧闸门 |
 
 配套两条硬规则：
 
 1. **托管 ≠ 可登录**。「是否托管」与「能否重试/重登」是两个维度：托管态永不渲染手填地址/Key，只渲染来源说明 + 状态 + 登录入口。
-2. **票在 `expired`/`revoked` 时会被清掉**（`platform-session.ts:339/341`、`522/524`、`661/668`），所以 `managedByPlatform()` 不能实现成"有票"——必须**持久化一个 `managedSince` 标记**（登录成功写入，只有显式「回到未登录并清除平台托管」才删）。否则降级一发生，托管态就丢了，旧表单复活（B3 的爆炸点）。
+2. **票在 `expired`/`revoked` 时会被清掉**（`platform-session.ts:339/341`、`522/524`、`661/668`），所以 `managedByPlatform()` 不能实现成"有票"——必须**持久化一个 `managedSince` 标记**。它的写/删点必须对称（B3 洞 1），否则"只有写没有删"会变成永久旁路闸门：
+   - **写**：登录拿到票、票已落地之后立即写（**不依赖 bootstrap**）；
+   - **删**：只两种情形——① 用户显式「退出登录」且确认「同时清除平台托管」；② 数据显示损坏需重来（由代码路径显式清除并留审计）。`expired`/`revoked`/`degraded`/网络失败**一律不清**（否则降级一发生就把托管态丢了）；
+   - **回滚**：登录流程在票落地之前失败 → 不写；写了但后续步骤失败 → 回滚时不删（票已在，托管就是真的）；
+   - 审计：写/删各一条（`platform_managed_set` / `platform_managed_cleared`），验收时可直接查。
+3. **降级不等于解除托管**：`expired`/`revoked` 时界面换的是"状态 + 重新登录入口"，不是"换回手填"。
 
 ### 2.1 写入点（还在写的旧配置）
 
@@ -113,6 +119,9 @@
 - `App.tsx:483-490` + `Shell.tsx:370-371,524-552`（抽屉数据源换 `platformStatus`）
 - `App.tsx:475-482`（身份：托管态用 `displayName/email`，未登录才用本机主体）
 - `external-service.ts:335-344`（B1：先 `platformRoute()`，再旧闸门）
+- `external-service.ts:582` 与 `:670`（B1 连带：`mode === 'disabled'` 现在直接抛 `NOT_CONFIGURED`，而 supersede 的副作用正是写 `disabled` ⇒ 平台态必须视为"平台接管"而不是失败：仅当 `!authenticated.platform` 时才硬失败）
+- `external-service.ts:84` + `external-service-registry.ts:18`（C7：`desktopUser` 是**死选项**，除声明与测试外零读取点 ⇒ 连同 `userInfo()` 依赖一起删）
+- `external-service-registration.ts:292-300`（C7：客户端用 `/v1/me` 的 `roles` 做 `ROLE_DENIED` 预判，契约 §4 明令禁止 ⇒ **删掉预判**，以服务端拒绝为准，并把服务端的错误码映射过来）
 - `external-service.ts:396-404`（B2：**删掉 `:400` 的 `disabled→mock` 映射**，改为 `managed/source` 字段；两个消费者都要改：`SettingsExternalServicesPane.tsx` 与雷达 surface 的 `api-client.ts:170`）
 - `ipc.ts:4126`（S2：`hasApiKey` 在托管态不参与渲染，或改走 `runtime.ts:195-199` 的闸门）
 
@@ -130,7 +139,7 @@
 
 - 成功才写 `legacy.supersededAt`（写入仍是一次原子 settings 写，后面同样跟着 `disableLegacyServices` + 清内存引用）；
 - 失败**只记日志、不影响启动**，也不回滚登录（与现在“登录失败就回滚”的语义拉开：迁移是副作用，不是登录前提）；
-- 幂等：已有 `supersededAt` 直接返回；带一个"本次进程只试一次"的标记，避免网络抖动时无限重试；
+- 幂等：已有 `supersededAt` 直接返回；**注意 B3 洞 2**——不能写成"本次进程只试一次"，那会把触发点③永久挡掉。正确写法：**每个触发点各一次预算**（登录一次、启动一次、每次 bootstrap 非 `ok` → `ok` 的**转换**各一次），这样"离线启动、后来网络恢复"也会补做一次；
 - 写入后 `legacyKeyBlocked()` 就不依赖“有票”也能成立，这是 §2.0 幂等闸门能收住的前提。
 
 ---
@@ -147,7 +156,7 @@
 | --- | --- | --- | --- |
 | 账号抽屉 → 平台连接 | RAG 地址 + API Key 徽标 | 平台身份卡：显示名 + 邮箱 + 状态 + 来源三态 + 一个入口 | `platformStatus()`（**不再读 `settings.rag`、不再显示 `hasApiKey`**） |
 | 账号抽屉 → 顶部姓名/角色 | OS 主体 | 托管态用平台身份；未登录才用本机主体并标「未登录」 | `platformStatus()` / `getLocalSubject()` |
-| 设置 → 模型与知识 → **「知识与数据」**（由「知识库」改名） | 引擎地址/Key/阈值/默认库/旧连接 | ① 平台下发（数据集 + 默认库单选 + 刷新）② 检索参数（仅未托管时显示）③ **旧连接只留存在性提示**：一句「检测到登录前的旧配置，已停用（迁移于 YYYY-MM-DD）」，**不渲染地址、不渲染 Key 状态**；地址/Key 细节只进 `sparkii:diagnostics` 导出 | ① `platformStatus().datasets` ② `settings.rag` ③ `legacy.supersededAt` 一个时间戳 |
+| 设置 → 模型与知识 → **「知识与数据」**（由「知识库」改名） | 引擎地址/Key/阈值/默认库/旧连接 | ① 平台下发（数据集 + 默认库单选 + 刷新）② 检索参数（仅未托管时显示）③ **旧连接只留存在性提示**：一句「检测到登录前的旧配置，已停用（迁移于 YYYY-MM-DD）」，**不渲染地址、不渲染 Key 状态**；地址/Key 细节只进 `sparkii:diagnostics` 导出。**来源三态（已登录 / 未登录 / 单机试点）在此页与抽屉共用一份文案**，字段来自 `platformStatus()`（含 `features.singleMachinePilot`，实现步骤§5 步 5b） | ① `platformStatus().datasets` ② `settings.rag` ③ `legacy.supersededAt` 一个时间戳 |
 | 设置 → 模型与知识 →「外部服务」 | 雷达 mock/live/地址/Key | **整页删除**（顺序见 §2.3） | — |
 | 「招标雷达」卡（在知识与数据里） | 胶囊 = `connected && features.tenderRadar` | 判据改成"平台已开启 + 最近一次真实请求结果"两级：`平台已开启` / `可用` / `最近失败（可重试）` | `platformStatus()` + 雷达 surface 最近一次错误码 |
 | 设置 → 运行 | runtime / skills / externalServices | 去掉 `externalServices` | — |
@@ -177,7 +186,11 @@
 | 6 | 管理员撤销该设备 | 就地降级、不 reload、会话不断；**抽屉与设置仍显示"已被注销"、仍不出现手填地址/Key**（B3 的判据） |
 | 7 | 登出 | 抽屉回"未登录 + 本机身份"；问答/雷达入口在、内容空；**旧连接不被静默使用**（第 5 条的提示仍显示"已停用"或已清理） |
 | 8 | 未登录 + 旧配置文件存在 | 设置里只有「由管理员配置」说明，没有地址/Key 输入框 |
-| 9 | 登录时故意让 bootstrap 失败（或旧机器直接升级），然后重启 | 启动后 `settings.json` 出现 `legacy.supersededAt`，`external-services/*.json` 变 `disabled`（§2.4 的三个触发点至少有一个生效）；再重启一次不重复写 |
+| 9 | 登录时故意让 bootstrap 失败（或旧机器直接升级），然后重启 | 启动后 `settings.json` 出现 `legacy.supersededAt`，`external-services/*.json` 变 `disabled`（§2.4 的三个触发点至少有一个生效）；再重启一次不重复写；**先在离线状态启动、再恢复网络**（触发点③）也要补做（B3 洞 2 的回归锁） |
+| 10 | `supersededAt` 已写、雷达配置为 `disabled` 时打开雷达 | 仍能拿到商机（证明 `:582/:670` 的 disabled 硬失败已在平台态下让位；B1 连带的判据） |
+| 11 | 登录 → 管理员撤销 → 重启 | 重启后 `managedSince` 仍在，设置里仍不出现手填地址/Key；只有用户显式登出并确认“清除平台托管”后才出现 |
+| 12 | 用 stub 平台下发 `features.singleMachinePilot=true` | 来源说明出现第三态“单机试点”，登录页底部有那行弱提示；网络失败时多一句“本机平台服务可能未启动”（C8 的验收） |
+| 13 | 非 admin 账号做 `tenant.update`/`share`/`upload` | 客户端不再预拦，平台 403 被映射成具体文案（不是“登录失败，请重试或联系管理员”这种兜底句）；C7 的唯一真实风险就在这里 |
 
 ### 4.1 验收脚本要补的场景
 
@@ -206,10 +219,11 @@
 | 2 | `managedByPlatform()` 持久化标记 + 三处判据统一（B3） | 不先钉死托管语义，后面每改一处都会在降级态长回旁路 | 中；需要新增一个设置字段，注意与 30 天清理的交互 |
 | 3 | `probeKnowledgeConnection` + `workflow` 两处接入平台（第 1、2b 行） | 一处逻辑、两处入口，问答/选择器/标书导入同时对齐 | 中；要同时处理 `sparkiionto` 的"静默放行"（第 3 行），否则等于只修一半 |
 | 4 | `getConfig` 去掉 `disabled→mock`、加 `managed/source`（B2） | 这一步之后，"还是 mock"才会真的消失 | 中；两个消费者（设置页 + 雷达 surface `api-client.ts:170`）要一起改 |
-| 5 | 雷达走**同源** `base_url + radar_prefix`（不读 `radar_base_url`、不改 `api_prefix`）+ 单机试点同源前提 | 有了 0-4，这一步才可验证 | 中；平台四问已答完（§6），无外部依赖 |
+| 5 | 雷达改走**同源**：scheme+host 取自 `server.base_url`，**路径常量 `/v1`**（不读 `radar_base_url`、不读 `radar_prefix` 拼串、不改 `api_prefix`） | 有了 0-4，这一步才可验证 | 中；平台四问已答完（§6），无外部依赖 |
+| 5b | **来源三态**（C8）：解析 `features.singleMachinePilot`，落地"已登录 / 未登录 / 单机试点"三态 + 单机试点登录页底部弱提示与网络失败时那句"本机平台服务可能未启动"（契约 §9） | 步 5 把地址接线收窄后，三态没有实现步骤了；这是契约的客户端义务，不能只留在 §3.2 的承诺里 | 低；纯展示，但漏了就等于契约欠账 |
 | 6 | 抽屉接 `platformStatus`（身份 + 地址 + 状态 + 来源三态） | owner 一眼可见；放在 1-5 之后可以一起验收，不会白改 | 低 |
 | 7 | 删外部服务页 + 「知识库」改名「知识与数据」+ 旧连接降级为存在性提示（B4） | 必须最后：删页之前它是唯一能自查雷达的地方 | 低（但**不能提前**） |
-| 8 | 旧配置写入点字段级闸门（§2.1）+ 更新源/模型路由的显式结论（第 11、12 行） | 收尾，防旁路重生 | 低 |
+| 8 | 旧配置写入点字段级闸门（§2.1）+ **C7 两条死路径删除**（`desktopUser` 选项、`registration.ts:292-300` 的客户端 roles 预判）+ 更新源/模型路由的显式结论（第 11、12 行） | 收尾，防旁路重生；C7 放这里是因为两者都属"客户端不该自己决定"的清理 | 低；删 roles 预判后一个风险：原本被客户端拦下的非法动作会真打到服务端，**必须先确认服务端对 `tenant.update`/`share`/`upload` 返回 403 + 平台信封**，否则错误文案会从 `ROLE_DENIED` 退化成兜底句 |
 | — | 身份与数据目录隔离（`dataDirFor`） | **单独立项，本批次不做** | 高（迁移级） |
 
 ---
@@ -225,9 +239,11 @@
 - `supersedeLegacyIfNeeded()` 改成幂等重试（三个触发点，失败不影响启动）→ §2.4、§5 步 1b。
 - `features.tenderRadar = true` 已实测确认，验收不会退化成"平台未提供"。
 - 本批次**不引入** `dataDirFor`（S8）。
-- **雷达地址固定同源**：`base_url + radar_prefix`，`radar_base_url` 不实现也不下发；单机试点也必须是同源反代（非同源试点本期不具线上能力）。
+- **雷达地址：** scheme+host 取自 `server.base_url`（纯 origin），**路径是客户端常量 `/v1`**；`radar_base_url` 不实现不下发，`radar_prefix` 不参与拼接（只校验/诊断）；单机试点也必须是同源反代。
 - **`api_prefix` 恒为 `/api/v1`**：三处硬编码保留，不改成读字段。
 - **`user.id` 单一来源 = `user` 表主键**：`/v1/me`、`claim.userId`、`/v1/analyses.userId`、`bootstrap.user.id` 同一套，`du` 已随换票删除 ⇒ 认领态直接比 `bootstrap.user.id`。
+- **客户端不做角色授权（C7）**：`desktopUser` 是死选项 ⇒ 删；`registration.ts:292-300` 的 `/v1/me` roles 预判与契约 §4 冲突 ⇒ 删，以服务端拒绝为准。
+- **来源三态要真落地（C8）**：解析 `features.singleMachinePilot`，三态文案进 §5 步 5b，不只停在 §3.2 的承诺。
 - **平台现网只有 1 个库**（`knowledgebase` 1 行，演示库 `Test`）：桌面端接对也只显示这 1 个。
 
 ### 已转出 / 单独立项
