@@ -1,15 +1,19 @@
-# 桌面端 ↔ 平台接线梳理 + 设置页 IA（计划稿 v2）
+# 桌面端 ↔ 平台接线梳理 + 设置页 IA（计划稿 v4）
 
 - 起因：owner 在真机上用新版桌面端连华为云（`http://1.94.55.61`，super admin）后提了四条。
 - 状态：**只出计划**，本文件之外零改动；经架构评审与 owner 过目后才动代码。
 - 基线与修订：
   - v1：`main` @ `bea2563`，提交 `a465cc8`。
-  - **v2（本稿）**：按架构评审四条阻断（B1–B4）与五个漏面重写；并补入一轮真机实测（§0.1）。评审逐条核过 30 处引用、26 处对得上，4 处行号已按实测修正。
+  - **v2**：按架构评审四条阻断（B1–B4）与五个漏面重写；并补入一轮真机实测（§0.1）。评审逐条核过 30 处引用、26 处对得上，4 处行号已按实测修正。
+  - **v3**：supersede 改幂等重试（§2.4）、rag-cache 转出单独立项、§6 分三组。
+  - **v4（本稿）**：平台四问答完——`radar_base_url` 不实现不下发、`api_prefix` 固定 `/api/v1`、`user.id` 单一来源、现网只有 1 个演示库；§6 第一组清空。
 - 行号都在 `bea2563` 上复核过；标「实测」的来自真机运行（§0.1），其余是读码。
 
 ---
 
 ## 0. 结论
+
+> 平台四问已于 2026-12-13 全部答完（契约 PR #28 → main `3d6b617fc`）：`radar_base_url` 不实现不下发、`api_prefix` 恒为 `/api/v1`、`user.id` 单一来源、现网只有 1 个演示库。本稿把四处依赖清空（见 §6）。
 
 **根因（保留，v1 的判断成立）**：平台会话层已经接上了，但**平台票只覆盖了「凭证」这一个维度，没有覆盖「地址 / 身份 / 数据集清单 / 工具入口」**。每个面仍然各读各的登录前本地配置，所以 owner 看到的是同一个半迁移模式的四个投影。
 
@@ -32,7 +36,7 @@
 | 项 | 实测结果 | 说明 |
 | --- | --- | --- |
 | `platformStatus()` | `state: live`，`baseUrl: http://1.94.55.61`，`email: sadmin@cyml.com`，`displayName: sadmin`，`tenderRadar: true`，`expiresAt: 2027-01-11`，`remembered: true` | **不是 degraded**：bootstrap 拿到了。v1 §7-2 的担心不成立 |
-| 平台下发数据集 | **只有 1 个：`2aa31cacf9a04a54bc4343b490dcbf53`「Test」（1 份文档）** | 见 §6（等平台答复第 1 条），这是"问答里看不到知识库"的第二层原因 |
+| 平台下发数据集 | **只有 1 个：`2aa31cacf9a04a54bc4343b490dcbf53`「Test」（1 份文档）** | 平台已答复：现网 `knowledgebase` 表就 1 行（2026-10-26 建的演示库），super admin 在 ACL 层直接放行——**是数据事实，不是过滤 bug**。桌面端接对也只显示这 1 个；“库里得有库”已另记待办 |
 | 账号抽屉「平台连接」 | `http://127.0.0.1:9380`、`已连接`、`凭据 · API Key 已配置` | **owner 说的 9380 就在这里**（该 section 的 `aria-label` 就叫「平台连接」，`Shell.tsx:524`），截图 `%TEMP%/wiringprobe/drawer.png` |
 | 设置 → 知识库 | 平台区正常（sadmin / 2027-01-11 / Test / 刷新 / 登出）；`rag-base-url-input` 计数 0；`legacy-connection-superseded` 提示存在；整页不含 `127.0.0.1:9380` | 旧表单确实已隐藏，9380 不可能来自这一页 |
 | `settings.json` | `platform.baseUrl=http://1.94.55.61`、`platform.email=sadmin@cyml.com`、`lastLoginAt`；`rag.baseUrl` 仍是 `http://127.0.0.1:9380`；`rag.bindings` 指向 `bfb09d74…`（knowledge-qa）与 `778bb786…`（tender-radar）；**没有 `legacy.supersededAt`** | bindings 与平台下发的 `Test` 完全不相交 |
@@ -59,16 +63,16 @@
 | 7 | 账号抽屉 · 身份 | `api.getLocalSubject()` | **否** | `App.tsx:475-482`；`Shell.tsx:144` 缺省角色「审核员」 |
 | 8 | 招标雷达 · 请求 | `effectiveToken`：**`legacyBlocked` 早退后 token 为空**，平台分支不可达 | 名义上是、实际不是 | `external-service.ts:335-344`（B1）；接线 `external-service-registry.ts:32-41` |
 | 8b | 招标雷达 · 设置页显示 | `getConfig` 读 `external-services/tender-radar.json`，**把 `disabled` 翻译成 `mock`** | **否** | `external-service.ts:396-404`，关键在 `:400` 的三元映射（B2）。v1 误引 `:442`（那是 `saveConfig` 内的 `readConfig`） |
-| 9 | 雷达前缀 / 雷达独立地址 | `radar_prefix` 只解析不消费；`radar_base_url` 全仓零命中 | **否** | `platform-session.ts:47,933-934` |
-| 9b | **平台接口前缀** | `api_prefix` 同样只解析，登录/bootstrap 全用硬编码 `/api/v1` | — | `platform-session.ts:933` 解析 vs `:376/:424/:549` 硬编码（v1 只提了 radar_prefix；评审 S4） |
-| 10 | **单机试点** | `features.singleMachinePilot` 桌面端零解析 | **否** | 全仓 grep 0 命中；契约 §5/§9 把展示义务给了客户端 → §3.2 的"来源三态"第三态现在无法实现（评审 S5） |
+| 9 | 雷达前缀 / 雷达独立地址 | `radar_prefix` 只解析不消费；`radar_base_url` 全仓零命中 | **否** | `platform-session.ts:47,933-934`。**平台已答复：`radar_base_url` 不实现也不下发**（契约 PR #28 → main `3d6b617fc`），桌面端**固定同源 `base_url + radar_prefix`**，本计划与实现里都不出现该字段 |
+| 9b | **平台接口前缀** | `api_prefix` 同样只解析，登录/bootstrap 全用硬编码 `/api/v1` | — | `platform-session.ts:933` 解析 vs `:376/:424/:549` 硬编码。**平台已答复：恒为 `/api/v1`、本期不可配置** ⇒ 三处硬编码安全，**不改**（v1 曾列为 S4，现关闭） |
+| 10 | **单机试点** | `features.singleMachinePilot` 桌面端零解析 | **否** | 全仓 grep 0 命中；契约 §5/§9 把展示义务给了客户端 → §3.2 的"来源三态"第三态现在无法实现（评审 S5）。**且试点也必须是同源反代**：非同源试点本期不具线上能力 |
 | 11 | **模型路由** | 契约已定：`gateway_base_url` 空 → 回落本地手配 + 设置页一行"平台未提供模型路由" | **否** | 桌面端零消费（`llm_mode` 只出现在 `test/platform-session.test.ts:45`）。v1 标"本期外"是判错了：**这是已定的客户端义务**（评审补） |
 | 12 | **更新源地址** | `settings.update.baseUrl` / `DEFAULT_UPDATE_URL` | **否** | `update/config.ts:9,63-84`：第三个未被收口的地址真源。要么接平台，要么显式写"本期不接 + 理由"（评审补） |
 | 13 | 账号/会话数据隔离 | `dataDir` 平铺，`paths.ts:6` 的 `dataDirFor` **零调用点** | — | 本批次**不得引入** `dataDirFor` 调用（评审 S8） |
 
 ### 1.2 四条现象各自对到哪一行
 
-1. **「知识问答里看不到知识库，设置里能看到」** → 第 1 行 vs 第 4 行：问答面走旧探活（无平台分支），设置页走 `platformStatus()`。**再叠一层**：平台只下发了 1 个「Test」库（§0.1），所以即使把第 1 行接好，问答里能看到的也只是「Test」——两层原因都要说清，否则改完还是"看不到"。
+1. **「知识问答里看不到知识库，设置里能看到」** → 第 1 行 vs 第 4 行：问答面走旧探活（无平台分支），设置页走 `platformStatus()`。**再叠一层且不可由桌面端解决**：平台现网就 1 个演示库 `Test`（§0.1，平台已确认是数据事实），所以第 1 行修好后问答里只会出现「Test」——桌面端部分按 B1–B4 修，"库里得有库"留给平台/部署侧。
 2. **「设置页平台连接还是 127.0.0.1:9380、身份还是本地账号」** → 第 6、7 行，实测已复现：抽屉整段只认 `settings.rag` 与 `hasApiKey`，身份走 OS 主体。
 3. **「雷达拉不到；知识库页说已连接、外部服务页还是 mock；改 live 也不行」** → 拆成三件事：拉不到 = 第 8 行（票没发出去）；"已连接" = 第 4b 行（胶囊只看开关）；"还是 mock / 改 live 也不行" = 第 8b 行（`disabled→mock` 映射）+ `saveConfig` 仍要求旧凭据并做 `/v1/me` 角色校验（`:457`、`:347`）。
 4. **IA 混乱** → §3。
@@ -85,7 +89,7 @@
 | --- | --- | --- |
 | `managedByPlatform()` | **票未清即托管**（含 `expired`/`revoked`）。决定"界面给不给手填入口" | 替掉 `SettingsKnowledgePane.tsx:200-205` 的 `state ∈ {live,degraded,probing}` |
 | `legacyKeyBlocked()` | 旧 Key 取不出来。= `platformSessionExists() \|\| supersededAt` | `runtime.ts:195-199`（保留语义） |
-| `platformRoute()` | `/v1/*` 可用：有票 **且** 有地址（`radar_base_url` 或同源）。决定"请求带不带平台票" | 新建；`effectiveToken` 先判它再判旧闸门 |
+| `platformRoute()` | `/v1/*` 可用：有票即可（地址**固定同源** `base_url + radar_prefix`，不看 `radar_base_url`）。决定"请求带不带平台票" | 新建；`effectiveToken` 先判它再判旧闸门 |
 
 配套两条硬规则：
 
@@ -166,7 +170,7 @@
 | # | 步骤 | 通过判据 |
 | --- | --- | --- |
 | 1 | 登录后看账号抽屉 | 显示平台显示名/邮箱与 `http://1.94.55.61`；**整页搜不到 `127.0.0.1:9380`**、搜不到「API Key 已配置」 |
-| 2 | 打开企业知识问答 | 数据集下拉的 id 集合 === `platformStatus().datasets` 的 id 集合（当前是 1 个「Test」；平台扩容后自动跟随） |
+| 2 | 打开企业知识问答 | 数据集下拉的 id 集合 === `platformStatus().datasets` 的 id 集合（**现在两边都只有「Test」一个是正确结果**；平台将来添库时自动跟随） |
 | 3 | 问一个只有平台库才有答案的问题 | 返回带出处；主进程请求 origin+prefix 可从诊断里看到（见 §4.1 前置） |
 | 4 | 打开招标雷达 | **请求头带 `Authorization: Bearer spk_…`**（这是 B1 的判据，不是"地址对不对"）；有商机列表时 `features.tenderRadar` 为真 |
 | 5 | 设置 → 知识与数据 | 只有一套来源说明；无 mock/live、无 Key 输入框、无地址输入框；旧连接只有一句存在性提示 |
@@ -202,7 +206,7 @@
 | 2 | `managedByPlatform()` 持久化标记 + 三处判据统一（B3） | 不先钉死托管语义，后面每改一处都会在降级态长回旁路 | 中；需要新增一个设置字段，注意与 30 天清理的交互 |
 | 3 | `probeKnowledgeConnection` + `workflow` 两处接入平台（第 1、2b 行） | 一处逻辑、两处入口，问答/选择器/标书导入同时对齐 | 中；要同时处理 `sparkiionto` 的"静默放行"（第 3 行），否则等于只修一半 |
 | 4 | `getConfig` 去掉 `disabled→mock`、加 `managed/source`（B2） | 这一步之后，"还是 mock"才会真的消失 | 中；两个消费者（设置页 + 雷达 surface `api-client.ts:170`）要一起改 |
-| 5 | 地址/前缀接 bootstrap（`radar_base_url` + `radar_prefix` + `api_prefix`）+ 单机试点字段 | 有了 0-4，这一步才可验证 | 中高；依赖平台答复（§6 等平台答复第 2、3 条） |
+| 5 | 雷达走**同源** `base_url + radar_prefix`（不读 `radar_base_url`、不改 `api_prefix`）+ 单机试点同源前提 | 有了 0-4，这一步才可验证 | 中；平台四问已答完（§6），无外部依赖 |
 | 6 | 抽屉接 `platformStatus`（身份 + 地址 + 状态 + 来源三态） | owner 一眼可见；放在 1-5 之后可以一起验收，不会白改 | 低 |
 | 7 | 删外部服务页 + 「知识库」改名「知识与数据」+ 旧连接降级为存在性提示（B4） | 必须最后：删页之前它是唯一能自查雷达的地方 | 低（但**不能提前**） |
 | 8 | 旧配置写入点字段级闸门（§2.1）+ 更新源/模型路由的显式结论（第 11、12 行） | 收尾，防旁路重生 | 低 |
@@ -212,22 +216,24 @@
 
 ## 6. 平台依赖 / 已定口径 / 已转出
 
-### 等平台答复（不解决就开工也会返工）
+### 等平台答复
 
-1. **数据集只下发了一个「Test」**（实测 `2aa31cac…`，1 份文档）。需确认是 tenant 的 `knowledge_datasets` 只配了它，还是 super admin 的 dataset ACL 只有它；owner 真实要看的库必须在平台侧配/授权。**已转给平台侧；本计划不拿本地 `bindings` 去兜**（那是绕过授权）。
-2. **`radar_base_url` 是否已实现并下发**：`/v1/tenders` 实测 401（路由与反代都在），说明同源可用；但契约里那个可选字段仍未确认（评审也只见到 `radar_prefix`）。
-3. **`api_prefix` 是否可能非 `/api/v1`**：桌面端现在硬编码（`platform-session.ts:376/424/549`）；若企业部署要改前缀，需要平台明确并下发。
-4. **`/v1/me` 与认领态的 `user.id` 是否同一套 id**（`external-service-registry.ts:18` 已改比平台 id）。
+**空。** 四个问题已于 2026-12-13 全部答完（契约 PR #28 → main `3d6b617fc`），结论见下组与 §1.1 第 9/9b/10 行。
 
 ### 已定（不再问，直接做）
 
 - `supersedeLegacyIfNeeded()` 改成幂等重试（三个触发点，失败不影响启动）→ §2.4、§5 步 1b。
 - `features.tenderRadar = true` 已实测确认，验收不会退化成"平台未提供"。
 - 本批次**不引入** `dataDirFor`（S8）。
+- **雷达地址固定同源**：`base_url + radar_prefix`，`radar_base_url` 不实现也不下发；单机试点也必须是同源反代（非同源试点本期不具线上能力）。
+- **`api_prefix` 恒为 `/api/v1`**：三处硬编码保留，不改成读字段。
+- **`user.id` 单一来源 = `user` 表主键**：`/v1/me`、`claim.userId`、`/v1/analyses.userId`、`bootstrap.user.id` 同一套，`du` 已随换票删除 ⇒ 认领态直接比 `bootstrap.user.id`。
+- **平台现网只有 1 个库**（`knowledgebase` 1 行，演示库 `Test`）：桌面端接对也只显示这 1 个。
 
 ### 已转出 / 单独立项
 
 - **`rag-cache/` 里的知识正文副本**（`ipc.ts:1885`，实测 31MB docx）：与"磁盘不留知识正文"冲突，但**不并入本批次**——接线与存储口径混在一个批次会不可回滚。已记为独立待办，跟设计 v1.5 的 no-cache 口径一起处理。
+- **"库里得有库"**：平台现网只有演示库 `Test`，owner 真正要看的两个库在另一套实例里。这是平台/部署侧的数据工作，已由整体负责人单记待办，桌面端不兜。
 
 ---
 
