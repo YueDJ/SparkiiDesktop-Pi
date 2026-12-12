@@ -1,0 +1,1517 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sparkii · 商机详情 = 决策页 · 形态稿（item 193）</title>
+<style>
+/* ============================================================
+   Token 契约：仓库根 DESIGN.md / packages/theme/src/sparkii.ts
+   字号只允许 11.5 / 12 / 13 / 14 / 15 / 18 / 22 / 28
+   圆角：卡片 12 · 按钮 10 · 小控件 8 · pill 999
+   #2563EB 只做链接 / 激活 / 状态，不做按钮与大面积底色
+   间距刻度 4 / 8 / 12 / 16
+   ============================================================ */
+:root{
+  --canvas:#F2F3F5; --surface:#FFFFFF; --elevated:#FFFFFF; --control:#F7F8FA; --field-bg:#FFFFFF;
+  --line:rgba(0,0,0,.08); --line-strong:rgba(0,0,0,.14); --line-input:rgba(0,0,0,.18);
+  --ink:#14161A; --ink-2:#4E545C; --ink-3:#646A72;
+  --accent:#2563EB; --accent-ink:#1D4ED8; --accent-soft:rgba(37,99,235,.10); --accent-line:rgba(37,99,235,.28);
+  --btn:#16181C; --btn-hover:#23262B; --btn-ink:#FFFFFF;
+  --ok:#15803D; --ok-ink:#126B33; --ok-soft:rgba(21,128,61,.09); --ok-line:rgba(21,128,61,.20);
+  --warn:#C2410C; --warn-ink:#A8390A; --warn-soft:rgba(194,65,12,.09); --warn-line:rgba(194,65,12,.20);
+  --risk:#B91C1C; --risk-ink:#A32222; --risk-soft:rgba(185,28,28,.08); --risk-line:rgba(185,28,28,.18);
+  --focus:rgba(37,99,235,.45); --hover:rgba(0,0,0,.035); --hover-2:rgba(0,0,0,.055);
+  --shadow-card:0 1px 2px rgba(16,18,23,.06);
+  --shadow-overlay:0 18px 48px rgba(16,18,23,.18);
+  --doc-bg:#E4E5E8;
+  --font:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Consolas,monospace;
+}
+[data-theme="dark"]{
+  --canvas:#09090A; --surface:#121316; --elevated:#191A1D; --control:#212226; --field-bg:#191A1D;
+  --line:rgba(255,255,255,.07); --line-strong:rgba(255,255,255,.12); --line-input:rgba(255,255,255,.16);
+  --ink:#EDEFF2; --ink-2:#A6A9AE; --ink-3:#8C8F94;
+  --accent:#7FA6FF; --accent-ink:#7FA6FF; --accent-soft:rgba(127,166,255,.14); --accent-line:rgba(127,166,255,.30);
+  --btn:#E8EAEE; --btn-hover:#F4F5F7; --btn-ink:#0A0B0D;
+  --ok:#4CBB87; --ok-ink:#4CBB87; --ok-soft:rgba(76,187,135,.14); --ok-line:rgba(76,187,135,.22);
+  --warn:#D9A05B; --warn-ink:#D9A05B; --warn-soft:rgba(217,160,91,.14); --warn-line:rgba(217,160,91,.24);
+  --risk:#E57373; --risk-ink:#E57373; --risk-soft:rgba(229,115,115,.14); --risk-line:rgba(229,115,115,.22);
+  --focus:rgba(127,166,255,.55); --hover:rgba(255,255,255,.045); --hover-2:rgba(255,255,255,.07);
+  --shadow-card:inset 0 1px 0 rgba(255,255,255,.04),0 1px 2px rgba(0,0,0,.5);
+  --shadow-overlay:0 18px 48px rgba(0,0,0,.62),0 0 0 1px rgba(255,255,255,.06);
+  --doc-bg:#060607;
+}
+
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--doc-bg);color:var(--ink);font:14px/1.5 var(--font);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer}
+h1,h2,h3,h4,p{margin:0}
+:focus{outline:none}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+a{color:var(--accent-ink)}
+code{font-family:var(--mono)}
+
+/* ---------- 文档外框 ---------- */
+.doc-head{max-width:1500px;margin:0 auto;padding:28px 24px 4px}
+.doc-head h1{font-size:22px;font-weight:650;letter-spacing:-.01em}
+.doc-head .doc-sub{margin-top:6px;font-size:13px;color:var(--ink-2);max-width:1080px}
+.doc-head .doc-sub b{color:var(--ink);font-weight:600}
+.doc-head .doc-legend{margin-top:14px;display:flex;flex-wrap:wrap;gap:8px 18px;font-size:11.5px;color:var(--ink-3)}
+.doc-head .doc-legend code{font-size:11.5px;color:var(--ink-2)}
+.doc-head .doc-open{margin-top:16px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;max-width:1500px}
+.doc-head .doc-open div{border:1px solid var(--line-strong);border-radius:12px;background:var(--surface);padding:10px 12px;font-size:12px;line-height:1.55;color:var(--ink-2);box-shadow:var(--shadow-card)}
+.doc-head .doc-open b{display:block;margin-bottom:3px;font-size:12px;color:var(--ink)}
+.toolbar{position:sticky;top:0;z-index:60;display:flex;align-items:center;gap:10px;max-width:1500px;margin:16px auto 20px;padding:10px 12px;border:1px solid var(--line-strong);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-card)}
+.toolbar .tb-label{font-size:11.5px;color:var(--ink-3);letter-spacing:.04em}
+.seg{display:flex;gap:2px;padding:3px;border:1px solid var(--line-strong);border-radius:10px;background:var(--control)}
+.seg button{height:26px;padding:0 11px;border:0;border-radius:8px;background:transparent;color:var(--ink-2);font-size:12px}
+.seg button[aria-pressed="true"]{background:var(--surface);color:var(--ink);font-weight:600;box-shadow:var(--shadow-card)}
+.toolbar .tb-note{margin-left:auto;font-size:11.5px;color:var(--ink-3)}
+
+/* ---------- 稿面网格：两列、可点开放大 ---------- */
+.grid{max-width:1500px;margin:0 auto 60px;padding:0 24px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px}
+.spec{min-width:0}
+.spec-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin:0 0 8px}
+.spec-kicker{font-size:11.5px;color:var(--ink-3);font-weight:600;letter-spacing:.04em}
+.spec-title{margin-top:2px;font-size:15px;font-weight:650}
+.spec-note{max-width:520px;font-size:11.5px;line-height:1.6;color:var(--ink-3)}
+.spec-note b{color:var(--ink-2);font-weight:600}
+.shotwrap{position:relative;overflow:hidden;border:1px solid var(--line-strong);border-radius:12px;background:var(--canvas);box-shadow:var(--shadow-card);cursor:zoom-in}
+.shotwrap::after{content:"点击放大";position:absolute;right:8px;bottom:8px;padding:3px 8px;border-radius:999px;background:rgba(20,22,26,.72);color:#fff;font-size:11px;opacity:0;transition:opacity .16s ease}
+.shotwrap:hover::after{opacity:1}
+.shotwrap:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* 放大层 */
+.lightbox{position:fixed;inset:0;z-index:200;display:none;background:rgba(9,9,10,.82);padding:24px}
+.lightbox.open{display:flex;align-items:center;justify-content:center}
+.lightbox .lb-inner{position:relative}
+.lightbox .lb-close{position:absolute;top:-6px;right:-6px;z-index:2;width:30px;height:30px;border:1px solid var(--line-strong);border-radius:999px;background:var(--surface);color:var(--ink);font-size:14px;box-shadow:var(--shadow-overlay)}
+.lightbox .lb-cap{position:absolute;left:0;bottom:-24px;font-size:12px;color:rgba(255,255,255,.72)}
+
+/* ============================================================
+   应用壳层（1440 × 900）
+   ============================================================ */
+.frame{position:relative;width:1440px;height:900px;overflow:hidden;transform-origin:top left;background:var(--canvas);color:var(--ink);font:14px/1.5 var(--font);text-align:left}
+.topbar{height:48px;display:flex;align-items:center;justify-content:space-between;padding:0 12px 0 16px;background:var(--surface);border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px}
+.brand .mark{display:grid;place-items:center;width:26px;height:26px;border-radius:8px;background:var(--btn);color:var(--btn-ink);font-size:14px;font-weight:700}
+.brand .name{font-size:15px;font-weight:650;letter-spacing:-.01em}
+.brand .crumb{padding-left:10px;border-left:1px solid var(--line-strong);font-size:12px;color:var(--ink-2)}
+.top-actions{display:flex;align-items:center;gap:4px}
+.tbtn{height:30px;padding:0 9px;border:0;border-radius:8px;background:transparent;color:var(--ink-2);font-size:12px}
+.tbtn:hover{background:var(--hover)}
+.tbtn .kbd{margin-left:4px}
+.avatar{position:relative;display:grid;place-items:center;width:22px;height:22px;border-radius:999px;background:var(--btn);color:var(--btn-ink);font-size:11.5px;font-weight:650}
+.avatar::after{content:"";position:absolute;right:-1px;bottom:-1px;width:6px;height:6px;border:1px solid var(--surface);border-radius:999px;background:var(--ok)}
+.win-ctrl{display:flex;gap:12px;margin-left:10px;padding-left:10px;border-left:1px solid var(--line-strong);color:var(--ink-3);font-size:13px}
+
+.workspace{display:flex;height:824px;overflow:hidden}
+.navrail{width:232px;flex:0 0 232px;display:flex;flex-direction:column;gap:2px;padding:10px 8px;background:var(--surface);border-right:1px solid var(--line)}
+.nav-label{padding:6px 8px 4px;font-size:11.5px;color:var(--ink-3);letter-spacing:.04em}
+.nav-item{display:flex;align-items:center;gap:8px;height:32px;padding:0 8px;border:0;border-radius:8px;background:transparent;font-size:13px;color:var(--ink-2);text-align:left}
+.nav-item:hover{background:var(--hover)}
+.nav-item.active{background:var(--hover-2);color:var(--ink);font-weight:600}
+.nav-item .sp{margin-left:auto;display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--ink-3);font-weight:400}
+.nav-dot{width:6px;height:6px;border-radius:999px;background:var(--ok)}
+.nav-dot.q{background:var(--warn)}
+.nav-foot{margin-top:auto;display:flex;flex-direction:column;gap:6px;padding:8px;border-top:1px solid var(--line);font-size:11.5px;color:var(--ink-3)}
+
+.radar{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--canvas)}
+.ticker{height:40px;display:flex;align-items:center;gap:10px;padding:0 14px;background:var(--surface);border-bottom:1px solid var(--line);font-size:12px;color:var(--ink-3)}
+.ticker .tk-label{font-weight:600;color:var(--ink-2);font-size:11.5px;letter-spacing:.04em}
+.ticker .tk-dot{width:6px;height:6px;border-radius:999px;background:var(--ok)}
+.ticker .tk-run{flex:1;min-width:0;display:flex;gap:24px;overflow:hidden;white-space:nowrap}
+.ticker .tk-run span{display:inline-flex;align-items:center;gap:6px}
+.ticker .tk-run b{color:var(--ink-2);font-weight:550}
+.ticker .tk-right{display:flex;align-items:center;gap:10px;flex:0 0 auto}
+.ticker .tk-chip{padding:2px 8px;border:1px solid var(--line-strong);border-radius:999px;font-size:11.5px;color:var(--ink-2)}
+.radar-body{flex:1;min-height:0;display:flex}
+
+.minilist{width:224px;flex:0 0 224px;background:var(--surface);border-right:1px solid var(--line);overflow:hidden}
+.minilist-head{display:flex;align-items:center;justify-content:space-between;padding:9px 12px;border-bottom:1px solid var(--line);font-size:12px;color:var(--ink-3)}
+.minilist-head b{color:var(--ink);font-weight:600}
+.mini-row{display:flex;flex-direction:column;gap:3px;width:100%;padding:8px 12px;border:0;border-bottom:1px solid var(--line);background:transparent;text-align:left;font-size:12px;color:var(--ink-2);line-height:1.4}
+.mini-row small{font-size:11.5px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.mini-row.active{background:var(--hover-2);box-shadow:inset 2px 0 0 var(--accent);color:var(--ink);font-weight:600}
+.mini-row.active small{color:var(--ink-2)}
+
+.pane{flex:1;min-width:0;display:flex;flex-direction:column;gap:12px;padding:12px 18px 0;overflow:hidden}
+
+/* ---------- 详情头 ---------- */
+.dh{display:flex;flex-direction:column;gap:8px;flex:0 0 auto}
+.dh-top{display:flex;align-items:center;gap:8px}
+.back{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);font-size:11.5px;color:var(--ink-2)}
+.dh-title-row{display:flex;align-items:flex-start;gap:10px}
+.dh h1{font-size:18px;font-weight:650;letter-spacing:-.01em;line-height:1.32;min-width:0}
+.badges{display:flex;gap:6px;flex:0 0 auto;padding-top:2px}
+.pill{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 8px;border-radius:999px;font-size:11.5px;font-weight:550;white-space:nowrap}
+.pill.blue{background:var(--accent-soft);color:var(--accent-ink)}
+.pill.green{background:var(--ok-soft);color:var(--ok-ink)}
+.pill.amber{background:var(--warn-soft);color:var(--warn-ink)}
+.pill.red{background:var(--risk-soft);color:var(--risk-ink)}
+.pill.gray{background:var(--control);color:var(--ink-2);border:1px solid var(--line-strong)}
+.dh-meta{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:12px;color:var(--ink-2)}
+.dh-meta .sep{color:var(--line-strong)}
+.dh-meta b{font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums}
+.dh-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dh-actions .grow{margin-left:auto;display:flex;align-items:center;gap:8px}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:30px;padding:0 11px;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface);color:var(--ink);font-size:12.5px;font-weight:550;white-space:nowrap}
+.btn:hover{background:var(--hover)}
+.btn.primary{border-color:var(--btn);background:var(--btn);color:var(--btn-ink)}
+.btn.small{height:26px;padding:0 9px;font-size:12px;border-radius:8px}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--ink-2)}
+.btn.ghost:hover{background:var(--hover)}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
+.link{display:inline-flex;align-items:center;gap:3px;border:0;background:transparent;padding:0;color:var(--accent-ink);font-size:12px}
+.link:hover{text-decoration:underline}
+.sel{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 9px;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface);font-size:12.5px;color:var(--ink)}
+.sel::after{content:"▾";font-size:10px;color:var(--ink-3)}
+
+/* ---------- 决策区（首屏） ---------- */
+.decision{flex:0 0 auto;display:flex;flex-direction:column;gap:10px;padding:12px 16px 14px;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow-card)}
+.d-row{display:flex;align-items:center;gap:10px;min-width:0}
+.d-row .verdict{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:999px;font-size:13px;font-weight:650}
+.verdict.go{background:var(--ok-soft);color:var(--ok-ink);border:1px solid var(--ok-line)}
+.verdict.hold{background:var(--warn-soft);color:var(--warn-ink);border:1px solid var(--warn-line)}
+.verdict.none{background:var(--control);color:var(--ink-2);border:1px solid var(--line-strong)}
+.score-inline{display:flex;align-items:baseline;gap:4px;font-variant-numeric:tabular-nums}
+.score-inline b{font-size:18px;font-weight:650;letter-spacing:-.01em}
+.score-inline span{font-size:12px;color:var(--ink-2)}
+.tag{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:8px;background:var(--control);border:1px solid var(--line);font-size:11.5px;color:var(--ink-2)}
+.d-right{margin-left:auto;display:flex;align-items:center;gap:10px;font-size:12px;color:var(--ink-2);flex:0 0 auto}
+.d-right b{font-size:14px;font-weight:650;color:var(--ink);font-variant-numeric:tabular-nums}
+.d-right .risk b{color:var(--risk-ink)}
+.factline{font-size:14px;line-height:1.62;color:var(--ink)}
+.factline b{font-weight:650;font-variant-numeric:tabular-nums}
+.factline .na-inline{color:var(--ink-3);border-bottom:1px dashed var(--line-strong);padding-bottom:1px}
+.d-caption{font-size:11.5px;color:var(--ink-3)}
+.dims{border-top:1px solid var(--line);padding-top:10px;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:12px}
+.dim{display:flex;flex-direction:column;gap:5px;min-width:0}
+.dim-top{display:flex;align-items:baseline;justify-content:space-between;gap:4px;font-size:11.5px;color:var(--ink-3)}
+.dim-top span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dim-top b{font-size:12.5px;color:var(--ink);font-variant-numeric:tabular-nums;font-weight:600}
+.track{height:5px;border-radius:999px;background:var(--control);box-shadow:inset 0 0 0 1px var(--line);overflow:hidden}
+.fill{height:100%;border-radius:999px}
+.fill.ok{background:var(--ok)}
+.fill.mid{background:var(--ink-3)}
+.fill.low{background:var(--warn)}
+.dim.weak .dim-top b{color:var(--warn-ink)}
+.dim.weak .dim-top span{color:var(--ink-2)}
+.dim.blank .dim-top b{color:var(--ink-3)}
+.dim.blank .track{border:1px dashed var(--line-strong);background:transparent;box-shadow:none}
+.card.flexfill{display:flex;flex-direction:column}
+.card.flexfill .state{flex:1;justify-content:center}
+.nextstep{display:flex;align-items:center;gap:10px;padding-top:10px;border-top:1px solid var(--line);font-size:13px;min-width:0}
+.nextstep .lbl{flex:0 0 auto;display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:999px;border:1px solid var(--line-strong);background:var(--control);font-size:11.5px;color:var(--ink-2)}
+.nextstep .txt{min-width:0;color:var(--ink)}
+.nextstep .txt b{font-weight:650}
+.nextstep .acts{margin-left:auto;display:flex;gap:8px;flex:0 0 auto}
+.score-state{display:flex;flex-direction:column;gap:6px;padding-top:10px;border-top:1px solid var(--line)}
+.score-state .ss-row{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink)}
+.score-state .ss-row .pill{height:22px;font-size:12px}
+.score-state .ss-note{font-size:11.5px;color:var(--ink-3);line-height:1.55}
+
+/* 滚动后折叠的判断条 */
+.decision.mini{padding:0 14px;gap:0;flex-direction:row;align-items:center;height:44px;border-radius:10px}
+.decision.mini .m-verdict{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:999px;font-size:12px;font-weight:650;background:var(--ok-soft);color:var(--ok-ink);border:1px solid var(--ok-line)}
+.decision.mini .m-sep{width:1px;height:18px;background:var(--line-strong);margin:0 2px}
+.decision.mini .m-txt{font-size:12px;color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.decision.mini .m-right{margin-left:auto;display:flex;align-items:center;gap:10px;font-size:12px;color:var(--ink-2);flex:0 0 auto}
+
+/* ---------- Tab ---------- */
+.tabsbar{flex:0 0 auto;display:flex;align-items:center;gap:2px;border-bottom:1px solid var(--line)}
+.tab{position:relative;height:32px;padding:0 10px;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;background:transparent;font-size:13px;color:var(--ink-2);display:inline-flex;align-items:center;gap:6px}
+.tab:hover{color:var(--ink)}
+.tab.active{color:var(--ink);font-weight:600;border-bottom-color:var(--ink)}
+.tab .cnt{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:var(--control);border:1px solid var(--line);font-size:11px;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.tab .lock{font-size:10px;color:var(--ink-3)}
+.tab .dot-flag{width:6px;height:6px;border-radius:999px;background:var(--warn);margin-left:-2px}
+
+/* ---------- 两列主体 ---------- */
+.cols{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 350px;gap:14px;padding-bottom:12px}
+.panel{min-width:0;display:flex;flex-direction:column;gap:12px;overflow:hidden}
+.rail{display:flex;flex-direction:column;gap:12px;min-width:0;overflow:hidden}
+
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow-card);min-width:0}
+.card-h{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--line);font-size:12px;font-weight:600;color:var(--ink)}
+.card-h .sub{font-size:11.5px;font-weight:400;color:var(--ink-3)}
+.card-h .more{margin-left:auto;font-size:11.5px;font-weight:400;color:var(--accent-ink)}
+.card-h .count{margin-left:auto;font-size:11.5px;font-weight:400;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.card-b{padding:10px 12px}
+.card-b.tight{padding:8px 12px}
+
+/* 关键事实 */
+.kv{display:grid;grid-template-columns:74px minmax(0,1fr);gap:7px 10px;padding:10px 12px;margin:0;font-size:12px}
+.kv dt{color:var(--ink-3);white-space:nowrap}
+.kv dd{margin:0;color:var(--ink);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kv dd small{font-size:11.5px;color:var(--ink-3);margin-left:4px}
+.na{display:inline-flex;align-items:center;height:18px;padding:0 7px;border:1px dashed var(--line-strong);border-radius:999px;font-size:11.5px;color:var(--ink-3);background:transparent}
+.na.solid{border-style:solid;background:var(--control);border-color:var(--line)}
+
+/* 中标同行 */
+.ptable{width:100%;border-collapse:collapse;font-size:11.5px}
+.ptable th{padding:6px 10px;border-bottom:1px solid var(--line);text-align:left;font-weight:550;color:var(--ink-3);background:var(--surface)}
+.ptable td{padding:7px 10px;border-bottom:1px solid var(--line);color:var(--ink-2);vertical-align:middle}
+.ptable td.num{text-align:right;font-variant-numeric:tabular-nums;color:var(--ink);white-space:nowrap}
+.ptable{table-layout:fixed}
+.ptable th+th{width:78px}
+.ptable th+th+th{width:86px}
+.ptable.wide th:nth-child(2){width:118px}
+.ptable.wide th:nth-child(3){width:76px}
+.ptable.wide th:nth-child(4){width:92px}
+.ptable td.name{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ptable tr:last-child td{border-bottom:0}
+.ptable tr.self td{background:var(--ok-soft)}
+.ptable tr.self td.name{color:var(--ok-ink);font-weight:600}
+.ptable .med{font-size:11px;color:var(--ink-3)}
+.pfoot{display:block;line-height:1.55;padding:7px 12px;border-top:1px solid var(--line);font-size:11.5px;color:var(--ink-3)}
+.pfoot b{color:var(--ink-2);font-weight:600;font-variant-numeric:tabular-nums}
+
+/* 材料（原文 / 附件 / 批注）三态 */
+.matrow{display:flex;gap:9px;padding:9px 12px;border-top:1px solid var(--line);font-size:12px;min-width:0}
+.matrow:first-child{border-top:0}
+.mdot{flex:0 0 auto;width:6px;height:6px;margin-top:6px;border-radius:999px;background:var(--ink-3)}
+.mdot.ok{background:var(--ok)}
+.mdot.wait{background:var(--warn)}
+.mdot.admin{background:var(--ink-3)}
+.mmat{min-width:0;flex:1}
+.mmat .mt{display:flex;align-items:center;gap:6px;color:var(--ink);font-weight:550}
+.mmat .md{margin-top:2px;font-size:11.5px;line-height:1.55;color:var(--ink-3)}
+.mmat .md b{color:var(--ink-2);font-weight:600}
+.mact{flex:0 0 auto;align-self:flex-start}
+
+/* 团队详评 */
+.rep-h{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--line)}
+.rep-h b{font-size:12.5px}
+.rep-h .meta{font-size:11.5px;color:var(--ink-3)}
+.rep-h .spacer{margin-left:auto;display:flex;gap:8px;align-items:center}
+.rep-body{padding:12px 14px;display:flex;flex-direction:column;gap:12px;font-size:13px;line-height:1.6;color:var(--ink-2)}
+.rep-sec{display:flex;flex-direction:column;gap:5px}
+.rep-sec h3{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:650;color:var(--ink)}
+.rep-sec h3 .n{display:grid;place-items:center;width:17px;height:17px;border-radius:6px;background:var(--control);border:1px solid var(--line);font-size:11px;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.rep-sec p{margin:0}
+.rep-sec ul{margin:0;padding-left:16px;display:flex;flex-direction:column;gap:3px}
+.rep-sec li::marker{color:var(--ink-3)}
+.rep-sec li b{color:var(--ink);font-weight:600}
+.cite{display:inline-flex;align-items:center;gap:3px;height:17px;padding:0 5px;border-radius:5px;background:var(--accent-soft);color:var(--accent-ink);font-size:10.5px;font-weight:600;vertical-align:1px}
+.basis{display:flex;align-items:center;gap:6px;padding:7px 12px;border-top:1px solid var(--line);font-size:11.5px;color:var(--ink-3);background:var(--control)}
+.basis .pill{height:18px;font-size:11px}
+
+/* 折叠的时间线 */
+.disclosure{border-top:1px solid var(--line);display:flex;align-items:center;gap:8px;width:100%;padding:9px 12px;border-radius:0 0 12px 12px;background:transparent;border-left:0;border-right:0;border-bottom:0;font-size:12px;color:var(--ink-2);text-align:left}
+.disclosure:hover{background:var(--hover)}
+.disclosure .chev{font-size:10px;color:var(--ink-3);width:10px}
+.disclosure b{color:var(--ink);font-weight:600}
+.disclosure .sum{margin-left:auto;display:flex;gap:10px;font-size:11.5px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.tl{display:flex;flex-direction:column;padding:2px 12px 12px;gap:0}
+.tl-item{display:grid;grid-template-columns:56px 8px minmax(0,1fr);gap:9px;padding:7px 0;min-width:0}
+.tl-date{font-size:11.5px;color:var(--ink-3);font-variant-numeric:tabular-nums;padding-top:1px;white-space:nowrap}
+.tl-line{position:relative;display:flex;justify-content:center}
+.tl-line::before{content:"";position:absolute;top:2px;bottom:-9px;width:1px;background:var(--line-strong);opacity:.85}
+.tl-item:last-child .tl-line::before{display:none}
+.tl-pt{position:relative;width:7px;height:7px;margin-top:4px;border-radius:999px;background:var(--surface);border:1.5px solid var(--ink-3)}
+.tl-pt.ok{border-color:var(--ok);background:var(--ok)}
+.tl-pt.warn{border-color:var(--warn);background:var(--warn)}
+.tl-main{min-width:0;display:flex;flex-direction:column;gap:1px;padding-bottom:2px}
+.tl-main .tt{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink);font-weight:550}
+.tl-main .tt .pill{height:17px;font-size:10.5px}
+.tl-main .tx{font-size:11.5px;line-height:1.55;color:var(--ink-3)}
+
+/* 空态 / 状态块 */
+.state{padding:22px 18px;display:flex;flex-direction:column;align-items:flex-start;gap:8px;font-size:12.5px;color:var(--ink-2);line-height:1.6}
+.state .ico{display:grid;place-items:center;width:30px;height:30px;border-radius:9px;background:var(--control);border:1px solid var(--line);font-size:14px;color:var(--ink-2)}
+.state h3{font-size:14px;font-weight:650;color:var(--ink)}
+.state p{max-width:520px}
+.state .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:2px}
+.q{display:grid;grid-template-columns:74px minmax(0,1fr);gap:6px 10px;margin-top:4px;font-size:12px}
+.q dt{color:var(--ink-3)}
+.q dd{margin:0;color:var(--ink-2)}
+.q dd b{color:var(--ink);font-weight:600}
+
+/* 原文 */
+.doc{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow-card);overflow:hidden}
+.doc-h{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--line);font-size:12px;color:var(--ink-2)}
+.doc-h b{color:var(--ink);font-weight:600;font-size:12.5px}
+.doc-h .spacer{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--ink-3)}
+.doc-body{flex:1;min-height:0;overflow:hidden;padding:14px 18px;background:var(--surface);display:flex;flex-direction:column;gap:10px}
+.doc-page{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.doc-page .pg{padding:3px 2px;border-bottom:2px solid transparent;color:var(--ink-3)}
+.doc-page .pg.on{border-bottom-color:var(--ink);color:var(--ink);font-weight:600}
+.doc-text{font-size:13px;line-height:1.85;color:var(--ink-2);max-width:660px}
+.doc-text h2{font-size:15px;font-weight:650;color:var(--ink);text-align:center;margin-bottom:4px}
+.doc-text .center{text-align:center;font-size:12px;color:var(--ink-3);margin-bottom:8px}
+.doc-text p{margin:0 0 8px}
+.doc-text .hl{background:var(--warn-soft);border-bottom:1px solid var(--warn-line);padding:0 1px}
+.doc-text .anchor{display:inline-flex;align-items:center;gap:3px;margin-left:4px;font-size:10.5px;color:var(--accent-ink);border-bottom:0;vertical-align:2px}
+.doc-src{display:flex;align-items:center;gap:8px;padding:7px 12px;border-top:1px solid var(--line);background:var(--control);font-size:11.5px;color:var(--ink-3)}
+.doc-src b{color:var(--ink-2);font-weight:600}
+
+/* 案例卡 */
+.case-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:10px 12px}
+.case{border:1px solid var(--line);border-radius:10px;padding:9px 10px;display:flex;flex-direction:column;gap:4px;background:var(--surface);min-width:0}
+.case .ct{display:flex;align-items:baseline;justify-content:space-between;gap:6px;font-size:12px;font-weight:600;color:var(--ink);line-height:1.4}
+.case .ct b{font-size:13px;color:var(--accent-ink);font-variant-numeric:tabular-nums;font-weight:650}
+.case .cm{font-size:11.5px;line-height:1.55;color:var(--ink-3)}
+.case .cm b{color:var(--ink-2);font-weight:600}
+.case .cf{font-size:11px;color:var(--ink-3)}
+.kbd{display:inline-flex;align-items:center;height:17px;padding:0 5px;border:1px solid var(--line-strong);border-radius:4px;background:var(--control);font-size:11px;color:var(--ink-3)}
+
+/* 状态栏 / 悬浮聊天 */
+.statusbar{height:28px;display:flex;align-items:center;justify-content:space-between;padding:0 14px;border-top:1px solid var(--line);background:var(--surface);color:var(--ink-3);font-size:11.5px;font-variant-numeric:tabular-nums}
+.statusbar strong{color:var(--ink-2);font-weight:550}
+.fab{position:absolute;right:16px;bottom:44px;display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:999px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);font-size:12px;box-shadow:var(--shadow-overlay)}
+
+@media (max-width:1180px){
+  .grid{grid-template-columns:minmax(0,1fr)}
+  .doc-head .doc-open{grid-template-columns:minmax(0,1fr)}
+}
+</style>
+</head>
+<body>
+
+<div class="doc-head">
+  <h1>商机详情 = 决策页 · 形态稿</h1>
+  <div class="doc-sub">
+    item 193。把招标雷达的商机详情从「一串字段 + 一个空空的团队详评 tab」改成一条商机的<b>决策页</b>：
+    首屏依次回答<b>这是什么 / 我们能不能投 / 下一步做什么</b>，其余内容（团队详评、原文、附件、相似案例、变更与行动）留在同一页的两个 tab 与右侧栏里。
+    <b>不新增页面、不改左侧导航</b>；时间线折叠进「团队详评」，原文与附件不占首屏。
+  </div>
+  <div class="doc-legend">
+    <span>字号 <code>11.5 / 12 / 13 / 14 / 15 / 18 / 22</code></span>
+    <span>圆角 <code>卡片 12 · 按钮 10 · 小控件 8 · pill 999</code></span>
+    <span>画布 <code>#F2F3F5</code> / 深色 <code>#09090A</code></span>
+    <span>缺字段一律 <code>未提供 / 未公布</code>，不显示 0 分</span>
+    <span>示例数据：我方用「深圳宇岳向上科技有限公司 / yuyuexs.com」，采购人与中标记录为演示数据</span>
+    <span>稿面 1440 × 900 · 两列排布 · 点任意画面放大</span>
+    <span>字段、缺失画法、复用关系与争议点见 <a href="NOTES.md">NOTES.md</a></span>
+  </div>
+  <div class="doc-open">
+    <div><b>三个问题，三段结构</b>一句话事实句（采购人 + 预算 + 标的 + 地区 + 截止 + 剩余天数）→ 判断行（投标 / 观望 / 放弃 + 一句理由）→ 7 维分项（品类 25 / 技术 20 / 规模 15 / 地域 10 / 资质 15 / 客户 10 / 时间 5）+ 一条可执行的下一步。</div>
+    <div><b>数据现状决定画法</b>事实填充率：采购方式 95/95、品类 94/95、采购人 / 地区 93/95、项目编号 66/95、截止 53/95、报名截止 46/95、预算 45/95、代理机构 34/95、品牌 5/95、标书文件 0/95、原文 2/95、附件 0 条。缺就是缺，界面照实说。</div>
+    <div><b>三态写进每个内容区</b>原文 / 附件 / 相似案例都区分「有内容」「暂时没有（为什么 + 什么时候会有）」「需要管理员开启」，空态不是一句「暂无数据」。</div>
+  </div>
+</div>
+
+<div class="toolbar">
+  <span class="tb-label">外观</span>
+  <div class="seg" role="group" aria-label="形态稿外观">
+    <button type="button" data-theme-btn="light" aria-pressed="true">浅色</button>
+    <button type="button" data-theme-btn="dark" aria-pressed="false">深色</button>
+  </div>
+  <span class="tb-label">缩放</span>
+  <div class="seg" role="group" aria-label="缩放">
+    <button type="button" data-zoom-btn="fit" aria-pressed="true">整屏</button>
+    <button type="button" data-zoom-btn="75" aria-pressed="false">75%</button>
+  </div>
+  <span class="tb-note">深色不是浅色的反相：边框白色 alpha 更透明、卡片阴影换成内描边。所有画面点一下即 1:1 放大，Esc 关闭。</span>
+</div>
+
+<div class="grid" id="grid"></div>
+
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="放大的画面">
+  <div class="lb-inner" id="lbInner"><button class="lb-close" id="lbClose" aria-label="关闭">✕</button><div id="lbHost"></div><div class="lb-cap" id="lbCap"></div></div>
+</div>
+
+<!-- ============================================================
+     画面内容：每个 .frame 只写「详情页」本身，
+     壳层（顶栏 / 左栏 / ticker / 当前列表 / 状态栏 / 聊天按钮）由脚本注入
+     ============================================================ -->
+
+<!-- ① 首屏 · 数据较全 + 已评分 + 团队详评 v3 已有 -->
+<div class="frame" id="s-full" data-screen="detail-full" data-list="shenzhen">
+  <div class="pane">
+    <header class="dh">
+      <div class="dh-top"><button class="back">◀ 返回列表</button></div>
+      <div class="dh-title-row">
+        <h1>深圳市南山区人民医院 商用直饮水机采购及三年维保服务</h1>
+        <div class="badges"><span class="pill blue">采购意向</span><span class="pill gray">团队可见</span></div>
+      </div>
+      <div class="dh-meta">
+        <span>采购人 <b>深圳市南山区人民医院</b></span><span class="sep">·</span>
+        <span><b>广东 · 深圳</b></span><span class="sep">·</span>
+        <span>品类 <b>商用净水</b></span><span class="sep">·</span>
+        <span>预算 <b>86.00 万元</b></span><span class="sep">·</span>
+        <span>更新 12-06（v3）</span><span class="sep">·</span>
+        <span>已认领 <b>周敏</b></span>
+      </div>
+      <div class="dh-actions">
+        <button class="btn">取消认领</button>
+        <button class="btn primary">重新生成详评</button>
+        <button class="btn">导出简报</button>
+        <button class="btn">导入到标书写作</button>
+        <span class="grow">
+          <span class="sel">跟进中</span>
+          <button class="btn ghost">我的批注 2</button>
+        </span>
+      </div>
+    </header>
+
+    <section class="decision">
+      <div class="d-row">
+        <span class="verdict go">建议投标</span>
+        <span class="score-inline"><b>82</b><span>/ 100 · 较强</span></span>
+        <span class="tag">置信 高</span>
+        <span class="tag">v3 快评 · rubric 2026-11</span>
+        <span class="d-right">剩 <b>7</b> 天 · 报名剩 <b class="risk">3</b> 天</span>
+      </div>
+      <p class="factline">深圳市南山区人民医院拟采购商用直饮水机 <b>48</b> 台及三年维保，预算 <b>86.00 万元</b>，广东深圳；<b>12 月 11 日 17:00</b> 报名截止，<b>12 月 15 日 17:00</b> 投标截止。</p>
+      <div class="dims">
+        <div class="dim"><div class="dim-top"><span>品类匹配</span><b>25/25</b></div><div class="track"><div class="fill ok" style="width:100%"></div></div></div>
+        <div class="dim"><div class="dim-top"><span>技术匹配</span><b>17/20</b></div><div class="track"><div class="fill ok" style="width:85%"></div></div></div>
+        <div class="dim"><div class="dim-top"><span>规模匹配</span><b>12/15</b></div><div class="track"><div class="fill ok" style="width:80%"></div></div></div>
+        <div class="dim"><div class="dim-top"><span>地域匹配</span><b>10/10</b></div><div class="track"><div class="fill ok" style="width:100%"></div></div></div>
+        <div class="dim weak"><div class="dim-top"><span>资质门槛</span><b>9/15</b></div><div class="track"><div class="fill low" style="width:60%"></div></div></div>
+        <div class="dim weak"><div class="dim-top"><span>客户匹配</span><b>7/10</b></div><div class="track"><div class="fill mid" style="width:70%"></div></div></div>
+        <div class="dim weak"><div class="dim-top"><span>时间可投</span><b>2/5</b></div><div class="track"><div class="fill low" style="width:40%"></div></div></div>
+      </div>
+      <div class="nextstep">
+        <span class="lbl">下一步</span>
+        <span class="txt">3 天内报名（12-11 17:00 截止）；缺《建筑机电安装三级》→ 走<b>联合体或分包</b>，先确认允许分包。</span>
+        <span class="acts"><button class="btn small">去原文确认</button><button class="btn small">加入跟进</button><button class="btn small ghost">复制要点</button></span>
+      </div>
+    </section>
+
+    <nav class="tabsbar">
+      <button class="tab active">团队详评 <span class="cnt">v3</span></button>
+      <button class="tab"><span class="lock">🔒</span>我的补充 <span class="cnt">2</span></button>
+      <button class="tab">招标原文 <span class="dot-flag"></span></button>
+      <button class="tab">附件 <span class="cnt">0</span></button>
+      <button class="tab">相似案例 <span class="cnt">3</span></button>
+    </nav>
+
+    <div class="cols">
+      <div class="panel">
+        <div class="card">
+          <div class="rep-h">
+            <b>团队详评</b>
+            <span class="meta">v3 · 基于 12-06 公告 · 12-07 09:12 生成 · 置信 中</span>
+            <span class="spacer"><button class="btn small ghost">导出</button></span>
+          </div>
+          <div class="rep-body">
+            <div class="rep-sec">
+              <h3><span class="n">1</span>判断</h3>
+              <p>值得投，但资质是硬门槛：品类与地域双满配，报价有 12–18% 空间；真正卡人的是《建筑机电安装三级》。</p>
+            </div>
+            <div class="rep-sec">
+              <h3><span class="n">2</span>我们的优势与差距</h3>
+              <ul>
+                <li><b>品类</b>：近 24 个月 6 个商用直饮水项目，其中 2 个医院场景可直接引案例<span class="cite">摘要</span></li>
+                <li><b>地域</b>：深圳本地，服务半径 18 km，维保响应承诺可压到 4 小时</li>
+                <li><b>差距</b>：48 台规模超出我们单次最大 32 台；无菌储水与分质供水参数未确认是否强制</li>
+              </ul>
+            </div>
+            <div class="rep-sec">
+              <h3><span class="n">3</span>报价与竞争</h3>
+              <p>同区域同品类近 12 个月 4 条中标价落在 <b>61.20–92.40 万</b>，中位 <b>83.30 万</b>；本条预算 86 万在区间上沿，含三年维保后毛利约 21%。</p>
+            </div>
+          </div>
+          <div class="basis"><span class="pill amber">依据</span>来源摘要字段 + 2 份团队批注 · <b>未使用原文</b>（正文抓取试点中）</div>
+          <button class="disclosure"><span class="chev">▸</span><b>变更与行动</b>（时间线）<span class="sum"><span>公告更正 1</span><span>团队动作 4</span><span>12-04 → 12-07</span></span></button>
+        </div>
+        <div class="card" style="opacity:.92">
+          <div class="card-h">我的批注 <span class="sub">本机保存，不随团队共享</span><span class="more">2 条 →</span></div>
+          <div class="card-b" style="font-size:12px;color:var(--ink-3)">「南山区属医院 2024 年维保做过，联系人还在，可以问分包资质」 · 周敏 · 12-06</div>
+        </div>
+      </div>
+
+      <aside class="rail">
+        <div class="card">
+          <div class="card-h">同地域 · 同品类 · 同金额档 <span class="count">近 12 个月</span><span class="more">全部 12 条 →</span></div>
+          <table class="ptable">
+            <thead><tr><th>中标人</th><th style="text-align:right">中标价</th><th style="text-align:right">时间</th></tr></thead>
+            <tbody>
+              <tr><td class="name">深***水设备有限公司</td><td class="num">92.40 万</td><td class="num">2026-03</td></tr>
+              <tr><td class="name">深***技股份有限公司</td><td class="num">78.60 万</td><td class="num">2026-06</td></tr>
+              <tr><td class="name">广***净水科技有限公司</td><td class="num">61.20 万</td><td class="num">2025-11</td></tr>
+              <tr class="self"><td class="name">深圳宇岳向上科技有限公司</td><td class="num">42.60 万</td><td class="num">2025-09</td></tr>
+            </tbody>
+          </table>
+          <div class="pfoot">区间 <b>42.60–92.40 万</b> · 中位 <b>78.60 万</b> · 本条档位 <b>50–150 万</b></div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">关键事实 <span class="count">8 项</span></div>
+          <dl class="kv">
+            <dt>采购方式</dt><dd>公开招标</dd>
+            <dt>项目编号</dt><dd>NSYY-2026-ZC-0417</dd>
+            <dt>预算金额</dt><dd>86.00 万元<small>含三年维保</small></dd>
+            <dt>报名截止</dt><dd>2026-12-11 17:00<small>剩 3 天</small></dd>
+            <dt>投标截止</dt><dd>2026-12-15 17:00<small>剩 7 天</small></dd>
+            <dt>代理机构</dt><dd>深圳市国际招标有限公司</dd>
+            <dt>品牌要求</dt><dd><span class="na">未提供</span></dd>
+            <dt>标书文件</dt><dd><span class="na">未发布</span><small>意向阶段常见</small></dd>
+          </dl>
+        </div>
+
+        <div class="card">
+          <div class="card-h">原文与附件 <span class="count">原文排队 3 · 附件 0</span></div>
+          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">招标原文 <span class="na">未抓取</span></div><div class="md">试点批次排队第 3，<b>预计 12-09 前</b></div></div><button class="btn small ghost mact">去原文</button></div>
+          <div class="matrow"><span class="mdot admin"></span><div class="mmat"><div class="mt">附件 <span class="na">0 个</span></div><div class="md">来源未发布；入库需管理员在<b>设置 → 招标雷达 → 附件</b>打开</div></div></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+</div>
+
+<!-- ② 首屏 · 未评分 + 多项缺失 -->
+<div class="frame" id="s-thin" data-screen="detail-thin" data-list="huizhou">
+  <div class="pane">
+    <header class="dh">
+      <div class="dh-top"><button class="back">◀ 返回列表</button></div>
+      <div class="dh-title-row">
+        <h1>惠州市第三人民医院 直饮水设备维保服务</h1>
+        <div class="badges"><span class="pill blue">采购意向</span><span class="pill gray">团队可见</span></div>
+      </div>
+      <div class="dh-meta">
+        <span>采购人 <b>惠州市第三人民医院</b></span><span class="sep">·</span>
+        <span><b>广东 · 惠州</b></span><span class="sep">·</span>
+        <span>品类 <b>维保服务</b></span><span class="sep">·</span>
+        <span>预算 <span class="na" style="vertical-align:1px">未公布</span></span><span class="sep">·</span>
+        <span>更新 12-03（v1）</span><span class="sep">·</span>
+        <span>未认领</span>
+      </div>
+      <div class="dh-actions">
+        <button class="btn">认领商机</button>
+        <button class="btn primary" disabled>生成团队详评</button>
+        <button class="btn" disabled>导出简报</button>
+        <button class="btn">导入到标书写作</button>
+        <span class="grow"><span class="sel">新商机</span><button class="btn ghost">我的批注 0</button></span>
+      </div>
+    </header>
+
+    <section class="decision">
+      <div class="d-row">
+        <span class="verdict none">暂不定级</span>
+        <span class="score-inline"><b>—</b><span>未评分</span></span>
+        <span class="tag">上次评分失败 · 12-03 14:20</span>
+        <span class="d-right">截止时间 <b>未知</b></span>
+      </div>
+      <p class="factline">惠州市第三人民医院拟采购直饮水设备维保服务，广东惠州；采购方式为<span class="na-inline">单一来源（意向）</span>，<span class="na-inline">预算与时间未公布</span>。</p>
+      <div class="score-state">
+        <div class="ss-row"><span class="pill amber">评分失败</span><span>模型超时（<b style="font-weight:600">analysis quick · 12-03 14:20</b>），没有返回任何分项。</span><button class="btn small">重试评分</button></div>
+        <p class="ss-note">没有分项数据时不显示 0 分，也不给出「建议投标 / 放弃」——「未评分」不是「0 分」。补齐预算、截止与文件获取方式后，快评通常 20 秒内返回。</p>
+      </div>
+      <div class="dims">
+        <div class="dim blank"><div class="dim-top"><span>品类匹配</span><b>—</b></div><div class="track"></div></div>
+        <div class="dim blank"><div class="dim-top"><span>技术匹配</span><b>—</b></div><div class="track"></div></div>
+        <div class="dim blank"><div class="dim-top"><span>规模匹配</span><b>—</b></div><div class="track"></div></div>
+        <div class="dim blank"><div class="dim-top"><span>地域匹配</span><b>—</b></div><div class="track"></div></div>
+        <div class="dim blank"><div class="dim-top"><span>资质门槛</span><b>—</b></div><div class="track"></div></div>
+        <div class="dim blank"><div class="dim-top"><span>客户匹配</span><b>—</b></div><div class="track"></div></div>
+        <div class="dim blank"><div class="dim-top"><span>时间可投</span><b>—</b></div><div class="track"></div></div>
+      </div>
+      <div class="nextstep">
+        <span class="lbl">下一步</span>
+        <span class="txt">先补齐<b>预算、报名截止、文件获取方式</b>三个字段 —— 单一来源公告通常把它们写在正文第 1 页。</span>
+        <span class="acts"><button class="btn small">去原文确认</button><button class="btn small">申请抓取原文</button></span>
+      </div>
+    </section>
+
+    <nav class="tabsbar">
+      <button class="tab active">团队详评</button>
+      <button class="tab"><span class="lock">🔒</span>我的补充</button>
+      <button class="tab">招标原文 <span class="dot-flag"></span></button>
+      <button class="tab">附件 <span class="cnt">0</span></button>
+      <button class="tab">相似案例 <span class="cnt">0</span></button>
+    </nav>
+
+    <div class="cols">
+      <div class="panel">
+        <div class="card flexfill" style="flex:1;min-height:0">
+          <div class="rep-h"><b>团队详评</b><span class="meta">还没有生成</span></div>
+          <div class="state">
+            <span class="ico">✦</span>
+            <h3>现在生成，判断会很薄</h3>
+            <p>这条商机只有采购人与品类：预算、截止、原文都缺。详评只能读到来源摘要（字段拼接，约 50 字），大概率是「信息不足，建议观望」。</p>
+            <div class="q">
+              <dt>会更准的前提</dt><dd>补到预算 / 截止 / 原文任意两项</dd>
+              <dt>成本</dt><dd>预计 ¥2 · 1–3 分钟 · 额度 12/50</dd>
+            </div>
+            <div class="acts"><button class="btn primary" disabled>生成团队详评</button><button class="btn">先补字段</button></div>
+          </div>
+          <div class="basis"><span class="pill gray">依据</span>来源摘要 1 段 · 无原文 · 无附件 · 无批注</div>
+        </div>
+      </div>
+
+      <aside class="rail">
+        <div class="card">
+          <div class="card-h">关键事实 <span class="count">8 项 · 5 项缺失</span></div>
+          <dl class="kv">
+            <dt>采购方式</dt><dd>单一来源<small>意向</small></dd>
+            <dt>项目编号</dt><dd><span class="na">未提供</span></dd>
+            <dt>预算金额</dt><dd><span class="na">未公布</span></dd>
+            <dt>报名截止</dt><dd><span class="na">未提供</span></dd>
+            <dt>投标截止</dt><dd><span class="na">未提供</span></dd>
+            <dt>代理机构</dt><dd><span class="na">未提供</span></dd>
+            <dt>品牌要求</dt><dd><span class="na">未提供</span></dd>
+            <dt>标书文件</dt><dd><span class="na">未发布</span></dd>
+          </dl>
+          <div class="pfoot" style="border-top:1px solid var(--line)">来源：惠州市公共资源交易中心 · 公告正文 1 段 · 抓取于 12-03 14:11</div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">同地域 · 同品类 <span class="sub">本条无预算，未按金额档过滤</span><span class="more">全部 →</span></div>
+          <table class="ptable">
+            <thead><tr><th>中标人</th><th style="text-align:right">中标价</th><th style="text-align:right">时间</th></tr></thead>
+            <tbody>
+              <tr><td class="name">惠***饮水设备有限公司</td><td class="num">34.80 万</td><td class="num">2026-05</td></tr>
+              <tr><td class="name">深***技股份有限公司</td><td class="num">27.60 万</td><td class="num">2025-12</td></tr>
+            </tbody>
+          </table>
+          <div class="pfoot">惠州近 12 个月维保类中标 <b>2</b> 条 · 均为 30 万以下</div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">原文与附件</div>
+          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">招标原文 <span class="na">未抓取</span></div><div class="md">试点批次每天 20 条，本条未排上；<b>预计 12-10 前后</b>。</div></div><button class="btn small ghost mact">申请</button></div>
+          <div class="matrow"><span class="mdot admin"></span><div class="mmat"><div class="mt">附件 <span class="na">0 个</span></div><div class="md">附件入库需要管理员在 <b>设置 → 招标雷达 → 附件</b> 打开。</div></div></div>
+          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">相似案例 <span class="na">0 条</span></div><div class="md">同品类只入库了 2 条意向，还没有可对齐的案例。</div></div></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+</div>
+
+<style>
+/* ---------- 补充：滚动后的紧凑头部 / 价格区间条 / 反馈条 ---------- */
+.dh.compact{flex-direction:row;align-items:center;gap:10px;padding-bottom:2px}
+.dh.compact h1{font-size:15px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+.dh.compact .badges{padding-top:0}
+.dh.compact .mini-meta{font-size:11.5px;color:var(--ink-3);white-space:nowrap}
+.dh.compact .acts{display:flex;gap:6px;flex:0 0 auto}
+.range{padding:9px 12px;display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line)}
+.range .rlabels{display:flex;justify-content:space-between;font-size:11px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.range .rbar{position:relative;height:20px;border-radius:6px;background:var(--control);box-shadow:inset 0 0 0 1px var(--line)}
+.range .rfill{position:absolute;top:0;bottom:0;border-radius:6px;background:var(--accent-soft);border:1px solid var(--accent-line)}
+.range .rmark{position:absolute;top:-3px;bottom:-3px;width:2px;border-radius:2px;background:var(--btn)}
+.range .rnote{font-size:11.5px;color:var(--ink-3)}
+.range .rnote b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+.fbk{display:flex;align-items:center;gap:8px;padding:8px 12px;border-top:1px solid var(--line);font-size:11.5px;color:var(--ink-3)}
+.fbk .fb-acts{margin-left:auto;display:flex;gap:6px}
+.qlist{display:flex;flex-direction:column;gap:7px;padding:10px 12px}
+.qrow{display:flex;gap:8px;font-size:12px;line-height:1.55;color:var(--ink-2)}
+.qrow .qn{flex:0 0 auto;display:grid;place-items:center;width:17px;height:17px;border-radius:6px;border:1px solid var(--line-strong);background:var(--control);font-size:11px;color:var(--ink-2);margin-top:1px}
+.qrow b{color:var(--ink);font-weight:600}
+.sumline{display:flex;align-items:center;gap:10px;padding:8px 12px;border-top:1px solid var(--line);font-size:11.5px;color:var(--ink-3);flex-wrap:wrap}
+.sumline b{color:var(--ink-2);font-weight:600;font-variant-numeric:tabular-nums}
+.sumline .sep{color:var(--line-strong)}
+</style>
+
+<!-- ③ 团队详评 tab（页面已下滚：判断条折叠成一条，时间线折叠在里面） -->
+<div class="frame" id="s-team" data-screen="team-review" data-list="shenzhen">
+  <div class="pane">
+    <header class="dh compact">
+      <button class="back">◀</button>
+      <h1>深圳市南山区人民医院 商用直饮水机采购及三年维保服务</h1>
+      <span class="mini-meta">广东深圳 · 86.00 万</span>
+      <span class="acts"><button class="btn small">取消认领</button><button class="btn small primary">重新生成</button><button class="btn small ghost">导出</button></span>
+    </header>
+
+    <section class="decision mini">
+      <span class="m-verdict">建议投标</span>
+      <span class="m-sep"></span>
+      <span class="m-txt"><b style="font-weight:650;font-variant-numeric:tabular-nums">82</b>/100 较强 · 报名剩 3 天 · 下一步：3 天内报名，缺资质要走联合体或分包</span>
+      <span class="m-right"><span class="tag">判断依据 ▾</span><button class="btn small">去原文确认</button></span>
+    </section>
+
+    <nav class="tabsbar">
+      <button class="tab active">团队详评 <span class="cnt">v3</span></button>
+      <button class="tab"><span class="lock">🔒</span>我的补充 <span class="cnt">2</span></button>
+      <button class="tab">招标原文 <span class="dot-flag"></span></button>
+      <button class="tab">附件 <span class="cnt">0</span></button>
+      <button class="tab">相似案例 <span class="cnt">3</span></button>
+    </nav>
+
+    <div class="cols">
+      <div class="panel">
+        <div class="card" style="flex:1;min-height:0;display:flex;flex-direction:column">
+          <div class="rep-h">
+            <b>团队详评</b>
+            <span class="meta">v3 · 基于 12-06 公告 · 12-07 09:12 生成 · 置信 中</span>
+            <span class="spacer"><button class="btn small ghost">引用</button><button class="btn small">重新生成</button></span>
+          </div>
+          <div class="rep-body" style="flex:1;min-height:0;overflow:hidden">
+            <div class="rep-sec">
+              <h3><span class="n">1</span>判断</h3>
+              <p>值得投，但资质是硬门槛。品类与地域双满配，价格有 12–18% 空间；真正卡人的是《建筑机电安装三级》，需要在报名前解决联合体或分包。</p>
+            </div>
+            <div class="rep-sec">
+              <h3><span class="n">2</span>我们的优势与差距</h3>
+              <ul>
+                <li><b>品类</b>：近 24 个月 6 个商用直饮水项目，2 个医院场景可直接引案例</li>
+                <li><b>地域</b>：深圳本地，服务半径 18 km；维保响应可承诺 4 小时</li>
+                <li><b>差距</b>：48 台超出我们单次最大 32 台；无菌储水与分质供水是否强制未确认</li>
+              </ul>
+            </div>
+            <div class="rep-sec">
+              <h3><span class="n">3</span>报价与竞争</h3>
+              <p>同区域同品类近 12 个月 4 条中标价落在 <b>61.20–92.40 万</b>，中位 <b>83.30 万</b>。本条预算 86 万位于区间上沿，含三年维保后毛利约 21%。</p>
+            </div>
+            <div class="rep-sec">
+              <h3><span class="n">4</span>需要确认的问题</h3>
+              <div class="qlist" style="padding:0">
+                <div class="qrow"><span class="qn">1</span><span>是否接受<b>联合体投标</b>？联合体成员数量上限？</span></div>
+                <div class="qrow"><span class="qn">2</span><span><b>无菌储水与分质供水</b>是强制参数还是加分项？</span></div>
+                <div class="qrow"><span class="qn">3</span><span>48 台是否允许<b>分批交付</b>？维保起算日是验收日还是交付日？</span></div>
+              </div>
+            </div>
+            <div class="rep-sec">
+              <h3><span class="n">5</span>行动建议</h3>
+              <ul>
+                <li><b>12-09 前</b>：周敏找 2 家有《机电安装三级》的本地服务商谈联合体</li>
+                <li><b>12-10 前</b>：按 82–88 万报，维保单列 18–22 万，留 3% 让利空间</li>
+                <li><b>12-11 17:00 前</b>：完成报名，缺资质就不投标，避免无效标</li>
+              </ul>
+            </div>
+          </div>
+          <div class="basis"><span class="pill amber">依据</span>来源摘要字段 + 2 份团队批注 · <b>未使用原文</b>（正文抓取试点中） · 置信中是因为缺原文</div>
+          <button class="disclosure"><span class="chev">▸</span><b>变更与行动</b>（时间线）<span class="sum"><span>公告更正 1</span><span>团队动作 4</span><span>12-04 → 12-07</span></span></button>
+          <div class="fbk">这条详评对你有用吗<span class="fb-acts"><button class="btn small">值得</button><button class="btn small ghost">不值得</button></span></div>
+        </div>
+      </div>
+
+      <aside class="rail">
+        <div class="card">
+          <div class="card-h">同地域 · 同品类 · 同金额档 <span class="more">全部 12 条 →</span></div>
+          <table class="ptable">
+            <thead><tr><th>中标人</th><th style="text-align:right">中标价</th><th style="text-align:right">时间</th></tr></thead>
+            <tbody>
+              <tr><td class="name">深***水设备有限公司</td><td class="num">92.40 万</td><td class="num">2026-03</td></tr>
+              <tr><td class="name">深***技股份有限公司</td><td class="num">78.60 万</td><td class="num">2026-06</td></tr>
+              <tr><td class="name">广***净水科技有限公司</td><td class="num">61.20 万</td><td class="num">2025-11</td></tr>
+              <tr class="self"><td class="name">深圳宇岳向上科技有限公司</td><td class="num">42.60 万</td><td class="num">2025-09</td></tr>
+            </tbody>
+          </table>
+          <div class="pfoot">区间 <b>42.60–92.40 万</b> · 中位 <b>78.60 万</b></div>
+        </div>
+        <div class="card">
+          <div class="card-h">关键事实 <span class="more">展开</span></div>
+          <dl class="kv">
+            <dt>采购方式</dt><dd>公开招标</dd>
+            <dt>项目编号</dt><dd>NSYY-2026-ZC-0417</dd>
+            <dt>预算金额</dt><dd>86.00 万元</dd>
+            <dt>报名截止</dt><dd>2026-12-11 17:00<small>剩 3 天</small></dd>
+            <dt>投标截止</dt><dd>2026-12-15 17:00<small>剩 7 天</small></dd>
+            <dt>代理机构</dt><dd>深圳市国际招标有限公司</dd>
+          </dl>
+        </div>
+        <div class="card">
+          <div class="card-h">原文与附件</div>
+          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">招标原文 <span class="na">未抓取</span></div><div class="md">排队第 3 · 预计 <b>12-09 前</b></div></div><button class="btn small ghost mact">来源</button></div>
+          <div class="matrow"><span class="mdot admin"></span><div class="mmat"><div class="mt">附件 <span class="na">0 个</span></div><div class="md">需管理员开启附件入库</div></div></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+</div>
+
+<!-- ④ 团队详评 · 「变更与行动」展开 -->
+<div class="frame" id="s-timeline" data-screen="timeline-open" data-list="shenzhen">
+  <div class="pane">
+    <header class="dh compact">
+      <button class="back">◀</button>
+      <h1>深圳市南山区人民医院 商用直饮水机采购及三年维保服务</h1>
+      <span class="mini-meta">广东深圳 · 86.00 万</span>
+      <span class="acts"><button class="btn small">取消认领</button><button class="btn small primary">重新生成</button><button class="btn small ghost">导出</button></span>
+    </header>
+    <section class="decision mini">
+      <span class="m-verdict">建议投标</span>
+      <span class="m-sep"></span>
+      <span class="m-txt"><b style="font-weight:650;font-variant-numeric:tabular-nums">82</b>/100 较强 · 报名剩 3 天 · 下一步：3 天内报名，缺资质要走联合体或分包</span>
+      <span class="m-right"><span class="tag">判断依据 ▾</span><button class="btn small">去原文确认</button></span>
+    </section>
+    <nav class="tabsbar">
+      <button class="tab active">团队详评 <span class="cnt">v3</span></button>
+      <button class="tab"><span class="lock">🔒</span>我的补充 <span class="cnt">2</span></button>
+      <button class="tab">招标原文 <span class="dot-flag"></span></button>
+      <button class="tab">附件 <span class="cnt">0</span></button>
+      <button class="tab">相似案例 <span class="cnt">3</span></button>
+    </nav>
+    <div class="cols">
+      <div class="panel">
+        <div class="card" style="flex:1;min-height:0;display:flex;flex-direction:column">
+          <div class="rep-h"><b>团队详评</b><span class="meta">v3 · 12-07 09:12 生成</span><span class="spacer"><button class="btn small ghost">重新生成</button></span></div>
+          <div class="rep-body" style="flex:1;min-height:0;overflow:hidden">
+            <div class="rep-sec">
+              <h3><span class="n">5</span>行动建议</h3>
+              <ul>
+                <li><b>12-09 前</b>：周敏找 2 家有《机电安装三级》的本地服务商谈联合体</li>
+                <li><b>12-10 前</b>：按 82–88 万报，维保单列 18–22 万，留 3% 让利空间</li>
+                <li><b>12-11 17:00 前</b>：完成报名；缺资质就不投标，避免无效标</li>
+              </ul>
+            </div>
+          </div>
+          <button class="disclosure" style="background:var(--hover)"><span class="chev">▾</span><b>变更与行动</b>（时间线）<span class="sum"><span>5 条</span><span>收起</span></span></button>
+          <div class="tl">
+            <div class="tl-item">
+              <div class="tl-date">12-07 09:12</div>
+              <div class="tl-line"><span class="tl-pt ok"></span></div>
+              <div class="tl-main"><div class="tt">周敏 认领了这条商机 <span class="pill gray">团队动作</span></div><div class="tx">认领有效期至 12-14；其他人仍可查看但不能改状态。</div></div>
+            </div>
+            <div class="tl-item">
+              <div class="tl-date">12-06 16:40</div>
+              <div class="tl-line"><span class="tl-pt warn"></span></div>
+              <div class="tl-main"><div class="tt">公告更正：预算与报名截止变了 <span class="pill amber">公告更正</span><span class="pill gray">v2 → v3</span></div><div class="tx">预算由 78.00 万改为 <b>86.00 万</b>；报名截止由 12-09 顺延到 <b>12-11 17:00</b>。详评已按 v3 重算，v2 不再展示。</div></div>
+            </div>
+            <div class="tl-item">
+              <div class="tl-date">12-06 15:02</div>
+              <div class="tl-line"><span class="tl-pt"></span></div>
+              <div class="tl-main"><div class="tt">周敏 的批注 · 仅本机 <span class="pill gray">我的补充</span></div><div class="tx">南山区属医院 2024 年维保做过，联系人还在，可以问分包资质。</div></div>
+            </div>
+            <div class="tl-item">
+              <div class="tl-date">12-05 21:18</div>
+              <div class="tl-line"><span class="tl-pt ok"></span></div>
+              <div class="tl-main"><div class="tt">团队详评 v2 生成完成 <span class="pill gray">团队动作</span></div><div class="tx">依据：摘要字段；置信 中；成本 ¥2。</div></div>
+            </div>
+            <div class="tl-item">
+              <div class="tl-date">12-04 10:05</div>
+              <div class="tl-line"><span class="tl-pt"></span></div>
+              <div class="tl-main"><div class="tt">来源首次收录 <span class="pill gray">公告发布</span></div><div class="tx">深圳政府采购网 · 采购意向公开 · 来源 ID SZGP-2026-12041。</div></div>
+            </div>
+          </div>
+          <div class="fbk">变更与行动不占首屏，进来才看<span class="fb-acts"><button class="btn small ghost">只看团队动作</button></span></div>
+        </div>
+      </div>
+      <aside class="rail">
+        <div class="card">
+          <div class="card-h">这条商机的时间线说明了什么 <span class="sub">推断，不是公告原文</span></div>
+          <div class="card-b" style="font-size:12px;line-height:1.6;color:var(--ink-2)">
+            预算在 12-06 上调 8 万、报名顺延 2 天，通常意味着第一次挂网响应不足（有效投标人 &lt; 3）。对我们有利：竞争者少于一贯水平。
+          </div>
+          <div class="sumline"><span>公告更正 <b>1</b></span><span class="sep">·</span><span>团队动作 <b>3</b></span><span class="sep">·</span><span>我的批注 <b>1</b></span></div>
+        </div>
+        <div class="card">
+          <div class="card-h">关键事实 <span class="more">展开</span></div>
+          <dl class="kv">
+            <dt>采购方式</dt><dd>公开招标</dd>
+            <dt>项目编号</dt><dd>NSYY-2026-ZC-0417</dd>
+            <dt>预算金额</dt><dd>86.00 万元<small>12-06 由 78 万调整</small></dd>
+            <dt>报名截止</dt><dd>2026-12-11 17:00</dd>
+            <dt>投标截止</dt><dd>2026-12-15 17:00</dd>
+            <dt>代理机构</dt><dd>深圳市国际招标有限公司</dd>
+          </dl>
+        </div>
+        <div class="card">
+          <div class="card-h">原文与附件</div>
+          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">招标原文 <span class="na">未抓取</span></div><div class="md">更正后的 v3 正文同样没抓；<b>先看来源公告第 2 页</b>。</div></div><button class="btn small ghost mact">来源</button></div>
+          <div class="matrow"><span class="mdot admin"></span><div class="mmat"><div class="mt">附件 <span class="na">0 个</span></div><div class="md">需管理员开启附件入库</div></div></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+</div>
+
+<!-- ⑤ 招标原文 · 有正文 -->
+<div class="frame" id="s-original" data-screen="original-doc" data-list="shenzhen">
+  <div class="pane">
+    <header class="dh compact">
+      <button class="back">◀</button>
+      <h1>深圳市南山区人民医院 商用直饮水机采购及三年维保服务</h1>
+      <span class="mini-meta">广东深圳 · 86.00 万</span>
+      <span class="acts"><button class="btn small">取消认领</button><button class="btn small primary">重新生成</button><button class="btn small ghost">导出</button></span>
+    </header>
+    <section class="decision mini">
+      <span class="m-verdict">建议投标</span>
+      <span class="m-sep"></span>
+      <span class="m-txt"><b style="font-weight:650;font-variant-numeric:tabular-nums">82</b>/100 较强 · 报名剩 3 天 · 下一步：3 天内报名，缺资质要走联合体或分包</span>
+      <span class="m-right"><span class="tag">判断依据 ▾</span><button class="btn small">去原文确认</button></span>
+    </section>
+    <nav class="tabsbar">
+      <button class="tab">团队详评 <span class="cnt">v3</span></button>
+      <button class="tab"><span class="lock">🔒</span>我的补充 <span class="cnt">2</span></button>
+      <button class="tab active">招标原文</button>
+      <button class="tab">附件 <span class="cnt">0</span></button>
+      <button class="tab">相似案例 <span class="cnt">3</span></button>
+    </nav>
+    <div class="cols">
+      <div class="panel">
+        <div class="doc" style="flex:1;min-height:0">
+          <div class="doc-h">
+            <b>招标文件（正文）</b>
+            <span>v3 · 38 页 · 12.4 万字</span>
+            <span class="spacer"><span>搜索</span><span class="kbd">Ctrl F</span><button class="btn small ghost">复制全文</button><button class="btn small">在本机打开</button></span>
+          </div>
+          <div class="doc-body">
+            <div class="doc-page"><span class="pg">1</span><span class="pg on">2</span><span class="pg">3</span><span class="pg">4</span><span class="pg">…</span><span class="pg">38</span><span style="margin-left:6px">第 2 页 / 共 38 页</span></div>
+            <div class="doc-text">
+              <h2>第三章 采购需求</h2>
+              <div class="center">项目编号：NSYY-2026-ZC-0417</div>
+              <p><b>一、项目概况</b>　为满足院本部及 3 个院区饮水需求，采购商用直饮水机 48 台及三年整机维保服务，含滤芯更换、水质检测与故障响应。</p>
+              <p><b>二、技术参数</b>　出水水质符合《生活饮用水水质处理器卫生安全与功能评价规范》；单台产水量不低于 400G；具备分质供水（直饮 / 常温）与无菌储水功能。<span class="hl">以上参数中，无菌储水与分质供水为实质性响应要求，不满足按无效标处理。</span><a class="anchor">⌁ 引用到批注</a></p>
+              <p><b>三、投标人资格</b>　1）具有独立法人资格；2）<span class="hl">具备建筑机电安装工程专业承包三级及以上资质</span>；3）近三年具有不少于 2 个同类项目业绩（合同金额 50 万元以上）；4）未被列入失信被执行人名单。</p>
+              <p><b>四、联合体</b>　<span class="hl">本项目不接受联合体投标，允许将安装工程分包给具备相应资质的单位，分包比例不超过合同金额 30%。</span><a class="anchor">⌁ 引用到批注</a></p>
+              <p><b>五、时间安排</b>　报名：12 月 11 日 17:00 截止；投标文件递交：12 月 15 日 17:00 截止；开标：12 月 16 日 09:30。</p>
+            </div>
+          </div>
+          <div class="doc-src"><span>来源 深圳政府采购网</span><b>·</b><span>抓取于 12-07 09:40</span><b>·</b><span>正文付费抓取 · 试点批次</span><b>·</b><span>与公告 v3 一致</span></div>
+        </div>
+      </div>
+      <aside class="rail">
+        <div class="card">
+          <div class="card-h">从原文里读出来的三件事 <span class="sub">可引用</span></div>
+          <div class="card-b" style="display:flex;flex-direction:column;gap:8px;font-size:12px;line-height:1.6;color:var(--ink-2)">
+            <div><span class="pill green">利好</span> 不接受联合体，但<b>允许分包 30%</b> —— 资质缺口可以靠分包补。</div>
+            <div><span class="pill red">硬门槛</span> 无菌储水与分质供水是<b>实质性要求</b>，我们的机型要确认是否满足。</div>
+            <div><span class="pill gray">待核</span> 业绩要求「合同金额 50 万以上、近三年 2 个」，我们有 2024 年 42.60 万那条，可能不够。</div>
+          </div>
+          <div class="sumline"><span>分项分数会随原文重算</span><span class="sep">·</span><span>资质门槛 9/15 → 预计 <b>13/15</b></span></div>
+        </div>
+        <div class="card">
+          <div class="card-h">原文与附件</div>
+          <div class="matrow"><span class="mdot ok"></span><div class="mmat"><div class="mt">招标原文 <span class="pill green">有正文</span></div><div class="md">v3 · 38 页 · 12-07 09:40 抓取</div></div><button class="btn small ghost mact">打开</button></div>
+          <div class="matrow"><span class="mdot admin"></span><div class="mmat"><div class="mt">附件 <span class="na">0 个</span></div><div class="md">来源站点未发布附件；需管理员开启附件入库</div></div></div>
+          <div class="matrow"><span class="mdot ok"></span><div class="mmat"><div class="mt">相似案例 <span class="pill green">3 条</span></div><div class="md">2 条同城医院 · 1 条同品类学校</div></div><button class="btn small ghost mact">去看</button></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+</div>
+
+<!-- ⑥ 原文 / 附件 · 暂不可用（为什么 / 什么时候 / 谁能开启） -->
+<div class="frame" id="s-unavailable" data-screen="material-missing" data-list="shenzhen">
+  <div class="pane">
+    <header class="dh compact">
+      <button class="back">◀</button>
+      <h1>深圳市南山区人民医院 商用直饮水机采购及三年维保服务</h1>
+      <span class="mini-meta">广东深圳 · 86.00 万</span>
+      <span class="acts"><button class="btn small">取消认领</button><button class="btn small primary">重新生成</button><button class="btn small ghost">导出</button></span>
+    </header>
+    <section class="decision mini">
+      <span class="m-verdict">建议投标</span>
+      <span class="m-sep"></span>
+      <span class="m-txt"><b style="font-weight:650;font-variant-numeric:tabular-nums">82</b>/100 较强 · 报名剩 3 天 · 下一步：3 天内报名，缺资质要走联合体或分包</span>
+      <span class="m-right"><span class="tag">判断依据 ▾</span><button class="btn small">去原文确认</button></span>
+    </section>
+    <nav class="tabsbar">
+      <button class="tab">团队详评 <span class="cnt">v3</span></button>
+      <button class="tab"><span class="lock">🔒</span>我的补充 <span class="cnt">2</span></button>
+      <button class="tab active">招标原文 <span class="dot-flag"></span></button>
+      <button class="tab">附件 <span class="cnt">0</span></button>
+      <button class="tab">相似案例 <span class="cnt">3</span></button>
+    </nav>
+    <div class="cols">
+      <div class="panel">
+        <div class="card">
+          <div class="state">
+            <span class="ico">文</span>
+            <h3>这条商机的正文还没抓取</h3>
+            <p>原文正文按试点批次付费抓取，每天 20 条，按「剩余天数 + 是否被认领」排序。本条排队第 <b>3</b> 位。</p>
+            <dl class="q">
+              <dt>为什么没有</dt><dd>正文抓取要按篇付费，目前只对试点批次开放；本条不在已抓取的 2 条里。</dd>
+              <dt>什么时候有</dt><dd>按队列，<b>预计 12-09 12:00 前</b>；抓取成功后这里会显示「有正文」，团队详评也会重算。</dd>
+              <dt>谁能让它有</dt><dd>管理员在 <b>设置 → 招标雷达 → 正文抓取</b> 调整试点范围或提高每日上限后，普通成员无需操作。</dd>
+              <dt>现在能做什么</dt><dd>打开来源公告（免费）先看正文；把关键条款记进「我的补充」，只有本机可见。</dd>
+            </dl>
+            <div class="acts"><button class="btn">打开来源公告</button><button class="btn">催一下（排队提前）</button><button class="btn ghost">我的补充</button></div>
+          </div>
+          <div class="basis"><span class="pill gray">来源</span>深圳政府采购网 · 该页可见正文，我们没有抓取权限 · 公告 v3 · 更新 12-06</div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">附件 <span class="sub">团队附件库</span><span class="count">0 个</span></div>
+          <div class="state" style="padding:16px 18px">
+            <span class="ico">附</span>
+            <h3>附件库还没有这条商机的文件</h3>
+            <p>来源站点没有给出附件链接（意向阶段常见）；附件入库这个能力目前也没有对团队打开。</p>
+            <dl class="q">
+              <dt>为什么没有</dt><dd>意向公开一般只有一段文字，没有招标文件；附件库当前全团队 0 行。</dd>
+              <dt>什么时候有</dt><dd>进入正式公告并发布招标文件后才会出现；通常在本条预计的 12 月中旬。</dd>
+              <dt>谁能开启</dt><dd>需要管理员在 <b>设置 → 招标雷达 → 附件</b> 打开「附件入库」；打开后按天同步。</dd>
+              <dt>现在能做什么</dt><dd>在来源页手动下载文件放到本机；这些文件不会进入团队附件库，也不会自动同步给别人。</dd>
+            </dl>
+            <div class="acts"><button class="btn">打开来源公告</button></div>
+          </div>
+        </div>
+      </div>
+      <aside class="rail">
+        <div class="card">
+          <div class="card-h">关键事实 <span class="more">展开</span></div>
+          <dl class="kv">
+            <dt>采购方式</dt><dd>公开招标</dd>
+            <dt>项目编号</dt><dd>NSYY-2026-ZC-0417</dd>
+            <dt>预算金额</dt><dd>86.00 万元</dd>
+            <dt>报名截止</dt><dd>2026-12-11 17:00<small>剩 3 天</small></dd>
+            <dt>投标截止</dt><dd>2026-12-15 17:00<small>剩 7 天</small></dd>
+            <dt>代理机构</dt><dd>深圳市国际招标有限公司</dd>
+            <dt>品牌要求</dt><dd><span class="na">未提供</span></dd>
+            <dt>标书文件</dt><dd><span class="na">未发布</span><small>意向阶段常见</small></dd>
+          </dl>
+        </div>
+        <div class="card">
+          <div class="card-h">三态说明 <span class="sub">页面内所有内容区共用</span></div>
+          <div class="matrow"><span class="mdot ok"></span><div class="mmat"><div class="mt">有内容</div><div class="md">正文 / 附件 / 案例在手：显示正文与数量，动作是「打开 / 引用 / 下载」。</div></div></div>
+          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">暂时没有</div><div class="md">说清<b>为什么</b>和<b>什么时候会有</b>，给一个等待中的动作（排队位次 / 预计时间）。</div></div></div>
+          <div class="matrow"><span class="mdot admin"></span><div class="mmat"><div class="mt">需要管理员开启</div><div class="md">说清<b>谁能开</b>（具体到设置路径），不是「请联系管理员」了事。</div></div></div>
+        </div>
+        <div class="card">
+          <div class="card-h">相似案例 <span class="count">3 条</span><span class="more">去看 →</span></div>
+          <div class="card-b" style="font-size:12px;color:var(--ink-3);line-height:1.6">这一块现在有内容，所以不跟着原文一起空着 —— 缺的是正文，不是案例。</div>
+        </div>
+      </aside>
+    </div>
+  </div>
+</div>
+
+<!-- ⑦ 相似案例 / 中标同行 · 有数据 -->
+<div class="frame" id="s-peers" data-screen="peers-cases" data-list="shenzhen">
+  <div class="pane">
+    <header class="dh compact">
+      <button class="back">◀</button>
+      <h1>深圳市南山区人民医院 商用直饮水机采购及三年维保服务</h1>
+      <span class="mini-meta">广东深圳 · 86.00 万</span>
+      <span class="acts"><button class="btn small">取消认领</button><button class="btn small primary">重新生成</button><button class="btn small ghost">导出</button></span>
+    </header>
+    <section class="decision mini">
+      <span class="m-verdict">建议投标</span>
+      <span class="m-sep"></span>
+      <span class="m-txt"><b style="font-weight:650;font-variant-numeric:tabular-nums">82</b>/100 较强 · 报名剩 3 天 · 下一步：3 天内报名，缺资质要走联合体或分包</span>
+      <span class="m-right"><span class="tag">判断依据 ▾</span><button class="btn small">去原文确认</button></span>
+    </section>
+    <nav class="tabsbar">
+      <button class="tab">团队详评 <span class="cnt">v3</span></button>
+      <button class="tab"><span class="lock">🔒</span>我的补充 <span class="cnt">2</span></button>
+      <button class="tab">招标原文 <span class="dot-flag"></span></button>
+      <button class="tab">附件 <span class="cnt">0</span></button>
+      <button class="tab active">相似案例 <span class="cnt">3</span></button>
+    </nav>
+    <div class="cols">
+      <div class="panel" style="overflow:hidden">
+        <div class="card">
+          <div class="card-h">同地域 · 同品类 · 同金额档的中标记录 <span class="sub">广东深圳 · 商用净水 · 50–150 万 · 近 12 个月</span><span class="more">导出 CSV</span></div>
+          <table class="ptable wide">
+            <thead><tr><th>中标人</th><th>场景</th><th style="text-align:right">中标价</th><th style="text-align:right">结果公告</th></tr></thead>
+            <tbody>
+              <tr><td class="name">深***水设备有限公司</td><td>三甲医院</td><td class="num">92.40 万</td><td class="num">2026-03-05</td></tr>
+              <tr><td class="name">深***技股份有限公司</td><td>高校</td><td class="num">78.60 万</td><td class="num">2026-06-18</td></tr>
+              <tr><td class="name">广***净水科技有限公司</td><td>办公园区</td><td class="num">61.20 万</td><td class="num">2025-11-21</td></tr>
+              <tr class="self"><td class="name">深圳宇岳向上科技有限公司</td><td>区属医院（维保）</td><td class="num">42.60 万</td><td class="num">2025-09-08</td></tr>
+              <tr><td class="name">深***环保工程有限公司</td><td>社区卫生中心</td><td class="num">55.80 万</td><td class="num">2025-08-14</td></tr>
+              <tr><td class="name">深***水设备有限公司</td><td>三甲医院·维保</td><td class="num">88.00 万</td><td class="num">2025-10-09</td></tr>
+            </tbody>
+          </table>
+          <div class="pfoot">同档 6 条 · 区间 <b>42.60–92.40 万</b> · 中位 <b>67.90 万</b> · 我们 1 条为维保类，整机类尚未中标</div>
+          <div class="range">
+            <div class="rlabels"><span>42.60 万</span><span>中位 67.90 万</span><span>92.40 万</span></div>
+            <div class="rbar"><div class="rfill" style="left:0;right:0"></div><div class="rmark" style="left:87%"></div></div>
+            <div class="rnote">竖线是本条预算 <b>86.00 万</b> —— 落在区间上沿，若按中位压价，需在维保上让出约 12 万</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">相似案例 <span class="count">3 条 · 相似度 ≥ 60%</span><span class="more">排序：相似度 ▾</span></div>
+          <div class="case-grid">
+            <div class="case">
+              <div class="ct"><span>罗湖区人民医院 直饮水机采购</span><b>78%</b></div>
+              <div class="cm">同为深圳三甲、48 台规模，含 3 年维保；中标 <b>84.60 万</b>，由本地服务商中标。</div>
+              <div class="cf">2026-01 · 同城 · 同品类</div>
+            </div>
+            <div class="case">
+              <div class="ct"><span>宝安区妇幼保健院 净水改造</span><b>71%</b></div>
+              <div class="cm">36 台、预算 72 万；要求无菌储水，最终 2 家响应、1 家有效。</div>
+              <div class="cf">2025-12 · 同城 · 同品类</div>
+            </div>
+            <div class="case">
+              <div class="ct"><span>深圳职业技术学院 直饮水工程</span><b>63%</b></div>
+              <div class="cm">同为深圳、预算 98 万；由 <b>深***技</b> 中标 78.60 万。</div>
+              <div class="cf">2026-06 · 同城 · 跨场景</div>
+            </div>
+          </div>
+          <div class="pfoot">相似度 = 品类 40% + 地区 25% + 金额档 20% + 时间窗口 15%；只排在库里已入库的案例，不跨省补位</div>
+        </div>
+      </div>
+      <aside class="rail">
+        <div class="card">
+          <div class="card-h">这块怎么用 <span class="sub">比报价更值钱的是对手</span></div>
+          <div class="card-b" style="font-size:12px;line-height:1.62;color:var(--ink-2)">
+            <b style="color:var(--ink)">深***水设备</b> 在同城同品类拿走 2 条、都在 88 万以上，且是「三甲 + 三年维保」这个组合；报价若低于 80 万，大概率触发它的价格战。
+          </div>
+          <div class="sumline"><span>我们中标 <b>1</b> 条</span><span class="sep">·</span><span>均为维保类</span><span class="sep">·</span><span>整机类 0 条</span></div>
+        </div>
+        <div class="card">
+          <div class="card-h">关键事实</div>
+          <dl class="kv">
+            <dt>预算金额</dt><dd>86.00 万元</dd>
+            <dt>报名截止</dt><dd>2026-12-11 17:00<small>剩 3 天</small></dd>
+            <dt>投标截止</dt><dd>2026-12-15 17:00<small>剩 7 天</small></dd>
+            <dt>代理机构</dt><dd>深圳市国际招标有限公司</dd>
+            <dt>标书文件</dt><dd><span class="na">未发布</span></dd>
+          </dl>
+        </div>
+        <div class="card">
+          <div class="card-h">原文与附件</div>
+          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">招标原文 <span class="na">未抓取</span></div><div class="md">排队第 3 · 预计 12-09 前</div></div></div>
+          <div class="matrow"><span class="mdot admin"></span><div class="mmat"><div class="mt">附件 <span class="na">0 个</span></div><div class="md">需管理员开启附件入库</div></div></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+</div>
+
+<!-- ⑧ 相似案例 / 中标同行 · 空态（说明为什么、什么时候、谁能） -->
+<div class="frame" id="s-empty" data-screen="peers-empty" data-list="dongguan">
+  <div class="pane">
+    <header class="dh compact">
+      <button class="back">◀</button>
+      <h1>东莞市松山湖管委会 办公饮水设备更新</h1>
+      <span class="mini-meta">广东东莞 · 42.00 万 · 竞争性磋商</span>
+      <span class="acts"><button class="btn small">认领商机</button><button class="btn small primary">生成团队详评</button><button class="btn small ghost">导出</button></span>
+    </header>
+
+    <section class="decision mini">
+      <span class="m-verdict" style="background:var(--warn-soft);color:var(--warn-ink);border:1px solid var(--warn-line)">建议观望</span>
+      <span class="m-sep"></span>
+      <span class="m-txt"><b style="font-weight:650;font-variant-numeric:tabular-nums">66</b>/100 可跟 · 置信 中（缺原文）· 报名剩 27 天 · 下一步：先登记关注，等报名家数与答疑纪要出来再定投</span>
+      <span class="m-right"><span class="tag">判断依据 ▾</span><button class="btn small">加入跟进</button></span>
+    </section>
+
+    <nav class="tabsbar">
+      <button class="tab">团队详评</button>
+      <button class="tab"><span class="lock">🔒</span>我的补充</button>
+      <button class="tab">招标原文 <span class="dot-flag"></span></button>
+      <button class="tab">附件 <span class="cnt">0</span></button>
+      <button class="tab active">相似案例</button>
+    </nav>
+
+    <div class="cols">
+      <div class="panel">
+        <div class="card">
+          <div class="card-h">同地域 · 同品类的中标记录 <span class="sub">广东东莞 · 办公饮水 · 近 12 个月</span></div>
+          <div class="state" style="padding:18px 18px 16px">
+            <span class="ico">例</span>
+            <h3>东莞近 12 个月没有办公饮水的中标记录</h3>
+            <p>不是筛选太窄：东莞办公饮水这个品类在平台里只有 3 条意向、0 条中标公告。来源站点只稳定收录省级与市级公共资源公告，镇街/园区自采的成交结果经常不挂网。</p>
+            <dl class="q">
+              <dt>为什么没有</dt><dd>本区域本品类还没有中标公告入库；我们已经把金额档放宽（不限档位），结果仍是 0。</dd>
+              <dt>什么时候有</dt><dd>中标公告一般在开标后 <b>7–30 天</b> 入库；同类项目最早一条预计 12 月下旬。</dd>
+              <dt>谁能让它有</dt><dd><b>不需要管理员</b> —— 这是数据覆盖问题，不是权限问题。想立刻看到同类价格，可以看「相似案例」里放宽到同省的记录。</dd>
+            </dl>
+            <div class="acts"><button class="btn">放宽到广东省</button><button class="btn ghost">看平台入库说明</button></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">相似案例 <span class="count">0 条 · 已放宽到同省</span><span class="more">放宽条件</span></div>
+          <div class="state" style="padding:18px">
+            <span class="ico">例</span>
+            <h3>没有可对齐的案例</h3>
+            <p>相似度 ≥ 60% 的案例为 0；把地区放宽到广东省、时间放宽到 24 个月后仍是 0。办公饮水在我们库里只有 3 条意向、没有历史结果。</p>
+            <dl class="q">
+              <dt>为什么没有</dt><dd>这个品类在我们的知识库里还没有成交样本；商用净水（医院 / 学校）有 6 条，但场景不同，引过来会误导报价。</dd>
+              <dt>什么时候有</dt><dd>本条开标并入库结果后，它会成为第一条；也可以等下一批来源同步（每天 09:00 / 21:00）。</dd>
+              <dt>谁能让它有</dt><dd>想强制看近似记录，可以打开「跨品类参考」（会把净水类项目标成不同场景，价格只能当上限看）。</dd>
+            </dl>
+            <div class="acts"><button class="btn">跨品类参考（净水）</button><button class="btn ghost">加入跟进</button></div>
+          </div>
+        </div>
+      </div>
+      <aside class="rail">
+        <div class="card">
+          <div class="card-h">关键事实 <span class="count">8 项 · 3 项缺失</span></div>
+          <dl class="kv">
+            <dt>采购方式</dt><dd>竞争性磋商</dd>
+            <dt>项目编号</dt><dd><span class="na">未提供</span></dd>
+            <dt>预算金额</dt><dd>42.00 万元</dd>
+            <dt>报名截止</dt><dd>2027-01-04 17:00<small>剩 27 天</small></dd>
+            <dt>投标截止</dt><dd>2027-01-08 09:30<small>剩 31 天</small></dd>
+            <dt>代理机构</dt><dd><span class="na">未提供</span></dd>
+            <dt>品牌要求</dt><dd><span class="na">未提供</span></dd>
+            <dt>标书文件</dt><dd><span class="na">未发布</span></dd>
+          </dl>
+        </div>
+        <div class="card">
+          <div class="card-h">原文与附件</div>
+          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">招标原文 <span class="na">未抓取</span></div><div class="md">排队第 11 · 预计 12-12 前后</div></div><button class="btn small ghost mact">申请</button></div>
+          <div class="matrow"><span class="mdot admin"></span><div class="mmat"><div class="mt">附件 <span class="na">0 个</span></div><div class="md">需管理员开启附件入库</div></div></div>
+        </div>
+        <div class="card">
+          <div class="card-h">空态的两条规矩</div>
+          <div class="card-b" style="font-size:12px;line-height:1.62;color:var(--ink-2)">
+            一，空态必须说清是<b>数据没有</b>、<b>能力没开</b> 还是 <b>筛选太窄</b>，三种原因对应三种动作。二，空态里不放「暂无数据」四个字了事，也不放编出来的示例行。
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  var q = new URLSearchParams(location.search);
+
+/* 每屏的设计说明（kicker 用画面上方的编号标题，spec-note 用这里） */
+var SPEC_NOTES = {
+  'detail-full': ['', '判断行 + 一句事实句 + 7 维分项 + 一条下一步，全在首屏。右侧栏固定三项：关键事实、同档中标记录、原文与附件；「更正 / 认领」这类流水折叠进团队详评，不进首屏。'],
+  'detail-thin': ['', '同一骨架的缺数据版本：没有分项就写「未评分 / 评分失败」，7 个格子留空且不给 0，dims 全为「—」；判断位写「暂不定级」，下一步改成补字段。缺失字段统一画成虚线圈「未提供 / 未公布」。'],
+  'team-review': ['', '页面向下滚之后，判断区收成一条 44px 的横条（建议 + 分数 + 剩余天数 + 下一步），标题行同时变紧凑；时间线是团队详评底部的一个折叠行，默认关，标题里直接报数（公告更正 1 · 团队动作 4）。'],
+  'timeline-open': ['', '折叠展开后就是原来那条时间线，只是换了语义标签：公告更正 / 团队动作 / 我的补充 / 公告发布。右侧多一张「这条时间线说明了什么」——时间线本身不是内容，推断才是。'],
+  'original-doc': ['', '原文占满左列、右列留给「从原文里读出来的三件事」。关键句可高亮并「引用到批注」，页眉写清版本、页数、抓取时间与来源，避免和公告版本混淆。'],
+  'material-missing': ['', '同一位置的「暂时没有 / 需要管理员开启」：原因、什么时候会有、谁能让它有、现在能做什么，四行写完；管理员路径具体到「设置 → 招标雷达 → 附件」。右侧栏把三态规则画出来，告诉实现者这不是一次性文案。'],
+  'peers-cases': ['', '中标同行给了整块宽度：表 + 区间条 + 一句「这条落在哪」，市场位置一眼能看懂；下方是相似案例卡。两块的排序口径都写在卡片脚注里。'],
+  'peers-empty': ['', '空态区分「数据没有 / 能力没开 / 筛选太窄」三种原因，各自给不同动作：放宽到同省、跨品类参考、或什么都不用做（不是权限问题）。不放「暂无数据」，也不放示例行。']
+};
+
+
+  /* ============================================================
+     壳层注入：顶栏 / 左栏 / ticker / 当前列表 / 状态栏 / 聊天按钮
+     ============================================================ */
+  var AGENTS = [
+    ['招标雷达', 'on', ''],
+    ['标书写作', 'on', ''],
+    ['合同审核', 'on', ''],
+    ['法规问答', 'on', ''],
+    ['舆情监控', 'q', '3 排队'],
+    ['采购评审', 'off', '未连接']
+  ];
+  var LISTS = {
+    shenzhen: {
+      rows: [
+        ['深圳市南山区人民医院 商用直饮水机采购及三年维保服务', '82 · 商用净水'],
+        ['惠州市第三人民医院 直饮水设备维保服务', '未评分 · 维保服务'],
+        ['东莞市松山湖管委会 办公饮水设备更新', '66 · 办公饮水'],
+        ['广州白云机场 T2 开水器更新采购', '71 · 开水器'],
+        ['深圳职业技术学院 直饮水设备采购', '58 · 直饮水'],
+        ['佛山市第一人民医院 净水设备维保', '未评分 · 维保服务']
+      ],
+      active: 0
+    },
+    huizhou: { rows: null, active: 1 },
+    dongguan: { rows: null, active: 2 }
+  };
+
+  function make(tag, cls, html){
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (html != null) n.innerHTML = html;
+    return n;
+  }
+
+  function buildChrome(frame){
+    var pane = frame.querySelector('.pane');
+    if (!pane) return;
+    var listKey = frame.dataset.list || 'shenzhen';
+
+    /* 顶栏 */
+    var topbar = make('div', 'topbar');
+    topbar.appendChild(make('div', 'brand',
+      '<span class="mark">S</span><span class="name">Sparkii</span>' +
+      '<span class="crumb">招标雷达 · 商机详情</span>'));
+    topbar.appendChild(make('div', 'top-actions',
+      '<button class="tbtn">审批 <span class="kbd">2</span></button>' +
+      '<button class="tbtn">通知</button>' +
+      '<span class="avatar">周</span>' +
+      '<span class="win-ctrl"><span>—</span><span>▢</span><span>✕</span></span>'));
+
+    /* 左栏 */
+    var railNav = make('aside', 'navrail');
+    var html = '<div class="nav-label">已安装智能体</div>';
+    AGENTS.forEach(function(a){
+      var dots = a[1] === 'q' ? '<span class="nav-dot q"></span>' + a[2]
+        : a[1] === 'on' ? '<span class="nav-dot"></span>' : '<span style="color:var(--ink-3)">' + a[2] + '</span>';
+      html += '<button class="nav-item' + (a[0] === '招标雷达' ? ' active' : '') + '">' + a[0] + '<span class="sp">' + dots + '</span></button>';
+    });
+    html += '<div class="nav-label" style="margin-top:10px">本次会话</div>' +
+      '<button class="nav-item">商机列表<span class="sp">95</span></button>' +
+      '<button class="nav-item">团队待办<span class="sp">2</span></button>' +
+      '<div class="nav-foot"><span>同步 10:24 · 3 个来源</span><span>额度 12 / 50</span></div>';
+    railNav.innerHTML = html;
+
+    /* 雷达区 */
+    var radar = make('div', 'radar');
+    var ticker = make('div', 'ticker',
+      '<span class="tk-dot"></span><span class="tk-label">已同步</span>' +
+      '<span class="tk-run">' +
+        '<span>近 24 小时新增 <b>3</b> 条 · 深圳 2 · 惠州 1</span>' +
+        '<span>深圳 南山区人民医院 12-06 <b>公告更正</b>：预算 78 万 → 86 万</span>' +
+        '<span>深圳 南山区人民医院 报名 12-11 17:00 截止</span>' +
+      '</span>' +
+      '<span class="tk-right"><span class="tk-chip">来源 深圳政府采购网</span><span class="tk-chip">演示数据</span></span>');
+
+    var body = make('div', 'radar-body');
+    var mini = make('div', 'minilist');
+    var lm = LISTS[listKey];
+    var rows = lm.rows || LISTS.shenzhen.rows;
+    var mhtml = '<div class="minilist-head"><b>当前列表</b><span>95 条 · 匹配 41</span></div>';
+    rows.forEach(function(r, i){
+      mhtml += '<button class="mini-row' + (i === lm.active ? ' active' : '') + '">' + r[0] + '<small>' + r[1] + '</small></button>';
+    });
+    mini.innerHTML = mhtml;
+
+    body.appendChild(mini);
+    body.appendChild(pane);
+    radar.appendChild(ticker);
+    radar.appendChild(body);
+
+    var ws = make('div', 'workspace');
+    ws.appendChild(railNav);
+    ws.appendChild(radar);
+
+    frame.appendChild(topbar);
+    frame.appendChild(ws);
+    frame.appendChild(make('div', 'statusbar',
+      '<span>招标雷达 · 商机详情 · 已同步 10:24</span>' +
+      '<div><strong>3 个来源 · 95 条商机 · 正文抓取 2/95 · 附件 0</strong></div>'));
+
+    /* 稿面标题（供放大层显示） */
+    var cap = frame.parentElement && frame.parentElement.dataset ? frame.parentElement.dataset.caption : '';
+    frame.dataset.caption = cap || '';
+  }
+
+  /* ============================================================
+     两列网格 + 缩放 + 点开放大
+     ============================================================ */
+  var grid = document.getElementById('grid');
+  var SCREENS = Array.prototype.slice.call(document.querySelectorAll('.frame[data-screen]'));
+  var TITLES = {
+    'detail-full': '01 · 首屏  有评分 · 数据较全',
+    'detail-thin': '02 · 首屏  未评分 · 多项缺失',
+    'team-review': '03 · 团队详评（时间线折叠在里面）',
+    'timeline-open': '04 · 变更与行动 · 展开',
+    'original-doc': '05 · 招标原文 · 有正文',
+    'material-missing': '06 · 原文 / 附件 · 暂不可用',
+    'peers-cases': '07 · 相似案例 / 中标同行 · 有数据',
+    'peers-empty': '08 · 相似案例 / 中标同行 · 空态'
+  };
+
+  SCREENS.forEach(function(frame){
+    var screen = frame.dataset.screen;
+    var section = make('section', 'spec');
+    var head = make('div', 'spec-head');
+    var title = TITLES[screen] || screen;
+    var meta = (SPEC_NOTES[screen] || ['', '']);
+    head.innerHTML = '<div><div class="spec-kicker">' + title.split('  ')[0] + '</div><div class="spec-title">' +
+      (title.split('  ')[1] || '') + '</div></div><div class="spec-note">' + meta[1] + '</div>';
+    var wrap = make('div', 'shotwrap');
+    wrap.tabIndex = 0;
+    wrap.setAttribute('role', 'button');
+    wrap.setAttribute('aria-label', '放大 ' + title);
+    wrap.dataset.screen = screen;
+    wrap.dataset.caption = title + ' — ' + (meta[1] || '').replace(/<[^>]+>/g, '');
+    section.appendChild(head);
+    section.appendChild(wrap);
+    grid.appendChild(section);
+
+    frame.remove();
+    wrap.appendChild(frame);
+    buildChrome(frame);
+  });
+
+  function fit(wrap){
+    var frame = wrap.querySelector('.frame');
+    if (!frame) return;
+    var k = wrap.clientWidth / 1440;
+    frame.style.transform = 'scale(' + k + ')';
+    wrap.style.height = Math.round(900 * k) + 'px';
+  }
+  function fitAll(){
+    document.querySelectorAll('.shotwrap').forEach(fit);
+  }
+  window.addEventListener('resize', fitAll);
+  fitAll();
+
+  /* 放大 */
+  var lb = document.getElementById('lightbox');
+  var lbHost = document.getElementById('lbHost');
+  var lbCap = document.getElementById('lbCap');
+  var lastFocus = null;
+  function open(screen, caption){
+    var src = document.querySelector('.shotwrap[data-screen="' + screen + '"] .frame');
+    if (!src) return;
+    lastFocus = document.activeElement;
+    lbHost.innerHTML = '';
+    var clone = src.cloneNode(true);
+    clone.style.transform = 'none';
+    var k = Math.min(1, (window.innerWidth - 64) / 1440, (window.innerHeight - 96) / 900);
+    clone.style.transform = 'scale(' + k + ')';
+    var holder = make('div');
+    holder.style.width = Math.round(1440 * k) + 'px';
+    holder.style.height = Math.round(900 * k) + 'px';
+    holder.style.overflow = 'hidden';
+    holder.appendChild(clone);
+    lbHost.appendChild(holder);
+    lbCap.textContent = caption || '';
+    lb.classList.add('open');
+    document.body.style.overflow = 'hidden';
+    document.getElementById('lbClose').focus();
+  }
+  function close(){
+    lb.classList.remove('open');
+    lbHost.innerHTML = '';
+    document.body.style.overflow = '';
+    if (lastFocus) lastFocus.focus();
+  }
+  document.addEventListener('click', function(e){
+    var wrap = e.target.closest('.shotwrap');
+    if (wrap) { open(wrap.dataset.screen, wrap.dataset.caption); return; }
+    if (e.target.closest('#lbClose') || e.target === lb) close();
+  });
+  document.addEventListener('keydown', function(e){
+    if (e.key === 'Escape' && lb.classList.contains('open')) close();
+    if ((e.key === 'Enter' || e.key === ' ') && document.activeElement &&
+        document.activeElement.classList.contains('shotwrap')) {
+      e.preventDefault();
+      open(document.activeElement.dataset.screen, document.activeElement.dataset.caption);
+    }
+  });
+
+  /* 外观 */
+  function applyTheme(t){
+    document.documentElement.dataset.theme = t;
+    document.querySelectorAll('[data-theme-btn]').forEach(function(b){
+      b.setAttribute('aria-pressed', String(b.dataset.themeBtn === t));
+    });
+  }
+  document.querySelectorAll('[data-theme-btn]').forEach(function(b){
+    b.addEventListener('click', function(){ applyTheme(b.dataset.themeBtn); });
+  });
+  if (q.get('theme')) applyTheme(q.get('theme'));
+
+  /* 缩放：整屏 / 75% */
+  function applyZoom(z){
+    document.querySelectorAll('[data-zoom-btn]').forEach(function(b){
+      b.setAttribute('aria-pressed', String(b.dataset.zoomBtn === z));
+    });
+    document.querySelectorAll('.shotwrap').forEach(function(wrap){
+      var frame = wrap.querySelector('.frame');
+      if (!frame) return;
+      var k = z === 'fit' ? wrap.clientWidth / 1440 : 0.75;
+      frame.style.transform = 'scale(' + k + ')';
+      wrap.style.height = Math.round(900 * k) + 'px';
+      wrap.style.overflow = z === 'fit' ? 'hidden' : 'auto';
+    });
+  }
+  document.querySelectorAll('[data-zoom-btn]').forEach(function(b){
+    b.addEventListener('click', function(){ applyZoom(b.dataset.zoomBtn); });
+  });
+
+  /* 截图模式：?shot=<screen>&theme=dark */
+  var shot = q.get('shot');
+  if (shot){
+    document.body.style.background = 'var(--canvas)';
+    document.querySelectorAll('.doc-head, .toolbar, .spec-head').forEach(function(n){ n.style.display = 'none'; });
+    document.querySelectorAll('.spec').forEach(function(s){
+      var w = s.querySelector('.shotwrap');
+      if (!w || w.dataset.screen !== shot) s.remove();
+      else { s.style.margin = '0'; }
+    });
+    grid.style.display = 'block';
+    grid.style.maxWidth = 'none';
+    grid.style.padding = '0';
+    var only = document.querySelector('.shotwrap');
+    if (only){
+      only.style.border = '0';
+      only.style.borderRadius = '0';
+      only.style.boxShadow = 'none';
+      var f = only.querySelector('.frame');
+      f.style.transform = 'none';
+      only.style.height = '900px';
+      only.style.width = '1440px';
+    }
+  }
+})();
+</script>
+
+</body>
+</html>
