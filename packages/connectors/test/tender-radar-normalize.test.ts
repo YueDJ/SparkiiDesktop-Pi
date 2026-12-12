@@ -125,10 +125,17 @@ describe('normalizeDocument / normalizeSimilarCases', () => {
   it('keeps pages and the document source', () => {
     const document = normalizeDocument({
       tenderId: 'T1', pages: [{ page: 1, text: '正文' }],
+      status: 'outdated', contentGaps: [{ source: 'announcement', ord: 3 }],
       source: { kind: 'archived', name: '归档原文', url: 'https://example.invalid/doc', fetchedAt: '2026-11-01' },
     });
     expect(document.pages).toEqual([{ page: 1, text: '正文' }]);
+    expect(document.status).toBe('outdated');
+    expect(document.contentGaps).toHaveLength(1);
     expect(document.source).toEqual({ kind: 'archived', name: '归档原文', url: 'https://example.invalid/doc', fetchedAt: '2026-11-01' });
+    // 未知 status 不臆测成 ok/missing；空数组是“比过、没缺口”的事实，保留成 []。
+    expect(normalizeDocument({ status: 'weird', contentGaps: [] }).status).toBeUndefined();
+    expect(normalizeDocument({ contentGaps: [] }).contentGaps).toEqual([]);
+    expect(normalizeDocument({}).contentGaps).toBeUndefined();
     // 未知 kind 不臆测成 archived/evidence。
     expect(normalizeDocument({ source: { kind: 'other' } }).source).toBeUndefined();
     expect(normalizeDocument({ pages: 'bad' }).pages).toEqual([]);

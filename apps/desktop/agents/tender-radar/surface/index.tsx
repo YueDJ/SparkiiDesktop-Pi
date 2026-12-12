@@ -774,7 +774,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       if (epoch !== selectionEpochRef.current || selectedRef.current?.id !== item.id) return;
       const url = safeExternalUrl(result.url);
       if (!url) throw new Error('导出链接无效');
-      setModal({ kind: 'export', item, url, partial: partialNotice(analysis) });
+      setModal({ kind: 'export', item, url, partial: partialNotice(analysis)?.badge ?? null });
     } catch (reason) { if (epoch === selectionEpochRef.current) setDetailError(describeError(reason)); } finally { setBusy(false); }
   };
   const generate = async (item: Opportunity) => {

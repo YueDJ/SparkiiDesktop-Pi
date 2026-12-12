@@ -241,10 +241,17 @@ export function normalizeDocument(raw: unknown): TenderDocument {
   });
   const rawSource = record(source.source);
   const kind = rawSource.kind === 'archived' || rawSource.kind === 'evidence' ? rawSource.kind : undefined;
+  const status: TenderDocument['status'] = source.status === 'ok' || source.status === 'missing' || source.status === 'outdated'
+    ? source.status
+    : undefined;
+  // 空数组也是事实（平台比过、没有缺口），不能折成缺失。
+  const contentGaps = Array.isArray(source.contentGaps) ? source.contentGaps.map((gap) => record(gap)) as TenderDocument['contentGaps'] : undefined;
   const document: TenderDocument = {
     tenderId: text(source.tenderId) ?? '',
     pages,
     ...(text(source.contentHash) ? { contentHash: text(source.contentHash) } : {}),
+    ...(status ? { status } : {}),
+    ...(contentGaps === undefined ? {} : { contentGaps }),
     ...(kind ? {
       source: {
         kind,

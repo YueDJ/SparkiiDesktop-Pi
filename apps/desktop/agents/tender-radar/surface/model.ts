@@ -1,4 +1,4 @@
-import type { Analysis, DocumentPage, ScoreBand, ScoreUnavailableCode, Tender, TenderAttachment, TenderFacts, TenderScore, TenderTimelineItem, TenderVersion } from '@sparkii/connectors';
+import type { Analysis, DocumentPage, ScoreBand, ScoreUnavailableCode, Tender, TenderAttachment, TenderDocument, TenderFacts, TenderScore, TenderTimelineItem, TenderVersion } from '@sparkii/connectors';
 import { redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
 
 export { containsContactData, redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
@@ -487,25 +487,73 @@ export function buildChangeFeed(item: Opportunity, timeline: TenderTimelineItem[
   });
 }
 
-const PARTIAL_REASON_LABELS: Record<string, string> = {
+const PARTIAL_REASON_ORDER = ['skipped_budget', 'announcement_content_gaps', 'requirements_not_extracted'] as const;
+
+/** 徽标只放短标签（头部最窄 420），完整句子落在报告头的整行说明区。 */
+const PARTIAL_REASON_SHORT_LABELS: Record<string, string> = {
+  skipped_budget: '本次未读取原文',
+  announcement_content_gaps: '原文有缺失',
   requirements_not_extracted: '要求未抽取',
-  announcement_content_gaps: '公告正文有缺口',
-  skipped_budget: '撞到额度上限',
 };
+
+export const SKIPPED_BUDGET_REASON = '本次详评未能读取招标原文（本期抓取额度已用完），结论仅基于公告字段，请以原文为准。';
+const REQUIREMENTS_REASON = '正文已直接阅读，但招标要求未能完整抽取；要求与匹配结果可能缺失。';
+/** `gaps` 为 null 时不写处数：客户端只接受平台 `contentGaps.length`，绝不自数。 */
+const announcementGapsReason = (gaps: number | null): string =>
+  gaps === null ? '原文有缺失，依据不完整。' : `原文有缺失（${gaps} 处），依据不完整。`;
+
+function warningCodesOf(analysis: Pick<Analysis, 'warnings'> | null | undefined): Set<string> {
+  const codes = (Array.isArray(analysis?.warnings) ? analysis.warnings : []).flatMap((warning) =>
+    typeof warning?.code === 'string' ? [warning.code] : []);
+  return new Set(codes);
+}
+
+export interface PartialNotice { badge: string; reasons: string[] }
 
 /**
  * 只在 `partial === true` 时返回标注；`false` 与缺失都不标（我们从不宣称“完整”）。
- * 未知 code 只降低到「部分完成」，绝不把英文枚举或原始 code 打到界面上。
+ * 原因按平台定的严重程度排序：额度 → 缺口 → 要求未抽取；未知 code 只降到「部分完成」。
+ * `gapCount` 只接受 `document.contentGaps.length`（>0），客户端绝不自己数缺口。
  */
-export function partialNotice(analysis: Pick<Analysis, 'partial' | 'warnings'> | null | undefined): string | null {
+export function partialNotice(
+  analysis: Pick<Analysis, 'partial' | 'warnings'> | null | undefined,
+  gapCount: number | null = null,
+): PartialNotice | null {
   if (analysis?.partial !== true) return null;
-  const reasons = (Array.isArray(analysis.warnings) ? analysis.warnings : []).flatMap((warning) => {
-    const code = typeof warning?.code === 'string' ? warning.code : undefined;
-    const label = code ? PARTIAL_REASON_LABELS[code] : undefined;
-    return label ? [label] : [];
-  });
-  const unique = [...new Set(reasons)];
-  return unique.length ? `部分完成：${unique.join('、')}` : '部分完成';
+  const codes = warningCodesOf(analysis);
+  const reasons: string[] = [];
+  if (codes.has('skipped_budget')) reasons.push(SKIPPED_BUDGET_REASON);
+  if (codes.has('announcement_content_gaps')) reasons.push(announcementGapsReason(gapCount));
+  if (codes.has('requirements_not_extracted')) reasons.push(REQUIREMENTS_REASON);
+  const worst = PARTIAL_REASON_ORDER.find((code) => codes.has(code));
+  return {
+    badge: worst ? `部分完成：${PARTIAL_REASON_SHORT_LABELS[worst]}` : '部分完成',
+    reasons,
+  };
+}
+
+export interface EvidenceBasis { main: string; details: string[] }
+
+/**
+ * 「依据」区的优先级阶梯：只显示一条主因，tooltip 按同序列出所有成立的事实。
+ * `skipped_budget` / 平台没有原文 / 原文有缺口 是三件不同的事，措辞不合并。
+ * 第 5 级用“已加载的文档是不是这条商机的”推导，不靠 boolean 标记：
+ * 换商机、重新拉取、拉取失败都不会留下旧的「未发现缺失」。
+ */
+export function evidenceBasis(
+  tenderId: string,
+  analysis: Pick<Analysis, 'warnings'> | null | undefined,
+  document: TenderDocument | null | undefined,
+): EvidenceBasis {
+  const details: string[] = [];
+  if (warningCodesOf(analysis).has('skipped_budget')) details.push('本次未读取原文（今日抓取额度已用完）');
+  const loaded = document && document.tenderId === tenderId ? document : null;
+  if (loaded?.status === 'missing') details.push('平台还没有这条商机的原文');
+  if (loaded?.status === 'outdated') details.push('公告已更新，正文还没重新抓取');
+  const gaps = loaded?.contentGaps?.length ?? 0;
+  if (gaps > 0) details.push(`原文有缺失（${gaps} 处）`);
+  if (!details.length) return { main: loaded ? '原文未发现缺失' : '平台原文', details };
+  return { main: details[0], details };
 }
 const DIMENSIONS: Array<[string, number]> = [['品类匹配', 30], ['场景/客户', 15], ['规模/预算', 15], ['资质门槛', 15], ['区域/服务', 10], ['时间/可投性', 10], ['竞争/历史', 5]];
 /** 可显示的评分档位；`excluded` 是状态不是分数档，永不进徽标/筛选项。 */

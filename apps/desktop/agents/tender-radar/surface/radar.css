@@ -206,6 +206,12 @@ button.ticker-item:hover, button.ticker-item:focus-visible { color:var(--accent)
 .badge.blue { background:var(--primary-soft); color:var(--primary-ink); }
 .badge.ok { background:var(--green-soft); color:var(--green); }
 .badge.warn { background:var(--amber-soft); color:var(--amber); }
+.evidence-basis { margin-bottom:10px; font-size:var(--fs-xs); color:var(--text-2); }
+.evidence-basis b { color:var(--text); font-weight:600; }
+.partial-note { padding:10px 13px; border-radius:var(--r-btn); background:var(--amber-soft); color:var(--amber); margin-bottom:12px; font-size:var(--fs-sm); }
+.partial-note p { margin:0; }
+.partial-note ul { margin:6px 0 0 18px; padding:0; }
+.partial-note li { margin-top:2px; }
 .muted { color:var(--text-3); }
 .sep { color:var(--border-strong); margin:0 5px; }
 

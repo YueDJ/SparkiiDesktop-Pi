@@ -6,9 +6,9 @@ import { PrivacyBadge } from './radar-list.js';
 import { ConfirmModal, Layer } from './radar-forms.js';
 import { DocumentPreview, formatFileSize, kindLabel, previewKindOf, type PreviewKind } from './document-preview.js';
 import {
-  bandLabel, buildChangeFeed, deadlineState, decisionOf, dimensionLabel, factsOf, formatWhen, groupDocumentPages, isPrivate,
+  bandLabel, buildChangeFeed, deadlineState, decisionOf, dimensionLabel, evidenceBasis, factsOf, formatWhen, groupDocumentPages, isPrivate,
   LOCAL_STATUS_NAMES, moneyText, openableInPlace, partialNotice, tabsFor, teamAttachments,
-  type ChangeEntry, type DeadlineState, type Decision, type DetailTab, type FactRow, type Opportunity, type PersonalNote,
+  type ChangeEntry, type DeadlineState, type Decision, type DetailTab, type FactRow, type Opportunity, type PartialNotice, type PersonalNote,
 } from '../model.js';
 
 export interface AttachmentBytes { name: string; bytes: Uint8Array; contentType?: string }
@@ -103,13 +103,16 @@ function FactTable({ rows }: { rows: FactRow[] }) {
   </section>;
 }
 
-function FitPanel({ item, busy, actions, pendingExpired, onRefresh }: {
+function FitPanel({ item, busy, actions, pendingExpired, onRefresh, analysis, document }: {
   item: Opportunity; busy: boolean; actions: DetailActions; pendingExpired: boolean; onRefresh(): void;
+  analysis: Analysis | null; document: TenderDocument | null;
 }) {
   const score = item.score;
   const decision = decisionOf(item);
   const pending = decision.code === 'pending' && !pendingExpired;
   const expired = decision.code === 'pending' && pendingExpired;
+  // 没检查过原文就不许说“未发现缺失”：依据只从「属于这条商机的已加载文档」推导。
+  const basis = isPrivate(item) ? null : evidenceBasis(item.id, analysis, document);
   const dimensions = (score?.dimensions ?? []).flatMap((dimension) => {
     const label = dimensionLabel(dimension.key, dimension.reason);
     if (!label) return [];
@@ -129,6 +132,7 @@ function FitPanel({ item, busy, actions, pendingExpired, onRefresh }: {
         : <span className={`badge outline${pending ? ' pending' : ''}`} title={decision.code ? `评分状态代码：${decision.code}` : undefined}>{expired ? '还没算完' : decision.label}</span>}
       {isPrivate(item) && score ? <span className="badge outline local-estimate" title="按本地规则估算，未使用平台数据">本地估算</span> : null}
     </div>
+    {basis ? <p className="evidence-basis" data-testid="evidence-basis" title={basis.details.length ? basis.details.join('\n') : undefined}>依据：<b>{basis.main}</b></p> : null}
     {score ? <>
       {dimensions.length ? <div className="fit-dims">{dimensions.map((dimension) => <div className="fit-dim" key={dimension.key}>
         <span className="fit-dim-label">{dimension.label}</span>
@@ -276,7 +280,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
   const loadDocument = async () => {
     if (privateItem) return;
     setLoading(true); onError(null);
-    try { setDocument(await actions.loadOriginal(item)); } catch (reason) { onError(reason instanceof Error ? reason.message : String(reason)); } finally { setLoading(false); }
+    try { setDocument(await actions.loadOriginal(item)); } catch (reason) { setDocument(null); onError(reason instanceof Error ? reason.message : String(reason)); } finally { setLoading(false); }
   };
   const save = async () => {
     if (!draft.trim()) return;
@@ -308,21 +312,24 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
   const deadline = deadlineState(item);
   const decision = decisionOf(item);
   const changeFeed = isPrivate(item) ? [] : buildChangeFeed(item, timeline);
-  const partial = partialNotice(analysis);
+  // 缺口处数只取平台 contentGaps.length（>0）；没加载原文时宁可不写处数。
+  const loadedDocument = document && document.tenderId === item.id ? document : null;
+  const gapCount = loadedDocument?.contentGaps?.length ? loadedDocument.contentGaps.length : null;
+  const partial = partialNotice(analysis, gapCount);
   return <div className="detail-view">
     <aside className="mini-list" aria-label="当前商机列表"><div className="mini-list-head">当前列表<span>{items.length}</span></div>{items.map((row) => <button key={row.id} className={row.id === item.id ? 'active' : ''} title={row.title} onClick={() => onSelect(row)}>{row.title}<small>{row.score?.total ?? '—'} · {row.category}</small></button>)}</aside>
     <article className="report-pane" ref={(node) => { paneRef.current = node; }}><div className="report-wrap">
       <header className="detail-header">
-        <div className="detail-title-row"><h1>{item.title}</h1><PrivacyBadge item={item} />{partial ? <span className="badge warn" data-testid="partial-badge" title="这份详评基于平台的部分结果">{partial}</span> : null}</div>
+        <div className="detail-title-row"><h1>{item.title}</h1><PrivacyBadge item={item} />{partial ? <span className="badge warn" data-testid="partial-badge" title="这份详评基于平台的部分结果">{partial.badge}</span> : null}</div>
         <DecisionBar item={item} decision={decision} deadline={deadline} pendingExpired={pendingCode === 'pending' && pendingExpired} onRefresh={refreshDetail} />
         <div className="detail-facts"><span>匹配度<b>{item.score?.total ?? '—'} / 100</b>{privateItem ? <span className="badge outline local-estimate" title="按本地规则估算，未使用平台数据">本地估算</span> : null}</span>{!privateItem ? <span>状态<select aria-label="商机状态" value={item.followUp?.status ?? 'new'} disabled={busy} onChange={(event) => actions.status(item, event.target.value)}><option value="new">新商机</option><option value="following">跟进中</option><option value="paused">已暂停</option><option value="won">已中标</option><option value="lost">未中标</option></select></span> : null}{localContactAvailable ? <span className="local-contact">联系人<Icon name="lock" size={10} /><b>{contactLoading ? '读取中…' : contact?.name ?? '未录入'}{contact?.phone ? ` · ${contact.phone}` : ''}</b><button className="icon-btn" aria-label="删除本地联系人" title="删除本地联系人" disabled={busy} onClick={() => setConfirming({ title: '删除本地联系人', body: '联系人只保存在本机，删除后无法恢复。', confirmLabel: '删除', run: removeContact })}><Icon name="trash" size={12} /></button>{contactError ? <small className="error-text" role="alert">{contactError}</small> : null}</span> : null}</div>
         <div className="detail-actions">
-          {privateItem ? <><button className="btn" onClick={() => actions.share(item)} disabled={busy}><Icon name="user" />共享给团队</button><button className={`btn ${item.status === 'following' ? 'soft' : ''}`} onClick={() => actions.status(item, item.status === 'following' ? 'new' : 'following')} disabled={busy}>{item.status === 'following' ? <Icon name="check" /> : <Icon name="lock" />}{item.status === 'following' ? '已跟进 · 本地' : '加入跟进'}</button><select aria-label="本地商机状态" value={item.status ?? 'new'} disabled={busy} onChange={(event) => actions.status(item, event.target.value)}>{Object.entries(LOCAL_STATUS_NAMES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><span className="badge purple" title="本地状态"><Icon name="lock" size={10} /></span><button className="btn" onClick={() => actions.export(item)} disabled={busy}><Icon name="download" />本地导出</button></> : <><button className="btn" onClick={() => actions.claim(item)} disabled={busy}>{item.claim ? '取消认领' : '认领商机'}</button><button className="btn primary" onClick={() => actions.generate(item)} disabled={busy || Boolean(activeAnalysis)}><Icon name="spark" />{item.hasDetail ? '重新生成详评' : '生成团队详评'}</button><button className="btn" disabled={!analysisId || busy} onClick={() => actions.export(item)} title={partial ?? undefined} data-testid="export-brief"><Icon name="download" />导出简报</button><button className="btn" disabled={!actions.openBidAvailable || busy} title={actions.openBidAvailable ? '导入到标书写作' : '平台能力暂不可用'} onClick={() => actions.createBid(item)}><Icon name="doc" />导入到标书写作</button></>}
+          {privateItem ? <><button className="btn" onClick={() => actions.share(item)} disabled={busy}><Icon name="user" />共享给团队</button><button className={`btn ${item.status === 'following' ? 'soft' : ''}`} onClick={() => actions.status(item, item.status === 'following' ? 'new' : 'following')} disabled={busy}>{item.status === 'following' ? <Icon name="check" /> : <Icon name="lock" />}{item.status === 'following' ? '已跟进 · 本地' : '加入跟进'}</button><select aria-label="本地商机状态" value={item.status ?? 'new'} disabled={busy} onChange={(event) => actions.status(item, event.target.value)}>{Object.entries(LOCAL_STATUS_NAMES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><span className="badge purple" title="本地状态"><Icon name="lock" size={10} /></span><button className="btn" onClick={() => actions.export(item)} disabled={busy}><Icon name="download" />本地导出</button></> : <><button className="btn" onClick={() => actions.claim(item)} disabled={busy}>{item.claim ? '取消认领' : '认领商机'}</button><button className="btn primary" onClick={() => actions.generate(item)} disabled={busy || Boolean(activeAnalysis)}><Icon name="spark" />{item.hasDetail ? '重新生成详评' : '生成团队详评'}</button><button className="btn" disabled={!analysisId || busy} onClick={() => actions.export(item)} title={partial?.badge} data-testid="export-brief"><Icon name="download" />导出简报</button><button className="btn" disabled={!actions.openBidAvailable || busy} title={actions.openBidAvailable ? '导入到标书写作' : '平台能力暂不可用'} onClick={() => actions.createBid(item)}><Icon name="doc" />导入到标书写作</button></>}
         </div>
       </header>
       {error ? <Failure error={error} /> : null}
       <FactTable rows={factsOf(item)} />
-      <FitPanel item={item} busy={busy} actions={actions} pendingExpired={pendingCode === 'pending' && pendingExpired} onRefresh={refreshDetail} />
+      <FitPanel item={item} busy={busy} actions={actions} pendingExpired={pendingCode === 'pending' && pendingExpired} onRefresh={refreshDetail} analysis={analysis} document={document} />
       <div className="tabs" role="tablist" aria-label="商机详情分区">{tabsFor(item).map((key, index, all) => {
         const labels: Record<DetailTab, string> = { team: '团队详评', personal: '我的补充', original: '招标原文', attachments: privateItem ? '本地附件' : '附件', timeline: privateItem ? '本地时间线' : '时间线', cases: '相似案例' };
         return <button key={key} role="tab" id={`radar-tab-${key}`} aria-label={labels[key]} aria-selected={tab === key} aria-controls={tab === key ? `radar-panel-${key}` : undefined} tabIndex={tab === key ? 0 : -1} className={`tab ${tab === key ? 'active' : ''}`} onKeyDown={(event) => {
@@ -335,7 +342,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
           globalThis.document.getElementById(`radar-tab-${nextKey}`)?.focus();
         }} onClick={() => { setTab(key); if (key === 'original') void loadDocument(); }}>{key === 'personal' ? <Icon name="lock" size={11} /> : null}{labels[key]}{key === 'team' && analysis ? <span className="tab-count">v{analysis.version}</span> : null}{key === 'personal' && notes.length ? <span className="tab-count">{notes.length}</span> : null}{key === 'attachments' && attachments.length ? <span className="tab-count">{attachments.length}</span> : null}</button>;
       })}</div>
-      {tab === 'team' ? <div role="tabpanel" id="radar-panel-team" aria-labelledby="radar-tab-team"><TeamReport item={item} analysis={analysis} progress={activeAnalysis} busy={busy} actions={actions} feedbackSent={feedbackSent} onFeedback={(worthwhile) => { setFeedbackSent(worthwhile ? 'yes' : 'no'); actions.feedback(item, worthwhile); }} />
+      {tab === 'team' ? <div role="tabpanel" id="radar-panel-team" aria-labelledby="radar-tab-team"><TeamReport item={item} analysis={analysis} progress={activeAnalysis} busy={busy} actions={actions} partial={partial} feedbackSent={feedbackSent} onFeedback={(worthwhile) => { setFeedbackSent(worthwhile ? 'yes' : 'no'); actions.feedback(item, worthwhile); }} />
         {privateItem ? null : timelineLoading || changeFeed.length ? <details className="tl-fold" data-testid="team-timeline-fold">
           <summary><span>变更与行动</span><small className="muted">{timelineLoading ? '读取中…' : `${changeFeed.length} 条`}</small></summary>
           {timelineLoading ? <p className="muted">正在读取平台的变更记录…</p> : <ChangeFeed entries={changeFeed} />}
@@ -370,12 +377,14 @@ const CITATION_REF_LABELS: Record<'evidence' | 'requirement' | 'fact', string> =
   evidence: '原文证据', requirement: '招标要求', fact: '招标事实',
 };
 
-function TeamReport({ item, analysis, progress, busy, actions, feedbackSent, onFeedback }: { item: Opportunity; analysis: Analysis | null; progress: AnalysisProgress | null; busy: boolean; actions: DetailActions; feedbackSent?: 'yes' | 'no' | null; onFeedback?(worthwhile: boolean): void }) {
+function TeamReport({ item, analysis, progress, busy, actions, partial, feedbackSent, onFeedback }: { item: Opportunity; analysis: Analysis | null; progress: AnalysisProgress | null; busy: boolean; actions: DetailActions; partial: PartialNotice | null; feedbackSent?: 'yes' | 'no' | null; onFeedback?(worthwhile: boolean): void }) {
   if (isPrivate(item)) return <div className="empty-report"><span className="er-icon"><Icon name="user" size={24} /></span><h2>共享后可生成团队详评</h2><button className="btn primary" onClick={() => actions.share(item)} disabled={busy}>共享给团队</button></div>;
   if (progress?.status === 'failed') return <div className="state-banner error" role="alert">{progress.error?.message ?? '团队详评生成失败'}<button className="btn small" onClick={() => actions.generate(item)}>重试</button></div>;
   if (progress?.status === 'cancelled') return <div className="state-banner offline">团队详评已取消<button className="btn small" onClick={() => actions.generate(item)}>重新生成</button></div>;
   if (progress) return <div className="progress-card"><div className="progress-head"><h2>正在生成团队详评</h2><span className="badge blue">{Math.round(progress.progress)}%</span></div><div className="progress-steps">{['读取招标文件', '匹配产品与资质', '检索相似案例', '生成报告'].map((label, index) => <div className={`step ${progress.progress >= (index + 1) * 25 ? 'done' : ''}`} key={label}><span className="step-dot">{progress.progress >= (index + 1) * 25 ? <Icon name="check" size={10} /> : index + 1}</span>{label}</div>)}</div><div className="progress-bar"><div className="progress-fill" style={{ width: `${progress.progress}%` }} /></div>{progress.message ? <p className="muted">{progress.message}</p> : null}<button className="btn small" onClick={() => actions.cancel(progress.analysisId)}>取消</button></div>;
   if (!analysis) return <div className="empty-report"><span className="er-icon"><Icon name="spark" size={24} /></span><h2>还没有团队详评</h2><button className="btn primary" disabled={busy} onClick={() => actions.generate(item)}>生成团队详评</button><div className="er-meta">约 1–3 分钟 · 生成前确认额度与成本</div></div>;
-  const partial = partialNotice(analysis);
-  return <div className="team-report">{partial ? <div className="state-banner offline" data-testid="report-partial" role="status">{partial}。这是平台给出的部分结果。</div> : null}{analysis.sections.map((section) => <section className="report-section" key={section.number}><div className="section-head"><span className="section-num">{section.number}</span><h3>{section.title}</h3></div><Markdown text={section.markdown} />{section.citations.length ? <div className="citation-list">{section.citations.map((id) => { const citation = analysis.citations.find((entry) => entry.id === id); return citation ? <div className="citation" key={id}>{citation.ref ? <span className="c-type">{CITATION_REF_LABELS[citation.ref]}</span> : null}<span>{citation.title} {citation.locator}</span></div> : null; })}</div> : null}</section>)}<div className="feedback-strip"><span>{feedbackSent ? '已反馈，感谢' : '这条详评对你有用吗'}</span><button className="btn small" disabled={busy || Boolean(feedbackSent)} onClick={() => onFeedback ? onFeedback(true) : actions.feedback(item, true)}>值得</button><button className="btn small ghost" disabled={busy || Boolean(feedbackSent)} onClick={() => onFeedback ? onFeedback(false) : actions.feedback(item, false)}>不值得</button></div></div>;
+  return <div className="team-report">{partial ? <div className="partial-note" data-testid="report-partial" role="status">
+    <p><span className="badge warn">{partial.badge}</span></p>
+    {partial.reasons.length ? <ul data-testid="partial-reasons">{partial.reasons.map((reason) => <li key={reason} data-testid="partial-reason">{reason}</li>)}</ul> : null}
+  </div> : null}{analysis.sections.map((section) => <section className="report-section" key={section.number}><div className="section-head"><span className="section-num">{section.number}</span><h3>{section.title}</h3></div><Markdown text={section.markdown} />{section.citations.length ? <div className="citation-list">{section.citations.map((id) => { const citation = analysis.citations.find((entry) => entry.id === id); return citation ? <div className="citation" key={id}>{citation.ref ? <span className="c-type">{CITATION_REF_LABELS[citation.ref]}</span> : null}<span>{citation.title} {citation.locator}</span></div> : null; })}</div> : null}</section>)}<div className="feedback-strip"><span>{feedbackSent ? '已反馈，感谢' : '这条详评对你有用吗'}</span><button className="btn small" disabled={busy || Boolean(feedbackSent)} onClick={() => onFeedback ? onFeedback(true) : actions.feedback(item, true)}>值得</button><button className="btn small ghost" disabled={busy || Boolean(feedbackSent)} onClick={() => onFeedback ? onFeedback(false) : actions.feedback(item, false)}>不值得</button></div></div>;
 }

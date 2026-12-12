@@ -255,7 +255,21 @@ export interface TenderDocument {
   tenderId: string;
   pages: DocumentPage[];
   contentHash?: string;
+  /** Platform's read of the original document for the current version. */
+  status?: TenderDocumentStatus;
+  /** Holes in the stored text; only `length` is meaningful to the client. */
+  contentGaps?: TenderContentGap[];
   source?: { kind: 'archived' | 'evidence'; name?: string; url?: string; fetchedAt?: string };
+}
+
+/** `ok` = current version has readable text; `missing` = no version does; `outdated` = only superseded versions do. */
+export type TenderDocumentStatus = 'ok' | 'missing' | 'outdated';
+
+/** One missing stretch of stored text; `paragraph` is only anchored inside one paragraph. */
+export interface TenderContentGap {
+  source?: 'announcement' | 'attachment' | 'attachment_text';
+  ord?: number;
+  paragraph?: number;
 }
 
 export type TimelineKind = 'published' | 'correction' | 'claimed' | 'analysis' | 'status' | 'news';
@@ -362,6 +376,8 @@ export interface AnalysisSection {
 /** `code` values the client knows how to say in Chinese; anything else stays unlabelled. */
 export interface AnalysisWarning {
   code?: string;
+  /** Platform sentence for the same code; the client shows its own copy, keyed by code. */
+  message?: string;
 }
 
 export interface Analysis {
