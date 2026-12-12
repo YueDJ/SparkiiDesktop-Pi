@@ -70,6 +70,34 @@ async function expectCode(promise: Promise<unknown>, code: string): Promise<Tend
 }
 
 describe('TenderRadarClient reads and explicit mock fixtures', () => {
+  it('passes the live /v1/tenders shape through unchanged (counts/items/page, band inside score)', async () => {
+    // Fixture copied from the real deployment response (2026-12-12, qa-sales).
+    // Do not replace it with a fake `{ data: { items } }` envelope: the platform returns
+    // the list object at the top level, and `band` lives in `score.band`.
+    const live = {
+      counts: { all: 95, following: 0, strong: 1, urgent: 19 },
+      items: [{
+        agencyName: '华采招标集团有限公司', bidMethod: '公开招标', bidNo: 'HCZB-2026-ZB1791',
+        buyer: '巢湖学院', category: 'goods', categoryNames: ['直饮水设备'],
+        deadline: '2026-12-31T00:00:00+08:00', followUp: false, hasDetail: true,
+        id: '66aea5be88164691bcf0b2dab53105af', kind: 'tender', privacy: 'team',
+        publishedAt: '2026-12-11T00:00:00+08:00', region: '安徽/合肥/包河区',
+        score: { band: 'watch', confidence: 'low', total: 54, type: 'quick' },
+        summary: '直饮水设备采购', title: '巢湖学院直饮水设备采购项目', updatedAt: '2026-12-11T00:00:00+08:00', version: 1,
+      }],
+      page: { cursor: 'bzoyMA', hasMore: true, total: 95 },
+    };
+    const { client, request } = harness(async () => ok(live));
+    const list = await client.listTenders({ limit: 100 });
+    expect(list.items).toHaveLength(1);
+    expect(list.items[0].score?.band).toBe('watch');
+    expect((list as unknown as { counts: { all: number } }).counts.all).toBe(95);
+    expect(list.page).toEqual({ cursor: 'bzoyMA', hasMore: true, total: 95 });
+    // 分页参数是 limit，不是 pageSize。
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ path: '/v1/tenders', query: { limit: 100 } }));
+    expect(request.mock.calls[0][0].query).not.toHaveProperty('pageSize');
+  });
+
   it('uses relative transport paths for list/detail/document/attachment/timeline/similar/news/health/usage/me', async () => {
     const transport = createTenderRadarMockTransport();
     const client = new TenderRadarClient({ transport });

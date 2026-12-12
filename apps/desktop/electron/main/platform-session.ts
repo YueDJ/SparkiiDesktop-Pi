@@ -996,24 +996,50 @@ export class PlatformSession {
         });
       } catch (error) {
         const aborted = (error as { name?: string })?.name === 'AbortError';
+        this.logPlatformRequest(url, opts.method, 0, sentRequestId, aborted ? 'aborted' : 'network');
         // auth abort（撤销/过期）与超时是两件事：前者代表票已作废，后者只是网络慢。
         if (aborted && !timedOut && generation !== this.abortGeneration) return { ok: false, kind: 'aborted' };
         return { ok: false, kind: 'network' };
       }
-      // ① 传输层：HTTP >= 500 与非 JSON 一律网络/服务不可用，不清票、不降级（M3）。
-      if (response.status >= 500) return { ok: false, kind: 'server' };
       // 服务端生成的 X-Request-Id 才是可与日志对上的那个；入站值只作本轮兜底。
-      this.lastRequestId = response.headers.get('x-request-id') || sentRequestId;
+      const requestId = response.headers.get('x-request-id') || sentRequestId;
+      this.lastRequestId = requestId;
+      // ① 传输层：HTTP >= 500 与非 JSON 一律网络/服务不可用，不清票、不降级（M3）。
+      if (response.status >= 500) {
+        this.logPlatformRequest(url, opts.method, response.status, requestId, 'server');
+        return { ok: false, kind: 'server' };
+      }
       const type = response.headers.get('content-type') ?? '';
-      if (!type.includes('application/json')) return { ok: false, kind: 'server' };
+      if (!type.includes('application/json')) {
+        this.logPlatformRequest(url, opts.method, response.status, requestId, 'non_json');
+        return { ok: false, kind: 'server' };
+      }
       let json: unknown = null;
       try { json = await response.json(); } catch { json = null; }
-      if (json === null) return { ok: false, kind: 'server' };
+      if (json === null) {
+        this.logPlatformRequest(url, opts.method, response.status, requestId, 'invalid_json');
+        return { ok: false, kind: 'server' };
+      }
+      const code = Number((json as { code?: unknown }).code);
+      this.logPlatformRequest(url, opts.method, response.status, requestId, 'ok', Number.isFinite(code) ? code : undefined);
       return { ok: true, response: { status: response.status, headers: response.headers, json } };
     } finally {
       clearTimeout(timer);
       if (opts.track) this.running.delete(controller);
     }
+  }
+
+  /** 平台请求的结构化日志：一个 X-Request-Id 同时对上 ragflow / radar。不落票、不落口令。 */
+  private logPlatformRequest(
+    url: string, method: string, status: number, requestId: string, outcome: string, code?: number,
+  ): void {
+    let path = url;
+    let origin = '';
+    try { const parsed = new URL(url); path = parsed.pathname; origin = parsed.origin; } catch { /* keep raw */ }
+    this.options.log?.(status >= 400 || outcome !== 'ok' ? 'warn' : 'info',
+      status >= 400 || outcome !== 'ok' ? 'platform_request_failed' : 'platform_request', {
+        method, path, origin, status, requestId, outcome, ...(code !== undefined ? { code } : {}),
+      });
   }
 
   private async readStored(): Promise<StoredSession | null> {
