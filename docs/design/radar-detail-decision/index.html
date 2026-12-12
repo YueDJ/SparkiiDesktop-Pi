@@ -371,7 +371,6 @@ code{font-family:var(--mono)}
 .excl-row{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:8px;align-items:start;font-size:12.5px;line-height:1.55;color:var(--ink-2)}
 .excl-row .x{display:grid;place-items:center;width:15px;height:15px;margin-top:2px;border-radius:4px;background:var(--risk-soft);color:var(--risk-ink);font-size:10px;font-weight:700}
 .excl-row b{color:var(--ink);font-weight:600}
-.excl-row .src{font-size:11px;color:var(--ink-3);white-space:nowrap;padding-top:2px}
 .excl-note{font-size:11.5px;color:var(--ink-3)}
 .doc-src{display:flex;align-items:center;gap:8px;padding:7px 12px;border-top:1px solid var(--line);background:var(--control);font-size:11.5px;color:var(--ink-3)}
 .doc-src b{color:var(--ink-2);font-weight:600}
@@ -1284,14 +1283,14 @@ code{font-family:var(--mono)}
       </div>
       <p class="factline">深圳市第二人民医院拟采购医用直饮水系统 <b>22</b> 套（含安装与 5 年维保），预算 <b>240.00 万元</b>，广东深圳；<b>12 月 16 日 17:00</b> 报名截止，<b>12 月 20 日 17:00</b> 投标截止。</p>
       <div class="excl">
-        <div class="excl-row"><span class="x">✕</span><span><b>资质不具备：</b>投标人须持《医疗器械经营许可证》（二类）并提供生产厂家针对本项目的授权书；我们没有二类经营许可，也拿不到厂家项目授权。</span><span class="src">段 9 · 原文</span></div>
-        <div class="excl-row"><span class="x">✕</span><span><b>门槛越级：</b>注册资本不低于 5 000 万元，且近三年同类项目业绩不少于 3 个（单项 ≥ 200 万）。</span><span class="src">段 3 · 原文</span></div>
+        <div class="excl-row"><span class="x">✕</span><span><b>投标产品须提供《涉及饮用水卫生安全产品卫生许可批件》，且批件型号须覆盖本项目全部机型。</b>　我们的批件只覆盖 2 个在售机型，400G 那款不在批件型号里。</span></div>
+        <div class="excl-row"><span class="x">✕</span><span><b>注册资本不低于 5 000 万元，且近三年同类项目业绩不少于 3 个（单项 ≥ 200 万）。</b>　注册资本与业绩条数都不够。</span></div>
         <p class="excl-note">匹配分 54/100 仅供参考，不参与排序：硬性资格不满足时，价格与品类优势都换不成中标。</p>
       </div>
       <div class="nextstep">
         <span class="lbl">下一步</span>
-        <span class="txt">不投这条。只剩三件事可做：<b>由持证厂商投标、我们做安装分包</b>（段 4 未禁止分包）／转给合作方／标记已忽略。</span>
-        <span class="acts"><button class="btn small">看排除条款</button><button class="btn small ghost">标记已忽略</button></span>
+        <span class="txt">不投这条。只剩三件事可做：<b>由持证厂商投标、我们做安装分包</b>（公告未禁止分包）／转给合作方／标记已忽略。</span>
+        <span class="acts"><button class="btn small">复制排除项</button><button class="btn small ghost">标记已忽略</button></span>
       </div>
     </section>
 
@@ -1309,10 +1308,10 @@ code{font-family:var(--mono)}
           <div class="rep-h"><b>团队详评</b><span class="meta">未生成 · 被硬性排除，不再花额度</span></div>
           <div class="card-b" style="display:flex;flex-direction:column;gap:8px;font-size:12.5px;line-height:1.6;color:var(--ink-2)">
             <div><span class="pill red">排除</span> <b>不以评分定去向</b>：本条两条资格条款都不满足，评分只用于同类项目排序，不能推翻排除结论。</div>
-            <div><span class="pill gray">依据</span> 原文段 3（业绩与注册资本）、段 9（医疗器械经营许可与厂家授权），来自 12-07 抓取的 v1 正文。</div>
-            <div><span class="pill green">还有一条路</span> 段 4 只禁止联合体，没禁止分包 —— 找持证厂商做投标主体、我们承接安装与维保，是可谈的。</div>
+            <div><span class="pill gray">依据</span> 评分返回的 blockers 字段（资格条款原文）· 暂不支持跳到原文：blockers 只有字符串，没有段落锚点。</div>
+            <div><span class="pill green">还有一条路</span> 公告只禁止联合体，没禁止分包 —— 找持证厂商做投标主体、我们承接安装与维保，是可谈的。</div>
           </div>
-          <div class="basis"><span class="pill gray">动作</span>不生成详评（预计 ¥2）· 点「看排除条款」跳到原文段 3 与段 9</div>
+          <div class="basis"><span class="pill gray">动作</span>不生成详评（预计 ¥2）· 排除项照 blockers 原文展示，不给原文跳转</div>
         </div>
         <div class="card">
           <div class="card-h">四态口径 <span class="sub">建议投标 / 建议观望 / 建议放弃 / 不适合投标</span></div>
@@ -1333,7 +1332,7 @@ code{font-family:var(--mono)}
               <tr><td class="name">广***医疗科技有限公司</td><td class="num">256.40 万</td><td class="num">2025-08</td></tr>
             </tbody>
           </table>
-          <div class="pfoot">这个档位的 3 条中标人全部持二类医疗器械经营许可 · 我们不在其中</div>
+          <div class="pfoot">这个档位的 3 条中标人都有覆盖本机型的批件与同类业绩 · 我们不在其中</div>
         </div>
         <div class="card">
           <div class="card-h">关键事实 <span class="count">6 项</span></div>
@@ -1464,7 +1463,7 @@ var SPEC_NOTES = {
   'material-missing': ['', '同一位置的「暂时没有 / 需要管理员开启」：原因、什么时候会有、谁能让它有、现在能做什么，四行写完；队列位次不承诺时间，也没有「催一下」这种假动作。管理员路径具体到「设置 → 招标雷达 → 附件」。右侧栏把三态规则画出来，提示实现者这不是一次性文案。'],
   'peers-cases': ['', '中标同行给了整块宽度：表 + 区间条 + 一句「这条落在哪」，市场位置一眼能看懂；我方那行只加一个极轻的「我方」标记，不做团队维度汇总。下方是相似案例卡，两块的排序口径都写在卡片脚注里。'],
   'peers-empty': ['', '空态区分「数据没有 / 能力没开 / 筛选太窄」三种原因，各自给不同动作：放宽到同省、跨品类参考、或什么都不用做（不是权限问题）。不放「暂无数据」，也不放示例行。'],
-  'detail-excluded': ['', '第四种状态：excluded（硬性资格不满足）独立成红底「不适合投标」+ 一句排除原因，不压进「放弃」。分项分数只标「仅供参考、不参与排序」，也不给「加入跟进」这种默认动作；能做的只剩分包 / 转介绍 / 忽略三件。'],
+  'detail-excluded': ['', '第四种状态：excluded（硬性资格不满足）独立成红底「不适合投标」+ 一句排除原因，不压进「放弃」。分项分数只标「仅供参考、不参与排序」，也不给「加入跟进」这种默认动作；能做的只剩分包 / 转介绍 / 忽略三件。<b>注意</b>：这一态只吃 <code>score.blockers[]</code>，而该字段今天恒空（模型把硬性条款写进了 risks），所以画面是提示词修好后的目标形态；blockers 只是字符串、没有原文锚点，因此排除项不标段号、也不提供跳转。'],
   'attachments': ['', '附件命名：附件 N（M 页），平台能识别时再加 displayName（招标文件 / 评分办法）；没有名字就只给序号，不拿内容哈希当文件名。PDF 预览才有「附件 2 · 第 2 页 / 共 38 页」这种分页，公告正文永远按段落读。']
 };
 
