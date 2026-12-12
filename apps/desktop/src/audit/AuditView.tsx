@@ -284,6 +284,8 @@ export function AuditView(props: AuditViewProps) {
               payloadSummary: r.payloadSummary,
               denied: isAuditDenied(r),
               executed: r.decision ? true : undefined,
+              eventCount: r.eventCount,
+              firstTs: r.firstTs,
             }))} />
           </Card>
         ) : (
@@ -300,7 +302,10 @@ export function AuditView(props: AuditViewProps) {
                 )}
                 {filtered.map((r, i) => (
                   <tr key={r.id ?? i}>
-                    <td>{fmt(r.ts)}</td>
+                    <td>
+                      {fmt(r.ts)}
+                      {r.eventCount && r.eventCount > 1 ? <span className="ui-muted">{` ·×${r.eventCount}`}</span> : null}
+                    </td>
                     <td>{r.agentName ?? (r.sessionId ? `会话 ${r.sessionId.slice(0, 8)}` : '-')}</td>
                     <td>{r.action ?? '-'}</td>
                     <td>{r.actor ?? '-'}</td>

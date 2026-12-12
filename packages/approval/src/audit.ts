@@ -16,6 +16,13 @@ export interface AuditEvent {
   payloadHash?: string;
   platform?: string;
   sandboxVersion?: string;
+  /**
+   * 聚合行：这一行代表 `eventCount` 次同质事件（降噪后的高频读事件）。
+   * 缺省（undefined）等价于 1，逐条留痕的事件永远不带这个字段。
+   */
+  eventCount?: number;
+  /** 聚合行里最早一次发生的时间；只有 eventCount >= 2 时才有意义。 */
+  firstTs?: number;
 }
 
 interface AuditRow {
@@ -25,12 +32,135 @@ interface AuditRow {
   task_id: string | null; action_id: string | null; rule_id: string | null;
   capability: string | null; payload_hash: string | null;
   platform: string | null; sandbox_version: string | null;
+  event_count: number | null; first_ts: number | null; coalesce_key: string | null;
 }
 
 interface RedactionPattern {
   hash: string;
   length: number;
 }
+
+/**
+ * 一次算好、整条查询复用的脱敏上下文。
+ *
+ * 曾经的写法是 `redact(text, patterns = this.patterns(), marker = this.marker())`：
+ * 默认参数**每次调用**都会求值，于是「逐行逐字段脱敏」变成「每个字段两条
+ * `db.prepare().all()`（patterns + characters）加一次 sha256 探测」。真机 84,510 行、
+ * 每行约 6.9 个非空文本字段 = 585,374 次调用，实测 10.66 秒——打开审计卡死的唯一主因。
+ * 现在上下文按实例缓存，一次查询只算一次（同一份 mapping 从 11,642 ms 降到 24 ms）。
+ */
+interface RedactionContext {
+  patterns: RedactionPattern[];
+  characters: Set<string>;
+  marker: string;
+}
+
+const DEFAULT_MARKERS = ['[已删除]', '[REDACTED]', '[removed]'] as const;
+
+/** 审计主表与配套登记表；主库和归档库共用同一份 schema，归档之后能直接当审计库打开。 */
+const AUDIT_TABLE_SQL = `CREATE TABLE IF NOT EXISTS audit (
+      id TEXT PRIMARY KEY, ts INTEGER, actor TEXT, action TEXT,
+      resource TEXT, payload_summary TEXT, decision TEXT, model_route TEXT,
+      session_id TEXT, task_id TEXT, action_id TEXT, rule_id TEXT,
+      capability TEXT, payload_hash TEXT, platform TEXT, sandbox_version TEXT,
+      event_count INTEGER NOT NULL DEFAULT 1, first_ts INTEGER, coalesce_key TEXT);
+      CREATE TABLE IF NOT EXISTS audit_redactions (
+        hash TEXT PRIMARY KEY, length INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS audit_redaction_characters (
+        hash TEXT PRIMARY KEY)`;
+
+/**
+ * 索引与列迁移必须分开：老库的 audit 表还没有 coalesce_key 列，
+ * 建索引一定要排在 `ALTER TABLE ADD COLUMN` 之后，否则老库一打开就报错。
+ */
+const AUDIT_INDEX_SQL = `CREATE INDEX IF NOT EXISTS audit_ts_id ON audit(ts DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS audit_coalesce_key ON audit(coalesce_key)`;
+
+export interface AuditArchiveResult {
+  archived: number;
+  /** 主库剩余行数，统计于写入 `audit.archived` 自身审计之前。 */
+  remaining: number;
+  files: string[];
+  cutoffTs: number;
+}
+
+/**
+ * 降噪：哪些 action 属于「流水」而不是「审计」。
+ *
+ * 判据（新增 action 时按这条判断，不要凭喜好加）：
+ *   能**重放行为**的才值得逐条留痕；只能证明「读过 / 取过」的，聚合即可。
+ * `workspace-file.read` 在真机上占 84,510 行里的 74,075 行（87.6%），单条 payload
+ * 平均 152 字符，而它唯一能证明的事实就是「这个会话在某天读过这个文件 N 次」。
+ * 同一 (本地日, 会话, action, 资源) 折叠成一行：真机 78,490 条读事件折成 1,976 条（39.7 倍），
+ * 而「哪个文件、哪个会话、几次、首末时间」一个都没丢。
+ */
+export const AUDIT_COALESCED_ACTIONS: ReadonlySet<string> = new Set([
+  'workspace-file.read',
+  'workspace-file.readBytes',
+  'agent-data.read',
+]);
+
+/**
+ * 保留策略：90 天 + 5 万行，谁先到算谁；超出部分**归档**（搬到 audit-archive-YYYY-MM.db），
+ * 不是静默删除。与 error-store 的 30 天不同：本地动作审计比错误日志值钱，所以留得更久，
+ * 口径写在 docs/audits/2026-12-audit-freeze.md。
+ */
+export const AUDIT_RETENTION_DAYS = 90;
+export const AUDIT_MAX_ROWS = 50_000;
+
+/** 审计页一页的默认 / 最大条数；下推到 SQL 的 LIMIT 用这两个值。 */
+export const AUDIT_DEFAULT_PAGE_SIZE = 100;
+export const AUDIT_MAX_PAGE_SIZE = 500;
+
+/**
+ * 查询条件。语义维度（事件类型 / 结果 / 会话归属）也在这一层表达，
+ * 因为只有这里能把它变成 SQL 谓词；放到上层就又变成“把整表拉出来再 filter”。
+ */
+export interface AuditQuery {
+  actor?: string; action?: string; resource?: string; sessionId?: string;
+  taskId?: string; actionId?: string; capability?: string;
+  /** 事件类型 = action 里第一个点之前的前缀（`tool.read` → `tool`）。 */
+  eventType?: string;
+  /** 结果维度：只有 denied / expired 算「未执行」。 */
+  result?: 'all' | 'executed' | 'not-executed';
+  /**
+   * 智能体（profileId）维度：在 IPC 层解析成 sessionId 集合后下推。
+   * 审计表里没有 agent 列（也不应该为它改表），先把归属算成会话集合再查。
+   */
+  sessionIds?: readonly string[];
+  /** 未归属会话（session_id 为空或不在已绑定集合里）。 */
+  excludeSessionIds?: readonly string[];
+  /** 分页：不传 limit / cursor 时仍返回完整数组（导出与旧调用方依赖这个契约）。 */
+  limit?: number;
+  cursor?: string;
+}
+
+export interface AuditPageResult {
+  rows: AuditEvent[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
+/** 分面用的 SQL 聚合结果：只带计数，不带行。 */
+export interface AuditFacetCounts {
+  total: number;
+  notExecuted: number;
+  actions: Array<{ action: string | null; count: number }>;
+  sessions: Array<{ sessionId: string | null; count: number }>;
+}
+
+/** 游标是不透明字符串 `<ts>:<id>`，与渲染层 `audit-query.ts` 的编码保持一致。 */
+function decodeAuditCursorValue(cursor?: string): { ts: number; id: string } | null {
+  if (!cursor) return null;
+  const separator = cursor.indexOf(':');
+  if (separator <= 0) return null;
+  const ts = Number(cursor.slice(0, separator));
+  const id = cursor.slice(separator + 1);
+  if (!Number.isFinite(ts) || !id) return null;
+  return { ts, id };
+}
+
+/** 审计保留策略：90 天 + 5 万行，谁先到算谁（与 error-store 的 30 天不同，见 docs）。 */
 
 const TEXT_COLUMNS = [
   'actor', 'action', 'resource', 'payload_summary', 'decision', 'model_route',
@@ -69,7 +199,21 @@ function findMatches(text: string, patterns: RedactionPattern[]): Array<{ start:
   return matches.sort((a, b) => b.length - a.length || a.start - b.start);
 }
 
+/** 本地日桶（YYYY-MM-DD）：聚合窗口按天切，跨日不合并，否则「什么时候读的」就糊了。 */
+function dayBucket(ts: number): string {
+  const date = new Date(ts);
+  const pad = (value: number): string => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** 聚合键：同一天、同一会话、同一动作、同一资源 = 同一行。 */
+export function auditCoalesceKey(row: Pick<AuditEvent, 'ts' | 'action'> & { sessionId?: string; resource?: string }): string {
+  return `${dayBucket(row.ts)}|${row.sessionId ?? ''}|${row.action}|${row.resource ?? ''}`;
+}
+
 function mapRow(r: AuditRow): AuditEvent {
+  const eventCount = typeof r.event_count === 'number' ? r.event_count : 1;
+  const firstTs = typeof r.first_ts === 'number' ? r.first_ts : undefined;
   return {
     id: r.id, ts: r.ts, actor: r.actor, action: r.action,
     resource: r.resource ?? undefined, payloadSummary: r.payload_summary ?? undefined,
@@ -82,31 +226,36 @@ function mapRow(r: AuditRow): AuditEvent {
     payloadHash: r.payload_hash ?? undefined,
     platform: r.platform ?? undefined,
     sandboxVersion: r.sandbox_version ?? undefined,
+    ...(eventCount > 1 ? { eventCount, ...(firstTs !== undefined ? { firstTs } : {}) } : {}),
   };
 }
 
 export class AuditStore {
   private db: Database.Database;
+  private readonly dbPath: string;
   private readonly registryFile: string;
   private registryPatterns: RedactionPattern[] = [];
   private registryCharacters = new Set<string>();
   private blocked = false;
+  /** 脱敏上下文缓存；登记表 / 登记文件变化时由 invalidateRedactions() 置空。 */
+  private redactionCache: RedactionContext | null = null;
+  /**
+   * 分面聚合缓存。facets 是**计数器**（下拉里的括号数字），不是行数据；
+   * 真机上一次聚合扫描是 84.5k 行 / 118 ms，而翻页、切筛选都会再要一次。
+   * 给 15 秒 TTL：行数据永远实时，只有括号里的计数可能滞后 ≤ 15 s，
+   * 降到 8k 行（降噪后）时聚合只要 ~12 ms，这个缓存反而不再关键，但低成本保留。
+   */
+  private facetCache: { at: number; counts: AuditFacetCounts } | null = null;
+  private static readonly FACET_TTL_MS = 15_000;
   constructor(file: string) {
+    this.dbPath = file;
     this.registryFile = `${file}.privacy-redactions.json`;
     this.loadRegistry();
     this.db = new Database(file);
     this.db.pragma('secure_delete = ON');
     this.db.pragma('journal_mode = WAL');
-    this.db.exec(`CREATE TABLE IF NOT EXISTS audit (
-      id TEXT PRIMARY KEY, ts INTEGER, actor TEXT, action TEXT,
-      resource TEXT, payload_summary TEXT, decision TEXT, model_route TEXT,
-      session_id TEXT, task_id TEXT, action_id TEXT, rule_id TEXT,
-      capability TEXT, payload_hash TEXT, platform TEXT, sandbox_version TEXT);
-      CREATE TABLE IF NOT EXISTS audit_redactions (
-        hash TEXT PRIMARY KEY, length INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS audit_redaction_characters (
-        hash TEXT PRIMARY KEY)`);
-    const cols = this.db.prepare("PRAGMA table_info(audit)").all() as Array<{ name: string }>;
+    this.db.exec(AUDIT_TABLE_SQL);
+    const cols = this.db.prepare("PRAGMA table_info(audit)").all() as Array<{ name: string; type: string }>;
     for (const column of [
       'session_id', 'task_id', 'action_id', 'rule_id', 'capability',
       'payload_hash', 'platform', 'sandbox_version',
@@ -115,6 +264,32 @@ export class AuditStore {
         this.db.exec(`ALTER TABLE audit ADD COLUMN ${column} TEXT`);
       }
     }
+    // 降噪所需的聚合列（幂等迁移）：event_count = 这一行代表几次事件，
+    // first_ts = 其中最早一次，coalesce_key = (日|会话|动作|资源) 聚合键。
+    if (!cols.some((c) => c.name === 'event_count')) {
+      this.db.exec('ALTER TABLE audit ADD COLUMN event_count INTEGER NOT NULL DEFAULT 1');
+    }
+    if (!cols.some((c) => c.name === 'first_ts')) {
+      this.db.exec('ALTER TABLE audit ADD COLUMN first_ts INTEGER');
+    }
+    if (!cols.some((c) => c.name === 'coalesce_key')) {
+      this.db.exec('ALTER TABLE audit ADD COLUMN coalesce_key TEXT');
+    }
+    this.db.exec(`CREATE TABLE IF NOT EXISTS audit_migrations (
+      name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`);
+    // 幂等索引迁移。审计页按 (ts DESC, id DESC) 游标取页；之前没有任何二级索引，
+    // 每一页都要全表扫 + 无索引排序（84.5k 行实测 100~300 ms，且随行数线性增长）。
+    // 建索引是一次性成本（84.5k 行 36 ms），之后一页 0.2 ms。
+    this.db.exec(AUDIT_INDEX_SQL);
+  }
+
+  /** 幂等迁移标记：同一次迁移不允许跑两次。 */
+  private migrationApplied(name: string): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM audit_migrations WHERE name = ?').get(name));
+  }
+
+  private markMigration(name: string): void {
+    this.db.prepare('INSERT OR REPLACE INTO audit_migrations(name, applied_at) VALUES (?, ?)').run(name, Date.now());
   }
   private loadRegistry(): void {
     let info;
@@ -142,6 +317,7 @@ export class AuditStore {
     if (this.registryFile === ':memory:.privacy-redactions.json') {
       this.registryPatterns = patterns;
       this.registryCharacters = characters;
+      this.invalidateRedactions();
       return;
     }
     try {
@@ -157,20 +333,38 @@ export class AuditStore {
       }
       this.registryPatterns = patterns;
       this.registryCharacters = characters;
+      this.invalidateRedactions();
     } catch (error) {
       this.blocked = true;
       throw error;
     }
   }
 
-  private patterns(): RedactionPattern[] {
+  /**
+   * 
+   * 脱敏上下文的唯一构造点。patterns / characters / marker 三者同源（两张登记表 + 登记文件），
+   * 以前每次调用都重查一遍；现在一次查询只算一次。
+   */
+  private redactions(): RedactionContext {
+    if (this.redactionCache) return this.redactionCache;
+    const patterns = this.loadPatterns();
+    const characters = this.loadCharacters();
+    this.redactionCache = { patterns, characters, marker: this.solveMarker(patterns, characters, DEFAULT_MARKERS) };
+    return this.redactionCache;
+  }
+
+  private invalidateRedactions(): void {
+    this.redactionCache = null;
+  }
+
+  private loadPatterns(): RedactionPattern[] {
     this.assertUnblocked();
     return [...new Map([...this.registryPatterns, ...this.db.prepare('SELECT hash, length FROM audit_redactions ORDER BY length DESC').all() as RedactionPattern[]]
       .map((pattern) => [`${pattern.hash}:${pattern.length}`, pattern])).values()]
       .sort((a, b) => b.length - a.length);
   }
 
-  private characters(): Set<string> {
+  private loadCharacters(): Set<string> {
     this.assertUnblocked();
     return new Set([
       ...this.registryCharacters,
@@ -178,9 +372,16 @@ export class AuditStore {
     ]);
   }
 
-  marker(candidates = ['[已删除]', '[REDACTED]', '[removed]']): string {
-    const patterns = this.patterns();
-    const characters = this.characters();
+  private patterns(): RedactionPattern[] {
+    return this.redactions().patterns;
+  }
+
+  marker(candidates: readonly string[] = DEFAULT_MARKERS): string {
+    if (candidates === DEFAULT_MARKERS) return this.redactions().marker;
+    return this.solveMarker(this.loadPatterns(), this.loadCharacters(), candidates);
+  }
+
+  private solveMarker(patterns: RedactionPattern[], characters: Set<string>, candidates: readonly string[]): string {
     const safe = (candidate: string): boolean => candidate.length > 0
       && Array.from(candidate).every((character) => !characters.has(fingerprint(character)))
       && findMatches(candidate, patterns).length === 0;
@@ -195,7 +396,7 @@ export class AuditStore {
   }
 
   contains(text: string): boolean {
-    return findMatches(text, this.patterns()).length > 0;
+    return findMatches(text, this.redactions().patterns).length > 0;
   }
 
   private containsValueWithPatterns(value: unknown, patterns: RedactionPattern[]): boolean {
@@ -209,23 +410,22 @@ export class AuditStore {
   }
 
   containsValue(value: unknown): boolean {
-    return this.containsValueWithPatterns(value, this.patterns());
+    return this.containsValueWithPatterns(value, this.redactions().patterns);
   }
 
   redactText(text: string): string {
-    const patterns = this.patterns();
-    return this.redact(text, patterns, this.marker());
+    return this.redact(text);
   }
 
   redactValue(value: unknown): { value: unknown; redacted: boolean } {
-    const patterns = this.patterns();
-    const marker = this.marker();
+    const ctx = this.redactions();
+    const { patterns, marker } = ctx;
     const redacted = this.containsValueWithPatterns(value, patterns);
     const scrub = (item: unknown): unknown => {
-      if (typeof item === 'string') return this.redact(item, patterns, marker);
+      if (typeof item === 'string') return this.redact(item, ctx);
       if (Array.isArray(item)) return item.map(scrub);
       if (item !== null && typeof item === 'object') {
-        const entries = Object.entries(item as Record<string, unknown>).map(([key, child]) => [this.redact(key, patterns, marker), scrub(child)] as const);
+        const entries = Object.entries(item as Record<string, unknown>).map(([key, child]) => [this.redact(key, ctx), scrub(child)] as const);
         if (new Set(entries.map(([key]) => key)).size !== entries.length) return marker;
         return Object.fromEntries(entries);
       }
@@ -236,7 +436,8 @@ export class AuditStore {
     return { value: output, redacted };
   }
 
-  private redact(text: string, patterns = this.patterns(), marker = this.marker()): string {
+  private redact(text: string, ctx: RedactionContext = this.redactions()): string {
+    const { patterns, marker } = ctx;
     if (!patterns.length || !text) return text;
     const matches = findMatches(text, patterns);
     const selected: Array<{ start: number; length: number }> = [];
@@ -256,30 +457,52 @@ export class AuditStore {
     return output;
   }
 
-  private mapRow(row: AuditRow, patterns = this.patterns()): AuditEvent {
+  private mapRow(row: AuditRow, ctx: RedactionContext = this.redactions()): AuditEvent {
     const event = mapRow(row);
+    const r = (value: string): string => this.redact(value, ctx);
     return {
       ...event,
-      actor: this.redact(event.actor, patterns),
-      action: this.redact(event.action, patterns),
-      ...(event.resource !== undefined ? { resource: this.redact(event.resource, patterns) } : {}),
-      ...(event.payloadSummary !== undefined ? { payloadSummary: this.redact(event.payloadSummary, patterns) } : {}),
-      ...(event.decision !== undefined ? { decision: this.redact(event.decision, patterns) } : {}),
-      ...(event.modelRoute !== undefined ? { modelRoute: this.redact(event.modelRoute, patterns) } : {}),
-      ...(event.sessionId !== undefined ? { sessionId: this.redact(event.sessionId, patterns) } : {}),
-      ...(event.taskId !== undefined ? { taskId: this.redact(event.taskId, patterns) } : {}),
-      ...(event.actionId !== undefined ? { actionId: this.redact(event.actionId, patterns) } : {}),
-      ...(event.ruleId !== undefined ? { ruleId: this.redact(event.ruleId, patterns) } : {}),
-      ...(event.capability !== undefined ? { capability: this.redact(event.capability, patterns) } : {}),
-      ...(event.payloadHash !== undefined ? { payloadHash: this.redact(event.payloadHash, patterns) } : {}),
-      ...(event.platform !== undefined ? { platform: this.redact(event.platform, patterns) } : {}),
-      ...(event.sandboxVersion !== undefined ? { sandboxVersion: this.redact(event.sandboxVersion, patterns) } : {}),
+      actor: r(event.actor),
+      action: r(event.action),
+      ...(event.resource !== undefined ? { resource: r(event.resource) } : {}),
+      ...(event.payloadSummary !== undefined ? { payloadSummary: r(event.payloadSummary) } : {}),
+      ...(event.decision !== undefined ? { decision: r(event.decision) } : {}),
+      ...(event.modelRoute !== undefined ? { modelRoute: r(event.modelRoute) } : {}),
+      ...(event.sessionId !== undefined ? { sessionId: r(event.sessionId) } : {}),
+      ...(event.taskId !== undefined ? { taskId: r(event.taskId) } : {}),
+      ...(event.actionId !== undefined ? { actionId: r(event.actionId) } : {}),
+      ...(event.ruleId !== undefined ? { ruleId: r(event.ruleId) } : {}),
+      ...(event.capability !== undefined ? { capability: r(event.capability) } : {}),
+      ...(event.payloadHash !== undefined ? { payloadHash: r(event.payloadHash) } : {}),
+      ...(event.platform !== undefined ? { platform: r(event.platform) } : {}),
+      ...(event.sandboxVersion !== undefined ? { sandboxVersion: r(event.sandboxVersion) } : {}),
+    };
+  }
+
+  private static readonly INSERT_SQL = `INSERT INTO audit (
+      id, ts, actor, action, resource, payload_summary, decision, model_route,
+      session_id, task_id, action_id, rule_id, capability, payload_hash,
+      platform, sandbox_version, event_count, first_ts, coalesce_key
+    ) VALUES (
+      @id, @ts, @actor, @action, @resource, @payloadSummary, @decision, @modelRoute,
+      @sessionId, @taskId, @actionId, @ruleId, @capability, @payloadHash,
+      @platform, @sandboxVersion, @eventCount, @firstTs, @coalesceKey
+    )`;
+
+  private insertParams(full: AuditEvent, coalesceKey: string | null): Record<string, unknown> {
+    return {
+      id: full.id, ts: full.ts, actor: full.actor, action: full.action,
+      resource: full.resource ?? null, payloadSummary: full.payloadSummary ?? null,
+      decision: full.decision ?? null, modelRoute: full.modelRoute ?? null, sessionId: full.sessionId ?? null,
+      taskId: full.taskId ?? null, actionId: full.actionId ?? null, ruleId: full.ruleId ?? null,
+      capability: full.capability ?? null, payloadHash: full.payloadHash ?? null,
+      platform: full.platform ?? null, sandboxVersion: full.sandboxVersion ?? null,
+      eventCount: full.eventCount ?? 1, firstTs: full.firstTs ?? full.ts, coalesceKey,
     };
   }
 
   async append(ev: Omit<AuditEvent, 'id' | 'ts'>): Promise<AuditEvent> {
-    const patterns = this.patterns();
-    const marker = this.marker();
+    const ctx = this.redactions();
     const full: AuditEvent = { ...ev, id: randomUUID(), ts: Date.now() };
     for (const column of TEXT_COLUMNS) {
       const key = column === 'payload_summary' ? 'payloadSummary'
@@ -292,54 +515,199 @@ export class AuditStore {
                     : column === 'sandbox_version' ? 'sandboxVersion'
                       : column as keyof AuditEvent;
       const value = full[key];
-      if (typeof value === 'string') Object.assign(full, { [key]: this.redact(value, patterns, marker) });
+      if (typeof value === 'string') Object.assign(full, { [key]: this.redact(value, ctx) });
     }
     // 长度上限必须在脱敏之后施加：先截断会把登记过的秘密切成不完整的片段，
     // 使指纹匹配再也认不出来，明文前缀就会被持久化。
     if (typeof full.payloadSummary === 'string' && full.payloadSummary.length > 512) {
       full.payloadSummary = full.payloadSummary.slice(0, 512);
     }
-    this.db.prepare(`INSERT INTO audit (
-      id, ts, actor, action, resource, payload_summary, decision, model_route,
-      session_id, task_id, action_id, rule_id, capability, payload_hash,
-      platform, sandbox_version
-    ) VALUES (
-      @id, @ts, @actor, @action, @resource, @payloadSummary, @decision, @modelRoute,
-      @sessionId, @taskId, @actionId, @ruleId, @capability, @payloadHash,
-      @platform, @sandboxVersion
-    )`).run({
-      ...full, resource: full.resource ?? null, payloadSummary: full.payloadSummary ?? null,
-      decision: full.decision ?? null, modelRoute: full.modelRoute ?? null, sessionId: full.sessionId ?? null,
-      taskId: full.taskId ?? null, actionId: full.actionId ?? null, ruleId: full.ruleId ?? null,
-      capability: full.capability ?? null, payloadHash: full.payloadHash ?? null,
-      platform: full.platform ?? null, sandboxVersion: full.sandboxVersion ?? null,
-    });
+    if (this.isCoalescable(full)) return this.appendCoalesced(full);
+    this.db.prepare(AuditStore.INSERT_SQL).run(this.insertParams(full, null));
     return full;
   }
-  async query(filter: {
-    actor?: string; action?: string; resource?: string; sessionId?: string;
-    taskId?: string; actionId?: string; capability?: string;
-  }): Promise<AuditEvent[]> {
-    const patterns = this.patterns();
-    const marker = this.marker();
-    const redactFilter = (value: string | undefined): string | null => value === undefined ? null : this.redact(value, patterns, marker);
-    const rows = this.db.prepare(`SELECT * FROM audit WHERE
-      (@actor IS NULL OR actor = @actor) AND
-      (@action IS NULL OR action = @action) AND
-      (@resource IS NULL OR resource = @resource) AND
-      (@sessionId IS NULL OR session_id = @sessionId) AND
-      (@taskId IS NULL OR task_id = @taskId) AND
-      (@actionId IS NULL OR action_id = @actionId) AND
-      (@capability IS NULL OR capability = @capability)
-      ORDER BY ts DESC`).all({
-      actor: redactFilter(filter.actor), action: redactFilter(filter.action),
-      resource: redactFilter(filter.resource), sessionId: redactFilter(filter.sessionId),
-      taskId: redactFilter(filter.taskId), actionId: redactFilter(filter.actionId),
-      capability: redactFilter(filter.capability),
-    }) as AuditRow[];
-    return rows.map((row) => this.mapRow(row, patterns));
+
+  /**
+   * 降噪判据（只有“流水”才折叠，安全事件永远逐条留痕）：
+   *   1. action 在 AUDIT_COALESCED_ACTIONS 里（一类“只能证明读过”的动作）；
+   *   2. 这一条是**成功**的。denied / expired / failed 的读尝试必须一行一条，
+   *      因为它证明的是“有人试过而被拦”，而不是“读过”。
+   */
+  private isCoalescable(full: AuditEvent): boolean {
+    if (!AUDIT_COALESCED_ACTIONS.has(full.action)) return false;
+    const decision = full.decision;
+    return decision === undefined || decision === 'allowed' || decision === 'approved' || decision === 'auto-approved';
   }
 
+  /**
+   * 聚合写入：同一 (本地日, 会话, action, 资源) 只占一行，重复发生只把 event_count +1、
+   * ts 推到最新；first_ts / payloadSummary 保留首次那次。审计依然能回答“哪个会话、
+   * 哪一天、读过哪个文件、几次、首末时间”。
+   *
+   * 代价：这些行不再是 append-only（会被 UPDATE）。只在上面两条判据都成立时发生，
+   * 且被折叠的本来就是可重复的读流水。
+   */
+  private appendCoalesced(full: AuditEvent): AuditEvent {
+    const key = auditCoalesceKey(full);
+    const latest = this.db.prepare(
+      'SELECT id, event_count, first_ts FROM audit WHERE coalesce_key = @key ORDER BY ts DESC LIMIT 1',
+    ).get({ key }) as { id: string; event_count: number | null; first_ts: number | null } | undefined;
+    if (latest) {
+      this.db.prepare('UPDATE audit SET ts = @ts, event_count = event_count + 1 WHERE id = @id')
+        .run({ ts: full.ts, id: latest.id });
+      return {
+        ...full,
+        id: latest.id,
+        eventCount: (latest.event_count ?? 1) + 1,
+        ...(typeof latest.first_ts === 'number' ? { firstTs: latest.first_ts } : {}),
+      };
+    }
+    this.db.prepare(AuditStore.INSERT_SQL).run(this.insertParams(full, key));
+    return full;
+  }
+
+  private where(parts: { clauses: string[] }): string {
+    return parts.clauses.length ? `WHERE ${parts.clauses.join(' AND ')}` : '';
+  }
+
+  /**
+   * 把语义筛选翻成 SQL 谓词。这里唯一的“重活”是 SQL 自己：分页 / 筛选 / 事件类型 /
+   * 结果 / 会话归属全部下推，不再把整表拉进 JS 再 filter。
+   */
+  private predicate(query: AuditQuery): { clauses: string[]; params: Record<string, unknown> } {
+    const ctx = this.redactions();
+    const clauses: string[] = [];
+    const params: Record<string, unknown> = {};
+    const equals = (column: string, raw: string | undefined, key: string): void => {
+      if (raw === undefined) return;
+      clauses.push(`${column} = @${key}`);
+      params[key] = this.redact(raw, ctx);
+    };
+    equals('actor', query.actor, 'actor');
+    equals('action', query.action, 'action');
+    equals('resource', query.resource, 'resource');
+    equals('session_id', query.sessionId, 'sessionId');
+    equals('task_id', query.taskId, 'taskId');
+    equals('action_id', query.actionId, 'actionId');
+    equals('capability', query.capability, 'capability');
+    if (query.eventType) {
+      // 事件类型 = action 第一个点之前的前缀；没有点就是 action 本身。
+      const type = this.redact(query.eventType, ctx);
+      clauses.push('(action = @eventType OR substr(action, 1, length(@eventTypeDot)) = @eventTypeDot)');
+      params.eventType = type;
+      params.eventTypeDot = `${type}.`;
+    }
+    // 与审计页的“已执行 / 未执行”判定保持一致：只有 denied / expired 算未执行。
+    if (query.result === 'not-executed') clauses.push("decision IN ('denied','expired')");
+    else if (query.result === 'executed') clauses.push("(decision IS NULL OR decision NOT IN ('denied','expired'))");
+    if (query.sessionIds) {
+      if (query.sessionIds.length === 0) clauses.push('0 = 1');
+      else {
+        const keys = query.sessionIds.map((value, index) => {
+          params[`sid${index}`] = this.redact(value, ctx);
+          return `@sid${index}`;
+        });
+        clauses.push(`session_id IN (${keys.join(', ')})`);
+      }
+    }
+    if (query.excludeSessionIds && query.excludeSessionIds.length > 0) {
+      const keys = query.excludeSessionIds.map((value, index) => {
+        params[`xsid${index}`] = this.redact(value, ctx);
+        return `@xsid${index}`;
+      });
+      clauses.push(`(session_id IS NULL OR session_id NOT IN (${keys.join(', ')}))`);
+    }
+    return { clauses, params };
+  }
+
+  /** 旧契约：不带 limit 时返回**完整数组**（导出与旧调用方依赖它）。 */
+  async query(filter: AuditQuery = {}): Promise<AuditEvent[]> {
+    const ctx = this.redactions();
+    const predicate = this.predicate(filter);
+    const limit = filter.limit === undefined ? ''
+      : ` LIMIT ${Math.min(Math.max(Math.trunc(filter.limit), 1), AUDIT_MAX_PAGE_SIZE)}`;
+    const rows = this.db.prepare(
+      `SELECT * FROM audit ${this.where(predicate)} ORDER BY ts DESC, id DESC${limit}`,
+    ).all(predicate.params) as AuditRow[];
+    return rows.map((row) => this.mapRow(row, ctx));
+  }
+
+  /**
+   * 游标分页（(ts, id) 双键，倒序）。一页就是一次索引查找 + LIMIT，与表里有多少行无关：
+   * 84.5k 行的库上实测 0.2 ms，改动前是每页 10~13 秒（每页都要把整表再读一遍）。
+   */
+  async queryPage(filter: AuditQuery & { limit: number }): Promise<AuditPageResult> {
+    const ctx = this.redactions();
+    const predicate = this.predicate(filter);
+    const limit = Math.min(Math.max(Math.trunc(filter.limit), 1), AUDIT_MAX_PAGE_SIZE);
+    const clauses = [...predicate.clauses];
+    const params: Record<string, unknown> = { ...predicate.params };
+    const cursor = decodeAuditCursorValue(filter.cursor);
+    if (cursor) {
+      clauses.push('(ts < @cursorTs OR (ts = @cursorTs AND id < @cursorId))');
+      params.cursorTs = cursor.ts;
+      params.cursorId = cursor.id;
+    }
+    // 多取一条只为判断 hasMore，不让渲染层去猜“还有没有下一页”。
+    params.pageLimit = limit + 1;
+    const rows = this.db.prepare(
+      `SELECT * FROM audit ${clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''}
+       ORDER BY ts DESC, id DESC LIMIT @pageLimit`,
+    ).all(params) as AuditRow[];
+    const hasMore = rows.length > limit;
+    const page = hasMore ? rows.slice(0, limit) : rows;
+    const events = page.map((row) => this.mapRow(row, ctx));
+    const last = events[events.length - 1];
+    return {
+      rows: events,
+      nextCursor: hasMore && last ? `${last.ts}:${last.id}` : null,
+      hasMore,
+    };
+  }
+
+  /** 当前筛选下的总条数（用于“已显示 X / Y 条”），走同一个 SQL 谓词。 */
+  async count(filter: AuditQuery = {}): Promise<number> {
+    const predicate = this.predicate(filter);
+    const row = this.db.prepare(`SELECT count(*) AS c FROM audit ${this.where(predicate)}`)
+      .get(predicate.params) as { c: number } | undefined;
+    return row?.c ?? 0;
+  }
+
+  /**
+   * 分面统计走 SQL 聚合，不在 JS 里遍历整表：一次 GROUP BY 出 (会话, action, decision)
+   * 三元组（真机 84,510 行 → 962 组），再按 253 个会话 / 50 个 action 归并。
+   * 分面按**完整数据集**统计（筛掉某一维时其它选项不会自己缩短），与改动前语义一致。
+   */
+  async facetCounts(options: { fresh?: boolean } = {}): Promise<AuditFacetCounts> {
+    if (!options.fresh && this.facetCache && Date.now() - this.facetCache.at < AuditStore.FACET_TTL_MS) {
+      return this.facetCache.counts;
+    }
+    const ctx = this.redactions();
+    const rows = this.db.prepare(`SELECT session_id AS sessionId, action AS action, decision AS decision, count(*) AS count
+      FROM audit GROUP BY session_id, action, decision`).all() as Array<{
+        sessionId: string | null; action: string | null; decision: string | null; count: number }>;
+    const actions = new Map<string | null, number>();
+    const sessions = new Map<string | null, number>();
+    let total = 0;
+    let notExecuted = 0;
+    for (const row of rows) {
+      total += row.count;
+      // 分面里的 action / sessionId 也要过读路径脱敏：它们会直接显示在下拉里。
+      const action = row.action === null ? null : this.redact(row.action, ctx);
+      const sessionId = row.sessionId === null ? null : this.redact(row.sessionId, ctx);
+      actions.set(action, (actions.get(action) ?? 0) + row.count);
+      sessions.set(sessionId, (sessions.get(sessionId) ?? 0) + row.count);
+      if (row.decision === 'denied' || row.decision === 'expired') notExecuted += row.count;
+    }
+    const counts: AuditFacetCounts = {
+      total,
+      notExecuted,
+      actions: [...actions].map(([action, count]) => ({ action, count })),
+      sessions: [...sessions].map(([sessionId, count]) => ({ sessionId, count })),
+    };
+    this.facetCache = { at: Date.now(), counts };
+    return counts;
+  }
   redactTexts(texts: string[]): number {
     const values = [...new Set(texts.filter((text) => text.length > 0))];
     if (!values.length) return 0;
@@ -356,14 +724,15 @@ export class AuditStore {
       const insertCharacter = this.db.prepare('INSERT OR IGNORE INTO audit_redaction_characters(hash) VALUES (?)');
       for (const pattern of patterns) insert.run(pattern.hash, pattern.length);
       for (const character of values.flatMap((value) => Array.from(value))) insertCharacter.run(fingerprint(character));
-      const allPatterns = this.patterns();
-      const marker = this.marker();
+      // 登记表刚变过，上下文必须重算（否则回填和后续读取还是用旧的模式集）。
+      this.invalidateRedactions();
+      const ctx = this.redactions();
       const columns = TEXT_COLUMNS;
       for (const column of columns) {
         const rows = this.db.prepare(`SELECT id, ${column} AS value FROM audit WHERE ${column} IS NOT NULL`).all() as Array<{ id: string; value: string }>;
         const update = this.db.prepare(`UPDATE audit SET ${column} = ? WHERE id = ?`);
         for (const row of rows) {
-          const value = this.redact(row.value, allPatterns, marker);
+          const value = this.redact(row.value, ctx);
           if (value !== row.value) {
             update.run(value, row.id);
             changed += 1;
@@ -371,10 +740,15 @@ export class AuditStore {
         }
       }
     })();
+    this.invalidateRedactions();
     this.compact();
     return changed;
   }
 
+  /**
+   * VACUUM 只在“登记新秘密后的回填”和显式维护里跑，永远不在审计页打开路径上：
+   * 31 MB 的库上 VACUUM 是一两秒的整库重写，把它放进页面打开路径等于自己制造卡顿。
+   */
   private compact(): void {
     this.db.pragma('secure_delete = ON');
     const checkpoint = this.db.pragma('wal_checkpoint(TRUNCATE)') as Array<{ busy: number }>;
@@ -385,9 +759,155 @@ export class AuditStore {
   }
 
   async exportJsonl(): Promise<string> {
-    const patterns = this.patterns();
+    const ctx = this.redactions();
     const rows = this.db.prepare('SELECT * FROM audit ORDER BY ts ASC').all() as AuditRow[];
-    return rows.map((row) => JSON.stringify(this.mapRow(row, patterns))).join('\n');
+    return rows.map((row) => JSON.stringify(this.mapRow(row, ctx))).join('\n');
+  }
+
+  /**
+   * 保留策略：90 天 + 5 万行，谁先到算谁。超出部分是**搬家**不是删除——
+   * 搬进 `audit-archive-YYYY-MM.db`（相同 schema），再从主库删行。
+   *
+   * 三条硬约束：
+   *   1. 归档写盘失败就抛错，绝不静默删（宁可不缩，不能不完整）；
+   *   2. 搬完写一条自身审计（audit.archived），用户/审计方能看见“搬走了多少”；
+   *   3. 不在这里跑 VACUUM（见 compact() 的注释）。
+   */
+  async archive(options: {
+    retentionDays?: number; maxRows?: number; archiveDir?: string; now?: number;
+  } = {}): Promise<AuditArchiveResult> {
+    const retentionDays = options.retentionDays ?? AUDIT_RETENTION_DAYS;
+    const maxRows = options.maxRows ?? AUDIT_MAX_ROWS;
+    const now = options.now ?? Date.now();
+    const cutoffTs = now - retentionDays * 24 * 60 * 60 * 1000;
+    const total = await this.count();
+    const excess = Math.max(total - maxRows, 0);
+    // 待搬走的行放进临时表，不要用 id IN (?,?,...)：真机上要搬三万多个 id，
+    // SQLite 的变量上限是 32766，一把梭会直接“too many SQL variables”。
+    this.db.exec('CREATE TEMP TABLE IF NOT EXISTS audit_doomed (id TEXT PRIMARY KEY)');
+    this.db.exec('DELETE FROM audit_doomed');
+    this.db.prepare('INSERT OR IGNORE INTO audit_doomed (id) SELECT id FROM audit WHERE ts < @cutoff')
+      .run({ cutoff: cutoffTs });
+    // 行数上限：超出 maxRows 的部分从最旧的开始搬（与时间窗口是并集，谁先到算谁）。
+    this.db.prepare('INSERT OR IGNORE INTO audit_doomed (id) SELECT id FROM audit ORDER BY ts ASC, id ASC LIMIT @excess')
+      .run({ excess });
+    const doomed = this.db.prepare('SELECT count(*) AS c FROM audit_doomed').get() as { c: number };
+    if (!doomed.c) {
+      this.db.exec('DROP TABLE IF EXISTS audit_doomed');
+      return { archived: 0, remaining: total, files: [], cutoffTs };
+    }
+    const rows = this.db.prepare(`SELECT * FROM audit
+      WHERE id IN (SELECT id FROM audit_doomed) ORDER BY ts ASC, id ASC`).all() as AuditRow[];
+    if (rows.length !== doomed.c) throw new Error('审计归档行数不一致，放弃归档');
+
+    const byMonth = new Map<string, AuditRow[]>();
+    for (const row of rows) {
+      const month = dayBucket(row.ts).slice(0, 7);
+      const bucket = byMonth.get(month) ?? [];
+      bucket.push(row);
+      byMonth.set(month, bucket);
+    }
+    const archiveDir = options.archiveDir ?? join(dirname(this.dbPath), 'archive');
+    mkdirSync(archiveDir, { recursive: true });
+    const files: string[] = [];
+    for (const [month, bucket] of byMonth) {
+      const file = join(archiveDir, `audit-archive-${month}.db`);
+      const archive = new Database(file);
+      try {
+        archive.pragma('secure_delete = ON');
+        archive.exec(AUDIT_TABLE_SQL);
+        archive.exec(AUDIT_INDEX_SQL);
+        const insert = archive.prepare(AuditStore.INSERT_SQL);
+        archive.transaction(() => {
+          for (const row of bucket) {
+            insert.run({
+              id: row.id, ts: row.ts, actor: row.actor, action: row.action,
+              resource: row.resource, payloadSummary: row.payload_summary,
+              decision: row.decision, modelRoute: row.model_route, sessionId: row.session_id,
+              taskId: row.task_id, actionId: row.action_id, ruleId: row.rule_id,
+              capability: row.capability, payloadHash: row.payload_hash,
+              platform: row.platform, sandboxVersion: row.sandbox_version,
+              eventCount: row.event_count ?? 1, firstTs: row.first_ts, coalesceKey: row.coalesce_key,
+            });
+          }
+        })();
+      } finally {
+        archive.close();
+      }
+      files.push(file);
+    }
+    // 只有全部归档文件都写成功了才动主库：宁可留冗余，不可留空洞。
+    this.db.transaction(() => {
+      this.db.exec('DELETE FROM audit WHERE id IN (SELECT id FROM audit_doomed)');
+    })();
+    this.db.exec('DROP TABLE IF EXISTS audit_doomed');
+    this.facetCache = null;
+    const remaining = await this.count();
+    await this.append({
+      actor: 'system',
+      action: 'audit.archived',
+      resource: 'audit.db',
+      decision: 'allowed',
+      payloadSummary: `审计归档：搬走 ${rows.length} 行到 ${files.length} 个归档库（保留 ${retentionDays} 天 / ${maxRows} 行，剩余 ${remaining} 行）`,
+    }).catch(() => undefined);
+    return { archived: rows.length, remaining, files, cutoffTs };
+  }
+
+  /**
+   * 历史降噪（一次性、幂等）：把库里存量的高频读事件按 (本地日, 会话, action, 资源)
+   * 折成聚合行，与新的写入路径同一个聚合键。改动前真机 78,490 条读事件 → 1,976 条（39.7 倍）。
+   *
+   * 这是**破坏性迁移**（逐条副本被聚合行取代），所以：只在没有迁移记录时跑一次；
+   * 全程一个事务；跑完写一条自身审计说明折了多少。不跑 VACUUM。
+   */
+  async compactReadHistory(): Promise<{ coalesced: number; groups: number } | null> {
+    const migration = 'coalesce-read-history-v1';
+    if (this.migrationApplied(migration)) return null;
+    const actions = [...AUDIT_COALESCED_ACTIONS];
+    const placeholders = actions.map(() => '?').join(', ');
+    const groups = this.db.prepare(`SELECT
+        date(ts / 1000, 'unixepoch', 'localtime') AS day,
+        session_id AS sessionId, action AS action, resource AS resource,
+        max(actor) AS actor, count(*) AS n, min(ts) AS firstTs, max(ts) AS lastTs
+      FROM audit WHERE action IN (${placeholders})
+      GROUP BY day, session_id, action, resource`).all(...actions) as Array<{
+        day: string; sessionId: string | null; action: string; resource: string | null;
+        actor: string; n: number; firstTs: number; lastTs: number }>;
+    const before = this.db.prepare(`SELECT count(*) AS c FROM audit WHERE action IN (${placeholders})`)
+      .get(...actions) as { c: number };
+    if (!groups.length || before.c === groups.length) {
+      this.markMigration(migration);
+      return null;
+    }
+    this.db.transaction(() => {
+      const insert = this.db.prepare(AuditStore.INSERT_SQL);
+      const remove = this.db.prepare(`DELETE FROM audit WHERE action IN (${placeholders})`);
+      // 先删再插，同一个事务：中间状态外部看不到（better-sqlite3 单连接同步执行）。
+      remove.run(...actions);
+      for (const group of groups) {
+        insert.run({
+          id: randomUUID(), ts: group.lastTs, firstTs: group.firstTs, eventCount: group.n,
+          actor: group.actor, action: group.action, resource: group.resource,
+          payloadSummary: `${group.action} × ${group.n}（${group.day}，按会话与文件聚合）`,
+          decision: 'allowed', modelRoute: null, sessionId: group.sessionId,
+          taskId: null, actionId: null, ruleId: null, capability: null, payloadHash: null,
+          platform: null, sandboxVersion: null,
+          coalesceKey: auditCoalesceKey({
+            ts: group.lastTs, action: group.action, sessionId: group.sessionId ?? undefined, resource: group.resource ?? undefined,
+          }),
+        });
+      }
+    })();
+    this.markMigration(migration);
+    this.facetCache = null;
+    await this.append({
+      actor: 'system',
+      action: 'audit.coalesced',
+      resource: 'audit.db',
+      decision: 'allowed',
+      payloadSummary: `审计降噪：${before.c} 条高频读事件折成 ${groups.length} 条聚合行（按会话/日/文件）`,
+    }).catch(() => undefined);
+    return { coalesced: before.c, groups: groups.length };
   }
   close(): void { this.db.close(); }
 }

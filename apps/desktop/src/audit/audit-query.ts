@@ -19,6 +19,12 @@ export interface AuditQueryRow {
   /** 主进程按 sessionId → 会话 profileId 临时补上，不写进审计表，也不进导出。 */
   agentId?: string;
   agentName?: string;
+  /**
+   * 聚合行：这一行代表 `eventCount` 次同质事件（降噪后的高频读事件）。
+   * 缺省等价于 1；`firstTs` 是其中最早一次。
+   */
+  eventCount?: number;
+  firstTs?: number;
 }
 
 export type AuditResultFilter = 'all' | 'executed' | 'not-executed';
@@ -246,6 +252,79 @@ export function buildAuditPage(
     ...(options.attributionAvailable === undefined
       ? { attributionAvailable: facets.agents.some((option) => option.value !== UNATTRIBUTED_AGENT) }
       : { attributionAvailable: options.attributionAvailable }),
+  };
+}
+
+/** 会话归属：一个会话属于哪个智能体（profileId），显示名取 profile 的 manifest 名。 */
+export interface AuditAgentBinding {
+  id: string;
+  profileId: string;
+}
+
+/**
+ * 「智能体」这个筛选维度在审计表里没有对应列（也不该为它改表），所以先把它解析成
+ * **会话集合**再下推给 SQL。这样主进程不需要把会话表 join 进查询热路径，
+ * 也不会为了筛一个智能体而把整表拉进 JS。
+ */
+export function resolveAgentScope(
+  agent: string | undefined,
+  bindings: readonly AuditAgentBinding[],
+): { sessionIds?: string[]; excludeSessionIds?: string[] } {
+  if (!agent || agent === 'all') return {};
+  if (agent === UNATTRIBUTED_AGENT) return { excludeSessionIds: bindings.map((binding) => binding.id) };
+  return { sessionIds: bindings.filter((binding) => binding.profileId === agent).map((binding) => binding.id) };
+}
+
+/** 主进程 `facetCounts()` 的返回形状（与 packages/approval 的 AuditFacetCounts 对齐）。 */
+export interface AuditFacetCountsLike {
+  total: number;
+  notExecuted: number;
+  actions: Array<{ action: string | null; count: number }>;
+  sessions: Array<{ sessionId: string | null; count: number }>;
+}
+
+/**
+ * 分面从**SQL 聚合结果**算，不再把整表拉进 JS 再 reduce。
+ * 语义与 `auditFacets(rows)`（整表在内存里统计）完全一致：都按完整数据集统计，
+ * 筛掉某一维时其余选项不会自己缩短。
+ */
+export function auditFacetsFromCounts(
+  counts: AuditFacetCountsLike,
+  owners: ReadonlyMap<string, { id: string; name: string }>,
+): AuditFacets {
+  const agents = new Map<string, AuditFacetOption>();
+  let unattributed = 0;
+  for (const entry of counts.sessions) {
+    const owner = entry.sessionId === null ? undefined : owners.get(entry.sessionId);
+    if (!owner) {
+      unattributed += entry.count;
+      continue;
+    }
+    const seen = agents.get(owner.id);
+    if (seen) seen.count += entry.count;
+    else agents.set(owner.id, { value: owner.id, label: owner.name || owner.id, count: entry.count });
+  }
+  const eventTypes = new Map<string, number>();
+  for (const entry of counts.actions) {
+    const type = entry.action === null ? undefined : auditEventType({ action: entry.action });
+    if (type) eventTypes.set(type, (eventTypes.get(type) ?? 0) + entry.count);
+  }
+  const byCount = (a: AuditFacetOption, b: AuditFacetOption): number =>
+    b.count - a.count || a.label.localeCompare(b.label, 'zh-CN');
+  const agentOptions = [...agents.values()].sort(byCount);
+  if (unattributed > 0) {
+    agentOptions.push({ value: UNATTRIBUTED_AGENT, label: '未归属会话', count: unattributed });
+  }
+  return {
+    agents: agentOptions,
+    eventTypes: [...eventTypes.entries()]
+      .map(([value, count]) => ({ value, label: value, count }))
+      .sort(byCount),
+    results: [
+      { value: 'all', label: '全部结果', count: counts.total },
+      { value: 'executed', label: '已执行', count: counts.total - counts.notExecuted },
+      { value: 'not-executed', label: '未执行', count: counts.notExecuted },
+    ],
   };
 }
 
