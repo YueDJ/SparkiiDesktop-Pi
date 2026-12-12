@@ -139,7 +139,7 @@
       "settingsY": 196,
       "lockShape": null,
       "lockAriaLabel": null,
-      "hasMoreButton": false,
+      "hasMoreButton": true,
       "switchCount": 2,
       "checks": {
         "cardWidthMatchesRule": true,
@@ -166,7 +166,7 @@
       "settingsY": 196,
       "lockShape": null,
       "lockAriaLabel": null,
-      "hasMoreButton": false,
+      "hasMoreButton": true,
       "switchCount": 2,
       "checks": {
         "cardWidthMatchesRule": true,
@@ -193,7 +193,7 @@
       "settingsY": 196,
       "lockShape": null,
       "lockAriaLabel": null,
-      "hasMoreButton": false,
+      "hasMoreButton": true,
       "switchCount": 2,
       "checks": {
         "cardWidthMatchesRule": true,
@@ -220,7 +220,7 @@
       "settingsY": 196,
       "lockShape": null,
       "lockAriaLabel": null,
-      "hasMoreButton": false,
+      "hasMoreButton": true,
       "switchCount": 2,
       "checks": {
         "cardWidthMatchesRule": true,
@@ -247,7 +247,7 @@
       "settingsY": 196,
       "lockShape": null,
       "lockAriaLabel": null,
-      "hasMoreButton": false,
+      "hasMoreButton": true,
       "switchCount": 2,
       "checks": {
         "cardWidthMatchesRule": true,

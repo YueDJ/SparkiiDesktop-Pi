@@ -220,7 +220,7 @@ describe('头部 · 布局断点按卡片宽度', () => {
     expect(screen.queryByRole('button', { name: '我的商机' })).toBeNull();
   });
 
-  it('卡片 ≥520 两行：第二行是详情级别 + 两个隐私开关；锁与 ⋯ 退场', async () => {
+  it('卡片 ≥520 两行：第二行是详情级别 + 两个隐私开关；锁退场但 ⋯ 还在', async () => {
     await openPanel(600);
     const head = screen.getByTestId('chat-panel-head');
     expect(head.dataset.layout).toBe('two-row');
@@ -230,8 +230,14 @@ describe('头部 · 布局断点按卡片宽度', () => {
     expect(within(settings).getByTestId('chat-head-detail')).toBeTruthy();
     expect(within(settings).getByRole('button', { name: '我的商机' })).toBeTruthy();
     expect(within(settings).getByRole('button', { name: '我的补充' })).toBeTruthy();
+    // 两行布局里开关就在第二行：锁退场（它要说的那句话已经由两个开关说了）。
     expect(screen.queryByTestId('privacy-lock')).toBeNull();
-    expect(screen.queryByTestId('chat-head-more')).toBeNull();
+    // ⋯ 两种布局都在：设置永远有同一个入口，菜单内容也一样。
+    fireEvent.click(screen.getByTestId('chat-head-more'));
+    const menu = screen.getByTestId('chat-head-menu');
+    expect(within(menu).getByTestId('chat-head-detail')).toBeTruthy();
+    expect(within(menu).getByTestId('privacy-detail')).toBeTruthy();
+    expect(within(menu).getByRole('button', { name: '我的商机' })).toBeTruthy();
   });
 
   it('量不到卡片宽度时按两行画：隐私开关不会先被藏进浮层', async () => {

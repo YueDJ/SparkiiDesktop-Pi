@@ -1077,25 +1077,23 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
           {modeLabel === 'mock' ? <span className="badge purple" title="演示数据，回答不代表真实商机">演示</span> : null}
           <ContextChip value={contextMode} label={contextChipLabel} options={contextChipOptions} onSelect={changeContextMode} />
           <div className="chat-head-actions">
-            {/* 两行布局里两个开关就在第二行，锁要说的那句话已经由它们说了，不再重复一颗锁。 */}
+            {/* 锁只在窄卡片里：两行布局里两个开关就在第二行，状态由它们直接说清。 */}
             {twoRow ? null : <PrivacyLock flags={privacy} expanded={headMenu === 'privacy'} onOpen={openPrivacyDetail} buttonRef={headLockRef} />}
-            {/* ⋯ 只在窄卡片里存在：宽卡片的东西都在第二行，菜单只会把同一组控件再复制一份。 */}
-            {twoRow ? null : <button ref={headMenuRef} type="button" className="icon-btn chat-head-more" data-testid="chat-head-more" aria-label="对话设置" aria-haspopup="dialog" aria-expanded={headMenu === 'settings'} onClick={() => setHeadMenu((current) => (current === 'settings' ? null : 'settings'))}>⋯</button>}
+            {/* ⋯ 两种布局都在：设置（详情级别 / 隐私明细）永远有同一个入口；2c 的历史与新对话也放这里。 */}
+            <button ref={headMenuRef} type="button" className="icon-btn chat-head-more" data-testid="chat-head-more" aria-label="对话设置" aria-haspopup="dialog" aria-expanded={headMenu === 'settings'} onClick={() => setHeadMenu((current) => (current === 'settings' ? null : 'settings'))}>⋯</button>
             <button className="icon-btn chat-collapse" aria-label="收起聊天" onClick={() => setChatOpen(false)}><Icon name="close" /></button>
           </div>
         </div>
         {twoRow ? <div className="chat-head-row chat-head-settings" data-testid="chat-head-settings" ref={privacyRowRef}>{detailSection}{privacySection}</div> : null}
-        {twoRow ? null : (
-          <ChatHeadMenu
-            open={headMenu !== null}
-            section={headMenu === 'privacy' ? 'privacy' : 'all'}
-            label={headMenu === 'privacy' ? '隐私明细' : '对话设置'}
-            onClose={() => setHeadMenu(null)}
-            returnFocusRef={headMenu === 'privacy' ? headLockRef : headMenuRef}
-          >
-            {headMenu === 'privacy' ? privacySection : <>{detailSection}{privacySection}</>}
-          </ChatHeadMenu>
-        )}
+        <ChatHeadMenu
+          open={headMenu !== null}
+          section={headMenu === 'privacy' ? 'privacy' : 'all'}
+          label={headMenu === 'privacy' ? '隐私明细' : '对话设置'}
+          onClose={() => setHeadMenu(null)}
+          returnFocusRef={headMenu === 'privacy' ? headLockRef : headMenuRef}
+        >
+          {headMenu === 'privacy' ? privacySection : <>{detailSection}{privacySection}</>}
+        </ChatHeadMenu>
         {/* 开关状态变化播报一次；空着时不出声。 */}
         <div className="ui-sr-only" role="status" aria-live="polite" data-testid="privacy-announcement">{privacyAnnounce}</div>
       </header>
