@@ -1636,6 +1636,10 @@ describe('新增章节写盘失败', () => {
       expect(status).toContain('ENOSPC');
       expect(status).toContain('再点一次');
       expect(status).not.toContain('未知错误');
+      // 文案是用户唯一看得见的东西：失败时一个成功字样都不许出现
+      // （否则前半句说失败、后半句说已新增，两句自相矛盾）。
+      expect(status).not.toContain('成功');
+      expect(status).not.toContain('已保存');
       // 没有半成品：大纲（project.json）一个字节都没写，列表还是原来两章。
       expect(api.workspaceWrite.mock.calls.some((c: any[]) => c[0].path === 'project.json')).toBe(false);
       expect(screen.queryAllByTestId(/^chapter-status-/).length).toBe(2);
@@ -1665,6 +1669,10 @@ describe('新增章节写盘失败', () => {
     await screen.findByText('章节大纲');
     fireEvent.click(screen.getByLabelText('新增章节'));
     await waitFor(() => expect(screen.getByTestId('status-slot').textContent).toContain('新增章节失败'));
+    // 同一条否定式：读屏/肉眼看不出「项目文件有没有被写」，只能看提示说了什么。
+    const status = screen.getByTestId('status-slot').textContent ?? '';
+    expect(status).not.toContain('成功');
+    expect(status).not.toContain('已保存');
     // 章节文件没落地，就不许在 project.json 里留一个指向它的条目。
     expect(api.workspaceWrite.mock.calls.some((c: any[]) => c[0].path === 'project.json')).toBe(false);
     expect(screen.queryAllByTestId(/^chapter-status-/).length).toBe(2);
