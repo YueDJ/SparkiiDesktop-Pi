@@ -393,8 +393,22 @@ describe('original document · gaps and status on the evidence ladder', () => {
     expect(gapBlocks(body)).toEqual([]);
   });
 
-  it('keeps continuity detection for payloads without contentGaps (fixtures, old servers)', async () => {
-    // 没有平台缺口字段时，客户端只能看组内序号连续性（这一条只服务这种历史回包）。
+  it('does not claim “未发现缺失” for an old server that never reported contentGaps', async () => {
+    // 契约里 contentGaps 一定存在（可以是 []）：字段缺失只可能是老服务端，它不知道缺口这回事，
+    // 所以阶梯只能停在「平台原文」，不能代它宣布「未发现缺失」。
+    await openOriginal(announcementDoc({
+      pages: [
+        { page: 0, text: '段一', source: 'announcement', paragraph: 1, ord: 1 },
+        { page: 0, text: '段二', source: 'announcement', paragraph: 2, ord: 2 },
+      ],
+    }));
+    expect(evidence()).toContain('依据：平台原文');
+    expect(evidence()).not.toContain('未发现缺失');
+  });
+
+  it('keeps continuity detection for payloads without contentGaps (old servers only)', async () => {
+    // 契约里只有 [] 与非空两种；没有平台缺口字段时客户端只能看组内序号连续性，
+    // 这条分支是**老服务端兼容**，不是契约状态。
     const body = await openOriginal(announcementDoc());
     expect(blockSequence(body)).toEqual(['段一', 'gap(1)', '段三']);
   });

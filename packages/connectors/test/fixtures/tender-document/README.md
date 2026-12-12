@@ -1,30 +1,45 @@
-# 招标原文 `GET /v1/tenders/:id/document` 回包 fixture
+# 招标原文 `GET /v1/tenders/{id}/document` 契约示例回包
 
-## 这份文件是**非真实回包**
+## 来源
 
-`contract-sample.body` 是**按契约字段手写的示例**，**不是**平台真实回包，也不是从某份契约文档
-逐字复制的示例响应。抄录日期 **2026-12-12**。它的来源是三处：
+取自 **`main`** 的 `docs/design/desktop-login/contract-v1-detail-delivery.md`
+（`SparkiiRAG` 仓库）——§1（正文取回）、§1.1（顺序与分组）、§1.2（`displayName` 不是文件名）、
+§1.3（`contentGaps` 与标记落位）、§1.4（`status`）；抄录日期 **2026-12-12**。
 
-1. **字段表与语义**：Wave 3 ③ 冻结的 `pages[]` 任务契约，与
-   `packages/connectors/src/tender-radar/types.ts` 里 `DocumentPage` / `TenderDocument` /
-   `TenderContentGap` 的注释同源（Wave 3 ① 按平台契约写的）。
-2. **附件元数据**：`docs/design/radar-detail-decision/NOTES.md` §0 「同批修掉的两处」——
-   附件统一渲染成 `附件 N（M 页）`、平台识别到时追加 `displayName`、`attachmentName` 已从契约砍掉。
-3. **`ord` 语义**：平台侧 `34da030f` 实测——按来源组从 1 开始、组内跨段落连续
-   （公告组 `ord` 1–4，某个 PDF 组 1–37）。所以本 fixture 里公告组是 1,2,**4**,5（第 3 块被丢），
-   `contentGaps` 指向 `ord: 3`，附件组各自从 1 开始。
+`contract-sample.body` 就是 §1 那段示例回包，只把示例里的 `…` 占位换成了演示值
+（`tenderId` / `contentHash` / `attachmentId`），**字段与形状一字未改**。
 
-**为什么不是「摘自契约示例」**：`SparkiiRAG` 仓库的 `docs/design/desktop-login/contract-v1.md`
-（2026-12-12 核对）只有登录/配置包/版本协商/票据/错误码这些小节，**没有 `/document` 小节，
-也没有这段示例响应**。与其把「手写示例」写成「摘自契约」，不如把真实来源写清楚——否则契约一改，
-这份 fixture 就会变成「对着过期契约绿」的假证据。
+> 早先这个仓库里写着「`/document` 没有书面契约、本文件是手写示例」——那是拿一份**没有 fetch 的
+> 本地 `SparkiiRAG` 检出**（落后 `origin/main` 46 个提交）当证据得出的错误结论，已作废。
+> 契约在 main 上是有的。
+
+## 这份文件**不是生产抓包**
+
+它是契约里的示例响应，不是部署后从真实环境抓的回包。示例覆盖了三种 page
+（`announcement` / `attachment` / `attachment_text`）与两条 `contentGaps`（一条带 `paragraph`、
+一条不带），足以对照字段形状；但「平台今天真的这么发」只有真实回包能证明。
+
+## 与客户端实现对齐的几条契约规则
+
+- 一条 `pages` = 一个落库 chunk（上一版是「一条 = 一页」，这是本批唯一的破坏性变更）。
+- `ord`：**每个来源组各自从 1 开始**，不跨组连续，不能当全局序号用。
+- `attachmentId` / `pageCount` 只在 `source=attachment` 时给，且**每一条都带**；示例里
+  `attachment_text` 那条**不带** `attachmentId`、**不带** `pageCount`（它没有附件行）。
+- `displayName` 是识别出来的词（`招标文件` / `评分办法` / `合同条款` / `工程量清单` / `技术规范`），
+  **不是文件名**；现网大概率没有这个字段，缺失是正确结果，客户端不许拿 `fileName` 兜底。
+- `contentGaps` **一定存在，可以是 `[]`**；缺口 ≠ 解析失败（整组没抓到走 `status`）。
+  标记落位：同一 `(source, attachmentId)` 组内，插在第一个 `ord` 大于 `contentGaps[].ord` 的 chunk 之前，
+  `ord` 是被丢块**自己**的序号，**不跨组比较**。
+- `status`: `ok`（当前版本有 chunk）/ `missing`（任何版本都没有，`pages: []`）/ `outdated`
+  （当前版本没有、旧版本有，`pages: []`，不回旧版本内容）。只返回当前版本。
+- 契约**没有** `document.source`（`archived` / `evidence` 溯源）：那是 `types.ts` Wave 3 ① 里的既有形状，
+  客户端今天不渲染它，等平台确认真会发再说。
 
 ## TODO（部署后必须做的一步）
 
-抓一份真实的 `GET /v1/tenders/:id/document` 回包（脱敏：`tenderId` 换成演示值、
-采购人与电话过 `redactContactData`、`contentHash` 保留形状即可），替换 `contract-sample.body`，
-并把上面这段来源改成真实回包的**时间 + tenderId + 平台 commit**。在那之前，这份 fixture 只能证明
-「客户端认识的键没有漂移」，不能证明「平台真的这么发」。
+抓一份真实的 `GET /v1/tenders/{id}/document` 回包（脱敏：`tenderId` 换演示值、采购人与联系方式过
+`redactContactData`、`contentHash` 保留形状即可），替换 `contract-sample.body`，并把上面「来源」那段
+改成真实回包的时间 + `tenderId` + 平台 commit。
 
 引用它的测试：`packages/connectors/test/tender-radar-document-contract.test.ts`
 （该文件里还有一张显式的 `CLIENT_IGNORES` 清单：收到但不打算用的键必须写「该不该用」）。

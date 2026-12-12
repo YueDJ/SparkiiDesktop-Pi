@@ -1,12 +1,14 @@
 /**
  * 契约样例对照：字段漂移红在一个地方。
  *
- * fixture：`./fixtures/tender-document/contract-sample.body`（**非真实回包**，手写示例；
- * 来源与抄录日期见同目录 README.md，里面也写了「部署后换成真实回包」的待办）。
+ * fixture：`./fixtures/tender-document/contract-sample.body`，取自 **`main`** 的
+ * `docs/design/desktop-login/contract-v1-detail-delivery.md` §1 / §1.1 / §1.2 / §1.3 / §1.4
+ * （`SparkiiRAG` 仓库），抄录日期 2026-12-12。它是**契约里的示例回包，不是生产抓包**——
+ * 部署后要按同目录 README 的 TODO 换成真实脱敏回包。
  *
  * 三件事合起来才算防住漂移：
  *   1. 解析层「不静默丢字段」——`normalizeDocumentWithReport()` 把没认出来的键带路径返回；
- *   2. fixture 记来源（README.md），契约改了而 fixture 没改时，这段来源说明就是复审的抓手；
+ *   2. fixture 记来源（同目录 README.md），契约改了而 fixture 没改时，这段来源说明就是复审的抓手；
  *   3. 客户端不打算用的键必须进 `CLIENT_IGNORES`，理由要回答「该不该用」，不是「用没用」。
  *      「没认出来」和「决定不用」是两件事，不许混。
  *
@@ -16,7 +18,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { normalizeDocumentWithReport } from '../src/tender-radar/normalize.js';
+import { normalizeDocument, normalizeDocumentWithReport } from '../src/tender-radar/normalize.js';
 
 const fixtureDir = fileURLToPath(new URL('./fixtures/tender-document/', import.meta.url));
 const sample = JSON.parse(readFileSync(`${fixtureDir}contract-sample.body`, 'utf8')) as unknown;
@@ -27,20 +29,19 @@ const sample = JSON.parse(readFileSync(`${fixtureDir}contract-sample.body`, 'utf
  * 写理由的标准（下一个人会把它当契约读）：
  *   好：「排序在服务端完成（`similar.go`），客户端只渲染，不需要 `publishedAt`」
  *   坏：「暂未使用」「预留」「以后再说」—— 半年后没人敢删也没人敢用。
- * 键的空间就是回包里的路径（`source.url` / `pages[0].xxx`）；每条都必须真的出现在样例回包里。
+ * 键的空间就是回包里的路径（`pages[0].xxx` / `source.url`），每条都必须真的出现在样例回包里。
  */
 export const CLIENT_IGNORES: Readonly<Record<string, string>> = {
   contentHash:
-    '原文版本由服务端保证（/document 只回当前版本的 chunk），客户端不做缓存失效判断；等要在本机缓存原文、需要判「这份缓存是不是同一版」时再用它，那时它就是唯一可行判据',
-  'source.name':
-    '来源站名今天不进原文区（批注只存段落锛点）；做「原文来自哪里」的溯源行时直接用这个字段，不要从公告 URL 推站名',
-  'source.url':
-    '「打开来源公告」还没做；做的时候直接用它，别在客户端拼 URL——拼错了就是给别人一个假链接',
-  'source.fetchedAt':
-    '抓取时间是平台侧事实，客户端的「原文有没有根上这一版」要按 status 说（missing/outdated），不能用这个时间戳推算',
+    '原文版本由服务端保证（本接口只回当前版本的 chunk，契约 §1.4），客户端不做缓存失效判断；等要在本机缓存原文、需要判「这份缓存是不是同一版」时再用它，那时它是唯一可行判据',
 };
 
 const BANNED_REASONS = /暂未使用|暂不使用|预留|以后再说|未实现|TODO/;
+
+/** `unmapped` 里的每个键都必须已经有结论：已映射（不会出现在 unmapped 里）或显式写进 CLIENT_IGNORES。 */
+function undecidedKeys(unmapped: readonly string[], ignores: Readonly<Record<string, string>>): string[] {
+  return unmapped.filter((key) => !(key in ignores));
+}
 
 function valueAtPath(source: unknown, path: string): unknown {
   return path.split('.').reduce<unknown>((current, key) => (current && typeof current === 'object'
@@ -48,32 +49,38 @@ function valueAtPath(source: unknown, path: string): unknown {
     : undefined), source);
 }
 
-/** `unmapped` 里的每个键都必须已经有结论：已映射（不会出现在 unmapped 里）或显式写进 CLIENT_IGNORES。 */
-function undecidedKeys(unmapped: readonly string[], ignores: Readonly<Record<string, string>>): string[] {
-  return unmapped.filter((key) => !(key in ignores));
-}
-
 describe('document contract sample · no silent field drops', () => {
-  it('maps every key in the sample response', () => {
+  it('maps every key in the contract sample', () => {
     const { document, unmapped } = normalizeDocumentWithReport(sample);
     expect(undecidedKeys(unmapped, CLIENT_IGNORES)).toEqual([]);
-    // 样例确实走到了每个形状：不然后面的「没有 unmapped」只是在一个空对象上绿。
+    // 样例确实走到了每种形状：不然后面的「没有 unmapped」只是在一个空对象上绿。
     expect(document.status).toBe('ok');
-    expect(document.contentGaps).toEqual([
-      { source: 'announcement', ord: 3 },
-      { source: 'attachment', attachmentId: 'att-0001', ord: 2 },
-    ]);
-    expect(document.pages.filter((page) => page.source === 'announcement').map((page) => page.ord)).toEqual([1, 2, 4, 5]);
-    const attachment = document.pages.filter((page) => page.attachmentId === 'att-0001');
-    expect(attachment.map((page) => page.page)).toEqual([1, 2, 3]);
-    expect(attachment.every((page) => page.pageCount === 3 && page.displayName === '招标文件')).toBe(true);
-    expect(document.pages.some((page) => page.source === 'attachment_text' && page.page === 0)).toBe(true);
-    expect(document.source).toEqual({
-      kind: 'archived',
-      name: '广州公共资源交易中心',
-      url: 'https://example.invalid/notice/demo-tender-001',
-      fetchedAt: '2026-12-01T09:30:00Z',
+    expect(document.contentHash).toContain('sha256:');
+    expect(document.pages.map((page) => page.source)).toEqual(['announcement', 'attachment', 'attachment_text']);
+    // 一条 pages = 一个 chunk；ord 每组各自从 1 开始，不能当全局序号用（契约 §1）。
+    expect(document.pages.map((page) => page.ord)).toEqual([1, 17, 8]);
+    expect(document.pages[0]).toEqual({ page: 0, text: '公告正文。', source: 'announcement', ord: 1, paragraph: 1 });
+    expect(document.pages[1]).toEqual({
+      page: 3, text: '投标人应具备……', source: 'attachment', attachmentId: 'demo-attachment-001', pageCount: 6, ord: 17, displayName: '评分办法',
     });
+    // 契约：attachment_text 没有附件行，所以不带 attachmentId / pageCount。
+    expect(document.pages[2]).toEqual({ page: 0, text: '上游把附件转换出来的纯文本……', source: 'attachment_text', ord: 8 });
+    // contentGaps 的 paragraph 是可选的：缺口前后段落锚点对不上时平台就不给（契约 §1.3）。
+    expect(document.contentGaps).toEqual([
+      { source: 'announcement', ord: 3, paragraph: 2 },
+      { source: 'attachment', attachmentId: 'demo-attachment-001', ord: 12 },
+    ]);
+  });
+
+  it('keeps the three contract states of status apart', () => {
+    // 契约 §1.4：missing / outdated 都给 pages: []，客户端不能拿它当 ok 处理。
+    for (const status of ['missing', 'outdated'] as const) {
+      const { document, unmapped } = normalizeDocumentWithReport({ tenderId: 'T1', status, pages: [], contentGaps: [] });
+      expect(document.status).toBe(status);
+      expect(document.pages).toEqual([]);
+      expect(document.contentGaps).toEqual([]);
+      expect(unmapped).toEqual([]);
+    }
   });
 
   it('names the key the platform added later instead of swallowing it', () => {
@@ -96,6 +103,13 @@ describe('document contract sample · no silent field drops', () => {
       source: { kind: 'evidence', checkedAt: '2026-12-01' },
     });
     expect(unmapped).toEqual(['contentGaps[0].recovered', 'source.checkedAt']);
+  });
+
+  it('treats a missing contentGaps field as an older server, not as a contract state', () => {
+    // 契约只有两种状态：`[]`（比过、没缺口）与非空。字段缺失只该出现在老服务端回包里，
+    // 客户端保留它只为兼容；两种状态在这里必须能被区分开（`[]` ≠ 缺失）。
+    expect(normalizeDocument({ pages: [] }).contentGaps).toBeUndefined();
+    expect(normalizeDocument({ pages: [], contentGaps: [] }).contentGaps).toEqual([]);
   });
 
   it('does not log anything: the report is only a return value', () => {

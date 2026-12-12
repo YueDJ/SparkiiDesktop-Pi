@@ -382,9 +382,10 @@ function markPlatformGap(
  * 平台只给了 `paragraph` 时才用段号（段号只在段内成立，ord 优先）。两者都没有就不画标记，
  * 只在「依据」的 tooltip 里计一次「未定位」。
  *
- * 客户端不重推平台已经说过的事：`contentGaps` 只要存在（含 `[]`）就以平台为准。
- * 组内序号连续性检测只服务一种数据：结构化了 pages 却没有 `contentGaps` 字段的夹具/历史回包
+ * 客户端不重推平台已经说过的事：`contentGaps` 只要存在（契约只有 `[]` 与非空两种状态）就以平台为准。
+ * 组内序号连续性检测只服务一种数据：结构化了 pages 却没有 `contentGaps` 字段的**老服务端回包**
  * （真实老平台没有 `source`，走的是 legacy 按页渲染，不会两边同时说话）。
+ * 那个分支是**兼容，不是契约状态**：契约里没有「字段缺失」这一条，所以不要为它编语义。
  *
  * `ord` 的语义（平台侧确认，`34da030f` 实测：公告组 1–4，某个 PDF 组 1–37）：
  * **按来源组从 1 开始、组内跳段落也连续**。所以跨组不能比较（组键 = `attachmentId ?? source`），
@@ -503,7 +504,7 @@ function legacyGroups(pages: readonly DocumentPage[]): DocumentGroup[] {
 
 /**
  * 原文分组。`attachments` 是 `attachments[]` 的顺序与平台元数据：附件序号按它来，不在里面的排最后。
- * `document.contentGaps` 缺失（老服务端）时完全不提缺口；`[]` 与缺失是两件事。
+ * `document.contentGaps` 缺失时完全不提缺口——那是**老服务端兼容**，不是契约状态（契约只有 `[]` 与非空）。
  */
 export function documentGroups(document: TenderDocument, attachments: readonly DocumentAttachmentMeta[] = []): DocumentGroup[] {
   const attachmentIds = attachments.map((attachment) => attachment.id);
@@ -826,6 +827,8 @@ export interface EvidenceBasis { main: string; details: string[] }
  * `skipped_budget` / 平台没有原文 / 原文有缺口 是三件不同的事，措辞不合并。
  * 第 5 级用“已加载的文档是不是这条商机的”推导，不靠 boolean 标记：
  * 换商机、重新拉取、拉取失败都不会留下旧的「未发现缺失」。
+ * 另外第 5 级还要求文档**真的报过** `contentGaps`（契约只有 `[]` 与非空两种状态）：
+ * 字段缺失只可能是老服务端，它不知道缺口这回事，所以只能停在「平台原文」，不能代它说「未发现缺失」。
  */
 export function evidenceBasis(
   tenderId: string,
@@ -844,7 +847,9 @@ export function evidenceBasis(
     const unlocated = unlocatedGapCount(loaded);
     if (unlocated > 0) details.push(`另有 ${unlocated} 处未定位`);
   }
-  if (!details.length) return { main: loaded ? '原文未发现缺失' : '平台原文', details };
+  // `contentGaps` 缺失 = 老服务端不知道缺口这件事（不是契约状态），不能据此声称没缺失。
+  const platformComparedGaps = loaded?.contentGaps !== undefined;
+  if (!details.length) return { main: loaded && platformComparedGaps ? '原文未发现缺失' : '平台原文', details };
   return { main: details[0], details };
 }
 const DIMENSIONS: Array<[string, number]> = [['品类匹配', 30], ['场景/客户', 15], ['规模/预算', 15], ['资质门槛', 15], ['区域/服务', 10], ['时间/可投性', 10], ['竞争/历史', 5]];
