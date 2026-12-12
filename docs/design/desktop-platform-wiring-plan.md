@@ -1,4 +1,4 @@
-# 桌面端 ↔ 平台接线梳理 + 设置页 IA（计划稿 v6）
+# 桌面端 ↔ 平台接线梳理 + 设置页 IA（计划稿 v7）
 
 - 起因：owner 在真机上用新版桌面端连华为云（`http://1.94.55.61`，super admin）后提了四条。
 - 状态：**只出计划**，本文件之外零改动；经架构评审与 owner 过目后才动代码。
@@ -6,7 +6,8 @@
   - v1：`main` @ `bea2563`，提交 `a465cc8`。
   - **v2**：按架构评审四条阻断（B1–B4）与五个漏面重写；并补入一轮真机实测（§0.1）。评审逐条核过 30 处引用、26 处对得上，4 处行号已按实测修正。
   - **v3**：supersede 改幂等重试（§2.4）、rag-cache 转出单独立项、§6 分三组。
-  - **v6（本稿）**：C7 按平台实测语义写准 —— `tenant.update` 才 403（渲染「需要管理员权限」），`share`/`upload` 非授权账号也 200（不写权限分支）；配额/审计不进本期。
+  - **v7（本稿）**：评审最终结论——P1 旧地址优先（`:341`）开工前入清单、P2 settings 串行化写入口前置、P3 回滚态定义修正、P4 单机试点字段 0 命中改条件项；另两处小修（直接改写 `external-service.test.ts:180-189`、13/14 的语义需真机确认）。
+  - v6：C7 按平台实测语义写准 —— `tenant.update` 才 403（渲染「需要管理员权限」），`share`/`upload` 非授权账号也 200（不写权限分支）；配额/审计不进本期。
   - v5：第二轮评审——B1 补 `:582`/`:670` 的 disabled 硬失败、B3 补 `managedSince` 的删点与触发点③预算、C6 改准地址构造措辞、C7 删两条客户端越权路径、C8 补来源三态的实现步骤。
   - v4：平台四问答完——`radar_base_url` 不实现不下发、`api_prefix` 固定 `/api/v1`、`user.id` 单一来源、现网只有 1 个演示库；§6 第一组清空。
 - 行号都在 `bea2563` 上复核过；标「实测」的来自真机运行（§0.1），其余是读码。
@@ -99,7 +100,11 @@
 2. **票在 `expired`/`revoked` 时会被清掉**（`platform-session.ts:339/341`、`522/524`、`661/668`），所以 `managedByPlatform()` 不能实现成"有票"——必须**持久化一个 `managedSince` 标记**。它的写/删点必须对称（B3 洞 1），否则"只有写没有删"会变成永久旁路闸门：
    - **写**：登录拿到票、票已落地之后立即写（**不依赖 bootstrap**）；
    - **删**：只两种情形——① 用户显式「退出登录」且确认「同时清除平台托管」；② 数据显示损坏需重来（由代码路径显式清除并留审计）。`expired`/`revoked`/`degraded`/网络失败**一律不清**（否则降级一发生就把托管态丢了）；
-   - **回滚**：登录流程在票落地之前失败 → 不写；写了但后续步骤失败 → 回滚时不删（票已在，托管就是真的）；
+   - **回滚**：登录在票落地之前失败 → 不写；写了之后后续步骤失败 → 回滚**也不删** `managedSince`（P3 修正：`rollbackLogin` 在 `platform-session.ts:519-526` 确实会把票删掉，所以此时的状态是 `managedSince=1 + 无票 + supersededAt=0`。这个状态必须显式定义：
+     - UI：仍视为托管（不出现手填地址/Key），显示"登入已失效，请重新登录"；
+     - 旧 Key：**不允许复活** ⇒ `legacyKeyBlocked()` 必须包含 `managedByPlatform()`，否则这个状态下三个谓词全是 false，旧 Key 直接可用（这就是 v6 里写错的那个理由的后果）；
+     - 只有用户显式登出并确认"清除平台托管"才回到未登录态。
+   - **不得静默吞错**：现在 `platform-session.ts:471-479` 的登录配置写入是 `.catch(() => undefined)`；`managedSince` 的写必须可观测（日志 + error-store，失败时 UI 能显示"登录状态无法保存"）。
    - 审计：写/删各一条（`platform_managed_set` / `platform_managed_cleared`），验收时可直接查。
 3. **降级不等于解除托管**：`expired`/`revoked` 时界面换的是"状态 + 重新登录入口"，不是"换回手填"。
 
@@ -120,6 +125,7 @@
 - `App.tsx:483-490` + `Shell.tsx:370-371,524-552`（抽屉数据源换 `platformStatus`）
 - `App.tsx:475-482`（身份：托管态用 `displayName/email`，未登录才用本机主体）
 - `external-service.ts:335-344`（B1：先 `platformRoute()`，再旧闸门）
+- `external-service.ts:341`（**P1，开工前必须落进清单**：`config.baseUrl ?? platformBaseUrl()` 是**旧文件地址优先于平台地址**。owner 这台机器的 `tender-radar.json` 恰好已经是 `http://1.94.55.61`，所以"只改谓词不改 :341"会让全部验收绿，而**任何文件里还是旧 host 的机器会原样复发**。平台态下 `baseUrl` 一律取 `platformBaseUrl()`，`??` 反向）
 - `external-service.ts:582` 与 `:670`（B1 连带：`mode === 'disabled'` 现在直接抛 `NOT_CONFIGURED`，而 supersede 的副作用正是写 `disabled` ⇒ 平台态必须视为"平台接管"而不是失败：仅当 `!authenticated.platform` 时才硬失败）
 - `external-service.ts:84` + `external-service-registry.ts:18`（C7：`desktopUser` 是**死选项**，除声明与测试外零读取点 ⇒ 连同 `userInfo()` 依赖一起删）
 - `external-service-registration.ts:292-300`（C7：客户端用 `/v1/me` 的 `roles` 做 `ROLE_DENIED` 预判，契约 §4 明令禁止 ⇒ **删掉预判**，以服务端为准）。**三条动作的真实语义（平台线上 `09fc495d7` 实测，决定了删后要写的分支）**：
@@ -160,7 +166,7 @@
 | --- | --- | --- | --- |
 | 账号抽屉 → 平台连接 | RAG 地址 + API Key 徽标 | 平台身份卡：显示名 + 邮箱 + 状态 + 来源三态 + 一个入口 | `platformStatus()`（**不再读 `settings.rag`、不再显示 `hasApiKey`**） |
 | 账号抽屉 → 顶部姓名/角色 | OS 主体 | 托管态用平台身份；未登录才用本机主体并标「未登录」 | `platformStatus()` / `getLocalSubject()` |
-| 设置 → 模型与知识 → **「知识与数据」**（由「知识库」改名） | 引擎地址/Key/阈值/默认库/旧连接 | ① 平台下发（数据集 + 默认库单选 + 刷新）② 检索参数（仅未托管时显示）③ **旧连接只留存在性提示**：一句「检测到登录前的旧配置，已停用（迁移于 YYYY-MM-DD）」，**不渲染地址、不渲染 Key 状态**；地址/Key 细节只进 `sparkii:diagnostics` 导出。**来源三态（已登录 / 未登录 / 单机试点）在此页与抽屉共用一份文案**，字段来自 `platformStatus()`（含 `features.singleMachinePilot`，实现步骤§5 步 5b） | ① `platformStatus().datasets` ② `settings.rag` ③ `legacy.supersededAt` 一个时间戳 |
+| 设置 → 模型与知识 → **「知识与数据」**（由「知识库」改名） | 引擎地址/Key/阈值/默认库/旧连接 | ① 平台下发（数据集 + 默认库单选 + 刷新）② 检索参数（仅未托管时显示）③ **旧连接只留存在性提示**：一句「检测到登录前的旧配置，已停用（迁移于 YYYY-MM-DD）」，**不渲染地址、不渲染 Key 状态**；地址/Key 细节只进 `sparkii:diagnostics` 导出。**来源说明：已登录 / 未登录两态先上；单机试点第三态等平台答复（P4）后才加**，与抽屉共用同一份文案 | ① `platformStatus().datasets` ② `settings.rag` ③ `legacy.supersededAt` 一个时间戳 |
 | 设置 → 模型与知识 →「外部服务」 | 雷达 mock/live/地址/Key | **整页删除**（顺序见 §2.3） | — |
 | 「招标雷达」卡（在知识与数据里） | 胶囊 = `connected && features.tenderRadar` | 判据改成"平台已开启 + 最近一次真实请求结果"两级：`平台已开启` / `可用` / `最近失败（可重试）` | `platformStatus()` + 雷达 surface 最近一次错误码 |
 | 设置 → 运行 | runtime / skills / externalServices | 去掉 `externalServices` | — |
@@ -194,8 +200,10 @@
 | 10 | `supersededAt` 已写、雷达配置为 `disabled` 时打开雷达 | 仍能拿到商机（证明 `:582/:670` 的 disabled 硬失败已在平台态下让位；B1 连带的判据） |
 | 11 | 登录 → 管理员撤销 → 重启 | 重启后 `managedSince` 仍在，设置里仍不出现手填地址/Key；只有用户显式登出并确认“清除平台托管”后才出现 |
 | 12 | 用 stub 平台下发 `features.singleMachinePilot=true` | 来源说明出现第三态“单机试点”，登录页底部有那行弱提示；网络失败时多一句“本机平台服务可能未启动”（C8 的验收） |
-| 13 | 非 admin 账号做 `tenant.update` | 客户端不再预拦，拿到雷达信封 403 `FORBIDDEN` 并渲染「需要管理员权限」（**不是**“登录失败，请重试或联系管理员”） |
-| 14 | 普通账号做 `share` / `upload` | **应当成功**（200）；失败只可能是 401（票失效）或 400（参数/超限）；客户端不应出现任何 403 文案（验观有没有写死代码） |
+| 13 | 非 admin 账号做 `tenant.update` | 客户端不再预拦，拿到雷达信封 403 `FORBIDDEN` 并渲染「需要管理员权限」（**不是**“登录失败，请重试或联系管理员”）。**先验平台行为**：评审无法在代码里定位 `PUT /v1/config/tenant` 路由，所以这一条的实际前置是"真机确认返回 403 + 雷达信封"，再断言客户端文案 |
+| 14 | 普通账号做 `share` / `upload` | **应当成功**（200）；失败只可能是 401（票失效）或 400（参数/超限）；客户端不应出现任何 403 文案（死代码检测）。同上，`POST /v1/opportunities` / `POST /v1/uploads` 的路由也需先在真机上确认 |
+| 15 | **P1**：把 `external-services/tender-radar.json` 里的 `baseUrl` 手改成 `http://127.0.0.1:8000`，保持已登录后重启 | 雷达请求的 origin **仍是平台 host**（诊断里可读）；`127.0.0.1:8000` 一次也不出现。这条防的是"本机恰好已经是对的所以验收全绿" |
+| 16 | 登录后人为让 `bootstrap` 失败触发 `rollbackLogin`（票被删、`managedSince=1`） | 设置里仍不出现手填地址/Key（仍被视为托管）；旧 Key **不能**被用（`legacyKeyBlocked()` 包含 `managedByPlatform()`）；界面显示"登录已失效，请重新登录" |
 
 ### 4.1 验收脚本要补的场景
 
@@ -219,13 +227,14 @@
 | 步 | 做什么 | 为什么这个顺序 | 风险 / 回滚 |
 | --- | --- | --- | --- |
 | 0 | 审计/诊断加 `origin`（S1） | 没有它，后面每一步都只能靠抓包判断"票到没到" | 低；纯增量字段 |
-| 1 | **拆谓词 + 让 `effectiveToken` 的平台分支可达（B1）**，单独一个可回滚提交 | 这是雷达唯一的真根因；先拆"票可达"，再谈"地址正确"，否则出问题分不清是票、前缀还是反代 | 中；回滚面清晰（只动 `effectiveToken` 与 registry 谓词）。**必须带一条用 registry 同款选项的测试**（`legacyBlocked` 由 `platformSessionExists` 推导），否则同类回归不会被发现 |
+| 1 | **拆谓词 + 让 `effectiveToken` 的平台分支可达（B1）**，单独一个可回滚提交 | 这是雷达唯一的真根因；先拆"票可达"，再谈"地址正确"，否则出问题分不清是票、前缀还是反代 | 中；回滚面清晰（只动 `effectiveToken` 与 registry 谓词）。**改写 `external-service.test.ts:180-189`**（那条 `platformTicket: 'spk_platform'` + `legacyBlocked: () => false` 造了生产不可能出现的组合，会继续发绿灯；改成由 `platformSessionExists` 推导出来的同款选项） |
+| 1a | **`settings` 串行化写入口（P2）**，必须在 1b 之前 | `settings.ts:143-152` 是**整文件覆盖**；1b 会把 `supersededAt` 变成"每次启动都可能写"，与 `bindings`（默认库）和 `platform` 抢同一个文件 → **会丢默认库** | 中；只加一个进程内串行队列（读-改-写）即可，但要确保所有 `saveSettings` 调用点都走它，否则形同虚设 |
 | 1b | **`supersedeLegacyIfNeeded()` 改成幂等重试**（已定，详见 §2.4） | 它是"旧 Key 会不会复活"的安全边界，不能寄希望于"登录那一刻网络恰好正常" | 低；幂等、失败只记日志不阻塞启动 |
 | 2 | `managedByPlatform()` 持久化标记 + 三处判据统一（B3） | 不先钉死托管语义，后面每改一处都会在降级态长回旁路 | 中；需要新增一个设置字段，注意与 30 天清理的交互 |
 | 3 | `probeKnowledgeConnection` + `workflow` 两处接入平台（第 1、2b 行） | 一处逻辑、两处入口，问答/选择器/标书导入同时对齐 | 中；要同时处理 `sparkiionto` 的"静默放行"（第 3 行），否则等于只修一半 |
 | 4 | `getConfig` 去掉 `disabled→mock`、加 `managed/source`（B2） | 这一步之后，"还是 mock"才会真的消失 | 中；两个消费者（设置页 + 雷达 surface `api-client.ts:170`）要一起改 |
 | 5 | 雷达改走**同源**：scheme+host 取自 `server.base_url`，**路径常量 `/v1`**（不读 `radar_base_url`、不读 `radar_prefix` 拼串、不改 `api_prefix`） | 有了 0-4，这一步才可验证 | 中；平台四问已答完（§6），无外部依赖 |
-| 5b | **来源三态**（C8）：解析 `features.singleMachinePilot`，落地"已登录 / 未登录 / 单机试点"三态 + 单机试点登录页底部弱提示与网络失败时那句"本机平台服务可能未启动"（契约 §9） | 步 5 把地址接线收窄后，三态没有实现步骤了；这是契约的客户端义务，不能只留在 §3.2 的承诺里 | 低；纯展示，但漏了就等于契约欠账 |
+| 5b | **来源三态**（C8，**条件项**）：解析 `features.singleMachinePilot`，落地"已登录 / 未登录 / 单机试点"三态 + 单机试点登录页底部弱提示与网络失败时那句"本机平台服务可能未启动"（契约 §9） | 契约 §9 仍要求三态，但 `singleMachinePilot` 这个**字段名在契约 main 与平台代码里均 0 命中**（P4）⇒ 实现前必须有平台答复；否则只能降为两态 | 低；若平台答复为本期不提供该字段，此步降级为两态并删验收 12 |
 | 6 | 抽屉接 `platformStatus`（身份 + 地址 + 状态 + 来源三态） | owner 一眼可见；放在 1-5 之后可以一起验收，不会白改 | 低 |
 | 7 | 删外部服务页 + 「知识库」改名「知识与数据」+ 旧连接降级为存在性提示（B4） | 必须最后：删页之前它是唯一能自查雷达的地方 | 低（但**不能提前**） |
 | 8 | 旧配置写入点字段级闸门（§2.1）+ **C7 两条死路径删除**（`desktopUser` 选项、`registration.ts:292-300` 的客户端 roles 预判）+ 更新源/模型路由的显式结论（第 11、12 行） | 收尾，防旁路重生；C7 放这里是因为两者都属"客户端不该自己决定"的清理 | 低；删预判后**只需给 `tenant.update` 补一条 403 → 「需要管理员权限」的映射**（服务端语义已实测确定）；`share`/`upload` 不加任何权限分支，否则就是死代码 |
@@ -237,7 +246,11 @@
 
 ### 等平台答复
 
-**空。** 四个问题已于 2026-12-13 全部答完（契约 PR #28 → main `3d6b617fc`），结论见下组与 §1.1 第 9/9b/10 行。
+前四个问题已于 2026-12-13 答完（契约 PR #28 → main `3d6b617fc`），本组只剩下面两条：
+
+1. **`singleMachinePilot`（试点怎么告知客户端）**
+   - **P4**：契约 §9 仍要求"单机试点"第三态，但 `features.singleMachinePilot` 这个字段名在契约 main（`3d6b617fc`）与平台代码里均 **0 命中** ⇒ 步 5b 与验收 12 在真机上永不会触发，只能靠 stub。请平台明确：**试点状态用什么字段/语义告知客户端**（或明确本期不告知，那我们把 §3.2 降为两态并删验收 12）。
+2. **两条路由待真机确认**：`PUT /v1/config/tenant` 与 `POST /v1/uploads`、`/v1/opportunities` 在仓库里定位不到实现，403/200 的语义目前只是口头+实测口径 ⇒ 验收 13/14 的第一步是先确认服务端行为。
 
 ### 已定（不再问，直接做）
 
