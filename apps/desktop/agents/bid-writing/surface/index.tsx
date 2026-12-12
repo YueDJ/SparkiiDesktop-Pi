@@ -27,6 +27,7 @@ import { checkPatchOwnership, patchRejectionMessage, patchTailOf } from './block
 import { loadIndex as loadVersionIndex, restoreFile, restoreVersion, snapshot, type VersionMeta } from './version-store.js';
 import { describeSaveOutcome, SNAPSHOT_RETRY_HINT, type SnapshotAttempt } from './save-outcome.js';
 import { createSessionLoadGuard, runExclusiveSessionLoad } from './session-load.js';
+import { runWithLoading, withDetail } from './run-with-loading.js';
 import { handoffImportNotice, importTenderHandoff, readTenderHandoff } from './tender-handoff.js';
 import { buildIndex, loadIndex as loadMaterialIndex, loadMaterialDocs, retrieve } from './project-index.js';
 import { arrayBufferToBase64, importMaterialFiles, isTextFileName } from './material-import.js';
@@ -164,6 +165,12 @@ function conversationLabel(meta: SessionMeta, projectName?: string): string {
 
 /** UI status line tone — keeps failures visually distinct from routine hints. */
 type StatusTone = 'info' | 'ok' | 'error';
+
+/**
+ * 会话加载失败时的文案：说发生了什么 + 下一步做什么，不写「未知错误」。
+ * 读的是工作区里的 project.json 与当前章节正文，两者任一读不到都落到这里。
+ */
+const SESSION_LOAD_FAILED = '项目读取失败：没能读到这个项目的 project.json 或当前章节正文，可以重试一次';
 
 /**
  * Unsaved chapter drafts are parked in localStorage instead of being held only
@@ -644,8 +651,12 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   // 招标雷达交接单：同一会话只尝试导一次（导入成功后靠下面这次重载进入准备阶段，
   // 第二次加载已能读到 project.json，不会再落进这个分支）。
   const handoffImportedRef = useRef<Set<string>>(new Set());
-  // 交接单导入成功后的“再走一次加载”：加一触发同一个加载 effect。
-  const [handoffReload, setHandoffReload] = useState(0);
+  // 交接单导入成功后 / 加载失败点「重试」：加一就再走一次同一条加载路径。
+  const [sessionReload, setSessionReload] = useState(0);
+  // 会话加载的两态：**未加载 ≠ 空**。读还在路上时不许先把
+  // 「还没有大纲」这种结论抛出来；读失败时也不许把空壳当成项目本身。
+  const [sessionLoading, setSessionLoading] = useState(false);
+  const [sessionLoadError, setSessionLoadError] = useState('');
   // S1 (P1-17)：快照失败但正文已保存时，留着可重试的那一份归档内容。
   const [snapshotRetry, setSnapshotRetry] = useState<{
     sessionId: string;
@@ -1340,11 +1351,17 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
 
     if (!sessionId) {
       guard.leave();
+      setSessionLoading(false);
+      setSessionLoadError('');
       return;
     }
     const token = guard.start(sessionId);
     const isCurrent = () => guard.isCurrent(token);
-    void (async () => {
+    // 卸载 / 换了会话：迟到的结果与迟到的失败都不写。
+    let cancelled = false;
+    setSessionLoading(true);
+    setSessionLoadError('');
+    void runWithLoading(async () => {
       const outcome = await runExclusiveSessionLoad({
         guard,
         token,
@@ -1374,7 +1391,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
               if (!isCurrent()) return;
               const count = imported.saved.length;
               notify(handoffImportNotice(imported.project.name, count));
-              setHandoffReload((value) => value + 1);
+              setSessionReload((value) => value + 1);
               return;
             }
           } catch (reason) {
@@ -1428,8 +1445,17 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           projectCode: p.projectCode ?? '', template: p.template ?? '',
         });
       }
-    })();
-  }, [sessionId, refreshFullChapters, refreshRequirements, markChapterDirty, notify, mode, session.meta.workspacePath, handoffReload]);
+    }, {
+      isCancelled: () => cancelled,
+      onError: (detail) => {
+        // 失败要看得见，而且要能重来：停在列表页上“什么都没发生”是另一种卡死。
+        setSessionLoadError(withDetail(SESSION_LOAD_FAILED, detail));
+        setView('workbench');
+      },
+      onSettled: () => setSessionLoading(false),
+    });
+    return () => { cancelled = true; };
+  }, [sessionId, refreshFullChapters, refreshRequirements, markChapterDirty, notify, mode, session.meta.workspacePath, sessionReload]);
 
   // 切会话（对话记录 / 侧栏）时，未保存的编辑不能让用户以为“保存了”：
   // 这段已并入会话加载 effect——它必须在清空残影之后、加载新项目之前处理脏编辑，
@@ -3003,6 +3029,20 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         </div>
         <button className="bw-btn bw-btn-primary bw-export" data-testid="export-word" onClick={() => void exportProject()}>导出 Word</button>
       </div>
+      {/* 会话加载失败：独立成一态（带重挨），不把空壳当成「项目就是这样」。
+          这是持久的失败态而非瞬时提示，占一行是它该占的位置。 */}
+      {sessionLoadError && (
+        <div className="bw-status bw-status-error bw-session-load-error" role="alert" data-testid="session-load-error">
+          <span>{sessionLoadError}</span>
+          <button
+            type="button"
+            className="bw-btn bw-btn-small"
+            data-testid="session-load-retry"
+            onClick={() => setSessionReload((value) => value + 1)}
+          >重挨</button>
+          <button type="button" className="bw-btn bw-btn-small" onClick={() => setView('list')}>← 项目列表</button>
+        </div>
+      )}
       {/* 导出结果 / 素材待插入：飘在右下角的浮层（`NoticeStack` 是 fixed），不再在顶栏
           下面插一行把三栏整体压下去。摘要一行 + 「逐条核对」详情 + 「知道了」都在浮层里。 */}
       {(pendingExportWarnings.length > 0
@@ -3255,9 +3295,11 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
             onConfirmDelete={() => void confirmDeleteChapter()}
             onCancelDelete={cancelDeleteChapter}
           />
-          {(activeProject?.chapters ?? []).length === 0 && (
+          {sessionLoading ? (
+            <div className="bw-hint" data-testid="session-loading">正在读取项目…</div>
+          ) : (!sessionLoadError && (activeProject?.chapters ?? []).length === 0 && (
             <div className="bw-hint">还没有大纲。开始写作后，智能体会按标书要求制定章节大纲，并在这里实时显示。</div>
-          )}
+          ))}
           <div className="bw-col-title bw-conv-title">资料检索</div>
           <div className="bw-outline-search">
             <input

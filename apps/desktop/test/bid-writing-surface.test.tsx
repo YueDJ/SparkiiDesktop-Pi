@@ -1512,3 +1512,106 @@ describe('bid-writing surface — P0 块归属校验（对话总结不许写进�
     });
   });
 });
+
+/**
+ * 同族缺陷之三、之四：会话加载 effect 与「新增章节」写路径都在 `await` 之后才写状态、
+ * 且没有 catch。失败时前者把工作台清成空壳（并把"没读到"说成"还没有大纲"），
+ * 后者点了像没点（外加一条 unhandled rejection）。
+ */
+async function flushRejections(): Promise<void> {
+  for (let i = 0; i < 2; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function trackRejections() {
+  const seen: unknown[] = [];
+  const listener = (reason: unknown) => { seen.push(reason); };
+  process.on('unhandledRejection', listener);
+  return { seen, stop: () => { process.off('unhandledRejection', listener); } };
+}
+
+function surfaceEl(sessionId: string) {
+  return (
+    <BidWritingSurface
+      agent={{ id: 'bid-writing', name: '标书写作智能体', surfaceType: 'custom' }}
+      sessionId={sessionId}
+      mode="live"
+      session={emptySession()}
+      actions={actions}
+    />
+  );
+}
+
+describe('会话加载失败', () => {
+  it('切换会话时读失败：加载提示结束、错误与重试可见，不把「没读到」说成「还没有大纲」', async () => {
+    const tracker = trackRejections();
+    try {
+      const p = projectFixture({ status: 'setup' });
+      const api = makeApi({ sessions: [], project: p });
+      const readOk = api.workspaceRead.getMockImplementation()!;
+      (window as any).sparkii = api;
+
+      const view = render(surfaceEl('s1'));
+      await screen.findByText('准备阶段 · 尚未开始写作');
+
+      // 切到另一条会话：这一步的加载失败（读 input/manifest.md 被拒）。
+      let fail!: (reason: unknown) => void;
+      api.workspaceRead.mockImplementation(async (arg: any) => {
+        if (arg.path === 'input/manifest.md') {
+          return new Promise((_resolve, reject) => { fail = reject; });
+        }
+        return readOk(arg);
+      });
+      view.rerender(surfaceEl('s2'));
+
+      // 读还在路上：加载态必须说出来，而且不能提前给结论「还没有大纲」（未加载 ≠ 空）。
+      expect(await screen.findByTestId('session-loading')).toBeTruthy();
+      expect(screen.queryByText(/还没有大纲/)).toBeNull();
+
+      await act(async () => { fail(new Error('EPERM: 工作区不可读')); });
+
+      // 红：失败后什么提示都没有，工作台是一个空壳，还多一条 unhandled rejection。
+      await waitFor(() => expect(screen.queryByTestId('session-loading')).toBeNull());
+      const error = await screen.findByTestId('session-load-error');
+      expect(error.getAttribute('role')).toBe('alert');
+      expect(error.textContent).toContain('项目读取失败');
+      expect(error.textContent).toContain('EPERM');
+      expect(error.textContent).not.toContain('未知错误');
+      expect(screen.queryByText(/还没有大纲/)).toBeNull();
+
+      // 重试 = 真的再走一遍加载。
+      api.workspaceRead.mockImplementation(readOk);
+      fireEvent.click(screen.getByTestId('session-load-retry'));
+      await waitFor(() => expect(screen.queryByTestId('session-load-error')).toBeNull());
+      expect(await screen.findByText('准备阶段 · 尚未开始写作')).toBeTruthy();
+
+      await flushRejections();
+      expect(tracker.seen).toEqual([]);
+    } finally {
+      tracker.stop();
+    }
+  });
+
+  it('加载在卸载之后才失败：不写状态、不漏 unhandled rejection', async () => {
+    const tracker = trackRejections();
+    try {
+      const api = makeApi({ sessions: [], project: projectFixture({ status: 'setup' }) });
+      const readOk = api.workspaceRead.getMockImplementation()!;
+      let fail!: (reason: unknown) => void;
+      api.workspaceRead.mockImplementation(async (arg: any) => {
+        if (arg.path === 'input/manifest.md') {
+          return new Promise((_resolve, reject) => { fail = reject; });
+        }
+        return readOk(arg);
+      });
+      (window as any).sparkii = api;
+      const view = render(surfaceEl('s1'));
+      await waitFor(() => expect((api.workspaceRead as any).mock.calls.some((c: any[]) => c[0].path === 'input/manifest.md')).toBe(true));
+      view.unmount();
+      await act(async () => { fail(new Error('会话已切走')); });
+      await flushRejections();
+      expect(tracker.seen).toEqual([]);
+    } finally {
+      tracker.stop();
+    }
+  });
+});

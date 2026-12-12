@@ -454,6 +454,15 @@
 .bw-status { color: var(--bw-text-2); font-size: var(--bw-font-sm); margin-top: 8px; }
 .bw-status-ok { color: var(--bw-ok); }
 .bw-status-error { color: var(--bw-risk); }
+/* 会话加载失败：工作台顶部一行持久错误 + 「重挨」（失败态，不是瞬时提示，
+   所以允许占一行；瞬时提示一律走 fixed 的 NoticeStack）。 */
+.bw-session-load-error {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  margin: 0 0 8px; padding: 8px 12px;
+  border: 1px solid var(--bw-risk); border-radius: var(--bw-r-control);
+  background: var(--bw-surface-2);
+}
+.bw-session-load-error span { flex: 1 1 240px; min-width: 0; }
 
 /* ── 界面反馈渠道（DESIGN.md「界面反馈渠道」） ──────────────────────────────
    渠道 2：状态条是**固定槽位**——常驻占位、定高、单行省略。提示出现或消失都只换
