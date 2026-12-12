@@ -27,7 +27,8 @@
     "build:watchdog": "node scripts/build-watchdog-sea.mjs",
     "ensure:runtime": "node scripts/ensure-runtime.mjs && node scripts/ensure-document-parse.mjs",
     "dist": "pnpm ensure:runtime && pnpm build:renderer && pnpm build:main && pnpm build:watchdog && node scripts/install-native-deps.mjs --rebuild && electron-builder --win nsis --publish never --config electron-builder.config.mjs && node scripts/create-release-manifest.mjs",
-    "postinstall": "node scripts/install-native-deps.mjs"
+    "postinstall": "node scripts/install-native-deps.mjs",
+    "acceptance:real": "node scripts/acceptance-real/run.mjs"
   },
   "dependencies": {
     "@sparkii/agent-host": "workspace:*",

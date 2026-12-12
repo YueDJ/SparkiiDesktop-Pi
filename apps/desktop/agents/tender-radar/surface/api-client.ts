@@ -73,6 +73,14 @@ export class ConnectorTransport implements TenderRadarTransport {
       if (signal?.aborted) throw new TenderRadarError('CANCELLED', '请求已取消');
       if (!response.ok) {
         const detail = typeof response.error === 'string' ? { message: response.error, code: 'CONNECTOR_ERROR', status: undefined } : response.error;
+        // 主进程已把两套信封各自解析成这两个内部码；这里只负责给用户可见文案，
+        // 不再把平台 reason 或雷达 error.code 混回对方的枚举。
+        if (detail.code === 'PLATFORM_ACCESS_DISABLED') {
+          throw new TenderRadarError('SERVICE_UNAVAILABLE', detail.message || '该部署未开放客户端接入', { status: detail.status ?? 403 });
+        }
+        if (detail.code === 'PLATFORM_SESSION_EXPIRED') {
+          throw new TenderRadarError('AUTHENTICATION_REQUIRED', detail.message || '平台登录已失效，请重新登录', { status: detail.status ?? 401 });
+        }
         throw errorCode(detail.code, detail.status ?? response.status);
       }
       return { status: response.status, headers: response.headers ?? {}, data: response.data as T };

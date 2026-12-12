@@ -22,6 +22,14 @@ function fakeStorage(available = true) {
   };
 }
 
+function headerRecord(init?: RequestInit): Record<string, string> {
+  const raw = init?.headers;
+  if (!raw) return {};
+  if (raw instanceof Headers) return Object.fromEntries(raw.entries());
+  if (Array.isArray(raw)) return Object.fromEntries(raw);
+  return { ...(raw as Record<string, string>) };
+}
+
 function json(data: unknown, init: ResponseInit = {}): Response {
   return new Response(JSON.stringify(data), { status: init.status ?? 200, headers: { 'content-type': 'application/json', ...init.headers } });
 }
@@ -151,80 +159,96 @@ describe('P-TR3 configuration and credential privacy', () => {
   });
 });
 
-describe('user token exchange and verified roles', () => {
-  const userDefinition = (): ExternalServiceDefinition => ({
-    ...definition(), configRole: 'admin', userToken: { path: '/v1/auth/token' },
-  });
+describe('platform ticket and verified roles (no 12h exchange)', () => {
+  const userDefinition = (): ExternalServiceDefinition => ({ ...definition(), configRole: 'admin' });
 
-  it('exchanges the tenant credential for a user token and keeps both out of renderer, config and audit', async () => {
-    const userToken = 'short-lived-user-token';
+  it('uses the platform ticket for requests and identity without any exchange call', async () => {
+    const calls: string[] = [];
     const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(String(input));
-      if (url.pathname === '/v1/auth/token') {
-        expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${TOKEN}`);
-        expect(new Headers(init?.headers).get('x-user')).toBeNull();
-        expect(JSON.parse(String(init?.body))).toEqual({ userId: 'alice' });
-        return json({ accessToken: userToken, expiresIn: 3600 });
-      }
-      expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${userToken}`);
-      return json({ userId: 'alice', tenantId: 'tenant-1', roles: ['admin'] });
+      calls.push(url.pathname);
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer spk_platform');
+      if (url.pathname === '/v1/me') return json({ userId: 'alice', tenantId: 'tenant-1', roles: ['admin'] });
+      return json({ ok: true });
     }) as unknown as typeof fetch;
-    const { hub, dataDir, events } = fixture(fetchImpl, userDefinition(), 'alice');
+    const base = mkdtempSync(join(tmpdir(), 'sparkii-no-exchange-'));
+    bases.push(base);
+    const dataDir = join(base, 'data');
+    const audit = { append: vi.fn(async (event: unknown) => event) } as unknown as AuditStore;
+    const hub = new ExternalServiceHub({
+      dataDir, audit, safeStorage: fakeStorage(), fetchImpl,
+      platformTicket: () => 'spk_platform',
+      legacyBlocked: () => false,
+    });
+    hub.register(userDefinition());
     expect(await hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl: 'https://radar.example', token: TOKEN })).toMatchObject({ ok: true });
     expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders' })).toMatchObject({ ok: true });
     expect(await hub.identity('session:a', 'radar')).toEqual({ userId: 'alice', tenantId: 'tenant-1', roles: ['admin'] });
-    const text = readFileSync(join(dataDir, 'external-services', 'radar.json'), 'utf8');
-    expect(text).not.toContain(TOKEN);
-    expect(text).not.toContain(userToken);
-    expect(text).toContain('userTokenEncrypted');
-    expect(JSON.stringify(hub.getConfig('radar'))).not.toContain(userToken);
-    expect(JSON.stringify(events)).not.toContain(userToken);
-    expect(fetchImpl).toHaveBeenCalledTimes(4);
+    expect(calls).not.toContain('/v1/auth/token');
+    // 12h 票与兑换凭据都不再落盘。
+    expect(readFileSync(join(dataDir, 'external-services', 'radar.json'), 'utf8')).not.toContain('userToken');
   });
 
-  it('rejects sales and cross-user identities before saving live configuration', async () => {
-    for (const me of [
-      { userId: 'alice', tenantId: 'tenant-1', roles: ['sales'] },
-      { userId: 'mallory', tenantId: 'tenant-1', roles: ['admin'] },
-    ]) {
-      const fetchImpl = vi.fn(async (input: string | URL | Request) => {
-        const url = new URL(String(input));
-        return json(url.pathname === '/v1/auth/token' ? { accessToken: 'user-token', expiresIn: 3600 } : me);
-      }) as unknown as typeof fetch;
-      const { hub, dataDir } = fixture(fetchImpl, userDefinition(), 'alice');
-      expect(await hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl: 'https://radar.example', token: TOKEN }))
-        .toMatchObject({ ok: false, error: { code: 'ROLE_DENIED' } });
-      expect(() => readFileSync(join(dataDir, 'external-services', 'radar.json'), 'utf8')).toThrow();
-    }
+  it('sends x-client-version on platform requests and refuses renderer spoofing', async () => {
+    const seen: Array<Record<string, string>> = [];
+    const fetchImpl = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      seen.push(headerRecord(init));
+      return json({ ok: true });
+    }) as unknown as typeof fetch;
+    const base = mkdtempSync(join(tmpdir(), 'sparkii-version-header-'));
+    bases.push(base);
+    const hub = new ExternalServiceHub({
+      dataDir: join(base, 'data'),
+      audit: { append: vi.fn(async (event: unknown) => event) } as unknown as AuditStore,
+      safeStorage: fakeStorage(),
+      fetchImpl,
+      platformTicket: () => 'spk_platform',
+      platformBaseUrl: () => 'https://radar.example',
+      clientVersion: '3.1.8',
+    });
+    hub.register(definition());
+    expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders' })).toMatchObject({ ok: true });
+    expect(seen[0]['x-client-version']).toBe('3.1.8');
+    expect(seen[0]['x-request-id']).toBeTruthy();
+    // renderer 不能自带/覆盖版本头（属于受保护头）。
+    const spoof = await hub.request('session:a', 'radar', {
+      method: 'GET', path: '/v1/tenders', headers: { 'x-client-version': '9.9.9' },
+    });
+    expect(spoof).toMatchObject({ ok: false });
   });
 
-  it('refreshes a rejected user token once and never exposes the exchange endpoint to renderer actions', async () => {
-    let issued = 0;
-    const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+  it('maps radar ACCESS_DISABLED to the access-disabled copy without touching the session', async () => {
+    const onPlatformAccessDisabled = vi.fn();
+    const fetchImpl = vi.fn(async () => json({ error: { code: 'ACCESS_DISABLED', message: 'client access disabled' } }, { status: 403 })) as unknown as typeof fetch;
+    const base = mkdtempSync(join(tmpdir(), 'sparkii-access-disabled-'));
+    bases.push(base);
+    const hub = new ExternalServiceHub({
+      dataDir: join(base, 'data'),
+      audit: { append: vi.fn(async (event: unknown) => event) } as unknown as AuditStore,
+      safeStorage: fakeStorage(),
+      fetchImpl,
+      platformTicket: () => 'spk_platform',
+      platformBaseUrl: () => 'https://radar.example',
+      onPlatformAccessDisabled,
+    });
+    hub.register(definition());
+    const result = await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders' });
+    expect(result).toMatchObject({ ok: false, error: { code: 'PLATFORM_ACCESS_DISABLED', message: '该部署未开放客户端接入' } });
+    expect(onPlatformAccessDisabled).toHaveBeenCalledTimes(1);
+    // 只重放一次的平台票逻辑不会把 403 当成 401 去重试。
+    expect(vi.mocked(fetchImpl)).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a non-admin role at save time and never calls an exchange endpoint', async () => {
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
       const url = new URL(String(input));
-      if (url.pathname === '/v1/auth/token') return json({ accessToken: `user-${++issued}`, expiresIn: 3600 });
-      if (url.pathname === '/v1/me') return json({ userId: 'alice', tenantId: 'tenant-1', roles: ['admin'] });
-      const auth = new Headers(init?.headers).get('authorization');
-      return auth === 'Bearer user-1' ? json({ error: 'expired' }, { status: 401 }) : json({ ok: true });
+      expect(url.pathname).toBe('/v1/me');
+      return json({ userId: 'alice', tenantId: 'tenant-1', roles: ['sales'] });
     }) as unknown as typeof fetch;
     const { hub } = fixture(fetchImpl, userDefinition(), 'alice');
-    await hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl: 'https://radar.example', token: TOKEN });
-    expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders' })).toMatchObject({ ok: true });
-    expect(issued).toBe(2);
-    expect(await hub.request('session:a', 'radar', { method: 'POST', path: '/v1/auth/token', action: 'tenant.update', json: { userId: 'mallory' } }))
-      .toMatchObject({ ok: false, error: { code: 'ACTION_DENIED' } });
-    expect(issued).toBe(2);
-  });
-
-  it('fails closed when the desktop assertion or returned expiry is unavailable', async () => {
-    const fetchImpl = vi.fn(async () => json({ accessToken: 'user-token', expiresIn: 3600 })) as unknown as typeof fetch;
-    const missingUser = fixture(fetchImpl, userDefinition());
-    expect(await missingUser.hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl: 'https://radar.example', token: TOKEN }))
-      .toMatchObject({ ok: false, error: { code: 'USER_ASSERTION_UNAVAILABLE' } });
-    const missingExpiry = fixture(fetchImpl, userDefinition(), 'alice');
-    vi.mocked(fetchImpl).mockResolvedValue(json({ accessToken: 'user-token' }));
-    expect(await missingExpiry.hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl: 'https://radar.example', token: TOKEN }))
-      .toMatchObject({ ok: false, error: { code: 'USER_TOKEN_EXCHANGE_FAILED' } });
+    expect(await hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl: 'https://radar.example', token: TOKEN }))
+      .toMatchObject({ ok: false, error: { code: 'ROLE_DENIED' } });
+    expect(vi.mocked(fetchImpl).mock.calls.map(([input]) => new URL(String(input)).pathname)).toEqual(['/v1/me']);
   });
 });
 

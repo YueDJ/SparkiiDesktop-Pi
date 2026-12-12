@@ -1,6 +1,7 @@
 import type {
   ErrorRecord, MemoryAddRequestApi, MemoryEntryViewApi, MemoryListResultApi, MemorySearchHitApi,
-  MemorySettingsApi, ProviderEntryInfo, SparkiiApi, UpdateActionResult, UpdateSettingsPublic, UpdateState,
+  MemorySettingsApi, PlatformLoginResult, PlatformStatusView, ProviderEntryInfo, SparkiiApi,
+  UpdateActionResult, UpdateSettingsPublic, UpdateState,
 } from './api-types.js';
 import type { RuntimePoolSnapshot } from '@sparkii/agent-host';
 import { webUtils } from 'electron';
@@ -129,6 +130,13 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     listModels: (provider, apiKey, override) => invoke('listModels', provider, apiKey, override) as Promise<{ ok: boolean; models?: string[]; httpStatus?: number; reason?: string; error?: string }>,
     testConnection: (provider, apiKey, override) => invoke('testConnection', provider, apiKey, override) as Promise<{ ok: boolean; latencyMs?: number; httpStatus?: number; reason?: string; error?: string }>,
     diagnostics: () => invoke('diagnostics') as Promise<{ logs: string; audit: string }>,
+    platformStatus: () => invoke('platformStatus') as Promise<PlatformStatusView>,
+    platformLogin: (input) => invoke('platformLogin', input) as Promise<PlatformLoginResult>,
+    platformLogout: () => invoke('platformLogout') as Promise<{ ok: boolean }>,
+    platformRetry: () => invoke('platformRetry') as Promise<{ ok: boolean }>,
+    platformDismiss: () => invoke('platformDismiss') as Promise<{ ok: boolean }>,
+    platformProbe: (input) => invoke('platformProbe', input) as Promise<{ kind: 'ok' | 'unsupported' | 'network' }>,
+    platformRefreshKnowledge: () => invoke('platformRefreshKnowledge') as Promise<{ ok: boolean; error?: string }>,
     listErrors: () => invoke('listErrors') as Promise<ErrorRecord[]>,
     appendError: (rec) => invoke('appendError', rec) as Promise<ErrorRecord>,
     clearError: (id) => invoke('clearError', id) as Promise<{ ok: boolean }>,

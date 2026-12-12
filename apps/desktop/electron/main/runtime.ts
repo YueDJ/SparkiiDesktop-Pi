@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { delimiter, dirname, join } from "node:path";
 import { safeStorage } from "electron";
 import { existsSync } from "node:fs";
@@ -27,6 +28,8 @@ import { ErrorStore } from "./error-store.js";
 import { MemoryService } from "./memory/service.js";
 import { readWindowsReparseAttributes } from "./memory/truth-path.js";
 import { Keyring } from "./keyring.js";
+import { PlatformSession } from "./platform-session.js";
+import type { KnowledgeScrubber } from "./knowledge-scrub.js";
 import { AgentDataService, AgentDataSessionRegistry } from "./agent-data-service.js";
 import { assembleExternalServices } from "./external-service-registry.js";
 import type { ExternalServiceHub } from "./external-service.js";
@@ -69,6 +72,12 @@ export interface ProfileRuntime {
 
 export interface Runtime {
   profiles: Map<string, ProfileRuntime>;
+  /** 平台登录会话（票的唯一出口；renderer 只拿派生视图）。 */
+  platform: PlatformSession;
+  /** 启动清扫 + 诊断（会话 JSONL 的知识正文）。装配层在 index.ts 注入。 */
+  knowledgeScrub?: KnowledgeScrubber;
+  /** 应用版本：所有平台与雷达请求的 x-client-version。 */
+  appVersion?: string;
   agents: Map<string, AgentRuntime>;
   gate: ApprovalGate; executor: ConnectorExecutor; audit: AuditStore;
   pool: PiRuntimePool; subject: Subject;
@@ -147,8 +156,13 @@ export interface KnowledgeSecretStore {
   setKnowledgeToken(backend: KnowledgeBackendId, token: string): Promise<void>;
 }
 
-/** 知识后端凭据命名空间：与模型服务商的 `apiKey:<provider>` 完全隔离。 */
-export const KNOWLEDGE_SECRET_PREFIX = "knowledge:";
+/** 知识后端凭据命名空间：与模型服务商的 `apiKey.<provider>` 完全隔离。
+ *
+ * 历史上用的是 `knowledge:<backend>`；冒号在 Windows 上是 ADS（见 keyring.ts），
+ * 因此改成 `knowledge.<backend>`，旧名只读一次并迁移。
+ */
+export const KNOWLEDGE_SECRET_PREFIX = "knowledge.";
+const LEGACY_KNOWLEDGE_SECRET_PREFIX = "knowledge:";
 
 export function createKeyStore(keyring: Keyring): KeyStore {
   const keyCache = new Map<string, string>();
@@ -171,16 +185,27 @@ export function createKeyStore(keyring: Keyring): KeyStore {
  * 知识后端凭据访问器。
  * SparkiiRAG 沿用既有 `apiKey:sparkiirag`（不迁移、行为不变）；SparkiiOnto 走 `knowledge:sparkiionto`。
  */
-export function createKnowledgeSecretStore(keyring: Keyring, apiKeys: KeyStore): KnowledgeSecretStore {
+export function createKnowledgeSecretStore(
+  keyring: Keyring,
+  apiKeys: KeyStore,
+  blocked?: () => Promise<boolean>,
+): KnowledgeSecretStore {
   const tokenCache = new Map<string, string>();
   return {
     async knowledgeToken(backend: KnowledgeBackendId): Promise<string | null> {
+      // 来源闸门（设计 v1.2 §6.5）：平台登录存在或旧连接已 superseded 时，
+      // 旧 Key 在任何路径（工具、探活、面板）都取不出来。
+      if (blocked && await blocked()) return null;
       if (backend === "sparkiirag") return apiKeys.keyFor("sparkiirag");
       const cached = tokenCache.get(backend);
       if (cached !== undefined) return cached;
       const token = await keyring.get(`${KNOWLEDGE_SECRET_PREFIX}${backend}`);
-      if (token !== null) tokenCache.set(backend, token);
-      return token;
+      if (token !== null) { tokenCache.set(backend, token); return token; }
+      const legacy = await keyring.getLegacy(`${LEGACY_KNOWLEDGE_SECRET_PREFIX}${backend}`);
+      if (legacy === null) return null;
+      await keyring.set(`${KNOWLEDGE_SECRET_PREFIX}${backend}`, legacy).catch(() => undefined);
+      tokenCache.set(backend, legacy);
+      return legacy;
     },
     async setKnowledgeToken(backend: KnowledgeBackendId, token: string): Promise<void> {
       if (backend === "sparkiirag") {
@@ -203,6 +228,9 @@ export async function assemble(opts: {
   profiles: Array<{ id: string; dir: string }>;
   dataDir: string; publicKey?: string; allowUnsigned?: boolean;
   logger?: Logger;
+  /** 应用版本：登录 body 的 client_version，以及 115 的提前提示。 */
+  version?: string;
+  subjectId?: string;
 }): Promise<Runtime> {
   const profiles = new Map<string, ProfileRuntime>();
   for (const { id, dir } of opts.profiles) {
@@ -288,7 +316,42 @@ export async function assemble(opts: {
         : createUtilityHostHandle(entry, env),
   });
   const keyStore = createKeyStore(keyring);
-  const knowledgeSecrets = createKnowledgeSecretStore(keyring, keyStore);
+  // 平台票与 device-id 在 keyring；其余配置只在内存 read model（§3.3）。
+  let runtimeRef: Runtime | undefined;
+  const platform = new PlatformSession({
+    dataDir: opts.dataDir,
+    secrets: keyring,
+    clientVersion: opts.version ?? "0.0.0",
+    ...(opts.logger ? { log: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => { void opts.logger!.log({ level, msg, ctx }); } } : {}),
+    onAudit: (event) => {
+      void audit.append({
+        actor: opts.subjectId ?? process.env.USERNAME ?? 'desktop',
+        action: event.action,
+        resource: 'platform-session',
+        decision: 'allowed',
+        payloadSummary: Object.entries(event.detail).map(([key, value]) => key + '=' + value).join(';').slice(0, 500),
+      }).catch(() => undefined);
+    },
+    registerError: (rec) => {
+      void errors.append({ id: randomUUID(), message: rec.message, source: rec.source, createdAt: Date.now() });
+    },
+    disableLegacyServices: async () => { await runtimeRef?.externalServices?.supersedeLegacy(); },
+    clearLegacyRuntimeRefs: () => { /* keyStore/knowledge caches are unreachable behind the source gate */ },
+    purgeLegacySecrets: async () => {
+      // 旧 Key 的历史名与新名都清；baseUrl / supersededAt / purgedAt 保留。
+      for (const name of [
+        'apiKey:sparkiirag', 'knowledge:sparkiionto',
+        'apiKey.sparkiirag', 'knowledge.sparkiionto',
+      ]) {
+        await keyring.deleteLegacy(name).catch(() => false);
+      }
+      await runtimeRef?.externalServices?.purgeLegacyCredentials();
+    },
+  });
+  const knowledgeSecrets = createKnowledgeSecretStore(keyring, keyStore, async () => {
+    if (platform.platformSessionExists()) return true;
+    return Boolean((await loadSettings(opts.dataDir)).legacy?.supersededAt);
+  });
   let security: RuntimeSecurity | undefined;
   if (process.platform === 'win32') {
     const home = homedir();
@@ -389,6 +452,7 @@ export async function assemble(opts: {
     profiles, agents, gate, executor, audit, pool,
     subject: { userId: userInfo().username, roles: ["admin", "reviewer"] },
     chatSessions, errors, memory, dataDir: opts.dataDir, keyring, piAgentDir,
+    appVersion: opts.version,
     agentData, agentDataSessions,
     profileOf: (id) => {
       const pr = profiles.get(id);
@@ -404,8 +468,10 @@ export async function assemble(opts: {
     setKey: keyStore.setKey,
     knowledgeToken: knowledgeSecrets.knowledgeToken,
     setKnowledgeToken: knowledgeSecrets.setKnowledgeToken,
+    platform,
     security,
   };
+  runtimeRef = runtime;
   runtime.externalServices = assembleExternalServices(runtime, safeStorage);
   const toolDescriptors = [
     ...DEFAULT_TOOL_DESCRIPTORS,

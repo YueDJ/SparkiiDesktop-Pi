@@ -44,6 +44,30 @@ describe('SparkiiRagClient', () => {
     expect(out.documents[0]).toEqual({ documentId: 'd1', documentName: '制度.pdf', chunkCount: 1 });
   });
 
+  it('sends x-client-version on every request when configured', async () => {
+    const seen: Array<Record<string, string>> = [];
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      seen.push(headerRecord(init));
+      return json({ code: 0, data: { chunks: [], data: [] } });
+    });
+    const client = new SparkiiRagClient({ baseUrl: 'http://x', apiKey: 'sk', clientVersion: '3.1.8', fetch: fetchImpl as typeof fetch });
+    await client.retrieve({ question: 'q', datasetIds: ['a'] });
+    await client.listDatasets();
+    expect(seen.map((headers) => headers['x-client-version'])).toEqual(['3.1.8', '3.1.8']);
+    expect(seen.every((headers) => Boolean(headers['x-request-id']))).toBe(true);
+  });
+
+  it('keeps the platform envelope reason for access-disabled mapping', async () => {
+    const fetchImpl = vi.fn(async () => json({ code: 403, data: { reason: 'client_access_disabled' }, message: 'denied' }, 403));
+    const client = new SparkiiRagClient({ baseUrl: 'http://x', apiKey: 'sk', fetch: fetchImpl as typeof fetch });
+    await expect(client.listDatasets()).rejects.toMatchObject({
+      code: 'CONNECTOR_DENIED',
+      status: 403,
+      remoteCode: 403,
+      remoteReason: 'client_access_disabled',
+    });
+  });
+
   it('clamps retrieve page_size between 1 and 20', async () => {
     const bodies: number[] = [];
     const fetchImpl = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {

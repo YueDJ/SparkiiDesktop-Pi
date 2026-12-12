@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { ConnectorError } from '../types.js';
 import { mapDatasets, mapRetrieval } from './map.js';
 import type { SparkiiRagDataset, SparkiiRagRetrieveInput, RetrievalResult } from './types.js';
@@ -13,12 +14,14 @@ export class SparkiiRagClient {
   private readonly apiKey: string;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
+  private readonly clientVersion: string | undefined;
 
-  constructor(opts: { baseUrl: string; apiKey: string; fetch?: typeof fetch; timeoutMs?: number }) {
+  constructor(opts: { baseUrl: string; apiKey: string; fetch?: typeof fetch; timeoutMs?: number; clientVersion?: string }) {
     this.baseUrl = opts.baseUrl.replace(/\/+$/, '');
     this.apiKey = opts.apiKey;
     this.fetchImpl = opts.fetch ?? fetch;
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.clientVersion = opts.clientVersion;
   }
 
   async health(): Promise<{ ok: boolean }> {
@@ -72,11 +75,11 @@ export class SparkiiRagClient {
     const type = res.headers.get('content-type') ?? '';
     if (type.includes('application/json')) {
       const payload = await this.parseJson(res);
-      this.assertOk(payload);
-      throw new ConnectorError('CONNECTOR_IO', 'document fetch returned JSON instead of file bytes');
+      this.assertOk(payload, res.status);
+      throw new ConnectorError('CONNECTOR_IO', 'document fetch returned JSON instead of file bytes', { status: res.status });
     }
     if (!res.ok) {
-      throw new ConnectorError('CONNECTOR_IO', `document fetch failed: ${res.status}`);
+      throw new ConnectorError('CONNECTOR_IO', `document fetch failed: ${res.status}`, { status: res.status });
     }
     return new Uint8Array(await res.arrayBuffer());
   }
@@ -88,16 +91,21 @@ export class SparkiiRagClient {
   private async requestJson(url: string, init: RequestInit): Promise<unknown> {
     const res = await this.send(url, init);
     const payload = await this.parseJson(res);
-    this.assertOk(payload);
+    this.assertOk(payload, res.status);
     if (!res.ok) {
-      throw new ConnectorError('CONNECTOR_IO', `HTTP ${res.status}`);
+      throw new ConnectorError('CONNECTOR_IO', `HTTP ${res.status}`, { status: res.status });
     }
     return payload;
   }
 
   private async send(url: string, init: RequestInit): Promise<Response> {
     try {
-      return await this.fetchImpl(url, { ...init, signal: AbortSignal.timeout(this.timeoutMs) });
+      const headers = {
+        ...(init.headers as Record<string, string> | undefined ?? {}),
+        ...(this.clientVersion ? { 'x-client-version': this.clientVersion } : {}),
+        'x-request-id': randomUUID(),
+      };
+      return await this.fetchImpl(url, { ...init, headers, signal: AbortSignal.timeout(this.timeoutMs) });
     } catch (error) {
       throw new ConnectorError('CONNECTOR_IO', error instanceof Error ? error.message : String(error));
     }
@@ -111,10 +119,17 @@ export class SparkiiRagClient {
     }
   }
 
-  private assertOk(payload: unknown): void {
-    const record = payload !== null && typeof payload === 'object' ? payload as { code?: unknown; message?: unknown } : {};
+  private assertOk(payload: unknown, status?: number): void {
+    const record = payload !== null && typeof payload === 'object' ? payload as { code?: unknown; message?: unknown; data?: unknown } : {};
     if (record.code != null && Number(record.code) !== 0) {
-      throw new ConnectorError('CONNECTOR_DENIED', String(record.message ?? 'SparkiiRAG request failed'));
+      // 平台信封的枚举位是 data.reason；雷达信封的 error.code 与本解析器无关。
+      const data = record.data !== null && typeof record.data === 'object' ? record.data as { reason?: unknown } : null;
+      const remoteReason = typeof data?.reason === 'string' ? data.reason : undefined;
+      throw new ConnectorError('CONNECTOR_DENIED', String(record.message ?? 'SparkiiRAG request failed'), {
+        ...(status !== undefined ? { status } : {}),
+        remoteCode: Number(record.code),
+        ...(remoteReason ? { remoteReason } : {}),
+      });
     }
   }
 }

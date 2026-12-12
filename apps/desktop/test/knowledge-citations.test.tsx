@@ -81,6 +81,21 @@ describe('knowledge citations', () => {
     expect(sources[1].textContent).toMatch(/\[2\].*高温作业津贴办法\.pdf/);
   });
 
+  it('tells the reader the body must be re-fetched when citations were persisted without snippets', () => {
+    render(
+      <KnowledgeAnswerBubble
+        text={'根据办法发放[1][2]'}
+        documents={[{ documentId: 'd1', documentName: '高温作业津贴办法.pdf', datasetId: 'law' }]}
+        citations={[
+          { index: 1, documentId: 'd1', documentName: '高温作业津贴办法.pdf', datasetId: 'law' },
+          { index: 2, documentId: 'd1', documentName: '高温作业津贴办法.pdf', datasetId: 'law' },
+        ]}
+      />,
+    );
+    expect(screen.getByTestId('knowledge-body-online').textContent).toContain('命中 2 段 · 正文需在线重取');
+    expect(screen.getAllByTestId('knowledge-source')).toHaveLength(2);
+  });
+
   it('opens the source document when the file name is clicked', () => {
     const onOpenDocument = vi.fn();
     render(<KnowledgeAnswerBubble text={'根据办法发放[1]'} documents={[{ documentId: 'd1', documentName: '高温作业津贴办法.pdf', datasetId: 'law' }]} onOpenDocument={onOpenDocument} />);

@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assemble, type Runtime } from './runtime.js';
 import { registerIpc } from './ipc.js';
+import { KnowledgeScrubber } from './knowledge-scrub.js';
 import { installDocumentParseQuitHook } from './document-parse-quit.js';
 import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
 import { Logger } from './logger.js';
@@ -222,7 +223,29 @@ app.whenReady().then(async () => {
     : readdirSync(profileRoot, { withFileTypes: true })
         .filter((e) => e.isDirectory() && existsSync(join(profileRoot, e.name, 'manifest.yaml')))
         .map((e) => ({ id: e.name, dir: join(profileRoot, e.name) }));
-  rt = await assemble({ profiles: profileDirs, dataDir, allowUnsigned: process.env.NODE_ENV !== 'production', logger });
+  rt = await assemble({
+    profiles: profileDirs,
+    dataDir,
+    allowUnsigned: process.env.NODE_ENV !== 'production',
+    logger,
+    version: app.getVersion(),
+  });
+  // 读取本机登录状态是同步的（只读 settings + keyring），网络探测走后台，不阻塞首屏。
+  // 会话 JSONL 的知识正文：启动清扫（崩溃残留也走同一条路径），失败必须可见。
+  const knowledgeScrub = new KnowledgeScrubber({
+    dirs: [join(dataDir, 'pi-agent', 'sessions')],
+    log: (level, msg, ctx) => { void logger.log({ level, msg, ctx }); },
+    registerError: (rec) => {
+      rt.errors.append({ id: `scrub-${Date.now()}-${Math.random().toString(36).slice(2)}`, message: rec.message, source: rec.source, createdAt: Date.now() });
+    },
+  });
+  rt.knowledgeScrub = knowledgeScrub;
+  void knowledgeScrub.sweep().catch((e) => {
+    void logger.log({ level: 'error', msg: 'knowledge scrub sweep failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
+  });
+  await rt.platform.init().catch((e) => {
+    void logger.log({ level: 'error', msg: 'platform init failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
+  });
   // The hidden reviewer worker must not outlive the app. Idempotent, and it
   // never touches normal Agent sessions.
   app.on('before-quit', () => {
@@ -247,6 +270,7 @@ app.whenReady().then(async () => {
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: join(__dirname, '../preload/index.cjs') },
   });
   registerIpc(rt, () => (win && !win.isDestroyed() ? win : null), logger);
+  rt.platform.start();
   /**
    * 白屏诊断：渲染进程 / GPU 崩溃、preload 失败、主文档加载失败都必须落到主进程日志。
    * 窗口只剩主题底色时，React 抛错由 renderer 的 `[sparkii:diag]` 行定位；

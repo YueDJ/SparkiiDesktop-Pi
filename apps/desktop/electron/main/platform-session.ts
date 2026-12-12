@@ -1,0 +1,976 @@
+/**
+ * 平台登录会话（Main 进程）。
+ *
+ * 这个模块是「票不出 Main」的唯一出口：票只在这里读、且只交给平台 HTTP 请求。
+ * renderer 永远只拿到 {@link PlatformStatusView} 派生视图（设计 v1.2 §3.3）。
+ *
+ * 状态机（§4.4）：`loggedOut / probing / live / degraded / expired / revoked`。
+ * 三个「未登录」值只差动作与文案：`revoked` 额外进入「只许用户点击触发」模式，
+ * `degraded` 保留票、绝不降级（与 112 是两套代码）。
+ *
+ * 不 import electron：keyring / fetch / 时钟 / 日志全部注入，单测可跑完整状态机。
+ */
+
+import { constants, createPublicKey, publicEncrypt, randomUUID } from 'node:crypto';
+import { userInfo } from 'node:os';
+import type {
+  PlatformLoginResult,
+  PlatformStatusView,
+} from '../preload/api-types.js';
+import { loadSettings, saveSettings } from './settings.js';
+
+export type PlatformState = PlatformStatusView['state'];
+
+/** keyring 的最小面（`Keyring` 直接满足；测试用内存实现）。 */
+export interface PlatformSecretStore {
+  get(name: string): Promise<string | null>;
+  set(name: string, value: string): Promise<void>;
+  delete(name: string): Promise<boolean>;
+  isEncryptionAvailable?(): boolean;
+}
+
+export const PLATFORM_SESSION_KEY = 'platform-session';
+export const DEVICE_ID_KEY = 'device-id';
+
+/** 票 + 会话标识，只在 keyring 与内存里存在。 */
+interface StoredSession {
+  version: 1;
+  token: string;
+  sessionId?: string;
+  expiresAt?: string;
+  baseUrl: string;
+  email?: string;
+}
+
+interface BootstrapModel {
+  contractVersion?: string;
+  server: { baseUrl?: string; apiPrefix?: string; radarPrefix?: string };
+  user: { id?: string; displayName?: string; email?: string; roles: string[] };
+  tenant: {
+    datasets: Array<{ id: string; name: string; docCount: number }>;
+    features: Record<string, unknown>;
+  };
+  session: { sessionId?: string; expiresAt?: string };
+  policy: Record<string, unknown>;
+}
+
+type ProbeKind = 'ok' | 'unsupported' | 'network';
+interface ProbeEntry { kind: ProbeKind; at: number; pem?: string }
+
+export type PlatformAuditEvent =
+  | { action: 'client_login_success'; detail: Record<string, string> }
+  | { action: 'client_login_failed'; detail: Record<string, string> }
+  | { action: 'client_session_revoked'; detail: Record<string, string> }
+  | { action: 'legacy_credentials_superseded'; detail: Record<string, string> }
+  | { action: 'legacy_credentials_purged'; detail: Record<string, string> };
+
+export interface PlatformSessionOptions {
+  dataDir: string;
+  secrets: PlatformSecretStore;
+  clientVersion: string;
+  fetchImpl?: typeof fetch;
+  now?: () => number;
+  deviceName?: string;
+  log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
+  onStatus?: (status: PlatformStatusView) => void;
+  onAudit?: (event: PlatformAuditEvent) => void;
+  /** 旧连接 superseded 事务第 ② 步：把 external-services/*.json 置 disabled。 */
+  disableLegacyServices?: () => Promise<void>;
+  /** 第 ③ 步：清掉内存里的旧地址 / 旧凭据引用。 */
+  clearLegacyRuntimeRefs?: () => void;
+  /** 30 天清理：删除旧 keyring 条目与 external-services 里的旧凭据。 */
+  purgeLegacySecrets?: () => Promise<void>;
+  /** 清扫失败必须可见：写 error-store（30 天保留），并在设置 → 诊断里出现。 */
+  registerError?: (rec: { message: string; source: string }) => void;
+  probeTimeoutMs?: number;
+  requestTimeoutMs?: number;
+}
+
+const UNSUPPORTED_TTL_MS = 10 * 60_000;
+const SUPERSEDED_TTL_MS = 30 * 24 * 60 * 60_000;
+const DEFAULT_PROBE_TIMEOUT_MS = 2_500;
+const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+const DEVICE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+interface RawResponse {
+  status: number;
+  headers: Headers;
+  json: unknown;
+}
+
+type RequestOutcome =
+  | { ok: true; response: RawResponse }
+  | { ok: false; kind: 'network' | 'server' | 'aborted' };
+
+interface Envelope {
+  code?: unknown;
+  data?: unknown;
+  message?: unknown;
+}
+
+function object(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function str(value: unknown, max = 4096): string | undefined {
+  return typeof value === 'string' && value.length > 0 && value.length <= max ? value : undefined;
+}
+
+/** 只接受 http(s) 且无 userinfo / query / hash 的部署地址。 */
+export function normalizePlatformBaseUrl(raw: string): string | null {
+  const text = raw.trim();
+  if (!text) return null;
+  try {
+    const url = new URL(/^[a-z]+:\/\//i.test(text) ? text : `https://${text}`);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    if (url.username || url.password || url.search || url.hash) return null;
+    return url.toString().replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
+
+/** 登录 body 的密码：`base64(RSA_PKCS1v15(base64(明文)))`（契约 §4，双层 base64）。 */
+export function encryptLoginPassword(pem: string, password: string): string {
+  const key = createPublicKey(pem);
+  const inner = Buffer.from(password, 'utf8').toString('base64');
+  return publicEncrypt({ key, padding: constants.RSA_PKCS1_PADDING }, Buffer.from(inner, 'utf8')).toString('base64');
+}
+
+function iso(ms: number): string {
+  return new Date(ms).toISOString();
+}
+
+/**
+ * 平台模式下知识库请求的失败归类。两套信封各写各的：
+ *  · 平台信封只认 data.reason=client_access_disabled（不是会话失效，不清票、不提示重登）；
+ *  · 401 / 112 才走会话失效序列；
+ *  · 5xx / 传输失败只报「无法连接平台」。
+ */
+export function platformKnowledgeFailure(
+  error: unknown,
+  platform: {
+    platformSessionExists(): boolean;
+    noteAccessDisabled(): void;
+    handleAuthFailure(reason: 'expired' | 'revoked'): Promise<void> | void;
+  },
+): { code: string; message: string } | null {
+  if (!platform.platformSessionExists()) return null;
+  const rec = (error ?? {}) as { code?: string; status?: number; remoteCode?: number; remoteReason?: string };
+  if (rec.remoteReason === 'client_access_disabled') {
+    platform.noteAccessDisabled();
+    return { code: 'PLATFORM_ACCESS_DISABLED', message: '该部署未开放客户端接入' };
+  }
+  if (rec.status === 401 || rec.remoteCode === 112 || rec.remoteCode === 401) {
+    // 112 的 data.reason 决定下一步动作：设备被注销时要说「该设备已被注销」，
+    // 登录过期才说「登录已失效」。两者都返回同一个工具错误码（契约单轨），
+    // 但状态机必须分开落，否则界面会把用户引到错误的路。
+    const reason = rec.remoteReason === 'revoked' ? 'revoked' : 'expired';
+    void platform.handleAuthFailure(reason);
+    return {
+      code: 'PLATFORM_SESSION_EXPIRED',
+      message: reason === 'revoked' ? '该设备已被注销，请重新登录' : '平台登录已失效，请重新登录',
+    };
+  }
+  if ((typeof rec.status === 'number' && rec.status >= 500) || rec.code === 'CONNECTOR_IO') {
+    return { code: 'PLATFORM_UNREACHABLE', message: '无法连接平台，请稍后重试' };
+  }
+  return null;
+}
+
+export class PlatformSession {
+  private state: PlatformState = 'loggedOut';
+  private stored: StoredSession | null = null;
+  private model: BootstrapModel | null = null;
+  private firstRun = false;
+  private blocked: 'version' | 'unsupported' | 'access' | null = null;
+  private requiredVersion: string | undefined;
+  private notice: PlatformStatusView['notice'];
+  private failure: PlatformStatusView['failure'];
+  private revokedAt: string | undefined;
+  private deviceId: string | undefined;
+  private readonly probeCache = new Map<string, ProbeEntry>();
+  private readonly listeners = new Set<(status: PlatformStatusView) => void>();
+  private readonly running = new Set<AbortController>();
+  private cleanupFailure: string | undefined;
+  private lastRequestId: string | undefined;
+  private persistedBaseUrl = '';
+  private persistedEmail: string | undefined;
+  private abortGeneration = 0;
+  private persistedTicket = true;
+  private readonly now: () => number;
+  private readonly fetchImpl: typeof fetch;
+  private readonly probeTimeoutMs: number;
+  private readonly requestTimeoutMs: number;
+  private readonly deviceName: string;
+
+  constructor(private readonly options: PlatformSessionOptions) {
+    this.now = options.now ?? (() => Date.now());
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.probeTimeoutMs = options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+    this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.deviceName = options.deviceName ?? defaultDeviceName();
+  }
+
+  // ── 生命周期 ────────────────────────────────────────────────────────────
+
+  /** 同步读本机状态，不发网络。窗口 ready 后调用一次。 */
+  async init(): Promise<PlatformStatusView> {
+    const settings = await loadSettings(this.options.dataDir);
+    this.firstRun = settings.platform === undefined;
+    this.persistedBaseUrl = settings.platform?.baseUrl ?? '';
+    this.persistedEmail = settings.platform?.email;
+    this.revokedAt = settings.platform?.revoked?.at;
+    this.stored = await this.readStored();
+    this.state = this.stored?.token ? 'probing' : 'loggedOut';
+    // 设备 ID 在首启生成并落 keyring（不是凭据，但不可搬运）；换机/拷贝数据目录后解不开时会换新。
+    this.deviceId = (await this.ensureDeviceId()) ?? undefined;
+    // 30 天清理只在启动跑，失败不影响启动，但必须留痕。
+    void this.cleanupLegacy().catch((error) => this.reportCleanupFailure(error));
+    return this.status();
+  }
+
+  /** 启动后台探测：有票直接 bootstrap，**不 await 在启动路径上**。 */
+  start(): void {
+    if (!this.stored?.token) return;
+    void this.bootstrap().catch(() => undefined);
+  }
+
+  status(): PlatformStatusView {
+    return {
+      state: this.state,
+      baseUrl: this.model?.server.baseUrl ?? this.persistedBaseUrl,
+      ...(this.model?.user.displayName ? { displayName: this.model.user.displayName } : {}),
+      ...(this.model?.user.email ?? this.persistedEmail
+        ? { email: this.model?.user.email ?? this.persistedEmail }
+        : {}),
+      source: this.model ? 'platform' : 'local',
+      ...(this.model?.session.expiresAt ?? this.stored?.expiresAt
+        ? { expiresAt: this.model?.session.expiresAt ?? this.stored?.expiresAt }
+        : {}),
+      features: { tenderRadar: this.model?.tenant.features.tenderRadar === true },
+      datasets: this.model?.tenant.datasets.map((item) => ({ ...item })) ?? [],
+      firstRun: this.firstRun,
+      ...(this.blocked ? { blocked: this.blocked } : {}),
+      ...(this.requiredVersion ? { requiredVersion: this.requiredVersion } : {}),
+      ...(this.notice ? { notice: this.notice } : {}),
+      ...(this.failure ? { failure: this.failure } : {}),
+      remembered: this.persistedTicket && this.options.secrets.isEncryptionAvailable?.() !== false,
+      ...(this.deviceName ? { deviceName: this.deviceName } : {}),
+      ...(this.revokedAt ? { revokedAt: this.revokedAt } : {}),
+    };
+  }
+
+  /** 供设置 → 诊断使用：清理失败的可见载体（不静默）。 */
+  diagnostics(): { legacyCleanupFailure?: string; lastRequestId?: string } {
+    return {
+      ...(this.cleanupFailure ? { legacyCleanupFailure: this.cleanupFailure } : {}),
+      // 报障时用它对服务端日志；界面先不展示。
+      ...(this.lastRequestId ? { lastRequestId: this.lastRequestId } : {}),
+    };
+  }
+
+  // ── 票存取（唯一出口） ──────────────────────────────────────────────────
+
+  /** 只允许平台 HTTP 与雷达 hub 调用；renderer 没有任何路径能拿到它。 */
+  ticket(): string | null {
+    return this.stored?.token ?? null;
+  }
+
+  /** 旧连接闸门：平台票在，旧 Key 就取不出来。 */
+  platformSessionExists(): boolean {
+    return Boolean(this.stored?.token);
+  }
+
+  /** 平台模式下的知识库连接（地址与凭据都来自 bootstrap / 票）。 */
+  knowledgeConnection(): { baseUrl: string; credential: string } | null {
+    const ticket = this.stored?.token;
+    const baseUrl = this.model?.server.baseUrl ?? this.persistedBaseUrl;
+    if (!ticket || !baseUrl) return null;
+    return { baseUrl, credential: ticket };
+  }
+
+  /** 按平台用户主键判断「是不是我认领的」（不再用 OS 用户名）。 */
+  platformUserId(): string | undefined {
+    return this.model?.user.id;
+  }
+
+  /**
+   * 403 `client_access_disabled`：部署的客户端接入开关关闭。它不是会话失效——
+   * 票仍然有效，重新登录也永远不会成功（登录端点同样被这个开关挡住）。
+   * 表现：云端内容灰显、只留本地能力；已有票保留，恢复开关后无需重登。
+   */
+  noteAccessDisabled(): void {
+    this.failure = undefined;
+    if (!this.stored?.token) {
+      this.state = 'loggedOut';
+      this.blocked = 'access';
+      this.notice = undefined;
+    } else {
+      this.state = 'degraded';
+      this.notice = 'access_disabled';
+    }
+    this.emit();
+  }
+
+  accessDisabled(): boolean {
+    return this.blocked === 'access' || this.notice === 'access_disabled';
+  }
+
+  /**
+   * 平台 HTTP 返回 401 / 112 时的唯一入口。顺序是规格的一部分（§3.5）：
+   * ① 先落状态 ② abort 票相关请求 ③ 删票与内存配置 ④ 保留地址 / 邮箱
+   * ⑤ revoked 写标记并只许用户点击触发 ⑥ 不 reload、不切路由。
+   */
+  async handleAuthFailure(reason: 'expired' | 'revoked'): Promise<void> {
+    const previousSessionId = this.stored?.sessionId ?? this.model?.session.sessionId;
+    // ① 先落状态，避免 UI 读到半清空状态。
+    this.state = reason === 'revoked' ? 'revoked' : 'expired';
+    this.blocked = null;
+    this.requiredVersion = undefined;
+    this.notice = undefined;
+    this.failure = undefined;
+    this.emit();
+    // ② 只 abort 云端数据请求；本地任务不归这里管。
+    this.abortPlatformRequests();
+    // ③ 删票与内存配置。
+    this.stored = null;
+    this.model = null;
+    await this.options.secrets.delete(PLATFORM_SESSION_KEY).catch(() => false);
+    // ④ 保留 baseUrl / email；⑤ revoked 写标记。
+    const settings = await loadSettings(this.options.dataDir);
+    const platform = { ...(settings.platform ?? {}) };
+    if (reason === 'revoked') {
+      platform.revoked = {
+        at: iso(this.now()),
+        ...(previousSessionId ? { sessionId: previousSessionId } : {}),
+      };
+      this.revokedAt = platform.revoked.at;
+      this.options.onAudit?.({
+        action: 'client_session_revoked',
+        detail: { reason: 'revoked', ...(previousSessionId ? { session_id: previousSessionId } : {}) },
+      });
+    }
+    await saveSettings(this.options.dataDir, { ...settings, platform }).catch(() => undefined);
+    // ⑥ 不 reload、不切路由。
+    this.emit();
+  }
+
+  // ── 探测 ────────────────────────────────────────────────────────────────
+
+  /**
+   * `public_key` 探测：结论只在内存。`unsupported` 10 分钟 TTL；
+   * 用户点「登录」时 `force` 跳过缓存（那是「刚让 IT 装了平台」的唯一时机）。
+   */
+  async probePublicKey(opts: { baseUrl?: string; force?: boolean } = {}): Promise<{ kind: ProbeKind }> {
+    const settings = await loadSettings(this.options.dataDir);
+    const baseUrl = normalizePlatformBaseUrl(opts.baseUrl ?? settings.platform?.baseUrl ?? '');
+    if (!baseUrl) return { kind: 'network' };
+    const cached = this.probeCache.get(baseUrl);
+    if (!opts.force && cached) {
+      if (cached.kind === 'ok') return { kind: 'ok' };
+      if (cached.kind === 'unsupported' && this.now() - cached.at < UNSUPPORTED_TTL_MS) return { kind: 'unsupported' };
+    }
+    const outcome = await this.send(`${baseUrl}/api/v1/client/login/public_key`, {
+      method: 'GET',
+      baseUrl,
+      timeoutMs: this.probeTimeoutMs,
+      track: false,
+    });
+    let kind: ProbeKind;
+    let pem: string | undefined;
+    if (!outcome.ok) {
+      kind = 'network';
+    } else if (outcome.response.status === 404 || outcome.response.status === 405 || outcome.response.status === 422) {
+      kind = 'unsupported';
+    } else if (outcome.response.json === null) {
+      // 反代 HTML / 空体：按网络失败处理，不判「平台不支持登录」（§3.7 ①）。
+      kind = 'network';
+    } else {
+      pem = str(object(outcome.response.json)?.pem, 64 * 1024);
+      kind = outcome.response.status === 200 && pem ? 'ok' : 'unsupported';
+    }
+    this.probeCache.set(baseUrl, { kind, at: this.now(), ...(pem ? { pem } : {}) });
+    return { kind };
+  }
+
+  // ── 登录 ────────────────────────────────────────────────────────────────
+
+  async login(input: { baseUrl: string; email: string; password: string; remember?: boolean }): Promise<PlatformLoginResult> {
+    const baseUrl = normalizePlatformBaseUrl(input.baseUrl);
+    if (!baseUrl) return { ok: false, code: 'INVALID_URL' };
+    const email = input.email.trim();
+    if (!email) return { ok: false, code: 'BAD_CREDENTIALS' };
+
+    const probe = await this.probePublicKey({ baseUrl, force: true });
+    if (probe.kind === 'unsupported') {
+      this.blocked = 'unsupported';
+      this.emit();
+      return { ok: false, code: 'UNSUPPORTED' };
+    }
+    if (probe.kind === 'network') return { ok: false, code: 'NETWORK' };
+    const pem = this.probeCache.get(baseUrl)?.pem;
+    if (!pem) return { ok: false, code: 'NETWORK' };
+
+    let encrypted: string;
+    try {
+      encrypted = encryptLoginPassword(pem, input.password);
+    } catch {
+      return { ok: false, code: 'NETWORK' };
+    }
+    const deviceId = await this.ensureDeviceId();
+    const outcome = await this.send(`${baseUrl}/api/v1/client/login`, {
+      method: 'POST',
+      baseUrl,
+      timeoutMs: this.requestTimeoutMs,
+      json: {
+        email,
+        password: encrypted,
+        device_name: this.deviceName,
+        device_id: deviceId,
+        client_version: this.options.clientVersion,
+      },
+      track: false,
+    });
+    if (!outcome.ok) {
+      if (outcome.kind !== 'aborted') {
+        this.options.onAudit?.({ action: 'client_login_failed', detail: { code: 'network' } });
+      }
+      return { ok: false, code: 'NETWORK' };
+    }
+    const envelope = object(outcome.response.json) as Envelope | null;
+    const code = Number(envelope?.code);
+    if (code === 0) {
+      const data = object(envelope?.data);
+      const token = str(data?.token, 512);
+      if (!token) return { ok: false, code: 'UNKNOWN' };
+      const sessionId = str(data?.session_id, 128);
+      const expiresAt = str(data?.expires_at, 64);
+      const user = object(data?.user);
+      const stored: StoredSession = {
+        version: 1,
+        token,
+        ...(sessionId ? { sessionId } : {}),
+        ...(expiresAt ? { expiresAt } : {}),
+        baseUrl,
+        email: str(user?.email, 320) ?? email,
+      };
+      if (!(await this.writeStored(stored))) {
+        // DPAPI 不可用：票只在本次进程内存里，绝不退化成明文落盘（§3.3 第 6 条）。
+        // 登录本身仍然成功，只是不会被记住。
+        this.persistedTicket = false;
+      }
+      this.stored = stored;
+      this.blocked = null;
+      this.requiredVersion = undefined;
+      this.notice = undefined;
+      this.failure = undefined;
+      const settings = await loadSettings(this.options.dataDir);
+      const platform = { ...(settings.platform ?? {}) };
+      delete platform.revoked;
+      await saveSettings(this.options.dataDir, {
+        ...settings,
+        platform: input.remember === false
+          ? { baseUrl, lastLoginAt: iso(this.now()) }
+          : { ...platform, baseUrl, email: stored.email, lastLoginAt: iso(this.now()) },
+      }).catch(() => undefined);
+      this.revokedAt = undefined;
+      this.firstRun = false;
+      this.persistedBaseUrl = baseUrl;
+      this.persistedEmail = input.remember === false ? undefined : stored.email;
+      this.state = 'probing';
+      this.emit();
+      this.options.onAudit?.({
+        action: 'client_login_success',
+        detail: { code: '0', ...(sessionId ? { session_id: sessionId } : {}) },
+      });
+      // 票有效即登录成功；bootstrap 失败只影响配置区，不算登录失败（§2.2 第 7 步）。
+      const bootstrap = await this.bootstrap();
+      if (bootstrap === 'ok') {
+        const superseded = await this.supersedeLegacyIfNeeded();
+        if (!superseded.ok) {
+          await this.rollbackLogin();
+          return { ok: false, code: 'UNKNOWN' };
+        }
+      }
+      return { ok: true, ...(bootstrap === 'ok' ? {} : { bootstrapFailed: true }) };
+    }
+    const reason = str(object(envelope?.data)?.reason, 64);
+    const mapped = mapLoginFailure(code, reason, object(envelope?.data));
+    if (code === 403 && reason === 'client_access_disabled') {
+      // 登录端点被同一个接入开关挡住：给整页「未开放」，不给可重试的死循环。
+      this.noteAccessDisabled();
+    }
+    this.options.onAudit?.({
+      action: 'client_login_failed',
+      detail: { code: String(code), ...(reason ? { reason } : {}) },
+    });
+    if (code === 115) {
+      this.blocked = 'version';
+      this.requiredVersion = str(object(envelope?.data)?.required_version, 64);
+      this.emit();
+    }
+    return mapped;
+  }
+
+  /** 事务失败时不留「服务端有会话、客户端没票」的孤儿行（§6.5 第 3 条）。 */
+  private async rollbackLogin(): Promise<void> {
+    const token = this.stored?.token;
+    const baseUrl = this.stored?.baseUrl;
+    this.stored = null;
+    this.model = null;
+    await this.options.secrets.delete(PLATFORM_SESSION_KEY).catch(() => false);
+    if (token && baseUrl) {
+      await this.send(`${baseUrl}/api/v1/client/logout`, {
+        method: 'POST',
+        baseUrl,
+        timeoutMs: 5_000,
+        authToken: token,
+        track: false,
+      }).catch(() => undefined);
+    }
+    this.state = 'loggedOut';
+    this.notice = 'server_error';
+    this.emit();
+  }
+
+  // ── bootstrap ───────────────────────────────────────────────────────────
+
+  async bootstrap(): Promise<'ok' | 'degraded' | 'auth' | 'blocked' | 'no-session'> {
+    if (!this.stored?.token) {
+      this.state = 'loggedOut';
+      this.emit();
+      return 'no-session';
+    }
+    this.state = 'probing';
+    this.emit();
+    const outcome = await this.send(`${this.stored.baseUrl}/api/v1/client/bootstrap`, {
+      method: 'GET',
+      baseUrl: this.stored.baseUrl,
+      timeoutMs: this.requestTimeoutMs,
+      authToken: this.stored.token,
+      track: true,
+    });
+    if (!outcome.ok) {
+      if (outcome.kind === 'aborted') return 'auth';
+      this.state = 'degraded';
+      this.failure = outcome.kind === 'server' ? 'server' : 'network';
+      this.emit();
+      return 'degraded';
+    }
+    const response = outcome.response;
+    const envelope = object(response.json) as Envelope | null;
+    const code = Number(envelope?.code);
+    if (response.status === 401) {
+      await this.handleAuthFailure('expired');
+      return 'auth';
+    }
+    if (code === 0) {
+      const data = object(envelope?.data);
+      if (!data) {
+        this.state = 'degraded';
+        this.failure = 'server';
+        this.emit();
+        return 'degraded';
+      }
+      this.model = parseBootstrap(data, response.headers);
+      this.state = 'live';
+      this.failure = undefined;
+      this.notice = undefined;
+      if (this.model.session.expiresAt) {
+        this.stored = { ...this.stored, expiresAt: this.model.session.expiresAt };
+        await this.writeStored(this.stored).catch(() => undefined);
+      }
+      this.emit();
+      return 'ok';
+    }
+    if (code === 112) {
+      const reason = str(object(envelope?.data)?.reason, 32) === 'revoked' ? 'revoked' : 'expired';
+      await this.handleAuthFailure(reason);
+      return 'auth';
+    }
+    if (code === 115) {
+      this.blocked = 'version';
+      this.requiredVersion = str(object(envelope?.data)?.required_version, 64);
+      this.state = 'expired';
+      this.emit();
+      return 'blocked';
+    }
+    if (code === 403) {
+      const reason = str(object(envelope?.data)?.reason, 64);
+      if (reason === 'account_disabled') {
+        await this.handleAuthFailure('expired');
+        this.notice = 'account_disabled';
+        this.emit();
+        return 'blocked';
+      }
+      // client_access_disabled（或未知 403）：部署闸门，不清票、不提示重新登录。
+      this.noteAccessDisabled();
+      return 'degraded';
+    }
+    if (code === 321) {
+      this.notice = 'auth_not_active';
+      this.state = 'degraded';
+      this.emit();
+      return 'blocked';
+    }
+    this.state = 'degraded';
+    this.failure = 'server';
+    this.emit();
+    return 'degraded';
+  }
+
+  async retry(): Promise<{ ok: boolean }> {
+    return { ok: (await this.bootstrap()) === 'ok' };
+  }
+
+  /** 只读刷新：平台数据集来自 bootstrap，绝不在本地建索引或落盘。 */
+  async refreshKnowledge(): Promise<{ ok: boolean; error?: string }> {
+    if (!this.stored?.token) return { ok: false, error: 'NOT_CONNECTED' };
+    if (this.state === 'revoked') return { ok: false, error: 'SESSION_REVOKED' };
+    const result = await this.bootstrap();
+    if (result === 'ok') return { ok: true };
+    // 刷新的失败理由不止「网络」与「过期」两种。接入关闭是部署闸门、设备注销是管理员动作，
+    // 三者的下一步动作不同，报错文案也必须不同：混成 PLATFORM_UNREACHABLE 时界面会一边写
+    // 「该部署未开放客户端接入」一边又顶一句「无法连接平台」（真机 2026-12-11 实测）。
+    // 走 status() 而不是直接读字段：bootstrap 会在这条路径上改状态（revoked / expired）。
+    const after = this.status().state;
+    if (after === 'revoked') return { ok: false, error: 'SESSION_REVOKED' };
+    if (this.accessDisabled()) return { ok: false, error: 'PLATFORM_ACCESS_DISABLED' };
+    if (after === 'expired') return { ok: false, error: 'PLATFORM_SESSION_EXPIRED' };
+    return { ok: false, error: 'PLATFORM_UNREACHABLE' };
+  }
+
+  // ── 登出 / 首启标记 ─────────────────────────────────────────────────────
+
+  async logout(): Promise<{ ok: boolean }> {
+    const token = this.stored?.token;
+    const baseUrl = this.stored?.baseUrl;
+    if (token && baseUrl) {
+      await this.send(`${baseUrl}/api/v1/client/logout`, {
+        method: 'POST',
+        baseUrl,
+        timeoutMs: 5_000,
+        authToken: token,
+        track: false,
+      }).catch(() => undefined);
+    }
+    this.abortPlatformRequests();
+    this.stored = null;
+    this.model = null;
+    this.state = 'loggedOut';
+    this.notice = undefined;
+    this.failure = undefined;
+    this.requiredVersion = undefined;
+    this.blocked = null;
+    await this.options.secrets.delete(PLATFORM_SESSION_KEY).catch(() => false);
+    const settings = await loadSettings(this.options.dataDir);
+    if (settings.platform) {
+      const platform = { ...settings.platform };
+      delete platform.revoked;
+      await saveSettings(this.options.dataDir, {
+        ...settings,
+        platform: { baseUrl: platform.baseUrl, email: platform.email, lastLoginAt: platform.lastLoginAt },
+      }).catch(() => undefined);
+    }
+    this.revokedAt = undefined;
+    this.emit();
+    return { ok: true };
+  }
+
+  /**
+   * 「先不登录，只用本地 Agent」：只在首启写一个空 `platform` 对象作为
+   * 「已做过选择」的标记。它没有新增字段，仍落在封闭的落盘清单里。
+   */
+  async dismissGate(): Promise<{ ok: boolean }> {
+    // 显式事实，不是空对象：能回答「哪天跳过的」，也能与新字段共存。
+    // 它不抑制下一次启动的登录门（无票启动仍然出登录门）。
+    const settings = await loadSettings(this.options.dataDir);
+    await saveSettings(this.options.dataDir, {
+      ...settings,
+      platform: { ...(settings.platform ?? {}), skippedLoginAt: iso(this.now()) },
+    }).catch(() => undefined);
+    this.firstRun = false;
+    this.emit();
+    return { ok: true };
+  }
+
+  // ── 旧连接 superseded / 30 天清理 ────────────────────────────────────────
+
+  private async supersedeLegacyIfNeeded(): Promise<{ ok: true } | { ok: false }> {
+    const settings = await loadSettings(this.options.dataDir);
+    if (settings.legacy?.supersededAt) return { ok: true };
+    const legacyConfigured = Boolean(settings.rag?.baseUrl
+      || settings.sparkiionto?.baseUrl
+      || settings.rag?.bindings?.length
+      || settings.sparkiionto?.bindings?.length);
+    // 没有旧连接就不写标记，避免把「从来没连过旧服务」的人误标成迁移过。
+    if (!legacyConfigured) return { ok: true };
+    // ① 先写 supersededAt（一次原子 settings 写）。
+    await saveSettings(this.options.dataDir, {
+      ...settings,
+      legacy: { ...(settings.legacy ?? {}), supersededAt: iso(this.now()) },
+    });
+    try {
+      // ② 把 external-services/*.json 置 disabled + superseded。
+      await this.options.disableLegacyServices?.();
+      // ③ 清内存旧引用（keyring 缓存在数据层，由来源闸门挡住）。
+      this.options.clearLegacyRuntimeRefs?.();
+    } catch (error) {
+      // 任一步失败 → 回滚标记，本次登录不算完成（由调用方回滚）。
+      await saveSettings(this.options.dataDir, {
+        ...(await loadSettings(this.options.dataDir)),
+        legacy: { ...(settings.legacy ?? {}) },
+      }).catch(() => undefined);
+      this.options.log?.('error', 'legacy superseded transaction failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return { ok: false };
+    }
+    this.options.onAudit?.({ action: 'legacy_credentials_superseded', detail: { at: iso(this.now()) } });
+    return { ok: true };
+  }
+
+  /** 只在启动跑；幂等。失败必须留痕，不能静默吞。 */
+  private async cleanupLegacy(): Promise<void> {
+    const settings = await loadSettings(this.options.dataDir);
+    const supersededAt = settings.legacy?.supersededAt;
+    if (!supersededAt) return;
+    const at = Date.parse(supersededAt);
+    if (!Number.isFinite(at) || this.now() - at < SUPERSEDED_TTL_MS) return;
+    try {
+      await this.options.purgeLegacySecrets?.();
+      const latest = await loadSettings(this.options.dataDir);
+      await saveSettings(this.options.dataDir, {
+        ...latest,
+        legacy: { ...(latest.legacy ?? {}), purgedAt: iso(this.now()) },
+      });
+      this.options.onAudit?.({ action: 'legacy_credentials_purged', detail: { at: iso(this.now()) } });
+      this.cleanupFailure = undefined;
+    } catch (error) {
+      this.reportCleanupFailure(error);
+    }
+  }
+
+  private reportCleanupFailure(error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    this.cleanupFailure = message;
+    this.options.log?.('error', 'legacy credential cleanup failed', { error: message });
+    this.options.registerError?.({
+      message: `旧连接凭据清理失败：${message}`,
+      source: 'platform-session.legacy-cleanup',
+    });
+  }
+
+  // ── AbortController registry ─────────────────────────────────────────────
+
+  /**
+   * 票相关请求的 registry。`handleAuthFailure` 只 abort 这里登记的请求，
+   * 不动本地文档解析、模型流与标书写作（§3.5 ②）。
+   */
+  abortPlatformRequests(): void {
+    this.abortGeneration += 1;
+    for (const controller of this.running) {
+      try { controller.abort(); } catch { /* already aborted */ }
+    }
+    this.running.clear();
+  }
+
+  // ── 内部：HTTP / 存储 ────────────────────────────────────────────────────
+
+  private async send(url: string, opts: {
+    method: 'GET' | 'POST';
+    baseUrl: string;
+    timeoutMs: number;
+    json?: unknown;
+    authToken?: string;
+    track: boolean;
+  }): Promise<RequestOutcome> {
+    const controller = new AbortController();
+    const generation = this.abortGeneration;
+    if (opts.track) this.running.add(controller);
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, opts.timeoutMs);
+    try {
+      const headers: Record<string, string> = {
+        accept: 'application/json',
+        // 契约 §6.4 第 12/13 条：每次请求都带版本与请求 id；服务端回写的 id 会覆盖传入值。
+        'x-client-version': this.options.clientVersion,
+        'x-request-id': randomUUID(),
+      };
+      const sentRequestId = headers['x-request-id'];
+      if (opts.authToken) headers.authorization = `Bearer ${opts.authToken}`;
+      if (opts.json !== undefined) headers['content-type'] = 'application/json';
+      let response: Response;
+      try {
+        response = await this.fetchImpl(url, {
+          method: opts.method,
+          headers,
+          ...(opts.json !== undefined ? { body: JSON.stringify(opts.json) } : {}),
+          signal: controller.signal,
+        });
+      } catch (error) {
+        const aborted = (error as { name?: string })?.name === 'AbortError';
+        // auth abort（撤销/过期）与超时是两件事：前者代表票已作废，后者只是网络慢。
+        if (aborted && !timedOut && generation !== this.abortGeneration) return { ok: false, kind: 'aborted' };
+        return { ok: false, kind: 'network' };
+      }
+      // ① 传输层：HTTP >= 500 与非 JSON 一律网络/服务不可用，不清票、不降级（M3）。
+      if (response.status >= 500) return { ok: false, kind: 'server' };
+      // 服务端生成的 X-Request-Id 才是可与日志对上的那个；入站值只作本轮兜底。
+      this.lastRequestId = response.headers.get('x-request-id') || sentRequestId;
+      const type = response.headers.get('content-type') ?? '';
+      if (!type.includes('application/json')) return { ok: false, kind: 'server' };
+      let json: unknown = null;
+      try { json = await response.json(); } catch { json = null; }
+      if (json === null) return { ok: false, kind: 'server' };
+      return { ok: true, response: { status: response.status, headers: response.headers, json } };
+    } finally {
+      clearTimeout(timer);
+      if (opts.track) this.running.delete(controller);
+    }
+  }
+
+  private async readStored(): Promise<StoredSession | null> {
+    const raw = await this.options.secrets.get(PLATFORM_SESSION_KEY).catch(() => null);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as Partial<StoredSession>;
+      if (parsed.version !== 1) return null;
+      if (typeof parsed.token !== 'string' || !parsed.token || parsed.token.length > 512) return null;
+      if (typeof parsed.baseUrl !== 'string') return null;
+      return {
+        version: 1,
+        token: parsed.token,
+        baseUrl: parsed.baseUrl,
+        ...(typeof parsed.sessionId === 'string' ? { sessionId: parsed.sessionId } : {}),
+        ...(typeof parsed.expiresAt === 'string' ? { expiresAt: parsed.expiresAt } : {}),
+        ...(typeof parsed.email === 'string' ? { email: parsed.email } : {}),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async writeStored(session: StoredSession): Promise<boolean> {
+    try {
+      // DPAPI 不可用时 set 会抛错：票只留在本次进程内存里，绝不退化成明文落盘。
+      await this.options.secrets.set(PLATFORM_SESSION_KEY, JSON.stringify(session));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async readDeviceId(): Promise<string | null> {
+    const raw = await this.options.secrets.get(DEVICE_ID_KEY).catch(() => null);
+    return raw && DEVICE_ID.test(raw) ? raw : null;
+  }
+
+  /**
+   * 首启生成并落 keyring。DPAPI 不可用时退回本次进程内存的 UUID：
+   * 设备语义（不可搬运）随数据目录；内存值只在本次运行有效。
+   */
+  private async ensureDeviceId(): Promise<string | undefined> {
+    if (this.deviceId) return this.deviceId;
+    const existing = await this.readDeviceId();
+    if (existing) {
+      this.deviceId = existing;
+      return existing;
+    }
+    const fresh = randomUUID();
+    try {
+      await this.options.secrets.set(DEVICE_ID_KEY, fresh);
+    } catch {
+      // 失败关闭：不落盘；本次进程仍可用一个设备 ID，重装后会换新（见 §4）。
+    }
+    this.deviceId = fresh;
+    return fresh;
+  }
+
+  /** 状态订阅：Main 用它在窗口就绪后推送 platform-status 事件。 */
+  subscribe(listener: (status: PlatformStatusView) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private emit(): void {
+    const status = this.status();
+    this.options.onStatus?.(status);
+    for (const listener of this.listeners) listener(status);
+  }
+}
+
+function defaultDeviceName(): string {
+  const host = process.env.COMPUTERNAME ?? process.env.HOSTNAME ?? '';
+  let user = '';
+  try { user = userInfo().username; } catch { user = ''; }
+  const joined = [host, user].filter(Boolean).join(' / ');
+  return joined.slice(0, 255) || 'Sparkii Desktop';
+}
+
+function parseBootstrap(data: Record<string, unknown>, headers: Headers): BootstrapModel {
+  const server = object(data.server) ?? {};
+  const user = object(data.user) ?? {};
+  const tenant = object(data.tenant) ?? {};
+  const session = object(data.session) ?? {};
+  const policy = object(data.policy) ?? {};
+  const rawDatasets = Array.isArray(tenant.knowledge_datasets) ? tenant.knowledge_datasets : [];
+  const datasets = rawDatasets.flatMap((item) => {
+    const rec = object(item);
+    const id = str(rec?.id, 128);
+    const name = str(rec?.name, 512);
+    if (!id || !name) return [];
+    const count = Number(rec?.doc_count);
+    return [{ id, name, docCount: Number.isFinite(count) && count >= 0 ? Math.floor(count) : 0 }];
+  });
+  return {
+    ...(str(data.contract_version, 32) ? { contractVersion: str(data.contract_version, 32) } : {}),
+    server: {
+      ...(str(server.base_url, 2048) ? { baseUrl: str(server.base_url, 2048) } : {}),
+      ...(str(server.api_prefix, 64) ? { apiPrefix: str(server.api_prefix, 64) } : {}),
+      ...(str(server.radar_prefix, 64) ? { radarPrefix: str(server.radar_prefix, 64) } : {}),
+    },
+    user: {
+      ...(str(user.id, 128) ? { id: str(user.id, 128) } : {}),
+      ...(str(user.display_name, 255) ? { displayName: str(user.display_name, 255) } : {}),
+      ...(str(user.email, 320) ? { email: str(user.email, 320) } : {}),
+      roles: Array.isArray(user.roles) ? user.roles.filter((role): role is string => typeof role === 'string') : [],
+    },
+    tenant: {
+      datasets,
+      features: object(tenant.features) ?? {},
+    },
+    session: {
+      ...(str(session.session_id, 128) ? { sessionId: str(session.session_id, 128) } : {}),
+      // M2：只展示服务端给的值，客户端绝不按本地时钟判过期。
+      ...((str(session.expires_at, 64) ?? str(headers.get('x-session-expires-at'), 64))
+        ? { expiresAt: str(session.expires_at, 64) ?? str(headers.get('x-session-expires-at'), 64) }
+        : {}),
+    },
+    policy: { ...policy },
+  };
+}
+
+function mapLoginFailure(code: number, reason: string | undefined, data: Record<string, unknown> | null): PlatformLoginResult {
+  switch (code) {
+    case 109: return { ok: false, code: 'BAD_CREDENTIALS' };
+    case 107: return { ok: false, code: 'RATE_LIMITED' };
+    case 403:
+      if (reason === 'account_disabled') return { ok: false, code: 'ACCOUNT_DISABLED' };
+      if (reason === 'client_access_disabled') return { ok: false, code: 'CLIENT_ACCESS_DISABLED' };
+      return { ok: false, code: 'FORBIDDEN' };
+    case 112:
+      return { ok: false, code: reason === 'revoked' ? 'SESSION_REVOKED' : 'SESSION_EXPIRED' };
+    case 115:
+      return {
+        ok: false,
+        code: 'VERSION_BLOCKED',
+        ...(str(data?.required_version, 64) ? { requiredVersion: str(data?.required_version, 64) } : {}),
+      };
+    case 321: return { ok: false, code: 'AUTH_NOT_ACTIVE' };
+    default: return { ok: false, code: 'UNKNOWN' };
+  }
+}

@@ -53,6 +53,27 @@ export interface AppSettings {
     autoDownload?: false;
   };
   /**
+   * 平台登录后只允许这五类非密钥字段落盘（设计 v1.2 §3.3）：
+   * `baseUrl` / `email` / `lastLoginAt` / `revoked` / `skippedLoginAt`。票与设备 ID 在 keyring，
+   * 数据集、features、policy 等一律只在内存（`platform-session.ts` 的 read model）。
+   * `skippedLoginAt` 是「用户点过先不登录」的可审计事实：它不抑制登录门，也不代表账号状态。
+   */
+  platform?: {
+    baseUrl?: string;
+    email?: string;
+    lastLoginAt?: string;
+    revoked?: { at: string; sessionId?: string };
+    skippedLoginAt?: string;
+  };
+  /**
+   * 旧手填连接的迁移状态。`supersededAt` 一写入，旧凭据在数据层就取不出来；
+   * `purgedAt` 是 30 天清理完成的时间，只作诊断。
+   */
+  legacy?: {
+    supersededAt?: string;
+    purgedAt?: string;
+  };
+  /**
    * Only the operational knobs of the platform reviewer live here. The system
    * prompt, the policy version and the output schema stay in reviewer-policy.ts.
    */
@@ -97,7 +118,16 @@ export function resolveReviewerConfig(settings: AppSettings): ReviewerConfig {
 
 export type { CustomProvider } from './provider-catalog.js';
 
-const apiKeyName = (providerId: string): string => `apiKey:${providerId}`;
+/**
+ * Keyring 名不能带冒号（Windows 会把它当成 ADS，见 keyring.ts）。历史上用的是
+ * `apiKey:<id>`，这里改名并保留只读旧名做一次性迁移：读到旧键后立即写回新名。
+ * 服务商 id 未做字符集校验，非法字符编码成 base64url，避免名字校验挡掉保存路径。
+ */
+function keyringPart(id: string): string {
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/.test(id) ? id : `x${Buffer.from(id, 'utf8').toString('base64url')}`;
+}
+const apiKeyName = (providerId: string): string => `apiKey.${keyringPart(providerId)}`;
+const legacyApiKeyName = (providerId: string): string => `apiKey:${providerId}`;
 
 export async function loadSettings(dataDir: string): Promise<AppSettings> {
   try {
@@ -122,7 +152,13 @@ export async function saveSettings(
 }
 
 export async function loadApiKey(keyring: Keyring, providerId: string): Promise<string | null> {
-  return keyring.get(apiKeyName(providerId));
+  const current = await keyring.get(apiKeyName(providerId));
+  if (current !== null) return current;
+  const legacy = await keyring.getLegacy(legacyApiKeyName(providerId));
+  if (legacy === null) return null;
+  // 迁移：旧名（含冒号 / ADS）只读一次，往后只写新名。
+  await keyring.set(apiKeyName(providerId), legacy).catch(() => undefined);
+  return legacy;
 }
 
 export async function saveApiKey(keyring: Keyring, providerId: string, key: string): Promise<void> {

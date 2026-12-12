@@ -432,6 +432,63 @@ export interface MemorySearchHitApi {
   summary?: string;
 }
 
+export interface PlatformDatasetView {
+  id: string;
+  name: string;
+  docCount: number;
+}
+
+/**
+ * `platform:status` 的只读模型（设计 v1.2 §3.3 第 2 条）。
+ * 这里**永远不出现**票面值、密码或任何可直接重放的凭据：只有派生视图。
+ */
+export interface PlatformStatusView {
+  state: 'loggedOut' | 'probing' | 'live' | 'degraded' | 'expired' | 'revoked';
+  baseUrl: string;
+  displayName?: string;
+  email?: string;
+  source: 'platform' | 'local';
+  expiresAt?: string;
+  features: { tenderRadar: boolean };
+  datasets: PlatformDatasetView[];
+  /** 首启且未做选择：界面据此在启动时出登录门（后续启动不出）。 */
+  firstRun: boolean;
+  /** 整页阻断：版本过低、平台不提供账号登录，或部署未开放客户端接入。 */
+  blocked?: 'version' | 'unsupported' | 'access';
+  requiredVersion?: string;
+  /** 机器可读的状态附注（界面只按它选文案，不显示服务端 message）。 */
+  notice?: 'access_disabled' | 'account_disabled' | 'auth_not_active' | 'server_error';
+  /** 上一次自动请求的失败归类；`degraded` 时用于「无法连接平台 + 重试」。 */
+  failure?: 'network' | 'server';
+  /** DPAPI 不可用时为 false：界面要说「本次登录不会被记住」。 */
+  remembered: boolean;
+  deviceName?: string;
+  revokedAt?: string;
+}
+
+export type PlatformLoginErrorCode =
+  | 'BAD_CREDENTIALS'
+  | 'ACCOUNT_DISABLED'
+  | 'CLIENT_ACCESS_DISABLED'
+  | 'FORBIDDEN'
+  | 'SESSION_EXPIRED'
+  | 'SESSION_REVOKED'
+  | 'RATE_LIMITED'
+  | 'VERSION_BLOCKED'
+  | 'AUTH_NOT_ACTIVE'
+  | 'UNSUPPORTED'
+  | 'NETWORK'
+  | 'INVALID_URL'
+  | 'UNKNOWN';
+
+export interface PlatformLoginResult {
+  ok: boolean;
+  code?: PlatformLoginErrorCode;
+  requiredVersion?: string;
+  /** 登录成功但配置读取失败：票有效，按登录成功处理（设计 v1.2 §2.2 第 7 步）。 */
+  bootstrapFailed?: boolean;
+}
+
 export interface SparkiiApi {
   /**
    * Relocate a session's fixed workspace root to a user-chosen empty directory.
@@ -628,6 +685,18 @@ export interface SparkiiApi {
   listModels(provider: string, apiKey?: string | null, override?: ProviderProbeOverrideInput): Promise<{ ok: boolean; models?: string[]; httpStatus?: number; reason?: string; error?: string }>;
   testConnection(provider: string, apiKey?: string | null, override?: ProviderProbeOverrideInput): Promise<{ ok: boolean; latencyMs?: number; httpStatus?: number; reason?: string; error?: string }>;
   diagnostics(): Promise<{ logs: string; audit: string }>;
+  /** 平台登录门的只读状态（不含票面值 / 密码）。 */
+  platformStatus(): Promise<PlatformStatusView>;
+  platformLogin(input: { baseUrl: string; email: string; password: string; remember?: boolean }): Promise<PlatformLoginResult>;
+  platformLogout(): Promise<{ ok: boolean }>;
+  /** 用户点「重试」：重新拉一次 bootstrap（不清票）。 */
+  platformRetry(): Promise<{ ok: boolean }>;
+  /** 「先不登录，只用本地 Agent」：只在首启写入标记，后续启动不再出门。 */
+  platformDismiss(): Promise<{ ok: boolean }>;
+  /** 用户主动点「登录」前强制重探 public_key。 */
+  platformProbe(input?: { baseUrl?: string }): Promise<{ kind: 'ok' | 'unsupported' | 'network' }>;
+  /** 重新拉取知识库数据集（平台模式下实时取，不落盘）。 */
+  platformRefreshKnowledge(): Promise<{ ok: boolean; error?: string }>;
   listErrors(): Promise<ErrorRecord[]>;
   appendError(rec: { id: string; message: string; source: string; createdAt: number }): Promise<ErrorRecord>;
   clearError(id: string): Promise<{ ok: boolean }>;

@@ -39,11 +39,12 @@ export function knowledgeClientFor(
   backend: 'bm25' | KnowledgeBackendId,
   rag: RagSettings,
   credential: string | null,
+  clientVersion?: string,
 ): KnowledgeSearchClient | null {
   if (backend === 'bm25' || !credential) return null;
   return backend === 'sparkiionto'
     ? new SparkiiOntoClient({ baseUrl: rag.baseUrl, apiKey: credential })
-    : new SparkiiRagClient({ baseUrl: rag.baseUrl, apiKey: credential });
+    : new SparkiiRagClient({ baseUrl: rag.baseUrl, apiKey: credential, ...(clientVersion ? { clientVersion } : {}) });
 }
 
 /** `knowledge.search` 只连 SparkiiRAG（本体已移入 `ontology.*`），文案逐字节保持现状。 */
@@ -133,8 +134,9 @@ export async function runMainKnowledgeSearch(opts: {
   apiKey: string | null;
   bm25: (query: string, topK: number) => Promise<unknown>;
   persistDefault?: (id: string) => Promise<void>;
+  clientVersion?: string;
 }): Promise<{ ok: boolean; data?: RetrievalResult | unknown; error?: { code: string; message: string } }> {
-  const client = knowledgeClientFor(opts.backend, opts.rag, opts.apiKey);
+  const client = knowledgeClientFor(opts.backend, opts.rag, opts.apiKey, opts.clientVersion);
   try {
     return await executeKnowledgeSearch({
       args: opts.args,
@@ -160,12 +162,16 @@ export async function runMainKnowledgeSearch(opts: {
       persistDefault: opts.persistDefault,
     });
   } catch (e) {
-    const err = e as { code?: string; message?: string };
+    const err = e as { code?: string; message?: string; status?: number; remoteCode?: number; remoteReason?: string };
     return {
       ok: false,
       error: {
         code: err instanceof ConnectorError ? err.code : 'CONNECTOR_IO',
         message: err.message ?? String(e),
+        // 平台登录/接入闸门要用原始状态与信封枚举；不向上层吐正文或服务端 message。
+        ...(typeof err.status === 'number' ? { status: err.status } : {}),
+        ...(typeof err.remoteCode === 'number' ? { remoteCode: err.remoteCode } : {}),
+        ...(typeof err.remoteReason === 'string' ? { remoteReason: err.remoteReason } : {}),
       },
     };
   }

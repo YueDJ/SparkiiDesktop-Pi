@@ -289,7 +289,6 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setNextCursor(response.page?.cursor ?? null);
       setHasMore(Boolean(response.page?.hasMore));
       setServerTotal(typeof response.page?.total === 'number' ? response.page.total : undefined);
-      await storeRef.current.cacheTenders(response.items);
     } catch (reason) {
       if (!mounted.current) return;
       const configured = apiRef.current.configured;
@@ -301,7 +300,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         setModeLabel(null);
       }
       const local = storeRef.current.snapshot();
-      setItems([...local.manual, ...(local.cachedTenders ?? [])]);
+      setItems([...local.manual]);
       setHasMore(false);
     } finally { if (mounted.current) setLoading(false); }
   }, [ensureSession]);
@@ -325,7 +324,6 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       });
       setNextCursor(response.page?.cursor ?? null);
       setHasMore(Boolean(response.page?.hasMore));
-      await storeRef.current.cacheTenders(response.items);
     } catch (reason) {
       if (mounted.current) setNotice(`加载更多失败：${describeError(reason)}`);
     } finally { loadingMoreRef.current = false; if (mounted.current) setLoadingMore(false); }

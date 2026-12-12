@@ -23,4 +23,47 @@ describe('Keyring', () => {
     await k.set('api', 'secret456');
     expect(await k.get('api')).toBe('secret456');
   });
+
+  it('deletes an entry and reports whether it existed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'key-del-'));
+    const fakeSafeStorage = { encryptString: (s: string) => Buffer.from(s).toString('base64'), decryptString: (b: Buffer) => b.toString('utf8') };
+    const k = new Keyring(dir, fakeSafeStorage as any);
+    await k.set('platform-session', 'spk_abc');
+    expect(await k.has('platform-session')).toBe(true);
+    expect(await k.delete('platform-session')).toBe(true);
+    expect(await k.get('platform-session')).toBeNull();
+    expect(await k.has('platform-session')).toBe(false);
+    expect(await k.delete('platform-session')).toBe(false);
+  });
+
+  it('rejects a name with a colon (Windows ADS) on every write and read', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'key-name-'));
+    const fakeSafeStorage = { encryptString: (s: string) => Buffer.from(s).toString('base64'), decryptString: (b: Buffer) => b.toString('utf8') };
+    const k = new Keyring(dir, fakeSafeStorage as any);
+    await expect(k.set('apiKey:deepseek', 'v')).rejects.toThrow(/no colon/);
+    await expect(k.get('apiKey:deepseek')).rejects.toThrow(/no colon/);
+    await expect(k.delete('apiKey:deepseek')).rejects.toThrow(/no colon/);
+    await expect(k.set('../escape', 'v')).rejects.toThrow(/no colon/);
+  });
+
+  it('refuses to persist when DPAPI is unavailable instead of writing plaintext', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'key-dpapi-'));
+    const ss = {
+      isEncryptionAvailable: () => false,
+      encryptString: (s: string) => Buffer.from(s),
+      decryptString: (b: Buffer) => b.toString('utf8'),
+    };
+    const k = new Keyring(dir, ss as any);
+    await expect(k.set('platform-session', 'spk_abc')).rejects.toThrow(/DPAPI unavailable/);
+    expect(await k.get('platform-session')).toBeNull();
+  });
+
+  it('lists only .enc entries so a cleanup can enumerate secrets', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'key-list-'));
+    const fakeSafeStorage = { encryptString: (s: string) => Buffer.from(s).toString('base64'), decryptString: (b: Buffer) => b.toString('utf8') };
+    const k = new Keyring(dir, fakeSafeStorage as any);
+    await k.set('platform-session', 'a');
+    await k.set('device-id', 'b');
+    expect((await k.names()).sort()).toEqual(['device-id', 'platform-session']);
+  });
 });

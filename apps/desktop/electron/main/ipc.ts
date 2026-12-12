@@ -9,6 +9,8 @@ import { applyThinkingLevel, createBroker, modelTargetKey, resolveModelTarget, r
 import { documentReadAuditSummary, executeDocumentRead } from './document-read.js';
 import { executeOntologyTool, ontologyAuditSummary } from './ontology-tools.js';
 import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
+import { scrubKnowledgeSessionFile } from './knowledge-scrub.js';
+import { platformKnowledgeFailure as mapPlatformKnowledgeFailure } from './platform-session.js';
 import { explainModelCompatibility, findCompatibleModels, type ModelCapability } from '@sparkii/model-router';
 import { sortAgents } from './agent-catalog.js';
 import { resolveExportPath } from './export-path.js';
@@ -278,6 +280,9 @@ function userLibraryAgent(rt: Runtime): AgentRuntime | null {
 
 export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, logger: Logger) {
   const broker = createBroker(rt, getWindow);
+  // 测试桩可能没有 app.getVersion；版本只用于请求头，缺省不应阻断知识链路。
+  const clientVersion = (): string => rt.appVersion
+    ?? (typeof app.getVersion === 'function' ? app.getVersion() : '0.0.0');
   const pendingContextPrefixes = new Map<string, string>();
   const subscriptionOwners = new Map<string, { owner: string; senderId?: number }>();
   const senderId = (event: IpcMainInvokeEvent | null | undefined): number | undefined => event?.sender?.id;
@@ -1722,6 +1727,9 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
           }
         }
         void persistHitTurn(sessionId);
+        // 一轮结束后立刻剥掉磁盘上的知识正文（第 2 档：写盘后立即重写）；
+        // 启动清扫兜崩溃残留，两者用同一段 scrub 代码。
+        void scrubSessionKnowledge(sessionId);
         memoryExtraction?.noteSettled(sessionId);
         // 迟到的 settled 不属于本轮，仍可调度 idle 释放空闲槽位，但绝不碰 Grant。
         if (!hasCurrentWorkflowRun(sessionId)) {
@@ -1792,6 +1800,32 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     await open.slot.client.send({ type: 'append_workflow_entry', customType: KNOWLEDGE_TURN, data });
   }
 
+  /**
+   * 把该会话 jsonl 里残留的知识正文剥掉（两路：我们写的 knowledge_turn + Pi 写的 tool result）。
+   * 清扫失败不静默：结构化日志 + error-store（设置 → 诊断可见）。
+   */
+  async function scrubSessionKnowledge(sessionId: string): Promise<void> {
+    let file = rt.chatSessions.rawPiSessionFile(sessionId);
+    if (!file) {
+      const open = openSessions.get(sessionId);
+      if (open) {
+        const state = await open.slot.client.send({ type: 'get_state' }).catch(() => undefined);
+        const next = (state?.data as { sessionFile?: string } | undefined)?.sessionFile;
+        if (next) file = next;
+      }
+    }
+    if (!file) return;
+    const result = await scrubKnowledgeSessionFile(file);
+    if (result.ok) return;
+    void logger.log({ level: 'warn', msg: 'knowledge session scrub failed', ctx: { sessionId, error: result.error } });
+    rt.errors.append({
+      id: `scrub-${sessionId}-${Date.now()}`,
+      message: `会话知识正文清扫失败：${result.error ?? 'unknown'}`,
+      source: 'knowledge-scrub.session',
+      createdAt: Date.now(),
+    });
+  }
+
   async function persistHitTurn(sessionId: string): Promise<void> {
     const open = openSessions.get(sessionId);
     if (!open) return;
@@ -1835,11 +1869,12 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     assertBinding: () => void = () => {},
   ): Promise<{ ok: true; path: string } | { ok: false; error: { code: string; message: string } }> {
     assertBinding();
-    const rag = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
+    const platform = backend === 'sparkiirag' ? platformKnowledge() : null;
+    const settingsRag = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
+    const rag = platform ? { ...settingsRag, baseUrl: platform.baseUrl } : settingsRag;
     assertBinding();
-    const credential = await rt.knowledgeToken(backend);
-    assertBinding();
-    const client = knowledgeClientFor(backend, rag, credential);
+    const credential = platform ? platform.credential : await rt.knowledgeToken(backend);
+    const client = knowledgeClientFor(backend, rag, credential, clientVersion());
     if (!client) {
       const label = backend === 'sparkiionto' ? 'API Token' : 'API Key';
       return { ok: false, error: { code: 'CONNECTOR_DENIED', message: `未配置 ${label}` } };
@@ -1856,6 +1891,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       assertBinding();
       return { ok: true, path: cached.path };
     } catch (e) {
+      const mapped = platformKnowledgeFailure(e);
+      if (mapped) return { ok: false, error: mapped };
       return { ok: false, error: { code: 'CONNECTOR_IO', message: (e as Error).message } };
     }
   }
@@ -1996,9 +2033,15 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }
     const knowledge = knowledgeFromManifest(rt.profileOf(profileId).profile.manifest);
     const backend = remoteKnowledgeBackend(knowledge.backend);
-    const rag = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
+    const platform = backend === 'sparkiirag' ? platformKnowledge() : null;
+    const settingsRag = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
+    const rag = platform ? { ...settingsRag, baseUrl: platform.baseUrl } : settingsRag;
     assertBinding();
-    const apiKey = knowledge.backend === 'bm25' ? null : await rt.knowledgeToken(backend);
+    const apiKey = knowledge.backend === 'bm25'
+      ? null
+      : platform
+        ? platform.credential
+        : await rt.knowledgeToken(backend);
     assertBinding();
     const searchTool = knowledgeConnector.tools.find((t) => t.name === 'knowledge.search')!;
     const out = await runMainKnowledgeSearch({
@@ -2023,8 +2066,13 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         return result.data;
       },
       persistDefault: (id) => persistDefaultDataset(profileId, backend, id, assertBinding),
+      clientVersion: clientVersion(),
     });
     assertBinding();
+    if (!out.ok) {
+      const mapped = platformKnowledgeFailure(out.error);
+      if (mapped) return { ok: false, error: mapped };
+    }
     await rt.audit.append({
       actor: rt.subject.userId,
       action: 'tool.read',
@@ -2054,11 +2102,37 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     return out;
   }
 
+  /** 平台模式下的知识库连接；未登录返回 null。 */
+  function platformKnowledge(): { baseUrl: string; credential: string } | null {
+    return rt.platform.knowledgeConnection();
+  }
+
+  /**
+   * 112/401 的动作序列由 platform-session 统一执行；这里只把工具结果换成
+   * 一个模型可读、界面可展示的稳定错误码（会话继续，不打断本地任务）。
+   */
+  function platformKnowledgeFailure(error: unknown): { code: string; message: string } | null {
+    return mapPlatformKnowledgeFailure(error, rt.platform);
+  }
+
   /** 会话前探活：按该 profile 的后端取配置与凭据（`bm25` 不需要探活）。 */
   async function assertKnowledgeReady(profileId: string): Promise<{ ok: true } | { ok: false; code: string; error: string }> {
     const knowledge = knowledgeFromManifest(rt.profileOf(profileId).profile.manifest);
     if (knowledge.backend === 'bm25') return { ok: true };
     const backend = remoteKnowledgeBackend(knowledge.backend);
+    const platform = platformKnowledge();
+    if (rt.platform.platformSessionExists()) {
+      if (!platform) return { ok: false, code: 'PLATFORM_SESSION_EXPIRED', error: '平台登录已失效，请重新登录' };
+      if (backend !== 'sparkiirag') return { ok: true };
+      try {
+        const datasets = await new SparkiiRagClient({ baseUrl: platform.baseUrl, apiKey: platform.credential, clientVersion: clientVersion() }).listDatasets();
+        if (datasets.length === 0) return { ok: false, code: 'PLATFORM_UNREACHABLE', error: '平台没有可用的数据集' };
+        return { ok: true };
+      } catch (e) {
+        const mapped = platformKnowledgeFailure(e);
+        return { ok: false, code: mapped?.code ?? 'PLATFORM_UNREACHABLE', error: mapped?.message ?? '无法连接平台，请稍后重试' };
+      }
+    }
     const rag = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
     const credential = await rt.knowledgeToken(backend);
     if (backend === 'sparkiirag') {
@@ -2066,7 +2140,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         return { ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识库配置 SparkiiRAG' };
       }
       try {
-        const datasets = await new SparkiiRagClient({ baseUrl: rag.baseUrl, apiKey: credential }).listDatasets();
+        const datasets = await new SparkiiRagClient({ baseUrl: rag.baseUrl, apiKey: credential, clientVersion: clientVersion() }).listDatasets();
         if (datasets.length === 0) {
           return { ok: false, code: 'CONNECTOR_DENIED', error: '请先在 SparkiiRAG 建库' };
         }
@@ -2079,7 +2153,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       return { ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识库配置 SparkiiOnto' };
     }
     try {
-      const client = knowledgeClientFor(backend, rag, credential);
+      const client = knowledgeClientFor(backend, rag, credential, clientVersion());
       const datasets = await client!.listDatasets();
       if (datasets.length === 0) {
         return { ok: false, code: 'CONNECTOR_DENIED', error: '请先在 SparkiiOnto 建域' };
@@ -4382,7 +4456,39 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     logs: await logger.export(),
     audit: await rt.audit.exportJsonl(),
     runtime: await verifyRuntime(process.env),
+    platform: rt.platform.diagnostics(),
+    knowledgeScrub: rt.knowledgeScrub?.diagnostics(),
   }));
+
+  // ── 平台登录门（设计 v1.2 §3.3 / §3.5）────────────────────────────────────
+  // 只暴露派生视图：这里没有、也不许新增任何返回票面值或密码的 channel。
+  rt.platform.subscribe((status) => {
+    getWindow()?.webContents.send('sparkii:event:platform-status', status);
+  });
+  ipcMain.handle('sparkii:platformStatus', () => rt.platform.status());
+  ipcMain.handle('sparkii:platformLogin', async (_e, input: unknown) => {
+    const rec = (input ?? {}) as { baseUrl?: unknown; email?: unknown; password?: unknown; remember?: unknown };
+    if (typeof rec.baseUrl !== 'string' || rec.baseUrl.length > 2048
+      || typeof rec.email !== 'string' || rec.email.length > 320
+      || typeof rec.password !== 'string' || rec.password.length > 1024) {
+      return { ok: false, code: 'BAD_CREDENTIALS' };
+    }
+    return rt.platform.login({
+      baseUrl: rec.baseUrl,
+      email: rec.email,
+      password: rec.password,
+      remember: rec.remember !== false,
+    });
+  });
+  ipcMain.handle('sparkii:platformLogout', () => rt.platform.logout());
+  ipcMain.handle('sparkii:platformRetry', () => rt.platform.retry());
+  ipcMain.handle('sparkii:platformDismiss', () => rt.platform.dismissGate());
+  ipcMain.handle('sparkii:platformProbe', async (_e, input?: { baseUrl?: unknown }) => {
+    const baseUrl = typeof input?.baseUrl === 'string' && input.baseUrl.length <= 2048 ? input.baseUrl : undefined;
+    const probe = await rt.platform.probePublicKey({ ...(baseUrl ? { baseUrl } : {}), force: true });
+    return { kind: probe.kind };
+  });
+  ipcMain.handle('sparkii:platformRefreshKnowledge', () => rt.platform.refreshKnowledge());
   ipcMain.handle('sparkii:listErrors', () => rt.errors.list());
   ipcMain.handle('sparkii:appendError', (_e, rec: { id: string; message: string; source: string; createdAt: number }) => rt.errors.append(rec));
   ipcMain.handle('sparkii:clearError', (_e, id: string) => { rt.errors.clearOne(id); return { ok: true }; });

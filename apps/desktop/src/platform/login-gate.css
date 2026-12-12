@@ -1,0 +1,305 @@
+/* 登录门（形态稿 2026-12-11-platform-login 01/02/03/04）。 */
+
+.platform-gate {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal, 50);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  overflow: auto;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-body);
+}
+
+.platform-gate-panel {
+  width: 100%;
+  max-width: 404px;
+  margin: auto;
+}
+
+.platform-gate-panel--blocked {
+  max-width: 404px;
+}
+
+.platform-gate-logo {
+  width: 40px;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  background: var(--color-primary);
+  color: var(--color-onPrimary);
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.platform-gate-title {
+  margin: 0 0 10px;
+  font-size: 22px;
+  line-height: 1.3;
+  font-weight: 600;
+}
+
+.platform-gate-lead {
+  margin: 0 0 18px;
+  max-width: 360px;
+  color: var(--color-textSecondary);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.platform-gate-revoked {
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-warnBorder);
+  border-radius: var(--radius-control);
+  background: var(--color-warnBg);
+  color: var(--color-warnInk);
+  font-size: 12px;
+}
+
+.platform-gate-card {
+  padding: 18px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  box-shadow: 0 1px 2px rgba(16, 18, 23, 0.06);
+}
+
+.platform-gate-address-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.platform-gate-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--color-ok);
+}
+
+.platform-gate-address {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-textSecondary);
+  font-size: 12px;
+}
+
+.platform-gate-field {
+  margin-bottom: 14px;
+}
+
+.platform-gate-field > label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--color-textSecondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.platform-gate-field input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--color-controlBorder);
+  border-radius: var(--radius-control);
+  background: var(--color-controlBg);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.platform-gate-field input:focus {
+  outline: none;
+  border-color: var(--color-primaryText);
+  box-shadow: 0 0 0 3px var(--color-controlFocusRing);
+}
+
+.platform-gate-password {
+  position: relative;
+}
+
+.platform-gate-password input {
+  padding-right: 56px;
+}
+
+.platform-gate-reveal {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+  background: transparent;
+  color: var(--color-textMuted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.platform-gate-reveal:hover {
+  color: var(--color-text);
+}
+
+.platform-gate-reveal:focus-visible,
+.platform-gate-link:focus-visible,
+.platform-gate-local:focus-visible,
+.platform-gate-check:focus-visible,
+.platform-gate-primary:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--color-controlFocusRing);
+}
+
+.platform-gate-hint {
+  margin: 6px 0 0;
+  color: var(--color-textMuted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.platform-gate-remember {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 2px 0 6px;
+}
+
+.platform-gate-remember .platform-gate-hint {
+  margin: 0;
+}
+
+.platform-gate-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-textSecondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.platform-gate-check-box {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--color-controlBorder);
+  border-radius: 4px;
+  background: var(--color-controlBg);
+  color: var(--color-onPrimary);
+  font-size: 10px;
+  line-height: 1;
+}
+
+.platform-gate-check[aria-pressed='true'] .platform-gate-check-box {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: var(--color-onPrimary);
+}
+
+.platform-gate-msgslot {
+  min-height: 26px;
+  display: flex;
+  align-items: center;
+  padding-top: 2px;
+}
+
+.platform-gate-error {
+  margin: 0;
+  color: var(--color-risk);
+  font-size: 12px;
+}
+
+.platform-gate-primary {
+  width: 100%;
+  height: 40px;
+  border: 1px solid var(--color-primary);
+  border-radius: var(--radius-button);
+  background: var(--color-primary);
+  color: var(--color-onPrimary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.platform-gate-primary:hover:not(:disabled) {
+  background: var(--color-primaryHover);
+}
+
+.platform-gate-primary:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.platform-gate-actions {
+  display: flex;
+  gap: 10px;
+  margin: 2px 0 14px;
+}
+
+.platform-gate-blocked-note {
+  margin: 0;
+  color: var(--color-textMuted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.platform-gate-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 14px;
+}
+
+.platform-gate-local,
+.platform-gate-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-textSecondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.platform-gate-local:hover,
+.platform-gate-link:hover {
+  color: var(--color-text);
+  text-decoration: underline;
+}
+
+.platform-gate-link {
+  color: var(--color-primaryText);
+}
+
+.platform-gate-enter-hint {
+  color: var(--color-textMuted);
+  font-size: 11.5px;
+}
+
+@media (max-width: 1100px) {
+  .platform-gate-panel {
+    max-width: 376px;
+  }
+}

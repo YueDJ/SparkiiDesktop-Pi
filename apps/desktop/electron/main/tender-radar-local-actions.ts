@@ -2,7 +2,7 @@ import type { Runtime } from './runtime.js';
 import type { AgentDataPrincipal } from './agent-data-service.js';
 import type { ExternalLocalActionResult } from './external-service.js';
 import {
-  cleanItem, cleanNotes, cleanCachedTender, createTenderRadarPersonalStore,
+  cleanItem, cleanNotes, createTenderRadarPersonalStore,
   safeLocalId, type LocalItem,
 } from './tender-radar-personal-store.js';
 import type { TenderRadarViewSnapshots } from './tender-radar-view-snapshot.js';
@@ -155,15 +155,6 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
         delete data.overlays[cleaned.id];
         return true;
       });
-      return result.ok ? { ok: true, data: result.data } : { ok: false, error: result.result.ok ? { code: 'DENIED', message: 'denied' } : result.result.error! };
-    }
-    if (action === 'personal.cache') {
-      if (!Array.isArray(args.tenders) || args.tenders.length > 500) return fail('INVALID_ARGS', 'invalid team cache');
-      const cached = args.tenders.flatMap((entry) => {
-        const tender = cleanCachedTender(entry);
-        return tender ? [tender] : [];
-      });
-      const result = await personal.mutate(principal, (data) => { data.cachedTenders = cached; return true; });
       return result.ok ? { ok: true, data: result.data } : { ok: false, error: result.result.ok ? { code: 'DENIED', message: 'denied' } : result.result.error! };
     }
     if (action === 'personal.contact.delete') {

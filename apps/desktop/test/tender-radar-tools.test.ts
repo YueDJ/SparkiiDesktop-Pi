@@ -12,11 +12,13 @@ import { AgentDataService, AgentDataSessionRegistry } from '../electron/main/age
 
 const bases: string[] = [];
 const OWNER = 'session:user-1';
-const CACHED_TEAM_TENDER = {
-  id: 'T-1', title: 'Team tender', kind: 'announcement', buyer: 'Buyer', region: '上海市', category: '直饮水',
-  publishedAt: '2026-11-27T00:00:00Z', updatedAt: '2026-11-27T00:00:00Z', version: 1,
-  sources: [{ id: 'source-1', name: 'Source' }], summary: 'Team summary', hasDetail: true, privacy: 'team',
-  analysisSummary: { analysisId: 'A-1', type: 'team', version: 2, status: 'succeeded' },
+const SHARED_TEAM_RECORD = {
+  privateId: 'T-1', tenderId: 'T-1', sharedAt: '2026-11-27T00:00:00Z',
+  item: {
+    kind: 'private', id: 'T-1', title: 'Team tender', buyer: 'Buyer', region: '上海市', category: '直饮水',
+    status: 'following', createdAt: '2026-11-27T00:00:00Z', updatedAt: '2026-11-27T00:00:00Z',
+    attachments: [], timeline: [], analysisSummary: { analysisId: 'A-1', version: 2 },
+  },
 };
 
 function json(data: unknown, status = 200): Response {
@@ -118,7 +120,7 @@ async function ready(context: ReturnType<typeof fixture>) {
     mode: 'live', baseUrl: 'https://radar.example', token: 'tool-secret',
   })).toMatchObject({ ok: true });
   expect(await context.agentData.write('tender-radar', 'personal/store.json', JSON.stringify({
-    manual: [], shared: [], overlays: {}, isolatedSessions: [], cachedTenders: [CACHED_TEAM_TENDER],
+    manual: [], shared: [SHARED_TEAM_RECORD], overlays: {}, isolatedSessions: [],
     privacy: { privateModelAllowed: false, personalContextAllowed: false }, privacyRevision: 0, privacyState: 'active',
   }), { principalId: 'user-1', sessionId: 'user-1' })).toEqual({ ok: true });
   context.calls.length = 0;
@@ -434,7 +436,7 @@ describe('P-TR5 team read tools', () => {
     const context = fixture();
     await ready(context);
     expect(await context.agentData.write('tender-radar', 'personal/store.json', JSON.stringify({
-      manual: [], shared: [], overlays: {}, isolatedSessions: [], cachedTenders: [CACHED_TEAM_TENDER],
+      manual: [], shared: [SHARED_TEAM_RECORD], overlays: {}, isolatedSessions: [],
       privacy: { privateModelAllowed: true, personalContextAllowed: false },
     }), { principalId: 'user-1', sessionId: 'user-1' })).toEqual({ ok: true });
     for (const filter of [{ q: '私有补充内容' }, { category: '私有补充内容' }, { region: '私有补充内容' }, { cursor: '私有补充内容' }]) {

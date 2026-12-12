@@ -62,8 +62,6 @@ export interface ExternalServiceDefinition {
     confirm(summary: string): Promise<boolean>;
   }): Promise<ConnectorRequestResult>;
   configRole?: 'admin';
-  /** Exchange a deployment-issued tenant credential for a server-verified user token. */
-  userToken?: { path: '/v1/auth/token' };
   /** Optional service-owned catalogue checked before any target id reaches the network. */
   targetCatalog?(owner: string): Promise<{ ok: true; ids: readonly string[] } | { ok: false; error: { code: string; message: string } }>;
   /** Name of the immutable target argument revalidated at proposal execution. */
@@ -85,11 +83,31 @@ export interface ExternalServiceOptions {
   confirmAction?(owner: string, serviceId: string, action: string, summary: string): Promise<boolean>;
   desktopUser?(): string;
   now?: () => number;
+  /**
+   * 平台票（设计 v1.2 §3.3 / D1）：平台模式下 `/v1/*` 直接吃 `spk_`，不再换 12h 票；
+   * 返回值只在本进程内使用，绝不交给 renderer。
+   */
+  platformTicket?(): Promise<string | null> | string | null;
+  /**
+   * 旧连接闸门：平台登录存在或 `legacy.supersededAt` 已写时，旧 Key 取不出来。
+   * 这是「界面上没有输入框」与「数据层不再使用旧 Key」之间唯一可靠的那道门。
+   */
+  legacyBlocked?(): Promise<boolean> | boolean;
+  /** 平台票被判 401/112：顺序由 platform-session 负责，这里只报告。 */
+  onPlatformAuthFailure?(): void;
+  /** 应用版本：每个平台/雷达请求都带 x-client-version（契约第 ③ 步版本闸）。 */
+  clientVersion?: string;
+  /** 平台模式下的同源地址（来自 bootstrap.server.base_url）：雷达地址随平台下发。 */
+  platformBaseUrl?(): string | null;
+  /** 雷达信封 error.code=ACCESS_DISABLED：部署关闭客户端接入，不是会话失效。 */
+  onPlatformAccessDisabled?(): void;
 }
 interface StoredConfig {
-  mode: ConnectorMode; baseUrl?: string; timeoutMs?: number;
+  mode: ConnectorMode | 'disabled'; baseUrl?: string; timeoutMs?: number;
   tokenEncrypted?: string; tokenOrigin?: string;
-  userTokenEncrypted?: string; userTokenOrigin?: string; userTokenExpiresAt?: number; userTokenUserId?: string;
+  /** superseded 事务写入；旧连接只保留地址与凭据供诊断，永不参与连接。 */
+  superseded?: boolean;
+  purgedAt?: string;
 }
 export interface ExternalServiceIdentity { userId: string; tenantId: string; roles: string[] }
 interface Operation { controller: AbortController; owner: string }
@@ -98,7 +116,7 @@ interface HttpResult { status: number; headers: Record<string, string>; data: un
 
 const SERVICE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const FORBIDDEN_HEADERS = new Set([
-  'authorization', 'proxy-authorization', 'host', 'cookie', 'set-cookie', 'connection',
+  'authorization', 'proxy-authorization', 'host', 'cookie', 'set-cookie', 'connection', 'x-client-version', 'x-request-id',
   'content-length', 'transfer-encoding', 'upgrade', 'proxy-connection', 'te', 'trailer',
 ]);
 const SENSITIVE_RESPONSE_HEADERS = new Set(['authorization', 'proxy-authorization', 'set-cookie', 'cookie']);
@@ -224,7 +242,6 @@ export class ExternalServiceHub {
   private readonly subscriptionOwners = new Map<string, string>();
   private readonly configDir: string;
   private readonly fetchImpl: typeof fetch;
-  private readonly userTokenExchanges = new Map<string, Promise<StoredConfig>>();
   private contextOpener: ExternalContextOpener | undefined;
 
   constructor(private readonly options: ExternalServiceOptions) {
@@ -263,9 +280,6 @@ export class ExternalServiceHub {
     if (config.tokenEncrypted && (typeof config.tokenOrigin !== 'string' || config.tokenOrigin !== origin)) {
       throw Object.assign(new Error('credential is bound to a different service origin'), { code: 'CREDENTIAL_ORIGIN_MISMATCH' });
     }
-    if (config.userTokenEncrypted && (typeof config.userTokenOrigin !== 'string' || config.userTokenOrigin !== origin)) {
-      throw Object.assign(new Error('user credential is bound to a different service origin'), { code: 'CREDENTIAL_ORIGIN_MISMATCH' });
-    }
   }
 
   private readConfig(service: ExternalServiceDefinition, allowCredentialMismatch = false): StoredConfig {
@@ -278,16 +292,11 @@ export class ExternalServiceHub {
     let parsed: StoredConfig;
     try { parsed = JSON.parse(readFileSync(file, 'utf8')) as StoredConfig; }
     catch { throw Object.assign(new Error('service config is corrupt'), { code: 'CONFIG_CORRUPT' }); }
-    if (!parsed || !['mock', 'live'].includes(parsed.mode)) throw Object.assign(new Error('service config is corrupt'), { code: 'CONFIG_CORRUPT' });
+    if (!parsed || !['mock', 'live', 'disabled'].includes(parsed.mode)) throw Object.assign(new Error('service config is corrupt'), { code: 'CONFIG_CORRUPT' });
     if (parsed.baseUrl !== undefined) validateBaseUrl(parsed.baseUrl);
     if (parsed.timeoutMs !== undefined && (!Number.isInteger(parsed.timeoutMs) || parsed.timeoutMs < 1000 || parsed.timeoutMs > 120_000)) throw new Error('invalid service timeout');
     if (parsed.tokenEncrypted !== undefined && (typeof parsed.tokenEncrypted !== 'string' || parsed.tokenEncrypted.length > 1024 * 1024)) throw new Error('invalid encrypted credential');
     if (parsed.tokenOrigin !== undefined && (typeof parsed.tokenOrigin !== 'string' || parsed.tokenOrigin.length > 2048)) throw new Error('invalid credential origin');
-    if (parsed.userTokenEncrypted !== undefined && (typeof parsed.userTokenEncrypted !== 'string' || parsed.userTokenEncrypted.length > 1024 * 1024)) throw new Error('invalid encrypted user credential');
-    if (parsed.userTokenOrigin !== undefined && (typeof parsed.userTokenOrigin !== 'string' || parsed.userTokenOrigin.length > 2048)) throw new Error('invalid user credential origin');
-    if (parsed.userTokenExpiresAt !== undefined && (!Number.isSafeInteger(parsed.userTokenExpiresAt) || parsed.userTokenExpiresAt < 0)) throw new Error('invalid user credential expiry');
-    if (parsed.userTokenUserId !== undefined && (typeof parsed.userTokenUserId !== 'string' || !parsed.userTokenUserId || parsed.userTokenUserId.length > 256 || /[\r\n\0]/.test(parsed.userTokenUserId))) throw new Error('invalid user credential subject');
-    if (parsed.userTokenEncrypted && (!parsed.userTokenOrigin || parsed.userTokenExpiresAt === undefined || !parsed.userTokenUserId)) throw new Error('incomplete user credential');
     if (!allowCredentialMismatch) this.assertCredentialOrigin(parsed);
     return parsed;
   }
@@ -303,6 +312,17 @@ export class ExternalServiceHub {
     } finally { rmSync(temp, { force: true }); }
   }
 
+  /** 雷达信封的唯一枚举位是 error.code；平台信封的 data.reason 不在这条路径上解析。 */
+  private radarErrorCode(result: HttpResult): string | undefined {
+    const data = result.data !== null && typeof result.data === 'object' && !Array.isArray(result.data)
+      ? result.data as { error?: unknown }
+      : null;
+    const error = data?.error;
+    if (!error || typeof error !== 'object' || Array.isArray(error)) return undefined;
+    const code = (error as { code?: unknown }).code;
+    return typeof code === 'string' ? code : undefined;
+  }
+
   private token(config: StoredConfig): string | undefined {
     if (!config.tokenEncrypted) return undefined;
     this.assertCredentialOrigin(config);
@@ -311,95 +331,32 @@ export class ExternalServiceHub {
     catch { throw Object.assign(new Error('credential is corrupt'), { code: 'CREDENTIAL_CORRUPT' }); }
   }
 
-  private async exchangeUserToken(
-    service: ExternalServiceDefinition, config: StoredConfig, bootstrapOverride?: string, persist = true,
-  ): Promise<StoredConfig> {
-    if (!service.userToken || config.mode !== 'live') return config;
-    const userId = this.options.desktopUser?.();
-    if (!userId || userId.length > 256 || /[\r\n\0]/.test(userId)) throw Object.assign(new Error('desktop user assertion is unavailable'), { code: 'USER_ASSERTION_UNAVAILABLE' });
-    const bootstrap = bootstrapOverride ?? this.token(config);
-    if (!bootstrap) throw Object.assign(new Error('tenant exchange credential is required'), { code: 'NOT_CONFIGURED' });
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), config.timeoutMs ?? DEFAULT_TIMEOUT);
-    try {
-      const result = await this.once(service, config, {
-        method: 'POST', path: service.userToken.path, json: { userId },
-      }, controller, bootstrap);
-      const data = result.data && typeof result.data === 'object' && !Array.isArray(result.data)
-        ? result.data as Record<string, unknown> : null;
-      const accessToken = data?.accessToken;
-      if (result.status < 200 || result.status >= 300 || typeof accessToken !== 'string'
-        || !accessToken || accessToken.length > 64 * 1024 || /[\r\n\0]/.test(accessToken)) {
-        throw Object.assign(new Error('user token exchange failed'), { code: 'USER_TOKEN_EXCHANGE_FAILED' });
-      }
-      const now = this.options.now?.() ?? Date.now();
-      const expiresAt = typeof data?.expiresAt === 'string' ? Date.parse(data.expiresAt) : NaN;
-      const expiresIn = data?.expiresIn;
-      const expiry = Number.isFinite(expiresAt) ? expiresAt
-        : typeof expiresIn === 'number' && Number.isFinite(expiresIn) && expiresIn > 0 && expiresIn <= 86_400
-          ? now + expiresIn * 1000 : NaN;
-      if (!Number.isSafeInteger(expiry) || expiry <= now + 30_000) {
-        throw Object.assign(new Error('user token expiry is missing or invalid'), { code: 'USER_TOKEN_EXCHANGE_FAILED' });
-      }
-      if (!this.options.safeStorage.isEncryptionAvailable()) throw Object.assign(new Error('DPAPI unavailable'), { code: 'DPAPI_UNAVAILABLE' });
-      const next: StoredConfig = {
-        ...config,
-        userTokenEncrypted: this.options.safeStorage.encryptString(accessToken).toString('base64'),
-        userTokenOrigin: this.credentialOrigin(config),
-        userTokenExpiresAt: expiry,
-        userTokenUserId: userId,
-      };
-      if (persist) {
-        const current = this.readConfig(service, true);
-        if (current.baseUrl !== config.baseUrl || current.tokenEncrypted !== config.tokenEncrypted || current.tokenOrigin !== config.tokenOrigin) {
-          throw Object.assign(new Error('service configuration changed during token exchange'), { code: 'CONFIG_CHANGED' });
-        }
-        this.writeConfig(service, next);
-      }
-      return next;
-    } finally { clearTimeout(timeout); }
-  }
 
-  private async ensureUserToken(service: ExternalServiceDefinition, config: StoredConfig): Promise<{ config: StoredConfig; token?: string }> {
-    if (!service.userToken || config.mode === 'mock') return { config, token: this.token(config) };
-    if (config.userTokenEncrypted && config.userTokenExpiresAt !== undefined
-      && config.userTokenUserId === this.options.desktopUser?.()
-      && config.userTokenExpiresAt > (this.options.now?.() ?? Date.now()) + 30_000) {
-      this.assertCredentialOrigin(config);
-      if (!this.options.safeStorage.isEncryptionAvailable()) throw Object.assign(new Error('DPAPI unavailable'), { code: 'DPAPI_UNAVAILABLE' });
-      try {
-        return { config, token: this.options.safeStorage.decryptString(Buffer.from(config.userTokenEncrypted, 'base64')) };
-      } catch { throw Object.assign(new Error('user credential is corrupt'), { code: 'CREDENTIAL_CORRUPT' }); }
+  private async effectiveToken(_service: ExternalServiceDefinition, config: StoredConfig): Promise<{ config: StoredConfig; token?: string; platform?: boolean }> {
+    // 旧连接闸门（设计 v1.2 §6.5 第 1 条）：平台票存在或已标 superseded，旧 Key 取不出来。
+    if (config.mode === 'disabled' || await this.options.legacyBlocked?.()) return { config, token: undefined };
+    const platform = await this.options.platformTicket?.() ?? null;
+    // 平台票就是 /v1/* 的唯一凭据：没有换票，也没有 12h 票落盘；地址随平台下发。
+    if (platform) {
+      const baseUrl = config.baseUrl ?? this.options.platformBaseUrl?.() ?? undefined;
+      return { config: baseUrl ? { ...config, baseUrl, mode: 'live' } : config, token: platform, platform: true };
     }
-    const pending = this.userTokenExchanges.get(service.id) ?? this.exchangeUserToken(service, config);
-    this.userTokenExchanges.set(service.id, pending);
-    try {
-      const next = await pending;
-      return { config: next, token: this.options.safeStorage.decryptString(Buffer.from(next.userTokenEncrypted!, 'base64')) };
-    } finally {
-      if (this.userTokenExchanges.get(service.id) === pending) this.userTokenExchanges.delete(service.id);
-    }
+    return { config, token: this.token(config) };
   }
 
   private async assertConfigRole(service: ExternalServiceDefinition, config: StoredConfig, tokenOverride?: string): Promise<StoredConfig> {
-    if (!service.configRole || config.mode === 'mock') return config;
-    const authenticated = service.userToken
-      ? await this.exchangeUserToken(service, config, tokenOverride, false)
-      : config;
-    const token = service.userToken
-      ? this.options.safeStorage.decryptString(Buffer.from(authenticated.userTokenEncrypted!, 'base64'))
-      : tokenOverride ?? this.token(config);
+    if (!service.configRole || config.mode === 'mock' || config.mode === 'disabled') return config;
+    const platform = await this.options.platformTicket?.() ?? null;
+    const token = platform ?? tokenOverride ?? this.token(config);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), config.timeoutMs ?? DEFAULT_TIMEOUT);
     try {
-      const result = await this.once(service, authenticated, { method: 'GET', path: '/v1/me' }, controller, token);
+      const result = await this.once(service, config, { method: 'GET', path: '/v1/me' }, controller, token);
       const claims = result.data as { userId?: unknown; roles?: unknown } | null;
-      const expectedUser = this.options.desktopUser?.();
-      if (result.status < 200 || result.status >= 300 || !claims || !Array.isArray(claims.roles) || !claims.roles.includes(service.configRole)
-        || service.userToken && expectedUser !== undefined && claims.userId !== expectedUser) {
+      if (result.status < 200 || result.status >= 300 || !claims || !Array.isArray(claims.roles) || !claims.roles.includes(service.configRole)) {
         throw Object.assign(new Error('administrator role required'), { code: 'ROLE_DENIED' });
       }
-      return authenticated;
+      return config;
     } finally { clearTimeout(timeout); }
   }
 
@@ -417,20 +374,18 @@ export class ExternalServiceHub {
   async identity(owner: string, serviceId: string): Promise<ExternalServiceIdentity> {
     const service = this.service(serviceId);
     const config = this.readConfig(service);
-    const authenticated = await this.ensureUserToken(service, config);
+    const authenticated = await this.effectiveToken(service, config);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), config.timeoutMs ?? DEFAULT_TIMEOUT);
     try {
       const result = await this.once(service, authenticated.config, { method: 'GET', path: '/v1/me' }, controller, authenticated.token);
       const data = result.data && typeof result.data === 'object' && !Array.isArray(result.data)
         ? result.data as Record<string, unknown> : null;
-      const expectedUser = this.options.desktopUser?.();
       const roles = Array.isArray(data?.roles)
         ? [...new Set(data.roles.filter((role): role is string => typeof role === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(role)))]
         : [];
       if (result.status < 200 || result.status >= 300 || typeof data?.userId !== 'string' || !data.userId
-        || typeof data.tenantId !== 'string' || !data.tenantId || !roles.length
-        || config.mode === 'live' && service.userToken && expectedUser !== undefined && data.userId !== expectedUser) {
+        || typeof data.tenantId !== 'string' || !data.tenantId || !roles.length) {
         throw Object.assign(new Error('service identity verification failed'), { code: 'IDENTITY_DENIED' });
       }
       await this.audit(owner, 'identity.verified', serviceId, 'allowed', { userId: data.userId, tenantId: data.tenantId });
@@ -443,11 +398,39 @@ export class ExternalServiceHub {
     const config = this.readConfig(service);
     const hasToken = Boolean(config.tokenEncrypted);
     return {
-      ok: true, mode: config.mode,
-      configured: config.mode === 'mock' || Boolean(config.baseUrl && (!service.credentialRequired || hasToken)),
+      ok: true, mode: config.mode === 'disabled' ? 'mock' : config.mode,
+      // superseded 的旧连接只作诊断，永远不算「已配置」。
+      configured: config.mode !== 'disabled' && (config.mode === 'mock' || Boolean(config.baseUrl && (!service.credentialRequired || hasToken))),
       ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
       ...(config.timeoutMs ? { timeoutMs: config.timeoutMs } : {}),
     };
+  }
+
+  /** 旧连接 superseded 事务第 ② 步：改 disabled + superseded，保留地址与凭据供诊断。 */
+  async supersedeLegacy(): Promise<void> {
+    for (const service of this.services.values()) {
+      if (!existsSync(this.configFile(service.id))) continue;
+      const config = this.readConfig(service, true);
+      this.writeConfig(service, { ...config, mode: 'disabled', superseded: true });
+    }
+  }
+
+  /** 30 天清理：删掉旧凭据（票 / 兑换凭据），保留 baseUrl 与 supersededAt。 */
+  async purgeLegacyCredentials(): Promise<void> {
+    for (const service of this.services.values()) {
+      if (!existsSync(this.configFile(service.id))) continue;
+      const config = this.readConfig(service, true);
+      const {
+        tokenEncrypted: _token, tokenOrigin: _tokenOrigin,
+        ...rest
+      } = config;
+      this.writeConfig(service, {
+        ...rest,
+        mode: 'disabled',
+        superseded: true,
+        purgedAt: new Date(this.options.now?.() ?? Date.now()).toISOString(),
+      });
+    }
   }
 
   async saveConfig(owner: string, serviceId: string, raw: { mode: ConnectorMode; baseUrl?: string; timeoutMs?: number; token?: string }): Promise<ConnectorConfigResult> {
@@ -490,7 +473,7 @@ export class ExternalServiceHub {
       const previous = this.readConfig(service, true);
       await this.assertConfigRole(service, previous);
       await this.audit(owner, 'credential.delete', serviceId, 'allowed');
-      const { tokenEncrypted: _token, tokenOrigin: _origin, userTokenEncrypted: _userToken, userTokenOrigin: _userOrigin, userTokenExpiresAt: _expiry, userTokenUserId: _userId, ...safe } = previous;
+      const { tokenEncrypted: _token, tokenOrigin: _origin, ...safe } = previous;
       this.writeConfig(service, safe);
       await this.audit(owner, 'credential.deleted', serviceId, 'allowed');
       return { ok: true };
@@ -521,6 +504,8 @@ export class ExternalServiceHub {
 
   private async http(config: StoredConfig, request: ConnectorRequest, signal: AbortSignal, token: string | undefined): Promise<HttpResult> {
     const headers: Record<string, string> = { ...request.headers, accept: request.headers?.accept ?? 'application/json' };
+    if (this.options.clientVersion) headers['x-client-version'] = this.options.clientVersion;
+    headers['x-request-id'] = randomUUID();
     if (token) headers.authorization = `Bearer ${token}`;
     if (request.json !== undefined) headers['content-type'] = request.headers?.['content-type'] ?? 'application/json';
     if (request.idempotencyKey) headers['idempotency-key'] = request.idempotencyKey;
@@ -593,13 +578,14 @@ export class ExternalServiceHub {
     try {
       const service = this.service(serviceId);
       const request = validateRequest(raw);
-      if (service.userToken && request.path === service.userToken.path) throw new ConnectorServiceError('ACTION_DENIED', 'token exchange is main-owned');
       let config = this.readConfig(service);
-      if (config.mode === 'live' && !this.getConfig(serviceId).configured) throw new ConnectorServiceError('NOT_CONFIGURED', 'live service is not configured; mock fallback is disabled');
+      if (config.mode === 'disabled') throw new ConnectorServiceError('NOT_CONFIGURED', 'legacy connection is superseded');
       if (!config.mode || !['mock', 'live'].includes(config.mode)) throw new Error('invalid connector mode');
-      const authenticated = await this.ensureUserToken(service, config);
+      const authenticated = await this.effectiveToken(service, config);
       config = authenticated.config;
-      let token = authenticated.token;
+      if (config.mode === 'live' && !authenticated.platform && !this.getConfig(serviceId).configured) throw new ConnectorServiceError('NOT_CONFIGURED', 'live service is not configured; mock fallback is disabled');
+      const token = authenticated.token;
+      const usingPlatform = authenticated.platform === true;
       const controller = new AbortController();
       operationId = signalId ?? randomUUID();
       if (this.operations.has(operationId)) throw new ConnectorServiceError('OPERATION_EXISTS', 'signal id is already registered');
@@ -617,15 +603,19 @@ export class ExternalServiceHub {
           if (controller.signal.aborted) throw abortError();
           try {
             result = await this.once(service, config, request, controller, token);
-            if (result.status === 401 && service.userToken && !refreshed) {
-              const { userTokenEncrypted: _encrypted, userTokenOrigin: _origin, userTokenExpiresAt: _expiry, userTokenUserId: _userId, ...withoutUserToken } = config;
-              config = withoutUserToken;
-              this.writeConfig(service, config);
-              const renewed = await this.ensureUserToken(service, config);
-              config = renewed.config;
-              token = renewed.token;
-              refreshed = true;
-              continue;
+            // 雷达信封：error.code=ACCESS_DISABLED（整个 /v1/* 共用），与平台信封的 data.reason 互不映射。
+            if (usingPlatform && this.radarErrorCode(result) === 'ACCESS_DISABLED') {
+              this.options.onPlatformAccessDisabled?.();
+              return requestError('PLATFORM_ACCESS_DISABLED', '该部署未开放客户端接入', { status: result.status, requestId });
+            }
+            if (result.status === 401 && usingPlatform) {
+              if (!refreshed) {
+                // 契约 §3.2：至多一次重放，不带任何换票动作，仍 401 就地降级。
+                refreshed = true;
+                continue;
+              }
+              this.options.onPlatformAuthFailure?.();
+              return requestError('PLATFORM_SESSION_EXPIRED', '平台登录已失效，请重新登录', { status: 401, requestId });
             }
             const retryAfter = retryAfterMs(header(result.headers, 'retry-after'));
             const retryable = result.status === 429 || result.status >= 500;
@@ -677,19 +667,30 @@ export class ExternalServiceHub {
       const request = validateRequest(raw);
       if (request.method !== 'GET') throw new Error('SSE subscriptions must use GET');
       let config = this.readConfig(service);
-      if (config.mode === 'live' && !this.getConfig(serviceId).configured) throw new ConnectorServiceError('NOT_CONFIGURED', 'live service is not configured; mock fallback is disabled');
-      if (!service.mockSubscribe && config.mode === 'mock') throw new Error('service has no mock SSE transport');
-      const authenticated = await this.ensureUserToken(service, config);
+      if (config.mode === 'disabled') throw new ConnectorServiceError('NOT_CONFIGURED', 'legacy connection is superseded');
+      const authenticated = await this.effectiveToken(service, config);
       config = authenticated.config;
+      if (config.mode === 'live' && !authenticated.platform && !this.getConfig(serviceId).configured) throw new ConnectorServiceError('NOT_CONFIGURED', 'live service is not configured; mock fallback is disabled');
+      if (!service.mockSubscribe && config.mode === 'mock') throw new Error('service has no mock SSE transport');
       const token = authenticated.token;
+      const usingPlatform = authenticated.platform === true;
       const controller = new AbortController();
       subscriptionId = randomUUID();
       this.subscriptions.set(subscriptionId, { service: serviceId, subscriptionId, owner, controller });
       this.subscriptionOwners.set(owner, subscriptionId);
       await this.audit(owner, 'subscribe', serviceId, 'allowed', { subscriptionId });
-      void this.runSubscription(service, config, request, token, controller, emit, subscriptionId).catch(async (e) => {
+      void this.runSubscription(service, config, request, token, controller, emit, subscriptionId, usingPlatform).catch(async (e) => {
         await this.audit(owner, 'subscribe.failed', serviceId, 'failed', { subscriptionId }).catch(() => undefined);
-        if (!controller.signal.aborted) emit({ type: 'error', error: { code: e instanceof ConnectorServiceError ? e.code : 'SSE_IO', message: 'SSE stream failed' } }, subscriptionId);
+        if (!controller.signal.aborted) {
+          const accessDisabled = usingPlatform && e instanceof ConnectorServiceError && e.code === 'ACCESS_DISABLED';
+          emit({
+            type: 'error',
+            error: {
+              code: accessDisabled ? 'ACCESS_DISABLED' : e instanceof ConnectorServiceError ? e.code : 'SSE_IO',
+              message: accessDisabled ? '该部署未开放客户端接入' : 'SSE stream failed',
+            },
+          }, subscriptionId);
+        }
       }).finally(() => {
         this.subscriptions.delete(subscriptionId);
         if (this.subscriptionOwners.get(owner) === subscriptionId) this.subscriptionOwners.delete(owner);
@@ -707,6 +708,7 @@ export class ExternalServiceHub {
   private async runSubscription(
     service: ExternalServiceDefinition, config: StoredConfig, request: ConnectorRequest,
     token: string | undefined, controller: AbortController, emit: (event: unknown, subscriptionId: string) => void, subscriptionId: string,
+    usingPlatform: boolean,
   ): Promise<void> {
     let lastEventId: string | undefined;
     let reconnectMs = 1000;
@@ -727,14 +729,9 @@ export class ExternalServiceHub {
         reconnectMs = Math.min(reconnectMs * 2, 30_000);
       } catch (e) {
         if (controller.signal.aborted || e instanceof ConnectorServiceError && ['ABORTED', 'REDIRECT_DENIED'].includes(e.code)) return;
-        if (e instanceof ConnectorServiceError && e.code === 'SSE_AUTH' && service.userToken && attempt < 2) {
-          const { userTokenEncrypted: _encrypted, userTokenOrigin: _origin, userTokenExpiresAt: _expiry, userTokenUserId: _userId, ...withoutUserToken } = config;
-          config = withoutUserToken;
-          this.writeConfig(service, config);
-          const renewed = await this.ensureUserToken(service, config);
-          config = renewed.config;
-          token = renewed.token;
-          continue;
+        if (e instanceof ConnectorServiceError && e.code === 'ACCESS_DISABLED') {
+          if (usingPlatform) this.options.onPlatformAccessDisabled?.();
+          throw e;
         }
         if (attempt === 2) throw e;
         await delay(reconnectMs, controller.signal);
@@ -745,13 +742,23 @@ export class ExternalServiceHub {
 
   private async *sse(config: StoredConfig, request: ConnectorRequest, token: string | undefined, signal: AbortSignal, lastEventId?: string): AsyncGenerator<unknown> {
     const headers: Record<string, string> = { ...request.headers, accept: 'text/event-stream' };
+    if (this.options.clientVersion) headers['x-client-version'] = this.options.clientVersion;
+    headers['x-request-id'] = randomUUID();
     if (token) headers.authorization = `Bearer ${token}`;
     if (lastEventId) headers['last-event-id'] = lastEventId;
     const streamSignal = AbortSignal.any([signal, AbortSignal.timeout(config.timeoutMs ?? DEFAULT_TIMEOUT)]);
     try {
       const response = await this.fetchImpl(this.url(config, request), { method: 'GET', headers, redirect: 'error', signal: streamSignal });
       if (response.redirected || (response.status >= 300 && response.status < 400)) throw new ConnectorServiceError('REDIRECT_DENIED', 'SSE redirects are not allowed');
-      if (!response.ok || !response.body) throw new ConnectorServiceError(response.status === 401 ? 'SSE_AUTH' : header(Object.fromEntries(response.headers.entries()), 'retry-after') ? 'SSE_RETRY' : 'SSE_IO', 'SSE connection failed');
+      if (!response.ok || !response.body) {
+        if (response.status === 403) {
+          const payload = await response.json().catch(() => null) as { error?: { code?: unknown } } | null;
+          if (payload?.error?.code === 'ACCESS_DISABLED') {
+            throw new ConnectorServiceError('ACCESS_DISABLED', 'deployment client access is disabled');
+          }
+        }
+        throw new ConnectorServiceError(response.status === 401 ? 'SSE_AUTH' : header(Object.fromEntries(response.headers.entries()), 'retry-after') ? 'SSE_RETRY' : 'SSE_IO', 'SSE connection failed');
+      }
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';

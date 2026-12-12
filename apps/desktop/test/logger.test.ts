@@ -520,3 +520,22 @@ describe('Logger', () => {
     }
   });
 });
+
+describe('Logger credential shapes', () => {
+  it('redacts platform tickets and bearer values even when no session registered them', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'log-credentials-'));
+    const logger = new Logger(dir, false);
+    await logger.log({
+      level: 'info',
+      msg: 'request spk_ABCdef123456 failed',
+      ctx: { authorization: 'Bearer spk_XYZ987654321', note: 'Authorization: Bearer abc.def.ghi' },
+    });
+    await logger.log({ level: 'warn', msg: 'plain Bearer deadbeefdeadbeef' });
+    const raw = readFileSync(join(dir, 'sparkii.log.jsonl'), 'utf8');
+    expect(raw).not.toContain('spk_ABCdef123456');
+    expect(raw).not.toContain('spk_XYZ987654321');
+    expect(raw).not.toContain('abc.def.ghi');
+    expect(raw).not.toContain('deadbeefdeadbeef');
+    expect(await logger.export()).not.toContain('spk_');
+  });
+});

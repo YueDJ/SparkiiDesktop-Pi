@@ -58,7 +58,6 @@ export interface PersonalStoreData {
   overlays: Record<string, PersonalNote[]>;
   isolatedSessions: string[];
   privacy?: PrivacyFlags;
-  cachedTenders?: Tender[];
 }
 export type SortKey = 'recommended' | 'latest' | 'deadline' | 'score' | 'budget';
 export interface Filters { q: string; category: string; region: string; band: string; status: string; urgent: boolean; hasDetail: boolean; scope: Scope; sort: SortKey }

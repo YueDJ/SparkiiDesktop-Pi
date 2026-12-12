@@ -4,7 +4,7 @@ import { buildViewSnapshot, formatWhen, safeFilename, DEFAULT_FILTERS, filterOpp
 import { money } from '../agents/tender-radar/surface/components/radar-list.js';
 import { privacyTransition } from '../agents/tender-radar/surface/privacy-session.js';
 import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js';
-import { ConnectorTransport, RadarApi } from '../agents/tender-radar/surface/api-client.js';
+import { ConnectorTransport, RadarApi, describeError } from '../agents/tender-radar/surface/api-client.js';
 
 const team: Tender = { id: 'T1', title: '团队直饮水', kind: 'announcement', buyer: '采购单位', region: '广州', category: '直饮水', publishedAt: '2026-11-01', updatedAt: '2026-11-01', version: 1, sources: [], summary: '团队', hasDetail: false, privacy: 'team', score: { type: 'quick', total: 85, band: 'strong', confidence: 'high', dimensions: [], reasons: [], risks: [], blockers: [], rubricVersion: 'v', modelVersion: 'v' } };
 const manual: PrivateOpportunity = { kind: 'private', id: 'M1', title: '我的商机', region: '深圳', category: '商用净水', createdAt: '2026-11-01', updatedAt: '2026-11-01', attachments: [], timeline: [] };
@@ -109,7 +109,7 @@ describe('Tender Radar privacy and scope', () => {
     const data = await store.load();
     expect(data.manual).toEqual([]);
     expect(data.overlays).toEqual({ T2: [] });
-    expect(data.cachedTenders).toEqual([]);
+    expect('cachedTenders' in data).toBe(false);
   });
   it('excludes personal notes from local exports', () => {
     const notes: PersonalNote[] = [{ id: 'n', tenderId: 'M1', text: '私人批注不能导出', createdAt: '', basedOn: 0 }];
@@ -201,5 +201,30 @@ describe('list formatting edge cases', () => {
     expect(money(Number.NaN)).toBe('待确认');
     expect(money(0)).toBe('¥0 万');
     expect(money(2_500_000)).toBe('¥250 万');
+  });
+});
+
+describe('radar transport internal platform codes', () => {
+  const transportFor = (error: { code: string; message: string; status?: number }) => new ConnectorTransport({
+    connectorRequest: async () => ({ ok: false, status: error.status ?? 403, error }),
+  } as never);
+
+  it('shows the access-disabled copy instead of a network retry loop', async () => {
+    let caught: unknown;
+    try {
+      await transportFor({ code: 'PLATFORM_ACCESS_DISABLED', message: '该部署未开放客户端接入', status: 403 })
+        .request({ method: 'GET', path: '/v1/tenders' });
+    } catch (error) { caught = error; }
+    expect(describeError(caught)).toBe('该部署未开放客户端接入');
+    expect(describeError(caught)).not.toContain('重新登录');
+  });
+
+  it('shows the session-expired copy for a platform 112/401', async () => {
+    let caught: unknown;
+    try {
+      await transportFor({ code: 'PLATFORM_SESSION_EXPIRED', message: '平台登录已失效，请重新登录', status: 401 })
+        .request({ method: 'GET', path: '/v1/tenders' });
+    } catch (error) { caught = error; }
+    expect(describeError(caught)).toBe('平台登录已失效，请重新登录');
   });
 });
