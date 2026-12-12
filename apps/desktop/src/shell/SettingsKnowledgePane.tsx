@@ -195,11 +195,13 @@ export function SettingsKnowledgePane({ api, onDirtyChange, onOpenPlatformLogin 
 }) {
   const { reportError } = useErrors();
   // 平台接入开启时，旧手填连接不再作为任何连接凭据（设计 v1.2 §6.5），界面也不给输入框。
+  // 判据只用平台给的 `managed`（票未清即托管，含 expired/revoked），
+  // 不再自己从 state 推导：那会把降级态漏掉，旧表单在降级后复活（B3）。
   const [platformManaged, setPlatformManaged] = useState(false);
   useEffect(() => {
     let cancelled = false;
     const apply = (status: PlatformStatusView) => {
-      if (!cancelled) setPlatformManaged(status.state === 'live' || status.state === 'degraded' || status.state === 'probing');
+      if (!cancelled) setPlatformManaged(status.managed === true);
     };
     void api?.platformStatus?.().then(apply).catch(() => undefined);
     const off = api?.on?.('platform-status', (payload) => apply(payload as PlatformStatusView));

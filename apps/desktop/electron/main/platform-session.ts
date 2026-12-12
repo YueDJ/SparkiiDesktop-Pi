@@ -17,7 +17,7 @@ import type {
   PlatformLoginResult,
   PlatformStatusView,
 } from '../preload/api-types.js';
-import { loadSettings, saveSettings, updateSettings } from './settings.js';
+import { loadSettings, updateSettings, type AppSettings } from './settings.js';
 
 export type PlatformState = PlatformStatusView['state'];
 
@@ -62,7 +62,9 @@ export type PlatformAuditEvent =
   | { action: 'client_login_failed'; detail: Record<string, string> }
   | { action: 'client_session_revoked'; detail: Record<string, string> }
   | { action: 'legacy_credentials_superseded'; detail: Record<string, string> }
-  | { action: 'legacy_credentials_purged'; detail: Record<string, string> };
+  | { action: 'legacy_credentials_purged'; detail: Record<string, string> }
+  | { action: 'platform_managed_set'; detail: Record<string, string> }
+  | { action: 'platform_managed_cleared'; detail: Record<string, string> };
 
 export interface PlatformSessionOptions {
   dataDir: string;
@@ -202,6 +204,9 @@ export class PlatformSession {
   private lastBootstrapOk = false;
   private persistedBaseUrl = '';
   private persistedEmail: string | undefined;
+  /** 托管标记：票被清也不丢（expired/revoked/登录回滚），只由用户显式登出并确认后删。 */
+  private managedSince: string | undefined;
+  private managedSaveFailed = false;
   private abortGeneration = 0;
   private persistedTicket = true;
   private readonly now: () => number;
@@ -227,6 +232,7 @@ export class PlatformSession {
     this.persistedBaseUrl = settings.platform?.baseUrl ?? '';
     this.persistedEmail = settings.platform?.email;
     this.revokedAt = settings.platform?.revoked?.at;
+    this.managedSince = settings.legacy?.managedSince;
     this.stored = await this.readStored();
     this.state = this.stored?.token ? 'probing' : 'loggedOut';
     // 设备 ID 在首启生成并落 keyring（不是凭据，但不可搬运）；换机/拷贝数据目录后解不开时会换新。
@@ -267,16 +273,107 @@ export class PlatformSession {
       remembered: this.persistedTicket && this.options.secrets.isEncryptionAvailable?.() !== false,
       ...(this.deviceName ? { deviceName: this.deviceName } : {}),
       ...(this.revokedAt ? { revokedAt: this.revokedAt } : {}),
+      // 托管 ≠ 可登录：票清了但托管标记还在时，界面仍不给手填入口（B3）。
+      managed: this.managedByPlatform(),
+      ...(this.managedSince ? { managedSince: this.managedSince } : {}),
+      ...(this.managedSaveFailed ? { managedSaveFailed: true } : {}),
     };
   }
 
   /** 供设置 → 诊断使用：清理失败的可见载体（不静默）。 */
-  diagnostics(): { legacyCleanupFailure?: string; lastRequestId?: string } {
+  diagnostics(): { legacyCleanupFailure?: string; lastRequestId?: string; managedSince?: string; managedSaveFailed?: boolean } {
     return {
       ...(this.cleanupFailure ? { legacyCleanupFailure: this.cleanupFailure } : {}),
       // 报障时用它对服务端日志；界面先不展示。
       ...(this.lastRequestId ? { lastRequestId: this.lastRequestId } : {}),
+      ...(this.managedSince ? { managedSince: this.managedSince } : {}),
+      ...(this.managedSaveFailed ? { managedSaveFailed: true } : {}),
     };
+  }
+
+  // ── 三个具名谓词（设计 v8 §2.0；不许再出现第四种判断） ────────────────
+
+  /** 票未清即托管（含 expired / revoked / 登录回滚后的无票态）；或已写过持久化标记。 */
+  managedByPlatform(): boolean {
+    return Boolean(this.managedSince) || this.platformSessionExists();
+  }
+
+  /** 旧 Key 取不出来。必须包含托管标记，否则「managedSince=1 + 无票」时三个谓词全 false。 */
+  async legacyKeyBlocked(): Promise<boolean> {
+    if (this.managedByPlatform()) return true;
+    return Boolean((await loadSettings(this.options.dataDir)).legacy?.supersededAt);
+  }
+
+  /** `/v1/*` 可用：有票即可（scheme+host 来自 server.base_url，路径是客户端常量 `/v1`）。 */
+  platformRoute(): boolean {
+    return this.platformSessionExists();
+  }
+
+  // ── 设置落盘（失败必须可见，不许 .catch(() => undefined)） ─────────────
+
+  /**
+   * 写 `settings.json` 并把失败变成可观察事件：日志 + error-store + 状态位。
+   * 返回是否成功；登录不会因失败而回滚（票已在 keyring 里）。
+   */
+  private async persistSettings(
+    mutate: Parameters<typeof updateSettings>[1],
+    what: string,
+  ): Promise<boolean> {
+    try {
+      await updateSettings(this.options.dataDir, mutate);
+      return true;
+    } catch (error) {
+      this.reportSettingsFailure(what, error);
+      return false;
+    }
+  }
+
+  private reportSettingsFailure(what: string, error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    this.managedSaveFailed = true;
+    this.options.log?.('error', `${what} save failed`, { error: message });
+    this.options.registerError?.({
+      message: `${what}无法保存：${message}`,
+      source: 'platform-session.settings',
+    });
+    this.emit();
+  }
+
+  /** 登录信息（baseUrl / email / lastLoginAt）。失败不改登录结果，但必须留痕。 */
+  private async persistPlatformSettings(
+    mutate: (current: AppSettings) => AppSettings,
+    what: string,
+  ): Promise<boolean> {
+    return this.persistSettings(mutate, what);
+  }
+
+  /**
+   * 托管标记（§2.0）：票落地后立即写，不依赖 bootstrap；票被清后仍保留。
+   * 只由 `logout({ clearManaged: true })` 显式删除。
+   */
+  private async ensureManagedSince(source: 'login' | 'bootstrap'): Promise<void> {
+    if (this.managedSince) return;
+    let written = false;
+    const ok = await this.persistSettings((current) => {
+      if (current.legacy?.managedSince) return current;
+      written = true;
+      return {
+        ...current,
+        legacy: { ...(current.legacy ?? {}), managedSince: iso(this.now()) },
+      };
+    }, '登录状态');
+    if (!ok) return;
+    const stored = (await loadSettings(this.options.dataDir)).legacy?.managedSince;
+    if (!stored) {
+      this.reportSettingsFailure('登录状态', new Error('托管标记未落盘'));
+      return;
+    }
+    this.managedSince = stored;
+    this.managedSaveFailed = false;
+    if (written) {
+      this.options.onAudit?.({ action: 'platform_managed_set', detail: { at: stored, source } });
+    }
+    this.emit();
   }
 
   // ── 票存取（唯一出口） ──────────────────────────────────────────────────
@@ -346,21 +443,24 @@ export class PlatformSession {
     this.stored = null;
     this.model = null;
     await this.options.secrets.delete(PLATFORM_SESSION_KEY).catch(() => false);
-    // ④ 保留 baseUrl / email；⑤ revoked 写标记。
-    const settings = await loadSettings(this.options.dataDir);
-    const platform = { ...(settings.platform ?? {}) };
+    // ④ 保留 baseUrl / email；⑤ revoked 写标记。托管标记不动（降级≠解除托管）。
+    await this.persistSettings((current) => {
+      const platform = { ...(current.platform ?? {}) };
+      if (reason === 'revoked') {
+        platform.revoked = {
+          at: iso(this.now()),
+          ...(previousSessionId ? { sessionId: previousSessionId } : {}),
+        };
+        this.revokedAt = platform.revoked.at;
+      }
+      return { ...current, platform };
+    }, '会话状态');
     if (reason === 'revoked') {
-      platform.revoked = {
-        at: iso(this.now()),
-        ...(previousSessionId ? { sessionId: previousSessionId } : {}),
-      };
-      this.revokedAt = platform.revoked.at;
       this.options.onAudit?.({
         action: 'client_session_revoked',
         detail: { reason: 'revoked', ...(previousSessionId ? { session_id: previousSessionId } : {}) },
       });
     }
-    await saveSettings(this.options.dataDir, { ...settings, platform }).catch(() => undefined);
     // ⑥ 不 reload、不切路由。
     this.emit();
   }
@@ -474,24 +574,30 @@ export class PlatformSession {
       this.requiredVersion = undefined;
       this.notice = undefined;
       this.failure = undefined;
-      const settings = await loadSettings(this.options.dataDir);
-      const platform = { ...(settings.platform ?? {}) };
-      delete platform.revoked;
-      await saveSettings(this.options.dataDir, {
-        ...settings,
-        platform: input.remember === false
-          ? { baseUrl, lastLoginAt: iso(this.now()) }
-          : { ...platform, baseUrl, email: stored.email, lastLoginAt: iso(this.now()) },
-      }).catch(() => undefined);      this.revokedAt = undefined;
+      const remember = input.remember !== false;
+      await this.persistPlatformSettings((current) => {
+        const platform = { ...(current.platform ?? {}) };
+        delete platform.revoked;
+        return {
+          ...current,
+          platform: remember
+            ? { ...platform, baseUrl, email: stored.email, lastLoginAt: iso(this.now()) }
+            : { baseUrl, lastLoginAt: iso(this.now()) },
+        };
+      }, '登录信息');
+      this.revokedAt = undefined;
       this.firstRun = false;
       this.persistedBaseUrl = baseUrl;
-      this.persistedEmail = input.remember === false ? undefined : stored.email;
+      this.persistedEmail = remember ? stored.email : undefined;
       this.state = 'probing';
       this.emit();
       this.options.onAudit?.({
         action: 'client_login_success',
         detail: { code: '0', ...(sessionId ? { session_id: sessionId } : {}) },
       });
+      // 托管标记与票同时落地、不依赖 bootstrap：bootstrap 失败（降级）也要记住
+      // 「这台机器已交给平台」，否则降级一发生旧表单与旧 Key 就会复活（B3）。
+      await this.ensureManagedSince('login');
       // 票有效即登录成功；bootstrap 失败只影响配置区，不算登录失败（§2.2 第 7 步）。
       // 旧连接迁移是登录的副作用，不是登录前提：失败只记日志，不回滚登录（§2.4）。
       await this.supersedeLegacyIfNeeded('login');
@@ -587,6 +693,8 @@ export class PlatformSession {
       // 否则「离线启动、后来网络恢复」永远不会补做迁移。
       this.lastBootstrapOk = true;
       if (!wasOk) void this.supersedeLegacyIfNeeded('bootstrap');
+      // 升级上来的机器：票已在 keyring，但没有托管标记。补写一次（失败可观察）。
+      if (!this.managedSince) void this.ensureManagedSince('bootstrap');
       if (this.model.session.expiresAt) {
         this.stored = { ...this.stored, expiresAt: this.model.session.expiresAt };
         await this.writeStored(this.stored).catch(() => undefined);
@@ -653,7 +761,11 @@ export class PlatformSession {
 
   // ── 登出 / 首启标记 ─────────────────────────────────────────────────────
 
-  async logout(): Promise<{ ok: boolean }> {
+  /**
+   * 登出。默认**保留**托管标记（降级/重登仍不给手填）；只有用户显式确认
+   * 「同时清除平台托管」时才传 `clearManaged: true`，并留下审计。
+   */
+  async logout(input?: { clearManaged?: boolean }): Promise<{ ok: boolean }> {
     const token = this.stored?.token;
     const baseUrl = this.stored?.baseUrl;
     if (token && baseUrl) {
@@ -674,14 +786,25 @@ export class PlatformSession {
     this.requiredVersion = undefined;
     this.blocked = null;
     await this.options.secrets.delete(PLATFORM_SESSION_KEY).catch(() => false);
-    const settings = await loadSettings(this.options.dataDir);
-    if (settings.platform) {
-      const platform = { ...settings.platform };
-      delete platform.revoked;
-      await saveSettings(this.options.dataDir, {
-        ...settings,
-        platform: { baseUrl: platform.baseUrl, email: platform.email, lastLoginAt: platform.lastLoginAt },
-      }).catch(() => undefined);
+    const clearManaged = input?.clearManaged === true && Boolean(this.managedSince);
+    await this.persistSettings((current) => {
+      const next = { ...current };
+      if (current.platform) {
+        next.platform = {
+          ...(current.platform.baseUrl ? { baseUrl: current.platform.baseUrl } : {}),
+          ...(current.platform.email ? { email: current.platform.email } : {}),
+          ...(current.platform.lastLoginAt ? { lastLoginAt: current.platform.lastLoginAt } : {}),
+        };
+      }
+      if (clearManaged && current.legacy) {
+        const { managedSince: _dropped, ...legacy } = current.legacy;
+        next.legacy = legacy;
+      }
+      return next;
+    }, '登出状态');
+    if (clearManaged) {
+      this.managedSince = undefined;
+      this.options.onAudit?.({ action: 'platform_managed_cleared', detail: { at: iso(this.now()) } });
     }
     this.revokedAt = undefined;
     this.emit();
@@ -695,11 +818,10 @@ export class PlatformSession {
   async dismissGate(): Promise<{ ok: boolean }> {
     // 显式事实，不是空对象：能回答「哪天跳过的」，也能与新字段共存。
     // 它不抑制下一次启动的登录门（无票启动仍然出登录门）。
-    const settings = await loadSettings(this.options.dataDir);
-    await saveSettings(this.options.dataDir, {
-      ...settings,
-      platform: { ...(settings.platform ?? {}), skippedLoginAt: iso(this.now()) },
-    }).catch(() => undefined);
+    await this.persistSettings((current) => ({
+      ...current,
+      platform: { ...(current.platform ?? {}), skippedLoginAt: iso(this.now()) },
+    }), '首启标记');
     this.firstRun = false;
     this.emit();
     return { ok: true };
@@ -772,11 +894,10 @@ export class PlatformSession {
     if (!Number.isFinite(at) || this.now() - at < SUPERSEDED_TTL_MS) return;
     try {
       await this.options.purgeLegacySecrets?.();
-      const latest = await loadSettings(this.options.dataDir);
-      await saveSettings(this.options.dataDir, {
-        ...latest,
-        legacy: { ...(latest.legacy ?? {}), purgedAt: iso(this.now()) },
-      });
+      await updateSettings(this.options.dataDir, (current) => ({
+        ...current,
+        legacy: { ...(current.legacy ?? {}), purgedAt: iso(this.now()) },
+      }));
       this.options.onAudit?.({ action: 'legacy_credentials_purged', detail: { at: iso(this.now()) } });
       this.cleanupFailure = undefined;
     } catch (error) {

@@ -4481,7 +4481,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       remember: rec.remember !== false,
     });
   });
-  ipcMain.handle('sparkii:platformLogout', () => rt.platform.logout());
+  ipcMain.handle('sparkii:platformLogout', (_e, input?: { clearManaged?: unknown }) =>
+    rt.platform.logout({ clearManaged: input?.clearManaged === true }));
   ipcMain.handle('sparkii:platformRetry', () => rt.platform.retry());
   ipcMain.handle('sparkii:platformDismiss', () => rt.platform.dismissGate());
   ipcMain.handle('sparkii:platformProbe', async (_e, input?: { baseUrl?: unknown }) => {

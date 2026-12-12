@@ -89,8 +89,16 @@ export interface ExternalServiceOptions {
    */
   platformTicket?(): Promise<string | null> | string | null;
   /**
-   * 旧连接闸门：平台登录存在或 `legacy.supersededAt` 已写时，旧 Key 取不出来。
-   * 这是「界面上没有输入框」与「数据层不再使用旧 Key」之间唯一可靠的那道门。
+   * `/v1/*` 可用的唯一判据（设计 v8 §2.0）：有票即可。
+   * `effectiveToken` 先判它再判旧闸门，否则「有票 ⇒ 被闸门挡住」会让平台分支永不执行。
+   */
+  platformRoute?(): boolean;
+  /** 托管态：票被 expired/revoked 清掉后仍为真（持久化 managedSince）。 */
+  platformManaged?(): boolean;
+  /**
+   * 旧连接闸门：平台托管（含 expired/revoked/登录回滚后的无票态）或 `legacy.supersededAt`
+   * 已写时，旧 Key 取不出来。这是「界面上没有输入框」与「数据层不再使用旧 Key」之间
+   * 唯一可靠的那道门。
    */
   legacyBlocked?(): Promise<boolean> | boolean;
   /** 平台票被判 401/112：顺序由 platform-session 负责，这里只报告。 */

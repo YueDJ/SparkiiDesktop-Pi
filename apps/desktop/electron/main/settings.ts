@@ -68,10 +68,13 @@ export interface AppSettings {
   /**
    * 旧手填连接的迁移状态。`supersededAt` 一写入，旧凭据在数据层就取不出来；
    * `purgedAt` 是 30 天清理完成的时间，只作诊断。
+   * `managedSince` 是「这台机器已交给平台托管」的持久化事实：票会被 expired/revoked
+   * 清掉，但托管不能跟着丢（否则降级后旧表单与旧 Key 会重新复活）。
    */
   legacy?: {
     supersededAt?: string;
     purgedAt?: string;
+    managedSince?: string;
   };
   /**
    * Only the operational knobs of the platform reviewer live here. The system

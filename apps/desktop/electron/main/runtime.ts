@@ -349,8 +349,8 @@ export async function assemble(opts: {
     },
   });
   const knowledgeSecrets = createKnowledgeSecretStore(keyring, keyStore, async () => {
-    if (platform.platformSessionExists()) return true;
-    return Boolean((await loadSettings(opts.dataDir)).legacy?.supersededAt);
+    // 三个具名谓词之一：托管（含无票的 expired/revoked）或已 superseded。
+    return platform.legacyKeyBlocked();
   });
   let security: RuntimeSecurity | undefined;
   if (process.platform === 'win32') {

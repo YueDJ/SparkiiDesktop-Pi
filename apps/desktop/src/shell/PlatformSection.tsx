@@ -235,6 +235,11 @@ export function PlatformSection({ api, onOpenLogin }: {
             </>
           )
         )}
+        {status?.managedSaveFailed && (
+          <p className="platform-setting-error" role="alert" data-testid="platform-managed-save-failed">
+            登录状态无法保存，重启后可能需要重新登录。
+          </p>
+        )}
         {error && <p className="platform-setting-error" role="alert">{error}</p>}
       </section>
 

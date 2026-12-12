@@ -464,6 +464,15 @@ export interface PlatformStatusView {
   remembered: boolean;
   deviceName?: string;
   revokedAt?: string;
+  /**
+   * 这台机器是否由平台托管（票未清即托管，含 expired / revoked / 登录回滚后的无票态）。
+   * 唯一判据，界面不得再用 `state ∈ {live,degraded,probing}` 自行推导。
+   */
+  managed: boolean;
+  /** 托管开始时间（持久化标记）；只用于诊断与文案。 */
+  managedSince?: string;
+  /** 托管标记落盘失败：界面必须能说「登录状态无法保存」，不能静默。 */
+  managedSaveFailed?: boolean;
 }
 
 export type PlatformLoginErrorCode =
@@ -688,7 +697,7 @@ export interface SparkiiApi {
   /** 平台登录门的只读状态（不含票面值 / 密码）。 */
   platformStatus(): Promise<PlatformStatusView>;
   platformLogin(input: { baseUrl: string; email: string; password: string; remember?: boolean }): Promise<PlatformLoginResult>;
-  platformLogout(): Promise<{ ok: boolean }>;
+  platformLogout(input?: { clearManaged?: boolean }): Promise<{ ok: boolean }>;
   /** 用户点「重试」：重新拉一次 bootstrap（不清票）。 */
   platformRetry(): Promise<{ ok: boolean }>;
   /** 「先不登录，只用本地 Agent」：只在首启写入标记，后续启动不再出门。 */

@@ -132,7 +132,7 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     diagnostics: () => invoke('diagnostics') as Promise<{ logs: string; audit: string }>,
     platformStatus: () => invoke('platformStatus') as Promise<PlatformStatusView>,
     platformLogin: (input) => invoke('platformLogin', input) as Promise<PlatformLoginResult>,
-    platformLogout: () => invoke('platformLogout') as Promise<{ ok: boolean }>,
+    platformLogout: (input) => invoke('platformLogout', input) as Promise<{ ok: boolean }>,
     platformRetry: () => invoke('platformRetry') as Promise<{ ok: boolean }>,
     platformDismiss: () => invoke('platformDismiss') as Promise<{ ok: boolean }>,
     platformProbe: (input) => invoke('platformProbe', input) as Promise<{ kind: 'ok' | 'unsupported' | 'network' }>,
