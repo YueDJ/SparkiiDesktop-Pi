@@ -8488,8 +8488,9 @@ describe('window teardown', () => {
 });
 
 describe('sparkii:queryAudit paging at production audit volume', () => {
-  // 真机 audit.db 约 5.9 万条，多数是 workspace-file.read。这里按同样的形状造数据，
-  // 用来锁住「limit 一定生效」「游标不重复」「导出仍然是完整数组」「智能体维度能对上」。
+  // 真机 audit.db 约 8.4 万条，多数是 workspace-file.read。这里按同样的形状造数据，
+  // 用来锁住「limit / cursor / 筛选真的下推到了 SQL」「游标不重复」
+  // 「导出仍然是完整数组」「智能体维度能对上」这四条契约。
   const TOTAL = 59_166;
   const BASE_TS = 1_700_000_000_000;
 
@@ -8506,18 +8507,88 @@ describe('sparkii:queryAudit paging at production audit volume', () => {
     }));
   }
 
+  type FakeRow = ReturnType<typeof auditRows>[number];
+
+  /**
+   * AuditStore 的分页接口假实现。语义必须与 `packages/approval/src/audit.ts` 的
+   * `queryPage` / `count` / `facetCounts` 一致，否则测的就不是主进程真实行为：
+   * 谓词在「存储层」生效，IPC 只拿到一页。
+   */
+  function fakeAuditStore(rows: FakeRow[]) {
+    const matches = (row: FakeRow, q: Record<string, unknown>): boolean => {
+      const eq: Array<[string, string]> = [
+        ['actor', 'actor'], ['action', 'action'], ['resource', 'resource'],
+        ['sessionId', 'sessionId'], ['taskId', 'taskId'], ['actionId', 'actionId'], ['capability', 'capability'],
+      ];
+      for (const [field, key] of eq) {
+        const wanted = q[key];
+        if (wanted !== undefined && (row as Record<string, unknown>)[field] !== wanted) return false;
+      }
+      if (typeof q.eventType === 'string') {
+        const type = row.action.includes('.') ? row.action.slice(0, row.action.indexOf('.')) : row.action;
+        if (type !== q.eventType) return false;
+      }
+      const denied = row.decision === 'denied' || row.decision === 'expired';
+      if (q.result === 'not-executed' && !denied) return false;
+      if (q.result === 'executed' && denied) return false;
+      if (Array.isArray(q.sessionIds) && !q.sessionIds.includes(row.sessionId)) return false;
+      if (Array.isArray(q.excludeSessionIds) && row.sessionId && q.excludeSessionIds.includes(row.sessionId)) return false;
+      return true;
+    };
+    const ordered = () => [...rows].sort((a, b) => (b.ts - a.ts) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+    const filtered = (q: Record<string, unknown>) => ordered().filter((row) => matches(row, q));
+    return {
+      append: vi.fn(async (event: unknown) => event),
+      query: vi.fn(async () => rows),
+      queryPage: vi.fn(async (q: Record<string, unknown> & { limit: number }) => {
+        const all = filtered(q);
+        const limit = Math.min(Math.max(Math.trunc(q.limit), 1), 500);
+        const raw = typeof q.cursor === 'string' ? q.cursor : undefined;
+        const separator = raw ? raw.indexOf(':') : -1;
+        const cursor = raw && separator > 0 ? { ts: Number(raw.slice(0, separator)), id: raw.slice(separator + 1) } : null;
+        // 与存储层同一个谓词：(ts, id) 双键倒序游标，不是「找到那一行再 +1」。
+        const start = cursor
+          ? all.findIndex((row) => (row.ts < cursor.ts || (row.ts === cursor.ts && row.id < cursor.id)))
+          : 0;
+        const from = start < 0 ? all.length : start;
+        const page = all.slice(from, from + limit);
+        const hasMore = from + page.length < all.length;
+        const last = page[page.length - 1];
+        return {
+          rows: page,
+          nextCursor: hasMore && last ? `${last.ts}:${last.id}` : null,
+          hasMore,
+        };
+      }),
+      count: vi.fn(async (q: Record<string, unknown>) => filtered(q).length),
+      facetCounts: vi.fn(async () => {
+        const actions = new Map<string | null, number>();
+        const sessions = new Map<string | null, number>();
+        let notExecuted = 0;
+        for (const row of rows) {
+          actions.set(row.action, (actions.get(row.action) ?? 0) + 1);
+          sessions.set(row.sessionId ?? null, (sessions.get(row.sessionId ?? null) ?? 0) + 1);
+          if (row.decision === 'denied' || row.decision === 'expired') notExecuted += 1;
+        }
+        return {
+          total: rows.length,
+          notExecuted,
+          actions: [...actions].map(([action, count]) => ({ action, count })),
+          sessions: [...sessions].map(([sessionId, count]) => ({ sessionId, count })),
+        };
+      }),
+      redactValue: vi.fn((value: unknown) => ({ value, redacted: false })),
+      containsValue: vi.fn(() => false),
+    };
+  }
+
   async function runtimeWithAudit(extra: Record<string, unknown> = {}) {
     const dataDir = await mkdtemp(join(tmpdir(), 'ipc-audit-'));
     dirs.push(dataDir);
     const piAgentDir = join(dataDir, 'pi-agent');
     await mkdir(piAgentDir, { recursive: true });
     const rows = auditRows(TOTAL);
-    const audit = {
-      append: vi.fn(async (event: unknown) => event),
-      query: vi.fn(async () => rows),
-      redactValue: vi.fn((value: unknown) => ({ value, redacted: false })),
-      containsValue: vi.fn(() => false),
-    };
+    const audit = fakeAuditStore(rows);
     await makeRuntime({
       dataDir,
       piAgentDir,
@@ -8543,9 +8614,9 @@ describe('sparkii:queryAudit paging at production audit volume', () => {
     expect(first.total).toBe(TOTAL);
     expect(first.hasMore).toBe(true);
     expect(first.nextCursor).toBe(`1699999999901:evt-000099`);
-    // 主进程只回一页，但底层 AuditStore 仍是整表读（真机 5.9 万行），
-    // 这里断言的是「渲染层永远拿不到整表」。
-    expect(audit.query).toHaveBeenCalled();
+    // 分页必须下推到存储层：主进程不再为了取一页而把整表拉进来（`query` = 全表数组）。
+    expect(audit.query).not.toHaveBeenCalled();
+    expect(audit.queryPage).toHaveBeenCalledWith(expect.objectContaining({ limit: 100 }));
 
     const second = await queryAudit(null, { limit: 100, cursor: first.nextCursor }) as any;
     expect(second.rows).toHaveLength(100);
@@ -8557,6 +8628,22 @@ describe('sparkii:queryAudit paging at production audit volume', () => {
     expect(last.rows).toHaveLength(0);
     expect(last.hasMore).toBe(false);
     expect(last.nextCursor).toBeNull();
+  });
+
+  it('pushes the filter dimensions into the store instead of filtering in JS', async () => {
+    const { queryAudit, audit } = await runtimeWithAudit();
+    const page = await queryAudit(null, { limit: 20, eventType: 'tool', result: 'executed', agent: 'bid-writing' }) as any;
+    // 事件类型 / 结果 / 智能体三个维度都必须作为存储层谓词出现。
+    expect(audit.queryPage).toHaveBeenLastCalledWith(expect.objectContaining({
+      limit: 20, eventType: 'tool', result: 'executed', sessionIds: ['sess-bid'],
+    }));
+    expect(audit.count).toHaveBeenCalledWith(expect.objectContaining({ eventType: 'tool', result: 'executed' }));
+    // 一页永远不超过 limit，且每一行都真的满足两个下推条件。
+    expect(page.rows.length).toBeLessThanOrEqual(20);
+    for (const row of page.rows) {
+      expect(row.action.startsWith('tool.')).toBe(true);
+      expect(row.sessionId).not.toBe('sess-contract');
+    }
   });
 
   it('attributes pages to agents through the raw session bindings', async () => {

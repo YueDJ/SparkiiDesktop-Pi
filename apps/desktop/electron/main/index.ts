@@ -3,8 +3,7 @@ import { sparkiiDark, sparkiiLight } from '@sparkii/theme';
 import { mkdirSync, readdirSync, existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { assemble, type Runtime } from './runtime.js';
-import { registerIpc } from './ipc.js';
+import { assemble, type Runtime } from './runtime.js';import { registerIpc } from './ipc.js';
 import { KnowledgeScrubber } from './knowledge-scrub.js';
 import { installDocumentParseQuitHook } from './document-parse-quit.js';
 import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
@@ -88,6 +87,44 @@ if (!app.requestSingleInstanceLock()) {
     if (win.isMinimized()) win.restore();
     win.focus();
   });
+}
+
+/**
+ * 审计库维护：一次性历史降噪 + 90 天/5 万行归档。
+ *
+ * 为什么必须放在启动后的空闲期而不是审计页打开路径上：
+ *   - 历史降噪要把 7.8 万条读事件折成近 2 千条（一次性写放大）；
+ *   - 归档要把旧行搬到 audit-archive-YYYY-MM.db（磁盘写）；
+ * 这两件事放进“打开审计”就等于用打开页面的时间去换后台维护，测出来的卡顿又回来了。
+ * `SPARKII_AUDIT_RETENTION=off` 可整体跳过（例如审计取证期间不希望数据库变化）。
+ */
+function scheduleAuditMaintenance(runtime: Runtime, logger: Logger): void {
+  if ((process.env.SPARKII_AUDIT_RETENTION ?? '').toLowerCase() === 'off') {
+    void logger.log({ level: 'info', msg: 'audit maintenance skipped (SPARKII_AUDIT_RETENTION=off)' });
+    return;
+  }
+  const timer = setTimeout(() => {
+    void (async () => {
+      try {
+        const coalesced = await runtime.audit.compactReadHistory();
+        if (coalesced) {
+          void logger.log({ level: 'info', msg: 'audit history coalesced', ctx: { ...coalesced } });
+        }
+        const archived = await runtime.audit.archive();
+        if (archived.archived > 0) {
+          void logger.log({
+            level: 'info',
+            msg: 'audit archived',
+            ctx: { archived: archived.archived, remaining: archived.remaining, files: archived.files },
+          });
+        }
+      } catch (error) {
+        // 维护失败只影响“库不变小”，绝不影响审计可读；失败必须可见。
+        void logger.log({ level: 'error', msg: 'audit maintenance failed', ctx: { error: error instanceof Error ? error.message : String(error) } });
+      }
+    })();
+  }, 8_000);
+  timer.unref?.();
 }
 
 function loggerAdapter(logger: Logger): LoggerLike {
@@ -230,6 +267,7 @@ app.whenReady().then(async () => {
     logger,
     version: app.getVersion(),
   });
+  scheduleAuditMaintenance(rt, logger);
   // 读取本机登录状态是同步的（只读 settings + keyring），网络探测走后台，不阻塞首屏。
   // 会话 JSONL 的知识正文：启动清扫（崩溃残留也走同一条路径），失败必须可见。
   const knowledgeScrub = new KnowledgeScrubber({

@@ -14,7 +14,7 @@ import { platformKnowledgeFailure as mapPlatformKnowledgeFailure } from './platf
 import { explainModelCompatibility, findCompatibleModels, type ModelCapability } from '@sparkii/model-router';
 import { sortAgents } from './agent-catalog.js';
 import { resolveExportPath } from './export-path.js';
-import { auditStoreFilter, buildAuditPage, type AuditQueryFilter, type AuditQueryRow } from '../../src/audit/audit-query.js';
+import { auditFacetsFromCounts, auditStoreFilter, clampAuditLimit, resolveAgentScope, type AuditQueryFilter, type AuditQueryRow } from '../../src/audit/audit-query.js';
 import { loadSettings, updateSettings, type AppSettings } from './settings.js';
 import { getUpdateService, hasUpdateService } from './update/service.js';
 import { isSafeVersionSegment } from './update/dirs.js';
@@ -4139,29 +4139,54 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     return executionOk ? out : current;
   });
   // 审计查询：`limit` / `cursor` 都不传时保持旧契约（完整数组，导出与旧调用方依赖它）。
-  // 只有分页请求才补 agentId / agentName 与分面，导出用的完整 JSONL 不会多出派生字段。
+  //
+  // 带分页参数时，**所有维度都下推到 SQL**：筛选、事件类型、结果、会话归属、游标分页。
+  // 改动前这里是「整表 SELECT * → 逐行脱敏 → 全量过 IPC → JS 里切页」：真机 84,510 行
+  // 一次 11 秒，翻页 / 筛选 / 导出各再来一遍，而且全程同步阻塞主进程事件循环。
   ipcMain.handle('sparkii:queryAudit', async (_e, rawFilter: unknown) => {
     const filter = (rawFilter && typeof rawFilter === 'object' ? rawFilter : {}) as AuditQueryFilter;
-    const rows = await rt.audit.query(auditStoreFilter(filter)) as AuditQueryRow[];
-    if (filter.limit === undefined && filter.cursor === undefined) return rows;
-    // 审计表里没有 agent 列（不改表结构）：按 sessionId → 会话 profileId 临时解析。
-    // 必须用**原始** id（`profileBindings`），不能用会脱敏的 `list()`：审计行的
-    // sessionId 是审计库自己脱敏的原值，两套登记表不一致，真机上一条都 join 不上。
-    // 会话库读不到时只是缺智能体维度，绝不因此让审计页整体失败。
+    const storeFilter = auditStoreFilter(filter);
+    if (filter.limit === undefined && filter.cursor === undefined) {
+      return await rt.audit.query(storeFilter) as AuditQueryRow[];
+    }
+    const limit = clampAuditLimit(filter.limit);
+    // 审计表里没有 agent 列（不改表结构）：按 sessionId → 会话 profileId 解析成会话集合，
+    // 再把「智能体」维度作为 session_id 谓词下推。必须用**原始** id（`profileBindings`），
+    // 不能用会脱敏的 `list()`。会话库读不到时只是缺智能体维度，绝不因此让审计页整体失败。
     const agentsBySession = new Map<string, { id: string; name: string }>();
+    let bindings: Array<{ id: string; profileId: string }> = [];
     try {
-      for (const binding of rt.chatSessions.profileBindings()) {
+      bindings = rt.chatSessions.profileBindings();
+      for (const binding of bindings) {
         const name = rt.profiles.get(binding.profileId)?.profile.manifest.displayName ?? binding.profileId;
         agentsBySession.set(binding.id, { id: binding.profileId, name });
       }
     } catch {
       agentsBySession.clear();
+      bindings = [];
     }
-    const withAgents = rows.map((row) => {
-      const owner = row.sessionId ? agentsBySession.get(row.sessionId) : undefined;
-      return owner ? { ...row, agentId: owner.id, agentName: owner.name } : row;
-    });
-    return buildAuditPage(withAgents, filter, { attributionAvailable: agentsBySession.size > 0 });
+    const query = {
+      ...storeFilter,
+      ...(filter.eventType && filter.eventType !== 'all' ? { eventType: filter.eventType } : {}),
+      ...(filter.result === 'executed' || filter.result === 'not-executed' ? { result: filter.result } : {}),
+      ...resolveAgentScope(typeof filter.agent === 'string' ? filter.agent : undefined, bindings),
+    };
+    const page = await rt.audit.queryPage({ ...query, limit, cursor: filter.cursor });
+    // 分面：一次 SQL 聚合（真机 962 组），不在 JS 里遍历整表。
+    const counts = await rt.audit.facetCounts();
+    // 无筛选时总数就是分面的总数，省掉一次 count(*)；带筛选才走 SQL 计数。
+    const total = Object.keys(query).length > 0 ? await rt.audit.count(query) : counts.total;
+    return {
+      rows: page.rows.map((row) => {
+        const owner = row.sessionId ? agentsBySession.get(row.sessionId) : undefined;
+        return owner ? { ...row, agentId: owner.id, agentName: owner.name } : row;
+      }),
+      nextCursor: page.nextCursor,
+      hasMore: page.hasMore,
+      total,
+      facets: auditFacetsFromCounts(counts, agentsBySession),
+      attributionAvailable: agentsBySession.size > 0,
+    };
   });
   ipcMain.handle('sparkii:getSettings', async () => {
     const settings = await loadSettings(rt.dataDir);
