@@ -15,6 +15,7 @@ import {
   type SharedOpportunityRequest,
   type SharedOpportunityResult,
   type SimilarCase,
+  type SimilarCasesQuery,
   type SourceHealth,
   type TenderClaim,
   type TenderDetail,
@@ -42,6 +43,10 @@ import {
 } from './normalize.js';
 
 export * from './types.js';
+
+/** 同类中标接口的固定口径：只拉中标同行（搜索型同类没有 UI 入口），一页 20 条。 */
+const SIMILAR_KIND_AWARD = 'award';
+const SIMILAR_PAGE_LIMIT = 20;
 
 export interface TenderRadarClientOptions {
   transport: TenderRadarTransport;
@@ -226,8 +231,17 @@ export class TenderRadarClient {
       .then(normalizeTimeline);
   }
 
-  getSimilarCases(tenderId: string, options: TenderRadarRequestOptions = {}): Promise<SimilarCase[]> {
-    return this.request<unknown>(this.read(`/v1/tenders/${this.id(tenderId)}/similar`, options))
+  /**
+   * 只请求**中标同行**（`kind=award`）：搜索型同类没有 UI 入口，也就没有必要拉回来。
+   * 顺序完全按服务端返回：不排序、不分组，客户端只追加。
+   */
+  getSimilarCases(tenderId: string, options: SimilarCasesQuery = {}): Promise<SimilarCase[]> {
+    const query: Record<string, string | number> = {
+      kind: SIMILAR_KIND_AWARD,
+      limit: options.limit ?? SIMILAR_PAGE_LIMIT,
+    };
+    if (options.cursor) query.cursor = options.cursor;
+    return this.request<unknown>({ ...this.read(`/v1/tenders/${this.id(tenderId)}/similar`, options), query })
       .then(normalizeSimilarCases);
   }
 

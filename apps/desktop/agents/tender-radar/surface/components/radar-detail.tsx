@@ -6,8 +6,8 @@ import { PrivacyBadge } from './radar-list.js';
 import { ConfirmModal, Layer } from './radar-forms.js';
 import { DocumentPreview, formatFileSize, kindLabel, previewKindOf, type PreviewKind } from './document-preview.js';
 import {
-  bandLabel, buildChangeFeed, deadlineState, decisionOf, dimensionLabel, documentGroups, evidenceBasis, factsOf, formatWhen,
-  hasStructuredPages, isPrivate, parseDocumentAnchor,
+  bandLabel, buildChangeFeed, deadlineState, decisionOf, describeBasis, dimensionLabel, documentGroups, evidenceBasis, factsOf, formatWhen,
+  hasStructuredPages, isPrivate, parseDocumentAnchor, SIMILAR_BASIS_MISSING, similarEndpointMissing,
   LOCAL_STATUS_NAMES, moneyText, openableInPlace, partialNotice, tabsFor, teamAttachments,
   type ChangeEntry, type DeadlineState, type Decision, type DetailTab, type DocumentAttachmentMeta, type FactRow, type Opportunity, type PartialNotice, type PersonalNote,
 } from '../model.js';
@@ -229,6 +229,8 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
   const [timeline, setTimeline] = useState<TenderTimelineItem[]>([]);
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [cases, setCases] = useState<SimilarCase[]>([]);
+  /** `unavailable` = 平台没有这个接口；`failed` = 我们的请求失败了。两者不许混成空态。 */
+  const [casesLoad, setCasesLoad] = useState<'idle' | 'loading' | 'ready' | 'unavailable' | 'failed'>('idle');
   const [loading, setLoading] = useState(false);
   const [draft, setDraft] = useState('');
   const [anchor, setAnchor] = useState('');
@@ -272,7 +274,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
     onRefreshDetail?.();
   };
   useEffect(() => {
-    setTab('team'); setDocument(null); setTimeline([]); setCases([]); setDraft(''); setAnchor(''); setEditing(null); setContact(null); setContactError(null); setPreview(null); setFeedbackSent(null); setHighlightAttachment(null); setFocusAnchor(null); onError(null);
+    setTab('team'); setDocument(null); setTimeline([]); setCases([]); setCasesLoad('idle'); setDraft(''); setAnchor(''); setEditing(null); setContact(null); setContactError(null); setPreview(null); setFeedbackSent(null); setHighlightAttachment(null); setFocusAnchor(null); onError(null);
   }, [item.id, onError]);
   useEffect(() => {
     if (!localContactAvailable) return;
@@ -297,11 +299,17 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
   useEffect(() => {
     if (privateItem || tab !== 'cases') return;
     let alive = true;
-    setLoading(true); onError(null);
+    setCasesLoad('loading'); onError(null);
     actions.loadCases(item)
-      .then((value) => { if (alive) setCases(value); })
-      .catch((reason: unknown) => { if (alive) onError(reason instanceof Error ? reason.message : String(reason)); })
-      .finally(() => { if (alive) setLoading(false); });
+      // 分页追加也不重排：服务端顺序就是展示顺序（similar.go 已按 similarity 排好）。
+      .then((value) => { if (alive) { setCases(value); setCasesLoad('ready'); } })
+      .catch((reason: unknown) => {
+        if (!alive) return;
+        // 「平台还没有这个接口」是平台的回答，不是空结果；其余失败走既有错误文案。
+        if (similarEndpointMissing(reason)) { setCases([]); setCasesLoad('unavailable'); return; }
+        setCasesLoad('failed');
+        onError(reason instanceof Error ? reason.message : String(reason));
+      });
     return () => { alive = false; };
   }, [item.id, privateItem, tab]);
   const loadDocument = async () => {
@@ -395,10 +403,36 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
         />;
       })}</section> : <div className="empty-state" data-testid="attachments-empty"><span className="empty-icon"><Icon name="paperclip" /></span>{privateItem ? <h3>还没有本地附件</h3> : <><h3>平台侧还没有这条商机的标书文件</h3><p className="muted">不是加载失败：平台没有为这条商机提供附件。</p></>}</div>}</div> : null}
       {tab === 'timeline' ? <div role="tabpanel" id="radar-panel-timeline" aria-labelledby="radar-tab-timeline"><section>{privateItem ? item.timeline.length ? <Timeline items={item.timeline} /> : <div className="empty-state"><h3>还没有本地时间线</h3></div> : null}</section></div> : null}
-      {tab === 'cases' ? <div role="tabpanel" id="radar-panel-cases" aria-labelledby="radar-tab-cases">{loading ? <Loading /> : cases.length ? <div className="case-grid">{cases.map((row) => <div className="case-card" key={row.id}><div className="case-top"><span className="case-title">{row.title}</span><span className="case-fit">{Math.round(row.similarity * 100)}%</span></div><div className="case-meta">{row.summary}</div>{row.winnerName ? <div className="case-winner" data-testid="case-winner">中标：{row.winnerName}{row.winnerMoney ? ` · ${moneyText(row.winnerMoney.amount)}` : ''}{row.awardedAt ? ` · ${formatWhen(row.awardedAt)}` : ''}</div> : null}{row.sourceUrl ? <a href={row.sourceUrl} target="_blank" rel="noreferrer">打开出处<Icon name="external" size={11} /></a> : null}</div>)}</div> : <div className="empty-state" data-testid="cases-empty"><h3>平台还未开放同类中标数据</h3><p className="muted">不是检索失败：平台暂时没有提供同类中标记录。</p></div>}</div> : null}
+      {tab === 'cases' ? <div role="tabpanel" id="radar-panel-cases" aria-labelledby="radar-tab-cases">{casesLoad === 'loading' ? <Loading /> : casesLoad === 'unavailable'
+        ? <div className="empty-state" data-testid="cases-unavailable"><span className="empty-icon"><Icon name="doc" /></span><h3>平台还未开放同类中标数据</h3><p className="muted">不是检索失败：平台的同类中标接口还没有上线。</p></div>
+        : casesLoad === 'failed' ? null
+          : casesLoad === 'ready' && cases.length ? <div className="case-grid" data-testid="case-grid">{cases.map((row) => <SimilarCard key={row.id} row={row} />)}</div>
+            : casesLoad === 'ready' ? <div className="empty-state" data-testid="cases-empty"><span className="empty-icon"><Icon name="doc" /></span><h3>没有找到同类中标记录</h3><p className="muted">不是检索失败：平台查过这条商机，确实没有同类中标记录。</p></div>
+              : null}</div> : null}
     </div></article>
     {preview ? <Layer title={preview.name} onClose={() => setPreview(null)} wide><div className="attach-preview">{<DocumentPreview kind={preview.kind} bytes={preview.bytes} />}</div></Layer> : null}
     {confirming ? <ConfirmModal title={confirming.title} confirmLabel={confirming.confirmLabel} busy={busy} onClose={() => setConfirming(null)} onConfirm={() => { const run = confirming.run; setConfirming(null); void run(); }}><p>{confirming.body}</p></ConfirmModal> : null}
+  </div>;
+}
+/**
+ * 中标同行卡片：只渲染平台给的 `basis`，不自己推品类族/金额档（那些规则在服务端）。
+ * 不显示 `similarity` 百分比，也不给「高度相关/相关/弱相关」这类评价档位。
+ * 顺序就是数组顺序——不排序、不分组。
+ */
+function SimilarCard({ row }: { row: SimilarCase }) {
+  const basis = describeBasis(row.basis);
+  const winner = [
+    row.winnerName ?? '未提供',
+    moneyText(row.winnerMoney?.amount),
+    row.awardedAt ? formatWhen(row.awardedAt) : undefined,
+  ].filter((part): part is string => Boolean(part)).join(' · ');
+  return <div className="case-card" data-testid="case-card" {...(basis ? {} : { title: SIMILAR_BASIS_MISSING })}>
+    <div className="case-top"><span className="case-title">{row.title}</span></div>
+    {basis ? <div className="case-basis" data-testid="case-basis">{basis}</div> : null}
+    {row.summary ? <div className="case-meta">{row.summary}</div> : null}
+    <div className="case-winner" data-testid="case-winner">中标：{winner}</div>
+    {row.region ? <div className="case-region">地区：{row.region}</div> : null}
+    {row.sourceUrl ? <a href={row.sourceUrl} target="_blank" rel="noreferrer">打开出处<Icon name="external" size={11} /></a> : null}
   </div>;
 }
 const CITATION_REF_LABELS: Record<'evidence' | 'requirement' | 'fact', string> = {

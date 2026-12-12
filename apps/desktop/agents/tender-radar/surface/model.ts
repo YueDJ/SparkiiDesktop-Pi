@@ -1,4 +1,4 @@
-import type { Analysis, DocumentPage, ScoreBand, ScoreUnavailableCode, Tender, TenderAttachment, TenderContentGap, TenderDocument, TenderFacts, TenderScore, TenderTimelineItem, TenderVersion } from '@sparkii/connectors';
+import type { Analysis, DocumentPage, ScoreBand, ScoreUnavailableCode, SimilarBasis, SimilarBasisKey, Tender, TenderAttachment, TenderContentGap, TenderDocument, TenderFacts, TenderScore, TenderTimelineItem, TenderVersion } from '@sparkii/connectors';
 import { redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
 
 export { containsContactData, redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
@@ -863,6 +863,61 @@ export function bandLabel(band?: string): string | null {
   return (SCORE_BANDS as readonly string[]).includes(band ?? '')
     ? SCORE_BAND_LABELS[band as (typeof SCORE_BANDS)[number]]
     : null;
+}
+
+/**
+ * 中标同行 `basis[]` 的措辞表。**语义在服务端（band），措辞在客户端**；
+ * 平台新增 band 时这张表要同步，同步点还有 `docs/design/similar-basis-wording.md`。
+ * 已知 key + 未约定的 band 走中性词是刻意的：宁可不精确，也不能说错。
+ */
+const SIMILAR_BASIS_WORDING: Readonly<Record<SimilarBasisKey, Readonly<Record<string, string>>>> = {
+  category: { same_family: '同品类', overlap: '品类相近' },
+  region: { same_city: '同城', same_province: '同省' },
+  amount: { close: '金额接近', near: '金额档接近', far: '金额差距较大' },
+};
+
+/** 固定渲染顺序；不依赖 `basis` 数组顺序（契约写了顺序固定，但排一次是零成本）。 */
+const SIMILAR_BASIS_ORDER: readonly SimilarBasisKey[] = ['category', 'region', 'amount'];
+
+/** 已知 key、未约定的 band：说“相近”，但不说具体是什么相近。 */
+export const SIMILAR_BASIS_NEUTRAL = '该维度相近';
+/** `basis` 缺失或为空时的 tooltip：只陈述“平台没给”，不替平台推。 */
+export const SIMILAR_BASIS_MISSING = '平台未提供匹配依据';
+
+/** 一维 band → 措辞；未知 key 返回 null（不发明维度名）。 */
+export function basisWording(key: string, band: string): string | null {
+  const table = SIMILAR_BASIS_WORDING[key as SimilarBasisKey];
+  if (!table) return null;
+  return Object.prototype.hasOwnProperty.call(table, band) ? table[band]! : SIMILAR_BASIS_NEUTRAL;
+}
+
+/**
+ * 把 `basis` 收成一行（例：「同品类 · 同城 · 金额接近」）。
+ * 空数组 / 缺失 / 没有任何可用维度 → `''`，调用方据此不渲染命中行。
+ */
+export function describeBasis(basis?: readonly SimilarBasis[] | null): string {
+  if (!Array.isArray(basis) || basis.length === 0) return '';
+  const byKey = new Map<SimilarBasisKey, string>();
+  for (const entry of basis) {
+    if (!entry || typeof entry.key !== 'string' || typeof entry.band !== 'string') continue;
+    // 同一个 key 只算一次（契约不会重复；重复时取第一条，避免顺序影响结果）。
+    if (byKey.has(entry.key as SimilarBasisKey)) continue;
+    const wording = basisWording(entry.key, entry.band);
+    if (wording) byKey.set(entry.key as SimilarBasisKey, wording);
+  }
+  return SIMILAR_BASIS_ORDER.filter((key) => byKey.has(key)).map((key) => byKey.get(key)!).join(' · ');
+}
+
+/**
+ * 「接口还没上线」与「请求失败」必须分开：404 / 501 / not-implemented 是平台在回答我们，
+ * 网络错误与 5xx 是我们的问题。按结构判断 `TenderRadarError`（跨 bundle 不用 instanceof）。
+ */
+export function similarEndpointMissing(reason: unknown): boolean {
+  if (!reason || typeof reason !== 'object') return false;
+  const error = reason as { code?: unknown; status?: unknown; message?: unknown };
+  if (error.status === 404 || error.status === 501) return true;
+  if (error.code === 'NOT_FOUND') return true;
+  return typeof error.message === 'string' && /not[\s_-]?implemented|未实现|未开放|unsupported/i.test(error.message);
 }
 export function scoreLocally(input: Pick<PrivateOpportunity, 'title' | 'description' | 'category' | 'region' | 'budget' | 'deadline'>): TenderScore {
   const text = `${input.title} ${input.description ?? ''}`.toLocaleLowerCase();

@@ -289,6 +289,19 @@ export interface TenderTimelineItem {
   actor?: string;
 }
 
+export type SimilarBasisKey = 'category' | 'region' | 'amount';
+
+/**
+ * 平台给的一维匹配依据。`band` 的**语义在服务端**（`same_family` / `same_city` / `close` …），
+ * 客户端只把 band 换成措辞，见 `docs/design/similar-basis-wording.md`。
+ * `fit` 只做诊断用，界面永不显示；`band` 保持 `string`（未知 band 走中性词，不能丢）。
+ */
+export interface SimilarBasis {
+  key: SimilarBasisKey;
+  band: string;
+  fit?: number;
+}
+
 export interface SimilarCase {
   id: string;
   kind: 'tender' | 'award' | 'case';
@@ -296,9 +309,22 @@ export interface SimilarCase {
   similarity: number;
   summary: string;
   sourceUrl?: string;
+  /** 地区：只在卡片上陈述事实，不参与匹配判断。 */
+  region?: string;
   winnerName?: string;
   winnerMoney?: Money;
   awardedAt?: string;
+  /**
+   * 服务端算好的命中维度（只列贡献非零的维度）。缺失 = 老服务端没给，**不要自己推**；
+   * 空数组 = 平台明确说没有任何维度命中。两种都不渲染命中行。
+   */
+  basis?: SimilarBasis[];
+}
+
+/** 中标同行只读一页；顺序与分页都由服务端决定（`similar.go`）。 */
+export interface SimilarCasesQuery extends TenderRadarRequestOptions {
+  cursor?: string;
+  limit?: number;
 }
 
 export interface TenderClaim {

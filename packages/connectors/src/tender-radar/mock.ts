@@ -239,10 +239,10 @@ const demoTimeline: Record<string, unknown[]> = {
 
 const demoSimilar: Record<string, SimilarCase[]> = {
   'demo-tender-001': [
-    { id: 'demo-case-001', kind: 'case', title: '演示相似案例', similarity: 0.82, summary: '演示案例摘要' },
+    { id: 'demo-case-001', kind: 'award', title: '演示同类中标', similarity: 0.82, summary: '演示案例摘要', region: '广州', winnerName: '演示饮水设备有限公司', winnerMoney: { amount: 318_000, currency: 'CNY' }, awardedAt: fixtureAt(-45), basis: [{ key: 'category', band: 'same_family', fit: 1 }, { key: 'region', band: 'same_city', fit: 1 }] },
   ],
   'demo-tender-012': [
-    { id: 'demo-case-012', kind: 'award', title: '演示同类中标', similarity: 0.76, summary: '同类酒店改造中标', winnerName: '演示环境工程有限公司', winnerMoney: { amount: 462_000, currency: 'CNY' }, awardedAt: fixtureAt(-30) },
+    { id: 'demo-case-012', kind: 'award', title: '演示同类中标', similarity: 0.76, summary: '同类酒店改造中标', region: '佛山', winnerName: '演示环境工程有限公司', winnerMoney: { amount: 462_000, currency: 'CNY' }, awardedAt: fixtureAt(-30), basis: [{ key: 'category', band: 'overlap', fit: 0.75 }, { key: 'region', band: 'same_province', fit: 0.6 }, { key: 'amount', band: 'near', fit: 0.7 }] },
   ],
 };
 
@@ -412,7 +412,9 @@ export class TenderRadarMockTransport implements TenderRadarTransport {
     const similarMatch = /^\/v1\/tenders\/([^/]+)\/similar$/.exec(path);
     if (similarMatch) {
       const id = decodeURIComponent(similarMatch[1]!);
-      return response(demoSimilar[id] ?? []) as TenderRadarTransportResponse<T>;
+      // 与平台同口径：只回中标同行（kind=award），数组顺序即服务端排序，客户端原样渲染。
+      const items = (demoSimilar[id] ?? []).filter((row) => row.kind === 'award');
+      return response({ items, page: { hasMore: false, total: items.length } }) as TenderRadarTransportResponse<T>;
     }
     if (/^\/v1\/tenders\/[^/]+\/analyses$/.test(path) && request.method === 'POST') {
       return response({ analysisId: this.fixture.analysis.analysisId, tenderId: this.fixture.tender.id, tenderVersion: 1, status: 'queued', cached: false, visibility: 'team' }) as TenderRadarTransportResponse<T>;

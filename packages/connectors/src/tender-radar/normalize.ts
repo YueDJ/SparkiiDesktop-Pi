@@ -8,8 +8,8 @@
  * older server must not crash the page.
  */
 import type {
-  DocumentPage, Money, ScoreUnavailable, ScoreUnavailableCode, SimilarCase, Tender, TenderAward,
-  TenderDetail, TenderDocument, TenderFacts, TenderTimelineItem, TenderVersion, TimelineKind,
+  DocumentPage, Money, ScoreUnavailable, ScoreUnavailableCode, SimilarBasis, SimilarBasisKey, SimilarCase, Tender,
+  TenderAward, TenderDetail, TenderDocument, TenderFacts, TenderTimelineItem, TenderVersion, TimelineKind,
 } from './types.js';
 
 const TIMELINE_KINDS: ReadonlySet<string> = new Set<TimelineKind>([
@@ -301,6 +301,26 @@ export function normalizeDocument(raw: unknown): TenderDocument {
   return normalizeDocumentWithReport(raw).document;
 }
 
+const SIMILAR_BASIS_KEYS: ReadonlySet<string> = new Set<SimilarBasisKey>(['category', 'region', 'amount']);
+
+/**
+ * `basis` 三态：缺失（老服务端，undefined） / `[]`（平台确认没命中） / 有值。
+ * 未知 key 丢掉（不发明维度名）；未知 band 保留（渲染层走中性词）。
+ */
+function similarBasis(raw: unknown): SimilarBasis[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const entries: SimilarBasis[] = [];
+  for (const item of raw) {
+    const entry = record(item);
+    const key = text(entry.key);
+    const band = text(entry.band);
+    if (!key || !SIMILAR_BASIS_KEYS.has(key) || !band) continue;
+    const fit = typeof entry.fit === 'number' ? entry.fit : Number(entry.fit);
+    entries.push({ key: key as SimilarBasisKey, band, ...(Number.isFinite(fit) ? { fit } : {}) });
+  }
+  return entries;
+}
+
 export function normalizeSimilarCase(raw: unknown): SimilarCase | null {
   const source = record(raw);
   const id = text(source.id);
@@ -309,6 +329,7 @@ export function normalizeSimilarCase(raw: unknown): SimilarCase | null {
   const similarity = typeof source.similarity === 'number' ? source.similarity : Number(source.similarity);
   const kind = source.kind === 'tender' || source.kind === 'award' || source.kind === 'case' ? source.kind : 'case';
   const winnerMoney = money(source.winnerMoney);
+  const basis = similarBasis(source.basis);
   return {
     id,
     kind,
@@ -316,9 +337,11 @@ export function normalizeSimilarCase(raw: unknown): SimilarCase | null {
     similarity: Number.isFinite(similarity) ? similarity : 0,
     summary: text(source.summary) ?? '',
     ...(text(source.sourceUrl) ? { sourceUrl: text(source.sourceUrl) } : {}),
+    ...(text(source.region) ? { region: text(source.region) } : {}),
     ...(text(source.winnerName) ? { winnerName: text(source.winnerName) } : {}),
     ...(winnerMoney ? { winnerMoney } : {}),
     ...(text(source.awardedAt) ? { awardedAt: text(source.awardedAt) } : {}),
+    ...(basis === undefined ? {} : { basis }),
   };
 }
 
