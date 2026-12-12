@@ -228,3 +228,52 @@ describe('radar transport internal platform codes', () => {
     expect(describeError(caught)).toBe('平台登录已失效，请重新登录');
   });
 });
+
+/**
+ * 主进程的写操作闸门（目标/权限/参数）没有 HTTP status，旧实现把它们全部落到
+ * TRANSPORT_ERROR，于是「生成团队详评被拒」显示成「网络连接中断」。这里逐条钉住文案。
+ */
+describe('main-process gate denials never read as a network failure', () => {
+  const transportFor = (error: { code: string; message: string; status?: number }) => new ConnectorTransport({
+    connectorRequest: async () => ({ ok: false, error }),
+  } as never);
+  const catchWrite = async (error: { code: string; message: string; status?: number }) => {
+    try {
+      await transportFor(error).request({ method: 'POST', path: '/v1/tenders/T-1/analyses', json: { type: 'team' } });
+    } catch (reason) { return reason as { code?: string; message?: string }; }
+    throw new Error('expected the gate to reject');
+  };
+  const GATES: Array<[string, RegExp, string]> = [
+    ['TARGET_UNKNOWN', /团队商机列表/, 'NOT_FOUND'],
+    ['TARGET_DENIED', /不是团队商机/, 'FORBIDDEN'],
+    ['TARGET_CHANGED', /校验过程中被改动/, 'CONFLICT'],
+    ['TARGET_CATALOG_UNAVAILABLE', /团队商机列表读不出来/, 'SERVICE_UNAVAILABLE'],
+    ['APPROVAL_DENIED', /取消了这次操作/, 'CANCELLED'],
+    ['ANALYSIS_DENIED', /详评和当前商机对不上/, 'CONFLICT'],
+    ['INVALID_ARGS', /不符合要求/, 'VALIDATION_ERROR'],
+    ['PRIVACY_DENIED', /私人联系方式/, 'VALIDATION_ERROR'],
+  ];
+
+  it.each(GATES)('explains %s instead of blaming the network', async (code, copy, expected) => {
+    const caught = await catchWrite({ code, message: 'main-process gate message' });
+    const text = describeError(caught);
+    expect(text).toMatch(copy);
+    expect(text).not.toContain('网络连接中断');
+    expect(text).not.toContain(code);
+    expect(caught.code).toBe(expected);
+    expect(caught.code).not.toBe('TRANSPORT_ERROR');
+  });
+
+  it('still reports a real no-response failure as a transport problem', async () => {
+    const caught = await catchWrite({ code: 'CONNECTOR_IO', message: 'external service request failed' });
+    expect(caught.code).toBe('TRANSPORT_ERROR');
+    expect(describeError(caught)).toBe('网络连接中断，请重试。');
+  });
+
+  it('speaks by status when the server answered without a radar envelope', async () => {
+    expect(describeError(await catchWrite({ code: 'HTTP_ERROR', message: 'external service returned an error', status: 400 })))
+      .toBe('提交的内容不符合要求，请检查后重试。');
+    expect((await catchWrite({ code: 'HTTP_ERROR', message: 'external service returned an error', status: 404 })).code).toBe('NOT_FOUND');
+    expect((await catchWrite({ code: 'HTTP_ERROR', message: 'external service returned an error', status: 503 })).code).toBe('SERVICE_UNAVAILABLE');
+  });
+});

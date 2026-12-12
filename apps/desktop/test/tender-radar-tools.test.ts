@@ -7,7 +7,7 @@ import type { AuditStore } from '@sparkii/approval';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExternalServiceHub } from '../electron/main/external-service.js';
 import { assembleExternalServices } from '../electron/main/external-service-registry.js';
-import { tenderRadarContextFiles, tenderRadarRemoteExecutor, tenderRadarRendererAction, tenderRadarTargetCatalog } from '../electron/main/external-service-registration.js';
+import { tenderRadarContextFiles, tenderRadarRemoteExecutor, tenderRadarRendererAction, tenderRadarTargetCatalog, TENDER_RADAR_TARGET_CATALOG_EXEMPT_ACTIONS } from '../electron/main/external-service-registration.js';
 import { AgentDataService, AgentDataSessionRegistry } from '../electron/main/agent-data-service.js';
 
 const bases: string[] = [];
@@ -32,6 +32,8 @@ function fixture(options: {
   onConfirm?: (setAnalysis: (value: unknown) => void) => void;
   onAnalysis?: (setTarget: (value: unknown) => void) => void;
   onAttachment?: (setTarget: (value: unknown) => void) => void;
+  /** Team tenders the platform list returned; they are never written into the local shared catalogue. */
+  platformTeam?: string[];
 } = {}) {
   const base = mkdtempSync(join(tmpdir(), 'sparkii-tender-tools-'));
   bases.push(base);
@@ -53,6 +55,12 @@ function fixture(options: {
       roles: options.roles === undefined ? ['admin'] : options.roles,
     });
     if (url.pathname === '/v1/tenders/T-1' && method === 'GET') return json(target);
+    const platformTarget = /^\/v1\/tenders\/([^/]+)$/.exec(url.pathname);
+    if (platformTarget && method === 'GET' && (options.platformTeam ?? []).includes(platformTarget[1])) {
+      const record = target as { id?: unknown } | null;
+      return json(record && record.id === platformTarget[1] ? record : { id: platformTarget[1], privacy: 'team', title: 'Platform team tender' });
+    }
+    if (/^\/v1\/tenders\/[^/]+\/analyses$/.test(url.pathname) && method === 'POST') return json({ id: 'A-new', privacy: 'team', accepted: true });
     if (url.pathname === '/v1/tenders/T-1/attachments/A-1' && method === 'GET') {
       options.onAttachment?.((value) => { target = value; });
       return new Response(new Uint8Array([7, 8, 9]), { headers: { 'content-type': 'application/octet-stream' } });
@@ -108,6 +116,7 @@ function fixture(options: {
     remoteExecutor: tenderRadarRemoteExecutor({ audit, agentData, agentDataSessions, subject: { userId: 'user-1' } } as never),
     rendererAction: tenderRadarRendererAction(),
     targetCatalog: tenderRadarTargetCatalog({ audit, agentData, agentDataSessions, subject: { userId: 'user-1' } } as never),
+    targetCatalogExemptActions: TENDER_RADAR_TARGET_CATALOG_EXEMPT_ACTIONS,
     contextFiles: tenderRadarContextFiles(),
     configRole: options.enforceConfigRole === false ? undefined : 'admin',
     mockTransport: async () => ({ status: 200, headers: {}, data: {} }),
@@ -251,6 +260,57 @@ describe('P-TR5 renderer write fencing', () => {
     expect(await context.hub.saveConfig(OWNER, TENDER_RADAR_SERVICE, {
       mode: 'live', baseUrl: 'https://other.example',
     })).toMatchObject({ ok: false, error: { code: 'CREDENTIAL_ORIGIN_MISMATCH' } });
+  });
+});
+
+/**
+ * 平台列表里的团队商机从来不会写进本机 `personal/store.json` 的 `data.shared`（那里只记
+ * 「本机私有商机共享给团队」），所以本机目录既不是授权也不是可写清单：analysis.create 只靠
+ * 服务端 `GET /v1/tenders/:id` 回等 id + privacy==='team' 判定，其余写操作保持原判。
+ */
+describe('P-TR5 platform team tenders outside the local shared catalogue', () => {
+  const PLATFORM_TEAM = 'T-platform-9';
+
+  it('creates a team analysis for a platform team tender that is not in the local catalogue', async () => {
+    const context = fixture({ roles: ['sales'], enforceConfigRole: false, platformTeam: [PLATFORM_TEAM] });
+    await ready(context);
+    expect(await context.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'POST', path: `/v1/tenders/${PLATFORM_TEAM}/analyses`, action: 'analysis.create', json: { type: 'team' },
+    })).toMatchObject({ ok: true, status: 200 });
+    // 服务端校验仍然在：身份 → 目标回等 → 身份 → 目标回等（二次校验）→ 真正写入。
+    expect(context.calls.map((call) => `${call.method} ${new URL(call.url).pathname}`)).toEqual([
+      'GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`,
+      'GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`,
+      `POST /v1/tenders/${PLATFORM_TEAM}/analyses`,
+    ]);
+    expect(context.events.filter((event) => event.action === 'connector.target.allowed')).toHaveLength(2);
+  });
+
+  it('still denies every other write for the same off-catalogue team tender', async () => {
+    const context = fixture({ roles: ['sales'], enforceConfigRole: false, platformTeam: [PLATFORM_TEAM] });
+    await ready(context);
+    expect(await context.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'POST', path: `/v1/tenders/${PLATFORM_TEAM}/claim`, action: 'tender.claim', idempotencyKey: 'claim-1',
+    })).toMatchObject({ ok: false, error: { code: 'TARGET_UNKNOWN' } });
+    expect(await context.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'POST', path: `/v1/tenders/${PLATFORM_TEAM}/status`, action: 'tender.status', json: { status: 'following' },
+    })).toMatchObject({ ok: false, error: { code: 'TARGET_UNKNOWN' } });
+    // 目录判定在读身份/目标之前就挡下：一个请求都没发出去。
+    expect(context.calls).toEqual([]);
+    expect(context.events.filter((event) => event.action === 'connector.target.unknown_denied')).toHaveLength(2);
+  });
+
+  it('keeps the server-side team+id check on the exempted path', async () => {
+    const privateTarget = fixture({
+      roles: ['sales'], enforceConfigRole: false, platformTeam: [PLATFORM_TEAM],
+      target: { id: PLATFORM_TEAM, privacy: 'private' },
+    });
+    await ready(privateTarget);
+    expect(await privateTarget.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'POST', path: `/v1/tenders/${PLATFORM_TEAM}/analyses`, action: 'analysis.create', json: { type: 'team' },
+    })).toMatchObject({ ok: false, error: { code: 'TARGET_DENIED' } });
+    expect(privateTarget.calls.some((call) => call.method === 'POST')).toBe(false);
+    expect(privateTarget.events.some((event) => event.action === 'connector.target.denied' && event.decision === 'denied')).toBe(true);
   });
 });
 

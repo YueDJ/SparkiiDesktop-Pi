@@ -31,16 +31,45 @@ export interface TenderRadarPlatformApi {
 export function platformApi(): TenderRadarPlatformApi {
   return ((window as unknown as { sparkii?: TenderRadarPlatformApi }).sparkii ?? {});
 }
+/**
+ * 主进程闸门错误码：写操作在「目标校验 / 权限 / 参数」被挡下，语义与传输无关。
+ * 每条给一句用户能看懂的话（发生什么 + 下一步做什么），并挂到语义最近的枚举位上，
+ * 否则它们会统一落进 TRANSPORT_ERROR，把真实原因盖成「网络连接中断」。
+ */
+const GATE_COPY: Record<string, { code: TenderRadarErrorCode; copy: string }> = {
+  TARGET_UNKNOWN: { code: 'NOT_FOUND', copy: '这条商机还没同步到本机的团队商机列表，请刷新列表后重新打开它再试。' },
+  TARGET_DENIED: { code: 'FORBIDDEN', copy: '这条商机不是团队商机，或你已无权操作它，请刷新列表后重新选择。' },
+  TARGET_CHANGED: { code: 'CONFLICT', copy: '这条团队商机在校验过程中被改动了，请刷新后重试。' },
+  TARGET_CATALOG_UNAVAILABLE: { code: 'SERVICE_UNAVAILABLE', copy: '本机的团队商机列表读不出来，请到 设置 → 知识与数据 检查后重试。' },
+  APPROVAL_DENIED: { code: 'CANCELLED', copy: '你取消了这次操作，没有任何内容被修改。' },
+  ANALYSIS_DENIED: { code: 'CONFLICT', copy: '这份团队详评和当前商机对不上（可能已被重新生成），请刷新后重试。' },
+  INVALID_ARGS: { code: 'VALIDATION_ERROR', copy: '提交的内容不符合要求，请刷新页面后重试。' },
+  PRIVACY_DENIED: { code: 'VALIDATION_ERROR', copy: '内容里含不能被共享的私人联系方式，请去掉后再提交。' },
+};
+/** 服务端确实回了响应、但信封里没有可识别的雷达码：按状态码说话，不冒充传输失败。 */
+function statusCode(status: number): TenderRadarErrorCode {
+  if (status >= 500) return 'SERVICE_UNAVAILABLE';
+  if (status === 429) return 'RATE_LIMITED';
+  if (status === 409) return 'CONFLICT';
+  if (status === 404) return 'NOT_FOUND';
+  if (status === 401) return 'AUTHENTICATION_REQUIRED';
+  return 'VALIDATION_ERROR';
+}
 function errorCode(error: string, status = 0): TenderRadarError {
   const known: Record<string, ConstructorParameters<typeof TenderRadarError>[0]> = {
     AUTHENTICATION_REQUIRED: 'AUTHENTICATION_REQUIRED', FORBIDDEN: 'FORBIDDEN', NOT_FOUND: 'NOT_FOUND', CONFLICT: 'CONFLICT',
     QUOTA_EXCEEDED: 'QUOTA_EXCEEDED', RATE_LIMITED: 'RATE_LIMITED', SOURCE_UNAVAILABLE: 'SOURCE_UNAVAILABLE',
     SERVICE_UNAVAILABLE: 'SERVICE_UNAVAILABLE', ROUTE_NOT_FOUND: 'SERVICE_UNAVAILABLE', CANCELLED: 'CANCELLED', INTERNAL_ERROR: 'INTERNAL_ERROR', VALIDATION_ERROR: 'VALIDATION_ERROR',
   };
+  const gate = GATE_COPY[error];
+  if (gate) return new TenderRadarError(gate.code, gate.copy, { status: status || undefined });
   // 403 只有一个枚举位：无雷达资格（requireRadarAccess）与无配置权（CanConfigure）
   // 在雷达信封里都是 FORBIDDEN，客户端分辨不出，文案只能是权限语义、不能写角色名。
   if (status === 403) return new TenderRadarError('FORBIDDEN', 'CONNECTOR_FORBIDDEN', { status });
-  return new TenderRadarError(known[error] ?? (status >= 500 ? 'SERVICE_UNAVAILABLE' : 'TRANSPORT_ERROR'), error, { status });
+  if (known[error]) return new TenderRadarError(known[error], error, { status });
+  if (status >= 400) return new TenderRadarError(statusCode(status), error, { status });
+  // 主进程连响应都没拿到（IPC 断开、连接失败）才是传输问题。
+  return new TenderRadarError('TRANSPORT_ERROR', error, { status });
 }
 /** Main-process transport. No URL, credential, fetch or mock fallback exists in the renderer. */
 export class ConnectorTransport implements TenderRadarTransport {
