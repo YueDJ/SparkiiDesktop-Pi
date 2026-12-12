@@ -479,7 +479,7 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
 .ui-error-diagnostic { overflow-wrap: anywhere; font-family: var(--font-mono); }
 .ui-error-actions { display: flex; flex-wrap: wrap; gap: var(--spacing-sm); margin-top: var(--spacing-md); }
 
-/* 平台下发区（设置 → 知识库，形态稿 05）。 */
+/* 平台下发区（设置 → 知识与数据，形态稿 05）。 */
 .platform-setting-card {
   margin-bottom: var(--spacing-md);
   padding: 14px 16px;

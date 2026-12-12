@@ -34,7 +34,7 @@ export const RETRY_NOTICE: SendNotice = {
 
 function knowledgeNotice(backend: 'SparkiiRAG' | 'SparkiiOnto'): SendNotice {
   return {
-    reason: `知识库还没配置好（缺 ${backend} 地址与凭据），这条消息没有发出。去「设置 → 知识库」填写后再发送。`,
+    reason: `知识库还没配置好（缺 ${backend} 地址与凭据），这条消息没有发出。去「设置 → 知识与数据」填写后再发送。`,
     pane: 'knowledge',
     actionLabel: '打开设置',
   };
@@ -43,7 +43,7 @@ function knowledgeNotice(backend: 'SparkiiRAG' | 'SparkiiOnto'): SendNotice {
 const RAG_NOTICE = knowledgeNotice('SparkiiRAG');
 const ONTO_NOTICE = knowledgeNotice('SparkiiOnto');
 const NO_DATASET_NOTICE: SendNotice = {
-  reason: '知识库还没有可用的库，这条消息没有发出。去「设置 → 知识库」建库或选好库后再发送。',
+  reason: '知识库还没有可用的库，这条消息没有发出。去「设置 → 知识与数据」建库或选好库后再发送。',
   pane: 'knowledge',
   actionLabel: '打开设置',
 };
@@ -107,7 +107,7 @@ export function noticeForPromptResult(result: unknown): SendNotice | null {
       return {
         ...notice,
         reason: detail
-          ? `知识库连不上（${detail}），这条消息没有发出。去「设置 → 知识库」检查地址与凭据后重试。`
+          ? `知识库连不上（${detail}），这条消息没有发出。去「设置 → 知识与数据」检查地址与凭据后重试。`
           : notice.reason,
       };
     }

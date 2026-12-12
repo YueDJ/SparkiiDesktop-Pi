@@ -200,7 +200,7 @@ describe('settings redesign', () => {
 
     fireEvent.click(screen.getByTestId('default-thinking-select'));
     fireEvent.click(screen.getByRole('menuitem', { name: '高' }));
-    fireEvent.click(screen.getByRole('button', { name: '知识库' }));
+    fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
 
     expect(confirm).toHaveBeenCalled();
     expect(screen.getByRole('heading', { name: '大模型连接' })).toBeTruthy();

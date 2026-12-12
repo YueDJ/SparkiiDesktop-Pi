@@ -548,14 +548,14 @@ describe('procurement system-fetch entry points', () => {
     expect(screen.getByRole('button', { name: /获取在途/ }).getAttribute('title')).toContain('OA 在途数据未接入');
   });
 
-  it('jumps to the external-services settings pane when the host offers it', () => {
+  it('has no dead settings jump now that the external-services pane is gone', () => {
     const openSettings = vi.fn();
     renderPack({ openSettings, review: vi.fn(), requestExport: vi.fn() });
     const note = screen.getByTestId('source-pending-plan-oa');
-    const jump = note.querySelector('button');
-    expect(jump?.textContent).toBe('去设置');
-    fireEvent.click(jump!);
-    expect(openSettings).toHaveBeenCalledWith('externalServices');
+    // 原因仍写明（需要管理员配置），但不再提供一个指向已删除页面的入口。
+    expect(note.textContent).toContain('需要管理员配置');
+    expect(note.querySelector('button')).toBeNull();
+    expect(openSettings).not.toHaveBeenCalled();
   });
 
   it('hides the jump when the host does not provide openSettings', () => {

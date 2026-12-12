@@ -341,9 +341,7 @@ export function PackPage({ files, onFile, actions, prefs, onPrefs }: PackPagePro
         : null;
 
   // 五个系统取数入口都没接入：保留按钮让用户知道以后有，但把原因和替代路径写清楚。
-  const openExternalServices = actions.openSettings
-    ? () => actions.openSettings?.('externalServices')
-    : undefined;
+  // 外部服务设置页已按计划 v8 删除：这些系统没有可跳转的配置页，链接一并去掉。
 
   return (
     <div className="procurement">
@@ -432,7 +430,6 @@ export function PackPage({ files, onFile, actions, prefs, onPrefs }: PackPagePro
                         testId="source-pending-plan-oa"
                         label="从 OA 获取"
                         reason="未接入企业 OA（需要管理员配置），请先上传需求计划文件。"
-                        onOpenSettings={openExternalServices}
                       />
                     </div>
                   </div>
@@ -447,7 +444,6 @@ export function PackPage({ files, onFile, actions, prefs, onPrefs }: PackPagePro
                       testId="source-pending-facts"
                       label="获取对照数据"
                       reason="库存 / U8 取数尚未接入（需要管理员配置），请在上传栏逐项提供对照文件。"
-                      onOpenSettings={openExternalServices}
                     />
                   </div>
                   <div className="conds">
@@ -488,7 +484,6 @@ export function PackPage({ files, onFile, actions, prefs, onPrefs }: PackPagePro
                         testId="source-pending-stock"
                         label="从库存获取"
                         reason="库存系统未接入（需要管理员配置），请上传库存导出表。"
-                        onOpenSettings={openExternalServices}
                       />
                     </div>
 
@@ -525,7 +520,6 @@ export function PackPage({ files, onFile, actions, prefs, onPrefs }: PackPagePro
                         testId="source-pending-u8"
                         label="从 U8 获取"
                         reason="U8 系统未接入（需要管理员配置），请上传历史成交导出表。"
-                        onOpenSettings={openExternalServices}
                       />
                     </div>
 
@@ -562,7 +556,6 @@ export function PackPage({ files, onFile, actions, prefs, onPrefs }: PackPagePro
                         testId="source-pending-transit"
                         label="从 OA 获取"
                         reason="OA 在途数据未接入（需要管理员配置），请上传在途采购导出表。"
-                        onOpenSettings={openExternalServices}
                       />
                     </div>
                   </div>

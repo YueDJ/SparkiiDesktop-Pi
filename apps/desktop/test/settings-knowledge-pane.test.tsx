@@ -75,7 +75,7 @@ describe('Settings knowledge pane', () => {
   it('shows configured state without putting the stored key in the input', async () => {
     const api = makeApi();
     render(<SettingsView api={api} />);
-    fireEvent.click(screen.getByRole('button', { name: '知识库' }));
+    fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
     const input = await screen.findByTestId('rag-api-key-input') as HTMLInputElement;
     expect(input.value).toBe('');
     // 已配置状态由 placeholder 表达，不再单独占一行小字（表 B）。
@@ -87,7 +87,7 @@ describe('Settings knowledge pane', () => {
   it('save with empty key calls saveRagSettings with apiKey empty string or omitted', async () => {
     const saveRagSettings = vi.fn().mockResolvedValue({ ok: true });
     render(<SettingsView api={makeApi({ saveRagSettings })} />);
-    fireEvent.click(screen.getByRole('button', { name: '知识库' }));
+    fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
     await screen.findByTestId('rag-api-key-input');
     // 统一底部保存栏：先把页面变成未保存态，再点唯一的「保存」。
     fireEvent.change(screen.getByTestId('rag-base-url-input'), { target: { value: 'http://127.0.0.1:9381' } });
@@ -101,7 +101,7 @@ describe('Settings knowledge pane', () => {
   it('does not load the RAG key through getApiKey', async () => {
     const getApiKey = vi.fn().mockResolvedValue('rag-secret-please-hide');
     render(<SettingsView api={makeApi({ getApiKey })} />);
-    fireEvent.click(screen.getByRole('button', { name: '知识库' }));
+    fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
     await screen.findByTestId('rag-api-key-input');
     expect(getApiKey).not.toHaveBeenCalledWith('sparkiirag');
   });
@@ -109,7 +109,7 @@ describe('Settings knowledge pane', () => {
   it('uses an in-page menu for default-dataset rows including hidden pickers', async () => {
     const api = makeApi();
     render(<SettingsView api={api} />);
-    fireEvent.click(screen.getByRole('button', { name: '知识库' }));
+    fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
     const qa = await screen.findByTestId('rag-default-dataset-knowledge-qa') as HTMLButtonElement;
     const contract = await screen.findByTestId('rag-default-dataset-contract-review') as HTMLButtonElement;
     await waitFor(() => expect(api.listRagDatasets).toHaveBeenCalled());
@@ -125,7 +125,7 @@ describe('Settings knowledge pane', () => {
 
   it('renders both knowledge groups and keeps the existing RAG testids', async () => {
     render(<SettingsView api={makeApi()} />);
-    fireEvent.click(screen.getByRole('button', { name: '知识库' }));
+    fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
     await screen.findByTestId('rag-base-url-input');
     // 智能体行是异步加载的：先等 Onto 组那一行出现，再逐字核对既有 testid。
     await screen.findByTestId('sparkiionto-default-domain-onto-qa');
@@ -159,7 +159,7 @@ describe('Settings knowledge pane', () => {
       { id: 'general', name: '通用智能体', knowledge: { enabled: false } },
     ]);
     render(<SettingsView api={makeApi({ listAgents })} />);
-    fireEvent.click(screen.getByRole('button', { name: '知识库' }));
+    fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
     const ontoGroup = await screen.findByTestId('knowledge-onto-group');
     // 先确认智能体确实已加载（RAG 组已出行为准），再看 Onto 组那一块确实整块不在。
     await screen.findByTestId('rag-default-dataset-knowledge-qa');
@@ -173,7 +173,7 @@ describe('Settings knowledge pane', () => {
   it('saves the RAG thresholds from the RAG group', async () => {
     const saveRagSettings = vi.fn().mockResolvedValue({ ok: true });
     render(<SettingsView api={makeApi({ saveRagSettings })} />);
-    fireEvent.click(screen.getByRole('button', { name: '知识库' }));
+    fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
     fireEvent.change(await screen.findByTestId('rag-similarity-threshold-input'), { target: { value: '0.35' } });
     fireEvent.change(screen.getByTestId('rag-vector-similarity-weight-input'), { target: { value: '0.5' } });
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
@@ -186,7 +186,7 @@ describe('Settings knowledge pane', () => {
   it('saves the Onto threshold and never overwrites the token with an empty input', async () => {
     const saveKnowledgeSettings = vi.fn().mockResolvedValue({ ok: true });
     render(<SettingsView api={makeApi({ saveKnowledgeSettings })} />);
-    fireEvent.click(screen.getByRole('button', { name: '知识库' }));
+    fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
     const token = await screen.findByTestId('sparkiionto-api-token-input') as HTMLInputElement;
     expect(token.type).toBe('password');
     expect(token.value).toBe('');
@@ -201,7 +201,7 @@ describe('Settings knowledge pane', () => {
 
   it('flags out-of-range thresholds in place without clamping the input', async () => {
     render(<SettingsView api={makeApi()} />);
-    fireEvent.click(screen.getByRole('button', { name: '知识库' }));
+    fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
     const input = await screen.findByTestId('sparkiionto-similarity-threshold-input') as HTMLInputElement;
     fireEvent.change(input, { target: { value: '1.5' } });
     expect(input.value).toBe('1.5');
@@ -210,7 +210,7 @@ describe('Settings knowledge pane', () => {
 
   it('notes thresholds below 0.05', async () => {
     render(<SettingsView api={makeApi()} />);
-    fireEvent.click(screen.getByRole('button', { name: '知识库' }));
+    fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
     fireEvent.change(await screen.findByTestId('rag-similarity-threshold-input'), { target: { value: '0.01' } });
     expect(await screen.findByText(/几乎不过滤，会把无关片段当命中/)).toBeTruthy();
   });
@@ -218,7 +218,7 @@ describe('Settings knowledge pane', () => {
   it('warns about plaintext non-loopback HTTP addresses without blocking save', async () => {
     const saveRagSettings = vi.fn().mockResolvedValue({ ok: true });
     render(<SettingsView api={makeApi({ saveRagSettings })} />);
-    fireEvent.click(screen.getByRole('button', { name: '知识库' }));
+    fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
     const baseUrl = await screen.findByTestId('rag-base-url-input');
     expect(screen.queryByText(/被同网段嗅探/)).toBeNull();
     fireEvent.change(baseUrl, { target: { value: 'http://10.0.0.8:9380' } });
@@ -229,7 +229,7 @@ describe('Settings knowledge pane', () => {
 
   it('shows the Onto copy and the /info capability negotiation after a test', async () => {
     render(<SettingsView api={makeApi()} />);
-    fireEvent.click(screen.getByRole('button', { name: '知识库' }));
+    fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
     const group = await screen.findByTestId('knowledge-onto-group');
     expect(within(group).getByText(/词法检索：适合短查询\/引用式提问/)).toBeTruthy();
     expect(within(group).getByText(/默认 24 小时过期/)).toBeTruthy();
@@ -248,7 +248,7 @@ describe('Settings knowledge pane', () => {
       { id: 'general', name: '通用智能体', knowledge: { enabled: false }, declaresOntologyTools: false },
     ]);
     render(<SettingsView api={makeApi({ listAgents })} />);
-    fireEvent.click(screen.getByRole('button', { name: '知识库' }));
+    fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
     const ontoGroup = await screen.findByTestId('knowledge-onto-group');
     await screen.findByTestId('rag-default-dataset-knowledge-qa');
     expect(within(ontoGroup).queryByText('智能体默认域')).toBeNull();
@@ -268,7 +268,7 @@ describe('Settings knowledge pane', () => {
       sparkiionto: { baseUrl: 'http://127.0.0.1:9380', hasToken: true, bindings: [], similarityThreshold: 0.2 },
     });
     render(<SettingsView api={makeApi({ listAgents, saveKnowledgeSettings, getSettings })} />);
-    fireEvent.click(screen.getByRole('button', { name: '知识库' }));
+    fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
     const select = await screen.findByTestId('sparkiionto-default-domain-onto-qa');
     fireEvent.click(select);
     fireEvent.click(await screen.findByRole('menuitem', { name: '工艺要求' }));
@@ -287,7 +287,7 @@ describe('Settings knowledge pane', () => {
       nodeTypes: { document: 1, document_chunk: 5 },
     });
     render(<SettingsView api={makeApi({ probeOntologyGraph })} />);
-    fireEvent.click(screen.getByRole('button', { name: '知识库' }));
+    fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
     const group = await screen.findByTestId('knowledge-onto-group');
     expect(await within(group).findByText(/6 个节点/)).toBeTruthy();
     expect(within(group).getByText(/5 条边/)).toBeTruthy();
@@ -296,7 +296,7 @@ describe('Settings knowledge pane', () => {
   it('图里没有数据时给出"图谱暂无数据"', async () => {
     const probeOntologyGraph = vi.fn().mockResolvedValue({ ok: true, nodeCount: 0, edgeCount: 0 });
     render(<SettingsView api={makeApi({ probeOntologyGraph })} />);
-    fireEvent.click(screen.getByRole('button', { name: '知识库' }));
+    fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
     const group = await screen.findByTestId('knowledge-onto-group');
     expect(await within(group).findByText('图谱暂无数据')).toBeTruthy();
   });
@@ -319,7 +319,7 @@ describe('Settings knowledge pane platform management', () => {
     'hides every manual connection control while managed (%s)',
     async (state) => {
       render(<SettingsView api={makeApi({ platformStatus: vi.fn().mockResolvedValue(status(state)) })} />);
-      fireEvent.click(screen.getByRole('button', { name: '知识库' }));
+      fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
       expect(await screen.findByTestId('legacy-connection-superseded')).toBeTruthy();
       expect(screen.queryByTestId('rag-base-url-input')).toBeNull();
       expect(screen.queryByTestId('rag-api-key-input')).toBeNull();
@@ -333,7 +333,7 @@ describe('Settings knowledge pane platform management', () => {
     render(<SettingsView api={makeApi({
       platformStatus: vi.fn().mockResolvedValue({ ...status('loggedOut'), managed: false }),
     })} />);
-    fireEvent.click(screen.getByRole('button', { name: '知识库' }));
+    fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
     expect(await screen.findByTestId('rag-base-url-input')).toBeTruthy();
     expect(screen.queryByTestId('legacy-connection-superseded')).toBeNull();
   });

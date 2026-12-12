@@ -29,7 +29,7 @@ export type KnowledgePaneApi = {
     vectorSimilarityWeight?: number;
     bindings?: Array<{ agentId: string; defaultDatasetId: string }>;
     apiKey?: string;
-  }): Promise<{ ok: true }>;
+  }): Promise<{ ok: boolean; error?: string }>;
   testRagConnection?(apiKey?: string | null): Promise<{ ok: boolean; datasets?: Array<{ id: string; name: string }>; error?: string }>;
   listRagDatasets?(apiKey?: string | null): Promise<{ ok: boolean; datasets?: Array<{ id: string; name: string }>; error?: string }>;
   saveKnowledgeSettings?(backend: KnowledgeBackendId, partial: KnowledgeSettingsPartial): Promise<{ ok: boolean; error?: string }>;
@@ -220,6 +220,7 @@ export function SettingsKnowledgePane({ api, onDirtyChange, onOpenPlatformLogin 
   const [ontoDatasets, setOntoDatasets] = useState<DatasetOption[]>([]);
   const [graphProbe, setGraphProbe] = useState<OntologyGraphProbeResult | null>(null);
   const [ragDirty, setRagDirty] = useState(false);
+  const [legacySupersededAt, setLegacySupersededAt] = useState<string | undefined>(undefined);
   const [ontoDirty, setOntoDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
@@ -237,6 +238,8 @@ export function SettingsKnowledgePane({ api, onDirtyChange, onOpenPlatformLogin 
       const raw = await api.getSettings();
       const next = readRag(raw);
       const nextOnto = readOnto(raw);
+      const legacy = (raw as { legacy?: { supersededAt?: unknown } } | null)?.legacy;
+      setLegacySupersededAt(typeof legacy?.supersededAt === 'string' ? legacy.supersededAt : undefined);
       setRag(next);
       setApiKey('');
       setOnto(nextOnto);
@@ -397,13 +400,15 @@ export function SettingsKnowledgePane({ api, onDirtyChange, onOpenPlatformLogin 
 
   return (
     <>
-      <SettingsPageHeader title="知识库" />
+      <SettingsPageHeader title="知识与数据" />
 
       <PlatformSection api={api} onOpenLogin={onOpenPlatformLogin} />
 
       {platformManaged && (
         <p className="ui-muted settings-hint" data-testid="legacy-connection-superseded">
-          已启用平台下发：下面的旧连接设置不再参与连接，凭据仅在迁移诊断期保留。
+          {legacySupersededAt
+            ? `检测到登录前的旧配置，已停用（迁移于 ${legacySupersededAt.slice(0, 10)}）。`
+            : '已启用平台下发：旧连接设置不再参与连接。'}
         </p>
       )}
 

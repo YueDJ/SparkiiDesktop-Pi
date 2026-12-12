@@ -114,7 +114,7 @@ describe('SettingsView', () => {
     });
     const { container } = render(<SettingsView api={api} />);
     await screen.findByText('已加载本机配置');
-    for (const name of ['大模型连接', '知识库', '智能体与运行', '外观', '审计']) {
+    for (const name of ['大模型连接', '知识与数据', '智能体与运行', '外观', '审计']) {
       fireEvent.click(screen.getByRole('button', { name }));
       expect(container.querySelector('select'), name).toBeNull();
     }
