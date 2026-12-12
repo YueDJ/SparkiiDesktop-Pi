@@ -1,4 +1,4 @@
-# 桌面端 ↔ 平台接线梳理 + 设置页 IA（计划稿 v7）
+# 桌面端 ↔ 平台接线梳理 + 设置页 IA（计划稿 v8）
 
 - 起因：owner 在真机上用新版桌面端连华为云（`http://1.94.55.61`，super admin）后提了四条。
 - 状态：**只出计划**，本文件之外零改动；经架构评审与 owner 过目后才动代码。
@@ -6,7 +6,8 @@
   - v1：`main` @ `bea2563`，提交 `a465cc8`。
   - **v2**：按架构评审四条阻断（B1–B4）与五个漏面重写；并补入一轮真机实测（§0.1）。评审逐条核过 30 处引用、26 处对得上，4 处行号已按实测修正。
   - **v3**：supersede 改幂等重试（§2.4）、rag-cache 转出单独立项、§6 分三组。
-  - **v7（本稿）**：评审最终结论——P1 旧地址优先（`:341`）开工前入清单、P2 settings 串行化写入口前置、P3 回滚态定义修正、P4 单机试点字段 0 命中改条件项；另两处小修（直接改写 `external-service.test.ts:180-189`、13/14 的语义需真机确认）。
+  - **v8（本稿）**：权限模型按契约 PR #30（`bf381b39`）更正——`/v1/*` 除 `/me` 外还有 `requireRadarAccess`（`caps.CanRead` = 管理员或有 `radar_member` 行）；**403 文案统一「无权限」、禁止写角色名**；验收 13/14 改成两种账号分开验。
+  - v7：评审最终结论——P1 旧地址优先（`:341`）开工前入清单、P2 settings 串行化写入口前置、P3 回滚态定义修正、P4 单机试点字段 0 命中改条件项；另两处小修（直接改写 `external-service.test.ts:180-189`、13/14 的语义需真机确认）。
   - v6：C7 按平台实测语义写准 —— `tenant.update` 才 403（渲染「需要管理员权限」），`share`/`upload` 非授权账号也 200（不写权限分支）；配额/审计不进本期。
   - v5：第二轮评审——B1 补 `:582`/`:670` 的 disabled 硬失败、B3 补 `managedSince` 的删点与触发点③预算、C6 改准地址构造措辞、C7 删两条客户端越权路径、C8 补来源三态的实现步骤。
   - v4：平台四问答完——`radar_base_url` 不实现不下发、`api_prefix` 固定 `/api/v1`、`user.id` 单一来源、现网只有 1 个演示库；§6 第一组清空。
@@ -128,10 +129,16 @@
 - `external-service.ts:341`（**P1，开工前必须落进清单**：`config.baseUrl ?? platformBaseUrl()` 是**旧文件地址优先于平台地址**。owner 这台机器的 `tender-radar.json` 恰好已经是 `http://1.94.55.61`，所以"只改谓词不改 :341"会让全部验收绿，而**任何文件里还是旧 host 的机器会原样复发**。平台态下 `baseUrl` 一律取 `platformBaseUrl()`，`??` 反向）
 - `external-service.ts:582` 与 `:670`（B1 连带：`mode === 'disabled'` 现在直接抛 `NOT_CONFIGURED`，而 supersede 的副作用正是写 `disabled` ⇒ 平台态必须视为"平台接管"而不是失败：仅当 `!authenticated.platform` 时才硬失败）
 - `external-service.ts:84` + `external-service-registry.ts:18`（C7：`desktopUser` 是**死选项**，除声明与测试外零读取点 ⇒ 连同 `userInfo()` 依赖一起删）
-- `external-service-registration.ts:292-300`（C7：客户端用 `/v1/me` 的 `roles` 做 `ROLE_DENIED` 预判，契约 §4 明令禁止 ⇒ **删掉预判**，以服务端为准）。**三条动作的真实语义（平台线上 `09fc495d7` 实测，决定了删后要写的分支）**：
-  - `tenant.update`（`PUT /v1/config/tenant`）→ 非授权账号 **403 `FORBIDDEN`**（雷达信封，实时 capability 判，不读票里旧值）⇒ 按雷达信封渲染「需要管理员权限」，**这是正确的权限提示，不是兜底错误**；
-  - `share`（`POST /v1/opportunities`）与 `upload`（`POST /v1/uploads`）→ 非授权账号也是 **200 成功**（除登录外无权限校验，产品有意）⇒ **不写 403 分支**，它们的失败只有 401（票失效）与 400（参数/超限）；写了 403 也永不触发，属于死代码。
-  - 因此：删预判**不是降级安全性**，是去掉一条客户端自己编的假限制（"销售都能录商机、都能传附件"是有意的产品意图，本期不新增 capability）。
+- `external-service-registration.ts:292-300`（C7：客户端用 `/v1/me` 的 `roles` 做 `ROLE_DENIED` 预判，契约 §4 明令禁止 ⇒ **删掉预判**，以服务端为准）。**权限模型更正（契约 PR #30 → main `bf381b39`；#29 里“不存在 403”那句是错的）**：`/v1/*` 在身份之后还有**第二道闸** `requireRadarAccess`（`internal/radar/desktop/auth.go:78`，已核代码），要求 `caps.CanRead`；`CanRead` 只在**管理员**或**存在 `radar_member` 行**（哪怕四个 flag 均 false）时为真。按账号三种：
+
+  | 账号 | `/v1/uploads`、`/v1/opportunities` | `/v1/config/tenant` |
+  | --- | --- | --- |
+  | 无 `radar_member` 且非管理员 | **403 `FORBIDDEN`**（整片 `/v1/*`，仅 `/me` 例外） | 403（同一个闸先撞） |
+  | 有 `radar_member` 的普通销售 | 200 | **403**（handler 判 `CanConfigure`） |
+  | 管理员 / 超管 | 200 | 200 |
+
+  ⇒ 客户端分支只能写成：**403 统一渲染「无权限」**，**禁止写「需要管理员权限」**——雷达信封只有一个枚举位 `FORBIDDEN`，客户端无法区分"不在雷达里"与"不是管理员"，写具体角色会变成永远处理不掉的提示。`share`/`upload` 仍**不写专门的 403 支路**（挂同一个"无权限"兜底即可）：对无 `radar_member` 的账号它们会 403，对有 `radar_member` 的销售是 200。
+  - 因此：删预判**不是降级安全性**，是去掉一条客户端自己编的假限制（"有雷达资格的人都能录商机、都能传附件"是产品意图，本期不新增 capability）。
 - `external-service.ts:396-404`（B2：**删掉 `:400` 的 `disabled→mock` 映射**，改为 `managed/source` 字段；两个消费者都要改：`SettingsExternalServicesPane.tsx` 与雷达 surface 的 `api-client.ts:170`）
 - `ipc.ts:4126`（S2：`hasApiKey` 在托管态不参与渲染，或改走 `runtime.ts:195-199` 的闸门）
 
@@ -200,8 +207,8 @@
 | 10 | `supersededAt` 已写、雷达配置为 `disabled` 时打开雷达 | 仍能拿到商机（证明 `:582/:670` 的 disabled 硬失败已在平台态下让位；B1 连带的判据） |
 | 11 | 登录 → 管理员撤销 → 重启 | 重启后 `managedSince` 仍在，设置里仍不出现手填地址/Key；只有用户显式登出并确认“清除平台托管”后才出现 |
 | 12 | 用 stub 平台下发 `features.singleMachinePilot=true` | 来源说明出现第三态“单机试点”，登录页底部有那行弱提示；网络失败时多一句“本机平台服务可能未启动”（C8 的验收） |
-| 13 | 非 admin 账号做 `tenant.update` | 客户端不再预拦，拿到雷达信封 403 `FORBIDDEN` 并渲染「需要管理员权限」（**不是**“登录失败，请重试或联系管理员”）。**先验平台行为**：评审无法在代码里定位 `PUT /v1/config/tenant` 路由，所以这一条的实际前置是"真机确认返回 403 + 雷达信封"，再断言客户端文案 |
-| 14 | 普通账号做 `share` / `upload` | **应当成功**（200）；失败只可能是 401（票失效）或 400（参数/超限）；客户端不应出现任何 403 文案（死代码检测）。同上，`POST /v1/opportunities` / `POST /v1/uploads` 的路由也需先在真机上确认 |
+| 13 | **用无 `radar_member` 且非管理员的账号**做 `tenant.update` | 拿到雷达信封 403 `FORBIDDEN`，文案是**权限语义且不指定角色**（「无权限」），不是“需要管理员权限”、也不是兜底句“登录失败，请重试或联系管理员” |
+| 14 | **用有 `radar_member` 的普通销售账号**做 `share` / `upload`，再做 `tenant.update` | share/upload **200 成功**；tenant.update **403「无权限」**。两种账号必须分开测：只拿销售账号测会把"权限生效"误当成 bug，只拿普通用户测则验不到 200 |
 | 15 | **P1**：把 `external-services/tender-radar.json` 里的 `baseUrl` 手改成 `http://127.0.0.1:8000`，保持已登录后重启 | 雷达请求的 origin **仍是平台 host**（诊断里可读）；`127.0.0.1:8000` 一次也不出现。这条防的是"本机恰好已经是对的所以验收全绿" |
 | 16 | 登录后人为让 `bootstrap` 失败触发 `rollbackLogin`（票被删、`managedSince=1`） | 设置里仍不出现手填地址/Key（仍被视为托管）；旧 Key **不能**被用（`legacyKeyBlocked()` 包含 `managedByPlatform()`）；界面显示"登录已失效，请重新登录" |
 
@@ -250,7 +257,7 @@
 
 1. **`singleMachinePilot`（试点怎么告知客户端）**
    - **P4**：契约 §9 仍要求"单机试点"第三态，但 `features.singleMachinePilot` 这个字段名在契约 main（`3d6b617fc`）与平台代码里均 **0 命中** ⇒ 步 5b 与验收 12 在真机上永不会触发，只能靠 stub。请平台明确：**试点状态用什么字段/语义告知客户端**（或明确本期不告知，那我们把 §3.2 降为两态并删验收 12）。
-2. **两条路由待真机确认**：`PUT /v1/config/tenant` 与 `POST /v1/uploads`、`/v1/opportunities` 在仓库里定位不到实现，403/200 的语义目前只是口头+实测口径 ⇒ 验收 13/14 的第一步是先确认服务端行为。
+2. **两条路由的授权顺序已部分查明**：`PUT /v1/config/tenant` 的 403 可能来自 `requireRadarAccess`（无雷达资格）或 handler 的 `CanConfigure`（无配置权），**两者文案完全一样**——这就是客户端不能写角色名的直接原因。`CanConfigure` 的具体实现仍未能定位，验收 13/14 仍以真机两种账号的结果为准。
 
 ### 已定（不再问，直接做）
 
@@ -260,7 +267,8 @@
 - **雷达地址：** scheme+host 取自 `server.base_url`（纯 origin），**路径是客户端常量 `/v1`**；`radar_base_url` 不实现不下发，`radar_prefix` 不参与拼接（只校验/诊断）；单机试点也必须是同源反代。
 - **`api_prefix` 恒为 `/api/v1`**：三处硬编码保留，不改成读字段。
 - **`user.id` 单一来源 = `user` 表主键**：`/v1/me`、`claim.userId`、`/v1/analyses.userId`、`bootstrap.user.id` 同一套，`du` 已随换票删除 ⇒ 认领态直接比 `bootstrap.user.id`。
-- **客户端不做角色授权（C7）**：`desktopUser` 是死选项 ⇒ 删；`registration.ts:292-300` 的 `/v1/me` roles 预判与契约 §4 冲突 ⇒ 删。删后只保留两条分支：`tenant.update` 的 403 → 「需要管理员权限」；`share`/`upload` **无权限分支**（它们对非授权账号也返回 200，失败只有 401/400）。删预判是去掉假限制，不是降级安全性。
+- **客户端不做角色授权（C7）**：`desktopUser` 是死选项 ⇒ 删；`registration.ts:292-300` 的 `/v1/me` roles 预判与契约 §4 冲突 ⇒ 删。删后只保留**一条**权限支路：403（雷达信封 `FORBIDDEN`）→ 「**无权限**」。**不写角色名**（用户可同时因两种原因被拒，客户端分不清）；`share`/`upload` 不单独写 403 支路，共用同一个兜底。删预判是去掉假限制，不是降级安全性。
+- **权限验用两种账号**：验 200 用有 `radar_member` 的销售；验 403 用无 `radar_member` 且非管理员的账号（契约 PR #30 / `bf381b39` 已把这个第二道闸写进 §8）。
 - **配额与审计不进本期**：`share` 每日上限、`upload` 并发/6MB/内存 30 分钟这些限制由平台侧另行推进，本计划不扩写。
 - **`assertConfigRole`（`configRole` 那套 `/v1/me` 角色校验）本轮不动**：它是 `saveConfig` 的前置校验（`:436-468` 调用 `:347`），不在七步之内；删它会把本轮从"接线"扩成"清理"。它的去留**随平台托管态闸门落地后单独评估**（托管态下 `saveConfig` 本来就会被闸门拒）。这里写清是"本轮不碰"，不是忘了。
 - **来源三态要真落地（C8）**：解析 `features.singleMachinePilot`，三态文案进 §5 步 5b，不只停在 §3.2 的承诺。
