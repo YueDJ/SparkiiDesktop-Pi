@@ -25,7 +25,13 @@ export function memoryStorage(): Storage {
   } as Storage;
 }
 
-/** 装一个干净的内存 Storage 到全局（配合 afterEach 的 vi.unstubAllGlobals() 收掉）。 */
+/**
+ * 装一个干净的内存 Storage 到全局（配合 afterEach 的 vi.unstubAllGlobals() 收掉）。
+ *
+ * 注意：这**不再**是为了“修红”——webstorage 那个坑已经由根 vitest.config.ts 的
+ * execArgv 治好了。留着它是为了让“持久化到 localStorage”这类断言读的确实是同一份存储，
+ * 而不是环境里恰好存在的那个全局。别把它当历史包袱删掉。
+ */
 export function installMemoryStorage(): Storage {
   const storage = memoryStorage();
   vi.stubGlobal('localStorage', storage);
