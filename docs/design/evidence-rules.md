@@ -49,3 +49,15 @@
 - [ ] 措辞是**观察**还是**保证**？（"未发现" vs "完整/无异常"）
 - [ ] 合并后确认 **`main` 自己的 run** 是绿的 —— PR 的 checks 不能替代它（两次不同的执行，完全可能一个绿一个红）。
 - [ ] 看到 `Test Files ... passed` 就以为绿了吗？**不**：未处理的 rejection 会让 vitest 退出 1，而所有用例仍显示通过。看进程退出码。
+
+## 已知本机差异（不是你的改动造成的）
+
+在一台**装过 pi 运行时**的 Windows 开发机上跑全量 `pnpm test` / `pnpm lint`，会有几处 CI 上看不到的失败。它们与你的改动无关，判断依据是"在 `main` 上逐字同红"：
+
+| 位置 | 现象 | 为什么 CI 上没有 |
+|---|---|---|
+| `pi-runtime-pool-skill-isolation` / `pi-sdk-host-tools` | 断言期望空列表，本机却看到 pi 自带的 skills 与工具 | CI 的干净 runner 没有本机的 pi 配置与 skills 目录 |
+| `windows-sandbox-spike` | 全量并发时 5000ms 超时，单跑通过 | 非 Windows 上 `skipIf` 跳过，CI 从不运行它 |
+| `pnpm lint`：`runtime.ts:322 prefer-const` | 基线已有 | 与本次改动无关，单独治理 |
+
+**判断方法**：先在 `main` 上跑同一条命令（或 `git stash` 后跑），逐字对比失败集合；能在 `main` 上复现的，就不是你引入的。
