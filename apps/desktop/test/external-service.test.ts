@@ -226,6 +226,10 @@ describe('platform ticket and verified roles (no 12h exchange)', () => {
     }));
     expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders' })).toMatchObject({ ok: true });
     expect(origins).toEqual(['https://platform.example']);
+    // 诊断可读：审计的 request 事件带 origin，且整条审计里没有旧 host。
+    const request = events.find((event) => event.action === 'connector.request');
+    expect(String(request?.payloadSummary)).toContain('origin=https://platform.example');
+    expect(JSON.stringify(events)).not.toContain('127.0.0.1:8000');
   });
 
   it('treats a superseded (disabled) config as platform-managed instead of failing', async () => {

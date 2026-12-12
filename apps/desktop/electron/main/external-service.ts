@@ -232,6 +232,12 @@ function multipartBody(request: ConnectorRequest): { contentType: string; body: 
 function abortError(): ConnectorServiceError {
   return new ConnectorServiceError('ABORTED', 'operation cancelled');
 }
+
+/** 诊断 / 审计用的纯 origin：解析不了就留空，绝不写字面量地址。 */
+function originOf(baseUrl: string | undefined): string | undefined {
+  if (!baseUrl) return undefined;
+  try { return new URL(baseUrl).origin; } catch { return undefined; }
+}
 function delay(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(abortError());
@@ -606,7 +612,11 @@ export class ExternalServiceHub {
       registeredController = controller;
       const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT;
       const timeout = setTimeout(() => controller.abort(), timeoutMs);
-      await this.audit(owner, 'request', serviceId, 'allowed', { method: request.method, path: request.path, requestId });
+      // 审计带 origin（§4.1 前置）：没有它，「票到没到、打到哪」只能靠拓包。
+      const origin = originOf(config.baseUrl);
+      await this.audit(owner, 'request', serviceId, 'allowed', {
+        method: request.method, path: request.path, requestId, ...(origin ? { origin } : {}),
+      });
       try {
         let result: HttpResult | undefined;
         let lastError: unknown;
