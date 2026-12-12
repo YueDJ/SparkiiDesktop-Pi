@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Button } from '@sparkii/ui';
+import { Button, platformSourceCopy } from '@sparkii/ui';
 import type { PlatformStatusView } from '../../electron/preload/api-types.js';
 
 type KnowledgeBinding = { agentId: string; defaultDatasetId: string };
@@ -17,7 +17,7 @@ export type PlatformSectionApi = {
 };
 
 /**
- * 设置 → 知识库 顶部的「平台下发」区（形态稿 05）。
+ * 设置 → 知识与数据 顶部的「平台下发」区（形态稿 05）。
  * 数据集与能力都是内存 read model 的派生视图：这里没有、也不许出现已下载 / 同步 / 缓存字样，
  * 因为磁盘上根本没有平台文档副本。
  *
@@ -160,7 +160,9 @@ export function PlatformSection({ api, onOpenLogin }: {
       <section className="platform-setting-card" data-testid="platform-kb-section">
         <div className="platform-setting-head">
           <h3>平台数据集</h3>
-          <span className="platform-setting-pill platform-setting-pill--platform">由平台下发</span>
+          <span className="platform-setting-pill platform-setting-pill--platform">
+            {platformSourceCopy({ managed: status?.managed === true, state: status?.state ?? 'loggedOut' })}
+          </span>
         </div>
         {connected ? (
           <>
@@ -248,7 +250,9 @@ export function PlatformSection({ api, onOpenLogin }: {
       <section className="platform-setting-card" data-testid="platform-radar-section">
         <div className="platform-setting-head">
           <h3>招标雷达</h3>
-          <span className="platform-setting-pill platform-setting-pill--platform">由平台下发</span>
+          <span className="platform-setting-pill platform-setting-pill--platform">
+            {platformSourceCopy({ managed: status?.managed === true, state: status?.state ?? 'loggedOut' })}
+          </span>
         </div>
         <div className="platform-setting-row">
           <div>

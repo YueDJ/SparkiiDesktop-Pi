@@ -456,6 +456,8 @@ export interface PlatformStatusView {
   source: 'platform' | 'local';
   expiresAt?: string;
   features: { tenderRadar: boolean };
+  /** 平台下发的模型路由地址（`policy.gateway_base_url`）。空/缺省 = 平台未提供，客户端回落本机配置。 */
+  gatewayBaseUrl?: string;
   datasets: PlatformDatasetView[];
   /** 首启且未做选择：界面据此在启动时出登录门（后续启动不出）。 */
   firstRun: boolean;
@@ -676,7 +678,7 @@ export interface SparkiiApi {
     vectorSimilarityWeight?: number;
     bindings?: Array<{ agentId: string; defaultDatasetId: string }>;
     apiKey?: string;
-  }): Promise<{ ok: true }>;
+  }): Promise<{ ok: boolean; error?: string }>;
   saveKnowledgeSettings(backend: KnowledgeBackendId, partial: KnowledgeSettingsPartial): Promise<{ ok: boolean; error?: string }>;
   saveDocumentParseSettings(partial: { idleMinutes: number; keepResident: boolean }): Promise<{ ok: true }>;
   listDocumentParseModules(): Promise<Array<{

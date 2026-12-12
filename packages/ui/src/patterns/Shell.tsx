@@ -8,6 +8,7 @@ import { SessionList, type SessionGroup, type SessionListItem } from './SessionL
 import { StatusBar, type UpdateStatusSummary } from './StatusBar.js';
 import { EMPTY_DOCUMENT_PARSE, RuntimeCenter, type DocumentParseSnapshot, type RuntimePoolSummary } from './RuntimeCenter.js';
 import { ErrorCenterPanel, useErrors } from './ErrorCenter.js';
+import { platformSourceCopy } from './platform-source.js';
 import { TextField } from '../primitives/TextField.js';
 import { UserIcon, ShieldIcon, ChevronRightIcon, SearchIcon, CloseIcon, MinimizeIcon, MaximizeIcon, WindowRestoreIcon, BellIcon, SparkiiMark } from '../icons/index.js';
 
@@ -167,11 +168,7 @@ function platformStateLabel(platform: ShellPlatformIdentity): string {
   }
 }
 
-/** 来源两态（第三态「单机试点」等平台提供字段后再加，计划 P4）。 */
-function platformSourceLabel(platform: ShellPlatformIdentity): string {
-  if (!platform.managed) return '本机配置';
-  return platform.state === 'live' ? '由平台提供' : '由平台托管 · 待重新登录';
-}
+/** 来源文案由 `platformSourceCopy` 统一提供（抽屉与设置页共用）。 */
 
 function isRunningStatus(status: string | undefined): boolean {
   return status === 'running' || status === 'waiting-approval' || status === 'streaming' || status === 'starting';
@@ -567,7 +564,7 @@ export function Shell(props: ShellProps) {
               </div>
               <dl className="ui-account-facts">
                 <div><dt>服务地址</dt><dd title={platform.baseUrl || undefined} data-testid="platform-identity-address">{platform.baseUrl || '未配置'}</dd></div>
-                <div><dt>来源</dt><dd>{platformSourceLabel(platform)}</dd></div>
+                <div><dt>来源</dt><dd>{platformSourceCopy(platform)}</dd></div>
               </dl>
               {platform.managedSaveFailed && (
                 <p className="ui-muted" role="alert">登录状态无法保存，重启后可能需要重新登录。</p>

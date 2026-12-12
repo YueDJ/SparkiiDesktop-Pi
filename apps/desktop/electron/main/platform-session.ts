@@ -52,6 +52,8 @@ interface BootstrapModel {
   };
   session: { sessionId?: string; expiresAt?: string };
   policy: Record<string, unknown>;
+  /** `policy.gateway_base_url`：契约已下发。空/缺省 = 平台不提供模型路由，客户端回落本地手配。 */
+  gatewayBaseUrl?: string;
 }
 
 type ProbeKind = 'ok' | 'unsupported' | 'network';
@@ -277,6 +279,8 @@ export class PlatformSession {
         ? { expiresAt: this.model?.session.expiresAt ?? this.stored?.expiresAt }
         : {}),
       features: { tenderRadar: this.model?.tenant.features.tenderRadar === true },
+      // 模型路由：契约已下发 `gateway_base_url`；空串表示本期不提供，界面据此回落本机配置。
+      ...(this.model?.gatewayBaseUrl ? { gatewayBaseUrl: this.model.gatewayBaseUrl } : {}),
       datasets: this.model?.tenant.datasets.map((item) => ({ ...item })) ?? [],
       firstRun: this.firstRun,
       ...(this.blocked ? { blocked: this.blocked } : {}),
@@ -1119,6 +1123,7 @@ function parseBootstrap(data: Record<string, unknown>, headers: Headers): Bootst
         : {}),
     },
     policy: { ...policy },
+    ...(str(policy.gateway_base_url, 2048) ? { gatewayBaseUrl: str(policy.gateway_base_url, 2048) } : {}),
   };
 }
 

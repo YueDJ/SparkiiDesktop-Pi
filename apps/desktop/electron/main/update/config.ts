@@ -26,6 +26,12 @@ export interface AppSettingsLike {
  * 未注入（单测 / 未配置）时为空串 = 关闭自动检查，设置页可手填。
  * typeof 守卫避免未注入时 ReferenceError。
  */
+/**
+ * 平台接线（计划 v8 §1.1 #12）的显式结论：**更新源本期不接平台**。
+ * 理由：更新源是独立分发的静态文件目录（可能在内网文件服务器或 CDN），
+ * 平台既不下发也不应该下发它；`settings.update.baseUrl` 仍是唯一真源。
+ * 等平台将来提供 update 源字段时再改，不在客户端自行拼平台 origin。
+ */
 export const DEFAULT_UPDATE_URL: string =
   typeof __SPARKII_UPDATE_URL__ !== 'undefined' ? (__SPARKII_UPDATE_URL__ as string) : '';
 
