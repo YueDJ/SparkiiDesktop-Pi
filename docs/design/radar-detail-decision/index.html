@@ -216,20 +216,24 @@ code{font-family:var(--mono)}
 .score-state .ss-note{font-size:11.5px;color:var(--ink-3);line-height:1.55}
 
 
-/* ---------- 对话开关（surface 表头右端，唯一的入口） ---------- */
-.tk-sep{width:1px;height:16px;background:var(--line-strong);margin:0 1px}
-.chat-toggle{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);color:var(--ink);font-size:12px;font-weight:550}
-.chat-toggle:hover{background:var(--hover)}
-.chat-toggle[aria-pressed="true"]{background:var(--hover-2);border-color:var(--line-input)}
-.chat-toggle:focus-visible{box-shadow:0 0 0 3px var(--focus)}
-.chat-toggle .ci{position:relative;width:13px;height:10px;border:1.5px solid currentColor;border-radius:3px;flex:0 0 auto}
-.chat-toggle .ci::after{content:"";position:absolute;left:2px;bottom:-4px;width:4px;height:4px;border-left:1.5px solid currentColor;border-bottom:1.5px solid currentColor}
-.chat-toggle .cunread{width:6px;height:6px;border-radius:999px;background:var(--warn);flex:0 0 auto}
-.chat-toggle .cnone{display:none}
-
-/* ---------- 对话浮层：压住右栏、不挤压内容、无遮罩 ---------- */
-.chat-panel{position:absolute;top:40px;right:0;bottom:0;z-index:6;width:420px;display:flex;flex-direction:column;background:var(--surface);border-left:1px solid var(--line-strong);box-shadow:-18px 0 48px rgba(16,18,23,.13)}
-[data-theme="dark"] .chat-panel{box-shadow:-18px 0 48px rgba(0,0,0,.62),-1px 0 0 rgba(255,255,255,.06)}
+/* ---------- 对话入口：右下角浮动按钮（唯一入口，表头不放） ---------- */
+/* ---------- 对话：右下角浮动按钮（唯一入口） + 浮动卡片 ---------- */
+.chat-fab{position:absolute;right:20px;bottom:20px;z-index:8;display:grid;place-items:center;width:48px;height:48px;padding:0;border:1px solid var(--line-strong);border-radius:999px;background:var(--btn);color:var(--btn-ink);box-shadow:0 8px 24px rgba(16,18,23,.22),0 1px 2px rgba(16,18,23,.12);cursor:pointer}
+.chat-fab:hover{background:var(--btn-hover)}
+.chat-fab:focus-visible{outline:none;box-shadow:0 0 0 3px var(--focus),0 8px 24px rgba(16,18,23,.22)}
+[data-theme="dark"] .chat-fab{box-shadow:0 10px 28px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.12)}
+.chat-fab .cf-ico{position:relative;width:19px;height:15px;border:1.8px solid currentColor;border-radius:4px}
+.chat-fab .cf-ico::after{content:"";position:absolute;left:3px;bottom:-5px;width:5px;height:5px;border-left:1.8px solid currentColor;border-bottom:1.8px solid currentColor}
+.chat-fab[aria-pressed="true"] .cf-ico{width:15px;height:15px;border:0;border-radius:0}
+.chat-fab[aria-pressed="true"] .cf-ico::before,
+.chat-fab[aria-pressed="true"] .cf-ico::after{content:"";position:absolute;left:7px;top:0;width:1.8px;height:15px;background:currentColor;border:0;border-radius:2px}
+.chat-fab[aria-pressed="true"] .cf-ico::before{transform:rotate(45deg)}
+.chat-fab[aria-pressed="true"] .cf-ico::after{transform:rotate(-45deg)}
+.chat-fab .cf-dot{position:absolute;top:7px;right:7px;width:9px;height:9px;border-radius:999px;background:var(--warn);border:2px solid var(--btn)}
+[data-theme="dark"] .chat-fab .cf-dot{border-color:var(--btn-ink)}
+.chat-card{position:absolute;right:20px;bottom:80px;z-index:7;display:flex;flex-direction:column;width:420px;height:min(640px,76vh);background:var(--surface);border:1px solid var(--line-strong);border-radius:14px;box-shadow:0 18px 48px rgba(16,18,23,.18),0 2px 6px rgba(16,18,23,.08);overflow:hidden}
+[data-theme="dark"] .chat-card{box-shadow:0 18px 48px rgba(0,0,0,.7),0 0 0 1px rgba(255,255,255,.06)}
+@media (max-width:899px){ .chat-card{width:auto;left:16px;right:16px;max-width:96%;height:70vh} }
 .cp-head{display:flex;align-items:center;gap:7px;padding:8px 8px 8px 12px;border-bottom:1px solid var(--line);min-width:0}
 .cp-head b{font-size:12.5px;font-weight:650;flex:0 0 auto}
 .cp-ctx{display:inline-flex;align-items:center;gap:4px;max-width:150px;height:22px;padding:0 8px;border:1px solid var(--line-strong);border-radius:999px;background:var(--control);font-size:11.5px;color:var(--ink-2);overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:0 1 auto}
@@ -237,8 +241,6 @@ code{font-family:var(--mono)}
 .cp-sw{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 7px;border:1px solid var(--line-strong);border-radius:999px;background:var(--surface);font-size:11px;color:var(--ink-3)}
 .cp-sw.on{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-ink)}
 .cp-lvl{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 7px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);font-size:11px;color:var(--ink-2)}
-.cp-x{display:grid;place-items:center;width:24px;height:24px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--ink-3);font-size:12px}
-.cp-x:hover{background:var(--hover)}
 .cp-body{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px;padding:12px;background:var(--canvas);overflow-y:auto;scrollbar-width:none}
 .cp-body::-webkit-scrollbar{display:none}
 .cp-hint{font-size:11px;color:var(--ink-3);line-height:1.5}
@@ -286,7 +288,7 @@ code{font-family:var(--mono)}
 /* ---------- 两列主体 ---------- */
 .cols{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 350px;gap:14px;padding-bottom:12px}
 .panel{min-width:0;display:flex;flex-direction:column;gap:12px;overflow:hidden}
-.rail{display:flex;flex-direction:column;gap:12px;min-width:0;overflow:hidden}
+.rail{display:flex;flex-direction:column;gap:12px;min-width:0;overflow:hidden;padding-bottom:64px}
 
 .card{background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow-card);min-width:0}
 .card-h{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--line);font-size:12px;font-weight:600;color:var(--ink)}
@@ -1501,7 +1503,7 @@ code{font-family:var(--mono)}
   </div>
 </div>
 
-<!-- ⑪ 对话默认收起（surface 表头右端一个开关；右栏 350px 常驻） -->
+<!-- ⑪ 对话收起（右下角浮动按钮；右栏 350px 常驻） -->
 <div class="frame" id="s-chat-collapsed" data-screen="chat-collapsed" data-list="shenzhen" data-chat="closed" data-chat-dot="1">
   <div class="pane">
     <header class="dh compact">
@@ -1545,15 +1547,20 @@ code{font-family:var(--mono)}
         </div>
 
         <div class="card">
-          <div class="card-h">对话开关：一个位置，两个页面 <span class="sub">实现口径</span></div>
+          <div class="card-h">对话：右下角一颗按钮 <span class="sub">实现口径</span></div>
           <dl class="spec-row" style="border-top:0">
-            <dt>开关</dt><dd>surface 表头（「已同步」那一行）<b>右端</b>：图标 +「对话」；有未读或生成中才加小圆点，没有就是普通按钮</dd>
-            <dt>详情页</dt><dd>本屏右上角那颗即唯一入口，右栏 350px 常驻不动
-              <div class="mini-strip"><span class="ms-dot"></span>已同步 · 新增 3 条<span class="ms-btn"><span style="width:11px;height:8px;border:1.5px solid currentColor;border-radius:3px"></span>对话<span style="width:6px;height:6px;border-radius:999px;background:var(--warn)"></span></span></div>
+            <dt>入口</dt><dd>右下角<b>圆形浮动按钮 48px</b>（气泡图标），距右 20px、距底 20px；<b>表头不再放「对话」</b>，全局只有这一处</dd>
+            <dt>未读</dt><dd>有未读或生成中：按钮右上角 9px 橙点；没有就是普通按钮
+              <div class="mini-strip" style="justify-content:flex-end;padding:6px 8px">
+                <span style="position:relative;display:grid;place-items:center;width:34px;height:34px;border-radius:999px;background:var(--btn);color:var(--btn-ink)">
+                  <span style="width:14px;height:11px;border:1.6px solid currentColor;border-radius:3px;position:relative"></span>
+                  <span style="position:absolute;top:4px;right:4px;width:7px;height:7px;border-radius:999px;background:var(--warn);border:2px solid var(--btn)"></span>
+                </span>
+              </div>
             </dd>
-            <dt>列表页</dt><dd>同一行同一位置、同一个组件；列表页没有右栏，浮层压住列表右侧</dd>
-            <dt>删掉</dt><dd>右下角那颗浮动 FAB（原来 &lt;1440 才出现）—— 两种入口会让人以为是两个功能</dd>
-            <dt>尺寸</dt><dd>≥ 1440 与 900–1439 都是 <b>420px 浮层压住右栏</b>；&lt; 900 时 <b>max-width:96%</b>，仍可关闭</dd>
+            <dt>列表页</dt><dd>同一位置、同一个组件；列表底部已经预留 <b>padding-bottom:76px</b>（给按钮和 toast 留位），沿用即可</dd>
+            <dt>详情页</dt><dd>本屏右下角那颗即唯一入口；右侧 350px 栏常驻不动</dd>
+            <dt>尺寸</dt><dd>≥ 900：卡片 <b>420 × min(640, 76vh)</b>；&lt; 900：宽度 <b>max-width:96%</b>、高 <b>70vh</b>，仍从底部弹出</dd>
             <dt>默认</dt><dd>首次永远<b>收起</b>；之后按「同一个智能体页」记住上次是开还是收</dd>
           </dl>
         </div>
@@ -1594,7 +1601,7 @@ code{font-family:var(--mono)}
   </div>
 </div>
 
-<!-- ⑫ 对话展开：420px 浮层压住右栏，不挤压正文 -->
+<!-- ⑫ 对话展开：420 × min(640,76vh) 浮动卡片压在右下角，正文不重排 -->
 <div class="frame" id="s-chat-open" data-screen="chat-open" data-list="shenzhen" data-chat="open">
   <div class="pane">
     <header class="dh compact">
@@ -1656,7 +1663,7 @@ code{font-family:var(--mono)}
     </div>
   </div>
 
-  <aside class="chat-panel" aria-label="招标雷达对话">
+  <aside class="chat-card" role="dialog" aria-label="招标雷达对话">
     <header class="cp-head">
       <b>对话</b>
       <span class="pill gray">演示</span>
@@ -1665,7 +1672,6 @@ code{font-family:var(--mono)}
         <span class="cp-sw on" title="允许我的商机进入对话">商机 开</span>
         <span class="cp-sw" title="允许我的补充进入对话">补充 关</span>
         <span class="cp-lvl">标准 ▾</span>
-        <button class="cp-x" aria-label="收起对话">✕</button>
       </span>
     </header>
     <div class="cp-body">
@@ -1689,7 +1695,7 @@ code{font-family:var(--mono)}
     </div>
     <div class="cp-compose">
       <div class="cp-input"><span>问我这条商机的判断依据、报价区间或跟进话术</span><button class="send">发送</button></div>
-      <div class="cp-foot"><span>只带当前商机与团队可见内容</span><span class="spacer">Esc 收起 · 点面板外也收起</span></div>
+      <div class="cp-foot"><span>只带当前商机与团队可见内容</span><span class="spacer">右下角按钮 / Esc / 点卡片外都能收起</span></div>
     </div>
   </aside>
 </div>
@@ -1710,8 +1716,8 @@ var SPEC_NOTES = {
   'peers-empty': ['', '空态区分「数据没有 / 能力没开 / 筛选太窄」三种原因，各自给不同动作：放宽到同省、跨品类参考、或什么都不用做（不是权限问题）。不放「暂无数据」，也不放示例行。'],
   'detail-excluded': ['', '第四种状态：excluded（硬性资格不满足）独立成红底「不适合投标」+ 一句排除原因，不压进「放弃」。分项分数只标「仅供参考、不参与排序」，也不给「加入跟进」这种默认动作；能做的只剩分包 / 转介绍 / 忽略三件。<b>注意</b>：这一态只吃 <code>score.blockers[]</code>，而该字段今天恒空（模型把硬性条款写进了 risks），所以画面是提示词修好后的目标形态；blockers 只是字符串、没有原文锚点，因此排除项不标段号、也不提供跳转。'],
   'attachments': ['', '附件命名：附件 N（M 页），平台能识别时再加 displayName（招标文件 / 评分办法）；没有名字就只给序号，不拿内容哈希当文件名。PDF 预览才有「附件 2 · 第 2 页 / 共 38 页」这种分页，公告正文永远按段落读。'],
-  'chat-collapsed': ['', '默认态：对话收起，唯一入口是 surface 表头右端的「对话」按钮（有未读 / 生成中才带小圆点）。右栏 350px 保持常驻，正文宽度不受影响；右下角那颗 FAB 删掉，只留一个开关。列表页用同一行同一位置的同一个组件。'],
-  'chat-open': ['', '展开态：420px 浮层从右侧滑出，<b>压住右栏</b>、正文宽度不变也不重排；没有全屏遮罩，只靠边缘阴影 + 面板边框分层，可以一边看原文一边对话。关闭＝头部 ×／Esc／点面板外；打开时焦点进输入框；面板内保留上下文 chip、两个隐私开关、详情级别、折叠按钮。']
+  'chat-collapsed': ['', '收起态：对话入口只有<b>右下角一颗 48px 圆形浮动按钮</b>（气泡图标，距右 20 / 距底 20，有未读才在右上角加橙点），表头不再放「对话」。右栏 350px 保持常驻、正文宽度不受影响；列表页同一个位置、同一个组件，底部已经预留 padding-bottom:76px。'],
+  'chat-open': ['', '展开态：从按钮上方 12px 弹出一张 <b>420 × min(640,76vh)</b> 的浮动卡片（不是整条右抽屉），圆角 + 阴影 + 边框分层、<b>无全屏遮罩</b>，后面的招标原文照常可见。按钮本身变成 ×（同一个位置）；Esc 与点卡片外也能关；卡片内保留上下文 chip、两个隐私开关、详情级别、建议问句与输入框。']
 };
 
 
@@ -1782,10 +1788,10 @@ var SPEC_NOTES = {
 
     /* 雷达区 */
     var radar = make('div', 'radar');
-     /* 对话开关：surface 表头（ticker 行）右端，列表页与详情页共用同一个位置。
-       有未读 / 生成中才显示小圆点；没有就只是普通按钮。 */
+     /* 对话入口只有右下角这颗浮动按钮（表头不放），列表页与详情页同一个位置。
+       有未读 / 生成中才显示右上角小圆点；展开时图标变成 ×。 */
     var chatState = frame.dataset.chat || 'closed';
-    var dot = frame.dataset.chatDot === '1' ? '<span class="cunread" aria-label="有未读"></span>' : '';
+    var dot = frame.dataset.chatDot === '1' ? '<span class="cf-dot" aria-hidden="true"></span>' : '';
     var ticker = make('div', 'ticker',
       '<span class="tk-dot"></span><span class="tk-label">已同步</span>' +
       '<span class="tk-run">' +
@@ -1793,13 +1799,7 @@ var SPEC_NOTES = {
         '<span>深圳 南山区人民医院 12-06 <b>公告更正</b>：预算 78 万 → 86 万</span>' +
         '<span>深圳 南山区人民医院 报名 12-11 17:00 截止</span>' +
       '</span>' +
-      '<span class="tk-right">' +
-        '<span class="tk-chip">来源 深圳政府采购网</span><span class="tk-chip">演示数据</span>' +
-        '<span class="tk-sep"></span>' +
-        '<button class="chat-toggle" aria-pressed="' + (chatState === 'open' ? 'true' : 'false') + '" title="对话">' +
-          '<span class="ci" aria-hidden="true"></span>对话' + dot +
-        '</button>' +
-      '</span>');
+      '<span class="tk-right"><span class="tk-chip">来源 深圳政府采购网</span><span class="tk-chip">演示数据</span></span>');
 
     var body = make('div', 'radar-body');
     var mini = make('div', 'minilist');
@@ -1815,8 +1815,13 @@ var SPEC_NOTES = {
     body.appendChild(pane);
     radar.appendChild(ticker);
     radar.appendChild(body);
-    var chatHost = frame.querySelector('.chat-panel');
-    if (chatHost) radar.appendChild(chatHost);
+    var cardHost = frame.querySelector('.chat-card');
+    if (cardHost) radar.appendChild(cardHost);
+    var fab = make('button', 'chat-fab', '<span class="cf-ico" aria-hidden="true"></span>' + dot);
+    fab.setAttribute('aria-pressed', chatState === 'open' ? 'true' : 'false');
+    fab.setAttribute('aria-label', chatState === 'open' ? '收起对话' : '打开对话');
+    fab.setAttribute('title', chatState === 'open' ? '收起对话（Esc）' : '打开对话');
+    radar.appendChild(fab);
 
     var ws = make('div', 'workspace');
     ws.appendChild(railNav);
@@ -1849,7 +1854,7 @@ var SPEC_NOTES = {
     'peers-empty': '08 · 相似案例 / 中标同行 · 空态',
     'detail-excluded': '09 · 首屏  硬性排除（excluded）',
     'attachments': '10 · 附件 tab（附件 N · M 页）',
-    'chat-collapsed': '11 · 对话  默认收起（表头右端一个开关）',
+    'chat-collapsed': '11 · 对话  默认收起（右下角浮动按钮）',
     'chat-open': '12 · 对话  展开（420px 浮层压住右栏）'
   };
 
