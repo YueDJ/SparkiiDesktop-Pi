@@ -264,6 +264,26 @@ function AppShell() {
     setPlatformGateDismissed(false);
     setPlatformGateOpen(true);
   }, []);
+  /**
+   * 抽屉「退出登录」：一次调用两件事——撤销服务端会话（清票）与清掉平台托管标记。
+   * 退出后要停在原地（抽屉不关、就地变未登录视图），所以成功后把整页登录门压住：
+   * 否则 `state` 变 `loggedOut` 会立刻让 LoginGate 盖掉刚才那次点击的结果。
+   * 出口仍在抽屉里——点那里的「登录」会走 openPlatformLogin 重新开门。
+   */
+  const logoutPlatform = useCallback(async () => {
+    const logout = (api as { platformLogout?: (input?: { clearManaged?: boolean }) => Promise<{ ok: boolean; error?: string }> }).platformLogout;
+    if (typeof logout !== 'function') return { ok: false, error: 'PLATFORM_LOGOUT_UNAVAILABLE' };
+    const result = await logout.call(api, { clearManaged: true });
+    if (result?.ok) {
+      setPlatformGateDismissed(true);
+      // 事件（platform-status）是主通路；这里再拉一次，保证丢一次事件也不会停在登录态。
+      const status = (api as { platformStatus?: () => Promise<PlatformStatusView> }).platformStatus;
+      if (typeof status === 'function') {
+        void status().then((value) => setPlatformStatus(value)).catch(() => undefined);
+      }
+    }
+    return { ok: result?.ok === true, ...(result?.error ? { error: result.error } : {}) };
+  }, [api]);
   // 主题的唯一状态：抽屉三档控件与设置页外观 pane 都读它、写它，存储仍是 localStorage['sparkii-theme']。
   const [themeChoice, setThemeChoice] = useState<ThemeChoice>(() => readSavedTheme());
   const changeTheme = useCallback((choice: ThemeChoice) => {
@@ -971,6 +991,7 @@ function AppShell() {
         userRole={roles.length ? roles.join(' · ') : '审核员'}
         platform={platformStatus ?? undefined}
         onPlatformLogin={openPlatformLogin}
+        onPlatformLogout={logoutPlatform}
         onOpenSettings={openSettings}
         themeChoice={themeChoice}
         onThemeChange={changeTheme}

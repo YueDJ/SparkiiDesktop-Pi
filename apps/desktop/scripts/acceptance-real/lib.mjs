@@ -73,9 +73,9 @@ export function statOf(file) {
   }
 }
 
-export async function launchApp(dataDir, extraEnv = {}) {
+export async function launchApp(dataDir, extraEnv = {}, extraArgs = []) {
   const app = await electron.launch({
-    args: ['.'], // load the app directory so app.getVersion() is the app's own version
+    args: ['.', ...extraArgs], // load the app directory so app.getVersion() is the app's own version
     cwd: desktopDir,
     env: {
       ...process.env,
