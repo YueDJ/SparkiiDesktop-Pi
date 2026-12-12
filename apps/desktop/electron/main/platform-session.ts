@@ -248,8 +248,10 @@ export class PlatformSession {
     this.state = this.stored?.token ? 'probing' : 'loggedOut';
     // 设备 ID 在首启生成并落 keyring（不是凭据，但不可搬运）；换机/拷贝数据目录后解不开时会换新。
     this.deviceId = (await this.ensureDeviceId()) ?? undefined;
-    // 30 天清理只在启动跑，失败不影响启动，但必须留痕。
-    void this.cleanupLegacy().catch((error) => this.reportCleanupFailure(error));
+    // 30 天清理只在启动跑；失败不影响启动，但必须留痕。
+    // 这里 await 只为了“启动状态可判定”（测试与诊断都要求 purgedAt 已落盘），
+    // 真正的耗时只发生在过期后的一次性清理。
+    await this.cleanupLegacy().catch((error) => this.reportCleanupFailure(error));
     // 触发点②（§2.4）：上次登录后迁移可能因网络/权限失败，每次启动补做一次。
     // 未登录时不迁移（内部自查），否则会把从没连过平台的人的本地连接停掉。
     void this.supersedeLegacyIfNeeded('startup');

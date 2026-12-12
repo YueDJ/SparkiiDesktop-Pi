@@ -111,6 +111,8 @@ export function PlatformSection({ api, onOpenLogin }: {
   const connected = status?.state === 'live';
   const degraded = status?.state === 'degraded';
   const loggedOut = !status || status.state === 'loggedOut' || status.state === 'expired' || status.state === 'revoked';
+  // 托管 ≠ 可登录（B3/P3）：票被清后仍是托管态，文案要写「登录已失效」而不是「未登录」。
+  const managed = status?.managed === true;
   // 接入关闭是部署闸门，不是会话失效：不提示重新登录，只灰显云端、保留本地能力。
   const accessDisabled = status?.blocked === 'access' || status?.notice === 'access_disabled';
   const datasetIds = status?.datasets.map((dataset) => dataset.id) ?? [];
@@ -226,7 +228,7 @@ export function PlatformSection({ api, onOpenLogin }: {
             <>
               <p className="platform-setting-note">
                 {status?.state === 'revoked' ? '该设备已被注销，请重新登录。'
-                  : status?.state === 'expired' ? '登录已失效，请重新登录。'
+                  : status?.state === 'expired' || (managed && status?.state === 'loggedOut') ? '登录已失效，请重新登录。'
                     : '未登录。登录后自动下发知识库数据集与招标雷达能力。'}
               </p>
               <div className="platform-setting-actions">

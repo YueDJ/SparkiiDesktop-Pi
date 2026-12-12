@@ -301,3 +301,40 @@ describe('Settings knowledge pane', () => {
     expect(await within(group).findByText('图谱暂无数据')).toBeTruthy();
   });
 });
+
+describe('Settings knowledge pane platform management', () => {
+  const status = (state: string) => ({
+    state,
+    managed: true,
+    baseUrl: 'https://platform.example',
+    email: 'sadmin@example.com',
+    source: 'platform',
+    features: { tenderRadar: true },
+    datasets: [],
+    firstRun: false,
+    remembered: true,
+  });
+
+  it.each(['live', 'degraded', 'expired', 'revoked', 'loggedOut'])(
+    'hides every manual connection control while managed (%s)',
+    async (state) => {
+      render(<SettingsView api={makeApi({ platformStatus: vi.fn().mockResolvedValue(status(state)) })} />);
+      fireEvent.click(screen.getByRole('button', { name: '知识库' }));
+      expect(await screen.findByTestId('legacy-connection-superseded')).toBeTruthy();
+      expect(screen.queryByTestId('rag-base-url-input')).toBeNull();
+      expect(screen.queryByTestId('rag-api-key-input')).toBeNull();
+      expect(screen.queryByTestId('sparkiionto-base-url-input')).toBeNull();
+      expect(screen.queryByTestId('sparkiionto-api-token-input')).toBeNull();
+      cleanup();
+    },
+  );
+
+  it('keeps the manual form when the status is not managed', async () => {
+    render(<SettingsView api={makeApi({
+      platformStatus: vi.fn().mockResolvedValue({ ...status('loggedOut'), managed: false }),
+    })} />);
+    fireEvent.click(screen.getByRole('button', { name: '知识库' }));
+    expect(await screen.findByTestId('rag-base-url-input')).toBeTruthy();
+    expect(screen.queryByTestId('legacy-connection-superseded')).toBeNull();
+  });
+});
