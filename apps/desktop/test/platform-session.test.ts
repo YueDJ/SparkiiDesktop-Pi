@@ -624,9 +624,9 @@ describe('platform session misc', () => {
     expect(status.firstRun).toBe(false);
   });
 
-  it('runs the superseded transaction after a successful login and rolls back on failure', async () => {
-    let fail = false;
-    const { session } = await setup({
+  it('retries the legacy migration without rolling the login back when it fails', async () => {
+    let fail = true;
+    const { session, secrets, events } = await setup({
       settings: { rag: { baseUrl: 'http://legacy:9380' } },
       fetchImpl: (url) => {
         if (url.endsWith('/public_key')) return json({ pem: PEM });
@@ -641,35 +641,52 @@ describe('platform session misc', () => {
     await session.init();
     const first = await session.login({ baseUrl: 'https://rag.corp.com', email: 'a@b.c', password: 'x' });
     expect(first.ok).toBe(true);
-    expect((await loadSettings(dir)).legacy?.supersededAt).toBeTruthy();
+    // 迁移是登录的副作用：失败时不写标记、也不回滚票（§2.4）。
+    expect((await loadSettings(dir)).legacy?.supersededAt).toBeFalsy();
+    expect(secrets.data.has(PLATFORM_SESSION_KEY)).toBe(true);
+    expect(session.status().state).not.toBe('loggedOut');
 
-    // Rollback path: a second fresh session with a failing transaction.
-    dir = await mkdtemp(join(tmpdir(), 'platform-session-'));
+    // 下一个触发点补做一次，成功后幂等：再触发不重写、不重复审计。
+    fail = false;
+    await (session as unknown as { supersedeLegacyIfNeeded(t: string): Promise<void> }).supersedeLegacyIfNeeded('bootstrap');
+    const at = (await loadSettings(dir)).legacy?.supersededAt;
+    expect(at).toBeTruthy();
+    await (session as unknown as { supersedeLegacyIfNeeded(t: string): Promise<void> }).supersedeLegacyIfNeeded('startup');
+    expect((await loadSettings(dir)).legacy?.supersededAt).toBe(at);
+    expect(events.filter((event) => event === 'legacy_credentials_superseded')).toHaveLength(1);
+  });
+
+  it('migrates on the offline-start then bootstrap-recovered transition', async () => {
+    let online = false;
     const secrets = new MemorySecrets();
-    fail = true;
-    const second = new PlatformSession({
+    dir = await mkdtemp(join(tmpdir(), 'platform-session-'));
+    await storeTicket(secrets);
+    await saveSettings(dir, {
+      platform: { baseUrl: 'https://rag.corp.com', email: 'zhang@corp.com' },
+      rag: { baseUrl: 'http://legacy:9380' },
+    });
+    const session = new PlatformSession({
       dataDir: dir,
       secrets,
       clientVersion: '3.1.8',
-      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      fetchImpl: (async (input: RequestInfo | URL) => {
         const url = String(input);
-        if (url.endsWith('/public_key')) return json({ pem: PEM });
-        if (url.endsWith('/api/v1/client/login')) return json({ code: 0, data: { token: 'spk_b', session_id: 's' } });
-        if (url.endsWith('/bootstrap')) return json(BOOTSTRAP);
-        return json({ code: 0 });
+        if (!online) throw new Error('offline');
+        return json(BOOTSTRAP);
       }) as typeof fetch,
       deviceName: 'x',
-      disableLegacyServices: async () => { throw new Error('disk full'); },
       probeTimeoutMs: 50,
       requestTimeoutMs: 50,
     });
-    sessions.push(second);
-    await saveSettings(dir, { rag: { baseUrl: 'http://legacy:9380' } });
-    await second.init();
-    const result = await second.login({ baseUrl: 'https://rag.corp.com', email: 'a@b.c', password: 'x' });
-    expect(result.ok).toBe(false);
-    expect(secrets.data.has(PLATFORM_SESSION_KEY)).toBe(false);
-    expect(second.status().state).toBe('loggedOut');
+    sessions.push(session);
+    await session.init();
+    expect(await session.bootstrap()).toBe('degraded');
+    expect((await loadSettings(dir)).legacy?.supersededAt).toBeFalsy();
+    online = true;
+    expect(await session.bootstrap()).toBe('ok');
+    // 等迁移链跑完（bootstrap 的触发点是 fire-and-forget，这里再排一次队只为了 join）。
+    await (session as unknown as { supersedeLegacyIfNeeded(t: string): Promise<void> }).supersedeLegacyIfNeeded('startup');
+    expect((await loadSettings(dir)).legacy?.supersededAt).toBeTruthy();
   });
 });
 

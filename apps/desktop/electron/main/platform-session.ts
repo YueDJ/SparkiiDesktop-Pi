@@ -17,7 +17,7 @@ import type {
   PlatformLoginResult,
   PlatformStatusView,
 } from '../preload/api-types.js';
-import { loadSettings, saveSettings } from './settings.js';
+import { loadSettings, saveSettings, updateSettings } from './settings.js';
 
 export type PlatformState = PlatformStatusView['state'];
 
@@ -196,6 +196,10 @@ export class PlatformSession {
   private readonly running = new Set<AbortController>();
   private cleanupFailure: string | undefined;
   private lastRequestId: string | undefined;
+  /** 旧连接迁移的串行尾：每个触发点各尝试一次，但不并排跑两个迁移。 */
+  private supersedeTail: Promise<void> = Promise.resolve();
+  /** 最近一次 bootstrap 是否成功：触发点③只看「非 ok → ok」的转换。 */
+  private lastBootstrapOk = false;
   private persistedBaseUrl = '';
   private persistedEmail: string | undefined;
   private abortGeneration = 0;
@@ -229,6 +233,9 @@ export class PlatformSession {
     this.deviceId = (await this.ensureDeviceId()) ?? undefined;
     // 30 天清理只在启动跑，失败不影响启动，但必须留痕。
     void this.cleanupLegacy().catch((error) => this.reportCleanupFailure(error));
+    // 触发点②（§2.4）：上次登录后迁移可能因网络/权限失败，每次启动补做一次。
+    // 未登录时不迁移（内部自查），否则会把从没连过平台的人的本地连接停掉。
+    void this.supersedeLegacyIfNeeded('startup');
     return this.status();
   }
 
@@ -475,8 +482,7 @@ export class PlatformSession {
         platform: input.remember === false
           ? { baseUrl, lastLoginAt: iso(this.now()) }
           : { ...platform, baseUrl, email: stored.email, lastLoginAt: iso(this.now()) },
-      }).catch(() => undefined);
-      this.revokedAt = undefined;
+      }).catch(() => undefined);      this.revokedAt = undefined;
       this.firstRun = false;
       this.persistedBaseUrl = baseUrl;
       this.persistedEmail = input.remember === false ? undefined : stored.email;
@@ -487,14 +493,9 @@ export class PlatformSession {
         detail: { code: '0', ...(sessionId ? { session_id: sessionId } : {}) },
       });
       // 票有效即登录成功；bootstrap 失败只影响配置区，不算登录失败（§2.2 第 7 步）。
+      // 旧连接迁移是登录的副作用，不是登录前提：失败只记日志，不回滚登录（§2.4）。
+      await this.supersedeLegacyIfNeeded('login');
       const bootstrap = await this.bootstrap();
-      if (bootstrap === 'ok') {
-        const superseded = await this.supersedeLegacyIfNeeded();
-        if (!superseded.ok) {
-          await this.rollbackLogin();
-          return { ok: false, code: 'UNKNOWN' };
-        }
-      }
       return { ok: true, ...(bootstrap === 'ok' ? {} : { bootstrapFailed: true }) };
     }
     const reason = str(object(envelope?.data)?.reason, 64);
@@ -539,6 +540,9 @@ export class PlatformSession {
   // ── bootstrap ───────────────────────────────────────────────────────────
 
   async bootstrap(): Promise<'ok' | 'degraded' | 'auth' | 'blocked' | 'no-session'> {
+    // 触发点③只看「非 ok → ok」的转换：先把本轮默认为失败，成功分支再置真。
+    const wasOk = this.lastBootstrapOk;
+    this.lastBootstrapOk = false;
     if (!this.stored?.token) {
       this.state = 'loggedOut';
       this.emit();
@@ -579,6 +583,10 @@ export class PlatformSession {
       this.state = 'live';
       this.failure = undefined;
       this.notice = undefined;
+      // 触发点③（§2.4）：bootstrap 从非 ok 转 ok。不能写成「本进程只试一次」，
+      // 否则「离线启动、后来网络恢复」永远不会补做迁移。
+      this.lastBootstrapOk = true;
+      if (!wasOk) void this.supersedeLegacyIfNeeded('bootstrap');
       if (this.model.session.expiresAt) {
         this.stored = { ...this.stored, expiresAt: this.model.session.expiresAt };
         await this.writeStored(this.stored).catch(() => undefined);
@@ -699,38 +707,60 @@ export class PlatformSession {
 
   // ── 旧连接 superseded / 30 天清理 ────────────────────────────────────────
 
-  private async supersedeLegacyIfNeeded(): Promise<{ ok: true } | { ok: false }> {
+  /**
+   * 旧连接迁移（§2.4）：幂等重试，失败只记日志，**不影响启动也不回滚登录**。
+   *
+   * 三个触发点各自尝试一次：登录成功、每次启动、bootstrap 非 ok → ok 的转换。
+   * 每次尝试都重新读 `settings.json`，已写过 `legacy.supersededAt` 就直接返回。
+   */
+  private supersedeLegacyIfNeeded(trigger: 'login' | 'startup' | 'bootstrap'): Promise<void> {
+    const run = this.supersedeTail.then(
+      () => this.runSupersedeLegacy(trigger),
+      () => this.runSupersedeLegacy(trigger),
+    );
+    this.supersedeTail = run.catch(() => undefined);
+    return run;
+  }
+
+  private async runSupersedeLegacy(trigger: 'login' | 'startup' | 'bootstrap'): Promise<void> {
+    // 只有真的登录过才迁移：没票的本地用户继续用自己的旧连接。
+    if (!this.platformSessionExists()) return;
     const settings = await loadSettings(this.options.dataDir);
-    if (settings.legacy?.supersededAt) return { ok: true };
+    if (settings.legacy?.supersededAt) return;
     const legacyConfigured = Boolean(settings.rag?.baseUrl
       || settings.sparkiionto?.baseUrl
       || settings.rag?.bindings?.length
       || settings.sparkiionto?.bindings?.length);
     // 没有旧连接就不写标记，避免把「从来没连过旧服务」的人误标成迁移过。
-    if (!legacyConfigured) return { ok: true };
-    // ① 先写 supersededAt（一次原子 settings 写）。
-    await saveSettings(this.options.dataDir, {
-      ...settings,
-      legacy: { ...(settings.legacy ?? {}), supersededAt: iso(this.now()) },
-    });
+    if (!legacyConfigured) return;
     try {
-      // ② 把 external-services/*.json 置 disabled + superseded。
+      // ① 把 external-services/*.json 置 disabled + superseded，并清内存旧引用。
       await this.options.disableLegacyServices?.();
-      // ③ 清内存旧引用（keyring 缓存在数据层，由来源闸门挡住）。
       this.options.clearLegacyRuntimeRefs?.();
-    } catch (error) {
-      // 任一步失败 → 回滚标记，本次登录不算完成（由调用方回滚）。
-      await saveSettings(this.options.dataDir, {
-        ...(await loadSettings(this.options.dataDir)),
-        legacy: { ...(settings.legacy ?? {}) },
-      }).catch(() => undefined);
-      this.options.log?.('error', 'legacy superseded transaction failed', {
-        error: error instanceof Error ? error.message : String(error),
+      // ② 成功之后才写标记（原子，入 settings 队列）；并发触发也不会重复写。
+      let written = false;
+      await updateSettings(this.options.dataDir, (current) => {
+        if (current.legacy?.supersededAt) return current;
+        written = true;
+        return {
+          ...current,
+          legacy: { ...(current.legacy ?? {}), supersededAt: iso(this.now()) },
+        };
       });
-      return { ok: false };
+      if (written) {
+        this.options.onAudit?.({
+          action: 'legacy_credentials_superseded',
+          detail: { at: iso(this.now()), trigger },
+        });
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.options.log?.('error', 'legacy superseded failed', { error: message, trigger });
+      this.options.registerError?.({
+        message: `旧连接迁移未完成：${message}`,
+        source: 'platform-session.legacy-supersede',
+      });
     }
-    this.options.onAudit?.({ action: 'legacy_credentials_superseded', detail: { at: iso(this.now()) } });
-    return { ok: true };
   }
 
   /** 只在启动跑；幂等。失败必须留痕，不能静默吞。 */
