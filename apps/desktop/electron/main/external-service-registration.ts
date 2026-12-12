@@ -223,6 +223,15 @@ export function tenderRadarRemoteExecutor(rt: Runtime): NonNullable<ExternalServ
   };
 }
 
+/**
+ * 写操作中唯一一条不要求「目标在本机 shared 目录」的动作：平台列表里的团队商机永远不会写进
+ * 本机 `personal/store.json` 的 `data.shared`（那里只记本机私有商机共享给团队的那一刻），
+ * 用它当初筛会把「生成团队详评」全部判成 TARGET_UNKNOWN。放开这一条的前提是服务端校验
+ * （`GET /v1/tenders/:id` 回等 id + privacy==='team'，确认前后各一次）与确认框、审计都原样保留。
+ * 其余写操作（认领/取消认领/状态/反馈/导出/取消/上传/共享/租户配置）继续走目录预判。
+ */
+export const TENDER_RADAR_TARGET_CATALOG_EXEMPT_ACTIONS = ['analysis.create'] as const;
+
 /** Human labels for the native write-confirmation dialog; raw action ids stay in the audit log. */
 const WRITE_ACTION_LABELS: Record<string, string> = {
   'analysis.create': '生成团队详评',
@@ -446,6 +455,7 @@ export function registerTenderRadarExternalService(hub: ExternalServiceHub, rt: 
     configRole: 'admin',
     targetArgument: 'targetTenderId',
     targetCatalog: tenderRadarTargetCatalog(rt),
+    targetCatalogExemptActions: TENDER_RADAR_TARGET_CATALOG_EXEMPT_ACTIONS,
     contextFiles: tenderRadarContextFiles(),
     mockTransport: (request) => {
       if (!['GET', 'POST', 'PUT', 'DELETE'].includes(request.method)) {

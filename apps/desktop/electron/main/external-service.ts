@@ -64,6 +64,14 @@ export interface ExternalServiceDefinition {
   configRole?: 'admin';
   /** Optional service-owned catalogue checked before any target id reaches the network. */
   targetCatalog?(owner: string): Promise<{ ok: true; ids: readonly string[] } | { ok: false; error: { code: string; message: string } }>;
+  /**
+   * Actions whose target is authorized by the server-side `GET /v1/tenders/:id` check alone.
+   * The local catalogue only lists tenders this desktop itself shared, so for team tenders that
+   * came from the platform list it would deny every write with TARGET_UNKNOWN before the server
+   * ever saw the id. Only list actions whose target binding is re-verified by the service itself;
+   * an action missing here keeps the catalogue pre-filter.
+   */
+  targetCatalogExemptActions?: readonly string[];
   /** Name of the immutable target argument revalidated at proposal execution. */
   targetArgument?: string;
   /** Optional main-owned bytes fetched from an already verified team target for cross-agent handoff. */
@@ -965,10 +973,21 @@ export class ExternalServiceHub {
     return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(value) && !/^[A-Za-z]:/.test(value);
   }
 
+  /**
+   * `renderer:<action>` (pre-confirm) and `renderer-execute:<action>` (post-confirm) are the same
+   * write action. Tool names and `approval:` re-checks are never prefixed this way, so an exempted
+   * action stays scoped to the confirmed renderer path it belongs to.
+   */
+  private targetCatalogExempt(serviceId: string, action: string): boolean {
+    const exempt = this.service(serviceId).targetCatalogExemptActions;
+    return Array.isArray(exempt) && exempt.includes(action.replace(/^(?:renderer-execute|renderer):/, ''));
+  }
+
   private async teamTarget(owner: string, serviceId: string, targetTenderId: string, action: string): Promise<{ ok: true; target: Record<string, unknown> } | { ok: false; error: { code: string; message: string } }> {
     try {
       if (!this.safeTargetId(targetTenderId)) throw new Error('invalid target tender id');
-      if (this.service(serviceId).targetCatalog) {
+      const catalogRequired = this.service(serviceId).targetCatalog && !this.targetCatalogExempt(serviceId, action);
+      if (catalogRequired) {
         const catalog = await this.service(serviceId).targetCatalog!(owner);
         if (!catalog.ok || !catalog.ids.includes(targetTenderId)) {
           await this.audit(owner, 'target.unknown_denied', serviceId, 'denied', { action }).catch(() => undefined);
