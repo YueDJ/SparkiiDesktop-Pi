@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isComposing } from '@sparkii/ui';
 import { Icon } from './icons.js';
 import { bandLabel, daysLeft, isPrivate, LOCAL_ONLY_STATUSES, SCORE_BANDS, STATUS_FILTER_LABELS, statusAppliesTo, statusFiltersFor, type Filters, type FilterStatus, type Opportunity, type Scope } from '../model.js';
 
@@ -14,7 +15,7 @@ export function PrivacyBadge({ item }: { item: Opportunity }) { return isPrivate
 function TenderRow({ item, onOpen, measure, selected }: { item: Opportunity; onOpen(item: Opportunity): void; measure?: (node: HTMLTableRowElement | null) => void; selected?: boolean }) {
   const left = daysLeft(item.deadline);
   // Returning from the detail view should say which row was just read.
-  return <tr ref={measure} className={isPrivate(item) ? 'private-row' : ''} aria-selected={selected ? 'true' : 'false'} onClick={() => onOpen(item)} tabIndex={0} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(item); } }}>
+  return <tr ref={measure} className={isPrivate(item) ? 'private-row' : ''} aria-selected={selected ? 'true' : 'false'} onClick={() => onOpen(item)} tabIndex={0} onKeyDown={(event) => { if (isComposing(event.nativeEvent)) return; if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(item); } }}>
     <td>{score(item)}</td><td><div className="opportunity-title" title={item.title}>{item.title}</div><div className="opportunity-meta">{item.buyer || '待补充'}<span className="sep">·</span>{item.region}<PrivacyBadge item={item} /></div></td><td>{item.category}</td><td className="budget-col">{money(isPrivate(item) ? item.budget : item.budget?.amount)}</td><td><span className={left !== null && left <= 7 && left >= 0 ? 'urgent-text' : ''}>{item.deadline?.slice(5) ?? '待确认'}</span>{left !== null ? <small className="deadline-days">{left < 0 ? '已截止' : `${left} 天`}</small> : null}</td><td>{isPrivate(item) ? <><span className={`status-pill ${item.status === 'following' ? 'ok' : ''}`}>{statusNames[item.status ?? 'new']}</span><span className="badge purple" title="本地状态"><Icon name="lock" size={10} /></span></> : <span className={`status-pill ${item.followUp?.status === 'following' ? 'ok' : ''}`}>{statusNames[item.followUp?.status ?? 'new']}</span>}</td><td><button className="icon-btn" aria-label={`查看 ${item.title}`} onClick={(event) => { event.stopPropagation(); onOpen(item); }}><Icon name="arrow" /></button></td>
   </tr>;
 }

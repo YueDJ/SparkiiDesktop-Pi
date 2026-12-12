@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { isComposing } from '@sparkii/ui';
 import { Icon } from './icons.js';
 import { parseAnnouncementLocally, type PrivateOpportunity } from '../model.js';
 import { formatFileSize } from './document-preview.js';
@@ -23,7 +24,8 @@ function useDialog(open: boolean, onClose: () => void) {
       .filter((element) => element.offsetParent !== null);
     (node.querySelector<HTMLElement>('[data-autofocus]') ?? focusable()[0])?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.stopPropagation(); closeRef.current(); return; }
+      // Esc 结束拼音候选时不许关掉对话框：那会连同草稿一起丢掉（现网数据丢失）。
+      if (event.key === 'Escape') { event.stopPropagation(); if (isComposing(event)) return; closeRef.current(); return; }
       if (event.key !== 'Tab') return;
       const list = focusable();
       if (!list.length) return;
