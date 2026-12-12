@@ -346,23 +346,107 @@ describe('反馈渠道 — 明细进弹窗/浮层，主内容零位移', () => {
   });
 
   it('明细弹窗：只读 payload 也能看全文并复制（不走正文流）', async () => {
+    // 剪贴板必须真的存在：以前这条用例是在 `navigator.clipboard` 不存在的 jsdom 里跑，
+    // 复制静默失败也显示「已复制」——那正是本轮修的缺陷，不能再用它当成功路径。
+    Object.assign(navigator, { clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } });
     const onClose = vi.fn();
-    render(
-      <PayloadDialog
-        open
-        title="提示详情"
-        summary={FIGURE_SPEC}
-        payload={FIGURE_SPEC}
-        onClose={onClose}
-      />,
-    );
-    const dialog = screen.getByTestId('payload-dialog');
-    expect(dialog.getAttribute('aria-modal')).toBe('true');
-    expect(screen.getByTestId('payload-dialog-summary').textContent).not.toContain('"nodes"');
-    expect(screen.getByTestId('payload-dialog-payload').textContent).toContain('"nodes"');
-    expect(screen.getByTestId('payload-dialog-copy')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('payload-dialog-copy'));
-    await act(async () => { await Promise.resolve(); });
-    expect(screen.getByTestId('payload-dialog-copy').textContent).toBe('已复制');
+    try {
+      render(
+        <PayloadDialog
+          open
+          title="提示详情"
+          summary={FIGURE_SPEC}
+          payload={FIGURE_SPEC}
+          onClose={onClose}
+        />,
+      );
+      const dialog = screen.getByTestId('payload-dialog');
+      expect(dialog.getAttribute('aria-modal')).toBe('true');
+      expect(screen.getByTestId('payload-dialog-summary').textContent).not.toContain('"nodes"');
+      expect(screen.getByTestId('payload-dialog-payload').textContent).toContain('"nodes"');
+      expect(screen.getByTestId('payload-dialog-copy')).toBeTruthy();
+      fireEvent.click(screen.getByTestId('payload-dialog-copy'));
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.getByTestId('payload-dialog-copy').textContent).toBe('已复制');
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(FIGURE_SPEC);
+    } finally {
+      Object.assign(navigator, { clipboard: undefined });
+    }
+  });
+});
+
+/**
+ * 同族缺陷之五：复制走 `copyText().then(...)`，**没有 catch**。
+ * 剪贴板拒绝时按钮既不报错也不变——用户以为复制成功，粘出来是空的。
+ * 这里钉住：失败必须写在界面上（「复制失败，请手动选择文本复制」），且不留 unhandled rejection。
+ */
+describe('复制失败要有可见反馈', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function clipboardRejecting() {
+    const seen: unknown[] = [];
+    const listener = (reason: unknown) => { seen.push(reason); };
+    process.on('unhandledRejection', listener);
+    Object.assign(navigator, { clipboard: { writeText: vi.fn().mockRejectedValue(new Error('NotAllowedError: 剪贴板被拒绝')) } });
+    return {
+      seen,
+      stop: () => {
+        process.off('unhandledRejection', listener);
+        Object.assign(navigator, { clipboard: undefined });
+      },
+    };
+  }
+
+  async function flushRejections(): Promise<void> {
+    for (let i = 0; i < 2; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  it('明细弹窗：复制失败时按钮上就写着怎么自己复制', async () => {
+    const tracker = clipboardRejecting();
+    try {
+      render(<PayloadDialog open title="提示详情" payload={FIGURE_SPEC} onClose={vi.fn()} />);
+      fireEvent.click(screen.getByTestId('payload-dialog-copy'));
+      await waitFor(() => expect(screen.getByTestId('payload-dialog-copy').textContent)
+        .toBe('复制失败，请手动选择文本复制'));
+      await flushRejections();
+      expect(tracker.seen).toEqual([]);
+    } finally {
+      tracker.stop();
+    }
+  });
+
+  it('提示浮层：复制失败时按钮上就写着怎么自己复制', async () => {
+    const tracker = clipboardRejecting();
+    try {
+      render(
+        <NoticeStack>
+          <NoticeToast text="导出完成" detail={['第一条', '第二条']} onDismiss={vi.fn()} />
+        </NoticeStack>,
+      );
+      fireEvent.click(screen.getByTestId('notice-toast-toggle'));
+      fireEvent.click(screen.getByTestId('notice-toast-copy'));
+      await waitFor(() => expect(screen.getByTestId('notice-toast-copy').textContent)
+        .toBe('复制失败，请手动选择文本复制'));
+      await flushRejections();
+      expect(tracker.seen).toEqual([]);
+    } finally {
+      tracker.stop();
+    }
+  });
+
+  it('剪贴板 API 不可用也算失败（那是没复制，不是复制成功）', async () => {
+    const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.assign(navigator, { clipboard: undefined });
+    try {
+      render(<PayloadDialog open title="提示详情" payload={FIGURE_SPEC} onClose={vi.fn()} />);
+      fireEvent.click(screen.getByTestId('payload-dialog-copy'));
+      await waitFor(() => expect(screen.getByTestId('payload-dialog-copy').textContent)
+        .toBe('复制失败，请手动选择文本复制'));
+    } finally {
+      if (original) Object.defineProperty(navigator, 'clipboard', original);
+      else Object.assign(navigator, { clipboard: undefined });
+    }
   });
 });

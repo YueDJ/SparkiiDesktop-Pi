@@ -22,6 +22,7 @@
  * 页面因此整体上移。
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { runWithLoading } from './run-with-loading.js';
 
 export type FeedbackTone = 'info' | 'ok' | 'error';
 
@@ -64,8 +65,10 @@ export function middleEllipsis(path: string, max = 52): string {
 
 function copyText(text: string): Promise<void> {
   const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
-  if (clipboard?.writeText) return clipboard.writeText(text).catch(() => undefined);
-  return Promise.resolve();
+  // 拿不到剪贴板就是**没复制**：以前这里返回 `Promise.resolve()`，于是按钮照样
+  // 显示「已复制」——用户粘出来是空的。拒绝异常，由调用点写成可见的失败。
+  if (!clipboard?.writeText) return Promise.reject(new Error('剪贴板不可用'));
+  return clipboard.writeText(text);
 }
 
 /**
@@ -142,6 +145,7 @@ export function NoticeToast({
 }) {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const detailLines = detail ?? [];
   const hasDetail = detailLines.length > 0;
   useEffect(() => {
@@ -151,9 +155,14 @@ export function NoticeToast({
     return () => clearTimeout(timer);
   }, [open, onDismiss, ttlMs]);
   const copy = () => {
-    void copyText(detailLines.join('\n') || text).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+    // 复制没有 loading：要的是**结果**——成功「已复制」、失败就写着怎么自己复制。
+    void runWithLoading(() => copyText(detailLines.join('\n') || text), {
+      onValue: () => {
+        setCopyFailed(false);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      },
+      onError: () => setCopyFailed(true),
     });
   };
   return (
@@ -190,7 +199,7 @@ export function NoticeToast({
             ))}
           </ul>
           <button type="button" className="bw-link-btn" data-testid={`${testId}-copy`} onClick={copy}>
-            {copied ? '已复制' : '复制全部'}
+            {copied ? '已复制' : copyFailed ? '复制失败，请手动选择文本复制' : '复制全部'}
           </button>
         </div>
       ) : null}
@@ -236,6 +245,7 @@ export function PayloadDialog({
   hint?: string;
 }) {
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
@@ -281,10 +291,14 @@ export function PayloadDialog({
   }, [open, onClose]);
 
   const copy = useCallback(() => {
-    void copyText(payload).then(() => {
-      setCopied(true);
-      if (timer.current) clearTimeout(timer.current);
-      timer.current = setTimeout(() => setCopied(false), 1500);
+    void runWithLoading(() => copyText(payload), {
+      onValue: () => {
+        setCopyFailed(false);
+        setCopied(true);
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = setTimeout(() => setCopied(false), 1500);
+      },
+      onError: () => setCopyFailed(true),
     });
   }, [payload]);
   if (!open) return null;
@@ -320,7 +334,7 @@ export function PayloadDialog({
         )}
         <div className="bw-modal-actions">
           <button type="button" className="bw-link-btn" data-testid={`${testId}-copy`} onClick={copy}>
-            {copied ? '已复制' : '复制'}
+            {copied ? '已复制' : copyFailed ? '复制失败，请手动选择文本复制' : '复制'}
           </button>
           <span className="bw-modal-actions-gap" />
           <button type="button" className="bw-btn" data-testid={`${testId}-cancel`} onClick={onClose}>取消</button>
