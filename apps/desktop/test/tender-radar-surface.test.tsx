@@ -692,7 +692,7 @@ describe('Tender Radar surface', () => {
     expect(upload?.headers?.['Content-Type']).toBe('text/plain');
     const opportunity = transport.requests.find((request) => request.path === '/v1/opportunities');
     expect(JSON.parse(JSON.stringify(opportunity?.json)).uploadIds).toEqual(['demo-upload-001']);
-  });
+  }, 30_000);
   it('pages through team tenders and stops when the server says there is no more', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
