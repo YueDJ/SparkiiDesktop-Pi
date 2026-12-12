@@ -38,10 +38,12 @@ import {
 } from '@sparkii/ui';
 import './radar.css';
 
-/** 聊天面板开关的存档键：同一台机器上回访招标雷达页读回上次的开关，首次进页面是收起。 */
-const CHAT_OPEN_KEY = 'radar:chatOpen';
+/** 聊天面板开关的存档键：同一台机器上回访招标雷达页读回上次的开关，首次进页面是收起。
+ *  导出是给测试用的单一口径：改 key 的时候测试跟着改，而不是两边各存一份字符串、
+ *  改完还各自绿着。 */
+export const CHAT_OPEN_STORAGE_KEY = 'radar:chatOpen';
 function readChatOpen(): boolean {
-  try { return localStorage.getItem(CHAT_OPEN_KEY) === 'open'; } catch { return false; }
+  try { return localStorage.getItem(CHAT_OPEN_STORAGE_KEY) === 'open'; } catch { return false; }
 }
 /** 卡片两行头部的断点：按卡片自己的宽度算，不按窗口（见 radar.css 顶部注释）。 */
 const CHAT_TWO_ROW_MIN_WIDTH = 520;
@@ -179,7 +181,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     return `${entries.length}:${(entries[entries.length - 1] as { id?: string } | undefined)?.id ?? ''}`;
   }, [session.entries]);
   useEffect(() => {
-    try { localStorage.setItem(CHAT_OPEN_KEY, chatOpen ? 'open' : 'closed'); } catch { /* storage unavailable */ }
+    try { localStorage.setItem(CHAT_OPEN_STORAGE_KEY, chatOpen ? 'open' : 'closed'); } catch { /* storage unavailable */ }
   }, [chatOpen]);
   // 展开/收起两个方向都在这里收口：展开把焦点交给输入框（面板从不可交互变回可交互），
   // 收起把焦点还给启动按钮。守卫用 chatWasOpenRef，首屏「本来就是收起」不能触发聚焦。

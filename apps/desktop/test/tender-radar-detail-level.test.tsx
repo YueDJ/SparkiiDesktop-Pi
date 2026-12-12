@@ -12,6 +12,7 @@ import TenderRadarSurface from '../agents/tender-radar/surface/index.js';
 import { ApprovalInboxProvider } from '../src/trust/ApprovalInbox.js';
 import { RadarApi } from '../agents/tender-radar/surface/api-client.js';
 import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js';
+import { installMemoryStorage } from './fixtures/memory-storage.js';
 import type { AgentSurfaceProps } from '../src/surface/contract.js';
 
 const noopActions: AgentSurfaceProps['actions'] = {
@@ -89,13 +90,14 @@ function mockWindow(over: Record<string, unknown> = {}) {
   return sparkii;
 }
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('radar chat panel · 详略档入口', () => {
   beforeEach(() => {
     mockWindow();
-    // 面板开关记在 localStorage 上：每个用例从「第一次进这个页面」开始。
-    localStorage.clear();
+    // 面板开关记在 localStorage 上：每个用例从「第一次进这个页面」开始（显式内存实现，
+    // 不依赖运行环境带不带全局 localStorage）。
+    installMemoryStorage();
   });
 
   it('面板头部能切换详略档，切换写回同一份设置，工具卡随之折叠/展开', async () => {

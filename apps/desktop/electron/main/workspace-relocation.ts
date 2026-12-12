@@ -16,8 +16,13 @@
  * Dependencies are injected so the whole flow is unit-testable without Electron.
  */
 import { cp, mkdir, readdir, rm, stat } from 'node:fs/promises';
-import { isAbsolute, resolve, sep } from 'node:path';
-import { admitWorkspace } from '@sparkii/approval';
+import {
+  admitWorkspace,
+  isAbsolutePath,
+  isSameOrDescendantPath,
+  joinPath,
+  resolveSinglePath,
+} from '@sparkii/approval';
 import type {
   ProtectedRoot,
   WorkspacePathProbe,
@@ -91,16 +96,15 @@ export interface RelocateRequest {
 }
 
 function isCaseInsensitiveEqual(a: string, b: string): boolean {
-  const normalize = (p: string) => resolve(p).replace(/[\\/]+$/, '').toLowerCase();
+  const normalize = (p: string) => resolveSinglePath(p).replace(/[\\/]+$/, '').toLowerCase();
   return normalize(a) === normalize(b);
 }
 
 /** True when target equals source or is nested under it (either direction). */
 function isSameOrNested(source: string, target: string): boolean {
-  const norm = (p: string) => resolve(p).replace(/[\\/]+$/, '') + sep;
-  const s = norm(source);
-  const t = norm(target);
-  return s === t || s.startsWith(t) || t.startsWith(s);
+  // 按**路径段**比，不用字符串前缀：`C:/a` 不能把 `C:/ab` 判成它的子目录。
+  // 形态中立（win32 形态走 win32 语义），否则 POSIX 上 `C:/x` 会被拼成宿主的当前目录。
+  return isSameOrDescendantPath(source, target) || isSameOrDescendantPath(target, source);
 }
 
 async function directoryStats(
@@ -112,7 +116,7 @@ async function directoryStats(
   async function walk(current: string): Promise<void> {
     const entries = await fs.readdir(current, { withFileTypes: true });
     for (const entry of entries) {
-      const full = resolve(current, entry.name);
+      const full = joinPath(current, entry.name);
       if (entry.isDirectory()) {
         await walk(full);
       } else {
@@ -160,7 +164,7 @@ export async function relocateWorkspace(
   const rec = deps.getSession(sessionId);
   if (!rec) return fail('NO_SESSION', 'session not found');
   const oldPath = String(rec.workspacePath ?? '').trim();
-  if (!isAbsolute(newPathRaw) || !oldPath) {
+  if (!isAbsolutePath(newPathRaw) || !oldPath) {
     await audit('failed', 'relocate.invalid-path', 'path must be absolute');
     return fail('INVALID_PATH', 'newPath must be an absolute path');
   }
@@ -168,8 +172,8 @@ export async function relocateWorkspace(
     await audit('failed', 'relocate.same-path', 'source and target are identical');
     return fail('SAME_PATH', 'source and target are the same path');
   }
-  const sourceDir = resolve(oldPath);
-  const targetDir = resolve(newPathRaw);
+  const sourceDir = resolveSinglePath(oldPath);
+  const targetDir = resolveSinglePath(newPathRaw);
 
   const sourceInfo = await deps.pathProbe.inspect(sourceDir).catch(() => null);
   if (!sourceInfo || sourceInfo.exists === false || !sourceInfo.isDirectory) {
@@ -204,8 +208,8 @@ export async function relocateWorkspace(
     await audit('failed', 'relocate.reparse-target', 'target is a reparse point or hard-link alias');
     return fail('ADMISSION_FAILED', 'target is a reparse point or hard-link alias');
   }
-  const canonicalTarget = resolve(targetInfo.canonicalPath);
-  const canonicalSource = resolve(sourceInfo.canonicalPath);
+  const canonicalTarget = resolveSinglePath(targetInfo.canonicalPath);
+  const canonicalSource = resolveSinglePath(sourceInfo.canonicalPath);
   if (isSameOrNested(canonicalSource, canonicalTarget)) {
     await audit('failed', 'relocate.canonical-nested', 'canonical target nests with source');
     return fail('NESTED_PATH', 'canonical target must not nest with source');
