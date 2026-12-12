@@ -8,7 +8,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { normalizeSpec } from '../agents/bid-writing/surface/figure-converter.js';
-import { FIGURE_HTML_WIDTH, toHtml } from '../agents/bid-writing/surface/figure-html.js';
+import { FIGURE_HTML_MAX_HEIGHT, FIGURE_HTML_WIDTH, toHtml } from '../agents/bid-writing/surface/figure-html.js';
 import { LINE, headOf, headerHeight } from '../shared/figures/figure-frame.js';
 
 const ARCH = {
@@ -89,7 +89,7 @@ describe('图头三段：标题关 / 单位开 / 类型标签关', () => {
     expect(archKind).toContain('<div class="kind">架构图</div>');
   });
 
-  it('高度跟着实际印出的图头走：标题行 18、标签行 15，折行标题更高', () => {
+  it('高度跟着实际印出的图头走：标题行 18、标签行 16，折行标题更高', () => {
     const off = toHtml(normalizeSpec(ARCH)!); // 结构图默认无图头
     const on = toHtml(normalizeSpec({ ...ARCH, showInnerTitle: true })!);
     const archHead = headOf({ showInnerTitle: true }, undefined, '架构图');
@@ -102,10 +102,27 @@ describe('图头三段：标题关 / 单位开 / 类型标签关', () => {
       headerHeight(longTitle, FIGURE_HTML_WIDTH, { title: true, label: null }),
     ).toBeGreaterThan(headerHeight(ARCH.title, FIGURE_HTML_WIDTH, { title: true, label: null }));
 
-    // 数据图默认只有一行标签（15 + 21），比「标签 + 标题」矮，但比完全没有图头高。
+    // 数据图默认只有一行标签（`LINE.kind` + `HEAD_BOX`），比「标签 + 标题」矮。
+    //
+    // 但**总高不会因此变大**：数据图的绘图区是按「整图落在类型上限内」反向预算的
+    // （`figure-chart-html.ts` 的 `bodyBudgetOf()`），印了右上单位，绘图区就矮一个图头，
+    // 整图高度保持不变——这是设计，不是漏算（藏了单位就多给图 37px）。
+    // 所以这里判的是「图头确实进了预算」，而不是「总高差 37」：
+    //   ① 标签真的印出来；② 不印标签时 svg 主体**正好高出**一个图头；③ 总高不变且不超上限。
     const bar = toHtml(normalizeSpec(BAR)!);
     const barNoHead = toHtml(normalizeSpec({ ...BAR, showInnerUnit: false })!);
-    expect(bar.height - barNoHead.height).toBe(LINE.kind + 21);
+    const barHead = { title: false, label: '单位：台（个/套）' } as const;
+    const headBox = headerHeight(BAR.title, FIGURE_HTML_WIDTH, barHead);
+    expect(headBox).toBe(LINE.kind + 21);
+    expect(bar.html).toContain('<div class="kind">单位：台（个/套）</div>');
+    expect(barNoHead.html).not.toContain('class="kind"');
+    const svgHeight = (html: string) => {
+      const match = /<svg[^>]*\sheight="([0-9]+)"/.exec(html);
+      return match ? Number(match[1]) : Number.NaN;
+    };
+    expect(svgHeight(barNoHead.html) - svgHeight(bar.html)).toBe(headBox);
+    expect(bar.height).toBe(barNoHead.height);
+    expect(bar.height).toBeLessThanOrEqual(FIGURE_HTML_MAX_HEIGHT);
     // 两块都不印时高度是 0：不把图头留成空白。
     expect(headerHeight(BAR.title, FIGURE_HTML_WIDTH, { title: false, label: null })).toBe(0);
   });

@@ -17,11 +17,17 @@
  *  6. never throw raw success on any rejected operation.
  */
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
 import type { AuditStore } from '@sparkii/approval';
 import type { ChatSessionStore } from '../chat-session-store.js';
-import { isPathInside, isPlatformReservedPath } from '@sparkii/agent-host';
-import { admitWorkspace } from '@sparkii/approval';
+import { isPlatformReservedPath } from '@sparkii/agent-host';
+import {
+  admitWorkspace,
+  dirnamePath,
+  isSameOrDescendantPath,
+  joinPath,
+  resolvePath,
+  resolveSinglePath,
+} from '@sparkii/approval';
 import type { RuntimeSecurity } from '../runtime.js';
 import {
   collectWorkspaceTree,
@@ -130,8 +136,8 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
       return deny(deps, req, op, 'DENIED', admission.reason ?? 'workspace admission failed');
     }
     return {
-      workspaceRoot: resolve(workspaceRoot),
-      canonicalRoot: resolve(admission.canonicalPath),
+      workspaceRoot: resolveSinglePath(workspaceRoot),
+      canonicalRoot: resolveSinglePath(admission.canonicalPath),
       profileId: rec.profileId,
     };
   };
@@ -148,9 +154,9 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
     allowMissing: boolean,
   ): Promise<string | Extract<WorkspaceFileResult, { ok: false }>> => {
     const security = deps.security!;
-    const absolute = resolve(ctx.workspaceRoot, rel);
+    const absolute = resolvePath(ctx.workspaceRoot, rel);
     // Lexical check first (catches .., absolute escapes) against canonical root.
-    if (!isPathInside(ctx.canonicalRoot, absolute)) {
+    if (!isSameOrDescendantPath(ctx.canonicalRoot, absolute)) {
       return deny(deps, req, op, 'DENIED', 'target escaped the workspace', ctx);
     }
     const inspected = await security.pathProbe.inspect(absolute);
@@ -158,12 +164,12 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
       return deny(deps, req, op, 'DENIED', '.sparkii 是平台保留目录', ctx);
     }
     let component = absolute;
-    while (component !== ctx.workspaceRoot && isPathInside(ctx.workspaceRoot, component)) {
+    while (component !== ctx.workspaceRoot && isSameOrDescendantPath(ctx.workspaceRoot, component)) {
       const info = await security.pathProbe.inspect(component);
       if (info.isReparsePoint) {
         return deny(deps, req, op, 'DENIED', 'target path component is a reparse point', ctx);
       }
-      component = dirname(component);
+      component = dirnamePath(component);
     }
     if (inspected.isReparsePoint) {
       return deny(deps, req, op, 'DENIED', 'target is a reparse point', ctx);
@@ -179,7 +185,7 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
       return deny(deps, req, op, 'INVALID', 'target does not exist', ctx);
     }
     // Canonical identity must still be inside the root (defeats symlink parents).
-    if (!isPathInside(ctx.canonicalRoot, resolve(inspected.canonicalPath))) {
+    if (!isSameOrDescendantPath(ctx.canonicalRoot, resolveSinglePath(inspected.canonicalPath))) {
       return deny(deps, req, op, 'DENIED', 'canonical target escaped the workspace', ctx);
     }
     return inspected.canonicalPath;
@@ -238,9 +244,9 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
             if (typeof req.content !== 'string') return deny(deps, req, op, 'INVALID', 'content required', ctx);
             const target = await verifyTarget(req, op, ctx, rel, true);
             if (typeof target !== 'string') return target;
-            await mkdir(dirname(target), { recursive: true });
+            await mkdir(dirnamePath(target), { recursive: true });
             // Atomic replace via temp file in the same directory.
-            const temp = join(dirname(target), `.${Math.random().toString(36).slice(2)}.tmp`);
+            const temp = joinPath(dirnamePath(target), `.${Math.random().toString(36).slice(2)}.tmp`);
             await writeFile(temp, req.content, 'utf8');
             await rename(temp, target);
             await auditOk(req, op, ctx);
@@ -251,8 +257,8 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
             const target = await verifyTarget(req, op, ctx, rel, true);
             if (typeof target !== 'string') return target;
             const bytes = Buffer.from(req.bytesBase64, 'base64');
-            await mkdir(dirname(target), { recursive: true });
-            const temp = join(dirname(target), `.${Math.random().toString(36).slice(2)}.tmp`);
+            await mkdir(dirnamePath(target), { recursive: true });
+            const temp = joinPath(dirnamePath(target), `.${Math.random().toString(36).slice(2)}.tmp`);
             await writeFile(temp, bytes);
             await rename(temp, target);
             await auditOk(req, op, ctx);
@@ -277,7 +283,7 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
           case 'delete': {
             const target = await verifyTarget(req, op, ctx, rel, false);
             if (typeof target !== 'string') return target;
-            if (resolve(target) === ctx.canonicalRoot) {
+            if (resolveSinglePath(target) === ctx.canonicalRoot) {
               return deny(deps, req, op, 'DENIED', 'workspace root cannot be deleted', ctx);
             }
             await fenceTree(target);
@@ -293,11 +299,11 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
             if (toRel === null) return deny(deps, req, op, 'INVALID', 'invalid destination', ctx);
             const to = await verifyTarget(req, op, ctx, toRel, true);
             if (typeof to !== 'string') return to;
-            if (resolve(from) === ctx.canonicalRoot || resolve(to) === ctx.canonicalRoot) {
+            if (resolveSinglePath(from) === ctx.canonicalRoot || resolveSinglePath(to) === ctx.canonicalRoot) {
               return deny(deps, req, op, 'DENIED', 'workspace root cannot be moved', ctx);
             }
             await fenceTree(from);
-            await mkdir(dirname(to), { recursive: true });
+            await mkdir(dirnamePath(to), { recursive: true });
             await rename(from, to);
             await auditOk(req, op, ctx);
             return { ok: true, op, path: toRel };

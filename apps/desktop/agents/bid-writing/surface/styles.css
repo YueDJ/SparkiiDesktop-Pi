@@ -325,7 +325,7 @@
   font-size: var(--bw-font-xs);
   letter-spacing: 0.02em;
 }
-.bw-manuscript-group.is-high .bw-manuscript-group-head { color: var(--bw-risk, #b42318); }
+.bw-manuscript-group.is-high .bw-manuscript-group-head { color: var(--bw-risk); }
 .bw-manuscript-group.is-medium .bw-manuscript-group-head { color: var(--bw-accent-ink); }
 .bw-manuscript-group.is-low .bw-manuscript-group-head { color: var(--bw-text-3); }
 .bw-manuscript-list {
@@ -343,9 +343,9 @@
 
 /* 体检拦住导出（残留占位语法）：跟「导出完成」的蓝横幅区分开。 */
 .bw-export-banner.bw-export-blocked {
-  border: 1px solid var(--bw-risk, #b42318);
+  border: 1px solid var(--bw-risk);
   background: var(--bw-risk-bg);
-  color: var(--bw-risk, #b42318);
+  color: var(--bw-risk);
 }
 
 /* 本次导出格式：摘要一行 + 逐条对照（要求原文 → 落到的设置）。 */
@@ -624,7 +624,7 @@
   border: 1px solid var(--bw-border-strong);
   border-radius: var(--bw-r-card);
   /* 代码区是深底（`--bw-code-bg` = 主题的 toastBg），字色必须走 `--bw-code-text`（toastText）。
-     曾经在这里写 `var(--bw-text)`：浅色下 #14161A 的正文色压在 #16181C 的深底上，
+     曾经在这里写 `var(--bw-text)`：浅色主题的正文色压在深底上，
      对比度 1.02:1 —— 截图里就是一块“看不见的黑色块”。与聊天里的 `.bw-msg-text pre` 同一套口径。 */
   color: var(--bw-code-text);
   caret-color: var(--bw-code-text);

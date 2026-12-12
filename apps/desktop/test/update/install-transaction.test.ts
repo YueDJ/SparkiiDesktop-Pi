@@ -122,6 +122,9 @@ function fakes(extra: Partial<InstallDeps> = {}) {
     },
     release: makeRelease(),
     readRegistry: async () => REG_TEXT,
+    // Windows 安装事务所用的平台门禁：生产缺省 process.platform；单测在 Linux CI 上
+    // 也必须跑「Windows 现场」，而不是「非 win32 ⇒ 一律 null」那条旁路。
+    platform: 'win32',
     txnId: 'txn-1',
     pid: 4321,
     execPath: 'D:\\software\\SparkiiPi\\Sparkii.exe',   // 必须落在注册表指向的安装目录内（不变量 4）
@@ -732,12 +735,15 @@ describe('注入缝的默认行为（生产路径不得因缺注入而放行）'
     expect(unc.reason).toBe('INSTALL_DIR_TOO_BROAD');
     const home = String(process.env.USERPROFILE ?? process.env.HOME ?? '');
     if (home) {
-      const broad = assertInstallDirAnchored(home, `${home}\\Sparkii.exe`);
+      // 平台原生分隔符：这条验的是「主目录本身当安装目录要拒」，不是"反斜杠语义"。
+      // 用反斜杠拼一个 POSIX 主目录（`/home/x\Sparkii.exe`）时 dirname 根本切不开，
+      // 测到的是拼字符串的手误，不是产品的兜底判据。
+      const broad = assertInstallDirAnchored(home, join(home, 'Sparkii.exe'));
       expect(broad.ok).toBe(false);
       expect(broad.reason).toBe('INSTALL_DIR_TOO_BROAD');
       // 主目录下面一层的正常安装目录不受影响（证明这条不是「把 LOCALAPPDATA 整片误杀」）。
-      expect(assertInstallDirAnchored(`${home}\\AppData\\Local\\Programs\\Sparkii`,
-        `${home}\\AppData\\Local\\Programs\\Sparkii\\Sparkii.exe`).ok).toBe(true);
+      const nested = join(home, 'AppData', 'Local', 'Programs', 'Sparkii');
+      expect(assertInstallDirAnchored(nested, join(nested, 'Sparkii.exe')).ok).toBe(true);
     }
   });
 

@@ -1,8 +1,9 @@
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { removeTempTree } from './support/remove-temp-tree.js';
 import {
   PlatformSession,
   DEVICE_ID_KEY,
@@ -56,7 +57,9 @@ let dir = '';
 const sessions: PlatformSession[] = [];
 afterEach(async () => {
   for (const session of sessions.splice(0)) session.abortPlatformRequests();
-  if (dir) await rm(dir, { recursive: true, force: true });
+  // 删后校验 + 有界重试：`init()` 留下的后台迁移可能刚好在这一刻落盘。
+  // 判据是「目录真的不在了」，不是「等久一点」（见 support/remove-temp-tree.ts）。
+  await removeTempTree(dir);
   dir = '';
 });
 
