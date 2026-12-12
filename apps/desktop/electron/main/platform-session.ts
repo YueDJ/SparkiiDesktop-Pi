@@ -145,6 +145,17 @@ function iso(ms: number): string {
   return new Date(ms).toISOString();
 }
 
+/** server.base_url 必须是纯 origin（scheme + host + port）；带路径时只保留 origin。 */
+function platformOrigin(raw: string): string | null {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 平台模式下知识库请求的失败归类。两套信封各写各的：
  *  · 平台信封只认 data.reason=client_access_disabled（不是会话失效，不清票、不提示重登）；
@@ -393,7 +404,11 @@ export class PlatformSession {
     const ticket = this.stored?.token;
     const baseUrl = this.model?.server.baseUrl ?? this.persistedBaseUrl;
     if (!ticket || !baseUrl) return null;
-    return { baseUrl, credential: ticket };
+    // 雷达/知识库都走**同源反代**：scheme+host 取自 server.base_url，路径由客户端常量 `/v1`。
+    // 这里只交出纯 origin，避免下发的地址带路径时被拼成 `/api/v1/v1/...`。
+    const origin = platformOrigin(baseUrl);
+    if (!origin) return null;
+    return { baseUrl: origin, credential: ticket };
   }
 
   /** 按平台用户主键判断「是不是我认领的」（不再用 OS 用户名）。 */

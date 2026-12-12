@@ -740,6 +740,29 @@ describe('platform managed marker', () => {
     expect(events.filter((event) => event === 'platform_managed_cleared')).toHaveLength(1);
   });
 
+  it('hands out a pure origin for same-origin radar and knowledge routing', async () => {
+    const secrets = new MemorySecrets();
+    dir = await mkdtemp(join(tmpdir(), 'platform-session-'));
+    // 即使存量配置里的地址带了路径，交出去的也必须是 scheme+host。
+    await saveSettings(dir, { platform: { baseUrl: 'https://rag.corp.com/legacy/path', email: 'zhang@corp.com' } });
+    await storeTicket(secrets);
+    const session = new PlatformSession({
+      dataDir: dir,
+      secrets,
+      clientVersion: '3.1.8',
+      fetchImpl: (async () => json({})) as typeof fetch,
+      deviceName: 'x',
+      probeTimeoutMs: 50,
+      requestTimeoutMs: 50,
+    });
+    sessions.push(session);
+    await session.init();
+    expect(session.knowledgeConnection()).toEqual({
+      baseUrl: 'https://rag.corp.com',
+      credential: 'spk_secret',
+    });
+  });
+
   it('reports a failed marker write instead of swallowing it', async () => {
     dir = await mkdtemp(join(tmpdir(), 'platform-session-'));
     const blocker = join(dir, 'not-a-directory');

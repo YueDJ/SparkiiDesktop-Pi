@@ -198,8 +198,11 @@ describe('platform ticket and verified roles (no 12h exchange)', () => {
 
   it('routes to the platform origin even when the stored file still points at an old host (P1)', async () => {
     const origins: string[] = [];
+    const urls: string[] = [];
     const fetchImpl = vi.fn(async (input: string | URL | Request) => {
-      origins.push(new URL(String(input)).origin);
+      const url = new URL(String(input));
+      origins.push(url.origin);
+      urls.push(url.toString());
       return json({ ok: true });
     }) as unknown as typeof fetch;
     const base = mkdtempSync(join(tmpdir(), 'sparkii-platform-origin-'));
@@ -226,6 +229,8 @@ describe('platform ticket and verified roles (no 12h exchange)', () => {
     }));
     expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders' })).toMatchObject({ ok: true });
     expect(origins).toEqual(['https://platform.example']);
+    // 路径是客户端常量 `/v1`，不是 server.radar_prefix / api_prefix 拼出来的。
+    expect(urls).toEqual(['https://platform.example/v1/tenders']);
     // 诊断可读：审计的 request 事件带 origin，且整条审计里没有旧 host。
     const request = events.find((event) => event.action === 'connector.request');
     expect(String(request?.payloadSummary)).toContain('origin=https://platform.example');
