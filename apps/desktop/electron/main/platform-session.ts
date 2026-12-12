@@ -326,6 +326,17 @@ export class PlatformSession {
     return this.platformSessionExists();
   }
 
+  /**
+   * 用户登录时填的平台地址的 origin（scheme+host+port）。
+   * 明文 HTTP 例外只认这个 origin：bootstrap 的 server.base_url 必须与它同源，
+   * 否则一个被篡改的 bootstrap 就能把客户端引到任意明文地址。
+   */
+  loginOrigin(): string | null {
+    const base = this.stored?.baseUrl ?? this.persistedBaseUrl;
+    if (!base) return null;
+    try { return new URL(base).origin; } catch { return null; }
+  }
+
   // ── 设置落盘（失败必须可见，不许 .catch(() => undefined)） ─────────────
 
   /**

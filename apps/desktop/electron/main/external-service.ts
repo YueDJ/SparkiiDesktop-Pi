@@ -106,6 +106,10 @@ export interface ExternalServiceOptions {
   clientVersion?: string;
   /** 平台模式下的同源地址（来自 bootstrap.server.base_url）：雷达地址随平台下发。 */
   platformBaseUrl?(): string | null;
+  /** 用户登录时填的平台地址 origin：明文 HTTP 例外必须同时与它同源。 */
+  platformLoginOrigin?(): string | null;
+  /** 主进程日志：明文 origin 放行只记一次（可数），不刷屏。 */
+  log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
   /** 雷达信封 error.code=ACCESS_DISABLED：部署关闭客户端接入，不是会话失效。 */
   onPlatformAccessDisabled?(): void;
 }
@@ -163,15 +167,18 @@ function validateBaseUrl(raw: unknown, platformOrigin?: string): URL {
   const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]'
     || /^10\./.test(url.hostname) || /^192\.168\./.test(url.hostname) || /^172\.(1[6-9]|2\d|3[01])\./.test(url.hostname);
   if (url.protocol !== 'https:' && !local) {
-    // 平台同源反代例外：地址由平台自己下发，且登录/bootstrap 已经走同一条连接
-    // （见 platform-session 的 normalizePlatformBaseUrl），再拒绝雷达请求只会让
-    // 部署方“登录成功但雷达永远网络错误”。只放行 origin 与平台完全一致的情况；
-    // 手填的旧地址仍按原规则拒绝。
-    let sameAsPlatform = false;
+    // 平台同源反代例外：地址由平台下发，且**必须与用户登录时填的 base_url 同源**
+    // （由调用方把两端 origin 对过再传进来）。登录/bootstrap 已经走同一条连接，
+    // 再拒绝雷达请求只会让部署方“登录成功但雷达永远网络错误”。
+    // 手填的旧地址、或被篡改的 bootstrap（server.base_url 与登录地址不同源）仍拒绝。
+    //
+    // TODO(tls): 部署域名与证书到位后删除这条例外，雷达与登录一起强制 HTTPS；
+    // 不要把它留成“客户端接受任意明文”的永久口子。
+    let sameAsLogin = false;
     if (platformOrigin) {
-      try { sameAsPlatform = new URL(platformOrigin).origin === url.origin; } catch { sameAsPlatform = false; }
+      try { sameAsLogin = new URL(platformOrigin).origin === url.origin; } catch { sameAsLogin = false; }
     }
-    if (!sameAsPlatform) throw new Error('cleartext HTTP is allowed only for loopback/private development origins');
+    if (!sameAsLogin) throw new Error('cleartext HTTP is allowed only for loopback/private development origins');
   }
   return url;
 }
@@ -266,6 +273,8 @@ export class ExternalServiceHub {
   private readonly configDir: string;
   private readonly fetchImpl: typeof fetch;
   private contextOpener: ExternalContextOpener | undefined;
+  /** 已记过日志的明文平台 origin：只记一次，发版后能数部署数。 */
+  private readonly plaintextOriginsLogged = new Set<string>();
 
   constructor(private readonly options: ExternalServiceOptions) {
     this.configDir = join(options.dataDir, 'external-services');
@@ -525,9 +534,40 @@ export class ExternalServiceHub {
     }
   }
 
+  /**
+   * 允许明文 HTTP 的平台 origin：**bootstrap 下发的地址与登录地址必须同源**。
+   * 任何一端不同（或解析失败）都不放行——防止被篡改的 bootstrap 指向任意明文地址。
+   */
+  private plaintextPlatformOrigin(): string | undefined {
+    const platform = this.options.platformBaseUrl?.();
+    const login = this.options.platformLoginOrigin?.();
+    if (!platform || !login) return undefined;
+    try {
+      const platformOrigin = new URL(platform).origin;
+      return platformOrigin === new URL(login).origin ? platformOrigin : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private notePlaintextOrigin(origin: string): void {
+    if (this.plaintextOriginsLogged.has(origin)) return;
+    this.plaintextOriginsLogged.add(origin);
+    // 一次性、可数：event=plaintext_origin_allowed origin=… reason=platform_issued
+    this.options.log?.('info', `plaintext_origin_allowed origin=${origin} reason=platform_issued`, {
+      event: 'plaintext_origin_allowed',
+      origin,
+      reason: 'platform_issued',
+    });
+  }
+
   private url(config: StoredConfig, request: ConnectorRequest): URL {
     if (!config.baseUrl) throw new Error('live service has no baseUrl');
-    const base = validateBaseUrl(config.baseUrl, this.options.platformBaseUrl?.() ?? undefined);
+    const cleartextPlatform = this.plaintextPlatformOrigin();
+    const base = validateBaseUrl(config.baseUrl, cleartextPlatform);
+    if (cleartextPlatform && base.protocol === 'http:' && base.origin === cleartextPlatform) {
+      this.notePlaintextOrigin(base.origin);
+    }
     const url = new URL(base.origin + request.path);
     for (const [key, value] of Object.entries(request.query ?? {})) {
       if (!/^[A-Za-z0-9._-]{1,100}$/.test(key)) throw new Error('invalid query key');

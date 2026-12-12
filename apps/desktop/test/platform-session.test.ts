@@ -761,6 +761,7 @@ describe('platform managed marker', () => {
       baseUrl: 'https://rag.corp.com',
       credential: 'spk_secret',
     });
+    expect(session.loginOrigin()).toBe('https://rag.corp.com');
   });
 
   it('reports a failed marker write instead of swallowing it', async () => {

@@ -290,7 +290,7 @@ describe('platform ticket and verified roles (no 12h exchange)', () => {
     expect(existsSync(join(dataDir, 'external-services', 'radar.json'))).toBe(false);
   });
 
-  it('allows the platform origin over cleartext HTTP but still rejects a hand-filled public HTTP origin', async () => {
+  it('allows cleartext only when the bootstrap origin matches the login origin, logs it once, and still rejects a hand-filled public HTTP origin', async () => {
     const seen: string[] = [];
     const fetchImpl = vi.fn(async (input: string | URL | Request) => {
       seen.push(new URL(String(input)).origin);
@@ -300,21 +300,45 @@ describe('platform ticket and verified roles (no 12h exchange)', () => {
     bases.push(base);
     const dataDir = join(base, 'data');
     const ticket = 'spk_platform';
+    const log = vi.fn();
     const hub = new ExternalServiceHub({
       dataDir, audit: { append: vi.fn(async (event: unknown) => event) } as unknown as AuditStore,
       safeStorage: fakeStorage(), fetchImpl, platformTicket: () => ticket,
       platformRoute: () => true, platformManaged: () => true, legacyBlocked: () => true,
       platformBaseUrl: () => 'http://203.0.113.9',
+      platformLoginOrigin: () => 'http://203.0.113.9',
+      log,
     });
     hub.register(definition());
     mkdirSync(join(dataDir, 'external-services'), { recursive: true });
     writeFileSync(join(dataDir, 'external-services', 'radar.json'), JSON.stringify({ mode: 'live', baseUrl: 'http://127.0.0.1:8000' }));
-    // 平台下发的是明文 origin（现网 http://1.94.55.61）：登录已走同一条连接，雷达不能反着拒绝。
+    // 平台下发与登录地址同源：现网 http://1.94.55.61，登录已走同一条连接，雷达不能反着拒绝。
     expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders' })).toMatchObject({ ok: true });
-    expect(seen).toEqual(['http://203.0.113.9']);
+    expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/news' })).toMatchObject({ ok: true });
+    expect(seen).toEqual(['http://203.0.113.9', 'http://203.0.113.9']);
+    // 一次性可数日志：两次请求只一行，字段可用 event/origin/reason 检索。
+    const plaintextLogs = log.mock.calls.filter(([, msg]) => String(msg).includes('plaintext_origin_allowed'));
+    expect(plaintextLogs).toHaveLength(1);
+    expect(String(plaintextLogs[0][1])).toContain('origin=http://203.0.113.9');
+    expect(String(plaintextLogs[0][1])).toContain('reason=platform_issued');
+    expect(plaintextLogs[0][2]).toMatchObject({ event: 'plaintext_origin_allowed', origin: 'http://203.0.113.9', reason: 'platform_issued' });
 
-    // 手填的明文公网地址（非平台 origin）仍被拒绝：先写一份合法 https 配置，再绕过
-    // saveConfig 直接构造，证明回退路径同样受保护。
+    // 被篡改的 bootstrap：下发 origin 与登录地址不同源 → 仍拒绝。
+    const tampered = new ExternalServiceHub({
+      dataDir: join(base, 'tampered'),
+      audit: { append: vi.fn(async (event: unknown) => event) } as unknown as AuditStore,
+      safeStorage: fakeStorage(), fetchImpl, platformTicket: () => ticket,
+      platformRoute: () => true, platformManaged: () => true, legacyBlocked: () => true,
+      platformBaseUrl: () => 'http://203.0.113.9',
+      platformLoginOrigin: () => 'http://198.51.100.7',
+    });
+    tampered.register(definition());
+    mkdirSync(join(base, 'tampered', 'external-services'), { recursive: true });
+    writeFileSync(join(base, 'tampered', 'external-services', 'radar.json'), JSON.stringify({ mode: 'live', baseUrl: 'http://127.0.0.1:8000' }));
+    expect(await tampered.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders' }))
+      .toMatchObject({ ok: false, error: { code: 'CONNECTOR_IO' } });
+
+    // 手填的明文公网地址（非平台 origin）仍被拒绝：saveConfig 直接拦住。
     const strict = new ExternalServiceHub({
       dataDir: join(base, 'strict'),
       audit: { append: vi.fn(async (event: unknown) => event) } as unknown as AuditStore,

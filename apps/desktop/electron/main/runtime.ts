@@ -78,6 +78,8 @@ export interface Runtime {
   knowledgeScrub?: KnowledgeScrubber;
   /** 应用版本：所有平台与雷达请求的 x-client-version。 */
   appVersion?: string;
+  /** Main logger（明文 origin 等一次性事件需要可数的日志行）。 */
+  logger?: Logger;
   agents: Map<string, AgentRuntime>;
   gate: ApprovalGate; executor: ConnectorExecutor; audit: AuditStore;
   pool: PiRuntimePool; subject: Subject;
@@ -453,6 +455,7 @@ export async function assemble(opts: {
     subject: { userId: userInfo().username, roles: ["admin", "reviewer"] },
     chatSessions, errors, memory, dataDir: opts.dataDir, keyring, piAgentDir,
     appVersion: opts.version,
+    logger: opts.logger,
     agentData, agentDataSessions,
     profileOf: (id) => {
       const pr = profiles.get(id);

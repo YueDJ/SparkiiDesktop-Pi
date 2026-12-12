@@ -34,6 +34,9 @@ export function assembleExternalServices(
     legacyBlocked: () => rt.platform.legacyKeyBlocked(),
     ...(rt.appVersion ? { clientVersion: rt.appVersion } : {}),
     platformBaseUrl: () => rt.platform.knowledgeConnection()?.baseUrl ?? null,
+    // 明文 HTTP 例外只认“与用户登录地址同源”的 origin（bootstrap 被篡改也不放行）。
+    platformLoginOrigin: () => rt.platform.loginOrigin(),
+    log: (level, msg, ctx) => { void rt.logger?.log({ level, msg, ...(ctx ? { ctx } : {}) }); },
     // 112 / 401 的动作顺序由 platform-session 负责；这里只报告。
     onPlatformAuthFailure: () => { void rt.platform.handleAuthFailure('expired'); },
     onPlatformAccessDisabled: () => { rt.platform.noteAccessDisabled(); },
