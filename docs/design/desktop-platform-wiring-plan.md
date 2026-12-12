@@ -249,6 +249,7 @@
 - **`user.id` 单一来源 = `user` 表主键**：`/v1/me`、`claim.userId`、`/v1/analyses.userId`、`bootstrap.user.id` 同一套，`du` 已随换票删除 ⇒ 认领态直接比 `bootstrap.user.id`。
 - **客户端不做角色授权（C7）**：`desktopUser` 是死选项 ⇒ 删；`registration.ts:292-300` 的 `/v1/me` roles 预判与契约 §4 冲突 ⇒ 删。删后只保留两条分支：`tenant.update` 的 403 → 「需要管理员权限」；`share`/`upload` **无权限分支**（它们对非授权账号也返回 200，失败只有 401/400）。删预判是去掉假限制，不是降级安全性。
 - **配额与审计不进本期**：`share` 每日上限、`upload` 并发/6MB/内存 30 分钟这些限制由平台侧另行推进，本计划不扩写。
+- **`assertConfigRole`（`configRole` 那套 `/v1/me` 角色校验）本轮不动**：它是 `saveConfig` 的前置校验（`:436-468` 调用 `:347`），不在七步之内；删它会把本轮从"接线"扩成"清理"。它的去留**随平台托管态闸门落地后单独评估**（托管态下 `saveConfig` 本来就会被闸门拒）。这里写清是"本轮不碰"，不是忘了。
 - **来源三态要真落地（C8）**：解析 `features.singleMachinePilot`，三态文案进 §5 步 5b，不只停在 §3.2 的承诺。
 - **平台现网只有 1 个库**（`knowledgebase` 1 行，演示库 `Test`）：桌面端接对也只显示这 1 个。
 
