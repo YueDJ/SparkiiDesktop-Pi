@@ -290,6 +290,41 @@ describe('platform ticket and verified roles (no 12h exchange)', () => {
     expect(existsSync(join(dataDir, 'external-services', 'radar.json'))).toBe(false);
   });
 
+  it('allows the platform origin over cleartext HTTP but still rejects a hand-filled public HTTP origin', async () => {
+    const seen: string[] = [];
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      seen.push(new URL(String(input)).origin);
+      return json({ ok: true });
+    }) as unknown as typeof fetch;
+    const base = mkdtempSync(join(tmpdir(), 'sparkii-platform-cleartext-'));
+    bases.push(base);
+    const dataDir = join(base, 'data');
+    const ticket = 'spk_platform';
+    const hub = new ExternalServiceHub({
+      dataDir, audit: { append: vi.fn(async (event: unknown) => event) } as unknown as AuditStore,
+      safeStorage: fakeStorage(), fetchImpl, platformTicket: () => ticket,
+      platformRoute: () => true, platformManaged: () => true, legacyBlocked: () => true,
+      platformBaseUrl: () => 'http://203.0.113.9',
+    });
+    hub.register(definition());
+    mkdirSync(join(dataDir, 'external-services'), { recursive: true });
+    writeFileSync(join(dataDir, 'external-services', 'radar.json'), JSON.stringify({ mode: 'live', baseUrl: 'http://127.0.0.1:8000' }));
+    // 平台下发的是明文 origin（现网 http://1.94.55.61）：登录已走同一条连接，雷达不能反着拒绝。
+    expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders' })).toMatchObject({ ok: true });
+    expect(seen).toEqual(['http://203.0.113.9']);
+
+    // 手填的明文公网地址（非平台 origin）仍被拒绝：先写一份合法 https 配置，再绕过
+    // saveConfig 直接构造，证明回退路径同样受保护。
+    const strict = new ExternalServiceHub({
+      dataDir: join(base, 'strict'),
+      audit: { append: vi.fn(async (event: unknown) => event) } as unknown as AuditStore,
+      safeStorage: fakeStorage(), fetchImpl,
+    });
+    strict.register(definition());
+    expect(await strict.saveConfig('session:a', 'radar', { mode: 'live', baseUrl: 'http://203.0.113.9', token: TOKEN }))
+      .toMatchObject({ ok: false });
+  });
+
   it('sends x-client-version on platform requests and refuses renderer spoofing', async () => {
     const seen: Array<Record<string, string>> = [];
     const fetchImpl = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {

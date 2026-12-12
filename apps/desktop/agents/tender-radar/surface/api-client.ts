@@ -39,7 +39,7 @@ function errorCode(error: string, status = 0): TenderRadarError {
   };
   // 403 只有一个枚举位：无雷达资格（requireRadarAccess）与无配置权（CanConfigure）
   // 在雷达信封里都是 FORBIDDEN，客户端分辨不出，文案只能是权限语义、不能写角色名。
-  if (status === 403) return new TenderRadarError('FORBIDDEN', 'forbidden', { status });
+  if (status === 403) return new TenderRadarError('FORBIDDEN', 'CONNECTOR_FORBIDDEN', { status });
   return new TenderRadarError(known[error] ?? (status >= 500 ? 'SERVICE_UNAVAILABLE' : 'TRANSPORT_ERROR'), error, { status });
 }
 /** Main-process transport. No URL, credential, fetch or mock fallback exists in the renderer. */

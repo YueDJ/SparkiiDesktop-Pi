@@ -155,14 +155,24 @@ function retryAfterMs(value: string | undefined): number | undefined {
   const date = Date.parse(value);
   return Number.isFinite(date) ? Math.max(0, Math.min(date - Date.now(), 30_000)) : undefined;
 }
-function validateBaseUrl(raw: unknown): URL {
+function validateBaseUrl(raw: unknown, platformOrigin?: string): URL {
   if (typeof raw !== 'string' || !raw || raw.length > 2048) throw new Error('baseUrl is required');
   const url = new URL(raw);
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash
     || url.pathname !== '/' || !url.hostname) throw new Error('baseUrl must be an HTTPS origin');
   const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]'
     || /^10\./.test(url.hostname) || /^192\.168\./.test(url.hostname) || /^172\.(1[6-9]|2\d|3[01])\./.test(url.hostname);
-  if (url.protocol !== 'https:' && !local) throw new Error('cleartext HTTP is allowed only for loopback/private development origins');
+  if (url.protocol !== 'https:' && !local) {
+    // 平台同源反代例外：地址由平台自己下发，且登录/bootstrap 已经走同一条连接
+    // （见 platform-session 的 normalizePlatformBaseUrl），再拒绝雷达请求只会让
+    // 部署方“登录成功但雷达永远网络错误”。只放行 origin 与平台完全一致的情况；
+    // 手填的旧地址仍按原规则拒绝。
+    let sameAsPlatform = false;
+    if (platformOrigin) {
+      try { sameAsPlatform = new URL(platformOrigin).origin === url.origin; } catch { sameAsPlatform = false; }
+    }
+    if (!sameAsPlatform) throw new Error('cleartext HTTP is allowed only for loopback/private development origins');
+  }
   return url;
 }
 function validatePath(raw: unknown): string {
@@ -517,7 +527,7 @@ export class ExternalServiceHub {
 
   private url(config: StoredConfig, request: ConnectorRequest): URL {
     if (!config.baseUrl) throw new Error('live service has no baseUrl');
-    const base = validateBaseUrl(config.baseUrl);
+    const base = validateBaseUrl(config.baseUrl, this.options.platformBaseUrl?.() ?? undefined);
     const url = new URL(base.origin + request.path);
     for (const [key, value] of Object.entries(request.query ?? {})) {
       if (!/^[A-Za-z0-9._-]{1,100}$/.test(key)) throw new Error('invalid query key');
