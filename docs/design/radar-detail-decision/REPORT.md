@@ -48,5 +48,5 @@
 ## 4. PR 与 checks
 
 - PR：https://github.com/YueDJ/SparkiiDesktop-Pi/pull/97 —— **同一个 PR 直接更新**（没有另开），只含 `docs/design/radar-detail-decision/` 三个文档，无 `apps/`、`packages/` 改动。
-- 检查 `test`：**FAILURE**，与本次改动无关。失败点是 `packages/agent-host/test/tool-registry.test.ts`（6 条 path fence）、`apps/desktop/test/update/service.test.ts`（2 条）、`apps/desktop/test/update/snapshot.test.ts`（1 条）；`main` 最近 5 次运行（#92–#96，含已合并 PR）同样是这些用例失败，属 main 上既有问题，需单独修。仓库没有只跑 docs 的 job，所以 docs-only PR 也会带上整条 `pnpm test`。
+- 检查 `test`：**FAILURE**，与本次改动无关（PR 只含 docs）。失败点是 `packages/agent-host/test/tool-registry.test.ts`（6 条 path fence）、`apps/desktop/test/update/service.test.ts`（2 条）、`apps/desktop/test/update/snapshot.test.ts`（1 条），本轮还夹了一条 `apps/desktop/test/memory-truth-batch.test.ts` 的 flake；`main` 最近 5 次运行（#92–#96，含已合并 PR）同样是这些用例失败，属 main 上既有问题，需单独修。仓库没有只跑 docs 的 job，所以 docs-only PR 也会带上整条 `pnpm test`。
 - 不生成 shots PNG（按决定 10），HTML 自带的 `?shot=<screen>` 可以随时出单屏图。
