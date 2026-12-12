@@ -341,6 +341,9 @@ input[type=checkbox] { accent-color:var(--accent); }
 .verdict.watch { color:var(--amber); background:var(--amber-soft); border-color:var(--amber); }
 .verdict.skip { color:var(--red); background:var(--red-soft); border-color:var(--red); }
 .verdict.unscored { color:var(--text-2); background:var(--surface-3); }
+.verdict.insufficient { color:var(--text-2); background:var(--surface-3); }
+.decision-bar.insufficient { border-left-color:var(--border-strong); }
+.local-estimate { margin-top:4px; display:inline-flex; align-items:center; }
 .verdict.pending { color:var(--accent); background:var(--primary-soft); border-color:var(--accent); }
 .verdict-dot { display:inline-block; width:6px; height:6px; margin-right:5px; border-radius:50%; background:var(--accent); animation:tr-pulse 1.4s ease-in-out infinite; }
 @keyframes tr-pulse { 0%,100% { opacity:.35; transform:scale(.8); } 50% { opacity:1; transform:scale(1); } }

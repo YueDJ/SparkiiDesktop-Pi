@@ -234,3 +234,37 @@ describe('dimensionLabel prefers a recognized dimension name', () => {
     expect(dimensionLabel('server_key', '平台理由')).toBe('平台理由');
   });
 });
+
+describe('private decision wording', () => {
+  const privateScore = score(88, 'strong', { reasons: ['本地规则命中'] });
+
+  it('allows only 可跟进 / 先观望 and never an imperative verdict', () => {
+    const decision = decisionOf({ ...manual, budget: 480_000, deadline: isoDay(20), score: privateScore });
+    expect(decision.label).toBe('可跟进');
+    expect(decision.label).not.toMatch(/建议投标|建议放弃/);
+    const weak = decisionOf({ ...manual, budget: 480_000, deadline: isoDay(20), score: score(40, 'reject') });
+    expect(weak.label).toBe('先观望');
+    expect(weak.label).not.toMatch(/建议投标|建议放弃/);
+  });
+
+  it('gives no tendency when the budget is missing', () => {
+    const decision = decisionOf({ ...manual, deadline: isoDay(20), score: privateScore });
+    expect(decision.verdict).toBe('insufficient');
+    expect(decision.reasons.join('')).toContain('预算');
+    expect(decision.label).not.toMatch(/可跟进|先观望/);
+  });
+
+  it('gives no tendency when the deadline is missing', () => {
+    const decision = decisionOf({ ...manual, budget: 480_000, score: privateScore });
+    expect(decision.verdict).toBe('insufficient');
+    expect(decision.reasons.join('')).toContain('截止');
+    expect(decision.label).not.toMatch(/可跟进|先观望/);
+  });
+
+  it('gives no tendency when both are missing', () => {
+    const decision = decisionOf({ ...manual, score: privateScore });
+    expect(decision.verdict).toBe('insufficient');
+    expect(decision.reasons.join('')).toContain('预算');
+    expect(decision.reasons.join('')).toContain('截止');
+  });
+});

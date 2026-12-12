@@ -52,22 +52,42 @@ function fixtureAt(offsetDays: number, hour = 9): string {
   date.setDate(date.getDate() + offsetDays);
   return date.toISOString();
 }
+const DEMO_DIMENSIONS: Array<[string, number, string]> = [
+  ['品类匹配', 30, '品类与直饮水设备高度重合'],
+  ['场景/客户', 15, '医院场景已有同类交付'],
+  ['规模/预算', 15, '预算与常规项目量级接近'],
+  ['资质门槛', 15, '需提供安装资质与水质检测报告'],
+  ['区域/服务', 10, '本地有服务网点'],
+  ['时间/可投性', 10, '报名窗口只剩 3 天'],
+  ['竞争/历史', 5, '历史中标以本地代理为主'],
+];
+/** 契约：total === sum(dimensions)。旧 fixture 手造过 77 vs 86 的矛盾值，这里统一按总分分配。 */
+function demoDimensionScores(total: number): number[] {
+  const safe = Math.max(0, Math.min(100, Math.round(total)));
+  const values = DEMO_DIMENSIONS.map(([, max]) => Math.min(max, Math.floor((max * safe) / 100)));
+  let remainder = safe - values.reduce((sum, value) => sum + value, 0);
+  for (let index = 0; index < values.length && remainder > 0; index += 1) {
+    const room = DEMO_DIMENSIONS[index]![1] - values[index]!;
+    const added = Math.min(room, remainder);
+    values[index]! += added;
+    remainder -= added;
+  }
+  return values;
+}
+const demoBand = (total: number): 'strong' | 'follow' | 'watch' | 'reject' => (
+  total >= 80 ? 'strong' : total >= 65 ? 'follow' : total >= 45 ? 'watch' : 'reject'
+);
 const demoScore = (
-  total: number, band: 'strong' | 'follow' | 'watch' | 'reject',
+  total: number,
   reasons: string[], risks: string[] = [], blockers: string[] = [],
-): TenderScore => ({
-  type: 'quick', total, band, confidence: 'high',
-  dimensions: [
-    { key: '品类匹配', score: 28, max: 30, reason: '品类与直饮水设备高度重合', evidence: [] },
-    { key: '场景/客户', score: 12, max: 15, reason: '医院场景已有同类交付', evidence: [] },
-    { key: '规模/预算', score: 11, max: 15, reason: '预算与常规项目量级接近', evidence: [] },
-    { key: '资质门槛', score: 6, max: 15, reason: '需提供安装资质与水质检测报告', evidence: [] },
-    { key: '区域/服务', score: 9, max: 10, reason: '本地有服务网点', evidence: [] },
-    { key: '时间/可投性', score: 7, max: 10, reason: '报名窗口只剩 3 天', evidence: [] },
-    { key: '竞争/历史', score: 4, max: 5, reason: '历史中标以本地代理为主', evidence: [] },
-  ],
-  reasons, risks, blockers, rubricVersion: 'demo', modelVersion: 'demo',
-});
+): TenderScore => {
+  const scores = demoDimensionScores(total);
+  return {
+    type: 'quick', total, band: demoBand(total), confidence: 'high',
+    dimensions: DEMO_DIMENSIONS.map(([key, max, reason], index) => ({ key, score: scores[index]!, max, reason, evidence: [] })),
+    reasons, risks, blockers, rubricVersion: 'demo', modelVersion: 'demo',
+  };
+};
 
 function demoTender(args: {
   id: string; title: string; kind?: TenderKind; buyer: string; region: string; category: string;
@@ -100,7 +120,7 @@ const tender: TenderDetail = demoTender({
   title: '[演示] 某园区直饮水设备采购',
   buyer: '演示采购单位', region: '演示市', category: '直饮水', budget: 800_000,
   deadlineOffset: 8,
-  score: demoScore(86, 'strong', ['近三年有同规模直饮水项目经验', '设备清单与自有产品线一致'], ['现场安装窗口只有 5 天']),
+  score: demoScore(86, ['近三年有同规模直饮水项目经验', '设备清单与自有产品线一致'], ['现场安装窗口只有 5 天']),
   // 完整 facts：首屏事实表在演示数据里没有一行是「平台未提供」。
   facts: {
     bidNo: 'DEMO-ZB-2026-001', bidMethod: '公开招标', agencyName: '演示招标代理有限公司',
@@ -118,7 +138,7 @@ const demoTenders: TenderDetail[] = [
   demoTender({
     id: 'demo-tender-002', title: '[演示] 某医院直饮水年度维保', buyer: '演示市人民医院', region: '演示市',
     category: '维保服务', budget: 260_000, deadlineOffset: 3,
-    score: demoScore(72, 'follow', ['维保服务与现有服务清单匹配'], ['需要本地驻场人员']),
+    score: demoScore(72, ['维保服务与现有服务清单匹配'], ['需要本地驻场人员']),
     summary: '年度维保，含滤芯更换与水质检测。',
   }),
   demoTender({
@@ -135,12 +155,12 @@ const demoTenders: TenderDetail[] = [
   demoTender({
     id: 'demo-tender-004', title: '[演示] 某写字楼商用净水租赁', buyer: '演示置业有限公司', region: '演示市',
     category: '商用净水', budget: 960_000, deadlineOffset: 25,
-    score: demoScore(91, 'strong', ['租赁模式与客户预算匹配', '已有同楼宇案例']),
+    score: demoScore(91, ['租赁模式与客户预算匹配', '已有同楼宇案例']),
   }),
   demoTender({
     id: 'demo-tender-005', title: '[演示] 某园区直饮水设备维保', buyer: '演示产业园管委会', region: '演示市',
     category: '维保服务', budget: 90_000, deadlineOffset: 30,
-    score: demoScore(28, 'reject', ['服务半径超出本地覆盖'], [], ['要求 2 小时到场，本地无网点']),
+    score: demoScore(28, ['服务半径超出本地覆盖'], [], ['要求 2 小时到场，本地无网点']),
   }),
   demoTender({
     id: 'demo-tender-006', title: '[演示] 某中学直饮水改造（原文未收录）', buyer: '演示中学', region: '演示市',
@@ -154,7 +174,7 @@ const demoTenders: TenderDetail[] = [
   demoTender({
     id: 'demo-tender-008', title: '[演示] 某医院开水器维保服务', buyer: '演示市中医院', region: '演示市',
     category: '维保服务', budget: 150_000, deadlineOffset: 45,
-    score: demoScore(58, 'watch', ['维保频次与人员配置勉强匹配'], ['预算偏低']),
+    score: demoScore(58, ['维保频次与人员配置勉强匹配'], ['预算偏低']),
   }),
   demoTender({
     id: 'demo-tender-009', title: '[演示] 某产业园净水系统（已截止）', buyer: '演示产业园', region: '演示市',
@@ -163,7 +183,7 @@ const demoTenders: TenderDetail[] = [
   demoTender({
     id: 'demo-tender-010', title: '[演示] 某大厦直饮水设备', buyer: '演示大厦管理处', region: '演示市',
     category: '直饮水', budget: 720_000, deadlineOffset: 60,
-    score: demoScore(84, 'strong', ['设备参数完全满足', '有同类大厦案例']),
+    score: demoScore(84, ['设备参数完全满足', '有同类大厦案例']),
   }),
   demoTender({
     id: 'demo-tender-011', title: '[演示] 某学校净水滤芯采购（未评分）', buyer: '演示实验小学', region: '演示市',
@@ -172,7 +192,7 @@ const demoTenders: TenderDetail[] = [
   demoTender({
     id: 'demo-tender-012', title: '[演示] 某酒店直饮水改造（中标结果）', kind: 'result', buyer: '演示酒店管理公司',
     region: '演示市', category: '直饮水', budget: 480_000, deadlineOffset: 9,
-    score: demoScore(68, 'follow', ['改造范围与产品线匹配'], ['酒店营业期间施工受限']),
+    score: demoScore(68, ['改造范围与产品线匹配'], ['酒店营业期间施工受限']),
     facts: {
       bidNo: 'DEMO-ZB-2026-012', agencyName: '演示招标代理有限公司',
       awards: [{ winnerName: '演示环境工程有限公司', money: { amount: 462_000, currency: 'CNY' } }],
@@ -195,7 +215,7 @@ const demoTenders: TenderDetail[] = [
   demoTender({
     id: 'demo-tender-015', title: '[演示] 某工厂纯水设备（0 分结论）', buyer: '演示制造有限公司',
     region: '演示市', category: '商用净水', budget: 2_600_000, deadlineOffset: 14,
-    score: demoScore(0, 'reject', ['不在产品覆盖范围'], ['无同类项目经验']),
+    score: demoScore(0, ['不在产品覆盖范围'], ['无同类项目经验']),
   }),
 ];
 

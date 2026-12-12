@@ -142,7 +142,7 @@ export interface FactRow {
   tone: 'value' | 'missing' | 'none';
 }
 export interface Decision {
-  verdict: 'bid' | 'watch' | 'skip' | 'unscored';
+  verdict: 'bid' | 'watch' | 'skip' | 'unscored' | 'insufficient';
   label: string;
   reasons: string[];
   nextAction: string;
@@ -299,6 +299,32 @@ export function decisionOf(item: Opportunity, now = Date.now()): Decision {
     };
   }
   const score = item.score as TenderScore;
+  // 私有行只有本地规则分：可跟进 / 先观望，不下指令式结论；缺预算或截止时不给倾向。
+  if (isPrivate(item)) {
+    const missing: string[] = [];
+    if (item.budget === undefined) missing.push('预算');
+    if (!item.deadline) missing.push('截止时间');
+    if (missing.length) {
+      return {
+        verdict: 'insufficient',
+        label: '信息不全',
+        reasons: [`还缺：${missing.join('、')}`],
+        nextAction: `还缺：${missing.join('、')}；补齐后再判断`,
+        retry: false,
+      };
+    }
+    const left = daysLeft(item.deadline, now);
+    const canFollow = (score.band === 'strong' || score.band === 'follow') && (left === null || left >= 0);
+    const reasons = (score.reasons ?? []).map((entry) => entry.trim()).filter(Boolean).slice(0, 2);
+    if (!reasons.length) reasons.push(`本地估算 ${total} 分`);
+    return {
+      verdict: 'watch',
+      label: canFollow ? '可跟进' : '先观望',
+      reasons,
+      nextAction: canFollow ? '补齐资质与案例后再定' : '等更明确的信息再定',
+      retry: false,
+    };
+  }
   const left = daysLeft(item.deadline, now);
   if (left !== null && left < 0) {
     return { verdict: 'skip', label: '已过截止', reasons: [`公告截止已过 ${-left} 天`], nextAction: '归档，不再投入', retry: false };
@@ -411,18 +437,31 @@ export function buildChangeFeed(item: Opportunity, timeline: TenderTimelineItem[
   });
 }
 const DIMENSIONS: Array<[string, number]> = [['品类匹配', 30], ['场景/客户', 15], ['规模/预算', 15], ['资质门槛', 15], ['区域/服务', 10], ['时间/可投性', 10], ['竞争/历史', 5]];
+/** 可显示的评分档位；`excluded` 是状态不是分数档，永不进徽标/筛选项。 */
+export const SCORE_BANDS = ['strong', 'follow', 'watch', 'reject'] as const;
+const SCORE_BAND_LABELS: Record<(typeof SCORE_BANDS)[number], string> = {
+  strong: '强匹配', follow: '可跟进', watch: '观察', reject: '不匹配',
+};
+/** 未知/excluded band 返回 null：宁可不渲染徽标，也不把英文枚举打到界面上。 */
+export function bandLabel(band?: string): string | null {
+  return (SCORE_BANDS as readonly string[]).includes(band ?? '')
+    ? SCORE_BAND_LABELS[band as (typeof SCORE_BANDS)[number]]
+    : null;
+}
 export function scoreLocally(input: Pick<PrivateOpportunity, 'title' | 'description' | 'category' | 'region' | 'budget' | 'deadline'>): TenderScore {
   const text = `${input.title} ${input.description ?? ''}`.toLocaleLowerCase();
   const complete = [input.category, input.region, input.budget, input.deadline].filter(Boolean).length;
-  let total = 42 + complete * 7;
-  if (/净水|饮水|直饮水|开水器/.test(text)) total += 12;
-  if (/维保|服务/.test(text)) total += 4;
-  if (!input.deadline || (daysLeft(input.deadline) ?? -1) < 0) total -= 18;
-  total = Math.max(0, Math.min(96, total));
+  const intended = Math.max(0, Math.min(96, 42 + complete * 7 + (/净水|饮水|直饮水|开水器/.test(text) ? 12 : 0) + (/维保|服务/.test(text) ? 4 : 0) - (!input.deadline || (daysLeft(input.deadline) ?? -1) < 0 ? 18 : 0)));
+  // 契约：total === sum(dimensions)。先算分项，再求和出 total，避免 85 vs 86 的自相矛盾。
+  const dimensions = DIMENSIONS.map(([key, max], index) => {
+    const ratio = Math.min(1, intended / 100 + (index === 3 ? -0.1 : 0));
+    return { key, max, score: Math.max(0, Math.min(max, Math.round(max * ratio))), reason: '本地规则评分', evidence: [] };
+  });
+  const total = dimensions.reduce((sum, dimension) => sum + dimension.score, 0);
   const band: ScoreBand = total >= 80 ? 'strong' : total >= 65 ? 'follow' : total >= 45 ? 'watch' : 'reject';
   return {
     type: 'quick', total, band, confidence: complete >= 3 ? 'medium' : 'low',
-    dimensions: DIMENSIONS.map(([key, max], index) => ({ key, max, score: Math.round(max * Math.min(1, total / 100 + (index === 3 ? -0.1 : 0))), reason: '本地规则评分', evidence: [] })),
+    dimensions,
     reasons: ['按品类、字段完整度与截止时间进行本地规则评分'], risks: ['信息可能不完整，请核对公告'], blockers: [], rubricVersion: 'local-v1', modelVersion: 'rules',
   };
 }

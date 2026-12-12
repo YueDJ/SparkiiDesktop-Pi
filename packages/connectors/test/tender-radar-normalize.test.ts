@@ -231,3 +231,17 @@ describe('DocumentPage wire fields (Wave 3 type only)', () => {
     expect(document.pages[0]).not.toHaveProperty('source');
   });
 });
+
+describe('fixture invariant · total === sum(dimensions)', () => {
+  const client = () => new TenderRadarClient({ transport: createTenderRadarMockTransport() });
+  it('never ships a self-contradictory score row', async () => {
+    const list = await client().listTenders();
+    const scored = list.items.filter((item) => item.score);
+    expect(scored.length).toBeGreaterThan(0);
+    for (const item of scored) {
+      const score = item.score!;
+      const sum = (score.dimensions ?? []).reduce((total, dimension) => total + dimension.score, 0);
+      expect({ id: item.id, total: score.total, sum }).toEqual({ id: item.id, total: sum, sum });
+    }
+  });
+});

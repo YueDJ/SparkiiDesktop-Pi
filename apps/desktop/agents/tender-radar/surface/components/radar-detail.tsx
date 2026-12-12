@@ -6,7 +6,7 @@ import { PrivacyBadge } from './radar-list.js';
 import { ConfirmModal, Layer } from './radar-forms.js';
 import { DocumentPreview, formatFileSize, kindLabel, previewKindOf, type PreviewKind } from './document-preview.js';
 import {
-  buildChangeFeed, deadlineState, decisionOf, dimensionLabel, factsOf, formatWhen, groupDocumentPages, isPrivate,
+  bandLabel, buildChangeFeed, deadlineState, decisionOf, dimensionLabel, factsOf, formatWhen, groupDocumentPages, isPrivate,
   LOCAL_STATUS_NAMES, moneyText, openableInPlace, tabsFor, teamAttachments,
   type ChangeEntry, type DeadlineState, type Decision, type DetailTab, type FactRow, type Opportunity, type PersonalNote,
 } from '../model.js';
@@ -55,8 +55,8 @@ function factSentence(item: Opportunity): string {
   ].join(' · ');
 }
 
-function DecisionBar({ item, decision, deadline, busy, actions, pendingExpired, onRefresh }: {
-  item: Opportunity; decision: Decision; deadline: DeadlineState; busy: boolean; actions: DetailActions;
+function DecisionBar({ item, decision, deadline, pendingExpired, onRefresh }: {
+  item: Opportunity; decision: Decision; deadline: DeadlineState;
   pendingExpired: boolean; onRefresh(): void;
 }) {
   const summary = isPrivate(item)
@@ -87,7 +87,7 @@ function DecisionBar({ item, decision, deadline, busy, actions, pendingExpired, 
       {unscored
         ? expired
           ? <>还没算完，可稍后刷新<button className="btn small" onClick={onRefresh}>刷新</button></>
-          : <>{decision.reasons[0]}{decision.retry ? <button className="btn small" onClick={() => actions.generate(item)} disabled={busy}>{isPrivate(item) || !item.scoreUnavailable ? '生成评分' : '重算评分'}</button> : null}</>
+          : decision.reasons[0]
         : decision.nextAction}
     </p>
   </section>;
@@ -112,8 +112,12 @@ function FitPanel({ item, busy, actions, pendingExpired, onRefresh }: {
   const expired = decision.code === 'pending' && pendingExpired;
   const dimensions = (score?.dimensions ?? []).flatMap((dimension) => {
     const label = dimensionLabel(dimension.key, dimension.reason);
-    return label ? [{ ...dimension, label }] : [];
+    if (!label) return [];
+    const rawScore = typeof dimension.score === 'number' && Number.isFinite(dimension.score) ? dimension.score : 0;
+    const max = typeof dimension.max === 'number' && Number.isFinite(dimension.max) && dimension.max > 0 ? dimension.max : null;
+    return [{ ...dimension, label, score: rawScore, max, percent: max ? Math.max(0, Math.min(100, (rawScore / max) * 100)) : 0 }];
   });
+  const platformBand = bandLabel(score?.band);
   const lists: Array<[string, string[]]> = score
     ? [['匹配理由', score.reasons ?? []], ['风险', score.risks ?? []], ['硬性门槛', score.blockers ?? []]]
     : [];
@@ -121,15 +125,15 @@ function FitPanel({ item, busy, actions, pendingExpired, onRefresh }: {
     <div className="section-head">
       <h2>匹配度与依据</h2>
       {score
-        ? <span className={`score-band ${score.band}`}><b>{score.total}</b><small>{score.band === 'strong' ? '强匹配' : score.band === 'follow' ? '可跟进' : score.band === 'watch' ? '观察' : '不匹配'}</small></span>
+        ? <span className={`score-band ${score.band}`}><b>{score.total}</b>{platformBand ? <small>{platformBand}</small> : null}</span>
         : <span className={`badge outline${pending ? ' pending' : ''}`} title={decision.code ? `评分状态代码：${decision.code}` : undefined}>{expired ? '还没算完' : decision.label}</span>}
-      {isPrivate(item) && score ? <span className="muted">本地规则评分 · 未使用平台数据</span> : null}
+      {isPrivate(item) && score ? <span className="badge outline local-estimate" title="按本地规则估算，未使用平台数据">本地估算</span> : null}
     </div>
     {score ? <>
       {dimensions.length ? <div className="fit-dims">{dimensions.map((dimension) => <div className="fit-dim" key={dimension.key}>
         <span className="fit-dim-label">{dimension.label}</span>
-        <b>{dimension.score}<small>/{dimension.max}</small></b>
-        <div className="fit-bar" aria-hidden="true"><i style={{ width: `${Math.max(0, Math.min(100, dimension.max ? (dimension.score / dimension.max) * 100 : 0))}%` }} /></div>
+        <b>{dimension.score}{dimension.max !== null ? <small>/{dimension.max}</small> : null}</b>
+        <div className="fit-bar" aria-hidden="true"><i style={{ width: `${dimension.percent}%` }} /></div>
       </div>)}</div> : null}
       <div className="fit-lists">{lists.filter(([, entries]) => entries.length).map(([title, entries]) => <div className="fit-list" key={title}>
         <h3>{title}</h3><ul>{entries.map((entry) => <li key={entry}>{entry}</li>)}</ul>
@@ -307,8 +311,8 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
     <article className="report-pane" ref={(node) => { paneRef.current = node; }}><div className="report-wrap">
       <header className="detail-header">
         <div className="detail-title-row"><h1>{item.title}</h1><PrivacyBadge item={item} /></div>
-        <DecisionBar item={item} decision={decision} deadline={deadline} busy={busy} actions={actions} pendingExpired={pendingCode === 'pending' && pendingExpired} onRefresh={refreshDetail} />
-        <div className="detail-facts"><span>匹配度<b>{item.score?.total ?? '—'} / 100</b></span>{!privateItem ? <span>状态<select aria-label="商机状态" value={item.followUp?.status ?? 'new'} disabled={busy} onChange={(event) => actions.status(item, event.target.value)}><option value="new">新商机</option><option value="following">跟进中</option><option value="paused">已暂停</option><option value="won">已中标</option><option value="lost">未中标</option></select></span> : null}{localContactAvailable ? <span className="local-contact">联系人<Icon name="lock" size={10} /><b>{contactLoading ? '读取中…' : contact?.name ?? '未录入'}{contact?.phone ? ` · ${contact.phone}` : ''}</b><button className="icon-btn" aria-label="删除本地联系人" title="删除本地联系人" disabled={busy} onClick={() => setConfirming({ title: '删除本地联系人', body: '联系人只保存在本机，删除后无法恢复。', confirmLabel: '删除', run: removeContact })}><Icon name="trash" size={12} /></button>{contactError ? <small className="error-text" role="alert">{contactError}</small> : null}</span> : null}</div>
+        <DecisionBar item={item} decision={decision} deadline={deadline} pendingExpired={pendingCode === 'pending' && pendingExpired} onRefresh={refreshDetail} />
+        <div className="detail-facts"><span>匹配度<b>{item.score?.total ?? '—'} / 100</b>{privateItem ? <span className="badge outline local-estimate" title="按本地规则估算，未使用平台数据">本地估算</span> : null}</span>{!privateItem ? <span>状态<select aria-label="商机状态" value={item.followUp?.status ?? 'new'} disabled={busy} onChange={(event) => actions.status(item, event.target.value)}><option value="new">新商机</option><option value="following">跟进中</option><option value="paused">已暂停</option><option value="won">已中标</option><option value="lost">未中标</option></select></span> : null}{localContactAvailable ? <span className="local-contact">联系人<Icon name="lock" size={10} /><b>{contactLoading ? '读取中…' : contact?.name ?? '未录入'}{contact?.phone ? ` · ${contact.phone}` : ''}</b><button className="icon-btn" aria-label="删除本地联系人" title="删除本地联系人" disabled={busy} onClick={() => setConfirming({ title: '删除本地联系人', body: '联系人只保存在本机，删除后无法恢复。', confirmLabel: '删除', run: removeContact })}><Icon name="trash" size={12} /></button>{contactError ? <small className="error-text" role="alert">{contactError}</small> : null}</span> : null}</div>
         <div className="detail-actions">
           {privateItem ? <><button className="btn" onClick={() => actions.share(item)} disabled={busy}><Icon name="user" />共享给团队</button><button className={`btn ${item.status === 'following' ? 'soft' : ''}`} onClick={() => actions.status(item, item.status === 'following' ? 'new' : 'following')} disabled={busy}>{item.status === 'following' ? <Icon name="check" /> : <Icon name="lock" />}{item.status === 'following' ? '已跟进 · 本地' : '加入跟进'}</button><select aria-label="本地商机状态" value={item.status ?? 'new'} disabled={busy} onChange={(event) => actions.status(item, event.target.value)}>{Object.entries(LOCAL_STATUS_NAMES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><span className="badge purple" title="本地状态"><Icon name="lock" size={10} /></span><button className="btn" onClick={() => actions.export(item)} disabled={busy}><Icon name="download" />本地导出</button></> : <><button className="btn" onClick={() => actions.claim(item)} disabled={busy}>{item.claim ? '取消认领' : '认领商机'}</button><button className="btn primary" onClick={() => actions.generate(item)} disabled={busy || Boolean(activeAnalysis)}><Icon name="spark" />{item.hasDetail ? '重新生成详评' : '生成团队详评'}</button><button className="btn" disabled={!analysisId || busy} onClick={() => actions.export(item)}><Icon name="download" />导出简报</button><button className="btn" disabled={!actions.openBidAvailable || busy} title={actions.openBidAvailable ? '导入到标书写作' : '平台能力暂不可用'} onClick={() => actions.createBid(item)}><Icon name="doc" />导入到标书写作</button></>}
         </div>
