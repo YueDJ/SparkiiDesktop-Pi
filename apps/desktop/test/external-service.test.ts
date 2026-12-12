@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AuditStore } from '@sparkii/approval';
@@ -49,7 +49,7 @@ function definition(
   };
 }
 
-function fixture(fetchImpl: typeof fetch = vi.fn(async () => json({ ok: true })) as unknown as typeof fetch, serviceDefinition?: ExternalServiceDefinition, desktopUser?: string) {
+function fixture(fetchImpl: typeof fetch = vi.fn(async () => json({ ok: true })) as unknown as typeof fetch, serviceDefinition?: ExternalServiceDefinition) {
   const base = mkdtempSync(join(tmpdir(), 'sparkii-external-service-'));
   bases.push(base);
   const dataDir = join(base, 'data');
@@ -60,7 +60,7 @@ function fixture(fetchImpl: typeof fetch = vi.fn(async () => json({ ok: true }))
   }) } as unknown as AuditStore;
   const mockTransport = vi.fn(async () => ({ status: 200, headers: {}, data: { mock: true } }));
   const service = serviceDefinition ?? definition(mockTransport);
-  const hub = new ExternalServiceHub({ dataDir, audit, safeStorage: fakeStorage(), fetchImpl, confirmAction: async () => true, ...(desktopUser ? { desktopUser: () => desktopUser } : {}) });
+  const hub = new ExternalServiceHub({ dataDir, audit, safeStorage: fakeStorage(), fetchImpl, confirmAction: async () => true });
   hub.register(service);
   return { base, dataDir, events, audit, fetchImpl, hub, mockTransport };
 }
@@ -188,7 +188,13 @@ describe('platform ticket and verified roles (no 12h exchange)', () => {
       platformBaseUrl: () => 'https://radar.example',
     });
     hub.register(userDefinition());
-    expect(await hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl: 'https://radar.example', token: TOKEN })).toMatchObject({ ok: true });
+    // 托管态下 saveConfig 本来就被闸门拒绝（步 8）；写一份旧文件只用来证明
+    // 请求路径完全不看它的凭据/地址，而是用平台票 + 平台 origin。
+    mkdirSync(join(dataDir, 'external-services'), { recursive: true });
+    writeFileSync(join(dataDir, 'external-services', 'radar.json'), JSON.stringify({
+      mode: 'live', baseUrl: 'https://radar.example',
+      tokenEncrypted: fakeStorage().encryptString(TOKEN).toString('base64'), tokenOrigin: 'https://radar.example',
+    }));
     expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders' })).toMatchObject({ ok: true });
     expect(await hub.identity('session:a', 'radar')).toEqual({ userId: 'alice', tenantId: 'tenant-1', roles: ['admin'] });
     expect(calls).not.toContain('/v1/auth/token');
@@ -265,6 +271,25 @@ describe('platform ticket and verified roles (no 12h exchange)', () => {
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer spk_platform');
   });
 
+  it('refuses config writes while platform-managed and never writes the file', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'sparkii-platform-write-gate-'));
+    bases.push(base);
+    const dataDir = join(base, 'data');
+    const hub = new ExternalServiceHub({
+      dataDir, audit: { append: vi.fn(async (event: unknown) => event) } as unknown as AuditStore,
+      safeStorage: fakeStorage(), fetchImpl: vi.fn(async () => json({ ok: true })) as unknown as typeof fetch,
+      platformTicket: () => 'spk_platform',
+      platformRoute: () => true,
+      platformManaged: () => true,
+      legacyBlocked: () => true,
+      platformBaseUrl: () => 'https://platform.example',
+    });
+    hub.register(definition());
+    expect(await hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl: 'https://old.example', token: TOKEN }))
+      .toMatchObject({ ok: false, error: { code: 'PLATFORM_MANAGED' } });
+    expect(existsSync(join(dataDir, 'external-services', 'radar.json'))).toBe(false);
+  });
+
   it('sends x-client-version on platform requests and refuses renderer spoofing', async () => {
     const seen: Array<Record<string, string>> = [];
     const fetchImpl = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
@@ -321,7 +346,7 @@ describe('platform ticket and verified roles (no 12h exchange)', () => {
       expect(url.pathname).toBe('/v1/me');
       return json({ userId: 'alice', tenantId: 'tenant-1', roles: ['sales'] });
     }) as unknown as typeof fetch;
-    const { hub } = fixture(fetchImpl, userDefinition(), 'alice');
+    const { hub } = fixture(fetchImpl, userDefinition());
     expect(await hub.saveConfig('session:a', 'radar', { mode: 'live', baseUrl: 'https://radar.example', token: TOKEN }))
       .toMatchObject({ ok: false, error: { code: 'ROLE_DENIED' } });
     expect(vi.mocked(fetchImpl).mock.calls.map(([input]) => new URL(String(input)).pathname)).toEqual(['/v1/me']);

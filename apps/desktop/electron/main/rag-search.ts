@@ -10,7 +10,7 @@ import type { KnowledgeBackendId } from './knowledge-settings.js';
 
 export type { KnowledgeSelection };
 
-export const SPARKIIRAG_UNCONFIGURED = '请先在设置 → 知识库配置 SparkiiRAG';
+export const SPARKIIRAG_UNCONFIGURED = '请先在设置 → 知识与数据配置 SparkiiRAG';
 export const SPARKIIRAG_EMPTY = '请先在 SparkiiRAG 建库';
 export const SESSION_DATASET_GONE = '所选知识库已不可见，请重新选择';
 

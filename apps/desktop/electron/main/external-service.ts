@@ -81,7 +81,6 @@ export interface ExternalServiceOptions {
   safeStorage: import('./agent-data-service.js').AgentDataStorage;
   fetchImpl?: typeof fetch;
   confirmAction?(owner: string, serviceId: string, action: string, summary: string): Promise<boolean>;
-  desktopUser?(): string;
   now?: () => number;
   /**
    * 平台票（设计 v1.2 §3.3 / D1）：平台模式下 `/v1/*` 直接吃 `spk_`，不再换 12h 票；
@@ -462,6 +461,12 @@ export class ExternalServiceHub {
   }
 
   async saveConfig(owner: string, serviceId: string, raw: { mode: ConnectorMode; baseUrl?: string; timeoutMs?: number; token?: string }): Promise<ConnectorConfigResult> {
+    // 托管态整页不再提供入口（§2.1/§3.2），但旧 IPC / 旧渲染进程仍可能调用：
+    // 直接返回 PLATFORM_MANAGED，不落盘、不碰旧凭据。
+    if (this.options.platformManaged?.() === true) {
+      await this.audit(owner, 'config.save', serviceId, 'denied', { reason: 'platform-managed' }).catch(() => undefined);
+      return { ok: false, error: { code: 'PLATFORM_MANAGED', message: '连接由平台提供，无法在本机修改' } };
+    }
     try {
       const service = this.service(serviceId);
       if (!raw || !['mock', 'live'].includes(raw.mode)) throw new Error('invalid connector mode');

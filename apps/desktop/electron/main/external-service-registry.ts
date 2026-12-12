@@ -1,5 +1,4 @@
 import { dialog } from 'electron';
-import { userInfo } from 'node:os';
 import { ExternalServiceHub } from './external-service.js';
 import { externalServicePlugins } from './external-service-plugins.js';
 import type { Runtime } from './runtime.js';
@@ -13,8 +12,6 @@ export function assembleExternalServices(
     dataDir: rt.dataDir,
     audit: rt.audit,
     safeStorage,
-    // 认领判据以平台 `user.id` 为准（设计 v1.2 §0.2 / M5），不再用 OS 用户名。
-    desktopUser: () => rt.platform.platformUserId() ?? userInfo().username,
     confirmAction: async (_owner, _serviceId, _action, summary) => {
       const result = await dialog.showMessageBox({
         type: 'warning',

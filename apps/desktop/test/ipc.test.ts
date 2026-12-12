@@ -238,6 +238,8 @@ async function makeRuntime(opts: {
   gate?: unknown;
   executor?: unknown;
   memory?: unknown;
+  /** 测试用：覆盖平台会话 stub 上的单个方法（托管态写闸门用例）。 */
+  platform?: Record<string, unknown>;
   register?: typeof registerIpc;
   externalServices?: unknown;
   /** 测试用：替换默认的 chat_sessions 假实现（会话列表性能用例要真快照）。 */
@@ -353,6 +355,7 @@ async function makeRuntime(opts: {
       refreshKnowledge: vi.fn(async () => ({ ok: false })),
       init: vi.fn(async () => ({})),
       start: vi.fn(),
+      ...(opts.platform ?? {}),
     },
     security: opts.security,
     memory: opts.memory,
@@ -861,6 +864,48 @@ describe('ipc provider handlers', () => {
     const handlers = await registeredHandlers();
     await handlers.get('sparkii:saveRagSettings')!(null, { baseUrl: 'http://127.0.0.1:9380', apiKey: '' });
     expect(await rt.keyFor('sparkiirag')).toBe('keep-me');
+  });
+
+  it('rejects address/credential writes while platform-managed but keeps bindings writable', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const keys = new Map<string, string>();
+    const tokens = new Map<string, string>();
+    await makeRuntime({
+      dataDir,
+      piAgentDir,
+      client: { send: async () => ({ success: true }) },
+      keyFor: async (id) => keys.get(id) ?? null,
+      setKey: async (id, key) => { keys.set(id, key); },
+      knowledgeToken: async (id) => tokens.get(id) ?? null,
+      setKnowledgeToken: async (id, token) => { tokens.set(id, token); },
+      platform: {
+        managedByPlatform: () => true,
+        platformSessionExists: () => true,
+        knowledgeConnection: () => ({ baseUrl: 'https://platform.example', credential: 'spk_test' }),
+      },
+    });
+    const handlers = await registeredHandlers();
+    const denied = await handlers.get('sparkii:saveRagSettings')!(null, {
+      baseUrl: 'http://127.0.0.1:9380', apiKey: 'legacy-key',
+    }) as { ok: boolean; error?: string };
+    expect(denied).toMatchObject({ ok: false });
+    expect(denied.error).toContain('平台托管');
+    expect(keys.get('sparkiirag')).toBeUndefined();
+
+    // 默认库绑定必须继续可写（平台下发不含默认库）。
+    const bindings = [{ agentId: 'knowledge-qa', defaultDatasetId: 'kb-1' }];
+    expect(await handlers.get('sparkii:saveRagSettings')!(null, { bindings })).toEqual({ ok: true });
+    const stored = JSON.parse(await readFile(join(dataDir, 'settings.json'), 'utf8')) as { rag?: { bindings?: unknown } };
+    expect(stored.rag?.bindings).toEqual(bindings);
+
+    const onto = await handlers.get('sparkii:saveKnowledgeSettings')!(null, 'sparkiionto', {
+      baseUrl: 'http://onto.example', apiKey: 'onto-key',
+    }) as { ok: boolean; error?: string };
+    expect(onto).toMatchObject({ ok: false });
+    expect(tokens.get('sparkiionto')).toBeUndefined();
   });
 
   it('saveSettings does not wipe rag', async () => {

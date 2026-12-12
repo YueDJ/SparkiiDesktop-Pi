@@ -91,6 +91,12 @@ async function makeRuntime(opts: { dataDir: string; keyFor?: (id: string) => Pro
       updateMeta: vi.fn(() => true),
     },
     subject: { userId: 'tester', roles: ['admin'] },
+    platform: {
+      managedByPlatform: () => false,
+      platformSessionExists: () => false,
+      knowledgeConnection: () => null,
+      ticket: () => null,
+    },
     chatSessions: {
       get: () => null,
       list: vi.fn(() => []),
@@ -116,6 +122,9 @@ async function makeRuntime(opts: { dataDir: string; keyFor?: (id: string) => Pro
       status: () => ({ state: 'loggedOut', baseUrl: '', source: 'local', features: { tenderRadar: false }, datasets: [], firstRun: false, remembered: true }),
       diagnostics: () => ({}),
       platformSessionExists: () => false,
+      managedByPlatform: () => false,
+      legacyKeyBlocked: async () => false,
+      platformRoute: () => false,
       knowledgeConnection: () => null,
       handleAuthFailure: async () => {},
     },

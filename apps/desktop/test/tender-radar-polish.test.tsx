@@ -163,7 +163,7 @@ describe('radar error copy', () => {
 
   it('names the consequence for the codes the user can act on', () => {
     expect(describeError(new TenderRadarError('QUOTA_EXCEEDED', 'QUOTA_EXCEEDED'))).toMatch(/额度/);
-    expect(describeError(new TenderRadarError('AUTHENTICATION_REQUIRED', 'AUTHENTICATION_REQUIRED'))).toMatch(/重新连接/);
+    expect(describeError(new TenderRadarError('AUTHENTICATION_REQUIRED', 'AUTHENTICATION_REQUIRED'))).toMatch(/重新登录/);
     expect(describeError(new TenderRadarError('SERVICE_UNAVAILABLE', 'SERVICE_UNAVAILABLE'))).toMatch(/网络|稍后/);
   });
 });

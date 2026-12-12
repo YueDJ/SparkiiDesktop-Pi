@@ -296,7 +296,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         setError(`无法连接招标雷达：${describeError(reason)}`);
         setOffline(true);
       } else {
-        setError('招标雷达尚未配置。请到 设置 → 外部服务 选择演示模式或填写服务地址。');
+        setError('招标雷达尚未配置。请先在 设置 → 知识与数据 登录平台。');
         setModeLabel(null);
       }
       const local = storeRef.current.snapshot();
@@ -893,7 +893,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     openBidAvailable: typeof (platformApi() as OpenAgentApi).openAgentWithContext === 'function',
   };
   const chatDisabledReason = !loading && modeLabel === null
-    ? '招标雷达尚未配置，暂不能对话。请到 设置 → 外部服务 连接服务。'
+    ? '招标雷达尚未配置，暂不能对话。请先在 设置 → 知识与数据 登录平台。'
     : (!effectiveSessionId ? (privacyBlocked ? '隐私设置未完成，对话已暂停；请重试后再发送。' : '正在准备对话…') : undefined);
   const privacySwitches = <div className="chat-privacy-switches" aria-label="对话数据开关">
     {([['privateModelAllowed', 'user', '商机'], ['personalContextAllowed', 'lock', '补充']] as const).map(([key, icon, label]) => <button key={key} className={`privacy-toggle ${privacy[key] ? 'on' : ''}`} title={`允许我的${label}进入对话`} aria-label={`我的${label}`} aria-pressed={privacy[key]} disabled={busy} onClick={() => void changePrivacy(key, !privacy[key])}><Icon name={icon} size={12} /><span className="privacy-label">{label}</span><span className="privacy-state" aria-hidden="true">{privacy[key] ? '开' : '关'}</span></button>)}

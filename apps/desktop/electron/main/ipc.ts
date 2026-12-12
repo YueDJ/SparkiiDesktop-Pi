@@ -2179,7 +2179,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const credential = route.credential;
     if (backend === 'sparkiirag') {
       if (!rag.baseUrl || !credential) {
-        return { ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识库配置 SparkiiRAG' };
+        return { ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识与数据配置 SparkiiRAG' };
       }
       try {
         const datasets = await new SparkiiRagClient({ baseUrl: rag.baseUrl, apiKey: credential, clientVersion: clientVersion() }).listDatasets();
@@ -2192,7 +2192,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       return { ok: true };
     }
     if (!credential) {
-      return { ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识库配置 SparkiiOnto' };
+      return { ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识与数据配置 SparkiiOnto' };
     }
     try {
       const client = knowledgeClientFor(backend, rag, credential, clientVersion());
@@ -4229,6 +4229,12 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   ipcMain.handle('sparkii:saveKnowledgeSettings', async (_e, backend: string, partial: KnowledgeSettingsPartial = {}) => {
     if (!isKnowledgeBackendId(backend)) return { ok: false, error: `未知知识后端：${backend || '（空）'}` };
     const next = partial ?? {};
+    // 托管态字段级闸门（§2.1）：地址/凭据归平台，本机不得修改；绑定/阈值继续允许。
+    if (rt.platform.managedByPlatform()) {
+      if ((typeof next.baseUrl === 'string' && next.baseUrl.trim()) || (typeof next.apiKey === 'string' && next.apiKey.trim())) {
+        return { ok: false, error: '平台托管态下连接地址与凭据由平台提供，无法在本机修改' };
+      }
+    }
     // 写严格：只在用户真的提供地址时校验，空地址沿用既有值。
     if (typeof next.baseUrl === 'string' && next.baseUrl.trim()) {
       const check = checkKnowledgeBaseUrl(next.baseUrl);
@@ -4251,6 +4257,13 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     bindings?: Array<{ agentId: string; defaultDatasetId: string }>;
     apiKey?: string;
   } = {}) => {
+    // 托管态字段级闸门（§2.1）：**必须继续允许 bindings**（平台不包含默认库），
+    // 所以不能整条拒绕；只挡地址与凭据。
+    if (rt.platform.managedByPlatform()) {
+      if ((typeof partial.baseUrl === 'string' && partial.baseUrl.trim()) || (typeof partial.apiKey === 'string' && partial.apiKey.trim())) {
+        return { ok: false, error: '平台托管态下连接地址与凭据由平台提供，无法在本机修改' };
+      }
+    }
     await patchRagSettings(rt.dataDir, {
       baseUrl: partial.baseUrl,
       similarityThreshold: partial.similarityThreshold,
