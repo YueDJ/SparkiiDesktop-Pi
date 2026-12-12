@@ -78,6 +78,8 @@ export interface Runtime {
   knowledgeScrub?: KnowledgeScrubber;
   /** 应用版本：所有平台与雷达请求的 x-client-version。 */
   appVersion?: string;
+  /** Main logger（明文 origin 等一次性事件需要可数的日志行）。 */
+  logger?: Logger;
   agents: Map<string, AgentRuntime>;
   gate: ApprovalGate; executor: ConnectorExecutor; audit: AuditStore;
   pool: PiRuntimePool; subject: Subject;
@@ -349,8 +351,8 @@ export async function assemble(opts: {
     },
   });
   const knowledgeSecrets = createKnowledgeSecretStore(keyring, keyStore, async () => {
-    if (platform.platformSessionExists()) return true;
-    return Boolean((await loadSettings(opts.dataDir)).legacy?.supersededAt);
+    // 三个具名谓词之一：托管（含无票的 expired/revoked）或已 superseded。
+    return platform.legacyKeyBlocked();
   });
   let security: RuntimeSecurity | undefined;
   if (process.platform === 'win32') {
@@ -453,6 +455,7 @@ export async function assemble(opts: {
     subject: { userId: userInfo().username, roles: ["admin", "reviewer"] },
     chatSessions, errors, memory, dataDir: opts.dataDir, keyring, piAgentDir,
     appVersion: opts.version,
+    logger: opts.logger,
     agentData, agentDataSessions,
     profileOf: (id) => {
       const pr = profiles.get(id);

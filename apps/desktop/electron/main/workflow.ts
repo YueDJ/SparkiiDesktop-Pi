@@ -13,7 +13,7 @@ import { buildAgentSaddle } from './saddle.js';
 import { allocateAutoWorkspace } from './workspace.js';
 import { loadSettings, type AppSettings } from './settings.js';
 import { knowledgeFromManifest } from './rag-settings.js';
-import { knowledgeBackendSettings, patchKnowledgeSettings, remoteKnowledgeBackend } from './knowledge-settings.js';
+import { knowledgeBackendSettings, patchKnowledgeSettings, remoteKnowledgeBackend, resolveKnowledgeConnection } from './knowledge-settings.js';
 import { runMainKnowledgeSearch } from './rag-search.js';
 import { executeDocumentRead } from './document-read.js';
 import { executeOntologyTool } from './ontology-tools.js';
@@ -444,10 +444,20 @@ export async function runTool(
       // 两个远端后端都走 Main；`bm25`（本地语料）沿用下面的 tool.handler 兜底。
       if (knowledge.backend !== 'bm25') {
         const backend = remoteKnowledgeBackend(knowledge.backend);
-        const rag = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
+        const local = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
         assertBinding?.();
-        const apiKey = await rt.knowledgeToken(backend);
+        // 与 IPC 入口共用同一个解析点：平台托管时地址/凭据一律取平台会话（第 2b 行）。
+        const route = resolveKnowledgeConnection({
+          backend,
+          managedByPlatform: () => rt.platform.managedByPlatform(),
+          knowledgeConnection: () => rt.platform.knowledgeConnection(),
+          localBaseUrl: local.baseUrl,
+          localCredential: await rt.knowledgeToken(backend),
+        });
         assertBinding?.();
+        if (!route.ok) return { ok: false, error: { code: route.code, message: route.message } };
+        const rag = { ...local, baseUrl: route.baseUrl };
+        const apiKey = route.credential;
         const result = await runMainKnowledgeSearch({
           args: (args ?? {}) as Record<string, unknown>,
           profileId,
@@ -473,6 +483,10 @@ export async function runTool(
       }
     }
     if (toolName.startsWith('ontology.')) {
+      // 托管态下本机本体没有平台同源路径：明确失败，不静默放行到一半才报未配置。
+      if (rt.platform.managedByPlatform()) {
+        return { ok: false, error: { code: 'PLATFORM_BACKEND_UNSUPPORTED', message: '平台模式下只提供 SparkiiRAG 数据集，本机本体连接不可用' } };
+      }
       const settings = await loadSettings(rt.dataDir);
       assertBinding?.();
       const credential = await rt.knowledgeToken('sparkiionto');

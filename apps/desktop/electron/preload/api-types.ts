@@ -66,7 +66,13 @@ export type ConnectorMode = 'mock' | 'live';
 export interface ConnectorPublicConfig {
   ok: true;
   configured: boolean;
-  mode: ConnectorMode;
+  mode: ConnectorMode | 'disabled';
+  /** 来源：平台托管时地址与凭据都来自平台会话，旧文件只供诊断（不再翻译成 mock）。 */
+  source: 'platform' | 'local';
+  /** 平台托管（含 expired/revoked 的无票态）。托管态永不渲染手填入口。 */
+  managed: boolean;
+  /** 旧连接已被 supersede：只保留存在性，不参与连接。 */
+  superseded?: boolean;
   baseUrl?: string;
   timeoutMs?: number;
 }
@@ -450,6 +456,8 @@ export interface PlatformStatusView {
   source: 'platform' | 'local';
   expiresAt?: string;
   features: { tenderRadar: boolean };
+  /** 平台下发的模型路由地址（`policy.gateway_base_url`）。空/缺省 = 平台未提供，客户端回落本机配置。 */
+  gatewayBaseUrl?: string;
   datasets: PlatformDatasetView[];
   /** 首启且未做选择：界面据此在启动时出登录门（后续启动不出）。 */
   firstRun: boolean;
@@ -464,6 +472,15 @@ export interface PlatformStatusView {
   remembered: boolean;
   deviceName?: string;
   revokedAt?: string;
+  /**
+   * 这台机器是否由平台托管（票未清即托管，含 expired / revoked / 登录回滚后的无票态）。
+   * 唯一判据，界面不得再用 `state ∈ {live,degraded,probing}` 自行推导。
+   */
+  managed: boolean;
+  /** 托管开始时间（持久化标记）；只用于诊断与文案。 */
+  managedSince?: string;
+  /** 托管标记落盘失败：界面必须能说「登录状态无法保存」，不能静默。 */
+  managedSaveFailed?: boolean;
 }
 
 export type PlatformLoginErrorCode =
@@ -661,7 +678,7 @@ export interface SparkiiApi {
     vectorSimilarityWeight?: number;
     bindings?: Array<{ agentId: string; defaultDatasetId: string }>;
     apiKey?: string;
-  }): Promise<{ ok: true }>;
+  }): Promise<{ ok: boolean; error?: string }>;
   saveKnowledgeSettings(backend: KnowledgeBackendId, partial: KnowledgeSettingsPartial): Promise<{ ok: boolean; error?: string }>;
   saveDocumentParseSettings(partial: { idleMinutes: number; keepResident: boolean }): Promise<{ ok: true }>;
   listDocumentParseModules(): Promise<Array<{
@@ -688,7 +705,7 @@ export interface SparkiiApi {
   /** 平台登录门的只读状态（不含票面值 / 密码）。 */
   platformStatus(): Promise<PlatformStatusView>;
   platformLogin(input: { baseUrl: string; email: string; password: string; remember?: boolean }): Promise<PlatformLoginResult>;
-  platformLogout(): Promise<{ ok: boolean }>;
+  platformLogout(input?: { clearManaged?: boolean }): Promise<{ ok: boolean }>;
   /** 用户点「重试」：重新拉一次 bootstrap（不清票）。 */
   platformRetry(): Promise<{ ok: boolean }>;
   /** 「先不登录，只用本地 Agent」：只在首启写入标记，后续启动不再出门。 */

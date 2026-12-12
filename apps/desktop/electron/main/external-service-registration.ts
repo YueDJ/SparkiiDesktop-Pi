@@ -289,15 +289,11 @@ export function tenderRadarRendererAction(): NonNullable<ExternalServiceDefiniti
       const checked = await validateTarget(targetTenderId, `renderer:${action}`);
       if (!checked.ok) return fail(checked.error.code, checked.error.message);
     }
-    if (['attachment.upload', 'opportunity.share', 'tenant.update'].includes(action)) {
-      const me = await transport({ method: 'GET', path: '/v1/me' });
-      const claims = me.ok ? object(me.data) : null;
-      const roles = claims?.roles;
-      const admin = action === 'tenant.update';
-      if (!me.ok || !Array.isArray(roles) || !roles.some((role) => role === 'admin' || !admin && role === 'sales')) {
-        return fail('ROLE_DENIED', 'current user role is not allowed');
-      }
-    }
+    // C7（计划 v8 §2.2/§6）：客户端**不做角色授权**。原先这里用 /v1/me 的 roles
+    // 预判 sales/admin，与契约 §4 冲突；授权以服务端为准：
+    //   · 无雷达读资格 → /v1/* 一律 403 FORBIDDEN（客户端统一渲染「无权限」）；
+    //   · 有 radar_member 的销售 → upload/share 200，config/tenant 403（handler 判 CanConfigure）。
+    // 两个 403 在雷达信封里是同一个枚举位，客户端无法区分原因，所以不写角色名。
     let json = object(request.json);
     if (action === 'analysis.create') {
       if (request.method !== 'POST' || targetMatch?.[2] !== 'analyses' || !json || !exactKeys(json, ['type', 'tenderVersion', 'force', 'reason']) || json.type !== 'team') return fail('INVALID_ARGS', 'invalid analysis request');

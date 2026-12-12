@@ -114,7 +114,7 @@ async function dispatch(
           ok: false,
           error: {
             code: 'CONNECTOR_DENIED',
-            message: '未绑定默认工艺知识域，请先在设置 → 知识库为该智能体绑定默认域',
+            message: '未绑定默认工艺知识域，请先在设置 → 知识与数据为该智能体绑定默认域',
           },
         };
       }
@@ -207,7 +207,7 @@ export async function executeOntologyTool(input: {
       ok: false,
       error: {
         code: 'CONNECTOR_DENIED',
-        message: '未配置 SparkiiOnto 凭据，请先在设置 → 知识库配置 SparkiiOnto',
+        message: '未配置 SparkiiOnto 凭据，请先在设置 → 知识与数据配置 SparkiiOnto',
       },
     };
   }

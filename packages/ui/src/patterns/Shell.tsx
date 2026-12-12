@@ -8,6 +8,7 @@ import { SessionList, type SessionGroup, type SessionListItem } from './SessionL
 import { StatusBar, type UpdateStatusSummary } from './StatusBar.js';
 import { EMPTY_DOCUMENT_PARSE, RuntimeCenter, type DocumentParseSnapshot, type RuntimePoolSummary } from './RuntimeCenter.js';
 import { ErrorCenterPanel, useErrors } from './ErrorCenter.js';
+import { platformSourceCopy } from './platform-source.js';
 import { TextField } from '../primitives/TextField.js';
 import { UserIcon, ShieldIcon, ChevronRightIcon, SearchIcon, CloseIcon, MinimizeIcon, MaximizeIcon, WindowRestoreIcon, BellIcon, SparkiiMark } from '../icons/index.js';
 
@@ -61,8 +62,13 @@ export interface ShellProps {
   documentParse?: DocumentParseSnapshot;
   userName?: string;
   userRole?: string;
-  /** 只读的 SparkiiRAG 部署配置状态；渲染进程永远拿不到 Key 原文。 */
-  knowledge?: { baseUrl?: string; hasApiKey: boolean };
+  /**
+   * 平台身份（真源 = `platformStatus()`）。托管态抽屉只认它：
+   * 不读 `settings.rag`、不显示 API Key 状态（B4 / S2）。
+   */
+  platform?: ShellPlatformIdentity;
+  /** 未托管时「登录」入口（打开平台登录门）。 */
+  onPlatformLogin?(): void;
   /** 打开设置页并落到指定分组（外观 / 知识库 / 审计）；缺省回落到设置首页。 */
   onOpenSettings?(pane?: string): void;
   /**
@@ -135,12 +141,41 @@ const THEME_CHOICES: ReadonlyArray<{ value: ShellThemeChoice; label: string }> =
 
 type DrawerKind = 'queue' | 'account' | 'errors' | null;
 
+/** 抽屉只需要的平台身份字段（来自 `PlatformStatusView`，不引入 Main 的类型）。 */
+export interface ShellPlatformIdentity {
+  state: 'loggedOut' | 'probing' | 'live' | 'degraded' | 'expired' | 'revoked';
+  /** 托管 = 票未清（含 expired/revoked/回滚后的无票态）；决定是否给手填入口。 */
+  managed: boolean;
+  baseUrl?: string;
+  displayName?: string;
+  email?: string;
+  source?: 'platform' | 'local';
+  notice?: 'access_disabled' | 'account_disabled' | 'auth_not_active' | 'server_error';
+  blocked?: 'version' | 'unsupported' | 'access';
+  revokedAt?: string;
+  managedSaveFailed?: boolean;
+}
+
+function platformStateLabel(platform: ShellPlatformIdentity): string {
+  if (platform.blocked === 'access' || platform.notice === 'access_disabled') return '未开放接入';
+  switch (platform.state) {
+    case 'live': return '已连接';
+    case 'probing': return '正在连接';
+    case 'degraded': return '无法连接平台';
+    case 'expired': return '登录已失效';
+    case 'revoked': return '已被注销';
+    default: return '未登录';
+  }
+}
+
+/** 来源文案由 `platformSourceCopy` 统一提供（抽屉与设置页共用）。 */
+
 function isRunningStatus(status: string | undefined): boolean {
   return status === 'running' || status === 'waiting-approval' || status === 'streaming' || status === 'starting';
 }
 
 export function Shell(props: ShellProps) {
-  const { active, agents, sessions, pendingApprovals, statusText = '', runtimePool, documentParse = EMPTY_DOCUMENT_PARSE, userName = 'admin', userRole = '审核员', knowledge, themeChoice = 'light', onNavigate, onNewSession, onOpenSession, children } = props;
+  const { active, agents, sessions, pendingApprovals, statusText = '', runtimePool, documentParse = EMPTY_DOCUMENT_PARSE, userName = 'admin', userRole = '审核员', platform, themeChoice = 'light', onNavigate, onNewSession, onOpenSession, children } = props;
   const { unreadCount, toast, dismissToast } = useErrors();
   const [drawer, setDrawer] = useState<DrawerKind>(null);
   const [renaming, setRenaming] = useState<{ agentId: string; sessionId: string } | null>(null);
@@ -365,10 +400,8 @@ export function Shell(props: ShellProps) {
 
   const closeDrawer = () => setDrawer(null);
 
-  // 「平台连接」只呈现真实存在的部署配置状态：已配置 API Key 即视为可用连接，
-  // 未配置就给一个直达知识库设置的入口。没有组织 / 租户数据源时不画这一行。
-  const ragAddress = knowledge?.baseUrl?.trim() ?? '';
-  const ragConnected = knowledge?.hasApiKey === true;
+  // 「平台连接」只呈现真实存在的部署配置状态：真源是 platformStatus()，
+  // 不再读 settings.rag / hasApiKey——那会在平台态显示 127.0.0.1:9380（S2）。
   const openSettingsPane = (pane?: string) => {
     closeDrawer();
     if (!props.onOpenSettings) {
@@ -510,48 +543,67 @@ export function Shell(props: ShellProps) {
 
       <Drawer open={drawer === 'account'} title="账号" size="sm" onClose={closeDrawer} className="ui-account-drawer">
         <div className="ui-account">
-          <section className="ui-account-section" aria-label="本机身份">
-            <div className="ui-account-label">本机身份</div>
-            <div className="ui-account-identity">
-              <div className="ui-account-avatar" aria-hidden="true">{userName.trim().slice(0, 1) || '?'}</div>
-              <div className="ui-account-identity-copy">
-                <div className="ui-account-name">{userName}</div>
-                <span className="ui-account-role">{userRole} · Desktop 本机账号</span>
-              </div>
-            </div>
-          </section>
-
-          <section className="ui-account-section" aria-label="平台连接">
-            <div className="ui-account-label">平台连接</div>
-            <div className="ui-account-connection">
-              <div className="ui-account-connection-head">
-                <span className="ui-account-service-logo" aria-hidden="true">RAG</span>
-                <div className="ui-account-connection-copy">
-                  <div className="ui-account-service-name">SparkiiRAG</div>
-                  <div className="ui-account-service-sub" title={ragAddress || undefined}>
-                    {ragAddress || '未配置服务地址'}
-                  </div>
+          {platform?.managed ? (
+            <section className="ui-account-section" aria-label="平台身份">
+              <div className="ui-account-label">平台身份</div>
+              <div className="ui-account-identity">
+                <div className="ui-account-avatar" aria-hidden="true">
+                  {(platform.displayName || platform.email || '平').trim().slice(0, 1) || '?'}
                 </div>
-                {/* 不伪造个人登录：当前只有部署 API Key，徽标只反映真实配置状态。 */}
-                <span className={`ui-account-state ${ragConnected ? 'is-ok' : 'is-idle'}`}>
-                  {ragConnected ? '已连接' : '未连接'}
+                <div className="ui-account-identity-copy">
+                  <div className="ui-account-name" data-testid="platform-identity-name">
+                    {platform.displayName || platform.email || '平台账号'}
+                  </div>
+                  <span className="ui-account-role">
+                    {platform.email && platform.displayName ? platform.email : (platform.state === 'live' ? '由平台提供' : '由平台托管')}
+                  </span>
+                </div>
+                <span className={`ui-account-state ${platform.state === 'live' ? 'is-ok' : 'is-idle'}`} data-testid="platform-identity-state">
+                  {platformStateLabel(platform)}
                 </span>
               </div>
               <dl className="ui-account-facts">
-                <div><dt>服务地址</dt><dd title={ragAddress || undefined}>{ragAddress || '未配置'}</dd></div>
-                <div><dt>凭据</dt><dd>{ragConnected ? 'API Key 已配置' : 'API Key 未配置'}</dd></div>
+                <div><dt>服务地址</dt><dd title={platform.baseUrl || undefined} data-testid="platform-identity-address">{platform.baseUrl || '未配置'}</dd></div>
+                <div><dt>来源</dt><dd>{platformSourceCopy(platform)}</dd></div>
               </dl>
-              {ragConnected ? (
-                <Button variant="secondary" size="sm" onClick={() => openSettingsPane('knowledge')}>
-                  管理知识库配置
-                </Button>
-              ) : (
-                <Button variant="primary" size="sm" onClick={() => openSettingsPane('knowledge')}>
-                  去配置
-                </Button>
+              {platform.managedSaveFailed && (
+                <p className="ui-muted" role="alert">登录状态无法保存，重启后可能需要重新登录。</p>
               )}
-            </div>
-          </section>
+              <div className="ui-account-actions">
+                <Button variant="secondary" size="sm" onClick={() => openSettingsPane('knowledge')}>
+                  管理知识与数据
+                </Button>
+                {platform.state !== 'live' && props.onPlatformLogin && (
+                  <Button variant="ghost" size="sm" onClick={() => props.onPlatformLogin?.()}>
+                    重新登录
+                  </Button>
+                )}
+              </div>
+            </section>
+          ) : (
+            <>
+              <section className="ui-account-section" aria-label="本机身份">
+                <div className="ui-account-label">本机身份</div>
+                <div className="ui-account-identity">
+                  <div className="ui-account-avatar" aria-hidden="true">{userName.trim().slice(0, 1) || '?'}</div>
+                  <div className="ui-account-identity-copy">
+                    <div className="ui-account-name">{userName}</div>
+                    <span className="ui-account-role">{userRole} · Desktop 本机账号 · 未登录</span>
+                  </div>
+                </div>
+              </section>
+
+              <section className="ui-account-section" aria-label="平台连接">
+                <div className="ui-account-label">平台连接</div>
+                <p className="ui-account-service-sub">未登录。登录后知识库与招标雷达由平台下发。</p>
+                {props.onPlatformLogin && (
+                  <Button variant="primary" size="sm" onClick={() => props.onPlatformLogin?.()}>
+                    登录
+                  </Button>
+                )}
+              </section>
+            </>
+          )}
 
           <section className="ui-account-section" aria-label="应用设置">
             <div className="ui-account-label">应用设置</div>

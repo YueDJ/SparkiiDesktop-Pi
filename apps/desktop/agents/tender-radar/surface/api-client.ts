@@ -10,7 +10,7 @@ import {
 } from '@sparkii/connectors/src/tender-radar/index.js';
 
 export const SERVICE = 'tender-radar';
-export type ConnectorConfig = { ok: true; configured: boolean; mode: 'mock' | 'live'; baseUrl?: string; timeoutMs?: number } | { ok: false; error: ConnectorError };
+export type ConnectorConfig = { ok: true; configured: boolean; mode: 'mock' | 'live' | 'disabled'; source?: 'platform' | 'local'; managed?: boolean; superseded?: boolean; baseUrl?: string; timeoutMs?: number } | { ok: false; error: ConnectorError };
 export type ConnectorSaveInput = { mode: 'mock' | 'live'; baseUrl?: string; timeoutMs?: number; token?: string };
 export type ConnectorError = string | { code: string; status?: number; message: string };
 export type ConnectorResponse<T = unknown> = { ok: true; status: number; headers: Record<string, string>; data: T; requestId?: string } | { ok: false; status?: number; error: ConnectorError };
@@ -37,6 +37,9 @@ function errorCode(error: string, status = 0): TenderRadarError {
     QUOTA_EXCEEDED: 'QUOTA_EXCEEDED', RATE_LIMITED: 'RATE_LIMITED', SOURCE_UNAVAILABLE: 'SOURCE_UNAVAILABLE',
     SERVICE_UNAVAILABLE: 'SERVICE_UNAVAILABLE', CANCELLED: 'CANCELLED', INTERNAL_ERROR: 'INTERNAL_ERROR', VALIDATION_ERROR: 'VALIDATION_ERROR',
   };
+  // 403 只有一个枚举位：无雷达资格（requireRadarAccess）与无配置权（CanConfigure）
+  // 在雷达信封里都是 FORBIDDEN，客户端分辨不出，文案只能是权限语义、不能写角色名。
+  if (status === 403) return new TenderRadarError('FORBIDDEN', 'CONNECTOR_FORBIDDEN', { status });
   return new TenderRadarError(known[error] ?? (status >= 500 ? 'SERVICE_UNAVAILABLE' : 'TRANSPORT_ERROR'), error, { status });
 }
 /** Main-process transport. No URL, credential, fetch or mock fallback exists in the renderer. */
@@ -173,8 +176,9 @@ export class RadarApi {
       this.mode = null; this.configured = false; this.config = config.ok ? config : null;
       throw new TenderRadarError('SERVICE_UNAVAILABLE', config.ok ? '招标雷达尚未配置' : typeof config.error === 'string' ? config.error : config.error.message);
     }
-    this.mode = config.mode; this.configured = true; this.config = config;
-    return config.mode;
+    this.mode = config.mode === 'mock' ? 'mock' : 'live'; this.configured = true; this.config = config;
+    // 平台托管的连接没有 mock/live 之分：界面只关心能不能取数据。
+    return this.mode;
   }
 }
 export function messageOf(error: unknown): string {
@@ -187,18 +191,18 @@ export function messageOf(error: unknown): string {
 /** Internal identifiers that occasionally arrive as a message (main folds some failures into `unhandled`). */
 const INTERNAL_MESSAGE = /^(?:unhandled|CONNECTOR_[A-Z_]+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)$/;
 const TOKEN_COPY: Record<string, string> = {
-  unhandled: '这次操作没有完成，请重试；如果一直失败，请到 设置 → 外部服务 检查连接。',
+  unhandled: '这次操作没有完成，请重试；如果一直失败，请到 设置 → 知识与数据 查看平台连接。',
   CONNECTOR_DENIED: '当前操作被安全策略拦截，请稍后重试。',
   CONNECTOR_ERROR: '服务返回了无法识别的结果，请稍后重试。',
 };
 const CODE_COPY: Record<TenderRadarErrorCode, string> = {
   VALIDATION_ERROR: '提交的内容不符合要求，请检查后重试。',
-  AUTHENTICATION_REQUIRED: '登录状态已失效，请到 设置 → 外部服务 重新连接。',
-  FORBIDDEN: '没有访问这条商机的权限。',
+  AUTHENTICATION_REQUIRED: '平台登录已失效，请重新登录。',
+  FORBIDDEN: '无权限。',
   NOT_FOUND: '这条商机或详评已不存在，请刷新后重试。',
   CONFLICT: '这条商机已被其他人更新，请刷新后重试。',
   ANALYSIS_ALREADY_COMPLETE: '这条商机的团队详评已生成，请刷新查看。',
-  QUOTA_EXCEEDED: '额度已用完，请到 设置 → 外部服务 查看额度。',
+  QUOTA_EXCEEDED: '额度已用完，请联系管理员。',
   RATE_LIMITED: '操作太频繁了，请稍后重试。',
   SOURCE_UNAVAILABLE: '数据源暂时不可用，请稍后刷新。',
   SERVICE_UNAVAILABLE: '暂时连不上招标雷达服务，请检查网络后重试。',

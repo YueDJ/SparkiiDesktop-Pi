@@ -15,7 +15,7 @@ import { explainModelCompatibility, findCompatibleModels, type ModelCapability }
 import { sortAgents } from './agent-catalog.js';
 import { resolveExportPath } from './export-path.js';
 import { auditStoreFilter, buildAuditPage, type AuditQueryFilter, type AuditQueryRow } from '../../src/audit/audit-query.js';
-import { loadSettings, saveSettings } from './settings.js';
+import { loadSettings, updateSettings, type AppSettings } from './settings.js';
 import { getUpdateService, hasUpdateService } from './update/service.js';
 import { isSafeVersionSegment } from './update/dirs.js';
 import type { UpdateActionResult, UpdateSettingsPatch, UpdateSettingsPublic, UpdateState } from '../preload/api-types.js';
@@ -26,6 +26,7 @@ import {
   knowledgeBackendSettings,
   patchKnowledgeSettings,
   remoteKnowledgeBackend,
+  resolveKnowledgeConnection,
   type KnowledgeBackendId,
   type KnowledgeSettingsPartial,
 } from './knowledge-settings.js';
@@ -115,10 +116,27 @@ async function probeKnowledgeConnection(
   override?: KnowledgeProbeOverride,
 ): Promise<KnowledgeProbeResult> {
   const settings = await loadSettings(rt.dataDir);
+  const local = knowledgeBackendSettings(backend, settings);
+  const localCredential = await rt.knowledgeToken(backend);
+  const route = resolveKnowledgeConnection({
+    backend,
+    managedByPlatform: () => rt.platform.managedByPlatform(),
+    knowledgeConnection: () => rt.platform.knowledgeConnection(),
+    localBaseUrl: local.baseUrl,
+    localCredential,
+  });
+  if (!route.ok) {
+    return {
+      ok: false,
+      backend,
+      error: { code: route.code, message: route.message, reason: 'invalid_config' },
+    };
+  }
   return probeKnowledgeBackend(backend, {
-    baseUrl: knowledgeBackendSettings(backend, settings).baseUrl,
-    credential: await rt.knowledgeToken(backend),
-    override,
+    baseUrl: route.baseUrl,
+    credential: route.credential,
+    // 托管态不接未保存的旧地址/旧 Key（界面本来也没有输入框，防的是旧 IPC 调用）。
+    ...(!route.platform && override ? { override } : {}),
   });
 }
 
@@ -1869,11 +1887,19 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     assertBinding: () => void = () => {},
   ): Promise<{ ok: true; path: string } | { ok: false; error: { code: string; message: string } }> {
     assertBinding();
-    const platform = backend === 'sparkiirag' ? platformKnowledge() : null;
     const settingsRag = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
-    const rag = platform ? { ...settingsRag, baseUrl: platform.baseUrl } : settingsRag;
+    const localCredential = await rt.knowledgeToken(backend);
+    const route = resolveKnowledgeConnection({
+      backend,
+      managedByPlatform: () => rt.platform.managedByPlatform(),
+      knowledgeConnection: () => rt.platform.knowledgeConnection(),
+      localBaseUrl: settingsRag.baseUrl,
+      localCredential,
+    });
+    if (!route.ok) return { ok: false, error: { code: route.code, message: route.message } };
+    const rag = { ...settingsRag, baseUrl: route.baseUrl };
     assertBinding();
-    const credential = platform ? platform.credential : await rt.knowledgeToken(backend);
+    const credential = route.credential;
     const client = knowledgeClientFor(backend, rag, credential, clientVersion());
     if (!client) {
       const label = backend === 'sparkiionto' ? 'API Token' : 'API Key';
@@ -2006,6 +2032,10 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       if (!ontoTool) {
         return { ok: false, error: { code: 'CONNECTOR_DENIED', message: 'unhandled' } };
       }
+      // 托管态必须明确失败，不能走到一半才报「未配置」（原实现静默放行）。
+      if (rt.platform.managedByPlatform()) {
+        return { ok: false, error: { code: 'PLATFORM_BACKEND_UNSUPPORTED', message: MANAGED_ONTOLOGY_MESSAGE } };
+      }
       const settings = await loadSettings(rt.dataDir);
       assertBinding();
       const credential = await rt.knowledgeToken('sparkiionto');
@@ -2033,15 +2063,22 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }
     const knowledge = knowledgeFromManifest(rt.profileOf(profileId).profile.manifest);
     const backend = remoteKnowledgeBackend(knowledge.backend);
-    const platform = backend === 'sparkiirag' ? platformKnowledge() : null;
     const settingsRag = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
-    const rag = platform ? { ...settingsRag, baseUrl: platform.baseUrl } : settingsRag;
-    assertBinding();
-    const apiKey = knowledge.backend === 'bm25'
-      ? null
-      : platform
-        ? platform.credential
-        : await rt.knowledgeToken(backend);
+    let rag = settingsRag;
+    let apiKey: string | null = null;
+    // `bm25` 是本机语料，平台态下也照常工作（本地能力不被云端掉线拖死）。
+    if (knowledge.backend !== 'bm25') {
+      const route = resolveKnowledgeConnection({
+        backend,
+        managedByPlatform: () => rt.platform.managedByPlatform(),
+        knowledgeConnection: () => rt.platform.knowledgeConnection(),
+        localBaseUrl: settingsRag.baseUrl,
+        localCredential: await rt.knowledgeToken(backend),
+      });
+      if (!route.ok) return { ok: false, error: { code: route.code, message: route.message } };
+      rag = { ...settingsRag, baseUrl: route.baseUrl };
+      apiKey = route.credential;
+    }
     assertBinding();
     const searchTool = knowledgeConnector.tools.find((t) => t.name === 'knowledge.search')!;
     const out = await runMainKnowledgeSearch({
@@ -2102,10 +2139,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     return out;
   }
 
-  /** 平台模式下的知识库连接；未登录返回 null。 */
-  function platformKnowledge(): { baseUrl: string; credential: string } | null {
-    return rt.platform.knowledgeConnection();
-  }
+  /** 托管态下本机本体的统一拒绝文案（与 resolveKnowledgeConnection 逐字一致）。 */
+  const MANAGED_ONTOLOGY_MESSAGE = '平台模式下只提供 SparkiiRAG 数据集，本机本体连接不可用';
 
   /**
    * 112/401 的动作序列由 platform-session 统一执行；这里只把工具结果换成
@@ -2120,12 +2155,19 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const knowledge = knowledgeFromManifest(rt.profileOf(profileId).profile.manifest);
     if (knowledge.backend === 'bm25') return { ok: true };
     const backend = remoteKnowledgeBackend(knowledge.backend);
-    const platform = platformKnowledge();
-    if (rt.platform.platformSessionExists()) {
-      if (!platform) return { ok: false, code: 'PLATFORM_SESSION_EXPIRED', error: '平台登录已失效，请重新登录' };
-      if (backend !== 'sparkiirag') return { ok: true };
+    const local = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
+    const route = resolveKnowledgeConnection({
+      backend,
+      managedByPlatform: () => rt.platform.managedByPlatform(),
+      knowledgeConnection: () => rt.platform.knowledgeConnection(),
+      localBaseUrl: local.baseUrl,
+      localCredential: await rt.knowledgeToken(backend),
+    });
+    if (!route.ok) return { ok: false, code: route.code, error: route.message };
+    if (route.platform) {
+      // 托管态只剩 SparkiiRAG（本机本体由 resolveKnowledgeConnection 显式拒绝）。
       try {
-        const datasets = await new SparkiiRagClient({ baseUrl: platform.baseUrl, apiKey: platform.credential, clientVersion: clientVersion() }).listDatasets();
+        const datasets = await new SparkiiRagClient({ baseUrl: route.baseUrl, apiKey: route.credential!, clientVersion: clientVersion() }).listDatasets();
         if (datasets.length === 0) return { ok: false, code: 'PLATFORM_UNREACHABLE', error: '平台没有可用的数据集' };
         return { ok: true };
       } catch (e) {
@@ -2133,11 +2175,11 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         return { ok: false, code: mapped?.code ?? 'PLATFORM_UNREACHABLE', error: mapped?.message ?? '无法连接平台，请稍后重试' };
       }
     }
-    const rag = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
-    const credential = await rt.knowledgeToken(backend);
+    const rag = { ...local, baseUrl: route.baseUrl };
+    const credential = route.credential;
     if (backend === 'sparkiirag') {
       if (!rag.baseUrl || !credential) {
-        return { ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识库配置 SparkiiRAG' };
+        return { ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识与数据配置 SparkiiRAG' };
       }
       try {
         const datasets = await new SparkiiRagClient({ baseUrl: rag.baseUrl, apiKey: credential, clientVersion: clientVersion() }).listDatasets();
@@ -2150,7 +2192,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       return { ok: true };
     }
     if (!credential) {
-      return { ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识库配置 SparkiiOnto' };
+      return { ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识与数据配置 SparkiiOnto' };
     }
     try {
       const client = knowledgeClientFor(backend, rag, credential, clientVersion());
@@ -3135,9 +3177,11 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       assertBinding();
       const target = resolveSessionModel(settings, rec);
       if (target) {
-        const next = { ...(settings.modelThinkingLevels ?? {}), [`${target.provider}/${target.modelId}`]: level };
         assertBinding();
-        await saveSettings(rt.dataDir, { ...settings, modelThinkingLevels: next });
+        await updateSettings(rt.dataDir, (latest) => ({
+          ...latest,
+          modelThinkingLevels: { ...(latest.modelThinkingLevels ?? {}), [`${target.provider}/${target.modelId}`]: level },
+        }));
         assertBinding();
       }
     }
@@ -3740,6 +3784,9 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }))),
   );
   ipcMain.handle('sparkii:probeOntologyGraph', async () => {
+    if (rt.platform.managedByPlatform()) {
+      return { ok: false, error: '平台模式下只提供 SparkiiRAG 数据集，本机本体连接不可用' };
+    }
     const result = await executeOntologyTool({
       toolName: 'ontology.graph_summary',
       args: {},
@@ -4145,7 +4192,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     return buildProviderList(runtimeProviders, settings.providers ?? []);
   });
   ipcMain.handle('sparkii:saveSettings', async (_e, settings: unknown) => {
-    const s = settings as Parameters<typeof saveSettings>[1] & {
+    const s = settings as AppSettings & {
       apiKey?: string;
       rag?: unknown;
       sparkiionto?: unknown;
@@ -4160,14 +4207,13 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       };
     }
     const { apiKey, rag: _dropRag, sparkiionto: _dropOnto, documentParse: _dropDp, ...rest } = s;
-    const prev = await loadSettings(rt.dataDir);
-    await saveSettings(rt.dataDir, {
+    await updateSettings(rt.dataDir, (prev) => ({
       ...prev,
       ...rest,
       rag: prev.rag,
       sparkiionto: prev.sparkiionto,
       documentParse: prev.documentParse,
-    });
+    }));
     if (rest.logLevel) logger.level = rest.logLevel;
     if (s.activeProviderId) {
       await rt.setKey(s.activeProviderId, apiKey ?? '');
@@ -4183,6 +4229,12 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   ipcMain.handle('sparkii:saveKnowledgeSettings', async (_e, backend: string, partial: KnowledgeSettingsPartial = {}) => {
     if (!isKnowledgeBackendId(backend)) return { ok: false, error: `未知知识后端：${backend || '（空）'}` };
     const next = partial ?? {};
+    // 托管态字段级闸门（§2.1）：地址/凭据归平台，本机不得修改；绑定/阈值继续允许。
+    if (rt.platform.managedByPlatform()) {
+      if ((typeof next.baseUrl === 'string' && next.baseUrl.trim()) || (typeof next.apiKey === 'string' && next.apiKey.trim())) {
+        return { ok: false, error: '平台托管态下连接地址与凭据由平台提供，无法在本机修改' };
+      }
+    }
     // 写严格：只在用户真的提供地址时校验，空地址沿用既有值。
     if (typeof next.baseUrl === 'string' && next.baseUrl.trim()) {
       const check = checkKnowledgeBaseUrl(next.baseUrl);
@@ -4205,6 +4257,13 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     bindings?: Array<{ agentId: string; defaultDatasetId: string }>;
     apiKey?: string;
   } = {}) => {
+    // 托管态字段级闸门（§2.1）：**必须继续允许 bindings**（平台不包含默认库），
+    // 所以不能整条拒绕；只挡地址与凭据。
+    if (rt.platform.managedByPlatform()) {
+      if ((typeof partial.baseUrl === 'string' && partial.baseUrl.trim()) || (typeof partial.apiKey === 'string' && partial.apiKey.trim())) {
+        return { ok: false, error: '平台托管态下连接地址与凭据由平台提供，无法在本机修改' };
+      }
+    }
     await patchRagSettings(rt.dataDir, {
       baseUrl: partial.baseUrl,
       similarityThreshold: partial.similarityThreshold,
@@ -4480,7 +4539,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       remember: rec.remember !== false,
     });
   });
-  ipcMain.handle('sparkii:platformLogout', () => rt.platform.logout());
+  ipcMain.handle('sparkii:platformLogout', (_e, input?: { clearManaged?: unknown }) =>
+    rt.platform.logout({ clearManaged: input?.clearManaged === true }));
   ipcMain.handle('sparkii:platformRetry', () => rt.platform.retry());
   ipcMain.handle('sparkii:platformDismiss', () => rt.platform.dismissGate());
   ipcMain.handle('sparkii:platformProbe', async (_e, input?: { baseUrl?: unknown }) => {

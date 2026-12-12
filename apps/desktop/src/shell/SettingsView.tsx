@@ -28,7 +28,6 @@ import { SettingsMemoryPane } from './SettingsMemoryPane.js';
 import { SettingsDocumentParsePane } from './SettingsDocumentParsePane.js';
 import { SettingsAppearancePane } from './SettingsAppearancePane.js';
 import { readSavedTheme, setTheme, type ThemeChoice } from './theme.js';
-import { SettingsExternalServicesPane } from './SettingsExternalServicesPane.js';
 import { COMPANY_NAME, PRODUCT_NAME, RELEASE_CHANNEL } from '../branding.js';
 import { SettingsUpdatePane } from './SettingsUpdatePane.js';
 import { redactSecret } from '../surface/export-feedback.js';
@@ -37,6 +36,7 @@ import type {
   KnowledgeProbeOverride,
   KnowledgeProbeResult,
   KnowledgeSettingsPartial,
+  PlatformStatusView,
   ProviderProbeOverrideInput,
   SparkiiApi,
 } from '../../electron/preload/api-types.js';
@@ -60,6 +60,8 @@ interface CustomProvider {
 
 export interface SettingsApi {
   getSettings?(): Promise<unknown>;
+  platformStatus?(): Promise<PlatformStatusView>;
+  on?(channel: string, cb: (payload: unknown) => void): () => void;
   saveSettings?(settings: unknown): Promise<unknown>;
   saveRagSettings?(partial: {
     baseUrl?: string;
@@ -67,7 +69,7 @@ export interface SettingsApi {
     vectorSimilarityWeight?: number;
     bindings?: Array<{ agentId: string; defaultDatasetId: string }>;
     apiKey?: string;
-  }): Promise<{ ok: true }>;
+  }): Promise<{ ok: boolean; error?: string }>;
   saveKnowledgeSettings?(backend: KnowledgeBackendId, partial: KnowledgeSettingsPartial): Promise<{ ok: boolean; error?: string }>;
   testRagConnection?(apiKey?: string | null): Promise<{ ok: boolean; datasets?: Array<{ id: string; name: string }>; error?: string }>;
   listRagDatasets?(apiKey?: string | null): Promise<{ ok: boolean; datasets?: Array<{ id: string; name: string }>; error?: string }>;
@@ -86,9 +88,6 @@ export interface SettingsApi {
   importUserSkill?: SkillsPaneApi['importUserSkill'];
   uninstallUserSkill?: SkillsPaneApi['uninstallUserSkill'];
   openUserSkillsDir?: SkillsPaneApi['openUserSkillsDir'];
-  connectorGetConfig?: SparkiiApi['connectorGetConfig'];
-  connectorSaveConfig?: SparkiiApi['connectorSaveConfig'];
-  connectorDeleteCredential?: SparkiiApi['connectorDeleteCredential'];
   saveDocumentParseSettings?(partial: { idleMinutes: number; keepResident: boolean }): Promise<{ ok: true }>;
   listDocumentParseModules?(): Promise<Array<{
     id: string;
@@ -170,7 +169,7 @@ export interface SettingsPaneRequest {
 
 const PANE_GROUPS = [
   { label: '模型与知识', panes: ['llm', 'knowledge', 'memory', 'documentParse'] as const },
-  { label: '运行', panes: ['runtime', 'skills', 'externalServices'] as const },
+  { label: '运行', panes: ['runtime', 'skills'] as const },
   { label: '记录与更新', panes: ['audit', 'update'] as const },
   { label: '外观与关于', panes: ['appearance', 'about'] as const },
 ];
@@ -180,12 +179,11 @@ type Pane = (typeof PANES)[number];
 
 const PANE_LABELS: Record<Pane, string> = {
   llm: '大模型连接',
-  knowledge: '知识库',
+  knowledge: '知识与数据',
   memory: '记忆',
   documentParse: '文档解析',
   runtime: '智能体与运行',
   skills: '技能',
-  externalServices: '外部服务',
   audit: '审计',
   update: '软件更新',
   appearance: '外观',
@@ -277,6 +275,16 @@ export function SettingsView(props: SettingsViewProps) {
     setStandaloneTheme(next);
   };
   const [entries, setEntries] = useState<ProviderEntry[]>([]);
+  // 平台模型路由：只读展示，空串表示平台未提供、继续用本机手配（不阻断登录）。
+  const [platformGateway, setPlatformGateway] = useState<PlatformStatusView | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void api?.platformStatus?.().then((value) => { if (!cancelled) setPlatformGateway(value); }).catch(() => undefined);
+    const off = api?.on?.('platform-status', (payload) => {
+      if (!cancelled) setPlatformGateway(payload as PlatformStatusView);
+    });
+    return () => { cancelled = true; off?.(); };
+  }, [api]);
   const [llm, setLlm] = useState<LlmState>(EMPTY_LLM);
   const [llmSaved, setLlmSaved] = useState<LlmState>(EMPTY_LLM);
   const [llmDirty, setLlmDirty] = useState(false);
@@ -629,6 +637,15 @@ export function SettingsView(props: SettingsViewProps) {
           </SettingsSection>
 
           <SettingsSection title="模型与路由">
+            {platformGateway?.managed && (
+              <SettingsRow label="平台模型路由">
+                <span className="ui-muted" data-testid="platform-model-routing">
+                  {platformGateway.gatewayBaseUrl
+                    ? '由平台提供'
+                    : '平台未提供模型路由，使用本机配置'}
+                </span>
+              </SettingsRow>
+            )}
             <SettingsRow label="默认模型">
               <SelectMenu
                 data-testid="default-model-select"
@@ -809,13 +826,6 @@ export function SettingsView(props: SettingsViewProps) {
       )}
 
       {pane === 'skills' && <SettingsSkillsPane api={api} />}
-
-      {pane === 'externalServices' && (
-        <SettingsExternalServicesPane
-          api={api}
-          onDirtyChange={(dirty) => setChildDirty((prev) => (prev.externalServices === dirty ? prev : { ...prev, externalServices: dirty }))}
-        />
-      )}
 
       {pane === 'appearance' && <SettingsAppearancePane choice={themeChoice} onChange={changeTheme} />}
 

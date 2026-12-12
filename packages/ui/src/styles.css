@@ -641,6 +641,7 @@ button { font: inherit; color: inherit; }
 }
 .ui-account-state.is-ok { background: var(--color-okBg); border-color: var(--color-okBorder); color: var(--color-okInk); }
 .ui-account-state.is-idle { background: var(--color-surface); color: var(--color-textMuted); }
+.ui-account-actions { display: flex; flex-wrap: wrap; gap: var(--spacing-sm); }
 .ui-account-action {
   display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-sm); width: 100%;
   padding: var(--spacing-sm); border: 1px solid var(--color-border); border-radius: var(--radius-card);

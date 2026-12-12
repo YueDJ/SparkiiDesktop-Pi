@@ -104,7 +104,8 @@ describe('legacy connection source gate', () => {
     const hub = makeHub({ dataDir, fetchImpl });
     await configure(hub);
     await hub.supersedeLegacy();
-    expect(hub.getConfig('radar')).toMatchObject({ configured: false });
+    // B2：`disabled` 不再被翻译成 `mock`，来源也不再默认为本机。
+    expect(hub.getConfig('radar')).toMatchObject({ configured: false, mode: 'disabled', superseded: true, source: 'local', managed: false });
     await expect(hub.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders' }))
       .resolves.toMatchObject({ ok: false });
     await hub.purgeLegacyCredentials();

@@ -147,7 +147,7 @@ describe('StandardChat knowledge slots', () => {
 
   it('promptSession failure clears busy', async () => {
     const api = makeApi({
-      promptSession: vi.fn().mockResolvedValue({ ok: false, error: '请先在设置 → 知识库配置 SparkiiRAG' }),
+      promptSession: vi.fn().mockResolvedValue({ ok: false, error: '请先在设置 → 知识与数据配置 SparkiiRAG' }),
     });
     render(
       <ErrorProvider store={createMemoryErrorStore()}>
@@ -157,7 +157,7 @@ describe('StandardChat knowledge slots', () => {
     fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '问一句' } });
     fireEvent.keyDown(screen.getByTestId('composer-input'), { key: 'Enter' });
     // 拒绝现在同时落在发送位置的内联提示上（不再只有错误中心那一条 toast）。
-    await waitFor(() => expect(screen.getByTestId('send-blocked').textContent).toContain('设置 → 知识库'));
+    await waitFor(() => expect(screen.getByTestId('send-blocked').textContent).toContain('设置 → 知识与数据'));
     expect(screen.getByTestId('send-blocked').textContent).toContain('SparkiiRAG');
     expect(screen.getAllByRole('alert').map((el) => el.textContent).join(' ')).toContain('请先在设置');
     expect(screen.getByTestId('composer-send').getAttribute('aria-label')).toBe('发送');

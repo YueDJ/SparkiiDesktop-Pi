@@ -8,6 +8,7 @@ import {
   isKnowledgeBackendId,
   knowledgeBackendSettings,
   patchKnowledgeSettings,
+  resolveKnowledgeConnection,
 } from '../electron/main/knowledge-settings.js';
 import { loadSettings } from '../electron/main/settings.js';
 import { registerIpc } from '../electron/main/ipc.js';
@@ -90,6 +91,12 @@ async function makeRuntime(opts: { dataDir: string; keyFor?: (id: string) => Pro
       updateMeta: vi.fn(() => true),
     },
     subject: { userId: 'tester', roles: ['admin'] },
+    platform: {
+      managedByPlatform: () => false,
+      platformSessionExists: () => false,
+      knowledgeConnection: () => null,
+      ticket: () => null,
+    },
     chatSessions: {
       get: () => null,
       list: vi.fn(() => []),
@@ -115,6 +122,9 @@ async function makeRuntime(opts: { dataDir: string; keyFor?: (id: string) => Pro
       status: () => ({ state: 'loggedOut', baseUrl: '', source: 'local', features: { tenderRadar: false }, datasets: [], firstRun: false, remembered: true }),
       diagnostics: () => ({}),
       platformSessionExists: () => false,
+      managedByPlatform: () => false,
+      legacyKeyBlocked: async () => false,
+      platformRoute: () => false,
       knowledgeConnection: () => null,
       handleAuthFailure: async () => {},
     },
@@ -367,5 +377,45 @@ describe('knowledge.search drops the ontology backend', () => {
     const rag = { baseUrl: 'http://127.0.0.1:9380', similarityThreshold: 0.2, vectorSimilarityWeight: 0.3, bindings: [] };
     expect(knowledgeClientFor('sparkiirag', rag, 'k')).not.toBeNull();
     expect(knowledgeClientFor('sparkiionto', rag, 'k')).not.toBeNull();
+  });
+});
+
+describe('resolveKnowledgeConnection', () => {
+  const local = { localBaseUrl: 'http://127.0.0.1:9380', localCredential: 'old-key' };
+
+  it('uses the local connection when the machine is not platform-managed', () => {
+    expect(resolveKnowledgeConnection({
+      backend: 'sparkiirag',
+      managedByPlatform: () => false,
+      knowledgeConnection: () => ({ baseUrl: 'https://platform.example', credential: 'spk' }),
+      ...local,
+    })).toEqual({ ok: true, platform: false, baseUrl: 'http://127.0.0.1:9380', credential: 'old-key' });
+  });
+
+  it('uses the platform connection and never the local key when managed', () => {
+    expect(resolveKnowledgeConnection({
+      backend: 'sparkiirag',
+      managedByPlatform: () => true,
+      knowledgeConnection: () => ({ baseUrl: 'https://platform.example', credential: 'spk_platform' }),
+      ...local,
+    })).toEqual({ ok: true, platform: true, baseUrl: 'https://platform.example', credential: 'spk_platform' });
+  });
+
+  it('fails explicitly instead of falling back when managed without a ticket', () => {
+    expect(resolveKnowledgeConnection({
+      backend: 'sparkiirag',
+      managedByPlatform: () => true,
+      knowledgeConnection: () => null,
+      ...local,
+    })).toMatchObject({ ok: false, code: 'PLATFORM_SESSION_EXPIRED' });
+  });
+
+  it('rejects the local ontology backend while managed', () => {
+    expect(resolveKnowledgeConnection({
+      backend: 'sparkiionto',
+      managedByPlatform: () => true,
+      knowledgeConnection: () => ({ baseUrl: 'https://platform.example', credential: 'spk_platform' }),
+      ...local,
+    })).toMatchObject({ ok: false, code: 'PLATFORM_BACKEND_UNSUPPORTED' });
   });
 });

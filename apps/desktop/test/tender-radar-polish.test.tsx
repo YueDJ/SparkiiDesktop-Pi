@@ -8,7 +8,7 @@ import { RadarList } from '../agents/tender-radar/surface/components/radar-list.
 import { RadarDetail, type DetailActions } from '../agents/tender-radar/surface/components/radar-detail.js';
 import { toolLabel } from '../agents/tender-radar/surface/components/tool-labels.js';
 import { DEFAULT_FILTERS, type Filters, type Opportunity } from '../agents/tender-radar/surface/model.js';
-import { describeError } from '../agents/tender-radar/surface/api-client.js';
+import { ConnectorTransport, describeError } from '../agents/tender-radar/surface/api-client.js';
 import { TenderRadarError } from '@sparkii/connectors/src/tender-radar/index.js';
 import type { TenderDetail } from '@sparkii/connectors';
 import type { AgentSurfaceProps, SessionEntry } from '../src/surface/contract.js';
@@ -163,8 +163,22 @@ describe('radar error copy', () => {
 
   it('names the consequence for the codes the user can act on', () => {
     expect(describeError(new TenderRadarError('QUOTA_EXCEEDED', 'QUOTA_EXCEEDED'))).toMatch(/额度/);
-    expect(describeError(new TenderRadarError('AUTHENTICATION_REQUIRED', 'AUTHENTICATION_REQUIRED'))).toMatch(/重新连接/);
+    expect(describeError(new TenderRadarError('AUTHENTICATION_REQUIRED', 'AUTHENTICATION_REQUIRED'))).toMatch(/重新登录/);
     expect(describeError(new TenderRadarError('SERVICE_UNAVAILABLE', 'SERVICE_UNAVAILABLE'))).toMatch(/网络|稍后/);
+  });
+
+  it('renders 403 as a permission statement without naming a role', () => {
+    const copy = describeError(new TenderRadarError('FORBIDDEN', 'CONNECTOR_FORBIDDEN'));
+    expect(copy).toContain('无权限');
+    expect(copy).not.toMatch(/管理员|销售|角色/);
+  });
+
+  it('maps a bare HTTP 403 to FORBIDDEN instead of a generic transport error', async () => {
+    const transport = new ConnectorTransport({
+      connectorRequest: async () => ({ ok: false, status: 403, error: { code: 'HTTP_ERROR', status: 403, message: 'forbidden' } }),
+    } as never);
+    await expect(transport.request({ method: 'PUT', path: '/v1/config/tenant', json: {} }))
+      .rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });
 

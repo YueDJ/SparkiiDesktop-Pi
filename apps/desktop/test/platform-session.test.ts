@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -65,6 +65,7 @@ async function setup(opts: {
   settings?: AppSettings;
   secrets?: MemorySecrets;
   now?: () => number;
+  registerError?: (rec: { message: string; source: string }) => void;
 }) {
   dir = await mkdtemp(join(tmpdir(), 'platform-session-'));
   if (opts.settings) await saveSettings(dir, opts.settings);
@@ -82,6 +83,7 @@ async function setup(opts: {
     now: opts.now,
     deviceName: 'DESKTOP-1 / tester',
     onAudit: (event) => events.push(event.action),
+    ...(opts.registerError ? { registerError: opts.registerError } : {}),
     probeTimeoutMs: 50,
     requestTimeoutMs: 50,
   });
@@ -624,9 +626,9 @@ describe('platform session misc', () => {
     expect(status.firstRun).toBe(false);
   });
 
-  it('runs the superseded transaction after a successful login and rolls back on failure', async () => {
-    let fail = false;
-    const { session } = await setup({
+  it('retries the legacy migration without rolling the login back when it fails', async () => {
+    let fail = true;
+    const { session, secrets, events } = await setup({
       settings: { rag: { baseUrl: 'http://legacy:9380' } },
       fetchImpl: (url) => {
         if (url.endsWith('/public_key')) return json({ pem: PEM });
@@ -641,35 +643,155 @@ describe('platform session misc', () => {
     await session.init();
     const first = await session.login({ baseUrl: 'https://rag.corp.com', email: 'a@b.c', password: 'x' });
     expect(first.ok).toBe(true);
-    expect((await loadSettings(dir)).legacy?.supersededAt).toBeTruthy();
+    // 迁移是登录的副作用：失败时不写标记、也不回滚票（§2.4）。
+    expect((await loadSettings(dir)).legacy?.supersededAt).toBeFalsy();
+    expect(secrets.data.has(PLATFORM_SESSION_KEY)).toBe(true);
+    expect(session.status().state).not.toBe('loggedOut');
 
-    // Rollback path: a second fresh session with a failing transaction.
-    dir = await mkdtemp(join(tmpdir(), 'platform-session-'));
+    // 下一个触发点补做一次，成功后幂等：再触发不重写、不重复审计。
+    fail = false;
+    await (session as unknown as { supersedeLegacyIfNeeded(t: string): Promise<void> }).supersedeLegacyIfNeeded('bootstrap');
+    const at = (await loadSettings(dir)).legacy?.supersededAt;
+    expect(at).toBeTruthy();
+    await (session as unknown as { supersedeLegacyIfNeeded(t: string): Promise<void> }).supersedeLegacyIfNeeded('startup');
+    expect((await loadSettings(dir)).legacy?.supersededAt).toBe(at);
+    expect(events.filter((event) => event === 'legacy_credentials_superseded')).toHaveLength(1);
+  });
+
+  it('migrates on the offline-start then bootstrap-recovered transition', async () => {
+    let online = false;
     const secrets = new MemorySecrets();
-    fail = true;
-    const second = new PlatformSession({
+    dir = await mkdtemp(join(tmpdir(), 'platform-session-'));
+    await storeTicket(secrets);
+    await saveSettings(dir, {
+      platform: { baseUrl: 'https://rag.corp.com', email: 'zhang@corp.com' },
+      rag: { baseUrl: 'http://legacy:9380' },
+    });
+    const session = new PlatformSession({
       dataDir: dir,
       secrets,
       clientVersion: '3.1.8',
-      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (url.endsWith('/public_key')) return json({ pem: PEM });
-        if (url.endsWith('/api/v1/client/login')) return json({ code: 0, data: { token: 'spk_b', session_id: 's' } });
-        if (url.endsWith('/bootstrap')) return json(BOOTSTRAP);
-        return json({ code: 0 });
+      fetchImpl: (async () => {
+        if (!online) throw new Error('offline');
+        return json(BOOTSTRAP);
       }) as typeof fetch,
       deviceName: 'x',
-      disableLegacyServices: async () => { throw new Error('disk full'); },
       probeTimeoutMs: 50,
       requestTimeoutMs: 50,
     });
-    sessions.push(second);
-    await saveSettings(dir, { rag: { baseUrl: 'http://legacy:9380' } });
-    await second.init();
-    const result = await second.login({ baseUrl: 'https://rag.corp.com', email: 'a@b.c', password: 'x' });
-    expect(result.ok).toBe(false);
-    expect(secrets.data.has(PLATFORM_SESSION_KEY)).toBe(false);
-    expect(second.status().state).toBe('loggedOut');
+    sessions.push(session);
+    await session.init();
+    expect(await session.bootstrap()).toBe('degraded');
+    expect((await loadSettings(dir)).legacy?.supersededAt).toBeFalsy();
+    online = true;
+    expect(await session.bootstrap()).toBe('ok');
+    // 等迁移链跑完（bootstrap 的触发点是 fire-and-forget，这里再排一次队只为了 join）。
+    await (session as unknown as { supersedeLegacyIfNeeded(t: string): Promise<void> }).supersedeLegacyIfNeeded('startup');
+    expect((await loadSettings(dir)).legacy?.supersededAt).toBeTruthy();
+  });
+});
+
+describe('platform managed marker', () => {
+  const loginRoutes: Route = (url) => {
+    if (url.endsWith('/public_key')) return json({ pem: PEM });
+    if (url.endsWith('/api/v1/client/login')) return json({ code: 0, data: { token: 'spk_a', session_id: 's-1' } });
+    if (url.endsWith('/bootstrap')) return json(BOOTSTRAP);
+    return json({ code: 0 });
+  };
+
+  it('writes managedSince as soon as the ticket lands, even when bootstrap fails', async () => {
+    const { session } = await setup({
+      fetchImpl: (url) => {
+        if (url.endsWith('/public_key')) return json({ pem: PEM });
+        if (url.endsWith('/client/login')) return json({ code: 0, data: { token: 'spk_a' } });
+        if (url.endsWith('/bootstrap')) return json({ code: 500, message: 'boom' }, 500);
+        return json({ code: 0 });
+      },
+    });
+    await session.init();
+    const result = await session.login({ baseUrl: 'https://rag.corp.com', email: 'a@b.c', password: 'x' });
+    expect(result.ok).toBe(true);
+    expect(result.bootstrapFailed).toBe(true);
+    // 托管标记不依赖 bootstrap：降级也要记住「这台机器已交给平台」。
+    expect((await loadSettings(dir)).legacy?.managedSince).toBeTruthy();
+    expect(session.status().managed).toBe(true);
+    expect(session.status().state).toBe('degraded');
+  });
+
+  it('keeps managed state after auth failure and plain logout, clears only on explicit request', async () => {
+    const { session, events } = await setup({ fetchImpl: loginRoutes });
+    await session.init();
+    await session.login({ baseUrl: 'https://rag.corp.com', email: 'a@b.c', password: 'x' });
+    await session.handleAuthFailure('expired');
+    expect((await loadSettings(dir)).legacy?.managedSince).toBeTruthy();
+    expect(session.status().managed).toBe(true);
+    await session.logout();
+    // 无票 + 托管标记：旧 Key 必须仍然取不出来（否则这个状态是旁路）。
+    expect((await loadSettings(dir)).legacy?.managedSince).toBeTruthy();
+    expect(session.status().managed).toBe(true);
+    expect(await session.legacyKeyBlocked()).toBe(true);
+    expect(session.platformRoute()).toBe(false);
+
+    await session.logout({ clearManaged: true });
+    expect((await loadSettings(dir)).legacy?.managedSince).toBeUndefined();
+    expect(session.status().managed).toBe(false);
+    expect(await session.legacyKeyBlocked()).toBe(false);
+    expect(events.filter((event) => event === 'platform_managed_set')).toHaveLength(1);
+    expect(events.filter((event) => event === 'platform_managed_cleared')).toHaveLength(1);
+  });
+
+  it('hands out a pure origin for same-origin radar and knowledge routing', async () => {
+    const secrets = new MemorySecrets();
+    dir = await mkdtemp(join(tmpdir(), 'platform-session-'));
+    // 即使存量配置里的地址带了路径，交出去的也必须是 scheme+host。
+    await saveSettings(dir, { platform: { baseUrl: 'https://rag.corp.com/legacy/path', email: 'zhang@corp.com' } });
+    await storeTicket(secrets);
+    const session = new PlatformSession({
+      dataDir: dir,
+      secrets,
+      clientVersion: '3.1.8',
+      fetchImpl: (async () => json({})) as typeof fetch,
+      deviceName: 'x',
+      probeTimeoutMs: 50,
+      requestTimeoutMs: 50,
+    });
+    sessions.push(session);
+    await session.init();
+    expect(session.knowledgeConnection()).toEqual({
+      baseUrl: 'https://rag.corp.com',
+      credential: 'spk_secret',
+    });
+    expect(session.loginOrigin()).toBe('https://rag.corp.com');
+  });
+
+  it('reports a failed marker write instead of swallowing it', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'platform-session-'));
+    const blocker = join(dir, 'not-a-directory');
+    await writeFile(blocker, 'x');
+    const errors: Array<{ message: string; source: string }> = [];
+    const session = new PlatformSession({
+      dataDir: join(blocker, 'nested'),
+      secrets: new MemorySecrets(),
+      clientVersion: '3.1.8',
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/public_key')) return json({ pem: PEM });
+        if (url.endsWith('/api/v1/client/login')) return json({ code: 0, data: { token: 'spk_a' } });
+        return json({ code: 0 });
+      }) as typeof fetch,
+      deviceName: 'x',
+      registerError: (rec) => errors.push(rec),
+      probeTimeoutMs: 50,
+      requestTimeoutMs: 50,
+    });
+    sessions.push(session);
+    await session.init();
+    const result = await session.login({ baseUrl: 'https://rag.corp.com', email: 'a@b.c', password: 'x' });
+    // 票有效 ⇒ 登录成功；但界面必须能说「登录状态无法保存」（不能静默）。
+    expect(result.ok).toBe(true);
+    expect(session.status().managedSaveFailed).toBe(true);
+    expect(session.diagnostics().managedSaveFailed).toBe(true);
+    expect(errors.some((rec) => rec.message.includes('登录状态'))).toBe(true);
   });
 });
 

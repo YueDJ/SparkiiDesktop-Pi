@@ -128,9 +128,9 @@ describe('平台对话区 · 没有可用模型时发送', () => {
   });
 });
 
-describe('平台对话区 · 知识库未配置时发送', () => {  it('说清缺 SparkiiRAG 地址与凭据，并直接跳到「设置 → 知识库」', async () => {
+describe('平台对话区 · 知识库未配置时发送', () => {  it('说清缺 SparkiiRAG 地址与凭据，并直接跳到「设置 → 知识与数据」', async () => {
     const { api } = makeApi({
-      promptSession: vi.fn().mockResolvedValue({ ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识库配置 SparkiiRAG' }),
+      promptSession: vi.fn().mockResolvedValue({ ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识与数据配置 SparkiiRAG' }),
     });
     (globalThis as any).window.sparkii = api;
     renderChat();
@@ -140,7 +140,7 @@ describe('平台对话区 · 知识库未配置时发送', () => {  it('说清�
     const notice = await screen.findByTestId('send-blocked');
     expect(notice.textContent).toContain('SparkiiRAG');
     expect(notice.textContent).toContain('地址与凭据');
-    expect(notice.textContent).toContain('设置 → 知识库');
+    expect(notice.textContent).toContain('设置 → 知识与数据');
     // 不能把对象直接塞进界面（历史 bug：String(error) → "[object Object]"）。
     expect(notice.textContent).not.toContain('[object Object]');
     await waitFor(() => expect(api.promptSession).toHaveBeenCalled());
@@ -159,7 +159,7 @@ describe('平台对话区 · 知识库未配置时发送', () => {  it('说清�
 
     const notice = await screen.findByTestId('send-blocked');
     expect(notice.textContent).toContain('知识库');
-    expect(notice.textContent).toContain('设置 → 知识库');
+    expect(notice.textContent).toContain('设置 → 知识与数据');
     expect(notice.textContent).not.toContain('[object Object]');
   });
 });
@@ -167,7 +167,7 @@ describe('平台对话区 · 知识库未配置时发送', () => {  it('说清�
 describe('平台对话区 · 发送失败不清空输入框（P1-2）', () => {
   it('promptSession 返回 { ok: false } 时正文与附件都还在 composer 里', async () => {
     const { api } = makeApi({
-      promptSession: vi.fn().mockResolvedValue({ ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识库配置 SparkiiRAG' }),
+      promptSession: vi.fn().mockResolvedValue({ ok: false, code: 'CONNECTOR_DENIED', error: '请先在设置 → 知识与数据配置 SparkiiRAG' }),
     });
     (globalThis as any).window.sparkii = api;
     const view = renderChat();

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Button } from '@sparkii/ui';
+import { Button, platformSourceCopy } from '@sparkii/ui';
 import type { PlatformStatusView } from '../../electron/preload/api-types.js';
 
 type KnowledgeBinding = { agentId: string; defaultDatasetId: string };
@@ -17,7 +17,7 @@ export type PlatformSectionApi = {
 };
 
 /**
- * 设置 → 知识库 顶部的「平台下发」区（形态稿 05）。
+ * 设置 → 知识与数据 顶部的「平台下发」区（形态稿 05）。
  * 数据集与能力都是内存 read model 的派生视图：这里没有、也不许出现已下载 / 同步 / 缓存字样，
  * 因为磁盘上根本没有平台文档副本。
  *
@@ -111,6 +111,8 @@ export function PlatformSection({ api, onOpenLogin }: {
   const connected = status?.state === 'live';
   const degraded = status?.state === 'degraded';
   const loggedOut = !status || status.state === 'loggedOut' || status.state === 'expired' || status.state === 'revoked';
+  // 托管 ≠ 可登录（B3/P3）：票被清后仍是托管态，文案要写「登录已失效」而不是「未登录」。
+  const managed = status?.managed === true;
   // 接入关闭是部署闸门，不是会话失效：不提示重新登录，只灰显云端、保留本地能力。
   const accessDisabled = status?.blocked === 'access' || status?.notice === 'access_disabled';
   const datasetIds = status?.datasets.map((dataset) => dataset.id) ?? [];
@@ -158,7 +160,9 @@ export function PlatformSection({ api, onOpenLogin }: {
       <section className="platform-setting-card" data-testid="platform-kb-section">
         <div className="platform-setting-head">
           <h3>平台数据集</h3>
-          <span className="platform-setting-pill platform-setting-pill--platform">由平台下发</span>
+          <span className="platform-setting-pill platform-setting-pill--platform">
+            {platformSourceCopy({ managed: status?.managed === true, state: status?.state ?? 'loggedOut' })}
+          </span>
         </div>
         {connected ? (
           <>
@@ -226,7 +230,7 @@ export function PlatformSection({ api, onOpenLogin }: {
             <>
               <p className="platform-setting-note">
                 {status?.state === 'revoked' ? '该设备已被注销，请重新登录。'
-                  : status?.state === 'expired' ? '登录已失效，请重新登录。'
+                  : status?.state === 'expired' || (managed && status?.state === 'loggedOut') ? '登录已失效，请重新登录。'
                     : '未登录。登录后自动下发知识库数据集与招标雷达能力。'}
               </p>
               <div className="platform-setting-actions">
@@ -235,13 +239,20 @@ export function PlatformSection({ api, onOpenLogin }: {
             </>
           )
         )}
+        {status?.managedSaveFailed && (
+          <p className="platform-setting-error" role="alert" data-testid="platform-managed-save-failed">
+            登录状态无法保存，重启后可能需要重新登录。
+          </p>
+        )}
         {error && <p className="platform-setting-error" role="alert">{error}</p>}
       </section>
 
       <section className="platform-setting-card" data-testid="platform-radar-section">
         <div className="platform-setting-head">
           <h3>招标雷达</h3>
-          <span className="platform-setting-pill platform-setting-pill--platform">由平台下发</span>
+          <span className="platform-setting-pill platform-setting-pill--platform">
+            {platformSourceCopy({ managed: status?.managed === true, state: status?.state ?? 'loggedOut' })}
+          </span>
         </div>
         <div className="platform-setting-row">
           <div>

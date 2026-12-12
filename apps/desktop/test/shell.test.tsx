@@ -180,10 +180,12 @@ describe('Shell', () => {
     // 本机身份只保留姓名 + 角色 + 一行身份标注。
     expect(screen.queryByText(/系统 Keyring/)).toBeNull();
     expect(screen.queryByText(/会话库/)).toBeNull();
-    // 平台连接：未配置就是未连接 + 去配置，不伪造个人登录。
-    expect(screen.getByText('未连接')).toBeTruthy();
-    expect(screen.getByText('API Key 未配置')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '去配置' })).toBeTruthy();
+    // 平台连接：未托管就是「未登录」，不再显示旧 RAG 地址 / API Key 状态。
+    expect(screen.getByText('本机身份')).toBeTruthy();
+    expect(screen.getByText('平台连接')).toBeTruthy();
+    expect(screen.getByText(/Desktop 本机账号 · 未登录/)).toBeTruthy();
+    expect(screen.queryByText('API Key 未配置')).toBeNull();
+    expect(screen.queryByRole('button', { name: '去配置' })).toBeNull();
     expect(screen.queryByText(/登录 SparkiiRAG/)).toBeNull();
     expect(screen.queryByText('本机 · 已加密')).toBeNull();
     expect(screen.queryByRole('button', { name: '修改密码' })).toBeNull();

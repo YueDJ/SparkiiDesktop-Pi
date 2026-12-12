@@ -48,3 +48,4 @@ export * from './patterns/chat-detail-level.js';
 export * from './patterns/ChatDetailLevelMenu.js';
 export * from './patterns/ToolCallSummary.js';
 export * from './patterns/RecognitionQuality.js';
+export * from './patterns/platform-source.js';

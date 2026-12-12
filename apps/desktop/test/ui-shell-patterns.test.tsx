@@ -128,7 +128,15 @@ describe('ui shell patterns', () => {
         statusText=""
         userName="陈晨"
         userRole="审核员"
-        knowledge={{ baseUrl: 'https://rag.company.example', hasApiKey: true }}
+        platform={{
+          state: 'live',
+          managed: true,
+          baseUrl: 'https://platform.company.example',
+          displayName: '陈晨',
+          email: 'chen@company.example',
+          source: 'platform',
+        }}
+        onPlatformLogin={vi.fn()}
         onNavigate={vi.fn()}
         onNewSession={vi.fn()}
         onOpenSettings={onOpenSettings}
@@ -142,9 +150,7 @@ describe('ui shell patterns', () => {
     // 1024 宽度下抽屉靠这个壳层标记从顶栏下方展开，窗口控制区不被遮住。
     expect(document.querySelector('.ui-shell')!.className).toContain('ui-shell--account-open');
     expect(screen.getByText('陈晨')).toBeTruthy();
-    expect(screen.getByText(/审核员/)).toBeTruthy();
-    expect(screen.getByText('本机身份')).toBeTruthy();
-    expect(screen.getByText('平台连接')).toBeTruthy();
+    expect(screen.getByText('平台身份')).toBeTruthy();
     expect(screen.getByText('应用设置')).toBeTruthy();
     // 本机身份只有姓名 + 角色 + 一行身份标注；旧的「登录凭据 / 会话库未加密 / 审计归属」分项不再占位。
     expect(screen.queryByText(/系统 Keyring/)).toBeNull();
@@ -153,11 +159,14 @@ describe('ui shell patterns', () => {
     expect(screen.queryByText('本机 · 已加密')).toBeNull();
     expect(screen.queryByText('修改密码')).toBeNull();
 
-    // 平台连接按真实配置状态：已连接 + 服务地址 + 凭据行（不伪造个人登录）。
+    // 平台身份：显示名/邮箱/状态/平台地址；不再出现 API Key 与旧 RAG 地址。
     expect(screen.getByText('已连接')).toBeTruthy();
     expect(screen.getByText('服务地址')).toBeTruthy();
-    expect(screen.getByText('API Key 已配置')).toBeTruthy();
-    expect(screen.getAllByText(/rag\.company\.example/).length).toBeGreaterThan(0);
+    expect(screen.getByText('chen@company.example')).toBeTruthy();
+    expect(screen.getAllByText(/platform\.company\.example/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/API Key/)).toBeNull();
+    expect(screen.queryByText(/rag\.company\.example/)).toBeNull();
+    expect(screen.queryByText(/127\.0\.0\.1:9380/)).toBeNull();
     expect(screen.queryByText(/登录 SparkiiRAG/)).toBeNull();
 
     // 应用设置只剩一行「设置」门：旧的三行（外观与显示 / 系统设置 / 导出审计记录）全部消失。
@@ -183,7 +192,7 @@ describe('ui shell patterns', () => {
     expect(screen.queryByRole('dialog', { name: '账号' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '账号' }));
 
-    fireEvent.click(screen.getByRole('button', { name: /管理知识库配置/ }));
+    fireEvent.click(screen.getByRole('button', { name: /管理知识与数据/ }));
     expect(onOpenSettings).toHaveBeenLastCalledWith('knowledge');
   });
 
@@ -206,7 +215,8 @@ describe('ui shell patterns', () => {
     expect(screen.getByRole('dialog', { name: '账号' })).toBeTruthy();
   });
 
-  it('account drawer reports an unconfigured knowledge connection without inventing a login', () => {
+  it('account drawer reports an unlogged-in platform connection without inventing one', () => {
+    const onPlatformLogin = vi.fn();
     render(
       <Shell
         active="contract"
@@ -216,17 +226,18 @@ describe('ui shell patterns', () => {
         statusText=""
         userName="admin"
         userRole="管理员"
-        knowledge={{ hasApiKey: false }}
+        platform={{ state: 'loggedOut', managed: false, baseUrl: 'https://platform.company.example', source: 'local' }}
+        onPlatformLogin={onPlatformLogin}
         onNavigate={vi.fn()}
         onNewSession={vi.fn()}
       />,
     );
     fireEvent.click(screen.getByRole('button', { name: '账号' }));
-    expect(screen.getByText('未连接')).toBeTruthy();
-    expect(screen.getByText('未配置服务地址')).toBeTruthy();
-    expect(screen.getByText('API Key 未配置')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '去配置' })).toBeTruthy();
-    expect(screen.queryByText(/登录 SparkiiRAG/)).toBeNull();
+    expect(screen.getByText('本机身份')).toBeTruthy();
+    expect(screen.getByText(/Desktop 本机账号 · 未登录/)).toBeTruthy();
+    expect(screen.queryByText('API Key 未配置')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '登录' }));
+    expect(onPlatformLogin).toHaveBeenCalledTimes(1);
   });
 
   it('keeps agent slot counts when document parse is busy', () => {

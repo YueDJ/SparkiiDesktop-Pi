@@ -81,7 +81,6 @@ export interface ExternalServiceOptions {
   safeStorage: import('./agent-data-service.js').AgentDataStorage;
   fetchImpl?: typeof fetch;
   confirmAction?(owner: string, serviceId: string, action: string, summary: string): Promise<boolean>;
-  desktopUser?(): string;
   now?: () => number;
   /**
    * 平台票（设计 v1.2 §3.3 / D1）：平台模式下 `/v1/*` 直接吃 `spk_`，不再换 12h 票；
@@ -89,8 +88,16 @@ export interface ExternalServiceOptions {
    */
   platformTicket?(): Promise<string | null> | string | null;
   /**
-   * 旧连接闸门：平台登录存在或 `legacy.supersededAt` 已写时，旧 Key 取不出来。
-   * 这是「界面上没有输入框」与「数据层不再使用旧 Key」之间唯一可靠的那道门。
+   * `/v1/*` 可用的唯一判据（设计 v8 §2.0）：有票即可。
+   * `effectiveToken` 先判它再判旧闸门，否则「有票 ⇒ 被闸门挡住」会让平台分支永不执行。
+   */
+  platformRoute?(): boolean;
+  /** 托管态：票被 expired/revoked 清掉后仍为真（持久化 managedSince）。 */
+  platformManaged?(): boolean;
+  /**
+   * 旧连接闸门：平台托管（含 expired/revoked/登录回滚后的无票态）或 `legacy.supersededAt`
+   * 已写时，旧 Key 取不出来。这是「界面上没有输入框」与「数据层不再使用旧 Key」之间
+   * 唯一可靠的那道门。
    */
   legacyBlocked?(): Promise<boolean> | boolean;
   /** 平台票被判 401/112：顺序由 platform-session 负责，这里只报告。 */
@@ -99,6 +106,10 @@ export interface ExternalServiceOptions {
   clientVersion?: string;
   /** 平台模式下的同源地址（来自 bootstrap.server.base_url）：雷达地址随平台下发。 */
   platformBaseUrl?(): string | null;
+  /** 用户登录时填的平台地址 origin：明文 HTTP 例外必须同时与它同源。 */
+  platformLoginOrigin?(): string | null;
+  /** 主进程日志：明文 origin 放行只记一次（可数），不刷屏。 */
+  log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
   /** 雷达信封 error.code=ACCESS_DISABLED：部署关闭客户端接入，不是会话失效。 */
   onPlatformAccessDisabled?(): void;
 }
@@ -148,14 +159,27 @@ function retryAfterMs(value: string | undefined): number | undefined {
   const date = Date.parse(value);
   return Number.isFinite(date) ? Math.max(0, Math.min(date - Date.now(), 30_000)) : undefined;
 }
-function validateBaseUrl(raw: unknown): URL {
+function validateBaseUrl(raw: unknown, platformOrigin?: string): URL {
   if (typeof raw !== 'string' || !raw || raw.length > 2048) throw new Error('baseUrl is required');
   const url = new URL(raw);
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash
     || url.pathname !== '/' || !url.hostname) throw new Error('baseUrl must be an HTTPS origin');
   const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]'
     || /^10\./.test(url.hostname) || /^192\.168\./.test(url.hostname) || /^172\.(1[6-9]|2\d|3[01])\./.test(url.hostname);
-  if (url.protocol !== 'https:' && !local) throw new Error('cleartext HTTP is allowed only for loopback/private development origins');
+  if (url.protocol !== 'https:' && !local) {
+    // 平台同源反代例外：地址由平台下发，且**必须与用户登录时填的 base_url 同源**
+    // （由调用方把两端 origin 对过再传进来）。登录/bootstrap 已经走同一条连接，
+    // 再拒绝雷达请求只会让部署方“登录成功但雷达永远网络错误”。
+    // 手填的旧地址、或被篡改的 bootstrap（server.base_url 与登录地址不同源）仍拒绝。
+    //
+    // TODO(tls): 部署域名与证书到位后删除这条例外，雷达与登录一起强制 HTTPS；
+    // 不要把它留成“客户端接受任意明文”的永久口子。
+    let sameAsLogin = false;
+    if (platformOrigin) {
+      try { sameAsLogin = new URL(platformOrigin).origin === url.origin; } catch { sameAsLogin = false; }
+    }
+    if (!sameAsLogin) throw new Error('cleartext HTTP is allowed only for loopback/private development origins');
+  }
   return url;
 }
 function validatePath(raw: unknown): string {
@@ -224,6 +248,12 @@ function multipartBody(request: ConnectorRequest): { contentType: string; body: 
 function abortError(): ConnectorServiceError {
   return new ConnectorServiceError('ABORTED', 'operation cancelled');
 }
+
+/** 诊断 / 审计用的纯 origin：解析不了就留空，绝不写字面量地址。 */
+function originOf(baseUrl: string | undefined): string | undefined {
+  if (!baseUrl) return undefined;
+  try { return new URL(baseUrl).origin; } catch { return undefined; }
+}
 function delay(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(abortError());
@@ -243,6 +273,8 @@ export class ExternalServiceHub {
   private readonly configDir: string;
   private readonly fetchImpl: typeof fetch;
   private contextOpener: ExternalContextOpener | undefined;
+  /** 已记过日志的明文平台 origin：只记一次，发版后能数部署数。 */
+  private readonly plaintextOriginsLogged = new Set<string>();
 
   constructor(private readonly options: ExternalServiceOptions) {
     this.configDir = join(options.dataDir, 'external-services');
@@ -333,14 +365,17 @@ export class ExternalServiceHub {
 
 
   private async effectiveToken(_service: ExternalServiceDefinition, config: StoredConfig): Promise<{ config: StoredConfig; token?: string; platform?: boolean }> {
-    // 旧连接闸门（设计 v1.2 §6.5 第 1 条）：平台票存在或已标 superseded，旧 Key 取不出来。
-    if (config.mode === 'disabled' || await this.options.legacyBlocked?.()) return { config, token: undefined };
+    // ① 平台路由优先（B1）：有票就带平台票。原先旧闸门在平台分支之上，
+    //    而「有票」恰好也满足旧闸门，于是平台分支永远不可达、雷达带着空 token 出去。
     const platform = await this.options.platformTicket?.() ?? null;
-    // 平台票就是 /v1/* 的唯一凭据：没有换票，也没有 12h 票落盘；地址随平台下发。
-    if (platform) {
-      const baseUrl = config.baseUrl ?? this.options.platformBaseUrl?.() ?? undefined;
+    if (platform !== null && (this.options.platformRoute?.() ?? true)) {
+      // P1：平台态下地址一律取平台下发的同源 origin。旧文件里的 host 是旧连接，
+      // 不能因为它存在就优先（否则「本机恰好已经改对」的机器绿灯、其它机器复发）。
+      const baseUrl = this.options.platformBaseUrl?.() ?? config.baseUrl ?? undefined;
       return { config: baseUrl ? { ...config, baseUrl, mode: 'live' } : config, token: platform, platform: true };
     }
+    // ② 旧连接闸门：disabled，或平台托管 / 已 superseded 时旧 Key 取不出来。
+    if (config.mode === 'disabled' || await this.options.legacyBlocked?.()) return { config, token: undefined };
     return { config, token: this.token(config) };
   }
 
@@ -397,11 +432,22 @@ export class ExternalServiceHub {
     const service = this.service(serviceId);
     const config = this.readConfig(service);
     const hasToken = Boolean(config.tokenEncrypted);
+    const managed = this.options.platformManaged?.() === true;
+    // B2：不再把 `disabled` 翻译成 `mock`——那个谎言让「旧连接已停用」在界面上
+    // 长得像「正在演示数据」。真相分两个字段说：mode 原样回带，managed/source 说明来源。
+    const configured = managed || (config.mode !== 'disabled'
+      && (config.mode === 'mock' || Boolean(config.baseUrl && (!service.credentialRequired || hasToken))));
+    const baseUrl = managed
+      ? this.options.platformBaseUrl?.() ?? config.baseUrl
+      : config.baseUrl;
     return {
-      ok: true, mode: config.mode === 'disabled' ? 'mock' : config.mode,
-      // superseded 的旧连接只作诊断，永远不算「已配置」。
-      configured: config.mode !== 'disabled' && (config.mode === 'mock' || Boolean(config.baseUrl && (!service.credentialRequired || hasToken))),
-      ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
+      ok: true,
+      configured,
+      mode: config.mode,
+      source: managed ? 'platform' : 'local',
+      managed,
+      ...(config.mode === 'disabled' ? { superseded: true } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
       ...(config.timeoutMs ? { timeoutMs: config.timeoutMs } : {}),
     };
   }
@@ -434,6 +480,12 @@ export class ExternalServiceHub {
   }
 
   async saveConfig(owner: string, serviceId: string, raw: { mode: ConnectorMode; baseUrl?: string; timeoutMs?: number; token?: string }): Promise<ConnectorConfigResult> {
+    // 托管态整页不再提供入口（§2.1/§3.2），但旧 IPC / 旧渲染进程仍可能调用：
+    // 直接返回 PLATFORM_MANAGED，不落盘、不碰旧凭据。
+    if (this.options.platformManaged?.() === true) {
+      await this.audit(owner, 'config.save', serviceId, 'denied', { reason: 'platform-managed' }).catch(() => undefined);
+      return { ok: false, error: { code: 'PLATFORM_MANAGED', message: '连接由平台提供，无法在本机修改' } };
+    }
     try {
       const service = this.service(serviceId);
       if (!raw || !['mock', 'live'].includes(raw.mode)) throw new Error('invalid connector mode');
@@ -482,9 +534,40 @@ export class ExternalServiceHub {
     }
   }
 
+  /**
+   * 允许明文 HTTP 的平台 origin：**bootstrap 下发的地址与登录地址必须同源**。
+   * 任何一端不同（或解析失败）都不放行——防止被篡改的 bootstrap 指向任意明文地址。
+   */
+  private plaintextPlatformOrigin(): string | undefined {
+    const platform = this.options.platformBaseUrl?.();
+    const login = this.options.platformLoginOrigin?.();
+    if (!platform || !login) return undefined;
+    try {
+      const platformOrigin = new URL(platform).origin;
+      return platformOrigin === new URL(login).origin ? platformOrigin : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private notePlaintextOrigin(origin: string): void {
+    if (this.plaintextOriginsLogged.has(origin)) return;
+    this.plaintextOriginsLogged.add(origin);
+    // 一次性、可数：event=plaintext_origin_allowed origin=… reason=platform_issued
+    this.options.log?.('info', `plaintext_origin_allowed origin=${origin} reason=platform_issued`, {
+      event: 'plaintext_origin_allowed',
+      origin,
+      reason: 'platform_issued',
+    });
+  }
+
   private url(config: StoredConfig, request: ConnectorRequest): URL {
     if (!config.baseUrl) throw new Error('live service has no baseUrl');
-    const base = validateBaseUrl(config.baseUrl);
+    const cleartextPlatform = this.plaintextPlatformOrigin();
+    const base = validateBaseUrl(config.baseUrl, cleartextPlatform);
+    if (cleartextPlatform && base.protocol === 'http:' && base.origin === cleartextPlatform) {
+      this.notePlaintextOrigin(base.origin);
+    }
     const url = new URL(base.origin + request.path);
     for (const [key, value] of Object.entries(request.query ?? {})) {
       if (!/^[A-Za-z0-9._-]{1,100}$/.test(key)) throw new Error('invalid query key');
@@ -579,10 +662,12 @@ export class ExternalServiceHub {
       const service = this.service(serviceId);
       const request = validateRequest(raw);
       let config = this.readConfig(service);
-      if (config.mode === 'disabled') throw new ConnectorServiceError('NOT_CONFIGURED', 'legacy connection is superseded');
-      if (!config.mode || !['mock', 'live'].includes(config.mode)) throw new Error('invalid connector mode');
+      // 先拆谓词让平台分支可达（B1）：平台票在时旧闸门不再早退。
       const authenticated = await this.effectiveToken(service, config);
       config = authenticated.config;
+      // 平台态下 supersede 写的 `disabled` 是「平台接管」，不是失败；仅非平台时硬失败。
+      if (config.mode === 'disabled' && !authenticated.platform) throw new ConnectorServiceError('NOT_CONFIGURED', 'legacy connection is superseded');
+      if (!config.mode || !['mock', 'live'].includes(config.mode)) throw new Error('invalid connector mode');
       if (config.mode === 'live' && !authenticated.platform && !this.getConfig(serviceId).configured) throw new ConnectorServiceError('NOT_CONFIGURED', 'live service is not configured; mock fallback is disabled');
       const token = authenticated.token;
       const usingPlatform = authenticated.platform === true;
@@ -593,7 +678,11 @@ export class ExternalServiceHub {
       registeredController = controller;
       const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT;
       const timeout = setTimeout(() => controller.abort(), timeoutMs);
-      await this.audit(owner, 'request', serviceId, 'allowed', { method: request.method, path: request.path, requestId });
+      // 审计带 origin（§4.1 前置）：没有它，「票到没到、打到哪」只能靠拓包。
+      const origin = originOf(config.baseUrl);
+      await this.audit(owner, 'request', serviceId, 'allowed', {
+        method: request.method, path: request.path, requestId, ...(origin ? { origin } : {}),
+      });
       try {
         let result: HttpResult | undefined;
         let lastError: unknown;
@@ -667,9 +756,10 @@ export class ExternalServiceHub {
       const request = validateRequest(raw);
       if (request.method !== 'GET') throw new Error('SSE subscriptions must use GET');
       let config = this.readConfig(service);
-      if (config.mode === 'disabled') throw new ConnectorServiceError('NOT_CONFIGURED', 'legacy connection is superseded');
       const authenticated = await this.effectiveToken(service, config);
       config = authenticated.config;
+      // 平台态下 supersede 写的 `disabled` 是「平台接管」，不是失败。
+      if (config.mode === 'disabled' && !authenticated.platform) throw new ConnectorServiceError('NOT_CONFIGURED', 'legacy connection is superseded');
       if (config.mode === 'live' && !authenticated.platform && !this.getConfig(serviceId).configured) throw new ConnectorServiceError('NOT_CONFIGURED', 'live service is not configured; mock fallback is disabled');
       if (!service.mockSubscribe && config.mode === 'mock') throw new Error('service has no mock SSE transport');
       const token = authenticated.token;
