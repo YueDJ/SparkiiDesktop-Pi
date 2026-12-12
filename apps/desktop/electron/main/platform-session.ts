@@ -215,6 +215,10 @@ export class PlatformSession {
   private supersedeTail: Promise<void> = Promise.resolve();
   /** 最近一次 bootstrap 是否成功：触发点③只看「非 ok → ok」的转换。 */
   private lastBootstrapOk = false;
+  /** fire-and-forget 的完成点：见 {@link whenIdle}。 */
+  private readonly background = new Set<Promise<void>>();
+  /** 后台任务代数：等待期间新接入的任务也要等，用它判断集合有没有变过。 */
+  private idleEpoch = 0;
   private persistedBaseUrl = '';
   private persistedEmail: string | undefined;
   /** 托管标记：票被清也不丢（expired/revoked/登录回滚），只由用户显式登出并确认后删。 */
@@ -256,14 +260,45 @@ export class PlatformSession {
     await this.cleanupLegacy().catch((error) => this.reportCleanupFailure(error));
     // 触发点②（§2.4）：上次登录后迁移可能因网络/权限失败，每次启动补做一次。
     // 未登录时不迁移（内部自查），否则会把从没连过平台的人的本地连接停掉。
-    void this.supersedeLegacyIfNeeded('startup');
+    this.trackBackground(this.supersedeLegacyIfNeeded('startup'), 'startup-migration');
     return this.status();
   }
 
   /** 启动后台探测：有票直接 bootstrap，**不 await 在启动路径上**。 */
   start(): void {
     if (!this.stored?.token) return;
-    void this.bootstrap().catch(() => undefined);
+    this.trackBackground(this.bootstrap(), 'startup-bootstrap');
+  }
+
+  /**
+   * 等**已经发起**的后台工作全部结束：启动探测、旧连接迁移（启动 / bootstrap 转换）、
+   * 托管标记写入。
+   *
+   * 这不是「多等一会儿」：它等的是那些 fire-and-forget 调用自己返回的 promise，
+   * 所以先后关系是确定的。产品路径不需要调用它，迁移仍然不阻塞 `init()` / `bootstrap()`；
+   * 需要确定完成点的只有测试与诊断。
+   */
+  async whenIdle(): Promise<void> {
+    for (;;) {
+      const epoch = this.idleEpoch;
+      await Promise.all(this.background);
+      // 等待期间可能又接入了新的后台任务（例如 bootstrap 成功后又触发迁移）：再等一轮。
+      if (epoch === this.idleEpoch) return;
+    }
+  }
+
+  /** 登记 fire-and-forget 任务；失败不静默，但也不向调用方抛出。 */
+  private trackBackground(task: Promise<unknown>, what: string): void {
+    this.idleEpoch += 1;
+    const settled = task.then(
+      () => undefined,
+      (error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        this.options.log?.('error', 'background task failed', { error: message, task: what });
+      },
+    );
+    this.background.add(settled);
+    void settled.then(() => { this.background.delete(settled); });
   }
 
   status(): PlatformStatusView {
@@ -724,9 +759,10 @@ export class PlatformSession {
       // 触发点③（§2.4）：bootstrap 从非 ok 转 ok。不能写成「本进程只试一次」，
       // 否则「离线启动、后来网络恢复」永远不会补做迁移。
       this.lastBootstrapOk = true;
-      if (!wasOk) void this.supersedeLegacyIfNeeded('bootstrap');
+      // 触发点③同样不阻塞 bootstrap：登记 promise，测试/诊断用 whenIdle 等它。
+      if (!wasOk) this.trackBackground(this.supersedeLegacyIfNeeded('bootstrap'), 'bootstrap-migration');
       // 升级上来的机器：票已在 keyring，但没有托管标记。补写一次（失败可观察）。
-      if (!this.managedSince) void this.ensureManagedSince('bootstrap');
+      if (!this.managedSince) this.trackBackground(this.ensureManagedSince('bootstrap'), 'bootstrap-managed-since');
       if (this.model.session.expiresAt) {
         this.stored = { ...this.stored, expiresAt: this.model.session.expiresAt };
         await this.writeStored(this.stored).catch(() => undefined);

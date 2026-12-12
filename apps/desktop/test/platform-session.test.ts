@@ -56,9 +56,13 @@ const PEM = (() => {
 let dir = '';
 const sessions: PlatformSession[] = [];
 afterEach(async () => {
-  for (const session of sessions.splice(0)) session.abortPlatformRequests();
-  // 删后校验 + 有界重试：`init()` 留下的后台迁移可能刚好在这一刻落盘。
-  // 判据是「目录真的不在了」，不是「等久一点」（见 support/remove-temp-tree.ts）。
+  for (const session of sessions.splice(0)) {
+    session.abortPlatformRequests();
+    // 先等后台任务（迁移 / 托管标记 / 启动探测）真的结束，再删临时目录：
+    // 等的是各自的完成 promise，不是「让出一个事件循环碰运气」。
+    await session.whenIdle();
+  }
+  // 仍有兜底重试：Windows 上刚关闭的句柄可能让 rm 短暂 EBUSY（见 support/remove-temp-tree.ts）。
   await removeTempTree(dir);
   dir = '';
 });
@@ -138,7 +142,8 @@ describe('platform session state machine', () => {
     expect(initial.state).toBe('probing');
     expect(initial.firstRun).toBe(false);
     session.start();
-    await waitFor(() => session.status().state !== 'probing');
+    // start() 的探测也是 fire-and-forget：等它自己的完成点，不轮询状态。
+    await session.whenIdle();
     const status = session.status();
     expect(status.state).toBe('live');
     expect(status.source).toBe('platform');
@@ -236,9 +241,9 @@ describe('platform session state machine', () => {
     expect(settings.platform?.revoked).toMatchObject({ sessionId: 's-1' });
     expect(events).toContain('client_session_revoked');
     // revoked 不自动重试：再调 start() 也不会发请求（只有用户点登录可以）。
+    // 无票时 start() 在同步路径上就返回，不需要再等一段时间来证明「没有请求」。
     const callsBefore = counter.calls;
     session.start();
-    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(counter.calls).toBe(callsBefore);
   });
 
@@ -631,18 +636,36 @@ describe('platform session misc', () => {
 
   it('retries the legacy migration without rolling the login back when it fails', async () => {
     let fail = true;
-    const { session, secrets, events } = await setup({
-      settings: { rag: { baseUrl: 'http://legacy:9380' } },
-      fetchImpl: (url) => {
-        if (url.endsWith('/public_key')) return json({ pem: PEM });
-        if (url.endsWith('/api/v1/client/login')) return json({ code: 0, data: { token: 'spk_a', session_id: 's' } });
-        if (url.endsWith('/bootstrap')) return json(BOOTSTRAP);
-        return json({ code: 0 });
-      },
-    });
-    (session as unknown as { options: { disableLegacyServices?: () => Promise<void> } }).options.disableLegacyServices = async () => {
+    dir = await mkdtemp(join(tmpdir(), 'platform-session-'));
+    await saveSettings(dir, { rag: { baseUrl: 'http://legacy:9380' } });
+    const secrets = new MemorySecrets();
+    const events: string[] = [];
+    const disableLegacyServices = async () => {
       if (fail) throw new Error('disk full');
     };
+    const route: Route = (url) => {
+      if (url.endsWith('/public_key')) return json({ pem: PEM });
+      if (url.endsWith('/api/v1/client/login')) return json({ code: 0, data: { token: 'spk_a', session_id: 's' } });
+      if (url.endsWith('/bootstrap')) return json(BOOTSTRAP);
+      return json({ code: 0 });
+    };
+    // 每一次「启动」都是真的触发点②：新实例 + init()，不是手工再排一次队。
+    const launch = () => {
+      const next = new PlatformSession({
+        dataDir: dir,
+        secrets,
+        clientVersion: '3.1.8',
+        fetchImpl: route as typeof fetch,
+        deviceName: 'DESKTOP-1 / tester',
+        onAudit: (event) => events.push(event.action),
+        disableLegacyServices,
+        probeTimeoutMs: 50,
+        requestTimeoutMs: 50,
+      });
+      sessions.push(next);
+      return next;
+    };
+    const session = launch();
     await session.init();
     const first = await session.login({ baseUrl: 'https://rag.corp.com', email: 'a@b.c', password: 'x' });
     expect(first.ok).toBe(true);
@@ -651,12 +674,18 @@ describe('platform session misc', () => {
     expect(secrets.data.has(PLATFORM_SESSION_KEY)).toBe(true);
     expect(session.status().state).not.toBe('loggedOut');
 
-    // 下一个触发点补做一次，成功后幂等：再触发不重写、不重复审计。
+    // 下一个触发点补做一次：下次启动的迁移是 fire-and-forget，whenIdle 等它自己的 promise。
     fail = false;
-    await (session as unknown as { supersedeLegacyIfNeeded(t: string): Promise<void> }).supersedeLegacyIfNeeded('bootstrap');
+    const next = launch();
+    await next.init();
+    await next.whenIdle();
     const at = (await loadSettings(dir)).legacy?.supersededAt;
     expect(at).toBeTruthy();
-    await (session as unknown as { supersedeLegacyIfNeeded(t: string): Promise<void> }).supersedeLegacyIfNeeded('startup');
+
+    // 成功之后幂等：再启动一次不重写、不重复审计。
+    const third = launch();
+    await third.init();
+    await third.whenIdle();
     expect((await loadSettings(dir)).legacy?.supersededAt).toBe(at);
     expect(events.filter((event) => event === 'legacy_credentials_superseded')).toHaveLength(1);
   });
@@ -670,6 +699,7 @@ describe('platform session misc', () => {
       platform: { baseUrl: 'https://rag.corp.com', email: 'zhang@corp.com' },
       rag: { baseUrl: 'http://legacy:9380' },
     });
+    const triggers: string[] = [];
     const session = new PlatformSession({
       dataDir: dir,
       secrets,
@@ -678,19 +708,30 @@ describe('platform session misc', () => {
         if (!online) throw new Error('offline');
         return json(BOOTSTRAP);
       }) as typeof fetch,
+      // 迁移的第 ① 步要碰旧连接（生产里是 externalServices.supersedeLegacy）：离线时同样失败。
+      disableLegacyServices: async () => {
+        if (!online) throw new Error('offline');
+      },
+      onAudit: (event) => {
+        if (event.action === 'legacy_credentials_superseded') triggers.push(event.detail.trigger);
+      },
       deviceName: 'x',
       probeTimeoutMs: 50,
       requestTimeoutMs: 50,
     });
     sessions.push(session);
     await session.init();
+    // 启动触发点②已经跑完（失败）：这里等的是它自己的完成点。
+    await session.whenIdle();
     expect(await session.bootstrap()).toBe('degraded');
     expect((await loadSettings(dir)).legacy?.supersededAt).toBeFalsy();
     online = true;
     expect(await session.bootstrap()).toBe('ok');
-    // 等迁移链跑完（bootstrap 的触发点是 fire-and-forget，这里再排一次队只为了 join）。
-    await (session as unknown as { supersedeLegacyIfNeeded(t: string): Promise<void> }).supersedeLegacyIfNeeded('startup');
+    // 触发点③（非 ok → ok）是 fire-and-forget：whenIdle 等的是它发起的那一个 promise。
+    await session.whenIdle();
     expect((await loadSettings(dir)).legacy?.supersededAt).toBeTruthy();
+    // 标记来自这次转换，不是启动补做（旧写法靠再排一次 startup 撞运气，两者顺序不确定）。
+    expect(triggers).toEqual(['bootstrap']);
   });
 });
 
@@ -798,14 +839,3 @@ describe('platform managed marker', () => {
   });
 });
 
-function waitFor(predicate: () => boolean, timeout = 2000): Promise<void> {
-  const start = Date.now();
-  return new Promise((resolve, reject) => {
-    const tick = () => {
-      if (predicate()) return resolve();
-      if (Date.now() - start > timeout) return reject(new Error('timeout'));
-      setTimeout(tick, 5);
-    };
-    tick();
-  });
-}

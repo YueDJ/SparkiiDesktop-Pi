@@ -44,8 +44,14 @@ POSIX 的递归删除（逐个 unlink 再 rmdir）就会看到"目录里又出�
 产品行为是对的（fire-and-forget 的迁移不该卡住启动）。测试的 teardown 用了
 `rm(dir, { recursive: true, force: true })` 一把梭，没有"删完再看一眼"。
 
-修法：`test/support/remove-temp-tree.ts`——**删后校验 + 有界重试**（每轮让出一个事件循环，
-让还在飞的写入落地，目录确实不存在才算完；超限直接抛错，真有句柄泄漏仍然会红）。
+修法分两步：
+
+1. **完成点可等待**：`PlatformSession.whenIdle()` 持有所有 fire-and-forget 任务的 promise
+   （启动探测、旧连接迁移、托管标记写入），用例与 teardown 直接 `await` 它，
+   先后关系确定——不是"再手工排一次队"，也不是等固定时间。
+2. `test/support/remove-temp-tree.ts`——**删后校验 + 有界重试**，现在只兜底文件系统本身
+   （POSIX 递归删 与 Windows 句柄释放），目录确实不存在才算完；超限直接抛错。
+
 明确**没有**加大 sleep 来掩盖竞态。
 
 ### 3. `formatWhen` 的 +08:00 断言（时区）
