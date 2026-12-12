@@ -82,10 +82,16 @@ describe('Tender Radar privacy and scope', () => {
     expect(JSON.stringify(snapshot)).not.toContain('未选中完整摘要');
   });
   it('formats timestamps and sanitizes download names for the current locale', () => {
-    const now = Date.parse('2026-11-30T10:00:00+08:00');
-    expect(formatWhen('2026-11-30T09:30:00+08:00', now)).toBe('今天 09:30');
-    expect(formatWhen('2026-11-29T18:05:00+08:00', now)).toBe('昨天 18:05');
-    expect(formatWhen('2026-11-01T08:00:00+08:00', now)).toBe('11-01 08:00');
+    // `formatWhen` 印的是**本机时区**的墙上时间（用户看到的就是他自己那块的钟）。
+    // 断言原来写死 +08:00，CI 跑在 UTC 上就会差 8 小时——那是断言绑了时区，
+    // 不是产品算错。这里改用不带偏移量的本地时间字符串：在 +08:00 和 UTC 上，
+    // 输入与期望的墙上时间都一致，语义也没被放宽（今天/昨天/跨月仍按自然日判定）。
+    const now = Date.parse('2026-11-30T10:00:00');
+    expect(formatWhen('2026-11-30T09:30:00', now)).toBe('今天 09:30');
+    expect(formatWhen('2026-11-29T18:05:00', now)).toBe('昨天 18:05');
+    expect(formatWhen('2026-11-01T08:00:00', now)).toBe('11-01 08:00');
+    // 跨年日期带年份：同一台机器上换了年就必须能看出来。
+    expect(formatWhen('2025-12-31T23:59:00', now)).toBe('2025-12-31 23:59');
     expect(safeFilename('某集团：净水/采购*合同?.txt')).toBe('某集团：净水 采购 合同 .txt');
     expect(safeFilename('a:b/c*d?e|f.txt')).toBe('a b c d e f.txt');
     expect(safeFilename('  ...  ')).toBe('下载');

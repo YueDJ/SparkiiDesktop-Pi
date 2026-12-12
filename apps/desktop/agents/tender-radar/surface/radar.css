@@ -128,7 +128,13 @@ html.dark .tender-radar {
 .ticker-viewport::-webkit-scrollbar { display:none; }
 /* 减弱动态偏好：不滚动，改成静态 + 左右翻页（滚动条仍然不出现）。 */
 .ticker[data-reduced="true"] .ticker-viewport { overflow-x:auto; }
-.ticker-track { display:flex; width:max-content; }
+.ticker-track { display:flex; width:max-content;
+  /* 这三个值由 radar-ticker.tsx 量完跑段宽度后写到行内样式上（distance 是实测 px、
+     duration = distance / 50px·s⁻¹、delay 是与上一段对齐的负偏移）。这里必须先声明：
+     未声明的自定义属性在 computed-value time 会让整条 animation 静默失效，
+     而 JS 尚未跑完（或这段 HTML 被单独打印）时就会露出来。 */
+  --ticker-distance:0px; --ticker-duration:0s; --ticker-delay:0s;
+}
 .ticker-track[data-animating="true"] {
   animation:tr-ticker var(--ticker-duration) linear infinite;
   animation-delay:var(--ticker-delay, 0s);
