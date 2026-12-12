@@ -359,6 +359,11 @@ export interface AnalysisSection {
   citations: string[];
 }
 
+/** `code` values the client knows how to say in Chinese; anything else stays unlabelled. */
+export interface AnalysisWarning {
+  code?: string;
+}
+
 export interface Analysis {
   analysisId: string;
   tenderId: string;
@@ -379,8 +384,8 @@ export interface Analysis {
   completedAt?: string;
   /** Partially successful analysis (e.g. body parsed, requirements missing). Wave 1: type only. */
   partial?: boolean;
-  /** Opaque platform warnings; kept for later waves, never rendered raw. */
-  warnings?: unknown[];
+  /** Platform warnings; only `code` is read, and only through the known-label table. */
+  warnings?: AnalysisWarning[];
   tokens?: number;
   estimatedCost?: number;
   cost?: number;

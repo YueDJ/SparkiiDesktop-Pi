@@ -205,6 +205,7 @@ button.ticker-item:hover, button.ticker-item:focus-visible { color:var(--accent)
 .badge.purple { background:var(--purple-soft); color:var(--purple); }
 .badge.blue { background:var(--primary-soft); color:var(--primary-ink); }
 .badge.ok { background:var(--green-soft); color:var(--green); }
+.badge.warn { background:var(--amber-soft); color:var(--amber); }
 .muted { color:var(--text-3); }
 .sep { color:var(--border-strong); margin:0 5px; }
 

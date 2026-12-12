@@ -1,4 +1,4 @@
-import type { DocumentPage, ScoreBand, ScoreUnavailableCode, Tender, TenderAttachment, TenderFacts, TenderScore, TenderTimelineItem, TenderVersion } from '@sparkii/connectors';
+import type { Analysis, DocumentPage, ScoreBand, ScoreUnavailableCode, Tender, TenderAttachment, TenderFacts, TenderScore, TenderTimelineItem, TenderVersion } from '@sparkii/connectors';
 import { redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
 
 export { containsContactData, redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
@@ -487,6 +487,26 @@ export function buildChangeFeed(item: Opportunity, timeline: TenderTimelineItem[
   });
 }
 
+const PARTIAL_REASON_LABELS: Record<string, string> = {
+  requirements_not_extracted: '要求未抽取',
+  announcement_content_gaps: '公告正文有缺口',
+  skipped_budget: '撞到额度上限',
+};
+
+/**
+ * 只在 `partial === true` 时返回标注；`false` 与缺失都不标（我们从不宣称“完整”）。
+ * 未知 code 只降低到「部分完成」，绝不把英文枚举或原始 code 打到界面上。
+ */
+export function partialNotice(analysis: Pick<Analysis, 'partial' | 'warnings'> | null | undefined): string | null {
+  if (analysis?.partial !== true) return null;
+  const reasons = (Array.isArray(analysis.warnings) ? analysis.warnings : []).flatMap((warning) => {
+    const code = typeof warning?.code === 'string' ? warning.code : undefined;
+    const label = code ? PARTIAL_REASON_LABELS[code] : undefined;
+    return label ? [label] : [];
+  });
+  const unique = [...new Set(reasons)];
+  return unique.length ? `部分完成：${unique.join('、')}` : '部分完成';
+}
 const DIMENSIONS: Array<[string, number]> = [['品类匹配', 30], ['场景/客户', 15], ['规模/预算', 15], ['资质门槛', 15], ['区域/服务', 10], ['时间/可投性', 10], ['竞争/历史', 5]];
 /** 可显示的评分档位；`excluded` 是状态不是分数档，永不进徽标/筛选项。 */
 export const SCORE_BANDS = ['strong', 'follow', 'watch', 'reject'] as const;
