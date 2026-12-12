@@ -1,27 +1,44 @@
-# 桌面端 ↔ 平台接线梳理 + 设置页 IA（计划稿）
+# 桌面端 ↔ 平台接线梳理 + 设置页 IA（计划稿 v2）
 
 - 起因：owner 在真机上用新版桌面端连华为云（`http://1.94.55.61`，super admin）后提了四条。
 - 状态：**只出计划**，本文件之外零改动；经架构评审与 owner 过目后才动代码。
-- 基线：`main` @ `bea2563`（含 PR #91 `YueDJ/impl-cred-desktop`，平台会话层已合入）。以下 `文件:行` 都在这个基线上，第三个人可以逐条复核。
+- 基线与修订：
+  - v1：`main` @ `bea2563`，提交 `a465cc8`。
+  - **v2（本稿）**：按架构评审四条阻断（B1–B4）与五个漏面重写；并补入一轮真机实测（§0.1）。评审逐条核过 30 处引用、26 处对得上，4 处行号已按实测修正。
+- 行号都在 `bea2563` 上复核过；标「实测」的来自真机运行（§0.1），其余是读码。
 
 ---
 
 ## 0. 结论
 
-**根因不是「平台没接上」，而是「接了，但只接了凭据，没接配置真源」。**
+**根因（保留，v1 的判断成立）**：平台会话层已经接上了，但**平台票只覆盖了「凭证」这一个维度，没有覆盖「地址 / 身份 / 数据集清单 / 工具入口」**。每个面仍然各读各的登录前本地配置，所以 owner 看到的是同一个半迁移模式的四个投影。
 
-平台会话层（登录、平台票、bootstrap、112/401 降级、设备 ID、旧连接闸门）已经全部实现且在 main 里（`apps/desktop/electron/main/platform-session.ts`，976 行）。问题出在**数据面**：每一个面仍然自己去读"登录之前的本地配置"，而且**每个面读的不是同一份**：
+**但 v1 把雷达那条的机制判反了，本稿更正（B1）**：雷达的问题**不是"票换了、地址没换"，而是"票压根没发出去"**。
 
-| 读的东西 | 谁在读 | 结果 |
+- `external-service.ts:337` 的早退（`mode === 'disabled' || legacyBlocked()`）在平台分支（`:338-343`）**之上**；
+- `legacyBlocked` 的定义（`external-service-registry.ts:34-35`）= `platformSessionExists() || supersededAt`，而 `platformSessionExists()` 与 `platformTicket()` 读的是**同一个字段**（`platform-session.ts:278` vs `:283`，都是 `stored.token`）；
+- 所以"有平台票"⇒"被闸门挡住"⇒ 平台分支永不执行，雷达请求带着 `token: undefined` 出去，平台回 401。`usingPlatform` 恒 `false`，于是 `platform:true` 语义、`ACCESS_DISABLED` 映射、401 会话失效序列**全部被绕过**。
+- v1 的"照计划改地址优先级"对雷达**零效果**；已改写为：**先拆谓词让平台分支可达，再谈地址**。
+- 单测绿是因为它手工造了一个生产不可能出现的组合：`external-service.test.ts:180-181`（`platformTicket: () => 'spk_platform'` + `legacyBlocked: () => false`）。
+
+**最容易被低估的一项（修订）**：不是雷达的地址，而是**"平台态"在代码里有两个不等价判据**（B3）：`platformSessionExists()`（有票就算）与 `platformManaged = state ∈ {live, degraded, probing}`（`SettingsKnowledgePane.tsx:200-205`，**不含 expired/revoked**）。票在 `expired`/`revoked` 时会被清掉（`platform-session.ts:339/341`、`522/524`、`661/668`），于是**降级之后旧表单复活、旧 Key 重新可用**——这和契约 §9 的硬约束（"地址 / API Key 输入框：不出现"）正面冲突。这一条不先钉死，后面每改一处都会在"降级后"重新长出旁路。
+
+---
+
+## 0.1 本轮实测（真机，owner 的那份数据目录 + 华为云）
+
+命令/证据：Playwright 启动真实 Electron 指向 `%LOCALAPPDATA%\SparkiiDesktop\data`，读 `window.sparkii.platformStatus()`、抽屉 DOM、设置页 DOM；再用 curl 打平台端点（不带凭据）。
+
+| 项 | 实测结果 | 说明 |
 | --- | --- | --- |
-| `settings.rag.baseUrl`（默认 `http://127.0.0.1:9380`）+ keyring 里的旧 Key | 账号抽屉「平台连接」、知识库探活、企业知识问答的数据集列表 | 显示/探的是本地地址，与已登录的平台无关 |
-| 平台会话（`platformStatus()`） | 设置 → 知识库顶部的「平台下发」区 | 这块是对的，于是同一页里出现两套说法 |
-| `external-services/tender-radar.json` 的 `baseUrl` | 招标雷达请求（**票被换成平台票，地址仍用旧文件里的**） | 票对了、地址错了，看起来像"平台 401" |
-| OS 主体（`getLocalSubject()`） | 抽屉顶部的姓名与角色 | 永远是本机账号，不是平台账号 |
-
-一句话：**平台票只覆盖了「凭证」，没有覆盖「地址 / 身份 / 数据集清单」这三样**。所以 owner 看到的四条不是四个 bug，是同一个半迁移模式的四个投影。
-
-**最容易被低估的一项**：招标雷达那条——`platformTicket()` 已经把平台票带上了，但 `baseUrl` 仍然优先取旧配置文件里的地址（`external-service.ts:341`）。它不会报"未配置"，会打到旧地址上失败，然后在界面上表现为"改 live 也不行"，很容易被误判成平台侧鉴权问题。这个"票换了、地址没换"的模式还会在知识库、更新源等处重演，收口时应该按"**配置真源单点**"来做，而不是逐条修。
+| `platformStatus()` | `state: live`，`baseUrl: http://1.94.55.61`，`email: sadmin@cyml.com`，`displayName: sadmin`，`tenderRadar: true`，`expiresAt: 2027-01-11`，`remembered: true` | **不是 degraded**：bootstrap 拿到了。v1 §7-2 的担心不成立 |
+| 平台下发数据集 | **只有 1 个：`2aa31cacf9a04a54bc4343b490dcbf53`「Test」（1 份文档）** | 见 §6-1，这是"问答里看不到知识库"的第二层原因 |
+| 账号抽屉「平台连接」 | `http://127.0.0.1:9380`、`已连接`、`凭据 · API Key 已配置` | **owner 说的 9380 就在这里**（该 section 的 `aria-label` 就叫「平台连接」，`Shell.tsx:524`），截图 `%TEMP%/wiringprobe/drawer.png` |
+| 设置 → 知识库 | 平台区正常（sadmin / 2027-01-11 / Test / 刷新 / 登出）；`rag-base-url-input` 计数 0；`legacy-connection-superseded` 提示存在；整页不含 `127.0.0.1:9380` | 旧表单确实已隐藏，9380 不可能来自这一页 |
+| `settings.json` | `platform.baseUrl=http://1.94.55.61`、`platform.email=sadmin@cyml.com`、`lastLoginAt`；`rag.baseUrl` 仍是 `http://127.0.0.1:9380`；`rag.bindings` 指向 `bfb09d74…`（knowledge-qa）与 `778bb786…`（tender-radar）；**没有 `legacy.supersededAt`** | bindings 与平台下发的 `Test` 完全不相交 |
+| `external-services/tender-radar.json` | `mode: live`、`baseUrl: http://1.94.55.61`、`tokenEncrypted` 有值、**`userTokenEncrypted/userTokenUserId:"YDJ"` 残留**（2026-12-11 的过期票） | 文件 mtime `2026-12-11 17:20`，**登录（12-12 10:52）没有改它** → `supersedeLegacyIfNeeded()` 没跑（见 §6-6） |
+| 平台端点（无凭据 curl） | `/api/v1/system/healthz` 200；`/api/v1/client/login/public_key` 200（pem 非空）；`/api/v1/client/bootstrap` 401 平台信封；`/v1/tenders` 401 `AUTHENTICATION_REQUIRED`；`/v1/me` 同 | 路由与反代都在，雷达端点在，**不是平台没部署** |
+| `rag-cache/` | 存在，含 1 个 31MB 的 docx（2026-09-09）+ `sparkiirag/` 子目录 | 打开原文的本地缓存（`ipc.ts:1885`）；与"不缓存知识正文"冲突，见 §6-7 |
 
 ---
 
@@ -29,54 +46,75 @@
 
 ### 1.1 每个"应该由平台提供数据"的面
 
-| 面 | 现在这份数据从哪来 | 走平台会话？ | 缺口（`文件:行`） |
-| --- | --- | --- | --- |
-| 企业知识问答 · 数据集下拉与默认库 | `api.listRagDatasets()` → `sparkii:listRagDatasets` → `probeRag` → `probeKnowledgeConnection` | **否** | 消费者共有三处：问答面默认选择 `agents/knowledge-qa/surface/index.tsx:71-81`、会话工具条的选择器 `src/surface/KnowledgeDatasetPicker.tsx:17`、标书导入 `agents/bid-writing/surface/index.tsx:1155`；共用一个旧探活 `ipc.ts:126-138` → `ipc.ts:114-125`（只读 `settings.rag.baseUrl` + `rt.knowledgeToken()`，**没有平台分支**） |
-| 企业知识问答 · 实际检索（`knowledge.search`） | `assertKnowledgeReady` / 检索执行时优先取平台连接 | **是** | `ipc.ts:2122-2139`、`ipc.ts:2036-2073`、`ipc.ts:2106-2108`（平台模式正常） |
-| 设置 → 知识库 · 顶部「平台下发」 | `api.platformStatus()` | **是** | `src/shell/PlatformSection.tsx:40-46,111-118,166-175` |
-| 设置 → 知识库 · 旧表单（引擎地址/Key/测试连接） | `settings.rag` + `sparkii:testKnowledgeConnection` | **否** | 已按 `platformManaged` 隐藏：`SettingsKnowledgePane.tsx:400-410`；但探活本身仍只有旧路径（同上一行的 `ipc.ts:114-125`） |
-| 账号抽屉 · 「平台连接」区 | `Shell` 的 `knowledge` prop ← `App.tsx` 读 `settings.rag` | **否** | `App.tsx:483-489`（读 `raw.rag`）、`App.tsx:981`；`packages/ui/src/patterns/Shell.tsx:370-371`（`ragAddress`/`ragConnected`）、`Shell.tsx:524-552`（整段 UI 只认 RAG 地址与"API Key 已配置"） |
-| 账号抽屉 · 身份（姓名/角色） | `api.getLocalSubject()` → OS 主体 | **否** | `App.tsx:474-481`；`Shell.tsx:143` 的 `userName`/`userRole`，角色缺省还硬编码成「审核员」 |
-| 招标雷达 · 请求 | `ExternalServiceHub.effectiveToken`：**票用平台票，地址用 `config.baseUrl ?? 平台地址`** | 半 | `external-service.ts:335-343`；接线在 `external-service-registry.ts:27-40` |
-| 招标雷达 · 设置页显示 | `external-services/tender-radar.json` 的 `mode`/`baseUrl` | **否** | `external-service.ts:442+`（`getConfig`）、`src/shell/SettingsExternalServicesPane.tsx:65,119,198-201` |
-| 雷达前缀 / 雷达独立地址 | `bootstrap.server.radar_prefix` 只被解析、从不使用；`radar_base_url` **完全没接** | **否** | `platform-session.ts:47,934`（解析）；全仓 `radarPrefix` 只有这两处（`grep -rn radarPrefix apps/desktop`） |
-| 模型路由 | 平台 `policy.llm_mode` 只在测试夹具里出现，运行时未消费 | 否（本期外） | `test/platform-session.test.ts:45`；无生产读取点 |
-| 账号/会话数据隔离 | `dataDir` 平铺，`dataDirFor(userId)` 是预留 | — | `apps/desktop/electron/main/paths.ts`；换号后同一份数据目录 |
+| # | 面 | 现在这份数据从哪来 | 走平台会话？ | 缺口（`文件:行`） |
+| --- | --- | --- | --- | --- |
+| 1 | 企业知识问答 · 数据集与默认库 | `api.listRagDatasets()` → `ipc.ts:4222` → `probeRag`（`:126-138`）→ `probeKnowledgeConnection`（`:114-122`） | **否** | 三个消费者共用：`agents/knowledge-qa/surface/index.tsx:71-81`、`src/surface/KnowledgeDatasetPicker.tsx:17`、`agents/bid-writing/surface/index.tsx:1155`。平台态下 `knowledgeToken` 被闸门挡成 null（`runtime.ts:195-199`）→ **先失败在凭据** |
+| 2 | 企业知识问答 · IPC 侧检索 | `assertKnowledgeReady` 与检索执行时优先取平台连接 | **是** | `ipc.ts:2122-2145`、`2036-2073`、`2106-2109` |
+| 2b | **同一条 `knowledge.search` 的 workflow 入口** | `workflow.ts:443-471`：`knowledgeBackendSettings(...)` + `rt.knowledgeToken(backend)`，**没有平台覆盖** | **否** | `workflow.ts:449`（v1 漏；评审补）→ 同一工具两条入口，一条接平台、一条不接 |
+| 3 | **`sparkiionto` 后端（知识域/本体/文档）** | 直接 `rt.knowledgeToken('sparkiionto')` | **否** | `ipc.ts:2011`、`3748`、`4124`、`workflow.ts:478`；且 `ipc.ts:2126` 在平台态对非 `sparkiirag` **静默放行**（`{ok:true}`）→ 任务跑到一半才报未配置；探活 `ipc.ts:2137` 同样读旧 Key |
+| 4 | 设置 → 知识库 ·「平台下发」区 | `api.platformStatus()` | **是** | `PlatformSection.tsx:40-46,111-118,166-175` |
+| 4b | 设置 → 知识库 ·「招标雷达」卡 | 状态胶囊 = `connected && features.tenderRadar` | 半 | `PlatformSection.tsx:241-253`：**`已连接` 不代表真能取到商机**（实测 `tenderRadar:true` + `state:live`，雷达请求其实 401）。v1 把这句归因到 `SettingsKnowledgePane.tsx:294` 的 toast，**归错了对象** |
+| 5 | 设置 → 知识库 · 旧表单 | `settings.rag` + `testKnowledgeConnection` | **否** | 隐藏判据 `SettingsKnowledgePane.tsx:198-205`（**不含 expired/revoked**，见 B3）；`testRagConnection`/`testKnowledgeConnection` 共用旧探活（`ipc.ts:4219/4222/4225`） |
+| 6 | 账号抽屉 ·「平台连接」 | `Shell` 的 `knowledge` prop ← `App.tsx:483-490` 读 `raw.rag` | **否** | `Shell.tsx:370-371`、`524-552`；且 `hasApiKey` 来自 `ipc.ts:4126` 的 `rt.keyFor('sparkiirag')`，**不过来源闸门**（对比 `runtime.ts:195-199`）→ 平台态仍会显示"已连接 / API Key 已配置"（v1 漏；评审 S2） |
+| 7 | 账号抽屉 · 身份 | `api.getLocalSubject()` | **否** | `App.tsx:475-482`；`Shell.tsx:144` 缺省角色「审核员」 |
+| 8 | 招标雷达 · 请求 | `effectiveToken`：**`legacyBlocked` 早退后 token 为空**，平台分支不可达 | 名义上是、实际不是 | `external-service.ts:335-344`（B1）；接线 `external-service-registry.ts:32-41` |
+| 8b | 招标雷达 · 设置页显示 | `getConfig` 读 `external-services/tender-radar.json`，**把 `disabled` 翻译成 `mock`** | **否** | `external-service.ts:396-404`，关键在 `:400` 的三元映射（B2）。v1 误引 `:442`（那是 `saveConfig` 内的 `readConfig`） |
+| 9 | 雷达前缀 / 雷达独立地址 | `radar_prefix` 只解析不消费；`radar_base_url` 全仓零命中 | **否** | `platform-session.ts:47,933-934` |
+| 9b | **平台接口前缀** | `api_prefix` 同样只解析，登录/bootstrap 全用硬编码 `/api/v1` | — | `platform-session.ts:933` 解析 vs `:376/:424/:549` 硬编码（v1 只提了 radar_prefix；评审 S4） |
+| 10 | **单机试点** | `features.singleMachinePilot` 桌面端零解析 | **否** | 全仓 grep 0 命中；契约 §5/§9 把展示义务给了客户端 → §3.2 的"来源三态"第三态现在无法实现（评审 S5） |
+| 11 | **模型路由** | 契约已定：`gateway_base_url` 空 → 回落本地手配 + 设置页一行"平台未提供模型路由" | **否** | 桌面端零消费（`llm_mode` 只出现在 `test/platform-session.test.ts:45`）。v1 标"本期外"是判错了：**这是已定的客户端义务**（评审补） |
+| 12 | **更新源地址** | `settings.update.baseUrl` / `DEFAULT_UPDATE_URL` | **否** | `update/config.ts:9,63-84`：第三个未被收口的地址真源。要么接平台，要么显式写"本期不接 + 理由"（评审补） |
+| 13 | 账号/会话数据隔离 | `dataDir` 平铺，`paths.ts:6` 的 `dataDirFor` **零调用点** | — | 本批次**不得引入** `dataDirFor` 调用（评审 S8） |
 
-### 1.2 四条现象各自对应哪一行
+### 1.2 四条现象各自对到哪一行
 
-1. **「知识问答里看不到知识库，设置里能看到」** → 第 1 行 vs 第 3 行：问答面用 `listRagDatasets`（旧探活，无平台分支），设置页用 `platformStatus()`。两个数据源，必然不一致。
-2. **「设置页平台连接还是 127.0.0.1:9380、身份还是本地账号」** → 第 5、6 行：抽屉整段 UI 从来没有接过 `platformStatus`，注释里还写着"不伪造个人登录：当前只有部署 API Key"（`Shell.tsx:535`）。
-3. **「雷达拉不到；知识库页说已连接、外部服务页还是 mock；改 live 也不行」** → 第 7、8、9 行：票走了平台、地址走旧文件；“已连接”是**知识库探活**的结论（`SettingsKnowledgePane.tsx:294`），跟雷达无关；`saveConfig` 在平台模式下仍要求旧凭据且做 `/v1/me` 角色校验（`external-service.ts:436-468`、`:347`、`:457`），所以“改 live”必然失败。
-4. **IA 混乱** → 见 §3：同一个概念分散在「知识库」「外部服务」「账号抽屉」三处，且三处字段来源不同。
+1. **「知识问答里看不到知识库，设置里能看到」** → 第 1 行 vs 第 4 行：问答面走旧探活（无平台分支），设置页走 `platformStatus()`。**再叠一层**：平台只下发了 1 个「Test」库（§0.1），所以即使把第 1 行接好，问答里能看到的也只是「Test」——两层原因都要说清，否则改完还是"看不到"。
+2. **「设置页平台连接还是 127.0.0.1:9380、身份还是本地账号」** → 第 6、7 行，实测已复现：抽屉整段只认 `settings.rag` 与 `hasApiKey`，身份走 OS 主体。
+3. **「雷达拉不到；知识库页说已连接、外部服务页还是 mock；改 live 也不行」** → 拆成三件事：拉不到 = 第 8 行（票没发出去）；"已连接" = 第 4b 行（胶囊只看开关）；"还是 mock / 改 live 也不行" = 第 8b 行（`disabled→mock` 映射）+ `saveConfig` 仍要求旧凭据并做 `/v1/me` 角色校验（`:457`、`:347`）。
+4. **IA 混乱** → §3。
 
 ---
 
 ## 2. 两套配置路径怎么收口
 
+### 2.0 先把谓词拆开（这是 B1/B3 的共同根，必须先做）
+
+现在"平台态"没有唯一定义，至少有三种用法混在一起。本稿钉死三个具名谓词，实现时只许用它们，不许再出现第四种判断：
+
+| 谓词 | 语义 | 现有代码 |
+| --- | --- | --- |
+| `managedByPlatform()` | **票未清即托管**（含 `expired`/`revoked`）。决定"界面给不给手填入口" | 替掉 `SettingsKnowledgePane.tsx:200-205` 的 `state ∈ {live,degraded,probing}` |
+| `legacyKeyBlocked()` | 旧 Key 取不出来。= `platformSessionExists() \|\| supersededAt` | `runtime.ts:195-199`（保留语义） |
+| `platformRoute()` | `/v1/*` 可用：有票 **且** 有地址（`radar_base_url` 或同源）。决定"请求带不带平台票" | 新建；`effectiveToken` 先判它再判旧闸门 |
+
+配套两条硬规则：
+
+1. **托管 ≠ 可登录**。「是否托管」与「能否重试/重登」是两个维度：托管态永不渲染手填地址/Key，只渲染来源说明 + 状态 + 登录入口。
+2. **票在 `expired`/`revoked` 时会被清掉**（`platform-session.ts:339/341`、`522/524`、`661/668`），所以 `managedByPlatform()` 不能实现成"有票"——必须**持久化一个 `managedSince` 标记**（登录成功写入，只有显式「回到未登录并清除平台托管」才删）。否则降级一发生，托管态就丢了，旧表单复活（B3 的爆炸点）。
+
 ### 2.1 写入点（还在写的旧配置）
 
 | 写入点 | 写什么 | 处置 |
 | --- | --- | --- |
-| `ipc.ts:4201-4216` `sparkii:saveRagSettings` | `rag.baseUrl` / 阈值 / `bindings` / 旧 Key | 保留 `bindings`（平台模式下**它就是**默认库选择，`PlatformSection` 已经在写它）；其余字段在平台模式下**拒绝写入**并给出固定文案 |
-| `ipc.ts:4183-4200` `sparkii:saveKnowledgeSettings` | 同上（新形态） | 同上 |
-| `SettingsExternalServicesPane.tsx:119` → `saveConfig` | 雷达 `mode/baseUrl/token` | 平台模式下**整页移除**（见 §3）；只在"未登录 + 配置文件预置"场景保留 |
-| `external-service.ts:436-468` `saveConfig` | 同上，且要求旧凭据（`:457`）、做 `/v1/me` 角色校验（`:347` `assertConfigRole`） | 加平台闸门：`platformSessionExists()` 时直接返回 `PLATFORM_MANAGED`，不落盘 |
+| `ipc.ts:4201-4216` `sparkii:saveRagSettings` | `baseUrl` + `apiKey` + `bindings` **同一通道** | **字段级**闸门（评审漏面 5）：`managedByPlatform()` 时拒 `baseUrl`/`apiKey`，**必须继续允许 `bindings`**（平台下发不含默认库，契约把它留给本地）；整条拒绝会直接打断默认库单选 |
+| `ipc.ts:4183-4199` `sparkii:saveKnowledgeSettings` | 同上（新形态） | 同上，两处同改；`apiKey` 的另一半在 `rt.setKey`/`rt.setKnowledgeToken`，别只挡前半 |
+| `SettingsExternalServicesPane.tsx:119` → `saveConfig` | 雷达 `mode/baseUrl/token` | 托管态整页移除（§3），并且 `saveConfig` 本身要加闸门（`:436-468`） |
+| `external-service.ts:436-468` `saveConfig` | 同上，`:457` 要求旧凭据、`:347` 做 `/v1/me` 角色校验 | 托管态直接返回 `PLATFORM_MANAGED`，不落盘（这也是"改 live 也不行"的第二个机制） |
 
-### 2.2 读取点（还在读旧配置）
+### 2.2 读取点
 
-- `ipc.ts:114-125` `probeKnowledgeConnection`（**关键**：加平台分支，一处修好，问答面与设置页同时对齐）
-- `App.tsx:483-489`（抽屉数据源换成 `platformStatus`）
-- `App.tsx:474-481`（身份：平台已登录用 `displayName/email`，未登录才用本机主体）
-- `external-service.ts:341`（地址优先级：**平台会话在时，地址也必须来自平台**，旧文件地址只能作为未登录时的来源）
-- `external-service.ts:442` `getConfig`（平台模式下返回 `{managed: true, baseUrl: 平台地址}`，让 UI 能显示"由平台下发"而不是 mock/live 开关）
+- `ipc.ts:114-122` `probeKnowledgeConnection`（一处修好，第 1、5 行同时对齐）
+- `workflow.ts:443-471`（第 2b 行：与 IPC 入口共用同一份"平台覆盖"逻辑，不许各写一份）
+- `ipc.ts:2011/3748/4124/workflow.ts:478`（第 3 行：`sparkiionto` 要么接平台，要么在托管态**明确失败**而不是 `:2126` 静默放行）
+- `App.tsx:483-490` + `Shell.tsx:370-371,524-552`（抽屉数据源换 `platformStatus`）
+- `App.tsx:475-482`（身份：托管态用 `displayName/email`，未登录才用本机主体）
+- `external-service.ts:335-344`（B1：先 `platformRoute()`，再旧闸门）
+- `external-service.ts:396-404`（B2：**删掉 `:400` 的 `disabled→mock` 映射**，改为 `managed/source` 字段；两个消费者都要改：`SettingsExternalServicesPane.tsx` 与雷达 surface 的 `api-client.ts:170`）
+- `ipc.ts:4126`（S2：`hasApiKey` 在托管态不参与渲染，或改走 `runtime.ts:195-199` 的闸门）
 
-### 2.3 「删干净」的顺序
+### 2.3 删干净的顺序（v2 修正）
 
-1. 先让平台成为**唯一真源**（§5 的第 2、3 步），此时旧配置已不再生效但文件还在。
-2. 再删 UI：外部服务页、知识库旧表单（后者已隐藏，只需确保平台模式下永不渲染）。
-3. 最后删代码：`userToken*` 四字段已随 `bdfdc20` 删；剩下 `probeKnowledgeConnection` 的旧分支保留（未登录态仍要用），但必须**只有一条分支被走到**，由平台会话状态决定，不做"先试平台再回落本地"。
-4. 旧配置文件按设计 v1.5 走 `superseded` → 30 天清理；`external-service.ts:420-434` 已有 `superseded/purgedAt` 的实现（置 `mode:'disabled'` 并抹掉旧票），需要补的是**触发点与 UI 不可见**的验证。
+评审的判断我采纳：**B1（票可达 + origin 审计）→ 地址/前缀接 bootstrap → 再删外部服务页**。删页必须最后，因为在此之前它是唯一能看到雷达连的哪儿的地方。
 
 ---
 
@@ -84,89 +122,106 @@
 
 ### 3.1 问题
 
-- 「知识库」这个名字现在管的事已经不是"知识库"：它管数据集授权、每个智能体的默认库、旧连接诊断。owner 说得对。
-- 「外部服务」在平台模式下没有存在意义（雷达由平台下发），但它现在是**唯一**能看出雷达地址的地方，删了会让人更看不懂——所以删除必须排在"雷达地址接进平台"之后。
-- 同一件事三个说法：抽屉说「平台连接 / API Key 已配置」、知识库页说「平台下发」、外部服务页说「mock/live」。**来源说明书必须只有一种**（设计 v1.5 §9：已登录 / 未登录 / 单机试点）。
+「知识库」这个名字已不覆盖它管的事（数据集授权 + 默认库 + 旧连接诊断）；「外部服务」在托管态没有存在意义；同一件事三处三种说法（抽屉"API Key 已配置"、知识库页"平台下发"、外部服务页"mock/live"）。来源说明必须只有一种。
 
-### 3.2 目标 IA
+### 3.2 目标 IA（v2 修正 B4）
 
 | 位置 | 现状 | 目标 | 字段来源 |
 | --- | --- | --- | --- |
-| 账号抽屉 → 平台连接 | RAG 地址 + API Key 徽标 | **平台身份卡**：显示名 + 邮箱 + 状态（live/degraded/expired/revoked）+ 来源三态 + 一个入口（管理/登录） | `platformStatus()` 一个来源 |
-| 账号抽屉 → 顶部姓名/角色 | OS 主体 | 平台 `displayName` + `tenant`/`roles`；未登录才回落本机主体，并显示「未登录」 | `platformStatus()` / `getLocalSubject()` |
-| 设置 → 模型与知识 → **「知识库」** | 引擎地址/Key/阈值/默认库/旧连接 | **改名「知识与数据」**，内容重排：① 平台下发（数据集列表 + 默认库单选 + 刷新）② 检索参数（阈值/权重，仅本地生效时显示）③ 旧连接（折叠，仅诊断） | ① `platformStatus().datasets` ② `settings.rag` ③ 只读文件状态 |
-| 设置 → 模型与知识 → **「外部服务」** | 雷达 mock/live/地址/Key | **整页删除**；雷达可用性并入「知识与数据」的一条"招标雷达：由平台提供（不可用/可用）" | `platformStatus().features.tenderRadar` |
-| 设置 → 运行 | runtime/skills/externalServices | 去掉 externalServices，剩 runtime/skills | — |
-| 新增「部署连接（高级）」 | 无 | 折叠页，只在**未登录**或**平台不支持登录**时出现：读配置文件路径、可复制、给 IT 用；不做输入框 | 配置文件只读 |
+| 账号抽屉 → 平台连接 | RAG 地址 + API Key 徽标 | 平台身份卡：显示名 + 邮箱 + 状态 + 来源三态 + 一个入口 | `platformStatus()`（**不再读 `settings.rag`、不再显示 `hasApiKey`**） |
+| 账号抽屉 → 顶部姓名/角色 | OS 主体 | 托管态用平台身份；未登录才用本机主体并标「未登录」 | `platformStatus()` / `getLocalSubject()` |
+| 设置 → 模型与知识 → **「知识与数据」**（由「知识库」改名） | 引擎地址/Key/阈值/默认库/旧连接 | ① 平台下发（数据集 + 默认库单选 + 刷新）② 检索参数（仅未托管时显示）③ **旧连接只留存在性提示**：一句「检测到登录前的旧配置，已停用（迁移于 YYYY-MM-DD）」，**不渲染地址、不渲染 Key 状态**；地址/Key 细节只进 `sparkii:diagnostics` 导出 | ① `platformStatus().datasets` ② `settings.rag` ③ `legacy.supersededAt` 一个时间戳 |
+| 设置 → 模型与知识 →「外部服务」 | 雷达 mock/live/地址/Key | **整页删除**（顺序见 §2.3） | — |
+| 「招标雷达」卡（在知识与数据里） | 胶囊 = `connected && features.tenderRadar` | 判据改成"平台已开启 + 最近一次真实请求结果"两级：`平台已开启` / `可用` / `最近失败（可重试）` | `platformStatus()` + 雷达 surface 最近一次错误码 |
+| 设置 → 运行 | runtime / skills / externalServices | 去掉 `externalServices` | — |
+| 新增「部署连接（高级）」 | 无 | 折叠页，仅未登录或平台不支持登录时出现；只读配置文件路径 + 可复制；不做输入框 | 配置文件只读 |
+| 模型路由一行 | 无 | 契约已定：`gateway_base_url` 空时显示「平台未提供模型路由，使用本机配置」 | `platformStatus()`（需新增字段） |
 
 ### 3.3 明确不做
 
-- 不做模式切换器（不出现 mock/live 开关）。
-- 不在设置里出现"同步/下载/缓存"字样（磁盘上没有平台副本）。
-- 不新增顶层页面；账号抽屉 + 「知识与数据」两处足够。
+- 不做模式切换器（不出现 mock/live）。
+- 不出现"同步/下载/缓存"字样。
+- 不新增顶层页面。
+- **本批次不引入 `dataDirFor` 调用**（评审 S8）。
 
 ---
 
 ## 4. 验收（真机连华为云，逐条可判）
 
-前提：`http://1.94.55.61`，super admin 账号，平台侧 bootstrap 已上（若 404，先看 §6 第 1 条）。
+前提：`http://1.94.55.61`，super admin（`sadmin@cyml.com`）。平台端点实测可用（§0.1）。
 
 | # | 步骤 | 通过判据 |
 | --- | --- | --- |
-| 1 | 首启 → 登录 | 登录后账号抽屉顶部显示**平台**显示名与邮箱，不是本机账号；抽屉「平台连接」显示 `http://1.94.55.61`，不是 `127.0.0.1:9380` |
-| 2 | 打开企业知识问答 | 数据集下拉里能看到平台上**该账号可见**的库（与设置 → 平台下发列出的完全一致，逐个 id 对得上） |
-| 3 | 在问答里问一个只有平台库才有答案的问题 | 返回带出处（`doc_name`），且日志里请求地址是 `1.94.55.61`（抓包/诊断日志），不是 9380 |
-| 4 | 打开招标雷达 | 有商机列表（`features.tenderRadar` 为真时）；诊断里雷达请求地址 = 平台地址 + 平台下发的前缀，不是旧配置里的地址 |
-| 5 | 设置 → 知识与数据 | 只有一份"来源说明"；没有 mock/live、没有 Key 输入框；招标雷达一行显示"由平台提供" |
-| 6 | 管理员撤销该设备 | 就地降级（不 reload、会话不断），抽屉显示"该设备已被注销"，点登录可回 |
-| 7 | 登出 | 抽屉回未登录、显示本机身份 + 登录入口；再打开问答/雷达：入口在，内容空，**不显示任何上次的数据** |
-| 8 | 未登录时打开旧配置文件存在的老机器 | 设置里不出现地址/Key 输入框，只有「由管理员配置」说明 |
+| 1 | 登录后看账号抽屉 | 显示平台显示名/邮箱与 `http://1.94.55.61`；**整页搜不到 `127.0.0.1:9380`**、搜不到「API Key 已配置」 |
+| 2 | 打开企业知识问答 | 数据集下拉的 id 集合 === `platformStatus().datasets` 的 id 集合（当前是 1 个「Test」；平台扩容后自动跟随） |
+| 3 | 问一个只有平台库才有答案的问题 | 返回带出处；主进程请求 origin+prefix 可从诊断里看到（见 §4.1 前置） |
+| 4 | 打开招标雷达 | **请求头带 `Authorization: Bearer spk_…`**（这是 B1 的判据，不是"地址对不对"）；有商机列表时 `features.tenderRadar` 为真 |
+| 5 | 设置 → 知识与数据 | 只有一套来源说明；无 mock/live、无 Key 输入框、无地址输入框；旧连接只有一句存在性提示 |
+| 6 | 管理员撤销该设备 | 就地降级、不 reload、会话不断；**抽屉与设置仍显示"已被注销"、仍不出现手填地址/Key**（B3 的判据） |
+| 7 | 登出 | 抽屉回"未登录 + 本机身份"；问答/雷达入口在、内容空；**旧连接不被静默使用**（第 5 条的提示仍显示"已停用"或已清理） |
+| 8 | 未登录 + 旧配置文件存在 | 设置里只有「由管理员配置」说明，没有地址/Key 输入框 |
 
 ### 4.1 验收脚本要补的场景
 
-现在 `pnpm --filter @sparkii/desktop acceptance:real` 有 9 个场景（`scripts/acceptance-real/01…09`），覆盖门/撤销/版本/离线/不缓存/本地 Agent，**完全没有雷达与"身份/地址正确"**。要补：
+现状：`scripts/acceptance-real/01…09` 覆盖门/撤销/版本/离线/不缓存/本地 Agent，**没有雷达与"身份/地址正确"**。
 
-1. `10-identity-and-address.mjs`：登录后抽屉显示平台身份与平台地址（抓 `platform-status` 事件比对，别只比文案）。
-2. `11-dataset-parity.mjs`：问答面下拉的 id 集合 === `platformStatus().datasets` 的 id 集合（差一个就失败）。
-3. `12-radar-wiring.mjs`：登录后进雷达，断言主进程实际请求的 origin+prefix 来自平台（用 stub 平台记录请求，不用真华为云）。
-4. `13-legacy-invisible.mjs`：平台模式下设置里搜不到 `127.0.0.1:9380`、`mock`、`live` 三个字样。
-5. `14-switch-account.mjs`：A 登出、B 登录 → 抽屉身份变 B、数据集变 B 的；本地项目与会话仍在（验证数据隔离没被做坏）。
+**前置（评审 S1）**：审计的 `request` 事件现在只记 `{method, path, requestId}`（`external-service.ts:596`），**不含 origin**；`diagnostics()` 只回 `logs/audit/runtime/platform/knowledgeScrub`（`ipc.ts:4455-4461`）。所以"看得见请求打到哪"这件事现在做不到——**先把 `origin` 加进审计/诊断，再动地址**，否则第 4 条只能靠抓包。
+
+要补的脚本：
+
+1. `10-identity-and-address.mjs`：抽屉显示平台身份与平台地址；断言整页无 `127.0.0.1:9380`、无「API Key 已配置」。
+2. `11-dataset-parity.mjs`：问答面下拉 id 集合 === `platformStatus().datasets`（差一个即失败）。
+3. `12-radar-ticket.mjs`：用 stub 平台记录请求，断言 `/v1/*` 请求**带** `Authorization: Bearer spk_`（B1 的回归锁；不需要真华为云）。
+4. `13-managed-invisible.mjs`：托管态（含 `expired`/`revoked` 两种）设置里搜不到 `127.0.0.1:9380`/`mock`/`live`/`apiKey` 字样 —— 注意这条**必须覆盖降级态**，否则 B3 会漏。
+5. `14-switch-account.mjs`：A 登出、B 登录 → 身份与数据集跟着换；本地项目与会话仍在。
+6. `02-revoke-relogin`/`08-revoked-tool` **不重复做**（评审 S7）：新脚本对撤销只保留差异断言——「不 reload」与「SSE ≤60s 终止事件」。
 
 ---
 
-## 5. 风险与顺序
+## 5. 风险与顺序（v2 重排）
 
-| 步 | 做什么 | 为什么这个顺序 | 风险 |
+| 步 | 做什么 | 为什么这个顺序 | 风险 / 回滚 |
 | --- | --- | --- | --- |
-| 1 | 抽屉接 `platformStatus`（身份 + 地址 + 状态 + 来源三态） | **owner 一眼就能看到变化**，也是"接线到底通没通"的最快探针；只改一处 UI，不动数据链路 | 低。唯一风险是 `degraded` 态下显示什么（按设计 v1.5：可重试，不降级） |
-| 2 | `probeKnowledgeConnection` 加平台分支 | 一处修好，**三个消费者同时对齐**（问答默认库、会话工具条选择器、标书导入），而不是只修屏幕上那一处 | 中。探活现在有两套（`testRagConnection` / `testKnowledgeConnection`），要先确认哪几个入口还在被用，避免修一半 |
-| 3 | 雷达地址/前缀接 bootstrap，`getConfig` 改 managed | 让"票换了、地址没换"这个模式断根；同时为删除外部服务页做准备 | 中高。需要平台确认雷达前缀与反代（§6）；单机试点的 loopback 分支要一起验 |
-| 4 | 删外部服务页 + 设「知识与数据」改名 | 依赖 2、3 完成，否则删了就没地方看了 | 低（但**不能提前**） |
-| 5 | 收口旧配置写入点 + superseded 可见性 | 收尾，避免旁路重新长出来 | 低 |
-| 6 | 身份与数据隔离（`dataDirFor(userId)`） | 换号/多身份的地基；现在数据平铺，换号会串项目 | 高。放最后、单独评审，别塞进这次接线 |
-
-**建议只做 1–5 这一批**；第 6 项单独立项（它改的是数据目录布局，属于迁移级改动）。
-
----
-
-## 6. 需要平台侧配合（不是桌面端能解决的）
-
-1. **华为云上 bootstrap 到底通不通**。`curl -H "Authorization: Bearer $SPK" http://1.94.55.61/api/v1/client/bootstrap` 必须返回 `code:0`。如果 404/500，那么"登录成功但什么都拿不到"是平台侧问题，桌面端再改也不会显示数据。
-2. **雷达前缀与反代**：`bootstrap.server.radar_prefix` 是否是 `/v1`，华为云 nginx 是否已经把 `/v1` 反代到雷达；若雷达是独立域名，`server.radar_base_url` 是否已下发（桌面端现在**完全没消费**这个字段，见 §1.1 第 9 行）。
-3. **`features.tenderRadar` 的取值**：华为云实际有没有雷达，直接决定第 4 条验收是"有列表"还是"平台未提供雷达服务"。
-4. **super admin 的 dataset ACL**：`tenant.knowledge_datasets` 对 super admin 返回什么（空数组也是一个明确答案，但需要平台确认它不是"没配"）。
-5. **`/v1/me` 的 `userId` 语义**：认领态已改比平台 `user.id`（`external-service-registry.ts:20`），需要平台确认 `/v1/me`、`claim.userId`、`/v1/analyses.userId` 返回的都是同一套 id。
+| 0 | 审计/诊断加 `origin`（S1） | 没有它，后面每一步都只能靠抓包判断"票到没到" | 低；纯增量字段 |
+| 1 | **拆谓词 + 让 `effectiveToken` 的平台分支可达（B1）**，单独一个可回滚提交 | 这是雷达唯一的真根因；先拆"票可达"，再谈"地址正确"，否则出问题分不清是票、前缀还是反代 | 中；回滚面清晰（只动 `effectiveToken` 与 registry 谓词）。**必须带一条用 registry 同款选项的测试**（`legacyBlocked` 由 `platformSessionExists` 推导），否则同类回归不会被发现 |
+| 2 | `managedByPlatform()` 持久化标记 + 三处判据统一（B3） | 不先钉死托管语义，后面每改一处都会在降级态长回旁路 | 中；需要新增一个设置字段，注意与 30 天清理的交互 |
+| 3 | `probeKnowledgeConnection` + `workflow` 两处接入平台（第 1、2b 行） | 一处逻辑、两处入口，问答/选择器/标书导入同时对齐 | 中；要同时处理 `sparkiionto` 的"静默放行"（第 3 行），否则等于只修一半 |
+| 4 | `getConfig` 去掉 `disabled→mock`、加 `managed/source`（B2） | 这一步之后，"还是 mock"才会真的消失 | 中；两个消费者（设置页 + 雷达 surface `api-client.ts:170`）要一起改 |
+| 5 | 地址/前缀接 bootstrap（`radar_base_url` + `radar_prefix` + `api_prefix`）+ 单机试点字段 | 有了 0-4，这一步才可验证 | 中高；依赖平台答复（§6-2/§6-3） |
+| 6 | 抽屉接 `platformStatus`（身份 + 地址 + 状态 + 来源三态） | owner 一眼可见；放在 1-5 之后可以一起验收，不会白改 | 低 |
+| 7 | 删外部服务页 + 「知识库」改名「知识与数据」+ 旧连接降级为存在性提示（B4） | 必须最后：删页之前它是唯一能自查雷达的地方 | 低（但**不能提前**） |
+| 8 | 旧配置写入点字段级闸门（§2.1）+ 更新源/模型路由的显式结论（第 11、12 行） | 收尾，防旁路重生 | 低 |
+| — | 身份与数据目录隔离（`dataDirFor`） | **单独立项，本批次不做** | 高（迁移级） |
 
 ---
 
-## 7. 需要真机先确认的两件事（避免返工）
+## 6. 需要平台侧配合 / 需要拍板
 
-1. owner 看到的 `127.0.0.1:9380` 出现在**哪一屏**：账号抽屉（`Shell.tsx:524-552`）还是知识库旧表单（`SettingsKnowledgePane.tsx:406+`）。前者是"没接"，后者是"该隐藏没隐藏"，修法不同。判断方法：看那行旁边有没有"API Key 已配置/未配置"，有就是抽屉。
-2. 登录后 `platformStatus().state` 到底是 `live` 还是 `degraded`。若 `degraded`，说明 bootstrap 没拿到（§6 第 1 条），四条症状里有三条是它的下游，先解决平台侧再谈接线。
+1. **数据集只有「Test」一个**（实测）。这决定了"接好线之后 owner 能看到什么"。需要确认：是 tenant 的 `knowledge_datasets` 只配了 Test，还是 super admin 的 dataset ACL 只有它；owner 真实的知识库要能看到，必须在平台侧配/授权。**这一条不解决，接线做完仍然"看不到知识库"**。
+2. **`radar_base_url` 是否在华为云下发**：`/v1/tenders` 实测 401（路由在，反代在），说明同源反代可用；但契约里的可选字段是否已实现仍未确认（评审也只见到 `radar_prefix`）。
+3. **`features.tenderRadar=true` 已确认**（实测），所以第 4 条验收不会退化成"平台未提供"。
+4. **`api_prefix` 是否可能非 `/api/v1`**：桌面端现在硬编码；若企业部署要改前缀，需要平台明确并下发。
+5. **`/v1/me` 与认领态的 `user.id`** 语义一致性（`external-service-registry.ts:18` 已改比平台 id）。
+6. **`supersedeLegacyIfNeeded()` 只在登录且 `bootstrap === 'ok'` 时执行**（`platform-session.ts:492`），且**没有重试**：owner 这台机器 `settings.json` 里**没有 `legacy.supersededAt`**，`tender-radar.json` 的 mtime 停在登录前一天（§0.1）——证据一致。后果：bootstrap 失败过一次，旧连接就永远不会被标记为 superseded，`legacyKeyBlocked` 只剩 `platformSessionExists` 这一半，降级/登出后旧 Key 立刻复活。**这是要单独拍板的**：改成"下次启动补做"还是"登录后独立于 bootstrap 结果"。
+7. **`rag-cache/` 是知识正文的磁盘副本**（`ipc.ts:1885`，实测有 31MB docx）。它和"磁盘不留知识正文"的口径冲突；属于同一个 owner 约束下的另一个落点，建议并入设计 v1.5 的 no-cache 口径一起处理，不要留在本轮接线里当"历史遗留"。
+
+---
+
+## 7. v1 §7 的两个待测：已测完
+
+| v1 的问题 | 结果 |
+| --- | --- |
+| 9380 出现在抽屉还是知识库旧表单 | **抽屉**。实测：知识库页 `rag-base-url-input` 计数 0、整页无 9380；抽屉「平台连接」显示 `http://127.0.0.1:9380` + 「已连接 / API Key 已配置」（截图 `%TEMP%/wiringprobe/drawer.png`） |
+| 登录后是 `live` 还是 `degraded` | **`live`**（bootstrap 成功，`expiresAt 2027-01-11`，`tenderRadar: true`）。"三条是 degraded 的下游"这个猜想**推翻** |
+
+新发现的两个待确认（不阻塞开工，但影响验收口径）：
+
+1. 「外部服务页显示 mock」在现有文件上**复现不出来**：文件现值 `mode: live`。两种可能——他看时确实是 mock（后来自己切过），或者他切 live 时被 `:457`/`:347` 拒绝从而看起来"改不动"。验收前需要用真机再确认一次他看到的原话对应哪个状态。
+2. 30 天清理的触发链依赖 `supersededAt`，而这台机器上它从未被写过（§6-6），所以"30 天后清理"在这条路径上**根本没有开始计时**。
 
 ---
 
 ## 8. 与既有文档的关系
 
-- 凭据/票/不缓存的实现口径见 `SparkiiRAG` 分支 `docs/desktop-login-contract-v1` 的 `docs/design/desktop-login/backend-desktop-side.md`（本计划不重复）。
-- 本文只补那份文档没覆盖的一层：**平台会话已经存在，但数据面没有消费它**。
+- 票/缓存/降级口径见 `SparkiiRAG` 分支 `docs/desktop-login-contract-v1` 的 `docs/design/desktop-login/backend-desktop-side.md`。
+- 本文只补那一层：**平台会话已存在，但数据面没有消费它**；以及本稿新增的**谓词三分（§2.0）**——它是所有"降级后长回旁路"问题的共同根。
