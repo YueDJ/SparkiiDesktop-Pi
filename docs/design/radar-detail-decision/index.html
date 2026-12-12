@@ -118,7 +118,7 @@ code{font-family:var(--mono)}
 .nav-dot.q{background:var(--warn)}
 .nav-foot{margin-top:auto;display:flex;flex-direction:column;gap:6px;padding:8px;border-top:1px solid var(--line);font-size:11.5px;color:var(--ink-3)}
 
-.radar{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--canvas)}
+.radar{position:relative;flex:1;min-width:0;display:flex;flex-direction:column;background:var(--canvas)}
 .ticker{height:40px;display:flex;align-items:center;gap:10px;padding:0 14px;background:var(--surface);border-bottom:1px solid var(--line);font-size:12px;color:var(--ink-3)}
 .ticker .tk-label{font-weight:600;color:var(--ink-2);font-size:11.5px;letter-spacing:.04em}
 .ticker .tk-dot{width:6px;height:6px;border-radius:999px;background:var(--ok)}
@@ -214,6 +214,58 @@ code{font-family:var(--mono)}
 .score-state .ss-row{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink)}
 .score-state .ss-row .pill{height:22px;font-size:12px}
 .score-state .ss-note{font-size:11.5px;color:var(--ink-3);line-height:1.55}
+
+
+/* ---------- 对话开关（surface 表头右端，唯一的入口） ---------- */
+.tk-sep{width:1px;height:16px;background:var(--line-strong);margin:0 1px}
+.chat-toggle{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);color:var(--ink);font-size:12px;font-weight:550}
+.chat-toggle:hover{background:var(--hover)}
+.chat-toggle[aria-pressed="true"]{background:var(--hover-2);border-color:var(--line-input)}
+.chat-toggle:focus-visible{box-shadow:0 0 0 3px var(--focus)}
+.chat-toggle .ci{position:relative;width:13px;height:10px;border:1.5px solid currentColor;border-radius:3px;flex:0 0 auto}
+.chat-toggle .ci::after{content:"";position:absolute;left:2px;bottom:-4px;width:4px;height:4px;border-left:1.5px solid currentColor;border-bottom:1.5px solid currentColor}
+.chat-toggle .cunread{width:6px;height:6px;border-radius:999px;background:var(--warn);flex:0 0 auto}
+.chat-toggle .cnone{display:none}
+
+/* ---------- 对话浮层：压住右栏、不挤压内容、无遮罩 ---------- */
+.chat-panel{position:absolute;top:40px;right:0;bottom:0;z-index:6;width:420px;display:flex;flex-direction:column;background:var(--surface);border-left:1px solid var(--line-strong);box-shadow:-18px 0 48px rgba(16,18,23,.13)}
+[data-theme="dark"] .chat-panel{box-shadow:-18px 0 48px rgba(0,0,0,.62),-1px 0 0 rgba(255,255,255,.06)}
+.cp-head{display:flex;align-items:center;gap:7px;padding:8px 8px 8px 12px;border-bottom:1px solid var(--line);min-width:0}
+.cp-head b{font-size:12.5px;font-weight:650;flex:0 0 auto}
+.cp-ctx{display:inline-flex;align-items:center;gap:4px;max-width:150px;height:22px;padding:0 8px;border:1px solid var(--line-strong);border-radius:999px;background:var(--control);font-size:11.5px;color:var(--ink-2);overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:0 1 auto}
+.cp-actions{margin-left:auto;display:flex;align-items:center;gap:5px;flex:0 0 auto}
+.cp-sw{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 7px;border:1px solid var(--line-strong);border-radius:999px;background:var(--surface);font-size:11px;color:var(--ink-3)}
+.cp-sw.on{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-ink)}
+.cp-lvl{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 7px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);font-size:11px;color:var(--ink-2)}
+.cp-x{display:grid;place-items:center;width:24px;height:24px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--ink-3);font-size:12px}
+.cp-x:hover{background:var(--hover)}
+.cp-body{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px;padding:12px;background:var(--canvas);overflow-y:auto;scrollbar-width:none}
+.cp-body::-webkit-scrollbar{display:none}
+.cp-hint{font-size:11px;color:var(--ink-3);line-height:1.5}
+.msg{display:flex;flex-direction:column;gap:4px;align-items:flex-start;flex:0 0 auto}
+.msg.mine{align-items:flex-end}
+.msg .who{font-size:11px;color:var(--ink-3)}
+.msg .bubble{max-width:342px;padding:9px 11px;border:1px solid var(--line);border-radius:10px;background:var(--surface);font-size:12.5px;line-height:1.62;color:var(--ink-2)}
+.msg .bubble b{color:var(--ink);font-weight:600}
+.msg.mine .bubble{background:var(--btn);border-color:var(--btn);color:var(--btn-ink)}
+.msg .cites{display:flex;gap:5px;flex-wrap:wrap}
+.cp-sug{display:flex;gap:6px;flex-wrap:wrap;padding:0 12px 10px;background:var(--canvas)}
+.cp-sug button{height:24px;padding:0 9px;border:1px solid var(--line-strong);border-radius:999px;background:var(--surface);font-size:11.5px;color:var(--ink-2)}
+.cp-compose{border-top:1px solid var(--line);background:var(--surface);padding:8px 12px 10px;display:flex;flex-direction:column;gap:7px}
+.cp-input{display:flex;align-items:center;gap:8px;min-height:36px;padding:6px 6px 6px 10px;border:1px solid var(--line-input);border-radius:10px;background:var(--field-bg);font-size:12.5px;color:var(--ink-3)}
+.cp-input .send{margin-left:auto;height:24px;padding:0 10px;border:1px solid var(--btn);border-radius:8px;background:var(--btn);color:var(--btn-ink);font-size:11.5px;flex:0 0 auto}
+.cp-foot{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--ink-3)}
+.cp-foot .spacer{margin-left:auto}
+
+/* 规格卡（画面 11 用） */
+.spec-row{display:grid;grid-template-columns:70px minmax(0,1fr);gap:6px 10px;padding:9px 12px;border-top:1px solid var(--line);font-size:12px;color:var(--ink-2)}
+.spec-row:first-of-type{border-top:0}
+.spec-row dt{color:var(--ink-3);white-space:nowrap}
+.spec-row dd{margin:0;min-width:0}
+.spec-row b{color:var(--ink);font-weight:600}
+.mini-strip{display:flex;align-items:center;gap:6px;padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--control);font-size:11px;color:var(--ink-3);margin-top:5px}
+.mini-strip .ms-dot{width:5px;height:5px;border-radius:999px;background:var(--ok)}
+.mini-strip .ms-btn{margin-left:auto;display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 7px;border:1px solid var(--line-strong);border-radius:6px;background:var(--surface);font-size:11px;color:var(--ink-2)}
 
 /* 滚动后折叠的判断条 */
 .decision.mini{padding:0 14px;gap:0;flex-direction:row;align-items:center;height:44px;border-radius:10px}
@@ -411,7 +463,7 @@ code{font-family:var(--mono)}
     <span>画布 <code>#F2F3F5</code> / 深色 <code>#09090A</code></span>
     <span>缺字段一律 <code>未提供 / 未公布</code>，不显示 0 分</span>
     <span>示例数据：我方用「深圳宇岳向上科技有限公司 / yuyuexs.com」，采购人与中标记录为演示数据</span>
-    <span>10 张画面 · 稿面 1440 × 900 · 两列排布 · 点任意画面放大</span>
+    <span>12 张画面 · 稿面 1440 × 900 · 两列排布 · 点任意画面放大</span>
     <span>已按 owner 2026-12-12 拍板的 10 条口径改（详见 <a href="NOTES.md">NOTES.md</a> §0）</span>
     <span>字段、缺失画法、复用关系与争议点见 <a href="NOTES.md">NOTES.md</a></span>
   </div>
@@ -1449,6 +1501,199 @@ code{font-family:var(--mono)}
   </div>
 </div>
 
+<!-- ⑪ 对话默认收起（surface 表头右端一个开关；右栏 350px 常驻） -->
+<div class="frame" id="s-chat-collapsed" data-screen="chat-collapsed" data-list="shenzhen" data-chat="closed" data-chat-dot="1">
+  <div class="pane">
+    <header class="dh compact">
+      <button class="back">◀</button>
+      <h1>深圳市南山区人民医院 商用直饮水机采购及三年维保服务</h1>
+      <span class="mini-meta">广东深圳 · 86.00 万</span>
+      <span class="acts"><button class="btn small">取消认领</button><button class="btn small primary">重新生成</button><button class="btn small ghost">导出</button></span>
+    </header>
+    <section class="decision mini">
+      <span class="m-verdict">建议投标</span>
+      <span class="m-sep"></span>
+      <span class="m-txt"><b style="font-weight:650;font-variant-numeric:tabular-nums">82</b>/100 较强 · 报名剩 3 天 · 下一步：3 天内报名，缺资质要走联合体或分包</span>
+      <span class="m-right"><span class="tag">判断依据 ▾</span><button class="btn small">去原文确认</button></span>
+    </section>
+    <nav class="tabsbar">
+      <button class="tab active">团队详评 <span class="cnt">v3</span></button>
+      <button class="tab"><span class="lock">🔒</span>我的补充 <span class="cnt">2</span></button>
+      <button class="tab">招标原文 <span class="dot-flag"></span></button>
+      <button class="tab">附件 <span class="cnt">0</span></button>
+      <button class="tab">相似案例 <span class="cnt">3</span></button>
+    </nav>
+    <div class="cols">
+      <div class="panel">
+        <div class="card">
+          <div class="rep-h"><b>团队详评</b><span class="meta">v3 · 12-07 09:12 生成 · 置信 中</span><span class="spacer"><button class="btn small ghost">导出</button></span></div>
+          <div class="rep-body">
+            <div class="rep-sec">
+              <h3><span class="n">1</span>判断</h3>
+              <p>值得投，但资质是硬门槛：品类与地域双满配，报价有 12–18% 空间；真正卡人的是《建筑机电安装三级》。</p>
+            </div>
+            <div class="rep-sec">
+              <h3><span class="n">2</span>我们的优势与差距</h3>
+              <ul>
+                <li><b>品类</b>：近 24 个月 6 个商用直饮水项目，2 个医院场景可直接引案例</li>
+                <li><b>地域</b>：深圳本地，服务半径 18 km，维保响应可压到 4 小时</li>
+                <li><b>差距</b>：48 台超出我们单次最大 32 台；无菌储水是否强制未确认</li>
+              </ul>
+            </div>
+          </div>
+          <button class="disclosure"><span class="chev">▸</span><b>变更与行动</b>（时间线）<span class="sum"><span>公告更正 1</span><span>团队动作 4</span><span>已读</span></span></button>
+        </div>
+
+        <div class="card">
+          <div class="card-h">对话开关：一个位置，两个页面 <span class="sub">实现口径</span></div>
+          <dl class="spec-row" style="border-top:0">
+            <dt>开关</dt><dd>surface 表头（「已同步」那一行）<b>右端</b>：图标 +「对话」；有未读或生成中才加小圆点，没有就是普通按钮</dd>
+            <dt>详情页</dt><dd>本屏右上角那颗即唯一入口，右栏 350px 常驻不动
+              <div class="mini-strip"><span class="ms-dot"></span>已同步 · 新增 3 条<span class="ms-btn"><span style="width:11px;height:8px;border:1.5px solid currentColor;border-radius:3px"></span>对话<span style="width:6px;height:6px;border-radius:999px;background:var(--warn)"></span></span></div>
+            </dd>
+            <dt>列表页</dt><dd>同一行同一位置、同一个组件；列表页没有右栏，浮层压住列表右侧</dd>
+            <dt>删掉</dt><dd>右下角那颗浮动 FAB（原来 &lt;1440 才出现）—— 两种入口会让人以为是两个功能</dd>
+            <dt>尺寸</dt><dd>≥ 1440 与 900–1439 都是 <b>420px 浮层压住右栏</b>；&lt; 900 时 <b>max-width:96%</b>，仍可关闭</dd>
+            <dt>默认</dt><dd>首次永远<b>收起</b>；之后按「同一个智能体页」记住上次是开还是收</dd>
+          </dl>
+        </div>
+      </div>
+
+      <aside class="rail">
+        <div class="card">
+          <div class="card-h">同地域 · 同品类 · 同金额档 <span class="count">近 12 个月</span><span class="more">全部 12 条 →</span></div>
+          <table class="ptable">
+            <thead><tr><th>中标人</th><th style="text-align:right">中标价</th><th style="text-align:right">时间</th></tr></thead>
+            <tbody>
+              <tr><td class="name">深***水设备有限公司</td><td class="num">92.40 万</td><td class="num">2026-03</td></tr>
+              <tr><td class="name">深***技股份有限公司</td><td class="num">78.60 万</td><td class="num">2026-06</td></tr>
+              <tr><td class="name">广***净水科技有限公司</td><td class="num">61.20 万</td><td class="num">2025-11</td></tr>
+              <tr class="self"><td class="name"><span class="me">我方</span>深圳宇岳向上科技有限公司</td><td class="num">42.60 万</td><td class="num">2025-09</td></tr>
+            </tbody>
+          </table>
+          <div class="pfoot">区间 <b>42.60–92.40 万</b> · 中位 <b>78.60 万</b> · 本条档位 <b>50–150 万</b></div>
+        </div>
+        <div class="card">
+          <div class="card-h">关键事实 <span class="more">展开</span></div>
+          <dl class="kv">
+            <dt>采购方式</dt><dd>公开招标</dd>
+            <dt>项目编号</dt><dd>NSYY-2026-ZC-0417</dd>
+            <dt>预算金额</dt><dd>86.00 万元</dd>
+            <dt>报名截止</dt><dd>2026-12-11 17:00<small>剩 3 天</small></dd>
+            <dt>投标截止</dt><dd>2026-12-15 17:00<small>剩 7 天</small></dd>
+            <dt>代理机构</dt><dd>深圳市国际招标有限公司</dd>
+          </dl>
+        </div>
+        <div class="card">
+          <div class="card-h">原文与附件</div>
+          <div class="matrow"><span class="mdot wait"></span><div class="mmat"><div class="mt">招标原文 <span class="na">未抓取</span></div><div class="md">排队第 3 位（不承诺时间）</div></div><button class="btn small ghost mact">去原文</button></div>
+          <div class="matrow"><span class="mdot admin"></span><div class="mmat"><div class="mt">附件 <span class="na">0 个</span></div><div class="md">来源未发布；入库需管理员开启</div></div></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+</div>
+
+<!-- ⑫ 对话展开：420px 浮层压住右栏，不挤压正文 -->
+<div class="frame" id="s-chat-open" data-screen="chat-open" data-list="shenzhen" data-chat="open">
+  <div class="pane">
+    <header class="dh compact">
+      <button class="back">◀</button>
+      <h1>深圳市南山区人民医院 商用直饮水机采购及三年维保服务</h1>
+      <span class="mini-meta">广东深圳 · 86.00 万</span>
+      <span class="acts"><button class="btn small">取消认领</button><button class="btn small primary">重新生成</button><button class="btn small ghost">导出</button></span>
+    </header>
+    <section class="decision mini">
+      <span class="m-verdict">建议投标</span>
+      <span class="m-sep"></span>
+      <span class="m-txt"><b style="font-weight:650;font-variant-numeric:tabular-nums">82</b>/100 较强 · 报名剩 3 天 · 下一步：3 天内报名，缺资质要走联合体或分包</span>
+      <span class="m-right"><span class="tag">判断依据 ▾</span><button class="btn small">去原文确认</button></span>
+    </section>
+    <nav class="tabsbar">
+      <button class="tab">团队详评 <span class="cnt">v3</span></button>
+      <button class="tab"><span class="lock">🔒</span>我的补充 <span class="cnt">2</span></button>
+      <button class="tab active">招标原文</button>
+      <button class="tab">附件 <span class="cnt">0</span></button>
+      <button class="tab">相似案例 <span class="cnt">3</span></button>
+    </nav>
+    <div class="cols">
+      <div class="panel">
+        <div class="doc" style="flex:1;min-height:0">
+          <div class="doc-h">
+            <b>采购公告正文</b>
+            <span>v3 · 18 段 · 3 120 字</span>
+            <span class="spacer"><span>搜索</span><span class="kbd">Ctrl F</span><button class="btn small ghost">复制全文</button><button class="btn small">在本机打开</button></span>
+          </div>
+          <div class="doc-body">
+            <div class="doc-text">
+              <h2>深圳市南山区人民医院商用直饮水机采购及三年维保服务项目采购公告</h2>
+              <div class="center">项目编号：NSYY-2026-ZC-0417　·　来源：深圳政府采购网　·　公告日期：2026-12-06</div>
+              <p><span class="pnum">段 1</span><b>一、项目概况。</b>　为满足院本部及 3 个院区饮水需求，采购商用直饮水机 48 台及三年整机维保服务，含滤芯更换、水质检测与故障响应。</p>
+              <p><span class="pnum">段 2</span><b>二、技术参数。</b>　出水水质符合《生活饮用水水质处理器卫生安全与功能评价规范》；单台产水量不低于 400G；具备分质供水（直饮 / 常温）与无菌储水功能。<span class="hl">以上参数中，无菌储水与分质供水为实质性响应要求，不满足按无效标处理。</span><a class="anchor">⌁ 引用到批注</a></p>
+              <p><span class="pnum">段 3</span><b>三、投标人资格。</b>　1）具有独立法人资格；2）<span class="hl">具备建筑机电安装工程专业承包三级及以上资质</span>；3）近三年具有不少于 2 个同类项目业绩（合同金额 50 万元以上）；4）未被列入失信被执行人名单。</p>
+              <p><span class="pnum">段 4</span><b>四、联合体。</b>　<span class="hl">本项目不接受联合体投标，允许将安装工程分包给具备相应资质的单位，分包比例不超过合同金额 30%。</span><a class="anchor">⌁ 引用到批注</a></p>
+              <p><span class="pnum">段 5</span><b>五、时间安排。</b>　报名：12 月 11 日 17:00 截止；投标文件递交：12 月 15 日 17:00 截止；开标：12 月 16 日 09:30。</p>
+            </div>
+          </div>
+          <div class="doc-src"><span>来源 深圳政府采购网</span><b>·</b><span>抓取于 12-07 09:40</span><b>·</b><span>正文付费抓取 · 试点批次</span></div>
+        </div>
+      </div>
+      <aside class="rail">
+        <div class="card">
+          <div class="card-h">从原文里读出来的三件事 <span class="sub">可引用</span></div>
+          <div class="card-b" style="display:flex;flex-direction:column;gap:8px;font-size:12px;line-height:1.6;color:var(--ink-2)">
+            <div><span class="pill green">利好</span> 不接受联合体，但<b>允许分包 30%</b> —— 资质缺口可以靠分包补。</div>
+            <div><span class="pill red">硬门槛</span> 无菌储水与分质供水是<b>实质性要求</b>，我们的机型要确认是否满足。</div>
+            <div><span class="pill gray">待核</span> 业绩要求「合同金额 50 万以上、近三年 2 个」，我们有 2024 年 42.60 万那条，可能不够。</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h">原文与附件</div>
+          <div class="matrow"><span class="mdot ok"></span><div class="mmat"><div class="mt">招标原文 <span class="pill green">有正文</span></div><div class="md">v3 · 18 段 · 12-07 09:40 抓取</div></div><button class="btn small ghost mact">打开</button></div>
+          <div class="matrow"><span class="mdot admin"></span><div class="mmat"><div class="mt">附件 <span class="na">0 个</span></div><div class="md">来源未发布；入库需管理员开启</div></div></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <aside class="chat-panel" aria-label="招标雷达对话">
+    <header class="cp-head">
+      <b>对话</b>
+      <span class="pill gray">演示</span>
+      <span class="cp-ctx" title="当前商机：深圳市南山区人民医院 商用直饮水机采购及三年维保服务">当前商机</span>
+      <span class="cp-actions">
+        <span class="cp-sw on" title="允许我的商机进入对话">商机 开</span>
+        <span class="cp-sw" title="允许我的补充进入对话">补充 关</span>
+        <span class="cp-lvl">标准 ▾</span>
+        <button class="cp-x" aria-label="收起对话">✕</button>
+      </span>
+    </header>
+    <div class="cp-body">
+      <p class="cp-hint">上下文：当前商机 + 团队详评 v3 + 已抓取的原文段 4；我的补充不会带进来（开关关）。</p>
+      <div class="msg mine"><span class="who">周敏</span><div class="bubble">这条的资质缺口，用分包能不能补？报名只剩 3 天来得及吗？</div></div>
+      <div class="msg">
+        <span class="who">招标雷达</span>
+        <div class="bubble">能补，但要卡时间：公告只禁止联合体，<b>没禁止分包</b>（比例 ≤ 合同额 30%）。48 台安装工程约占 18–22%，在允许区间内 —— 「持证厂商投标 + 我们做安装与三年维保」可行。<br>分包协议要随投标文件一起交，3 天内只能先签框架意向，正式协议开标后补。</div>
+        <div class="cites"><span class="pill gray">原文 段 4</span><span class="pill gray">团队详评 v3 · 判断</span></div>
+      </div>
+      <div class="msg">
+        <span class="who">招标雷达</span>
+        <div class="bubble">提醒一处：段 2 把「无菌储水」写成实质性响应，这条不能靠分包绕。我们的 400G 机型要先去确认检测报告里有没有这一项。</div>
+        <div class="cites"><span class="pill gray">原文 段 2</span></div>
+      </div>
+    </div>
+    <div class="cp-sug">
+      <button>解释当前匹配度</button>
+      <button>对比列表前两个商机</button>
+      <button>起草跟进话术</button>
+    </div>
+    <div class="cp-compose">
+      <div class="cp-input"><span>问我这条商机的判断依据、报价区间或跟进话术</span><button class="send">发送</button></div>
+      <div class="cp-foot"><span>只带当前商机与团队可见内容</span><span class="spacer">Esc 收起 · 点面板外也收起</span></div>
+    </div>
+  </aside>
+</div>
+
 <script>
 (function(){
   var q = new URLSearchParams(location.search);
@@ -1464,7 +1709,9 @@ var SPEC_NOTES = {
   'peers-cases': ['', '中标同行给了整块宽度：表 + 区间条 + 一句「这条落在哪」，市场位置一眼能看懂；我方那行只加一个极轻的「我方」标记，不做团队维度汇总。下方是相似案例卡，两块的排序口径都写在卡片脚注里。'],
   'peers-empty': ['', '空态区分「数据没有 / 能力没开 / 筛选太窄」三种原因，各自给不同动作：放宽到同省、跨品类参考、或什么都不用做（不是权限问题）。不放「暂无数据」，也不放示例行。'],
   'detail-excluded': ['', '第四种状态：excluded（硬性资格不满足）独立成红底「不适合投标」+ 一句排除原因，不压进「放弃」。分项分数只标「仅供参考、不参与排序」，也不给「加入跟进」这种默认动作；能做的只剩分包 / 转介绍 / 忽略三件。<b>注意</b>：这一态只吃 <code>score.blockers[]</code>，而该字段今天恒空（模型把硬性条款写进了 risks），所以画面是提示词修好后的目标形态；blockers 只是字符串、没有原文锚点，因此排除项不标段号、也不提供跳转。'],
-  'attachments': ['', '附件命名：附件 N（M 页），平台能识别时再加 displayName（招标文件 / 评分办法）；没有名字就只给序号，不拿内容哈希当文件名。PDF 预览才有「附件 2 · 第 2 页 / 共 38 页」这种分页，公告正文永远按段落读。']
+  'attachments': ['', '附件命名：附件 N（M 页），平台能识别时再加 displayName（招标文件 / 评分办法）；没有名字就只给序号，不拿内容哈希当文件名。PDF 预览才有「附件 2 · 第 2 页 / 共 38 页」这种分页，公告正文永远按段落读。'],
+  'chat-collapsed': ['', '默认态：对话收起，唯一入口是 surface 表头右端的「对话」按钮（有未读 / 生成中才带小圆点）。右栏 350px 保持常驻，正文宽度不受影响；右下角那颗 FAB 删掉，只留一个开关。列表页用同一行同一位置的同一个组件。'],
+  'chat-open': ['', '展开态：420px 浮层从右侧滑出，<b>压住右栏</b>、正文宽度不变也不重排；没有全屏遮罩，只靠边缘阴影 + 面板边框分层，可以一边看原文一边对话。关闭＝头部 ×／Esc／点面板外；打开时焦点进输入框；面板内保留上下文 chip、两个隐私开关、详情级别、折叠按钮。']
 };
 
 
@@ -1535,6 +1782,10 @@ var SPEC_NOTES = {
 
     /* 雷达区 */
     var radar = make('div', 'radar');
+     /* 对话开关：surface 表头（ticker 行）右端，列表页与详情页共用同一个位置。
+       有未读 / 生成中才显示小圆点；没有就只是普通按钮。 */
+    var chatState = frame.dataset.chat || 'closed';
+    var dot = frame.dataset.chatDot === '1' ? '<span class="cunread" aria-label="有未读"></span>' : '';
     var ticker = make('div', 'ticker',
       '<span class="tk-dot"></span><span class="tk-label">已同步</span>' +
       '<span class="tk-run">' +
@@ -1542,7 +1793,13 @@ var SPEC_NOTES = {
         '<span>深圳 南山区人民医院 12-06 <b>公告更正</b>：预算 78 万 → 86 万</span>' +
         '<span>深圳 南山区人民医院 报名 12-11 17:00 截止</span>' +
       '</span>' +
-      '<span class="tk-right"><span class="tk-chip">来源 深圳政府采购网</span><span class="tk-chip">演示数据</span></span>');
+      '<span class="tk-right">' +
+        '<span class="tk-chip">来源 深圳政府采购网</span><span class="tk-chip">演示数据</span>' +
+        '<span class="tk-sep"></span>' +
+        '<button class="chat-toggle" aria-pressed="' + (chatState === 'open' ? 'true' : 'false') + '" title="对话">' +
+          '<span class="ci" aria-hidden="true"></span>对话' + dot +
+        '</button>' +
+      '</span>');
 
     var body = make('div', 'radar-body');
     var mini = make('div', 'minilist');
@@ -1558,6 +1815,8 @@ var SPEC_NOTES = {
     body.appendChild(pane);
     radar.appendChild(ticker);
     radar.appendChild(body);
+    var chatHost = frame.querySelector('.chat-panel');
+    if (chatHost) radar.appendChild(chatHost);
 
     var ws = make('div', 'workspace');
     ws.appendChild(railNav);
@@ -1589,7 +1848,9 @@ var SPEC_NOTES = {
     'peers-cases': '07 · 相似案例 / 中标同行 · 有数据',
     'peers-empty': '08 · 相似案例 / 中标同行 · 空态',
     'detail-excluded': '09 · 首屏  硬性排除（excluded）',
-    'attachments': '10 · 附件 tab（附件 N · M 页）'
+    'attachments': '10 · 附件 tab（附件 N · M 页）',
+    'chat-collapsed': '11 · 对话  默认收起（表头右端一个开关）',
+    'chat-open': '12 · 对话  展开（420px 浮层压住右栏）'
   };
 
   SCREENS.forEach(function(frame){

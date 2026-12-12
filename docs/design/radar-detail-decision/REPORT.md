@@ -4,13 +4,13 @@
 
 | 文件 | 内容 |
 |---|---|
-| `docs/design/radar-detail-decision/index.html` | 设计说明 + **10 张** 1440×900 画面。两列排布，点任意画面 1:1 放大（Esc 关闭）；`?theme=dark` 深色、`?shot=<screen>` 单屏截图（`detail-full / detail-thin / team-review / timeline-open / original-doc / material-missing / peers-cases / peers-empty / detail-excluded / attachments`） |
-| `docs/design/radar-detail-decision/NOTES.md` | owner 已拍板的 10 条（§0 决策表）、每个区块的数据来源字段、缺失与三/四态绘制规则、与现有组件的复用落点、数据侧缺口 9 条 |
+| `docs/design/radar-detail-decision/index.html` | 设计说明 + **12 张** 1440×900 画面。两列排布，点任意画面 1:1 放大（Esc 关闭）；`?theme=dark` 深色、`?shot=<screen>` 单屏截图（`detail-full / detail-thin / team-review / timeline-open / original-doc / material-missing / peers-cases / peers-empty / detail-excluded / attachments / chat-collapsed / chat-open`） |
+| `docs/design/radar-detail-decision/NOTES.md` | owner 已拍板的 10 条（§0 决策表）、每个区块的数据来源字段、缺失与三/四态绘制规则、与现有组件的复用落点、对话面板规格（§8：入口 / 尺寸 / 持久化 / 为什么不做成挤压列）、数据侧缺口 10 条 |
 | `docs/design/radar-detail-decision/REPORT.md` | 本文件 |
 
 只新增这三个文档，未改 `apps/`、未加页面、未动导航与设置。分支 `YueDJ/design-opportunity-decision-page`，PR 复用 **#97**（没有另开）。
 
-### 这一轮改了什么（首版 8 屏 → 10 屏）
+### 各轮改了什么（首版 8 屏 → 10 屏 → 12 屏）
 
 | 屏 | 改动 |
 |---|---|
@@ -24,6 +24,8 @@
 | 08 `peers-empty` | 原文排队去掉 ETA |
 | **09 `detail-excluded`（新）** | `excluded` 独立第四态：红底「不适合投标」+ **两条排除项只显示条文本身**（不带段号/来源，因为 `blockers[]` 是字符串数组、没有原文锚点）+「匹配分 54 仅供参考、不参与排序」；下一步只给「复制排除项 / 分包 / 转介绍 / 忽略」，不给「加入跟进」；顺带画出四态口径。**前提**：这一态只吃 `score.blockers[]`，而该字段今天恒空（170 条有效评分里 77 条为空、band=reject 的 123 条也没写 blockers），所以它是提示词修复后才可能出现的目标形态 |
 | **10 `attachments`（新）** | 附件 tab：`附件 1（12 页）· 招标文件` 与只有序号的 `附件 2（38 页）`；PDF 预览的分页明确标成 `附件 2 · 第 2 页 / 共 38 页`；右栏说明「附件 tab 与原文段头共用一套渲染、哈希文件名不上界面」 |
+| **11 `chat-collapsed`（新）** | 对话默认收起态的规格屏：入口只有一个 —— surface 表头（「已同步」行）右端的「对话」按钮（有未读 / 生成中才带橙点），详情页与列表页同一位置同一组件；右栏 350px 常驻不动；右下角 FAB 删除。面板里列出尺寸规则（≥1440 与 900–1439 都是 420px 浮层，<900 是 max-width:96%）与「首次收起、之后按同一智能体页记住」|
+| **12 `chat-open`（新）** | 展开态：420px 浮层从右侧压住右栏，正文宽度不变、不重排，无全屏遮罩（只边缘阴影 + 面板边框）；以「招标原文」为底，证明可以一边看原文一边对话；面板内保留上下文 chip、两个隐私开关、详情级别、× 收起、建议问句与发送 |
 
 ## 2. 首屏为什么这么排
 
@@ -32,6 +34,8 @@
 3. **下一步只有一条，且带截止与卡点。** 决策区最后一行是单个动作（例：「3 天内报名（12-11 17:00 截止）；缺《建筑机电安装三级》→ 走联合体或分包，先确认允许分包」），右侧两个按钮。紧迫度只用投标截止，报名截止作为独立事实列在关键事实与判断行右侧，缺报名截止不改话术。
 
 配套：右栏（跨 tab 常驻）放「同档中标记录 → 关键事实 → 原文与附件三态」，切到招标原文时判断上下文不丢；时间线折叠进团队详评、标题行报数，有未读公告更正时自动展开一次并标「未读」（预算或截止被改了不能只藏在折叠里）。
+
+补一句定位：**11 / 12 两屏是给客户端实现用的规格，不是新功能提案** —— 对话、上下文、隐私开关、详情级别都没变，改的只是入口（表头右端一个按钮）与占位方式（默认收起，展开时 420px 浮层压住右栏、不挤压正文）。
 
 ## 3. 数据侧还缺什么（按重要性）
 
