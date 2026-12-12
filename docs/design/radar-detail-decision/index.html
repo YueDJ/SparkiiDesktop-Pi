@@ -289,12 +289,19 @@ code{font-family:var(--mono)}
 .ctx-sep::before,.ctx-sep::after{content:"";flex:1;height:1px;background:var(--line-strong)}
 .ctx-sep span{max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* 常驻锁图标：表示当前隐私状态（两开＝锁闭；任一关＝解锁） */
-.cp-lock{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;flex:0 0 auto;padding:0;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--ink-2)}
+/* 常驻锁图标：三态，靠**形状**区分（颜色只是辅助，不能只靠颜色） */
+.cp-lock{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;flex:0 0 auto;padding:0;border:1px solid transparent;border-radius:8px;background:transparent}
 .cp-lock:hover{background:var(--hover)}
-.cp-lock .lk{position:relative;width:11px;height:9px;border:1.5px solid currentColor;border-radius:2px}
-.cp-lock .lk::before{content:"";position:absolute;left:2px;top:-5px;width:5px;height:5px;border:1.5px solid currentColor;border-bottom:0;border-radius:4px 4px 0 0}
-.cp-lock.off{color:var(--warn)}
-.cp-lock.off .lk::before{left:6px}
+.cp-lock .lk{position:relative;width:12px;height:9px;border:1.5px solid currentColor;border-radius:2px}
+/* 1）闭合锁：两项都关 —— 锁扣完整扣在锁体上 */
+.cp-lock.closed{color:var(--ink-2)}
+.cp-lock.closed .lk::before{content:"";position:absolute;left:2px;top:-5px;width:6px;height:5px;border:1.5px solid currentColor;border-bottom:0;border-radius:4px 4px 0 0}
+/* 2）半开锁：只开「允许私有数据进模型」 —— 锁体 + 缺口（右腿断开，锁扣只挂左边） */
+.cp-lock.half{color:var(--warn)}
+.cp-lock.half .lk::before{content:"";position:absolute;left:2px;top:-6px;width:8px;height:6px;border:1.5px solid currentColor;border-bottom:0;border-right:0;border-radius:5px 2px 0 0}
+/* 3）打开锁：两项都开 —— 锁扣整体抬起、偏向右侧，与锁体脱开 */
+.cp-lock.on{color:var(--accent-ink)}
+.cp-lock.on .lk::before{content:"";position:absolute;left:5px;top:-7px;width:7px;height:7px;border:1.5px solid currentColor;border-bottom:0;border-left:0;border-radius:2px 5px 0 0;transform:rotate(12deg)}
 .cp-dots{font-size:13px;line-height:1;margin-top:-4px;letter-spacing:1px}
 /* ⋯ 更多菜单：会话 / 详情级别 / 隐私明细（设置都在这里，不占头部） */
 .cp-menu.more{left:auto;right:10px;top:44px;width:300px;padding:6px 0 0}
@@ -1754,7 +1761,7 @@ code{font-family:var(--mono)}
         <button class="cp-ctx-btn" title="当前商机：深圳市南山区人民医院 商用直饮水机采购及三年维保服务" aria-haspopup="menu">
           <span class="cp-ctx-txt">当前商机：南山区人民医院 商用直饮水机采购及…</span><span class="cp-caret">▾</span>
         </button>
-        <button class="cp-lock off" title="隐私：商机 开 · 补充 关（点开看明细）" aria-label="隐私设置"><span class="lk" aria-hidden="true"></span></button>
+        <button class="cp-lock half" title="私有数据可进模型 · 个人上下文关闭（点开看明细）" aria-label="隐私：私有数据可进模型、个人上下文关闭"><span class="lk" aria-hidden="true"></span></button>
         <button class="cp-ibtn" title="新对话（不清空历史）" aria-label="新对话"><span class="cp-plus" aria-hidden="true">+</span><span class="bt-lbl">新对话</span></button>
         <button class="cp-ibtn" title="更多（历史 / 详情级别 / 隐私）" aria-label="更多" aria-haspopup="menu"><span class="cp-dots" aria-hidden="true">⋯</span><span class="bt-lbl">更多</span></button>
       </div>
@@ -1859,7 +1866,7 @@ code{font-family:var(--mono)}
         <button class="cp-ctx-btn on" aria-expanded="true" title="当前商机：深圳市南山区人民医院 商用直饮水机采购及三年维保服务" aria-haspopup="menu">
           <span class="cp-ctx-txt">当前商机：南山区人民医院 商用直饮水机采购及…</span><span class="cp-caret">▾</span>
         </button>
-        <button class="cp-lock off" title="隐私：商机 开 · 补充 关（点开看明细）" aria-label="隐私设置"><span class="lk" aria-hidden="true"></span></button>
+        <button class="cp-lock half" title="私有数据可进模型 · 个人上下文关闭（点开看明细）" aria-label="隐私：私有数据可进模型、个人上下文关闭"><span class="lk" aria-hidden="true"></span></button>
         <button class="cp-ibtn" title="新对话（不清空历史）" aria-label="新对话"><span class="cp-plus" aria-hidden="true">+</span><span class="bt-lbl">新对话</span></button>
         <button class="cp-ibtn" title="更多（历史 / 详情级别 / 隐私）" aria-label="更多" aria-haspopup="menu"><span class="cp-dots" aria-hidden="true">⋯</span><span class="bt-lbl">更多</span></button>
       </div>
@@ -1976,7 +1983,7 @@ code{font-family:var(--mono)}
         <button class="cp-ctx-btn" title="当前商机：深圳市南山区人民医院 商用直饮水机采购及三年维保服务" aria-haspopup="menu">
           <span class="cp-ctx-txt">当前商机：南山区人民医院 商用直饮水机采购及…</span><span class="cp-caret">▾</span>
         </button>
-        <button class="cp-lock off" title="隐私：商机 开 · 补充 关（点开看明细）" aria-label="隐私设置"><span class="lk" aria-hidden="true"></span></button>
+        <button class="cp-lock half" title="私有数据可进模型 · 个人上下文关闭（点开看明细）" aria-label="隐私：私有数据可进模型、个人上下文关闭"><span class="lk" aria-hidden="true"></span></button>
         <button class="cp-ibtn" title="新对话（不清空历史）" aria-label="新对话"><span class="cp-plus" aria-hidden="true">+</span><span class="bt-lbl">新对话</span></button>
         <button class="cp-ibtn" title="更多（历史 / 详情级别 / 隐私）" aria-label="更多" aria-haspopup="menu"><span class="cp-dots" aria-hidden="true">⋯</span><span class="bt-lbl">更多</span></button>
       </div>
@@ -2112,12 +2119,13 @@ code{font-family:var(--mono)}
       <div class="cd-note"><b>无 chip 底、弱色文字</b>：它不是一个对象，只是「关掉了上下文」。三种文本同宽时不换行、只截断。</div>
     </div>
     <div class="chip-demo">
-      <span class="cd-h">04 · 常驻锁图标（隐私状态）</span>
-      <div style="display:flex;flex-direction:column;gap:6px">
-        <span style="display:flex;align-items:center;gap:8px"><button class="cp-lock" aria-label="隐私：全部开启"><span class="lk" aria-hidden="true"></span></button><span class="cd-note" style="margin:0">锁闭 · 商机 开 · 补充 开</span></span>
-        <span style="display:flex;align-items:center;gap:8px"><button class="cp-lock off" aria-label="隐私：有项关闭"><span class="lk" aria-hidden="true"></span></button><span class="cd-note" style="margin:0">解锁（橙）· 商机 开 · 补充 关</span></span>
+      <span class="cd-h">04 · 常驻锁图标（三态，靠形状区分）</span>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <span style="display:flex;align-items:center;gap:8px"><button class="cp-lock closed" aria-label="私有数据未进模型、个人上下文关闭"><span class="lk" aria-hidden="true"></span></button><span class="cd-note" style="margin:0"><b style="color:var(--ink-2)">闭合锁</b> · 两项都关<br><span style="color:var(--ink-3)">私有数据未进模型 · 个人上下文关闭</span></span></span>
+        <span style="display:flex;align-items:center;gap:8px"><button class="cp-lock half" aria-label="私有数据可进模型、个人上下文关闭"><span class="lk" aria-hidden="true"></span></button><span class="cd-note" style="margin:0"><b style="color:var(--warn-ink)">半开锁（锁体 + 缺口）</b> · 只开「允许私有数据进模型」<br><span style="color:var(--ink-3)">私有数据可进模型 · 个人上下文关闭</span></span></span>
+        <span style="display:flex;align-items:center;gap:8px"><button class="cp-lock on" aria-label="私有数据可进模型、个人上下文开启"><span class="lk" aria-hidden="true"></span></button><span class="cd-note" style="margin:0"><b style="color:var(--accent-ink)">打开锁</b> · 两项都开<br><span style="color:var(--ink-3)">私有数据可进模型 · 个人上下文开启</span></span></span>
       </div>
-      <div class="cd-note">锁闭＝两项都开；<b>解锁（橙）＝有任一项关着</b>。它常驻显示当前状态，点开是明细（在 ⋯ 里），开关不只在菜单里。</div>
+      <div class="cd-note"><b>三种形状必须不同</b>（闭合 / 带缺口 / 抬起脱开），颜色只是辅助：<b>一开一关</b>是最容易被误判成安全的状态，不能和「两个都关」合并。</div>
     </div>
     <div class="chip-demo">
       <span class="cd-h">05 · ≥520 宽：回到两行</span>
@@ -2208,7 +2216,7 @@ code{font-family:var(--mono)}
         <button class="cp-ctx-btn" title="当前商机：深圳市南山区人民医院 商用直饮水机采购及三年维保服务" aria-haspopup="menu">
           <span class="cp-ctx-txt">当前商机：南山区人民医院 商用直饮水机采购及…</span><span class="cp-caret">▾</span>
         </button>
-        <button class="cp-lock off" title="隐私：商机 开 · 补充 关（点开看明细）" aria-label="隐私设置"><span class="lk" aria-hidden="true"></span></button>
+        <button class="cp-lock half" title="私有数据可进模型 · 个人上下文关闭（点开看明细）" aria-label="隐私：私有数据可进模型、个人上下文关闭"><span class="lk" aria-hidden="true"></span></button>
         <button class="cp-ibtn" title="新对话（不清空历史）" aria-label="新对话"><span class="cp-plus" aria-hidden="true">+</span><span class="bt-lbl">新对话</span></button>
         <button class="cp-ibtn on" aria-expanded="true" title="更多（历史 / 详情级别 / 隐私）" aria-label="更多" aria-haspopup="menu"><span class="cp-dots" aria-hidden="true">⋯</span><span class="bt-lbl">更多</span></button>
       </div>
