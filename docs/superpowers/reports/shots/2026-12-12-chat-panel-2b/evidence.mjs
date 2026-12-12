@@ -73,6 +73,13 @@ function probe() {
   const settings = panel?.querySelector('[data-testid="chat-head-settings"]');
   const switches = panel?.querySelectorAll('[data-privacy-switch]') ?? [];
   const divider = panel?.querySelector('[data-testid="chat-context-divider"]');
+  const settingsNote = settings?.querySelector('[data-testid="privacy-detail-note"]');
+  // 第二行里有没有被横向截断的文字（scrollWidth 超过 clientWidth + 1）；说明文字不许被截。
+  // 只读屏用的 .ui-sr-only 天生比自己的盒子宽（1px 裁剪），不算“界面截断文字”。
+  const clippedInSettings = [...(settings?.querySelectorAll('*') ?? [])]
+    .filter((el) => !String(el.className).includes('ui-sr-only') && el.scrollWidth > el.clientWidth + 1)
+    .map((el) => ({ tag: el.tagName.toLowerCase(), cls: el.className, text: (el.textContent ?? '').slice(0, 40) }));
+  const describedBy = [...(settings?.querySelectorAll('[data-privacy-switch]') ?? [])].map((el) => el.getAttribute('aria-describedby'));
   const title = panel?.querySelector('.chat-head-main > b');
   return {
     viewport: { w: innerWidth, h: innerHeight },
@@ -102,6 +109,10 @@ function probe() {
     } : null,
     more: rect(more),
     switchLabels: [...switches].map((el) => el.getAttribute('aria-label')),
+    switchTitles: [...switches].map((el) => el.getAttribute('title')),
+    switchDescribedBy: describedBy,
+    settingsNote: settingsNote ? { visible: !settingsNote.className.includes('ui-sr-only'), text: settingsNote.textContent, id: settingsNote.id } : null,
+    clippedInSettings,
     divider: divider ? { text: divider.textContent, ariaLabel: divider.getAttribute('aria-label'), rect: rect(divider), inList: Boolean(divider.closest('.chat-list')) } : null,
     announcement: panel?.querySelector('[data-testid="privacy-announcement"]')?.textContent ?? null,
     menu: rect(panel?.querySelector('[data-testid="chat-head-menu"]') ?? null),
@@ -177,6 +188,10 @@ try {
       lockAriaLabel: state.lock?.label ?? null,
       hasMoreButton: Boolean(state.more),
       switchCount: state.switchLabels.length,
+      switchTitles: state.switchTitles,
+      switchDescribedBy: state.switchDescribedBy,
+      settingsNote: state.settingsNote,
+      clippedInSettings: state.clippedInSettings,
       checks: {
         cardWidthMatchesRule: Math.abs(cardWidth - (wide ? 420 : Math.round((state.workspaceWidth ?? 0) * 0.96))) <= 1,
         // 两行断点跟着卡片宽度走：卡片 ≥520 两行，否则一行。
@@ -186,6 +201,12 @@ try {
         controlsMatchLayout: cardWidth >= 520
           ? state.lock === null && state.switchLabels.length === 2
           : state.lock !== null && state.switchLabels.length === 0,
+        // 同一功能只留一个入口：两行时第二行就是设置区（无 ⋯），一行时 ⋯ 是唯一入口。
+        moreButtonMatchesLayout: cardWidth >= 520 ? state.more === null : state.more !== null,
+        // 说明文字不许被截：完整文本要么可见（浮层，换行），要么在 aria-describedby 的隐藏说明里。
+        settingsNoteComplete: cardWidth >= 520
+          ? Boolean(state.settingsNote) && state.settingsNote.visible === false && state.clippedInSettings.length === 0
+          : true,
       },
     });
   }

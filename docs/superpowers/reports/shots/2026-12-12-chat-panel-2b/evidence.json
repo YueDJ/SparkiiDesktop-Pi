@@ -33,12 +33,18 @@
       "lockAriaLabel": "私有数据未进模型 · 个人上下文关闭",
       "hasMoreButton": true,
       "switchCount": 0,
+      "switchTitles": [],
+      "switchDescribedBy": [],
+      "settingsNote": null,
+      "clippedInSettings": [],
       "checks": {
         "cardWidthMatchesRule": true,
         "layoutMatchesCardWidth": true,
         "rowCountMatchesLayout": true,
         "rowsActuallyStack": true,
-        "controlsMatchLayout": true
+        "controlsMatchLayout": true,
+        "moreButtonMatchesLayout": true,
+        "settingsNoteComplete": true
       }
     },
     {
@@ -60,12 +66,18 @@
       "lockAriaLabel": "私有数据未进模型 · 个人上下文关闭",
       "hasMoreButton": true,
       "switchCount": 0,
+      "switchTitles": [],
+      "switchDescribedBy": [],
+      "settingsNote": null,
+      "clippedInSettings": [],
       "checks": {
         "cardWidthMatchesRule": true,
         "layoutMatchesCardWidth": true,
         "rowCountMatchesLayout": true,
         "rowsActuallyStack": true,
-        "controlsMatchLayout": true
+        "controlsMatchLayout": true,
+        "moreButtonMatchesLayout": true,
+        "settingsNoteComplete": true
       }
     },
     {
@@ -87,12 +99,18 @@
       "lockAriaLabel": "私有数据未进模型 · 个人上下文关闭",
       "hasMoreButton": true,
       "switchCount": 0,
+      "switchTitles": [],
+      "switchDescribedBy": [],
+      "settingsNote": null,
+      "clippedInSettings": [],
       "checks": {
         "cardWidthMatchesRule": true,
         "layoutMatchesCardWidth": true,
         "rowCountMatchesLayout": true,
         "rowsActuallyStack": true,
-        "controlsMatchLayout": true
+        "controlsMatchLayout": true,
+        "moreButtonMatchesLayout": true,
+        "settingsNoteComplete": true
       }
     },
     {
@@ -114,12 +132,18 @@
       "lockAriaLabel": "私有数据未进模型 · 个人上下文关闭",
       "hasMoreButton": true,
       "switchCount": 0,
+      "switchTitles": [],
+      "switchDescribedBy": [],
+      "settingsNote": null,
+      "clippedInSettings": [],
       "checks": {
         "cardWidthMatchesRule": true,
         "layoutMatchesCardWidth": true,
         "rowCountMatchesLayout": true,
         "rowsActuallyStack": true,
-        "controlsMatchLayout": true
+        "controlsMatchLayout": true,
+        "moreButtonMatchesLayout": true,
+        "settingsNoteComplete": true
       }
     },
     {
@@ -139,14 +163,30 @@
       "settingsY": 196,
       "lockShape": null,
       "lockAriaLabel": null,
-      "hasMoreButton": true,
+      "hasMoreButton": false,
       "switchCount": 2,
+      "switchTitles": [
+        "允许我的私有商机进入模型答复；关闭后模型只读团队数据，私有商机不进快照。",
+        "允许本地批注与联系线索作为对话上下文；关闭后模型读不到我的补充。"
+      ],
+      "switchDescribedBy": [
+        "radar-privacy-detail-note",
+        "radar-privacy-detail-note"
+      ],
+      "settingsNote": {
+        "visible": false,
+        "text": "「商机」让模型读到我的私有商机；「补充」让本地批注与联系线索作为上下文。两个都关时模型只读团队数据，且不会把私有内容写进快照。",
+        "id": "radar-privacy-detail-note"
+      },
+      "clippedInSettings": [],
       "checks": {
         "cardWidthMatchesRule": true,
         "layoutMatchesCardWidth": true,
         "rowCountMatchesLayout": true,
         "rowsActuallyStack": true,
-        "controlsMatchLayout": true
+        "controlsMatchLayout": true,
+        "moreButtonMatchesLayout": true,
+        "settingsNoteComplete": true
       }
     },
     {
@@ -166,14 +206,30 @@
       "settingsY": 196,
       "lockShape": null,
       "lockAriaLabel": null,
-      "hasMoreButton": true,
+      "hasMoreButton": false,
       "switchCount": 2,
+      "switchTitles": [
+        "允许我的私有商机进入模型答复；关闭后模型只读团队数据，私有商机不进快照。",
+        "允许本地批注与联系线索作为对话上下文；关闭后模型读不到我的补充。"
+      ],
+      "switchDescribedBy": [
+        "radar-privacy-detail-note",
+        "radar-privacy-detail-note"
+      ],
+      "settingsNote": {
+        "visible": false,
+        "text": "「商机」让模型读到我的私有商机；「补充」让本地批注与联系线索作为上下文。两个都关时模型只读团队数据，且不会把私有内容写进快照。",
+        "id": "radar-privacy-detail-note"
+      },
+      "clippedInSettings": [],
       "checks": {
         "cardWidthMatchesRule": true,
         "layoutMatchesCardWidth": true,
         "rowCountMatchesLayout": true,
         "rowsActuallyStack": true,
-        "controlsMatchLayout": true
+        "controlsMatchLayout": true,
+        "moreButtonMatchesLayout": true,
+        "settingsNoteComplete": true
       }
     },
     {
@@ -193,14 +249,30 @@
       "settingsY": 196,
       "lockShape": null,
       "lockAriaLabel": null,
-      "hasMoreButton": true,
+      "hasMoreButton": false,
       "switchCount": 2,
+      "switchTitles": [
+        "允许我的私有商机进入模型答复；关闭后模型只读团队数据，私有商机不进快照。",
+        "允许本地批注与联系线索作为对话上下文；关闭后模型读不到我的补充。"
+      ],
+      "switchDescribedBy": [
+        "radar-privacy-detail-note",
+        "radar-privacy-detail-note"
+      ],
+      "settingsNote": {
+        "visible": false,
+        "text": "「商机」让模型读到我的私有商机；「补充」让本地批注与联系线索作为上下文。两个都关时模型只读团队数据，且不会把私有内容写进快照。",
+        "id": "radar-privacy-detail-note"
+      },
+      "clippedInSettings": [],
       "checks": {
         "cardWidthMatchesRule": true,
         "layoutMatchesCardWidth": true,
         "rowCountMatchesLayout": true,
         "rowsActuallyStack": true,
-        "controlsMatchLayout": true
+        "controlsMatchLayout": true,
+        "moreButtonMatchesLayout": true,
+        "settingsNoteComplete": true
       }
     },
     {
@@ -220,14 +292,30 @@
       "settingsY": 196,
       "lockShape": null,
       "lockAriaLabel": null,
-      "hasMoreButton": true,
+      "hasMoreButton": false,
       "switchCount": 2,
+      "switchTitles": [
+        "允许我的私有商机进入模型答复；关闭后模型只读团队数据，私有商机不进快照。",
+        "允许本地批注与联系线索作为对话上下文；关闭后模型读不到我的补充。"
+      ],
+      "switchDescribedBy": [
+        "radar-privacy-detail-note",
+        "radar-privacy-detail-note"
+      ],
+      "settingsNote": {
+        "visible": false,
+        "text": "「商机」让模型读到我的私有商机；「补充」让本地批注与联系线索作为上下文。两个都关时模型只读团队数据，且不会把私有内容写进快照。",
+        "id": "radar-privacy-detail-note"
+      },
+      "clippedInSettings": [],
       "checks": {
         "cardWidthMatchesRule": true,
         "layoutMatchesCardWidth": true,
         "rowCountMatchesLayout": true,
         "rowsActuallyStack": true,
-        "controlsMatchLayout": true
+        "controlsMatchLayout": true,
+        "moreButtonMatchesLayout": true,
+        "settingsNoteComplete": true
       }
     },
     {
@@ -247,14 +335,30 @@
       "settingsY": 196,
       "lockShape": null,
       "lockAriaLabel": null,
-      "hasMoreButton": true,
+      "hasMoreButton": false,
       "switchCount": 2,
+      "switchTitles": [
+        "允许我的私有商机进入模型答复；关闭后模型只读团队数据，私有商机不进快照。",
+        "允许本地批注与联系线索作为对话上下文；关闭后模型读不到我的补充。"
+      ],
+      "switchDescribedBy": [
+        "radar-privacy-detail-note",
+        "radar-privacy-detail-note"
+      ],
+      "settingsNote": {
+        "visible": false,
+        "text": "「商机」让模型读到我的私有商机；「补充」让本地批注与联系线索作为上下文。两个都关时模型只读团队数据，且不会把私有内容写进快照。",
+        "id": "radar-privacy-detail-note"
+      },
+      "clippedInSettings": [],
       "checks": {
         "cardWidthMatchesRule": true,
         "layoutMatchesCardWidth": true,
         "rowCountMatchesLayout": true,
         "rowsActuallyStack": true,
-        "controlsMatchLayout": true
+        "controlsMatchLayout": true,
+        "moreButtonMatchesLayout": true,
+        "settingsNoteComplete": true
       }
     },
     {
@@ -276,12 +380,18 @@
       "lockAriaLabel": "私有数据未进模型 · 个人上下文关闭",
       "hasMoreButton": true,
       "switchCount": 0,
+      "switchTitles": [],
+      "switchDescribedBy": [],
+      "settingsNote": null,
+      "clippedInSettings": [],
       "checks": {
         "cardWidthMatchesRule": true,
         "layoutMatchesCardWidth": true,
         "rowCountMatchesLayout": true,
         "rowsActuallyStack": true,
-        "controlsMatchLayout": true
+        "controlsMatchLayout": true,
+        "moreButtonMatchesLayout": true,
+        "settingsNoteComplete": true
       }
     },
     {
@@ -303,12 +413,18 @@
       "lockAriaLabel": "私有数据未进模型 · 个人上下文关闭",
       "hasMoreButton": true,
       "switchCount": 0,
+      "switchTitles": [],
+      "switchDescribedBy": [],
+      "settingsNote": null,
+      "clippedInSettings": [],
       "checks": {
         "cardWidthMatchesRule": true,
         "layoutMatchesCardWidth": true,
         "rowCountMatchesLayout": true,
         "rowsActuallyStack": true,
-        "controlsMatchLayout": true
+        "controlsMatchLayout": true,
+        "moreButtonMatchesLayout": true,
+        "settingsNoteComplete": true
       }
     },
     {
@@ -395,9 +511,9 @@
             "x": 210,
             "y": 180,
             "w": 232,
-            "h": 135,
+            "h": 151,
             "right": 442,
-            "bottom": 315
+            "bottom": 331
           },
           "escapeReturnsFocus": true
         },

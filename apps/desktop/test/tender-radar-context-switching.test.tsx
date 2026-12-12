@@ -224,7 +224,7 @@ describe('头部 · 布局断点按卡片宽度', () => {
     expect(screen.queryByRole('button', { name: '我的商机' })).toBeNull();
   });
 
-  it('卡片 ≥520 两行：第二行是详情级别 + 两个隐私开关；锁退场但 ⋯ 还在', async () => {
+  it('卡片 ≥520 两行：第二行是详情级别 + 两个隐私开关；锁与 ⋯ 都不渲染（同一功能不留第二个入口）', async () => {
     await openPanel(600);
     const head = screen.getByTestId('chat-panel-head');
     expect(head.dataset.layout).toBe('two-row');
@@ -236,12 +236,29 @@ describe('头部 · 布局断点按卡片宽度', () => {
     expect(within(settings).getByRole('button', { name: '我的补充' })).toBeTruthy();
     // 两行布局里开关就在第二行：锁退场（它要说的那句话已经由两个开关说了）。
     expect(screen.queryByTestId('privacy-lock')).toBeNull();
-    // ⋯ 两种布局都在：设置永远有同一个入口，菜单内容也一样。
-    fireEvent.click(screen.getByTestId('chat-head-more'));
-    const menu = screen.getByTestId('chat-head-menu');
-    expect(within(menu).getByTestId('chat-head-detail')).toBeTruthy();
-    expect(within(menu).getByTestId('privacy-detail')).toBeTruthy();
-    expect(within(menu).getByRole('button', { name: '我的商机' })).toBeTruthy();
+    // 第二行就是设置区，所以不再有 ⋯：同一个功能不留第二个入口。
+    expect(screen.queryByTestId('chat-head-more')).toBeNull();
+    expect(screen.queryByTestId('chat-head-menu')).toBeNull();
+  });
+
+  it('两行布局界面上不摆半句话：完整说明进 title 与 aria-describedby，一字不删', async () => {
+    await openPanel(600);
+    const settings = screen.getByTestId('chat-head-settings');
+    const detail = within(settings).getByTestId('privacy-detail');
+    // 界面上没有那半句被截断的话（没有可见的说明段落）。
+    expect(detail.querySelector('.chat-head-note')).toBeNull();
+    const note = within(settings).getByTestId('privacy-detail-note');
+    expect(note.className).toContain('ui-sr-only');
+    // 一字不删：完整说明就在这条隐藏说明里，并挂在两个开关的 aria-describedby 上。
+    expect(note.textContent).toBe('「商机」让模型读到我的私有商机；「补充」让本地批注与联系线索作为上下文。两个都关时模型只读团队数据，且不会把私有内容写进快照。');
+    for (const label of ['我的商机', '我的补充']) {
+      expect(within(settings).getByRole('button', { name: label }).getAttribute('aria-describedby')).toBe(note.id);
+    }
+    // 每个开关自己的 title 也写清它关掉之后会发生什么。
+    expect(within(settings).getByRole('button', { name: '我的商机' }).getAttribute('title'))
+      .toContain('关闭后模型只读团队数据');
+    expect(within(settings).getByRole('button', { name: '我的补充' }).getAttribute('title'))
+      .toContain('关闭后模型读不到我的补充');
   });
 
   it('量不到卡片宽度时按两行画：隐私开关不会先被藏进浮层', async () => {

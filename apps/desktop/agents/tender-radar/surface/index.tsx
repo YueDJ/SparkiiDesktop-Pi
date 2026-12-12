@@ -176,6 +176,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
+  // 卡片变宽成两行（或反之）时，浮层不能留下来：两行布局的第二行就是设置区，没有浮层这种东西。
+  useEffect(() => { if (twoRow) setHeadMenu(null); }, [twoRow]);
   const chatSignature = useMemo(() => {
     const entries = session.entries ?? [];
     return `${entries.length}:${(entries[entries.length - 1] as { id?: string } | undefined)?.id ?? ''}`;
@@ -1033,8 +1035,14 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const chatDisabledReason = !loading && modeLabel === null
     ? '招标雷达尚未配置，暂不能对话。请先在 设置 → 知识与数据 登录平台。'
     : (!effectiveSessionId ? (privacyBlocked ? '隐私设置未完成，对话已暂停；请重试后再发送。' : '正在准备对话…') : undefined);
-  const privacySwitches = <div className="chat-privacy-switches" aria-label="对话数据开关">
-    {([['privateModelAllowed', 'user', '商机'], ['personalContextAllowed', 'lock', '补充']] as const).map(([key, icon, label]) => <button key={key} data-privacy-switch={key} className={`privacy-toggle ${privacy[key] ? 'on' : ''}`} title={`允许我的${label}进入对话`} aria-label={`我的${label}`} aria-pressed={privacy[key]} disabled={busy} onClick={() => void changePrivacy(key, !privacy[key])}><Icon name={icon} size={12} /><span className="privacy-label">{label}</span><span className="privacy-state" aria-hidden="true">{privacy[key] ? '开' : '关'}</span></button>)}
+  /** 隐私明细的完整说明：只写一份，界面上要么完整显示（浮层里换行），要么进 title / aria-describedby。 */
+  const PRIVACY_DETAIL_NOTE = '「商机」让模型读到我的私有商机；「补充」让本地批注与联系线索作为上下文。两个都关时模型只读团队数据，且不会把私有内容写进快照。';
+  const PRIVACY_NOTE_ID = 'radar-privacy-detail-note';
+  const privacySwitches = (describedBy?: string) => <div className="chat-privacy-switches" aria-label="对话数据开关">
+    {([
+      ['privateModelAllowed', 'user', '商机', '允许我的私有商机进入模型答复；关闭后模型只读团队数据，私有商机不进快照。'],
+      ['personalContextAllowed', 'lock', '补充', '允许本地批注与联系线索作为对话上下文；关闭后模型读不到我的补充。'],
+    ] as const).map(([key, icon, label, title]) => <button key={key} data-privacy-switch={key} className={`privacy-toggle ${privacy[key] ? 'on' : ''}`} title={title} aria-label={`我的${label}`} aria-describedby={describedBy} aria-pressed={privacy[key]} disabled={busy} onClick={() => void changePrivacy(key, !privacy[key])}><Icon name={icon} size={12} /><span className="privacy-label">{label}</span><span className="privacy-state" aria-hidden="true">{privacy[key] ? '开' : '关'}</span></button>)}
   </div>;
   // 设置区只渲染一份：两行布局放第二行，一行布局放进锁/⋯的浮层——不做“CSS 藏起来的一份”，
   // 那样读屏和 Tab 序里会出现两个同名开关。
@@ -1042,12 +1050,19 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     <span className="chat-head-label">详情级别</span>
     <ChatDetailLevelMenu compact value={detailLevel} onChange={changeDetailLevel} />
   </div>;
-  const privacySection = <div className="chat-head-section chat-head-privacy" data-testid="privacy-detail">
+  /**
+   * 隐私明细的两种排版：
+   *  - 两行布局的第二行只有一行高的位置：界面上不摆半句话，完整说明进开关的 title
+   *    和一条 aria-describedby 的隐藏说明（读屏能拿到全文，界面不被截断的句子占位）；
+   *  - 浮层（一行布局的锁 / ⋯）里有换行空间：把同一句完整说明直接显示出来。
+   * 两处用同一个字符串：不存在“界面上是一句、title 里是另一句”的两份文案。
+   */
+  const privacySection = (compact: boolean) => <div className="chat-head-section chat-head-privacy" data-testid="privacy-detail">
     <span className="chat-head-label">隐私明细</span>
-    {privacySwitches}
-    <p className="chat-head-note" title="「商机」让模型读到我的私有商机；「补充」让本地批注与联系线索作为上下文。两个都关时模型只读团队数据，且不会把任何私有内容写进快照。">
-      「商机」让模型读到我的私有商机；「补充」让本地批注与联系线索作为上下文。两个都关时模型只读团队数据。
-    </p>
+    {privacySwitches(PRIVACY_NOTE_ID)}
+    {compact
+      ? <span id={PRIVACY_NOTE_ID} className="ui-sr-only" data-testid="privacy-detail-note">{PRIVACY_DETAIL_NOTE}</span>
+      : <p id={PRIVACY_NOTE_ID} className="chat-head-note" data-testid="privacy-detail-note">{PRIVACY_DETAIL_NOTE}</p>}
   </div>;
   return <main className="tender-radar" data-testid="tender-radar" data-mode={modeLabel ?? 'unconfigured'}>
     <Ticker
@@ -1081,21 +1096,22 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
           <div className="chat-head-actions">
             {/* 锁只在窄卡片里：两行布局里两个开关就在第二行，状态由它们直接说清。 */}
             {twoRow ? null : <PrivacyLock flags={privacy} expanded={headMenu === 'privacy'} onOpen={openPrivacyDetail} buttonRef={headLockRef} />}
-            {/* ⋯ 两种布局都在：设置（详情级别 / 隐私明细）永远有同一个入口；2c 的历史与新对话也放这里。 */}
-            <button ref={headMenuRef} type="button" className="icon-btn chat-head-more" data-testid="chat-head-more" aria-label="对话设置" aria-haspopup="dialog" aria-expanded={headMenu === 'settings'} onClick={() => setHeadMenu((current) => (current === 'settings' ? null : 'settings'))}>⋯</button>
+            {/* ⋯ 只在一行布局里：两行布局的第二行本身就是设置区，同一个功能不留第二个入口。
+                菜单是“空间不够时的降级”，空间够时设置该摊开在第二行。 */}
+            {twoRow ? null : <button ref={headMenuRef} type="button" className="icon-btn chat-head-more" data-testid="chat-head-more" aria-label="对话设置" aria-haspopup="dialog" aria-expanded={headMenu === 'settings'} onClick={() => setHeadMenu((current) => (current === 'settings' ? null : 'settings'))}>⋯</button>}
             <button className="icon-btn chat-collapse" aria-label="收起聊天" onClick={() => setChatOpen(false)}><Icon name="close" /></button>
           </div>
         </div>
-        {twoRow ? <div className="chat-head-row chat-head-settings" data-testid="chat-head-settings" ref={privacyRowRef}>{detailSection}{privacySection}</div> : null}
-        <ChatHeadMenu
+        {twoRow ? <div className="chat-head-row chat-head-settings" data-testid="chat-head-settings" ref={privacyRowRef}>{detailSection}{privacySection(true)}</div> : null}
+        {twoRow ? null : <ChatHeadMenu
           open={headMenu !== null}
           section={headMenu === 'privacy' ? 'privacy' : 'all'}
           label={headMenu === 'privacy' ? '隐私明细' : '对话设置'}
           onClose={() => setHeadMenu(null)}
           returnFocusRef={headMenu === 'privacy' ? headLockRef : headMenuRef}
         >
-          {headMenu === 'privacy' ? privacySection : <>{detailSection}{privacySection}</>}
-        </ChatHeadMenu>
+          {headMenu === 'privacy' ? privacySection(false) : <>{detailSection}{privacySection(false)}</>}
+        </ChatHeadMenu>}
         {/* 开关状态变化播报一次；空着时不出声。 */}
         <div className="ui-sr-only" role="status" aria-live="polite" data-testid="privacy-announcement">{privacyAnnounce}</div>
       </header>

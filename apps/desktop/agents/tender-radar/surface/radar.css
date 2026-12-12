@@ -545,12 +545,14 @@ input[type=checkbox] { accent-color:var(--accent); }
 .chat-head-section { display:flex; align-items:center; gap:6px; min-width:0; }
 .chat-head-section.chat-head-privacy { flex:1; min-width:0; }
 .chat-head-label { font-size:var(--fs-2xs); color:var(--text-3); flex:none; }
+/* 说明文字只换行、不省略：一半的句子（「…；「补充」让…」）等于没说完。
+   两行布局里它是一句短话（细节在两个开关的 title 里），浮层里是完整两句。 */
 .chat-head-note {
-  flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
-  font-size:var(--fs-2xs); color:var(--text-3); margin:0;
+  flex:1; min-width:0;
+  font-size:var(--fs-2xs); color:var(--text-3); margin:0; line-height:1.5;
 }
 .chat-head-menu .chat-head-section { flex-wrap:wrap; row-gap:6px; }
-.chat-head-menu .chat-head-note { white-space:normal; overflow:visible; flex:1 1 100%; }
+.chat-head-menu .chat-head-note { flex:1 1 100%; }
 .chat-head-menu .chat-privacy-switches { flex-wrap:wrap; }
 .chat-head-menu {
   position:absolute; top:calc(100% - 2px); right:10px; z-index:30; width:min(320px, calc(100% - 20px));
