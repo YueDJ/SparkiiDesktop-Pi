@@ -18,6 +18,7 @@ import {
 } from '../../electron/main/artifacts/pipeline.js';
 import type { ArtifactEventPayload } from '../../shared/artifacts/events.js';
 import type { PipelineEventPayload } from '../../shared/artifacts/pipeline-events.js';
+import { BACKOFF_MS } from '../../shared/artifacts/pipeline-constants.js';
 import { embedFigureProvenance } from '../../shared/artifacts/figure-provenance.js';
 import { createFakeClock, flushMicrotasks, type FakeClock } from './fake-clock.js';
 import { fakePng } from './fake-png.js';
@@ -74,6 +75,19 @@ export interface PipelineHarness {
   settle(): Promise<void>;
   /** 真实等待一个条件（fs 回调 + 队列推进需要真实时间片）。 */
   waitFor(predicate: () => boolean, timeoutMs?: number): Promise<void>;
+  /**
+   * 把注入时钟推到 `predicate()` 成立为止（状态驱动，不是“推满 N 步”）。
+   *
+   * 不变量：**只在没有在飞渲染时前进假时钟**。`render()` 是真实异步（fs 读 spec、
+   * 原子写 PNG），退避/重试定时器要等这次 render 的结果回到队列后才以
+   * `当前假时间 + 退避` 注册；如果假时钟在 render 还在飞时推过那一步，定时器就落在
+   * 已经走过的假时间上，之后的 `waitFor` 只等真实时间，永远等不到 → 8s 超时。
+   * 所以这里每步推进前先等 `render` 的结果落地（含队列处理结果的窗口），
+   * 这样任何一次推进都不可能越过尚未注册的定时器。
+   *
+   * 返回推进的步数；`maxSteps` 用尽仍不成立则报错（带上假时间/定时器/快照，不静默）。
+   */
+  advanceUntil(predicate: () => boolean, options?: AdvanceUntilOptions): Promise<number>;
   pipelineEvents(): PipelineEventPayload[];
   lastSnapshotByName(): Map<string, PipelineEventPayload['tasks'][number]>;
 }
@@ -111,6 +125,15 @@ function workspaceIdOf(root: string): string {
   return createHash('sha256').update(root).digest('hex').slice(0, 16);
 }
 
+export interface AdvanceUntilOptions {
+  /** 每次推进的假时间（默认 `BACKOFF_MS[0]`，即最小退避，保证不跳过任何退避定时器）。 */
+  stepMs?: number;
+  /** 推进步数上限（默认 40 步 = 20s 假时间；用尽仍不成立就报错）。 */
+  maxSteps?: number;
+  /** 等一次在飞渲染落地的真实时间上限（默认 8000ms，与 `waitFor` 同口径）。 */
+  settleTimeoutMs?: number;
+}
+
 export function createPipelineHarness(options: PipelineHarnessOptions = {}): PipelineHarness {
   const base = options.workspace ? dirname(options.workspace) : mkdtempSync(join(tmpdir(), 'figure-pipeline-'));
   const workspace = options.workspace ?? join(base, 'bid');
@@ -133,6 +156,17 @@ export function createPipelineHarness(options: PipelineHarnessOptions = {}): Pip
   const emitted: Array<PipelineEventPayload | ArtifactEventPayload> = [];
   const rendered: FigurePipelineRenderRequest[] = [];
   let seq = 0;
+  /** 在飞渲染计数：`render()` 被调用 → 结果被队列处理完（下一个宏任务）为止。 */
+  let rendering = 0;
+
+  const lastSnapshotByName = (): Map<string, PipelineEventPayload['tasks'][number]> => {
+    const map = new Map<string, PipelineEventPayload['tasks'][number]>();
+    for (const event of emitted) {
+      if ((event as PipelineEventPayload).kind !== 'pipeline') continue;
+      for (const task of (event as PipelineEventPayload).tasks) map.set(task.name, task);
+    }
+    return map;
+  };
 
   const fence = createWorkspaceFileFence({
     pathProbe: makeProbe(),
@@ -154,9 +188,22 @@ export function createPipelineHarness(options: PipelineHarnessOptions = {}): Pip
     } as never,
     render: async (request) => {
       rendered.push(request);
-      if (options.render) return options.render(request);
-      // 默认：真渲染器的替身——把派生键写进 PNG（否则 principal 会把我们自己的图当 manual）。
-      return { ok: true, png: embedFigureProvenance(fakePng(), request.provenance) };
+      rendering += 1;
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        rendering -= 1;
+      };
+      try {
+        if (options.render) return await options.render(request);
+        // 默认：真渲染器的替身——把派生键写进 PNG（否则 principal 会把我们自己的图当 manual）。
+        return { ok: true, png: embedFigureProvenance(fakePng(), request.provenance) };
+      } finally {
+        // 结果返回后队列在微任务链里处理（记失败 / 武装退避定时器 / 发布快照）；
+        // 用一个宏任务兜住这段窗口：`advanceUntil` 才不会在队列还没排好定时器时推假时钟。
+        setImmediate(release);
+      }
     },
     emit: (payload) => {
       emitted.push(payload);
@@ -217,16 +264,46 @@ export function createPipelineHarness(options: PipelineHarnessOptions = {}): Pip
         await new Promise<void>((resolve) => setTimeout(resolve, 5));
       }
     },
+    advanceUntil: async (predicate, advanceOptions = {}) => {
+      const stepMs = advanceOptions.stepMs ?? BACKOFF_MS[0] ?? 500;
+      const maxSteps = advanceOptions.maxSteps ?? 40;
+      const settleTimeoutMs = advanceOptions.settleTimeoutMs ?? 8000;
+      const waitRenderingSettled = async () => {
+        if (rendering <= 0) return;
+        const started = Date.now();
+        while (rendering > 0) {
+          if (Date.now() - started > settleTimeoutMs) {
+            throw new Error(
+              `advanceUntil: 等不到在飞渲染落地（${rendering} 个在飞，已等 ${settleTimeoutMs}ms；`
+              + `假时间停在 t=${clock.now()}，pendingTimers=${clock.pendingTimers()}）`,
+            );
+          }
+          await new Promise<void>((resolve) => setTimeout(resolve, 2));
+        }
+        await flushMicrotasks(6);
+      };
+
+      let steps = 0;
+      for (;;) {
+        await flushMicrotasks(6);
+        if (predicate()) return steps;
+        // 关键：有在飞渲染就先让它在真实时间落地，假时钟不许动。
+        await waitRenderingSettled();
+        if (predicate()) return steps;
+        if (steps >= maxSteps) {
+          throw new Error(
+            `advanceUntil: 推进 ${steps} 步（每步 ${stepMs}ms）后条件仍不成立；`
+            + `假时间 t=${clock.now()}，pendingTimers=${clock.pendingTimers()}，`
+            + `rendered=${rendered.length}，snapshot=${JSON.stringify([...lastSnapshotByName()])}`,
+          );
+        }
+        await clock.advance(stepMs);
+        steps += 1;
+      }
+    },
     pipelineEvents: () => emitted.filter((payload): payload is PipelineEventPayload => (
       (payload as PipelineEventPayload).kind === 'pipeline'
     )),
-    lastSnapshotByName: () => {
-      const map = new Map<string, PipelineEventPayload['tasks'][number]>();
-      for (const event of emitted) {
-        if ((event as PipelineEventPayload).kind !== 'pipeline') continue;
-        for (const task of (event as PipelineEventPayload).tasks) map.set(task.name, task);
-      }
-      return map;
-    },
+    lastSnapshotByName,
   };
 }

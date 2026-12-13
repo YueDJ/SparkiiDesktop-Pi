@@ -49,9 +49,14 @@ describe('P1b 图位出口', () => {
     });
     await h.register();
     // 三次自动尝试（1 + BACKOFF 500 / 2000）后进 failed 终态。
-    for (let step = 0; step < 8 && h.lastSnapshotByName().get('fig-a')?.asset !== 'failed'; step += 1) {
-      await h.clock.advance(1_000);
-    }
+    //
+    // 不能写成「推 8 × 1000ms 盲推」：`render()` 是真异步（fs 读 spec / 原子写），
+    // 退避定时器要等这次 render 的结果回到队列才以「当前假时间 + 500/2000」注册。
+    // 盲推会先把假时钟走过那一步，定时器就落在已经走过的假时间上；而 `waitFor` 只等真实
+    // 时间、不会再推假时钟，于是永远停在 `rendering`（实测：t=+8000 时 attempt=2、
+    // rendered=2、pendingTimers=1 指向 +10000 的重试，8s 真实时间过去一动不动）。
+    // `advanceUntil` 按状态推进：每次推进前先确认这次 render（含队列处理结果）已落地。
+    await h.advanceUntil(() => h.lastSnapshotByName().get('fig-a')?.asset === 'failed');
     await h.waitFor(() => h.lastSnapshotByName().get('fig-a')?.asset === 'failed');
     expect(h.rendered).toHaveLength(3);
 
