@@ -1,0 +1,127 @@
+{
+  "type": "flowchart",
+  "title": "运维工单闭环流程",
+  "layout": "TB",
+  "nodes": [
+    {
+      "id": "src",
+      "label": "问题来源",
+      "group": "受理",
+      "items": [
+        "平台自动告警",
+        "师生报修",
+        "巡检发现"
+      ]
+    },
+    {
+      "id": "ticket",
+      "label": "工单受理与分级",
+      "group": "受理",
+      "items": [
+        "按影响范围分级",
+        "2 小时内响应"
+      ]
+    },
+    {
+      "id": "dispatch",
+      "label": "派单至驻校运维",
+      "group": "处置",
+      "items": [
+        "就近调度"
+      ]
+    },
+    {
+      "id": "onsite",
+      "label": "到场排查",
+      "group": "处置",
+      "items": [
+        "一般故障 24h 内修复"
+      ]
+    },
+    {
+      "id": "fix",
+      "label": "维修与部件更换",
+      "group": "处置",
+      "items": [
+        "备件现场可取"
+      ]
+    },
+    {
+      "id": "water",
+      "label": "水质影响判定",
+      "group": "处置",
+      "items": [
+        "涉水质异常即停用"
+      ]
+    },
+    {
+      "id": "retest",
+      "label": "复检与恢复供水",
+      "group": "闭环",
+      "items": [
+        "水质复检合格"
+      ]
+    },
+    {
+      "id": "confirm",
+      "label": "用户确认与工单关闭",
+      "group": "闭环",
+      "items": [
+        "校方/报修人确认"
+      ]
+    },
+    {
+      "id": "review",
+      "label": "月度统计与改进",
+      "group": "闭环",
+      "items": [
+        "故障率分析",
+        "备件优化"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "src",
+      "to": "ticket"
+    },
+    {
+      "from": "ticket",
+      "to": "dispatch"
+    },
+    {
+      "from": "dispatch",
+      "to": "onsite"
+    },
+    {
+      "from": "onsite",
+      "to": "fix"
+    },
+    {
+      "from": "fix",
+      "to": "water"
+    },
+    {
+      "from": "water",
+      "to": "retest",
+      "label": "可能影响水质"
+    },
+    {
+      "from": "water",
+      "to": "confirm",
+      "label": "不影响水质"
+    },
+    {
+      "from": "retest",
+      "to": "confirm"
+    },
+    {
+      "from": "confirm",
+      "to": "review"
+    }
+  ],
+  "style": {
+    "palette": "blue",
+    "language": "zh-CN"
+  }
+}

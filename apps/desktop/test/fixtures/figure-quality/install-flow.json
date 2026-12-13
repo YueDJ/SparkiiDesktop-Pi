@@ -1,0 +1,30 @@
+{
+  "type": "flowchart",
+  "title": "单点位安装实施流程",
+  "layout": "TB",
+  "nodes": [
+    { "id": "survey", "label": "现场勘查", "group": "准备", "items": ["水电条件", "安装空间", "管路走向"] },
+    { "id": "plan", "label": "点位方案确认", "group": "准备", "items": ["采购人书面确认"] },
+    { "id": "access", "label": "水电接入与管路敷设", "group": "施工", "items": ["断电断水作业票"] },
+    { "id": "install", "label": "设备就位与固定", "group": "施工", "items": ["水平校正", "减振垫安装"] },
+    { "id": "connect", "label": "管路连接与电气接线", "group": "施工", "items": ["卫生级管件", "漏电保护"] },
+    { "id": "flush", "label": "通水冲洗与保压试验", "group": "调试", "items": ["无渗漏判定"] },
+    { "id": "debug", "label": "单机调试与平台联网", "group": "调试", "items": ["制水/加热测试", "数据回传验证"] },
+    { "id": "disinfect", "label": "清洗消毒与末次冲洗", "group": "调试", "items": ["消毒剂残留检测"] },
+    { "id": "test", "label": "水质检测", "group": "验收", "items": ["不合格返回消毒"] },
+    { "id": "accept", "label": "点位验收与启用", "group": "验收", "items": ["双方签认", "建立点位档案"] }
+  ],
+  "edges": [
+    { "from": "survey", "to": "plan" },
+    { "from": "plan", "to": "access" },
+    { "from": "access", "to": "install" },
+    { "from": "install", "to": "connect" },
+    { "from": "connect", "to": "flush" },
+    { "from": "flush", "to": "debug" },
+    { "from": "debug", "to": "disinfect" },
+    { "from": "disinfect", "to": "test" },
+    { "from": "test", "to": "accept", "label": "合格" },
+    { "from": "test", "to": "disinfect", "label": "不合格" }
+  ],
+  "style": { "palette": "blue", "language": "zh-CN" }
+}

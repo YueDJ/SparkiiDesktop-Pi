@@ -1,0 +1,22 @@
+{
+  "type": "architecture",
+  "title": "项目实施组织架构",
+  "layout": "TB",
+  "nodes": [
+    { "id": "lead", "label": "项目领导小组", "group": "决策层", "items": ["公司分管负责人", "采购人对接人"], "icon": "user" },
+    { "id": "pm", "label": "项目经理", "group": "管理层", "items": ["计划统筹", "对外协调", "进度与质量总责"], "icon": "user" },
+    { "id": "eng", "label": "安装施工组", "group": "执行层", "items": ["管路与设备安装", "水电接入", "单机调试"], "icon": "tool" },
+    { "id": "qa", "label": "水质与技术组", "group": "执行层", "items": ["工艺选型", "水质自检", "送检对接"], "icon": "flask" },
+    { "id": "ops", "label": "运维服务组", "group": "执行层", "items": ["驻校巡检", "耗材更换", "工单响应"], "icon": "wrench" },
+    { "id": "sup", "label": "安全与后勤组", "group": "支撑层", "items": ["安全交底", "材料仓储", "车辆与备件"], "icon": "shield" }
+  ],
+  "edges": [
+    { "from": "lead", "to": "pm", "label": "授权" },
+    { "from": "pm", "to": "eng", "label": "下达任务" },
+    { "from": "pm", "to": "qa", "label": "下达任务" },
+    { "from": "pm", "to": "ops", "label": "下达任务" },
+    { "from": "sup", "to": "eng", "label": "保障" },
+    { "from": "sup", "to": "ops", "label": "保障" }
+  ],
+  "style": { "palette": "blue", "language": "zh-CN" }
+}

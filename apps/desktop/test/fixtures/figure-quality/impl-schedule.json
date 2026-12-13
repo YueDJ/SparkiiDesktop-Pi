@@ -1,0 +1,19 @@
+{
+  "type": "gantt",
+  "title": "设备交付与安装实施进度计划",
+  "source": "表 6-1 阶段工作分解（自合同签订之日起计）",
+  "unit": "week",
+  "tasks": [
+    { "name": "项目启动与合同交底", "start": "第1周", "duration": "1周", "group": "准备阶段" },
+    { "name": "点位勘查与台账确认", "start": "第1周", "duration": "2周", "group": "准备阶段" },
+    { "name": "设备清单与布置图确认", "start": "第3周", "duration": "0天", "group": "准备阶段", "milestone": true },
+    { "name": "设备采购与生产", "start": "第2周", "duration": "3周", "group": "供货阶段" },
+    { "name": "到货验收与入库", "start": "第5周", "duration": "1周", "group": "供货阶段" },
+    { "name": "首批点位安装", "start": "第4周", "duration": "3周", "group": "安装阶段" },
+    { "name": "其余点位安装", "start": "第7周", "duration": "4周", "group": "安装阶段" },
+    { "name": "单机调试与试运行", "start": "第11周", "duration": "2周", "group": "调试验收" },
+    { "name": "水质采样送检", "start": "第13周", "duration": "1周", "group": "调试验收" },
+    { "name": "竣工验收", "start": "第14周", "duration": "0天", "group": "调试验收", "milestone": true },
+    { "name": "运营服务正式启动", "start": "第15周", "duration": "0天", "group": "调试验收", "milestone": true }
+  ]
+}

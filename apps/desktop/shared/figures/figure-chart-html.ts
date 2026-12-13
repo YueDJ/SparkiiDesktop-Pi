@@ -283,7 +283,9 @@ function text(x: number, y: number, content: string, opts: TextOpts = {}): strin
   const weight = opts.bold ? ' font-weight="700"' : '';
   const rotate = opts.rotate ? ` transform="rotate(${opts.rotate} ${x} ${y})"` : '';
   const fill = opts.fillExpr ? ` fill="${opts.fillExpr}"` : ` fill="${fills}"`;
-  return `<text x="${x}" y="${y}" font-size="${size}"${weight}${anchor}${fill}${rotate}>${esc(content)}</text>`;
+  // `mark` 是给几何测试/上层选择的标记（如 `data-gantt-tick`）：不参与视觉。
+  const mark = opts.mark ? ` ${opts.mark}` : '';
+  return `<text x="${x}" y="${y}" font-size="${size}"${weight}${anchor}${fill}${rotate}${mark}>${esc(content)}</text>`;
 }
 
 interface TextOpts {
@@ -293,6 +295,8 @@ interface TextOpts {
   anchor?: 'start' | 'middle' | 'end';
   bold?: boolean;
   rotate?: number;
+  /** 原样写进 `<text>` 的属性（如 `data-node="x"`）。 */
+  mark?: string;
 }
 
 /* ── 系列样式：颜色 + 第二标识（纹理 / dash / 点形）────────────────────── */
@@ -1177,9 +1181,59 @@ interface GanttAxis {
   /** 时间轴总长（天）。 */
   span: number;
   ticks: Array<{ day: number; label: string }>;
+  /** 轴的量纲说明（印在轴左端）：`周` / `月` / `日`。 */
+  unit: string;
 }
 
-function ganttAxisOf(rows: GanttRow[], spec: DiagramSpec): GanttAxis {
+/**
+ * 刻度步长的候选（周轴：每几周一个标签）。
+ *
+ * 为什么要选步长而不直接每格一个标签：标签放不下时以前是**默默不印**（每列只有 22px，
+ * 「第 1 周」要 38px），结果整条时间轴一根刻度字都没有——图变成一条无参照的网格
+ * （owner 点名的不合格项）。现在反过来：先保"字能放下"，放不下就**隔几周一标**。
+ */
+const WEEK_STEPS = [1, 2, 3, 4, 6, 8, 12, 16, 26, 52] as const;
+
+/** 时间轴至少要有的标签数（少了就不叫时间轴了）。 */
+const GANTT_MIN_TICKS = 3;
+
+/** 一张图上标签之间至少留的空白（px）。 */
+const TICK_LABEL_GAP = 10;
+
+/**
+ * 选一个“标签放得下”的步长：返回标签所在的周序号（0 起）。
+ *
+ * `pxPerDay` 是绘图区的日宽度。先找最密的步长（1 周）——放不下就往上抬一档；
+ * 抬到底也放不下就用最后一档（宁可不均匀也不能无字）；标数不足 `GANTT_MIN_TICKS`
+ * 时反过来缩一档（短工期的图靠标签本身短，例如只有两周时步长 1 仍能放下）。
+ */
+function weekTickWeeks(totalWeeks: number, pxPerDay: number, labelOf: (week: number) => string): number[] {
+  const widestOf = (step: number): number => {
+    let widest = 0;
+    for (let week = 0; week < totalWeeks; week += step) widest = Math.max(widest, textWidth(labelOf(week), FONT.sub));
+    return widest;
+  };
+  let chosen = WEEK_STEPS[WEEK_STEPS.length - 1];
+  for (const step of WEEK_STEPS) {
+    if (step * 7 * pxPerDay >= widestOf(step) + TICK_LABEL_GAP) {
+      chosen = step;
+      break;
+    }
+  }
+  // 标签太少（短图）：把步长收紧一档，凑到至少 3 个刻。
+  while (chosen > 1 && Math.ceil(totalWeeks / chosen) < GANTT_MIN_TICKS) {
+    const previous = [...WEEK_STEPS].filter((step) => step < chosen).pop();
+    if (!previous) break;
+    const spacing = previous * 7 * pxPerDay;
+    if (spacing < widestOf(previous) + TICK_LABEL_GAP) break;
+    chosen = previous;
+  }
+  const weeks: number[] = [];
+  for (let week = 0; week < totalWeeks; week += chosen) weeks.push(week);
+  return weeks;
+}
+
+function ganttAxisOf(rows: GanttRow[], spec: DiagramSpec, pxPerDay: number): GanttAxis {
   const first = Math.min(...rows.map((row) => row.start));
   const last = Math.max(...rows.map((row) => row.start + row.days));
   const explicit = String(spec.unit ?? '').trim().toLowerCase();
@@ -1210,40 +1264,57 @@ function ganttAxisOf(rows: GanttRow[], spec: DiagramSpec): GanttAxis {
         monthIndex += 1;
       }
     } else {
-      // 周刻度：对齐到起点所在周的周一（真实投标排期都是按周对齐的）。
+      // 周刻度：对齐到起点所在周的周一（真实投标排期都是按周对齐的），
+      // 再按“标签放得下”隔周印（而不是放不下就一个字也不印）。
       const weekday = ((startDay % 7) + 7) % 7; // 1970-01-01 是周四 → 0 = 周四
       const toMonday = (weekday + 6) % 7; // 周四→3（周一在 3 天前）
-      let day = -toMonday;
-      for (let guard = 0; guard < 520; guard += 1) {
-        if (day > spanDays) break;
-        const date = dateOf(startDay + day);
-        if (day >= 0) ticks.push({ day, label: `${date.getUTCMonth() + 1}/${date.getUTCDate()}` });
-        day += 7;
+      const dateAt = (offset: number) => {
+        const date = dateOf(startDay + offset);
+        return `${date.getUTCMonth() + 1}/${date.getUTCDate()}`;
+      };
+      const totalWeeks = Math.max(1, Math.ceil((spanDays + toMonday) / 7));
+      const weeks = weekTickWeeks(totalWeeks, pxPerDay, (week) => dateAt(week * 7 - toMonday));
+      for (const week of weeks) {
+        const day = week * 7 - toMonday;
+        if (day < 0 || day > spanDays) continue;
+        ticks.push({ day, label: dateAt(day) });
       }
     }
   } else if (month) {
-    // 周基准 + 月刻度：每 4 周一条（相对周，不编日历）。
-    for (let day = 0; day <= spanDays; day += 28) ticks.push({ day, label: `第 ${day / 7 + 1} 周` });
+    // 周基准 + 月刻度：每 4 周一条（相对周，不编日历），同样按宽度选步长。
+    const totalWeeks = Math.max(1, Math.ceil(spanDays / 7));
+    const weeks = weekTickWeeks(totalWeeks, pxPerDay, (week) => `第 ${week + 1} 周`);
+    for (const week of weeks) ticks.push({ day: week * 7, label: `第 ${week + 1} 周` });
   } else {
-    const weeks = Math.ceil(spanDays / 7);
-    for (let week = 0; week < weeks; week += 1) ticks.push({ day: week * 7, label: `第 ${week + 1} 周` });
+    const totalWeeks = Math.max(1, Math.ceil(spanDays / 7));
+    const weeks = weekTickWeeks(totalWeeks, pxPerDay, (week) => `第 ${week + 1} 周`);
+    for (const week of weeks) ticks.push({ day: week * 7, label: `第 ${week + 1} 周` });
   }
   const span = Math.max(1, (ticks.length ? ticks[ticks.length - 1].day : 0) + (month ? 31 : 7), last - first + 1);
-  return { month, origin: first, span, ticks };
+  const unit = month ? '月' : byDate ? '日' : '周';
+  return { month, origin: first, span, ticks, unit };
 }
 
 function ganttChart(spec: DiagramSpec): ChartFigure {
   const rows = ganttRows(spec);
   if (!rows.length) return emptyFigure('（没有甘特任务：spec 缺 tasks）');
-  const axis = ganttAxisOf(rows, spec);
 
   // 左侧任务名列：宽度按最长名字（封顶 176px），超出的名字单行截断。
   const nameW = Math.min(
     176,
     Math.max(96, Math.max(...rows.map((row) => textWidth(row.name, FONT.node))) + 18),
   );
-  const axisH = 20;
-  const GROUP_H = 16;
+  /** 轴区：刻度线 4px + 标签行（字墨 13px） + 呼吸，共 22px（再高就把甘特图顶出 310px 上限）。 */
+  const axisH = 22;
+  // 组名行高：12px 粗体字的字盒 16px + 2px 呼吸，再压就会压到下一行的任务名。
+  const GROUP_H = 18;
+  const bodyTop = 0;
+  const timelineX = nameW + 8;
+  const timelineW = CHART_W - timelineX - 2;
+  // 时间轴要先知道“一天多少像素”才能选“几个周印一个标签”——以前是先定刻度再看宽度，
+  // 放不下就 return（一个字也不印），于是 16 周的排期图上只剩一片没有参照的网格。
+  const spanGuess = Math.max(1, ...rows.map((row) => row.start + row.days)) - Math.min(...rows.map((row) => row.start)) + 1;
+  const axis = ganttAxisOf(rows, spec, timelineW / spanGuess);
 
   const groups: Array<{ key: string; rows: GanttRow[] }> = [];
   rows.forEach((row) => {
@@ -1254,18 +1325,15 @@ function ganttChart(spec: DiagramSpec): ChartFigure {
 
   // 行高从甘特图上限倒算（第 3 批）：以前写死 24px，3 个分组 10 个任务就是 537px，
   // 超出上限 310 一大截，编译器只能放宽。现在把剩下的高度平均到每一行，
-  // 夹在 16…24：16px 是「13px 条 + 上下各 1.5px」的硬底，再矮条形就粘在一起。
+  // 夹在 17…24：17px 是「9px 条 + 上下各 4px」的硬底，再矮任务名就会相互压字（13px 字的行盒 17px）。
   const groupBands = groups.filter((group) => Boolean(group.key)).length;
   const budget = bodyBudgetOf(spec, 'gantt', axisH);
   const rowH = Math.max(
-    16,
+    17,
     Math.min(24, Math.floor((budget - groupBands * GROUP_H) / Math.max(1, rows.length))),
   );
 
-  const bodyTop = 0;
   let y = bodyTop;
-  const timelineX = nameW + 8;
-  const timelineW = CHART_W - timelineX - 2;
   const xOf = (day: number) => round(timelineX + ((day - axis.origin) / axis.span) * timelineW);
 
   const parts: string[] = [];
@@ -1274,7 +1342,7 @@ function ganttChart(spec: DiagramSpec): ChartFigure {
     const groupTop = y;
     if (group.key) {
       parts.push(`<rect x="0" y="${groupTop}" width="${CHART_W}" height="${GROUP_H}" fill="${P.neutral.rule}" opacity="0.55"/>`);
-      parts.push(text(2, groupTop + 14, group.key, { size: FONT.band, fill: INK, bold: true }));
+      parts.push(text(2, groupTop + 13, group.key, { size: FONT.band, fill: INK, bold: true }));
       y += GROUP_H;
     }
     group.rows.forEach((row) => {
@@ -1304,16 +1372,28 @@ function ganttChart(spec: DiagramSpec): ChartFigure {
     parts.push(`<line x1="0" y1="${y}" x2="${CHART_W}" y2="${y}" stroke="${GRID}" stroke-width="1"/>`);
   });
 
+  // ── 时间轴：基线 + 刻度线 + 标签（标签只印放得下的那些步长，绝不“放不下就不印”）──
   const plotBottom = y;
-  // 竖线网格 + 刻度（刻度放在底部，横轴不画冗余小刻度）。
-  axis.ticks.forEach((tick, index) => {
+  const axisY = plotBottom + 4;
+  parts.push(`<line x1="${timelineX - 4}" y1="${axisY}" x2="${CHART_W - 2}" y2="${axisY}" stroke="${AXIS}" stroke-width="1.2" data-gantt-axis="1"/>`);
+  axis.ticks.forEach((tick) => {
     const x = xOf(tick.day);
-    parts.push(`<line x1="${x}" y1="${bodyTop}" x2="${x}" y2="${plotBottom}" stroke="${GRID}" stroke-width="1"/>`);
-    const next = axis.ticks[index + 1]?.day ?? axis.origin + axis.span;
-    const colW = xOf(next) - x;
-    if (colW < textWidth(tick.label, FONT.sub) + 4) return;
-    parts.push(text(x + 2, plotBottom + 15, tick.label, { size: FONT.sub, fill: INK2 }));
+    // 竖网格：给读者对齐任务条用（浅，不抢刻度）。
+    parts.push(`<line x1="${x}" y1="${bodyTop}" x2="${x}" y2="${axisY}" stroke="${GRID}" stroke-width="1"/>`);
+    // 刻度线：轴下面一小截。
+    parts.push(`<line x1="${x}" y1="${axisY}" x2="${x}" y2="${axisY + 4}" stroke="${AXIS}" stroke-width="1.2"/>`);
+    const labelW = textWidth(tick.label, FONT.sub);
+    // 首尾标签贴边时改用左/右对齐，不许出画布（出画布=被裁字）。
+    const anchor: 'start' | 'middle' | 'end' = x - labelW / 2 < timelineX
+      ? 'start'
+      : x + labelW / 2 > CHART_W - 2
+        ? 'end'
+        : 'middle';
+    const textX = anchor === 'start' ? timelineX : anchor === 'end' ? CHART_W - 2 : x;
+    parts.push(text(textX, axisY + 16, tick.label, { size: FONT.sub, fill: INK2, anchor, mark: 'data-gantt-tick="1"' }));
   });
+  // 轴名/量纲：没有日期时就是“序号轴”，必须写明单位，否则读者不知道 1 格代表什么。
+  parts.push(text(2, axisY + 16, `时间（${axis.unit}）`, { size: FONT.sub, fill: INK2 }));
   parts.push(`<line x1="${timelineX}" y1="${bodyTop}" x2="${timelineX}" y2="${plotBottom}" stroke="${AXIS}" stroke-width="1.2"/>`);
 
   const height = plotBottom + axisH;
@@ -1324,7 +1404,6 @@ function ganttChart(spec: DiagramSpec): ChartFigure {
     : '';
   return figure(spec, height, defs + parts.join(''), summary);
 }
-
 /* ── 通用外壳 ───────────────────────────────────────────────────────────── */
 
 const CHART_CSS = `

@@ -1,0 +1,28 @@
+{
+  "type": "flowchart",
+  "title": "水质突发事件应急处置流程",
+  "layout": "TB",
+  "nodes": [
+    { "id": "detect", "label": "异常发现", "group": "发现", "items": ["在线告警", "自检超标", "师生反馈"] },
+    { "id": "stop", "label": "立即停用相关点位", "group": "处置", "items": ["挂牌告知", "断水隔离"] },
+    { "id": "report", "label": "30 分钟内报告校方", "group": "报告", "items": ["同步启动替代供水"] },
+    { "id": "sample", "label": "封存留样与送检", "group": "调查", "items": ["原水/出水/滤芯取样"] },
+    { "id": "cause", "label": "原因排查", "group": "调查", "items": ["滤芯失效/膜破损/消毒不足/管路污染"] },
+    { "id": "fix", "label": "更换部件与管路消杀", "group": "整改", "items": ["排空—清洗—消毒—冲洗"] },
+    { "id": "retest", "label": "复检", "group": "整改", "items": ["第三方检测"] },
+    { "id": "resume", "label": "校方确认后恢复供水", "group": "闭环", "items": ["书面确认"] },
+    { "id": "review", "label": "事件复盘与预防措施", "group": "闭环", "items": ["修订巡检频次", "全校同类点位排查"] }
+  ],
+  "edges": [
+    { "from": "detect", "to": "stop" },
+    { "from": "stop", "to": "report" },
+    { "from": "report", "to": "sample" },
+    { "from": "sample", "to": "cause" },
+    { "from": "cause", "to": "fix" },
+    { "from": "fix", "to": "retest" },
+    { "from": "retest", "to": "resume", "label": "合格" },
+    { "from": "retest", "to": "fix", "label": "不合格" },
+    { "from": "resume", "to": "review" }
+  ],
+  "style": { "palette": "blue", "language": "zh-CN" }
+}

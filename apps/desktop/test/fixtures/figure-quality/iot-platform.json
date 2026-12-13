@@ -1,0 +1,19 @@
+{
+  "type": "architecture",
+  "title": "智能运维平台总体架构",
+  "layout": "TB",
+  "nodes": [
+    { "id": "app", "label": "应用层", "group": "应用层", "items": ["设备地图与状态看板", "工单与巡检管理", "水质台账与报告", "耗材寿命预警", "校方查询门户"], "icon": "app" },
+    { "id": "plat", "label": "平台层", "group": "平台层", "items": ["数据汇聚与存储", "告警规则引擎", "报表与统计", "接口服务"], "icon": "server" },
+    { "id": "net", "label": "网络层", "group": "网络层", "items": ["4G/NB-IoT 无线回传", "校园网接入", "断网本地缓存"], "icon": "network" },
+    { "id": "edge", "label": "感知与控制层", "group": "感知层", "items": ["流量计", "TDS/浊度传感器", "滤芯寿命计数器", "漏水与门禁传感"], "icon": "device" },
+    { "id": "dev", "label": "设备层", "group": "设备层", "items": ["直饮水主机", "储水与杀菌单元", "终端取水点"], "icon": "water" }
+  ],
+  "edges": [
+    { "from": "dev", "to": "edge", "label": "运行数据" },
+    { "from": "edge", "to": "net", "label": "采集上传" },
+    { "from": "net", "to": "plat", "label": "数据接入" },
+    { "from": "plat", "to": "app", "label": "查询/告警" }
+  ],
+  "style": { "palette": "blue", "language": "zh-CN" }
+}

@@ -33,7 +33,7 @@
  */
 import { isDataFigure, type DiagramSpec, type GraphEdge, type GraphNode } from './figure-converter.js';
 import { FIGURE_BODY_WIDTH_PX, figurePrintScale } from '../figure-print.js';
-import { FIGURE_HEIGHT_CAP_PX } from '../figure-size.js';
+import { FIGURE_HEIGHT_CAP_PX, figureRelaxLadder } from '../figure-size.js';
 import { FOOT_BOX, FONT, LINE, PAD_BOTTOM, PAD_TOP, esc, figureShell, frameHeight, headOf, headerHeight, lineCount, textWidth, type Head } from './figure-frame.js';
 import { chartFigure, dataUnitOf } from './figure-chart-html.js';
 import { bandFitWarning, toBandHtml } from './figure-band-html.js';
@@ -134,7 +134,7 @@ const COMPACT: Metrics = { padY: 6, gap: 8, minNodeH: 44, connMin: 22, compact: 
  * 只能把整图缩到 375（字从 9pt 缩到 6.6pt）。这一档把层内边距、层间距、连接件高度
  * 一起收紧（字号刻度不动）：`padY 8→4`、`gap 10→6`、`minNodeH 52→38`、`connMin 34→16`。
  */
-const TIGHT: Metrics = { padY: 4, gap: 6, minNodeH: 38, connMin: 16, compact: true };
+const TIGHT: Metrics = { padY: 4, gap: 6, minNodeH: 30, connMin: 14, compact: true };
 
 
 /** 行首禁则与字符量算已移到 `figure-frame.ts`（两套模板共用）。 */
@@ -163,62 +163,54 @@ function nodeHeight(node: GraphNode, width: number, m: Metrics): number {
   return Math.max(m.minNodeH, height);
 }
 
-interface RowPlan {
-  nodes: GraphNode[];
-  weights: number[];
+
+/**
+ * 流程图的一行 = **一个步骤**（整宽卡片，标题与小字排在同一行）。
+ *
+ * 为什么不再把 3~4 个节点塞进一行：`group` 分带的业务流程**本身就是一条链**，
+ * 把 4 个连续步骤并排会同时坏两件事——① 阅读顺序（左→右还是上→下？）② 同带内的边
+ * 只能退回「对等链路条」，那条东西必须在图上写两个端点名，于是节点标题被重复打印一遍
+ * （owner 点名的不合格现象）。一行一步：下一个步骤就在下一行，箭头就是阅读顺序。
+ */
+interface FlowRow {
+  node: GraphNode;
+  /** 全局行号（跨带递增）：走线用它算「箭头落在哪个缝里」。 */
+  index: number;
   height: number;
-  /** 本行里最窄那张卡片的文字宽（px）：决定标题能不能锁成一行。 */
-  inner: number;
 }
 
-interface BandPlan {
-  band: Band;
-  rows: RowPlan[];
-  /** 本层内的对等链路（同层两端的边）：画在 rows 下面，仍然是箭头，不是文字行。 */
-  peers: Route[];
+interface FlowBand {
+  label: string | null;
+  rows: FlowRow[];
   height: number;
 }
 
-function chunk<T>(list: T[], size: number): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
-  return out;
-}
-
-function planRow(nodes: GraphNode[], avail: number, m: Metrics): RowPlan {
-  const weights = nodes.map(nodeWeight);
-  const total = weights.reduce((sum, weight) => sum + weight, 0) || nodes.length;
-  const free = avail - (nodes.length - 1) * m.gap;
-  if (nodes.length === 1) {
-    // 单节点行：宽度跟内容走（封顶 avail），不把整行铺满；长标签才会真折行。
-    const width = Math.min(avail, naturalWidth(nodes[0]));
-    return { nodes, weights, height: nodeHeight(nodes[0], width - 1, m), inner: width - CARD_INSET };
-  }
-  const widths = nodes.map((_, index) => Math.max(40, Math.floor((free * weights[index]) / total) - 1));
-  const height = Math.max(
-    ...nodes.map((node, index) => {
-      // 与浏览器同口径：宽度 = free × weight / Σweight；估高时再压 1px 保守一点。
-      return nodeHeight(node, widths[index], m);
-    }),
-  );
-  return { nodes, weights, height, inner: Math.min(...widths) - CARD_INSET };
+/** 层间通道：一条边一条 lane。 */
+interface FlowChannel {
+  lanes: Lane[];
+  height: number;
+  spread: number;
 }
 
 /**
- * 单个节点在「只有它一行」时的自然宽度（边框盒）：文字最宽一行的宽度 + 内边距/边框
- * + 10px 余量（拉丁字宽估算偏低时不会把单行挤成两行）。150px 是视觉下限，不是布局宽。
+ * 步骤卡片的高度（整数 px）。
+ *
+ * 卡片是 flex 行：`<span class=t>标题</span><span class=s>小字</span>`，两者要么同行、
+ * 要么各自折行——**只有这两种**结果，所以高度可算：同行 = 1×行高，否则 = 两段各自的
+ * 折行数之和。宽度按 0.97 保守取（宁可信“装不下”、多给一行，也不要少算一行把字挤到
+ * 通道里去）。
  */
-function naturalWidth(node: GraphNode): number {
-  const content = Math.max(textWidth(node.label, FONT.node), textWidth(itemsText(node), FONT.sub));
-  return Math.max(150, Math.ceil(content) + 3 + 18 + 10);
-}
-
-function planBand(band: Band, contentW: number, m: Metrics, hasChips: boolean, peers: Route[]): BandPlan {
-  const perRow = hasChips ? 4 : 3;
-  const rows = chunk(band.nodes, perRow).map((row) => planRow(row, contentW, m));
-  const body = rows.reduce((sum, row) => sum + row.height, 0) + (rows.length - 1) * m.gap;
-  const height = body + (peers.length ? m.gap + peersHeight(peers, contentW) : 0);
-  return { band, rows, peers, height };
+function flowCardHeight(node: GraphNode, inner: number, m: Metrics): number {
+  const width = Math.max(24, inner * 0.97);
+  const items = itemsText(node);
+  const gap = 10;
+  const titleW = textWidth(node.label, FONT.node);
+  const itemsW = items ? textWidth(items, FONT.sub) : 0;
+  const oneLine = titleW <= width && itemsW <= width && titleW + (items ? gap : 0) + itemsW <= width;
+  const lines = oneLine
+    ? 1
+    : lineCount(node.label, width, FONT.node) + (items ? lineCount(items, width, FONT.sub) : 0);
+  return Math.max(m.minNodeH, Math.ceil(2 * m.padY + 3 + lines * LINE.node));
 }
 
 /** 对等链路条里一行多高：端点小方块 17px，标签折行时按行数长。 */
@@ -367,87 +359,106 @@ function offCenter(offset: number): string {
   return offset > 0 ? `calc(50% + ${offset}px)` : `calc(50% - ${-offset}px)`;
 }
 
-/** TB：层从上往下堆；层数太多（估计高度超上限）时把层分成多栏并排。 */
-interface TbChannel {
-  lanes: Lane[];
+/**
+ * 流程图（TB）的完整走线图：一带（= 一个 `group`）里一步一行，箭头落在**相邻两行之间的缝**里。
+ *
+ * 两条硬规则：
+ *  1. 箭头只落在**目标行旁边**那个缝（上行到下行的边落在上边那个缝，回流的边落在目标行
+ *     下方的缝且箭头朝上）——读者沿着行顺序往下看，遇到箭头就知道这一步从哪来/到哪去；
+ *  2. 缝里**一条边一条 lane**（竖向排开、横向错开），所以线不叠、标签也不叠。
+ *
+ * 为什么不再分栏：分栏会把一条链切到两列里，阅读顺序（左→右还是上→下）立刻散掉，
+ * 而同一列里不相邻的边只能退回「对等链路条」——那条东西要在图上写两个节点名，
+ * 于是节点标题被重复打印。宁可让图高一点（9pt 红线允许到 512px），也不分栏。
+ */
+export interface FlowLayout {
+  bands: FlowBand[];
+  /** key = 缝的序号（= 第几行**下面**那个缝，0 起）。 */
+  channels: Map<number, FlowChannel>;
+  /** 每条边落在哪个缝里（审计与断言用）。 */
+  routes: Array<{ edge: GraphEdge; from: number; to: number; gap: number; dir: 'down' | 'up'; label: string }>;
+  /** 每个缝的高度（没边的缝是 `gap`）。 */
+  gaps: number[];
   height: number;
-  spread: number;
 }
 
-interface TbLayout {
-  columns: number;
-  stacks: Array<{ bands: BandPlan[]; height: number }>;
-  /** key = 上侧层的 band 下标。 */
-  channels: Map<number, TbChannel>;
-  peers: Map<number, Route[]>;
-  height: number;
+/** 没边的缝：只留一口气，不白占一条通道。 */
+const EMPTY_GAP = 6;
+/** 分组边界上的缝额外加的高（两块色块不能贴在一起）。 */
+const BAND_SEP = 6;
+
+function flowChannelsOf(
+  spec: DiagramSpec,
+  rowOf: Map<string, number>,
+  rowCount: number,
+): Array<{ edge: GraphEdge; from: number; to: number; gap: number; dir: 'down' | 'up'; label: string }> {
+  const out: Array<{ edge: GraphEdge; from: number; to: number; gap: number; dir: 'down' | 'up'; label: string }> = [];
+  for (const edge of spec.edges) {
+    const from = rowOf.get(edge.from);
+    const to = rowOf.get(edge.to);
+    if (from === undefined || to === undefined) continue;
+    // 自环没有可落的缝（也没有人看得懂一个步骤指向自己的箭头）：不画。
+    if (from === to) continue;
+    const forward = to > from;
+    // 向下的边落在**目标行上方的缝**；回流的边落在**目标行下方的缝**、箭头朝上。
+    const gap = forward ? to - 1 : Math.min(to, rowCount - 2);
+    out.push({ edge, from, to, gap, dir: forward ? 'down' : 'up', label: edge.label?.trim() ?? '' });
+  }
+  return out;
 }
 
-export function tbPlan(spec: DiagramSpec, bands: Band[], edges: GraphEdge[], columns: number, m: Metrics = NORMAL): TbLayout {
+export function flowPlan(spec: DiagramSpec, bands: Band[], m: Metrics = NORMAL): FlowLayout {
   const hasChips = bands.some((band) => band.label !== null);
-  const colW = (FIGURE_HTML_WIDTH - (columns - 1) * COL_GAP) / columns;
-  const contentW = colW - (hasChips ? CHIP_W + BAND_GAP : 0);
+  const contentW = FIGURE_HTML_WIDTH - (hasChips ? CHIP_W + BAND_GAP : 0);
 
-  // 1) 先按“还没有对等链路条”的高度分栏：分栏是几何问题，不该被走线反推。
-  const bare = bands.map((band) => planBand(band, contentW, m, hasChips, []));
-  const stacks: Array<{ bands: BandPlan[]; height: number }> = Array.from({ length: columns }, () => ({ bands: [], height: 0 }));
-  const slotOf = new Map<number, { stack: number; position: number }>();
-  bare.forEach((plan, index) => {
-    // 均高分配：每次把下一层放进当前最矮的一栏（同高取左），确定性且不抖。
-    let target = 0;
-    for (let i = 1; i < stacks.length; i += 1) if (stacks[i].height < stacks[target].height) target = i;
-    slotOf.set(index, { stack: target, position: stacks[target].bands.length });
-    stacks[target].bands.push(plan);
-    stacks[target].height += plan.height;
+  // 1) 行：一带一批，全局行号（箭头按全局行号找缝）。
+  const rowOf = new Map<string, number>();
+  let rowCount = 0;
+  const planned: FlowBand[] = bands.map((band) => {
+    const rows: FlowRow[] = band.nodes.map((node) => {
+      const index = rowCount;
+      rowCount += 1;
+      rowOf.set(node.id, index);
+      return { node, index, height: flowCardHeight(node, contentW - CARD_INSET, m) };
+    });
+    // 行间不留 flex gap：行与行之间只有那道缝（`gaps[]`），再叠一层就成双倍了。
+    const height = rows.reduce((sum, row) => sum + row.height, 0);
+    return { label: band.label, rows, height };
   });
 
-  // 2) 走线：同一栏里下面还有层才有通道，否则退回本层的对等链路条。
-  const table = routeEdges(
-    spec,
-    bands,
-    edges,
-    (band) => {
-      const slot = slotOf.get(band);
-      if (!slot) return false;
-      return slot.position < stacks[slot.stack].bands.length - 1;
-    },
-    (band) => (slotOf.get(band)?.position ?? 0) > 0,
-  );
-
-  // 3) 把对等链路条算进层高（挂在该层 rows 下面）。
-  bands.forEach((band, index) => {
-    const slot = slotOf.get(index);
-    if (!slot) return;
-    stacks[slot.stack].bands[slot.position] = planBand(band, contentW, m, hasChips, table.peers.get(index) ?? []);
+  // 2) 缝：每条边一个 lane（逆向的边与向下的边可以同处一缝，竖向/横向都错开）。
+  const routes = flowChannelsOf(spec, rowOf, rowCount);
+  const gapCount = Math.max(0, rowCount - 1);
+  // 带与带之间（分组的边界）的缝要宽一点：两块蓝色色块直接贴上时，读者分不出
+  // “换了一个组”还是“同组里多了一个步骤”。
+  const boundaries = new Set<number>();
+  let cursor = 0;
+  planned.forEach((band, position) => {
+    cursor += band.rows.length;
+    if (position < planned.length - 1) boundaries.add(cursor - 1);
   });
-
-  // 4) 每条层边界一个通道：lane 规划 + 通道高度。
-  const channels = new Map<number, TbChannel>();
-  for (const stack of stacks) {
-    stack.bands.forEach((plan, position) => {
-      if (!stack.bands[position + 1]) return;
-      const global = bands.indexOf(plan.band);
-      channels.set(
-        global,
-        planLane(table.channels.get(global) ?? [], (spread) => contentW / 2 - spread - 14, m.connMin, 'tb'),
-      );
-    });
+  const channels = new Map<number, FlowChannel>();
+  const gaps: number[] = [];
+  for (let gap = 0; gap < gapCount; gap += 1) {
+    const here: Route[] = routes
+      .filter((route) => route.gap === gap)
+      .map((route) => ({
+        edge: route.edge,
+        dir: route.dir,
+        label: route.label,
+        fromLabel: '',
+        toLabel: '',
+      }));
+    const plannedLanes = planLane(here, (spread) => contentW / 2 - spread - 14, m.connMin, 'tb');
+    channels.set(gap, plannedLanes);
+    const height = here.length ? plannedLanes.height : EMPTY_GAP;
+    gaps.push(boundaries.has(gap) ? height + BAND_SEP : height);
   }
 
-  let height = 0;
-  for (const stack of stacks) {
-    let stackHeight = 0;
-    stack.bands.forEach((plan, position) => {
-      stackHeight += plan.height;
-      if (!stack.bands[position + 1]) return;
-      const global = bands.indexOf(plan.band);
-      stackHeight += channels.get(global)?.height ?? m.connMin;
-    });
-    stack.height = stackHeight;
-    height = Math.max(height, stackHeight);
-  }
-
-  return { columns, stacks, channels, peers: table.peers, height };
+  const height =
+    planned.reduce((sum, band) => sum + band.height, 0) +
+    gaps.reduce((sum, gap) => sum + gap, 0);
+  return { bands: planned, channels, routes, gaps, height };
 }
 
 /** LR：层从左往右排成列；列间通道里是横向箭头 + 折行标签。 */
@@ -605,16 +616,27 @@ function styleVars(m: Metrics): string {
 }
 
 /**
- * 一张卡片。`inner` = 这张卡片（同一行里最窄那张）的文字宽：标题能整行装下就
- * 给它 `nowrap`（避免「主窗口 / 工 作台」这种为了凑行把词拆开），装不下就正常折行。
+ * 一张卡片（横向 LR 排版用；TB 流程图走 `flowCardHtml`）。`inner` = 这张卡片的文字宽：
+ * 标题能整行装下就给它 `nowrap`（避免「主窗口 / 工 作台」这种为了凑行把词拆开）。
  */
-function boxHtml(node: GraphNode, weight: number, lr: boolean, solo: boolean, inner: number): string {
+function boxHtml(node: GraphNode, weight: number, lr: boolean, inner: number): string {
   const items = itemsText(node);
-  // 单节点行：宽度 = min(100%, 自然宽度)——内容自适应，不是固定 px 框。
-  const flex = lr ? '0 0 auto' : solo ? `0 0 auto;width:min(100%,${naturalWidth(node)}px)` : `${weight} 1 0`;
+  const flex = lr ? '0 0 auto' : `${weight} 1 0`;
   const title = titleFits(node.label, inner) ? 't nowrap' : 't';
-  return `<div class="box" style="flex:${flex}"><div class="${title}">${esc(node.label)}</div>${
+  return `<div class="box" style="flex:${flex}" data-node="${esc(node.id)}"><div class="${title}">${esc(node.label)}</div>${
     items ? `<div class="s">${esc(items)}</div>` : ''
+  }</div>`;
+}
+
+/**
+ * 流程图的一步：**整宽卡片**，标题与小字排在同一行（装不下才折）。
+ * `height` 是算好的整数（`flowCardHeight`）：卡片高度不能交给浏览器自适应，
+ * 否则图的总高需要运行时测量——而渲染器只按我们给的高度截图。
+ */
+function flowCardHtml(node: GraphNode, height: number): string {
+  const items = itemsText(node);
+  return `<div class="box flowbox" style="height:${height}px" data-node="${esc(node.id)}"><span class="t">${esc(node.label)}</span>${
+    items ? `<span class="s">${esc(items)}</span>` : ''
   }</div>`;
 }
 
@@ -624,44 +646,66 @@ function chipHtml(label: string | null): string {
     : `<div class="chip">${esc(label)}</div>`;
 }
 
-function stackHtml(plans: Array<{ plan: BandPlan; connector: string | null }>, hasChips: boolean): string {
-  return plans
-    .map(({ plan, connector }) => {
-      const rows = plan.rows
-        .map((row) => `<div class="row${row.nodes.length === 1 ? ' solo' : ''}">${row.nodes.map((node, i) => boxHtml(node, row.weights[i], false, row.nodes.length === 1, row.inner)).join('')}</div>`)
-        .join('');
-      const band = `<div class="band">${hasChips ? chipHtml(plan.band.label) : ''}<div class="rows">${rows}${peersHtml(plan.peers)}</div></div>`;
-      return band + (connector ?? '');
-    })
-    .join('');
-}
-
-/** 层内对等链路：`[源] ——箭头——> [目标]`，标签写在线上面，不压线。 */
+/** 层内对等链路（LR 列内、同层的两条边）：一条带箭头的线，标签在线上方。
+ *
+ * **不再印两端节点名**：节点名是卡片标题，再当连线的端点标签印一次就是重复打印
+ * （owner 点名的不合格项）。要看「谁连谁」看位置或 `.drawio` 源。
+ */
 function peersHtml(routes: Route[]): string {
   if (!routes.length) return '';
   const rows = routes.map((route) => {
-    const cap = route.label ? `<div class="pt">${esc(route.label)}</div>` : '';
-    return `<div class="peer"><span class="pn">${esc(route.fromLabel)}</span><span class="pa">${cap}<div class="pl"></div></span><span class="pn">${esc(route.toLabel)}</span></div>`;
+    const cap = route.label ? `<div class="pt" data-edge-label="${esc(route.edge.from)}->${esc(route.edge.to)}">${esc(route.label)}</div>` : '';
+    return `<div class="peer"><span class="pa">${cap}<div class="pl"></div></span></div>`;
   });
   return `<div class="peers">${rows.join('')}</div>`;
 }
 
-/** TB 层间通道：每条边一根竖箭头（各自 offset）+ 右侧一条标签列（每标签一个 lane）。 */
-/** TB 层间通道：每条边一根竖箭头（各自 offset）+ 右侧一条标签列（每标签一个 lane）。 */
-function tbChannelHtml(channel: TbChannel, hasChips: boolean): string {
+/**
+ * 一段流程：一带（= 一个 `group`）一块，带内是「行 + 行间通道」，带与带之间也是通道。
+ *
+ * 层名色块是 `.band` 的第一个 flex 子元素（`align-items:stretch` 下自动拉满整带高），
+ * 所以一个 group 的多个步骤共用一块色块——这就是「分带」。
+ */
+function flowHtml(layout: FlowLayout, hasChips: boolean): string {
+  const parts: string[] = [];
+  const conn = (gap: number): string =>
+    layout.channels.has(gap) ? flowConnHtml(layout.channels.get(gap)!, hasChips, layout.gaps[gap]) : '';
+  let row = 0;
+  layout.bands.forEach((band, bandIndex) => {
+    const cells: string[] = [];
+    band.rows.forEach((item, position) => {
+      cells.push(`<div class="row">${flowCardHtml(item.node, item.height)}</div>`);
+      // 带内的缝：往 `.rows` 里放（色块跟着拉长，箭头仍在流程上）。
+      if (position < band.rows.length - 1) cells.push(conn(row));
+      row += 1;
+    });
+    parts.push(`<div class="band">${hasChips ? chipHtml(band.label) : ''}<div class="rows">${cells.join('')}</div></div>`);
+    // 带与带之间的缝：放在两块带之间（色块不该跨到下一个组里）。
+    if (bandIndex < layout.bands.length - 1) parts.push(conn(row - 1));
+  });
+  return `<div class="body flow">${parts.join('')}</div>`;
+}
+
+/**
+ * 一道缝：每条边一根竖箭头（各自 offset，朝上/朝下分明）+ 右侧一列标签。
+ *
+ * 标签只用来印 spec 显式给的 `edge.label`（`data-edge-label` 供几何测试数）；
+ * **没有 label 的边一律不写字**——绝不用节点名充数。
+ */
+function flowConnHtml(channel: FlowChannel, hasChips: boolean, height: number): string {
   const buses = channel.lanes.length
     ? channel.lanes
-        .map((lane) => `<div class="bus${lane.dir === 'up' ? ' up' : ''}" style="left:${offCenter(lane.offset)}"></div>`)
+        .map((lane) => `<i class="bus${lane.dir === 'up' ? ' up' : ''}" style="left:${offCenter(lane.offset)}"></i>`)
         .join('')
-    : `<div class="bus" style="left:50%"></div>`;
+    : `<i class="bus" style="left:50%"></i>`;
   const caps = channel.lanes
     .filter((lane) => lane.label)
     .map(
       (lane) =>
-        `<div class="cap" style="left:calc(50% + ${channel.spread + 10}px);top:${lane.top}px;max-width:calc(50% - ${channel.spread + 14}px)">${esc(lane.label)}</div>`,
+        `<span class="cap" data-edge-label="${esc(lane.edge.from)}->${esc(lane.edge.to)}" style="left:calc(50% + ${channel.spread + 10}px);top:${lane.top}px;max-width:calc(50% - ${channel.spread + 14}px)">${esc(lane.label)}</span>`,
     )
     .join('');
-  return `<div class="conn${hasChips ? '' : ' wide'}" style="min-height:${channel.height}px">${buses}${caps}</div>`;
+  return `<div class="conn${hasChips ? '' : ' wide'}" style="height:${height}px">${buses}${caps}</div>`;
 }
 
 /** LR 列间通道：每条边一条 lane（自己的 y），标签在线上方折行，箭头在右端（回流朝左）。 */
@@ -684,6 +728,7 @@ function structureCss(): string {
 .body{flex:1 1 auto;display:flex;gap:${COL_GAP}px;align-items:stretch;min-height:0}
 .body.lr{gap:0}
 .body.seq{flex-direction:column}
+.body.flow{flex-direction:column;gap:0}
 .stack{flex:1 1 0;min-width:0;display:flex;flex-direction:column}
 .band{display:flex;align-items:stretch;gap:${BAND_GAP}px;flex:0 0 auto}
 .chip,.chipcol{box-sizing:border-box;border-radius:8px;background:var(--stroke);color:#fff;font-size:${FONT.band}px;line-height:${LINE.band}px;font-weight:700;text-align:center;overflow-wrap:break-word;word-break:normal;white-space:normal}
@@ -691,13 +736,19 @@ function structureCss(): string {
 .chip.blank{background:transparent}
 .chipcol{padding:4px 3px}
 .rows{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:var(--gap)}
+/* 流程：行与行之间的呼吸由通道自己的高度给（再叠一层 flex gap 会把缝撑成两倍）。 */
+.flow .rows{gap:0}
+.flow .rows .conn{margin-left:0}
 .row{display:flex;align-items:stretch;gap:var(--gap)}
 .row.solo{justify-content:center}
 .box{flex:1 1 0;min-width:0;max-width:100%;box-sizing:border-box;border:1.5px solid var(--stroke);background:var(--fill);border-radius:8px;padding:var(--pad-y) 9px;display:flex;flex-direction:column;justify-content:center;gap:3px;min-height:var(--min-node-h)}
 .box .t{font-size:${FONT.node}px;line-height:${LINE.node}px;font-weight:700;color:var(--ink);overflow-wrap:break-word;word-break:normal;white-space:normal}
 .box .t.nowrap{white-space:nowrap}
 .box .s{font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);overflow-wrap:break-word;word-break:normal;white-space:normal}
-.conn{position:relative;flex:1 1 auto;min-height:var(--conn-min);margin-left:${CHIP_W + BAND_GAP}px}
+.flowbox{flex:0 0 auto;width:100%;flex-direction:row;flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:2px 10px;min-height:0}
+.flowbox .t{flex:0 0 auto;max-width:100%}
+.flowbox .s{flex:0 1 auto;max-width:100%}
+.conn{position:relative;flex:0 0 auto;margin-left:${CHIP_W + BAND_GAP}px}
 .conn.wide{margin-left:0}
 .conn .bus{position:absolute;top:0;bottom:0;width:0}
 .conn .bus::before{content:"";position:absolute;left:-0.75px;top:0;bottom:8px;border-left:1.5px solid var(--line)}
@@ -770,7 +821,6 @@ function bodyHtmlFor(
   spec: DiagramSpec,
   bands: Band[],
   metrics: Metrics,
-  columns: number,
   layout: 'TB' | 'LR',
 ): { body: string; height: number } {
   if (spec.type === 'sequence') {
@@ -809,7 +859,7 @@ function bodyHtmlFor(
     lr.columns.forEach((column, position) => {
       const chip = column.band.label ? `<div class="chipcol">${esc(column.band.label)}</div>` : '';
       const boxes = column.nodes
-        .map((item) => boxHtml(item.node, nodeWeight(item.node), true, false, column.width - CARD_INSET))
+        .map((item) => boxHtml(item.node, nodeWeight(item.node), true, column.width - CARD_INSET))
         .join('');
       parts.push(`<div class="colstack">${chip}${boxes}${peersHtml(column.peers)}</div>`);
       const channel = lr.channels[position];
@@ -818,22 +868,9 @@ function bodyHtmlFor(
     return { body: `<div class="body lr">${parts.join('')}</div>`, height: lr.height };
   }
 
-  const tb = tbPlan(spec, bands, spec.edges, columns, metrics);
   const hasChips = bands.some((band) => band.label !== null);
-  const stacks = tb.stacks.map((stack) => {
-    const plans = stack.bands.map((plan, position) => {
-      const next = stack.bands[position + 1];
-      if (!next) return { plan, connector: null };
-      const global = bands.indexOf(plan.band);
-      const channel = tb.channels.get(global);
-      return {
-        plan,
-        connector: tbChannelHtml(channel ?? { lanes: [], height: metrics.connMin, spread: 0 }, hasChips),
-      };
-    });
-    return `<div class="stack">${stackHtml(plans, hasChips)}</div>`;
-  });
-  return { body: `<div class="body tb">${stacks.join('')}</div>`, height: tb.height };
+  const flow = flowPlan(spec, bands, metrics);
+  return { body: flowHtml(flow, hasChips), height: flow.height };
 }
 
 /**
@@ -893,41 +930,42 @@ export function toHtml(spec: DiagramSpec): HtmlFigure {
 }
 
 /**
- * 一次完整布局尝试：**先少栏、再紧档**，返回“装得进**类型上限**的最优解”。
+ * 一次布局尝试：**先松后紧，不分栏**，返回装得进上限的最紧一档。
  *
- * 顺序是产品决定：层数/栏数是版面结构（一变读者就认不出这是同一张图），
- * 间距/内边距只是疏密。所以 1 栏先试 NORMAL → COMPACT → TIGHT 三档，
- * 三档都装不下 375px 才分 2 栏（再不行 3、4 栏）。
- *
- * `FIGURE_HTML_MAX_HEIGHT`（4000）只当兜底：超过它是渲染/印刷层面的畸形图，不是排版的输。
+ * 为什么不再分栏：分栏是「图太高」的应急手段，但它把一条流程切成两列，阅读顺序和
+ * 同一用带内的走线（对等链路条）全部崩掉。现在把上限换成**字号允许的最高图高**
+ * （`flowHeightCap()`：放宽阶梯的最高一档 = 512px，再高的图缩下去字就不到 9pt），
+ * 装不下就报警（`figureWarnings`），不再偷偷换版面。
  */
 function attempt(
   spec: DiagramSpec,
   bands: Band[],
   layout: 'TB' | 'LR',
   notes: string[],
-  target: number = FIGURE_HEIGHT_CAP_PX.structure,
+  target: number = flowHeightCap(),
 ): { body: string; total: number; metrics: Metrics } {
   const passes: Metrics[] = [NORMAL, COMPACT, TIGHT];
   const head = headOf(spec, undefined, KIND[spec.type]);
-  const columnsOf = () => (spec.type === 'sequence' || layout === 'LR' ? 1 : 4);
   let best: { body: string; total: number; metrics: Metrics } | null = null;
-
-  for (let columns = 1; columns <= columnsOf(); columns += 1) {
-    let bestHere: { body: string; total: number; metrics: Metrics } | null = null;
-    for (const metrics of passes) {
-      const plan = bodyHtmlFor(spec, bands, metrics, columns, layout);
-      const total = heightOf(spec, plan.height, notes, head);
-      if (!bestHere || total < bestHere.total) bestHere = { body: plan.body, total, metrics };
-      // 命中类型上限就收（同栏数下 NORMAL → COMPACT → TIGHT 已从松到紧试过）。
-      if (total <= target) break;
-    }
-    const hit = bestHere && bestHere.total <= target;
-    if (bestHere && (!best || bestHere.total < best.total)) best = bestHere;
-    if (hit) break;
+  for (const metrics of passes) {
+    const plan = bodyHtmlFor(spec, bands, metrics, layout);
+    const total = heightOf(spec, plan.height, notes, head);
+    if (!best || total < best.total) best = { body: plan.body, total, metrics };
+    if (total <= target) break;
   }
+  return best ?? { ...bodyHtmlFor(spec, bands, NORMAL, layout), metrics: NORMAL, total: 0 };
+}
 
-  return best ?? { ...bodyHtmlFor(spec, bands, NORMAL, 1, layout), metrics: NORMAL, total: 0 };
+/**
+ * 流程图的高度上限：**9pt 红线的临界点**，不是排版者的偏好。
+ *
+ * 图高超过放宽阶梯的最后一档时，docx 会把它等比缩小才能塞进页面，图里的字跟着缩——
+ * 12px 就不到 9pt 了（`shared/figure-size.ts` 的 `fitFigureSize`）。所以这一档就是
+ * “还能保住 9pt 的最高图高”（512px），超过就是硬错，要报警。
+ */
+function flowHeightCap(): number {
+  const ladder = figureRelaxLadder('structure');
+  return Math.min(FIGURE_HTML_MAX_HEIGHT, ladder[ladder.length - 1] ?? FIGURE_HEIGHT_CAP_PX.structure);
 }
 
 /**
@@ -947,10 +985,22 @@ function attempt(
  *
  * 结构图（架构/拓扑/流程/时序）不体检：它们画的是关系，没有「数据来源」这回事。
  */
+function flowFitWarning(spec: DiagramSpec): string[] {
+  const bands = bandsOf(spec);
+  const figure = attempt(spec, bands, spec.layout === 'LR' ? 'LR' : 'TB', []);
+  const cap = flowHeightCap();
+  if (figure.total <= cap) return [];
+  return [
+    `结构图「${spec.title}」有 ${spec.nodes.length} 个步骤，天然高 ${Math.ceil(figure.total)}px，超过 9pt 红线的最高图高 ${cap}px（缩放后图内最小字会小于 9pt）`,
+  ];
+}
+
 export function figureWarnings(spec: DiagramSpec): string[] {
-  // 结构图只有一条体检：天然高到缩放后图内最小字会小于 9pt（owner 红线，见 `bandFitWarning`）。
+  // 结构图只有一条体检：天然高到缩放后图内最小字会小于 9pt（owner 红线）。
   if (!isDataFigure(spec.type)) {
-    return spec.type === 'architecture' || spec.type === 'topology' ? bandFitWarning(spec) : [];
+    if (spec.type === 'architecture' || spec.type === 'topology') return bandFitWarning(spec);
+    if (spec.type === 'flowchart') return flowFitWarning(spec);
+    return [];
   }
   const out: string[] = [];
   const title = spec.title;

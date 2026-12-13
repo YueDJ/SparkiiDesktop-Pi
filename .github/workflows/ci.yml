@@ -29,4 +29,10 @@ jobs:
           rg --version
           fd --version
       - run: pnpm install --frozen-lockfile
+      # 图表质量的几何闸门（`apps/desktop/test/figure-quality-geometry.test.ts`）用离屏 Chromium
+      # 真排版来量字号/文字重叠/内容占比/甘特时间轴——这是唯一能证明“图印出来可读”的手段。
+      # 不装浏览器时那条用例会**直接报错**（不是 skip）：CI 宁可红并点名缺什么，
+      # 也不要悄悄退化成“没有量过也算绿”。
+      - name: Install Chromium for the figure geometry gate
+        run: pnpm --filter @sparkii/desktop exec playwright install --with-deps chromium
       - run: pnpm test

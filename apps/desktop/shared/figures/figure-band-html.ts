@@ -44,6 +44,7 @@ import {
   headOf,
   headerHeight,
   lineCount,
+  textWidth,
 } from './figure-frame.js';
 import { KIND, bandsOf, type Band } from './figure-bands.js';
 import type { HtmlFigure } from './figure-html.js';
@@ -115,6 +116,11 @@ interface Cell {
   subLines: number;
   /** 这个格子多高（CSS px，含边框与内边距）。 */
   height: number;
+  /** 格子左边界与宽（相对内容区，px）：走线要把箭头扎在格子中心上。 */
+  left: number;
+  width: number;
+  /** 这一格是哪个节点画的（同层对等链路按节点 id 找格子）。 */
+  nodeId?: string;
 }
 
 /** 一层里的一个"组"：组名 + 组内等分的格子。 */
@@ -124,13 +130,16 @@ interface Group {
   cells: Cell[];
 }
 
-/** 层内对等链路（同层两端的边）：必须在图上写出两端名字，否则不知道连的是谁。 */
+/** 层内对等链路（同层两端的边）：在下层画一条从源格中心到目标格中心的箭头。 */
 interface PeerEdge {
   label: string;
   fromLabel: string;
   toLabel: string;
   /** 标签折几行。 */
   lines: number;
+  /** 箭头的起/讫 x（相对内容区，px）。 */
+  fromX: number;
+  toX: number;
 }
 
 /** 一层：左端层名 + 一或多个组（+ 可选的对等链路条）。 */
@@ -147,7 +156,8 @@ interface Layer {
 
 /** 相邻两层之间的通道：每条边一根竖箭头 + 一行标签。 */
 interface Connector {
-  edges: Array<{ label: string; up: boolean }>;
+  /** `x` = 箭头横坐标（相对通道左边界，px）：扎在**目标格子**的中心上。 */
+  edges: Array<{ label: string; up: boolean; x: number; labelWidth: number }>;
   height: number;
 }
 
@@ -169,11 +179,26 @@ function measureCell(cell: Cell, width: number, m: BandMetrics): Cell {
   return { ...cell, lines, subLines, height: Math.ceil(height) };
 }
 
-/** 一层的格子从哪来：单节点层用它的 `items`（应用层 → 5 个应用），多节点层用节点本身。 */
-function cellsOf(nodes: ReadonlyArray<{ label: string; items?: string[] }>): Cell[] {
-  if (nodes.length === 1) {
-    const items = nodes[0].items ?? [];
-    if (items.length) return items.map((title) => ({ title, lines: 0, subLines: 0, height: 0 }));
+/**
+ * 一层的格子从哪来。
+ *
+ * **节点名 == 层名** 时（`{label:"应用层", group:"应用层", items:[...]}`），这个节点
+ * 就是“这一层”，`items` 是层里的组件：展开成 N 个格子（应用层 → 5 个应用）。
+ *
+ * 名字不同时（`{label:"项目领导小组", group:"决策层"}`），节点**自己就是一个组件**：
+ * 画一个格子，标题就是节点名，`items` 当小字。以前不管三七二十一都展开 items，
+ * 结果「项目领导小组」「项目经理」这些组织单元的名字在图上根本找不到，只剩它们的职责条目
+ * ——读者看到的是一堆”计划统筹/对外协调”，不知道是谁在干。
+ */
+function cellsOf(
+  nodes: ReadonlyArray<{ id?: string; label: string; items?: string[] }>,
+  bandLabel: string | null,
+): Cell[] {
+  const single = nodes.length === 1 ? nodes[0] : null;
+  const items = single?.items ?? [];
+  const isLayerItself = Boolean(single && bandLabel !== null && single.label === bandLabel);
+  if (single && isLayerItself && items.length) {
+    return items.map((title) => ({ title, lines: 0, subLines: 0, height: 0, left: 0, width: 0 }));
   }
   return nodes.map((node) => ({
     title: node.label,
@@ -181,6 +206,9 @@ function cellsOf(nodes: ReadonlyArray<{ label: string; items?: string[] }>): Cel
     lines: 0,
     subLines: 0,
     height: 0,
+    left: 0,
+    width: 0,
+    ...(node.id ? { nodeId: node.id } : {}),
   }));
 }
 
@@ -203,7 +231,7 @@ function legendOf(layer: Layer): string | null {
  * 同层所有格子取同一高度（层内等宽等高），跨层不互相拉高。
  */
 function layerOf(
-  band: { label: string | null; nodes: ReadonlyArray<{ label: string; items?: string[] }> },
+  band: { label: string | null; nodes: ReadonlyArray<{ id?: string; label: string; items?: string[] }> },
   contentW: number,
   m: BandMetrics,
   groupCards: boolean,
@@ -213,22 +241,37 @@ function layerOf(
   const card = groupCards;
   const ring = card ? 2 * m.cardPad + 2 : 0;
   const slot = (total: number, count: number) => cellWidthOverride ?? slotWidth(total, count, m.cellGap);
+  /** 一行 N 等分里的第 k 格的左边界（`.row` 是 `repeat(N,minmax(0,1fr))` + `cellGap`）。 */
+  const at = (base: number, cellW: number, index: number) => base + index * (cellW + m.cellGap);
   let groups: Group[];
   if (groupCards && band.nodes.length > 1) {
     const cardW = slotWidth(contentW, band.nodes.length, m.cellGap);
     const inner = cardW - ring;
-    groups = band.nodes.map((node) => {
-      const cells = cellsOf([node]);
+    groups = band.nodes.map((node, nodeIndex) => {
+      const cells = cellsOf([node], band.label);
       const cellW = slot(inner, cells.length);
+      const base = at(0, cardW, nodeIndex) + m.cardPad + 1;
       return {
         label: node.label === band.label ? null : node.label,
-        cells: cells.map((cell) => measureCell(cell, cellW, m)),
+        cells: cells.map((cell, index) => {
+          const measured = measureCell(cell, cellW, m);
+          return { ...measured, left: at(base, cellW, index), width: cellW };
+        }),
       };
     });
   } else {
-    const cells = cellsOf(band.nodes);
+    const cells = cellsOf(band.nodes, band.label);
     const cellW = slot(contentW - ring, cells.length);
-    groups = [{ label: null, cells: cells.map((cell) => measureCell(cell, cellW, m)) }];
+    const base = ring / 2;
+    groups = [
+      {
+        label: null,
+        cells: cells.map((cell, index) => {
+          const measured = measureCell(cell, cellW, m);
+          return { ...measured, left: at(base, cellW, index), width: cellW };
+        }),
+      },
+    ];
   }
   // 层内等高：本层所有组的所有格子取同一个高度。
   const cellH = Math.max(m.minCellH, ...groups.flatMap((group) => group.cells.map((cell) => cell.height)));
@@ -266,21 +309,30 @@ interface Routes {
  * 走线（`layers` 与 `ids` 都是**从上到下**的顺序）。
  *
  *  - 相邻层的边 → 第 i 层与第 i+1 层之间的通道；
- *  - 隔层的边 → 落在靠下的那个边界上，标签补目标层名；
+ *  - 隔层的边 → 落在靠下的那个边界上；
  *  - 同层的边 → 该层的对等链路条。
+ *
+ * 箭头横坐标取**目标格子的中心**（`cellOf`），所以多条同源边各自指向自己的目标格。
  */
 function routesOf(
   layers: Layer[],
   ids: string[][],
   edges: GraphEdge[],
   m: BandMetrics,
-  /** 节点 id → 显示名（对等链路两端要在图上写出名字）。 */
+  /** 节点 id → 显示名。 */
   labels: Map<string, string>,
+  /** 节点 id → 它那一格的左边界/宽（同层对等链路要画到格子上）。 */
+  cellOf: Map<string, { left: number; width: number }>,
 ): Routes {
   const index = new Map<string, number>();
   ids.forEach((list, position) => list.forEach((id) => index.set(id, position)));
   const bucketed: GraphEdge[][] = Array.from({ length: Math.max(0, layers.length - 1) }, () => []);
   const peers: PeerEdge[][] = layers.map(() => []);
+  /** 格子的中心 x；找不到（层被拆成立柱那类）就回退到内容区中线。 */
+  const centerOf = (id: string): number => {
+    const cell = cellOf.get(id);
+    return cell ? cell.left + cell.width / 2 : CONTENT_W / 2;
+  };
   for (const edge of edges) {
     const from = index.get(edge.from);
     const to = index.get(edge.to);
@@ -293,22 +345,24 @@ function routesOf(
         fromLabel: labels.get(edge.from) ?? edge.from,
         toLabel: labels.get(edge.to) ?? edge.to,
         lines: raw ? lineCount(raw, labelWidth, FONT.sub) : 0,
+        fromX: centerOf(edge.from),
+        toX: centerOf(edge.to),
       });
       continue;
     }
     // 落点：相邻层用它们自己的边界；隔层的边落在靠下那个边界上。
     const boundary = Math.min(from, to);
-    bucketed[boundary]?.push(
-      raw && Math.abs(from - to) > 1
-        ? { ...edge, label: `${layers[to].label ?? edge.to}：${raw}` }
-        : edge,
-    );
+    // 标签**逐字照写 spec**：不补层名、不拼端点——否则就不是 spec 里的标签了（owner 硬规）。
+    bucketed[boundary]?.push(edge);
   }
   const connectors: Connector[] = bucketed.map((list) => {
     if (!list.length) return { edges: [], height: 6 };
     const found = list.map((edge) => ({
       label: edge.label?.trim() ?? '',
       up: (index.get(edge.to) ?? 0) < (index.get(edge.from) ?? 0),
+      // 箭头扎在**目标格**的中心：三条「下达任务」箭头因此分别落在三个执行组的正上方。
+      x: centerOf(edge.to),
+      labelWidth: (edge.label?.trim() ?? '') ? textWidth(edge.label!.trim(), FONT.sub) : 0,
     }));
     const laneH = LINE.sub + 2;
     return {
@@ -335,18 +389,19 @@ function gridHtml(cells: Cell[]): string {
     .join('')}</div>`;
 }
 
-/** 层内对等链路：`[源] ————标签————> [目标]`，标签写在线上面，不压线。 */
+/** 层内对等链路：在下层画一条从源格中心到目标格中心的箭头，标签在线上方（无节点名）。 */
 function peersHtml(peers: PeerEdge[]): string {
   if (!peers.length) return '';
   const rows = peers
-    .map(
-      (peer) =>
-        `<div class="peer" style="height:${peerHeight(peer)}px"><span class="pn">${esc(
-          peer.fromLabel,
-        )}</span><span class="pa">${peer.label ? `<span class="pt">${esc(peer.label)}</span>` : ''}<i class="pl"></i></span><span class="pn">${esc(
-          peer.toLabel,
-        )}</span></div>`,
-    )
+    .map((peer) => {
+      const left = Math.min(peer.fromX, peer.toX);
+      const right = Math.max(peer.fromX, peer.toX);
+      const back = peer.toX < peer.fromX;
+      return `<div class="peer" style="height:${peerHeight(peer)}px"><span class="pa" style="flex:0 0 auto;width:${Math.max(
+        26,
+        Math.round(right - left),
+      )}px;margin-left:${Math.round(left)}px">${peer.label ? `<span class="pt" data-edge-label="1">${esc(peer.label)}</span>` : ''}<i class="pl${back ? ' back' : ''}"></i></span></div>`;
+    })
     .join('');
   return `<div class="peers">${rows}</div>`;
 }
@@ -373,21 +428,36 @@ function layerHtml(layer: Layer, m: BandMetrics): string {
 }
 
 /** 一条通道：每条边一根竖箭头（多边时横向错开），标签在箭头右侧（不压线）。 */
-function connHtml(connector: Connector, indent: number): string {
+/**
+ * 一条通道：每条边一根竖箭头，箭头横坐标 = **目标格子的中心**（不是通道中线），
+ * 标签跟在箭头旁边、占自己 lane 那一行。
+ *
+ * 为什么不再用「通道居中的一根箭头 + 右侧一列标签」：三条「下达任务」全堆在中线，
+ * 读者无法看出哪条到哪个组；贴到目标格上方后，箭头自己就指向了它。标签各自落在自己的
+ * lane 行里，所以横坐标相近也不会相互遮。
+ */
+function connHtml(connector: Connector, indent: number, width = CONTENT_W): string {
   if (!connector.edges.length) return `<div class="gap" style="height:${connector.height}px"></div>`;
+  const laneH = LINE.sub + 2;
   const stems = connector.edges
     .map((edge, position) => {
-      const offset = (2 * position - (connector.edges.length - 1)) * 4;
-      const left = offset === 0 ? '50%' : offset > 0 ? `calc(50% + ${offset}px)` : `calc(50% - ${-offset}px)`;
-      return `<i class="stem${edge.up ? ' up' : ''}" style="left:${left}"></i>`;
+      const top = 2 + position * laneH;
+      // 同一 x 上的多条边向两边错开 5px，线不重合。
+      const twins = connector.edges.filter((other) => Math.abs(other.x - edge.x) < 3).length;
+      const offset = twins > 1 ? (position % 2 === 0 ? -5 : 5) : 0;
+      return `<i class="stem${edge.up ? ' up' : ''}" style="left:${Math.round(edge.x + offset)}px;top:${top - 2}px;bottom:auto;height:${connector.height - top + 2}px"></i>`;
     })
     .join('');
   const caps = connector.edges
-    .map((edge, position) =>
-      edge.label
-        ? `<span class="cap" style="top:${2 + position * (LINE.sub + 2)}px">${esc(edge.label)}</span>`
-        : '',
-    )
+    .filter((edge) => edge.label)
+    .map((edge) => {
+      const top = 2 + connector.edges.indexOf(edge) * laneH;
+      const right = edge.x + 8 + edge.labelWidth > width - 4;
+      const style = right
+        ? `right:${Math.round(width - edge.x + 8)}px;top:${top}px;max-width:${Math.round(Math.max(24, edge.x - 12))}px;text-align:right`
+        : `left:${Math.round(edge.x + 8)}px;top:${top}px;max-width:${Math.round(Math.max(24, width - edge.x - 12))}px`;
+      return `<span class="cap" data-edge-label="1" style="${style}">${esc(edge.label)}</span>`;
+    })
     .join('');
   return `<div class="conn" style="height:${connector.height}px;${
     indent ? `margin-left:${indent}px` : ''
@@ -425,6 +495,32 @@ interface Layout {
   connectors: Connector[];
 }
 
+/**
+ * 节点 id → 它那一格的左边界与宽（同层对等链路要画到格子上）。
+ *
+ * 单节点层被展开成 `items` 格子时，格子数 ≠ 节点数：那个节点占整层。
+ */
+function cellBoxesOf(layers: Layer[], ids: string[][]): Map<string, { left: number; width: number }> {
+  const map = new Map<string, { left: number; width: number }>();
+  layers.forEach((layer, position) => {
+    const layerIds = ids[position] ?? [];
+    const cells = layer.groups.flatMap((group) => group.cells);
+    if (cells.length !== layerIds.length) {
+      const first = cells[0];
+      const last = cells[cells.length - 1];
+      if (first && last) {
+        for (const id of layerIds) map.set(id, { left: first.left, width: last.left + last.width - first.left });
+      }
+      return;
+    }
+    layerIds.forEach((id, index) => {
+      const cell = cells[index];
+      if (cell) map.set(id, { left: cell.left, width: cell.width });
+    });
+  });
+  return map;
+}
+
 /** A：层带从上到下堆，层间一条通道。 */
 function stackLayout(
   spec: DiagramSpec,
@@ -434,7 +530,7 @@ function stackLayout(
 ): Layout {
   const layers = bands.map((band) => layerOf(band, CONTENT_W, m, groupCards));
   const ids = bands.map((band) => band.nodes.map((node) => node.id));
-  const routes = routesOf(layers, ids, spec.edges, m, labelsOf(bands));
+  const routes = routesOf(layers, ids, spec.edges, m, labelsOf(bands), cellBoxesOf(layers, ids));
   layers.forEach((layer, position) => {
     layer.peers = routes.peers[position] ?? [];
     layer.height += layer.peers.length ? m.cellGap + peersHeight(layer.peers) : 0;
@@ -501,7 +597,7 @@ function foundationLayout(spec: DiagramSpec, bands: Band[], m: BandMetrics): Lay
   const roofBand = ordered[0];
   const baseBand = ordered[ordered.length - 1];
   const innerBands = ordered.slice(1, -1);
-  const cellCount = (band: Band) => cellsOf(band.nodes).length;
+  const cellCount = (band: Band) => cellsOf(band.nodes, band.label).length;
   const coreBands = innerBands.filter((band) => cellCount(band) <= CORE_MAX_CELLS);
   const wideBands = innerBands.filter((band) => cellCount(band) > CORE_MAX_CELLS);
 
@@ -523,7 +619,7 @@ function foundationLayout(spec: DiagramSpec, bands: Band[], m: BandMetrics): Lay
   // 走线按"从上到下"的视觉顺序：屋顶 → 满宽层 → 台身层 → 地基。
   const visual = [roof, ...wides, ...cores, base];
   const ids = [roofBand, ...wideBands, ...coreBands, baseBand].map((band) => band.nodes.map((node) => node.id));
-  const routes = routesOf(visual, ids, spec.edges, m, labelsOf(bands));
+  const routes = routesOf(visual, ids, spec.edges, m, labelsOf(bands), cellBoxesOf(visual, ids));
   visual.forEach((layer, position) => {
     layer.peers = routes.peers[position] ?? [];
     layer.height += layer.peers.length ? m.cellGap + peersHeight(layer.peers) : 0;

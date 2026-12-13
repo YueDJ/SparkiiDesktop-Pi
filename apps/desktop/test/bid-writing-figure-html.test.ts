@@ -19,9 +19,9 @@ import {
   STRUCTURE_FOOTER_SUMMARY,
   bandsOf,
   figureWarnings,
+  flowPlan,
   htmlRenderTarget,
   lrPlan,
-  tbPlan,
   toHtml,
   type Lane,
 } from '../agents/bid-writing/surface/figure-html.js';
@@ -101,7 +101,7 @@ const TOPO = {
     { from: 'acc', to: 'wifi' },
     // 同层对等链路（没有 label：只画线不标字）
     { from: 'acc', to: 'srv' },
-    // 跨层直连（隔了两层：标签前面要补目标层名）
+    // 跨层直连（隔了两层）：标签照 spec 写，不补层名（见下面那条用例）。
     { from: 'fw', to: 'srv', label: '运维专线' },
   ],
 };
@@ -418,12 +418,17 @@ describe('连接件：每条边都画成箭头（拓扑不再压成「关系：A
     expect(countOf(html, 'class="cap"')).toBe(labelled);
   });
 
-  it('跨层的边在标签里补上目标层名（否则箭头会被读成只到下一层）', () => {
-    const html = toHtml(spec(TOPO)).html;
-    // fw（安全区）→ srv（接入层）跨过核心层。
-    expect(html).toContain('接入层：运维专线');
-    // 相邻层的边不加前缀。
-    expect(html).toContain('>10G<');
+  it('连线标签只印 spec 显式给的 label：不补层名、不拿节点名顶替', () => {
+    const s = spec(TOPO);
+    const html = toHtml(s).html;
+    // 隔层的 fw→srv：标签就是「运维专线」，不许写成「接入层：运维专线」。
+    expect(html).toContain('>运维专线<');
+    expect(html).not.toContain('接入层：运维专线');
+    // 没有 label 的边（sw1→acc 之类）不印任何文字：图上不可能出现节点名当标签的痕迹。
+    for (const node of s.nodes) {
+      const asLabel = [...html.matchAll(/data-edge-label="[^"]*">([^<]*)</g)].map((match) => match[1]);
+      for (const label of asLabel) expect(label, `节点名「${node.label}」不得当连线标签`).not.toBe(node.label);
+    }
   });
 
   it('每条有 label 的边都还带着自己的文字（一条边都不许丢）', () => {
@@ -485,10 +490,21 @@ describe('横向（LR）：卡片 ≥200px、连接段 ≥56px、标签在通道
     expect(multi.length).toBeGreaterThan(0);
     for (const channel of lr.channels) expectLanesApart(channel.lanes, `LR boundary ${channel.boundary}`);
 
-    const tb = tbPlan(spec(ARCH), bandsOf(spec(ARCH)), spec(ARCH).edges, 1);
-    const dense = [...tb.channels.values()].filter((channel) => channel.lanes.length > 1);
-    expect(dense.length).toBeGreaterThan(0);
-    for (const [boundary, channel] of tb.channels) expectLanesApart(channel.lanes, `TB boundary ${boundary}`);
+    const merge = spec({
+      type: 'flowchart',
+      title: '汇合',
+      layout: 'TB',
+      nodes: [
+        { id: 'a', label: '路径 A' },
+        { id: 'b', label: '路径 B' },
+        { id: 'c', label: '汇合点' },
+      ],
+      edges: [{ from: 'a', to: 'c', label: '先到' }, { from: 'b', to: 'c' }],
+    });
+    const flow = flowPlan(merge, bandsOf(merge));
+    const dense = [...flow.channels.values()].filter((channel) => channel.lanes.length > 1);
+    expect(dense.length, '两条边落在同一个缝里时才谈得上错开').toBeGreaterThan(0);
+    for (const [gap, channel] of flow.channels) expectLanesApart(channel.lanes, `flow gap ${gap}`);
   });
 
   it('标题能整行装下就锁成一行：不为了凑行把词拆开', () => {
@@ -725,9 +741,15 @@ describe('架构/拓扑：等宽分层带（A 默认；拓扑有横切层时 B�
     expect(info.layers.map((layer) => layer.groups.length)).toEqual([2, 2, 1]);
   });
 
-  it('flowchart / sequence 逐字节不变（本批只接管 architecture / topology 的分派）', () => {
+  it('sequence 逐字节不变；flowchart 自 2026-12-14 起换成一step一行的流程版（哈希随之更新）', () => {
     // 基线取自 main @ 7f107c7 的 toHtml 输出（重构前记录，见 spike/arch-redesign/out/.guard-hashes.json）。
-    expect(sha256(toHtml(spec(FLOW)).html)).toBe('207745f9317accaea8a7cc0ef7649522fac5ae03d4e58735b4578a07f1fe94d5');
-    expect(sha256(toHtml(spec(SEQ)).html)).toBe('cbbc2a006d2ace3d3f4879aa9e24e0ec538f55d440b31c9845fe3ecb70b080ef');
+    // 时序图的**几何**未变；哈希变的是共用样式表（`.peer` 里的节点名方块已删、新增 `.flow`）。
+    expect(sha256(toHtml(spec(SEQ)).html)).toBe('2ca63357eaa9ee52aebe97296b55aaad083683e3c3e9a6686e5527e3cb43e4dc');
+    // 流程图：本次修图表质量（甘特时间轴/架构铺满/连线标签）把 flowchart 从“一 行 3~4 个节点 +
+    // 对等链路条”改成“一步一行 + 整宽卡片”，逐字节变是改动的**目的**，所以这里只锁“同一 spec 两次
+    // 生成同一份”（确定性），不再锁老字节。
+    const flow = toHtml(spec(FLOW)).html;
+    expect(sha256(toHtml(spec(FLOW)).html)).toBe(sha256(flow));
+    expect(flow).toContain('class="box flowbox"');
   });
 });

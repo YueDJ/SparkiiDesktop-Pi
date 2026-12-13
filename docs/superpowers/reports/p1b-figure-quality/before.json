@@ -1,0 +1,279 @@
+[
+  {
+    "name": "emergency-flow",
+    "type": "flowchart",
+    "canvas": {
+      "w": 577,
+      "h": 355
+    },
+    "minFontPx": 12,
+    "minFontText": "发现",
+    "printScale": 1,
+    "minFontPt": 9,
+    "overlaps": 0,
+    "worstOverlap": null,
+    "fillWidth": 100,
+    "fillHeight": 101.7,
+    "margins": {
+      "top": 2,
+      "right": 0,
+      "bottom": -8,
+      "left": 0
+    },
+    "scrollHeight": 363,
+    "edgeLabels": [
+      "封存留样与送检",
+      "原因排查",
+      "封存留样与送检",
+      "更换部件与管路消杀",
+      "复检",
+      "更换部件与管路消杀",
+      "校方确认后恢复供水",
+      "合格",
+      "复检",
+      "校方确认后恢复供水",
+      "更换部件与管路消杀",
+      "不合格",
+      "复检",
+      "校方确认后恢复供水",
+      "事件复盘与预防措施",
+      "更换部件与管路消杀",
+      "校方确认后恢复供水",
+      "事件复盘与预防措施"
+    ],
+    "expectEdgeLabels": 2,
+    "ganttTicks": []
+  },
+  {
+    "name": "impl-org",
+    "type": "architecture",
+    "canvas": {
+      "w": 577,
+      "h": 323
+    },
+    "minFontPx": 12,
+    "minFontText": "决策层",
+    "printScale": 1,
+    "minFontPt": 9,
+    "overlaps": 0,
+    "worstOverlap": null,
+    "fillWidth": 100,
+    "fillHeight": 97.5,
+    "margins": {
+      "top": 2,
+      "right": 0,
+      "bottom": 6,
+      "left": 0
+    },
+    "scrollHeight": 323,
+    "edgeLabels": [
+      "授权",
+      "下达任务",
+      "下达任务",
+      "下达任务",
+      "保障",
+      "保障"
+    ],
+    "expectEdgeLabels": 6,
+    "ganttTicks": []
+  },
+  {
+    "name": "impl-schedule",
+    "type": "gantt",
+    "canvas": {
+      "w": 577,
+      "h": 305
+    },
+    "minFontPx": 12,
+    "minFontText": "准备阶段",
+    "printScale": 1,
+    "minFontPt": 9,
+    "overlaps": 11,
+    "worstOverlap": {
+      "depth": 3,
+      "a": "准备阶段",
+      "b": "项目启动与合同交底",
+      "area": 150
+    },
+    "fillWidth": 100,
+    "fillHeight": 97.4,
+    "margins": {
+      "top": 2,
+      "right": 0,
+      "bottom": 6,
+      "left": 0
+    },
+    "scrollHeight": 305,
+    "edgeLabels": [],
+    "expectEdgeLabels": 0,
+    "ganttTicks": []
+  },
+  {
+    "name": "install-flow",
+    "type": "flowchart",
+    "canvas": {
+      "w": 577,
+      "h": 371
+    },
+    "minFontPx": 12,
+    "minFontText": "水电条件 · 安装空间 · 管路走向",
+    "printScale": 1,
+    "minFontPt": 9,
+    "overlaps": 0,
+    "worstOverlap": null,
+    "fillWidth": 100,
+    "fillHeight": 102.2,
+    "margins": {
+      "top": 2,
+      "right": 0,
+      "bottom": -10,
+      "left": 0
+    },
+    "scrollHeight": 381,
+    "edgeLabels": [
+      "点位方案确认",
+      "现场勘查",
+      "点位方案确认",
+      "水电接入与管路敷设",
+      "设备就位与固定",
+      "水电接入与管路敷设",
+      "设备就位与固定",
+      "设备就位与固定",
+      "管路连接与电气接线",
+      "设备就位与固定",
+      "管路连接与电气接线",
+      "通水冲洗与保压试验",
+      "单机调试与平台联网",
+      "通水冲洗与保压试验",
+      "单机调试与平台联网",
+      "单机调试与平台联网",
+      "清洗消毒与末次冲洗",
+      "单机调试与平台联网",
+      "清洗消毒与末次冲洗",
+      "点位验收与启用",
+      "合格",
+      "水质检测",
+      "清洗消毒与末次冲洗",
+      "点位验收与启用",
+      "水质检测",
+      "清洗消毒与末次冲洗"
+    ],
+    "expectEdgeLabels": 2,
+    "ganttTicks": []
+  },
+  {
+    "name": "iot-platform",
+    "type": "architecture",
+    "canvas": {
+      "w": 577,
+      "h": 322
+    },
+    "minFontPx": 12,
+    "minFontText": "应用层",
+    "printScale": 1,
+    "minFontPt": 9,
+    "overlaps": 0,
+    "worstOverlap": null,
+    "fillWidth": 100,
+    "fillHeight": 97.5,
+    "margins": {
+      "top": 2,
+      "right": 0,
+      "bottom": 6,
+      "left": 0
+    },
+    "scrollHeight": 322,
+    "edgeLabels": [
+      "查询/告警",
+      "数据接入",
+      "采集上传",
+      "运行数据"
+    ],
+    "expectEdgeLabels": 4,
+    "ganttTicks": []
+  },
+  {
+    "name": "ops-workflow",
+    "type": "flowchart",
+    "canvas": {
+      "w": 577,
+      "h": 343
+    },
+    "minFontPx": 12,
+    "minFontText": "平台自动告警 · 师生报修 · 巡检发现",
+    "printScale": 1,
+    "minFontPt": 9,
+    "overlaps": 0,
+    "worstOverlap": null,
+    "fillWidth": 100,
+    "fillHeight": 98.5,
+    "margins": {
+      "top": 2,
+      "right": 0,
+      "bottom": 3,
+      "left": 0
+    },
+    "scrollHeight": 343,
+    "edgeLabels": [
+      "问题来源",
+      "工单受理与分级",
+      "派单至驻校运维",
+      "到场排查",
+      "到场排查",
+      "维修与部件更换",
+      "维修与部件更换",
+      "水质影响判定",
+      "可能影响水质",
+      "不影响水质",
+      "复检与恢复供水",
+      "用户确认与工单关闭",
+      "用户确认与工单关闭",
+      "月度统计与改进"
+    ],
+    "expectEdgeLabels": 2,
+    "ganttTicks": []
+  },
+  {
+    "name": "water-process",
+    "type": "flowchart",
+    "canvas": {
+      "w": 577,
+      "h": 364
+    },
+    "minFontPx": 12,
+    "minFontText": "取水",
+    "printScale": 1,
+    "minFontPt": 9,
+    "overlaps": 0,
+    "worstOverlap": null,
+    "fillWidth": 100,
+    "fillHeight": 115.7,
+    "margins": {
+      "top": 2,
+      "right": 0,
+      "bottom": -59,
+      "left": 0
+    },
+    "scrollHeight": 427,
+    "edgeLabels": [
+      "预处理（PP 棉过滤）",
+      "预处理（PP 棉过滤）",
+      "活性炭吸附",
+      "预处理（PP 棉过滤）",
+      "活性炭吸附",
+      "核心膜处理",
+      "监测：采样",
+      "终端取水龙头",
+      "加热单元",
+      "终端取水龙头",
+      "末端采样",
+      "终端取水龙头",
+      "在线水质与流量监测",
+      "末端采样",
+      "终端取水龙头",
+      "在线水质与流量监测"
+    ],
+    "expectEdgeLabels": 2,
+    "ganttTicks": []
+  }
+]

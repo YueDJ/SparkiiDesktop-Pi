@@ -1,0 +1,28 @@
+{
+  "type": "flowchart",
+  "title": "直饮水处理工艺流程",
+  "layout": "TB",
+  "nodes": [
+    { "id": "in", "label": "市政自来水进水", "group": "取水", "icon": "water" },
+    { "id": "pre", "label": "预处理（PP 棉过滤）", "group": "净化", "items": ["5μm 拦截泥沙铁锈"] },
+    { "id": "carbon", "label": "活性炭吸附", "group": "净化", "items": ["去除余氯与异味"] },
+    { "id": "membrane", "label": "核心膜处理", "group": "净化", "items": ["超滤/纳滤/反渗透"] },
+    { "id": "tank", "label": "不锈钢储水罐", "group": "储存", "items": ["316L 内胆", "液位控制"] },
+    { "id": "sterile", "label": "末端杀菌", "group": "消毒", "items": ["紫外线杀菌", "臭氧/循环抑菌"] },
+    { "id": "heat", "label": "加热单元", "group": "供水", "items": ["步进式加热", "防干烧"] },
+    { "id": "out", "label": "终端取水龙头", "group": "供水", "items": ["常温水/温开水"] },
+    { "id": "monitor", "label": "在线水质与流量监测", "group": "监测", "items": ["浊度/TDS/流量", "数据回传平台"] }
+  ],
+  "edges": [
+    { "from": "in", "to": "pre" },
+    { "from": "pre", "to": "carbon" },
+    { "from": "carbon", "to": "membrane" },
+    { "from": "membrane", "to": "tank" },
+    { "from": "tank", "to": "sterile" },
+    { "from": "sterile", "to": "heat" },
+    { "from": "heat", "to": "out" },
+    { "from": "membrane", "to": "monitor", "label": "采样" },
+    { "from": "out", "to": "monitor", "label": "末端采样" }
+  ],
+  "style": { "palette": "blue", "language": "zh-CN" }
+}
