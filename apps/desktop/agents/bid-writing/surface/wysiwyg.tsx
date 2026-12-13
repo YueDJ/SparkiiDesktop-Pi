@@ -10,10 +10,15 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
+import type { PipelineFigureSnapshot } from '../../../shared/artifacts/pipeline-events.js';
 import { parseBlocks, type Block } from './block-merge.js';
 import { stripRepeatedChapterHeading } from './chapter-heads.js';
-import { isPendingRef, parsePendingRef } from '../../../shared/figures/figure-placeholder.js';
+import { isPendingRef, parsePendingRef, pendingFigureFile } from '../../../shared/figures/figure-placeholder.js';
+import { useArtifactVersions } from './use-artifact-versions.js';
+import { usePipelineState, failedFigures } from './use-pipeline-state.js';
+import { useFigureBytes } from './use-figure-bytes.js';
+import { FigureView } from './figure-state-view.js';
+import { collectFigureRefs, parseFigureRef, uniqueFigurePaths } from './figure-refs.js';
 
 /**
  * `pending:` 素材占位在编辑器里的样子（P2b）。
@@ -42,12 +47,19 @@ function PendingFigure({ src, alt }: { src: string; alt: string }) {
   // 引用里如果带了名称，就放进 tooltip，不在正文里自作主张改掉它。
   const parsed = parsePendingRef(readableRef(src));
   const name = alt.trim() || '未命名素材';
+  // P1b：占位也是图节点。它没有 `{{fig:}}`/字节可读，但 DOM 上必须有二维状态属性
+  // （否则 `bw-fig-ph` 这类灰虚线框就是“无状态即缺陷”的反例）。
   return (
     <div
-      className="bw-fig-pending"
+      className="bw-fig bw-fig-pending"
       role="figure"
       aria-label={`素材待插入：${name}`}
       data-pending-figure={name}
+      data-figure-state="placeholder"
+      data-figure-ref="resolved"
+      data-figure-name={pendingFigureFile(parsed?.name ?? name).replace(/\.png$/, '')}
+      data-figure-version=""
+      data-figure-bytes="ready"
       title={parsed ? `素材待插入：${parsed.name}（建议：${parsed.hint}）` : '素材待插入（引用里没有写素材名称）'}
     >
       <span className="bw-fig-pending-badge">待插入</span>
@@ -58,58 +70,58 @@ function PendingFigure({ src, alt }: { src: string; alt: string }) {
   );
 }
 
-function api(): SparkiiApi {
-  return ((window as unknown as { sparkii?: SparkiiApi }).sparkii ?? {}) as SparkiiApi;
+/** 图节点从顶层一次订阅里拿到的全部状态（不在每张图上各开一条订阅）。 */
+export interface FigureViewContext {
+  tasks: Map<string, PipelineFigureSnapshot>;
+  versions: Map<string, string>;
+  versionsReady: boolean;
+  total: number;
+  onRetry?(name: string): void;
+  onRemove?(src: string): void;
+  onKeepManual?(name: string): void;
+  onRedrawManual?(name: string): void;
 }
 
-interface VisibleImageProps {
+interface FigureNodeProps {
   src: string;
   alt: string;
   sessionId: string | null;
   onEdit: (src: string) => void;
+  ctx: FigureViewContext;
 }
 
-/** Render a workspace image as a visible block by loading bytes via P1 read. */
-function VisibleImage({ src, alt, sessionId, onEdit }: VisibleImageProps) {
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    let objectUrl: string | null = null;
-    let cancelled = false;
-    if (!sessionId || !src || /^https?:/i.test(src)) { setUrl(null); return; }
-    // Figure refs are stored as `figures/<name>.png` inside the manuscript MD;
-    // the actual bytes live in `output/figures/` (same mapping used by the
-    // compiler in ipc.ts). Resolve both shapes so the visible block loads.
-    const clean = src.replace(/^\.\//, '');
-    const workspacePath = clean.startsWith('figures/')
-      ? `output/${clean}`
-      : `output/manuscript/${clean}`;
-    const readBytes = api().workspaceReadBytes;
-    if (typeof readBytes !== 'function') return;
-    // Figures live in the fixed workspace, so load bytes through the fenced P1
-    // workspace IPC (workspace-relative path). `readDocumentBytes` requires an
-    // absolute/granted path and would deny a relative path (architect review 2).
-    void Promise.resolve(readBytes({ sessionId, path: workspacePath })).then((r: any) => {
-      if (cancelled || !r?.ok || typeof r.bytesBase64 !== 'string') return;
-      const bin = atob(r.bytesBase64);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      const blob = new Blob([bytes], { type: 'image/png' });
-      objectUrl = URL.createObjectURL(blob);
-      setUrl(objectUrl);
-    }).catch(() => {});
-    return () => { cancelled = true; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [src, sessionId]);
-  const startEdit = (event: { stopPropagation(): void }) => {
-    // 拦掉冒泡，也**不进**章节源码态：图源编辑是个弹窗，正文该留在渲染态
-    // （不然弹窗一关，被点的那个「编辑图源」按钮已经不在了，焦点无处可回）。
-    event.stopPropagation();
-    onEdit(src);
-  };
+/**
+ * 一张图 = 一条引用 + 一个状态快照 + 按 `(path, version)` 读的字节。
+ * 版本来自 pipeline 快照的 `pngVersion`，或 `useArtifactVersions` 的版本表；
+ * 两者都由事件驱动，`[src, sessionId]` 不再参与“要不要重读”的判断。
+ */
+function FigureNode({ src, alt, sessionId, onEdit, ctx }: FigureNodeProps) {
+  const ref = useMemo(() => parseFigureRef(src), [src]);
+  const path = ref?.kind === 'figure' || ref?.kind === 'asset' ? ref.path : null;
+  const task = ref?.kind === 'figure' ? ctx.tasks.get(ref.name) ?? null : null;
+  const version = task?.pngVersion ?? (path ? ctx.versions.get(path) ?? null : null);
+  const bytes = useFigureBytes({
+    sessionId,
+    path,
+    version,
+    versionReady: ctx.versionsReady,
+    enabled: Boolean(path),
+  });
   return (
-    <span className="bw-fig" title="点击编辑图表源">
-      {url ? <img src={url} alt={alt} className="bw-fig-img" onClick={startEdit} /> : <span className="bw-fig-ph" onClick={startEdit}>[图：{alt}]（点击编辑）</span>}
-      <button className="bw-fig-edit" onClick={startEdit}>编辑图源</button>
-    </span>
+    <FigureView
+      src={src}
+      alt={alt}
+      name={ref?.name ?? src}
+      version={version}
+      task={task}
+      total={ctx.total}
+      bytes={bytes}
+      onEdit={onEdit}
+      onRetry={ctx.onRetry}
+      onRemove={ctx.onRemove}
+      onKeepManual={ctx.onKeepManual}
+      onRedrawManual={ctx.onRedrawManual}
+    />
   );
 }
 
@@ -167,17 +179,56 @@ export interface WysiwygProps {
    */
   fallbackEditId?: string | null;
   scrollTarget?: WysiwygScrollTarget;
+  /** P1b 红卡出口：重试该图的编译（主进程管线补出来）。 */
+  onRetryFigure?(name: string): void;
+  /** P1b：从正文里删掉这条图引用（图源文件不动）。 */
+  onRemoveFigure?(src: string): void;
+  /** 人工图 + 源已变：保留当前人工图。 */
+  onKeepManualFigure?(name: string): void;
+  /** 人工图 + 源已变：带 userConfirmed 令牌用新源重绘。 */
+  onRedrawManualFigure?(name: string): void;
+  /** 打开失败清单弹窗（正文里只留一行摘要 + 详情入口）。 */
+  onOpenFigureFailures?(): void;
 }
 
 export default function WysiwygEditor({
   value, sessionId, dirty, onChange, onSave, onEditFigure, placeholder,
   chapters, editingChapterId, onEditChapter, fallbackEditId, scrollTarget,
+  onRetryFigure, onRemoveFigure, onKeepManualFigure, onRedrawManualFigure, onOpenFigureFailures,
 }: WysiwygProps) {
   const [localEditing, setLocalEditing] = useState(false);
   // Chapter head the user just jumped to — highlighted briefly so the landing
   // point is recognisably a chapter start rather than "nothing happened".
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+
+  // ── P1b：状态与版本的唯一订阅面 ─────────────────────────────────────────
+  // 顶层一次 `usePipelineState` + 一次 `useArtifactVersions`（同一个 artifact
+  // 事件通道），图片节点只吃结果；不在每张图上各开一条订阅。
+  const markdownSources = useMemo(
+    () => (chapters && chapters.length > 0 ? chapters.map((doc) => doc.markdown) : [value]),
+    [chapters, value],
+  );
+  const figureRefs = useMemo(() => collectFigureRefs(markdownSources), [markdownSources]);
+  const figurePaths = useMemo(() => uniqueFigurePaths(figureRefs), [figureRefs]);
+  const pipeline = usePipelineState(sessionId);
+  const { versions: figureVersions, ready: figureVersionsReady } = useArtifactVersions(sessionId, figurePaths);
+  const figureContext = useMemo<FigureViewContext>(() => ({
+    tasks: pipeline.tasks,
+    versions: figureVersions,
+    versionsReady: figureVersionsReady,
+    total: pipeline.tasks.size,
+    onRetry: onRetryFigure,
+    onRemove: onRemoveFigure,
+    onKeepManual: onKeepManualFigure,
+    onRedrawManual: onRedrawManualFigure,
+  }), [pipeline.tasks, figureVersions, figureVersionsReady, onRetryFigure, onRemoveFigure, onKeepManualFigure, onRedrawManualFigure]);
+  // 组件身份必须稳定（否则 react-markdown 会把图块卸载重建、焦点掉回 body）。
+  // 最新状态走 ref，依赖只留 sessionId 与回调。
+  const figureContextRef = useRef(figureContext);
+  figureContextRef.current = figureContext;
+  const failures = failedFigures(pipeline.tasks);
+
   const controlled = editingChapterId !== undefined;
   const editing = controlled ? Boolean(editingChapterId) : localEditing;
   const blocks: Block[] = useMemo(() => {
@@ -223,11 +274,12 @@ export default function WysiwygEditor({
       // 素材占位不读字节（盘上还没有这张 PNG），就地画占位块。
       if (isPendingRef(source)) return <PendingFigure src={source} alt={altText} />;
       return (
-        <VisibleImage
+        <FigureNode
           src={source}
           alt={altText || '图'}
           sessionId={sessionId}
           onEdit={onEditFigure}
+          ctx={figureContextRef.current}
         />
       );
     },
@@ -324,6 +376,17 @@ export default function WysiwygEditor({
     <div className="bw-wysiwyg">
       <div className="bw-wysiwyg-bar">
         <span className="bw-wysiwyg-hint">{editing ? '编辑整章 Markdown' : '点击正文进入源码编辑'}</span>
+        {/* 渠道 2 之外的固定一行摘要：明细进弹窗（失败清单 JSON + 复制）。 */}
+        {!editing && failures.length > 0 && onOpenFigureFailures && (
+          <button
+            type="button"
+            className="bw-fig-fail-entry"
+            data-testid="figure-failures-open"
+            onClick={(event) => { event.stopPropagation(); onOpenFigureFailures(); }}
+          >
+            {failures.length} 张图需要处理 · 详情
+          </button>
+        )}
         {editing && (
           <>
             {dirty && <span className="bw-dirty-chip">未保存</span>}

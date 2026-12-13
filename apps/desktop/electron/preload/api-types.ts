@@ -627,6 +627,12 @@ export interface SparkiiApi {
   artifactsVersions(req: { sessionId: string; paths: string[] }): Promise<Record<string, string>>;
   /** P0：sessionId → workspaceId（+ 当前事件序号），渲染层据此过滤产物事件。 */
   artifactsResolveWorkspace(req: { sessionId: string }): Promise<ArtifactWorkspaceRef>;
+  /** P1b 图位出口：人点「重试」→ 清零有界尝试并重新入队（不写正文、不改图源）。 */
+  figureRetry(req: { sessionId: string; name: string }): Promise<{ ok: boolean; reason?: string }>;
+  /** P1b：人工图 + 源已变时选「保留人工图」→ 只清 specDrift，不动 PNG。 */
+  figureKeepManual(req: { sessionId: string; name: string }): Promise<{ ok: boolean; reason?: string }>;
+  /** P1b：人工图 + 源已变时选「用新源重绘」→ 必须带 userConfirmed 令牌（先备份再写回）。 */
+  figureRedraw(req: { sessionId: string; name: string; token: string }): Promise<{ ok: boolean; reason?: string }>;
   /** Generic SVG/HTML → PNG render (bundled Chromium) written into the fixed workspace. */
   renderDiagram(req: {
     sessionId: string;

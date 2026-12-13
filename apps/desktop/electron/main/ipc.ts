@@ -1054,6 +1054,36 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     if (!sessionId) return null;
     return artifacts.resolveWorkspace(sessionId);
   });
+  // ── P1b 图位出口（渲染层三个按钮的主进程入口）─────────────────────────
+  // 只接受 sessionId + 图名；workspaceId 由主进程自己解析，渲染层不持有内部身份。
+  const pipelineAction = async (
+    req: { sessionId?: unknown; name?: unknown; token?: unknown },
+    run: (input: { workspaceId: string; name: string; token: string }) => Promise<{ ok: boolean; reason?: string }>,
+    fallback: string,
+  ) => {
+    const sessionId = String(req?.sessionId ?? '');
+    const name = String(req?.name ?? '').trim();
+    if (!sessionId || !name) return { ok: false, reason: '缺少会话或图名' };
+    if (!figurePipeline) return { ok: false, reason: '图管线未就绪' };
+    const resolved = await artifacts.resolveWorkspace(sessionId);
+    if (!resolved?.workspaceId) return { ok: false, reason: '工作区未就绪' };
+    try {
+      return await run({
+        workspaceId: resolved.workspaceId,
+        name,
+        token: String(req?.token ?? ''),
+      });
+    } catch (error) {
+      return { ok: false, reason: error instanceof Error ? error.message : fallback };
+    }
+  };
+  ipcMain.handle('sparkii:figureRetry', async (_e, req: { sessionId?: unknown; name?: unknown }) =>
+    pipelineAction(req, (input) => figurePipeline!.retry({ workspaceId: input.workspaceId, name: input.name }), '重试失败'));
+  ipcMain.handle('sparkii:figureKeepManual', async (_e, req: { sessionId?: unknown; name?: unknown }) =>
+    pipelineAction(req, (input) => figurePipeline!.keepManual({ workspaceId: input.workspaceId, name: input.name }), '保留人工图失败'));
+  ipcMain.handle('sparkii:figureRedraw', async (_e, req: { sessionId?: unknown; name?: unknown; token?: unknown }) =>
+    pipelineAction(req, (input) => figurePipeline!.acceptRedraw(input), '重绘失败'));
+
 
   // ── 记忆模块（平台能力；文件为真相源，SQLite 为派生索引） ────────────────
   const memoryService = () => {

@@ -51,7 +51,7 @@ import type { WorkspaceFileFence } from '../security/workspace-file-service.js';
 import { createFigureQueue, type FigureQueue, type FigureQueueFailure, type FigureRenderOutcome } from './figure-queue.js';
 import { createPipelinePrincipal, type PipelinePrincipal } from './pipeline-principal.js';
 import { createLeaseResolver, type LeaseSessionRecord, type LeaseResolver } from './leases.js';
-import { figurePngPath, figureSpecPath, promoteFigurePng } from './promote.js';
+import { figurePngPath, figureSpecPath, promoteFigurePng, promoteManualFigurePng } from './promote.js';
 import { versionOf } from './version.js';
 
 export interface FigurePipelineRenderRequest {
@@ -110,8 +110,16 @@ export interface FigurePipeline {
   }): Promise<{ ok: boolean; reason?: string }>;
   /** 当前会话租约（测试/审计用）。 */
   leaseOf(workspaceId: string): string | null;
+  /** P1b 红卡出口：清零终态失败的有界尝试并重新入队（人点「重试」）。 */
+  retry(input: { workspaceId: string; name: string }): Promise<PipelineActionResult>;
+  /** P1b 人工图：只清 `specDrift`，PNG 一个字节不动（「保留人工图」）。 */
+  keepManual(input: { workspaceId: string; name: string }): Promise<PipelineActionResult>;
+  /** P1b 人工图：带 `userConfirmed` 令牌用新源重绘（备份 → 写回 → 审计）。 */
+  acceptRedraw(input: { workspaceId: string; name: string; token: string }): Promise<PipelineActionResult>;
   dispose(): void;
 }
+
+export type PipelineActionResult = { ok: true } | { ok: false; reason: string };
 
 const FIGURE_FILE_RE = /^(.+)\.(json|png|drawio)$/i;
 const STATE_PATH = 'output/.pipeline/state.json';
@@ -507,7 +515,7 @@ export function createFigurePipeline(deps: FigurePipelineDeps): FigurePipeline {
     name: string;
     specVersion: string;
     printProfile: string;
-  }): Promise<FigureRenderOutcome> {
+  }, options?: { token?: string }): Promise<FigureRenderOutcome> {
     const state = states.get(job.workspaceId);
     if (!state) return { ok: false, code: 'NO_SESSION', message: '工作区未注册' };
     const specBytes = await readRel(state, figureSpecPath(job.name));
@@ -541,14 +549,24 @@ export function createFigurePipeline(deps: FigurePipelineDeps): FigurePipeline {
       return { ok: false, code: 'RENDER_FAILED', message: rendered.error ?? '渲染失败' };
     }
     if (!rendered.png) return { ok: false, code: 'RENDER_FAILED', message: '渲染器没有返回 PNG' };
-    const promoted = await promoteFigurePng(principal, {
-      workspaceRoot: state.root,
-      workspaceId: state.workspaceId,
-      sessionId: state.sessionId,
-      name: job.name,
-      specVersion: specHash,
-      png: rendered.png,
-    });
+    const promoted = options?.token
+      ? await promoteManualFigurePng(principal, {
+        workspaceRoot: state.root,
+        workspaceId: state.workspaceId,
+        sessionId: state.sessionId,
+        name: job.name,
+        specVersion: specHash,
+        png: rendered.png,
+        token: options.token,
+      })
+      : await promoteFigurePng(principal, {
+        workspaceRoot: state.root,
+        workspaceId: state.workspaceId,
+        sessionId: state.sessionId,
+        name: job.name,
+        specVersion: specHash,
+        png: rendered.png,
+      });
     if (!promoted.ok) return { ok: false, code: promoted.code, message: promoted.reason };
     // 写入后立刻回读事实，队列的 transition 发布才是 current（不是 stale）。
     await refreshSome(state, [job.name]);
@@ -660,6 +678,67 @@ export function createFigurePipeline(deps: FigurePipelineDeps): FigurePipeline {
 
     leaseOf(workspaceId) {
       return states.get(workspaceId)?.sessionId ?? null;
+    },
+
+    async retry(input) {
+      const state = states.get(input.workspaceId);
+      if (!state || state.disposed) return { ok: false, reason: '工作区未注册' };
+      const fact = state.facts.get(input.name);
+      if (!fact?.spec) return { ok: false, reason: '没有可重绘的图源' };
+      // 人工图（无 sparkii、无老管线 mxfile）永不自动覆盖；要重绘走「用新源重绘」。
+      if (fact.png && !fact.png.provenance && !fact.png.legacyOwn) {
+        return { ok: false, reason: '这是一张人工图，不能用重试覆盖' };
+      }
+      const cache = state.cache.get(input.name) ?? {};
+      delete cache.lastError;
+      delete cache.lastCompiledSpecHash;
+      cache.attempts = 0;
+      state.cache.set(input.name, cache);
+      persistState(state);
+      // 先发布一次（failed → stale），再入队（队列 onTransition 会发 rendering）。
+      publish(state);
+      enqueueFigure(state, input.name);
+      return { ok: true };
+    },
+
+    async keepManual(input) {
+      const state = states.get(input.workspaceId);
+      if (!state || state.disposed) return { ok: false, reason: '工作区未注册' };
+      const fact = state.facts.get(input.name);
+      if (!fact?.spec) return { ok: false, reason: '没有可保留的图源变化' };
+      const cache = state.cache.get(input.name) ?? {};
+      cache.specDrift = false;
+      cache.observedSpecHash = fact.spec.version;
+      state.cache.set(input.name, cache);
+      persistState(state);
+      publish(state);
+      return { ok: true };
+    },
+
+    async acceptRedraw(input) {
+      const state = states.get(input.workspaceId);
+      if (!state || state.disposed) return { ok: false, reason: '工作区未注册' };
+      const token = String(input.token ?? '').trim();
+      if (!token) return { ok: false, reason: '缺少人工确认令牌，未写回' };
+      const fact = state.facts.get(input.name);
+      if (!fact?.spec) return { ok: false, reason: '没有可重绘的图源' };
+      const outcome = await renderFigure({
+        workspaceId: state.workspaceId,
+        name: input.name,
+        specVersion: fact.spec.version,
+        printProfile: PRINT_PROFILE,
+      }, { token });
+      if (!outcome.ok) return { ok: false, reason: outcome.message ?? '重绘失败' };
+      const cache = state.cache.get(input.name) ?? {};
+      cache.specDrift = false;
+      cache.observedSpecHash = fact.spec.version;
+      cache.lastCompiledSpecHash = fact.spec.version;
+      cache.attempts = 0;
+      delete cache.lastError;
+      state.cache.set(input.name, cache);
+      persistState(state);
+      publish(state);
+      return { ok: true };
     },
 
     dispose() {

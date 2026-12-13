@@ -24,6 +24,11 @@ export interface ArtifactVersionsState {
   versions: Map<string, string>;
   /** 最近一条**被接受**的事件（seq 单调递增）；调用方据此决定要不要重读正文。 */
   batch: ArtifactEventBatch | null;
+  /**
+   * 挂载时的版本快照已尝试过一轮（成功/不可用都算）。P1b 按版本读图的订阅方用它
+   * 区分「还在等版本」与「根本没有版本可等」：前者停在 loading，后者才允许降级读取。
+   */
+  ready: boolean;
 }
 
 function sparkiiApi(): Partial<SparkiiApi> {
@@ -43,6 +48,7 @@ export function useArtifactVersions(
 ): ArtifactVersionsState {
   const [versions, setVersions] = useState<Map<string, string>>(() => new Map());
   const [batch, setBatch] = useState<ArtifactEventBatch | null>(null);
+  const [ready, setReady] = useState(false);
   // 路径数组每次渲染都是新引用：用 join 出来的 key 当依赖，避免每帧重订阅。
   const pathKey = paths.join('\n');
   const pathsRef = useRef<readonly string[]>(paths);
@@ -59,6 +65,7 @@ export function useArtifactVersions(
       seqRef.current = 0;
       setVersions(new Map());
       setBatch(null);
+      setReady(false);
     }
     if (!sessionId) return undefined;
     const api = sparkiiApi();
@@ -120,6 +127,8 @@ export function useArtifactVersions(
         });
       } catch {
         // 观测能力不可用（旧主进程 / 测试桩）不影响写作：正文仍由打开会话时的整本读取兜底。
+      } finally {
+        if (!cancelled) setReady(true);
       }
     })();
 
@@ -129,5 +138,5 @@ export function useArtifactVersions(
     };
   }, [sessionId, pathKey, workspaceKey ?? '']);
 
-  return { versions, batch };
+  return { versions, batch, ready };
 }

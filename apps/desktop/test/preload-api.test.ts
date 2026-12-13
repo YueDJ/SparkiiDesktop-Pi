@@ -11,7 +11,7 @@ describe('sparkii api shape', () => {
   it('exposes the expected method names', () => {
     const names = [
       'getLocalSubject', 'chooseDocument', 'readDocumentBytes', 'parseDocumentPreview', 'runWorkflow', 'prompt', 'listPendingApprovals', 'decideApproval', 'getPermissionModeState', 'setChatPermissionMode', 'queryAudit', 'getSettings', 'saveSettings', 'saveRagSettings', 'saveKnowledgeSettings', 'testRagConnection', 'listRagDatasets', 'testKnowledgeConnection', 'listKnowledgeDatasets', 'getApiKey', 'listModels', 'testConnection', 'listProviders', 'diagnostics', 'on',
-      'workspaceRead', 'workspaceReadBytes', 'workspaceWrite', 'workspaceWriteBytes', 'workspaceList', 'workspaceMkdir', 'workspaceDelete', 'workspaceRename', 'workspaceMove', 'artifactsVersions', 'artifactsResolveWorkspace', 'renderDiagram', 'compileDocx',
+      'workspaceRead', 'workspaceReadBytes', 'workspaceWrite', 'workspaceWriteBytes', 'workspaceList', 'workspaceMkdir', 'workspaceDelete', 'workspaceRename', 'workspaceMove', 'artifactsVersions', 'artifactsResolveWorkspace', 'figureRetry', 'figureKeepManual', 'figureRedraw', 'renderDiagram', 'compileDocx',
       'relocateWorkspace',
       'listMemories', 'addMemory', 'updateMemory', 'deleteMemory', 'resolvePending', 'archiveProject',
       'getMemorySettings', 'saveMemorySettings', 'rebuildMemoryIndex', 'repairProjectMemory', 'searchMemory',

@@ -35,6 +35,8 @@ import { buildIndex, loadIndex as loadMaterialIndex, loadMaterialDocs, retrieve 
 import { arrayBufferToBase64, importMaterialFiles, isTextFileName } from './material-import.js';
 import { extractSourceChips, sourceChip, type ContextBlock } from './context-lines.js';
 import { useArtifactVersions } from './use-artifact-versions.js';
+import { failedFigures, usePipelineState } from './use-pipeline-state.js';
+import { removeFigureRef } from './figure-refs.js';
 import { isArtifactChangePath } from '../../../shared/artifacts/paths.js';
 import { toolDenyLabel } from './denial-label.js';
 import { normalizeSpec, toDrawioXml } from './figure-converter.js';
@@ -702,6 +704,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   // 老项目图表批量重渲（图本来就是旧口径 640px 宽 → 现在按 1803px 重出）。
   const [figureBatchBusy, setFigureBatchBusy] = useState(false);
   const [figureBatchReport, setFigureBatchReport] = useState<FigureBatchResult | null>(null);
+  // P1b：图位失败清单（主界面只留一行摘要，明细进弹窗 + 复制）。
+  const [figureFailuresOpen, setFigureFailuresOpen] = useState(false);
   // 版本回看面板：历史版本列表 + 预览 + 恢复（数据早就在 output/versions/，缺的是界面）。
   const [versionPanelOpen, setVersionPanelOpen] = useState(false);
   // 投标要求矩阵（只读）：数据源是工作区的 input/requirements.json。
@@ -1767,6 +1771,10 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const artifactPaths = useMemo(() => artifactPathKey.split('\n'), [artifactPathKey]);
   const { batch: artifactBatch } = useArtifactVersions(sessionId, artifactPaths, activeProject?.workspacePath);
   const lastArtifactSeqRef = useRef(0);
+  // P1b：图状态只吃 `kind:'pipeline'` 事件（不调 status 快照 API）。顶栏异常入口与
+  // 正文里的图位共用同一份快照；WysiwygEditor 里也有一个订阅面（同一通道）。
+  const figurePipeline = usePipelineState(sessionId, activeProject?.workspacePath);
+  const figureFailures = useMemo(() => failedFigures(figurePipeline.tasks), [figurePipeline.tasks]);
 
   useEffect(() => {
     if (!artifactBatch) return;
@@ -2823,6 +2831,69 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     setEditingFigure(null);
   }, [sessionId, editingFigure]);
 
+  // ── P1b 图位三个出口（重试 / 编辑图源 / 删除引用）────────────────────
+  const retryFigure = useCallback(async (name: string) => {
+    if (!sessionId) return;
+    const run = api().figureRetry;
+    if (typeof run !== 'function') { notify('当前主进程不支持图重试，请重启应用', 'error'); return; }
+    try {
+      const result = await run({ sessionId, name });
+      if (!result?.ok) notify(`重试失败：${result?.reason ?? '未知原因'}`, 'error');
+      else notify(`已重新提交「${name}」，补齐后会自动替换`, 'info');
+    } catch (error) {
+      notify(`重试失败：${error instanceof Error ? error.message : String(error)}`, 'error');
+    }
+  }, [sessionId, notify]);
+
+  const keepManualFigure = useCallback(async (name: string) => {
+    if (!sessionId) return;
+    const run = api().figureKeepManual;
+    if (typeof run !== 'function') { notify('当前主进程不支持保留人工图，请重启应用', 'error'); return; }
+    try {
+      const result = await run({ sessionId, name });
+      if (!result?.ok) notify(`保留人工图失败：${result?.reason ?? '未知原因'}`, 'error');
+      else notify(`已保留「${name}」的人工图，图源变化不再提示`, 'ok');
+    } catch (error) {
+      notify(`保留人工图失败：${error instanceof Error ? error.message : String(error)}`, 'error');
+    }
+  }, [sessionId, notify]);
+
+  const redrawManualFigure = useCallback(async (name: string) => {
+    if (!sessionId) return;
+    const run = api().figureRedraw;
+    if (typeof run !== 'function') { notify('当前主进程不支持重绘人工图，请重启应用', 'error'); return; }
+    try {
+      // 令牌只证明“人点过这个按钮”：由渲染层生成，主进程先备份原字节再写回。
+      const token = `ui-confirm-${Date.now()}-${name}`;
+      const result = await run({ sessionId, name, token });
+      if (!result?.ok) notify(`重绘失败：${result?.reason ?? '未知原因'}`, 'error');
+      else notify(`已按新源重绘「${name}」，原图已备份`, 'ok');
+    } catch (error) {
+      notify(`重绘失败：${error instanceof Error ? error.message : String(error)}`, 'error');
+    }
+  }, [sessionId, notify]);
+
+  const removeFigureReference = useCallback(async (src: string) => {
+    if (!sessionId || !activeProject) return;
+    const doc = fullChapters.find((chapter) => chapter.markdown.includes(src));
+    if (!doc) { notify('没有在这章正文里找到这条图引用', 'error'); return; }
+    const chapter = activeProject.chapters.find((item) => item.id === doc.chapterId);
+    if (!chapter?.file) { notify('该章节没有正文文件，无法删除引用', 'error'); return; }
+    const next = removeFigureRef(doc.markdown, src);
+    if (next === doc.markdown) { notify('没有匹配到这条图引用，未做改动', 'error'); return; }
+    const ok = await writeChapter(sessionId, chapter.file, next);
+    if (!ok) { notify('删除引用失败：没有写入权限或文件被占用', 'error'); return; }
+    setFullChapters((prev) => prev.map((item) => (
+      item.chapterId === doc.chapterId ? { ...item, markdown: next } : item
+    )));
+    if (activeChapter === doc.chapterId) {
+      chapterBaseRef.current = next;
+      setChapterText(next);
+      markChapterDirty(false);
+    }
+    notify('已删除图引用（图源文件保留在 output/figures）', 'ok');
+  }, [sessionId, activeProject, fullChapters, activeChapter, notify, markChapterDirty]);
+
   /**
    * 「重渲图表」— 把项目里已有的图按当前打印口径重出一遍（正文引用不动）。
    * 只动 `output/figures/*.png`：没有结构化源、PNG 里没有内嵌源（人工替换过的图）
@@ -2943,6 +3014,11 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   }
 
   const requirementCounts = countRequirements(requirements.state === 'ok' ? requirements.data.items : []);
+  // 顶栏异常入口：失败图数 + 对账失败（两类都必须能点开看明细）。
+  const figureAttention = figureFailures.length + (figurePipeline.reconcile?.error ? 1 : 0);
+  const figureFailureSummary = figurePipeline.reconcile?.error
+    ? `图表对账失败：${figurePipeline.reconcile.error.message}`
+    : `${figureFailures.length} 张图渲染失败`;
   // 顶栏进度必须是真的：只有「定稿」计入。老项目的 0/0 是从前那个空转字段，不看它。
   const projectProgress = chapterProgress(activeProject?.chapters ?? []);
   // 删除确认：子树上挂了几条要求 —— 删完清单会显示「章节已删除」。
@@ -3003,6 +3079,17 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
             )}
           </button>
           <span className="bw-topbar-title">{activeProject?.name ?? '标书项目'}</span>
+          {figureAttention > 0 && (
+            <button
+              type="button"
+              className="bw-btn bw-fig-warn"
+              data-testid="figure-failures-open-topbar"
+              title="查看图表失败清单（可复制）"
+              onClick={() => setFigureFailuresOpen(true)}
+            >
+              图表异常 {figureAttention}
+            </button>
+          )}
           <span className="bw-topbar-progress" data-testid="chapter-progress" title="章节进度：只有「定稿」计入">
             {formatChapterProgress(projectProgress)}
           </span>
@@ -3404,6 +3491,11 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
             }}
             onSave={async () => { await saveChapter(); setEditingChapterId(null); }}
             onEditFigure={openFigureSource}
+            onRetryFigure={(name) => void retryFigure(name)}
+            onRemoveFigure={(src) => void removeFigureReference(src)}
+            onKeepManualFigure={(name) => void keepManualFigure(name)}
+            onRedrawManualFigure={(name) => void redrawManualFigure(name)}
+            onOpenFigureFailures={() => setFigureFailuresOpen(true)}
             chapters={fullChapters}
             editingChapterId={editingChapterId}
             onEditChapter={(id) => void editChapterFromBlock(id)}
@@ -3565,6 +3657,17 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         payload={detailPayload?.payload ?? ''}
         onClose={() => setDetailPayload(null)}
         testId="notice-detail-dialog"
+      />
+      {/* P1b：图表失败清单（渠道 4）——明细来自 `pipeline` 事件流，不轮询；可复制。 */}
+      <PayloadDialog
+        open={figureFailuresOpen}
+        title={`图表异常（${figureFailures.length}）`}
+        meta={activeProject?.workspacePath ? `${activeProject.workspacePath} · output/figures` : 'output/figures'}
+        summary={figureFailureSummary}
+        hint="修好图源或点「重试」后再导出"
+        payload={JSON.stringify({ figures: figureFailures, reconcile: figurePipeline.reconcile }, null, 2)}
+        onClose={() => setFigureFailuresOpen(false)}
+        testId="figure-failures-dialog"
       />
     </div>
   );
