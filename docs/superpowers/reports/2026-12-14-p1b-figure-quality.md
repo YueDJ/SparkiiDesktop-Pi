@@ -3,7 +3,7 @@
 - 日期：2026-12-14｜分支 `YueDJ/figure-quality`｜base = origin/main `89cd802a`（开工时确认未前进）
 - 夹具：`silver-pebble-3mf/output/figures/*.json` 7 份**逐字复制**到 `apps/desktop/test/fixtures/figure-quality/`（不另造样例）
 - 前后对比图：`docs/superpowers/reports/p1b-figure-quality/{before,after}/<name>.png`（走管线真渲染器，1803px @300ppi，与 Word 里同源）
-- 原始数据：同目录 `before.json` / `after.json`（**同一套**度量代码；before 是 `git stash` 回 base 重渲重量）
+- 原始数据：同目录 `before.json` / `after.json`（**同一套**度量代码；before 是 `git stash` 回 base 重渲重量）；CI 与本机数一致，见 `2026-12-14-p1b-figure-quality.data.md`
 
 ## 一、7 张图的四个数（改前 → 改后）
 
@@ -55,4 +55,4 @@
 | 同一份 spec 输出在 586px 与 1831@300ppi 都成立 | 绿：9.14pt / scale 1.000 | 同上（`DISPLAY_WIDTH_PX` 断言） |
 | 前后对比图 | 7×2 | `p1b-figure-quality/{before,after}/` |
 | `pnpm -r typecheck` | 0 错误 | 本机 |
-| CI | 见 PR（新增「装 Chromium」步，闸门不许 skip） | `.github/workflows/ci.yml` |
+| CI | 绿（PR #138，run 49129808680）：`Test Files 406 passed | 4 skipped`，失败文件集为空 | `.github/workflows/ci.yml` + `.data.md` |
