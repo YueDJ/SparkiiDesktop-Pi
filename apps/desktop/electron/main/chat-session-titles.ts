@@ -1,5 +1,5 @@
 /**
- * `project.json` display titles for `sparkii:listChatSessions` (main process only).
+ * `project.json` 的展示标题 **与** 来源字段（main process only）。
  *
  * Why this module exists: a session whose Pi jsonl has no `name` yet (a project
  * created but never chatted with, or right after a restart) has no title of its
@@ -17,16 +17,22 @@
  *  - **bounded concurrency** — cold scans overlap independent admissions
  *    instead of paying them one after another;
  *  - **mtime revalidation** — a warm call only `stat`s `project.json` and reuses
- *    the cached title while the file is untouched, so a steady-state list does
+ *    the cached value while the file is untouched, so a steady-state list does
  *    no admission at all. A rename/edit/new project bumps mtime and the next
  *    call reads again, which is the invalidation rule.
  *
+ * PR-4a reuses exactly this machinery for one more reader: 「这条商机是不是已经
+ * 导入过一份标书项目」(`findLatestBySource`)。它要读的是同一批 `project.json`，
+ * 而「按工作区去重 + 4 路并发 + mtime 缓存」三件事完全一样，所以**不另写遍历器**：
+ * 缓存里存的是解析后的摘要（标题 / 状态 / 来源），两个读者各取所需。
+ *
  * Security note: the cache is keyed by `workspacePath`, but the file is never
  * read by that path. Content still comes from the fenced service, keyed by a
- * real session record id — the same session whose row is waiting for the title,
- * so the admitted workspace is the one the row actually belongs to. Only the
- * *mtime* of the candidate path is taken directly (no content, no bytes leave
- * the main process), and only to decide whether the cached value is stale.
+ * real session record id — the same session whose row is waiting for the title
+ * (or whose project is being matched), so the admitted workspace is the one the
+ * row actually belongs to. Only the *mtime* of the candidate path is taken
+ * directly (no content, no bytes leave the main process), and only to decide
+ * whether the cached value is stale.
  */
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -42,6 +48,33 @@ export interface ChatSessionTitleRow {
 export type FencedReadResult =
   | { ok: true; content?: unknown }
   | { ok: false };
+
+/** `project.json.source` 里判重相关的部分（只在雷达导入的项目上有）。 */
+export interface ProjectSourceTag {
+  kind?: string;
+  targetTenderId?: string;
+  importedAt?: number;
+}
+
+/** 缓存里存的解析结果：标题、状态、来源一次解析，多个读者共用。 */
+export interface ProjectFileSummary {
+  name?: string;
+  status?: string;
+  source?: ProjectSourceTag;
+}
+
+/** 判重命中：一份 `project.json.source` 匹配的已导入项目。 */
+export interface ProjectSourceHit {
+  /** 该工作区的会话 id（渲染层用它 `openAgentSession`，**不**新建任何东西）。 */
+  sessionId: string;
+  workspacePath: string;
+  /** `project.json.name`。 */
+  name?: string;
+  /** `project.json.status`（`setup` / `drafting` / `exported`）。 */
+  status?: string;
+  /** `source.importedAt`（缺失按 0 算，只用于多份并存时选最新）。 */
+  importedAt: number;
+}
 
 export interface ProjectTitleResolverDeps {
   /**
@@ -60,7 +93,16 @@ export interface ProjectTitleResolverDeps {
 export interface ProjectTitleResolver {
   /** Fill `row.title` for every untitled row that has a readable project.json. */
   apply: (rows: ChatSessionTitleRow[]) => Promise<void>;
-  /** Drop every cached title (tests, or a caller that knows the files moved). */
+  /**
+   * 按来源键找「已经导入过的那一份」：扫这些会话所在工作区的 `project.json`，
+   * 取 `source` 命中且 `importedAt` 最新的一份（plan §6-C3 的 supersede 规则）。
+   * **只读**：不建会话、不建工作区，读不到就是 `null`。
+   */
+  findLatestBySource: (
+    rows: ChatSessionTitleRow[],
+    match: (source: ProjectSourceTag) => boolean,
+  ) => Promise<ProjectSourceHit | null>;
+  /** Drop every cached summary (tests, or a caller that knows the files moved). */
   clearCache: () => void;
   /** Cached workspace count (diagnostics). */
   cacheSize: () => number;
@@ -71,7 +113,7 @@ const DEFAULT_CACHE_LIMIT = 512;
 
 interface CacheEntry {
   mtime: number | null;
-  title: string | null;
+  summary: ProjectFileSummary | null;
 }
 
 function workspaceKey(workspacePath: string): string {
@@ -90,16 +132,37 @@ async function defaultProjectMtime(workspacePath: string): Promise<number | null
   }
 }
 
-/** Same acceptance rule the list has always used for `project.json.name`. */
-function titleFromResult(result: FencedReadResult): string | null {
+/**
+ * Same acceptance rule the list has always used for `project.json.name`, plus the
+ * status / `source` the import-dedupe reader needs. One parse, one cache entry.
+ */
+function summaryFromResult(result: FencedReadResult): ProjectFileSummary | null {
   if (!result.ok || typeof result.content !== 'string') return null;
   try {
-    const parsed = JSON.parse(result.content) as { name?: unknown };
-    if (typeof parsed?.name === 'string' && parsed.name.trim()) return parsed.name.trim();
+    const parsed = JSON.parse(result.content) as { name?: unknown; status?: unknown; source?: unknown };
+    const summary: ProjectFileSummary = {};
+    if (typeof parsed?.name === 'string' && parsed.name.trim()) summary.name = parsed.name.trim();
+    if (typeof parsed?.status === 'string') summary.status = parsed.status;
+    const source = sourceTag(parsed?.source);
+    if (source) summary.source = source;
+    return summary;
   } catch {
     // Malformed project.json must not fail the list; keep the original fallback.
   }
   return null;
+}
+
+/** `source` 只在 shape 对时才算数：没有 `targetTenderId` 的对象判重时会误命中。 */
+function sourceTag(value: unknown): ProjectSourceTag | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const targetTenderId = typeof record.targetTenderId === 'string' ? record.targetTenderId.trim() : '';
+  if (!targetTenderId) return undefined;
+  return {
+    ...(typeof record.kind === 'string' ? { kind: record.kind } : {}),
+    targetTenderId,
+    ...(typeof record.importedAt === 'number' && Number.isFinite(record.importedAt) ? { importedAt: record.importedAt } : {}),
+  };
 }
 
 export function createProjectTitleResolver(deps: ProjectTitleResolverDeps): ProjectTitleResolver {
@@ -107,11 +170,11 @@ export function createProjectTitleResolver(deps: ProjectTitleResolverDeps): Proj
   const concurrency = Math.max(1, deps.concurrency ?? DEFAULT_CONCURRENCY);
   const cacheLimit = Math.max(1, deps.cacheLimit ?? DEFAULT_CACHE_LIMIT);
   const cache = new Map<string, CacheEntry>();
-  const inFlight = new Map<string, Promise<string | null>>();
+  const inFlight = new Map<string, Promise<ProjectFileSummary | null>>();
 
-  const remember = (key: string, mtime: number | null, title: string | null) => {
+  const remember = (key: string, mtime: number | null, summary: ProjectFileSummary | null) => {
     cache.delete(key);
-    cache.set(key, { mtime, title });
+    cache.set(key, { mtime, summary });
     while (cache.size > cacheLimit) {
       const oldest = cache.keys().next();
       if (oldest.done) break;
@@ -123,28 +186,38 @@ export function createProjectTitleResolver(deps: ProjectTitleResolverDeps): Proj
     key: string,
     workspacePath: string,
     sessionId: string,
-  ): Promise<string | null> => {
+  ): Promise<ProjectFileSummary | null> => {
     const mtime = await readMtime(workspacePath);
     const cached = cache.get(key);
-    if (cached && cached.mtime === mtime) return cached.title;
+    if (cached && cached.mtime === mtime) return cached.summary;
 
     const running = inFlight.get(key);
     if (running) return running;
 
     const pending = (async () => {
       try {
-        const title = titleFromResult(await deps.readProjectFile(sessionId));
-        remember(key, mtime, title);
-        return title;
+        const summary = summaryFromResult(await deps.readProjectFile(sessionId));
+        remember(key, mtime, summary);
+        return summary;
       } catch {
         // A denied/failed read keeps whatever we had cached; the row just stays untitled.
-        return cached?.title ?? null;
+        return cached?.summary ?? null;
       } finally {
         inFlight.delete(key);
       }
     })();
     inFlight.set(key, pending);
     return pending;
+  };
+
+  /** One worker per slot over a shared cursor: the same bounded-concurrency scan for both readers. */
+  const scan = async <T>(items: T[], visit: (item: T) => Promise<void>): Promise<void> => {
+    if (items.length === 0) return;
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < items.length) await visit(items[next++]);
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
   };
 
   const apply = async (rows: ChatSessionTitleRow[]): Promise<void> => {
@@ -158,27 +231,50 @@ export function createProjectTitleResolver(deps: ProjectTitleResolverDeps): Proj
       if (group) group.rows.push(row);
       else groups.set(key, { workspacePath, sessionId: row.id, rows: [row] });
     }
-    if (groups.size === 0) return;
-
-    const targets = [...groups.entries()];
-    let next = 0;
-    const worker = async (): Promise<void> => {
-      while (next < targets.length) {
-        const [key, group] = targets[next++];
-        const title = await load(key, group.workspacePath, group.sessionId);
-        if (!title) continue;
-        for (const row of group.rows) {
-          if (!row.title) row.title = title;
-        }
+    await scan([...groups.entries()], async ([key, group]) => {
+      const title = (await load(key, group.workspacePath, group.sessionId))?.name;
+      if (!title) return;
+      for (const row of group.rows) {
+        if (!row.title) row.title = title;
       }
-    };
-    await Promise.all(
-      Array.from({ length: Math.min(concurrency, targets.length) }, () => worker()),
-    );
+    });
+  };
+
+  const findLatestBySource = async (
+    rows: ChatSessionTitleRow[],
+    match: (source: ProjectSourceTag) => boolean,
+  ): Promise<ProjectSourceHit | null> => {
+    // 与 `apply` 的同一份去重口径：同一工作区只读一次；这里**不**按标题过滤，
+    // 有标题的会话也可能是那个项目（标题是 Pi jsonl 的 name，不是判重依据）。
+    const groups = new Map<string, { workspacePath: string; sessionId: string }>();
+    for (const row of rows) {
+      const workspacePath = String(row.workspacePath ?? '').trim();
+      if (!workspacePath) continue;
+      const key = workspaceKey(workspacePath);
+      if (!groups.has(key)) groups.set(key, { workspacePath, sessionId: row.id });
+    }
+    const hits: ProjectSourceHit[] = [];
+    await scan([...groups.entries()], async ([key, group]) => {
+      const summary = await load(key, group.workspacePath, group.sessionId);
+      const source = summary?.source;
+      if (!summary || !source || !match(source)) return;
+      hits.push({
+        sessionId: group.sessionId,
+        workspacePath: group.workspacePath,
+        ...(summary.name ? { name: summary.name } : {}),
+        ...(summary.status ? { status: summary.status } : {}),
+        importedAt: source.importedAt ?? 0,
+      });
+    });
+    if (hits.length === 0) return null;
+    // supersede（plan §6-C3）：同一商机多份时，`importedAt` 最新的那份是当前项目。
+    hits.sort((a, b) => b.importedAt - a.importedAt);
+    return hits[0];
   };
 
   return {
     apply,
+    findLatestBySource,
     clearCache: () => {
       cache.clear();
       inFlight.clear();

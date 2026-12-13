@@ -2750,6 +2750,45 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     return { ok: true };
   });
 
+  /**
+   * 只读判重：「这条商机是不是已经导入过一份项目了？」
+   *
+   * 为什么在主进程：跨导航幂等不可能活在渲染层的 `Map` 里——导入成功就切到标书写作，
+   * 雷达 surface 卸载、`Map` 随之销毁，切回来再点同一商机就会建第二份项目 + 第二条会话
+   * （真机实测，见 docs/verification/2026-12-13-bid-import-real-device.md §4）。
+   * 判据只能是盘上的 `project.json.source.targetTenderId`。
+   *
+   * 扫描/缓存**完全复用** `chat-session-titles.ts` 那一套（按工作区去重、4 路并发、
+   * mtime 缓存），不另写遍历器；同一个工作区只会被 fenced 读一次，两个读者共享。
+   * 只读：不建会话、不建工作区、不写任何文件；读不到/被拒 → `null`（调用方回落到普通导入）。
+   * 命中多份时取 `source.importedAt` 最新的那一份（plan §6-C3 的 supersede）。
+   */
+  ipcMain.handle('sparkii:bidImportLookup', async (_event, agentId: string, targetTenderId: string) => {
+    if (typeof agentId !== 'string' || !agentId || !rt.agents.has(agentId)) return null;
+    const target = typeof targetTenderId === 'string' ? targetTenderId.trim() : '';
+    if (!target) return null;
+    try {
+      // 会话行来自会话表（`list()` 已脱敏）：id 与渲染层手里的那个一致，
+      // `openAgentSession` / fenced 读都接受它；`profileId` 决定只看这个智能体的项目。
+      const rows = rt.chatSessions.list()
+        .filter((record) => record.profileId === agentId)
+        .map((record) => ({ id: record.id, workspacePath: record.workspacePath }));
+      const hit = await resolveProjectTitles.findLatestBySource(
+        rows,
+        (source) => source.targetTenderId === target,
+      );
+      if (!hit) return null;
+      return {
+        sessionId: hit.sessionId,
+        ...(hit.name ? { projectName: hit.name } : {}),
+        ...(hit.status ? { status: hit.status } : {}),
+        ...(hit.importedAt ? { importedAt: hit.importedAt } : {}),
+      };
+    } catch {
+      return null;
+    }
+  });
+
   ipcMain.handle('sparkii:isolateSession', async (_event, sessionId: string) => {
     if (!rt.sessionIsolation) return { ok: false, error: { code: 'SESSION_ISOLATION_UNAVAILABLE', message: '会话隔离暂不可用' } };
     return rt.sessionIsolation(sessionId);

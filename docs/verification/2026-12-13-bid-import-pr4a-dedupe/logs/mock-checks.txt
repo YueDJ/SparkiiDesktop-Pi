@@ -1,0 +1,17 @@
+phase=mock tag=pr4a
+CHECK PASS landed in bid-writing setup stage
+CHECK PASS no "target is not in the known team catalogue"
+CHECK PASS no "网络连接中断"
+CHECK PASS project.json written in setup state :: [{"dir":"silver-crane-zct","file":"C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\bid-import-pr4a\\.e2e\\documents-mock-pr4a\\Sparkii\\workspaces\\bid-wri
+CHECK PASS project prefilled with name/client/deadline :: {"name":"[演示] 某写字楼商用净水租赁","client":"演示置业有限公司","deadline":"2027-01-07"}
+CHECK PASS source note records the tender id :: demo-tender-004
+CHECK PASS exactly one new bid-writing session :: 0 -> 1
+CHECK PASS no prompt was sent automatically (no user turn yet) :: {"file":"C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\bid-import-pr4a\\.e2e\\data-mock-pr4a\\pi-agent\\sessions\\2026-12-13T05-55-57-992Z_01a26df8-e5a8-
+CHECK PASS zero native dialogs during the import
+CHECK PASS same tender: exactly 1 project.json after 3 more clicks :: ["silver-crane-zct"]
+CHECK PASS only one new bid-writing session in total :: 1 -> 1
+CHECK PASS slot says 已导入 · 打开标书项目 :: 已导入 · 打开标书项目
+CHECK PASS no connector.target.unknown_denied in this run :: []
+CHECK PASS connector.target.allowed exists :: [{"ts":1797141357957,"actor":"desktop:YDJ","action":"connector.target.allowed","resource":"external-service:tender-radar","decision":"allowed","payload_summary"
+CHECK PASS still zero native dialogs at the end
+RESULT mock: 15/15 PASS

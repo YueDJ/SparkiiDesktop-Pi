@@ -22,6 +22,11 @@ export interface TenderRadarPlatformApi {
   connectorValidateTarget?(service: string, targetTenderId: string, action?: string, sessionId?: string): Promise<{ ok: boolean; error?: string | { message: string } }>;
   /** 把已有会话交回壳层（壳层负责切过去）：导入成功后「已导入 · 打开标书项目」只调它，不新建。 */
   openAgentSession?(agentId: string, sessionId: string): Promise<{ ok: boolean; error?: string }>;
+  /**
+   * 只读判重（PR-4a）：这条商机是不是已经导入过一份项目。命中的话
+   * `project.json.source.targetTenderId` 就是它——跨导航（surface 重挂载）也不会重复建。
+   */
+  bidImportLookup?(agentId: string, targetTenderId: string): Promise<{ sessionId: string; projectName?: string; status?: string; importedAt?: number } | null>;
   /** Local (main-side) action, e.g. the view snapshot push from this surface. */
   connectorLocalAction?(service: string, action: string, args?: Record<string, unknown>, sessionId?: string): Promise<{ ok: boolean; data?: unknown; error?: string | { code?: string; message: string } }>;
   connectorRequest?(service: string, request: (Omit<TenderRadarTransportRequest, 'signal'> & { signalId?: string; action?: string })): Promise<ConnectorResponse>;

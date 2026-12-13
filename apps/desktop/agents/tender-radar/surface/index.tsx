@@ -19,7 +19,7 @@ import { ChatHeadMenu } from './components/chat-head-menu.js';
 import { SessionHistoryPanel, type SessionHistoryRow } from './components/session-history-panel.js';
 import { PrivacyLock, privacyAnnouncement } from './components/privacy-lock.js';
 import { SERVICE, describeError, platformApi, RadarApi } from './api-client.js';
-import { BID_IMPORT_AGENT, createBidImporter } from './bid-import.js';
+import { BID_IMPORT_AGENT, createBidImporter, type BidImportLookup } from './bid-import.js';
 import { BidImportSlot } from './components/bid-import-slot.js';
 import { PersonalStore } from './personal-store.js';
 import { sessionDisplayName, relativeTimeLabel } from '../../../src/session-display-name.js';
@@ -1074,7 +1074,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   }, [sendGuard]);
   /**
    * 导入到标书写作。三步分开：预检（动作名与导入同一个）、建会话、按钮回到哪个形态。
-   * 幂等/单飞/未知码都在 `createBidImporter` 里；这里只把三个 IPC 接上去。
+   * 幂等/单飞/未知码都在 `createBidImporter` 里；这里只把四个 IPC 接上去。
    */
   const bidImporter = useMemo(() => createBidImporter({
     validate: async (targetTenderId, action) => {
@@ -1092,7 +1092,24 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       }, []);
     },
     openSession: (sessionId) => platformApi().openAgentSession?.(BID_IMPORT_AGENT, sessionId),
+    // 持久判重：surface 重挂载（Map 冷）后靠它认出「这条商机已经导入过」。
+    lookup: async (targetTenderId) => platformApi().bidImportLookup?.(BID_IMPORT_AGENT, targetTenderId) ?? null,
   }), []);
+  /**
+   * 详情页打开时查一次判重。只在命中时记一笔：没命中不缓存“未导入”，因为
+   * 同一次挂载里刚导入成功的那份不需要再查（Map 已经记了）。
+   */
+  const [bidImportedInfo, setBidImportedInfo] = useState<Record<string, BidImportLookup>>({});
+  const selectedPrivate = selected ? isPrivate(selected) : false;
+  useEffect(() => {
+    if (!selectedId || selectedPrivate) return;
+    let alive = true;
+    void bidImporter.probe(selectedId).then((found) => {
+      if (!alive || !found) return;
+      setBidImportedInfo((current) => ({ ...current, [selectedId]: found }));
+    });
+    return () => { alive = false; };
+  }, [bidImporter, selectedId, selectedPrivate]);
   const runBidImport = async (item: Opportunity) => {
     if (isPrivate(item)) return;
     setBidBusyId(item.id);
@@ -1114,7 +1131,9 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     <BidImportSlot
       available={typeof platformApi().connectorValidateTarget === 'function' && typeof (platformApi() as OpenAgentApi).openAgentWithContext === 'function'}
       busy={bidBusyId !== null}
-      imported={Boolean(bidImporter.sessionFor(selected.id))}
+      imported={Boolean(bidImportedInfo[selected.id] ?? bidImporter.sessionFor(selected.id))}
+      projectName={bidImportedInfo[selected.id]?.projectName}
+      status={bidImportedInfo[selected.id]?.status}
       onImport={() => void runBidImport(selected)}
       onOpen={() => void openImportedBid(selected)}
     />

@@ -344,6 +344,9 @@ input[type=checkbox] { accent-color:var(--accent); }
 .detail-facts b, .detail-facts select { display:block; margin-top:3px; font-size:var(--fs-sm); color:var(--text); }
 .tender-radar .detail-facts select { height:30px; margin-top:3px; padding:0 22px 0 8px; border:1px solid var(--border-strong); border-radius:var(--r-ctl); background:var(--surface); color:var(--text); }
 .detail-actions { display:flex; gap:8px; margin:14px 0; flex-wrap:wrap; }
+/* 「已导入 · 打开标书项目」+ 次行项目名：按钮本身不能变宽，所以次行吊在它下面。 */
+.tender-radar .bid-import-slot { display:inline-flex; flex-direction:column; align-items:flex-start; gap:3px; }
+.tender-radar .bid-import-note { max-width:260px; font-size:var(--fs-2xs); color:var(--text-3); overflow-wrap:anywhere; }
 
 /* decision page: 结论条 / 事实表 / 匹配依据 / 折叠变更区 */
 .decision-bar { margin-top:12px; padding:12px 14px; border:1px solid var(--border); border-radius:var(--r-card); background:var(--surface-2); }

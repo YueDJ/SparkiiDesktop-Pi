@@ -315,6 +315,8 @@ export interface TenderHandoffImportResult {
  */
 export async function importTenderHandoff(deps: TenderHandoffImportDeps): Promise<TenderHandoffImportResult> {
   const { api, sessionId, workspacePath, dir, handoff } = deps;
+  // 导入时刻只取一次：来源说明里的时间与 project.json.source.importedAt 必须是同一个值。
+  const importedAt = Date.now();
   await ensureSkeleton(sessionId);
 
   const materials: MaterialImportFile[] = [];
@@ -340,7 +342,7 @@ export async function importTenderHandoff(deps: TenderHandoffImportDeps): Promis
   const note = await api.workspaceWrite({
     sessionId,
     path: SOURCE_NOTE_PATH,
-    content: sourceNote(handoff, saved),
+    content: sourceNote(handoff, saved, importedAt),
   });
   if (!note.ok) throw new Error('导入中止：写不进来源说明（input/来源-招标雷达.md）。');
 
@@ -357,6 +359,13 @@ export async function importTenderHandoff(deps: TenderHandoffImportDeps): Promis
   }
 
   const prefill = prefillProject(handoff.promptContext.tender);
+  /**
+   * 来源留痕（机器可读）：主进程按 `targetTenderId` 判「这条商机已经导入过」，
+   * 所以它必须落在 project.json 里，不能只写在 `input/来源-招标雷达.md` 的人读行里。
+   * `promptContext.targetTenderId` 是主进程核实过的那个 id；手工构造的交接单没有它时
+   * 退回 `tender.id`（雷达列表里的商机 id 与它是同一个值）。
+   */
+  const targetTenderId = asString(handoff.promptContext.targetTenderId) ?? asString(handoff.promptContext.tender.id) ?? '';
   const project: ProjectFile = {
     ...newProject({
       id: `bid-${Date.now()}`,
@@ -366,6 +375,7 @@ export async function importTenderHandoff(deps: TenderHandoffImportDeps): Promis
       deadline: prefill.deadline ?? undefined,
       template: undefined,
       knowledgeBases: prefill.knowledgeBases,
+      ...(targetTenderId ? { source: { kind: 'tender-radar', targetTenderId, importedAt } } : {}),
     }),
     status: 'setup',
   };

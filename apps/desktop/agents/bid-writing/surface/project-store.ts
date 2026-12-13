@@ -25,6 +25,23 @@ export interface KnowledgeBase {
   name: string;
 }
 
+/**
+ * 机器可读的来源留痕：**只有**「招标雷达 → 标书写作」导进来的项目才有。
+ *
+ * 为什么要有它：`input/来源-招标雷达.md` 里虽然写了商机 id，但那是给人看的；
+ * 跨导航判重（切到标书写作再切回雷达）需要一个能直接读的字段，否则同一商机
+ * 会被重复导入成第二份项目。判重的主进程侧只认 `targetTenderId`，不看别的。
+ *
+ * 手动新建的项目**不写**这个字段；历史项目反序列化后是 `undefined`，不做迁移。
+ */
+export interface ProjectSource {
+  kind: 'tender-radar';
+  /** 商机 id（雷达侧的 `targetTenderId`）：判重的键。 */
+  targetTenderId: string;
+  /** 导入时刻（毫秒）：同一商机有多份时取最新的一份。 */
+  importedAt: number;
+}
+
 export interface ProjectFile {
   id: string;
   name: string;
@@ -41,6 +58,8 @@ export interface ProjectFile {
   status: 'setup' | 'drafting' | 'exported';
   workspacePath: string;
   knowledgeBases: KnowledgeBase[];
+  /** 来源（只在雷达导入时存在；手动新建 / 历史项目没有）。 */
+  source?: ProjectSource;
   chapters: Chapter[];
   progress: { done: number; total: number };
   version: number;
@@ -69,6 +88,7 @@ export function newProject(input: {
   projectCode?: string;
   template?: string;
   knowledgeBases?: KnowledgeBase[];
+  source?: ProjectSource;
 }): ProjectFile {
   const now = Date.now();
   return {
@@ -81,6 +101,7 @@ export function newProject(input: {
     status: 'setup',
     workspacePath: input.workspacePath,
     knowledgeBases: input.knowledgeBases ?? [],
+    ...(input.source ? { source: { ...input.source } } : {}),
     chapters: EMPTY_CHAPTERS.map((c) => ({ ...c })),
     progress: { done: 0, total: EMPTY_CHAPTERS.length },
     version: 1,
@@ -108,8 +129,21 @@ export function normalizeProject(project: ProjectFile): ProjectFile {
   const chapters = Array.isArray(project.chapters) ? project.chapters : [];
   return {
     ...project,
+    // 来源只认形状对的那一种：手写/半截的 `source` 一律当成没有（否则判重会误命中）。
+    source: normalizeSource(project.source),
     chapters: chapters.map((chapter) => ({ ...chapter, status: chapterStatusOf(chapter) })),
   };
+}
+
+/** `source` 的形状校验：kind 必须是 `tender-radar`，targetTenderId 非空；否则 undefined。 */
+function normalizeSource(value: unknown): ProjectSource | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (record.kind !== 'tender-radar') return undefined;
+  const targetTenderId = typeof record.targetTenderId === 'string' ? record.targetTenderId.trim() : '';
+  if (!targetTenderId) return undefined;
+  const importedAt = typeof record.importedAt === 'number' && Number.isFinite(record.importedAt) ? record.importedAt : 0;
+  return { kind: 'tender-radar', targetTenderId, importedAt };
 }
 
 export async function writeProject(sessionId: string, project: ProjectFile): Promise<boolean> {

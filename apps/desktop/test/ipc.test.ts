@@ -2287,6 +2287,83 @@ describe('ipc provider handlers', () => {
       expect(notifications.filter((entry) => entry.channel === EVENT)).toHaveLength(1);
       expect(rt.chatSessions.create).not.toHaveBeenCalled();
     });
+
+    /**
+     * PR-4a：跨导航幂等。导入成功会切到标书写作 → 雷达 surface 卸载、渲染层的 `Map`
+     * 清空 → 切回来再点同一商机。旧行为是「又建一份」，所以判据只能是盘上的
+     * `project.json.source.targetTenderId`，而这个 IPC 只读、只认它。
+     */
+    it('finds the imported project from project.json.source without creating anything', async () => {
+      const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+      dirs.push(dataDir);
+      const piAgentDir = join(dataDir, 'pi-agent');
+      await mkdir(piAgentDir, { recursive: true });
+      const seeded = async (name: string, project: Record<string, unknown>) => {
+        const workspacePath = join(dataDir, name);
+        await mkdir(workspacePath, { recursive: true });
+        await writeFile(join(workspacePath, 'project.json'), JSON.stringify(project), 'utf8');
+        return workspacePath;
+      };
+      const radarWorkspace = await seeded('ws-radar', {
+        id: 'bid-1', name: '某园区直饮水设备采购', status: 'setup',
+        source: { kind: 'tender-radar', targetTenderId: TARGET, importedAt: 1700000000000 },
+      });
+      const manualWorkspace = await seeded('ws-manual', { id: 'bid-2', name: '手写的项目', status: 'drafting' });
+      const key = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      const pathProbe = {
+        inspect: async (t: string) => ({
+          displayPath: t, canonicalPath: t, identity: `object:${key(t)}`,
+          nearestExistingAncestor: t, isDirectory: true, isReparsePoint: false, exists: true, linkCount: 1,
+        }),
+        isSameOrDescendant: async (root: string, t: string) => key(t) === key(root) || key(t).startsWith(`${key(root)}/`),
+        isSameObject: async (a: string, b: string) => key(a) === key(b),
+      };
+      const rt = await makeRuntime({
+        dataDir, piAgentDir,
+        client: { send: async () => ({ success: true }) },
+        agents: new Map([['bid-writing', { id: 'bid-writing' }]]),
+        security: {
+          profilePolicies: new Map(), taskGrants: { onRevoke: () => () => {} },
+          hostShellReport: { version: 'v1', status: 'available', backend: 'host', executionBoundary: 'host', limitations: [] },
+          taskLifecycle: { active: vi.fn(() => undefined), end: vi.fn(async () => {}) },
+          pathProbe, protectedRoots: [],
+        },
+        audit: { append: vi.fn(async (e) => e) },
+      });
+      const session = (id: string, workspacePath: string) => ({
+        id, profileId: 'bid-writing', workspaceKind: 'auto' as const, workspacePath,
+        model: null, thinkingLevel: null, piSessionFile: null, createdAt: 1, updatedAt: 2,
+      });
+      const radarSession = session('radar-session-1', radarWorkspace);
+      const manualSession = session('manual-session', manualWorkspace);
+      let rows: Array<ReturnType<typeof session>> = [radarSession, manualSession];
+      rt.chatSessions.list = () => rows;
+      rt.chatSessions.get = ((id: string) => rows.find((row) => row.id === id) ?? null) as never;
+      const handlers = await registeredHandlers();
+      const lookup = handlers.get('sparkii:bidImportLookup')!;
+
+      // 命中雷达导入的那一份：项目名/状态/时间都够按钮次行用，且**什么都不建**。
+      expect(await lookup(null, 'bid-writing', TARGET)).toMatchObject({
+        sessionId: 'radar-session-1', projectName: '某园区直饮水设备采购', status: 'setup', importedAt: 1700000000000,
+      });
+      expect(rt.chatSessions.create).not.toHaveBeenCalled();
+      // 手动新建的项目（没有 source）不能被误判成「这条商机已导入」。
+      expect(await lookup(null, 'bid-writing', 'another-target')).toBeNull();
+
+      // 同一商机两份（真机上「切回来手滑又建一份」的那个状态）：取 importedAt 最新的一份。
+      const newerWorkspace = await seeded('ws-newer', {
+        id: 'bid-3', name: '导入得更晚的那份', status: 'drafting',
+        source: { kind: 'tender-radar', targetTenderId: TARGET, importedAt: 1800000000000 },
+      });
+      rows = [radarSession, manualSession, session('newer-session', newerWorkspace)];
+      expect(await lookup(null, 'bid-writing', TARGET)).toMatchObject({
+        sessionId: 'newer-session', projectName: '导入得更晚的那份', status: 'drafting',
+      });
+      // 未知 agent / 空商机 id：一律 null（fail-closed，不扫不建）。
+      expect(await lookup(null, 'tender-radar', TARGET)).toBeNull();
+      expect(await lookup(null, 'bid-writing', '   ')).toBeNull();
+      expect(rt.chatSessions.create).not.toHaveBeenCalled();
+    });
   });
 
   it('context opener schedules the same idle slot release as ordinary session creation', async () => {

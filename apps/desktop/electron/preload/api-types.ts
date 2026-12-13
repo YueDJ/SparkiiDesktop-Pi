@@ -357,6 +357,24 @@ export interface ChatSessionListItem {
   empty?: boolean;
 }
 
+/**
+ * 只读判重结果：`project.json.source.targetTenderId` 命中的那一份（没有 = `null`）。
+ *
+ * 存在理由：导入成功就切到标书写作，雷达 surface 卸载、渲染层的幂等 `Map` 随之销毁；
+ * 跨导航的「同一商机不重复建项目」只能读盘上的 `project.json`。没有它，用户
+ * 「切回雷达再点一次」就会多出一份项目 + 一条会话（真机实测）。
+ */
+export interface BidImportLookupInfo {
+  /** 那一份项目的会话 id：拿到后只调 `openAgentSession`，不新建任何东西。 */
+  sessionId: string;
+  /** `project.json.name`（按钮次行「项目：<项目名>」用）。 */
+  projectName?: string;
+  /** `project.json.status`：`setup` / `drafting` / `exported`（本片只用来显示一句话）。 */
+  status?: string;
+  /** `source.importedAt`：多份并存时主进程已按它取最新的一份。 */
+  importedAt?: number;
+}
+
 /** ── 记忆模块（renderer 视图类型；主进程是真相源） ─────────────────────── */
 export type MemoryStatusView = 'active' | 'pending' | 'superseded';
 export interface MemorySourceView { sessionId: string; excerpt: string; kind: 'extracted' | 'explicit' }
@@ -572,6 +590,11 @@ export interface SparkiiApi {
    * 只接受与本进程会话表里归属一致的 (agentId, sessionId)，否则 fail-closed。
    */
   openAgentSession(agentId: string, sessionId: string): Promise<AgentDataSimpleResult>;
+  /**
+   * 只读判重：这个 `targetTenderId` 是不是已经导入过一份项目（PR-4a 跨导航幂等）。
+   * **不新建会话/工作区、不写文件**；没有、读不到、被拒都是 `null`（调用方回落普通导入）。
+   */
+  bidImportLookup(agentId: string, targetTenderId: string): Promise<BidImportLookupInfo | null>;
   agentDataRead(agentId: string, path: string, sessionId?: string): Promise<AgentDataReadResult>;
   agentDataWrite(agentId: string, path: string, content: string, sessionId?: string): Promise<AgentDataSimpleResult>;
   agentDataList(agentId: string, path: string, sessionId?: string): Promise<AgentDataListResult>;

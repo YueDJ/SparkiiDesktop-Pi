@@ -59,11 +59,13 @@ function mockWindow() {
   const connectorSaveConfig = vi.fn(async () => ({ ok: true as const, configured: true, mode: 'live' as const }));
   const openAgentWithContext = vi.fn(async () => ({ ok: true, sessionId: 'bid-session' }));
   const openAgentSession = vi.fn(async () => ({ ok: true as const }));
+  // 盘上判重（PR-4a）：默认“没导入过”；要测“已导入”的用例自己在拿到 sparkii 后改实现。
+  const bidImportLookup = vi.fn(async (_agentId: string, _targetTenderId: string) => null as { sessionId: string; projectName?: string; status?: string; importedAt?: number } | null);
   const connectorLocalAction = vi.fn(async () => ({ ok: true as const, data: { revision: 1 } }));
   const listeners: Record<string, Set<(payload: unknown) => void>> = {};
   const sparkii = {
     createSession, promptSession, abortChat, isolateSession: vi.fn(async () => ({ ok: true as const })), connectorValidateTarget,
-    connectorGetConfig, connectorSaveConfig, openAgentWithContext, openAgentSession, connectorLocalAction,
+    connectorGetConfig, connectorSaveConfig, openAgentWithContext, openAgentSession, bidImportLookup, connectorLocalAction,
     openChatSession: vi.fn(async (_sessionId: string) => ({ entries: [] as unknown[] })), on: vi.fn((channel: string, listener: (payload: unknown) => void) => {
       (listeners[channel] ??= new Set()).add(listener);
       return () => { listeners[channel]?.delete(listener); };
@@ -1104,6 +1106,40 @@ describe('Tender Radar surface', () => {
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(document.querySelector('[aria-modal="true"]')).toBeNull();
     confirmSpy.mockRestore();
+  });
+  it('shows 已导入 on a freshly mounted surface when project.json already has the source (cross-navigation)', async () => {
+    const { store } = memoryStore();
+    const sparkii = mockWindow();
+    // 真机序列：导入成功 → 切到标书写作（surface 卸载、Map 清空）→ 切回雷达 → 重新打开同一商机。
+    sparkii.bidImportLookup.mockResolvedValue({
+      sessionId: 'bid-existing', projectName: '某园区直饮水设备采购', status: 'setup', importedAt: 1700000000000,
+    });
+    await openDemoDetail(sparkii, store);
+    // 打开详情就查一次：按钮直接是「已导入 · 打开标书项目」，不是「导入到标书写作」。
+    const imported = await screen.findByRole('button', { name: /已导入 · 打开标书项目/ });
+    expect(screen.queryByRole('button', { name: /^导入到标书写作$/ })).toBeNull();
+    expect(sparkii.bidImportLookup).toHaveBeenCalledWith('bid-writing', expect.any(String));
+    // 次行告诉用户点下去会打开哪一份。
+    expect(document.body.textContent).toContain('项目：某园区直饮水设备采购 · 待确认信息');
+    // 点它：只调 openAgentSession（不新建、不预检）。
+    fireEvent.click(imported);
+    await waitFor(() => expect(sparkii.openAgentSession).toHaveBeenCalledWith('bid-writing', 'bid-existing'));
+    expect(sparkii.openAgentWithContext).not.toHaveBeenCalled();
+    expect(sparkii.connectorValidateTarget).not.toHaveBeenCalled();
+  });
+  it('never creates a second project when import is clicked before the lookup answers', async () => {
+    const { store } = memoryStore();
+    const sparkii = mockWindow();
+    let release!: (value: { sessionId: string; projectName?: string; status?: string } | null) => void;
+    sparkii.bidImportLookup.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    await openDemoDetail(sparkii, store);
+    // 判重还在飞：按钮还是「导入到标书写作」，用户先点了（真机上也这样）。
+    fireEvent.click(await screen.findByTestId('bid-import-slot'));
+    release({ sessionId: 'bid-existing', projectName: '某园区直饮水设备采购', status: 'setup' });
+    // 命中就只打开那一份：不建项目、不建会话、不发预检。
+    await waitFor(() => expect(sparkii.openAgentSession).toHaveBeenCalledWith('bid-writing', 'bid-existing'));
+    expect(sparkii.openAgentWithContext).not.toHaveBeenCalled();
+    expect(sparkii.connectorValidateTarget).not.toHaveBeenCalled();
   });
   it('disables the slot while an import is in flight (single-flight)', async () => {
     const { store } = memoryStore();

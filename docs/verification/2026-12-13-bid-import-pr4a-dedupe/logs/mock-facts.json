@@ -1,0 +1,46 @@
+{
+  "sessionsBefore": 0,
+  "projectsBefore": 0,
+  "slotAfterComingBack": {
+    "text": "已导入 · 打开标书项目",
+    "state": "imported"
+  },
+  "targetTenderId": "demo-tender-004",
+  "repeatClicks": [
+    {
+      "attempt": 1,
+      "clicked": true,
+      "text": "已导入 · 打开标书项目",
+      "state": "imported"
+    },
+    {
+      "attempt": 2,
+      "clicked": false,
+      "reason": "slot gone (surface switched)"
+    },
+    {
+      "attempt": 3,
+      "clicked": false,
+      "reason": "slot gone (surface switched)"
+    }
+  ],
+  "sameTargetProjects": [
+    {
+      "dir": "silver-crane-zct",
+      "file": "C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\bid-import-pr4a\\.e2e\\documents-mock-pr4a\\Sparkii\\workspaces\\bid-writing\\silver-crane-zct\\project.json",
+      "mtime": 1797141358854.5178,
+      "name": "[演示] 某写字楼商用净水租赁",
+      "client": "演示置业有限公司",
+      "deadline": "2027-01-07",
+      "status": "setup",
+      "targetTenderId": "demo-tender-004",
+      "hasSourceNote": true
+    }
+  ],
+  "sessionsAfterRepeat": {
+    "before": 1,
+    "after": 1
+  },
+  "slotAfterRepeat": "已导入 · 打开标书项目",
+  "nativeDialogs": ""
+}

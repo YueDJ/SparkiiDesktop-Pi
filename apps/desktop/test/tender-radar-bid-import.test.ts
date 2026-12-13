@@ -72,6 +72,61 @@ describe('bid import: idempotency and single flight', () => {
   });
 });
 
+describe('bid import: the “already imported” state survives a surface remount (PR-4a)', () => {
+  /**
+   * 真机场景：导入成功就切到标书写作 → 雷达 surface 卸载、进程内 `Map` 随之清空 →
+   * 切回雷达再点同一条商机。旧代码在这里会再建一份项目 + 一条会话（实测 2 份）。
+   */
+  it('finds the existing project on disk even when the in-process map is cold', async () => {
+    // 第二次点击看到的是一个**新** importer 实例：`Map` 是空的，只有盘上判重能救。
+    const lookup = vi.fn(async (targetTenderId: string) => (targetTenderId === 'demo-tender-001'
+      ? { sessionId: 'bid-session-1', projectName: '某园区直饮水设备采购', status: 'setup', importedAt: 1 } 
+      : null));
+    const { open, openSession, deps: wired } = deps({ lookup });
+    const remounted = createBidImporter(wired);
+    const result = await remounted.importOnce('demo-tender-001');
+    // 命中：只切开已有会话，**一次**都不调 openAgentWithContext（不会多一份项目/一条会话）。
+    expect(result).toEqual({ ok: true, sessionId: 'bid-session-1', reused: true });
+    expect(open).not.toHaveBeenCalled();
+    expect(wired.validate).not.toHaveBeenCalled();
+    expect(openSession).toHaveBeenCalledTimes(1);
+    expect(openSession).toHaveBeenCalledWith('bid-session-1');
+    // 按钮的次行要用到它们（项目名/状态）。
+    await expect(remounted.probe('demo-tender-001')).resolves.toMatchObject({ projectName: '某园区直饮水设备采购' });
+  });
+
+  it('does not treat a hand-made project (no source) as an imported tender', async () => {
+    // 主进程只认 `source.targetTenderId`：手动新建的项目没有 source，判重必须是 null。
+    const lookup = vi.fn(async () => null);
+    const { open, openSession, deps: wired } = deps({ lookup });
+    const importer = createBidImporter(wired);
+    await expect(importer.probe('demo-tender-001')).resolves.toBeNull();
+    await expect(importer.importOnce('demo-tender-001')).resolves.toEqual({ ok: true, sessionId: 'bid-session-1', reused: false });
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(openSession).not.toHaveBeenCalled();
+  });
+
+  it('shares one lookup between the detail-page probe and the click', async () => {
+    const lookup = vi.fn(async () => null);
+    const { deps: wired } = deps({ lookup });
+    const importer = createBidImporter(wired);
+    // 详情页 effect 与紧接着的点击拿到的是同一次查询（单飞 + 缓存）。
+    const [, result] = await Promise.all([importer.probe('demo-tender-001'), importer.importOnce('demo-tender-001')]);
+    expect(result).toMatchObject({ ok: true, reused: false });
+    expect(lookup).toHaveBeenCalledTimes(1);
+    await importer.importOnce('demo-tender-001');
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to a normal import when the lookup itself fails', async () => {
+    const lookup = vi.fn(async () => { throw new Error('main is not ready'); });
+    const { open, deps: wired } = deps({ lookup });
+    const importer = createBidImporter(wired);
+    await expect(importer.importOnce('demo-tender-001')).resolves.toMatchObject({ ok: true, reused: false });
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('bid import: an unmapped code gets an honest retryable copy instead of a network failure', () => {
   it('keeps the raw code and says the project was not created', async () => {
     const { deps: wired } = deps();

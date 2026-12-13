@@ -16,6 +16,7 @@ import {
   sourceNote,
   type TenderHandoff,
 } from '../agents/bid-writing/surface/tender-handoff.js';
+import { newProject, normalizeProject, readProject, writeProject } from '../agents/bid-writing/surface/project-store.js';
 
 const WORKSPACE = 'C:/docs/Sparkii/workspaces/bid-writing/radar-1';
 const DIR = '.sparkii-attachments/context-11111111-2222-3333-4444-555555555555';
@@ -280,6 +281,8 @@ describe('importTenderHandoff', () => {
     expect(project.template).toBeNull();
     expect(project.knowledgeBases).toEqual([]);
     expect(project.workspacePath).toBe(WORKSPACE);
+    // PR-4a：来源落成机器可读字段（跨导航判重只认它；人读行在 input/来源-招标雷达.md）。
+    expect(project.source).toEqual({ kind: 'tender-radar', targetTenderId: 'team-1', importedAt: expect.any(Number) });
     expect(imported.project.id).toBe(project.id);
     expect(project.id.startsWith('bid-')).toBe(true);
 
@@ -312,5 +315,36 @@ describe('importTenderHandoff', () => {
     expect(JSON.parse(fs.text.get('project.json')!).status).toBe('setup');
     expect(fs.text.get('input/来源-招标雷达.md')).toContain('本文件的商机信息由招标雷达导入');
     expect(fs.text.get('input/manifest.md')).toContain('来源-招标雷达.md');
+  });
+});
+
+/**
+ * PR-4a：`source` 必须能过 `writeProject` → 盘 → `readProject`/`normalizeProject` 一圈
+ * 而**不丢**。它就是跨导航判重（切回雷达再点同一商机不建第二份）的唯一判据。
+ */
+describe('project.json source survives the write path', () => {
+  it('keeps source through writeProject and normalizeProject, and never invents one', async () => {
+    const { api, fs } = makeApi();
+    (window as any).sparkii = api;
+    const source = { kind: 'tender-radar' as const, targetTenderId: 'team-1', importedAt: 1700000000000 };
+    const project = { ...newProject({ id: 'bid-1', name: '雷达导入的项目', workspacePath: WORKSPACE, source }), status: 'setup' as const };
+    expect(await writeProject('s1', project)).toBe(true);
+    expect(JSON.parse(fs.text.get('project.json')!).source).toEqual(source);
+    expect((await readProject('s1'))?.source).toEqual(source);
+
+    // 手动新建的项目：没有 source，写盘后也不应该有（否则判重会把手动项目当“已导入”）。
+    expect(await writeProject('s1', newProject({ id: 'bid-2', name: '手写的项目', workspacePath: WORKSPACE }))).toBe(true);
+    expect(JSON.parse(fs.text.get('project.json')!)).not.toHaveProperty('source');
+    expect((await readProject('s1'))?.source).toBeUndefined();
+  });
+
+  it('drops a malformed source instead of matching the first tender it sees', () => {
+    const base = newProject({ id: 'bid-1', name: 'x', workspacePath: WORKSPACE });
+    // 半截/手写的 source 不能算数：没有 targetTenderId 就是“没有来源”。
+    expect(normalizeProject({ ...base, source: { kind: 'tender-radar' } as never }).source).toBeUndefined();
+    expect(normalizeProject({ ...base, source: { kind: 'other', targetTenderId: 'team-1', importedAt: 1 } as never }).source).toBeUndefined();
+    expect(normalizeProject({ ...base, source: { targetTenderId: '  ', importedAt: 1 } as never }).source).toBeUndefined();
+    // 历史项目没有这个字段：读成 undefined，不做迁移。
+    expect(normalizeProject(base).source).toBeUndefined();
   });
 });
