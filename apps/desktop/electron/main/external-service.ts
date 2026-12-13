@@ -66,10 +66,12 @@ export interface ExternalServiceDefinition {
   targetCatalog?(owner: string): Promise<{ ok: true; ids: readonly string[] } | { ok: false; error: { code: string; message: string } }>;
   /**
    * Actions whose target is authorized by the server-side `GET /v1/tenders/:id` check alone.
-   * The local catalogue only lists tenders this desktop itself shared, so for team tenders that
-   * came from the platform list it would deny every write with TARGET_UNKNOWN before the server
-   * ever saw the id. Only list actions whose target binding is re-verified by the service itself;
-   * an action missing here keeps the catalogue pre-filter.
+   * The local catalogue only lists tenders this desktop itself shared, so it is the right pre-filter
+   * only for writes to local private data; team data is authorized by the server (id echo +
+   * `privacy === 'team'`, and the service's own binding checks). Entries are bare action ids or tool
+   * names — the same write reached from the renderer and from the assistant keeps one spelling, the
+   * `renderer:` / `renderer-execute:` / `approval:` prefix and the `:context-files` suffix are
+   * stripped before matching. An action missing here keeps the catalogue pre-filter.
    */
   targetCatalogExemptActions?: readonly string[];
   /** Name of the immutable target argument revalidated at proposal execution. */

@@ -224,22 +224,32 @@ export function tenderRadarRemoteExecutor(rt: Runtime): NonNullable<ExternalServ
 }
 
 /**
- * 平台列表里的团队商机永远不会写进本机 `personal/store.json` 的 `data.shared`（那里只记本机私有
- * 商机共享给团队的那一刻），所以本机目录既不是授权判据、也不是可写清单：拿它当初筛，团队商机上的
- * 写操作会全部被判成 TARGET_UNKNOWN，而那条错误只是「本机没同步」，不是服务端拒绝（#98 先放开了
- * analysis.create）。owner 2026-12-13 的决定：写操作全放开，授权以服务端为准。
+ * 本机目录（`personal/store.json` 的 `data.shared`）只记「本机私有商机被共享给团队」的那一刻，
+ * 平台列表里的团队商机永远不会写进去。所以它既不是授权判据、也不是可写清单：拿它当初筛，团队
+ * 商机上的写操作会全被判成 TARGET_UNKNOWN，而那条错误只是「本机没同步」，不是服务端拒绝。
+ *
+ * 「授权以服务端为准」在这里的含义（owner 2026-12-13 决定全放开）：
+ *   · 本机目录预判只对「写本机私有数据」有意义 —— 那类动作的授权数据本来就在本机；
+ *   · 团队数据一律信服务端：目标是不是团队、是不是这条 id、这条详评是不是挂在它上面，都由服务端
+ *     说了算（`GET /v1/tenders/:id` 回等 id + privacy==='team'；`verifyAnalysis` 的
+ *     analysis→tender 对应、type/visibility、版本一致），本机记不记得它无关紧要。
+ *
+ * 名单里的名字是**动作名或工具名本身**：比对时先剥 `renderer:` / `renderer-execute:` /
+ * `approval:` 前缀、再削掉结尾的 `:context-files`，所以一个写操作只有一份写法，不必把「按钮叫什么」
+ * 与「助手工具叫什么」写两遍（例如 `analysis.create` 是按钮动作、`tender.generate_analysis` 是同一个
+ * 写操作在助手那边的工具名，两条都得在，但不是同一份字符串的两种拼法）。
  *
  * 放开的前提（缺一不可，逐条有测试钉住）：
  *   · 每个动作的目标仍由服务端复核 —— `GET /v1/tenders/:id` 回等 id + privacy==='team'，
- *     确认框前后各一次（`renderer:` / `renderer-execute:`）；
+ *     确认框前后各一次（`renderer:` / `renderer-execute:`），工具路径进执行器前一次；
  *   · `analysis.*` 仍过 verifyAnalysis：analysis→tender 对应、type/visibility、版本一致，
- *     确认前后各一次，取消时服务端 409 仍回读终态；
+ *     确认前后各一次，取消时服务端 409 仍回读终态；工具路径的 `tender.feedback` 同样过它；
  *   · `bid.create_project` 的跨 agent 交接仍走两遭：`action` 一次、`${action}:context-files` 一次，
  *     目标变了就 TARGET_CHANGED 不开会话；
  *   · 原生写操作确认框、审计 target.allowed / target.denied / analysis.denied、以及 agent 工具
  *     的 approval 复核与执行前二次校验全部保留。
- * 不接目标、不在这里的写操作（附件上传 / 共享商机 / 租户配置）本来也不查目录；读工具与那些不是
- * 写动作名字的工具（tender.generate_analysis / tender.feedback）判定不变。
+ * 不接目标、不在这里的写操作（附件上传 / 共享商机 / 租户配置）本来也不查目录；读工具（tender.get /
+ * analysis.get 等）仍按目录预判 —— 它们不写任何东西，本 PR 也不去动读的口径。
  */
 export const TENDER_RADAR_TARGET_CATALOG_EXEMPT_ACTIONS = [
   'analysis.cancel',
@@ -248,6 +258,8 @@ export const TENDER_RADAR_TARGET_CATALOG_EXEMPT_ACTIONS = [
   'analysis.feedback',
   'bid.create_project',
   'tender.claim',
+  'tender.feedback',
+  'tender.generate_analysis',
   'tender.release',
   'tender.status',
 ] as const;
