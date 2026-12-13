@@ -13,6 +13,19 @@
 > ② 的判定在文末追加节里更新过两次：旧样本 `0244e58a` 进不了可见列表、且那批假数据被平台撤回；
 > 换样本 `b16cb1ac` 后**通过**（画在缺口位置 / 处数 2 与「依据」一致 / 无未定位提示）。以下是当时的记录。
 
+## 这些结论成立于什么时刻（结论自带时间戳，漂移可检测）
+
+| 结论 | 成立于 | 当时样本状态 | 复查方式 |
+| --- | --- | --- | --- |
+| ①③（`34da030f`） | 2026-12-13 10:30–10:32 | `status=ok`，公告 4 chunk + 附件 1（3 页）37 chunk；第二条附件 `parseStatus=failed` | `GET /v1/tenders/34da030f…/document`，看 `pages` 组数 |
+| ④（`179cdc0a`/`47aae7e7`） | 2026-12-13 10:31–10:32 | 两条都可见；`179cdc0a` 20 条 award、`47aae7e7` 3 条带 `basis` | `GET …/similar?kind=award`，看 `items[].basis` |
+| ②（`b16cb1ac`） | 2026-12-13 18:5x | `status=watch`、`band=watch`、score 50、`privacy=team`、无人认领、5 条验证 chunk | `GET /v1/tenders?limit=100` 里是否还有它；`/document` 的 `contentGaps` 是否仍两条 |
+| 写闸真写（`15416676`） | 2026-12-13 18:56:40 认领 / 随即释放 | 无人认领、无正文；只做认领→释放 | `GET /v1/tenders/15416676…` 看 `claim` 是否仍空 |
+
+**为什么写这张表**：今天两次栽在同一件事上——结论没有时间戳，事后没人判断得出它是否还成立。
+`0244e58a` 就是例子：选样时它可见，被评分补跑刷成 `reject` 后掉出可见集合，报告却仍然写着"可以验"。
+带上时刻与当时状态，漂移就可检测；不带，只能是"当时看着是对的"。
+
 复跑环境：worktree `C:\Users\YDJ\orca\workspaces\SparkiiDesktop-Pi\tuna`，
 `pnpm build:renderer` + `pnpm build:main`，Playwright `_electron.launch`（未打包），真实数据目录
 `%LOCALAPPDATA%\SparkiiDesktop\data`（沿用应用已有登录，`platformStatus.state=live`，
@@ -226,6 +239,10 @@ contentGaps: [ { "ord": 3, "source": "announcement" },
 10:50 与 10:59 之间被平台侧撑掉/重算了，且新体已落盘
 `2026-12-13-wave3-live-evidence/document-0244e58a-1059-missing.body.json`（同目录 `…-NOTES.md` 记两次
 结果与 10:50 的转写）。所以就算它进了可见列表，现在也没有可渲染的缺口了。
+
+**结案（2026-12-13，平台侧确认）**：这不是"数据消失"，是**平台把那 5 行验证 chunk 从 `0244e58a` 整体搬到了 `b16cb1ac`**，
+搬完 `0244e58a` 回到 0 chunk，于是 `/document` 从 `status=ok` 变成 `status=missing` + `pages: []`——
+**这正是"这条商机没有正文"的正确表示**，两次 200 都合法。之前写成"被撑掉/重算"是猜测，以此段为准。
 
 ### 推断（写清楚是推断）
 
