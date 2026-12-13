@@ -100,7 +100,7 @@
 ## Feedback Channels(界面反馈渠道)
 
 一条提示先问「要用户做什么」，再选渠道。**四选一，不存在第五个渠道**；同一句话只能出现在一个渠道里。
-落地实现：`apps/desktop/agents/bid-writing/surface/feedback.tsx`（`StatusSlot` / `NoticeStack` / `NoticeToast` / `PayloadDialog`），标书工作台与项目列表共用同一份。
+落地实现：`apps/desktop/shared/feedback/`（`StatusSlot` / `NoticeStack` / `NoticeToast` / `PayloadDialog` / `DecisionCard`，样式在同目录的 `feedback.css`），标书工作台、项目列表与招标雷达的导入状态槽位共用同一份。
 
 | 用户要做什么 | 渠道 | 形态 | 正例 | 反例 |
 |---|---|---|---|---|
@@ -116,6 +116,8 @@
 - 裸 JSON / 裸 payload 绝不进 UI：`looksLikePayload()` 认出来的内容只给一行摘要 + 「详情」，原文进 `PayloadDialog`（可复制）。
 - 状态条一行、超长省略；用户要读的全文不再靠「把状态条撑成两行」解决。
 - 装饰性动效不参与提示：提示的出现/消失只允许 toast 的 160–220ms 淡入淡出，不做推挤式布局动画。
+- **渠道 2 / 渠道 3 允许携带一个次级动作**：渠道 2 的定高状态槽位可带 `[去标书写作]`（雷达导入超过 8s 时），渠道 3 的 toast 可带 `[打开]`；同一个动作不得同时出现在两个渠道里。
+- **成功后的立项卡固定说明行是静态内容，不是提示渠道**，不进四选一（例：`来源：招标雷达 · 12-06 14:32 导入`）。
 - 摘要里不写动作词：payload 型提示只说「内容较长（N 字）」，要不要看由渠道自己的「详情」按钮决定——否则页面上会读成「…点「详情」查看 详情」。
 
 ### 模态与遮罩口径（弹窗必须“看得出是弹窗”）

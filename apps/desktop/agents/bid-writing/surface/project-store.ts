@@ -135,6 +135,19 @@ export function normalizeProject(project: ProjectFile): ProjectFile {
   };
 }
 
+/**
+ * 立项卡顶部那行固定说明里的时间：`12-06 14:32`（本地时区，当年不写年份）。
+ * 为什么不用相对时间（「3 分钟前」）：这一行是**恒定的来源说明**，不是刚发生的事——
+ * 「刚导入」与「上周导入」的差别由绝对时间说清，不需要一个会自己变旧的词。
+ * 时间戳不可用（0 / NaN）时返回空串，调用点据此不写「· 导入」。
+ */
+export function formatImportedAt(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  const date = new Date(ms);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 /** `source` 的形状校验：kind 必须是 `tender-radar`，targetTenderId 非空；否则 undefined。 */
 function normalizeSource(value: unknown): ProjectSource | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;

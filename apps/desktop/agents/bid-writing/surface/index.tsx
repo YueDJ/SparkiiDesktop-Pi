@@ -21,13 +21,14 @@ import {
   type Chapter,
   type ProjectFile,
 } from './project-store.js';
+import { SetupSourceLine } from './setup-source-line.js';
 import { buildExportChapters } from './export-sections.js';
 import { threeWayMerge } from './block-merge.js';
 import { checkPatchOwnership, patchRejectionMessage, patchTailOf } from './block-ownership.js';
 import { loadIndex as loadVersionIndex, restoreFile, restoreVersion, snapshot, type VersionMeta } from './version-store.js';
 import { describeSaveOutcome, SNAPSHOT_RETRY_HINT, type SnapshotAttempt } from './save-outcome.js';
 import { createSessionLoadGuard, runExclusiveSessionLoad } from './session-load.js';
-import { runWithLoading, withDetail } from './run-with-loading.js';
+import { runWithLoading, withDetail } from '../../../shared/run-with-loading.js';
 import { handoffImportNotice, importTenderHandoff, readTenderHandoff } from './tender-handoff.js';
 import { buildIndex, loadIndex as loadMaterialIndex, loadMaterialDocs, retrieve } from './project-index.js';
 import { arrayBufferToBase64, importMaterialFiles, isTextFileName } from './material-import.js';
@@ -49,7 +50,7 @@ import {
   type FigureBatchResult,
 } from './figure-batch.js';
 import { figureSourceWarnings } from './figure-source-warnings.js';
-import { NoticeStack, PayloadDialog, StatusSlot } from './feedback.js';
+import { NoticeStack, PayloadDialog, StatusSlot } from '../../../shared/feedback/index.js';
 import { blockingFindings, type ManuscriptFinding } from './manuscript-health.js';
 import { ManuscriptFindingsList, describeFindings } from './manuscript-findings.js';
 import { isPendingMaterialWarning } from '../../../shared/figures/pending-figures.js';
@@ -108,6 +109,7 @@ import { planColumns, STACKED_BELOW } from './column-plan.js';
 // 形成 App → surface-registry → surface → App 的环。
 import { sessionDisplayName } from '../../../src/session-display-name.js';
 import { isSessionContentEvent } from '../../../src/surface/session-events.js';
+import '../../../shared/feedback/feedback.css';
 import './styles.css';
 
 const AGENT_ID = 'bid-writing';
@@ -3200,6 +3202,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
             <span className="bw-setup-badge">准备阶段 · 尚未开始写作</span>
             <span className="bw-hint">该项目已建好空骨架，但还没开始写作。可先补全信息，全部确认后再开始协作。</span>
           </div>
+          {/* 来源固定行是静态内容，不是提示渠道（DESIGN.md）；组件单独可测。 */}
+          <SetupSourceLine project={activeProject} materialCount={setupMaterials.length} />
           <div className="bw-setup-grid">
             <div className="bw-setup-col">
               <div className="bw-col-title">项目基本信息（选填）</div>

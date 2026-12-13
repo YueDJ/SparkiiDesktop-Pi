@@ -1,0 +1,385 @@
+/**
+ * PR-3：导入的「进行中 / 失败 / 已导入」界面态（状态槽位 + F1–F5 + 按钮位）。
+ *
+ * 这个文件钉的就是方案 §5.4 / §5.6 / §5.7 与设计师 ux-flow 的原句，一条用例只问一件事：
+ *
+ *  1. **不产生空档**：点击之后到出结果之前，槽位文案始终非空、容器高度不变（记下高度）；
+ *  2. **>8s**：出现 `[去标书写作]`，点它是**导航**而不是第二次导入；
+ *  3. **F1/F2/F3/F5 各落在对的渠道**（决策卡 / toast + 弹窗），文案来自码表、
+ *     不含「网络连接中断」，F5 **没有** `[重新连接]`；
+ *  4. **成对断言**：失败后不出现「已导入」，成功后不弹 toast；
+ *  5. **导航只发一次**：一次导入只调一次 `openAgentWithContext`（唯一会发
+ *     `agent-context-opened` 的那一步），不再自己补一次。
+ *
+ * 用的都是产品里的真组件（`createBidImporter` + `useBidImport` + `BidImportSlot`），
+ * 所以坏代码（每次都建一份 / 失败也说已导入 / 成功再弹一次 toast）会红。
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  ALREADY_IMPORTING, classifyImportFailure, createBidImporter,
+  type BidImportDeps, type BidImportLookup,
+} from '../agents/tender-radar/surface/bid-import.js';
+import {
+  BID_SLOT_HEIGHT, CREATING_PHASE_MS, PARSING_PHASE_MS, importPhaseAt, importPhaseActionVisible,
+  importPhaseText, reconnectOffered,
+} from '../agents/tender-radar/surface/bid-import-view.js';
+import { BidImportSlot } from '../agents/tender-radar/surface/components/bid-import-slot.js';
+import { useBidImport } from '../agents/tender-radar/surface/components/use-bid-import.js';
+import { SetupSourceLine } from '../agents/bid-writing/surface/setup-source-line.js';
+import { formatImportedAt, type ProjectFile } from '../agents/bid-writing/surface/project-store.js';
+
+afterEach(() => { cleanup(); });
+
+type OpenResult = { ok: boolean; sessionId?: string; error?: unknown };
+
+/** 一套可控的依赖：`open` 是唯一「真的建东西」的那一步（导航由主进程在它之后发一次）。 */
+function deps(overrides: Partial<BidImportDeps> = {}) {
+  const wired: BidImportDeps = {
+    validate: vi.fn(async () => ({ ok: true })),
+    open: vi.fn(async (): Promise<OpenResult> => ({ ok: true, sessionId: 'bid-session-1' })),
+    openSession: vi.fn(async () => ({ ok: true })),
+    lookup: vi.fn(async (): Promise<BidImportLookup | null> => null),
+    ...overrides,
+  };
+  // 返回的是**接上去的那几个**（不是默认值）：测试要断言的就是 importer 手里那一把。
+  return {
+    validate: wired.validate,
+    open: wired.open as ReturnType<typeof vi.fn>,
+    openSession: wired.openSession as ReturnType<typeof vi.fn>,
+    lookup: wired.lookup as ReturnType<typeof vi.fn>,
+    importer: createBidImporter(wired),
+  };
+}
+
+/** 把 hook + 槽位按产品里的接法装起来：测试点的是真按钮，不是 mock 的回调。 */
+function Harness({
+  importer, spies, targetTenderId = 'T1', enabled = true, platformStatus = { state: 'live' }, creatingMs = 5, parsingMs = 20,
+}: {
+  importer: ReturnType<typeof createBidImporter>;
+  /** 外部持有的 spy：点完直接读它（不从 DOM 读，DOM 可能还没重渲染）。 */
+  spies: { go: ReturnType<typeof vi.fn>; relogin: ReturnType<typeof vi.fn> };
+  targetTenderId?: string;
+  enabled?: boolean;
+  platformStatus?: { state?: string; blocked?: unknown } | null;
+  creatingMs?: number;
+  parsingMs?: number;
+}) {
+  const onOpenBidWriting = spies.go;
+  const onOpenPlatformLogin = spies.relogin;
+  const flow = useBidImport({
+    targetTenderId, enabled, importer, platformStatus, creatingMs, parsingMs,
+    onOpenBidWriting, onOpenPlatformLogin,
+  });
+  return (
+    <>
+      <BidImportSlot
+        view={flow.view}
+        available={enabled}
+        reconnectAvailable={flow.reconnectAvailable}
+        onImport={flow.start}
+        onOpen={flow.open}
+        onReconnect={flow.reconnect}
+        onGoToBidWriting={flow.goToBidWriting}
+        onDismissFailure={flow.dismiss}
+        onOpenExisting={flow.openExisting}
+        onDismissConflict={flow.dismissConflict}
+      />
+      <span data-testid="go-spy">{spies.go.mock.calls.length}</span>
+      <span data-testid="relogin-spy">{spies.relogin.mock.calls.length}</span>
+    </>
+  );
+}
+
+const spiesOf = () => ({ go: vi.fn(), relogin: vi.fn() });
+const slot = () => screen.getByTestId('bid-import-slot');
+const slotText = () => slot().textContent ?? '';
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe('渠道 2：点击之后到出结果之间不产生空档', () => {
+  it('三段文案都有句子，阈值就是 1s / 8s，槽位高度是按钮的 32px', () => {
+    for (const phase of ['creating', 'attaching', 'parsing'] as const) {
+      expect(importPhaseText(phase).trim().length).toBeGreaterThan(0);
+      expect(importPhaseText(phase)).not.toContain('网络');
+    }
+    expect(importPhaseText('creating')).toBe('正在建项目…');
+    expect(importPhaseText('attaching')).toBe('正在复制附件…');
+    expect(importPhaseText('parsing')).toBe('正在解析附件，可能要几十秒…');
+    // 拿得到真实进度才写数字（拿不到就不编 0/3）。
+    expect(importPhaseText('attaching', { done: 2, total: 3 })).toBe('正在复制附件（2/3）…');
+    expect(importPhaseText('attaching', { done: 5, total: 3 })).toBe('正在复制附件（3/3）…');
+    expect(importPhaseText('attaching', { done: 1, total: 0 })).toBe('正在复制附件…');
+    expect(CREATING_PHASE_MS).toBe(1000);
+    expect(PARSING_PHASE_MS).toBe(8000);
+    expect(BID_SLOT_HEIGHT).toBe('32px');
+    expect(importPhaseAt(0)).toBe('creating');
+    expect(importPhaseAt(1_200)).toBe('attaching');
+    expect(importPhaseAt(8_100)).toBe('parsing');
+    // 次级动作只属于解析阶段。
+    expect(importPhaseActionVisible('creating')).toBe(false);
+    expect(importPhaseActionVisible('attaching')).toBe(false);
+    expect(importPhaseActionVisible('parsing')).toBe(true);
+  });
+
+  it('点击后三个采样点（建项目 / 附件 / 解析）：文案非空，容器高度一直是同一个值', async () => {
+    let release!: (value: OpenResult) => void;
+    const { open, importer } = deps();
+    open.mockImplementationOnce(() => new Promise<OpenResult>((resolve) => { release = resolve; }));
+    // 用假定时器推进两个阈值：真机上它们就是 1s / 8s，这里只是把等待压成 0。
+    const spies = spiesOf();
+    vi.useFakeTimers();
+    try {
+      render(<Harness importer={importer} creatingMs={5} parsingMs={25} spies={spies} />);
+
+      const heights = new Set<string>();
+      const samples: string[] = [];
+      const record = () => { samples.push(slotText()); heights.add((slot() as HTMLElement).style.height); };
+
+      await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); });
+      record();                                            // 0ms：已经切到「正在建项目…」
+      await act(async () => { vi.advanceTimersByTime(10); });
+      record();                                            // 附件阶段
+      await act(async () => { vi.advanceTimersByTime(30); });
+      record();                                            // 解析阶段（>8s 的替身阈值）
+
+      await act(async () => { release({ ok: true, sessionId: 'bid-session-1' }); await Promise.resolve(); });
+
+      // 三个采样点都非空：**没有空档**。
+      expect(samples).toHaveLength(3);
+      for (const text of samples) expect(text.trim().length).toBeGreaterThan(0);
+      expect(samples[0]).toContain('正在建项目…');
+      expect(samples[1]).toContain('正在复制附件');
+      expect(samples[2]).toContain('正在解析附件');
+      // 高度只有一个值，而且就是按钮那一格的高度（记录下来的断言）。
+      expect([...heights]).toEqual([BID_SLOT_HEIGHT]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('进行中再点：不发第二次请求', async () => {
+    let release!: (value: OpenResult) => void;
+    const { open, importer } = deps();
+    open.mockImplementationOnce(() => new Promise<OpenResult>((resolve) => { release = resolve; }));
+    const spies = spiesOf();
+    render(<Harness importer={importer} spies={spies} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); });
+    // 进行中：格子里没有按钮（只有槽位），点不到第二次。
+    expect(screen.queryByTestId('bid-import-start')).toBeNull();
+    expect(open).toHaveBeenCalledTimes(1);
+    await act(async () => { release({ ok: true, sessionId: 'bid-session-1' }); await sleep(0); });
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('> 8s：给一条「不必干等」的路，但它是导航不是第二次导入', () => {
+  it('出现 [去标书写作]，点它只触发一次导航，导入仍然只有那一次', async () => {
+    let release!: (value: OpenResult) => void;
+    const { open, openSession, importer } = deps();
+    open.mockImplementationOnce(() => new Promise<OpenResult>((resolve) => { release = resolve; }));
+    const spies = spiesOf();
+    render(<Harness importer={importer} creatingMs={5} parsingMs={15} spies={spies} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); });
+    const go = await screen.findByTestId('bid-import-go');
+    expect(go.textContent).toBe('去标书写作');
+    await act(async () => { fireEvent.click(go); });
+    expect(spies.go).toHaveBeenCalledTimes(1);
+    // 点它没有发起第二次导入，也没有偷偷打开别的会话。
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(openSession).not.toHaveBeenCalled();
+    await act(async () => { release({ ok: true, sessionId: 'bid-session-1' }); await sleep(0); });
+  });
+});
+
+describe('F1 / F2 / F3 / F5 各落在对的渠道，文案来自码表', () => {
+  it('F1 票过期：行内决策卡；票过期时才有 [重新连接]，点它直接调 openPlatformLogin', async () => {
+    const { importer } = deps({
+      validate: vi.fn(async () => ({ ok: false, error: { code: 'PLATFORM_EXPIRED', message: 'PLATFORM_EXPIRED' } })),
+    });
+    const spies = spiesOf();
+    render(<Harness importer={importer} platformStatus={{ state: 'expired' }} spies={spies} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); });
+    const card = await screen.findByTestId('bid-import-card');
+    // 设计师原句（§4.4 F1）。
+    expect(card.textContent).toContain('这台机器上的平台连接已过期，读不到商机附件。');
+    expect(card.textContent).toContain('重新连接后会回到这一步，项目还没建。');
+    expect(card.textContent).not.toContain('网络连接中断');
+    // 不是 toast：它不会自己消失。
+    expect(screen.queryByTestId('bid-import-toast')).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-reconnect')); });
+    expect(spies.relogin).toHaveBeenCalledTimes(1);
+    // 失败态不出现「已导入」。
+    expect(slotText()).not.toContain('已导入');
+  });
+
+  it('F1 的 [重新连接] 只在票真的不能用时出现（票正常就不给这个按钮）', async () => {
+    const { importer } = deps({
+      validate: vi.fn(async () => ({ ok: false, error: { code: 'PLATFORM_EXPIRED' } })),
+    });
+    const spies = spiesOf();
+    render(<Harness importer={importer} platformStatus={{ state: 'live' }} spies={spies} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); });
+    await screen.findByTestId('bid-import-card');
+    expect(screen.queryByTestId('bid-import-reconnect')).toBeNull();
+  });
+
+  it('F2 交接失败（已回滚）：toast 一句 + 详情弹窗（原始码），按钮格回到「导入到标书写作」', async () => {
+    const { importer } = deps({
+      open: vi.fn(async () => { throw new Error('context file names must be unique'); }),
+    });
+    const spies = spiesOf();
+    render(<Harness importer={importer} spies={spies} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); });
+    const toast = await screen.findByTestId('bid-import-toast');
+    expect(toast.textContent).toContain('导入没有完成，项目没有建成。');
+    expect(toast.textContent).not.toContain('网络连接中断');
+    // 渠道 4：原因进弹窗，主界面只留一行。
+    expect(screen.queryByTestId('bid-import-reason-dialog')).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-reason')); });
+    const dialog = await screen.findByTestId('bid-import-reason-dialog');
+    expect(dialog.textContent).not.toContain('网络连接中断');
+    // 失败后按钮格不出现「已导入」，可以再试。
+    expect(slotText()).not.toContain('已导入');
+    expect(screen.getByTestId('bid-import-start')).toBeTruthy();
+  });
+
+  it('F3 项目建好但工作台没打开：行内决策卡 [打开项目]，永不说「项目没有建成」', async () => {
+    const project: BidImportLookup = { sessionId: 'bid-session-1', projectName: '某园区直饮水', status: 'setup' };
+    // 判重只在**建会话那一步之后**才命中：这就是 F3 的物证顺序（先试建，再探盘）。
+    let created = false;
+    const { openSession, importer } = deps({
+      open: vi.fn(async () => { created = true; return { ok: false, error: { code: 'CONTEXT_OPEN_FAILED' } }; }),
+      lookup: vi.fn(async () => (created ? project : null)),
+    });
+    const spies = spiesOf();
+    render(<Harness importer={importer} spies={spies} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); });
+    const card = await screen.findByTestId('bid-import-card');
+    expect(card.textContent).toContain('项目已建好，但没能打开工作台。');
+    expect(card.textContent).toContain('可以直接打开这个项目继续。');
+    // 硬规则：F3 永不说这句。
+    expect(card.textContent).not.toContain('项目没有建成');
+    expect(card.textContent).not.toContain('网络连接中断');
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-open-project')); });
+    expect(openSession).toHaveBeenCalledWith('bid-session-1');
+  });
+
+  it('F5 权限拒绝：行内决策卡 + [看原因]（原始码可复制），没有 [重新连接]', async () => {
+    const { importer } = deps({
+      validate: vi.fn(async () => ({ ok: false, error: { code: 'TARGET_DENIED' } })),
+    });
+    const spies = spiesOf();
+    render(<Harness importer={importer} platformStatus={{ state: 'expired' }} spies={spies} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); });
+    const card = await screen.findByTestId('bid-import-card');
+    expect(card.textContent).toContain('平台拒绝了这个商机的导入：不在你的团队可见范围内。');
+    expect(card.textContent).toContain('导入被拒绝，项目没有建成。');
+    expect(card.textContent).not.toContain('网络连接中断');
+    // F5 永不给 [重新连接]，哪怕票也是过期的。
+    expect(screen.queryByTestId('bid-import-reconnect')).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-reason')); });
+    const dialog = await screen.findByTestId('bid-import-reason-dialog');
+    expect(dialog.textContent).toContain('TARGET_DENIED');
+    expect(slotText()).not.toContain('已导入');
+  });
+
+  it('未知码一律落 F5 兜底：不给「重新连接」，也不冒充传输失败', () => {
+    const failure = classifyImportFailure({ code: 'TARGET_QUARANTINED_V3' });
+    expect(failure.family).toBe('F5');
+    expect(failure.channel).toBe('card');
+    expect(failure.code).toBe('TARGET_QUARANTINED_V3');
+    expect(`${failure.message}${failure.detail}`).toContain('项目没有建成');
+    expect(`${failure.message}${failure.detail}`).not.toContain('网络');
+    expect(reconnectOffered({ state: 'expired' })).toBe(true);
+    expect(reconnectOffered({ state: 'loggedOut' })).toBe(true);
+    expect(reconnectOffered({ state: 'revoked' })).toBe(true);
+    expect(reconnectOffered({ blocked: 'version' })).toBe(true);
+    expect(reconnectOffered({ state: 'live' })).toBe(false);
+  });
+});
+
+describe('F4 已有写作中的项目：模态三选一（本片只接通「打开已有」）', () => {
+  it('判重命中 status=drafting → 模态，[新建一份] 置灰，[打开已有] 打开那份', async () => {
+    const project: BidImportLookup = { sessionId: 'bid-old', projectName: '某园区直饮水', status: 'drafting' };
+    const { open, openSession, importer } = deps({ lookup: vi.fn(async () => project) });
+    const spies = spiesOf();
+    render(<Harness importer={importer} spies={spies} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); });
+    const modal = await screen.findByTestId('bid-import-conflict');
+    expect(modal.textContent).toContain('这个商机已有标书项目「某园区直饮水」（写作中）。');
+    const newCopy = screen.getByTestId('bid-import-conflict-new') as HTMLButtonElement;
+    expect(newCopy.disabled).toBe(true);
+    // 判重命中 ≠ 再建一份。
+    expect(open).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-conflict-open')); });
+    expect(openSession).toHaveBeenCalledWith('bid-old');
+  });
+});
+
+describe('成对断言 + 导航只发一次', () => {
+  it('成功：切「已导入」，**不弹 toast**，一次导入只调一次 openAgentWithContext', async () => {
+    const project: BidImportLookup = { sessionId: 'bid-session-1', projectName: '某园区直饮水', status: 'setup' };
+    // 项目是**建出来之后**才在盘上：建会话成功前判重一律 null（否则点击会走「已导入」分支）。
+    let created = false;
+    const { open, openSession, importer } = deps({
+      open: vi.fn(async () => { created = true; return { ok: true, sessionId: 'bid-session-1' }; }),
+      lookup: vi.fn(async () => (created ? project : null)),
+    });
+    const spies = spiesOf();
+    render(<Harness importer={importer} spies={spies} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); });
+    await waitFor(() => expect(slotText()).toContain('已导入 · 打开标书项目'));
+    // 成功不弹 toast（导航只由宿主的 agent-context-opened 发一次；雷达不再自己来一下）。
+    expect(screen.queryByTestId('bid-import-toast')).toBeNull();
+    expect(screen.queryByTestId('bid-import-card')).toBeNull();
+    expect(screen.getByTestId('bid-import-note').textContent).toBe('项目：某园区直饮水 · 待确认信息');
+    // 唯一会发 agent-context-opened 的那一步只发生一次。
+    expect(open).toHaveBeenCalledTimes(1);
+    // 「已导入 · 打开标书项目」只切开已有会话，不新建。
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /已导入 · 打开标书项目/ })); });
+    expect(openSession).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it('ALREADY_IMPORTING 不是失败：不弹告警，留在槽位里说「正在导入中」', async () => {
+    // 用真实现造一次冲突：第一把还在飞时，第二条（另一条商机 / 另一个 surface）拿到 ALREADY_IMPORTING。
+    const wired = deps();
+    let release!: (value: OpenResult) => void;
+    wired.open.mockImplementationOnce(() => new Promise<OpenResult>((resolve) => { release = resolve; }));
+    const first = wired.importer.importOnce('T1');
+    // 第一条真的走到「建会话」那一步（之前还在 await 判重），才有东西可挡。
+    await vi.waitFor(() => expect(typeof release).toBe('function'));
+    const second = await wired.importer.importOnce('T1');
+    expect(second).toMatchObject({ ok: false, code: ALREADY_IMPORTING });
+    expect(second.ok ? '' : second.failure.channel).toBe('toast');
+    expect(second.ok ? '' : second.failure.message).toBe('这条商机正在导入中，请稍候。');
+    release({ ok: true, sessionId: 'bid-session-1' });
+    await first;
+  });
+});
+
+describe('立项卡固定说明行（静态内容，不是提示渠道）', () => {
+  const project = (source?: ProjectFile['source']): ProjectFile => ({
+    id: 'bid-1', name: '某园区直饮水', status: 'setup', workspacePath: 'C:/w/bid-1', knowledgeBases: [],
+    ...(source ? { source } : {}), chapters: [], progress: { done: 0, total: 0 }, version: 1, createdAt: 1, updatedAt: 2,
+  });
+
+  it('时间来自 source.importedAt，资料份数来自真实条数；0 份不写括号', () => {
+    const importedAt = new Date(2026, 11, 6, 14, 32).getTime();
+    const source = { kind: 'tender-radar' as const, targetTenderId: 'T1', importedAt };
+    expect(formatImportedAt(importedAt)).toBe('12-06 14:32');
+    expect(formatImportedAt(0)).toBe('');
+    render(<SetupSourceLine project={project(source)} materialCount={3} />);
+    const line = screen.getByTestId('bw-setup-source');
+    expect(line.textContent).toContain('来源：招标雷达 · 12-06 14:32 导入');
+    expect(line.textContent).toContain('已从招标雷达导入：某园区直饮水（资料 3 份）。确认信息后开始写作。');
+    cleanup();
+    render(<SetupSourceLine project={project(source)} materialCount={0} />);
+    expect(screen.getByTestId('bw-setup-source').textContent).toContain('已从招标雷达导入：某园区直饮水。确认信息后开始写作。');
+    expect(screen.getByTestId('bw-setup-source').textContent).not.toContain('资料 0 份');
+    cleanup();
+    // 手动新建的项目没有 source：这一行整个不出现。
+    render(<SetupSourceLine project={project()} materialCount={2} />);
+    expect(screen.queryByTestId('bw-setup-source')).toBeNull();
+  });
+});

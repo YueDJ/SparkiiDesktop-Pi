@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
 import BidWritingSurface from '../agents/bid-writing/surface/index.js';
-import { NoticeStack, NoticeToast, PayloadDialog, StatusSlot, looksLikePayload, middleEllipsis, oneLine } from '../agents/bid-writing/surface/feedback.js';
+import { NoticeStack, NoticeToast, PayloadDialog, StatusSlot, looksLikePayload, middleEllipsis, oneLine } from '../shared/feedback/index.js';
 import type { AgentSession } from '../src/surface/contract.js';
 import type { ProjectFile } from '../agents/bid-writing/surface/project-store.js';
 
@@ -28,7 +28,10 @@ const FIGURE_SPEC = JSON.stringify({
   edges: [{ from: 'a', to: 'b' }],
 }, null, 2);
 
-const STYLES = readFileSync(join(__dirname, '..', 'agents', 'bid-writing', 'surface', 'styles.css'), 'utf8');
+// 渠道样式跟着组件搬到了 `shared/feedback/feedback.css`（标书工作台与雷达共用一份）。
+const STYLES = readFileSync(join(__dirname, '..', 'shared', 'feedback', 'feedback.css'), 'utf8');
+// 令牌层（`--bw-scrim` 的取值）仍在工作台的 styles.css 里：渠道 CSS 只引用，不重复声明。
+const TOKENS = readFileSync(join(__dirname, '..', 'agents', 'bid-writing', 'surface', 'styles.css'), 'utf8');
 
 afterEach(() => {
   cleanup();
@@ -207,19 +210,20 @@ describe('反馈渠道 — 固定槽位状态条', () => {
     expect(stack.split('}')[0]).toContain('position: fixed');
     const backdrop = STYLES.slice(STYLES.indexOf('.bw-modal-backdrop {'));
     expect(backdrop.split('}')[0]).toContain('position: fixed');
-    expect(backdrop.split('}')[0]).toContain('var(--bw-scrim)');
+    expect(backdrop.split('}')[0]).toContain('var(--fb-scrim)');
     // 遮罩不能用写文字色合成的淡纱（深色主题下会变成发光的白纱）。
     expect(STYLES).not.toContain('var(--bw-text) 22%, transparent');
+    expect(STYLES).not.toContain('var(--fb-text) 22%, transparent');
     // 纱的取值在令牌块里，浅色 0.35–0.5，深色另行覆盖。
-    const tokenBlock = STYLES.slice(STYLES.indexOf('.bw-root'), STYLES.indexOf('}', STYLES.indexOf('.bw-root')) + 1);
+    const tokenBlock = TOKENS.slice(TOKENS.indexOf('.bw-root'), TOKENS.indexOf('}', TOKENS.indexOf('.bw-root')) + 1);
     expect(tokenBlock).toMatch(/--bw-scrim: rgb\(15 23 42 \/ 4[05]%\)/);
-    expect(STYLES).toMatch(/\.dark \.bw-root \{ --bw-scrim: rgb\(0 0 0 \/ \d+%\)/);
+    expect(TOKENS).toMatch(/\.dark \.bw-root \{ --bw-scrim: rgb\(0 0 0 \/ \d+%\)/);
     // 卡片：surface 底 + 边 + 圆角 + 浮层阴影。
     const card = STYLES.slice(STYLES.indexOf('.bw-modal {'));
     const cardRule = card.split('}')[0];
-    expect(cardRule).toContain('background: var(--bw-surface)');
-    expect(cardRule).toContain('box-shadow: var(--bw-shadow-overlay)');
-    expect(cardRule).toContain('border-radius: var(--bw-r-overlay)');
+    expect(cardRule).toContain('background: var(--fb-surface)');
+    expect(cardRule).toContain('box-shadow: var(--fb-shadow-overlay)');
+    expect(cardRule).toContain('border-radius: var(--fb-r-overlay)');
     expect(cardRule).toContain('padding: 20px');
   });
 });

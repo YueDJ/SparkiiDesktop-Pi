@@ -28,7 +28,7 @@ import {
 } from './project-list.js';
 import type { RequirementSummary } from './requirement-coverage.js';
 import ExportFormatNote from './export-format-note.js';
-import { NoticeStack, StatusSlot } from './feedback.js';
+import { NoticeStack, StatusSlot } from '../../../shared/feedback/index.js';
 import { isPendingMaterialWarning } from '../../../shared/figures/pending-figures.js';
 import { ManuscriptFindingsList, describeFindings } from './manuscript-findings.js';
 import { severityCounts, type ManuscriptFinding } from './manuscript-health.js';

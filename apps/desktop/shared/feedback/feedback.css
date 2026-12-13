@@ -1,0 +1,280 @@
+/**
+ * 界面反馈渠道的样式 —— 与 `index.tsx` 同一份实现，标书工作台与招标雷达共用。
+ *
+ * 令牌层：每条规则只用 `--fb-*`，由 `.ui-fb` 一次解析。
+ * 为什么不是直接用 `--bw-*`：`--bw-*` 是标书工作台的令牌层，雷达 surface 的
+ * `radar.css` 里叫 `--text/--surface/...`。这里做一层别名：**有 `--bw-*` 就用宿主的
+ * （标书工作台外观一字不改），没有就落到雷达那套主题令牌**，最后才是浅色兜底。
+ * 不做「两份 CSS」：复制一份必然和组件一起漂移。
+ */
+.ui-fb {
+  --fb-text: var(--bw-text, var(--text, #0f172a));
+  --fb-text-2: var(--bw-text-2, var(--text-2, #475569));
+  --fb-text-3: var(--bw-text-3, var(--text-3, #64748b));
+  --fb-surface: var(--bw-surface, var(--surface, #ffffff));
+  --fb-surface-2: var(--bw-surface-2, var(--surface-2, #f1f5f9));
+  --fb-border: var(--bw-border, var(--border, #e2e8f0));
+  --fb-border-strong: var(--bw-border-strong, var(--border-strong, #cbd5e1));
+  --fb-accent: var(--bw-accent, var(--accent, var(--primary, #2563eb)));
+  --fb-accent-ink: var(--bw-accent-ink, var(--accent, var(--primary, #1d4ed8)));
+  --fb-ok: var(--bw-ok, var(--green, #15803d));
+  --fb-risk: var(--bw-risk, var(--red, #b91c1c));
+  --fb-ok-border: var(--bw-ok-border, color-mix(in srgb, var(--fb-ok) 45%, transparent));
+  --fb-risk-border: var(--bw-risk-border, color-mix(in srgb, var(--fb-risk) 45%, transparent));
+  --fb-scrim: var(--bw-scrim, rgb(15 23 42 / 45%));
+  --fb-on-primary: var(--bw-on-primary, #ffffff);
+  --fb-code-bg: var(--bw-code-bg, var(--surface-3, #0f172a));
+  --fb-code-text: var(--bw-code-text, #f8fafc);
+  --fb-font-xs: var(--bw-font-xs, var(--fs-2xs, 11px));
+  --fb-font-sm: var(--bw-font-sm, var(--fs-xs, 12px));
+  --fb-font-md: var(--bw-font-md, var(--fs-sm, 14px));
+  --fb-font-lg: var(--bw-font-lg, var(--fs-md, 15px));
+  --fb-r-control: var(--bw-r-control, var(--r-ctl, 6px));
+  --fb-r-card: var(--bw-r-card, var(--r-card, 10px));
+  --fb-r-overlay: var(--bw-r-overlay, var(--r-overlay, 12px));
+  --fb-shadow-overlay: var(--bw-shadow-overlay, var(--shadow-md, 0 12px 32px rgb(15 23 42 / 18%)));
+}
+
+/* 状态栏三态：例行提示 / 成功 / 失败，颜色即语义。 */
+.bw-status { color: var(--fb-text-2); font-size: var(--fb-font-sm); margin-top: 8px; }
+.bw-status-ok { color: var(--fb-ok); }
+.bw-status-error { color: var(--fb-risk); }
+
+/* ── 界面反馈渠道（DESIGN.md「界面反馈渠道」） ──────────────────────────────
+   渠道 2：状态条是**固定槽位**——常驻占位、定高、单行省略。提示出现或消失都只换
+   文本，不换高度，主内容区因此零位移（旧写法是 {status && <span>}：一出现就把
+   编辑区顶上去一点，长内容还会把工具条撑成两行）。 */
+.bw-status-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 18px;
+  line-height: 18px;
+  font-size: var(--fb-font-sm);
+  color: var(--fb-text-2);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.bw-status-slot-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bw-status-slot-more {
+  flex: none;
+  border: 0;
+  background: none;
+  padding: 0 2px;
+  font: inherit;
+  color: var(--fb-accent-ink);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.bw-status-slot-ok { color: var(--fb-ok); }
+.bw-status-slot-error { color: var(--fb-risk); }
+
+/* 渠道 3 / 4 的容器：浮层，不在文档流里。出现、消失、变高都不推挤正文。 */
+.bw-notice-stack {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 30;
+  width: min(440px, calc(100vw - 48px));
+  max-height: min(60vh, calc(100vh - 48px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: auto;
+  pointer-events: none;
+}
+.bw-notice-stack > * { pointer-events: auto; }
+
+/* 浮层里的导出提示：保留原来的横幅语义色，但不再是顶部一条会把正文压下去的横幅。 */
+.bw-notice-stack .bw-export-banner {
+  margin-bottom: 0;
+  box-shadow: var(--fb-shadow-overlay);
+  background: var(--fb-surface);
+  align-items: flex-start;
+}
+.bw-notice-stack .bw-export-banner.bw-export-pending { background: var(--fb-surface-2); }
+.bw-notice-stack .bw-export-banner.bw-export-blocked { background: var(--fb-surface); }
+
+/* 渠道 3：一句话结果。3–6s 自动消失；展开详情时停表（见 feedback.tsx）。 */
+.bw-notice-toast {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--fb-border);
+  border-radius: var(--fb-r-card);
+  background: var(--fb-surface);
+  color: var(--fb-text);
+  box-shadow: var(--fb-shadow-overlay);
+  font-size: var(--fb-font-sm);
+}
+.bw-notice-toast-ok { border-color: var(--fb-ok-border); }
+.bw-notice-toast-error { border-color: var(--fb-risk-border); }
+.bw-notice-toast-head { display: flex; align-items: flex-start; gap: 8px; }
+.bw-notice-toast-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.bw-notice-toast-close {
+  flex: none;
+  border: 0;
+  background: none;
+  color: var(--fb-text-2);
+  font: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.bw-notice-toast-detail {
+  max-height: 240px;
+  overflow: auto;
+  border-top: 1px solid var(--fb-border);
+  padding-top: 6px;
+}
+.bw-notice-toast-detail ul {
+  margin: 0 0 6px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--fb-text-2);
+}
+
+/* ── 渠道 4：明细弹窗 ───────────────────────────────────────────────────────
+   这一组类名以前**一个样式都没有**：点「编辑图源」时，图表源 JSON 作为一段普通
+   DOM 追加到工作台末尾，页面整体上移、正文里出现一大坨裸 JSON。
+   四件东西必须一眼可见：遮罩（背景变暗、盖到顶栏）、卡片（surface 底 + 1px 边 +
+   圆角 + 浮层阴影）、代码区（定高滚动）、按钮行（复制在左、取消/保存在右）。 */
+.bw-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--fb-scrim);
+}
+.bw-modal {
+  width: min(720px, 100%);
+  max-height: min(78vh, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 20px;
+  color: var(--fb-text);
+  background: var(--fb-surface);
+  border: 1px solid var(--fb-border-strong);
+  border-radius: var(--fb-r-overlay);
+  box-shadow: var(--fb-shadow-overlay), 0 0 0 1px var(--fb-border);
+  font-size: var(--fb-font-md);
+}
+.bw-modal-head { display: flex; align-items: center; gap: 10px; }
+.bw-modal-title { flex: 1; min-width: 0; font-weight: 600; font-size: var(--fb-font-lg); }
+.bw-modal-close {
+  flex: none;
+  border: 0;
+  background: none;
+  color: var(--fb-text-2);
+  font: inherit;
+  font-size: var(--fb-font-lg);
+  line-height: 1;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: var(--fb-r-control);
+}
+.bw-modal-close:hover { background: var(--fb-surface-2); color: var(--fb-text); }
+/* 标题下面那一行只给路径：mono 小字，中间省略（尾巴是文件名，比截掉尾巴有用）。 */
+.bw-modal-meta {
+  color: var(--fb-text-3);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-size: var(--fb-font-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bw-modal-summary { color: var(--fb-text); font-size: var(--fb-font-sm); }
+.bw-modal-hint { color: var(--fb-text-3); font-size: var(--fb-font-xs); }
+.bw-modal-payload {
+  flex: 1;
+  min-height: 220px;
+  max-height: 48vh;
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  resize: vertical;
+  background: var(--fb-code-bg, var(--fb-surface-2));
+  border: 1px solid var(--fb-border-strong);
+  border-radius: var(--fb-r-card);
+  /* 代码区是深底（`--fb-code-bg` = 主题的 toastBg），字色必须走 `--fb-code-text`（toastText）。
+     曾经在这里写 `var(--fb-text)`：浅色主题的正文色压在深底上，
+     对比度 1.02:1 —— 截图里就是一块“看不见的黑色块”。与聊天里的 `.bw-msg-text pre` 同一套口径。 */
+  color: var(--fb-code-text);
+  caret-color: var(--fb-code-text);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-size: var(--fb-font-xs);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+textarea.bw-modal-payload { width: 100%; box-sizing: border-box; }
+/* 选中段也得看得见：深底上不能直接沿用页面全局的浅色选中底。 */
+.bw-modal-payload::selection {
+  background: var(--fb-accent);
+  color: var(--fb-on-primary);
+}
+/* 按钮行：复制/已复制在左，取消与主动作（保存并重绘）在右，间距 8。 */
+.bw-modal-actions { display: flex; align-items: center; gap: 8px; }
+.bw-modal-actions-gap { flex: 1; }
+
+/* 渠道 2 的次级动作（`[去标书写作]`）：仍在同一行、同一高度里，不换行、不撑高。 */
+.bw-status-slot-action { flex: none; display: inline-flex; align-items: center; }
+.bw-status-slot-action > button {
+  border: 0;
+  background: none;
+  padding: 0 2px;
+  font: inherit;
+  color: var(--fb-accent-ink);
+  text-decoration: underline;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bw-status-slot-action > button:disabled { color: var(--fb-text-3); cursor: not-allowed; text-decoration: none; }
+
+/* 渠道 1：行内决策卡。常驻、不自动消失、按钮自带；不参与浮层。 */
+.bw-decision-card {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--fb-risk-border);
+  border-left: 3px solid var(--fb-risk);
+  border-radius: var(--fb-r-card);
+  background: var(--fb-surface-2);
+  color: var(--fb-text);
+  font-size: var(--fb-font-sm);
+}
+.bw-decision-card-info { border-color: var(--fb-border-strong); border-left-color: var(--fb-accent); }
+.bw-decision-card-ok { border-color: var(--fb-ok-border); border-left-color: var(--fb-ok); }
+.bw-decision-card-body { flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.bw-decision-card-title { font-weight: 600; overflow-wrap: anywhere; }
+.bw-decision-card-detail { color: var(--fb-text-2); overflow-wrap: anywhere; }
+.bw-decision-card-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.bw-decision-card-actions > button {
+  border: 1px solid var(--fb-border-strong);
+  background: var(--fb-surface);
+  color: var(--fb-text);
+  border-radius: var(--fb-r-control);
+  padding: 4px 10px;
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bw-decision-card-actions > button.primary { background: var(--fb-accent); border-color: var(--fb-accent); color: var(--fb-on-primary); }
+.bw-decision-card-actions > button:disabled { opacity: .55; cursor: not-allowed; }
+
+/* 没有 `--bw-scrim` 的 surface（雷达）在深色主题下的纱：不跟文字色走。 */
+.dark .ui-fb.bw-modal-backdrop { --fb-scrim: rgb(0 0 0 / 58%); }

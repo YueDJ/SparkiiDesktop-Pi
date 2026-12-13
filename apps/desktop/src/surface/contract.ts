@@ -72,6 +72,16 @@ export interface AgentSurfaceActions {
    * 供"消息发不出去"这类提示给出一步到位的动作；宿主未提供时提示只写路径。
    */
   openSettings?(pane?: string): void;
+  /**
+   * 切到另一个智能体的页面（不改它的会话）：雷达导入超 8s 的「去标书写作」走它。
+   * 不提供时那个次级动作不出现。
+   */
+  openAgent?(agentId: string): void;
+  /**
+   * 打开平台登录门（壳层现成的 `openPlatformLogin`）：F1「这台机器上的平台连接已过期」
+   * 的 `[重新连接]` 直接调它。**不新开 IPC、不跳设置页**——重连本来就该回原位。
+   */
+  openPlatformLogin?(): void;
   /** 读取用户已选/会话输入/工作区内的文档字节，供 Agent 预览。 */
   readDocumentBytes(path: string): Promise<
     | { kind: 'pdf' | 'docx' | 'xlsx' | 'txt' | 'image'; fileName: string; fileSize: number; bytes: ArrayBuffer }

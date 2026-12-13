@@ -753,3 +753,15 @@ input[type=checkbox] { accent-color:var(--accent); }
   .tender-radar .form-grid { grid-template-columns:1fr; }
   .tender-radar .attach-actions { flex-wrap:wrap; justify-content:flex-end; }
 }
+
+/* 导入那一格（PR-3）：定高槽位，换态只换文本不换高度。
+   高度与 `.btn` 的 32px 对齐：从按钮变成「正在建项目…」时整行按钮不跳。 */
+.tender-radar .bid-import-cell { display:inline-flex; align-items:center; gap:8px; min-width:0; }
+.tender-radar .bid-import-cell > .bw-status-slot { height:32px; }
+.tender-radar .bid-import-slot { display:inline-flex; flex-direction:column; align-items:flex-start; gap:3px; }
+/* F2 的 toast：错误句一行 + 详情入口，原因进弹窗（渠道 4）。 */
+.bid-import-toast-actions { display:flex; gap:8px; margin-top:6px; }
+.bid-import-toast-actions > button {
+  border:0; background:none; padding:0; font:inherit; font-size:var(--fs-xs);
+  color:var(--accent); text-decoration:underline; cursor:pointer;
+}

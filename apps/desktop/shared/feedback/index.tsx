@@ -1,5 +1,11 @@
 /**
- * 界面反馈渠道 —— DESIGN.md「界面反馈渠道」的代码落地（一份实现，全标书工作台共用）。
+ * 界面反馈渠道 —— DESIGN.md「界面反馈渠道」的代码落地（一份实现，两个 surface 共用）。
+ *
+ * 位置：`apps/desktop/shared/feedback/`。标书工作台（`agents/bid-writing`）与招标雷达
+ * （`agents/tender-radar`）导入状态槽位**共用这一份**——不许各自复制一份「同形不同步」
+ * 的实现。样式跟着组件走：`feedback.css` 与组件一起被引用，哪个 surface 用到就带哪份
+ * 令牌（见该文件顶部的 `--fb-*` 层）。样式由两个 surface 的入口显式 import：
+ * `agents/bid-writing/surface/index.tsx` 与 `agents/tender-radar/surface/index.tsx`。
  *
  * 判据只有一条：**这条提示要用户做什么？** 四个渠道各有去处，不许自创第五个：
  *
@@ -22,7 +28,7 @@
  * 页面因此整体上移。
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { runWithLoading } from './run-with-loading.js';
+import { runWithLoading } from '../run-with-loading.js';
 
 export type FeedbackTone = 'info' | 'ok' | 'error';
 
@@ -82,11 +88,17 @@ export function StatusSlot({
   tone = 'info',
   testId = 'status-slot',
   onDetail,
+  action,
 }: {
   text: string;
   tone?: FeedbackTone;
   testId?: string;
   onDetail?(full: string): void;
+  /**
+   * 次级动作（DESIGN.md 渠道 2 的修订）：例如导入超过 8s 时的「去标书写作」。
+   * 只允许**一个**动作，且不许和渠道 3 的 `[打开]` 同时出现。
+   */
+  action?: ReactNode;
 }) {
   const line = oneLine(text);
   const payload = looksLikePayload(text);
@@ -94,7 +106,7 @@ export function StatusSlot({
   // 状态栏文本与语义色。
   return (
     <span
-      className={`bw-status bw-status-${tone} bw-status-slot bw-status-slot-${tone}`}
+      className={`ui-fb bw-status bw-status-${tone} bw-status-slot bw-status-slot-${tone}`}
       data-testid={testId}
       data-empty={line ? 'false' : 'true'}
       role="status"
@@ -107,14 +119,46 @@ export function StatusSlot({
           详情
         </button>
       ) : null}
+      {action ? <span className="bw-status-slot-action">{action}</span> : null}
     </span>
+  );
+}
+
+/**
+ * 渠道 1：行内决策卡（不是模态，不自动消失）。
+ *
+ * 用在哪：F1（平台连接过期）/ F3（项目建好但工作台没打开）/ F5（平台或权限拒绝）。
+ * 只做壳——主行、次行、按钮都由调用点从**码表**里取好的句子与动作传入，
+ * 这里不拼任何业务文案（码表的唯一主人是 `bid-import.ts`）。
+ */
+export function DecisionCard({
+  title,
+  detail,
+  tone = 'error',
+  testId = 'decision-card',
+  actions,
+}: {
+  title: string;
+  detail?: string;
+  tone?: FeedbackTone;
+  testId?: string;
+  actions?: ReactNode;
+}) {
+  return (
+    <div className={`ui-fb bw-decision-card bw-decision-card-${tone}`} role="group" aria-label={title} data-testid={testId}>
+      <div className="bw-decision-card-body">
+        <b className="bw-decision-card-title" data-testid={`${testId}-title`}>{title}</b>
+        {detail ? <span className="bw-decision-card-detail" data-testid={`${testId}-detail`}>{detail}</span> : null}
+      </div>
+      {actions ? <div className="bw-decision-card-actions">{actions}</div> : null}
+    </div>
   );
 }
 
 /** 渠道 3 / 4 的容器：`position: fixed`，不参与文档流，出现消失都不推挤正文。 */
 export function NoticeStack({ children, testId = 'notice-stack' }: { children: ReactNode; testId?: string }) {
   return (
-    <div className="bw-notice-stack" data-testid={testId}>
+    <div className="ui-fb bw-notice-stack" data-testid={testId}>
       {children}
     </div>
   );
@@ -166,7 +210,7 @@ export function NoticeToast({
     });
   };
   return (
-    <div className={`bw-notice-toast bw-notice-toast-${tone}`} role="status" data-testid={testId}>
+    <div className={`ui-fb bw-notice-toast bw-notice-toast-${tone}`} role="status" data-testid={testId}>
       <div className="bw-notice-toast-head">
         <span className="bw-notice-toast-text" title={text}>{oneLine(text, 160)}</span>
         {hasDetail ? (
@@ -303,7 +347,7 @@ export function PayloadDialog({
   }, [payload]);
   if (!open) return null;
   return (
-    <div className="bw-modal-backdrop" onClick={onClose} data-testid={`${testId}-backdrop`}>
+    <div className="ui-fb bw-modal-backdrop" onClick={onClose} data-testid={`${testId}-backdrop`}>
       <div
         className="bw-modal"
         role="dialog"

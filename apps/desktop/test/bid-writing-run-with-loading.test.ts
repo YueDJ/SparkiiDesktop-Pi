@@ -12,7 +12,7 @@ import {
   describeFailure,
   runWithLoading,
   withDetail,
-} from '../agents/bid-writing/surface/run-with-loading.js';
+} from '../shared/run-with-loading.js';
 
 describe('runWithLoading — 成功路径', () => {
   it('先写结果，再收尾（清 loading）', async () => {

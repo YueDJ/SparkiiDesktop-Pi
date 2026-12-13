@@ -137,7 +137,8 @@ describe('bid import: an unmapped code gets an honest retryable copy instead of 
     expect(result.code).toBe('TARGET_QUARANTINED_V2');
     expect(result.failure.code).toBe('TARGET_QUARANTINED_V2');
     expect(result.failure.retryable).toBe(true);
-    expect(result.failure.message).toContain('项目没有建成');
+    // 「项目没有建成」这一句在码表里：F5 的次行（主行只说平台没有接受）。
+    expect(`${result.failure.message}${result.failure.detail}`).toContain('项目没有建成');
     expect(result.failure.message).not.toContain('网络');
   });
 
@@ -160,12 +161,13 @@ describe('bid import: an unmapped code gets an honest retryable copy instead of 
     for (const code of codes) {
       const failure = classifyImportFailure({ code });
       expect({ code, message: failure.message }).toMatchObject({ message: expect.not.stringContaining('网络') });
+      expect({ code, detail: failure.detail }).toMatchObject({ detail: expect.not.stringContaining('网络') });
       expect(failure.message.trim().length).toBeGreaterThan(0);
       expect(typeof failure.retryable).toBe('boolean');
       expect(['F1', 'F2', 'F5']).toContain(failure.family);
       // 每个非「等一下」的码都要说清项目没建成（F1 说「项目还没有建」）。
       // ALREADY_IMPORTING 不是失败态（什么都没建，只是等一下），不在这条规则里。
-      if (code !== 'ALREADY_IMPORTING') expect(failure.message).toMatch(/项目没有建成|项目还没有建/);
+      if (code !== 'ALREADY_IMPORTING') expect(`${failure.message}${failure.detail}`).toMatch(/项目没有建成|项目还没建|项目还没有建/);
       // 未知码：保留原始码（PR-3 的 [看原因] 要展示它）。
       if (code === 'WHATEVER_THE_SERVER_INVENTS') expect(failure.code).toBe(code);
       // 未知码仍然可重试，且绝不冒充传输失败。

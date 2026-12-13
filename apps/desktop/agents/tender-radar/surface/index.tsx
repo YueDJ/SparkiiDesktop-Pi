@@ -19,8 +19,9 @@ import { ChatHeadMenu } from './components/chat-head-menu.js';
 import { SessionHistoryPanel, type SessionHistoryRow } from './components/session-history-panel.js';
 import { PrivacyLock, privacyAnnouncement } from './components/privacy-lock.js';
 import { SERVICE, describeError, platformApi, RadarApi } from './api-client.js';
-import { BID_IMPORT_AGENT, createBidImporter, type BidImportLookup } from './bid-import.js';
+import { BID_IMPORT_AGENT, createBidImporter } from './bid-import.js';
 import { BidImportSlot } from './components/bid-import-slot.js';
+import { useBidImport } from './components/use-bid-import.js';
 import { PersonalStore } from './personal-store.js';
 import { sessionDisplayName, relativeTimeLabel } from '../../../src/session-display-name.js';
 import {
@@ -40,6 +41,7 @@ import {
   saveChatDetailLevel,
   type ChatDetailLevel,
 } from '@sparkii/ui';
+import '../../../shared/feedback/feedback.css';
 import './radar.css';
 
 /** 聊天面板开关的存档键：同一台机器上回访招标雷达页读回上次的开关，首次进页面是收起。
@@ -143,8 +145,6 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [manualOpen, setManualOpen] = useState(false);
   const [modal, setModal] = useState<ModalState>(null);
   const [busy, setBusy] = useState(false);
-  // 导入那一格：状态主人是 bidImporter（幂等 Map + 单飞锁），组件只拿渲染用的值。
-  const [bidBusyId, setBidBusyId] = useState<string | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [progress, setProgress] = useState<AnalysisProgress | null>(null);
@@ -1096,50 +1096,53 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     lookup: async (targetTenderId) => platformApi().bidImportLookup?.(BID_IMPORT_AGENT, targetTenderId) ?? null,
   }), []);
   /**
-   * 详情页打开时查一次判重。只在命中时记一笔：没命中不缓存“未导入”，因为
-   * 同一次挂载里刚导入成功的那份不需要再查（Map 已经记了）。
+   * 平台状态：F1 的 `[重新连接]` 只在票真的不能用时出现。
+   * 这里只读主进程已有的 `platform:status`（不新开 IPC，也不跳设置页）。
    */
-  const [bidImportedInfo, setBidImportedInfo] = useState<Record<string, BidImportLookup>>({});
-  const selectedPrivate = selected ? isPrivate(selected) : false;
+  const [platformStatus, setPlatformStatus] = useState<{ state?: string; blocked?: unknown } | null>(null);
   useEffect(() => {
-    if (!selectedId || selectedPrivate) return;
+    const api = sparkii() as {
+      platformStatus?: () => Promise<{ state?: string; blocked?: unknown } | null>;
+      on?: (channel: string, cb: (payload: unknown) => void) => () => void;
+    };
     let alive = true;
-    void bidImporter.probe(selectedId).then((found) => {
-      if (!alive || !found) return;
-      setBidImportedInfo((current) => ({ ...current, [selectedId]: found }));
+    void api.platformStatus?.().then((status) => { if (alive) setPlatformStatus(status ?? null); }).catch(() => undefined);
+    const off = api.on?.('platform-status', (payload) => {
+      if (alive) setPlatformStatus((payload ?? null) as { state?: string; blocked?: unknown } | null);
     });
-    return () => { alive = false; };
-  }, [bidImporter, selectedId, selectedPrivate]);
-  const runBidImport = async (item: Opportunity) => {
-    if (isPrivate(item)) return;
-    setBidBusyId(item.id);
-    const result = await bidImporter.importOnce(item.id);
-    setBidBusyId(null);
-    if (result.ok) {
-      setNotice(result.reused ? `已导入过这条商机：${item.title}` : `已导入到标书写作：${item.title}，确认信息后开始写作`);
-      return;
-    }
-    // 失败只给一句诚实的文案（F1–F5 的决策卡与渠道是 PR-3）：未知码也走这里，
-    // 绝不回落成 TRANSPORT_ERROR /「网络连接中断」。
-    setNotice(result.failure.message);
-  };
-  const openImportedBid = async (item: Opportunity) => {
-    if (await bidImporter.openImported(item.id)) return;
-    setNotice('标书项目已经建好，请在标书写作里打开它');
-  };
+    return () => { alive = false; off?.(); };
+  }, []);
+  /** 平台能力在不在：预检与建会话两个 IPC 都在，导入入口才可用。 */
+  const bidAvailable = typeof platformApi().connectorValidateTarget === 'function'
+    && typeof (platformApi() as OpenAgentApi).openAgentWithContext === 'function';
+  /**
+   * 导入的 UI 状态机：**唯一**持有导入态的地方（三态 / F1–F5 渠道 / 只导航一次）。
+   * 这里只把四个 IPC 与宿主动作接进去；文案与渠道全在 `bid-import.ts` + `use-bid-import`。
+   */
+  const bidImport = useBidImport({
+    targetTenderId: selected && !isPrivate(selected) ? selected.id : null,
+    enabled: bidAvailable,
+    importer: bidImporter,
+    platformStatus,
+    onOpenPlatformLogin: () => actionsRef.current.openPlatformLogin?.(),
+    onOpenBidWriting: () => actionsRef.current.openAgent?.(BID_IMPORT_AGENT),
+    onNotice: (text) => setNotice(text),
+  });
+  /** 按钮那一格交给详情页渲染（方案 §5.7 的 (b)）：详情页不持有导入态。 */
   const bidSlot = selected && !isPrivate(selected) ? (
     <BidImportSlot
-      available={typeof platformApi().connectorValidateTarget === 'function' && typeof (platformApi() as OpenAgentApi).openAgentWithContext === 'function'}
-      busy={bidBusyId !== null}
-      imported={Boolean(bidImportedInfo[selected.id] ?? bidImporter.sessionFor(selected.id))}
-      projectName={bidImportedInfo[selected.id]?.projectName}
-      status={bidImportedInfo[selected.id]?.status}
-      onImport={() => void runBidImport(selected)}
-      onOpen={() => void openImportedBid(selected)}
+      view={bidImport.view}
+      available={bidAvailable}
+      reconnectAvailable={bidImport.reconnectAvailable}
+      onImport={bidImport.start}
+      onOpen={bidImport.open}
+      onReconnect={bidImport.reconnect}
+      onGoToBidWriting={bidImport.goToBidWriting}
+      onDismissFailure={bidImport.dismiss}
+      onOpenExisting={bidImport.openExisting}
+      onDismissConflict={bidImport.dismissConflict}
     />
   ) : undefined;
-  // 旧入口（测试与外部直接构造 actions 的地方）保留同一个实现，不再自己拼字面量。
-  const createBid = (item: Opportunity) => void runBidImport(item);
   const deleteLocalContact = async (ownerId: string) => {
     setBusy(true); setDetailError(null);
     try {
@@ -1184,7 +1187,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const detailActions: DetailActions = {
     generate: (item) => { if (!isPrivate(item)) setModal({ kind: 'generate', item, cost: 2, quota: usage ? usage.automaticUsage.used >= usage.automaticUsage.limit : false }); },
     cancel, export: (item) => void exportOpportunity(item), share: (item) => { if (isPrivate(item)) setModal({ kind: 'share', item }); }, claim: (item) => void claim(item),
-    status: (item, next) => void status(item, next), feedback: (item, worth) => void feedback(item, worth), createBid: (item) => void createBid(item), saveNote, deleteNote,
+    status: (item, next) => void status(item, next), feedback: (item, worth) => void feedback(item, worth), saveNote, deleteNote,
     loadOriginal: (item) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getTenderDocument(item.id),
     loadTimeline: (item) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getTenderTimeline(item.id),
     loadCases: (item) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getSimilarCases(item.id),
@@ -1192,7 +1195,6 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     readAttachment,
     openAttachment: async (item, attachmentId) => { const file = await readAttachment(item, attachmentId); await openInPlace(file.name, file.bytes); },
     saveAttachment: async (item, attachmentId) => { const file = await readAttachment(item, attachmentId); saveBytes(file.name, file.bytes, file.contentType); setNotice('已保存到下载目录'); },
-    openBidAvailable: typeof (platformApi() as OpenAgentApi).openAgentWithContext === 'function',
   };
   const chatDisabledReason = !loading && modeLabel === null
     ? '招标雷达尚未配置，暂不能对话。请先在 设置 → 知识与数据 登录平台。'

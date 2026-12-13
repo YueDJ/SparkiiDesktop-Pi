@@ -1,0 +1,164 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ALREADY_IMPORTING, type BidImporter } from '../bid-import.js';
+import { CREATING_PHASE_MS, PARSING_PHASE_MS, reconnectOffered } from '../bid-import-view.js';
+import type { BidImportView } from './bid-import-slot.js';
+
+/**
+ * 导入的 UI 状态机（PR-3）。**唯一持有导入态的地方**。
+ *
+ * 它只做三件事，别的一概不碰：
+ *  1. 把点击 → 结果之间的过程变成**可见且连续**的槽位（0–1s 建项目 → 附件 → >8s 解析）；
+ *  2. 决定失败落在哪个**渠道**（F1/F3/F5 行内决策卡、F2 toast + 详情）——文案从码表取，
+ *     这个文件不写任何给用户看的中文；
+ *  3. **只导航一次**：成功后自己不弹 toast、也不再导航；导航是宿主的
+ *     `agent-context-opened` 事件（主进程提交点之后发一次）干的活。
+ *
+ * 幂等 / 单飞 / 盘上判重都在 `createBidImporter`（`bid-import.ts`）；这里不重复实现。
+ */
+export interface UseBidImportOptions {
+  /** 当前选中的商机 id（私有商机传 null：它们没有导入入口）。 */
+  targetTenderId: string | null;
+  /** 平台能力在不在（拿不到 `connectorValidateTarget` / `openAgentWithContext` 就是 false）。 */
+  enabled: boolean;
+  importer: BidImporter;
+  /** `platform:status` 的派生视图；F1 的 `[重新连接]` 门槛用它。 */
+  platformStatus?: { state?: string; blocked?: unknown } | null;
+  /** F1 的 `[重新连接]`：**直接调**壳层现成的 `openPlatformLogin`（不新 IPC、不跳设置页）。 */
+  onOpenPlatformLogin?(): void;
+  /** `[去标书写作]`：只是导航，绝不触发第二次导入。 */
+  onOpenBidWriting?(): void;
+  /** 打开已导入的会话失败时的一句兜底说明（由 surface 现成的 toast 承接）。 */
+  onNotice?(text: string): void;
+  /** 测试不用睡 1s / 8s：两段阈值可注入，默认值来自 `bid-import-view.ts`。 */
+  creatingMs?: number;
+  parsingMs?: number;
+}
+
+export interface BidImportController {
+  view: BidImportView;
+  /** F1 的 `[重新连接]` 是否出现（票过期/未登录/已撤销/整页阻断；F5 永不给）。 */
+  reconnectAvailable: boolean;
+  /** 点「导入到标书写作」。进行中再点：直接返回（不发第二次请求）。 */
+  start(): void;
+  /** 打开已导入的那一份（不新建）。 */
+  open(): void;
+  reconnect(): void;
+  goToBidWriting(): void;
+  /** F2 的 `[重试]`：与 `start` 同一条路，失败不缓存。 */
+  retry(): void;
+  /** 失败态回到 idle（关掉 toast / 换商机）。 */
+  dismiss(): void;
+  /** F3 `[打开项目]` / F4 `[打开已有]`：打开那份已有的项目。 */
+  openExisting(): void;
+  dismissConflict(): void;
+}
+
+export function useBidImport(options: UseBidImportOptions): BidImportController {
+  const {
+    targetTenderId, enabled, importer, platformStatus,
+    onOpenPlatformLogin, onOpenBidWriting, onNotice,
+    creatingMs = CREATING_PHASE_MS, parsingMs = PARSING_PHASE_MS,
+  } = options;
+  const [view, setView] = useState<BidImportView>({ kind: 'idle' });
+  const timers = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const viewRef = useRef<BidImportView>(view);
+  useEffect(() => { viewRef.current = view; }, [view]);
+  const clearTimers = useCallback(() => {
+    for (const timer of timers.current) clearTimeout(timer);
+    timers.current = [];
+  }, []);
+  useEffect(() => clearTimers, [clearTimers]);
+
+  // 换商机 = 换一整套状态：先把槽位清空，再只读探一次「这条商机导入过没有」。
+  // 探到就显示「已导入 · 打开标书项目」（不建任何东西）。
+  useEffect(() => {
+    clearTimers();
+    setView({ kind: 'idle' });
+    if (!enabled || !targetTenderId) return;
+    let alive = true;
+    void importer.probe(targetTenderId).then((found) => {
+      if (!alive || !found) return;
+      setView((current) => (current.kind === 'idle' ? { kind: 'imported', project: found, sessionId: found.sessionId } : current));
+    });
+    return () => { alive = false; clearTimers(); };
+  }, [clearTimers, enabled, importer, targetTenderId]);
+
+  const openKnown = useCallback((id: string | null) => {
+    if (!id) return;
+    void Promise.resolve(importer.openImported(id)).then((ok) => {
+      if (!ok) onNotice?.('标书项目已经建好，请在标书写作里打开它');
+    });
+  }, [importer, onNotice]);
+
+  const start = useCallback(() => {
+    const id = targetTenderId;
+    if (!enabled || !id) return;
+    const current = viewRef.current;
+    // 进行中再点：不产生第二次请求（按钮也已经 disabled）。
+    if (current.kind === 'working' && !current.note) return;
+    clearTimers();
+    void (async () => {
+      // 点击时先**不吃缓存**地探一次：已有项目且已开始写作 → F4（唯一需要确认的情形）；
+      // 已有但还停在 setup → 直接打开那一份（不新建）。
+      const existing = await importer.recheck(id);
+      if (existing) {
+        if (existing.status && existing.status !== 'setup') {
+          setView({ kind: 'conflict', project: existing });
+          return;
+        }
+        setView({ kind: 'imported', project: existing, sessionId: existing.sessionId });
+        openKnown(id);
+        return;
+      }
+      setView({ kind: 'working', phase: 'creating' });
+      // 两段兜底：到点只换槽位文本，不动任何别的东西（高度由槽位自己保证）。
+      timers.current.push(setTimeout(() => {
+        setView((v) => (v.kind === 'working' && !v.note ? { ...v, phase: 'attaching' } : v));
+      }, creatingMs));
+      timers.current.push(setTimeout(() => {
+        setView((v) => (v.kind === 'working' && !v.note ? { ...v, phase: 'parsing' } : v));
+      }, parsingMs));
+      const result = await importer.importOnce(id);
+      clearTimers();
+      if (result.ok) {
+        // 成功：**不弹 toast、不自己导航**。导航只由宿主的 `agent-context-opened` 发一次
+        // （主进程在提交点之后发；雷达这边再发一次就是「闪一下又回来」）。
+        const project = await importer.recheck(id);
+        setView({ kind: 'imported', project, sessionId: result.sessionId });
+        return;
+      }
+      if (result.code === ALREADY_IMPORTING) {
+        // 「等一下」不是失败：留在槽位里说明情况，不弹告警、不写失败态。
+        setView({ kind: 'working', phase: 'creating', note: result.failure.message });
+        return;
+      }
+      // F1/F3/F5 行内决策卡、F2 toast + 详情：渠道由码表给，这里只切态。
+      setView({ kind: 'failed', failure: result.failure });
+    })();
+  }, [clearTimers, creatingMs, enabled, importer, openKnown, parsingMs, targetTenderId]);
+
+  const dismiss = useCallback(() => {
+    clearTimers();
+    setView({ kind: 'idle' });
+  }, [clearTimers]);
+
+  const openExisting = useCallback(() => {
+    setView({ kind: 'idle' });
+    openKnown(targetTenderId);
+  }, [openKnown, targetTenderId]);
+
+  const dismissConflict = useCallback(() => { setView({ kind: 'idle' }); }, []);
+
+  return {
+    view,
+    reconnectAvailable: reconnectOffered(platformStatus),
+    start,
+    open: () => openKnown(targetTenderId),
+    reconnect: () => onOpenPlatformLogin?.(),
+    goToBidWriting: () => onOpenBidWriting?.(),
+    retry: start,
+    dismiss,
+    openExisting,
+    dismissConflict,
+  };
+}

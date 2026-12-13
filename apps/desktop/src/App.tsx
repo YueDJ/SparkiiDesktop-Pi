@@ -840,6 +840,8 @@ function AppShell() {
         review: () => {},
         requestExport: () => {},
         openSettings,
+        openAgent: (agentId) => { if (agents.some((agent) => agent.id === agentId)) navigate(agentId); },
+        openPlatformLogin,
         chooseDocument: async () => ({}),
         readDocumentBytes: async () => ({ error: 'denied' }),
       };
@@ -876,6 +878,8 @@ function AppShell() {
         });
       },
       openSettings,
+      openAgent: (agentId) => { if (agents.some((agent) => agent.id === agentId)) navigate(agentId); },
+      openPlatformLogin,
       chooseDocument: (opts) => api.chooseDocument(opts),
       readDocumentBytes: (path) => api.readDocumentBytes(path, currentSessionId(agentId)),
     };

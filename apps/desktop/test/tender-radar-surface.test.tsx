@@ -660,7 +660,7 @@ describe('Tender Radar surface', () => {
     const sparkii = mockWindow();
     renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
-    fireEvent.click(screen.getByRole('button', { name: '导入到标书写作' }));
+    fireEvent.click(await screen.findByTestId('bid-import-start'));
     await waitFor(() => expect(sparkii.connectorValidateTarget).toHaveBeenCalledWith('tender-radar', 'demo-tender-001', 'bid.create_project'));
     // 只传 externalTarget：主进程会用平台核实过的商机元信息重建 promptContext
     // （并写成交接单），渲染层不再拼一份可能过期的“假数据”。
@@ -668,7 +668,10 @@ describe('Tender Radar surface', () => {
     await waitFor(() => expect(sparkii.openAgentWithContext).toHaveBeenCalledWith('bid-writing', {
       externalTarget: { service: 'tender-radar', targetTenderId: 'demo-tender-001', action: 'bid.create_project' },
     }, []));
-    await screen.findByText('已导入到标书写作：[演示] 某园区直饮水设备采购，确认信息后开始写作');
+    // 成功 = 项目建好之后才切：按钮格变成「已导入 · 打开标书项目」。
+    // **不弹 toast**（导航只由宿主的 `agent-context-opened` 发一次；雷达不再自己来一下）。
+    await screen.findByRole('button', { name: /已导入 · 打开标书项目/ });
+    expect(screen.queryByTestId('bid-import-toast')).toBeNull();
   });
   it('keeps the english internal message of a rejected target out of the UI', async () => {
     const transport = new TenderRadarMockTransport();
@@ -679,13 +682,15 @@ describe('Tender Radar surface', () => {
     renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
     fireEvent.click(screen.getByRole('button', { name: '导入到标书写作' }));
-    // 失败只给一句中文（F1–F5 的决策卡与渠道是 PR-3）：不把主进程的英文内部句搬上屏。
-    await screen.findByText('平台拒绝了这个商机的导入：它不在本机的团队商机列表里，项目没有建成。');
+    // 失败只给中文（渠道 1 行内决策卡）：不把主进程的英文内部句搬上屏。
+    const card = await screen.findByTestId('bid-import-card');
+    expect(card.textContent).toContain('平台拒绝了这个商机的导入：它不在本机的团队商机列表里。');
+    expect(card.textContent).toContain('导入被拒绝，项目没有建成。');
     expect(document.body.textContent).not.toContain('known team catalogue');
     expect(sparkii.openAgentWithContext).not.toHaveBeenCalled();
-    // 失败态硬规则：按钮格子回到「导入到标书写作」，不出现「已导入」。
-    expect(screen.getByTestId('bid-import-slot').textContent).toContain('导入到标书写作');
+    // 失败态硬规则：不出现「已导入」；F5 不给 [重新连接]。
     expect(screen.queryByText(/已导入 · 打开标书项目/)).toBeNull();
+    expect(screen.queryByTestId('bid-import-reconnect')).toBeNull();
   });
   it('does not create a bid session when target validation fails', async () => {
     const transport = new TenderRadarMockTransport();
@@ -695,7 +700,8 @@ describe('Tender Radar surface', () => {
     renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
     fireEvent.click(screen.getByRole('button', { name: '导入到标书写作' }));
-    await screen.findByText('平台拒绝了这个商机的导入：不在你的团队可见范围内，项目没有建成。');
+    const card = await screen.findByTestId('bid-import-card');
+    expect(card.textContent).toContain('平台拒绝了这个商机的导入：不在你的团队可见范围内。');
     expect(sparkii.openAgentWithContext).not.toHaveBeenCalled();
   });
   it('persists private attachment bytes locally and uploads them only after sharing', async () => {
@@ -1094,7 +1100,7 @@ describe('Tender Radar surface', () => {
     const sparkii = mockWindow();
     const confirmSpy = vi.spyOn(window, 'confirm');
     await openDemoDetail(sparkii, store);
-    fireEvent.click(screen.getByTestId('bid-import-slot'));
+    fireEvent.click(await screen.findByTestId('bid-import-start'));
     const imported = await screen.findByRole('button', { name: /已导入 · 打开标书项目/ });
     // 连点三次「已导入」：只切开已有会话，一次都不再新建项目/会话。
     fireEvent.click(imported); fireEvent.click(imported); fireEvent.click(imported);
@@ -1131,10 +1137,12 @@ describe('Tender Radar surface', () => {
     const { store } = memoryStore();
     const sparkii = mockWindow();
     let release!: (value: { sessionId: string; projectName?: string; status?: string } | null) => void;
-    sparkii.bidImportLookup.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    // 判重只有一条 IPC：详情页那次与点击那次都是同一个请求（真机上也这样）。
+    const pending = new Promise<{ sessionId: string; projectName?: string; status?: string } | null>((resolve) => { release = resolve; });
+    sparkii.bidImportLookup.mockImplementation(() => pending);
     await openDemoDetail(sparkii, store);
-    // 判重还在飞：按钮还是「导入到标书写作」，用户先点了（真机上也这样）。
-    fireEvent.click(await screen.findByTestId('bid-import-slot'));
+    // 判重还在飞：按钮还是「导入到标书写作」，用户先点了。
+    fireEvent.click(await screen.findByTestId('bid-import-start'));
     release({ sessionId: 'bid-existing', projectName: '某园区直饮水设备采购', status: 'setup' });
     // 命中就只打开那一份：不建项目、不建会话、不发预检。
     await waitFor(() => expect(sparkii.openAgentSession).toHaveBeenCalledWith('bid-writing', 'bid-existing'));
@@ -1147,12 +1155,12 @@ describe('Tender Radar surface', () => {
     let release!: (value: { ok: boolean; sessionId?: string }) => void;
     sparkii.openAgentWithContext.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
     await openDemoDetail(sparkii, store);
+    fireEvent.click(await screen.findByTestId('bid-import-start'));
+    // 进行中：按钮那一格换成定高槽位（渠道 2），文案非空、没有可点的按钮。
+    await waitFor(() => expect(screen.getByTestId('bid-import-slot').textContent).toContain('正在建项目…'));
+    expect(screen.queryByTestId('bid-import-start')).toBeNull();
+    // 进行中再点一下（点格子本身）：不会发出第二次建会话（单飞锁在 importer 里）。
     fireEvent.click(screen.getByTestId('bid-import-slot'));
-    await waitFor(() => expect(screen.getByTestId('bid-import-slot').textContent).toContain('正在准备…'));
-    const button = screen.getByTestId('bid-import-slot') as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
-    // 进行中再点一下：不会发出第二次建会话（单飞锁在 importer 里，按钮同时置灰）。
-    fireEvent.click(button);
     await act(async () => { release({ ok: true, sessionId: 'bid-session' }); });
     await screen.findByRole('button', { name: /已导入 · 打开标书项目/ });
     expect(sparkii.openAgentWithContext).toHaveBeenCalledTimes(1);
@@ -1162,25 +1170,31 @@ describe('Tender Radar surface', () => {
     const sparkii = mockWindow();
     sparkii.openAgentWithContext.mockResolvedValueOnce({ ok: false, error: { code: 'TARGET_QUARANTINED_V2', message: 'target is quarantined' } });
     await openDemoDetail(sparkii, store);
-    fireEvent.click(screen.getByTestId('bid-import-slot'));
-    await screen.findByText('平台没有接受这个商机的导入，项目没有建成；可以稍后重试。');
+    fireEvent.click(await screen.findByTestId('bid-import-start'));
+    // 未知码兜底 = F5：行内决策卡 + [看原因]，保留原始码，绝不冒充传输失败。
+    const card = await screen.findByTestId('bid-import-card');
+    expect(card.textContent).toContain('平台没有接受这个商机的导入。');
+    expect(card.textContent).toContain('导入被拒绝，项目没有建成；可以稍后重试。');
     const shown = document.body.textContent ?? '';
     expect(shown).not.toContain('网络连接中断');
     expect(shown).not.toContain('TRANSPORT_ERROR');
     expect(shown).not.toContain('quarantined');
-    // 失败后按钮回到可重试的「导入到标书写作」，不出现「已导入」。
-    const slot = screen.getByTestId('bid-import-slot') as HTMLButtonElement;
-    expect(slot.textContent).toContain('导入到标书写作');
-    expect(slot.disabled).toBe(false);
+    expect(screen.getByTestId('bid-import-reason')).toBeTruthy();
+    // 失败态不出现「已导入」。
+    expect(screen.queryByText(/已导入 · 打开标书项目/)).toBeNull();
   });
   it('keeps a code-less rejection retryable and out of the transport family', async () => {
     const { store } = memoryStore();
     const sparkii = mockWindow();
     sparkii.openAgentWithContext.mockRejectedValueOnce(new Error('context file names must be unique'));
     await openDemoDetail(sparkii, store);
-    fireEvent.click(screen.getByTestId('bid-import-slot'));
-    await screen.findByText('导入没有完成，项目没有建成；可以直接重试。');
+    fireEvent.click(await screen.findByTestId('bid-import-start'));
+    // 没拿到结果的失败 = F2：toast 一句「项目没有建成」+ 详情弹窗；按钮格回到可重试的导入按钮。
+    const toast = await screen.findByTestId('bid-import-toast');
+    expect(toast.textContent).toContain('导入没有完成，项目没有建成。');
     expect(document.body.textContent).not.toContain('网络连接中断');
     expect(document.body.textContent).not.toContain('context file names');
+    const retry = screen.getByTestId('bid-import-start') as HTMLButtonElement;
+    expect(retry.disabled).toBe(false);
   });
 });

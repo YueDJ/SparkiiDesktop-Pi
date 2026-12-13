@@ -10,8 +10,8 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loadIndex, restoreFile, type VersionMeta } from './version-store.js';
-import { StatusSlot } from './feedback.js';
-import { runWithLoading, withDetail } from './run-with-loading.js';
+import { StatusSlot } from '../../../shared/feedback/index.js';
+import { runWithLoading, withDetail } from '../../../shared/run-with-loading.js';
 
 /** 索引读失败时的文案：说发生了什么 + 下一步做什么（`docs/design/evidence-rules.md`）。 */
 const INDEX_READ_FAILED = '版本列表读取失败，请重新打开这个项目；若持续失败，检查平台连接';

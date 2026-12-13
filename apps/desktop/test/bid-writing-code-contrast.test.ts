@@ -14,7 +14,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sparkiiDark, sparkiiLight, type DesignTokens } from '@sparkii/theme';
 
-const STYLES = readFileSync(join(__dirname, '..', 'agents', 'bid-writing', 'surface', 'styles.css'), 'utf8');
+// 反馈渠道的样式搬到了 `shared/feedback/feedback.css`（工作台与雷达共用一份）：
+// 代码区（`.bw-modal-payload`）与选中段都在那边，两处拼起来当成同一份样式表读。
+const STYLES = [
+  readFileSync(join(__dirname, '..', 'agents', 'bid-writing', 'surface', 'styles.css'), 'utf8'),
+  readFileSync(join(__dirname, '..', 'shared', 'feedback', 'feedback.css'), 'utf8'),
+].join('\n');
 
 /** 取一条规则块（第一个 `.selector {` 到它的 `}`）。 */
 function ruleBody(selector: string): string {
@@ -30,11 +35,18 @@ function declaration(body: string, property: string): string {
   return match![1].trim();
 }
 
-/** `.bw-root` 里的别名（`--bw-code-bg: var(--color-toastBg)`）。 */
+/**
+ * 别名表：`.bw-root` 里的 `--bw-*: var(--color-*)`，以及反馈渠道那层
+ * `--fb-*: var(--bw-*, ...)`（`.ui-fb`）——顺着这两层追到主题令牌。
+ */
 function aliases(): Map<string, string> {
-  const body = ruleBody('.bw-root');
   const out = new Map<string, string>();
-  for (const match of body.matchAll(/(--bw-[a-zA-Z0-9-]+):\s*var\((--[a-zA-Z0-9-]+)\)/g)) {
+  for (const match of ruleBody('.bw-root').matchAll(/(--bw-[a-zA-Z0-9-]+):\s*var\((--[a-zA-Z0-9-]+)\)/g)) {
+    out.set(match[1], match[2]);
+  }
+  const start = STYLES.indexOf('.ui-fb {');
+  const layer = start < 0 ? '' : STYLES.slice(start, STYLES.indexOf('}', start));
+  for (const match of layer.matchAll(/(--fb-[a-zA-Z0-9-]+):\s*var\((--bw-[a-zA-Z0-9-]+)/g)) {
     out.set(match[1], match[2]);
   }
   return out;
@@ -128,7 +140,7 @@ describe('代码区对比度（读声明的实际颜色，两套主题各算一�
   });
 
   it('光标与选中段也有配色（深底上不能沿用页面全局的浅色选中底）', () => {
-    expect(declaration(payload, 'caret-color')).toBe('var(--bw-code-text)');
+    expect(declaration(payload, 'caret-color')).toBe('var(--fb-code-text)');
     const selection = ruleBody('.bw-modal-payload::selection');
     const onLight = {
       fg: resolveColor(declaration(selection, 'color'), sparkiiLight),
