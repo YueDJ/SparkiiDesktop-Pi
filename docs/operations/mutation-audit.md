@@ -21,13 +21,14 @@
 | 2026-12-13 | `apps/desktop/test/bid-writing-run-with-loading.test.ts` | `runWithLoading — 失败路径 > 先给错误，再收尾；返回 failed 而不是 reject`<br>``runWithLoading — 失败路径 > 调用点自己抛错也不会再漏出去（`void runWithLoading(...)` 不会变成 unhandled rejection）``<br>`runWithLoading — 卸载 / 取消守卫 > 卸载之后才失败：不写状态、不报错、不清 loading（连 onSettled 都不调）` | `apps/desktop/agents/bid-writing/surface/run-with-loading.ts:71`：删掉整个 `catch (reason) { … }` 分支共 7 行（`finally` 保留），让拒绝直接漏出去 | 红（3 failed / 9） | 有效：失败路径不再归一、`void runWithLoading(...)` 变成 unhandled rejection，卸载守卫那条也跟着红。 |
 | 2026-12-13 | `apps/desktop/test/tender-radar-page-gaps.test.tsx` | `page gaps · only the platform field produces them > never derives page gaps from pageCount when the platform sends no page field`<br>`page gaps · only the platform field produces them > keeps the platform order out of the copy: ascending pages with a Chinese separator` | `apps/desktop/agents/tender-radar/surface/model.ts` `attachmentGroup`：把 `const pagesWithoutText = pagesWithoutTextOf(chunks)` 换成「`pageCount` 减已出现页号」的减法兜底（即本次明确要禁止的实现） | 红（2 failed / 7） | 有效：`pageCount: 3` 而页面只有 `1,2`、**没有** `pagesWithoutText` 的那条立刻报 `expected [ '第 3 页没有可提取的文字' ] to deeply equal []`；升序顿号那条同时报成 `[ '第 2 页…' ]`（减法只认得「没出现」，不认得平台报的 5）。 |
 
-**无效候选：无。** 五个探针全部变红，且恢复后全部回绿（见文末「本次记录的环境」）。
+**无效候选：无。** 六个探针全部变红，且恢复后全部回绿（见文末「本次记录的环境」）。
 
 ## 红的样子（取证）
 
 下面每段都是**探针打上之后**真实跑出来的输出，不是转述。取证方式逐段注明：
-五段都是 2026-12-13 为补录本文件而**按同一探针改动复现重跑**所得
-（首次探针的原始输出没有随记录归档，所以不冒充"原始截屏"）。
+前五段都是 2026-12-13 为补录本文件而**按同一探针改动复现重跑**所得
+（首次探针的原始输出没有随记录归档，所以不冒充"原始截屏"）；
+第 ⑥ 段是本轮（页级缺口）探针的原始输出，环境见文末。
 
 <details>
 <summary>① chat-fork-allowlist.test.ts —— 删掉雷达宿主的 sanitizeOutgoing</summary>
