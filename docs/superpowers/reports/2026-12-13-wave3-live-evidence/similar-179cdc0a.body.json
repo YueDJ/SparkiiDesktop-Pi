@@ -1,0 +1,650 @@
+{
+  "items": [
+    {
+      "awardedAt": "2026-12-10T00:00:00+08:00",
+      "basis": [
+        {
+          "key": "category",
+          "band": "same_family",
+          "fit": 1
+        },
+        {
+          "key": "region",
+          "band": "same_city",
+          "fit": 1
+        },
+        {
+          "key": "amount",
+          "band": "close",
+          "fit": 1
+        }
+      ],
+      "buyer": "深圳市盐田区实验幼儿园",
+      "categoryNames": [
+        "直饮水机"
+      ],
+      "id": "da71bebcc3c84bdbb08b8416f0760abb",
+      "kind": "award",
+      "region": "广东/深圳/盐田区",
+      "similarity": 1,
+      "sourceUrl": "https://www.zhiliaobiaoxun.com/content/524131039/b2/7FA7CF64589CA292F244774B2C0DDC0FFAFB3B37?sk=7FA7CF64589CA292F244774B2C0DDC0FFAFB3B37&from=skill",
+      "summary": "深圳市永泰节能设备有限公司中标，金额 8.47万 · 广东/深圳/盐田区",
+      "title": "深圳市盐田区实验幼儿园直饮水机购置项目采购结果公示",
+      "winnerMoney": {
+        "amount": 84740,
+        "currency": "CNY"
+      },
+      "winnerName": "深圳市永泰节能设备有限公司"
+    },
+    {
+      "awardedAt": "2026-12-10T00:00:00+08:00",
+      "basis": [
+        {
+          "key": "category",
+          "band": "same_family",
+          "fit": 1
+        },
+        {
+          "key": "region",
+          "band": "same_city",
+          "fit": 1
+        },
+        {
+          "key": "amount",
+          "band": "close",
+          "fit": 1
+        }
+      ],
+      "buyer": "深圳市龙岗区妇幼保健院",
+      "categoryNames": [
+        "直饮水设备滤芯"
+      ],
+      "id": "b0aa862a6a1845f696d2f52887a3e83b",
+      "kind": "award",
+      "region": "广东/深圳/龙岗区",
+      "similarity": 1,
+      "sourceUrl": "https://www.zhiliaobiaoxun.com/content/524163166/b2/ABCCA2FD127F1B2644B96E0E9755A22656F61C5D?sk=ABCCA2FD127F1B2644B96E0E9755A22656F61C5D&from=skill",
+      "summary": "深圳市天慧星信息技术有限公司中标，金额 8.91万 · 广东/深圳/龙岗区",
+      "title": "深圳市龙岗区妇幼保健院直饮水设备滤芯采购项目中标（成交）结果公示",
+      "winnerMoney": {
+        "amount": 89100,
+        "currency": "CNY"
+      },
+      "winnerName": "深圳市天慧星信息技术有限公司"
+    },
+    {
+      "awardedAt": "2026-12-10T00:00:00+08:00",
+      "basis": [
+        {
+          "key": "category",
+          "band": "same_family",
+          "fit": 1
+        },
+        {
+          "key": "amount",
+          "band": "close",
+          "fit": 1
+        }
+      ],
+      "buyer": "重庆市璧山区公安局",
+      "categoryNames": [
+        "直饮水系统"
+      ],
+      "id": "d462ba03e3204d8fb3cdcdb0c67b1299",
+      "kind": "award",
+      "region": "重庆/重庆/璧山区",
+      "similarity": 0.75,
+      "sourceUrl": "https://www.zhiliaobiaoxun.com/content/524295064/b2/361EC4D5B4DD0AFAED71C156D2028FF2310570AA?sk=361EC4D5B4DD0AFAED71C156D2028FF2310570AA&from=skill",
+      "summary": "重庆牧臻源科技有限公司中标，金额 10.42万 · 重庆/重庆/璧山区",
+      "title": "璧山区公安局拘戒所直饮水系统（第三次）结果公告",
+      "winnerMoney": {
+        "amount": 104217,
+        "currency": "CNY"
+      },
+      "winnerName": "重庆牧臻源科技有限公司"
+    },
+    {
+      "awardedAt": "2026-12-07T00:00:00+08:00",
+      "basis": [
+        {
+          "key": "category",
+          "band": "same_family",
+          "fit": 1
+        },
+        {
+          "key": "amount",
+          "band": "close",
+          "fit": 1
+        }
+      ],
+      "buyer": "绵竹市教育信息与装备中心",
+      "categoryNames": [
+        "直饮水机",
+        "直饮设备"
+      ],
+      "id": "b72729a695994ce7b83d4e3f78b9946e",
+      "kind": "award",
+      "region": "四川/德阳/绵竹市",
+      "similarity": 0.75,
+      "sourceUrl": "https://www.zhiliaobiaoxun.com/content/523603214/b2/860465CBD738667C26335ED016F7C48AE874B6F0?sk=860465CBD738667C26335ED016F7C48AE874B6F0&from=skill",
+      "summary": "西昌宇航新能源科技有限责任公司中标，金额 7.87万 · 四川/德阳/绵竹市",
+      "title": "绵竹市城东中小学直饮设备采购",
+      "winnerMoney": {
+        "amount": 78650,
+        "currency": "CNY"
+      },
+      "winnerName": "西昌宇航新能源科技有限责任公司"
+    },
+    {
+      "awardedAt": "2026-12-07T00:00:00+08:00",
+      "basis": [
+        {
+          "key": "category",
+          "band": "same_family",
+          "fit": 1
+        },
+        {
+          "key": "amount",
+          "band": "close",
+          "fit": 1
+        }
+      ],
+      "buyer": "上海市五角场监狱",
+      "categoryNames": [
+        "直饮水机租赁"
+      ],
+      "id": "690c331dc22c4dd29de587d186814ac3",
+      "kind": "award",
+      "region": "上海/上海/杨浦区",
+      "similarity": 0.75,
+      "sourceUrl": "https://www.zhiliaobiaoxun.com/content/523666866/b2/828976E6F2444F911DDC856D215F347725D1B14A?sk=828976E6F2444F911DDC856D215F347725D1B14A&from=skill",
+      "summary": "上海艾净实业有限公司中标，金额 11.2万 · 上海/上海/杨浦区",
+      "title": "上海市五角场监狱2027年度直饮水机租赁成交结果公告",
+      "winnerMoney": {
+        "amount": 112000,
+        "currency": "CNY"
+      },
+      "winnerName": "上海艾净实业有限公司"
+    },
+    {
+      "awardedAt": "2026-10-26T00:00:00+08:00",
+      "basis": [
+        {
+          "key": "category",
+          "band": "same_family",
+          "fit": 1
+        },
+        {
+          "key": "region",
+          "band": "same_city",
+          "fit": 1
+        }
+      ],
+      "buyer": "中山大学附属第八医院",
+      "categoryNames": [
+        "直饮水设备租赁服务项目"
+      ],
+      "id": "cd7135eaed1c4982b345011e368c268d",
+      "kind": "award",
+      "region": "广东/深圳",
+      "similarity": 0.75,
+      "sourceUrl": "https://www.zhiliaobiaoxun.com/content/523834382/b2/D205FFF96B7D07F4ED3C60A7083CB77D8E871C95?sk=D205FFF96B7D07F4ED3C60A7083CB77D8E871C95&from=skill",
+      "summary": "深圳市佳乐源贸易有限公司中标 · 广东/深圳",
+      "title": "中山大学附属第八医院（深圳福田）直饮水设备租赁服务项目采购结果公示",
+      "winnerName": "深圳市佳乐源贸易有限公司"
+    },
+    {
+      "awardedAt": "2026-12-09T00:00:00+08:00",
+      "basis": [
+        {
+          "key": "category",
+          "band": "same_family",
+          "fit": 1
+        },
+        {
+          "key": "region",
+          "band": "same_province",
+          "fit": 0.6
+        },
+        {
+          "key": "amount",
+          "band": "far",
+          "fit": 0.3
+        }
+      ],
+      "buyer": "东莞市莞城中心小学",
+      "categoryNames": [
+        "直饮水检测项目"
+      ],
+      "id": "79637deb2d754e4196dd79a3151552d2",
+      "kind": "award",
+      "region": "广东/东莞",
+      "similarity": 0.725,
+      "sourceUrl": "https://www.zhiliaobiaoxun.com/content/523961866/b2/082ADA2ADC7FD6F476EF701667FD77852C367A4E?sk=082ADA2ADC7FD6F476EF701667FD77852C367A4E&from=skill",
+      "summary": "广东中健检测技术有限公司中标，金额 1200元 · 广东/东莞",
+      "title": "东莞市莞城中心小学（市桥校区）直饮水检测项目",
+      "winnerMoney": {
+        "amount": 1200,
+        "currency": "CNY"
+      },
+      "winnerName": "广东中健检测技术有限公司"
+    },
+    {
+      "awardedAt": "2026-12-09T00:00:00+08:00",
+      "basis": [
+        {
+          "key": "category",
+          "band": "same_family",
+          "fit": 1
+        },
+        {
+          "key": "region",
+          "band": "same_province",
+          "fit": 0.6
+        },
+        {
+          "key": "amount",
+          "band": "far",
+          "fit": 0.3
+        }
+      ],
+      "buyer": "东莞市莞城中心小学",
+      "categoryNames": [
+        "直饮水检测项目"
+      ],
+      "id": "4ead123f928a430a8a5a21403f8ce007",
+      "kind": "award",
+      "region": "广东/东莞",
+      "similarity": 0.725,
+      "sourceUrl": "https://www.zhiliaobiaoxun.com/content/523963363/b2/74299743D5BC246A14F4A72D97E927FAA74726FF?sk=74299743D5BC246A14F4A72D97E927FAA74726FF&from=skill",
+      "summary": "广东中健检测技术有限公司中标，金额 1200元 · 广东/东莞",
+      "title": "东莞市莞城中心小学直饮水检测项目(万寿路校区）",
+      "winnerMoney": {
+        "amount": 1200,
+        "currency": "CNY"
+      },
+      "winnerName": "广东中健检测技术有限公司"
+    },
+    {
+      "awardedAt": "2026-12-07T00:00:00+08:00",
+      "basis": [
+        {
+          "key": "category",
+          "band": "same_family",
+          "fit": 1
+        },
+        {
+          "key": "region",
+          "band": "same_province",
+          "fit": 0.6
+        },
+        {
+          "key": "amount",
+          "band": "far",
+          "fit": 0.3
+        }
+      ],
+      "buyer": "中山大学附属第六医院",
+      "categoryNames": [
+        "直饮水机"
+      ],
+      "id": "fe6826490f95400e8b15699dfc24241a",
+      "kind": "award",
+      "region": "广东/广州/天河区",
+      "similarity": 0.725,
+      "sourceUrl": "https://www.zhiliaobiaoxun.com/content/523641399/b2/8702BDB2FFD9A503C2F954B86D5A5E120F34600A?sk=8702BDB2FFD9A503C2F954B86D5A5E120F34600A&from=skill",
+      "summary": "广州市贺裕饮水设备有限公司中标，金额 7500元 · 广东/广州/天河区",
+      "title": "中山大学附属第六医院直饮水机",
+      "winnerMoney": {
+        "amount": 7500,
+        "currency": "CNY"
+      },
+      "winnerName": "广州市贺裕饮水设备有限公司"
+    },
+    {
+      "awardedAt": "2026-12-10T00:00:00+08:00",
+      "basis": [
+        {
+          "key": "category",
+          "band": "same_family",
+          "fit": 1
+        },
+        {
+          "key": "amount",
+          "band": "near",
+          "fit": 0.7
+        }
+      ],
+      "buyer": "建行哈密市分行综合管理部",
+      "categoryNames": [
+        "直饮水机"
+      ],
+      "id": "e57ef201f48d441ea729a5f4f07f1306",
+      "kind": "award",
+      "region": "新疆/哈密",
+      "similarity": 0.675,
+      "sourceUrl": "https://www.zhiliaobiaoxun.com/content/524225111/b2/2C9CC450463BA30C34238B0A6956433176547211?sk=2C9CC450463BA30C34238B0A6956433176547211&from=skill",
+      "summary": "哈密智远电子中心中标，金额 6.75万 · 新疆/哈密",
+      "title": "【建行自采】哈密市分行关于采购直饮水机的采购项目采购结果信息公开",
+      "winnerMoney": {
+        "amount": 67550,
+        "currency": "CNY"
+      },
+      "winnerName": "哈密智远电子中心"
+    },
+    {
+      "awardedAt": "2026-12-08T00:00:00+08:00",
+      "basis": [
+        {
+          "key": "category",
+          "band": "same_family",
+          "fit": 1
+        },
+        {
+          "key": "amount",
+          "band": "near",
+          "fit": 0.7
+        }
+      ],
+      "buyer": "永修县外国语学校",
+      "categoryNames": [
+        "直饮水机",
+        "净水饮水机配件耗材"
+      ],
+      "id": "cb0e32f0c05d47408e9cde3f992235d8",
+      "kind": "award",
+      "region": "江西/九江/永修县",
+      "similarity": 0.675,
+      "sourceUrl": "https://www.zhiliaobiaoxun.com/content/523775378/b2/6F814D0D2CA011B7149C97BD4026C0AFA9257D5F?sk=6F814D0D2CA011B7149C97BD4026C0AFA9257D5F&from=skill",
+      "summary": "永修县蓝密码电器运营中心中标，金额 18.2万 · 江西/九江/永修县",
+      "title": "永修县外国语学校关于净水/饮水机配件耗材的网上超市合同政府采购合同公告",
+      "winnerMoney": {
+        "amount": 182000,
+        "currency": "CNY"
+      },
+      "winnerName": "永修县蓝密码电器运营中心"
+    },
+    {
+      "awardedAt": "2026-12-07T00:00:00+08:00",
+      "basis": [
+        {
+          "key": "category",
+          "band": "same_family",
+          "fit": 1
+        },
+        {
+          "key": "amount",
+          "band": "near",
+          "fit": 0.7
+        }
+      ],
+      "buyer": "建行赣州市分行综合管理部",
+      "categoryNames": [
+        "管道直饮水服务"
+      ],
+      "id": "ca3990d5b78d439ebc49732c46ee435d",
+      "kind": "award",
+      "region": "江西/赣州",
+      "similarity": 0.675,
+      "sourceUrl": "https://www.zhiliaobiaoxun.com/content/523728886/b2/EF242013BED49AEFF4650FE1FB31E121BD2B920E?sk=EF242013BED49AEFF4650FE1FB31E121BD2B920E&from=skill",
+      "summary": "赣州给排水工程有限责任公司中标，金额 17.34万 · 江西/赣州",
+      "title": "【建行自采】赣州分行管道直饮水服务采购结果信息公开",
+      "winnerMoney": {
+        "amount": 173400,
+        "currency": "CNY"
+      },
+      "winnerName": "赣州给排水工程有限责任公司"
+    },
+    {
+      "awardedAt": "2024-12-13T00:00:00+08:00",
+      "basis": [
+        {
+          "key": "category",
+          "band": "same_family",
+          "fit": 1
+        },
+        {
+          "key": "amount",
+          "band": "near",
+          "fit": 0.7
+        }
+      ],
+      "categoryNames": [
+        "直饮水机滤芯耗材维护"
+      ],
+      "id": "ae24e08e2ad9450095b7c666765abb63",
+      "kind": "award",
+      "similarity": 0.675,
+      "sourceUrl": "https://www.zhiliaobiaoxun.com/content/523747455/b2/5EBEB462FC899ED9195223906A3065887669F18F?sk=5EBEB462FC899ED9195223906A3065887669F18F&from=skill",
+      "summary": "东莞市贺一饮水设备有限公司中标，金额 19.69万",
+      "title": "我院直饮水机滤芯耗材维护采购竞争性磋商项目采购结果院务公开",
+      "winnerMoney": {
+        "amount": 196893,
+        "currency": "CNY"
+      },
+      "winnerName": "东莞市贺一饮水设备有限公司"
+    },
+    {
+      "awardedAt": "2023-04-26T00:00:00+08:00",
+      "basis": [
+        {
+          "key": "category",
+          "band": "same_family",
+          "fit": 1
+        },
+        {
+          "key": "region",
+          "band": "same_province",
+          "fit": 0.6
+        }
+      ],
+      "buyer": "中山大学附属第五医院",
+      "categoryNames": [
+        "直饮水机维保项目"
+      ],
+      "id": "95a6359f06f54b929485928d86e0daab",
+      "kind": "award",
+      "region": "广东/广州",
+      "similarity": 0.65,
+      "sourceUrl": "https://www.zhiliaobiaoxun.com/content/523829626/b2/ACAA93D274FF47E625B78E00F67D483FDC49D58A?sk=ACAA93D274FF47E625B78E00F67D483FDC49D58A&from=skill",
+      "summary": "上海朴道水汇净水设备有限公司中标 · 广东/广州",
+      "title": "中山大学附属第五医院直饮水机维保项目中标通知",
+      "winnerName": "上海朴道水汇净水设备有限公司"
+    },
+    {
+      "awardedAt": "2022-07-04T00:00:00+08:00",
+      "basis": [
+        {
+          "key": "category",
+          "band": "same_family",
+          "fit": 1
+        },
+        {
+          "key": "region",
+          "band": "same_province",
+          "fit": 0.6
+        }
+      ],
+      "buyer": "中山大学附属第五医院",
+      "categoryNames": [
+        "直饮水机"
+      ],
+      "id": "cb11e0825d114a608816ea939d88fefb",
+      "kind": "award",
+      "region": "广东/广州",
+      "similarity": 0.65,
+      "sourceUrl": "https://www.zhiliaobiaoxun.com/content/523830166/b2/D9F640300A90B2291807E5CA2DB7F2ECE8B09C7B?sk=D9F640300A90B2291807E5CA2DB7F2ECE8B09C7B&from=skill",
+      "summary": "广州市贺裕饮水设备有限公司中标 · 广东/广州",
+      "title": "中山大学附属第五医院直饮水机一批采购项目结果公示[2022]采购物资011号",
+      "winnerName": "广州市贺裕饮水设备有限公司"
+    },
+    {
+      "awardedAt": "2019-04-23T00:00:00+08:00",
+      "basis": [
+        {
+          "key": "category",
+          "band": "same_family",
+          "fit": 1
+        },
+        {
+          "key": "region",
+          "band": "same_province",
+          "fit": 0.6
+        }
+      ],
+      "buyer": "中山大学附属第五医院",
+      "categoryNames": [
+        "直饮水机租赁服务"
+      ],
+      "id": "c2d944c13b0a4ff19beaf2a2e0bb0b24",
+      "kind": "award",
+      "region": "广东/广州",
+      "similarity": 0.65,
+      "sourceUrl": "https://www.zhiliaobiaoxun.com/content/523832513/b2/2E4468A4A4970E7699B97229C6C81CA1807A8E1F?sk=2E4468A4A4970E7699B97229C6C81CA1807A8E1F&from=skill",
+      "summary": "上海朴道水汇环保科技股份有限公司中标 · 广东/广州",
+      "title": "中山大学附属第五医院直饮水机租赁服务采购项目成交结果公示",
+      "winnerName": "上海朴道水汇环保科技股份有限公司"
+    },
+    {
+      "awardedAt": "2026-12-10T00:00:00+08:00",
+      "basis": [
+        {
+          "key": "category",
+          "band": "same_family",
+          "fit": 1
+        },
+        {
+          "key": "amount",
+          "band": "far",
+          "fit": 0.3
+        }
+      ],
+      "buyer": "江西省应急保障中心",
+      "categoryNames": [
+        "直饮水机",
+        "滤水器",
+        "净水器"
+      ],
+      "id": "f4d095f136564f6c900442bb6da7a0da",
+      "kind": "award",
+      "region": "江西/南昌/青云谱区",
+      "similarity": 0.575,
+      "sourceUrl": "https://www.zhiliaobiaoxun.com/content/524172134/b2/218B0DFBB0D963F8F771D8ACE5BDC8716E11B1FF?sk=218B0DFBB0D963F8F771D8ACE5BDC8716E11B1FF&from=skill",
+      "summary": "南昌曜灵贸易有限公司中标，金额 4.79万 · 江西/南昌/青云谱区",
+      "title": "江西省应急保障中心关于直饮水机的竞价采购竞价成交公告",
+      "winnerMoney": {
+        "amount": 47900,
+        "currency": "CNY"
+      },
+      "winnerName": "南昌曜灵贸易有限公司"
+    },
+    {
+      "awardedAt": "2026-12-10T00:00:00+08:00",
+      "basis": [
+        {
+          "key": "category",
+          "band": "same_family",
+          "fit": 1
+        },
+        {
+          "key": "amount",
+          "band": "far",
+          "fit": 0.3
+        }
+      ],
+      "buyer": "黄山无线电管理局",
+      "categoryNames": [
+        "直饮水机",
+        "步进式开水机"
+      ],
+      "id": "dccaa976bf05406abfe724a3792f2d96",
+      "kind": "award",
+      "region": "安徽/黄山/屯溪区",
+      "similarity": 0.575,
+      "sourceUrl": "https://www.zhiliaobiaoxun.com/content/524177630/b2/D7C4A1540DEDAC61552282D806209B8E0EB12B95?sk=D7C4A1540DEDAC61552282D806209B8E0EB12B95&from=skill",
+      "summary": "安徽中彗科技有限公司中标，金额 8100元 · 安徽/黄山/屯溪区",
+      "title": "黄山无线电管理局关于饮水机的新电子卖场采购项目成交公告",
+      "winnerMoney": {
+        "amount": 8100,
+        "currency": "CNY"
+      },
+      "winnerName": "安徽中彗科技有限公司"
+    },
+    {
+      "awardedAt": "2026-12-10T00:00:00+08:00",
+      "basis": [
+        {
+          "key": "category",
+          "band": "same_family",
+          "fit": 1
+        },
+        {
+          "key": "amount",
+          "band": "far",
+          "fit": 0.3
+        }
+      ],
+      "buyer": "巴楚县阿纳库勒乡第七中学",
+      "categoryNames": [
+        "直饮水机",
+        "毛刷",
+        "酒柜",
+        "厨房冷柜",
+        "定量秤",
+        "开水器",
+        "食品加工机械设备",
+        "生活家电配件",
+        "猪蹄锯骨机",
+        "计重电子秤"
+      ],
+      "id": "8c7a6925d4c542128272a00413a9cef0",
+      "kind": "award",
+      "region": "新疆/喀什/巴楚县",
+      "similarity": 0.575,
+      "sourceUrl": "https://www.zhiliaobiaoxun.com/content/524224697/b2/263075FAA740CBDEF81B0B6EDA26F012D674D528?sk=263075FAA740CBDEF81B0B6EDA26F012D674D528&from=skill",
+      "summary": "巴楚县风启商贸发展有限公司中标，金额 8360元 · 新疆/喀什/巴楚县",
+      "title": "关于食品加工机械设备的网上超市合同公告",
+      "winnerMoney": {
+        "amount": 8360,
+        "currency": "CNY"
+      },
+      "winnerName": "巴楚县风启商贸发展有限公司"
+    },
+    {
+      "awardedAt": "2026-12-10T00:00:00+08:00",
+      "basis": [
+        {
+          "key": "category",
+          "band": "same_family",
+          "fit": 1
+        },
+        {
+          "key": "amount",
+          "band": "far",
+          "fit": 0.3
+        }
+      ],
+      "buyer": "义乌市丹溪中学",
+      "categoryNames": [
+        "直饮水机"
+      ],
+      "id": "86c4411067f443ef8c93f47e2af1a9e8",
+      "kind": "award",
+      "region": "浙江/金华/义乌市",
+      "similarity": 0.575,
+      "sourceUrl": "https://www.zhiliaobiaoxun.com/content/524131243/b2/BA580AAD20B39719A78A550787DD9B48780BB4C9?sk=BA580AAD20B39719A78A550787DD9B48780BB4C9&from=skill",
+      "summary": "浙江秀湖环保科技有限公司中标，金额 3800元 · 浙江/金华/义乌市",
+      "title": "义乌市丹溪中学关于饮水机1件的竞价采购竞价成交公告",
+      "winnerMoney": {
+        "amount": 3800,
+        "currency": "CNY"
+      },
+      "winnerName": "浙江秀湖环保科技有限公司"
+    }
+  ],
+  "page": {
+    "cursor": "bzoyMA",
+    "hasMore": true,
+    "total": 197
+  }
+}

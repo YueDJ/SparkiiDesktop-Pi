@@ -1,0 +1,15 @@
+tender8,status,chunks,contentGaps,第N页命中,page==0,无source,groupKey,groupChunks,ordFrom,ordTo,ordContiguous,pageCountCoverage,pdfPages
+270a0eab,ok,4,0,0,4,0,announcement/-,4,1,4,true,0/4,0
+25ce68f0,ok,4,0,0,4,0,announcement/-,4,1,4,true,0/4,0
+fa3b9b1f,ok,67,0,0,0,0,attachment/b58cda6e,67,1,67,true,67/67,1..2..3..4..5..6
+c025a36c,ok,38,0,0,0,0,attachment/9d2297d6,38,1,38,true,38/38,1..2..3
+34da030f,ok,41,0,0,4,0,announcement/-,4,1,4,true,0/4,0
+34da030f,ok,41,0,0,4,0,attachment/fbe1036d,37,1,37,true,37/37,1..2..3
+d858c8ad,ok,7,0,0,4,0,announcement/-,4,1,4,true,0/4,0
+d858c8ad,ok,7,0,0,4,0,attachment/8691b619,3,1,3,true,3/3,1..2..4
+d598db33,ok,2,0,0,2,0,attachment_text/-,2,1,2,true,0/2,0
+c6f1218f,ok,2,0,0,2,0,announcement/-,2,1,2,true,0/2,0
+133ac9ee,ok,4,0,0,4,0,announcement/-,4,1,4,true,0/4,0
+74c533dc,ok,2,0,0,2,0,announcement/-,2,1,2,true,0/2,0
+c5c89705,ok,4,0,0,4,0,announcement/-,4,1,4,true,0/4,0
+339c7dc2,ok,1,0,0,1,0,announcement/-,1,1,1,true,0/1,0
