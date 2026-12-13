@@ -247,6 +247,12 @@ export interface DocumentPage {
   attachmentId?: string;
   /** source === 'attachment' 时必填：该附件组的总页数。 */
   pageCount?: number;
+  /**
+   * source === 'attachment' 时才有：该附件组里整页没有可提取文字的页号（升序，没有则 `[]`）。
+   * 契约保证组内每条 chunk 都带、不省略；字段**缺失**只可能是老服务端（我们不知道），
+   * 所以客户端不许拿 `pageCount` 与已出现页号相减来补——那是替平台断言某页丢了字。
+   */
+  pagesWithoutText?: number[];
   /** source === 'announcement' 时必填：解析器的段落号（段号会重复）。 */
   paragraph?: number;
   /** 白名单命中才有，否则无。 */

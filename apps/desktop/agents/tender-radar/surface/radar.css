@@ -208,6 +208,8 @@ button.ticker-item:hover, button.ticker-item:focus-visible { color:var(--accent)
 .badge.warn { background:var(--amber-soft); color:var(--amber); }
 .evidence-basis { margin-bottom:10px; font-size:var(--fs-xs); color:var(--text-2); }
 .evidence-basis b { color:var(--text); font-weight:600; }
+/* 页级事实的第二行：弱色，不与「依据」主行抢位置。 */
+.evidence-page-gap { margin:-6px 0 10px; font-size:var(--fs-xs); color:var(--text-3); }
 .partial-note { padding:10px 13px; border-radius:var(--r-btn); background:var(--amber-soft); color:var(--amber); margin-bottom:12px; font-size:var(--fs-sm); }
 .partial-note p { margin:0; }
 .partial-note ul { margin:6px 0 0 18px; padding:0; }
@@ -416,6 +418,8 @@ input[type=checkbox] { accent-color:var(--accent); }
 .doc-att-name { font-size:var(--fs-2xs); color:var(--text-3); }
 .doc-att-jump { margin-left:auto; }
 .doc-gap { margin:4px 0; padding:2px 8px; font-size:var(--fs-2xs); color:var(--amber); background:var(--amber-soft); border-radius:var(--radius-pill); display:inline-block; }
+/* 页级缺口：平台只说「这一页没抽出字」，所以是一个弱色说明，不是段内缺口标记。 */
+.doc-paper .doc-page-gap { margin:6px 0 0; font-size:var(--fs-2xs); color:var(--text-3); }
 .doc-focus { outline:1px solid var(--accent); outline-offset:4px; border-radius:var(--r-ctl); }
 .nc-jump { border:0; background:none; padding:0; cursor:pointer; text-decoration:underline; }
 .tabs { display:flex; gap:20px; border-bottom:1px solid var(--border); margin-top:16px; overflow:auto; }

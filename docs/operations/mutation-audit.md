@@ -19,6 +19,7 @@
 | 2026-12-13 | `apps/desktop/test/tender-radar-partial-analysis.test.tsx` | `partial analysis · known reasons > labels skipped budget with its own sentence and the severity-first badge`<br>`partial analysis · known reasons > labels announcement gaps and only writes the gap count the platform sent`<br>`partial analysis · known reasons > labels requirements not extracted with its own sentence`<br>`partial analysis · known reasons > orders every present reason by platform severity inside one container`<br>`partial analysis · unknown code > falls back to “部分完成” and never leaks the raw code or an English enum`<br>`partial analysis · export stays available > keeps the export entry enabled and marks it when partial is true` | `apps/desktop/agents/tender-radar/surface/components/radar-detail.tsx:318`：`const partial = partialNotice(analysis, gapCount)` 改成恒为 `null`（渲染忽略 `partial`） | 红（6 failed / 9） | 有效：徽标、三个已知原因、严重度顺序、未知 code 降级、导出入口标记六条全红。 |
 | 2026-12-13 | `apps/desktop/test/tender-radar-evidence-basis.test.tsx` | `evidence basis · priority ladder > stays neutral before the document is loaded`<br>`evidence basis · data-derived, not a sticky flag > does not carry “未发现缺失” into another tender`<br>`evidence basis · data-derived, not a sticky flag > returns to neutral when a reload fails, instead of keeping the old verdict` | `apps/desktop/agents/tender-radar/surface/model.ts:555`：`evidenceBasis` 末行改成恒返回 `main: '原文未发现缺失'`（丢掉 `loaded ? … : '平台原文'` 这一层） | 红（3 failed / 8） | 有效：未加载、换商机、重载失败三条否定式断言全红。 |
 | 2026-12-13 | `apps/desktop/test/bid-writing-run-with-loading.test.ts` | `runWithLoading — 失败路径 > 先给错误，再收尾；返回 failed 而不是 reject`<br>``runWithLoading — 失败路径 > 调用点自己抛错也不会再漏出去（`void runWithLoading(...)` 不会变成 unhandled rejection）``<br>`runWithLoading — 卸载 / 取消守卫 > 卸载之后才失败：不写状态、不报错、不清 loading（连 onSettled 都不调）` | `apps/desktop/agents/bid-writing/surface/run-with-loading.ts:71`：删掉整个 `catch (reason) { … }` 分支共 7 行（`finally` 保留），让拒绝直接漏出去 | 红（3 failed / 9） | 有效：失败路径不再归一、`void runWithLoading(...)` 变成 unhandled rejection，卸载守卫那条也跟着红。 |
+| 2026-12-13 | `apps/desktop/test/tender-radar-page-gaps.test.tsx` | `page gaps · only the platform field produces them > never derives page gaps from pageCount when the platform sends no page field`<br>`page gaps · only the platform field produces them > keeps the platform order out of the copy: ascending pages with a Chinese separator` | `apps/desktop/agents/tender-radar/surface/model.ts` `attachmentGroup`：把 `const pagesWithoutText = pagesWithoutTextOf(chunks)` 换成「`pageCount` 减已出现页号」的减法兜底（即本次明确要禁止的实现） | 红（2 failed / 7） | 有效：`pageCount: 3` 而页面只有 `1,2`、**没有** `pagesWithoutText` 的那条立刻报 `expected [ '第 3 页没有可提取的文字' ] to deeply equal []`；升序顿号那条同时报成 `[ '第 2 页…' ]`（减法只认得「没出现」，不认得平台报的 5）。 |
 
 **无效候选：无。** 五个探针全部变红，且恢复后全部回绿（见文末「本次记录的环境」）。
 
@@ -159,7 +160,31 @@ Tests  3 failed | 6 passed (9)
 
 </details>
 
-## 什么时候这条记录就不再成立
+<details>
+<summary>⑥ tender-radar-page-gaps.test.tsx —— 用 pageCount 减已出现页号兜底</summary>
+
+改动（一句话）：`apps/desktop/agents/tender-radar/surface/model.ts` `attachmentGroup` 里把
+`const pagesWithoutText = pagesWithoutTextOf(chunks)` 换成减法：
+`Array.from({ length: pageCount }, (_, i) => i + 1).filter((page) => !present.has(page))`。
+这正是本次要禁止的「客户端自己数页」实现。
+
+```
+× never derives page gaps from pageCount when the platform sends no page field
+AssertionError: expected [ '第 3 页没有可提取的文字' ] to deeply equal []
+
+× keeps the platform order out of the copy: ascending pages with a Chinese separator
+AssertionError: expected [ '第 2 页没有可提取的文字' ] to deeply equal [ '第 2、5 页没有可提取的文字' ]
+
+Tests  2 failed | 5 passed (7)
+```
+
+取证方式：原始输出（2026-12-13，本工作区 `YueDJ/feat-client-side-page`），探针打上后只跑该文件。
+第二条红得有意思：减法认为「没出现的页」才算缺口，所以只剩 `2`，
+而平台 `pagesWithoutText: [5,2]` 里的 5 是有 chunk 却没抽到字的页 —— 减法连这个形状都认不出来。
+恢复后重跑：`7 passed (7)`。
+
+</details>
+
 
 **改了断言、换了夹具、或者重写了用例体 —— 对应那一行立刻作废，标记为「待重新验证」，
 不许继续当成已验证。**
@@ -193,6 +218,7 @@ Tests  3 failed | 6 passed (9)
 | `apps/desktop/test/tender-radar-partial-analysis.test.tsx` | `partial analysis · known reasons > labels skipped budget…` | `it(` 上一行（同一次探针红 6 条，见上表） |
 | `apps/desktop/test/tender-radar-evidence-basis.test.tsx` | `evidence basis · priority ladder > stays neutral before the document is loaded` | `it(` 上一行（同一次探针红 3 条，见上表） |
 | `apps/desktop/test/bid-writing-run-with-loading.test.ts` | `runWithLoading — 失败路径 > 先给错误，再收尾；返回 failed 而不是 reject` | `it(` 上一行（同一次探针红 3 条，见上表） |
+| `apps/desktop/test/tender-radar-page-gaps.test.tsx` | `page gaps · only the platform field produces them > never derives page gaps from pageCount when the platform sends no page field` | `it(` 上一行（同一次探针红 2 条，见上表） |
 
 ## 探针的操作步骤与恢复方式
 
@@ -224,3 +250,6 @@ Tests  3 failed | 6 passed (9)
 - 探针结束后 `git status --porcelain` 为空（无残留探针、无 exe 噪声）。
 - 2026-12-13 补录「红的样子」时，在 `main`（`a43c64c6`）上按同一探针改动**复现重跑**了一次：
   五个文件基线仍 54 passed，五个探针仍全红且 failed 数与上表逐条一致，恢复后仍全绿。
+- 2026-12-13 页级缺口（⑥）的探针在新分支 `YueDJ/feat-client-side-page`（基线 `4d5c7a47`）上跑：
+  探针前 `7 passed (7)`，探针后 `2 failed | 5 passed (7)`，恢复后 `7 passed (7)`；
+  探针结束后 `git diff` 只剩本轮的正向改动。

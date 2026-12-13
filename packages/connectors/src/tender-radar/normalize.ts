@@ -225,7 +225,7 @@ export function normalizeTimeline(raw: unknown): TenderTimelineItem[] {
  * 这张表只服务一件事：字段漂移时红在一个地方，而不是像 attachmentId 那样悄无声息少几个月。
  */
 const DOCUMENT_KEYS = ['tenderId', 'pages', 'contentHash', 'status', 'contentGaps', 'source'] as const;
-const DOCUMENT_PAGE_KEYS = ['page', 'text', 'source', 'attachmentId', 'pageCount', 'paragraph', 'displayName', 'ord'] as const;
+const DOCUMENT_PAGE_KEYS = ['page', 'text', 'source', 'attachmentId', 'pageCount', 'pagesWithoutText', 'paragraph', 'displayName', 'ord'] as const;
 const CONTENT_GAP_KEYS = ['source', 'attachmentId', 'ord', 'paragraph'] as const;
 const DOCUMENT_SOURCE_KEYS = ['kind', 'name', 'url', 'fetchedAt'] as const;
 
@@ -262,6 +262,10 @@ export function normalizeDocumentWithReport(raw: unknown): NormalizedDocument {
       ...(pageSource ? { source: pageSource } : {}),
       ...(text(page.attachmentId) ? { attachmentId: text(page.attachmentId) } : {}),
       ...(pageSource === 'attachment' && typeof page.pageCount === 'number' ? { pageCount: page.pageCount } : {}),
+      // 页级缺口只对附件下发。数组在就照抄（`[]` 是「平台比过、没有占页」），缺失就让它缺失。
+      ...(pageSource === 'attachment' && Array.isArray(page.pagesWithoutText)
+        ? { pagesWithoutText: page.pagesWithoutText.filter((value): value is number => typeof value === 'number' && Number.isFinite(value)) }
+        : {}),
       ...(pageSource === 'announcement' && typeof page.paragraph === 'number' ? { paragraph: page.paragraph } : {}),
       ...(text(page.displayName) ? { displayName: text(page.displayName) } : {}),
       ...(typeof page.ord === 'number' ? { ord: page.ord } : {}),

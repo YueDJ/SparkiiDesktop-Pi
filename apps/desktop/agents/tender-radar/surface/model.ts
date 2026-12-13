@@ -240,6 +240,11 @@ export interface DocumentGroup {
   attachmentId?: string;
   /** 附件组总页数，直接读 chunk 的 `pageCount`，不自己数页。 */
   pageCount?: number;
+  /**
+   * 附件组里整页没有可提取文字的页号（升序）。只读平台 `pagesWithoutText` 且非空才带；
+   * 字段缺失不补、`[]` 不写——两者都是「没什么可说的」。
+   */
+  pagesWithoutText?: number[];
   /** 附件是否出现在 `attachments[]` 里；false → 段头标「未出现在附件列表」且不给序号。 */
   listed?: boolean;
   /** legacy 页组的页码。 */
@@ -279,6 +284,39 @@ export function parseDocumentAnchor(anchor: string | null | undefined): Document
 }
 
 export const documentGapLabel = (count: number): string => `（内容缺失 ${count} 处）`;
+
+/**
+ * 页级缺口的措辞（升序 + 中文顿号）：`第 3 页没有可提取的文字` / `第 2、5 页没有可提取的文字`。
+ * 只说「没有可提取的文字」，不说「缺失 / 丢失 / 数据不全」：图片页是同一个形状，
+ * 平台只说这一页没抽出字，没有说数据丢了。
+ */
+export const pageGapLabel = (pages: readonly number[]): string => {
+  const ordered = [...new Set(pages.filter((page) => Number.isFinite(page)))].sort((a, b) => a - b);
+  return `第 ${ordered.join('、')} 页没有可提取的文字`;
+};
+
+/**
+ * 平台报的「整页没有可提取文字」的页号：只读 `pagesWithoutText`，别的一概不推。
+ *
+ * - 字段**缺失**（老服务端）与 `[]`（平台比过、没有这种页）都返回空数组，调用方据此**什么都不说**；
+ * - 绝不拿 `pageCount` 减已出现的页号来补：那会把「我们不知道」写成「第 3 页没字」；
+ * - 契约只对 `source === 'attachment'` 下发；公告 / `attachment_text` 没有分页概念，
+ *   即使字段意外带了也不认（公告组永远不做页级核对）。
+ */
+export function pagesWithoutTextOf(chunks: readonly DocumentPage[]): number[] {
+  const found = new Set<number>();
+  for (const chunk of chunks) {
+    if (chunk.source !== 'attachment') continue;
+    if (!Array.isArray(chunk.pagesWithoutText)) continue;
+    for (const page of chunk.pagesWithoutText) if (Number.isFinite(page)) found.add(page);
+  }
+  return [...found].sort((a, b) => a - b);
+}
+
+/** 整份原文里的页级缺口（只可能来自附件组）；字段缺失与 `[]` 都是空数组。 */
+export function pageGapsOf(document: TenderDocument | null | undefined): number[] {
+  return pagesWithoutTextOf(document?.pages ?? []);
+}
 
 /** 正在合并的一段（公告的一段 / 附件的一页 / 文字层的一条）与它的原始 chunk。 */
 interface DraftBlock { parts: DocumentPage[]; paragraph?: number }
@@ -447,6 +485,8 @@ function attachmentGroup(
     markPlatformGap(marks, draft, gap, 'attachment');
   }
   const pageCount = chunks.find((chunk) => typeof chunk.pageCount === 'number')?.pageCount ?? meta?.pageCount;
+  // 页级缺口只读平台字段：没有 `pagesWithoutText` 就一个字都不写（不用 pageCount 相减兜底）。
+  const pagesWithoutText = pagesWithoutTextOf(chunks);
   const displayName = chunks.find((chunk) => chunk.displayName)?.displayName ?? meta?.displayName;
   // 段头：附件 N（M 页）；不在 attachments[] 里的不给序号，单独标出来。
   const title = index === null
@@ -459,6 +499,7 @@ function attachmentGroup(
     ...(displayName ? { displayName } : {}),
     attachmentId,
     ...(pageCount !== undefined ? { pageCount } : {}),
+    ...(pagesWithoutText.length ? { pagesWithoutText } : {}),
     listed: index !== null,
     blocks: blocksOf(draft, marks),
   };
@@ -820,15 +861,28 @@ export function partialNotice(
   };
 }
 
-export interface EvidenceBasis { main: string; details: string[] }
+export interface EvidenceBasis {
+  main: string;
+  details: string[];
+  /**
+   * 页级事实的独立第二行（只在 `contentGaps` 已经占了主行时才出现）。
+   * `contentGaps` 与页级缺口是两件事，永不合并成一句。
+   */
+  pageGap?: string;
+}
 
 /**
  * 「依据」区的优先级阶梯：只显示一条主因，tooltip 按同序列出所有成立的事实。
- * `skipped_budget` / 平台没有原文 / 原文有缺口 是三件不同的事，措辞不合并。
+ * `skipped_budget` / 平台没有原文 / 原文有缺口 / 页级有洞 是四件不同的事，措辞不合并。
  * 第 5 级用“已加载的文档是不是这条商机的”推导，不靠 boolean 标记：
  * 换商机、重新拉取、拉取失败都不会留下旧的「未发现缺失」。
  * 另外第 5 级还要求文档**真的报过** `contentGaps`（契约只有 `[]` 与非空两种状态）：
  * 字段缺失只可能是老服务端，它不知道缺口这回事，所以只能停在「平台原文」，不能代它说「未发现缺失」。
+ *
+ * 页级缺口的判据只有平台的 `pagesWithoutText`（`pageGapsOf`）：字段缺失与 `[]` 都不出声。
+ * 页级有洞时主行把页级事实写出来（`原文已加载，第 3 页没有可提取的文字`），不说「未发现缺失」：
+ * 用户问的就是「齐不齐」，那是我们唯一能验证的那句真话。
+ * `contentGaps` 非空时主行仍是有 N 处缺口，页级事实变成一句独立的第二行（`pageGap`）。
  */
 export function evidenceBasis(
   tenderId: string,
@@ -849,7 +903,27 @@ export function evidenceBasis(
   }
   // `contentGaps` 缺失 = 老服务端不知道缺口这件事（不是契约状态），不能据此声称没缺失。
   const platformComparedGaps = loaded?.contentGaps !== undefined;
-  if (!details.length) return { main: loaded && platformComparedGaps ? '原文未发现缺失' : '平台原文', details };
+  // 页级：只复述平台给的洞，缺失 / `[]` 都不写（也不写「各页都有文字」这种正面结论）。
+  const pageGaps = pageGapsOf(loaded);
+  const pageSentence = pageGaps.length ? pageGapLabel(pageGaps) : null;
+  const pageSecondLine = pageGaps.length
+    ? `另有 ${pageGaps.length} 页没有可提取的文字（第 ${pageGaps.join('、')} 页）`
+    : null;
+
+  if (!details.length) {
+    // 页级有洞比「未发现缺失」更具体，所以提到主行；仍是一句可验证的真话。
+    if (loaded && pageSentence) {
+      const pageOnly = `原文已加载，${pageSentence}`;
+      return { main: pageOnly, details: [pageOnly] };
+    }
+    if (!loaded || !platformComparedGaps) return { main: '平台原文', details };
+    return { main: '原文未发现缺失', details };
+  }
+  // 主行已经被更严重的事占着：页级事实自己占一行，不合并进「有 N 处缺失」。
+  if (pageSecondLine) {
+    details.push(pageSecondLine);
+    return { main: details[0], details, pageGap: pageSecondLine };
+  }
   return { main: details[0], details };
 }
 const DIMENSIONS: Array<[string, number]> = [['品类匹配', 30], ['场景/客户', 15], ['规模/预算', 15], ['资质门槛', 15], ['区域/服务', 10], ['时间/可投性', 10], ['竞争/历史', 5]];

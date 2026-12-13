@@ -144,6 +144,20 @@ describe('normalizeDocument / normalizeSimilarCases', () => {
     expect(normalizeDocument({ pages: 'bad' }).pages).toEqual([]);
   });
 
+  it('keeps pagesWithoutText on attachments only, and keeps it missing when it is missing', () => {
+    // 页级缺口：数组（含 `[]`）原样透传，公告 / attachment_text 不带分页概念所以不认，
+    // 字段缺失就让它缺失（客户端据此什么都不说，不拿 pageCount 相减兜底）。
+    const keep = (page: Record<string, unknown>) => normalizeDocument({ pages: [page] }).pages[0];
+    expect(keep({ page: 1, text: '正文', source: 'attachment', attachmentId: 'a1', pageCount: 3, pagesWithoutText: [3] }))
+      .toEqual({ page: 1, text: '正文', source: 'attachment', attachmentId: 'a1', pageCount: 3, pagesWithoutText: [3] });
+    expect(keep({ page: 1, text: '正文', source: 'attachment', attachmentId: 'a1', pageCount: 3, pagesWithoutText: [] })?.pagesWithoutText)
+      .toEqual([]);
+    expect(keep({ page: 1, text: '正文', source: 'attachment', attachmentId: 'a1', pageCount: 3 })?.pagesWithoutText)
+      .toBeUndefined();
+    expect(keep({ page: 0, text: '公告', source: 'announcement', paragraph: 1, pagesWithoutText: [2] })?.pagesWithoutText)
+      .toBeUndefined();
+  });
+
   it('keeps the attachment pageCount and displayName the platform sends', () => {
     // 附件行上的平台元数据（附件 N（M 页）与识别名）一直透传，只是类型里漏了两个字段。
     const detail = normalizeTender({

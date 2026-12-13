@@ -7,7 +7,7 @@ import { ConfirmModal, Layer } from './radar-forms.js';
 import { DocumentPreview, formatFileSize, kindLabel, previewKindOf, type PreviewKind } from './document-preview.js';
 import {
   bandLabel, buildChangeFeed, deadlineState, decisionOf, describeBasis, dimensionLabel, documentGroups, evidenceBasis, factsOf, formatWhen,
-  hasStructuredPages, isPrivate, parseDocumentAnchor, SIMILAR_BASIS_MISSING, similarEndpointMissing,
+  hasStructuredPages, isPrivate, pageGapLabel, parseDocumentAnchor, SIMILAR_BASIS_MISSING, similarEndpointMissing,
   LOCAL_STATUS_NAMES, moneyText, openableInPlace, partialNotice, tabsFor, teamAttachments,
   type ChangeEntry, type DeadlineState, type Decision, type DetailTab, type DocumentAttachmentMeta, type FactRow, type Opportunity, type PartialNotice, type PersonalNote,
 } from '../model.js';
@@ -131,7 +131,11 @@ function FitPanel({ item, busy, actions, pendingExpired, onRefresh, analysis, do
         : <span className={`badge outline${pending ? ' pending' : ''}`} title={decision.code ? `评分状态代码：${decision.code}` : undefined}>{expired ? '还没算完' : decision.label}</span>}
       {isPrivate(item) && score ? <span className="badge outline local-estimate" title="按本地规则估算，未使用平台数据">本地估算</span> : null}
     </div>
-    {basis ? <p className="evidence-basis" data-testid="evidence-basis" title={basis.details.length ? basis.details.join('\n') : undefined}>依据：<b>{basis.main}</b></p> : null}
+    {basis ? <>
+      <p className="evidence-basis" data-testid="evidence-basis" title={basis.details.length ? basis.details.join('\n') : undefined}>依据：<b>{basis.main}</b></p>
+      {/* 页级缺口与 contentGaps 是两件事：主行被缺口处数占着时，页级事实自己占一行。 */}
+      {basis.pageGap ? <p className="evidence-page-gap" data-testid="evidence-page-gap">{basis.pageGap}</p> : null}
+    </> : null}
     {score ? <>
       {dimensions.length ? <div className="fit-dims">{dimensions.map((dimension) => <div className="fit-dim" key={dimension.key}>
         <span className="fit-dim-label">{dimension.label}</span>
@@ -179,6 +183,10 @@ function DocumentBody({ document, attachments, focusAnchor, onShowAttachment }: 
       {group.blocks.map((block, index) => block.kind === 'gap'
         ? <p className="doc-gap" key={`gap-${index}`} data-doc-gap={block.count}>{block.text}</p>
         : <p key={`text-${index}`} className={block.anchor && block.anchor === focusAnchor ? 'doc-focus' : undefined} data-doc-anchor={block.anchor}>{block.text}</p>)}
+      {/* 页级缺口：只复述平台 `pagesWithoutText`；用独立 testid 与 `[data-doc-gap]` 分开。 */}
+      {group.pagesWithoutText?.length
+        ? <p className="doc-page-gap" data-page-gap={group.pagesWithoutText.join('、')}>{pageGapLabel(group.pagesWithoutText)}</p>
+        : null}
     </section>)}
   </div>;
 }
