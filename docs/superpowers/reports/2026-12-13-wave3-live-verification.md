@@ -138,6 +138,18 @@ group kind=attachment   head=附件 1（3 页） jump=true  blocks=3   att=fbe10
 `04-no-basis-tooltip.png`；日志 `…/179cdc0a…/similar 200 requestId=981f9e3f…`（UI）、
 `d01c4a5b…`（抓包本体）、`…/47aae7e7…/similar 200 requestId=a70a082a…`。
 
+## 三层语义："没正文" 与 "正文缺一块" 是两种状态（平台定论，2026-12-13）
+
+今天这三层都在真机上验过了，合起来才是完整的：
+
+- `missing` = 任何版本都没有 chunk；
+- `outdated` = 当前版本没有、但旧版本有；
+- `contentGaps` / `pagesWithoutText` **只在"有正文"的前提下**描述缺哪块、缺哪页。
+
+**它们不能互相解释**：`contentGaps: []` 不等于"原文完整"（它只说"没有 ord 洞"）；`status=missing` 也不是"缺了一块"。
+客户端依据区那条五级阶梯（`skipped_budget → missing/outdated → contentGaps 非空 → 页级有洞 → 未发现缺失`）
+正是这条语义的界面投影——每一档都在回答一个不同的问句，所以**不许把两档合并成一句话**。
+
 ## 另两项（一并记，不单独判）
 
 **服务端排序**：用真实回包（`2026-12-13-wave3-live-evidence/similar-179cdc0a.body.json`，requestId
@@ -309,10 +321,20 @@ followUp: { "ownerUserId": "c9fae8f357bd4a20b21275bee9080393", "status": "new" }
 审计里的 `requestId` 是客户端自己生成的 uuid（`6cc184bc…` / `1877b63f…`），与平台回的
 `x-request-id`（`b53504da…` / `52b18a24…`）是两个号，两对都在上面。
 
-**口径说明（未实测的部分，直说）**：平台侧的审计表本机读不到——桌面只允许 `/v1/*`，
-平台审计是 `/api/v1/radar/admin/audit`（管理员），我没有从应用发出这条请求的通道。按部署 tag
-`d627ec7` 的 `internal/radar/access/access.go:197/227`，平台会记 `radar_tender_claimed` 与
-`radar_tender_released` 两条审计事件，并在 `radar_claim` **表**里留一行（释放时写 `released_at`）。
+**平台侧审计（2026-12-13 由平台同学从库里取出，事件名以代码为准）**：
+
+| create_date | action | target_id | actor_id |
+|---|---|---|---|
+| 2026-12-13 18:56:40 | `radar_tender_claimed` | `1541667604bd494db900e0bf1440b5b8` | `c9fae8f357bd4a20b21275bee9080393` |
+| 2026-12-13 18:57:06 | `radar_tender_released` | 同上 | 同上 |
+
+actor 是 `sadmin@cyml.com`（桌面端登录用的账号），两条间隔 26 秒；事后 `claimed_by` 空、`claimed_at` NULL、
+`follow_up_status` 空——与客户端观测一致。
+
+> 命名纠正：这两条的**事件名**是 `radar_tender_claimed` / `radar_tender_released`（`internal/radar/access/access.go:197/227`），
+> `radar_claim` 只是**表名**。本报告初版把两者混用过，以这一节为准。
+> 桌面侧读不到平台审计表：桌面只允许 `/v1/*`，平台审计是 `/api/v1/radar/admin/audit`（管理员），
+> 所以这节的数据来自平台侧，不是客户端取到的。
 `radar_claim` 是表名，不是审计动作名——如果验收要的是平台侧那两行，需要平台同学从库里取/贴。
 应用能看到的最接近痕迹是商机时间线：`kind=claimed, title=认领商机, at=2026-12-13T18:56:40+08:00`。
 
@@ -384,6 +406,8 @@ status: ok
 截图：`02c-gap-both-blocks.png`（两组各一处标记，位置清楚）、`02c-gap-basis-2.png`
 （依据「2 处」与公告组标记同屏）。
 
-> **假数据提醒（等平台删）**：这个样本的 5 条 chunk 全部以「【内部验证·非真实原文】」开头
+> **假数据（已于 2026-12-13 19:1x 由平台删除，`affected 5`）**：这个样本的 5 条 chunk 全部以「【内部验证·非真实原文】」开头
 > （`zlbx:announcement` 第 1/2/4 块、`zlbx:attachment-text` 第 1/3 块），是平台写入的验证数据，
-> **不是真实公告，验完由平台删除**；`contentGaps` 的两条也是为这批假 chunk 造的。
+> **不是真实公告**；`contentGaps` 的两条也是为这批假 chunk 造的。
+> 删除后核查：`b16cb1ac` 与 `0244e58a` 各 0 chunk、全库 `【内部验证%` 残留 0 行、可见集合带正文回到 12 条。
+> **所以本节截图记录的是一批已经不存在的验证数据**——读这些截图时请按"当时的样态"理解，不要当成现网内容。
