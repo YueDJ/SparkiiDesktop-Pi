@@ -567,6 +567,9 @@ const LOCAL_MISSING = '未录入';
 
 export function moneyText(amount?: number): string | undefined {
   if (typeof amount !== 'number' || !Number.isFinite(amount)) return undefined;
+  // 「万」只在 >= 1 万时用。1 万以下折成万会把 150 元显示成「¥0 万」、1200 元显示成
+  // 「¥0.1 万」（真值 1000，差 17%）；这些金额直接用元读起来才准。
+  if (amount < 10_000) return `¥${amount.toLocaleString('zh-CN', { maximumFractionDigits: 1 })}`;
   return `¥${(amount / 10_000).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} 万`;
 }
 
