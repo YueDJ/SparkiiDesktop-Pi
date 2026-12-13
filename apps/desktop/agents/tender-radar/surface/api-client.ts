@@ -62,6 +62,8 @@ function errorCode(error: string, status = 0): TenderRadarError {
     AUTHENTICATION_REQUIRED: 'AUTHENTICATION_REQUIRED', FORBIDDEN: 'FORBIDDEN', NOT_FOUND: 'NOT_FOUND', CONFLICT: 'CONFLICT',
     QUOTA_EXCEEDED: 'QUOTA_EXCEEDED', RATE_LIMITED: 'RATE_LIMITED', SOURCE_UNAVAILABLE: 'SOURCE_UNAVAILABLE',
     SERVICE_UNAVAILABLE: 'SERVICE_UNAVAILABLE', ROUTE_NOT_FOUND: 'SERVICE_UNAVAILABLE', CANCELLED: 'CANCELLED', INTERNAL_ERROR: 'INTERNAL_ERROR', VALIDATION_ERROR: 'VALIDATION_ERROR',
+    // 主进程自己的「这一步根本没拿到响应」标记（连接失败 / 对端断了）：这才是传输问题。
+    CONNECTOR_IO: 'TRANSPORT_ERROR',
   };
   const gate = GATE_COPY[error];
   if (gate) return new TenderRadarError(gate.code, gate.copy, { status: status || undefined });

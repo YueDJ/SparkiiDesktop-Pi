@@ -67,6 +67,8 @@ const KNOWN: Record<string, Copy> = {
   NOT_FOUND: { family: 'F5', message: '平台拒绝了这个商机的导入：这条商机在平台上已不存在，项目没有建成。', retryable: true },
   PLATFORM_ACCESS_DISABLED: { family: 'F5', message: '平台拒绝了这个商机的导入：该部署未开放客户端接入，项目没有建成。', retryable: false },
   TRANSPORT_ERROR: RETRY('这次请求没有拿到平台的回应，可以直接重试。'),
+  // 主进程自己的「根本没拿到响应」标记：这才是该重试的传输问题。
+  CONNECTOR_IO: RETRY('这次请求没有拿到平台的回应，可以直接重试。'),
   SERVICE_UNAVAILABLE: RETRY('暂时连不上招标雷达服务，稍后重试即可。'),
   UNAVAILABLE: RETRY('这次导入的通道暂不可用，稍后重试即可。'),
   CONTEXT_OPEN_FAILED: RETRY('会话没能建起来，可以直接重试。'),
