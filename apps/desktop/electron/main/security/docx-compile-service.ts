@@ -35,6 +35,59 @@ import {
   bodyWidthTwipOf,
   type DocxFormatProfile,
 } from './docx-format-profile.js';
+// 单一解析与编号（P2）：解析/编号/引用改写不再住在导出服务里。
+import {
+  blockText,
+  inferAlign,
+  parseManuscript,
+  parseTableBlock,
+  splitTableRow,
+  tocEntries,
+  tocEntriesWithBookmarks,
+  type CellAlign,
+  type ManuscriptBlock,
+  type ManuscriptChapter,
+  type TocBookmarkEntry,
+  type TocEntry,
+} from '../../../shared/manuscript/parse.js';
+import {
+  labelsOf,
+  numberCaptions,
+  type CaptionEntry,
+  type CaptionNumbering,
+} from '../../../shared/manuscript/numbering.js';
+import {
+  resolveReferences,
+  resolveStructure,
+  unresolvedFigureBlocks,
+  type UnresolvedFigure,
+} from '../../../shared/manuscript/resolve.js';
+import { figureKey } from '../../../shared/manuscript/refs.js';
+import { versionOf } from '../artifacts/version.js';
+
+// 既有调用点（测试/界面）仍从本模块 import 这些纯函数：转出去，不复制实现。
+export {
+  blockText,
+  inferAlign,
+  labelsOf,
+  numberCaptions,
+  parseManuscript,
+  parseTableBlock,
+  resolveReferences,
+  splitTableRow,
+  tocEntries,
+  tocEntriesWithBookmarks,
+  figureKey,
+};
+export type {
+  CaptionEntry,
+  CaptionNumbering,
+  CellAlign,
+  ManuscriptBlock,
+  TocBookmarkEntry,
+  TocEntry,
+  UnresolvedFigure,
+};
 
 export interface CompileImage {
   /** Reference as written in Markdown, e.g. figures/arch-3-2.png */
@@ -46,27 +99,37 @@ export interface CompileImage {
    * 不传就按引用名兜底（`pending-*` → 素材占位，其余 → `unknown` = 不擅自缩）。
    */
   kind?: FigureKind;
+  /**
+   * 导出时钉住的版本（I8）：调用方在发请求前按 `artifactsVersions` 取到的 sha256 前 16 位。
+   * 编译期实际字节的版本与它不符 ⇒ 返回 `VERSION_CHANGED`，**不许**静默用旧/新字节。
+   */
+  expectedVersion?: string;
 }
 
-export interface CompileSection {
-  title: string;
-  markdown: string;
-  /**
-   * 章号：调用方按大纲的一级章号给（`8.3` 那一节 → 8），图号/表号用它。
-   * 不给就按「章节下标 + 1」算（老口径，仍然是对的：传进来的每项就是一章）。
-   */
-  number?: number;
-}
+/** 交给 `compileDocx()` 的一章（= `shared/manuscript` 的正文形状）。 */
+export type CompileSection = ManuscriptChapter;
 
 export interface CompileResult {
   ok: boolean;
   docx?: Buffer;
   error?: string;
   /**
+   * 交付闸门的失败码（B7）：
+   *  - `FIGURE_UNRESOLVED`：有图块没有字节 ⇒ 导出被拦，`figures` 列清单；
+   *  - `VERSION_CHANGED`：编译期产物版本与导出携带的期望版本不符 ⇒ `changes` 列清单。
+   */
+  code?: 'FIGURE_UNRESOLVED' | 'VERSION_CHANGED' | string;
+  /** 缺字节的图块（`FIGURE_UNRESOLVED` 时给出；哪张图、哪一章、什么原因）。 */
+  figures?: UnresolvedFigure[];
+  /** 版本变化的图片（`VERSION_CHANGED` 时给出；审计里落 `{ref, version}`）。 */
+  changes?: Array<{ ref: string; version: string; expectedVersion: string }>;
+  /**
    * 导出体检：正文引用了不存在的图/表、正文里的字面编号与重排后的编号对不上。
    * 一条都不阻断导出——稿子照出，但用户必须看见（UI 侧要显示这几行）。
    */
   warnings: string[];
+  /** 本次导出实际用的编号表（阅读态 parity 测试/体检共用）。 */
+  labels?: { figures: Array<{ name: string; label: string }>; tables: Array<{ name: string; label: string }> };
 }
 
 /**
@@ -78,82 +141,7 @@ export interface CompileCover {
   projectCode?: string | null;
 }
 
-export type CellAlign = 'left' | 'center' | 'right';
-
-/**
- * Parsed manuscript — the shape the DOCX renderer walks (and the tests pin).
- * `chapter` 是章节章号（调用方给的 `section.number`，缺省 = 章节下标 + 1；不是
- * 「数到了几个一级标题」）：章里的 `# xxx` 小节标题不该把图号推进到下一章。
- * 同一个一级章拆成多个 section 时各段给同一个 `number`，图号在这一章里连续数。
- */
-export type ManuscriptBlock =
-  | { kind: 'heading'; level: 1 | 2 | 3 | 4; text: string; chapter: number }
-  | { kind: 'paragraph'; text: string; chapter: number }
-  | { kind: 'bullet'; text: string; chapter: number }
-  | { kind: 'ordered'; text: string; chapter: number }
-  | { kind: 'quote'; text: string; chapter: number }
-  | { kind: 'image'; alt: string; ref: string; chapter: number }
-  | { kind: 'table'; header: string[]; align: CellAlign[]; rows: string[][]; caption: string; chapter: number }
-  /**
-   * 表下注（规范 C7）：紧跟在表格块下方的那行 `[^表 8-1] 数据来源：…`。
-   * `text` 已经是去掉了 `[^…]` 锚与行首「注：」的正文（只印「数据来源：…」）。
-   */
-  | { kind: 'tableNote'; text: string; chapter: number };
-
-export interface TocEntry {
-  level: 1 | 2 | 3 | 4;
-  text: string;
-}
-
-/** 一张图/一张表在本次导出里得到的号。 */
-export interface CaptionEntry {
-  /** 导出后的编号，如 `图 1-2`。 */
-  label: string;
-  /** 题注文字：图的 `alt` / 表的 `表：` 后面那句话（没有就是空串）。 */
-  text: string;
-  /** 题注段落的 bookmark 名（PAGEREF 的目标；Word 书名 ≤ 40 字符、不带空格）。 */
-  bookmark: string;
-  chapter: number;
-  seq: number;
-  /** 正文 `{{fig:name}}` / `{{tab:name}}` 的查找键。 */
-  name: string;
-}
-
-/** 编号结果：顺序与正文一致，`blockCaption` 让渲染器按块下标找到自己的号。 */
-export interface CaptionNumbering {
-  figures: CaptionEntry[];
-  tables: CaptionEntry[];
-  blockCaption: Map<number, CaptionEntry>;
-}
-
-/**
- * 图片引用 → 引用键：取 basename、去扩展名（`figures/fig-1733.png` → `fig-1733`）。
- * 正文里的 `{{fig:...}}` 两种写法（带不带扩展名）都能对上。
- */
-export function figureKey(ref: string): string {
-  const base = String(ref ?? '').replace(/\\/g, '/').split('/').pop() ?? '';
-  return base.replace(/\.[A-Za-z0-9]{1,5}$/, '').trim();
-}
-
 const TOC_TITLE = '目录';
-
-/** 表题行：`表：设备清单` / `表: 设备清单`，独占一行，紧贴在表格块上方。 */
-const TABLE_CAPTION_LINE = /^表\s*[：:]\s*(.*)$/;
-
-/**
- * 表下注（规范 C7）：`[^表 8-1] 数据来源：input/requirements.json 第 3 条`。
- *
- * 只把**紧跟表格块下方**的那一行当表下注（位置定语义）：`[^…]` 是锚（不印），
- * 行首误写的「注：」也去掉（规范要求不出「注：」字样）。没有 `[^…]` 的普通
- * 「数据来源：…」行保持原样，不抢正文。
- */
-const TABLE_NOTE_LINE = /^\[\^[^\]\n]*\]\s*(.*)$/;
-
-/** 正文引用占位符：`{{fig:fig-1733.png}}` / `{{tab:设备清单}}`。 */
-const REF_PLACEHOLDER = /\{\{\s*(fig|tab)\s*:\s*([^}]+?)\s*\}\}/g;
-
-/** 正文里已经写死的字面编号：`图 1-2` / `表 3-1`（也容全角横线与减号）。 */
-const LITERAL_LABEL = /([图表])\s*(\d+)\s*[-－—]\s*(\d+)/g;
 /**
  * Table frame width in twips — the body width of the *current profile*
  * (default: A4 11906 − left 1797 − right 1440 = 8669, i.e. `BODY_WIDTH_TWIP`),
@@ -283,390 +271,6 @@ export function imageDisplaySize(
     return { width: Math.max(1, Math.round((dims.w * height) / dims.h)), height };
   }
   return { width, height };
-}
-
-/**
- * Split one Markdown table row into cells. `\|` is a literal pipe; the outer
- * pipes are optional. Returns null when the line is not a table row at all.
- */
-export function splitTableRow(line: string): string[] | null {
-  const text = line.trim();
-  if (!text.includes('|')) return null;
-  const cells: string[] = [];
-  let cell = '';
-  let started = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === '\\' && text[i + 1] === '|') {
-      cell += '|';
-      i++;
-      continue;
-    }
-    if (ch === '|') {
-      if (!started && cell.trim() === '') {
-        // leading pipe — does not open a cell
-        started = true;
-        cell = '';
-        continue;
-      }
-      cells.push(cell.trim());
-      cell = '';
-      started = true;
-      continue;
-    }
-    cell += ch;
-  }
-  // Trailing pipe leaves nothing behind; a real cell keeps its text.
-  if (cell.trim() !== '' || !text.trimEnd().endsWith('|')) cells.push(cell.trim());
-  if (!started) return null;
-  return cells;
-}
-
-/** `|---|:---:|---:|` → 逐列对齐；`null` = 该列没写 `:`（留给 `inferAlign()` 兜底）。 */
-function parseSeparator(line: string, columns: number): Array<CellAlign | null> | null {
-  const cells = splitTableRow(line);
-  if (!cells || cells.length !== columns) return null;
-  const align: Array<CellAlign | null> = [];
-  for (const cell of cells) {
-    if (!/^:?-{1,}:?$/.test(cell)) return null;
-    const left = cell.startsWith(':');
-    const right = cell.endsWith(':');
-    // 没写冒号的列不能当场定成 left：数字列要靠内容推断（《视觉规范》C4）。
-    if (!left && !right) {
-      align.push(null);
-      continue;
-    }
-    align.push(left && right ? 'center' : right ? 'right' : 'left');
-  }
-  return align;
-}
-
-/**
- * 数字形态：`419` / `5.76` / `±0.5` / `≤20%` / `1,200` / `2026-04-01` 都算。
- * 至少含一个数字才算（`-`、`（）` 这种纯符号不算数字列）。
- */
-const NUMERIC_CELL = /^[\d.,%±<>≤≥~／/（）()-]+$/;
-
-/**
- * C4 对齐兜底：一列里 ≥80% 的非空单元格是数字形态 → 右对齐，否则左对齐。
- * markdown 显式写了 `:---:` / `---:` 的列以显式为准（现状行为不变）。
- *
- * 为什么需要：数字左对齐时位数参差不齐，评审席上「419 / 66 / 264」比不出来。
- */
-export function inferAlign(
-  header: string[],
-  rows: string[][],
-  explicit: Array<CellAlign | null>,
-): CellAlign[] {
-  const columns = Math.max(header.length, ...rows.map((row) => row.length));
-  return Array.from({ length: columns }, (_, col) => {
-    const given = explicit[col];
-    if (given) return given;
-    // 合并标记 `<` / `^` 不是数据（它们是网格结构），不参与 80% 分母：
-    // 否则「序号」列只要有两行被纵向合并就掉到 75%，整列改回左对齐。
-    const values = rows
-      .map((row) => (row[col] ?? '').trim())
-      .filter((value) => value !== '' && value !== '^' && value !== '<');
-    if (values.length === 0) return 'left';
-    const numeric = values.filter((value) => /\d/.test(value) && NUMERIC_CELL.test(value)).length;
-    return numeric / values.length >= 0.8 ? 'right' : 'left';
-  });
-}
-
-interface TableBlock {
-  header: string[];
-  align: CellAlign[];
-  rows: string[][];
-  /** index of the first line after the table */
-  next: number;
-}
-
-/**
- * Parse a complete table starting at `start`. Half-formed tables (no separator,
- * ragged column counts) return null so the caller keeps the raw lines as
- * paragraphs — losing a cell is worse than losing the table formatting.
- *
- * 列数按**原始格数**算：`<` 占一格但并入左侧单元格，所以一行占的网格列数还是它
- * 的原始格数（分组表头 `技术参数 | <` 与正文行的普通两格所占列数一致）。
- */
-export function parseTableBlock(lines: string[], start: number): TableBlock | null {
-  const header = splitTableRow(lines[start] ?? '');
-  if (!header || header.length < 2) return null;
-  const separator = parseSeparator(lines[start + 1] ?? '', header.length);
-  if (!separator) return null;
-  const rows: string[][] = [];
-  let i = start + 2;
-  for (; i < lines.length; i++) {
-    const cells = splitTableRow(lines[i]);
-    if (!cells) break;
-    if (cells.length !== header.length) return null;
-    rows.push(cells);
-  }
-  return { header, align: inferAlign(header, rows, separator), rows, next: i };
-}
-
-/** Markdown subset → blocks. Section titles become level-1 headings. */
-export function parseManuscript(sections: CompileSection[]): ManuscriptBlock[] {
-  const blocks: ManuscriptBlock[] = [];
-  for (const [sectionIndex, section] of sections.entries()) {
-    // 章号优先用调用方给的一级章号（8.3 → 8），缺省才是章节下标 + 1：章文件里的
-    // `# xxx` 小节标题不会把图号推到下一章。
-    const given = Number(section.number);
-    const chapter = Number.isInteger(given) && given > 0 ? given : sectionIndex + 1;
-    const title = String(section.title ?? '').trim();
-    // 空标题不产出一个标题块：渲染出来就是一行空的章头（空标题条目已在上游归并掉，
-    // 这里是第二道闸）。
-    if (title) blocks.push({ kind: 'heading', level: 1, text: title, chapter });
-    // A chapter file often starts by repeating its own title as a heading; keep
-    // the text in the body (it is the author's manuscript) but flag it so the
-    // 目录 does not list the same chapter twice.
-    const titleKey = plainHeadingText(title);
-    let leadBlock = true;
-    const lines = String(section.markdown ?? '').replace(/\r/g, '').split('\n');
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i].trim();
-      if (!line) continue;
-      // Anchor comments → skip.
-      if (line.startsWith('<!--')) continue;
-      // `leadBlock` 只被**真块**吃掉：正文文件第一行是 `<!-- block:blk-8-3 -->` 这种
-      // 锚点，以前锚点先把「第一块」这个名额用掉了，紧跟其后的 `## 8.3 …` 就被当成
-      // 普通小节标题留下来 —— 章标题与它一模一样，同一行字印两遍。
-      const first = leadBlock;
-      leadBlock = false;
-
-      const table = parseTableBlock(lines, i);
-      if (table) {
-        // 表题约定：紧邻表格块的上一行独占一行且以 `表：`/`表:` 开头。
-        // 它是题注来源，不是正文段落——从 blocks 里摘掉，渲染成表上方的题注。
-        const previous = blocks[blocks.length - 1];
-        let caption = '';
-        if (previous && previous.kind === 'paragraph' && TABLE_CAPTION_LINE.test(previous.text)) {
-          caption = previous.text.replace(TABLE_CAPTION_LINE, '$1').trim();
-          blocks.pop();
-        }
-        blocks.push({ kind: 'table', header: table.header, align: table.align, rows: table.rows, caption, chapter });
-        // 表下注：表格块下方紧跟的 `[^表 x-x] 数据来源：…`（中间允许空行，不允许其它内容）。
-        let cursor = table.next;
-        while (cursor < lines.length && !lines[cursor].trim()) cursor += 1;
-        const note = TABLE_NOTE_LINE.exec(lines[cursor]?.trim() ?? '');
-        const noteText = note ? note[1].trim().replace(/^注\s*[：:]\s*/, '').trim() : '';
-        if (noteText) {
-          blocks.push({ kind: 'tableNote', text: noteText, chapter });
-          i = cursor;
-        } else {
-          i = table.next - 1;
-        }
-        continue;
-      }
-      // Image: ![alt](ref)
-      const img = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(line);
-      if (img) {
-        blocks.push({ kind: 'image', alt: img[1], ref: img[2].trim(), chapter });
-        continue;
-      }
-      // Headings: # … ####
-      const h = /^(#{1,6})\s+(.*)$/.exec(line);
-      if (h) {
-        const level = Math.min(4, h[1].length) as 1 | 2 | 3 | 4;
-        const text = h[2].trim();
-        // 章节文件常以「重复自己的章标题」开头（`## 5.2 总体架构` 在章「5.2 总体架构」下）。
-        // 屏幕上那块标题已经由章节头渲染过了，导出再打一遍就是同一行字出现两次，
-        // 用户回 Word 第一件事就是删它。只丢这个开头的重复标题，其余一律不动。
-        if (first && titleKey && plainHeadingText(text) === titleKey) continue;
-        blocks.push({ kind: 'heading', level, text, chapter });
-        continue;
-      }
-      // Bullet: - / *
-      const bullet = /^[-*]\s+(.*)$/.exec(line);
-      if (bullet) {
-        blocks.push({ kind: 'bullet', text: bullet[1], chapter });
-        continue;
-      }
-      // Ordered list: 1. / 1) — rendered as a real Word numbered list, the
-      // ordinal must not survive as literal text.
-      const ordered = /^\d{1,2}[.)]\s+(.*)$/.exec(line);
-      if (ordered) {
-        blocks.push({ kind: 'ordered', text: ordered[1], chapter });
-        continue;
-      }
-      // Block quote: `> text` — left border + indent, the `>` is markup only.
-      const quote = /^>\s?(.*)$/.exec(line);
-      if (quote && quote[1].trim()) {
-        blocks.push({ kind: 'quote', text: quote[1], chapter });
-        continue;
-      }
-      blocks.push({ kind: 'paragraph', text: line, chapter });
-    }
-  }
-  return blocks;
-}
-
-function plainHeadingText(text: string): string {
-  return text
-    .replace(/\s+/g, '')
-    .replace(/^[0-9]+(?:\.[0-9]+)*[.、．]?/, '')
-    .replace(/^第[0-9一二三四五六七八九十百]+[章节条]/, '');
-}
-
-/**
- * Table-of-contents entries: every heading, in document order.
- *
- * A chapter file that repeats its own title is already dropped by
- * `parseManuscript`, so a chapter is never listed twice.
- */
-export function tocEntries(blocks: ManuscriptBlock[]): TocEntry[] {
-  return tocEntriesWithBookmarks(blocks).entries.map(({ level, text }) => ({ level, text }));
-}
-
-/** 目录行：标题条目 + 它的 bookmark（`PAGEREF` 的目标）。 */
-export interface TocBookmarkEntry extends TocEntry {
-  bookmark: string;
-}
-
-/**
- * 标题条目 + 每个标题段落的 bookmark，一次算完。
- *
- * 目录行（`标题 …… 页码`）与正文里的标题段落必须引用**同一个**名字，所以这里同时
- * 返回 `bookmarkOf`（块下标 → 名字）。目录与正文各数一遍标题的写法迟早会错位（比如
- * 中间加了跳过空标题的判断），一次算完没有这个问题。
- *
- * 名字用 `_toc_<序>`：Word 的书签名 ≤ 40 字符、不带空格，中文标题不能直接当名字。
- */
-export function tocEntriesWithBookmarks(blocks: ManuscriptBlock[]): {
-  entries: TocBookmarkEntry[];
-  bookmarkOf: Map<number, string>;
-} {
-  const entries: TocBookmarkEntry[] = [];
-  const bookmarkOf = new Map<number, string>();
-  for (const [index, block] of blocks.entries()) {
-    if (block.kind !== 'heading') continue;
-    const text = block.text.trim();
-    if (!text) continue;
-    const bookmark = `_toc_${entries.length + 1}`;
-    entries.push({ level: block.level, text, bookmark });
-    bookmarkOf.set(index, bookmark);
-  }
-  return { entries, bookmarkOf };
-}
-
-/**
- * 给每个图片块/表格块分配 `图 {章}-{序}` / `表 {章}-{序}`。
- *
- * 章 = 块所属 section 的章号（调用方给的 `section.number`，缺省下标 + 1，记在
- * `block.chapter` 上），序 = 该章内图/表各自从 1 开始。没嵌进来的图（文件缺失）
- * 不占号——否则正文会指向一个根本没出现在文档里的图号。
- */
-export function numberCaptions(
-  blocks: ManuscriptBlock[],
-  opts: { imageExists?: (ref: string) => boolean } = {},
-): CaptionNumbering {
-  const counters = new Map<number, { fig: number; tab: number }>();
-  const counterOf = (chapter: number) => {
-    let counter = counters.get(chapter);
-    if (!counter) {
-      counter = { fig: 0, tab: 0 };
-      counters.set(chapter, counter);
-    }
-    return counter;
-  };
-  const figures: CaptionEntry[] = [];
-  const tables: CaptionEntry[] = [];
-  const blockCaption = new Map<number, CaptionEntry>();
-  for (const [index, block] of blocks.entries()) {
-    if (block.kind === 'image') {
-      if (opts.imageExists && !opts.imageExists(block.ref)) continue;
-      const counter = counterOf(block.chapter);
-      counter.fig += 1;
-      const entry: CaptionEntry = {
-        label: `图 ${block.chapter}-${counter.fig}`,
-        text: block.alt.trim(),
-        bookmark: `_fig_${block.chapter}_${counter.fig}`,
-        chapter: block.chapter,
-        seq: counter.fig,
-        name: figureKey(block.ref),
-      };
-      figures.push(entry);
-      blockCaption.set(index, entry);
-      continue;
-    }
-    if (block.kind === 'table') {
-      const counter = counterOf(block.chapter);
-      counter.tab += 1;
-      const entry: CaptionEntry = {
-        label: `表 ${block.chapter}-${counter.tab}`,
-        text: block.caption.trim(),
-        bookmark: `_tab_${block.chapter}_${counter.tab}`,
-        chapter: block.chapter,
-        seq: counter.tab,
-        name: block.caption.trim(),
-      };
-      tables.push(entry);
-      blockCaption.set(index, entry);
-    }
-  }
-  return { figures, tables, blockCaption };
-}
-
-/** 正文里带字的那几种块（用于「第 N 段」定位与引用改写）。 */
-function blockText(block: ManuscriptBlock): string | null {
-  return 'text' in block ? block.text : null;
-}
-
-/**
- * 正文引用改写 + 两条体检：
- *  1. `{{fig:name}}` / `{{tab:name}}` 找不到对应的图/表 → 落成 `图 ?` 并告警；
- *  2. 正文里已经写死的 `图 1-2` / `表 3-1` 与本次重排后的编号对不上 → 告警。
- *
- * 两条都**不阻断导出**：稿子照出，问题交给用户看。
- */
-export function resolveReferences(
-  blocks: ManuscriptBlock[],
-  numbering: CaptionNumbering,
-): { text: Map<number, string>; warnings: string[] } {
-  const figuresByName = new Map<string, CaptionEntry>();
-  for (const entry of numbering.figures) {
-    if (entry.name && !figuresByName.has(entry.name)) figuresByName.set(entry.name, entry);
-  }
-  const tablesByName = new Map<string, CaptionEntry>();
-  for (const entry of numbering.tables) {
-    if (entry.name && !tablesByName.has(entry.name)) tablesByName.set(entry.name, entry);
-  }
-  const validLabels = new Set<string>([
-    ...numbering.figures.map((e) => e.label),
-    ...numbering.tables.map((e) => e.label),
-  ]);
-
-  const text = new Map<number, string>();
-  const warnings: string[] = [];
-  let ordinal = 0;
-  for (const [index, block] of blocks.entries()) {
-    const raw = blockText(block);
-    if (raw === null) continue;
-    ordinal += 1;
-    // 占位符先记一份去掉它的原文，供字面编号检查（否则我们自己换上去的新号
-    // 会被当成「作者写死的号」再报一遍）。
-    const literalScan = raw.replace(REF_PLACEHOLDER, '');
-    const replaced = raw.replace(REF_PLACEHOLDER, (match, kind: string, rawName: string) => {
-      const name = rawName.trim();
-      const entry = kind === 'fig'
-        ? figuresByName.get(figureKey(name)) ?? figuresByName.get(name)
-        : tablesByName.get(name);
-      if (!entry) {
-        const label = kind === 'fig' ? '图' : '表';
-        warnings.push(`正文引用了不存在的${label} ${name}（第 ${ordinal} 段）`);
-        return `${label} ?`;
-      }
-      return entry.label;
-    });
-    for (const m of literalScan.matchAll(LITERAL_LABEL)) {
-      const label = `${m[1]} ${m[2]}-${m[3]}`;
-      if (!validLabels.has(label)) {
-        warnings.push(`正文里的字面编号 ${label} 与本次重排后的编号对不上（第 ${ordinal} 段）`);
-      }
-    }
-    text.set(index, replaced);
-  }
-  return { text, warnings };
 }
 
 /** Strip **bold** / *italic* / `code` / [text](url) markers — used for width measuring. */
@@ -870,11 +474,54 @@ export async function compileDocx(
         .filter((i) => i.kind)
         .map((i) => [i.ref.replace(/\\/g, '/'), i.kind as FigureKind] as const),
     );
-    const blocks = parseManuscript(sections);
+    // 单一解析与编号（P2）：导出不再自己 parseManuscript 一遍，也不吃资产状态做编号。
+    const structure = resolveStructure(sections);
+    const blocks = structure.blocks;
     // 目录行与正文标题共用一份 bookmark（`_toc_<序>`）：两边各数一道标题迟早错位。
     const { entries: toc, bookmarkOf: headingBookmark } = tocEntriesWithBookmarks(blocks);
     // 图题/表题与正文引用：导出期静态重排（不用 SEQ/REF 域，WPS 下域不刷新）。
-    const numbering = numberCaptions(blocks, { imageExists: (ref) => Boolean(imageData(ref)) });
+    const numbering = structure.numbering;
+    // 交付闸门（B7-(a)）：缺字节的图块**拦住导出并列清单**，不静默跳过、不塞占位框。
+    // 判据与 `FIGURE_UNRESOLVED` 体检同一个函数（`unresolvedFigureBlocks`）。
+    const unresolved = unresolvedFigureBlocks(
+      blocks,
+      numbering,
+      (entry) => Boolean(imageData(entry.ref ?? '')),
+      (entry) => {
+        const bytes = imageData(entry.ref ?? '');
+        return bytes
+          ? '图片字节不可用'
+          : `没有 ${entry.ref || `${entry.name}.png`} 的图片字节（文件缺失或还没出图）`;
+      },
+    );
+    if (unresolved.length > 0) {
+      return {
+        ok: false,
+        code: 'FIGURE_UNRESOLVED',
+        error: `${unresolved.length} 张图没有可交付字节，导出被拦下`,
+        figures: unresolved,
+        warnings: unresolved.map((item) => `${item.label} ${item.name}（第 ${item.chapter} 章）：${item.reason}`),
+        labels: labelsOf(numbering),
+      };
+    }
+    // 版本钉住（I8）：期望版本由调用方在导出前取，编译期字节版本不符 ⇒ 失败列清单。
+    const versionChanged = images
+      .filter((image) => image.expectedVersion && versionOf(image.data) !== image.expectedVersion)
+      .map((image) => ({
+        ref: image.ref,
+        version: versionOf(image.data),
+        expectedVersion: String(image.expectedVersion),
+      }));
+    if (versionChanged.length > 0) {
+      return {
+        ok: false,
+        code: 'VERSION_CHANGED',
+        error: `${versionChanged.length} 张图在编译期间版本变了，导出被拦下`,
+        changes: versionChanged,
+        warnings: versionChanged.map((item) => `${item.ref} 的版本从 ${item.expectedVersion} 变成 ${item.version}`),
+        labels: labelsOf(numbering),
+      };
+    }
     const resolved = resolveReferences(blocks, numbering);
     const warnings = [...resolved.warnings];
     // 每个连续的有序列表单独编号：两个列表之间隔着正文时，第二个从 1 重新开始。
@@ -1263,7 +910,9 @@ export async function compileDocx(
           break;
         case 'image': {
           const data = imageData(block.ref);
-          if (!data) break; // missing image: skip, never fail the export
+          // 闸门在前面已按同一判据拦过：走到这里还没有字节就是实现错误，
+          // 绝不静默跳过（旧契约 `if (!data) break` 已推翻）。
+          if (!data) throw new Error(`图片字节在闸门之后消失：${block.ref}`);
           const dims = imageSize(data) ?? { w: 600, h: 300 };
           // 类型：引用名是 `pending-*` 就是素材占位（名称权威），否则看调用方从 spec 里解的。
           const kind: FigureKind = figureKindOfRef(block.ref) === 'pending'
@@ -1479,7 +1128,7 @@ export async function compileDocx(
       }],
     });
     const docx = await Packer.toBuffer(doc);
-    return { ok: true, docx: Buffer.from(docx), warnings };
+    return { ok: true, docx: Buffer.from(docx), warnings, labels: labelsOf(numbering) };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error), warnings: [] };
   }

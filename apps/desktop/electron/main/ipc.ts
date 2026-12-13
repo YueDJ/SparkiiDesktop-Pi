@@ -1175,6 +1175,8 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       title: string;
       chapters: Array<{ title: string; markdown: string; number?: number }>;
       images: string[];
+      /** imageRef → 导出前取到的版本（I8）：编译期不符 ⇒ VERSION_CHANGED。 */
+      imageVersions?: Record<string, string>;
       cover?: { projectCode?: string | null };
     },
   ) => {
@@ -1246,10 +1248,12 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         : `output/manuscript/${cleanRef}`;
       const read = await workspaceFiles.execute('readBytes', { sessionId, path: rel });
       if (read.ok && read.bytesBase64) {
+        const expected = req?.imageVersions?.[String(ref)] ?? req?.imageVersions?.[cleanRef];
         images.push({
           ref: String(ref),
           data: Buffer.from(read.bytesBase64, 'base64'),
           kind: await figureKindOf(String(ref)),
+          ...(expected ? { expectedVersion: String(expected) } : {}),
         });
       }
     }
@@ -1262,7 +1266,37 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       { projectCode: req?.cover?.projectCode ?? null },
     );
     if (!compiled.ok || !compiled.docx) {
-      return { ok: false, code: 'COMPILE_FAILED', reason: compiled.error ?? 'compile failed' };
+      // 交付闸门（B7）：缺字节/版本变化必须拦住导出并把清单带回界面；审计里也留一条
+      // `denied`（含 `{ref, version}`）——「屏幕说拦了」与「审计说没导」必须可对账。
+      if (compiled.code === 'FIGURE_UNRESOLVED' || compiled.code === 'VERSION_CHANGED') {
+        await rt.audit.append({
+          actor: rt.subject.userId,
+          action: 'docx.export.blocked',
+          resource: String(req?.outPath ?? 'output/final/document.docx'),
+          sessionId,
+          decision: 'denied',
+          ...(compiled.code ? { capability: compiled.code } : {}),
+          payloadSummary: JSON.stringify({
+            code: compiled.code,
+            figures: compiled.figures?.map((item) => ({ ref: item.ref, label: item.label, chapter: item.chapter })) ?? [],
+            changes: compiled.changes?.map((item) => ({ ref: item.ref, version: item.version })) ?? [],
+          }).slice(0, 500),
+        }).catch(() => undefined);
+        return {
+          ok: false,
+          code: String(compiled.code),
+          reason: compiled.error ?? 'export blocked',
+          ...(compiled.figures ? { figures: compiled.figures } : {}),
+          ...(compiled.changes ? { changes: compiled.changes } : {}),
+          warnings: compiled.warnings,
+        };
+      }
+      return {
+        ok: false,
+        code: 'COMPILE_FAILED',
+        reason: compiled.error ?? 'compile failed',
+        warnings: compiled.warnings,
+      };
     }
     const written = await workspaceFiles.execute('writeBytes', {
       sessionId,

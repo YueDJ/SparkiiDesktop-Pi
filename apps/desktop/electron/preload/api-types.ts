@@ -366,6 +366,10 @@ export type CompileDocxResult = WorkspaceFileResult & {
   warnings?: string[];
   /** 本次导出实际按哪套格式走（来自 `input/requirements.json` 的 `kind:'format'` 条目）。 */
   format?: import('../../shared/docx-format-summary.js').CompileFormatSummary;
+  /** 交付闸门：缺字节的图块（`FIGURE_UNRESOLVED` 时给出；哪张图、哪一章、什么原因）。 */
+  figures?: import('../../shared/manuscript/resolve.js').UnresolvedFigure[];
+  /** 导出期版本变化（`VERSION_CHANGED` 时给出；审计里落 `{ref, version}`）。 */
+  changes?: Array<{ ref: string; version: string; expectedVersion: string }>;
 };
 
 /** P10 — generic workspace-root relocation result (no agent/business semantics). */
@@ -653,6 +657,8 @@ export interface SparkiiApi {
     title: string;
     chapters: Array<{ title: string; markdown: string; number?: number }>;
     images: string[];
+    /** imageRef → 导出前取到的版本（I8）：编译期不符 ⇒ VERSION_CHANGED。 */
+    imageVersions?: Record<string, string>;
     /** 封面可用字段：只写 project.json 里已有的项（没有的来源印 pending: 占位）。 */
     cover?: { projectCode?: string | null };
   }): Promise<CompileDocxResult>;

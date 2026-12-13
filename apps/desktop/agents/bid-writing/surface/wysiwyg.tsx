@@ -19,6 +19,12 @@ import { usePipelineState, failedFigures } from './use-pipeline-state.js';
 import { useFigureBytes } from './use-figure-bytes.js';
 import { FigureView } from './figure-state-view.js';
 import { collectFigureRefs, parseFigureRef, uniqueFigurePaths } from './figure-refs.js';
+import {
+  applyReferenceLabels,
+  createReferenceLookup,
+  resolveStructure,
+} from '../../../shared/manuscript/resolve.js';
+import { topLevelChapterNumber } from '../../../shared/manuscript/parse.js';
 
 /**
  * `pending:` 素材占位在编辑器里的样子（P2b）。
@@ -229,6 +235,50 @@ export default function WysiwygEditor({
   figureContextRef.current = figureContext;
   const failures = failedFigures(pipeline.tasks);
 
+  /**
+   * 阅读态的**结构**：同一批正文 → 同一张图号/表号表（P2 / I3）。
+   * 每个文件一章（`number` = 该文件条目的第一个一级章号，与导出同口径），
+   * 章号缺失就是老口径「章节下标 + 1」——阅读态与导出用的是同一个函数。
+   */
+  const readingStructure = useMemo(() => {
+    const source = chapters && chapters.length > 0
+      ? chapters.map((doc) => ({
+        file: doc.chapterId,
+        title: doc.heads[0]?.title ?? '',
+        number: doc.heads
+          .map((head) => topLevelChapterNumber(head.chapterId))
+          .find((value): value is number => value !== null),
+        markdown: doc.markdown,
+      }))
+      : [{ title: '', number: undefined, markdown: value }];
+    return resolveStructure(source);
+  }, [chapters, value]);
+  const readingLookup = useMemo(
+    () => createReferenceLookup(readingStructure.numbering),
+    [readingStructure],
+  );
+  /**
+   * 还没出图的图名：图号照旧占着，label 后面标「（未出图）」并由图位徽标提示。
+   * 判据只看「有没有可交付字节」：管线快照说 `unresolved`，或版本表里没有那张 PNG。
+   * 素材占位（`pending:`）不走这条：它的占位块本身就是正常态。
+   */
+  const unresolvedFigures = useMemo(() => {
+    const names = new Set<string>();
+    for (const figure of readingStructure.figures) {
+      if (!figure.name || isPendingRef(figure.ref) || figure.name.startsWith('pending')) continue;
+      const task = pipeline.tasks.get(figure.name);
+      if (task) {
+        if (task.reference === 'unresolved') names.add(figure.name);
+        continue;
+      }
+      // 没有任务快照时只看版本表；版本表还没就绪就不下结论（不许误标「未出图」）。
+      if (figureVersionsReady && !figureVersions.has(`output/figures/${figure.name}.png`)) {
+        names.add(figure.name);
+      }
+    }
+    return names;
+  }, [readingStructure, pipeline.tasks, figureVersions, figureVersionsReady]);
+
   const controlled = editingChapterId !== undefined;
   const editing = controlled ? Boolean(editingChapterId) : localEditing;
   const blocks: Block[] = useMemo(() => {
@@ -293,6 +343,9 @@ export default function WysiwygEditor({
     // The head already shows the chapter title; drop the markdown heading that
     // repeats it so "5.2 总体架构" is not printed twice in a row.
     const body = head ? stripRepeatedChapterHeading(b.content, head.title) : b.content;
+    // P2：阅读态也解析 `{{fig:x}}` / `{{tab:x}}` —— 与导出**同一张表**（resolveStructure），
+    // 未出图的图仍占号，只多一个「（未出图）」后缀（导出时会在闸门处被拦）。
+    const rendered = applyReferenceLabels(body, readingLookup, { unresolved: unresolvedFigures });
     return (
       <div
         key={chapterId ? `${chapterId}::${b.id}` : b.id}
@@ -310,7 +363,7 @@ export default function WysiwygEditor({
             urlTransform={(url) => (isPendingRef(url) ? url : defaultUrlTransform(url))}
             components={markdownComponents}
           >
-            {body}
+            {rendered}
           </ReactMarkdown>
         </div>
       </div>

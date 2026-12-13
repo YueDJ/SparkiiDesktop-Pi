@@ -27,11 +27,31 @@ describe('compileDocx (P1 export, generic)', () => {
     expect(text).toContain('word/media');
   });
 
-  it('skips missing images without failing the export', async () => {
+  it('missing image blocks the export and lists it', async () => {
     const r = await compileDocx([
       { title: '技术方案', markdown: '![缺失](figures/none.png)\n正文仍在。' },
     ], [], '投标文件');
+    // P2 交付闸门（B7）：缺字节不再静默跳过——导出被拦，清单点名「哪张图」
+    // 以及它占的号（图号层仍然占号，编号不随成败漂移）。
+    expect(r.ok).toBe(false);
+    expect(r.code).toBe('FIGURE_UNRESOLVED');
+    expect(r.docx).toBeUndefined();
+    expect(r.figures).toHaveLength(1);
+    expect(r.figures![0]).toMatchObject({
+      name: 'none',
+      ref: 'figures/none.png',
+      label: '图 1-1',
+      chapter: 1,
+    });
+    expect(r.figures![0].reason).toContain('figures/none.png');
+  });
+
+  it('gives the bytes back to the renderer when the image exists (positive case)', async () => {
+    const r = await compileDocx([
+      { title: '技术方案', markdown: '![总体架构](figures/arch.png)' },
+    ], [{ ref: 'figures/arch.png', data: PNG }], '投标文件');
     expect(r.ok).toBe(true);
+    expect(r.labels?.figures).toEqual([{ name: 'arch', label: '图 1-1' }]);
   });
 
   it('returns failure on empty title sections gracefully (no throw)', async () => {

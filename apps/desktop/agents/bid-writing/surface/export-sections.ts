@@ -27,6 +27,11 @@
  */
 import type { Chapter } from './project-store.js';
 import { manuscriptHealthFindings, type ManuscriptFinding } from './manuscript-health.js';
+import { resolveStructure, type ManuscriptStructure, type UnresolvedFigure } from '../../../shared/manuscript/resolve.js';
+import { topLevelChapterNumber } from '../../../shared/manuscript/parse.js';
+import { IMAGE_REF } from '../../../shared/manuscript/refs.js';
+
+export { topLevelChapterNumber };
 
 /** 交给 `compileDocx()` 的一章：标题 + 正文（+ 章号，图号用）。 */
 export interface ExportChapter {
@@ -46,6 +51,8 @@ export interface BuildExportChaptersResult {
   warnings: string[];
   /** 结构化正文体检命中（含空章提醒），界面按严重度分组展示。 */
   findings: ManuscriptFinding[];
+  /** 正文解析结果（与导出/阅读态同一张图号表；图缺字节的闸门靠它点名）。 */
+  structure: ManuscriptStructure;
 }
 
 /** 同一个 `file` 的条目归成一组（组的顺序 = 该文件第一次出现在大纲里的位置）。 */
@@ -59,17 +66,6 @@ export function groupChaptersByFile(chapters: Chapter[]): Array<{ file: string; 
     else byFile.set(file, [chapter]);
   }
   return [...byFile.entries()].map(([file, entries]) => ({ file, entries }));
-}
-
-/**
- * 大纲条目 id → 一级章号：`8.3`/`8` → 8；`8.3.1` → 8；`A`/`blk-8`/空 → null。
- * 章号必须是纯数字（可带 `.x` 分段）才认，否则宁可回落到导出序位，也不瞎猜。
- */
-export function topLevelChapterNumber(id: string | undefined | null): number | null {
-  const match = /^\s*(\d+)(?:\s*[.．]\s*\d+)*\s*$/.exec(String(id ?? ''));
-  if (!match) return null;
-  const value = Number(match[1]);
-  return Number.isInteger(value) && value > 0 ? value : null;
 }
 
 /** 父条目：id 就是章号本身（`8`，而不是 `8.3`）——它管的是整章。 */
@@ -124,6 +120,11 @@ export function pickChapterTitle(entries: Chapter[], markdown: string): string {
 export async function buildExportChapters(
   chapters: Chapter[],
   read: (file: string) => Promise<string>,
+  /**
+   * 图有没有可交付字节（管线状态给的事实）。不传就不判 `FIGURE_UNRESOLVED`：
+   * 列表页等拿不到该会话状态的地方不能把「不知道」当成「缺图」拦住导出。
+   */
+  options: { hasBytes?: (name: string) => boolean } = {},
 ): Promise<BuildExportChaptersResult> {
   const groups = groupChaptersByFile(chapters);
   const texts = await Promise.all(groups.map((group) => read(group.file)));
@@ -149,13 +150,74 @@ export async function buildExportChapters(
       // 编号缺失 → 该文件在导出序列里的位置（编译器旧口径）。
       number: number ?? out.length + 1,
     });
-    for (const match of markdown.matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)) imageRefs.add(match[1]);
+    for (const match of markdown.matchAll(IMAGE_REF)) imageRefs.add(match[1]);
   }
-  // 正文体检：不阻断导出（稿子照出），但内容毛病必须点名；空章也只报不删。
-  const findings = manuscriptHealthFindings([
+  // 体检吃**解析结果**：图号/图块位置与阅读态/导出同源，不再各数一遍。
+  const structure = resolveStructure(out);
+  const healthChapters = [
     ...out.map(({ title, markdown }) => ({ title, markdown })),
     ...emptyChapters,
-  ]);
+  ];
+  // 正文体检：不阻断导出（稿子照出），但内容毛病必须点名；空章也只报不删。
+  const findings = manuscriptHealthFindings(healthChapters, {
+    structure,
+    ...(options.hasBytes ? { hasBytes: options.hasBytes } : {}),
+  });
   const warnings = findings.map((item) => `${item.message}。建议：${item.suggestion}`);
-  return { chapters: out, imageRefs: [...imageRefs], warnings, findings };
+  return { chapters: out, imageRefs: [...imageRefs], warnings, findings, structure };
+}
+
+/** 导出被闸门拦下时要给用户看的东西（一行摘要 + 可复制的清单）。 */
+export interface ExportBlockNotice {
+  /** 横幅一行话。 */
+  message: string;
+  /** 弹窗标题。 */
+  title: string;
+  /** 可复制清单（每行：哪张图、哪一章、什么原因）。 */
+  payload: string;
+}
+
+/**
+ * 主进程交付闸门的响应 → 界面提示（工作台与列表页共用）。
+ *
+ * 两码事分得很清：`FIGURE_UNRESOLVED` = 图压根没有字节（补图源/重编后再导）；
+ * `VERSION_CHANGED` = 字节在导出期间换了（重新导出即可，不需要改稿）。
+ */
+export function describeExportBlock(
+  result: {
+    code?: string;
+    figures?: UnresolvedFigure[];
+    changes?: Array<{ ref: string; version: string; expectedVersion: string }>;
+  },
+  chapters: ExportChapter[],
+): ExportBlockNotice | null {
+  const titleOf = new Map<number, string>();
+  for (const chapter of chapters) {
+    if (typeof chapter.number === 'number' && !titleOf.has(chapter.number)) {
+      titleOf.set(chapter.number, chapter.title.trim() || `第 ${chapter.number} 章`);
+    }
+  }
+  if (result.code === 'FIGURE_UNRESOLVED' && result.figures?.length) {
+    const figures = result.figures;
+    const lines = figures.map((figure) => {
+      const chapter = titleOf.get(figure.chapter) ?? `第 ${figure.chapter} 章`;
+      return `${figure.label} · ${figure.name} · 《${chapter}》 · ${figure.reason}`;
+    });
+    return {
+      message: `导出被拦住：${figures.length} 张图还没有出图（${figures[0].label} ${figures[0].name}），补回后再导`,
+      title: `导出被拦：${figures.length} 张图未出图`,
+      payload: lines.join('\n'),
+    };
+  }
+  if (result.code === 'VERSION_CHANGED' && result.changes?.length) {
+    const changes = result.changes;
+    return {
+      message: `导出被拦住：${changes.length} 张图在导出期间换了版本（${changes[0].ref}），请重新导出`,
+      title: `导出被拦：${changes.length} 张图版本已变`,
+      payload: changes
+        .map((item) => `${item.ref} · 期望 ${item.expectedVersion} · 实际 ${item.version}`)
+        .join('\n'),
+    };
+  }
+  return null;
 }

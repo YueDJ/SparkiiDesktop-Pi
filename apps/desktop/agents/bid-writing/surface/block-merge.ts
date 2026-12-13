@@ -19,6 +19,11 @@
  *
  * Pure functions, no I/O — trivially testable.
  */
+import {
+  addBlockAnchors as addSharedBlockAnchors,
+  parseBlocks as parseSharedBlocks,
+  serializeBlocks as serializeSharedBlocks,
+} from '../../../shared/manuscript/parse.js';
 export interface Block {
   id: string;
   content: string;
@@ -30,32 +35,20 @@ export interface MergeOutcome {
   applied: string[];
 }
 
-const RE = /<!--\s*block:([^\s>]+)\s*-->/g;
-
+/**
+ * 块边界解析的**实现**在 `shared/manuscript/parse.ts`（Q3：三套块解析消费同一边界）。
+ * 这里只做形状适配（三方合并只关心 id + content），不再自己写锚点正则。
+ */
 export function parseBlocks(text: string): Block[] {
-  const matches: Array<{ id: string; start: number; bodyStart: number }> = [];
-  let m: RegExpExecArray | null;
-  RE.lastIndex = 0;
-  while ((m = RE.exec(text)) !== null) {
-    matches.push({ id: m[1], start: m.index, bodyStart: m.index + m[0].length });
-  }
-  const blocks: Block[] = [];
-  for (let i = 0; i < matches.length; i++) {
-    const end = i + 1 < matches.length ? matches[i + 1].start : text.length;
-    blocks.push({ id: matches[i].id, content: text.slice(matches[i].bodyStart, end) });
-  }
-  return blocks;
+  return parseSharedBlocks(text).map((block) => ({ id: block.id, content: block.content }));
 }
 
 export function serializeBlocks(blocks: Block[]): string {
-  return blocks.map((b) => `<!-- block:${b.id} -->\n${b.content}`).join('\n\n') + '\n';
+  return serializeSharedBlocks(blocks);
 }
 
 export function addBlockAnchors(text: string, idFor: (index: number) => string): string {
-  // Wrap each non-empty paragraph as a block (best-effort for legacy text).
-  const paragraphs = text.split(/\n\s*\n/);
-  const blocks: Block[] = paragraphs.map((p, i) => ({ id: idFor(i), content: p }));
-  return serializeBlocks(blocks);
+  return addSharedBlockAnchors(text, idFor);
 }
 
 function byId(blocks: Block[]): Map<string, string> {

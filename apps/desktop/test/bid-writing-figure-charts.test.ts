@@ -290,11 +290,15 @@ describe('数据图：来源体检（导出 warnings 的来源）', () => {
     expect(short[0]).toContain('只有 2 个数据点');
   });
 
-  it('导出体检确实把 figureWarnings 接上了（界面侧合并，不动 docx 编译器）', () => {
+  it('导出体检确实把 figureWarnings 接上了（P2：只吃管线快照，不再自读 json）', () => {
     const surface = readFileSync(join(__dirname, '..', 'agents', 'bid-writing', 'surface', 'index.tsx'), 'utf8');
     expect(surface.match(/figureSourceWarnings\(/g)!.length).toBeGreaterThanOrEqual(2);
     const helper = readFileSync(join(__dirname, '..', 'agents', 'bid-writing', 'surface', 'figure-source-warnings.ts'), 'utf8');
-    expect(helper).toContain('figureWarnings(');
+    // 结论来自 `pipeline` 事件里的 `task.warnings`（管线读 spec 时算好），
+    // 助手不再碰 `output/figures/*.json`（第二套结论是评审 §5 第 1 行要求拆掉的）。
+    expect(helper).toContain('task?.warnings');
+    expect(helper).not.toContain('workspaceRead');
+    expect(helper).not.toContain('normalizeSpec');
     // 数据图前端到 compileDocx 侧的 warnings 通道，不改 docx 编译器
     const compile = readFileSync(join(__dirname, '..', 'electron', 'main', 'security', 'docx-compile-service.ts'), 'utf8');
     expect(compile).not.toContain('chart-bar');

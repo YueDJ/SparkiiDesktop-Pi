@@ -21,7 +21,13 @@
  * `medium` = 需要人工确认（数字无出处、空章、残留占位）；`low` = 只提示
  * （与图表重复的叙述、空话密度）。导出**不阻断**，唯一例外是
  * `PLACEHOLDER_LEAK`（`pending:` / 空 `{{fig:}}` 漏在散文里，交出去就是错的语法）。
+ * `FIGURE_UNRESOLVED`（图块没有可交付字节）同样是阻断项：导出闸门用**同一个判据**
+ * （`unresolvedFigureBlocks`）把导出拦下来并列清单，体检只是提前在界面上点名。
  */
+import {
+  unresolvedFigureBlocks,
+  type ManuscriptStructure,
+} from '../../../shared/manuscript/resolve.js';
 
 export interface HealthChapter {
   /** 章节标题（导出体检里报给人的名字）。 */
@@ -41,6 +47,7 @@ export type HealthCode =
   | 'NUM_CONFLICT'
   | 'EMPTY_CHAPTER'
   | 'PLACEHOLDER_LEAK'
+  | 'FIGURE_UNRESOLVED'
   | 'BOILERPLATE';
 
 /** 一条命中。定位必须够人直接跳过去：章名 + 行号 + ≤40 字片段。 */
@@ -69,6 +76,7 @@ export const CODE_LABEL: Record<HealthCode, string> = {
   NUM_CONFLICT: '前后数字不一致',
   EMPTY_CHAPTER: '章还没有正文（只有标题）',
   PLACEHOLDER_LEAK: '残留占位语法',
+  FIGURE_UNRESOLVED: '图表未出图',
   BOILERPLATE: '空话密度',
 };
 
@@ -81,6 +89,7 @@ const CODE_SEVERITY: Record<HealthCode, HealthSeverity> = {
   NUM_CONFLICT: 'high',
   EMPTY_CHAPTER: 'medium',
   PLACEHOLDER_LEAK: 'medium',
+  FIGURE_UNRESOLVED: 'high',
   BOILERPLATE: 'low',
 };
 
@@ -93,6 +102,7 @@ const CODE_SUGGESTION: Record<HealthCode, string> = {
   NUM_CONFLICT: '人工核定同一个指标的准数，全篇统一（本规则只报候选）',
   EMPTY_CHAPTER: '先写正文，或把该章退回 todo，免得导出留一张空页',
   PLACEHOLDER_LEAK: '把 pending:/空引用换成真实图块或删掉整句占位',
+  FIGURE_UNRESOLVED: '补回图源让管线重编，或删掉这条图引用后再导出',
   BOILERPLATE: '把空话换成本项目的具体做法、指标和责任人',
 };
 
@@ -357,6 +367,45 @@ export function placeholderLeakFindings(chapter: HealthChapter): ManuscriptFindi
   return out;
 }
 
+// ── FIGURE_UNRESOLVED ─────────────────────────────────────────────────────
+
+/**
+ * 图块没有可交付字节（和导出闸门同一判据）。
+ *
+ * `hasBytes` 由调用方给（管线快照里的 `reference`）：不传就不下结论——
+ * 「不知道」不能当成「缺图」把导出拦住（那会让没接管线的老项目永远导不出）。
+ */
+export function figureUnresolvedFindings(
+  structure: ManuscriptStructure,
+  hasBytes: ((name: string) => boolean) | undefined,
+): ManuscriptFinding[] {
+  if (!hasBytes) return [];
+  const out: ManuscriptFinding[] = [];
+  const titleOfChapter = new Map<number, string>();
+  for (const block of structure.blocks) {
+    if (block.kind === 'heading' && block.level === 1 && !titleOfChapter.has(block.chapter)) {
+      titleOfChapter.set(block.chapter, block.text.trim());
+    }
+  }
+  for (const figure of unresolvedFigureBlocks(
+    structure.blocks,
+    structure.numbering,
+    (entry) => Boolean(hasBytes(entry.name)),
+  )) {
+    const chapter = titleOfChapter.get(figure.chapter) ?? `第 ${figure.chapter} 章`;
+    out.push(
+      finding(
+        { title: chapter, markdown: '' },
+        'FIGURE_UNRESOLVED',
+        0,
+        `${figure.label} ${figure.name}：${figure.reason}`,
+        { chapter, blocking: true },
+      ),
+    );
+  }
+  return out;
+}
+
 // ── NO_SOURCE ───────────────────────────────────────────────────────────────
 
 const SOURCE_MARK = /依据\s*[:：]|\bsource\b|出处\s*[:：]|资料来源/i;
@@ -613,8 +662,17 @@ export function boilerplateFindings(chapter: HealthChapter): ManuscriptFinding[]
 /**
  * 全稿体检：9 条规则跑一遍，按 严重度 → 章节顺序 → 行号 → 规则 排序。
  * 导出链路（`export-sections.ts`）与单测共用这一个入口。
+ *
+ * `context.structure` = 正文解析结果（P2：体检吃解析结果，不再自己数图块）；
+ * `context.hasBytes` = 管线状态里的“图有没有可交付字节”（不给就不判 FIGURE_UNRESOLVED）。
  */
-export function manuscriptHealthFindings(chapters: HealthChapter[]): ManuscriptFinding[] {
+export function manuscriptHealthFindings(
+  chapters: HealthChapter[],
+  context: {
+    structure?: ManuscriptStructure;
+    hasBytes?: (name: string) => boolean;
+  } = {},
+): ManuscriptFinding[] {
   const chapterOrder = new Map<HealthChapter, number>();
   chapters.forEach((chapter, index) => chapterOrder.set(chapter, index));
   // 图/表数值语料全稿只建一次（FIG_DUP 跨章比对用）。
@@ -634,6 +692,9 @@ export function manuscriptHealthFindings(chapters: HealthChapter[]): ManuscriptF
   }
   findings.push(...numberConflictFindings(chapters));
   findings.push(...emptyChapterFindings(chapters));
+  if (context.structure) {
+    findings.push(...figureUnresolvedFindings(context.structure, context.hasBytes));
+  }
   return findings.sort((left, right) => {
     const bySeverity = SEVERITY_RANK[left.severity] - SEVERITY_RANK[right.severity];
     if (bySeverity !== 0) return bySeverity;
@@ -657,7 +718,7 @@ export function severityCounts(findings: ManuscriptFinding[]): Record<HealthSeve
   return counts;
 }
 
-/** 阻断导出的命中（目前只有漏出的占位语法）。 */
+/** 阻断导出的命中（残留占位语法 + 缺字节的图）。 */
 export function blockingFindings(findings: ManuscriptFinding[]): ManuscriptFinding[] {
   return findings.filter((item) => item.blocking);
 }

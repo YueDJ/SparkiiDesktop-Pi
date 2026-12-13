@@ -89,12 +89,16 @@ export function isPendingRef(ref: string): boolean {
 /**
  * 素材名 → 文件名片段：保留可读部分（人工替换时能对上名字）+ 8 位短哈希。
  * 哈希保证「不同素材名撞不出同一个文件、同一素材名永远同一个文件」。
+ *
+ * 字符集必须与产物管线的写入白名单**同一口径**（`PIPELINE_FIGURE_PATH_RE`：
+ * `[\p{L}\p{N}._-]`）：占位图的写盘要过 principal，文件名里带 `（）`/`()`/`?`
+ * 这类标点时写盘会被白名单拒掉，渲染失败→导出失去这张占位图。所以这里把所有
+ * 非白名单字符统一换成 `_`（中文/数字照旧保留，人工一眼能认）。
  */
 export function placeholderSlug(name: string): string {
   const readable = String(name)
     .trim()
-    // 文件系统非法字符 + 空白一律换 `_`；中文保留（Windows/macOS/Linux 都认 UTF-8 文件名）。
-    .replace(/[\\/:*?"<>|\s]+/g, '_')
+    .replace(/[^\p{L}\p{N}._-]+/gu, '_')
     .replace(/^[._]+|[._]+$/g, '')
     .slice(0, 40);
   return `${readable || 'asset'}-${shortHash(String(name).trim())}`;

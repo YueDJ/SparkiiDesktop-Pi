@@ -24,6 +24,7 @@ import {
   pendingFigureRef,
   renderPlaceholderHtml,
 } from '../shared/figures/figure-placeholder.js';
+import { isPipelineWritablePath } from '../electron/main/artifacts/pipeline-principal.js';
 import {
   collectPendingMaterials,
   isPendingMaterialWarning,
@@ -78,7 +79,13 @@ describe('pending: 语法', () => {
     expect(pendingFigureFile('营业执照（副本）')).toBe(pendingFigureFile(' 营业执照（副本） '));
     expect(pendingFigureFile('营业执照（副本）')).not.toBe(pendingFigureFile('资质证书'));
     expect(pendingFigureFile('a/b:c*?')).toMatch(/^pending-a_b_c-[0-9a-f]{8}\.png$/);
-    expect(pendingFigureRef('营业执照（副本）')).toMatch(/^figures\/pending-营业执照（副本）-[0-9a-f]{8}\.png$/);
+    // 标点必须抹平：占位图要过产物管线写盘白名单（`[\p{L}\p{N}._-]`），
+    // 文件名里留 `（）` / `()` 会被 principal 拒掉→渲染失败→导出丢失这张占位图。
+    expect(pendingFigureRef('营业执照（副本）')).toMatch(/^figures\/pending-营业执照_副本-[0-9a-f]{8}\.png$/);
+    const file = pendingFigureFile('无重大违法记录声明函（盖章件）');
+    expect(file).toMatch(/^pending-[^()（）?？:：*"<>|\s]+\.png$/);
+    // 与主进程的同一口径：白名单必须真的放行（不是测试自己猜）。
+    expect(isPipelineWritablePath(`output/figures/${file}`)).toBe(true);
   });
 });
 
@@ -146,7 +153,7 @@ describe('去重与改写', () => {
       // 正文里所有 pending: 都被换掉了（两处同名 → 同一个引用）。
       const all = prepared.chapters.map((c) => c.markdown).join('\n');
       expect(all).not.toContain('pending:');
-      expect(all.match(/figures\/pending-营业执照（副本）-[0-9a-f]{8}\.png/g)).toHaveLength(2);
+      expect(all.match(/figures\/pending-营业执照_副本-[0-9a-f]{8}\.png/g)).toHaveLength(2);
       expect(prepared.failures).toEqual([]);
     });
   });

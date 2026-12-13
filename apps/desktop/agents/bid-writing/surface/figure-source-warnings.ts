@@ -1,43 +1,31 @@
 /**
- * 导出体检里的**数据图来源**检查（P2a）。
+ * 导出体检里的**数据图来源**检查（P2a，P2 收口）。
  *
- * 为什么在界面侧合并、而不是塞进 `compileDocx()`：
- *  - `docx-compile-service.ts` 的输入只有 markdown + 图片字节，它看不到
- *    `output/figures/*.json` 里的 spec（那是工作区文件，读文件是界面的活）；
- *  - 那个文件此刻有另一条分支在改（P1c），碰它只会制造冲突。
+ * 以前这里自己去读 `output/figures/*.json` → 归一 spec → `figureWarnings()`，
+ * 等于在主进程管线之外**再做一套结论**：管线说 `current`、界面说「未注明数据来源」，
+ * 两边各说各话（评审 §5 第 1 行）。
  *
- * 所以取数在这里做：读 `output/figures/*.json` → `normalizeSpec()` → `figureWarnings()`，
- * 结果并与 `compileDocx` 回传的 `warnings` 一起展示——用户看到的仍是**一处**导出体检。
+ * 现在只吃**管线状态**：`pipeline` 事件里的每张图快照带 `warnings`（由管线在读到 spec
+ * 时用 `figureWarnings(spec)` 算好），这里只做去重与稳定排序。没有快照就是没有结论，
+ * 不再回退去读文件——第二套结论正是 P2 要拆掉的东西。
  */
-import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
-import { normalizeSpec } from './figure-converter.js';
-import { figureWarnings } from './figure-html.js';
-import { FIGURES_DIR, figureNamesOf } from './figure-batch.js';
-
-export interface FigureWarningApi {
-  workspaceList?: SparkiiApi['workspaceList'];
-  workspaceRead: SparkiiApi['workspaceRead'];
-}
+import type { PipelineFigureSnapshot } from '../../../shared/artifacts/pipeline-events.js';
 
 /**
  * 项目里所有图的数据来源体检结果（去重、稳定顺序）。
  *
- * 读不到目录/某个 `.json` 坏掉一律**静默**：那是「批量重渲」的 `NO_SOURCE` /
- * `BAD_SOURCE` 的活，导出体检不该为同一件事报两遍。
+ * `tasks` = `usePipelineState(...).tasks`（状态只来自 `pipeline` 事件，不来自磁盘）。
+ * 空表 = 该会话还没收到管线快照（例如列表页导出），此时不编造结论。
  */
-export async function figureSourceWarnings(api: FigureWarningApi, sessionId: string): Promise<string[]> {
-  const listing = await api.workspaceList?.({ sessionId, path: FIGURES_DIR });
-  if (!listing || !listing.ok) return [];
-  const warnings: string[] = [];
-  for (const name of figureNamesOf(listing.entries ?? [])) {
-    const read = await api.workspaceRead({ sessionId, path: `${FIGURES_DIR}/${name}.json` });
-    if (!read.ok || typeof read.content !== 'string' || !read.content.trim()) continue;
-    try {
-      const spec = normalizeSpec(JSON.parse(read.content));
-      if (spec) warnings.push(...figureWarnings(spec));
-    } catch {
-      // 坏源不是导出要报的事（批量重渲会点名），这里不重复。
+export function figureSourceWarnings(
+  tasks: ReadonlyMap<string, PipelineFigureSnapshot>,
+): string[] {
+  const warnings = new Set<string>();
+  for (const name of [...tasks.keys()].sort()) {
+    const task = tasks.get(name);
+    for (const warning of task?.warnings ?? []) {
+      if (warning) warnings.add(warning);
     }
   }
-  return [...new Set(warnings)];
+  return [...warnings];
 }

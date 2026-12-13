@@ -23,7 +23,7 @@ import {
   type ProjectFile,
 } from './project-store.js';
 import { SetupSourceLine } from './setup-source-line.js';
-import { buildExportChapters } from './export-sections.js';
+import { buildExportChapters, describeExportBlock } from './export-sections.js';
 import { threeWayMerge } from './block-merge.js';
 import { checkPatchOwnership, patchRejectionMessage, patchTailOf } from './block-ownership.js';
 import { loadIndex as loadVersionIndex, restoreFile, restoreVersion, snapshot, type VersionMeta } from './version-store.js';
@@ -123,6 +123,28 @@ export const BID_PERMISSION_MODE = 'auto_review';
 
 function api(): SparkiiApi {
   return ((window as unknown as { sparkii?: SparkiiApi }).sparkii ?? {}) as SparkiiApi;
+}
+
+/**
+ * 图引用 → 工作区相对路径（与主进程 `compileDocx` 的解析一致）。
+ * 导出前按这些路径取版本，作为期望版本随请求带上（I8）。
+ */
+function imageWorkspacePath(ref: string): string {
+  const clean = String(ref).replace(/^\.\//, '').replace(/\\/g, '/');
+  return clean.startsWith('figures/') ? `output/${clean}` : `output/manuscript/${clean}`;
+}
+
+/**
+ * 正文体检里的「图有没有可交付字节」：只认管线状态（快照里的 `reference`）。
+ * 没有快照的名字答「有」——不知道不能当成缺图（那会把老项目永远拦在导出外）。
+ */
+function pipelineFigureHasBytes(
+  tasks: ReadonlyMap<string, { reference?: string }>,
+): (name: string) => boolean {
+  return (name: string) => {
+    const task = tasks.get(name);
+    return task ? task.reference === 'resolved' : true;
+  };
 }
 
 interface SessionMeta {
@@ -851,6 +873,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const [exportFindings, setExportFindings] = useState<ManuscriptFinding[]>([]);
   /** 导出被拦住的原因（只有残留占位语法会拦：交出去就是错的语法）。 */
   const [exportBlocked, setExportBlocked] = useState<string | null>(null);
+  /** 导出闸门的可复制清单（缺图/版本变化）：哪张图、哪一章、什么原因。 */
+  const [exportGate, setExportGate] = useState<{ title: string; payload: string } | null>(null);
   /** 本次导出实际用的格式（主进程从招标要求解出来的）；null = 还没导出过。 */
   const [exportFormat, setExportFormat] = useState<CompileFormatSummary | null>(null);
   // 导出体检分两类显示：素材待插入是「提醒补材料」（不影响导出），
@@ -2353,37 +2377,61 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     try {
       // 一个正文文件只读一次、只出一个章节：多个大纲条目共用同一个 `.md` 时，
       // 按条目循环读整篇会把同一份正文导出 N 次（真机验收的 29 页里约 20 页重复）。
-      const built = await buildExportChapters(p.chapters, (file) => readChapter(sid, file));
+      const built = await buildExportChapters(
+        p.chapters,
+        (file) => readChapter(sid, file),
+        // 管线状态只属于当前打开的项目；列表页导出别的项目时只靠编译闸门兜底。
+        p.id === activeProject?.id ? { hasBytes: pipelineFigureHasBytes(figurePipeline.tasks) } : {},
+      );
       const outPath = 'output/final/投标文件.docx';
-      // 体检**不阻断**导出（稿子照出），唯一例外：残留占位语法（pending:/空 {{fig:}}）。
+      // 体检**不阻断**导出（稿子照出），唯一例外：残留占位语法 / 缺字节的图。
       const blocked = blockingFindings(built.findings);
       if (blocked.length) {
+        const placeholders = blocked.filter((item) => item.code === 'PLACEHOLDER_LEAK').length;
         notify(
-          `导出被拦住：正文里有 ${blocked.length} 处残留占位语法（如《${blocked[0].chapter}》第 ${blocked[0].line} 行），改完再导`,
+          placeholders > 0
+            ? `导出被拦住：正文里有 ${placeholders} 处残留占位语法（如《${blocked[0].chapter}》第 ${blocked[0].line} 行），改完再导`
+            : `导出被拦住：有 ${blocked.length} 处必须先处理（如《${blocked[0].chapter}》${blocked[0].excerpt}），改完再导`,
           'error',
         );
+        setExportGate({
+          title: placeholders > 0 ? '导出被拦：残留占位语法' : '导出被拦：图还没有出图',
+          payload: blocked.map((item) => item.message).join('\n'),
+        });
         return;
       }
+      // I8：导出携带期望版本；编译期一变就失败（不静默用旧字节）。
+      const versionsApi = api().artifactsVersions;
+      const imageVersions = typeof versionsApi === 'function'
+        ? await versionsApi({ sessionId: sid, paths: built.imageRefs.map(imageWorkspacePath) })
+        : {};
       const r = await api().compileDocx({
         sessionId: sid,
         outPath,
         title: p.name,
         chapters: built.chapters,
         images: built.imageRefs,
+        imageVersions,
         cover: { projectCode: p.projectCode },
       });
       if (!r.ok) {
+        const gate = describeExportBlock(r, built.chapters);
+        if (gate) {
+          notify(gate.message, 'error');
+          setExportGate({ title: gate.title, payload: gate.payload });
+          return;
+        }
         const reason = (r as { reason?: string }).reason ?? '文档转换失败';
         notify(`导出失败：${reason}`, 'error');
         return;
       }
       // 已导出不是终态：只翻状态，项目继续可编辑，列表行改显「继续编辑 / 再次导出」。
       await writeProject(sid, { ...p, status: 'exported' });
-      // 导出体检 = docx 编译报的（编号/引用）+ 数据图来源体检（P2a）+ 跳过空章的说明。
+      // 导出体检 = docx 编译报的（编号/引用）+ 数据图来源体检（管线快照，不再读文件）。
       const warnings = [
         ...built.warnings,
         ...((r as { warnings?: string[] }).warnings ?? []),
-        ...(await figureSourceWarnings(api(), sid)),
+        ...figureSourceWarnings(p.id === activeProject?.id ? figurePipeline.tasks : new Map()),
       ];
       setLastExport({
         projectId: p.id,
@@ -2399,7 +2447,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     } finally {
       setExportingId(null);
     }
-  }, [exportingId, workspaceSessions, activeProject?.id, sessionId, notify, refreshProjects]);
+  }, [exportingId, workspaceSessions, activeProject?.id, sessionId, notify, refreshProjects, figurePipeline.tasks]);
 
   const copyProjectPath = useCallback(async (p: ProjectFile) => {
     try {
@@ -2623,28 +2671,53 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     // 上一次导出的格式摘要不能留着：本次结果出来前界面不应该声称「按某套格式导出」。
     setExportFormat(null);
     // 按正文文件归并：共用同一个 `.md` 的多个大纲条目只产出一个章节，文件只读一次。
-    const built = await buildExportChapters(activeProject.chapters, (file) => readChapter(sessionId, file));
-    // 残留占位语法是唯一会拦住导出的体检项：交出去就是错的语法。
+    const built = await buildExportChapters(
+      activeProject.chapters,
+      (file) => readChapter(sessionId, file),
+      { hasBytes: pipelineFigureHasBytes(figurePipeline.tasks) },
+    );
+    // 阻断项：残留占位语法（交出去就是错语法）+ 图块没有可交付字节（交付闸门同判据）。
     const blocked = blockingFindings(built.findings);
     if (blocked.length) {
+      const placeholders = blocked.filter((item) => item.code === 'PLACEHOLDER_LEAK').length;
       setExportFormat(null);
       setExportWarnings(built.warnings);
       setExportFindings(built.findings);
       setExportBlocked(
-        `正文里有 ${blocked.length} 处残留占位语法（如《${blocked[0].chapter}》第 ${blocked[0].line} 行「${blocked[0].excerpt}」），改完再导`,
+        placeholders > 0
+          ? `导出被拦住：正文里有 ${placeholders} 处残留占位语法（如《${blocked[0].chapter}》第 ${blocked[0].line} 行「${blocked[0].excerpt}」），改完再导`
+          : `导出被拦住：有 ${blocked.length} 处必须先处理（如《${blocked[0].chapter}》${blocked[0].excerpt}），改完再导`,
       );
+      setExportGate({
+        title: placeholders > 0 ? '导出被拦：残留占位语法' : '导出被拦：图还没有出图',
+        payload: blocked.map((item) => item.message).join('\n'),
+      });
       return;
     }
     setExportBlocked(null);
+    // I8：导出携带期望版本；编译期一变就失败（不静默用旧字节）。
+    const versionsApi = sparkii.artifactsVersions;
+    const imageVersions = typeof versionsApi === 'function'
+      ? await versionsApi({ sessionId, paths: built.imageRefs.map(imageWorkspacePath) })
+      : {};
     const r = await sparkii.compileDocx({
       sessionId,
       outPath: 'output/final/投标文件.docx',
       title: activeProject.name,
       chapters: built.chapters,
       images: built.imageRefs,
+      imageVersions,
       cover: { projectCode: activeProject.projectCode },
     });
     if (!r.ok) {
+      const gate = describeExportBlock(r, built.chapters);
+      if (gate) {
+        setExportWarnings(built.warnings);
+        setExportFindings(built.findings);
+        setExportBlocked(gate.message);
+        setExportGate({ title: gate.title, payload: gate.payload });
+        return;
+      }
       const reason = (r as { reason?: string }).reason ?? '文档转换失败';
       notify(`导出失败：${reason}`, 'error');
       return;
@@ -2655,7 +2728,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     const warnings = [
       ...built.warnings,
       ...((r as { warnings?: string[] }).warnings ?? []),
-      ...(await figureSourceWarnings(sparkii, sessionId)),
+      ...figureSourceWarnings(figurePipeline.tasks),
     ];
     setExportWarnings(warnings);
     setExportFindings(built.findings);
@@ -2663,7 +2736,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     notify(warnings.length > 0
       ? `已导出到「output/final/投标文件.docx」，${warnings.length} 条提示`
       : '已导出到「output/final/投标文件.docx」', 'ok');
-  }, [sessionId, activeProject, notify]);
+  }, [sessionId, activeProject, notify, figurePipeline.tasks]);
 
   /**
    * 「恢复这一版」— 写盘由 version-store 的 restoreVersion 负责（当前稿先存档，
@@ -3211,6 +3284,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
                 setExportWarnings([]);
                 setExportFindings([]);
                 setExportBlocked(null);
+                setExportGate(null);
                 setExportFormat(null);
               }}
             >知道了</button>
@@ -3668,6 +3742,17 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         payload={JSON.stringify({ figures: figureFailures, reconcile: figurePipeline.reconcile }, null, 2)}
         onClose={() => setFigureFailuresOpen(false)}
         testId="figure-failures-dialog"
+      />
+      {/* P2 交付闸门：缺图/版本变化的可复制清单（哪张图、哪一章、什么原因）。 */}
+      <PayloadDialog
+        open={Boolean(exportGate)}
+        title={exportGate?.title ?? '导出被拦'}
+        meta="裁下这几行发给同事，或在工作区补齐图源后再导出"
+        summary={exportBlocked ?? undefined}
+        hint="导出没有生成任何文件；补回图源（管线会自动重编）后再次导出"
+        payload={exportGate?.payload ?? ''}
+        onClose={() => setExportGate(null)}
+        testId="export-gate-dialog"
       />
     </div>
   );
