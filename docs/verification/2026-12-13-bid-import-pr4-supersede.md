@@ -24,10 +24,15 @@
 |---|---|---|
 | `[打开已有]` | `openImported(old.sessionId)` → `sparkii:openAgentSession` | 不调 `bidImportTender`、不建项目/会话 |
 | `[新建一份]` | `importOnce(id, { force: true })` → `sparkii:bidImportTender { force: true }` | **不弹第二个确认框**（0 原生对话框）、不复用旧的那份、不删旧的 |
-| `[取消]` | 只 `dismissConflict()` → idle | `bidImportTender` 0 次、`openAgentSession` 0 次 |
+| `[取消]` | 只 `dismissConflict()` → 回到来时的态（从「已导入」格子进来的就回那个格子，否则 idle） | `bidImportTender` 0 次、`openAgentSession` 0 次 |
 
 模态原句：`这个商机已有标书项目「X」（写作中）。` + 三按钮；次行补一句
 `打开已有的那一份会回到原来的写作进度；新建一份会另起一个项目（原来那份不会被删）。`
+
+**第二个入口（只在 `status !== 'setup'` 时）**：「已导入」格子主按钮右侧一个次级文字按钮 `新建一份`，
+点它**只打开同一个 F4 模态**（不直接导入——不能拿次级入口当确认框用）；`setup` 态不出现
+（准备阶段重复点不该再问一遍）；进行中（`ALREADY_IMPORTING` / 槽位在飞）也不出现（不并发点出两份）；
+列表行永远不出现（列表只读）。
 
 ## 3. 列表行契约
 
@@ -106,6 +111,8 @@ node docs/verification/2026-12-13-bid-import-pr4-supersede/probes/run-pr4-supers
 | 列表行标记 + 一次加载一次查询 | `test/tender-radar-surface.test.tsx` | 每行一次 / 未导入行有控件 / 点标记建项目都会红 |
 | 主进程批量 IPC 只读、口径同单条 | `test/ipc.test.ts` | `chatSessions.create` 一次都会红 |
 | 写闸不受影响 | `test/tender-radar-tools.test.ts`（115 条） | `analysis.create` 仍放行 |
+| 「已导入」格子的次级「新建一份」：`setup` 没有 / `drafting` 有且点它只开模态（导入 0 次）/ 模态里才是 force / `[取消]` 0 次并回原格子 / 在飞时没有 | `test/tender-radar-bid-import-states.test.tsx`（4 条成对） | 任一步直接导入、`setup` 也出现、取消后格子退成可导入、在飞可点——都红 |
+| 列表行永不出现「新建一份」；详情页 drafting → 次级入口 → 模态（`bidImportTender` 0 次） | `test/tender-radar-surface.test.tsx` | 列表只读、次级入口不越权 |
 
 ## 7. 复现
 

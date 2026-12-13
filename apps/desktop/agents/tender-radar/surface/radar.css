@@ -766,6 +766,13 @@ input[type=checkbox] { accent-color:var(--accent); }
 .tender-radar .bid-import-cell { display:inline-flex; align-items:center; gap:8px; min-width:0; }
 .tender-radar .bid-import-cell > .bw-status-slot { height:32px; }
 .tender-radar .bid-import-slot { display:inline-flex; flex-direction:column; align-items:flex-start; gap:3px; }
+/* 「已导入」格子（status≠setup）的次级入口：主按钮 + 右侧一个文字按钮，不新造提示渠道。 */
+.tender-radar .bid-import-actions { display:inline-flex; align-items:center; gap:10px; }
+.tender-radar .bid-import-secondary {
+  border:0; background:none; padding:0 2px; color:var(--accent);
+  font-size:var(--fs-xs); font-weight:600; cursor:pointer;
+}
+.tender-radar .bid-import-secondary:hover, .tender-radar .bid-import-secondary:focus-visible { color:var(--primary-ink); text-decoration:underline; }
 /* F2 的 toast：错误句一行 + 详情入口，原因进弹窗（渠道 4）。 */
 .bid-import-toast-actions { display:flex; gap:8px; margin-top:6px; }
 .bid-import-toast-actions > button {

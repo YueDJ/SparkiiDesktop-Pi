@@ -1236,6 +1236,9 @@ describe('Tender Radar surface', () => {
     const other = screen.getByText('[演示] 某高校开水器更新（未评分）').closest('tr') as HTMLTableRowElement;
     expect(within(other).queryByText(/已导入标书/)).toBeNull();
     expect(within(other).queryByRole('button', { name: /导入/ })).toBeNull();
+    // 列表只读：连「新建一份」也不能出现（那是详情页/模态里的动作）。
+    expect(within(other).queryByText('新建一份')).toBeNull();
+    expect(screen.queryByText('新建一份')).toBeNull();
     expect(screen.getAllByTestId(/^row-imported-/)).toHaveLength(1);
     // 点「打开」：只调 openAgentSession（不建项目、不建会话、不发导入命令），列表也不再重查。
     fireEvent.click(mark);
@@ -1243,6 +1246,31 @@ describe('Tender Radar surface', () => {
     expect(sparkii.bidImportTender).not.toHaveBeenCalled();
     expect(sparkii.openAgentWithContext).not.toHaveBeenCalled();
     expect(sparkii.bidImportLookupBatch).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * 「已导入」格子的次级「新建一份」（PR-4 追问后的裁定，详情页一层）：
+   * 写作中的项目 → 格子有次级入口 → 点它只开 F4 模态，不直接导入。
+   */
+  it('an imported drafting project offers 新建一份 in the cell, and it only opens the F4 modal', async () => {
+    const { store } = memoryStore();
+    const sparkii = mockWindow();
+    const drafting = { sessionId: 'bid-old', projectName: '某园区直饮水设备采购', status: 'drafting', importedAt: 1000 };
+    sparkii.bidImportLookup.mockResolvedValue(drafting);
+    sparkii.bidImportLookupBatch.mockResolvedValue({ 'demo-tender-001': drafting });
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, new TenderRadarMockTransport())} personalStore={store} />);
+    await screen.findByTestId('row-imported-demo-tender-001');
+    fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
+    // 详情页打开就是「已导入」（写作中），并多一个次级文字按钮。
+    const secondary = await screen.findByTestId('bid-import-new-copy');
+    expect(secondary.textContent).toBe('新建一份');
+    expect((await screen.findByTestId('bid-import-slot')).textContent).toContain('项目：某园区直饮水设备采购 · 写作中');
+    // 点它：只出模态，一次导入命令都不调。
+    fireEvent.click(secondary);
+    const modal = await screen.findByTestId('bid-import-conflict');
+    expect(modal.textContent).toContain('这个商机已有标书项目「某园区直饮水设备采购」（写作中）。');
+    expect(sparkii.bidImportTender).not.toHaveBeenCalled();
+    expect(sparkii.openAgentSession).not.toHaveBeenCalled();
   });
 
   /**

@@ -19,7 +19,7 @@ import { Icon } from './icons.js';
  * | 态 | 格子 | 渠道 |
  * |---|---|---|
  * | idle / working | 定高槽位（32px = `.btn` 高度），文案原地换、高度不变 | 2 |
- * | imported | `已导入 · 打开标书项目` + 次行 `项目：<名字> · <状态>` | — |
+ * | imported | `已导入 · 打开标书项目` + 次行 `项目：<名字> · <状态>`；**只有 `status !== 'setup'`** 时右边多一个次级文字按钮 `新建一份`（点它只打开 F4 模态，不直接导入） | — |
  * | F1/F3/F5 | 行内决策卡（自带按钮，不自动消失） | 1 |
  * | F2 | 格子回到 `导入到标书写作` + toast 一句（原因进渠道 4 弹窗） | 3 + 4 |
  * | F4 | 模态：已有写作中的项目（`[打开已有]` `[新建一份]` `[取消]`） | 1（模态） |
@@ -58,9 +58,14 @@ export interface BidImportSlotProps {
   onDismissConflict(): void;
   /**
    * F4 的 `[新建一份]`（PR-4 的 supersede）：**显式**再导入一次（新的 `importedAt`），
-   * 旧的那份不删；不弹第二个确认框。
+   * 旧的那份不删；不弹第二个确认框。只由 F4 模态调用。
    */
   onNewCopy(): void;
+  /**
+   * 「已导入」格子（`status !== 'setup'`）里的次级入口：**只打开 F4 模态**，不直接导入。
+   * 准备阶段（setup）不出现（重复点不该再问一遍）。
+   */
+  onRequestNewCopy(): void;
 }
 
 /** 次行的状态词：`setup` 是立项卡还没确认，`drafting` 已经开始写，`exported` 导出过。 */
@@ -125,7 +130,7 @@ function ConflictModal({ project, onOpenExisting, onDismiss, onNewCopy }: {
 export function BidImportSlot({
   view, available, reconnectAvailable,
   onImport, onOpen, onReconnect, onGoToBidWriting,
-  onDismissFailure, onOpenExisting, onDismissConflict, onNewCopy,
+  onDismissFailure, onOpenExisting, onDismissConflict, onNewCopy, onRequestNewCopy,
 }: BidImportSlotProps) {
   // 渠道 4 的弹窗状态属于「这条提示有没有被展开」，不是导入态：留在渲染层，hook 不管。
   const [reasonOpen, setReasonOpen] = useState(false);
@@ -135,11 +140,29 @@ export function BidImportSlot({
 
   if (view.kind === 'imported') {
     const name = view.project?.projectName;
+    const status = view.project?.status;
+    /**
+     * 只有**已经离开准备阶段**（`drafting` / `exported`）才给「新建一份」：
+     * 准备阶段重复点不该再问一遍；进行中（`ALREADY_IMPORTING`）也不会停在这个态，
+     * 所以这里天然不会让它并发点出两份。
+     */
+    const another = Boolean(status && status !== 'setup');
     return (
       <span className="bid-import-slot" data-testid="bid-import-slot" data-state="imported">
-        <button className="btn" data-state="imported" title="打开已有的标书项目（不会新建）" onClick={onOpen}>
-          <Icon name="doc" />已导入 · 打开标书项目
-        </button>
+        <span className="bid-import-actions">
+          <button className="btn" data-state="imported" title="打开已有的标书项目（不会新建）" onClick={onOpen}>
+            <Icon name="doc" />已导入 · 打开标书项目
+          </button>
+          {another ? (
+            <button
+              type="button"
+              className="bid-import-secondary"
+              data-testid="bid-import-new-copy"
+              title="另起一份新项目（会先问一次）"
+              onClick={onRequestNewCopy}
+            >新建一份</button>
+          ) : null}
+        </span>
         {name ? <small className="bid-import-note" data-testid="bid-import-note">{`项目：${name} · ${statusText(view.project?.status)}`}</small> : null}
       </span>
     );

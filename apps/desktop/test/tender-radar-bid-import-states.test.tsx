@@ -81,6 +81,7 @@ function Harness({
         onOpenExisting={flow.openExisting}
         onDismissConflict={flow.dismissConflict}
         onNewCopy={flow.newCopy}
+        onRequestNewCopy={flow.requestNewCopy}
       />
       <span data-testid="go-spy">{spies.go.mock.calls.length}</span>
       <span data-testid="relogin-spy">{spies.relogin.mock.calls.length}</span>
@@ -425,5 +426,92 @@ describe('立项卡固定说明行（静态内容，不是提示渠道）', () =
     // 手动新建的项目没有 source：这一行整个不出现。
     render(<SetupSourceLine project={project()} materialCount={2} />);
     expect(screen.queryByTestId('bw-setup-source')).toBeNull();
+  });
+});
+
+/**
+ * 「已导入」格子里的次级「新建一份」（PR-4 追问后的裁定）：
+ *  - `status === 'setup'`：只有主按钮（准备阶段重复点不该再问一遍）；
+ *  - `status !== 'setup'`：主按钮右侧多一个**文字按钮**「新建一份」，点它**只打开 F4 模态**，
+ *    `bidImportTender` 一次都不调；模态里的 `[新建一份]` 才是那一次 `force: true` 导入；
+ *  - `[取消]` 0 次调用，并回到「已导入」格子；
+ *  - 进行中（`ALREADY_IMPORTING` / 槽位在飞）不出现「新建一份」，避免并发点出两份。
+ */
+describe('「已导入」格子的次级「新建一份」：只开 F4，不直接导入', () => {
+  const importedSlot = async (project: BidImportLookup) => {
+    const wired = deps({ lookup: vi.fn(async () => project) });
+    const spies = spiesOf();
+    render(<Harness importer={wired.importer} spies={spies} />);
+    await waitFor(() => expect(slotText()).toContain('已导入 · 打开标书项目'));
+    return wired;
+  };
+
+  it('setup：页面上没有「新建一份」', async () => {
+    const wired = await importedSlot({ sessionId: 'bid-setup', projectName: '准备阶段那份', status: 'setup' });
+    expect(screen.queryByTestId('bid-import-new-copy')).toBeNull();
+    expect(screen.queryByText('新建一份')).toBeNull();
+    // 只有主按钮 + 次行，而且什么都没调。
+    expect(slotText()).toContain('项目：准备阶段那份 · 待确认信息');
+    expect(wired.importTender).not.toHaveBeenCalled();
+    expect(wired.openSession).not.toHaveBeenCalled();
+  });
+
+  it('drafting：有「新建一份」，点它先出模态（此刻 0 次导入），模态里的才是那次 force 导入', async () => {
+    let current: BidImportLookup = { sessionId: 'bid-old', projectName: '写作中那份', status: 'drafting', importedAt: 1000 };
+    const lookup = vi.fn(async () => current);
+    const wired = deps({ lookup });
+    wired.importTender.mockImplementation(async () => {
+      current = { sessionId: 'bid-new', projectName: '新的一份', status: 'setup', importedAt: 2000 };
+      return { ok: true, sessionId: 'bid-new' };
+    });
+    const confirmSpy = vi.spyOn(window, 'confirm');
+    render(<Harness importer={wired.importer} spies={spiesOf()} />);
+    await waitFor(() => expect(slotText()).toContain('已导入 · 打开标书项目'));
+    const secondary = screen.getByTestId('bid-import-new-copy');
+    expect(secondary.textContent).toBe('新建一份');
+    // 次级入口 = 打开已有的 F4 模态，**不是**直接导入。
+    await act(async () => { fireEvent.click(secondary); });
+    const modal = await screen.findByTestId('bid-import-conflict');
+    expect(modal.textContent).toContain('这个商机已有标书项目「写作中那份」（写作中）。');
+    expect(wired.importTender).not.toHaveBeenCalled();
+    expect(wired.openSession).not.toHaveBeenCalled();
+    // 模态里的 [新建一份]：仍是一次 force 导入，且不弹第二个确认框。
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-conflict-new')); });
+    await waitFor(() => expect(wired.importTender).toHaveBeenCalledTimes(1));
+    expect(wired.importTender.mock.calls[0][2]).toBe(true);
+    expect(confirmSpy).not.toHaveBeenCalled();
+    await waitFor(() => expect(slotText()).toContain('项目：新的一份 · 待确认信息'));
+    confirmSpy.mockRestore();
+  });
+
+  it('drafting → 模态 [取消]：0 次导入，并回到「已导入」格子', async () => {
+    const wired = await importedSlot({ sessionId: 'bid-old', projectName: '写作中那份', status: 'drafting', importedAt: 1000 });
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-new-copy')); });
+    await screen.findByTestId('bid-import-conflict');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '取消' })); });
+    expect(screen.queryByTestId('bid-import-conflict')).toBeNull();
+    expect(wired.importTender).not.toHaveBeenCalled();
+    expect(wired.openSession).not.toHaveBeenCalled();
+    // 取消不把格子退成「导入到标书写作」：主按钮与次级入口都还在。
+    expect(screen.queryByTestId('bid-import-start')).toBeNull();
+    expect(slotText()).toContain('已导入 · 打开标书项目');
+    expect(screen.getByTestId('bid-import-new-copy')).toBeTruthy();
+  });
+
+  it('进行中（ALREADY_IMPORTING）不出现「新建一份」，成功后 status 未知时也只有主按钮', async () => {
+    const wired = deps();
+    let release!: (value: { ok: boolean; sessionId?: string }) => void;
+    wired.importTender.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }) as never);
+    render(<Harness importer={wired.importer} spies={spiesOf()} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); });
+    await waitFor(() => expect(slotText()).toContain('正在建项目…'));
+    // 在飞的槽位里没有这个入口：并发点不出两份。
+    expect(screen.queryByTestId('bid-import-new-copy')).toBeNull();
+    expect(screen.queryByText('新建一份')).toBeNull();
+    await act(async () => { release({ ok: true, sessionId: 'bid-session-1' }); });
+    await waitFor(() => expect(slotText()).toContain('已导入 · 打开标书项目'));
+    // 判重读不到 status（这里是 null）→ 不猜「写作中」，仍只给主按钮。
+    expect(screen.queryByTestId('bid-import-new-copy')).toBeNull();
+    expect(wired.importTender).toHaveBeenCalledTimes(1);
   });
 });

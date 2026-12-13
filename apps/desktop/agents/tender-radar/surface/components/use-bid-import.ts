@@ -42,6 +42,11 @@ export interface BidImportController {
   start(): void;
   /** F4 的 `[新建一份]`：**显式**再导入一次（不复用、不弹第二个确认框）；旧的那份不删。 */
   newCopy(): void;
+  /**
+   * 「已导入」格子里的次级入口（仅 `status !== 'setup'` 时出现）：**只打开 F4 模态**，
+   * 不直接导入——用户还得在 `[打开已有] [新建一份] [取消]` 里选一次。
+   */
+  requestNewCopy(): void;
   /** 打开已导入的那一份（不新建）。 */
   open(): void;
   reconnect(): void;
@@ -64,6 +69,8 @@ export function useBidImport(options: UseBidImportOptions): BidImportController 
   const [view, setView] = useState<BidImportView>({ kind: 'idle' });
   const timers = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const viewRef = useRef<BidImportView>(view);
+  /** 从「已导入」格子邀请出来的 F4 模态：取消时回到哪个态（没这个标记 = 取消回 idle）。 */
+  const conflictReturn = useRef<BidImportView | null>(null);
   useEffect(() => { viewRef.current = view; }, [view]);
   const clearTimers = useCallback(() => {
     for (const timer of timers.current) clearTimeout(timer);
@@ -159,6 +166,7 @@ export function useBidImport(options: UseBidImportOptions): BidImportController 
     if (!enabled || !id) return;
     const current = viewRef.current;
     if (current.kind === 'working' && !current.note) return;
+    conflictReturn.current = null;
     void importInto(id, true);
   }, [enabled, importInto, targetTenderId]);
 
@@ -172,13 +180,38 @@ export function useBidImport(options: UseBidImportOptions): BidImportController 
     openKnown(targetTenderId);
   }, [openKnown, targetTenderId]);
 
-  const dismissConflict = useCallback(() => { setView({ kind: 'idle' }); }, []);
+  /**
+   * 「已导入」格子里的「新建一份」（PR-4 追问后的裁定）：**只打开 F4 模态**，
+   * 不直接导入（不能拿一个次级入口当确认框用）。模态里的 `[新建一份]` 才走 `newCopy`。
+   */
+  const requestNewCopy = useCallback(() => {
+    const current = viewRef.current;
+    const id = targetTenderId;
+    if (!enabled || !id) return;
+    conflictReturn.current = current.kind === 'imported' ? current : null;
+    if (current.kind === 'imported' && current.project) {
+      setView({ kind: 'conflict', project: current.project });
+      return;
+    }
+    // 槽位里没有项目详情（只有 sessionId）：再读一次盘上判重，读不到就不弹。
+    void importer.recheck(id).then((found) => {
+      if (found) setView({ kind: 'conflict', project: found });
+    }).catch(() => undefined);
+  }, [enabled, importer, targetTenderId]);
+
+  const dismissConflict = useCallback(() => {
+    // 从「已导入」格子里邀请出来的模态：取消就回到那个格子（不要把它退成可导入）。
+    const back = conflictReturn.current;
+    conflictReturn.current = null;
+    setView(back && back.kind === 'imported' ? back : { kind: 'idle' });
+  }, []);
 
   return {
     view,
     reconnectAvailable: reconnectOffered(platformStatus),
     start,
     newCopy,
+    requestNewCopy,
     open: () => openKnown(targetTenderId),
     reconnect: () => onOpenPlatformLogin?.(),
     goToBidWriting: () => onOpenBidWriting?.(),

@@ -1140,6 +1140,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       onOpenExisting={bidImport.openExisting}
       onDismissConflict={bidImport.dismissConflict}
       onNewCopy={bidImport.newCopy}
+      onRequestNewCopy={bidImport.requestNewCopy}
     />
   ) : undefined;
   /**
