@@ -1156,6 +1156,11 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const probedTargetsRef = useRef<Set<string>>(new Set());
   const bidView = bidImport.view;
   useEffect(() => {
+    // 一次刷新（load）就是重新问一次：磁盘可能被另一个窗口改过，旧的「已问过」不算数。
+    if (loading) {
+      probedTargetsRef.current.clear();
+      return;
+    }
     if (typeof platformApi().bidImportLookupBatch !== 'function') return;
     const wanted: string[] = [];
     for (const item of items) {
@@ -1176,7 +1181,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       });
     }).catch(() => undefined);
     return () => { alive = false; };
-  }, [items, importedRows, bidImporter]);
+  }, [items, loading, importedRows, bidImporter]);
   // 详情页此刻的「已导入」就是列表行的态：导入 / 「新建一份」成功后立即同步（新的一份 sessionId）。
   useEffect(() => {
     if (bidView.kind !== 'imported' || !selected || isPrivate(selected)) return;
