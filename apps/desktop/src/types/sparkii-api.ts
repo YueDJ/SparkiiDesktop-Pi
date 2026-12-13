@@ -14,4 +14,8 @@ export type {
   CompileDocxResult,
   RelocateWorkspaceResult,
   WorkspaceRelocatedEvent,
+  ArtifactChange,
+  ArtifactChangeKind,
+  ArtifactEventPayload,
+  ArtifactWorkspaceRef,
 } from '../../electron/preload/api-types.js';

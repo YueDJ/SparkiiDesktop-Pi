@@ -25,6 +25,8 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     workspaceDelete: (req) => invoke('workspaceDelete', req) as ReturnType<SparkiiApi['workspaceDelete']>,
     workspaceRename: (req) => invoke('workspaceRename', req) as ReturnType<SparkiiApi['workspaceRename']>,
     workspaceMove: (req) => invoke('workspaceMove', req) as ReturnType<SparkiiApi['workspaceMove']>,
+    artifactsVersions: (req) => invoke('artifactsVersions', req) as ReturnType<SparkiiApi['artifactsVersions']>,
+    artifactsResolveWorkspace: (req) => invoke('artifactsResolveWorkspace', req) as ReturnType<SparkiiApi['artifactsResolveWorkspace']>,
     renderDiagram: (req) => invoke('renderDiagram', req) as ReturnType<SparkiiApi['renderDiagram']>,
     compileDocx: (req) => invoke('compileDocx', req) as ReturnType<SparkiiApi['compileDocx']>,
     getPermissionModeState: (agentId, sessionId) => invoke('getPermissionModeState', agentId, sessionId) as ReturnType<SparkiiApi['getPermissionModeState']>,

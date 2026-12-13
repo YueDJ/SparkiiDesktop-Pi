@@ -38,3 +38,6 @@ apps/desktop/src/types/*.js.map
 
 # real-machine acceptance artifacts (screenshots + transcripts)
 .acceptance-out/
+
+# P0 真机测量工作区（一次性脚本 + 显式指向本仓库的 workspacePath）
+.p0-measure/

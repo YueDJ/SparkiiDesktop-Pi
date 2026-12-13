@@ -113,6 +113,7 @@ import {
 import { createTaskGrant } from './security/task-grant-factory.js';
 import type { TaskAdmissionToken, TaskOwner } from './security/task-lifecycle.js';
 import { createWorkspaceFileService, type WorkspaceFileOp } from './security/workspace-file-service.js';
+import { createArtifactService } from './artifacts/service.js';
 import { createProjectTitleResolver } from './chat-session-titles.js';
 import { createRenderDiagramService } from './security/render-diagram-service.js';
 import { createElectronSvgRenderer } from './security/electron-svg-renderer.js';
@@ -991,6 +992,32 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
   ipcMain.handle('sparkii:workspaceDelete', workspaceFileHandler('delete'));
   ipcMain.handle('sparkii:workspaceRename', workspaceFileHandler('rename'));
   ipcMain.handle('sparkii:workspaceMove', workspaceFileHandler('move'));
+
+  // ── P0 产物观测底座（只读；设计 §4.1）──────────────────────────────────
+  // 版本 = 内容 sha256，读一律走上面这个 fenced 服务（admission + 审计），
+  // 绝不按 workspacePath 裸读；`fs.watch` 只当提示。事件走 preload 既有通用通道
+  // `sparkii:event:artifact`（`api.on('artifact')`），不动 chat-event。
+  const artifacts = createArtifactService({
+    chatSessions: rt.chatSessions,
+    security: rt.security,
+    workspaceFiles: { execute: (op, req) => workspaceFiles.execute(op, req) },
+    emit: (payload) => {
+      const window = getWindow();
+      if (!window || window.isDestroyed()) return;
+      window.webContents.send('sparkii:event:artifact', payload);
+    },
+  });
+  ipcMain.handle('sparkii:artifactsVersions', async (_e, req: { sessionId?: unknown; paths?: unknown }) => {
+    const sessionId = String(req?.sessionId ?? '');
+    const paths = Array.isArray(req?.paths) ? req.paths.map((path) => String(path ?? '')) : [];
+    if (!sessionId) return {};
+    return artifacts.versions(sessionId, paths);
+  });
+  ipcMain.handle('sparkii:artifactsResolveWorkspace', async (_e, req: { sessionId?: unknown }) => {
+    const sessionId = String(req?.sessionId ?? '');
+    if (!sessionId) return null;
+    return artifacts.resolveWorkspace(sessionId);
+  });
 
   // ── 记忆模块（平台能力；文件为真相源，SQLite 为派生索引） ────────────────
   const memoryService = () => {

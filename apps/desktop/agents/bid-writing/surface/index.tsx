@@ -14,6 +14,7 @@ import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
 import {
   ensureSkeleton,
   newProject,
+  PROJECT_FILE,
   readChapter,
   readProject,
   writeChapter,
@@ -33,12 +34,8 @@ import { handoffImportNotice, importTenderHandoff, readTenderHandoff } from './t
 import { buildIndex, loadIndex as loadMaterialIndex, loadMaterialDocs, retrieve } from './project-index.js';
 import { arrayBufferToBase64, importMaterialFiles, isTextFileName } from './material-import.js';
 import { extractSourceChips, sourceChip, type ContextBlock } from './context-lines.js';
-import {
-  collectEntryWrites,
-  newEntriesSince,
-  scanCursorOf,
-  type ScanCursor,
-} from './entry-writes.js';
+import { useArtifactVersions } from './use-artifact-versions.js';
+import { isArtifactChangePath } from '../../../shared/artifacts/paths.js';
 import { toolDenyLabel } from './denial-label.js';
 import { normalizeSpec, toDrawioXml } from './figure-converter.js';
 import { htmlRenderTarget, toHtml } from './figure-html.js';
@@ -1309,13 +1306,6 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   // 不把它写进加载 effect 的依赖：否则加载完 setActiveProject 会再触发一次 effect，
   // 变成"清空 → 重载 → 清空"的死循环。
   const activeProjectIdRef = useRef<string | null>(null);
-  // 会话加载 effect 依赖 sessionId（而非 entries）才不会每拍重载；
-  // 但加载完要把扫描游标对齐到“当前这一份 entries”，所以留一个 ref。
-  const entriesRef = useRef(session.entries);
-  useEffect(() => { entriesRef.current = session.entries; }, [session.entries]);
-  // F3：时间线扫描游标（已经处理过多少条 entries）——见 reloadFromWorkspace。
-  const entryScanRef = useRef<ScanCursor | null>(null);
-
   useEffect(() => { activeProjectIdRef.current = activeProject?.id ?? null; }, [activeProject]);
 
   // When a session is bound (draft=false), load its project + first chapter.
@@ -1419,9 +1409,6 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       setView('workbench');
       // 首载整本读一遍（建立 `chapterFileBasesRef` 基线 + 全文视图）。
       void refreshFullChapters(sessionId, p);
-      // F3：历史条目里的写入早就在磁盘上、也已经被上面这次整本读取覆盖，
-      // 扫描游标从当前末尾起步，后续停顿只看新增条目。
-      entryScanRef.current = scanCursorOf(entriesRef.current);
       // 要求清单跟着项目走：同一工作区里的每条对话读的都是同一份文件。
       void refreshRequirements(sessionId);
       // 草稿标记是项目级的（localStorage），切会话后仍然可见。
@@ -1707,43 +1694,32 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     }
   }, [activeProject, sessionId, pendingDeleteId, focusedChapterId, editingChapterId, activeChapter, writeChapters, markChapterDirty]);
 
-  // ── 大纲/正文实时跟随（v2 反馈⑤）─────────────────────────────────────
-  // 智能体通过 write 工具更新 project.json 与章节文件后，工作台必须重读权威文件，
-  // 而不是停在打开会话时的旧快照。流式期间 entries 每拍变化，用尾沿去抖：
-  // 静默 1.5s 后才做一次重读。
+  // ── 大纲/正文实时跟随（v2 反馈⑤ / P0 产物版本驱动）─────────────────
+  // 智能体通过 write 工具更新 project.json 与章节文件后，工作台必须重读权威文件。
   //
-  // F3（P1-10）：一次停顿 = 1 次 project.json + 只重读**被写的那一章**。
-  // 被写文件从 `session.entries` 尾部这批新条目里认（`entry-writes.ts`），
-  // 不再"全章读两遍"（一次算状态、一次渲染），也不再整表重扫项目列表。
-  const reloadFromWorkspace = useCallback(async () => {
+  // **触发源 = 产物版本事件，不是 token 流**（事故：正文刷新挂在 token 级 entries
+  // 上 + 1.5s 尾沿去抖，实测写盘 T+2.43s、可见 T+9.49s，滞后 7.06s，期间 77 次
+  // token tick、0 次触发）。现在：主进程 fs.watch 提示 → fenced 读 + sha256 定版 →
+  // `sparkii:event:artifact`（第一条立即发，同批 80ms 按 path 合并）→ 这里前沿响应。
+  // `session.entries` 只再驱动聊天列，不再决定正文。
+  //
+  // F3（P1-10）：一次重读 = 1 次 project.json + 只重读**变了的那一章**。
+  // project.json 单独变化（例如状态机自己回写）时只做轻量对账：不重读已有章节正文，
+  // 新出现的章节文件由 `syncChaptersFromDisk` 的"基线里没有"分支补读。
+  const reloadFromWorkspace = useCallback(async (
+    hint: { files?: Set<string>; project?: boolean; requirements?: boolean } = {},
+  ) => {
     if (!sessionId || view !== 'workbench') return;
     const guard = sessionLoadGuardRef.current;
     const isCurrent = () => guard.activeSessionId() === sessionId;
-    // 这一拍写了什么（只扫上次之后的新条目；快照重建时退化为整份扫描）。
-    const pending = newEntriesSince(session.entries, entryScanRef.current);
-    const writes = collectEntryWrites(pending.entries);
     // ① 一次 project.json 读（大纲/标题/进度的权威来源）。
     const read = await readProject(sessionId);
     if (!read || !isCurrent()) return;
     // ② 只重读被写过的章节；状态机与全文视图共用这一次读取。
-    //    识别口径：
-    //      · 流式进行中（尾沿停顿的高频路径）→ 只读这一拍被写的章；
-    //      · 回合结束（streaming=false）或认不出写入路径（bash/未知工具形状）
-    //        → 整本对账一次。这样“用 bash 改了正文”也能在收尾时落草稿，
-    //        代价是每回合一次，而不是每 1.5 秒一次。
-    const only = !session.streaming || writes.unattributed ? null : writes.chapterFiles;
-    const p = await syncChaptersFromDisk(sessionId, read, only);
-    // 游标在读完才向前推：读失败/没读到 project.json 时，这批写入信号不能提前丢掉
-    // （丢掉就只能等回合结束的整本对账才能把状态拉回来）。
-    entryScanRef.current = scanCursorOf(session.entries);
+    const p = await syncChaptersFromDisk(sessionId, read, hint.files ?? new Set<string>());
     if (!isCurrent()) return;
-    // 要求清单只在"这一拍可能改了它"时重读（智能体写回 requirements.json /
-    // 重写 project.json 的抽取回合）；否则纯属白读一次 IPC。回合结束也补一次，
-    // 兼顾“用 bash 写回”这类不带路径信号的写入。
-    const touchesRequirements = !session.streaming
-      || writes.projectJson
-      || [...writes.paths].some((path) => /(^|\/)requirements\.(md|json)$/.test(path));
-    if (touchesRequirements || pending.reset) void refreshRequirements(sessionId);
+    // 要求清单只在产物事件点名它（或 project.json 变了，抽取回合会一起写）时重读。
+    if (hint.requirements || hint.project) void refreshRequirements(sessionId);
     setActiveProject((prev) => {
       const same = prev && JSON.stringify({ ...prev, updatedAt: 0 }) === JSON.stringify({ ...p, updatedAt: 0 });
       return same ? prev : { ...p, workspacePath: prev?.workspacePath ?? p.workspacePath };
@@ -1776,13 +1752,43 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       chapterBaseRef.current = disk;
       setChapterText(disk);
     }
-  }, [session.entries, session.streaming, sessionId, view, patchProjectRow, markChapterDirty, refreshRequirements, syncChaptersFromDisk]);
+  }, [sessionId, view, patchProjectRow, markChapterDirty, refreshRequirements, syncChaptersFromDisk]);
+
+  // P0：正文重读的触发源是产物版本事件（`batch` 单调递增）。没有任何 token 依赖：
+  // 一个 token tick 都不发、只发一条产物事件，正文也必须更新；反之只发 token
+  // （entries 变）不该再重读正文 —— 后者就是这条因果的逆否。
+  const artifactPathKey = useMemo(() => {
+    const paths = ['project.json'];
+    for (const chapter of activeProject?.chapters ?? []) {
+      if (chapter.file) paths.push(`output/manuscript/${chapter.file}`);
+    }
+    return paths.join('\n');
+  }, [activeProject]);
+  const artifactPaths = useMemo(() => artifactPathKey.split('\n'), [artifactPathKey]);
+  const { batch: artifactBatch } = useArtifactVersions(sessionId, artifactPaths, activeProject?.workspacePath);
+  const lastArtifactSeqRef = useRef(0);
 
   useEffect(() => {
+    if (!artifactBatch) return;
+    if (artifactBatch.seq <= lastArtifactSeqRef.current) return;
+    lastArtifactSeqRef.current = artifactBatch.seq;
     if (!sessionId || view !== 'workbench') return;
-    const t = setTimeout(() => { void reloadFromWorkspace(); }, 1500);
-    return () => clearTimeout(t);
-  }, [session.entries, sessionId, view, reloadFromWorkspace]);
+    const files = new Set<string>();
+    let project = false;
+    let requirements = false;
+    for (const change of artifactBatch.changes) {
+      const path = change.path;
+      // 忽略表与主进程共用同一份实现：`.tmp` / 点文件 / `output/versions/**`
+      // 就算真漏进载荷也不驱动正文重读（版本快照本身就是高频写）。
+      if (!isArtifactChangePath(path)) continue;
+      if (path === PROJECT_FILE) project = true;
+      else if (path.startsWith('output/manuscript/')) files.add(path.slice('output/manuscript/'.length));
+      else if (path === 'input/requirements.json' || path === 'input/requirements.md') requirements = true;
+    }
+    // 图 / 素材 / 版本快照等产物不在正文重读的面里：不进这里就不做无谓的 IPC。
+    if (!project && !requirements && files.size === 0) return;
+    void reloadFromWorkspace({ files, project, requirements });
+  }, [artifactBatch, sessionId, view, reloadFromWorkspace]);
 
   // New EMPTY conversation bound to the SAME fixed workspace (one-step binding,
   // §5.3). P9: no prompt is sent — the user decides what to write next.

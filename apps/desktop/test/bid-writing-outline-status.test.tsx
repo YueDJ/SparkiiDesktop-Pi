@@ -48,6 +48,16 @@ const MANUSCRIPT: Record<string, string> = {
   'output/manuscript/03-01-总体架构.md': '总体架构正文',
 };
 
+/** 与主进程同口径：版本 = 内容哈希（同内容重写不制造事件）。 */
+function hashOf(text: string): string {
+  let hash = 2166136261;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
 const REQUIREMENTS_JSON = `{
   "version": 1,
   "source": { "file": "input/招标文件.md", "importedAt": 1 },
@@ -65,13 +75,41 @@ function makeApi(initialProject: ProjectFile = projectFixture(), files: Record<s
   const store = new Map<string, string>(Object.entries({ ...MANUSCRIPT, ...files }));
   store.set(PROJECT_FILE, JSON.stringify(initialProject, null, 2));
   const writes: Array<{ path: string; content: string }> = [];
+  // P0：正文/大纲变化的唯一触发源是产物版本事件（不再是 token/entries 的尾沿）。
+  const listeners = new Map<string, Set<(payload: any) => void>>();
+  const versions = new Map<string, string>();
+  for (const [path, content] of store) versions.set(path, hashOf(content));
+  let seq = 0;
+  const publish = (path: string) => {
+    const version = hashOf(store.get(path) ?? '');
+    if (versions.get(path) === version) return;
+    versions.set(path, version);
+    seq += 1;
+    const payload = { workspaceId: 'ws-outline', seq, changes: [{ path, version, kind: 'artifact' }] };
+    for (const listener of listeners.get('artifact') ?? []) listener(payload);
+  };
   return {
     store,
     writes,
+    publish,
     project(): ProjectFile {
       return JSON.parse(String(store.get(PROJECT_FILE))) as ProjectFile;
     },
-    on: vi.fn(() => () => {}),
+    on: vi.fn((channel: string, cb: (payload: any) => void) => {
+      const set = listeners.get(channel) ?? new Set();
+      set.add(cb);
+      listeners.set(channel, set);
+      return () => set.delete(cb);
+    }),
+    artifactsResolveWorkspace: vi.fn(async () => ({ workspaceId: 'ws-outline', seq })),
+    artifactsVersions: vi.fn(async ({ paths }: { paths: string[] }) => {
+      const out: Record<string, string> = {};
+      for (const path of paths) {
+        const version = versions.get(path);
+        if (version) out[path] = version;
+      }
+      return out;
+    }),
     listChatSessions: vi.fn().mockResolvedValue([]),
     workspaceRead: vi.fn(async ({ path }: { path: string }) => (
       store.has(path)
@@ -81,6 +119,8 @@ function makeApi(initialProject: ProjectFile = projectFixture(), files: Record<s
     workspaceWrite: vi.fn(async ({ path, content }: { path: string; content: string }) => {
       store.set(path, content);
       writes.push({ path, content });
+      // 主进程 watcher 会看见这次写盘（本组件自己写的 project.json 也算）。
+      publish(path);
       return { ok: true, op: 'write', path };
     }),
     workspaceList: vi.fn().mockResolvedValue({ ok: true, entries: [] }),
@@ -241,6 +281,10 @@ describe('章节状态 — 四态写盘、重读一致、老数据按未开始',
     }, null, 2));
     api.store.set('output/manuscript/01-投标函.md', '# 投标函\n\n致：某某公司\n\n我方认真研究了招标文件。\n');
     api.store.set('output/manuscript/02-商务条款.md', '# 商务条款\n\n');
+    // 主进程 watcher 定版后发产物事件（真实顺序：文件先落盘，再来事件）。
+    api.publish('output/manuscript/01-投标函.md');
+    api.publish('output/manuscript/02-商务条款.md');
+    api.publish(PROJECT_FILE);
 
     rerender(
       <BidWritingSurface
@@ -276,8 +320,9 @@ describe('章节状态 — 四态写盘、重读一致、老数据按未开始',
     expect(statusValue('1')).toBe('review');
     expect(statusValue('3')).toBe('final');
 
-    // 智能体通过 write 工具改正文（不经过界面）。
+    // 智能体通过 write 工具改正文（不经过界面）→ watcher 定版 → 产物事件。
     api.store.set('output/manuscript/01-投标函.md', '投标函正文（智能体重写）');
+    api.publish('output/manuscript/01-投标函.md');
     const entry = { kind: 'message', role: 'assistant', text: '已重写第 1 章' } as never;
     rerender(
       <BidWritingSurface
@@ -290,7 +335,7 @@ describe('章节状态 — 四态写盘、重读一致、老数据按未开始',
       />,
     );
 
-    // 尾沿去抖 1.5s 后重读工作区 → 认到正文变了 → 落草稿。
+    // 产物事件到达即重读工作区 → 认到正文变了 → 落草稿（不再等 1.5s 尾沿）。
     await waitFor(() => expect(api.project().chapters[0].status).toBe('draft'), { timeout: 4000 });
     // 没被改的章节保持原状态（不是"改一章全刷草稿"）。
     expect(api.project().chapters[1].status).toBe('final');

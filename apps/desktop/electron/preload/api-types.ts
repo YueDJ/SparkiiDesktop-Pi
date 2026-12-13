@@ -304,6 +304,33 @@ export interface UpdateStatusSummary {
 }
 
 /** Generic workspace file operation request/result (platform capability, no business semantics). */
+/**
+ * P0 产物版本事件（设计 §4.1）。`path` 永远是工作区相对路径；渲染层不接触绝对路径。
+ * `kind`：P0 只发 `'artifact'`；`'pipeline'` 是 P1 的运行时状态事件，字段先定义好。
+ */
+export type ArtifactChangeKind = 'artifact' | 'pipeline';
+
+export interface ArtifactChange {
+  path: string;
+  version: string;
+  kind: ArtifactChangeKind;
+  /** 只在该路径已经不存在时出现；此时 `version` 为空串。 */
+  deleted?: true;
+}
+
+export interface ArtifactEventPayload {
+  workspaceId: string;
+  seq: number;
+  changes: ArtifactChange[];
+}
+
+/** 渲染层只持有 sessionId；`workspaceId` 由主进程按规范化根路径哈希算出来。 */
+export interface ArtifactWorkspaceRef {
+  workspaceId: string;
+  /** 主进程当前事件序号：渲染层用它挡住挂载前/重放的旧载荷。 */
+  seq: number;
+}
+
 export interface WorkspaceFileRequest {
   sessionId: string;
   /** Workspace-relative path. */
@@ -576,6 +603,13 @@ export interface SparkiiApi {
   workspaceDelete(req: WorkspaceFileRequest): Promise<WorkspaceFileResult>;
   workspaceRename(req: WorkspaceFileRequest): Promise<WorkspaceFileResult>;
   workspaceMove(req: WorkspaceFileRequest): Promise<WorkspaceFileResult>;
+  /**
+   * P0 产物版本：按路径取当前版本（内容 sha256）。path 必须是工作区相对路径；
+   * 绝对路径 / 穿越 / 忽略项在主体服务里被丢弃，不会出现在返回里。
+   */
+  artifactsVersions(req: { sessionId: string; paths: string[] }): Promise<Record<string, string>>;
+  /** P0：sessionId → workspaceId（+ 当前事件序号），渲染层据此过滤产物事件。 */
+  artifactsResolveWorkspace(req: { sessionId: string }): Promise<ArtifactWorkspaceRef>;
   /** Generic SVG/HTML → PNG render (bundled Chromium) written into the fixed workspace. */
   renderDiagram(req: {
     sessionId: string;

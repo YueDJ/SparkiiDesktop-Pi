@@ -1,0 +1,193 @@
+/**
+ * P0 产物版本服务（设计 §4.1 / 任务 §1）。
+ *
+ * 三件事，缺一条就退回事故形态：
+ *  1. **版本 = fenced 读出来的字节的 sha256**（`workspace-file-service` 的 readBytes，
+ *     带 admission + 审计）。绝不按 workspacePath 裸读、绝不用 mtime。
+ *  2. `fs.watch` 只当提示；真值靠读 + 哈希定版，事件丢了最多慢一拍。
+ *  3. 事件 = `{ workspaceId, seq, changes }`，`path` 永远是工作区相对路径；`seq` 全局
+ *     单调递增（渲染层据此丢弃乱序/重放）。
+ *
+ * P0 是**只读**能力：这里没有任何写盘路径，审计顺序也不动（读盘审计由 fenced 服务负责）。
+ */
+import { createHash } from 'node:crypto';
+import { admitWorkspace, resolveSinglePath, type ProtectedRoot, type WorkspacePathProbe } from '@sparkii/approval';
+import type { ArtifactChange, ArtifactEventPayload } from '../../../shared/artifacts/events.js';
+import { createChangeBatcher, type ChangeBatcher } from './merge.js';
+import { isArtifactChangePath, artifactPathOf, normalizeArtifactPath } from '../../../shared/artifacts/paths.js';
+import { versionOf } from './version.js';
+import { fsArtifactWatch, type ArtifactWatchFactory } from './watch.js';
+
+/** 只借 fenced 服务的一个能力：读字节。 */
+export interface ArtifactByteReader {
+  execute(
+    op: 'readBytes',
+    req: { sessionId: string; path: string },
+  ): Promise<{ ok: boolean; bytesBase64?: string; code?: string }>;
+}
+
+export interface ArtifactServiceDeps {
+  chatSessions: { get(id: string): { workspacePath?: string; profileId?: string } | undefined };
+  security: { protectedRoots: ProtectedRoot[]; pathProbe: WorkspacePathProbe } | undefined;
+  workspaceFiles: ArtifactByteReader;
+  /** 推给渲染层的唯一出口（ipc 用 `webContents.send('sparkii:event:artifact')`）。 */
+  emit: (payload: ArtifactEventPayload) => void;
+  /** 测试注入；默认真 `fs.watch`。 */
+  watch?: ArtifactWatchFactory;
+  /** 同批合并窗口，默认 80ms（第一条始终立即发）。 */
+  windowMs?: number;
+}
+
+export interface ArtifactWorkspaceRef {
+  workspaceId: string;
+  /** 当前主进程的全局事件序号：渲染层用它挡住「挂载前/重放」的旧载荷。 */
+  seq: number;
+}
+
+export interface ArtifactService {
+  resolveWorkspace(sessionId: string): Promise<ArtifactWorkspaceRef | null>;
+  versions(sessionId: string, paths: readonly string[]): Promise<Record<string, string>>;
+  /** 工作区搬迁/删会话/退出：关掉 watcher 与定时器。 */
+  dispose(): void;
+}
+
+interface WorkspaceEntry {
+  workspaceId: string;
+  root: string;
+  sessionId: string;
+  /** path → 最近一次确认的版本（只在主进程内存里；真值永远在盘上）。 */
+  files: Map<string, string>;
+  batcher: ChangeBatcher;
+  close: () => void;
+}
+
+/** `workspaceId = sha256(canonicalRoot)` 前 16 位：渲染层只持有它，不接触绝对路径。 */
+function workspaceIdOf(canonicalRoot: string): string {
+  return createHash('sha256').update(canonicalRoot).digest('hex').slice(0, 16);
+}
+
+export function createArtifactService(deps: ArtifactServiceDeps): ArtifactService {
+  const watch = deps.watch ?? fsArtifactWatch;
+  const entries = new Map<string, WorkspaceEntry>();
+  /** 同一根的并发解析只做一次（否则会建两个 watcher）。 */
+  const resolving = new Map<string, Promise<WorkspaceEntry | null>>();
+  let seq = 0;
+
+  const emitFor = (entry: WorkspaceEntry, changes: ArtifactChange[]) => {
+    seq += 1;
+    deps.emit({ workspaceId: entry.workspaceId, seq, changes });
+  };
+
+  const refreshPath = async (entry: WorkspaceEntry, relative: string): Promise<void> => {
+    const result = await deps.workspaceFiles.execute('readBytes', {
+      sessionId: entry.sessionId,
+      path: relative,
+    });
+    let change: ArtifactChange | null = null;
+    if (result?.ok && typeof result.bytesBase64 === 'string') {
+      const version = versionOf(Buffer.from(result.bytesBase64, 'base64'));
+      // 版本相同 = 没有变化（同内容重写不制造事件）。
+      if (entry.files.get(relative) === version) return;
+      entry.files.set(relative, version);
+      change = { path: relative, version, kind: 'artifact' };
+    } else {
+      // 只有「目标不存在」才算删除；IO 抖动不能把正文判成没了。
+      if (result?.code !== 'INVALID' || !entry.files.has(relative)) return;
+      entry.files.delete(relative);
+      change = { path: relative, version: '', kind: 'artifact', deleted: true };
+    }
+    entry.batcher.push(change);
+  };
+
+  const handleHints = async (entry: WorkspaceEntry, hints: readonly string[]): Promise<void> => {
+    const targets: string[] = [];
+    for (const hint of hints) {
+      if (!hint) {
+        // 平台没给文件名：回落到已跟踪路径（有界，最多是已知产物数）。
+        targets.push(...entry.files.keys());
+        continue;
+      }
+      const relative = artifactPathOf(hint, entry.root) ?? normalizeArtifactPath(hint);
+      if (relative) targets.push(relative);
+    }
+    for (const relative of targets) {
+      if (!isArtifactChangePath(relative)) continue;
+      await refreshPath(entry, relative);
+    }
+  };
+
+  const createEntry = async (sessionId: string, workspaceRoot: string): Promise<WorkspaceEntry | null> => {
+    if (!deps.security) return null;
+    const admission = await admitWorkspace({
+      target: workspaceRoot,
+      protectedRoots: deps.security.protectedRoots,
+      probe: deps.security.pathProbe,
+    });
+    if (!admission.ok || !admission.canonicalPath) return null;
+    const root = resolveSinglePath(admission.canonicalPath);
+    const workspaceId = workspaceIdOf(root);
+    const existing = entries.get(workspaceId);
+    if (existing) {
+      existing.sessionId = sessionId;
+      return existing;
+    }
+    const entry: WorkspaceEntry = {
+      workspaceId,
+      root,
+      sessionId,
+      files: new Map(),
+      batcher: createChangeBatcher({
+        emit: (changes) => emitFor(entry, changes),
+        ...(deps.windowMs === undefined ? {} : { windowMs: deps.windowMs }),
+      }),
+      close: () => {},
+    };
+    entry.close = watch({ root, onHint: (paths) => { void handleHints(entry, paths); } }).close;
+    entries.set(workspaceId, entry);
+    return entry;
+  };
+
+  const ensureEntry = async (sessionId: string): Promise<WorkspaceEntry | null> => {
+    const record = deps.chatSessions.get(sessionId);
+    const workspaceRoot = String(record?.workspacePath ?? '').trim();
+    if (!workspaceRoot) return null;
+    const key = workspaceRoot.toLowerCase();
+    const pending = resolving.get(key);
+    if (pending) return pending;
+    const task = createEntry(sessionId, workspaceRoot).finally(() => resolving.delete(key));
+    resolving.set(key, task);
+    return task;
+  };
+
+  return {
+    async resolveWorkspace(sessionId) {
+      const entry = await ensureEntry(sessionId);
+      return entry ? { workspaceId: entry.workspaceId, seq } : null;
+    },
+
+    async versions(sessionId, paths) {
+      const entry = await ensureEntry(sessionId);
+      if (!entry) return {};
+      const result: Record<string, string> = {};
+      for (const raw of paths ?? []) {
+        const relative = normalizeArtifactPath(String(raw ?? ''));
+        if (!relative || !isArtifactChangePath(relative)) continue;
+        const read = await deps.workspaceFiles.execute('readBytes', { sessionId, path: relative });
+        if (!read?.ok || typeof read.bytesBase64 !== 'string') continue;
+        const version = versionOf(Buffer.from(read.bytesBase64, 'base64'));
+        entry.files.set(relative, version);
+        result[relative] = version;
+      }
+      return result;
+    },
+
+    dispose() {
+      for (const entry of entries.values()) {
+        entry.close();
+        entry.batcher.dispose();
+      }
+      entries.clear();
+      resolving.clear();
+    },
+  };
+}
