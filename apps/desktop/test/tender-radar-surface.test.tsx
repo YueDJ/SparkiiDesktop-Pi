@@ -65,11 +65,13 @@ function mockWindow() {
   const openAgentSession = vi.fn(async () => ({ ok: true as const }));
   // 盘上判重（PR-4a）：默认“没导入过”；要测“已导入”的用例自己在拿到 sparkii 后改实现。
   const bidImportLookup = vi.fn(async (_agentId: string, _targetTenderId: string) => null as { sessionId: string; projectName?: string; status?: string; importedAt?: number } | null);
+  /** PR-4 列表行的批量判重：默认整张表都没导入过；单个用例自己改实现。 */
+  const bidImportLookupBatch = vi.fn(async (_agentId: string, _targetTenderIds: string[]) => ({} as Record<string, { sessionId: string; projectName?: string; status?: string; importedAt?: number }>));
   const connectorLocalAction = vi.fn(async () => ({ ok: true as const, data: { revision: 1 } }));
   const listeners: Record<string, Set<(payload: unknown) => void>> = {};
   const sparkii = {
     createSession, promptSession, abortChat, isolateSession: vi.fn(async () => ({ ok: true as const })), connectorValidateTarget,
-    connectorGetConfig, connectorSaveConfig, openAgentWithContext, openAgentSession, bidImportTender, bidImportLookup, connectorLocalAction,
+    connectorGetConfig, connectorSaveConfig, openAgentWithContext, openAgentSession, bidImportTender, bidImportLookup, bidImportLookupBatch, connectorLocalAction,
     openChatSession: vi.fn(async (_sessionId: string) => ({ entries: [] as unknown[] })), on: vi.fn((channel: string, listener: (payload: unknown) => void) => {
       (listeners[channel] ??= new Set()).add(listener);
       return () => { listeners[channel]?.delete(listener); };
@@ -1209,5 +1211,88 @@ describe('Tender Radar surface', () => {
     expect(document.body.textContent).not.toContain('context file names');
     const retry = screen.getByTestId('bid-import-start') as HTMLButtonElement;
     expect(retry.disabled).toBe(false);
+  });
+
+  /**
+   * PR-4 的列表行：已导入的行行尾一个「打开」，未导入的行没有任何导入控件；
+   * 一次列表加载只发**一次**批量查询（不是每行一次）。
+   */
+  it('marks only imported rows and looks the whole table up once per load', async () => {
+    const { store } = memoryStore();
+    const sparkii = mockWindow();
+    sparkii.bidImportLookupBatch.mockImplementation(async (_agentId, ids) => Object.fromEntries(ids
+      .filter((id) => id === 'demo-tender-002')
+      .map((id) => [id, { sessionId: 'bid-existing', projectName: '某医院直饮水年度维保', status: 'drafting', importedAt: 1000 }])));
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, new TenderRadarMockTransport())} personalStore={store} />);
+    // 已导入的那一行：行尾「已导入标书 · 打开」。
+    const mark = await screen.findByTestId('row-imported-demo-tender-002');
+    expect(mark.textContent).toContain('已导入标书 · 打开');
+    // 一次加载只查一次，而且这一下盖住了整张表（不是每行一次）。
+    await waitFor(() => expect(sparkii.bidImportLookupBatch).toHaveBeenCalledTimes(1));
+    const [, ids] = sparkii.bidImportLookupBatch.mock.calls[0];
+    expect(ids.length).toBeGreaterThan(1);
+    expect(ids).toContain('demo-tender-002');
+    // 未导入的行：没有任何导入控件（列表只读，不提供“从列表直接建项目”）。
+    const other = screen.getByText('[演示] 某高校开水器更新（未评分）').closest('tr') as HTMLTableRowElement;
+    expect(within(other).queryByText(/已导入标书/)).toBeNull();
+    expect(within(other).queryByRole('button', { name: /导入/ })).toBeNull();
+    expect(screen.getAllByTestId(/^row-imported-/)).toHaveLength(1);
+    // 点「打开」：只调 openAgentSession（不建项目、不建会话、不发导入命令），列表也不再重查。
+    fireEvent.click(mark);
+    await waitFor(() => expect(sparkii.openAgentSession).toHaveBeenCalledWith('bid-writing', 'bid-existing'));
+    expect(sparkii.bidImportTender).not.toHaveBeenCalled();
+    expect(sparkii.openAgentWithContext).not.toHaveBeenCalled();
+    expect(sparkii.bidImportLookupBatch).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * F4 的「新建一份」（supersede）：模态三选一 → 显式 force 导入一次 → 判重指向**新**的那份，
+   * 列表行标记随之指向新的 sessionId；旧的那份不删。全程不再弹第二个确认框。
+   */
+  it('F4 新建一份 imports once with force and both the slot and the list row follow the new project', async () => {
+    const { store } = memoryStore();
+    const sparkii = mockWindow();
+    type Lookup = { sessionId: string; projectName: string; status: string; importedAt: number };
+    let current: Lookup | null = null;
+    sparkii.bidImportLookup.mockImplementation(async () => current);
+    sparkii.bidImportLookupBatch.mockResolvedValue({});
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, new TenderRadarMockTransport())} personalStore={store} />);
+    fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
+    // 详情页打开时盘上还没有（probe = null → 按钮是「导入到标书写作」）。
+    await screen.findByTestId('bid-import-start');
+    // 另一个窗口在这之间建了一份并开始写作：点击时再查一次，命中非 setup → F4。
+    current = { sessionId: 'bid-old', projectName: '某园区直饮水设备采购（旧）', status: 'drafting', importedAt: 1000 };
+    fireEvent.click(screen.getByTestId('bid-import-start'));
+    const modal = await screen.findByTestId('bid-import-conflict');
+    expect(modal.textContent).toContain('这个商机已有标书项目「某园区直饮水设备采购（旧）」（写作中）。');
+    // 三按钮都在（本片之后 `[新建一份]` 不再置灰）。
+    expect(screen.getByTestId('bid-import-conflict-open')).toBeTruthy();
+    expect((screen.getByTestId('bid-import-conflict-new') as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByText('取消')).toBeTruthy();
+    const confirmSpy = vi.spyOn(window, 'confirm');
+    // [新建一份]：显式 force 导入一次（提交点写一个更大的 importedAt → 判重指向新的一份）。
+    sparkii.bidImportTender.mockImplementation(async () => {
+      current = { sessionId: 'bid-new', projectName: '某园区直饮水设备采购（新）', status: 'setup', importedAt: 2000 };
+      return { ok: true, sessionId: 'bid-new', projectId: 'bid-2', workspacePath: 'C:/ws/bid-2', importedMaterials: 1, reused: false };
+    });
+    fireEvent.click(screen.getByTestId('bid-import-conflict-new'));
+    await waitFor(() => expect(sparkii.bidImportTender).toHaveBeenCalledTimes(1));
+    expect(sparkii.bidImportTender.mock.calls[0][0]).toMatchObject({ targetTenderId: 'demo-tender-001', force: true });
+    // 不弹第二个确认框、不再出第二个模态。
+    expect(confirmSpy).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByTestId('bid-import-conflict')).toBeNull());
+    confirmSpy.mockRestore();
+    // 详情页的「已导入」指向新的一份。
+    await screen.findByRole('button', { name: /已导入 · 打开标书项目/ });
+    expect(document.body.textContent).toContain('项目：某园区直饮水设备采购（新） · 待确认信息');
+    // 列表行也指向新的那份（详情页与列表同一份状态）。
+    fireEvent.click(screen.getByRole('button', { name: '返回列表' }));
+    const mark = await screen.findByTestId('row-imported-demo-tender-001');
+    expect(mark.getAttribute('title')).toContain('某园区直饮水设备采购（新）');
+    fireEvent.click(mark);
+    await waitFor(() => expect(sparkii.openAgentSession).toHaveBeenCalledWith('bid-writing', 'bid-new'));
+    // 旧的那份没有被删除 / 没有被二次导入：整场只有一次导入命令。
+    expect(sparkii.bidImportTender).toHaveBeenCalledTimes(1);
+    expect(sparkii.openAgentWithContext).not.toHaveBeenCalled();
   });
 });

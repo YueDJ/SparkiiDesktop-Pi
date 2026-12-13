@@ -40,6 +40,8 @@ export interface BidImportController {
   reconnectAvailable: boolean;
   /** 点「导入到标书写作」。进行中再点：直接返回（不发第二次请求）。 */
   start(): void;
+  /** F4 的 `[新建一份]`：**显式**再导入一次（不复用、不弹第二个确认框）；旧的那份不删。 */
+  newCopy(): void;
   /** 打开已导入的那一份（不新建）。 */
   open(): void;
   reconnect(): void;
@@ -90,6 +92,37 @@ export function useBidImport(options: UseBidImportOptions): BidImportController 
     });
   }, [importer, onNotice]);
 
+  /**
+   * 真的发一次导入（`start` 与 F4 的 `[新建一份]` 共用）：只差 `force`。
+   * 成功后**不弹 toast、不自己导航**（导航只由宿主的 `agent-context-opened` 发一次）。
+   */
+  const importInto = useCallback(async (id: string, force: boolean) => {
+    clearTimers();
+    setView({ kind: 'working', phase: 'creating' });
+    // 两段兜底：到点只换槽位文本，不动任何别的东西（高度由槽位自己保证）。
+    timers.current.push(setTimeout(() => {
+      setView((v) => (v.kind === 'working' && !v.note ? { ...v, phase: 'attaching' } : v));
+    }, creatingMs));
+    timers.current.push(setTimeout(() => {
+      setView((v) => (v.kind === 'working' && !v.note ? { ...v, phase: 'parsing' } : v));
+    }, parsingMs));
+    const result = await importer.importOnce(id, force ? { force: true } : undefined);
+    clearTimers();
+    if (result.ok) {
+      // 再读一次盘上判重（`force` 之后它必须指向**新**的那份：更大的 importedAt）。
+      const project = await importer.recheck(id);
+      setView({ kind: 'imported', project, sessionId: result.sessionId });
+      return;
+    }
+    if (result.code === ALREADY_IMPORTING) {
+      // 「等一下」不是失败：留在槽位里说明情况，不弹告警、不写失败态。
+      setView({ kind: 'working', phase: 'creating', note: result.failure.message });
+      return;
+    }
+    // F1/F3/F5 行内决策卡、F2 toast + 详情：渠道由码表给，这里只切态。
+    setView({ kind: 'failed', failure: result.failure });
+  }, [clearTimers, creatingMs, importer, parsingMs]);
+
   const start = useCallback(() => {
     const id = targetTenderId;
     if (!enabled || !id) return;
@@ -110,32 +143,24 @@ export function useBidImport(options: UseBidImportOptions): BidImportController 
         openKnown(id);
         return;
       }
-      setView({ kind: 'working', phase: 'creating' });
-      // 两段兜底：到点只换槽位文本，不动任何别的东西（高度由槽位自己保证）。
-      timers.current.push(setTimeout(() => {
-        setView((v) => (v.kind === 'working' && !v.note ? { ...v, phase: 'attaching' } : v));
-      }, creatingMs));
-      timers.current.push(setTimeout(() => {
-        setView((v) => (v.kind === 'working' && !v.note ? { ...v, phase: 'parsing' } : v));
-      }, parsingMs));
-      const result = await importer.importOnce(id);
-      clearTimers();
-      if (result.ok) {
-        // 成功：**不弹 toast、不自己导航**。导航只由宿主的 `agent-context-opened` 发一次
-        // （主进程在提交点之后发；雷达这边再发一次就是「闪一下又回来」）。
-        const project = await importer.recheck(id);
-        setView({ kind: 'imported', project, sessionId: result.sessionId });
-        return;
-      }
-      if (result.code === ALREADY_IMPORTING) {
-        // 「等一下」不是失败：留在槽位里说明情况，不弹告警、不写失败态。
-        setView({ kind: 'working', phase: 'creating', note: result.failure.message });
-        return;
-      }
-      // F1/F3/F5 行内决策卡、F2 toast + 详情：渠道由码表给，这里只切态。
-      setView({ kind: 'failed', failure: result.failure });
+      await importInto(id, false);
     })();
-  }, [clearTimers, creatingMs, enabled, importer, openKnown, parsingMs, targetTenderId]);
+  }, [clearTimers, importInto, importer, openKnown, targetTenderId, enabled]);
+
+  /**
+   * F4 的 `[新建一份]`（PR-4 的 supersede）：
+   *  - **不跳过**导入本身：显式再走一次唯一命令（不是复用、不是打开旧的）；
+   *  - 写入新的 `source.importedAt` 后，判重（列表行与详情页同一个 `probe`）指向新的一份；
+   *  - **不弹第二个确认框**：模态就在这一下被槽位替换掉（导入全程 0 确认不变）；
+   *  - 旧的那份不删、不改，在标书写作里照常存在。
+   */
+  const newCopy = useCallback(() => {
+    const id = targetTenderId;
+    if (!enabled || !id) return;
+    const current = viewRef.current;
+    if (current.kind === 'working' && !current.note) return;
+    void importInto(id, true);
+  }, [enabled, importInto, targetTenderId]);
 
   const dismiss = useCallback(() => {
     clearTimers();
@@ -153,6 +178,7 @@ export function useBidImport(options: UseBidImportOptions): BidImportController 
     view,
     reconnectAvailable: reconnectOffered(platformStatus),
     start,
+    newCopy,
     open: () => openKnown(targetTenderId),
     reconnect: () => onOpenPlatformLogin?.(),
     goToBidWriting: () => onOpenBidWriting?.(),

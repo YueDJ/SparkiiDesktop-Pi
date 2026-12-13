@@ -2407,6 +2407,16 @@ describe('ipc provider handlers', () => {
       expect(await lookup(null, 'tender-radar', TARGET)).toBeNull();
       expect(await lookup(null, 'bid-writing', '   ')).toBeNull();
       expect(rt.chatSessions.create).not.toHaveBeenCalled();
+
+      // 列表行的批量版（PR-4）：一次 IPC 拿整张表，口径与单条完全一致（含 supersede）。
+      const lookupBatch = handlers.get('sparkii:bidImportLookupBatch')!;
+      expect(await lookupBatch(null, 'bid-writing', [TARGET, 'another-target', TARGET])).toEqual({
+        [TARGET]: { sessionId: 'newer-session', projectName: '导入得更晚的那份', status: 'drafting', importedAt: 1800000000000 },
+      });
+      // 形态不对：不扫不建，回空对象（调用方按“没导入”处理）。
+      expect(await lookupBatch(null, 'tender-radar', [TARGET])).toEqual({});
+      expect(await lookupBatch(null, 'bid-writing', [])).toEqual({});
+      expect(rt.chatSessions.create).not.toHaveBeenCalled();
     });
   });
 

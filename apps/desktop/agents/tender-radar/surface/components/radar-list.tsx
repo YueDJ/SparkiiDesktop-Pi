@@ -6,29 +6,49 @@ import { bandLabel, daysLeft, isPrivate, LOCAL_ONLY_STATUSES, SCORE_BANDS, STATU
 const statusNames: Record<string, string> = STATUS_FILTER_LABELS;
 export interface RadarFacets { categories: string[]; regions: string[] }
 export interface RadarCounts { total: number; strong: number; dueWithin7d: number; following: number }
+/**
+ * 列表行的「已导入」标记（PR-4）：`bidImportLookupBatch` 一次查回来的命中项。
+ * 列表**只读**：未导入的行不出现任何导入控件，已导入的行只有一个「打开」。
+ */
+export interface ImportedRow {
+  sessionId: string;
+  projectName?: string;
+  status?: string;
+}
 export function money(value?: number): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '待确认';
   return `¥${(value / 10_000).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} 万`;
 }
 export function score(item: Opportunity) { const label = bandLabel(item.score?.band); return item.score ? <span className={`score-band ${item.score.band}`}><b>{item.score.total}</b>{label ? <small>{label}</small> : null}</span> : <span className="muted" data-testid="list-unscored">未评分</span>; }
 export function PrivacyBadge({ item }: { item: Opportunity }) { return isPrivate(item) ? <span className="badge purple"><Icon name="lock" size={10} />我的</span> : <span className="badge outline">团队</span>; }
-function TenderRow({ item, onOpen, measure, selected }: { item: Opportunity; onOpen(item: Opportunity): void; measure?: (node: HTMLTableRowElement | null) => void; selected?: boolean }) {
+function TenderRow({ item, onOpen, measure, selected, imported, onOpenImported }: {
+  item: Opportunity; onOpen(item: Opportunity): void; measure?: (node: HTMLTableRowElement | null) => void; selected?: boolean;
+  imported?: ImportedRow | null; onOpenImported?(item: Opportunity, mark: ImportedRow): void;
+}) {
   const left = daysLeft(item.deadline);
   // Returning from the detail view should say which row was just read.
   return <tr ref={measure} className={isPrivate(item) ? 'private-row' : ''} aria-selected={selected ? 'true' : 'false'} onClick={() => onOpen(item)} tabIndex={0} onKeyDown={(event) => { if (isComposing(event.nativeEvent)) return; if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(item); } }}>
-    <td>{score(item)}</td><td><div className="opportunity-title" title={item.title}>{item.title}</div><div className="opportunity-meta">{item.buyer || '待补充'}<span className="sep">·</span>{item.region}<PrivacyBadge item={item} /></div></td><td>{item.category}</td><td className="budget-col">{money(isPrivate(item) ? item.budget : item.budget?.amount)}</td><td><span className={left !== null && left <= 7 && left >= 0 ? 'urgent-text' : ''}>{item.deadline?.slice(5) ?? '待确认'}</span>{left !== null ? <small className="deadline-days">{left < 0 ? '已截止' : `${left} 天`}</small> : null}</td><td>{isPrivate(item) ? <><span className={`status-pill ${item.status === 'following' ? 'ok' : ''}`}>{statusNames[item.status ?? 'new']}</span><span className="badge purple" title="本地状态"><Icon name="lock" size={10} /></span></> : <span className={`status-pill ${item.followUp?.status === 'following' ? 'ok' : ''}`}>{statusNames[item.followUp?.status ?? 'new']}</span>}</td><td><button className="icon-btn" aria-label={`查看 ${item.title}`} onClick={(event) => { event.stopPropagation(); onOpen(item); }}><Icon name="arrow" /></button></td>
+    <td>{score(item)}</td><td><div className="opportunity-title" title={item.title}>{item.title}</div><div className="opportunity-meta">{item.buyer || '待补充'}<span className="sep">·</span>{item.region}<PrivacyBadge item={item} /></div></td><td>{item.category}</td><td className="budget-col">{money(isPrivate(item) ? item.budget : item.budget?.amount)}</td><td><span className={left !== null && left <= 7 && left >= 0 ? 'urgent-text' : ''}>{item.deadline?.slice(5) ?? '待确认'}</span>{left !== null ? <small className="deadline-days">{left < 0 ? '已截止' : `${left} 天`}</small> : null}</td><td>{isPrivate(item) ? <><span className={`status-pill ${item.status === 'following' ? 'ok' : ''}`}>{statusNames[item.status ?? 'new']}</span><span className="badge purple" title="本地状态"><Icon name="lock" size={10} /></span></> : <span className={`status-pill ${item.followUp?.status === 'following' ? 'ok' : ''}`}>{statusNames[item.followUp?.status ?? 'new']}</span>}</td><td className="row-actions">{imported ? <button type="button" className="row-imported" data-testid={`row-imported-${item.id}`} title={imported.projectName ? `打开已导入的标书项目：${imported.projectName}` : '打开已导入的标书项目'} onClick={(event) => { event.stopPropagation(); onOpenImported?.(item, imported); }}>已导入标书 · 打开</button> : null}<button className="icon-btn" aria-label={`查看 ${item.title}`} onClick={(event) => { event.stopPropagation(); onOpen(item); }}><Icon name="arrow" /></button></td>
   </tr>;
 }
-function TenderRows({ items, onOpen, scrollTop, height, rowHeight, measure, selectedId }: { items: Opportunity[]; onOpen(item: Opportunity): void; scrollTop: number; height: number; rowHeight: number; measure?(node: HTMLTableRowElement | null): void; selectedId?: string | null }) {
-  if (items.length <= 200) return <>{items.map((item, index) => <TenderRow key={item.id} item={item} onOpen={onOpen} measure={index === 0 ? measure : undefined} selected={item.id === selectedId} />)}</>;
+function TenderRows({ items, onOpen, scrollTop, height, rowHeight, measure, selectedId, imported, onOpenImported }: {
+  items: Opportunity[]; onOpen(item: Opportunity): void; scrollTop: number; height: number; rowHeight: number; measure?(node: HTMLTableRowElement | null): void; selectedId?: string | null;
+  imported?: Record<string, ImportedRow>; onOpenImported?(item: Opportunity, mark: ImportedRow): void;
+}) {
+  const markOf = (item: Opportunity) => imported?.[item.id] ?? null;
+  if (items.length <= 200) return <>{items.map((item, index) => <TenderRow key={item.id} item={item} onOpen={onOpen} measure={index === 0 ? measure : undefined} selected={item.id === selectedId} imported={markOf(item)} onOpenImported={onOpenImported} />)}</>;
   const start = Math.max(0, Math.floor(scrollTop / rowHeight) - 5);
   const end = Math.min(items.length, Math.ceil((scrollTop + height) / rowHeight) + 5);
-  return <><tr aria-hidden="true"><td colSpan={7} style={{ height: start * rowHeight, padding: 0, border: 0 }} /></tr>{items.slice(start, end).map((item, index) => <TenderRow key={item.id} item={item} onOpen={onOpen} measure={index === 0 ? measure : undefined} selected={item.id === selectedId} />)}<tr aria-hidden="true"><td colSpan={7} style={{ height: (items.length - end) * rowHeight, padding: 0, border: 0 }} /></tr></>;
+  return <><tr aria-hidden="true"><td colSpan={7} style={{ height: start * rowHeight, padding: 0, border: 0 }} /></tr>{items.slice(start, end).map((item, index) => <TenderRow key={item.id} item={item} onOpen={onOpen} measure={index === 0 ? measure : undefined} selected={item.id === selectedId} imported={markOf(item)} onOpenImported={onOpenImported} />)}<tr aria-hidden="true"><td colSpan={7} style={{ height: (items.length - end) * rowHeight, padding: 0, border: 0 }} /></tr></>;
 }
-export function RadarList({ items, facets, counts, filters, setFilters, loading, loadingMore, hasMore, serverTotal, error, offline, onRefresh, onOpen, onManual, onLoadMore, onNotice, selectedId }: {
+export function RadarList({ items, facets, counts, filters, setFilters, loading, loadingMore, hasMore, serverTotal, error, offline, onRefresh, onOpen, onManual, onLoadMore, onNotice, selectedId, imported, onOpenImported }: {
   items: Opportunity[]; facets?: RadarFacets; counts?: RadarCounts; filters: Filters; setFilters(filters: Filters): void; loading: boolean;
   loadingMore?: boolean; hasMore?: boolean; serverTotal?: number; error: string | null; offline: boolean;
   onRefresh(): void; onOpen(item: Opportunity): void; onManual(): void; onLoadMore?(): void; onNotice?(text: string): void; selectedId?: string | null;
+  /** 已导入的行（`bidImportLookupBatch` 一次查回来的，见 surface/index.tsx 的列表 effect）。 */
+  imported?: Record<string, ImportedRow>;
+  /** 点「已导入标书 · 打开」：**只打开**那份（不新建、不导入）。 */
+  onOpenImported?(item: Opportunity, mark: ImportedRow): void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   // 筛选项全部收进抽屉（用户拍的板）：列表上方只留搜索 + 范围 + 排序 + 一个「筛选 N」。
@@ -156,7 +176,7 @@ export function RadarList({ items, facets, counts, filters, setFilters, loading,
         const el = event.currentTarget;
         setScrollTop(el.scrollTop);
         if (hasMore && onLoadMore && !loadingMore && el.scrollHeight - el.scrollTop - el.clientHeight < 240) onLoadMore();
-      }}><table className="tender-table"><thead><tr><th>匹配度</th><th>商机</th><th>品类</th><th className="budget-col">预算</th><th>截止</th><th>状态</th><th aria-label="操作" /></tr></thead><tbody><TenderRows items={items} onOpen={onOpen} scrollTop={scrollTop} height={tableHeight} rowHeight={rowHeight} measure={measureRow} selectedId={selectedId} /></tbody></table></div>}
+      }}><table className="tender-table"><thead><tr><th>匹配度</th><th>商机</th><th>品类</th><th className="budget-col">预算</th><th>截止</th><th>状态</th><th aria-label="操作" /></tr></thead><tbody><TenderRows items={items} onOpen={onOpen} scrollTop={scrollTop} height={tableHeight} rowHeight={rowHeight} measure={measureRow} selectedId={selectedId} imported={imported} onOpenImported={onOpenImported} /></tbody></table></div>}
       {!loading && items.length > 0 ? <div className="list-foot">
         <span className="muted">{hasMore ? `已加载 ${items.length}${typeof serverTotal === 'number' ? ` / ${serverTotal}` : ''} 条 · 继续滚动加载` : `共 ${items.length} 条`}</span>
         {hasMore && onLoadMore ? <button className="btn small" disabled={loadingMore} onClick={onLoadMore}>{loadingMore ? '加载中…' : '加载更多'}</button> : null}

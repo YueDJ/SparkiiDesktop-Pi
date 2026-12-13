@@ -19,7 +19,7 @@ import { ChatHeadMenu } from './components/chat-head-menu.js';
 import { SessionHistoryPanel, type SessionHistoryRow } from './components/session-history-panel.js';
 import { PrivacyLock, privacyAnnouncement } from './components/privacy-lock.js';
 import { describeError, platformApi, RadarApi } from './api-client.js';
-import { BID_IMPORT_AGENT, createBidImporter } from './bid-import.js';
+import { BID_IMPORT_AGENT, createBidImporter, type BidImportLookup } from './bid-import.js';
 import { BidImportSlot } from './components/bid-import-slot.js';
 import { useBidImport } from './components/use-bid-import.js';
 import { PersonalStore } from './personal-store.js';
@@ -1078,14 +1078,21 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const bidImporter = useMemo(() => createBidImporter({
     // PR-2：**一个**命令（主进程）做完全部事，渲染层不再预检、不再自己拼 promptContext。
     // `ok:true` 只在 `project.json` 落盘之后回来；失败已在主进程回滚（`residue` 带回残留）。
-    importTender: async (targetTenderId) => {
+    importTender: async (targetTenderId, _action, force) => {
       const command = platformApi().bidImportTender;
       if (typeof command !== 'function') return { ok: false, code: 'UNAVAILABLE' };
-      return command({ agentId: BID_IMPORT_AGENT, targetTenderId, source: 'renderer' });
+      // `force` 只来自 F4 的「新建一份」：显式新建第二份，旧的那份不删。
+      return command({ agentId: BID_IMPORT_AGENT, targetTenderId, source: 'renderer', ...(force ? { force: true } : {}) });
     },
     openSession: (sessionId) => platformApi().openAgentSession?.(BID_IMPORT_AGENT, sessionId),
     // 持久判重：surface 重挂载（Map 冷）后靠它认出「这条商机已经导入过」。
     lookup: async (targetTenderId) => platformApi().bidImportLookup?.(BID_IMPORT_AGENT, targetTenderId) ?? null,
+    // 列表行（PR-4）：**一次** IPC 拿整张表（不是逐行），结果回填上面那两份缓存。
+    lookupMany: async (targetTenderIds) => {
+      const batch = platformApi().bidImportLookupBatch;
+      if (typeof batch !== 'function') return null;
+      return batch(BID_IMPORT_AGENT, targetTenderIds);
+    },
   }), []);
   /**
    * 平台状态：F1 的 `[重新连接]` 只在票真的不能用时出现。
@@ -1132,8 +1139,55 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       onDismissFailure={bidImport.dismiss}
       onOpenExisting={bidImport.openExisting}
       onDismissConflict={bidImport.dismissConflict}
+      onNewCopy={bidImport.newCopy}
     />
   ) : undefined;
+  /**
+   * 列表行的「已导入」标记（PR-4）：**一次列表加载只发一次 IPC**（批量拿全表）。
+   *
+   * 为什么不是每行一个查询：列表一次最多 500 条，逐行就是 500 次 IPC，而它们跑的是**同一次**
+   * 磁盘扫描——499 次只是在重复一次 mtime 比对。这里是 `probeMany(wanted)` → 一次
+   * `sparkii:bidImportLookupBatch`，且只问「还不知道的」那几条（`probedTargetsRef`）。
+   *
+   * 与详情页同一份状态：`probeMany` 回填 importer 的缓存，详情页 `probe` 命中的就是它；
+   * 反过来「导入 / 新建一份」成功后（下面的 effect）立即把详情页的那份写回列表。
+   */
+  const [importedRows, setImportedRows] = useState<Record<string, BidImportLookup>>({});
+  const probedTargetsRef = useRef<Set<string>>(new Set());
+  const bidView = bidImport.view;
+  useEffect(() => {
+    if (typeof platformApi().bidImportLookupBatch !== 'function') return;
+    const wanted: string[] = [];
+    for (const item of items) {
+      if (isPrivate(item)) continue;
+      if (importedRows[item.id] || probedTargetsRef.current.has(item.id)) continue;
+      wanted.push(item.id);
+    }
+    if (wanted.length === 0) return;
+    // 先记账再发：重渲染不会把同一条商机变成第二次查询（一次加载只有这一次批量）。
+    for (const target of wanted) probedTargetsRef.current.add(target);
+    let alive = true;
+    void bidImporter.probeMany(wanted).then((hits) => {
+      if (!alive || hits.size === 0) return;
+      setImportedRows((current) => {
+        const next = { ...current };
+        for (const [target, hit] of hits) next[target] = hit;
+        return next;
+      });
+    }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [items, importedRows, bidImporter]);
+  // 详情页此刻的「已导入」就是列表行的态：导入 / 「新建一份」成功后立即同步（新的一份 sessionId）。
+  useEffect(() => {
+    if (bidView.kind !== 'imported' || !selected || isPrivate(selected)) return;
+    const sessionId = bidView.sessionId ?? bidView.project?.sessionId ?? '';
+    if (!sessionId) return;
+    setImportedRows((current) => (current[selected.id]?.sessionId === sessionId
+      ? current
+      : { ...current, [selected.id]: { ...bidView.project, sessionId } }));
+  }, [bidView, selected]);
+  /** 点列表行的「已导入标书 · 打开」：只打开那份（不新建、不导入）。 */
+  const openImportedRow = (item: Opportunity) => { void bidImporter.openImported(item.id); };
   const deleteLocalContact = async (ownerId: string) => {
     setBusy(true); setDetailError(null);
     try {
@@ -1233,7 +1287,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     />
     {settingsError ? <div className="state-banner error settings-banner" role="alert">{settingsError}</div> : null}
     <div className="radar-workspace"><div className="radar-content">
-      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} bidSlot={bidSlot} /></>}
+      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} imported={importedRows} onOpenImported={openImportedRow} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} bidSlot={bidSlot} /></>}
     </div>
     {/* 收起态不用 display:none：面板继续参与布局，聊天里的滚动/测量（自动贴底、消息高度）
         才不会因为开关而失真。可见性交给 CSS 的 visibility + 位移，交互交给 inert。 */}

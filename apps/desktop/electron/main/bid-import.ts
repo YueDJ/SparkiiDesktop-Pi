@@ -21,7 +21,9 @@
  *  4. **审计两条**：成功正好一条 `context.opened`，失败正好一条 `context.blocked`，
  *     事件名、`action`、`targetTenderId` 与今天完全一致（`action` 仍是
  *     `bid.create_project`）。
- *  5. **幂等 + 单飞**：盘上已有同 `targetTenderId` 的项目就 `reused:true` 只打开；
+ *  5. **幂等 + 单飞**：盘上已有同 `targetTenderId` 的项目就 `reused:true` 只打开
+ *     （显式 `force` = F4 的「新建一份」除外：那是用户确认过的第二份，提交点写新的
+ *     `importedAt`，判重随之指向新的一份）；
  *     全局 1 把 + 按商机 1 把，第二次立刻 `ALREADY_IMPORTING`，不排队。
  *
  * 这个模块只放**决策**（顺序、码表、锁、审计、残留口径）。所有副作用都在
@@ -87,6 +89,16 @@ export interface BidImportRequest {
   serviceId?: string;
   /** 审计里的 `action`：两条入口都是 `bid.create_project`（与今天一致）。 */
   action?: string;
+  /**
+   * F4 的 `[新建一份]`（PR-4 的 supersede）：**显式**新建第二份，跳过盘上判重的复用分支。
+   *
+   * 为什么 supersede 判据是「同 `targetTenderId` 里 `source.importedAt` 最新的那一份」而
+   * 不是给旧项目写一个 `supersededBy` 字段：旧项目在**别的工作区**里，给它打标记就是第二个
+   * 写盘点（破坏“唯一提交点 = 本次 project.json 落盘”），而且两次写之间崩溃会留下“两份都
+   * 没有标记”的状态；`importedAt` 是提交点自己写的、单调且已在缓存失效规则里（mtime）里，
+   * 判重只要取 max 就永远指向新的一份。旧的那份**不删、不改**，在标书写作里照常存在。
+   */
+  force?: boolean;
 }
 
 /** 交接单（与 `context-files.ts` 写进 `handoff.json` 的形态逐字一致）。 */
@@ -272,7 +284,9 @@ export function createBidImportCommand(host: BidImportHost): BidImportCommand {
     };
 
     // 1. 幂等：盘上有同商机的项目就只打开，不新建（复用 bidImportLookup 的实现）。
-    const existing = await host.findExisting({
+    //    `force`（F4 的「新建一份」）是**显式**例外：用户已经确认要另起一份，这里必须建新的
+    //    （提交点会写一个更大的 `importedAt`，判重随之指向新的一份；旧的那份不动）。
+    const existing = request.force ? null : await host.findExisting({
       agentId: request.agentId, targetTenderId: request.targetTenderId,
     }).catch(() => null);
     if (existing) {
@@ -381,6 +395,7 @@ export function createBidImportCommand(host: BidImportHost): BidImportCommand {
         owner: String(raw?.owner ?? ''),
         ...(raw?.serviceId ? { serviceId: raw.serviceId } : {}),
         ...(raw?.action ? { action: raw.action } : {}),
+        ...(raw?.force === true ? { force: true } : {}),
       };
       const target = request.targetTenderId;
       if (!target || !request.owner) {

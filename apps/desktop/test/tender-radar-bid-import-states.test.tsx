@@ -80,6 +80,7 @@ function Harness({
         onDismissFailure={flow.dismiss}
         onOpenExisting={flow.openExisting}
         onDismissConflict={flow.dismissConflict}
+        onNewCopy={flow.newCopy}
       />
       <span data-testid="go-spy">{spies.go.mock.calls.length}</span>
       <span data-testid="relogin-spy">{spies.relogin.mock.calls.length}</span>
@@ -294,21 +295,68 @@ describe('F1 / F2 / F3 / F5 各落在对的渠道，文案来自码表', () => {
   });
 });
 
-describe('F4 已有写作中的项目：模态三选一（本片只接通「打开已有」）', () => {
-  it('判重命中 status=drafting → 模态，[新建一份] 置灰，[打开已有] 打开那份', async () => {
-    const project: BidImportLookup = { sessionId: 'bid-old', projectName: '某园区直饮水', status: 'drafting' };
-    const { importTender: open, openSession, importer } = deps({ lookup: vi.fn(async () => project) });
+describe('F4 已有写作中的项目：模态三选一（PR-4 起「新建一份」可用）', () => {
+  /** 一份写作中的项目 → 点击导入 → 模态（三个按钮都在、没有置灰）。 */
+  const openConflict = async (options: { drafting?: BidImportLookup } = {}) => {
+    const project: BidImportLookup = options.drafting ?? { sessionId: 'bid-old', projectName: '某园区直饮水', status: 'drafting', importedAt: 1000 };
+    const wired = deps({ lookup: vi.fn(async () => project) });
     const spies = spiesOf();
-    render(<Harness importer={importer} spies={spies} />);
+    const view = render(<Harness importer={wired.importer} spies={spies} />);
     await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); });
-    const modal = await screen.findByTestId('bid-import-conflict');
-    expect(modal.textContent).toContain('这个商机已有标书项目「某园区直饮水」（写作中）。');
-    const newCopy = screen.getByTestId('bid-import-conflict-new') as HTMLButtonElement;
-    expect(newCopy.disabled).toBe(true);
-    // 判重命中 ≠ 再建一份。
-    expect(open).not.toHaveBeenCalled();
+    await screen.findByTestId('bid-import-conflict');
+    return { ...wired, spies, view };
+  };
+
+  it('模态文案是设计师原句，[打开已有] 只导航、不导入', async () => {
+    const { importTender: open, openSession } = await openConflict();
+    expect(screen.getByTestId('bid-import-conflict-text').textContent).toBe('这个商机已有标书项目「某园区直饮水」（写作中）。');
+    // 三个按钮：打开已有 / 新建一份 / 取消；新建一份已经可用（不再置灰）。
+    expect((screen.getByTestId('bid-import-conflict-new') as HTMLButtonElement).disabled).toBe(false);
     await act(async () => { fireEvent.click(screen.getByTestId('bid-import-conflict-open')); });
+    // 打开已有 = 只打开那份，判重命中 ≠ 再建一份。
     expect(openSession).toHaveBeenCalledWith('bid-old');
+    expect(open).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByTestId('bid-import-conflict')).toBeNull());
+  });
+
+  it('[新建一份] 显式走一次导入（force），不弹第二个确认框，旧的那份还在', async () => {
+    // 盘上状态会变：force 导入的提交点会写一个更大的 importedAt。
+    let current: BidImportLookup = { sessionId: 'bid-old', projectName: '某园区直饮水', status: 'drafting', importedAt: 1000 };
+    const lookup = vi.fn(async () => current);
+    const wired = deps({ lookup });
+    const spies = spiesOf();
+    const confirmSpy = vi.spyOn(window, 'confirm');
+    wired.importTender.mockImplementation(async () => {
+      current = { sessionId: 'bid-new', projectName: '某园区直饮水（新）', status: 'setup', importedAt: 2000 };
+      return { ok: true, sessionId: 'bid-new' };
+    });
+    render(<Harness importer={wired.importer} spies={spies} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); });
+    await screen.findByTestId('bid-import-conflict');
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-conflict-new')); });
+    // 恰好一次命令，且是显式新建（force）。
+    await waitFor(() => expect(wired.importTender).toHaveBeenCalledTimes(1));
+    expect(wired.importTender.mock.calls[0][2]).toBe(true);
+    // 不弹第二个确认框；模态被槽位替掉（不是第二个模态）。
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('bid-import-conflict')).toBeNull();
+    // 结果指向新的一份（判重返回新的 sessionId），旧的那份没被删也没被改。
+    const imported = await screen.findByTestId('bid-import-slot');
+    expect(imported.textContent).toContain('已导入 · 打开标书项目');
+    expect(imported.textContent).toContain('项目：某园区直饮水（新） · 待确认信息');
+    // 旧的那份仍可打开（`openImported` 用的是新的那一份，旧项目在标书写作里照常存在）。
+    expect(current.sessionId).toBe('bid-new');
+    confirmSpy.mockRestore();
+  });
+
+  it('[取消] 什么都不做：不导入、不导航、不建会话', async () => {
+    const { importTender: open, openSession } = await openConflict();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '取消' })); });
+    expect(screen.queryByTestId('bid-import-conflict')).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+    expect(openSession).not.toHaveBeenCalled();
+    // 回到 idle：格子还是「导入到标书写作」（不是已导入、也不是失败态）。
+    expect(screen.getByTestId('bid-import-start')).toBeTruthy();
   });
 });
 

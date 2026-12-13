@@ -247,6 +247,24 @@ describe('PR-2 command: idempotency and single flight', () => {
     expect(audit).toEqual([{ event: 'context.opened', action: 'bid.create_project', targetTenderId: TARGET }]);
   });
 
+  /**
+   * F4 的「新建一份」（PR-4 的 supersede）：用户已经确认要另起一份，命令必须真的建第二份。
+   * 坏实现（跳过 force）会在第一条断言就红：它会把旧那份 openExisting 一下、reused:true 回来。
+   */
+  it('force builds a second project instead of reusing the one on disk', async () => {
+    const { host, calls, audit } = fakeHost({
+      existing: { sessionId: 'sess-old', projectId: 'bid-old', workspacePath: '/tmp/old' },
+    });
+    const result = await createBidImportCommand(host).importTender(request({ force: true }));
+    expect(result).toMatchObject({ ok: true, reused: false, sessionId: 'sess-1', importedMaterials: 2 });
+    // 完全不看盘上判重；建会话 + 提交点各一次，导航一次。
+    expect(host.findExisting).not.toHaveBeenCalled();
+    expect(host.openExisting).not.toHaveBeenCalled();
+    expect(calls).toEqual(['resolveTarget', 'loadAttachments', 'createSession', 'commit', 'clearInflight', 'notifyOpened']);
+    // 审计仍与今天完全一致（事件名 / action / targetTenderId 不动）。
+    expect(audit).toEqual([{ event: 'context.opened', action: 'bid.create_project', targetTenderId: TARGET }]);
+  });
+
   it('answers the concurrent second call with ALREADY_IMPORTING and does not verify twice', async () => {
     const { host, release } = fakeHost({ hold: true });
     const command = createBidImportCommand(host);

@@ -106,6 +106,15 @@ export interface ProjectTitleResolver {
     rows: ChatSessionTitleRow[],
     match: (source: ProjectSourceTag) => boolean,
   ) => Promise<ProjectSourceHit | null>;
+  /**
+   * 同一扫描的批量读法（PR-4 列表行）：一次把整张表要的「哪条商机已导入」查完，
+   * 返回 `targetTenderId → 最新一份`。**一次调用 = 一次扫描**，不许逐行调。
+   * 命中口径与 `findLatestBySource` 完全一致（同 `importedAt` 取最新 = supersede）。
+   */
+  findLatestBySourceBatch: (
+    rows: ChatSessionTitleRow[],
+    targetTenderIds: Iterable<string>,
+  ) => Promise<Map<string, ProjectSourceHit>>;
   /** Drop every cached summary (tests, or a caller that knows the files moved). */
   clearCache: () => void;
   /** Cached workspace count (diagnostics). */
@@ -245,10 +254,14 @@ export function createProjectTitleResolver(deps: ProjectTitleResolverDeps): Proj
     });
   };
 
-  const findLatestBySource = async (
+  /**
+   * 一次扫描、多个键：`keyOf` 把一份 `source` 映射成“它属于哪个查询键”（不在本次查询里就 null）。
+   * 同一键命中多份时取 `importedAt` 最新的一份（plan §6-C3 的 supersede），其余照常留在盘上。
+   */
+  const scanSources = async (
     rows: ChatSessionTitleRow[],
-    match: (source: ProjectSourceTag) => boolean,
-  ): Promise<ProjectSourceHit | null> => {
+    keyOf: (source: ProjectSourceTag) => string | null,
+  ): Promise<Map<string, ProjectSourceHit>> => {
     // 与 `apply` 的同一份去重口径：同一工作区只读一次；这里**不**按标题过滤，
     // 有标题的会话也可能是那个项目（标题是 Pi jsonl 的 name，不是判重依据）。
     const groups = new Map<string, { workspacePath: string; sessionId: string }>();
@@ -258,29 +271,56 @@ export function createProjectTitleResolver(deps: ProjectTitleResolverDeps): Proj
       const key = workspaceKey(workspacePath);
       if (!groups.has(key)) groups.set(key, { workspacePath, sessionId: row.id });
     }
-    const hits: ProjectSourceHit[] = [];
+    const hits = new Map<string, ProjectSourceHit>();
     await scan([...groups.entries()], async ([key, group]) => {
       const summary = await load(key, group.workspacePath, group.sessionId);
       const source = summary?.source;
-      if (!summary || !source || !match(source)) return;
-      hits.push({
+      if (!summary || !source) return;
+      const target = keyOf(source);
+      if (!target) return;
+      const hit: ProjectSourceHit = {
         sessionId: group.sessionId,
         workspacePath: group.workspacePath,
         ...(summary.id ? { projectId: summary.id } : {}),
         ...(summary.name ? { name: summary.name } : {}),
         ...(summary.status ? { status: summary.status } : {}),
         importedAt: source.importedAt ?? 0,
-      });
+      };
+      const current = hits.get(target);
+      // supersede（plan §6-C3）：同一商机多份时，`importedAt` 最新的那份是当前项目。
+      if (!current || hit.importedAt > current.importedAt) hits.set(target, hit);
     });
-    if (hits.length === 0) return null;
-    // supersede（plan §6-C3）：同一商机多份时，`importedAt` 最新的那份是当前项目。
-    hits.sort((a, b) => b.importedAt - a.importedAt);
-    return hits[0];
+    return hits;
+  };
+
+  const findLatestBySource = async (
+    rows: ChatSessionTitleRow[],
+    match: (source: ProjectSourceTag) => boolean,
+  ): Promise<ProjectSourceHit | null> => {
+    const hits = await scanSources(rows, (source) => (match(source) ? 'hit' : null));
+    return hits.get('hit') ?? null;
+  };
+
+  const findLatestBySourceBatch = async (
+    rows: ChatSessionTitleRow[],
+    targetTenderIds: Iterable<string>,
+  ): Promise<Map<string, ProjectSourceHit>> => {
+    const targets = new Set<string>();
+    for (const value of targetTenderIds) {
+      const target = typeof value === 'string' ? value.trim() : '';
+      if (target) targets.add(target);
+    }
+    if (targets.size === 0) return new Map();
+    return scanSources(rows, (source) => {
+      const target = source.targetTenderId;
+      return target && targets.has(target) ? target : null;
+    });
   };
 
   return {
     apply,
     findLatestBySource,
+    findLatestBySourceBatch,
     clearCache: () => {
       cache.clear();
       inFlight.clear();

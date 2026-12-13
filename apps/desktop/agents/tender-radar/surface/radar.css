@@ -280,6 +280,13 @@ input[type=checkbox] { accent-color:var(--accent); }
 /* The row you last opened stays marked after 返回列表, so the list keeps a sense of place. */
 .tender-table tbody tr[aria-selected="true"] { background:var(--primary-soft); }
 .tender-table tbody tr[aria-selected="true"]:not(.private-row) { box-shadow:inset 3px 0 var(--accent); }
+/* 列表行的「已导入」标记（PR-4）：已导入的行行尾一个打开入口；未导入的行什么都没有。 */
+.tender-table td.row-actions { white-space:nowrap; text-align:right; }
+.row-imported {
+  border:0; background:none; padding:0 2px; margin-right:6px; color:var(--accent);
+  font-size:var(--fs-2xs); font-weight:600; cursor:pointer;
+}
+.row-imported:hover, .row-imported:focus-visible { color:var(--primary-ink); text-decoration:underline; }
 .opportunity-title { font-weight:600; max-width:360px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .opportunity-meta { display:flex; align-items:center; color:var(--text-3); font-size:var(--fs-2xs); margin-top:4px; }
 .score-band { display:flex; align-items:baseline; gap:5px; }

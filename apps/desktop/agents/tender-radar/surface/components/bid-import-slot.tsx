@@ -22,7 +22,7 @@ import { Icon } from './icons.js';
  * | imported | `已导入 · 打开标书项目` + 次行 `项目：<名字> · <状态>` | — |
  * | F1/F3/F5 | 行内决策卡（自带按钮，不自动消失） | 1 |
  * | F2 | 格子回到 `导入到标书写作` + toast 一句（原因进渠道 4 弹窗） | 3 + 4 |
- * | F4 | 模态：已有写作中的项目 | 1（模态） |
+ * | F4 | 模态：已有写作中的项目（`[打开已有]` `[新建一份]` `[取消]`） | 1（模态） |
  *
  * 硬规则：失败时**不出现**「已导入 · 打开标书项目」；F3 永不说「项目没有建成」。
  */
@@ -56,8 +56,11 @@ export interface BidImportSlotProps {
   /** F4：打开已有的那份（不新建）。 */
   onOpenExisting(): void;
   onDismissConflict(): void;
-  /** F4 的 `[新建一份]`：本片置灰（supersede 规则在 PR-4）。 */
-  onNewCopy?(): void;
+  /**
+   * F4 的 `[新建一份]`（PR-4 的 supersede）：**显式**再导入一次（新的 `importedAt`），
+   * 旧的那份不删；不弹第二个确认框。
+   */
+  onNewCopy(): void;
 }
 
 /** 次行的状态词：`setup` 是立项卡还没确认，`drafting` 已经开始写，`exported` 导出过。 */
@@ -88,7 +91,7 @@ function ConflictModal({ project, onOpenExisting, onDismiss, onNewCopy }: {
   project: BidImportLookup;
   onOpenExisting(): void;
   onDismiss(): void;
-  onNewCopy?(): void;
+  onNewCopy(): void;
 }) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') onDismiss(); };
@@ -102,15 +105,14 @@ function ConflictModal({ project, onOpenExisting, onDismiss, onNewCopy }: {
         <div className="modal-head"><h3>已有标书项目</h3><button className="icon-btn" aria-label="关闭" onClick={onDismiss}><Icon name="close" /></button></div>
         <div className="modal-body">
           <p data-testid="bid-import-conflict-text">{`这个商机已有标书项目「${name}」（${statusText(project.status)}）。`}</p>
-          <p className="hint">打开已有的那一份会回到原来的写作进度；新建一份会另起一个项目。</p>
+          <p className="hint">打开已有的那一份会回到原来的写作进度；新建一份会另起一个项目（原来那份不会被删）。</p>
         </div>
         <div className="modal-foot">
           <button className="btn" onClick={onDismiss}>取消</button>
           <button
             className="btn"
             data-testid="bid-import-conflict-new"
-            disabled={!onNewCopy}
-            title={onNewCopy ? '另起一份新项目' : '暂时只能打开已有的那一份（新建一份需要判重规则，后续版本提供）'}
+            title="另起一份新项目（原来那份不会被删）"
             onClick={onNewCopy}
           >新建一份</button>
           <button className="btn primary" data-autofocus data-testid="bid-import-conflict-open" onClick={onOpenExisting}>打开已有</button>

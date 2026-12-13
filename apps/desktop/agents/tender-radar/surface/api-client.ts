@@ -28,10 +28,16 @@ export interface TenderRadarPlatformApi {
    */
   bidImportLookup?(agentId: string, targetTenderId: string): Promise<{ sessionId: string; projectName?: string; status?: string; importedAt?: number } | null>;
   /**
+   * 只读判重的批量版（PR-4 列表行）：**一次** IPC 拿整张列表的「哪条已导入」
+   * （`targetTenderId → 最新一份`；没导入过的商机不在结果里）。
+   */
+  bidImportLookupBatch?(agentId: string, targetTenderIds: string[]): Promise<Record<string, { sessionId: string; projectName?: string; status?: string; importedAt?: number }> | null>;
+  /**
    * PR-2 的唯一导入命令：主进程一次性完成「复核 → 附件 → 建会话 → 交接单 → 写 project.json
    * → 导航」。`ok:true` 只在提交点之后；失败已在主进程回滚（`residue` 是残留清单）。
+   * `force: true` = F4 的「新建一份」：显式新建第二份（判重只看最新一份，旧的不删）。
    */
-  bidImportTender?(request: { agentId: string; targetTenderId: string; source?: 'renderer' | 'tool' }): Promise<{
+  bidImportTender?(request: { agentId: string; targetTenderId: string; source?: 'renderer' | 'tool'; force?: boolean }): Promise<{
     ok: boolean;
     sessionId?: string;
     projectId?: string;

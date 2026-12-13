@@ -57,7 +57,7 @@ describe('bid import: idempotency and single flight', () => {
     expect(BID_IMPORT_ACTION).toBe('bid.create_project');
     // 渲染层不做预检（plan §6-C1-4）：它只把一个命令调一次，动作名一直传下去。
     expect(importTender).toHaveBeenCalledTimes(1);
-    expect(importTender).toHaveBeenCalledWith('demo-tender-001', 'bid.create_project');
+    expect(importTender).toHaveBeenCalledWith('demo-tender-001', 'bid.create_project', undefined);
   });
 
   it('does not cache a failed import (retry after a failure still creates exactly one project)', async () => {
@@ -124,6 +124,64 @@ describe('bid import: the “already imported” state survives a surface remoun
     const importer = createBidImporter(wired);
     await expect(importer.importOnce('demo-tender-001')).resolves.toMatchObject({ ok: true, reused: false });
     expect(open).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('bid import: F4 「新建一份」 = one explicit force import (supersede, PR-4)', () => {
+  it('skips both dedupe layers and really calls the command with force, pointing at the new session', async () => {
+    // 盘上已有一份（写作中）：普通点击会复用/进 F4；显式新建必须真的走一次命令。
+    const lookup = vi.fn(async () => ({ sessionId: 'bid-old', projectName: '旧的那份', status: 'drafting', importedAt: 1000 }));
+    const { importTender: open, openSession, deps: wired } = deps({ lookup });
+    open.mockResolvedValue({ ok: true, sessionId: 'bid-new' });
+    const importer = createBidImporter(wired);
+    const result = await importer.importOnce('demo-tender-001', { force: true });
+    expect(result).toEqual({ ok: true, sessionId: 'bid-new', reused: false });
+    // 不查盘上判重（不复用），命令收到 force，只建这一份。
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledWith('demo-tender-001', 'bid.create_project', true);
+    expect(openSession).not.toHaveBeenCalled();
+    // 之后判重（与列表行同一份缓存）指向新的一份；旧的那份仍在盘上（由主进程 supersede 规则保证）。
+    expect(importer.sessionFor('demo-tender-001')).toBe('bid-new');
+  });
+
+  it('a forced import is not short-circuited by the in-process cache', async () => {
+    const { importTender: open, deps: wired } = deps();
+    const importer = createBidImporter(wired);
+    // 第一条：缓存热了。
+    await expect(importer.importOnce('demo-tender-001')).resolves.toMatchObject({ ok: true, sessionId: 'bid-session-1' });
+    open.mockResolvedValueOnce({ ok: true, sessionId: 'bid-session-2' });
+    // 显式新建不能被 `imported` 快路径拦下来。
+    await expect(importer.importOnce('demo-tender-001', { force: true })).resolves.toEqual({ ok: true, sessionId: 'bid-session-2', reused: false });
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(importer.sessionFor('demo-tender-001')).toBe('bid-session-2');
+  });
+
+  it('lists look the whole table up with one IPC and warm the same cache the detail page reads', async () => {
+    const lookupMany = vi.fn(async (targets: string[]) => Object.fromEntries(targets
+      .filter((target) => target === 'demo-tender-002')
+      .map((target) => [target, { sessionId: 'bid-2', projectName: '某医院直饮水', status: 'drafting', importedAt: 2000 }])));
+    const lookup = vi.fn(async () => null);
+    const { importTender: open, deps: wired } = deps({ lookup, lookupMany });
+    const importer = createBidImporter(wired);
+    const hits = await importer.probeMany(['demo-tender-001', 'demo-tender-002', 'demo-tender-003', 'demo-tender-002']);
+    // 一次批量，而不是四条（重复 id 也去掉）。
+    expect(lookupMany).toHaveBeenCalledTimes(1);
+    expect(lookupMany.mock.calls[0][0]).toEqual(['demo-tender-001', 'demo-tender-002', 'demo-tender-003']);
+    expect([...hits.keys()]).toEqual(['demo-tender-002']);
+    // 详情页的 `probe` 与点击都吃同一份缓存：不再单独发命令/查询。
+    await expect(importer.probe('demo-tender-002')).resolves.toMatchObject({ sessionId: 'bid-2', status: 'drafting' });
+    await expect(importer.importOnce('demo-tender-002')).resolves.toEqual({ ok: true, sessionId: 'bid-2', reused: true });
+    expect(lookup).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('never falls back to one IPC per row when the batch channel is missing', async () => {
+    // 旧部署 / 测试替身没有 `lookupMany`：列表行就不显示标记，绝不退回逐行查询。
+    const lookup = vi.fn(async () => null);
+    const { deps: wired } = deps({ lookup });
+    const importer = createBidImporter(wired);
+    await expect(importer.probeMany(['demo-tender-001', 'demo-tender-002'])).resolves.toEqual(new Map());
+    expect(lookup).not.toHaveBeenCalled();
   });
 });
 

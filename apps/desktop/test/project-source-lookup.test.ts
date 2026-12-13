@@ -131,8 +131,48 @@ describe('project source lookup (cross-navigation dedupe)', () => {
     expect(readProjectFile).toHaveBeenCalledTimes(3);
   });
 
-  it('performance gate: one scan over 200 generated projects stays well under 30ms p95 (warm)', async () => {
-    const fixtures = await seedProjects(200, { withSourceAt: 199 });
+  it('takes the newest importedAt for the batch reader and leaves the superseded project on disk', async () => {
+    // 同一商机两份：旧的先导（importedAt 小），新的一份后导（importedAt 大）。
+    const fixtures = await seedProjects(2, { withSourceAt: 0 });
+    await writeFile(join(fixtures[1].workspacePath, 'project.json'), JSON.stringify({
+      id: 'bid-new', name: '新建的那一份', status: 'setup',
+      source: { kind: 'tender-radar', targetTenderId: 'demo-tender-001', importedAt: 1800000000000 },
+    }), 'utf8');
+    const { resolver, rows } = resolverFor(fixtures);
+    const hits = await resolver.findLatestBySourceBatch(rows, ['demo-tender-001']);
+    expect(hits.get('demo-tender-001')).toMatchObject({ sessionId: 'session-1', name: '新建的那一份', importedAt: 1800000000000 });
+    // supersede 不是删除：旧的那份仍在盘上，标书写作里照常能打开。
+    expect(JSON.parse(await readFile(join(fixtures[0].workspacePath, 'project.json'), 'utf8'))).toMatchObject({
+      id: 'bid-0', source: { targetTenderId: 'demo-tender-001', importedAt: 1700000000000 },
+    });
+    // 单条读者与批量读者是同一个口径。
+    expect(await resolver.findLatestBySource(rows, isTender('demo-tender-001'))).toMatchObject({ sessionId: 'session-1' });
+  });
+
+  it('answers many tenders from one scan (one fenced read per workspace, never per row)', async () => {
+    const fixtures = await seedProjects(4, { withSourceAt: 1 });
+    // 另外两条商机各占一个工作区。
+    await writeFile(join(fixtures[2].workspacePath, 'project.json'), JSON.stringify({
+      id: 'bid-2', name: '项目 2 的另一条商机', status: 'drafting',
+      source: { kind: 'tender-radar', targetTenderId: 'demo-tender-002', importedAt: 1700000000002 },
+    }), 'utf8');
+    await writeFile(join(fixtures[3].workspacePath, 'project.json'), JSON.stringify({
+      id: 'bid-3', name: '项目 3 的第三条商机', status: 'setup',
+      source: { kind: 'tender-radar', targetTenderId: 'demo-tender-003', importedAt: 1700000000003 },
+    }), 'utf8');
+    const { resolver, rows, readProjectFile } = resolverFor(fixtures);
+    const hits = await resolver.findLatestBySourceBatch(rows, ['demo-tender-001', 'demo-tender-002', 'demo-tender-003', 'demo-tender-404']);
+    expect([...hits.keys()].sort()).toEqual(['demo-tender-001', 'demo-tender-002', 'demo-tender-003']);
+    expect(hits.get('demo-tender-002')).toMatchObject({ sessionId: 'session-2', status: 'drafting' });
+    expect(hits.has('demo-tender-404')).toBe(false);
+    // 一次批量 = 每个工作区最多一次 fenced 读（4 个），不是「行数 × 查询数」。
+    expect(readProjectFile).toHaveBeenCalledTimes(4);
+    // 空列表不扫盘。
+    expect((await resolver.findLatestBySourceBatch(rows, [])).size).toBe(0);
+    expect(readProjectFile).toHaveBeenCalledTimes(4);
+  });
+
+  it('performance gate: one scan over 200 generated projects stays well under 30ms p95 (warm)', async () => {    const fixtures = await seedProjects(200, { withSourceAt: 199 });
     const { resolver, rows } = resolverFor(fixtures);
     // 冷态：每份都要真读一次（首次打开、列表还没扫过）。
     const cold: number[] = [];
@@ -152,6 +192,44 @@ describe('project source lookup (cross-navigation dedupe)', () => {
     const warmP95 = p95(warm);
     console.log(`[PR-4a perf] 200 projects: cold p95=${coldP95.toFixed(2)}ms warm p95=${warmP95.toFixed(2)}ms`);
     // 门：> 30ms 就得降级（只在详情页显示已导入、列表行不上）。暖态是本片的实际路径。
+    expect(warmP95).toBeLessThan(30);
+    expect(coldP95).toBeLessThan(1000);
+  });
+
+  it('PR-4 performance gate: the batch lookup over 200 projects with 200 targets stays under 30ms p95 (warm)', async () => {
+    // 最真实的列表形状：200 份项目、200 条商机，每条商机都一份（全部命中）。
+    const root = await mkdtemp(join(tmpdir(), 'sparkii-project-lookup-batch-'));
+    roots.push(root);
+    const fixtures: Fixture[] = [];
+    for (let index = 0; index < 200; index += 1) {
+      const workspacePath = join(root, `project-${String(index).padStart(3, '0')}`);
+      await mkdir(workspacePath, { recursive: true });
+      const target = `demo-tender-${String(index).padStart(3, '0')}`;
+      await writeFile(join(workspacePath, 'project.json'), JSON.stringify({
+        id: `bid-${index}`, name: `项目 ${index}`, status: index % 2 === 0 ? 'setup' : 'drafting',
+        source: { kind: 'tender-radar', targetTenderId: target, importedAt: 1700000000000 + index },
+      }), 'utf8');
+      fixtures.push({ sessionId: `session-${index}`, workspacePath });
+    }
+    const { resolver, rows } = resolverFor(fixtures);
+    const targets = fixtures.map((_, index) => `demo-tender-${String(index).padStart(3, '0')}`);
+    const cold: number[] = [];
+    const warm: number[] = [];
+    for (let round = 0; round < 15; round += 1) {
+      resolver.clearCache();
+      const coldStart = performance.now();
+      const hits = await resolver.findLatestBySourceBatch(rows, targets);
+      cold.push(performance.now() - coldStart);
+      const warmStart = performance.now();
+      const warmHits = await resolver.findLatestBySourceBatch(rows, targets);
+      warm.push(performance.now() - warmStart);
+      expect(hits.size).toBe(200);
+      expect(warmHits.get('demo-tender-199')).toMatchObject({ sessionId: 'session-199' });
+    }
+    const coldP95 = p95(cold);
+    const warmP95 = p95(warm);
+    console.log(`[PR-4 perf] 200 projects / 200 targets batch: cold p95=${coldP95.toFixed(2)}ms warm p95=${warmP95.toFixed(2)}ms`);
+    // 门：> 30ms 就降级为「只在详情页显示已导入、列表行不上」并在 PR 描述里写明。
     expect(warmP95).toBeLessThan(30);
     expect(coldP95).toBeLessThan(1000);
   });

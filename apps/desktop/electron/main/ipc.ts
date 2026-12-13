@@ -2715,7 +2715,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
    * `source` 只用于审计/诊断，不改变语义。
    */
   ipcMain.handle('sparkii:bidImportTender', async (event, request: {
-    agentId?: string; targetTenderId?: string; source?: 'renderer' | 'tool';
+    agentId?: string; targetTenderId?: string; source?: 'renderer' | 'tool'; force?: boolean;
   }) => {
     const principal = principalFor(event);
     if (!principal || !rt.externalServices) {
@@ -2728,6 +2728,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       owner: ownerFor(principal),
       serviceId: BID_IMPORT_SERVICE,
       action: BID_IMPORT_ACTION,
+      // F4 的「新建一份」：显式新建第二份（判重只看最新一份，旧的不删）。
+      ...(request?.force === true ? { force: true } : {}),
     });
   });
 
@@ -3074,6 +3076,47 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       };
     } catch {
       return null;
+    }
+  });
+
+  /**
+   * 同一份扫描的**批量**读法（PR-4 的列表行）：一次 IPC 把整张列表要的
+   * 「哪条商机已导入」全查完（`targetTenderId → 最新一份`）。
+   *
+   * 为什么必须是批量：列表一次最多加载 500 条，逐行调 `bidImportLookup` 就是 500 次 IPC，
+   * 而它们跑的**是同一次**磁盘扫描 —— 那 500 次里 499 次只是在重复一次 mtime 比对。
+   * 这里一次 `findLatestBySourceBatch` 就把整张表查完；`project.json` 那份缓存也还是同一份
+   * （所以详情页的单条查询与列表的批量查询互为预热，不会出现两个口径）。
+   * 只读：不建会话/工作区、不写文件；失败/未知名一律不在返回对象里（调用方按“没导入”处理）。
+   */
+  ipcMain.handle('sparkii:bidImportLookupBatch', async (_event, agentId: string, targetTenderIds: string[]) => {
+    if (typeof agentId !== 'string' || !agentId || !rt.agents.has(agentId)) return {};
+    if (!Array.isArray(targetTenderIds)) return {};
+    const targets: string[] = [];
+    for (const value of targetTenderIds) {
+      const target = typeof value === 'string' ? value.trim() : '';
+      if (target && !targets.includes(target)) targets.push(target);
+      // 上限与列表的加载上限同量级：超出就截断（不扫 500 条以外的商机）。
+      if (targets.length >= 500) break;
+    }
+    if (targets.length === 0) return {};
+    try {
+      const rows = rt.chatSessions.list()
+        .filter((record) => record.profileId === agentId)
+        .map((record) => ({ id: record.id, workspacePath: record.workspacePath }));
+      const hits = await resolveProjectTitles.findLatestBySourceBatch(rows, targets);
+      const result: Record<string, { sessionId: string; projectName?: string; status?: string; importedAt?: number }> = {};
+      for (const [target, hit] of hits) {
+        result[target] = {
+          sessionId: hit.sessionId,
+          ...(hit.name ? { projectName: hit.name } : {}),
+          ...(hit.status ? { status: hit.status } : {}),
+          ...(hit.importedAt ? { importedAt: hit.importedAt } : {}),
+        };
+      }
+      return result;
+    } catch {
+      return {};
     }
   });
 

@@ -632,6 +632,12 @@ export interface SparkiiApi {
    */
   bidImportLookup(agentId: string, targetTenderId: string): Promise<BidImportLookupInfo | null>;
   /**
+   * 只读判重的**批量**版（PR-4 的列表行）：一次 IPC 拿整张列表的「哪条已导入」。
+   * 返回 `targetTenderId → 最新一份`（同一商机多份时取 `source.importedAt` 最新，即 supersede）；
+   * 没有导入过的商机**不在**返回对象里。同样不建会话/工作区、不写文件。
+   */
+  bidImportLookupBatch(agentId: string, targetTenderIds: string[]): Promise<Record<string, BidImportLookupInfo>>;
+  /**
    * PR-2 的唯一导入命令（主进程）：复核一次 → 附件 → 建会话 → 交接单 → **提交 project.json**
    * → 只发一次导航。失败已在主进程回滚（残留走 `residue`）。
    */
@@ -639,6 +645,8 @@ export interface SparkiiApi {
     agentId: string;
     targetTenderId: string;
     source?: 'renderer' | 'tool';
+    /** F4 的「新建一份」：显式新建第二份，跳过“已导入就复用”的判重（旧的不删）。 */
+    force?: boolean;
   }): Promise<BidImportCommandResult>;
   agentDataRead(agentId: string, path: string, sessionId?: string): Promise<AgentDataReadResult>;
   agentDataWrite(agentId: string, path: string, content: string, sessionId?: string): Promise<AgentDataSimpleResult>;

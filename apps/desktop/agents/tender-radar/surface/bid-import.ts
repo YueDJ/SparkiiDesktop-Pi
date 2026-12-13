@@ -20,10 +20,15 @@
  *    `api-client.ts` 的 `GATE_COPY`（#98 B 段），这里不重复实现它。
  * 5. **F4 的判据**：已有项目且 `status !== 'setup'`（写作中/已导出）= 需要一次确认；
  *    `setup` 只是「已导入」，直接打开。F4 的模态由 `use-bid-import` 渲染。
+ * 6. **supersede（PR-4）**：`[新建一份]` 走 `importOnce(id, { force: true })`——显式跳过
+ *    “已导入就复用”的两层判重，让主进程真的建第二份，并写一个更大的 `source.importedAt`。
+ *    判重口径 = 「同 `targetTenderId` 里 `importedAt` 最新的那一份」（主进程
+ *    `findLatestBySource` / `findLatestBySourceBatch`）；旧的那份不删、不改，在标书写作里
+ *    照常存在。为什么不用 `supersededBy` 字段：那要写另一个工作区，就多了一个提交点。
+ * 7. **列表行的批量判重（PR-4）**：`probeMany` 一次 IPC 拿整张表（`lookupMany`），
+ *    结果回填同一份 `known`/`imported` 缓存——详情页与列表行因此永远指着同一份状态。
  *
- * 不做：`bid.importTender` 单一命令与事务性提交协议（PR-2）、跨会话索引
- * `bid.projects.byTarget` 与列表行「已导入」（PR-4）、F4 的「新建一份」（supersede 需要
- * PR-4 的规则；本片置灰并在 PR 描述里标 follow-up）。
+ * 不做：`bid.importTender` 单一命令与事务性提交协议（PR-2）。
  */
 
 /** 导入动作名 = 工具名本身。PR-2 之后它只出现在**主进程命令内部**（审计的 `action`），
@@ -216,7 +221,7 @@ export interface BidImportDeps {
    * 写交接单 + **提交 project.json** + 回滚 + 导航，全部在主进程。
    * 渲染层**不再预检**（plan §6-C1-4：预检删掉，判定只在命令内部做一次）。
    */
-  importTender(targetTenderId: string, action: string): Promise<{
+  importTender(targetTenderId: string, action: string, force?: boolean): Promise<{
     ok: boolean;
     sessionId?: string;
     code?: string;
@@ -232,11 +237,22 @@ export interface BidImportDeps {
    * 这是跨导航幂等的那一层：`Map` 冷了也得能认出来。
    */
   lookup?(targetTenderId: string): Promise<BidImportLookup | null>;
+  /**
+   * 只读判重的**批量**版（列表行）：一次 IPC 拿整张表（`targetTenderId → 最新一份`）。
+   * **不要**逐行退回 `lookup`——那正是 PR-4 要避免的 N 次 IPC。
+   */
+  lookupMany?(targetTenderIds: string[]): Promise<Record<string, BidImportLookup> | null>;
+}
+
+export interface BidImportOptions {
+  /** F4 的「新建一份」：显式新建第二份（supersede），不复用已有的那一份。 */
+  force?: boolean;
 }
 
 export interface BidImporter {
-  /** 同商机重复调用只建一次；成功后第二次（包括换了一个 surface 实例）返回 `reused: true`。 */
-  importOnce(targetTenderId: string): Promise<BidImportResult>;
+  /** 同商机重复调用只建一次；成功后第二次（包括换了一个 surface 实例）返回 `reused: true`。
+   *  `force: true`（F4 的「新建一份」）是唯一例外：显式建第二份，旧的那份不删。 */
+  importOnce(targetTenderId: string, options?: BidImportOptions): Promise<BidImportResult>;
   /** 已经导入过的会话 id（没导入过是 undefined）；UI 用它决定按钮是不是「已导入」。 */
   sessionFor(targetTenderId: string): string | undefined;
   /** 打开已导入的会话；没导入过返回 false（调用方不该走到这里）。 */
@@ -255,6 +271,12 @@ export interface BidImporter {
    * 命中不会建任何东西——要打开会话走 `openImported`。
    */
   probe(targetTenderId: string): Promise<BidImportLookup | null>;
+  /**
+   * 列表行的批量探（**一次** IPC）：返回命中的 `targetTenderId → 那一份`，
+   * 并回填同一份缓存（所以列表与详情页不会出现两个口径）。
+   * 没有批量通道（旧部署 / 测试替身）时返回已缓存的那部分，不退回逐行 IPC。
+   */
+  probeMany(targetTenderIds: string[]): Promise<Map<string, BidImportLookup>>;
 }
 
 const failure = (code: string, source: unknown, residue?: string[]): BidImportErr => ({
@@ -329,7 +351,7 @@ export function createBidImporter(deps: BidImportDeps): BidImporter {
     return !opened || opened.ok !== false;
   };
 
-  const run = async (targetTenderId: string): Promise<BidImportResult> => {
+  const run = async (targetTenderId: string, force = false): Promise<BidImportResult> => {
     /** 每个失败出口都要过一遍「是不是其实建好了」（F3 的物证判据）。 */
     const settle = async (err: BidImportErr): Promise<BidImportErr> => {
       if (err.ok || err.code === ALREADY_IMPORTING) return err;
@@ -339,14 +361,15 @@ export function createBidImporter(deps: BidImportDeps): BidImporter {
     try {
       // 先查判重（跨导航的那一层）：命中就只切开已有会话，**不调** openAgentWithContext。
       // 没有判重 IPC（旧部署 / 测试替身）时完全不进这条分支，行为与之前一致。
-      if (typeof deps.lookup === 'function') {
+      // `force` = F4 的「新建一份」：用户已经确认要另起一份，这两层判重都必须让路。
+      if (!force && typeof deps.lookup === 'function') {
         const found = await probe(targetTenderId);
         if (found) {
           await openExisting(found.sessionId);
           return { ok: true, sessionId: found.sessionId, reused: true };
         }
       }
-      const result = await deps.importTender(targetTenderId, BID_IMPORT_ACTION);
+      const result = await deps.importTender(targetTenderId, BID_IMPORT_ACTION, force || undefined);
       if (!result.ok || typeof result.sessionId !== 'string' || !result.sessionId) {
         return settle(failure(
           importCodeOf(result.code) || importCodeOf(result.error),
@@ -361,17 +384,50 @@ export function createBidImporter(deps: BidImportDeps): BidImporter {
     }
   };
 
-  const importOnce = (targetTenderId: string): Promise<BidImportResult> => {
-    const done = imported.get(targetTenderId);
-    if (done) return Promise.resolve({ ok: true, sessionId: done, reused: true });
+  const importOnce = (targetTenderId: string, options?: BidImportOptions): Promise<BidImportResult> => {
+    const force = options?.force === true;
+    // 快路径缓存只适用于“不新建”的那条路；显式新建必须真的走一次命令。
+    if (!force) {
+      const done = imported.get(targetTenderId);
+      if (done) return Promise.resolve({ ok: true, sessionId: done, reused: true });
+    }
     // 全局一把 + 按商机一把：第二条（无论哪条商机）立刻拿到 ALREADY_IMPORTING，不排队。
     if (active || inFlight.has(targetTenderId)) {
       return Promise.resolve(failure(ALREADY_IMPORTING, ALREADY_IMPORTING));
     }
     active = true;
-    const pending = run(targetTenderId).finally(() => { inFlight.delete(targetTenderId); active = false; });
+    const pending = run(targetTenderId, force).finally(() => { inFlight.delete(targetTenderId); active = false; });
     inFlight.set(targetTenderId, pending);
     return pending;
+  };
+
+  /**
+   * 列表行的批量探：**一次** IPC 拿整张表。已经在缓存里的直接给（详情页可能刚探过），
+   * 剩下的合并成一次 `lookupMany`；没有批量通道就只给缓存里的部分（不退回逐行 IPC）。
+   * 结果回填 `known`/`imported`，所以之后详情页的 `probe`、点击、`openImported` 都用同一份。
+   */
+  const probeMany = async (targetTenderIds: string[]): Promise<Map<string, BidImportLookup>> => {
+    const hits = new Map<string, BidImportLookup>();
+    const missing: string[] = [];
+    for (const value of targetTenderIds) {
+      const target = typeof value === 'string' ? value.trim() : '';
+      if (!target) continue;
+      const cached = known.get(target);
+      if (cached) hits.set(target, cached);
+      else if (!missing.includes(target)) missing.push(target);
+    }
+    if (missing.length === 0 || typeof deps.lookupMany !== 'function') return hits;
+    let found: Record<string, BidImportLookup> | null = null;
+    try { found = await deps.lookupMany(missing); } catch { return hits; }
+    if (!found || typeof found !== 'object') return hits;
+    for (const target of missing) {
+      const usable = usableLookup(found[target]);
+      if (!usable) continue;
+      known.set(target, usable);
+      imported.set(target, usable.sessionId);
+      hits.set(target, usable);
+    }
+    return hits;
   };
 
   return {
@@ -385,6 +441,7 @@ export function createBidImporter(deps: BidImportDeps): BidImporter {
     },
     busy: () => active,
     probe,
+    probeMany,
     recheck,
   };
 }
