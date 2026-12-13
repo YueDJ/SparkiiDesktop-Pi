@@ -10,6 +10,9 @@
 | ③ 真实 `/document` → 第二份 fixture | **通过** | `34da030f` | 新 fixture 落库，`unmapped: []`；组键 `(source, attachmentId)`、`ord` 每组从 1、`pageCount` 附件组 37/37 |
 | ④ 中标同行 | **通过** | `179cdc0a` / `47aae7e7` | 「同品类 · 同省 · 金额差距较大」；无百分比/无相关度档位；无 `basis` 卡片只留 tooltip；列表顺序 = 回包顺序 |
 
+> ② 的判定在文末追加节里更新过两次：旧样本 `0244e58a` 进不了可见列表、且那批假数据被平台撤回；
+> 换样本 `b16cb1ac` 后**通过**（画在缺口位置 / 处数 2 与「依据」一致 / 无未定位提示）。以下是当时的记录。
+
 复跑环境：worktree `C:\Users\YDJ\orca\workspaces\SparkiiDesktop-Pi\tuna`，
 `pnpm build:renderer` + `pnpm build:main`，Playwright `_electron.launch`（未打包），真实数据目录
 `%LOCALAPPDATA%\SparkiiDesktop\data`（沿用应用已有登录，`platformStatus.state=live`，
@@ -313,3 +316,52 @@ followUp: { "ownerUserId": "c9fae8f357bd4a20b21275bee9080393", "status": "new" }
 
 `05b-claim-before.png`（无人认领：按钮「认领商机」）→ `05b-claim-after.png`（认领中：按钮「取消认领」）
 → `05b-claim-released.png`（已释放：按钮回到「认领商机」）。
+
+### ② 补验（新样本 b16cb1ac）— **通过（三条全中）**
+
+平台换了样本：`b16cb1ac904442ef81074ceb947bf4a6`（「净水器直饮水机（第二次）网上询价公告」，
+`status=watch`、`band=watch`、score 50、`privacy=team`、无人认领）。**先复查可见性**：
+`GET /v1/tenders?limit=100` 回 83 条、`counts.all=83`，**它在列表里**（requestId `c307e5d5…`），
+所以下面的界面证据是从列表点进去的，不是拼出来的。
+
+回包（`GET …/document` → 200，UI 那次 requestId `3ea48d1a84474cff8abe374d56bc9da2`；
+落盘见 `2026-12-13-wave3-live-evidence/document-b16cb1ac.body.json`）与预期完全一致：
+
+```
+pages:  announcement    ord=1 paragraph=1  【内部验证·非真实原文】zlbx:announcement 第 1 块…
+        announcement    ord=2 paragraph=1  …第 2 块…
+        announcement    ord=4 paragraph=2  …第 4 块…            ← 缺 ord 3，缺口不给 paragraph
+        attachment_text ord=1              …zlbx:attachment-text 第 1 块…
+        attachment_text ord=3              …第 3 块…            ← 缺 ord 2，缺口给 paragraph:1
+contentGaps: [ { "ord": 3, "source": "announcement" }, { "ord": 2, "paragraph": 1, "source": "attachment_text" } ]
+status: ok
+```
+
+界面 DOM（`[data-testid=document-body]`，`data-shape=structured`；`p` 的 `data-doc-gap` 就是标记）：
+
+```
+公告正文（announcement）
+  0 text  「…第 1 块…第 2 块…」        ← 同 paragraph=1 的两条 chunk 合成一段（124 字）
+  1 GAP   data-doc-gap=1 「（内容缺失 1 处）」
+  2 text  「…第 4 块…」
+附件文本（未取得文件）（attachment_text）
+  0 text  「…zlbx:attachment-text 第 1 块…」
+  1 GAP   data-doc-gap=1 「（内容缺失 1 处）」
+  2 text  「…第 3 块…」
+```
+
+1. **画在缺口位置，不是段尾** ✅ 两组标记都落在 `index 1`（两块正文之间）：公告组在「第 2 块」之后、
+   「第 4 块」之前（对应 `ord=3` 的洞），文字层在「第 1 块」之后、「第 3 块」之前（对应 `ord=2` 的洞）。
+   段尾长什么样：标记会排在 `index 2`（最后一块正文之后）——不是这次的结果。
+2. **处数与「依据」里的 N 一致** ✅ DOM 里 `[data-doc-gap]` **2 个**，每个 `count=1`，合计 2；
+   `[data-testid=evidence-basis]` = **「依据：原文有缺失（2 处）」**。
+3. **未定位 tooltip** ✅ 两条缺口都有位置信号（都靠组内 `ord` 定位），所以
+   **没有**「另有 N 处未定位」：`basis.title` 只有 `"原文有缺失（2 处）"` 这一句，
+   `unlocatedGapCount` 为 0；`[data-testid=partial-badge]` 不存在。
+
+截图：`02c-gap-both-blocks.png`（两组各一处标记，位置清楚）、`02c-gap-basis-2.png`
+（依据「2 处」与公告组标记同屏）。
+
+> **假数据提醒（等平台删）**：这个样本的 5 条 chunk 全部以「【内部验证·非真实原文】」开头
+> （`zlbx:announcement` 第 1/2/4 块、`zlbx:attachment-text` 第 1/3 块），是平台写入的验证数据，
+> **不是真实公告，验完由平台删除**；`contentGaps` 的两条也是为这批假 chunk 造的。
