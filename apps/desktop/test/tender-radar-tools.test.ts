@@ -513,18 +513,88 @@ describe('P-TR5 platform team tenders outside the local shared catalogue', () =>
     expect(context.events.some((event) => event.action === 'connector.context.blocked' && event.decision === 'denied')).toBe(false);
   });
 
-  it('keeps the catalogue pre-filter for every action the owner did not open', async () => {
+  it('keeps the catalogue pre-filter for the read tools the owner did not open', async () => {
     const context = await platformReady();
-    // 读工具与两个名字不是写动作的 agent 工具不在这份名单里，口径不变：先问目录，一个请求都不发。
-    for (const toolName of ['tender.get', 'tender.generate_analysis', 'tender.feedback']) {
-      const args = toolName === 'tender.feedback' ? { targetTenderId: PLATFORM_TEAM, verdict: 'worthwhile' }
-        : toolName === 'tender.generate_analysis' ? { targetTenderId: PLATFORM_TEAM, analysisType: 'team' }
-        : { targetTenderId: 'T-not-listed' };
-      expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, toolName, args, OWNER))
+    // 读工具不写任何东西，也不在名单里：口径不变，先问目录，一个请求都不发。
+    for (const toolName of ['tender.get', 'analysis.get']) {
+      expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, toolName, { targetTenderId: PLATFORM_TEAM }, OWNER))
         .toMatchObject({ ok: false, error: { code: 'TARGET_UNKNOWN' } });
     }
     expect(context.calls).toEqual([]);
-    expect(context.events.filter((event) => event.action === 'connector.target.unknown_denied')).toHaveLength(3);
+    expect(context.events.filter((event) => event.action === 'connector.target.unknown_denied')).toHaveLength(2);
+  });
+
+  /**
+   * 助手那条路：同一个写操作，工具名直接进名单（不是另造一份 renderer action 名）。
+   * 工具路径的目标复核在执行器之前 —— 一遭 `GET /v1/tenders/:id`，不过确认框（确认由审批层负责）。
+   */
+  const ASSISTANT_WRITES = [
+    {
+      tool: 'tender.generate_analysis',
+      args: { analysisType: 'team' },
+      // 复核一遭 → 直接提交生成；分析 id 由服务端给，没有 analysis→tender 绑定可验。
+      sequence: ['GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`, `POST /v1/tenders/${PLATFORM_TEAM}/analyses`],
+    },
+    {
+      tool: 'tender.feedback',
+      args: { verdict: 'worthwhile' },
+      // 复核一遭 → verifyAnalysis（analysis→tender 对应 + 版本）→ 回读最新目标 → 才写。
+      sequence: [
+        'GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`,
+        `GET /v1/analyses/${PLATFORM_ANALYSIS}`, `GET /v1/tenders/${PLATFORM_TEAM}`,
+        `POST /v1/analyses/${PLATFORM_ANALYSIS}/feedback`,
+      ],
+    },
+  ];
+
+  it.each(ASSISTANT_WRITES)('$tool 在平台团队商机上通过，服务端复核与 target.allowed 都在', async ({ tool, args, sequence }) => {
+    const context = await platformReady();
+    expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, tool, { targetTenderId: PLATFORM_TEAM, ...args }, OWNER))
+      .toMatchObject({ ok: true });
+    expect(context.calls.map((call) => `${call.method} ${new URL(call.url).pathname}`)).toEqual(sequence);
+    expect(context.events.some((event) => event.action === 'connector.target.allowed'
+      && String(event.payloadSummary).includes(`action=${tool}`)
+      && String(event.payloadSummary).includes(`targetTenderId=${PLATFORM_TEAM}`))).toBe(true);
+    expect(context.events.some((event) => event.action === 'connector.tool.completed'
+      && String(event.payloadSummary).includes(`action=${tool}`))).toBe(true);
+  });
+
+  it.each(ASSISTANT_WRITES)('$tool 在服务端说 private 时拒绝，且没有写请求', async ({ tool, args }) => {
+    // 本机私有商机（不在目录、服务端说不是 team）在助手这条路上同样是拒绝，不是「未同步」。
+    const context = await platformReady({ target: { id: PLATFORM_TEAM, privacy: 'private', analysisSummary: PLATFORM_TARGET.analysisSummary } });
+    expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, tool, { targetTenderId: PLATFORM_TEAM, ...args }, OWNER))
+      .toMatchObject({ ok: false, error: { code: 'TARGET_DENIED' } });
+    expect(context.calls.every((call) => call.method === 'GET')).toBe(true);
+    expect(context.events.some((event) => event.action === 'connector.target.denied' && event.decision === 'denied')).toBe(true);
+    expect(context.events.some((event) => event.action === 'connector.tool.completed')).toBe(false);
+  });
+
+  it.each(ASSISTANT_WRITES)('$tool 的冻结提议复核也走服务端，不看目录', async ({ tool }) => {
+    const context = await platformReady();
+    expect(await context.hub.validateProposalTarget(OWNER, TENDER_RADAR_SERVICE, tool, { targetTenderId: PLATFORM_TEAM }))
+      .toEqual({ ok: true });
+    expect(context.calls.map((call) => `${call.method} ${new URL(call.url).pathname}`))
+      .toEqual(['GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`]);
+    expect(context.events.some((event) => event.action === 'connector.target.allowed'
+      && String(event.payloadSummary).includes(`action=approval:${tool}`))).toBe(true);
+  });
+
+  it('tender.feedback 仍过 verifyAnalysis：详评和商机对不上就不写', async () => {
+    const context = await platformReady();
+    // 详评挂在另一条商机上（或在服务端已不属于 team）→ analysis→tender 对应不成立。
+    context.setAnalysis({ analysisId: PLATFORM_ANALYSIS, tenderId: 'T-other-tender', type: 'team', visibility: 'team', version: 2, status: 'succeeded' });
+    expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'tender.feedback', { targetTenderId: PLATFORM_TEAM, verdict: 'worthwhile' }, OWNER))
+      .toMatchObject({ ok: false, error: { code: 'ANALYSIS_DENIED' } });
+    expect(context.calls.some((call) => call.method === 'POST')).toBe(false);
+    expect(context.events.some((event) => event.action === 'connector.analysis.denied' && event.decision === 'denied')).toBe(true);
+  });
+
+  it('tender.generate_analysis 在服务端说 private 时连生成请求都不发', async () => {
+    const context = await platformReady({ target: { id: PLATFORM_TEAM, privacy: 'private' } });
+    expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'tender.generate_analysis', { targetTenderId: PLATFORM_TEAM, analysisType: 'team' }, OWNER))
+      .toMatchObject({ ok: false, error: { code: 'TARGET_DENIED' } });
+    expect(context.calls.map((call) => `${call.method} ${new URL(call.url).pathname}`))
+      .toEqual(['GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`]);
   });
 
   it('applies the same exemption to the frozen-proposal re-check as to a direct tool call', async () => {
