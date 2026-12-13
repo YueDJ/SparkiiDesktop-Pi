@@ -19,6 +19,8 @@ import { ChatHeadMenu } from './components/chat-head-menu.js';
 import { SessionHistoryPanel, type SessionHistoryRow } from './components/session-history-panel.js';
 import { PrivacyLock, privacyAnnouncement } from './components/privacy-lock.js';
 import { SERVICE, describeError, platformApi, RadarApi } from './api-client.js';
+import { BID_IMPORT_AGENT, createBidImporter } from './bid-import.js';
+import { BidImportSlot } from './components/bid-import-slot.js';
 import { PersonalStore } from './personal-store.js';
 import { sessionDisplayName, relativeTimeLabel } from '../../../src/session-display-name.js';
 import {
@@ -50,7 +52,7 @@ function readChatOpen(): boolean {
 /** 卡片两行头部的断点：按卡片自己的宽度算，不按窗口（见 radar.css 顶部注释）。 */
 const CHAT_TWO_ROW_MIN_WIDTH = 520;
 export interface TenderRadarSurfaceProps extends AgentSurfaceProps { radarApi?: RadarApi; personalStore?: PersonalStore }
-interface OpenAgentApi { openAgentWithContext?(agentId: string, context: Record<string, unknown>, files?: unknown[]): Promise<{ ok: boolean; error?: string }> }
+interface OpenAgentApi { openAgentWithContext?(agentId: string, context: Record<string, unknown>, files?: unknown[]): Promise<{ ok: boolean; error?: string; sessionId?: string }> }
 type ModalState = { kind: 'generate'; item: Tender; cost?: number; quota?: boolean } | { kind: 'share'; item: PrivateOpportunity } | { kind: 'export'; item: Opportunity; url?: string; partial?: string | null } | null;
 function analysisMatchesTarget(report: Analysis, item: Opportunity): boolean {
   if (isPrivate(item)) return false;
@@ -141,6 +143,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [manualOpen, setManualOpen] = useState(false);
   const [modal, setModal] = useState<ModalState>(null);
   const [busy, setBusy] = useState(false);
+  // 导入那一格：状态主人是 bidImporter（幂等 Map + 单飞锁），组件只拿渲染用的值。
+  const [bidBusyId, setBidBusyId] = useState<string | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [progress, setProgress] = useState<AnalysisProgress | null>(null);
@@ -1068,25 +1072,55 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     const result = await sendGuard();
     if (!result.ok) throw new Error(result.reason);
   }, [sendGuard]);
-  const createBid = async (item: Opportunity) => {
-    if (isPrivate(item)) return;
-    const api = platformApi();
-    const open = (api as OpenAgentApi).openAgentWithContext;
-    if (typeof api.connectorValidateTarget !== 'function' || typeof open !== 'function') { setNotice('导入到标书写作暂不可用'); return; }
-    setBusy(true);
-    try {
-      const checked = await api.connectorValidateTarget(SERVICE, item.id, 'button');
-      if (!checked.ok) { setNotice(describeError(checked.error ?? '目标校验失败')); return; }
+  /**
+   * 导入到标书写作。三步分开：预检（动作名与导入同一个）、建会话、按钮回到哪个形态。
+   * 幂等/单飞/未知码都在 `createBidImporter` 里；这里只把三个 IPC 接上去。
+   */
+  const bidImporter = useMemo(() => createBidImporter({
+    validate: async (targetTenderId, action) => {
+      const validate = platformApi().connectorValidateTarget;
+      if (typeof validate !== 'function') return { ok: false, error: { code: 'UNAVAILABLE' } };
+      return validate(SERVICE, targetTenderId, action);
+    },
+    open: async (targetTenderId, action) => {
+      const open = (platformApi() as OpenAgentApi).openAgentWithContext;
+      if (typeof open !== 'function') return { ok: false, error: { code: 'UNAVAILABLE' } };
       // 不再自带一份 promptContext：主进程会用平台核实过的商机元信息重建交接单
       // （handoff.json），在这里拼一份只会是另一份可能过期的“假数据”。
-      const result = await open('bid-writing', {
-        externalTarget: { service: SERVICE, targetTenderId: item.id, action: 'button' },
+      return open(BID_IMPORT_AGENT, {
+        externalTarget: { service: SERVICE, targetTenderId, action },
       }, []);
-      if (!result.ok) setNotice(result.error ?? '导入到标书写作暂不可用');
-      else setNotice(`已导入到标书写作：${item.title}，确认信息后开始写作`);
-    } catch (reason) { setNotice(describeError(reason)); }
-    finally { setBusy(false); }
+    },
+    openSession: (sessionId) => platformApi().openAgentSession?.(BID_IMPORT_AGENT, sessionId),
+  }), []);
+  const runBidImport = async (item: Opportunity) => {
+    if (isPrivate(item)) return;
+    setBidBusyId(item.id);
+    const result = await bidImporter.importOnce(item.id);
+    setBidBusyId(null);
+    if (result.ok) {
+      setNotice(result.reused ? `已导入过这条商机：${item.title}` : `已导入到标书写作：${item.title}，确认信息后开始写作`);
+      return;
+    }
+    // 失败只给一句诚实的文案（F1–F5 的决策卡与渠道是 PR-3）：未知码也走这里，
+    // 绝不回落成 TRANSPORT_ERROR /「网络连接中断」。
+    setNotice(result.failure.message);
   };
+  const openImportedBid = async (item: Opportunity) => {
+    if (await bidImporter.openImported(item.id)) return;
+    setNotice('标书项目已经建好，请在标书写作里打开它');
+  };
+  const bidSlot = selected && !isPrivate(selected) ? (
+    <BidImportSlot
+      available={typeof platformApi().connectorValidateTarget === 'function' && typeof (platformApi() as OpenAgentApi).openAgentWithContext === 'function'}
+      busy={bidBusyId !== null}
+      imported={Boolean(bidImporter.sessionFor(selected.id))}
+      onImport={() => void runBidImport(selected)}
+      onOpen={() => void openImportedBid(selected)}
+    />
+  ) : undefined;
+  // 旧入口（测试与外部直接构造 actions 的地方）保留同一个实现，不再自己拼字面量。
+  const createBid = (item: Opportunity) => void runBidImport(item);
   const deleteLocalContact = async (ownerId: string) => {
     setBusy(true); setDetailError(null);
     try {
@@ -1187,7 +1221,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     />
     {settingsError ? <div className="state-banner error settings-banner" role="alert">{settingsError}</div> : null}
     <div className="radar-workspace"><div className="radar-content">
-      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} /></>}
+      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} bidSlot={bidSlot} /></>}
     </div>
     {/* 收起态不用 display:none：面板继续参与布局，聊天里的滚动/测量（自动贴底、消息高度）
         才不会因为开关而失真。可见性交给 CSS 的 visibility + 位移，交互交给 inert。 */}

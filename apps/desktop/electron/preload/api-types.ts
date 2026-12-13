@@ -567,6 +567,11 @@ export interface SparkiiApi {
    */
   createSession(context?: DraftPromptContext): Promise<{ ok: boolean; sessionId?: string; workspacePath?: string }>;
   openAgentWithContext(agentId: string, context?: DraftPromptContext, files?: AgentDataFileRef[]): Promise<{ ok: boolean; sessionId?: string; workspacePath?: string; error?: string }>;
+  /**
+   * 把已有会话交回壳层（不新建任何东西，「导入到标书写作」成功后的「打开标书项目」用它）。
+   * 只接受与本进程会话表里归属一致的 (agentId, sessionId)，否则 fail-closed。
+   */
+  openAgentSession(agentId: string, sessionId: string): Promise<AgentDataSimpleResult>;
   agentDataRead(agentId: string, path: string, sessionId?: string): Promise<AgentDataReadResult>;
   agentDataWrite(agentId: string, path: string, content: string, sessionId?: string): Promise<AgentDataSimpleResult>;
   agentDataList(agentId: string, path: string, sessionId?: string): Promise<AgentDataListResult>;

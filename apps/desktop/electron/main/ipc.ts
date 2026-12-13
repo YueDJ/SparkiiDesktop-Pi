@@ -2736,6 +2736,20 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     return result;
   });
 
+  /**
+   * 把一个**已经存在**的会话交回壳层（壳层收到 `agent-context-opened` 就切过去）。
+   * 与 `openAgentWithContext` 的区别是它**不新建任何东西**：建会话/建工作区/取附件都不发生，
+   * 所以「已导入 · 打开标书项目」重复点也只会切开一次界面，不会多出一份项目。
+   * fail-closed：会话不在本进程会话表里，或归属不是这个 agent，一律拒绝。
+   */
+  ipcMain.handle('sparkii:openAgentSession', async (_event, agentId: string, sessionId: string) => {
+    if (typeof agentId !== 'string' || typeof sessionId !== 'string' || !sessionId || !rt.agents.has(agentId)) return unavailable();
+    const record = rt.chatSessions.get(sessionId) as { profileId?: string } | null;
+    if (!record || record.profileId !== agentId) return unavailable();
+    notifyContextOpened(agentId, sessionId);
+    return { ok: true };
+  });
+
   ipcMain.handle('sparkii:isolateSession', async (_event, sessionId: string) => {
     if (!rt.sessionIsolation) return { ok: false, error: { code: 'SESSION_ISOLATION_UNAVAILABLE', message: '会话隔离暂不可用' } };
     return rt.sessionIsolation(sessionId);

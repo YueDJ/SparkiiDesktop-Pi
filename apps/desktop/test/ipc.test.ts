@@ -30,6 +30,7 @@ import {
   createActionNormalizer,
 } from '../electron/main/security/action-normalizer.js';
 import type { Runtime } from '../electron/main/runtime.js';
+import { createBidImporter } from '../agents/tender-radar/surface/bid-import.js';
 import { downloadDocumentParseModule } from '../electron/main/document-parse-modules.js';
 import { AgentDataSessionRegistry } from '../electron/main/agent-data-service.js';
 
@@ -2123,6 +2124,168 @@ describe('ipc provider handlers', () => {
     expect(notifications).toContainEqual({
       channel: 'sparkii:event:agent-context-opened',
       payload: { ok: true, agentId: 'bid-writing', sessionId: 'bid-context-session' },
+    });
+  });
+
+  /**
+   * §7.2 的 6 条在 mock 传输下的可跑版本（真机票要等机制 PR + 平台发版，标为「待联调」）。
+   * 这里跑的是真主进程处理链（建会话 / 建工作区 / 暂存附件 / 导航事件），只把平台往返换成 stub，
+   * 导入侧的状态机用产品里的 `createBidImporter`，所以断言能同时盖住「只建一次」与「只导航一次」。
+   * 这些断言在坏代码上会红：连点 3 次会建 3 份项目/3 行会话；失败后会话行不删；动作名传错就命中不了豁免。
+   */
+  describe('bid import E2E (mock transport, PR-1)', () => {
+    const EVENT = 'sparkii:event:agent-context-opened';
+    const TARGET = 'demo-tender-001';
+
+    async function harness(options: {
+      files?: () => Promise<unknown>;
+      /** 用例要区分「这条会话存在吗」时替换会话表假实现。 */
+      chatSessions?: unknown;
+    } = {}) {
+      const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+      dirs.push(dataDir);
+      const piAgentDir = join(dataDir, 'pi-agent');
+      await mkdir(piAgentDir, { recursive: true });
+      let serial = 0;
+      const client = {
+        onEvent: () => () => {},
+        send: async (command: any) => (command.type === 'get_state'
+          ? { success: true, data: { sessionId: `import-session-${++serial}`, sessionFile: null } }
+          : { success: true }),
+      };
+      const notifications: Array<{ channel: string; payload: any }> = [];
+      // 导入不走审批提案：这个 spy 一次都不应被调（= 0 次确认框的机制侧证据）。
+      const gate = { submit: vi.fn(async () => ({ id: 'proposal-1' })) };
+      const rt = await makeRuntime({
+        dataDir, piAgentDir, client, gate,
+        chatSession: { profileId: 'bid-writing', model: null },
+        agents: new Map([['bid-writing', { id: 'bid-writing' }]]),
+        chatSessions: options.chatSessions,
+        getWindow: () => ({ on: () => {}, webContents: { send: (channel: string, payload: unknown) => notifications.push({ channel, payload }) } }),
+      });
+      const validateTarget = vi.fn(async () => ({ ok: true as const, data: { id: TARGET, privacy: 'team' } }));
+      const contextFiles = vi.fn(options.files ?? (async () => ({ ok: true as const, files: [], target: { id: TARGET, privacy: 'team' } })));
+      (rt as any).agentDataSessions = { currentDesktop: () => ({ principalId: 'tester' }), register: vi.fn(), closeSession: vi.fn() };
+      (rt as any).externalServices = { validateTarget, contextFiles, definitions: () => [] };
+      const handlers = await registeredHandlers();
+      const importVia = (targetTenderId = TARGET, action = 'bid.create_project') => handlers
+        .get('sparkii:openAgentWithContext')!(null, 'bid-writing', { externalTarget: { service: 'tender-radar', targetTenderId, action } }, []) as Promise<any>;
+      // 产品里的那份状态机：幂等 Map + 单飞锁 + 失败态分类，一行不改地跑在真处理链上。
+      const importer = createBidImporter({
+        validate: (targetTenderId, action) => handlers
+          .get('sparkii:connectorValidateTarget')!(null, 'tender-radar', targetTenderId, action) as Promise<any>,
+        open: (targetTenderId, action) => importVia(targetTenderId, action),
+        openSession: (sessionId) => handlers.get('sparkii:openAgentSession')!(null, 'bid-writing', sessionId) as Promise<any>,
+      });
+      return { rt, handlers, notifications, validateTarget, contextFiles, importer, importVia, gate };
+    }
+
+    it('imports once: one workspace, one session row, one navigation, no confirmation, action passed through', async () => {
+      const { rt, notifications, validateTarget, contextFiles, importVia, gate } = await harness();
+      const result = await importVia();
+      expect(result).toMatchObject({ ok: true });
+      // 动作名原样透传到两个判定点（§6-C0-2：归一化在对方的机制 PR，这边保证名字对）。
+      expect(validateTarget).toHaveBeenCalledWith('desktop:tester', 'tender-radar', TARGET, 'bid.create_project');
+      expect(contextFiles).toHaveBeenCalledWith('desktop:tester', 'tender-radar', TARGET, 'bid.create_project');
+      expect(rt.chatSessions.create).toHaveBeenCalledTimes(1);
+      const opened = notifications.filter((entry) => entry.channel === EVENT);
+      expect(opened).toHaveLength(1);
+      expect(opened[0].payload).toMatchObject({ ok: true, agentId: 'bid-writing', sessionId: result.sessionId });
+      // 0 次确认框：导入不提交审批提案，也不弹任何系统对话框。
+      expect(gate.submit).not.toHaveBeenCalled();
+      expect(dialog.showOpenDialog).not.toHaveBeenCalled();
+      expect(dialog.showSaveDialog).not.toHaveBeenCalled();
+      // 新工作区里落下了交接单（主进程核实过的那份）。
+      const record = (rt.chatSessions.create as any).mock.calls[0][0];
+      expect(existsSync(join(record.workspacePath, '.sparkii-attachments'))).toBe(true);
+    });
+
+    it('three clicks on the same tender leave exactly one project and one session row', async () => {
+      const { rt, notifications, validateTarget, importer } = await harness();
+      const first = await importer.importOnce(TARGET);
+      const second = await importer.importOnce(TARGET);
+      const third = await importer.importOnce(TARGET);
+      expect(first).toMatchObject({ ok: true, reused: false });
+      expect(second).toMatchObject({ ok: true, reused: true });
+      expect(third).toMatchObject({ ok: true, reused: true });
+      // 1 份项目 / 1 行会话：唯一会 allocateAutoWorkspace 的那一步只发生一次。
+      expect(rt.chatSessions.create).toHaveBeenCalledTimes(1);
+      // 预检 1 次 + openAgentWithContext 内部 1 次：同一个动作名在两个判定点都命中。
+      expect(validateTarget).toHaveBeenCalledTimes(2);
+      expect(validateTarget).toHaveBeenLastCalledWith('desktop:tester', 'tender-radar', TARGET, 'bid.create_project');
+      expect(notifications.filter((entry) => entry.channel === EVENT)).toHaveLength(1);
+      // 「已导入 · 打开标书项目」只切界面：多一条导航，0 条新会话。
+      expect(await importer.openImported(TARGET)).toBe(true);
+      expect(notifications.filter((entry) => entry.channel === EVENT)).toHaveLength(2);
+      expect(rt.chatSessions.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('answers the concurrent second import with ALREADY_IMPORTING and builds nothing extra', async () => {
+      const { rt, validateTarget, importer } = await harness({
+        files: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          return { ok: true as const, files: [], target: { id: TARGET, privacy: 'team' } };
+        },
+      });
+      const first = importer.importOnce(TARGET);
+      const second = await importer.importOnce(TARGET);
+      expect(second).toMatchObject({ ok: false, code: 'ALREADY_IMPORTING' });
+      await expect(first).resolves.toMatchObject({ ok: true });
+      expect(rt.chatSessions.create).toHaveBeenCalledTimes(1);
+      // 第二次调根本没走到预检/建会话：只有第一次那一轮的两个判定点。
+      expect(validateTarget).toHaveBeenCalledTimes(2);
+    });
+
+    it('rolls the session back when the failure lands after the session was created', async () => {
+      const { rt, notifications, importVia } = await harness({
+        // 注入点必须在建会话之后：两个同名附件在暂存阶段才炸（附件 404 打不到回滚 —— 它发生在建会话之前）。
+        files: async () => ({
+          ok: true as const,
+          files: [
+            { name: 'tender.pdf', contentType: 'application/pdf', bytes: new Uint8Array([1]) },
+            { name: 'tender.pdf', contentType: 'application/pdf', bytes: new Uint8Array([2]) },
+          ],
+          target: { id: TARGET, privacy: 'team' },
+        }),
+      });
+      await expect(importVia()).rejects.toThrow();
+      expect(rt.chatSessions.create).toHaveBeenCalledTimes(1);
+      const record = (rt.chatSessions.create as any).mock.calls[0][0];
+      // 会话行真的删了（回滚真的发生了），且没发导航（提交点之前失败 = 用户还留在雷达）。
+      expect(rt.chatSessions.delete).toHaveBeenCalledWith(record.id);
+      expect(notifications.filter((entry) => entry.channel === EVENT)).toHaveLength(0);
+      // 回滚后连暂存目录都没留下：staging 自己删掉了 context-*，工作区目录是它递归建的。
+      expect(existsSync(join(record.workspacePath, '.sparkii-attachments'))).toBe(false);
+      // 已知残留（§4.2）：其他失败点（例如 admission 裸 return）会留下工作区目录/`context-*`，
+      // 那份清理清单属于 PR-2 的提交协议，本 PR 不碰。这个注入点恰好什么都不留。
+      expect(existsSync(record.workspacePath)).toBe(false);
+    });
+
+    it('leaves the no-tender session flow alone', async () => {
+      const { handlers, validateTarget, contextFiles, rt } = await harness();
+      await expect(handlers.get('sparkii:createSession')!(null, { profileId: 'bid-writing' }))
+        .resolves.toMatchObject({ ok: true });
+      expect(validateTarget).not.toHaveBeenCalled();
+      expect(contextFiles).not.toHaveBeenCalled();
+      expect(rt.chatSessions.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('opens an existing session only for its own agent and never creates one', async () => {
+      const { rt, notifications, handlers } = await harness({
+        chatSessions: {
+          get: (id: string) => (id === 'import-session-1' ? { id, profileId: 'bid-writing' } : null),
+          rawPiSessionFile: () => undefined, list: vi.fn(() => []), profileBindings: vi.fn(() => []),
+          create: vi.fn(), update: vi.fn(), delete: vi.fn(),
+        },
+      });
+      const openAgentSession = handlers.get('sparkii:openAgentSession')!;
+      expect(await openAgentSession(null, 'bid-writing', 'import-session-1')).toMatchObject({ ok: true });
+      expect(notifications.filter((entry) => entry.channel === EVENT)).toHaveLength(1);
+      // 归属不对 / 不存在：fail-closed，不发导航。
+      expect(await openAgentSession(null, 'tender-radar', 'import-session-1')).toMatchObject({ ok: false });
+      expect(await openAgentSession(null, 'bid-writing', 'no-such-session')).toMatchObject({ ok: false });
+      expect(notifications.filter((entry) => entry.channel === EVENT)).toHaveLength(1);
+      expect(rt.chatSessions.create).not.toHaveBeenCalled();
     });
   });
 

@@ -20,6 +20,8 @@ export interface TenderRadarPlatformApi {
   connectorGetConfig?(service: string): Promise<ConnectorConfig>;
   connectorSaveConfig?(service: string, config: ConnectorSaveInput, sessionId?: string): Promise<ConnectorConfig>;
   connectorValidateTarget?(service: string, targetTenderId: string, action?: string, sessionId?: string): Promise<{ ok: boolean; error?: string | { message: string } }>;
+  /** 把已有会话交回壳层（壳层负责切过去）：导入成功后「已导入 · 打开标书项目」只调它，不新建。 */
+  openAgentSession?(agentId: string, sessionId: string): Promise<{ ok: boolean; error?: string }>;
   /** Local (main-side) action, e.g. the view snapshot push from this surface. */
   connectorLocalAction?(service: string, action: string, args?: Record<string, unknown>, sessionId?: string): Promise<{ ok: boolean; data?: unknown; error?: string | { code?: string; message: string } }>;
   connectorRequest?(service: string, request: (Omit<TenderRadarTransportRequest, 'signal'> & { signalId?: string; action?: string })): Promise<ConnectorResponse>;
@@ -68,6 +70,9 @@ function errorCode(error: string, status = 0): TenderRadarError {
   if (status === 403) return new TenderRadarError('FORBIDDEN', 'CONNECTOR_FORBIDDEN', { status });
   if (known[error]) return new TenderRadarError(known[error], error, { status });
   if (status >= 400) return new TenderRadarError(statusCode(status), error, { status });
+  // 有码但不认识：对方回了信封，只是码表还没跟上 ⇒ 不能冒充传输失败
+  // （TRANSPORT_ERROR 的文案是「网络连接中断」，会把真实原因盖成查网线）。
+  if (typeof error === 'string' && error.trim()) return new TenderRadarError('INTERNAL_ERROR', error, { status });
   // 主进程连响应都没拿到（IPC 断开、连接失败）才是传输问题。
   return new TenderRadarError('TRANSPORT_ERROR', error, { status });
 }

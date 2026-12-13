@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Markdown } from '@sparkii/ui';
 import type { Analysis, AnalysisProgress, SimilarCase, TenderDocument, TenderTimelineItem } from '@sparkii/connectors';
 import { Icon } from './icons.js';
@@ -218,11 +218,16 @@ function AttachmentRow({ name, size, meta, kind, local, reading, highlight, onPr
     </div>
   </div>;
 }
-export function RadarDetail({ item, items, notes, analysis, progress, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail }: {
+export function RadarDetail({ item, items, notes, analysis, progress, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail, bidSlot }: {
   item: Opportunity; items: Opportunity[]; notes: PersonalNote[]; analysis: Analysis | null; progress: AnalysisProgress | null;
   busy: boolean; error: string | null; onError(message: string | null): void; onSelect(item: Opportunity): void; actions: DetailActions; localContactAvailable: boolean;
   /** Re-fetch the detail once; used by the degraded pending state, never a poll loop. */
   onRefreshDetail?(): void;
+  /**
+   * 「导入到标书写作」那一格：渲染好的节点，状态属于 surface 的 `createBidImporter`。
+   * 详情页保持哑视图（不持有导入态），PR-3 的 `BidImportSlot` 也挂在这里。
+   */
+  bidSlot?: ReactNode;
 }) {
   const [tab, setTab] = useState<DetailTab>('team');
   const [document, setDocument] = useState<TenderDocument | null>(null);
@@ -359,7 +364,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
         <DecisionBar item={item} decision={decision} deadline={deadline} pendingExpired={pendingCode === 'pending' && pendingExpired} onRefresh={refreshDetail} />
         <div className="detail-facts"><span>匹配度<b>{item.score?.total ?? '—'} / 100</b>{privateItem ? <span className="badge outline local-estimate" title="按本地规则估算，未使用平台数据">本地估算</span> : null}</span>{!privateItem ? <span>状态<select aria-label="商机状态" value={item.followUp?.status ?? 'new'} disabled={busy} onChange={(event) => actions.status(item, event.target.value)}><option value="new">新商机</option><option value="following">跟进中</option><option value="paused">已暂停</option><option value="won">已中标</option><option value="lost">未中标</option></select></span> : null}{localContactAvailable ? <span className="local-contact">联系人<Icon name="lock" size={10} /><b>{contactLoading ? '读取中…' : contact?.name ?? '未录入'}{contact?.phone ? ` · ${contact.phone}` : ''}</b><button className="icon-btn" aria-label="删除本地联系人" title="删除本地联系人" disabled={busy} onClick={() => setConfirming({ title: '删除本地联系人', body: '联系人只保存在本机，删除后无法恢复。', confirmLabel: '删除', run: removeContact })}><Icon name="trash" size={12} /></button>{contactError ? <small className="error-text" role="alert">{contactError}</small> : null}</span> : null}</div>
         <div className="detail-actions">
-          {privateItem ? <><button className="btn" onClick={() => actions.share(item)} disabled={busy}><Icon name="user" />共享给团队</button><button className={`btn ${item.status === 'following' ? 'soft' : ''}`} onClick={() => actions.status(item, item.status === 'following' ? 'new' : 'following')} disabled={busy}>{item.status === 'following' ? <Icon name="check" /> : <Icon name="lock" />}{item.status === 'following' ? '已跟进 · 本地' : '加入跟进'}</button><select aria-label="本地商机状态" value={item.status ?? 'new'} disabled={busy} onChange={(event) => actions.status(item, event.target.value)}>{Object.entries(LOCAL_STATUS_NAMES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><span className="badge purple" title="本地状态"><Icon name="lock" size={10} /></span><button className="btn" onClick={() => actions.export(item)} disabled={busy}><Icon name="download" />本地导出</button></> : <><button className="btn" onClick={() => actions.claim(item)} disabled={busy}>{item.claim ? '取消认领' : '认领商机'}</button><button className="btn primary" onClick={() => actions.generate(item)} disabled={busy || Boolean(activeAnalysis)}><Icon name="spark" />{item.hasDetail ? '重新生成详评' : '生成团队详评'}</button><button className="btn" disabled={!analysisId || busy} onClick={() => actions.export(item)} title={partial?.badge} data-testid="export-brief"><Icon name="download" />导出简报</button><button className="btn" disabled={!actions.openBidAvailable || busy} title={actions.openBidAvailable ? '导入到标书写作' : '平台能力暂不可用'} onClick={() => actions.createBid(item)}><Icon name="doc" />导入到标书写作</button></>}
+          {privateItem ? <><button className="btn" onClick={() => actions.share(item)} disabled={busy}><Icon name="user" />共享给团队</button><button className={`btn ${item.status === 'following' ? 'soft' : ''}`} onClick={() => actions.status(item, item.status === 'following' ? 'new' : 'following')} disabled={busy}>{item.status === 'following' ? <Icon name="check" /> : <Icon name="lock" />}{item.status === 'following' ? '已跟进 · 本地' : '加入跟进'}</button><select aria-label="本地商机状态" value={item.status ?? 'new'} disabled={busy} onChange={(event) => actions.status(item, event.target.value)}>{Object.entries(LOCAL_STATUS_NAMES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><span className="badge purple" title="本地状态"><Icon name="lock" size={10} /></span><button className="btn" onClick={() => actions.export(item)} disabled={busy}><Icon name="download" />本地导出</button></> : <><button className="btn" onClick={() => actions.claim(item)} disabled={busy}>{item.claim ? '取消认领' : '认领商机'}</button><button className="btn primary" onClick={() => actions.generate(item)} disabled={busy || Boolean(activeAnalysis)}><Icon name="spark" />{item.hasDetail ? '重新生成详评' : '生成团队详评'}</button><button className="btn" disabled={!analysisId || busy} onClick={() => actions.export(item)} title={partial?.badge} data-testid="export-brief"><Icon name="download" />导出简报</button>{bidSlot ?? <button className="btn" disabled={!actions.openBidAvailable || busy} title={actions.openBidAvailable ? '导入到标书写作' : '平台能力暂不可用'} onClick={() => actions.createBid(item)}><Icon name="doc" />导入到标书写作</button>}</>}
         </div>
       </header>
       {error ? <Failure error={error} /> : null}
