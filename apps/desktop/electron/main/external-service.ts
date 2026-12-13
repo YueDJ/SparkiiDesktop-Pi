@@ -974,13 +974,17 @@ export class ExternalServiceHub {
   }
 
   /**
-   * `renderer:<action>` (pre-confirm) and `renderer-execute:<action>` (post-confirm) are the same
-   * write action. Tool names and `approval:` re-checks are never prefixed this way, so an exempted
-   * action stays scoped to the confirmed renderer path it belongs to.
+   * `renderer:<action>` (pre-confirm), `renderer-execute:<action>` (post-confirm), `approval:<tool>`
+   * (frozen-proposal re-check) and `<action>:context-files` (the handoff re-check) all name the same
+   * write action; the prefix/suffix only says which path is asking. The catalogue pre-filter is per
+   * action, not per path: if it were per path, a tool whose name is also an action (`tender.claim`)
+   * would be allowed when called directly and denied when the same call came through the approval
+   * inbox, and `bid.create_project` would pass its first check and fail the handoff one.
    */
   private targetCatalogExempt(serviceId: string, action: string): boolean {
     const exempt = this.service(serviceId).targetCatalogExemptActions;
-    return Array.isArray(exempt) && exempt.includes(action.replace(/^(?:renderer-execute|renderer):/, ''));
+    const bare = action.replace(/^(?:renderer-execute|renderer|approval):/, '').replace(/:context-files$/, '');
+    return Array.isArray(exempt) && exempt.includes(bare);
   }
 
   private async teamTarget(owner: string, serviceId: string, targetTenderId: string, action: string): Promise<{ ok: true; target: Record<string, unknown> } | { ok: false; error: { code: string; message: string } }> {
@@ -990,7 +994,7 @@ export class ExternalServiceHub {
       if (catalogRequired) {
         const catalog = await this.service(serviceId).targetCatalog!(owner);
         if (!catalog.ok || !catalog.ids.includes(targetTenderId)) {
-          await this.audit(owner, 'target.unknown_denied', serviceId, 'denied', { action }).catch(() => undefined);
+          await this.audit(owner, 'target.unknown_denied', serviceId, 'denied', { action, targetTenderId }).catch(() => undefined);
           return catalog.ok
             ? { ok: false, error: { code: 'TARGET_UNKNOWN', message: 'target is not in the known team catalogue' } }
             : catalog;
