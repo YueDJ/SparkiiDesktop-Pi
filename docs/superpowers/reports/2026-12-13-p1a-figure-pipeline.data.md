@@ -25,15 +25,15 @@ git clean -fdx apps/desktop/.p1a-probe   # 探针 bundle 是临时产物（.veri
 原始输出（一行，逐字）：
 
 ```json
-{"workspace":"C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\p1a-figure-pipeline\\.verify\\silver-pebble-3mf-test","figureCount":7,"convergeMs":3150,"totalMs":3588,"specChangeMs":428,"pngVersionChanged":true,"beforePngVersion":"645871ec49fdfbc0","afterPngVersion":"0df05dbb0b6ad4de","provenance":[{"name":"emergency-flow","ok":true,"specHash":"cedf1a05ade47856","expected":"cedf1a05ade47856","pngBytes":330684},{"name":"impl-org","ok":true,"specHash":"a0c13d978648490e","expected":"a0c13d978648490e","pngBytes":144097},{"name":"impl-schedule","ok":true,"specHash":"1d485647a865ab03","expected":"1d485647a865ab03","pngBytes":155461},{"name":"install-flow","ok":true,"specHash":"375195a79ce87de3","expected":"375195a79ce87de3","pngBytes":381333},{"name":"iot-platform","ok":true,"specHash":"9de7a0339e9c2afb","expected":"9de7a0339e9c2afb","pngBytes":171417},{"name":"ops-workflow","ok":true,"specHash":"d70ee89dadbb40bd","expected":"d70ee89dadbb40bd","pngBytes":328016},{"name":"water-process","ok":true,"specHash":"cb83aa81384b3557","expected":"cb83aa81384b3557","pngBytes":283388}],"deniedAudits":0,"pipelineEvents":25,"reconcileErrors":[],"finalStates":[{"name":"emergency-flow","asset":"current","reference":"resolved"},{"name":"impl-org","asset":"current","reference":"resolved"},{"name":"impl-schedule","asset":"current","reference":"resolved"},{"name":"install-flow","asset":"current","reference":"resolved"},{"name":"iot-platform","asset":"current","reference":"resolved"},{"name":"ops-workflow","asset":"current","reference":"resolved"},{"name":"water-process","asset":"current","reference":"resolved"}]}
+{"workspace":"C:\\Users\\YDJ\\orca\\workspaces\\SparkiiDesktop-Pi\\p1a-figure-pipeline\\.verify\\silver-pebble-3mf-test","figureCount":7,"convergeMs":3156,"totalMs":3592,"specChangeMs":427,"pngVersionChanged":true,"beforePngVersion":"645871ec49fdfbc0","afterPngVersion":"0df05dbb0b6ad4de","provenance":[{"name":"emergency-flow","ok":true,"specHash":"cedf1a05ade47856","expected":"cedf1a05ade47856","pngBytes":330684},{"name":"impl-org","ok":true,"specHash":"a0c13d978648490e","expected":"a0c13d978648490e","pngBytes":144097},{"name":"impl-schedule","ok":true,"specHash":"1d485647a865ab03","expected":"1d485647a865ab03","pngBytes":155461},{"name":"install-flow","ok":true,"specHash":"375195a79ce87de3","expected":"375195a79ce87de3","pngBytes":381333},{"name":"iot-platform","ok":true,"specHash":"9de7a0339e9c2afb","expected":"9de7a0339e9c2afb","pngBytes":171417},{"name":"ops-workflow","ok":true,"specHash":"d70ee89dadbb40bd","expected":"d70ee89dadbb40bd","pngBytes":328016},{"name":"water-process","ok":true,"specHash":"cb83aa81384b3557","expected":"cb83aa81384b3557","pngBytes":283388}],"deniedAudits":0,"pipelineEvents":24,"reconcileErrors":[],"finalStates":[{"name":"emergency-flow","asset":"current","reference":"resolved"},{"name":"impl-org","asset":"current","reference":"resolved"},{"name":"impl-schedule","asset":"current","reference":"resolved"},{"name":"install-flow","asset":"current","reference":"resolved"},{"name":"iot-platform","asset":"current","reference":"resolved"},{"name":"ops-workflow","asset":"current","reference":"resolved"},{"name":"water-process","asset":"current","reference":"resolved"}]}
 ```
 
 对照目标：
 
 | 指标 | 目标 | 实测 |
 |---|---|---|
-| 7/7 current（7 份 json、0 份 png，不点按钮） | ≤60s | **3150ms** |
-| 改一张 spec → PNG 版本变化并回到 current | 记录 | **428ms**（`645871ec49fdfbc0` → `0df05dbb0b6ad4de`） |
+| 7/7 current（7 份 json、0 份 png，不点按钮） | ≤60s | **3156ms** |
+| 改一张 spec → PNG 版本变化并回到 current | 记录 | **427ms**（`645871ec49fdfbc0` → `0df05dbb0b6ad4de`） |
 | 7/7 PNG 内嵌 `sparkii` 且 specHash == sha256(json) | 全命中 | **7/7**（见上 provenance） |
 | reconcile 错误 / denied 审计 | 0 | **0 / 0** |
 
@@ -43,7 +43,7 @@ git clean -fdx apps/desktop/.p1a-probe   # 探针 bundle 是临时产物（.veri
 
 ```text
 apps/desktop/test/figure-queue.test.ts          6 tests
-apps/desktop/test/figure-pipeline.test.ts       11 tests
+apps/desktop/test/figure-pipeline.test.ts       13 tests
 apps/desktop/test/figure-provenance.test.ts     7 tests
 apps/desktop/test/figure-state.test.ts          9 tests
 apps/desktop/test/pipeline-events.test.ts       6 tests
@@ -56,22 +56,27 @@ apps/desktop/test/support/{fake-clock,fake-png,figure-pipeline-harness}.ts  （�
 
 ```text
 Test Files  11 passed (11)
-     Tests  110 passed (110)
+     Tests  112 passed (112)
 ```
 
-全量（`vitest run`，本机）：
+全量（`vitest run`，本机，最终代码）：
 
 ```text
 Test Files  3 failed | 400 passed | 3 skipped (406)
-     Tests  3 failed | 4640 passed | 19 skipped (4662)
-Duration  208.37s
+     Tests  4 failed | 4642 passed | 19 skipped (4665)
+Duration  179.21s
 ```
 
-3 条失败均为 P0 报告已记录的**本机环境/负载**问题，与本 PR 文件无关：
+本机全量的失败集**每次不同**，全部是环境/负载相关，均不在本 PR 改动集内：
 
 1. `packages/agent-host/test/pi-runtime-pool-skill-isolation.test.ts`：本机 Pi 装了 `orca-cli` / `orca-computer-use` / `orchestration` 三个 skill，用例只期望 `skill-alpha`（P0 报告：base 上 `git stash` 复跑同样失败）。
 2. `packages/agent-host/test/pi-sdk-host-tools.test.ts`：本机 Pi 暴露 `web_fetch` / `web_search`，用例期望空工具集（同上）。
-3. `apps/desktop/test/project-source-lookup.test.ts` 性能门：全量并发下 warm p95 **34.29ms** > 30ms；单跑 8/8 通过（P0 报告已记为负载相关）。
+3. 负载相关的 app 用例（两次全量分别命中不同组合）：`project-source-lookup` perf 门（warm p95 34.29ms > 30ms / 5s 超时）、`memory-truth-probe-daemon`、`tender-radar-bid-import-states`。三条文件**单跑 32/32 通过**：
+
+```text
+Test Files  3 passed (3)
+     Tests  32 passed (32)
+```
 
 `pnpm -r typecheck`：0 错误（`packages/ui` / `apps/desktop` 两处 `tsc --noEmit` 全绿）。
 
@@ -328,13 +333,15 @@ main().catch((error) => {
 
 ## 4. CI（GitHub Actions，ubuntu）
 
-- run：`49118587621`（PR #136，head `c4814d11`），结论 **pass**，4m28s。
-- 从 run 日志抽取（逐字）：
+- run：`49119651764`（PR #136，head `780e9b10`），**最终 attempt 2 = pass**，3m33s；测试耗时 190.74s。
+- 从 run 日志抽取（attempt 2，逐字）：
 
 ```text
 Test Files  402 passed | 4 skipped (406)
-     Tests  4616 passed | 47 skipped (4663)
-  Duration  244.36s (transform 16.04s, setup 9.12s, import 134.61s, tests 188.64s, environment 317.00s)
+     Tests  4618 passed | 47 skipped (4665)
+  Duration  190.74s (transform 13.49s, setup 7.55s, import 104.13s, tests 152.48s, environment 243.39s)
 ```
 
-- 失败文件集：**空**（日志无 `FAIL` 行）。本机那 3 条（2 条 `packages/agent-host` 环境相关 + `project-source-lookup` 全量并发 perf 门）在 CI 上不复现；`project-source-lookup` 单跑 8/8 通过（本机）。
+- 失败文件集：**空**（attempt 2 无 `FAIL` 行）。
+- attempt 1 有 **1 条**失败：`apps/desktop/test/tender-radar-surface.test.tsx > persists private attachment bytes locally and uploads them only after sharing`，10s 内找不到「下载」按钮（该用例 outer timeout 30s）。**该文件不在本 PR 改动集内**（我们只动了 figures/artifacts/workspace-file-service），原样 rerun 通过；按 P0 report 对 tender-radar 抖动的口径记录，未改断言。
+- 本机那 3 条（2 条 `packages/agent-host` 环境相关 + `project-source-lookup` 全量并发 perf 门）在 CI 上不复现；`project-source-lookup` 单跑 8/8 通过（本机）。

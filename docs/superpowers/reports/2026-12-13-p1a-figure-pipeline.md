@@ -28,10 +28,10 @@
 | 删 `state.json` 重开 ⇒ 渲染 ≤3 且回 failed | 绿 | `figure-pipeline.test.ts` |
 | tEXt 正反例（`sparkii` / `mxfile` / 坏 JSON / 近似 keyword） | 绿 | `figure-provenance.test.ts` |
 | 7×2 状态判定 + 快照 diff | 绿 | `figure-state.test.ts`、`pipeline-events.test.ts` |
-| 真机：7/7 current ≤60s、不点按钮 | **绿：3150ms** | `.data.md` §1 |
-| 真机：改一张 spec → PNG 版本变化 | **绿：428ms**（版本 `645871ec…`→`0df05dbb…`） | `.data.md` §1 |
+| 真机：7/7 current ≤60s、不点按钮 | **绿：3156ms** | `.data.md` §1 |
+| 真机：改一张 spec → PNG 版本变化 | **绿：427ms**（版本 `645871ec…`→`0df05dbb…`） | `.data.md` §1 |
 | `pnpm -r typecheck` | **0 错误** | `.data.md` §2 |
-| CI | **绿：run 49118587621（head c4814d11），`Test Files 402 passed / 4 skipped (406)`、`Tests 4616 passed / 47 skipped (4663)`、0 失败，4m28s** | 见 PR #136 |
+| CI | **绿：run 49119651764（head 780e9b10），`Test Files 402 passed / 4 skipped (406)`、`Tests 4618 passed / 47 skipped (4665)`、0 失败，190.74s（首次 run 有 1 条 tender-radar UI 用例 10s 超时，原样重跑通过；该文件不在本 PR 改动集内）** | 见 PR #136 |
 
 ## 本期**没有**解决什么（别误读）
 
