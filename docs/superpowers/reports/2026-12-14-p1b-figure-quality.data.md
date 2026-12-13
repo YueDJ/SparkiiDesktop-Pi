@@ -2,10 +2,11 @@
 
 ## 1. CI（PR #138）
 
-- run 49129808680（head `44ecbf00`）→ **绿**：
-  - `Install Chromium for the figure geometry gate`：success（17s）
-  - `Test Files 406 passed | 4 skipped (410)`，`figure-quality-geometry.test.ts (7 tests)` 全绿，0 失败
-  - **失败文件集：空**（`gh run view --log | grep "FAIL"` 无匹配）
+- run 49129808680（head `44ecbf00`）→ **绿**：`Test Files 406 passed | 4 skipped (410)`，`figure-quality-geometry.test.ts (7 tests)` 全绿。
+- run 49130751254（head `835a1af7`，即最终代码 + 报告）→ **绿**（重跑一次后）：同样 `406 passed | 4 skipped`，**失败文件集为空**。
+  - 第一次跑出现过 1 条 5s 超时：`apps/desktop/test/figure-pipeline-actions.test.ts > 重试：失败终态清零有界尝试后重新入队`（5056ms，无断言失败）。
+    重跑同 job 即过；该类超时在本机也会出现（同一批 5s 超时用例），与本次改动无关。
+- `Install Chromium for the figure geometry gate` 步：success（17s）。
 - CI（ubuntu-latest，无 Microsoft YaHei）量出的数与本机**逐项相同**（画布尺寸、占比、标签数一致）：
 
 | 图 | 最小字 | 重叠 | 内容占比(宽×高) | 连线标签 | 画布 |
