@@ -176,3 +176,140 @@ generate_analysis/release/status`）都回 `ok:true`；空 id 才被挡，且挡
   + `packages/connectors/test/tender-radar-document-live.test.ts`
 - 主检出 `C:\Users\YDJ\Desktop\SparkiiDesktop-Pi` **没有**任何改动/提交；本工作区除上面的 fixture、
   测试、报告、截图外未改生产代码。
+
+---
+
+# 追加（同日）：② 缺口样本复核 + 写闸真写
+
+两节的截图都在 `docs/superpowers/reports/shots/2026-12-13-wave3-live/`，日志行仍取自
+`%LOCALAPPDATA%\SparkiiDesktop\data\logs\sparkii.log.jsonl`，审计行取自应用自己的
+`audit.db`（`window.sparkii.diagnostics().audit` 是同一份数据）。
+
+## ② 补验（缺口样本 0244e58a）— **未判定（阻塞：样本不在桌面端可见列表）**
+
+平台给了样本商机 `0244e58a830b41618939d172d4c4cdd5`（包头市金蒙稀土…直饮水服务询比采购公告），
+写入了 5 条**非真实原文**的验证 chunk，造出两个真实 `ord` 洞。回包侧已经按预期到齐，但**界面到不了**，
+所以三条渲染判据（画在缺口位置 / 处数与「依据」一致 / 未定位 tooltip）在本轮**没有判定**。
+
+### 事实（可复现的观测）
+
+- `GET /v1/tenders/0244e58a…` → **200**，`privacy=team`，`score.band=reject`，`id` 一致
+  （requestId `e4d86abd5f964f778ff1eedfcf558b95`、`3085cab751e54ecfbf7ccba389c5a17f`）。
+- `GET /v1/tenders?limit=100` → **83 条**，`counts.all=83`，`page.hasMore=false`，**这 83 个 id 里没有它**；
+  这 83 条的 `score.band` 分布是 `watch=65 / follow=17 / strong=1`，**`reject` 为 0 条**。
+- `GET /v1/tenders/0244e58a…/document` → **200**，`status=ok`，5 条 chunk，`contentGaps` **两条**
+  （requestId `2e73bbd4e058493db91b5ca58a0e5852`）：
+
+```
+pages:  announcement       ord=1 paragraph=1  【内部验证·非真实原文】第 1 块…
+        announcement       ord=2 paragraph=1  【内部验证·非真实原文】第 2 块…
+        announcement       ord=4 paragraph=2  【内部验证·非真实原文】第 4 块…
+        attachment_text    ord=1              【内部验证·非真实原文】附件文本第 1 块。
+        attachment_text    ord=3              【内部验证·非真实原文】附件文本第 3 块。
+contentGaps: [ { "ord": 3, "source": "announcement" },
+               { "ord": 2, "paragraph": 1, "source": "attachment_text" } ]
+```
+
+即：公告组 `1,2,4` 缺 `3`（缺口**没有** `paragraph`，符合「不猜」），文字层 `1,3` 缺 `2`
+（缺口**带** `paragraph: 1`，符合「能给就给」），`status` 仍 `ok`。
+
+**十点五十九分的复查（同一路径、同一票，两次都是 200）**：`GET …/document` 变成 `status=missing`、
+`pages: []`、`contentGaps: []`（requestId `cfc29d1a4d7d4ed7add772641625d80e`）——那 5 行验证 chunk 在
+10:50 与 10:59 之间被平台侧撑掉/重算了，且新体已落盘
+`2026-12-13-wave3-live-evidence/document-0244e58a-1059-missing.body.json`（同目录 `…-NOTES.md` 记两次
+结果与 10:50 的转写）。所以就算它进了可见列表，现在也没有可渲染的缺口了。
+
+### 推断（写清楚是推断）
+
+按部署 tag `d627ec7` 的 `internal/radar/api/tender.go:76-79`：`GET /tenders` 不带 `status` 参数时
+过滤 `status <> 'excluded'`。所以它大概率是 `radar_tender.status='excluded'`——这能同时解释
+「单条 200、列表没有」「列表里 `band=reject` 为 0」。客户端侧也拿不出来：`status=excluded` /
+`scored` / `watch` 都被平台回 **400**，`claimedBy=me` 被忽略；而 `Claim` 的 SQL
+（`internal/radar/access/access.go:178`）要求 `status <> 'excluded'`，所以「认领一下让它变成 claimed」
+这条捷径也不成立（会直接被服务端拒）。**没有绕过**：没有拼 DOM、没有改 status、没有造第二条商机。
+
+### 结论与后续
+
+- 桌面端商机列表看不到 `excluded` 的商机 ⇒ **这类商机的缺口标记在当前客户端形态下无法用真机验**
+  （不是「渲染不对」，是「到不了渲染」）。
+- 要真机验这一条，需要平台把样本放到可见状态（`status` 非 `excluded`），或换一条**可见**商机承载
+  同样的验证 chunk；两者都是平台侧的数据动作，本轮不做。
+- 三条判据的客户端逻辑（`model.ts` 的 `gapPosition` / `markPlatformGap` / `insertAt`）与本样本的
+  期望落位**没有实测**，报告不替它下结论。
+
+> **验证用假数据提醒**：`0244e58a` 里这 5 行 chunk（文本都以「【内部验证·非真实原文】」开头）是
+> 平台写入的验证数据，不是真实公告；验完请平台删掉（连同为该样本建的结论），别留在现网语料里。
+
+## 写闸真写（15416676）— **通过（认领 / 释放各一次，各 200，已回到无人认领）**
+
+商机 `1541667604bd494db900e0bf1440b5b8`（大庆市让胡路区龙岗街道社区卫生服务中心饮水器比价采购，
+`privacy=team`、无正文、无人认领）。**只做「认领 → 释放」**，没碰跟进状态（`followUp.status`
+前后都是 `new`，`followUp.updatedAt` 因认领/释放被服务端改写，但 `status` 未变）。
+
+### 1. 认领
+
+- UI：详情页按钮 `认领商机` → 点击后变 **`取消认领`**（这是客户端唯一的「已认领」表示；
+  `05b-claim-before.png` → `05b-claim-after.png`）。
+- 请求：`POST /v1/tenders/15416676…/claim` → **200**，requestId **`b53504da3d334a6faa577e169fe45dcb`**。
+- 平台回读（`GET /v1/tenders/15416676…`，requestId `abdff4322fff4a3f8bcfb117536bc475`）：
+
+```
+claim: { "claimedAt": "2026-12-13T18:56:40+08:00",
+         "userId": "c9fae8f357bd4a20b21275bee9080393", "userName": "sadmin" }
+followUp: { "ownerUserId": "c9fae8f357bd4a20b21275bee9080393", "status": "new" }
+```
+
+### 2. 释放
+
+- UI：按钮回到 **`认领商机`**（`05b-claim-released.png`）。
+- 请求：`DELETE /v1/tenders/15416676…/claim` → **200**，requestId **`52b18a24228f45679ad35d7950cc45ec`**。
+- 平台回读（requestId `710fec0572d244189c0718434a3ee3fa`）：`claim` 字段**消失**，
+  `followUp: { "ownerUserId": "", "status": "new", "updatedAt": "2026-12-13T18:57:06+08:00" }`
+  → 回到「无人认领」；该商机仍在默认列表里（释放把 `status` 写回 `follow`，不是 `excluded`）。
+
+### 3. 审计原文（应用自己的 `audit.db`，`diagnostics().audit` 同一份）
+
+本机审计的动作名是 `connector.action.completed` + `payloadSummary: action=tender.claim|tender.release`
+（`radar_claim` 在这个应用里没有这个动作名；见下面的口径说明）。认领/释放各三行、原样：
+
+```
+{"id":"f57e40cc-410a-4a4f-818c-9090069dea72","ts":1797159397621,"actor":"desktop:YDJ","action":"connector.target.allowed","resource":"external-service:tender-radar","payloadSummary":"action=renderer:tender.claim targetTenderId=1541667604bd494db900e0bf1440b5b8","decision":"allowed"}
+{"id":"bf6d7a9c-446c-4799-917f-f009badce072","ts":1797159397761,"actor":"desktop:YDJ","action":"connector.target.allowed","resource":"external-service:tender-radar","payloadSummary":"action=renderer-execute:tender.claim targetTenderId=1541667604bd494db900e0bf1440b5b8","decision":"allowed"}
+{"id":"86521879-a3e6-4853-93f1-c63634e32fb8","ts":1797159397847,"actor":"desktop:YDJ","action":"connector.action.completed","resource":"external-service:tender-radar","payloadSummary":"action=tender.claim requestId=6cc184bc-2641-4c20-b6fd-304733020763","decision":"allowed"}
+{"id":"e92671a0-9d77-429e-9b55-ec0328aa6c7e","ts":1797159423430,"actor":"desktop:YDJ","action":"connector.target.allowed","resource":"external-service:tender-radar","payloadSummary":"action=renderer:tender.release targetTenderId=1541667604bd494db900e0bf1440b5b8","decision":"allowed"}
+{"id":"e9b1b3bd-4279-4be0-9168-5a98b03bf867","ts":1797159423581,"actor":"desktop:YDJ","action":"connector.target.allowed","resource":"external-service:tender-radar","payloadSummary":"action=renderer-execute:tender.release targetTenderId=1541667604bd494db900e0bf1440b5b8","decision":"allowed"}
+{"id":"84eff4b2-42c5-4cf5-8cdb-9701a4a770d4","ts":1797159423651,"actor":"desktop:YDJ","action":"connector.action.completed","resource":"external-service:tender-radar","payloadSummary":"action=tender.release requestId=1877b63f-707b-4bf8-aa38-a594ca6cd84b","decision":"allowed"}
+```
+
+审计里的 `requestId` 是客户端自己生成的 uuid（`6cc184bc…` / `1877b63f…`），与平台回的
+`x-request-id`（`b53504da…` / `52b18a24…`）是两个号，两对都在上面。
+
+**口径说明（未实测的部分，直说）**：平台侧的审计表本机读不到——桌面只允许 `/v1/*`，
+平台审计是 `/api/v1/radar/admin/audit`（管理员），我没有从应用发出这条请求的通道。按部署 tag
+`d627ec7` 的 `internal/radar/access/access.go:197/227`，平台会记 `radar_tender_claimed` 与
+`radar_tender_released` 两条审计事件，并在 `radar_claim` **表**里留一行（释放时写 `released_at`）。
+`radar_claim` 是表名，不是审计动作名——如果验收要的是平台侧那两行，需要平台同学从库里取/贴。
+应用能看到的最接近痕迹是商机时间线：`kind=claimed, title=认领商机, at=2026-12-13T18:56:40+08:00`。
+
+### 4. 本机目录没有变动
+
+`%LOCALAPPDATA%\SparkiiDesktop\data\agent-data\tender-radar\YDJ\personal\store.json`：
+`keys=[manual,shared,overlays,isolatedSessions,privacy,privacyRevision,privacyState]`，
+`shared` 长度 **0**，整个文件既不含 `15416676` 也不含 `0244e58a` → 认领/释放走的是平台，不是本机清单。
+
+### 5. 确认框（自动化口径，写明）
+
+两条写操作都弹了原生确认框（`dialog.showMessageBox`，`message=确认操作`）；本次用驱动在主进程里
+把 `showMessageBox` 临时替换成返回「确认」（`response:1`），**没有改任何产品代码**，抓到的两句原文是：
+
+```
+认领商机（1541667604bd494db900e0bf1440b5b8）\n该操作会更新团队商机记录并记录审计。
+取消认领（1541667604bd494db900e0bf1440b5b8）\n该操作会更新团队商机记录并记录审计。
+```
+
+其余路径（服务端目标复核、确认前后各一次 `renderer:` / `renderer-execute:` 校验、审计）都是真跑的。
+
+### 截图
+
+`05b-claim-before.png`（无人认领：按钮「认领商机」）→ `05b-claim-after.png`（认领中：按钮「取消认领」）
+→ `05b-claim-released.png`（已释放：按钮回到「认领商机」）。
