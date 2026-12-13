@@ -1,7 +1,7 @@
 # P2 单一解析与编号 + 导出闸门：原始数据与复现方式
 
 伴生报告：`2026-12-13-p2-single-parse.md`。本文只放原始数字、命令、探针输出与截图清单。
-代码：分支 `YueDJ/p2-single-parse`，base `main` `369d1e7c`（`origin/main` 未前进）。
+代码：分支 `YueDJ/p2-single-parse`，base `main` `369d1e7c`；提交后 origin/main 前进到 `577faf34`（只改图管线测试 harness，与本次改动无文件重叠）。
 环境：Windows / Electron 44 / Node 26.14.0 / Chromium（Electron 内置）。
 
 ## 1. 单测（新增用例）

@@ -1,6 +1,6 @@
 # P2 单一解析与编号 + 导出闸门
 
-- 分支 `YueDJ/p2-single-parse`，base `main` `369d1e7c`（开工前确认 `origin/main` 未前进）。
+- 分支 `YueDJ/p2-single-parse`，base `main` `369d1e7c`（开工前确认 `origin/main` 未前进）；提交后 `origin/main` 前进到 `577faf34`（只改图管线测试 harness，与本次改动无文件重叠）。
 - 设计依据：`artifact-pipeline-design/docs/superpowers/plans/2026-12-13-bid-writing-artifact-pipeline.md` v3.1（P2/P3 合并期，B7）。
 - 原始数据、命令、探针输出与截图清单：`2026-12-13-p2-single-parse.data.md`。
 
