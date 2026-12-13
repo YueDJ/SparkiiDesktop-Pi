@@ -3,6 +3,7 @@
 - 日期：2026-12-14｜分支 `YueDJ/figure-quality`｜base = origin/main `89cd802a`（开工时确认未前进）
 - 夹具：`silver-pebble-3mf/output/figures/*.json` 7 份**逐字复制**到 `apps/desktop/test/fixtures/figure-quality/`（不另造样例）
 - 前后对比图：`docs/superpowers/reports/p1b-figure-quality/{before,after}/<name>.png`（走管线真渲染器，1803px @300ppi，与 Word 里同源）
+  - 另有 `{before,after}/display-586/<name>.png`：等宽缩到**正文图文位 586px** 的同一张图——「字小到不可读」是显示尺寸下的判断，这两组直接对眼看。
 - 原始数据：同目录 `before.json` / `after.json`（**同一套**度量代码；before 是 `git stash` 回 base 重渲重量）；CI 与本机数一致，见 `2026-12-14-p1b-figure-quality.data.md`
 
 ## 一、7 张图的四个数（改前 → 改后）
