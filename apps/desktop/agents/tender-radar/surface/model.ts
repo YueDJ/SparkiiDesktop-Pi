@@ -571,6 +571,8 @@ export function moneyText(amount?: number): string | undefined {
   // 「¥0.1 万」（真值 1000，差 17%）；这些金额直接用元读起来才准。
   // 元档四舍五入到整元（元以下的分位不是这张卡要读的信息），所以 9999.6 →「¥10,000」，
   // 档位只由入参决定，不会出现「元档数字 + 万单位」的混合读数。
+  // 负数（如 -150）会原样渲染成「¥-150」：金额为负本身就是服务端数据问题，显示出来比藏起来好排查。
+  // 若将来加入退款/冲账语义（负数是合法的），这里要重新判一次该不该显示符号。
   if (amount < 10_000) return `¥${Math.round(amount).toLocaleString('zh-CN')}`;
   return `¥${(amount / 10_000).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} 万`;
 }

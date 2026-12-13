@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { moneyText } from '../agents/tender-radar/surface/model.js';
+import { money } from '../agents/tender-radar/surface/components/radar-list.js';
 
 /**
  * 真机 bug（Wave 3 现场）：相似案例卡片第二行显示 `¥0 万`，而同一张卡的摘要写着
@@ -56,5 +57,31 @@ describe('moneyText 金额口径', () => {
     expect(moneyText(undefined)).toBeUndefined();
     expect(moneyText(NaN)).toBeUndefined();
     expect(moneyText(Number.POSITIVE_INFINITY)).toBeUndefined();
+  });
+});
+
+/**
+ * 列表预算列（`radar-list.tsx` 的 `money()`）曾经是同一套折万逻辑的第二份副本：
+ * 小额预算同样显示 `¥0 万`。两套算法并存 = 两处真相，所以现在 `money()` 只保留它
+ * 自己的兜底语义（「待确认」），折万只在 `model.ts` 的 `moneyText` 里存在一处。
+ */
+describe('列表 money() 委托 moneyText', () => {
+  it('formats a sub-10k budget as 元 instead of ¥0 万', () => {
+    expect(money(150)).toBe('¥150');
+    expect(money(150)).not.toContain('万');
+  });
+
+  it('keeps the list-only fallback string for missing or non-finite budgets', () => {
+    expect(money(undefined)).toBe('待确认');
+    expect(money(NaN)).toBe('待确认');
+    expect(money(Number.POSITIVE_INFINITY)).toBe('待确认');
+  });
+
+  // 钉住「只有一处折万」：每一个值都必须与 moneyText 逐字相同，谁再复制一份折万逻辑就会红。
+  it('is byte-for-byte identical to moneyText for every amount', () => {
+    for (const value of [0, 150, 1200, 9999, 9999.6, 10_000, 17_227_000, 2_500_000]) {
+      expect(money(value)).toBe(moneyText(value));
+    }
+    expect(money(2_500_000)).toBe('¥250 万');
   });
 });

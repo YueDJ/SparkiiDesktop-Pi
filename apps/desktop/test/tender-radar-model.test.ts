@@ -205,7 +205,7 @@ describe('list formatting edge cases', () => {
   it('shows an explicitly zero budget instead of calling it unknown', () => {
     expect(money(undefined)).toBe('待确认');
     expect(money(Number.NaN)).toBe('待确认');
-    expect(money(0)).toBe('¥0 万');
+    expect(money(0)).toBe('¥0');
     expect(money(2_500_000)).toBe('¥250 万');
   });
 });
