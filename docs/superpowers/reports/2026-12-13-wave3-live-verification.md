@@ -138,9 +138,14 @@ similarity: 1,1,.75,.75,.75,.75,.725,.725,.725,.675,.675,.675,.675,.65,.65,.65,.
 (similarity, awardedAt) 都相同的四组内 id 降序：全部成立
 ```
 
-结论：服务端实际次序是 `similarity DESC → awardedAt DESC → id DESC`；清单里写的
-`similarity → publishedAt → id` 对 award 记录对不上（`publishedAt` 根本没发）。这是**契约措辞 vs
-实现**的差，不是客户端 bug（客户端确实没排序）。
+结论：服务端实际次序是 `similarity DESC → awardedAt DESC → id DESC`。
+
+> **2026-12-13 修正**：本报告初版在这里写的是"`publishedAt` 契约措辞对不上"，**那是误判**。平台侧核实：
+> 排序键是 DB 列 `PublishedAt`，两种 kind 共用；award 在 `similar.go:476` 把它以 `awardedAt` 发出，列表才叫
+> `publishedAt`。所以 award 回包**本来就不该**有 `publishedAt` 这个字段名，`contract-v1.md` §13.1 是对的。
+> **本报告实测的"20/20 无 `publishedAt`、`awardedAt` 20/20"，恰好是排序正确的证据，不是契约错误。**
+
+客户端确实没排序。
 
 **写操作闸门已全放开**：本机目录 `…/agent-data/tender-radar/YDJ/personal/store.json` 的 `shared`
 是空数组（`34da030f` 不在里面）；`connectorValidateTarget` 对全部 10 个写动作
@@ -163,7 +168,7 @@ generate_analysis/release/status`）都回 `ok:true`；空 id 才被挡，且挡
      （`¥${(amount/10_000).toLocaleString('zh-CN',{maximumFractionDigits:1})} 万`，150/10000 四舍五入成 0），
      渲染点 `apps/desktop/agents/tender-radar/surface/components/radar-detail.tsx:431-436`。
    - 影响面：低于 5000 元的中标金额全部显示 `¥0 万`；②③④ 的判据都不涉及它，故没有据此判 fail。
-2. **排序契约措辞**：`publishedAt DESC` 与 award 回包不符（实际 `awardedAt DESC`）——见「另两项」。
+2. ~~排序契约措辞对不上~~ **已撤回（2026-12-13）**：不是契约错——排序键是 DB 列 `PublishedAt`（两种 kind 共用），award 以 `awardedAt` 发出、列表才叫 `publishedAt`，award 回包本就不该有它。实测数据恰好证明排序正确，见「另两项」。
    这是平台侧/契约文档的事，客户端无改动需求。
 3. **② 的通过侧在现网不可验**：83 条商机里没有一条 `contentGaps` 非空。若要求真机验收这一条，
    需要平台侧造一条有缺口的商机（或把某条的解析缺口落库），否则只能停在「`[]` 不撒谎」这半条。
