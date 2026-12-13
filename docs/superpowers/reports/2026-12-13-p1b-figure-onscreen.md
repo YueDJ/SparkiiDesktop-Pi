@@ -31,6 +31,7 @@
 | 真机：删一张 PNG | **自动收敛**：`current → rendering → current` 823ms；**不出现红卡**（设计 §6：有 spec 缺位图 = `stale`，自动重编并提升）。红卡由“渲染失败”触发 | 同上 |
 | `pnpm -r typecheck` | **0 错误** | `.data.md` §2 |
 | 本机全量 `vitest run` | `404 passed / 2 failed / 3 skipped`；2 条为环境项（本机 Pi 装了 orca skills + web_fetch/web_search），与 P1a 记录同因，不在改动集 | `.data.md` §2 |
+| CI（PR #137，run 49125069194，head `199a851c`） | **绿：`Test Files 405 passed / 4 skipped (409)`、`Tests 4651 passed / 47 skipped (4698)`、0 失败，168.09s**；run 日志失败文件集为空 | 见 PR #137 |
 
 ## 本期**没有**解决什么（别误读）
 

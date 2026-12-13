@@ -107,7 +107,16 @@ Duration  206.04s
 1. `packages/agent-host/test/pi-runtime-pool-skill-isolation.test.ts`：`skills` 期望仅 `skill-alpha`，实收多 3 个本机 skill。
 2. `packages/agent-host/test/pi-sdk-host-tools.test.ts`：未配置 saddle 时期望 `[]`，实收 `web_fetch, web_search`。
 
-CI（`.github/workflows/ci.yml` = `pnpm test`）由 PR push 后的 GitHub runner 执行；runner 没有本机 skill 目录。
+CI（`.github/workflows/ci.yml` = `pnpm test`，PR #137，run 49125069194，head `199a851c`）：
+
+```text
+Test Files  405 passed | 4 skipped (409)
+     Tests  4651 passed | 47 skipped (4698)
+  Duration  168.09s
+```
+
+run 日志里的失败文件集为空（`grep -E "FAIL|Test Files|Tests  "` 无 FAIL 行）。
+本机 2 条环境失败在 CI 上不存在（runner 没有本机 skill 目录 / web 工具），与 P1a 记录同因。
 
 ## 3. 探针脚本（逐字，本机 `.verify/ui/probe2.mjs`，不进仓库）
 
