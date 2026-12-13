@@ -4,25 +4,36 @@ import { join } from 'node:path';
 import type { AuditStore } from '@sparkii/approval';
 import type { ContextFileBytes } from './context-files.js';
 import {
+  BID_IMPORT_ACTION,
+  type BidImportResult,
+  type BidImportSource,
+} from './bid-import.js';
+import {
   declareExternalTool, validateExternalArgs,
   type ExternalToolDefinition, type ToolResult,
 } from '@sparkii/connectors';
 import type {
   AgentDataSimpleResult, ConnectorConfigResult, ConnectorMode,
   ConnectorPublicConfig, ConnectorRequest, ConnectorRequestResult, ConnectorSubscribeResult,
-  DraftPromptContext,
 } from '../preload/api-types.js';
 
-export interface ExternalContextOpenRequest {
+/**
+ * 工具通道的交接入口（PR-2）。**只留一个函数**：与按钮路径调的是**同一个**
+ * `sparkii:bidImportTender` 实现（`bid-import.ts` 的 `createBidImportCommand`），
+ * 这里不再有第二份「建会话」代码。
+ *
+ * 返回值就是命令的类型化结果，`invokeTool` 只负责把它翻译成 `ToolResult`。
+ */
+export type ExternalBidImporter = (request: {
+  owner: string;
+  serviceId: string;
   agentId: string;
   action: string;
-  context: DraftPromptContext;
-  files?: ContextFileBytes[];
-}
-export type ExternalContextOpenResult = { ok: true; data?: unknown } | Extract<AgentDataSimpleResult, { ok: false }>;
-export type ExternalLocalActionResult = { ok: true; data?: unknown } | Extract<AgentDataSimpleResult, { ok: false }>;
-export type ExternalContextOpener = (owner: string, request: ExternalContextOpenRequest) => Promise<ExternalContextOpenResult>;
+  targetTenderId: string;
+  source: BidImportSource;
+}) => Promise<BidImportResult>;
 
+export type ExternalLocalActionResult = { ok: true; data?: unknown } | Extract<AgentDataSimpleResult, { ok: false }>;
 export interface ExternalServiceDefinition {
   id: string;
   defaultMode: ConnectorMode;
@@ -282,7 +293,11 @@ export class ExternalServiceHub {
   private readonly subscriptionOwners = new Map<string, string>();
   private readonly configDir: string;
   private readonly fetchImpl: typeof fetch;
-  private contextOpener: ExternalContextOpener | undefined;
+  /**
+   * 唯一的导入入口（与按钮入 `sparkii:bidImportTender` 共用一个实例）。
+   * 未注入时工具通道 fail-closed（`CONTEXT_OPEN_UNAVAILABLE`）。
+   */
+  private bidImporter: ExternalBidImporter | undefined;
   /** 已记过日志的明文平台 origin：只记一次，发版后能数部署数。 */
   private readonly plaintextOriginsLogged = new Set<string>();
 
@@ -302,7 +317,7 @@ export class ExternalServiceHub {
     this.services.set(definition.id, definition);
   }
 
-  setContextOpener(opener: ExternalContextOpener): void { this.contextOpener = opener; }
+  setBidImporter(importer: ExternalBidImporter): void { this.bidImporter = importer; }
 
   private service(id: unknown): ExternalServiceDefinition {
     if (typeof id !== 'string' || !SERVICE_ID.test(id) || !this.services.has(id)) throw new ConnectorServiceError('UNKNOWN_SERVICE', 'unknown external service');
@@ -1040,28 +1055,59 @@ export class ExternalServiceHub {
     return result.ok ? { ok: true } : error(result.error.code, result.error.message);
   }
 
-  async contextFiles(owner: string, serviceId: string, targetTenderId: string, action = 'openAgentWithContext'): Promise<{ ok: true; files: ContextFileBytes[]; target: Record<string, unknown> } | { ok: false; error: { code: string; message: string } }> {
+  /**
+   * 导入命令的服务端复核（PR-2 / plan §6-C1-1）：**整条链只走这上一次**。
+   * 语义与 `teamTarget` 逐字一致（目录门 + 角色 + `GET /v1/tenders/:id` 回等 id
+   * 且 `privacy === 'team'` + 同语义审计），只是把 target 交回去给调用方复用，
+   * 不再要求调用方重复验证（今天那条链是 3 次 `/v1/me` + 3 次 `/v1/tenders`）。
+   */
+  async resolveImportTarget(
+    owner: string, serviceId: string, targetTenderId: string, action = BID_IMPORT_ACTION,
+  ): Promise<{ ok: true; target: Record<string, unknown> } | { ok: false; error: { code: string; message: string } }> {
+    return this.teamTarget(owner, serviceId, targetTenderId, action);
+  }
+
+  /**
+   * 附件 0..n：吃**已验证**的 target，不再复核。
+   * `target.attachments` 为空是合法的（`ok:true, files: []` —— item 81 / plan §6-C6）。
+   */
+  async loadImportAttachments(input: {
+    owner: string; serviceId: string; targetTenderId: string;
+    target: Record<string, unknown>; action?: string;
+  }): Promise<{ ok: true; files: ContextFileBytes[] } | { ok: false; error: { code: string; message: string } }> {
+    const { owner, serviceId, targetTenderId, target } = input;
+    const action = input.action ?? BID_IMPORT_ACTION;
     const service = this.service(serviceId);
-    const target = await this.teamTarget(owner, serviceId, targetTenderId, action);
-    if (!target.ok) return target;
-    if (!service.contextFiles) return { ok: true, files: [], target: target.target };
+    if (!service.contextFiles) return { ok: true, files: [] };
     try {
       const result = await service.contextFiles({
-        owner, targetTenderId, target: target.target,
+        owner, targetTenderId, target,
         request: (request) => this.transportRequest(owner, serviceId, request),
       });
-      if (!result.ok || !Array.isArray(result.files)) return { ok: false, error: { code: 'CONTEXT_FILES_DENIED', message: 'context files are unavailable' } };
-      const rechecked = await this.teamTarget(owner, serviceId, targetTenderId, `${action}:context-files`);
-      if (!rechecked.ok) return { ok: false, error: rechecked.error };
-      if (JSON.stringify(rechecked.target) !== JSON.stringify(target.target)) {
-        await this.audit(owner, 'target.changed_denied', serviceId, 'denied', { action, targetTenderId }).catch(() => undefined);
-        return { ok: false, error: { code: 'TARGET_CHANGED', message: 'team target changed while context files were loaded' } };
+      if (!result.ok || !Array.isArray(result.files)) {
+        return { ok: false, error: { code: 'CONTEXT_FILES_DENIED', message: 'context files are unavailable' } };
       }
-      await this.audit(owner, 'context.files_loaded', serviceId, 'allowed', { action, targetTenderId, count: String(result.files.length) }).catch(() => undefined);
-      return { ok: true, files: result.files, target: rechecked.target };
+      await this.audit(owner, 'context.files_loaded', serviceId, 'allowed', {
+        action, targetTenderId, count: String(result.files.length),
+      }).catch(() => undefined);
+      return { ok: true, files: result.files };
     } catch {
       return { ok: false, error: { code: 'CONTEXT_FILES_DENIED', message: 'context files are unavailable' } };
     }
+  }
+
+  /**
+   * `context.opened` / `context.blocked` 的唯一写入点（事件名 / `action` / `targetTenderId`
+   * 与今天一字不改）。导入命令两条入口共用它，保证失败时**正好一条** `context.blocked`。
+   */
+  async recordContextEvent(
+    owner: string, serviceId: string,
+    event: 'context.opened' | 'context.blocked',
+    metadata: { action: string; targetTenderId: string },
+  ): Promise<void> {
+    await this.audit(owner, event, serviceId, event === 'context.opened' ? 'allowed' : 'denied', {
+      action: metadata.action, targetTenderId: metadata.targetTenderId,
+    });
   }
 
   async invokeLocalAction(owner: string, serviceId: string, action: unknown, raw: unknown): Promise<ExternalLocalActionResult> {
@@ -1109,9 +1155,18 @@ export class ExternalServiceHub {
     if (declaration.local) return { ok: false, error: { code: 'LOCAL_TOOL_UNAVAILABLE', message: 'local tool executor is unavailable' } };
     const targetArgument = service.targetArgument;
     const hasTarget = Boolean(targetArgument && Object.prototype.hasOwnProperty.call(declaration.params.properties ?? {}, targetArgument));
+    // 交接型工具：复核与建会话都在导入命令里做（它只做一次），这里不许先跑 teamTarget，
+    // 否则同一条链又多一次 `/v1/me` + `/v1/tenders` 往返。
+    const handsOff = Boolean(declaration.contextHandoff);
     let targetTenderId: string | undefined;
     let target: { ok: true; target: Record<string, unknown> } | { ok: false; error: { code: string; message: string } } | undefined;
-    if (hasTarget) {
+    if (hasTarget && handsOff) {
+      const raw = targetArgument ? args[targetArgument] : undefined;
+      if (!this.safeTargetId(raw)) return { ok: false, error: { code: 'INVALID_ARGS', message: 'targetTenderId must be a safe string id' } };
+      targetTenderId = raw;
+      // 角色先判一次（与 teamTarget 内的顺序一致，但只有角色，没有第二次 target 校验）：
+      // 命令内部的 resolveImportTarget 仍会把角色与 GET 走完，因此这里**不**调用。
+    } else if (hasTarget) {
       if (!targetArgument || !this.safeTargetId(args[targetArgument])) return { ok: false, error: { code: 'INVALID_ARGS', message: 'targetTenderId must be a safe string id' } };
       targetTenderId = args[targetArgument];
       target = await this.teamTarget(owner, serviceId, targetTenderId, toolName);
@@ -1120,7 +1175,7 @@ export class ExternalServiceHub {
       const role = await this.externalRole(owner, serviceId);
       if (!role.ok) return { ok: false, error: role.error };
     }
-    if (service.remoteExecutor) {
+    if (!handsOff && service.remoteExecutor) {
       try {
         const result = await service.remoteExecutor({
           toolName, args, owner,
@@ -1140,31 +1195,42 @@ export class ExternalServiceHub {
       }
     }
     if (declaration.contextHandoff) {
-      if (!target?.ok) return { ok: false, error: { code: 'TARGET_DENIED', message: 'context handoff requires a team target' } };
-      if (!this.contextOpener) {
+      // PR-2：交接 = **调同一个命令**（按钮路径的那个），不再在这里建第二份会话，
+      // 也不再自己跑 teamTarget / contextFiles（那就成了重复判定 + 重复审计）。
+      // 复核、附件、建会话、提交、回滚、`context.opened|blocked` 全在命令内部，
+      // 所以这里的 target 校验必须拖到它后面（下面 hasTarget 那段在本分支之前已跳过）。
+      if (!this.bidImporter) {
         await this.audit(owner, 'context.blocked', serviceId, 'denied', { action: toolName, targetTenderId: targetTenderId ?? '' });
         return { ok: false, error: { code: 'CONTEXT_OPEN_UNAVAILABLE', message: 'cross-agent session creation is unavailable' } };
       }
-      const files = await this.contextFiles(owner, serviceId, targetTenderId ?? '', toolName);
-      if (!files.ok) {
-        await this.audit(owner, 'context.blocked', serviceId, 'denied', { action: toolName, targetTenderId: targetTenderId ?? '' });
-        return { ok: false, error: files.error };
-      }
-      const opened = await this.contextOpener(owner, {
+      const handed = await this.bidImporter({
+        owner, serviceId,
         agentId: declaration.contextHandoff.agentId,
-        action: declaration.contextHandoff.action,
-        context: {
-          profileId: declaration.contextHandoff.agentId,
-          promptContext: { targetTenderId, tender: files.target, sourceTool: toolName },
-        },
-        files: files.files,
+        action: declaration.contextHandoff.action ?? toolName,
+        targetTenderId: targetTenderId ?? '',
+        source: 'tool',
       });
-      if (!opened.ok) {
-        await this.audit(owner, 'context.blocked', serviceId, 'denied', { action: toolName, targetTenderId: targetTenderId ?? '' });
-        return { ok: false, error: opened.error };
+      if (!handed.ok) {
+        return {
+          ok: false,
+          error: {
+            code: handed.code,
+            message: handed.message,
+            ...(handed.residue?.length ? { residue: handed.residue } : {}),
+          },
+        };
       }
-      await this.audit(owner, 'context.opened', serviceId, 'allowed', { action: toolName, targetTenderId: targetTenderId ?? '' });
-      return opened;
+      return {
+        ok: true,
+        data: {
+          sessionId: handed.sessionId,
+          workspacePath: handed.workspacePath,
+          projectId: handed.projectId,
+          importedMaterials: handed.importedMaterials,
+          reused: handed.reused,
+          note: handed.reused ? '项目已存在，已为你打开' : '项目已建好，请让用户打开标书写作',
+        },
+      };
     } else return { ok: false, error: { code: 'UNKNOWN_TOOL', message: 'tool has no registered executor' } };
   }
 }

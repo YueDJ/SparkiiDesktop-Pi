@@ -26,7 +26,8 @@
  * PR-4 的规则；本片置灰并在 PR 描述里标 follow-up）。
  */
 
-/** 导入动作名就是工具名本身；预检与 `openAgentWithContext` 两处必须传同一个值。 */
+/** 导入动作名 = 工具名本身。PR-2 之后它只出现在**主进程命令内部**（审计的 `action`），
+ *  渲染层不再自己预检（预检已删）。 */
 export const BID_IMPORT_ACTION = 'bid.create_project';
 export const BID_IMPORT_AGENT = 'bid-writing';
 /** 进行中重复点：不是失败，是「等一下」，所以 UI 侧只置灰、不弹告警。 */
@@ -50,7 +51,7 @@ export interface BidImportFailure {
   /** F3 才有：失败后探到的那份项目（`[打开项目]` 打开它）。 */
   project?: BidImportLookup;
   /** F2 的详情里有残留路径时才填（PR-2 的回滚清单才产出它）。 */
-  residue?: string;
+  residue?: string[];
   /** 平台返回的请求 id（`[看原因]` 里可复制；拿不到就不显示这一行）。 */
   requestId?: string;
 }
@@ -96,6 +97,11 @@ const KNOWN: Record<string, Copy> = {
   PLATFORM_EXPIRED: EXPIRED,
   PLATFORM_SESSION_EXPIRED: EXPIRED,
   PLATFORM_OFFLINE: EXPIRED,
+  // PR-2 的主进程命令码表：拒绝类落 F5，提交前失败落 F2（项目没建成，可重试）。
+  ROLE_DENIED: REJECTED('当前账号没有导入团队商机的权限'),
+  ATTACHMENT_FAILED: RETRY('商机附件没能取到，项目没有建成。'),
+  WORKSPACE_FAILED: RETRY('工作区没能准备好，项目没有建成。'),
+  PROJECT_COMMIT_FAILED: RETRY('项目文件没能写成，项目没有建成。'),
   TARGET_UNKNOWN: REJECTED('它不在本机的团队商机列表里'),
   TARGET_DENIED: REJECTED('不在你的团队可见范围内'),
   TARGET_CHANGED: REJECTED('它在导入过程中被改动了'),
@@ -114,6 +120,9 @@ const KNOWN: Record<string, Copy> = {
   SERVICE_UNAVAILABLE: RETRY('暂时连不上招标雷达服务，稍后重试即可。'),
   UNAVAILABLE: RETRY('这次导入的通道暂不可用，稍后重试即可。'),
   CONTEXT_OPEN_FAILED: RETRY('会话没能建起来，可以直接重试。'),
+  // 项目已建好、只是没打开：`settle()` 会用盘上判重改判成 F3；
+  // 判重也读不到时退到这句诚实的话，绝不说「没建成」。
+  OPEN_FAILED: { family: 'F3', channel: 'card', message: CREATED_NOT_OPENED.message, detail: CREATED_NOT_OPENED.detail, retryable: false },
   RATE_LIMITED: RETRY('操作太频繁了，稍后重试即可。'),
   QUOTA_EXCEEDED: RETRY('额度已用完，请找管理员开通后再试。'),
   INTERNAL_ERROR: RETRY('服务出了点问题，可以直接重试。'),
@@ -202,9 +211,20 @@ export interface BidImportLookup {
 }
 
 export interface BidImportDeps {
-  /** 预检：与导入走同一个动作名，否则豁免名单在不同判定点对不上。 */
-  validate(targetTenderId: string, action: string): Promise<{ ok: boolean; error?: unknown }>;
-  open(targetTenderId: string, action: string): Promise<{ ok: boolean; sessionId?: string; error?: unknown }>;
+  /**
+   * **唯一**导入命令（主进程 `sparkii:bidImportTender`）：复核一次 + 取附件 + 建会话 +
+   * 写交接单 + **提交 project.json** + 回滚 + 导航，全部在主进程。
+   * 渲染层**不再预检**（plan §6-C1-4：预检删掉，判定只在命令内部做一次）。
+   */
+  importTender(targetTenderId: string, action: string): Promise<{
+    ok: boolean;
+    sessionId?: string;
+    code?: string;
+    message?: string;
+    retryable?: boolean;
+    residue?: string[];
+    error?: unknown;
+  }>;
   /** 第二次点击：打开刚建的那个会话（不新建）。 */
   openSession?(sessionId: string): Promise<{ ok: boolean }> | void;
   /**
@@ -237,10 +257,13 @@ export interface BidImporter {
   probe(targetTenderId: string): Promise<BidImportLookup | null>;
 }
 
-const failure = (code: string, source: unknown): BidImportErr => ({
+const failure = (code: string, source: unknown, residue?: string[]): BidImportErr => ({
   ok: false,
   code: code || importCodeOf(source),
-  failure: classifyImportFailure(source ?? code),
+  failure: {
+    ...classifyImportFailure(source ?? code),
+    ...(residue && residue.length ? { residue } : {}),
+  },
 });
 
 /** 判重返回值的形状校验：会话 id 必须是非空字符串，否则当没命中。 */
@@ -323,14 +346,16 @@ export function createBidImporter(deps: BidImportDeps): BidImporter {
           return { ok: true, sessionId: found.sessionId, reused: true };
         }
       }
-      const checked = await deps.validate(targetTenderId, BID_IMPORT_ACTION);
-      if (!checked.ok) return settle(failure(importCodeOf(checked.error), checked.error ?? { code: 'IMPORT_REJECTED' }));
-      const opened = await deps.open(targetTenderId, BID_IMPORT_ACTION);
-      if (!opened.ok || typeof opened.sessionId !== 'string' || !opened.sessionId) {
-        return settle(failure(importCodeOf(opened.error), opened.error ?? { code: 'IMPORT_FAILED' }));
+      const result = await deps.importTender(targetTenderId, BID_IMPORT_ACTION);
+      if (!result.ok || typeof result.sessionId !== 'string' || !result.sessionId) {
+        return settle(failure(
+          importCodeOf(result.code) || importCodeOf(result.error),
+          result.code ? { code: result.code, message: result.message } : (result.error ?? { code: 'IMPORT_FAILED' }),
+          result.residue,
+        ));
       }
-      imported.set(targetTenderId, opened.sessionId);
-      return { ok: true, sessionId: opened.sessionId, reused: false };
+      imported.set(targetTenderId, result.sessionId);
+      return { ok: true, sessionId: result.sessionId, reused: false };
     } catch (reason) {
       return settle(failure(importCodeOf(reason), reason));
     }

@@ -42,6 +42,7 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     openAgentWithContext: (agentId, context, files) => invoke('openAgentWithContext', agentId, context, files) as ReturnType<SparkiiApi['openAgentWithContext']>,
     openAgentSession: (agentId, sessionId) => invoke('openAgentSession', agentId, sessionId) as ReturnType<SparkiiApi['openAgentSession']>,
     bidImportLookup: (agentId, targetTenderId) => invoke('bidImportLookup', agentId, targetTenderId) as ReturnType<SparkiiApi['bidImportLookup']>,
+    bidImportTender: (request) => invoke('bidImportTender', request) as ReturnType<SparkiiApi['bidImportTender']>,
     agentDataRead: (agentId, path, sessionId) => invoke('agentDataRead', agentId, path, sessionId) as ReturnType<SparkiiApi['agentDataRead']>,
     agentDataWrite: (agentId, path, content, sessionId) => invoke('agentDataWrite', agentId, path, content, sessionId) as ReturnType<SparkiiApi['agentDataWrite']>,
     agentDataList: (agentId, path, sessionId) => invoke('agentDataList', agentId, path, sessionId) as ReturnType<SparkiiApi['agentDataList']>,

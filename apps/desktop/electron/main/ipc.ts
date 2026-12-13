@@ -1,8 +1,8 @@
 import { ipcMain, dialog, app, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rm } from 'node:fs/promises';
-import { dirname, isAbsolute, join } from 'node:path';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { listPiSessions, readPiSessionEntries, connectorWriteProposal, type PiProviderInfo, type SessionSaddle, type ConnectorReadRequest, type ConnectorReadResult, type PiRuntimeRequestContext } from '@sparkii/agent-host';
 import { knowledgeConnector, sparkiiOntoConnector, SparkiiRagClient } from '@sparkii/connectors';
 import { applyThinkingLevel, createBroker, modelTargetKey, resolveModelTarget, resolveSessionModel, resolveThinkingLevel, runWorkflow, selectModel } from './workflow.js';
@@ -73,7 +73,26 @@ import type {
   ConnectorRequest, ConnectorSaveConfig, DraftPromptContext,
 } from '../preload/api-types.js';
 import type { AgentDataPrincipal } from './agent-data-service.js';
-import { promptContextPrefix, stageContextFiles, type ContextFileBytes } from './context-files.js';
+import { promptContextPrefix, stageContextFiles, type ContextFileBytes, type StagedContextFiles } from './context-files.js';
+import {
+  BID_IMPORT_ACTION,
+  BID_IMPORT_AGENT,
+  BID_IMPORT_SERVICE,
+  IMPORT_INFLIGHT_FILE,
+  createBidImportCommand,
+  findOrphanImportWorkspaces,
+  type BidImportCommitInput,
+  type BidImportHost,
+  type BidImportPartial,
+  type BidImportResult,
+  type StagedHandoff,
+} from './bid-import.js';
+import {
+  importTenderHandoff,
+  relativeToWorkspace,
+  type TenderHandoff,
+  type TenderHandoffApi,
+} from '../../shared/bid-project/tender-handoff.js';
 import { DEFAULT_CHOOSE_EXTENSIONS, grantDocumentPath, readGrantedDocumentBytes } from './document-bytes.js';
 import { isTrustedAttachmentSender, writeAttachmentForOpen } from './open-attachment.js';
 import {
@@ -2431,13 +2450,13 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     workspacePath: string | undefined,
     context: DraftPromptContext,
     externalFiles: readonly ContextFileBytes[] = [],
-  ): Promise<void> {
+  ): Promise<StagedContextFiles | undefined> {
     const contextPrefix = promptContextPrefix(context.promptContext);
     // 交接单（handoff.json）只在真有 promptContext 或外部文件时才落盘：无附件时
     // 仍建目录 + 交接单，下游 agent 才有东西可接。
     if (!context.files?.length && !externalFiles.length && context.promptContext === undefined) {
       if (contextPrefix) pendingContextPrefixes.set(sessionId, contextPrefix);
-      return;
+      return undefined;
     }
     const principal = rt.agentDataSessions?.currentDesktop(rt.subject.userId);
     if (context.files?.length && !principal) throw new Error('trusted desktop principal is unavailable');
@@ -2446,35 +2465,280 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     );
     const prefix = [contextPrefix, staged.promptPrefix].filter(Boolean).join('\n\n');
     if (prefix) pendingContextPrefixes.set(sessionId, prefix);
+    // 导入命令要拿交接目录（回滚时删 `context-*`）与暂存附件清单，所以把它交回去。
+    return staged;
   }
 
   const notifyContextOpened = (agentId: string, sessionId: string): void => {
     getWindow()?.webContents.send('sparkii:event:agent-context-opened', { ok: true, agentId, sessionId });
   };
 
-  rt.externalServices?.setContextOpener(async (owner, request) => {
-    const sourceSessionId = owner.startsWith('session:') ? owner.slice('session:'.length) : undefined;
-    if (!sourceSessionId || !rt.chatSessions.get(sourceSessionId) || !rt.agents.has(request.agentId)) return unavailable();
-    let opened: Awaited<ReturnType<typeof openOrCreateSession>> | undefined;
-    try {
-      opened = await openOrCreateSession(null, request.context);
-      const admission = await initializeSessionAdmission(opened.sessionId, null);
-      if (!admission.ok) return admission;
-      await preparePendingContext(opened.sessionId, opened.workspacePath, request.context, request.files);
-      scheduleIdleRelease(opened.sessionId);
-      notifyContextOpened(request.agentId, opened.sessionId);
-      return { ok: true, data: { sessionId: opened.sessionId, workspacePath: opened.workspacePath } };
-    } catch {
-      if (opened) {
-        openSessions.delete(opened.sessionId);
-        rt.chatSessions.delete(opened.sessionId);
-        rt.agentDataSessions?.closeSession(opened.sessionId);
-        const lease = rt.pool.getBinding(opened.sessionId)?.lease;
-        if (lease !== undefined) await rt.pool.release(opened.sessionId, lease).catch(() => undefined);
+  // ── PR-2：招标雷达 → 标书写作 的**唯一**命令 ────────────────────────────────
+  //
+  // 这里实现 `bid-import.ts` 的 host（所有副作用），命令本身只管顺序/锁/码表/审计。
+  // 两条入口（雷达按钮 `sparkii:bidImportTender` 与工具通道
+  // `setBidImporter`）**调的是同一个实例**，所以单飞、幂等、审计都只有一份。
+
+  const importInflightPath = (workspacePath: string): string => join(workspacePath, IMPORT_INFLIGHT_FILE);
+
+  /**
+   * 崩溃窗口第一层（plan §4.3-1）：分配工作区之后、写交接单之前落一个标记；
+   * 提交成功或任何 `ok:false` 路径都会删它。启动扫描（下面）只看它做证据，不自动删。
+   */
+  const markImportInflight = async (workspacePath: string, info: { targetTenderId: string; sessionId: string }): Promise<void> => {
+    await mkdir(workspacePath, { recursive: true });
+    await writeFile(importInflightPath(workspacePath), JSON.stringify({ ...info, startedAt: Date.now() }), 'utf8');
+  };
+
+  /** 删掉崩溃标记（成功/失败都调；`rm force` 幂等，所以重调无害）。 */
+  const clearImportInflight = async (workspacePath: string | undefined): Promise<void> => {
+    if (!workspacePath) return;
+    await rm(importInflightPath(workspacePath), { force: true }).catch(() => undefined);
+  };
+
+  /**
+   * 主进程侧的 fenced 工作区端口（`writeProject` / `importTenderHandoff` 共用）。
+   * 全部操作都按 `sessionId` 走 `workspaceFiles`（Workspace Admission + 审计 + 保留目录/重解析点拒绝），
+   * **不**另开一条写盘路径（plan §6-C2 / PR-2 任务第 4 条）。会话必须在调用前已经存在。
+   */
+  const importWorkspaceApi = (sessionId: string): TenderHandoffApi => {
+    const call = (op: WorkspaceFileOp) => async (req: { sessionId?: string; path: string; content?: string; bytesBase64?: string }) =>
+      workspaceFiles.execute(op, {
+        sessionId,
+        path: req.path,
+        ...(typeof req.content === 'string' ? { content: req.content } : {}),
+        ...(typeof req.bytesBase64 === 'string' ? { bytesBase64: req.bytesBase64 } : {}),
+      });
+    return {
+      workspaceRead: call('read'),
+      workspaceReadBytes: call('readBytes'),
+      workspaceWrite: call('write'),
+      workspaceWriteBytes: call('writeBytes'),
+      workspaceList: call('list'),
+      workspaceMkdir: call('mkdir'),
+      workspaceDelete: call('delete'),
+      parseDocumentPreview: (path, scopedSessionId) => parseDocumentPreviewFor(path, scopedSessionId ?? sessionId),
+      // 提交点之后才调，失败不能把已建好的项目报成失败（调用方已 try/catch）。
+      setChatTitle: (id, title, source) => applyChatTitle(id, title, source),
+    };
+  };
+
+  /**
+   * 零残留（plan §4.2 九项）：一次导入失败必须做到什么都没留下。
+   * 复用现成原语（`withSessionDeletion` / `chatSessions.delete` / Pi jsonl 删除），
+   * **只在本次 auto 分配时**删工作区目录（用户指定路径一律不删）。
+   * 清不掉的路径作为 `residue` 返回，不抛、不吞。
+   */
+  const rollbackImport = async (partial: BidImportPartial): Promise<string[]> => {
+    const residue = new Set<string>();
+    const { sessionId, workspacePath, autoAllocated, contextDir } = partial;
+    if (sessionId) {
+      try {
+        await withSessionDeletion(sessionId, async () => {
+          const rec = rt.chatSessions.get(sessionId);
+          // 4：Pi jsonl 的文件名要在删行**之前**取（删完就查不到记录了）。
+          let deletedFile: string | undefined;
+          try { deletedFile = rt.chatSessions.rawPiSessionFile(sessionId); } catch { deletedFile = undefined; }
+          // 7：内存来源索引；6：外部服务 / agentData 会话；5：上下文前缀。
+          rt.memory?.markSourcesDeleted(sessionId, rec?.workspacePath ?? workspacePath);
+          rt.externalServices?.closeSession(sessionId);
+          rt.agentDataSessions?.closeSession(sessionId);
+          pendingContextPrefixes.delete(sessionId);
+          // 9：`context-*` 交接目录（会话行还在，所以能走 fenced delete）。
+          if (contextDir && workspacePath && existsSync(join(workspacePath, contextDir))) {
+            const removed = await workspaceFiles.execute('delete', { sessionId, path: contextDir });
+            if (!removed.ok) residue.add(`${workspacePath}/${contextDir}`);
+          }
+          // 3：会话行。
+          rt.chatSessions.delete(sessionId);
+          // 4：Pi jsonl（与 `deleteChatSession` 同口径：先记录里的文件名，再回落到扫目录）。
+          try {
+            if (deletedFile) await rm(deletedFile, { force: true });
+            else {
+              const found = (await listPiSessions(join(rt.piAgentDir, 'sessions'))).find((s) => s.id === sessionId);
+              if (found) await rm(found.path, { force: true });
+            }
+          } catch {
+            residue.add(`pi-session:${sessionId}`);
+          }
+        });
+      } catch {
+        // `withSessionDeletion` 自己的失败（会话在删除期间被重新绑定）：至少把行删了。
+        try { rt.chatSessions.delete(sessionId); } catch { /* ignore */ }
+        residue.add(`session:${sessionId}`);
       }
-      return { ok: false, error: { code: 'CONTEXT_OPEN_FAILED', message: 'cross-agent session creation failed' } };
     }
+    // 8：**只**删本次 auto 分配的工作区目录（里面已包含上面清掉的 context-*）。
+    if (autoAllocated && workspacePath) {
+      try {
+        await rm(workspacePath, { recursive: true, force: true });
+      } catch {
+        residue.add(workspacePath);
+      }
+      if (existsSync(workspacePath)) residue.add(workspacePath);
+    }
+    // 崩溃标记：失败路径也要删（plan §4.3-1）。
+    await clearImportInflight(workspacePath);
+    return [...residue];
+  };
+
+  const bidImportHost: BidImportHost = {
+    resolveTarget: ({ owner, serviceId, targetTenderId, action }) => rt.externalServices!.resolveImportTarget(owner, serviceId, targetTenderId, action),
+    loadAttachments: ({ owner, serviceId, targetTenderId, target, action }) => rt.externalServices!.loadImportAttachments({
+      owner, serviceId, targetTenderId, target, action,
+    }),
+    findExisting: async ({ agentId, targetTenderId }) => {
+      // 与 `sparkii:bidImportLookup` 同一套扫描（按工作区去重 + mtime 缓存），不另写遍历器。
+      const rows = rt.chatSessions.list()
+        .filter((record) => record.profileId === agentId)
+        .map((record) => ({ id: record.id, workspacePath: record.workspacePath }));
+      const hit = await resolveProjectTitles.findLatestBySource(rows, (source) => source.targetTenderId === targetTenderId);
+      if (!hit) return null;
+      return {
+        sessionId: hit.sessionId,
+        ...(hit.projectId ? { projectId: hit.projectId } : {}),
+        ...(hit.workspacePath ? { workspacePath: hit.workspacePath } : {}),
+      };
+    },
+    openExisting: (sessionId) => { notifyContextOpened(BID_IMPORT_AGENT, sessionId); },
+    createSession: async ({ agentId, promptContext, files }) => {
+      // 先分配工作区（import 永远走 auto 分配），再建会话：fenced 写盘要求会话先存在。
+      const allocation = allocateAutoWorkspace(app.getPath('documents'), agentId);
+      const workspacePath = allocation.workspacePath;
+      let sessionId = '';
+      let contextDir = '';
+      try {
+        const opened = await openOrCreateSession(null, { profileId: agentId, workspacePath, workspaceKind: 'auto' });
+        sessionId = opened.sessionId;
+        const resolvedWorkspace = opened.workspacePath ?? workspacePath;
+        // 崩溃窗口标记：分配工作区之后、写交接单之前。
+        await markImportInflight(resolvedWorkspace, { targetTenderId: String(promptContext.targetTenderId ?? ''), sessionId });
+        // 裸 return → 抛：admission 失败**必须**走同一条回滚（plan §4.4）。
+        const admission = await initializeSessionAdmission(sessionId, null);
+        if (!admission.ok) throw new Error(admission.error.message);
+        const staged = await preparePendingContext(
+          sessionId, resolvedWorkspace, { profileId: agentId, promptContext }, files,
+        );
+        const dirAbsolute = staged?.handoffPath
+          ? dirname(staged.handoffPath)
+          : (staged?.paths[0] ? dirname(staged.paths[0]) : '');
+        contextDir = dirAbsolute ? relativeToWorkspace(resolvedWorkspace, dirAbsolute) ?? '' : '';
+        const handoff: StagedHandoff = {
+          sparkiiHandoff: 1,
+          createdAt: Date.now(),
+          promptContext: promptContext as StagedHandoff['promptContext'],
+          files: (staged?.paths ?? []).map((path) => ({ name: basename(path), path })),
+        };
+        scheduleIdleRelease(sessionId);
+        return {
+          ok: true as const,
+          sessionId,
+          workspacePath: resolvedWorkspace,
+          autoAllocated: true,
+          contextDir,
+          handoff,
+        };
+      } catch (error) {
+        return {
+          ok: false as const,
+          error: { code: 'WORKSPACE_FAILED', message: error instanceof Error ? error.message : 'workspace could not be prepared' },
+          partial: { ...(sessionId ? { sessionId } : {}), workspacePath, autoAllocated: true, ...(contextDir ? { contextDir } : {}) },
+        };
+      }
+    },
+    commit: async (input: BidImportCommitInput) => {
+      try {
+        const imported = await importTenderHandoff({
+          api: importWorkspaceApi(input.sessionId),
+          sessionId: input.sessionId,
+          workspacePath: input.workspacePath,
+          dir: input.contextDir,
+          handoff: { ...input.handoff } as unknown as TenderHandoff,
+        });
+        return {
+          ok: true as const,
+          projectId: imported.project.id,
+          importedMaterials: imported.saved.length,
+          residue: imported.residue,
+        };
+      } catch {
+        return { ok: false as const, error: { code: 'PROJECT_COMMIT_FAILED', message: 'project.json could not be written' } };
+      }
+    },
+    rollback: rollbackImport,
+    auditContext: async ({ owner, serviceId, event, action, targetTenderId }) => {
+      await rt.externalServices?.recordContextEvent(owner, serviceId, event, { action, targetTenderId });
+    },
+    notifyOpened: (agentId, sessionId) => { notifyContextOpened(agentId, sessionId); },
+    clearInflight: clearImportInflight,
+  };
+
+  const bidImporter = createBidImportCommand(bidImportHost);
+
+  /**
+   * 崩溃窗口第二层（plan §4.3-2）：启动扫一遍 `bid-writing/*`，只把「没有 project.json
+   * **且** 会话表里没有该工作区行」的目录写进诊断日志 + `errors.db`，**不自动删**
+   * （自动删会踩到用户手建的空目录）。
+   */
+  const reportImportOrphans = (): void => {
+    try {
+      const workspacesRoot = join(app.getPath('documents'), 'Sparkii', 'workspaces', BID_IMPORT_AGENT);
+      const orphans = findOrphanImportWorkspaces({
+        workspacesRoot,
+        sessionWorkspacePaths: rt.chatSessions.list()
+          .map((record) => record.workspacePath)
+          .filter((path): path is string => typeof path === 'string' && path.trim() !== ''),
+      });
+      if (orphans.length === 0) return;
+      const summary = orphans.map((entry) => `${entry.workspacePath}${entry.inflight ? '（有未完成标记）' : ''}`).join('；');
+      void logger.log({
+        level: 'warn',
+        msg: 'bid import orphan workspaces',
+        ctx: { count: String(orphans.length), workspaces: summary },
+      });
+      // id 稳定（同一批目录只留一行）：每次启动不复写同一条诊断（errors.db 按 id 去重）。
+      const stableId = `bid-import-cleanup:${orphans.map((entry) => basename(entry.workspacePath)).sort().join('|')}`;
+      rt.errors?.append?.({
+        id: stableId,
+        message: `待清理的标书导入目录 ${orphans.length} 个（未自动删除）：${summary}`,
+        source: 'bid-import-cleanup',
+        createdAt: Date.now(),
+      });
+    } catch {
+      /* 启动扫描不该影响启动 */
+    }
+  };
+  reportImportOrphans();
+
+  /**
+   * 唯一命令入口（按钮路径）。工具路径走 `setBidImporter` 注入的同一个实例。
+   * `source` 只用于审计/诊断，不改变语义。
+   */
+  ipcMain.handle('sparkii:bidImportTender', async (event, request: {
+    agentId?: string; targetTenderId?: string; source?: 'renderer' | 'tool';
+  }) => {
+    const principal = principalFor(event);
+    if (!principal || !rt.externalServices) {
+      return { ok: false, code: 'PLATFORM_OFFLINE', message: '平台服务不可用。', retryable: true };
+    }
+    return bidImporter.importTender({
+      agentId: typeof request?.agentId === 'string' ? request.agentId : BID_IMPORT_AGENT,
+      targetTenderId: typeof request?.targetTenderId === 'string' ? request.targetTenderId : '',
+      source: request?.source === 'tool' ? 'tool' : 'renderer',
+      owner: ownerFor(principal),
+      serviceId: BID_IMPORT_SERVICE,
+      action: BID_IMPORT_ACTION,
+    });
   });
+
+  // 工具通道：**同一个**导入命令（删掉了第二份建会话实现，plan §6-C4）。
+  rt.externalServices?.setBidImporter(async ({ owner, serviceId, agentId, action, targetTenderId, source }) => {
+    if (!rt.agents.has(agentId)) {
+      return { ok: false, code: 'TARGET_DENIED', message: '目标智能体不可用。', retryable: false } as BidImportResult;
+    }
+    return bidImporter.importTender({ agentId, targetTenderId, source, owner, serviceId, action });
+  });
+
 
   ipcMain.handle('sparkii:openChatSession', async (event, sessionId: string) => {
     const open = openSessions.get(sessionId);
@@ -2687,16 +2951,22 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     externalFiles: readonly ContextFileBytes[] = [],
   ) => {
     const { sessionId, workspacePath } = await openOrCreateSession(null, context);
+    // 本次是不是**命令自己分配**的工作区：回滚只删这种目录（用户指定路径一律不删）。
+    const autoAllocated = !context.workspacePath?.trim();
     try {
       const admission = await initializeSessionAdmission(sessionId, event);
-      if (!admission.ok) return admission;
+      if (!admission.ok) {
+        // 裸 return → 统一清理：admission 失败也必须零残留（plan §4.4）。
+        // 契约不变（调用方仍拿到 admission 的类型化结果），只是不再什么都不清。
+        await rollbackImport({ sessionId, workspacePath, autoAllocated });
+        return admission;
+      }
       await preparePendingContext(sessionId, workspacePath, context, externalFiles);
       scheduleIdleRelease(sessionId);
       return { ok: true, sessionId, workspacePath };
     } catch (error) {
-      await stopSessionRuntime(sessionId).catch(() => undefined);
-      rt.chatSessions.delete(sessionId);
-      rt.agentDataSessions?.closeSession(sessionId);
+      // 同一条回滚：会话行 / Pi jsonl / context-* / 自动分配的工作区 / 内存索引。
+      await rollbackImport({ sessionId, workspacePath, autoAllocated }).catch(() => undefined);
       throw error;
     }
   };
@@ -2709,29 +2979,47 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   ) => {
     rt.agentOf(agentId); // unknown agents fail before allocating any workspace
     if (context.externalTarget !== undefined && (files?.length || context.files?.length)) return unavailable();
-    let externalFiles: ContextFileBytes[] = [];
-    let verifiedContext: DraftPromptContext | undefined;
     if (context.externalTarget !== undefined) {
+      //
+      // PR-2：**薄封装**（只保留一个发布周期，plan §6-C1-5 / §6-C4）。内部转调唯一命令
+      // `sparkii:bidImportTender`：复核一次、取附件、建会话、写交接单、提交 project.json、
+      // 回滚、两条审计、导航全在那边；这里**不再**做预检 / `contextFiles` / 第二次建会话。
+      // 旧渲染器（PR-3 未上）仍用这个入口，1 秒内拿到 `ok:true` 且项目已建好。
       const target = context.externalTarget;
       const principal = principalFor(event);
       if (!principal || !rt.externalServices || !target || typeof target !== 'object'
         || typeof target.service !== 'string' || typeof target.targetTenderId !== 'string'
         || (target.action !== undefined && typeof target.action !== 'string')) return unavailable();
-      const checked = await rt.externalServices.validateTarget(
-        ownerFor(principal), target.service, target.targetTenderId, target.action ?? 'openAgentWithContext',
-      );
-      if (!checked.ok) return checked;
-      const files = await rt.externalServices.contextFiles(
-        ownerFor(principal), target.service, target.targetTenderId, target.action ?? 'openAgentWithContext',
-      );
-      if (!files.ok) return files;
-      externalFiles = files.files;
-      verifiedContext = {
-        ...context,
-        promptContext: { targetTenderId: target.targetTenderId, tender: files.target },
+      const imported = await bidImporter.importTender({
+        agentId,
+        targetTenderId: target.targetTenderId,
+        source: 'renderer',
+        owner: ownerFor(principal),
+        serviceId: target.service,
+        action: target.action ?? BID_IMPORT_ACTION,
+      });
+      if (!imported.ok) {
+        return {
+          ok: false,
+          error: {
+            code: imported.code,
+            message: imported.message,
+            retryable: imported.retryable,
+            ...(imported.residue?.length ? { residue: imported.residue } : {}),
+          },
+        };
+      }
+      // 导航已由命令在提交点之后发过一次：这里**不许**再发（只导航一次）。
+      return {
+        ok: true,
+        sessionId: imported.sessionId,
+        workspacePath: imported.workspacePath,
+        projectId: imported.projectId,
+        importedMaterials: imported.importedMaterials,
+        reused: imported.reused,
       };
     }
-    const result = await createSessionWithContext(event, { ...(verifiedContext ?? context), profileId: agentId, files: files ?? context.files }, externalFiles);
+    const result = await createSessionWithContext(event, { ...context, profileId: agentId, files: files ?? context.files }, []);
     if (result.ok && result.sessionId) notifyContextOpened(agentId, result.sessionId);
     return result;
   });
@@ -3126,7 +3414,13 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     return { ok: true, steering: next.steering, followUp: next.followUp };
   });
 
-  ipcMain.handle('sparkii:setChatTitle', async (_e, sessionId: string, title: string, source?: 'user' | 'agent') => {
+  /**
+   * 会话标题（`sparkii:setChatTitle` 与导入命令共用）。导入路径里它发生在**提交点之后**，
+   * 所以调用方必须把它包在 try/catch（标题只是锦上添花，不能把已建好的项目报成失败）。
+   */
+  const applyChatTitle = async (
+    sessionId: string, title: string, source?: 'user' | 'agent',
+  ): Promise<{ ok: boolean; reason?: 'locked' }> => {
     const trimmed = String(title ?? '').trim();
     if (!trimmed) return { ok: false };
     if (stoppingSessions.has(sessionId)) return { ok: false };
@@ -3149,7 +3443,9 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       return { ok: true };
     }
     return { ok: true };
-  });
+  };
+  ipcMain.handle('sparkii:setChatTitle', async (_e, sessionId: string, title: string, source?: 'user' | 'agent') =>
+    applyChatTitle(sessionId, title, source));
 
   ipcMain.handle('sparkii:completeText', async (_e, sessionId: string, text: string) => {
     const open = await ensureOpenSession(sessionId);
@@ -3890,7 +4186,11 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
    * 解析管线（扫描版 PDF → structure 引擎 → OCR）。权限与 readDocumentBytes
    * 一致（已授权路径 / 会话输入 / 会话工作区），40MB 上限同源。
    */
-  ipcMain.handle('sparkii:parseDocumentPreview', async (_e, path: string, sessionId?: string | null) => {
+  /**
+   * 文档预览解析（`sparkii:parseDocumentPreview` 与导入命令共用）：导入时把附件
+   * 解析出的正文写成 `.md`，所以主进程需要一个可直接调用的版本，不必绕 IPC。
+   */
+  async function parseDocumentPreviewFor(path: string, sessionId?: string | null) {
     const rec = sessionId ? rt.chatSessions.get(sessionId) : null;
     const access = {
       inputs: parseSessionInputs(rec?.inputs),
@@ -3917,7 +4217,9 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       engine: typeof data?.engine === 'string' ? data.engine : undefined,
       meta: data?.meta ?? {},
     };
-  });
+  }
+  ipcMain.handle('sparkii:parseDocumentPreview', (_e, path: string, sessionId?: string | null) =>
+    parseDocumentPreviewFor(path, sessionId));
   ipcMain.handle('sparkii:listPendingApprovals', () => rt.gate.listPending());
   ipcMain.handle('sparkii:getPermissionModeState', (_e, agentId: string, sessionId?: string | null) => {
     const policy = rt.security?.profilePolicies.get(agentId);

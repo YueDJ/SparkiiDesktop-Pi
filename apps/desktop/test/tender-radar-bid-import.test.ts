@@ -5,17 +5,17 @@ import {
 } from '../agents/tender-radar/surface/bid-import.js';
 import { ConnectorTransport, describeError } from '../agents/tender-radar/surface/api-client.js';
 
-/** 每一次「真的建了东西」都要经过它：坏代码（每次点击都建）会让这个 spy > 1。 */
+/** 每一次「真的建了东西」都要经过它：坏代码（每次点击都建）会让这个 spy > 1。
+ *  PR-2 之后渲染层只有一个命令可调（`bidImportTender`），预检已删。 */
 function deps(overrides: Partial<BidImportDeps> = {}) {
-  const validate = vi.fn(async () => ({ ok: true }));
-  const open = vi.fn(async () => ({ ok: true, sessionId: 'bid-session-1' }));
+  const importTender = vi.fn(async () => ({ ok: true, sessionId: 'bid-session-1' }));
   const openSession = vi.fn(async () => ({ ok: true }));
-  return { validate, open, openSession, deps: { validate, open, openSession, ...overrides } as BidImportDeps };
+  return { importTender, openSession, deps: { importTender, openSession, ...overrides } as BidImportDeps };
 }
 
 describe('bid import: idempotency and single flight', () => {
   it('creates the project once for the same tender and reuses the session afterwards', async () => {
-    const { open, deps: wired } = deps();
+    const { importTender: open, deps: wired } = deps();
     const importer = createBidImporter(wired);
     const first = await importer.importOnce('demo-tender-001');
     const second = await importer.importOnce('demo-tender-001');
@@ -33,7 +33,7 @@ describe('bid import: idempotency and single flight', () => {
 
   it('answers ALREADY_IMPORTING to a concurrent second import and never opens a second session', async () => {
     let release!: (value: { ok: boolean; sessionId?: string }) => void;
-    const { open, openSession, deps: wired } = deps();
+    const { importTender: open, openSession, deps: wired } = deps();
     open.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
     const importer = createBidImporter(wired);
     const first = importer.importOnce('demo-tender-001');
@@ -50,17 +50,18 @@ describe('bid import: idempotency and single flight', () => {
     expect(openSession).not.toHaveBeenCalled();
   });
 
-  it('passes bid.create_project as the action to both judgement points', async () => {
-    const { validate, open, deps: wired } = deps();
+  it('passes bid.create_project as the action and never preflights', async () => {
+    const { importTender, deps: wired } = deps();
     const importer = createBidImporter(wired);
     await importer.importOnce('demo-tender-001');
     expect(BID_IMPORT_ACTION).toBe('bid.create_project');
-    expect(validate).toHaveBeenCalledWith('demo-tender-001', 'bid.create_project');
-    expect(open).toHaveBeenCalledWith('demo-tender-001', 'bid.create_project');
+    // 渲染层不做预检（plan §6-C1-4）：它只把一个命令调一次，动作名一直传下去。
+    expect(importTender).toHaveBeenCalledTimes(1);
+    expect(importTender).toHaveBeenCalledWith('demo-tender-001', 'bid.create_project');
   });
 
   it('does not cache a failed import (retry after a failure still creates exactly one project)', async () => {
-    const { open, deps: wired } = deps();
+    const { importTender: open, deps: wired } = deps();
     open.mockRejectedValueOnce(new Error('context file names must be unique'));
     const importer = createBidImporter(wired);
     const failed = await importer.importOnce('demo-tender-001');
@@ -82,13 +83,12 @@ describe('bid import: the “already imported” state survives a surface remoun
     const lookup = vi.fn(async (targetTenderId: string) => (targetTenderId === 'demo-tender-001'
       ? { sessionId: 'bid-session-1', projectName: '某园区直饮水设备采购', status: 'setup', importedAt: 1 } 
       : null));
-    const { open, openSession, deps: wired } = deps({ lookup });
+    const { importTender: open, openSession, deps: wired } = deps({ lookup });
     const remounted = createBidImporter(wired);
     const result = await remounted.importOnce('demo-tender-001');
-    // 命中：只切开已有会话，**一次**都不调 openAgentWithContext（不会多一份项目/一条会话）。
+    // 命中：只切开已有会话，**一次**都不调导入命令（不会多一份项目/一条会话）。
     expect(result).toEqual({ ok: true, sessionId: 'bid-session-1', reused: true });
     expect(open).not.toHaveBeenCalled();
-    expect(wired.validate).not.toHaveBeenCalled();
     expect(openSession).toHaveBeenCalledTimes(1);
     expect(openSession).toHaveBeenCalledWith('bid-session-1');
     // 按钮的次行要用到它们（项目名/状态）。
@@ -98,7 +98,7 @@ describe('bid import: the “already imported” state survives a surface remoun
   it('does not treat a hand-made project (no source) as an imported tender', async () => {
     // 主进程只认 `source.targetTenderId`：手动新建的项目没有 source，判重必须是 null。
     const lookup = vi.fn(async () => null);
-    const { open, openSession, deps: wired } = deps({ lookup });
+    const { importTender: open, openSession, deps: wired } = deps({ lookup });
     const importer = createBidImporter(wired);
     await expect(importer.probe('demo-tender-001')).resolves.toBeNull();
     await expect(importer.importOnce('demo-tender-001')).resolves.toEqual({ ok: true, sessionId: 'bid-session-1', reused: false });
@@ -120,7 +120,7 @@ describe('bid import: the “already imported” state survives a surface remoun
 
   it('falls back to a normal import when the lookup itself fails', async () => {
     const lookup = vi.fn(async () => { throw new Error('main is not ready'); });
-    const { open, deps: wired } = deps({ lookup });
+    const { importTender: open, deps: wired } = deps({ lookup });
     const importer = createBidImporter(wired);
     await expect(importer.importOnce('demo-tender-001')).resolves.toMatchObject({ ok: true, reused: false });
     expect(open).toHaveBeenCalledTimes(1);
@@ -129,8 +129,8 @@ describe('bid import: the “already imported” state survives a surface remoun
 
 describe('bid import: an unmapped code gets an honest retryable copy instead of a network failure', () => {
   it('keeps the raw code and says the project was not created', async () => {
-    const { deps: wired } = deps();
-    wired.validate = vi.fn(async () => ({ ok: false, error: { code: 'TARGET_QUARANTINED_V2', message: 'target is quarantined' } }));
+    const { importTender, deps: wired } = deps();
+    importTender.mockResolvedValueOnce({ ok: false, code: 'TARGET_QUARANTINED_V2', message: 'target is quarantined', retryable: true });
     const result = await createBidImporter(wired).importOnce('demo-tender-001');
     expect(result.ok).toBe(false);
     if (result.ok) return;

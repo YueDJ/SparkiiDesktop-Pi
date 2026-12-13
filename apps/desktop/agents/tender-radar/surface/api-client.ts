@@ -27,6 +27,22 @@ export interface TenderRadarPlatformApi {
    * `project.json.source.targetTenderId` 就是它——跨导航（surface 重挂载）也不会重复建。
    */
   bidImportLookup?(agentId: string, targetTenderId: string): Promise<{ sessionId: string; projectName?: string; status?: string; importedAt?: number } | null>;
+  /**
+   * PR-2 的唯一导入命令：主进程一次性完成「复核 → 附件 → 建会话 → 交接单 → 写 project.json
+   * → 导航」。`ok:true` 只在提交点之后；失败已在主进程回滚（`residue` 是残留清单）。
+   */
+  bidImportTender?(request: { agentId: string; targetTenderId: string; source?: 'renderer' | 'tool' }): Promise<{
+    ok: boolean;
+    sessionId?: string;
+    projectId?: string;
+    workspacePath?: string;
+    importedMaterials?: number;
+    reused?: boolean;
+    code?: string;
+    message?: string;
+    retryable?: boolean;
+    residue?: string[];
+  }>;
   /** Local (main-side) action, e.g. the view snapshot push from this surface. */
   connectorLocalAction?(service: string, action: string, args?: Record<string, unknown>, sessionId?: string): Promise<{ ok: boolean; data?: unknown; error?: string | { code?: string; message: string } }>;
   connectorRequest?(service: string, request: (Omit<TenderRadarTransportRequest, 'signal'> & { signalId?: string; action?: string })): Promise<ConnectorResponse>;

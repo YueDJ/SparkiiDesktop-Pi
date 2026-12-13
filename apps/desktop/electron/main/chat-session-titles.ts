@@ -56,8 +56,10 @@ export interface ProjectSourceTag {
   importedAt?: number;
 }
 
-/** 缓存里存的解析结果：标题、状态、来源一次解析，多个读者共用。 */
+/** 缓存里存的解析结果：标题、状态、来源、项目 id 一次解析，多个读者共用。 */
 export interface ProjectFileSummary {
+  /** `project.json.id`（导入命令返回给渲染层的那份 id）。 */
+  id?: string;
   name?: string;
   status?: string;
   source?: ProjectSourceTag;
@@ -68,6 +70,8 @@ export interface ProjectSourceHit {
   /** 该工作区的会话 id（渲染层用它 `openAgentSession`，**不**新建任何东西）。 */
   sessionId: string;
   workspacePath: string;
+  /** `project.json.id`。 */
+  projectId?: string;
   /** `project.json.name`。 */
   name?: string;
   /** `project.json.status`（`setup` / `drafting` / `exported`）。 */
@@ -139,8 +143,9 @@ async function defaultProjectMtime(workspacePath: string): Promise<number | null
 function summaryFromResult(result: FencedReadResult): ProjectFileSummary | null {
   if (!result.ok || typeof result.content !== 'string') return null;
   try {
-    const parsed = JSON.parse(result.content) as { name?: unknown; status?: unknown; source?: unknown };
+    const parsed = JSON.parse(result.content) as { id?: unknown; name?: unknown; status?: unknown; source?: unknown };
     const summary: ProjectFileSummary = {};
+    if (typeof parsed?.id === 'string' && parsed.id.trim()) summary.id = parsed.id.trim();
     if (typeof parsed?.name === 'string' && parsed.name.trim()) summary.name = parsed.name.trim();
     if (typeof parsed?.status === 'string') summary.status = parsed.status;
     const source = sourceTag(parsed?.source);
@@ -261,6 +266,7 @@ export function createProjectTitleResolver(deps: ProjectTitleResolverDeps): Proj
       hits.push({
         sessionId: group.sessionId,
         workspacePath: group.workspacePath,
+        ...(summary.id ? { projectId: summary.id } : {}),
         ...(summary.name ? { name: summary.name } : {}),
         ...(summary.status ? { status: summary.status } : {}),
         importedAt: source.importedAt ?? 0,

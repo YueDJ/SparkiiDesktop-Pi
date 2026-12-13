@@ -50,6 +50,16 @@ const TYPE_ONLY_ALLOW: ReadonlyArray<{ file: string; specifier: string; why: str
     specifier: '../../agents/bid-writing/surface/figure-converter.js',
     why: '占位图拼一个空 `DiagramSpec` 交给共用外框；同上是 type-only，运行时不引用智能体层。调色板等**值**已搬到 `shared/figures/figure-palette.ts`。',
   },
+  {
+    file: 'apps/desktop/shared/bid-project/project-list-cache.ts',
+    specifier: '../../agents/bid-writing/surface/requirement-coverage.js',
+    why: '项目列表的持久缓存只借 `RequirementSummary` 类型来标注缓存里的摘要快照；type-only。这个模块搬到 shared 是为了让主进程（PR-2 导入命令）复用同一个 `project.json` 写路径，运行时不引用智能体层。',
+  },
+  {
+    file: 'apps/desktop/shared/bid-project/project-list-cache.ts',
+    specifier: '../../agents/bid-writing/surface/project-list.js',
+    why: '同上：只借 `UnreadableProjectRef` 类型（缓存里存一份读不到的项目列表），type-only，运行时不引用智能体层。',
+  },
 ];
 
 interface Violation {

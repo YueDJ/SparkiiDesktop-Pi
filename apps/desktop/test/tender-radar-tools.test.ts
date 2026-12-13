@@ -465,52 +465,54 @@ describe('P-TR5 platform team tenders outside the local shared catalogue', () =>
     expect(privateTarget.events.some((event) => event.action === 'connector.target.denied' && event.decision === 'denied')).toBe(true);
   });
 
-  it('hands the same off-catalogue tender to bid-writing only after both handoff checks pass', async () => {
+  it('hands the off-catalogue tender to the single import command and makes no platform calls itself', async () => {
     const context = await platformReady();
-    const open = vi.fn(async () => ({ ok: true as const, data: { sessionId: 'bid-session' } }));
-    context.hub.setContextOpener(open);
-    expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'bid.create_project', { targetTenderId: PLATFORM_TEAM }, OWNER))
-      .toEqual({ ok: true, data: { sessionId: 'bid-session' } });
-    // 三遭服务端复核：交接前一遭、contextFiles 自己一遭、`:context-files` 复查一遭。
-    expect(context.calls.map((call) => `${call.method} ${new URL(call.url).pathname}`)).toEqual([
-      'GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`,
-      'GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`,
-      'GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`,
-    ]);
-    const allowed = context.events
-      .filter((event) => event.action === 'connector.target.allowed')
-      .map((event) => String(event.payloadSummary));
-    // 关键：`:context-files` 那一步也放行（只归一化 action 名，复核本身没少）。
-    expect(allowed).toEqual([
-      expect.stringContaining('action=bid.create_project '),
-      expect.stringContaining('action=bid.create_project '),
-      expect.stringContaining('action=bid.create_project:context-files'),
-    ]);
-    expect(open).toHaveBeenCalledWith(OWNER, expect.objectContaining({
-      agentId: 'bid-writing', action: 'bid.create_project',
-      context: expect.objectContaining({ promptContext: expect.objectContaining({ targetTenderId: PLATFORM_TEAM }) }),
+    // PR-2：交接入口就是按钮路径的**同一个**命令，hub 只负责转发 + 翻译结果。
+    const importer = vi.fn(async () => ({
+      ok: true as const, projectId: 'bid-1', sessionId: 'bid-session', workspacePath: '/tmp/w', importedMaterials: 1, reused: false,
     }));
-    expect(context.events.some((event) => event.action === 'connector.context.opened')).toBe(true);
+    context.hub.setBidImporter(importer);
+    expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'bid.create_project', { targetTenderId: PLATFORM_TEAM }, OWNER))
+      .toMatchObject({ ok: true, data: { sessionId: 'bid-session', projectId: 'bid-1', importedMaterials: 1 } });
+    expect(importer).toHaveBeenCalledWith({
+      owner: OWNER, serviceId: TENDER_RADAR_SERVICE, agentId: 'bid-writing',
+      action: 'bid.create_project', targetTenderId: PLATFORM_TEAM, source: 'tool',
+    });
+    // 判定只做一次（在命令内部）：这里**不**再跑 teamTarget，也就没有第二次 `/v1/me`
+    // 与第二次 `GET /v1/tenders/:id`（今天那条链是 3 + 3）。
+    expect(context.calls).toEqual([]);
+    // 两条 context.* 审计也由命令写：hub 不写第二条（否则失败时会变成两条）。
+    expect(context.events.some((event) => event.action === 'connector.context.opened'
+      || event.action === 'connector.context.blocked')).toBe(false);
   });
 
-  it('lets the open-agent handoff chain through for the same tender, :context-files step included', async () => {
-    const context = await platformReady();
-    // 渲染层预检与 `openAgentWithContext` 走的是这两步：同一个 action 先 validateTarget，再 contextFiles。
-    expect(await context.hub.validateTarget(OWNER, TENDER_RADAR_SERVICE, PLATFORM_TEAM, 'bid.create_project')).toEqual({ ok: true });
-    expect(await context.hub.contextFiles(OWNER, TENDER_RADAR_SERVICE, PLATFORM_TEAM, 'bid.create_project'))
-      .toMatchObject({ ok: true, files: [] });
-    expect(context.events.some((event) => event.action === 'connector.target.allowed'
-      && String(event.payloadSummary).includes('action=bid.create_project:context-files'))).toBe(true);
+  it('loads attachments from the already verified target without a second target check', async () => {
+    const verifiedTarget = { id: 'T-1', privacy: 'team', title: 'Team tender', attachments: [{ id: 'A-1', name: 'tender.pdf', contentType: 'application/pdf' }] };
+    const context = fixture({ target: verifiedTarget });
+    await ready(context);
+    expect(await context.hub.loadImportAttachments({
+      owner: OWNER, serviceId: TENDER_RADAR_SERVICE, targetTenderId: 'T-1',
+      target: verifiedTarget,
+      action: 'bid.create_project',
+    })).toMatchObject({ ok: true, files: [{ name: 'tender.pdf', contentType: 'application/pdf' }] });
+    // 只取附件：没有 `/v1/me`、没有 `GET /v1/tenders/:id`、没有 `:context-files` 复查。
+    expect(context.calls.map((call) => `${call.method} ${new URL(call.url).pathname}`))
+      .toEqual(['GET /v1/tenders/T-1/attachments/A-1']);
   });
 
-  it('never opens bid-writing for an off-catalogue target the server calls private', async () => {
+  it('never opens bid-writing for a target the command rejects (no second verdict in the hub)', async () => {
     const context = await platformReady({ target: { id: PLATFORM_TEAM, privacy: 'private' } });
-    const open = vi.fn(async () => ({ ok: true as const }));
-    context.hub.setContextOpener(open);
+    const importer = vi.fn(async () => ({
+      ok: false as const, code: 'TARGET_DENIED' as const, message: '这条商机不在你的团队可见范围内。', retryable: false,
+    }));
+    context.hub.setBidImporter(importer);
     expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'bid.create_project', { targetTenderId: PLATFORM_TEAM }, OWNER))
       .toMatchObject({ ok: false, error: { code: 'TARGET_DENIED' } });
-    expect(open).not.toHaveBeenCalled();
-    expect(context.events.some((event) => event.action === 'connector.context.blocked' && event.decision === 'denied')).toBe(false);
+    // hub 自己一个请求都没发：拒绝是命令里那一次 `GET /v1/tenders/:id` 得出的。
+    expect(context.calls).toEqual([]);
+    expect(importer).toHaveBeenCalledTimes(1);
+    // 失败时只有命令写的那一条 `context.blocked`：hub 这里不许再补一条。
+    expect(context.events.some((event) => event.action === 'connector.context.blocked')).toBe(false);
   });
 
   it('keeps the catalogue pre-filter for the read tools the owner did not open', async () => {
@@ -632,61 +634,66 @@ describe('P-TR5 platform team tenders outside the local shared catalogue', () =>
 });
 
 describe('P-TR2 controlled team attachment handoff', () => {
-  it('reads only attachments from the verified team target and rechecks the target afterwards', async () => {
-    const context = fixture({ target: {
+  it('reads only attachments from the already verified team target (no re-check)', async () => {
+    const verifiedTarget = {
       id: 'T-1', privacy: 'team', title: 'Team tender',
       attachments: [{ id: 'A-1', name: '../招标 需求.pdf', contentType: 'application/pdf', parseStatus: 'parsed' }],
-    } });
+    };
+    const context = fixture({ target: verifiedTarget });
     await ready(context);
-    const result = await context.hub.contextFiles(OWNER, TENDER_RADAR_SERVICE, 'T-1', 'button');
+    const result = await context.hub.loadImportAttachments({
+      owner: OWNER, serviceId: TENDER_RADAR_SERVICE, targetTenderId: 'T-1', target: verifiedTarget, action: 'bid.create_project',
+    });
     expect(result).toMatchObject({ ok: true, files: [{ name: '______.pdf', contentType: 'application/pdf' }] });
     if (result.ok) expect(new Uint8Array(result.files[0].bytes)).toEqual(new Uint8Array([7, 8, 9]));
-    expect(context.calls.filter((call) => new URL(call.url).pathname === '/v1/tenders/T-1')).toHaveLength(2);
-    expect(context.calls.filter((call) => new URL(call.url).pathname === '/v1/tenders/T-1/attachments/A-1')).toHaveLength(1);
+    // 一次附件 GET，**没有**第二次 `GET /v1/tenders/T-1`、没有 `/v1/me`。
+    expect(context.calls.map((call) => `${call.method} ${new URL(call.url).pathname}`))
+      .toEqual(['GET /v1/tenders/T-1/attachments/A-1']);
   });
 
-  it('passes verified team bytes into the generic opener for the chat tool path', async () => {
+  it('downloads the attachments for the command (bytes are the command input, not a chat prompt)', async () => {
     const context = fixture({ target: {
       id: 'T-1', privacy: 'team', title: 'Team tender',
       attachments: [{ id: 'A-1', name: 'tender.pdf', contentType: 'application/pdf', parseStatus: 'parsed' }],
     } });
     await ready(context);
-    const open = vi.fn(async () => ({ ok: true as const, data: { sessionId: 'bid-session' } }));
-    context.hub.setContextOpener(open);
-    expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'bid.create_project', { targetTenderId: 'T-1' }, OWNER))
-      .toMatchObject({ ok: true, data: { sessionId: 'bid-session' } });
-    expect(open).toHaveBeenCalledWith(OWNER, expect.objectContaining({
-      agentId: 'bid-writing', action: 'bid.create_project',
-      context: expect.objectContaining({ promptContext: expect.objectContaining({ targetTenderId: 'T-1', sourceTool: 'bid.create_project' }) }),
-      files: [expect.objectContaining({ name: 'tender.pdf', bytes: new Uint8Array([7, 8, 9]) })],
+    const importer = vi.fn(async () => ({
+      ok: true as const, projectId: 'bid-1', sessionId: 'bid-session', workspacePath: '/tmp/w', importedMaterials: 1, reused: false,
     }));
+    context.hub.setBidImporter(importer);
+    expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'bid.create_project', { targetTenderId: 'T-1' }, OWNER))
+      .toMatchObject({ ok: true, data: { sessionId: 'bid-session', note: expect.stringContaining('项目已建好') } });
+    // 工具路径没有自己的建会话/取附件实现：它只调一次命令，也不发平台请求。
+    expect(importer).toHaveBeenCalledTimes(1);
+    expect(context.calls).toEqual([]);
   });
 
-  it('rejects attachments when the team target content changes during download', async () => {
-    const context = fixture({
-      target: { id: 'T-1', privacy: 'team', title: 'Before', attachments: [{ id: 'A-1', name: 'tender.pdf', contentType: 'application/pdf', parseStatus: 'parsed' }] },
-      onAttachment: (setTarget) => setTarget({ id: 'T-1', privacy: 'team', title: 'After', attachments: [{ id: 'A-1', name: 'tender.pdf', contentType: 'application/pdf', parseStatus: 'parsed' }] }),
-    });
+  it('reports a failed attachment download as a typed attachment failure', async () => {
+    const failingTarget = {
+      id: 'T-1', privacy: 'team', title: 'Team tender',
+      // fixture 只实现了 A-1 那一条附件路由：A-404 会真的拿到 404。
+      attachments: [{ id: 'A-404', name: 'tender.pdf', contentType: 'application/pdf', parseStatus: 'parsed' }],
+    };
+    const context = fixture({ target: failingTarget });
     await ready(context);
-    expect(await context.hub.contextFiles(OWNER, TENDER_RADAR_SERVICE, 'T-1', 'button'))
-      .toMatchObject({ ok: false, error: { code: 'TARGET_CHANGED' } });
-    expect(context.events.some((event) => event.action === 'connector.target.changed_denied' && event.decision === 'denied')).toBe(true);
+    expect(await context.hub.loadImportAttachments({
+      owner: OWNER, serviceId: TENDER_RADAR_SERVICE, targetTenderId: 'T-1', target: failingTarget, action: 'bid.create_project',
+    })).toMatchObject({ ok: false, error: { code: 'CONTEXT_FILES_DENIED' } });
   });
 
-  it('fails closed without downloading when the target is private or becomes private during handoff', async () => {
+  it('fails closed without downloading when the target is private or forged', async () => {
     const privateContext = fixture({ target: { id: 'T-1', privacy: 'private' } });
     await ready(privateContext);
-    expect(await privateContext.hub.contextFiles(OWNER, TENDER_RADAR_SERVICE, 'T-1', 'button'))
+    // 这一次复核就是命令内部那一次：private 必须落 TARGET_DENIED（不许并进 TARGET_UNKNOWN）。
+    expect(await privateContext.hub.resolveImportTarget(OWNER, TENDER_RADAR_SERVICE, 'T-1', 'bid.create_project'))
       .toMatchObject({ ok: false, error: { code: 'TARGET_DENIED' } });
     expect(privateContext.calls.some((call) => call.url.includes('/attachments/'))).toBe(false);
 
-    const changedContext = fixture({
-      target: { id: 'T-1', privacy: 'team', attachments: [{ id: 'A-1', name: 'tender.pdf', contentType: 'application/pdf', parseStatus: 'parsed' }] },
-      onAttachment: (setTarget) => setTarget({ id: 'T-1', privacy: 'private' }),
-    });
-    await ready(changedContext);
-    expect(await changedContext.hub.contextFiles(OWNER, TENDER_RADAR_SERVICE, 'T-1', 'button'))
+    const forgedContext = fixture({ target: { id: 'T-OTHER', privacy: 'team' } });
+    await ready(forgedContext);
+    expect(await forgedContext.hub.resolveImportTarget(OWNER, TENDER_RADAR_SERVICE, 'T-1', 'bid.create_project'))
       .toMatchObject({ ok: false, error: { code: 'TARGET_DENIED' } });
+    expect(forgedContext.calls.some((call) => call.url.includes('/attachments/'))).toBe(false);
   });
 });
 
@@ -998,46 +1005,46 @@ describe('P-TR5 tool dispatch and idempotency', () => {
     expect(context.calls.filter((call) => call.method === 'GET' && new URL(call.url).pathname === '/v1/tenders/T-1')).toHaveLength(2);
   });
 
-  it('bid.create_project fails closed when the cross-agent session opener is unavailable', async () => {
+  it('bid.create_project fails closed when the import command is not wired', async () => {
     const context = fixture();
     await ready(context);
     const result = await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'bid.create_project', { targetTenderId: 'T-1' }, OWNER);
     expect(result).toMatchObject({ ok: false, error: { code: 'CONTEXT_OPEN_UNAVAILABLE' } });
-    expect(context.calls.every((call) => call.method === 'GET')).toBe(true);
-    expect(context.events.some((event) => event.action === 'connector.context.blocked' && event.decision === 'denied')).toBe(true);
+    expect(context.calls).toEqual([]);
+    // 命令根本没跑：这一条是唯一的一条（没有命令内的第二条）。
+    expect(context.events.filter((event) => event.action === 'connector.context.blocked')).toHaveLength(1);
   });
 
-  it('bid.create_project opens bid-writing through the generic context bridge after target validation', async () => {
+  it('bid.create_project delegates to the one command and reports the built project', async () => {
     const context = fixture();
     await ready(context);
-    const opener = vi.fn(async () => ({ ok: true as const, data: { sessionId: 'bid-session' } }));
-    context.hub.setContextOpener(opener);
+    const importer = vi.fn(async () => ({
+      ok: true as const, projectId: 'bid-9', sessionId: 'bid-session', workspacePath: '/tmp/w', importedMaterials: 0, reused: false,
+    }));
+    context.hub.setBidImporter(importer);
     const result = await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'bid.create_project', { targetTenderId: 'T-1' }, OWNER);
-    expect(result).toEqual({ ok: true, data: { sessionId: 'bid-session' } });
-    expect(opener).toHaveBeenCalledWith(OWNER, {
-      agentId: 'bid-writing', action: 'bid.create_project',
-      context: {
-        profileId: 'bid-writing',
-        promptContext: {
-          targetTenderId: 'T-1',
-          tender: expect.objectContaining({ id: 'T-1', privacy: 'team', title: 'Team tender' }),
-          sourceTool: 'bid.create_project',
-        },
-      },
-      files: [],
+    expect(result).toMatchObject({ ok: true, data: { sessionId: 'bid-session', projectId: 'bid-9', importedMaterials: 0 } });
+    expect(importer).toHaveBeenCalledWith({
+      owner: OWNER, serviceId: TENDER_RADAR_SERVICE, agentId: 'bid-writing',
+      action: 'bid.create_project', targetTenderId: 'T-1', source: 'tool',
     });
-    expect(context.calls.every((call) => call.method === 'GET')).toBe(true);
-    expect(context.events.some((event) => event.action === 'connector.context.opened')).toBe(true);
+    // 命令内部才发平台请求（复核 + 附件）；hub 这里一个都不发。
+    expect(context.calls).toEqual([]);
+    // `context.opened` 由命令写（按钮/工具只写一条）：hub 不许再补。
+    expect(context.events.filter((event) => String(event.action).startsWith('connector.context.'))).toHaveLength(0);
   });
 
-  it('bid.create_project never opens a session for a private or forged target', async () => {
+  it('bid.create_project fails closed for a forged target before calling the command', async () => {
     const context = fixture({ target: { id: 'T-1', privacy: 'private' } });
     await ready(context);
-    const opener = vi.fn(async () => ({ ok: true as const }));
-    context.hub.setContextOpener(opener);
-    expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'bid.create_project', { targetTenderId: 'T-1' }, OWNER))
-      .toMatchObject({ ok: false, error: { code: 'TARGET_DENIED' } });
-    expect(opener).not.toHaveBeenCalled();
+    const importer = vi.fn(async () => ({ ok: true as const, projectId: 'x', sessionId: 'y', workspacePath: '/z', importedMaterials: 0, reused: false }));
+    context.hub.setBidImporter(importer);
+    for (const targetTenderId of ['../T-1', 'T-1/other', 'C:T-1', '']) {
+      expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'bid.create_project', { targetTenderId }, OWNER))
+        .toMatchObject({ ok: false, error: { code: 'INVALID_ARGS' } });
+    }
+    expect(importer).not.toHaveBeenCalled();
+    expect(context.calls).toEqual([]);
   });
 
   it('registers all executable declarations in the platform executor', async () => {

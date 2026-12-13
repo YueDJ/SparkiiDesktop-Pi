@@ -18,7 +18,7 @@ import { ContextChip } from './components/context-chip.js';
 import { ChatHeadMenu } from './components/chat-head-menu.js';
 import { SessionHistoryPanel, type SessionHistoryRow } from './components/session-history-panel.js';
 import { PrivacyLock, privacyAnnouncement } from './components/privacy-lock.js';
-import { SERVICE, describeError, platformApi, RadarApi } from './api-client.js';
+import { describeError, platformApi, RadarApi } from './api-client.js';
 import { BID_IMPORT_AGENT, createBidImporter } from './bid-import.js';
 import { BidImportSlot } from './components/bid-import-slot.js';
 import { useBidImport } from './components/use-bid-import.js';
@@ -54,7 +54,6 @@ function readChatOpen(): boolean {
 /** 卡片两行头部的断点：按卡片自己的宽度算，不按窗口（见 radar.css 顶部注释）。 */
 const CHAT_TWO_ROW_MIN_WIDTH = 520;
 export interface TenderRadarSurfaceProps extends AgentSurfaceProps { radarApi?: RadarApi; personalStore?: PersonalStore }
-interface OpenAgentApi { openAgentWithContext?(agentId: string, context: Record<string, unknown>, files?: unknown[]): Promise<{ ok: boolean; error?: string; sessionId?: string }> }
 type ModalState = { kind: 'generate'; item: Tender; cost?: number; quota?: boolean } | { kind: 'share'; item: PrivateOpportunity } | { kind: 'export'; item: Opportunity; url?: string; partial?: string | null } | null;
 function analysisMatchesTarget(report: Analysis, item: Opportunity): boolean {
   if (isPrivate(item)) return false;
@@ -1073,23 +1072,16 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     if (!result.ok) throw new Error(result.reason);
   }, [sendGuard]);
   /**
-   * 导入到标书写作。三步分开：预检（动作名与导入同一个）、建会话、按钮回到哪个形态。
-   * 幂等/单飞/未知码都在 `createBidImporter` 里；这里只把四个 IPC 接上去。
+   * 导入到标书写作：**一个**主进程命令（PR-2）。
+   * 幂等/单飞/未知码在 `createBidImporter` 里；这里只把命令与两个会话 IPC 接上去。
    */
   const bidImporter = useMemo(() => createBidImporter({
-    validate: async (targetTenderId, action) => {
-      const validate = platformApi().connectorValidateTarget;
-      if (typeof validate !== 'function') return { ok: false, error: { code: 'UNAVAILABLE' } };
-      return validate(SERVICE, targetTenderId, action);
-    },
-    open: async (targetTenderId, action) => {
-      const open = (platformApi() as OpenAgentApi).openAgentWithContext;
-      if (typeof open !== 'function') return { ok: false, error: { code: 'UNAVAILABLE' } };
-      // 不再自带一份 promptContext：主进程会用平台核实过的商机元信息重建交接单
-      // （handoff.json），在这里拼一份只会是另一份可能过期的“假数据”。
-      return open(BID_IMPORT_AGENT, {
-        externalTarget: { service: SERVICE, targetTenderId, action },
-      }, []);
+    // PR-2：**一个**命令（主进程）做完全部事，渲染层不再预检、不再自己拼 promptContext。
+    // `ok:true` 只在 `project.json` 落盘之后回来；失败已在主进程回滚（`residue` 带回残留）。
+    importTender: async (targetTenderId) => {
+      const command = platformApi().bidImportTender;
+      if (typeof command !== 'function') return { ok: false, code: 'UNAVAILABLE' };
+      return command({ agentId: BID_IMPORT_AGENT, targetTenderId, source: 'renderer' });
     },
     openSession: (sessionId) => platformApi().openAgentSession?.(BID_IMPORT_AGENT, sessionId),
     // 持久判重：surface 重挂载（Map 冷）后靠它认出「这条商机已经导入过」。
@@ -1112,9 +1104,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     });
     return () => { alive = false; off?.(); };
   }, []);
-  /** 平台能力在不在：预检与建会话两个 IPC 都在，导入入口才可用。 */
-  const bidAvailable = typeof platformApi().connectorValidateTarget === 'function'
-    && typeof (platformApi() as OpenAgentApi).openAgentWithContext === 'function';
+  /** 平台能力在不在：唯一命令 `bidImportTender` 在，导入入口才可用（预检已删）。 */
+  const bidAvailable = typeof (platformApi() as { bidImportTender?: unknown }).bidImportTender === 'function';
   /**
    * 导入的 UI 状态机：**唯一**持有导入态的地方（三态 / F1–F5 渠道 / 只导航一次）。
    * 这里只把四个 IPC 与宿主动作接进去；文案与渠道全在 `bid-import.ts` + `use-bid-import`。

@@ -31,21 +31,17 @@ import { formatImportedAt, type ProjectFile } from '../agents/bid-writing/surfac
 
 afterEach(() => { cleanup(); });
 
-type OpenResult = { ok: boolean; sessionId?: string; error?: unknown };
-
-/** 一套可控的依赖：`open` 是唯一「真的建东西」的那一步（导航由主进程在它之后发一次）。 */
+/** 一套可控的依赖：`importTender` 是**唯一**命令（PR-2：复核/建会话/写 project.json/导航都在主进程）。 */
 function deps(overrides: Partial<BidImportDeps> = {}) {
   const wired: BidImportDeps = {
-    validate: vi.fn(async () => ({ ok: true })),
-    open: vi.fn(async (): Promise<OpenResult> => ({ ok: true, sessionId: 'bid-session-1' })),
+    importTender: vi.fn(async () => ({ ok: true, sessionId: 'bid-session-1' })),
     openSession: vi.fn(async () => ({ ok: true })),
     lookup: vi.fn(async (): Promise<BidImportLookup | null> => null),
     ...overrides,
   };
   // 返回的是**接上去的那几个**（不是默认值）：测试要断言的就是 importer 手里那一把。
   return {
-    validate: wired.validate,
-    open: wired.open as ReturnType<typeof vi.fn>,
+    importTender: wired.importTender as ReturnType<typeof vi.fn>,
     openSession: wired.openSession as ReturnType<typeof vi.fn>,
     lookup: wired.lookup as ReturnType<typeof vi.fn>,
     importer: createBidImporter(wired),
@@ -123,7 +119,7 @@ describe('渠道 2：点击之后到出结果之间不产生空档', () => {
 
   it('点击后三个采样点（建项目 / 附件 / 解析）：文案非空，容器高度一直是同一个值', async () => {
     let release!: (value: OpenResult) => void;
-    const { open, importer } = deps();
+    const { importTender: open, importer } = deps();
     open.mockImplementationOnce(() => new Promise<OpenResult>((resolve) => { release = resolve; }));
     // 用假定时器推进两个阈值：真机上它们就是 1s / 8s，这里只是把等待压成 0。
     const spies = spiesOf();
@@ -159,7 +155,7 @@ describe('渠道 2：点击之后到出结果之间不产生空档', () => {
 
   it('进行中再点：不发第二次请求', async () => {
     let release!: (value: OpenResult) => void;
-    const { open, importer } = deps();
+    const { importTender: open, importer } = deps();
     open.mockImplementationOnce(() => new Promise<OpenResult>((resolve) => { release = resolve; }));
     const spies = spiesOf();
     render(<Harness importer={importer} spies={spies} />);
@@ -175,7 +171,7 @@ describe('渠道 2：点击之后到出结果之间不产生空档', () => {
 describe('> 8s：给一条「不必干等」的路，但它是导航不是第二次导入', () => {
   it('出现 [去标书写作]，点它只触发一次导航，导入仍然只有那一次', async () => {
     let release!: (value: OpenResult) => void;
-    const { open, openSession, importer } = deps();
+    const { importTender: open, openSession, importer } = deps();
     open.mockImplementationOnce(() => new Promise<OpenResult>((resolve) => { release = resolve; }));
     const spies = spiesOf();
     render(<Harness importer={importer} creatingMs={5} parsingMs={15} spies={spies} />);
@@ -194,7 +190,7 @@ describe('> 8s：给一条「不必干等」的路，但它是导航不是第二
 describe('F1 / F2 / F3 / F5 各落在对的渠道，文案来自码表', () => {
   it('F1 票过期：行内决策卡；票过期时才有 [重新连接]，点它直接调 openPlatformLogin', async () => {
     const { importer } = deps({
-      validate: vi.fn(async () => ({ ok: false, error: { code: 'PLATFORM_EXPIRED', message: 'PLATFORM_EXPIRED' } })),
+      importTender: vi.fn(async () => ({ ok: false, code: 'PLATFORM_EXPIRED', message: 'PLATFORM_EXPIRED', retryable: false })),
     });
     const spies = spiesOf();
     render(<Harness importer={importer} platformStatus={{ state: 'expired' }} spies={spies} />);
@@ -214,7 +210,7 @@ describe('F1 / F2 / F3 / F5 各落在对的渠道，文案来自码表', () => {
 
   it('F1 的 [重新连接] 只在票真的不能用时出现（票正常就不给这个按钮）', async () => {
     const { importer } = deps({
-      validate: vi.fn(async () => ({ ok: false, error: { code: 'PLATFORM_EXPIRED' } })),
+      importTender: vi.fn(async () => ({ ok: false, code: 'PLATFORM_EXPIRED', retryable: false })),
     });
     const spies = spiesOf();
     render(<Harness importer={importer} platformStatus={{ state: 'live' }} spies={spies} />);
@@ -225,7 +221,7 @@ describe('F1 / F2 / F3 / F5 各落在对的渠道，文案来自码表', () => {
 
   it('F2 交接失败（已回滚）：toast 一句 + 详情弹窗（原始码），按钮格回到「导入到标书写作」', async () => {
     const { importer } = deps({
-      open: vi.fn(async () => { throw new Error('context file names must be unique'); }),
+      importTender: vi.fn(async () => { throw new Error('context file names must be unique'); }),
     });
     const spies = spiesOf();
     render(<Harness importer={importer} spies={spies} />);
@@ -248,7 +244,7 @@ describe('F1 / F2 / F3 / F5 各落在对的渠道，文案来自码表', () => {
     // 判重只在**建会话那一步之后**才命中：这就是 F3 的物证顺序（先试建，再探盘）。
     let created = false;
     const { openSession, importer } = deps({
-      open: vi.fn(async () => { created = true; return { ok: false, error: { code: 'CONTEXT_OPEN_FAILED' } }; }),
+      importTender: vi.fn(async () => { created = true; return { ok: false, code: 'OPEN_FAILED', retryable: true }; }),
       lookup: vi.fn(async () => (created ? project : null)),
     });
     const spies = spiesOf();
@@ -266,7 +262,7 @@ describe('F1 / F2 / F3 / F5 各落在对的渠道，文案来自码表', () => {
 
   it('F5 权限拒绝：行内决策卡 + [看原因]（原始码可复制），没有 [重新连接]', async () => {
     const { importer } = deps({
-      validate: vi.fn(async () => ({ ok: false, error: { code: 'TARGET_DENIED' } })),
+      importTender: vi.fn(async () => ({ ok: false, code: 'TARGET_DENIED', retryable: false })),
     });
     const spies = spiesOf();
     render(<Harness importer={importer} platformStatus={{ state: 'expired' }} spies={spies} />);
@@ -301,7 +297,7 @@ describe('F1 / F2 / F3 / F5 各落在对的渠道，文案来自码表', () => {
 describe('F4 已有写作中的项目：模态三选一（本片只接通「打开已有」）', () => {
   it('判重命中 status=drafting → 模态，[新建一份] 置灰，[打开已有] 打开那份', async () => {
     const project: BidImportLookup = { sessionId: 'bid-old', projectName: '某园区直饮水', status: 'drafting' };
-    const { open, openSession, importer } = deps({ lookup: vi.fn(async () => project) });
+    const { importTender: open, openSession, importer } = deps({ lookup: vi.fn(async () => project) });
     const spies = spiesOf();
     render(<Harness importer={importer} spies={spies} />);
     await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); });
@@ -321,8 +317,8 @@ describe('成对断言 + 导航只发一次', () => {
     const project: BidImportLookup = { sessionId: 'bid-session-1', projectName: '某园区直饮水', status: 'setup' };
     // 项目是**建出来之后**才在盘上：建会话成功前判重一律 null（否则点击会走「已导入」分支）。
     let created = false;
-    const { open, openSession, importer } = deps({
-      open: vi.fn(async () => { created = true; return { ok: true, sessionId: 'bid-session-1' }; }),
+    const { importTender: open, openSession, importer } = deps({
+      importTender: vi.fn(async () => { created = true; return { ok: true, sessionId: 'bid-session-1' }; }),
       lookup: vi.fn(async () => (created ? project : null)),
     });
     const spies = spiesOf();
@@ -345,7 +341,7 @@ describe('成对断言 + 导航只发一次', () => {
     // 用真实现造一次冲突：第一把还在飞时，第二条（另一条商机 / 另一个 surface）拿到 ALREADY_IMPORTING。
     const wired = deps();
     let release!: (value: OpenResult) => void;
-    wired.open.mockImplementationOnce(() => new Promise<OpenResult>((resolve) => { release = resolve; }));
+    wired.importTender.mockImplementationOnce(() => new Promise<OpenResult>((resolve) => { release = resolve; }));
     const first = wired.importer.importOnce('T1');
     // 第一条真的走到「建会话」那一步（之前还在 await 判重），才有东西可挡。
     await vi.waitFor(() => expect(typeof release).toBe('function'));

@@ -58,6 +58,10 @@ function mockWindow() {
   const connectorGetConfig = vi.fn(async () => ({ ok: true as const, configured: true, mode: 'live' as const }));
   const connectorSaveConfig = vi.fn(async () => ({ ok: true as const, configured: true, mode: 'live' as const }));
   const openAgentWithContext = vi.fn(async () => ({ ok: true, sessionId: 'bid-session' }));
+  // PR-2：渲染层只调这一个命令（预检已删）；主进程负责复核/建会话/写 project.json。
+  const bidImportTender = vi.fn(async (_request: { agentId: string; targetTenderId: string; source?: string }) => ({
+    ok: true, sessionId: 'bid-session', projectId: 'bid-1', workspacePath: 'C:/ws/bid', importedMaterials: 0, reused: false,
+  }));
   const openAgentSession = vi.fn(async () => ({ ok: true as const }));
   // 盘上判重（PR-4a）：默认“没导入过”；要测“已导入”的用例自己在拿到 sparkii 后改实现。
   const bidImportLookup = vi.fn(async (_agentId: string, _targetTenderId: string) => null as { sessionId: string; projectName?: string; status?: string; importedAt?: number } | null);
@@ -65,7 +69,7 @@ function mockWindow() {
   const listeners: Record<string, Set<(payload: unknown) => void>> = {};
   const sparkii = {
     createSession, promptSession, abortChat, isolateSession: vi.fn(async () => ({ ok: true as const })), connectorValidateTarget,
-    connectorGetConfig, connectorSaveConfig, openAgentWithContext, openAgentSession, bidImportLookup, connectorLocalAction,
+    connectorGetConfig, connectorSaveConfig, openAgentWithContext, openAgentSession, bidImportTender, bidImportLookup, connectorLocalAction,
     openChatSession: vi.fn(async (_sessionId: string) => ({ entries: [] as unknown[] })), on: vi.fn((channel: string, listener: (payload: unknown) => void) => {
       (listeners[channel] ??= new Set()).add(listener);
       return () => { listeners[channel]?.delete(listener); };
@@ -654,20 +658,21 @@ describe('Tender Radar surface', () => {
     expect(deleteSealed).toHaveBeenCalledTimes(2);
     expect(await store.readContact(saved.id)).toEqual({});
   });
-  it('validates the immutable team target before importing into bid writing', async () => {
+  it('imports through the single main-process command, with no renderer preflight', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
     const sparkii = mockWindow();
     renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
     fireEvent.click(await screen.findByTestId('bid-import-start'));
-    await waitFor(() => expect(sparkii.connectorValidateTarget).toHaveBeenCalledWith('tender-radar', 'demo-tender-001', 'bid.create_project'));
-    // 只传 externalTarget：主进程会用平台核实过的商机元信息重建 promptContext
-    // （并写成交接单），渲染层不再拼一份可能过期的“假数据”。
-    // 动作名与工具名一致：两处字面量（预检 + openAgentWithContext）都必须是 bid.create_project。
-    await waitFor(() => expect(sparkii.openAgentWithContext).toHaveBeenCalledWith('bid-writing', {
-      externalTarget: { service: 'tender-radar', targetTenderId: 'demo-tender-001', action: 'bid.create_project' },
-    }, []));
+    // 一个命令：复核/附件/建会话/写 project.json/导航全在主进程。
+    await waitFor(() => expect(sparkii.bidImportTender).toHaveBeenCalledWith({
+      agentId: 'bid-writing', targetTenderId: 'demo-tender-001', source: 'renderer',
+    }));
+    await waitFor(() => expect(sparkii.bidImportTender).toHaveBeenCalledTimes(1));
+    // 渲染层**不再**预检，也不再用旧的 openAgentWithContext 建会话（plan §6-C1-4）。
+    expect(sparkii.connectorValidateTarget).not.toHaveBeenCalled();
+    expect(sparkii.openAgentWithContext).not.toHaveBeenCalled();
     // 成功 = 项目建好之后才切：按钮格变成「已导入 · 打开标书项目」。
     // **不弹 toast**（导航只由宿主的 `agent-context-opened` 发一次；雷达不再自己来一下）。
     await screen.findByRole('button', { name: /已导入 · 打开标书项目/ });
@@ -677,8 +682,10 @@ describe('Tender Radar surface', () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
     const sparkii = mockWindow();
-    // 真机 2026-12-12 的那一句：目录门拒绝时主进程回的是英文内部句。
-    sparkii.connectorValidateTarget.mockResolvedValueOnce({ ok: false, error: { code: 'TARGET_UNKNOWN', message: 'target is not in the known team catalogue' } });
+    // 真机 2026-12-12 的那一句：命令拒绝时带的是英文内部句。
+    sparkii.bidImportTender.mockResolvedValueOnce({
+      ok: false, code: 'TARGET_UNKNOWN', message: 'target is not in the known team catalogue', retryable: false,
+    });
     renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
     fireEvent.click(screen.getByRole('button', { name: '导入到标书写作' }));
@@ -687,22 +694,23 @@ describe('Tender Radar surface', () => {
     expect(card.textContent).toContain('平台拒绝了这个商机的导入：它不在本机的团队商机列表里。');
     expect(card.textContent).toContain('导入被拒绝，项目没有建成。');
     expect(document.body.textContent).not.toContain('known team catalogue');
-    expect(sparkii.openAgentWithContext).not.toHaveBeenCalled();
     // 失败态硬规则：不出现「已导入」；F5 不给 [重新连接]。
     expect(screen.queryByText(/已导入 · 打开标书项目/)).toBeNull();
     expect(screen.queryByTestId('bid-import-reconnect')).toBeNull();
   });
-  it('does not create a bid session when target validation fails', async () => {
+  it('does not report a project when the command denies the target', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
     const sparkii = mockWindow();
-    sparkii.connectorValidateTarget.mockResolvedValueOnce({ ok: false, error: { code: 'TARGET_DENIED', message: '目标不是团队商机' } });
+    sparkii.bidImportTender.mockResolvedValueOnce({
+      ok: false, code: 'TARGET_DENIED', message: '目标不是团队商机', retryable: false,
+    });
     renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
     fireEvent.click(screen.getByRole('button', { name: '导入到标书写作' }));
     const card = await screen.findByTestId('bid-import-card');
     expect(card.textContent).toContain('平台拒绝了这个商机的导入：不在你的团队可见范围内。');
-    expect(sparkii.openAgentWithContext).not.toHaveBeenCalled();
+    expect(screen.queryByText(/已导入 · 打开标书项目/)).toBeNull();
   });
   it('persists private attachment bytes locally and uploads them only after sharing', async () => {
     const transport = new TenderRadarMockTransport();
@@ -1106,8 +1114,9 @@ describe('Tender Radar surface', () => {
     fireEvent.click(imported); fireEvent.click(imported); fireEvent.click(imported);
     await waitFor(() => expect(sparkii.openAgentSession).toHaveBeenCalledTimes(3));
     expect(sparkii.openAgentSession).toHaveBeenCalledWith('bid-writing', 'bid-session');
-    expect(sparkii.openAgentWithContext).toHaveBeenCalledTimes(1);
-    expect(sparkii.connectorValidateTarget).toHaveBeenCalledTimes(1);
+    // 只调了一次命令（按钮/工具共用它），打开已有会话不再建任何东西。
+    expect(sparkii.bidImportTender).toHaveBeenCalledTimes(1);
+    expect(sparkii.openAgentWithContext).not.toHaveBeenCalled();
     // 全程 0 次确认框（导入不走原生确认框；真正的确认在标书写作里按「开始写作」）。
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(document.querySelector('[aria-modal="true"]')).toBeNull();
@@ -1130,6 +1139,7 @@ describe('Tender Radar surface', () => {
     // 点它：只调 openAgentSession（不新建、不预检）。
     fireEvent.click(imported);
     await waitFor(() => expect(sparkii.openAgentSession).toHaveBeenCalledWith('bid-writing', 'bid-existing'));
+    expect(sparkii.bidImportTender).not.toHaveBeenCalled();
     expect(sparkii.openAgentWithContext).not.toHaveBeenCalled();
     expect(sparkii.connectorValidateTarget).not.toHaveBeenCalled();
   });
@@ -1144,8 +1154,9 @@ describe('Tender Radar surface', () => {
     // 判重还在飞：按钮还是「导入到标书写作」，用户先点了。
     fireEvent.click(await screen.findByTestId('bid-import-start'));
     release({ sessionId: 'bid-existing', projectName: '某园区直饮水设备采购', status: 'setup' });
-    // 命中就只打开那一份：不建项目、不建会话、不发预检。
+    // 命中就只打开那一份：不建项目、不建会话、不发命令。
     await waitFor(() => expect(sparkii.openAgentSession).toHaveBeenCalledWith('bid-writing', 'bid-existing'));
+    expect(sparkii.bidImportTender).not.toHaveBeenCalled();
     expect(sparkii.openAgentWithContext).not.toHaveBeenCalled();
     expect(sparkii.connectorValidateTarget).not.toHaveBeenCalled();
   });
@@ -1153,7 +1164,7 @@ describe('Tender Radar surface', () => {
     const { store } = memoryStore();
     const sparkii = mockWindow();
     let release!: (value: { ok: boolean; sessionId?: string }) => void;
-    sparkii.openAgentWithContext.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    sparkii.bidImportTender.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }) as never);
     await openDemoDetail(sparkii, store);
     fireEvent.click(await screen.findByTestId('bid-import-start'));
     // 进行中：按钮那一格换成定高槽位（渠道 2），文案非空、没有可点的按钮。
@@ -1163,12 +1174,14 @@ describe('Tender Radar surface', () => {
     fireEvent.click(screen.getByTestId('bid-import-slot'));
     await act(async () => { release({ ok: true, sessionId: 'bid-session' }); });
     await screen.findByRole('button', { name: /已导入 · 打开标书项目/ });
-    expect(sparkii.openAgentWithContext).toHaveBeenCalledTimes(1);
+    expect(sparkii.bidImportTender).toHaveBeenCalledTimes(1);
   });
   it('never blames the network for an unmapped code and stays retryable', async () => {
     const { store } = memoryStore();
     const sparkii = mockWindow();
-    sparkii.openAgentWithContext.mockResolvedValueOnce({ ok: false, error: { code: 'TARGET_QUARANTINED_V2', message: 'target is quarantined' } });
+    sparkii.bidImportTender.mockResolvedValueOnce({
+      ok: false, code: 'TARGET_QUARANTINED_V2', message: 'target is quarantined', retryable: true,
+    });
     await openDemoDetail(sparkii, store);
     fireEvent.click(await screen.findByTestId('bid-import-start'));
     // 未知码兜底 = F5：行内决策卡 + [看原因]，保留原始码，绝不冒充传输失败。
@@ -1186,7 +1199,7 @@ describe('Tender Radar surface', () => {
   it('keeps a code-less rejection retryable and out of the transport family', async () => {
     const { store } = memoryStore();
     const sparkii = mockWindow();
-    sparkii.openAgentWithContext.mockRejectedValueOnce(new Error('context file names must be unique'));
+    sparkii.bidImportTender.mockRejectedValueOnce(new Error('context file names must be unique'));
     await openDemoDetail(sparkii, store);
     fireEvent.click(await screen.findByTestId('bid-import-start'));
     // 没拿到结果的失败 = F2：toast 一句「项目没有建成」+ 详情弹窗；按钮格回到可重试的导入按钮。

@@ -375,6 +375,42 @@ export interface BidImportLookupInfo {
   importedAt?: number;
 }
 
+/**
+ * PR-2：
+ * 「发交接单 + 建会话 + 建项目 + 打开」的**唯一**命令结果（成功判定点 = 主进程）。
+ * `ok:true` 只在 `project.json` 落盘之后、且只发一次导航；`ok:false` 已在主进程回滚完成。
+ */
+export type BidImportCommandCode =
+  | 'PLATFORM_OFFLINE'
+  | 'PLATFORM_EXPIRED'
+  | 'ROLE_DENIED'
+  | 'TARGET_UNKNOWN'
+  | 'TARGET_DENIED'
+  | 'ATTACHMENT_FAILED'
+  | 'WORKSPACE_FAILED'
+  | 'PROJECT_COMMIT_FAILED'
+  | 'ALREADY_IMPORTING'
+  | 'OPEN_FAILED';
+
+export type BidImportCommandResult =
+  | {
+    ok: true;
+    projectId: string;
+    sessionId: string;
+    workspacePath: string;
+    importedMaterials: number;
+    reused: boolean;
+    /** 提交点之后才发现的残留（目前只有「交接目录删不掉」）。 */
+    residue?: string[];
+  }
+  | {
+    ok: false;
+    code: BidImportCommandCode;
+    message: string;
+    retryable: boolean;
+    residue?: string[];
+  };
+
 /** ── 记忆模块（renderer 视图类型；主进程是真相源） ─────────────────────── */
 export type MemoryStatusView = 'active' | 'pending' | 'superseded';
 export interface MemorySourceView { sessionId: string; excerpt: string; kind: 'extracted' | 'explicit' }
@@ -595,6 +631,15 @@ export interface SparkiiApi {
    * **不新建会话/工作区、不写文件**；没有、读不到、被拒都是 `null`（调用方回落普通导入）。
    */
   bidImportLookup(agentId: string, targetTenderId: string): Promise<BidImportLookupInfo | null>;
+  /**
+   * PR-2 的唯一导入命令（主进程）：复核一次 → 附件 → 建会话 → 交接单 → **提交 project.json**
+   * → 只发一次导航。失败已在主进程回滚（残留走 `residue`）。
+   */
+  bidImportTender(request: {
+    agentId: string;
+    targetTenderId: string;
+    source?: 'renderer' | 'tool';
+  }): Promise<BidImportCommandResult>;
   agentDataRead(agentId: string, path: string, sessionId?: string): Promise<AgentDataReadResult>;
   agentDataWrite(agentId: string, path: string, content: string, sessionId?: string): Promise<AgentDataSimpleResult>;
   agentDataList(agentId: string, path: string, sessionId?: string): Promise<AgentDataListResult>;
