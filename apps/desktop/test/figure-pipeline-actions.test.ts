@@ -29,8 +29,14 @@ function spec(title: string) {
 
 const specJson = (title: string) => JSON.stringify(spec(title), null, 2);
 
+/**
+ * 这三条用例等的是**管线状态**（重试/保留人工图/带令牌重绘），不是速度：断言全是状态与字节，
+ * 但 `h.waitFor` 自带 8s 预算，而 vitest 默认用例超时是 5s——一旦 CI 机器被同批的离屏 Chromium
+ * （图表几何闸门）占住，真实的退避等待就可能超过 5s，用例会以 `Test timed out` 变红（断言并未失败）。
+ * 所以这里给用例 20s：不放松任何断言，只让「等不到 8s」这件事按 harness 的口径报错。
+ */
 describe('P1b 图位出口', () => {
-  it('重试：失败终态清零有界尝试后重新入队，渲染成功即 current', async () => {
+  it('重试：失败终态清零有界尝试后重新入队，渲染成功即 current', { timeout: 20_000 }, async () => {
     let calls = 0;
     const h = createPipelineHarness({
       figures: { 'fig-a.json': specJson('A') },
@@ -55,7 +61,7 @@ describe('P1b 图位出口', () => {
     expect(h.rendered).toHaveLength(4);
   });
 
-  it('保留人工图：只清 specDrift，不动 PNG 一个字节', async () => {
+  it('保留人工图：只清 specDrift，不动 PNG 一个字节', { timeout: 20_000 }, async () => {
     const h = createPipelineHarness({
       figures: { 'fig-a.json': specJson('A'), 'fig-a.png': fakePng() },
       reconcileIntervalMs: null,
@@ -75,7 +81,7 @@ describe('P1b 图位出口', () => {
     expect(h.readFile('output/figures/fig-a.png').equals(before)).toBe(true);
   });
 
-  it('用新源重绘：无 userConfirmed 令牌被拒；有令牌则备份 → 写回 → 出处命中新 spec', async () => {
+  it('用新源重绘：无 userConfirmed 令牌被拒；有令牌则备份 → 写回 → 出处命中新 spec', { timeout: 20_000 }, async () => {
     const h = createPipelineHarness({
       figures: { 'fig-a.json': specJson('A'), 'fig-a.png': fakePng() },
       reconcileIntervalMs: null,

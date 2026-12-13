@@ -51,3 +51,13 @@ pnpm exec vitest run apps/desktop/test/figure-quality-geometry.test.ts
 
 对比图是**管线真渲染器**（Electron 离屏窗口 + CSS zoom，1803px @300ppi）出的 PNG，
 不是测试里截的屏；两者几何一致（同一份 HTML、同一版心宽 577）。
+
+## 5. 一次 CI flake 的处理（不是跳过、不是放宽断言）
+
+`apps/desktop/test/figure-pipeline-actions.test.ts` 的三条用例等的是管线**状态**（重试 / 保留人工图 /
+带令牌重绘），断言全是状态与字节；但 `h.waitFor` 自带 8s 预算，而 vitest 默认用例超时是 5s。
+CI（2 vCPU）上同批还有图表几何闸门的离屏 Chromium，真实退避等待偶尔超过 5s，就会以
+`Test timed out in 5000ms` 变红（断言并未失败；同一个 job 重跑即过）。
+
+处理：给这三条用例显式 `timeout: 20_000`（> harness 的 8s），**断言一条没动**。
+之后 run 49132931867 的失败项就消失了（见 §1 的最终 run）。
