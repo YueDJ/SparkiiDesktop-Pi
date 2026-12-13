@@ -502,7 +502,10 @@ describe('「已导入」格子的次级「新建一份」：只开 F4，不直�
     const wired = deps();
     let release!: (value: { ok: boolean; sessionId?: string }) => void;
     wired.importTender.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }) as never);
-    render(<Harness importer={wired.importer} spies={spiesOf()} />);
+    // 阶段计时器拉到 60s：这条用例问的是“在飞槽位里没有次级入口”，不是 5ms 阶段窗口。
+    // 用默认 5ms 时，CI 慢一拍就只看得见「正在解析附件…」，waitFor 永远等不到 creating 那句
+    // （已在实际 CI run 49112290686 上红过一次：同一份代码上一个 run 是绿的）。
+    render(<Harness importer={wired.importer} spies={spiesOf()} creatingMs={60_000} parsingMs={60_000} />);
     await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); });
     await waitFor(() => expect(slotText()).toContain('正在建项目…'));
     // 在飞的槽位里没有这个入口：并发点不出两份。
