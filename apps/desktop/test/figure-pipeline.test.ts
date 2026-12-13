@@ -162,6 +162,36 @@ describe('对账忽略表（P1 任务 §3）', () => {
   });
 });
 
+describe('周期对账（漏事件兜底，30s ±10%）', () => {
+  it('不调 handleChanges：只改盘上 spec，注入时钟推 40s 后自动补编到 current', async () => {
+    const h = createPipelineHarness({ figures: { 'fig-a.json': specJson('v1') } });
+    await h.register();
+    await h.waitFor(() => h.lastSnapshotByName().get('fig-a')?.asset === 'current');
+    expect(h.rendered).toHaveLength(1);
+
+    // 模拟「watcher 漏了一条提示」：只写盘，不投递 artifact 事件。
+    const next = specJson('v2');
+    h.writeFile('output/figures/fig-a.json', next);
+    await h.clock.advance(40_000);
+
+    const expected = versionOf(Buffer.from(next));
+    await h.waitFor(() => {
+      const snapshot = h.lastSnapshotByName().get('fig-a');
+      return snapshot?.asset === 'current' && snapshot.specVersion === expected;
+    });
+    expect(h.rendered).toHaveLength(2);
+  });
+
+  it('显式 reconcileIntervalMs:null 才关闭周期对账（测试直接调 reconcile）', async () => {
+    const h = createPipelineHarness({ figures: { 'fig-a.json': specJson('v1') }, reconcileIntervalMs: null });
+    await h.register();
+    await h.waitFor(() => h.lastSnapshotByName().get('fig-a')?.asset === 'current');
+    h.writeFile('output/figures/fig-a.json', specJson('v2'));
+    await h.clock.advance(120_000);
+    expect(h.rendered).toHaveLength(1);
+  });
+});
+
 describe('20 次 spec 变更', () => {
   it('全部入队、最终按最新 spec 收敛为 current', async () => {
     const h = createPipelineHarness({ figures: { 'fig-a.json': specJson('v1') } });

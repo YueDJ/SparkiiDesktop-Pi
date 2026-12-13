@@ -168,7 +168,7 @@ export function createPipelineHarness(options: PipelineHarnessOptions = {}): Pip
     now: options.now ?? clock.now,
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,
-    reconcileIntervalMs: options.reconcileIntervalMs ?? null,
+    ...(options.reconcileIntervalMs === undefined ? {} : { reconcileIntervalMs: options.reconcileIntervalMs }),
   });
 
   const workspaceId = workspaceIdOf(resolve(workspace));

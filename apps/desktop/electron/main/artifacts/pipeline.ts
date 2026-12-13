@@ -355,7 +355,8 @@ export function createFigurePipeline(deps: FigurePipelineDeps): FigurePipeline {
     }
     const changed = diffPipelineSnapshots(state.published, next);
     state.published = next;
-    if (changed.length === 0 && !reconcile) return;
+    // 快照没变就不发（reconcile 成功不是心跳）；只有对账**失败**必须通报，不许静默停摆。
+    if (changed.length === 0 && !reconcile?.error) return;
     deps.emit({
       workspaceId: state.workspaceId,
       seq: deps.nextSeq(),
@@ -457,10 +458,12 @@ export function createFigurePipeline(deps: FigurePipelineDeps): FigurePipeline {
 
   function scheduleReconcile(state: WorkspaceState): void {
     if (state.disposed) return;
-    if (deps.reconcileIntervalMs === null || deps.reconcileIntervalMs === undefined) return;
+    // 默认 30s ±10%（设计 §4.2 的漏事件兜底）；只有显式 `null` 才关闭（测试直接调 reconcile）。
+    const base = deps.reconcileIntervalMs === undefined ? 30_000 : deps.reconcileIntervalMs;
+    if (base === null) return;
     if (state.reconcileTimer !== undefined) clearTimer(state.reconcileTimer);
     const jitter = deps.jitter ? deps.jitter() : Math.random();
-    const interval = Math.max(1000, Math.round(deps.reconcileIntervalMs * (0.9 + jitter * 0.2)));
+    const interval = Math.max(1000, Math.round(base * (0.9 + jitter * 0.2)));
     state.reconcileTimer = setTimer(() => {
       state.reconcileTimer = undefined;
       void reconcileWorkspace(state);
