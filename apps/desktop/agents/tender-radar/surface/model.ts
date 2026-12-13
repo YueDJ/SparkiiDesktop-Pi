@@ -569,7 +569,9 @@ export function moneyText(amount?: number): string | undefined {
   if (typeof amount !== 'number' || !Number.isFinite(amount)) return undefined;
   // 「万」只在 >= 1 万时用。1 万以下折成万会把 150 元显示成「¥0 万」、1200 元显示成
   // 「¥0.1 万」（真值 1000，差 17%）；这些金额直接用元读起来才准。
-  if (amount < 10_000) return `¥${amount.toLocaleString('zh-CN', { maximumFractionDigits: 1 })}`;
+  // 元档四舍五入到整元（元以下的分位不是这张卡要读的信息），所以 9999.6 →「¥10,000」，
+  // 档位只由入参决定，不会出现「元档数字 + 万单位」的混合读数。
+  if (amount < 10_000) return `¥${Math.round(amount).toLocaleString('zh-CN')}`;
   return `¥${(amount / 10_000).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} 万`;
 }
 
