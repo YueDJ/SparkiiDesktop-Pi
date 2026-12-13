@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isComposing } from '@sparkii/ui';
 import { Icon } from './icons.js';
-import { bandLabel, daysLeft, isPrivate, LOCAL_ONLY_STATUSES, SCORE_BANDS, STATUS_FILTER_LABELS, statusAppliesTo, statusFiltersFor, type Filters, type FilterStatus, type Opportunity, type Scope } from '../model.js';
+import { bandLabel, daysLeft, isPrivate, LOCAL_ONLY_STATUSES, moneyText, SCORE_BANDS, STATUS_FILTER_LABELS, statusAppliesTo, statusFiltersFor, type Filters, type FilterStatus, type Opportunity, type Scope } from '../model.js';
 
 const statusNames: Record<string, string> = STATUS_FILTER_LABELS;
 export interface RadarFacets { categories: string[]; regions: string[] }
@@ -15,9 +15,13 @@ export interface ImportedRow {
   projectName?: string;
   status?: string;
 }
+/**
+ * 列表预算列。金额格式只有一处真相：`model.ts` 的 `moneyText`；折万（元↔万档位）只在
+ * `moneyText` 一处，列表不再自己折——不要在这里拷第二份 `/ 10_000` 回来。
+ * 这里只补列表自己的兜底语义「待确认」——那是“未知”，不是一种金额格式。
+ */
 export function money(value?: number): string {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return '待确认';
-  return `¥${(value / 10_000).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} 万`;
+  return moneyText(value) ?? '待确认';
 }
 export function score(item: Opportunity) { const label = bandLabel(item.score?.band); return item.score ? <span className={`score-band ${item.score.band}`}><b>{item.score.total}</b>{label ? <small>{label}</small> : null}</span> : <span className="muted" data-testid="list-unscored">未评分</span>; }
 export function PrivacyBadge({ item }: { item: Opportunity }) { return isPrivate(item) ? <span className="badge purple"><Icon name="lock" size={10} />我的</span> : <span className="badge outline">团队</span>; }

@@ -1,0 +1,51 @@
+{
+  "contentGaps": [
+    {
+      "ord": 3,
+      "source": "announcement"
+    },
+    {
+      "ord": 2,
+      "paragraph": 1,
+      "source": "attachment_text"
+    }
+  ],
+  "contentHash": "205e3f0cba08cec017f61e774cc70e7a3f27f1cd923b835c78fdc074dcf01aad",
+  "pages": [
+    {
+      "ord": 1,
+      "page": 0,
+      "paragraph": 1,
+      "source": "announcement",
+      "text": "【内部验证·非真实原文】zlbx:announcement 第 1 块：仅用于验证 contentGaps 渲染，验完删除。"
+    },
+    {
+      "ord": 2,
+      "page": 0,
+      "paragraph": 1,
+      "source": "announcement",
+      "text": "【内部验证·非真实原文】zlbx:announcement 第 2 块：仅用于验证 contentGaps 渲染，验完删除。"
+    },
+    {
+      "ord": 4,
+      "page": 0,
+      "paragraph": 2,
+      "source": "announcement",
+      "text": "【内部验证·非真实原文】zlbx:announcement 第 4 块：仅用于验证 contentGaps 渲染，验完删除。"
+    },
+    {
+      "ord": 1,
+      "page": 0,
+      "source": "attachment_text",
+      "text": "【内部验证·非真实原文】zlbx:attachment-text 第 1 块：仅用于验证 contentGaps 渲染，验完删除。"
+    },
+    {
+      "ord": 3,
+      "page": 0,
+      "source": "attachment_text",
+      "text": "【内部验证·非真实原文】zlbx:attachment-text 第 3 块：仅用于验证 contentGaps 渲染，验完删除。"
+    }
+  ],
+  "status": "ok",
+  "tenderId": "b16cb1ac904442ef81074ceb947bf4a6"
+}
