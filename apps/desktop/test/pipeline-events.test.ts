@@ -7,6 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { isPipelineEventPayload } from '../shared/artifacts/pipeline-events.js';
+import { BACKOFF_MS } from '../shared/artifacts/pipeline-constants.js';
 import { versionOf } from '../electron/main/artifacts/version.js';
 import { fakePng } from './support/fake-png.js';
 import { createPipelineHarness } from './support/figure-pipeline-harness.js';
@@ -96,10 +97,9 @@ describe('只订阅事件流能看到全部状态', () => {
     });
     await h.register();
     await h.waitFor(() => h.rendered.length === 1);
-    await h.clock.advance(600);
-    await h.waitFor(() => h.rendered.length === 2);
-    await h.clock.advance(2100);
-    await h.waitFor(() => h.lastSnapshotByName().get('fig-a')?.asset === 'failed');
+    // 按状态推进（同 actions 用例：`advance` 盲推会越过后才注册的退避定时器）。
+    await h.advanceUntil(() => h.rendered.length === 2, { stepMs: BACKOFF_MS[0] });
+    await h.advanceUntil(() => h.lastSnapshotByName().get('fig-a')?.asset === 'failed', { stepMs: BACKOFF_MS[1] });
     const failed = h.lastSnapshotByName().get('fig-a')!;
     expect(failed.code).toBe('RENDER_FAILED');
     expect(failed.reason).toContain('renderer exploded');

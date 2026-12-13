@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { readFigureProvenance } from '../shared/artifacts/figure-provenance.js';
 import { versionOf } from '../electron/main/artifacts/version.js';
-import { PRINT_PROFILE } from '../shared/artifacts/pipeline-constants.js';
+import { BACKOFF_MS, PRINT_PROFILE } from '../shared/artifacts/pipeline-constants.js';
 import { fakePng, fakePngWithMxfile, fakePngWithProvenance } from './support/fake-png.js';
 import { createPipelineHarness } from './support/figure-pipeline-harness.js';
 
@@ -226,12 +226,11 @@ describe('失败终态与 state.json 恢复缓存', () => {
       render: failing,
     });
     await first.register();
+    // 按状态推进（同 actions 用例：`advance` 盲推会越过后才注册的退避定时器）。
     await first.waitFor(() => first.rendered.length === 1);
-    await first.clock.advance(600);
-    await first.waitFor(() => first.rendered.length === 2);
-    await first.clock.advance(2100);
-    await first.waitFor(() => first.rendered.length === 3
-      && first.lastSnapshotByName().get('fig-a')?.asset === 'failed');
+    await first.advanceUntil(() => first.rendered.length === 2, { stepMs: BACKOFF_MS[0] });
+    await first.advanceUntil(() => first.rendered.length === 3
+      && first.lastSnapshotByName().get('fig-a')?.asset === 'failed', { stepMs: BACKOFF_MS[1] });
     // 终态：继续推进时钟/对账都不再重试。
     first.pipeline.handleChanges({
       workspaceId: first.workspaceId,
@@ -255,11 +254,9 @@ describe('失败终态与 state.json 恢复缓存', () => {
     });
     await reopened.register();
     await reopened.waitFor(() => reopened.rendered.length === 1);
-    await first.clock.advance(600);
-    await reopened.waitFor(() => reopened.rendered.length === 2);
-    await first.clock.advance(2100);
-    await reopened.waitFor(() => reopened.rendered.length === 3
-      && reopened.lastSnapshotByName().get('fig-a')?.asset === 'failed');
+    await reopened.advanceUntil(() => reopened.rendered.length === 2, { stepMs: BACKOFF_MS[0] });
+    await reopened.advanceUntil(() => reopened.rendered.length === 3
+      && reopened.lastSnapshotByName().get('fig-a')?.asset === 'failed', { stepMs: BACKOFF_MS[1] });
     expect(reopened.rendered.length).toBeLessThanOrEqual(3);
     reopened.pipeline.dispose();
   });
