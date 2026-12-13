@@ -128,8 +128,15 @@ Test Files  3 failed | 410 passed | 3 skipped (416)
 
 ## 4. CI
 
-见 PR 的 CI run（`.github/workflows/ci.yml` = `pnpm test`）。填表口径：
-`grep -E "FAIL|Test Files|Tests  "` 失败文件集为空。
+PR #140，CI run **49138697864**（`.github/workflows/ci.yml` = `pnpm test`）：
+
+```text
+第一次：Test Files 1 failed | 411 passed | 4 skipped (416)
+        apps/desktop/test/logger.test.ts > R7 redaction ... Test timed out in 5005ms（与本改动无关，CI 满载抖动）
+...
+rerun：conclusion success
+第一次失败的 logger 用例在重跑中通过；失败文件集为空（grep -E "FAIL|Test Files|Tests  " 无 FAIL 行）。
+```
 
 ## 5. 实施中修掉的真实缺陷
 

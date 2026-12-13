@@ -47,7 +47,7 @@
 
 - `pnpm -r typecheck`：0 错误；改动文件 eslint 0 error。
 - 真机（dev 构建 + 真实 Electron，`.verify/silver-pebble-3mf-test`）：打开项目 7 图 1.7s 自动补齐；7.5 节显示「流程见 图 7-3」；删图后导出被拦 + 清单点名「图 7-3 ops-workflow ·《运维服务及水质保障方案》· 没有图片字节」；补回图源后管线自动重编，导出成功，docx 4,110,008 B、真实图 7 张 + 题注全部正确（7 张 placeholder 图另计，P2b 契约不变）。
-- 本机全量：`Test Files 3 failed | 410 passed | 3 skipped`；失败集 = 2 条 agent-host 环境用例（本机装有 web 工具/skill，P1a/P1b 报告同因）+ 1 条 `project-source-lookup` 200 项目性能门（并发满载超时，单跑 8/8 绿）。CI 以 run 日志的失败文件集为准。
+- 本机全量：`Test Files 3 failed | 410 passed | 3 skipped`；失败集 = 2 条 agent-host 环境用例（本机装有 web 工具/skill，P1a/P1b 报告同因）+ 1 条 `project-source-lookup` 200 项目性能门（并发满载超时，单跑 8/8 绿）。CI run 49138697864（rerun）绿：失败文件集为空。
 
 ## 实施中发现并修掉的真实缺陷
 
