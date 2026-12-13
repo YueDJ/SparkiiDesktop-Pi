@@ -10,6 +10,7 @@
  * 不启动 Electron，不碰真工作区：所有 P1 工作区读都是 fixture。
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { createHash } from 'node:crypto';
 import { render, screen, cleanup, fireEvent, waitFor, act, within } from '@testing-library/react';
 import BidWritingSurface from '../agents/bid-writing/surface/index.js';
 import type { AgentSession } from '../src/surface/contract.js';
@@ -92,8 +93,11 @@ interface Fixture {
   stamps: Map<string, number>;
   handlers: Record<string, (payload: unknown) => void>;
   projectReads(): number;
+  /** 摘要读与 project.json 读一共多少次（摘要走 `artifactsSnapshot`，也是工作区读）。 */
   totalReads(): number;
 }
+
+const versionOfText = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16);
 
 /** 17 个工作区（真机规模），一个工作区一条会话。 */
 function makeListApi(projects: ProjectFile[], options: { stamps?: Map<string, number> } = {}): Fixture {
@@ -136,6 +140,17 @@ function makeListApi(projects: ProjectFile[], options: { stamps?: Map<string, nu
       return { ok: true, op: 'write', path };
     }),
     workspaceList: vi.fn().mockResolvedValue({ ok: true, entries: [] }),
+    // 统一快照接口（P3）：列表页读没打开的项目的 `output/requirements-summary.json`
+    // 走这一个口，一次同时拿到版本与文本（缓存的失效键 = 版本）。
+    artifactsSnapshot: vi.fn(async ({ sessionId, paths }: { sessionId: string; paths: string[] }) => {
+      const out: Record<string, { version: string; text: string }> = {};
+      for (const path of paths) {
+        const key = `${sessionId}:${path}`;
+        const text = store.get(key);
+        if (typeof text === 'string') out[path] = { version: versionOfText(text), text };
+      }
+      return out;
+    }),
     workspaceMkdir: vi.fn().mockResolvedValue({ ok: true }),
     workspaceReadBytes: vi.fn().mockResolvedValue({ ok: false, code: 'INVALID', reason: 'none' }),
     workspaceWriteBytes: vi.fn().mockResolvedValue({ ok: true }),
@@ -163,7 +178,7 @@ function makeListApi(projects: ProjectFile[], options: { stamps?: Map<string, nu
     stamps,
     handlers,
     projectReads: () => api.workspaceRead.mock.calls.filter((call: any[]) => call[0]?.path === 'project.json').length,
-    totalReads: () => api.workspaceRead.mock.calls.length,
+    totalReads: () => api.workspaceRead.mock.calls.length + api.artifactsSnapshot.mock.calls.length,
   };
 }
 
@@ -223,7 +238,7 @@ function entryOf(over: Partial<ProjectListCacheEntry> = {}): ProjectListCacheEnt
     updatedAt: 2,
     project: project(1),
     unreadableReason: null,
-    summaryFor: null,
+    summaryVersion: null,
     summary: null,
     ...over,
   };
@@ -276,19 +291,19 @@ describe('项目列表缓存 — 新鲜度与失效口径', () => {
     expect(paint.unreadable[0].reason).toContain('project.json 读不出来');
   });
 
-  it('project.json 一变（updatedAt 变了）就不再沿用旧摘要', () => {
-    const previous = entryOf({ summaryFor: 2, summary: { total: 4 } as never });
+  it('project.json 变了也不丢摘要：摘要是按它自己的产物版本记的', () => {
+    const previous = entryOf({ summaryVersion: 'v-summary', summary: { total: 4 } as never });
     const kept = buildProjectListCacheEntry({ target: target(), project: project(1), previous, now: 2_000 });
-    expect(kept.summaryFor).toBe(2);
+    expect(kept.summaryVersion).toBe('v-summary');
 
+    // 旧键是 `project.updatedAt`：project.json 一变就丢摘要，而摘要本身可能一个字没改。
     const changed = buildProjectListCacheEntry({
       target: target(),
       project: project(1, { updatedAt: 99 }),
       previous,
       now: 2_000,
     });
-    expect(changed.summaryFor).toBeNull();
-    expect(changed.summary).toBeNull();
+    expect(changed.summaryVersion).toBe('v-summary');
     expect(changed.updatedAt).toBe(99);
   });
 
@@ -575,7 +590,7 @@ describe('17 个项目的列表打开次数（缓存 + 按需读取）', () => {
     await waitFor(() => {
       const entries = Object.values(cacheSnapshot());
       expect(entries).toHaveLength(17);
-      expect(entries.every((entry) => entry.summaryFor !== null)).toBe(true);
+      expect(entries.every((entry) => entry.summaryVersion !== null)).toBe(true);
     });
     view.unmount();
 

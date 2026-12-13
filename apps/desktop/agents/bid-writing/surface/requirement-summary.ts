@@ -34,6 +34,39 @@ export async function readRequirementSummary(sessionId: string): Promise<Require
   return parseRequirementSummary(r.content);
 }
 
+/** 摘要快照：**版本 + 结论一起回来**（列表页的失效键就是 `version`）。 */
+export interface RequirementSummarySnapshot {
+  /**
+   * 文件内容的 `sha256`（主进程口径，前 16 位）；`''` = 确实没有这份文件；
+   * `null` = 当前主进程不提供快照（旧版 / 测试桩），调用方不该把它当「没有」。
+   */
+  version: string | null;
+  summary: RequirementSummary | null;
+}
+
+/**
+ * 列表页读**没打开的项目**的唯一路径（设计 §5「缓存键 = 版本」）。
+ *
+ * 以前列表直接用 `workspaceRead` 读 `output/requirements-summary.json`，失效键是
+ * `project.updatedAt`：摘要重写了但 `project.json` 没动时，列表永远显示旧分数。
+ * 现在一次 `artifactsSnapshot` 同时拿到版本与文本，判据改成内容哈希。
+ */
+export async function readRequirementSummarySnapshot(sessionId: string): Promise<RequirementSummarySnapshot> {
+  const snapshot = api().artifactsSnapshot;
+  if (typeof snapshot !== 'function') {
+    return { version: null, summary: await readRequirementSummary(sessionId) };
+  }
+  let entries: Awaited<ReturnType<NonNullable<SparkiiApi['artifactsSnapshot']>>> = {};
+  try {
+    entries = await snapshot({ sessionId, paths: [REQUIREMENT_SUMMARY_FILE] });
+  } catch {
+    return { version: null, summary: null };
+  }
+  const hit = entries?.[REQUIREMENT_SUMMARY_FILE];
+  if (!hit) return { version: '', summary: null };
+  return { version: hit.version, summary: parseRequirementSummary(hit.text) };
+}
+
 export async function writeRequirementSummary(
   sessionId: string,
   summary: RequirementSummary,

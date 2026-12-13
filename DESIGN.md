@@ -105,7 +105,7 @@
 | 用户要做什么 | 渠道 | 形态 | 正例 | 反例 |
 |---|---|---|---|---|
 | 决策 / 确认 | 模态或行内决策卡 | 自带明确按钮，**不自动消失** | 「正文里有 3 处残留占位语法，改完再导」+「去改」 | 一句 toast 说「有问题」然后自己消失，用户不知道点了什么 |
-| 只是进行中 | **固定槽位状态条** | 同一容器内替换文本，容器高度恒定 | 「正在重渲 2/5（fig-arch）」原地替换上一句 | `{status && <div>}`：提示一出现就把正文顶上去一点 |
+| 只是进行中 | **固定槽位状态条** | 同一容器内替换文本，容器高度恒定 | 「正在重新检查图表…」/「正在导出…」原地替换上一句 | `{status && <div>}`：提示一出现就把正文顶上去一点 |
 | 瞬时结果 | toast 浮层 | `position: fixed`，3–6s 自动消失，可展开详情 | 「已导出到 output/final/投标文件.docx」右下角飘一下 | 成功提示常驻在正文上方，占掉 40px 直到用户手动关 |
 | 要读的明细 | 抽屉 / 弹窗 | 主界面只留一行摘要 + 「详情」，明细带复制按钮 | 点「编辑图源」→ 弹窗里改 JSON，主界面标题只写图名与字数 | 把 `output/figures/x.json` 全文铺在工作台末尾 |
 | 错误 / 异常 | toast 或状态条 + 详情入口 | 一句话说清「发生了什么 + 去哪里修」 | 「导出失败：文件被占用，关掉 Word 再导」 | 把渲染器的原始 stderr / stack 直接摞在页面底部 |
@@ -132,18 +132,46 @@
 - 行为：Esc / 点遮罩 / × 都能关；打开时背景不滚动；焦点进弹窗（可编辑的落在代码区），关掉后回到触发它的那个按钮。
 - 正例：`PayloadDialog`（图源编辑）。反例：把 JSON 原文铺成“页面下方一块带文本框的区域”——那不是弹窗，是新的正文。
 
-## 产物管线（P1 主进程半边）
+## 产物管线（Bid Artifact Pipeline）
 
-标书工作区的图是**派生产物**，不是用户直接编辑的文件：真源是 `output/figures/<name>.json`，位图由主进程管线生成。
+标书工作区的图是**派生产物**，不是用户直接编辑的文件。真源、版本、写者、事件、闸门各只有一处；
+下面每一条都能用一条测试否证（`artifact-single-writer`、`figure-pipeline*`、`docx-missing-image-gate`、
+`bid-writing-figure-reconcile`）。
 
-- **版本 = 内容 sha256**（前 16 位），不看 mtime；`output/figures/<name>.png` 只有管线一个写者（现存历史写者见 `test/artifact-single-writer.test.ts` 的 allowlist，P3 收紧）。
-- **任务身份 = `(specVersion, printProfile)`**：同一身份只编一次，后写覆盖先写，并发恒 1；`maxAttempts = 3`（总渲染 3 次）、`BACKOFF = [500, 2000] ms`（没有第 3 次退避）。
-- **deadline 由队列强制执行**：每次队列位置变化/开始执行时重算，到点置 `failed(TIMEOUT)` 并让位；`state.json` 只是重启恢复缓存，不是 UI 真源。
-- **派生键在 PNG 里**：`tEXt` 关键字 `sparkii` = `{specHash, printProfile, renderer}`，与 `mxfile` 并存；没有 `sparkii` 的 PNG 是 `manual`，**永不自动覆盖**；有出处但 `specHash` 不符 ⇒ `stale`，自动重编并原子提升。
-- **状态二维**：`asset ∈ {unmanaged, placeholder, manual, current, stale, rendering, failed}` × `reference ∈ {resolved, unresolved}`；UI 的进度/红卡只订阅 `pipeline` 事件，不读 `state.json`、不调 `status()`。
-- **写者身份**：`actor:'artifact-pipeline'` 的内部 principal，op 仅 `write/writeBytes`，路径仅 `output/figures/*.(png|drawio)` 与 `output/.pipeline/(manual-backup|staging)/*`，与用户写盘共用同一个 `verifyTarget`；禁 0 字节、禁覆盖无出处的图、禁 rename/delete/move。
+**真源与派生**：`output/figures/<name>.json`（图 spec）是源，`.drawio` 是可编辑存档，`<name>.png` 是派生位图；
+`output/manuscript/*.md` 是正文真源，图号/交叉引用是纯派生（`shared/manuscript/resolve.ts` 算一次，阅读态与导出共用）。
 
-事件与状态 schema：`apps/desktop/shared/artifacts/pipeline-events.ts`（通道 `sparkii:event:artifact`，`kind:'pipeline'`）。渲染层按版本读图与进度/红卡 UI 是 P1b，不在本期。
+- **版本 = 内容 sha256**（前 16 位），不看 mtime、不看 `updatedAt`。所有读取端的 key 都是 `(path, version)`：
+  路径字面没变但内容变了，照样重读。
+- **唯一写者**：全仓写 `output/figures/*.png` 的地方只有 `apps/desktop/electron/main/artifacts/**`（管线内部 principal）。
+  P1 的 allowlist 已在 P3 清零；`agents/bid-writing/**` 不许再出现 `renderDiagram(` 的 runtime 调用
+  （平台 IPC 作为能力保留；定义处与类型声明处排除在守卫之外，否则永远假红）。
+- **任务身份 = `(specVersion, printProfile)`**：同一身份只编一次，后写覆盖先写，并发恒 1；
+  `maxAttempts = 3`（总渲染 3 次）、`BACKOFF = [500, 2000] ms`（没有第 3 次退避）。
+- **deadline 由队列强制执行**：每次队列位置变化/开始执行时重算，到点置 `failed(TIMEOUT)` 并让位；
+  `state.json` 只是重启恢复缓存，不是 UI 真源。
+- **派生键在 PNG 里**：`tEXt` 关键字 `sparkii` = `{specHash, printProfile, renderer}`，与 `mxfile` 并存；
+  没有 `sparkii` 的 PNG 是 `manual`，**永不自动覆盖**；有出处但 `specHash` 不符 ⇒ `stale`，自动重编并原子提升。
+- **状态二维**：`asset ∈ {unmanaged, placeholder, manual, current, stale, rendering, failed}` ×
+  `reference ∈ {resolved, unresolved}`（显示优先级 `failed > stale > rendering > manual > current > placeholder > unmanaged`）；
+  图节点 DOM 必带 `data-figure-state` + `data-figure-ref`，CSS 不单独表达状态。
+- **事件只有两条 kind，同一个通道**（`sparkii:event:artifact`）：`kind:'artifact'` 传**文件版本**
+  （`{path, version, deleted?}`）；`kind:'pipeline'` 传**运行时状态快照 diff**（任务迁移 / 队列位置 / 每次
+  artifact 或 reconcile 后的重算）。UI 的进度与红卡只读 `pipeline`，不调 `status()`、不读 `state.json`。
+- **写者身份**：`actor:'artifact-pipeline'` 的内部 principal，op 仅 `write/writeBytes`，路径仅
+  `output/figures/*.(png|drawio)` 与 `output/.pipeline/(manual-backup|staging)/*`，与用户写盘共用同一个
+  `verifyTarget`；禁 0 字节、禁覆盖无出处的图、禁 rename/delete/move。
+- **导出闸门**：交付物不许含「无位图的图块」。编译前用 `unresolvedFigureBlocks()`（正文结构 + 真实字节，
+  与体检 `FIGURE_UNRESOLVED` 同一个函数）判一遍；缺字节 ⇒ `{ok:false, code:'FIGURE_UNRESOLVED', figures[]}`
+  且**不生成 docx**，界面给一行摘要 + 可复制清单（哪张图、哪一章、什么原因）。导出期间版本变了 ⇒
+  `VERSION_CHANGED`（重新导出即可，不需要改稿）。导出用被版本钉住的同一份字节（每个 ref 带 `expectedVersion`）。
+- **入口只有「改源」与「对账」**：面板上的「从对话生成图表 / 保存并重绘」只写 `.json`/`.drawio`，
+  出图由管线在 spec 版本变化时做；「重新检查并补齐」是一次 reconcile 投递（不是第二个渲染入口）。
+  反馈走「界面反馈渠道」四选一：进行中＝常驻槽位、结果＝toast、明细＝弹窗+复制。
+
+事件与状态 schema：`apps/desktop/shared/artifacts/pipeline-events.ts`；
+版本/快照接口：`artifactsVersions`（只版本）/ `artifactsSnapshot`（版本 + 文本；列表页读**没打开的项目**走它，
+失效键是版本而不是 `project.updatedAt`）。
 
 ## Notes
 

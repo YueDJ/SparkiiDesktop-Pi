@@ -330,6 +330,8 @@ export interface ArtifactEventPayload {
  * 渲染层（P1b）只订阅 `api.on('artifact')`，用 `isPipelineEventPayload` 区分两种载荷：
  * `pipeline` 载荷的 `changes` 恒为空数组（P0 的版本消费方会自然忽略），状态在 `tasks[]`。
  */
+import type { PipelineFigureSnapshot } from '../../shared/artifacts/pipeline-events.js';
+
 export type {
   PipelineAssetState,
   PipelineReferenceState,
@@ -346,6 +348,12 @@ export interface ArtifactWorkspaceRef {
   workspaceId: string;
   /** 主进程当前事件序号：渲染层用它挡住挂载前/重放的旧载荷。 */
   seq: number;
+}
+
+/** 快照读的一条结果：版本 + 文本（见 `artifactsSnapshot`）。 */
+export interface ArtifactSnapshotEntry {
+  version: string;
+  text: string;
 }
 
 export interface WorkspaceFileRequest {
@@ -629,6 +637,11 @@ export interface SparkiiApi {
    * 绝对路径 / 穿越 / 忽略项在主体服务里被丢弃，不会出现在返回里。
    */
   artifactsVersions(req: { sessionId: string; paths: string[] }): Promise<Record<string, string>>;
+  /**
+   * P3 统一快照接口：一次 fenced 读同时拿到 `version`（内容 sha256）与文本。
+   * 列表页读**没打开的项目**只走它（`project-list-cache` 的失效键 = 版本）。
+   */
+  artifactsSnapshot(req: { sessionId: string; paths: string[] }): Promise<Record<string, ArtifactSnapshotEntry>>;
   /** P0：sessionId → workspaceId（+ 当前事件序号），渲染层据此过滤产物事件。 */
   artifactsResolveWorkspace(req: { sessionId: string }): Promise<ArtifactWorkspaceRef>;
   /** P1b 图位出口：人点「重试」→ 清零有界尝试并重新入队（不写正文、不改图源）。 */
@@ -637,6 +650,15 @@ export interface SparkiiApi {
   figureKeepManual(req: { sessionId: string; name: string }): Promise<{ ok: boolean; reason?: string }>;
   /** P1b：人工图 + 源已变时选「用新源重绘」→ 必须带 userConfirmed 令牌（先备份再写回）。 */
   figureRedraw(req: { sessionId: string; name: string; token: string }): Promise<{ ok: boolean; reason?: string }>;
+  /**
+   * P3「重新检查并补齐」：向管线投递一次 reconcile（不是第二个渲染入口）。
+   * 成功后带本次对账发布的图快照，渲染层用与导出闸门同一判据列出还缺什么。
+   */
+  figureReconcile(req: { sessionId: string }): Promise<{
+    ok: boolean;
+    reason?: string;
+    figures?: PipelineFigureSnapshot[];
+  }>;
   /** Generic SVG/HTML → PNG render (bundled Chromium) written into the fixed workspace. */
   renderDiagram(req: {
     sessionId: string;

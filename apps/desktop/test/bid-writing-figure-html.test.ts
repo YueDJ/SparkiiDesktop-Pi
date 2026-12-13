@@ -308,34 +308,20 @@ describe('渲染口径与调用点', () => {
     expect(Math.round(target.height * target.scale)).toBeGreaterThan(figure.height);
   });
 
-  it('两处标书面板调用点走 toHtml + html 字段，不再调 toSvg', () => {
+  it('标书面板不再直连渲染：只写 .drawio/.json 源，图由管线画（P3 唯一写者）', () => {
     const surface = readFileSync(
       join(__dirname, '..', 'agents', 'bid-writing', 'surface', 'index.tsx'),
       'utf8',
     );
     // 产品路径不许再出现 toSvg（历史兼容只留在 figure-converter 与老测试里）。
     expect(surface).not.toMatch(/\btoSvg\(/);
-    expect(surface.match(/\btoHtml\(/g)).toHaveLength(2);
-    const calls = [...surface.matchAll(/renderDiagram\(\{/g)].map((m) => surface.slice(m.index!, m.index! + 460));
-    expect(calls.length).toBe(2);
-    // 目标框由 toHtml 给的布局盒算（htmlRenderTarget），不是从 SVG 字串里解析。
-    expect(surface.match(/const target = htmlRenderTarget\(figure\)/g)).toHaveLength(2);
-    for (const call of calls) {
-      expect(call).toContain('html:');
-      expect(call).toContain('...target');
-      expect(call).not.toContain('svg,');
-    }
-  });
-
-  it('批量重渲也走 toHtml', () => {
-    const batch = readFileSync(
-      join(__dirname, '..', 'agents', 'bid-writing', 'surface', 'figure-batch.ts'),
-      'utf8',
-    );
-    expect(batch).toContain("from './figure-html.js'");
-    expect(batch).toContain('toHtml(');
-    expect(batch).not.toMatch(/toSvg\(/);
-    expect(batch).toContain('html:');
+    // 面板不再算渲染盒、不再调渲染 IPC：唯一入口是「向管线投递一次 reconcile」。
+    expect(surface).not.toMatch(/\brenderDiagram\(/);
+    expect(surface).not.toMatch(/\bhtmlRenderTarget\(/);
+    expect(surface).not.toMatch(/\btoHtml\(/);
+    // 生成图 / 编辑图源两条路径都只写源，然后让管线接手。
+    const reconcileCalls = surface.match(/figureReconcile\?\.\(/g) ?? [];
+    expect(reconcileCalls.length).toBe(2);
   });
 });
 

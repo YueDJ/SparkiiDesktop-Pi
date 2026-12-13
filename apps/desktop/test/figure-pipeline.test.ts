@@ -4,7 +4,7 @@
  * 这些用例跑在**真临时目录**上（真 principal、真 fence、真原子写），渲染器是注入的
  * 假实现但会把 `sparkii` 派生键写进 PNG —— 与真渲染器同一份字节约定。
  */
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { readFigureProvenance } from '../shared/artifacts/figure-provenance.js';
@@ -218,6 +218,14 @@ describe('20 次 spec 变更', () => {
 });
 
 describe('失败终态与 state.json 恢复缓存', () => {
+  /**
+   * 这条用例就是 PR #140 首跑红、rerun 才绿的那条（CI 满载下「没推进到第 3 次渲染」）。
+   * 修法不在用例里加重试，而在**等待口径**：`waitFor`/`advanceUntil` 不再有
+   * `Date.now()` 预算（旧实现：8s 内每 5ms 轮询一次），改成
+   *   - 轮数预算（事件循环轮，不是毫秒）；
+   *   - 「队列里没有正在执行的渲染」这个状态作推进闸门。
+   * 所以 CI 机器快慢只影响花多久，不影响结论。
+   */
   it('渲染失败 3 次即停；删掉 state.json 后重开：最多再 3 次、回到 failed', async () => {
     const specBytes = specJson('A');
     const failing = () => ({ ok: false as const, error: 'renderer exploded' });
@@ -226,7 +234,11 @@ describe('失败终态与 state.json 恢复缓存', () => {
       render: failing,
     });
     await first.register();
-    // 按状态推进（同 actions 用例：`advance` 盲推会越过后才注册的退避定时器）。
+    // 按状态推进（`advance` 盲推会越过后才注册的退避定时器）：
+    //   ① 第 1 次渲染真的开始过（
+    //      harness 只数状态，不看秒）；
+    //   ② 每次推进前先等「队列里没有正在执行的渲染」（`pipeline.running`），
+    //      所以退避定时器一定是在假时间上「已注册」后才被推到。
     await first.waitFor(() => first.rendered.length === 1);
     await first.advanceUntil(() => first.rendered.length === 2, { stepMs: BACKOFF_MS[0] });
     await first.advanceUntil(() => first.rendered.length === 3
@@ -320,5 +332,26 @@ describe('无活跃会话（租约失效）不许永久停摆', () => {
     await h.waitFor(() => h.pipelineEvents().length > 0);
     expect(h.pipeline.leaseOf(h.workspaceId)).toBe('newest');
     expect(h.pipelineEvents().at(-1)?.lease?.sessionId).toBe('newest');
+  });
+});
+
+/**
+ * 等待口径的静态守卫：防「又改回按秒轮询」。
+ *
+ * 这条用例不测业务，只钉住 flake 的修法：夹具的等待只数**事件循环轮**，
+ * 不看墙钟毫秒；推假时钟的闸门是状态（`pipeline.running`），不是 sleep。
+ */
+describe('等待口径（flake 的修法本身）', () => {
+  it('测试夹具里没有墙钟预算：每次 setTimeout 都是 0ms 让位', () => {
+    const raw = readFileSync(join(__dirname, 'support', 'figure-pipeline-harness.ts'), 'utf8');
+    // 注释里写着「旧实现是 Date.now() 预算」是文档，不是代码：先去掉注释再断言。
+    const source = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\n]*/g, '$1');
+    // 唯一的 setTimeout 是 0ms「让位」，不是「等 N 秒」。
+    expect(source).not.toMatch(/setTimeout\([^)]*,\s*[1-9]/);
+    // 没有 `Date.now()` 起的预算（旧实现：`while (Date.now() - started < 8000)`）。
+    expect(source).not.toMatch(/Date\.now\(\)\s*-\s*started/);
+    expect(source).not.toMatch(/timeoutMs/);
+    // 推进假时钟的闸门是队列状态，不是时间。
+    expect(source).toMatch(/pipeline\.running\(workspaceId\)/);
   });
 });

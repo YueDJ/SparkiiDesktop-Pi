@@ -66,8 +66,14 @@ export interface ProjectListCacheEntry {
   project: ProjectFile | null;
   /** 读不出来时的说法（S3：这一行不许因为缓存而消失）。正常行是 null。 */
   unreadableReason: string | null;
-  /** 摘要对应的是哪一版 `project.updatedAt`：对不上就当没读过（不拿旧分数骗人）。 */
-  summaryFor: number | null;
+  /**
+   * 摘要对应的**产物版本**（`output/requirements-summary.json` 的 sha256 前 16 位）。
+   *
+   * 以前这里是 `summaryFor = project.updatedAt`：摘要重写了但 `project.json` 没动时，
+   * 列表永远显示旧分数（键选错了）。现在键就是内容哈希，对不上才重读。
+   * `null` = 还没读过 / 当前主进程不提供版本；`''` = 读过了，文件确实不存在。
+   */
+  summaryVersion: string | null;
   /** 已保存的核对摘要（`output/requirements-summary.json`）；没读过 / 没有都是 null。 */
   summary: RequirementSummary | null;
 }
@@ -132,7 +138,8 @@ export function readProjectListCache(
       updatedAt: Number.isFinite(value.updatedAt) ? value.updatedAt : value.savedAt,
       project: value.project ?? null,
       unreadableReason: typeof value.unreadableReason === 'string' ? value.unreadableReason : null,
-      summaryFor: Number.isFinite(value.summaryFor as number) ? value.summaryFor : null,
+      // 旧缓存里的 `summaryFor`（按 updatedAt 记的）不再可信：当作没读过，重读一次。
+      summaryVersion: typeof value.summaryVersion === 'string' ? value.summaryVersion : null,
       summary: value.summary ?? null,
     };
   }
@@ -305,9 +312,8 @@ export function buildProjectListCacheEntry(input: {
   const project = input.project;
   const updatedAt = project ? (Number(project.updatedAt) || input.target.stamp) : input.target.stamp;
   const previous = input.previous;
-  const keepSummary = Boolean(previous)
-    && previous!.summaryFor !== null
-    && previous!.summaryFor === updatedAt;
+  // 摘要是按**产物版本**记的，不按 project.updatedAt：读 project.json 这件事本身
+  // 不会让摘要过期，摘要文件自己变了才会（见 `rememberProjectListSummary`）。
   return {
     workspacePath: input.target.workspacePath,
     sessionId: input.target.sessionId,
@@ -318,8 +324,8 @@ export function buildProjectListCacheEntry(input: {
     updatedAt,
     project,
     unreadableReason: project ? null : unreadableReasonOf(),
-    summaryFor: keepSummary ? previous!.summaryFor : null,
-    summary: keepSummary ? previous!.summary : null,
+    summaryVersion: previous?.summaryVersion ?? null,
+    summary: previous?.summary ?? null,
   };
 }
 
@@ -361,18 +367,15 @@ export function forgetCachedProject(
   if (dropped) writeProjectListCache(cache);
 }
 
-/** 把已保存的核对摘要记到缓存上（列表下次打开连摘要都不用再读一次）。 */
+/** 把「读了哪一版摘要」记到缓存上（下次打开只要版本没变就一次都不读）。 */
 export function rememberProjectListSummary(
-  project: Pick<ProjectFile, 'workspacePath' | 'updatedAt'>,
-  summary: RequirementSummary | null,
+  input: { workspacePath: string; version: string | null; summary: RequirementSummary | null },
   storage: ProjectListCacheStorage | null = defaultStorage(),
 ): void {
   const cache = readProjectListCache(storage);
-  const entry = cache[project.workspacePath];
+  const entry = cache[input.workspacePath];
   if (!entry) return;
-  // 只有"摘要读的就是当前这版 project.json"才记下来，否则等于给旧文件配新分数。
-  if (!entry.project || Number(entry.project.updatedAt) !== Number(project.updatedAt)) return;
-  cache[project.workspacePath] = { ...entry, summaryFor: Number(project.updatedAt), summary };
+  cache[input.workspacePath] = { ...entry, summaryVersion: input.version, summary: input.summary };
   writeProjectListCache(cache, storage);
 }
 
@@ -388,7 +391,6 @@ export function rememberProjectListRow(
   const entry = cache[project.workspacePath];
   if (!entry) return;
   const updatedAt = Number(project.updatedAt) || entry.updatedAt;
-  const keepSummary = entry.summaryFor !== null && entry.summaryFor === updatedAt;
   cache[project.workspacePath] = {
     ...entry,
     project,
@@ -398,8 +400,9 @@ export function rememberProjectListRow(
     // 工作台刚写过的这一行是“我们自己的数据”，不用再读一次盘来校对。
     checkedAt: Date.now(),
     unreadableReason: null,
-    summaryFor: keepSummary ? entry.summaryFor : null,
-    summary: keepSummary ? entry.summary : null,
+    // 摘要的键是它自己的产物版本，与 project.json 改没改无关：原样留着。
+    summaryVersion: entry.summaryVersion,
+    summary: entry.summary,
   };
   writeProjectListCache(cache, storage);
 }

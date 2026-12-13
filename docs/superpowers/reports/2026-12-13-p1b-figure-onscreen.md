@@ -38,5 +38,7 @@
 - **`{{fig:}}`/`{{tab:}}` 仍是字面量**：`resolveStructure`/`numberCaptions` 属 P2；屏幕与导出仍各解析各的。
 - **导出仍缺图不失败**：docx 仍“缺图跳过、导出不失败”；`expectedVersion`/`VERSION_CHANGED` 属 P2。
 - **`figure-batch.ts` 的 `NO_PNG` 分支仍在**：删除与 PNG 写者收紧属 P3（`index.tsx` 的生成/重绘仍直接 `renderDiagram`，在 allowlist 内）。
+  → **P3 已收口（2026-12-13）**：`figure-batch.ts` 已删、allowlist 清零、面板只写 `.json`/`.drawio` +
+  「重新检查并补齐」投递 reconcile；见 `DESIGN.md`『产物管线』与 `test/artifact-single-writer.test.ts`。
 - **删 PNG 不产生红卡**：与完成门文字不一致，但遵循设计表（`stale` 自动重编，不是 `failed`）；若要“删图必须红卡”，需要先改设计语义（P2 导出闸门再收）。
 - `usePipelineState` 与 `useArtifactVersions` 各自持有 seq 游标（同通道、两路分流）；如后续再加消费方，建议收口成一个共享 feed。

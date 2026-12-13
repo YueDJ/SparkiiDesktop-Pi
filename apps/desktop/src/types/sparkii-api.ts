@@ -18,6 +18,7 @@ export type {
   ArtifactChangeKind,
   ArtifactEventPayload,
   ArtifactWorkspaceRef,
+  ArtifactSnapshotEntry,
   PipelineAssetState,
   PipelineReferenceState,
   PipelineFigureSnapshot,

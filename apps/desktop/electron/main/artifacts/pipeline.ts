@@ -116,6 +116,16 @@ export interface FigurePipeline {
   keepManual(input: { workspaceId: string; name: string }): Promise<PipelineActionResult>;
   /** P1b 人工图：带 `userConfirmed` 令牌用新源重绘（备份 → 写回 → 审计）。 */
   acceptRedraw(input: { workspaceId: string; name: string; token: string }): Promise<PipelineActionResult>;
+  /**
+   * 当前已发布的图快照（与 `pipeline` 事件里的 `tasks[]` 同一份数据）。
+   * 「重新检查并补齐」用它把「本次对账之后还缺什么」当场答给渲染层，不必等事件到达。
+   */
+  snapshot(workspaceId: string): PipelineFigureSnapshot[];
+  /**
+   * 队列里此刻是否有渲染**正在执行**（退避等待不算）。
+   * 这是「一次渲染彻底落地」的状态信号：测试夹具靠它按状态推进假时钟，不靠墙钟。
+   */
+  running(workspaceId: string): boolean;
   dispose(): void;
 }
 
@@ -739,6 +749,18 @@ export function createFigurePipeline(deps: FigurePipelineDeps): FigurePipeline {
       persistState(state);
       publish(state);
       return { ok: true };
+    },
+
+    snapshot(workspaceId) {
+      const state = states.get(workspaceId);
+      if (!state || state.disposed) return [];
+      return [...state.published.values()];
+    },
+
+    running(workspaceId) {
+      const state = states.get(workspaceId);
+      if (!state || state.disposed) return false;
+      return state.queue.jobs(workspaceId).some((job) => job.running);
     },
 
     dispose() {

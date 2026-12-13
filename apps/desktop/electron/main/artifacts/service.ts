@@ -53,11 +53,30 @@ export interface ArtifactWorkspaceRef {
   seq: number;
 }
 
+/**
+ * 一次快照读的结果：**版本 + 文本一起回来**（设计 §5「缓存键 = 版本」）。
+ *
+ * 列表页读的是**没打开的项目**：它不能订阅事件、也不该有一个自己的「读文件」口径。
+ * 版本是内容哈希，所以同一个版本 ⇒ 同一份字节 ⇒ 上次解析出来的结论仍然成立；
+ * 这也顺手修掉「摘要重写了但 `project.updatedAt` 没动，列表永远显示旧分数」。
+ */
+export interface ArtifactSnapshotEntry {
+  /** `sha256(bytes)` 前 16 位（与事件里的 `version` 同口径）。 */
+  version: string;
+  /** UTF-8 文本（快照只用于文本产物；二进制在这里没有意义）。 */
+  text: string;
+}
+
 export interface ArtifactService {
   resolveWorkspace(sessionId: string): Promise<ArtifactWorkspaceRef | null>;
   /** 全局递增序号：artifact 与 pipeline 两种载荷共用一个序列（渲染层按 seq 丢旧载荷）。 */
   nextSeq(): number;
   versions(sessionId: string, paths: readonly string[]): Promise<Record<string, string>>;
+  /**
+   * 统一快照接口：`path → {version, text}`（不存在/读不出就不出现在结果里）。
+   * 读仍走 fenced `readBytes`（准入 + 审计），所以它不是一个绕过围栏的第二读法。
+   */
+  snapshot(sessionId: string, paths: readonly string[]): Promise<Record<string, ArtifactSnapshotEntry>>;
   /** 工作区搬迁/删会话/退出：关掉 watcher 与定时器。 */
   dispose(): void;
 }
@@ -200,6 +219,23 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
         const version = versionOf(Buffer.from(read.bytesBase64, 'base64'));
         entry.files.set(relative, version);
         result[relative] = version;
+      }
+      return result;
+    },
+
+    async snapshot(sessionId, paths) {
+      // 刻意**不**走 `ensureEntry`：列表页会对 17 个没打开的项目各问一次，
+      // 一旦注册就会给每个工作区建 watcher、并与图管线建联（还会触发一轮 reconcile）——
+      // 只为读一份小摘要而惊动 17 个管线不是这笔交易。这里直接走 fenced 读（准入 + 审计不变），
+      // 版本由读出来的字节现算；没注册也不影响「版本 = 内容哈希」这个契约。
+      const result: Record<string, ArtifactSnapshotEntry> = {};
+      for (const raw of paths ?? []) {
+        const relative = normalizeArtifactPath(String(raw ?? ''));
+        if (!relative || !isArtifactChangePath(relative)) continue;
+        const read = await deps.workspaceFiles.execute('readBytes', { sessionId, path: relative });
+        if (!read?.ok || typeof read.bytesBase64 !== 'string') continue;
+        const bytes = Buffer.from(read.bytesBase64, 'base64');
+        result[relative] = { version: versionOf(bytes), text: bytes.toString('utf8') };
       }
       return result;
     },

@@ -122,20 +122,22 @@ describe('P7 render service', () => {
     expect(Math.abs(Math.round(target.height * target.scale) - Math.round(sourceHeight * (boxWidth / sourceWidth)))).toBeLessThanOrEqual(1);
   });
 
-  it('both bid-surface call sites hand the toHtml layout box to renderDiagram', () => {
-    // 两处调用之前只传了 svg，服务只能按原像素出图（A4 上 99-210 ppi）；
-    // 现在目标框由 HTML 模板的布局盒算（586 → 1831），不再从 SVG 字串里解析。
+  it('bid surface hands no layout box at all any more: the pipeline owns scale (P3)', () => {
+    // P3 之前这两处直连 `renderDiagram`，目标框（586 → 1831）由面板自己算；
+    // 现在面板只写 .json/.drawio 源，出图（含 300ppi 目标宽）全在管线里，
+    // 所以面板不该再出现渲染调用，也不该再算布局盒。
     const surface = readFileSync(
       join(__dirname, '..', 'agents', 'bid-writing', 'surface', 'index.tsx'),
       'utf8',
     );
-    const calls = [...surface.matchAll(/renderDiagram\(\{/g)].map((m) => surface.slice(m.index!, m.index! + 460));
-    expect(calls.length).toBe(2);
-    for (const call of calls) {
-      expect(call).toContain('...target');
-      expect(call).toContain('html:');
-    }
-    expect(surface.match(/const target = htmlRenderTarget\(figure\)/g)).toHaveLength(2);
+    expect(surface).not.toMatch(/\brenderDiagram\(/);
+    expect(surface).not.toMatch(/htmlRenderTarget\(/);
+    // 目标宽/缩放的唯一口径仍在 figure-html（管线调它），没有被搬进面板。
+    const figureHtml = readFileSync(
+      join(__dirname, '..', 'shared', 'figures', 'figure-html.ts'),
+      'utf8',
+    );
+    expect(figureHtml).toContain('export function htmlRenderTarget');
   });
 
   it('renders via injected renderer and fails closed on empty svg', async () => {

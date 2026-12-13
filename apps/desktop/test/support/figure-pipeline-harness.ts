@@ -73,8 +73,14 @@ export interface PipelineHarness {
   register(): Promise<void>;
   /** 跑完所有微任务 + 让队列排空（假渲染器同步完成，无需推进时钟）。 */
   settle(): Promise<void>;
-  /** 真实等待一个条件（fs 回调 + 队列推进需要真实时间片）。 */
-  waitFor(predicate: () => boolean, timeoutMs?: number): Promise<void>;
+  /**
+   * 等一个条件成立。**按状态推进，不按墙钟**：每轮冲刷微任务 → 有在飞渲染就先等它落地
+   * → 再让出一次事件循环。用尽 `maxTurns` 轮仍不成立就报错（带上快照，不静默）。
+   *
+   * 以前的实现是 `while (Date.now() - started < 8000) sleep(5)`：CI 满载时用例会以
+   * 「等不到」变红，而真实原因只是机器慢——那 8s 预算是墙钟，不是状态。
+   */
+  waitFor(predicate: () => boolean, maxTurns?: number): Promise<void>;
   /**
    * 把注入时钟推到 `predicate()` 成立为止（状态驱动，不是“推满 N 步”）。
    *
@@ -130,8 +136,6 @@ export interface AdvanceUntilOptions {
   stepMs?: number;
   /** 推进步数上限（默认 40 步 = 20s 假时间；用尽仍不成立就报错）。 */
   maxSteps?: number;
-  /** 等一次在飞渲染落地的真实时间上限（默认 8000ms，与 `waitFor` 同口径）。 */
-  settleTimeoutMs?: number;
 }
 
 export function createPipelineHarness(options: PipelineHarnessOptions = {}): PipelineHarness {
@@ -156,8 +160,6 @@ export function createPipelineHarness(options: PipelineHarnessOptions = {}): Pip
   const emitted: Array<PipelineEventPayload | ArtifactEventPayload> = [];
   const rendered: FigurePipelineRenderRequest[] = [];
   let seq = 0;
-  /** 在飞渲染计数：`render()` 被调用 → 结果被队列处理完（下一个宏任务）为止。 */
-  let rendering = 0;
 
   const lastSnapshotByName = (): Map<string, PipelineEventPayload['tasks'][number]> => {
     const map = new Map<string, PipelineEventPayload['tasks'][number]>();
@@ -188,22 +190,9 @@ export function createPipelineHarness(options: PipelineHarnessOptions = {}): Pip
     } as never,
     render: async (request) => {
       rendered.push(request);
-      rendering += 1;
-      let released = false;
-      const release = () => {
-        if (released) return;
-        released = true;
-        rendering -= 1;
-      };
-      try {
-        if (options.render) return await options.render(request);
-        // 默认：真渲染器的替身——把派生键写进 PNG（否则 principal 会把我们自己的图当 manual）。
-        return { ok: true, png: embedFigureProvenance(fakePng(), request.provenance) };
-      } finally {
-        // 结果返回后队列在微任务链里处理（记失败 / 武装退避定时器 / 发布快照）；
-        // 用一个宏任务兜住这段窗口：`advanceUntil` 才不会在队列还没排好定时器时推假时钟。
-        setImmediate(release);
-      }
+      if (options.render) return options.render(request);
+      // 默认：真渲染器的替身——把派生键写进 PNG（否则 principal 会把我们自己的图当 manual）。
+      return { ok: true, png: embedFigureProvenance(fakePng(), request.provenance) };
     },
     emit: (payload) => {
       emitted.push(payload);
@@ -219,6 +208,48 @@ export function createPipelineHarness(options: PipelineHarnessOptions = {}): Pip
   });
 
   const workspaceId = workspaceIdOf(resolve(workspace));
+
+  /**
+   * 队列里是否有渲染**正在执行**（状态事实，不是计时器）。
+   *
+   * 注意不能用 snapshot 的 `asset === 'rendering'`：退避等待中的任务也是 `rendering`，
+   * 那会让「等渲染落地」永远等不到（它要等假时钟推过去）。
+   */
+  const renderingNow = (): boolean => pipeline.running(workspaceId);
+
+  /** 轰事件循环直到条件成立；只数「轮」，不看秒。 */
+  const drain = async (predicate: () => boolean, maxTurns: number): Promise<boolean> => {
+    for (let turn = 0; turn < maxTurns; turn += 1) {
+      await flushMicrotasks(4);
+      if (predicate()) return true;
+      // 0ms 让位：把事件循环交给 poll 阶段（假时钟不动，真实时间也不参与判定）。
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+    return false;
+  };
+
+  /**
+   * 等「一次渲染彻底落地」：队列里没有任何任务处于 `rendering`。
+   *
+   * 为什么不用真实毫秒：`render()` 只是整条渲染链路里的一步，
+   * 它后面还有 principal 的原子写与发布；状态（`rendering` 何时消失）才是完成信号。
+   * 退避定时器在假时钟上，所以这里只等状态，不推时钟——到点由 `clock.advance` 触发。
+   */
+  const waitRenderingSettled = async (): Promise<void> => {
+    for (let turn = 0; turn < 4000; turn += 1) {
+      await flushMicrotasks(4);
+      if (!renderingNow()) {
+        await flushMicrotasks(4);
+        return;
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+    throw new Error(
+      `waitRenderingSettled: 4000 轮后仍有任务在 rendering；假时间 t=${clock.now()}，`
+      + `pendingTimers=${clock.pendingTimers()}，rendered=${rendered.length}，`
+      + `snapshot=${JSON.stringify([...lastSnapshotByName()])}`,
+    );
+  };
 
   return {
     workspace,
@@ -242,6 +273,14 @@ export function createPipelineHarness(options: PipelineHarnessOptions = {}): Pip
         return false;
       }
     },
+    /**
+     * 冲刷事件循环，直到 `predicate()` 成立或轮数耗尽。
+     *
+     * **不读墙钟**：每轮 = 若干次微任务冲刷 + 一次 0ms 定时器让位（让 fs 的
+     * threadpool 回调有机会跑完）。旧实现是 `while (Date.now() - started < 8000) sleep(5)`，
+     * CI 满载时用例会以「等不到」变红——那是机器的秒数，不是被测状态。
+     */
+    drain,
     register: async () => {
       await pipeline.register({
         workspaceId,
@@ -253,41 +292,23 @@ export function createPipelineHarness(options: PipelineHarnessOptions = {}): Pip
     settle: async () => {
       await flushMicrotasks(20);
     },
-    waitFor: async (predicate, timeoutMs = 8000) => {
-      const started = Date.now();
-      for (;;) {
-        await flushMicrotasks(6);
-        if (predicate()) return;
-        if (Date.now() - started > timeoutMs) {
-          throw new Error('waitFor 超时');
-        }
-        await new Promise<void>((resolve) => setTimeout(resolve, 5));
-      }
+    waitFor: async (predicate, maxTurns = 4000) => {
+      if (await drain(predicate, maxTurns)) return;
+      throw new Error(
+        `waitFor: ${maxTurns} 轮事件循环后条件仍不成立；`
+        + `假时间 t=${clock.now()}，pendingTimers=${clock.pendingTimers()}，`
+        + `rendered=${rendered.length}，snapshot=${JSON.stringify([...lastSnapshotByName()])}`,
+      );
     },
     advanceUntil: async (predicate, advanceOptions = {}) => {
       const stepMs = advanceOptions.stepMs ?? BACKOFF_MS[0] ?? 500;
       const maxSteps = advanceOptions.maxSteps ?? 40;
-      const settleTimeoutMs = advanceOptions.settleTimeoutMs ?? 8000;
-      const waitRenderingSettled = async () => {
-        if (rendering <= 0) return;
-        const started = Date.now();
-        while (rendering > 0) {
-          if (Date.now() - started > settleTimeoutMs) {
-            throw new Error(
-              `advanceUntil: 等不到在飞渲染落地（${rendering} 个在飞，已等 ${settleTimeoutMs}ms；`
-              + `假时间停在 t=${clock.now()}，pendingTimers=${clock.pendingTimers()}）`,
-            );
-          }
-          await new Promise<void>((resolve) => setTimeout(resolve, 2));
-        }
-        await flushMicrotasks(6);
-      };
 
       let steps = 0;
       for (;;) {
-        await flushMicrotasks(6);
+        await flushMicrotasks(4);
         if (predicate()) return steps;
-        // 关键：有在飞渲染就先让它在真实时间落地，假时钟不许动。
+        // 关键：有在飞渲染就先让它落地，假时钟不许动。
         await waitRenderingSettled();
         if (predicate()) return steps;
         if (steps >= maxSteps) {

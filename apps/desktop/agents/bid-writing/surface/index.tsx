@@ -40,20 +40,13 @@ import { removeFigureRef } from './figure-refs.js';
 import { isArtifactChangePath } from '../../../shared/artifacts/paths.js';
 import { toolDenyLabel } from './denial-label.js';
 import { normalizeSpec, toDrawioXml } from './figure-converter.js';
-import { htmlRenderTarget, toHtml } from './figure-html.js';
-import {
-  describeFigureBatch,
-  readRenderedWidth,
-  rerenderProjectFigures,
-  summarizeFigureBatch,
-  type FigureBatchResult,
-} from './figure-batch.js';
 import { figureSourceWarnings } from './figure-source-warnings.js';
-import { NoticeStack, PayloadDialog, StatusSlot } from '../../../shared/feedback/index.js';
+import { NoticeStack, NoticeToast, PayloadDialog, StatusSlot } from '../../../shared/feedback/index.js';
+import { unresolvedFigureBlocks } from '../../../shared/manuscript/resolve.js';
 import { blockingFindings, type ManuscriptFinding } from './manuscript-health.js';
 import { ManuscriptFindingsList, describeFindings } from './manuscript-findings.js';
 import { isPendingMaterialWarning } from '../../../shared/figures/pending-figures.js';
-import { isPendingFigureFile } from '../../../shared/figures/figure-placeholder.js';
+import { isPendingFigureFile, isPendingRef } from '../../../shared/figures/figure-placeholder.js';
 import WysiwygEditor, { type ReadonlyChapter, type WysiwygScrollTarget } from './wysiwyg.js';
 import VersionPanel from './version-panel.js';
 import RequirementsPanel from './requirements-panel.js';
@@ -79,7 +72,8 @@ import {
   type ProjectListPaint,
   type ProjectListPaintTarget,
 } from './project-list-cache.js';
-import { readRequirementSummary, syncRequirementSummary } from './requirement-summary.js';
+import { readRequirementSummarySnapshot, syncRequirementSummary } from './requirement-summary.js';
+import type { RequirementSummarySnapshot } from './requirement-summary.js';
 import type { RequirementSummary } from './requirement-coverage.js';
 import {
   countRequirements,
@@ -240,8 +234,8 @@ function nowMs(): number {
  */
 const inFlightListReads = new Map<string, Promise<ProjectListCacheEntry>>();
 
-/** 摘要读的去重表（见 readSummaryOnce）。 */
-const inFlightSummaries = new Map<string, Promise<RequirementSummary | null>>();
+/** 摘要快照的去重表（见 readSummaryOnce）。 */
+const inFlightSummaries = new Map<string, Promise<RequirementSummarySnapshot>>();
 
 /**
  * 读一个工作区的 `project.json`（需要时连已保存的核对摘要一起读）并折成一条缓存记录。
@@ -279,9 +273,11 @@ async function readProjectListEntry(
     onProject?.(entry);
     if (!entry.project) return entry;
     const startedSummary = nowMs();
-    const summary = await readSummaryOnce(target.sessionId, Number(entry.project.updatedAt));
+    // 摘要走**统一快照接口**（`artifactsSnapshot`）：版本与文本一起回来，
+    // 列表的失效键就是这份版本（不是 `project.updatedAt`）。
+    const snapshot = await readSummaryOnce(target.sessionId);
     recordListPhase('summary-read', nowMs() - startedSummary, `${target.workspacePath} inline`);
-    return { ...entry, summaryFor: Number(entry.project.updatedAt), summary };
+    return { ...entry, summaryVersion: snapshot.version, summary: snapshot.summary };
   })();
   inFlightListReads.set(key, run);
   try {
@@ -298,19 +294,18 @@ async function readProjectListEntry(
 }
 
 /**
- * 摘要读的去重表：effect 会因“逐行上屏”而多次重跑，同一版 project.json 的摘要
- * 只读一次（否则冷启动变成 O(N²) 次读 —— 真机 25s 里很大一部分就是它）。
+ * 摘要快照的去重表：effect 会因“逐行上屏”而多次重跑，同一条工作区的摘要在飞时只问一次
+ * （否则冷启动变成 O(N²) 次读 —— 真机 25s 里很大一部分就是它）。
  */
-async function readSummaryOnce(sessionId: string, updatedAt: number): Promise<RequirementSummary | null> {
-  const key = `${sessionId}|${updatedAt}`;
-  const shared = inFlightSummaries.get(key);
+async function readSummaryOnce(sessionId: string): Promise<RequirementSummarySnapshot> {
+  const shared = inFlightSummaries.get(sessionId);
   if (shared) return shared;
-  const run = readRequirementSummary(sessionId);
-  inFlightSummaries.set(key, run);
+  const run = readRequirementSummarySnapshot(sessionId);
+  inFlightSummaries.set(sessionId, run);
   try {
     return await run;
   } finally {
-    inFlightSummaries.delete(key);
+    inFlightSummaries.delete(sessionId);
   }
 }
 
@@ -723,9 +718,15 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   // 放在状态条旁边是为了让 `notify()` 里万一是长内容时有一个确定的去处，
   // 而不是把原文塞进固定槽位或正文。
   const [detailPayload, setDetailPayload] = useState<{ title: string; summary?: string; payload: string } | null>(null);
-  // 老项目图表批量重渲（图本来就是旧口径 640px 宽 → 现在按 1803px 重出）。
-  const [figureBatchBusy, setFigureBatchBusy] = useState(false);
-  const [figureBatchReport, setFigureBatchReport] = useState<FigureBatchResult | null>(null);
+  // P3：「重新检查并补齐」的结果反馈（渠道 3 toast；明细进 `detailPayload` 弹窗）。
+  // 老项目图表批量重渲（图本来就是旧口径 640px 宽 → 现在按 1803px 重出）现在由
+  // 管线在 spec 变化时自动做；按钮只负责投递一次 reconcile，不再有第二个渲染入口。
+  const [figureReconcileBusy, setFigureReconcileBusy] = useState(false);
+  const [figureReconcileNotice, setFigureReconcileNotice] = useState<{
+    text: string;
+    tone: StatusTone;
+    detail?: { title: string; payload: string };
+  } | null>(null);
   // P1b：图位失败清单（主界面只留一行摘要，明细进弹窗 + 复制）。
   const [figureFailuresOpen, setFigureFailuresOpen] = useState(false);
   // 版本回看面板：历史版本列表 + 预览 + 恢复（数据早就在 output/versions/，缺的是界面）。
@@ -852,9 +853,9 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   // 单个 project.json 读不出来的项目留在列表里标「无法读取」，不静默消失。
   const [projectsError, setProjectsError] = useState<string | null>(null);
   const [unreadableProjects, setUnreadableProjects] = useState<UnreadableProjectRef[]>(listSeed.unreadable);
-  // 需求覆盖摘要：列表只读「已保存的核对结果」，按 project.updatedAt 缓存，不在列表里调模型。
+  // 需求覆盖摘要：列表只读「已保存的核对结果」，按**产物版本**缓存，不在列表里调模型。
   const [summaries, setSummaries] = useState<Record<string, RequirementSummary | null>>({});
-  const summaryCacheRef = useRef(new Map<string, { updatedAt: number; summary: RequirementSummary | null }>());
+  const summaryCacheRef = useRef(new Map<string, { version: string | null; summary: RequirementSummary | null }>());
   // 每个工作区最新的会话 id：列表页导出/读取摘要都要按项目自己的会话走。
   // 首屏用缓存里的会话 id 先顶上（目录回来后再校对）。
   const [workspaceSessions, setWorkspaceSessions] = useState<Record<string, string>>(listSeed.sessions);
@@ -1022,11 +1023,12 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
 
   /**
    * 列表页的需求覆盖摘要：只读**可见项目**的 `output/requirements-summary.json`，
-   * 按 `project.updatedAt` 缓存（同一份 project.json 不重复读），一次并行读出，不形成阻塞式 N+1。
-   * 列表绝不在这里调用模型，也不从 requirements.json 重算——那是工作台的事。
+   * 走统一快照接口 `artifactsSnapshot`（一次拿版本 + 文本），**缓存键 = 产物版本**。
    *
-   * 摘要也跟着列表缓存落盘：第二次打开列表时，只要 project.json 没变，
-   * 这 17 次摘要读也一并归零（“未核对”与“读过了但没摘要”仍靠 summaryFor 分开）。
+   * 为什么不是 `project.updatedAt`：摘要是工作台核对后写的，它变了 `project.json` 往往
+   * 没动；旧键会把「摘要重写了」看成「什么都没变」，列表一直显示旧分数。版本是内容哈希，
+   * 同一个版本 ⇔ 同一份字节 ⇔ 上次的结论仍然成立。
+   * 列表绝不在这里调用模型，也不从 requirements.json 重算——那是工作台的事。
    */
   useEffect(() => {
     if (view !== 'list') return;
@@ -1035,25 +1037,24 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       summaryDirtyRef.current = false;
     }
     const cache = summaryCacheRef.current;
-    // ① 先用持久缓存里的摘要填内存缓存：同一版 project.json 不再读盘。
+    // ① 持久缓存里已经有版本的摘要直接用（第二次打开列表：这 17 次读一并归零）。
     const stored = readProjectListCache();
     for (const project of projects) {
-      const hit = cache.get(project.id);
-      if (hit && hit.updatedAt === project.updatedAt) continue;
       const entry = stored[project.workspacePath];
-      if (entry && entry.summaryFor !== null && entry.summaryFor === Number(project.updatedAt)) {
-        cache.set(project.id, { updatedAt: project.updatedAt, summary: entry.summary });
-      }
+      if (!entry || entry.summaryVersion === null) continue;
+      const hit = cache.get(project.id);
+      if (hit && hit.version === entry.summaryVersion) continue;
+      cache.set(project.id, { version: entry.summaryVersion, summary: entry.summary });
     }
     const collect = (): Record<string, RequirementSummary | null> => {
       const next: Record<string, RequirementSummary | null> = {};
       for (const project of projects) next[project.id] = cache.get(project.id)?.summary ?? null;
       return next;
     };
+    // ② 没有版本记录的（第一次见 / 旧缓存没有这个字段）才去读一次快照。
     const stale = projects.filter((project) => {
       if (!workspaceSessions[project.workspacePath]) return false;
-      const hit = cache.get(project.id);
-      return !hit || hit.updatedAt !== project.updatedAt;
+      return !cache.has(project.id);
     });
     if (stale.length === 0) {
       setSummaries(collect());
@@ -1065,12 +1066,16 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       await mapBounded(stale, PROJECT_LIST_READ_CONCURRENCY, async (project) => {
         const sid = workspaceSessions[project.workspacePath];
         if (!sid) return;
-        // readSummaryOnce：同一版 project.json 的摘要在 in-flight 时合并，
+        // readSummaryOnce：同一条工作区的摘要在 in-flight 时合并，
         // 不会因为“逐行上屏 → effect 重跑”而变成 O(N²) 次读。
-        const summary = await readSummaryOnce(sid, Number(project.updatedAt));
-        cache.set(project.id, { updatedAt: project.updatedAt, summary });
-        // ② 顺手写回持久缓存：下次打开列表连摘要都不用读。
-        rememberProjectListSummary(project, summary);
+        const snapshot = await readSummaryOnce(sid);
+        cache.set(project.id, { version: snapshot.version, summary: snapshot.summary });
+        // ③ 顺手写回持久缓存（带版本）：下次打开列表连摘要都不用读。
+        rememberProjectListSummary({
+          workspacePath: project.workspacePath,
+          version: snapshot.version,
+          summary: snapshot.summary,
+        });
       });
       recordListPhase('summary-read', nowMs() - startedSummaries, `count=${stale.length}`);
       if (!cancelled) setSummaries(collect());
@@ -2809,30 +2814,16 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     }
     if (!spec) { notify('本轮对话里没有可用的图表结构', 'error'); return; }
     const name = `fig-${Date.now()}`;
-    // 渲染物 = HTML+CSS 模板（排版交给浏览器）；`.drawio` 仍是可编辑源，照旧生成。
-    const figure = toHtml(spec);
+    // 只落两份**源**：`.drawio`（可编辑源）与 `.json`（点选编辑面板读的那份）。
+    // 位图不在这里画 —— P3 之后 `output/figures/*.png` 只有主进程管线一个写者，
+    // 触发源是 spec 版本变化（下面这行写完，管线就会把它补出来）。
     const xml = toDrawioXml(spec);
-    // Persist BOTH editable sources: draw.io XML (source of truth) and the
-    // structured JSON used by the point-and-edit panel (§7.4 path 1).
     await sparkii.workspaceWrite({ sessionId, path: `output/figures/${name}.drawio`, content: xml });
     await sparkii.workspaceWrite({ sessionId, path: `output/figures/${name}.json`, content: JSON.stringify(spec, null, 2) });
-    const target = htmlRenderTarget(figure);
-    const r = await sparkii.renderDiagram({
-      sessionId,
-      path: `output/figures/${name}.png`,
-      html: figure.html,
-      // 打印分辨率口径只有一处（shared/figure-print.ts）：不传这组参数就只能
-      // 按源像素出图，A4 上只有 99-210 ppi。
-      ...target,
-      sourceXml: xml,
-    });
-    if (!r.ok) { notify('图表渲染失败，请重试', 'error'); return; }
-    // 出图自检：回读 PNG 的 IHDR，宽必须正好是 1831（round(586 × scale)）。
-    // 渲染器"说成功"只代表写了文件，尺寸才是 300ppi 这个承诺本身。
-    const expectedWidth = Math.round(target.width * target.scale);
-    const written = await readRenderedWidth(sparkii, sessionId, `output/figures/${name}.png`);
-    if (written.width !== expectedWidth) {
-      notify(`图表尺寸不对（${written.width ?? written.reason}px，应为 ${expectedWidth}px），未插入正文`, 'error');
+    // 投递一次 reconcile（不是第二个渲染入口）：不依赖 watcher 是否刚好听见这两次写。
+    const checked = await sparkii.figureReconcile?.({ sessionId });
+    if (checked && checked.ok === false) {
+      notify(`图源已写入，但管线没能接手（${checked.reason ?? '未知原因'}）`, 'error');
       return;
     }
     const md = `\n\n![${spec.title}](figures/${name}.png)\n`;
@@ -2884,25 +2875,15 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     const xml = toDrawioXml(parsed);
     await api().workspaceWrite({ sessionId, path: `output/figures/${editingFigure.name}.json`, content: JSON.stringify(parsed, null, 2) });
     await api().workspaceWrite({ sessionId, path: `output/figures/${editingFigure.name}.drawio`, content: xml });
-    const figure = toHtml(parsed);
-    const target = htmlRenderTarget(figure);
-    const r = await api().renderDiagram({
-      sessionId,
-      path: `output/figures/${editingFigure.name}.png`,
-      html: figure.html,
-      ...target,
-      sourceXml: xml,
-    });
-    if (!r.ok) { notify('图源已保存，但重绘失败', 'error'); return; }
-    const expectedWidth = Math.round(target.width * target.scale);
-    const written = await readRenderedWidth(api(), sessionId, `output/figures/${editingFigure.name}.png`);
-    if (written.width !== expectedWidth) {
-      notify(`图源已保存，但出图尺寸不对（${written.width ?? written.reason}px，应为 ${expectedWidth}px）`, 'error');
+    // 图本身由管线重画（spec 变了就重编）；这里只写源，不再直连 renderDiagram。
+    setStatus('图源已更新，管线正在重绘…');
+    const checked = await api().figureReconcile?.({ sessionId });
+    if (!checked || checked.ok === false) {
+      notify(`图源已保存，但管线没能接手（${checked?.reason ?? '主进程不支持重新检查'}）`, 'error');
       return;
     }
-    setStatus('图源已更新并重渲染');
     setEditingFigure(null);
-  }, [sessionId, editingFigure]);
+  }, [sessionId, editingFigure, notify]);
 
   // ── P1b 图位三个出口（重试 / 编辑图源 / 删除引用）────────────────────
   const retryFigure = useCallback(async (name: string) => {
@@ -2968,28 +2949,69 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   }, [sessionId, activeProject, fullChapters, activeChapter, notify, markChapterDirty]);
 
   /**
-   * 「重渲图表」— 把项目里已有的图按当前打印口径重出一遍（正文引用不动）。
-   * 只动 `output/figures/*.png`：没有结构化源、PNG 里没有内嵌源（人工替换过的图）
-   * 都在 figure-batch 里分类跳过，失败逐条进清单，绝不静默。
+   * 「重新检查并补齐」—— 向管线投递一次 reconcile（**不是**第二个渲染入口）。
+   *
+   * 三件事，顺序不能换：
+   *  1. 进行中：常驻槽位一行（`notify`），不推挤正文；
+   *  2. 对账：主进程枚举 `output/figures/` → 有源无图 / 派生键不符的图重新入队；
+   *  3. 结果：toast 一行 + 「查看清单」→ `PayloadDialog`（可复制）。
+   * 清单的判据与 P2 导出门**完全一致**：`unresolvedFigureBlocks` + 真实字节
+   * （`artifactsVersions` 里没有这张图 = 没有可交付字节），不另算一套。
    */
-  const rerenderFigures = useCallback(async () => {
-    if (!sessionId || !activeProject || figureBatchBusy) return;
-    setFigureBatchBusy(true);
-    notify(`正在重渲图表…`, 'info');
-    try {
-      const result = await rerenderProjectFigures({
-        sessionId,
-        api: api(),
-        onProgress: ({ done, total, name }) => notify(`正在重渲 ${done}/${total}（${name}）`, 'info'),
-      });
-      setFigureBatchReport(result);
-      notify(summarizeFigureBatch(result), result.failed.length || result.notice ? 'error' : 'ok');
-    } catch (e) {
-      notify(`重渲图表失败：${e instanceof Error ? e.message : String(e)}`, 'error');
-    } finally {
-      setFigureBatchBusy(false);
+  const reconcileFigures = useCallback(async () => {
+    if (!sessionId || !activeProject || figureReconcileBusy) return;
+    const run = api().figureReconcile;
+    if (typeof run !== 'function') {
+      notify('当前主进程不支持重新检查图表，请重启应用', 'error');
+      return;
     }
-  }, [sessionId, activeProject, figureBatchBusy, notify]);
+    setFigureReconcileBusy(true);
+    setFigureReconcileNotice(null);
+    notify('正在重新检查图表…', 'info');
+    try {
+      const result = await run({ sessionId });
+      if (!result?.ok) {
+        notify(`重新检查失败：${result?.reason ?? '未知原因'}`, 'error');
+        return;
+      }
+      // 结构与导出同源（`buildExportChapters` 内部调 `resolveStructure`），
+      // 再拿一次真实字节表当 `hasBytes`。
+      const built = await buildExportChapters(activeProject.chapters, (file) => readChapter(sessionId, file));
+      const versionsApi = api().artifactsVersions;
+      const versions = typeof versionsApi === 'function'
+        ? await versionsApi({ sessionId, paths: built.imageRefs.map(imageWorkspacePath) })
+        : {};
+      const missing = unresolvedFigureBlocks(
+        built.structure.blocks,
+        built.structure.numbering,
+        (entry) => Boolean(versions[imageWorkspacePath(entry.ref ?? '')]),
+        // 素材占位（`pending:名称`）不是缺图：它的字节由导出链路按占位图生成（P2b 契约），
+        // 写作阶段盘上本来就没有 PNG。导出闸门也是先把它们换成真图块才判字节的。
+      ).filter((figure) => !isPendingRef(figure.ref));
+      if (missing.length === 0) {
+        setFigureReconcileNotice({
+          text: `已重新检查：正文 ${built.structure.figures.length} 张图，没有待补齐的`,
+          tone: 'ok',
+        });
+        notify('图表已齐，正文无需改动', 'ok');
+        return;
+      }
+      // 明细（哪张图、哪一章、什么原因）与导出闸门用**同一个**函数生成，句子不另写一套；
+      // 但主结果句不是「导出被拦住」——这里是「检查完了还缺几张」。
+      const gate = describeExportBlock({ code: 'FIGURE_UNRESOLVED', figures: missing }, built.chapters);
+      const first = missing[0];
+      setFigureReconcileNotice({
+        text: `已重新检查：${missing.length} 张图还没有位图（${first.label} ${first.name}），补齐后正文会自动换图`,
+        tone: 'error',
+        detail: { title: `图表待补齐（${missing.length}）`, payload: gate?.payload ?? '' },
+      });
+      notify(`已提交补齐：${missing.length} 张图还没有位图`, 'error');
+    } catch (e) {
+      notify(`重新检查失败：${e instanceof Error ? e.message : String(e)}`, 'error');
+    } finally {
+      setFigureReconcileBusy(false);
+    }
+  }, [sessionId, activeProject, figureReconcileBusy, notify]);
 
   // On-demand retrieval over the project material index (T1).
   const [materialQuery, setMaterialQuery] = useState('');
@@ -3591,11 +3613,11 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
             )}
             <button
               className="bw-btn"
-              data-testid="figures-rerender"
-              disabled={figureBatchBusy}
-              title="把已有图表按 300ppi（1803px 宽）重出一遍；正文引用、图序不变，人工换过的图不覆盖"
-              onClick={() => void rerenderFigures()}
-            >{figureBatchBusy ? '重渲中…' : '重渲图表（300ppi）'}</button>
+              data-testid="figures-reconcile"
+              disabled={figureReconcileBusy}
+              title="重新对账 output/figures：有图源但没有位图（或被删掉）的图由管线补齐；正文引用、图序不变，人工换过的图不覆盖"
+              onClick={() => void reconcileFigures()}
+            >{figureReconcileBusy ? '检查中…' : '重新检查并补齐'}</button>
             {/* 渠道 2：固定槽位。空着也占位，提示出现/消失都不推挤正文（旧写法
                 `{status && <span>}` 一出现就把编辑区顶上去一点）。 */}
             <StatusSlot
@@ -3676,37 +3698,27 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           onClose={() => setVersionPanelOpen(false)}
         />
       )}
-      {figureBatchReport && (
-        <div className="bw-figure-batch-backdrop" onClick={() => setFigureBatchReport(null)}>
-          <div
-            className="bw-figure-batch-panel"
-            data-testid="figure-batch-report"
-            role="dialog"
-            aria-label="图表重渲结果"
-            onClick={(e) => e.stopPropagation()}
+      {/* 渠道 3：结果（瞬时）+ 渠道 4：明细（清单只进弹窗、可复制）。
+          「重新检查并补齐」不再有一个自己的结果面板：它只是对账 + 报告还缺什么。
+          缺图清单与导出闸门同一判据，所以两处的句子也由同一个函数（describeExportBlock）生成。 */}
+      {figureReconcileNotice && (
+        <NoticeStack testId="figure-notices">
+          <NoticeToast
+            text={figureReconcileNotice.text}
+            tone={figureReconcileNotice.tone}
+            testId="figure-reconcile-toast"
+            onDismiss={() => setFigureReconcileNotice(null)}
           >
-            <div className="bw-figure-batch-head">
-              <strong>重渲图表结果</strong>
-              <span className="bw-hint">耗时 {(figureBatchReport.durationMs / 1000).toFixed(1)}s</span>
-              <button className="bw-btn bw-btn-small" onClick={() => setFigureBatchReport(null)}>关闭</button>
-            </div>
-            <div className="bw-hint">{summarizeFigureBatch(figureBatchReport)}</div>
-            <ul className="bw-figure-batch-lines">
-              {describeFigureBatch(figureBatchReport).map((line) => (
-                <li
-                  key={line}
-                  className={
-                    line.startsWith('✗')
-                      ? 'bw-figure-batch-fail'
-                      : line.startsWith('✓')
-                        ? 'bw-figure-batch-ok'
-                        : 'bw-figure-batch-skip'
-                  }
-                >{line}</li>
-              ))}
-            </ul>
-          </div>
-        </div>
+            {figureReconcileNotice.detail && (
+              <button
+                type="button"
+                className="bw-link-btn"
+                data-testid="figure-reconcile-detail"
+                onClick={() => setDetailPayload(figureReconcileNotice.detail!)}
+              >查看清单</button>
+            )}
+          </NoticeToast>
+        </NoticeStack>
       )}
       {/* 渠道 4：图元源码进弹窗（定高滚动 + 复制）。这一块以前是**裸 DOM**：
           `.bw-modal-*` 一个 CSS 都没有，点「编辑图源」时 `output/figures/<name>.json`

@@ -121,7 +121,8 @@ import { createElectronSvgRenderer } from './security/electron-svg-renderer.js';
 import { compileDocx } from './security/docx-compile-service.js';
 import { resolveCompileProfile } from './security/docx-compile-profile.js';
 import { preparePendingFigures, type PendingChapter } from '../../shared/figures/pending-figures.js';
-import { figureKindOfRef, figureKindOfSpecType, type FigureKind } from '../../shared/figure-size.js';
+import type { FigureKind } from '../../shared/figure-size.js';
+import { figureBaseNameOf, figureKindOf } from '../../shared/manuscript/figure-kind.js';
 import { createRuntimeActionRouter } from './security/runtime-action-router.js';
 import { authorizeDocumentReadPaths } from './security/document-access.js';
 import { ShellGrantStore } from './security/shell-grant-store.js';
@@ -1049,6 +1050,14 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     if (!sessionId) return {};
     return artifacts.versions(sessionId, paths);
   });
+  // 统一快照（设计 §5「缓存键 = 版本」）：列表页读没打开的项目只走这一条，
+  // 一读同时拿到版本与文本，失效判据是版本（内容哈希）而不是 project.updatedAt。
+  ipcMain.handle('sparkii:artifactsSnapshot', async (_e, req: { sessionId?: unknown; paths?: unknown }) => {
+    const sessionId = String(req?.sessionId ?? '');
+    const paths = Array.isArray(req?.paths) ? req.paths.map((path) => String(path ?? '')) : [];
+    if (!sessionId) return {};
+    return artifacts.snapshot(sessionId, paths);
+  });
   ipcMain.handle('sparkii:artifactsResolveWorkspace', async (_e, req: { sessionId?: unknown }) => {
     const sessionId = String(req?.sessionId ?? '');
     if (!sessionId) return null;
@@ -1083,6 +1092,22 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     pipelineAction(req, (input) => figurePipeline!.keepManual({ workspaceId: input.workspaceId, name: input.name }), '保留人工图失败'));
   ipcMain.handle('sparkii:figureRedraw', async (_e, req: { sessionId?: unknown; name?: unknown; token?: unknown }) =>
     pipelineAction(req, (input) => figurePipeline!.acceptRedraw(input), '重绘失败'));
+  // 「重新检查并补齐」= 向管线投递一次 reconcile（**不是**第二个渲染入口）：
+  // 删掉/改过图源后点一下，就是对账立刻重跑一遍；结果里带本次对账后的图快照，
+  // 渲染层据此用「与导出闸门同一判据」列出还缺什么。
+  ipcMain.handle('sparkii:figureReconcile', async (_e, req: { sessionId?: unknown }) => {
+    const sessionId = String(req?.sessionId ?? '');
+    if (!sessionId) return { ok: false, reason: '缺少会话' };
+    if (!figurePipeline) return { ok: false, reason: '图管线未就绪' };
+    const resolved = await artifacts.resolveWorkspace(sessionId);
+    if (!resolved?.workspaceId) return { ok: false, reason: '工作区未就绪' };
+    try {
+      await figurePipeline.reconcile(resolved.workspaceId);
+      return { ok: true, figures: figurePipeline.snapshot(resolved.workspaceId) };
+    } catch (error) {
+      return { ok: false, reason: error instanceof Error ? error.message : '重新检查失败' };
+    }
+  });
 
 
   // ── 记忆模块（平台能力；文件为真相源，SQLite 为派生索引） ────────────────
@@ -1219,26 +1244,19 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       ...prepared.materials.map((material) => material.ref),
     ];
     /**
-     * 图类型（规范第 2 批的高度档位）：`output/figures/<name>.json` 就是那张图的 spec，
-     * `type` 直接说明它是数据图/甘特/结构图。读不到（没有 .json、人工换过的图、
-     * 素材占位）就按引用名兜底——`pending-*` 是素材占位，其余一律 `unknown`
-     * （对认不出来源的图不擅自缩）。
+     * 图类型（规范第 2 批的高度档位）：语义只有一处（`shared/manuscript/figure-kind.ts`）。
+     * 这里只负责把 spec 读出来——`output/figures/<name>.json` 的 `type` 说明它是数据图/甘特/
+     * 结构图；读不到（没有 .json、人工换过的图、素材占位）就按引用名兜底。
      */
-    const figureKindOf = async (ref: string): Promise<FigureKind> => {
-      const fromName = figureKindOfRef(ref);
-      if (fromName === 'pending') return 'pending';
-      const base = String(ref)
-        .replace(/\\/g, '/')
-        .split('/')
-        .pop()
-        ?.replace(/\.png$/i, '');
-      if (!base) return 'unknown';
+    const figureKindAt = async (ref: string): Promise<FigureKind> => {
+      const base = figureBaseNameOf(ref);
+      if (!base) return figureKindOf(ref);
       const source = await readWorkspaceText(sessionId, `output/figures/${base}.json`);
-      if (!source) return 'unknown';
+      if (!source) return figureKindOf(ref);
       try {
-        return figureKindOfSpecType((JSON.parse(source) as { type?: unknown }).type);
+        return figureKindOf(ref, (JSON.parse(source) as { type?: unknown }).type);
       } catch {
-        return 'unknown';
+        return figureKindOf(ref);
       }
     };
     for (const ref of [...new Set(refs)]) {
@@ -1252,7 +1270,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         images.push({
           ref: String(ref),
           data: Buffer.from(read.bytesBase64, 'base64'),
-          kind: await figureKindOf(String(ref)),
+          kind: await figureKindAt(String(ref)),
           ...(expected ? { expectedVersion: String(expected) } : {}),
         });
       }
