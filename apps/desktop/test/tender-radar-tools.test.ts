@@ -34,6 +34,8 @@ function fixture(options: {
   onAttachment?: (setTarget: (value: unknown) => void) => void;
   /** Team tenders the platform list returned; they are never written into the local shared catalogue. */
   platformTeam?: string[];
+  /** Team analyses the platform holds for those tenders; each one carries a `tenderId` binding. */
+  platformAnalysis?: string[];
 } = {}) {
   const base = mkdtempSync(join(tmpdir(), 'sparkii-tender-tools-'));
   bases.push(base);
@@ -59,6 +61,20 @@ function fixture(options: {
     if (platformTarget && method === 'GET' && (options.platformTeam ?? []).includes(platformTarget[1])) {
       const record = target as { id?: unknown } | null;
       return json(record && record.id === platformTarget[1] ? record : { id: platformTarget[1], privacy: 'team', title: 'Platform team tender' });
+    }
+    const platformTenderWrite = /^\/v1\/tenders\/([^/]+)\/(claim|status)$/.exec(url.pathname);
+    if (platformTenderWrite && (options.platformTeam ?? []).includes(platformTenderWrite[1]) && (method === 'POST' || method === 'DELETE')) {
+      return json(platformTenderWrite[2] === 'claim'
+        ? { id: platformTenderWrite[1], userId: method === 'DELETE' ? null : 'user-1', claimedAt: '2026-12-13T00:00:00Z' }
+        : { id: platformTenderWrite[1], privacy: 'team', accepted: true });
+    }
+    const platformAnalysisRead = /^\/v1\/analyses\/([^/]+)$/.exec(url.pathname);
+    if (platformAnalysisRead && method === 'GET' && (options.platformAnalysis ?? []).includes(platformAnalysisRead[1])) return json(analysis);
+    const platformAnalysisWrite = /^\/v1\/analyses\/([^/]+)\/(cancel|feedback|export)$/.exec(url.pathname);
+    if (platformAnalysisWrite && method === 'POST' && (options.platformAnalysis ?? []).includes(platformAnalysisWrite[1])) {
+      if (platformAnalysisWrite[2] === 'export') return new Response(new Uint8Array([80, 68, 70]), { headers: { 'content-type': 'application/pdf' } });
+      if (platformAnalysisWrite[2] === 'cancel') return json({ analysisId: platformAnalysisWrite[1], tenderId: (options.platformTeam ?? [])[0], status: 'cancelled', progress: 100 });
+      return json({ id: 'F-1', analysisId: platformAnalysisWrite[1], userId: 'user-1', ...(body as Record<string, unknown>) });
     }
     if (/^\/v1\/tenders\/[^/]+\/analyses$/.test(url.pathname) && method === 'POST') return json({ id: 'A-new', privacy: 'team', accepted: true });
     if (url.pathname === '/v1/tenders/T-1/attachments/A-1' && method === 'GET') {
@@ -265,11 +281,94 @@ describe('P-TR5 renderer write fencing', () => {
 
 /**
  * 平台列表里的团队商机从来不会写进本机 `personal/store.json` 的 `data.shared`（那里只记
- * 「本机私有商机共享给团队」），所以本机目录既不是授权也不是可写清单：analysis.create 只靠
- * 服务端 `GET /v1/tenders/:id` 回等 id + privacy==='team' 判定，其余写操作保持原判。
+ * 「本机私有商机共享给团队」那一刻），所以本机目录既不是授权判据，也不是可写清单。
+ * owner 2026-12-13：写操作全放开，授权以服务端为准。下面逐条钉住：
+ *   • 不在本机目录里的平台团队商机，六个动作都可用，且「身份 + 目标回等」在确认前后各来一次；
+ *   • 服务端说 privacy!=='team' 仍然拒绝，且一个写请求都不发；
+ *   • 确认框、approval 复核、agent 工具路径与目录外读工具判定不变。
  */
 describe('P-TR5 platform team tenders outside the local shared catalogue', () => {
   const PLATFORM_TEAM = 'T-platform-9';
+  const PLATFORM_ANALYSIS = 'A-platform-9';
+  const PLATFORM_TARGET = {
+    id: PLATFORM_TEAM, privacy: 'team', title: 'Platform team tender',
+    analysisSummary: { analysisId: PLATFORM_ANALYSIS, type: 'team', version: 2, status: 'succeeded' },
+  };
+  const PLATFORM_ANALYSIS_RECORD = {
+    analysisId: PLATFORM_ANALYSIS, tenderId: PLATFORM_TEAM, type: 'team', visibility: 'team', version: 2, status: 'running',
+  };
+
+  /** The platform tender/analysis pair is never written into the local catalogue `ready()` installs. */
+  const platformReady = async (options: Parameters<typeof fixture>[0] = {}) => {
+    const context = fixture({
+      roles: ['sales'], enforceConfigRole: false,
+      platformTeam: [PLATFORM_TEAM], platformAnalysis: [PLATFORM_ANALYSIS], target: PLATFORM_TARGET,
+      ...options,
+    });
+    await ready(context);
+    context.setAnalysis(PLATFORM_ANALYSIS_RECORD);
+    return context;
+  };
+
+  type PlatformWrite = {
+    action: string;
+    request: Record<string, unknown>;
+    /** The one write this action may issue; everything before it must be a server re-check. */
+    sequence: string[];
+    /** Code when the server says the target is private before the confirmation dialog. */
+    privateDenial: 'TARGET_DENIED' | 'ANALYSIS_DENIED';
+  };
+
+  /** `analysis.*` binds analysis→tender first, then runs the tender gate twice around the dialog. */
+  const analysisWrite = (action: string, verb: string, json?: unknown): PlatformWrite => ({
+    action,
+    request: { method: 'POST', path: `/v1/analyses/${PLATFORM_ANALYSIS}/${verb}`, action, idempotencyKey: `${verb}-platform`, ...(json ? { json } : {}) },
+    // verifyAnalysis → 身份/目标 → 确认框 → 身份/目标 → verifyAnalysis → 写。
+    sequence: [
+      `GET /v1/analyses/${PLATFORM_ANALYSIS}`, `GET /v1/tenders/${PLATFORM_TEAM}`, 'GET /v1/me',
+      'GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`,
+      'GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`,
+      `GET /v1/analyses/${PLATFORM_ANALYSIS}`, `GET /v1/tenders/${PLATFORM_TEAM}`, 'GET /v1/me',
+      `POST /v1/analyses/${PLATFORM_ANALYSIS}/${verb}`,
+    ],
+    privateDenial: 'ANALYSIS_DENIED',
+  });
+
+  const PLATFORM_WRITES: PlatformWrite[] = [
+    {
+      action: 'tender.claim',
+      request: { method: 'POST', path: `/v1/tenders/${PLATFORM_TEAM}/claim`, action: 'tender.claim', idempotencyKey: 'claim-platform' },
+      sequence: [
+        'GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`,
+        'GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`,
+        `POST /v1/tenders/${PLATFORM_TEAM}/claim`,
+      ],
+      privateDenial: 'TARGET_DENIED',
+    },
+    {
+      action: 'tender.release',
+      request: { method: 'DELETE', path: `/v1/tenders/${PLATFORM_TEAM}/claim`, action: 'tender.release', idempotencyKey: 'release-platform' },
+      sequence: [
+        'GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`,
+        'GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`,
+        `DELETE /v1/tenders/${PLATFORM_TEAM}/claim`,
+      ],
+      privateDenial: 'TARGET_DENIED',
+    },
+    {
+      action: 'tender.status',
+      request: { method: 'POST', path: `/v1/tenders/${PLATFORM_TEAM}/status`, action: 'tender.status', json: { status: 'following' } },
+      sequence: [
+        'GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`,
+        'GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`,
+        `POST /v1/tenders/${PLATFORM_TEAM}/status`,
+      ],
+      privateDenial: 'TARGET_DENIED',
+    },
+    analysisWrite('analysis.cancel', 'cancel'),
+    analysisWrite('analysis.feedback', 'feedback', { verdict: 'worthwhile', reason: '值得' }),
+    analysisWrite('analysis.export', 'export'),
+  ];
 
   it('creates a team analysis for a platform team tender that is not in the local catalogue', async () => {
     const context = fixture({ roles: ['sales'], enforceConfigRole: false, platformTeam: [PLATFORM_TEAM] });
@@ -286,18 +385,71 @@ describe('P-TR5 platform team tenders outside the local shared catalogue', () =>
     expect(context.events.filter((event) => event.action === 'connector.target.allowed')).toHaveLength(2);
   });
 
-  it('still denies every other write for the same off-catalogue team tender', async () => {
-    const context = fixture({ roles: ['sales'], enforceConfigRole: false, platformTeam: [PLATFORM_TEAM] });
-    await ready(context);
-    expect(await context.hub.request(OWNER, TENDER_RADAR_SERVICE, {
-      method: 'POST', path: `/v1/tenders/${PLATFORM_TEAM}/claim`, action: 'tender.claim', idempotencyKey: 'claim-1',
-    })).toMatchObject({ ok: false, error: { code: 'TARGET_UNKNOWN' } });
-    expect(await context.hub.request(OWNER, TENDER_RADAR_SERVICE, {
-      method: 'POST', path: `/v1/tenders/${PLATFORM_TEAM}/status`, action: 'tender.status', json: { status: 'following' },
-    })).toMatchObject({ ok: false, error: { code: 'TARGET_UNKNOWN' } });
-    // 目录判定在读身份/目标之前就挡下：一个请求都没发出去。
+  it.each(PLATFORM_WRITES)('$action 在平台团队商机上通过，服务端复核与审计一次不少', async ({ action, request, sequence }) => {
+    const context = await platformReady();
+    const result = await context.hub.request(OWNER, TENDER_RADAR_SERVICE, request);
+    expect(result).toMatchObject({ ok: true, status: 200 });
+    if (action === 'analysis.export') expect((result as { data?: unknown }).data).toBeInstanceOf(Uint8Array);
+    // 目录判定已不在路径上，但服务端复核一步没少：确认前后各一次身份 + 目标回等。
+    expect(context.calls.map((call) => `${call.method} ${new URL(call.url).pathname}`)).toEqual(sequence);
+    const allowed = context.events
+      .filter((event) => event.action === 'connector.target.allowed')
+      .map((event) => String(event.payloadSummary));
+    expect(allowed).toEqual([
+      expect.stringContaining(`action=renderer:${action}`),
+      expect.stringContaining(`action=renderer-execute:${action}`),
+    ]);
+    expect(allowed.every((summary) => summary.includes(`targetTenderId=${PLATFORM_TEAM}`))).toBe(true);
+    expect(context.events.some((event) => event.action === 'connector.action.completed' && String(event.payloadSummary).includes(`action=${action}`))).toBe(true);
+  });
+
+  it.each(PLATFORM_WRITES)('$action 在服务端说 private 时拒绝，且一个写请求都不发', async ({ action, request, privateDenial }) => {
+    // 本机私有商机与平台上的私有商机在主进程里是同一件事：都不在本机 shared 目录，服务端都说
+    // privacy!=='team'。改动前它们被目录预判挡成 TARGET_UNKNOWN，现在由服务端说 TARGET_DENIED；
+    // analysis.* 更早一步（verifyAnalysis 的 analysis→tender 对应）就拒，所以报 ANALYSIS_DENIED。
+    const context = await platformReady({ target: { id: PLATFORM_TEAM, privacy: 'private', analysisSummary: PLATFORM_TARGET.analysisSummary } });
+    expect(await context.hub.request(OWNER, TENDER_RADAR_SERVICE, request))
+      .toMatchObject({ ok: false, error: { code: privateDenial } });
+    expect(context.calls.every((call) => call.method === 'GET')).toBe(true);
+    // 拒绝一律留审计：目标闸有 target.denied，其它每一道都有 hub 级的 action.denied。
+    expect(context.events.some((event) => event.action === 'connector.action.denied'
+      && String(event.payloadSummary).includes(`action=${action}`))).toBe(true);
+    if (privateDenial === 'TARGET_DENIED') {
+      expect(context.events.some((event) => event.action === 'connector.target.denied' && event.decision === 'denied')).toBe(true);
+    }
+    expect(context.events.some((event) => event.action === 'connector.action.completed')).toBe(false);
+  });
+
+  it.each(PLATFORM_WRITES)('$action 在确认之后目标变成 private 时给出 TARGET_DENIED，且没有写请求', async ({ action, request }) => {
+    const context = await platformReady({ onConfirmTarget: (setTarget) => setTarget({ id: PLATFORM_TEAM, privacy: 'private' }) });
+    expect(await context.hub.request(OWNER, TENDER_RADAR_SERVICE, request))
+      .toMatchObject({ ok: false, error: { code: 'TARGET_DENIED' } });
+    expect(context.calls.every((call) => call.method === 'GET')).toBe(true);
+    expect(context.events.some((event) => event.action === 'connector.target.denied'
+      && String(event.payloadSummary).includes(`action=renderer-execute:${action}`))).toBe(true);
+  });
+
+  it.each(PLATFORM_WRITES)('$action 在用户取消确认框时不写，也不动用服务端', async ({ request }) => {
+    const context = await platformReady({ approved: false });
+    expect(await context.hub.request(OWNER, TENDER_RADAR_SERVICE, request))
+      .toMatchObject({ ok: false, error: { code: 'APPROVAL_DENIED' } });
+    expect(context.calls.every((call) => call.method === 'GET')).toBe(true);
+    // 取消发生在确认框处：确认后的那次目标复核根本不该发生。
+    expect(context.events.some((event) => event.action === 'connector.target.allowed'
+      && String(event.payloadSummary).includes('action=renderer-execute:'))).toBe(false);
+  });
+
+  it('no longer consults the local catalogue for these writes, and still fails closed for reads', async () => {
+    const context = await platformReady();
+    // 目录文件坏掉：豁免的写操作不该碰到它（否则会说「团队商机列表读不出来」）。
+    expect(await context.agentData.write('tender-radar', 'personal/store.json', '{broken', { principalId: 'user-1', sessionId: 'user-1' })).toEqual({ ok: true });
+    expect(await context.hub.request(OWNER, TENDER_RADAR_SERVICE, PLATFORM_WRITES[0].request)).toMatchObject({ ok: true, status: 200 });
+    expect(context.events.some((event) => event.action === 'connector.target.unknown_denied')).toBe(false);
+    // 不在名单里的读工具仍然先过目录，并且诚实地报「目录读不出来 / 不在目录里」。
+    context.calls.length = 0;
+    expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'tender.get', { targetTenderId: 'T-not-listed' }, OWNER))
+      .toMatchObject({ ok: false, error: { code: 'TARGET_CATALOG_UNAVAILABLE' } });
     expect(context.calls).toEqual([]);
-    expect(context.events.filter((event) => event.action === 'connector.target.unknown_denied')).toHaveLength(2);
   });
 
   it('keeps the server-side team+id check on the exempted path', async () => {
@@ -311,6 +463,101 @@ describe('P-TR5 platform team tenders outside the local shared catalogue', () =>
     })).toMatchObject({ ok: false, error: { code: 'TARGET_DENIED' } });
     expect(privateTarget.calls.some((call) => call.method === 'POST')).toBe(false);
     expect(privateTarget.events.some((event) => event.action === 'connector.target.denied' && event.decision === 'denied')).toBe(true);
+  });
+
+  it('hands the same off-catalogue tender to bid-writing only after both handoff checks pass', async () => {
+    const context = await platformReady();
+    const open = vi.fn(async () => ({ ok: true as const, data: { sessionId: 'bid-session' } }));
+    context.hub.setContextOpener(open);
+    expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'bid.create_project', { targetTenderId: PLATFORM_TEAM }, OWNER))
+      .toEqual({ ok: true, data: { sessionId: 'bid-session' } });
+    // 三遭服务端复核：交接前一遭、contextFiles 自己一遭、`:context-files` 复查一遭。
+    expect(context.calls.map((call) => `${call.method} ${new URL(call.url).pathname}`)).toEqual([
+      'GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`,
+      'GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`,
+      'GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`,
+    ]);
+    const allowed = context.events
+      .filter((event) => event.action === 'connector.target.allowed')
+      .map((event) => String(event.payloadSummary));
+    // 关键：`:context-files` 那一步也放行（只归一化 action 名，复核本身没少）。
+    expect(allowed).toEqual([
+      expect.stringContaining('action=bid.create_project '),
+      expect.stringContaining('action=bid.create_project '),
+      expect.stringContaining('action=bid.create_project:context-files'),
+    ]);
+    expect(open).toHaveBeenCalledWith(OWNER, expect.objectContaining({
+      agentId: 'bid-writing', action: 'bid.create_project',
+      context: expect.objectContaining({ promptContext: expect.objectContaining({ targetTenderId: PLATFORM_TEAM }) }),
+    }));
+    expect(context.events.some((event) => event.action === 'connector.context.opened')).toBe(true);
+  });
+
+  it('lets the open-agent handoff chain through for the same tender, :context-files step included', async () => {
+    const context = await platformReady();
+    // 渲染层预检与 `openAgentWithContext` 走的是这两步：同一个 action 先 validateTarget，再 contextFiles。
+    expect(await context.hub.validateTarget(OWNER, TENDER_RADAR_SERVICE, PLATFORM_TEAM, 'bid.create_project')).toEqual({ ok: true });
+    expect(await context.hub.contextFiles(OWNER, TENDER_RADAR_SERVICE, PLATFORM_TEAM, 'bid.create_project'))
+      .toMatchObject({ ok: true, files: [] });
+    expect(context.events.some((event) => event.action === 'connector.target.allowed'
+      && String(event.payloadSummary).includes('action=bid.create_project:context-files'))).toBe(true);
+  });
+
+  it('never opens bid-writing for an off-catalogue target the server calls private', async () => {
+    const context = await platformReady({ target: { id: PLATFORM_TEAM, privacy: 'private' } });
+    const open = vi.fn(async () => ({ ok: true as const }));
+    context.hub.setContextOpener(open);
+    expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'bid.create_project', { targetTenderId: PLATFORM_TEAM }, OWNER))
+      .toMatchObject({ ok: false, error: { code: 'TARGET_DENIED' } });
+    expect(open).not.toHaveBeenCalled();
+    expect(context.events.some((event) => event.action === 'connector.context.blocked' && event.decision === 'denied')).toBe(false);
+  });
+
+  it('keeps the catalogue pre-filter for every action the owner did not open', async () => {
+    const context = await platformReady();
+    // 读工具与两个名字不是写动作的 agent 工具不在这份名单里，口径不变：先问目录，一个请求都不发。
+    for (const toolName of ['tender.get', 'tender.generate_analysis', 'tender.feedback']) {
+      const args = toolName === 'tender.feedback' ? { targetTenderId: PLATFORM_TEAM, verdict: 'worthwhile' }
+        : toolName === 'tender.generate_analysis' ? { targetTenderId: PLATFORM_TEAM, analysisType: 'team' }
+        : { targetTenderId: 'T-not-listed' };
+      expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, toolName, args, OWNER))
+        .toMatchObject({ ok: false, error: { code: 'TARGET_UNKNOWN' } });
+    }
+    expect(context.calls).toEqual([]);
+    expect(context.events.filter((event) => event.action === 'connector.target.unknown_denied')).toHaveLength(3);
+  });
+
+  it('applies the same exemption to the frozen-proposal re-check as to a direct tool call', async () => {
+    const context = await platformReady();
+    const payload = { targetTenderId: PLATFORM_TEAM };
+    expect(await context.hub.validateProposalTarget(OWNER, TENDER_RADAR_SERVICE, 'tender.claim', payload)).toEqual({ ok: true });
+    expect(context.events.some((event) => event.action === 'connector.target.allowed'
+      && String(event.payloadSummary).includes('approval:tender.claim'))).toBe(true);
+    // 直接调用同一条工具也走服务端复核（否则同一动作在两种权限模式下结果不一致）。
+    context.calls.length = 0;
+    expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'tender.claim', payload, OWNER)).toMatchObject({ ok: true });
+    expect(context.calls.map((call) => `${call.method} ${new URL(call.url).pathname}`)).toEqual([
+      'GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`, `POST /v1/tenders/${PLATFORM_TEAM}/claim`,
+    ]);
+    // approval 复核仍然服务端说了算：同一提议、目标变 private → 拒绝。
+    context.setTarget({ id: PLATFORM_TEAM, privacy: 'private' });
+    expect(await context.hub.validateProposalTarget(OWNER, TENDER_RADAR_SERVICE, 'tender.claim', payload))
+      .toMatchObject({ ok: false, error: { code: 'TARGET_DENIED' } });
+  });
+
+  it('does not read the local catalogue for an exempted write on another service, which keeps its own list', async () => {
+    const context = await platformReady();
+    context.hub.register({
+      id: 'team-tenders-other', defaultMode: 'mock', credentialRequired: false,
+      tools: [...TENDER_RADAR_TOOL_DECLARATIONS], targetArgument: 'targetTenderId',
+      targetCatalog: async () => ({ ok: true, ids: [] }),
+      remoteExecutor: async () => ({ ok: true, data: { written: true } }),
+      mockTransport: async () => ({ status: 200, headers: {}, data: {} }),
+    });
+    // 同一个 action 名、另一个服务：它没声明豁免名单，目录预判（以及 TARGET_UNKNOWN）原样保留。
+    expect(await context.hub.invokeTool('team-tenders-other', 'tender.claim', { targetTenderId: PLATFORM_TEAM }, OWNER))
+      .toMatchObject({ ok: false, error: { code: 'TARGET_UNKNOWN' } });
+    expect(context.calls).toEqual([]);
   });
 });
 
@@ -429,7 +676,13 @@ describe('P-TR5 external tool target fencing', () => {
     expect(context.calls).toEqual([]);
     const denied = context.events.filter((event) => event.action === 'connector.target.unknown_denied');
     expect(denied).toHaveLength(1);
-    expect(JSON.stringify(denied)).not.toContain(forged);
+    // 审计要能回答「哪个目标被挡了」，所以 id 记下来——落得进审计的只可能是 id 形态的串
+    // （safeTargetId：字母数字 .:_- 且 ≤200 字符），自由文本在参数校验那一层就被拒。
+    expect(String(denied[0].payloadSummary)).toBe(`action=tender.get targetTenderId=${forged}`);
+    context.calls.length = 0;
+    expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'tender.get', { targetTenderId: '私有批注：王主任 13800138000' }, OWNER))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_ARGS' } });
+    expect(context.events.filter((event) => event.action === 'connector.target.unknown_denied')).toHaveLength(1);
   });
 
   it('rejects unknown tools and declarations without executors', async () => {
