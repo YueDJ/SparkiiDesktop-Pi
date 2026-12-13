@@ -13,7 +13,7 @@
  */
 import { EXPORT_PALETTE } from './figure-palette.js';
 /** 只用到 `title` 与 `style.palette`；`import type` 编译后没有运行时依赖。 */
-import type { DiagramSpec } from '../../agents/bid-writing/surface/figure-converter.js';
+import type { DiagramSpec } from './figure-converter.js';
 
 /**
  * 字号刻度来自 `packages/theme`（font.size-*），导出物固定浅色，不跟 UI 主题。

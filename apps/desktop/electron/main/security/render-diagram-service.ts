@@ -11,6 +11,10 @@
  */
 import { deflateSync } from 'node:zlib';
 import { figurePrintScale } from '../../../shared/figure-print.js';
+import {
+  embedFigureProvenance,
+  type FigureProvenance,
+} from '../../../shared/artifacts/figure-provenance.js';
 
 export interface RenderRequest {
   /** 手写/生成的 SVG（历史调用；`html` 优先）。 */
@@ -25,6 +29,11 @@ export interface RenderRequest {
   scale?: number;
   /** draw.io mxGraph source XML to embed (base64url of deflate). */
   sourceXml?: string;
+  /**
+   * P1 派生键（任务 §2）：`{ specHash, printProfile, renderer }` → PNG `tEXt` keyword
+   * `sparkii`。给了就与 `mxfile` **并存**（`mxfile` 保留：图仍能在 draw.io 里编辑）。
+   */
+  provenance?: FigureProvenance;
 }
 
 export interface RenderResult {
@@ -112,6 +121,8 @@ export function createRenderDiagramService(renderer: OffscreenRenderer) {
         // same behaviour towards the caller (IPC `renderDiagram` is unchanged).
         let png = await renderer.renderHtml(document ?? shellDocument(req.svg ?? ''), width, height, scale);
         if (req.sourceXml) png = embedSourceXml(png, req.sourceXml);
+        // 两段 tEXt 互不覆盖：`mxfile`（可编辑源）+ `sparkii`（派生键/出处）。
+        if (req.provenance) png = embedFigureProvenance(png, req.provenance);
         return { ok: true, png };
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) };

@@ -41,16 +41,6 @@ const SKIP_DIRS = new Set(['node_modules', 'dist', 'dist-electron', 'coverage', 
  */
 const TYPE_ONLY_ALLOW: ReadonlyArray<{ file: string; specifier: string; why: string }> = [
   {
-    file: 'apps/desktop/shared/figures/figure-frame.ts',
-    specifier: '../../agents/bid-writing/surface/figure-converter.js',
-    why: '共用外框只借 `DiagramSpec` 类型来标注 `spec.title` / `spec.style.palette`；type-only，运行时不引用智能体层。类型只在 figure-converter 定义一份，不另立最小结构类型（否则类型分裂成两份）。',
-  },
-  {
-    file: 'apps/desktop/shared/figures/figure-placeholder.ts',
-    specifier: '../../agents/bid-writing/surface/figure-converter.js',
-    why: '占位图拼一个空 `DiagramSpec` 交给共用外框；同上是 type-only，运行时不引用智能体层。调色板等**值**已搬到 `shared/figures/figure-palette.ts`。',
-  },
-  {
     file: 'apps/desktop/shared/bid-project/project-list-cache.ts',
     specifier: '../../agents/bid-writing/surface/requirement-coverage.js',
     why: '项目列表的持久缓存只借 `RequirementSummary` 类型来标注缓存里的摘要快照；type-only。这个模块搬到 shared 是为了让主进程（PR-2 导入命令）复用同一个 `project.json` 写路径，运行时不引用智能体层。',
@@ -201,8 +191,21 @@ describe('分层守卫：main / shared / packages 不许 import agents', () => {
 
   it('导出链路的起点在 shared/figures（搬家后的形状，防止悄悄搬回 agents）', () => {
     const ipc = readFileSync(join(repoRoot, 'apps/desktop/electron/main/ipc.ts'), 'utf8');
-    expect(ipc).toContain("import { renderPlaceholderHtml } from '../../shared/figures/figure-placeholder.js';");
-    expect(ipc).toContain('from \'../../shared/figures/pending-figures.js\'');
+    // 占位图渲染（P1 起）在管线编排层，仍然从 shared/figures 取，不从 agents 取。
+    const pipeline = readFileSync(join(repoRoot, 'apps/desktop/electron/main/artifacts/pipeline.ts'), 'utf8');
+    expect(pipeline).toContain("from '../../../shared/figures/figure-placeholder.js'");
+    expect(ipc).toContain("from '../../shared/figures/pending-figures.js'");
     expect(ipc).not.toMatch(/from\s+['"][^'"]*agents\//);
+  });
+
+  it('shared/figures 自己对 agents 的 **runtime** import 为 0（P1 搬迁后的口径）', () => {
+    // 与上面的总守卫同口径，但抽出来单钉一次：`figure-frame.ts` / `figure-placeholder.ts`
+    // 曾经借 figure-converter 的类型；P1 把 converter 搬进 shared 之后就应一条都不剩。
+    const figureFiles = files.filter((file) => file.startsWith('apps/desktop/shared/figures/'));
+    expect(figureFiles.length).toBeGreaterThan(5);
+    const runtimeHits = figureFiles
+      .flatMap((file) => scanSource(file, readFileSync(join(repoRoot, file), 'utf8')))
+      .filter((hit) => !hit.typeOnly);
+    expect(runtimeHits.map((hit) => `${hit.file}:${hit.line} → ${hit.specifier}`)).toEqual([]);
   });
 });

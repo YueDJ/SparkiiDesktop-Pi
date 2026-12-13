@@ -15,8 +15,12 @@
  *  4. perform the operation atomically where applicable;
  *  5. write an audit event (allow or deny) traceable to sessionId → project path;
  *  6. never throw raw success on any rejected operation.
+ *
+ * P1 抽出了 `createWorkspaceFileFence()`：admission + `verifyTarget` 这两步是**同一份
+ * 实现**，普通用户写盘与产物管线的内部 principal（`artifact-pipeline`）都走它。
+ * 内部身份不是"裸写路径"，只是换了 actor/白名单/审计 ruleId，围栏一厘米都不放宽。
  */
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import type { AuditStore } from '@sparkii/approval';
 import type { ChatSessionStore } from '../chat-session-store.js';
 import { isPlatformReservedPath } from '@sparkii/agent-host';
@@ -77,10 +81,97 @@ export interface WorkspaceFileServiceDeps {
   subjectUserId: string;
 }
 
-interface ResolvedContext {
+export interface WorkspaceFenceContext {
   workspaceRoot: string;
   canonicalRoot: string;
   profileId: string;
+}
+
+export type WorkspaceFenceFailure = { ok: false; code: WorkspaceFileErrorCode; reason: string };
+export type WorkspaceFenceSuccess = { ok: true };
+
+export interface WorkspaceFileFence {
+  /** Admit a workspace root and return its canonical boundaries (fails closed). */
+  admit(workspaceRoot: string, profileId?: string): Promise<(WorkspaceFenceSuccess & { ctx: WorkspaceFenceContext }) | WorkspaceFenceFailure>;
+  /**
+   * Verify a target path is inside the admitted workspace and not a link/alias.
+   * `allowMissing` permits creating a path that does not exist yet (write/mkdir).
+   * Returns the canonical absolute target on success.
+   */
+  verifyTarget(
+    ctx: WorkspaceFenceContext,
+    rel: string,
+    allowMissing: boolean,
+  ): Promise<(WorkspaceFenceSuccess & { target: string }) | WorkspaceFenceFailure>;
+}
+
+/**
+ * The fence shared by the user-facing workspace file service and the pipeline
+ * principal. Kept as a factory (not per-call) so both entry points use literally
+ * the same `admitWorkspace` + `verifyTarget` implementation.
+ */
+export function createWorkspaceFileFence(security: RuntimeSecurity | undefined): WorkspaceFileFence {
+  return {
+    async admit(workspaceRoot, profileId) {
+      if (!security) return { ok: false, code: 'DENIED', reason: 'security layer unavailable' };
+      const root = String(workspaceRoot ?? '').trim();
+      if (!root) return { ok: false, code: 'NO_WORKSPACE', reason: 'session workspace missing' };
+      const admission = await admitWorkspace({
+        target: root,
+        protectedRoots: security.protectedRoots,
+        probe: security.pathProbe,
+      });
+      if (!admission.ok || !admission.canonicalPath) {
+        return { ok: false, code: 'DENIED', reason: admission.reason ?? 'workspace admission failed' };
+      }
+      return {
+        ok: true,
+        ctx: {
+          workspaceRoot: resolveSinglePath(root),
+          canonicalRoot: resolveSinglePath(admission.canonicalPath),
+          profileId: String(profileId ?? ''),
+        },
+      };
+    },
+
+    async verifyTarget(ctx, rel, allowMissing) {
+      if (!security) return { ok: false, code: 'DENIED', reason: 'security layer unavailable' };
+      const absolute = resolvePath(ctx.workspaceRoot, rel);
+      // Lexical check first (catches .., absolute escapes) against canonical root.
+      if (!isSameOrDescendantPath(ctx.canonicalRoot, absolute)) {
+        return { ok: false, code: 'DENIED', reason: 'target escaped the workspace' };
+      }
+      const inspected = await security.pathProbe.inspect(absolute);
+      if (isPlatformReservedPath(inspected.canonicalPath)) {
+        return { ok: false, code: 'DENIED', reason: '.sparkii 是平台保留目录' };
+      }
+      let component = absolute;
+      while (component !== ctx.workspaceRoot && isSameOrDescendantPath(ctx.workspaceRoot, component)) {
+        const info = await security.pathProbe.inspect(component);
+        if (info.isReparsePoint) {
+          return { ok: false, code: 'DENIED', reason: 'target path component is a reparse point' };
+        }
+        component = dirnamePath(component);
+      }
+      if (inspected.isReparsePoint) {
+        return { ok: false, code: 'DENIED', reason: 'target is a reparse point' };
+      }
+      if (inspected.exists && !inspected.isDirectory) {
+        const info = await lstat(inspected.canonicalPath, { bigint: true });
+        if (info.nlink > 1n) {
+          return { ok: false, code: 'DENIED', reason: 'target is a hard-link alias' };
+        }
+      }
+      if (!inspected.exists && !allowMissing) {
+        return { ok: false, code: 'INVALID', reason: 'target does not exist' };
+      }
+      // Canonical identity must still be inside the root (defeats symlink parents).
+      if (!isSameOrDescendantPath(ctx.canonicalRoot, resolveSinglePath(inspected.canonicalPath))) {
+        return { ok: false, code: 'DENIED', reason: 'canonical target escaped the workspace' };
+      }
+      return { ok: true, target: inspected.canonicalPath };
+    },
+  };
 }
 
 function workspaceRelative(path: string): string | null {
@@ -96,7 +187,7 @@ function deny(
   op: WorkspaceFileOp,
   code: WorkspaceFileErrorCode,
   reason: string,
-  ctx?: ResolvedContext,
+  ctx?: WorkspaceFenceContext,
 ): WorkspaceFileDenied {
   // Fail closed AND leave a trace — a rejected write is still an audited event.
   void deps.audit.append({
@@ -112,6 +203,8 @@ function deny(
 }
 
 export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
+  const fence = createWorkspaceFileFence(deps.security);
+
   /**
    * Resolve + admit the session's workspace and return canonical boundaries.
    * Never trust a renderer-supplied workspace path — always derive from session.
@@ -119,27 +212,15 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
   const resolveContext = async (
     req: WorkspaceFileRequest,
     op: WorkspaceFileOp,
-  ): Promise<ResolvedContext | Extract<WorkspaceFileResult, { ok: false }>> => {
+  ): Promise<WorkspaceFenceContext | WorkspaceFileDenied> => {
     const rec = deps.chatSessions.get(req.sessionId);
     if (!rec) return deny(deps, req, op, 'NO_SESSION', 'session not found');
-    const workspaceRoot = String(rec.workspacePath ?? '').trim();
-    if (!workspaceRoot) return deny(deps, req, op, 'NO_WORKSPACE', 'session workspace missing');
-    const security = deps.security;
-    if (!security) return deny(deps, req, op, 'DENIED', 'security layer unavailable');
-
-    const admission = await admitWorkspace({
-      target: workspaceRoot,
-      protectedRoots: security.protectedRoots,
-      probe: security.pathProbe,
-    });
-    if (!admission.ok || !admission.canonicalPath) {
-      return deny(deps, req, op, 'DENIED', admission.reason ?? 'workspace admission failed');
+    if (!String(rec.workspacePath ?? '').trim()) {
+      return deny(deps, req, op, 'NO_WORKSPACE', 'session workspace missing');
     }
-    return {
-      workspaceRoot: resolveSinglePath(workspaceRoot),
-      canonicalRoot: resolveSinglePath(admission.canonicalPath),
-      profileId: rec.profileId,
-    };
+    const admitted = await fence.admit(String(rec.workspacePath ?? ''), rec.profileId);
+    if (!admitted.ok) return deny(deps, req, op, admitted.code, admitted.reason);
+    return { ...admitted.ctx, profileId: rec.profileId };
   };
 
   /**
@@ -149,46 +230,13 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
   const verifyTarget = async (
     req: WorkspaceFileRequest,
     op: WorkspaceFileOp,
-    ctx: ResolvedContext,
+    ctx: WorkspaceFenceContext,
     rel: string,
     allowMissing: boolean,
-  ): Promise<string | Extract<WorkspaceFileResult, { ok: false }>> => {
-    const security = deps.security!;
-    const absolute = resolvePath(ctx.workspaceRoot, rel);
-    // Lexical check first (catches .., absolute escapes) against canonical root.
-    if (!isSameOrDescendantPath(ctx.canonicalRoot, absolute)) {
-      return deny(deps, req, op, 'DENIED', 'target escaped the workspace', ctx);
-    }
-    const inspected = await security.pathProbe.inspect(absolute);
-    if (isPlatformReservedPath(inspected.canonicalPath)) {
-      return deny(deps, req, op, 'DENIED', '.sparkii 是平台保留目录', ctx);
-    }
-    let component = absolute;
-    while (component !== ctx.workspaceRoot && isSameOrDescendantPath(ctx.workspaceRoot, component)) {
-      const info = await security.pathProbe.inspect(component);
-      if (info.isReparsePoint) {
-        return deny(deps, req, op, 'DENIED', 'target path component is a reparse point', ctx);
-      }
-      component = dirnamePath(component);
-    }
-    if (inspected.isReparsePoint) {
-      return deny(deps, req, op, 'DENIED', 'target is a reparse point', ctx);
-    }
-    if (inspected.exists && !inspected.isDirectory) {
-      const { lstat } = await import('node:fs/promises');
-      const info = await lstat(inspected.canonicalPath, { bigint: true });
-      if (info.nlink > 1n) {
-        return deny(deps, req, op, 'DENIED', 'target is a hard-link alias', ctx);
-      }
-    }
-    if (!inspected.exists && !allowMissing) {
-      return deny(deps, req, op, 'INVALID', 'target does not exist', ctx);
-    }
-    // Canonical identity must still be inside the root (defeats symlink parents).
-    if (!isSameOrDescendantPath(ctx.canonicalRoot, resolveSinglePath(inspected.canonicalPath))) {
-      return deny(deps, req, op, 'DENIED', 'canonical target escaped the workspace', ctx);
-    }
-    return inspected.canonicalPath;
+  ): Promise<string | WorkspaceFileDenied> => {
+    const verified = await fence.verifyTarget(ctx, rel, allowMissing);
+    if (!verified.ok) return deny(deps, req, op, verified.code, verified.reason, ctx);
+    return verified.target;
   };
 
   const fenceTree = (target: string) => collectWorkspaceTree(
@@ -196,7 +244,7 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
     async (path) => (await deps.security!.pathProbe.inspect(path)).isReparsePoint,
   );
 
-  const auditOk = async (req: WorkspaceFileRequest, op: WorkspaceFileOp, ctx: ResolvedContext) => {
+  const auditOk = async (req: WorkspaceFileRequest, op: WorkspaceFileOp, ctx: WorkspaceFenceContext) => {
     await deps.audit.append({
       actor: deps.subjectUserId,
       action: `workspace-file.${op}`,
@@ -218,7 +266,7 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
 
       const ctxOrErr = await resolveContext(req, op);
       if ('ok' in ctxOrErr && ctxOrErr.ok === false) return ctxOrErr;
-      const ctx = ctxOrErr as ResolvedContext;
+      const ctx = ctxOrErr as WorkspaceFenceContext;
 
       try {
         switch (op) {

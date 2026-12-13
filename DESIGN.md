@@ -132,6 +132,19 @@
 - 行为：Esc / 点遮罩 / × 都能关；打开时背景不滚动；焦点进弹窗（可编辑的落在代码区），关掉后回到触发它的那个按钮。
 - 正例：`PayloadDialog`（图源编辑）。反例：把 JSON 原文铺成“页面下方一块带文本框的区域”——那不是弹窗，是新的正文。
 
+## 产物管线（P1 主进程半边）
+
+标书工作区的图是**派生产物**，不是用户直接编辑的文件：真源是 `output/figures/<name>.json`，位图由主进程管线生成。
+
+- **版本 = 内容 sha256**（前 16 位），不看 mtime；`output/figures/<name>.png` 只有管线一个写者（现存历史写者见 `test/artifact-single-writer.test.ts` 的 allowlist，P3 收紧）。
+- **任务身份 = `(specVersion, printProfile)`**：同一身份只编一次，后写覆盖先写，并发恒 1；`maxAttempts = 3`（总渲染 3 次）、`BACKOFF = [500, 2000] ms`（没有第 3 次退避）。
+- **deadline 由队列强制执行**：每次队列位置变化/开始执行时重算，到点置 `failed(TIMEOUT)` 并让位；`state.json` 只是重启恢复缓存，不是 UI 真源。
+- **派生键在 PNG 里**：`tEXt` 关键字 `sparkii` = `{specHash, printProfile, renderer}`，与 `mxfile` 并存；没有 `sparkii` 的 PNG 是 `manual`，**永不自动覆盖**；有出处但 `specHash` 不符 ⇒ `stale`，自动重编并原子提升。
+- **状态二维**：`asset ∈ {unmanaged, placeholder, manual, current, stale, rendering, failed}` × `reference ∈ {resolved, unresolved}`；UI 的进度/红卡只订阅 `pipeline` 事件，不读 `state.json`、不调 `status()`。
+- **写者身份**：`actor:'artifact-pipeline'` 的内部 principal，op 仅 `write/writeBytes`，路径仅 `output/figures/*.(png|drawio)` 与 `output/.pipeline/(manual-backup|staging)/*`，与用户写盘共用同一个 `verifyTarget`；禁 0 字节、禁覆盖无出处的图、禁 rename/delete/move。
+
+事件与状态 schema：`apps/desktop/shared/artifacts/pipeline-events.ts`（通道 `sparkii:event:artifact`，`kind:'pipeline'`）。渲染层按版本读图与进度/红卡 UI 是 P1b，不在本期。
+
 ## Notes
 
 - V2 深色工程风可作为后续备选主题,不作为当前默认。

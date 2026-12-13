@@ -112,17 +112,16 @@ import {
 } from '@sparkii/approval';
 import { createTaskGrant } from './security/task-grant-factory.js';
 import type { TaskAdmissionToken, TaskOwner } from './security/task-lifecycle.js';
-import { createWorkspaceFileService, type WorkspaceFileOp } from './security/workspace-file-service.js';
+import { createWorkspaceFileService, createWorkspaceFileFence, type WorkspaceFileOp } from './security/workspace-file-service.js';
 import { createArtifactService } from './artifacts/service.js';
+import { createFigurePipeline, stagingStampPath, type FigurePipeline } from './artifacts/pipeline.js';
 import { createProjectTitleResolver } from './chat-session-titles.js';
 import { createRenderDiagramService } from './security/render-diagram-service.js';
 import { createElectronSvgRenderer } from './security/electron-svg-renderer.js';
 import { compileDocx } from './security/docx-compile-service.js';
 import { resolveCompileProfile } from './security/docx-compile-profile.js';
-import { renderPlaceholderHtml } from '../../shared/figures/figure-placeholder.js';
 import { preparePendingFigures, type PendingChapter } from '../../shared/figures/pending-figures.js';
 import { figureKindOfRef, figureKindOfSpecType, type FigureKind } from '../../shared/figure-size.js';
-import { figurePrintScale } from '../../shared/figure-print.js';
 import { createRuntimeActionRouter } from './security/runtime-action-router.js';
 import { authorizeDocumentReadPaths } from './security/document-access.js';
 import { ShellGrantStore } from './security/shell-grant-store.js';
@@ -997,15 +996,52 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
   // 版本 = 内容 sha256，读一律走上面这个 fenced 服务（admission + 审计），
   // 绝不按 workspacePath 裸读；`fs.watch` 只当提示。事件走 preload 既有通用通道
   // `sparkii:event:artifact`（`api.on('artifact')`），不动 chat-event。
+  // 渲染器提前建：P1 图管线要用同一份「离屏 Chromium + 出图口径」。
+  const diagramRenderer = createRenderDiagramService(createElectronSvgRenderer());
+  const pipelineFence = createWorkspaceFileFence(rt.security);
+  const emitArtifactEvent = (payload: unknown) => {
+    const window = getWindow();
+    if (!window || window.isDestroyed()) return;
+    window.webContents.send('sparkii:event:artifact', payload);
+  };
+  /**
+   * P1 图管线。这里用「先建 artifact 服务、再建管线」的 holder：artifact 服务的
+   * `register/changes` 钩子只是把事件转给管线，不会在构造期触发。
+   */
+  let figurePipeline: FigurePipeline | null = null;
   const artifacts = createArtifactService({
     chatSessions: rt.chatSessions,
     security: rt.security,
     workspaceFiles: { execute: (op, req) => workspaceFiles.execute(op, req) },
-    emit: (payload) => {
-      const window = getWindow();
-      if (!window || window.isDestroyed()) return;
-      window.webContents.send('sparkii:event:artifact', payload);
+    emit: (payload) => emitArtifactEvent(payload),
+    pipeline: {
+      register: (input) => figurePipeline?.register(input),
+      changes: (input) => figurePipeline?.handleChanges(input),
     },
+  });
+  figurePipeline = createFigurePipeline({
+    chatSessions: rt.chatSessions,
+    fence: pipelineFence,
+    audit: rt.audit,
+    // 渲染与出图口径只有一处：同一个 diagramRenderer（Chromium 离屏 + 300ppi 目标宽）。
+    render: async (request) => {
+      const rendered = await diagramRenderer.render({
+        html: request.html,
+        width: request.width,
+        height: request.height,
+        scale: request.scale,
+        ...(request.sourceXml ? { sourceXml: request.sourceXml } : {}),
+        provenance: request.provenance,
+      });
+      if (!rendered.ok || !rendered.png) return { ok: false, ...(rendered.error ? { error: rendered.error } : {}) };
+      return { ok: true, png: rendered.png };
+    },
+    emit: (payload) => emitArtifactEvent(payload),
+    nextSeq: () => artifacts.nextSeq(),
+  });
+  app.once?.('will-quit', () => {
+    figurePipeline?.dispose();
+    artifacts.dispose();
   });
   ipcMain.handle('sparkii:artifactsVersions', async (_e, req: { sessionId?: unknown; paths?: unknown }) => {
     const sessionId = String(req?.sessionId ?? '');
@@ -1063,7 +1099,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
   // ── P7: generic SVG → PNG render (platform capability, no business semantics) ──
   // Renders in-process via bundled Electron Chromium, then writes the PNG back
   // through the same fenced P1 writeBytes path (Workspace Admission + audit).
-  const diagramRenderer = createRenderDiagramService(createElectronSvgRenderer());
+  // 注：渲染器在 P0 产物底座一节已创建（P1 图管线复用同一份）。
   ipcMain.handle('sparkii:renderDiagram', async (
     _e,
     req: {
@@ -1124,26 +1160,25 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     const prepared = await preparePendingFigures(chapters, {
       exists: async (path) => (await workspaceFiles.execute('readBytes', { sessionId, path })).ok,
       stampOf: async (path) => {
-        const read = await workspaceFiles.execute('read', { sessionId, path });
+        // 指纹不再落在 output/figures/*.txt：管线内部主目录只允许 staging，
+        // 旧路径在这里映射成 output/.pipeline/staging/<basename>（一次迁移，重渲一次）。
+        const read = await workspaceFiles.execute('read', { sessionId, path: stagingStampPath(path) });
         return read.ok && typeof read.content === 'string' ? read.content : null;
       },
       render: async ({ name, hint, pngPath, stampPath, stamp }) => {
-        const figure = renderPlaceholderHtml(name, hint);
-        const rendered = await diagramRenderer.render({
-          html: figure.html,
-          width: figure.width,
-          height: figure.height,
-          scale: figurePrintScale(figure.width),
-        });
-        if (!rendered.ok || !rendered.png) return { ok: false, reason: rendered.error ?? 'render failed' };
-        const png = await workspaceFiles.execute('writeBytes', {
+        // 第二 PNG 写者已拆除：占位图也走管线内部 principal（白名单 + 出处 + 审计）。
+        const resolved = await artifacts.resolveWorkspace(sessionId);
+        if (!resolved?.workspaceId || !figurePipeline) return { ok: false, reason: '工作区未就绪' };
+        const file = String(pngPath).split('/').pop()?.replace(/\.png$/i, '') ?? '';
+        return figurePipeline.renderPlaceholder({
+          workspaceId: resolved.workspaceId,
           sessionId,
-          path: pngPath,
-          bytesBase64: rendered.png.toString('base64'),
+          file,
+          title: name,
+          hint,
+          stampPath,
+          stamp,
         });
-        if (!png.ok) return { ok: false, reason: png.reason ?? 'write failed' };
-        await workspaceFiles.execute('write', { sessionId, path: stampPath, content: stamp });
-        return { ok: true };
       },
     });
     const images = [];

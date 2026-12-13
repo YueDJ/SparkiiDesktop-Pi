@@ -36,6 +36,15 @@ export interface ArtifactServiceDeps {
   watch?: ArtifactWatchFactory;
   /** 同批合并窗口，默认 80ms（第一条始终立即发）。 */
   windowMs?: number;
+  /**
+   * P1 图管线钩子（可选）：P0 基座不强依赖它。
+   *  - 工作区建立/重新打开 ⇒ `register`（注册 + 先做一轮 reconcile）；
+   *  - 已提交的 artifact 变化 ⇒ `changes`（重算受影响 figure 并发 pipeline 快照）。
+   */
+  pipeline?: {
+    register(input: { workspaceId: string; root: string; sessionId: string }): void | Promise<void>;
+    changes(input: { workspaceId: string; changes: ArtifactChange[] }): void;
+  };
 }
 
 export interface ArtifactWorkspaceRef {
@@ -46,6 +55,8 @@ export interface ArtifactWorkspaceRef {
 
 export interface ArtifactService {
   resolveWorkspace(sessionId: string): Promise<ArtifactWorkspaceRef | null>;
+  /** 全局递增序号：artifact 与 pipeline 两种载荷共用一个序列（渲染层按 seq 丢旧载荷）。 */
+  nextSeq(): number;
   versions(sessionId: string, paths: readonly string[]): Promise<Record<string, string>>;
   /** 工作区搬迁/删会话/退出：关掉 watcher 与定时器。 */
   dispose(): void;
@@ -73,9 +84,15 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
   const resolving = new Map<string, Promise<WorkspaceEntry | null>>();
   let seq = 0;
 
-  const emitFor = (entry: WorkspaceEntry, changes: ArtifactChange[]) => {
+  const nextSeq = () => {
     seq += 1;
-    deps.emit({ workspaceId: entry.workspaceId, seq, changes });
+    return seq;
+  };
+
+  const emitFor = (entry: WorkspaceEntry, changes: ArtifactChange[]) => {
+    deps.emit({ workspaceId: entry.workspaceId, seq: nextSeq(), changes });
+    // 产物变化同步告知管线：重算受影响 figure（规则在 pipeline，不在 watcher）。
+    deps.pipeline?.changes({ workspaceId: entry.workspaceId, changes });
   };
 
   const refreshPath = async (entry: WorkspaceEntry, relative: string): Promise<void> => {
@@ -129,6 +146,8 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     const existing = entries.get(workspaceId);
     if (existing) {
       existing.sessionId = sessionId;
+      // 打开项目时重选租约（多会话取 updated_at 最大）。
+      void deps.pipeline?.register({ workspaceId, root, sessionId });
       return existing;
     }
     const entry: WorkspaceEntry = {
@@ -144,6 +163,8 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     };
     entry.close = watch({ root, onHint: (paths) => { void handleHints(entry, paths); } }).close;
     entries.set(workspaceId, entry);
+    // 历史项目自动收敛：打开即注册管线并 reconcile（不点任何按钮）。
+    void deps.pipeline?.register({ workspaceId, root, sessionId });
     return entry;
   };
 
@@ -164,6 +185,8 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       const entry = await ensureEntry(sessionId);
       return entry ? { workspaceId: entry.workspaceId, seq } : null;
     },
+
+    nextSeq,
 
     async versions(sessionId, paths) {
       const entry = await ensureEntry(sessionId);

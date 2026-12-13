@@ -23,7 +23,7 @@ import { FIGURE_BODY_WIDTH_PX } from '../figure-print.js';
 import { FIGURE_HEIGHT_CAP_PX } from '../figure-size.js';
 import { esc, figureShell } from './figure-frame.js';
 /** 占位图只需要 `type` / `title` / `style.palette` / `layout`；type-only，无运行时依赖。 */
-import type { DiagramSpec } from '../../agents/bid-writing/surface/figure-converter.js';
+import type { DiagramSpec } from './figure-converter.js';
 
 /** `ref` 前缀：`figures/xx.png` 是成品图，`pending:xx` 是待插入素材。 */
 export const PENDING_PREFIX = 'pending:';

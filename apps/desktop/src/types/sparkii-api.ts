@@ -18,4 +18,9 @@ export type {
   ArtifactChangeKind,
   ArtifactEventPayload,
   ArtifactWorkspaceRef,
+  PipelineAssetState,
+  PipelineReferenceState,
+  PipelineFigureSnapshot,
+  PipelineEventPayload,
+  PipelineErrorCode,
 } from '../../electron/preload/api-types.js';

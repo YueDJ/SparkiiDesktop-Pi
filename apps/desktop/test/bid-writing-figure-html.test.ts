@@ -374,7 +374,7 @@ describe('renderDiagram 的 html 分支（兼容老 svg 调用）', () => {
 describe('历史兼容', () => {
   it('toSvg 保留但标注仅历史兼容', () => {
     const converter = readFileSync(
-      join(__dirname, '..', 'agents', 'bid-writing', 'surface', 'figure-converter.ts'),
+      join(__dirname, '..', 'shared', 'figures', 'figure-converter.ts'),
       'utf8',
     );
     expect(converter).toContain('仅历史兼容');
@@ -556,7 +556,7 @@ describe('图内不解释渲染决策：结构图默认一行页脚都不印', (
     // 与数据图同口径（`CHART_FOOTER_SUMMARY` = false）。
     expect(STRUCTURE_FOOTER_SUMMARY).toBe(false);
     const source = readFileSync(
-      join(__dirname, '..', 'agents', 'bid-writing', 'surface', 'figure-html.ts'),
+      join(__dirname, '..', 'shared', 'figures', 'figure-html.ts'),
       'utf8',
     );
     expect(source).toContain('export const STRUCTURE_FOOTER_SUMMARY = false');

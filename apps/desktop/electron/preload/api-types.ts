@@ -324,6 +324,23 @@ export interface ArtifactEventPayload {
   changes: ArtifactChange[];
 }
 
+/**
+ * P1 管线运行时状态（设计 §4.1 / 附录 B5）：与 artifact 同通道、`kind:'pipeline'`。
+ *
+ * 渲染层（P1b）只订阅 `api.on('artifact')`，用 `isPipelineEventPayload` 区分两种载荷：
+ * `pipeline` 载荷的 `changes` 恒为空数组（P0 的版本消费方会自然忽略），状态在 `tasks[]`。
+ */
+export type {
+  PipelineAssetState,
+  PipelineReferenceState,
+  PipelineFigureSnapshot,
+  PipelineEventPayload,
+  PipelineReconcileInfo,
+  PipelineLeaseInfo,
+} from '../../shared/artifacts/pipeline-events.js';
+export { isPipelineEventPayload } from '../../shared/artifacts/pipeline-events.js';
+export type { PipelineErrorCode } from '../../shared/artifacts/pipeline-constants.js';
+
 /** 渲染层只持有 sessionId；`workspaceId` 由主进程按规范化根路径哈希算出来。 */
 export interface ArtifactWorkspaceRef {
   workspaceId: string;
