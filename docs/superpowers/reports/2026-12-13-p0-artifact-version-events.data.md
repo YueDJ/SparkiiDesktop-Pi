@@ -220,7 +220,8 @@ $ pnpm vitest run apps/desktop/test/bid-writing-body-refresh-causal.test.tsx
 
 ## 全量套件（“失败文件集”比对）
 
-- **CI（GitHub Actions ubuntu，run 49111433128）：全绿** —— `Test Files 395 passed | 4 skipped (399)`、`Tests 4562 passed | 47 skipped (4609)`；日志里五个新/改文件均 ✓：`artifact-version.test.ts (9)`、`artifact-service.test.ts (10)`、`artifact-versions-hook.test.tsx (5)`、`bid-writing-body-refresh-causal.test.tsx (7)`、`bid-writing-reload-reads.test.tsx (3)`。
+- **CI（GitHub Actions ubuntu，最终 head `8c91a9ad` 的 run 49112752902）：全绿** —— `Test Files 395 passed | 4 skipped (399)`、`Tests 4562 passed | 47 skipped (4609)`；日志里五个新/改文件均 ✓：`artifact-version.test.ts (9)`、`artifact-service.test.ts (10)`、`artifact-versions-hook.test.tsx (5)`、`bid-writing-body-refresh-causal.test.tsx (7)`、`bid-writing-reload-reads.test.tsx (3)`。
+- 期间有一次 docs-only 提交的 run 49112290686 红在 `apps/desktop/test/tender-radar-bid-import-states.test.tsx`（同一份代码上一个 run 是绿的）：`waitFor` 去等 5ms 的 creating 阶段，CI 慢一拍就只看得见“正在解析附件…”。本 PR 顺带把这条用例的阶段窗口钉到 60s（`creatingMs/parsingMs`，断言一条未改），此后 3/3 本地复跑 + 最终 CI 均绿。不是 P0 代码的回归。
 - 本机全量 `pnpm test`：`Tests 3 failed | 4587 passed | 19 skipped (4609)`。
   - `packages/agent-host/test/pi-runtime-pool-skill-isolation.test.ts`、`packages/agent-host/test/pi-sdk-host-tools.test.ts`：`git stash`（回到 base `dc8a544f`）后**同样 2 条失败** → 本机环境既有问题，与本 PR 无关（CI 里这两条是绿的）。
   - `apps/desktop/test/project-source-lookup.test.ts` 的 30ms p95 性能门在全量并发下超时，单跑 8/8 通过（负载相关）。

@@ -31,7 +31,7 @@
 | ⑤ | 逆否：只发 token（entries 变）⇒ 不重读；改回 entries 必红 | 上述 | 绿；**红演示**：把触发源临时改回 `session.entries` + 1500ms 尾随（旧实现），同一文件 5 红（零 token、读次数、20 次、乱序、逆否），恢复后 7 绿 |
 | ⑥ | 忽略表：`.tmp`/点文件/`output/versions/**` 不产生重读 | `test/artifact-service.test.ts`（不读盘、不发事件）+ 渲染层兜底 | 绿 |
 | ⑦ | 载荷无绝对路径 | `test/artifact-service.test.ts`、`test/artifact-versions-hook.test.tsx`、causal「明文路径」 | 绿（无盘符、无反斜杠、不含 workspace 根） |
-| ⑧ | 既有套件不退化 + `pnpm -r typecheck` 0 错误 | 全量 `pnpm test` / `pnpm -r typecheck` | **CI（GitHub Actions，ubuntu）：`Test Files 395 passed | 4 skipped (399)`、`Tests 4562 passed | 47 skipped (4609)`、0 失败**（run 49111433128，日志逐文件比对：五个新/改测试文件均 ✓）；`pnpm -r typecheck` 0 错误。本机全量另见 2 条 `packages/agent-host` 用例——**在 base 上 `git stash` 复跑同样失败**（本机环境），CI 绿；`project-source-lookup`/`windows-sandbox` 在全量并发下超时、单跑通过（负载相关）。 |
+| ⑧ | 既有套件不退化 + `pnpm -r typecheck` 0 错误 | 全量 `pnpm test` / `pnpm -r typecheck` | **CI（GitHub Actions，ubuntu）：`Test Files 395 passed | 4 skipped (399)`、`Tests 4562 passed | 47 skipped (4609)`、0 失败**（run 49112752902（head `8c91a9ad`），日志逐文件比对：五个新/改测试文件均 ✓）；`pnpm -r typecheck` 0 错误。本机全量另见 2 条 `packages/agent-host` 用例——**在 base 上 `git stash` 复跑同样失败**（本机环境），CI 绿；`project-source-lookup`/`windows-sandbox` 在全量并发下超时、单跑通过（负载相关）。 |
 
 ## P0 没有解决什么（别误读）
 
