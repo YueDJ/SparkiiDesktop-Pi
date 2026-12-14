@@ -994,10 +994,6 @@ export function analysisTiming(progress?: { status?: string; queuePosition?: num
 }
 
 /**
- * 认领人显示名：优先 `claim.userName`（平台给了真名）；只有 userId 就写「某成员」，
- * 把 id 放进 title。绝不把 UUID 拼成人名（真机曾是 `<uuid>认领`）。
- */
-/**
  * 平台偶尔把 userId 塞进 `userName`（UUID 形态），这不是人名。
  * 只认“不像 id 的短字符串”为显示名；其余一律降级成「某成员」。
  */
