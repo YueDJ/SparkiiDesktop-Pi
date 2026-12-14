@@ -25,8 +25,9 @@ import { useBidImport } from './components/use-bid-import.js';
 import { PersonalStore } from './personal-store.js';
 import { sessionDisplayName, relativeTimeLabel } from '../../../src/session-display-name.js';
 import {
-  DEFAULT_FILTERS, LOCAL_STATUS_NAMES, analysisQuota, buildViewSnapshot, containsContactData, contextOptions, contextSwitchNote, dailyQuota, daysLeft, filterOpportunities, formatWhen,
+  DEFAULT_FILTERS, GENERATE_CONFIRM_NOTE, LOCAL_STATUS_NAMES, analysisQuota, buildViewSnapshot, containsContactData, contextOptions, contextSwitchNote, dailyQuota, daysLeft, filterOpportunities, formatWhen,
   isPrivate, localExport, parseAnnouncementLocally, partialNotice, quotaFailureCopy, quotaScopeNote, quotaWarning, redactContactData, safeFilename, scoreLocally, summarizeFilters, teamAttachments, usageForbidden,
+  writeConfirmCopy,
   type ContextMode, type DailyQuotaAccess, type Filters, type LocalAttachment, type LocalFollowUpStatus, type Opportunity, type PersonalNote, type PrivacyFlags,
   type PrivateOpportunity,
 } from './model.js';
@@ -55,6 +56,15 @@ function readChatOpen(): boolean {
 const CHAT_TWO_ROW_MIN_WIDTH = 520;
 export interface TenderRadarSurfaceProps extends AgentSurfaceProps { radarApi?: RadarApi; personalStore?: PersonalStore }
 type ModalState = { kind: 'generate'; item: Tender; cost?: number } | { kind: 'share'; item: PrivateOpportunity } | { kind: 'export'; item: Opportunity; url?: string; partial?: string | null } | null;
+/**
+ * 写操作的 APP 内确认（取代主进程的原生 `dialog.showMessageBox`）：
+ * 点完按钮先开模态，用户点确认才发第一次 IPC/平台请求。
+ */
+type PendingWrite =
+  | { intent: 'claim' | 'release' | 'export'; item: Opportunity }
+  | { intent: 'status'; item: Opportunity; next: string }
+  | { intent: 'feedback'; item: Opportunity; worthwhile: boolean }
+  | { intent: 'cancel-analysis'; analysisId: string };
 function analysisMatchesTarget(report: Analysis, item: Opportunity): boolean {
   if (isPrivate(item)) return false;
   const summary = item.analysisSummary;
@@ -145,6 +155,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [manualOpen, setManualOpen] = useState(false);
   const [modal, setModal] = useState<ModalState>(null);
+  const [pendingWrite, setPendingWrite] = useState<PendingWrite | null>(null);
   const [busy, setBusy] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
@@ -904,6 +915,20 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     setBusy(true);
     try { await apiRef.current.client.submitAnalysisFeedback(report.analysisId, { verdict: worthwhile ? 'worthwhile' : 'not_worthwhile', reason: worthwhile ? '值得' : '不值得' }, { idempotencyKey: id('feedback') }); setNotice('感谢反馈，已记录'); } catch (reason) { setDetailError(describeError(reason)); } finally { setBusy(false); }
   };
+  /*
+   * 写操作一律先走 APP 内模态（`pendingWrite`），用户点「确认」才发第一次请求。
+   * 本地写（私有行的状态/批注）不走这里：它们不调宿主，也不值得多一次点击。
+   */
+  const requestWrite = (next: PendingWrite) => setPendingWrite(next);
+  const runWrite = async (pending: PendingWrite): Promise<void> => {
+    switch (pending.intent) {
+      case 'claim': case 'release': return claim(pending.item);
+      case 'status': return status(pending.item, pending.next);
+      case 'feedback': return feedback(pending.item, pending.worthwhile);
+      case 'export': return exportOpportunity(pending.item);
+      case 'cancel-analysis': return cancel(pending.analysisId);
+    }
+  };
   const recognize = async (announcement: string): Promise<Partial<PrivateOpportunity>> => {
     if (privacyBlockedRef.current) throw new Error('隐私设置尚未完成，请勿继续使用模型');
     if (!privacyRef.current.privateModelAllowed) throw new Error('请先开启“我的商机”');
@@ -1260,8 +1285,17 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   }, []);
   const detailActions: DetailActions = {
     generate: (item) => { if (!isPrivate(item)) setModal({ kind: 'generate', item, cost: 2 }); },
-    cancel, export: (item) => void exportOpportunity(item), share: (item) => { if (isPrivate(item)) setModal({ kind: 'share', item }); }, claim: (item) => void claim(item),
-    status: (item, next) => void status(item, next), feedback: (item, worth) => void feedback(item, worth), saveNote, deleteNote,
+    // 取消详评、导出、反馈、认领/取消认领、改跟进状态：全部先开 APP 内模态，确认后才发请求。
+    cancel: (analysisId) => requestWrite({ intent: 'cancel-analysis', analysisId }),
+    export: (item) => isPrivate(item) ? void exportOpportunity(item) : requestWrite({ intent: 'export', item }),
+    share: (item) => { if (isPrivate(item)) setModal({ kind: 'share', item }); },
+    claim: (item) => { if (isPrivate(item)) return; requestWrite({ intent: item.claim ? 'release' : 'claim', item }); },
+    status: (item, next) => {
+      // 私有行只改本机存储，不弹确认；团队行是写平台，先问一句。
+      if (isPrivate(item)) void status(item, next);
+      else if ((item.followUp?.status ?? 'new') !== next) requestWrite({ intent: 'status', item, next });
+    },
+    feedback: (item, worth) => requestWrite({ intent: 'feedback', item, worthwhile: worth }), saveNote, deleteNote,
     loadOriginal: (item) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getTenderDocument(item.id),
     loadTimeline: (item) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getTenderTimeline(item.id),
     loadCases: (item) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getSimilarCasesPage(item.id),
@@ -1311,6 +1345,12 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
    * `quotaWarning` 返回 null（未知），按钮照常可点，让平台自己回答能不能生成。
    */
   const generateQuotaWarning = quotaWarning(analysisQuota(usage));
+  const writeCopy = pendingWrite
+    ? writeConfirmCopy(pendingWrite.intent, {
+      ...('item' in pendingWrite ? { item: pendingWrite.item } : {}),
+      ...(pendingWrite.intent === 'status' ? { status: pendingWrite.next } : {}),
+    })
+    : null;
   return <main className="tender-radar" data-testid="tender-radar" data-mode={modeLabel ?? 'unconfigured'}>
     <Ticker
       news={news}
@@ -1436,7 +1476,17 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     {notice ? <RadarToast message={notice} onClose={() => setNotice(null)} /> : null}
     </div>
     <ManualDrawer open={manualOpen} onClose={() => setManualOpen(false)} onSave={saveManual} onRecognize={recognize} privateModelAllowed={privacy.privateModelAllowed} onPrivacyChange={(value) => void changePrivacy('privateModelAllowed', value)} busy={busy} />
-    {modal?.kind === 'generate' ? <ConfirmModal title={modal.item.hasDetail ? '重新生成团队详评' : '生成团队详评'} confirmLabel="确认并生成" busy={busy} onClose={() => setModal(null)} onConfirm={() => void generate(modal.item)}>{generateQuotaWarning ? <div className="quota-warning" data-testid="quota-warning">{generateQuotaWarning}</div> : null}<p>预计成本 ¥{modal.cost ?? 2} · 约 1–3 分钟 · 缓存优先</p><p className="form-hint" data-testid="quota-scope">{quotaScopeNote()}取消不会发起请求。</p></ConfirmModal> : null}
+    {modal?.kind === 'generate' ? <ConfirmModal title={modal.item.hasDetail ? '重新生成团队详评' : '生成团队详评'} confirmLabel="确认并生成" busy={busy} onClose={() => setModal(null)} onConfirm={() => void generate(modal.item)}>{generateQuotaWarning ? <div className="quota-warning" data-testid="quota-warning">{generateQuotaWarning}</div> : null}<p data-testid="generate-what">{GENERATE_CONFIRM_NOTE}</p><p>预计成本 ¥{modal.cost ?? 2} · 约 1–3 分钟 · 缓存优先</p><p className="form-hint" data-testid="quota-scope">{quotaScopeNote()}取消不会发起请求。</p></ConfirmModal> : null}
+    {pendingWrite && writeCopy ? <ConfirmModal
+      title={writeCopy.title}
+      confirmLabel={writeCopy.confirmLabel}
+      busy={busy}
+      onClose={() => setPendingWrite(null)}
+      onConfirm={() => { const pending = pendingWrite; setPendingWrite(null); void runWrite(pending); }}
+    >
+      <p className="confirm-body" data-testid="write-confirm-body">{writeCopy.body}</p>
+      <p className="form-hint" data-testid="write-confirm-hint">取消不会发起任何请求。</p>
+    </ConfirmModal> : null}
     {adoption ? <ConfirmModal title="采用这条历史对话" confirmLabel="采用并继续" busy={busy} onClose={cancelAdoption} onConfirm={() => void confirmAdoption()}><p>{adoption.copy}</p><p className="form-hint"><Icon name="lock" size={11} />取消会留在当前对话；已经发生过的对话不会因采用而改写。</p></ConfirmModal> : null}
     {modal?.kind === 'share' ? <ConfirmModal title="共享给团队" confirmLabel="确认共享" busy={busy} onClose={() => setModal(null)} onConfirm={() => void share(modal.item)}><p>{modal.item.title}</p><p className="form-hint"><Icon name="lock" size={11} />联系人、电话和我的补充不会共享</p></ConfirmModal> : null}
     {modal?.kind === 'export' ? <ConfirmModal title="导出简报" confirmLabel="打开导出文件" busy={false} onClose={() => setModal(null)} onConfirm={() => { if (modal.url) window.open(modal.url, '_blank', 'noopener,noreferrer'); setModal(null); }}><p>团队详评导出已就绪。</p>{modal.partial ? <p className="form-hint" data-testid="export-partial-note">{modal.partial}。这份简报基于部分完成的分析。</p> : null}</ConfirmModal> : null}

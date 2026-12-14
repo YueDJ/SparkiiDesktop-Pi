@@ -304,8 +304,12 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
 .md pre { margin: var(--spacing-xs) 0; }
 .md code { background: var(--color-primaryBg); border-radius: var(--radius-control); padding: 1px 5px; font-size: var(--font-size-sm); font-family: var(--font-mono); color: var(--color-primaryInk); }
 .md pre code { background: none; padding: 0; color: var(--color-text); }
-.md table { border-collapse: collapse; margin: var(--spacing-xs) 0; font-size: var(--font-size-sm); }
+.md table { border-collapse: collapse; margin: var(--spacing-xs) 0; font-size: var(--font-size-sm); min-width: 100%; }
 .md th, .md td { padding: var(--spacing-xs) var(--spacing-sm); border: 1px solid var(--color-borderStrong); text-align: left; }
+/* 表格在报告里可能很宽（平台回包列数不定）：只在表格自己的容器里横向滚，不撑宽正文。 */
+.md-table-wrap { max-width: 100%; overflow-x: auto; }
+.md-table-wrap:focus-visible { outline: 2px solid var(--color-primaryText); outline-offset: 2px; }
+.md td, .md th { overflow-wrap: anywhere; }
 .md th { background: var(--color-controlBg); font-weight: var(--font-weight-semibold); }
 .md hr { border: 0; border-top: 1px solid var(--color-border); margin: var(--spacing-sm) 0; }
 

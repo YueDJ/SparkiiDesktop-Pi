@@ -328,7 +328,15 @@ input[type=checkbox] { accent-color:var(--accent); }
 /* detail */
 .back-btn { display:flex; align-items:center; gap:6px; background:none; border:0; color:var(--text-2); font-size:var(--fs-xs); padding:0 0 12px; }
 .back-btn:hover { color:var(--text); }
-.detail-view { display:flex; gap:16px; min-height:calc(100% - 30px); }
+/*
+ * 详情页主区宽度（2026-12-15 第四轮）：1080p 最大化后左右大片空白，因为正文被 960px 封顶、
+ * 而卡片自己铺满整行。现在分成两层：
+ *   ① `.detail-view` 给“整页内容区”封顶 1440 并居中 —— 容器（窗口 - 侧栏）≤1440 时自然用满可用宽，
+ *      >1440 时两侧留白对称（1920 实测两侧各 ~204px，见报告的测量表）；
+ *   ② `.report-wrap` 跟着容器走（1180 上限），不再自己缩到 960 造成“卡片很宽、正文很窄”的空白。
+ * 事实条与判断区的比例不变：decision-body 仍是 `1fr + 340px`，断点也仍由容器查询给。
+ */
+.detail-view { display:flex; gap:16px; min-height:calc(100% - 30px); max-width:1440px; margin:0 auto; }
 .mini-list {
   width:210px; flex:0 0 210px; align-self:flex-start; max-height:calc(100vh - 180px); overflow:auto;
   background:var(--surface); border:1px solid var(--border); border-radius:var(--r-card);
@@ -341,7 +349,7 @@ input[type=checkbox] { accent-color:var(--accent); }
 .mini-list button.active { background:var(--primary-soft); color:var(--primary-ink); }
 .mini-list small { display:block; color:var(--text-3); margin-top:3px; }
 .report-pane { flex:1; min-width:0; background:var(--surface); border:1px solid var(--border); border-radius:var(--r-card); box-shadow:var(--shadow-sm); overflow:auto; }
-.report-wrap { max-width:960px; margin:0 auto; padding:22px 26px var(--fab-clearance); }
+.report-wrap { max-width:1180px; margin:0 auto; padding:22px 26px var(--fab-clearance); }
 .detail-title-row { display:flex; align-items:flex-start; gap:9px; }
 .detail-title-row h1 { font-size:var(--fs-lg); line-height:1.4; letter-spacing:-.02em; overflow-wrap:anywhere; }
 .detail-meta { color:var(--text-3); font-size:var(--fs-xs); margin-top:6px; }
@@ -563,6 +571,8 @@ input[type=checkbox] { accent-color:var(--accent); }
 .c-type { color:var(--accent); font-size:var(--fs-2xs); }
 .feedback-strip { display:flex; align-items:center; justify-content:flex-end; gap:8px; padding-top:20px; font-size:var(--fs-xs); }
 .empty-report { min-height:300px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; }
+.empty-report .er-actions { display:flex; gap:8px; align-items:center; }
+.partial-note .partial-actions { margin:8px 0 0; }
 .empty-report h2 { font-size:var(--fs-md); }
 .er-icon { width:48px; height:48px; border-radius:var(--r-card); display:grid; place-items:center; background:var(--primary-soft); color:var(--primary-ink); }
 .er-meta { font-size:var(--fs-2xs); color:var(--text-3); }

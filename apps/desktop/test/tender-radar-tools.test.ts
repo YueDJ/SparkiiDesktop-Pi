@@ -27,9 +27,12 @@ function json(data: unknown, status = 200): Response {
 
 function fixture(options: {
   roles?: unknown; target?: unknown; userId?: string; tenantId?: string;
-  enforceConfigRole?: boolean; approved?: boolean;
-  analysisStatus?: string; cancelConflict?: boolean; onConfirmTarget?: (setTarget: (value: unknown) => void) => void;
-  onConfirm?: (setAnalysis: (value: unknown) => void) => void;
+  enforceConfigRole?: boolean;
+  analysisStatus?: string; cancelConflict?: boolean;
+  /** 每次读服务端商机都回调（count 从 1 开始）：用例用它模拟“两次复核之间被别的写改掉了”。 */
+  onTenderRead?: (count: number, setTarget: (value: unknown) => void) => void;
+  /** 每次读服务端分析都回调（count 从 1 开始）：钉“写入前会对分析与商机的绑定再核一次”。 */
+  onAnalysisRead?: (count: number, setAnalysis: (value: unknown) => void) => void;
   onAnalysis?: (setTarget: (value: unknown) => void) => void;
   onAttachment?: (setTarget: (value: unknown) => void) => void;
   /** Team tenders the platform list returned; they are never written into the local shared catalogue. */
@@ -45,6 +48,14 @@ function fixture(options: {
     analysisSummary: { analysisId: 'A-1', type: 'team', version: 2, status: 'succeeded' },
   };
   let analysis: unknown = { analysisId: 'A-1', tenderId: 'T-1', type: 'team', visibility: 'team', version: 2, status: 'succeeded' };
+  let tenderReads = 0;
+  let analysisReads = 0;
+  const readTarget = (): Response => {
+    const snapshot = target;
+    tenderReads += 1;
+    options.onTenderRead?.(tenderReads, (value) => { target = value; });
+    return json(snapshot);
+  };
   const fetchImpl = vi.fn(async (input: URL | RequestInfo, init?: RequestInit) => {
     const url = new URL(String(input));
     const method = init?.method ?? 'GET';
@@ -56,11 +67,15 @@ function fixture(options: {
       tenantId: options.tenantId === undefined ? 'tenant-1' : options.tenantId,
       roles: options.roles === undefined ? ['admin'] : options.roles,
     });
-    if (url.pathname === '/v1/tenders/T-1' && method === 'GET') return json(target);
+    if (url.pathname === '/v1/tenders/T-1' && method === 'GET') return readTarget();
     const platformTarget = /^\/v1\/tenders\/([^/]+)$/.exec(url.pathname);
     if (platformTarget && method === 'GET' && (options.platformTeam ?? []).includes(platformTarget[1])) {
       const record = target as { id?: unknown } | null;
-      return json(record && record.id === platformTarget[1] ? record : { id: platformTarget[1], privacy: 'team', title: 'Platform team tender' });
+      const snapshot = record && record.id === platformTarget[1] ? record : { id: platformTarget[1], privacy: 'team', title: 'Platform team tender' };
+      // 先快照、再回调：回调改掉的是“下一次读”的值，不是本次回包。
+      tenderReads += 1;
+      options.onTenderRead?.(tenderReads, (value) => { target = value; });
+      return json(snapshot);
     }
     const platformTenderWrite = /^\/v1\/tenders\/([^/]+)\/(claim|status)$/.exec(url.pathname);
     if (platformTenderWrite && (options.platformTeam ?? []).includes(platformTenderWrite[1]) && (method === 'POST' || method === 'DELETE')) {
@@ -95,7 +110,10 @@ function fixture(options: {
     if (url.pathname === '/v1/tenders' && method === 'GET') return json({ items: [{ id: 'T-1', privacy: 'team' }], page: { hasMore: false } });
     if (url.pathname === '/v1/analyses/A-1' && method === 'GET') {
       options.onAnalysis?.((value) => { target = value; });
-      return json(analysis);
+      const snapshot = analysis;
+      analysisReads += 1;
+      options.onAnalysisRead?.(analysisReads, (value) => { analysis = value; });
+      return json(snapshot);
     }
     if (url.pathname === '/v1/news' && method === 'GET') return json([{ id: 'N-1', title: 'Team news' }]);
     if (url.pathname === '/v1/sources/health' && method === 'GET') return json([{ id: 'S-1', status: 'healthy' }]);
@@ -120,11 +138,11 @@ function fixture(options: {
     audit,
     safeStorage,
     fetchImpl,
-    confirmAction: async () => {
-      options.onConfirm?.((value) => { analysis = value; });
-      options.onConfirmTarget?.((value) => { target = value; });
-      return options.approved !== false;
-    },
+    /*
+     * 故意不提供 `confirmAction`：用户同意已经在**渲染层**（APP 内模态）完成。
+     * 这一组用例钉的正是新契约：主进程不再弹原生确认框，也不再把“没配确认器”
+     * 当成“用户拒绝”（以前那样会让所有写操作静默失败）。
+     */
   });
   hub.register({
     id: TENDER_RADAR_SERVICE, defaultMode: 'live', credentialRequired: true,
@@ -219,10 +237,11 @@ describe('P-TR5 renderer write fencing', () => {
       .toEqual(['/v1/tenders/T-1/analyses']);
   });
 
-  it('revalidates the analysis and target binding after confirmation', async () => {
-    const context = fixture({ onConfirm: (setAnalysis) => setAnalysis({
-      analysisId: 'A-2', tenderId: 'T-1', type: 'team', visibility: 'team', version: 3, status: 'succeeded',
-    }) });
+  it('revalidates the analysis and target binding before the write', async () => {
+    // 第一次校验后服务端又出了新版分析：写入前那次复核必须拦住（不再有对话框，但两次复核还在）。
+    const context = fixture({ onAnalysisRead: (count, setAnalysis) => {
+      if (count === 1) setAnalysis({ analysisId: 'A-2', tenderId: 'T-1', type: 'team', visibility: 'team', version: 3, status: 'succeeded' });
+    } });
     await ready(context);
     expect(await context.hub.request(OWNER, TENDER_RADAR_SERVICE, {
       method: 'POST', path: '/v1/analyses/A-1/feedback', action: 'analysis.feedback',
@@ -232,7 +251,7 @@ describe('P-TR5 renderer write fencing', () => {
     expect(context.calls.filter((call) => call.method === 'GET' && new URL(call.url).pathname === '/v1/analyses/A-1')).toHaveLength(2);
   });
 
-  it('rejects private targets and unapproved typed writes before the write request', async () => {
+  it('rejects private targets and writes without any host-side confirmation prompt', async () => {
     const context = fixture({ target: { id: 'T-1', privacy: 'private' } });
     await ready(context);
     expect(await context.hub.request(OWNER, TENDER_RADAR_SERVICE, {
@@ -240,12 +259,14 @@ describe('P-TR5 renderer write fencing', () => {
     })).toMatchObject({ ok: false, error: { code: 'TARGET_DENIED' } });
     expect(context.calls.some((call) => call.method === 'POST')).toBe(false);
 
-    const unapproved = fixture({ approved: false });
-    await ready(unapproved);
-    expect(await unapproved.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+    // 新契约：用户同意在渲染层（APP 内模态），主进程不再弹原生确认框 —— 没配确认器也不能变成“用户拒绝”。
+    const confirmedByRenderer = fixture();
+    await ready(confirmedByRenderer);
+    expect(await confirmedByRenderer.hub.request(OWNER, TENDER_RADAR_SERVICE, {
       method: 'POST', path: '/v1/tenders/T-1/status', action: 'tender.status', json: { status: 'following' },
-    })).toMatchObject({ ok: false, error: { code: 'APPROVAL_DENIED' } });
-    expect(unapproved.calls.some((call) => call.method === 'POST')).toBe(false);
+    })).toMatchObject({ ok: true, status: 200 });
+    expect(confirmedByRenderer.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+    expect(confirmedByRenderer.events.some((event) => event.action === 'connector.action.denied')).toBe(false);
   });
 
   it('rejects an action when its method or route does not match the declared policy', async () => {
@@ -420,8 +441,12 @@ describe('P-TR5 platform team tenders outside the local shared catalogue', () =>
     expect(context.events.some((event) => event.action === 'connector.action.completed')).toBe(false);
   });
 
-  it.each(PLATFORM_WRITES)('$action 在确认之后目标变成 private 时给出 TARGET_DENIED，且没有写请求', async ({ action, request }) => {
-    const context = await platformReady({ onConfirmTarget: (setTarget) => setTarget({ id: PLATFORM_TEAM, privacy: 'private' }) });
+  it.each(PLATFORM_WRITES)('$action 在最后一次复核前目标变成 private 时给出 TARGET_DENIED，且没有写请求', async ({ action, request }) => {
+    // 确认已搬到渲染层，但“执行前再核一次”不能省：这里让第二次复核（analysis.* 是第三次读）看到 private。
+    const flipAfter = action.startsWith('analysis.') ? 2 : 1;
+    const context = await platformReady({ onTenderRead: (count, setTarget) => {
+      if (count === flipAfter) setTarget({ id: PLATFORM_TEAM, privacy: 'private', analysisSummary: PLATFORM_TARGET.analysisSummary });
+    } });
     expect(await context.hub.request(OWNER, TENDER_RADAR_SERVICE, request))
       .toMatchObject({ ok: false, error: { code: 'TARGET_DENIED' } });
     expect(context.calls.every((call) => call.method === 'GET')).toBe(true);
@@ -429,14 +454,15 @@ describe('P-TR5 platform team tenders outside the local shared catalogue', () =>
       && String(event.payloadSummary).includes(`action=renderer-execute:${action}`))).toBe(true);
   });
 
-  it.each(PLATFORM_WRITES)('$action 在用户取消确认框时不写，也不动用服务端', async ({ request }) => {
-    const context = await platformReady({ approved: false });
-    expect(await context.hub.request(OWNER, TENDER_RADAR_SERVICE, request))
-      .toMatchObject({ ok: false, error: { code: 'APPROVAL_DENIED' } });
-    expect(context.calls.every((call) => call.method === 'GET')).toBe(true);
-    // 取消发生在确认框处：确认后的那次目标复核根本不该发生。
-    expect(context.events.some((event) => event.action === 'connector.target.allowed'
-      && String(event.payloadSummary).includes('action=renderer-execute:'))).toBe(false);
+  it('lets a renderer-confirmed write through without a host-side prompt or an audit denial', async () => {
+    // 旧行为：没通过 `dialog.showMessageBox` 就回 APPROVAL_DENIED。新契约：主进程不弹、不拒，
+    // 只校验与审计；用户同意由渲染层模态负责（顺序由渲染层用例钉住）。
+    const context = await platformReady();
+    expect(await context.hub.request(OWNER, TENDER_RADAR_SERVICE, PLATFORM_WRITES[0].request))
+      .toMatchObject({ ok: true, status: 200 });
+    expect(context.calls.filter((call) => call.method !== 'GET')).toHaveLength(1);
+    expect(context.events.some((event) => event.action === 'connector.action.denied')).toBe(false);
+    expect(context.events.some((event) => event.action === 'connector.action.completed')).toBe(true);
   });
 
   it('no longer consults the local catalogue for these writes, and still fails closed for reads', async () => {
@@ -902,8 +928,11 @@ describe('P-TR5 analysis cancellation', () => {
     expect(context.calls.some((call) => call.method === 'POST')).toBe(false);
   });
 
-  it('revalidates the team target after approval and before cancellation', async () => {
-    const context = fixture({ onConfirmTarget: (setTarget) => setTarget({ id: 'T-1', privacy: 'private' }) });
+  it('revalidates the team target before cancellation', async () => {
+    // 分析写路径：verifyAnalysis 读一次商机，两次目标复核各读一次；第二次复核必须看到 private。
+    const context = fixture({ onTenderRead: (count, setTarget) => {
+      if (count === 2) setTarget({ id: 'T-1', privacy: 'private' });
+    } });
     await ready(context);
     context.setAnalysis({ analysisId: 'A-1', tenderId: 'T-1', type: 'team', visibility: 'team', version: 2, status: 'running' });
     expect(await context.hub.request(OWNER, TENDER_RADAR_SERVICE, {

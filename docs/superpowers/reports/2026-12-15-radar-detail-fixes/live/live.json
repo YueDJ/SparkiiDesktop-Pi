@@ -1,0 +1,392 @@
+{
+ "startedAt": 1797233083128,
+ "platformStatus": {
+  "state": "live",
+  "baseUrl": "http://1.94.55.61",
+  "displayName": "sadmin",
+  "email": "sadmin@cyml.com",
+  "source": "platform",
+  "expiresAt": "2027-01-13T04:51:02Z",
+  "features": {
+   "tenderRadar": true
+  },
+  "datasets": [
+   {
+    "id": "2aa31cacf9a04a54bc4343b490dcbf53",
+    "name": "Test",
+    "docCount": 1
+   }
+  ],
+  "firstRun": false,
+  "remembered": true,
+  "deviceName": "DESKTOP-SC8O0L7 / YDJ",
+  "managed": true,
+  "managedSince": "2026-12-12T05:08:02.590Z"
+ },
+ "wantId": "fa3b9b1f",
+ "item": {
+  "title": "黔江区管道直饮水项目EPC工程总承包（设计-采购-施工总承包）招标公告",
+  "meta": "MZ-CG-2026097-02重庆/重庆/渝中区管道直饮水项目EPC工程总承包更新于 12-12 17:33",
+  "matchedWanted": true,
+  "hasTeamTab": true,
+  "hasAnalysisBadge": true
+ },
+ "widths": {
+  "1024": {
+   "viewport": {
+    "width": 1024,
+    "height": 768
+   },
+   "container": {
+    "left": 204,
+    "right": 994,
+    "width": 790
+   },
+   "detail": {
+    "left": 220,
+    "right": 968,
+    "width": 748,
+    "height": 16376
+   },
+   "wrap": {
+    "left": 221,
+    "right": 967,
+    "width": 746,
+    "height": 16374
+   },
+   "factStrip": {
+    "left": 239,
+    "right": 949,
+    "width": 710,
+    "height": 127
+   },
+   "judgement": {
+    "left": 239,
+    "right": 949,
+    "width": 710,
+    "height": 327
+   },
+   "decisionMain": {
+    "left": 239,
+    "right": 949,
+    "width": 710,
+    "height": 750
+   },
+   "decisionSide": {
+    "left": 239,
+    "right": 949,
+    "width": 710,
+    "height": 291
+   },
+   "reportPane": {
+    "left": 220,
+    "right": 968,
+    "width": 748,
+    "height": 16376
+   },
+   "paneOverflow": 0,
+   "leftGap": 16,
+   "rightGap": 26,
+   "pageOverflow": 0
+  },
+  "1280": {
+   "viewport": {
+    "width": 1280,
+    "height": 800
+   },
+   "container": {
+    "left": 260,
+    "right": 1250,
+    "width": 990
+   },
+   "detail": {
+    "left": 276,
+    "right": 1224,
+    "width": 948,
+    "height": 15581
+   },
+   "wrap": {
+    "left": 277,
+    "right": 1223,
+    "width": 946,
+    "height": 15579
+   },
+   "factStrip": {
+    "left": 295,
+    "right": 1205,
+    "width": 910,
+    "height": 127
+   },
+   "judgement": {
+    "left": 295,
+    "right": 1205,
+    "width": 910,
+    "height": 273
+   },
+   "decisionMain": {
+    "left": 295,
+    "right": 1205,
+    "width": 910,
+    "height": 695
+   },
+   "decisionSide": {
+    "left": 295,
+    "right": 1205,
+    "width": 910,
+    "height": 255
+   },
+   "reportPane": {
+    "left": 276,
+    "right": 1224,
+    "width": 948,
+    "height": 15581
+   },
+   "paneOverflow": 0,
+   "leftGap": 16,
+   "rightGap": 26,
+   "pageOverflow": 0
+  },
+  "1440": {
+   "viewport": {
+    "width": 1440,
+    "height": 900
+   },
+   "container": {
+    "left": 260,
+    "right": 1410,
+    "width": 1150
+   },
+   "detail": {
+    "left": 276,
+    "right": 1384,
+    "width": 1108,
+    "height": 14997
+   },
+   "wrap": {
+    "left": 277,
+    "right": 1383,
+    "width": 1106,
+    "height": 14995
+   },
+   "factStrip": {
+    "left": 295,
+    "right": 1365,
+    "width": 1070,
+    "height": 64
+   },
+   "judgement": {
+    "left": 295,
+    "right": 1009,
+    "width": 714,
+    "height": 327
+   },
+   "decisionMain": {
+    "left": 295,
+    "right": 1009,
+    "width": 714,
+    "height": 750
+   },
+   "decisionSide": {
+    "left": 1025,
+    "right": 1365,
+    "width": 340,
+    "height": 610
+   },
+   "reportPane": {
+    "left": 276,
+    "right": 1384,
+    "width": 1108,
+    "height": 14997
+   },
+   "paneOverflow": 0,
+   "leftGap": 16,
+   "rightGap": 26,
+   "pageOverflow": 0
+  },
+  "1920": {
+   "viewport": {
+    "width": 1920,
+    "height": 1080
+   },
+   "container": {
+    "left": 260,
+    "right": 1890,
+    "width": 1630
+   },
+   "detail": {
+    "left": 350,
+    "right": 1790,
+    "width": 1440,
+    "height": 14960
+   },
+   "wrap": {
+    "left": 593,
+    "right": 1773,
+    "width": 1180,
+    "height": 14958
+   },
+   "factStrip": {
+    "left": 619,
+    "right": 1747,
+    "width": 1128,
+    "height": 64
+   },
+   "judgement": {
+    "left": 619,
+    "right": 1391,
+    "width": 772,
+    "height": 327
+   },
+   "decisionMain": {
+    "left": 619,
+    "right": 1391,
+    "width": 772,
+    "height": 750
+   },
+   "decisionSide": {
+    "left": 1407,
+    "right": 1747,
+    "width": 340,
+    "height": 610
+   },
+   "reportPane": {
+    "left": 576,
+    "right": 1790,
+    "width": 1214,
+    "height": 14960
+   },
+   "paneOverflow": 0,
+   "leftGap": 90,
+   "rightGap": 100,
+   "pageOverflow": 0
+  }
+ },
+ "claimRow": {
+  "value": "未认领",
+  "title": null
+ },
+ "claimClick": {
+  "description": "点「认领并跟进」",
+  "copy": "认领并跟进\n\n认领后这条商机记在你名下，团队里其他人能看到是谁在跟；商机字段不变，也不新建分析。 黔江区管道直饮水项目EPC工程总承包（设计-采购-施工总承包）招标公告\n\n取消不会发起任何请求。\n\n取消\n确认认领",
+  "messageboxesBefore": 0,
+  "messageboxesAfter": 0,
+  "nativeDialog": false,
+  "modalGone": true
+ },
+ "statusClick": {
+  "description": "改「商机状态」为已暂停",
+  "copy": "更新跟进状态\n\n把跟进状态改为「已暂停」；只改这一个字段，不新建分析、不改商机其它内容。\n\n取消不会发起任何请求。\n\n取消\n确认更新",
+  "messageboxesBefore": 0,
+  "messageboxesAfter": 0,
+  "nativeDialog": false,
+  "modalGone": true
+ },
+ "generateClick": {
+  "description": "点右栏「生成团队详评 / 重新生成详评」",
+  "copy": "重新生成团队详评\n\n平台会新建一次团队详评分析（消耗额度），不改动商机的其它字段；已有上一版详评时生成的是新版本。\n\n预计成本 ¥2 · 约 1–3 分钟 · 缓存优先\n\n本次消耗的是「每人每日团队详评次数」，与「每月 token 额度」「每月成本额度」「今日正文抓取额度」是四档独立额度。取消不会发起请求。\n\n取消\n确认并生成",
+  "messageboxesBefore": 0,
+  "messageboxesAfter": 0,
+  "nativeDialog": false,
+  "modalGone": true
+ },
+ "teamGenerateClick": {
+  "description": "点详评区就地「生成团队详评」",
+  "copy": "重新生成团队详评\n\n平台会新建一次团队详评分析（消耗额度），不改动商机的其它字段；已有上一版详评时生成的是新版本。\n\n预计成本 ¥2 · 约 1–3 分钟 · 缓存优先\n\n本次消耗的是「每人每日团队详评次数」，与「每月 token 额度」「每月成本额度」「今日正文抓取额度」是四档独立额度。取消不会发起请求。\n\n取消\n确认并生成",
+  "messageboxesBefore": 0,
+  "messageboxesAfter": 0,
+  "nativeDialog": false,
+  "modalGone": true
+ },
+ "team1920": {
+  "text": "平台评分理由\n平台写的长句，未改写\n标题与品类均为“管道直饮水项目EPC工程总承包”，品类方向明确但未说明投标人产品线匹配度。\n预算85000000元，项目规模较大，需匹配相应EPC设计、采购、施工履约能力。\n截止2027-01-06，投标准备时间充足；地区为重庆/重庆/渝中区。\n\n部分完成\n\n补齐缺失\n\n1\n一句话结论与建议动作\n\n（数字依据不足，需核实）（依据不足，需核实）（依据不足，需核实）若无法落实联合体伙伴，则建议放弃投标[1][2][3]。（依据不足，需核实）\n\n招标要求\n招标要求\n招标要求\n招标要求\n招标要求\n招标要求\n2\n商机速览\n\n（依据不足，需核实）\n\n（依据不足，需核实）\n\n\t\n（关键事实存在冲突：约126万米；63座；约6.3万套，需核实）\t\n（数字依据不足，需核实）\t\n预算\t约8500万元 [4]\n截止\t2027-01-06 10:30:00 [5]\n地区\t重庆市/市辖区/黔江区 [6]\n（关键事实存在冲突：约126万米；63座；约6.3万套，需核实）\t\n招标事实\n招标事实\n招标要求\n招标要求\n原文证据\n原文证据\n3\n匹配度拆解\n\n（依据不足，需核实）\n\n（依据不足，需核实）（依据不足，需核实）（依据不足，需核实）\n\n（依据不足，需核实）\n\n（依据不足，需核实）\n\n\t\t\t\t\n（数字依据不足，需核实）（依据不足，需核实）\t\t\t\t\n（数字依据不足，需核实）（关",
+  "tables": 13,
+  "headers": 46,
+  "cells": 416,
+  "literalPipes": false,
+  "firstTableHtml": "<table><thead><tr><th></th><th></th></tr></thead><tbody><tr><td>（关键事实存在冲突：约126万米；63座；约6.3万套，需核实）</td><td></td></tr><tr><td>（数字依据不足，需核实）</td><td></td></tr><tr><td>预算</td><td>约8500万元 [4]</td></tr><tr><td>截止</td><td>2027-01-06 10:30:00 [5]</td></tr><tr><td>地区</td><td>重庆市/市辖区/黔江区 [6]</td></tr><tr><td>（关键事实存在冲突：约126万米；63座；约6.3万套，需核实）</td><td></td></tr></tbody></table>",
+  "inPlaceGenerate": {
+   "text": "补齐缺失",
+   "className": "btn small"
+  },
+  "primaryCount": 0,
+  "teamTabActive": true
+ },
+ "team1024": {
+  "text": "平台评分理由\n平台写的长句，未改写\n标题与品类均为“管道直饮水项目EPC工程总承包”，品类方向明确但未说明投标人产品线匹配度。\n预算85000000元，项目规模较大，需匹配相应EPC设计、采购、施工履约能力。\n截止2027-01-06，投标准备时间充足；地区为重庆/重庆/渝中区。\n\n部分完成\n\n补齐缺失\n\n1\n一句话结论与建议动作\n\n（数字依据不足，需核实）（依据不足，需核实）（依据不足，需核实）若无法落实联合体伙伴，则建议放弃投标[1][2][3]。（依据不足，需核实）\n\n招标要求\n招标要求\n招标要求\n招标要求\n招标要求\n招标要求\n2\n商机速览\n\n（依据不足，需核实）\n\n（依据不足，需核实）\n\n\t\n（关键事实存在冲突：约126万米；63座；约6.3万套，需核实）\t\n（数字依据不足，需核实）\t\n预算\t约8500万元 [4]\n截止\t2027-01-06 10:30:00 [5]\n地区\t重庆市/市辖区/黔江区 [6]\n（关键事实存在冲突：约126万米；63座；约6.3万套，需核实）\t\n招标事实\n招标事实\n招标要求\n招标要求\n原文证据\n原文证据\n3\n匹配度拆解\n\n（依据不足，需核实）\n\n（依据不足，需核实）（依据不足，需核实）（依据不足，需核实）\n\n（依据不足，需核实）\n\n（依据不足，需核实）\n\n\t\t\t\t\n（数字依据不足，需核实）（依据不足，需核实）\t\t\t\t\n（数字依据不足，需核实）（关",
+  "tables": 13,
+  "headers": 46,
+  "cells": 416,
+  "literalPipes": false,
+  "firstTableHtml": "<table><thead><tr><th></th><th></th></tr></thead><tbody><tr><td>（关键事实存在冲突：约126万米；63座；约6.3万套，需核实）</td><td></td></tr><tr><td>（数字依据不足，需核实）</td><td></td></tr><tr><td>预算</td><td>约8500万元 [4]</td></tr><tr><td>截止</td><td>2027-01-06 10:30:00 [5]</td></tr><tr><td>地区</td><td>重庆市/市辖区/黔江区 [6]</td></tr><tr><td>（关键事实存在冲突：约126万米；63座；约6.3万套，需核实）</td><td></td></tr></tbody></table>",
+  "inPlaceGenerate": {
+   "text": "补齐缺失",
+   "className": "btn small"
+  },
+  "primaryCount": 0,
+  "teamTabActive": true
+ },
+ "uuidVisible": {
+  "rowText": "未认领",
+  "bodyHasUuid": false
+ },
+ "messageboxes": 0,
+ "requests": [
+  {
+   "ts": 1797233086422,
+   "service": "platform",
+   "method": "GET",
+   "path": "/api/v1/client/bootstrap",
+   "status": 200
+  },
+  {
+   "ts": 1797233089639,
+   "service": "tender-radar",
+   "method": "GET",
+   "path": "/v1/news",
+   "status": 200
+  },
+  {
+   "ts": 1797233089702,
+   "service": "tender-radar",
+   "method": "GET",
+   "path": "/v1/usage",
+   "status": 200
+  },
+  {
+   "ts": 1797233089829,
+   "service": "tender-radar",
+   "method": "GET",
+   "path": "/v1/tenders",
+   "status": 200
+  },
+  {
+   "ts": 1797233098788,
+   "service": "tender-radar",
+   "method": "GET",
+   "path": "/v1/tenders/fa3b9b1ffad44bd0bbff62174496c58c/timeline",
+   "status": 200
+  },
+  {
+   "ts": 1797233098796,
+   "service": "tender-radar",
+   "method": "GET",
+   "path": "/v1/tenders/fa3b9b1ffad44bd0bbff62174496c58c",
+   "status": 200
+  },
+  {
+   "ts": 1797233098834,
+   "service": "tender-radar",
+   "method": "GET",
+   "path": "/v1/tenders/fa3b9b1ffad44bd0bbff62174496c58c/similar",
+   "status": 200
+  },
+  {
+   "ts": 1797233098896,
+   "service": "tender-radar",
+   "method": "GET",
+   "path": "/v1/analyses/215d6be2ea07426db27a4e809340ec2a",
+   "status": 200
+  }
+ ],
+ "writes": []
+}

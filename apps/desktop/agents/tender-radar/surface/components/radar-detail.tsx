@@ -6,7 +6,7 @@ import { PrivacyBadge } from './radar-list.js';
 import { ConfirmModal, Layer } from './radar-forms.js';
 import { DocumentPreview, formatFileSize, kindLabel, previewKindOf, type PreviewKind } from './document-preview.js';
 import {
-  bandLabel, buildChangeFeed, dailyQuotaBlocked, dailyQuotaBlockedReason, dailyQuotaLine, deadlineState, decisionOf, describeBasis, dimensionLabel, documentGroups, evidenceBasis, factStripOf, factsOf, followersOf, formatWhen,
+  GENERATE_CONFIRM_NOTE, bandLabel, buildChangeFeed, claimDisplay, dailyQuotaBlocked, dailyQuotaBlockedReason, dailyQuotaLine, deadlineState, decisionOf, describeBasis, dimensionLabel, documentGroups, evidenceBasis, factStripOf, factsOf, followersOf, formatWhen,
   hasStructuredPages, isPrivate, nextStepReason, originalScopeNotes, pageGapLabel, parseDocumentAnchor, reportSummaryOf, riskItemsOf, LOCAL_RISK_EMPTY_NOTE, RISK_EMPTY_NOTE, SIMILAR_BASIS_MISSING, SIMILAR_HISTORY_CAPTION, similarEndpointMissing, similarLatestLine,
   LOCAL_STATUS_NAMES, moneyText, openableInPlace, partialNotice, tabsFor, teamAttachments,
   type ChangeEntry, type DailyQuota, type DeadlineState, type Decision, type DetailTab, type DocumentAttachmentMeta, type FactCell, type FactRow, type Opportunity, type PartialNotice, type PersonalNote, type RiskItem,
@@ -167,7 +167,7 @@ function ReportSummary({ analysis, partial, lastFailure, onReadFull }: {
     </div>
     {lines.length
       ? <ul className="summary-lines">{lines.map((line) => <li key={line.key}><b>{line.title}</b>：{line.text}</li>)}</ul>
-      : <p className="muted">{analysis ? '平台没有返回可摘要的章节；全文在二屏。' : '生成按钮在右栏「下一步」；生成后这里会出现三行摘要，全文进二屏。'}</p>}
+      : <p className="muted">{analysis ? '平台没有返回可摘要的章节；全文在二屏。' : '生成后这里会出现三行摘要，全文进二屏。'}</p>}
     <div className="summary-more">
       {analysis
         ? <><button className="btn small" onClick={onReadFull}>读全文 →</button>{partial ? <span className="badge warn">{partial.badge}</span> : null}</>
@@ -557,8 +557,13 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
   const strip = factStripOf(item);
   const risks = riskItemsOf({ item, analysis, attachments, document: loadedDocument, gapCount });
   const facts = isPrivate(item) ? undefined : item.facts;
-  const claimName = !privateItem ? item.claim?.userName?.trim() : undefined;
-  const reason = nextStepReason({ item, attachmentCount: attachments.length, claimName, partial });
+  const claimName = !privateItem ? claimDisplay(item.claim).value : undefined;
+  const reason = nextStepReason({
+    item, attachmentCount: attachments.length,
+    // 「某成员」不能当人名拼进句子，否则那句就变成了“某成员 已经在跟”。
+    claimName: claimName && claimName !== '某成员' && claimName !== '未认领' ? claimName : null,
+    partial,
+  });
   /** 二屏入口：切 tab + 把分区条滚到顶部（不改变数据层，只改入口位置）。 */
   const goTab = (next: DetailTab) => {
     setTab(next);
@@ -648,7 +653,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
         ? <section className="score-reasons" data-testid="score-reasons">
           <div className="section-head"><h3>平台评分理由</h3><span className="muted">平台写的长句，未改写</span></div>
           <ul>{(item.score?.reasons ?? []).filter((entry) => entry.trim()).map((entry) => <li key={entry}>{entry}</li>)}</ul>
-        </section> : null}<TeamReport item={item} analysis={analysis} progress={activeAnalysis} busy={busy} actions={actions} partial={partial} feedbackSent={feedbackSent} onFeedback={(worthwhile) => { setFeedbackSent(worthwhile ? 'yes' : 'no'); actions.feedback(item, worthwhile); }} lastFailure={lastAnalysisFailure} />
+        </section> : null}<TeamReport item={item} analysis={analysis} progress={progress} busy={busy} actions={actions} partial={partial} feedbackSent={feedbackSent} onFeedback={(worthwhile) => { setFeedbackSent(worthwhile ? 'yes' : 'no'); actions.feedback(item, worthwhile); }} lastFailure={lastAnalysisFailure} generateDisabled={quotaBlocked} generateDisabledReason={quotaBlockedReason} />
         {privateItem ? null : timelineLoading || changeFeed.length ? <details className="tl-fold" data-testid="team-timeline-fold">
           <summary><span>变更与行动</span><small className="muted">{timelineLoading ? '读取中…' : `${changeFeed.length} 条`}</small></summary>
           {timelineLoading ? <p className="muted">正在读取平台的变更记录…</p> : <ChangeFeed entries={changeFeed} />}
@@ -721,15 +726,28 @@ const CITATION_REF_LABELS: Record<'evidence' | 'requirement' | 'fact', string> =
   evidence: '原文证据', requirement: '招标要求', fact: '招标事实',
 };
 
-function TeamReport({ item, analysis, progress, busy, actions, partial, feedbackSent, onFeedback, lastFailure }: { item: Opportunity; analysis: Analysis | null; progress: AnalysisProgress | null; busy: boolean; actions: DetailActions; partial: PartialNotice | null; feedbackSent?: 'yes' | 'no' | null; onFeedback?(worthwhile: boolean): void; lastFailure?: { title: string; at: string; reason?: string } | null }) {
-  // 动作只有一个主人（右栏「下一步」）：这里只说明状态与去哪里做，不再放第二颗同名按钮。
+function TeamReport({ item, analysis, progress, busy, actions, partial, feedbackSent, onFeedback, lastFailure, generateDisabled, generateDisabledReason }: { item: Opportunity; analysis: Analysis | null; progress: AnalysisProgress | null; busy: boolean; actions: DetailActions; partial: PartialNotice | null; feedbackSent?: 'yes' | 'no' | null; onFeedback?(worthwhile: boolean): void; lastFailure?: { title: string; at: string; reason?: string } | null; generateDisabled?: boolean; generateDisabledReason?: string | null }) {
+  /*
+   * 生成入口就地一份（空态：生成 / 失败态：重试 / 部分结果：补齐），右栏继续保留一颗
+   * 同名次按钮。同一动作在同一个视图里只能有一颗主按钮（这里那颗是 primary，右栏是 small），
+   * 两处文案用同一句话（`GENERATE_CONFIRM_NOTE`），不出现「入口在右栏」这种互相矛盾的说法。
+   */
+  const live = progress && ['queued', 'running'].includes(progress.status) ? progress : null;
+  const inPlaceGenerate = (label: string, primary: boolean) => <button
+    className={`btn ${primary ? 'primary ' : ''}small`.trim()}
+    data-testid="team-generate"
+    onClick={() => actions.generate(item)}
+    disabled={busy || Boolean(live) || Boolean(generateDisabled)}
+    title={generateDisabledReason ?? undefined}
+  ><Icon name="spark" />{label}</button>;
   if (isPrivate(item)) return <div className="empty-report"><span className="er-icon"><Icon name="user" size={24} /></span><h2>共享后可生成团队详评</h2><div className="er-meta">共享入口在右栏「下一步」；联系人、电话与我的补充不会跟着共享。</div></div>;
-  if (progress?.status === 'failed') return <div className="state-banner error" role="alert">{progress.error?.message ?? '团队详评生成失败'}<button className="btn small" onClick={() => actions.generate(item)}>重试</button></div>;
-  if (progress?.status === 'cancelled') return <div className="state-banner offline">团队详评已取消<button className="btn small" onClick={() => actions.generate(item)}>重新生成</button></div>;
-  if (progress) return <div className="progress-card"><div className="progress-head"><h2>正在生成团队详评</h2><span className="badge blue">{Math.round(progress.progress)}%</span></div><div className="progress-steps">{['读取招标文件', '匹配产品与资质', '检索相似案例', '生成报告'].map((label, index) => <div className={`step ${progress.progress >= (index + 1) * 25 ? 'done' : ''}`} key={label}><span className="step-dot">{progress.progress >= (index + 1) * 25 ? <Icon name="check" size={10} /> : index + 1}</span>{label}</div>)}</div><div className="progress-bar"><div className="progress-fill" style={{ width: `${progress.progress}%` }} /></div>{progress.message ? <p className="muted">{progress.message}</p> : null}<button className="btn small" onClick={() => actions.cancel(progress.analysisId)}>取消</button></div>;
-  if (!analysis) return <div className="empty-report"><span className="er-icon"><Icon name="spark" size={24} /></span><h2>还没有团队详评</h2><div className="er-meta">生成入口在右栏「下一步」 · 约 1–3 分钟 · 生成前确认额度与成本</div>{lastFailure ? <div className="state-banner offline" role="status" data-testid="analysis-failure">平台记录：{lastFailure.title} · 失败{lastFailure.at ? ` · ${formatWhen(lastFailure.at)}` : ''}{lastFailure.reason ? `（${lastFailure.reason}）` : '（平台没有给出失败原因）'}</div> : null}</div>;
+  if (progress?.status === 'failed') return <div className="state-banner error" role="alert">{progress.error?.message ?? '团队详评生成失败'}{inPlaceGenerate('重试', false)}</div>;
+  if (progress?.status === 'cancelled') return <div className="state-banner offline">这次详评已取消，可重新生成{inPlaceGenerate('重新生成', false)}</div>;
+  if (live) return <div className="progress-card"><div className="progress-head"><h2>正在生成团队详评</h2><span className="badge blue">{Math.round(live.progress)}%</span></div><div className="progress-steps">{['读取招标文件', '匹配产品与资质', '检索相似案例', '生成报告'].map((label, index) => <div className={`step ${live.progress >= (index + 1) * 25 ? 'done' : ''}`} key={label}><span className="step-dot">{live.progress >= (index + 1) * 25 ? <Icon name="check" size={10} /> : index + 1}</span>{label}</div>)}</div><div className="progress-bar"><div className="progress-fill" style={{ width: `${live.progress}%` }} /></div>{live.message ? <p className="muted">{live.message}</p> : null}<button className="btn small" onClick={() => actions.cancel(live.analysisId)}>取消</button></div>;
+  if (!analysis) return <div className="empty-report" data-testid="team-report-empty"><span className="er-icon"><Icon name="spark" size={24} /></span><h2>还没有团队详评</h2><div className="er-meta">{GENERATE_CONFIRM_NOTE}</div><div className="er-actions">{inPlaceGenerate('生成团队详评', true)}</div>{lastFailure ? <div className="state-banner offline" role="status" data-testid="analysis-failure">平台记录：{lastFailure.title} · 失败{lastFailure.at ? ` · ${formatWhen(lastFailure.at)}` : ''}{lastFailure.reason ? `（${lastFailure.reason}）` : '（平台没有给出失败原因）'}</div> : null}</div>;
   return <div className="team-report">{partial ? <div className="partial-note" data-testid="report-partial" role="status">
     <p><span className="badge warn">{partial.badge}</span></p>
     {partial.reasons.length ? <ul data-testid="partial-reasons">{partial.reasons.map((reason) => <li key={reason} data-testid="partial-reason">{reason}</li>)}</ul> : null}
+    <p className="partial-actions">{inPlaceGenerate('补齐缺失', false)}</p>
   </div> : null}{analysis.sections.map((section) => <section className="report-section" key={section.number}><div className="section-head"><span className="section-num">{section.number}</span><h3>{section.title}</h3></div><Markdown text={section.markdown} />{section.citations.length ? <div className="citation-list">{section.citations.map((id) => { const citation = analysis.citations.find((entry) => entry.id === id); return citation ? <div className="citation" key={id}>{citation.ref ? <span className="c-type">{CITATION_REF_LABELS[citation.ref]}</span> : null}<span>{citation.title} {citation.locator}</span></div> : null; })}</div> : null}</section>)}<div className="feedback-strip"><span>{feedbackSent ? '已反馈，感谢' : '这条详评对你有用吗'}</span><button className="btn small" disabled={busy || Boolean(feedbackSent)} onClick={() => onFeedback ? onFeedback(true) : actions.feedback(item, true)}>值得</button><button className="btn small ghost" disabled={busy || Boolean(feedbackSent)} onClick={() => onFeedback ? onFeedback(false) : actions.feedback(item, false)}>不值得</button></div></div>;
 }

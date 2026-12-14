@@ -1,4 +1,3 @@
-import { dialog } from 'electron';
 import { ExternalServiceHub } from './external-service.js';
 import { externalServicePlugins } from './external-service-plugins.js';
 import type { Runtime } from './runtime.js';
@@ -12,18 +11,11 @@ export function assembleExternalServices(
     dataDir: rt.dataDir,
     audit: rt.audit,
     safeStorage,
-    confirmAction: async (_owner, _serviceId, _action, summary) => {
-      const result = await dialog.showMessageBox({
-        type: 'warning',
-        buttons: ['取消', '确认'],
-        defaultId: 0,
-        cancelId: 0,
-        noLink: true,
-        message: '确认操作',
-        detail: `${summary}\n\n该操作会写入团队数据，并记录到审计。`,
-      });
-      return result.response === 1;
-    },
+    /*
+     * 不提供 `confirmAction`：写操作的“问一句”已经搬进渲染层（APP 内模态），
+     * 主进程不再弹原生 messagebox、也不在请求到这时再问一次。
+     * 原生对话框只留给系统能力（打开/保存文件）。
+     */
     // `/v1/*` 直接吃平台票：没有换票、没有 12h 票落盘。
     platformTicket: () => rt.platform.ticket(),
     /** `/v1/*` 可用的唯一判据：有票即可（不看旧闸门）。 */

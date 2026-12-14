@@ -9,6 +9,91 @@ const LANG_HINTS: Record<string, string> = {
   rust: 'Rust', rs: 'Rust', java: 'Java', c: 'C', cpp: 'C++', diff: 'Diff',
 };
 
+/** GFM 分隔行的一格：`---` / `:---` / `---:` / `:---:`（至少 3 个短横）。 */
+const DELIMITER_CELL = /^:?-{3,}:?$/;
+/** 一行的“像表格”判据：行首是管道符。不是的话（正文里的 `a | b`）一律不碰。 */
+const TABLE_LINE = /^\s*\|/;
+
+/** 按未转义的 `|` 切格；`\|` 属于单元格内容，不切。 */
+function splitCells(line: string): string[] {
+  const cells: string[] = [];
+  let current = '';
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index];
+    if (char === '\\' && line[index + 1] === '|') { current += '|'; index += 1; continue; }
+    if (char === '|') { cells.push(current); current = ''; continue; }
+    current += char;
+  }
+  cells.push(current);
+  // 行首/行尾的管道符只包边，不是额外的空格。
+  if (line.trimStart().startsWith('|')) cells.shift();
+  if (cells.length && line.trimEnd().endsWith('|')) cells.pop();
+  return cells.map((cell) => cell.trim());
+}
+
+const row = (cells: string[]): string => `| ${cells.join(' | ')} |`;
+
+/**
+ * 平台回包里的表格有时被压成一行（`| 项 | 要求 |---|---|`），有时分隔行的格数与表头不一致。
+ * GFM 对这两种形状都不认，`remark-gfm` 原样当正文输出，用户看到的就是字面 `|---`。
+ * 这里只做“把能确定的表格还原成 GFM”这一件事：认不出分隔行就一个字都不改。
+ */
+function repairSingleLineTable(cells: string[]): string[] | null {
+  const first = cells.findIndex((cell) => DELIMITER_CELL.test(cell));
+  if (first < 0) return null;
+  let end = first;
+  while (end < cells.length && DELIMITER_CELL.test(cells[end])) end += 1;
+  const header = cells.slice(0, first);
+  const delimiters = cells.slice(first, end);
+  const rest = cells.slice(end);
+  // 分隔行后面又跟了表头/正文的格：只把第一段非空内容当成一行正文（其余留给下一行）。
+  const body = rest.filter((cell, index) => cell || rest.slice(index + 1).some(Boolean));
+  const columns = Math.max(header.length, delimiters.length, body.length);
+  const pad = (list: string[], fill: string) => [...list, ...Array.from({ length: Math.max(0, columns - list.length) }, () => fill)];
+  const lines = [row(pad(header, '')), row(pad(delimiters, '---'))];
+  if (body.length) lines.push(row(pad(body, '')));
+  return lines;
+}
+
+export function normalizeMarkdownTables(text: string): string {
+  const lines = text.split('\n');
+  const out: string[] = [];
+  let fence: string | null = null;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    const fenceMatch = /^\s*(```+|~~~+)/.exec(line);
+    if (fenceMatch) {
+      if (!fence) fence = fenceMatch[1];
+      else if (line.trimStart().startsWith(fence)) fence = null;
+      out.push(line);
+      continue;
+    }
+    if (fence || !TABLE_LINE.test(line)) { out.push(line); continue; }
+
+    const cells = splitCells(line);
+    const hasDelimiter = cells.some((cell) => DELIMITER_CELL.test(cell));
+    if (hasDelimiter) {
+      // 表头与分隔行被压在同一行：拆成两行（可能还有一行正文）。
+      const repaired = repairSingleLineTable(cells);
+      if (repaired) { out.push(...repaired); continue; }
+    }
+    // 正常的两行形状：表头下面就是分隔行，只是格数可能对不上。
+    const next = lines[index + 1];
+    if (next !== undefined && TABLE_LINE.test(next) && !fence) {
+      const delimiterCells = splitCells(next);
+      if (delimiterCells.length && delimiterCells.every((cell) => DELIMITER_CELL.test(cell))) {
+        const columns = Math.max(cells.length, delimiterCells.length);
+        out.push(row([...cells, ...Array.from({ length: columns - cells.length }, () => '')]));
+        out.push(row([...delimiterCells, ...Array.from({ length: columns - delimiterCells.length }, () => '---')]));
+        index += 1;
+        continue;
+      }
+    }
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
 function CodeBlock(props: { className?: string; children?: ReactNode }) {
   const [copied, setCopied] = useState(false);
   const text = String(props.children ?? '').replace(/\n$/, '');
@@ -51,9 +136,11 @@ export function Markdown({ text }: { text: string }) {
             if (isBlock) return <CodeBlock className={className}>{children}</CodeBlock>;
             return <code className={className}>{children}</code>;
           },
+          // 表格外面套一层横向滚动容器：列多时在表格内部滚，不把整页/整个报告区撑宽。
+          table: ({ children }) => <div className="md-table-wrap" data-testid="md-table-wrap" tabIndex={0}><table>{children}</table></div>,
         }}
       >
-        {text}
+        {normalizeMarkdownTables(text)}
       </ReactMarkdown>
     </div>
   );

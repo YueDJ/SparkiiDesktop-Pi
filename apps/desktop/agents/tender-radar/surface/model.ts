@@ -954,13 +954,36 @@ function analysisEntry(event: TenderTimelineItem): ChangeEntry {
  * 认领人显示名：优先 `claim.userName`（平台给了真名）；只有 userId 就写「某成员」，
  * 把 id 放进 title。绝不把 UUID 拼成人名（真机曾是 `<uuid>认领`）。
  */
+/**
+ * 平台偶尔把 userId 塞进 `userName`（UUID 形态），这不是人名。
+ * 只认“不像 id 的短字符串”为显示名；其余一律降级成「某成员」。
+ */
+export function isOpaqueUserId(value?: string | null): boolean {
+  const id = value?.trim();
+  if (!id) return false;
+  return /^[0-9a-f]{16,}$/i.test(id) || /^[0-9a-f-]{30,36}$/i.test(id);
+}
+
+/**
+ * 认领人显示口径（唯一出口）：有名用名，没名或名其实是 id 时写「某成员」，
+ * id 只放 title。任何地方都不许把 UUID 当可见人名印出来。
+ */
+export function claimDisplay(claim?: { userId?: string; userName?: string; claimedAt?: string } | null): { value: string; title?: string } {
+  if (!claim) return { value: '未认领' };
+  const name = claim.userName?.trim();
+  const id = claim.userId?.trim();
+  if (name && !isOpaqueUserId(name)) return { value: name, ...(claim.claimedAt ? { title: `认领于 ${claim.claimedAt}` } : {}) };
+  return { value: '某成员', ...(id ? { title: `认领人 id：${id}（平台没有下发显示名）` } : {}) };
+}
+
 export function claimActorName(item: Opportunity, actor?: string): { name: string; hint?: string } {
   const id = actor?.trim();
   const claim = 'claim' in item ? item.claim : undefined;
-  if (id && claim && claim.userId === id && claim.userName?.trim()) return { name: claim.userName.trim() };
+  const named = claim?.userName?.trim();
+  if (id && claim && claim.userId === id && named && !isOpaqueUserId(named)) return { name: named };
   if (!id) return { name: '某成员' };
   // 一个纯 id 不能当人名：显示「某成员」，把 id 放进 title。
-  if (/^[0-9a-f]{16,}$/i.test(id) || /^[0-9a-f-]{30,36}$/i.test(id)) {
+  if (isOpaqueUserId(id)) {
     return { name: '某成员', hint: `认领人 id：${id}（平台没有下发显示名）` };
   }
   // 平台自己发的是一个人名（老服务端 / 演示数据），原样用。
@@ -1031,12 +1054,7 @@ export function buildChangeFeed(item: Opportunity, timeline: TenderTimelineItem[
 export interface FollowRow { key: string; label: string; value: string; title?: string }
 export function followersOf(item: Opportunity, timeline: TenderTimelineItem[], now = Date.now()): FollowRow[] {
   if (isPrivate(item)) return [];
-  const claim = item.claim;
-  const claimed = claim?.userName?.trim()
-    ? { value: claim.userName.trim(), title: claim.claimedAt ? `认领于 ${claim.claimedAt}` : undefined }
-    : claim
-      ? { value: '某成员', title: `认领人 id：${claim.userId}（平台没有下发显示名）` }
-      : { value: '未认领', title: undefined };
+  const claimed = claimDisplay(item.claim);
   const status = item.followUp?.status;
   const latest = buildChangeFeed(item, timeline)[0];
   return [
@@ -1227,6 +1245,40 @@ export const RISK_EMPTY_NOTE = '平台没有下发硬性门槛、评分风险或
 
 /** 私有行的同一块说明：这里没有平台字段，只有本地规则分。 */
 export const LOCAL_RISK_EMPTY_NOTE = '本地规则只按品类、字段完整度与截止时间算分，没有硬门槛判据。这一块没有可核对的风险。';
+
+export type WriteIntent = 'claim' | 'release' | 'status' | 'feedback' | 'export' | 'cancel-analysis';
+export interface WriteConfirmCopy { title: string; body: string; confirmLabel: string }
+
+/**
+ * APP 内写操作确认的唯一文案源（原来这些句子写在主进程的原生弹框里）。
+ * 硬规定：文案等于行为——新建分析就说新建分析，只改状态就说只改状态，不写
+ * 「会更新团队商机记录」这种把新建说成更新的句子。
+ */
+export function writeConfirmCopy(intent: WriteIntent, args: { item?: { title?: string }; status?: string } = {}): WriteConfirmCopy {
+  switch (intent) {
+    case 'claim':
+      return {
+        title: '认领并跟进',
+        body: `认领后这条商机记在你名下，团队里其他人能看到是谁在跟；商机字段不变，也不新建分析。${args.item?.title ? `\n${args.item.title}` : ''}`,
+        confirmLabel: '确认认领',
+      };
+    case 'release':
+      return { title: '取消认领', body: '取消后这条商机回到未认领，团队其他成员可以认领；商机字段不变。', confirmLabel: '确认取消' };
+    case 'status': {
+      const label = args.status ? STATUS_FILTER_LABELS[args.status as FilterStatus] ?? args.status : '新状态';
+      return { title: '更新跟进状态', body: `把跟进状态改为「${label}」；只改这一个字段，不新建分析、不改商机其它内容。`, confirmLabel: '确认更新' };
+    }
+    case 'feedback':
+      return { title: '提交详评反馈', body: '平台只记下你对这条详评的判定（值得 / 不值得）；不改商机记录，也不生成新详评。', confirmLabel: '确认提交' };
+    case 'export':
+      return { title: '导出团队简报', body: '平台会新建一份当前详评的简报文件并记录审计；不改动商机，也不重新生成详评。', confirmLabel: '确认导出' };
+    case 'cancel-analysis':
+      return { title: '取消团队详评', body: '取消后正在生成的这次详评会停在中途；已产出的部分结果不会再保留。', confirmLabel: '确认取消' };
+  }
+}
+
+/** 生成确认框里那行「这到底是什么行为」：之前写「会更新团队商机记录」，实际是新建分析。 */
+export const GENERATE_CONFIRM_NOTE = '平台会新建一次团队详评分析（消耗额度），不改动商机的其它字段；已有上一版详评时生成的是新版本。';
 
 /**
  * 「下一步」卡里那句「为什么是它」。只陈述三类已经有的事实：谁在跟、导入带几份附件、详评是不是部分结果。

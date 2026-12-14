@@ -264,8 +264,11 @@ export const TENDER_RADAR_TARGET_CATALOG_EXEMPT_ACTIONS = [
   'tender.status',
 ] as const;
 
-/** Human labels for the native write-confirmation dialog; raw action ids stay in the audit log. */
-const WRITE_ACTION_LABELS: Record<string, string> = {
+/**
+ * 写操作的人类可读名字。确认文案已经搬到渲染层（APP 内模态），这里只留给日志/审计人读；
+ * 审计的机器键仍然是原始 action id。
+ */
+export const WRITE_ACTION_LABELS: Record<string, string> = {
   'analysis.create': '生成团队详评',
   'analysis.cancel': '取消团队详评',
   'analysis.export': '导出团队简报',
@@ -282,7 +285,7 @@ export function tenderRadarRendererAction(): NonNullable<ExternalServiceDefiniti
   const denied = (code: string, message: string) => ({ ok: false as const, error: { code, message } });
   const object = (value: unknown): Record<string, unknown> | null => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
   const exactKeys = (value: Record<string, unknown>, allowed: string[]): boolean => Object.keys(value).every((key) => allowed.includes(key));
-  return async ({ action, request, transport, validateTarget, confirm }) => {
+  return async ({ action, request, transport, validateTarget }) => {
     const fail = (code: string, message: string) => denied(code, message);
     const verifyAnalysis = async (analysisId: string, cancelling = false): Promise<{ ok: true; targetTenderId: string } | { ok: false; result: ReturnType<typeof fail> }> => {
       const verified = await transport({ method: 'GET', path: `/v1/analyses/${encodeURIComponent(analysisId)}` });
@@ -369,14 +372,13 @@ export function tenderRadarRendererAction(): NonNullable<ExternalServiceDefiniti
       if (request.method !== 'PUT' || request.path !== '/v1/config/tenant' || !json || !exactKeys(json, ['tenantId', 'knowledgeDatasetIds', 'budget', 'automaticAnalysis', 'features'])) return fail('INVALID_ARGS', 'invalid tenant config');
       if (typeof json.tenantId !== 'string' || !Array.isArray(json.knowledgeDatasetIds) || !object(json.automaticAnalysis) || !object(json.features)) return fail('INVALID_ARGS', 'invalid tenant config');
     } else return fail('ACTION_DENIED', 'unknown renderer action');
-    const label = WRITE_ACTION_LABELS[action] ?? '外部服务写操作';
-    const consequence = action === 'analysis.export' ? '该操作会生成导出文件并记录审计。'
-      : action === 'analysis.cancel' ? '该操作会取消正在生成的团队详评并记录审计。'
-      : action === 'tenant.update' ? '该操作会修改团队级配置并记录审计。'
-      : '该操作会更新团队商机记录并记录审计。';
-    const summary = `${label}${targetTenderId ? `（${targetTenderId}）` : ''}
-${consequence}`;
-    if (!await confirm(summary)) return fail('APPROVAL_DENIED', 'user did not approve the action');
+    /*
+     * 用户同意在**渲染层**完成（APP 内模态，见 tender-radar 宿主的 `pendingWrite`）：
+     * 以前这里是主进程的 `dialog.showMessageBox` —— 真机上像系统错误框，而且弹在点按钮的那一刻。
+     * 现在主进程不弹任何东西：它只负责校验（动作/路由/参数/目标二次复核）与审计。
+     * 弹框挪走的代价是“渲染层先问再发请求”，所以确认前一个 IPC 都不会发生；
+     * 这条顺序由 `tender-radar-detail-fixes.test.tsx` 的请求计数钉住。
+     */
     if (targetTenderId) {
       const rechecked = await validateTarget(targetTenderId, `renderer-execute:${action}`);
       if (!rechecked.ok) return fail(rechecked.error.code, rechecked.error.message);

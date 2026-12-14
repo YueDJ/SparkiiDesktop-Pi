@@ -253,6 +253,8 @@ describe('Tender Radar surface', () => {
     fireEvent.click(await screen.findByRole('button', { name: '确认并生成' }));
     await waitFor(() => expect(create).toHaveBeenCalled());
     fireEvent.click(await screen.findByRole('button', { name: '取消' }, { timeout: 3000 }));
+    // 取消是写操作：先在 APP 内确认框里点「确认取消」，然后才是平台请求。
+    fireEvent.click(within(screen.getByRole('dialog', { name: '取消团队详评' })).getByRole('button', { name: '确认取消' }));
     await screen.findByText('团队详评已取消', undefined, { timeout: 3000 });
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect(screen.getByText('团队详评已取消')).toBeTruthy();
@@ -586,6 +588,8 @@ describe('Tender Radar surface', () => {
     const exportButton = screen.getByRole('button', { name: '导出简报' }) as HTMLButtonElement;
     await waitFor(() => expect(exportButton.disabled).toBe(false));
     fireEvent.click(exportButton);
+    // 导出是平台写操作（新建导出文件）：确认在 APP 内，确认后才有 POST。
+    fireEvent.click(within(screen.getByRole('dialog', { name: '导出团队简报' })).getByRole('button', { name: '确认导出' }));
     await screen.findByRole('dialog', { name: '导出简报' });
     expect(transport.requests.some((request) => request.method === 'POST' && request.path === '/v1/analyses/demo-analysis-001/export')).toBe(true);
   });
