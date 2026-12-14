@@ -188,7 +188,8 @@ describe('① APP 内确认：确认前宿主一次都没被调用', () => {
     const dialog = await screen.findByRole('dialog', { name: '更新跟进状态' });
     expect(within(dialog).getByTestId('write-confirm-body').textContent).toContain('已暂停');
     expect(writeRequests()).toEqual([]);
-    expect(transport.requests.some((request) => request.path.endsWith('/status'))).toBe(false);
+    // GET /v1/analyses/:id/status is the read-only progress hydrate; only a write to the tender status is forbidden here.
+    expect(transport.requests.some((request) => request.method !== 'GET' && request.path.endsWith('/status'))).toBe(false);
 
     fireEvent.click(within(dialog).getByRole('button', { name: '确认更新' }));
     await waitFor(() => expect(transport.requests.some((request) => request.method === 'POST' && request.path.endsWith('/status'))).toBe(true));

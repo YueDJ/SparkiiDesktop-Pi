@@ -8855,6 +8855,51 @@ describe('window teardown', () => {
     expect(closeSender).toHaveBeenCalledWith(42);
     expect(closeOwner).toHaveBeenCalledWith('desktop:tester');
   });
+
+  it('cleans up sender-owned connector subscriptions on renderer reload/navigation', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+
+    const webContentsHandlers: Record<string, Array<(...args: unknown[]) => void>> = {};
+    const webContents = {
+      id: 42,
+      send: vi.fn(),
+      on: (event: string, handler: (...args: unknown[]) => void) => {
+        (webContentsHandlers[event] ??= []).push(handler);
+      },
+    };
+    const win = { on: vi.fn(), isDestroyed: () => false, webContents };
+    const rt = await makeRuntime({
+      dataDir,
+      piAgentDir,
+      client: new FakeHandle(),
+      getWindow: () => win,
+    });
+    const unsubscribe = vi.fn(() => ({ ok: true }));
+    let nextId = 0;
+    const subscribe = vi.fn(async () => ({ ok: true as const, subscriptionId: `sub-${++nextId}` }));
+    (rt as any).agentDataSessions = { currentDesktop: (principalId: string) => ({ principalId }), closeSender: vi.fn() };
+    (rt as any).externalServices = { subscribe, unsubscribe, closeOwner: vi.fn() };
+    const handlers = await registeredHandlers();
+    const subscribeHandler = handlers.get('sparkii:connectorSubscribe')!;
+    const event = { sender: { id: 42 } };
+    expect(await subscribeHandler(event, 'radar', { method: 'GET', path: '/v1/events' })).toMatchObject({ ok: true, subscriptionId: 'sub-1' });
+    expect(subscribe).toHaveBeenCalledWith('desktop:tester', 'radar', { method: 'GET', path: '/v1/events' }, expect.any(Function));
+    expect(webContentsHandlers['did-start-loading']?.length).toBeGreaterThan(0);
+    webContentsHandlers['did-start-loading']![0]!();
+    expect(unsubscribe).toHaveBeenCalledWith('desktop:tester', 'sub-1');
+    webContentsHandlers['did-start-loading']![0]!();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+
+    expect(await subscribeHandler(event, 'radar', { method: 'GET', path: '/v1/events' })).toMatchObject({ ok: true, subscriptionId: 'sub-2' });
+    const navigation = webContentsHandlers['did-start-navigation']![0]!;
+    navigation({}, 'https://example.invalid/', false, false);
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    navigation({}, 'https://example.invalid/', false, true);
+    expect(unsubscribe).toHaveBeenCalledWith('desktop:tester', 'sub-2');
+  });
 });
 
 describe('sparkii:queryAudit paging at production audit volume', () => {

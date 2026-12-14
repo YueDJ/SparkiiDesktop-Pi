@@ -140,6 +140,12 @@ const FORBIDDEN_HEADERS = new Set([
   'content-length', 'transfer-encoding', 'upgrade', 'proxy-connection', 'te', 'trailer',
 ]);
 const SENSITIVE_RESPONSE_HEADERS = new Set(['authorization', 'proxy-authorization', 'set-cookie', 'cookie']);
+/**
+ * timeoutMs semantics: ordinary request timeout AND SSE connect timeout (waiting for response
+ * headers). It is NOT the SSE stream lifetime/idle timeout — long-lived streams and quiet periods
+ * longer than timeoutMs stay open until the caller aborts or the server ends the stream. Half-open
+ * streams are detected by the renderer supervisor's stall watchdog (GET /status reconcile).
+ */
 const DEFAULT_TIMEOUT = 30_000;
 const MAX_RETRIES = 2;
 
@@ -880,9 +886,42 @@ export class ExternalServiceHub {
     headers['x-request-id'] = randomUUID();
     if (token) headers.authorization = `Bearer ${token}`;
     if (lastEventId) headers['last-event-id'] = lastEventId;
-    const streamSignal = AbortSignal.any([signal, AbortSignal.timeout(config.timeoutMs ?? DEFAULT_TIMEOUT)]);
+    // Connect timeout (headers only): a clearable manual timer + a dedicated AbortController. The
+    // timer is cleared as soon as headers arrive, and the read loop listens only to the caller's
+    // signal — do NOT use AbortSignal.timeout here (it cannot be cleared and aborting a fetch
+    // signal also aborts an already-returned body).
+    const connect = new AbortController();
+    let connectTimedOut = false;
+    let connectTimer: ReturnType<typeof setTimeout> | undefined;
+    let onSignalAbort: (() => void) | undefined;
+    let streamAbortListener: (() => void) | undefined;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
-      const response = await this.fetchImpl(this.url(config, request), { method: 'GET', headers, redirect: 'error', signal: streamSignal });
+      const headerTimeout = new Promise<never>((_resolve, reject) => {
+        connectTimer = setTimeout(() => {
+          connectTimedOut = true;
+          connect.abort(new Error('connect timeout'));
+          reject(new ConnectorServiceError('SSE_TIMEOUT', 'SSE connection timed out'));
+        }, config.timeoutMs ?? DEFAULT_TIMEOUT);
+      });
+      const headerAbort = new Promise<never>((_resolve, reject) => {
+        onSignalAbort = () => reject(new ConnectorServiceError('ABORTED', 'SSE stream aborted'));
+        if (signal.aborted) onSignalAbort();
+        else signal.addEventListener('abort', onSignalAbort, { once: true });
+      });
+      let response: Response;
+      try {
+        response = await Promise.race([
+          this.fetchImpl(this.url(config, request), {
+            method: 'GET', headers, redirect: 'error', signal: AbortSignal.any([signal, connect.signal]),
+          }),
+          headerTimeout,
+          headerAbort,
+        ]);
+      } finally {
+        if (connectTimer) { clearTimeout(connectTimer); connectTimer = undefined; }
+        if (onSignalAbort) { signal.removeEventListener('abort', onSignalAbort); onSignalAbort = undefined; }
+      }
       // SSE 也记同一个 requestId/origin，便于把断流对回服务端日志。
       this.options.log?.(response.ok ? 'info' : 'warn', response.ok ? 'external_sse' : 'external_sse_failed', {
         path: request.path, origin: originOf(config.baseUrl), status: response.status,
@@ -898,11 +937,21 @@ export class ExternalServiceHub {
         }
         throw new ConnectorServiceError(response.status === 401 ? 'SSE_AUTH' : header(Object.fromEntries(response.headers.entries()), 'retry-after') ? 'SSE_RETRY' : 'SSE_IO', 'SSE connection failed');
       }
-      const reader = response.body.getReader();
+      reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
-      while (!streamSignal.aborted) {
-        const { value, done } = await reader.read();
+      // Only the caller signal can end a live stream; timeoutMs no longer bounds stream lifetime.
+      // Race a pending read against the caller abort so unsubscribe is immediate even on a quiet stream.
+      const callAborted = new Promise<never>((_resolve, reject) => {
+        streamAbortListener = () => reject(new ConnectorServiceError('ABORTED', 'SSE stream aborted'));
+        if (signal.aborted) streamAbortListener();
+        else signal.addEventListener('abort', streamAbortListener, { once: true });
+      });
+      // The race may not be attached yet if abort happens between reads; keep the rejection observed.
+      void callAborted.catch(() => undefined);
+      while (!signal.aborted) {
+        const { value, done } = await Promise.race([reader.read(), callAborted]);
+        if (signal.aborted) break;
         buffer += decoder.decode(value, { stream: !done });
         const blocks = buffer.split(/\r?\n\r?\n/);
         buffer = blocks.pop() ?? '';
@@ -923,10 +972,16 @@ export class ExternalServiceHub {
         }
         if (done) return;
       }
+      if (signal.aborted) throw new ConnectorServiceError('ABORTED', 'SSE stream aborted');
     } catch (e) {
       if (signal.aborted) throw new ConnectorServiceError('ABORTED', 'SSE stream aborted');
-      if (streamSignal.aborted) throw new ConnectorServiceError('SSE_TIMEOUT', 'SSE connection timed out');
-      throw e;
+      if (connectTimedOut || connect.signal.aborted) throw new ConnectorServiceError('SSE_TIMEOUT', 'SSE connection timed out');
+      if (e instanceof ConnectorServiceError) throw e;
+      throw new ConnectorServiceError('SSE_IO', 'SSE stream failed');
+    } finally {
+      if (connectTimer) { clearTimeout(connectTimer); connectTimer = undefined; }
+      if (streamAbortListener) { signal.removeEventListener('abort', streamAbortListener); streamAbortListener = undefined; }
+      if (reader) await reader.cancel().catch(() => undefined);
     }
   }
 

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Markdown } from '@sparkii/ui';
 import type { Analysis, AnalysisProgress, SimilarCase, SimilarCasesResult, TenderDocument, TenderTimelineItem } from '@sparkii/connectors';
+import type { AnalysisTaskView } from '../analysis-task-store.js';
 import { Icon } from './icons.js';
 import { PrivacyBadge } from './radar-list.js';
 import { ConfirmModal, Layer } from './radar-forms.js';
@@ -372,8 +373,13 @@ function AttachmentRow({ label, name, size, meta, kind, local, reading, highligh
     </div>
   </div>;
 }
-export function RadarDetail({ item, items, notes, analysis, progress, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail, bidSlot, quota, bidImported }: {
+export function RadarDetail({ item, items, notes, analysis, progress, task, generating, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail, onRetryHydrate, bidSlot, quota, bidImported }: {
   item: Opportunity; items: Opportunity[]; notes: PersonalNote[]; analysis: Analysis | null; progress: AnalysisProgress | null;
+  /** Store-driven task view (hydrating/reconnecting/terminal). `progress` stays for legacy callers/tests. */
+  task?: AnalysisTaskView | null;
+  /** Per-tender create POST in flight. */
+  generating?: boolean;
+  onRetryHydrate?(): void;
   busy: boolean; error: string | null; onError(message: string | null): void; onSelect(item: Opportunity): void; actions: DetailActions; localContactAvailable: boolean;
   /** Re-fetch the detail once; used by the degraded pending state, never a poll loop. */
   onRefreshDetail?(): void;
@@ -534,7 +540,21 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
   });
   const analysisId = !privateItem ? item.analysisSummary?.analysisId : undefined;
   const staleNotes = !privateItem && analysis ? notes.filter((note) => note.basedOn < analysis.version) : [];
-  const activeAnalysis = progress && ['queued', 'running'].includes(progress.status) ? progress : null;
+  const legacyTaskView: AnalysisTaskView | null = progress ? {
+    analysisId: progress.analysisId, tenderId: progress.tenderId, status: progress.status, phase: 'live',
+    ...(Number.isFinite(progress.progress) ? { progress: progress.progress } : {}),
+    ...(progress.stage ? { stage: progress.stage } : {}),
+    ...(progress.message !== undefined ? { message: progress.message } : {}),
+    ...(progress.updatedAt ? { updatedAt: progress.updatedAt } : {}),
+    ...(progress.error ? { error: progress.error } : {}),
+    ...(progress.queuePosition === undefined ? {} : { queuePosition: progress.queuePosition }),
+    ...(progress.etaSeconds === undefined ? {} : { etaSeconds: progress.etaSeconds }),
+    ...(progress.etaEstimated === undefined ? {} : { etaEstimated: progress.etaEstimated }),
+  } : null;
+  const taskView = task ?? legacyTaskView;
+  const activeAnalysis = taskView && ['hydrating', 'queued', 'running'].includes(taskView.status) ? taskView : null;
+  const summaryActive = !privateItem && (item.analysisSummary?.status === 'queued' || item.analysisSummary?.status === 'running');
+
   const attachments = privateItem ? item.attachments : teamAttachments(item);
   const deadline = deadlineState(item);
   const decision = decisionOf(item);
@@ -621,7 +641,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
                 {/* 导入那一格：状态属于 surface 的 `useBidImport`，这里只给位置。 */}
                 <div className="next-import">{bidSlot}</div>
                 <div className="next-row">
-                  <button className="btn small" data-testid="generate-detail" onClick={() => actions.generate(item)} disabled={busy || Boolean(activeAnalysis) || quotaBlocked} title={quotaBlockedReason ?? undefined}><Icon name="spark" />{item.hasDetail ? '重新生成详评' : '生成团队详评'}</button>
+                  <button className="btn small" data-testid="generate-detail" onClick={() => actions.generate(item)} disabled={busy || Boolean(activeAnalysis) || summaryActive || Boolean(generating) || Boolean(taskView?.submitting) || quotaBlocked} title={quotaBlockedReason ?? undefined}><Icon name="spark" />{item.hasDetail ? '重新生成详评' : '生成团队详评'}</button>
                   <button className="btn small ghost" data-testid="export-brief" disabled={!analysisId || busy} onClick={() => actions.export(item)} title={partial?.badge}><Icon name="download" />导出简报</button>
                 </div>
               </>}
@@ -662,7 +682,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
         ? <section className="score-reasons" data-testid="score-reasons">
           <div className="section-head"><h3>平台评分理由</h3><span className="muted">平台写的长句，未改写</span></div>
           <ul>{(item.score?.reasons ?? []).filter((entry) => entry.trim()).map((entry) => <li key={entry}>{entry}</li>)}</ul>
-        </section> : null}<TeamReport item={item} analysis={analysis} progress={progress} busy={busy} actions={actions} partial={partial} feedbackSent={feedbackSent} onFeedback={(worthwhile) => { setFeedbackSent(worthwhile ? 'yes' : 'no'); actions.feedback(item, worthwhile); }} lastFailure={lastAnalysisFailure} generateDisabled={quotaBlocked} generateDisabledReason={quotaBlockedReason} />
+        </section> : null}<TeamReport item={item} analysis={analysis} task={taskView} busy={busy} actions={actions} partial={partial} feedbackSent={feedbackSent} onFeedback={(worthwhile) => { setFeedbackSent(worthwhile ? 'yes' : 'no'); actions.feedback(item, worthwhile); }} lastFailure={lastAnalysisFailure} generateDisabled={quotaBlocked} generateDisabledReason={quotaBlockedReason} generating={generating} onRetryHydrate={onRetryHydrate} />
         {privateItem ? null : timelineLoading || changeFeed.length ? <details className="tl-fold" data-testid="team-timeline-fold">
           <summary><span>变更与行动</span><small className="muted">{timelineLoading ? '读取中…' : `${changeFeed.length} 条`}</small></summary>
           {timelineLoading ? <p className="muted">正在读取平台的变更记录…</p> : <ChangeFeed entries={changeFeed} />}
@@ -736,37 +756,55 @@ const CITATION_REF_LABELS: Record<'evidence' | 'requirement' | 'fact', string> =
   evidence: '原文证据', requirement: '招标要求', fact: '招标事实',
 };
 
-function TeamReport({ item, analysis, progress, busy, actions, partial, feedbackSent, onFeedback, lastFailure, generateDisabled, generateDisabledReason }: { item: Opportunity; analysis: Analysis | null; progress: AnalysisProgress | null; busy: boolean; actions: DetailActions; partial: PartialNotice | null; feedbackSent?: 'yes' | 'no' | null; onFeedback?(worthwhile: boolean): void; lastFailure?: { title: string; at: string; reason?: string } | null; generateDisabled?: boolean; generateDisabledReason?: string | null }) {
+function TeamReport({ item, analysis, task, busy, actions, partial, feedbackSent, onFeedback, lastFailure, generateDisabled, generateDisabledReason, generating, onRetryHydrate }: { item: Opportunity; analysis: Analysis | null; task: AnalysisTaskView | null; busy: boolean; actions: DetailActions; partial: PartialNotice | null; feedbackSent?: 'yes' | 'no' | null; onFeedback?(worthwhile: boolean): void; lastFailure?: { title: string; at: string; reason?: string } | null; generateDisabled?: boolean; generateDisabledReason?: string | null; generating?: boolean; onRetryHydrate?(): void }) {
   /*
    * 生成入口就地一份（空态：生成 / 失败态：重试 / 部分结果：补齐），右栏继续保留一颗
    * 同名次按钮。同一动作在同一个视图里只能有一颗主按钮（这里那颗是 primary，右栏是 small），
    * 两处文案用同一句话（`GENERATE_CONFIRM_NOTE`），不出现「入口在右栏」这种互相矛盾的说法。
    */
-  const live = progress && ['queued', 'running'].includes(progress.status) ? progress : null;
+  const live = task && ['queued', 'running'].includes(task.status) ? task : null;
+  const summaryActive = !isPrivate(item) && (item.analysisSummary?.status === 'queued' || item.analysisSummary?.status === 'running');
   const inPlaceGenerate = (label: string, primary: boolean) => <button
     className={`btn ${primary ? 'primary ' : ''}small`.trim()}
     data-testid="team-generate"
     onClick={() => actions.generate(item)}
-    disabled={busy || Boolean(live) || Boolean(generateDisabled)}
+    disabled={busy || Boolean(live) || summaryActive || Boolean(generateDisabled) || Boolean(generating)}
     title={generateDisabledReason ?? undefined}
   ><Icon name="spark" />{label}</button>;
   if (isPrivate(item)) return <div className="empty-report"><span className="er-icon"><Icon name="user" size={24} /></span><h2>共享后可生成团队详评</h2><div className="er-meta">共享入口在右栏「下一步」；联系人、电话与我的补充不会跟着共享。</div></div>;
-  if (progress?.status === 'failed') return <div className="state-banner error" role="alert">{progress.error?.message ?? '团队详评生成失败'}{inPlaceGenerate('重试', false)}</div>;
-  if (progress?.status === 'cancelled') return <div className="state-banner offline">这次详评已取消，可重新生成{inPlaceGenerate('重新生成', false)}</div>;
+  if (task?.status === 'hydrating') {
+    if (task.phase === 'hydrating-error' || task.hydratingError) {
+      return <div className="state-banner error" role="alert" data-testid="hydrate-error">读取进度失败：{task.hydratingError ?? '请稍后重试'}<button className="btn small" data-testid="hydrate-retry" onClick={() => onRetryHydrate?.()}>重试</button></div>;
+    }
+    return <div className="progress-card" data-testid="analysis-hydrating">
+      <div className="progress-head"><h2>正在同步分析进度…</h2></div>
+      <p className="muted">正在向平台读取这次团队详评的真实进度，不会用假百分比占位。</p>
+    </div>;
+  }
+  if (task?.status === 'failed') return <div className="state-banner error" role="alert">{task.error?.message ?? '团队详评生成失败'}{inPlaceGenerate('重试', false)}</div>;
+  if (task?.status === 'cancelled') return <div className="state-banner offline" role="status" data-testid="analysis-cancelled">这次详评已取消，可重新生成{inPlaceGenerate('重新生成', false)}</div>;
   if (live) {
     /*
      * 排队态与运行态是两种事实，卡片上说哪一种由平台给什么决定：
      *  - `queued`：真机回包的 `progress` 恒为 85，看上去像“第 4 步卡住”；排队不是进度，
      *    所以这里不印百分比、不画进度条，只说「排队第 N 位 / 预计约 X 分钟」
      *    （字段没来就直说平台还没给，不造空壳）；
-     *  - `running`：四步进度条照旧按 percent 走，行尾追加平台的预计。
-     * 两条分支的算术只有一个出口（`analysisTiming`），且沿用现有 status 拉取节奏，不新增轮询。
+     *  - `running`：四步进度条照旧按 percent 走，行尾追加平台的预计；进度未知
+     *    （undefined，绝不造 0）时只说「正在同步分析进度…」。
      */
     const timing = analysisTiming(live);
     const queued = live.status === 'queued';
-    const percent = queued || !Number.isFinite(live.progress) ? null : Math.min(100, Math.max(0, Math.round(live.progress)));
+    const knownProgress = live.progress !== undefined && Number.isFinite(live.progress);
+    const percent = queued || !knownProgress ? null : Math.min(100, Math.max(0, Math.round(live.progress as number)));
+    const syncing = percent === null && !queued;
+    const phaseNote = live.phase === 'reconnecting'
+      ? '实时进度重连中，已保留上次进度…'
+      : live.phase === 'polling'
+        ? '正在重新获取进度…'
+        : null;
     return <div className="progress-card">
-      <div className="progress-head"><h2>{queued ? '排队中' : '正在生成团队详评'}</h2>{percent === null ? null : <span className="badge blue">{percent}%</span>}</div>
+      <div className="progress-head"><h2>{queued ? '排队中' : syncing ? '正在同步分析进度…' : '正在生成团队详评'}</h2>{percent === null ? null : <span className="badge blue">{percent}%</span>}</div>
+      {phaseNote ? <p className="progress-phase-note" data-testid="progress-phase">{phaseNote}</p> : null}
       {timing.line
         ? <p className="progress-timing" data-testid="progress-timing" data-queue-position={timing.queuePosition} data-eta-minutes={timing.etaMinutes}>{timing.line}{timing.estimated ? <span className="badge warn" data-testid="eta-estimated">估算中</span> : null}</p>
         : queued ? <p className="progress-timing muted" data-testid="progress-timing-missing">正在排队，平台还没给出队位与预计时间</p> : null}
@@ -776,6 +814,7 @@ function TeamReport({ item, analysis, progress, busy, actions, partial, feedback
       <button className="btn small" onClick={() => actions.cancel(live.analysisId)}>取消</button>
     </div>;
   }
+  if (task?.status === 'succeeded' && !analysis) return <div className="empty-report" data-testid="report-loading"><span className="spinner" />正在读取团队详评…</div>;
   if (!analysis) return <div className="empty-report" data-testid="team-report-empty"><span className="er-icon"><Icon name="spark" size={24} /></span><h2>还没有团队详评</h2><div className="er-meta">{GENERATE_CONFIRM_NOTE}</div><div className="er-actions">{inPlaceGenerate('生成团队详评', true)}</div>{lastFailure ? <div className="state-banner offline" role="status" data-testid="analysis-failure">平台记录：{lastFailure.title} · 失败{lastFailure.at ? ` · ${formatWhen(lastFailure.at)}` : ''}{lastFailure.reason ? `（${lastFailure.reason}）` : '（平台没有给出失败原因）'}</div> : null}</div>;
   return <div className="team-report">{partial ? <div className="partial-note" data-testid="report-partial" role="status">
     <p><span className="badge warn">{partial.badge}</span></p>

@@ -704,6 +704,60 @@ describe('P-TR3 SSE parsing, resume and ownership', () => {
     expect(streamSignal?.aborted).toBe(true);
   });
 
+  it('keeps a long-lived SSE stream alive past timeoutMs and across a quiet period', async () => {
+    const encoder = new TextEncoder();
+    const fetchImpl = vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        // Headers arrive immediately; the first byte is quieter than timeoutMs (1000ms).
+        setTimeout(() => controller.enqueue(encoder.encode('id: e1\ndata: {"n":1}\n\n')), 1150);
+        setTimeout(() => controller.enqueue(encoder.encode('id: e2\ndata: {"n":2}\n\n')), 1250);
+      },
+    }), { headers: { 'content-type': 'text/event-stream' } })) as unknown as typeof fetch;
+    const { hub } = fixture(fetchImpl, definition(undefined, (_request, event) => (event as { data?: { n?: number } }).data?.n === 2));
+    await configure(hub, { timeoutMs: 1000 });
+    const events: unknown[] = [];
+    expect(await hub.subscribe('session:a', 'radar', { method: 'GET', path: '/v1/events' }, (event) => events.push(event))).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(events).toHaveLength(2), { timeout: 3000 });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(events.map((event) => (event as { data?: { n?: number } }).data?.n)).toEqual([1, 2]);
+  });
+
+  it('still maps a header timeout to SSE_TIMEOUT even when fetch never resolves and ignores abort', async () => {
+    const fetchImpl = vi.fn(() => new Promise<Response>(() => undefined)) as unknown as typeof fetch;
+    const { hub } = fixture(fetchImpl);
+    await configure(hub, { timeoutMs: 1000 });
+    vi.useFakeTimers();
+    const events: unknown[] = [];
+    expect(await hub.subscribe('session:a', 'radar', { method: 'GET', path: '/v1/events' }, (event) => events.push(event))).toMatchObject({ ok: true });
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(events).toContainEqual({ type: 'error', error: { code: 'SSE_TIMEOUT', message: 'SSE stream failed' } });
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it('maps explicit unsubscribe during body read to ABORTED (not SSE_TIMEOUT) and cancels the reader', async () => {
+    const encoder = new TextEncoder();
+    let cancelled = false;
+    let streamSignal: AbortSignal | undefined;
+    const fetchImpl = vi.fn((_url: URL | RequestInfo, init?: RequestInit) => {
+      streamSignal = init?.signal ?? undefined;
+      return Promise.resolve(new Response(new ReadableStream<Uint8Array>({
+        start(controller) { controller.enqueue(encoder.encode('id: e1\ndata: {"n":1}\n\n')); },
+        cancel() { cancelled = true; },
+      }), { headers: { 'content-type': 'text/event-stream' } }));
+    }) as unknown as typeof fetch;
+    const { hub } = fixture(fetchImpl, definition(undefined, () => false));
+    await configure(hub);
+    const events: unknown[] = [];
+    const subscribed = await hub.subscribe('session:a', 'radar', { method: 'GET', path: '/v1/events' }, (event) => events.push(event));
+    expect(subscribed.ok).toBe(true);
+    if (!subscribed.ok) return;
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    expect(hub.unsubscribe('session:a', subscribed.subscriptionId)).toEqual({ ok: true });
+    await vi.waitFor(() => expect(cancelled).toBe(true));
+    expect(events.some((event) => (event as { type?: string }).type === 'error')).toBe(false);
+    expect(streamSignal?.aborted).toBe(true);
+  });
+
   it('closes all operations and subscriptions belonging to one session', async () => {
     const { hub } = fixture();
     await configure(hub);

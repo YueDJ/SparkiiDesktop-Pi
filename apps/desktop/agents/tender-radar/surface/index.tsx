@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { AgentSurfaceProps } from '../../../src/surface/contract.js';
 import { useAgentSession } from '../../../src/surface/use-agent-session.js';
 import { useSessionApprovals } from '../../../src/trust/ApprovalInbox.js';
@@ -6,7 +6,7 @@ import { InlineApprovalCard } from '../../../src/trust/InlineApprovalCard.js';
 import type { SessionEntry } from '../../../src/surface/contract.js';
 import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
 import { TenderRadarError } from '@sparkii/connectors/src/tender-radar/index.js';
-import type { Analysis, AnalysisProgress, NewsItem, Tender, Usage } from '@sparkii/connectors';
+import type { Analysis, AnalysisStatus, NewsItem, Tender, Usage } from '@sparkii/connectors';
 import { Icon } from './components/icons.js';
 import { RadarList, type RadarCounts, type RadarFacets } from './components/radar-list.js';
 import { RadarDetail, type AttachmentBytes, type DetailActions } from './components/radar-detail.js';
@@ -19,6 +19,8 @@ import { ChatHeadMenu } from './components/chat-head-menu.js';
 import { SessionHistoryPanel, type SessionHistoryRow } from './components/session-history-panel.js';
 import { PrivacyLock, privacyAnnouncement } from './components/privacy-lock.js';
 import { describeError, platformApi, RadarApi } from './api-client.js';
+import { AnalysisTaskStore, analysisMatchesTarget, taskViewOf, type AnalysisTaskEntry } from './analysis-task-store.js';
+import { AnalysisSubscriptionSupervisor, type AnalysisSupervisorTiming } from './analysis-subscription-supervisor.js';
 import { BID_IMPORT_AGENT, createBidImporter, type BidImportLookup } from './bid-import.js';
 import { BidImportSlot } from './components/bid-import-slot.js';
 import { useBidImport } from './components/use-bid-import.js';
@@ -54,7 +56,7 @@ function readChatOpen(): boolean {
 }
 /** 卡片两行头部的断点：按卡片自己的宽度算，不按窗口（见 radar.css 顶部注释）。 */
 const CHAT_TWO_ROW_MIN_WIDTH = 520;
-export interface TenderRadarSurfaceProps extends AgentSurfaceProps { radarApi?: RadarApi; personalStore?: PersonalStore }
+export interface TenderRadarSurfaceProps extends AgentSurfaceProps { radarApi?: RadarApi; personalStore?: PersonalStore; /** Test/ops overrides for the task subscription supervisor timers. */ analysisOptions?: AnalysisSupervisorTiming }
 type ModalState = { kind: 'generate'; item: Tender; cost?: number } | { kind: 'share'; item: PrivateOpportunity } | { kind: 'export'; item: Opportunity; url?: string; partial?: string | null } | null;
 /**
  * 写操作的 APP 内确认（取代主进程的原生 `dialog.showMessageBox`）：
@@ -64,12 +66,27 @@ type PendingWrite =
   | { intent: 'claim' | 'release' | 'export'; item: Opportunity }
   | { intent: 'status'; item: Opportunity; next: string }
   | { intent: 'feedback'; item: Opportunity; worthwhile: boolean }
-  | { intent: 'cancel-analysis'; analysisId: string };
-function analysisMatchesTarget(report: Analysis, item: Opportunity): boolean {
-  if (isPrivate(item)) return false;
-  const summary = item.analysisSummary;
-  return report.analysisId === summary?.analysisId && report.tenderId === item.id
-    && report.type === 'team' && report.visibility === 'team' && report.version === summary?.version;
+  | { intent: 'cancel-analysis'; analysisId: string; tenderId?: string };
+/** Apply the store's terminal/new-run task state onto an opportunity summary/score (list + selected stay fresh). */
+function patchOpportunityWithTasks(item: Opportunity, entries: Readonly<Record<string, AnalysisTaskEntry>>): Opportunity {
+  if (isPrivate(item)) return item;
+  const entry = entries[item.id];
+  if (!entry) return item;
+  const currentSummary = item.analysisSummary;
+  const sameTarget = currentSummary?.analysisId === entry.analysisId && currentSummary?.version === entry.tenderVersion;
+  // A summary pointing at a different analysis/version is the fresher authority (e.g. version bump);
+  // let hydrate replace the old entry instead of overwriting the fresh id/version with stale task data.
+  if (currentSummary && !sameTarget) return item;
+  const nextStatus: AnalysisStatus | undefined = entry.status === 'hydrating' ? currentSummary?.status : entry.status as AnalysisStatus;
+  const nextSummary = sameTarget && currentSummary && nextStatus
+    ? (currentSummary.status === nextStatus ? currentSummary : { ...currentSummary, status: nextStatus })
+    : nextStatus
+      ? { analysisId: entry.analysisId, type: 'team' as const, version: entry.tenderVersion, status: nextStatus, createdAt: sameTarget && currentSummary?.createdAt ? currentSummary.createdAt : new Date().toISOString() }
+      : currentSummary;
+  const nextScore = entry.report?.score ?? item.score;
+  const nextHasDetail = entry.report ? true : item.hasDetail;
+  if (nextSummary === currentSummary && nextScore === item.score && nextHasDetail === item.hasDetail) return item;
+  return { ...item, analysisSummary: nextSummary, score: nextScore, hasDetail: nextHasDetail } as Opportunity;
 }
 function sparkii(): SparkiiApi { return ((window as unknown as { sparkii?: SparkiiApi }).sparkii ?? {}) as SparkiiApi; }
 function id(prefix: string): string { return `${prefix}-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`; }
@@ -133,10 +150,9 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [detailRevision, setDetailRevision] = useState(0);
   const selectedRef = useRef<Opportunity | null>(null);
   const selectionEpochRef = useRef(0);
-  const generationControllerRef = useRef<AbortController | null>(null);
-  const cancelledAnalysisIdsRef = useRef(new Set<string>());
-  const cancelPendingRef = useRef(false);
-  useEffect(() => () => generationControllerRef.current?.abort(), []);
+  const cancelPendingRef = useRef(new Set<string>());
+  const submittingRef = useRef(new Set<string>());
+  const [submittingIds, setSubmittingIds] = useState<ReadonlySet<string>>(new Set());
   const [view, setView] = useState<'list' | 'detail'>('list');
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -158,8 +174,6 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [pendingWrite, setPendingWrite] = useState<PendingWrite | null>(null);
   const [busy, setBusy] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
-  const [analysis, setAnalysis] = useState<Analysis | null>(null);
-  const [progress, setProgress] = useState<AnalysisProgress | null>(null);
   const [notes, setNotes] = useState<Record<string, PersonalNote[]>>({});
   const [contactRevision, setContactRevision] = useState(0);
   // 面板默认收起，两种宽度同一条规则：收起不占位，展开是浮在正文右侧的卡片。上次的开关记在
@@ -291,7 +305,24 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [newsItem, setNewsItem] = useState<NewsItem | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const taskRuntimeRef = useRef<{ store: AnalysisTaskStore; supervisor: AnalysisSubscriptionSupervisor } | null>(null);
+  if (!taskRuntimeRef.current) {
+    const taskStore = new AnalysisTaskStore();
+    const supervisor = new AnalysisSubscriptionSupervisor({
+      store: taskStore,
+      client: () => apiRef.current.client,
+      onNotice: (message: string) => setNotice(message),
+      onDetailError: (tenderId: string, message: string) => { if (selectedRef.current?.id === tenderId) setDetailError(message); },
+      ...(props.analysisOptions ?? {}),
+    });
+    taskStore.setSupervisor(supervisor);
+    taskRuntimeRef.current = { store: taskStore, supervisor };
+  }
+  const taskStore = taskRuntimeRef.current.store;
+  const taskSupervisor = taskRuntimeRef.current.supervisor;
+  const taskSnapshot = useSyncExternalStore(taskStore.subscribe, taskStore.getSnapshot, taskStore.getSnapshot);
+  useEffect(() => () => { taskSupervisor.dispose(); }, [taskSupervisor]);
 
   // 面板头部由这个表面自己画（RadarChatSurface 拿了 hideSessionHeader），所以详略档也放在
   // 这一排会话级控件里：读一次平台设置，切换时走 saveChatDetailLevel 写回同一份设置——
@@ -541,45 +572,70 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     selectedRef.current = value;
     setSelected(value);
   }, []);
+  const selectedTaskEntry = selectedId ? taskSnapshot.entries[selectedId] ?? null : null;
+  const analysis = selected && !isPrivate(selected) ? selectedTaskEntry?.report ?? null : null;
+  const selectedTaskView = selectedTaskEntry
+    ? taskViewOf(selectedTaskEntry, { submitting: submittingIds.has(selectedTaskEntry.tenderId) })
+    : null;
   const clearSelected = useCallback(() => {
     selectionEpochRef.current += 1;
-    generationControllerRef.current?.abort();
+    // Returning to the list only clears the UI selection; the store entries and subscriptions stay alive.
     replaceSelected(null);
-    setAnalysis(null);
-    setProgress(null);
   }, [replaceSelected]);
   useEffect(() => {
-    setAnalysis(null); setProgress(null); setDetailError(null);
-    if (!selected || isPrivate(selected)) return;
+    if (!selected || isPrivate(selected)) {
+      if (selected && isPrivate(selected)) taskStore.setActiveTender(null);
+      return undefined;
+    }
+    setDetailError(null);
     const tenderId = selected.id;
     const epoch = selectionEpochRef.current;
     let alive = true;
     const isCurrent = () => alive && epoch === selectionEpochRef.current && selectedRef.current?.id === tenderId;
     const controller = new AbortController();
+    taskStore.setActiveTender(tenderId);
+    // An active summary gets an immediate hydrating placeholder (never 0%); a terminal/succeeded
+    // summary waits for the fresh detail + /status reconcile so existing terminal flows stay unchanged.
+    if (!taskStore.getEntry(tenderId) && selected.analysisSummary?.analysisId
+      && (selected.analysisSummary.status === 'queued' || selected.analysisSummary.status === 'running')) {
+      taskStore.beginHydrate(tenderId, selected.analysisSummary);
+    }
     const load = async () => {
       try {
-        const detail = await apiRef.current.client.getTender(tenderId, { signal: controller.signal });
+        const freshDetail = await apiRef.current.client.getTender(tenderId, { signal: controller.signal });
         if (!isCurrent()) return;
+        const detail = patchOpportunityWithTasks(freshDetail, taskStore.getSnapshot().entries);
         setItems((current) => current.map((item) => item.id === tenderId ? detail : item));
         replaceSelected((current) => current?.id === tenderId ? detail : current);
-        const analysisId = detail.analysisSummary?.analysisId;
-        if (!analysisId) return;
-        const result = await apiRef.current.client.getAnalysis(analysisId, { signal: controller.signal });
-        if (!isCurrent()) return;
-        if (!analysisMatchesTarget(result, detail)) {
-          setAnalysis(null);
-          setDetailError('团队详评与当前商机版本不一致，请刷新后重试');
-          return;
-        }
-        setAnalysis(result);
-        if (['queued', 'running'].includes(result.status)) setProgress({ analysisId, tenderId, status: result.status, stage: 'queued', progress: 0, updatedAt: result.createdAt });
+        taskSupervisor.setTarget(tenderId, detail);
+        await taskSupervisor.hydrate(tenderId, detail);
       } catch (reason) {
-        if (isCurrent() && !(reason instanceof TenderRadarError && reason.code === 'CANCELLED')) setDetailError(describeError(reason));
+        if (isCurrent() && !(reason instanceof TenderRadarError && reason.code === 'CANCELLED')) {
+          const message = describeError(reason);
+          setDetailError(message);
+          const currentEntry = taskStore.getEntry(tenderId);
+          if (currentEntry && currentEntry.status === 'hydrating' && currentEntry.phase === 'hydrating') {
+            taskStore.hydrateFailed(tenderId, message, { requestEpoch: currentEntry.runEpoch });
+          }
+        }
       }
     };
     void load();
     return () => { alive = false; controller.abort(); };
-  }, [selectedId, replaceSelected, detailRevision]);
+  }, [selectedId, replaceSelected, detailRevision, taskStore, taskSupervisor]);
+  // Terminal/new-run updates flow back into items and selected.analysisSummary so list rows, export
+  // and the chat view snapshot never keep a stale analysis status/score.
+  useEffect(() => {
+    const entries = taskSnapshot.entries;
+    if (!Object.keys(entries).length) return;
+    const patch = (item: Opportunity): Opportunity => patchOpportunityWithTasks(item, entries);
+    setItems((current) => {
+      let changed = false;
+      const next = current.map((item) => { const patched = patch(item); if (patched !== item) changed = true; return patched; });
+      return changed ? next : current;
+    });
+    replaceSelected((current) => current ? patch(current) : current);
+  }, [taskSnapshot, selectedId, replaceSelected]);
   const baseItems = useMemo(() => items.filter((item) => filters.scope === 'all' || (filters.scope === 'private' ? isPrivate(item) : !isPrivate(item))), [items, filters.scope]);
   const visibleItems = useMemo(() => filterOpportunities(items, filters), [items, filters]);
   const counts: RadarCounts = useMemo(() => ({
@@ -716,7 +772,6 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     replaceSelected(item); setView('detail'); setDetailError(null);
     // 打开商机 = 上下文从「当前列表」换成「当前商机」。用户显式选的「不带上下文」不动。
     if (contextMode !== 'none') { setContextMode('tender'); recordLastContext('tender'); }
-    if (isPrivate(item)) { setAnalysis(null); setProgress(null); }
   };
   const selectedNotes = selected ? notes[selected.id] ?? [] : [];
   const localContactAvailable = useMemo(() => {
@@ -802,90 +857,81 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   };
   const generate = async (item: Opportunity) => {
     if (isPrivate(item)) return;
-    const epoch = selectionEpochRef.current;
-    const isCurrent = () => epoch === selectionEpochRef.current && selectedRef.current?.id === item.id;
-    setBusy(true); setDetailError(null);
+    const tenderId = item.id;
+    if (submittingRef.current.has(tenderId)) return;
+    const existing = taskStore.getEntry(tenderId);
+    const latestItem = items.find((row) => row.id === tenderId) ?? (selectedRef.current?.id === tenderId ? selectedRef.current : item);
+    const summary = !isPrivate(latestItem) ? latestItem.analysisSummary : undefined;
+    // Reuse a known active/hydrating task or an active summary: no POST, no progress reset.
+    if (existing && ['hydrating', 'queued', 'running'].includes(existing.status)) {
+      setModal(null);
+      if (existing.status === 'hydrating') taskSupervisor.retryHydrate(tenderId);
+      else taskSupervisor.resumeEntry(tenderId);
+      return;
+    }
+    if (!existing && summary?.analysisId && (summary.status === 'queued' || summary.status === 'running')) {
+      setModal(null);
+      taskSupervisor.setTarget(tenderId, latestItem);
+      taskStore.beginHydrate(tenderId, summary);
+      const detail = selectedRef.current?.id === tenderId ? selectedRef.current : latestItem;
+      void taskSupervisor.hydrate(tenderId, detail).catch(() => undefined);
+      return;
+    }
+    submittingRef.current.add(tenderId);
+    setSubmittingIds(new Set(submittingRef.current));
+    const requestEpoch = existing?.runEpoch;
+    setDetailError(null);
+    // Explicit generate/retry/regenerate always forces: the platform only requeues terminal jobs
+    // on force=true (never double-charges an active job). Abort the old subscription before POST.
+    taskSupervisor.abort(tenderId);
     try {
-      const result = await apiRef.current.client.createAnalysis(item.id, { type: 'team', tenderVersion: item.version, force: item.hasDetail, reason: item.hasDetail ? 'regenerate' : undefined }, { idempotencyKey: id('analysis') });
-      if (!isCurrent()) return;
-      setModal(null); setProgress({ analysisId: result.analysisId, tenderId: item.id, status: result.status, stage: 'queued', progress: 0, updatedAt: new Date().toISOString() });
-      updateItem({ ...item, hasDetail: true, analysisSummary: { analysisId: result.analysisId, type: 'team', version: result.tenderVersion, status: result.status, createdAt: new Date().toISOString() } });
-      cancelledAnalysisIdsRef.current.delete(result.analysisId);
-      const controller = new AbortController();
-      generationControllerRef.current = controller;
-      const isActive = () => isCurrent() && !cancelledAnalysisIdsRef.current.has(result.analysisId) && !controller.signal.aborted;
-      let progress: AnalysisProgress | undefined;
-      try {
-        try {
-          for await (const event of apiRef.current.client.subscribeAnalysisEvents(result.analysisId, { signal: controller.signal })) {
-            if (!isActive()) return;
-            if (!event.data || event.data.analysisId !== result.analysisId || event.data.tenderId !== item.id) continue;
-            progress = event.data;
-            setProgress(event.data);
-            if (['succeeded', 'failed', 'cancelled'].includes(event.data.status)) break;
-          }
-        } catch {
-          if (!isActive()) return;
-          setNotice('实时进度已断开，正在轮询');
-          for (let attempt = 0; attempt < 90 && isActive(); attempt += 1) {
-            progress = await apiRef.current.client.getAnalysisStatus(result.analysisId, { signal: controller.signal });
-            if (!isActive() || progress.analysisId !== result.analysisId || progress.tenderId !== item.id) return;
-            setProgress(progress);
-            if (['succeeded', 'failed', 'cancelled'].includes(progress.status)) break;
-            await new Promise<void>((resolve, reject) => {
-              const timer = setTimeout(done, 2000);
-              const onAbort = () => { clearTimeout(timer); reject(new TenderRadarError('CANCELLED', '请求已取消')); };
-              function done(): void { controller.signal.removeEventListener('abort', onAbort); resolve(); }
-              controller.signal.addEventListener('abort', onAbort, { once: true });
-            });
-          }
-        }
-      } finally {
-        controller.abort();
-        if (generationControllerRef.current === controller) generationControllerRef.current = null;
-      }
-      if (!isCurrent() || cancelledAnalysisIdsRef.current.has(result.analysisId)) return;
-      const status = progress ?? await apiRef.current.client.getAnalysisStatus(result.analysisId);
-      if (!isCurrent() || cancelledAnalysisIdsRef.current.has(result.analysisId) || status.analysisId !== result.analysisId || status.tenderId !== item.id) return;
-      setProgress(status);
-      if (status.status === 'succeeded') {
-        const report = await apiRef.current.client.getAnalysis(result.analysisId);
-        if (!isCurrent() || cancelledAnalysisIdsRef.current.has(result.analysisId)) return;
-        const current = selectedRef.current;
-        if (!current || isPrivate(current) || !analysisMatchesTarget(report, current)) {
-          if (isCurrent()) setDetailError('团队详评与当前商机版本不一致，请刷新后重试');
-          return;
-        }
-        setAnalysis(report);
-        updateItem({ ...current, score: report.score ?? current.score, analysisSummary: { analysisId: report.analysisId, type: 'team', version: report.version, status: report.status, createdAt: report.createdAt } });
-        void loadSettings();
-      } else if (status.status === 'failed') setDetailError(status.error?.message ?? '团队详评生成失败');
-      else if (status.status === 'cancelled') setNotice('团队详评已取消');
+      const result = await apiRef.current.client.createAnalysis(tenderId, {
+        type: 'team',
+        tenderVersion: item.version,
+        force: true,
+        reason: item.hasDetail || existing ? 'regenerate' : undefined,
+      }, { idempotencyKey: id('analysis') });
+      setModal(null);
+      if (result.tenderId !== tenderId) return;
+      const outcome = taskStore.beginNewRun(tenderId, result, { requestEpoch });
+      if (!outcome.accepted) return;
+      taskSupervisor.setTarget(tenderId, selectedRef.current?.id === tenderId ? selectedRef.current : latestItem);
+      taskSupervisor.resumeEntry(tenderId);
+      if (outcome.entry?.status === 'succeeded') void loadSettings();
     } catch (reason) {
-      if (isCurrent() && !cancelledAnalysisIdsRef.current.has(progress?.analysisId ?? '')) {
-        // 额度只信平台：真回了 QUOTA_EXCEEDED 才说额度，并把“哪一档 + 什么时候重置”写清。
+      if (selectedRef.current?.id === tenderId) {
         const quota = reason instanceof TenderRadarError && reason.code === 'QUOTA_EXCEEDED' ? quotaFailureCopy(analysisQuota(usage)) : null;
         setDetailError(quota ?? describeError(reason));
       }
-    } finally { if (!cancelPendingRef.current) setBusy(false); }
+    } finally {
+      submittingRef.current.delete(tenderId);
+      setSubmittingIds(new Set(submittingRef.current));
+    }
   };
-  const cancel = async (analysisId: string) => {
-    if (cancelPendingRef.current) return;
-    const epoch = selectionEpochRef.current;
-    const itemId = selectedRef.current?.id;
-    cancelPendingRef.current = true;
-    setBusy(true); setDetailError(null);
+  const cancel = async (analysisId: string, tenderIdHint?: string) => {
+    if (!analysisId || cancelPendingRef.current.has(analysisId)) return;
+    const entry = Object.values(taskStore.getSnapshot().entries).find((candidate) => candidate.analysisId === analysisId)
+      ?? (selectedRef.current && !isPrivate(selectedRef.current) && selectedRef.current.analysisSummary?.analysisId === analysisId ? taskStore.getEntry(selectedRef.current.id) : null);
+    const tenderId = entry?.tenderId ?? tenderIdHint ?? selectedRef.current?.id;
+    if (!tenderId) return;
+    const requestEpoch = entry?.runEpoch;
+    const expectedRevision = entry?.revision;
+    cancelPendingRef.current.add(analysisId);
+    if (selectedRef.current?.id === tenderId) setDetailError(null);
     try {
       const result = await apiRef.current.client.cancelAnalysis(analysisId, { idempotencyKey: id('cancel') });
-      if (epoch !== selectionEpochRef.current || itemId !== selectedRef.current?.id || result.analysisId !== analysisId || result.tenderId !== itemId) return;
-      setProgress(result);
-      if (result.status === 'cancelled') {
-        cancelledAnalysisIdsRef.current.add(analysisId);
-        generationControllerRef.current?.abort();
-        setNotice('团队详评已取消');
-      }
-    } catch (reason) { if (epoch === selectionEpochRef.current) setDetailError(describeError(reason)); }
-    finally { cancelPendingRef.current = false; setBusy(false); }
+      if (result.analysisId !== analysisId) return;
+      const targetTenderId = result.tenderId || tenderId;
+      const currentEntry = taskStore.getEntry(targetTenderId);
+      if (!currentEntry || currentEntry.analysisId !== analysisId) return;
+      const merged = taskStore.cancelRequested(targetTenderId, result, { requestEpoch, expectedRevision });
+      if (merged.accepted && merged.entry?.status === 'cancelled') setNotice('团队详评已取消');
+      else if (merged.accepted) taskSupervisor.resumeEntry(targetTenderId);
+    } catch (reason) {
+      if (selectedRef.current?.id === tenderId) setDetailError(describeError(reason));
+    } finally {
+      cancelPendingRef.current.delete(analysisId);
+    }
   };
   const updateItem = (next: Opportunity) => {
     setItems((current) => current.map((item) => item.id === next.id ? next : item));
@@ -926,7 +972,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       case 'status': return status(pending.item, pending.next);
       case 'feedback': return feedback(pending.item, pending.worthwhile);
       case 'export': return exportOpportunity(pending.item);
-      case 'cancel-analysis': return cancel(pending.analysisId);
+      case 'cancel-analysis': return cancel(pending.analysisId, pending.tenderId);
     }
   };
   const recognize = async (announcement: string): Promise<Partial<PrivateOpportunity>> => {
@@ -1286,7 +1332,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const detailActions: DetailActions = {
     generate: (item) => { if (!isPrivate(item)) setModal({ kind: 'generate', item, cost: 2 }); },
     // 取消详评、导出、反馈、认领/取消认领、改跟进状态：全部先开 APP 内模态，确认后才发请求。
-    cancel: (analysisId) => requestWrite({ intent: 'cancel-analysis', analysisId }),
+    cancel: (analysisId) => requestWrite({ intent: 'cancel-analysis', analysisId, tenderId: selectedRef.current && !isPrivate(selectedRef.current) && selectedRef.current.analysisSummary?.analysisId === analysisId ? selectedRef.current.id : undefined }),
     export: (item) => isPrivate(item) ? void exportOpportunity(item) : requestWrite({ intent: 'export', item }),
     share: (item) => { if (isPrivate(item)) setModal({ kind: 'share', item }); },
     claim: (item) => { if (isPrivate(item)) return; requestWrite({ intent: item.claim ? 'release' : 'claim', item }); },
@@ -1361,7 +1407,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     />
     {settingsError ? <div className="state-banner error settings-banner" role="alert">{settingsError}</div> : null}
     <div className="radar-workspace"><div className="radar-content">
-      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} imported={importedRows} onOpenImported={openImportedRow} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} bidSlot={bidSlot} quota={dailyQuota(usage, usageAccess)} bidImported={bidImported} /></>}
+      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} imported={importedRows} onOpenImported={openImportedRow} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={null} task={selectedTaskView} generating={selectedId ? submittingIds.has(selectedId) : false} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} onRetryHydrate={() => { if (selectedId) taskSupervisor.retryHydrate(selectedId); }} bidSlot={bidSlot} quota={dailyQuota(usage, usageAccess)} bidImported={bidImported} /></>}
     </div>
     {/* 收起态不用 display:none：面板继续参与布局，聊天里的滚动/测量（自动贴底、消息高度）
         才不会因为开关而失真。可见性交给 CSS 的 visibility + 位移，交互交给 inert。 */}
@@ -1476,7 +1522,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     {notice ? <RadarToast message={notice} onClose={() => setNotice(null)} /> : null}
     </div>
     <ManualDrawer open={manualOpen} onClose={() => setManualOpen(false)} onSave={saveManual} onRecognize={recognize} privateModelAllowed={privacy.privateModelAllowed} onPrivacyChange={(value) => void changePrivacy('privateModelAllowed', value)} busy={busy} />
-    {modal?.kind === 'generate' ? <ConfirmModal title={modal.item.hasDetail ? '重新生成团队详评' : '生成团队详评'} confirmLabel="确认并生成" busy={busy} onClose={() => setModal(null)} onConfirm={() => void generate(modal.item)}>{generateQuotaWarning ? <div className="quota-warning" data-testid="quota-warning">{generateQuotaWarning}</div> : null}<p data-testid="generate-what">{GENERATE_CONFIRM_NOTE}</p><p>预计成本 ¥{modal.cost ?? 2} · 约 1–3 分钟 · 缓存优先</p><p className="form-hint" data-testid="quota-scope">{quotaScopeNote()}取消不会发起请求。</p></ConfirmModal> : null}
+    {modal?.kind === 'generate' ? <ConfirmModal title={modal.item.hasDetail ? '重新生成团队详评' : '生成团队详评'} confirmLabel="确认并生成" busy={busy || submittingIds.has(modal.item.id)} onClose={() => setModal(null)} onConfirm={() => void generate(modal.item)}>{generateQuotaWarning ? <div className="quota-warning" data-testid="quota-warning">{generateQuotaWarning}</div> : null}<p data-testid="generate-what">{GENERATE_CONFIRM_NOTE}</p><p>预计成本 ¥{modal.cost ?? 2} · 约 1–3 分钟 · 缓存优先</p><p className="form-hint" data-testid="quota-scope">{quotaScopeNote()}取消不会发起请求。</p></ConfirmModal> : null}
     {pendingWrite && writeCopy ? <ConfirmModal
       title={writeCopy.title}
       confirmLabel={writeCopy.confirmLabel}

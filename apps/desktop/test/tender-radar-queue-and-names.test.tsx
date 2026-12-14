@@ -7,10 +7,11 @@
  *  ④ 键缺失 / 垃圾值 → DOM 里没有 null、undefined、NaN、「排队第 位」、「预计约 0 分钟」。
  *  ⑤ `followUp.ownerName` / 时间线 `actorName` 优先；缺失仍「某成员」+ id 进 title；不印裸 UUID。
  */
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AnalysisProgress, TenderDetail, TenderTimelineItem } from '@sparkii/connectors';
 import { RadarDetail, type DetailActions } from '../agents/tender-radar/surface/components/radar-detail.js';
+import type { AnalysisTaskView } from '../agents/tender-radar/surface/analysis-task-store.js';
 import { analysisTiming, type Opportunity } from '../agents/tender-radar/surface/model.js';
 
 const UUID = '8f3c2a10-5d4b-4c9e-9a71-6b2c0d9e4f11';
@@ -47,11 +48,12 @@ function detailActions(timeline: TenderTimelineItem[] = []): DetailActions {
   };
 }
 
-function renderDetail(options: { item?: TenderDetail; progress?: AnalysisProgress | null; timeline?: TenderTimelineItem[]; analysis?: null } = {}) {
+function renderDetail(options: { item?: TenderDetail; progress?: AnalysisProgress | null; timeline?: TenderTimelineItem[]; analysis?: null; task?: AnalysisTaskView | null; onRetryHydrate?: () => void; generating?: boolean } = {}) {
   const item = options.item ?? itemOf();
   render(<RadarDetail
     item={item as unknown as Opportunity} items={[item as unknown as Opportunity]} notes={[]}
-    analysis={options.analysis ?? null} progress={options.progress ?? null}
+    analysis={options.analysis ?? null} progress={options.progress ?? null} task={options.task}
+    onRetryHydrate={options.onRetryHydrate} generating={options.generating}
     busy={false} error={null} onError={vi.fn()} onSelect={vi.fn()} actions={detailActions(options.timeline)}
     localContactAvailable={false}
   />);
@@ -201,5 +203,49 @@ describe('⑤ 认领人名字：followUp.ownerName 优先，缺失兜底', () =>
     expect(fallback.textContent).toContain('某成员');
     expect(fallback.textContent).not.toMatch(UUID_PATTERN);
     expect(fallback.getAttribute('title')).toContain(UUID);
+  });
+});
+
+describe('⑥ hydrating / reconnecting / undefined progress UI copy (item 266)', () => {
+  const taskOf = (extra: Partial<AnalysisTaskView> = {}): AnalysisTaskView => ({
+    analysisId: 'AN-1', tenderId: 'T-queue', status: 'hydrating', phase: 'hydrating', ...extra,
+  });
+
+  it('hydrating shows 正在同步分析进度… with no 0%/progress bar and disables generation', () => {
+    renderDetail({ task: taskOf(), item: itemOf({ analysisSummary: { analysisId: 'AN-1', type: 'team', version: 1, status: 'running', createdAt: '2026-12-01T00:00:00Z' } } as never) });
+    expect(screen.getByTestId('analysis-hydrating').textContent).toContain('正在同步分析进度…');
+    expect(document.querySelector('.progress-bar')).toBeNull();
+    expect(visibleText()).not.toContain('0%');
+    expect((screen.getByTestId('generate-detail') as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByTestId('team-generate')).toBeNull();
+  });
+
+  it('hydrating-error shows retry copy and invokes the retry callback without staying stuck', () => {
+    const retry = vi.fn();
+    renderDetail({ task: taskOf({ phase: 'hydrating-error', hydratingError: '网络中断' }), onRetryHydrate: retry });
+    expect(screen.getByTestId('hydrate-error').textContent).toContain('读取进度失败');
+    fireEvent.click(screen.getByTestId('hydrate-retry'));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconnecting keeps the last percent with a phase note and never paints 0%', () => {
+    renderDetail({ task: taskOf({ status: 'running', phase: 'reconnecting', progress: 45 }) });
+    expect(screen.getByText('45%')).toBeTruthy();
+    expect(screen.getByTestId('progress-phase').textContent).toMatch(/重连中|重新获取进度/);
+    expect(visibleText()).not.toContain('0%');
+    expect((screen.getByTestId('generate-detail') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('running with undefined progress uses sync copy and no percent/bar', () => {
+    renderDetail({ task: taskOf({ status: 'running', phase: 'live' }) });
+    expect(screen.getByText('正在同步分析进度…')).toBeTruthy();
+    expect(document.querySelector('.progress-bar')).toBeNull();
+    expect(visibleText()).not.toContain('%');
+  });
+
+  it('generating (per-tender submitting) disables generation even without an active entry', () => {
+    renderDetail({ task: null, generating: true });
+    expect((screen.getByTestId('generate-detail') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('team-generate') as HTMLButtonElement).disabled).toBe(true);
   });
 });

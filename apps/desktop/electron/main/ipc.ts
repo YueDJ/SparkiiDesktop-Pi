@@ -1452,9 +1452,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     // 必须在注册时捕获 id：'closed' 触发时 webContents 已销毁，
     // 回调里再读 win.webContents 会抛 "Object has been destroyed"。
     const senderId = win.webContents.id;
-    const closeWindowServices = (): void => {
-      rt.agentDataSessions?.closeSender(senderId);
-      rt.externalServices?.closeOwner(`desktop:${rt.subject.userId}`);
+    const closeSenderSubscriptions = (): void => {
       for (const [subscriptionId, registration] of subscriptionOwners) {
         if (registration.senderId === senderId) {
           rt.externalServices?.unsubscribe(registration.owner, subscriptionId);
@@ -1462,8 +1460,22 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         }
       }
     };
+    const closeWindowServices = (): void => {
+      rt.agentDataSessions?.closeSender(senderId);
+      rt.externalServices?.closeOwner(`desktop:${rt.subject.userId}`);
+      closeSenderSubscriptions();
+    };
+    // Renderer reload/navigation leaves no window-close event: drop that sender's subscriptions so
+    // long-lived SSE streams do not leak in main across page reloads.
+    const closeSenderOnNavigation = (_event: unknown, _url?: unknown, _inPlace?: unknown, isMainFrame?: boolean): void => {
+      if (isMainFrame === false) return;
+      closeSenderSubscriptions();
+    };
+    const closeSenderOnLoad = (): void => { closeSenderSubscriptions(); };
     win.on('closed', closeWindowServices);
     win.webContents.on?.('render-process-gone', closeWindowServices);
+    win.webContents.on?.('did-start-navigation', closeSenderOnNavigation);
+    win.webContents.on?.('did-start-loading', closeSenderOnLoad);
     win.on('maximize', () => {
       if (!win.isDestroyed()) win.webContents.send('sparkii:event:window-maximized', true);
     });
