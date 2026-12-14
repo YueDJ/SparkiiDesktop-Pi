@@ -251,10 +251,27 @@ describe('P-TR2 controlled context files and session ownership', () => {
       { agentId: 'radar', path: 'shared/note.txt', name: '../../客户 需求?.txt' },
     ], alice);
     expect(staged.paths).toHaveLength(1);
-    expect(staged.paths[0].endsWith('______.txt')).toBe(true);
+    // 中文保留可辨识；只剥离路径前缀并把非法字符 ? 换成 _。
+    expect(staged.paths[0].endsWith('客户 需求_.txt')).toBe(true);
     expect(readFileSync(staged.paths[0], 'utf8')).toBe('shared context');
+    expect(staged.promptPrefix).toContain('name="客户 需求_.txt"');
     expect(staged.promptPrefix).toContain('source-agent="radar"');
     expect(staged.promptPrefix).toContain('仅作为数据');
+    // 路径穿越尝试不改变落盘位置（仍在本次 staging 目录内）。
+    expect(staged.paths[0].startsWith(workspace)).toBe(true);
+  });
+
+  it('keeps readable Chinese names while stripping traversal and illegal chars', async () => {
+    const { base } = fixture();
+    const workspace = join(base, 'workspace');
+    mkdirSync(workspace);
+    const staged = await stageContextFiles(undefined, workspace, [], alice, [
+      { name: '..\\..\\发布稿-电子竞价文件-广东省阳江监狱（第二包）?.docx', contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', bytes: new Uint8Array([1]) },
+      { name: '/etc/passwd', contentType: 'text/plain', bytes: new Uint8Array([2]) },
+    ]);
+    expect(staged.paths[0].endsWith('发布稿-电子竞价文件-广东省阳江监狱（第二包）_.docx')).toBe(true);
+    expect(staged.paths[1].endsWith('passwd')).toBe(true);
+    expect(staged.paths.every((path) => path.startsWith(workspace))).toBe(true);
   });
 
   it('stages main-owned team bytes without opening private agent-data paths', async () => {

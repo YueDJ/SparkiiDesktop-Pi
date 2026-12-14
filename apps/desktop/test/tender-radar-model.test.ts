@@ -117,11 +117,17 @@ describe('Tender Radar privacy and scope', () => {
     expect(data.overlays).toEqual({ T2: [] });
     expect('cachedTenders' in data).toBe(false);
   });
-  it('excludes personal notes from local exports', () => {
-    const notes: PersonalNote[] = [{ id: 'n', tenderId: 'M1', text: '私人批注不能导出', createdAt: '', basedOn: 0 }];
-    expect(localExport(manual)).toContain('我的商机');
-    expect(localExport(manual)).not.toContain(notes[0].text);
-    expect(localExport(manual)).not.toContain('我的补充');
+  it('includes the current opportunity notes in local exports', () => {
+    const notes: PersonalNote[] = [{ id: 'n', tenderId: 'M1', text: '本地批注文本', anchor: 'announcement:p1', createdAt: '2026-12-16T08:00:00.000Z', basedOn: 0 }];
+    const withoutNotes = localExport(manual);
+    const withNotes = localExport(manual, notes);
+    expect(withoutNotes).toContain('我的商机');
+    expect(withoutNotes).not.toContain('我的补充');
+    expect(withNotes).not.toBe(withoutNotes);
+    expect(withNotes).toContain('我的补充');
+    expect(withNotes).toContain('本地批注文本');
+    expect(withNotes).toContain('announcement:p1');
+    expect(withNotes).toContain('2026-12-16T08:00:00.000Z');
   });
   it('parses pasted announcements and scores them locally without model or network', () => {
     const parsed = parseAnnouncementLocally('某校园直饮水采购\n预算 80 万元，截止 2026-12-20，地区：广州市');

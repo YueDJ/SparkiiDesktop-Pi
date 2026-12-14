@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
+import { sanitizeFileName } from '../../shared/safe-filename.js';
 import type { AgentDataFileRef } from '../preload/api-types.js';
 import type { AgentDataPrincipal, AgentDataService } from './agent-data-service.js';
 
@@ -14,7 +15,8 @@ export const HANDOFF_FILE = 'handoff.json';
 
 function safeName(name: string): string {
   if (name.length > 1024) throw new Error('invalid context file name');
-  const value = basename(name.replace(/\\/g, '/')).replace(/[^A-Za-z0-9._-]/g, '_').replace(/^[. ]+/, '');
+  // 保留中文/编号等可辨识字符，只剥离路径与非法字符（见 shared/safe-filename.ts）。
+  const value = sanitizeFileName(name);
   if (!value || value.length > 180 || value === '.' || value === '..') throw new Error('invalid context file name');
   return value;
 }

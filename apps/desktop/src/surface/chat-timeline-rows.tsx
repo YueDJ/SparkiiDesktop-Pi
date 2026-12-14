@@ -9,7 +9,7 @@
  * 三个物理副本（平台 standard-chat、标书 standard-chat-bid、雷达 radar-chat-surface）共用本模块，
  * 侧栏差异只有调用处传进来的 `label`（工具名人话化）与 `skillNames`。
  */
-import { memo, type ReactNode } from 'react';
+import { memo, useState, type ReactNode } from 'react';
 import {
   ChatMessage,
   LifecycleCard,
@@ -24,6 +24,7 @@ import {
   type RecognitionQualityValue,
 } from '@sparkii/ui';
 import type { CustomSessionEntry } from './contract.js';
+import { parseUserContextMessage } from './context-message.js';
 
 export type AssistantChatEntry = {
   kind: 'message';
@@ -58,6 +59,34 @@ export const AssistantRow = memo(function AssistantRow({
 });
 
 export const UserRow = memo(function UserRow({ text, skillNames }: { text: string; skillNames?: readonly string[] }) {
+  const [openSegment, setOpenSegment] = useState<number | null>(null);
+  const contextMessage = parseUserContextMessage(text);
+  if (contextMessage.segments.length > 0) {
+    const body = contextMessage.body;
+    return (
+      <ChatMessage role="user" text={body}>
+        <div className="ui-user-context" data-testid="user-context">
+          {contextMessage.segments.map((segment, index) => (
+            <div key={`${segment.kind}:${index}`} className="ui-user-context-seg">
+              <button
+                type="button"
+                className="ui-user-context-summary"
+                data-testid="user-context-summary"
+                aria-expanded={openSegment === index}
+                onClick={() => setOpenSegment((current) => current === index ? null : index)}
+              >
+                {segment.summary} · {openSegment === index ? '收起' : '查看'}
+              </button>
+              {openSegment === index && (
+                <pre className="ui-user-context-raw" data-testid="user-context-raw">{segment.raw}</pre>
+              )}
+            </div>
+          ))}
+          {body ? <div className="ui-user-context-body">{body}</div> : null}
+        </div>
+      </ChatMessage>
+    );
+  }
   const parsed = parseLeadingSkillSlash(text, skillNames);
   if (!parsed) return <ChatMessage role="user" text={text} />;
   return (

@@ -62,11 +62,38 @@ export interface Conflict {
   upload: number | string;
 }
 
+export type DimensionStatus =
+  | 'evaluated'
+  | 'not_submitted'
+  | 'no_records_in_window'
+  | 'submitted_no_records';
+
+export interface DimensionEvaluation {
+  status: DimensionStatus;
+  submitted: boolean;
+  /** 已提交该维度的明细行数。 */
+  rows: number;
+  /** 落在所选窗口内的明细行数（量维度无时间窗口，等同 rows）。 */
+  inWindow: number;
+}
+
+export interface PackRanges {
+  usageDays: 30 | 90 | 180;
+  priceMonths: 6 | 12 | 24;
+  transitDays: 15 | 30 | 60;
+}
+
 export interface EvaluationSnapshot {
   lines: JoinedLine[];
   hits: RuleHit[];
   closed: { qty: boolean; price: boolean; time: boolean; compliance: boolean };
   conflicts: Conflict[];
+  /**
+   * 区分「未提交对照表」与「已提交但所选窗口内无记录」；
+   * 旧会话的 evaluation 快照可能没有该字段，界面按 closed 回退到旧文案。
+   */
+  dimensions?: { qty: DimensionEvaluation; price: DimensionEvaluation; time: DimensionEvaluation };
+  windows?: PackRanges;
   banner?: string;
 }
 
@@ -75,6 +102,6 @@ export interface PackInput {
   facts: FactTables;
   rules: Rules;
   policyKb: PolicyKb;
-  ranges: { usageDays: 30 | 90 | 180; priceMonths: 6 | 12 | 24; transitDays: 15 | 30 | 60 };
+  ranges: PackRanges;
   asOf: string;
 }

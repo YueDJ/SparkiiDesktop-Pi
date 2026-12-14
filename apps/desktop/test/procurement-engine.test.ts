@@ -88,6 +88,54 @@ describe('evaluatePack', () => {
     expect(thin.closed).toEqual({ qty: true, price: true, time: true, compliance: true });
     expect(thin.hits.some((h) => h.ruleId === 'completeness.dims-closed')).toBe(true);
     expect(thin.banner).toMatch(/未评估/);
+    expect(thin.dimensions).toMatchObject({
+      qty: { status: 'not_submitted', submitted: false },
+      price: { status: 'not_submitted', submitted: false },
+      time: { status: 'not_submitted', submitted: false },
+    });
+  });
+
+  it('distinguishes not submitted from submitted-but-no-records-in-selected-window', () => {
+    const notSubmitted = evaluatePack({
+      plan: [brick],
+      facts: { stock: [], usage: [], deals: [], transit: [] },
+      rules: DEFAULT_RULES, policyKb: null, ranges, asOf: '2026-09-14',
+    });
+    expect(notSubmitted.dimensions?.time.status).toBe('not_submitted');
+    expect(notSubmitted.dimensions?.price.status).toBe('not_submitted');
+
+    const outOfWindow = evaluatePack({
+      plan: [brick],
+      facts: {
+        stock: [],
+        usage: [],
+        deals: [{ code: 'SP-203', unitPrice: 2410, at: '2024-01-01', source: 'upload' }],
+        transit: [{ code: 'SP-203', qty: 36, ref: 'PO-883', at: '2026-07-01', source: 'upload' }],
+      },
+      rules: DEFAULT_RULES,
+      policyKb: null,
+      ranges: { usageDays: 90, priceMonths: 12, transitDays: 30 },
+      asOf: '2026-09-14',
+    });
+    expect(outOfWindow.closed.time).toBe(true);
+    expect(outOfWindow.closed.price).toBe(true);
+    expect(outOfWindow.dimensions?.time).toMatchObject({ status: 'no_records_in_window', submitted: true, rows: 1, inWindow: 0 });
+    expect(outOfWindow.dimensions?.price).toMatchObject({ status: 'no_records_in_window', submitted: true, rows: 1, inWindow: 0 });
+    expect(outOfWindow.windows).toEqual({ usageDays: 90, priceMonths: 12, transitDays: 30 });
+
+    // 窗口内有记录时是「已提交但没匹配到本计划物料」，不是“未提交”也不是“窗口内无记录”。
+    const otherCode = evaluatePack({
+      plan: [brick],
+      facts: {
+        stock: [], usage: [], deals: [],
+        transit: [{ code: 'RM-001', qty: 36, ref: 'PO-883', at: '2026-09-02', source: 'upload' }],
+      },
+      rules: DEFAULT_RULES,
+      policyKb: null,
+      ranges: { usageDays: 90, priceMonths: 12, transitDays: 30 },
+      asOf: '2026-09-14',
+    });
+    expect(otherCode.dimensions?.time).toMatchObject({ status: 'submitted_no_records', submitted: true, rows: 1, inWindow: 1 });
   });
 
   it('closes qty/price/time for a line without material code', () => {

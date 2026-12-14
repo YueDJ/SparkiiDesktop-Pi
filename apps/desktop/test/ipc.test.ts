@@ -5790,7 +5790,7 @@ describe('ipc provider handlers', () => {
     rt.agentData = { read, write, list, delete: remove } as never;
     const handlers = await registeredHandlers();
 
-    for (const path of ['privacy/epoch.json', 'privacy\\sessions\\s1.json', 'PRIVACY/epoch.json']) {
+    for (const path of ['privacy/epoch.json', 'privacy\\sessions\\s1.json', 'PRIVACY/epoch.json', 'privacy/session-flags/s1.json']) {
       expect(await handlers.get('sparkii:agentDataRead')!(null, 'tender-radar', path))
         .toMatchObject({ ok: false, error: { code: 'RESERVED_PATH' } });
       expect(await handlers.get('sparkii:agentDataWrite')!(null, 'tender-radar', path, '{}'))

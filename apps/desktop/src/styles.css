@@ -246,6 +246,14 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
 .knowledge-sources { display: flex; flex-direction: column; align-items: flex-start; gap: var(--spacing-xs); }
 .knowledge-source-btn { border: none; background: none; padding: 0; color: var(--color-primaryText); cursor: pointer; font-size: var(--font-size-sm); text-align: left; }
 .knowledge-source-btn:hover { text-decoration: underline; }
+.knowledge-source-btn:disabled { opacity: .65; cursor: progress; text-decoration: none; }
+.knowledge-source-error {
+  margin: var(--spacing-xs) 0 0;
+  color: var(--color-risk);
+  font-size: var(--font-size-sm);
+  overflow-wrap: anywhere;
+}
+.knowledge-source-ok { margin: var(--spacing-xs) 0 0; color: var(--color-textMuted); font-size: var(--font-size-xs); }
 .pi-lifecycle-card { align-self: flex-start; max-width: min(680px, 92%); width: fit-content; min-width: 0; border: none; border-left: 2px solid var(--color-borderStrong); background: transparent; padding: 1px var(--spacing-xs); display: flex; flex-direction: column; gap: 2px; box-shadow: none; font-size: var(--font-size-xs); color: var(--color-textSecondary); }
 .pi-lifecycle-card--running { border-left: 2px solid var(--color-primaryText); }
 .pi-lifecycle-card--ok { border-left: 2px solid var(--color-ok); }

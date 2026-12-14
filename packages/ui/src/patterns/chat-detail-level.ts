@@ -82,14 +82,31 @@ const EVENT_MIN_LEVEL: Record<string, ChatDetailLevel | undefined> = {
   summarization_retry_finished: 'debug',
 };
 
-function toolResultIsImportant(result: unknown): boolean {
-  if (!result || typeof result !== 'object') return false;
-  const rec = result as Record<string, unknown>;
+function hasFailureCode(rec: Record<string, unknown>): boolean {
   const exitCode = rec.exitCode;
-  if ((typeof exitCode === 'number' && exitCode !== 0) || (typeof exitCode === 'string' && exitCode !== '0')) {
-    return true;
-  }
-  return rec.ok === false || rec.success === false || rec.error !== undefined;
+  return (typeof exitCode === 'number' && exitCode !== 0)
+    || (typeof exitCode === 'string' && exitCode !== '0');
+}
+
+/**
+ * 工具结果真实是否失败：同时看顶层与 Pi 包装（`{ content: [{ text: '<json>' }] }` / history toolResult），
+ * 不只看 `isError` 事件位 —— 历史 JSONL 与返回 `{ ok: false }` 的工具都不能被画成「完成」。
+ */
+export function toolResultFailed(result: unknown): boolean {
+  const raw = asRecord(result);
+  if (raw && hasFailureCode(raw)) return true;
+  const body = unwrapToolResult(result);
+  if (!body) return false;
+  if (hasFailureCode(body)) return true;
+  if (body.ok === false || body.success === false) return true;
+  if (body.error !== undefined && body.error !== null) return true;
+  if (body.approved === false && typeof body.status === 'string'
+    && ['denied', 'expired', 'failed'].includes(body.status)) return true;
+  return false;
+}
+
+function toolResultIsImportant(result: unknown): boolean {
+  return toolResultFailed(result);
 }
 
 export function isDocumentReadTool(name: string | undefined): boolean {

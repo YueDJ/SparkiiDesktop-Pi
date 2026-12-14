@@ -251,4 +251,63 @@ describe('tender radar local actions', () => {
     expect((await load(hub))?.privacyRevision).toBe(2);
     expect(principal.sessionId).toBe('session-1');
   });
+
+  it('persists and reads validated per-session privacy flags on disk through the main action', async () => {
+    const { hub, agentData } = fixture();
+    const record = {
+      privateModelAllowed: true,
+      personalContextAllowed: false,
+      recordedAt: '2026-12-16T00:00:00.000Z',
+      lastContext: { mode: 'tender' as const, tenderId: 'T-1' },
+    };
+    expect(await hub.invokeLocalAction(OWNER, 'tender-radar', 'session.flags.write', { sessionId: 'session-1', record }))
+      .toEqual({ ok: true, data: { record } });
+    const stored = await agentData.read('tender-radar', 'privacy/session-flags/session-1.json', { principalId: 'user-1', sessionId: 'session-1' });
+    expect(stored.ok && JSON.parse(stored.content)).toEqual(record);
+    expect(await hub.invokeLocalAction(OWNER, 'tender-radar', 'session.flags.read', { sessionId: 'session-1' }))
+      .toEqual({ ok: true, data: { record } });
+    // Missing or corrupt ledgers read as "no record", never as guessed defaults.
+    expect(await hub.invokeLocalAction('desktop:user-1', 'tender-radar', 'session.flags.read', { sessionId: 'session-missing' }))
+      .toEqual({ ok: true, data: { record: null } });
+    expect(await agentData.write('tender-radar', 'privacy/session-flags/session-1.json', 'not json', { principalId: 'user-1', sessionId: 'session-1' }))
+      .toEqual({ ok: true });
+    expect(await hub.invokeLocalAction(OWNER, 'tender-radar', 'session.flags.read', { sessionId: 'session-1' }))
+      .toEqual({ ok: true, data: { record: null } });
+  });
+
+  it('rejects malicious session ids, invalid flag schemas and cross-session access', async () => {
+    const { hub, agentData, runtime } = fixture();
+    const record = { privateModelAllowed: true, personalContextAllowed: true, recordedAt: '2026-12-16T00:00:00.000Z' };
+    for (const sessionId of ['../other', 'a/b', 'a\\b', '', 7, null]) {
+      expect(await hub.invokeLocalAction(OWNER, 'tender-radar', 'session.flags.read', { sessionId }))
+        .toMatchObject({ ok: false, error: { code: 'INVALID_ARGS' } });
+      expect(await hub.invokeLocalAction(OWNER, 'tender-radar', 'session.flags.write', { sessionId, record }))
+        .toMatchObject({ ok: false, error: { code: 'INVALID_ARGS' } });
+    }
+    for (const bad of [
+      null,
+      { privateModelAllowed: 'yes', personalContextAllowed: false, recordedAt: '' },
+      { privateModelAllowed: true, personalContextAllowed: false },
+      { privateModelAllowed: true, personalContextAllowed: false, recordedAt: '' , lastContext: { mode: 'tmr' } },
+      { privateModelAllowed: true, personalContextAllowed: false, recordedAt: '', lastContext: { mode: 'tender', tenderId: 9 } },
+    ]) {
+      expect(await hub.invokeLocalAction(OWNER, 'tender-radar', 'session.flags.write', { sessionId: 'session-1', record: bad }))
+        .toMatchObject({ ok: false, error: { code: 'INVALID_ARGS' } });
+    }
+    // A session-scoped principal cannot read or overwrite another session's ledger.
+    runtime.agentDataSessions!.register('session-2', 'user-1');
+    expect(await hub.invokeLocalAction(OWNER, 'tender-radar', 'session.flags.write', { sessionId: 'session-2', record }))
+      .toMatchObject({ ok: false, error: { code: 'PRINCIPAL_DENIED' } });
+    expect(await hub.invokeLocalAction('session:session-1', 'tender-radar', 'session.flags.read', { sessionId: 'session-2' }))
+      .toMatchObject({ ok: false, error: { code: 'PRINCIPAL_DENIED' } });
+    // The desktop principal of the same user keeps read access to history sessions.
+    expect(await hub.invokeLocalAction('desktop:user-1', 'tender-radar', 'session.flags.read', { sessionId: 'session-2' }))
+      .toEqual({ ok: true, data: { record: null } });
+    // Another principal has a separate namespace and cannot see user-1's session flags.
+    runtime.agentDataSessions!.register('session-other', 'user-2');
+    expect(await hub.invokeLocalAction('session:session-other', 'tender-radar', 'session.flags.read', { sessionId: 'session-other' }))
+      .toEqual({ ok: true, data: { record: null } });
+    expect(await agentData.read('tender-radar', 'privacy/session-flags/session-other.json', { principalId: 'user-2', sessionId: 'session-other' }))
+      .toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+  });
 });

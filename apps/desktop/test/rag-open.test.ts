@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readdir } from 'node:fs/promises';
 import { fetchAndCacheDocument } from '../electron/main/rag-open.js';
 
 let dirs: string[] = [];
@@ -94,5 +95,41 @@ describe('fetchAndCacheDocument', () => {
       fileName: 'a.pdf',
     });
     expect(out.path.startsWith(cacheDir)).toBe(true);
+  });
+
+  it('caches a 20MB document in full on success', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'rag-cache-'));
+    dirs.push(cacheDir);
+    const bytes = new Uint8Array(20 * 1024 * 1024);
+    bytes[0] = 1;
+    bytes[bytes.length - 1] = 2;
+    const fetchDocument = vi.fn(async () => bytes);
+    const out = await fetchAndCacheDocument({
+      client: { fetchDocument },
+      cacheDir,
+      backend: 'sparkiirag',
+      datasetId: 'ds',
+      documentId: 'big',
+      fileName: '大文档.pdf',
+    });
+    expect((await readFile(out.path)).byteLength).toBe(bytes.byteLength);
+    expect(fetchDocument).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves no cache file when the download fails or times out', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'rag-cache-'));
+    dirs.push(cacheDir);
+    for (const [id, message] of [['fail', '原文下载失败（HTTP 500）'], ['slow', '原文下载超时（180 秒）']] as const) {
+      const fetchDocument = vi.fn(async () => { throw new Error(message); });
+      await expect(fetchAndCacheDocument({
+        client: { fetchDocument },
+        cacheDir,
+        backend: 'sparkiirag',
+        datasetId: 'ds',
+        documentId: id,
+        fileName: '文档.pdf',
+      })).rejects.toThrow(message);
+    }
+    expect(await readdir(cacheDir)).toEqual([]);
   });
 });

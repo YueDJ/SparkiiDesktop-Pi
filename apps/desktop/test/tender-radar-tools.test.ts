@@ -777,7 +777,7 @@ describe('P-TR2 controlled team attachment handoff', () => {
     const result = await context.hub.loadImportAttachments({
       owner: OWNER, serviceId: TENDER_RADAR_SERVICE, targetTenderId: 'T-1', target: verifiedTarget, action: 'bid.create_project',
     });
-    expect(result).toMatchObject({ ok: true, files: [{ name: '______.pdf', contentType: 'application/pdf' }] });
+    expect(result).toMatchObject({ ok: true, files: [{ name: '招标 需求.pdf', contentType: 'application/pdf' }] });
     if (result.ok) expect(new Uint8Array(result.files[0].bytes)).toEqual(new Uint8Array([7, 8, 9]));
     // 一次附件 GET，**没有**第二次 `GET /v1/tenders/T-1`、没有 `/v1/me`。
     expect(context.calls.map((call) => `${call.method} ${new URL(call.url).pathname}`))

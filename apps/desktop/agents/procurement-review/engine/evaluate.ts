@@ -1,6 +1,7 @@
 import { joinLines, subtractDays, subtractMonths } from './join.js';
 import type {
   Conflict,
+  DimensionEvaluation,
   EvaluationSnapshot,
   FactTables,
   JoinedLine,
@@ -291,6 +292,31 @@ export function evaluatePack(input: PackInput): EvaluationSnapshot {
     compliance: input.policyKb === null,
   };
 
+  // 每个维度都有“提交了但没算出来”的独立原因：没交表 vs 交了但所选窗口内无记录 vs 窗口内有但没匹配。
+  const priceCutoff = subtractMonths(input.asOf, input.ranges.priceMonths);
+  const transitCutoff = subtractDays(input.asOf, input.ranges.transitDays);
+  const qtyRows = input.facts.stock.length + input.facts.usage.length;
+  const priceRows = input.facts.deals.length;
+  const priceInWindow = input.facts.deals.filter((d) => d.at >= priceCutoff).length;
+  const transitRows = input.facts.transit.length;
+  const transitInWindow = input.facts.transit.filter((t) => !t.at || t.at >= transitCutoff).length;
+  const dimensionOf = (
+    isClosed: boolean,
+    rows: number,
+    inWindow: number,
+    windowed: boolean,
+  ): DimensionEvaluation => {
+    if (!isClosed) return { status: 'evaluated', submitted: rows > 0, rows, inWindow };
+    if (rows === 0) return { status: 'not_submitted', submitted: false, rows, inWindow };
+    if (windowed && inWindow === 0) return { status: 'no_records_in_window', submitted: true, rows, inWindow };
+    return { status: 'submitted_no_records', submitted: true, rows, inWindow };
+  };
+  const dimensions = {
+    qty: dimensionOf(closed.qty, qtyRows, qtyRows, false),
+    price: dimensionOf(closed.price, priceRows, priceInWindow, true),
+    time: dimensionOf(closed.time, transitRows, transitInWindow, true),
+  };
+
   let banner: string | undefined;
   if (closed.qty && closed.price && closed.time) {
     hits.push({
@@ -310,6 +336,8 @@ export function evaluatePack(input: PackInput): EvaluationSnapshot {
     hits,
     closed,
     conflicts: joinConflicts,
+    dimensions,
+    windows: input.ranges,
     banner,
   };
 }

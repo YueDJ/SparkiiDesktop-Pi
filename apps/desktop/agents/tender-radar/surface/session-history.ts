@@ -7,7 +7,8 @@ import { isContextMode, type ContextMode, type PrivacyFlags } from './model.js';
  * 是否已隔离），它不回答"这条会话当时开着哪几个开关"。所以面板在同一层的
  * `privacy/session-flags/<id>.json` 里记一份账本：开/关两个布尔标记（采用前必须核对），
  * 加上最后用过的上下文模式与商机 id；没有批注、联系人、商机正文或对话行，
- * 不越过本地私人数据（personal/store.json）的边界，也不新增 IPC。
+ * 不越过本地私人数据（personal/store.json）的边界；读写经主进程校验的 connectorLocalAction
+ * （`session.flags.read/write`），renderer 不直接触碰主进程保留的 `privacy/` 路径。
  *
  * 采用规则：采用历史会话只会放宽设置、绝不收紧 —— 收紧会推进隐私版本，主进程的
  * sessionPromptGuard 会把刚采用的这条会话判成 SESSION_ISOLATED。因此 `next` 永远是

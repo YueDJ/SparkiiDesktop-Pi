@@ -1,4 +1,4 @@
-import { updateSettings, type AppSettings } from './settings.js';
+import { loadSettings, updateSettings, type AppSettings } from './settings.js';
 
 export const DEFAULT_RAG_BASE_URL = 'http://127.0.0.1:9380';
 
@@ -62,6 +62,27 @@ export function knowledgeFromManifest(manifest: unknown): ProfileKnowledge {
     backend: backend === 'sparkiirag' ? 'sparkiirag' : 'bm25',
     picker: knowledge?.picker === 'session' ? 'session' : 'hidden',
   };
+}
+
+/**
+ * P07：默认库 id 不在平台当前下发列表里时清掉该绑定，合法绑定原样保留。
+ * 读-改-写走 settings 串行队列，所以清理不会覆盖并发刚保存的合法新绑定。
+ */
+export async function pruneStaleRagBindings(
+  dataDir: string,
+  datasetIds: readonly string[],
+): Promise<AgentKnowledgeBinding[]> {
+  const allowed = new Set(datasetIds);
+  const before = ragFromSettings(await loadSettings(dataDir)).bindings;
+  if (before.every((binding) => allowed.has(binding.defaultDatasetId))) return before;
+  let kept = before;
+  await updateSettings(dataDir, (prev) => {
+    const latest = ragFromSettings(prev).bindings;
+    kept = latest.filter((binding) => allowed.has(binding.defaultDatasetId));
+    if (kept.length === latest.length) return prev;
+    return { ...prev, rag: { ...(prev.rag ?? {}), bindings: kept } };
+  });
+  return kept;
 }
 
 export async function patchRagSettings(

@@ -11,6 +11,7 @@
  * 解析服务未就绪）不静默：原件保留，并在导入结果里给一句人话提示。
  */
 import type { SparkiiApi } from '../../src/types/sparkii-api.js';
+import { sanitizeFileName } from '../safe-filename.js';
 import { buildIndex, loadMaterialDocs } from './project-index.js';
 
 /** 超过这个大小的二进制资料只落原件、不解析：解析会占住主线程/RPC，界面像卡死。 */
@@ -82,7 +83,7 @@ export function arrayBufferToBase64(buffer: ArrayBuffer): string {
 }
 
 function safeFileName(name: string): string {
-  return name.replace(/[^\w.\-\u4e00-\u9fa5]/g, '_') || 'imported';
+  return sanitizeFileName(name) || 'imported';
 }
 
 async function uniqueName(api: MaterialImportApi, sessionId: string, dir: string, safe: string): Promise<string> {
