@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { SparkiiRagClient } from '../src/sparkiirag/client.js';
+import { SPARKIIRAG_DOCUMENT_TIMEOUT_MS, SparkiiRagClient } from '../src/sparkiirag/client.js';
 import { ConnectorError } from '../src/types.js';
 
 function json(data: unknown, status = 200) {
@@ -198,5 +198,103 @@ describe('SparkiiRagClient', () => {
     });
     const client = new SparkiiRagClient({ baseUrl: 'http://x', apiKey: 'sk', fetch: fetchImpl as typeof fetch });
     await expect(client.fetchDocument('ds', 'doc')).resolves.toEqual(bytes);
+  });
+
+  it('fetchDocument downloads a 20MB document intact (no truncation)', async () => {
+    const bytes = new Uint8Array(20 * 1024 * 1024);
+    bytes[0] = 37;
+    bytes[bytes.length - 1] = 255;
+    const client = new SparkiiRagClient({
+      baseUrl: 'http://x',
+      apiKey: 'sk',
+      fetch: async () => new Response(bytes, { status: 200, headers: { 'content-type': 'application/pdf' } }),
+    });
+    const out = await client.fetchDocument('ds', 'big-doc');
+    expect(out.byteLength).toBe(bytes.byteLength);
+    expect(out[0]).toBe(37);
+    expect(out[out.length - 1]).toBe(255);
+  });
+
+  it('uses a configurable long timeout for document fetches while normal requests stay short', async () => {
+    expect(SPARKIIRAG_DOCUMENT_TIMEOUT_MS).toBeGreaterThan(30_000);
+    const bytes = new Uint8Array([9, 8, 7]);
+    const fetchImpl = vi.fn((url: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        resolve(String(url).includes('/documents/')
+          ? new Response(bytes, { status: 200, headers: { 'content-type': 'application/octet-stream' } })
+          : json({ code: 0, data: { chunks: [] } }));
+      }, 60);
+      init?.signal?.addEventListener('abort', () => {
+        clearTimeout(timer);
+        const error = new Error('Aborted');
+        error.name = 'AbortError';
+        reject(error);
+      }, { once: true });
+    }));
+    const client = new SparkiiRagClient({
+      baseUrl: 'http://x', apiKey: 'sk', fetch: fetchImpl as typeof fetch,
+      timeoutMs: 15, documentTimeoutMs: 250,
+    });
+    await expect(client.retrieve({ question: 'q', datasetIds: ['ds'] })).rejects.toMatchObject({ code: 'CONNECTOR_IO' });
+    await expect(client.fetchDocument('ds', 'doc')).resolves.toEqual(bytes);
+  });
+
+  it('returns an explicit timeout error when a slow document download exceeds documentTimeoutMs', async () => {
+    const client = new SparkiiRagClient({
+      baseUrl: 'http://x', apiKey: 'sk',
+      timeoutMs: 5_000,
+      documentTimeoutMs: 20,
+      fetch: (_url, init) => new Promise((_resolve, reject) => {
+        const signal = init?.signal;
+        const fail = () => {
+          const error = new Error('The operation was aborted due to timeout');
+          error.name = 'TimeoutError';
+          reject(error);
+        };
+        if (!signal) return;
+        if (signal.aborted) fail();
+        else signal.addEventListener('abort', fail, { once: true });
+      }),
+    });
+    const error = await client.fetchDocument('ds', 'slow').catch((e: unknown) => e as ConnectorError);
+    expect(error).toBeInstanceOf(ConnectorError);
+    expect(error.code).toBe('CONNECTOR_IO');
+    expect(error.message).toContain('原文下载超时');
+    expect(error.message).toContain('20 毫秒');
+  });
+
+  it('maps a timeout while reading the document body to the same explicit download error', async () => {
+    const client = new SparkiiRagClient({
+      baseUrl: 'http://x', apiKey: 'sk',
+      timeoutMs: 5_000,
+      documentTimeoutMs: 20,
+      fetch: async (_url, init) => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/pdf' }),
+        arrayBuffer: () => new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const error = new Error('The operation was aborted due to timeout');
+            error.name = 'TimeoutError';
+            reject(error);
+          }, { once: true });
+        }),
+      }) as unknown as Response,
+    });
+    const error = await client.fetchDocument('ds', 'slow-body').catch((e: unknown) => e as ConnectorError);
+    expect(error).toBeInstanceOf(ConnectorError);
+    expect(error.code).toBe('CONNECTOR_IO');
+    expect(error.message).toContain('原文下载超时');
+  });
+
+  it('returns an explicit error for a failed document download', async () => {
+    const client = new SparkiiRagClient({
+      baseUrl: 'http://x', apiKey: 'sk',
+      fetch: async () => new Response('nope', { status: 500, headers: { 'content-type': 'text/plain' } }),
+    });
+    const error = await client.fetchDocument('ds', 'doc').catch((e: unknown) => e as ConnectorError);
+    expect(error.code).toBe('CONNECTOR_IO');
+    expect(error.message).toContain('原文下载失败');
+    expect(error.message).toContain('500');
   });
 });

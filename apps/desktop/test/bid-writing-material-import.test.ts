@@ -225,6 +225,23 @@ describe('importMaterialFiles — 导入即解析', () => {
     expect(index.chunks.some((c) => c.file === 'input/附件.zip' && c.text.includes('document.read'))).toBe(true);
   });
 
+  it('keeps readable Chinese attachment names and only strips path/illegal characters', async () => {
+    const root = await tempRoot();
+    const api = makeApi(root);
+    const body = bufferOf(Buffer.from('验收资料', 'utf8'));
+
+    const out = await importMaterialFiles(api, {
+      sessionId: 's1',
+      workspacePath: root,
+      files: [{ name: '../发布稿-电子竞价文件-广东省阳江监狱（第二包）?.txt', bytes: body }],
+    });
+
+    expect(out.saved).toEqual(['发布稿-电子竞价文件-广东省阳江监狱（第二包）_.txt']);
+    expect(out.materials.map((m) => m.name)).toContain('发布稿-电子竞价文件-广东省阳江监狱（第二包）_.txt');
+    expect(await readFile(join(root, 'input', '发布稿-电子竞价文件-广东省阳江监狱（第二包）_.txt'), 'utf8')).toBe('验收资料');
+    expect(await readFile(join(root, 'input', 'manifest.md'), 'utf8')).toContain('- 发布稿-电子竞价文件-广东省阳江监狱（第二包）_.txt');
+  });
+
   it('does not clobber a file that already exists in input/', async () => {
     const root = await tempRoot();
     const api = makeApi(root);

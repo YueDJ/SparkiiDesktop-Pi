@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, it, expect, vi } from 'vitest';
 import {
   ONTO_VECTOR_SIMILARITY_WEIGHT,
+  SPARKII_ONTO_DOCUMENT_TIMEOUT_MS,
   SparkiiOntoClient,
   normalizeOntoBaseUrl,
 } from '../src/sparkiionto/client.js';
@@ -428,5 +429,51 @@ describe('SparkiiOntoClient /documents', () => {
     }));
     const client = new SparkiiOntoClient({ baseUrl: 'http://onto.example', apiKey: TOKEN, fetch: fetchImpl });
     await expect(client.fetchDocument('d', 'doc')).rejects.toMatchObject({ code: 'CONNECTOR_DENIED' });
+  });
+
+  it('uses the long document timeout rather than the short request timeout', async () => {
+    expect(SPARKII_ONTO_DOCUMENT_TIMEOUT_MS).toBeGreaterThan(30_000);
+    const bytes = Buffer.from(body('document-fetch'), 'utf8');
+    const fetchImpl = vi.fn((url: RequestInfo | URL, init?: RequestInit) => {
+      const href = String(url);
+      if (href.endsWith('/api/v1/info')) return Promise.resolve(json('info'));
+      return new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => resolve(new Response(bytes, {
+          status: 200, headers: { 'content-type': 'text/markdown; charset=utf-8' },
+        })), 60);
+        init?.signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          const error = new Error('Aborted');
+          error.name = 'AbortError';
+          reject(error);
+        }, { once: true });
+      });
+    });
+    const client = new SparkiiOntoClient({
+      baseUrl: 'http://onto.example', apiKey: TOKEN, fetch: fetchImpl as unknown as typeof fetch,
+      timeoutMs: 15, documentTimeoutMs: 250,
+    });
+    await expect(client.fetchDocument('d', 'doc')).resolves.toEqual(new Uint8Array(bytes));
+  });
+
+  it('returns an explicit timeout error for a slow document body', async () => {
+    const { fetchImpl } = routedFetch(infoRoutes({
+      '/api/v1/datasets': () => ({
+        ok: true, status: 200,
+        headers: new Headers({ 'content-type': 'application/pdf' }),
+        arrayBuffer: () => new Promise((_resolve, reject) => {
+          const error = new Error('The operation was aborted due to timeout');
+          error.name = 'TimeoutError';
+          reject(error);
+        }),
+      }) as unknown as Response,
+    }));
+    const client = new SparkiiOntoClient({
+      baseUrl: 'http://onto.example', apiKey: TOKEN, fetch: fetchImpl,
+      timeoutMs: 5_000, documentTimeoutMs: 20,
+    });
+    const error = await client.fetchDocument('d', 'doc').catch((e: unknown) => e as ConnectorError);
+    expect(error.code).toBe('CONNECTOR_IO');
+    expect(error.message).toContain('原文下载超时');
   });
 });

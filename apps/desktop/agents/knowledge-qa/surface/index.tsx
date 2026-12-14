@@ -34,6 +34,12 @@ export default function KnowledgeQaSurface(props: StandardChatProps) {
   const sessionKey = sessionId ?? `draft:${agent.id}`;
   const [bySession, setBySession] = useState<Record<string, KnowledgeSelection>>({});
   const [resolvedDefault, setResolvedDefault] = useState<KnowledgeSelection | null>(null);
+  const [openDocState, setOpenDocState] = useState<{
+    entryId: string;
+    docKey: string;
+    status: 'loading' | 'ok' | 'error';
+    message?: string;
+  } | null>(null);
   const prevSessionId = useRef(sessionId);
   const lastDecisionKey = useRef('');
   const selectionReadbacks = useRef<Map<string, Promise<KnowledgeSelection | null>>>(new Map());
@@ -179,12 +185,38 @@ export default function KnowledgeQaSurface(props: StandardChatProps) {
               streaming={entry.streaming}
               documents={turn.documents}
               citations={turn.citations}
+              openState={openDocState?.entryId === entry.id ? openDocState : null}
               onOpenDocument={(doc) => {
-                void api.openRagDocument?.({
+                const docKey = `${doc.backend ?? 'sparkiirag'}:${doc.datasetId}:${doc.documentId}`;
+                setOpenDocState({ entryId: entry.id, docKey, status: 'loading' });
+                const request = api.openRagDocument?.({
                   backend: doc.backend,
                   datasetId: doc.datasetId,
                   documentId: doc.documentId,
                   fileName: doc.documentName,
+                });
+                if (!request) {
+                  setOpenDocState({ entryId: entry.id, docKey, status: 'error', message: '当前版本不支持打开原文' });
+                  return;
+                }
+                void Promise.resolve(request).then((res) => {
+                  if (!res?.ok) {
+                    setOpenDocState({
+                      entryId: entry.id,
+                      docKey,
+                      status: 'error',
+                      message: res?.error || '无法打开原文',
+                    });
+                    return;
+                  }
+                  setOpenDocState({ entryId: entry.id, docKey, status: 'ok' });
+                }).catch((reason: unknown) => {
+                  setOpenDocState({
+                    entryId: entry.id,
+                    docKey,
+                    status: 'error',
+                    message: reason instanceof Error && reason.message ? reason.message : String(reason),
+                  });
                 });
               }}
             />

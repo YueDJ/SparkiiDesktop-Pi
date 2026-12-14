@@ -67,6 +67,28 @@ describe("buildPiRuntimeTools", () => {
     expect(JSON.parse(result.content[0].text)).toMatchObject({ ok: true, data: { items: [] } });
   });
 
+  it('marks a main-hosted read failure as isError for the runtime and UI', async () => {
+    const read = {
+      name: 'knowledge.fetch_document',
+      description: 'fetch',
+      sideEffect: 'read' as const,
+      host: 'main' as const,
+      params: { type: 'object', properties: {} },
+      handler: vi.fn(),
+    };
+    const connectorRead = vi.fn(async () => ({
+      ok: false as const,
+      error: { code: 'CONNECTOR_IO', message: '原文下载超时（180 秒）' },
+    }));
+    const tools = buildPiRuntimeTools({ tools: [read], propose: vi.fn(), connectorRead });
+    const result = await tools[0].execute('id-fail', { documentId: 'd1', datasetId: 'ds' }) as {
+      content: Array<{ text: string }>;
+      isError?: boolean;
+    };
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.content[0].text)).toMatchObject({ ok: false, error: { code: 'CONNECTOR_IO' } });
+  });
+
   it("proposes main-hosted writes instead of routing them through connector reads", async () => {
     const write = {
       name: "personal.notes.save",

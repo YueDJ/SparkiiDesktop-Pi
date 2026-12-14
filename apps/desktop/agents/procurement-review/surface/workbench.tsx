@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import type { AgentSurfaceProps, CustomSessionEntry, SessionEntry } from '../../../src/surface/contract.js';
 import { extractWorkflowResult } from '../../../src/surface/normalize.js';
-import type { EvaluationSnapshot, JoinedLine } from '../engine/types.js';
+import type { DimensionEvaluation, EvaluationSnapshot, JoinedLine, PackRanges } from '../engine/types.js';
 import { sanitizeFindings, type Finding } from './findings.js';
 import { analysisProgress, hasReviewOutput } from './progress.js';
 import { bytesToBase64, documentFromHtml, reportExportPath, reportHtml } from './report-docx.js';
@@ -108,11 +108,32 @@ function FindingCard({
   );
 }
 
+function closedCopy(
+  dimension: DimensionEvaluation | undefined,
+  windowLabel: string,
+): { status: string; body: string } {
+  if (dimension?.status === 'no_records_in_window') {
+    return {
+      status: '窗口内无记录',
+      body: `已提交，但所选${windowLabel}内无记录。`,
+    };
+  }
+  if (dimension?.status === 'submitted_no_records') {
+    return {
+      status: '已提交但无匹配',
+      body: '已提交，但所选记录没有匹配本计划物料的条目。',
+    };
+  }
+  return { status: '未评估', body: '对照未提交。' };
+}
+
 function DimPane({
   mark,
   title,
   items,
   closed,
+  dimension,
+  windowLabel = '',
   withOps,
   states,
   onReview,
@@ -121,6 +142,8 @@ function DimPane({
   title: string;
   items: Finding[];
   closed: boolean;
+  dimension?: DimensionEvaluation;
+  windowLabel?: string;
   withOps: boolean;
   states: Record<string, ReviewState>;
   onReview: (id: string, action: Exclude<ReviewState, 'none'>) => void;
@@ -128,22 +151,23 @@ function DimPane({
   const high = items.filter((f) => f.level === 'high').length;
   const done = items.filter((f) => (states[f.id] ?? 'none') !== 'none').length;
   const tone = closed ? '' : high ? 'has-high' : items.length ? 'has-mid' : 'ready';
+  const closedDetail = closed ? closedCopy(dimension, windowLabel) : null;
   const status = closed
-    ? '未评估'
+    ? closedDetail!.status
     : !items.length
       ? '无异常'
       : withOps
         ? `${done}/${items.length} 已处理`
         : (high ? `${high} 条高风险` : `${items.length} 条`);
   return (
-    <div className={`cond ${tone}`}>
+    <div className={`cond ${tone}`} data-dim={mark} data-dim-status={closed ? (dimension?.status ?? 'not_submitted') : 'evaluated'}>
       <div className="cond-top">
         <span className="mark">{mark}</span>
         <span className={`status ${closed || (high && done < items.length) ? 'wait' : 'on'}`}>{status}</span>
       </div>
       <h3>{title}</h3>
       {closed ? (
-        <p className="none">对照未提交。</p>
+        <p className="none">{closedDetail!.body}</p>
       ) : items.length ? (
         items.map((f) => (
           <FindingCard key={f.id} finding={f} withOps={withOps} state={states[f.id] ?? 'none'} onReview={onReview} />
@@ -221,6 +245,19 @@ export function Workbench({
   const time = findings.filter((f) => f.dim === 'time');
   const rule = findings.filter((f) => f.dim === 'compliance' || f.dim === 'completeness');
   const thin = snap.closed.qty && snap.closed.price && snap.closed.time;
+  const dims = snap.dimensions;
+  const closedBanner = (() => {
+    const states = [dims?.qty.status ?? 'not_submitted', dims?.price.status ?? 'not_submitted', dims?.time.status ?? 'not_submitted'];
+    const submittedCount = states.filter((s) => s !== 'not_submitted').length;
+    if (submittedCount === 0) return '对照数据未提交，数量、单价、时点未评估。';
+    if (states.some((s) => s === 'no_records_in_window')) {
+      return submittedCount === states.length
+        ? '对照数据已提交，但所选窗口内无记录，数量、单价、时点未评估。'
+        : '部分对照数据已提交但所选窗口内无记录，数量、单价、时点未评估。';
+    }
+    return '对照数据已提交但无匹配记录，数量、单价、时点未评估。';
+  })();
+  const windows: PackRanges | undefined = snap.windows;
   const blocking = highRiskBlocking(findings, states);
   const handled = findings.filter((f) => (states[f.id] ?? 'none') !== 'none').length;
   const highLeft = findings.filter((f) => f.level === 'high' && (states[f.id] ?? 'none') === 'none').length;
@@ -314,15 +351,15 @@ export function Workbench({
           )}
 
           <div className="analyze">
-            {thin ? <div className="banner">对照数据未提交，数量、单价、时点未评估。</div> : null}
+            {thin ? <div className="banner">{closedBanner}</div> : null}
             {snap.banner && !thin ? <div className="banner">{snap.banner}</div> : null}
             <div className="sheet">
               <PlanTable lines={snap.lines} snap={snap} />
             </div>
             <div className="conds">
-              <DimPane mark="量" title="数量" items={qty} closed={snap.closed.qty} withOps={review} states={states} onReview={applyReview} />
-              <DimPane mark="价" title="单价" items={price} closed={snap.closed.price} withOps={review} states={states} onReview={applyReview} />
-              <DimPane mark="时" title="时点" items={time} closed={snap.closed.time} withOps={review} states={states} onReview={applyReview} />
+              <DimPane mark="量" title="数量" items={qty} closed={snap.closed.qty} dimension={dims?.qty} withOps={review} states={states} onReview={applyReview} />
+              <DimPane mark="价" title="单价" items={price} closed={snap.closed.price} dimension={dims?.price} windowLabel={windows ? `成交 ${windows.priceMonths} 个月` : '窗口'} withOps={review} states={states} onReview={applyReview} />
+              <DimPane mark="时" title="时点" items={time} closed={snap.closed.time} dimension={dims?.time} windowLabel={windows ? `在途 ${windows.transitDays} 天` : '窗口'} withOps={review} states={states} onReview={applyReview} />
               {rule.length ? (
                 <div className={`cond rule-bar ${rule.some((f) => f.level === 'high') ? 'has-high' : 'has-mid'}`}>
                   <div className="cond-top">

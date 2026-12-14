@@ -45,6 +45,7 @@ import { NoticeStack, NoticeToast, PayloadDialog, StatusSlot } from '../../../sh
 import { unresolvedFigureBlocks } from '../../../shared/manuscript/resolve.js';
 import { blockingFindings, type ManuscriptFinding } from './manuscript-health.js';
 import { ManuscriptFindingsList, describeFindings } from './manuscript-findings.js';
+import { writeManuscriptHealthSummary } from './manuscript-health-summary.js';
 import { isPendingMaterialWarning } from '../../../shared/figures/pending-figures.js';
 import {
   pendingMaterialsPayload,
@@ -197,6 +198,8 @@ type StatusTone = 'info' | 'ok' | 'error';
  * 读的是工作区里的 project.json 与当前章节正文，两者任一读不到都落到这里。
  */
 const SESSION_LOAD_FAILED = '项目读取失败：没能读到这个项目的 project.json 或当前章节正文，可以重试一次';
+/** 体检摘要写失败不阻断已经成功的导出，但必须让用户看得见（不静默吞掉）。 */
+const HEALTH_SUMMARY_WRITE_FAILED = '体检摘要写入失败（不影响导出）';
 /**
  * 新增章节写不进去时：先说结果（大纲没变），再给下一步（同一个按钮重试）。
  * 这个按钮没有 loading 态，静默失败就完全等于「点了没反应」。
@@ -708,6 +711,10 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     (actions.focusSession ?? actions.openSession)(id);
   }, [actions]);
   const [projectSessions, setProjectSessions] = useState<SessionMeta[]>([]);
+  // 主进程推来的 `session_title` 是最新的权威标题：自动起标题后 Pi jsonl 落盘
+  // 与目录重取之间有窗口，先用这条事件即时更新本地行，后续重取也以它为准，
+  // 避免左栏停在「新会话」或被迟到的旧目录结果盖回去。
+  const sessionTitleOverridesRef = useRef(new Map<string, string>());
   const [convQuery, setConvQuery] = useState('');
   // 会话行要比对"这一行的 title 是不是只抄了项目名"。用项目列表里的 workspacePath
   // → name，而不是 activeProject：切换项目的瞬间 activeProject 可能还是上一个。
@@ -893,6 +900,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const [materialsOpen, setMaterialsOpen] = useState(false);
   /** 本次导出实际用的格式（主进程从招标要求解出来的）；null = 还没导出过。 */
   const [exportFormat, setExportFormat] = useState<CompileFormatSummary | null>(null);
+  /** 工作台导出进行中：按钮禁用 + 阻止连点并发编译。 */
+  const [workbenchExporting, setWorkbenchExporting] = useState(false);
   // 导出体检分两类显示：素材待插入是「提醒补材料」（不影响导出），
   // 其余（引用了不存在的图 / 字面编号对不上 / 格式要求没识别）才是要逐条核对的体检。
   const pendingExportWarnings = useMemo(() => exportWarnings.filter(isPendingMaterialWarning), [exportWarnings]);
@@ -900,6 +909,45 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     () => exportWarnings.filter((warning) => !isPendingMaterialWarning(warning)),
     [exportWarnings],
   );
+  // 导出/体检/素材提示都属于「当前项目的一次导出」，切项目或回列表必须清干净，
+  // 否则下一项目会带着上一项目的横幅与旧状态条（跨项目串台）。
+  // 导出请求的代际票据：离开项目/切视图时自增，在途的旧导出回调不得再写新视图。
+  const exportEpochRef = useRef(0);
+  const exportSeqRef = useRef(0);
+  const workbenchExportRef = useRef<number | null>(null);
+  const listExportRef = useRef<{ runId: number; projectId: string; epoch: number } | null>(null);
+  // 新建项目后 shell 会把 sessionId 切到新会话；这条提示属于新会话的合法状态，
+  // 清理旧项目残影时按 sessionId 命中后恢复，避免创建成功提示被清空。
+  const pendingSessionNoticeRef = useRef<{ sessionId: string; text: string } | null>(null);
+  const clearExportNotices = useCallback(() => {
+    setExportWarnings([]);
+    setExportFindings([]);
+    setExportBlocked(null);
+    setExportGate(null);
+    setExportMaterials([]);
+    setExportFormat(null);
+    setMaterialsOpen(false);
+  }, []);
+  const leaveProjectView = useCallback(() => {
+    // 作废所有在途导出（工作台 / 列表），旧结果只允许保留已写盘的产物，不许再写 UI。
+    exportEpochRef.current += 1;
+    workbenchExportRef.current = null;
+    listExportRef.current = null;
+    setWorkbenchExporting(false);
+    setExportingId(null);
+    clearExportNotices();
+    setLastExport(null);
+    setFigureReconcileNotice(null);
+    setDetailPayload(null);
+    setStatus('');
+    setStatusTone('info');
+    setVersionPanelOpen(false);
+    setWorkspaceDrawerOpen(false);
+  }, [clearExportNotices]);
+  const openProjectList = useCallback(() => {
+    leaveProjectView();
+    setView('list');
+  }, [leaveProjectView]);
   const summaryDirtyRef = useRef(false);
   // P10 — lazy file tree for the right-side drawer entries (workspaceList is
   // fenced by P1; we only request directories the user actually expands).
@@ -1275,6 +1323,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     sid: string,
     project: ProjectFile,
     only: Set<string> | null,
+    options: { rollbackDraft?: boolean } = {},
   ): Promise<ProjectFile> => {
     const files = [...new Set(project.chapters.map((c) => c.file).filter((f): f is string => Boolean(f)))];
     const previousFiles = chapterFileBasesRef.current;
@@ -1310,18 +1359,20 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         && hasChapterBody(snapshotNow.get(chapter.file) ?? ''),
       );
     });
-    if (stale.length === 0) return project;
+    if (stale.length === 0 || options.rollbackDraft === false) return project;
     const updated: ProjectFile = {
       ...project,
       chapters: setChapterStatus(project.chapters, stale.map((c) => c.id), 'draft'),
     };
     if (!(await writeProject(sid, updated))) return project;
+    const ids = stale.map((c) => c.id).join('、');
+    notify(`检测到正文已被改写：章节 ${ids} 已自动回退为草稿（原审定不再成立）`, 'info');
     return updated;
-  }, [renderFullChapters]);
+  }, [renderFullChapters, notify]);
 
   /** 整本重读（首载 / 恢复版本 / 大纲重写之后的兜底）。 */
   const refreshFullChapters = useCallback(
-    (sid: string, project: ProjectFile) => syncChaptersFromDisk(sid, project, null),
+    (sid: string, project: ProjectFile, options?: { rollbackDraft?: boolean }) => syncChaptersFromDisk(sid, project, null, options),
     [syncChaptersFromDisk],
   );
 
@@ -1363,12 +1414,24 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   //   ② 每次加载领一张代际票据，过期请求的结果整体丢弃（runExclusiveSessionLoad）；
   //   ③ 章节基线（chapterFileBasesRef / chapterIdsRef）属于上一个项目，必须一起重置，
   //      否则新项目的每个章节都会被误判成"智能体刚写出来"而集体变草稿。
+  const lastResetSessionRef = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     const guard = sessionLoadGuardRef.current;
     // 上一会话未保存的编辑：草稿文本已随每次输入落 localStorage，这里负责
     // 项目级未保存标记 + 明确告知，不能让它静默消失。
     const leavingProjectId = activeProjectIdRef.current;
     const wasDirty = chapterDirtyRef.current;
+    // 切换会话 = 切换项目：上一项目的导出/体检/素材提示与状态条必须清空，
+    // 否则下一项目会显示上一项目的横幅和旧状态（同会话重载保留本次提示）。
+    if (lastResetSessionRef.current !== sessionId) {
+      lastResetSessionRef.current = sessionId;
+      leaveProjectView();
+      const pendingNotice = pendingSessionNoticeRef.current;
+      if (pendingNotice) {
+        pendingSessionNoticeRef.current = null;
+        if (sessionId && pendingNotice.sessionId === sessionId) notify(pendingNotice.text, 'info');
+      }
+    }
     // ① 先清空上一项目的残影：不等 IO 回来。
     setActiveProject(null);
     setActiveChapter(null);
@@ -1442,14 +1505,14 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           } catch (reason) {
             if (!isCurrent()) return;
             // 导入失败：不写 project.json、不删交接单，下次进来可重试。
+            openProjectList();
             notify(`招标商机导入失败：${reason instanceof Error ? reason.message : String(reason)}`, 'error');
-            setView('list');
             return;
           }
           setStatus('');
         }
         // 没有交接单（或历史视图）：清空后回到项目列表，不装成“上一个项目”。
-        setView('list');
+        openProjectList();
         return;
       }
       const p = outcome.project;
@@ -1497,7 +1560,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       onSettled: () => setSessionLoading(false),
     });
     return () => { cancelled = true; };
-  }, [sessionId, refreshFullChapters, refreshRequirements, markChapterDirty, notify, mode, session.meta.workspacePath, sessionReload]);
+  }, [sessionId, refreshFullChapters, refreshRequirements, markChapterDirty, notify, leaveProjectView, openProjectList, mode, session.meta.workspacePath, sessionReload]);
 
   // 切会话（对话记录 / 侧栏）时，未保存的编辑不能让用户以为“保存了”：
   // 这段已并入会话加载 effect——它必须在清空残影之后、加载新项目之前处理脏编辑，
@@ -1511,7 +1574,13 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     const rows = (await api().listChatSessions?.(AGENT_ID, { includeEmpty: true })) as SessionMeta[] | undefined;
     const mine = (rows ?? [])
       .filter((r) => r.workspacePath === workspacePath)
-      .map((r) => ({ id: r.id, title: r.title, firstMessage: r.firstMessage, updatedAt: r.updatedAt, empty: r.empty }))
+      .map((r) => ({
+        id: r.id,
+        title: sessionTitleOverridesRef.current.get(r.id) ?? r.title,
+        firstMessage: r.firstMessage,
+        updatedAt: r.updatedAt,
+        empty: r.empty,
+      }))
       .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
     setProjectSessions(mine);
   }, []);
@@ -1528,13 +1597,28 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   // 与壳层侧栏同一套：只看内容事件 + 300ms 防抖重取，不轮询。
   const sessionRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
-    const off = api().on?.('chat-event', (payload: unknown) => {
-      if (!isSessionContentEvent(payload)) return;
+    const scheduleReload = () => {
       if (sessionRefreshTimerRef.current) clearTimeout(sessionRefreshTimerRef.current);
       sessionRefreshTimerRef.current = setTimeout(() => {
         sessionRefreshTimerRef.current = null;
         void loadProjectSessions(projectWorkspacePath);
       }, 300);
+    };
+    const off = api().on?.('chat-event', (payload: unknown) => {
+      const event = (payload ?? {}) as { type?: unknown; sessionId?: unknown; title?: unknown };
+      if (event.type === 'session_title' && typeof event.sessionId === 'string' && typeof event.title === 'string') {
+        const nextTitle = event.title.trim();
+        if (nextTitle) {
+          sessionTitleOverridesRef.current.set(event.sessionId, nextTitle);
+          setProjectSessions((prev) => prev.map((row) => (
+            row.id === event.sessionId ? { ...row, title: nextTitle } : row
+          )));
+        }
+        scheduleReload();
+        return;
+      }
+      if (!isSessionContentEvent(payload)) return;
+      scheduleReload();
     });
     return () => {
       off?.();
@@ -2334,8 +2418,10 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       setDraftMaterials([]);
       setDraftDatasetIds([]);
       await refreshProjects();
+      const noticeText = ['项目已创建 · 请先补充信息，确认后再开始写作', ...materialNotices].join(' ');
+      pendingSessionNoticeRef.current = { sessionId: newSessionId, text: noticeText };
       openConversation(newSessionId);
-      setStatus(['项目已创建 · 请先补充信息，确认后再开始写作', ...materialNotices].join(' '));
+      notify(noticeText, 'info');
     } catch (e) {
       notify(`创建失败：${e instanceof Error ? e.message : String(e)}`, 'error');
     }
@@ -2346,6 +2432,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     options?: { chapterId?: string | null; workspaceOpen?: boolean },
   ) => {
     const sparkii = api();
+    leaveProjectView();
     // 列表页的「继续写作 / 进度」先钉住落点：workbench 恢复章节读的就是这个键。
     if (options?.chapterId) localStorage.setItem(`bw:chapter:${p.id}`, options.chapterId);
     try {
@@ -2380,20 +2467,30 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     } catch (e) {
       notify(`打开失败：${e instanceof Error ? e.message : String(e)}`, 'error');
     }
-  }, [openConversation, notify]);
+  }, [openConversation, notify, leaveProjectView]);
 
   /**
    * 列表页导出：复用工作台同一条 `compileDocx` 路径，但按**项目自己的工作区**读正文。
    * 进行中禁用按钮防重复点击；成功后给出产物位置（output/final/..）+ 「打开工作区」。
    */
   const exportProjectFromList = useCallback(async (p: ProjectFile) => {
-    if (exportingId) return;
+    if (listExportRef.current) return;
     const sid = workspaceSessions[p.workspacePath] ?? (activeProject?.id === p.id ? sessionId : null);
     if (!sid) {
       notify('找不到该项目的工作区会话，请先打开项目再导出', 'error');
       return;
     }
+    const epoch = exportEpochRef.current;
+    const runId = exportSeqRef.current + 1;
+    exportSeqRef.current = runId;
+    listExportRef.current = { runId, projectId: p.id, epoch };
+    const isCurrent = () => (
+      listExportRef.current?.runId === runId
+      && exportEpochRef.current === epoch
+    );
     setExportingId(p.id);
+    setLastExport(null);
+    let summaryFailure = '';
     try {
       // 一个正文文件只读一次、只出一个章节：多个大纲条目共用同一个 `.md` 时，
       // 按条目循环读整篇会把同一份正文导出 N 次（真机验收的 29 页里约 20 页重复）。
@@ -2403,13 +2500,17 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         // 管线状态只属于当前打开的项目；列表页导出别的项目时只靠编译闸门兜底。
         p.id === activeProject?.id ? { hasBytes: pipelineFigureHasBytes(figurePipeline.tasks) } : {},
       );
+      // 体检摘要落进项目内只读文件（与 requirements-summary 同风格；写失败不影响导出但要有反馈）。
+      const summaryWritten = await writeManuscriptHealthSummary(sid, built.findings);
+      summaryFailure = summaryWritten ? '' : `；${HEALTH_SUMMARY_WRITE_FAILED}`;
+      if (!isCurrent()) return;
       const outPath = 'output/final/投标文件.docx';
       // 体检**不阻断**导出（稿子照出），唯一例外：残留占位语法 / 缺字节的图。
       const blocked = blockingFindings(built.findings);
       if (blocked.length) {
         // 阻断项按类点名（残留占位语法 / 空章节 / 未出图），不写「有 N 处必须先处理」。
         const gate = describeBlockedFindings(blocked);
-        notify(gate.message, 'error');
+        notify(`${gate.message}${summaryFailure}`, 'error');
         setExportGate({ title: gate.title, payload: gate.payload });
         return;
       }
@@ -2418,6 +2519,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       const imageVersions = typeof versionsApi === 'function'
         ? await versionsApi({ sessionId: sid, paths: built.imageRefs.map(imageWorkspacePath) })
         : {};
+      if (!isCurrent()) return;
       const r = await api().compileDocx({
         sessionId: sid,
         outPath,
@@ -2429,19 +2531,21 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         // 空章（只有标题）与「编译期发现的空章」同一套闸门：界面上被跳过的也要拦。
         emptyChapters: built.emptyChapters,
       });
+      if (!isCurrent()) return;
       if (!r.ok) {
         const gate = describeExportBlock(r, built.chapters);
         if (gate) {
-          notify(gate.message, 'error');
+          notify(`${gate.message}${summaryFailure}`, 'error');
           setExportGate({ title: gate.title, payload: gate.payload });
           return;
         }
         const reason = (r as { reason?: string }).reason ?? '文档转换失败';
-        notify(`导出失败：${reason}`, 'error');
+        notify(`导出失败：${reason}${summaryFailure}`, 'error');
         return;
       }
       // 已导出不是终态：只翻状态，项目继续可编辑，列表行改显「继续编辑 / 再次导出」。
       await writeProject(sid, { ...p, status: 'exported' });
+      if (!isCurrent()) return;
       // 导出体检 = docx 编译报的（编号/引用）+ 数据图来源体检（管线快照，不再读文件）。
       const warnings = [
         ...built.warnings,
@@ -2456,14 +2560,18 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         findings: built.findings,
         ...(((r as { format?: CompileFormatSummary }).format) ? { format: (r as { format?: CompileFormatSummary }).format } : {}),
       });
-      notify(warnings.length > 0 ? `已导出到「${outPath}」，${warnings.length} 条提示` : `已导出到「${outPath}」`, 'ok');
+      notify((warnings.length > 0 ? `已导出到「${outPath}」，${warnings.length} 条提示` : `已导出到「${outPath}」`) + summaryFailure,
+        summaryFailure ? 'error' : 'ok');
       await refreshProjects();
     } catch (e) {
-      notify(`导出失败：${e instanceof Error ? e.message : String(e)}`, 'error');
+      if (isCurrent()) notify(`导出失败：${e instanceof Error ? e.message : String(e)}${summaryFailure}`, 'error');
     } finally {
-      setExportingId(null);
+      if (listExportRef.current?.runId === runId) {
+        listExportRef.current = null;
+        setExportingId(null);
+      }
     }
-  }, [exportingId, workspaceSessions, activeProject?.id, sessionId, notify, refreshProjects, figurePipeline.tasks]);
+  }, [workspaceSessions, activeProject?.id, sessionId, notify, refreshProjects, figurePipeline.tasks]);
 
   const copyProjectPath = useCallback(async (p: ProjectFile) => {
     try {
@@ -2676,82 +2784,118 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
 
   // User-initiated export: compile all manuscript MD + images → DOCX (P4).
   const exportProject = useCallback(async () => {
-    if (!sessionId || !activeProject) return;
+    if (!sessionId || !activeProject || workbenchExportRef.current !== null) return;
     const sparkii = api();
     // 导出读的是磁盘文件：存在未保存草稿时先阻止，避免导出旧稿还报「已导出」。
     if (chapterDirtyRef.current || listDraftChapterIds(activeProject.id).size > 0) {
       notify('有章节存在未保存的修改，请先保存后再导出', 'error');
       return;
     }
+    const sid = sessionId;
+    const project = activeProject;
+    const epoch = exportEpochRef.current;
+    const runId = exportSeqRef.current + 1;
+    exportSeqRef.current = runId;
+    workbenchExportRef.current = runId;
+    setWorkbenchExporting(true);
+    const isCurrent = () => (
+      workbenchExportRef.current === runId
+      && exportEpochRef.current === epoch
+      && sessionLoadGuardRef.current.activeSessionId() === sid
+      && activeProjectIdRef.current === project.id
+    );
     notify('正在导出…', 'info');
     // 上一次导出的格式摘要不能留着：本次结果出来前界面不应该声称「按某套格式导出」。
     setExportFormat(null);
-    // 按正文文件归并：共用同一个 `.md` 的多个大纲条目只产出一个章节，文件只读一次。
-    const built = await buildExportChapters(
-      activeProject.chapters,
-      (file) => readChapter(sessionId, file),
-      { hasBytes: pipelineFigureHasBytes(figurePipeline.tasks) },
-    );
-    // 阻断项：残留占位语法 / 空章节 / 图块没有可交付字节（与主进程闸门同一套口径）。
-    const blocked = blockingFindings(built.findings);
-    if (blocked.length) {
-      // 阻断项按类点名（残留占位语法 / 空章节 / 未出图），不写「有 N 处必须先处理」。
-      const gate = describeBlockedFindings(blocked);
-      setExportFormat(null);
-      setExportWarnings(built.warnings);
-      setExportFindings(built.findings);
-      setExportBlocked(gate.message);
-      setExportGate({ title: gate.title, payload: gate.payload });
-      return;
-    }
-    setExportBlocked(null);
-    // I8：导出携带期望版本；编译期一变就失败（不静默用旧字节）。
-    const versionsApi = sparkii.artifactsVersions;
-    const imageVersions = typeof versionsApi === 'function'
-      ? await versionsApi({ sessionId, paths: built.imageRefs.map(imageWorkspacePath) })
-      : {};
-    const r = await sparkii.compileDocx({
-      sessionId,
-      outPath: 'output/final/投标文件.docx',
-      title: activeProject.name,
-      chapters: built.chapters,
-      images: built.imageRefs,
-      imageVersions,
-      cover: { projectCode: activeProject.projectCode },
-      // 空章（只有标题）与「编译期发现的空章」同一套闸门：界面上被跳过的也要拦。
-      emptyChapters: built.emptyChapters,
-    });
-    if (!r.ok) {
-      const gate = describeExportBlock(r, built.chapters);
-      if (gate) {
+    let summaryFailure = '';
+    try {
+      // 按正文文件归并：共用同一个 `.md` 的多个大纲条目只产出一个章节，文件只读一次。
+      const built = await buildExportChapters(
+        project.chapters,
+        (file) => readChapter(sid, file),
+        { hasBytes: pipelineFigureHasBytes(figurePipeline.tasks) },
+      );
+      // 体检摘要落进项目内只读文件（与 requirements-summary 同风格；写失败不影响导出但要有反馈）。
+      const summaryWritten = await writeManuscriptHealthSummary(sid, built.findings);
+      summaryFailure = summaryWritten ? '' : `；${HEALTH_SUMMARY_WRITE_FAILED}`;
+      if (!isCurrent()) return;
+      // 阻断项：残留占位语法 / 空章节 / 图块没有可交付字节（与主进程闸门同一套口径）。
+      const blocked = blockingFindings(built.findings);
+      if (blocked.length) {
+        // 阻断项按类点名（残留占位语法 / 空章节 / 未出图），不写「有 N 处必须先处理」。
+        const gate = describeBlockedFindings(blocked);
+        setExportFormat(null);
         setExportWarnings(built.warnings);
         setExportFindings(built.findings);
         setExportBlocked(gate.message);
         setExportGate({ title: gate.title, payload: gate.payload });
+        // 状态条必须从「正在导出…」收敛到被拦原因（不能把进行中文案留在那里）。
+        notify(`${gate.message}${summaryFailure}`, 'error');
         return;
       }
-      const reason = (r as { reason?: string }).reason ?? '文档转换失败';
-      notify(`导出失败：${reason}`, 'error');
-      return;
+      setExportBlocked(null);
+      // I8：导出携带期望版本；编译期一变就失败（不静默用旧字节）。
+      const versionsApi = sparkii.artifactsVersions;
+      const imageVersions = typeof versionsApi === 'function'
+        ? await versionsApi({ sessionId: sid, paths: built.imageRefs.map(imageWorkspacePath) })
+        : {};
+      if (!isCurrent()) return;
+      const r = await sparkii.compileDocx({
+        sessionId: sid,
+        outPath: 'output/final/投标文件.docx',
+        title: project.name,
+        chapters: built.chapters,
+        images: built.imageRefs,
+        imageVersions,
+        cover: { projectCode: project.projectCode },
+        // 空章（只有标题）与「编译期发现的空章」同一套闸门：界面上被跳过的也要拦。
+        emptyChapters: built.emptyChapters,
+      });
+      if (!isCurrent()) return;
+      if (!r.ok) {
+        const gate = describeExportBlock(r, built.chapters);
+        if (gate) {
+          setExportWarnings(built.warnings);
+          setExportFindings(built.findings);
+          setExportBlocked(gate.message);
+          setExportGate({ title: gate.title, payload: gate.payload });
+          notify(`${gate.message}${summaryFailure}`, 'error');
+          return;
+        }
+        const reason = (r as { reason?: string }).reason ?? '文档转换失败';
+        notify(`导出失败：${reason}${summaryFailure}`, 'error');
+        return;
+      }
+      const updated = { ...project, status: 'exported' as const };
+      await writeProject(sid, updated);
+      if (!isCurrent()) return;
+      setActiveProject(updated);
+      const warnings = [
+        ...built.warnings,
+        ...((r as { warnings?: string[] }).warnings ?? []),
+        ...figureSourceWarnings(figurePipeline.tasks),
+      ];
+      setExportWarnings(warnings);
+      setExportFindings(built.findings);
+      setExportGate(null);
+      setExportFormat(((r as { format?: CompileFormatSummary }).format) ?? null);
+      // 「共 N 处素材待人工替换」：占位图 + 封面字段（主进程算的，界面不再各数一遍）。
+      const materials = ((r as { materials?: PendingMaterialItem[] }).materials) ?? [];
+      setExportMaterials(materials);
+      if (materials.length > 0) notify(pendingMaterialsSummary(materials), 'info');
+      notify((warnings.length > 0
+        ? `已导出到「output/final/投标文件.docx」，${warnings.length} 条提示`
+        : '已导出到「output/final/投标文件.docx」') + summaryFailure,
+        summaryFailure ? 'error' : 'ok');
+    } catch (e) {
+      // 读盘 / 编译 IPC 拒绝也要把状态条从「正在导出…」收敛到失败态。
+      if (isCurrent()) notify(`导出失败：${e instanceof Error ? e.message : String(e)}${summaryFailure}`, 'error');
+    } finally {
+      if (workbenchExportRef.current === runId) {
+        workbenchExportRef.current = null;
+        setWorkbenchExporting(false);
+      }
     }
-    const updated = { ...activeProject, status: 'exported' as const };
-    await writeProject(sessionId, updated);
-    setActiveProject(updated);
-    const warnings = [
-      ...built.warnings,
-      ...((r as { warnings?: string[] }).warnings ?? []),
-      ...figureSourceWarnings(figurePipeline.tasks),
-    ];
-    setExportWarnings(warnings);
-    setExportFindings(built.findings);
-    setExportFormat(((r as { format?: CompileFormatSummary }).format) ?? null);
-    // 「共 N 处素材待人工替换」：占位图 + 封面字段（主进程算的，界面不再各数一遍）。
-    const materials = ((r as { materials?: PendingMaterialItem[] }).materials) ?? [];
-    setExportMaterials(materials);
-    if (materials.length > 0) notify(pendingMaterialsSummary(materials), 'info');
-    notify(warnings.length > 0
-      ? `已导出到「output/final/投标文件.docx」，${warnings.length} 条提示`
-      : '已导出到「output/final/投标文件.docx」', 'ok');
   }, [sessionId, activeProject, notify, figurePipeline.tasks]);
 
   /**
@@ -2784,7 +2928,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       return false;
     }
     // 界面跟上磁盘：正文重读、全文只读视图重建、版本号对齐最新快照。
-    await refreshFullChapters(sessionId, activeProject);
+    // 恢复是用户主动换稿：这里只更新正文基线/全文视图，不触发 D5 的自动回退草稿与提示。
+    await refreshFullChapters(sessionId, activeProject, { rollbackDraft: false });
     const vIndex = await loadVersionIndex(sessionId);
     const latest = vIndex.length ? Math.max(...vIndex.map((v) => v.version)) : activeProject.version;
     const project = { ...activeProject, version: latest, updatedAt: Date.now() };
@@ -3150,7 +3295,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         {/* 窄窗（≤1024）里这一栏是一条横滚工具条：主操作「导出 Word」必须留在
             滚动区之外、钉在右缘，否则它会被推到可视区外，用户不横滚就找不到。*/}
         <div className="bw-topbar-scroll" data-testid="bw-topbar-scroll">
-          <button className="bw-btn" onClick={() => setView('list')}>← 项目列表</button>
+          <button className="bw-btn" onClick={openProjectList}>← 项目列表</button>
           <button
             className={`bw-btn${(narrow ? narrowPane === 'outline' : columnPlan.outlineOpen) ? ' is-active' : ''}`}
             aria-pressed={narrow ? narrowPane === 'outline' : columnPlan.outlineOpen}
@@ -3247,7 +3392,13 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
             )}
           </span>
         </div>
-        <button className="bw-btn bw-btn-primary bw-export" data-testid="export-word" onClick={() => void exportProject()}>导出 Word</button>
+        <button
+          className="bw-btn bw-btn-primary bw-export"
+          data-testid="export-word"
+          disabled={workbenchExporting}
+          aria-busy={workbenchExporting}
+          onClick={() => void exportProject()}
+        >导出 Word</button>
       </div>
       {/* 会话加载失败：独立成一态（带重挨），不把空壳当成「项目就是这样」。
           这是持久的失败态而非瞬时提示，占一行是它该占的位置。 */}
@@ -3260,7 +3411,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
             data-testid="session-load-retry"
             onClick={() => setSessionReload((value) => value + 1)}
           >重挨</button>
-          <button type="button" className="bw-btn bw-btn-small" onClick={() => setView('list')}>← 项目列表</button>
+          <button type="button" className="bw-btn bw-btn-small" onClick={openProjectList}>← 项目列表</button>
         </div>
       )}
       {/* 导出结果 / 素材待插入：飘在右下角的浮层（`NoticeStack` 是 fixed），不再在顶栏

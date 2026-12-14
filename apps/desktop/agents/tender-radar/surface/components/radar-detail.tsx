@@ -26,8 +26,8 @@ export interface DetailActions {
   deleteNote(item: Opportunity, id: string): Promise<void>;
   loadOriginal(item: Opportunity): Promise<TenderDocument>;
   loadTimeline(item: Opportunity): Promise<TenderTimelineItem[]>;
-  /** 一页同类中标 + 平台给的 `page.total`（按相似度序的全部历史条数）。 */
-  loadCases(item: Opportunity): Promise<SimilarCasesResult>;
+  /** 一页同类中标 + 平台给的 `page.total`（按相似度序的全部历史条数）；传 cursor 取下一页。 */
+  loadCases(item: Opportunity, cursor?: string): Promise<SimilarCasesResult>;
   /** Bytes for preview / open-in-place; never writes to the server. */
   readAttachment(item: Opportunity, id: string): Promise<AttachmentBytes>;
   /** Materialize a real file with its original name and hand it to the OS. */
@@ -409,6 +409,15 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   const [casesTotal, setCasesTotal] = useState<number | undefined>(undefined);
   /** `unavailable` = 平台没有这个接口；`failed` = 我们的请求失败了。两者不许混成空态。 */
   const [casesLoad, setCasesLoad] = useState<'idle' | 'loading' | 'ready' | 'unavailable' | 'failed'>('idle');
+  const [casesHasMore, setCasesHasMore] = useState(false);
+  const [casesCursor, setCasesCursor] = useState<string | undefined>(undefined);
+  const [casesLoadingMore, setCasesLoadingMore] = useState(false);
+  const [casesMoreError, setCasesMoreError] = useState<string | null>(null);
+  const [casesMoreNote, setCasesMoreNote] = useState<string | null>(null);
+  const casesRef = useRef<SimilarCase[]>([]);
+  casesRef.current = cases;
+  const itemIdRef = useRef(item.id);
+  itemIdRef.current = item.id;
   const [loading, setLoading] = useState(false);
   const [draft, setDraft] = useState('');
   const [anchor, setAnchor] = useState('');
@@ -462,7 +471,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   useLayoutEffect(() => {
     if (resetItemIdRef.current === item.id) return;
     resetItemIdRef.current = item.id;
-    setTab('team'); setDocument(null); setTimeline([]); setCases([]); setCasesTotal(undefined); setCasesLoad('idle'); setDraft(''); setAnchor(''); setEditing(null); setContact(null); setContactError(null); setPreview(null); setFeedbackSent(null); setHighlightAttachment(null); setFocusAnchor(null); onError(null);
+    setTab('team'); setDocument(null); setTimeline([]); setCases([]); setCasesTotal(undefined); setCasesLoad('idle'); setCasesHasMore(false); setCasesCursor(undefined); setCasesLoadingMore(false); setCasesMoreError(null); setCasesMoreNote(null); setDraft(''); setAnchor(''); setEditing(null); setContact(null); setContactError(null); setPreview(null); setFeedbackSent(null); setHighlightAttachment(null); setFocusAnchor(null); onError(null);
   }, [item.id, onError]);
   useEffect(() => {
     if (!localContactAvailable) return;
@@ -493,12 +502,15 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
     if (privateItem) return;
     let alive = true;
     setCasesLoad('loading');
+    setCasesHasMore(false); setCasesCursor(undefined); setCasesLoadingMore(false); setCasesMoreError(null); setCasesMoreNote(null);
     actions.loadCases(item)
       // 分页追加也不重排：服务端顺序就是展示顺序（similar.go 已按 similarity 排好）。
       .then((value) => {
         if (!alive) return;
         setCases(Array.isArray(value?.items) ? value.items : []);
         setCasesTotal(typeof value?.total === 'number' && Number.isFinite(value.total) ? value.total : undefined);
+        setCasesHasMore(value?.hasMore === true);
+        setCasesCursor(typeof value?.cursor === 'string' && value.cursor ? value.cursor : undefined);
         setCasesLoad('ready');
       })
       .catch((reason: unknown) => {
@@ -510,6 +522,37 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
       });
     return () => { alive = false; };
   }, [item.id, privateItem]);
+  /** 相似案例按平台 cursor 增量追加：去重、保留已有卡片；失败只提示不清空。 */
+  const loadMoreCases = async () => {
+    if (casesLoadingMore || !casesHasMore || !casesCursor) return;
+    const itemId = item.id;
+    const cursor = casesCursor;
+    const existing = casesRef.current;
+    const seen = new Set(existing.map((row) => row.id));
+    setCasesLoadingMore(true);
+    setCasesMoreError(null);
+    setCasesMoreNote(null);
+    try {
+      const value = await actions.loadCases(item, cursor);
+      if (itemIdRef.current !== itemId) return;
+      const incoming = Array.isArray(value?.items) ? value.items : [];
+      const fresh = incoming.filter((row) => { if (seen.has(row.id)) return false; seen.add(row.id); return true; });
+      if (fresh.length) setCases((current) => {
+        const currentSeen = new Set(current.map((row) => row.id));
+        return [...current, ...fresh.filter((row) => !currentSeen.has(row.id))];
+      });
+      if (typeof value?.total === 'number' && Number.isFinite(value.total)) setCasesTotal(value.total);
+      const nextCursor = typeof value?.cursor === 'string' && value.cursor ? value.cursor : undefined;
+      setCasesCursor(nextCursor);
+      setCasesHasMore(value?.hasMore === true && fresh.length > 0 && nextCursor !== cursor);
+      if (fresh.length === 0) setCasesMoreNote('这一页没有返回更多记录');
+    } catch (reason: unknown) {
+      if (itemIdRef.current !== itemId) return;
+      setCasesMoreError(`加载更多失败：${reason instanceof Error ? reason.message : String(reason)}`);
+    } finally {
+      if (itemIdRef.current === itemId) setCasesLoadingMore(false);
+    }
+  };
   const loadDocument = async () => {
     if (privateItem) return;
     setLoading(true); onError(null);
@@ -725,6 +768,13 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
               : casesTotal !== undefined && casesTotal > 0
                 ? <div className="empty-state" data-testid="cases-empty-page"><span className="empty-icon"><Icon name="doc" /></span><h3>这一页没有返回记录</h3><p className="muted">平台报告共 {casesTotal} 条同类中标，这一页没有返回内容；不是「没有同类中标」。</p></div>
                 : <div className="empty-state" data-testid="cases-empty"><span className="empty-icon"><Icon name="doc" /></span><h3>没有找到同类中标记录</h3><p className="muted">不是检索失败：平台查过这条商机，确实没有同类中标记录。</p></div>}
+            {casesMoreError ? <p className="state-banner error" role="alert" data-testid="cases-more-error">{casesMoreError}</p> : null}
+            {casesMoreNote ? <p className="muted" data-testid="cases-more-note">{casesMoreNote}</p> : null}
+            {casesHasMore ? <div className="case-more">
+              <button type="button" className="btn small" data-testid="cases-load-more" disabled={casesLoadingMore || !casesCursor} onClick={() => void loadMoreCases()}>
+                {casesLoadingMore ? '正在加载…' : '加载更多'}
+              </button>
+            </div> : null}
           </> : null}</div> : null}
     </div></article>
     {preview ? <Layer title={preview.name} onClose={() => setPreview(null)} wide><div className="attach-preview">{<DocumentPreview kind={preview.kind} bytes={preview.bytes} />}</div></Layer> : null}

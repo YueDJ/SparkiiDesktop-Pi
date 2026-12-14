@@ -35,7 +35,7 @@ import {
 } from './model.js';
 import { privacyTransition } from './privacy-session.js';
 import { createSendGuard } from './send-guard.js';
-import { adoptionPrivacy, historyContextLabel, parseSessionRecord, samePrivacy, serializeSessionFlags, sessionFlagsPath, sortSessionsRecentFirst, type LastContext } from './session-history.js';
+import { adoptionPrivacy, historyContextLabel, parseSessionRecord, samePrivacy, sortSessionsRecentFirst, type LastContext } from './session-history.js';
 import {
   ChatDetailLevelMenu,
   DEFAULT_CHAT_DETAIL_LEVEL,
@@ -363,15 +363,17 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     );
   }, []);
 
-  // 会话的隐私账本：开/关两个标记（采用前必须核对）+ 最后用过的上下文，写在 agent data 的
-  // privacy/ 下（与主进程的 privacy/sessions/<id>.json 同级）。读/写失败一律按"没有记录"处理，
-  // 绝不让它阻断对话。
+  // 会话的隐私账本：开/关两个标记（采用前必须核对）+ 最后用过的上下文。privacy/ 是主进程
+  // owned 的保留目录，renderer 不再直接读写 agent data；一律经主进程校验过的本地 action，
+  // 与 privacy/sessions/<id>.json 同层落盘。读/写失败一律按"没有记录"处理，绝不阻断对话。
   const readSessionRecord = useCallback(async (sessionId: string): Promise<ReturnType<typeof parseSessionRecord>> => {
     const api = sparkii();
-    if (typeof api.agentDataRead !== 'function') return null;
+    if (typeof api.connectorLocalAction !== 'function') return null;
     try {
-      const result = await api.agentDataRead('tender-radar', sessionFlagsPath(sessionId));
-      return result.ok ? parseSessionRecord(result.content) : null;
+      const result = await api.connectorLocalAction('tender-radar', 'session.flags.read', { sessionId });
+      if (!result.ok || !result.data || typeof result.data !== 'object') return null;
+      const record = (result.data as { record?: unknown }).record;
+      return parseSessionRecord(record === null || record === undefined ? null : JSON.stringify(record));
     } catch { return null; }
   }, []);
   const readSessionFlags = useCallback(async (sessionId: string): Promise<PrivacyFlags | null> => {
@@ -383,10 +385,18 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
    */
   const writeSessionFlags = useCallback(async (sessionId: string, next: PrivacyFlags, lastContext?: LastContext | null): Promise<void> => {
     const api = sparkii();
-    if (typeof api.agentDataWrite !== 'function') return;
+    if (typeof api.connectorLocalAction !== 'function') return;
     try {
       const kept = lastContext === undefined ? (await readSessionRecord(sessionId))?.lastContext ?? null : lastContext;
-      await api.agentDataWrite('tender-radar', sessionFlagsPath(sessionId), serializeSessionFlags(next, new Date().toISOString(), kept));
+      await api.connectorLocalAction('tender-radar', 'session.flags.write', {
+        sessionId,
+        record: {
+          privateModelAllowed: next.privateModelAllowed,
+          personalContextAllowed: next.personalContextAllowed,
+          recordedAt: new Date().toISOString(),
+          ...(kept ? { lastContext: kept } : {}),
+        },
+      });
     } catch { /* 账本是"提个醒"用的，写不进去就下次再问 */ }
   }, [readSessionRecord]);
   const adoptSession = useCallback((sessionId: string) => {
@@ -860,7 +870,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     setBusy(true); setDetailError(null);
     const epoch = selectionEpochRef.current;
     try {
-      if (isPrivate(item)) { saveText(`${safeFilename(item.title, '商机')}.txt`, localExport(item)); setNotice('已导出到本机'); return; }
+      if (isPrivate(item)) { saveText(`${safeFilename(item.title, '商机')}.txt`, localExport(item, notes[item.id] ?? [])); setNotice('已导出到本机'); return; }
       const current = selectedRef.current;
       if (!current || isPrivate(current) || current.id !== item.id) { setNotice('团队详评尚未生成或已变更，无法导出'); return; }
       const analysisId = current.analysisSummary?.analysisId;
@@ -1377,7 +1387,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     feedback: (item, worth) => requestWrite({ intent: 'feedback', item, worthwhile: worth }), saveNote, deleteNote,
     loadOriginal: (item) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getTenderDocument(item.id),
     loadTimeline: (item) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getTenderTimeline(item.id),
-    loadCases: (item) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getSimilarCasesPage(item.id),
+    loadCases: (item, cursor) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getSimilarCasesPage(item.id, cursor ? { cursor } : {}),
     loadContact: (ownerId) => storeRef.current.readContact(ownerId), deleteContact: deleteLocalContact,
     readAttachment,
     openAttachment: async (item, attachmentId) => { const file = await readAttachment(item, attachmentId); await openInPlace(file.name, file.bytes); },

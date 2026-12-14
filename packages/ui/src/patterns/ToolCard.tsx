@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import { toolResultFailed } from './chat-detail-level.js';
 
 const TOOL_GLYPH: Record<string, string> = {
   bash: '›_', write: '✎', edit: '✎', read: '◉', read_file: '◉', patch: '✚',
@@ -28,8 +29,10 @@ export function ToolCard({
   const [open, setOpen] = useState(defaultOpen);
   // 完成判定看"结果是否到达"而不是真假值：false / 0 / '' / null 都是合法结果。
   // 等待审批优先于一切；错误态再优先于"完成"，别让有结果的失败被画成成功。
-  const status = awaitingApproval ? 'approval' : isError ? 'fail' : result !== undefined ? 'ok' : 'running';
-  const statusLabel = awaitingApproval ? '等待审批' : isError ? '失败' : result !== undefined ? '完成' : '运行中';
+  // 除了事件上的 isError，也识别结果负载里的 ok:false / error（历史记录与 Pi 包装结果）。
+  const failed = isError || toolResultFailed(result);
+  const status = awaitingApproval ? 'approval' : failed ? 'fail' : result !== undefined ? 'ok' : 'running';
+  const statusLabel = awaitingApproval ? '等待审批' : failed ? '失败' : result !== undefined ? '完成' : '运行中';
   const glyph = TOOL_GLYPH[toolName] ?? '⚙';
   const resultRec = (result ?? {}) as Record<string, unknown>;
   const runsOnHost = toolName === 'bash' || resultRec.executionBoundary === 'host';

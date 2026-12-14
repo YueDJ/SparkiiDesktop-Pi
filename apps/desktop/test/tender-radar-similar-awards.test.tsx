@@ -7,7 +7,7 @@
  *      任何排序实现都会改掉它。
  *   4. 三种「没有」分开：接口未上线 / 真的没有记录 / 请求失败（走既有错误文案）。
  */
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SimilarCase, TenderDetail } from '@sparkii/connectors';
 import { RadarDetail, type DetailActions } from '../agents/tender-radar/surface/components/radar-detail.js';
@@ -217,6 +217,78 @@ describe('award card facts', () => {
     expect(card.textContent).toContain('中标金额含安装与三年维保');
     expect(card.textContent).toContain('地区：广州');
     expect(within(card).getByRole('link', { name: /打开出处/ }).getAttribute('href')).toBe('https://example.com/award/1');
+  });
+});
+
+function paginatedCases(loadCases: DetailActions['loadCases']) {
+  const onError = vi.fn();
+  const actions: DetailActions = { ...detailActions(async () => []), loadCases };
+  render(<RadarDetail
+    item={item as Opportunity} items={[item as Opportunity]} notes={[]} analysis={null} progress={null}
+    busy={false} error={null} onError={onError} onSelect={vi.fn()} actions={actions} localContactAvailable={false}
+  />);
+  fireEvent.click(screen.getByRole('tab', { name: '相似案例' }));
+  const panel = globalThis.document.getElementById('radar-panel-cases');
+  if (!panel) throw new Error('cases panel did not render');
+  return { panel, onError, actions };
+}
+
+describe('similar cases pagination', () => {
+  it('shows a load-more button, appends the next cursor page with dedupe and hides it at the end', async () => {
+    const page1 = { items: [award({ id: 'a', title: '记录 A' }), award({ id: 'b', title: '记录 B' })], total: 5, hasMore: true, cursor: 'c1' };
+    const page2 = { items: [award({ id: 'b', title: '记录 B' }), award({ id: 'c', title: '记录 C' })], total: 5, hasMore: false };
+    const loadCases = vi.fn(async (_target: Opportunity, cursor?: string) => cursor ? page2 : page1);
+    const { panel } = paginatedCases(loadCases);
+    await within(panel).findByTestId('case-grid');
+    expect(within(panel).getAllByTestId('case-card')).toHaveLength(2);
+    expect(within(panel).getByTestId('cases-caption').textContent).toContain('共 5 条');
+    const button = within(panel).getByTestId('cases-load-more') as HTMLButtonElement;
+    fireEvent.click(button);
+    await waitFor(() => expect(within(panel).getAllByTestId('case-card')).toHaveLength(3));
+    expect(loadCases).toHaveBeenCalledTimes(2);
+    expect(loadCases.mock.calls[1][1]).toBe('c1');
+    expect(within(panel).getAllByTestId('case-card').map((card) => card.querySelector('.case-title')?.textContent)).toEqual(['记录 A', '记录 B', '记录 C']);
+    expect(within(panel).getByTestId('cases-caption').textContent).toContain('共 5 条');
+    await waitFor(() => expect(within(panel).queryByTestId('cases-load-more')).toBeNull());
+  });
+
+  it('hides the load-more button when the first page has no more items', async () => {
+    const loadCases = vi.fn(async () => ({ items: [award({ id: 'a' })], total: 1, hasMore: false }));
+    const { panel } = paginatedCases(loadCases);
+    await within(panel).findByTestId('case-grid');
+    expect(within(panel).queryByTestId('cases-load-more')).toBeNull();
+  });
+
+  it('disables the button while loading and keeps existing cards when the next page fails', async () => {
+    let rejectMore: (reason: unknown) => void = () => {};
+    const loadCases = vi.fn(async (_target: Opportunity, cursor?: string) => {
+      if (!cursor) return { items: [award({ id: 'a' }), award({ id: 'b' })], total: 5, hasMore: true, cursor: 'c1' };
+      return new Promise<never>((_resolve, reject) => { rejectMore = reject; });
+    });
+    const { panel } = paginatedCases(loadCases as DetailActions['loadCases']);
+    await within(panel).findByTestId('case-grid');
+    const button = within(panel).getByTestId('cases-load-more') as HTMLButtonElement;
+    fireEvent.click(button);
+    await waitFor(() => expect(button.disabled).toBe(true));
+    expect(button.textContent).toContain('正在加载');
+    await act(async () => { rejectMore(new Error('网络中断')); });
+    const error = await within(panel).findByTestId('cases-more-error');
+    expect(error.textContent).toContain('加载更多失败');
+    expect(error.textContent).toContain('网络中断');
+    expect(within(panel).getAllByTestId('case-card')).toHaveLength(2);
+    expect((within(panel).getByTestId('cases-load-more') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('stops pagination on an empty next page without losing the cards already shown', async () => {
+    const loadCases = vi.fn(async (_target: Opportunity, cursor?: string) => cursor
+      ? { items: [], total: 5, hasMore: true, cursor: 'c2' }
+      : { items: [award({ id: 'a' })], total: 5, hasMore: true, cursor: 'c1' });
+    const { panel } = paginatedCases(loadCases);
+    await within(panel).findByTestId('case-grid');
+    fireEvent.click(within(panel).getByTestId('cases-load-more'));
+    await within(panel).findByTestId('cases-more-note');
+    expect(within(panel).getAllByTestId('case-card')).toHaveLength(1);
+    expect(within(panel).queryByTestId('cases-load-more')).toBeNull();
   });
 });
 

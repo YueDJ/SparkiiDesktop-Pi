@@ -592,6 +592,8 @@ export interface PlatformStatusView {
   /** 平台下发的模型路由地址（`policy.gateway_base_url`）。空/缺省 = 平台未提供，客户端回落本机配置。 */
   gatewayBaseUrl?: string;
   datasets: PlatformDatasetView[];
+  /** 本次 bootstrap 的知识库部分是降级结果（如平台 DB/ACL 抖动）：不清登录、保留本地默认绑定，界面灰显列表。 */
+  knowledgePartial?: boolean;
   /** 首启且未做选择：界面据此在启动时出登录门（后续启动不出）。 */
   firstRun: boolean;
   /** 整页阻断：版本过低、平台不提供账号登录，或部署未开放客户端接入。 */

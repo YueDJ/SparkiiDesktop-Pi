@@ -107,12 +107,20 @@ function renderSurface(ui: Parameters<typeof render>[0], options: { closed?: boo
   if (!options.closed) fireEvent.click(screen.getByRole('button', { name: '打开聊天' }));
   return view;
 }
-/** 会话隐私账本落在与主进程 privacy/sessions/<id>.json 同级的 agent data 上。 */
+/** 会话隐私账本走主进程的 session.flags 本地 action（不再由 renderer 直接写保留路径）。 */
 function sessionLedger(sparkii: ReturnType<typeof mockWindow>, files = new Map<string, string>()) {
-  sparkii.agentDataRead.mockImplementation(async (_agent, path) => files.has(path)
-    ? { ok: true, content: files.get(path)! }
-    : { ok: false, error: 'missing' });
-  sparkii.agentDataWrite.mockImplementation(async (_agent, path, content) => { files.set(path, content); return { ok: true as const }; });
+  const agentData = {
+    read: async (_agent: string, path: string) => files.has(path)
+      ? { ok: true as const, content: files.get(path)! }
+      : { ok: false as const, error: { code: 'NOT_FOUND', message: 'missing' } },
+    write: async (_agent: string, path: string, content: string) => { files.set(path, content); return { ok: true as const }; },
+  };
+  const sessions = { currentDesktop: (principalId: string) => ({ principalId }), principalForSession: () => undefined };
+  const localAction = createTenderRadarLocalActions({ agentData, agentDataSessions: sessions, subject: { userId: 'local-user' } } as never, new TenderRadarViewSnapshots());
+  sparkii.connectorLocalAction.mockImplementation(async (_service: string, action: string, args?: Record<string, unknown>) => {
+    if (action === 'session.flags.read' || action === 'session.flags.write') return localAction('desktop:local-user', action, args ?? {});
+    return { ok: true as const, data: { revision: 1 } };
+  });
   return files;
 }
 /**
@@ -315,7 +323,7 @@ describe('Tender Radar surface', () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
     await store.addManual(privateItem);
-    await store.setNotes(privateItem.id, [{ id: 'note-export', tenderId: privateItem.id, text: '私人批注不能导出', createdAt: '', basedOn: 0 }]);
+    await store.setNotes(privateItem.id, [{ id: 'note-export', tenderId: privateItem.id, text: '本地批注要随导出带出', anchor: 'announcement:p1', createdAt: '2026-12-16T08:00:00.000Z', basedOn: 0 }]);
     renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     await screen.findByText('我的私有商机');
     await waitFor(() => expect(transport.requests.some((request) => request.path === '/v1/usage')).toBe(true));
@@ -336,7 +344,9 @@ describe('Tender Radar surface', () => {
       expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
       const exported = await createObjectURL.mock.calls[0][0].text();
       expect(exported).toContain('我的私有商机');
-      expect(exported).not.toContain('私人批注不能导出');
+      expect(exported).toContain('本地批注要随导出带出');
+      expect(exported).toContain('announcement:p1');
+      expect(exported).toContain('2026-12-16T08:00:00.000Z');
       expect(click).toHaveBeenCalledOnce();
       expect(revokeObjectURL).not.toHaveBeenCalled();
       // The URL must outlive the click task, then be released by the deferred timer.
@@ -822,16 +832,17 @@ describe('Tender Radar surface', () => {
     const sparkii = mockWindow();
     renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     await screen.findByText('[演示] 某园区直饮水设备采购');
-    await waitFor(() => expect(sparkii.connectorLocalAction).toHaveBeenCalled());
-    expect(sparkii.connectorLocalAction.mock.calls.every((call) => call[0] === 'tender-radar' && call[1] === 'view.snapshot')).toBe(true);
-    const last = sparkii.connectorLocalAction.mock.calls.at(-1)!;
+    const snapshots = () => sparkii.connectorLocalAction.mock.calls.filter((call) => call[1] === 'view.snapshot');
+    await waitFor(() => expect(snapshots().length).toBeGreaterThan(0));
+    expect(snapshots().every((call) => call[0] === 'tender-radar')).toBe(true);
+    const last = snapshots().at(-1)!;
     expect(typeof last[3]).toBe('string');
     const snapshot = (last[2] as { snapshot: Record<string, unknown> }).snapshot;
     expect(JSON.stringify(snapshot)).not.toContain('我的私有商机');
     expect((snapshot.visible as unknown[]).length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole('button', { name: '我的商机' }));
     await waitFor(() => expect(screen.getByRole('button', { name: '我的商机' }).getAttribute('aria-pressed')).toBe('true'));
-    await waitFor(() => expect(JSON.stringify((sparkii.connectorLocalAction.mock.calls.at(-1)![2] as { snapshot: unknown }).snapshot)).toContain('我的私有商机'));
+    await waitFor(() => expect(JSON.stringify((snapshots().at(-1)![2] as { snapshot: unknown }).snapshot)).toContain('我的私有商机'));
   });
   it('sends only the user text: no context pack is injected into the prompt', async () => {
     const transport = new TenderRadarMockTransport();

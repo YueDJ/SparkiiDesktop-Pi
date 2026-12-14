@@ -18,6 +18,7 @@ import type {
   PlatformStatusView,
 } from '../preload/api-types.js';
 import { loadSettings, updateSettings, type AppSettings } from './settings.js';
+import { pruneStaleRagBindings } from './rag-settings.js';
 
 export type PlatformState = PlatformStatusView['state'];
 
@@ -49,6 +50,8 @@ interface BootstrapModel {
   tenant: {
     datasets: Array<{ id: string; name: string; docCount: number }>;
     features: Record<string, unknown>;
+    /** 平台知识库部分读取失败（如 DB/ACL 抖动）：datasets 为空不代表真的没有库，不能据此清本地绑定。 */
+    partial: boolean;
   };
   session: { sessionId?: string; expiresAt?: string };
   policy: Record<string, unknown>;
@@ -317,6 +320,7 @@ export class PlatformSession {
       // 模型路由：契约已下发 `gateway_base_url`；空串表示本期不提供，界面据此回落本机配置。
       ...(this.model?.gatewayBaseUrl ? { gatewayBaseUrl: this.model.gatewayBaseUrl } : {}),
       datasets: this.model?.tenant.datasets.map((item) => ({ ...item })) ?? [],
+      knowledgePartial: this.model?.tenant.partial === true,
       firstRun: this.firstRun,
       ...(this.blocked ? { blocked: this.blocked } : {}),
       ...(this.requiredVersion ? { requiredVersion: this.requiredVersion } : {}),
@@ -756,6 +760,14 @@ export class PlatformSession {
       this.state = 'live';
       this.failure = undefined;
       this.notice = undefined;
+      // P07：平台下发的库列表是唯一真相源；但知识库部分降级（partial）时列表不可信，
+      // 必须保留本地默认绑定，不能因为一次平台抖动永久清空。
+      if (!this.model.tenant.partial) {
+        await pruneStaleRagBindings(this.options.dataDir, this.model.tenant.datasets.map((dataset) => dataset.id))
+          .catch((error: unknown) => this.options.log?.('warn', 'stale dataset bindings were not pruned', {
+            error: error instanceof Error ? error.message : String(error),
+          }));
+      }
       // 触发点③（§2.4）：bootstrap 从非 ok 转 ok。不能写成「本进程只试一次」，
       // 否则「离线启动、后来网络恢复」永远不会补做迁移。
       this.lastBootstrapOk = true;
@@ -1162,7 +1174,8 @@ function parseBootstrap(data: Record<string, unknown>, headers: Headers): Bootst
   const tenant = object(data.tenant) ?? {};
   const session = object(data.session) ?? {};
   const policy = object(data.policy) ?? {};
-  const rawDatasets = Array.isArray(tenant.knowledge_datasets) ? tenant.knowledge_datasets : [];
+  const datasetsListed = Array.isArray(tenant.knowledge_datasets);
+  const rawDatasets = datasetsListed ? tenant.knowledge_datasets as unknown[] : [];
   const datasets = rawDatasets.flatMap((item) => {
     const rec = object(item);
     const id = str(rec?.id, 128);
@@ -1187,6 +1200,8 @@ function parseBootstrap(data: Record<string, unknown>, headers: Headers): Bootst
     tenant: {
       datasets,
       features: object(tenant.features) ?? {},
+      // 平台 code 0 但知识库读取失败会带 tenant.partial=true；缺字段/非数组同样按不完整处理。
+      partial: tenant.partial === true || !datasetsListed,
     },
     session: {
       ...(str(session.session_id, 128) ? { sessionId: str(session.session_id, 128) } : {}),

@@ -287,6 +287,90 @@ describe('knowledge-qa surface', () => {
     expect(screen.getByTestId('knowledge-source').textContent).toContain('高温作业津贴办法.pdf');
   });
 
+  it('shows visible error feedback when a citation fails to open and clears it on success', async () => {
+    const openRagDocument = vi.fn()
+      .mockResolvedValueOnce({ ok: false, error: '原文下载超时（180 秒）' })
+      .mockResolvedValueOnce({ ok: true, path: 'C:/cache/a.pdf' });
+    const api = makeApi({ openRagDocument });
+    render(
+      <KnowledgeQaSurface
+        agent={{ id: 'knowledge-qa', name: '企业知识问答', surfaceType: 'chat', knowledge: { enabled: true, picker: 'session', backend: 'sparkiirag' } }}
+        sessionId="k1"
+        mode="live"
+        session={{
+          entries: [
+            { kind: 'message', id: 'u1', role: 'user', text: '这本书讲什么', streaming: false },
+            { kind: 'message', id: 'a1', role: 'assistant', text: '根据原文[1]', streaming: false },
+            { kind: 'custom', id: 't1', customType: 'knowledge_turn', data: { refused: false, documents: [{ documentId: 'd1', documentName: 'AI Engineering.pdf', datasetId: 'test', backend: 'sparkiirag' }], citations: [{ index: 1, documentId: 'd1', documentName: 'AI Engineering.pdf', datasetId: 'test', backend: 'sparkiirag' }] } },
+          ],
+          streaming: false,
+          meta: {},
+        }}
+        actions={actions}
+        api={api as any}
+      />,
+    );
+    const source = await screen.findByTestId('knowledge-source');
+    fireEvent.click(source);
+    const alert = await screen.findByTestId('knowledge-open-error');
+    expect(alert.textContent).toContain('打开原文失败');
+    expect(alert.textContent).toContain('原文下载超时（180 秒）');
+    expect(openRagDocument).toHaveBeenCalledWith({
+      backend: 'sparkiirag', datasetId: 'test', documentId: 'd1', fileName: 'AI Engineering.pdf',
+    });
+    fireEvent.click(source);
+    await waitFor(() => expect(screen.queryByTestId('knowledge-open-error')).toBeNull());
+    expect(await screen.findByTestId('knowledge-open-ok')).toBeTruthy();
+  });
+
+  it('shows an error instead of doing nothing when openRagDocument rejects', async () => {
+    const api = makeApi({ openRagDocument: vi.fn().mockRejectedValue(new Error('IPC failed')) });
+    render(
+      <KnowledgeQaSurface
+        agent={{ id: 'knowledge-qa', name: '企业知识问答', surfaceType: 'chat', knowledge: { enabled: true, picker: 'session', backend: 'sparkiirag' } }}
+        sessionId="k1"
+        mode="live"
+        session={{
+          entries: [
+            { kind: 'message', id: 'a1', role: 'assistant', text: '根据原文[1]', streaming: false },
+            { kind: 'custom', id: 't1', customType: 'knowledge_turn', data: { refused: false, documents: [], citations: [{ index: 1, documentId: 'd1', documentName: 'AI Engineering.pdf', datasetId: 'test' }] } },
+          ],
+          streaming: false,
+          meta: {},
+        }}
+        actions={actions}
+        api={api as any}
+      />,
+    );
+    fireEvent.click(await screen.findByTestId('knowledge-source'));
+    expect((await screen.findByTestId('knowledge-open-error')).textContent).toContain('IPC failed');
+  });
+
+  it('keeps failed knowledge.search visible as 失败 instead of folding it as completed', async () => {
+    const api = makeApi();
+    render(
+      <KnowledgeQaSurface
+        agent={{ id: 'knowledge-qa', name: '企业知识问答', surfaceType: 'chat', knowledge: { enabled: true, picker: 'session', backend: 'sparkiirag' } }}
+        sessionId="k1"
+        mode="live"
+        session={{
+          entries: [
+            { kind: 'message', id: 'u1', role: 'user', text: '津贴怎么发', streaming: false },
+            { kind: 'tool', id: 'tool1', toolName: 'knowledge.search', input: { query: '津贴' }, result: { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: { code: 'CONNECTOR_IO', message: 'timeout' } }) }], details: {} } },
+            { kind: 'message', id: 'a1', role: 'assistant', text: '检索失败', streaming: false },
+          ],
+          streaming: false,
+          meta: {},
+        }}
+        actions={actions}
+        api={api as any}
+      />,
+    );
+    const card = await screen.findByTestId('tool-card');
+    expect(card.textContent).toContain('失败');
+    expect(card.textContent).not.toContain('完成');
+  });
+
   it('hides completed knowledge.search at standard detail', async () => {
     const api = makeApi({
       getSettings: vi.fn().mockResolvedValue({

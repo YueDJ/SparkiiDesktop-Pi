@@ -9,6 +9,7 @@ import { TenderRadarViewSnapshots } from './tender-radar-view-snapshot.js';
 import { createTenderRadarLocalActions } from './tender-radar-local-actions.js';
 import type { Runtime } from './runtime.js';
 import type { ConnectorExecutor } from '@sparkii/approval';
+import { sanitizeFileName } from '../../shared/safe-filename.js';
 
 const SAFE_TARGET_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const failure = (code: string, message: string): ToolResult => ({ ok: false, error: { code, message } });
@@ -392,7 +393,7 @@ export function tenderRadarContextFiles(): NonNullable<ExternalServiceDefinition
         return { ok: false, error: { code: 'ATTACHMENT_METADATA_INVALID', message: 'team attachment metadata is invalid' } };
       }
       const attachmentId = file.id;
-      const name = file.name.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^[. ]+/, '').slice(0, 180);
+      const name = sanitizeFileName(file.name, { maxLength: 180 });
       if (!name) {
         diagnose('attachment_metadata_invalid', { attachmentId, field: 'name' });
         return { ok: false, error: { code: 'ATTACHMENT_METADATA_INVALID', message: 'team attachment name is invalid' } };
