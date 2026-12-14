@@ -36,6 +36,8 @@ export interface AnalysisSupervisorOptions extends AnalysisSupervisorTiming {
   onDetailError?: (tenderId: string, message: string) => void;
   /** Latest fresh detail target for a tender (version/analysisId binding). */
   getTarget?: (tenderId: string) => AnalysisTaskTarget | undefined;
+  /** /status said the job is gone (404/403/409): surface clears the stale summary so retry can POST. */
+  onTaskGone?: (tenderId: string) => void;
   now?: () => number;
 }
 
@@ -164,6 +166,7 @@ export class AnalysisSubscriptionSupervisor {
     this.clearWatchdog(tenderId);
     this.clearReconnect(tenderId);
     this.clearPoll(tenderId);
+    this.clearHydrateRetry(tenderId);
     runtime.polling = false;
     if (runtime.subscription) {
       const subscription = runtime.subscription;
@@ -268,6 +271,7 @@ export class AnalysisSubscriptionSupervisor {
       if (isGoneError(error)) {
         this.store.release(tenderId);
         this.options.onDetailError?.(tenderId, describeError(error));
+        this.options.onTaskGone?.(tenderId);
         return;
       }
       this.store.hydrateFailed(tenderId, describeError(error), { requestEpoch: epoch });
@@ -382,6 +386,7 @@ export class AnalysisSubscriptionSupervisor {
       } finally {
         this.clearWatchdog(tenderId);
         if (runtime.subscription === subscription) runtime.subscription = undefined;
+        if (!controller.signal.aborted) controller.abort();
       }
     };
     void run().then(async () => {
@@ -579,7 +584,9 @@ export class AnalysisSubscriptionSupervisor {
 
   private targetFor(tenderId: string, entry: { analysisId: string; tenderVersion: number }): AnalysisTaskTarget {
     const target = this.targets.get(tenderId) ?? this.options.getTarget?.(tenderId);
-    if (target) return target;
+    // Only a fresh target pointing at the same analysis/version can validate a report; a target
+    // without a summary (e.g. a v2 detail whose old analysis was removed) must not be used.
+    if (target?.analysisSummary?.analysisId === entry.analysisId && target.analysisSummary.version === entry.tenderVersion) return target;
     return { id: tenderId, analysisSummary: { analysisId: entry.analysisId, version: entry.tenderVersion } };
   }
 
@@ -617,7 +624,6 @@ export class AnalysisSubscriptionSupervisor {
       if (!current || current.runEpoch !== epoch || current.status !== 'succeeded') return;
       const message = `团队详评报告刷新失败：${describeError(error)}`;
       this.store.setReportError(tenderId, message);
-      this.options.onDetailError?.(tenderId, message);
       return;
     }
     if (this.suspended || !this.isCurrent(tenderId, generation)) return;
@@ -628,6 +634,5 @@ export class AnalysisSubscriptionSupervisor {
     if (result.ok) return;
     if (result.reason === 'epoch-mismatch' || result.reason === 'revision-mismatch' || result.reason === 'no-entry') return;
     this.store.setReportError(tenderId, REPORT_MISMATCH_COPY);
-    this.options.onDetailError?.(tenderId, REPORT_MISMATCH_COPY);
   }
 }

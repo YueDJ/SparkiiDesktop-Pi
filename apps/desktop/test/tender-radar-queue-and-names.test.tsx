@@ -243,6 +243,26 @@ describe('⑥ hydrating / reconnecting / undefined progress UI copy (item 266)',
     expect(visibleText()).not.toContain('%');
   });
 
+  it('live hydrate error keeps the last percent and offers a working retry button without painting 0%', () => {
+    const retry = vi.fn();
+    renderDetail({ task: taskOf({ status: 'running', phase: 'hydrating-error', progress: 45, hydratingError: '网络中断' }), onRetryHydrate: retry });
+    expect(screen.getByText('45%')).toBeTruthy();
+    expect(screen.getByTestId('hydrate-error').textContent).toContain('读取进度失败');
+    expect(screen.getByTestId('hydrate-error').textContent).toContain('网络中断');
+    expect(visibleText()).not.toContain('0%');
+    fireEvent.click(screen.getByTestId('hydrate-retry'));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('succeeded report retry error shows the report error with a retry button', () => {
+    const retry = vi.fn();
+    renderDetail({ task: taskOf({ status: 'succeeded', phase: 'terminal', reportError: '团队详评报告刷新失败：网络中断' }), onRetryHydrate: retry });
+    expect(screen.getByTestId('report-error').textContent).toContain('团队详评报告刷新失败');
+    expect(screen.getByTestId('report-loading').textContent).toContain('正在读取团队详评');
+    fireEvent.click(screen.getByTestId('report-retry'));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
   it('generating (per-tender submitting) disables generation even without an active entry', () => {
     renderDetail({ task: null, generating: true });
     expect((screen.getByTestId('generate-detail') as HTMLButtonElement).disabled).toBe(true);

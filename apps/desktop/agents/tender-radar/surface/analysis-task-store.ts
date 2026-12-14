@@ -251,6 +251,9 @@ export function mergeTaskSnapshot(
       error: undefined,
       hydratingError: undefined,
       reportError: undefined,
+      progress: undefined,
+      stage: undefined,
+      updatedAt: undefined,
       message: undefined,
       queuePosition: undefined,
       etaSeconds: undefined,
@@ -259,6 +262,8 @@ export function mergeTaskSnapshot(
       lastSyncedAt: syncedAt,
     };
     if (next.progress === undefined) delete next.progress;
+    if (next.stage === undefined) delete next.stage;
+    if (next.updatedAt === undefined) delete next.updatedAt;
     return { accepted: true, entry: next, newRun: true, terminalTransition: false };
   }
 

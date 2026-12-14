@@ -436,12 +436,12 @@ describe('supervisor: hydrate, recovery, watchdog and report handling', () => {
         return report();
       },
     });
-    const { store, supervisor, errors } = supervisorFor(client);
+    const { store, supervisor } = supervisorFor(client);
     stores.push(store);
     mode = 'queued';
     await supervisor.hydrate(TENDER, target());
     expect(store.getEntry(TENDER)?.report).toBeNull();
-    expect(errors.at(-1)?.message).toBe('团队详评与当前商机版本不一致，请刷新后重试');
+    expect(store.getEntry(TENDER)?.reportError).toBe('团队详评与当前商机版本不一致，请刷新后重试');
     mode = 'mismatch';
     await supervisor.hydrate(TENDER, target());
     expect(store.getEntry(TENDER)?.report).toBeNull();
@@ -455,12 +455,123 @@ describe('supervisor: hydrate, recovery, watchdog and report handling', () => {
     expect(store.getEntry(TENDER)?.report).toBe(firstReport);
     expect(store.getEntry(TENDER)?.status).toBe('succeeded');
     expect(store.getEntry(TENDER)?.reportError).toContain('刷新失败');
-    // Hydrate succeeded always re-fetches and replaces the report on success.
-    const callsBefore = client.getAnalysis.mock.calls.length;
+    // Explicit retryHydrate re-runs /status + report fetch and clears the report error.
     mode = 'ok';
-    await supervisor.hydrate(TENDER, target());
-    expect(client.getAnalysis.mock.calls.length).toBe(callsBefore + 1);
+    const callsBefore = client.getAnalysis.mock.calls.length;
+    supervisor.retryHydrate(TENDER);
     await vi.waitFor(() => expect(store.getEntry(TENDER)?.reportError).toBeUndefined());
+    expect(client.getAnalysis.mock.calls.length).toBeGreaterThan(callsBefore);
+  });
+
+  it('resets old progress/stage/updatedAt when a fresh status discovers a new run (missing snapshot fields never leak old 85)', () => {
+    const store = new AnalysisTaskStore();
+    stores.push(store);
+    for (const terminalStatus of ['succeeded', 'failed'] as const) {
+      const tenderId = `T-${terminalStatus}`;
+      const analysisId = `A-${terminalStatus}`;
+      store.beginHydrate(tenderId, summary({ analysisId }));
+      store.mergeStatusSnapshot(tenderId, snap({ analysisId, tenderId, status: 'running', stage: 'generating_report', progress: 85, updatedAt: '2026-12-16T00:00:20Z' }), { fresh: true });
+      store.mergeStatusSnapshot(tenderId, snap({ analysisId, tenderId, status: terminalStatus, stage: 'completed', progress: 100, updatedAt: '2026-12-16T00:00:30Z' }), { fresh: true });
+      expect(store.getEntry(tenderId)?.progress).toBe(100);
+      const before = store.getEntry(tenderId)!;
+      const freshRun = store.mergeStatusSnapshot(tenderId, {
+        analysisId, tenderId, status: 'queued',
+      } as unknown as AnalysisProgress, { fresh: true });
+      expect(freshRun.newRun).toBe(true);
+      const entry = store.getEntry(tenderId)!;
+      expect(entry.runEpoch).toBe(before.runEpoch + 1);
+      expect(entry.status).toBe('queued');
+      expect(entry.progress).toBeUndefined();
+      expect(entry.stage).toBeUndefined();
+      expect(entry.updatedAt).toBeUndefined();
+    }
+  });
+
+  it('applies a cancel response after same-epoch progress bumped revision (epoch-only guard)', () => {
+    const store = new AnalysisTaskStore();
+    stores.push(store);
+    store.beginHydrate(TENDER, summary());
+    store.mergeStatusSnapshot(TENDER, snap({ progress: 45 }), { fresh: true });
+    const epoch = store.getEntry(TENDER)!.runEpoch;
+    store.mergeStatusSnapshot(TENDER, snap({ progress: 60, updatedAt: '2026-12-16T00:00:20Z' }));
+    const marker = store.getEntry(TENDER)!.revision;
+    const merged = store.cancelRequested(TENDER, snap({ status: 'cancelled', stage: 'completed', progress: 60 }), { requestEpoch: epoch });
+    expect(merged.accepted).toBe(true);
+    expect(store.getEntry(TENDER)?.status).toBe('cancelled');
+    expect(store.getEntry(TENDER)?.revision).toBeGreaterThan(marker);
+    // An old-epoch cancel is still discarded.
+    const stale = store.cancelRequested(TENDER, snap({ status: 'cancelled', progress: 60 }), { requestEpoch: epoch - 1 });
+    expect(stale.accepted).toBe(false);
+  });
+
+  it('aborts the old SSE subscription on an explicit new run and drops its late events', async () => {
+    let releaseLate: (() => void) | undefined;
+    const lateGate = new Promise<void>((resolve) => { releaseLate = resolve; });
+    const { client } = createClient({
+      statusImpl: async () => snap({ progress: 45 }),
+      subscribeImpl: (() => (async function* () {
+        yield { id: '1', data: snap({ progress: 45 }) };
+        await lateGate;
+        yield { id: '2', data: snap({ progress: 85 }) };
+      })()) as AnalysisTaskClient['subscribeAnalysisEvents'],
+    });
+    const order: string[] = [];
+    const store = new AnalysisTaskStore({ onCommit: (_entry, _prev, reason) => { order.push(`commit:${reason}`); } });
+    stores.push(store);
+    const supervisor = new AnalysisSubscriptionSupervisor({
+      store, client: () => client, hydrateRetryBaseMs: 10, reconnectBaseMs: 10, pollIntervalMs: 10, stallMs: 60000,
+    });
+    store.setSupervisor({
+      resume: () => supervisor.resume(),
+      abort: (tenderId) => { order.push('abort'); supervisor.abort(tenderId); },
+      dispose: () => supervisor.dispose(),
+    });
+    store.beginNewRun(TENDER, created({ status: 'running' }));
+    supervisor.resumeEntry(TENDER);
+    await vi.waitFor(() => expect(store.getEntry(TENDER)?.progress).toBe(45));
+    const epochBefore = store.getEntry(TENDER)!.runEpoch;
+    // Simulate the explicit new run (same analysisId): abort must run before the new entry commits.
+    store.beginNewRun(TENDER, created({ status: 'queued' }), { explicitNewRun: true, requestEpoch: epochBefore });
+    expect(order.slice(-2)).toEqual(['abort', 'commit:new-run']);
+    expect(store.getEntry(TENDER)?.status).toBe('queued');
+    expect(store.getEntry(TENDER)?.progress).toBeUndefined();
+    expect(store.getEntry(TENDER)?.runEpoch).toBe(epochBefore + 1);
+    releaseLate?.();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Old stream's late 85 event must not land in the new epoch.
+    expect(store.getEntry(TENDER)?.progress).toBeUndefined();
+    expect(store.getEntry(TENDER)?.status).toBe('queued');
+    supervisor.dispose();
+  });
+
+  it('stopStream clears a pending hydrate retry timer when a terminal SSE arrives', async () => {
+    let resumeStream: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => { resumeStream = resolve; });
+    let statusFail = false;
+    const { client } = createClient({
+      statusImpl: async () => {
+        if (statusFail) throw new Error('status down');
+        return snap({ progress: 45 });
+      },
+      subscribeImpl: (() => (async function* () {
+        yield { id: '1', data: snap({ progress: 45 }) };
+        await gate;
+        yield { id: '2', data: snap({ status: 'succeeded', stage: 'completed', progress: 100 }) };
+      })()) as AnalysisTaskClient['subscribeAnalysisEvents'],
+    });
+    const { store, supervisor } = supervisorFor(client, new AnalysisTaskStore(), { hydrateRetryBaseMs: 5000, stallMs: 60000 });
+    stores.push(store);
+    await supervisor.hydrate(TENDER, target());
+    await vi.waitFor(() => expect(supervisor.activeSubscriptions()).toBe(1));
+    statusFail = true;
+    await supervisor.hydrate(TENDER, target());
+    expect(store.getEntry(TENDER)?.phase).toBe('hydrating-error');
+    expect(supervisor.pendingTimers()).toBeGreaterThan(0);
+    resumeStream?.();
+    await vi.waitFor(() => expect(store.getEntry(TENDER)?.status).toBe('succeeded'));
+    await vi.waitFor(() => expect(store.getEntry(TENDER)?.report).not.toBeNull());
+    expect(store.getEntry(TENDER)?.hydratingError).toBeUndefined();
+    expect(supervisor.pendingTimers()).toBe(0);
   });
 
   it('replaces old entry/report on version change and aborts old subscriptions on dispose/cancel with zero timers', async () => {

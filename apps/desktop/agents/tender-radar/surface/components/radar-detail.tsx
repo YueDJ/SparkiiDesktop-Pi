@@ -802,9 +802,12 @@ function TeamReport({ item, analysis, task, busy, actions, partial, feedbackSent
       : live.phase === 'polling'
         ? '正在重新获取进度…'
         : null;
+    const hydrateError = live.phase === 'hydrating-error' || Boolean(live.hydratingError);
     return <div className="progress-card">
       <div className="progress-head"><h2>{queued ? '排队中' : syncing ? '正在同步分析进度…' : '正在生成团队详评'}</h2>{percent === null ? null : <span className="badge blue">{percent}%</span>}</div>
-      {phaseNote ? <p className="progress-phase-note" data-testid="progress-phase">{phaseNote}</p> : null}
+      {hydrateError
+        ? <div className="state-banner error" role="alert" data-testid="hydrate-error">读取进度失败：{live.hydratingError ?? '请稍后重试'}<button className="btn small" data-testid="hydrate-retry" onClick={() => onRetryHydrate?.()}>重试</button></div>
+        : phaseNote ? <p className="progress-phase-note" data-testid="progress-phase">{phaseNote}</p> : null}
       {timing.line
         ? <p className="progress-timing" data-testid="progress-timing" data-queue-position={timing.queuePosition} data-eta-minutes={timing.etaMinutes}>{timing.line}{timing.estimated ? <span className="badge warn" data-testid="eta-estimated">估算中</span> : null}</p>
         : queued ? <p className="progress-timing muted" data-testid="progress-timing-missing">正在排队，平台还没给出队位与预计时间</p> : null}
@@ -814,9 +817,9 @@ function TeamReport({ item, analysis, task, busy, actions, partial, feedbackSent
       <button className="btn small" onClick={() => actions.cancel(live.analysisId)}>取消</button>
     </div>;
   }
-  if (task?.status === 'succeeded' && !analysis) return <div className="empty-report" data-testid="report-loading"><span className="spinner" />正在读取团队详评…</div>;
+  if (task?.status === 'succeeded' && !analysis) return <div className="empty-report" data-testid="report-loading"><span className="spinner" />正在读取团队详评…{task.reportError ? <div className="state-banner error" role="alert" data-testid="report-error"><span>{task.reportError}</span><button className="btn small" data-testid="report-retry" onClick={() => onRetryHydrate?.()}>重试</button></div> : null}</div>;
   if (!analysis) return <div className="empty-report" data-testid="team-report-empty"><span className="er-icon"><Icon name="spark" size={24} /></span><h2>还没有团队详评</h2><div className="er-meta">{GENERATE_CONFIRM_NOTE}</div><div className="er-actions">{inPlaceGenerate('生成团队详评', true)}</div>{lastFailure ? <div className="state-banner offline" role="status" data-testid="analysis-failure">平台记录：{lastFailure.title} · 失败{lastFailure.at ? ` · ${formatWhen(lastFailure.at)}` : ''}{lastFailure.reason ? `（${lastFailure.reason}）` : '（平台没有给出失败原因）'}</div> : null}</div>;
-  return <div className="team-report">{partial ? <div className="partial-note" data-testid="report-partial" role="status">
+  return <div className="team-report">{task?.reportError ? <div className="state-banner error" role="alert" data-testid="report-error"><span>{task.reportError}</span><button className="btn small" data-testid="report-retry" onClick={() => onRetryHydrate?.()}>重试</button></div> : null}{partial ? <div className="partial-note" data-testid="report-partial" role="status">
     <p><span className="badge warn">{partial.badge}</span></p>
     {partial.reasons.length ? <ul data-testid="partial-reasons">{partial.reasons.map((reason) => <li key={reason} data-testid="partial-reason">{reason}</li>)}</ul> : null}
     <p className="partial-actions">{inPlaceGenerate('补齐缺失', false)}</p>

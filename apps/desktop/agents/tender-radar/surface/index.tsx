@@ -71,18 +71,14 @@ type PendingWrite =
 function patchOpportunityWithTasks(item: Opportunity, entries: Readonly<Record<string, AnalysisTaskEntry>>): Opportunity {
   if (isPrivate(item)) return item;
   const entry = entries[item.id];
-  if (!entry) return item;
   const currentSummary = item.analysisSummary;
-  const sameTarget = currentSummary?.analysisId === entry.analysisId && currentSummary?.version === entry.tenderVersion;
-  // A summary pointing at a different analysis/version is the fresher authority (e.g. version bump);
-  // let hydrate replace the old entry instead of overwriting the fresh id/version with stale task data.
-  if (currentSummary && !sameTarget) return item;
-  const nextStatus: AnalysisStatus | undefined = entry.status === 'hydrating' ? currentSummary?.status : entry.status as AnalysisStatus;
-  const nextSummary = sameTarget && currentSummary && nextStatus
-    ? (currentSummary.status === nextStatus ? currentSummary : { ...currentSummary, status: nextStatus })
-    : nextStatus
-      ? { analysisId: entry.analysisId, type: 'team' as const, version: entry.tenderVersion, status: nextStatus, createdAt: sameTarget && currentSummary?.createdAt ? currentSummary.createdAt : new Date().toISOString() }
-      : currentSummary;
+  // A missing or different summary on a fresh detail is authoritative: never re-inject an old store
+  // entry's analysisId/version (the selection path lets hydrate release the stale entry instead).
+  if (!entry || !currentSummary) return item;
+  const sameTarget = currentSummary.analysisId === entry.analysisId && currentSummary.version === entry.tenderVersion;
+  if (!sameTarget) return item;
+  const nextStatus: AnalysisStatus = entry.status === 'hydrating' ? currentSummary.status : entry.status as AnalysisStatus;
+  const nextSummary = currentSummary.status === nextStatus ? currentSummary : { ...currentSummary, status: nextStatus };
   const nextScore = entry.report?.score ?? item.score;
   const nextHasDetail = entry.report ? true : item.hasDetail;
   if (nextSummary === currentSummary && nextScore === item.score && nextHasDetail === item.hasDetail) return item;
@@ -314,6 +310,22 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       client: () => apiRef.current.client,
       onNotice: (message: string) => setNotice(message),
       onDetailError: (tenderId: string, message: string) => { if (selectedRef.current?.id === tenderId) setDetailError(message); },
+      onTaskGone: (tenderId: string) => {
+        const clear = (row: Opportunity): Opportunity => {
+          if (isPrivate(row) || !row.analysisSummary) return row;
+          return { ...row, analysisSummary: undefined, hasDetail: false } as Opportunity;
+        };
+        setItems((current) => {
+          let changed = false;
+          const next = current.map((row) => { const patched = row.id === tenderId ? clear(row) : row; if (patched !== row) changed = true; return patched; });
+          return changed ? next : current;
+        });
+        const current = selectedRef.current;
+        if (current && current.id === tenderId) {
+          const next = clear(current);
+          if (next !== current) { selectedRef.current = next; setSelected(next); }
+        }
+      },
       ...(props.analysisOptions ?? {}),
     });
     taskStore.setSupervisor(supervisor);
@@ -604,7 +616,12 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       try {
         const freshDetail = await apiRef.current.client.getTender(tenderId, { signal: controller.signal });
         if (!isCurrent()) return;
-        const detail = patchOpportunityWithTasks(freshDetail, taskStore.getSnapshot().entries);
+        // Fresh detail without an analysisSummary.analysisId is authoritative (version bump / job
+        // removed): keep it raw so hydrate releases any stale store entry/subscription instead of
+        // re-injecting the old summary onto the new version.
+        const detail = freshDetail.analysisSummary?.analysisId
+          ? patchOpportunityWithTasks(freshDetail, taskStore.getSnapshot().entries)
+          : freshDetail;
         setItems((current) => current.map((item) => item.id === tenderId ? detail : item));
         replaceSelected((current) => current?.id === tenderId ? detail : current);
         taskSupervisor.setTarget(tenderId, detail);
@@ -894,8 +911,23 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setModal(null);
       if (result.tenderId !== tenderId) return;
       const outcome = taskStore.beginNewRun(tenderId, result, { requestEpoch });
-      if (!outcome.accepted) return;
-      taskSupervisor.setTarget(tenderId, selectedRef.current?.id === tenderId ? selectedRef.current : latestItem);
+      if (!outcome.accepted || !outcome.entry) return;
+      // Explicit create path synthesizes the summary when the list/detail row has none yet.
+      const createdEntry = outcome.entry;
+      const baseItem = selectedRef.current?.id === tenderId ? selectedRef.current : latestItem;
+      let targetItem: Opportunity = baseItem;
+      if (!isPrivate(baseItem)) {
+        const summaryStatus = createdEntry.status === 'hydrating' ? 'queued' : createdEntry.status as AnalysisStatus;
+        const existingSummary = baseItem.analysisSummary;
+        const nextSummary = existingSummary && existingSummary.analysisId === createdEntry.analysisId && existingSummary.version === createdEntry.tenderVersion
+          ? (existingSummary.status === summaryStatus ? existingSummary : { ...existingSummary, status: summaryStatus })
+          : { analysisId: createdEntry.analysisId, type: 'team' as const, version: createdEntry.tenderVersion, status: summaryStatus, createdAt: new Date().toISOString() };
+        const updated = { ...baseItem, analysisSummary: nextSummary } as Opportunity;
+        targetItem = updated;
+        setItems((current) => current.map((row) => row.id === tenderId ? updated : row));
+        replaceSelected((current) => current && current.id === tenderId ? updated : current);
+      }
+      taskSupervisor.setTarget(tenderId, targetItem);
       taskSupervisor.resumeEntry(tenderId);
       if (outcome.entry?.status === 'succeeded') void loadSettings();
     } catch (reason) {
@@ -915,7 +947,6 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     const tenderId = entry?.tenderId ?? tenderIdHint ?? selectedRef.current?.id;
     if (!tenderId) return;
     const requestEpoch = entry?.runEpoch;
-    const expectedRevision = entry?.revision;
     cancelPendingRef.current.add(analysisId);
     if (selectedRef.current?.id === tenderId) setDetailError(null);
     try {
@@ -924,7 +955,9 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       const targetTenderId = result.tenderId || tenderId;
       const currentEntry = taskStore.getEntry(targetTenderId);
       if (!currentEntry || currentEntry.analysisId !== analysisId) return;
-      const merged = taskStore.cancelRequested(targetTenderId, result, { requestEpoch, expectedRevision });
+      // Only epoch-guard the cancel response: an SSE progress update may bump revision while the
+      // request is in flight and must not discard a legitimate cancellation of the same run.
+      const merged = taskStore.cancelRequested(targetTenderId, result, { requestEpoch });
       if (merged.accepted && merged.entry?.status === 'cancelled') setNotice('团队详评已取消');
       else if (merged.accepted) taskSupervisor.resumeEntry(targetTenderId);
     } catch (reason) {

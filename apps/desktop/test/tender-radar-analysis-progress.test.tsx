@@ -143,6 +143,8 @@ function queueStream<T>(): QueueStream<T> {
 
 class ProgressTransport extends TenderRadarMockTransport {
   summaries = new Map<string, AnalysisSummary>();
+  detailOverrides = new Map<string, Record<string, unknown>>();
+  detailGates = new Map<string, Promise<void>>();
   statuses = new Map<string, AnalysisProgress>();
   reports = new Map<string, Analysis>();
   statusCalls: string[] = [];
@@ -177,8 +179,16 @@ class ProgressTransport extends TenderRadarMockTransport {
     if (method === 'GET' && tenderMatch) {
       const id = decodeURIComponent(tenderMatch[1]!);
       const base = await super.request<Record<string, unknown>>(request);
+      const gate = this.detailGates.get(id);
+      if (gate) await gate;
+      const override = this.detailOverrides.get(id);
+      let data: Record<string, unknown> = { ...base.data, ...(override ?? {}) };
+      if (override && override.analysisSummary === null) delete data.analysisSummary;
       const summary = this.summaries.get(id);
-      return summary ? { ...base, data: { ...base.data, analysisSummary: summary, hasDetail: this.reports.has(summary.analysisId) || Boolean(base.data.hasDetail) } as unknown as T } : base as TenderRadarTransportResponse<T>;
+      if (summary && (!override || override.analysisSummary !== null)) {
+        data = { ...data, analysisSummary: summary, hasDetail: this.reports.has(summary.analysisId) || Boolean(data.hasDetail) };
+      }
+      return { ...base, data: data as unknown as T };
     }
     const statusMatch = /^\/v1\/analyses\/([^/]+)\/status$/.exec(path);
     if (statusMatch) {
@@ -387,7 +397,7 @@ describe('analysis progress recovery across navigation and reopen', () => {
     expect(screen.queryByTestId('hydrate-error')).toBeNull();
   });
 
-  it('hydrate 404 clears the entry instead of staying hydrating forever', async () => {
+  it('hydrate 404 clears the entry and stale summary so regeneration can POST', async () => {
     const transport = new ProgressTransport();
     transport.setAnalysis(A, { analysisId: 'A1', type: 'team', version: 1, status: 'running', createdAt: '2026-12-16T00:00:00Z' });
     renderRecovery(transport);
@@ -396,6 +406,12 @@ describe('analysis progress recovery across navigation and reopen', () => {
     expect(screen.queryByText('正在同步分析进度…')).toBeNull();
     expect(screen.queryByTestId('analysis-hydrating')).toBeNull();
     expect(screen.queryByTestId('hydrate-error')).toBeNull();
+    const generate = screen.getByTestId('generate-detail') as HTMLButtonElement;
+    expect(generate.disabled).toBe(false);
+    fireEvent.click(generate);
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '确认并生成' }));
+    await waitFor(() => expect(transport.creates).toHaveLength(1));
+    expect(transport.creates[0]?.body).toMatchObject({ type: 'team', force: true });
   });
 
   it('disconnect keeps the last percent with a reconnecting/polling note, reconciles and still lands terminal state', async () => {
@@ -507,6 +523,122 @@ describe('analysis progress recovery across navigation and reopen', () => {
     expect(screen.queryByText('正在生成团队详评')).toBeNull();
     expect(screen.queryByText('正在同步分析进度…')).toBeNull();
     expect(screen.queryByText('0%')).toBeNull();
+  });
+
+  it('fresh detail without analysisSummary releases the stale v1 entry/report so old report cannot display/export or query old /status', async () => {
+    const transport = new ProgressTransport();
+    const oldReport = reportOf('A1', A, { sections: [{ number: 1, title: '旧版本报告节', markdown: '旧正文', citations: [] }] });
+    transport.setAnalysis(A, { analysisId: 'A1', type: 'team', version: 1, status: 'succeeded', createdAt: '2026-12-16T00:00:00Z' },
+      progressOf('A1', A, { status: 'succeeded', stage: 'completed', progress: 100 }), oldReport);
+    renderRecovery(transport);
+    await openTender(A_TITLE);
+    await screen.findAllByText('旧版本报告节');
+    // Platform bumps the tender to v2 with no analysisSummary (old job gone/removed).
+    transport.summaries.delete(A);
+    transport.detailOverrides.set(A, { version: 2, analysisSummary: null, hasDetail: false });
+    transport.statusCalls = [];
+    transport.analysisCalls = [];
+    fireEvent.click(screen.getByTitle(B_TITLE));
+    await screen.findByRole('heading', { name: B_TITLE });
+    fireEvent.click(screen.getByTitle(A_TITLE));
+    await screen.findByRole('heading', { name: A_TITLE });
+    await waitFor(() => expect(screen.queryByText('旧版本报告节')).toBeNull());
+    expect(screen.queryByText('旧版本报告节')).toBeNull();
+    expect(transport.statusCalls).not.toContain('A1');
+    expect(transport.analysisCalls).not.toContain('A1');
+    expect((screen.getByTestId('export-brief') as HTMLButtonElement).disabled).toBe(true);
+    expect(transport.requests.some((request) => request.path?.endsWith('/export'))).toBe(false);
+    expect(await screen.findByTestId('team-report-empty')).toBeTruthy();
+  });
+
+  it('fresh detail without analysisSummary also releases a stale v1 running entry and aborts its subscription', async () => {
+    const transport = new ProgressTransport();
+    transport.setAnalysis(A, { analysisId: 'A1', type: 'team', version: 1, status: 'running', createdAt: '2026-12-16T00:00:00Z' }, progressOf('A1', A, { progress: 45 }));
+    transport.subscribeFn = holdStream([progressOf('A1', A, { progress: 45 })]);
+    renderRecovery(transport);
+    await openTender(A_TITLE);
+    await screen.findByText('45%');
+    expect(transport.subscribeSignals[0]?.aborted).toBe(false);
+    transport.summaries.delete(A);
+    transport.detailOverrides.set(A, { version: 2, analysisSummary: null, hasDetail: false });
+    transport.statusCalls = [];
+    fireEvent.click(screen.getByTitle(B_TITLE));
+    await screen.findByRole('heading', { name: B_TITLE });
+    fireEvent.click(screen.getByTitle(A_TITLE));
+    await screen.findByRole('heading', { name: A_TITLE });
+    await waitFor(() => expect(transport.subscribeSignals[0]?.aborted).toBe(true));
+    expect(transport.statusCalls).not.toContain('A1');
+    expect(screen.queryByText('45%')).toBeNull();
+    expect(screen.queryByText('正在同步分析进度…')).toBeNull();
+    expect(await screen.findByTestId('team-report-empty')).toBeTruthy();
+    expect((screen.getByTestId('generate-detail') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('generate() reuses an existing active entry through the direct entry path with zero POST', async () => {
+    const transport = new ProgressTransport();
+    let releaseDetail: (() => void) | undefined;
+    transport.detailGates.set(A, new Promise<void>((resolve) => { releaseDetail = resolve; }));
+    renderRecovery(transport);
+    await openTender(A_TITLE);
+    fireEvent.click(screen.getByTestId('generate-detail'));
+    await screen.findByRole('dialog');
+    // While the create-confirm modal is open, the fresh detail/status/hydrate makes the entry active.
+    transport.setAnalysis(A, { analysisId: 'A1', type: 'team', version: 1, status: 'running', createdAt: '2026-12-16T00:00:00Z' }, progressOf('A1', A, { progress: 45 }));
+    transport.subscribeFn = holdStream([progressOf('A1', A, { progress: 45 })]);
+    await act(async () => { releaseDetail?.(); });
+    await screen.findByText('45%');
+    expect((screen.getByTestId('generate-detail') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /确认并生成/ }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(transport.creates).toHaveLength(0);
+    expect(transport.subscribeCalls).toEqual(['A1']);
+    expect(screen.getByText('45%')).toBeTruthy();
+  });
+
+  it('generate() reuses a hydrating active summary through the direct entry path with zero POST', async () => {
+    const transport = new ProgressTransport();
+    let releaseDetail: (() => void) | undefined;
+    transport.detailGates.set(A, new Promise<void>((resolve) => { releaseDetail = resolve; }));
+    renderRecovery(transport);
+    await openTender(A_TITLE);
+    fireEvent.click(screen.getByTestId('generate-detail'));
+    await screen.findByRole('dialog');
+    transport.setAnalysis(A, { analysisId: 'A1', type: 'team', version: 1, status: 'running', createdAt: '2026-12-16T00:00:00Z' });
+    let resolveStatus: ((value: AnalysisProgress) => void) | undefined;
+    transport.statusFn = () => new Promise<AnalysisProgress>((resolve) => { resolveStatus = resolve; });
+    await act(async () => { releaseDetail?.(); });
+    await screen.findByTestId('analysis-hydrating');
+    expect((screen.getByTestId('generate-detail') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /确认并生成/ }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(transport.creates).toHaveLength(0);
+    expect(transport.statusCalls).toContain('A1');
+    await act(async () => { resolveStatus?.(progressOf('A1', A, { progress: 20 })); });
+    await screen.findByText('20%');
+  });
+
+  it('regenerate aborts the old SSE subscription before issuing the new POST', async () => {
+    const transport = new ProgressTransport();
+    const stream = queueStream<TenderRadarSseEvent<AnalysisProgress>>();
+    transport.setAnalysis(A, { analysisId: 'A1', type: 'team', version: 1, status: 'running', createdAt: '2026-12-16T00:00:00Z' }, progressOf('A1', A, { progress: 45 }), reportOf('A1', A));
+    transport.subscribeFn = (_id, options) => stream.iterable(options?.signal);
+    const { radar } = renderRecovery(transport);
+    await openTender(A_TITLE);
+    await screen.findByText('45%');
+    await act(async () => { stream.push({ id: '1', data: progressOf('A1', A, { status: 'succeeded', stage: 'completed', progress: 100 }) }); });
+    await screen.findAllByText('新报告节');
+    expect(transport.subscribeSignals[0]?.aborted).toBe(true);
+    let abortedAtPost: boolean | undefined;
+    const originalCreate = radar.client.createAnalysis.bind(radar.client);
+    vi.spyOn(radar.client, 'createAnalysis').mockImplementation((...args) => {
+      abortedAtPost = transport.subscribeSignals[0]?.aborted;
+      return originalCreate(...args);
+    });
+    fireEvent.click(screen.getByTestId('generate-detail'));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '确认并生成' }));
+    await waitFor(() => expect(transport.creates).toHaveLength(1));
+    expect(abortedAtPost).toBe(true);
+    expect(transport.creates[0]?.body).toMatchObject({ force: true });
   });
 
   it('terminal report updates items/view snapshot analysisSummary and score', async () => {
