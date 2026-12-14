@@ -154,7 +154,7 @@ describe('original document · attachments by attachmentId', () => {
     expect(second.some((text) => text.startsWith('甲'))).toBe(false);
   });
 
-  it('labels each attachment with its list index and pageCount, and hangs displayName on the title', async () => {
+  it('labels each attachment as 附件 N · M 页 and hangs displayName on the title', async () => {
     const body = await openOriginal({
       tenderId: 'D1',
       contentGaps: [],
@@ -163,7 +163,7 @@ describe('original document · attachments by attachmentId', () => {
       ],
     } as TenderDocument, [attachment('a1')]);
     const group = groupsOf(body).find((entry) => entry.kind === 'attachment')!;
-    expect(group.title).toBe('附件 1（5 页）');
+    expect(group.title).toBe('附件 1 · 5 页');
     // displayName 用名字展示，tooltip 说明它是「按招标文件内容识别」来的；正文里不加括号解释。
     const name = body.querySelector('.doc-att-name') as HTMLElement;
     expect(name.textContent).toBe('招标文件.pdf');
@@ -171,7 +171,7 @@ describe('original document · attachments by attachmentId', () => {
     expect(group.blocks[0]!.text).toBe('附件正文');
   });
 
-  it('puts an attachment missing from attachments[] last and marks it instead of numbering it', async () => {
+  it('puts an attachment missing from attachments[] last and still numbers it', async () => {
     const body = await openOriginal({
       tenderId: 'D1',
       contentGaps: [],
@@ -183,9 +183,9 @@ describe('original document · attachments by attachmentId', () => {
     const groups = groupsOf(body);
     const attachments = groups.filter((group) => group.kind === 'attachment');
     expect(attachments.map((group) => group.attachmentId)).toEqual(['a1', 'zz']);
-    expect(attachments[0]!.title).toBe('附件 1（2 页）');
-    // 不在 attachments[] 里的不插进序号，段头也不给「附件 N」。
-    expect(attachments[1]!.title).toBe('补充说明.pdf（3 页）');
+    expect(attachments[0]!.title).toBe('附件 1 · 2 页');
+    // 序号按段头出现顺序给：不在 attachments[] 里的排在最后、拿最后一个号，并单独标出来。
+    expect(attachments[1]!.title).toBe('附件 2 · 3 页');
     const unlisted = body.querySelector('[data-attachment-id="zz"]') as HTMLElement;
     expect(within(unlisted).getByText('未出现在附件列表')).toBeTruthy();
     expect(unlisted.querySelector('.doc-att-jump')).toBeNull();
@@ -199,7 +199,7 @@ describe('original document · attachments by attachmentId', () => {
       pages: [{ page: 1, text: '附件正文', source: 'attachment', attachmentId: 'a1', ord: 1 }],
     } as TenderDocument, [{ ...attachment('a1'), pageCount: 4, displayName: '评分办法' }]);
     const group = groupsOf(body).find((entry) => entry.kind === 'attachment')!;
-    expect(group.title).toBe('附件 1（4 页）');
+    expect(group.title).toBe('附件 1 · 4 页');
     expect((body.querySelector('.doc-att-name') as HTMLElement).textContent).toBe('评分办法');
   });
 

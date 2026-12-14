@@ -42,3 +42,19 @@
 - 既有套件：`tender-radar-*` 38 文件 593 条全绿，**未改任何既有断言**；`pnpm -r typecheck` 0 错；`eslint` 0 error。
 - 全仓 `vitest run` 只余 3 条与本批无关的环境失败（本机装了 pi 技能/web 工具、性能闸门在负载下超 30ms），已在**未改动的 base** 上复现同样 3 条。
 - 真机复跑：`node scripts/replay-decision-ia.mjs`（离线回放；平台侧是本地替身，回包体是盘点抓到的真回包；唯一推导处：给 `fa3b9b1f` 的详情补上 `analysisSummary`，指向真机生成的那份 `215d6be2…` 详评——抓详情时这一步还没发生）。只读，不认领、不生成、不改状态。
+
+## 六、二次收尾（2026-12-15 晚，已合 main `2d82c9d7` 之后）
+
+1. **附件段头有序有量**：`documentGroups` 给每个附件组 `ordinal`（按段头出现顺序，含不在 `attachments[]` 里的），
+   段头统一是 `附件 N · M 页`；平台没给 `pageCount` 就只写 `附件 N`（不写「0 页」，也不自己数页）。
+   以前多个附件都不在 `attachments[]` 里时，每条段头都只写「附件」，读不出哪份是哪份。
+   真机确认：`fa3b9b1f` 的原文段头是 `附件 1 · 6 页`（`live/02-original-structured-1440.png`）。
+   注意：这条改了 3 处既有断言（`tender-radar-document.test.tsx` 的段头文案/`· N 页` 格式与
+   「不在列表里也不编号」那条用例的标题）——是**owner 指定的显示格式变更**，不是为了让红变绿而放宽。
+2. **1024 底部常驻条压到 106px**（原 116px）：主动作一行、次要动作一行（26px 高按钮）、
+   「为什么是它」不再占行（整条 card 的 `title` 带着它），额度行保留。窄形态断点、让位 188px 不变。
+   压不到更矮的原因：那 4 个入口都是必须的（认领 / 导入 / 生成详评 / 导出简报），再压只能牺牲命中高度。
+3. **真机只读复验**：桌面端登录态（`state=live`）下打开真团队商机 `fa3b9b1f` 走完三问 → 原文 → 同类中标，
+   9 条平台请求全 GET、写动作 0；截图与逐项说明见 `live/README.md` 与 `live/live.json`。
+   复跑：`node scripts/live-verify-decision-ia.mjs`（真主进程 + 真平台；数据目录用本工作区副本，
+   `Local State` 必须一起拷，否则 DPAPI 解不开 → `loggedOut`）。

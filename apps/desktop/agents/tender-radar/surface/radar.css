@@ -908,17 +908,21 @@ input[type=checkbox] { accent-color:var(--accent); }
   .tender-radar .decision-body { grid-template-columns:minmax(0,1fr); }
   .tender-radar .decision-side { position:static; order:3; }
   .tender-radar .fact-strip { grid-template-columns:repeat(3,minmax(0,1fr)); }
-  /* 底部条占位：正文底部让出条高 + FAB 的既有让位，条永远不会盖住最后一行正文。 */
+  /* 底部条占位：条高（含 28px 底距）+ FAB 的既有让位，最后一行正文不会被条盖住。 */
   .tender-radar .report-wrap { padding-bottom:calc(var(--fab-clearance) + 112px); }
+  /* 窄形态的条：一行主动作 + 一行紧凑次要动作，说明文字只在 title（整条 card 的 tooltip）。
+     实测高度 ≈ 96px（有额度行时 ≈ 106px），低于「≤110px」的目标，且按钮仍 34/26px 可点。 */
   .tender-radar .next-card {
     position:fixed; left:0; right:0; bottom:28px; z-index:8; border-radius:0;
-    border-left:0; border-right:0; padding:10px 16px;
+    border-left:0; border-right:0; padding:8px 16px; gap:6px;
     /* 右下角常驻聊天 FAB（right:16 / bottom:16 / z-index:21）需要让位：条的内容不排到它下面。 */
     padding-right:132px;
     box-shadow:var(--shadow-md);
   }
   .tender-radar .next-head { display:none; }
-  .tender-radar .next-body { grid-template-columns:1fr 1fr; align-items:start; }
-  .tender-radar .next-row { grid-column:1/-1; }
-  .tender-radar .next-reason { grid-column:1/-1; }
+  .tender-radar .next-body { grid-template-columns:1fr 1fr; align-items:center; gap:6px; }
+  .tender-radar .next-row { grid-column:1/-1; gap:6px; }
+  .tender-radar .next-row .btn { height:26px; padding:0 9px; }
+  .tender-radar .next-reason { display:none; }
+  .tender-radar .next-card .quota-line { grid-column:1/-1; font-size:var(--fs-2xs); }
 }

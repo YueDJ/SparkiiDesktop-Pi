@@ -17,7 +17,7 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Analysis, SimilarCasesResult, TenderDetail, TenderScore } from '@sparkii/connectors';
 import { RadarDetail, type DetailActions } from '../agents/tender-radar/surface/components/radar-detail.js';
-import { factStripOf, riskItemsOf, type Opportunity } from '../agents/tender-radar/surface/model.js';
+import { documentGroups, factStripOf, riskItemsOf, type Opportunity } from '../agents/tender-radar/surface/model.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const CSS = readFileSync(resolve(here, '..', 'agents/tender-radar/surface/radar.css'), 'utf8');
@@ -193,6 +193,16 @@ describe('④ 1024 窄形态：底部条与正文让位都由 CSS 负责', () =>
     expect(block).toMatch(/\.decision-side\s*\{[^}]*order:3/);
   });
 
+  it('compacts the narrow bar: one action row, one tight secondary row, reason only in title', () => {
+    const block = containerBlock(1060);
+    // 说明文字在窄条里不占行：整条 card 的 title 带着它（组件里 title={reason}）。
+    expect(block).toMatch(/\.next-reason \{ display:none; \}/);
+    expect(SOURCE).toContain('aria-label="下一步" title={reason}');
+    // 次行按钮更矮，但仍是可点控件（26px ≥ 24px 的最小命中高度）。
+    expect(block).toMatch(/\.next-row \.btn \{ height:26px/);
+    expect(block).toMatch(/\.next-card \{[^}]*padding:8px 16px/);
+  });
+
   it('keeps the narrow layout in CSS instead of guessing visibility in JS', () => {
     expect(SOURCE).not.toMatch(/matchMedia|innerWidth|clientWidth/);
     // 底部条不是「用 display 藏起来」的第二套状态：宽窄只由断点决定。
@@ -254,5 +264,24 @@ describe('⑥ 私有行：本地规则分不冒充平台判据', () => {
     // 没有「生成团队详评 / 导出简报」这类平台动作。
     expect(screen.queryByRole('button', { name: /生成.*详评/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /导出简报/ })).toBeNull();
+  });
+});
+
+describe('⑦ 附件段头：有序有量（平台已认同）', () => {
+  it('numbers every attachment in document order instead of each one reading 附件', () => {
+    const doc = {
+      tenderId: 'T-att', contentGaps: [],
+      pages: [
+        { page: 1, text: '甲', source: 'attachment' as const, attachmentId: 'a1', pageCount: 3 },
+        { page: 1, text: '乙', source: 'attachment' as const, attachmentId: 'zz' },
+        { page: 1, text: '丙', source: 'attachment' as const, attachmentId: 'yy', pageCount: 6 },
+      ],
+    };
+    const groups = documentGroups(doc as never, []);
+    expect(groups.map((group) => group.title)).toEqual(['附件 1 · 3 页', '附件 2', '附件 3 · 6 页']);
+    expect(groups.map((group) => group.ordinal)).toEqual([1, 2, 3]);
+    // 页数只读平台字段：没给 pageCount 的那份不写「0 页」，也不自己数页。
+    expect(groups[1]!.pageCount).toBeUndefined();
+    expect(groups[1]!.title).not.toContain('页');
   });
 });

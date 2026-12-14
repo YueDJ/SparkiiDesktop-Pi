@@ -1,0 +1,288 @@
+{
+ "startedAt": 1797229088803,
+ "platformStatus": {
+  "state": "live",
+  "source": "platform",
+  "features": {
+   "tenderRadar": true
+  },
+  "expiresAt": "2027-01-13T04:51:02Z",
+  "managed": true
+ },
+ "item": {
+  "title": "黔江区管道直饮水项目EPC工程总承包（设计-采购-施工总承包）招标公告",
+  "meta": "MZ-CG-2026097-02重庆/重庆/渝中区管道直饮水项目EPC工程总承包更新于 12-12 17:33"
+ },
+ "wantId": "fa3b9b1f",
+ "first1440": {
+  "viewport": {
+   "width": 1440,
+   "height": 900
+  },
+  "horizontalOverflow": 0,
+  "factStrip": {
+   "top": 236,
+   "bottom": 300
+  },
+  "judgement": {
+   "top": 316,
+   "bottom": 700
+  },
+  "risk": {
+   "top": 716,
+   "bottom": 928
+  },
+  "next": {
+   "top": 316,
+   "bottom": 555
+  },
+  "nextPosition": "static",
+  "nextHeight": 239,
+  "whoFollows": {
+   "top": 571,
+   "bottom": 788
+  },
+  "factCells": [
+   {
+    "key": "buyer",
+    "label": "采购人",
+    "value": "仟益水务（重庆）有限公司",
+    "title": "仟益水务（重庆）有限公司"
+   },
+   {
+    "key": "deadline",
+    "label": "投标截止",
+    "value": "还剩 23 天（01-06 00:00）",
+    "title": "2027-01-06T00:00:00+08:00"
+   },
+   {
+    "key": "budget",
+    "label": "预算",
+    "value": "¥8,500 万",
+    "title": "¥8,500 万"
+   },
+   {
+    "key": "category",
+    "label": "品类",
+    "value": "管道直饮水项目EPC工程总承包",
+    "title": "管道直饮水项目EPC工程总承包"
+   },
+   {
+    "key": "score",
+    "label": "匹配度",
+    "value": "61 / 100观察",
+    "title": "61 / 100"
+   }
+  ],
+  "verdict": "建议观望",
+  "say": "建议观望：标题与品类均为“管道直饮水项目EPC工程总承包”，品类方向明确但未说明投标人产品线匹配度。",
+  "nums": "61匹配度观察23 天距截止200 条同类中标",
+  "basis": null,
+  "riskRows": [
+   "资质风险：公告摘要未列出设计、施工等EPC资质要求，需核对招标文件门槛。 平台评分里点名的风险；原始判据只在原文里，这里不替它补细节。",
+   "区域/预算风险：项目在重庆渝中区，服务覆盖未知；8500万元预算对资金与履约能力要求较高。 平台评分里点名的风险；原始判据只在原文里，这里不替它补细节。"
+  ],
+  "who": [
+   "认领人: 未认领",
+   "跟进状态: 新商机跟进中已暂停已中标未中标",
+   "最近动作: 生成team分析 · 已完成 · 今天 09:49",
+   "标书项目: 未导入"
+  ],
+  "nextButtons": [
+   {
+    "text": "认领并跟进",
+    "disabled": false
+   },
+   {
+    "text": "导入到标书写作",
+    "disabled": false
+   },
+   {
+    "text": "重新生成详评",
+    "disabled": false
+   },
+   {
+    "text": "导出简报",
+    "disabled": false
+   }
+  ],
+  "nextReason": "详评这次只拿到一部分：先认领并去原文核对，再决定要不要导入。导入写作会带上 1 份附件，不会自动开始写。"
+ },
+ "first1024": {
+  "viewport": {
+   "width": 1024,
+   "height": 768
+  },
+  "horizontalOverflow": 0,
+  "factStrip": {
+   "top": 236,
+   "bottom": 363
+  },
+  "judgement": {
+   "top": 379,
+   "bottom": 707
+  },
+  "risk": {
+   "top": 723,
+   "bottom": 916
+  },
+  "next": {
+   "top": 634,
+   "bottom": 740
+  },
+  "nextPosition": "fixed",
+  "nextHeight": 106,
+  "whoFollows": {
+   "top": 1145,
+   "bottom": 1298
+  },
+  "factCells": [
+   {
+    "key": "buyer",
+    "label": "采购人",
+    "value": "仟益水务（重庆）有限公司",
+    "title": "仟益水务（重庆）有限公司"
+   },
+   {
+    "key": "deadline",
+    "label": "投标截止",
+    "value": "还剩 23 天（01-06 00:00）",
+    "title": "2027-01-06T00:00:00+08:00"
+   },
+   {
+    "key": "budget",
+    "label": "预算",
+    "value": "¥8,500 万",
+    "title": "¥8,500 万"
+   },
+   {
+    "key": "category",
+    "label": "品类",
+    "value": "管道直饮水项目EPC工程总承包",
+    "title": "管道直饮水项目EPC工程总承包"
+   },
+   {
+    "key": "score",
+    "label": "匹配度",
+    "value": "61 / 100观察",
+    "title": "61 / 100"
+   }
+  ],
+  "verdict": "建议观望",
+  "say": "建议观望：标题与品类均为“管道直饮水项目EPC工程总承包”，品类方向明确但未说明投标人产品线匹配度。",
+  "nums": "61匹配度观察23 天距截止200 条同类中标",
+  "basis": null,
+  "riskRows": [
+   "资质风险：公告摘要未列出设计、施工等EPC资质要求，需核对招标文件门槛。 平台评分里点名的风险；原始判据只在原文里，这里不替它补细节。",
+   "区域/预算风险：项目在重庆渝中区，服务覆盖未知；8500万元预算对资金与履约能力要求较高。 平台评分里点名的风险；原始判据只在原文里，这里不替它补细节。"
+  ],
+  "who": [
+   "认领人: 未认领",
+   "跟进状态: 新商机跟进中已暂停已中标未中标",
+   "最近动作: 生成team分析 · 已完成 · 今天 09:49",
+   "标书项目: 未导入"
+  ],
+  "nextButtons": [
+   {
+    "text": "认领并跟进",
+    "disabled": false
+   },
+   {
+    "text": "导入到标书写作",
+    "disabled": false
+   },
+   {
+    "text": "重新生成详评",
+    "disabled": false
+   },
+   {
+    "text": "导出简报",
+    "disabled": false
+   }
+  ],
+  "nextReason": "详评这次只拿到一部分：先认领并去原文核对，再决定要不要导入。导入写作会带上 1 份附件，不会自动开始写。"
+ },
+ "original": {
+  "shape": "structured",
+  "groups": [
+   {
+    "kind": "attachment",
+    "header": "附件 1 · 6 页",
+    "blocks": 6
+   }
+  ],
+  "firstText": "黔江区管道直饮水项目EPC工程总承包（设计-采购-施工总承包） 招标公告（招标编号： MZ-CG-2026097-02 ）招标项目所在地区：重庆市/市辖区/黔江区一、招标条件本黔江区管道直饮水项目EPC工程总承包（设计-采购-施工总承包），",
+  "scopeNotes": [
+   "平台只收录了附件正文，没有公告正文"
+  ],
+  "textLength": 2809,
+  "empty": false
+ },
+ "cases": {
+  "caption": "按相似度排序的全部历史 · 共 200 条",
+  "latest": "最近一家：重庆澍德厨房设备有限公司 · 12-10 00:00",
+  "cards": 20,
+  "firstCard": "专业维修厨房设备，机械设备，制冷设备，热水系统，抽排系统，直饮水设备等",
+  "firstWinner": "中标：重庆澍德厨房设备有限公司 · ¥150 · 12-10 00:00",
+  "unavailable": false,
+  "emptyState": false,
+  "hasWindowWords": false
+ },
+ "requests": [
+  {
+   "service": "platform",
+   "method": "GET",
+   "path": "/api/v1/client/bootstrap",
+   "status": 200
+  },
+  {
+   "service": "tender-radar",
+   "method": "GET",
+   "path": "/v1/news",
+   "status": 200
+  },
+  {
+   "service": "tender-radar",
+   "method": "GET",
+   "path": "/v1/usage",
+   "status": 200
+  },
+  {
+   "service": "tender-radar",
+   "method": "GET",
+   "path": "/v1/tenders",
+   "status": 200
+  },
+  {
+   "service": "tender-radar",
+   "method": "GET",
+   "path": "/v1/tenders/fa3b9b1ffad44bd0bbff62174496c58c/timeline",
+   "status": 200
+  },
+  {
+   "service": "tender-radar",
+   "method": "GET",
+   "path": "/v1/tenders/fa3b9b1ffad44bd0bbff62174496c58c",
+   "status": 200
+  },
+  {
+   "service": "tender-radar",
+   "method": "GET",
+   "path": "/v1/tenders/fa3b9b1ffad44bd0bbff62174496c58c/similar",
+   "status": 200
+  },
+  {
+   "service": "tender-radar",
+   "method": "GET",
+   "path": "/v1/analyses/215d6be2ea07426db27a4e809340ec2a",
+   "status": 200
+  },
+  {
+   "service": "tender-radar",
+   "method": "GET",
+   "path": "/v1/tenders/fa3b9b1ffad44bd0bbff62174496c58c/document",
+   "status": 200
+  }
+ ],
+ "writes": []
+}

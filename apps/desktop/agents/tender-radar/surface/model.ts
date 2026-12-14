@@ -251,6 +251,11 @@ export interface DocumentGroup {
   pagesWithoutText?: number[];
   /** 附件是否出现在 `attachments[]` 里；false → 段头标「未出现在附件列表」且不给序号。 */
   listed?: boolean;
+  /**
+   * 附件在本份原文里的序号（1 起，按段头出现顺序）：**每个附件都有**，
+   * 包括不在 `attachments[]` 里的。段头就是「附件 2 · 6 页」这种有序有量的写法。
+   */
+  ordinal?: number;
   /** legacy 页组的页码。 */
   page?: number;
   blocks: DocumentBlock[];
@@ -472,7 +477,8 @@ function attachmentGroup(
   gaps: TenderContentGap[],
   attachmentId: string,
   index: number | null,
-  meta?: DocumentAttachmentMeta,
+  meta: DocumentAttachmentMeta | undefined,
+  ordinal: number,
 ): DocumentGroup {
   const byPage = new Map<number, DocumentPage[]>();
   for (const chunk of chunks) {
@@ -492,16 +498,16 @@ function attachmentGroup(
   // 页级缺口只读平台字段：没有 `pagesWithoutText` 就一个字都不写（不用 pageCount 相减兜底）。
   const pagesWithoutText = pagesWithoutTextOf(chunks);
   const displayName = chunks.find((chunk) => chunk.displayName)?.displayName ?? meta?.displayName;
-  // 段头：附件 N（M 页）；不在 attachments[] 里的不给序号，单独标出来。
-  const title = index === null
-    ? `${displayName ?? '附件'}${pageCount !== undefined ? `（${pageCount} 页）` : ''}`
-    : `附件 ${index + 1}${pageCount !== undefined ? `（${pageCount} 页）` : ''}`;
+  // 段头：附件 N · M 页（没有 pageCount 就只写附件 N）。
+  // 序号一定给：真机上多个附件都不在 attachments[] 里时，以前每条都只写「附件」，读不出哪份是哪份。
+  const title = `附件 ${ordinal}${typeof pageCount === 'number' ? ` · ${pageCount} 页` : ''}`;
   return {
     key: `attachment-${attachmentId}`,
     kind: 'attachment',
     title,
     ...(displayName ? { displayName } : {}),
     attachmentId,
+    ordinal,
     ...(pageCount !== undefined ? { pageCount } : {}),
     ...(pagesWithoutText.length ? { pagesWithoutText } : {}),
     listed: index !== null,
@@ -571,8 +577,10 @@ export function documentGroups(document: TenderDocument, attachments: readonly D
   }
   const ordered = [...new Set(attachmentIds)].filter((id) => byAttachment.has(id));
   const unlisted = [...byAttachment.keys()].filter((id) => !attachmentIds.includes(id));
-  for (const id of ordered) groups.push(attachmentGroup(byAttachment.get(id)!, gaps ?? [], id, attachmentIds.indexOf(id), metaOf(id)));
-  for (const id of unlisted) groups.push(attachmentGroup(byAttachment.get(id)!, gaps ?? [], id, null, metaOf(id)));
+  // 序号按**段头出现顺序**给：先 attachments[] 里的（按列表顺序），再不在列表里的。
+  let ordinal = 0;
+  for (const id of ordered) groups.push(attachmentGroup(byAttachment.get(id)!, gaps ?? [], id, attachmentIds.indexOf(id), metaOf(id), ordinal += 1));
+  for (const id of unlisted) groups.push(attachmentGroup(byAttachment.get(id)!, gaps ?? [], id, null, metaOf(id), ordinal += 1));
   const textLayer = pages.filter((page) => page.source === 'attachment_text');
   if (textLayer.length) groups.push(textLayerGroup(textLayer, gaps ?? []));
   const unlabeled = pages.filter((page) => page.source === undefined);

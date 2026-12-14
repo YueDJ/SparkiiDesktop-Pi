@@ -287,7 +287,7 @@ function DocumentBody({ document, attachments, focusAnchor, onShowAttachment }: 
     </ul> : null}
     {groups.map((group) => <section key={group.key} className="doc-group" data-doc-group={group.kind} data-attachment-id={group.attachmentId}>
       <header className="doc-group-head">
-        <h4>{group.title}</h4>
+        <h4 data-att-header={group.kind === 'attachment' ? group.ordinal : undefined}>{group.title}</h4>
         {group.displayName ? <span className="doc-att-name" title="按招标文件内容识别">{group.displayName}</span> : null}
         {group.listed === false ? <span className="badge outline" title="原文里有这个附件，但附件列表里没有它">未出现在附件列表</span> : null}
         {group.listed && group.attachmentId && onShowAttachment
@@ -592,7 +592,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
         </div>
         <aside className="decision-side">
           {/* 第三问：下一步做什么（1024 下变底部常驻条，主按钮只出现一次）。 */}
-          <section className="next-card" data-testid="next-steps" data-primary={privateItem ? 'private' : item.claim ? 'import' : 'claim'} aria-label="下一步">
+          <section className="next-card" data-testid="next-steps" data-primary={privateItem ? 'private' : item.claim ? 'import' : 'claim'} aria-label="下一步" title={reason}>
             <div className="next-head"><h2>下一步</h2><span className="muted">{privateItem ? '仅在本机' : item.claim ? '已认领' : '建议先认领'}</span></div>
             <div className="next-body">
               {privateItem ? <>
