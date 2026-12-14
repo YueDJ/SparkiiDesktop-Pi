@@ -31,6 +31,7 @@ function makeApi(over: Record<string, unknown> = {}) {
       ok: true,
       datasets: [{ id: 'law', name: '法规库' }, { id: 'hr', name: '制度库' }],
     }),
+    getSessionKnowledge: vi.fn().mockResolvedValue({ ok: true, selection: null }),
     setSessionKnowledge: vi.fn().mockResolvedValue({ ok: true }),
     setChatTitle: vi.fn().mockResolvedValue({ ok: true }),
     completeText: vi.fn().mockResolvedValue({ ok: false }),
@@ -127,6 +128,71 @@ describe('knowledge-qa surface', () => {
     expect(screen.getByText('知识库没有相关内容，我无法回答。')).toBeTruthy();
     expect(screen.queryByText('模型胡诌')).toBeNull();
     expect(screen.queryByTestId('knowledge-source')).toBeNull();
+  });
+
+  it('restores the session knowledge selection on remount and keeps it for follow-up sends', async () => {
+    const api = makeApi({
+      getSessionKnowledge: vi.fn().mockResolvedValue({ ok: true, selection: { mode: 'ids', datasetIds: ['hr'] } }),
+      getSettings: vi.fn().mockResolvedValue({
+        chatDetailLevel: 'standard',
+        rag: { bindings: [{ agentId: 'knowledge-qa', defaultDatasetId: 'law' }] },
+      }),
+      listRagDatasets: vi.fn().mockResolvedValue({
+        ok: true,
+        datasets: [{ id: 'law', name: '规章制度' }, { id: 'hr', name: 'Test' }],
+      }),
+    });
+    const agent = { id: 'knowledge-qa', name: '企业知识问答', surfaceType: 'chat' as const, knowledge: { enabled: true, picker: 'session' as const, backend: 'sparkiirag' as const } };
+    const baseSession = {
+      entries: [{ kind: 'message', id: 'u1', role: 'user', text: 'What is AI engineering?', streaming: false }],
+      streaming: false,
+      meta: {},
+    };
+    const first = render(
+      <KnowledgeQaSurface agent={agent} sessionId="k1" mode="live" session={baseSession as any} actions={actions} api={api as any} />,
+    );
+    // 默认绑定是 law；主进程回读会话保存的 hr（Test）后 picker 显示 Test。
+    await waitFor(() => expect(datasetPicker().textContent).toContain('Test'));
+    expect(api.getSessionKnowledge).toHaveBeenCalledWith('k1');
+    first.unmount();
+
+    // 模拟切智能体后重新挂载打开同一历史会话：仍回读 Test，不回落默认库。
+    render(
+      <KnowledgeQaSurface agent={agent} sessionId="k1" mode="live" session={baseSession as any} actions={actions} api={api as any} />,
+    );
+    await waitFor(() => expect(datasetPicker().textContent).toContain('Test'));
+    const input = screen.getByTestId('composer-input');
+    fireEvent.change(input, { target: { value: '继续问' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(api.setSessionKnowledge).toHaveBeenCalledWith('k1', { mode: 'ids', datasetIds: ['hr'] }));
+    expect(api.promptSession).toHaveBeenCalled();
+  });
+
+  it('persists the picked selection immediately for an existing session', async () => {
+    const api = makeApi({
+      getSessionKnowledge: vi.fn().mockResolvedValue({ ok: true, selection: null }),
+      getSettings: vi.fn().mockResolvedValue({
+        chatDetailLevel: 'standard',
+        rag: { bindings: [{ agentId: 'knowledge-qa', defaultDatasetId: 'law' }] },
+      }),
+      listRagDatasets: vi.fn().mockResolvedValue({
+        ok: true,
+        datasets: [{ id: 'law', name: '法规库' }, { id: 'hr', name: 'Test' }],
+      }),
+    });
+    render(
+      <KnowledgeQaSurface
+        agent={{ id: 'knowledge-qa', name: '企业知识问答', surfaceType: 'chat', knowledge: { enabled: true, picker: 'session', backend: 'sparkiirag' } }}
+        sessionId="k2"
+        mode="live"
+        session={{ entries: [], streaming: false, meta: {} } as any}
+        actions={actions}
+        api={api as any}
+      />,
+    );
+    await waitFor(() => expect(datasetPicker().textContent).toContain('法规库'));
+    chooseDataset('Test');
+    await waitFor(() => expect(api.setSessionKnowledge).toHaveBeenCalledWith('k2', { mode: 'ids', datasetIds: ['hr'] }));
   });
 
   it('folds sources onto the last assistant in the turn, not an earlier thinking bubble', () => {

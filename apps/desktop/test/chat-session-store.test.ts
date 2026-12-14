@@ -126,6 +126,26 @@ describe('ChatSessionStore', () => {
     expect(rec.createdAt).toBeGreaterThan(0);
     s.close();
   });
+  it('persists a session knowledge selection across store reopen and falls back on corrupt values', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sessions-knowledge-sel-'));
+    const path = join(dir, 'sessions.db');
+    const store = new ChatSessionStore(path);
+    store.create({ id: 'k1', profileId: 'knowledge-qa', workspaceKind: 'auto', workspacePath: 'C:/ws/k1' });
+    expect(store.knowledgeSelection('k1')).toBe(null);
+    store.setKnowledgeSelection('k1', { mode: 'ids', datasetIds: ['Test'] });
+    store.close();
+
+    const reopened = new ChatSessionStore(path);
+    expect(reopened.knowledgeSelection('k1')).toEqual({ mode: 'ids', datasetIds: ['Test'] });
+    reopened.setKnowledgeSelection('k1', { mode: 'all' });
+    expect(reopened.knowledgeSelection('k1')).toEqual({ mode: 'all' });
+    const raw = new Database(path);
+    raw.prepare("UPDATE chat_sessions SET knowledge_selection = 'not-json' WHERE id = 'k1'").run();
+    raw.close();
+    expect(reopened.knowledgeSelection('k1')).toBe(null);
+    reopened.close();
+  });
+
   it('stores the piSessionFile overlay', () => {
     const s = store();
     s.create({ id: 'pi-1', profileId: 'general', workspaceKind: 'auto', workspacePath: 'C:/a', piSessionFile: 'C:/pi/sessions/pi-1.jsonl' });

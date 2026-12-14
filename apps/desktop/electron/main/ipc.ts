@@ -1529,6 +1529,37 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
   const processPipes = new WeakMap<object, () => void>();
   const appliedModelBySession = new Map<string, { provider: string; modelId: string }>();
   const sessionKnowledgeSelections = new Map<string, KnowledgeSelection>();
+  function normalizeKnowledgeSelection(selection: KnowledgeSelection): KnowledgeSelection {
+    return selection.mode === 'ids'
+      ? { mode: 'ids', datasetIds: [...selection.datasetIds] }
+      : { mode: 'all' };
+  }
+  function storedKnowledgeSelection(sessionId: string): KnowledgeSelection | null {
+    if (!sessionId || sessionId.startsWith('draft:')) return null;
+    try {
+      const store = rt.chatSessions as unknown as { knowledgeSelection?: (id: string) => KnowledgeSelection | null };
+      return typeof store.knowledgeSelection === 'function' ? store.knowledgeSelection(sessionId) : null;
+    } catch {
+      return null;
+    }
+  }
+  function persistKnowledgeSelection(sessionId: string, selection: KnowledgeSelection | null): void {
+    if (!sessionId || sessionId.startsWith('draft:')) return;
+    try {
+      const store = rt.chatSessions as unknown as {
+        setKnowledgeSelection?: (id: string, sel: KnowledgeSelection | null) => void;
+        get?: (id: string) => unknown;
+      };
+      if (typeof store.setKnowledgeSelection !== 'function') return;
+      if (typeof store.get === 'function' && !store.get(sessionId)) return;
+      store.setKnowledgeSelection(sessionId, selection);
+    } catch {
+      // 持久化失败不阻断本次选库；内存 Map 仍生效，下次保存再试
+    }
+  }
+  function sessionKnowledgeSelection(sessionId: string): KnowledgeSelection | null {
+    return sessionKnowledgeSelections.get(sessionId) ?? storedKnowledgeSelection(sessionId);
+  }
   const groundingTurns = new Map<string, GroundingTurn>();
   const idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const inFlightWorkflowRuns = new Map<string, number>();
@@ -2035,10 +2066,12 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
             })();
           }
         }
-        void persistHitTurn(sessionId);
-        // 一轮结束后立刻剥掉磁盘上的知识正文（第 2 档：写盘后立即重写）；
-        // 启动清扫兜崩溃残留，两者用同一段 scrub 代码。
-        void scrubSessionKnowledge(sessionId);
+        // 先落本轮 knowledge_turn（已只含元数据），再清扫磁盘兜底，避免两件事并发竞态。
+        // 正常路径上 Pi 运行时已在写盘前剥离工具结果正文，这里通常不会产生改动。
+        void (async () => {
+          try { await persistHitTurn(sessionId); } catch { /* 元数据落盘失败不清扫失败：仍继续兜底 */ }
+          await scrubSessionKnowledge(sessionId);
+        })();
         memoryExtraction?.noteSettled(sessionId);
         // 迟到的 settled 不属于本轮，仍可调度 idle 释放空闲槽位，但绝不碰 Grant。
         if (!hasCurrentWorkflowRun(sessionId)) {
@@ -2377,7 +2410,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       profileId,
       sessionId,
       backend: knowledge.backend,
-      selection: sessionKnowledgeSelections.get(sessionId) ?? null,
+      selection: sessionKnowledgeSelection(sessionId),
       knowledge,
       rag,
       apiKey,
@@ -3436,7 +3469,9 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       const draftKey = `draft:${open.profileId}`;
       const draftSelection = sessionKnowledgeSelections.get(draftKey);
       if (draftSelection && !sessionKnowledgeSelections.has(resolvedSessionId)) {
-        sessionKnowledgeSelections.set(resolvedSessionId, draftSelection);
+        const carried = normalizeKnowledgeSelection(draftSelection);
+        sessionKnowledgeSelections.set(resolvedSessionId, carried);
+        persistKnowledgeSelection(resolvedSessionId, carried);
         sessionKnowledgeSelections.delete(draftKey);
       } else {
         sessionKnowledgeSelections.delete(draftKey);
@@ -5012,20 +5047,31 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     if (error) return { ok: false, error };
     return { ok: true, path: cached.path };
   });
+  ipcMain.handle('sparkii:getSessionKnowledge', (_e, sessionId: string) => {
+    try {
+      if (typeof sessionId !== 'string' || !sessionId.trim()) return { ok: false, error: 'invalid session', selection: null };
+      return { ok: true, selection: sessionKnowledgeSelection(sessionId) };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message, selection: null };
+    }
+  });
   ipcMain.handle('sparkii:setSessionKnowledge', (_e, sessionId: string, selection: KnowledgeSelection) => {
     try {
       if (typeof sessionId !== 'string' || !sessionId.trim()) return { ok: false, error: 'invalid session' };
       if (!selection || (selection.mode !== 'ids' && selection.mode !== 'all')) {
         return { ok: false, error: 'invalid selection' };
       }
+      let normalized: KnowledgeSelection;
       if (selection.mode === 'ids') {
         if (!Array.isArray(selection.datasetIds) || !selection.datasetIds.every((id) => typeof id === 'string')) {
           return { ok: false, error: 'invalid selection' };
         }
-        sessionKnowledgeSelections.set(sessionId, { mode: 'ids', datasetIds: selection.datasetIds });
+        normalized = { mode: 'ids', datasetIds: [...selection.datasetIds] };
       } else {
-        sessionKnowledgeSelections.set(sessionId, { mode: 'all' });
+        normalized = { mode: 'all' };
       }
+      sessionKnowledgeSelections.set(sessionId, normalized);
+      persistKnowledgeSelection(sessionId, normalized);
       return { ok: true };
     } catch (e) {
       return { ok: false, error: (e as Error).message };

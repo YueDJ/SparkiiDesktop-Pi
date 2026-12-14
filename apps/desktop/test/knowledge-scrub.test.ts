@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -169,6 +169,59 @@ describe('knowledge session scrub', () => {
     expect(result.failed[0].error).toContain('locked');
     expect(registerError).toHaveBeenCalledWith(expect.objectContaining({ source: 'knowledge-scrub.sweep' }));
     expect(scrubber.diagnostics().failed).toBe(1);
+  });
+
+  it('falls back to an in-place rewrite when rename fails with Windows EPERM and records no error', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'scrub-eperm-'));
+    const sessions = join(dir, 'pi-agent', 'sessions');
+    await mkdir(sessions, { recursive: true });
+    const file = join(sessions, 'locked.jsonl');
+    const original = jsonl([userEntry, knowledgeEntry, toolResultEntry]);
+    await writeFile(file, original, 'utf8');
+    // 否定式断言：修复前内容确实在盘上。
+    expect(await readFile(file, 'utf8')).toContain(SNIPPET);
+
+    const eperm = Object.assign(new Error('EPERM: operation not permitted, rename tmp -> locked.jsonl'), { code: 'EPERM' });
+    const renameFile = vi.fn(async () => { throw eperm; });
+    const errors: Array<{ message: string; source: string }> = [];
+    const scrubber = new KnowledgeScrubber({
+      dirs: [sessions],
+      registerError: (rec) => errors.push(rec),
+      scrubFile: (path) => scrubKnowledgeSessionFile(path, { renameFile, retryDelaysMs: [0, 0], sleep: async () => {} }),
+    });
+    const result = await scrubber.sweep();
+    // rename 重试后仍失败 → 回退就地截断重写；本轮成功，不写 error-store。
+    expect(renameFile).toHaveBeenCalledTimes(3);
+    expect(result.failed).toEqual([]);
+    expect(result.scrubbed).toBe(1);
+    expect(errors).toEqual([]);
+    expect(scrubber.diagnostics()).toMatchObject({ scanned: 1, scrubbed: 1, failed: 0 });
+    const cleaned = await readFile(file, 'utf8');
+    expect(cleaned).not.toContain(SNIPPET);
+    expect(cleaned).not.toContain('第二段正文');
+    expect(cleaned).toContain(OTHER);
+    expect(cleaned).toContain('redacted');
+    // 不留下临时文件。
+    expect((await readdir(sessions)).filter((name) => name.includes('.scrub.tmp'))).toEqual([]);
+  });
+
+  it('retries a transient rename EPERM and succeeds without fallback or error noise', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'scrub-retry-'));
+    const sessions = join(dir, 'pi-agent', 'sessions');
+    await mkdir(sessions, { recursive: true });
+    const file = join(sessions, 'retry.jsonl');
+    await writeFile(file, jsonl([knowledgeEntry, toolResultEntry]), 'utf8');
+    let calls = 0;
+    const renameFile = async (from: string, to: string) => {
+      calls += 1;
+      if (calls < 3) throw Object.assign(new Error('EPERM: busy'), { code: 'EPERM' });
+      const { rename } = await import('node:fs/promises');
+      await rename(from, to);
+    };
+    const result = await scrubKnowledgeSessionFile(file, { renameFile, retryDelaysMs: [0, 0, 0], sleep: async () => {} });
+    expect(result).toEqual({ ok: true, changed: true });
+    expect(calls).toBe(3);
+    expect(await readFile(file, 'utf8')).not.toContain(SNIPPET);
   });
 
   it('reports a non-regular path as an error instead of silently succeeding', async () => {

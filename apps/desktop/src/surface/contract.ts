@@ -34,6 +34,8 @@ export interface AgentSession {
   error?: string | null;
   /** 重新读取快照；失败期间到达的事件会按序回放。 */
   retry?(): void;
+  /** 当前 entries 属于哪条会话；切换会话后快照到达前不得拿上一条会话的 entries 判标题/内容。 */
+  loadedSessionId?: string | null;
   meta: {
     model?: string | null;
     contextUsage?: { tokens?: number | null; contextWindow?: number; percent?: number | null } | null;

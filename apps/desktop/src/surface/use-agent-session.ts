@@ -53,6 +53,7 @@ export function useAgentSession(agentId: string, sessionId: string | null, _mode
   const [session, setSession] = useState<AgentSession>(EMPTY);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadedSessionId, setLoadedSessionId] = useState<string | null>(null);
   const generationRef = useRef(0);
   const retryRef = useRef<(() => void) | null>(null);
   // 同一条会话的重开（压缩）沿用旧 meta；切到另一条会话时快照是全新的，从 EMPTY 铺底。
@@ -65,6 +66,7 @@ export function useAgentSession(agentId: string, sessionId: string | null, _mode
       loadedSessionIdRef.current = null;
       retryRef.current = null;
       setSession(EMPTY);
+      setLoadedSessionId(null);
       setLoading(false);
       setError(null);
       return;
@@ -86,6 +88,7 @@ export function useAgentSession(agentId: string, sessionId: string | null, _mode
       if (!snapshot?.then) {
         buffer = null;
         loadedSessionIdRef.current = sessionId;
+        setLoadedSessionId(sessionId);
         setLoading(false);
         return;
       }
@@ -94,6 +97,7 @@ export function useAgentSession(agentId: string, sessionId: string | null, _mode
         const pending = buffer ?? [];
         buffer = null;
         loadedSessionIdRef.current = sessionId;
+        setLoadedSessionId(sessionId);
         setLoading(false);
         setError(null);
         const entries = applySnapshotThenBuffer(res ?? {}, pending);
@@ -159,5 +163,5 @@ export function useAgentSession(agentId: string, sessionId: string | null, _mode
     };
   }, [agentId, sessionId]);
 
-  return { ...session, loading, error, retry };
+  return { ...session, loading, error, retry, loadedSessionId };
 }

@@ -886,6 +886,7 @@ export interface SparkiiApi {
   listRagDatasets(apiKey?: string | null): Promise<{ ok: boolean; datasets?: Array<{ id: string; name: string }>; error?: string }>;
   testKnowledgeConnection(backend: KnowledgeBackendId, override?: KnowledgeProbeOverride): Promise<KnowledgeProbeResult>;
   listKnowledgeDatasets(backend: KnowledgeBackendId, override?: KnowledgeProbeOverride): Promise<KnowledgeProbeResult>;
+  getSessionKnowledge(sessionId: string): Promise<{ ok: boolean; selection: KnowledgeSelection | null; error?: string }>;
   setSessionKnowledge(sessionId: string, selection: KnowledgeSelection): Promise<{ ok: boolean; error?: string }>;
   openRagDocument(args: { backend?: KnowledgeBackendId; datasetId: string; documentId: string; fileName?: string }): Promise<{ ok: boolean; path?: string; error?: string }>;
   getApiKey(provider: string): Promise<string | null>;

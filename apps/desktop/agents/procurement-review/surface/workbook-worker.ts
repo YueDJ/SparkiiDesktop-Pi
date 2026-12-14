@@ -38,10 +38,7 @@ ctx.onmessage = (event) => {
     }
     ctx.postMessage({ id, ok: true, rows });
   } catch (error) {
-    ctx.postMessage({
-      id,
-      ok: false,
-      message: error instanceof Error && error.message ? `表格解析失败：${error.message}` : '表格解析失败',
-    });
+    const reason = error instanceof Error && error.message ? error.message : '未知错误';
+    ctx.postMessage({ id, ok: false, message: `「${name}」解析失败：${reason}` });
   }
 };

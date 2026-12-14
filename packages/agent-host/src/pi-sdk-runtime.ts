@@ -20,6 +20,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { join } from "node:path";
 import type { ToolDef } from "@sparkii/connectors";
 import { resolveToolDefinitions } from "./tool-registry.js";
+import { wrapSessionManagerPersistence } from "./knowledge-redaction.js";
 import {
   connectorReadEnvelope,
   proposalEnvelope,
@@ -411,6 +412,8 @@ export async function createPiSdkSessionHost(
     sessionManager,
     sessionStartEvent,
   }) => {
+    // 知识检索正文只在本轮内存上下文里；写会话 JSONL 前先剥成元数据。
+    wrapSessionManagerPersistence(sessionManager as unknown as { appendMessage(message: unknown): unknown });
     const saddle = pendingSaddle;
     // 1.0：鞍工具必须在会话创建期进注册表（customTools）。这里**不能**用 `tools` 限定集合：
     // `tools` 会在创建时冻结 `_allowedToolNames`（`agent-session.js` 构造后无更新点），

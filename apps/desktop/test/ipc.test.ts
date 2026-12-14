@@ -1145,8 +1145,13 @@ describe('ipc provider handlers', () => {
       },
     });
     const sessions = new Map<string, { id: string; profileId: string }>();
+    const persistedSelections = new Map<string, unknown>();
     (rt as any).chatSessions.create = (rec: { id: string; profileId: string }) => { sessions.set(rec.id, rec); };
     (rt as any).chatSessions.get = (id: string) => sessions.get(id) ?? null;
+    (rt as any).chatSessions.knowledgeSelection = (id: string) => persistedSelections.get(id) ?? null;
+    (rt as any).chatSessions.setKnowledgeSelection = (id: string, sel: unknown) => {
+      if (sel === null) persistedSelections.delete(id); else persistedSelections.set(id, sel);
+    };
     const handlers = await registeredHandlers();
     const setResult = await handlers.get('sparkii:setSessionKnowledge')!(null, 'draft:knowledge-qa', { mode: 'all' });
     expect(setResult).toEqual({ ok: true });
@@ -1158,6 +1163,41 @@ describe('ipc provider handlers', () => {
     const out = await read?.({ requestId: 'r1', toolName: 'knowledge.search', args: { query: 'q' } });
     expect(out?.ok).toBe(true);
     expect(retrieveBody?.dataset_ids).toEqual(['law', 'hr']);
+    // 草稿选库随首轮迁到真实会话并持久化，供后续重挂载/重启回读。
+    expect(persistedSelections.get('s-real')).toEqual({ mode: 'all' });
+    expect(await handlers.get('sparkii:getSessionKnowledge')!(null, 's-real')).toEqual({ ok: true, selection: { mode: 'all' } });
+  });
+
+  it('getSessionKnowledge returns the session-persisted selection after remount/restart and setSessionKnowledge writes it through', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const client = { onEvent: vi.fn(() => () => {}), send: async () => ({ success: true, data: {} }) };
+    const selections = new Map<string, { mode: 'ids'; datasetIds: string[] } | { mode: 'all' }>();
+    const sessions = new Map<string, any>([['s-existing', { id: 's-existing', profileId: 'knowledge-qa' }], ['s-restart', { id: 's-restart', profileId: 'knowledge-qa' }]]);
+    selections.set('s-restart', { mode: 'ids', datasetIds: ['Test'] });
+    const chatSessions = {
+      get: (id: string) => sessions.get(id) ?? null,
+      list: () => [...sessions.values()],
+      profileBindings: () => [],
+      rawPiSessionFile: () => undefined,
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+      knowledgeSelection: (id: string) => selections.get(id) ?? null,
+      setKnowledgeSelection: (id: string, sel: any) => { if (sel === null) selections.delete(id); else selections.set(id, sel); },
+    };
+    const rt = await makeRuntime({ dataDir, piAgentDir, client, chatSessions });
+    const handlers = await registeredHandlers();
+
+    // 没有内存 Map 条目时从持久层回读（重启/重挂载场景）。
+    expect(await handlers.get('sparkii:getSessionKnowledge')!(null, 's-restart')).toEqual({ ok: true, selection: { mode: 'ids', datasetIds: ['Test'] } });
+    await handlers.get('sparkii:setSessionKnowledge')!(null, 's-existing', { mode: 'ids', datasetIds: ['Test'] });
+    expect(selections.get('s-existing')).toEqual({ mode: 'ids', datasetIds: ['Test'] });
+    expect(await handlers.get('sparkii:getSessionKnowledge')!(null, 's-existing')).toEqual({ ok: true, selection: { mode: 'ids', datasetIds: ['Test'] } });
+    expect(await handlers.get('sparkii:getSessionKnowledge')!(null, 's-unset')).toEqual({ ok: true, selection: null });
+    expect(rt).toBeTruthy();
   });
 
   it('accepts a read whose generation counter skews, because the origin token still fences stale turns', async () => {

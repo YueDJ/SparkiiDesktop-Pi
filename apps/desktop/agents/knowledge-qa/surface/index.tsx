@@ -39,6 +39,7 @@ export default function KnowledgeQaSurface(props: StandardChatProps) {
 
   useEffect(() => {
     if (!sessionId) return;
+    if (session.loadedSessionId !== undefined && session.loadedSessionId !== sessionId) return;
     const user = firstUserText(session.entries);
     const assistant = firstAssistantText(session.entries);
     const decision = decideTitle({
@@ -80,6 +81,22 @@ export default function KnowledgeQaSurface(props: StandardChatProps) {
     });
     return () => { cancelled = true; };
   }, [api, agent.id]);
+
+  // 重挂载/打开历史会话时从主进程回读该会话保存的选库，避免 picker 回落默认库后
+  // 追问把会话 selection 改写错库。
+  useEffect(() => {
+    if (!sessionId) return;
+    let cancelled = false;
+    const pending = api.getSessionKnowledge?.(sessionId);
+    if (!pending) return;
+    void Promise.resolve(pending).then((result) => {
+      if (cancelled) return;
+      const saved = result && result.ok ? result.selection ?? null : null;
+      if (!saved) return;
+      setBySession((prev) => (prev[sessionId] ? prev : { ...prev, [sessionId]: saved }));
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [api, sessionId]);
 
   useEffect(() => {
     const prev = prevSessionId.current;
@@ -124,7 +141,10 @@ export default function KnowledgeQaSurface(props: StandardChatProps) {
         <KnowledgeDatasetPicker
           api={api}
           value={selection}
-          onChange={(next) => setBySession((prev) => ({ ...prev, [sessionKey]: next }))}
+          onChange={(next) => {
+            setBySession((prev) => ({ ...prev, [sessionKey]: next }));
+            void api.setSessionKnowledge?.(sessionKey, next);
+          }}
         />
       ) : undefined}
       onBeforeSend={async () => {
