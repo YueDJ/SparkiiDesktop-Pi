@@ -23,8 +23,8 @@
   --fb-risk-border: var(--bw-risk-border, color-mix(in srgb, var(--fb-risk) 45%, transparent));
   --fb-scrim: var(--bw-scrim, rgb(15 23 42 / 45%));
   --fb-on-primary: var(--bw-on-primary, #ffffff);
-  --fb-code-bg: var(--bw-code-bg, var(--surface-3, #0f172a));
-  --fb-code-text: var(--bw-code-text, #f8fafc);
+  --fb-code-bg: var(--bw-code-bg, var(--color-toastBg, #0f172a));
+  --fb-code-text: var(--bw-code-text, var(--color-toastText, #f8fafc));
   --fb-font-xs: var(--bw-font-xs, var(--fs-2xs, 11px));
   --fb-font-sm: var(--bw-font-sm, var(--fs-xs, 12px));
   --fb-font-md: var(--bw-font-md, var(--fs-sm, 14px));

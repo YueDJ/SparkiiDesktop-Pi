@@ -1208,13 +1208,13 @@ describe('Tender Radar surface', () => {
     sparkii.bidImportTender.mockRejectedValueOnce(new Error('context file names must be unique'));
     await openDemoDetail(sparkii, store);
     fireEvent.click(await screen.findByTestId('bid-import-start'));
-    // 没拿到结果的失败 = F2：toast 一句「项目没有建成」+ 详情弹窗；按钮格回到可重试的导入按钮。
-    const toast = await screen.findByTestId('bid-import-toast');
-    expect(toast.textContent).toContain('导入没有完成，项目没有建成。');
+    // 没拿到结果的失败 = F2：常驻失败卡 + 详情弹窗；只有显式 [重试] 可再跑一次，不退回 idle。
+    const card = await screen.findByTestId('bid-import-card');
+    expect(card.textContent).toContain('导入没有完成，项目没有建成。');
     expect(document.body.textContent).not.toContain('网络连接中断');
     expect(document.body.textContent).not.toContain('context file names');
-    const retry = screen.getByTestId('bid-import-start') as HTMLButtonElement;
-    expect(retry.disabled).toBe(false);
+    expect(screen.getByTestId('bid-import-retry')).toBeTruthy();
+    expect(screen.queryByTestId('bid-import-start')).toBeNull();
   });
 
   /**

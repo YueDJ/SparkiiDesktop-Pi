@@ -26,7 +26,7 @@ const OWNER = 'desktop:tester';
 interface FakeHostOptions {
   existing?: { sessionId: string; projectId?: string; workspacePath?: string } | null;
   resolve?: { ok: true; target: Record<string, unknown> } | { ok: false; error: { code: string; message: string } };
-  attachments?: { ok: true; files: unknown[] } | { ok: false; error: { code: string; message: string } };
+  attachments?: { ok: true; files: unknown[] } | { ok: false; error: { code: string; message: string; requestId?: string } };
   create?: 'ok' | 'workspace-failed';
   commit?: 'ok' | 'throw' | { ok: false; error: { code: string; message: string } };
   residue?: string[];
@@ -137,6 +137,19 @@ describe('PR-2 command: the happy path is one pass, one commit, one navigation',
     expect(audit).toEqual([{ event: 'context.opened', action: 'bid.create_project', targetTenderId: TARGET }]);
   });
 
+  it('zero attachments contract: loadAttachments ok:true files:[] still creates the project and commits', async () => {
+    // 否定式回归：若把“零附件”当失败，这条会在 createSession/commit 之前就返回 ATTACHMENT_FAILED → 红。
+    const { host, calls, audit } = fakeHost({ attachments: { ok: true, files: [] } });
+    const result = await createBidImportCommand(host).importTender(request());
+    expect(result).toMatchObject({ ok: true, projectId: 'bid-1', sessionId: 'sess-1', reused: false });
+    expect(calls).toEqual([
+      'findExisting', 'resolveTarget', 'loadAttachments', 'createSession', 'commit', 'clearInflight', 'notifyOpened',
+    ]);
+    expect(host.createSession).toHaveBeenCalledTimes(1);
+    expect(host.commit).toHaveBeenCalledTimes(1);
+    expect(audit).toEqual([{ event: 'context.opened', action: 'bid.create_project', targetTenderId: TARGET }]);
+  });
+
   it('carries the post-commit residue (workspaceDelete failed) instead of swallowing it', async () => {
     const { host } = fakeHost({ residue: ['.sparkii-attachments/context-1'] });
     const result = await createBidImportCommand(host).importTender(request());
@@ -173,6 +186,32 @@ describe('PR-2 command: the platform verdict maps to the documented codes', () =
     expect(result).toMatchObject({ ok: false, code: 'ATTACHMENT_FAILED' });
     expect(calls).toEqual(['findExisting', 'resolveTarget', 'loadAttachments']);
     expect(audit.filter((entry) => entry.event === 'context.blocked')).toHaveLength(1);
+  });
+
+  it.each([
+    ['ATTACHMENT_TOO_LARGE', '附件合计超过 16 MB，项目没有建成。'],
+    ['ATTACHMENT_UNREADABLE', '商机附件回包无法读取，项目没有建成。'],
+    ['ATTACHMENT_METADATA_INVALID', '商机附件信息不合法，项目没有建成。'],
+    ['ATTACHMENT_DOWNLOAD_FAILED', '商机附件下载失败，项目没有建成。'],
+  ] as const)('keeps the attachment failure reason %s, its honest copy and the platform requestId', async (code, message) => {
+    const { host, calls, audit } = fakeHost({
+      attachments: { ok: false, error: { code, message, requestId: 'req-attach-123' } },
+    });
+    const result = await createBidImportCommand(host).importTender(request());
+    expect(result).toMatchObject({ ok: false, code, message, requestId: 'req-attach-123' });
+    expect(calls).toEqual(['findExisting', 'resolveTarget', 'loadAttachments']);
+    expect(host.createSession).not.toHaveBeenCalled();
+    expect(host.commit).not.toHaveBeenCalled();
+    expect(audit.filter((entry) => entry.event === 'context.blocked')).toHaveLength(1);
+  });
+
+  it('does not invent a requestId for local attachment metadata validation failures', async () => {
+    const { host } = fakeHost({
+      attachments: { ok: false, error: { code: 'ATTACHMENT_METADATA_INVALID', message: 'team attachment metadata is invalid' } },
+    });
+    const result = await createBidImportCommand(host).importTender(request());
+    expect(result).toMatchObject({ ok: false, code: 'ATTACHMENT_METADATA_INVALID' });
+    expect((result as { requestId?: string }).requestId).toBeUndefined();
   });
 });
 
@@ -243,6 +282,7 @@ describe('PR-2 command: idempotency and single flight', () => {
     });
     expect(calls).toEqual(['findExisting', 'openExisting']);
     expect(host.resolveTarget).not.toHaveBeenCalled();
+    expect(host.loadAttachments).not.toHaveBeenCalled();
     expect(host.createSession).not.toHaveBeenCalled();
     expect(audit).toEqual([{ event: 'context.opened', action: 'bid.create_project', targetTenderId: TARGET }]);
   });

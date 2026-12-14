@@ -164,3 +164,79 @@ describe('代码区对比度（读声明的实际颜色，两套主题各算一�
     expect(offenders).toEqual([]);
   });
 });
+
+/**
+ * 雷达 surface 没有定义 `--bw-code-bg/--bw-code-text`：共享反馈组件的兜底必须落到
+ * 平台全局主题 `--color-toastBg/--color-toastText`，而不是 radar 的 `--surface-3`
+ * （浅色 #F1F2F4）配硬编码 #F8FAFC —— 那是 1.07:1 的“白字近白底”。
+ */
+const FEEDBACK_CSS = readFileSync(join(__dirname, '..', 'shared', 'feedback', 'feedback.css'), 'utf8');
+const RADAR_CSS = readFileSync(join(__dirname, '..', 'agents', 'tender-radar', 'surface', 'radar.css'), 'utf8');
+
+function blockBody(css: string, selector: string): string {
+  const start = css.indexOf(`${selector} {`);
+  expect(start, `缺少规则 ${selector}`).toBeGreaterThanOrEqual(0);
+  return css.slice(start + selector.length + 2, css.indexOf('}', start));
+}
+
+function radarAliases(): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const match of blockBody(RADAR_CSS, '.tender-radar').matchAll(/(--[a-zA-Z0-9-]+)\s*:\s*([^;]+);/g)) {
+    out.set(match[1], match[2].trim());
+  }
+  return out;
+}
+
+/** 在 `.tender-radar` 上下文（无 `.bw-root` 的 `--bw-code-*` 覆盖）里解析颜色。 */
+function resolveInRadar(value: string, tokens: DesignTokens): string {
+  const vars = cssVarsOf(tokens);
+  const radar = radarAliases();
+  let current = value.trim();
+  for (let i = 0; i < 12; i += 1) {
+    const match = current.match(/^var\((--[a-zA-Z0-9-]+)(?:,\s*(.+))?\)$/);
+    if (!match) break;
+    const [, name, fallback] = match;
+    const alias = radar.get(name);
+    if (alias) { current = alias.trim(); continue; }
+    const direct = vars.get(name);
+    if (direct) { current = direct.trim(); break; }
+    current = (fallback ?? name).trim();
+  }
+  return current;
+}
+
+describe('B. 雷达浅色/深色上下文：共享 feedback 代码区令牌兜底', () => {
+  const layer = blockBody(FEEDBACK_CSS, '.ui-fb');
+  const bgDecl = layer.match(/--fb-code-bg:\s*([^;]+);/)?.[1].trim() ?? '';
+  const fgDecl = layer.match(/--fb-code-text:\s*([^;]+);/)?.[1].trim() ?? '';
+  const payload = ruleBody('.bw-modal-payload');
+
+  it('雷达上下文（无 --bw-code-*）浅色：落到主题 toastBg/toastText，对比度 ≥ 4.5', () => {
+    const bg = resolveInRadar(bgDecl, sparkiiLight);
+    const fg = resolveInRadar(fgDecl, sparkiiLight);
+    expect(bg.toLowerCase()).toBe(sparkiiLight.color.toastBg.toLowerCase());
+    expect(fg.toLowerCase()).toBe(sparkiiLight.color.toastText.toLowerCase());
+    expect(round(contrast(fg, bg))).toBeGreaterThanOrEqual(4.5);
+    // `.bw-modal-payload` 实际引用的正是这两个令牌。
+    expect(declaration(payload, 'background')).toContain('--fb-code-bg');
+    expect(declaration(payload, 'color')).toBe('var(--fb-code-text)');
+  });
+
+  it('雷达上下文（无 --bw-code-*）深色：落到主题 toastBg/toastText，对比度 ≥ 4.5', () => {
+    const bg = resolveInRadar(bgDecl, sparkiiDark);
+    const fg = resolveInRadar(fgDecl, sparkiiDark);
+    expect(bg.toLowerCase()).toBe(sparkiiDark.color.toastBg.toLowerCase());
+    expect(fg.toLowerCase()).toBe(sparkiiDark.color.toastText.toLowerCase());
+    expect(round(contrast(fg, bg))).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('否定式：旧兜底（--surface-3 底 + #F8FAFC 字）在雷达浅色下必须是不可读的（< 4.5）', () => {
+    const oldBg = resolveInRadar('var(--bw-code-bg, var(--surface-3, #0f172a))', sparkiiLight);
+    const oldFg = resolveInRadar('var(--bw-code-text, #f8fafc)', sparkiiLight);
+    expect(oldBg.toLowerCase()).toBe(sparkiiLight.color.surfaceMuted.toLowerCase());
+    expect(oldFg.toLowerCase()).toBe('#f8fafc');
+    expect(round(contrast(oldFg, oldBg))).toBeLessThan(4.5);
+    // 新声明不能再以 --surface-3 作为代码区背景兜底。
+    expect(bgDecl).not.toContain('--surface-3');
+  });
+});

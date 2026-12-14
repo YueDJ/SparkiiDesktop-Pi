@@ -79,7 +79,7 @@ function statusText(status: string | undefined): string {
 function reasonPayload(failure: BidImportFailure): string {
   const lines = [
     `原始码：${failure.code || '（平台没有给出码）'}`,
-    failure.requestId ? `请求 id：${failure.requestId}` : '请求 id：平台这次没有返回',
+    failure.requestId ? `请求 id：${failure.requestId}` : '请求 id：本地校验失败（未发平台请求）',
     failure.residue ? `残留：${failure.residue}` : '',
     failure.detail ? `说明：${failure.detail}` : '',
   ].filter(Boolean);
@@ -171,6 +171,7 @@ export function BidImportSlot({
   if (view.kind === 'failed' && failure) {
     if (failure.channel === 'card') {
       const reconnect = failure.family === 'F1' && reconnectAvailable;
+      const showReason = failure.family === 'F5' || failure.family === 'F2';
       return (
         <span className="bid-import-cell" data-testid="bid-import-slot" data-state={`failed-${failure.family}`}>
           <DecisionCard
@@ -178,8 +179,11 @@ export function BidImportSlot({
             detail={failure.detail}
             testId="bid-import-card"
             actions={<>
-              {failure.family === 'F5'
-                ? <button type="button" data-testid="bid-import-reason" onClick={() => setReasonOpen(true)}>看原因</button>
+              {showReason
+                ? <button type="button" data-testid="bid-import-reason" onClick={() => setReasonOpen(true)}>{failure.family === 'F5' ? '看原因' : '详情'}</button>
+                : null}
+              {failure.family === 'F2' && failure.retryable
+                ? <button type="button" className="primary" data-testid="bid-import-retry" onClick={onImport}>重试</button>
                 : null}
               {failure.family === 'F3'
                 ? <button type="button" className="primary" data-testid="bid-import-open-project" onClick={onOpenExisting}>打开项目</button>
@@ -193,10 +197,10 @@ export function BidImportSlot({
                 : null}
             </>}
           />
-          {/* F5 的 [看原因]：原始码 + 请求 id（可复制），英文内部句不上屏。 */}
+          {/* [看原因]/[详情]：原始码 + 请求 id（可复制），英文内部句不上屏。 */}
           <PayloadDialog
             open={reasonOpen}
-            title="导入被拒绝的原因"
+            title={failure.family === 'F5' ? '导入被拒绝的原因' : '导入没有完成'}
             summary={failure.message}
             meta={failure.code ? `原始码 ${failure.code}` : undefined}
             payload={reasonPayload(failure)}
@@ -223,6 +227,7 @@ export function BidImportSlot({
             text={failure.message}
             tone="error"
             ttlMs={6000}
+            paused={reasonOpen}
             onDismiss={onDismissFailure}
             testId="bid-import-toast"
           >
@@ -268,6 +273,7 @@ export function BidImportSlot({
       data-testid="bid-import-slot"
       data-state={working ? 'working' : 'idle'}
       data-phase={working?.phase}
+      aria-busy={working ? 'true' : undefined}
       // 定高：换文本不换高度（DESIGN 渠道 2）；也是测试里那条「容器高度不变」的锚。
       style={{ height: BID_SLOT_HEIGHT }}
     >
@@ -284,6 +290,7 @@ export function BidImportSlot({
           data-state="idle"
           data-testid="bid-import-start"
           disabled={!available}
+          aria-busy={view.kind === 'working' ? 'true' : undefined}
           title={available ? '导入到标书写作' : '平台能力暂不可用'}
           onClick={onImport}
         >

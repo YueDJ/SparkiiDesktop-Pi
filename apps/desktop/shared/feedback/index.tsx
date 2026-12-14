@@ -175,6 +175,7 @@ export function NoticeToast({
   tone = 'info',
   detail,
   ttlMs = 5000,
+  paused = false,
   onDismiss,
   testId = 'notice-toast',
   children,
@@ -183,6 +184,8 @@ export function NoticeToast({
   tone?: FeedbackTone;
   detail?: string[];
   ttlMs?: number;
+  /** External detail dialog is open: hold the auto-dismiss timer too. */
+  paused?: boolean;
   onDismiss?(): void;
   testId?: string;
   children?: ReactNode;
@@ -193,11 +196,11 @@ export function NoticeToast({
   const detailLines = detail ?? [];
   const hasDetail = detailLines.length > 0;
   useEffect(() => {
-    if (open || !onDismiss) return;
+    if (open || paused || !onDismiss) return;
     const ttl = Math.min(6000, Math.max(3000, ttlMs));
     const timer = setTimeout(onDismiss, ttl);
     return () => clearTimeout(timer);
-  }, [open, onDismiss, ttlMs]);
+  }, [open, paused, onDismiss, ttlMs]);
   const copy = () => {
     // 复制没有 loading：要的是**结果**——成功「已复制」、失败就写着怎么自己复制。
     void runWithLoading(() => copyText(detailLines.join('\n') || text), {
