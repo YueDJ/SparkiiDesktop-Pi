@@ -3,6 +3,7 @@ import { SparkiiOntoClient, SparkiiRagClient } from '@sparkii/connectors';
 import {
   executeKnowledgeSearch,
   knowledgeClientFor,
+  knowledgeDocumentTimeoutMs,
   searchAuditSummary,
   SPARKIIRAG_EMPTY,
   SPARKIIRAG_UNCONFIGURED,
@@ -195,5 +196,13 @@ describe('knowledgeClientFor', () => {
     expect(knowledgeClientFor('sparkiirag', rag, null)).toBeNull();
     expect(knowledgeClientFor('sparkiirag', rag, 'key')).toBeInstanceOf(SparkiiRagClient);
     expect(knowledgeClientFor('sparkiionto', rag, 'tok')).toBeInstanceOf(SparkiiOntoClient);
+  });
+
+  it('reads an optional bounded document timeout override from the environment', () => {
+    expect(knowledgeDocumentTimeoutMs({} as NodeJS.ProcessEnv)).toBeUndefined();
+    expect(knowledgeDocumentTimeoutMs({ SPARKII_KNOWLEDGE_DOCUMENT_TIMEOUT_MS: '120000' } as NodeJS.ProcessEnv)).toBe(120_000);
+    expect(knowledgeDocumentTimeoutMs({ SPARKII_KNOWLEDGE_DOCUMENT_TIMEOUT_MS: 'nope' } as NodeJS.ProcessEnv)).toBeUndefined();
+    expect(knowledgeDocumentTimeoutMs({ SPARKII_KNOWLEDGE_DOCUMENT_TIMEOUT_MS: '10' } as NodeJS.ProcessEnv)).toBeUndefined();
+    expect(knowledgeDocumentTimeoutMs({ SPARKII_KNOWLEDGE_DOCUMENT_TIMEOUT_MS: '99999999' } as NodeJS.ProcessEnv)).toBeUndefined();
   });
 });

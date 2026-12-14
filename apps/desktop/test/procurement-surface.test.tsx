@@ -84,6 +84,34 @@ describe('analyze and review workbench', () => {
     expect(review).toHaveBeenCalledWith('risk_confirmed', { stepId: 'review', payload: { riskId: 'r1' } });
   });
 
+  it('renders submitted-but-window-empty time pane accurately instead of 对照未提交', () => {
+    const outOfWindow = {
+      ...evaluation,
+      lines: [{ ...evaluation.lines[0], timeOpen: false, transitQty: null }],
+      closed: { qty: false, price: false, time: true, compliance: false },
+      dimensions: {
+        qty: { status: 'evaluated', submitted: true, rows: 2, inWindow: 2 },
+        price: { status: 'evaluated', submitted: true, rows: 1, inWindow: 1 },
+        time: { status: 'no_records_in_window', submitted: true, rows: 1, inWindow: 0 },
+      },
+      windows: { usageDays: 90 as const, priceMonths: 12 as const, transitDays: 30 as const },
+    };
+    const outSession = {
+      ...session,
+      entries: [
+        { id: 'e0', kind: 'custom', customType: 'workflow_state', data: { action: 'evaluation', payload: outOfWindow } },
+        { id: 'e1', kind: 'custom', customType: 'workflow_step_end', data: { stepId: 'review', status: 'ok', output: { findings: [] } } },
+      ],
+    };
+    const { container } = render(<ProcurementSurface sessionId="s-ow" mode="live" title="" session={outSession as any} actions={{ review: vi.fn() } as any} agent={{ id: 'procurement-review', name: 'procurement-review', surfaceType: 'workflow' }} />);
+    const timePane = container.querySelector('.cond[data-dim="时"]') as HTMLElement;
+    expect(timePane).toBeTruthy();
+    expect(timePane.textContent).toContain('窗口内无记录');
+    expect(timePane.textContent).toContain('已提交，但所选在途 30 天内无记录。');
+    expect(timePane.textContent).not.toContain('对照未提交');
+    expect(timePane.getAttribute('data-dim-status')).toBe('no_records_in_window');
+  });
+
   it('renders compliance as a sibling column not a full-width strip', () => {
     const { container } = render(<ProcurementSurface sessionId="s1" mode="live" title="" session={session as any} actions={{} as any} agent={{ id: 'procurement-review', name: 'procurement-review', surfaceType: 'workflow' }} />);
     const conds = container.querySelector('.conds');
@@ -272,6 +300,28 @@ describe('pack startWorkflow', () => {
     expect(typeof payload.documents[0]).toBe('string');
     expect(payload.evaluation.closed.qty).toBe(false);
     expect(payload.evaluation.lines[0].stockQty).toBe(4200);
+  });
+
+  it('marks uploaded transit data outside the selected window as window-empty, not not-submitted', async () => {
+    const startWorkflow = vi.fn().mockResolvedValue({ sessionId: 'wf-3' });
+    const plan = csvFile('plan.csv', '物资编码,物资名称,申请数量,单位,预估单价\nSP-203,镁铬砖,40,吨,2680\n', 'C:/tmp/plan.csv');
+    const transit = csvFile('transit.csv', '物资编码,在途数量,单号,日期\nSP-203,36,PO-883,2020-09-02\n');
+    render(<ProcurementSurface
+      sessionId={null} mode="live" title=""
+      session={idleSession}
+      actions={{ startWorkflow, review: vi.fn() } as any}
+      agent={agent}
+    />);
+    upload('上传计划', plan);
+    upload('上传在途', transit);
+    fireEvent.click(screen.getByRole('button', { name: '开始分析' }));
+    await waitFor(() => expect(startWorkflow).toHaveBeenCalled());
+    const payload = startWorkflow.mock.calls[0][0];
+    expect(payload.evaluation.closed.time).toBe(true);
+    expect(payload.evaluation.dimensions.time).toMatchObject({
+      status: 'no_records_in_window', submitted: true, rows: 1, inWindow: 0,
+    });
+    expect(payload.evaluation.dimensions.price.status).toBe('not_submitted');
   });
 
   it('does not persist evaluation when startWorkflow returns no sessionId', async () => {

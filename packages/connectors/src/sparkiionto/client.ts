@@ -6,8 +6,25 @@ import type { SparkiiOntoInfo } from './types.js';
 export type { SparkiiOntoInfo, SparkiiOntoCapabilities, SparkiiOntoDataset, SparkiiOntoRetrieval } from './types.js';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+/** 原文下载专用超时；缺省 180s，可由调用方按环境/配置覆盖。 */
+export const SPARKII_ONTO_DOCUMENT_TIMEOUT_MS = 180_000;
 const DATASET_PAGE_SIZE = 100;
 const MAX_DATASET_PAGES = 100;
+
+function durationLabel(ms: number): string {
+  return ms >= 1000 ? `${Math.round(ms / 1000)} 秒` : `${ms} 毫秒`;
+}
+
+function isTimeoutError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return error.name === 'TimeoutError'
+    || error.name === 'AbortError'
+    || /aborted due to timeout|timed? ?out/i.test(error.message);
+}
+
+function positiveTimeout(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+}
 
 export const ONTO_PRODUCT = 'SparkiiOnto';
 export const ONTO_API_VERSION = 'v1';
@@ -113,9 +130,17 @@ export class SparkiiOntoClient {
   private readonly apiKey: string;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMsValue: number;
+  private readonly documentTimeoutMs: number;
   private infoPromise: Promise<SparkiiOntoInfo> | null = null;
 
-  constructor(opts: { baseUrl: string; apiKey: string; fetch?: typeof fetch; timeoutMs?: number }) {
+  constructor(opts: {
+    baseUrl: string;
+    apiKey: string;
+    fetch?: typeof fetch;
+    timeoutMs?: number;
+    /** 原文下载专用超时；缺省 180s，可由调用方按环境/配置覆盖。 */
+    documentTimeoutMs?: number;
+  }) {
     const parsed = normalizeOntoBaseUrl(opts.baseUrl);
     if (!parsed.ok) {
       throw new ConnectorError('CONNECTOR_UNSUPPORTED', `SparkiiOnto 地址无效：${parsed.reason}`);
@@ -123,7 +148,8 @@ export class SparkiiOntoClient {
     this.baseUrl = parsed.baseUrl;
     this.apiKey = opts.apiKey;
     this.fetchImpl = opts.fetch ?? fetch;
-    this.timeoutMsValue = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.timeoutMsValue = positiveTimeout(opts.timeoutMs, DEFAULT_TIMEOUT_MS);
+    this.documentTimeoutMs = positiveTimeout(opts.documentTimeoutMs, SPARKII_ONTO_DOCUMENT_TIMEOUT_MS);
   }
 
   /** 归一化后的服务地址（无尾斜杠）。 */
@@ -205,6 +231,8 @@ export class SparkiiOntoClient {
     const res = await this.send(
       `${this.baseUrl}/api/v1/datasets/${encodeURIComponent(datasetId)}/documents/${encodeURIComponent(documentId)}`,
       { method: 'GET', headers: this.authHeaders() },
+      this.documentTimeoutMs,
+      '原文下载',
     );
     const type = res.headers.get('content-type') ?? '';
     if (type.includes('application/json')) {
@@ -215,7 +243,11 @@ export class SparkiiOntoClient {
       throw new ConnectorError('CONNECTOR_IO', '原文下载返回了 JSON 而不是文件字节');
     }
     if (!res.ok) throw this.httpError(res.status, undefined);
-    return new Uint8Array(await res.arrayBuffer());
+    try {
+      return new Uint8Array(await res.arrayBuffer());
+    } catch (error) {
+      throw this.ioError(error, this.documentTimeoutMs, '原文下载');
+    }
   }
 
   private async negotiate(): Promise<SparkiiOntoInfo> {
@@ -275,12 +307,21 @@ export class SparkiiOntoClient {
     return new SparkiiOntoHttpError(status, 'CONNECTOR_IO', withDetail(`SparkiiOnto 请求失败（HTTP ${status}）`, payload));
   }
 
-  protected async send(url: string, init: RequestInit, budgetMs?: number): Promise<Response> {
+  protected async send(url: string, init: RequestInit, budgetMs?: number, timeoutLabel?: string): Promise<Response> {
+    const timeoutMs = budgetMs ?? this.timeoutMs;
     try {
-      return await this.fetchImpl(url, { ...init, signal: AbortSignal.timeout(budgetMs ?? this.timeoutMs) });
+      return await this.fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
     } catch (error) {
-      throw new ConnectorError('CONNECTOR_IO', error instanceof Error ? error.message : String(error));
+      throw this.ioError(error, timeoutMs, timeoutLabel);
     }
+  }
+
+  private ioError(error: unknown, timeoutMs: number, label?: string): ConnectorError {
+    const message = error instanceof Error ? error.message : String(error);
+    if (isTimeoutError(error)) {
+      return new ConnectorError('CONNECTOR_IO', `${label ?? '请求'}超时（${durationLabel(timeoutMs)}）`);
+    }
+    return new ConnectorError('CONNECTOR_IO', label ? `${label}失败：${message}` : message);
   }
 
   protected async parseJson(res: Response): Promise<unknown> {

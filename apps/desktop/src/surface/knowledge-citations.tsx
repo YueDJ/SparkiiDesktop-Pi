@@ -82,9 +82,10 @@ export function KnowledgeAnswerBubble(props: {
   streaming?: boolean;
   documents: KnowledgeTurnData['documents'];
   citations?: KnowledgeCitation[];
+  openState?: { docKey: string; status: 'loading' | 'ok' | 'error'; message?: string } | null;
   onOpenDocument?(doc: KnowledgeTurnData['documents'][number]): void;
 }) {
-  const { text, thinking, streaming, documents, citations, onOpenDocument } = props;
+  const { text, thinking, streaming, documents, citations, openState, onOpenDocument } = props;
   // 会话已剥离正文：恢复时明说「命中 N 段、正文需在线重取」，不静默空白。
   const bodyMissing = Boolean(citations?.length) && citations!.every((citation) => !citation.snippet);
   const sources = citations && citations.length > 0
@@ -117,19 +118,34 @@ export function KnowledgeAnswerBubble(props: {
             </p>
           )}
           <div className="knowledge-sources">
-            {sources.map((source) => (
-              <button
-                key={source.key}
-                type="button"
-                className="knowledge-source-btn"
-                data-testid="knowledge-source"
-                title={source.title}
-                onClick={() => onOpenDocument?.(source.doc)}
-              >
-                {source.label}
-              </button>
-            ))}
+            {sources.map((source) => {
+              const docKey = `${source.doc.backend ?? 'sparkiirag'}:${source.doc.datasetId}:${source.doc.documentId}`;
+              const loading = openState?.status === 'loading' && openState.docKey === docKey;
+              return (
+                <button
+                  key={source.key}
+                  type="button"
+                  className="knowledge-source-btn"
+                  data-testid="knowledge-source"
+                  title={source.title}
+                  disabled={loading}
+                  onClick={() => onOpenDocument?.(source.doc)}
+                >
+                  {source.label}{loading ? ' · 正在打开…' : ''}
+                </button>
+              );
+            })}
           </div>
+          {openState?.status === 'error' && (
+            <p className="knowledge-source-error" role="alert" data-testid="knowledge-open-error">
+              打开原文失败：{openState.message || '未知错误'}
+            </p>
+          )}
+          {openState?.status === 'ok' && (
+            <p className="knowledge-source-ok" role="status" data-testid="knowledge-open-ok">
+              已打开原文
+            </p>
+          )}
         </>
       ) : null}
     </ChatMessage>

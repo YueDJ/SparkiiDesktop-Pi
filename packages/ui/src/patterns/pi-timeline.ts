@@ -1,3 +1,5 @@
+import { toolResultFailed } from './chat-detail-level.js';
+
 /**
  * Pi 的事件与条目类型是开放集合：管道整包透传，未知 `type` 也要留在列表里（详情级默认 debug）。
  * 已知值列出来只是为了让标签/状态映射有补全，不是允许名单。
@@ -253,12 +255,13 @@ function normalizeSessionEntry(raw: unknown, out: ChatEntry[]): void {
     if (role === 'toolResult') {
       const toolCallId = typeof message.toolCallId === 'string' ? message.toolCallId : undefined;
       const toolName = String(message.toolName ?? '');
+      const isError = message.isError === true || toolResultFailed(message) ? true : undefined;
       const idx = findLastUnresolvedTool(out, toolName, toolCallId);
       if (idx >= 0) {
         const target = out[idx] as Extract<ChatEntry, { kind: 'tool' }>;
-        out[idx] = { ...target, result: message, awaitingApproval: false };
+        out[idx] = { ...target, result: message, isError, awaitingApproval: false };
       } else {
-        out.push({ kind: 'tool', id: id('t'), toolName, input: {}, result: message, toolCallId });
+        out.push({ kind: 'tool', id: id('t'), toolName, input: {}, result: message, isError, toolCallId });
       }
       return;
     }
@@ -462,7 +465,7 @@ export function applyChatEvent(entries: ChatEntry[], ev: unknown): ChatEntry[] {
     const toolCallId = typeof raw.toolCallId === 'string' ? raw.toolCallId : undefined;
     const toolName = String(raw.toolName ?? '');
     const idx = findToolByCallId(entries, toolCallId, toolName);
-    const isError = raw.isError === true ? true : undefined;
+    const isError = raw.isError === true || toolResultFailed(raw.result) ? true : undefined;
     if (idx < 0) {
       return [...entries, {
         kind: 'tool',

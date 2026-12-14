@@ -294,6 +294,24 @@ describe('importTenderHandoff', () => {
     expect(files).toHaveLength(2);
   });
 
+  it('keeps Chinese attachment names consistent across input/, manifest and source note', async () => {
+    const display = '发布稿-电子竞价文件-广东省阳江监狱（第二包）.docx';
+    const fsIn = makeFs();
+    const files = [{ name: display, path: `${WORKSPACE}/${DIR}/${display}` }];
+    fsIn.binaries.set(`${DIR}/${display}`, new Uint8Array([37, 80, 68, 70]).buffer);
+    seed(fsIn, DIR, handoffJson({}, files));
+    const built = makeApi({ fs: fsIn });
+    (window as any).sparkii = built.api;
+    const found = await readTenderHandoff({ api: built.api, workspacePath: WORKSPACE }, 's1');
+    const imported = await importTenderHandoff({
+      api: built.api as never, sessionId: 's1', workspacePath: WORKSPACE, dir: found!.dir, handoff: found!.handoff,
+    });
+    expect(imported.saved).toEqual([display]);
+    expect(fsIn.binaries.has(`input/${display}`)).toBe(true);
+    expect(fsIn.text.get('input/manifest.md')).toContain(`- ${display}`);
+    expect(fsIn.text.get('input/来源-招标雷达.md')).toContain(`- ${display}`);
+  });
+
   it('writes no project.json and deletes nothing when an attachment cannot be read', async () => {
     const { api, fs } = seedProject({ failBytes: true });
     const found = await readTenderHandoff({ api, workspacePath: WORKSPACE }, 's1');

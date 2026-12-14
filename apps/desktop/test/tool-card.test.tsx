@@ -63,4 +63,21 @@ describe('ToolCard', () => {
     expect(screen.queryByText('完成')).toBeNull();
     expect(screen.getByTestId('tool-card').className).toContain('ui-tool-card--fail');
   });
+
+  it('shows 失败 for a tool result with ok:false even without the isError flag', () => {
+    render(<ToolCard toolName="knowledge_fetch_document" input={{ documentId: 'd1' }} result={{ ok: false, error: { code: 'CONNECTOR_IO', message: 'timeout' } }} />);
+    expect(screen.getByText('失败')).toBeTruthy();
+    expect(screen.queryByText('完成')).toBeNull();
+    expect(screen.getByTestId('tool-card').className).toContain('ui-tool-card--fail');
+  });
+
+  it('shows 失败 for a Pi-wrapped JSON tool result with ok:false', () => {
+    const wrapped = {
+      content: [{ type: 'text', text: JSON.stringify({ ok: false, error: { code: 'CONNECTOR_IO', message: '原文下载超时' } }) }],
+      details: {},
+    };
+    render(<UiToolCard toolName="knowledge_fetch_document" input={{ documentId: 'd1' }} result={wrapped} />);
+    expect(screen.getByText('失败')).toBeTruthy();
+    expect(screen.queryByText('完成')).toBeNull();
+  });
 });

@@ -15,6 +15,26 @@ export interface PiToolDefinition {
   ) => Promise<{ content: Array<{ type: string; text: string }>; details: unknown }>;
 }
 
+function isToolFailure(result: unknown): boolean {
+  if (!result || typeof result !== 'object') return false;
+  const rec = result as Record<string, unknown>;
+  if (rec.ok === false || rec.success === false || rec.error !== undefined) return true;
+  return rec.approved === false && typeof rec.status === 'string'
+    && ['denied', 'expired', 'failed'].includes(rec.status);
+}
+
+function toolExecutionResult(result: unknown): {
+  content: Array<{ type: string; text: string }>;
+  details: unknown;
+  isError?: boolean;
+} {
+  return {
+    content: [{ type: 'text', text: JSON.stringify(result) }],
+    details: {},
+    ...(isToolFailure(result) ? { isError: true } : {}),
+  };
+}
+
 export function buildPiRuntimeTools(opts: {
   tools: Array<ToolDef | ExternalToolDefinition>;
   propose: (
@@ -40,11 +60,11 @@ export function buildPiRuntimeTools(opts: {
               args: params,
             })
             : { ok: false, error: { code: "CONNECTOR_DENIED", message: "unhandled" } };
-          return { content: [{ type: "text", text: JSON.stringify(result) }], details: {} };
+          return toolExecutionResult(result);
         }
         if (def.sideEffect === "read") {
           if (!("handler" in def) || typeof def.handler !== "function") {
-            return { content: [{ type: "text", text: JSON.stringify({ ok: false, error: { code: "CONNECTOR_DENIED", message: "external read handler is not installed in child" } }) }], details: {} };
+            return toolExecutionResult({ ok: false, error: { code: "CONNECTOR_DENIED", message: "external read handler is not installed in child" } });
           }
           const result = await def.handler(params, {
             profileId: process.env.SPARKII_PROFILE_ID ?? "dev",
@@ -52,14 +72,14 @@ export function buildPiRuntimeTools(opts: {
             actor: "agent",
             requestId: toolCallId,
           });
-          return { content: [{ type: "text", text: JSON.stringify(result) }], details: {} };
+          return toolExecutionResult(result);
         }
         const decision = await opts.propose(connectorWriteProposal(def.name, params, {
           requestId: toolCallId,
           risk: def.sideEffect,
           ...('approval' in def && def.approval ? { presentation: def.approval } : {}),
         }));
-        return { content: [{ type: "text", text: JSON.stringify(decision) }], details: {} };
+        return toolExecutionResult(decision);
       },
     };
   });

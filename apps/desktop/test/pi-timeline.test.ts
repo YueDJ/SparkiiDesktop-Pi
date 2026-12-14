@@ -138,6 +138,25 @@ describe('applyChatEvent', () => {
     expect(shouldShowEntry(entries[0], 'minimal')).toBe(true);
   });
 
+  it('derives isError from an ok:false tool result even when Pi did not set isError', () => {
+    let entries = applyChatEvent([], { type: 'tool_execution_start', toolCallId: 'c2', toolName: 'knowledge_fetch_document', args: {} });
+    const result = {
+      content: [{ type: 'text', text: JSON.stringify({ ok: false, error: { code: 'CONNECTOR_IO', message: '原文下载超时' } }) }],
+      details: {},
+    };
+    entries = applyChatEvent(entries, { type: 'tool_execution_end', toolCallId: 'c2', toolName: 'knowledge_fetch_document', result });
+    expect(entries[0]).toMatchObject({ kind: 'tool', isError: true, result });
+    expect(shouldShowEntry(entries[0], 'minimal')).toBe(true);
+  });
+
+  it('derives isError when replaying a persisted ok:false toolResult message', () => {
+    const entries = normalizeSessionEntries([
+      { type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'call_9', name: 'knowledge_fetch_document', arguments: {} }] } },
+      { type: 'message', message: { role: 'toolResult', toolCallId: 'call_9', toolName: 'knowledge_fetch_document', content: [{ type: 'text', text: JSON.stringify({ ok: false, error: { code: 'CONNECTOR_IO', message: 'timeout' } }) }] } },
+    ]);
+    expect(entries[0]).toMatchObject({ kind: 'tool', toolName: 'knowledge_fetch_document', isError: true });
+  });
+
   it('records a tool_execution_end that arrives without a start', () => {
     const entries = applyChatEvent([], { type: 'tool_execution_end', toolCallId: 'c9', toolName: 'read', result: { ok: true } });
     expect(entries).toHaveLength(1);

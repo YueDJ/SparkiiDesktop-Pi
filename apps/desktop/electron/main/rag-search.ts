@@ -31,6 +31,21 @@ export type KnowledgeSearchClient = {
   fetchDocument(datasetId: string, documentId: string): Promise<Uint8Array>;
 };
 
+/** 原文下载超时的可选环境覆盖（毫秒）；未设置/非法时用 connector 的安全默认值（180s）。 */
+export const KNOWLEDGE_DOCUMENT_TIMEOUT_ENV = 'SPARKII_KNOWLEDGE_DOCUMENT_TIMEOUT_MS';
+const MIN_DOCUMENT_TIMEOUT_MS = 5_000;
+const MAX_DOCUMENT_TIMEOUT_MS = 15 * 60_000;
+
+export function knowledgeDocumentTimeoutMs(env: NodeJS.ProcessEnv = process.env): number | undefined {
+  const raw = env[KNOWLEDGE_DOCUMENT_TIMEOUT_ENV];
+  if (raw === undefined || raw.trim() === '') return undefined;
+  const value = Number(raw);
+  if (!Number.isFinite(value)) return undefined;
+  const floored = Math.floor(value);
+  if (floored < MIN_DOCUMENT_TIMEOUT_MS || floored > MAX_DOCUMENT_TIMEOUT_MS) return undefined;
+  return floored;
+}
+
 /**
  * 按后端造客户端：`bm25`（本地语料）与缺凭据都返回 `null`；
  * 其余按后端选各自 client（出站字段差异由 client 自己负责，调用方只给该后端的配置）。
@@ -42,9 +57,11 @@ export function knowledgeClientFor(
   clientVersion?: string,
 ): KnowledgeSearchClient | null {
   if (backend === 'bm25' || !credential) return null;
+  const documentTimeoutMs = knowledgeDocumentTimeoutMs();
+  const documentTimeout = documentTimeoutMs !== undefined ? { documentTimeoutMs } : {};
   return backend === 'sparkiionto'
-    ? new SparkiiOntoClient({ baseUrl: rag.baseUrl, apiKey: credential })
-    : new SparkiiRagClient({ baseUrl: rag.baseUrl, apiKey: credential, ...(clientVersion ? { clientVersion } : {}) });
+    ? new SparkiiOntoClient({ baseUrl: rag.baseUrl, apiKey: credential, ...documentTimeout })
+    : new SparkiiRagClient({ baseUrl: rag.baseUrl, apiKey: credential, ...(clientVersion ? { clientVersion } : {}), ...documentTimeout });
 }
 
 /** `knowledge.search` 只连 SparkiiRAG（本体已移入 `ontology.*`），文案逐字节保持现状。 */

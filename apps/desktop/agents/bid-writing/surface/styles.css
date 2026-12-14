@@ -470,6 +470,7 @@
   border-bottom: 1px solid var(--bw-border-strong);
   margin-bottom: 12px;
   min-width: 0;
+  flex: none;
 }
 /* 宽窗顶栏还是一条：display:contents 让“横滚区”这个包装盒在布局上不存在
    （子项仍是 topbar 的 flex item，间距与 margin-left:auto 全不变）。
@@ -1069,7 +1070,16 @@
 .bw-composer .bw-btn { height: 44px; white-space: nowrap; }
 
 /* Setup phase (P9) — project prepared but writing not started yet */
+/* 准备阶段面板不参与 flex 收缩、自己限高并内部滚动：
+   否则 1280×820 下表单内容会把下面 flex:1 的三栏工作区挤到 0 高
+   （正文编辑器 .bw-wysiwyg-body 量到 0px）。限高后三栏始终保有可编辑高度，
+   表单过长时在卡片内滚动。 */
 .bw-setup {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  max-height: 38vh;
+  overflow: auto;
+  overscroll-behavior: contain;
   background: var(--bw-surface);
   border: 1px solid var(--bw-border-strong);
   border-radius: var(--bw-r-card);

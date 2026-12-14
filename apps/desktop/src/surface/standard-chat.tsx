@@ -28,6 +28,7 @@ import {
   isChatDetailLevel,
   isFoldedToolCall,
   shouldShowEntry,
+  toolResultFailed,
   type ChatEntry,
   type ChatDetailLevel,
   type ComposerAttachment,
@@ -815,7 +816,8 @@ export function StandardChatSurface(props: StandardChatProps) {
     }
     if (entry.kind === 'tool' && isFoldedToolCall(entry, detailLevel)) {
       // 被详略档折叠的工具调用：别让它们彻底消失，先攒着，等这次答复说完再给一行摘要。
-      const completed = entry.result !== undefined && !entry.awaitingApproval;
+      const completed = entry.result !== undefined && !entry.awaitingApproval
+        && entry.isError !== true && !toolResultFailed(entry.result);
       if (!(hideCompletedTools.has(entry.toolName) && completed)) foldedTools.push(entry);
       continue;
     }
@@ -832,7 +834,8 @@ export function StandardChatSurface(props: StandardChatProps) {
       visibleCount += 1;
       continue;
     }
-    const completed = entry.result !== undefined && !entry.awaitingApproval;
+    const completed = entry.result !== undefined && !entry.awaitingApproval
+      && entry.isError !== true && !toolResultFailed(entry.result);
     if (hideCompletedTools.has(entry.toolName) && completed && detailLevel !== 'debug') continue;
     timeline.push(
       <ToolRow

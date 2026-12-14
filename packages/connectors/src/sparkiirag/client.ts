@@ -6,21 +6,48 @@ import type { SparkiiRagDataset, SparkiiRagRetrieveInput, RetrievalResult } from
 export type { SparkiiRagRetrieveInput, RetrievalChunk, RetrievalResult, SparkiiRagDataset } from './types.js';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+/** 原文下载通常是大 PDF（几十 MB、经平台代理），不能沿用轻量查询的 30s 超时。 */
+export const SPARKIIRAG_DOCUMENT_TIMEOUT_MS = 180_000;
 const DATASET_PAGE_SIZE = 100;
 const MAX_DATASET_PAGES = 100;
+
+function durationLabel(ms: number): string {
+  return ms >= 1000 ? `${Math.round(ms / 1000)} 秒` : `${ms} 毫秒`;
+}
+
+function isTimeoutError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return error.name === 'TimeoutError'
+    || error.name === 'AbortError'
+    || /aborted due to timeout|timed? ?out/i.test(error.message);
+}
+
+function positiveTimeout(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+}
 
 export class SparkiiRagClient {
   private readonly baseUrl: string;
   private readonly apiKey: string;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
+  private readonly documentTimeoutMs: number;
   private readonly clientVersion: string | undefined;
 
-  constructor(opts: { baseUrl: string; apiKey: string; fetch?: typeof fetch; timeoutMs?: number; clientVersion?: string }) {
+  constructor(opts: {
+    baseUrl: string;
+    apiKey: string;
+    fetch?: typeof fetch;
+    timeoutMs?: number;
+    /** 原文下载专用超时；缺省 180s，可由调用方按环境/配置覆盖。 */
+    documentTimeoutMs?: number;
+    clientVersion?: string;
+  }) {
     this.baseUrl = opts.baseUrl.replace(/\/+$/, '');
     this.apiKey = opts.apiKey;
     this.fetchImpl = opts.fetch ?? fetch;
-    this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.timeoutMs = positiveTimeout(opts.timeoutMs, DEFAULT_TIMEOUT_MS);
+    this.documentTimeoutMs = positiveTimeout(opts.documentTimeoutMs, SPARKIIRAG_DOCUMENT_TIMEOUT_MS);
     this.clientVersion = opts.clientVersion;
   }
 
@@ -71,17 +98,22 @@ export class SparkiiRagClient {
     const res = await this.send(
       `${this.baseUrl}/api/v1/datasets/${encodeURIComponent(datasetId)}/documents/${encodeURIComponent(documentId)}`,
       { method: 'GET', headers: this.authHeaders() },
+      { timeoutMs: this.documentTimeoutMs, timeoutLabel: '原文下载' },
     );
     const type = res.headers.get('content-type') ?? '';
     if (type.includes('application/json')) {
       const payload = await this.parseJson(res);
       this.assertOk(payload, res.status);
-      throw new ConnectorError('CONNECTOR_IO', 'document fetch returned JSON instead of file bytes', { status: res.status });
+      throw new ConnectorError('CONNECTOR_IO', '原文下载返回了 JSON 而不是文件字节', { status: res.status });
     }
     if (!res.ok) {
-      throw new ConnectorError('CONNECTOR_IO', `document fetch failed: ${res.status}`, { status: res.status });
+      throw new ConnectorError('CONNECTOR_IO', `原文下载失败（HTTP ${res.status}）`, { status: res.status });
     }
-    return new Uint8Array(await res.arrayBuffer());
+    try {
+      return new Uint8Array(await res.arrayBuffer());
+    } catch (error) {
+      throw this.ioError(error, this.documentTimeoutMs, '原文下载');
+    }
   }
 
   private authHeaders(): Record<string, string> {
@@ -98,17 +130,30 @@ export class SparkiiRagClient {
     return payload;
   }
 
-  private async send(url: string, init: RequestInit): Promise<Response> {
+  private async send(
+    url: string,
+    init: RequestInit,
+    opts: { timeoutMs?: number; timeoutLabel?: string } = {},
+  ): Promise<Response> {
+    const timeoutMs = opts.timeoutMs ?? this.timeoutMs;
     try {
       const headers = {
         ...(init.headers as Record<string, string> | undefined ?? {}),
         ...(this.clientVersion ? { 'x-client-version': this.clientVersion } : {}),
         'x-request-id': randomUUID(),
       };
-      return await this.fetchImpl(url, { ...init, headers, signal: AbortSignal.timeout(this.timeoutMs) });
+      return await this.fetchImpl(url, { ...init, headers, signal: AbortSignal.timeout(timeoutMs) });
     } catch (error) {
-      throw new ConnectorError('CONNECTOR_IO', error instanceof Error ? error.message : String(error));
+      throw this.ioError(error, timeoutMs, opts.timeoutLabel);
     }
+  }
+
+  private ioError(error: unknown, timeoutMs: number, label?: string): ConnectorError {
+    const message = error instanceof Error ? error.message : String(error);
+    if (isTimeoutError(error)) {
+      return new ConnectorError('CONNECTOR_IO', `${label ?? '请求'}超时（${durationLabel(timeoutMs)}）`);
+    }
+    return new ConnectorError('CONNECTOR_IO', label ? `${label}失败：${message}` : message);
   }
 
   private async parseJson(res: Response): Promise<unknown> {
