@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import { PlatformSection } from '../src/shell/PlatformSection.js';
 import type { PlatformStatusView } from '../electron/preload/api-types.js';
 
@@ -113,6 +113,29 @@ describe('platform dataset default', () => {
     const saved = api.saveRagSettings.mock.calls[0][0] as { bindings: unknown[] };
     expect(saved.bindings).toEqual([{ agentId: 'knowledge-qa', defaultDatasetId: 'ds_1' }]);
     expect(screen.getByTestId('platform-dataset-ds_1').querySelector('input')).toHaveProperty('checked', true);
+  });
+
+  it('skips clearing and saving while knowledge datasets are partial, keeping the stored binding', async () => {
+    let listener: ((payload: unknown) => void) | undefined;
+    const api = makeApi({
+      platformStatus: vi.fn().mockResolvedValue({ ...LIVE, datasets: [], knowledgePartial: true }),
+      getSettings: vi.fn().mockResolvedValue({
+        rag: { bindings: [{ agentId: 'knowledge-qa', defaultDatasetId: 'ds_1' }] },
+      }),
+      on: (channel: string, callback: (payload: unknown) => void) => {
+        if (channel === 'platform-status') listener = callback;
+        return () => {};
+      },
+    });
+    render(<PlatformSection api={api} />);
+    await screen.findByText('平台没有可用的数据集。');
+    await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
+    expect(api.saveRagSettings).not.toHaveBeenCalled();
+
+    // Once a complete list arrives, the untouched local binding is still selected.
+    act(() => listener?.({ ...LIVE }));
+    await waitFor(() => expect((screen.getByTestId('platform-dataset-ds_1').querySelector('input') as HTMLInputElement).checked).toBe(true));
+    expect(api.saveRagSettings).not.toHaveBeenCalled();
   });
 
   it('does not write when stored bindings are empty or missing', async () => {

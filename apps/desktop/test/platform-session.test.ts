@@ -178,6 +178,61 @@ describe('platform session state machine', () => {
     ]);
   });
 
+  it('keeps local dataset bindings when bootstrap reports tenant.partial=true', async () => {
+    const secrets = new MemorySecrets();
+    const partial = {
+      code: 0,
+      data: {
+        ...BOOTSTRAP.data,
+        tenant: { ...BOOTSTRAP.data.tenant, knowledge_datasets: [], partial: true },
+      },
+    };
+    const { session } = await setup({
+      secrets,
+      fetchImpl: (url) => url.endsWith('/api/v1/client/bootstrap') ? json(partial) : json({ code: 404 }),
+    });
+    await primeReturning(secrets);
+    const bindings = [
+      { agentId: 'knowledge-qa', defaultDatasetId: 'ds_old_default' },
+      { agentId: 'bid-writing', defaultDatasetId: 'ds_1' },
+    ];
+    await saveSettings(dir, {
+      platform: { baseUrl: 'https://rag.corp.com', email: 'zhang@corp.com' },
+      rag: { bindings },
+    });
+    await session.init();
+    expect(await session.bootstrap()).toBe('ok');
+    expect(session.status().state).toBe('live');
+    expect(session.status().knowledgePartial).toBe(true);
+    expect(session.status().datasets).toEqual([]);
+    expect((await loadSettings(dir)).rag?.bindings).toEqual(bindings);
+  });
+
+  it('treats a missing or non-array knowledge_datasets as partial and preserves bindings', async () => {
+    const secrets = new MemorySecrets();
+    const malformed = {
+      code: 0,
+      data: {
+        ...BOOTSTRAP.data,
+        tenant: { features: { tenderRadar: true }, knowledge_datasets: 'unavailable' },
+      },
+    };
+    const { session } = await setup({
+      secrets,
+      fetchImpl: (url) => url.endsWith('/api/v1/client/bootstrap') ? json(malformed) : json({ code: 404 }),
+    });
+    await primeReturning(secrets);
+    const bindings = [{ agentId: 'knowledge-qa', defaultDatasetId: 'ds_old_default' }];
+    await saveSettings(dir, {
+      platform: { baseUrl: 'https://rag.corp.com', email: 'zhang@corp.com' },
+      rag: { bindings },
+    });
+    await session.init();
+    expect(await session.bootstrap()).toBe('ok');
+    expect(session.status().knowledgePartial).toBe(true);
+    expect((await loadSettings(dir)).rag?.bindings).toEqual(bindings);
+  });
+
   it('sends x-request-id and keeps the server-issued id in diagnostics', async () => {
     const secrets = new MemorySecrets();
     const { session } = await setup({

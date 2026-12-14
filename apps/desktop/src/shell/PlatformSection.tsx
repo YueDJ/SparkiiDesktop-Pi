@@ -120,8 +120,10 @@ export function PlatformSection({ api, onOpenLogin }: {
   const selectionValid = Boolean(selected) && datasetIds.includes(selected);
 
   // 平台下发为空、或已选库不再下发：清掉幽灵绑定，保留合法绑定与非目标 agent 的记录。
+  // 但 partial=true 表示知识库列表本身读取失败（平台抖动），此时列表不可信，不能清本地默认。
   useEffect(() => {
     if (!connected || !choiceLoaded.current) return;
+    if (status?.knowledgePartial === true) return;
     if (!bindings.length || !targets.length) return;
     const hasStale = bindings.some((item) => targets.includes(item.agentId) && !datasetIds.includes(item.defaultDatasetId));
     if (!hasStale) return;
@@ -142,7 +144,7 @@ export function PlatformSection({ api, onOpenLogin }: {
       }
     })();
     return () => { cancelled = true; };
-  }, [api, bindings, connected, datasetKey, targets]);
+  }, [api, bindings, connected, datasetKey, status?.knowledgePartial, targets]);
 
   const retry = async () => {
     if (busy) return;
