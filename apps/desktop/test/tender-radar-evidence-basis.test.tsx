@@ -87,11 +87,11 @@ describe('evidence basis · priority ladder', () => {
     renderBasis(analysisOf(['skipped_budget']), documentOf({ status: 'missing' }));
     await openOriginal();
     const line = basis();
-    expect(line.textContent).toContain('本次未读取原文（今日抓取额度已用完）');
+    expect(line.textContent).toContain('本次未读取原文（今日正文抓取额度已用完）');
     // 主行只有一句话；“平台没有原文”是另一件事，只能出现在 tooltip 里。
     expect(line.textContent).not.toContain('平台还没有');
     const tooltip = line.getAttribute('title') ?? '';
-    expect(tooltip).toContain('本次未读取原文（今日抓取额度已用完）');
+    expect(tooltip).toContain('本次未读取原文（今日正文抓取额度已用完）');
     expect(tooltip).toContain('平台还没有这条商机的原文');
     expect(tooltip.indexOf('本次未读取原文')).toBeLessThan(tooltip.indexOf('平台还没有'));
   });

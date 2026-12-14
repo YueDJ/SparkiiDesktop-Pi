@@ -25,8 +25,8 @@ import { useBidImport } from './components/use-bid-import.js';
 import { PersonalStore } from './personal-store.js';
 import { sessionDisplayName, relativeTimeLabel } from '../../../src/session-display-name.js';
 import {
-  DEFAULT_FILTERS, LOCAL_STATUS_NAMES, buildViewSnapshot, containsContactData, contextOptions, contextSwitchNote, daysLeft, filterOpportunities, formatWhen,
-  isPrivate, localExport, parseAnnouncementLocally, partialNotice, redactContactData, safeFilename, scoreLocally, summarizeFilters, teamAttachments,
+  DEFAULT_FILTERS, LOCAL_STATUS_NAMES, analysisQuota, buildViewSnapshot, containsContactData, contextOptions, contextSwitchNote, daysLeft, filterOpportunities, formatWhen,
+  isPrivate, localExport, parseAnnouncementLocally, partialNotice, quotaFailureCopy, quotaScopeNote, quotaWarning, redactContactData, safeFilename, scoreLocally, summarizeFilters, teamAttachments,
   type ContextMode, type Filters, type LocalAttachment, type LocalFollowUpStatus, type Opportunity, type PersonalNote, type PrivacyFlags,
   type PrivateOpportunity,
 } from './model.js';
@@ -54,7 +54,7 @@ function readChatOpen(): boolean {
 /** 卡片两行头部的断点：按卡片自己的宽度算，不按窗口（见 radar.css 顶部注释）。 */
 const CHAT_TWO_ROW_MIN_WIDTH = 520;
 export interface TenderRadarSurfaceProps extends AgentSurfaceProps { radarApi?: RadarApi; personalStore?: PersonalStore }
-type ModalState = { kind: 'generate'; item: Tender; cost?: number; quota?: boolean } | { kind: 'share'; item: PrivateOpportunity } | { kind: 'export'; item: Opportunity; url?: string; partial?: string | null } | null;
+type ModalState = { kind: 'generate'; item: Tender; cost?: number } | { kind: 'share'; item: PrivateOpportunity } | { kind: 'export'; item: Opportunity; url?: string; partial?: string | null } | null;
 function analysisMatchesTarget(report: Analysis, item: Opportunity): boolean {
   if (isPrivate(item)) return false;
   const summary = item.analysisSummary;
@@ -841,7 +841,13 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         void loadSettings();
       } else if (status.status === 'failed') setDetailError(status.error?.message ?? '团队详评生成失败');
       else if (status.status === 'cancelled') setNotice('团队详评已取消');
-    } catch (reason) { if (isCurrent() && !cancelledAnalysisIdsRef.current.has(progress?.analysisId ?? '')) setDetailError(describeError(reason)); } finally { if (!cancelPendingRef.current) setBusy(false); }
+    } catch (reason) {
+      if (isCurrent() && !cancelledAnalysisIdsRef.current.has(progress?.analysisId ?? '')) {
+        // 额度只信平台：真回了 QUOTA_EXCEEDED 才说额度，并把“哪一档 + 什么时候重置”写清。
+        const quota = reason instanceof TenderRadarError && reason.code === 'QUOTA_EXCEEDED' ? quotaFailureCopy(analysisQuota(usage)) : null;
+        setDetailError(quota ?? describeError(reason));
+      }
+    } finally { if (!cancelPendingRef.current) setBusy(false); }
   };
   const cancel = async (analysisId: string) => {
     if (cancelPendingRef.current) return;
@@ -1236,7 +1242,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     return { name: file.name, bytes, contentType: file.contentType };
   }, []);
   const detailActions: DetailActions = {
-    generate: (item) => { if (!isPrivate(item)) setModal({ kind: 'generate', item, cost: 2, quota: usage ? usage.automaticUsage.used >= usage.automaticUsage.limit : false }); },
+    generate: (item) => { if (!isPrivate(item)) setModal({ kind: 'generate', item, cost: 2 }); },
     cancel, export: (item) => void exportOpportunity(item), share: (item) => { if (isPrivate(item)) setModal({ kind: 'share', item }); }, claim: (item) => void claim(item),
     status: (item, next) => void status(item, next), feedback: (item, worth) => void feedback(item, worth), saveNote, deleteNote,
     loadOriginal: (item) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getTenderDocument(item.id),
@@ -1283,6 +1289,11 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const historySection = <div className="chat-head-section chat-head-history-section" data-testid="chat-head-history-section">
     <SessionHistoryPanel rows={historyItems} loading={historyLoading || !historyRead} error={historyError} onPick={openHistorySession} />
   </div>;
+  /**
+   * 额度只当“提示”不当“门”：平台给的 `automaticUsage` 是 0/0 这种退化数据时
+   * `quotaWarning` 返回 null（未知），按钮照常可点，让平台自己回答能不能生成。
+   */
+  const generateQuotaWarning = quotaWarning(analysisQuota(usage));
   return <main className="tender-radar" data-testid="tender-radar" data-mode={modeLabel ?? 'unconfigured'}>
     <Ticker
       news={news}
@@ -1408,7 +1419,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     {notice ? <RadarToast message={notice} onClose={() => setNotice(null)} /> : null}
     </div>
     <ManualDrawer open={manualOpen} onClose={() => setManualOpen(false)} onSave={saveManual} onRecognize={recognize} privateModelAllowed={privacy.privateModelAllowed} onPrivacyChange={(value) => void changePrivacy('privateModelAllowed', value)} busy={busy} />
-    {modal?.kind === 'generate' ? <ConfirmModal title={modal.item.hasDetail ? '重新生成团队详评' : '生成团队详评'} confirmLabel="确认并生成" busy={busy} onClose={() => setModal(null)} onConfirm={() => void generate(modal.item)}>{modal.quota ? <div className="quota-warning">额度已用完，继续生成可能产生超额费用。</div> : null}<p>预计成本 ¥{modal.cost ?? 2} · 约 1–3 分钟 · 缓存优先</p><p className="form-hint">本次操作将消耗团队详评额度，取消不会发起请求。</p></ConfirmModal> : null}
+    {modal?.kind === 'generate' ? <ConfirmModal title={modal.item.hasDetail ? '重新生成团队详评' : '生成团队详评'} confirmLabel="确认并生成" busy={busy} onClose={() => setModal(null)} onConfirm={() => void generate(modal.item)}>{generateQuotaWarning ? <div className="quota-warning" data-testid="quota-warning">{generateQuotaWarning}</div> : null}<p>预计成本 ¥{modal.cost ?? 2} · 约 1–3 分钟 · 缓存优先</p><p className="form-hint" data-testid="quota-scope">{quotaScopeNote()}取消不会发起请求。</p></ConfirmModal> : null}
     {adoption ? <ConfirmModal title="采用这条历史对话" confirmLabel="采用并继续" busy={busy} onClose={cancelAdoption} onConfirm={() => void confirmAdoption()}><p>{adoption.copy}</p><p className="form-hint"><Icon name="lock" size={11} />取消会留在当前对话；已经发生过的对话不会因采用而改写。</p></ConfirmModal> : null}
     {modal?.kind === 'share' ? <ConfirmModal title="共享给团队" confirmLabel="确认共享" busy={busy} onClose={() => setModal(null)} onConfirm={() => void share(modal.item)}><p>{modal.item.title}</p><p className="form-hint"><Icon name="lock" size={11} />联系人、电话和我的补充不会共享</p></ConfirmModal> : null}
     {modal?.kind === 'export' ? <ConfirmModal title="导出简报" confirmLabel="打开导出文件" busy={false} onClose={() => setModal(null)} onConfirm={() => { if (modal.url) window.open(modal.url, '_blank', 'noopener,noreferrer'); setModal(null); }}><p>团队详评导出已就绪。</p>{modal.partial ? <p className="form-hint" data-testid="export-partial-note">{modal.partial}。这份简报基于部分完成的分析。</p> : null}</ConfirmModal> : null}

@@ -16,10 +16,53 @@ const TIMELINE_KINDS: ReadonlySet<string> = new Set<TimelineKind>([
   'published', 'correction', 'claimed', 'analysis', 'status', 'news',
 ]);
 
-/** Values that describe a machine state, not an event. 服务端把状态词塞进 detail 时不该出现在时间线里。 */
+/** Values that describe a machine state, not an event. 服务端把状态词塞进 detail 时不当人话。 */
 const STATUS_WORDS: ReadonlySet<string> = new Set([
   'succeeded', 'queued', 'running', 'failed', 'cancelled',
 ]);
+
+function looksLikeJson(value: string): boolean {
+  const trimmed = value.trim();
+  return trimmed.startsWith('{') || trimmed.startsWith('[');
+}
+
+/** `detail` 上解码出来的三件事：平台句子（可为 `[]`）/ 字段名 / 作业状态。 */
+type DecodedDetail = Pick<TenderTimelineItem, 'changes' | 'changedFields' | 'status' | 'detail'>;
+
+/**
+ * `detail` 是 JSON 时的语义：
+ * - 数组（真机的 `"[]"`，以及 `["预算 300万→260万"]`）→ 平台比对结果；空数组是「没有差异」；
+ * - 对象（真机的 `{"deadline":true,…}`）→ 只有哪些字段动过，值不搬（不编 before/after）。
+ * 解析不了就当没有 detail：宁可少一句解释，也不把原始 JSON 印给人看。
+ */
+function decodeJsonDetail(value: unknown): DecodedDetail {
+  let parsed: unknown;
+  try {
+    parsed = typeof value === 'string' ? JSON.parse(value) : value;
+  } catch {
+    return {};
+  }
+  if (Array.isArray(parsed)) {
+    const sentences = changeSentences(parsed);
+    return sentences === undefined ? {} : { changes: sentences };
+  }
+  const source = record(parsed);
+  const values = Object.values(source);
+  // 只有「字段 → 布尔」这种形状才是平台的字段 map；`{stage,progress}` 这种作业状态对象
+  // 不是变更清单，把它的键当字段名报给用户就是编。
+  if (!values.length) return { changes: [] };
+  if (!values.every((value) => typeof value === 'boolean')) return {};
+  const fields = changedFieldNames(source);
+  return fields.length ? { changedFields: fields } : { changes: [] };
+}
+
+/** 标题里的版本号（`版本 v1`）。平台没在标题里写版本就不猜。 */
+function titleVersion(title: string): number | undefined {
+  const match = /\bv(\d+)\b/i.exec(title);
+  if (!match) return undefined;
+  const version = Number(match[1]);
+  return Number.isFinite(version) ? version : undefined;
+}
 
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -182,33 +225,44 @@ export function normalizeTenderList(raw: unknown): Tender[] {
   return items.map((item) => normalizeTender(item) as unknown as Tender);
 }
 
-function looksLikeJson(value: string): boolean {
-  const trimmed = value.trim();
-  return trimmed.startsWith('{') || trimmed.startsWith('[');
-}
-
+/**
+ * 时间线条目的唯一入口。识别不了的 kind / 缺标题才丢；`detail` 的四种形状
+ * （人话 / 状态词 / JSON 数组 / JSON map）都要解码成字段，不能整条吞掉：
+ * 真机 84 条 `detail:"[]"` 被整条丢弃，于是“公告发布过”这件事在界面上不存在。
+ */
 export function normalizeTimelineItem(raw: unknown): TenderTimelineItem | null {
   const source = record(raw);
   const kind = text(source.kind);
   const title = text(source.title);
   if (!kind || !TIMELINE_KINDS.has(kind) || !title) return null;
   const rawDetail = source.detail;
-  let detail: string | undefined;
+  let decoded: DecodedDetail = {};
   if (typeof rawDetail === 'string') {
-    if (looksLikeJson(rawDetail)) return null;
     const trimmed = rawDetail.trim();
-    if (trimmed && !STATUS_WORDS.has(trimmed.toLowerCase())) detail = trimmed;
+    if (looksLikeJson(trimmed)) decoded = decodeJsonDetail(trimmed);
+    else if (trimmed && STATUS_WORDS.has(trimmed.toLowerCase())) decoded = { status: trimmed.toLowerCase() as TenderTimelineItem['status'] };
+    else if (trimmed) decoded = { detail: trimmed };
   } else if (rawDetail !== undefined && rawDetail !== null) {
-    // [] / {} / 任意对象：渲染不出人话，整条不要。
-    return null;
+    // 数组 / 对象形状的 detail：两种都是结构化事实，不是“渲染不出人话”。
+    decoded = decodeJsonDetail(rawDetail);
   }
+  // 事件自己带 `changes`（真机 correction / published 都有）时以它为准：那是平台的句子原文。
+  const eventChanges = Array.isArray(source.changes) ? changeSentences(source.changes) : undefined;
+  const changes = eventChanges ?? decoded.changes;
+  const version = typeof source.version === 'number' && Number.isFinite(source.version)
+    ? source.version
+    : titleVersion(title);
   return {
     id: text(source.id) ?? `${kind}-${text(source.occurredAt) ?? ''}-${title}`,
     kind: kind as TimelineKind,
     occurredAt: text(source.occurredAt) ?? '',
     title,
-    ...(detail ? { detail } : {}),
+    ...(decoded.detail ? { detail: decoded.detail } : {}),
     ...(text(source.actor) ? { actor: text(source.actor) } : {}),
+    ...(changes === undefined ? {} : { changes }),
+    ...(decoded.changedFields?.length ? { changedFields: decoded.changedFields } : {}),
+    ...(decoded.status ? { status: decoded.status } : {}),
+    ...(version === undefined ? {} : { version }),
   };
 }
 
