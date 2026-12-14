@@ -4,7 +4,7 @@ import { buildViewSnapshot, formatWhen, safeFilename, DEFAULT_FILTERS, filterOpp
 import { money } from '../agents/tender-radar/surface/components/radar-list.js';
 import { privacyTransition } from '../agents/tender-radar/surface/privacy-session.js';
 import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js';
-import { ConnectorTransport, RadarApi, describeError } from '../agents/tender-radar/surface/api-client.js';
+import { ConnectorTransport, RadarApi, describeError, describeFailure } from '../agents/tender-radar/surface/api-client.js';
 
 const team: Tender = { id: 'T1', title: '团队直饮水', kind: 'announcement', buyer: '采购单位', region: '广州', category: '直饮水', publishedAt: '2026-11-01', updatedAt: '2026-11-01', version: 1, sources: [], summary: '团队', hasDetail: false, privacy: 'team', score: { type: 'quick', total: 85, band: 'strong', confidence: 'high', dimensions: [], reasons: [], risks: [], blockers: [], rubricVersion: 'v', modelVersion: 'v' } };
 const manual: PrivateOpportunity = { kind: 'private', id: 'M1', title: '我的商机', region: '深圳', category: '商用净水', createdAt: '2026-11-01', updatedAt: '2026-11-01', attachments: [], timeline: [] };
@@ -273,7 +273,10 @@ describe('main-process gate denials never read as a network failure', () => {
   it('still reports a real no-response failure as a transport problem', async () => {
     const caught = await catchWrite({ code: 'CONNECTOR_IO', message: 'external service request failed' });
     expect(caught.code).toBe('TRANSPORT_ERROR');
-    expect(describeError(caught)).toBe('网络连接中断，请重试。');
+    const copy = describeFailure(caught);
+    // 这一句确实在说“没拿到响应”，并给了下一步；不再借用“网络连接中断”这种诊断口吻。
+    expect(copy.message).toContain('连不上招标雷达平台');
+    expect(copy.retryable).toBe(true);
   });
 
   it('speaks by status when the server answered without a radar envelope', async () => {

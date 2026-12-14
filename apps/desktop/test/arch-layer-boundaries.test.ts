@@ -174,19 +174,19 @@ describe('分层守卫：main / shared / packages 不许 import agents', () => {
 
   it('扫描器自身认得跨行 import / 动态 import / 非 agents 的引用', () => {
     const sample = [
-      "import {\n  a,\n  b,\n} from '../../agents/bid-writing/surface/figure-html.js';",
-      "import type { DiagramSpec } from '../../agents/bid-writing/surface/figure-converter.js';",
+      "import {\n  a,\n  b,\n} from '../../agents/bid-writing/surface/figure-refs.js';",
+      "import type { DiagramSpec } from '../../agents/bid-writing/surface/project-list.js';",
       "const lazy = await import('../../agents/x/y.js');",
       "import { esc } from './figure-frame.js';",
       "import { host } from '@sparkii/agent-host';",
     ].join('\n');
     const hits = scanSource('apps/desktop/electron/main/x.ts', sample);
     expect(hits.map((h) => [h.specifier, h.typeOnly])).toEqual([
-      ['../../agents/bid-writing/surface/figure-html.js', false],
-      ['../../agents/bid-writing/surface/figure-converter.js', true],
+      ['../../agents/bid-writing/surface/figure-refs.js', false],
+      ['../../agents/bid-writing/surface/project-list.js', true],
       ['../../agents/x/y.js', false],
     ]);
-    expect(hits[0].resolved).toBe('apps/desktop/agents/bid-writing/surface/figure-html.js');
+    expect(hits[0].resolved).toBe('apps/desktop/agents/bid-writing/surface/figure-refs.js');
   });
 
   it('导出链路的起点在 shared/figures（搬家后的形状，防止悄悄搬回 agents）', () => {

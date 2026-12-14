@@ -1,4 +1,4 @@
-import type { Analysis, DocumentPage, ScoreBand, ScoreUnavailableCode, SimilarBasis, SimilarBasisKey, Tender, TenderAttachment, TenderContentGap, TenderDocument, TenderFacts, TenderScore, TenderTimelineItem, TenderVersion } from '@sparkii/connectors';
+import type { Analysis, DocumentPage, ScoreBand, ScoreUnavailableCode, SimilarBasis, SimilarBasisKey, Tender, TenderAttachment, TenderContentGap, TenderDocument, TenderFacts, TenderScore, TenderTimelineItem, TenderVersion, Usage } from '@sparkii/connectors';
 import { redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
 
 export { containsContactData, redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
@@ -186,6 +186,8 @@ export interface FactRow {
   label: string;
   value: string;
   hint?: string;
+  /** 界面上写剩 N 天，原始 ISO 放这里（title），两个都要。 */
+  title?: string;
   tone: 'value' | 'missing' | 'none';
 }
 export interface Decision {
@@ -210,6 +212,8 @@ export interface ChangeEntry {
   detail?: string;
   /** Platform sentences, rendered one per line and never re-formatted. */
   details?: string[];
+  /** 标题的 tooltip：认领人只有 UUID 时把 id 放这里，不把它拼进标题。 */
+  hint?: string;
 }
 /* ------------------------------------------------------------------ *
  * 招标原文：按来源分区（公告 / 各附件 / 附件文本 / 未标注来源）。
@@ -577,6 +581,8 @@ export function documentGroups(document: TenderDocument, attachments: readonly D
 /** 原文分组只需要 `attachments[]` 的两件平台元数据，不把文件名（内容哈希）带进原文。 */
 export interface DocumentAttachmentMeta {
   id: string;
+  /** 平台给的解析状态；`failed` 是「这个附件没有正文」的具体判据之一。 */
+  parseStatus?: string;
   /** 该附件总页数（平台给）；chunk 上没带时用它。 */
   pageCount?: number;
   /** 平台识别出的名字（招标文件 / 评分办法）；识别不出来就没有。 */
@@ -622,6 +628,16 @@ function factRow(key: string, label: string, raw: string | undefined, hint: stri
   const value = raw?.trim();
   return value ? { key, label, value, tone: 'value' } : { key, label, value: '—', hint, tone: 'missing' };
 }
+/**
+ * 截止行：界面上是「还剩 N 天（MM-DD HH:mm）」，原始 ISO 进 title。
+ * 已经不存在的值（未提供 / 过期格式）仍然走原来那一行“— + 提示”。
+ */
+function deadlineRow(key: string, label: string, iso: string | undefined, hint: string, now = Date.now()): FactRow {
+  const trimmed = iso?.trim();
+  const text = deadlineCountdown(trimmed, now);
+  if (!trimmed || !text) return factRow(key, label, iso, hint);
+  return { key, label, value: text, tone: 'value', ...(trimmed === text ? {} : { title: trimmed }) };
+}
 function absentRow(key: string, label: string, value: string): FactRow {
   return { key, label, value, tone: 'none' };
 }
@@ -651,8 +667,8 @@ export function factsOf(item: Opportunity): FactRow[] {
     factRow('region', '地区', item.region, PLATFORM_MISSING),
     factRow('categoryNames', '品类', facts.categoryNames?.join('、') ?? item.category, PLATFORM_MISSING),
     factRow('budget', '预算', moneyText(item.budget?.amount), PLATFORM_MISSING),
-    factRow('deadline', '公告截止', item.deadline, PLATFORM_MISSING),
-    factRow('signupDeadline', '报名截止', facts.signupDeadline, PLATFORM_MISSING),
+    deadlineRow('deadline', '公告截止', item.deadline, PLATFORM_MISSING),
+    deadlineRow('signupDeadline', '报名截止', facts.signupDeadline, PLATFORM_MISSING),
     factRow('bidNo', '招标编号', facts.bidNo, PLATFORM_MISSING),
     factRow('bidMethod', '采购方式', facts.bidMethod, PLATFORM_MISSING),
     factRow('agencyName', '代理机构', facts.agencyName, PLATFORM_MISSING),
@@ -759,11 +775,50 @@ export function deadlineState(item: Opportunity, now = Date.now()): DeadlineStat
 }
 
 /**
- * 服务端的维度键没有 7 维中文字典。有 reason 就用 reason；
- * 键识别不出且没有 reason 就整项不显示，绝不出现「category 12/30」。
+ * 平台给的带时区 ISO → `MM-DD HH:mm`。**不换算时区**：公告写的是 +08:00，
+ * 搬到本机时区（CI 上是 UTC）会把“2026-12-12 00:00”读成前一天 16:00。
  */
-export function dimensionLabel(key: string, reason?: string): string | null {
-  // 本地规则评分的 reason 是一句通用说明，认得出的维度名优先；服务端的英文键靠 reason。
+export function clockText(value?: string | null): string | null {
+  if (!value) return null;
+  const full = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(value.trim());
+  if (full) return `${full[2]}-${full[3]} ${full[4]}:${full[5]}`;
+  const dayOnly = /^(\d{4})-(\d{2})-(\d{2})/.exec(value.trim());
+  return dayOnly ? `${dayOnly[2]}-${dayOnly[3]}` : null;
+}
+
+/**
+ * 截止时间的人话：`还剩 N 天（MM-DD HH:mm）`。期限本身仍是平台的 ISO，
+ * 所以调用方必须把 ISO 放进 title，两个一起给。
+ */
+export function deadlineCountdown(iso: string | undefined, now = Date.now()): string | null {
+  const left = daysLeft(iso, now);
+  if (left === null) return null;
+  const stamp = clockText(iso);
+  const suffix = stamp ? `（${stamp}）` : '';
+  if (left < 0) return `已截止 ${-left} 天${suffix}`;
+  if (left === 0) return `今天截止${suffix}`;
+  return `还剩 ${left} 天${suffix}`;
+}
+
+/** 详情页首屏的截止行：公告截止优先，其次报名截止；两个都没有就直说没有。 */
+export function deadlineCopy(item: Opportunity, now = Date.now()): { text: string; iso?: string } {
+  const iso = item.deadline?.trim() || undefined;
+  const text = deadlineCountdown(iso, now);
+  if (text) return { text, ...(iso ? { iso } : {}) };
+  const signup = isPrivate(item) ? undefined : item.facts?.signupDeadline?.trim();
+  const signupText = deadlineCountdown(signup, now);
+  if (signupText) return { text: `报名截止 ${signupText}`, iso: signup };
+  return { text: '截止时间未提供' };
+}
+
+/**
+ * 服务端的维度键没有 7 维中文字典，但真机 7/7 维都带了 `label`。
+ * 优先级：平台 `label` → 客户端维度字典 → 平台 `reason`。三个都没有才不显示，
+ * 绝不出现「category 12/30」，也绝不因为 `reason` 为空就把 20/25 整项丢掉。
+ */
+export function dimensionLabel(key: string, reason?: string, label?: string): string | null {
+  const provided = label?.trim();
+  if (provided) return provided;
   if (DIMENSIONS.some(([name]) => name === key)) return key;
   const trimmed = reason?.trim();
   return trimmed || null;
@@ -778,7 +833,7 @@ const changeFieldLabel = (field: string): string => CHANGE_FIELD_LABELS[field] ?
 /**
  * 版本差异有三种输入，不能合并成一个兜底：
  * - `changes` 有内容 → 平台写好的中文句子，逐条原样直出；
- * - `changes: []` → 平台确认这个版本没有字段差异，只保留「发布 vN」；
+ * - `changes: []` → 平台确认这个版本没有字段差异（时间线事件那边会写「未变更」）；
  * - `changes` 缺失（老服务端）→ 只知道字段动过，说「字段有更新」，一个数值都不编。
  */
 function versionChange(version: TenderVersion): Pick<ChangeEntry, 'detail' | 'details'> {
@@ -791,26 +846,102 @@ function versionChange(version: TenderVersion): Pick<ChangeEntry, 'detail' | 'de
   return fields.length ? { detail: `字段有更新：${fields.map(changeFieldLabel).join('、')}` } : {};
 }
 
-/** 时间线 + 版本 → 人话。识别不了的条目整条不显示。 */
+/** 平台事件的 `changes` 三态：有句子 / `[]`（平台比过、没有差异）/ 缺失。 */
+function eventChange(event: TenderTimelineItem): Pick<ChangeEntry, 'detail' | 'details'> {
+  if (Array.isArray(event.changes)) {
+    const sentences = event.changes.map((note) => note.trim()).filter(Boolean);
+    // 空数组是事实，不是空白：平台比过，确认这次发布没有字段差异。
+    return sentences.length ? { details: sentences } : { detail: '未变更' };
+  }
+  // 老 wire 把一句人话塞在 detail 里；它比“字段名清单”更具体，优先用它。
+  if (event.detail?.trim()) return { detail: event.detail.trim() };
+  const fields = [...new Set((event.changedFields ?? []).filter(Boolean))];
+  return fields.length ? { detail: `字段有更新：${fields.map(changeFieldLabel).join('、')}` } : {};
+}
+
+/** 平台只给分析作业的机器状态；这里只换成短词，不合并“生成 / 重算”。 */
+const EVENT_STATUS_LABELS: Record<string, string> = {
+  succeeded: '已完成', failed: '失败', cancelled: '已取消', queued: '排队中', running: '进行中',
+};
+/**
+ * 分析事件标题原样保留（真机标题就是 `生成quick分析` / `生成detail分析` / `生成team分析`），
+ * 只在后面追一个结果：quick/detail/team 与失败态都不能被抹成同一句。
+ */
+function analysisEntry(event: TenderTimelineItem): ChangeEntry {
+  const label = EVENT_STATUS_LABELS[event.status ?? ''];
+  const failed = event.status === 'failed';
+  return {
+    id: event.id,
+    at: event.occurredAt,
+    title: `${event.title}${label ? ` · ${label}` : ''}`,
+    ...eventChange(event),
+    // 失败不写原因：平台没发原因，不编。
+    ...(failed && !event.detail ? { hint: '平台没有给出失败原因' } : {}),
+  };
+}
+
+/**
+ * 认领人显示名：优先 `claim.userName`（平台给了真名）；只有 userId 就写「某成员」，
+ * 把 id 放进 title。绝不把 UUID 拼成人名（真机曾是 `<uuid>认领`）。
+ */
+export function claimActorName(item: Opportunity, actor?: string): { name: string; hint?: string } {
+  const id = actor?.trim();
+  const claim = 'claim' in item ? item.claim : undefined;
+  if (id && claim && claim.userId === id && claim.userName?.trim()) return { name: claim.userName.trim() };
+  if (!id) return { name: '某成员' };
+  // 一个纯 id 不能当人名：显示「某成员」，把 id 放进 title。
+  if (/^[0-9a-f]{16,}$/i.test(id) || /^[0-9a-f-]{30,36}$/i.test(id)) {
+    return { name: '某成员', hint: `认领人 id：${id}（平台没有下发显示名）` };
+  }
+  // 平台自己发的是一个人名（老服务端 / 演示数据），原样用。
+  return { name: id };
+}
+
+/** 时间线 + 版本 → 人话。只丢“kind / 标题都不认识”的条目。 */
 export function buildChangeFeed(item: Opportunity, timeline: TenderTimelineItem[]): ChangeEntry[] {
   if (isPrivate(item)) {
     return item.timeline.map((entry) => ({ id: entry.id, at: entry.at, title: entry.title, ...(entry.detail ? { detail: entry.detail } : {}) }));
   }
   const entries: ChangeEntry[] = [];
   const versions: TenderVersion[] = 'versions' in item && Array.isArray(item.versions) ? item.versions : [];
+  // `v1` 必须写清是哪一种版本：这里全部是公告（招标公告）的版本。
+  const byVersion = new Map<number, ChangeEntry>();
   for (const version of versions) {
-    entries.push({ id: `version-${version.version}`, at: version.publishedAt, title: `发布 v${version.version}`, ...versionChange(version) });
+    const entry: ChangeEntry = { id: `version-${version.version}`, at: version.publishedAt, title: `公告版本 v${version.version}`, ...versionChange(version) };
+    byVersion.set(version.version, entry);
+    entries.push(entry);
   }
   for (const event of timeline) {
-    const suffix = event.detail ? { detail: event.detail } : {};
-    if (event.kind === 'published') entries.push({ id: event.id, at: event.occurredAt, title: '公告发布', ...suffix });
-    else if (event.kind === 'correction') entries.push({ id: event.id, at: event.occurredAt, title: '修正', ...suffix });
-    else if (event.kind === 'claimed') entries.push({ id: event.id, at: event.occurredAt, title: `${event.actor?.trim() || '同事'}认领`, ...suffix });
-    else if (event.kind === 'analysis') entries.push({ id: event.id, at: event.occurredAt, title: '生成 / 重算详评', ...suffix });
-    else if (event.kind === 'status') {
+    if (event.kind === 'published' || event.kind === 'correction') {
+      const version = event.version;
+      const known = version === undefined ? undefined : byVersion.get(version);
+      if (known) {
+        // 同一件事的两个真源（timeline 事件 + versions[]）：合成一行，不重复两次。
+        if (!known.at && event.occurredAt) known.at = event.occurredAt;
+        if (!known.detail && !known.details) Object.assign(known, eventChange(event));
+        continue;
+      }
+      entries.push({
+        id: event.id,
+        at: event.occurredAt,
+        title: `公告${event.kind === 'correction' ? '修正' : '发布'}${version === undefined ? '' : ` · 版本 v${version}`}`,
+        ...eventChange(event),
+      });
+    } else if (event.kind === 'claimed') {
+      const actor = claimActorName(item, event.actor);
+      entries.push({
+        id: event.id, at: event.occurredAt, title: `${actor.name}认领商机`,
+        ...(actor.hint ? { hint: actor.hint } : {}),
+        ...eventChange(event),
+      });
+    } else if (event.kind === 'analysis') {
+      entries.push(analysisEntry(event));
+    } else if (event.kind === 'status') {
       const status = event.detail?.trim();
       entries.push({ id: event.id, at: event.occurredAt, title: `状态改为 ${status ? STATUS_FILTER_LABELS[status as FilterStatus] ?? status : '已更新'}` });
-    } else if (event.kind === 'news') entries.push({ id: event.id, at: event.occurredAt, title: '相关动态', ...suffix });
+    } else if (event.kind === 'news') {
+      entries.push({ id: event.id, at: event.occurredAt, title: '相关动态', ...eventChange(event) });
+    }
   }
   // 变更流按时间从新到旧：打开详情先看到最新一条，而不是从最早的事件往下翻。
   return entries.sort((a, b) => {
@@ -823,6 +954,29 @@ export function buildChangeFeed(item: Opportunity, timeline: TenderTimelineItem[
   });
 }
 
+/**
+ * 「谁在跟」：认领人 / 跟进状态 / 最近一次动作。三个都是平台已有的事实，
+ * 之前一个都没显示（认领人只当 boolean、状态只在 select 里）。
+ */
+export interface FollowRow { key: string; label: string; value: string; title?: string }
+export function followersOf(item: Opportunity, timeline: TenderTimelineItem[], now = Date.now()): FollowRow[] {
+  if (isPrivate(item)) return [];
+  const claim = item.claim;
+  const claimed = claim?.userName?.trim()
+    ? { value: claim.userName.trim(), title: claim.claimedAt ? `认领于 ${claim.claimedAt}` : undefined }
+    : claim
+      ? { value: '某成员', title: `认领人 id：${claim.userId}（平台没有下发显示名）` }
+      : { value: '未认领', title: undefined };
+  const status = item.followUp?.status;
+  const latest = buildChangeFeed(item, timeline)[0];
+  return [
+    { key: 'claim', label: '认领人', value: claimed.value, ...(claimed.title ? { title: claimed.title } : {}) },
+    { key: 'status', label: '跟进状态', value: status ? STATUS_FILTER_LABELS[status as FilterStatus] ?? '状态未知' : '状态未知' },
+    // 平台没给发生时间就只写动作，不补一个“—”。
+    { key: 'latest', label: '最近动作', value: latest ? (latest.at ? `${latest.title} · ${formatWhen(latest.at, now)}` : latest.title) : '平台还没有变更记录' },
+  ];
+}
+
 const PARTIAL_REASON_ORDER = ['skipped_budget', 'announcement_content_gaps', 'requirements_not_extracted'] as const;
 
 /** 徽标只放短标签（头部最窄 420），完整句子落在报告头的整行说明区。 */
@@ -832,7 +986,7 @@ const PARTIAL_REASON_SHORT_LABELS: Record<string, string> = {
   requirements_not_extracted: '要求未抽取',
 };
 
-export const SKIPPED_BUDGET_REASON = '本次详评未能读取招标原文（本期抓取额度已用完），结论仅基于公告字段，请以原文为准。';
+export const SKIPPED_BUDGET_REASON = '本次详评未能读取招标原文（今日正文抓取额度已用完），结论仅基于公告字段，请以原文为准。';
 const REQUIREMENTS_REASON = '正文已直接阅读，但招标要求未能完整抽取；要求与匹配结果可能缺失。';
 /** `gaps` 为 null 时不写处数：客户端只接受平台 `contentGaps.length`，绝不自数。 */
 const announcementGapsReason = (gaps: number | null): string =>
@@ -897,7 +1051,7 @@ export function evidenceBasis(
   document: TenderDocument | null | undefined,
 ): EvidenceBasis {
   const details: string[] = [];
-  if (warningCodesOf(analysis).has('skipped_budget')) details.push('本次未读取原文（今日抓取额度已用完）');
+  if (warningCodesOf(analysis).has('skipped_budget')) details.push('本次未读取原文（今日正文抓取额度已用完）');
   const loaded = document && document.tenderId === tenderId ? document : null;
   if (loaded?.status === 'missing') details.push('平台还没有这条商机的原文');
   if (loaded?.status === 'outdated') details.push('公告已更新，正文还没重新抓取');
@@ -932,6 +1086,107 @@ export function evidenceBasis(
     return { main: details[0], details, pageGap: pageSecondLine };
   }
   return { main: details[0], details };
+}
+
+/**
+ * 原文缺什么：只写能从平台字段验证的判据（document.status / 附件解析状态 / 已有哪类正文），
+ * 不写「可能不全」这种暗示式兜底：那是把“我们不知道”说成“我们知道”。
+ */
+export function originalScopeNotes(document: TenderDocument, attachments: readonly DocumentAttachmentMeta[] = []): string[] {
+  const notes: string[] = [];
+  if (document.status === 'missing') notes.push('平台还没有抓取这条商机的原文（状态：未抓取）');
+  if (document.status === 'outdated') notes.push('公告已更新，平台正文还是旧版本（状态：待重抓）');
+  const failed = attachments.filter((attachment) => attachment.parseStatus === 'failed');
+  if (failed.length) notes.push(`${failed.length} 个附件解析失败，平台没有它们的正文：${failed.map((attachment) => attachment.displayName || attachment.id).join('、')}`);
+  const pages = document.pages ?? [];
+  const hasAnnouncement = pages.some((page) => page.source === 'announcement');
+  const hasAttachmentText = pages.some((page) => page.source === 'attachment' || page.source === 'attachment_text');
+  if (hasAnnouncement && !hasAttachmentText) notes.push('平台只收录了公告正文，没有附件（招标文件）的正文');
+  if (!hasAnnouncement && hasAttachmentText) notes.push('平台只收录了附件正文，没有公告正文');
+  return notes;
+}
+
+/* ------------------------------------------------------------------ *
+ * 额度：四种不同的额度四套说法。客户端**不推算能不能生成**：
+ * `/v1/usage` 的 `automaticUsage` 是 `{limit:0,used:0}` 这种退化数据时必须当“未知”，
+ * 允许用户发出请求；真实结论由平台的 429 / QUOTA_EXCEEDED 回答。
+ * ------------------------------------------------------------------ */
+
+export type QuotaKind = 'analysis-daily' | 'month-tokens' | 'month-cost' | 'detail-fetch-today';
+
+/** 四种额度互不相干，文案里必须点名是哪一种。 */
+export const QUOTA_KIND_LABELS: Readonly<Record<QuotaKind, string>> = {
+  'analysis-daily': '每人每日团队详评次数',
+  'month-tokens': '每月 token 额度',
+  'month-cost': '每月成本额度',
+  'detail-fetch-today': '今日正文抓取额度',
+};
+
+/** 「本次生成消耗的是哪一档」：确认框里就写这句，不让人猜。 */
+export const GENERATE_QUOTA_KIND: QuotaKind = 'analysis-daily';
+
+export interface AnalysisQuota {
+  /** 只有平台给了明确的 used/limit 才算已知；`0/0`、负数、缺字段都是“未知”。 */
+  known: boolean;
+  exhausted: boolean;
+  used?: number;
+  limit?: number;
+  /** 计费周期的重置时间（平台原文）。日次数与月额度不是同一个周期。 */
+  resetAt?: string;
+  /** 平台是否真的报过用量；没读到 /v1/usage 与读到 0/0 是两件事，但都不能推出“用完了”。 */
+  read: boolean;
+}
+
+const positive = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+
+/**
+ * 每日详评次数的读音：`limit <= 0` 是退化数据（本租户真机 `0/0`，平台实际仍接受），
+ * 一律当未知。未知时不给警告、不禁用按钮。
+ */
+export function analysisQuota(usage: Usage | null | undefined): AnalysisQuota {
+  const used = positive(usage?.automaticUsage?.used);
+  const limit = positive(usage?.automaticUsage?.limit);
+  const resetAt = usage?.resetAt?.trim() || usage?.periodEnd?.trim() || undefined;
+  const known = used !== undefined && limit !== undefined && limit > 0;
+  return {
+    known,
+    exhausted: known && used! >= limit!,
+    ...(used === undefined ? {} : { used }),
+    ...(limit === undefined ? {} : { limit }),
+    ...(resetAt ? { resetAt } : {}),
+    read: usage !== null && usage !== undefined,
+  };
+}
+
+/** 日档额度的重置口径：平台只给了计费周期，没给“日”的边界；每日 0 点是可验证的那句。 */
+const DAILY_RESET = '每天 0 点（本机时区）重新计数';
+const periodReset = (resetAt?: string): string =>
+  resetAt ? `本月计费周期 ${clockText(resetAt) ?? resetAt} 重置` : '本月计费周期的重置时间平台没有提供';
+
+/** 确认框里的额度警告：只有平台给了明确数字且真的用完才说。 */
+export function quotaWarning(quota: AnalysisQuota): string | null {
+  if (!quota.known || !quota.exhausted) return null;
+  return `${QUOTA_KIND_LABELS[GENERATE_QUOTA_KIND]}已用完（已用 ${quota.used}/${quota.limit}）；${DAILY_RESET}。继续生成可能产生超额费用。`;
+}
+
+/** 确认框里的常态提示：说清这次消耗的是哪一档，不提前断言“够/不够”。 */
+export function quotaScopeNote(): string {
+  const others = (['month-tokens', 'month-cost', 'detail-fetch-today'] as QuotaKind[]).map((kind) => `「${QUOTA_KIND_LABELS[kind]}」`).join('');
+  return `本次消耗的是「${QUOTA_KIND_LABELS[GENERATE_QUOTA_KIND]}」，与${others}是四档独立额度。`;
+}
+
+/**
+ * 平台真的回了额度码（429 / QUOTA_EXCEEDED）之后的那句：点名档位 + 重置口径。
+ * 共享码只说“额度不够”时，我们至少把四档拆开、把已知周期写出来，不自己断言是哪一档。
+ */
+export function quotaFailureCopy(quota: AnalysisQuota): string {
+  const head = `平台拒绝了这次生成：额度不够（QUOTA_EXCEEDED）。最可能是「${QUOTA_KIND_LABELS[GENERATE_QUOTA_KIND]}」这一档，${DAILY_RESET}；另三档「${QUOTA_KIND_LABELS['month-tokens']}」「${QUOTA_KIND_LABELS['month-cost']}」「${QUOTA_KIND_LABELS['detail-fetch-today']}」分别按${periodReset(quota.resetAt)}与次日 0 点恢复。`;
+  if (quota.known && quota.used !== undefined && quota.limit !== undefined) {
+    return `${head}本机读到的每日次数：已用 ${quota.used}/${quota.limit}。`;
+  }
+  // 0/0 这类退化数据：说“读不出来”，不当成“用完了”。
+  return `${head}本机读不到有效的每日次数（平台返回 ${quota.used ?? '—'}/${quota.limit ?? '—'}，按“未知”处理）。`;
 }
 const DIMENSIONS: Array<[string, number]> = [['品类匹配', 30], ['场景/客户', 15], ['规模/预算', 15], ['资质门槛', 15], ['区域/服务', 10], ['时间/可投性', 10], ['竞争/历史', 5]];
 /** 可显示的评分档位；`excluded` 是状态不是分数档，永不进徽标/筛选项。 */

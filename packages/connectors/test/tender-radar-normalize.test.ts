@@ -92,19 +92,33 @@ describe('normalizeTender', () => {
 describe('normalizeTimelineItem', () => {
   const base = { id: 'e1', kind: 'analysis', occurredAt: '2026-11-27T08:00:00.000Z', title: '生成团队详评' };
 
-  it('drops a machine status word from detail but keeps the readable event', () => {
+  it('keeps a machine status word as a status field instead of dropping it', () => {
     for (const detail of ['succeeded', 'queued', 'running', 'failed', 'cancelled']) {
       const item = normalizeTimelineItem({ ...base, detail });
-      expect(item).toMatchObject({ id: 'e1', title: '生成团队详评' });
+      expect(item).toMatchObject({ id: 'e1', title: '生成团队详评', status: detail });
+      // 状态词是机器事实，不是人话：不当 detail 印出来。
       expect(item?.detail).toBeUndefined();
     }
   });
 
-  it('drops the whole row when it is JSON rather than a sentence', () => {
-    expect(normalizeTimelineItem({ ...base, detail: '{"stage":"reading","progress":70}' })).toBeNull();
-    expect(normalizeTimelineItem({ ...base, detail: '[]' })).toBeNull();
-    expect(normalizeTimelineItem({ ...base, detail: [] })).toBeNull();
-    expect(normalizeTimelineItem({ ...base, detail: {} })).toBeNull();
+  it('keeps a JSON row and decodes it instead of dropping the whole event', () => {
+    // 真机 84 条 detail:"[]"：平台比过、没有差异 —— 事件本身必须留着。
+    expect(normalizeTimelineItem({ ...base, detail: '[]' })).toMatchObject({ id: 'e1', changes: [] });
+    expect(normalizeTimelineItem({ ...base, detail: [] })).toMatchObject({ id: 'e1', changes: [] });
+    const map = normalizeTimelineItem({ ...base, kind: 'correction', title: '版本 v2', detail: '{"deadline":true,"summary":false}' });
+    expect(map?.changedFields).toEqual(['deadline']);
+    expect(map?.version).toBe(2);
+    const staged = normalizeTimelineItem({ ...base, detail: '{"stage":"reading","progress":70}' });
+    expect(staged).toMatchObject({ id: 'e1' });
+    expect(staged?.detail).toBeUndefined();
+    expect(staged?.changedFields).toBeUndefined();
+  });
+
+  it('reads the platform changes array even when it is empty', () => {
+    expect(normalizeTimelineItem({ ...base, kind: 'published', title: '版本 v1', detail: '[]', changes: [] }))
+      .toMatchObject({ changes: [], version: 1 });
+    expect(normalizeTimelineItem({ ...base, kind: 'correction', title: '版本 v2', changes: ['预算 300万→260万'] }))
+      .toMatchObject({ changes: ['预算 300万→260万'], version: 2 });
   });
 
   it('keeps human text and rejects rows nobody can render', () => {
@@ -222,13 +236,19 @@ describe('demo fixture · 12 opportunities decode end to end', () => {
     expect(mapForm.versions[1]?.changes).toBeUndefined();
   });
 
-  it('keeps one full facts row and drops the raw status words / JSON from a timeline', async () => {
+  it('keeps every demo event and never prints raw status words / JSON', async () => {
     const withFacts = await client().getTender('demo-tender-001');
     expect(withFacts.facts).toMatchObject({ bidNo: 'DEMO-ZB-2026-001', bidMethod: '公开招标', hasBidFile: true });
     const timeline = await client().getTenderTimeline('demo-tender-002');
-    expect(timeline).toHaveLength(4);
+    // 5 条平台事件一条都不丢（旧实现把 JSON detail 的那条整条吐掉了）。
+    expect(timeline).toHaveLength(5);
+    // 状态词进 status 字段，不当人话印出来。
     expect(timeline.some((item) => item.detail === 'succeeded')).toBe(false);
+    expect(timeline.find((item) => item.kind === 'analysis')?.status).toBe('succeeded');
+    // 对象形状的 detail 只留字段名，不留值也不留原始 JSON。
+    expect(timeline.find((item) => item.kind === 'correction')?.changedFields).toEqual(['budget']);
     expect(JSON.stringify(timeline)).not.toContain('stage');
+    expect(JSON.stringify(timeline)).not.toContain('\"budget\":true');
   });
 
   it('has an opportunity with no original pages and no attachments', async () => {

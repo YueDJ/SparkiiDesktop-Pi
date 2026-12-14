@@ -39,7 +39,7 @@ import { failedFigures, usePipelineState } from './use-pipeline-state.js';
 import { removeFigureRef } from './figure-refs.js';
 import { isArtifactChangePath } from '../../../shared/artifacts/paths.js';
 import { toolDenyLabel } from './denial-label.js';
-import { normalizeSpec, toDrawioXml } from './figure-converter.js';
+import { normalizeSpec, toDrawioXml } from '../../../shared/figures/figure-converter.js';
 import { figureSourceWarnings } from './figure-source-warnings.js';
 import { NoticeStack, NoticeToast, PayloadDialog, StatusSlot } from '../../../shared/feedback/index.js';
 import { unresolvedFigureBlocks } from '../../../shared/manuscript/resolve.js';
@@ -99,7 +99,11 @@ import {
   danglingRequirementCount,
   type ChapterStatus,
 } from './chapter-status.js';
-import { chapterLevel } from './chapter-heads.js';
+import {
+  chapterLevel,
+  isBlockAnchorLine,
+  matchHeadingLine,
+} from '../../../shared/manuscript/parse.js';
 import { planColumns, STACKED_BELOW } from './column-plan.js';
 // 会话显示名只有一处规则（title → 首条用户消息 20 字 → 「新会话 · 相对时间」）；
 // surface 直接复用平台的，不在这里另写一套（否则两处标题迟早漂移）。
@@ -430,7 +434,7 @@ function hasChapterBody(text: string): boolean {
   return text
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .some((line) => line.length > 0 && !/^#{1,6}\s/.test(line) && !/^<!--\s*block:[^>]*-->$/.test(line));
+    .some((line) => line.length > 0 && !matchHeadingLine(line) && !isBlockAnchorLine(line));
 }
 
 function imageDataUrl(name: string, base64: string): string {

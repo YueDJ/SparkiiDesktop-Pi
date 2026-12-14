@@ -83,10 +83,12 @@ describe('original document · legacy shape (no source)', () => {
     expect(within(body).getByText('第 1 页')).toBeTruthy();
     expect(within(body).getByText('公告正文甲')).toBeTruthy();
     expect(within(body).getByText('附件正文乙')).toBeTruthy();
-    // 否定式断言：legacy 数据不拼「分段」，也不写「暂不完整」。
+    // 否定式断言：legacy 数据不拼「分段」，也不写「暂不完整」，更不再写「可能只包含部分内容」。
     expect(screen.queryByText(/暂不完整/)).toBeNull();
     expect(body.querySelector('[data-doc-group="announcement"]')).toBeNull();
-    expect(within(body).getByText(/可能只包含部分内容/)).toBeTruthy();
+    expect(screen.queryByText(/可能只包含部分内容/)).toBeNull();
+    // 平台没有给文档状态（老形状/未抓取）时，我们不猜“缺什么”：一句判据都不写。
+    expect(body.querySelector('[data-testid="document-scope"]')).toBeNull();
   });
 });
 

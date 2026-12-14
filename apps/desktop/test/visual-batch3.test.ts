@@ -9,8 +9,8 @@
  *  4. 图目录 / 表目录紧跟标题目录，**不再另起一页**（没有标题目录时才另起）。
  */
 import { describe, it, expect } from 'vitest';
-import { toHtml } from '../agents/bid-writing/surface/figure-html.js';
-import { normalizeSpec } from '../agents/bid-writing/surface/figure-converter.js';
+import { toHtml } from '../shared/figures/figure-html.js';
+import { normalizeSpec } from '../shared/figures/figure-converter.js';
 import { FIGURE_HEIGHT_CAP_PX } from '../shared/figure-size.js';
 import { compileDocx } from '../electron/main/security/docx-compile-service.js';
 import { zipText } from './zip-entry.js';

@@ -1,12 +1,15 @@
 /**
  * 正文解析的**唯一**入口（设计 §5 第 9/10 行、附录 A/C5）。
  *
- * 两层，别混：
- *  1. **块边界**（`parseBlocks` / `serializeBlocks`）：`<!-- block:blk-8-5 -->`
- *     这类锚点的位置与写法。三个消费者（`block-merge` / `chapter-heads` /
- *     `block-ownership` / 渲染层）都吃这一份，不再各写一条正则。
- *     锚点语法**一个字节都不许改**：id 是块归属与三方合并的身份。
- *  2. **语义块**（`parseManuscript`）：Markdown 子集 → 标题/段落/图/表/列表。
+ * 三层，别混：
+ *  1. **块边界**（`parseBlocks` / `serializeBlocks` / `isBlockAnchorLine` /
+ *     `firstBlockAnchorIndex`）：`<!-- block:blk-8-5 -->` 这类锚点的位置与写法。
+ *     三个消费者（`block-merge` / `block-ownership` / 渲染层）都吃这一份，不再
+ *     各写一条正则。锚点语法**一个字节都不许改**：id 是块归属与三方合并的身份。
+ *  2. **章头**（`chapterLevel` / `matchHeadingLine` / `plainChapterTitle` /
+ *     `stripRepeatedChapterHeading`）：这一行是不是标题、标题的素文怎么算。
+ *     阅读态章头与导出共用；两边各写一遍就会出现「屏幕认了、导出没认」。
+ *  3. **语义块**（`parseManuscript`）：Markdown 子集 → 标题/段落/图/表/列表。
  *     导出渲染器与阅读态共用它（阅读态只多一步「引用换号」）。
  *
  * 纯函数、无 I/O、不认识资产状态（B1）。
@@ -36,7 +39,36 @@ export interface Block {
   end?: number;
 }
 
-const BLOCK_ANCHOR = /<!--\s*block:([^\s>]+)\s*-->/g;
+/**
+ * 锚点语法（**字节级契约**）：`<!-- block:blk-8-5 -->`。
+ * 下面三个正则全部由这个片段拼出来——改语法是改块身份，只允许在这里改一次。
+ */
+const ANCHOR_PATTERN = String.raw`<!--\s*block:([^\s>]+)\s*-->`;
+const BLOCK_ANCHOR = new RegExp(ANCHOR_PATTERN, 'g');
+const BLOCK_ANCHOR_LINE = new RegExp(`^[ \\t]*${ANCHOR_PATTERN}[ \\t]*$`);
+const BLOCK_ANCHOR_ANY = new RegExp(ANCHOR_PATTERN);
+
+/** 一整行就是一个块锚点（不认行内出现：正文里提到锚点写法不是锚点）。 */
+export function isBlockAnchorLine(line: string): boolean {
+  return BLOCK_ANCHOR_LINE.test(String(line ?? ''));
+}
+
+/** 文本里第一个块锚点的起始下标（没有返回 -1）。补丁尾巴从这里切。 */
+export function firstBlockAnchorIndex(text: string): number {
+  const match = BLOCK_ANCHOR_ANY.exec(String(text ?? ''));
+  return match ? match.index : -1;
+}
+
+/**
+ * 一整行只是结构标记（块锚点或 HTML 注释），不是正文。
+ * 「这一章有没有内容」类判定（新章/空章/空正文）全用这一份：三处各写一遍
+ * `/^<!--.*-->$/` 时，缩进过的锚点会有一处认不出。
+ */
+export function isStructuralLine(line: string): boolean {
+  const text = String(line ?? '').trim();
+  if (!text) return false;
+  return isBlockAnchorLine(text) || (text.startsWith('<!--') && text.endsWith('-->'));
+}
 
 /** CRLF / CR → LF：**唯一允许的字节改变**（附录 C5 normalize 口径）。 */
 export function normalizeNewlines(text: string): string {
@@ -266,7 +298,6 @@ export function parseManuscript(chapters: ManuscriptChapter[]): ManuscriptBlock[
     const chapter = Number.isInteger(given) && given > 0 ? given : sectionIndex + 1;
     const title = String(section.title ?? '').trim();
     if (title) blocks.push({ kind: 'heading', level: 1, text: title, chapter });
-    const titleKey = plainHeadingText(title);
     let leadBlock = true;
     const lines = normalizeNewlines(String(section.markdown ?? '')).split('\n');
     for (let i = 0; i < lines.length; i++) {
@@ -304,14 +335,13 @@ export function parseManuscript(chapters: ManuscriptChapter[]): ManuscriptBlock[
         blocks.push({ kind: 'image', alt: img[1], ref: img[2].trim(), chapter });
         continue;
       }
-      const h = /^(#{1,6})\s+(.*)$/.exec(line);
+      const h = matchHeadingLine(line);
       if (h) {
-        const level = Math.min(4, h[1].length) as 1 | 2 | 3 | 4;
-        const text = h[2].trim();
         // 章节文件常以「重复自己的章标题」开头：屏幕上已由章头渲染，导出再打一遍
         // 就是同一行字出现两次。只丢这个开头的重复标题，其余一律不动。
-        if (first && titleKey && plainHeadingText(text) === titleKey) continue;
-        blocks.push({ kind: 'heading', level, text, chapter });
+        // 判定与阅读态同一个函数（`plainChapterTitle`），口径不许分叉。
+        if (first && isRepeatedLeadingHeading(line, title)) continue;
+        blocks.push({ kind: 'heading', level: h.level, text: h.text, chapter });
         continue;
       }
       const bullet = /^[-*]\s+(.*)$/.exec(line);
@@ -336,11 +366,79 @@ export function parseManuscript(chapters: ManuscriptChapter[]): ManuscriptBlock[
   return blocks;
 }
 
-function plainHeadingText(text: string): string {
-  return text
+// ── 章头（标题行） ────────────────────────────────────────────────────────
+
+/** 1 for "3", 2 for "3.1", 3 for "3.1.4" — the outline depth of a chapter id. */
+export function chapterLevel(chapterId: string): number {
+  return Math.max(1, String(chapterId ?? '').split('.').filter(Boolean).length);
+}
+
+/**
+ * ATX 标题行：`## 5.2 总体架构`（`#` 后必须有空白）。只认行首；`>`/代码块上下文
+ * 由调用方自己按行处理（与本模块的其它行级规则一致）。
+ */
+const HEADING_LINE = /^(#{1,6})[ \t]+(.*)$/;
+
+/** 一行 → 标题；不是标题返回 null。层级夹到 1..4，与 `ManuscriptBlock` 对齐。 */
+export function matchHeadingLine(line: string): { level: 1 | 2 | 3 | 4; text: string } | null {
+  const match = HEADING_LINE.exec(String(line ?? ''));
+  if (!match) return null;
+  return { level: Math.min(4, match[1].length) as 1 | 2 | 3 | 4, text: match[2].trim() };
+}
+
+/**
+ * 标题 / 章名的**素文**：去掉大纲编号（`5.2`、`第5章`、`一、`）与所有空白。
+ * 「标题是不是在重复章名」只按它比——比原字符串会被半角点/空格/顿号骗过。
+ *
+ * 数字口径与老行为逐字一致（`^[0-9]+(\.[0-9]+)*[.、．]?`），只**多认**了 `第…节/条`
+ * 与 `一、` 两种中文编号（老章头口径是这三处的并集）。
+ */
+export function plainChapterTitle(text: string): string {
+  return String(text ?? '')
     .replace(/\s+/g, '')
+    .replace(/^第[0-9一二三四五六七八九十百]+(?:\.[0-9]+)*[章节条]/, '')
     .replace(/^[0-9]+(?:\.[0-9]+)*[.、．]?/, '')
-    .replace(/^第[0-9一二三四五六七八九十百]+[章节条]/, '');
+    .replace(/^[一二三四五六七八九十百]+[、.．]/, '');
+}
+
+/** 这一行是不是「只是把章名再说一遍」的标题行（阅读态与导出同一个判断）。 */
+export function isRepeatedLeadingHeading(line: string, title: string): boolean {
+  const heading = matchHeadingLine(line);
+  const wanted = plainChapterTitle(title);
+  return Boolean(heading && wanted && plainChapterTitle(heading.text) === wanted);
+}
+
+export interface LeadingRepeatedHeading {
+  /** 那条标题行的原文（不带行尾换行）。 */
+  line: string;
+  /** 去掉它（和紧随的一个空行）之后的正文。 */
+  rest: string;
+}
+
+/**
+ * 正文开头的重复章标题。CRLF 先折叠成 LF（唯一允许的字节变化）；第一条非空行
+ * 是标题、且素文等于章名素文时返回它，其余一律 null。
+ */
+export function leadingRepeatedHeading(markdown: string, title: string): LeadingRepeatedHeading | null {
+  if (!plainChapterTitle(title)) return null;
+  const leading = normalizeNewlines(markdown).replace(/^[ \t]*\n/, '');
+  const breakAt = leading.indexOf('\n');
+  const line = breakAt < 0 ? leading : leading.slice(0, breakAt);
+  if (!isRepeatedLeadingHeading(line, title)) return null;
+  const rest = (breakAt < 0 ? '' : leading.slice(breakAt + 1)).replace(/^[ \t]*\n/, '');
+  return { line, rest };
+}
+
+/**
+ * 阅读态口径：重复的章标题让位给页面上已经渲染的章头，别把同一个标题印两遍。
+ * 整章只有这条标题时**原样保留**（去掉它会读成"这一章没有内容"）；其余情况逐字
+ * 返回去掉标题后的正文（导出口径不同：导出跳过它就行，见 `parseManuscript`）。
+ */
+export function stripRepeatedChapterHeading(content: string, title: string): string {
+  const raw = String(content ?? '');
+  const repeated = leadingRepeatedHeading(raw, title);
+  if (!repeated) return raw;
+  return repeated.rest.trim() ? repeated.rest : raw;
 }
 
 /** 目录行：标题条目 + 它的 bookmark（`PAGEREF` 的目标）。 */

@@ -227,7 +227,7 @@ const demoTimeline: Record<string, unknown[]> = {
   'demo-tender-002': [
     { id: 'demo-event-201', kind: 'published', occurredAt: fixtureAt(-6), title: '公告发布' },
     { id: 'demo-event-202', kind: 'analysis', occurredAt: fixtureAt(-5), title: '生成团队详评', detail: 'succeeded' },
-    { id: 'demo-event-203', kind: 'correction', occurredAt: fixtureAt(-4), title: '更正公告', detail: '{"field":"budget"}' },
+    { id: 'demo-event-203', kind: 'correction', occurredAt: fixtureAt(-4), title: '更正公告', detail: '{"budget":true,"deadline":false}' },
     { id: 'demo-event-204', kind: 'claimed', occurredAt: fixtureAt(-3), title: '认领', actor: '演示用户' },
     { id: 'demo-event-205', kind: 'status', occurredAt: fixtureAt(-2), title: '状态变更', detail: 'following' },
   ],

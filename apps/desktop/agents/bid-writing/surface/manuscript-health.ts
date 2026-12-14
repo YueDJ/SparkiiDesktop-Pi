@@ -30,6 +30,7 @@ import {
   unresolvedFigureBlocks,
   type ManuscriptStructure,
 } from '../../../shared/manuscript/resolve.js';
+import { isStructuralLine, matchHeadingLine } from '../../../shared/manuscript/parse.js';
 
 export interface HealthChapter {
   /** 章节标题（导出体检里报给人的名字）。 */
@@ -132,9 +133,6 @@ interface Block {
 
 const BULLET = /^\s*(?:[-*+]|\d+[.)])\s+/;
 const TABLE_ROW = /^\s*\|/;
-const HEADING = /^\s*#{1,6}\s+/;
-/** 块锚点注释不是正文。 */
-const ANCHOR_ONLY = /^<!--.*-->$/;
 
 function cleanLines(markdown: string): string[] {
   return String(markdown ?? '').replace(/\r/g, '').split('\n');
@@ -161,12 +159,12 @@ export function blocksOf(markdown: string): Block[] {
   };
   for (const [index, text] of cleanLines(markdown).entries()) {
     const trimmed = text.trim();
-    if (isBlank(text) || ANCHOR_ONLY.test(trimmed)) {
+    if (isBlank(text) || isStructuralLine(trimmed)) {
       flush();
       continue;
     }
-    // 标题独立成块：它不属于下面那段散文。
-    if (HEADING.test(trimmed)) {
+    // 标题独立成块：它不属于下面那段散文（标题口径与阅读态/导出同一个 `matchHeadingLine`）。
+    if (matchHeadingLine(trimmed)) {
       flush();
       blocks.push({ startLine: index + 1, lines: [text], kind: 'prose' });
       continue;
@@ -181,7 +179,7 @@ export function blocksOf(markdown: string): Block[] {
 function hasBody(markdown: string): boolean {
   return cleanLines(markdown).some((line) => {
     const text = line.trim();
-    return text.length > 0 && !ANCHOR_ONLY.test(text) && !HEADING.test(text);
+    return text.length > 0 && !isStructuralLine(text) && !matchHeadingLine(text);
   });
 }
 
@@ -281,7 +279,7 @@ export function dialogueFindings(chapter: HealthChapter): ManuscriptFinding[] {
   const out: ManuscriptFinding[] = [];
   for (const [index, raw] of cleanLines(chapter.markdown).entries()) {
     const line = raw.trim();
-    if (!line || ANCHOR_ONLY.test(line)) continue;
+    if (!line || isStructuralLine(line)) continue;
     const strong = DIALOGUE_STRONG.map((pattern) => pattern.exec(line)).find(Boolean);
     const positional = strong ? null : DIALOGUE_POSITIONAL.map((p) => matchesAtSentenceStart(line, p)).find(Boolean);
     const hit = strong ?? positional;
@@ -309,7 +307,7 @@ export function pathFindings(chapter: HealthChapter): ManuscriptFinding[] {
   const out: ManuscriptFinding[] = [];
   for (const [index, raw] of cleanLines(chapter.markdown).entries()) {
     const line = raw.trim();
-    if (!line || ANCHOR_ONLY.test(line)) continue;
+    if (!line || isStructuralLine(line)) continue;
     const prose = proseOfLine(line);
     const hit = PATH_PATTERN.exec(prose);
     if (!hit) continue;
@@ -334,7 +332,7 @@ export function selfRefFindings(chapter: HealthChapter): ManuscriptFinding[] {
   const out: ManuscriptFinding[] = [];
   for (const [index, raw] of cleanLines(chapter.markdown).entries()) {
     const line = raw.trim();
-    if (!line || ANCHOR_ONLY.test(line)) continue;
+    if (!line || isStructuralLine(line)) continue;
     const hit = SELFREF_PATTERNS.map((pattern) => pattern.exec(line)).find(Boolean);
     if (!hit) continue;
     out.push(finding(chapter, 'SELFREF', index + 1, snippetAround(line, charIndexAt(line, hit.index))));
@@ -355,7 +353,7 @@ export function placeholderLeakFindings(chapter: HealthChapter): ManuscriptFindi
   const out: ManuscriptFinding[] = [];
   for (const [index, raw] of cleanLines(chapter.markdown).entries()) {
     const line = raw.trim();
-    if (!line || ANCHOR_ONLY.test(line)) continue;
+    if (!line || isStructuralLine(line)) continue;
     // 图片块里的 `pending:名称` 是 P2b 的正当占位语法（导出前换成占位图），不算漏；
     // 空的 `{{fig:}}` 则在图片块里也换不出图，照样要报（所以只对 pending: 去图块）。
     const hit = PENDING_IN_PROSE.exec(proseOfLine(line)) ?? PLACEHOLDER_PATTERNS.map((p) => p.exec(line)).find(Boolean);
@@ -432,7 +430,7 @@ export function noSourceFindings(chapter: HealthChapter): ManuscriptFinding[] {
   for (const [index, block] of blocks.entries()) {
     if (block.kind !== 'prose') continue;
     const text = block.lines.join('\n');
-    if (HEADING.test(block.lines[0].trim())) continue;
+    if (matchHeadingLine(block.lines[0].trim())) continue;
     if (SOURCE_MARK.test(text) || FIG_TAB_REF.test(text)) continue;
     const values = unitValues(text);
     if (values.length < NO_SOURCE_MIN) continue;
@@ -568,7 +566,7 @@ export function numberConflictFindings(chapters: HealthChapter[]): ManuscriptFin
   for (const chapter of chapters) {
     for (const [index, raw] of cleanLines(chapter.markdown).entries()) {
       const line = raw.trim();
-      if (!line || ANCHOR_ONLY.test(line) || TABLE_ROW.test(line)) continue;
+      if (!line || isStructuralLine(line) || TABLE_ROW.test(line)) continue;
       for (const item of namedValues(proseOfLine(line))) {
         push({ chapter, line: index + 1, value: item.value, unit: item.unit, name: item.name });
       }

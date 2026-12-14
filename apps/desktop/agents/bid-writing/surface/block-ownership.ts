@@ -22,7 +22,7 @@
  *
  * 纯函数、无 I/O。
  */
-import { parseBlocks } from './block-merge.js';
+import { firstBlockAnchorIndex, parseBlocks } from '../../../shared/manuscript/parse.js';
 import type { Chapter } from './project-store.js';
 
 /** 一个归属不符的块：这三条信息就是用户定位问题的全部依据。 */
@@ -104,7 +104,7 @@ function issueOf(blockId: string, owner: Chapter | null): BlockOwnershipIssue {
 /** 一条助手消息里的补丁尾巴（从第一个块锚点起）：前面的说明文字不是补丁。 */
 export function patchTailOf(text: string): string {
   const raw = String(text ?? '');
-  const marker = raw.indexOf('<!-- block:');
+  const marker = firstBlockAnchorIndex(raw);
   return marker >= 0 ? raw.slice(marker) : '';
 }
 

@@ -1,7 +1,7 @@
 /**
  * ① 「变更与行动」的三种输入是三种事实，不能共用一个兜底分支：
  * - `changes` 有中文句子 → 逐条原样直出（单位、数值、箭头都不重排）；
- * - `changes: []` → 平台确认这个版本没有字段差异，只保留「发布 vN」；
+ * - `changes: []` → 平台确认这个版本没有字段差异，只保留「公告版本 vN」；
  * - `changes` 缺失（老服务端）+ `changedFields` 非空 → 只说「字段有更新」，不带数值；
  * - `changes` 缺失 + `changedFields` 也空 → 只有「发布 vN」。
  * 没有任何 versions 的商机不渲染空的折叠区块。
@@ -41,7 +41,7 @@ async function renderFeed(versions: TenderDetail['versions'], timeline: TenderTi
   return actionsForItem;
 }
 
-/** 版本条目：标题是「发布 vN」的那一条。 */
+/** 版本条目：标题是「公告版本 vN」的那一条。 */
 async function versionEntry(title: string) {
   const entries = await screen.findAllByTestId('change-entry');
   const entry = entries.find((row) => row.querySelector('.tl-title')?.textContent === title);
@@ -56,7 +56,7 @@ describe('change feed · platform sentences', () => {
     await renderFeed([
       { version: 2, publishedAt: '2026-11-03T00:00:00Z', changedFields: [], changes: ['预算 300万→260万', '截止时间 2026-12-01→2026-12-05'] },
     ]);
-    const entry = await versionEntry('发布 v2');
+    const entry = await versionEntry('公告版本 v2');
     const lines = within(entry).getAllByTestId('change-detail').map((line) => line.textContent);
     expect(lines).toEqual(['预算 300万→260万', '截止时间 2026-12-01→2026-12-05']);
     const text = entry.textContent ?? '';
@@ -73,7 +73,7 @@ describe('change feed · empty array is not the legacy fallback', () => {
     await renderFeed([
       { version: 1, publishedAt: '2026-11-01T00:00:00Z', changedFields: ['budget'], changes: [] },
     ]);
-    const entry = await versionEntry('发布 v1');
+    const entry = await versionEntry('公告版本 v1');
     // 否定式断言：空数组时编一句变更同样是编。
     expect(entry.textContent).not.toContain('字段有更新');
     expect(within(entry).queryByTestId('change-detail')).toBeNull();
@@ -85,7 +85,7 @@ describe('change feed · old server fallback', () => {
     await renderFeed([
       { version: 1, publishedAt: '2026-11-01T00:00:00Z', changedFields: ['budget', 'deadline'] },
     ]);
-    const entry = await versionEntry('发布 v1');
+    const entry = await versionEntry('公告版本 v1');
     const detail = within(entry).getByTestId('change-detail').textContent ?? '';
     expect(detail).toContain('字段有更新');
     expect(detail).toContain('预算');
@@ -95,11 +95,11 @@ describe('change feed · old server fallback', () => {
     expect(detail).not.toContain('¥');
   });
 
-  it('renders only “发布 vN” when both changes and changedFields are empty', async () => {
+  it('renders only “公告版本 vN” when both changes and changedFields are empty', async () => {
     await renderFeed([
       { version: 1, publishedAt: '2026-11-01T00:00:00Z', changedFields: [] },
     ]);
-    const entry = await versionEntry('发布 v1');
+    const entry = await versionEntry('公告版本 v1');
     expect(entry.textContent).not.toContain('字段有更新');
     expect(within(entry).queryByTestId('change-detail')).toBeNull();
   });

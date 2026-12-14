@@ -47,7 +47,9 @@ describe('factsOf', () => {
     expect(value('bidNo')).toMatchObject({ label: '招标编号', value: 'ZB-2026-001', tone: 'value' });
     expect(value('bidMethod')?.value).toBe('公开招标');
     expect(value('agencyName')?.value).toBe('某代理机构');
-    expect(value('signupDeadline')?.value).toBe(isoDay(-3));
+    expect(value('signupDeadline')?.value).toContain('已截止 3 天');
+    // 原始 ISO 不丢：它进 title，而不是当成给人看的字串。
+    expect(value('signupDeadline')?.title).toBe(isoDay(-3));
     expect(value('categoryNames')?.value).toBe('直饮水、开水器');
     expect(value('brandNames')?.value).toBe('A.O.');
     expect(value('hasBidFile')?.value).toBe('已提供');
@@ -186,7 +188,7 @@ describe('buildChangeFeed', () => {
   it('renders platform sentences verbatim and keeps a version row with no diff', () => {
     const feed = buildChangeFeed(versionTender, []);
     // 从新到旧：打开详情先看到最近一次发布。
-    expect(feed.map((entry) => entry.title)).toEqual(['发布 v3', '发布 v2', '发布 v1']);
+    expect(feed.map((entry) => entry.title)).toEqual(['公告版本 v3', '公告版本 v2', '公告版本 v1']);
     expect(feed[1].details).toEqual(['预算 300万→260万']);
     expect(feed[0].detail).toBe('字段有更新：截止时间');
     expect(feed[2].detail).toBeUndefined();

@@ -15,8 +15,8 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { normalizeSpec, type DiagramSpec } from '../agents/bid-writing/surface/figure-converter.js';
-import { FIGURE_HTML_WIDTH, toHtml } from '../agents/bid-writing/surface/figure-html.js';
+import { normalizeSpec, type DiagramSpec } from '../shared/figures/figure-converter.js';
+import { FIGURE_HTML_WIDTH, toHtml } from '../shared/figures/figure-html.js';
 import { fitFigureSize, type FigureKind } from '../shared/figure-size.js';
 import { closeBrowser, measure, sharedBrowser, summaryOf, type Measurement } from './support/figure-geometry.js';
 

@@ -5,8 +5,8 @@
  * 现在最多折 3 行（超了就均分），行数决定横轴标签区高度；竖排不采用（中文横排更好读）。
  */
 import { describe, it, expect } from 'vitest';
-import { normalizeSpec } from '../agents/bid-writing/surface/figure-converter.js';
-import { CATEGORY_LABEL_MAX_LINES, chartFigure, wrapCategoryLabel } from '../agents/bid-writing/surface/figure-chart-html.js';
+import { normalizeSpec } from '../shared/figures/figure-converter.js';
+import { CATEGORY_LABEL_MAX_LINES, chartFigure, wrapCategoryLabel } from '../shared/figures/figure-chart-html.js';
 import { FONT } from '../shared/figures/figure-frame.js';
 
 const BAR = {
