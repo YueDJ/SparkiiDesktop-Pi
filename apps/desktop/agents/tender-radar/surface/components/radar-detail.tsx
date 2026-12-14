@@ -384,7 +384,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
   bidSlot?: ReactNode;
   /**
    * 每日团队详评次数（契约 §14.2 的 `usage.dailyAnalysis`）。
-   * `undefined` / `null` = 没拿到额度（成员 403、读不到、还没拉）——**一行都不渲染**，
+   * `undefined` / `null` = 没拿到额度（未放行账号 403、读不到、还没拉）——**一行都不渲染**，
    * 且按钮照常可点：拿不到数不等于用完了。
    */
   quota?: DailyQuota | null;
@@ -546,7 +546,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
   // 原文缺什么：只列能验证的判据（未抽取 / 解析失败 / 只有公告），不写“可能不全”。
   // 空态（`pages: []`）由 `OriginalEmpty` 按 `status` 三值自己说，不在这里重复一遍。
   const partial = partialNotice(analysis, gapCount);
-  // 额度：只读平台字段；拿不到 / 403 / 部署前没这个键 → 一行都不写，按钮照常可点。
+  // 额度：只读平台字段；未放行 403 / 拿不到 / 部署前没这个键 → 一行都不写，按钮照常可点。
   const quotaLine = quota ? dailyQuotaLine(quota) : null;
   const quotaBlocked = quota ? dailyQuotaBlocked(quota) : false;
   const quotaBlockedReason = quota ? dailyQuotaBlockedReason(quota) : null;

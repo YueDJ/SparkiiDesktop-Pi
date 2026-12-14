@@ -150,7 +150,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [modeLabel, setModeLabel] = useState<'mock' | 'live' | null>(null);
   const [news, setNews] = useState<NewsItem[]>([]);
   const [usage, setUsage] = useState<Usage | null>(null);
-  /** `/v1/usage` 的三种状态：`forbidden` = 普通成员（403，不报错、不显示次数）。 */
+  /** `/v1/usage` 的三种状态：`forbidden` = 未放行账号（403，不报错、不显示次数）。 */
   const [usageAccess, setUsageAccess] = useState<DailyQuotaAccess>('unread');
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [manualOpen, setManualOpen] = useState(false);
@@ -391,13 +391,13 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
 
   const loadSettings = useCallback(async () => {
     const client = apiRef.current.client;
-    // 额度与动态分开取：`/v1/usage` 只给管理员（普通成员 403），它失败不该把动态一起拖下水。
+    // 额度与动态分开取：`/v1/usage` 对成员开放（200 只有 dailyAnalysis），未放行账号 403；它失败不该把动态一起拖下水。
     const [usageResult, newsResult] = await Promise.allSettled([client.getUsage(), client.listNews()]);
     if (!mounted.current) return;
     if (usageResult.status === 'fulfilled') {
       setUsage(usageResult.value); setUsageAccess('ok');
     } else if (usageForbidden(usageResult.reason)) {
-      // 403 是权限，不是错误：成员端不显示次数、不报错、不禁用按钮。
+      // 403 是权限，不是错误：未放行的账号不显示次数、不报错、不禁用按钮。
       setUsage(null); setUsageAccess('forbidden');
     } else {
       setUsage(null); setUsageAccess('unread');
@@ -1341,8 +1341,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     <SessionHistoryPanel rows={historyItems} loading={historyLoading || !historyRead} error={historyError} onPick={openHistorySession} />
   </div>;
   /**
-   * 额度只当“提示”不当“门”：平台给的 `automaticUsage` 是 0/0 这种退化数据时
-   * `quotaWarning` 返回 null（未知），按钮照常可点，让平台自己回答能不能生成。
+   * 额度只当“提示”不当“门”：每日次数优先读 `dailyAnalysis`，缺失时回落 `automaticUsage`；
+   * 退化数据 `0/0` 时 `quotaWarning` 返回 null（未知），按钮照常可点，让平台自己回答能不能生成。
    */
   const generateQuotaWarning = quotaWarning(analysisQuota(usage));
   const writeCopy = pendingWrite

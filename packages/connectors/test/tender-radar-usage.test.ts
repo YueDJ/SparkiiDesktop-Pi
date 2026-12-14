@@ -6,7 +6,8 @@
  * - `resetAt` 可选（老回包没有）；
  * - 部署前的回包整块 `dailyAnalysis` 都不存在：解码后同样不存在，界面据此**不显示次数**。
  *
- * 「403 表示普通成员」属于界面口径，不在这里判（`/v1/usage` 的权限本来就不归解码层管）。
+ * 成员 `/v1/usage` 现在 200（只含 `dailyAnalysis`）；未放行账号仍 403。权限属于界面口径，
+ * 不在这里判（`/v1/usage` 的权限本来就不归解码层管）。
  */
 import { describe, expect, it } from 'vitest';
 import { TenderRadarClient, normalizeUsage, type TenderRadarTransport, type TenderRadarTransportResponse } from '../src/index.js';
