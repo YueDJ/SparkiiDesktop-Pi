@@ -18,6 +18,7 @@ import type {
   PlatformStatusView,
 } from '../preload/api-types.js';
 import { loadSettings, updateSettings, type AppSettings } from './settings.js';
+import { pruneStaleRagBindings } from './rag-settings.js';
 
 export type PlatformState = PlatformStatusView['state'];
 
@@ -756,6 +757,11 @@ export class PlatformSession {
       this.state = 'live';
       this.failure = undefined;
       this.notice = undefined;
+      // P07：平台下发的库列表是唯一真相源；启动/刷新拿到新列表后清掉不在列表里的默认库绑定。
+      await pruneStaleRagBindings(this.options.dataDir, this.model.tenant.datasets.map((dataset) => dataset.id))
+        .catch((error: unknown) => this.options.log?.('warn', 'stale dataset bindings were not pruned', {
+          error: error instanceof Error ? error.message : String(error),
+        }));
       // 触发点③（§2.4）：bootstrap 从非 ok 转 ok。不能写成「本进程只试一次」，
       // 否则「离线启动、后来网络恢复」永远不会补做迁移。
       this.lastBootstrapOk = true;

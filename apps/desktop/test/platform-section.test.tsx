@@ -97,4 +97,34 @@ describe('platform dataset default', () => {
     expect(saved.bindings).toEqual([]);
     expect(screen.getByTestId('platform-dataset-ds_1').querySelector('input')).toHaveProperty('checked', false);
   });
+
+  it('keeps valid bindings while pruning only the ghost ones', async () => {
+    const api = makeApi({
+      getSettings: vi.fn().mockResolvedValue({
+        rag: { bindings: [
+          { agentId: 'knowledge-qa', defaultDatasetId: 'ds_1' },
+          { agentId: 'bid-writing', defaultDatasetId: 'ds_gone' },
+        ] },
+      }),
+    });
+    render(<PlatformSection api={api} />);
+    await screen.findByText('企业资质与案例库');
+    await waitFor(() => expect(api.saveRagSettings).toHaveBeenCalled());
+    const saved = api.saveRagSettings.mock.calls[0][0] as { bindings: unknown[] };
+    expect(saved.bindings).toEqual([{ agentId: 'knowledge-qa', defaultDatasetId: 'ds_1' }]);
+    expect(screen.getByTestId('platform-dataset-ds_1').querySelector('input')).toHaveProperty('checked', true);
+  });
+
+  it('does not write when stored bindings are empty or missing', async () => {
+    for (const getSettings of [
+      vi.fn().mockResolvedValue({ rag: { bindings: [] } }),
+      vi.fn().mockResolvedValue({}),
+    ]) {
+      cleanup();
+      const api = makeApi({ getSettings });
+      render(<PlatformSection api={api} />);
+      await screen.findByText('企业资质与案例库');
+      expect(api.saveRagSettings).not.toHaveBeenCalled();
+    }
+  });
 });

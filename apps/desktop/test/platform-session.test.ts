@@ -157,6 +157,27 @@ describe('platform session state machine', () => {
     expect(serialized).not.toMatch(/"(token|ticket|password)"/);
   });
 
+  it('prunes stale dataset bindings on bootstrap and keeps bindings that are still issued', async () => {
+    const secrets = new MemorySecrets();
+    const { session } = await setup({
+      secrets,
+      fetchImpl: (url) => url.endsWith('/api/v1/client/bootstrap') ? json(BOOTSTRAP) : json({ code: 404 }),
+    });
+    await primeReturning(secrets);
+    await saveSettings(dir, {
+      platform: { baseUrl: 'https://rag.corp.com', email: 'zhang@corp.com' },
+      rag: { bindings: [
+        { agentId: 'knowledge-qa', defaultDatasetId: 'ds_old_default' },
+        { agentId: 'bid-writing', defaultDatasetId: 'ds_1' },
+      ] },
+    });
+    await session.init();
+    expect(await session.bootstrap()).toBe('ok');
+    expect((await loadSettings(dir)).rag?.bindings).toEqual([
+      { agentId: 'bid-writing', defaultDatasetId: 'ds_1' },
+    ]);
+  });
+
   it('sends x-request-id and keeps the server-issued id in diagnostics', async () => {
     const secrets = new MemorySecrets();
     const { session } = await setup({

@@ -1949,7 +1949,14 @@ export function parseAnnouncementLocally(text: string): Partial<PrivateOpportuni
     budget: budget ? Number(budget[1]) * (budget[2] === '万' ? 10_000 : 1) : undefined,
   };
 }
-export function localExport(item: Opportunity): string {
+export function localExport(item: Opportunity, notes: readonly PersonalNote[] = []): string {
   const body = [item.title, `品类：${item.category}`, `地区：${item.region}`, `采购人：${item.buyer ?? '待补充'}`, `截止：${item.deadline ?? '待确认'}`, `快评：${item.score?.total ?? '未评分'}`, item.kind === 'private' ? item.description ?? '' : item.summary];
+  const noteLines = notes.map((note) => {
+    const anchor = note.anchor?.trim();
+    const createdAt = note.createdAt?.trim();
+    const meta = [anchor ? `锚点：${anchor}` : '', createdAt ? `时间：${createdAt}` : ''].filter(Boolean).join(' · ');
+    return `- ${note.text.trim()}${meta ? `（${meta}）` : ''}`;
+  });
+  if (noteLines.length) body.push(`我的补充：\n${noteLines.join('\n')}`);
   return body.filter(Boolean).join('\n\n');
 }

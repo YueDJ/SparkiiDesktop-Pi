@@ -653,6 +653,7 @@ input[type=checkbox] { accent-color:var(--accent); }
 .tl-title { font-size:var(--fs-sm); font-weight:600; margin:3px 0; }
 .tl-text { font-size:var(--fs-xs); color:var(--text-2); }
 .case-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; padding-top:18px; }
+.case-more { display:flex; justify-content:center; padding:14px 0 4px; }
 .case-card { border:1px solid var(--border); border-radius:var(--r-card); padding:13px; }
 .case-top { display:flex; justify-content:space-between; gap:8px; }
 .case-title { font-size:var(--fs-sm); font-weight:600; }
