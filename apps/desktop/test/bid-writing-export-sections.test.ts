@@ -14,8 +14,9 @@ import {
   groupChaptersByFile,
   hasExportableContent,
   pickChapterTitle,
-  topLevelChapterNumber,
 } from '../agents/bid-writing/surface/export-sections.js';
+// 章号口径只有一份（`shared/manuscript/parse.ts`），不从导出层转手。
+import { topLevelChapterNumber } from '../shared/manuscript/parse.js';
 import type { Chapter } from '../agents/bid-writing/surface/project-store.js';
 import {
   compileDocx,

@@ -12,7 +12,7 @@ import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { PipelineFigureSnapshot } from '../../../shared/artifacts/pipeline-events.js';
 import { parseBlocks, type Block } from './block-merge.js';
-import { stripRepeatedChapterHeading } from './chapter-heads.js';
+import { stripRepeatedChapterHeading } from '../../../shared/manuscript/parse.js';
 import { isPendingRef, parsePendingRef, pendingFigureFile } from '../../../shared/figures/figure-placeholder.js';
 import { useArtifactVersions } from './use-artifact-versions.js';
 import { usePipelineState, failedFigures } from './use-pipeline-state.js';

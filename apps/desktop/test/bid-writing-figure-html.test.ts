@@ -10,7 +10,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { normalizeSpec, toSvg, EXPORT_PALETTE } from '../agents/bid-writing/surface/figure-converter.js';
+import { normalizeSpec, toSvg, EXPORT_PALETTE } from '../shared/figures/figure-converter.js';
 import {
   FIGURE_HTML_MAX_HEIGHT,
   FIGURE_HTML_WIDTH,
@@ -24,7 +24,7 @@ import {
   lrPlan,
   toHtml,
   type Lane,
-} from '../agents/bid-writing/surface/figure-html.js';
+} from '../shared/figures/figure-html.js';
 import {
   BAND_CONTENT_WIDTH,
   BAND_WIDTH,
@@ -33,7 +33,7 @@ import {
   bandLayoutInfo,
   bandStyleOf,
   toBandHtml,
-} from '../agents/bid-writing/surface/figure-band-html.js';
+} from '../shared/figures/figure-band-html.js';
 import { FIGURE_BODY_WIDTH_PX, FIGURE_TARGET_WIDTH_PX } from '../shared/figure-print.js';
 import {
   createRenderDiagramService,

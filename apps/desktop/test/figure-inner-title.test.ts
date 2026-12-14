@@ -7,8 +7,8 @@
  * 结构图没有单位这个概念：Unit 段传 undefined，按类型各自决定有没有这一区，不为统一硬塞。
  */
 import { describe, it, expect } from 'vitest';
-import { normalizeSpec } from '../agents/bid-writing/surface/figure-converter.js';
-import { FIGURE_HTML_MAX_HEIGHT, FIGURE_HTML_WIDTH, toHtml } from '../agents/bid-writing/surface/figure-html.js';
+import { normalizeSpec } from '../shared/figures/figure-converter.js';
+import { FIGURE_HTML_MAX_HEIGHT, FIGURE_HTML_WIDTH, toHtml } from '../shared/figures/figure-html.js';
 import { LINE, headOf, headerHeight } from '../shared/figures/figure-frame.js';
 
 const ARCH = {

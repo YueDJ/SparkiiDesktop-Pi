@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
-import { normalizeSpec, toSvg, toDrawioXml, layout, EXPORT_PALETTE } from '../agents/bid-writing/surface/figure-converter.js';
+import { normalizeSpec, toSvg, toDrawioXml, layout, EXPORT_PALETTE } from '../shared/figures/figure-converter.js';
 import {
   FIGURE_TARGET_WIDTH_PX,
   figurePrintScale,

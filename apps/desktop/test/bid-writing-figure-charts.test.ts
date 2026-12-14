@@ -14,9 +14,9 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { EXPORT_PALETTE, isDataFigure, normalizeSpec, toDrawioXml } from '../agents/bid-writing/surface/figure-converter.js';
-import { FIGURE_HTML_MAX_HEIGHT, FIGURE_HTML_WIDTH, figureWarnings, htmlRenderTarget, toHtml } from '../agents/bid-writing/surface/figure-html.js';
-import { chartFigure, CHART_FOOTER_SUMMARY, formatValue, ganttRows, parseGanttDuration, parseGanttStart } from '../agents/bid-writing/surface/figure-chart-html.js';
+import { EXPORT_PALETTE, isDataFigure, normalizeSpec, toDrawioXml } from '../shared/figures/figure-converter.js';
+import { FIGURE_HTML_MAX_HEIGHT, FIGURE_HTML_WIDTH, figureWarnings, htmlRenderTarget, toHtml } from '../shared/figures/figure-html.js';
+import { chartFigure, CHART_FOOTER_SUMMARY, formatValue, ganttRows, parseGanttDuration, parseGanttStart } from '../shared/figures/figure-chart-html.js';
 import { FIGURE_BODY_WIDTH_PX } from '../shared/figure-print.js';
 
 const BAR = {

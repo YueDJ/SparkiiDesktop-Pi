@@ -28,10 +28,8 @@
 import type { Chapter } from './project-store.js';
 import { manuscriptHealthFindings, type ManuscriptFinding } from './manuscript-health.js';
 import { resolveStructure, type ManuscriptStructure, type UnresolvedFigure } from '../../../shared/manuscript/resolve.js';
-import { topLevelChapterNumber } from '../../../shared/manuscript/parse.js';
+import { matchHeadingLine, topLevelChapterNumber } from '../../../shared/manuscript/parse.js';
 import { IMAGE_REF } from '../../../shared/manuscript/refs.js';
-
-export { topLevelChapterNumber };
 
 /** 交给 `compileDocx()` 的一章：标题 + 正文（+ 章号，图号用）。 */
 export interface ExportChapter {
@@ -76,9 +74,8 @@ function isParentEntry(id: string | undefined | null): boolean {
 /** 文件开头的第一个 `#`/`##` 标题（作者写在正文里的章标题），去掉行内标记。 */
 export function firstManuscriptHeading(markdown: string): string {
   for (const raw of String(markdown ?? '').replace(/\r/g, '').split('\n')) {
-    const line = raw.trim();
-    const heading = /^(#{1,2})\s+(.+)$/.exec(line);
-    if (heading) return heading[2].replace(/\*\*|`/g, '').trim();
+    const heading = matchHeadingLine(raw.trim());
+    if (heading && heading.level <= 2 && heading.text) return heading.text.replace(/\*\*|`/g, '').trim();
   }
   return '';
 }

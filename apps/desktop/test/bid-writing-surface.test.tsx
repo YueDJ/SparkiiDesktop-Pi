@@ -1028,7 +1028,8 @@ describe('bid-writing 全文只读章首（chapter divider）', () => {
   });
 
   it('重复标题只在完全相同时让位（stripRepeatedChapterHeading）', async () => {
-    const { stripRepeatedChapterHeading, chapterLevel } = await import('../agents/bid-writing/surface/chapter-heads.js');
+    // 章头口径只有一份：`shared/manuscript/parse.ts`（原 `chapter-heads.ts` 已删）。
+    const { stripRepeatedChapterHeading, chapterLevel } = await import('../shared/manuscript/parse.js');
     expect(stripRepeatedChapterHeading('## 5.2 总体架构\n\n架构正文', '总体架构')).toBe('架构正文');
     expect(stripRepeatedChapterHeading('# 一、厂商报名表\n\n占位说明', '厂商报名表')).toBe('占位说明');
     // 标题不同 → 不动；整章只有标题 → 保留（否则这一章看起来是空的）。
