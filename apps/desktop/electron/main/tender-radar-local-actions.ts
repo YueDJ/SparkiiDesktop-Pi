@@ -26,11 +26,66 @@ function parsePrivacy(value: unknown): { privateModelAllowed: boolean; personalC
   return { privateModelAllowed: flags?.privateModelAllowed === true, personalContextAllowed: flags?.personalContextAllowed === true };
 }
 
+const SESSION_ID = /^[A-Za-z0-9:_-]{1,200}$/;
+interface SessionFlagsRecord {
+  privateModelAllowed: boolean;
+  personalContextAllowed: boolean;
+  recordedAt: string;
+  lastContext?: { mode: 'tender' | 'list' | 'none'; tenderId?: string };
+}
+const sessionFlagsPath = (sessionId: string) => `privacy/session-flags/${encodeURIComponent(sessionId)}.json`;
+
+/** Main-side schema check for the per-session privacy/context ledger. Only these fields survive. */
+function cleanSessionFlagsRecord(value: unknown, requireRecordedAt: boolean): SessionFlagsRecord | null {
+  const record = object(value);
+  if (!record || typeof record.privateModelAllowed !== 'boolean' || typeof record.personalContextAllowed !== 'boolean') return null;
+  const recordedAt = record.recordedAt;
+  if (requireRecordedAt ? typeof recordedAt !== 'string' || recordedAt.length > 64 : recordedAt !== undefined && typeof recordedAt !== 'string') return null;
+  let lastContext: SessionFlagsRecord['lastContext'];
+  if (record.lastContext !== undefined) {
+    const context = object(record.lastContext);
+    if (!context) return null;
+    const mode = context.mode;
+    if (mode !== 'tender' && mode !== 'list' && mode !== 'none') return null;
+    if (context.tenderId !== undefined && (typeof context.tenderId !== 'string' || context.tenderId.length > 200)) return null;
+    lastContext = typeof context.tenderId === 'string' && context.tenderId.length > 0
+      ? { mode, tenderId: context.tenderId }
+      : { mode };
+  }
+  return {
+    privateModelAllowed: record.privateModelAllowed,
+    personalContextAllowed: record.personalContextAllowed,
+    recordedAt: typeof recordedAt === 'string' ? recordedAt.slice(0, 64) : '',
+    ...(lastContext ? { lastContext } : {}),
+  };
+}
+
 export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRadarViewSnapshots): NonNullable<import('./external-service.js').ExternalServiceDefinition['localAction']> {
   const personal = rt.agentData ? createTenderRadarPersonalStore(rt.agentData) : undefined;
   return async (owner, action, args) => {
     const principal = principalForOwner(rt, owner);
     if (!personal || !rt.agentData || !principal) return fail('PRINCIPAL_DENIED', 'a registered local principal is required');
+    if (action === 'session.flags.read' || action === 'session.flags.write') {
+      const sessionId = args.sessionId;
+      if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) return fail('INVALID_ARGS', 'invalid session id');
+      // A session-scoped principal may only touch its own ledger; the desktop principal owns all of its sessions.
+      if (principal.sessionId && principal.sessionId !== sessionId) return fail('PRINCIPAL_DENIED', 'session does not match principal');
+      const path = sessionFlagsPath(sessionId);
+      if (action === 'session.flags.read') {
+        const result = await rt.agentData.read(AGENT_ID, path, principal);
+        if (!result.ok) {
+          if (result.error.code === 'NOT_FOUND') return { ok: true, data: { record: null } };
+          return fail(result.error.code, 'session flags are unavailable');
+        }
+        let record: SessionFlagsRecord | null = null;
+        try { record = cleanSessionFlagsRecord(JSON.parse(result.content), false); } catch { record = null; }
+        return { ok: true, data: { record } };
+      }
+      const record = cleanSessionFlagsRecord(args.record, true);
+      if (!record) return fail('INVALID_ARGS', 'invalid session flags');
+      const result = await rt.agentData.write(AGENT_ID, path, JSON.stringify(record), principal);
+      return result.ok ? { ok: true, data: { record } } : fail(result.error.code, 'session flags could not be saved');
+    }
     if (action === 'view.snapshot') {
       if (!principal.sessionId) return fail('PRINCIPAL_DENIED', 'view snapshots require a desktop session');
       const result = snapshots.set(`session:${principal.sessionId}`, args.snapshot, principal.principalId);

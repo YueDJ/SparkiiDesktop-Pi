@@ -119,13 +119,32 @@ export function PlatformSection({ api, onOpenLogin }: {
   const datasetKey = datasetIds.join("|");
   const selectionValid = Boolean(selected) && datasetIds.includes(selected);
 
-  // 平台下发为空、或已选库不再下发：清掉旧选择（只在成功读取本机选择后跑一次/变化时跑）。
+  // 平台下发为空、或已选库不再下发：清掉幽灵绑定，保留合法绑定与非目标 agent 的记录。
+  // 但 partial=true 表示知识库列表本身读取失败（平台抖动），此时列表不可信，不能清本地默认。
   useEffect(() => {
     if (!connected || !choiceLoaded.current) return;
-    if (!selected) return;
-    if (datasetIds.includes(selected)) return;
-    void choose('');
-  }, [choose, connected, datasetKey, selected]);
+    if (status?.knowledgePartial === true) return;
+    if (!bindings.length || !targets.length) return;
+    const hasStale = bindings.some((item) => targets.includes(item.agentId) && !datasetIds.includes(item.defaultDatasetId));
+    if (!hasStale) return;
+    const next = bindings.filter((item) => !targets.includes(item.agentId) || datasetIds.includes(item.defaultDatasetId));
+    let cancelled = false;
+    void (async () => {
+      try {
+        const result = await api?.saveRagSettings?.({ bindings: next }) as { ok?: boolean; error?: string } | undefined;
+        if (result && result.ok === false) throw new Error(result.error ?? 'save failed');
+        if (cancelled) return;
+        setBindings(next);
+        const values = [...new Set(next
+          .filter((item) => targets.includes(item.agentId) && datasetIds.includes(item.defaultDatasetId))
+          .map((item) => item.defaultDatasetId))];
+        setSelected(values.length === 1 ? values[0] : '');
+      } catch {
+        if (!cancelled) setError('默认库保存失败，请重试');
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [api, bindings, connected, datasetKey, status?.knowledgePartial, targets]);
 
   const retry = async () => {
     if (busy) return;

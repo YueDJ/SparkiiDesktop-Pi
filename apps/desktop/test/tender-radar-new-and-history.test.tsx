@@ -55,6 +55,7 @@ function mockWindow() {
   let queue: Promise<unknown> = Promise.resolve();
   const agentData = {
     read: async (_agent: string, path: string) => files.has(path) ? { ok: true as const, content: files.get(path)! } : { ok: false as const, error: { code: 'NOT_FOUND', message: 'missing' } },
+    write: async (_agent: string, path: string, content: string) => { files.set(path, content); return { ok: true as const }; },
     mutate: async (_agent: string, path: string, _principal: unknown, mutate: (current: string | undefined) => string) => {
       const work = queue.then(() => {
         const content = mutate(files.get(path));
@@ -79,7 +80,10 @@ function mockWindow() {
     connectorValidateTarget: vi.fn(async () => ({ ok: true })),
     connectorGetConfig: vi.fn(async () => ({ ok: true as const, configured: true, mode: 'live' as const })),
     connectorSaveConfig: vi.fn(async () => ({ ok: true as const, configured: true, mode: 'live' as const })),
-    connectorLocalAction: vi.fn(async () => ({ ok: true as const, data: { revision: 1 } })),
+    connectorLocalAction: vi.fn(async (_service: string, action: string, args?: Record<string, unknown>) => {
+      if (action === 'session.flags.read' || action === 'session.flags.write') return localAction('desktop:local-user', action, args ?? {});
+      return { ok: true as const, data: { revision: 1 } };
+    }),
     openAgentWithContext: vi.fn(async () => ({ ok: true, sessionId: 'bid-session' })),
     completeText: vi.fn(),
     on: vi.fn(() => () => {}),
@@ -314,8 +318,11 @@ describe('2c · 历史会话：点一条走宿主的采用路径', () => {
   it('先读账本、再交给宿主：focusSession 被调用，且 openChatSession 在账本之后', async () => {
     const order: string[] = [];
     sparkii.listChatSessions.mockResolvedValue(rows);
-    const read = sparkii.agentDataRead.getMockImplementation()!;
-    sparkii.agentDataRead.mockImplementation(async (agent: string, path: string) => { order.push(`read:${path}`); return read(agent, path); });
+    const local = sparkii.connectorLocalAction.getMockImplementation()!;
+    sparkii.connectorLocalAction.mockImplementation(async (service: string, action: string, args?: Record<string, unknown>) => {
+      if (action === 'session.flags.read') order.push(`read:${String((args as { sessionId?: unknown } | undefined)?.sessionId ?? '')}`);
+      return local(service, action, args);
+    });
     sparkii.openChatSession.mockImplementation(async (sessionId: string) => { order.push(`open:${sessionId}`); return { entries: [] }; });
 
     const host = renderHost({ initial: 'curr-1', sparkii, store });
@@ -328,7 +335,7 @@ describe('2c · 历史会话：点一条走宿主的采用路径', () => {
     // 宿主采用路径：restoreFrame → focusSession → 帧上的 sessionId 变了 → 面板才去读这条会话。
     await waitFor(() => expect(host.actions.focus).toHaveBeenCalledWith('hist-a'));
     await waitFor(() => expect(sparkii.openChatSession).toHaveBeenCalledWith('hist-a'));
-    const ledgerRead = order.indexOf(`read:${LEDGER('hist-a')}`);
+    const ledgerRead = order.indexOf('read:hist-a');
     const hostRead = order.indexOf('open:hist-a');
     expect(ledgerRead).toBeGreaterThanOrEqual(0);
     // 顺序即证明：账本核对在宿主的会话快照之前发生，不是「先切过去、再补一次检查」。
