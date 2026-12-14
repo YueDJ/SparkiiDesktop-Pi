@@ -18,6 +18,7 @@ import { existsSync, promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import {
+  bodyDisplayPage,
   findTocPages,
   type TocPageMatch,
   type TocPageTarget,
@@ -292,9 +293,13 @@ export async function measureDocxPages(
       };
     }
     const match: TocPageMatch = findTocPages(targets, pages);
+    // P1-11：成品正文另起一节、页码从第 1 页起，目录里必须写**正文节显示的页码**，
+    // 不是 PDF 物理页（物理页含封面与目录）。
+    const displayed = new Map<string, number>();
+    for (const [key, physical] of match.pages) displayed.set(key, bodyDisplayPage(physical, match.bodyStartPage));
     return {
       ok: true,
-      pages: match.pages,
+      pages: displayed,
       missed: match.missing,
       pageCount: pages.length,
       bodyStartPage: match.bodyStartPage,

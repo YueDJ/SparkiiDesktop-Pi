@@ -119,11 +119,12 @@ function lineMatches(line, target) {
  * 所以每条独立找页：先找整行相等（标题/题注本身），没有再退到行首/折行前缀。
  */
 function findPage(target) {
+  // P1-11：目录里写的是**正文节显示的页码**（正文从第 1 页起），不是 PDF 物理页。
   for (let page = bodyStart; page < pageLines.length; page += 1) {
-    if (pageLines[page].some((line) => norm(line) === target)) return page + 1;
+    if (pageLines[page].some((line) => norm(line) === target)) return page - bodyStart + 1;
   }
   for (let page = bodyStart; page < pageLines.length; page += 1) {
-    if (pageLines[page].some((line) => lineMatches(line, target))) return page + 1;
+    if (pageLines[page].some((line) => lineMatches(line, target))) return page - bodyStart + 1;
   }
   return null;
 }

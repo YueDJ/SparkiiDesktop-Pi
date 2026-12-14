@@ -210,14 +210,15 @@ describe('compileDocx(profile)：边距变了，表宽/图宽一起变', () => {
     expect(below.document.lastIndexOf('设备清单')).toBeGreaterThan(tableIndexWith(below.document, '设备'));
   });
 
-  it('页码：封面不计时 start=0，且不印「共 Y 页」（NUMPAGES 含封面，会多 1）', async () => {
+  it('页码分节：封面不计、正文从第 1 页开始；不印「共 Y 页」（P1-11 新契约）', async () => {
     const { profile } = await resolveCompileProfile(
       readerOf(JSON.stringify({ version: 1, items: [{ kind: 'format', text: '封面不计页码，正文从第 1 页开始' }] })),
     );
     expect(profile.pageNumbering.countCover).toBe(false);
     const { bytes, document, names } = await compileWith(profile, '正文。');
-    expect(document).toContain('<w:pgNumType w:start="0"/>');
-    const footerName = names.find((n) => /^word\/footer\d+\.xml$/.test(n))!;
+    // 正文节显式 start=1（从 1 重新编号），不再用 start=0 把封面/目录混在同一条序列里。
+    expect(document).toContain('<w:pgNumType w:start="1" w:fmt="decimal"/>');
+    const footerName = names.find((n) => /^word\/footer\d+\.xml$/.test(n) && zipText(bytes, n).includes('第 '))!;
     const footer = zipText(bytes, footerName);
     expect(footer).toContain('第 ');
     expect(footer).not.toContain('共 ');

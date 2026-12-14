@@ -301,6 +301,8 @@ interface TextOpts {
 
 /* ── 系列样式：颜色 + 第二标识（纹理 / dash / 点形）────────────────────── */
 
+// P2-6：系列沿用 EXPORT_PALETTE 的描边/填充，黑白第二编码靠既有纹理 + 线上 dash/点形；
+// 甘特分组再叠加边框 dash（见 groupDash）。
 const SERIES_STROKE: readonly string[] = P.series;
 const SERIES_FILL: readonly string[] = [
   P.canvas.blue.fill,
@@ -320,6 +322,12 @@ function strokeOf(index: number): string {
 
 function fillOf(index: number): string {
   return SERIES_FILL[index % SERIES_FILL.length];
+}
+
+/** 甘特分组边框线型（第二编码，与填充纹理同用）：实/长虚/点/点划/短虚。 */
+function groupDash(index: number): string {
+  const dash = ['', '6 3', '2 2', '8 3 2 3', '4 2'][index % 5];
+  return dash ? ` stroke-dasharray="${dash}"` : '';
 }
 
 /**
@@ -1353,7 +1361,7 @@ function ganttChart(spec: DiagramSpec): ChartFigure {
       const x1 = xOf(row.start);
       if (row.milestone) {
         // 里程碑：菱形（不占工期，画在起点上）
-        parts.push(`<path d="M${x1} ${rowTop + rowH / 2 - 6} L${x1 + 6} ${rowTop + rowH / 2} L${x1} ${rowTop + rowH / 2 + 6} L${x1 - 6} ${rowTop + rowH / 2} Z" fill="${strokeOf(groupIndex)}" stroke="${strokeOf(groupIndex)}"/>`);
+        parts.push(`<path d="M${x1} ${rowTop + rowH / 2 - 6} L${x1 + 6} ${rowTop + rowH / 2} L${x1} ${rowTop + rowH / 2 + 6} L${x1 - 6} ${rowTop + rowH / 2} Z" fill="${strokeOf(groupIndex)}" stroke="${strokeOf(groupIndex)}"${groupDash(groupIndex)}/>`);
       } else {
         const x2 = Math.max(x1 + 2, xOf(row.start + row.days));
         const barH = Math.min(13, Math.max(9, rowH - 6));
@@ -1361,7 +1369,7 @@ function ganttChart(spec: DiagramSpec): ChartFigure {
         const id = `pt-${groupIndex}`;
         if (groupIndex % 5 !== 0) patternIds.push(id);
         parts.push(
-          `<rect x="${x1}" y="${barY}" width="${round(x2 - x1)}" height="${barH}" rx="2" fill="${fillOf(groupIndex)}" stroke="${strokeOf(groupIndex)}" stroke-width="1.2"/>${
+          `<rect x="${x1}" y="${barY}" width="${round(x2 - x1)}" height="${barH}" rx="2" fill="${fillOf(groupIndex)}" stroke="${strokeOf(groupIndex)}" stroke-width="1.2"${groupDash(groupIndex)}/>${
             groupIndex % 5 === 0 ? '' : `<rect x="${x1}" y="${barY}" width="${round(x2 - x1)}" height="${barH}" rx="2" fill="url(#${id})"/>`
           }`,
         );

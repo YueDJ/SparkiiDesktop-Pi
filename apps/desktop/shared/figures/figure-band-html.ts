@@ -45,6 +45,7 @@ import {
   headerHeight,
   lineCount,
   textWidth,
+  toneClassOf,
 } from './figure-frame.js';
 import { KIND, bandsOf, type Band } from './figure-bands.js';
 import type { HtmlFigure } from './figure-html.js';
@@ -407,7 +408,7 @@ function peersHtml(peers: PeerEdge[]): string {
 }
 
 /** 层带：左端层名色块 + 内容区（组行 + 可选的对等链路条）。 */
-function layerHtml(layer: Layer, m: BandMetrics): string {
+function layerHtml(layer: Layer, m: BandMetrics, tone = ''): string {
   const groups = layer.groups
     .map((group) =>
       layer.card
@@ -422,7 +423,7 @@ function layerHtml(layer: Layer, m: BandMetrics): string {
   const body = layer.groups.length > 1 || layer.card
     ? `<div class="row" style="${columns}">${groups}</div>`
     : groups;
-  return `<div class="layer" style="height:${layer.height}px"><div class="chip">${esc(
+  return `<div class="layer${tone ? ` ${tone}` : ''}" style="height:${layer.height}px"><div class="chip">${esc(
     layer.label ?? '',
   )}</div><div class="body">${body}${peersHtml(layer.peers)}</div></div>`;
 }
@@ -473,9 +474,9 @@ function columnedConnHtml(connector: Connector): string {
 }
 
 /** 带图例的框（B 的分组框/地基）：图例压在框线上，所以不额外占高度。 */
-function frameHtml(layer: Layer, m: BandMetrics, extraClass = ''): string {
+function frameHtml(layer: Layer, m: BandMetrics, extraClass = '', tone = ''): string {
   const height = layer.height + 2 * m.framePad + 2;
-  return `<div class="frame${extraClass}" style="height:${height}px;padding:${m.framePad}px"><span class="gl">${esc(
+  return `<div class="frame${extraClass}${tone ? ` ${tone}` : ''}" style="height:${height}px;padding:${m.framePad}px"><span class="gl">${esc(
     layer.label ?? '',
   )}</span><div class="body">${layer.groups
     .map((group) => gridHtml(group.cells))
@@ -537,7 +538,7 @@ function stackLayout(
   });
   const rows: Row[] = [];
   layers.forEach((layer, position) => {
-    rows.push({ html: layerHtml(layer, m), height: layer.height });
+    rows.push({ html: layerHtml(layer, m, toneClassOf(position)), height: layer.height });
     const connector = routes.connectors[position];
     if (!connector) return;
     // 下一层的组名要压在卡片线上（向上占 13px），通道至少留这么高，否则图例会压到上一层的字。
@@ -643,42 +644,42 @@ function foundationLayout(spec: DiagramSpec, bands: Band[], m: BandMetrics): Lay
   );
   const bodyHeight = Math.max(coreHeight, pillarNeed);
 
-  const pillarColumn = (layer: Layer): string => {
+  const pillarColumn = (layer: Layer, tone = ''): string => {
     const count = layer.groups[0].cells.length;
     const gapTotal = (count - 1) * m.cellGap;
     const cellH = Math.max(0, Math.floor((bodyHeight - 2 * m.framePad - 2 - gapTotal) / count));
     const cells = layer.groups[0].cells.map((cell) => ({ ...cell, height: Math.max(cell.height, cellH) }));
-    return `<div class="frame pillar" style="height:${bodyHeight}px;padding:${m.framePad}px"><span class="gl">${esc(
+    return `<div class="frame pillar${tone ? ` ${tone}` : ''}" style="height:${bodyHeight}px;padding:${m.framePad}px"><span class="gl">${esc(
       layer.label ?? '',
     )}</span><div class="stack">${cells.map(cellHtml).join('')}</div></div>`;
   };
 
   const rows: Row[] = [];
   rows.push({ html: `<div class="sp" style="height:${LEGEND_TOP}px"></div>`, height: LEGEND_TOP });
-  rows.push({ html: frameHtml(roof, m), height: roof.height + 2 * m.framePad + 2 });
+  rows.push({ html: frameHtml(roof, m, '', toneClassOf(bands.indexOf(roofBand))), height: roof.height + 2 * m.framePad + 2 });
   rows.push({ html: connHtml(routes.connectors[0], 0), height: routes.connectors[0]?.height ?? 0 });
   wides.forEach((layer, position) => {
-    rows.push({ html: frameHtml(layer, m), height: layer.height + 2 * m.framePad + 2 });
+    rows.push({ html: frameHtml(layer, m, '', toneClassOf(bands.indexOf(wideBands[position]))), height: layer.height + 2 * m.framePad + 2 });
     const connector = routes.connectors[position + 1];
     if (connector) rows.push({ html: connHtml(connector, 0), height: connector.height });
   });
   const coreHtml = cores
     .map((layer, position) => {
       const connector = routes.connectors[1 + wides.length + position];
-      return frameHtml(layer, m) + (connector && position < cores.length - 1 ? connHtml(connector, 0) : '');
+      return frameHtml(layer, m, '', toneClassOf(bands.indexOf(coreBands[position]))) + (connector && position < cores.length - 1 ? connHtml(connector, 0) : '');
     })
     .join('');
   if (cores.length) {
     rows.push({
       html: `<div class="main" style="height:${bodyHeight}px;grid-template-columns:${PILLAR_W}px minmax(0,1fr) ${PILLAR_W}px">${
-        pillarLayers[0] ? pillarColumn(pillarLayers[0]) : '<div></div>'
-      }<div class="core">${coreHtml}</div>${pillarLayers[1] ? pillarColumn(pillarLayers[1]) : '<div></div>'}</div>`,
+        pillarLayers[0] ? pillarColumn(pillarLayers[0], toneClassOf(bands.indexOf(pillars[0]))) : '<div></div>'
+      }<div class="core">${coreHtml}</div>${pillarLayers[1] ? pillarColumn(pillarLayers[1], toneClassOf(bands.indexOf(pillars[1]))) : '<div></div>'}</div>`,
       height: bodyHeight,
     });
   }
   const lastConnector = routes.connectors[routes.connectors.length - 1] ?? { edges: [], height: 6 };
   rows.push({ html: columnedConnHtml(lastConnector), height: lastConnector.height });
-  rows.push({ html: frameHtml(base, m, ' base'), height: base.height + 2 * m.framePad + 4 });
+  rows.push({ html: frameHtml(base, m, ' base', toneClassOf(bands.indexOf(baseBand))), height: base.height + 2 * m.framePad + 4 });
   return {
     style: 'foundation',
     rows,
@@ -699,10 +700,10 @@ function bandCss(): string {
 .bands{display:flex;flex-direction:column;align-items:stretch}
 .sp{flex:0 0 auto}
 .layer{display:grid;grid-template-columns:${CHIP_W}px minmax(0,1fr);gap:${CHIP_GAP}px;align-items:stretch;flex:0 0 auto}
-.chip{box-sizing:border-box;height:100%;border-radius:8px;background:var(--stroke);color:#fff;font-size:${FONT.band}px;line-height:${LINE.band}px;font-weight:700;display:flex;align-items:center;justify-content:center;text-align:center;padding:2px 4px;overflow-wrap:break-word;word-break:normal;white-space:normal}
+.chip{box-sizing:border-box;height:100%;border-radius:8px;background-color:var(--stroke);background-image:var(--tone-bg);background-size:var(--tone-size);border-style:var(--tone-border);color:#fff;font-size:${FONT.band}px;line-height:${LINE.band}px;font-weight:700;display:flex;align-items:center;justify-content:center;text-align:center;padding:2px 4px;overflow-wrap:break-word;word-break:normal;white-space:normal}
 .body{min-width:0;display:flex;flex-direction:column;gap:var(--cell-gap)}
 .row{display:grid;gap:var(--cell-gap);align-items:stretch;min-width:0}
-.cell{box-sizing:border-box;border:${CELL_BORDER}px solid var(--stroke);background:var(--fill);border-radius:8px;padding:var(--pad-y) var(--pad-x);display:flex;flex-direction:column;justify-content:center;gap:${TITLE_SUB_GAP}px;min-width:0}
+.cell{box-sizing:border-box;border:${CELL_BORDER}px solid var(--stroke);background-color:var(--fill);background-image:var(--tone-bg);background-size:var(--tone-size);border-style:var(--tone-border);border-radius:8px;padding:var(--pad-y) var(--pad-x);display:flex;flex-direction:column;justify-content:center;gap:${TITLE_SUB_GAP}px;min-width:0}
 .cell .ct{font-size:${FONT.node}px;line-height:${LINE.node}px;font-weight:600;color:var(--ink);overflow-wrap:break-word;word-break:normal;white-space:normal}
 .cell .cs{font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);overflow-wrap:break-word;word-break:normal;white-space:normal}
 .grp{position:relative;box-sizing:border-box;border:1px solid var(--rule);background:#F8FAFC;border-radius:10px;min-width:0}
@@ -807,7 +808,7 @@ export function bandFitWarning(spec: DiagramSpec): string[] {
   const limit = FIGURE_HEIGHT_CAP_PX.structure / 0.75;
   if (height <= limit) return [];
   return [
-    `结构图「${spec.title}」有 ${bandsOf(spec).length} 层，天然高 ${height}px，超过结构图上限 ${FIGURE_HEIGHT_CAP_PX.structure}px 的 ${Math.round((height / limit) * 100)}%，按上限缩放后图内最小字会小于 9pt`,
+    `结构图「${spec.title}」有 ${bandsOf(spec).length} 层，天然高 ${height}px，超过结构图上限 ${FIGURE_HEIGHT_CAP_PX.structure}px 的 ${Math.round((height / limit) * 100)}%，按上限缩放后图内最小字会小于 9.5pt`,
   ];
 }
 

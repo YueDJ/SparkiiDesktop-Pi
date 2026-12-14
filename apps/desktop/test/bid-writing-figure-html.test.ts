@@ -224,7 +224,7 @@ describe('toHtml — 布局盒、四类模板、单一视觉规范', () => {
     expect(html).toContain('flex:');
   });
 
-  it('视觉规范单一：字号刻度 14/13/12（梯底 12px = 9pt），颜色只来自 EXPORT_PALETTE', () => {
+  it('视觉规范单一：字号刻度 14/13/12.67（梯底 12.67px = 9.5pt），颜色只来自 EXPORT_PALETTE', () => {
     for (const palette of ['blue', 'green', 'orange'] as const) {
       const html = toHtml(spec({ ...ARCH, style: { palette } })).html;
       const stroke = EXPORT_PALETTE.canvas[palette].stroke;
@@ -238,8 +238,8 @@ describe('toHtml — 布局盒、四类模板、单一视觉规范', () => {
       }
     }
     const html = toHtml(spec(ARCH)).html;
-    // 梯底 12px（见 《视觉规范》第 2 批：图内最小字号 9pt），11.5px = 8.625pt 已被移除。
-    for (const size of ['font-size:14px', 'font-size:13px', 'font-size:12px']) {
+    // 梯底 12.67px（P2-5：图内最小字号 9.5pt），11.5px = 8.625pt 已被移除。
+    for (const size of ['font-size:14px', 'font-size:13px', 'font-size:12.67px']) {
       expect(html).toContain(size);
     }
     expect(html).toContain('font-family:"Microsoft YaHei"');
@@ -253,7 +253,7 @@ describe('toHtml — 布局盒、四类模板、单一视觉规范', () => {
     const flow = toHtml(spec(FLOW)).html;
     // 流程图没有 group：按边的层级排（4 个节点 4 层），没有分组标签。
     expect([...flow.matchAll(/class="chip"/g)]).toHaveLength(0);
-    expect(flow.match(/class="band"/g)).toHaveLength(4);
+    expect(flow.match(/class="band(?: tone-\d+)?"/g)).toHaveLength(4);
   });
 
   it('TB / LR 两种版式都支持（流程图仍在用；架构/拓扑已改走分层带）', () => {
@@ -435,7 +435,7 @@ describe('连接件：每条边都画成箭头（拓扑不再压成「关系：A
     expect(html).not.toContain('关系：');
     expect(countOf(html, 'class="stem') + countOf(html, 'class="peer"')).toBe(tower.edges.length);
     // 30 层天然比 375px 高：不夹平（夹平会把字挤出去），改为导出体检点名。
-    expect(figureWarnings(tower).join(' ')).toContain('9pt');
+    expect(figureWarnings(tower).join(' ')).toContain('9.5pt');
     expect(bandFitWarning(tower)).toHaveLength(1);
   });
 });
@@ -675,7 +675,7 @@ describe('架构/拓扑：等宽分层带（A 默认；拓扑有横切层时 B�
     expect(new Set(counts.map((count) => Math.round(bandCellWidth(BAND_CONTENT_WIDTH, count, 6)))).size).toBeGreaterThan(1);
   });
 
-  it('图内最小字 ≥ 9pt（12px）：任何 font-size 都不低于梯底，且不印标题/统计/单位', () => {
+  it('图内最小字 ≥ 9.5pt（12.67px）：任何 font-size 都不低于梯底，且不印标题/统计/单位', () => {
     for (const [name, input] of [['arch', ARCH], ['topo', TOPO], ['extreme', EXTREME]] as const) {
       const html = toHtml(spec(input)).html;
       const sizes = [...html.matchAll(/font-size:(\d+(?:\.\d+)?)px/g)].map((match) => Number(match[1]));
@@ -730,7 +730,8 @@ describe('架构/拓扑：等宽分层带（A 默认；拓扑有横切层时 B�
   it('sequence 逐字节不变；flowchart 自 2026-12-14 起换成一step一行的流程版（哈希随之更新）', () => {
     // 基线取自 main @ 7f107c7 的 toHtml 输出（重构前记录，见 spike/arch-redesign/out/.guard-hashes.json）。
     // 时序图的**几何**未变；哈希变的是共用样式表（`.peer` 里的节点名方块已删、新增 `.flow`）。
-    expect(sha256(toHtml(spec(SEQ)).html)).toBe('2ca63357eaa9ee52aebe97296b55aaad083683e3c3e9a6686e5527e3cb43e4dc');
+    // P2-5/P2-6 改了共用样式（字号梯底 12.67px、黑白 tone-0…5 第二编码），逐字节哈希随之更新。
+    expect(sha256(toHtml(spec(SEQ)).html)).toBe('1a445577b1ad4cc3fb97c741b1aa85882fa488677c0a4c6b23cc9f5123d67f3d');
     // 流程图：本次修图表质量（甘特时间轴/架构铺满/连线标签）把 flowchart 从“一 行 3~4 个节点 +
     // 对等链路条”改成“一步一行 + 整宽卡片”，逐字节变是改动的**目的**，所以这里只锁“同一 spec 两次
     // 生成同一份”（确定性），不再锁老字节。

@@ -18,6 +18,37 @@ const CANVAS = {
 
 const NEUTRAL = { line: '#94A3B8', rule: '#E2E8F0', lifeline: '#CBD5E1' } as const;
 
+/**
+ * P2-6 黑白打印的**第二编码**（明度 + 纹理 + 线型）。
+ *
+ * 结构图/流程图按分组下标套 .tone-0…5：fill 的灰阶亮度依次变深（243→155，
+ * 相邻差 14–21，旧值 ≤10），并叠加斜纹/点纹/横纹/交叉纹与实/虚/点边框；
+ * 黑白打印或复印后仍能分辨每一组。颜色是浅色导出资产，不跟 UI 主题。
+ */
+export const GRAY_TONES = [
+  { fill: '#F7FAFF', border: 'solid', size: 'auto', pattern: 'none' },
+  {
+    fill: '#EDF4FF', border: 'solid', size: 'auto',
+    pattern: 'repeating-linear-gradient(45deg, transparent 0 6px, rgba(15,23,42,.20) 6px 8px)',
+  },
+  {
+    fill: '#E1EDFF', border: 'dashed', size: '8px 8px',
+    pattern: 'radial-gradient(rgba(15,23,42,.30) 1.1px, transparent 1.3px)',
+  },
+  {
+    fill: '#D4E3FB', border: 'dashed', size: 'auto',
+    pattern: 'repeating-linear-gradient(0deg, transparent 0 5px, rgba(15,23,42,.22) 5px 7px)',
+  },
+  {
+    fill: '#C6D8F5', border: 'dotted', size: 'auto',
+    pattern: 'repeating-linear-gradient(-45deg, transparent 0 5px, rgba(15,23,42,.22) 5px 7px), repeating-linear-gradient(45deg, transparent 0 5px, rgba(15,23,42,.14) 5px 7px)',
+  },
+  {
+    fill: '#B9CEEF', border: 'dotted', size: 'auto',
+    pattern: 'repeating-linear-gradient(90deg, transparent 0 5px, rgba(15,23,42,.22) 5px 7px), repeating-linear-gradient(0deg, transparent 0 5px, rgba(15,23,42,.16) 5px 7px)',
+  },
+] as const;
+
 export const EXPORT_PALETTE = {
   background: '#FFFFFF',
   text: '#1E293B',
@@ -32,8 +63,13 @@ export const EXPORT_PALETTE = {
    * 中性线色——系列超过 3 个时宁可借中性灰，也不另起一套色板（打印/黑白仍靠纹理区分）。
    */
   series: [CANVAS.blue.stroke, CANVAS.green.stroke, CANVAS.orange.stroke, '#475569', NEUTRAL.line] as const,
-  /** 数据来源小字（图右下角）：比次要色再淡一档，不抢坐标轴数字。 */
-  source: '#8A8F98',
+  /**
+   * 数据来源小字（图右下角）+ 表下注 + 封面占位框：P1-5 从 `#8A8F98`（白底 3.25:1）
+   * 提到 `#6B7280`（白底 4.83:1，WCAG AA 正文 ≥4.5:1）；三处语义同一灰。
+   */
+  source: '#6B7280',
+  /** P2-6 黑白第二编码的灰阶色（同一份来源，图表测试的白名单也读它）。 */
+  tones: GRAY_TONES,
   /** .drawio 默认节点样式；与内嵌图的 blue 组一致。 */
   drawio: { fill: '#EFF6FF', stroke: '#2563EB' },
 } as const;

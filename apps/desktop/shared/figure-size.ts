@@ -20,8 +20,8 @@
  *
  * ## 最小字号与缩放的冲突
  *
- * 图是位图：缩放多少，图里的字就跟着缩多少。出图模板的字号梯底现在是 12px
- * （12 × 0.75 = **9pt**），所以图在**天然尺寸**下就已经贴着 9pt 下限；再往下缩，
+ * 图是位图：缩放多少，图里的字就跟着缩多少。出图模板的字号梯底现在是 12.67px
+ * （12.67 × 0.75 ≈ **9.5pt**），所以图在**天然尺寸**下就已经贴着 9.5pt 下限；再往下缩，
  * 字就一定小于 9pt。规范的处理办法是「优先保字号：把高度上限放宽一档，并记一条
  * warning」，所以这里给出一条**放宽阶梯**：一档一档往上试，直到字能读为止，
  * 最宽到第 1 批的 512px。连 512 都守不住 9pt 时（图天然就比 512 还高）按 512 收尾：
@@ -72,10 +72,10 @@ export const FIGURE_PAGE_FIT_PX = FIGURE_CAP_BASIS_PX;
 export const PX_TO_PT = 0.75;
 
 /** 出图模板字号梯的底（`shared/figures/figure-frame.ts` 的 `FONT.sub`），逻辑 px @96dpi。 */
-export const FIGURE_MIN_FONT_PX = 12;
+export const FIGURE_MIN_FONT_PX = 12.67;
 
-/** 图内最小字号（pt）：9pt = 小五号。 */
-export const FIGURE_MIN_FONT_PT = 9;
+/** 图内最小字号（pt）：小五 9pt 是旧红线，P2-5 把目标提到 **9.5pt**（离 8.625 有 0.875 余量）。 */
+export const FIGURE_MIN_FONT_PT = 9.5;
 
 /** 字号比较的容差（px → pt 的取整误差，0.05pt 以内不算破线）。 */
 const FONT_PT_EPSILON = 0.05;

@@ -41,3 +41,6 @@ apps/desktop/src/types/*.js.map
 
 # P0 真机测量工作区（一次性脚本 + 显式指向本仓库的 workspacePath）
 .p0-measure/
+
+# P1/P2 真机副本（项目 + 数据目录，绝不入库）
+tmp-real/

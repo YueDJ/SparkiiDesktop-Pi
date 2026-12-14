@@ -29,9 +29,9 @@ export interface IncompleteItem {
   reason: string;
 }
 
-/** 一处待人工替换的素材（占位图 / 封面字段）。 */
+/** 一处待人工替换的素材（占位图 / 表格待填列 / 封面字段）。 */
 export interface PendingMaterialItem {
-  code: 'FIGURE_PLACEHOLDER' | 'COVER_FIELD';
+  code: 'FIGURE_PLACEHOLDER' | 'TABLE_PLACEHOLDER' | 'COVER_FIELD';
   /** 素材名 / 字段名（写进清单的那句话）。 */
   label: string;
   /** 在哪儿（`第 3 章` / `封面`）。 */
@@ -269,7 +269,27 @@ function chapterTitleOf(chapter: number, chapters: Map<number, string>): string 
   return chapters.get(chapter) ?? `第 ${chapter} 章`;
 }
 
-/** 待人工替换清单：占位图（每个图块一处）+ 封面字段。 */
+/**
+ * 需要显式占位的金额/税率型列（P2-4）：表 1-2 报价表的三列金额全空——
+ * 留空在纸上看起来像「漏填」，模板占位必须是显式的 `________`，并进待替换清单。
+ */
+export const TABLE_AMOUNT_HEADER = /(?:金额|税率|单价|合价|总价)/;
+
+/** 表格里哪些列属于「金额型且有空单元格」——返回列下标（空数组 = 不需要占位）。 */
+export function pendingTableColumns(header: string[], rows: string[][]): number[] {
+  const columns: number[] = [];
+  for (let col = 0; col < header.length; col += 1) {
+    if (!TABLE_AMOUNT_HEADER.test(header[col] ?? '')) continue;
+    const hasEmpty = rows.some((row) => {
+      const value = String(row[col] ?? '').trim();
+      return value === '';
+    });
+    if (hasEmpty) columns.push(col);
+  }
+  return columns;
+}
+
+/** 待人工替换清单：占位图（每个图块一处）+ 表格待填列 + 封面字段。 */
 export function pendingMaterials(
   input: ExportReadinessInput,
   coverFields: string[],
@@ -290,18 +310,44 @@ export function pendingMaterials(
       hint: 'A4 扫描件，300dpi',
     });
   }
+  for (const [index, block] of blocks.entries()) {
+    if (block.kind !== 'table') continue;
+    const columns = pendingTableColumns(block.header, block.rows);
+    if (columns.length === 0) continue;
+    const caption = numbering.blockCaption.get(index);
+    const fields = columns
+      .map((col) => openlessHeaderOf(block.header[col] ?? ''))
+      .filter(Boolean)
+      .join('/');
+    items.push({
+      code: 'TABLE_PLACEHOLDER',
+      label: `${caption ? `${caption.label} ${caption.text}` : '表格'}（${fields}列待填）`,
+      where: chapterTitleOf(block.chapter, chapters),
+      hint: '按报价表逐项填写，页面上已用 ________ 显式占位',
+    });
+  }
   for (const field of coverFields) {
     items.push({ code: 'COVER_FIELD', label: field, where: '封面' });
   }
   return items;
 }
 
+/** 列名去掉括号里的单位：`不含税金额（元）` → `不含税金额`。 */
+function openlessHeaderOf(header: string): string {
+  return String(header ?? '').replace(/[（(].*?[）)]\s*$/, '').trim();
+}
+
 /** 清单的一行话（弹窗 / 复制 / 主界面摘要共用同一句）。 */
 export function pendingMaterialsSummary(items: PendingMaterialItem[]): string {
   const figures = items.filter((item) => item.code === 'FIGURE_PLACEHOLDER').length;
+  const tables = items.filter((item) => item.code === 'TABLE_PLACEHOLDER').length;
   const cover = items.filter((item) => item.code === 'COVER_FIELD').length;
   if (items.length === 0) return '共 0 处素材待人工替换';
-  const parts = [figures > 0 ? `占位图 ${figures} 处` : '', cover > 0 ? `封面字段 ${cover} 处` : '']
+  const parts = [
+    figures > 0 ? `占位图 ${figures} 处` : '',
+    tables > 0 ? `表格字段 ${tables} 处` : '',
+    cover > 0 ? `封面字段 ${cover} 处` : '',
+  ]
     .filter(Boolean)
     .join(' + ');
   return `共 ${items.length} 处素材待人工替换（${parts}）`;
@@ -311,7 +357,9 @@ export function pendingMaterialsSummary(items: PendingMaterialItem[]): string {
 export function pendingMaterialsPayload(items: PendingMaterialItem[]): string {
   return items
     .map((item, index) => {
-      const kind = item.code === 'COVER_FIELD' ? '封面字段' : '素材占位图';
+      const kind = item.code === 'COVER_FIELD'
+        ? '封面字段'
+        : item.code === 'TABLE_PLACEHOLDER' ? '表格待填' : '素材占位图';
       const hint = item.hint ? ` · 建议 ${item.hint}` : '';
       return `${index + 1}. [${kind}] 《${item.where}》 ${item.label}${hint}`;
     })

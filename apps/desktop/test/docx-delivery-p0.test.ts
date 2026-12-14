@@ -93,7 +93,7 @@ describe('P0-2 封面不再印 pending: 字面量', () => {
     const { r, xml } = await compile({ deliverable: true, tocPages: PAGES });
     expect(r.ok).toBe(true);
     expect(xml).not.toContain('pending:');
-    for (const label of ['正本或副本', '文件类型（技术标 / 商务标）', '招标编号', '投标人全称（盖章）', '投标日期']) {
+    for (const label of ['正本或副本', '文件类型（技术标 / 商务标）', '采购编号', '投标人全称（盖章）', '投标日期']) {
       expect(xml).toContain(`此处填写：${label}`);
     }
     // 它们进「待人工替换」清单（封面字段 5 处）。

@@ -41,6 +41,14 @@ export function normalizeMatchText(text: string): string {
     .toLowerCase();
 }
 
+/**
+ * 物理页（PDF 1-based，含封面/目录）→ 正文节里印出来的页码（P1-11：正文另起节从 1）。
+ * 封面 + 目录共占 `bodyStartPage - 1` 页，所以正文第 1 页 = `physical = bodyStartPage`。
+ */
+export function bodyDisplayPage(physicalPage: number, bodyStartPage: number): number {
+  return Math.max(1, physicalPage - Math.max(1, bodyStartPage) + 1);
+}
+
 /** 点线一行：4 个以上的「.」/「·」或 2 个以上的「…」（目录页的特征）。 */
 const DOT_LEADER = /(?:\.{4,}|·{3,}|…{2,})/;
 

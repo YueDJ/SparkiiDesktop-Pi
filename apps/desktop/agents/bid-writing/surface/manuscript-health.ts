@@ -30,7 +30,8 @@ import {
   unresolvedFigureBlocks,
   type ManuscriptStructure,
 } from '../../../shared/manuscript/resolve.js';
-import { isStructuralLine, matchHeadingLine } from '../../../shared/manuscript/parse.js';
+import { isStructuralLine, matchHeadingLine, parseTableBlock } from '../../../shared/manuscript/parse.js';
+import { TABLE_CAPTION_LINE } from '../../../shared/manuscript/refs.js';
 
 export interface HealthChapter {
   /** 章节标题（导出体检里报给人的名字）。 */
@@ -51,7 +52,10 @@ export type HealthCode =
   | 'EMPTY_CHAPTER'
   | 'PLACEHOLDER_LEAK'
   | 'FIGURE_UNRESOLVED'
-  | 'BOILERPLATE';
+  | 'BOILERPLATE'
+  | 'TABLE_CAPTION_MISSING'
+  | 'TERM_INCONSISTENT'
+  | 'TYPOGRAPHY';
 
 /** 一条命中。定位必须够人直接跳过去：章名 + 行号 + ≤40 字片段。 */
 export interface ManuscriptFinding {
@@ -81,6 +85,9 @@ export const CODE_LABEL: Record<HealthCode, string> = {
   PLACEHOLDER_LEAK: '残留占位语法',
   FIGURE_UNRESOLVED: '图表未出图',
   BOILERPLATE: '空话密度',
+  TABLE_CAPTION_MISSING: '表题缺标题',
+  TERM_INCONSISTENT: '术语不一致',
+  TYPOGRAPHY: '文字层排版',
 };
 
 const CODE_SEVERITY: Record<HealthCode, HealthSeverity> = {
@@ -94,6 +101,9 @@ const CODE_SEVERITY: Record<HealthCode, HealthSeverity> = {
   PLACEHOLDER_LEAK: 'medium',
   FIGURE_UNRESOLVED: 'high',
   BOILERPLATE: 'low',
+  TABLE_CAPTION_MISSING: 'medium',
+  TERM_INCONSISTENT: 'medium',
+  TYPOGRAPHY: 'low',
 };
 
 const CODE_SUGGESTION: Record<HealthCode, string> = {
@@ -107,6 +117,9 @@ const CODE_SUGGESTION: Record<HealthCode, string> = {
   PLACEHOLDER_LEAK: '把 pending:/空引用换成真实图块或删掉整句占位',
   FIGURE_UNRESOLVED: '补回图源让管线重编，或删掉这条图引用后再导出',
   BOILERPLATE: '把空话换成本项目的具体做法、指标和责任人',
+  TABLE_CAPTION_MISSING: '在表格上方补一行「表：标题」，导出时表题不能只有编号',
+  TERM_INCONSISTENT: '同一份文件统一称呼（封面/正文/公告用同一个：如「采购编号」）',
+  TYPOGRAPHY: '中文用全角弯引号、句末标点后不加空格、连接号用 - 或「至」、破折号用 ——',
 };
 
 const SEVERITY_RANK: Record<HealthSeverity, number> = { high: 0, medium: 1, low: 2 };
@@ -658,6 +671,81 @@ export function boilerplateFindings(chapter: HealthChapter): ManuscriptFinding[]
   return out;
 }
 
+// ── TABLE_CAPTION_MISSING ───────────────────────────────────────────────────
+
+/** P1-2：表格上方没有「表：标题」行（导出兜底用节标题，但仍要提醒作者补准确标题）。 */
+export function tableCaptionFindings(chapter: HealthChapter): ManuscriptFinding[] {
+  const out: ManuscriptFinding[] = [];
+  const lines = cleanLines(chapter.markdown);
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!TABLE_ROW.test(lines[i])) continue;
+    const table = parseTableBlock(lines, i);
+    if (!table) continue;
+    let cursor = i - 1;
+    while (cursor >= 0 && (!lines[cursor].trim() || isStructuralLine(lines[cursor].trim()))) cursor -= 1;
+    const previousIsCaption = cursor >= 0 && TABLE_CAPTION_LINE.test(lines[cursor].trim());
+    if (!previousIsCaption) {
+      out.push(finding(chapter, 'TABLE_CAPTION_MISSING', i + 1, snippetOf(lines[i].trim())));
+    }
+    i = table.next - 1;
+  }
+  return out;
+}
+
+// ── TERM_INCONSISTENT ───────────────────────────────────────────────────────
+
+const TERM_GROUPS: readonly (readonly string[])[] = [
+  ['招标编号', '采购编号'],
+];
+
+/** P2-8：同一份稿里混用同义术语（至少「招标编号 / 采购编号」）。 */
+export function termConsistencyFindings(chapters: HealthChapter[]): ManuscriptFinding[] {
+  const out: ManuscriptFinding[] = [];
+  for (const group of TERM_GROUPS) {
+    const seen = new Map<string, { chapter: HealthChapter; line: number; excerpt: string }>();
+    for (const chapter of chapters) {
+      for (const [index, raw] of cleanLines(chapter.markdown).entries()) {
+        for (const term of group) {
+          if (seen.has(term) || !raw.includes(term)) continue;
+          seen.set(term, { chapter, line: index + 1, excerpt: snippetOf(raw) });
+        }
+      }
+    }
+    if (seen.size < 2) continue;
+    const terms = [...seen.keys()];
+    const first = seen.get(terms[0])!;
+    const second = seen.get(terms[1])!;
+    out.push(finding(second.chapter, 'TERM_INCONSISTENT', second.line, second.excerpt, {
+      suggestion: `${CODE_SUGGESTION.TERM_INCONSISTENT}（本文同时出现：${terms.join(' / ')}；首处《${first.chapter.title}》第 ${first.line} 行）`,
+    }));
+  }
+  return out;
+}
+
+// ── TYPOGRAPHY ──────────────────────────────────────────────────────────────
+
+const ASCII_QUOTE = /"/;
+const SPACE_AFTER_STOP = /[。！？；：][ \t\u3000]+[\u4e00-\u9fff]/;
+const SINGLE_EM_DASH = /(?<!—)—(?!—)/;
+
+/** P1-8 / P2-2 / P2-3：引号、句末空格、单破折号（导出期会归一，这里提醒源稿统一）。 */
+export function typographyFindings(chapter: HealthChapter): ManuscriptFinding[] {
+  const lines = cleanLines(chapter.markdown);
+  const hit = (pattern: RegExp): number => lines.findIndex((line) => pattern.test(line));
+  const problems: string[] = [];
+  let at = -1;
+  const quoteLine = hit(ASCII_QUOTE);
+  if (quoteLine >= 0) { problems.push('半角双引号'); at = quoteLine; }
+  const spaceLine = hit(SPACE_AFTER_STOP);
+  if (spaceLine >= 0) { problems.push('句末标点后空格'); if (at < 0) at = spaceLine; }
+  const dashLine = hit(SINGLE_EM_DASH);
+  if (dashLine >= 0) { problems.push('单破折号/连接号未分级'); if (at < 0) at = dashLine; }
+  if (at < 0) return [];
+  return [finding(chapter, 'TYPOGRAPHY', at + 1, snippetOf(lines[at].trim()), {
+    suggestion: `${CODE_SUGGESTION.TYPOGRAPHY}（本章：${problems.join('、')}）`,
+  })];
+}
+
 // ── 汇总 ────────────────────────────────────────────────────────────────────
 
 /**
@@ -690,9 +778,12 @@ export function manuscriptHealthFindings(
     findings.push(...figureDupFindingsWithCorpus(chapter, tableCorpus));
     findings.push(...placeholderLeakFindings(chapter));
     findings.push(...boilerplateFindings(chapter));
+    findings.push(...tableCaptionFindings(chapter));
+    findings.push(...typographyFindings(chapter));
   }
   findings.push(...numberConflictFindings(chapters));
   findings.push(...emptyChapterFindings(chapters));
+  findings.push(...termConsistencyFindings(chapters));
   if (context.structure) {
     findings.push(...figureUnresolvedFindings(context.structure, context.hasBytes));
   }

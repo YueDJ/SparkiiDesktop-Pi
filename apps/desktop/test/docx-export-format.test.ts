@@ -186,9 +186,11 @@ describe('封面', () => {
     const r = await compileDocx([{ title: '投标函', markdown: '投标函正文。' }], [], '智慧园区投标文件');
     expect(r.ok).toBe(true);
     const xml = zipText(r.docx!, 'word/document.xml');
-    // 封面只有标题：正文另起一页，否则封面会和正文挤在同一页。
-    expect(xml).toContain('<w:pageBreakBefore/>');
-    expect(xml.indexOf('<w:pageBreakBefore/>')).toBeLessThan(xml.indexOf('投标函正文。'));
+    // P1-11：封面与正文各占一节，靠 section break nextPage 换页（不再用段落 pageBreakBefore）。
+    expect(xml.match(/<w:sectPr/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+    expect(xml).toContain('<w:type w:val="nextPage"/>');
+    // 封面节的分节符（第一个 sectPr）在正文之前：正文落在下一节而不是同一页。
+    expect(xml.indexOf('<w:sectPr')).toBeLessThan(xml.indexOf('投标函正文。'));
   });
 });
 
@@ -202,14 +204,14 @@ describe('页脚页码', () => {
     const withFields = footers.filter((xml) => fieldInstructions(xml).includes('PAGE'));
     expect(withFields.length).toBe(1);
     const footer = withFields[0];
-    expect(fieldInstructions(footer)).toEqual(expect.arrayContaining(['PAGE', 'NUMPAGES']));
+    expect(fieldInstructions(footer)).toEqual(expect.arrayContaining(['PAGE', 'SECTIONPAGES']));
     expect(footer).toContain('第');
     expect(footer).toContain('共');
 
-    // 封面（首页）不显示页码：titlePage + 一个不带页码域的首页页脚。
+    // P1-11：封面单独一节、无页眉页脚（空 footer 部件），不再用 titlePage。
     const doc = zipText(r.docx!, 'word/document.xml');
-    expect(doc).toContain('<w:titlePg/>');
-    const firstPageFooters = footers.filter((xml) => !fieldInstructions(xml).includes('PAGE'));
-    expect(firstPageFooters.length).toBeGreaterThan(0);
+    expect(doc.match(/<w:sectPr/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+    const emptyFooters = footers.filter((xml) => !fieldInstructions(xml).includes('PAGE'));
+    expect(emptyFooters.length).toBeGreaterThan(0);
   });
 });

@@ -130,9 +130,10 @@ describe('目录：标题目录 + 图目录 + 表目录同页', () => {
     expect(result.ok).toBe(true);
     const xml = zipText(result.docx!, 'word/document.xml');
     const list = (title: string) => paragraphs(xml).find((p) => textOf(p) === title);
-    // 标题目录本身另起一页（封面之后）。
+    // P1-11：标题目录在单独一节（section break nextPage），不再靠段落 pageBreakBefore。
     expect(list('目录')).toBeTruthy();
-    expect(list('目录')!).toContain('pageBreakBefore');
+    expect(list('目录')!).not.toContain('pageBreakBefore');
+    expect(xml).toContain('<w:type w:val="nextPage"/>');
     for (const title of ['图目录', '表目录']) {
       const paragraph = list(title);
       expect(paragraph, title).toBeTruthy();

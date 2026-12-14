@@ -142,12 +142,12 @@ describe('数据图：类型注册与出图', () => {
     expect(off).not.toContain('柱状图');
     const html = toHtml(spec({ ...BAR, showInnerTitle: true })).html;
     expect(html).toContain('font-size:14px');
-    expect(html).toContain('font-size:12px');
+    expect(html).toContain('font-size:12.67px');
     expect(html).toContain('font-family:"Microsoft YaHei"');
     expect(html).toContain('单位：台（套）');
     expect(html).toContain('class="hd"');
     expect(html).toContain('class="kind"');
-    // 来源必须是右下角的小字：宋体 12px（= 9pt）+ 指定灰（与标题开关无关）
+    // 来源必须是右下角的小字：宋体 12.67px（= 9.5pt）+ 指定灰（与标题开关无关）
     expect(html).toContain('class="fsrc"');
     expect(html).toContain('font-family:"SimSun","宋体"');
     expect(html).toContain(EXPORT_PALETTE.source);
@@ -160,6 +160,7 @@ describe('数据图：类型注册与出图', () => {
       EXPORT_PALETTE.neutral.line, EXPORT_PALETTE.neutral.rule, EXPORT_PALETTE.neutral.lifeline,
       ...EXPORT_PALETTE.series,
       ...Object.values(EXPORT_PALETTE.canvas).flatMap((entry) => [entry.fill, entry.stroke, entry.text]),
+      ...EXPORT_PALETTE.tones.map((tone) => tone.fill),
     ]);
     for (const [name, input] of ALL) {
       const html = toHtml(spec(input)).html;

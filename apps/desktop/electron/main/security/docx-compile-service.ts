@@ -68,7 +68,7 @@ import type { TocPageTarget } from '../../../shared/manuscript/toc-pages.js';
 import {
   incompleteStateItems,
   pendingMaterials,
-  tocTargets,
+  pendingTableColumns,
   type IncompleteItem,
   type PendingMaterialItem,
 } from '../../../shared/manuscript/export-readiness.js';
@@ -209,6 +209,13 @@ const TABLE_WIDTH_DXA = BODY_WIDTH_TWIP;
  * 那会让 3 行表比正文段落高出一截，一页少放两行。
  */
 export const TABLE_CELL_MARGIN_DXA = 108;
+
+/**
+ * 单元格上下内边距（twip）= **40**（2pt）。P2-1：旧口径上下写 0，五号字贴着表格
+ * 横线；规范 §八-7 给了 `tblCellMar 上下 40 twip`，行高由单倍行距定，不再叠一层
+ * 夸张的上下留白。
+ */
+export const TABLE_CELL_VERTICAL_MARGIN_DXA = 40;
 
 /**
  * 一列的最小宽度（twip）＝ 左右单元格边距（108×2）＋ 五号字**两个汉字**（≈ 420）。
@@ -357,9 +364,26 @@ export function columnWidths(
     const longest = Math.max(displayWidth(cell), ...rows.map((r) => displayWidth(r[ci] ?? '')));
     return Math.min(48, Math.max(4, longest));
   });
-  // 每列的下限按**它自己的表头**算（第 3 批）；列多到版心均分连下限都分不到时
-  // （列数 > 9）下限让位于版心，绝不反过来撑破版心。
-  const floors = header.map((cell) => Math.min(columnFloorDxa(cell), Math.floor(total / columns)));
+  // 每列的下限按**它自己的表头**算（第 3 批）；P1-4 再加一条：**列内短词不许被劈开**。
+  // 如「设备产权与移交」「税费与发票」这类 ≤8 个汉字的整句单元格，列宽必须装得下
+  // 整个词（p1 表 9-1 有 6 处词内断行）。长段落不参与这个下限，否则表格必爆。
+  const SHORT_CELL_MAX_UNITS = 16;
+  const contentFloor = (col: number): number => {
+    let max = 0;
+    for (const row of rows) {
+      const value = String(row[col] ?? '').trim();
+      if (!value || value === '^' || value === '<') continue;
+      const units = displayWidth(value);
+      if (units > SHORT_CELL_MAX_UNITS) continue;
+      max = Math.max(max, units * TABLE_HALF_CJK_DXA + TABLE_CELL_MARGIN_DXA * 2);
+    }
+    return max;
+  };
+  // 列多到版心均分连下限都分不到时（列数 > 9）下限让位于版心，绝不反过来撑破版心。
+  const floors = header.map((cell, col) => Math.min(
+    Math.max(columnFloorDxa(cell), contentFloor(col)),
+    Math.floor(total / columns),
+  ));
   const pinned = new Array<boolean>(columns).fill(false);
   let widths: number[] = [...floors];
   for (;;) {
@@ -510,7 +534,7 @@ export async function compileDocx(
       Table, TableRow, TableCell, WidthType, BorderStyle, Footer, Header, PageNumber, ShadingType,
       TableLayoutType, ExternalHyperlink, LevelFormat, Tab,
       TabStopType, LeaderType, VerticalMergeType, BookmarkStart, BookmarkEnd,
-      bookmarkUniqueNumericIdGen,
+      bookmarkUniqueNumericIdGen, SectionType, NumberFormat,
     } = await import('docx');
     const byRef = new Map(images.map((i) => [i.ref.replace(/\\/g, '/'), i.data]));
     const imageData = (ref: string) => byRef.get(ref) ?? byRef.get(ref.replace(/^\.\//, ''));
@@ -526,6 +550,11 @@ export async function compileDocx(
     const numbering = structure.numbering;
     // 图题/表题与正文引用：导出期静态重排（不用 SEQ/REF 域，WPS 下域不刷新）。
     const resolved = resolveReferences(blocks, numbering);
+    /**
+     * 图目录只列真图（P2-7）：`pending-*` 素材占位不进图目录——上一版 35 条图目录里
+     * 28 条是「授权代表近期社保证明」这类素材名，看起来像清单不像技术标。
+     */
+    const realFigures = numbering.figures.filter((entry) => !entry.name.startsWith('pending-'));
     /**
      * 一级标题的印刷文本（P0-3）：`第 3 章 供应商资格与资信证明`。
      * 正文 H1、目录行、图目录/表目录同源：三处不可能各说各话。
@@ -554,6 +583,8 @@ export async function compileDocx(
       }
       const caption = numbering.blockCaption.get(index);
       if (!caption) continue;
+      // 素材占位图不进图目录（P2-7），也不占目录页码定位。
+      if (block.kind === 'image' && caption.name.startsWith('pending-')) continue;
       pageTargets.push({
         key: caption.bookmark,
         text: [caption.label, caption.text].filter(Boolean).join(' '),
@@ -788,12 +819,18 @@ export async function compileDocx(
           insideHorizontal: line(GRID_BORDER.inner),
           insideVertical: line(GRID_BORDER.inner),
         };
+      // P2-4：报价表的金额/税率列留空看起来像漏填——显式写 `________` 占位，
+      // 右对齐（C4 数字列口径），并在待替换清单里单独点名。
+      const placeholderCols = new Set(pendingTableColumns(block.header, block.rows));
       const rows = merged.rows.map((row, ri) => {
         let col = 0;
         const cells = row.map((cell) => {
+          const colIndex = col;
           const span = Math.min(cell.colSpan, Math.max(1, widths.length - col));
           const width = widths.slice(col, col + span).reduce((a, b) => a + b, 0);
-          const cellAlign = block.align[col] ?? 'left';
+          const isPlaceholderCell = ri > 0 && span === 1 && !cell.text.trim() && placeholderCols.has(colIndex);
+          const cellText = isPlaceholderCell ? '________' : cell.text;
+          const cellAlign = placeholderCols.has(colIndex) ? 'right' : (block.align[col] ?? 'left');
           // C8：合并表头（跨列且在第一行）居中加粗 + 下框线，否则评审分不清
           // 「一个跨 3 列的表头」和「后面 2 列空着」。
           const mergedHeader = ri === 0 && span > 1;
@@ -814,7 +851,7 @@ export async function compileDocx(
               // C3：表内单倍行距（五号字 1.5 倍 → 行盒 ≈21pt， 3 行表高约 +40%）。
               spacing: { line: SINGLE_LINE_TWIP, lineRule: 'auto', before: 0, after: 0 },
               indent: { firstLineChars: 0, firstLine: 0 },
-              children: inlineRuns(cell.text, { bold: ri === 0, size: profile.tableTextSizeHalfPt }),
+              children: inlineRuns(cellText, { bold: ri === 0, size: profile.tableTextSizeHalfPt }),
             })],
           });
         });
@@ -833,11 +870,12 @@ export async function compileDocx(
         width: { size: tableWidth, type: WidthType.DXA },
         layout: TableLayoutType.FIXED,
         columnWidths: widths,
-        // 单元格内边距**显式写进 docx**（左右 108 twip = 0.19cm，上下 0）：
-        // 不写这块时 WPS 12 按 0 处理，表头文字紧贴边框（第 3 批的真机毛病）。
+        // 单元格内边距**显式写进 docx**（左右 108 twip = 0.19cm，上下 40 twip = 2pt）：
+        // 不写这块时 WPS 12 按 0 处理，表头文字紧贴边框（第 3 批的真机毛病）；
+        // 上下 0 会让五号字贴着横线（P2-1），给 2pt 呼吸。
         margins: {
-          top: 0,
-          bottom: 0,
+          top: TABLE_CELL_VERTICAL_MARGIN_DXA,
+          bottom: TABLE_CELL_VERTICAL_MARGIN_DXA,
           left: TABLE_CELL_MARGIN_DXA,
           right: TABLE_CELL_MARGIN_DXA,
         },
@@ -945,15 +983,17 @@ export async function compileDocx(
       // 中部：投标文件 + 文件类型。
       coverLine('投标文件', { font: profile.headingFont, size: coverSize.doc, before: 960 }),
       ...coverPlaceholder('文件类型（技术标 / 商务标）', { before: 240 }),
-      // 下 1/3：招标编号（有 projectCode 就印，没有就占位框）。
+      // 下 1/3：采购编号（与公告/正文用词统一；P2-8 旧口径在这里写「招标编号」）。
       ...(projectCode
-        ? [coverLine(`招标编号：${projectCode}`, { font: profile.font, size: coverSize.meta, before: 2400 })]
-        : coverPlaceholder('招标编号', { before: 2400 })),
+        ? [coverLine(`采购编号：${projectCode}`, { font: profile.font, size: coverSize.meta, before: 2400 })]
+        : coverPlaceholder('采购编号', { before: 2400 })),
       // 下 1/4：投标人名称（盖章位）。
       ...coverPlaceholder('投标人全称（盖章）', { before: 600 }),
       // 最下：成文日期（中文数字写法：二〇二五年十二月）。
       ...coverPlaceholder('投标日期（例：二〇二五年十二月）', { before: 1200 }),
     ];
+    /** 封面单独一节：无页眉页脚、不占正文页码（P1-11）。 */
+    const coverEnd = children.length;
 
     // ── 目录（与图目录同构：标题行 + TAB 点线 + **静态页码**）────────────
     // P0-1：目录页码**不是 PAGEREF 域**（WPS 12 不刷域，本项目已踩过两次；
@@ -974,18 +1014,18 @@ export async function compileDocx(
         text: TOC_TITLE,
         heading: HeadingLevel.HEADING_1,
         alignment: AlignmentType.CENTER,
-        pageBreakBefore: true,
       }));
       for (const entry of toc) {
-        const left = (entry.level - 1) * 320;
+        // P2-7：层级明显化——一级加粗、每级缩进 2 字 480 twip、目录行单倍行距。
+        const left = (entry.level - 1) * 480;
         children.push(new Paragraph({
           indent: { left, firstLineChars: 0, firstLine: 0 },
-          spacing: { after: 60 },
+          spacing: { after: 60, line: SINGLE_LINE_TWIP, lineRule: 'auto' },
           // 右制表位固定在版心右边界（twip）：制表位是从左页边距算的，不随段落缩进移动，
-          // 所以一/二/三级目录的点线都停在同一条竖线上（从缩进里再减一次会让二级短 320）。
+          // 所以一/二/三级目录的点线都停在同一条竖线上。
           tabStops: [{ type: TabStopType.RIGHT, position: bodyWidthDxa, leader: LeaderType.DOT }],
           children: [
-            ...inlineRuns(entry.text),
+            ...inlineRuns(entry.text, { bold: entry.level === 1 }),
             ...tocPageRuns(entry.bookmark),
           ],
         }));
@@ -1007,7 +1047,7 @@ export async function compileDocx(
       for (const entry of entries) {
         children.push(new Paragraph({
           indent: { firstLineChars: 0, firstLine: 0 },
-          spacing: { after: 60 },
+          spacing: { after: 60, line: SINGLE_LINE_TWIP, lineRule: 'auto' },
           // 点线到版心右边界（twip）：`图 1-1 系统总体架构 ...... 3`
           tabStops: [{ type: TabStopType.RIGHT, position: bodyWidthDxa, leader: LeaderType.DOT }],
           children: [
@@ -1021,22 +1061,19 @@ export async function compileDocx(
     // 于是「目录 / 图目录+表目录」两页各空掉一半（真机 54.9% + 53.7%）。三份清单
     // 本来就都是点线 + 页码，装得下就同页；装不下时由 Word 自己顺排到下一页。
     // 没有标题目录（单章节稿子）时才需要自己另起一页，否则会顶着封面。
-    if (numbering.figures.length > 0) captionList('图目录', numbering.figures, !hasToc);
-    if (numbering.tables.length > 0) captionList('表目录', numbering.tables, !hasToc && numbering.figures.length === 0);
+    if (realFigures.length > 0) captionList('图目录', realFigures, !hasToc);
+    if (numbering.tables.length > 0) captionList('表目录', numbering.tables, !hasToc && realFigures.length === 0);
+    /** 目录/图目录/表目录单独一节（P1-11）：罗马页码独立序列，正文另起一节从第 1 页。 */
+    const frontEnd = children.length;
 
-    // 为保可读性（图内最小字号 9pt）超出建议高度的图：汇总成**一条**体检，
+    // 为保可读性（图内最小字号 9.5pt）超出建议高度的图：汇总成**一条**体检，
     // 不让每张数据图都在导出体检里刷一行（那样用户就不看了）。
     const oversizedFigures: Array<{ label: string; height: number; suggested: number }> = [];
 
     // ── 正文 ────────────────────────────────────────────────────────────────
-    // 封面只放标题，正文一律另起一页（封面是第一页，不跟正文挤在一起）。
-    let firstBody = true;
+    // 正文另起一节（P1-11：section break nextPage 自动换页，不再用段落 pageBreakBefore）。
     for (const [index, block] of blocks.entries()) {
-      const breakBefore = firstBody && block.kind !== 'table' && block.kind !== 'image';
-      if (firstBody && (block.kind === 'table' || block.kind === 'image')) {
-        children.push(new Paragraph({ pageBreakBefore: true, children: [] }));
-      }
-      firstBody = false;
+      const breakBefore = false;
       const caption = numbering.blockCaption.get(index);
       const text = resolved.text.get(index) ?? ('text' in block ? block.text : '');
       // 表格下沿与后续正文之间留 12pt（profile.blockGap）：正文不顶着表格下框线开始。
@@ -1175,7 +1212,7 @@ export async function compileDocx(
       const more = oversizedFigures.length > 3 ? ` 等 ${oversizedFigures.length} 张` : '';
       warnings.push(
         `这 ${oversizedFigures.length} 张图超出建议高度（${oversizedFigures[0].suggested}px）：` +
-        `${names}${more} 为保可读性（图内最小字号 9pt）已放宽高度上限；要更矮的图需改出图模板。`,
+        `${names}${more} 为保可读性（图内最小字号 9.5pt）已放宽高度上限；要更矮的图需改出图模板。`,
       );
     }
 
@@ -1185,18 +1222,32 @@ export async function compileDocx(
       children: [new Paragraph({
         alignment: AlignmentType.CENTER,
         indent: { firstLineChars: 0, firstLine: 0 },
-        border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: '000000', space: 1 } },
+        // P1-10：页眉下框线 0.75pt(sz 6) → 0.5pt(sz 4)，规范 E4 建议值。
+        border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: '000000', space: 1 } },
         children: [new TextRun({ text: headerText, font: profile.font, size: profile.headerSizeHalfPt })],
       })],
     });
-    const coverHeader = new Header({ children: [new Paragraph({ children: [] })] });
+    const emptyHeader = new Header({ children: [new Paragraph({ children: [] })] });
 
-    // ── 页脚：第 X 页 / 共 Y 页（宋体 9pt，封面不显示）────────────────────
-    // 「封面不计页码」：页码从 0 开始，正文首页才是第 1 页。NUMPAGES 始终含封面，
-    // 所以这种模式下不再写「共 Y 页」——宁可少一句，也不能印一个比实际多 1 的总页数。
+    // ── 页脚（P1-11 分节）：封面无页眉页脚；目录用罗马数字独立序列；正文从第 1 页。
+    // 正文的「共 Y 页」用 SECTIONPAGES（本节页数），不能再写 NUMPAGES——它含封面与目录。
     const footerType = { font: profile.font, size: profile.footerSizeHalfPt };
     const countCover = profile.pageNumbering.countCover;
-    const pageFooter = profile.pageNumbering.shown
+    const emptyFooter = new Footer({ children: [new Paragraph({ children: [] })] });
+    const frontFooter = profile.pageNumbering.shown
+      ? new Footer({
+        children: [new Paragraph({
+          alignment: AlignmentType.CENTER,
+          indent: { firstLineChars: 0, firstLine: 0 },
+          children: [
+            new TextRun({ text: '第 ', ...footerType }),
+            new TextRun({ children: [PageNumber.CURRENT], ...footerType }),
+            new TextRun({ text: ' 页', ...footerType }),
+          ],
+        })],
+      })
+      : emptyFooter;
+    const bodyFooter = profile.pageNumbering.shown
       ? new Footer({
         children: [new Paragraph({
           alignment: AlignmentType.CENTER,
@@ -1207,15 +1258,14 @@ export async function compileDocx(
             ...(countCover
               ? [
                 new TextRun({ text: ' 页 / 共 ', ...footerType }),
-                new TextRun({ children: [PageNumber.TOTAL_PAGES], ...footerType }),
+                new TextRun({ children: [PageNumber.TOTAL_PAGES_IN_SECTION], ...footerType }),
                 new TextRun({ text: ' 页', ...footerType }),
               ]
               : [new TextRun({ text: ' 页', ...footerType })]),
           ],
         })],
       })
-      : new Footer({ children: [new Paragraph({ children: [] })] });
-    const coverFooter = new Footer({ children: [new Paragraph({ children: [] })] });
+      : emptyFooter;
 
     // ── 样式：中文投标默认规格（字体三元组 + 小四 + 1.5 倍行距 + 首行缩进 2 字）──
     // B4：标题段间距梯度（上松下紧）——段前 > 段后，标题才「属于」下面的正文。
@@ -1285,24 +1335,56 @@ export async function compileDocx(
           }],
         })),
       },
-      sections: [{
-        properties: {
-          titlePage: true,
-          page: {
-            size: {
-              width: profile.page.width,
-              height: profile.page.height,
-              orientation: profile.page.orientation,
-            },
-            margin: { ...profile.margins },
-            // 封面不计页码：正文首页 = 第 1 页（封面被 titlePage 隐藏了页脚，但它仍占一页）。
-            ...(countCover ? {} : { pageNumbers: { start: 0 } }),
+      sections: (() => {
+        const pageBase = {
+          size: {
+            width: profile.page.width,
+            height: profile.page.height,
+            orientation: profile.page.orientation,
           },
-        },
-        headers: { default: pageHeader, first: coverHeader },
-        footers: { default: pageFooter, first: coverFooter },
-        children,
-      }],
+          margin: { ...profile.margins },
+        };
+        const coverChildren = children.slice(0, coverEnd);
+        const frontChildren = children.slice(coverEnd, frontEnd);
+        const bodyChildren = children.slice(frontEnd);
+        const sections: Array<import('docx').ISectionOptions> = [{
+          properties: { page: pageBase },
+          headers: { default: emptyHeader },
+          footers: { default: emptyFooter },
+          children: coverChildren,
+        }];
+        if (frontChildren.length > 0) {
+          sections.push({
+            properties: {
+              type: SectionType.NEXT_PAGE,
+              page: {
+                ...pageBase,
+                ...(profile.pageNumbering.shown
+                  ? { pageNumbers: { start: 1, formatType: NumberFormat.LOWER_ROMAN } }
+                  : {}),
+              },
+            },
+            headers: { default: pageHeader },
+            footers: { default: frontFooter },
+            children: frontChildren,
+          });
+        }
+        sections.push({
+          properties: {
+            type: SectionType.NEXT_PAGE,
+            page: {
+              ...pageBase,
+              ...(profile.pageNumbering.shown
+                ? { pageNumbers: { start: 1, formatType: NumberFormat.DECIMAL } }
+                : {}),
+            },
+          },
+          headers: { default: pageHeader },
+          footers: { default: bodyFooter },
+          children: bodyChildren,
+        });
+        return sections;
+      })(),
     });
     const docx = await Packer.toBuffer(doc);
     // 「共 N 处素材待人工替换」清单（P0-4）：占位图 + 封面字段。
@@ -1318,7 +1400,7 @@ export async function compileDocx(
       labels: labelsOf(numbering),
       materials,
       tocTargets: pageTargets,
-      tocEntryCount: toc.length + numbering.figures.length + numbering.tables.length,
+      tocEntryCount: toc.length + realFigures.length + numbering.tables.length,
     };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error), warnings: [] };

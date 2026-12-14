@@ -19,6 +19,7 @@ import {
   TABLE_CAPTION_LINE,
   TABLE_NOTE_LINE,
 } from './refs.js';
+import { normalizeTypography } from './typography.js';
 
 // ── 块边界 ──────────────────────────────────────────────────────────────────
 
@@ -289,6 +290,15 @@ export function parseTableBlock(lines: string[], start: number): TableBlock | nu
   return { header, align: inferAlign(header, rows, separator), rows, next: i };
 }
 
+/** 表题缺省时的兜底标题：取最近的节标题（去掉前面的 1.1 编号），没有就用章标题。 */
+function fallbackTableCaption(lastHeading: string, sectionTitle: string): string {
+  const source = (lastHeading || sectionTitle).trim();
+  const cleaned = source
+    .replace(/^\s*(?:第\s*[0-9一二三四五六七八九十百]+\s*章|[0-9]+(?:\.[0-9]+)*)[.、．\s]*/, '')
+    .trim();
+  return normalizeTypography(cleaned || source || '未命名表格');
+}
+
 /** Markdown subset → blocks. Section titles become level-1 headings. */
 export function parseManuscript(chapters: ManuscriptChapter[]): ManuscriptBlock[] {
   const blocks: ManuscriptBlock[] = [];
@@ -296,10 +306,46 @@ export function parseManuscript(chapters: ManuscriptChapter[]): ManuscriptBlock[
     // 章号优先用调用方给的一级章号（8.3 → 8），缺省才是章节下标 + 1。
     const given = Number(section.number);
     const chapter = Number.isInteger(given) && given > 0 ? given : sectionIndex + 1;
-    const title = String(section.title ?? '').trim();
+    const title = normalizeTypography(String(section.title ?? '').trim());
     if (title) blocks.push({ kind: 'heading', level: 1, text: title, chapter });
     let leadBlock = true;
     const lines = normalizeNewlines(String(section.markdown ?? '')).split('\n');
+    /**
+     * P1-1：正文里只有 `###` 没有 `##` 时（本项目 10 章 50 节全是 `###`），
+     * Markdown 的层级是断的——按「最小可用层级」上提一档：3→2、4→3。
+     * 这样二级标题真的落到 Heading2（黑体四号 14pt），而不是与正文同号的 Heading3。
+     * 有 `##` 的正常稿子完全不动。
+     *
+     * 层级判定要**先去掉开头重复的章标题**：阅读态用 `stripRepeatedChapterHeading()`
+     * 去掉它再解析，导出态在循环里跳过它；两边若各自按原始行判断，会一个 3 级一个 2 级
+     * （2026-12-15 的 parity 测试就是这么炸的）。
+     */
+    const levelEntries: Array<{ level: number; text: string }> = [];
+    let levelFirst = true;
+    for (const raw of lines) {
+      const text = raw.trim();
+      if (!text || text.startsWith('<!--')) continue;
+      if (levelFirst && isRepeatedLeadingHeading(text, title)) { levelFirst = false; continue; }
+      levelFirst = false;
+      const heading = matchHeadingLine(text);
+      if (heading) levelEntries.push({ level: heading.level, text: heading.text });
+    }
+    const levels = levelEntries.map((entry) => entry.level);
+    // 只有当 `###` 的编号本身就是「x.y」（二级）时才上提；`### 8.3.1` 是真正的三级，
+    // 不能因为稿子里没有 `##` 就把它提成二级（导出章节归并的单测钉住这一条）。
+    const numericDepth = (text: string): number => {
+      const match = /^\s*(\d+(?:\.\d+)*)/.exec(text);
+      return match ? match[1].split('.').length : 0;
+    };
+    const compactable = levelEntries.filter((entry) => entry.level >= 3);
+    const compactHeadings = !levels.includes(2)
+      && compactable.length > 0
+      && compactable.every((entry) => numericDepth(entry.text) <= entry.level - 1);
+    const displayLevel = (level: 1 | 2 | 3 | 4): 1 | 2 | 3 | 4 => {
+      if (!compactHeadings) return level;
+      return level >= 3 ? ((level - 1) as 1 | 2 | 3 | 4) : level;
+    };
+    let lastHeading = title;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
       if (!line) continue;
@@ -316,12 +362,16 @@ export function parseManuscript(chapters: ManuscriptChapter[]): ManuscriptBlock[
           caption = previous.text.replace(TABLE_CAPTION_LINE, '$1').trim();
           blocks.pop();
         }
-        blocks.push({ kind: 'table', header: table.header, align: table.align, rows: table.rows, caption, chapter });
+        // P1-2：表题必填——源稿漏写 `表：` 时用所在小节标题兜底，绝不让「表 X-Y」空着。
+        if (!caption) caption = fallbackTableCaption(lastHeading, title);
+        const header = table.header.map((cell) => normalizeTypography(cell));
+        const rows = table.rows.map((row) => row.map((cell) => normalizeTypography(cell)));
+        blocks.push({ kind: 'table', header, align: table.align, rows, caption, chapter });
         // 表下注：表格块下方紧跟的 `[^表 x-x] 数据来源：…`（中间允许空行）。
         let cursor = table.next;
         while (cursor < lines.length && !lines[cursor].trim()) cursor += 1;
         const note = TABLE_NOTE_LINE.exec(lines[cursor]?.trim() ?? '');
-        const noteText = note ? note[1].trim().replace(/^注\s*[：:]\s*/, '').trim() : '';
+        const noteText = note ? normalizeTypography(note[1].trim().replace(/^注\s*[：:]\s*/, '').trim()) : '';
         if (noteText) {
           blocks.push({ kind: 'tableNote', text: noteText, chapter });
           i = cursor;
@@ -332,7 +382,7 @@ export function parseManuscript(chapters: ManuscriptChapter[]): ManuscriptBlock[
       }
       const img = IMAGE_BLOCK_LINE.exec(line);
       if (img) {
-        blocks.push({ kind: 'image', alt: img[1], ref: img[2].trim(), chapter });
+        blocks.push({ kind: 'image', alt: normalizeTypography(img[1]), ref: img[2].trim(), chapter });
         continue;
       }
       const h = matchHeadingLine(line);
@@ -341,26 +391,28 @@ export function parseManuscript(chapters: ManuscriptChapter[]): ManuscriptBlock[
         // 就是同一行字出现两次。只丢这个开头的重复标题，其余一律不动。
         // 判定与阅读态同一个函数（`plainChapterTitle`），口径不许分叉。
         if (first && isRepeatedLeadingHeading(line, title)) continue;
-        blocks.push({ kind: 'heading', level: h.level, text: h.text, chapter });
+        const headingText = normalizeTypography(h.text);
+        blocks.push({ kind: 'heading', level: displayLevel(h.level), text: headingText, chapter });
+        lastHeading = headingText;
         continue;
       }
       const bullet = /^[-*]\s+(.*)$/.exec(line);
       if (bullet) {
-        blocks.push({ kind: 'bullet', text: bullet[1], chapter });
+        blocks.push({ kind: 'bullet', text: normalizeTypography(bullet[1]), chapter });
         continue;
       }
       // Ordered list: 1. / 1) — rendered as a real Word numbered list.
       const ordered = /^\d{1,2}[.)]\s+(.*)$/.exec(line);
       if (ordered) {
-        blocks.push({ kind: 'ordered', text: ordered[1], chapter });
+        blocks.push({ kind: 'ordered', text: normalizeTypography(ordered[1]), chapter });
         continue;
       }
       const quote = /^>\s?(.*)$/.exec(line);
       if (quote && quote[1].trim()) {
-        blocks.push({ kind: 'quote', text: quote[1], chapter });
+        blocks.push({ kind: 'quote', text: normalizeTypography(quote[1]), chapter });
         continue;
       }
-      blocks.push({ kind: 'paragraph', text: line, chapter });
+      blocks.push({ kind: 'paragraph', text: normalizeTypography(line), chapter });
     }
   }
   return blocks;

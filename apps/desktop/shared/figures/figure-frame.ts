@@ -11,21 +11,28 @@
  *
  * 这里只放**两个渲染物共用**的东西：不写任何结构图/数据图专属的布局。
  */
-import { EXPORT_PALETTE } from './figure-palette.js';
+import { EXPORT_PALETTE, GRAY_TONES } from './figure-palette.js';
+export { GRAY_TONES } from './figure-palette.js';
 /** 只用到 `title` 与 `style.palette`；`import type` 编译后没有运行时依赖。 */
 import type { DiagramSpec } from './figure-converter.js';
 
 /**
  * 字号刻度来自 `packages/theme`（font.size-*），导出物固定浅色，不跟 UI 主题。
  *
- * 规范第 2 批（图内最小字号 9pt）：梯底从 11.5px（= 8.625pt）提到 **12px**——
- * 12 × 0.75 = 9pt（小五）。图缩小后字号只会更小，所以梯底就是打印下限，
- * 不能再留一个 8.625pt 的台阶（那是圆整的产物，不是可读的字）。
- * 梯子：14（图题）/ 13（节点）/ 12（次要文字、刻度）。
+ * 2026-12-15（P2-5）：梯底从 12px（9.00pt，离 8.625 红线只差 0.375）提到 **12.67px**
+ * （12.67 × 0.75 = 9.50pt）。打印倍率 1.000 时图内最小字就是 9.50pt；图再缩小由
+ * `fitFigureSize()` 按 9pt 红线守住。
+ * 梯子：14（图题）/ 13（节点）/ 12.67（次要文字、刻度、层名）。
  */
-export const FONT = { title: 14, kind: 12, node: 13, sub: 12, band: 12 } as const;
+export const FONT = { title: 14, kind: 12.67, node: 13, sub: 12.67, band: 12.67 } as const;
 /** 整数行高：浏览器算出来的行盒高度是整数，布局盒高度才可推算。 */
 export const LINE = { title: 18, kind: 16, node: 17, sub: 16, band: 16 } as const;
+
+/** band 下标 → 灰阶第二编码类名（6 档循环）。 */
+export function toneClassOf(index: number): string {
+  const n = GRAY_TONES.length;
+  return `tone-${((index % n) + n) % n}`;
+}
 
 export const PAD_TOP = 2;
 export const PAD_BOTTOM = 6;
@@ -221,10 +228,14 @@ export function paletteOf(spec: DiagramSpec): { fill: string; stroke: string; te
 export function baseCss(spec: DiagramSpec, width: number): string {
   const palette = paletteOf(spec);
   const neutral = EXPORT_PALETTE.neutral;
+  const toneCss = GRAY_TONES.map((tone, index) =>
+    `.tone-${index}{--fill:${tone.fill};--tone-bg:${tone.pattern};--tone-size:${tone.size};--tone-border:${tone.border}}`,
+  ).join('\n');
   return `
-:root{--fill:${palette.fill};--stroke:${palette.stroke};--ink:${palette.text};--ink2:${EXPORT_PALETTE.textSecondary};--line:${neutral.line};--rule:${neutral.rule};--lane:${neutral.lifeline};--src:${EXPORT_PALETTE.source}}
+:root{--fill:${palette.fill};--stroke:${palette.stroke};--tone-bg:none;--tone-size:auto;--tone-border:solid;--ink:${palette.text};--ink2:${EXPORT_PALETTE.textSecondary};--line:${neutral.line};--rule:${neutral.rule};--lane:${neutral.lifeline};--src:${EXPORT_PALETTE.source}}
 html,body{margin:0;padding:0;background:${EXPORT_PALETTE.background}}
 body{width:${width}px;color:var(--ink);font-family:"Microsoft YaHei","微软雅黑","PingFang SC","Hiragino Sans GB","Noto Sans CJK SC",sans-serif;-webkit-font-smoothing:antialiased}
+${toneCss}
 .fig{width:${width}px;box-sizing:border-box;padding:${PAD_TOP}px 0 ${PAD_BOTTOM}px;display:flex;flex-direction:column;align-items:stretch}
 .hd{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:0 0 8px;border-bottom:1px solid var(--rule);margin-bottom:12px}
 .hd.r{justify-content:flex-end}

@@ -3,7 +3,7 @@
  *
  * 钉住五件事：
  *  1. 语法：表格块**下方紧跟**一行 `[^表 8-1] 数据来源：…` 就是表下注（位置定语义）；
- *  2. 视觉：小五宋体 9pt（`w:sz 18`）+ 灰 `8A8F98`（与图下「数据来源」同一视觉）+ 左对齐；
+ *  2. 视觉：小五宋体 9pt（`w:sz 18`）+ 灰 `6B7280`（白底 4.83:1，P1-5；与图下「数据来源」同一视觉）+ 左对齐；
  *  3. 间距：与表格 3pt（`w:before 60`）；
  *  4. 印刷面：`[^…]` 锚与行首「注：」都不印出来；
  *  5. 不抢正文：没跟在表格后面的 `[^…]` 行仍是普通正文段，原样保留。
@@ -44,7 +44,7 @@ describe('表下注（C7）', () => {
     const note = paragraphWith(document, '数据来源：input/requirements.json 第 3 条');
     expect(note, 'note paragraph').toBeTruthy();
     expect(note!).toContain('<w:sz w:val="18"/>'); // 9pt
-    expect(note!).toContain('w:color w:val="8A8F98"');
+    expect(note!).toContain('w:color w:val="6B7280"');
     expect(note!).toContain('<w:jc w:val="left"/>');
     expect(note!).toContain('w:before="60"'); // 3pt
     // 锚与「注：」都不印。

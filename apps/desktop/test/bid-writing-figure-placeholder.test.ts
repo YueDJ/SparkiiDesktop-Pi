@@ -108,7 +108,7 @@ describe('占位图模板', () => {
     // 第 2 条：占位不替未来的扫描件占满整页（换真图后 Word 自己重排）。
     expect(html).toContain(PLACEHOLDER_REFLOW_HINT);
     expect(PLACEHOLDER_REFLOW_HINT).toContain('实际素材可能占整页');
-    expect(html).toContain('1.5px dashed #8A8F98');
+    expect(html).toContain('1.5px dashed #6B7280');
     expect(html).toContain('#F7F8FA');
     // 素材名里的 & 之类必须转义（不能把标题区拆坏）。
     expect(renderPlaceholderHtml('A&B 证书').html).toContain('此处插入：A&amp;B 证书');

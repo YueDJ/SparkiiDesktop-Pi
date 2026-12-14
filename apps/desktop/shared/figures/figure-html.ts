@@ -34,7 +34,7 @@
 import { isDataFigure, type DiagramSpec, type GraphEdge, type GraphNode } from './figure-converter.js';
 import { FIGURE_BODY_WIDTH_PX, figurePrintScale } from '../figure-print.js';
 import { FIGURE_HEIGHT_CAP_PX, figureRelaxLadder } from '../figure-size.js';
-import { FOOT_BOX, FONT, LINE, PAD_BOTTOM, PAD_TOP, esc, figureShell, frameHeight, headOf, headerHeight, lineCount, textWidth, type Head } from './figure-frame.js';
+import { FOOT_BOX, FONT, LINE, PAD_BOTTOM, PAD_TOP, esc, figureShell, frameHeight, headOf, headerHeight, lineCount, textWidth, toneClassOf, type Head } from './figure-frame.js';
 import { chartFigure, dataUnitOf } from './figure-chart-html.js';
 import { bandFitWarning, toBandHtml } from './figure-band-html.js';
 
@@ -679,7 +679,7 @@ function flowHtml(layout: FlowLayout, hasChips: boolean): string {
       if (position < band.rows.length - 1) cells.push(conn(row));
       row += 1;
     });
-    parts.push(`<div class="band">${hasChips ? chipHtml(band.label) : ''}<div class="rows">${cells.join('')}</div></div>`);
+    parts.push(`<div class="band ${toneClassOf(bandIndex)}">${hasChips ? chipHtml(band.label) : ''}<div class="rows">${cells.join('')}</div></div>`);
     // 带与带之间的缝：放在两块带之间（色块不该跨到下一个组里）。
     if (bandIndex < layout.bands.length - 1) parts.push(conn(row - 1));
   });
@@ -731,7 +731,7 @@ function structureCss(): string {
 .body.flow{flex-direction:column;gap:0}
 .stack{flex:1 1 0;min-width:0;display:flex;flex-direction:column}
 .band{display:flex;align-items:stretch;gap:${BAND_GAP}px;flex:0 0 auto}
-.chip,.chipcol{box-sizing:border-box;border-radius:8px;background:var(--stroke);color:#fff;font-size:${FONT.band}px;line-height:${LINE.band}px;font-weight:700;text-align:center;overflow-wrap:break-word;word-break:normal;white-space:normal}
+.chip,.chipcol{box-sizing:border-box;border-radius:8px;background-color:var(--stroke);background-image:var(--tone-bg);background-size:var(--tone-size);border-style:var(--tone-border);color:#fff;font-size:${FONT.band}px;line-height:${LINE.band}px;font-weight:700;text-align:center;overflow-wrap:break-word;word-break:normal;white-space:normal}
 .chip{flex:0 0 ${CHIP_W}px;display:flex;align-items:center;justify-content:center;padding:2px}
 .chip.blank{background:transparent}
 .chipcol{padding:4px 3px}
@@ -741,7 +741,7 @@ function structureCss(): string {
 .flow .rows .conn{margin-left:0}
 .row{display:flex;align-items:stretch;gap:var(--gap)}
 .row.solo{justify-content:center}
-.box{flex:1 1 0;min-width:0;max-width:100%;box-sizing:border-box;border:1.5px solid var(--stroke);background:var(--fill);border-radius:8px;padding:var(--pad-y) 9px;display:flex;flex-direction:column;justify-content:center;gap:3px;min-height:var(--min-node-h)}
+.box{flex:1 1 0;min-width:0;max-width:100%;box-sizing:border-box;border:1.5px solid var(--stroke);background-color:var(--fill);background-image:var(--tone-bg);background-size:var(--tone-size);border-style:var(--tone-border);border-radius:8px;padding:var(--pad-y) 9px;display:flex;flex-direction:column;justify-content:center;gap:3px;min-height:var(--min-node-h)}
 .box .t{font-size:${FONT.node}px;line-height:${LINE.node}px;font-weight:700;color:var(--ink);overflow-wrap:break-word;word-break:normal;white-space:normal}
 .box .t.nowrap{white-space:nowrap}
 .box .s{font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);overflow-wrap:break-word;word-break:normal;white-space:normal}
@@ -773,7 +773,7 @@ function structureCss(): string {
 .connlr .ln.up::after{right:auto;left:0;border-left:0;border-right:7px solid var(--line)}
 .seqgrid{flex:1 1 auto;position:relative;display:grid;grid-template-columns:repeat(var(--lanes),minmax(0,1fr));row-gap:14px;padding-bottom:2px}
 .lifeline{position:absolute;top:0;bottom:0;width:1px;background:var(--lane);left:calc((var(--i) + 0.5) * 100% / var(--lanes))}
-.phead{position:relative;z-index:1;margin:0 6px;box-sizing:border-box;border:1.5px solid var(--stroke);background:var(--fill);border-radius:8px;padding:6px 8px;display:flex;flex-direction:column;justify-content:center;gap:3px;min-height:42px;text-align:center}
+.phead{position:relative;z-index:1;margin:0 6px;box-sizing:border-box;border:1.5px solid var(--stroke);background-color:var(--fill);background-image:var(--tone-bg);background-size:var(--tone-size);border-style:var(--tone-border);border-radius:8px;padding:6px 8px;display:flex;flex-direction:column;justify-content:center;gap:3px;min-height:42px;text-align:center}
 .phead .t{font-size:${FONT.node}px;line-height:${LINE.node}px;font-weight:700;overflow-wrap:break-word;word-break:normal;white-space:normal}
 .phead .s{font-size:${FONT.sub}px;line-height:${LINE.sub}px;color:var(--ink2);overflow-wrap:break-word;word-break:normal;white-space:normal}
 .msg{position:relative;z-index:1;display:flex;flex-direction:column;justify-content:center;gap:2px;min-width:0}
@@ -861,7 +861,7 @@ function bodyHtmlFor(
       const boxes = column.nodes
         .map((item) => boxHtml(item.node, nodeWeight(item.node), true, column.width - CARD_INSET))
         .join('');
-      parts.push(`<div class="colstack">${chip}${boxes}${peersHtml(column.peers)}</div>`);
+      parts.push(`<div class="colstack ${toneClassOf(position)}">${chip}${boxes}${peersHtml(column.peers)}</div>`);
       const channel = lr.channels[position];
       if (channel) parts.push(lrChannelHtml(channel));
     });
@@ -991,7 +991,7 @@ function flowFitWarning(spec: DiagramSpec): string[] {
   const cap = flowHeightCap();
   if (figure.total <= cap) return [];
   return [
-    `结构图「${spec.title}」有 ${spec.nodes.length} 个步骤，天然高 ${Math.ceil(figure.total)}px，超过 9pt 红线的最高图高 ${cap}px（缩放后图内最小字会小于 9pt）`,
+    `结构图「${spec.title}」有 ${spec.nodes.length} 个步骤，天然高 ${Math.ceil(figure.total)}px，超过 9.5pt 红线的最高图高 ${cap}px（缩放后图内最小字会小于 9.5pt）`,
   ];
 }
 

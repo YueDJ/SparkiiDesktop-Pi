@@ -66,18 +66,20 @@ describe('docx 版式地基', () => {
     expect(heading3).toContain('<w:sz w:val="24"/>');
   });
 
-  it('页眉：项目名 宋体 9pt 居中 + 下框线，封面（首页）不显示', async () => {
+  it('页眉：项目名 宋体 9pt 居中 + 0.5pt 下框线（P1-10），封面单独一节无页眉页脚', async () => {
     const { bytes, names, document } = await compile('正文。', '某某市政务云平台建设项目');
-    const headerName = names.find((n) => /^word\/header\d+\.xml$/.test(n));
-    expect(headerName).toBeDefined();
-    const header = zipText(bytes, headerName!);
-    expect(header).toContain('某某市政务云平台建设项目');
+    const headerNames = names.filter((n) => /^word\/header\d+\.xml$/.test(n));
+    const header = headerNames.map((n) => zipText(bytes, n)).find((xml) => xml.includes('某某市政务云平台建设项目'));
+    expect(header).toBeDefined();
     expect(header).toContain('w:eastAsia="宋体"');
     expect(header).toContain('<w:sz w:val="18"/>');
     expect(header).toContain('<w:pBdr>');
     expect(header).toContain('<w:bottom w:val="single"');
-    // titlePage：首页页眉/页脚是另一份（空白）。
-    expect(document).toContain('<w:titlePg/>');
+    // P1-10：下框线 sz 4 = 0.5pt（旧口径 sz 6 = 0.75pt）。
+    expect(header).toContain('w:sz="4"');
+    // P1-11：封面是单独一节（section break nextPage），不再靠 titlePage。
+    expect(document.match(/<w:sectPr/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+    expect(document).toContain('<w:type w:val="nextPage"/>');
   });
 
   it('表宽/列宽之和等于版心宽 8669，不压右页边距', async () => {

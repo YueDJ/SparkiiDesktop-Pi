@@ -1,0 +1,214 @@
+[
+  {
+    "name": "emergency-flow",
+    "type": "flowchart",
+    "canvas": {
+      "w": 577,
+      "h": 448
+    },
+    "minFontPx": 12.67,
+    "minFontText": "发现",
+    "printScale": 1,
+    "minFontPt": 9.5,
+    "overlaps": 0,
+    "worstOverlap": null,
+    "fillWidth": 100,
+    "fillHeight": 98.2,
+    "margins": {
+      "top": 2,
+      "right": 0,
+      "bottom": 6,
+      "left": 0
+    },
+    "scrollHeight": 448,
+    "edgeLabels": [
+      "不合格",
+      "合格"
+    ],
+    "expectEdgeLabels": 2,
+    "ganttTicks": []
+  },
+  {
+    "name": "impl-org",
+    "type": "architecture",
+    "canvas": {
+      "w": 577,
+      "h": 356
+    },
+    "minFontPx": 12.67,
+    "minFontText": "决策层",
+    "printScale": 1,
+    "minFontPt": 9.5,
+    "overlaps": 0,
+    "worstOverlap": null,
+    "fillWidth": 100,
+    "fillHeight": 97.8,
+    "margins": {
+      "top": 2,
+      "right": 0,
+      "bottom": 6,
+      "left": 0
+    },
+    "scrollHeight": 356,
+    "edgeLabels": [
+      "授权",
+      "下达任务",
+      "下达任务",
+      "下达任务",
+      "保障",
+      "保障"
+    ],
+    "expectEdgeLabels": 6,
+    "ganttTicks": []
+  },
+  {
+    "name": "impl-schedule",
+    "type": "gantt",
+    "canvas": {
+      "w": 577,
+      "h": 326
+    },
+    "minFontPx": 12.67,
+    "minFontText": "准备阶段",
+    "printScale": 1,
+    "minFontPt": 9.5,
+    "overlaps": 0,
+    "worstOverlap": null,
+    "fillWidth": 100,
+    "fillHeight": 97.5,
+    "margins": {
+      "top": 2,
+      "right": 0,
+      "bottom": 6,
+      "left": 0
+    },
+    "scrollHeight": 326,
+    "edgeLabels": [],
+    "expectEdgeLabels": 0,
+    "ganttTicks": [
+      "第 1 周",
+      "第 4 周",
+      "第 7 周",
+      "第 10 周",
+      "第 13 周"
+    ]
+  },
+  {
+    "name": "install-flow",
+    "type": "flowchart",
+    "canvas": {
+      "w": 577,
+      "h": 480
+    },
+    "minFontPx": 12.67,
+    "minFontText": "水电条件 · 安装空间 · 管路走向",
+    "printScale": 1,
+    "minFontPt": 9.5,
+    "overlaps": 0,
+    "worstOverlap": null,
+    "fillWidth": 100,
+    "fillHeight": 98.3,
+    "margins": {
+      "top": 2,
+      "right": 0,
+      "bottom": 6,
+      "left": 0
+    },
+    "scrollHeight": 480,
+    "edgeLabels": [
+      "不合格",
+      "合格"
+    ],
+    "expectEdgeLabels": 2,
+    "ganttTicks": []
+  },
+  {
+    "name": "iot-platform",
+    "type": "architecture",
+    "canvas": {
+      "w": 577,
+      "h": 324
+    },
+    "minFontPx": 12.67,
+    "minFontText": "应用层",
+    "printScale": 1,
+    "minFontPt": 9.5,
+    "overlaps": 0,
+    "worstOverlap": null,
+    "fillWidth": 100,
+    "fillHeight": 97.5,
+    "margins": {
+      "top": 2,
+      "right": 0,
+      "bottom": 6,
+      "left": 0
+    },
+    "scrollHeight": 324,
+    "edgeLabels": [
+      "查询/告警",
+      "数据接入",
+      "采集上传",
+      "运行数据"
+    ],
+    "expectEdgeLabels": 4,
+    "ganttTicks": []
+  },
+  {
+    "name": "ops-workflow",
+    "type": "flowchart",
+    "canvas": {
+      "w": 577,
+      "h": 430
+    },
+    "minFontPx": 12.67,
+    "minFontText": "平台自动告警 · 师生报修 · 巡检发现",
+    "printScale": 1,
+    "minFontPt": 9.5,
+    "overlaps": 0,
+    "worstOverlap": null,
+    "fillWidth": 100,
+    "fillHeight": 98.1,
+    "margins": {
+      "top": 2,
+      "right": 0,
+      "bottom": 6,
+      "left": 0
+    },
+    "scrollHeight": 430,
+    "edgeLabels": [
+      "可能影响水质",
+      "不影响水质"
+    ],
+    "expectEdgeLabels": 2,
+    "ganttTicks": []
+  },
+  {
+    "name": "water-process",
+    "type": "flowchart",
+    "canvas": {
+      "w": 577,
+      "h": 452
+    },
+    "minFontPx": 12.67,
+    "minFontText": "取水",
+    "printScale": 1,
+    "minFontPt": 9.5,
+    "overlaps": 0,
+    "worstOverlap": null,
+    "fillWidth": 100,
+    "fillHeight": 98.2,
+    "margins": {
+      "top": 2,
+      "right": 0,
+      "bottom": 6,
+      "left": 0
+    },
+    "scrollHeight": 452,
+    "edgeLabels": [
+      "采样",
+      "末端采样"
+    ],
+    "expectEdgeLabels": 2,
+    "ganttTicks": []
+  }
+]

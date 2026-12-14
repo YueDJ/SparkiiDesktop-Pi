@@ -6,7 +6,7 @@
  * 「两个汉字」给（720 twip），连边距都没算进去，于是字一定贴边。
  *
  * 钉住四件事：
- *  1. docx 里有 `w:tblCellMar`，左右 108 twip、上下 0；
+ *  1. docx 里有 `w:tblCellMar`，左右 108 twip、上下 40 twip（P2-1 >0）；
  *  2. `gridCol` 序列每一项都能容下**该列表头**（CJK 记 2 个半字宽），且不小于 900；
  *  3. 总和恒等于版心（8669 twip），一个 twip 都不许超；
  *  4. 表头特别长的列会把该列钉得更宽（不是一律 900）。
@@ -16,6 +16,7 @@ import {
   columnFloorDxa,
   columnWidths,
   TABLE_CELL_MARGIN_DXA,
+  TABLE_CELL_VERTICAL_MARGIN_DXA,
   TABLE_COLUMN_MIN_DXA,
 } from '../electron/main/security/docx-compile-service.js';
 import { BODY_WIDTH_TWIP } from '../shared/docx-metrics.js';
@@ -49,7 +50,7 @@ const ROWS = [
 ];
 
 describe('单元格边距（w:tblCellMar）', () => {
-  it('左右 108 twip、上下 0，写进 docx 的 XML', async () => {
+  it('左右 108 twip、上下 40 twip（>0），写进 docx 的 XML', async () => {
     const result = await compileDocx(
       [{ title: '技术方案', markdown: tableMarkdown(HEADER, ROWS) }],
       [],
@@ -62,8 +63,11 @@ describe('单元格边距（w:tblCellMar）', () => {
     expect(block, 'w:tblCellMar 块').toBeTruthy();
     expect(block![0]).toContain(`<w:left w:type="dxa" w:w="${TABLE_CELL_MARGIN_DXA}"/>`);
     expect(block![0]).toContain(`<w:right w:type="dxa" w:w="${TABLE_CELL_MARGIN_DXA}"/>`);
-    expect(block![0]).toContain('<w:top w:type="dxa" w:w="0"/>');
-    expect(block![0]).toContain('<w:bottom w:type="dxa" w:w="0"/>');
+    expect(block![0]).toContain(`<w:top w:type="dxa" w:w="${TABLE_CELL_VERTICAL_MARGIN_DXA}"/>`);
+    expect(block![0]).toContain(`<w:bottom w:type="dxa" w:w="${TABLE_CELL_VERTICAL_MARGIN_DXA}"/>`);
+    // P2-1：上下边距必须 > 0（五号字不贴横线）；新契约 40 twip = 2pt。
+    expect(TABLE_CELL_VERTICAL_MARGIN_DXA).toBe(40);
+    expect(TABLE_CELL_VERTICAL_MARGIN_DXA).toBeGreaterThan(0);
     // 108 twip = 0.19cm（Word 默认值），不是 0、也不是 216 那种夸张值。
     expect(TABLE_CELL_MARGIN_DXA).toBe(108);
     // gridCol 序列与列宽一致，总和 = 8669。

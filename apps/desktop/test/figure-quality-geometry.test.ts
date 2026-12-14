@@ -3,7 +3,7 @@
  * `test/fixtures/figure-quality/`，不许另造“漂亮样例”），在离屏 Chromium 里按版心宽
  * （577 逻辑 px）真排版，量四件事：
  *
- *  1. 图内最小字号 ≥ 9pt（按 `shared/figure-size.ts` 的 300ppi 口径换算打印尺寸）；
+ *  1. 图内最小字号 ≥ 9.5pt（P2-5：从 9.00pt 提上来；按 `shared/figure-size.ts` 口径换算打印尺寸）；
  *  2. 任意两段可见文字的 client rect 不相交（容差 0.5px）；
  *  3. 内容包围盒占画布 ≥ 70%（宽、高各自算：内容不许缩在角落、大片留白）；
  *  4. 甘特图必须有时间轴元素且 ≥ 3 个刻度标签；
@@ -36,7 +36,7 @@ const FIXTURES = [
 /** 内容包围盒占比的下限（宽、高各自算）。 */
 const MIN_FILL = 0.7;
 /** 图内最小字号（pt，小五）：视觉规范第 2 批的红线。 */
-const MIN_FONT_PT = 9;
+const MIN_FONT_PT = 9.5;
 /** pt 比较的容差（px→pt 取整误差）。 */
 const FONT_EPSILON_PT = 0.05;
 /** 甘特图至少要有几个刻度标签才叫“有时间轴”。 */

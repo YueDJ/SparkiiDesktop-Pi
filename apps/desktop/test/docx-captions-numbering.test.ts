@@ -156,13 +156,13 @@ describe('表题', () => {
     expect(xml.slice(caption - 400, caption)).toMatch(/<w:sz w:val="21"\/>/);
   });
 
-  it('没写表题的表格仍然占一个表号（空题），编号保持连续', () => {
+  it('没写表题的表格仍然占一个表号，题注用所在小节标题兜底（P1-2 不得只有编号），编号保持连续', () => {
     const blocks = parseManuscript([
       { title: '设备配置', markdown: '| 序号 | 设备 |\n| --- | --- |\n| 1 | 交换机 |\n\n表：第二张表\n\n| 序号 | 设备 |\n| --- | --- |\n| 1 | 路由器 |' },
     ]);
     const numbering = numberCaptions(blocks);
     expect(numbering.tables.map((t) => t.label)).toEqual(['表 1-1', '表 1-2']);
-    expect(numbering.tables.map((t) => t.text)).toEqual(['', '第二张表']);
+    expect(numbering.tables.map((t) => t.text)).toEqual(['设备配置', '第二张表']);
   });
 });
 
@@ -301,10 +301,10 @@ describe('标题目录与图目录同构（P1c）', () => {
     expect(xml).not.toContain('TOC \\o');
   });
 
-  it('逐级缩进保留：二级标题目录行 left=320，点线仍在同一条右边线', async () => {
+  it('逐级缩进：二级标题目录行 left=480（P2-7，2 字），点线仍在同一条右边线', async () => {
     const { xml } = await compile(TOC_SECTIONS);
     const line = paragraphWith(xml, '总体架构', 'first');
-    expect(line).toContain('<w:ind w:left="320" w:firstLine="0" w:firstLineChars="0"/>');
+    expect(line).toContain('<w:ind w:left="480" w:firstLine="0" w:firstLineChars="0"/>');
     // 制表位不随缩进缩短（从左页边距算），三种级别点线都停在版心右边界。
     expect(line).toContain('w:pos="8669"');
   });

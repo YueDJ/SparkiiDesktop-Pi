@@ -392,16 +392,34 @@
 | 2 | 表宽 | 量 PDF 表格右边缘 | ≤ 版本右边界（实测 `overBodyPt ≤ 0`） |
 | 3 | 每页行数 | 在 WPS 里数一页纯正文行数 | 记进规范（估算 ≈30，需实测定案） |
 | 4 | 图 ppi | `png.width / (显示宽_px / 96)` | = 300 ±1 |
-| 5 | 图内最小字 | 扫 `FONT` 刻度 | ≥ 11.5 px |
+| 5 | 图内最小字 | 扫 `FONT` 刻度 + 真渲染几何闸门 | ≥ 12.67 px（9.5 pt，2026-12-15 P2-5） |
 | 6 | **2 列表 7580 异常** | 复现第 4 页那张表 | 说明清楚是缩进还是列宽，写进 warnings 或修掉 |
 | 7 | 标题不掉页底 | 全文扫 heading 段 | 每级标题后至少 2 行正文 |
 | 8 | 目录页码 | 导 PDF 后逐条比对（`scripts/bid-p0/verify.mjs` 全查） | 全部非空且与正文一致（123/123） |
-| 9 | 灰度可读 | 图转灰度 | 每两个系列的区分靠纹理/线型可辨 |
+| 9 | 灰度可读 | 图转灰度（`grayscale-proof.png`） | 每组 fill 灰阶差 ≥10 + 纹理/线型可辨（P2-6） |
 | 10 | 裸 `pending:` | docx 文本拼接后计数（`verify.mjs`） | = 0 |
 | 11 | 版心占用 | PDF 逐页量（`pdf-facts.mjs`） | 任意页 ≥55%（白名单：封面、目录末页） |
 | 12 | 图块独占页 | PDF 逐页量 | 0 页（1 图 + ≤2 行） |
 | 13 | 未完成态闸门 | 造一份「空章 / 裸 pending: / 目录缺页」的稿子点导出 | 三类各自 `ok:false` + 清单点名 |
-| 14 | 素材清单 | 导出后看主界面摘要与弹窗 | 「共 N 处素材待人工替换」数字 = 占位图 + 封面字段 |
+| 14 | 素材清单 | 导出后看主界面摘要与弹窗 | 「共 N 处素材待人工替换」数字 = 占位图 + 表格字段 + 封面字段 |
+
+## I. 2026-12-15 P1/P2 落地契约（逐页审计收口）
+
+| 项 | 新契约（代码/断言同源） | 落点 |
+| --- | --- | --- |
+| 标题阶梯 | 只有 `###` 没有 `##` 的稿子上提一档（3→2、4→3）；50 个节标题落到 Heading2=14pt，Heading3 留给三级 | `shared/manuscript/parse.ts`；`docx-p1p2` P1-1 |
+| 表题 | 源稿漏写 `表：` 时用所在小节标题兜底；成品 `emptyCaptions=0`；`TABLE_CAPTION_MISSING` 进体检 | `numberCaptions` / `manuscript-health.ts` |
+| 表 9-1 | 列宽下限 = max(表头, 列内 ≤8 汉字的整词)；短词不劈开，长段落才折行 | `columnWidths()`；`docx-p1p2` P1-4 |
+| 表注/来源灰 | `#6B7280`（白底 4.83:1，旧 `#8A8F98` 3.25:1）；表注/图下来源/封面占位框同源 | `EXPORT_PALETTE.source` |
+| 引号/空格/破折号 | 导出期归一：`"`→`“”`、句末标点后空格删除、时间区间用「至」、链条用 `-`、解释性破折号保留 `——`；`TYPOGRAPHY` 进体检 | `shared/manuscript/typography.ts` |
+| 页眉线 | 下框线 0.5pt（`sz=4`），旧 0.75pt（`sz=6`） | `docx-compile-service.ts` |
+| 页码 | 3 节：封面无页眉页脚；目录 lowerRoman 从 i；正文 decimal 从 1（`SECTIONPAGES` 给「共 Y 页」）；目录里的页码是正文节显示页码 | `sections` / `bodyDisplayPage()`；`docx-p1p2` P1-11 |
+| 单元格边距 | 左右 108 twip、上下 **40 twip**（2pt，>0） | `TABLE_CELL_VERTICAL_MARGIN_DXA` |
+| 报价表占位 | 金额/税率列空单元格显式 `________` + 右对齐；该表进 `TABLE_PLACEHOLDER` 待替换清单 | `pendingTableColumns()` / `renderTable()` |
+| 图内字号 | 梯底 12.67px = **9.50pt**（7 张真图 printScale=1.000）；缩放下限按 9.5pt 守 | `FONT` / `FIGURE_MIN_FONT_PT`；几何闸门 |
+| 黑白第二编码 | 每个分组 fill 灰阶差 14–21 + 纹理 + 实/虚/点边框（`.tone-0…5`）；甘特分组再加边线 dash | `GRAY_TONES` / `toneClassOf()`；灰度截图 `grayscale-proof.png` |
+| 目录层级 | 一级条目加粗；每级缩进 480 twip；目录行单倍行距；图目录只列 7 张真图，28 张素材占位不进 | `docx-compile-service.ts`；`docx-p1p2` P2-7 |
+| 术语 | 封面/正文/公告统一「采购编号」；`TERM_INCONSISTENT` 检查至少「招标编号/采购编号」 | 封面 + `manuscript-health.ts` |
 
 ## H. 需要 owner 拍板（5 项）
 

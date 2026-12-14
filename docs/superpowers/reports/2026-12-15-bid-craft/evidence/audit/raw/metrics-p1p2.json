@@ -1,0 +1,113 @@
+{
+  "source": {
+    "docx": "evidence/audit/source/投标文件.docx",
+    "pdf": "evidence/audit/source/投标文件.pdf"
+  },
+  "pages": 44,
+  "sections": [
+    {
+      "pageNumType": {
+        "start": null,
+        "fmt": null
+      },
+      "titlePg": false
+    },
+    {
+      "pageNumType": {
+        "start": "1",
+        "fmt": "lowerRoman"
+      },
+      "titlePg": false
+    },
+    {
+      "pageNumType": {
+        "start": "1",
+        "fmt": "decimal"
+      },
+      "titlePg": false
+    }
+  ],
+  "headingsByStyle": {
+    "Heading1": 13,
+    "Heading2": 50
+  },
+  "headingSizes": [
+    {
+      "id": "Heading1",
+      "halfPt": 32,
+      "pt": 16
+    },
+    {
+      "id": "Heading2",
+      "halfPt": 28,
+      "pt": 14
+    },
+    {
+      "id": "Heading3",
+      "halfPt": 24,
+      "pt": 12
+    }
+  ],
+  "emptyTableCaptions": 0,
+  "terms": {
+    "tenderNo": 0,
+    "purchaseNo": 4
+  },
+  "bodyTables": 28,
+  "quoteTablePlaceholders": 18,
+  "tableCellMargin": {
+    "top": "40",
+    "bottom": "40"
+  },
+  "headerRule": "0.5pt (sz=4)",
+  "tableNoteColor": 29,
+  "typography": {
+    "asciiQuotes": 0,
+    "curlyQuotes": 72,
+    "dotSpace": 0,
+    "singleDash": 0,
+    "doubleDash": 0
+  },
+  "toc": {
+    "total": 95,
+    "figures": 7,
+    "tables": 28,
+    "figureHasMaterial": false
+  },
+  "pageNumbering": {
+    "cover": "",
+    "toc": "第i页",
+    "bodyFirst": "第1页/共40页"
+  },
+  "coverNumberLine": "此处填写：采购编号",
+  "fill": {
+    "low55": [],
+    "min": 68.3,
+    "singleFigurePages": []
+  },
+  "beforeAfter": {
+    "table1_1": "表1-1磋商响应函",
+    "table9_1_wordsIntact": [
+      {
+        "word": "履约保证金",
+        "intact": true
+      },
+      {
+        "word": "设备产权与移交",
+        "intact": true
+      },
+      {
+        "word": "保密与信息安全",
+        "intact": true
+      },
+      {
+        "word": "税费与发票",
+        "intact": true
+      },
+      {
+        "word": "节点与比例结算",
+        "intact": false
+      }
+    ]
+  }
+}

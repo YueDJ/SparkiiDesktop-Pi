@@ -1,5 +1,5 @@
 /**
- * 第 2 批：图高按类型设上限 + 图内最小字号 9pt（`shared/figure-size.ts`）。
+ * 第 2 批：图高按类型设上限 + 图内最小字号 9.5pt（P2-5；旧值 9pt）。
  *
  * 钉住五件事：
  *  1. 档位：数据图 245 / 甘特 310 / 素材占位 261 / 结构图 375 / 认不出来源的图 512；
@@ -46,11 +46,12 @@ describe('档位（规范第 2 批的分档表）', () => {
     expect(figureRelaxLadder('unknown')).toEqual([512]);
   });
 
-  it('字号下限：梯底 12px = 9pt，缩放下限正好是 1（天然尺寸已贴线）', () => {
-    expect(FIGURE_MIN_FONT_PX * 0.75).toBe(FIGURE_MIN_FONT_PT);
-    expect(figureScaleFloor()).toBeCloseTo(1, 5);
-    // 字号大的图有余量：16px 的字可以缩到 75%。
-    expect(figureScaleFloor(16)).toBeCloseTo(0.75, 5);
+  it('字号下限：梯底 12.67px ≈ 9.5pt，缩放下限正好是 1（天然尺寸已贴线，P2-5）', () => {
+    expect(FIGURE_MIN_FONT_PX).toBeCloseTo(12.67, 2);
+    expect(FIGURE_MIN_FONT_PX * 0.75).toBeCloseTo(FIGURE_MIN_FONT_PT, 2);
+    expect(figureScaleFloor()).toBeCloseTo(1, 3);
+    // 字号大的图有余量：16px 的字印 12pt，可缩到 9.5/12 ≈ 0.7917（P2-5 新底线）。
+    expect(figureScaleFloor(16)).toBeCloseTo(9.5 / 12, 5);
   });
 
   it('类型来源：引用名认占位，spec.type 认四种档位', () => {
@@ -85,7 +86,7 @@ describe('fitFigureSize：上限 / 等比 / 放宽', () => {
     expect(fit.height).toBe(379);
     expect(fit.scale).toBe(1);
     expect(fit.relaxedSteps).toBe(4);
-    expect(fit.minFontPt).toBeCloseTo(9, 5);
+    expect(fit.minFontPt).toBeCloseTo(9.5, 1);
   });
 
   it('字号有余量的数据图（设计字号 16px）真的会被缩到上限附近', () => {
@@ -107,8 +108,8 @@ describe('fitFigureSize：上限 / 等比 / 放宽', () => {
     expect(fit.relaxedSteps).toBeGreaterThan(0); // 爬完了整条阶梯 (375 → 512)
     // 等比：宽高比与位图一致（没有压扁）。
     expect(fit.width / fit.height).toBeCloseTo(1803 / 1691, 2);
-    // 如实报出落地字号：这一档达不到 9pt（8.52），所以调用方必须 warning。
-    expect(fit.minFontPt).toBeCloseTo(8.52, 1);
+    // 如实报出落地字号：这一档达不到 9.5pt（约 8.99），所以调用方必须 warning。
+    expect(fit.minFontPt).toBeCloseTo(8.99, 1);
     expect(fit.minFontPt).toBeLessThan(FIGURE_MIN_FONT_PT);
   });
 
@@ -185,7 +186,7 @@ describe('compileDocx 接线：类型决定显示高，并汇总一条体检', (
     const summary = result.warnings.filter((w) => w.includes('超出建议高度'));
     expect(summary).toHaveLength(1);
     expect(summary[0]).toContain('图 1-1');
-    expect(summary[0]).toContain('9pt');
+    expect(summary[0]).toContain('9.5pt');
   });
 
   it('不带 kind 的图按引用名兜底（unknown）→ 夹到 512 并发一条汇总 warning', async () => {

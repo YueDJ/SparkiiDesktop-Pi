@@ -1,0 +1,109 @@
+{
+  "source": {
+    "docx": "evidence/audit/source/投标文件.docx",
+    "pdf": "evidence/audit/source/投标文件.pdf"
+  },
+  "pages": 47,
+  "sections": [
+    {
+      "pageNumType": {
+        "start": null,
+        "fmt": null
+      },
+      "titlePg": true
+    }
+  ],
+  "headingsByStyle": {
+    "Heading1": 13,
+    "Heading3": 50
+  },
+  "headingSizes": [
+    {
+      "id": "Heading1",
+      "halfPt": 32,
+      "pt": 16
+    },
+    {
+      "id": "Heading2",
+      "halfPt": 28,
+      "pt": 14
+    },
+    {
+      "id": "Heading3",
+      "halfPt": 24,
+      "pt": 12
+    }
+  ],
+  "emptyTableCaptions": 6,
+  "terms": {
+    "tenderNo": 2,
+    "purchaseNo": 3
+  },
+  "bodyTables": 28,
+  "quoteTablePlaceholders": 0,
+  "tableCellMargin": {
+    "top": "0",
+    "bottom": "0"
+  },
+  "headerRule": "missing",
+  "tableNoteColor": 0,
+  "typography": {
+    "asciiQuotes": 0,
+    "curlyQuotes": 2,
+    "dotSpace": 76,
+    "singleDash": 25,
+    "doubleDash": 0
+  },
+  "toc": {
+    "total": 123,
+    "figures": 35,
+    "tables": 28,
+    "figureHasMaterial": true
+  },
+  "pageNumbering": {
+    "cover": "",
+    "toc": "第2页/共47页",
+    "bodyFirst": "第5页/共47页"
+  },
+  "coverNumberLine": "招标编号：pending:招标编号",
+  "fill": {
+    "low55": [
+      5,
+      8,
+      20,
+      23,
+      37,
+      39,
+      41
+    ],
+    "min": 30.8,
+    "singleFigurePages": [
+      20
+    ]
+  },
+  "beforeAfter": {
+    "table1_1": "表1-1",
+    "table9_1_wordsIntact": [
+      {
+        "word": "履约保证金",
+        "intact": false
+      },
+      {
+        "word": "设备产权与移交",
+        "intact": false
+      },
+      {
+        "word": "保密与信息安全",
+        "intact": false
+      },
+      {
+        "word": "税费与发票",
+        "intact": false
+      },
+      {
+        "word": "节点与比例结算",
+        "intact": false
+      }
+    ]
+  }
+}

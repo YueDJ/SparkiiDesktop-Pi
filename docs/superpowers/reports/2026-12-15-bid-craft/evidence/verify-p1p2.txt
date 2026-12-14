@@ -1,0 +1,7 @@
+docx: C:/Users/YDJ/orca/workspaces/SparkiiDesktop-Pi/bid-craft-p1p2/tmp-real/workspaces/silver-pebble-3mf/output/final/投标文件.docx
+pages: 44
+pending: 字面量 0 处（要求 0）
+目录: 95 条 / 有页码 95 / 页码与实页一致 95
+版心占用 <55% 的页（白名单=1,4）: 0 页
+整页只有一个图块: 0 页
+PASS

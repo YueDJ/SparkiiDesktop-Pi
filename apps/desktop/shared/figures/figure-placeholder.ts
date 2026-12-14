@@ -49,7 +49,7 @@ export const PLACEHOLDER_WIDTH = FIGURE_BODY_WIDTH_PX;
  */
 export const PLACEHOLDER_HEIGHT = FIGURE_HEIGHT_CAP_PX.pending;
 /** 虚线框描边（灰）与浅灰底；白底来自共用外框。 */
-const BOX_LINE = EXPORT_PALETTE.source; // #8A8F98
+const BOX_LINE = EXPORT_PALETTE.source; // #6B7280 (P1-5)
 const BOX_FILL = '#F7F8FA';
 
 export interface PendingRef {
@@ -158,8 +158,8 @@ function placeholderCss(): string {
   return `
 .ph .phbox{flex:1 1 auto;min-height:150px;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:18px 28px;border:1.5px dashed ${BOX_LINE};border-radius:6px;background:${BOX_FILL}}
 .ph .phmain{font-size:15px;line-height:22px;font-weight:700;color:${EXPORT_PALETTE.text};text-align:center;overflow-wrap:anywhere}
-.ph .phhint{font-size:12px;line-height:18px;color:${EXPORT_PALETTE.textSecondary};text-align:center;overflow-wrap:anywhere}
-.ph .phnote{font-size:12px;line-height:17px;color:${BOX_LINE};text-align:center;overflow-wrap:anywhere}
+.ph .phhint{font-size:12.67px;line-height:18px;color:${EXPORT_PALETTE.textSecondary};text-align:center;overflow-wrap:anywhere}
+.ph .phnote{font-size:12.67px;line-height:17px;color:${BOX_LINE};text-align:center;overflow-wrap:anywhere}
 `;
 }
 

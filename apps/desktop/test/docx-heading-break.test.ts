@@ -111,7 +111,7 @@ describe('封面（E1：只用有来源的字段）', () => {
     const { document } = await compile(HEADINGS, { projectCode: 'PUMCH-2026-01' });
     expect(document).toContain('智慧园区投标文件');
     expect(document).toContain('>投标文件<');
-    expect(document).toContain('招标编号：PUMCH-2026-01');
+    expect(document).toContain('采购编号：PUMCH-2026-01');
     // P0-2：没有输入项的要素不许凭空编，也**不许**印 pending: 语法（审计 p1 五处）。
     expect(document).not.toContain('pending:');
     for (const label of ['正本或副本', '文件类型', '投标人全称', '投标日期']) {
@@ -132,9 +132,9 @@ describe('封面（E1：只用有来源的字段）', () => {
     expect(document).toContain('<w:jc w:val="right"/>');
   });
 
-  it('没有 projectCode 时招标编号也是一个占位框', async () => {
+  it('没有 projectCode 时采购编号也是一个占位框', async () => {
     const { document } = await compile(HEADINGS);
     expect(document).not.toContain('pending:');
-    expect(document).toContain('此处填写：招标编号');
+    expect(document).toContain('此处填写：采购编号');
   });
 });
