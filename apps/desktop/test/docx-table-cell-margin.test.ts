@@ -20,6 +20,7 @@ import {
 } from '../electron/main/security/docx-compile-service.js';
 import { BODY_WIDTH_TWIP } from '../shared/docx-metrics.js';
 import { compileDocx } from '../electron/main/security/docx-compile-service.js';
+import { tableWith } from './docx-xml.js';
 import { zipText } from './zip-entry.js';
 
 const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
@@ -56,7 +57,8 @@ describe('单元格边距（w:tblCellMar）', () => {
     );
     expect(result.ok).toBe(true);
     const xml = zipText(result.docx!, 'word/document.xml');
-    const block = /<w:tblCellMar>[\s\S]*?<\/w:tblCellMar>/.exec(xml);
+    // 封面占位框也是表格（P0-2）：内边距断言只看正文那张表。
+    const block = /<w:tblCellMar>[\s\S]*?<\/w:tblCellMar>/.exec(tableWith(xml, '智能电表'));
     expect(block, 'w:tblCellMar 块').toBeTruthy();
     expect(block![0]).toContain(`<w:left w:type="dxa" w:w="${TABLE_CELL_MARGIN_DXA}"/>`);
     expect(block![0]).toContain(`<w:right w:type="dxa" w:w="${TABLE_CELL_MARGIN_DXA}"/>`);
@@ -65,7 +67,7 @@ describe('单元格边距（w:tblCellMar）', () => {
     // 108 twip = 0.19cm（Word 默认值），不是 0、也不是 216 那种夸张值。
     expect(TABLE_CELL_MARGIN_DXA).toBe(108);
     // gridCol 序列与列宽一致，总和 = 8669。
-    const cols = [...xml.matchAll(/<w:gridCol w:w="(\d+)"\/>/g)].map((m) => Number(m[1]));
+    const cols = [...tableWith(xml, '智能电表').matchAll(/<w:gridCol w:w="(\d+)"\/>/g)].map((m) => Number(m[1]));
     expect(cols).toHaveLength(HEADER.length);
     expect(sum(cols)).toBe(BODY_WIDTH_TWIP);
     expect(cols.every((width) => width >= TABLE_COLUMN_MIN_DXA)).toBe(true);

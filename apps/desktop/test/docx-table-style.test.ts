@@ -13,6 +13,7 @@ import { describe, it, expect } from 'vitest';
 import { compileDocx, inferAlign } from '../electron/main/security/docx-compile-service.js';
 import { resolveProfile } from '../electron/main/security/docx-format-profile.js';
 import { BODY_WIDTH_TWIP } from '../shared/docx-metrics.js';
+import { tableWith } from './docx-xml.js';
 import { zipText } from './zip-entry.js';
 
 const TABLE = [
@@ -54,7 +55,8 @@ const captionParagraph = (xml: string): string =>
 describe('表格线型（C1）', () => {
   it('全框 + 分级黑线：外框 1pt、内部 0.5pt，全部 000000', async () => {
     const { document } = await compile(TABLE);
-    const table = document.match(/<w:tbl>[\s\S]*?<\/w:tbl>/)![0];
+    // 封面的占位框也是表格（P0-2）：按内容挑正文那张。
+    const table = tableWith(document, '智能电表');
     expect(table).toContain('<w:top w:val="single" w:color="000000" w:sz="8"/>');
     expect(table).toContain('<w:left w:val="single" w:color="000000" w:sz="8"/>');
     expect(table).toContain('<w:bottom w:val="single" w:color="000000" w:sz="8"/>');
@@ -67,14 +69,15 @@ describe('表格线型（C1）', () => {
 
   it('表头下线单独加粗到 1pt（表头格 tcBorders）', async () => {
     const { document } = await compile(TABLE);
-    const headerRow = document.match(/<w:tr>[\s\S]*?<\/w:tr>/)![0];
+    const table = tableWith(document, '智能电表');
+    const headerRow = table.match(/<w:tr>[\s\S]*?<\/w:tr>/)![0];
     expect(headerRow).toContain('<w:tblHeader/>');
     expect(headerRow).toContain('<w:tcBorders><w:bottom w:val="single" w:color="000000" w:sz="8"/></w:tcBorders>');
   });
 
   it('招标要求点名「三线表」→ 顶底 1.5pt、栏目线 0.75pt、无竖线、无底纹', async () => {
     const { document } = await compile(TABLE, { items: [{ kind: 'format', text: '表格采用三线表' }] });
-    const table = document.match(/<w:tbl>[\s\S]*?<\/w:tbl>/)![0];
+    const table = tableWith(document, '智能电表');
     expect(table).toContain('<w:top w:val="single" w:color="000000" w:sz="12"/>');
     expect(table).toContain('<w:bottom w:val="single" w:color="000000" w:sz="12"/>');
     expect(table).toContain('<w:insideH w:val="none"');
@@ -162,7 +165,7 @@ describe('合并表头（C8）与表宽（C6）', () => {
     const { document } = await compile(
       ['表：分组表头', '| 技术参数 | < | 指标 |', '| --- | --- | --- |', '| 功率 | < | 20W |'].join('\n'),
     );
-    const table = document.match(/<w:tbl>[\s\S]*?<\/w:tbl>/)![0];
+    const table = tableWith(document, '技术参数');
     expect(table).toContain('<w:gridSpan w:val="2"/>');
     const merged = paragraphWith(table, '技术参数');
     expect(merged).toContain('<w:jc w:val="center"/>');
@@ -172,8 +175,9 @@ describe('合并表头（C8）与表宽（C6）', () => {
 
   it('表宽 = 版心 8669，且不出宽度警告', async () => {
     const { document, warnings } = await compile(TABLE);
-    expect(document).toContain(`<w:tblW w:type="dxa" w:w="${BODY_WIDTH_TWIP}"/>`);
-    const grid = [...document.matchAll(/<w:gridCol w:w="(\d+)"\/>/g)].map((m) => Number(m[1]));
+    const table = tableWith(document, '智能电表');
+    expect(table).toContain(`<w:tblW w:type="dxa" w:w="${BODY_WIDTH_TWIP}"/>`);
+    const grid = [...table.matchAll(/<w:gridCol w:w="(\d+)"\/>/g)].map((m) => Number(m[1]));
     expect(grid.reduce((a, b) => a + b, 0)).toBe(BODY_WIDTH_TWIP);
     expect(warnings.filter((w) => w.includes('≠ 版心'))).toEqual([]);
   });

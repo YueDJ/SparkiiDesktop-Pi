@@ -44,7 +44,9 @@ const esm = {
   bundle: true,
   platform: 'node',
   format: 'esm',
-  external: ['electron', 'better-sqlite3'],
+  // pdfjs-dist 只在导出期按需动态 import（目录页码测量）；打成 external 让它在运行期
+  // 从 node_modules 解析（它是 ESM + worker bundle，esbuild 打进来会丢 worker 入口）。
+  external: ['electron', 'better-sqlite3', 'pdfjs-dist'],
   banner: { js: CREATE_REQUIRE_BANNER },
   define,
 };

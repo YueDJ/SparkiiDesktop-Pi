@@ -63,6 +63,15 @@ import {
   type UnresolvedFigure,
 } from '../../../shared/manuscript/resolve.js';
 import { figureKey } from '../../../shared/manuscript/refs.js';
+import { chapterHeadingText } from '../../../shared/manuscript/heading-text.js';
+import type { TocPageTarget } from '../../../shared/manuscript/toc-pages.js';
+import {
+  incompleteStateItems,
+  pendingMaterials,
+  tocTargets,
+  type IncompleteItem,
+  type PendingMaterialItem,
+} from '../../../shared/manuscript/export-readiness.js';
 import { versionOf } from '../artifacts/version.js';
 
 // 既有调用点（测试/界面）仍从本模块 import 这些纯函数：转出去，不复制实现。
@@ -83,9 +92,12 @@ export type {
   CaptionEntry,
   CaptionNumbering,
   CellAlign,
+  IncompleteItem,
   ManuscriptBlock,
+  PendingMaterialItem,
   TocBookmarkEntry,
   TocEntry,
+  TocPageTarget,
   UnresolvedFigure,
 };
 
@@ -114,15 +126,25 @@ export interface CompileResult {
   docx?: Buffer;
   error?: string;
   /**
-   * 交付闸门的失败码（B7）：
+   * 交付闸门的失败码（B7 / P0-4）：
    *  - `FIGURE_UNRESOLVED`：有图块没有字节 ⇒ 导出被拦，`figures` 列清单；
-   *  - `VERSION_CHANGED`：编译期产物版本与导出携带的期望版本不符 ⇒ `changes` 列清单。
+   *  - `VERSION_CHANGED`：编译期产物版本与导出携带的期望版本不符 ⇒ `changes` 列清单；
+   *  - `INCOMPLETE_STATE`：未完成态（裸 `pending:` / 目录页码空 / 空章节）⇒ `items` 列清单。
+   *    与上面两个码**同一套闸门**（同一个返回值形状、同一条 `denied` 审计）。
    */
-  code?: 'FIGURE_UNRESOLVED' | 'VERSION_CHANGED' | string;
+  code?: 'FIGURE_UNRESOLVED' | 'VERSION_CHANGED' | 'INCOMPLETE_STATE' | string;
   /** 缺字节的图块（`FIGURE_UNRESOLVED` 时给出；哪张图、哪一章、什么原因）。 */
   figures?: UnresolvedFigure[];
   /** 版本变化的图片（`VERSION_CHANGED` 时给出；审计里落 `{ref, version}`）。 */
   changes?: Array<{ ref: string; version: string; expectedVersion: string }>;
+  /** 三类未完成态（`INCOMPLETE_STATE` 时给出；每类都能单独定位）。 */
+  items?: IncompleteItem[];
+  /** 待人工替换清单（导出成功时给出：占位图 + 封面字段）。 */
+  materials?: PendingMaterialItem[];
+  /** 目录页码要定位的条目（文档顺序）：测量轮用它去 PDF 里找页。 */
+  tocTargets?: TocPageTarget[];
+  /** 目录条目数（含图目录/表目录），体检用。 */
+  tocEntryCount?: number;
   /**
    * 导出体检：正文引用了不存在的图/表、正文里的字面编号与重排后的编号对不上。
    * 一条都不阻断导出——稿子照出，但用户必须看见（UI 侧要显示这几行）。
@@ -139,6 +161,28 @@ export interface CompileResult {
 export interface CompileCover {
   /** 招标编号/项目编号（project.json → projectCode）。 */
   projectCode?: string | null;
+}
+
+/** 导出期选项（P0-1 / P0-4）：目录静态页码、测量轮、界面跳过的空章。 */
+export interface CompileDocxOptions {
+  /**
+   * bookmark → 页码（**算出来的静态数字**，不是 PAGEREF 域）：
+   * 导出链路先用它自己的分页引擎把这份稿子量一遍（WPS 转 PDF + pdfjs 定位），
+   * 再回填到目录行。WPS 12 不刷域，本项目必顶两次，所以目录页码只能是静态数字。
+   */
+  tocPages?: ReadonlyMap<string, number> | Record<string, number>;
+  /**
+   * 测量轮（第一次编译）：目录页码还没算出来，允许目录行留空——
+   * 这一份 docx 拿来转 PDF 量页，不是交付件。
+   */
+  measuring?: boolean;
+  /**
+   * 交付模式：未完成态三类全部要拦（裸 pending: / 目录页码空 / 空章）。
+   * 导出链路（`ipc.ts`）开；测试/预览这类草稿编译不开（草稿不交出去）。
+   */
+  deliverable?: boolean;
+  /** 界面上被跳过、没进编译的空章节名（`buildExportChapters` 的 EMPTY_CHAPTER）。 */
+  emptyChapters?: string[];
 }
 
 const TOC_TITLE = '目录';
@@ -455,14 +499,16 @@ export async function compileDocx(
   title: string,
   /** 排版规格；默认值就是中文投标规格，招标文件有格式要求时传 `resolveProfile()` 的结果。 */
   profile: DocxFormatProfile = DEFAULT_BID_PROFILE,
-  /** 封面可用字段（招标编号…）；没有来源的封面要素印 `pending:` 占位。 */
+  /** 封面可用字段（招标编号…）；没有来源的封面要素印占位框（不进正文文字）。 */
   cover: CompileCover = {},
+  /** 导出期选项：目录静态页码 / 测量轮 / 空章节清单（P0-1 / P0-4）。 */
+  options: CompileDocxOptions = {},
 ): Promise<CompileResult> {
   try {
     const {
       Document, Packer, Paragraph, HeadingLevel, ImageRun, TextRun, AlignmentType,
       Table, TableRow, TableCell, WidthType, BorderStyle, Footer, Header, PageNumber, ShadingType,
-      TableLayoutType, ExternalHyperlink, LevelFormat, PageReference, Tab,
+      TableLayoutType, ExternalHyperlink, LevelFormat, Tab,
       TabStopType, LeaderType, VerticalMergeType, BookmarkStart, BookmarkEnd,
       bookmarkUniqueNumericIdGen,
     } = await import('docx');
@@ -477,10 +523,50 @@ export async function compileDocx(
     // 单一解析与编号（P2）：导出不再自己 parseManuscript 一遍，也不吃资产状态做编号。
     const structure = resolveStructure(sections);
     const blocks = structure.blocks;
-    // 目录行与正文标题共用一份 bookmark（`_toc_<序>`）：两边各数一道标题迟早错位。
-    const { entries: toc, bookmarkOf: headingBookmark } = tocEntriesWithBookmarks(blocks);
-    // 图题/表题与正文引用：导出期静态重排（不用 SEQ/REF 域，WPS 下域不刷新）。
     const numbering = structure.numbering;
+    // 图题/表题与正文引用：导出期静态重排（不用 SEQ/REF 域，WPS 下域不刷新）。
+    const resolved = resolveReferences(blocks, numbering);
+    /**
+     * 一级标题的印刷文本（P0-3）：`第 3 章 供应商资格与资信证明`。
+     * 正文 H1、目录行、图目录/表目录同源：三处不可能各说各话。
+     */
+    const headingTextOf = (block: ManuscriptBlock, index: number): string => {
+      const text = resolved.text.get(index) ?? ('text' in block ? block.text : '');
+      return block.kind === 'heading' && block.level === 1
+        ? chapterHeadingText(block.chapter, text)
+        : text;
+    };
+    // 目录行与正文标题共用一份 bookmark（`_toc_<序>`）：两边各数一道标题迟早错位。
+    // 条目文字与 H1 同源（带章号）。
+    const toc: TocBookmarkEntry[] = [];
+    const headingBookmark = new Map<number, string>();
+    /** 目录/图目录/表目录的定位条目（文档顺序）：测量轮拿去 PDF 里找页。 */
+    const pageTargets: TocPageTarget[] = [];
+    for (const [index, block] of blocks.entries()) {
+      if (block.kind === 'heading') {
+        const text = String(headingTextOf(block, index) ?? '').trim();
+        if (!text) continue;
+        const bookmark = `_toc_${toc.length + 1}`;
+        toc.push({ level: block.level, text, bookmark });
+        headingBookmark.set(index, bookmark);
+        pageTargets.push({ key: bookmark, text });
+        continue;
+      }
+      const caption = numbering.blockCaption.get(index);
+      if (!caption) continue;
+      pageTargets.push({
+        key: caption.bookmark,
+        text: [caption.label, caption.text].filter(Boolean).join(' '),
+      });
+    }
+    /** 静态目录页码（P0-1）：bookmark → 算出来的页数；测量轮没有就是 null。 */
+    const tocPageOf = (bookmark: string): number | null => {
+      const source = options.tocPages;
+      if (!source) return null;
+      const value = source instanceof Map ? source.get(bookmark) : (source as Record<string, number>)[bookmark];
+      const page = Number(value);
+      return Number.isInteger(page) && page > 0 ? page : null;
+    };
     // 交付闸门（B7-(a)）：缺字节的图块**拦住导出并列清单**，不静默跳过、不塞占位框。
     // 判据与 `FIGURE_UNRESOLVED` 体检同一个函数（`unresolvedFigureBlocks`）。
     const unresolved = unresolvedFigureBlocks(
@@ -522,7 +608,29 @@ export async function compileDocx(
         labels: labelsOf(numbering),
       };
     }
-    const resolved = resolveReferences(blocks, numbering);
+    // 未完成态闸门（P0-4）：三类（裸 pending: / 目录页码空 / 空章）与上面的缺图闸门
+    // **同一套返回值形状**：ok:false + 清单，主进程落同一条 denied 审计。
+    // 测量轮就检前两类——它已经能判（页码类别显式跳过），不必等一次 4 秒的转 PDF。
+    const incomplete = incompleteStateItems({
+      blocks,
+      numbering,
+      textOf: (index) => resolved.text.get(index),
+      tocPages: options.tocPages,
+      ...(options.measuring ? { measuring: true } : {}),
+      ...(options.deliverable ? { deliverable: true } : {}),
+      ...(options.emptyChapters?.length ? { emptyChapters: options.emptyChapters } : {}),
+      targets: pageTargets,
+    });
+    if (incomplete.length > 0) {
+      return {
+        ok: false,
+        code: 'INCOMPLETE_STATE',
+        error: `${incomplete.length} 处未完成（交出去就是错的），导出被拦下`,
+        items: incomplete,
+        warnings: incomplete.map((item) => `${item.where}：${item.reason}`),
+        labels: labelsOf(numbering),
+      };
+    }
     const warnings = [...resolved.warnings];
     // 每个连续的有序列表单独编号：两个列表之间隔着正文时，第二个从 1 重新开始。
     const orderedListOf = new Map<number, number>();
@@ -738,11 +846,14 @@ export async function compileDocx(
       });
     };
 
-    // ── 封面（E1，本批只做有来源的要素）──────────────────────────────────
+    // ── 封面（E1）────────────────────────────────────────────────────────
     // 字体只用 2 种（黑体 + 宋体），不用色块/装饰线。真实数据只有项目名与
-    // projectCode；投标人/地址/联系人/日期/正副本**没有输入来源**，一律印
-    // `pending:` 占位（导出后人工在 Word 里搜索 pending: 逐项替换），不凭空编。
-    const pending = (label: string) => `pending:${label}`;
+    // projectCode；投标人/日期/正副本/文件类型**没有输入来源**。
+    //
+    // P0-2：这里**以前印 `pending:名称` 字面量**——语法漏进了印刷面（审计 p1 五处）。
+    // 现在渲染成**占位框**（虚线框 + 浅灰底 + 灰字「此处填写：…」），与正文里素材占位图
+    // 同一种表现（那里写「此处插入：…」），并统一归到「待人工替换」清单。
+    const coverFields: string[] = [];
     const coverSize = { title: 44, doc: 52, type: 44, meta: 32 };
     const coverLine = (
       text: string,
@@ -771,29 +882,93 @@ export async function compileDocx(
         color: '000000',
       })],
     });
+    /**
+     * 封面占位框（P0-2）：虚线框 + 浅灰底 + 灰字，**不是** `pending:` 字面量。
+     * 框里写「此处填写：字段名」——与素材占位图的「此处插入：…」同一句话术。
+     *
+     * 用**单元格表格**做框，不用段落边框：相邻段落的边框在 Word/WPS 里会**合并成
+     * 一个大框**（真机 p1 上五个字段挤进同一个框，看不出各是各的）。
+     */
+    const coverPlaceholder = (
+      label: string,
+      opts: {
+        before?: number;
+        width?: number;
+        align?: (typeof AlignmentType)[keyof typeof AlignmentType];
+      } = {},
+    ): import('docx').FileChild[] => {
+      coverFields.push(label);
+      const width = opts.width ?? bodyWidthDxa;
+      const line = { style: BorderStyle.DASHED, size: 4, color: EXPORT_SOURCE_COLOR, space: 6 };
+      const spacer = opts.before
+        ? [new Paragraph({
+          spacing: { before: opts.before, after: 0, line: SINGLE_LINE_TWIP, lineRule: 'auto' as const },
+          indent: { firstLineChars: 0, firstLine: 0 },
+          children: [],
+        })]
+        : [];
+      return [
+        ...spacer,
+        new Table({
+          alignment: opts.align === AlignmentType.RIGHT ? AlignmentType.RIGHT : AlignmentType.CENTER,
+          width: { size: width, type: WidthType.DXA },
+          columnWidths: [width],
+          layout: TableLayoutType.FIXED,
+          borders: { top: line, bottom: line, left: line, right: line, insideHorizontal: line, insideVertical: line },
+          rows: [new TableRow({
+            cantSplit: true,
+            children: [new TableCell({
+              width: { size: width, type: WidthType.DXA },
+              shading: { fill: 'F7F8FA', type: ShadingType.CLEAR, color: 'auto' },
+              children: [new Paragraph({
+                alignment: AlignmentType.CENTER,
+                spacing: { before: 120, after: 120, line: SINGLE_LINE_TWIP, lineRule: 'auto' as const },
+                indent: { firstLineChars: 0, firstLine: 0 },
+                children: [new TextRun({
+                  text: `此处填写：${label}`,
+                  font: profile.font,
+                  size: 18, // 小五 9pt：与表注/占位图注同号，一眼看出「这是待填」
+                  color: EXPORT_SOURCE_COLOR,
+                })],
+              })],
+            })],
+          })],
+        }),
+      ];
+    };
     const projectCode = String(cover.projectCode ?? '').trim();
     const children: import('docx').FileChild[] = [
-      // 右上角：正本 / 副本（无来源 → 占位）。
-      coverLine(pending('正本或副本'), { font: profile.headingFont, size: coverSize.meta, align: AlignmentType.RIGHT }),
+      // 右上角：正本 / 副本（无来源 → 占位框；窄框靠右，符合「右上角注明正副本」）。
+      ...coverPlaceholder('正本或副本', { align: AlignmentType.RIGHT, width: 2600 }),
       // 上 1/4：项目名称（全称）。
       coverLine(title, { font: profile.headingFont, size: coverSize.title, before: 1920 }),
       // 中部：投标文件 + 文件类型。
       coverLine('投标文件', { font: profile.headingFont, size: coverSize.doc, before: 960 }),
-      coverLine(pending('文件类型（技术标 / 商务标）'), { font: profile.headingFont, size: coverSize.type, before: 240 }),
-      // 下 1/3：招标编号（有 projectCode 就印，没有就占位）。
-      coverLine(`招标编号：${projectCode || pending('招标编号')}`, { font: profile.font, size: coverSize.meta, before: 2400 }),
+      ...coverPlaceholder('文件类型（技术标 / 商务标）', { before: 240 }),
+      // 下 1/3：招标编号（有 projectCode 就印，没有就占位框）。
+      ...(projectCode
+        ? [coverLine(`招标编号：${projectCode}`, { font: profile.font, size: coverSize.meta, before: 2400 })]
+        : coverPlaceholder('招标编号', { before: 2400 })),
       // 下 1/4：投标人名称（盖章位）。
-      coverLine(`投标人：${pending('投标人全称（盖章）')}`, { font: profile.font, size: coverSize.meta, before: 600 }),
+      ...coverPlaceholder('投标人全称（盖章）', { before: 600 }),
       // 最下：成文日期（中文数字写法：二〇二五年十二月）。
-      coverLine(pending('投标日期（例：二〇二五年十二月）'), { font: profile.font, size: coverSize.meta, before: 1200 }),
+      ...coverPlaceholder('投标日期（例：二〇二五年十二月）', { before: 1200 }),
     ];
 
-    // ── 目录（与图目录同构：标题行 + TAB 点线 + PAGEREF 页码）──────────
-    // 标题段落带 `_toc_<序>` bookmark，目录行用 PAGEREF 取页码：Word 与 WPS 都会自动刷。
-    // 不用 TOC 域（WPS 下要吃「更新域」，样式还被重排）。域未刷新时只是页码空着，
-    // 文字与点线照常显示（不会出现空行，也不会「错误!未定义书签」——目标就在本文里）。
+    // ── 目录（与图目录同构：标题行 + TAB 点线 + **静态页码**）────────────
+    // P0-1：目录页码**不是 PAGEREF 域**（WPS 12 不刷域，本项目已踩过两次；
+    // 上一版成品 123 条目录全是空页码）。页码由导出链路算好（`options.tocPages`），
+    // 这里只写数字。测量轮（`options.measuring`）还没有页码，先留空——
+    // 那一份 docx 只用来转 PDF 量页，不交出去（最终轮缺页码会被闸门拦）。
     // 只有两处以上标题才值得单独一页；单章节的稿子直接进正文。
     const hasToc = toc.length > 1;
+    /** 目录行末尾的页码：有就算出来的数字，测量轮留空。 */
+    const tocPageRuns = (bookmark: string): import('docx').TextRun[] => {
+      const page = tocPageOf(bookmark);
+      return page === null
+        ? [new TextRun({ children: [new Tab()] })]
+        : [new TextRun({ children: [new Tab()] }), new TextRun({ text: String(page), font: profile.font })];
+    };
     if (hasToc) {
       children.push(new Paragraph({
         text: TOC_TITLE,
@@ -811,15 +986,14 @@ export async function compileDocx(
           tabStops: [{ type: TabStopType.RIGHT, position: bodyWidthDxa, leader: LeaderType.DOT }],
           children: [
             ...inlineRuns(entry.text),
-            new TextRun({ children: [new Tab()] }),
-            new TextRun({ children: [new PageReference(entry.bookmark)] }),
+            ...tocPageRuns(entry.bookmark),
           ],
         }));
       }
     }
 
     // ── 图目录 / 表目录（在标题目录之后；没有图/表就不输出该清单）────────
-    // 页码范围 PAGEREF 域（Word 与 WPS 都会自动刷），不用 TOC 域。
+    // 页码同样走**静态数字**（P0-1）：以前是 PAGEREF 域，WPS 不刷就全空。
     // 要不要出这两张清单只看「有没有图/表」，与章节数无关：只写一章的稿子照样要图目录。
     const captionList = (listTitle: string, entries: CaptionEntry[], newPage: boolean) => {
       children.push(new Paragraph({
@@ -838,8 +1012,7 @@ export async function compileDocx(
           tabStops: [{ type: TabStopType.RIGHT, position: bodyWidthDxa, leader: LeaderType.DOT }],
           children: [
             new TextRun({ text: [entry.label, entry.text].filter(Boolean).join(' ') }),
-            new TextRun({ children: [new Tab()] }),
-            new TextRun({ children: [new PageReference(entry.bookmark)] }),
+            ...tocPageRuns(entry.bookmark),
           ],
         }));
       }
@@ -878,14 +1051,18 @@ export async function compileDocx(
           const level = block.level === 1 ? HeadingLevel.HEADING_1
             : block.level === 2 ? HeadingLevel.HEADING_2
               : block.level === 3 ? HeadingLevel.HEADING_3 : HeadingLevel.HEADING_4;
-          // 标题段落带 bookmark：目录行的 PAGEREF 指向它。
+          // 标题段落带 bookmark：目录行的页码指向它（页码是算好的数字，不是域）。
           const name = headingBookmark.get(index);
           const linkId = name ? bookmarkIdGen() : 0;
-          const runs = inlineRuns(text);
+          // P0-3：一级标题印章号（`第 3 章 …`），目录/图号/交叉引用因此同一套数字。
+          const runs = inlineRuns(block.level === 1 ? headingTextOf(block, index) : text);
           children.push(new Paragraph({
             heading: level,
-            // B3：一级标题另起页（标书按章翻），二级及以下不另起页。
-            pageBreakBefore: breakBefore || block.level === 1 || undefined,
+            // P1（本轮改）：一级标题**不再强行另起页**。
+            // 旧口径（规范 B3）每章另起页，实测 47 页里有 7 页版心占用 <55%，
+            // 其中 4 页是章末页（每章尾巴都空半页）。改成连续排布 + 段前 24pt，
+            // 靠 keepNext/段间距定位章；封面之后仍另起一页（`breakBefore`）。
+            pageBreakBefore: breakBefore || undefined,
             // B3：标题不许落在页底最后一行（keepNext）+ 显式 widowControl
             // （不依赖 Word/WPS 各自不同的默认值）。
             keepNext: true,
@@ -1128,7 +1305,21 @@ export async function compileDocx(
       }],
     });
     const docx = await Packer.toBuffer(doc);
-    return { ok: true, docx: Buffer.from(docx), warnings, labels: labelsOf(numbering) };
+    // 「共 N 处素材待人工替换」清单（P0-4）：占位图 + 封面字段。
+    // 占位图允许导出（owner 口径：导出后人工替换），但清单必须一并给出。
+    const materials = pendingMaterials(
+      { blocks, numbering },
+      coverFields,
+    );
+    return {
+      ok: true,
+      docx: Buffer.from(docx),
+      warnings,
+      labels: labelsOf(numbering),
+      materials,
+      tocTargets: pageTargets,
+      tocEntryCount: toc.length + numbering.figures.length + numbering.tables.length,
+    };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error), warnings: [] };
   }

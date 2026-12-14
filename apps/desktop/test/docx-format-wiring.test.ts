@@ -12,6 +12,7 @@ import { compileDocx } from '../electron/main/security/docx-compile-service.js';
 import { DEFAULT_BID_PROFILE, bodyWidthTwipOf } from '../electron/main/security/docx-format-profile.js';
 import { resolveCompileProfile } from '../electron/main/security/docx-compile-profile.js';
 import { BODY_WIDTH_PX } from '../shared/docx-metrics.js';
+import { tableIndexWith, tableWith } from './docx-xml.js';
 import { zipNames, zipText } from './zip-entry.js';
 
 /** 2.5cm / 3cm 换算成 twip（四舍五入）。 */
@@ -169,8 +170,10 @@ describe('compileDocx(profile)：边距变了，表宽/图宽一起变', () => {
       `<w:pgMar w:top="${TOP_BOTTOM}" w:right="${LEFT_RIGHT}" w:bottom="${TOP_BOTTOM}" w:left="${LEFT_RIGHT}"`,
     );
     // 2) 表宽跟着版心变（8504，不是默认 8669），列宽之和等于表宽。
-    expect(document).toContain(`<w:tblW w:type="dxa" w:w="${BODY_A}"/>`);
-    const gridCols = [...document.matchAll(/<w:gridCol w:w="(\d+)"\/>/g)].map((m) => Number(m[1]));
+    //    封面的占位框也是表格（P0-2），按内容挑正文那张。
+    const table = tableWith(document, '应用层');
+    expect(table).toContain(`<w:tblW w:type="dxa" w:w="${BODY_A}"/>`);
+    const gridCols = [...table.matchAll(/<w:gridCol w:w="(\d+)"\/>/g)].map((m) => Number(m[1]));
     expect(gridCols.reduce((a, b) => a + b, 0)).toBe(BODY_A);
     // 3) 图宽缩到新版心内：floor(8504 / 15) = 566px（默认 577px 会压边 0.03cm）。
     const figurePx = Math.floor(BODY_A / 15);
@@ -194,7 +197,8 @@ describe('compileDocx(profile)：边距变了，表宽/图宽一起变', () => {
   it('题注位置：默认表题在表上，要求「表题在表下」时句序倒过来', async () => {
     const markdown = ['表：设备清单', '', '| 序号 | 设备 |', '| --- | --- |', '| 1 | 交换机 |'].join('\n');
     const above = await compileWith(DEFAULT_BID_PROFILE, markdown);
-    expect(above.document.lastIndexOf('设备清单')).toBeLessThan(above.document.indexOf('<w:tbl>'));
+    // 封面占位框也是表格（P0-2）：按内容挑正文那张表的位置。
+    expect(above.document.lastIndexOf('设备清单')).toBeLessThan(tableIndexWith(above.document, '设备'));
 
     const belowRequirements = {
       version: 1,
@@ -203,7 +207,7 @@ describe('compileDocx(profile)：边距变了，表宽/图宽一起变', () => {
     const { profile } = await resolveCompileProfile(readerOf(JSON.stringify(belowRequirements)));
     expect(profile.captionPlacement.table).toBe('below');
     const below = await compileWith(profile, markdown);
-    expect(below.document.lastIndexOf('设备清单')).toBeGreaterThan(below.document.indexOf('<w:tbl>'));
+    expect(below.document.lastIndexOf('设备清单')).toBeGreaterThan(tableIndexWith(below.document, '设备'));
   });
 
   it('页码：封面不计时 start=0，且不印「共 Y 页」（NUMPAGES 含封面，会多 1）', async () => {

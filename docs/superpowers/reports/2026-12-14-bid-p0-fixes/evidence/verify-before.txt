@@ -1,0 +1,15 @@
+docx: C:/Users/YDJ/orca/workspaces/SparkiiDesktop-Pi/bid-visual-audit/docs/superpowers/reports/2026-12-14-bid-visual-audit/source/投标文件.docx
+pages: 47
+pending: 字面量 5 处（要求 0）
+目录: 123 条 / 有页码 0 / 页码与实页一致 0
+  缺页码:  ｜  ｜  ｜  ｜  ｜  ｜  ｜  ｜  ｜ 
+版心占用 <55% 的页（白名单=1,5）: 6 页
+  p8 45.5% lines=14
+  p20 30.8% lines=1
+  p23 50.7% lines=22
+  p37 40.1% lines=12
+  p39 50.5% lines=15
+  p41 33.4% lines=10
+整页只有一个图块: 1 页
+  p20 lines=1 fill=30.8%
+FAIL

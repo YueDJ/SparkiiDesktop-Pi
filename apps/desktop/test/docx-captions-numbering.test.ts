@@ -7,7 +7,8 @@
  *  3. 表题段落在表格**上方**、`keepNext`、宋体五号（sz 21）；
  *  4. `<` 横向合并 → `w:gridSpan`，`^` 纵向合并 → `w:vMerge restart/continue`；
  *  5. vMerge 续行仍然占一格（空单元格补齐），列不会整体左移；
- *  6. 图目录按正文顺序列条目，页码是 PAGEREF 域（WPS 也会自动刷）。
+ *  6. 图目录按正文顺序列条目；页码是导出期算出来的静态数字（P0-1：WPS 12 不刷域，
+ *     上一版 123 条目录页码全空），草稿编译则留空。
  */
 import { describe, it, expect } from 'vitest';
 import {
@@ -19,6 +20,7 @@ import {
   resolveReferences,
 } from '../electron/main/security/docx-compile-service.js';
 import { DEFAULT_BID_PROFILE } from '../electron/main/security/docx-format-profile.js';
+import { tableIndexWith, tableWith } from './docx-xml.js';
 import { zipText } from './zip-entry.js';
 
 /** 1x1 transparent PNG（够用：图显示宽按 IHDR 算）。 */
@@ -31,11 +33,18 @@ async function compile(sections: Array<{ title: string; markdown: string }>, ima
   { ref: 'figures/fig-1733.png', data: PNG },
   { ref: 'figures/fig-2048.png', data: PNG },
   { ref: 'figures/fig-3072.png', data: PNG },
-]) {
-  const r = await compileDocx(sections, images, '智慧园区投标文件');
+], options: Parameters<typeof compileDocx>[5] = {}) {
+  const r = await compileDocx(sections, images, '智慧园区投标文件', undefined, undefined, options);
   expect(r.ok).toBe(true);
   return { r, xml: zipText(r.docx!, 'word/document.xml') };
 }
+
+/** 目录行的静态页码：导出链路算好的 bookmark → 页，目录行里必须是这个数字。 */
+const PAGES: Record<string, number> = {
+  _toc_1: 6, _toc_2: 7, _toc_3: 8, _toc_4: 9,
+  _fig_1_1: 7, _fig_1_2: 8, _fig_2_1: 9,
+  _tab_1_1: 8, _tab_4_1: 9,
+};
 
 const THREE_CHAPTERS = [  { title: '总体技术方案', markdown: '架构见 {{fig:fig-1733}}。\n\n![系统总体架构](figures/fig-1733.png)\n\n部署见 {{fig:fig-2048.png}}。\n\n![部署拓扑](figures/fig-2048.png)' },
   { title: '设备配置', markdown: '## 配置原则\n\n布置见 {{fig:fig-3072}}。\n\n![设备布置](figures/fig-3072.png)' },
@@ -131,7 +140,8 @@ describe('表题', () => {
 
   it('`表：` 那一行变成表格上方的题注段落，keepNext + 编号', async () => {
     const { xml } = await compile([{ title: '设备配置', markdown: TABLE_MD }]);
-    const table = xml.indexOf('<w:tbl>');
+    // 封面占位框也是表格（P0-2）：按内容挑正文那张。
+    const table = tableIndexWith(xml, '交换机');
     // 表目录里也会出现同一行字，所以要找表格之前的那一份。
     const caption = xml.lastIndexOf('表 1-1 设备清单', table);
     expect(caption).toBeGreaterThan(-1);
@@ -217,16 +227,16 @@ describe('合并单元格', () => {
     expect(xml).toContain('<w:vMerge w:val="restart"/>');
     expect(xml).toContain('<w:vMerge w:val="continue"/>');
     // 列宽：每行宽度之和（含被合并格）= 版心宽 8669，列不会因合并错位。
-    const tblWidth = /<w:tblW w:type="dxa" w:w="(\d+)"\/>/.exec(xml.split('<w:tbl>')[1] ?? '');
+    const tblWidth = /<w:tblW w:type="dxa" w:w="(\d+)"\/>/.exec(tableWith(xml, '交换机'));
     expect(tblWidth?.[1]).toBe('8669');
   });
 });
 
 describe('图目录 / 表目录', () => {
-  it('按正文顺序列条目，页码是 PAGEREF 域（不是 TOC 域）', async () => {
+  it('按正文顺序列条目，页码是算出来的静态数字（不是 TOC/PAGEREF 域）', async () => {
     const { xml } = await compile(THREE_CHAPTERS.concat([
       { title: '实施计划', markdown: '表：进度表\n\n| 阶段 | 时间 |\n| --- | --- |\n| 一 | 1 月 |' },
-    ]));
+    ]), undefined, { tocPages: PAGES });
     expect(xml).toContain('图目录');
     expect(xml).toContain('表目录');
     const figList = xml.indexOf('图目录');
@@ -239,11 +249,15 @@ describe('图目录 / 表目录', () => {
       .map((text) => xml.indexOf(text, figList));
     expect(order.every((index) => index > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    // PAGEREF 指向题注的 bookmark；点线靠右制表位 + dot leader。
-    expect(xml).toContain('PAGEREF _fig_1_1');
+    // 每条后面都是算出来的页（图 1-1 → 第 7 页、图 1-2 → 第 8 页、图 2-1 → 第 9 页）。
+    for (const [text, page] of [['图 1-1 系统总体架构', 7], ['图 1-2 部署拓扑', 8], ['图 2-1 设备布置', 9]] as const) {
+      const line = paragraphWith(xml, text, 'first');
+      expect(line, text).toContain(`>${page}</w:t>`);
+    }
+    // 点线靠右制表位 + dot leader；页码是**算出来的数字**（P0-1），不是域。
     expect(xml).toContain('<w:tab w:val="right" w:pos="8669" w:leader="dot"/>');
     expect(xml).toContain('<w:tab/>');
-    // 不用 TOC 域：WPS 打开不需要「更新域」。
+    expect(xml).not.toContain('PAGEREF');
     expect(xml).not.toContain('TOC \\o');
   });
 
@@ -271,15 +285,16 @@ describe('标题目录与图目录同构（P1c）', () => {
     { title: '技术方案', markdown: '## 总体架构\n技术方案正文。' },
   ];
 
-  it('目录行：标题 + TAB 点线 + PAGEREF，标题段落带同名 bookmark', async () => {
-    const { xml } = await compile(TOC_SECTIONS);
+  it('目录行：标题 + TAB 点线 + 静态页码位置，标题段落带同名 bookmark', async () => {
+    const { xml } = await compile(TOC_SECTIONS, undefined, { tocPages: PAGES });
     const line = paragraphWith(xml, '技术方案', 'first');
     // 点线制表位到版心右边界（8669 twip），与图目录同一套写法。
     expect(line).toContain('<w:tabs><w:tab w:val="right" w:pos="8669" w:leader="dot"/></w:tabs>');
     expect(line).toContain('<w:tab/>');
-    expect(line).toContain('PAGEREF _toc_2');
-    // 目录行本身就是标题文字（不是空行）。
-    expect(line).toContain('>技术方案');
+    // 二级标题「技术方案」的目录行页码 = 第 7 页（PAGES._toc_2）。
+    expect(line).toContain('>7</w:t>');
+    // 目录行本身就是标题文字（不是空行）；一级标题带章号（P0-3）。
+    expect(line).toContain('>第 2 章 技术方案');
     // 正文里的标题段落带同一个 bookmark，PAGEREF 才不是「错误!未定义书签」。
     expect(xml).toContain('<w:bookmarkStart w:name="_toc_2"');
     // 仍然不用 TOC 域：WPS 不需「更新域」。
@@ -294,15 +309,16 @@ describe('标题目录与图目录同构（P1c）', () => {
     expect(line).toContain('w:pos="8669"');
   });
 
-  it('每个 PAGEREF 都有对应的 bookmark，域未刷新也不会出现错误提示', async () => {
+  it('每个目录条目都指向本文里存在的 bookmark（回填页码的锚点）', async () => {
     const { xml } = await compile(TOC_SECTIONS.concat([
       { title: '实施计划', markdown: '表：进度表\n\n| 阶段 | 时间 |\n| --- | --- |\n| 一 | 1 月 |' },
     ]));
-    const names = new Set([...xml.matchAll(/PAGEREF (_[A-Za-z0-9_]+)/g)].map((m) => m[1]));
+    const names = new Set([...xml.matchAll(/<w:bookmarkStart w:name="(_[A-Za-z0-9_]+)"/g)].map((m) => m[1]));
+    // 2 个标题 + 表题注：题注与标题都带 bookmark（导出链路按它回填页码）。
     expect(names.size).toBeGreaterThan(3);
-    for (const name of names) {
-      expect(xml).toContain(`<w:bookmarkStart w:name="${name}"`);
-    }
+    // 3 章的一级标题 + 「总体架构」二级标题 = 4 条。
+    expect([...names].filter((name) => name.startsWith('_toc_')).length).toBe(4);
+    expect([...names].filter((name) => name.startsWith('_tab_')).length).toBe(1);
     expect(xml).not.toContain('错误!未定义书签');
   });
 });
@@ -325,14 +341,14 @@ describe('单章节稿也出图表目录（P1c）', () => {
     ].join('\n'),
   }];
 
-  it('章节数 = 1 也照样输出图目录/表目录，条目带 PAGEREF', async () => {
-    const { xml } = await compile(ONE_CHAPTER);
+  it('章节数 = 1 也照样输出图目录/表目录，条目带算出来的页码', async () => {
+    const { xml } = await compile(ONE_CHAPTER, undefined, { tocPages: PAGES });
     expect(xml).toContain('图目录');
     expect(xml).toContain('表目录');
-    expect(xml).toContain('PAGEREF _fig_1_1');
-    expect(xml).toContain('PAGEREF _tab_1_1');
-    // 只有一个标题：不单独开标题目录页。
-    expect(xml).not.toContain('PAGEREF _toc_1');
+    expect(paragraphWith(xml, '图 1-1 系统总体架构', 'first')).toContain('>7</w:t>');
+    expect(paragraphWith(xml, '表 1-1 主要设备清单', 'first')).toContain('>8</w:t>');
+    // 只有一个标题：不单独开标题目录页（标题仍带 bookmark，只是没有目录行）。
+    expect(xml).not.toContain('>目录</w:t>');
   });
 
   it('单章没图没表：两张清单一概不出，也没有任何 PAGEREF', async () => {
@@ -349,7 +365,7 @@ describe('单章节稿也出图表目录（P1c）', () => {
     }], []);
     expect(xml).not.toContain('图目录');
     expect(xml).toContain('表目录');
-    expect(xml).toContain('PAGEREF _tab_1_1');
+    expect(xml).toContain('<w:bookmarkStart w:name="_tab_1_1"');
   });
 });
 

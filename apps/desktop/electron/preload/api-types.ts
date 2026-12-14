@@ -378,6 +378,21 @@ export type CompileDocxResult = WorkspaceFileResult & {
   figures?: import('../../shared/manuscript/resolve.js').UnresolvedFigure[];
   /** 导出期版本变化（`VERSION_CHANGED` 时给出；审计里落 `{ref, version}`）。 */
   changes?: Array<{ ref: string; version: string; expectedVersion: string }>;
+  /** 三类未完成态（`INCOMPLETE_STATE` 时给出：裸 pending: / 目录页码空 / 空章）。 */
+  items?: import('../../shared/manuscript/export-readiness.js').IncompleteItem[];
+  /**
+   * 「共 N 处素材待人工替换」清单（导出成功时给出：素材占位图 + 封面字段）。
+   * 占位图允许导出（owner 口径：导出后人工替换），但清单必须一并给出。
+   */
+  materials?: import('../../shared/manuscript/export-readiness.js').PendingMaterialItem[];
+  /** 目录页码是怎么得到的（条目数 / 复量是否对齐 / 用的哪个转换器）。 */
+  toc?: {
+    entries: number;
+    verified: boolean;
+    corrections: number;
+    pageCount: number;
+    converter: string;
+  };
 };
 
 /** P10 — generic workspace-root relocation result (no agent/business semantics). */
@@ -681,8 +696,10 @@ export interface SparkiiApi {
     images: string[];
     /** imageRef → 导出前取到的版本（I8）：编译期不符 ⇒ VERSION_CHANGED。 */
     imageVersions?: Record<string, string>;
-    /** 封面可用字段：只写 project.json 里已有的项（没有的来源印 pending: 占位）。 */
+    /** 封面可用字段：只写 project.json 里已有的项（没有的来源印占位框，不印 pending: 字面量）。 */
     cover?: { projectCode?: string | null };
+    /** 界面上被跳过的空章节（只有标题、没正文）：与「空章」同一类未完成态，导出要拦。 */
+    emptyChapters?: string[];
   }): Promise<CompileDocxResult>;
   getPermissionModeState(agentId: string, sessionId?: string | null): Promise<PermissionModeState>;
   setChatPermissionMode(

@@ -51,6 +51,11 @@ export interface BuildExportChaptersResult {
   findings: ManuscriptFinding[];
   /** 正文解析结果（与导出/阅读态同一张图号表；图缺字节的闸门靠它点名）。 */
   structure: ManuscriptStructure;
+  /**
+   * 被跳过的空章（只有标题、没正文）。它们不进编译，但必须与「编译期发现的空章」
+   * 用同一套闸门列清单（P0-4 ③）——所以主进程导出请求要把这份名单带上。
+   */
+  emptyChapters: string[];
 }
 
 /** 同一个 `file` 的条目归成一组（组的顺序 = 该文件第一次出现在大纲里的位置）。 */
@@ -161,7 +166,15 @@ export async function buildExportChapters(
     ...(options.hasBytes ? { hasBytes: options.hasBytes } : {}),
   });
   const warnings = findings.map((item) => `${item.message}。建议：${item.suggestion}`);
-  return { chapters: out, imageRefs: [...imageRefs], warnings, findings, structure };
+  return {
+    chapters: out,
+    imageRefs: [...imageRefs],
+    warnings,
+    findings,
+    structure,
+    // 被跳过的空章标题（导出请求带给主进程，与空章闸门同一份口径）。
+    emptyChapters: emptyChapters.map((item) => String(item.title ?? '').trim()).filter(Boolean),
+  };
 }
 
 /** 导出被闸门拦下时要给用户看的东西（一行摘要 + 可复制的清单）。 */
@@ -183,8 +196,10 @@ export interface ExportBlockNotice {
 export function describeExportBlock(
   result: {
     code?: string;
+    reason?: string;
     figures?: UnresolvedFigure[];
     changes?: Array<{ ref: string; version: string; expectedVersion: string }>;
+    items?: Array<{ code: string; label: string; where: string; reason: string }>;
   },
   chapters: ExportChapter[],
 ): ExportBlockNotice | null {
@@ -206,6 +221,36 @@ export function describeExportBlock(
       payload: lines.join('\n'),
     };
   }
+  // P0-4：三类未完成态（裸 pending: / 目录页码空 / 空章）与缺图同一套闸门。
+  if (result.code === 'INCOMPLETE_STATE' && result.items?.length) {
+    const items = result.items;
+    const label: Record<string, string> = {
+      PENDING_LITERAL: '裸 pending: 字面量',
+      TOC_UNRESOLVED: '目录页码空',
+      EMPTY_CHAPTER: '空章节',
+    };
+    const groups = new Map<string, number>();
+    for (const item of items) groups.set(item.code, (groups.get(item.code) ?? 0) + 1);
+    const summary = [...groups.entries()]
+      .map(([code, count]) => `${label[code] ?? code} ${count} 处`)
+      .join(' / ');
+    return {
+      message: `导出被拦住：${items.length} 处未完成（${summary}），改完再导`,
+      title: `导出被拦：${items.length} 处未完成`,
+      payload: items.map((item) => `[${label[item.code] ?? item.code}] ${item.where} · ${item.label}：${item.reason}`).join('\n'),
+    };
+  }
+  // 目录页码量不出来（没装转换器 / 转换失败）：不猜页码，拦下并说清怎么修。
+  if ((result.code === 'TOC_UNMEASURED' || result.code === 'CONVERT_UNAVAILABLE'
+    || result.code === 'CONVERT_FAILED' || result.code === 'PDF_UNREADABLE')
+    && result.reason) {
+    return {
+      message: `导出被拦住：${result.reason}`,
+      title: '导出被拦：目录页码算不出来',
+      payload: (result.items ?? []).map((item) => `${item.where}：${item.label}`).join('\n')
+        || result.reason,
+    };
+  }
   if (result.code === 'VERSION_CHANGED' && result.changes?.length) {
     const changes = result.changes;
     return {
@@ -217,4 +262,27 @@ export function describeExportBlock(
     };
   }
   return null;
+}
+
+/**
+ * 正文体检里的**阻断项** → 界面提示（工作台与列表页共用一句）。
+ *
+ * 四类都是「交出去就是错的」（P0-4）：残留占位语法、空章节、未出图（缺字节）——
+ * 以及主进程闸门负责的目录页码/未完成态。这里只把界面能提前判的几类说清楚，
+ * 免得用户看到「有 1 处必须先处理」却不知道是哪一类。
+ */
+export function describeBlockedFindings(blocked: ManuscriptFinding[]): ExportBlockNotice {
+  const count = (code: string) => blocked.filter((item) => item.code === code).length;
+  const parts = [
+    count('PLACEHOLDER_LEAK') > 0 ? `残留占位语法 ${count('PLACEHOLDER_LEAK')} 处` : '',
+    count('EMPTY_CHAPTER') > 0 ? `空章节 ${count('EMPTY_CHAPTER')} 处` : '',
+    count('FIGURE_UNRESOLVED') > 0 ? `未出图 ${count('FIGURE_UNRESOLVED')} 张` : '',
+  ].filter(Boolean);
+  const first = blocked[0];
+  const where = first ? `《${first.chapter}》${first.line > 0 ? ` 第 ${first.line} 行` : ''}「${first.excerpt}」` : '';
+  return {
+    message: `导出被拦住：${blocked.length} 处未完成（${parts.join(' / ')}），改完再导` + (where ? `，如 ${where}` : ''),
+    title: `导出被拦：${parts.join(' / ') || `${blocked.length} 处未完成`}`,
+    payload: blocked.map((item) => item.message).join('\n'),
+  };
 }

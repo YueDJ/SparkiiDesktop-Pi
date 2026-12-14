@@ -65,9 +65,23 @@ interface ApiOptions {
   compileDelay?: boolean;
 }
 
+/**
+ * 四章各给一句正文：**空章现在会拦导出**（P0-4 ③：有章标题、正文为空 ⇒ 交出去就是漏了一章）。
+ * 不给正文的话所有「点导出」的用例都会停在闸门上，测的就不是导出流程了。
+ */
+const DEFAULT_CHAPTERS: Record<string, string> = {
+  'output/manuscript/01-投标函.md': '# 投标函\n\n我方响应如下。',
+  'output/manuscript/02-技术方案.md': '# 技术方案\n\n总体架构如下。',
+  'output/manuscript/03-商务响应.md': '# 商务响应\n\n商务条款全部响应。',
+  'output/manuscript/04-服务承诺.md': '# 服务承诺\n\n服务响应时间 2 小时。',
+};
+
 function makeApi(options: ApiOptions = {}) {
   const projects = options.projects ?? [project()];
   const store = new Map<string, string>();
+  for (const [sid, project] of projects.entries()) {
+    for (const [path, content] of Object.entries(DEFAULT_CHAPTERS)) store.set(`s${sid + 1}:${path}`, content);
+  }
   const sessions = projects.map((p, index) => ({
     id: `s${index + 1}`,
     workspacePath: p.workspacePath,
