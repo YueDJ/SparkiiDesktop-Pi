@@ -9,7 +9,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TenderAttachment, TenderDetail, TenderDocument } from '@sparkii/connectors';
 import { RadarDetail, type DetailActions } from '../agents/tender-radar/surface/components/radar-detail.js';
-import { documentAnchor, parseDocumentAnchor } from '../agents/tender-radar/surface/model.js';
+import { documentAnchor, documentGroups, parseDocumentAnchor } from '../agents/tender-radar/surface/model.js';
 
 const baseItem: TenderDetail = {
   id: 'D1', title: '原文商机', kind: 'announcement', buyer: '采购单位', region: '广州', category: '直饮水',
@@ -154,7 +154,7 @@ describe('original document · attachments by attachmentId', () => {
     expect(second.some((text) => text.startsWith('甲'))).toBe(false);
   });
 
-  it('labels each attachment as 附件 N · M 页 and hangs displayName on the title', async () => {
+  it('uses displayName as the attachment header title when present', async () => {
     const body = await openOriginal({
       tenderId: 'D1',
       contentGaps: [],
@@ -163,11 +163,11 @@ describe('original document · attachments by attachmentId', () => {
       ],
     } as TenderDocument, [attachment('a1')]);
     const group = groupsOf(body).find((entry) => entry.kind === 'attachment')!;
-    expect(group.title).toBe('附件 1 · 5 页');
-    // displayName 用名字展示，tooltip 说明它是「按招标文件内容识别」来的；正文里不加括号解释。
-    const name = body.querySelector('.doc-att-name') as HTMLElement;
-    expect(name.textContent).toBe('招标文件.pdf');
-    expect(name.getAttribute('title')).toBe('按招标文件内容识别');
+    expect(group.title).toBe('招标文件.pdf');
+    // displayName 直接用名字展示（优先于「附件 N · M 页」），tooltip 说明它是「按招标文件内容识别」来的；正文里不加括号解释。
+    const heading = body.querySelector('[data-attachment-id="a1"] h4') as HTMLElement;
+    expect(heading.textContent).toBe('招标文件.pdf');
+    expect(heading.getAttribute('title')).toBe('按招标文件内容识别');
     expect(group.blocks[0]!.text).toBe('附件正文');
   });
 
@@ -183,24 +183,28 @@ describe('original document · attachments by attachmentId', () => {
     const groups = groupsOf(body);
     const attachments = groups.filter((group) => group.kind === 'attachment');
     expect(attachments.map((group) => group.attachmentId)).toEqual(['a1', 'zz']);
-    expect(attachments[0]!.title).toBe('附件 1 · 2 页');
-    // 序号按段头出现顺序给：不在 attachments[] 里的排在最后、拿最后一个号，并单独标出来。
-    expect(attachments[1]!.title).toBe('附件 2 · 3 页');
+    expect(attachments[0]!.title).toBe('招标文件.pdf');
+    // 序号按 attachments[] 下标给：不在列表里的排在已列出附件之后继续递增，并单独标出来。
+    expect(attachments[1]!.title).toBe('补充说明.pdf');
     const unlisted = body.querySelector('[data-attachment-id="zz"]') as HTMLElement;
+    expect(unlisted.querySelector('h4')?.getAttribute('data-att-header')).toBe('2');
     expect(within(unlisted).getByText('未出现在附件列表')).toBeTruthy();
     expect(unlisted.querySelector('.doc-att-jump')).toBeNull();
   });
 
   it('falls back to the attachment row pageCount and displayName when the chunk does not carry them', async () => {
     // 平台把 pageCount/displayName 也放在 attachments[] 那一行上；chunk 没带时用附件行的，不自己数页。
-    const body = await openOriginal({
+    const document = {
       tenderId: 'D1',
       contentGaps: [],
       pages: [{ page: 1, text: '附件正文', source: 'attachment', attachmentId: 'a1', ord: 1 }],
-    } as TenderDocument, [{ ...attachment('a1'), pageCount: 4, displayName: '评分办法' }]);
+    } as TenderDocument;
+    const attachments = [{ ...attachment('a1'), pageCount: 4, displayName: '评分办法' }];
+    const body = await openOriginal(document, attachments);
     const group = groupsOf(body).find((entry) => entry.kind === 'attachment')!;
-    expect(group.title).toBe('附件 1 · 4 页');
-    expect((body.querySelector('.doc-att-name') as HTMLElement).textContent).toBe('评分办法');
+    expect(group.title).toBe('评分办法');
+    expect(documentGroups(document, attachments)[0]!.pageCount).toBe(4);
+    expect((body.querySelector('[data-attachment-id="a1"] h4') as HTMLElement).textContent).toBe('评分办法');
   });
 
   it('jumps to the attachment tab and highlights that row from the document header', async () => {

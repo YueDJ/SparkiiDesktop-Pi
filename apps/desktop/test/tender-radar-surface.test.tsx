@@ -580,7 +580,7 @@ describe('Tender Radar surface', () => {
     renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
     fireEvent.click(screen.getByRole('tab', { name: '附件' }));
-    expect(await screen.findByText('演示需求.pdf')).toBeTruthy();
+    expect(await screen.findByText('附件 1')).toBeTruthy();
     fireEvent.click(screen.getByRole('tab', { name: /团队详评/ }));
     fireEvent.click(screen.getByRole('button', { name: '重新生成详评' }));
     fireEvent.click(screen.getByRole('button', { name: '确认并生成' }));
@@ -757,14 +757,14 @@ describe('Tender Radar surface', () => {
     await waitFor(() => expect(screen.getByText(/共 15 条/)).toBeTruthy(), { timeout: 5000 });
     expect(screen.queryByRole('button', { name: '加载更多' })).toBeNull();
   });
-  it('opens and previews a team attachment with its original name', async () => {
+  it('opens and previews a team attachment while keeping its original file name for the OS', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
     const sparkii = mockWindow();
     renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
     fireEvent.click(await screen.findByRole('tab', { name: '附件' }, { timeout: 5000 }));
-    expect(await screen.findByText('演示需求.pdf', undefined, { timeout: 5000 })).toBeTruthy();
+    expect(await screen.findByText('附件 1', undefined, { timeout: 5000 })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '在本机打开' }));
     await waitFor(() => expect(sparkii.openAttachmentFile).toHaveBeenCalledWith(expect.objectContaining({ name: '演示需求.pdf', bytes: expect.any(Uint8Array) })), { timeout: 5000 });
     fireEvent.click(screen.getByRole('button', { name: '预览' }));

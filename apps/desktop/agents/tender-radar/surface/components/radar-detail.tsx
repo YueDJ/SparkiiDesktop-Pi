@@ -6,7 +6,7 @@ import { PrivacyBadge } from './radar-list.js';
 import { ConfirmModal, Layer } from './radar-forms.js';
 import { DocumentPreview, formatFileSize, kindLabel, previewKindOf, type PreviewKind } from './document-preview.js';
 import {
-  GENERATE_CONFIRM_NOTE, analysisTiming, bandLabel, buildChangeFeed, claimDisplay, dailyQuotaBlocked, dailyQuotaBlockedReason, dailyQuotaLine, deadlineState, decisionOf, describeBasis, dimensionLabel, documentGroups, evidenceBasis, factStripOf, factsOf, followersOf, formatWhen,
+  GENERATE_CONFIRM_NOTE, analysisTiming, attachmentLabels, bandLabel, buildChangeFeed, claimDisplay, dailyQuotaBlocked, dailyQuotaBlockedReason, dailyQuotaLine, deadlineState, decisionOf, describeBasis, dimensionLabel, documentGroups, evidenceBasis, factStripOf, factsOf, followersOf, formatWhen,
   hasStructuredPages, isPrivate, nextStepReason, originalScopeNotes, pageGapLabel, parseDocumentAnchor, reportSummaryOf, riskItemsOf, LOCAL_RISK_EMPTY_NOTE, RISK_EMPTY_NOTE, SIMILAR_BASIS_MISSING, SIMILAR_HISTORY_CAPTION, similarEndpointMissing, similarLatestLine,
   LOCAL_STATUS_NAMES, moneyText, openableInPlace, partialNotice, tabsFor, teamAttachments,
   type ChangeEntry, type DailyQuota, type DeadlineState, type Decision, type DetailTab, type DocumentAttachmentMeta, type FactCell, type FactRow, type Opportunity, type PartialNotice, type PersonalNote, type RiskItem,
@@ -287,8 +287,7 @@ function DocumentBody({ document, attachments, focusAnchor, onShowAttachment }: 
     </ul> : null}
     {groups.map((group) => <section key={group.key} className="doc-group" data-doc-group={group.kind} data-attachment-id={group.attachmentId}>
       <header className="doc-group-head">
-        <h4 data-att-header={group.kind === 'attachment' ? group.ordinal : undefined}>{group.title}</h4>
-        {group.displayName ? <span className="doc-att-name" title="按招标文件内容识别">{group.displayName}</span> : null}
+        <h4 data-att-header={group.kind === 'attachment' ? group.ordinal : undefined} title={group.displayName ? '按招标文件内容识别' : undefined}>{group.title}</h4>
         {group.listed === false ? <span className="badge outline" title="原文里有这个附件，但附件列表里没有它">未出现在附件列表</span> : null}
         {group.listed && group.attachmentId && onShowAttachment
           ? <button className="btn small ghost doc-att-jump" onClick={() => onShowAttachment(group.attachmentId!)}><Icon name="paperclip" size={12} />查看附件</button>
@@ -356,14 +355,14 @@ function parseStatusLabel(status?: string): string {
   // No status at all means the service never told us; do not claim the file is queued.
   return '解析状态未知';
 }
-function AttachmentRow({ name, size, meta, kind, local, reading, highlight, onPreview, onOpen, onSave, busy }: {
-  name: string; size?: number; meta: string; kind: PreviewKind | null; local: boolean; reading?: boolean; highlight?: boolean;
+function AttachmentRow({ label, name, size, meta, kind, local, reading, highlight, onPreview, onOpen, onSave, busy }: {
+  label: string; name: string; size?: number; meta: string; kind: PreviewKind | null; local: boolean; reading?: boolean; highlight?: boolean;
   onPreview?(): void; onOpen(): void; onSave(): void; busy: boolean;
 }) {
   return <div className={`attach-row${highlight ? ' highlight' : ''}`} data-testid="attachment-row" data-highlighted={highlight ? 'true' : 'false'} aria-busy={reading ? 'true' : undefined}>
     <span className={`attach-icon attach-kind-${kind ?? 'file'}`} aria-hidden="true">{kind ? kindLabel(kind) : <Icon name="doc" size={14} />}</span>
     <div className="attach-main">
-      <div className="attach-name" title={name}>{name}</div>
+      <div className="attach-name" title={label}>{label}</div>
       <div className="attach-meta">{typeof size === 'number' ? formatFileSize(size) : '大小未知'} · {meta}{local ? ' · 已在本机' : ''}{reading ? ' · 正在读取…' : ''}{!kind && !openableInPlace(name) ? <span className="attach-note"> · 该类型不支持预览</span> : null}</div>
     </div>
     <div className="attach-actions">
@@ -517,13 +516,13 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
     catch (reason) { onError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setFileBusyId(null); }
   };
-  const openPreview = (id: string) => withFiles(id, async () => {
+  const openPreview = (id: string, label: string) => withFiles(id, async () => {
     const file = await actions.readAttachment(item, id);
     const kind = previewKindOf(file.name, file.contentType);
     if (!kind) { onError('该文件类型暂不支持预览，请用“在本机打开”或下载'); return; }
     // No copy beyond the view slice: DocumentPreview copies for its own renderer.
     const view = file.bytes.buffer.slice(file.bytes.byteOffset, file.bytes.byteOffset + file.bytes.byteLength) as ArrayBuffer;
-    setPreview({ name: file.name, kind, bytes: view });
+    setPreview({ name: label, kind, bytes: view });
   });
   const analysisId = !privateItem ? item.analysisSummary?.analysisId : undefined;
   const staleNotes = !privateItem && analysis ? notes.filter((note) => note.basedOn < analysis.version) : [];
@@ -541,6 +540,8 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
   })();
   // 缺口处数只取平台 contentGaps.length（>0）；没加载原文时宁可不写处数。
   const loadedDocument = document && document.tenderId === item.id ? document : null;
+  // 附件显示名：与原文段头共用 model 的同一套规则（displayName 优先，附件行下标即 N）。
+  const teamAttachmentLabels = privateItem ? [] : attachmentLabels(teamAttachments(item), loadedDocument);
   const gapCount = loadedDocument?.contentGaps?.length ? loadedDocument.contentGaps.length : null;
   // 原文缺什么：只列能验证的判据（未抽取 / 解析失败 / 只有公告），不写“可能不全”。
   // 空态（`pages: []`）由 `OriginalEmpty` 按 `status` 三值自己说，不在这里重复一遍。
@@ -666,14 +667,15 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
         : document.pages.length === 0
           ? <OriginalEmpty document={document} onRefresh={() => void loadDocument()} />
           : <DocumentBody document={document} attachments={attachments} focusAnchor={focusAnchor} onShowAttachment={(attachmentId) => { setHighlightAttachment(attachmentId); setFocusAnchor(null); setTab('attachments'); }} />}</div> : null}
-      {tab === 'attachments' ? <div role="tabpanel" id="radar-panel-attachments" aria-labelledby="radar-tab-attachments">{attachments.length ? <section className="attach-list"><p className="attach-hint">{privateItem ? '文件已随商机保存到本机；可直接打开，无需先下载。' : '团队附件首次打开会读取一次，小于 2 MB 的文件随后缓存在本机。'}</p>{attachments.map((file) => {
-        const name = file.name;
+      {tab === 'attachments' ? <div role="tabpanel" id="radar-panel-attachments" aria-labelledby="radar-tab-attachments">{attachments.length ? <section className="attach-list"><p className="attach-hint">{privateItem ? '文件已随商机保存到本机；可直接打开，无需先下载。' : '团队附件首次打开会读取一次，小于 2 MB 的文件随后缓存在本机。'}</p>{attachments.map((file, index) => {
         const local = privateItem;
-        return <AttachmentRow key={file.id} name={name} size={file.size} meta={local ? '本地附件' : parseStatusLabel('parseStatus' in file ? file.parseStatus : undefined)} kind={previewKindOf(name, 'contentType' in file ? file.contentType : file.type)} local={local}
+        // 本地附件保留用户文件名；团队附件按统一规则显示（displayName 优先，否则「附件 N · 页数」）。
+        const name = local ? file.name : teamAttachmentLabels[index]!;
+        return <AttachmentRow key={file.id} label={name} name={file.name} size={file.size} meta={local ? '本地附件' : parseStatusLabel('parseStatus' in file ? file.parseStatus : undefined)} kind={previewKindOf(file.name, 'contentType' in file ? file.contentType : file.type)} local={local}
           highlight={highlightAttachment === file.id}
           busy={busy || fileBusy}
           reading={fileBusyId === file.id}
-          onPreview={() => openPreview(file.id)}
+          onPreview={() => openPreview(file.id, name)}
           onOpen={() => void withFiles(file.id, () => actions.openAttachment(item, file.id))}
           onSave={() => void withFiles(file.id, () => actions.saveAttachment(item, file.id))}
         />;

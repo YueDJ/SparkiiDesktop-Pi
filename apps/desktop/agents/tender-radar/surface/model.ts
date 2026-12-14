@@ -239,21 +239,21 @@ export interface DocumentGroup {
   key: string;
   kind: DocumentGroupKind;
   title: string;
-  /** 附件的平台识别名（白名单命中才有）；段头追加它，tooltip 说明「按招标文件内容识别」。 */
+  /** 附件的平台识别名（白名单命中才有）；有值时它就是段头标题，tooltip 说明「按招标文件内容识别」。 */
   displayName?: string;
   attachmentId?: string;
-  /** 附件组总页数，直接读 chunk 的 `pageCount`，不自己数页。 */
+  /** 附件组总页数，直接读 `attachments[]` 行 / 同源 chunk 的 `pageCount`，只取正数，不自己数页。 */
   pageCount?: number;
   /**
    * 附件组里整页没有可提取文字的页号（升序）。只读平台 `pagesWithoutText` 且非空才带；
    * 字段缺失不补、`[]` 不写——两者都是「没什么可说的」。
    */
   pagesWithoutText?: number[];
-  /** 附件是否出现在 `attachments[]` 里；false → 段头标「未出现在附件列表」且不给序号。 */
+  /** 附件是否出现在 `attachments[]` 里；false → 段头标「未出现在附件列表」，序号接在已列出附件之后。 */
   listed?: boolean;
   /**
-   * 附件在本份原文里的序号（1 起，按段头出现顺序）：**每个附件都有**，
-   * 包括不在 `attachments[]` 里的。段头就是「附件 2 · 6 页」这种有序有量的写法。
+   * 附件的显示序号（1 起）：在 `attachments[]` 里就取数组下标 + 1，
+   * 不在列表里的排在其后继续递增。**每个附件都有**，段头回落时就是「附件 2 · 6 页」这种有序有量的写法。
    */
   ordinal?: number;
   /** legacy 页组的页码。 */
@@ -467,17 +467,97 @@ function announcementGroup(chunks: DocumentPage[], gaps: TenderContentGap[] | un
   return { key: 'announcement', kind: 'announcement', title: '公告正文', blocks: blocksOf(draft, marks) };
 }
 
+/** 平台页数只认正数：缺失 / 0 / 负数都不写页数，绝不出现「0 页」。 */
+function positivePageCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function nonEmptyDisplayName(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+/**
+ * 附件在界面上的唯一显示名：displayName 有值时优先用它；
+ * 否则回落「附件 N」，有正数 pageCount 才追加「 · M 页」。
+ * 附件 tab 列表行、原文段头、解析失败说明都走这一个函数。
+ */
+export function attachmentDisplayName(ordinal: number, displayName?: string, pageCount?: number): string {
+  const name = nonEmptyDisplayName(displayName);
+  if (name) return name;
+  const pages = positivePageCount(pageCount);
+  return `附件 ${ordinal}${pages === undefined ? '' : ` · ${pages} 页`}`;
+}
+
+interface AttachmentChunkMeta {
+  displayName?: string;
+  pageCount?: number;
+}
+
+/** 从原文 chunk 收集每个 attachmentId 的同一份平台元数据（只认 source === 'attachment'）。 */
+function chunkAttachmentMeta(pages: readonly DocumentPage[]): Map<string, AttachmentChunkMeta> {
+  const result = new Map<string, AttachmentChunkMeta>();
+  for (const page of pages) {
+    if (page.source !== 'attachment' || !page.attachmentId) continue;
+    const current = result.get(page.attachmentId) ?? {};
+    if (current.displayName === undefined) {
+      const displayName = nonEmptyDisplayName(page.displayName);
+      if (displayName) current.displayName = displayName;
+    }
+    if (current.pageCount === undefined) {
+      const pageCount = positivePageCount(page.pageCount);
+      if (pageCount !== undefined) current.pageCount = pageCount;
+    }
+    result.set(page.attachmentId, current);
+  }
+  return result;
+}
+
+/**
+ * 附件行的元数据优先；行上没写的 displayName / pageCount 才用同源 chunk 回落。
+ * 附件行写了 pageCount（哪怕 0 / 负数）就以附件行为准，不拿 chunk 盖掉。
+ */
+function resolveAttachmentMeta(
+  row: DocumentAttachmentMeta | undefined,
+  chunk: AttachmentChunkMeta | undefined,
+): AttachmentChunkMeta {
+  const displayName = nonEmptyDisplayName(row?.displayName) ?? chunk?.displayName;
+  const pageCount = row?.pageCount !== undefined
+    ? positivePageCount(row.pageCount)
+    : chunk?.pageCount;
+  return {
+    ...(displayName ? { displayName } : {}),
+    ...(pageCount !== undefined ? { pageCount } : {}),
+  };
+}
+
+/**
+ * 按 `attachments[]` 顺序给出每个附件的显示名（下标 + 1 就是 N）。
+ * 商机详情「附件」tab 与原文段头共用它，保证同一个 attachmentId 在两处一致。
+ */
+export function attachmentLabels(
+  attachments: readonly DocumentAttachmentMeta[],
+  document?: Pick<TenderDocument, 'pages'> | null,
+): string[] {
+  const chunkMeta = chunkAttachmentMeta(document?.pages ?? []);
+  return attachments.map((row, index) => {
+    const meta = resolveAttachmentMeta(row, chunkMeta.get(row.id));
+    return attachmentDisplayName(index + 1, meta.displayName, meta.pageCount);
+  });
+}
+
 /**
  * 一个附件一页一块：按 page 升序；同页多 chunk 直接拼（它们是同一页的连续切片）。
- * `meta` 是 `attachments[]` 里那一行的平台元数据（pageCount / displayName）：
- * chunk 上带就以 chunk 为准，chunk 没带时用附件行兵（同名同源，不自己数页、不拿正文首行当文件名）。
+ * `meta` 是该附件已解析好的平台元数据（pageCount / displayName）：附件行优先，
+ * 行上没带的用同源 chunk 回落（不自己数页、不拿正文首行当文件名）。
  */
 function attachmentGroup(
   chunks: DocumentPage[],
   gaps: TenderContentGap[],
   attachmentId: string,
   index: number | null,
-  meta: DocumentAttachmentMeta | undefined,
+  meta: AttachmentChunkMeta,
   ordinal: number,
 ): DocumentGroup {
   const byPage = new Map<number, DocumentPage[]>();
@@ -494,13 +574,12 @@ function attachmentGroup(
     if (target?.group !== 'attachment' || target.attachmentId !== attachmentId) continue;
     markPlatformGap(marks, draft, gap, 'attachment');
   }
-  const pageCount = chunks.find((chunk) => typeof chunk.pageCount === 'number')?.pageCount ?? meta?.pageCount;
+  const pageCount = meta.pageCount;
   // 页级缺口只读平台字段：没有 `pagesWithoutText` 就一个字都不写（不用 pageCount 相减兜底）。
   const pagesWithoutText = pagesWithoutTextOf(chunks);
-  const displayName = chunks.find((chunk) => chunk.displayName)?.displayName ?? meta?.displayName;
-  // 段头：附件 N · M 页（没有 pageCount 就只写附件 N）。
-  // 序号一定给：真机上多个附件都不在 attachments[] 里时，以前每条都只写「附件」，读不出哪份是哪份。
-  const title = `附件 ${ordinal}${typeof pageCount === 'number' ? ` · ${pageCount} 页` : ''}`;
+  const displayName = meta.displayName;
+  // 段头标题就是统一显示名：displayName 优先，否则「附件 N · M 页」（pageCount 非正数时只写「附件 N」）。
+  const title = attachmentDisplayName(ordinal, displayName, pageCount);
   return {
     key: `attachment-${attachmentId}`,
     kind: 'attachment',
@@ -577,10 +656,16 @@ export function documentGroups(document: TenderDocument, attachments: readonly D
   }
   const ordered = [...new Set(attachmentIds)].filter((id) => byAttachment.has(id));
   const unlisted = [...byAttachment.keys()].filter((id) => !attachmentIds.includes(id));
-  // 序号按**段头出现顺序**给：先 attachments[] 里的（按列表顺序），再不在列表里的。
-  let ordinal = 0;
-  for (const id of ordered) groups.push(attachmentGroup(byAttachment.get(id)!, gaps ?? [], id, attachmentIds.indexOf(id), metaOf(id), ordinal += 1));
-  for (const id of unlisted) groups.push(attachmentGroup(byAttachment.get(id)!, gaps ?? [], id, null, metaOf(id), ordinal += 1));
+  const chunkMeta = chunkAttachmentMeta(pages);
+  // 序号按 attachments[] 下标给；不在列表里的排在所有已列出附件之后继续递增。
+  let unlistedOrdinal = attachments.length;
+  for (const id of ordered) {
+    const index = attachmentIds.indexOf(id);
+    groups.push(attachmentGroup(byAttachment.get(id)!, gaps ?? [], id, index, resolveAttachmentMeta(metaOf(id), chunkMeta.get(id)), index + 1));
+  }
+  for (const id of unlisted) {
+    groups.push(attachmentGroup(byAttachment.get(id)!, gaps ?? [], id, null, resolveAttachmentMeta(undefined, chunkMeta.get(id)), unlistedOrdinal += 1));
+  }
   const textLayer = pages.filter((page) => page.source === 'attachment_text');
   if (textLayer.length) groups.push(textLayerGroup(textLayer, gaps ?? []));
   const unlabeled = pages.filter((page) => page.source === undefined);
@@ -1475,8 +1560,11 @@ export function originalScopeNotes(document: TenderDocument, attachments: readon
   if (document.status === 'missing') notes.push('平台任何版本都没有抓取到正文（状态：未抓取）');
   // 旧版本的正文不下发（契约 §1.4：只返回当前版本），所以这里必须写明看不到，不假装能打开。
   if (document.status === 'outdated') notes.push('公告已更新：当前版本没有正文，旧版本有；旧版内容我们这边看不到（状态：待重抓）');
-  const failed = attachments.filter((attachment) => attachment.parseStatus === 'failed');
-  if (failed.length) notes.push(`${failed.length} 个附件解析失败，平台没有它们的正文：${failed.map((attachment) => attachment.displayName || attachment.id).join('、')}`);
+  const labels = attachmentLabels(attachments, document);
+  const failed = attachments
+    .map((attachment, index) => ({ attachment, name: labels[index]! }))
+    .filter(({ attachment }) => attachment.parseStatus === 'failed');
+  if (failed.length) notes.push(`${failed.length} 个附件解析失败，平台没有它们的正文：${failed.map(({ name }) => name).join('、')}`);
   const pages = document.pages ?? [];
   const hasAnnouncement = pages.some((page) => page.source === 'announcement');
   const hasAttachmentText = pages.some((page) => page.source === 'attachment' || page.source === 'attachment_text');
