@@ -813,6 +813,66 @@ export function deadlineCopy(item: Opportunity, now = Date.now()): { text: strin
   return { text: '截止时间未提供' };
 }
 
+/* ------------------------------------------------------------------ *
+ * 首屏事实条（决策页的五格）：采购人 / 投标截止 / 预算 / 品类 / 匹配度。
+ *
+ * 与 `factsOf` 的分工：`factsOf` 是「关键事实」明细表（12 行，二屏仍可用），
+ * 这里只取决策页第一眼要的五格，**任何状态都显示已知值**，未知写 `—` 而不是留空，
+ * 也不因为某格缺失就整页换成骨架。
+ * ------------------------------------------------------------------ */
+
+export type FactCellKey = 'buyer' | 'deadline' | 'budget' | 'category' | 'score';
+
+export interface FactCell {
+  key: FactCellKey;
+  label: string;
+  /** 主读数。未知一律 `—`（不是空串，也不是「暂无」）。 */
+  value: string;
+  /** 值后面的弱化后缀（`/100`）；只有分格才用。 */
+  unit?: string;
+  /** 未知格的一句说明，只进 title，不进正文。 */
+  hint?: string;
+  /** 原始值（截止的 ISO）放这里，人读的句子留在 `value`。 */
+  title?: string;
+  tone: 'value' | 'missing' | 'urgent';
+}
+
+const NOT_PROVIDED = '平台未提供';
+
+/**
+ * 五格读数。所有值都来自列表行 / 详情回包已有的字段，不探测、不推算：
+ * - `deadline` 读 `deadlineCopy`（公告截止优先，其次报名截止），原始 ISO 进 title；
+ * - `score` 只认 `score.total`，没有分时给 `—`，`unit` 只在有分时出现。
+ */
+export function factStripOf(item: Opportunity, now = Date.now()): FactCell[] {
+  const facts = isPrivate(item) ? undefined : item.facts;
+  const buyer = item.buyer?.trim();
+  const category = (facts?.categoryNames?.length ? facts.categoryNames.join('、') : item.category)?.trim();
+  const budget = moneyText(isPrivate(item) ? item.budget : item.budget?.amount);
+  // 截止：`deadlineCopy` 已经做过「公告截止 → 报名截止 → 都没有」的三段判断，这里只取读数。
+  const cutoff = deadlineCopy(item, now);
+  const days = daysLeft(item.deadline, now) ?? (isPrivate(item) ? null : daysLeft(item.facts?.signupDeadline, now));
+  const total = item.score?.total;
+  const hasScore = typeof total === 'number' && Number.isFinite(total);
+  return [
+    buyer
+      ? { key: 'buyer', label: '采购人', value: buyer, tone: 'value' }
+      : { key: 'buyer', label: '采购人', value: '—', tone: 'missing', hint: isPrivate(item) ? LOCAL_MISSING : NOT_PROVIDED },
+    cutoff.iso
+      ? { key: 'deadline', label: '投标截止', value: cutoff.text, tone: days !== null && days >= 0 && days <= 7 ? 'urgent' : 'value', title: cutoff.iso }
+      : { key: 'deadline', label: '投标截止', value: '—', tone: 'missing', hint: isPrivate(item) ? LOCAL_MISSING : NOT_PROVIDED },
+    budget
+      ? { key: 'budget', label: '预算', value: budget, tone: 'value' }
+      : { key: 'budget', label: '预算', value: '—', tone: 'missing', hint: isPrivate(item) ? LOCAL_MISSING : NOT_PROVIDED },
+    category
+      ? { key: 'category', label: '品类', value: category, tone: 'value' }
+      : { key: 'category', label: '品类', value: '—', tone: 'missing', hint: isPrivate(item) ? LOCAL_MISSING : NOT_PROVIDED },
+    hasScore
+      ? { key: 'score', label: '匹配度', value: String(total), unit: '/ 100', tone: 'value' }
+      : { key: 'score', label: '匹配度', value: '—', tone: 'missing', hint: isPrivate(item) ? '还没有本地评分' : '平台还没有评分结果' },
+  ];
+}
+
 /**
  * 服务端的维度键没有 7 维中文字典，但真机 7/7 维都带了 `label`。
  * 优先级：平台 `label` → 客户端维度字典 → 平台 `reason`。三个都没有才不显示，
@@ -1022,6 +1082,195 @@ export function partialNotice(
     badge: worst ? `部分完成：${PARTIAL_REASON_SHORT_LABELS[worst]}` : '部分完成',
     reasons,
   };
+}
+
+/* ------------------------------------------------------------------ *
+ * 首屏「风险与缺口」：只用今天真能拿到的判据。
+ *
+ * 四个来源（都不推、不近似）：
+ * 1. `score.blockers[]` —— 平台判的硬性门槛；
+ * 2. `score.risks[]` —— 平台评分里的风险句（同样是平台写的，不是我们推的）；
+ * 3. 原文/附件四象限 —— `facts.hasBidFile` × `attachments.length`，两边矛盾时把两边都说出来；
+ * 4. 详评 `warnings`（`skipped_budget` 等）与已加载的 `document.status`（missing / outdated）。
+ *
+ * 资质对标（`qualification.required[]`）平台还没有端点：这里**没有**这个分支，
+ * 也不拿正文里的句子顶替。判据为空时只说“平台没有下发”，不编风险。
+ * ------------------------------------------------------------------ */
+
+export type RiskTone = 'risk' | 'warn';
+
+export interface RiskItem {
+  key: string;
+  tone: RiskTone;
+  /** 一行结论（加粗那半句）。 */
+  title: string;
+  /** 一句可验证的说明。 */
+  body: string;
+  /** 出口：二屏对应的 tab；没有出口就不渲染动作。 */
+  target?: DetailTab;
+  actionLabel?: string;
+}
+
+/**
+ * 缺口列表。`document` 只在用户真读过原文时才有（详情页不预取 `/document`），
+ * 所以没加载就不提状态：那不是「没有缺口」，那是我们还没问。
+ */
+export function riskItemsOf(args: {
+  item: Opportunity;
+  analysis?: Pick<Analysis, 'partial' | 'warnings'> | null;
+  attachments?: readonly DocumentAttachmentMeta[];
+  document?: TenderDocument | null;
+  gapCount?: number | null;
+}): RiskItem[] {
+  const { item, analysis = null, attachments = [], document = null, gapCount = null } = args;
+  if (isPrivate(item)) {
+    // 私有行只有本地规则分：它的「风险」是我们自己的提醒，不冒充平台判据。
+    return (item.score?.risks ?? [])
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+      .map((text, index) => ({ key: `local-risk-${index}`, tone: 'warn' as const, title: text, body: '本地规则评分给出的提醒，不是平台判据。' }));
+  }
+  const items: RiskItem[] = [];
+  const score = item.score as TenderScore | undefined;
+  for (const [index, blocker] of (score?.blockers ?? []).entries()) {
+    const text = blocker.trim();
+    if (!text) continue;
+    items.push({
+      key: `blocker-${index}`,
+      tone: 'risk',
+      title: text,
+      body: '平台把这条列为硬性门槛：满足不了就不建议投入，先确认能不能满足再看分数。',
+    });
+  }
+  for (const [index, risk] of (score?.risks ?? []).entries()) {
+    const text = risk.trim();
+    if (!text) continue;
+    items.push({ key: `risk-${index}`, tone: 'warn', title: text, body: '平台评分里点名的风险；原始判据只在原文里，这里不替它补细节。', target: 'original', actionLabel: '看原文' });
+  }
+  // 四象限：标书文件字段 × 附件列表。两边一致时不造风险，说不清时不猜。
+  const hasBidFile = item.facts?.hasBidFile;
+  const fileCount = attachments.length;
+  if (hasBidFile === true && fileCount === 0) {
+    items.push({
+      key: 'bid-file-empty-attachments',
+      tone: 'warn',
+      title: '平台标记「有标书文件」，附件列表却是空的',
+      body: '两处字段对不上：招标文件这一块现在打不开，评分办法与技术需求只能从公告正文里找。',
+      target: 'attachments',
+      actionLabel: '看附件',
+    });
+  }
+  if (hasBidFile === false && fileCount > 0) {
+    items.push({
+      key: 'bid-file-missing-but-attachments',
+      tone: 'warn',
+      title: `平台标记「没有标书文件」，但附件列表有 ${fileCount} 份`,
+      body: '两处字段对不上：附件列表里的那几份仍可以打开、下载，以附件列表为准。',
+      target: 'attachments',
+      actionLabel: '看附件',
+    });
+  }
+  if (hasBidFile === false && fileCount === 0) {
+    items.push({
+      key: 'bid-file-absent',
+      tone: 'warn',
+      title: '平台没有这条商机的标书文件',
+      body: '评分办法、技术需求这类附件都不在平台上；招标原文里只有公告正文（能抓到多少算多少）。',
+      target: 'original',
+      actionLabel: '看原文',
+    });
+  }
+  const partial = partialNotice(analysis, gapCount);
+  for (const [index, reason] of (partial?.reasons ?? []).entries()) {
+    items.push({
+      key: `warning-${index}`,
+      tone: 'warn',
+      title: partial?.badge ?? '部分完成',
+      body: reason,
+      target: 'team',
+      actionLabel: '读详评',
+    });
+  }
+  if (document?.status === 'missing') {
+    items.push({
+      key: 'document-missing',
+      tone: 'warn',
+      title: '平台任何版本都没有抓取到正文',
+      body: '公告正文与附件正文都没有：本机补不全，等平台重新抓取。判断只能基于列表字段。',
+      target: 'original',
+      actionLabel: '看原文',
+    });
+  }
+  if (document?.status === 'outdated') {
+    items.push({
+      key: 'document-outdated',
+      tone: 'warn',
+      title: '当前版本没有正文，只有旧版本有',
+      body: '旧版正文不下发到客户端，所以这里打不开；平台重新抓取当前版本后会出现。',
+      target: 'original',
+      actionLabel: '看原文',
+    });
+  }
+  return items;
+}
+
+/** 判据为空时的中性说明：只说平台没下发什么，不断言“没有风险”。 */
+export const RISK_EMPTY_NOTE = '平台没有下发硬性门槛、评分风险或资质要求字段；原文与附件也没有可核对的缺口。这一块没有判据，不是「没有风险」。';
+
+/** 私有行的同一块说明：这里没有平台字段，只有本地规则分。 */
+export const LOCAL_RISK_EMPTY_NOTE = '本地规则只按品类、字段完整度与截止时间算分，没有硬门槛判据。这一块没有可核对的风险。';
+
+/**
+ * 「下一步」卡里那句「为什么是它」。只陈述三类已经有的事实：谁在跟、导入带几份附件、详评是不是部分结果。
+ * 不写「建议立即投标」这类越权指令（那是判断区的事）。
+ */
+export function nextStepReason(args: {
+  item: Opportunity;
+  attachmentCount: number;
+  claimName?: string | null;
+  partial?: PartialNotice | null;
+}): string {
+  const { item, attachmentCount, claimName, partial = null } = args;
+  if (isPrivate(item)) return '共享后团队才能看到这条；联系人、电话与我的补充不会跟着共享。';
+  const withFiles = attachmentCount > 0
+    ? `导入写作会带上 ${attachmentCount} 份附件，不会自动开始写。`
+    : '平台没有附件，导入写作只用公告字段，不会自动开始写。';
+  if (partial) return `详评这次只拿到一部分：先认领并去原文核对，再决定要不要导入。${withFiles}`;
+  if (claimName?.trim()) return `${claimName.trim()} 已经在跟这条商机；${withFiles}`;
+  return `先认领，团队里其他人就不会重复跟进；${withFiles}`;
+}
+
+/**
+ * 团队详评摘要的前三行（首屏只给钩子，全文在二屏）：
+ * 取平台 `sections[]` 的顺序（不排序），每节一句话；
+ * markdown 的标题、粗体与表格分隔行不进摘要（裸 `|---|` 不进 UI）。
+ */
+export function reportSummaryOf(
+  analysis: Pick<Analysis, 'sections'> | null | undefined,
+  limit = 3,
+): Array<{ key: string; title: string; text: string }> {
+  const sections = Array.isArray(analysis?.sections) ? analysis.sections : [];
+  return sections.slice(0, limit).flatMap((section) => {
+    const text = firstSentence(section.markdown);
+    if (!text) return [];
+    return [{ key: `section-${section.number}`, title: section.title, text }];
+  });
+}
+
+/** 一段 markdown 的第一句人话：跳过标题/表格/围栏代码，剥掉行内标记。 */
+function firstSentence(markdown: string, max = 90): string {
+  for (const raw of markdown.split(/\n+/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#') || line.startsWith('```') || line.startsWith('|') || /^[-=]{2,}$/.test(line)) continue;
+    const text = line
+      .replace(/^[-*+>]\s+/, '')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/[*_`]/g, '')
+      .trim();
+    if (text.length < 4) continue;
+    return text.length > max ? `${text.slice(0, max)}…` : text;
+  }
+  return '';
 }
 
 export interface EvidenceBasis {

@@ -6,10 +6,10 @@ import { PrivacyBadge } from './radar-list.js';
 import { ConfirmModal, Layer } from './radar-forms.js';
 import { DocumentPreview, formatFileSize, kindLabel, previewKindOf, type PreviewKind } from './document-preview.js';
 import {
-  bandLabel, buildChangeFeed, dailyQuotaBlocked, dailyQuotaBlockedReason, dailyQuotaLine, deadlineCopy, deadlineCountdown, deadlineState, decisionOf, describeBasis, dimensionLabel, documentGroups, evidenceBasis, factsOf, followersOf, formatWhen,
-  hasStructuredPages, isPrivate, originalScopeNotes, pageGapLabel, parseDocumentAnchor, SIMILAR_BASIS_MISSING, SIMILAR_HISTORY_CAPTION, similarEndpointMissing, similarLatestLine,
+  bandLabel, buildChangeFeed, dailyQuotaBlocked, dailyQuotaBlockedReason, dailyQuotaLine, deadlineState, decisionOf, describeBasis, dimensionLabel, documentGroups, evidenceBasis, factStripOf, factsOf, followersOf, formatWhen,
+  hasStructuredPages, isPrivate, nextStepReason, originalScopeNotes, pageGapLabel, parseDocumentAnchor, reportSummaryOf, riskItemsOf, LOCAL_RISK_EMPTY_NOTE, RISK_EMPTY_NOTE, SIMILAR_BASIS_MISSING, SIMILAR_HISTORY_CAPTION, similarEndpointMissing, similarLatestLine,
   LOCAL_STATUS_NAMES, moneyText, openableInPlace, partialNotice, tabsFor, teamAttachments,
-  type ChangeEntry, type DailyQuota, type DeadlineState, type Decision, type DetailTab, type DocumentAttachmentMeta, type FactRow, type Opportunity, type PartialNotice, type PersonalNote,
+  type ChangeEntry, type DailyQuota, type DeadlineState, type Decision, type DetailTab, type DocumentAttachmentMeta, type FactCell, type FactRow, type Opportunity, type PartialNotice, type PersonalNote, type RiskItem,
 } from '../model.js';
 
 export interface AttachmentBytes { name: string; bytes: Uint8Array; contentType?: string }
@@ -41,22 +41,44 @@ function Timeline({ items }: { items: Array<{ id: string; title: string; occurre
   return <div className="timeline">{items.map((item) => <div className="tl-item done" key={item.id}><div className="tl-time">{formatWhen(item.occurredAt ?? item.at)}</div><div className="tl-title">{item.title}</div><div className="tl-text">{item.detail}</div></div>)}</div>;
 }
 
-function budgetValue(item: Opportunity): string {
-  return moneyText(isPrivate(item) ? item.budget : item.budget?.amount) ?? '未提供';
+/**
+ * 首屏事实条（5 格）：采购人 / 投标截止 / 预算 / 品类 / 匹配度。
+ * 五格全部来自 `factStripOf`，未知格写「—」并在 title 里说清是谁没提供；不因状态整页变骨架。
+ */
+function FactStrip({ cells, item, score }: { cells: FactCell[]; item: Opportunity; score?: { total: number; band?: string } }) {
+  const band = score ? bandLabel(score.band) : null;
+  return <dl className="fact-strip" data-testid="fact-strip" aria-label="商机事实">
+    {cells.map((cell) => {
+      const full = cell.unit ? `${cell.value} ${cell.unit}` : cell.value;
+      return <div className={`fact-cell ${cell.tone}`} key={cell.key} data-fact-cell={cell.key}>
+        <dt>{cell.label}</dt>
+        <dd
+          data-testid={cell.key === 'deadline' ? 'deadline-copy' : undefined}
+          title={cell.title ?? cell.hint ?? full}
+        >
+          {cell.tone === 'missing'
+            ? <span className="fact-missing">—</span>
+            : <b>{full}</b>}
+          {cell.key === 'score' && score
+            ? <span className="fact-band">{band ?? '平台未给档位'}</span>
+            : null}
+          {cell.key === 'score' && score && isPrivate(item)
+            ? <span className="badge outline local-estimate" title="按本地规则估算，未使用平台数据">本地估算</span>
+            : null}
+        </dd>
+      </div>;
+    })}
+  </dl>;
 }
 
-/** 无分时只陈述事实：采购人 + 预算 + 标的 + 截止，缺的写「未提供」。 */
-function factSentence(item: Opportunity): string {
-  return [
-    `采购人：${item.buyer?.trim() || '未提供'}`,
-    `预算：${budgetValue(item)}`,
-    `标的：${item.title}`,
-    `公告截止：${item.deadline ?? '未提供'}`,
-  ].join(' · ');
+/** 一句判断：平台结论 + 第一条平台给的理由（没有理由就只说结论，不编）。 */
+function judgementSay(decision: Decision): string {
+  const reason = decision.reasons.map((entry) => entry.trim()).find(Boolean);
+  return reason ? `${decision.label}：${reason}` : decision.label;
 }
 
-function DecisionBar({ item, decision, deadline, pendingExpired, onRefresh }: {
-  item: Opportunity; decision: Decision; deadline: DeadlineState;
+function DecisionBar({ item, decision, pendingExpired, onRefresh }: {
+  item: Opportunity; decision: Decision;
   pendingExpired: boolean; onRefresh(): void;
 }) {
   const summary = isPrivate(item)
@@ -65,50 +87,93 @@ function DecisionBar({ item, decision, deadline, pendingExpired, onRefresh }: {
   const unscored = decision.verdict === 'unscored';
   const pending = decision.code === 'pending' && !pendingExpired;
   const expired = decision.code === 'pending' && pendingExpired;
-  // 截止一律写成人话（还剩 N 天 + MM-DD HH:mm），原始 ISO 进 title：它不是给人读的。
-  const cutoff = deadlineCopy(item);
-  const signupIso = isPrivate(item) ? undefined : item.facts?.signupDeadline?.trim();
-  const signupCountdown = signupIso ? deadlineCountdown(signupIso) : null;
   return <section className={`decision-bar ${decision.verdict}${pending ? ' pending' : ''}`} data-testid="decision-bar" aria-label="决策结论">
     <div className="decision-head">
       <span className={`verdict ${decision.verdict}${pending ? ' pending' : ''}`} data-testid="decision-verdict" title={decision.code ? `评分状态代码：${decision.code}` : undefined}>
         {pending ? <span className="verdict-dot" aria-hidden="true" /> : null}{expired ? '还没算完' : decision.label}
       </span>
-      <p className="decision-summary">{summary}</p>
+      <p className="decision-summary" data-testid="decision-say">{unscored && expired ? '还没算完，可稍后刷新一次' : judgementSay(decision)}</p>
     </div>
-    {unscored
-      ? <p className="decision-fact" data-testid="decision-fact">{factSentence(item)}</p>
-      : <div className="decision-meta">
-        <span>预算<b>{budgetValue(item)}</b></span>
-        <span>采购人<b>{item.buyer?.trim() || '未提供'}</b></span>
-        <span>公告截止<b data-testid="deadline-copy" title={cutoff.iso}>{cutoff.text}</b></span>
-        <span>剩余<b data-testid="deadline-left">{deadline.label}</b></span>
-        {signupCountdown
-          ? <span>报名截止<b data-testid="signup-deadline-copy" title={signupIso}>{signupCountdown}</b></span>
-          : null}
-      </div>}
-    <p className="decision-next" data-testid="decision-next">
-      {unscored
-        ? expired
-          ? <>还没算完，可稍后刷新<button className="btn small" onClick={onRefresh}>刷新</button></>
-          : decision.reasons[0]
-        : decision.nextAction}
-    </p>
+    <p className="decision-sub">{summary || '平台没有给这条商机的摘要。'}</p>
+    {unscored && expired
+      ? <button className="btn small" onClick={onRefresh}>刷新</button>
+      : null}
   </section>;
 }
 
 /**
- * 「谁在跟」：认领人 / 跟进状态 / 最近一次动作。以前这三个一个都不显示，
- * 只有一行状态 select 和一个「认领商机」按钮。
+ * 「谁在跟」：认领人 / 跟进状态 / 最近一次动作 / 是否已导入标书。
+ * 认领人只有 UUID 时显示「某成员」并把 id 放 title（`followersOf` 已处理）。
  */
-function WhoFollows({ rows }: { rows: ReturnType<typeof followersOf> }) {
+function WhoFollows({ rows, item, busy, onStatus, bidImported }: {
+  rows: ReturnType<typeof followersOf>;
+  item: Opportunity;
+  busy: boolean;
+  onStatus(status: string): void;
+  bidImported?: { imported: boolean; projectName?: string } | null;
+}) {
   if (!rows.length) return null;
+  const privateItem = isPrivate(item);
+  const bidRow = privateItem || !bidImported
+    ? null
+    : { key: 'bid-import', label: '标书项目', value: bidImported.imported ? `已导入${bidImported.projectName ? ` · ${bidImported.projectName}` : ''}` : '未导入', title: bidImported.imported ? '导入入口在「下一步」里' : undefined };
   return <section className="who-follows" data-testid="who-follows" aria-label="谁在跟这条商机">
-    <div className="section-head"><h2>谁在跟</h2><span className="muted">来自平台的认领与跟进状态</span></div>
+    <div className="section-head"><h2>谁在跟</h2><span className="muted">{privateItem ? '只保存在本机' : '来自平台的认领与跟进'}</span></div>
     <dl>{rows.map((row) => <div className="fact-row value" key={row.key} data-who={row.key} title={row.title}>
       <dt>{row.label}</dt>
-      <dd>{row.value}</dd>
-    </div>)}</dl>
+      <dd>{row.key === 'status' && !privateItem
+        ? <select aria-label="商机状态" value={item.followUp?.status ?? 'new'} disabled={busy} onChange={(event) => onStatus(event.target.value)}><option value="new">新商机</option><option value="following">跟进中</option><option value="paused">已暂停</option><option value="won">已中标</option><option value="lost">未中标</option></select>
+        : row.value}</dd>
+    </div>)}
+    {bidRow ? <div className="fact-row value" data-who={bidRow.key} title={bidRow.title}><dt>{bidRow.label}</dt><dd>{bidRow.value}</dd></div> : null}
+    </dl>
+  </section>;
+}
+
+/** 右栏抄近路：原文 / 附件 / 同类中标各一格，点开就是二屏对应的 tab。 */
+function Shortcuts({ rows, onGo }: { rows: Array<{ key: DetailTab; label: string; note: string; warn?: boolean }>; onGo(tab: DetailTab): void }) {
+  if (!rows.length) return null;
+  return <section className="shortcuts-card" data-testid="detail-shortcuts" aria-label="二屏入口">
+    {rows.map((row) => <button className={`shortcut${row.warn ? ' miss' : ''}`} key={row.key} data-shortcut={row.key} onClick={() => onGo(row.key)}>
+      <span>{row.label}</span><span className="sp" /><span className="n">{row.note}</span><span className="chev" aria-hidden="true">›</span>
+    </button>)}
+  </section>;
+}
+
+/** 「风险与缺口」：判据来自 `riskItemsOf`；没有判据就说没有判据，不编风险。 */
+function RiskPanel({ items, onGo, note = RISK_EMPTY_NOTE }: { items: RiskItem[]; onGo(tab: DetailTab): void; note?: string }) {
+  return <section className="risk-panel" data-testid="risk-panel" aria-label="风险与缺口">
+    <div className="section-head"><h2>风险与缺口</h2><span className="muted">决定「能不能跟」，不是「想不想跟」</span></div>
+    {items.length
+      ? <div className="risk-list">{items.map((entry) => <div className={`risk ${entry.tone}`} key={entry.key} data-risk={entry.key} data-tone={entry.tone}>
+        <span className="risk-ic" aria-hidden="true">!</span>
+        <p><b>{entry.title}</b>{/[。！？；]$/.test(entry.title) ? ' ' : '：'}{entry.body}</p>
+        {entry.target && entry.actionLabel ? <button className="risk-act" onClick={() => onGo(entry.target!)}>{entry.actionLabel}</button> : null}
+      </div>)}</div>
+      : <p className="risk-empty" data-testid="risk-empty">{note}</p>}
+  </section>;
+}
+
+/** 首屏的详评摘要：只给三行 + 一个「读全文」，全文在二屏。 */
+function ReportSummary({ analysis, partial, lastFailure, onReadFull }: {
+  analysis: Analysis | null; partial: PartialNotice | null; lastFailure?: { title: string; at: string; reason?: string } | null;
+  onReadFull(): void;
+}) {
+  const lines = reportSummaryOf(analysis);
+  return <section className="summary-card" data-testid="report-summary" aria-label="团队详评摘要">
+    <div className="section-head">
+      <h2>团队详评 · 摘要</h2>
+      <span className="muted">{analysis ? `v${analysis.version} · ${formatWhen(analysis.completedAt ?? analysis.createdAt)} 生成` : '还没有团队详评'}</span>
+    </div>
+    {lines.length
+      ? <ul className="summary-lines">{lines.map((line) => <li key={line.key}><b>{line.title}</b>：{line.text}</li>)}</ul>
+      : <p className="muted">{analysis ? '平台没有返回可摘要的章节；全文在二屏。' : '生成按钮在右栏「下一步」；生成后这里会出现三行摘要，全文进二屏。'}</p>}
+    <div className="summary-more">
+      {analysis
+        ? <><button className="btn small" onClick={onReadFull}>读全文 →</button>{partial ? <span className="badge warn">{partial.badge}</span> : null}</>
+        : null}
+    </div>
+    {!analysis && lastFailure ? <p className="muted" data-testid="analysis-failure">平台记录：{lastFailure.title} · 失败{lastFailure.at ? ` · ${formatWhen(lastFailure.at)}` : ''}{lastFailure.reason ? `（${lastFailure.reason}）` : '（平台没有给出失败原因）'}</p> : null}
   </section>;
 }
 
@@ -122,9 +187,13 @@ function FactTable({ rows }: { rows: FactRow[] }) {
   </section>;
 }
 
-function FitPanel({ item, busy, actions, pendingExpired, onRefresh, analysis, document }: {
+function FitPanel({ item, busy, actions, pendingExpired, onRefresh, analysis, document, deadline, casesTotal, casesLoad }: {
   item: Opportunity; busy: boolean; actions: DetailActions; pendingExpired: boolean; onRefresh(): void;
   analysis: Analysis | null; document: TenderDocument | null;
+  /** 三个数字里的另两个：距截止与同类中标条数（条数只认平台 `page.total`）。 */
+  deadline: DeadlineState;
+  casesTotal: number | undefined;
+  casesLoad: 'idle' | 'loading' | 'ready' | 'unavailable' | 'failed';
 }) {
   const score = item.score;
   const decision = decisionOf(item);
@@ -141,16 +210,27 @@ function FitPanel({ item, busy, actions, pendingExpired, onRefresh, analysis, do
     return [{ ...dimension, label, score: rawScore, max, percent: max ? Math.max(0, Math.min(100, (rawScore / max) * 100)) : 0 }];
   });
   const platformBand = bandLabel(score?.band);
-  const lists: Array<[string, string[]]> = score
-    ? [['匹配理由', score.reasons ?? []], ['风险', score.risks ?? []], ['硬性门槛', score.blockers ?? []]]
-    : [];
+  // 依据 = 维度自带的 `reason`（平台写的“为什么”）。`reason` 为空的维度只出分数，不凑依据。
+  const supports = dimensions.filter((dimension) => dimension.reason?.trim()).slice(0, 3);
+  const lists: Array<[string, string[]]> = score ? [['平台评分理由', score.reasons ?? []]] : [];
+  const days = deadline.days;
+  const daysText = days === null ? '—' : days < 0 ? `已过 ${-days} 天` : `${days} 天`;
+  const casesText = casesLoad === 'unavailable' ? '平台未开放' : typeof casesTotal === 'number' ? `${casesTotal} 条` : '—';
   return <section className="fit-panel" data-testid="fit-panel" aria-label="匹配度与依据">
-    <div className="section-head">
-      <h2>匹配度与依据</h2>
-      {score
-        ? <span className={`score-band ${score.band}`}><b>{score.total}</b>{platformBand ? <small>{platformBand}</small> : null}</span>
-        : <span className={`badge outline${pending ? ' pending' : ''}`} title={decision.code ? `评分状态代码：${decision.code}` : undefined}>{expired ? '还没算完' : decision.label}</span>}
-      {isPrivate(item) && score ? <span className="badge outline local-estimate" title="按本地规则估算，未使用平台数据">本地估算</span> : null}
+    <div className="fit-nums" data-testid="fit-nums">
+      <div className="vd-score" data-testid="fit-score">
+        {score
+          ? <b>{score.total}</b>
+          : <b className="dim" title={decision.code ? `评分状态代码：${decision.code}` : undefined}>—</b>}
+        <span className="vd-label">匹配度</span>
+        {score && platformBand ? <small className={`vd-band ${score.band}`}>{platformBand}</small> : null}
+        {!score
+          ? <small className={`badge outline${pending ? ' pending' : ''}`}>{expired ? '还没算完' : decision.label}</small>
+          : null}
+        {isPrivate(item) && score ? <span className="badge outline local-estimate" title="按本地规则估算，未使用平台数据">本地估算</span> : null}
+      </div>
+      <div className="vd-num"><b>{daysText}</b><span>距截止</span></div>
+      <div className={`vd-num${casesLoad === 'unavailable' ? ' muted' : ''}`}><b>{casesText}</b><span>同类中标</span></div>
     </div>
     {basis ? <>
       <p className="evidence-basis" data-testid="evidence-basis" title={basis.details.length ? basis.details.join('\n') : undefined}>依据：<b>{basis.main}</b></p>
@@ -158,14 +238,23 @@ function FitPanel({ item, busy, actions, pendingExpired, onRefresh, analysis, do
       {basis.pageGap ? <p className="evidence-page-gap" data-testid="evidence-page-gap">{basis.pageGap}</p> : null}
     </> : null}
     {score ? <>
+      {supports.length ? <ul className="fit-reasons" data-testid="fit-basis">{supports.map((dimension) => <li key={dimension.key} data-basis={dimension.key}>
+        <i aria-hidden="true" /><span><b>{dimension.label}</b>：{dimension.reason}</span>
+      </li>)}</ul> : null}
       {dimensions.length ? <div className="fit-dims" data-testid="fit-dims">{dimensions.map((dimension) => <div className="fit-dim" key={dimension.key} data-dim={dimension.key}>
         <span className="fit-dim-label">{dimension.label}</span>
         <b>{dimension.score}{dimension.max !== null ? <small>/{dimension.max}</small> : null}</b>
         <div className="fit-bar" aria-hidden="true"><i style={{ width: `${dimension.percent}%` }} /></div>
       </div>)}</div> : null}
-      <div className="fit-lists">{lists.filter(([, entries]) => entries.length).map(([title, entries]) => <div className="fit-list" key={title}>
-        <h3>{title}</h3><ul>{entries.map((entry) => <li key={entry}>{entry}</li>)}</ul>
-      </div>)}</div>
+      {/* 私有行只有本地规则分：它的理由就留在首屏；平台长句理由下沉二屏，不然会把首屏顶出折。 */}
+      {isPrivate(item) && lists.filter(([, entries]) => entries.length).length
+        ? <div className="fit-lists">{lists.filter(([, entries]) => entries.length).map(([title, entries]) => <div className="fit-list" key={title}>
+          <h3>{title}</h3><ul>{entries.map((entry) => <li key={entry}>{entry}</li>)}</ul>
+        </div>)}</div>
+        : null}
+      {!isPrivate(item) && lists.filter(([, entries]) => entries.length).length
+        ? <p className="fit-more" data-testid="fit-reasons-more">{lists.reduce((total, [, entries]) => total + entries.length, 0)} 条平台评分理由在二屏「团队详评」里。</p>
+        : null}
     </> : <div className={`fit-empty${pending ? ' pending' : ''}`} data-testid="fit-empty">
       <p><b>{expired ? '还没算完' : decision.label}</b>{pending ? <span className="verdict-dot" aria-hidden="true" /> : null}</p>
       <p className="muted">{expired ? '可稍后刷新一次；客户端不会自动重试。' : `${decision.reasons[0]}。评分后会给出匹配理由与硬性门槛。`}</p>
@@ -284,7 +373,7 @@ function AttachmentRow({ name, size, meta, kind, local, reading, highlight, onPr
     </div>
   </div>;
 }
-export function RadarDetail({ item, items, notes, analysis, progress, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail, bidSlot, quota }: {
+export function RadarDetail({ item, items, notes, analysis, progress, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail, bidSlot, quota, bidImported }: {
   item: Opportunity; items: Opportunity[]; notes: PersonalNote[]; analysis: Analysis | null; progress: AnalysisProgress | null;
   busy: boolean; error: string | null; onError(message: string | null): void; onSelect(item: Opportunity): void; actions: DetailActions; localContactAvailable: boolean;
   /** Re-fetch the detail once; used by the degraded pending state, never a poll loop. */
@@ -300,6 +389,11 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
    * 且按钮照常可点：拿不到数不等于用完了。
    */
   quota?: DailyQuota | null;
+  /**
+   * 「谁在跟」里的「标书项目」一行：只读展示导入态，动作仍在 `bidSlot` 里。
+   * `undefined`/`null` = 拿不到导入态（旧 surface）——这一行不出现，不猜「未导入」。
+   */
+  bidImported?: { imported: boolean; projectName?: string } | null;
 }) {
   const [tab, setTab] = useState<DetailTab>('team');
   const [document, setDocument] = useState<TenderDocument | null>(null);
@@ -330,6 +424,8 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
   const [confirming, setConfirming] = useState<{ title: string; body: string; confirmLabel: string; run(): Promise<void> } | null>(null);
   const privateItem = isPrivate(item);
   const paneRef = useRef<HTMLElement | null>(null);
+  /** 二屏分区条的锚：右栏抄近路 / 「读全文」都落到这里（不新建第二套路由）。 */
+  const tabsRef = useRef<HTMLDivElement | null>(null);
   // 从列表（可能滚到很下面）进入详情时，不要把外层/详情区留在旧位置。
   useEffect(() => {
     const pane = paneRef.current;
@@ -375,10 +471,15 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
       .finally(() => { if (alive) setTimelineLoading(false); });
     return () => { alive = false; };
   }, [item.id, privateItem]);
+  /*
+   * 同类中标一页：进详情就取（首屏「同类中标条数」与依据 2 都读它，不能等到点开二屏 tab）。
+   * 只发一次：tab 切换不再重发（重读会多打一次请求，也可能把已展示的条数刷掉）。
+   * 「平台还没有这个接口」与「我们的请求失败」分开记，两者不许混成空结果。
+   */
   useEffect(() => {
-    if (privateItem || tab !== 'cases') return;
+    if (privateItem) return;
     let alive = true;
-    setCasesLoad('loading'); onError(null);
+    setCasesLoad('loading');
     actions.loadCases(item)
       // 分页追加也不重排：服务端顺序就是展示顺序（similar.go 已按 similarity 排好）。
       .then((value) => {
@@ -395,7 +496,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
         onError(reason instanceof Error ? reason.message : String(reason));
       });
     return () => { alive = false; };
-  }, [item.id, privateItem, tab]);
+  }, [item.id, privateItem]);
   const loadDocument = async () => {
     if (privateItem) return;
     setLoading(true); onError(null);
@@ -449,23 +550,89 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
   const quotaBlocked = quota ? dailyQuotaBlocked(quota) : false;
   const quotaBlockedReason = quota ? dailyQuotaBlockedReason(quota) : null;
   const latestCase = similarLatestLine(cases[0]);
+  /*
+   * 首屏三问（值不值得跟 / 能不能跟 / 下一步做什么）只读 model 的纯函数，
+   * 渲染层不再自己推导任何判据：多一个分支就是多一处能说错话的地方。
+   */
+  const strip = factStripOf(item);
+  const risks = riskItemsOf({ item, analysis, attachments, document: loadedDocument, gapCount });
+  const facts = isPrivate(item) ? undefined : item.facts;
+  const claimName = !privateItem ? item.claim?.userName?.trim() : undefined;
+  const reason = nextStepReason({ item, attachmentCount: attachments.length, claimName, partial });
+  /** 二屏入口：切 tab + 把分区条滚到顶部（不改变数据层，只改入口位置）。 */
+  const goTab = (next: DetailTab) => {
+    setTab(next);
+    if (next === 'original') void loadDocument();
+    tabsRef.current?.scrollIntoView?.({ block: 'start' });
+  };
+  const caseCount = casesLoad === 'unavailable' ? '平台未开放' : typeof casesTotal === 'number' ? `${casesTotal} 条` : '—';
+  const originalNote = loadedDocument
+    ? loadedDocument.status === 'missing' ? '平台未收录' : `${loadedDocument.pages.length} 段正文`
+    : '—';
   return <div className="detail-view">
     <aside className="mini-list" aria-label="当前商机列表"><div className="mini-list-head">当前列表<span>{items.length}</span></div>{items.map((row) => <button key={row.id} className={row.id === item.id ? 'active' : ''} title={row.title} onClick={() => onSelect(row)}>{row.title}<small>{row.score?.total ?? '—'} · {row.category}</small></button>)}</aside>
     <article className="report-pane" ref={(node) => { paneRef.current = node; }}><div className="report-wrap">
       <header className="detail-header">
         <div className="detail-title-row"><h1>{item.title}</h1><PrivacyBadge item={item} />{partial ? <span className="badge warn" data-testid="partial-badge" title="这份详评基于平台的部分结果">{partial.badge}</span> : null}</div>
-        <DecisionBar item={item} decision={decision} deadline={deadline} pendingExpired={pendingCode === 'pending' && pendingExpired} onRefresh={refreshDetail} />
-        <WhoFollows rows={privateItem ? [] : followersOf(item, timeline)} />
-        <div className="detail-facts"><span>匹配度<b>{item.score?.total ?? '—'} / 100</b>{privateItem ? <span className="badge outline local-estimate" title="按本地规则估算，未使用平台数据">本地估算</span> : null}</span>{!privateItem ? <span>状态<select aria-label="商机状态" value={item.followUp?.status ?? 'new'} disabled={busy} onChange={(event) => actions.status(item, event.target.value)}><option value="new">新商机</option><option value="following">跟进中</option><option value="paused">已暂停</option><option value="won">已中标</option><option value="lost">未中标</option></select></span> : null}{localContactAvailable ? <span className="local-contact">联系人<Icon name="lock" size={10} /><b>{contactLoading ? '读取中…' : contact?.name ?? '未录入'}{contact?.phone ? ` · ${contact.phone}` : ''}</b><button className="icon-btn" aria-label="删除本地联系人" title="删除本地联系人" disabled={busy} onClick={() => setConfirming({ title: '删除本地联系人', body: '联系人只保存在本机，删除后无法恢复。', confirmLabel: '删除', run: removeContact })}><Icon name="trash" size={12} /></button>{contactError ? <small className="error-text" role="alert">{contactError}</small> : null}</span> : null}</div>
-        <div className="detail-actions">
-          {privateItem ? <><button className="btn" onClick={() => actions.share(item)} disabled={busy}><Icon name="user" />共享给团队</button><button className={`btn ${item.status === 'following' ? 'soft' : ''}`} onClick={() => actions.status(item, item.status === 'following' ? 'new' : 'following')} disabled={busy}>{item.status === 'following' ? <Icon name="check" /> : <Icon name="lock" />}{item.status === 'following' ? '已跟进 · 本地' : '加入跟进'}</button><select aria-label="本地商机状态" value={item.status ?? 'new'} disabled={busy} onChange={(event) => actions.status(item, event.target.value)}>{Object.entries(LOCAL_STATUS_NAMES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><span className="badge purple" title="本地状态"><Icon name="lock" size={10} /></span><button className="btn" onClick={() => actions.export(item)} disabled={busy}><Icon name="download" />本地导出</button></> : <><button className="btn" onClick={() => actions.claim(item)} disabled={busy}>{item.claim ? '取消认领' : '认领商机'}</button><button className="btn primary" onClick={() => actions.generate(item)} disabled={busy || Boolean(activeAnalysis) || quotaBlocked} title={quotaBlockedReason ?? undefined} data-testid="generate-detail"><Icon name="spark" />{item.hasDetail ? '重新生成详评' : '生成团队详评'}</button><button className="btn" disabled={!analysisId || busy} onClick={() => actions.export(item)} title={partial?.badge} data-testid="export-brief"><Icon name="download" />导出简报</button>{bidSlot}</>}
-          {!privateItem && quotaLine ? <span className="quota-line" data-testid="quota-line" data-quota={quota?.state} title={quota?.resetAt ? `平台口径：明日 ${formatWhen(quota.resetAt)} 重置` : undefined}>{quotaLine}</span> : null}
-        </div>
+        {/* 头部只放身份与出处：动作全部在「下一步」，1024 下头部不再重复主按钮。 */}
+        <p className="detail-meta" data-testid="detail-meta"><span className="mono">{facts?.bidNo?.trim() || '—'}</span><span>{item.region?.trim() || '—'}</span><span>{(facts?.categoryNames?.length ? facts.categoryNames.join('、') : item.category)?.trim() || '—'}</span><span>更新于 {formatWhen(item.updatedAt)}</span></p>
       </header>
       {error ? <Failure error={error} /> : null}
-      <FactTable rows={factsOf(item)} />
-      <FitPanel item={item} busy={busy} actions={actions} pendingExpired={pendingCode === 'pending' && pendingExpired} onRefresh={refreshDetail} analysis={analysis} document={document} />
-      <div className="tabs" role="tablist" aria-label="商机详情分区">{tabsFor(item).map((key, index, all) => {
+      <FactStrip cells={strip} item={item} score={item.score ? { total: item.score.total, band: item.score.band } : undefined} />
+      <div className="decision-body">
+        <div className="decision-main">
+          {/* 第一问：值不值得跟（一句判断 + 维度条 + 三个数字 + 依据）。 */}
+          <section className="judgement" data-testid="judgement" aria-label="值不值得跟">
+            <DecisionBar item={item} decision={decision} pendingExpired={pendingCode === 'pending' && pendingExpired} onRefresh={refreshDetail} />
+            <FitPanel item={item} busy={busy} actions={actions} pendingExpired={pendingCode === 'pending' && pendingExpired} onRefresh={refreshDetail} analysis={analysis} document={document} deadline={deadline} casesTotal={casesTotal} casesLoad={casesLoad} />
+          </section>
+          {/* 第二问之一：能不能跟。 */}
+          <RiskPanel items={risks} onGo={goTab} note={privateItem ? LOCAL_RISK_EMPTY_NOTE : RISK_EMPTY_NOTE} />
+          <ReportSummary analysis={analysis} partial={partial} lastFailure={lastAnalysisFailure} onReadFull={() => goTab('team')} />
+        </div>
+        <aside className="decision-side">
+          {/* 第三问：下一步做什么（1024 下变底部常驻条，主按钮只出现一次）。 */}
+          <section className="next-card" data-testid="next-steps" data-primary={privateItem ? 'private' : item.claim ? 'import' : 'claim'} aria-label="下一步">
+            <div className="next-head"><h2>下一步</h2><span className="muted">{privateItem ? '仅在本机' : item.claim ? '已认领' : '建议先认领'}</span></div>
+            <div className="next-body">
+              {privateItem ? <>
+                <button className="btn primary next-primary" onClick={() => actions.share(item)} disabled={busy}><Icon name="user" />共享给团队</button>
+                <div className="next-row">
+                  <button className={`btn small ${item.status === 'following' ? 'soft' : ''}`} onClick={() => actions.status(item, item.status === 'following' ? 'new' : 'following')} disabled={busy}>{item.status === 'following' ? <Icon name="check" /> : <Icon name="lock" />}{item.status === 'following' ? '已跟进 · 本地' : '加入跟进'}</button>
+                  <select aria-label="本地商机状态" value={item.status ?? 'new'} disabled={busy} onChange={(event) => actions.status(item, event.target.value)}>{Object.entries(LOCAL_STATUS_NAMES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+                </div>
+                <button className="btn small ghost" onClick={() => actions.export(item)} disabled={busy}><Icon name="download" />本地导出</button>
+              </> : <>
+                <button className={`btn next-primary${item.claim ? '' : ' primary'}`} data-testid="claim-toggle" onClick={() => actions.claim(item)} disabled={busy}>{item.claim ? '取消认领' : <><Icon name="user" />认领并跟进</>}</button>
+                {/* 导入那一格：状态属于 surface 的 `useBidImport`，这里只给位置。 */}
+                <div className="next-import">{bidSlot}</div>
+                <div className="next-row">
+                  <button className="btn small" data-testid="generate-detail" onClick={() => actions.generate(item)} disabled={busy || Boolean(activeAnalysis) || quotaBlocked} title={quotaBlockedReason ?? undefined}><Icon name="spark" />{item.hasDetail ? '重新生成详评' : '生成团队详评'}</button>
+                  <button className="btn small ghost" data-testid="export-brief" disabled={!analysisId || busy} onClick={() => actions.export(item)} title={partial?.badge}><Icon name="download" />导出简报</button>
+                </div>
+              </>}
+              <p className="next-reason" data-testid="next-reason">{reason}</p>
+              {!privateItem && quotaLine ? <span className="quota-line" data-testid="quota-line" data-quota={quota?.state} title={quota?.resetAt ? `平台口径：明日 ${formatWhen(quota.resetAt)} 重置` : undefined}>{quotaLine}</span> : null}
+            </div>
+          </section>
+          <WhoFollows rows={privateItem ? [] : followersOf(item, timeline)} item={item} busy={busy} onStatus={(status) => actions.status(item, status)} bidImported={privateItem ? null : bidImported ?? null} />
+          {localContactAvailable ? <section className="local-contact-card" data-testid="local-contact-card" aria-label="本地联系人">
+            <div className="section-head"><h2>联系人</h2><span className="muted">只在本机</span></div>
+            <p className="local-contact"><Icon name="lock" size={10} /><b>{contactLoading ? '读取中…' : contact?.name ?? '未录入'}{contact?.phone ? ` · ${contact.phone}` : ''}</b><button className="icon-btn" aria-label="删除本地联系人" title="删除本地联系人" disabled={busy} onClick={() => setConfirming({ title: '删除本地联系人', body: '联系人只保存在本机，删除后无法恢复。', confirmLabel: '删除', run: removeContact })}><Icon name="trash" size={12} /></button>{contactError ? <small className="error-text" role="alert">{contactError}</small> : null}</p>
+          </section> : null}
+          <Shortcuts onGo={goTab} rows={privateItem ? [] : [
+            { key: 'original' as DetailTab, label: '招标原文', note: originalNote, warn: originalNote === '平台未收录' },
+            { key: 'attachments' as DetailTab, label: '附件', note: `${attachments.length} 份` },
+            { key: 'cases' as DetailTab, label: '同类中标', note: caseCount, warn: caseCount === '平台未开放' },
+          ]} />
+        </aside>
+      </div>
+      {/* 关键事实（12 行）下沉到二屏：首屏事实条只留决策要的五格，但已知值都还查得到。 */}
+      <details className="facts-fold" data-testid="facts-fold">
+        <summary><span>关键事实</span><small className="muted">{factsOf(item).filter((row) => row.tone === 'value').length}/{factsOf(item).length} 项有值</small></summary>
+        <FactTable rows={factsOf(item)} />
+      </details>
+      <div className="tabs" role="tablist" aria-label="商机详情分区" ref={tabsRef}>{tabsFor(item).map((key, index, all) => {
         const labels: Record<DetailTab, string> = { team: '团队详评', personal: '我的补充', original: '招标原文', attachments: privateItem ? '本地附件' : '附件', timeline: privateItem ? '本地时间线' : '时间线', cases: '相似案例' };
         return <button key={key} role="tab" id={`radar-tab-${key}`} aria-label={labels[key]} aria-selected={tab === key} aria-controls={tab === key ? `radar-panel-${key}` : undefined} tabIndex={tab === key ? 0 : -1} className={`tab ${tab === key ? 'active' : ''}`} onKeyDown={(event) => {
           const delta = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
@@ -477,7 +644,11 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
           globalThis.document.getElementById(`radar-tab-${nextKey}`)?.focus();
         }} onClick={() => { setTab(key); if (key === 'original') void loadDocument(); }}>{key === 'personal' ? <Icon name="lock" size={11} /> : null}{labels[key]}{key === 'team' && analysis ? <span className="tab-count" title={`团队详评的版本 v${analysis.version}`}>· v{analysis.version}</span> : null}{key === 'personal' && notes.length ? <span className="tab-count">{notes.length}</span> : null}{key === 'attachments' && attachments.length ? <span className="tab-count">{attachments.length}</span> : null}</button>;
       })}</div>
-      {tab === 'team' ? <div role="tabpanel" id="radar-panel-team" aria-labelledby="radar-tab-team"><TeamReport item={item} analysis={analysis} progress={activeAnalysis} busy={busy} actions={actions} partial={partial} feedbackSent={feedbackSent} quotaBlocked={quotaBlocked} quotaBlockedReason={quotaBlockedReason} onFeedback={(worthwhile) => { setFeedbackSent(worthwhile ? 'yes' : 'no'); actions.feedback(item, worthwhile); }} lastFailure={lastAnalysisFailure} />
+      {tab === 'team' ? <div role="tabpanel" id="radar-panel-team" aria-labelledby="radar-tab-team">{!privateItem && (item.score?.reasons ?? []).some((entry) => entry.trim())
+        ? <section className="score-reasons" data-testid="score-reasons">
+          <div className="section-head"><h3>平台评分理由</h3><span className="muted">平台写的长句，未改写</span></div>
+          <ul>{(item.score?.reasons ?? []).filter((entry) => entry.trim()).map((entry) => <li key={entry}>{entry}</li>)}</ul>
+        </section> : null}<TeamReport item={item} analysis={analysis} progress={activeAnalysis} busy={busy} actions={actions} partial={partial} feedbackSent={feedbackSent} onFeedback={(worthwhile) => { setFeedbackSent(worthwhile ? 'yes' : 'no'); actions.feedback(item, worthwhile); }} lastFailure={lastAnalysisFailure} />
         {privateItem ? null : timelineLoading || changeFeed.length ? <details className="tl-fold" data-testid="team-timeline-fold">
           <summary><span>变更与行动</span><small className="muted">{timelineLoading ? '读取中…' : `${changeFeed.length} 条`}</small></summary>
           {timelineLoading ? <p className="muted">正在读取平台的变更记录…</p> : <ChangeFeed entries={changeFeed} />}
@@ -550,12 +721,13 @@ const CITATION_REF_LABELS: Record<'evidence' | 'requirement' | 'fact', string> =
   evidence: '原文证据', requirement: '招标要求', fact: '招标事实',
 };
 
-function TeamReport({ item, analysis, progress, busy, actions, partial, feedbackSent, onFeedback, lastFailure, quotaBlocked, quotaBlockedReason }: { item: Opportunity; analysis: Analysis | null; progress: AnalysisProgress | null; busy: boolean; actions: DetailActions; partial: PartialNotice | null; feedbackSent?: 'yes' | 'no' | null; onFeedback?(worthwhile: boolean): void; lastFailure?: { title: string; at: string; reason?: string } | null; quotaBlocked?: boolean; quotaBlockedReason?: string | null }) {
-  if (isPrivate(item)) return <div className="empty-report"><span className="er-icon"><Icon name="user" size={24} /></span><h2>共享后可生成团队详评</h2><button className="btn primary" onClick={() => actions.share(item)} disabled={busy}>共享给团队</button></div>;
+function TeamReport({ item, analysis, progress, busy, actions, partial, feedbackSent, onFeedback, lastFailure }: { item: Opportunity; analysis: Analysis | null; progress: AnalysisProgress | null; busy: boolean; actions: DetailActions; partial: PartialNotice | null; feedbackSent?: 'yes' | 'no' | null; onFeedback?(worthwhile: boolean): void; lastFailure?: { title: string; at: string; reason?: string } | null }) {
+  // 动作只有一个主人（右栏「下一步」）：这里只说明状态与去哪里做，不再放第二颗同名按钮。
+  if (isPrivate(item)) return <div className="empty-report"><span className="er-icon"><Icon name="user" size={24} /></span><h2>共享后可生成团队详评</h2><div className="er-meta">共享入口在右栏「下一步」；联系人、电话与我的补充不会跟着共享。</div></div>;
   if (progress?.status === 'failed') return <div className="state-banner error" role="alert">{progress.error?.message ?? '团队详评生成失败'}<button className="btn small" onClick={() => actions.generate(item)}>重试</button></div>;
   if (progress?.status === 'cancelled') return <div className="state-banner offline">团队详评已取消<button className="btn small" onClick={() => actions.generate(item)}>重新生成</button></div>;
   if (progress) return <div className="progress-card"><div className="progress-head"><h2>正在生成团队详评</h2><span className="badge blue">{Math.round(progress.progress)}%</span></div><div className="progress-steps">{['读取招标文件', '匹配产品与资质', '检索相似案例', '生成报告'].map((label, index) => <div className={`step ${progress.progress >= (index + 1) * 25 ? 'done' : ''}`} key={label}><span className="step-dot">{progress.progress >= (index + 1) * 25 ? <Icon name="check" size={10} /> : index + 1}</span>{label}</div>)}</div><div className="progress-bar"><div className="progress-fill" style={{ width: `${progress.progress}%` }} /></div>{progress.message ? <p className="muted">{progress.message}</p> : null}<button className="btn small" onClick={() => actions.cancel(progress.analysisId)}>取消</button></div>;
-  if (!analysis) return <div className="empty-report"><span className="er-icon"><Icon name="spark" size={24} /></span><h2>还没有团队详评</h2><button className="btn primary" disabled={busy || Boolean(quotaBlocked)} title={quotaBlockedReason ?? undefined} onClick={() => actions.generate(item)}>生成团队详评</button><div className="er-meta">约 1–3 分钟 · 生成前确认额度与成本</div>{lastFailure ? <div className="state-banner offline" role="status" data-testid="analysis-failure">平台记录：{lastFailure.title} · 失败{lastFailure.at ? ` · ${formatWhen(lastFailure.at)}` : ''}{lastFailure.reason ? `（${lastFailure.reason}）` : '（平台没有给出失败原因）'}</div> : null}</div>;
+  if (!analysis) return <div className="empty-report"><span className="er-icon"><Icon name="spark" size={24} /></span><h2>还没有团队详评</h2><div className="er-meta">生成入口在右栏「下一步」 · 约 1–3 分钟 · 生成前确认额度与成本</div>{lastFailure ? <div className="state-banner offline" role="status" data-testid="analysis-failure">平台记录：{lastFailure.title} · 失败{lastFailure.at ? ` · ${formatWhen(lastFailure.at)}` : ''}{lastFailure.reason ? `（${lastFailure.reason}）` : '（平台没有给出失败原因）'}</div> : null}</div>;
   return <div className="team-report">{partial ? <div className="partial-note" data-testid="report-partial" role="status">
     <p><span className="badge warn">{partial.badge}</span></p>
     {partial.reasons.length ? <ul data-testid="partial-reasons">{partial.reasons.map((reason) => <li key={reason} data-testid="partial-reason">{reason}</li>)}</ul> : null}

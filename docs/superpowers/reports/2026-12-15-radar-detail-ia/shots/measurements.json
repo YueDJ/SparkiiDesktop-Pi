@@ -1,0 +1,271 @@
+{
+ "full1440": {
+  "viewport": {
+   "width": 1440,
+   "height": 900
+  },
+  "horizontalOverflow": 0,
+  "documentOverflow": 0,
+  "factStrip": {
+   "top": 236,
+   "bottom": 300,
+   "left": 368,
+   "right": 1292
+  },
+  "judgement": {
+   "top": 316,
+   "bottom": 700,
+   "left": 368,
+   "right": 936
+  },
+  "risk": {
+   "top": 716,
+   "bottom": 928,
+   "left": 368,
+   "right": 936
+  },
+  "whoFollows": {
+   "top": 545,
+   "bottom": 762,
+   "left": 952,
+   "right": 1292
+  },
+  "bar": {
+   "top": 316,
+   "bottom": 529,
+   "left": 952,
+   "right": 1292
+  },
+  "barPosition": "static",
+  "contentPaddingBottom": "76px",
+  "nextStepButtons": [
+   "认领并跟进",
+   "导入到标书写作",
+   "生成团队详评",
+   "导出简报"
+  ],
+  "generateButtons": 1,
+  "claimButtons": 1,
+  "exportButtons": 1,
+  "bottomBarOccludes": 10739,
+  "budget": "¥8,500 万",
+  "deadline": "还剩 23 天（01-06 00:00）",
+  "deadlineTitle": "2027-01-06T00:00:00+08:00",
+  "score": "61 / 100观察",
+  "riskRows": [
+   "资质风险：公告摘要未列出设计、施工等EPC资质要求，需核对招标文件门槛。 平台评分里点名的风险；原始判据只在原文里，这里不替它补细节。",
+   "区域/预算风险：项目在重庆渝中区，服务覆盖未知；8500万元预算对资金与履约能力要求较高。 平台评分里点名的风险；原始判据只在原文里，这里不替它补细节。"
+  ],
+  "riskEmpty": null,
+  "basisRows": [],
+  "summaryLines": [
+   "一句话结论与建议动作：（数字依据不足，需核实）（依据不足，需核实）（依据不足，需核实）若无法落实联合体伙伴，则建议放弃投标[1][2][3]。（依据不足，需核实）",
+   "商机速览：（依据不足，需核实）",
+   "匹配度拆解：（依据不足，需核实）"
+  ],
+  "verdict": "建议观望",
+  "say": "建议观望：标题与品类均为“管道直饮水项目EPC工程总承包”，品类方向明确但未说明投标人产品线匹配度。",
+  "nums": "61匹配度观察23 天距截止197 条同类中标"
+ },
+ "missing1440": {
+  "viewport": {
+   "width": 1440,
+   "height": 900
+  },
+  "horizontalOverflow": 0,
+  "documentOverflow": 0,
+  "factStrip": {
+   "top": 236,
+   "bottom": 300,
+   "left": 368,
+   "right": 1292
+  },
+  "judgement": {
+   "top": 316,
+   "bottom": 682,
+   "left": 368,
+   "right": 936
+  },
+  "risk": {
+   "top": 698,
+   "bottom": 961,
+   "left": 368,
+   "right": 936
+  },
+  "whoFollows": {
+   "top": 545,
+   "bottom": 762,
+   "left": 952,
+   "right": 1292
+  },
+  "bar": {
+   "top": 316,
+   "bottom": 529,
+   "left": 952,
+   "right": 1292
+  },
+  "barPosition": "static",
+  "contentPaddingBottom": "76px",
+  "nextStepButtons": [
+   "认领并跟进",
+   "导入到标书写作",
+   "生成团队详评",
+   "导出简报"
+  ],
+  "generateButtons": 1,
+  "claimButtons": 1,
+  "exportButtons": 1,
+  "bottomBarOccludes": 1082,
+  "budget": "¥1.6 万",
+  "deadline": "今天截止（12-14 00:00）",
+  "deadlineTitle": "2026-12-14T00:00:00+08:00",
+  "score": "54 / 100观察",
+  "riskRows": [
+   "公告未披露直饮水机技术参数、过滤能力、资质等级等要求，需人工核实：平台评分里点名的风险；原始判据只在原文里，这里不替它补细节。",
+   "项目位于黑龙江/大庆/让胡路区，我方服务覆盖能力未披露，需核实本地服务要求：平台评分里点名的风险；原始判据只在原文里，这里不替它补细节。",
+   "平台任何版本都没有抓取到正文：公告正文与附件正文都没有：本机补不全，等平台重新抓取。判断只能基于列表字段。"
+  ],
+  "riskEmpty": null,
+  "basisRows": [],
+  "summaryLines": [],
+  "verdict": "建议观望",
+  "say": "建议观望：公告标题与品类均为“饮水器/直饮水机”，品类方向一致",
+  "nums": "54匹配度观察0 天距截止197 条同类中标"
+ },
+ "full1024": {
+  "viewport": {
+   "width": 1024,
+   "height": 768
+  },
+  "horizontalOverflow": 0,
+  "documentOverflow": 0,
+  "factStrip": {
+   "top": 236,
+   "bottom": 363,
+   "left": 239,
+   "right": 949
+  },
+  "judgement": {
+   "top": 379,
+   "bottom": 707,
+   "left": 239,
+   "right": 949
+  },
+  "risk": {
+   "top": 723,
+   "bottom": 916,
+   "left": 239,
+   "right": 949
+  },
+  "whoFollows": {
+   "top": 1145,
+   "bottom": 1298,
+   "left": 239,
+   "right": 949
+  },
+  "bar": {
+   "top": 624,
+   "bottom": 740,
+   "left": 0,
+   "right": 1024
+  },
+  "barPosition": "fixed",
+  "contentPaddingBottom": "188px",
+  "nextStepButtons": [
+   "认领并跟进",
+   "导入到标书写作",
+   "生成团队详评",
+   "导出简报"
+  ],
+  "generateButtons": 1,
+  "claimButtons": 1,
+  "exportButtons": 1,
+  "bottomBarOccludes": -172,
+  "budget": "¥8,500 万",
+  "deadline": "还剩 23 天（01-06 00:00）",
+  "deadlineTitle": "2027-01-06T00:00:00+08:00",
+  "score": "61 / 100观察",
+  "riskRows": [
+   "资质风险：公告摘要未列出设计、施工等EPC资质要求，需核对招标文件门槛。 平台评分里点名的风险；原始判据只在原文里，这里不替它补细节。",
+   "区域/预算风险：项目在重庆渝中区，服务覆盖未知；8500万元预算对资金与履约能力要求较高。 平台评分里点名的风险；原始判据只在原文里，这里不替它补细节。"
+  ],
+  "riskEmpty": null,
+  "basisRows": [],
+  "summaryLines": [
+   "一句话结论与建议动作：（数字依据不足，需核实）（依据不足，需核实）（依据不足，需核实）若无法落实联合体伙伴，则建议放弃投标[1][2][3]。（依据不足，需核实）",
+   "商机速览：（依据不足，需核实）",
+   "匹配度拆解：（依据不足，需核实）"
+  ],
+  "verdict": "建议观望",
+  "say": "建议观望：标题与品类均为“管道直饮水项目EPC工程总承包”，品类方向明确但未说明投标人产品线匹配度。",
+  "nums": "61匹配度观察23 天距截止197 条同类中标"
+ },
+ "full1440dark": {
+  "viewport": {
+   "width": 1440,
+   "height": 900
+  },
+  "horizontalOverflow": 0,
+  "documentOverflow": 0,
+  "factStrip": {
+   "top": 236,
+   "bottom": 300,
+   "left": 368,
+   "right": 1292
+  },
+  "judgement": {
+   "top": 316,
+   "bottom": 700,
+   "left": 368,
+   "right": 936
+  },
+  "risk": {
+   "top": 716,
+   "bottom": 928,
+   "left": 368,
+   "right": 936
+  },
+  "whoFollows": {
+   "top": 545,
+   "bottom": 762,
+   "left": 952,
+   "right": 1292
+  },
+  "bar": {
+   "top": 316,
+   "bottom": 529,
+   "left": 952,
+   "right": 1292
+  },
+  "barPosition": "static",
+  "contentPaddingBottom": "76px",
+  "nextStepButtons": [
+   "认领并跟进",
+   "导入到标书写作",
+   "生成团队详评",
+   "导出简报"
+  ],
+  "generateButtons": 1,
+  "claimButtons": 1,
+  "exportButtons": 1,
+  "bottomBarOccludes": 10739,
+  "budget": "¥8,500 万",
+  "deadline": "还剩 23 天（01-06 00:00）",
+  "deadlineTitle": "2027-01-06T00:00:00+08:00",
+  "score": "61 / 100观察",
+  "riskRows": [
+   "资质风险：公告摘要未列出设计、施工等EPC资质要求，需核对招标文件门槛。 平台评分里点名的风险；原始判据只在原文里，这里不替它补细节。",
+   "区域/预算风险：项目在重庆渝中区，服务覆盖未知；8500万元预算对资金与履约能力要求较高。 平台评分里点名的风险；原始判据只在原文里，这里不替它补细节。"
+  ],
+  "riskEmpty": null,
+  "basisRows": [],
+  "summaryLines": [
+   "一句话结论与建议动作：（数字依据不足，需核实）（依据不足，需核实）（依据不足，需核实）若无法落实联合体伙伴，则建议放弃投标[1][2][3]。（依据不足，需核实）",
+   "商机速览：（依据不足，需核实）",
+   "匹配度拆解：（依据不足，需核实）"
+  ],
+  "verdict": "建议观望",
+  "say": "建议观望：标题与品类均为“管道直饮水项目EPC工程总承包”，品类方向明确但未说明投标人产品线匹配度。",
+  "nums": "61匹配度观察23 天距截止197 条同类中标"
+ }
+}

@@ -1159,6 +1159,14 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     />
   ) : undefined;
   /**
+   * 「谁在跟」里的「标书项目」一行只读导入态：只有真的知道时才给值。
+   * `idle` = 确实没导入；`imported` = 已入库；`working/failed/conflict` 都属于「还不知道」，
+   * 那一行就不出现（不把「正在导」或「失败了」说一下「未导入」）。
+   */
+  const bidImported = bidImport.view.kind === 'imported'
+    ? { imported: true, ...(bidImport.view.project?.projectName ? { projectName: bidImport.view.project.projectName } : {}) }
+    : bidImport.view.kind === 'idle' ? { imported: false } : null;
+  /**
    * 列表行的「已导入」标记（PR-4）：**一次列表加载只发一次 IPC**（批量拿全表）。
    *
    * 为什么不是每行一个查询：列表一次最多 500 条，逐行就是 500 次 IPC，而它们跑的是**同一次**
@@ -1313,7 +1321,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     />
     {settingsError ? <div className="state-banner error settings-banner" role="alert">{settingsError}</div> : null}
     <div className="radar-workspace"><div className="radar-content">
-      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} imported={importedRows} onOpenImported={openImportedRow} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} bidSlot={bidSlot} quota={dailyQuota(usage, usageAccess)} /></>}
+      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} imported={importedRows} onOpenImported={openImportedRow} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} bidSlot={bidSlot} quota={dailyQuota(usage, usageAccess)} bidImported={bidImported} /></>}
     </div>
     {/* 收起态不用 display:none：面板继续参与布局，聊天里的滚动/测量（自动贴底、消息高度）
         才不会因为开关而失真。可见性交给 CSS 的 visibility + 位移，交互交给 inert。 */}
