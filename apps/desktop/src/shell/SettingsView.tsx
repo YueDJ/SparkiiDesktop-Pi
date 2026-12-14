@@ -24,6 +24,7 @@ import {
 import { AuditView } from '../audit/AuditView.js';
 import { SettingsSkillsPane, type SkillsPaneApi } from './SettingsSkillsPane.js';
 import { SettingsKnowledgePane } from './SettingsKnowledgePane.js';
+import { PlatformSection } from './PlatformSection.js';
 import { SettingsMemoryPane } from './SettingsMemoryPane.js';
 import { SettingsDocumentParsePane } from './SettingsDocumentParsePane.js';
 import { SettingsAppearancePane } from './SettingsAppearancePane.js';
@@ -61,6 +62,8 @@ interface CustomProvider {
 export interface SettingsApi {
   getSettings?(): Promise<unknown>;
   platformStatus?(): Promise<PlatformStatusView>;
+  platformRefreshKnowledge?(): Promise<{ ok: boolean; error?: string }>;
+  platformLogout?(input?: { clearManaged?: boolean }): Promise<{ ok: boolean }>;
   on?(channel: string, cb: (payload: unknown) => void): () => void;
   saveSettings?(settings: unknown): Promise<unknown>;
   saveRagSettings?(partial: {
@@ -168,6 +171,7 @@ export interface SettingsPaneRequest {
 }
 
 const PANE_GROUPS = [
+  { label: '账号与平台', panes: ['account'] as const },
   { label: '模型与知识', panes: ['llm', 'knowledge', 'memory', 'documentParse'] as const },
   { label: '运行', panes: ['runtime', 'skills'] as const },
   { label: '记录与更新', panes: ['audit', 'update'] as const },
@@ -178,6 +182,7 @@ const PANES = PANE_GROUPS.flatMap((group) => group.panes);
 type Pane = (typeof PANES)[number];
 
 const PANE_LABELS: Record<Pane, string> = {
+  account: '账号与平台',
   llm: '大模型连接',
   knowledge: '知识与数据',
   memory: '记忆',
@@ -580,12 +585,30 @@ export function SettingsView(props: SettingsViewProps) {
     goPane(isKnownPane(request.pane) ? request.pane : DEFAULT_PANE);
   }, [props.paneRequest]);
 
+  const accountLive = platformGateway?.state === 'live';
+  const accountIdentity = accountLive
+    ? (platformGateway.email?.trim() || platformGateway.displayName?.trim() || '已登录')
+    : '未登录';
   const nav = (
     <>
       {PANE_GROUPS.map((group) => (
         <SettingsNavGroup key={group.label} label={group.label}>
           {group.panes.map((p) => (
-            <SettingsNavItem key={p} label={PANE_LABELS[p]} active={pane === p} onClick={() => goPane(p)} />
+            <SettingsNavItem
+              key={p}
+              label={PANE_LABELS[p]}
+              active={pane === p}
+              onClick={() => goPane(p)}
+              meta={p === 'account' ? (
+                <span
+                  data-testid="settings-nav-account-meta"
+                  className={accountLive ? 'settings-nav-account-id' : 'settings-nav-account-badge'}
+                  title={accountIdentity}
+                >
+                  {accountIdentity}
+                </span>
+              ) : undefined}
+            />
           ))}
         </SettingsNavGroup>
       ))}
@@ -730,10 +753,15 @@ export function SettingsView(props: SettingsViewProps) {
         </>
       )}
 
+      {pane === 'account' && (
+        <>
+          <SettingsPageHeader title="账号与平台" />
+          <PlatformSection api={api} onOpenLogin={props.onOpenPlatformLogin} />
+        </>
+      )}
       {pane === 'knowledge' && (
         <SettingsKnowledgePane
           api={api}
-          onOpenPlatformLogin={props.onOpenPlatformLogin}
           onDirtyChange={(dirty) => setChildDirty((prev) => (prev.knowledge === dirty ? prev : { ...prev, knowledge: dirty }))}
         />
       )}

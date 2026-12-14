@@ -183,6 +183,10 @@ export function PlatformSection({ api, onOpenLogin }: {
               {status?.email && status.displayName ? <span>· {status.email}</span> : null}
               {status?.expiresAt ? <span>· 登录有效期至 {formatDate(status.expiresAt)}</span> : null}
             </div>
+            <div className="platform-setting-meta" data-testid="platform-account-facts">
+              <span data-testid="platform-address">平台地址：{status?.baseUrl || '未配置'}</span>
+              {status?.deviceName ? <span>· 设备：{status.deviceName}</span> : null}
+            </div>
             {status?.datasets.length ? (
               <ul className="platform-setting-datasets" role="radiogroup" aria-label="默认数据集">
                 {status.datasets.map((dataset) => (

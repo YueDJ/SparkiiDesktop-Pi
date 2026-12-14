@@ -208,10 +208,10 @@ export async function openSettings(page) {
   return false;
 }
 
-export async function openKnowledgePane(page) {
+export async function openPlatformPane(page) {
   const opened = await openSettings(page);
   if (!opened) return '<settings did not open>';
-  await page.getByText('知识与数据', { exact: true }).last().click({ timeout: 15000 }).catch(() => {});
+  await page.getByRole('button', { name: '账号与平台' }).click({ timeout: 15000 }).catch(() => {});
   await page.waitForTimeout(1200);
   return page.locator('[data-testid=platform-kb-section]').innerText().catch(() => '<no platform-kb-section>');
 }

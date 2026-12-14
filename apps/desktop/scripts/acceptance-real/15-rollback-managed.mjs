@@ -51,6 +51,9 @@ const counts = await page.evaluate(() => ({
   ontoBase: document.querySelectorAll('[data-testid=sparkiionto-base-url-input]').length,
 }));
 check('no manual address/key input after rollback', counts.ragBase + counts.ragKey + counts.ontoBase === 0, JSON.stringify(counts));
+// 平台身份与失效文案已移到「账号与平台」。
+await page.getByRole('button', { name: '账号与平台' }).click();
+await page.waitForTimeout(800);
 const body = await page.locator('body').innerText();
 check('copy says the login expired', body.includes('登录已失效'));
 check('no 127.0.0.1:9380 on the page', !body.includes('127.0.0.1:9380'));

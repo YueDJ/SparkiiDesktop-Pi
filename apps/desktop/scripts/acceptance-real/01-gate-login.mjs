@@ -72,11 +72,11 @@ await shot(page, '06-after-login');
 const full = await status(page);
 say('   full status:', JSON.stringify(full, null, 1));
 
-// Settings → 知识与数据 pane: platform datasets must render rows.
+// Settings → 账号与平台 pane: platform datasets must render rows.
 await openSettings(page);
-await page.getByText('知识与数据', { exact: true }).first().click({ timeout: 15000 }).catch(() => say('   knowledge nav not found'));
+await page.getByRole('button', { name: '账号与平台' }).click({ timeout: 15000 }).catch(() => say('   account nav not found'));
 await page.waitForTimeout(1500);
-await shot(page, '07-settings-knowledge-pane');
+await shot(page, '07-settings-account-pane');
 const paneText = await page.locator('[data-testid=platform-kb-section]').innerText().catch(() => '<no platform-kb-section>');
 say('   platform-kb-section text:\n' + paneText);
 

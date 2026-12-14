@@ -1,7 +1,7 @@
 // Items 8 (client access switch), 10 (min_client_version gate) and 5 (platform
 // unreachable: retry keeps the ticket, no cached data rows).
 import { join } from 'node:path';
-import { freshDataDir, launchApp, say, shot, status, waitStatus, brief, statOf, sql, sh, loginThroughGate, openKnowledgePane, openSettings, check, reportChecks, waitForStack, caPath } from './lib.mjs';
+import { freshDataDir, launchApp, say, shot, status, waitStatus, brief, statOf, sql, sh, loginThroughGate, openPlatformPane, openSettings, check, reportChecks, waitForStack, caPath } from './lib.mjs';
 
 const BASE = process.env.PLATFORM_URL || 'https://127.0.0.1';
 const EMAIL = process.env.PLATFORM_EMAIL || 'radar-verify@local.test';
@@ -21,7 +21,7 @@ const setPolicy = (json) => sql(`insert into system_settings (name,create_time,c
   await page.evaluate(() => { window.__acceptMarker = 'alive'; });
 
   say('1) close the switch:', setAccess('false').out.trim() || 'ok');
-  const pane = await openKnowledgePane(page);
+  const pane = await openPlatformPane(page);
   say('   pane after opening settings:', pane.replace(/\n+/g, ' | '));
   await page.getByRole('button', { name: '刷新', exact: true }).or(page.getByRole('button', { name: '重试', exact: true })).first().click({ timeout: 20000 });
   await page.waitForTimeout(2500);
@@ -96,7 +96,7 @@ const setPolicy = (json) => sql(`insert into system_settings (name,create_time,c
   const { app, page } = await launchApp(dataDir);
   await loginThroughGate(page, { base: BASE, email: EMAIL, password: PASSWORD });
   await waitStatus(page, (s) => s.state === 'live', 30000);
-  const paneBefore = await openKnowledgePane(page);
+  const paneBefore = await openPlatformPane(page);
   say('0) live, pane rows:', paneBefore.split('\n').filter((l) => /份文档/.test(l)).length);
   const ticketBefore = statOf(join(dataDir, 'keyring', 'platform-session.enc'));
   say('   keyring platform-session.enc:', ticketBefore);
