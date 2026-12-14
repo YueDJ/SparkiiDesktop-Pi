@@ -9,6 +9,7 @@
  *  d. worker 不可用/报错时退回 renderer 内同一份实现，功能不因此失效。
  */
 import { describe, it, expect, vi } from 'vitest';
+import * as XLSX from 'xlsx';
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_ROWS, rowCountViolation, uploadSizeViolation } from '../agents/procurement-review/engine/upload-limits.js';
 import { checkUploadFile, readTableRows, type ParseWorker } from '../agents/procurement-review/surface/workbook-parse.js';
 import { startPackWorkflow, EMPTY_PACK_FILES } from '../agents/procurement-review/surface/pack.js';
@@ -28,6 +29,16 @@ function fakeFile(name: string, body: Uint8Array | string, size?: number): FakeF
 
 function rows(count: number): Record<string, string>[] {
   return Array.from({ length: count }, (_, i) => ({ 物资编码: `RM-${i}` }));
+}
+
+function xlsxBytes(workbook: XLSX.WorkBook): Uint8Array {
+  return new Uint8Array(XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer);
+}
+
+function workbookOf(aoa: unknown[][]): XLSX.WorkBook {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), 'Sheet1');
+  return wb;
 }
 
 /** 假 worker：收到消息后异步回一条 `{ id, ok, rows }`。 */
@@ -121,6 +132,79 @@ describe('解析位置（F4）', () => {
     const result = await readTableRows(fakeFile('计划.xlsx', 'x'), { spawn: () => worker, inline });
     expect(result).toEqual({ ok: true, rows: [{ 物资编码: 'RM-003' }] });
     expect(inline).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a fake/corrupt xlsx with a filename error and does not start analysis', async () => {
+    const bad = fakeFile('bad.xlsx', 'this is not a valid xlsx file');
+    (bad as any).path = 'C:/tmp/bad.xlsx';
+    const read = await readTableRows(bad);
+    expect(read.ok).toBe(false);
+    if (!read.ok) {
+      expect(read.message).toContain('bad.xlsx');
+      expect(read.message).toContain('解析失败');
+    }
+    const actions = { startWorkflow: vi.fn(), review: vi.fn() };
+    const result = await startPackWorkflow(
+      'thin',
+      { ...EMPTY_PACK_FILES, plan: bad },
+      { policyKb: 'default', ranges: { usageDays: 90, priceMonths: 12, transitDays: 30 } },
+      actions as never,
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toContain('bad.xlsx');
+    expect(actions.startWorkflow).not.toHaveBeenCalled();
+    expect(actions.review).not.toHaveBeenCalled();
+  });
+
+  it('rejects empty and header-only workbooks instead of producing a 0-row analysis', async () => {
+    const empty = fakeFile('empty.xlsx', xlsxBytes(workbookOf([])));
+    const emptyRead = await readTableRows(empty, { spawn: () => null });
+    expect(emptyRead.ok).toBe(false);
+    if (!emptyRead.ok) expect(emptyRead.message).toContain('empty.xlsx');
+
+    const headerOnly = fakeFile('only-header.xlsx', xlsxBytes(workbookOf([['物资编码', '物资名称']])));
+    const headerRead = await readTableRows(headerOnly, { spawn: () => null });
+    expect(headerRead.ok).toBe(false);
+    if (!headerRead.ok) {
+      expect(headerRead.message).toContain('only-header.xlsx');
+      expect(headerRead.message).toContain('解析失败');
+    }
+
+    const blankHeader = fakeFile('blank-header.xlsx', xlsxBytes(workbookOf([['', ''], ['RM-001', '烟煤']])));
+    const blankRead = await readTableRows(blankHeader, { spawn: () => null });
+    expect(blankRead.ok).toBe(false);
+    if (!blankRead.ok) expect(blankRead.message).toContain('blank-header.xlsx');
+  });
+
+  it('accepts a valid minimal xlsx with header and one row', async () => {
+    const good = fakeFile('min.xlsx', xlsxBytes(workbookOf([
+      ['物资编码', '物资名称', '申请数量'],
+      ['RM-001', '烟煤', 2800],
+    ])));
+    const read = await readTableRows(good, { spawn: () => null });
+    expect(read.ok).toBe(true);
+    if (read.ok) expect(read.rows[0]).toMatchObject({ 物资编码: 'RM-001', 物资名称: '烟煤', 申请数量: '2800' });
+  });
+
+  it('rejects a corrupt fact workbook in full mode before starting the workflow', async () => {
+    const validPlan = xlsxBytes(workbookOf([
+      ['物资编码', '物资名称', '申请数量'],
+      ['RM-001', '烟煤', 2800],
+    ]));
+    const plan = fakeFile('plan.xlsx', validPlan);
+    (plan as any).path = 'C:/tmp/plan.xlsx';
+    const stock = fakeFile('stock-bad.xlsx', 'not a workbook');
+    const actions = { startWorkflow: vi.fn(), review: vi.fn() };
+    const result = await startPackWorkflow(
+      'full',
+      { ...EMPTY_PACK_FILES, plan, stock },
+      { policyKb: 'default', ranges: { usageDays: 90, priceMonths: 12, transitDays: 30 } },
+      actions as never,
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toContain('stock-bad.xlsx');
+    expect(actions.startWorkflow).not.toHaveBeenCalled();
+    expect(actions.review).not.toHaveBeenCalled();
   });
 
   it('csv 还是文本解析（一次 text() + 一次逐行切分），同样受行数上限约束', async () => {

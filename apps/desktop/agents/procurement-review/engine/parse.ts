@@ -114,9 +114,23 @@ export function rowsFromWorkbook(workbook: {
   return rowsFromSheet(sheet);
 }
 
+/** 合法的 Excel 容器：xlsx 是 ZIP（PK），旧 xls 是 OLE 复合文档。 */
+function isWorkbookContainer(buf: ArrayBuffer): boolean {
+  const bytes = new Uint8Array(buf);
+  if (bytes.length < 4) return false;
+  const isZip = bytes[0] === 0x50 && bytes[1] === 0x4b;
+  const isOle = bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0;
+  return isZip || isOle;
+}
+
 /** 字节 → 行（worker 与 renderer 内退路共用同一份实现）。 */
 export function parseXlsxBuffer(buf: ArrayBuffer): Record<string, string>[] {
-  return rowsFromWorkbook(XLSX.read(buf, { type: 'array' }));
+  if (!isWorkbookContainer(buf)) throw new Error('文件不是有效的 Excel 工作簿');
+  try {
+    return rowsFromWorkbook(XLSX.read(buf, { type: 'array' }));
+  } catch (error) {
+    throw new Error(error instanceof Error && error.message ? `工作簿读取失败：${error.message}` : '工作簿读取失败');
+  }
 }
 
 export function extractPlanNo(rows: Record<string, string>[]): string | null {

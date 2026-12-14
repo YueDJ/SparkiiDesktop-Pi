@@ -431,6 +431,47 @@ describe('App general agent', () => {
     expect(screen.getByTestId('session-old').className).toMatch(/current/);
   });
 
+  it('does not inherit the previous session placeholder title when opening a new empty session', async () => {
+    const { api, channels } = makeApi();
+    api.listChatSessions.mockResolvedValue([
+      { id: 'old', profileId: 'general', title: '旧会话', workspaceKind: 'auto', workspacePath: 'C:/ws/old', model: null, piSessionFile: null, createdAt: 0, updatedAt: 1 },
+    ]);
+    let finishNew!: (value: any) => void;
+    api.openChatSession.mockImplementation((sessionId: string) => sessionId === 'old'
+      ? Promise.resolve({
+          entries: [{ type: 'message', id: 'm1', message: { role: 'user', content: [{ type: 'text', text: '上一句问题' }] } }],
+          streamingMessage: null,
+          streaming: false,
+        })
+      : new Promise((resolve) => { finishNew = resolve; }));
+
+    render(<App />);
+    await screen.findByTestId('home-greeting');
+    fireEvent.click(screen.getByTestId('agent-card-general'));
+    fireEvent.click(await screen.findByText('旧会话'));
+    await waitFor(() => expect(api.openChatSession).toHaveBeenCalledWith('old'));
+    expect(await screen.findByText('上一句问题')).toBeTruthy();
+    api.setChatTitle.mockClear();
+
+    // 旁路 openAgentWithContext 新建空会话：新快照还在路上，旧 entries 不能套到新 sessionId 上。
+    act(() => channels['agent-context-opened']({ ok: true, agentId: 'general', sessionId: 'new-empty' }));
+    await waitFor(() => expect(api.openChatSession).toHaveBeenCalledWith('new-empty'));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(api.setChatTitle).not.toHaveBeenCalledWith('new-empty', '上一句问题', 'agent');
+
+    await act(async () => { finishNew({ entries: [], streamingMessage: null, streaming: false }); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(api.setChatTitle).not.toHaveBeenCalledWith('new-empty', '上一句问题', 'agent');
+
+    // 新会话的首条消息才生成它自己的占位标题。
+    act(() => channels['chat-event']({
+      sessionId: 'new-empty',
+      type: 'message_start',
+      message: { role: 'user', content: [{ type: 'text', text: '新会话首句' }] },
+    }));
+    await waitFor(() => expect(api.setChatTitle).toHaveBeenCalledWith('new-empty', '新会话首句', 'agent'));
+  });
+
   it('renames a session and updates the history list immediately', async () => {
     const { api } = makeApi();
     api.listChatSessions.mockResolvedValue([{ id: 'g1', profileId: 'general', title: '旧标题', workspaceKind: 'auto', workspacePath: 'C:/ws/x', model: null, piSessionFile: null, createdAt: 0, updatedAt: 1 }]);

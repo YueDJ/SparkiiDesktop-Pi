@@ -22,6 +22,7 @@ export default function GeneralAgentSurface(props: StandardChatProps) {
 
   useEffect(() => {
     if (!sessionId) return;
+    if (session.loadedSessionId !== undefined && session.loadedSessionId !== sessionId) return;
     const user = firstUserText(session.entries);
     const assistant = firstAssistantText(session.entries);
     const decision = decideTitle({

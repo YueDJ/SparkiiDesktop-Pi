@@ -60,6 +60,21 @@ describe('SessionList preview', () => {
   });
 });
 
+describe('SessionList search empty state', () => {
+  it('does not show 无匹配会话 when only an archived session matches, and keeps it expandable', () => {
+    const groups: SessionGroup[] = [{
+      agentId: 'general',
+      agentName: '通用智能体',
+      sessions: [{ id: 'archived-1', name: '验收重命名', archived: true }],
+    }];
+    render(<SessionList groups={groups} filter="验收重命名" onOpen={vi.fn()} />);
+    expect(screen.getByText(/已归档 \(1\)/)).toBeTruthy();
+    expect(screen.queryByText('无匹配会话')).toBeNull();
+    fireEvent.click(screen.getByText(/已归档 \(1\)/));
+    expect(screen.getByTestId('session-archived-1')).toBeTruthy();
+  });
+});
+
 describe('SessionList delete confirmation', () => {
   it('shows the agent and session names and only deletes after confirmation', () => {
     const onDelete = vi.fn();

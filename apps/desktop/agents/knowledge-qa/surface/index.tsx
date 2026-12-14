@@ -42,9 +42,22 @@ export default function KnowledgeQaSurface(props: StandardChatProps) {
   } | null>(null);
   const prevSessionId = useRef(sessionId);
   const lastDecisionKey = useRef('');
+  const selectionReadbacks = useRef<Map<string, Promise<KnowledgeSelection | null>>>(new Map());
+
+  const readSavedSelection = (id: string): Promise<KnowledgeSelection | null> => {
+    const cached = selectionReadbacks.current.get(id);
+    if (cached) return cached;
+    const raw = api.getSessionKnowledge?.(id);
+    const pending = raw
+      ? Promise.resolve(raw).then((result) => (result && result.ok ? result.selection ?? null : null)).catch(() => null)
+      : Promise.resolve(null);
+    selectionReadbacks.current.set(id, pending);
+    return pending;
+  };
 
   useEffect(() => {
     if (!sessionId) return;
+    if (session.loadedSessionId !== undefined && session.loadedSessionId !== sessionId) return;
     const user = firstUserText(session.entries);
     const assistant = firstAssistantText(session.entries);
     const decision = decideTitle({
@@ -86,6 +99,18 @@ export default function KnowledgeQaSurface(props: StandardChatProps) {
     });
     return () => { cancelled = true; };
   }, [api, agent.id]);
+
+  // 重挂载/打开历史会话时从主进程回读该会话保存的选库，避免 picker 回落默认库后
+  // 追问把会话 selection 改写错库。
+  useEffect(() => {
+    if (!sessionId) return;
+    let cancelled = false;
+    void readSavedSelection(sessionId).then((saved) => {
+      if (cancelled || !saved) return;
+      setBySession((prev) => (prev[sessionId] ? prev : { ...prev, [sessionId]: saved }));
+    });
+    return () => { cancelled = true; };
+  }, [api, sessionId]);
 
   useEffect(() => {
     const prev = prevSessionId.current;
@@ -130,12 +155,17 @@ export default function KnowledgeQaSurface(props: StandardChatProps) {
         <KnowledgeDatasetPicker
           api={api}
           value={selection}
-          onChange={(next) => setBySession((prev) => ({ ...prev, [sessionKey]: next }))}
+          onChange={(next) => {
+            setBySession((prev) => ({ ...prev, [sessionKey]: next }));
+            void api.setSessionKnowledge?.(sessionKey, next);
+          }}
         />
       ) : undefined}
       onBeforeSend={async () => {
         const key = sessionId ?? `draft:${agent.id}`;
-        const current = bySession[key] ?? resolvedDefault;
+        // 回读未完成时不能抢先用默认库写回并覆盖已保存选库：先 await 会话选库恢复。
+        const saved = sessionId && !bySession[key] ? await readSavedSelection(sessionId) : null;
+        const current = bySession[key] ?? saved ?? resolvedDefault;
         if (!current || (current.mode === 'ids' && current.datasetIds.length === 0)) {
           throw new Error('请选择知识库');
         }

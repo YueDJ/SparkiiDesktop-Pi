@@ -74,6 +74,7 @@ export class ChatSessionStore {
         sort_order REAL,
         title_locked_by_user INTEGER NOT NULL DEFAULT 0,
         permission_mode TEXT NOT NULL DEFAULT 'ask',
+        knowledge_selection TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
@@ -115,6 +116,9 @@ export class ChatSessionStore {
     }
     if (!columns.some((c) => c.name === 'pi_session_file_raw')) {
       this.db.exec('ALTER TABLE chat_sessions ADD COLUMN pi_session_file_raw BLOB');
+    }
+    if (!columns.some((c) => c.name === 'knowledge_selection')) {
+      this.db.exec('ALTER TABLE chat_sessions ADD COLUMN knowledge_selection TEXT');
     }
     const legacy = this.db.prepare("SELECT id, pi_session_file FROM chat_sessions WHERE pi_session_file_raw IS NULL AND pi_session_file IS NOT NULL").all() as Array<{ id: string; pi_session_file: string }>;
     const backfill = this.db.prepare('UPDATE chat_sessions SET pi_session_file_raw = ? WHERE id = ?');
@@ -220,6 +224,27 @@ export class ChatSessionStore {
   get(id: string): ChatSessionRecord | undefined {
     const row = this.rawRow(id) ?? this.rawRow(this.redact(id));
     return row ? this.safeRecord(row) : undefined;
+  }
+
+  /** 会话级知识库选择（跨重启持久化）；无选择返回 null，由调用方按默认规则回填。 */
+  knowledgeSelection(id: string): { mode: 'ids'; datasetIds: string[] } | { mode: 'all' } | null {
+    const row = this.db.prepare('SELECT knowledge_selection AS selection FROM chat_sessions WHERE id = ?').get(id) as { selection?: string | null } | undefined;
+    if (!row?.selection) return null;
+    try {
+      const parsed = JSON.parse(row.selection) as { mode?: unknown; datasetIds?: unknown };
+      if (parsed?.mode === 'all') return { mode: 'all' };
+      if (parsed?.mode === 'ids' && Array.isArray(parsed.datasetIds) && parsed.datasetIds.length > 0 && parsed.datasetIds.every((item) => typeof item === 'string')) {
+        return { mode: 'ids', datasetIds: parsed.datasetIds as string[] };
+      }
+    } catch {
+      // 损坏值视为无选择，回落默认规则
+    }
+    return null;
+  }
+
+  setKnowledgeSelection(id: string, selection: { mode: 'ids'; datasetIds: string[] } | { mode: 'all' } | null): void {
+    const encoded = selection === null ? null : JSON.stringify(selection);
+    this.db.prepare('UPDATE chat_sessions SET knowledge_selection = ? WHERE id = ?').run(encoded, id);
   }
 
   /**

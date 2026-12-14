@@ -57,8 +57,21 @@ export function isWorkbookName(name: string): boolean {
   return name.toLowerCase().endsWith('.xlsx');
 }
 
-/** 行数第二道闸（worker 内部已查过一次，这里保证兜底路径同样受限）。 */
+function parseFailure(name: string, reason: string): TableRows {
+  return { ok: false, message: `「${name}」解析失败：${reason}` };
+}
+
+/** 行数第二道闸 + 空表/无有效表头/0 数据行 fail-closed（worker 与兜底路径都过）。 */
 function gateRows(rows: Record<string, string>[], name: string): TableRows {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return parseFailure(name, '表格为空或没有数据行');
+  }
+  const headers = Object.keys(rows[0] ?? {});
+  if (!headers.some((header) => header.trim() !== '')) {
+    return parseFailure(name, '缺少有效表头');
+  }
+  const hasContent = rows.some((row) => Object.values(row).some((value) => String(value ?? '').trim() !== ''));
+  if (!hasContent) return parseFailure(name, '表格为空或没有有效数据行');
   const violation = rowCountViolation(rows.length, name);
   if (violation) return { ok: false, message: violation.message };
   return { ok: true, rows };
@@ -95,7 +108,10 @@ function parseInWorker(
       const data = event?.data;
       if (!data || typeof data.ok !== 'boolean') { done('fallback'); return; }
       if (data.ok) done(gateRows(data.rows ?? [], name));
-      else done({ ok: false, message: data.message || '表格解析失败' });
+      else {
+        const raw = data.message || '表格解析失败';
+        done(raw.includes(name) ? { ok: false, message: raw } : parseFailure(name, raw));
+      }
     };
     live.onerror = () => { workerBroken = true; done('fallback'); };
     if (live.onmessageerror !== undefined) live.onmessageerror = () => { workerBroken = true; done('fallback'); };
@@ -129,5 +145,10 @@ export async function readTableRows(file: File, deps: WorkbookParseDeps = {}): P
   const outcome = await parseInWorker(spawn, await file.arrayBuffer(), file.name);
   if (outcome !== 'fallback') return outcome;
   // 退路：worker 无法使用（例如 file:// 下的 origin 限制）。重新读一份字节。
-  return gateRows(inline(await file.arrayBuffer()), file.name);
+  try {
+    return gateRows(inline(await file.arrayBuffer()), file.name);
+  } catch (error) {
+    const reason = error instanceof Error && error.message ? error.message : '未知错误';
+    return parseFailure(file.name, reason);
+  }
 }

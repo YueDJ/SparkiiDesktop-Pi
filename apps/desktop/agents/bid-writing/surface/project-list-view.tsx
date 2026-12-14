@@ -306,7 +306,12 @@ function ProjectRow(props: RowProps) {
       className={`bw-proj-item bw-proj-${variant}`}
       data-testid={`project-${variant}-${item.id}`}
       data-state={item.state}
-      onClick={() => onOpen(project)}
+      onClick={(event) => {
+        // 行内按钮自己已经 stopPropagation；禁用态按钮上的点击不再触发 onClick，
+        // 仍可能把事件冒泡到行上（连点导出时误开项目），这里按事件源兜底拦掉。
+        if ((event.target as HTMLElement | null)?.closest?.('button, a, input, select, textarea')) return;
+        onOpen(project);
+      }}
     >
       <ProjectIdentity {...props} />
       <ChapterCell item={item} />

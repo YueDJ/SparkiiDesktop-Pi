@@ -53,6 +53,7 @@ export function sanitizeFindings(raw: unknown, snap: EvaluationSnapshot): Findin
   if (!Array.isArray(rows)) return [];
 
   const hitsById = new Map(snap.hits.map((hit) => [hit.id, hit]));
+  const lineIds = new Set(snap.lines.map((line) => line.id));
   const out: Finding[] = [];
 
   for (const row of rows) {
@@ -68,7 +69,7 @@ export function sanitizeFindings(raw: unknown, snap: EvaluationSnapshot): Findin
     if (claimedDim === 'compliance') {
       if (snap.closed.compliance) continue;
       const rowId = typeof rec.rowId === 'string' ? rec.rowId : '';
-      if (!rowId) continue;
+      if (!rowId || !lineIds.has(rowId)) continue;
       out.push({
         id: typeof rec.id === 'string' ? rec.id : '',
         rowId,
@@ -84,9 +85,11 @@ export function sanitizeFindings(raw: unknown, snap: EvaluationSnapshot): Findin
     }
 
     if (!hit) continue;
+    const rowId = typeof rec.rowId === 'string' && rec.rowId ? rec.rowId : hit.rowId;
+    if (!rowId || !lineIds.has(rowId)) continue;
     out.push({
       id: typeof rec.id === 'string' ? rec.id : '',
-      rowId: typeof rec.rowId === 'string' ? rec.rowId : hit.rowId,
+      rowId,
       dim: hit.dim,
       level: hit.level,
       title: typeof rec.title === 'string' ? rec.title : '',

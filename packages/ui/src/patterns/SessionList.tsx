@@ -199,7 +199,7 @@ export function SessionList({
 
   const flatCount = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    return groups.reduce((n, g) => n + g.sessions.filter((s) => !s.archived && (!q || s.name.toLowerCase().includes(q))).length, 0);
+    return groups.reduce((n, g) => n + g.sessions.filter((s) => (!q || s.name.toLowerCase().includes(q))).length, 0);
   }, [groups, filter]);
   if (groups.length === 0 && flatCount === 0) {
     return <div className="ui-session-list ui-session-empty"><div className="ui-muted">暂无会话</div></div>;

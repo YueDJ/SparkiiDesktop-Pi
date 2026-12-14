@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -169,6 +169,162 @@ describe('knowledge session scrub', () => {
     expect(result.failed[0].error).toContain('locked');
     expect(registerError).toHaveBeenCalledWith(expect.objectContaining({ source: 'knowledge-scrub.sweep' }));
     expect(scrubber.diagnostics().failed).toBe(1);
+  });
+
+  it('falls back to an in-place rewrite when rename fails with Windows EPERM and records no error', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'scrub-eperm-'));
+    const sessions = join(dir, 'pi-agent', 'sessions');
+    await mkdir(sessions, { recursive: true });
+    const file = join(sessions, 'locked.jsonl');
+    const original = jsonl([userEntry, knowledgeEntry, toolResultEntry]);
+    await writeFile(file, original, 'utf8');
+    // 否定式断言：修复前内容确实在盘上。
+    expect(await readFile(file, 'utf8')).toContain(SNIPPET);
+
+    const eperm = Object.assign(new Error('EPERM: operation not permitted, rename tmp -> locked.jsonl'), { code: 'EPERM' });
+    const renameFile = vi.fn(async () => { throw eperm; });
+    const errors: Array<{ message: string; source: string }> = [];
+    const scrubber = new KnowledgeScrubber({
+      dirs: [sessions],
+      registerError: (rec) => errors.push(rec),
+      scrubFile: (path) => scrubKnowledgeSessionFile(path, { renameFile, retryDelaysMs: [0, 0], sleep: async () => {} }),
+    });
+    const result = await scrubber.sweep();
+    // rename 重试后仍失败 → 回退就地截断重写；本轮成功，不写 error-store。
+    expect(renameFile).toHaveBeenCalledTimes(3);
+    expect(result.failed).toEqual([]);
+    expect(result.scrubbed).toBe(1);
+    expect(errors).toEqual([]);
+    expect(scrubber.diagnostics()).toMatchObject({ scanned: 1, scrubbed: 1, failed: 0 });
+    const cleaned = await readFile(file, 'utf8');
+    expect(cleaned).not.toContain(SNIPPET);
+    expect(cleaned).not.toContain('第二段正文');
+    expect(cleaned).toContain(OTHER);
+    expect(cleaned).toContain('redacted');
+    // 不留下临时文件。
+    expect((await readdir(sessions)).filter((name) => name.includes('.scrub.tmp'))).toEqual([]);
+  });
+
+  it('retries a transient rename EPERM and succeeds without fallback or error noise', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'scrub-retry-'));
+    const sessions = join(dir, 'pi-agent', 'sessions');
+    await mkdir(sessions, { recursive: true });
+    const file = join(sessions, 'retry.jsonl');
+    await writeFile(file, jsonl([knowledgeEntry, toolResultEntry]), 'utf8');
+    let calls = 0;
+    const renameFile = async (from: string, to: string) => {
+      calls += 1;
+      if (calls < 3) throw Object.assign(new Error('EPERM: busy'), { code: 'EPERM' });
+      await rename(from, to);
+    };
+    const result = await scrubKnowledgeSessionFile(file, { renameFile, retryDelaysMs: [0, 0, 0], sleep: async () => {} });
+    expect(result).toEqual({ ok: true, changed: true });
+    expect(calls).toBe(3);
+    expect(await readFile(file, 'utf8')).not.toContain(SNIPPET);
+  });
+
+  it('preserves a line appended concurrently during an EPERM fallback (no lost messages)', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'scrub-append-'));
+    const sessions = join(dir, 'pi-agent', 'sessions');
+    await mkdir(sessions, { recursive: true });
+    const file = join(sessions, 'concurrent.jsonl');
+    await writeFile(file, jsonl([userEntry, knowledgeEntry, toolResultEntry]), 'utf8');
+    const appended = JSON.stringify({ ...userEntry, id: 'e-new', message: { role: 'user', content: [{ type: 'text', text: '并发追加的新消息' }] } }) + '\n';
+    let first = true;
+    const renameFile = vi.fn(async () => {
+      if (first) {
+        first = false;
+        await appendFile(file, appended, 'utf8');
+      }
+      throw Object.assign(new Error('EPERM: locked'), { code: 'EPERM' });
+    });
+    const result = await scrubKnowledgeSessionFile(file, { renameFile, retryDelaysMs: [0], sleep: async () => {} });
+    expect(result).toEqual({ ok: true, changed: true });
+    const cleaned = await readFile(file, 'utf8');
+    expect(cleaned).toContain('并发追加的新消息');
+    expect(cleaned).not.toContain(SNIPPET);
+    expect(cleaned).toContain('redacted');
+  });
+
+  it('loops a short in-place write until complete and verifies the final size', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'scrub-short-'));
+    const file = join(dir, 'short.jsonl');
+    await writeFile(file, jsonl([userEntry, knowledgeEntry, toolResultEntry]), 'utf8');
+    let writes = 0;
+    const openFile = async (path: string, flags: string) => {
+      const handle = await open(path, flags);
+      return {
+        readFile: (opts: { encoding: 'utf8' }) => handle.readFile(opts) as Promise<string>,
+        write: async (buffer: Buffer, offset: number, length: number, position: number) => {
+          writes += 1;
+          return handle.write(buffer, offset, Math.min(7, length), position);
+        },
+        truncate: (length?: number) => handle.truncate(length),
+        sync: () => handle.sync(),
+        stat: () => handle.stat(),
+        close: () => handle.close(),
+      };
+    };
+    const result = await scrubKnowledgeSessionFile(file, {
+      renameFile: async () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); },
+      openFile,
+      retryDelaysMs: [],
+      sleep: async () => {},
+    });
+    expect(result).toEqual({ ok: true, changed: true });
+    expect(writes).toBeGreaterThan(1);
+    const cleaned = await readFile(file, 'utf8');
+    expect(cleaned).not.toContain(SNIPPET);
+    expect(cleaned).toContain('redacted');
+    expect(cleaned.endsWith('\n')).toBe(true);
+  });
+
+  it('fails closed when the in-place write fails or reports zero bytes written', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'scrub-writefail-'));
+    const file = join(dir, 'writefail.jsonl');
+    await writeFile(file, jsonl([userEntry, knowledgeEntry, toolResultEntry]), 'utf8');
+    const openFile = async (path: string, flags: string) => {
+      const handle = await open(path, flags);
+      let calls = 0;
+      return {
+        readFile: (opts: { encoding: 'utf8' }) => handle.readFile(opts) as Promise<string>,
+        write: async (buffer: Buffer, offset: number, length: number, position: number) => {
+          calls += 1;
+          if (calls === 1) return handle.write(buffer, offset, Math.min(4, length), position);
+          if (calls === 2) return { bytesWritten: 0 };
+          throw new Error('disk write boom');
+        },
+        truncate: (length?: number) => handle.truncate(length),
+        sync: () => handle.sync(),
+        stat: () => handle.stat(),
+        close: () => handle.close(),
+      };
+    };
+    const result = await scrubKnowledgeSessionFile(file, {
+      renameFile: async () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); },
+      openFile,
+      retryDelaysMs: [],
+      sleep: async () => {},
+    });
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/short write|disk write boom|in-place rewrite failed/);
+  });
+
+  it.skipIf(process.platform !== 'win32')('cleans a file whose rename is blocked by a real open Windows handle (in-place fallback)', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'scrub-real-lock-'));
+    const file = join(dir, 'locked-real.jsonl');
+    await writeFile(file, jsonl([userEntry, knowledgeEntry, toolResultEntry]), 'utf8');
+    const holder = await open(file, 'r+');
+    try {
+      const result = await scrubKnowledgeSessionFile(file, { retryDelaysMs: [0, 0], sleep: async () => {} });
+      expect(result).toEqual({ ok: true, changed: true });
+      const cleaned = await readFile(file, 'utf8');
+      expect(cleaned).not.toContain(SNIPPET);
+      expect(cleaned).toContain('redacted');
+      expect(cleaned).toContain(OTHER);
+    } finally {
+      await holder.close();
+    }
   });
 
   it('reports a non-regular path as an error instead of silently succeeding', async () => {
