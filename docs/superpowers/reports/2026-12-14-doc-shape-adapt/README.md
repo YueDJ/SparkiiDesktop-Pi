@@ -1,6 +1,6 @@
 # 原文双形状 + 同类中标真实态 + 额度三种边界（部署前置）
 
-- 2026-12-14｜base `main` `bf92b9a8`（origin/main 未前进）｜只改客户端（surface + connectors 归一化层），未动平台侧、未改首屏 IA。
+- 2026-12-14｜开工 `main` `bf92b9a8`（origin/main 当时未前进），收尾已 `merge origin/main@84a769bc`（标书成品 P0 那批；与雷达无文件重叠，无冲突）｜只改客户端（surface + connectors 归一化层），未动平台侧、未改首屏 IA。
 - 契约口径取自 `SparkiiRAG@9672cbb8` 的 `contract-v1.md` §13/§14 与 `contract-v1-detail-delivery.md` §1/§2（只读核对）。
 
 ## 三条：改前 → 改后（各一句）
