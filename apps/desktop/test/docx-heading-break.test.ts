@@ -2,7 +2,8 @@
  * 标题层级与分页（《标书成品视觉规范》B 节）— DOCX XML 回归。
  *
  * 钉住四件事：
- *  1. B3 一级标题另起页（pageBreakBefore），二级及以下不另起页；
+ *  1. B3（2026-12-14 改）：一级标题**不再强行另起页**——章章另起页在 47 页成品上
+ *     造出 4 个章末空白页（版心占用 <55%）。改成连续排布：H1 段前 24pt + keepNext；
  *  2. B3 所有标题 keepNext + widowControl（标题不许掉页底）；
  *  3. B4 段间距梯度（上松下紧）：480/240 → 240/120 → 120/60 → 60/0；
  *  4. B2 四级标题与三级不同形：宋体加粗小四（黑体常规只给 1–3 级）。
@@ -58,9 +59,9 @@ const styleOf = (styles: string, id: string): string => {
 };
 
 describe('分页（B3）', () => {
-  it('一级标题另起页；二级及以下跟着正文排', async () => {
+  it('一级标题不再强行另起页（章末空白页的来源）；二级及以下跟着正文排', async () => {
     const { document } = await compile(HEADINGS);
-    expect(headingParagraph(document, '第一章 总体设计')).toContain('<w:pageBreakBefore/>');
+    expect(headingParagraph(document, '第一章 总体设计')).not.toContain('<w:pageBreakBefore/>');
     expect(headingParagraph(document, '1.1 分层设计')).not.toContain('<w:pageBreakBefore/>');
     expect(headingParagraph(document, '1.1.1 接入层')).not.toContain('<w:pageBreakBefore/>');
     expect(headingParagraph(document, '1.1.1.1 设备接入')).not.toContain('<w:pageBreakBefore/>');
@@ -106,25 +107,34 @@ describe('字号阶梯与段间距（B2 / B4）', () => {
 });
 
 describe('封面（E1：只用有来源的字段）', () => {
-  it('项目名、投标文件、文件类型俱全；无来源的要素印 pending: 占位', async () => {
+  it('项目名、投标文件、文件类型俱全；无来源的要素是占位框，不是 pending: 字面量', async () => {
     const { document } = await compile(HEADINGS, { projectCode: 'PUMCH-2026-01' });
     expect(document).toContain('智慧园区投标文件');
     expect(document).toContain('>投标文件<');
     expect(document).toContain('招标编号：PUMCH-2026-01');
-    // 没有输入项的要素不许凭空编：全部是 pending: 占位，导出后可按前缀搜出。
+    // P0-2：没有输入项的要素不许凭空编，也**不许**印 pending: 语法（审计 p1 五处）。
+    expect(document).not.toContain('pending:');
     for (const label of ['正本或副本', '文件类型', '投标人全称', '投标日期']) {
-      expect(document).toContain(`pending:${label}`);
+      expect(document).toContain(`此处填写：${label}`);
     }
+    // 占位框是虚线框 + 浅灰底（与素材占位图同一种表现）。
+    const placeholder = paragraphWith(document, '此处填写：正本或副本');
+    expect(placeholder).toContain('此处填写：正本或副本');
+    // 框用单元格表格做：虚线边框 + 浅灰底（相邻段落边框会被 Word/WPS 合并成一个大框）。
+    expect(document).toContain('w:val="dashed"');
+    expect(document).toContain('w:fill="F7F8FA"');
     // 封面最上面一行（正本/副本）右对齐；项目名黑体二号（44 half-pt）。
     const projectName = paragraphWith(document, '智慧园区投标文件');
     expect(projectName).toContain('<w:jc w:val="center"/>');
     expect(projectName).toContain('w:eastAsia="黑体"');
     expect(projectName).toContain('<w:sz w:val="44"/>');
-    expect(paragraphWith(document, 'pending:正本或副本')).toContain('<w:jc w:val="right"/>');
+    // 正本/副本那一格是窄框靠右（表格右对齐）。
+    expect(document).toContain('<w:jc w:val="right"/>');
   });
 
-  it('没有 projectCode 时招标编号也占位', async () => {
+  it('没有 projectCode 时招标编号也是一个占位框', async () => {
     const { document } = await compile(HEADINGS);
-    expect(document).toContain('招标编号：pending:招标编号');
+    expect(document).not.toContain('pending:');
+    expect(document).toContain('此处填写：招标编号');
   });
 });

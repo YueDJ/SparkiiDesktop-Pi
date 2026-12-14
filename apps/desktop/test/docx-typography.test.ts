@@ -11,6 +11,7 @@
 import { describe, it, expect } from 'vitest';
 import { compileDocx } from '../electron/main/security/docx-compile-service.js';
 import { BODY_WIDTH_PX, BODY_WIDTH_TWIP } from '../shared/docx-metrics.js';
+import { tableWith } from './docx-xml.js';
 import { zipNames, zipText } from './zip-entry.js';
 
 async function compile(markdown: string, title = '智慧园区投标文件') {
@@ -83,8 +84,9 @@ describe('docx 版式地基', () => {
     const { document } = await compile(
       ['| 层次 | 组件 | 说明 |', '| --- | :---: | --- |', '| 应用层 | 门户 | 面向用户 |'].join('\n'),
     );
-    expect(document).toContain(`<w:tblW w:type="dxa" w:w="${BODY_WIDTH_TWIP}"/>`);
-    const gridCols = [...document.matchAll(/<w:gridCol w:w="(\d+)"\/>/g)].map((m) => Number(m[1]));
+    const table = tableWith(document, '应用层');
+    expect(table).toContain(`<w:tblW w:type="dxa" w:w="${BODY_WIDTH_TWIP}"/>`);
+    const gridCols = [...table.matchAll(/<w:gridCol w:w="(\d+)"\/>/g)].map((m) => Number(m[1]));
     expect(gridCols).toHaveLength(3);
     expect(gridCols.reduce((a, b) => a + b, 0)).toBe(BODY_WIDTH_TWIP);
   });

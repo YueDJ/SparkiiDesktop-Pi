@@ -118,7 +118,9 @@ import { createFigurePipeline, stagingStampPath, type FigurePipeline } from './a
 import { createProjectTitleResolver } from './chat-session-titles.js';
 import { createRenderDiagramService } from './security/render-diagram-service.js';
 import { createElectronSvgRenderer } from './security/electron-svg-renderer.js';
-import { compileDocx } from './security/docx-compile-service.js';
+import { compileDocx, type CompileResult } from './security/docx-compile-service.js';
+import { measureDocxPages } from './security/docx-page-measure.js';
+import type { TocPageTarget } from '../../shared/manuscript/toc-pages.js';
 import { resolveCompileProfile } from './security/docx-compile-profile.js';
 import { preparePendingFigures, type PendingChapter } from '../../shared/figures/pending-figures.js';
 import type { FigureKind } from '../../shared/figure-size.js';
@@ -1203,6 +1205,11 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       /** imageRef → 导出前取到的版本（I8）：编译期不符 ⇒ VERSION_CHANGED。 */
       imageVersions?: Record<string, string>;
       cover?: { projectCode?: string | null };
+      /**
+       * 界面上被跳过的空章节（只有标题、没正文，`buildExportChapters` 不导出它们）。
+       * 与「有章标题、正文为空」同一类未完成态（P0-4）：导出必须拦并列清单。
+       */
+      emptyChapters?: string[];
     },
   ) => {
     const sessionId = String(req?.sessionId ?? '');
@@ -1276,56 +1283,165 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       }
     }
     const formatProfile = await resolveCompileProfile((path) => readWorkspaceText(sessionId, path));
-    const compiled = await compileDocx(
-      prepared.chapters,
-      images,
-      String(req?.title ?? 'document'),
-      formatProfile.profile,
-      { projectCode: req?.cover?.projectCode ?? null },
-    );
-    if (!compiled.ok || !compiled.docx) {
-      // 交付闸门（B7）：缺字节/版本变化必须拦住导出并把清单带回界面；审计里也留一条
-      // `denied`（含 `{ref, version}`）——「屏幕说拦了」与「审计说没导」必须可对账。
-      if (compiled.code === 'FIGURE_UNRESOLVED' || compiled.code === 'VERSION_CHANGED') {
-        await rt.audit.append({
-          actor: rt.subject.userId,
-          action: 'docx.export.blocked',
-          resource: String(req?.outPath ?? 'output/final/document.docx'),
-          sessionId,
-          decision: 'denied',
-          ...(compiled.code ? { capability: compiled.code } : {}),
-          payloadSummary: JSON.stringify({
-            code: compiled.code,
-            figures: compiled.figures?.map((item) => ({ ref: item.ref, label: item.label, chapter: item.chapter })) ?? [],
-            changes: compiled.changes?.map((item) => ({ ref: item.ref, version: item.version })) ?? [],
-          }).slice(0, 500),
-        }).catch(() => undefined);
+    const title = String(req?.title ?? 'document');
+    const cover = { projectCode: req?.cover?.projectCode ?? null };
+    const skippedChapters = (req?.emptyChapters ?? []).map((name) => String(name ?? '').trim()).filter(Boolean);
+    const deliverable = {
+      deliverable: true as const,
+      ...(skippedChapters.length ? { emptyChapters: skippedChapters } : {}),
+    };
+
+    /**
+     * 交付闸门（B7 / P0-4）：缺字节、版本变化、三类未完成态**同一套返回形状**，
+     * 审计里也留同一条 `denied`——「屏幕说拦了」与「审计说没导」必须可对账。
+     */
+    const blockedExport = async (result: CompileResult, outPath?: string) => {
+      const isGate = result.code === 'FIGURE_UNRESOLVED'
+        || result.code === 'VERSION_CHANGED'
+        || result.code === 'INCOMPLETE_STATE';
+      if (!isGate) {
         return {
           ok: false,
-          code: String(compiled.code),
-          reason: compiled.error ?? 'export blocked',
-          ...(compiled.figures ? { figures: compiled.figures } : {}),
-          ...(compiled.changes ? { changes: compiled.changes } : {}),
-          warnings: compiled.warnings,
+          code: 'COMPILE_FAILED',
+          reason: result.error ?? 'compile failed',
+          warnings: result.warnings,
         };
       }
+      await auditBlocked({
+        code: String(result.code),
+        reason: result.error ?? 'export blocked',
+        figures: result.figures?.map((item) => ({ ref: item.ref, label: item.label, chapter: item.chapter })) ?? [],
+        changes: result.changes?.map((item) => ({ ref: item.ref, version: item.version })) ?? [],
+        items: result.items?.map((item) => ({ code: item.code, label: item.label, where: item.where })) ?? [],
+        ...(outPath ? { path: outPath } : {}),
+      });
       return {
         ok: false,
-        code: 'COMPILE_FAILED',
-        reason: compiled.error ?? 'compile failed',
-        warnings: compiled.warnings,
+        code: String(result.code),
+        reason: result.error ?? 'export blocked',
+        ...(result.figures ? { figures: result.figures } : {}),
+        ...(result.changes ? { changes: result.changes } : {}),
+        ...(result.items ? { items: result.items } : {}),
+        warnings: result.warnings,
+      };
+    };
+
+    const auditBlocked = async (payload: {
+      code: string;
+      reason: string;
+      figures?: unknown[];
+      changes?: unknown[];
+      items?: unknown[];
+      path?: string;
+    }) => {
+      await rt.audit.append({
+        actor: rt.subject.userId,
+        action: 'docx.export.blocked',
+        resource: String(payload.path ?? req?.outPath ?? 'output/final/document.docx'),
+        sessionId,
+        decision: 'denied',
+        capability: payload.code,
+        payloadSummary: JSON.stringify({
+          code: payload.code,
+          reason: payload.reason,
+          figures: payload.figures ?? [],
+          changes: payload.changes ?? [],
+          items: payload.items ?? [],
+        }).slice(0, 500),
+      }).catch(() => undefined);
+    };
+
+    /**
+     * 目录页码（P0-1）：WPS 12 不刷新 `PAGEREF` 域，页码只能是导出期算出来的静态数字。
+     * 算的办法是**量**：先编译一份（目录行留空）→ 用 WPS 转 PDF → 按页定位每条标题/图题/
+     * 表题 → 回填静态页码再编译一次 → 再把成品量一遍验收（不一致就按新页码再编译一轮）。
+     * 第 0 轮同时跑未完成态闸门：裸 pending: / 空章在这里就拦，不必等一次 4 秒的转 PDF。
+     */
+    const first = await compileDocx(prepared.chapters, images, title, formatProfile.profile, cover, {
+      ...deliverable,
+      measuring: true,
+    });
+    if (!first.ok || !first.docx) return blockedExport(first);
+    const targets: TocPageTarget[] = first.tocTargets ?? [];
+    const measured = await measureDocxPages(first.docx, targets);
+    if (!measured.ok || measured.pages.size === 0) {
+      // 量不出来（没装转换器 / 转换失败 / PDF 读不了 / 一条都没定位到）：
+      // 与「目录页码空」同一类未完成态——拦下并说清楚怎么修，**不猜**页码。
+      const reason = measured.reason
+        ?? `目录页码量不出来：${targets.length} 条目录项一条都没在成品 PDF 里定位到`;
+      const items = targets.map((target) => ({
+        code: 'TOC_UNRESOLVED' as const,
+        label: target.text,
+        where: '目录',
+        reason: '目录条目没有页码：成品分页量不出来',
+      }));
+      await auditBlocked({
+        code: String(measured.code ?? 'TOC_UNMEASURED'),
+        reason,
+        items: items.slice(0, 50).map((item) => item.label),
+      });
+      return {
+        ok: false,
+        code: String(measured.code ?? 'TOC_UNMEASURED'),
+        reason,
+        items,
+        warnings: [reason],
       };
     }
+    let compiled = await compileDocx(prepared.chapters, images, title, formatProfile.profile, cover, {
+      ...deliverable,
+      tocPages: measured.pages,
+    });
+    if (!compiled.ok || !compiled.docx) return blockedExport(compiled);
+    let finalDocx: Buffer = compiled.docx;
+
+    // 验收：把**成品**再量一遍，目录行写的页码必须等于实际页（最多纠正两轮）。
+    let pages = measured.pages;
+    let verified = false;
+    let corrections = 0;
+    for (; corrections < 2; corrections += 1) {
+      const check = await measureDocxPages(finalDocx, targets);
+      if (!check.ok) break;
+      const wrong = targets.filter((target) => check.pages.get(target.key) !== pages.get(target.key));
+      if (wrong.length === 0) {
+        verified = true;
+        pages = check.pages;
+        break;
+      }
+      // 页码宽度改变了目录的折行/分页：按这一遍量到的页再编译一次。
+      pages = check.pages;
+      const again = await compileDocx(prepared.chapters, images, title, formatProfile.profile, cover, {
+        ...deliverable,
+        tocPages: pages,
+      });
+      if (!again.ok || !again.docx) return blockedExport(again);
+      compiled = again;
+      finalDocx = again.docx;
+    }
+
     const written = await workspaceFiles.execute('writeBytes', {
       sessionId,
       path: String(req?.outPath ?? 'output/final/document.docx'),
-      bytesBase64: compiled.docx.toString('base64'),
+      bytesBase64: finalDocx.toString('base64'),
     });
     // 导出体检（正文引用了不存在的图、字面编号对不上、格式要求没识别）随文件一起回给 UI：
-    // 不阻断导出，但用户必须看见。素材待插入的汇总（P2b）排在最后：它是提醒，不是错误。
+    // 不阻断导出，但用户必须看见。素材待替换清单（P0-4）单独回，界面要弹窗 + 一行摘要。
     return {
       ...written,
-      warnings: [...formatProfile.warnings, ...compiled.warnings, ...prepared.warnings],
+      warnings: [
+        ...formatProfile.warnings,
+        ...compiled.warnings,
+        ...prepared.warnings,
+        ...(verified || corrections === 0 ? [] : ['目录页码复量未完全对齐（已按最接近的一遍写入），建议再导出一次']),
+      ],
+      materials: compiled.materials ?? [],
+      toc: {
+        entries: targets.length,
+        verified,
+        corrections,
+        pageCount: measured.pageCount,
+        converter: measured.converter?.kind ?? '',
+      },
       format: formatProfile.summary,
     };
   });

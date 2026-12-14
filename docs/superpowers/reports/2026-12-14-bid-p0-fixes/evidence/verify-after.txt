@@ -1,0 +1,7 @@
+docx: C:/Users/YDJ/orca/workspaces/SparkiiDesktop-Pi/bid-p0-fixes/tmp-real/after/投标文件.docx
+pages: 44
+pending: 字面量 0 处（要求 0）
+目录: 123 条 / 有页码 123 / 页码与实页一致 123
+版心占用 <55% 的页（白名单=1,5）: 0 页
+整页只有一个图块: 0 页
+PASS

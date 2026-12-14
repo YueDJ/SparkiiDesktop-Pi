@@ -13,7 +13,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, cleanup, act, within } from '@testing-library/react';
 import BidWritingSurface from '../agents/bid-writing/surface/index.js';
 import { NoticeStack, NoticeToast, PayloadDialog, StatusSlot, looksLikePayload, middleEllipsis, oneLine } from '../shared/feedback/index.js';
 import type { AgentSession } from '../src/surface/contract.js';
@@ -452,5 +452,45 @@ describe('复制失败要有可见反馈', () => {
       if (original) Object.defineProperty(navigator, 'clipboard', original);
       else Object.assign(navigator, { clipboard: undefined });
     }
+  });
+});
+
+describe('P0-4 未完成态与待替换素材清单', () => {
+  const MATERIALS = [
+    { code: 'FIGURE_PLACEHOLDER' as const, label: '营业执照', where: '第 3 章 技术方案', hint: 'A4 扫描件，300dpi' },
+    { code: 'COVER_FIELD' as const, label: '投标人全称（盖章）', where: '封面' },
+  ];
+
+  it('导出成功给了「共 N 处素材待人工替换」：一行摘要 + 可复制清单弹窗', async () => {
+    const api = makeApi();
+    api.compileDocx.mockResolvedValue({ ok: true, warnings: [], materials: MATERIALS });
+    await openWorkbench(api);
+    await act(async () => { fireEvent.click(screen.getByTestId('export-word')); });
+
+    const summary = await screen.findByTestId('export-materials-summary');
+    expect(summary.textContent).toContain('共 2 处素材待人工替换');
+    expect(summary.textContent).toContain('占位图 1 处');
+    expect(summary.textContent).toContain('封面字段 1 处');
+    // 明细进弹窗（可复制），不铺在正文流里。
+    fireEvent.click(within(summary).getByText('查看清单'));
+    const dialog = await screen.findByTestId('export-materials-dialog');
+    const payload = (dialog.querySelector('.bw-modal-payload') as HTMLElement).textContent ?? '';
+    expect(payload).toContain('营业执照');
+    expect(payload).toContain('投标人全称（盖章）');
+    expect(dialog.querySelector('[data-testid$="-copy"]')).toBeTruthy();
+  });
+
+  it('空章节（只有标题）拦住导出并列清单：不调编译、弹窗点名那一章', async () => {
+    const api = makeApi();
+    // 章文件只有一行标题：正文为空 ⇒ P0-4 ③（交出去就是漏了一章）。
+    api.store.set('output/manuscript/03-技术方案.md', '# 技术方案\n');
+    await openWorkbench(api);
+    await act(async () => { fireEvent.click(screen.getByTestId('export-word')); });
+
+    const blocked = await screen.findByTestId('export-blocked');
+    expect(blocked.textContent).toContain('空章节');
+    expect(api.compileDocx).not.toHaveBeenCalled();
+    const gate = await screen.findByTestId('export-gate-dialog');
+    expect(gate.textContent).toContain('技术方案');
   });
 });

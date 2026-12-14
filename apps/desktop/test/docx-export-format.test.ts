@@ -14,6 +14,7 @@ import {
   parseManuscript,
   tocEntries,
 } from '../electron/main/security/docx-compile-service.js';
+import { tableWith, tables } from './docx-xml.js';
 import { zipNames, zipText } from './zip-entry.js';
 
 /** Page-number fields, whichever way the library serialises them. */
@@ -36,9 +37,11 @@ describe('docx 表格编译', () => {
     expect(r.ok).toBe(true);
     const xml = zipText(r.docx!, 'word/document.xml');
 
-    expect(xml).toContain('<w:tbl>');
+    // 封面占位框也是表格（P0-2）：按内容挑正文那张。
+    const table = tableWith(xml, '应用层');
+    expect(table).toContain('<w:tbl>');
     // 三列表格 = three grid columns, borders present.
-    expect((xml.match(/<w:gridCol/g) ?? []).length).toBe(3);
+    expect((table.match(/<w:gridCol/g) ?? []).length).toBe(3);
     expect(xml).toContain('<w:tblBorders');
     // 单元格文字落在表格里（不是被丢掉的 Markdown 记号）。
     for (const cell of ['层次', '组件', '应用层', '门户', '资源调度']) {
@@ -59,7 +62,7 @@ describe('docx 表格编译', () => {
     const r = await compileDocx([{ title: '技术方案', markdown: md }], [], '投标文件');
     expect(r.ok).toBe(true);
     const xml = zipText(r.docx!, 'word/document.xml');
-    expect(xml).not.toContain('<w:tbl>');
+    expect(tables(xml).some((table) => table.includes('应用层'))).toBe(false);
     for (const text of ['层次', '组件', '应用层', '门户', '这一段是普通正文。']) {
       expect(xml).toContain(text);
     }
@@ -70,7 +73,7 @@ describe('docx 表格编译', () => {
     const r = await compileDocx([{ title: '技术方案', markdown: md }], [], '投标文件');
     expect(r.ok).toBe(true);
     const xml = zipText(r.docx!, 'word/document.xml');
-    expect(xml).not.toContain('<w:tbl>');
+    expect(tables(xml).some((table) => table.includes('多出来的一列'))).toBe(false);
     for (const text of ['应用层', '门户', '多出来的一列', '结尾段落。']) {
       expect(xml).toContain(text);
     }

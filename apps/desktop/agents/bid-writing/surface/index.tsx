@@ -23,7 +23,7 @@ import {
   type ProjectFile,
 } from './project-store.js';
 import { SetupSourceLine } from './setup-source-line.js';
-import { buildExportChapters, describeExportBlock } from './export-sections.js';
+import { buildExportChapters, describeBlockedFindings, describeExportBlock } from './export-sections.js';
 import { threeWayMerge } from './block-merge.js';
 import { checkPatchOwnership, patchRejectionMessage, patchTailOf } from './block-ownership.js';
 import { loadIndex as loadVersionIndex, restoreFile, restoreVersion, snapshot, type VersionMeta } from './version-store.js';
@@ -46,6 +46,11 @@ import { unresolvedFigureBlocks } from '../../../shared/manuscript/resolve.js';
 import { blockingFindings, type ManuscriptFinding } from './manuscript-health.js';
 import { ManuscriptFindingsList, describeFindings } from './manuscript-findings.js';
 import { isPendingMaterialWarning } from '../../../shared/figures/pending-figures.js';
+import {
+  pendingMaterialsPayload,
+  pendingMaterialsSummary,
+  type PendingMaterialItem,
+} from '../../../shared/manuscript/export-readiness.js';
 import { isPendingFigureFile, isPendingRef } from '../../../shared/figures/figure-placeholder.js';
 import WysiwygEditor, { type ReadonlyChapter, type WysiwygScrollTarget } from './wysiwyg.js';
 import VersionPanel from './version-panel.js';
@@ -874,8 +879,14 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const [exportFindings, setExportFindings] = useState<ManuscriptFinding[]>([]);
   /** 导出被拦住的原因（只有残留占位语法会拦：交出去就是错的语法）。 */
   const [exportBlocked, setExportBlocked] = useState<string | null>(null);
-  /** 导出闸门的可复制清单（缺图/版本变化）：哪张图、哪一章、什么原因。 */
+  /** 导出闸门的可复制清单（缺图/版本变化/未完成态）：哪张图、哪一章、什么原因。 */
   const [exportGate, setExportGate] = useState<{ title: string; payload: string } | null>(null);
+  /**
+   * 「共 N 处素材待人工替换」清单（P0-4）：占位图允许存在，但导出完成后必须给清单
+   * （弹窗 + 可复制 + 下面那一行摘要）。主界面摘要只显示计数，明细进弹窗。
+   */
+  const [exportMaterials, setExportMaterials] = useState<PendingMaterialItem[]>([]);
+  const [materialsOpen, setMaterialsOpen] = useState(false);
   /** 本次导出实际用的格式（主进程从招标要求解出来的）；null = 还没导出过。 */
   const [exportFormat, setExportFormat] = useState<CompileFormatSummary | null>(null);
   // 导出体检分两类显示：素材待插入是「提醒补材料」（不影响导出），
@@ -2392,17 +2403,10 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       // 体检**不阻断**导出（稿子照出），唯一例外：残留占位语法 / 缺字节的图。
       const blocked = blockingFindings(built.findings);
       if (blocked.length) {
-        const placeholders = blocked.filter((item) => item.code === 'PLACEHOLDER_LEAK').length;
-        notify(
-          placeholders > 0
-            ? `导出被拦住：正文里有 ${placeholders} 处残留占位语法（如《${blocked[0].chapter}》第 ${blocked[0].line} 行），改完再导`
-            : `导出被拦住：有 ${blocked.length} 处必须先处理（如《${blocked[0].chapter}》${blocked[0].excerpt}），改完再导`,
-          'error',
-        );
-        setExportGate({
-          title: placeholders > 0 ? '导出被拦：残留占位语法' : '导出被拦：图还没有出图',
-          payload: blocked.map((item) => item.message).join('\n'),
-        });
+        // 阻断项按类点名（残留占位语法 / 空章节 / 未出图），不写「有 N 处必须先处理」。
+        const gate = describeBlockedFindings(blocked);
+        notify(gate.message, 'error');
+        setExportGate({ title: gate.title, payload: gate.payload });
         return;
       }
       // I8：导出携带期望版本；编译期一变就失败（不静默用旧字节）。
@@ -2418,6 +2422,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         images: built.imageRefs,
         imageVersions,
         cover: { projectCode: p.projectCode },
+        // 空章（只有标题）与「编译期发现的空章」同一套闸门：界面上被跳过的也要拦。
+        emptyChapters: built.emptyChapters,
       });
       if (!r.ok) {
         const gate = describeExportBlock(r, built.chapters);
@@ -2438,6 +2444,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         ...((r as { warnings?: string[] }).warnings ?? []),
         ...figureSourceWarnings(p.id === activeProject?.id ? figurePipeline.tasks : new Map()),
       ];
+      setExportMaterials(((r as { materials?: PendingMaterialItem[] }).materials) ?? []);
       setLastExport({
         projectId: p.id,
         path: outPath,
@@ -2681,22 +2688,16 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       (file) => readChapter(sessionId, file),
       { hasBytes: pipelineFigureHasBytes(figurePipeline.tasks) },
     );
-    // 阻断项：残留占位语法（交出去就是错语法）+ 图块没有可交付字节（交付闸门同判据）。
+    // 阻断项：残留占位语法 / 空章节 / 图块没有可交付字节（与主进程闸门同一套口径）。
     const blocked = blockingFindings(built.findings);
     if (blocked.length) {
-      const placeholders = blocked.filter((item) => item.code === 'PLACEHOLDER_LEAK').length;
+      // 阻断项按类点名（残留占位语法 / 空章节 / 未出图），不写「有 N 处必须先处理」。
+      const gate = describeBlockedFindings(blocked);
       setExportFormat(null);
       setExportWarnings(built.warnings);
       setExportFindings(built.findings);
-      setExportBlocked(
-        placeholders > 0
-          ? `导出被拦住：正文里有 ${placeholders} 处残留占位语法（如《${blocked[0].chapter}》第 ${blocked[0].line} 行「${blocked[0].excerpt}」），改完再导`
-          : `导出被拦住：有 ${blocked.length} 处必须先处理（如《${blocked[0].chapter}》${blocked[0].excerpt}），改完再导`,
-      );
-      setExportGate({
-        title: placeholders > 0 ? '导出被拦：残留占位语法' : '导出被拦：图还没有出图',
-        payload: blocked.map((item) => item.message).join('\n'),
-      });
+      setExportBlocked(gate.message);
+      setExportGate({ title: gate.title, payload: gate.payload });
       return;
     }
     setExportBlocked(null);
@@ -2713,6 +2714,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       images: built.imageRefs,
       imageVersions,
       cover: { projectCode: activeProject.projectCode },
+      // 空章（只有标题）与「编译期发现的空章」同一套闸门：界面上被跳过的也要拦。
+      emptyChapters: built.emptyChapters,
     });
     if (!r.ok) {
       const gate = describeExportBlock(r, built.chapters);
@@ -2738,6 +2741,10 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     setExportWarnings(warnings);
     setExportFindings(built.findings);
     setExportFormat(((r as { format?: CompileFormatSummary }).format) ?? null);
+    // 「共 N 处素材待人工替换」：占位图 + 封面字段（主进程算的，界面不再各数一遍）。
+    const materials = ((r as { materials?: PendingMaterialItem[] }).materials) ?? [];
+    setExportMaterials(materials);
+    if (materials.length > 0) notify(pendingMaterialsSummary(materials), 'info');
     notify(warnings.length > 0
       ? `已导出到「output/final/投标文件.docx」，${warnings.length} 条提示`
       : '已导出到「output/final/投标文件.docx」', 'ok');
@@ -3255,11 +3262,20 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       {/* 导出结果 / 素材待插入：飘在右下角的浮层（`NoticeStack` 是 fixed），不再在顶栏
           下面插一行把三栏整体压下去。摘要一行 + 「逐条核对」详情 + 「知道了」都在浮层里。 */}
       {(pendingExportWarnings.length > 0
+        || exportMaterials.length > 0
         || exportBlocked
         || exportFormat
         || otherExportWarnings.length > 0
         || exportFindings.length > 0) && (
       <NoticeStack testId="workbench-notices">
+        {exportMaterials.length > 0 && (
+          <div className="bw-export-banner bw-export-pending" role="status" data-testid="export-materials-summary">
+            <span>{pendingMaterialsSummary(exportMaterials)}</span>
+            <span className="bw-export-pending-tip">占位图不影响导出；导出后在 Word 里双击占位图替换</span>
+            <button className="bw-link-btn" onClick={() => setMaterialsOpen(true)}>查看清单</button>
+            <button className="bw-link-btn" onClick={() => setExportMaterials([])}>知道了</button>
+          </div>
+        )}
         {pendingExportWarnings.length > 0 && (
           <div className="bw-export-banner bw-export-pending" role="status" data-testid="export-pending-materials">
             <span>素材待插入（不影响导出）</span>
@@ -3308,6 +3324,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
                 setExportBlocked(null);
                 setExportGate(null);
                 setExportFormat(null);
+                setExportMaterials([]);
               }}
             >知道了</button>
           </div>
@@ -3755,7 +3772,18 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         onClose={() => setFigureFailuresOpen(false)}
         testId="figure-failures-dialog"
       />
-      {/* P2 交付闸门：缺图/版本变化的可复制清单（哪张图、哪一章、什么原因）。 */}
+      {/* P0-4：「共 N 处素材待人工替换」清单（占位图 + 封面字段，可复制）。 */}
+      <PayloadDialog
+        open={materialsOpen}
+        title={pendingMaterialsSummary(exportMaterials)}
+        meta="裁下这份清单，逐处替换完再打印"
+        summary={pendingMaterialsSummary(exportMaterials)}
+        hint="占位图不影响导出，替换后版面会自动调整"
+        payload={pendingMaterialsPayload(exportMaterials)}
+        onClose={() => setMaterialsOpen(false)}
+        testId="export-materials-dialog"
+      />
+      {/* P2 交付闸门：缺图/版本变化/未完成态的可复制清单（哪张图、哪一章、什么原因）。 */}
       <PayloadDialog
         open={Boolean(exportGate)}
         title={exportGate?.title ?? '导出被拦'}

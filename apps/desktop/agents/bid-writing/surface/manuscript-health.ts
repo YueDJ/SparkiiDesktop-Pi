@@ -19,10 +19,12 @@
  *
  * 严重度：`high` = 交出去会丢脸/被质疑（对话口气、裸路径、自我指涉、数字冲突）；
  * `medium` = 需要人工确认（数字无出处、空章、残留占位）；`low` = 只提示
- * （与图表重复的叙述、空话密度）。导出**不阻断**，唯一例外是
- * `PLACEHOLDER_LEAK`（`pending:` / 空 `{{fig:}}` 漏在散文里，交出去就是错的语法）。
- * `FIGURE_UNRESOLVED`（图块没有可交付字节）同样是阻断项：导出闸门用**同一个判据**
- * （`unresolvedFigureBlocks`）把导出拦下来并列清单，体检只是提前在界面上点名。
+ * （与图表重复的叙述、空话密度）。导出**不阻断**，四类例外（都是「交出去就是错的」）：
+ *  - `PLACEHOLDER_LEAK`（`pending:` / 空 `{{fig:}}` 漏在散文里，语法泄漏）；
+ *  - `EMPTY_CHAPTER`（有章标题、正文为空：交出去就是漏了一章）；
+ *  - `FIGURE_UNRESOLVED`（图块没有可交付字节）——导出闸门用**同一个判据**
+ *    （`unresolvedFigureBlocks`）拦并列清单，体检只是提前在界面上点名。
+ * 目录页码（三类里的②）在主进程测量时判，不在正文体检里。
  */
 import {
   unresolvedFigureBlocks,
@@ -63,7 +65,7 @@ export interface ManuscriptFinding {
   message: string;
   /** 建议怎么改（一句话）。 */
   suggestion: string;
-  /** 阻断导出（只有 `PLACEHOLDER_LEAK` 会置位）。 */
+  /** 阻断导出（`PLACEHOLDER_LEAK` / `EMPTY_CHAPTER` / `FIGURE_UNRESOLVED` 会置位）。 */
   blocking?: boolean;
 }
 
@@ -606,7 +608,8 @@ export function emptyChapterFindings(chapters: HealthChapter[]): ManuscriptFindi
   const out: ManuscriptFinding[] = [];
   for (const chapter of chapters) {
     if (hasBody(chapter.markdown)) continue;
-    out.push(finding(chapter, 'EMPTY_CHAPTER', 0, snippetOf(chapter.title)));
+    // 阻断：有章标题、正文为空 = 「交出去就是漏了一章」（owner P0-4 裁定 ③）。
+    out.push(finding(chapter, 'EMPTY_CHAPTER', 0, snippetOf(chapter.title), { blocking: true }));
   }
   return out;
 }
