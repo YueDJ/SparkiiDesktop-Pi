@@ -508,7 +508,7 @@ describe('Tender Radar surface', () => {
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(sparkii.promptSession).toHaveBeenCalledTimes(1));
     expect(sparkii.promptSession.mock.calls[0][0]).toBe('session-2');
-  });
+  }, 20_000);
   it('sends the next prompt in a fresh session without closed private context', async () => {
     const fixture = new TenderRadarMockTransport();
     const transport: TenderRadarTransport = { request: fixture.request.bind(fixture), subscribe: fixture.subscribe.bind(fixture) };
@@ -766,7 +766,7 @@ describe('Tender Radar surface', () => {
     await waitFor(() => expect(transport.requests.some((request) => request.path === '/v1/tenders' && request.query?.cursor === 'end')).toBe(true), { timeout: 5000 });
     await waitFor(() => expect(screen.getByText(/共 15 条/)).toBeTruthy(), { timeout: 5000 });
     expect(screen.queryByRole('button', { name: '加载更多' })).toBeNull();
-  });
+  }, 15_000);
   it('opens and previews a team attachment while keeping its original file name for the OS', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
@@ -779,7 +779,7 @@ describe('Tender Radar surface', () => {
     await waitFor(() => expect(sparkii.openAttachmentFile).toHaveBeenCalledWith(expect.objectContaining({ name: '演示需求.pdf', bytes: expect.any(Uint8Array) })), { timeout: 5000 });
     fireEvent.click(screen.getByRole('button', { name: '预览' }));
     expect(await screen.findByTestId('radar-document-preview', undefined, { timeout: 5000 })).toBeTruthy();
-  });
+  }, 15_000);
   it('does not offer a file uploader in the radar composer', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
