@@ -1575,7 +1575,8 @@ export function originalScopeNotes(document: TenderDocument, attachments: readon
 
 /* ------------------------------------------------------------------ *
  * 额度：四种不同的额度四套说法。客户端**不推算能不能生成**：
- * `/v1/usage` 的 `automaticUsage` 是 `{limit:0,used:0}` 这种退化数据时必须当“未知”，
+ * 每日次数优先读 `dailyAnalysis`（成员 200 也能拿到）；缺失时回落 `automaticUsage`，
+ * 那一档的 `{limit:0,used:0}` 是退化数据时必须当“未知”，
  * 允许用户发出请求；真实结论由平台的 429 / QUOTA_EXCEEDED 回答。
  * ------------------------------------------------------------------ */
 
@@ -1593,7 +1594,7 @@ export const QUOTA_KIND_LABELS: Readonly<Record<QuotaKind, string>> = {
 export const GENERATE_QUOTA_KIND: QuotaKind = 'analysis-daily';
 
 export interface AnalysisQuota {
-  /** 只有平台给了明确的 used/limit 才算已知；`0/0`、负数、缺字段都是“未知”。 */
+  /** 平台给了明确的 used/limit 才算已知；`automaticUsage` 的 `0/0`、负数、缺字段都是“未知”；`dailyAnalysis` 的 `limit=0` 是「不限」。 */
   known: boolean;
   exhausted: boolean;
   used?: number;
@@ -1608,17 +1609,27 @@ const positive = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
 
 /**
- * 每日详评次数的读音：`limit <= 0` 是退化数据（本租户真机 `0/0`，平台实际仍接受），
- * 一律当未知。未知时不给警告、不禁用按钮。
+ * 每日详评次数的读音：以 `dailyAnalysis` 为准（成员 200 的 `/v1/usage` 只有这一块，它就是
+ * 「每日团队详评次数」这一档）；缺失时才回落 `automaticUsage`（老服务端 / 管理员历史回包）。
+ *
+ * - `dailyAnalysis` 给了数字就是已知；`limit = 0` 按契约是「不限」，永不算用完。
+ * - `automaticUsage` 的 `limit <= 0` 是退化数据（本租户真机 `0/0`，平台实际仍接受），一律当未知。
+ * 未知时不给警告、不禁用按钮。
  */
 export function analysisQuota(usage: Usage | null | undefined): AnalysisQuota {
-  const used = positive(usage?.automaticUsage?.used);
-  const limit = positive(usage?.automaticUsage?.limit);
+  const daily = usage?.dailyAnalysis;
+  const dailyUsed = positive(daily?.used);
+  const dailyLimit = positive(daily?.limit);
+  const hasDaily = dailyUsed !== undefined && dailyLimit !== undefined;
+  const fallbackUsed = positive(usage?.automaticUsage?.used);
+  const fallbackLimit = positive(usage?.automaticUsage?.limit);
+  const used = hasDaily ? dailyUsed : fallbackUsed;
+  const limit = hasDaily ? dailyLimit : fallbackLimit;
   const resetAt = usage?.resetAt?.trim() || usage?.periodEnd?.trim() || undefined;
-  const known = used !== undefined && limit !== undefined && limit > 0;
+  const known = hasDaily ? true : used !== undefined && limit !== undefined && limit > 0;
   return {
     known,
-    exhausted: known && used! >= limit!,
+    exhausted: known && limit! > 0 && used! >= limit!,
     ...(used === undefined ? {} : { used }),
     ...(limit === undefined ? {} : { limit }),
     ...(resetAt ? { resetAt } : {}),
@@ -1650,6 +1661,7 @@ export function quotaScopeNote(): string {
 export function quotaFailureCopy(quota: AnalysisQuota): string {
   const head = `平台拒绝了这次生成：额度不够（QUOTA_EXCEEDED）。最可能是「${QUOTA_KIND_LABELS[GENERATE_QUOTA_KIND]}」这一档，${DAILY_RESET}；另三档「${QUOTA_KIND_LABELS['month-tokens']}」「${QUOTA_KIND_LABELS['month-cost']}」「${QUOTA_KIND_LABELS['detail-fetch-today']}」分别按${periodReset(quota.resetAt)}与次日 0 点恢复。`;
   if (quota.known && quota.used !== undefined && quota.limit !== undefined) {
+    if (quota.limit === 0) return `${head}本机读到的每日次数：不限（平台已用 ${quota.used}）。`;
     return `${head}本机读到的每日次数：已用 ${quota.used}/${quota.limit}。`;
   }
   // 0/0 这类退化数据：说“读不出来”，不当成“用完了”。
@@ -1660,8 +1672,8 @@ export function quotaFailureCopy(quota: AnalysisQuota): string {
  *
  * 三件事必须分清，它们是三个不同的事实：
  * - `limit = 0` **表示不限**（当期没配预算也按不限处理）：绝不显示「还剩 0 次」、也不换算百分比；
- * - `/v1/usage` 只给管理员，普通成员拿 403：**不显示次数**（不报错、不显示 0、不显示“未知”），
- *   生成按钮也不因此禁用——拿不到数不等于用完了；
+ * - 成员也能拿到 `/v1/usage`（200 只含 `dailyAnalysis`）；未放行的账号仍是 403：
+ *   **不显示次数**（不报错、不显示 0、不显示“未知”），生成按钮也不因此禁用——拿不到数不等于用完了；
  * - `used >= limit > 0` 才是真用完：一句「今日已用完（明日 0 点重置）」，按钮 disabled。
  *
  * 部署前的回包没有 `dailyAnalysis`：读不到就不出声（`unknown`），不猜一个 0 出来。
@@ -1677,7 +1689,7 @@ export interface DailyQuota {
   resetAt?: string;
 }
 
-/** 「读不到额度」的两种性质：403 是权限（成员本该如此），其余是故障。 */
+/** 「读不到额度」的两种性质：403 是权限（未放行的账号），其余是故障。 */
 export function usageForbidden(reason: unknown): boolean {
   if (!reason || typeof reason !== 'object') return false;
   const error = reason as { code?: unknown; status?: unknown };
@@ -1702,7 +1714,7 @@ export function dailyQuota(usage: Usage | null | undefined, access: DailyQuotaAc
 const DAILY_QUOTA_LABEL = '团队详评次数';
 
 /**
- * 额度那一行。`null` = 一行都不渲染（403 / 读不到）：成员端不该被一个他无权看的数字继续困扰。
+ * 额度那一行。`null` = 一行都不渲染（403 / 读不到）：未放行的账号不该被一个他无权看的数字继续困扰。
  * 「今日已用完（明日 0 点重置）」里的「明日 0 点」是契约口径（`resetAt` = 次日零点）；
  * 具体时刻放在 `title` 里，不把 ISO 印在人读的句子里。
  */

@@ -586,7 +586,8 @@ export interface Usage {
   cacheHitRate: number;
   automaticUsage: { used: number; limit: number };
   /**
-   * 每日团队详评次数（契约 §14.2，`/v1/usage` 仅管理员可取）。
+   * 每日团队详评次数（契约 §14.2）。成员可读 `/v1/usage`（200 只含这一块）；管理员回包全字段不变；
+   * 未放行的账号仍 403。
    * `limit = 0` **表示不限**（当期没配预算也按不限处理）：不许显示成「还剩 0 次」。
    * 部署前的回包没有这一个键 —— 缺失就是「读不到」，客户端不显示次数、不猜。
    */

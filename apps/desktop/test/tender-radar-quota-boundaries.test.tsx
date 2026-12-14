@@ -3,8 +3,8 @@
  *
  * 1. `dailyAnalysis.limit = 0` **表示不限**（当期没配预算也按不限处理）：不许显示「还剩 0 次」，
  *    也不许显示 0%。
- * 2. `/v1/usage` 只给管理员：普通成员拿到 403 `FORBIDDEN`。成员端**不显示次数**——
- *    不报错、不显示 0、不显示“未知”，生成按钮也不因此禁用。
+ * 2. 成员已可读 `/v1/usage`（200 只回 `dailyAnalysis`）；未放行的账号仍是 403 `FORBIDDEN`。
+ *    403 静默**不显示次数**——不报错、不显示 0、不显示“未知”，生成按钮也不因此禁用。
  * 3. `used >= limit > 0` → 「今日已用完（明日 0 点重置）」且按钮 disabled；
  *    这句只说每日次数这一档，月成本 / 今日正文抓取各是各的（`quotaScopeNote`）。
  *
@@ -21,7 +21,7 @@ import { ApprovalInboxProvider } from '../src/trust/ApprovalInbox.js';
 import { RadarApi } from '../agents/tender-radar/surface/api-client.js';
 import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js';
 import { RadarDetail, type DetailActions } from '../agents/tender-radar/surface/components/radar-detail.js';
-import { dailyQuota, dailyQuotaBlocked, dailyQuotaLine } from '../agents/tender-radar/surface/model.js';
+import { analysisQuota, dailyQuota, dailyQuotaBlocked, dailyQuotaLine, quotaFailureCopy, quotaWarning } from '../agents/tender-radar/surface/model.js';
 import { createTenderRadarLocalActions } from '../electron/main/tender-radar-local-actions.js';
 import { TenderRadarViewSnapshots } from '../electron/main/tender-radar-view-snapshot.js';
 import { installMemoryStorage } from './fixtures/memory-storage.js';
@@ -45,6 +45,11 @@ const withDaily = (used: number, limit: number): Usage => ({
   dailyAnalysis: { used, limit, resetAt: '2026-12-15T00:00:00+08:00' },
 });
 
+/** 成员形态 200：只有 `dailyAnalysis`，没有 `automaticUsage` 等管理员字段。 */
+const memberUsage = (used: number, limit: number): Usage => ({
+  dailyAnalysis: { used, limit, resetAt: '2026-12-15T00:00:00+08:00' },
+}) as Usage;
+
 afterEach(cleanup);
 
 describe('额度 · 三种边界只按平台字段读', () => {
@@ -58,7 +63,7 @@ describe('额度 · 三种边界只按平台字段读', () => {
     expect(dailyQuotaBlocked(quota)).toBe(false);
   });
 
-  it('says nothing at all for a member whose /v1/usage is 403', () => {
+  it('says nothing at all for an account not cleared for radar access (/v1/usage 403)', () => {
     const quota = dailyQuota(null, 'forbidden');
     expect(quota.state).toBe('forbidden');
     expect(dailyQuotaLine(quota)).toBeNull();
@@ -85,6 +90,55 @@ describe('额度 · 三种边界只按平台字段读', () => {
     expect(quota.state).toBe('unknown');
     expect(dailyQuotaLine(quota)).toBeNull();
     expect(dailyQuotaBlocked(quota)).toBe(false);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ * 成员形态 200（只有 dailyAnalysis）：analysisQuota 以它为准
+ * ------------------------------------------------------------------ */
+
+describe('成员形态 200 · analysisQuota 读取 dailyAnalysis', () => {
+  it('reads the member dailyAnalysis numbers instead of falling back to unknown', () => {
+    const quota = analysisQuota(memberUsage(5, 10));
+    expect(quota.known).toBe(true);
+    expect(quota.used).toBe(5);
+    expect(quota.limit).toBe(10);
+    expect(quota.exhausted).toBe(false);
+    expect(quotaWarning(quota)).toBeNull();
+  });
+
+  it('warns when the member dailyAnalysis numbers are exhausted', () => {
+    const quota = analysisQuota(memberUsage(10, 10));
+    expect(quota.known).toBe(true);
+    expect(quota.exhausted).toBe(true);
+    expect(quotaWarning(quota)).toContain('每人每日团队详评次数已用完');
+  });
+
+  it('treats dailyAnalysis limit=0 as unlimited, neither exhausted nor unknown', () => {
+    const quota = analysisQuota(memberUsage(0, 0));
+    expect(quota.known).toBe(true);
+    expect(quota.exhausted).toBe(false);
+    expect(quotaWarning(quota)).toBeNull();
+    const copy = quotaFailureCopy(quota);
+    expect(copy).toContain('不限');
+    expect(copy).not.toContain('读不到有效');
+    expect(copy).not.toContain('已用完');
+    expect(copy).not.toContain('0 次');
+  });
+
+  it('writes 已用 5/10 and never says the daily count is unreadable after a real 429', () => {
+    const copy = quotaFailureCopy(analysisQuota(memberUsage(5, 10)));
+    expect(copy).toContain('已用 5/10');
+    expect(copy).not.toContain('读不到有效的每日次数');
+    expect(copy).not.toContain('读不到有效');
+  });
+
+  it('keeps an absent dailyAnalysis with automaticUsage 0/0 unknown', () => {
+    const quota = analysisQuota(BASE_USAGE);
+    expect(quota.known).toBe(false);
+    expect(quota.exhausted).toBe(false);
+    expect(quotaWarning(quota)).toBeNull();
+    expect(dailyQuota(BASE_USAGE, 'ok').state).toBe('unknown');
   });
 });
 
@@ -126,6 +180,8 @@ describe('详情页 · 额度行与生成按钮', () => {
   it('writes 不限 and keeps the button clickable when the limit is 0', () => {
     renderDetail(dailyQuota(withDaily(0, 0), 'ok'));
     expect(screen.getByTestId('quota-line').textContent).toContain('不限');
+    expect(screen.queryByText(/还剩 0 次/)).toBeNull();
+    expect(screen.queryByText(/已用完/)).toBeNull();
     expect(generateButton().disabled).toBe(false);
   });
 
@@ -148,7 +204,7 @@ describe('详情页 · 额度行与生成按钮', () => {
 });
 
 /* ------------------------------------------------------------------ *
- * 工作台：/v1/usage 403 不许变成错误横幅
+ * 工作台：成员形态 200 显示真实次数；/v1/usage 403 不许变成错误横幅
  * ------------------------------------------------------------------ */
 
 class UsageForbiddenTransport extends TenderRadarMockTransport {
@@ -156,6 +212,23 @@ class UsageForbiddenTransport extends TenderRadarMockTransport {
     if (request.path === '/v1/usage') {
       this.requests.push(request);
       return { status: 403, headers: { 'x-request-id': 'req-usage-403' }, data: { code: 'FORBIDDEN', message: 'forbidden' } } as TenderRadarTransportResponse<T>;
+    }
+    return super.request<T>(request);
+  }
+}
+
+/** 成员形态的 `/v1/usage`：200，只有 dailyAnalysis（没有 automaticUsage）。 */
+class MemberUsageTransport extends TenderRadarMockTransport {
+  private readonly usage: { used: number; limit: number };
+  constructor(usage: { used: number; limit: number }) { super(); this.usage = usage; }
+  override async request<T>(request: TenderRadarTransportRequest): Promise<TenderRadarTransportResponse<T>> {
+    if (request.path === '/v1/usage') {
+      this.requests.push(request);
+      return {
+        status: 200,
+        headers: {},
+        data: { dailyAnalysis: { used: this.usage.used, limit: this.usage.limit, resetAt: '2026-12-15T00:00:00+08:00' } },
+      } as TenderRadarTransportResponse<T>;
     }
     return super.request<T>(request);
   }
@@ -233,16 +306,53 @@ const props: AgentSurfaceProps = {
   actions: { newSession: vi.fn(), openSession: vi.fn(), startWorkflow: vi.fn(), review: vi.fn(), requestExport: vi.fn(), chooseDocument: vi.fn(), readDocumentBytes: vi.fn() },
 };
 
-describe('工作台 · 成员端 403 不报错、不显示次数、按钮可用', () => {
+async function openWorkspaceWithUsage(transport: TenderRadarMockTransport) {
+  const radar = new RadarApi({}, transport);
+  const api = (window as unknown as { sparkii: never }).sparkii;
+  render(<ApprovalInboxProvider api={api}><TenderRadarSurface {...props} radarApi={radar} personalStore={memoryStore()} /></ApprovalInboxProvider>);
+  await screen.findByTestId('mock-badge');
+  fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
+}
+
+describe('工作台 · 成员形态 200 显示真实次数、按钮按次数可用', () => {
   beforeEach(() => { mockWindow(); installMemoryStorage(); });
 
-  it('keeps the workspace quiet for a member whose /v1/usage is 403', async () => {
-    const transport = new UsageForbiddenTransport();
-    const radar = new RadarApi({}, transport);
-    const api = (window as unknown as { sparkii: never }).sparkii;
-    render(<ApprovalInboxProvider api={api}><TenderRadarSurface {...props} radarApi={radar} personalStore={memoryStore()} /></ApprovalInboxProvider>);
-    await screen.findByTestId('mock-badge');
-    fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
+  it('shows 团队详评次数：已用 5/10 for a member and keeps the generate button enabled', async () => {
+    await openWorkspaceWithUsage(new MemberUsageTransport({ used: 5, limit: 10 }));
+    const line = await screen.findByTestId('quota-line');
+    expect(line.textContent).toContain('团队详评次数：已用 5/10');
+    const generate = screen.getByTestId('generate-detail') as HTMLButtonElement;
+    expect(generate.disabled).toBe(false);
+    fireEvent.click(generate);
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).not.toContain('读不到有效');
+  });
+
+  it('shows 今日已用完（明日 0 点重置）and disables generate when member dailyAnalysis is exhausted', async () => {
+    await openWorkspaceWithUsage(new MemberUsageTransport({ used: 10, limit: 10 }));
+    const line = await screen.findByTestId('quota-line');
+    expect(line.textContent).toContain('今日已用完（明日 0 点重置）');
+    const generate = screen.getByTestId('generate-detail') as HTMLButtonElement;
+    expect(generate.disabled).toBe(true);
+  });
+
+  it('shows 不限 for member dailyAnalysis 0/0 without saying 0 次 or unknown', async () => {
+    await openWorkspaceWithUsage(new MemberUsageTransport({ used: 0, limit: 0 }));
+    const line = await screen.findByTestId('quota-line');
+    expect(line.textContent).toContain('不限');
+    expect(line.textContent).not.toContain('还剩 0 次');
+    expect(line.textContent).not.toContain('已用完');
+    expect(screen.queryByText(/未知/)).toBeNull();
+    const generate = screen.getByTestId('generate-detail') as HTMLButtonElement;
+    expect(generate.disabled).toBe(false);
+  });
+});
+
+describe('工作台 · 未放行账号 403 不报错、不显示次数、按钮可用', () => {
+  beforeEach(() => { mockWindow(); installMemoryStorage(); });
+
+  it('keeps the workspace quiet for an account not cleared for radar access (/v1/usage 403)', async () => {
+    await openWorkspaceWithUsage(new UsageForbiddenTransport());
 
     // 不报错：既没有额度错误横幅，也没有“未知/0 次”这类折腾。
     expect(screen.queryByText(/额度与动态暂不可用/)).toBeNull();
