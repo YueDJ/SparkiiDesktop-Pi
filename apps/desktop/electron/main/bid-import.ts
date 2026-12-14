@@ -48,6 +48,10 @@ export type BidImportCode =
   | 'TARGET_UNKNOWN'
   | 'TARGET_DENIED'
   | 'ATTACHMENT_FAILED'
+  | 'ATTACHMENT_TOO_LARGE'
+  | 'ATTACHMENT_UNREADABLE'
+  | 'ATTACHMENT_METADATA_INVALID'
+  | 'ATTACHMENT_DOWNLOAD_FAILED'
   | 'WORKSPACE_FAILED'
   | 'PROJECT_COMMIT_FAILED'
   | 'ALREADY_IMPORTING'
@@ -72,6 +76,8 @@ export interface BidImportFailure {
   code: BidImportCode;
   message: string;
   retryable: boolean;
+  /** 平台返回的真实 requestId（本地校验失败没有平台请求时不出现这个字段）。 */
+  requestId?: string;
   /** 回滚没清干净的路径（清干净时不出现这个字段）。 */
   residue?: string[];
 }
@@ -132,7 +138,7 @@ export interface BidImportCommitInput {
   handoff: StagedHandoff;
 }
 
-export type BidImportSimpleError = { code: string; message: string };
+export type BidImportSimpleError = { code: string; message: string; requestId?: string };
 
 export interface BidImportHost {
   /**
@@ -217,6 +223,10 @@ const MESSAGES: Record<BidImportCode, string> = {
   TARGET_UNKNOWN: '这条商机不在本机的团队商机列表里。',
   TARGET_DENIED: '这条商机不在你的团队可见范围内。',
   ATTACHMENT_FAILED: '商机附件没能取到，项目没有建成。',
+  ATTACHMENT_TOO_LARGE: '附件合计超过 16 MB，项目没有建成。',
+  ATTACHMENT_UNREADABLE: '商机附件回包无法读取，项目没有建成。',
+  ATTACHMENT_METADATA_INVALID: '商机附件信息不合法，项目没有建成。',
+  ATTACHMENT_DOWNLOAD_FAILED: '商机附件下载失败，项目没有建成。',
   WORKSPACE_FAILED: '工作区没能准备好，项目没有建成。',
   PROJECT_COMMIT_FAILED: '项目文件没能写成，项目没有建成。',
   ALREADY_IMPORTING: '这条商机正在导入中，请稍候。',
@@ -237,11 +247,38 @@ const RETRYABLE: Record<BidImportCode, boolean> = {
   TARGET_UNKNOWN: false,
   TARGET_DENIED: false,
   ATTACHMENT_FAILED: true,
+  ATTACHMENT_TOO_LARGE: true,
+  ATTACHMENT_UNREADABLE: true,
+  ATTACHMENT_METADATA_INVALID: true,
+  ATTACHMENT_DOWNLOAD_FAILED: true,
   WORKSPACE_FAILED: true,
   PROJECT_COMMIT_FAILED: true,
   ALREADY_IMPORTING: false,
   OPEN_FAILED: true,
 };
+
+/** 附件错误码 → 命令码：保留具体原因，再兜底到旧的 CONTEXT_FILES_DENIED/ATTACHMENT_FAILED。 */
+function attachmentFailureCode(error: BidImportSimpleError): BidImportCode {
+  switch (error.code) {
+    case 'ATTACHMENT_TOO_LARGE':
+    case 'ATTACHMENT_UNREADABLE':
+    case 'ATTACHMENT_METADATA_INVALID':
+    case 'ATTACHMENT_DOWNLOAD_FAILED':
+    case 'ATTACHMENT_FAILED':
+      return error.code;
+    default:
+      break;
+  }
+  // 旧部署/旧 mock 只有 CONTEXT_FILES_DENIED + 英文原因：按原因归到真实子码。
+  const message = error.message.toLowerCase();
+  if (message.includes('too large')) return 'ATTACHMENT_TOO_LARGE';
+  if (message.includes('could not be read') || message.includes('unreadable')) return 'ATTACHMENT_UNREADABLE';
+  if (message.includes('metadata') || message.includes('name is invalid') || message.includes('invalid') || message.includes('too many')) {
+    return 'ATTACHMENT_METADATA_INVALID';
+  }
+  if (message.includes('download') || message.includes('unavailable')) return 'ATTACHMENT_DOWNLOAD_FAILED';
+  return 'ATTACHMENT_FAILED';
+}
 
 /** 与 `external-service.ts` 的 `safeTargetId` 同一口径（这里只做形状，不碰网络）。 */
 function safeTargetId(value: unknown): value is string {
@@ -272,6 +309,7 @@ export function createBidImportCommand(host: BidImportHost): BidImportCommand {
       message: string,
       retryable: boolean,
       residue: string[] = [],
+      requestId?: string,
     ): Promise<BidImportFailure> => {
       await host.auditContext({
         owner: request.owner, serviceId, event: 'context.blocked', action, targetTenderId: request.targetTenderId,
@@ -281,6 +319,7 @@ export function createBidImportCommand(host: BidImportHost): BidImportCommand {
         code,
         message,
         retryable,
+        ...(requestId ? { requestId } : {}),
         ...(residue.length ? { residue } : {}),
       };
     };
@@ -316,7 +355,7 @@ export function createBidImportCommand(host: BidImportHost): BidImportCommand {
     });
     if (!verified.ok) {
       const mapped = mapPlatformFailure(errorCodeOf(verified.error));
-      return fail(mapped.code, MESSAGES[mapped.code], mapped.retryable);
+      return fail(mapped.code, MESSAGES[mapped.code], mapped.retryable, [], verified.error.requestId);
     }
 
     // 3. 附件 0..n：吃已验证的 target，不再复核（不许出现第二次 validateTarget）。
@@ -324,7 +363,8 @@ export function createBidImportCommand(host: BidImportHost): BidImportCommand {
       owner: request.owner, serviceId, targetTenderId: request.targetTenderId, target: verified.target, action,
     });
     if (!attachments.ok) {
-      return fail('ATTACHMENT_FAILED', MESSAGES.ATTACHMENT_FAILED, RETRYABLE.ATTACHMENT_FAILED);
+      const failureCode = attachmentFailureCode(attachments.error);
+      return fail(failureCode, MESSAGES[failureCode], RETRYABLE[failureCode], [], attachments.error.requestId);
     }
 
     // 4. 先建会话（拿到 sessionId + 工作区）——fenced 写盘要求会话先存在。

@@ -364,26 +364,92 @@ export function tenderRadarRendererAction(): NonNullable<ExternalServiceDefiniti
 
 /** Business-service adapter; transport, authorization and audit remain in the generic hub. */
 export function tenderRadarContextFiles(): NonNullable<ExternalServiceDefinition['contextFiles']> {
-  return async ({ targetTenderId, target, request }) => {
+  return async ({ targetTenderId, target, request, log }) => {
+    const header = (headers: Record<string, string>, name: string): string | undefined =>
+      Object.entries(headers).find(([key]) => key.toLowerCase() === name)?.[1];
+    const diagnose = (reason: string, ctx: Record<string, unknown> = {}): void => {
+      // Non-sensitive only: ids, status, content-type, byte counts, reason. Never key/ticket/body.
+      log?.('warn', 'context_attachment_failed', { reason, ...ctx });
+    };
     const raw = target.attachments;
-    if (raw !== undefined && !Array.isArray(raw)) return { ok: false, error: { code: 'CONTEXT_FILES_DENIED', message: 'team attachments are invalid' } };
+    if (raw !== undefined && !Array.isArray(raw)) {
+      diagnose('attachment_metadata_invalid', { field: 'attachments' });
+      return { ok: false, error: { code: 'ATTACHMENT_METADATA_INVALID', message: 'team attachments are invalid' } };
+    }
     const attachments = raw ?? [];
-    if (attachments.length > 12) return { ok: false, error: { code: 'CONTEXT_FILES_DENIED', message: 'too many team attachments' } };
+    if (attachments.length > 12) {
+      diagnose('attachment_metadata_invalid', { count: attachments.length, field: 'too_many' });
+      return { ok: false, error: { code: 'ATTACHMENT_METADATA_INVALID', message: 'too many team attachments' } };
+    }
     const files = [];
     let total = 0;
     for (const entry of attachments) {
       const file = entry && typeof entry === 'object' && !Array.isArray(entry) ? entry as Record<string, unknown> : null;
       if (!file || !safeTargetId(file.id) || typeof file.name !== 'string' || typeof file.contentType !== 'string') {
-        return { ok: false, error: { code: 'CONTEXT_FILES_DENIED', message: 'team attachment metadata is invalid' } };
+        diagnose('attachment_metadata_invalid', {
+          ...(typeof file?.id === 'string' ? { attachmentId: file.id } : {}), field: 'entry',
+        });
+        return { ok: false, error: { code: 'ATTACHMENT_METADATA_INVALID', message: 'team attachment metadata is invalid' } };
       }
+      const attachmentId = file.id;
       const name = file.name.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^[. ]+/, '').slice(0, 180);
-      if (!name) return { ok: false, error: { code: 'CONTEXT_FILES_DENIED', message: 'team attachment name is invalid' } };
-      const downloaded = await request({ method: 'GET', path: `/v1/tenders/${encodeURIComponent(targetTenderId)}/attachments/${encodeURIComponent(file.id)}` });
-      if (!downloaded.ok || !(downloaded.data instanceof Uint8Array)) {
-        return { ok: false, error: { code: 'CONTEXT_FILES_DENIED', message: 'team attachment could not be read' } };
+      if (!name) {
+        diagnose('attachment_metadata_invalid', { attachmentId, field: 'name' });
+        return { ok: false, error: { code: 'ATTACHMENT_METADATA_INVALID', message: 'team attachment name is invalid' } };
+      }
+      const downloaded = await request({
+        method: 'GET',
+        path: `/v1/tenders/${encodeURIComponent(targetTenderId)}/attachments/${encodeURIComponent(attachmentId)}`,
+        // Attachments are always raw bytes, even when the server labels them application/json or text/*.
+        responseType: 'bytes',
+      });
+      if (!downloaded.ok) {
+        diagnose('attachment_download_failed', {
+          attachmentId, status: downloaded.error.status, errorCode: downloaded.error.code,
+          ...(downloaded.error.requestId ? { requestId: downloaded.error.requestId } : {}),
+        });
+        return {
+          ok: false,
+          error: {
+            code: 'ATTACHMENT_DOWNLOAD_FAILED',
+            message: 'team attachment download failed',
+            ...(downloaded.error.requestId ? { requestId: downloaded.error.requestId } : {}),
+          },
+        };
+      }
+      const contentType = header(downloaded.headers, 'content-type');
+      if (!(downloaded.data instanceof Uint8Array)) {
+        const byteLength = downloaded.data instanceof ArrayBuffer ? downloaded.data.byteLength : undefined;
+        diagnose('attachment_unreadable', {
+          attachmentId, status: downloaded.status, contentType,
+          ...(byteLength !== undefined ? { byteLength, bytes: byteLength } : {}),
+          requestId: downloaded.requestId,
+        });
+        return {
+          ok: false,
+          error: {
+            code: 'ATTACHMENT_UNREADABLE',
+            message: 'team attachment response could not be read',
+            requestId: downloaded.requestId,
+          },
+        };
       }
       total += downloaded.data.byteLength;
-      if (total > 16 * 1024 * 1024) return { ok: false, error: { code: 'CONTEXT_FILES_DENIED', message: 'team attachments are too large' } };
+      if (total > 16 * 1024 * 1024) {
+        diagnose('attachments_too_large', {
+          attachmentId, status: downloaded.status, contentType,
+          byteLength: downloaded.data.byteLength, bytes: downloaded.data.byteLength,
+          totalBytes: total, requestId: downloaded.requestId,
+        });
+        return {
+          ok: false,
+          error: {
+            code: 'ATTACHMENT_TOO_LARGE',
+            message: 'team attachments are too large',
+            requestId: downloaded.requestId,
+          },
+        };
+      }
       files.push({ name, contentType: file.contentType, bytes: downloaded.data });
     }
     return { ok: true, files };

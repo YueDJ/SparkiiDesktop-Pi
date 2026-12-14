@@ -94,6 +94,8 @@ export interface ConnectorRequest {
   headers?: Record<string, string>;
   idempotencyKey?: string;
   signalId?: string;
+  /** `bytes` forces the response body to stay raw bytes even for JSON/text/xml content-types (attachment downloads). */
+  responseType?: 'bytes';
 }
 export type ConnectorRequestResult =
   | { ok: true; status: number; headers: Record<string, string>; data: unknown; requestId: string }
@@ -458,6 +460,10 @@ export type BidImportCommandCode =
   | 'TARGET_UNKNOWN'
   | 'TARGET_DENIED'
   | 'ATTACHMENT_FAILED'
+  | 'ATTACHMENT_TOO_LARGE'
+  | 'ATTACHMENT_UNREADABLE'
+  | 'ATTACHMENT_METADATA_INVALID'
+  | 'ATTACHMENT_DOWNLOAD_FAILED'
   | 'WORKSPACE_FAILED'
   | 'PROJECT_COMMIT_FAILED'
   | 'ALREADY_IMPORTING'
@@ -479,6 +485,8 @@ export type BidImportCommandResult =
     code: BidImportCommandCode;
     message: string;
     retryable: boolean;
+    /** Platform x-request-id from the failing (or last attachment) request, when one was made. */
+    requestId?: string;
     residue?: string[];
   };
 

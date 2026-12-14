@@ -43,6 +43,11 @@ function fixture(options: {
   platformAnalysis?: string[];
   /** Override the response for `GET /v1/tenders/:id` (used to model a 4xx verification failure). */
   tenderReadResponse?: (tenderId: string) => Response | undefined;
+  /** Override a single attachment download response (content-type / headers / failures). */
+  attachmentResponse?: (attachmentId: string) => Response | undefined;
+  /** Override `/v1/me` (e.g. simulate a 401 with a platform x-request-id). */
+  meResponse?: () => Response | undefined;
+  log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
 } = {}) {
   const base = mkdtempSync(join(tmpdir(), 'sparkii-tender-tools-'));
   bases.push(base);
@@ -69,6 +74,10 @@ function fixture(options: {
     const customTenderRead = /^\/v1\/tenders\/([^/]+)$/.exec(url.pathname);
     if (customTenderRead && method === 'GET' && options.tenderReadResponse) {
       const custom = options.tenderReadResponse(customTenderRead[1]!);
+      if (custom) return custom;
+    }
+    if (url.pathname === '/v1/me' && options.meResponse) {
+      const custom = options.meResponse();
       if (custom) return custom;
     }
     if (url.pathname === '/v1/me') return json({
@@ -101,9 +110,14 @@ function fixture(options: {
       return json({ id: 'F-1', analysisId: platformAnalysisWrite[1], userId: 'user-1', ...(body as Record<string, unknown>) });
     }
     if (/^\/v1\/tenders\/[^/]+\/analyses$/.test(url.pathname) && method === 'POST') return json({ id: 'A-new', privacy: 'team', accepted: true });
+    const attachmentMatch = /^\/v1\/tenders\/T-1\/attachments\/([^/]+)$/.exec(url.pathname);
+    if (attachmentMatch && method === 'GET' && options.attachmentResponse) {
+      const custom = options.attachmentResponse(decodeURIComponent(attachmentMatch[1]!));
+      if (custom) return custom;
+    }
     if (url.pathname === '/v1/tenders/T-1/attachments/A-1' && method === 'GET') {
       options.onAttachment?.((value) => { target = value; });
-      return new Response(new Uint8Array([7, 8, 9]), { headers: { 'content-type': 'application/octet-stream' } });
+      return new Response(new Uint8Array([7, 8, 9]), { headers: { 'content-type': 'application/octet-stream', 'x-request-id': 'srv-attach-a1' } });
     }
     if (url.pathname === '/v1/tenders/T-1/status' && method === 'POST') return json({ id: 'T-1', privacy: 'team', accepted: true });
     if (url.pathname === '/v1/tenders/T-1/claim' && method === 'POST') return json({ userId: 'user-1', userName: 'Sales', claimedAt: '2026-11-27T00:00:00Z' });
@@ -130,6 +144,7 @@ function fixture(options: {
     return json({ error: 'not found' }, 404);
   }) as unknown as typeof fetch;
   const events: Array<Record<string, unknown>> = [];
+  const logs: Array<{ level: string; msg: string; ctx?: Record<string, unknown> }> = [];
   const audit = { append: vi.fn(async (event: Record<string, unknown>) => {
     events.push(event);
     return { ...event, id: 'audit', ts: Date.now() };
@@ -142,11 +157,14 @@ function fixture(options: {
   const agentData = new AgentDataService({ dataDir: base, audit, safeStorage });
   const agentDataSessions = new AgentDataSessionRegistry();
   agentDataSessions.register('user-1', 'user-1');
+  const attachmentRequests: Array<{ method: string; path: string; responseType?: string }> = [];
+  const contextFiles = tenderRadarContextFiles();
   const hub = new ExternalServiceHub({
     dataDir: base,
     audit,
     safeStorage,
     fetchImpl,
+    log: options.log ?? ((level, msg, ctx) => { logs.push({ level, msg, ...(ctx ? { ctx } : {}) }); }),
     /*
      * 故意不提供 `confirmAction`：用户同意已经在**渲染层**（APP 内模态）完成。
      * 这一组用例钉的正是新契约：主进程不再弹原生确认框，也不再把“没配确认器”
@@ -158,11 +176,17 @@ function fixture(options: {
     tools: [...TENDER_RADAR_TOOL_DECLARATIONS], targetArgument: 'targetTenderId',
     remoteExecutor: tenderRadarRemoteExecutor({ audit, agentData, agentDataSessions, subject: { userId: 'user-1' } } as never),
     rendererAction: tenderRadarRendererAction(),
-    contextFiles: tenderRadarContextFiles(),
+    contextFiles: (input) => contextFiles({
+      ...input,
+      request: (request) => {
+        attachmentRequests.push({ method: request.method, path: request.path, ...(request.responseType ? { responseType: request.responseType } : {}) });
+        return input.request(request);
+      },
+    }),
     configRole: options.enforceConfigRole === false ? undefined : 'admin',
     mockTransport: async () => ({ status: 200, headers: {}, data: {} }),
   });
-  return { base, hub, calls, events, fetchImpl, agentData, agentDataSessions, setTarget: (value: unknown) => { target = value; }, setAnalysis: (value: unknown) => { analysis = value; } };
+  return { base, hub, calls, events, logs, attachmentRequests, fetchImpl, agentData, agentDataSessions, setTarget: (value: unknown) => { target = value; }, setAnalysis: (value: unknown) => { analysis = value; } };
 }
 
 async function ready(context: ReturnType<typeof fixture>, options: { store?: 'valid' | 'corrupt' | 'missing' } = {}) {
@@ -777,17 +801,153 @@ describe('P-TR2 controlled team attachment handoff', () => {
     expect(context.calls).toEqual([]);
   });
 
-  it('reports a failed attachment download as a typed attachment failure', async () => {
+  it('zero attachments contract: attachments: [] and missing attachments both return ok:true files:[]', async () => {
+    // 否定式回归：若把零附件当失败，这条必红（item 81 / plan §6-C6）。
+    const emptyContext = fixture({ target: { id: 'T-1', privacy: 'team', title: 'Team tender', attachments: [] } });
+    await ready(emptyContext);
+    await expect(emptyContext.hub.loadImportAttachments({
+      owner: OWNER, serviceId: TENDER_RADAR_SERVICE, targetTenderId: 'T-1',
+      target: { id: 'T-1', privacy: 'team', title: 'Team tender', attachments: [] }, action: 'bid.create_project',
+    })).resolves.toEqual({ ok: true, files: [] });
+    expect(emptyContext.calls).toEqual([]);
+
+    const missingContext = fixture({ target: { id: 'T-1', privacy: 'team', title: 'Team tender' } });
+    await ready(missingContext);
+    await expect(missingContext.hub.loadImportAttachments({
+      owner: OWNER, serviceId: TENDER_RADAR_SERVICE, targetTenderId: 'T-1',
+      target: { id: 'T-1', privacy: 'team', title: 'Team tender' }, action: 'bid.create_project',
+    })).resolves.toEqual({ ok: true, files: [] });
+    expect(missingContext.calls).toEqual([]);
+  });
+
+  it('downloads attachments as raw bytes even when the response content-type is application/json or text/*', async () => {
+    const raw = '{"tender":"正文"}';
+    const target = {
+      id: 'T-1', privacy: 'team', title: 'Team tender',
+      attachments: [{ id: 'A-1', name: 'note.json', contentType: 'application/json', parseStatus: 'parsed' }],
+    };
+    const context = fixture({
+      target,
+      attachmentResponse: () => new Response(raw, { headers: { 'content-type': 'application/json', 'x-request-id': 'srv-attach-json' } }),
+    });
+    await ready(context);
+    const result = await context.hub.loadImportAttachments({
+      owner: OWNER, serviceId: TENDER_RADAR_SERVICE, targetTenderId: 'T-1', target, action: 'bid.create_project',
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.files[0]?.bytes).toBeInstanceOf(Uint8Array);
+    expect(new TextDecoder().decode(result.files[0]!.bytes)).toBe(raw);
+    // The request must ask for raw bytes explicitly (not decode JSON/text by content-type).
+    expect(context.calls.map((call) => `${call.method} ${new URL(call.url).pathname}`))
+      .toEqual(['GET /v1/tenders/T-1/attachments/A-1']);
+    expect(context.attachmentRequests[0]).toMatchObject({ method: 'GET', responseType: 'bytes' });
+  });
+
+  it('reports a non-byte attachment response as ATTACHMENT_UNREADABLE with the real requestId and a non-sensitive log', async () => {
+    const contextFiles = tenderRadarContextFiles();
+    const logs: Array<{ msg: string; ctx?: Record<string, unknown> }> = [];
+    const requests: unknown[] = [];
+    const result = await contextFiles({
+      owner: OWNER, targetTenderId: 'T-1',
+      target: { id: 'T-1', privacy: 'team', attachments: [{ id: 'A-1', name: 'a.pdf', contentType: 'application/pdf' }] },
+      request: async (request) => {
+        requests.push(request);
+        return { ok: true, status: 200, headers: { 'content-type': 'application/json' }, data: { decoded: true }, requestId: 'req-unread-1' };
+      },
+      log: (_level, msg, ctx) => { logs.push({ msg, ...(ctx ? { ctx } : {}) }); },
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'ATTACHMENT_UNREADABLE', requestId: 'req-unread-1' } });
+    expect(requests[0]).toMatchObject({ responseType: 'bytes' });
+    expect(logs.some((entry) => entry.ctx?.reason === 'attachment_unreadable'
+      && entry.ctx?.attachmentId === 'A-1' && entry.ctx?.status === 200
+      && entry.ctx?.contentType === 'application/json')).toBe(true);
+  });
+
+  it('reports invalid attachment metadata as ATTACHMENT_METADATA_INVALID with no requestId and no attachment GET', async () => {
+    const target = {
+      id: 'T-1', privacy: 'team', title: 'Team tender',
+      attachments: [{ id: 'A-1', name: '...', contentType: 'application/pdf' }],
+    };
+    const context = fixture({ target });
+    await ready(context);
+    const result = await context.hub.loadImportAttachments({
+      owner: OWNER, serviceId: TENDER_RADAR_SERVICE, targetTenderId: 'T-1', target, action: 'bid.create_project',
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'ATTACHMENT_METADATA_INVALID' } });
+    expect(result.ok ? undefined : result.error.requestId).toBeUndefined();
+    expect(context.calls).toEqual([]);
+    expect(context.logs.some((entry) => entry.ctx?.reason === 'attachment_metadata_invalid')).toBe(true);
+  });
+
+  it('reports cumulative >16 MB as ATTACHMENT_TOO_LARGE with the attachment GET requestId and byte diagnostics', async () => {
+    const nineMb = 9 * 1024 * 1024;
+    const target = {
+      id: 'T-1', privacy: 'team', title: 'Team tender',
+      attachments: [
+        { id: 'A-1', name: 'one.bin', contentType: 'application/octet-stream', parseStatus: 'parsed' },
+        { id: 'A-2', name: 'two.bin', contentType: 'application/octet-stream', parseStatus: 'parsed' },
+      ],
+    };
+    const context = fixture({
+      target,
+      attachmentResponse: (id) => new Response(new Uint8Array(nineMb), {
+        headers: { 'content-type': 'application/octet-stream', 'x-request-id': `srv-attach-${id}` },
+      }),
+    });
+    await ready(context);
+    const result = await context.hub.loadImportAttachments({
+      owner: OWNER, serviceId: TENDER_RADAR_SERVICE, targetTenderId: 'T-1', target, action: 'bid.create_project',
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'ATTACHMENT_TOO_LARGE', requestId: 'srv-attach-A-2' } });
+    expect(context.calls.map((call) => `${call.method} ${new URL(call.url).pathname}`))
+      .toEqual(['GET /v1/tenders/T-1/attachments/A-1', 'GET /v1/tenders/T-1/attachments/A-2']);
+    expect(context.logs.some((entry) => entry.ctx?.reason === 'attachments_too_large'
+      && entry.ctx?.attachmentId === 'A-2' && entry.ctx?.byteLength === nineMb)).toBe(true);
+  });
+
+  it('reports a failed attachment download as ATTACHMENT_DOWNLOAD_FAILED and keeps the server requestId', async () => {
     const failingTarget = {
       id: 'T-1', privacy: 'team', title: 'Team tender',
-      // fixture 只实现了 A-1 那一条附件路由：A-404 会真的拿到 404。
       attachments: [{ id: 'A-404', name: 'tender.pdf', contentType: 'application/pdf', parseStatus: 'parsed' }],
     };
-    const context = fixture({ target: failingTarget });
+    const context = fixture({
+      target: failingTarget,
+      attachmentResponse: () => new Response('{"error":"missing"}', {
+        status: 404,
+        headers: { 'content-type': 'application/json', 'x-request-id': 'srv-attach-404' },
+      }),
+    });
     await ready(context);
     expect(await context.hub.loadImportAttachments({
       owner: OWNER, serviceId: TENDER_RADAR_SERVICE, targetTenderId: 'T-1', target: failingTarget, action: 'bid.create_project',
-    })).toMatchObject({ ok: false, error: { code: 'CONTEXT_FILES_DENIED' } });
+    })).toMatchObject({ ok: false, error: { code: 'ATTACHMENT_DOWNLOAD_FAILED', requestId: 'srv-attach-404' } });
+    expect(context.logs.some((entry) => entry.ctx?.reason === 'attachment_download_failed'
+      && entry.ctx?.attachmentId === 'A-404' && entry.ctx?.status === 404)).toBe(true);
+  });
+
+  it('propagates platform requestId from target 403 and /v1/me 401 into resolveImportTarget errors', async () => {
+    const targetDenied = fixture({
+      tenderReadResponse: () => new Response('{"error":"forbidden"}', {
+        status: 403, headers: { 'content-type': 'application/json', 'x-request-id': 'srv-target-403' },
+      }),
+    });
+    await ready(targetDenied);
+    expect(await targetDenied.hub.resolveImportTarget(OWNER, TENDER_RADAR_SERVICE, 'T-1', 'bid.create_project'))
+      .toMatchObject({ ok: false, error: { requestId: 'srv-target-403' } });
+
+    let failMe = false;
+    const roleDenied = fixture({
+      meResponse: () => failMe
+        ? new Response('{"error":"unauthorized"}', {
+          status: 401, headers: { 'content-type': 'application/json', 'x-request-id': 'srv-me-401' },
+        })
+        : undefined,
+    });
+    await ready(roleDenied);
+    failMe = true;
+    expect(await roleDenied.hub.resolveImportTarget(OWNER, TENDER_RADAR_SERVICE, 'T-1', 'bid.create_project'))
+      .toMatchObject({ ok: false, error: { requestId: 'srv-me-401' } });
   });
 
   it('fails closed without downloading when the target is private or forged', async () => {

@@ -69,6 +69,8 @@ export function useBidImport(options: UseBidImportOptions): BidImportController 
   const [view, setView] = useState<BidImportView>({ kind: 'idle' });
   const timers = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const viewRef = useRef<BidImportView>(view);
+  /** 同步单飞：同一拍里连点 start/retry 时 viewRef 还没重渲染，也必须只发一次命令。 */
+  const requestInFlight = useRef(false);
   /** 从「已导入」格子邀请出来的 F4 模态：取消时回到哪个态（没这个标记 = 取消回 idle）。 */
   const conflictReturn = useRef<BidImportView | null>(null);
   useEffect(() => { viewRef.current = view; }, [view]);
@@ -136,21 +138,29 @@ export function useBidImport(options: UseBidImportOptions): BidImportController 
     const current = viewRef.current;
     // 进行中再点：不产生第二次请求（按钮也已经 disabled）。
     if (current.kind === 'working' && !current.note) return;
+    if (requestInFlight.current) return;
+    requestInFlight.current = true;
     clearTimers();
+    // 先进入 pending（aria-busy/无按钮），别让 recheck 这段 IPC 期间看起来像没响应。
+    setView({ kind: 'working', phase: 'creating' });
     void (async () => {
-      // 点击时先**不吃缓存**地探一次：已有项目且已开始写作 → F4（唯一需要确认的情形）；
-      // 已有但还停在 setup → 直接打开那一份（不新建）。
-      const existing = await importer.recheck(id);
-      if (existing) {
-        if (existing.status && existing.status !== 'setup') {
-          setView({ kind: 'conflict', project: existing });
+      try {
+        // 点击时先**不吃缓存**地探一次：已有项目且已开始写作 → F4（唯一需要确认的情形）；
+        // 已有但还停在 setup → 直接打开那一份（不新建）。
+        const existing = await importer.recheck(id);
+        if (existing) {
+          if (existing.status && existing.status !== 'setup') {
+            setView({ kind: 'conflict', project: existing });
+            return;
+          }
+          setView({ kind: 'imported', project: existing, sessionId: existing.sessionId });
+          openKnown(id);
           return;
         }
-        setView({ kind: 'imported', project: existing, sessionId: existing.sessionId });
-        openKnown(id);
-        return;
+        await importInto(id, false);
+      } finally {
+        requestInFlight.current = false;
       }
-      await importInto(id, false);
     })();
   }, [clearTimers, importInto, importer, openKnown, targetTenderId, enabled]);
 
@@ -166,8 +176,10 @@ export function useBidImport(options: UseBidImportOptions): BidImportController 
     if (!enabled || !id) return;
     const current = viewRef.current;
     if (current.kind === 'working' && !current.note) return;
+    if (requestInFlight.current) return;
+    requestInFlight.current = true;
     conflictReturn.current = null;
-    void importInto(id, true);
+    void importInto(id, true).finally(() => { requestInFlight.current = false; });
   }, [enabled, importInto, targetTenderId]);
 
   const dismiss = useCallback(() => {

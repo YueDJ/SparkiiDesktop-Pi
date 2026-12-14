@@ -38,7 +38,7 @@ export const BID_IMPORT_AGENT = 'bid-writing';
 /** 进行中重复点：不是失败，是「等一下」，所以 UI 侧只置灰、不弹告警。 */
 export const ALREADY_IMPORTING = 'ALREADY_IMPORTING';
 
-/** 落在哪个 DESIGN 渠道：F1/F3/F5 是渠道 1（行内决策卡），F2 是渠道 3+4（toast + 详情弹窗）。 */
+/** 落在哪个 DESIGN 渠道：失败一律常驻行内决策卡（含原始码/请求 id 的明细可再次打开）；toast 只留给非失败瞬时提示。 */
 export type BidImportChannel = 'card' | 'toast';
 /** 失败态家族。F4 不是失败（已有项目），由 `use-bid-import` 的模态承担，不由这里产出。 */
 export type BidImportFamily = 'F1' | 'F2' | 'F3' | 'F5';
@@ -80,9 +80,9 @@ const REJECTED = (reason: string): Copy => ({
   detail: '导入被拒绝，项目没有建成。',
   retryable: true,
 });
-/** F2：提交前失败（主进程已回滚 / 根本没拿到结果）。原因进详情，主行只说结论。 */
+/** F2：提交前失败（主进程已回滚 / 根本没拿到结果）。常驻失败卡 + [重试]/[看原因]，不自动消失。 */
 const RETRY = (reason: string): Copy => ({
-  family: 'F2', channel: 'toast',
+  family: 'F2', channel: 'card',
   message: '导入没有完成，项目没有建成。',
   detail: reason,
   retryable: true,
@@ -105,6 +105,10 @@ const KNOWN: Record<string, Copy> = {
   // PR-2 的主进程命令码表：拒绝类落 F5，提交前失败落 F2（项目没建成，可重试）。
   ROLE_DENIED: REJECTED('当前账号没有导入团队商机的权限'),
   ATTACHMENT_FAILED: RETRY('商机附件没能取到，项目没有建成。'),
+  ATTACHMENT_TOO_LARGE: RETRY('附件合计超过 16 MB，项目没有建成。'),
+  ATTACHMENT_UNREADABLE: RETRY('商机附件回包无法读取，项目没有建成。'),
+  ATTACHMENT_METADATA_INVALID: RETRY('商机附件信息不合法，项目没有建成。'),
+  ATTACHMENT_DOWNLOAD_FAILED: RETRY('商机附件下载失败，项目没有建成。'),
   WORKSPACE_FAILED: RETRY('工作区没能准备好，项目没有建成。'),
   PROJECT_COMMIT_FAILED: RETRY('项目文件没能写成，项目没有建成。'),
   TARGET_UNKNOWN: REJECTED('它不在本机的团队商机列表里'),
@@ -148,9 +152,9 @@ const UNKNOWN: Copy = {
   retryable: true,
 };
 
-/** 连码都没有（IPC 抛了句人类可读的错 / 主进程崩在建会话前后）：可重试，不是「平台拒绝」。 */
+/** 连码都没有（IPC 抛了句人类可读的错 / 主进程崩在建会话前后）：常驻失败卡，可显式重试，不是「平台拒绝」。 */
 const NO_CODE: Copy = {
-  family: 'F2', channel: 'toast',
+  family: 'F2', channel: 'card',
   message: '导入没有完成，项目没有建成。',
   detail: '这次请求没有拿到结果，可以直接重试。',
   retryable: true,
@@ -227,6 +231,7 @@ export interface BidImportDeps {
     code?: string;
     message?: string;
     retryable?: boolean;
+    requestId?: string;
     residue?: string[];
     error?: unknown;
   }>;
@@ -371,9 +376,18 @@ export function createBidImporter(deps: BidImportDeps): BidImporter {
       }
       const result = await deps.importTender(targetTenderId, BID_IMPORT_ACTION, force || undefined);
       if (!result.ok || typeof result.sessionId !== 'string' || !result.sessionId) {
+        let source: unknown = result.code
+          ? { code: result.code, message: result.message }
+          : (result.error ?? { code: 'IMPORT_FAILED' });
+        if (result.requestId && source && typeof source === 'object') {
+          const record = source as Record<string, unknown>;
+          source = source instanceof Error
+            ? { code: importCodeOf(source), message: source.message, requestId: result.requestId }
+            : { ...record, requestId: result.requestId };
+        }
         return settle(failure(
           importCodeOf(result.code) || importCodeOf(result.error),
-          result.code ? { code: result.code, message: result.message } : (result.error ?? { code: 'IMPORT_FAILED' }),
+          source,
           result.residue,
         ));
       }

@@ -27,6 +27,7 @@ import {
 import { BidImportSlot } from '../agents/tender-radar/surface/components/bid-import-slot.js';
 import { useBidImport } from '../agents/tender-radar/surface/components/use-bid-import.js';
 import { SetupSourceLine } from '../agents/bid-writing/surface/setup-source-line.js';
+import { NoticeStack, NoticeToast } from '../shared/feedback/index.js';
 import { formatImportedAt, type ProjectFile } from '../agents/bid-writing/surface/project-store.js';
 
 afterEach(() => { cleanup(); });
@@ -221,24 +222,26 @@ describe('F1 / F2 / F3 / F5 各落在对的渠道，文案来自码表', () => {
     expect(screen.queryByTestId('bid-import-reconnect')).toBeNull();
   });
 
-  it('F2 交接失败（已回滚）：toast 一句 + 详情弹窗（原始码），按钮格回到「导入到标书写作」', async () => {
-    const { importer } = deps({
+  it('F2 提交前失败（已回滚）：常驻失败卡 + 详情弹窗（原始码），[重试] 是唯一的再次入口', async () => {
+    const { importer, importTender } = deps({
       importTender: vi.fn(async () => { throw new Error('context file names must be unique'); }),
     });
     const spies = spiesOf();
     render(<Harness importer={importer} spies={spies} />);
     await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); });
-    const toast = await screen.findByTestId('bid-import-toast');
-    expect(toast.textContent).toContain('导入没有完成，项目没有建成。');
-    expect(toast.textContent).not.toContain('网络连接中断');
+    const card = await screen.findByTestId('bid-import-card');
+    expect(card.textContent).toContain('导入没有完成，项目没有建成。');
+    expect(card.textContent).not.toContain('网络连接中断');
     // 渠道 4：原因进弹窗，主界面只留一行。
     expect(screen.queryByTestId('bid-import-reason-dialog')).toBeNull();
     await act(async () => { fireEvent.click(screen.getByTestId('bid-import-reason')); });
     const dialog = await screen.findByTestId('bid-import-reason-dialog');
     expect(dialog.textContent).not.toContain('网络连接中断');
-    // 失败后按钮格不出现「已导入」，可以再试。
+    // 失败后不出现「已导入」，也不退回可误触的 idle；重试只能从显式 [重试] 进入。
     expect(slotText()).not.toContain('已导入');
-    expect(screen.getByTestId('bid-import-start')).toBeTruthy();
+    expect(screen.queryByTestId('bid-import-start')).toBeNull();
+    expect(screen.getByTestId('bid-import-retry')).toBeTruthy();
+    expect(importTender).toHaveBeenCalledTimes(1);
   });
 
   it('F3 项目建好但工作台没打开：行内决策卡 [打开项目]，永不说「项目没有建成」', async () => {
@@ -279,6 +282,120 @@ describe('F1 / F2 / F3 / F5 各落在对的渠道，文案来自码表', () => {
     const dialog = await screen.findByTestId('bid-import-reason-dialog');
     expect(dialog.textContent).toContain('TARGET_DENIED');
     expect(slotText()).not.toContain('已导入');
+  });
+
+  it('ATTACHMENT 失败保留原始码与真实 requestId，详情可复制且 10s 后仍可打开/已打开的仍存活', async () => {
+    Object.assign(navigator, { clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } });
+    vi.useFakeTimers();
+    try {
+      const { importer } = deps({
+        importTender: vi.fn(async () => ({
+          ok: false, code: 'ATTACHMENT_TOO_LARGE', message: '附件合计超过 16 MB，项目没有建成。',
+          retryable: true, requestId: 'req-real-123',
+        })),
+      });
+      const spies = spiesOf();
+      render(<Harness importer={importer} spies={spies} />);
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('bid-import-start'));
+        for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      });
+      const card = screen.getByTestId('bid-import-card');
+      expect(card.textContent).toContain('导入没有完成，项目没有建成。');
+      expect(card.textContent).toContain('附件合计超过 16 MB，项目没有建成。');
+      // 已打开的详情：推进 10s（超过旧 6s toast 寿命）仍在，内容含原始码和真实 requestId。
+      await act(async () => { fireEvent.click(screen.getByTestId('bid-import-reason')); });
+      const payload = screen.getByTestId('bid-import-reason-dialog-payload').textContent ?? '';
+      expect(payload).toContain('ATTACHMENT_TOO_LARGE');
+      expect(payload).toContain('req-real-123');
+      expect(payload).not.toContain('平台这次没有返回');
+      await act(async () => { vi.advanceTimersByTime(10_000); await Promise.resolve(); });
+      expect(screen.getByTestId('bid-import-reason-dialog')).toBeTruthy();
+      expect(screen.getByTestId('bid-import-reason-dialog-payload').textContent).toContain('req-real-123');
+      await act(async () => { fireEvent.click(screen.getByTestId('bid-import-reason-dialog-copy')); await Promise.resolve(); });
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expect.stringContaining('ATTACHMENT_TOO_LARGE'));
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expect.stringContaining('req-real-123'));
+      // 关掉弹窗后仍在失败卡（没有退回 idle）；仍可再次打开详情。
+      await act(async () => { fireEvent.click(screen.getByTestId('bid-import-reason-dialog-close')); });
+      expect(screen.getByTestId('bid-import-card')).toBeTruthy();
+      expect(screen.queryByTestId('bid-import-start')).toBeNull();
+      await act(async () => { fireEvent.click(screen.getByTestId('bid-import-reason')); });
+      expect(screen.getByTestId('bid-import-reason-dialog')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+      Object.assign(navigator, { clipboard: undefined });
+    }
+  });
+
+  it('否定式：平台 401/403/ROLE_DENIED 失败带真实 requestId，详情不得写「未发平台请求」', async () => {
+    const cases = [
+      ['PLATFORM_EXPIRED', 'req-platform-401'],
+      ['TARGET_DENIED', 'req-platform-403'],
+      ['ROLE_DENIED', 'req-platform-role'],
+    ] as const;
+    for (const [code, requestId] of cases) {
+      const { importer } = deps({
+        importTender: vi.fn(async () => ({ ok: false, code, message: code, retryable: false, requestId })),
+        // F3 settle 会再探测一次盘上判重；让 recheck 都返回 null。
+        lookup: vi.fn(async () => null),
+      });
+      render(<Harness importer={importer} spies={spiesOf()} />);
+      await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); });
+      await screen.findByTestId('bid-import-card');
+      await act(async () => { fireEvent.click(screen.getByTestId('bid-import-reason')); });
+      const payload = screen.getByTestId('bid-import-reason-dialog-payload').textContent ?? '';
+      expect(payload).toContain(code);
+      expect(payload).toContain(requestId);
+      expect(payload).not.toContain('未发平台请求');
+      cleanup();
+    }
+  });
+
+  it('平台已响应但本地后续失败（WORKSPACE_FAILED）无 requestId 时不冒充「未发平台请求」，省略该行', async () => {
+    const { importer } = deps({
+      importTender: vi.fn(async () => ({
+        ok: false, code: 'WORKSPACE_FAILED', message: '工作区没能准备好，项目没有建成。', retryable: true,
+      })),
+    });
+    render(<Harness importer={importer} spies={spiesOf()} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); });
+    await screen.findByTestId('bid-import-card');
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-reason')); });
+    const payload = screen.getByTestId('bid-import-reason-dialog-payload').textContent ?? '';
+    expect(payload).toContain('WORKSPACE_FAILED');
+    expect(payload).not.toContain('未发平台请求');
+    expect(payload).not.toContain('请求 id：');
+  });
+
+  it('本地附件校验失败没有平台请求时，详情如实写「本地校验失败（未发平台请求）」', async () => {
+    const { importer } = deps({
+      importTender: vi.fn(async () => ({
+        ok: false, code: 'ATTACHMENT_METADATA_INVALID', message: '商机附件信息不合法，项目没有建成。', retryable: true,
+      })),
+    });
+    const spies = spiesOf();
+    render(<Harness importer={importer} spies={spies} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); });
+    await screen.findByTestId('bid-import-card');
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-reason')); });
+    const payload = screen.getByTestId('bid-import-reason-dialog-payload').textContent ?? '';
+    expect(payload).toContain('本地校验失败（未发平台请求）');
+    expect(payload).not.toContain('平台这次没有返回');
+  });
+
+  it('反向断言：不带 code 的瞬时成功提示仍会在 3–6s 自动消失（不是所有 toast 都常驻）', () => {
+    vi.useFakeTimers();
+    try {
+      const onDismiss = vi.fn();
+      render(<NoticeStack><NoticeToast text="项目已建好" ttlMs={6000} onDismiss={onDismiss} /></NoticeStack>);
+      expect(screen.getByTestId('notice-toast')).toBeTruthy();
+      vi.advanceTimersByTime(5900);
+      expect(onDismiss).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(200);
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('未知码一律落 F5 兜底：不给「重新连接」，也不冒充传输失败', () => {
@@ -516,5 +633,83 @@ describe('「已导入」格子的次级「新建一份」：只开 F4，不直�
     // 判重读不到 status（这里是 null）→ 不猜「写作中」，仍只给主按钮。
     expect(screen.queryByTestId('bid-import-new-copy')).toBeNull();
     expect(wired.importTender).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('D. 重复点击 / 幂等常识守卫（否定式）', () => {
+  it('导入进行中连点 N 次：只发出 1 次 importTender（不重复下载/不重复建项目）', async () => {
+    let release!: (value: OpenResult) => void;
+    const { importer, importTender } = deps();
+    const recheck = vi.spyOn(importer, 'recheck');
+    importTender.mockImplementationOnce(() => new Promise<OpenResult>((resolve) => { release = resolve; }));
+    const spies = spiesOf();
+    render(<Harness importer={importer} creatingMs={60_000} parsingMs={60_000} spies={spies} />);
+    const button = screen.getByTestId('bid-import-start') as HTMLButtonElement;
+    await act(async () => {
+      // 同一拍里连点 3 次：第一次还没渲染出 working 之前的重复点击也必须被同步守卫挡住。
+      fireEvent.click(button);
+      fireEvent.click(button);
+      fireEvent.click(button);
+      for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    });
+    // 无守卫时同拍 3 次点击会各跑一次 recheck；有同步单飞只跑 1 次。
+    expect(recheck).toHaveBeenCalledTimes(1);
+    expect(importTender).toHaveBeenCalledTimes(1);
+    // 进行中槽位标注 aria-busy，且没有可再次点击的「导入」按钮。
+    expect(slot().getAttribute('aria-busy')).toBe('true');
+    expect(screen.queryByTestId('bid-import-start')).toBeNull();
+    await act(async () => { release({ ok: true, sessionId: 'bid-session-1' }); await Promise.resolve(); });
+    expect(importTender).toHaveBeenCalledTimes(1);
+  });
+
+  it('失败后推进 >6s 仍是常驻失败态：不退回 idle，点非重试处不导入，显式重试只跑一次', async () => {
+    vi.useFakeTimers();
+    try {
+      const wired = deps();
+      wired.importTender.mockResolvedValueOnce({
+        ok: false, code: 'ATTACHMENT_DOWNLOAD_FAILED', message: '商机附件下载失败，项目没有建成。',
+        retryable: true, requestId: 'req-1',
+      });
+      let releaseRetry!: (value: OpenResult) => void;
+      wired.importTender.mockImplementationOnce(() => new Promise<OpenResult>((resolve) => { releaseRetry = resolve; }));
+      const spies = spiesOf();
+      render(<Harness importer={wired.importer} creatingMs={60_000} parsingMs={60_000} spies={spies} />);
+      const flush = async () => { for (let i = 0; i < 8; i += 1) await Promise.resolve(); };
+      await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); await flush(); });
+      expect(screen.getByTestId('bid-import-card')).toBeTruthy();
+      await act(async () => { vi.advanceTimersByTime(10_000); await flush(); });
+      // 否定式：旧实现 6s 后回到 idle（会出现可点的导入按钮）；现在必须仍在失败卡。
+      expect(screen.getByTestId('bid-import-card')).toBeTruthy();
+      expect(screen.queryByTestId('bid-import-start')).toBeNull();
+      expect(wired.importTender).toHaveBeenCalledTimes(1);
+      // 点卡片/格子本身不触发导入。
+      await act(async () => { fireEvent.click(slot()); await Promise.resolve(); });
+      expect(wired.importTender).toHaveBeenCalledTimes(1);
+      // 显式 [重试] 才再跑一次；重试进行中连点同一个按钮被忽略。
+      const retry = screen.getByTestId('bid-import-retry');
+      await act(async () => { fireEvent.click(retry); fireEvent.click(retry); await flush(); });
+      expect(wired.importTender).toHaveBeenCalledTimes(2);
+      expect(screen.queryByTestId('bid-import-retry')).toBeNull();
+      expect(slot().getAttribute('aria-busy')).toBe('true');
+      await act(async () => { releaseRetry({ ok: true, sessionId: 'bid-session-1' }); await flush(); });
+      expect(wired.importTender).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('已有项目（含已导入附件/写作中）再次点击不会调用 importTender（不重新判目标/不下载附件）', async () => {
+    const project: BidImportLookup = {
+      sessionId: 'bid-old', projectName: '已导入的项目', status: 'drafting', importedAt: 1000,
+    };
+    const wired = deps({ lookup: vi.fn(async () => project) });
+    const spies = spiesOf();
+    render(<Harness importer={wired.importer} spies={spies} />);
+    await waitFor(() => expect(slotText()).toContain('已导入 · 打开标书项目'));
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-new-copy')); });
+    await screen.findByTestId('bid-import-conflict');
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-conflict-open')); });
+    expect(wired.openSession).toHaveBeenCalledWith('bid-old');
+    expect(wired.importTender).not.toHaveBeenCalled();
   });
 });

@@ -200,6 +200,40 @@ describe('bid import: an unmapped code gets an honest retryable copy instead of 
     expect(result.failure.message).not.toContain('网络');
   });
 
+  it('keeps the attachment failure reason, honest copy and real requestId through the importer', async () => {
+    const { importTender, deps: wired } = deps();
+    importTender.mockResolvedValueOnce({
+      ok: false, code: 'ATTACHMENT_TOO_LARGE', message: '附件合计超过 16 MB，项目没有建成。',
+      retryable: true, requestId: 'req-attach-123',
+    });
+    const result = await createBidImporter(wired).importOnce('demo-tender-001');
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('ATTACHMENT_TOO_LARGE');
+    expect(result.failure.code).toBe('ATTACHMENT_TOO_LARGE');
+    expect(result.failure.detail).toBe('附件合计超过 16 MB，项目没有建成。');
+    expect(result.failure.requestId).toBe('req-attach-123');
+    expect(result.failure.message).not.toContain('网络');
+  });
+
+  it('maps every attachment failure sub-code to its own honest reason (never all compressed into one)', () => {
+    const expected: Record<string, string> = {
+      ATTACHMENT_TOO_LARGE: '附件合计超过 16 MB，项目没有建成。',
+      ATTACHMENT_UNREADABLE: '商机附件回包无法读取，项目没有建成。',
+      ATTACHMENT_METADATA_INVALID: '商机附件信息不合法，项目没有建成。',
+      ATTACHMENT_DOWNLOAD_FAILED: '商机附件下载失败，项目没有建成。',
+    };
+    for (const [code, detail] of Object.entries(expected)) {
+      const failure = classifyImportFailure({ code, requestId: 'req-1' });
+      expect(failure.code).toBe(code);
+      expect(failure.family).toBe('F2');
+      expect(failure.channel).toBe('card');
+      expect(failure.detail).toBe(detail);
+      expect(failure.requestId).toBe('req-1');
+      expect(importCodeOf({ code })).toBe(code);
+    }
+  });
+
   it('reads the code out of every shape main can hand back', () => {
     expect(importCodeOf({ code: 'TARGET_DENIED', message: 'x' })).toBe('TARGET_DENIED');
     expect(importCodeOf(new TenderRadarError('TRANSPORT_ERROR', 'unhandled'))).toBe('TRANSPORT_ERROR');

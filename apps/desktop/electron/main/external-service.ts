@@ -81,7 +81,8 @@ export interface ExternalServiceDefinition {
     targetTenderId: string;
     target: Record<string, unknown>;
     request(request: ConnectorRequest): Promise<ConnectorRequestResult>;
-  }): Promise<{ ok: true; files: ContextFileBytes[] } | { ok: false; error: { code: string; message: string } }>;
+    log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
+  }): Promise<{ ok: true; files: ContextFileBytes[] } | { ok: false; error: { code: string; message: string; requestId?: string } }>;
 }
 
 export interface ExternalServiceOptions {
@@ -228,6 +229,7 @@ function validateRequest(raw: ConnectorRequest): ConnectorRequest {
   if (raw.json !== undefined && raw.bytes !== undefined) throw new Error('choose json or bytes, not both');
   if (raw.idempotencyKey !== undefined && !/^[A-Za-z0-9._:-]{1,200}$/.test(raw.idempotencyKey)) throw new Error('invalid idempotency key');
   if (raw.signalId !== undefined && !/^[A-Za-z0-9:_-]{1,200}$/.test(raw.signalId)) throw new Error('invalid signal id');
+  if (raw.responseType !== undefined && raw.responseType !== 'bytes') throw new Error('invalid response type');
   const headers: Record<string, string> = {};
   for (const [key, value] of Object.entries(raw.headers ?? {})) {
     const lower = key.toLowerCase();
@@ -598,10 +600,14 @@ export class ExternalServiceHub {
     return url;
   }
 
-  private async responseData(response: Response): Promise<unknown> {
-    const type = response.headers.get('content-type') ?? '';
-    if (type.includes('application/json')) return await response.json();
-    if (type.includes('text/') || type.includes('xml')) return await response.text();
+  private async responseData(response: Response, responseType?: ConnectorRequest['responseType']): Promise<unknown> {
+    // Attachment downloads ask for bytes explicitly: content-type application/json / text/* / xml
+    // must NOT be decoded into objects/strings, or the importer would reject a valid text attachment.
+    if (responseType !== 'bytes') {
+      const type = response.headers.get('content-type') ?? '';
+      if (type.includes('application/json')) return await response.json();
+      if (type.includes('text/') || type.includes('xml')) return await response.text();
+    }
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (bytes.length > 32 * 1024 * 1024) throw new Error('response too large');
     return bytes;
@@ -634,7 +640,7 @@ export class ExternalServiceHub {
     }
     const rawHeaders = Object.fromEntries(response.headers.entries());
     const safeHeaders = Object.fromEntries(Object.entries(rawHeaders).filter(([key]) => !SENSITIVE_RESPONSE_HEADERS.has(key.toLowerCase())));
-    const data = await this.responseData(response);
+    const data = await this.responseData(response, request.responseType);
     // 每个请求都记服务端生成的 X-Request-Id：一个 id 可同时对上 ragflow 与 radar 日志。
     // 只记状态、枚举码、origin，不落票/口令/响应正文。
     const requestId = header(safeHeaders, 'x-request-id') ?? headers['x-request-id'];
@@ -739,9 +745,10 @@ export class ExternalServiceHub {
               });
             }
             // 雷达信封：error.code=ACCESS_DISABLED（整个 /v1/* 共用），与平台信封的 data.reason 互不映射。
+            const headerRequestId = header(result.headers, 'x-request-id')?.slice(0, 200) || requestId;
             if (usingPlatform && this.radarErrorCode(result) === 'ACCESS_DISABLED') {
               this.options.onPlatformAccessDisabled?.();
-              return requestError('PLATFORM_ACCESS_DISABLED', '该部署未开放客户端接入', { status: result.status, requestId });
+              return requestError('PLATFORM_ACCESS_DISABLED', '该部署未开放客户端接入', { status: result.status, requestId: headerRequestId });
             }
             if (result.status === 401 && usingPlatform) {
               if (!refreshed) {
@@ -750,13 +757,13 @@ export class ExternalServiceHub {
                 continue;
               }
               this.options.onPlatformAuthFailure?.();
-              return requestError('PLATFORM_SESSION_EXPIRED', '平台登录已失效，请重新登录', { status: 401, requestId });
+              return requestError('PLATFORM_SESSION_EXPIRED', '平台登录已失效，请重新登录', { status: 401, requestId: headerRequestId });
             }
             const retryAfter = retryAfterMs(header(result.headers, 'retry-after'));
             const retryable = result.status === 429 || result.status >= 500;
             if ((!retryable || !retryAllowed || attempt === MAX_RETRIES) && result.status < 400) break;
             lastError = requestError('HTTP_ERROR', 'external service returned an error', {
-              status: result.status, requestId, retryable: retryable && retryAllowed && attempt < MAX_RETRIES,
+              status: result.status, requestId: headerRequestId, retryable: retryable && retryAllowed && attempt < MAX_RETRIES,
               retryAfterMs: retryAfter,
             });
             if (!retryable || !retryAllowed || attempt === MAX_RETRIES) break;
@@ -1012,16 +1019,27 @@ export class ExternalServiceHub {
     ));
   }
 
-  private async externalRole(owner: string, serviceId: string): Promise<{ ok: true } | { ok: false; error: { code: string; message: string } }> {
+  private async externalRole(owner: string, serviceId: string): Promise<{ ok: true } | { ok: false; error: { code: string; message: string; requestId?: string } }> {
     try {
       const me = await this.transportRequest(owner, serviceId, { method: 'GET', path: '/v1/me' });
-      if (!me.ok) return { ok: false, error: { code: 'ROLE_UNAVAILABLE', message: 'current user claims are unavailable' } };
+      if (!me.ok) {
+        return {
+          ok: false,
+          error: {
+            code: 'ROLE_UNAVAILABLE', message: 'current user claims are unavailable',
+            ...(me.error.requestId ? { requestId: me.error.requestId } : {}),
+          },
+        };
+      }
       const claims = me.data as { roles?: unknown; userId?: unknown; tenantId?: unknown };
       if (!claims || typeof claims !== 'object' || !Array.isArray(claims.roles)
         || typeof claims.userId !== 'string' || !claims.userId
         || typeof claims.tenantId !== 'string' || !claims.tenantId
         || !claims.roles.some((role) => role === 'sales' || role === 'admin')) {
-        return { ok: false, error: { code: 'ROLE_DENIED', message: 'no external service role is available' } };
+        return {
+          ok: false,
+          error: { code: 'ROLE_DENIED', message: 'no external service role is available', requestId: me.requestId },
+        };
       }
       return { ok: true };
     } catch {
@@ -1033,17 +1051,28 @@ export class ExternalServiceHub {
     return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(value) && !/^[A-Za-z]:/.test(value);
   }
 
-  private async teamTarget(owner: string, serviceId: string, targetTenderId: string, action: string): Promise<{ ok: true; target: Record<string, unknown> } | { ok: false; error: { code: string; message: string } }> {
+  private async teamTarget(owner: string, serviceId: string, targetTenderId: string, action: string): Promise<{ ok: true; target: Record<string, unknown> } | { ok: false; error: { code: string; message: string; requestId?: string } }> {
     try {
       if (!this.safeTargetId(targetTenderId)) throw new Error('invalid target tender id');
       const role = await this.externalRole(owner, serviceId);
       if (!role.ok) return role;
       const result = await this.transportRequest(owner, serviceId, { method: 'GET', path: `/v1/tenders/${encodeURIComponent(targetTenderId)}` });
-      if (!result.ok) return { ok: false, error: { code: result.error.code, message: 'target tender could not be verified' } };
+      if (!result.ok) {
+        return {
+          ok: false,
+          error: {
+            code: result.error.code, message: 'target tender could not be verified',
+            ...(result.error.requestId ? { requestId: result.error.requestId } : {}),
+          },
+        };
+      }
       const target = result.data as Record<string, unknown> | null;
       if (!target || typeof target !== 'object' || target.id !== targetTenderId || target.privacy !== 'team') {
         await this.audit(owner, 'target.denied', serviceId, 'denied', { action, targetTenderId }).catch(() => undefined);
-        return { ok: false, error: { code: 'TARGET_DENIED', message: 'target is missing, forged, or not a team tender' } };
+        return {
+          ok: false,
+          error: { code: 'TARGET_DENIED', message: 'target is missing, forged, or not a team tender', requestId: result.requestId },
+        };
       }
       await this.audit(owner, 'target.allowed', serviceId, 'allowed', { action, targetTenderId });
       return { ok: true, target };
@@ -1082,7 +1111,7 @@ export class ExternalServiceHub {
    */
   async resolveImportTarget(
     owner: string, serviceId: string, targetTenderId: string, action = BID_IMPORT_ACTION,
-  ): Promise<{ ok: true; target: Record<string, unknown> } | { ok: false; error: { code: string; message: string } }> {
+  ): Promise<{ ok: true; target: Record<string, unknown> } | { ok: false; error: { code: string; message: string; requestId?: string } }> {
     return this.teamTarget(owner, serviceId, targetTenderId, action);
   }
 
@@ -1093,7 +1122,7 @@ export class ExternalServiceHub {
   async loadImportAttachments(input: {
     owner: string; serviceId: string; targetTenderId: string;
     target: Record<string, unknown>; action?: string;
-  }): Promise<{ ok: true; files: ContextFileBytes[] } | { ok: false; error: { code: string; message: string } }> {
+  }): Promise<{ ok: true; files: ContextFileBytes[] } | { ok: false; error: { code: string; message: string; requestId?: string } }> {
     const { owner, serviceId, targetTenderId, target } = input;
     const action = input.action ?? BID_IMPORT_ACTION;
     const service = this.service(serviceId);
@@ -1102,15 +1131,27 @@ export class ExternalServiceHub {
       const result = await service.contextFiles({
         owner, targetTenderId, target,
         request: (request) => this.transportRequest(owner, serviceId, request),
+        ...(this.options.log ? { log: this.options.log } : {}),
       });
-      if (!result.ok || !Array.isArray(result.files)) {
-        return { ok: false, error: { code: 'CONTEXT_FILES_DENIED', message: 'context files are unavailable' } };
+      if (!result.ok) {
+        return {
+          ok: false,
+          error: {
+            code: result.error.code || 'CONTEXT_FILES_DENIED',
+            message: result.error.message || 'context files are unavailable',
+            ...(result.error.requestId ? { requestId: result.error.requestId } : {}),
+          },
+        };
+      }
+      if (!Array.isArray(result.files)) {
+        return { ok: false, error: { code: 'CONTEXT_FILES_DENIED', message: 'context files payload is invalid' } };
       }
       await this.audit(owner, 'context.files_loaded', serviceId, 'allowed', {
         action, targetTenderId, count: String(result.files.length),
       }).catch(() => undefined);
       return { ok: true, files: result.files };
     } catch {
+      // Do not leak raw exception text: only an allowed enum + generic message cross the boundary.
       return { ok: false, error: { code: 'CONTEXT_FILES_DENIED', message: 'context files are unavailable' } };
     }
   }
