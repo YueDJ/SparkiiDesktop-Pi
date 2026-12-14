@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Markdown } from '@sparkii/ui';
 import type { Analysis, AnalysisProgress, SimilarCase, SimilarCasesResult, TenderDocument, TenderTimelineItem } from '@sparkii/connectors';
 import { Icon } from './icons.js';
@@ -447,7 +447,15 @@ export function RadarDetail({ item, items, notes, analysis, progress, busy, erro
     setPendingRevision((revision) => revision + 1);
     onRefreshDetail?.();
   };
-  useEffect(() => {
+  /*
+   * 只在「确实换了商机」时重置详情本地状态，并用 layout effect 同步提交：
+   * 初始挂载的默认值本来就是重置后的值，跳过它；否则挂载后的 passive effect 可能在
+   * 用户/测试已经点了 tab 之后才执行 setTab('team')，把刚切过去的附件 tab 顶回团队详评。
+   */
+  const resetItemIdRef = useRef(item.id);
+  useLayoutEffect(() => {
+    if (resetItemIdRef.current === item.id) return;
+    resetItemIdRef.current = item.id;
     setTab('team'); setDocument(null); setTimeline([]); setCases([]); setCasesTotal(undefined); setCasesLoad('idle'); setDraft(''); setAnchor(''); setEditing(null); setContact(null); setContactError(null); setPreview(null); setFeedbackSent(null); setHighlightAttachment(null); setFocusAnchor(null); onError(null);
   }, [item.id, onError]);
   useEffect(() => {
