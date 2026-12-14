@@ -951,6 +951,49 @@ function analysisEntry(event: TenderTimelineItem): ChangeEntry {
 }
 
 /**
+ * 详评进度的排队 / 预计（PR #58）：界面唯一的算术出口。
+ *
+ * 契约只有三种情形，界面不许自己造第四种：
+ *  - `status=queued` 才有 `queuePosition`（同 priority 组内更早入队且仍 queued 的条数 + 1）；
+ *  - 非终态才有 `etaSeconds`（终态这两个键都没有，不是 0）；
+ *  - `etaEstimated=true` 才标「估算中」（样本 <5 条时的静态值）。
+ *
+ * 因此这里对“字段不在 / 字段是垃圾”一律返回空：不写「排队第 null 位」，
+ * 也不把 20 秒算成「预计约 0 分钟」。终态即使带着脏的 queue/eta 也不显示。
+ */
+export interface AnalysisTiming {
+  /** 卡片上那一行；一个字段都没有时是 `undefined`（界面不画空行）。 */
+  line?: string;
+  queuePosition?: number;
+  etaMinutes?: number;
+  /** 只有真的给出预计、且平台说是估算时才是 true。 */
+  estimated: boolean;
+}
+export function analysisTiming(progress?: { status?: string; queuePosition?: number; etaSeconds?: number; etaEstimated?: boolean } | null): AnalysisTiming {
+  const empty: AnalysisTiming = { estimated: false };
+  if (!progress) return empty;
+  // 终态：契约里两个键都不给；脏数据也不许把它们显示成“还在排”。
+  if (['succeeded', 'failed', 'cancelled'].includes(progress.status ?? '')) return empty;
+  const position = progress.queuePosition;
+  const queuePosition = typeof position === 'number' && Number.isSafeInteger(position) && position >= 1 ? position : undefined;
+  const seconds = progress.etaSeconds;
+  const etaMinutes = typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0
+    ? Math.max(1, Math.round(seconds / 60))
+    : undefined;
+  const parts = [
+    queuePosition === undefined ? undefined : `排队第 ${queuePosition} 位`,
+    etaMinutes === undefined ? undefined : `预计约 ${etaMinutes} 分钟`,
+  ].filter((part): part is string => part !== undefined);
+  return {
+    ...(parts.length ? { line: parts.join(' · ') } : {}),
+    ...(queuePosition === undefined ? {} : { queuePosition }),
+    ...(etaMinutes === undefined ? {} : { etaMinutes }),
+    // 没有预计就不说“估算中”：那是两个不同的断言。
+    estimated: etaMinutes !== undefined && progress.etaEstimated === true,
+  };
+}
+
+/**
  * 认领人显示名：优先 `claim.userName`（平台给了真名）；只有 userId 就写「某成员」，
  * 把 id 放进 title。绝不把 UUID 拼成人名（真机曾是 `<uuid>认领`）。
  */
@@ -976,11 +1019,37 @@ export function claimDisplay(claim?: { userId?: string; userName?: string; claim
   return { value: '某成员', ...(id ? { title: `认领人 id：${id}（平台没有下发显示名）` } : {}) };
 }
 
-export function claimActorName(item: Opportunity, actor?: string): { name: string; hint?: string } {
-  const id = actor?.trim();
+/**
+ * 认领 / 跟进人的显示口径（唯一出口）：
+ *
+ * - `followUp.ownerName`（PR #58）优先：平台查到了昵称才发这个键；
+ * - 没有就退回 `claim.userName`（老服务端 / 演示数据）；
+ * - 名字缺失、或“名字”其实是 userId（UUID 形态）→ 「某成员」，id 只放 title。
+ *
+ * 任何地方都不许把 UUID 当可见人名印出来。
+ */
+export function ownerDisplay(item: Opportunity): { value: string; title?: string } {
+  const followUp = 'followUp' in item ? item.followUp : undefined;
   const claim = 'claim' in item ? item.claim : undefined;
-  const named = claim?.userName?.trim();
-  if (id && claim && claim.userId === id && named && !isOpaqueUserId(named)) return { name: named };
+  const ownerName = followUp?.ownerName?.trim();
+  const ownerId = followUp?.ownerUserId?.trim();
+  const claimId = claim?.userId?.trim();
+  if (ownerName && !isOpaqueUserId(ownerName)) return { value: ownerName, ...(ownerId ? { title: `认领人 id：${ownerId}` } : {}) };
+  const fromClaim = claimDisplay(claim);
+  if (fromClaim.value !== '某成员' && fromClaim.value !== '未认领') return fromClaim;
+  const id = ownerId ?? claimId;
+  if (!id) return fromClaim;
+  return { value: '某成员', title: `认领人 id：${id}（平台没有下发显示名）` };
+}
+
+export function claimActorName(item: Opportunity, actor?: string, actorName?: string): { name: string; hint?: string } {
+  const named = actorName?.trim();
+  const id = actor?.trim();
+  // 时间线的 `actorName` 是平台给的动作人名字（PR #58）：先认它，再退回旧推导。
+  if (named && !isOpaqueUserId(named)) return { name: named, ...(id && id !== named ? { hint: `操作人 id：${id}` } : {}) };
+  const claim = 'claim' in item ? item.claim : undefined;
+  const fromClaim = claim?.userName?.trim();
+  if (id && claim && claim.userId === id && fromClaim && !isOpaqueUserId(fromClaim)) return { name: fromClaim };
   if (!id) return { name: '某成员' };
   // 一个纯 id 不能当人名：显示「某成员」，把 id 放进 title。
   if (isOpaqueUserId(id)) {
@@ -1021,7 +1090,7 @@ export function buildChangeFeed(item: Opportunity, timeline: TenderTimelineItem[
         ...eventChange(event),
       });
     } else if (event.kind === 'claimed') {
-      const actor = claimActorName(item, event.actor);
+      const actor = claimActorName(item, event.actor, event.actorName);
       entries.push({
         id: event.id, at: event.occurredAt, title: `${actor.name}认领商机`,
         ...(actor.hint ? { hint: actor.hint } : {}),
@@ -1054,7 +1123,7 @@ export function buildChangeFeed(item: Opportunity, timeline: TenderTimelineItem[
 export interface FollowRow { key: string; label: string; value: string; title?: string }
 export function followersOf(item: Opportunity, timeline: TenderTimelineItem[], now = Date.now()): FollowRow[] {
   if (isPrivate(item)) return [];
-  const claimed = claimDisplay(item.claim);
+  const claimed = ownerDisplay(item);
   const status = item.followUp?.status;
   const latest = buildChangeFeed(item, timeline)[0];
   return [

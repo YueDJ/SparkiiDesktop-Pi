@@ -305,8 +305,13 @@ export interface TenderTimelineItem {
   /** 平台标题原文（例如 `版本 v1` / `生成quick分析` / `认领商机`）。不改写。 */
   title: string;
   detail?: string;
-  /** 平台只给 userId 的认领人（UUID）；显示名在商机详情的 `claim.userName` 上。 */
+  /** 平台只给 userId 的认领人（UUID）；显示名在 `actorName` 或商机详情的 `claim.userName` 上。 */
   actor?: string;
+  /**
+   * 动作人显示名（PR #58 起每条都带）。查不到昵称时键不出现——这时才退回
+   * 「某成员」+ id 进 title。
+   */
+  actorName?: string;
   /**
    * 平台写好的中文变更句子。`[]` 是平台比对后确认“没有差异”，
    * 与字段缺失（老服务端没发这个键）是两件事，必须保留成空数组。
@@ -380,6 +385,11 @@ export interface TenderClaim {
 export interface TenderFollowUp {
   status: TenderFollowUpStatus;
   ownerUserId?: string;
+  /**
+   * 平台给的跟进人显示名。查不到昵称时**键不出现**（不是空串）：缺失就走
+   * 「某成员」+ id 进 title，绝不把 id 当人名印出来。
+   */
+  ownerName?: string;
   note?: string;
   updatedAt: string;
 }
@@ -429,6 +439,15 @@ export interface AnalysisProgress {
   message?: string;
   updatedAt: string;
   error?: { code: string; message: string };
+  /**
+   * 队位：**只有 `status=queued` 时才有**（同 priority 组内更早入队且仍 queued 的条数 + 1）。
+   * 终态没有这个键；老服务端也没有。缺失就不说排队。
+   */
+  queuePosition?: number;
+  /** 非终态的预计秒数（终态没有这个键，不是 0）。缺失就不说预计。 */
+  etaSeconds?: number;
+  /** `false` = 平台用实测中位数；`true` = 样本不足 5 条，退回静态值（界面标「估算中」）。 */
+  etaEstimated?: boolean;
 }
 
 export interface AnalysisCitation {

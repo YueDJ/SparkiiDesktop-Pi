@@ -6,7 +6,7 @@ import { PrivacyBadge } from './radar-list.js';
 import { ConfirmModal, Layer } from './radar-forms.js';
 import { DocumentPreview, formatFileSize, kindLabel, previewKindOf, type PreviewKind } from './document-preview.js';
 import {
-  GENERATE_CONFIRM_NOTE, bandLabel, buildChangeFeed, claimDisplay, dailyQuotaBlocked, dailyQuotaBlockedReason, dailyQuotaLine, deadlineState, decisionOf, describeBasis, dimensionLabel, documentGroups, evidenceBasis, factStripOf, factsOf, followersOf, formatWhen,
+  GENERATE_CONFIRM_NOTE, analysisTiming, bandLabel, buildChangeFeed, claimDisplay, dailyQuotaBlocked, dailyQuotaBlockedReason, dailyQuotaLine, deadlineState, decisionOf, describeBasis, dimensionLabel, documentGroups, evidenceBasis, factStripOf, factsOf, followersOf, formatWhen,
   hasStructuredPages, isPrivate, nextStepReason, originalScopeNotes, pageGapLabel, parseDocumentAnchor, reportSummaryOf, riskItemsOf, LOCAL_RISK_EMPTY_NOTE, RISK_EMPTY_NOTE, SIMILAR_BASIS_MISSING, SIMILAR_HISTORY_CAPTION, similarEndpointMissing, similarLatestLine,
   LOCAL_STATUS_NAMES, moneyText, openableInPlace, partialNotice, tabsFor, teamAttachments,
   type ChangeEntry, type DailyQuota, type DeadlineState, type Decision, type DetailTab, type DocumentAttachmentMeta, type FactCell, type FactRow, type Opportunity, type PartialNotice, type PersonalNote, type RiskItem,
@@ -743,7 +743,29 @@ function TeamReport({ item, analysis, progress, busy, actions, partial, feedback
   if (isPrivate(item)) return <div className="empty-report"><span className="er-icon"><Icon name="user" size={24} /></span><h2>共享后可生成团队详评</h2><div className="er-meta">共享入口在右栏「下一步」；联系人、电话与我的补充不会跟着共享。</div></div>;
   if (progress?.status === 'failed') return <div className="state-banner error" role="alert">{progress.error?.message ?? '团队详评生成失败'}{inPlaceGenerate('重试', false)}</div>;
   if (progress?.status === 'cancelled') return <div className="state-banner offline">这次详评已取消，可重新生成{inPlaceGenerate('重新生成', false)}</div>;
-  if (live) return <div className="progress-card"><div className="progress-head"><h2>正在生成团队详评</h2><span className="badge blue">{Math.round(live.progress)}%</span></div><div className="progress-steps">{['读取招标文件', '匹配产品与资质', '检索相似案例', '生成报告'].map((label, index) => <div className={`step ${live.progress >= (index + 1) * 25 ? 'done' : ''}`} key={label}><span className="step-dot">{live.progress >= (index + 1) * 25 ? <Icon name="check" size={10} /> : index + 1}</span>{label}</div>)}</div><div className="progress-bar"><div className="progress-fill" style={{ width: `${live.progress}%` }} /></div>{live.message ? <p className="muted">{live.message}</p> : null}<button className="btn small" onClick={() => actions.cancel(live.analysisId)}>取消</button></div>;
+  if (live) {
+    /*
+     * 排队态与运行态是两种事实，卡片上说哪一种由平台给什么决定：
+     *  - `queued`：真机回包的 `progress` 恒为 85，看上去像“第 4 步卡住”；排队不是进度，
+     *    所以这里不印百分比、不画进度条，只说「排队第 N 位 / 预计约 X 分钟」
+     *    （字段没来就直说平台还没给，不造空壳）；
+     *  - `running`：四步进度条照旧按 percent 走，行尾追加平台的预计。
+     * 两条分支的算术只有一个出口（`analysisTiming`），且沿用现有 status 拉取节奏，不新增轮询。
+     */
+    const timing = analysisTiming(live);
+    const queued = live.status === 'queued';
+    const percent = queued || !Number.isFinite(live.progress) ? null : Math.min(100, Math.max(0, Math.round(live.progress)));
+    return <div className="progress-card">
+      <div className="progress-head"><h2>{queued ? '排队中' : '正在生成团队详评'}</h2>{percent === null ? null : <span className="badge blue">{percent}%</span>}</div>
+      {timing.line
+        ? <p className="progress-timing" data-testid="progress-timing" data-queue-position={timing.queuePosition} data-eta-minutes={timing.etaMinutes}>{timing.line}{timing.estimated ? <span className="badge warn" data-testid="eta-estimated">估算中</span> : null}</p>
+        : queued ? <p className="progress-timing muted" data-testid="progress-timing-missing">正在排队，平台还没给出队位与预计时间</p> : null}
+      <div className="progress-steps">{['读取招标文件', '匹配产品与资质', '检索相似案例', '生成报告'].map((label, index) => <div className={`step ${percent !== null && percent >= (index + 1) * 25 ? 'done' : ''}`} key={label}><span className="step-dot">{percent !== null && percent >= (index + 1) * 25 ? <Icon name="check" size={10} /> : index + 1}</span>{label}</div>)}</div>
+      {percent === null ? null : <div className="progress-bar"><div className="progress-fill" style={{ width: `${percent}%` }} /></div>}
+      {live.message ? <p className="muted">{live.message}</p> : null}
+      <button className="btn small" onClick={() => actions.cancel(live.analysisId)}>取消</button>
+    </div>;
+  }
   if (!analysis) return <div className="empty-report" data-testid="team-report-empty"><span className="er-icon"><Icon name="spark" size={24} /></span><h2>还没有团队详评</h2><div className="er-meta">{GENERATE_CONFIRM_NOTE}</div><div className="er-actions">{inPlaceGenerate('生成团队详评', true)}</div>{lastFailure ? <div className="state-banner offline" role="status" data-testid="analysis-failure">平台记录：{lastFailure.title} · 失败{lastFailure.at ? ` · ${formatWhen(lastFailure.at)}` : ''}{lastFailure.reason ? `（${lastFailure.reason}）` : '（平台没有给出失败原因）'}</div> : null}</div>;
   return <div className="team-report">{partial ? <div className="partial-note" data-testid="report-partial" role="status">
     <p><span className="badge warn">{partial.badge}</span></p>

@@ -1,0 +1,71 @@
+{
+ "note": "离线回放（本地替身）；平台 PR #58 未部署",
+ "modalText": "生成团队详评平台会新建一次团队详评分析（消耗额度），不改动商机的其它字段；已有上一版详评时生成的是新版本。预计成本 ¥2 · 约 1–3 分钟 · 缓存优先本次消耗的是「每人每日团队详评次数」，与「每月 token 额度」「每月成本额度」「今日正文抓取额度」是四档独立额度。取消不会发起请求。取消确认并生成",
+ "requests": [
+  "GET /api/v1/client/login/public_key",
+  "POST /api/v1/client/login",
+  "GET /api/v1/client/bootstrap",
+  "GET /v1/tenders",
+  "GET /v1/usage",
+  "GET /v1/news",
+  "GET /v1/tenders/1541667604bd494db900e0bf1440b5b8/timeline",
+  "GET /v1/tenders/1541667604bd494db900e0bf1440b5b8/similar",
+  "GET /v1/tenders/1541667604bd494db900e0bf1440b5b8",
+  "GET /v1/me",
+  "GET /v1/tenders/1541667604bd494db900e0bf1440b5b8",
+  "GET /v1/me",
+  "GET /v1/tenders/1541667604bd494db900e0bf1440b5b8",
+  "POST /v1/tenders/1541667604bd494db900e0bf1440b5b8/analyses",
+  "GET /v1/analyses/replay-queue-0001/events"
+ ],
+ "measurements": {
+  "names": {
+   "claimRow": "认领人王工",
+   "claimTitle": "认领人 id：c9fae8f357bd4a20b21275bee9080393",
+   "bodyHasUuid": false
+  },
+  "timelineNames": [
+   {
+    "text": "王工认领商机",
+    "title": "操作人 id：c9fae8f357bd4a20b21275bee9080393"
+   },
+   {
+    "text": "生成quick分析 · 已完成",
+    "title": null
+   },
+   {
+    "text": "公告版本 v1",
+    "title": null
+   }
+  ],
+  "queue": {
+   "progressCard": "排队中排队第 3 位 · 预计约 3 分钟估算中1读取招标文件2匹配产品与资质3检索相似案例4生成报告取消",
+   "heading": "排队中",
+   "timing": "排队第 3 位 · 预计约 3 分钟估算中",
+   "estimated": "估算中",
+   "queuePosition": "3",
+   "etaMinutes": "3",
+   "steps": [
+    {
+     "text": "1读取招标文件",
+     "done": false
+    },
+    {
+     "text": "2匹配产品与资质",
+     "done": false
+    },
+    {
+     "text": "3检索相似案例",
+     "done": false
+    },
+    {
+     "text": "4生成报告",
+     "done": false
+    }
+   ],
+   "percentBadge": [],
+   "progressBar": 0,
+   "emptyShells": []
+  }
+ }
+}

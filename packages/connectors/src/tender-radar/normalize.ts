@@ -259,6 +259,8 @@ export function normalizeTimelineItem(raw: unknown): TenderTimelineItem | null {
     title,
     ...(decoded.detail ? { detail: decoded.detail } : {}),
     ...(text(source.actor) ? { actor: text(source.actor) } : {}),
+    // 名字缺失就让它缺失：空串不是“平台说这个人没名字”。
+    ...(text(source.actorName) ? { actorName: text(source.actorName) } : {}),
     ...(changes === undefined ? {} : { changes }),
     ...(decoded.changedFields?.length ? { changedFields: decoded.changedFields } : {}),
     ...(decoded.status ? { status: decoded.status } : {}),

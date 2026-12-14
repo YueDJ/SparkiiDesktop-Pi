@@ -579,6 +579,10 @@ input[type=checkbox] { accent-color:var(--accent); }
 .progress-card { padding:26px 4px; }
 .progress-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:20px; }
 .progress-head h2 { font-size:var(--fs-md); }
+/* 排队第 N 位 · 预计约 X 分钟：一行事实，不占步骤条的位置；「估算中」贴在句尾。 */
+.progress-timing { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:-6px 0 16px; font-size:var(--fs-sm); color:var(--text-2); }
+.progress-timing.muted { color:var(--text-3); }
+.progress-timing .badge { margin-left:0; }
 .progress-steps { display:grid; gap:11px; max-width:420px; }
 .step { display:flex; align-items:center; gap:9px; font-size:var(--fs-sm); color:var(--text-3); }
 .step.done { color:var(--text); }
