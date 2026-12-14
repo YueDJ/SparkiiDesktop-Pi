@@ -148,7 +148,15 @@ export default function VersionPanel({
     void runWithLoading(() => onRestore(current), {
       isCancelled: () => !aliveRef.current,
       // 回调返回 false 也是失败（写盘被拒），只不一定是异常。
-      onValue: (done) => { if (!done) setError(RESTORE_FAILED); },
+      onValue: (done) => {
+        if (!done) {
+          setError(RESTORE_FAILED);
+          return;
+        }
+        // 恢复会新增快照（恢复前存档 + 恢复后的状态）：重新读一遍索引，
+        // 列表/当前标记才会立刻出现新版本，不用关掉面板重开。
+        setIndexReload((value) => value + 1);
+      },
       onError: (detail) => setError(withDetail(RESTORE_FAILED, detail)),
       onSettled: () => setRestoring(false),
     });
