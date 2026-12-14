@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Tender, TenderDetail, TenderScore, TenderTimelineItem } from '../../../packages/connectors/src/tender-radar/index.js';
 import {
-  buildChangeFeed, deadlineState, decisionOf, dimensionLabel, factsOf, filterOpportunities,
+  buildChangeFeed, deadlineCopy, deadlineState, decisionOf, dimensionLabel, factsOf, filterOpportunities,
   privateTabs, teamTabs, DEFAULT_FILTERS, type PrivateOpportunity,
 } from '../agents/tender-radar/surface/model.js';
 
@@ -83,6 +83,32 @@ describe('factsOf', () => {
     const awards = rows.find((row) => row.key === 'awards');
     expect(awards?.tone).toBe('none');
     expect(awards?.hint).toBeUndefined();
+  });
+});
+
+describe('bid timing copy · 永久去掉开标口径', () => {
+  it('labels the team deadline row 投标截止 and keeps every row free of 开标', () => {
+    const rows = factsOf({ ...baseTeam, facts: fullFacts });
+    expect(rows.find((row) => row.key === 'deadline')?.label).toBe('投标截止');
+    for (const row of rows) {
+      expect(`${row.label} ${row.value} ${row.hint ?? ''}`).not.toContain('开标');
+    }
+  });
+
+  it('uses 投标截止 in the overdue decision reason', () => {
+    const decision = decisionOf({ ...baseTeam, deadline: isoDay(-2), score: score(88, 'strong') });
+    expect(decision.reasons).toEqual(['投标截止已过 2 天']);
+  });
+
+  it('locks the awards row to wording without 开标 (reverting to 尚未开标 must turn this red)', () => {
+    const awards = factsOf(baseTeam).find((row) => row.key === 'awards');
+    // 平台没有开标字段：这里锁死「未到中标阶段」不能说成「尚未开标」。
+    expect(awards?.value).not.toContain('开标');
+    expect(awards?.value).toBe('尚未公布结果');
+  });
+
+  it('uses 投标截止 in the deadlineCopy fallback when the platform gives no time', () => {
+    expect(deadlineCopy({ ...baseTeam, deadline: undefined, facts: {} } as never).text).toBe('投标截止未提供');
   });
 });
 

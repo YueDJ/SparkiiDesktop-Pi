@@ -762,7 +762,7 @@ export function factsOf(item: Opportunity): FactRow[] {
     factRow('region', '地区', item.region, PLATFORM_MISSING),
     factRow('categoryNames', '品类', facts.categoryNames?.join('、') ?? item.category, PLATFORM_MISSING),
     factRow('budget', '预算', moneyText(item.budget?.amount), PLATFORM_MISSING),
-    deadlineRow('deadline', '公告截止', item.deadline, PLATFORM_MISSING),
+    deadlineRow('deadline', '投标截止', item.deadline, PLATFORM_MISSING),
     deadlineRow('signupDeadline', '报名截止', facts.signupDeadline, PLATFORM_MISSING),
     factRow('bidNo', '招标编号', facts.bidNo, PLATFORM_MISSING),
     factRow('bidMethod', '采购方式', facts.bidMethod, PLATFORM_MISSING),
@@ -773,7 +773,7 @@ export function factsOf(item: Opportunity): FactRow[] {
       ? { key: 'awards', label: '中标结果', value: awards, tone: 'value' }
       : item.kind === 'result'
         ? { key: 'awards', label: '中标结果', value: '—', hint: '平台还没有收录中标结果', tone: 'missing' }
-        : absentRow('awards', '中标结果', '尚未开标'),
+        : absentRow('awards', '中标结果', '尚未公布结果'),
   ];
 }
 
@@ -827,7 +827,7 @@ export function decisionOf(item: Opportunity, now = Date.now()): Decision {
   }
   const left = daysLeft(item.deadline, now);
   if (left !== null && left < 0) {
-    return { verdict: 'skip', label: '已过截止', reasons: [`公告截止已过 ${-left} 天`], nextAction: '归档，不再投入', retry: false };
+    return { verdict: 'skip', label: '已过截止', reasons: [`投标截止已过 ${-left} 天`], nextAction: '归档，不再投入', retry: false };
   }
   const blockers = (score.blockers ?? []).map((entry) => entry.trim()).filter(Boolean);
   if (blockers.length) {
@@ -850,12 +850,12 @@ export function decisionOf(item: Opportunity, now = Date.now()): Decision {
   return { verdict: 'skip', label: '不建议投入', reasons, nextAction: '跳过，把时间留给有分的商机', retry: false };
 }
 
-/** 两个截止分开算：报名截止已过、公告截止未到时，不能再显示「还有 N 天」。 */
+/** 两个截止分开算：报名截止已过、投标截止未到时，不能再显示「还有 N 天」。 */
 export function deadlineState(item: Opportunity, now = Date.now()): DeadlineState {
   const left = daysLeft(item.deadline, now);
   const signup = isPrivate(item) ? null : daysLeft(item.facts?.signupDeadline, now);
   if (left === null && signup === null) {
-    return { state: 'unknown', label: '截止时间未提供', days: null, signupDays: null };
+    return { state: 'unknown', label: '投标截止未提供', days: null, signupDays: null };
   }
   if (signup !== null && signup < 0 && (left === null || left >= 0)) {
     return { state: 'signup-closed', label: '报名已截止', days: left, signupDays: signup };
@@ -895,7 +895,7 @@ export function deadlineCountdown(iso: string | undefined, now = Date.now()): st
   return `还剩 ${left} 天${suffix}`;
 }
 
-/** 详情页首屏的截止行：公告截止优先，其次报名截止；两个都没有就直说没有。 */
+/** 详情页首屏的截止行：投标截止优先，其次报名截止；两个都没有就直说没有。 */
 export function deadlineCopy(item: Opportunity, now = Date.now()): { text: string; iso?: string } {
   const iso = item.deadline?.trim() || undefined;
   const text = deadlineCountdown(iso, now);
@@ -903,7 +903,7 @@ export function deadlineCopy(item: Opportunity, now = Date.now()): { text: strin
   const signup = isPrivate(item) ? undefined : item.facts?.signupDeadline?.trim();
   const signupText = deadlineCountdown(signup, now);
   if (signupText) return { text: `报名截止 ${signupText}`, iso: signup };
-  return { text: '截止时间未提供' };
+  return { text: '投标截止未提供' };
 }
 
 /* ------------------------------------------------------------------ *
@@ -934,7 +934,7 @@ const NOT_PROVIDED = '平台未提供';
 
 /**
  * 五格读数。所有值都来自列表行 / 详情回包已有的字段，不探测、不推算：
- * - `deadline` 读 `deadlineCopy`（公告截止优先，其次报名截止），原始 ISO 进 title；
+ * - `deadline` 读 `deadlineCopy`（投标截止优先，其次报名截止），原始 ISO 进 title；
  * - `score` 只认 `score.total`，没有分时给 `—`，`unit` 只在有分时出现。
  */
 export function factStripOf(item: Opportunity, now = Date.now()): FactCell[] {
@@ -942,7 +942,7 @@ export function factStripOf(item: Opportunity, now = Date.now()): FactCell[] {
   const buyer = item.buyer?.trim();
   const category = (facts?.categoryNames?.length ? facts.categoryNames.join('、') : item.category)?.trim();
   const budget = moneyText(isPrivate(item) ? item.budget : item.budget?.amount);
-  // 截止：`deadlineCopy` 已经做过「公告截止 → 报名截止 → 都没有」的三段判断，这里只取读数。
+  // 截止：`deadlineCopy` 已经做过「投标截止 → 报名截止 → 都没有」的三段判断，这里只取读数。
   const cutoff = deadlineCopy(item, now);
   const days = daysLeft(item.deadline, now) ?? (isPrivate(item) ? null : daysLeft(item.facts?.signupDeadline, now));
   const total = item.score?.total;
