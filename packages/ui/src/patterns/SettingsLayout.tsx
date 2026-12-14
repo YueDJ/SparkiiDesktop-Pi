@@ -18,15 +18,17 @@ export function SettingsNavGroup({ label, children }: { label: string; children:
   );
 }
 
-export function SettingsNavItem({ label, active, onClick }: { label: string; active: boolean; onClick(): void }) {
+export function SettingsNavItem({ label, active, onClick, meta }: { label: string; active: boolean; onClick(): void; meta?: ReactNode }) {
   return (
     <button
       type="button"
       className={`ui-settings-nav-item${active ? ' is-active' : ''}`}
       aria-current={active ? 'page' : undefined}
+      aria-label={label}
       onClick={onClick}
     >
-      {label}
+      <span className="ui-settings-nav-item-label">{label}</span>
+      {meta != null && <span className="ui-settings-nav-item-meta">{meta}</span>}
     </button>
   );
 }

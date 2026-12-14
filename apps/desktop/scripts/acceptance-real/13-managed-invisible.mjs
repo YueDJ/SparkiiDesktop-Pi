@@ -33,6 +33,9 @@ await page.evaluate(() => window.sparkii.platformLogout());
 const after = await waitStatus(page, (s) => s.state === 'loggedOut', 15000);
 check('logout keeps the managed marker', after.managed === true, String(after.managed));
 await inspect('logged-out');
+// 平台身份与失效文案已移到「账号与平台」，知识库只留数据集与检索。
+await page.getByRole('button', { name: '账号与平台' }).click();
+await page.waitForTimeout(800);
 const body = await page.locator('body').innerText();
 check('copy says the login expired instead of "未登录"', body.includes('登录已失效'));
 

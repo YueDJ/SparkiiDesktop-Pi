@@ -1,7 +1,7 @@
 // Item 6 (revoke: session survives, no reload, zero automatic retries) and
 // item 7 (same device signs in again, audit row client_relogin_after_revoke).
 import { join } from 'node:path';
-import { freshDataDir, launchApp, say, shot, status, waitStatus, brief, statOf, sql, sh, accessLog, loginThroughGate, openKnowledgePane, check, reportChecks } from './lib.mjs';
+import { freshDataDir, launchApp, say, shot, status, waitStatus, brief, statOf, sql, sh, accessLog, loginThroughGate, openPlatformPane, check, reportChecks } from './lib.mjs';
 
 const BASE = process.env.PLATFORM_URL || 'https://127.0.0.1';
 const EMAIL = process.env.PLATFORM_EMAIL || 'radar-verify@local.test';
@@ -20,9 +20,9 @@ await page.evaluate(() => { window.__acceptMarker = 'alive'; });
 const beforeKeyring = statOf(join(dataDir, 'keyring', 'platform-session.enc'));
 say('   keyring platform-session.enc before revoke:', beforeKeyring);
 
-// The user opens the knowledge pane (a normal in-app action) and then the
+// The user opens the account/platform pane (a normal in-app action) and then the
 // administrator revokes the device out from under it.
-await openKnowledgePane(page);
+await openPlatformPane(page);
 await shot(page, '08-before-revoke');
 
 const revoke = sql(`update client_session set revoked_at=now(3), revoke_reason='revoked_by_admin' where user_id=(select id from user where email='${EMAIL}') and revoked_at is null; select row_count();`);
@@ -38,7 +38,7 @@ say('2) after the next platform call:', brief(after));
 const marker = await page.evaluate(() => window.__acceptMarker).catch(() => '<page gone>');
 say('   renderer marker after revoke (proves no reload):', marker);
 const paneText = await page.locator('[data-testid=platform-kb-section]').innerText().catch(() => '<gone>');
-say('   knowledge pane text:\n' + paneText);
+say('   account/platform pane text:\n' + paneText);
 check('revoked pane says the device was signed out', paneText.includes('该设备已被注销'), paneText.replace(/\n+/g, ' | '));
 check('revoked pane does not claim the login expired', !paneText.includes('登录已失效'));
 check('revoked state survives the next platform call', after.state === 'revoked', after.state);

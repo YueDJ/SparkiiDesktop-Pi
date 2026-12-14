@@ -18,7 +18,6 @@ import type {
   OntologyGraphProbeResult,
   PlatformStatusView,
 } from '../../electron/preload/api-types.js';
-import { PlatformSection } from './PlatformSection.js';
 
 /** “知识库”两块分组（SparkiiRAG + SparkiiOnto）共用的 IPC 面。 */
 export type KnowledgePaneApi = {
@@ -38,9 +37,6 @@ export type KnowledgePaneApi = {
   listAgents?(): Promise<AgentSummary[]>;
   probeOntologyGraph?(): Promise<OntologyGraphProbeResult>;
   platformStatus?(): Promise<PlatformStatusView>;
-  platformRefreshKnowledge?(): Promise<{ ok: boolean; error?: string }>;
-  /** 与抽屉同语义：「退出登录」带上 `clearManaged: true`，连托管标记一起清。 */
-  platformLogout?(input?: { clearManaged?: boolean }): Promise<{ ok: boolean }>;
   on?(channel: string, cb: (payload: unknown) => void): () => void;
 };
 
@@ -189,10 +185,9 @@ function readOnto(raw: unknown): OntoState {
   };
 }
 
-export function SettingsKnowledgePane({ api, onDirtyChange, onOpenPlatformLogin }: {
+export function SettingsKnowledgePane({ api, onDirtyChange }: {
   api?: KnowledgePaneApi;
   onDirtyChange?(dirty: boolean): void;
-  onOpenPlatformLogin?(): void;
 }) {
   const { reportError } = useErrors();
   // 平台接入开启时，旧手填连接不再作为任何连接凭据（设计 v1.2 §6.5），界面也不给输入框。
@@ -402,8 +397,6 @@ export function SettingsKnowledgePane({ api, onDirtyChange, onOpenPlatformLogin 
   return (
     <>
       <SettingsPageHeader title="知识与数据" />
-
-      <PlatformSection api={api} onOpenLogin={onOpenPlatformLogin} />
 
       {platformManaged && (
         <p className="ui-muted settings-hint" data-testid="legacy-connection-superseded">
