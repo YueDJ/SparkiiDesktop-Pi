@@ -17,6 +17,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SimilarCase, SimilarCasesResult, TenderDetail } from '@sparkii/connectors';
 import { RadarDetail, type DetailActions } from '../agents/tender-radar/surface/components/radar-detail.js';
+import { formatWhen } from '../agents/tender-radar/surface/model.js';
 
 const item = {
   id: 'T-cases-1', title: '同类中标商机', kind: 'announcement', buyer: '采购单位', region: '广州', category: '直饮水',
@@ -100,8 +101,9 @@ describe('同类中标 · 条数与「最近一家」都读平台字段', () => 
     const { panel } = openCases(async () => REAL_PAGE);
     const latest = await within(panel).findByTestId('cases-latest');
 
-    // 中标人 + 中标日（`formatWhen` 的年内口径：MM-DD HH:mm，完整 ISO 在 title 里）。
-    expect(latest.textContent).toBe('最近一家：深圳市永泰节能设备有限公司 · 12-10 00:00');
+    // 中标人 + 中标日。日期用渲染层同一个 `formatWhen`（按本机时区读），否则 UTC 机器上会差 8 小时。
+    expect(latest.textContent).toBe(`最近一家：深圳市永泰节能设备有限公司 · ${formatWhen(REAL_AWARD_ONE.awardedAt)}`);
+    expect(latest.textContent).toContain('深圳市永泰节能设备有限公司');
   });
 
   it('never implies a time window', async () => {
