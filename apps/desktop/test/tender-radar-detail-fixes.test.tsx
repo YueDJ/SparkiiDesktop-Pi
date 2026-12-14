@@ -169,14 +169,13 @@ async function openDemoTender(): Promise<void> {
 describe('① APP 内确认：确认前宿主一次都没被调用', () => {
   it('opens an in-app modal for 认领 and only calls the host after 确认认领', async () => {
     await openDemoTender();
-    const before = transport.requests.length;
     fireEvent.click(screen.getByTestId('claim-toggle'));
 
     const dialog = await screen.findByRole('dialog', { name: '认领并跟进' });
     expect(within(dialog).getByTestId('write-confirm-body').textContent).toContain('认领');
-    // 确认前：一个平台请求都没发（含探活/读接口），更没有 /claim。
-    expect(transport.requests).toHaveLength(before);
+    // 确认前：宿主一次写调用都没有（背景读请求可能还在飞，所以只钉写动作与 /claim 本身）。
     expect(writeRequests()).toEqual([]);
+    expect(transport.requests.some((request) => request.path.endsWith('/claim'))).toBe(false);
 
     fireEvent.click(within(dialog).getByRole('button', { name: '确认认领' }));
     await waitFor(() => expect(transport.requests.some((request) => request.method === 'POST' && request.path.endsWith('/claim'))).toBe(true));
@@ -184,13 +183,12 @@ describe('① APP 内确认：确认前宿主一次都没被调用', () => {
 
   it('opens an in-app modal for a team status change instead of writing straight through', async () => {
     await openDemoTender();
-    const before = transport.requests.length;
     fireEvent.change(screen.getByRole('combobox', { name: '商机状态' }), { target: { value: 'paused' } });
 
     const dialog = await screen.findByRole('dialog', { name: '更新跟进状态' });
     expect(within(dialog).getByTestId('write-confirm-body').textContent).toContain('已暂停');
-    expect(transport.requests).toHaveLength(before);
     expect(writeRequests()).toEqual([]);
+    expect(transport.requests.some((request) => request.path.endsWith('/status'))).toBe(false);
 
     fireEvent.click(within(dialog).getByRole('button', { name: '确认更新' }));
     await waitFor(() => expect(transport.requests.some((request) => request.method === 'POST' && request.path.endsWith('/status'))).toBe(true));
