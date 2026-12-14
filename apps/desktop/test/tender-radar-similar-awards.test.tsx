@@ -24,7 +24,8 @@ function detailActions(loadCases: (item: Opportunity) => Promise<SimilarCase[]>)
     generate: vi.fn(), cancel: vi.fn(), export: vi.fn(), share: vi.fn(), claim: vi.fn(), status: vi.fn(),
     feedback: vi.fn(), saveNote: vi.fn(async () => undefined), deleteNote: vi.fn(async () => undefined),
     loadOriginal: vi.fn(async () => ({ tenderId: item.id, pages: [] })), loadTimeline: vi.fn(async () => []),
-    loadCases: vi.fn(loadCases),
+    // 组件现在吃「一页 + page.total」；本文件的用例只关心行，就不给 total（老服务端形状）。
+    loadCases: vi.fn(async (target: Opportunity) => ({ items: await loadCases(target) })),
     readAttachment: vi.fn(async () => ({ name: 'x', bytes: new Uint8Array() })),
     openAttachment: vi.fn(async () => undefined), saveAttachment: vi.fn(async () => undefined),
     loadContact: vi.fn(async () => ({})), deleteContact: vi.fn(async () => undefined),

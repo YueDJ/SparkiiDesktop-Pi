@@ -358,6 +358,18 @@ export interface SimilarCasesQuery extends TenderRadarRequestOptions {
   limit?: number;
 }
 
+/**
+ * `/similar` 的一页。`total` 是**按相似度排好序的全部历史条数**（`page.total`），
+ * 不是一页的条数，也不是某个时间窗内的条数：客户端不自己数、也不自己加窗口。
+ * 老服务端没有 `total`（`undefined`）——那时什么都不说，不写 0。
+ */
+export interface SimilarCasesResult {
+  items: SimilarCase[];
+  total?: number;
+  hasMore?: boolean;
+  cursor?: string;
+}
+
 export interface TenderClaim {
   userId: string;
   userName: string;
@@ -554,8 +566,21 @@ export interface Usage {
   todayTokens: number;
   cacheHitRate: number;
   automaticUsage: { used: number; limit: number };
+  /**
+   * 每日团队详评次数（契约 §14.2，`/v1/usage` 仅管理员可取）。
+   * `limit = 0` **表示不限**（当期没配预算也按不限处理）：不许显示成「还剩 0 次」。
+   * 部署前的回包没有这一个键 —— 缺失就是「读不到」，客户端不显示次数、不猜。
+   */
+  dailyAnalysis?: DailyAnalysisUsage;
   perTender: Array<{ tenderId: string; tokens: number; cost: Money }>;
   perUser?: Array<{ userId: string; tokens: number; cost: Money }>;
+}
+
+/** `used` 与 429 判定同口径（detail/report/rematch）；`resetAt` 是次日零点。 */
+export interface DailyAnalysisUsage {
+  used: number;
+  limit: number;
+  resetAt?: string;
 }
 
 export interface CurrentUser {

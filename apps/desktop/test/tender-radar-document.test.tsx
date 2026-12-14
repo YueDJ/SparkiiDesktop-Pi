@@ -23,7 +23,7 @@ function actions(document: TenderDocument): DetailActions {
   return {
     generate: vi.fn(), cancel: vi.fn(), export: vi.fn(), share: vi.fn(), claim: vi.fn(), status: vi.fn(),
     feedback: vi.fn(), saveNote: vi.fn(async () => undefined), deleteNote: vi.fn(async () => undefined),
-    loadOriginal: vi.fn(async () => document), loadTimeline: vi.fn(async () => []), loadCases: vi.fn(async () => []),
+    loadOriginal: vi.fn(async () => document), loadTimeline: vi.fn(async () => []), loadCases: vi.fn(async () => ({ items: [] })),
     readAttachment: vi.fn(async () => ({ name: 'x', bytes: new Uint8Array() })),
     openAttachment: vi.fn(async () => undefined), saveAttachment: vi.fn(async () => undefined),
     loadContact: vi.fn(async () => ({})), deleteContact: vi.fn(async () => undefined),
@@ -79,7 +79,9 @@ describe('original document · legacy shape (no source)', () => {
   it('renders page by page with neutral copy and never claims it is incomplete', async () => {
     const body = await openOriginal({ tenderId: 'D1', pages: [{ page: 0, text: '公告正文甲' }, { page: 1, text: '附件正文乙' }] } as TenderDocument);
     expect(body.getAttribute('data-shape')).toBe('legacy');
-    expect(within(body).getByText('第 0 页')).toBeTruthy();
+    // `page=0` 不是页码（公告正文恒为 0）：显示分区名，不印「第 0 页」。
+    expect(within(body).getByText('公告正文')).toBeTruthy();
+    expect(within(body).queryByText('第 0 页')).toBeNull();
     expect(within(body).getByText('第 1 页')).toBeTruthy();
     expect(within(body).getByText('公告正文甲')).toBeTruthy();
     expect(within(body).getByText('附件正文乙')).toBeTruthy();
@@ -454,15 +456,16 @@ describe('original document · gaps and status on the evidence ladder', () => {
 
   it('reuses the ladder for a missing document instead of writing a second branch', async () => {
     const body = await openOriginal(announcementDoc({ status: 'missing', contentGaps: [] }));
-    expect(evidence()).toContain('平台还没有这条商机的原文');
+    expect(evidence()).toContain('任何版本都没有正文');
     expect(evidence()).not.toContain('未发现缺失');
     expect(groupsOf(body)).toHaveLength(1);
   });
 
   it('reuses the ladder for an outdated document', async () => {
     await openOriginal(announcementDoc({ status: 'outdated', contentGaps: [] }));
-    expect(evidence()).toContain('公告已更新，正文还没重新抓取');
-    expect(evidence()).not.toContain('平台还没有');
+    expect(evidence()).toContain('当前版本没有正文，旧版本有');
+    expect(evidence()).toContain('我们这边看不到旧版内容');
+    expect(evidence()).not.toContain('任何版本都没有正文');
   });
 });
 

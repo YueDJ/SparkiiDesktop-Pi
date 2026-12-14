@@ -1,4 +1,4 @@
-import type { Analysis, DocumentPage, ScoreBand, ScoreUnavailableCode, SimilarBasis, SimilarBasisKey, Tender, TenderAttachment, TenderContentGap, TenderDocument, TenderFacts, TenderScore, TenderTimelineItem, TenderVersion, Usage } from '@sparkii/connectors';
+import type { Analysis, DocumentPage, ScoreBand, ScoreUnavailableCode, SimilarBasis, SimilarBasisKey, SimilarCase, Tender, TenderAttachment, TenderContentGap, TenderDocument, TenderFacts, TenderScore, TenderTimelineItem, TenderVersion, Usage } from '@sparkii/connectors';
 import { redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
 
 export { containsContactData, redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
@@ -530,7 +530,7 @@ function unlabeledGroup(chunks: DocumentPage[]): DocumentGroup {
   };
 }
 
-/** legacy（老平台没有 source）：按 page 分组，保持今天的按页渲染。 */
+/** legacy（老平台没有 source）：按 page 分组，保持按页渲染。 */
 function legacyGroups(pages: readonly DocumentPage[]): DocumentGroup[] {
   const byPage = new Map<number, string[]>();
   for (const page of pages) {
@@ -541,7 +541,9 @@ function legacyGroups(pages: readonly DocumentPage[]): DocumentGroup[] {
   return [...byPage.entries()].map(([number, texts]) => ({
     key: `page-${number}`,
     kind: 'page' as const,
-    title: `第 ${number} 页`,
+    // `page <= 0` 不是页码：公告正文（`page` 恒 0）与上游转换文本都不分页，
+    // 把 0 当页码就会在界面上印出「第 0 页」。老形状里分不出公告/附件，只能说「公告正文」。
+    title: number > 0 ? `第 ${number} 页` : '公告正文',
     page: number,
     blocks: [{ kind: 'text' as const, text: texts.join('\n\n') }],
   }));
@@ -1053,8 +1055,10 @@ export function evidenceBasis(
   const details: string[] = [];
   if (warningCodesOf(analysis).has('skipped_budget')) details.push('本次未读取原文（今日正文抓取额度已用完）');
   const loaded = document && document.tenderId === tenderId ? document : null;
-  if (loaded?.status === 'missing') details.push('平台还没有这条商机的原文');
-  if (loaded?.status === 'outdated') details.push('公告已更新，正文还没重新抓取');
+  // 契约 §1.4：`missing` = 任何版本都没有正文；`outdated` = 当前版本没有、旧版本有。
+  // 两句不同，且都不许说成「平台没有这条商机」（那是另一件事）。
+  if (loaded?.status === 'missing') details.push('任何版本都没有正文');
+  if (loaded?.status === 'outdated') details.push('当前版本没有正文，旧版本有（我们这边看不到旧版内容）');
   const gaps = loaded?.contentGaps?.length ?? 0;
   if (gaps > 0) {
     details.push(`原文有缺失（${gaps} 处）`);
@@ -1094,8 +1098,9 @@ export function evidenceBasis(
  */
 export function originalScopeNotes(document: TenderDocument, attachments: readonly DocumentAttachmentMeta[] = []): string[] {
   const notes: string[] = [];
-  if (document.status === 'missing') notes.push('平台还没有抓取这条商机的原文（状态：未抓取）');
-  if (document.status === 'outdated') notes.push('公告已更新，平台正文还是旧版本（状态：待重抓）');
+  if (document.status === 'missing') notes.push('平台任何版本都没有抓取到正文（状态：未抓取）');
+  // 旧版本的正文不下发（契约 §1.4：只返回当前版本），所以这里必须写明看不到，不假装能打开。
+  if (document.status === 'outdated') notes.push('公告已更新：当前版本没有正文，旧版本有；旧版内容我们这边看不到（状态：待重抓）');
   const failed = attachments.filter((attachment) => attachment.parseStatus === 'failed');
   if (failed.length) notes.push(`${failed.length} 个附件解析失败，平台没有它们的正文：${failed.map((attachment) => attachment.displayName || attachment.id).join('、')}`);
   const pages = document.pages ?? [];
@@ -1188,6 +1193,76 @@ export function quotaFailureCopy(quota: AnalysisQuota): string {
   // 0/0 这类退化数据：说“读不出来”，不当成“用完了”。
   return `${head}本机读不到有效的每日次数（平台返回 ${quota.used ?? '—'}/${quota.limit ?? '—'}，按“未知”处理）。`;
 }
+/* ------------------------------------------------------------------ *
+ * 每日团队详评次数：契约 `contract-v1.md` §14.2 的 `/v1/usage.dailyAnalysis`。
+ *
+ * 三件事必须分清，它们是三个不同的事实：
+ * - `limit = 0` **表示不限**（当期没配预算也按不限处理）：绝不显示「还剩 0 次」、也不换算百分比；
+ * - `/v1/usage` 只给管理员，普通成员拿 403：**不显示次数**（不报错、不显示 0、不显示“未知”），
+ *   生成按钮也不因此禁用——拿不到数不等于用完了；
+ * - `used >= limit > 0` 才是真用完：一句「今日已用完（明日 0 点重置）」，按钮 disabled。
+ *
+ * 部署前的回包没有 `dailyAnalysis`：读不到就不出声（`unknown`），不猜一个 0 出来。
+ * ------------------------------------------------------------------ */
+
+export type DailyQuotaAccess = 'unread' | 'ok' | 'forbidden';
+export type DailyQuotaState = 'unread' | 'forbidden' | 'unknown' | 'unlimited' | 'available' | 'exhausted';
+
+export interface DailyQuota {
+  state: DailyQuotaState;
+  used?: number;
+  limit?: number;
+  resetAt?: string;
+}
+
+/** 「读不到额度」的两种性质：403 是权限（成员本该如此），其余是故障。 */
+export function usageForbidden(reason: unknown): boolean {
+  if (!reason || typeof reason !== 'object') return false;
+  const error = reason as { code?: unknown; status?: unknown };
+  return error.status === 403 || error.code === 'FORBIDDEN';
+}
+
+/** 每日次数只读平台字段；`limit = 0` = 不限。 */
+export function dailyQuota(usage: Usage | null | undefined, access: DailyQuotaAccess = 'ok'): DailyQuota {
+  if (access === 'forbidden') return { state: 'forbidden' };
+  if (access === 'unread') return { state: 'unread' };
+  const daily = usage?.dailyAnalysis;
+  const used = positive(daily?.used);
+  const limit = positive(daily?.limit);
+  if (used === undefined || limit === undefined) return { state: 'unknown' };
+  const resetAt = typeof daily?.resetAt === 'string' && daily.resetAt.trim() ? daily.resetAt.trim() : undefined;
+  const base = { used, limit, ...(resetAt ? { resetAt } : {}) };
+  if (limit === 0) return { state: 'unlimited', ...base };
+  if (used >= limit) return { state: 'exhausted', ...base };
+  return { state: 'available', ...base };
+}
+
+const DAILY_QUOTA_LABEL = '团队详评次数';
+
+/**
+ * 额度那一行。`null` = 一行都不渲染（403 / 读不到）：成员端不该被一个他无权看的数字继续困扰。
+ * 「今日已用完（明日 0 点重置）」里的「明日 0 点」是契约口径（`resetAt` = 次日零点）；
+ * 具体时刻放在 `title` 里，不把 ISO 印在人读的句子里。
+ */
+export function dailyQuotaLine(quota: DailyQuota): string | null {
+  switch (quota.state) {
+    case 'unlimited': return `${DAILY_QUOTA_LABEL}：不限`;
+    case 'available': return `${DAILY_QUOTA_LABEL}：已用 ${quota.used}/${quota.limit}`;
+    case 'exhausted': return `${DAILY_QUOTA_LABEL}：今日已用完（明日 0 点重置）`;
+    default: return null;
+  }
+}
+
+export function dailyQuotaBlocked(quota: DailyQuota): boolean {
+  return quota.state === 'exhausted';
+}
+
+/** 按钮的 `title`：只说已经被平台证实的那件事（当日次数用完 + 明日恢复）。 */
+export function dailyQuotaBlockedReason(quota: DailyQuota): string | null {
+  if (!dailyQuotaBlocked(quota)) return null;
+  return `${DAILY_QUOTA_LABEL}已用完：明日 0 点重置后恢复（平台口径）。`;
+}
+
 const DIMENSIONS: Array<[string, number]> = [['品类匹配', 30], ['场景/客户', 15], ['规模/预算', 15], ['资质门槛', 15], ['区域/服务', 10], ['时间/可投性', 10], ['竞争/历史', 5]];
 /** 可显示的评分档位；`excluded` 是状态不是分数档，永不进徽标/筛选项。 */
 export const SCORE_BANDS = ['strong', 'follow', 'watch', 'reject'] as const;
@@ -1219,6 +1294,26 @@ const SIMILAR_BASIS_ORDER: readonly SimilarBasisKey[] = ['category', 'region', '
 export const SIMILAR_BASIS_NEUTRAL = '该维度相近';
 /** `basis` 缺失或为空时的 tooltip：只陈述“平台没给”，不替平台推。 */
 export const SIMILAR_BASIS_MISSING = '平台未提供匹配依据';
+
+/**
+ * 同类中标区的台头文案。
+ *
+ * 只说「按相似度排序」与「全部历史」两件平台事实：**不暗示任何时间窗**
+ * （没有「近 3 个月」「今年」这类词），也不把一页说成全部（条数另说）。
+ */
+export const SIMILAR_HISTORY_CAPTION = '按相似度排序的全部历史';
+
+/**
+ * 「最近一家」：平台排在最前的那一行（`items[0]`，相似度最高），不自己排序。
+ * 中标人优先；没有中标人（`kind=tender`）时才退到标题。日期只写有值的那一半。
+ */
+export function similarLatestLine(row: SimilarCase | undefined): string | null {
+  if (!row) return null;
+  const who = row.winnerName?.trim() || row.title?.trim();
+  if (!who) return null;
+  const when = row.awardedAt ? formatWhen(row.awardedAt) : undefined;
+  return `最近一家：${when ? `${who} · ${when}` : who}`;
+}
 
 /** 一维 band → 措辞；未知 key 返回 null（不发明维度名）。 */
 export function basisWording(key: string, band: string): string | null {

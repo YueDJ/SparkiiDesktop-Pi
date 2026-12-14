@@ -21,6 +21,18 @@
 | 2026-12-13 | `apps/desktop/test/bid-writing-run-with-loading.test.ts` | `runWithLoading — 失败路径 > 先给错误，再收尾；返回 failed 而不是 reject`<br>``runWithLoading — 失败路径 > 调用点自己抛错也不会再漏出去（`void runWithLoading(...)` 不会变成 unhandled rejection）``<br>`runWithLoading — 卸载 / 取消守卫 > 卸载之后才失败：不写状态、不报错、不清 loading（连 onSettled 都不调）` | `apps/desktop/agents/bid-writing/surface/run-with-loading.ts:71`：删掉整个 `catch (reason) { … }` 分支共 7 行（`finally` 保留），让拒绝直接漏出去 | 红（3 failed / 9） | 有效：失败路径不再归一、`void runWithLoading(...)` 变成 unhandled rejection，卸载守卫那条也跟着红。 |
 | 2026-12-13 | `apps/desktop/test/tender-radar-page-gaps.test.tsx` | `page gaps · only the platform field produces them > never derives page gaps from pageCount when the platform sends no page field`<br>`page gaps · only the platform field produces them > keeps the platform order out of the copy: ascending pages with a Chinese separator` | `apps/desktop/agents/tender-radar/surface/model.ts` `attachmentGroup`：把 `const pagesWithoutText = pagesWithoutTextOf(chunks)` 换成「`pageCount` 减已出现页号」的减法兜底（即本次明确要禁止的实现） | 红（2 failed / 7） | 有效：`pageCount: 3` 而页面只有 `1,2`、**没有** `pagesWithoutText` 的那条立刻报 `expected [ '第 3 页没有可提取的文字' ] to deeply equal []`；升序顿号那条同时报成 `[ '第 2 页…' ]`（减法只认得「没出现」，不认得平台报的 5）。 |
 
+| 2026-12-14 | `apps/desktop/test/tender-radar-doc-shapes.test.tsx` | `原文 · 形状探测与 parity > renders the same content identically in both shapes`<br>`原文 · 形状探测与 parity > groups the same content the same way at the model layer`<br>`原文 · status 三值各有自己的话与出口 > …`（×2）<br>`原文 · contentGaps 与 pagesWithoutText 分两句、互不冒充 > …`（×2）<br>`两条独立事实 · 正文缺失 与 额度跳过 互不替代（契约 §1.5） > …`（×4） | `model.ts` `hasStructuredPages` 恒 `false`（新形状也按 chunk 页号渲染） | 红（4 failed / 13） | 有效：形状探测、parity、分区顺序三条同时红，新形状不再被当成旧形状。 |
+| 2026-12-14 | `apps/desktop/test/tender-radar-doc-shapes.test.tsx` | `原文 · status 三值各有自己的话与出口 > says “任何版本都没有正文” for missing …`<br>`… > says the old version stays unreadable for outdated …`<br>`两条独立事实 … > never turns a missing document into a budget-skip explanation` | `radar-detail.tsx` `OriginalEmpty`：`const status = document.status` 改成恒 `undefined`（三值退回一句话） | 红（3 failed / 13） | 有效：`missing`/`outdated` 两套文案与「看不到旧版内容」同时红。 |
+| 2026-12-14 | `apps/desktop/test/tender-radar-page-gaps.test.tsx` | `… > never derives page gaps from pageCount …`<br>`… > marks the page the platform reports …`<br>`原文 · contentGaps 与 pagesWithoutText 分两句、互不冒充 > shows the paragraph hole when only contentGaps is reported`<br>`… > keeps both sentences apart …` | `model.ts` `pagesWithoutTextOf` 改回 `pageCount − 已出现页号` 的减法兜底 | 红（4 failed / 20） | 有效：没有 `pagesWithoutText` 时凭空长出「第 3 页…」，反向断言同时红。 |
+| 2026-12-14 | `apps/desktop/test/tender-radar-doc-shapes.test.tsx`<br>`apps/desktop/test/tender-radar-document.test.tsx` | `原文 · 形状探测与 parity > renders the same content identically in both shapes`<br>`original document · legacy shape (no source) > renders page by page …` | `model.ts` `legacyGroups`：`title: number > 0 ? 第 N 页 : 公告正文` 改成恒「第 N 页」（旧行为） | 红（3 failed / 44） | 有效：`page=0` 的公告重新印成「第 0 页」，parity 与 legacy 用例同时抓。 |
+| 2026-12-14 | `apps/desktop/test/tender-radar-case-state.test.tsx` | `同类中标 · 条数与「最近一家」都读平台字段 > …`（×4）<br>`同类中标 · 四种「少」互不冒充 > renders a page that came back empty …` | `radar-detail.tsx`：不渲染 `cases-summary`（无 `page.total`、无「最近一家」） | 红（5 failed / 9） | 有效：条数、最近一家、无时间窗、服务端顺序、空页五条全红。 |
+| 2026-12-14 | `apps/desktop/test/tender-radar-case-state.test.tsx` | `同类中标 · 四种「少」互不冒充 > renders a page that came back empty while the platform still counts rows` | `radar-detail.tsx`：`items=[]` 时一律走 `cases-empty`（「没有找到同类中标记录」） | 红（1 failed / 9） | 有效：`total=197` 却说「没有」，反向断言即红。 |
+| 2026-12-14 | `apps/desktop/test/tender-radar-quota-boundaries.test.tsx` | `额度 · 三种边界只按平台字段读 > reads limit=0 as unlimited instead of “0 left”`<br>`详情页 · 额度行与生成按钮 > writes 不限 and keeps the button clickable when the limit is 0` | `model.ts` `dailyQuota`：`limit === 0` 改回 `state: unknown`（不显示「不限」） | 红（2 failed / 9） | 有效：`limit=0` 的语义只此一处，两处断言同时红。 |
+| 2026-12-14 | `apps/desktop/test/tender-radar-quota-boundaries.test.tsx` | `额度 … > says nothing at all for a member whose /v1/usage is 403`<br>`详情页 … > shows no quota line at all for the 403 case …`<br>`工作台 … > keeps the workspace quiet for a member whose /v1/usage is 403` | `model.ts` `dailyQuota`：`access === forbidden` 改成返回一行 `available 0/3` | 红（3 failed / 9） | 有效：403 一旦显示数字，成员端三条断言全红。 |
+| 2026-12-14 | `apps/desktop/test/tender-radar-quota-boundaries.test.tsx` | `额度 … > says “今日已用完（明日 0 点重置）” and blocks …`<br>`详情页 … > writes 今日已用完（明日 0 点重置）and disables the button …` | `model.ts` `dailyQuotaBlocked` 恒 `false`（用完也不禁用） | 红（2 failed / 9） | 有效：语义与按钮可用性两条同时红。 |
+| 2026-12-14 | `apps/desktop/test/tender-radar-quota-boundaries.test.tsx` | `工作台 · 成员端 403 不报错、不显示次数、按钮可用 > keeps the workspace quiet for a member whose /v1/usage is 403` | `index.tsx` `loadSettings`：403 也写 `额度暂不可用` 横幅 | 红（1 failed / 9） | 有效：成员端不该看到的错误横幅一出现就被抓。 |
+| 2026-12-14 | `apps/desktop/test/tender-radar-doc-shapes.test.tsx` | `两条独立事实 … > shows both facts, each in its own place, when the platform reports both`<br>`… > shows the budget reason in the warning area even when the document has a body`<br>`… > never turns a budget skip into “no version has a body”` | `model.ts` `evidenceBasis`：删掉 `skipped_budget` 那句（额度事实只剩团队详评区的 partial 提示） | 红（3 failed / 13） | 有效：两条事实必须两处都显示，少了依据区那一处立刻红。 |
+
 **无效候选：无。** 六个探针全部变红，且恢复后全部回绿（见文末「本次记录的环境」）。
 
 ## 红的样子（取证）
@@ -254,3 +266,18 @@ Tests  2 failed | 5 passed (7)
 - 2026-12-13 页级缺口（⑥）的探针在新分支 `YueDJ/feat-client-side-page`（基线 `4d5c7a47`）上跑：
   探针前 `7 passed (7)`，探针后 `2 failed | 5 passed (7)`，恢复后 `7 passed (7)`；
   探针结束后 `git diff` 只剩本轮的正向改动。
+
+
+## 2026-12-14 原文双形状 / 同类中标 / 额度边界（11 个探针）
+
+- 探针脚本：`scripts/mutation-probe-doc-shapes.sh`（每组探针 = 改一行 → 只跑目标文件 → 从备份恢复 → 再跑确认回绿）。
+- 基线：`main` `bf92b9a8` 之上；探针前四个目标文件一起跑 **33 passed**，全部恢复后仍 **33 passed**。
+- 结果：11/11 变红（failed 数见上表），恢复后全绿；`git status --porcelain` 无探针残留（`windows-sandbox` 的 exe 产物已 checkout 回原状）。
+- 红的样子（M6，`limit=0` 回「未知」）：
+
+```
+× reads limit=0 as unlimited instead of “0 left” 5ms
+× writes 不限 and keeps the button clickable when the limit is 0 40ms
+AssertionError: expected 'unknown' to be 'unlimited' // Object.is equality
+      Tests  2 failed | 7 passed (9)
+```

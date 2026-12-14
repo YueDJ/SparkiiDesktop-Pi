@@ -1,0 +1,17 @@
+{
+ "state": "live",
+ "baseUrl": "http://127.0.0.1:62579",
+ "displayName": "回放账号",
+ "email": "replay@local.test",
+ "source": "platform",
+ "expiresAt": "2027-01-01T00:00:00Z",
+ "features": {
+  "tenderRadar": true
+ },
+ "datasets": [],
+ "firstRun": false,
+ "remembered": true,
+ "deviceName": "DESKTOP-SC8O0L7 / YDJ",
+ "managed": true,
+ "managedSince": "2026-12-14T03:54:03.466Z"
+}

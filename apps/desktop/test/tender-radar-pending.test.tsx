@@ -20,7 +20,7 @@ function actions(): DetailActions {
     feedback: vi.fn(), saveNote: vi.fn(async () => undefined), deleteNote: vi.fn(async () => undefined),
     loadOriginal: vi.fn(async () => ({ tenderId: 'P1', pages: [] })),
     loadTimeline: vi.fn(async () => []),
-    loadCases: vi.fn(async () => []),
+    loadCases: vi.fn(async () => ({ items: [] })),
     readAttachment: vi.fn(async () => ({ name: 'x', bytes: new Uint8Array() })),
     openAttachment: vi.fn(async () => undefined), saveAttachment: vi.fn(async () => undefined),
     loadContact: vi.fn(async () => ({})), deleteContact: vi.fn(async () => undefined),

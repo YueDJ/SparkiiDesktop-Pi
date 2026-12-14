@@ -16,6 +16,7 @@ import {
   type SharedOpportunityResult,
   type SimilarCase,
   type SimilarCasesQuery,
+  type SimilarCasesResult,
   type SourceHealth,
   type TenderClaim,
   type TenderDetail,
@@ -39,7 +40,7 @@ import {
 } from './types.js';
 import { containsContactData } from './redaction.js';
 import {
-  normalizeDocument, normalizeSimilarCases, normalizeTender, normalizeTimeline,
+  normalizeDocument, normalizeSimilarCases, normalizeSimilarCasesPage, normalizeTender, normalizeTimeline, normalizeUsage,
 } from './normalize.js';
 
 export * from './types.js';
@@ -245,6 +246,20 @@ export class TenderRadarClient {
       .then(normalizeSimilarCases);
   }
 
+  /**
+   * 同一页，但把 `page.total` 一起带回来：界面要说「共 N 条」（按相似度序的全部历史）。
+   * 只要行、不要条数的调用方继续用 `getSimilarCases`。
+   */
+  getSimilarCasesPage(tenderId: string, options: SimilarCasesQuery = {}): Promise<SimilarCasesResult> {
+    const query: Record<string, string | number> = {
+      kind: SIMILAR_KIND_AWARD,
+      limit: options.limit ?? SIMILAR_PAGE_LIMIT,
+    };
+    if (options.cursor) query.cursor = options.cursor;
+    return this.request<unknown>({ ...this.read(`/v1/tenders/${this.id(tenderId)}/similar`, options), query })
+      .then(normalizeSimilarCasesPage);
+  }
+
   createAnalysis(
     tenderId: string,
     input: CreateAnalysisInput = { type: 'team' },
@@ -355,7 +370,7 @@ export class TenderRadarClient {
   }
 
   getUsage(options: TenderRadarRequestOptions = {}): Promise<Usage> {
-    return this.request<Usage>(this.read('/v1/usage', options));
+    return this.request<unknown>(this.read('/v1/usage', options)).then(normalizeUsage);
   }
 
   getMe(options: TenderRadarRequestOptions = {}): Promise<CurrentUser> {

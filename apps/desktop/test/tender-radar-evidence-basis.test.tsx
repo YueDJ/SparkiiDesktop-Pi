@@ -47,7 +47,7 @@ function detailActions(loadOriginal: () => Promise<TenderDocument>): DetailActio
   return {
     generate: vi.fn(), cancel: vi.fn(), export: vi.fn(), share: vi.fn(), claim: vi.fn(), status: vi.fn(),
     feedback: vi.fn(), saveNote: vi.fn(async () => undefined), deleteNote: vi.fn(async () => undefined),
-    loadOriginal: vi.fn(loadOriginal), loadTimeline: vi.fn(async () => []), loadCases: vi.fn(async () => []),
+    loadOriginal: vi.fn(loadOriginal), loadTimeline: vi.fn(async () => []), loadCases: vi.fn(async () => ({ items: [] })),
     readAttachment: vi.fn(async () => ({ name: 'x', bytes: new Uint8Array() })),
     openAttachment: vi.fn(async () => undefined), saveAttachment: vi.fn(async () => undefined),
     loadContact: vi.fn(async () => ({})), deleteContact: vi.fn(async () => undefined),
@@ -88,26 +88,28 @@ describe('evidence basis · priority ladder', () => {
     await openOriginal();
     const line = basis();
     expect(line.textContent).toContain('本次未读取原文（今日正文抓取额度已用完）');
-    // 主行只有一句话；“平台没有原文”是另一件事，只能出现在 tooltip 里。
-    expect(line.textContent).not.toContain('平台还没有');
+    // 主行只有一句话；“任何版本都没有正文”是另一件事，只能出现在 tooltip 里。
+    expect(line.textContent).not.toContain('任何版本都没有正文');
     const tooltip = line.getAttribute('title') ?? '';
     expect(tooltip).toContain('本次未读取原文（今日正文抓取额度已用完）');
-    expect(tooltip).toContain('平台还没有这条商机的原文');
-    expect(tooltip.indexOf('本次未读取原文')).toBeLessThan(tooltip.indexOf('平台还没有'));
+    expect(tooltip).toContain('任何版本都没有正文');
+    expect(tooltip.indexOf('本次未读取原文')).toBeLessThan(tooltip.indexOf('任何版本都没有正文'));
   });
 
-  it('says the platform has no original instead of claiming nothing is missing', async () => {
+  it('says no version has a body instead of claiming nothing is missing', async () => {
     renderBasis(analysisOf(), documentOf({ status: 'missing' }));
     await openOriginal();
-    expect(basis().textContent).toContain('平台还没有这条商机的原文');
+    expect(basis().textContent).toContain('任何版本都没有正文');
     expect(basis().textContent).not.toContain('未发现缺失');
   });
 
   it('separates an outdated document from a missing one', async () => {
     renderBasis(analysisOf(), documentOf({ status: 'outdated' }));
     await openOriginal();
-    expect(basis().textContent).toContain('公告已更新，正文还没重新抓取');
-    expect(basis().textContent).not.toContain('平台还没有');
+    expect(basis().textContent).toContain('当前版本没有正文，旧版本有');
+    // 契约 §1.4：旧版本的内容不下发，所以还要说清“我们看不到旧版内容”。
+    expect(basis().textContent).toContain('我们这边看不到旧版内容');
+    expect(basis().textContent).not.toContain('任何版本都没有正文');
   });
 
   it('uses the platform gap count, not a locally guessed number', async () => {

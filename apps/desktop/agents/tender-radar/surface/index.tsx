@@ -25,9 +25,9 @@ import { useBidImport } from './components/use-bid-import.js';
 import { PersonalStore } from './personal-store.js';
 import { sessionDisplayName, relativeTimeLabel } from '../../../src/session-display-name.js';
 import {
-  DEFAULT_FILTERS, LOCAL_STATUS_NAMES, analysisQuota, buildViewSnapshot, containsContactData, contextOptions, contextSwitchNote, daysLeft, filterOpportunities, formatWhen,
-  isPrivate, localExport, parseAnnouncementLocally, partialNotice, quotaFailureCopy, quotaScopeNote, quotaWarning, redactContactData, safeFilename, scoreLocally, summarizeFilters, teamAttachments,
-  type ContextMode, type Filters, type LocalAttachment, type LocalFollowUpStatus, type Opportunity, type PersonalNote, type PrivacyFlags,
+  DEFAULT_FILTERS, LOCAL_STATUS_NAMES, analysisQuota, buildViewSnapshot, containsContactData, contextOptions, contextSwitchNote, dailyQuota, daysLeft, filterOpportunities, formatWhen,
+  isPrivate, localExport, parseAnnouncementLocally, partialNotice, quotaFailureCopy, quotaScopeNote, quotaWarning, redactContactData, safeFilename, scoreLocally, summarizeFilters, teamAttachments, usageForbidden,
+  type ContextMode, type DailyQuotaAccess, type Filters, type LocalAttachment, type LocalFollowUpStatus, type Opportunity, type PersonalNote, type PrivacyFlags,
   type PrivateOpportunity,
 } from './model.js';
 import { privacyTransition } from './privacy-session.js';
@@ -140,6 +140,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [modeLabel, setModeLabel] = useState<'mock' | 'live' | null>(null);
   const [news, setNews] = useState<NewsItem[]>([]);
   const [usage, setUsage] = useState<Usage | null>(null);
+  /** `/v1/usage` 的三种状态：`forbidden` = 普通成员（403，不报错、不显示次数）。 */
+  const [usageAccess, setUsageAccess] = useState<DailyQuotaAccess>('unread');
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [manualOpen, setManualOpen] = useState(false);
   const [modal, setModal] = useState<ModalState>(null);
@@ -378,15 +380,22 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
 
   const loadSettings = useCallback(async () => {
     const client = apiRef.current.client;
-    try {
-      const [usageResult, newsResult] = await Promise.all([client.getUsage(), client.listNews()]);
-      if (!mounted.current) return;
-      setUsage(usageResult);
-      setNews(newsResult);
-      setSettingsError(null);
-    } catch (reason) {
-      if (mounted.current) setSettingsError(`额度与动态暂不可用：${describeError(reason)}`);
+    // 额度与动态分开取：`/v1/usage` 只给管理员（普通成员 403），它失败不该把动态一起拖下水。
+    const [usageResult, newsResult] = await Promise.allSettled([client.getUsage(), client.listNews()]);
+    if (!mounted.current) return;
+    if (usageResult.status === 'fulfilled') {
+      setUsage(usageResult.value); setUsageAccess('ok');
+    } else if (usageForbidden(usageResult.reason)) {
+      // 403 是权限，不是错误：成员端不显示次数、不报错、不禁用按钮。
+      setUsage(null); setUsageAccess('forbidden');
+    } else {
+      setUsage(null); setUsageAccess('unread');
     }
+    if (newsResult.status === 'fulfilled') setNews(newsResult.value);
+    // 只把真正的故障写成错误横幅：额度 403 不进这里。
+    if (usageResult.status === 'rejected' && !usageForbidden(usageResult.reason)) setSettingsError(`额度暂不可用：${describeError(usageResult.reason)}`);
+    else if (newsResult.status === 'rejected') setSettingsError(`动态暂不可用：${describeError(newsResult.reason)}`);
+    else setSettingsError(null);
   }, []);
   const load = useCallback(async () => {
     const privacyRevision = privacyRevisionRef.current;
@@ -1247,7 +1256,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     status: (item, next) => void status(item, next), feedback: (item, worth) => void feedback(item, worth), saveNote, deleteNote,
     loadOriginal: (item) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getTenderDocument(item.id),
     loadTimeline: (item) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getTenderTimeline(item.id),
-    loadCases: (item) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getSimilarCases(item.id),
+    loadCases: (item) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getSimilarCasesPage(item.id),
     loadContact: (ownerId) => storeRef.current.readContact(ownerId), deleteContact: deleteLocalContact,
     readAttachment,
     openAttachment: async (item, attachmentId) => { const file = await readAttachment(item, attachmentId); await openInPlace(file.name, file.bytes); },
@@ -1304,7 +1313,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     />
     {settingsError ? <div className="state-banner error settings-banner" role="alert">{settingsError}</div> : null}
     <div className="radar-workspace"><div className="radar-content">
-      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} imported={importedRows} onOpenImported={openImportedRow} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} bidSlot={bidSlot} /></>}
+      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} imported={importedRows} onOpenImported={openImportedRow} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={progress} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} bidSlot={bidSlot} quota={dailyQuota(usage, usageAccess)} /></>}
     </div>
     {/* 收起态不用 display:none：面板继续参与布局，聊天里的滚动/测量（自动贴底、消息高度）
         才不会因为开关而失真。可见性交给 CSS 的 visibility + 位移，交互交给 inert。 */}

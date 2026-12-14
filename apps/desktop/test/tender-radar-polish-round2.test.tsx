@@ -127,7 +127,7 @@ function detailActions(overrides: Partial<DetailActions> = {}): DetailActions {
   return {
     generate: noop, cancel: noop, export: noop, share: noop, claim: noop, status: noop, feedback: noop,
     saveNote: vi.fn(async () => undefined), deleteNote: vi.fn(async () => undefined),
-    loadOriginal: vi.fn(async () => ({ tenderId: 'T-1', pages: [] })), loadTimeline: vi.fn(async () => []), loadCases: vi.fn(async () => []),
+    loadOriginal: vi.fn(async () => ({ tenderId: 'T-1', pages: [] })), loadTimeline: vi.fn(async () => []), loadCases: vi.fn(async () => ({ items: [] })),
     readAttachment: vi.fn(async () => ({ name: '演示需求.pdf', bytes: new Uint8Array([1, 2, 3]) })),
     openAttachment: vi.fn(async () => undefined), saveAttachment: vi.fn(async () => undefined),
     loadContact: vi.fn(async () => ({})), deleteContact: vi.fn(async () => undefined),

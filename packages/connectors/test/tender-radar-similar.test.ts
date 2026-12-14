@@ -124,3 +124,39 @@ describe('similar awards · demo transport', () => {
     expect(rows[0].basis?.map((entry) => entry.band)).toEqual(['overlap', 'same_province', 'near']);
   });
 });
+
+/**
+ * `page.total` 是「按相似度序的全部历史条数」：界面要说「共 N 条」。
+ * 缺失 = 老服务端没给（`undefined`），**不许**拿已返回的行数充当前——那会把「只拿到一页」
+ * 说成「一共就这么些」。回包直接是数组（老形状）时同样没有 `total`。
+ */
+describe('similar awards · page total', () => {
+  it('carries the platform total next to the rows', async () => {
+    const { client } = harness(async () => ok({
+      items: [{ id: 'c1', kind: 'award', title: '同类中标', similarity: 0.9, summary: '' }],
+      page: { cursor: 'bzoyMA', hasMore: true, total: 197 },
+    }));
+
+    const page = await client.getSimilarCasesPage('T-1');
+    expect(page.items.map((row) => row.id)).toEqual(['c1']);
+    expect(page.total).toBe(197);
+    expect(page.hasMore).toBe(true);
+    expect(page.cursor).toBe('bzoyMA');
+  });
+
+  it('leaves the total undefined when the platform does not count the history', async () => {
+    const arrayShaped = await new TenderRadarClient({ transport: {
+      request: async <_T>() => ok([{ id: 'c1', kind: 'award', title: '老形状', similarity: 0.5, summary: '' }] as unknown as _T),
+      subscribe: async function* () { yield { data: {} }; },
+    } as TenderRadarTransport }).getSimilarCasesPage('T-1');
+
+    expect(arrayShaped.items).toHaveLength(1);
+    // 一页 1 条 ≠ 全部 1 条。
+    expect(arrayShaped).not.toHaveProperty('total');
+  });
+
+  it('reads a numeric total sent as a string without inventing one', async () => {
+    const { client } = harness(async () => ok({ items: [], page: { hasMore: false, total: '37' } }));
+    expect((await client.getSimilarCasesPage('T-1')).total).toBe(37);
+  });
+});

@@ -8,8 +8,8 @@
  * older server must not crash the page.
  */
 import type {
-  DocumentPage, Money, ScoreUnavailable, ScoreUnavailableCode, SimilarBasis, SimilarBasisKey, SimilarCase, Tender,
-  TenderAward, TenderDetail, TenderDocument, TenderFacts, TenderTimelineItem, TenderVersion, TimelineKind,
+  DocumentPage, Money, ScoreUnavailable, ScoreUnavailableCode, SimilarBasis, SimilarBasisKey, SimilarCase, SimilarCasesResult, Tender,
+  TenderAward, TenderDetail, TenderDocument, TenderFacts, TenderTimelineItem, TenderVersion, TimelineKind, Usage,
 } from './types.js';
 
 const TIMELINE_KINDS: ReadonlySet<string> = new Set<TimelineKind>([
@@ -408,4 +408,50 @@ export function normalizeSimilarCases(raw: unknown): SimilarCase[] {
   return items
     .map(normalizeSimilarCase)
     .filter((item): item is SimilarCase => item !== null);
+}
+
+/**
+ * `/similar` 的一页：行 + `page.total`。
+ *
+ * `total` 只读平台字段（按相似度序的全部历史条数）；缺失就是老服务端没给，
+ * 不拿已返回的行数充当前 —— 那是把「只拿到一页」说成「一共就这么些」。
+ * 回包直接是数组（老形状）时同样没有 `total`。
+ */
+export function normalizeSimilarCasesPage(raw: unknown): SimilarCasesResult {
+  const items = normalizeSimilarCases(raw);
+  const page = record(record(raw).page);
+  const total = typeof page.total === 'number' && Number.isFinite(page.total) ? page.total : Number(page.total);
+  return {
+    items,
+    ...(Number.isFinite(total) ? { total } : {}),
+    ...(typeof page.hasMore === 'boolean' ? { hasMore: page.hasMore } : {}),
+    ...(text(page.cursor) ? { cursor: text(page.cursor) } : {}),
+  };
+}
+
+/**
+ * `/v1/usage`：只把 `dailyAnalysis` 里的数字归一，其余字段原样透传（界面只用那几项）。
+ *
+ * 契约 §14.2：`limit = 0` **表示不限**，所以 0 是合法值，不能当「缺字段」扔掉；
+ * `resetAt` 是次日零点，可选（老回包没有）。部署前的回包没有 `dailyAnalysis` 整块 —— 原样缺失。
+ */
+export function normalizeUsage(raw: unknown): Usage {
+  const source = record(raw);
+  const daily = record(source.dailyAnalysis);
+  const used = typeof daily.used === 'number' ? daily.used : Number(daily.used);
+  const limit = typeof daily.limit === 'number' ? daily.limit : Number(daily.limit);
+  const hasDaily = Number.isFinite(used) && Number.isFinite(limit);
+  const rest = { ...(source as unknown as Usage) };
+  if (!hasDaily) {
+    delete (rest as { dailyAnalysis?: unknown }).dailyAnalysis;
+    return rest;
+  }
+  return {
+    ...rest,
+    dailyAnalysis: {
+      used,
+      limit,
+      ...(text(daily.resetAt) ? { resetAt: text(daily.resetAt) } : {}),
+    },
+  } as Usage;
 }

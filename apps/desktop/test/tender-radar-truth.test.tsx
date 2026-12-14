@@ -356,7 +356,7 @@ function actions(timeline: TenderTimelineItem[] = [], document: TenderDocument |
     generate: vi.fn(), cancel: vi.fn(), export: vi.fn(), share: vi.fn(), claim: vi.fn(), status: vi.fn(), feedback: vi.fn(),
     saveNote: vi.fn(async () => undefined), deleteNote: vi.fn(async () => undefined),
     loadOriginal: vi.fn(async () => document ?? { tenderId: base.id, pages: [] }),
-    loadTimeline: vi.fn(async () => timeline), loadCases: vi.fn(async () => []),
+    loadTimeline: vi.fn(async () => timeline), loadCases: vi.fn(async () => ({ items: [] })),
     readAttachment: vi.fn(async () => ({ name: 'x', bytes: new Uint8Array() })),
     openAttachment: vi.fn(async () => undefined), saveAttachment: vi.fn(async () => undefined),
     loadContact: vi.fn(async () => ({})), deleteContact: vi.fn(async () => undefined),
@@ -422,8 +422,9 @@ describe('first screen · known data is rendered, not “optimised away”', () 
     renderDetail({}, [], doc);
     fireEvent.click(screen.getByRole('tab', { name: '招标原文' }));
     const empty = await screen.findByTestId('original-empty');
-    const scope = within(empty).getByTestId('document-scope');
-    expect(scope.textContent).toContain('平台还没有抓取这条商机的原文');
+    // 契约 §1.4 的 `missing`：任何版本都没有正文（不是“可能只包含部分内容”那种暗示）。
+    expect(empty.textContent).toContain('任何版本都没有正文');
+    expect(empty.getAttribute('data-document-status')).toBe('missing');
     expect(document.body.textContent).not.toContain('可能只包含部分内容');
     expect(document.body.textContent).not.toContain('原文可能不全');
   });
