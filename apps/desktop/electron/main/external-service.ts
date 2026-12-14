@@ -73,18 +73,6 @@ export interface ExternalServiceDefinition {
     confirm(summary: string): Promise<boolean>;
   }): Promise<ConnectorRequestResult>;
   configRole?: 'admin';
-  /** Optional service-owned catalogue checked before any target id reaches the network. */
-  targetCatalog?(owner: string): Promise<{ ok: true; ids: readonly string[] } | { ok: false; error: { code: string; message: string } }>;
-  /**
-   * Actions whose target is authorized by the server-side `GET /v1/tenders/:id` check alone.
-   * The local catalogue only lists tenders this desktop itself shared, so it is the right pre-filter
-   * only for writes to local private data; team data is authorized by the server (id echo +
-   * `privacy === 'team'`, and the service's own binding checks). Entries are bare action ids or tool
-   * names — the same write reached from the renderer and from the assistant keeps one spelling, the
-   * `renderer:` / `renderer-execute:` / `approval:` prefix and the `:context-files` suffix are
-   * stripped before matching. An action missing here keeps the catalogue pre-filter.
-   */
-  targetCatalogExemptActions?: readonly string[];
   /** Name of the immutable target argument revalidated at proposal execution. */
   targetArgument?: string;
   /** Optional main-owned bytes fetched from an already verified team target for cross-agent handoff. */
@@ -990,33 +978,9 @@ export class ExternalServiceHub {
     return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(value) && !/^[A-Za-z]:/.test(value);
   }
 
-  /**
-   * `renderer:<action>` (pre-confirm), `renderer-execute:<action>` (post-confirm), `approval:<tool>`
-   * (frozen-proposal re-check) and `<action>:context-files` (the handoff re-check) all name the same
-   * write action; the prefix/suffix only says which path is asking. The catalogue pre-filter is per
-   * action, not per path: if it were per path, a tool whose name is also an action (`tender.claim`)
-   * would be allowed when called directly and denied when the same call came through the approval
-   * inbox, and `bid.create_project` would pass its first check and fail the handoff one.
-   */
-  private targetCatalogExempt(serviceId: string, action: string): boolean {
-    const exempt = this.service(serviceId).targetCatalogExemptActions;
-    const bare = action.replace(/^(?:renderer-execute|renderer|approval):/, '').replace(/:context-files$/, '');
-    return Array.isArray(exempt) && exempt.includes(bare);
-  }
-
   private async teamTarget(owner: string, serviceId: string, targetTenderId: string, action: string): Promise<{ ok: true; target: Record<string, unknown> } | { ok: false; error: { code: string; message: string } }> {
     try {
       if (!this.safeTargetId(targetTenderId)) throw new Error('invalid target tender id');
-      const catalogRequired = this.service(serviceId).targetCatalog && !this.targetCatalogExempt(serviceId, action);
-      if (catalogRequired) {
-        const catalog = await this.service(serviceId).targetCatalog!(owner);
-        if (!catalog.ok || !catalog.ids.includes(targetTenderId)) {
-          await this.audit(owner, 'target.unknown_denied', serviceId, 'denied', { action, targetTenderId }).catch(() => undefined);
-          return catalog.ok
-            ? { ok: false, error: { code: 'TARGET_UNKNOWN', message: 'target is not in the known team catalogue' } }
-            : catalog;
-        }
-      }
       const role = await this.externalRole(owner, serviceId);
       if (!role.ok) return role;
       const result = await this.transportRequest(owner, serviceId, { method: 'GET', path: `/v1/tenders/${encodeURIComponent(targetTenderId)}` });
@@ -1057,7 +1021,7 @@ export class ExternalServiceHub {
 
   /**
    * 导入命令的服务端复核（PR-2 / plan §6-C1-1）：**整条链只走这上一次**。
-   * 语义与 `teamTarget` 逐字一致（目录门 + 角色 + `GET /v1/tenders/:id` 回等 id
+   * 语义与 `teamTarget` 逐字一致（角色 + `GET /v1/tenders/:id` 回等 id
    * 且 `privacy === 'team'` + 同语义审计），只是把 target 交回去给调用方复用，
    * 不再要求调用方重复验证（今天那条链是 3 次 `/v1/me` + 3 次 `/v1/tenders`）。
    */

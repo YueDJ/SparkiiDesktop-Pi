@@ -27,12 +27,12 @@ export function createTenderRadarLocalExecutor(store: AgentDataService, sessions
       const entry = snapshots.get(owner);
       // Absence is a *successful* read of the screen state: the connector read path
       // flattens error codes to CONNECTOR_DENIED, so a code could never reach the model.
-      if (!entry) return { ok: true, data: { available: false, reason: 'surface-not-open', hint: 'the radar surface is not open in this session; use tender.search' } };
+      if (!entry) return { ok: true, data: { available: false, reason: 'surface-not-open', hint: 'the radar surface is not open in this session; say you could not see the screen' } };
       // Main decides what is private: the renderer's `private` flag is a hint, not
       // authority. Local manual opportunities are the only independent source.
       const privateIds = new Set(current.data.manual.map((item) => item.id));
       const snapshot = sanitizeViewSnapshot(entry.snapshot, flags, { revision: entry.revision, capturedAt: entry.capturedAt }, privateIds);
-      if (!snapshot) return { ok: true, data: { available: false, reason: 'invalid-snapshot', hint: 'use tender.search' } };
+      if (!snapshot) return { ok: true, data: { available: false, reason: 'invalid-snapshot', hint: 'say you could not see the screen' } };
       return { ok: true, data: snapshot };
     }
     if (!['personal.notes.get', 'personal.notes.save', 'personal.manual.update', 'personal.followup'].includes(toolName)) return undefined;

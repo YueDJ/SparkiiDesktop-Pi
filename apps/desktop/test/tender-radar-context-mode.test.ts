@@ -77,6 +77,41 @@ describe('view.snapshot 的 contextMode', () => {
     expect(snapshot.selected?.id).toBe(items[0]!.id);
   });
 
+  it("'list' 无选中时仍带可见窗口行，selected 为 null", () => {
+    const snapshot = buildViewSnapshot({
+      filters: DEFAULT_FILTERS, visible: items, selected: null, counts, privacy: privacyOff,
+      contextMode: 'list', ui: { view: 'list', offline: false, mode: 'mock', chatOpen: true },
+    });
+    expect(snapshot.contextMode).toBe('list');
+    expect(snapshot.selected).toBeNull();
+    expect(snapshot.visible.map((row) => row.id)).toEqual(items.map((item) => item.id));
+    const sanitized = sanitizeViewSnapshot(snapshot, privacyOff)!;
+    expect(sanitized.contextMode).toBe('list');
+    expect(sanitized.selected).toBeNull();
+    expect(sanitized.visible.length).toBe(items.length);
+  });
+
+  it("'tender' 且选中项失效或被隐私规则剔除时仍带 visible[]，selected=null 且不编造锚点", () => {
+    const privateSelected = {
+      kind: 'private', id: 'M-9', title: '我的私有机密', region: '深圳', category: '直饮水',
+      status: 'new', createdAt: '', updatedAt: '', attachments: [], timeline: [],
+    } as unknown as Opportunity;
+    const renderer = buildViewSnapshot({
+      filters: DEFAULT_FILTERS, visible: items, selected: privateSelected, counts, privacy: privacyOff,
+      contextMode: 'tender', ui: { view: 'detail', offline: false, mode: 'mock', chatOpen: true },
+    });
+    expect(renderer.contextMode).toBe('tender');
+    expect(renderer.selected).toBeNull();
+    expect(renderer.visible.length).toBeGreaterThan(0);
+    const sanitized = sanitizeViewSnapshot(renderer, privacyOff)!;
+    expect(sanitized.contextMode).toBe('tender');
+    expect(sanitized.selected).toBeNull();
+    expect(sanitized.visible.map((row) => row.id)).toEqual(items.map((item) => item.id));
+    expect(sanitized).not.toHaveProperty('anchor');
+    expect(sanitized).not.toHaveProperty('lastOpened');
+    expect(JSON.stringify(sanitized)).not.toContain('我的私有机密');
+  });
+
   it("'none' 推空内容而不是停推：selected=null、visible=[]、计数照留", () => {
     const snapshot = buildViewSnapshot({
       filters: { ...DEFAULT_FILTERS, category: '直饮水' }, visible: items, selected: items[0]!, counts, privacy: privacyOff,
@@ -85,9 +120,10 @@ describe('view.snapshot 的 contextMode', () => {
     expect(snapshot.contextMode).toBe('none');
     expect(snapshot.selected).toBeNull();
     expect(snapshot.visible).toEqual([]);
-    // 行与筛选都是“内容”，一律不带；计数与 ui/privacy 是状态，照发。
+    // 行与筛选都是“内容”，一律不带；计数、范围、ui/privacy 是状态，照发。
     expect(snapshot.filters).toEqual({});
     expect(snapshot.counts).toEqual(counts);
+    expect(snapshot.scope).toBe('all');
     expect(snapshot.ui).toMatchObject({ view: 'detail', mode: 'mock', chatOpen: true });
     expect(snapshot.privacy).toEqual(privacyOff);
     expect(JSON.stringify(snapshot)).not.toContain(items[0]!.title);
@@ -117,5 +153,48 @@ describe('view.snapshot 的 contextMode', () => {
     const sanitized = sanitizeViewSnapshot(legacy, privacyOff)!;
     expect(sanitized.contextMode).toBe('list');
     expect(sanitized.visible.length).toBeGreaterThan(0);
+  });
+});
+
+describe('visible 窗口与截断', () => {
+  it('40+ 行里剔除私有行后只给前 30 行：truncated/counts 如实，且行序不与屏幕行号对齐', () => {
+    const privateAt = new Set([5, 10, 15, 20, 25, 30, 35, 40]);
+    const raw = Array.from({ length: 45 }, (_, index) => ({
+      id: `T-${index}`,
+      title: `商机 ${index}`,
+      kind: privateAt.has(index) ? 'private' : 'announcement',
+      ...(privateAt.has(index) ? { status: 'new' } : { privacy: 'team', buyer: '采购单位', region: '广州', category: '直饮水', publishedAt: '', updatedAt: '', version: 1, sources: [], summary: '', hasDetail: false }),
+    })) as unknown as Opportunity[];
+    const modelCounts: ViewSnapshotCounts = { visible: 37, total: 37, strong: 0, dueWithin7d: 0, following: 0 };
+    const renderer = buildViewSnapshot({
+      filters: DEFAULT_FILTERS, visible: raw, selected: null, counts: modelCounts, privacy: privacyOff,
+      contextMode: 'list', ui: { view: 'list', offline: false, mode: 'live', chatOpen: true },
+    });
+    const snapshot = sanitizeViewSnapshot(renderer, privacyOff)!;
+    expect(snapshot.visible).toHaveLength(30);
+    expect(snapshot.truncated).toBe(true);
+    expect(snapshot.counts.visible).toBe(37);
+    expect(snapshot.visible.every((row) => row.id !== 'T-5' && row.id !== 'T-40')).toBe(true);
+    // T-11 is at screen/list index 11, but index 9 in the model window because T-5 and T-10 were removed.
+    expect(snapshot.visible[9]?.id).toBe('T-11');
+    expect(snapshot.visible[29]?.id).toBe('T-36');
+    expect(snapshot.visible.some((row) => row.id === 'T-37')).toBe(false);
+  });
+
+  it('主进程在 privateIds 剔除后重排窗口，不把屏幕行号当索引', () => {
+    const rows = Array.from({ length: 34 }, (_, index) => ({
+      id: `T-${index}`, title: `商机 ${index}`, hasDetail: false,
+      ...(index === 1 ? { private: true as const } : {}),
+    }));
+    const sanitized = sanitizeViewSnapshot(
+      { visible: rows, counts: { visible: 34, total: 34, strong: 0, dueWithin7d: 0, following: 0 } },
+      privacyOff,
+    )!;
+    expect(sanitized.visible).toHaveLength(30);
+    expect(sanitized.truncated).toBe(true);
+    expect(sanitized.visible[0]?.id).toBe('T-0');
+    expect(sanitized.visible[1]?.id).toBe('T-2');
+    expect(sanitized.visible.some((row) => row.id === 'T-1')).toBe(false);
+    expect(sanitized.visible[29]?.id).toBe('T-30');
   });
 });

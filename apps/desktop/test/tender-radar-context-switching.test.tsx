@@ -375,6 +375,40 @@ describe('上下文 chip', () => {
 });
 
 describe('contextMode 进快照', () => {
+  it('列表态无选中：快照带当前列表窗口行与 selected:null，改筛选立即重推', async () => {
+    const { sparkii } = mockWindow();
+    await openPanel(480);
+    const snapshots = () => sparkii.connectorLocalAction.mock.calls
+      .filter((call) => call[1] === 'view.snapshot')
+      .map((call) => (call[2] as { snapshot: Record<string, unknown> }).snapshot);
+    await waitFor(() => expect(snapshots().length).toBeGreaterThan(0));
+    const initial = snapshots().at(-1)!;
+    expect(initial.contextMode).toBe('list');
+    expect(initial.selected).toBeNull();
+    expect((initial.visible as unknown[]).length).toBeGreaterThan(0);
+
+    const before = snapshots().length;
+    fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '医院' } });
+    await waitFor(() => expect(snapshots().length).toBeGreaterThan(before), { timeout: 3000 });
+    const after = snapshots().at(-1)!;
+    expect((after.filters as { q?: string }).q).toBe('医院');
+    expect((after.visible as unknown[]).length).toBeLessThan((initial.visible as unknown[]).length);
+    expect(after.selected).toBeNull();
+  });
+
+  it("打开商机后 'tender' 快照仍带 visible[] 与选中项", async () => {
+    const { sparkii } = mockWindow();
+    await openPanel(480);
+    fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
+    await screen.findByRole('heading', { name: '[演示] 某园区直饮水设备采购' });
+    const latest = () => sparkii.connectorLocalAction.mock.calls
+      .filter((call) => call[1] === 'view.snapshot')
+      .map((call) => (call[2] as { snapshot: Record<string, unknown> }).snapshot).at(-1)!;
+    await waitFor(() => expect(latest().contextMode).toBe('tender'), { timeout: 3000 });
+    expect(latest().selected).toMatchObject({ id: 'demo-tender-001' });
+    expect((latest().visible as unknown[]).length).toBeGreaterThan(0);
+  });
+
   it("'none' 时推空内容：selected=null、visible 为空、计数照留；心跳照发", async () => {
     const { sparkii } = mockWindow();
     // 只截 60 秒那条心跳，别让别的定时器在用例里乱动 DOM。

@@ -193,6 +193,8 @@ export function mapPlatformFailure(code: string): { code: BidImportCode; retryab
     case 'IDENTITY_DENIED':
     case 'FORBIDDEN':
       return { code: 'ROLE_DENIED', retryable: false };
+    // TARGET_UNKNOWN / TARGET_CATALOG_UNAVAILABLE are legacy/defensive mappings (not produced by
+    // the removed local catalogue gate); keep NOT_FOUND distinct from rejected targets.
     case 'TARGET_UNKNOWN':
     case 'TARGET_CATALOG_UNAVAILABLE':
     case 'NOT_FOUND':

@@ -14,7 +14,7 @@ const target = {
 export const TENDER_RADAR_TOOL_DECLARATIONS: readonly ExternalToolDefinition[] = [
   {
     name: 'tender.search',
-    description: 'Search current team tenders. Private manual opportunities are never included. Free-text q, category, region and cursor are disabled while private context is enabled.',
+    description: 'Search current team tenders. Use this only when the radar view snapshot is not enough (rows outside the 30-row window) or the user wants to search off-screen tenders; rows visible in radar.view.get can be read directly by id without searching. Private manual opportunities are never included. Free-text q, category, region and cursor are disabled while private context is enabled; that denial means search is limited, not that the tender does not exist.',
     params: {
       type: 'object', additionalProperties: false,
       properties: {
@@ -33,14 +33,14 @@ export const TENDER_RADAR_TOOL_DECLARATIONS: readonly ExternalToolDefinition[] =
   },
   {
     name: 'tender.get',
-    description: 'Read the current team tender by its exact targetTenderId.',
+    description: 'Read the current team tender by targetTenderId. Any team tender id shown in the radar.view.get snapshot (`visible[]`) or already recommended/identified in this conversation can be read directly, even when `selected` is null: never ask the user to select a row first. Server-side verification decides access; if reading fails, explain the message honestly without guessing its cause.',
     params: target,
     sideEffect: 'read',
     host: 'main',
   },
   {
     name: 'analysis.get',
-    description: 'Read the current shared team analysis for an exact team targetTenderId.',
+    description: 'Read the current shared team analysis for a team targetTenderId. Use the id from `radar.view.get` `visible[]` or the row recommended/identified in this conversation; `selected` is only the UI selection and is not required (null still allows reading).',
     params: target,
     sideEffect: 'read',
     host: 'main',
@@ -185,7 +185,7 @@ export const TENDER_RADAR_TOOL_DECLARATIONS: readonly ExternalToolDefinition[] =
     // HTTP transport and main owns both the store and the privacy re-check.
     name: 'radar.view.get',
     local: true,
-    description: 'Read what the user currently sees in the tender radar surface: active scope and filters, the first 30 visible tenders (`counts.visible` is the full matching count; `truncated` says rows were cut), the selected tender with its report version, `ageMs`, and the persisted privacy switches. Team rows only unless private context is enabled. Call this before answering anything about "当前/这个商机/列表里/我筛出来的". Returns { available: false, reason } when the radar surface is not open; fall back to tender.search then and say you could not see the screen.',
+    description: 'Read what the user currently sees in the tender radar surface: active scope, filters, counts, the visible window (`visible[]`, at most 30 rows from the currently loaded/filtered list; the screen can show up to 100 rows, so this is only a window, not the full table), `truncated`, `counts.visible` (full matching count), `selected` (UI selection; may be null and is not a prerequisite for reading), `contextMode`, `ageMs`, and persisted privacy switches. Private rows are removed when privacy switches are off, so row order may not match screen row numbers: never refer to screen row numbers or treat the window as the whole list; rows outside the window require the user to select one or narrow filters. `contextMode`: `list` = list context; `tender` = detail context where `visible[]` is still provided and `selected` may be null (then use list context or ask the user for the title; do not assume a recently opened row); `none` = user withheld context, so `visible`/`selected`/`filters` are empty while `counts`/`scope`/`privacy` remain and earlier history is not erased. Call this before answering anything about the current screen/list/this tender. Returns { available: false, reason } when the radar surface is not open: say you could not see the screen and do not guess.',
     params: { type: 'object', additionalProperties: false, properties: {} },
     sideEffect: 'read',
     host: 'main',

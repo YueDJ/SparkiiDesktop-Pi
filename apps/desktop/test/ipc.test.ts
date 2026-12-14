@@ -4386,6 +4386,68 @@ describe('ipc provider handlers', () => {
     expect(out).toMatchObject({ ok: false, error: { code: 'CONNECTOR_DENIED' } });
   });
 
+  it('connector_read flattens external read denials to CONNECTOR_DENIED while keeping the human message', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const client = {
+      onEvent: vi.fn(() => () => {}),
+      send: async (command: any) => {
+        if (command.type === 'get_state') {
+          return { success: true, data: { sessionId: 's1', sessionFile: null, isStreaming: false } };
+        }
+        return { success: true };
+      },
+    };
+    const invokeTool = vi.fn(async (_serviceId: string, toolName: string, args: Record<string, unknown>) => {
+      if (toolName === 'tender.get' && args.targetTenderId === 'not-team') {
+        return { ok: false, error: { code: 'TARGET_DENIED', message: 'target is missing, forged, or not a team tender' } };
+      }
+      if (toolName === 'tender.get' && args.targetTenderId === 'unverified') {
+        return { ok: false, error: { code: 'ROUTE_NOT_FOUND', message: 'target tender could not be verified' } };
+      }
+      if (toolName === 'tender.search') {
+        return { ok: false, error: { code: 'PRIVACY_DENIED', message: '自由文本搜索和游标在私有上下文开启时不可用' } };
+      }
+      return { ok: true, data: {} };
+    });
+    const externalServices = {
+      definitions: () => [
+        { name: 'tender.get', description: '', params: { type: 'object', additionalProperties: false, properties: {} }, sideEffect: 'read', host: 'main' },
+        { name: 'tender.search', description: '', params: { type: 'object', additionalProperties: false, properties: {} }, sideEffect: 'read', host: 'main' },
+      ],
+      serviceForTool: () => ({ id: 'tender-radar' }),
+      invokeTool,
+      setBidImporter: vi.fn(),
+    };
+    const rt = await makeRuntime({
+      dataDir,
+      piAgentDir,
+      client,
+      chatSession: { profileId: 'tender-radar', model: null },
+      externalServices,
+      profile: {
+        dir: join(dataDir, 'profiles', 'tender-radar'),
+        profile: {
+          manifest: { name: 'tender-radar' },
+          agent: { tools: ['tender.get', 'tender.search'], prompts: { system: 'test' } },
+        },
+        router: { resolve: () => undefined },
+      },
+    });
+    const handlers = await registeredHandlers();
+    await handlers.get('sparkii:promptSession')!(null, 's1', '开始');
+    const read = (rt as any).__onConnectorRead;
+
+    const denied = await read?.({ requestId: 'r1', toolName: 'tender.get', args: { targetTenderId: 'not-team' } });
+    expect(denied).toEqual({ ok: false, error: { code: 'CONNECTOR_DENIED', message: 'target is missing, forged, or not a team tender' } });
+    const unverified = await read?.({ requestId: 'r2', toolName: 'tender.get', args: { targetTenderId: 'unverified' } });
+    expect(unverified).toEqual({ ok: false, error: { code: 'CONNECTOR_DENIED', message: 'target tender could not be verified' } });
+    const privacy = await read?.({ requestId: 'r3', toolName: 'tender.search', args: { q: '净水' } });
+    expect(privacy).toEqual({ ok: false, error: { code: 'CONNECTOR_DENIED', message: '自由文本搜索和游标在私有上下文开启时不可用' } });
+  });
+
   it('connector_read writes exactly one audit per ontology tool call and records the query text', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
     dirs.push(dataDir);

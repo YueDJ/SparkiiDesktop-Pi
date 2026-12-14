@@ -431,6 +431,16 @@ describe('2c · lastContext 落账（不落对话行）', () => {
   });
 });
 
+describe('2c · 切换会话清理视图快照', () => {
+  it('切到另一条会话时向旧会话发 view.clear', async () => {
+    const host = renderHost({ initial: 'curr-1', sparkii, store });
+    await waitForAdopted('curr-1');
+    await waitFor(() => expect(sparkii.connectorLocalAction.mock.calls.some((call) => call[1] === 'view.snapshot' && call[3] === 'curr-1')).toBe(true), { timeout: 3000 });
+    act(() => host.control.switchTo('next-1'));
+    await waitFor(() => expect(sparkii.connectorLocalAction.mock.calls.some((call) => call[1] === 'view.clear' && call[3] === 'curr-1')).toBe(true));
+  });
+});
+
 describe('2c · 面板仍然是一张卡片', () => {
   it('打开历史不改变面板的开合与其它状态', async () => {
     renderHost({ initial: 'curr-1', sparkii, store });

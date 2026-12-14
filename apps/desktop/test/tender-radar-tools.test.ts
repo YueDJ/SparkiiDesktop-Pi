@@ -7,8 +7,10 @@ import type { AuditStore } from '@sparkii/approval';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExternalServiceHub } from '../electron/main/external-service.js';
 import { assembleExternalServices } from '../electron/main/external-service-registry.js';
-import { tenderRadarContextFiles, tenderRadarRemoteExecutor, tenderRadarRendererAction, tenderRadarTargetCatalog, TENDER_RADAR_TARGET_CATALOG_EXEMPT_ACTIONS } from '../electron/main/external-service-registration.js';
+import { tenderRadarContextFiles, tenderRadarRemoteExecutor, tenderRadarRendererAction } from '../electron/main/external-service-registration.js';
 import { AgentDataService, AgentDataSessionRegistry } from '../electron/main/agent-data-service.js';
+import { buildViewSnapshot, DEFAULT_FILTERS } from '../agents/tender-radar/surface/model.js';
+import { sanitizeViewSnapshot } from '../electron/main/tender-radar-view-snapshot.js';
 
 const bases: string[] = [];
 const OWNER = 'session:user-1';
@@ -39,6 +41,8 @@ function fixture(options: {
   platformTeam?: string[];
   /** Team analyses the platform holds for those tenders; each one carries a `tenderId` binding. */
   platformAnalysis?: string[];
+  /** Override the response for `GET /v1/tenders/:id` (used to model a 4xx verification failure). */
+  tenderReadResponse?: (tenderId: string) => Response | undefined;
 } = {}) {
   const base = mkdtempSync(join(tmpdir(), 'sparkii-tender-tools-'));
   bases.push(base);
@@ -62,6 +66,11 @@ function fixture(options: {
     const rawBody = init?.body;
     const body = typeof rawBody === 'string' ? JSON.parse(rawBody) : rawBody;
     calls.push({ url: url.toString(), method, headers: new Headers(init?.headers), body });
+    const customTenderRead = /^\/v1\/tenders\/([^/]+)$/.exec(url.pathname);
+    if (customTenderRead && method === 'GET' && options.tenderReadResponse) {
+      const custom = options.tenderReadResponse(customTenderRead[1]!);
+      if (custom) return custom;
+    }
     if (url.pathname === '/v1/me') return json({
       userId: options.userId === undefined ? 'user-1' : options.userId,
       tenantId: options.tenantId === undefined ? 'tenant-1' : options.tenantId,
@@ -149,8 +158,6 @@ function fixture(options: {
     tools: [...TENDER_RADAR_TOOL_DECLARATIONS], targetArgument: 'targetTenderId',
     remoteExecutor: tenderRadarRemoteExecutor({ audit, agentData, agentDataSessions, subject: { userId: 'user-1' } } as never),
     rendererAction: tenderRadarRendererAction(),
-    targetCatalog: tenderRadarTargetCatalog({ audit, agentData, agentDataSessions, subject: { userId: 'user-1' } } as never),
-    targetCatalogExemptActions: TENDER_RADAR_TARGET_CATALOG_EXEMPT_ACTIONS,
     contextFiles: tenderRadarContextFiles(),
     configRole: options.enforceConfigRole === false ? undefined : 'admin',
     mockTransport: async () => ({ status: 200, headers: {}, data: {} }),
@@ -158,14 +165,18 @@ function fixture(options: {
   return { base, hub, calls, events, fetchImpl, agentData, agentDataSessions, setTarget: (value: unknown) => { target = value; }, setAnalysis: (value: unknown) => { analysis = value; } };
 }
 
-async function ready(context: ReturnType<typeof fixture>) {
+async function ready(context: ReturnType<typeof fixture>, options: { store?: 'valid' | 'corrupt' | 'missing' } = {}) {
   expect(await context.hub.saveConfig(OWNER, TENDER_RADAR_SERVICE, {
     mode: 'live', baseUrl: 'https://radar.example', token: 'tool-secret',
   })).toMatchObject({ ok: true });
-  expect(await context.agentData.write('tender-radar', 'personal/store.json', JSON.stringify({
-    manual: [], shared: [SHARED_TEAM_RECORD], overlays: {}, isolatedSessions: [],
-    privacy: { privateModelAllowed: false, personalContextAllowed: false }, privacyRevision: 0, privacyState: 'active',
-  }), { principalId: 'user-1', sessionId: 'user-1' })).toEqual({ ok: true });
+  if (options.store === 'corrupt') {
+    expect(await context.agentData.write('tender-radar', 'personal/store.json', '{broken', { principalId: 'user-1', sessionId: 'user-1' })).toEqual({ ok: true });
+  } else if (options.store !== 'missing') {
+    expect(await context.agentData.write('tender-radar', 'personal/store.json', JSON.stringify({
+      manual: [], shared: [SHARED_TEAM_RECORD], overlays: {}, isolatedSessions: [],
+      privacy: { privateModelAllowed: false, personalContextAllowed: false }, privacyRevision: 0, privacyState: 'active',
+    }), { principalId: 'user-1', sessionId: 'user-1' })).toEqual({ ok: true });
+  }
   context.calls.length = 0;
 }
 
@@ -465,17 +476,114 @@ describe('P-TR5 platform team tenders outside the local shared catalogue', () =>
     expect(context.events.some((event) => event.action === 'connector.action.completed')).toBe(true);
   });
 
-  it('no longer consults the local catalogue for these writes, and still fails closed for reads', async () => {
+  it('no longer consults the local catalogue for these writes even when the store is corrupt', async () => {
     const context = await platformReady();
-    // 目录文件坏掉：豁免的写操作不该碰到它（否则会说「团队商机列表读不出来」）。
+    // 目录文件坏掉：写操作不该碰到它（否则会说「团队商机列表读不出来」）。
     expect(await context.agentData.write('tender-radar', 'personal/store.json', '{broken', { principalId: 'user-1', sessionId: 'user-1' })).toEqual({ ok: true });
     expect(await context.hub.request(OWNER, TENDER_RADAR_SERVICE, PLATFORM_WRITES[0].request)).toMatchObject({ ok: true, status: 200 });
     expect(context.events.some((event) => event.action === 'connector.target.unknown_denied')).toBe(false);
-    // 不在名单里的读工具仍然先过目录，并且诚实地报「目录读不出来 / 不在目录里」。
-    context.calls.length = 0;
-    expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'tender.get', { targetTenderId: 'T-not-listed' }, OWNER))
-      .toMatchObject({ ok: false, error: { code: 'TARGET_CATALOG_UNAVAILABLE' } });
-    expect(context.calls).toEqual([]);
+  });
+
+  it.each(['valid', 'corrupt', 'missing'] as const)(
+    'reads a platform team tender and analysis without the local store (%s) and never reads personal/store.json',
+    async (storeState) => {
+      const context = fixture({
+        roles: ['sales'], enforceConfigRole: false,
+        platformTeam: [PLATFORM_TEAM], platformAnalysis: [PLATFORM_ANALYSIS], target: PLATFORM_TARGET,
+      });
+      await ready(context, { store: storeState });
+      context.setAnalysis(PLATFORM_ANALYSIS_RECORD);
+      const readSpy = vi.spyOn(context.agentData, 'read');
+
+      // Negative assertion: restoring the local catalogue gate makes this call fail with
+      // TARGET_UNKNOWN / "target is not in the known team catalogue" before any request.
+      const tender = await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'tender.get', { targetTenderId: PLATFORM_TEAM }, OWNER);
+      expect(tender).toMatchObject({ ok: true, data: { id: PLATFORM_TEAM, title: 'Platform team tender' } });
+      expect(JSON.stringify(tender)).not.toContain('known team catalogue');
+      expect(context.calls.map((call) => `${call.method} ${new URL(call.url).pathname}`)).toEqual([
+        'GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`, `GET /v1/tenders/${PLATFORM_TEAM}`,
+      ]);
+
+      context.calls.length = 0;
+      const analysis = await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'analysis.get', { targetTenderId: PLATFORM_TEAM }, OWNER);
+      expect(analysis).toMatchObject({ ok: true, data: { analysisId: PLATFORM_ANALYSIS, tenderId: PLATFORM_TEAM, version: 2 } });
+      expect(context.calls.map((call) => `${call.method} ${new URL(call.url).pathname}`)).toEqual([
+        'GET /v1/me', `GET /v1/tenders/${PLATFORM_TEAM}`,
+        `GET /v1/analyses/${PLATFORM_ANALYSIS}`, `GET /v1/tenders/${PLATFORM_TEAM}`,
+      ]);
+
+      // The read path must not touch the local private store at all.
+      expect(readSpy.mock.calls.filter(([, path]) => path === 'personal/store.json')).toHaveLength(0);
+      expect(context.events.some((event) => event.action === 'connector.target.unknown_denied')).toBe(false);
+      expect(context.events.filter((event) => event.action === 'connector.target.allowed'
+        && String(event.payloadSummary).includes(`targetTenderId=${PLATFORM_TEAM}`))).toHaveLength(2);
+    },
+  );
+
+  it('denies a server record whose privacy is not team after an HTTP 200, with zero data reads', async () => {
+    const context = await platformReady({
+      target: { id: PLATFORM_TEAM, privacy: 'private', analysisSummary: PLATFORM_TARGET.analysisSummary },
+    });
+    for (const toolName of ['tender.get', 'analysis.get']) {
+      expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, toolName, { targetTenderId: PLATFORM_TEAM }, OWNER))
+        .toMatchObject({ ok: false, error: { code: 'TARGET_DENIED' } });
+    }
+    expect(context.calls.some((call) => call.url.includes('/v1/analyses/'))).toBe(false);
+    expect(context.events.some((event) => event.action === 'connector.target.denied' && event.decision === 'denied')).toBe(true);
+  });
+
+  it('keeps the server/transport error and fixed message when verification returns 4xx (never TARGET_DENIED)', async () => {
+    const context = await platformReady({
+      tenderReadResponse: (tenderId) => tenderId === PLATFORM_TEAM ? new Response('not found', { status: 404 }) : undefined,
+    });
+    for (const toolName of ['tender.get', 'analysis.get']) {
+      const result = await context.hub.invokeTool(TENDER_RADAR_SERVICE, toolName, { targetTenderId: PLATFORM_TEAM }, OWNER);
+      expect(result).toMatchObject({ ok: false, error: { message: 'target tender could not be verified' } });
+      const code = (result as { error?: { code?: string } }).error?.code;
+      expect(code).toBe('ROUTE_NOT_FOUND');
+      expect(code).not.toBe('TARGET_DENIED');
+      expect(JSON.stringify(result)).not.toContain('known team catalogue');
+    }
+    expect(context.calls.some((call) => call.url.includes('/v1/analyses/'))).toBe(false);
+    expect(context.events.some((event) => event.action === 'connector.target.denied')).toBe(false);
+  });
+
+  it('reads by id from a list snapshot with selected:null and returns detail + analysis facts', async () => {
+    const context = await platformReady({
+      target: {
+        ...PLATFORM_TARGET,
+        buyer: 'Platform buyer',
+        description: 'Full tender body facts',
+        deadline: '2026-12-31',
+      },
+    });
+    context.setAnalysis({ ...PLATFORM_ANALYSIS_RECORD, status: 'succeeded', summary: 'Team review verdict' });
+    const rendererSnapshot = buildViewSnapshot({
+      filters: DEFAULT_FILTERS,
+      visible: [{
+        id: PLATFORM_TEAM, title: 'Platform team tender', kind: 'announcement', buyer: 'Platform buyer',
+        region: '上海市', category: '直饮水', publishedAt: '', updatedAt: '', version: 1,
+        sources: [], summary: '', hasDetail: true, privacy: 'team',
+      }],
+      selected: null,
+      counts: { visible: 1, total: 1, strong: 0, dueWithin7d: 0, following: 0 },
+      privacy: { privateModelAllowed: false, personalContextAllowed: false },
+      contextMode: 'list',
+      ui: { view: 'list', offline: false, mode: 'live', chatOpen: true },
+    });
+    const snapshot = sanitizeViewSnapshot(rendererSnapshot, { privateModelAllowed: false, personalContextAllowed: false });
+    expect(snapshot?.selected).toBeNull();
+    const id = snapshot?.visible[0]?.id;
+    expect(id).toBe(PLATFORM_TEAM);
+
+    const detail = await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'tender.get', { targetTenderId: id }, OWNER);
+    expect(detail).toMatchObject({
+      ok: true, data: { id: PLATFORM_TEAM, title: 'Platform team tender', description: 'Full tender body facts' },
+    });
+    const analysis = await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'analysis.get', { targetTenderId: id }, OWNER);
+    expect(analysis).toMatchObject({ ok: true, data: { analysisId: PLATFORM_ANALYSIS, tenderId: PLATFORM_TEAM, summary: 'Team review verdict' } });
+    expect(JSON.stringify(detail)).toContain('Full tender body facts');
+    expect(JSON.stringify(analysis)).toContain('Team review verdict');
   });
 
   it('keeps the server-side team+id check on the exempted path', async () => {
@@ -539,17 +647,6 @@ describe('P-TR5 platform team tenders outside the local shared catalogue', () =>
     expect(importer).toHaveBeenCalledTimes(1);
     // 失败时只有命令写的那一条 `context.blocked`：hub 这里不许再补一条。
     expect(context.events.some((event) => event.action === 'connector.context.blocked')).toBe(false);
-  });
-
-  it('keeps the catalogue pre-filter for the read tools the owner did not open', async () => {
-    const context = await platformReady();
-    // 读工具不写任何东西，也不在名单里：口径不变，先问目录，一个请求都不发。
-    for (const toolName of ['tender.get', 'analysis.get']) {
-      expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, toolName, { targetTenderId: PLATFORM_TEAM }, OWNER))
-        .toMatchObject({ ok: false, error: { code: 'TARGET_UNKNOWN' } });
-    }
-    expect(context.calls).toEqual([]);
-    expect(context.events.filter((event) => event.action === 'connector.target.unknown_denied')).toHaveLength(2);
   });
 
   /**
@@ -643,20 +740,6 @@ describe('P-TR5 platform team tenders outside the local shared catalogue', () =>
       .toMatchObject({ ok: false, error: { code: 'TARGET_DENIED' } });
   });
 
-  it('does not read the local catalogue for an exempted write on another service, which keeps its own list', async () => {
-    const context = await platformReady();
-    context.hub.register({
-      id: 'team-tenders-other', defaultMode: 'mock', credentialRequired: false,
-      tools: [...TENDER_RADAR_TOOL_DECLARATIONS], targetArgument: 'targetTenderId',
-      targetCatalog: async () => ({ ok: true, ids: [] }),
-      remoteExecutor: async () => ({ ok: true, data: { written: true } }),
-      mockTransport: async () => ({ status: 200, headers: {}, data: {} }),
-    });
-    // 同一个 action 名、另一个服务：它没声明豁免名单，目录预判（以及 TARGET_UNKNOWN）原样保留。
-    expect(await context.hub.invokeTool('team-tenders-other', 'tender.claim', { targetTenderId: PLATFORM_TEAM }, OWNER))
-      .toMatchObject({ ok: false, error: { code: 'TARGET_UNKNOWN' } });
-    expect(context.calls).toEqual([]);
-  });
 });
 
 describe('P-TR2 controlled team attachment handoff', () => {
@@ -770,22 +853,25 @@ describe('P-TR5 external tool target fencing', () => {
     expect(context.events.some((event) => event.action === 'connector.target.allowed' && String(event.payloadSummary).includes('tender.status'))).toBe(true);
   });
 
-  it('rejects a target outside the known team catalogue before identity or target requests', async () => {
+  it('sends safe-looking unknown ids to the server and rejects forged/non-safe ids before identity or target requests', async () => {
     const context = fixture();
     await ready(context);
-    const forged = 'private-note-content';
-    expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'tender.get', { targetTenderId: forged }, OWNER))
-      .toMatchObject({ ok: false, error: { code: 'TARGET_UNKNOWN' } });
-    expect(context.calls).toEqual([]);
-    const denied = context.events.filter((event) => event.action === 'connector.target.unknown_denied');
-    expect(denied).toHaveLength(1);
-    // 审计要能回答「哪个目标被挡了」，所以 id 记下来——落得进审计的只可能是 id 形态的串
-    // （safeTargetId：字母数字 .:_- 且 ≤200 字符），自由文本在参数校验那一层就被拒。
-    expect(String(denied[0].payloadSummary)).toBe(`action=tender.get targetTenderId=${forged}`);
+    const shaped = 'private-note-content';
+    const result = await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'tender.get', { targetTenderId: shaped }, OWNER);
+    // There is no local catalogue gate anymore: a valid-shaped id reaches the server and gets its verdict.
+    expect(result).toMatchObject({ ok: false, error: { message: 'target tender could not be verified' } });
+    expect((result as { error?: { code?: string } }).error?.code).not.toBe('TARGET_UNKNOWN');
+    expect((result as { error?: { code?: string } }).error?.code).not.toBe('TARGET_DENIED');
+    expect(context.calls.map((call) => `${call.method} ${new URL(call.url).pathname}`)).toEqual([
+      'GET /v1/me', `GET /v1/tenders/${shaped}`,
+    ]);
+    expect(context.events.some((event) => event.action === 'connector.target.unknown_denied')).toBe(false);
+    // safeTargetId still rejects free-text/forged ids before any network request.
     context.calls.length = 0;
     expect(await context.hub.invokeTool(TENDER_RADAR_SERVICE, 'tender.get', { targetTenderId: '私有批注：王主任 13800138000' }, OWNER))
       .toMatchObject({ ok: false, error: { code: 'INVALID_ARGS' } });
-    expect(context.events.filter((event) => event.action === 'connector.target.unknown_denied')).toHaveLength(1);
+    expect(context.calls).toEqual([]);
+    expect(context.events.some((event) => event.action === 'connector.target.unknown_denied')).toBe(false);
   });
 
   it('rejects unknown tools and declarations without executors', async () => {

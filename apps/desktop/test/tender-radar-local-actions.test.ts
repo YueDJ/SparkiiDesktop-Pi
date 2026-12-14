@@ -17,7 +17,7 @@ const item = (id: string) => ({
   attachments: [], timeline: [],
 });
 
-function fixture(options: { failSealValue?: string } = {}) {
+function fixture(options: { failSealValue?: string; fetchImpl?: typeof fetch } = {}) {
   const base = mkdtempSync(join(tmpdir(), 'sparkii-tender-local-actions-'));
   bases.push(base);
   const audit = { append: vi.fn(async (event: Record<string, unknown>) => ({ ...event, id: 'audit', ts: Date.now() })) } as unknown as AuditStore;
@@ -45,7 +45,7 @@ function fixture(options: { failSealValue?: string } = {}) {
     dataDir: base,
     audit,
     safeStorage,
-    fetchImpl: vi.fn() as unknown as typeof fetch,
+    fetchImpl: options.fetchImpl ?? vi.fn() as unknown as typeof fetch,
     confirmAction: async () => true,
   });
   registerTenderRadarExternalService(hub, runtime);
@@ -194,6 +194,38 @@ describe('tender radar local actions', () => {
     expect(await runtime.sessionPromptGuard!('session-1', 'tender-radar'))
       .toMatchObject({ ok: false, error: { code: 'SESSION_ISOLATION_UNAVAILABLE' } });
     expect(agentDataSessions.principalForSession('session-1')?.principalId).toBe('user-1');
+  });
+
+  it('production registration allows team reads from a missing local store and never reads personal/store.json', async () => {
+    const calls: string[] = [];
+    const jsonResponse = (data: unknown) => new Response(JSON.stringify(data), { status: 200, headers: { 'content-type': 'application/json' } });
+    const fetchImpl = vi.fn(async (input: URL | RequestInfo) => {
+      const url = new URL(String(input));
+      calls.push(`${url.pathname}`);
+      if (url.pathname === '/v1/me') return jsonResponse({ userId: 'user-1', tenantId: 'tenant-1', roles: ['admin'] });
+      if (url.pathname === '/v1/tenders/T-platform-9') return jsonResponse({
+        id: 'T-platform-9', privacy: 'team', title: 'Platform team tender',
+        analysisSummary: { analysisId: 'A-platform-9', type: 'team', version: 2, status: 'succeeded' },
+      });
+      if (url.pathname === '/v1/analyses/A-platform-9') return jsonResponse({
+        analysisId: 'A-platform-9', tenderId: 'T-platform-9', type: 'team', visibility: 'team', version: 2, status: 'succeeded',
+      });
+      return new Response(JSON.stringify({ error: 'not found' }), { status: 404, headers: { 'content-type': 'application/json' } });
+    }) as unknown as typeof fetch;
+    const { hub, agentData } = fixture({ fetchImpl });
+    expect(await hub.saveConfig(OWNER, 'tender-radar', {
+      mode: 'live', baseUrl: 'https://radar.example', token: 'tool-secret',
+    })).toMatchObject({ ok: true });
+    calls.length = 0;
+    const readSpy = vi.spyOn(agentData, 'read');
+    const tender = await hub.invokeTool('tender-radar', 'tender.get', { targetTenderId: 'T-platform-9' }, OWNER);
+    expect(tender).toMatchObject({ ok: true, data: { id: 'T-platform-9', title: 'Platform team tender' } });
+    const analysis = await hub.invokeTool('tender-radar', 'analysis.get', { targetTenderId: 'T-platform-9' }, OWNER);
+    expect(analysis).toMatchObject({ ok: true, data: { analysisId: 'A-platform-9', tenderId: 'T-platform-9' } });
+    expect(readSpy.mock.calls.filter(([, path]) => path === 'personal/store.json')).toHaveLength(0);
+    expect(JSON.stringify(tender)).not.toContain('known team catalogue');
+    expect(calls).toContain('/v1/tenders/T-platform-9');
+    expect(calls).toContain('/v1/analyses/A-platform-9');
   });
 
   it('invalidates old sessions across a persisted revocation recovery', async () => {

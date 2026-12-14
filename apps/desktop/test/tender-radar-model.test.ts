@@ -258,6 +258,9 @@ describe('main-process gate denials never read as a network failure', () => {
     ['ANALYSIS_DENIED', /详评和当前商机对不上/, 'CONFLICT'],
     ['INVALID_ARGS', /不符合要求/, 'VALIDATION_ERROR'],
     ['PRIVACY_DENIED', /私人联系方式/, 'VALIDATION_ERROR'],
+    ['ROLE_DENIED', /没有操作团队商机的权限/, 'FORBIDDEN'],
+    ['ROLE_UNAVAILABLE', /无法确认当前账号的权限/, 'SERVICE_UNAVAILABLE'],
+    ['ANALYSIS_UNAVAILABLE', /还没有可用的团队详评/, 'NOT_FOUND'],
   ];
 
   it.each(GATES)('explains %s instead of blaming the network', async (code, copy, expected) => {

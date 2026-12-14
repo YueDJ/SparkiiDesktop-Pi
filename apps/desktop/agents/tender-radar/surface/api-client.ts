@@ -66,10 +66,15 @@ export function platformApi(): TenderRadarPlatformApi {
  * 否则它们会统一落进 TRANSPORT_ERROR，把真实原因盖成「网络连接中断」。
  */
 const GATE_COPY: Record<string, { code: TenderRadarErrorCode; copy: string }> = {
+  // TARGET_UNKNOWN / TARGET_CATALOG_UNAVAILABLE are legacy defensive fallbacks: the local
+  // catalogue pre-filter that produced them is gone; keep the copy so older envelopes still render.
   TARGET_UNKNOWN: { code: 'NOT_FOUND', copy: '这条商机还没同步到本机的团队商机列表，请刷新列表后重新打开它再试。' },
   TARGET_DENIED: { code: 'FORBIDDEN', copy: '这条商机不是团队商机，或你已无权操作它，请刷新列表后重新选择。' },
   TARGET_CHANGED: { code: 'CONFLICT', copy: '这条团队商机在校验过程中被改动了，请刷新后重试。' },
   TARGET_CATALOG_UNAVAILABLE: { code: 'SERVICE_UNAVAILABLE', copy: '本机的团队商机列表读不出来，请到 设置 → 知识与数据 检查后重试。' },
+  ROLE_DENIED: { code: 'FORBIDDEN', copy: '当前账号没有操作团队商机的权限，请联系管理员或换用有权限的账号。' },
+  ROLE_UNAVAILABLE: { code: 'SERVICE_UNAVAILABLE', copy: '暂时无法确认当前账号的权限，请稍后重试。' },
+  ANALYSIS_UNAVAILABLE: { code: 'NOT_FOUND', copy: '这条团队商机还没有可用的团队详评。' },
   APPROVAL_DENIED: { code: 'CANCELLED', copy: '你取消了这次操作，没有任何内容被修改。' },
   ANALYSIS_DENIED: { code: 'CONFLICT', copy: '这份团队详评和当前商机对不上（可能已被重新生成），请刷新后重试。' },
   INVALID_ARGS: { code: 'VALIDATION_ERROR', copy: '提交的内容不符合要求，请刷新页面后重试。' },

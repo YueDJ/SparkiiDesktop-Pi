@@ -7,7 +7,6 @@ import { ExternalServiceHub, type ExternalServiceDefinition } from './external-s
 import { createTenderRadarLocalExecutor } from './tender-radar-local-tools.js';
 import { TenderRadarViewSnapshots } from './tender-radar-view-snapshot.js';
 import { createTenderRadarLocalActions } from './tender-radar-local-actions.js';
-import { parseLocalStore } from './tender-radar-personal-store.js';
 import type { Runtime } from './runtime.js';
 import type { ConnectorExecutor } from '@sparkii/approval';
 
@@ -224,47 +223,6 @@ export function tenderRadarRemoteExecutor(rt: Runtime): NonNullable<ExternalServ
 }
 
 /**
- * 本机目录（`personal/store.json` 的 `data.shared`）只记「本机私有商机被共享给团队」的那一刻，
- * 平台列表里的团队商机永远不会写进去。所以它既不是授权判据、也不是可写清单：拿它当初筛，团队
- * 商机上的写操作会全被判成 TARGET_UNKNOWN，而那条错误只是「本机没同步」，不是服务端拒绝。
- *
- * 「授权以服务端为准」在这里的含义（owner 2026-12-13 决定全放开）：
- *   · 本机目录预判只对「写本机私有数据」有意义 —— 那类动作的授权数据本来就在本机；
- *   · 团队数据一律信服务端：目标是不是团队、是不是这条 id、这条详评是不是挂在它上面，都由服务端
- *     说了算（`GET /v1/tenders/:id` 回等 id + privacy==='team'；`verifyAnalysis` 的
- *     analysis→tender 对应、type/visibility、版本一致），本机记不记得它无关紧要。
- *
- * 名单里的名字是**动作名或工具名本身**：比对时先剥 `renderer:` / `renderer-execute:` /
- * `approval:` 前缀、再削掉结尾的 `:context-files`，所以一个写操作只有一份写法，不必把「按钮叫什么」
- * 与「助手工具叫什么」写两遍（例如 `analysis.create` 是按钮动作、`tender.generate_analysis` 是同一个
- * 写操作在助手那边的工具名，两条都得在，但不是同一份字符串的两种拼法）。
- *
- * 放开的前提（缺一不可，逐条有测试钉住）：
- *   · 每个动作的目标仍由服务端复核 —— `GET /v1/tenders/:id` 回等 id + privacy==='team'，
- *     确认框前后各一次（`renderer:` / `renderer-execute:`），工具路径进执行器前一次；
- *   · `analysis.*` 仍过 verifyAnalysis：analysis→tender 对应、type/visibility、版本一致，
- *     确认前后各一次，取消时服务端 409 仍回读终态；工具路径的 `tender.feedback` 同样过它；
- *   · `bid.create_project` 的跨 agent 交接仍走两遭：`action` 一次、`${action}:context-files` 一次，
- *     目标变了就 TARGET_CHANGED 不开会话；
- *   · 原生写操作确认框、审计 target.allowed / target.denied / analysis.denied、以及 agent 工具
- *     的 approval 复核与执行前二次校验全部保留。
- * 不接目标、不在这里的写操作（附件上传 / 共享商机 / 租户配置）本来也不查目录；读工具（tender.get /
- * analysis.get 等）仍按目录预判 —— 它们不写任何东西，本 PR 也不去动读的口径。
- */
-export const TENDER_RADAR_TARGET_CATALOG_EXEMPT_ACTIONS = [
-  'analysis.cancel',
-  'analysis.create',
-  'analysis.export',
-  'analysis.feedback',
-  'bid.create_project',
-  'tender.claim',
-  'tender.feedback',
-  'tender.generate_analysis',
-  'tender.release',
-  'tender.status',
-] as const;
-
-/**
  * 写操作的人类可读名字。确认文案已经搬到渲染层（APP 内模态），这里只留给日志/审计人读；
  * 审计的机器键仍然是原始 action id。
  */
@@ -404,28 +362,6 @@ export function tenderRadarRendererAction(): NonNullable<ExternalServiceDefiniti
   };
 }
 
-export function tenderRadarTargetCatalog(rt: Runtime): NonNullable<ExternalServiceDefinition['targetCatalog']> {
-  return async (owner) => {
-    const sessionId = owner.startsWith('session:') ? owner.slice('session:'.length) : '';
-    const principal = sessionId ? rt.agentDataSessions?.principalForSession(sessionId) : rt.agentDataSessions?.currentDesktop(rt.subject.userId);
-    if (!rt.agentData || !principal) return { ok: false, error: { code: 'TARGET_CATALOG_UNAVAILABLE', message: 'team target catalogue is unavailable' } };
-    const result = await rt.agentData.read(TENDER_RADAR_SERVICE, 'personal/store.json', principal);
-    if (!result.ok) return { ok: false, error: { code: 'TARGET_CATALOG_UNAVAILABLE', message: 'team target catalogue is unavailable' } };
-    try {
-      const store = parseLocalStore(JSON.parse(result.content ?? ''));
-      const ids = [
-        ...store.shared.map((record) => {
-          const value = record && typeof record === 'object' ? record as Record<string, unknown> : null;
-          return typeof value?.tenderId === 'string' ? value.tenderId : '';
-        }),
-      ].filter((id) => safeTargetId(id));
-      return { ok: true, ids: [...new Set(ids)] };
-    } catch {
-      return { ok: false, error: { code: 'TARGET_CATALOG_UNAVAILABLE', message: 'team target catalogue is invalid' } };
-    }
-  };
-}
-
 /** Business-service adapter; transport, authorization and audit remain in the generic hub. */
 export function tenderRadarContextFiles(): NonNullable<ExternalServiceDefinition['contextFiles']> {
   return async ({ targetTenderId, target, request }) => {
@@ -454,6 +390,11 @@ export function tenderRadarContextFiles(): NonNullable<ExternalServiceDefinition
   };
 }
 
+/**
+ * Team targets are authorized only by the server: role check, `GET /v1/tenders/:id`
+ * echoing the same id with `privacy === 'team'`, and `verifyAnalysis` for analysis actions.
+ * There is no local shared-catalogue pre-filter, so reads never touch `personal/store.json`.
+ */
 export function registerTenderRadarExternalService(hub: ExternalServiceHub, rt: Runtime): void {
   const isolation = createTenderRadarSessionIsolation(rt);
   rt.sessionPromptGuard = isolation.guard;
@@ -488,8 +429,6 @@ export function registerTenderRadarExternalService(hub: ExternalServiceHub, rt: 
     rendererAction: tenderRadarRendererAction(),
     configRole: 'admin',
     targetArgument: 'targetTenderId',
-    targetCatalog: tenderRadarTargetCatalog(rt),
-    targetCatalogExemptActions: TENDER_RADAR_TARGET_CATALOG_EXEMPT_ACTIONS,
     contextFiles: tenderRadarContextFiles(),
     mockTransport: (request) => {
       if (!['GET', 'POST', 'PUT', 'DELETE'].includes(request.method)) {
