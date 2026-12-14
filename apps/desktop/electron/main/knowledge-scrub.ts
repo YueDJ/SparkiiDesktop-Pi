@@ -27,12 +27,31 @@ export interface SweepResult { scanned: number; scrubbed: number; failed: ScrubF
 const TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY']);
 const DEFAULT_RETRY_DELAYS = [25, 50, 100, 200];
 
+export interface ScrubFileHandle {
+  readFile(options: { encoding: 'utf8' }): Promise<string>;
+  write(buffer: Buffer, offset: number, length: number, position: number): Promise<{ bytesWritten: number }>;
+  truncate(length?: number): Promise<void>;
+  sync?(): Promise<void>;
+  stat?(): Promise<{ size: number }>;
+  close(): Promise<void>;
+}
+
 export interface ScrubFileOptions {
   /** 测试注入点：默认 `fs.rename`。 */
   renameFile?: (from: string, to: string) => Promise<void>;
+  /** 测试注入点：默认 `fs.open`（就地回退路径）。 */
+  openFile?: (path: string, flags: string) => Promise<ScrubFileHandle>;
   /** 测试注入点：rename 失败后的等待（毫秒列表），默认 25/50/100/200ms。 */
   retryDelaysMs?: number[];
   sleep?: (ms: number) => Promise<void>;
+}
+
+/** 文件在我们读取后发生变化：外层重读并基于最新内容重做，绝不覆盖新追加的行。 */
+class ScrubRetryError extends Error {
+  constructor(message = 'session file changed during scrub') {
+    super(message);
+    this.name = 'ScrubRetryError';
+  }
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -47,21 +66,54 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+async function assertUnchanged(path: string, expectedRaw: string): Promise<void> {
+  const current = await readFile(path, 'utf8').catch((error: unknown) => {
+    if (errorCode(error) === 'ENOENT') throw new ScrubRetryError('session file removed during scrub');
+    throw error;
+  });
+  if (current !== expectedRaw) throw new ScrubRetryError();
+}
+
 /**
- * 就地重写：不替换 inode，不要求目标文件可被 rename 覆盖；先写内容再截断，
- * 任何一步失败都返回错误，绝不假装成功把正文留在盘上。
+ * 就地重写：不替换 inode，不要求目标文件可被 rename 覆盖。
+ * 先校验文件未被并发追加，再截断到 0 后循环写满并 sync/校验长度；任何一步失败都抛错
+ * fail-closed（绝不谎报成功、绝不在旧正文尾部上留下未剥内容）。
  */
-async function writeInPlace(path: string, content: string): Promise<void> {
-  const handle = await open(path, 'r+');
+async function writeInPlace(path: string, expectedRaw: string, content: string, options: ScrubFileOptions): Promise<void> {
+  const openFile = options.openFile ?? ((p: string, flags: string) => open(p, flags) as unknown as Promise<ScrubFileHandle>);
+  const handle = await openFile(path, 'r+');
   try {
-    await handle.write(content, 0, 'utf8');
-    await handle.truncate(Buffer.byteLength(content, 'utf8'));
+    const current = await handle.readFile({ encoding: 'utf8' });
+    if (current !== expectedRaw) throw new ScrubRetryError();
+    const data = Buffer.from(content, 'utf8');
+    // 先截断：旧正文尾部在写入前就消失，崩溃也不会留下可解析的旧正文尾巴。
+    await handle.truncate(0);
+    let offset = 0;
+    while (offset < data.length) {
+      const { bytesWritten } = await handle.write(data, offset, data.length - offset, offset);
+      if (!Number.isInteger(bytesWritten) || bytesWritten <= 0) {
+        throw new Error(`short write at ${offset}/${data.length}`);
+      }
+      offset += bytesWritten;
+    }
+    if (handle.sync) await handle.sync();
+    if (handle.stat) {
+      const info = await handle.stat();
+      if (info.size !== data.length) {
+        throw new Error(`in-place rewrite size mismatch: ${info.size} !== ${data.length}`);
+      }
+    }
   } finally {
     await handle.close().catch(() => undefined);
   }
 }
 
-async function writeAtomic(path: string, content: string, options: ScrubFileOptions): Promise<void> {
+async function writeAtomic(
+  path: string,
+  expectedRaw: string,
+  content: string,
+  options: ScrubFileOptions,
+): Promise<void> {
   const temp = `${path}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.scrub.tmp`;
   const renameFile = options.renameFile ?? rename;
   const delays = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS;
@@ -70,6 +122,7 @@ async function writeAtomic(path: string, content: string, options: ScrubFileOpti
   try {
     await writeFile(temp, content, { flag: 'wx', mode: 0o600 });
     for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+      await assertUnchanged(path, expectedRaw);
       try {
         await renameFile(temp, path);
         return;
@@ -79,11 +132,12 @@ async function writeAtomic(path: string, content: string, options: ScrubFileOpti
         if (attempt < delays.length) await sleep(delays[attempt]);
       }
     }
-    // rename 仍失败（Windows 文件被占用）：退回就地重写，避免正文留盘。
+    // rename 仍失败（Windows 文件被占用）：校验未被并发追加后退回就地重写。
     try {
-      await writeInPlace(path, content);
+      await writeInPlace(path, expectedRaw, content, options);
       return;
     } catch (fallbackError) {
+      if (fallbackError instanceof ScrubRetryError) throw fallbackError;
       throw new Error(`${errorMessage(lastError)}; in-place rewrite failed: ${errorMessage(fallbackError)}`);
     }
   } finally {
@@ -105,16 +159,28 @@ async function withPathLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
 }
 
 /** 剥一个会话文件。文件不存在视为无需处理（ok:true）。 */
+const MAX_REWRITE_ATTEMPTS = 5;
+
 export function scrubKnowledgeSessionFile(path: string, options: ScrubFileOptions = {}): Promise<ScrubResult> {
   return withPathLock(path, async () => {
     try {
-      const info = await stat(path);
-      if (!info.isFile()) return { ok: false, changed: false, error: 'not a regular file' };
-      const raw = await readFile(path, 'utf8');
-      const { text, changed } = scrubKnowledgeSessionText(raw);
-      if (!changed) return { ok: true, changed: false };
-      await writeAtomic(path, text, options);
-      return { ok: true, changed: true };
+      for (let attempt = 0; attempt < MAX_REWRITE_ATTEMPTS; attempt += 1) {
+        const info = await stat(path);
+        if (!info.isFile()) return { ok: false, changed: false, error: 'not a regular file' };
+        const raw = await readFile(path, 'utf8');
+        const { text, changed } = scrubKnowledgeSessionText(raw);
+        if (!changed) return { ok: true, changed: false };
+        try {
+          await writeAtomic(path, raw, text, options);
+          return { ok: true, changed: true };
+        } catch (error) {
+          if (!(error instanceof ScrubRetryError)) throw error;
+          if (attempt === MAX_REWRITE_ATTEMPTS - 1) {
+            return { ok: false, changed: false, error: 'session file changed during scrub' };
+          }
+        }
+      }
+      return { ok: false, changed: false, error: 'session file changed during scrub' };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, changed: false };
       return { ok: false, changed: false, error: errorMessage(error) };

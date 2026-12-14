@@ -233,7 +233,7 @@ export class ChatSessionStore {
     try {
       const parsed = JSON.parse(row.selection) as { mode?: unknown; datasetIds?: unknown };
       if (parsed?.mode === 'all') return { mode: 'all' };
-      if (parsed?.mode === 'ids' && Array.isArray(parsed.datasetIds) && parsed.datasetIds.every((item) => typeof item === 'string')) {
+      if (parsed?.mode === 'ids' && Array.isArray(parsed.datasetIds) && parsed.datasetIds.length > 0 && parsed.datasetIds.every((item) => typeof item === 'string')) {
         return { mode: 'ids', datasetIds: parsed.datasetIds as string[] };
       }
     } catch {

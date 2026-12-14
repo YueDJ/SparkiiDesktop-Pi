@@ -1529,6 +1529,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
   const processPipes = new WeakMap<object, () => void>();
   const appliedModelBySession = new Map<string, { provider: string; modelId: string }>();
   const sessionKnowledgeSelections = new Map<string, KnowledgeSelection>();
+  const sessionKnowledgeScrubs = new Map<string, Promise<void>>();
   function normalizeKnowledgeSelection(selection: KnowledgeSelection): KnowledgeSelection {
     return selection.mode === 'ids'
       ? { mode: 'ids', datasetIds: [...selection.datasetIds] }
@@ -2066,12 +2067,9 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
             })();
           }
         }
-        // 先落本轮 knowledge_turn（已只含元数据），再清扫磁盘兜底，避免两件事并发竞态。
-        // 正常路径上 Pi 运行时已在写盘前剥离工具结果正文，这里通常不会产生改动。
-        void (async () => {
-          try { await persistHitTurn(sessionId); } catch { /* 元数据落盘失败不清扫失败：仍继续兜底 */ }
-          await scrubSessionKnowledge(sessionId);
-        })();
+        // 本轮 knowledge_turn 落盘与磁盘兜底清扫串行；下一次 promptSession 前会 await
+        // 同一个 promise，保证 Pi 子进程不会在 scrub 的 read→write 窗口追加会话行。
+        void startSessionKnowledgeScrub(sessionId);
         memoryExtraction?.noteSettled(sessionId);
         // 迟到的 settled 不属于本轮，仍可调度 idle 释放空闲槽位，但绝不碰 Grant。
         if (!hasCurrentWorkflowRun(sessionId)) {
@@ -2146,6 +2144,24 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
    * 把该会话 jsonl 里残留的知识正文剥掉（两路：我们写的 knowledge_turn + Pi 写的 tool result）。
    * 清扫失败不静默：结构化日志 + error-store（设置 → 诊断可见）。
    */
+  function startSessionKnowledgeScrub(sessionId: string): Promise<void> {
+    const previous = sessionKnowledgeScrubs.get(sessionId) ?? Promise.resolve();
+    const run = previous.catch(() => undefined).then(async () => {
+      try { await persistHitTurn(sessionId); } catch { /* 元数据落盘失败不影响兜底清扫 */ }
+      await scrubSessionKnowledge(sessionId);
+    });
+    sessionKnowledgeScrubs.set(sessionId, run);
+    void run.finally(() => {
+      if (sessionKnowledgeScrubs.get(sessionId) === run) sessionKnowledgeScrubs.delete(sessionId);
+    }).catch(() => undefined);
+    return run;
+  }
+
+  async function waitForSessionKnowledgeScrub(sessionId: string): Promise<void> {
+    const pending = sessionKnowledgeScrubs.get(sessionId);
+    if (pending) await pending.catch(() => undefined);
+  }
+
   async function scrubSessionKnowledge(sessionId: string): Promise<void> {
     let file = rt.chatSessions.rawPiSessionFile(sessionId);
     if (!file) {
@@ -3453,6 +3469,9 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       if (!ragReady.ok) return ragReady;
     }
 
+    // 同一会话上一轮的写后 scrub 必须先完成，再打开/追加下一轮（openOrCreateSession
+    // 可能切换模型并写 model_change，Pi 随后还会追加 user 消息；不能与全量重写并发）。
+    if (sessionId) await waitForSessionKnowledgeScrub(sessionId);
     const { open, sessionId: resolvedSessionId, workspacePath } = await openOrCreateSession(sessionId, context);
     registerPrincipal(resolvedSessionId, event);
     if (!sessionId) {

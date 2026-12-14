@@ -179,7 +179,7 @@ function AgentFrame(props: {
   // 切会话后新快照到达前，上一会话的 entries 仍留在 hook 里；绝不能喂给新 sessionId 的
   // surface（否则标题 effect 会拿上一条会话的文字给新会话写 session_info）。
   const surfaceSession = sessionId && session.loadedSessionId !== sessionId
-    ? { ...session, entries: [], streaming: false, status: 'idle' as const, result: undefined, loading: true }
+    ? { ...session, entries: [], streaming: false, status: 'idle' as const, result: undefined, loading: true, meta: { currentStep: null } }
     : session;
   const { Surface } = useAgentSurface(agent.id);
   // 表面只在 active 时挂载：这一对日志就是「切智能体」的挂载/卸载时间线。

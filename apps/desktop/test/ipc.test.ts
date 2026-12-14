@@ -3198,6 +3198,63 @@ describe('ipc provider handlers', () => {
     vi.useRealTimers();
   });
 
+  it('awaits the previous turn knowledge scrub before sending the next promptSession on the same session', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const file = join(piAgentDir, 'serial.jsonl');
+    const body = 'GenerativeAl 本轮检索正文';
+    const fixture = [
+      { type: 'message', id: 'u1', parentId: null, timestamp: '2026-12-14T00:00:00.000Z', message: { role: 'user', content: [{ type: 'text', text: '第一问' }] } },
+      { type: 'message', id: 't1', parentId: 'u1', timestamp: '2026-12-14T00:00:01.000Z', message: { role: 'toolResult', toolCallId: 'c1', toolName: 'knowledge_search', content: [{ type: 'text', text: JSON.stringify({ ok: true, data: { chunks: [{ documentId: 'd1', documentName: 'x.pdf', datasetId: 'law', content: body }], documents: [{ documentId: 'd1', documentName: 'x.pdf', datasetId: 'law' }] } }) }] } },
+    ];
+    await writeFile(file, fixture.map((entry) => JSON.stringify(entry)).join('\n') + '\n', 'utf8');
+
+    const events: Array<(e: any) => void> = [];
+    let promptCalls = 0;
+    let fileAtSecondPrompt = '';
+    const client = {
+      onEvent: (cb: (event: any) => void) => { events.push(cb); return () => {}; },
+      send: async (command: any) => {
+        if (command.type === 'get_state') {
+          return { success: true, data: { sessionId: 's-scrub', sessionFile: file, isStreaming: false } };
+        }
+        if (command.type === 'prompt') {
+          promptCalls += 1;
+          if (promptCalls === 2) fileAtSecondPrompt = await readFile(file, 'utf8');
+        }
+        return { success: true };
+      },
+    };
+    const rt = await makeRuntime({
+      dataDir,
+      piAgentDir,
+      client,
+      profile: {
+        dir: join(dataDir, 'profiles', 'knowledge-qa'),
+        profile: {
+          manifest: { name: 'knowledge-qa', knowledge: { enabled: true, picker: 'session', backend: 'sparkiirag' } },
+          agent: { tools: ['knowledge.search'], prompts: { system: 'test' } },
+        },
+        router: { resolve: () => undefined },
+      },
+    });
+    const handlers = await registeredHandlers();
+    const first = await handlers.get('sparkii:promptSession')!(null, null, '第一问', undefined, undefined, { profileId: 'knowledge-qa', allowDegradedKnowledge: true });
+    expect(first).toMatchObject({ ok: true, sessionId: 's-scrub' });
+
+    // 上一轮 settled 后立刻续问：prompt 必须等 scrub 完成，不能在重写窗口追加/丢行。
+    events[0]?.({ type: 'agent_start' });
+    events[0]?.({ type: 'agent_settled' });
+    const second = await handlers.get('sparkii:promptSession')!(null, 's-scrub', '第二问', undefined, undefined, { allowDegradedKnowledge: true });
+    expect(second).toMatchObject({ ok: true, sessionId: 's-scrub' });
+    expect(promptCalls).toBe(2);
+    expect(fileAtSecondPrompt).not.toContain(body);
+    expect(fileAtSecondPrompt).toContain('redacted');
+    expect(rt).toBeTruthy();
+  });
+
   it('does not idle-release a knowledge session on agent_end before agent_settled', async () => {
     vi.useFakeTimers();
     const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));

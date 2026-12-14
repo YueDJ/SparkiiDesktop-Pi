@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, cleanup, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, cleanup, waitFor, fireEvent, act } from '@testing-library/react';
 import { KnowledgeAnswerBubble } from '../src/surface/knowledge-citations.js';
 import KnowledgeQaSurface from '../agents/knowledge-qa/surface/index.js';
 
@@ -166,6 +166,42 @@ describe('knowledge-qa surface', () => {
     fireEvent.keyDown(input, { key: 'Enter' });
     await waitFor(() => expect(api.setSessionKnowledge).toHaveBeenCalledWith('k1', { mode: 'ids', datasetIds: ['hr'] }));
     expect(api.promptSession).toHaveBeenCalled();
+  });
+
+  it('waits for the saved selection readback before sending so an early send cannot overwrite it with the default', async () => {
+    let finishRead!: (value: unknown) => void;
+    const api = makeApi({
+      getSessionKnowledge: vi.fn(() => new Promise((resolve) => { finishRead = resolve; })),
+      getSettings: vi.fn().mockResolvedValue({
+        chatDetailLevel: 'standard',
+        rag: { bindings: [{ agentId: 'knowledge-qa', defaultDatasetId: 'law' }] },
+      }),
+      listRagDatasets: vi.fn().mockResolvedValue({
+        ok: true,
+        datasets: [{ id: 'law', name: '规章制度' }, { id: 'hr', name: 'Test' }],
+      }),
+    });
+    render(
+      <KnowledgeQaSurface
+        agent={{ id: 'knowledge-qa', name: '企业知识问答', surfaceType: 'chat', knowledge: { enabled: true, picker: 'session', backend: 'sparkiirag' } }}
+        sessionId="k-early"
+        mode="live"
+        session={{ entries: [], streaming: false, meta: {} } as any}
+        actions={actions}
+        api={api as any}
+      />,
+    );
+    await waitFor(() => expect(datasetPicker().textContent).toContain('规章制度'));
+    const input = screen.getByTestId('composer-input');
+    fireEvent.change(input, { target: { value: '第一问' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    // 回读未完成前不得把默认库写回会话，也不得抢先发送。
+    expect(api.setSessionKnowledge).not.toHaveBeenCalledWith('k-early', { mode: 'ids', datasetIds: ['law'] });
+    expect(api.promptSession).not.toHaveBeenCalled();
+    await act(async () => { finishRead({ ok: true, selection: { mode: 'ids', datasetIds: ['hr'] } }); });
+    await waitFor(() => expect(api.setSessionKnowledge).toHaveBeenCalledWith('k-early', { mode: 'ids', datasetIds: ['hr'] }));
+    await waitFor(() => expect(api.promptSession).toHaveBeenCalled());
   });
 
   it('persists the picked selection immediately for an existing session', async () => {

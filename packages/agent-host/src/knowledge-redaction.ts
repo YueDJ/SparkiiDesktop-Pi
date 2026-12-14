@@ -4,6 +4,8 @@
  * 磁盘上的工具名不止一种写法：连接器注册的是 `knowledge.search`，而 Pi 运行时把
  * 工具名当 function name 下发（点号非法），回写会话时记的是 `knowledge_search`。
  */
+import { appendFileSync, closeSync, openSync, writeFileSync } from 'node:fs';
+
 const KNOWLEDGE_TURN = 'knowledge_turn';
 const KNOWLEDGE_TOOL = 'knowledge.search';
 const KNOWLEDGE_TOOL_NAMES = new Set([KNOWLEDGE_TOOL, KNOWLEDGE_TOOL.replace('.', '_')]);
@@ -133,19 +135,89 @@ export function redactKnowledgeMessageForPersistence(message: unknown): { value:
   return changed ? { value: clone, changed: true } : { value: message, changed: false };
 }
 
+/** 磁盘/摘要序列化用的 entry 副本：不修改内存 entry，只剥知识正文/引用片段。 */
+export function redactKnowledgeEntryForSerialization(entry: unknown): { value: unknown; changed: boolean } {
+  if (!isRecord(entry)) return { value: entry, changed: false };
+  if (entry.type === 'custom' && entry.customType === KNOWLEDGE_TURN && isRecord(entry.data)) {
+    const citations = entry.data.citations;
+    if (!Array.isArray(citations)) return { value: entry, changed: false };
+    let changed = false;
+    const next = citations.map((citation) => {
+      const result = stripCitation(citation);
+      if (result.changed) changed = true;
+      return result.value;
+    });
+    if (!changed) return { value: entry, changed: false };
+    return { value: { ...entry, data: { ...entry.data, citations: next } }, changed: true };
+  }
+  if (entry.type === 'message' && isRecord(entry.message)) {
+    const result = redactKnowledgeMessageForPersistence(entry.message);
+    if (!result.changed) return { value: entry, changed: false };
+    return { value: { ...entry, message: result.value }, changed: true };
+  }
+  return { value: entry, changed: false };
+}
+
+function serializeEntryForDisk(entry: unknown): string {
+  return `${JSON.stringify(redactKnowledgeEntryForSerialization(entry).value)}\n`;
+}
+
+interface WrappableSessionManager {
+  persist?: boolean;
+  sessionFile?: string;
+  flushed?: boolean;
+  fileEntries?: unknown[];
+  _hasConversation?: () => boolean;
+  _persist?: (entry: unknown) => void;
+  _rewriteFile?: () => void;
+  getBranch?: (fromId?: string) => unknown[];
+  [key: string]: unknown;
+}
+
 const wrappedManagers = new WeakSet<object>();
 
 /**
- * 给 pi SessionManager 加持久化前剥离：`appendMessage` 写盘前把知识检索正文换掉。
- * 幂等（同一个 manager 只包一次）；返回原 manager 方便链式使用。
+ * 给 pi SessionManager 加磁盘序列化层剥离：
+ *  - 内存 `fileEntries`/`byId` 保留完整消息，`buildSessionProjection()` 在本轮请求里
+ *    仍把 chunks 正文交给模型；
+ *  - 只有真正写 JSONL（`_persist` / `_rewriteFile`）时克隆并剥掉正文与 citation snippet；
+ *  - `getBranch()` 同步返回剥离后的 entry 副本，保护 compaction / branch summary 的摘要输入，
+ *    同时避免会话快照把正文带到 renderer。
+ * 幂等（同一个 manager 只包一次）。
  */
 export function wrapSessionManagerPersistence<T extends { appendMessage(message: unknown): unknown }>(sessionManager: T): T {
   if (wrappedManagers.has(sessionManager as object)) return sessionManager;
   wrappedManagers.add(sessionManager as object);
-  const original = sessionManager.appendMessage.bind(sessionManager);
-  sessionManager.appendMessage = (message: unknown) => {
-    const { value } = redactKnowledgeMessageForPersistence(message);
-    return original(value);
+  const manager = sessionManager as unknown as WrappableSessionManager;
+  manager._persist = function persistRedacted(this: WrappableSessionManager, entry: unknown): void {
+    if (!this.persist || !this.sessionFile) return;
+    if (!this.flushed) {
+      if (this._hasConversation && !this._hasConversation()) return;
+      const fd = openSync(this.sessionFile, 'wx');
+      try {
+        for (const item of this.fileEntries ?? []) writeFileSync(fd, serializeEntryForDisk(item));
+      } finally {
+        closeSync(fd);
+      }
+      this.flushed = true;
+    } else {
+      appendFileSync(this.sessionFile, serializeEntryForDisk(entry));
+    }
   };
+  manager._rewriteFile = function rewriteRedacted(this: WrappableSessionManager): void {
+    if (!this.persist || !this.sessionFile) return;
+    const fd = openSync(this.sessionFile, 'w');
+    try {
+      for (const item of this.fileEntries ?? []) writeFileSync(fd, serializeEntryForDisk(item));
+    } finally {
+      closeSync(fd);
+    }
+  };
+  const originalGetBranch = manager.getBranch;
+  if (typeof originalGetBranch === 'function') {
+    manager.getBranch = function getBranchRedacted(this: WrappableSessionManager, fromId?: string): unknown[] {
+      return originalGetBranch.call(manager, fromId).map((entry) => redactKnowledgeEntryForSerialization(entry).value);
+    };
+  }
   return sessionManager;
 }

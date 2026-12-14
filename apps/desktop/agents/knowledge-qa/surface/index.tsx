@@ -36,6 +36,18 @@ export default function KnowledgeQaSurface(props: StandardChatProps) {
   const [resolvedDefault, setResolvedDefault] = useState<KnowledgeSelection | null>(null);
   const prevSessionId = useRef(sessionId);
   const lastDecisionKey = useRef('');
+  const selectionReadbacks = useRef<Map<string, Promise<KnowledgeSelection | null>>>(new Map());
+
+  const readSavedSelection = (id: string): Promise<KnowledgeSelection | null> => {
+    const cached = selectionReadbacks.current.get(id);
+    if (cached) return cached;
+    const raw = api.getSessionKnowledge?.(id);
+    const pending = raw
+      ? Promise.resolve(raw).then((result) => (result && result.ok ? result.selection ?? null : null)).catch(() => null)
+      : Promise.resolve(null);
+    selectionReadbacks.current.set(id, pending);
+    return pending;
+  };
 
   useEffect(() => {
     if (!sessionId) return;
@@ -87,14 +99,10 @@ export default function KnowledgeQaSurface(props: StandardChatProps) {
   useEffect(() => {
     if (!sessionId) return;
     let cancelled = false;
-    const pending = api.getSessionKnowledge?.(sessionId);
-    if (!pending) return;
-    void Promise.resolve(pending).then((result) => {
-      if (cancelled) return;
-      const saved = result && result.ok ? result.selection ?? null : null;
-      if (!saved) return;
+    void readSavedSelection(sessionId).then((saved) => {
+      if (cancelled || !saved) return;
       setBySession((prev) => (prev[sessionId] ? prev : { ...prev, [sessionId]: saved }));
-    }).catch(() => undefined);
+    });
     return () => { cancelled = true; };
   }, [api, sessionId]);
 
@@ -149,7 +157,9 @@ export default function KnowledgeQaSurface(props: StandardChatProps) {
       ) : undefined}
       onBeforeSend={async () => {
         const key = sessionId ?? `draft:${agent.id}`;
-        const current = bySession[key] ?? resolvedDefault;
+        // 回读未完成时不能抢先用默认库写回并覆盖已保存选库：先 await 会话选库恢复。
+        const saved = sessionId && !bySession[key] ? await readSavedSelection(sessionId) : null;
+        const current = bySession[key] ?? saved ?? resolvedDefault;
         if (!current || (current.mode === 'ids' && current.datasetIds.length === 0)) {
           throw new Error('请选择知识库');
         }
