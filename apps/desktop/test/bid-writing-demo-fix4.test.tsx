@@ -297,6 +297,104 @@ describe('D2 导出状态条收敛', () => {
     await waitFor(() => expect(screen.getByTestId('status-slot').textContent).toContain('已导出到'));
     expect(screen.getByTestId('status-slot').textContent).not.toContain('正在导出');
   });
+
+  it('导出进行中切到另一项目：旧结果不写新项目状态、横幅与 activeProject', async () => {
+    const harness = makeHarness({
+      s1: {
+        project: projectFixture({
+          id: 'silver',
+          name: '银色样本项目',
+          workspacePath: 'C:/docs/Sparkii/workspaces/bid-writing/silver',
+          chapters: [{ id: '2', title: '技术方案', file: '02-技术方案.md', status: 'draft' }],
+        }),
+        files: {
+          'output/manuscript/02-技术方案.md': '# 技术方案\n\n技术方案正文。\n\n图源在 output/figures/fig-x.json 里。',
+        },
+      },
+      s2: {
+        project: projectFixture({
+          id: 'swift',
+          name: '快速样本项目',
+          workspacePath: 'C:/docs/Sparkii/workspaces/bid-writing/swift',
+          chapters: [{ id: '1', title: '投标函', file: '01-投标函.md', status: 'draft' }],
+        }),
+        files: { 'output/manuscript/01-投标函.md': '# 投标函\n\n快速项目正文。' },
+      },
+    });
+    let resolveCompile: ((value: unknown) => void) | null = null;
+    harness.api.compileDocx.mockImplementationOnce(() => new Promise((resolve) => { resolveCompile = resolve; }));
+    const view = await openWorkbench(harness, 's1', '银色样本项目');
+    await waitFor(() => expect(document.body.textContent).toContain('技术方案正文'));
+
+    fireEvent.click(screen.getByTestId('export-word'));
+    await waitFor(() => expect(screen.getByTestId('status-slot').textContent).toContain('正在导出'));
+    expect(screen.getByTestId('export-word').hasAttribute('disabled')).toBe(true);
+
+    view.rerender(surface('s2', '快速样本项目'));
+    await waitFor(() => expect(document.querySelector('.bw-topbar-title')?.textContent).toContain('快速样本项目'));
+    await waitFor(() => expect(document.body.textContent).toContain('快速项目正文'));
+
+    act(() => { resolveCompile?.({ ok: true, warnings: [], materials: [MATCH_MATERIAL] }); });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(document.querySelector('.bw-topbar-title')?.textContent).toContain('快速样本项目');
+    expect(document.body.textContent).toContain('快速项目正文');
+    expect(screen.queryByTestId('export-materials-summary')).toBeNull();
+    expect(screen.queryByTestId('export-findings-summary')).toBeNull();
+    const slot = screen.getByTestId('status-slot');
+    expect(slot.textContent).not.toContain('正在导出');
+    expect(slot.textContent).not.toContain('已导出到');
+    expect(screen.getByTestId('export-word').hasAttribute('disabled')).toBe(false);
+  });
+
+  it('导出进行中回列表：旧结果不写到列表页', async () => {
+    const harness = makeHarness({
+      s1: {
+        project: projectFixture({
+          id: 'silver',
+          name: '银色样本项目',
+          workspacePath: 'C:/docs/Sparkii/workspaces/bid-writing/silver',
+          chapters: [{ id: '2', title: '技术方案', file: '02-技术方案.md', status: 'draft' }],
+        }),
+        files: { 'output/manuscript/02-技术方案.md': '# 技术方案\n\n技术方案正文。' },
+      },
+    });
+    let resolveCompile: ((value: unknown) => void) | null = null;
+    harness.api.compileDocx.mockImplementationOnce(() => new Promise((resolve) => { resolveCompile = resolve; }));
+    await openWorkbench(harness, 's1', '银色样本项目');
+    fireEvent.click(screen.getByTestId('export-word'));
+    await waitFor(() => expect(screen.getByTestId('status-slot').textContent).toContain('正在导出'));
+
+    fireEvent.click(screen.getByText('← 项目列表'));
+    await screen.findByText('我的标书项目');
+    act(() => { resolveCompile?.({ ok: true, warnings: [], materials: [MATCH_MATERIAL] }); });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(screen.queryByTestId('project-export-banner')).toBeNull();
+    expect(screen.queryByTestId('project-list-status')).toBeNull();
+    expect(document.body.textContent).not.toContain('共 1 处素材待人工替换');
+  });
+
+  it('工作台导出连点两次只编译一次，导出中按钮禁用', async () => {
+    const harness = makeHarness({
+      s1: {
+        project: projectFixture(),
+        files: { 'output/manuscript/03-技术方案.md': '# 技术方案\n\n技术方案正文。' },
+      },
+    });
+    let resolveCompile: ((value: unknown) => void) | null = null;
+    harness.api.compileDocx.mockImplementationOnce(() => new Promise((resolve) => { resolveCompile = resolve; }));
+    await openWorkbench(harness, 's1', '测试投标项目');
+    const button = screen.getByTestId('export-word');
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await waitFor(() => expect(button.hasAttribute('disabled')).toBe(true));
+    expect(harness.api.compileDocx).toHaveBeenCalledTimes(1);
+    act(() => { resolveCompile?.({ ok: true, warnings: [], materials: [] }); });
+    await waitFor(() => expect(screen.getByTestId('status-slot').textContent).toContain('已导出到'));
+    expect(harness.api.compileDocx).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('export-word').hasAttribute('disabled')).toBe(false);
+  });
 });
 
 describe('D3 跨项目 / 回列表清空旧导出提示与状态条', () => {
@@ -384,6 +482,83 @@ describe('D3 跨项目 / 回列表清空旧导出提示与状态条', () => {
     await screen.findByText('我的标书项目');
     expect(screen.queryByTestId('project-export-banner')).toBeNull();
   });
+
+  it('列表页导出进行中切到项目：旧导出结果不污染新项目视图', async () => {
+    const harness = makeHarness({
+      s1: {
+        project: SILVER_PROJECT,
+        files: { 'output/manuscript/02-技术方案.md': '# 技术方案\n\n技术方案正文。' },
+      },
+      s2: {
+        project: SWIFT_PROJECT,
+        files: { 'output/manuscript/01-投标函.md': '# 投标函\n\n快速项目正文。' },
+      },
+    });
+    let resolveCompile: ((value: unknown) => void) | null = null;
+    harness.api.compileDocx.mockImplementationOnce(() => new Promise((resolve) => { resolveCompile = resolve; }));
+    (window as any).sparkii = harness.api;
+    const view = render(surface(null, ''));
+    const exportButton = await screen.findByTestId('project-export-silver');
+    fireEvent.click(exportButton);
+    await waitFor(() => expect(exportButton.textContent).toContain('导出中'));
+
+    view.rerender(surface('s2', '快速样本项目'));
+    await waitFor(() => expect(document.querySelector('.bw-topbar-title')?.textContent).toContain('快速样本项目'));
+    await waitFor(() => expect(document.body.textContent).toContain('快速项目正文'));
+    act(() => { resolveCompile?.({ ok: true, warnings: [], materials: [MATCH_MATERIAL] }); });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(document.body.textContent).toContain('快速项目正文');
+    expect(screen.queryByTestId('export-materials-summary')).toBeNull();
+    expect(screen.queryByTestId('project-export-banner')).toBeNull();
+    const slot = screen.getByTestId('status-slot');
+    expect(slot.textContent).not.toContain('正在导出');
+    expect(slot.textContent).not.toContain('已导出到');
+    expect(slot.textContent).not.toContain('共 1 处素材待人工替换');
+  });
+
+  it('列表页导出连点两次只编译一次', async () => {
+    const harness = makeHarness({
+      s1: {
+        project: SILVER_PROJECT,
+        files: { 'output/manuscript/02-技术方案.md': '# 技术方案\n\n技术方案正文。' },
+      },
+    });
+    let resolveCompile: ((value: unknown) => void) | null = null;
+    harness.api.compileDocx.mockImplementationOnce(() => new Promise((resolve) => { resolveCompile = resolve; }));
+    (window as any).sparkii = harness.api;
+    render(surface(null, ''));
+    const exportButton = await screen.findByTestId('project-export-silver');
+    fireEvent.click(exportButton);
+    fireEvent.click(exportButton);
+    await waitFor(() => expect(screen.getByTestId('project-export-silver').textContent).toContain('导出中'));
+    expect(harness.api.compileDocx).toHaveBeenCalledTimes(1);
+    act(() => { resolveCompile?.({ ok: true, warnings: [], materials: [] }); });
+    await screen.findByTestId('project-export-banner');
+    expect(harness.api.compileDocx).toHaveBeenCalledTimes(1);
+  });
+
+  it('新建项目的「项目已创建…」提示在会话切换清空旧状态后仍保留', async () => {
+    const harness = makeHarness({
+      s1: {
+        project: projectFixture(),
+        files: { 'output/manuscript/03-技术方案.md': '# 技术方案\n\n技术方案正文。' },
+      },
+    });
+    harness.stores.set('new-session', new Map());
+    (window as any).sparkii = harness.api;
+    const view = render(surface(null, ''));
+    await screen.findByTestId('project-list-body');
+    fireEvent.click(screen.getByText('＋ 新建项目'));
+    fireEvent.change(screen.getByPlaceholderText('如：智慧园区智能化项目 · 投标文件'), { target: { value: '新建提示项目' } });
+    await act(async () => { fireEvent.click(screen.getByText('创建')); });
+    await waitFor(() => expect(harness.api.createSession).toHaveBeenCalled());
+
+    // shell 把 sessionId 切到新建的空会话，进入准备页：清理旧项目残影后提示仍要在。
+    view.rerender(surface('new-session', '新建提示项目'));
+    await waitFor(() => expect(screen.getByText(/准备阶段 · 尚未开始写作/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId('status-slot').textContent).toContain('项目已创建 · 请先补充信息，确认后再开始写作'));
+  });
 });
 
 describe('D4 体检摘要落项目内只读文件', () => {
@@ -421,6 +596,87 @@ describe('D4 体检摘要落项目内只读文件', () => {
     // 同一份文件也能被 UI/工具层读回来；解析不伪造项。
     const reread = await readManuscriptHealthSummary('s1');
     expect(reread).toEqual(summary);
+  });
+
+  it('体检摘要写失败（ok:false）不阻断导出，但状态条明确反馈', async () => {
+    const harness = makeHarness({
+      s1: {
+        project: projectFixture(),
+        files: { 'output/manuscript/03-技术方案.md': '# 技术方案\n\n技术方案正文。' },
+      },
+    });
+    harness.api.workspaceWrite.mockImplementation(async ({ sessionId, path, content }: {
+      sessionId: string; path: string; content: string;
+    }) => {
+      if (path === MANUSCRIPT_HEALTH_SUMMARY_FILE) {
+        return { ok: false, code: 'DENIED', reason: 'readonly' };
+      }
+      harness.storeOf(sessionId).set(path, content);
+      return { ok: true, op: 'write', path };
+    });
+    await openWorkbench(harness, 's1', '测试投标项目');
+    fireEvent.click(screen.getByTestId('export-word'));
+    await waitFor(() => {
+      const text = screen.getByTestId('status-slot').textContent ?? '';
+      expect(text).toContain('已导出到');
+      expect(text).toContain('体检摘要写入失败（不影响导出）');
+    });
+    expect(harness.api.compileDocx).toHaveBeenCalledTimes(1);
+  });
+
+  it('体检摘要写入抛错也不阻断导出，仍给出失败反馈', async () => {
+    const harness = makeHarness({
+      s1: {
+        project: projectFixture(),
+        files: { 'output/manuscript/03-技术方案.md': '# 技术方案\n\n技术方案正文。' },
+      },
+    });
+    harness.api.workspaceWrite.mockImplementation(async ({ sessionId, path, content }: {
+      sessionId: string; path: string; content: string;
+    }) => {
+      if (path === MANUSCRIPT_HEALTH_SUMMARY_FILE) throw new Error('disk full');
+      harness.storeOf(sessionId).set(path, content);
+      return { ok: true, op: 'write', path };
+    });
+    await openWorkbench(harness, 's1', '测试投标项目');
+    fireEvent.click(screen.getByTestId('export-word'));
+    await waitFor(() => {
+      const text = screen.getByTestId('status-slot').textContent ?? '';
+      expect(text).toContain('已导出到');
+      expect(text).toContain('体检摘要写入失败（不影响导出）');
+    });
+    expect(harness.api.compileDocx).toHaveBeenCalledTimes(1);
+  });
+
+  it('列表页导出摘要写失败也给出反馈且不阻断', async () => {
+    const harness = makeHarness({
+      s1: {
+        project: projectFixture({
+          id: 'silver',
+          name: '银色样本项目',
+          workspacePath: 'C:/docs/Sparkii/workspaces/bid-writing/silver',
+          chapters: [{ id: '2', title: '技术方案', file: '02-技术方案.md', status: 'draft' }],
+        }),
+        files: { 'output/manuscript/02-技术方案.md': '# 技术方案\n\n技术方案正文。' },
+      },
+    });
+    harness.api.workspaceWrite.mockImplementation(async ({ sessionId, path, content }: {
+      sessionId: string; path: string; content: string;
+    }) => {
+      if (path === MANUSCRIPT_HEALTH_SUMMARY_FILE) return { ok: false, code: 'DENIED', reason: 'readonly' };
+      harness.storeOf(sessionId).set(path, content);
+      return { ok: true, op: 'write', path };
+    });
+    (window as any).sparkii = harness.api;
+    render(surface(null, ''));
+    const exportButton = await screen.findByTestId('project-export-silver');
+    await act(async () => { fireEvent.click(exportButton); });
+    await waitFor(() => {
+      const status = screen.getByTestId('project-list-status').textContent ?? '';
+      expect(status).toContain('已导出到');
+      expect(status).toContain('体检摘要写入失败（不影响导出）');
+    });
+    expect(harness.api.compileDocx).toHaveBeenCalledTimes(1);
   });
 
   it('被阻断的导出也先落体检摘要；没有命中就是空的 findings 列表', async () => {
@@ -579,6 +835,7 @@ describe('D7 自动标题同步到对话记录显示名', () => {
     await openWorkbench(harness, 's1', '标题同步项目');
     await waitFor(() => expect(document.querySelectorAll('.bw-conv-item')).toHaveLength(1));
     expect(document.querySelector('.bw-conv-name')?.textContent).toContain('新会话');
+    const callsBeforeTitle = harness.api.listChatSessions.mock.calls.length;
 
     const autoTitle = '标书 · 你好在线';
     act(() => {
@@ -589,6 +846,7 @@ describe('D7 自动标题同步到对话记录显示名', () => {
 
     // 延迟重取目录：即使目录里还是旧行，事件带来的新标题也不会被盖回去，且不产生重复行。
     await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(harness.api.listChatSessions.mock.calls.length).toBeGreaterThan(callsBeforeTitle);
     expect(document.querySelectorAll('.bw-conv-item')).toHaveLength(1);
     expect(document.querySelector('.bw-conv-name')?.textContent).toBe(autoTitle);
 
