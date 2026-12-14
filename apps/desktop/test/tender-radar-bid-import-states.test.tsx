@@ -327,6 +327,46 @@ describe('F1 / F2 / F3 / F5 各落在对的渠道，文案来自码表', () => {
     }
   });
 
+  it('否定式：平台 401/403/ROLE_DENIED 失败带真实 requestId，详情不得写「未发平台请求」', async () => {
+    const cases = [
+      ['PLATFORM_EXPIRED', 'req-platform-401'],
+      ['TARGET_DENIED', 'req-platform-403'],
+      ['ROLE_DENIED', 'req-platform-role'],
+    ] as const;
+    for (const [code, requestId] of cases) {
+      const { importer } = deps({
+        importTender: vi.fn(async () => ({ ok: false, code, message: code, retryable: false, requestId })),
+        // F3 settle 会再探测一次盘上判重；让 recheck 都返回 null。
+        lookup: vi.fn(async () => null),
+      });
+      render(<Harness importer={importer} spies={spiesOf()} />);
+      await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); });
+      await screen.findByTestId('bid-import-card');
+      await act(async () => { fireEvent.click(screen.getByTestId('bid-import-reason')); });
+      const payload = screen.getByTestId('bid-import-reason-dialog-payload').textContent ?? '';
+      expect(payload).toContain(code);
+      expect(payload).toContain(requestId);
+      expect(payload).not.toContain('未发平台请求');
+      cleanup();
+    }
+  });
+
+  it('平台已响应但本地后续失败（WORKSPACE_FAILED）无 requestId 时不冒充「未发平台请求」，省略该行', async () => {
+    const { importer } = deps({
+      importTender: vi.fn(async () => ({
+        ok: false, code: 'WORKSPACE_FAILED', message: '工作区没能准备好，项目没有建成。', retryable: true,
+      })),
+    });
+    render(<Harness importer={importer} spies={spiesOf()} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-start')); });
+    await screen.findByTestId('bid-import-card');
+    await act(async () => { fireEvent.click(screen.getByTestId('bid-import-reason')); });
+    const payload = screen.getByTestId('bid-import-reason-dialog-payload').textContent ?? '';
+    expect(payload).toContain('WORKSPACE_FAILED');
+    expect(payload).not.toContain('未发平台请求');
+    expect(payload).not.toContain('请求 id：');
+  });
+
   it('本地附件校验失败没有平台请求时，详情如实写「本地校验失败（未发平台请求）」', async () => {
     const { importer } = deps({
       importTender: vi.fn(async () => ({
@@ -600,6 +640,7 @@ describe('D. 重复点击 / 幂等常识守卫（否定式）', () => {
   it('导入进行中连点 N 次：只发出 1 次 importTender（不重复下载/不重复建项目）', async () => {
     let release!: (value: OpenResult) => void;
     const { importer, importTender } = deps();
+    const recheck = vi.spyOn(importer, 'recheck');
     importTender.mockImplementationOnce(() => new Promise<OpenResult>((resolve) => { release = resolve; }));
     const spies = spiesOf();
     render(<Harness importer={importer} creatingMs={60_000} parsingMs={60_000} spies={spies} />);
@@ -611,6 +652,8 @@ describe('D. 重复点击 / 幂等常识守卫（否定式）', () => {
       fireEvent.click(button);
       for (let i = 0; i < 4; i += 1) await Promise.resolve();
     });
+    // 无守卫时同拍 3 次点击会各跑一次 recheck；有同步单飞只跑 1 次。
+    expect(recheck).toHaveBeenCalledTimes(1);
     expect(importTender).toHaveBeenCalledTimes(1);
     // 进行中槽位标注 aria-busy，且没有可再次点击的「导入」按钮。
     expect(slot().getAttribute('aria-busy')).toBe('true');

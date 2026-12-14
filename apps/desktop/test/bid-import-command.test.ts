@@ -25,7 +25,7 @@ const OWNER = 'desktop:tester';
 
 interface FakeHostOptions {
   existing?: { sessionId: string; projectId?: string; workspacePath?: string } | null;
-  resolve?: { ok: true; target: Record<string, unknown> } | { ok: false; error: { code: string; message: string } };
+  resolve?: { ok: true; target: Record<string, unknown> } | { ok: false; error: { code: string; message: string; requestId?: string } };
   attachments?: { ok: true; files: unknown[] } | { ok: false; error: { code: string; message: string; requestId?: string } };
   create?: 'ok' | 'workspace-failed';
   commit?: 'ok' | 'throw' | { ok: false; error: { code: string; message: string } };
@@ -177,6 +177,17 @@ describe('PR-2 command: the platform verdict maps to the documented codes', () =
       expect(audit).toEqual([{ event: 'context.blocked', action: 'bid.create_project', targetTenderId: TARGET }]);
     });
   }
+
+  it('propagates the platform requestId from resolveTarget into the failed result', async () => {
+    const { host, calls, audit } = fakeHost({
+      resolve: { ok: false, error: { code: 'PLATFORM_SESSION_EXPIRED', message: 'x', requestId: 'req-target-401' } },
+    });
+    const result = await createBidImportCommand(host).importTender(request());
+    expect(result).toMatchObject({ ok: false, code: 'PLATFORM_EXPIRED', requestId: 'req-target-401' });
+    expect(calls).toEqual(['findExisting', 'resolveTarget']);
+    expect(host.loadAttachments).not.toHaveBeenCalled();
+    expect(audit).toEqual([{ event: 'context.blocked', action: 'bid.create_project', targetTenderId: TARGET }]);
+  });
 
   it('does not create a session when the attachments cannot be read', async () => {
     const { host, calls, audit } = fakeHost({

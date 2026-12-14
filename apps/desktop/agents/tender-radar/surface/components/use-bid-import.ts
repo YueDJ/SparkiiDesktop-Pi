@@ -141,6 +141,8 @@ export function useBidImport(options: UseBidImportOptions): BidImportController 
     if (requestInFlight.current) return;
     requestInFlight.current = true;
     clearTimers();
+    // 先进入 pending（aria-busy/无按钮），别让 recheck 这段 IPC 期间看起来像没响应。
+    setView({ kind: 'working', phase: 'creating' });
     void (async () => {
       try {
         // 点击时先**不吃缓存**地探一次：已有项目且已开始写作 → F4（唯一需要确认的情形）；

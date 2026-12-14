@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { DecisionCard, NoticeStack, NoticeToast, PayloadDialog, StatusSlot } from '../../../../shared/feedback/index.js';
+import { DecisionCard, PayloadDialog, StatusSlot } from '../../../../shared/feedback/index.js';
 import type { BidImportLookup, BidImportFailure } from '../bid-import.js';
 import {
   BID_SLOT_HEIGHT, importPhaseActionVisible, importPhaseText,
@@ -21,7 +21,7 @@ import { Icon } from './icons.js';
  * | idle / working | 定高槽位（32px = `.btn` 高度），文案原地换、高度不变 | 2 |
  * | imported | `已导入 · 打开标书项目` + 次行 `项目：<名字> · <状态>`；**只有 `status !== 'setup'`** 时右边多一个次级文字按钮 `新建一份`（点它只打开 F4 模态，不直接导入） | — |
  * | F1/F3/F5 | 行内决策卡（自带按钮，不自动消失） | 1 |
- * | F2 | 格子回到 `导入到标书写作` + toast 一句（原因进渠道 4 弹窗） | 3 + 4 |
+ * | F2 | 常驻行内决策卡（`[重试]` + `[详情]`，不自动消失） | 1 + 4 |
  * | F4 | 模态：已有写作中的项目（`[打开已有]` `[新建一份]` `[取消]`） | 1（模态） |
  *
  * 硬规则：失败时**不出现**「已导入 · 打开标书项目」；F3 永不说「项目没有建成」。
@@ -75,11 +75,22 @@ function statusText(status: string | undefined): string {
   return '待确认信息';
 }
 
+/** 这些码在发出任何平台请求前就能由本地形状/元数据校验得出；其余失败不能声称“未发平台请求”。 */
+const LOCAL_VALIDATION_CODES = new Set([
+  'ATTACHMENT_METADATA_INVALID',
+  'INVALID_ARGS',
+  'VALIDATION_ERROR',
+  'TARGET_UNKNOWN',
+]);
+
 /** `[看原因]` 的原文：原始码 + 请求 id + 残留路径。码表之外不再加一句解释。 */
 function reasonPayload(failure: BidImportFailure): string {
+  const requestIdLine = failure.requestId
+    ? `请求 id：${failure.requestId}`
+    : (failure.code && LOCAL_VALIDATION_CODES.has(failure.code) ? '请求 id：本地校验失败（未发平台请求）' : '');
   const lines = [
     `原始码：${failure.code || '（平台没有给出码）'}`,
-    failure.requestId ? `请求 id：${failure.requestId}` : '请求 id：本地校验失败（未发平台请求）',
+    requestIdLine,
     failure.residue ? `残留：${failure.residue}` : '',
     failure.detail ? `说明：${failure.detail}` : '',
   ].filter(Boolean);
@@ -169,76 +180,37 @@ export function BidImportSlot({
   }
 
   if (view.kind === 'failed' && failure) {
-    if (failure.channel === 'card') {
-      const reconnect = failure.family === 'F1' && reconnectAvailable;
-      const showReason = failure.family === 'F5' || failure.family === 'F2';
-      return (
-        <span className="bid-import-cell" data-testid="bid-import-slot" data-state={`failed-${failure.family}`}>
-          <DecisionCard
-            title={failure.message}
-            detail={failure.detail}
-            testId="bid-import-card"
-            actions={<>
-              {showReason
-                ? <button type="button" data-testid="bid-import-reason" onClick={() => setReasonOpen(true)}>{failure.family === 'F5' ? '看原因' : '详情'}</button>
-                : null}
-              {failure.family === 'F2' && failure.retryable
-                ? <button type="button" className="primary" data-testid="bid-import-retry" onClick={onImport}>重试</button>
-                : null}
-              {failure.family === 'F3'
-                ? <button type="button" className="primary" data-testid="bid-import-open-project" onClick={onOpenExisting}>打开项目</button>
-                : null}
-              {reconnect ? <button type="button" data-testid="bid-import-reconnect" onClick={onReconnect}>重新连接</button> : null}
-              {failure.family === 'F1'
-                ? <button type="button" data-testid="bid-import-later" onClick={onDismissFailure}>稍后再说</button>
-                : null}
-              {failure.family === 'F3'
-                ? <button type="button" data-testid="bid-import-see-bid" onClick={onGoToBidWriting}>在标书写作里查看</button>
-                : null}
-            </>}
-          />
-          {/* [看原因]/[详情]：原始码 + 请求 id（可复制），英文内部句不上屏。 */}
-          <PayloadDialog
-            open={reasonOpen}
-            title={failure.family === 'F5' ? '导入被拒绝的原因' : '导入没有完成'}
-            summary={failure.message}
-            meta={failure.code ? `原始码 ${failure.code}` : undefined}
-            payload={reasonPayload(failure)}
-            onClose={() => setReasonOpen(false)}
-            testId="bid-import-reason-dialog"
-          />
-        </span>
-      );
-    }
+    const reconnect = failure.family === 'F1' && reconnectAvailable;
+    const showReason = true;
     return (
       <span className="bid-import-cell" data-testid="bid-import-slot" data-state={`failed-${failure.family}`}>
-        <button
-          className="btn"
-          data-state="idle"
-          data-testid="bid-import-start"
-          disabled={!available}
-          title={available ? '重新导入这条商机' : '平台能力暂不可用'}
-          onClick={onImport}
-        >
-          <Icon name="doc" />导入到标书写作
-        </button>
-        <NoticeStack testId="bid-import-notices">
-          <NoticeToast
-            text={failure.message}
-            tone="error"
-            ttlMs={6000}
-            paused={reasonOpen}
-            onDismiss={onDismissFailure}
-            testId="bid-import-toast"
-          >
-            <div className="bid-import-toast-actions">
-              <button type="button" data-testid="bid-import-reason" onClick={() => setReasonOpen(true)}>详情</button>
-            </div>
-          </NoticeToast>
-        </NoticeStack>
+        <DecisionCard
+          title={failure.message}
+          detail={failure.detail}
+          testId="bid-import-card"
+          actions={<>
+            {showReason
+              ? <button type="button" data-testid="bid-import-reason" onClick={() => setReasonOpen(true)}>{failure.family === 'F5' ? '看原因' : '详情'}</button>
+              : null}
+            {failure.family === 'F2' && failure.retryable
+              ? <button type="button" className="primary" data-testid="bid-import-retry" onClick={onImport}>重试</button>
+              : null}
+            {failure.family === 'F3'
+              ? <button type="button" className="primary" data-testid="bid-import-open-project" onClick={onOpenExisting}>打开项目</button>
+              : null}
+            {reconnect ? <button type="button" data-testid="bid-import-reconnect" onClick={onReconnect}>重新连接</button> : null}
+            {failure.family === 'F1'
+              ? <button type="button" data-testid="bid-import-later" onClick={onDismissFailure}>稍后再说</button>
+              : null}
+            {failure.family === 'F3'
+              ? <button type="button" data-testid="bid-import-see-bid" onClick={onGoToBidWriting}>在标书写作里查看</button>
+              : null}
+          </>}
+        />
+        {/* [看原因]/[详情]：原始码 + 请求 id（可复制），英文内部句不上屏。 */}
         <PayloadDialog
           open={reasonOpen}
-          title="导入没有完成"
+          title={failure.family === 'F5' ? '导入被拒绝的原因' : '导入没有完成'}
           summary={failure.message}
           meta={failure.code ? `原始码 ${failure.code}` : undefined}
           payload={reasonPayload(failure)}

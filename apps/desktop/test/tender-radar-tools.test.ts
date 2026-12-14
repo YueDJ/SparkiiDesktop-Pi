@@ -45,6 +45,8 @@ function fixture(options: {
   tenderReadResponse?: (tenderId: string) => Response | undefined;
   /** Override a single attachment download response (content-type / headers / failures). */
   attachmentResponse?: (attachmentId: string) => Response | undefined;
+  /** Override `/v1/me` (e.g. simulate a 401 with a platform x-request-id). */
+  meResponse?: () => Response | undefined;
   log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
 } = {}) {
   const base = mkdtempSync(join(tmpdir(), 'sparkii-tender-tools-'));
@@ -72,6 +74,10 @@ function fixture(options: {
     const customTenderRead = /^\/v1\/tenders\/([^/]+)$/.exec(url.pathname);
     if (customTenderRead && method === 'GET' && options.tenderReadResponse) {
       const custom = options.tenderReadResponse(customTenderRead[1]!);
+      if (custom) return custom;
+    }
+    if (url.pathname === '/v1/me' && options.meResponse) {
+      const custom = options.meResponse();
       if (custom) return custom;
     }
     if (url.pathname === '/v1/me') return json({
@@ -151,6 +157,8 @@ function fixture(options: {
   const agentData = new AgentDataService({ dataDir: base, audit, safeStorage });
   const agentDataSessions = new AgentDataSessionRegistry();
   agentDataSessions.register('user-1', 'user-1');
+  const attachmentRequests: Array<{ method: string; path: string; responseType?: string }> = [];
+  const contextFiles = tenderRadarContextFiles();
   const hub = new ExternalServiceHub({
     dataDir: base,
     audit,
@@ -168,11 +176,17 @@ function fixture(options: {
     tools: [...TENDER_RADAR_TOOL_DECLARATIONS], targetArgument: 'targetTenderId',
     remoteExecutor: tenderRadarRemoteExecutor({ audit, agentData, agentDataSessions, subject: { userId: 'user-1' } } as never),
     rendererAction: tenderRadarRendererAction(),
-    contextFiles: tenderRadarContextFiles(),
+    contextFiles: (input) => contextFiles({
+      ...input,
+      request: (request) => {
+        attachmentRequests.push({ method: request.method, path: request.path, ...(request.responseType ? { responseType: request.responseType } : {}) });
+        return input.request(request);
+      },
+    }),
     configRole: options.enforceConfigRole === false ? undefined : 'admin',
     mockTransport: async () => ({ status: 200, headers: {}, data: {} }),
   });
-  return { base, hub, calls, events, logs, fetchImpl, agentData, agentDataSessions, setTarget: (value: unknown) => { target = value; }, setAnalysis: (value: unknown) => { analysis = value; } };
+  return { base, hub, calls, events, logs, attachmentRequests, fetchImpl, agentData, agentDataSessions, setTarget: (value: unknown) => { target = value; }, setAnalysis: (value: unknown) => { analysis = value; } };
 }
 
 async function ready(context: ReturnType<typeof fixture>, options: { store?: 'valid' | 'corrupt' | 'missing' } = {}) {
@@ -827,6 +841,7 @@ describe('P-TR2 controlled team attachment handoff', () => {
     // The request must ask for raw bytes explicitly (not decode JSON/text by content-type).
     expect(context.calls.map((call) => `${call.method} ${new URL(call.url).pathname}`))
       .toEqual(['GET /v1/tenders/T-1/attachments/A-1']);
+    expect(context.attachmentRequests[0]).toMatchObject({ method: 'GET', responseType: 'bytes' });
   });
 
   it('reports a non-byte attachment response as ATTACHMENT_UNREADABLE with the real requestId and a non-sensitive log', async () => {
@@ -909,6 +924,30 @@ describe('P-TR2 controlled team attachment handoff', () => {
     })).toMatchObject({ ok: false, error: { code: 'ATTACHMENT_DOWNLOAD_FAILED', requestId: 'srv-attach-404' } });
     expect(context.logs.some((entry) => entry.ctx?.reason === 'attachment_download_failed'
       && entry.ctx?.attachmentId === 'A-404' && entry.ctx?.status === 404)).toBe(true);
+  });
+
+  it('propagates platform requestId from target 403 and /v1/me 401 into resolveImportTarget errors', async () => {
+    const targetDenied = fixture({
+      tenderReadResponse: () => new Response('{"error":"forbidden"}', {
+        status: 403, headers: { 'content-type': 'application/json', 'x-request-id': 'srv-target-403' },
+      }),
+    });
+    await ready(targetDenied);
+    expect(await targetDenied.hub.resolveImportTarget(OWNER, TENDER_RADAR_SERVICE, 'T-1', 'bid.create_project'))
+      .toMatchObject({ ok: false, error: { requestId: 'srv-target-403' } });
+
+    let failMe = false;
+    const roleDenied = fixture({
+      meResponse: () => failMe
+        ? new Response('{"error":"unauthorized"}', {
+          status: 401, headers: { 'content-type': 'application/json', 'x-request-id': 'srv-me-401' },
+        })
+        : undefined,
+    });
+    await ready(roleDenied);
+    failMe = true;
+    expect(await roleDenied.hub.resolveImportTarget(OWNER, TENDER_RADAR_SERVICE, 'T-1', 'bid.create_project'))
+      .toMatchObject({ ok: false, error: { requestId: 'srv-me-401' } });
   });
 
   it('fails closed without downloading when the target is private or forged', async () => {

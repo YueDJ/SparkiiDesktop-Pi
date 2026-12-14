@@ -964,16 +964,27 @@ export class ExternalServiceHub {
     ));
   }
 
-  private async externalRole(owner: string, serviceId: string): Promise<{ ok: true } | { ok: false; error: { code: string; message: string } }> {
+  private async externalRole(owner: string, serviceId: string): Promise<{ ok: true } | { ok: false; error: { code: string; message: string; requestId?: string } }> {
     try {
       const me = await this.transportRequest(owner, serviceId, { method: 'GET', path: '/v1/me' });
-      if (!me.ok) return { ok: false, error: { code: 'ROLE_UNAVAILABLE', message: 'current user claims are unavailable' } };
+      if (!me.ok) {
+        return {
+          ok: false,
+          error: {
+            code: 'ROLE_UNAVAILABLE', message: 'current user claims are unavailable',
+            ...(me.error.requestId ? { requestId: me.error.requestId } : {}),
+          },
+        };
+      }
       const claims = me.data as { roles?: unknown; userId?: unknown; tenantId?: unknown };
       if (!claims || typeof claims !== 'object' || !Array.isArray(claims.roles)
         || typeof claims.userId !== 'string' || !claims.userId
         || typeof claims.tenantId !== 'string' || !claims.tenantId
         || !claims.roles.some((role) => role === 'sales' || role === 'admin')) {
-        return { ok: false, error: { code: 'ROLE_DENIED', message: 'no external service role is available' } };
+        return {
+          ok: false,
+          error: { code: 'ROLE_DENIED', message: 'no external service role is available', requestId: me.requestId },
+        };
       }
       return { ok: true };
     } catch {
@@ -985,17 +996,28 @@ export class ExternalServiceHub {
     return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(value) && !/^[A-Za-z]:/.test(value);
   }
 
-  private async teamTarget(owner: string, serviceId: string, targetTenderId: string, action: string): Promise<{ ok: true; target: Record<string, unknown> } | { ok: false; error: { code: string; message: string } }> {
+  private async teamTarget(owner: string, serviceId: string, targetTenderId: string, action: string): Promise<{ ok: true; target: Record<string, unknown> } | { ok: false; error: { code: string; message: string; requestId?: string } }> {
     try {
       if (!this.safeTargetId(targetTenderId)) throw new Error('invalid target tender id');
       const role = await this.externalRole(owner, serviceId);
       if (!role.ok) return role;
       const result = await this.transportRequest(owner, serviceId, { method: 'GET', path: `/v1/tenders/${encodeURIComponent(targetTenderId)}` });
-      if (!result.ok) return { ok: false, error: { code: result.error.code, message: 'target tender could not be verified' } };
+      if (!result.ok) {
+        return {
+          ok: false,
+          error: {
+            code: result.error.code, message: 'target tender could not be verified',
+            ...(result.error.requestId ? { requestId: result.error.requestId } : {}),
+          },
+        };
+      }
       const target = result.data as Record<string, unknown> | null;
       if (!target || typeof target !== 'object' || target.id !== targetTenderId || target.privacy !== 'team') {
         await this.audit(owner, 'target.denied', serviceId, 'denied', { action, targetTenderId }).catch(() => undefined);
-        return { ok: false, error: { code: 'TARGET_DENIED', message: 'target is missing, forged, or not a team tender' } };
+        return {
+          ok: false,
+          error: { code: 'TARGET_DENIED', message: 'target is missing, forged, or not a team tender', requestId: result.requestId },
+        };
       }
       await this.audit(owner, 'target.allowed', serviceId, 'allowed', { action, targetTenderId });
       return { ok: true, target };
@@ -1034,7 +1056,7 @@ export class ExternalServiceHub {
    */
   async resolveImportTarget(
     owner: string, serviceId: string, targetTenderId: string, action = BID_IMPORT_ACTION,
-  ): Promise<{ ok: true; target: Record<string, unknown> } | { ok: false; error: { code: string; message: string } }> {
+  ): Promise<{ ok: true; target: Record<string, unknown> } | { ok: false; error: { code: string; message: string; requestId?: string } }> {
     return this.teamTarget(owner, serviceId, targetTenderId, action);
   }
 
@@ -1073,11 +1095,9 @@ export class ExternalServiceHub {
         action, targetTenderId, count: String(result.files.length),
       }).catch(() => undefined);
       return { ok: true, files: result.files };
-    } catch (e) {
-      return {
-        ok: false,
-        error: { code: 'CONTEXT_FILES_DENIED', message: e instanceof Error && e.message ? e.message : 'context files are unavailable' },
-      };
+    } catch {
+      // Do not leak raw exception text: only an allowed enum + generic message cross the boundary.
+      return { ok: false, error: { code: 'CONTEXT_FILES_DENIED', message: 'context files are unavailable' } };
     }
   }
 

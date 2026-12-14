@@ -355,7 +355,7 @@ export function createBidImportCommand(host: BidImportHost): BidImportCommand {
     });
     if (!verified.ok) {
       const mapped = mapPlatformFailure(errorCodeOf(verified.error));
-      return fail(mapped.code, MESSAGES[mapped.code], mapped.retryable);
+      return fail(mapped.code, MESSAGES[mapped.code], mapped.retryable, [], verified.error.requestId);
     }
 
     // 3. 附件 0..n：吃已验证的 target，不再复核（不许出现第二次 validateTarget）。
