@@ -11,6 +11,7 @@ import {
   chapterLevel,
   firstBlockAnchorIndex,
   isBlockAnchorLine,
+  isStructuralLine,
   normalizeNewlines,
   parseBlocks,
   parseManuscript,
@@ -257,6 +258,17 @@ describe('只有一套：不许再长出第二处块/章头解析', () => {
   it('锚点语法的字面量只出现在 shared/manuscript/parse.ts（防止第三套正则长回来）', () => {
     const containing = files.filter((file) => read(file).includes('block:([^\\s>]'));
     expect(containing).toEqual(['apps/desktop/shared/manuscript/parse.ts']);
+  });
+
+  it('「结构行」判定也只有一份（`isStructuralLine`）：不再各写 `/^<!--.*-->$/`', () => {
+    expect(isStructuralLine('<!-- block:blk-1 -->')).toBe(true);
+    expect(isStructuralLine('  <!--block:blk-1-->  ')).toBe(true);
+    expect(isStructuralLine('<!-- 备注 -->')).toBe(true);
+    expect(isStructuralLine('## 标题')).toBe(false);
+    expect(isStructuralLine('')).toBe(false);
+    // 这条写法只允许出现在 parse.ts（实现本身用 startsWith/endsWith，这里只被注释提到）；谁再抄去用就红。
+    expect(files.filter((file) => read(file).includes('<!--.*-->')))
+      .toEqual(['apps/desktop/shared/manuscript/parse.ts']);
   });
 
   it('章头实现只在 shared/manuscript/parse.ts（chapter-heads 已删）', () => {

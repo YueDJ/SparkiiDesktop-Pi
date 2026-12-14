@@ -59,6 +59,17 @@ export function firstBlockAnchorIndex(text: string): number {
   return match ? match.index : -1;
 }
 
+/**
+ * 一整行只是结构标记（块锚点或 HTML 注释），不是正文。
+ * 「这一章有没有内容」类判定（新章/空章/空正文）全用这一份：三处各写一遍
+ * `/^<!--.*-->$/` 时，缩进过的锚点会有一处认不出。
+ */
+export function isStructuralLine(line: string): boolean {
+  const text = String(line ?? '').trim();
+  if (!text) return false;
+  return isBlockAnchorLine(text) || (text.startsWith('<!--') && text.endsWith('-->'));
+}
+
 /** CRLF / CR → LF：**唯一允许的字节改变**（附录 C5 normalize 口径）。 */
 export function normalizeNewlines(text: string): string {
   return String(text ?? '').replace(/\r\n?/g, '\n');

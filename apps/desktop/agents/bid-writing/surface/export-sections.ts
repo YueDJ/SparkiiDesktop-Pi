@@ -28,7 +28,7 @@
 import type { Chapter } from './project-store.js';
 import { manuscriptHealthFindings, type ManuscriptFinding } from './manuscript-health.js';
 import { resolveStructure, type ManuscriptStructure, type UnresolvedFigure } from '../../../shared/manuscript/resolve.js';
-import { matchHeadingLine, topLevelChapterNumber } from '../../../shared/manuscript/parse.js';
+import { isStructuralLine, matchHeadingLine, topLevelChapterNumber } from '../../../shared/manuscript/parse.js';
 import { IMAGE_REF } from '../../../shared/manuscript/refs.js';
 
 /** 交给 `compileDocx()` 的一章：标题 + 正文（+ 章号，图号用）。 */
@@ -87,7 +87,7 @@ export function hasExportableContent(markdown: string): boolean {
     .split('\n')
     .some((line) => {
       const text = line.trim();
-      return text.length > 0 && !/^<!--.*-->$/.test(text);
+      return text.length > 0 && !isStructuralLine(text);
     });
 }
 
