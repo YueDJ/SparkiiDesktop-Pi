@@ -100,14 +100,33 @@ function errorCode(error: string, status = 0): TenderRadarError {
   if (known[error]) return new TenderRadarError(known[error], error, { status });
   if (status >= 400) return new TenderRadarError(statusCode(status), error, { status });
   // 有码但不认识：对方回了信封，只是码表还没跟上 ⇒ 不能冒充传输失败
-  // （TRANSPORT_ERROR 的文案是「网络连接中断」，会把真实原因盖成查网线）。
+  // （TRANSPORT_ERROR 的文案是「连不上平台」，会把真实原因盖成查网线）。
   if (typeof error === 'string' && error.trim()) return new TenderRadarError('INTERNAL_ERROR', error, { status });
-  // 主进程连响应都没拿到（IPC 断开、连接失败）才是传输问题。
-  return new TenderRadarError('TRANSPORT_ERROR', error, { status });
+  // 连码都没有：未知，不是网络。文案走 describeFailure 的「未知错误 + 诊断 id」。
+  return new TenderRadarError('INTERNAL_ERROR', 'unknown error code', { status });
 }
+
+/** 主进程超时 / 主动 abort 后回乘的形状。两者都是 AbortError 家族，区分不了。 */
+function isAbortLike(error: unknown, message: string): boolean {
+  const name = error !== null && typeof error === 'object' && 'name' in error ? String((error as { name?: unknown }).name ?? '') : '';
+  return name === 'AbortError' || /^(?:ABORTED|AbortError)$/i.test(message) || /\bAbortError\b|operation was aborted/i.test(message);
+}
+
+/** “本机根本没拿到响应”的具体嗂噪。只有这一类才配叫传输问题。 */
+const OFFLINE_CAUSE = /ECONNREFUSED|ECONNRESET|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|EAI_AGAIN|EPIPE|socket hang up|fetch failed|network request failed|连接失败|连不上|无法连接/i;
 /** Main-process transport. No URL, credential, fetch or mock fallback exists in the renderer. */
 export class ConnectorTransport implements TenderRadarTransport {
+  /** 主进程的超时时限（来自连接器配置）。只用来把“多久超时”写进文案，不参与任何判断。 */
+  timeoutMs?: number;
   constructor(private readonly api: TenderRadarPlatformApi = platformApi()) {}
+  /** 超时是配置项：告诉用户“多久没回”比“网络屢断”更接近事实。 */
+  setTimeoutMs(timeoutMs?: number): void {
+    if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) this.timeoutMs = timeoutMs;
+  }
+  private timeoutCopy(): string {
+    const seconds = this.timeoutMs ? Math.round(this.timeoutMs / 1000) : undefined;
+    return seconds ? `平台在 ${seconds} 秒内没有返回结果` : '平台在规定时限内没有返回结果';
+  }
   async request<T>(request: TenderRadarTransportRequest): Promise<TenderRadarTransportResponse<T>> {
     const signal = request.signal;
     if (signal?.aborted) throw new TenderRadarError('CANCELLED', '请求已取消');
@@ -152,7 +171,18 @@ export class ConnectorTransport implements TenderRadarTransport {
       return { status: response.status, headers: response.headers ?? {}, data: response.data as T };
     } catch (error) {
       if (error instanceof TenderRadarError) throw error;
-      throw new TenderRadarError('TRANSPORT_ERROR', error instanceof Error ? error.message : '连接请求失败', { cause: error });
+      const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+      // 超时 / abort 是两件不同的事：主进程超时时把信号 abort 掉，回到渲染层就只剩 AbortError。
+      // 用户主动取消已经在上面走 CANCELLED 分支，这里剩下的就是超时。
+      if (signal?.aborted) throw new TenderRadarError('CANCELLED', '请求已取消', { cause: error });
+      if (isAbortLike(error, message.trim())) {
+        throw new TenderRadarError('TIMEOUT', this.timeoutCopy(), { retryable: true, cause: error });
+      }
+      if (OFFLINE_CAUSE.test(message)) {
+        throw new TenderRadarError('TRANSPORT_ERROR', '没有连上招标雷达平台', { retryable: true, cause: error });
+      }
+      // 其余都是“我们不知道发生了什么”：不要冒充网络，也不要透传英文嗂噪。
+      throw new TenderRadarError('INTERNAL_ERROR', message || 'unknown transport failure', { cause: error });
     } finally {
       if (onAbort) signal?.removeEventListener('abort', onAbort);
     }
@@ -222,9 +252,12 @@ export class RadarApi {
   error: string | null = null;
   config: Extract<ConnectorConfig, { ok: true }> | null = null;
   private readonly injectedTransport?: TenderRadarTransport;
+  private readonly wire?: ConnectorTransport;
   constructor(private readonly api: TenderRadarPlatformApi = platformApi(), transport?: TenderRadarTransport) {
     this.injectedTransport = transport;
-    this.client = new TenderRadarClient({ transport: transport ?? new ConnectorTransport(api) });
+    const wire = transport ?? new ConnectorTransport(api);
+    this.wire = wire instanceof ConnectorTransport ? wire : undefined;
+    this.client = new TenderRadarClient({ transport: wire });
   }
   /** Explicit mock config or fixture injection only; a live failure never reaches this branch. */
   async initialize(injectedMock?: TenderRadarMockTransport): Promise<'mock' | 'live'> {
@@ -240,6 +273,8 @@ export class RadarApi {
       throw new TenderRadarError('SERVICE_UNAVAILABLE', config.ok ? '招标雷达尚未配置' : typeof config.error === 'string' ? config.error : config.error.message);
     }
     this.mode = config.mode === 'mock' ? 'mock' : 'live'; this.configured = true; this.config = config;
+    // 超时是连接器配置项：给传输层，超时文案才能写出“多少秒”。
+    this.wire?.setTimeoutMs(config.timeoutMs);
     // 平台托管的连接没有 mock/live 之分：界面只关心能不能取数据。
     return this.mode;
   }
@@ -252,12 +287,21 @@ export function messageOf(error: unknown): string {
 }
 
 /** Internal identifiers that occasionally arrive as a message (main folds some failures into `unhandled`). */
-const INTERNAL_MESSAGE = /^(?:unhandled|CONNECTOR_[A-Z_]+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)$/;
+const INTERNAL_MESSAGE = /^(?:unhandled|ABORTED|CONNECTOR_[A-Z_]+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*)$/;
+/**
+ * 运行时的英文嗂噪（`Cannot read properties of undefined` / `fetch failed`）不是给人看的话，
+ * 即使不进 `INTERNAL_MESSAGE` 也不能透传：用户看不懂，我们也不该冒充“服务写的提示”。
+ */
+const RUNTIME_NOISE = /\b(?:Cannot|undefined|null|TypeError|ReferenceError|SyntaxError|Error:|failed|failure|ECONN\w*|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|socket hang up)\b/;
 const TOKEN_COPY: Record<string, string> = {
   unhandled: '这次操作没有完成，请重试；如果一直失败，请到 设置 → 知识与数据 查看平台连接。',
   CONNECTOR_DENIED: '当前操作被安全策略拦截，请稍后重试。',
   CONNECTOR_ERROR: '服务返回了无法识别的结果，请稍后重试。',
 };
+/**
+ * 每个已知码一句人话。TRANSPORT_ERROR 只留给“真的没拿到响应（断网 / 连不上）”这一类，
+ * 它不再是未知错误的垃圾桶（那个桶现在叫 INTERNAL_ERROR，文案不暗示网络）。
+ */
 const CODE_COPY: Record<TenderRadarErrorCode, string> = {
   VALIDATION_ERROR: '提交的内容不符合要求，请检查后重试。',
   AUTHENTICATION_REQUIRED: '平台登录已失效，请重新登录。',
@@ -265,25 +309,101 @@ const CODE_COPY: Record<TenderRadarErrorCode, string> = {
   NOT_FOUND: '这条商机或详评已不存在，请刷新后重试。',
   CONFLICT: '这条商机已被其他人更新，请刷新后重试。',
   ANALYSIS_ALREADY_COMPLETE: '这条商机的团队详评已生成，请刷新查看。',
-  QUOTA_EXCEEDED: '额度已用完，请联系管理员。',
+  QUOTA_EXCEEDED: '额度已用完（QUOTA_EXCEEDED）：平台没有说是哪一档额度（每人每日次数 / 每月 token / 每月成本 / 今日正文抓取），请稍后再试或联系管理员。',
   RATE_LIMITED: '操作太频繁了，请稍后重试。',
-  SOURCE_UNAVAILABLE: '数据源暂时不可用，请稍后刷新。',
-  SERVICE_UNAVAILABLE: '暂时连不上招标雷达服务，请检查网络后重试。',
-  TRANSPORT_ERROR: '网络连接中断，请重试。',
-  CANCELLED: '操作已取消。',
-  INTERNAL_ERROR: '服务出了点问题，请稍后重试。',
+  SOURCE_UNAVAILABLE: '平台的数据源暂时不可用，请稍后重试。',
+  SERVICE_UNAVAILABLE: '平台服务暂时不可用，请稍后重试。',
+  TRANSPORT_ERROR: '连不上招标雷达平台（本机没有拿到响应），请检查网络或平台地址后重试。',
+  TIMEOUT: '请求超时：平台没有在规定时间内返回结果，可以重试。',
+  CANCELLED: '你取消了这次操作，没有任何内容被修改。',
+  INTERNAL_ERROR: '未知错误：这次操作没有完成。',
 };
+
+/** 这五类是五种不同的事实：超时 / 取消 / 没拿到响应 / 平台回错 / 未知。 */
+export interface FailureCopy {
+  message: string;
+  /** 再点一次有没有意义。取消、鉴权、权限、额度、校验类都不给 false 以外的答案。 */
+  retryable: boolean;
+  code?: TenderRadarErrorCode;
+  /** 未知错误的诊断 id：只给管理员对着日志查，不往“网络”上引。 */
+  diagnosticId?: string;
+}
+
+const TIMEOUT_WITH_SECONDS = /(\d+)\s*秒/;
+const diagnosticIdOf = (error: unknown): string => {
+  const requestId = error instanceof TenderRadarError ? error.requestId?.trim() : undefined;
+  if (requestId) return requestId;
+  const seed = `${messageOf(error)}|${Date.now()}|${Math.random()}`;
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < seed.length; index += 1) {
+    hash ^= seed.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `err-${(hash >>> 0).toString(16).padStart(8, '0')}`;
+};
+
+function statusLine(error: TenderRadarError): string {
+  const parts = [error.status ? `HTTP ${error.status}` : undefined, error.code].filter(Boolean);
+  return parts.length ? `（${parts.join('，')}）` : '';
+}
+
+/** 5xx 带码：说清是平台回的错，并把码原样给出（客服/管理员能对上日志）。 */
+function serverSideCopy(error: TenderRadarError): string {
+  const detail = statusLine(error);
+  return `平台服务出错${detail}，可以稍后重试。`;
+}
+
 /**
- * User-facing error text. A message the service wrote for humans passes through untouched;
- * an internal identifier (`unhandled`, `TRANSPORT_ERROR`, `CONNECTOR_DENIED`) is replaced by
- * a sentence that names the consequence and the next step.
+ * 失败 → 可以显示的一句话 + 能不能重试。
+ *
+ * 判据只看“我们真知道的东西”：
+ * - `TIMEOUT` → 多久超时 + 可以重试；
+ * - `CANCELLED` → 不是错误，是用户取消；
+ * - `TRANSPORT_ERROR` → 确实没拿到响应（断网 / 连不上平台）；
+ * - 5xx / 鉴权 / 权限 / 额度 / 校验 → 按码说，不冒充传输问题；
+ * - `INTERNAL_ERROR`（包括不认识的码、空码、运行时嗂噪）→ “未知错误 + 诊断 id”，文案里不出现“网络”。
  */
-export function describeError(error: unknown): string {
-  const raw = messageOf(error).trim();
-  if (!INTERNAL_MESSAGE.test(raw)) return raw;
-  const token = TOKEN_COPY[raw];
-  if (token) return token;
+export function describeFailure(error: unknown): FailureCopy {
   const code = error instanceof TenderRadarError ? error.code : undefined;
-  return (code ? CODE_COPY[code] : undefined) ?? '这次操作没有完成，请稍后重试。';
+  const status = error instanceof TenderRadarError ? error.status : undefined;
+  const raw = messageOf(error).trim();
+  const human = Boolean(raw) && !INTERNAL_MESSAGE.test(raw) && !RUNTIME_NOISE.test(raw);
+  const retryableByCode = code === 'RATE_LIMITED' || code === 'SOURCE_UNAVAILABLE' || code === 'SERVICE_UNAVAILABLE';
+  const unknown = (): FailureCopy => {
+    const diagnosticId = diagnosticIdOf(error);
+    // 未知错误的文案里绝不出现“网络”：那是把“我们不知道”写成“你网线坏了”。
+    return { message: `未知错误（诊断 id：${diagnosticId}）：这次操作没有完成，请把诊断 id 告诉管理员查日志。`, retryable: false, ...(code ? { code } : {}), diagnosticId };
+  };
+  // 取消不是错误：不写“失败”，也不给重试按钮。
+  if (code === 'CANCELLED') return { message: CODE_COPY.CANCELLED, retryable: false, code };
+  if (code === 'TIMEOUT' || /^(?:ABORTED|AbortError)$/i.test(raw) || /\bAbortError\b/.test(raw)) {
+    const seconds = TIMEOUT_WITH_SECONDS.exec(raw)?.[1];
+    const base = seconds ? `平台在 ${seconds} 秒内没有返回结果（超时）` : human ? raw : '请求超时：平台没有在规定时间内返回结果';
+    return { message: `${base}；可以重试。`, retryable: true, code: 'TIMEOUT' };
+  }
+  // 只有“本机没拿到响应”才配叫传输问题；这句已经写清楚了怎么办。
+  if (code === 'TRANSPORT_ERROR') return { message: CODE_COPY.TRANSPORT_ERROR, retryable: true, code };
+  // 平台真的回了 HTTP 错：状态码 + 雷达码一起说（英文原文对用户不是人话）。
+  if ((status ?? 0) >= 500) {
+    return { message: serverSideCopy(error as TenderRadarError), retryable: true, ...(code ? { code } : {}) };
+  }
+  // 主进程闸门 / 平台内部码给的是中文句子：那是服务写给人的，原样透出。
+  if (human && code !== 'INTERNAL_ERROR') return { message: raw, retryable: retryableByCode, ...(code ? { code } : {}) };
+  if (retryableByCode) {
+    return { message: CODE_COPY[code as TenderRadarErrorCode], retryable: true, ...(code ? { code } : {}) };
+  }
+  // 未知 / 空码：有诊断 id，没有“网络”。
+  if (!code) {
+    const token = TOKEN_COPY[raw];
+    if (token) return { message: token, retryable: false };
+    return unknown();
+  }
+  if (code === 'INTERNAL_ERROR') return unknown();
+  return { message: CODE_COPY[code], retryable: false, code };
+}
+
+/** `describeFailure` 的兼容包装：界面只需要那一句话的地方用它。 */
+export function describeError(error: unknown): string {
+  return describeFailure(error).message;
 }
 export { TenderRadarError };

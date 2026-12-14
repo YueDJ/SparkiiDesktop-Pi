@@ -72,7 +72,7 @@ describe('partial analysis · known reasons', () => {
     renderDetail(analysisOf({ partial: true, codes: ['skipped_budget'] }));
     expect(screen.getByTestId('partial-badge').textContent).toBe('部分完成：本次未读取原文');
     const report = screen.getByTestId('report-partial').textContent ?? '';
-    expect(report).toContain('本次详评未能读取招标原文（本期抓取额度已用完），结论仅基于公告字段，请以原文为准。');
+    expect(report).toContain('本次详评未能读取招标原文（今日正文抓取额度已用完），结论仅基于公告字段，请以原文为准。');
   });
 
   it('labels announcement gaps and only writes the gap count the platform sent', async () => {

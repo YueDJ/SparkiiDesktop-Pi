@@ -64,6 +64,7 @@ export type TenderRadarErrorCode =
   | 'SOURCE_UNAVAILABLE'
   | 'SERVICE_UNAVAILABLE'
   | 'TRANSPORT_ERROR'
+  | 'TIMEOUT'
   | 'CANCELLED'
   | 'INTERNAL_ERROR';
 
@@ -125,6 +126,11 @@ export interface Money {
 
 export interface ScoreDimension {
   key: string;
+  /**
+   * 平台给的中文维度名（真机 7/7 维都有）。`reason` 常为空，所以界面优先用它；
+   * 老服务端没有这个键时才退回客户端自己的维度字典。
+   */
+  label?: string;
   score: number;
   max: number;
   reason: string;
@@ -286,13 +292,32 @@ export interface TenderContentGap {
 
 export type TimelineKind = 'published' | 'correction' | 'claimed' | 'analysis' | 'status' | 'news';
 
+/**
+ * 分析事件的作业状态：平台把状态词塞在 `detail` 里（`succeeded` / `failed` …）。
+ * 它是机器状态，不是给人看的一句话，所以单独解码、由渲染层说人话。
+ */
+export type TimelineEventStatus = 'succeeded' | 'failed' | 'cancelled' | 'queued' | 'running';
+
 export interface TenderTimelineItem {
   id: string;
   kind: TimelineKind;
   occurredAt: string;
+  /** 平台标题原文（例如 `版本 v1` / `生成quick分析` / `认领商机`）。不改写。 */
   title: string;
   detail?: string;
+  /** 平台只给 userId 的认领人（UUID）；显示名在商机详情的 `claim.userName` 上。 */
   actor?: string;
+  /**
+   * 平台写好的中文变更句子。`[]` 是平台比对后确认“没有差异”，
+   * 与字段缺失（老服务端没发这个键）是两件事，必须保留成空数组。
+   */
+  changes?: string[];
+  /** 老 wire 形状：`detail` 是字段 map，这里只留动过的字段名（没有 before/after 就不编）。 */
+  changedFields?: string[];
+  /** 分析事件的作业状态，原样保留（不折成一句“生成 / 重算详评”）。 */
+  status?: TimelineEventStatus;
+  /** 事件标题里的版本号（`版本 v1` → 1），用于与 `versions[]` 派生条目对齐而不重复。 */
+  version?: number;
 }
 
 export type SimilarBasisKey = 'category' | 'region' | 'amount';

@@ -390,6 +390,12 @@ input[type=checkbox] { accent-color:var(--accent); }
 .fact-row dd { margin:0; font-size:var(--fs-xs); color:var(--text); text-align:right; overflow-wrap:anywhere; }
 .fact-hint { color:var(--text-3); }
 .fact-row.none dd { color:var(--text-3); }
+/* 谁在跟：认领人 / 跟进状态 / 最近动作三行，与关键事实同一张行表。 */
+.who-follows { margin-top:16px; }
+.who-follows dl { display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:0 18px; margin:0; border-top:1px solid var(--border); }
+/* 原文缺什么：一句一条可验证的判据，不用含糊的“可能不全”兜底。 */
+.doc-scope { margin:6px 0 12px; padding-left:18px; font-size:var(--fs-2xs); color:var(--text-3); }
+.doc-scope li { margin:2px 0; }
 .fit-panel { margin-top:16px; padding:14px; border:1px solid var(--border); border-radius:var(--r-card); }
 .fit-panel .section-head h2 { font-size:var(--fs-md); }
 .fit-dims { display:grid; grid-template-columns:repeat(auto-fill,minmax(180px,1fr)); gap:10px 18px; }

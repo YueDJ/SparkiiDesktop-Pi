@@ -3,7 +3,7 @@ import { TenderRadarError } from '@sparkii/connectors/src/tender-radar/index.js'
 import {
   ALREADY_IMPORTING, BID_IMPORT_ACTION, classifyImportFailure, createBidImporter, importCodeOf, type BidImportDeps,
 } from '../agents/tender-radar/surface/bid-import.js';
-import { ConnectorTransport, describeError } from '../agents/tender-radar/surface/api-client.js';
+import { ConnectorTransport, describeError, describeFailure } from '../agents/tender-radar/surface/api-client.js';
 
 /** 每一次「真的建了东西」都要经过它：坏代码（每次点击都建）会让这个 spy > 1。
  *  PR-2 之后渲染层只有一个命令可调（`bidImportTender`），预检已删。 */
@@ -247,8 +247,14 @@ describe('api-client: an unmapped code is not a transport failure', () => {
     expect(describeError(failure)).not.toBe('网络连接中断，请重试。');
   });
 
-  it('still reports a transport failure when main could not name any code', async () => {
+  it('treats a code-less rejection as unknown, never as a transport failure', async () => {
     const failure = await transportWith(undefined).request({ method: 'GET', path: '/v1/tenders/x' }).catch((reason: unknown) => reason);
-    expect((failure as TenderRadarError).code).toBe('TRANSPORT_ERROR');
+    // 空码 = 不知道发生了什么：既不冒充网络，也不透传英文。
+    expect((failure as TenderRadarError).code).toBe('INTERNAL_ERROR');
+    const copy = describeFailure(failure);
+    expect(copy.message).toContain('未知错误');
+    expect(copy.message).toContain('诊断 id');
+    expect(copy.message).not.toContain('网络');
+    expect(copy.retryable).toBe(false);
   });
 });
