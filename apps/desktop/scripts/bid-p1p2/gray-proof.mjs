@@ -7,9 +7,10 @@ import { readFileSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const ROOT = resolve('../../');
-const beforeDir = join(ROOT, 'docs/superpowers/reports/p1b-figure-quality/after');
-const afterDir = join(ROOT, 'docs/superpowers/reports/2026-12-15-bid-craft/evidence/figure-shots-after');
-const outDir = join(ROOT, 'docs/superpowers/reports/2026-12-15-bid-craft/evidence');
+// 复跑时用 env 指到两组图；默认值只给当前工作区的临时副本用。
+const beforeDir = process.env.GRAY_BEFORE ?? join(ROOT, 'docs/superpowers/reports/p1b-figure-quality/after');
+const afterDir = process.env.GRAY_AFTER ?? join(ROOT, 'tmp-real/figure-shots');
+const outDir = process.env.GRAY_OUT ?? join(ROOT, 'tmp-real/evidence');
 const names = ['emergency-flow', 'impl-org', 'impl-schedule', 'install-flow', 'iot-platform', 'ops-workflow', 'water-process'];
 const dataUrl = (path) => `data:image/png;base64,${readFileSync(path).toString('base64')}`;
 const cells = (dir) => names.map((name) => `<figure><img src="${dataUrl(join(dir, `${name}.png`))}"><figcaption>${name}</figcaption></figure>`).join('');

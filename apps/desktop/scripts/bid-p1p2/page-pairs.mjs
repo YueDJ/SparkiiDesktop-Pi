@@ -4,9 +4,10 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const ROOT = resolve('../../');
-const beforeDir = join(ROOT, 'docs/superpowers/reports/2026-12-15-bid-craft/evidence/before-pages');
-const afterDir = join(ROOT, 'docs/superpowers/reports/2026-12-15-bid-craft/evidence/after-pages');
-const outDir = join(ROOT, 'docs/superpowers/reports/2026-12-15-bid-craft/evidence/page-pairs');
+// 复跑时可用 env 指到 tmp-real / 审计工作区；默认值只给当前工作区的临时副本用。
+const beforeDir = process.env.PAGE_PAIRS_BEFORE ?? join(ROOT, 'tmp-real/audit-pages');
+const afterDir = process.env.PAGE_PAIRS_AFTER ?? join(ROOT, 'tmp-real/p1p2b-pages/投标文件');
+const outDir = process.env.PAGE_PAIRS_OUT ?? join(ROOT, 'tmp-real/page-pairs');
 mkdirSync(outDir, { recursive: true });
 const pairs = [
   ['01-cover', 'p01.png', 'page_01.png'],
