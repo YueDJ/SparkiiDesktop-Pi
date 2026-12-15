@@ -90,6 +90,13 @@ describe('chat detail level helpers', () => {
     }), 'minimal')).toBe(true);
   });
 
+  it('shows vision document.read in minimal', () => {
+    expect(shouldShowEntry(tool({
+      toolName: 'document.read',
+      result: { ok: true, data: { engine: 'vision' } },
+    }), 'minimal')).toBe(true);
+  });
+
   it('still hides ordinary successful bash in minimal', () => {
     expect(shouldShowEntry(tool({ result: { ok: true } }), 'minimal')).toBe(false);
   });

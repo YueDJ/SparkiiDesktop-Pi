@@ -16,7 +16,7 @@ const STOPPED = '文档解析已停止。';
 const SPAWN_FAILED = '内存不足或文档解析无法启动，请到设置 → 文档解析查看。';
 const IDLE_MS = 5 * 60 * 1000;
 
-type ParseRequest = { id: string; path: string; modules: string[] };
+type ParseRequest = { id: string; path: string; modules: string[]; method?: string };
 
 class FakeParseChild extends EventEmitter {
   pid: number;
@@ -25,6 +25,7 @@ class FakeParseChild extends EventEmitter {
   stderr = new PassThrough();
   killed = false;
   readonly parked: ParseRequest[] = [];
+  readonly renderParked: ParseRequest[] = [];
   private rest = '';
 
   constructor(opts: { pid: number; autoSpawn?: boolean }) {
@@ -55,6 +56,15 @@ class FakeParseChild extends EventEmitter {
           id: rec.id,
           path: rec.params?.path ?? '',
           modules: rec.params?.modules ?? [],
+          method: 'parse',
+        });
+      }
+      if (rec.method === 'render' && typeof rec.id === 'string') {
+        this.renderParked.push({
+          id: rec.id,
+          path: rec.params?.path ?? '',
+          modules: [],
+          method: 'render',
         });
       }
     }
@@ -76,6 +86,23 @@ class FakeParseChild extends EventEmitter {
     if (!req) throw new Error('FakeParseChild.reply: no parked parse request');
     this.stdout.emit('data', encodeLine({ id: req.id, method: 'progress', params: { page: 1, total: 1 } }));
     this.stdout.emit('data', encodeLine({ id: req.id, result }));
+  }
+
+  replyRender(): void {
+    const req = this.renderParked.shift();
+    if (!req) throw new Error('FakeParseChild.replyRender: no parked render request');
+    this.stdout.emit('data', encodeLine({
+      id: req.id,
+      method: 'render_page',
+      params: { page: 1, total: 2, mimeType: 'image/jpeg', data: 'QUJD', width: 10, height: 20, bytes: 3 },
+    }));
+    this.stdout.emit('data', encodeLine({
+      id: req.id,
+      result: {
+        total: 2, pageStart: 1, pageLimit: 1, truncated: true, remainingPages: 1, nextPage: 2,
+        renderedPages: [{ page: 1, width: 10, height: 20, bytes: 3, quality: 80 }],
+      },
+    }));
   }
 
   replyError(code: string, message: string): void {
@@ -137,6 +164,8 @@ function setup(opts?: { autoSpawn?: boolean }) {
     spawn: spawn as unknown as DocumentParseSupervisorDeps['spawn'],
     killTree: killTree as unknown as DocumentParseSupervisorDeps['killTree'],
     appendLog,
+    // 这些用例测 5 分钟 idle 行为；把单任务超时放大，专门用例另行覆盖超时。
+    jobTimeoutMs: 60 * 60 * 1000,
     env: {
       SPARKII_DOCUMENT_PARSE_BIN: '/fake/sparkii-document-parse.exe',
       SPARKII_DOCUMENT_PARSE_FAKE: '1',
@@ -394,6 +423,52 @@ describe('DocumentParseSupervisor', () => {
     expect(reporter).toHaveBeenCalledWith(DOCUMENT_PARSE_SPAWN_FAILED);
     expect(reporter).toHaveBeenCalledWith(SPAWN_FAILED);
     expect(reporter.mock.calls.every((call) => call[0] === SPAWN_FAILED)).toBe(true);
+  });
+
+  it('runs render jobs on the shared supervisor and reports progress', async () => {
+    const { supervisor, spawn, children } = setup();
+    const pending = supervisor.enqueueRender({
+      sessionId: 's-render', agentDisplayName: '标书写作', fileName: 'scan.pdf', path: 'C:/scan.pdf',
+      pageStart: 1, pageLimit: 1,
+    });
+    await waitUntil(() => children.some((c) => c.renderParked.length > 0), 'parked render request');
+    children[0]!.replyRender();
+    const result = await pending;
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(result.total).toBe(2);
+    expect(result.truncated).toBe(true);
+    expect(result.remainingPages).toBe(1);
+    expect(result.pages[0]).toMatchObject({ page: 1, total: 2, data: 'QUJD', mimeType: 'image/jpeg' });
+  });
+
+  it('tracks active jobs per session for idle deferral', async () => {
+    const { supervisor, children } = setup();
+    const current = supervisor.enqueueParse(job({ sessionId: 'A' }));
+    await waitUntil(() => children.some((c) => c.parked.length > 0), 'parked parse');
+    const queued = supervisor.enqueueParse(job({ sessionId: 'B', fileName: 'b.pdf', path: 'C:/b.pdf' }));
+    expect(supervisor.hasActiveJobForSession('A')).toBe(true);
+    expect(supervisor.hasActiveJobForSession('B')).toBe(true);
+    expect(supervisor.hasActiveJobForSession('C')).toBe(false);
+    await supervisor.failAll();
+    await expect(current).rejects.toThrow(STOPPED);
+    await expect(queued).rejects.toThrow(STOPPED);
+    expect(supervisor.hasActiveJobForSession('A')).toBe(false);
+  });
+
+  it('times out a hung job, releases the slot, and logs a non-sensitive diagnostic', async () => {
+    const { supervisor, children, killTree } = setup();
+    const diagnostics: Array<Record<string, unknown>> = [];
+    supervisor.setDiagnosticLogger((entry) => diagnostics.push({ ...entry }));
+    const pending = supervisor.enqueueParse({ ...job({ sessionId: 'slow', fileName: 'scan.pdf', path: 'C:/secret/dir/scan.pdf' }), timeoutMs: 25 });
+    await waitUntil(() => children.some((c) => c.parked.length > 0), 'parked parse');
+    await vi.advanceTimersByTimeAsync(30);
+    await expect(pending).rejects.toMatchObject({ message: '文档解析超时，请重试。', code: 'TIMEOUT' });
+    await flush();
+    expect(killTree).toHaveBeenCalledTimes(1);
+    expect(supervisor.hasActiveJobForSession('slow')).toBe(false);
+    const timeout = diagnostics.find((entry) => entry.phase === 'timeout');
+    expect(timeout).toMatchObject({ sessionId: 'slow', fileName: 'scan.pdf', errorCode: 'TIMEOUT' });
+    expect(JSON.stringify(diagnostics)).not.toContain('C:/secret/dir');
   });
 
   it('reports DOCUMENT_PARSE_SPAWN_FAILED when the child dies during parsing', async () => {

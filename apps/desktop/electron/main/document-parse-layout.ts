@@ -40,6 +40,15 @@ export function needsDocumentParse(env: NodeJS.ProcessEnv = process.env): boolea
   return !existsSync(paths.exe) || !existsSync(paths.ready);
 }
 
+/**
+ * Page rendering only needs the exe/bundled pypdfium2+Pillow runtime, not the
+ * OCR model sentinel. Kept separate so missing OCR models never block vision.
+ */
+export function needsDocumentParseRender(env: NodeJS.ProcessEnv = process.env): boolean {
+  const paths = resolveDocumentParsePaths(env);
+  return !existsSync(paths.exe);
+}
+
 function runtimeDocumentParseDir(): string[] {
   return [
     join(dirname(fileURLToPath(import.meta.url)), '../../runtime/document-parse'),

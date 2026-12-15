@@ -1,7 +1,22 @@
 export type SideEffect = 'read' | 'write' | 'high-risk';
 export type JSONSchema = Record<string, unknown>;
 export interface ToolContext { profileId: string; sessionId: string; actor: string; requestId: string; }
-export interface ToolResult { ok: boolean; data?: unknown; error?: { code: string; message: string }; }
+export interface ToolImage {
+  page: number;
+  total: number;
+  mimeType: 'image/jpeg';
+  data: string;
+  width: number;
+  height: number;
+  bytes: number;
+}
+export interface ToolResult {
+  ok: boolean;
+  data?: unknown;
+  error?: { code: string; message: string };
+  /** 独立图片通道：仅工具层转成原生 image blocks，不进入 text JSON/JSONL/工作流/审计。 */
+  images?: ToolImage[];
+}
 export type ToolHandler = (args: Record<string, unknown>, ctx: ToolContext) => Promise<ToolResult>;
 export interface ToolDef {
   name: string;

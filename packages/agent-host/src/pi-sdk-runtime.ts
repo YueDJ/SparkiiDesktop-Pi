@@ -20,7 +20,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { join } from "node:path";
 import type { ToolDef } from "@sparkii/connectors";
 import { resolveToolDefinitions } from "./tool-registry.js";
-import { wrapSessionManagerPersistence } from "./knowledge-redaction.js";
+import { wrapSessionManagerPersistence, DOCUMENT_IMAGE_REDACTED_PLACEHOLDER } from "./knowledge-redaction.js";
 import {
   connectorReadEnvelope,
   proposalEnvelope,
@@ -470,9 +470,69 @@ export async function createPiSdkSessionHost(
   });
 
   const runtimeErrorListeners = new Set<(error: PiRuntimeError) => void>();
+  let imageCollapseSession: any = null;
+  let offImageCollapse: (() => void) | undefined;
+
+  /**
+   * 仅本轮：agent_settled 后给本轮 document.read 的页图 toolResult 追加 context_edit
+   * 文本占位，使后续轮次/续聊的模型投影不再重发图片；需要时模型可重新调用 document.read。
+   * 内存原始 message 与落盘都保留占位/元数据，不保留 base64。
+   */
+  function collapseDocumentImagesAfterTurn(session: any): void {
+    const manager = session?.sessionManager;
+    if (!manager || typeof manager.getEntries !== 'function' || typeof manager.appendContextEdit !== 'function') return;
+    let entries: any[] = [];
+    try { entries = manager.getEntries(); } catch { return; }
+    let branchIds: Set<string> | null = null;
+    try {
+      const branch = typeof manager.getBranch === 'function' ? manager.getBranch() : entries;
+      branchIds = new Set((Array.isArray(branch) ? branch : []).map((item: any) => item?.id).filter((id: unknown) => typeof id === 'string'));
+    } catch {
+      branchIds = null;
+    }
+    const alreadyEdited = new Set<string>();
+    for (const entry of entries) {
+      if (entry?.type === 'context_edit' && typeof entry.targetId === 'string') alreadyEdited.add(entry.targetId);
+    }
+    for (const entry of entries) {
+      if (entry?.type !== 'message' || branchIds && !branchIds.has(entry.id)) continue;
+      const message = entry.message;
+      if (!message || message.role !== 'toolResult') continue;
+      const toolName = typeof message.toolName === 'string' ? message.toolName.trim() : '';
+      if (toolName !== 'document_read' && toolName !== 'document.read') continue;
+      if (!Array.isArray(message.content) || !message.content.some((part: any) => part?.type === 'image')) continue;
+      if (alreadyEdited.has(entry.id)) continue;
+      try {
+        manager.appendContextEdit(entry.id, {
+          content: [{ type: 'text', text: DOCUMENT_IMAGE_REDACTED_PLACEHOLDER }],
+        });
+        alreadyEdited.add(entry.id);
+      } catch {
+        // Branch may have moved; the disk redaction layer still strips the image.
+      }
+    }
+  }
+
+  function ensureImageCollapseHook(session: any): void {
+    if (imageCollapseSession === session) return;
+    offImageCollapse?.();
+    imageCollapseSession = session;
+    offImageCollapse = undefined;
+    if (typeof session?.subscribe !== 'function') return;
+    try {
+      offImageCollapse = session.subscribe((event: any) => {
+        if (event?.type !== 'agent_settled') return;
+        try { collapseDocumentImagesAfterTurn(session); } catch { /* never break session events */ }
+      });
+    } catch {
+      offImageCollapse = undefined;
+    }
+  }
+
   function adaptSession(): PiRuntimeSession {
     const session: any = runtime.session;
     liveSession = session;
+    ensureImageCollapseHook(session);
     return {
       prompt: (text, promptOptions) => {
         const originToken = promptOptions?.originToken;

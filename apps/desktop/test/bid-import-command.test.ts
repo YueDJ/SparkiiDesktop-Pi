@@ -40,6 +40,7 @@ interface FakeHostOptions {
 function fakeHost(options: FakeHostOptions = {}) {
   const calls: string[] = [];
   const audit: Array<{ event: string; action: string; targetTenderId: string }> = [];
+  const finishCalls: Array<{ sessionId: string; outcome: 'committed' | 'failed' }> = [];
   const workspacePath = join(tmpdir(), 'sparkii-import-unit', 'glow-fox-k7m');
   let releaseGate: () => void = () => {};
   const gate = options.hold ? new Promise<void>((resolve) => { releaseGate = resolve; }) : Promise.resolve();
@@ -101,8 +102,11 @@ function fakeHost(options: FakeHostOptions = {}) {
       if (options.notifyThrows) throw new Error('renderer gone');
     }),
     clearInflight: vi.fn(async () => { calls.push('clearInflight'); }),
+    finishImport: vi.fn((input: { sessionId: string; outcome: 'committed' | 'failed' }) => {
+      finishCalls.push(input);
+    }),
   };
-  return { host, calls, audit, workspacePath, release: () => releaseGate() };
+  return { host, calls, audit, finishCalls, workspacePath, release: () => releaseGate() };
 }
 
 const request = (overrides: Partial<BidImportRequest> = {}): BidImportRequest => ({
@@ -148,6 +152,21 @@ describe('PR-2 command: the happy path is one pass, one commit, one navigation',
     expect(host.createSession).toHaveBeenCalledTimes(1);
     expect(host.commit).toHaveBeenCalledTimes(1);
     expect(audit).toEqual([{ event: 'context.opened', action: 'bid.create_project', targetTenderId: TARGET }]);
+  });
+
+  it('notifies finishImport committed only after success, and failed on commit/notify failures', async () => {
+    const ok = fakeHost();
+    await createBidImportCommand(ok.host).importTender(request());
+    expect(ok.finishCalls).toEqual([{ sessionId: 'sess-1', outcome: 'committed' }]);
+
+    const commitFail = fakeHost({ commit: { ok: false, error: { code: 'PROJECT_COMMIT_FAILED', message: 'x' } } });
+    await createBidImportCommand(commitFail.host).importTender(request());
+    expect(commitFail.finishCalls).toEqual([{ sessionId: 'sess-1', outcome: 'failed' }]);
+
+    const notifyFail = fakeHost({ notifyThrows: true });
+    const notifyResult = await createBidImportCommand(notifyFail.host).importTender(request());
+    expect(notifyResult).toMatchObject({ ok: false, code: 'OPEN_FAILED' });
+    expect(notifyFail.finishCalls).toEqual([{ sessionId: 'sess-1', outcome: 'failed' }]);
   });
 
   it('carries the post-commit residue (workspaceDelete failed) instead of swallowing it', async () => {

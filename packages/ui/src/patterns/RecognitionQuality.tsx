@@ -29,15 +29,16 @@ export function RecognitionQuality({
   compact = false,
 }: {
   quality?: RecognitionQualityValue;
-  engine?: 'native' | 'structure';
+  engine?: 'native' | 'structure' | 'vision';
   fileName?: string;
   compact?: boolean;
 }) {
   const [pagesOpen, setPagesOpen] = useState(false);
   const native = engine === 'native';
+  const vision = engine === 'vision';
   const hasQuality = Boolean(quality) && isRecognitionLevel(quality?.level) && typeof quality?.score === 'number';
 
-  if (!native && !hasQuality) return null;
+  if (!native && !vision && !hasQuality) return null;
 
   const level = hasQuality ? quality!.level : undefined;
   const pages = hasQuality ? quality!.pages : undefined;
@@ -45,7 +46,9 @@ export function RecognitionQuality({
 
   const line = native
     ? '电子文本'
-    : `识别质量 ${LEVEL_LABEL[level!]} · ${percent(quality!.score)}`;
+    : vision
+      ? (hasQuality ? `页图识别 ${LEVEL_LABEL[level!]} · ${percent(quality!.score)}` : '页图识别（模型看图片）')
+      : `识别质量 ${LEVEL_LABEL[level!]} · ${percent(quality!.score)}`;
 
   return (
     <div

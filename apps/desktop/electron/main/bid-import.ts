@@ -184,6 +184,8 @@ export interface BidImportHost {
   notifyOpened(agentId: string, sessionId: string): void;
   /** `.import-inflight` 的清理（写由 `createSession` 在分配后立刻做）。 */
   clearInflight(workspacePath: string | undefined): Promise<void>;
+  /** 导入收尾：成功后才调度 idle 回收；失败/异常路径清理 timer/refcount/prefix。 */
+  finishImport?(input: { sessionId: string; outcome: 'committed' | 'failed' }): void;
 }
 
 /** 平台码 → 命令码。未知码不冒充「商机不存在」，按平台不可用上报（F1/F5 由渲染层兜底）。 */
@@ -379,6 +381,7 @@ export function createBidImportCommand(host: BidImportHost): BidImportCommand {
       const residue = await host.rollback(created.partial ?? {}).catch(() => []);
       // 崩溃标记：失败也删（rollback 也会删；这里再保险一次，rm force 是幂等的）。
       await host.clearInflight(created.partial?.workspacePath).catch(() => undefined);
+      if (created.partial?.sessionId) host.finishImport?.({ sessionId: created.partial.sessionId, outcome: 'failed' });
       return fail('WORKSPACE_FAILED', MESSAGES.WORKSPACE_FAILED, RETRYABLE.WORKSPACE_FAILED, residue);
     }
 
@@ -403,6 +406,7 @@ export function createBidImportCommand(host: BidImportHost): BidImportCommand {
       }).catch(() => []);
       // 崩溃标记：失败也删（提交点没达成，磁盘上不该留「正在导入」）。
       await host.clearInflight(created.workspacePath).catch(() => undefined);
+      host.finishImport?.({ sessionId: created.sessionId, outcome: 'failed' });
       return fail('PROJECT_COMMIT_FAILED', MESSAGES.PROJECT_COMMIT_FAILED, true, residue);
     }
 
@@ -411,12 +415,14 @@ export function createBidImportCommand(host: BidImportHost): BidImportCommand {
     try {
       host.notifyOpened(request.agentId, created.sessionId);
     } catch {
-      // 项目确实建好了：F3，不许说「没建成」。
+      // 项目确实建好了：F3，不许说「没建成」；失败收尾清掉 import refcount/timer/prefix。
+      host.finishImport?.({ sessionId: created.sessionId, outcome: 'failed' });
       return fail('OPEN_FAILED', MESSAGES.OPEN_FAILED, true, committed.residue);
     }
     await host.auditContext({
       owner: request.owner, serviceId, event: 'context.opened', action, targetTenderId: request.targetTenderId,
     }).catch(() => undefined);
+    host.finishImport?.({ sessionId: created.sessionId, outcome: 'committed' });
     return {
       ok: true,
       projectId: committed.projectId,

@@ -83,6 +83,8 @@ const { supervisorMocks, executeDocumentReadMock, loadSettingsMock, loadSettings
     setKeepResident: vi.fn(),
     clearCircuit: vi.fn(),
     setErrorReporter: vi.fn(),
+    setDiagnosticLogger: vi.fn(),
+    hasActiveJobForSession: vi.fn(() => false),
   },
   executeDocumentReadMock: vi.fn(async () => ({ ok: true, data: { text: 'x', engine: 'native' } })),
   loadSettingsMock: vi.fn(),
@@ -108,6 +110,8 @@ vi.mock('../electron/main/document-parse-supervisor.js', () => ({
     setKeepResident: supervisorMocks.setKeepResident,
     clearCircuit: supervisorMocks.clearCircuit,
     setErrorReporter: supervisorMocks.setErrorReporter,
+    setDiagnosticLogger: supervisorMocks.setDiagnosticLogger,
+    hasActiveJobForSession: supervisorMocks.hasActiveJobForSession,
   }),
 }));
 
@@ -200,6 +204,9 @@ afterEach(async () => {
   supervisorMocks.setKeepResident.mockReset();
   supervisorMocks.clearCircuit.mockReset();
   supervisorMocks.setErrorReporter.mockReset();
+  supervisorMocks.setDiagnosticLogger.mockReset();
+  supervisorMocks.hasActiveJobForSession.mockReset();
+  supervisorMocks.hasActiveJobForSession.mockReturnValue(false);
   executeDocumentReadMock.mockReset();
   executeDocumentReadMock.mockResolvedValue({ ok: true, data: { text: 'x', engine: 'native' } });
   for (const dir of dirs) await rm(dir, { recursive: true, force: true });
@@ -2258,6 +2265,119 @@ describe('ipc provider handlers', () => {
       expect(existsSync(join(record.workspacePath, '.import-inflight'))).toBe(false);
       const attachmentsRoot = join(record.workspacePath, '.sparkii-attachments');
       expect(existsSync(attachmentsRoot) ? await readdir(attachmentsRoot) : []).toEqual([]);
+    });
+
+    it('imported session first prompt only references input/<saved>, not deleted context dir or handoff.json', async () => {
+      const h = await harness({
+        files: async () => ({
+          ok: true as const,
+          files: [{
+            name: '招标文件.pdf',
+            contentType: 'application/pdf',
+            bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+          }],
+        }),
+      });
+      executeDocumentReadMock.mockResolvedValue({ ok: true, data: { text: '招标正文', engine: 'native' } });
+      const imported = await h.importVia();
+      expect(imported).toMatchObject({ ok: true, importedMaterials: 1 });
+      const record = (h.rt.chatSessions.create as any).mock.calls[0][0];
+      // 简化测试不需要完整任务安全层，只要真实 promptSession 组装首条 finalText。
+      (h.rt as any).security = undefined;
+      const prompted = await h.handlers.get('sparkii:promptSession')!(null, imported.sessionId, '开始写作');
+      expect(prompted).toMatchObject({ ok: true });
+      const prompt = h.sent.find((command: any) => command.type === 'prompt');
+      expect(prompt?.message).toContain('input/招标文件.pdf');
+      expect(prompt?.message).toContain('团队商机');
+      expect(prompt?.message).not.toContain('.sparkii-attachments');
+      expect(prompt?.message).not.toContain('handoff.json');
+      const contextDir = join(record.workspacePath, '.sparkii-attachments');
+      expect(existsSync(join(contextDir, 'handoff.json'))).toBe(false);
+      expect(existsSync(join(record.workspacePath, 'input/招标文件.pdf'))).toBe(true);
+    });
+
+    it('slow import parse (>15s) is not killed by idle release; commit schedules 15s after success', async () => {
+      const h = await harness({
+        files: async () => ({
+          ok: true as const,
+          files: [{
+            name: '招标文件.pdf',
+            contentType: 'application/pdf',
+            bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+          }],
+        }),
+      });
+      let resolveParse!: (value: unknown) => void;
+      executeDocumentReadMock.mockImplementationOnce(() => new Promise((resolve) => { resolveParse = resolve; }));
+      const realSetTimeout = globalThis.setTimeout;
+      vi.useFakeTimers();
+      const importing = h.importVia();
+      // fake timers 下用真实 event-loop tick 等待真实文件 I/O 推进到解析调用。
+      for (let i = 0; i < 400 && !resolveParse; i += 1) {
+        await new Promise<void>((resolve) => realSetTimeout(resolve, 5));
+      }
+      expect(typeof resolveParse).toBe('function');
+      // 解析挂起 >15s：导入期间 idle 不得释放槽位、不得有残留 timer。
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(h.rt.pool.release).not.toHaveBeenCalled();
+      expect(supervisorMocks.failSession).not.toHaveBeenCalled();
+      resolveParse({
+        ok: true,
+        data: {
+          text: '# 第 1 页\n中文正文',
+          engine: 'structure',
+          meta: { fileName: '招标文件.pdf', pageCount: 1, quality: { score: 0.9 } },
+        },
+      });
+      const imported = await importing;
+      expect(imported).toMatchObject({ ok: true });
+      const record = (h.rt.chatSessions.create as any).mock.calls[0][0];
+      const md = await readFile(join(record.workspacePath, 'input/招标文件.pdf.md'), 'utf8');
+      expect(md).toContain('中文正文');
+      const index = await readFile(join(record.workspacePath, 'input/.index/chunks.json'), 'utf8');
+      expect(index).toContain('中文正文');
+      // 提交成功后 15s 正常回收。
+      expect(h.rt.pool.release).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(h.rt.pool.release).toHaveBeenCalledWith(imported.sessionId, 1);
+    });
+
+    it('failed import leaves no idle timer or release after rollback', async () => {
+      vi.useFakeTimers();
+      const h = await harness({ denyProjectJson: true });
+      const result = await h.importVia();
+      expect(result).toMatchObject({ ok: false, code: 'PROJECT_COMMIT_FAILED' });
+      // 回滚自身会释放会话槽位；失败后不得再有残留的 idle timer 额外释放。
+      const releasesAfterRollback = (h.rt.pool.release as ReturnType<typeof vi.fn>).mock.calls.length;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((h.rt.pool.release as ReturnType<typeof vi.fn>).mock.calls.length).toBe(releasesAfterRollback);
+      vi.useRealTimers();
+    });
+
+    it('active document parse job defers idle release instead of killing parse', async () => {
+      vi.useFakeTimers();
+      const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+      dirs.push(dataDir);
+      const piAgentDir = join(dataDir, 'pi-agent');
+      await mkdir(piAgentDir, { recursive: true });
+      const client = {
+        onEvent: vi.fn(() => () => {}),
+        send: async (command: any) => command.type === 'get_state'
+          ? { success: true, data: { sessionId: 's-active-parse', sessionFile: null } }
+          : { success: true },
+      };
+      const rt = await makeRuntime({ dataDir, piAgentDir, client });
+      (rt as any).chatSessions.create = vi.fn();
+      const handlers = await registeredHandlers();
+      await handlers.get('sparkii:createSession')!(null, { profileId: 'general' });
+      supervisorMocks.hasActiveJobForSession.mockReturnValue(true);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(rt.pool.release).not.toHaveBeenCalled();
+      expect(supervisorMocks.failSession).not.toHaveBeenCalled();
+      supervisorMocks.hasActiveJobForSession.mockReturnValue(false);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(rt.pool.release).toHaveBeenCalledWith('s-active-parse', 1);
+      vi.useRealTimers();
     });
 
     it('rolls back with zero residue when project.json (the commit point) cannot be written', async () => {
@@ -4440,6 +4560,103 @@ describe('ipc provider handlers', () => {
     expect(summary).toContain('structure');
     expect(summary).toContain('0.91');
     expect(summary).not.toContain(fullText);
+  });
+
+  it('connector_read document.read forwards vision capability and never audits images/base64', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    await writeFile(
+      join(dataDir, 'settings.json'),
+      JSON.stringify({ activeProviderId: 'deepseek', defaultModel: 'deepseek-v4-pro' }),
+      'utf8',
+    );
+    const client = {
+      onEvent: vi.fn(() => () => {}),
+      send: async (command: any) => command.type === 'get_state'
+        ? { success: true, data: { sessionId: 's1', sessionFile: null, isStreaming: false } }
+        : { success: true },
+    };
+    const rt = await makeRuntime({
+      dataDir, piAgentDir, client,
+      chatSession: { profileId: 'contract-review', model: 'deepseek-v4-pro' },
+      profile: {
+        dir: join(dataDir, 'profiles', 'contract-review'),
+        profile: {
+          manifest: { name: 'contract-review', displayName: '合同审核' },
+          agent: { tools: ['document.read'], prompts: { system: 'test' } },
+        },
+        router: { resolve: () => undefined },
+      },
+    });
+    const handlers = await registeredHandlers();
+    await handlers.get('sparkii:promptSession')!(null, 's1', '开始');
+    const read = (rt as any).__onConnectorRead;
+    const base64 = 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=';
+    executeDocumentReadMock.mockResolvedValue({
+      ok: true,
+      data: { text: '已附上第 1 页页图', engine: 'vision', meta: { fileName: '29f.pdf', pageCount: 5 } },
+      images: [{ page: 1, total: 5, mimeType: 'image/jpeg', data: base64, width: 1, height: 1, bytes: 3 }],
+    });
+    const out = await read?.({
+      requestId: 'r-vision',
+      toolName: 'document.read',
+      args: { documents: ['/tmp/29f.pdf'] },
+      supportsImages: true,
+      imageLimits: { maxWidth: 1999, maxHeight: 1500, maxBytes: 4000000, jpegQuality: 70 },
+    });
+    expect(out?.ok).toBe(true);
+    expect(executeDocumentReadMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ documents: ['/tmp/29f.pdf'] }),
+      expect.objectContaining({
+        supportsVision: true,
+        imageLimits: { maxWidth: 1999, maxHeight: 1500, maxBytes: 4000000, jpegQuality: 70 },
+      }),
+    );
+    const auditCall = (rt.audit.append as ReturnType<typeof vi.fn>).mock.calls.find(
+      (call: unknown[]) => (call[0] as { resource?: string })?.resource === 'document.read',
+    );
+    const summary = String((auditCall?.[0] as { payloadSummary?: string })?.payloadSummary ?? '');
+    expect(summary).toContain('vision');
+    expect(summary).toContain('29f.pdf');
+    expect(summary).not.toContain(base64);
+    expect(summary).not.toContain('已附上');
+  });
+
+  it('parseDocumentPreview returns structured error code, logs, and records visible error without body', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const workspace = join(dataDir, 'ws');
+    await mkdir(join(workspace, 'input'), { recursive: true });
+    const pdfPath = join(workspace, 'input', 'encrypted.pdf');
+    await writeFile(pdfPath, '%PDF-1.4');
+    const logger = { export: vi.fn(async () => ''), log: vi.fn(async () => {}) };
+    const rt = await makeRuntime({
+      dataDir, piAgentDir, logger,
+      client: { onEvent: vi.fn(() => () => {}), send: async () => ({ success: true }) },
+      chatSession: { profileId: 'bid-writing', workspacePath: workspace, model: null },
+    });
+    const handlers = await registeredHandlers();
+    executeDocumentReadMock.mockResolvedValueOnce({
+      ok: false,
+      error: { code: 'CONNECTOR_IO', message: '该 PDF 已加密，无法直接读取；请解除密码后重新导入。' },
+    });
+    const out = await handlers.get('sparkii:parseDocumentPreview')!(null, pdfPath, 's-parse');
+    expect(out).toMatchObject({ ok: false, code: 'CONNECTOR_IO' });
+    expect((out as { error?: string }).error).toContain('已加密');
+    expect(logger.log).toHaveBeenCalledWith(expect.objectContaining({
+      msg: 'document parse preview failed',
+      ctx: expect.objectContaining({ sessionId: 's-parse', fileName: 'encrypted.pdf', code: 'CONNECTOR_IO' }),
+    }));
+    expect(rt.errors.append).toHaveBeenCalledWith(expect.objectContaining({
+      source: '文档解析',
+      message: expect.stringContaining('encrypted.pdf'),
+    }));
+    const logged = JSON.stringify((logger.log as ReturnType<typeof vi.fn>).mock.calls);
+    expect(logged).not.toContain('已加密');
   });
 
   it('connector_read rejects an ontology tool name outside the whitelist', async () => {

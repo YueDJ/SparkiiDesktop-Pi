@@ -123,7 +123,7 @@ export const ToolRow = memo(function ToolRow({
     const data = unwrapToolResult(entry.result)?.data as
       | { engine?: string; meta?: { quality?: RecognitionQualityValue; fileName?: string } }
       | undefined;
-    const engine = data?.engine === 'native' || data?.engine === 'structure' ? data.engine : undefined;
+    const engine = data?.engine === 'native' || data?.engine === 'structure' || data?.engine === 'vision' ? data.engine : undefined;
     const qualityBar = (
       <RecognitionQuality
         quality={data?.meta?.quality}
@@ -132,7 +132,7 @@ export const ToolRow = memo(function ToolRow({
         compact={detailLevel === 'minimal'}
       />
     );
-    if (detailLevel === 'minimal' && engine === 'structure') return qualityBar;
+    if (detailLevel === 'minimal' && (engine === 'structure' || engine === 'vision')) return qualityBar;
     return (
       <>
         <ToolCard toolName={label} input={entry.input} result={entry.result} isError={entry.isError === true} awaitingApproval={entry.awaitingApproval} defaultOpen={detailLevel === 'debug'} />

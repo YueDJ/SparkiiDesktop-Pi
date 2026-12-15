@@ -116,7 +116,7 @@ export type ReadDocumentBytesResult =
 /** `sparkii:parseDocumentPreview`：渲染层预览用文档解析（扫描件走 OCR）。 */
 export type ParseDocumentPreviewResult =
   | { ok: true; text: string; engine?: string; meta?: Record<string, unknown> }
-  | { ok: false; error: string }
+  | { ok: false; error: string; code?: string }
   | { error: 'missing' | 'unsupported' | 'too_large' | 'denied' };
 
 export interface ChatAttachment {

@@ -104,8 +104,11 @@ describe('executeDocumentRead', () => {
   });
 
   it('routes a short text-layer pdf to structure', async () => {
+    const dir = await tempDir();
+    const shortPdf = join(dir, 'short.pdf');
+    await writeFile(shortPdf, 'x');
     const enqueueParse = vi.fn(async () => ({ markdown: '# scan', pages: [{ page: 1, score: 0.8 }] }));
-    const out = await executeDocumentRead({ documents: ['/tmp/short.pdf'] }, ctx, {
+    const out = await executeDocumentRead({ documents: [shortPdf] }, ctx, {
       enqueueParse,
       needsDocumentParse: () => false,
       ensureDocumentParse: async () => {},
@@ -119,9 +122,12 @@ describe('executeDocumentRead', () => {
   });
 
   it('uses native text for a six-page selectable contract without enqueueParse', async () => {
+    const dir = await tempDir();
+    const contractPdf = join(dir, 'contract.pdf');
+    await writeFile(contractPdf, 'x');
     const page = '甲方应当在本合同生效后十个工作日内支付预付款。';
     const enqueueParse = vi.fn();
-    const out = await executeDocumentRead({ documents: ['/tmp/contract.pdf'] }, ctx, {
+    const out = await executeDocumentRead({ documents: [contractPdf] }, ctx, {
       enqueueParse,
       probePdf: async () => ({
         textLayer: Array.from({ length: 6 }, () => page).join('\n'),
@@ -135,8 +141,11 @@ describe('executeDocumentRead', () => {
   });
 
   it('falls back to parse without a stale total when probePdf throws', async () => {
+    const dir = await tempDir();
+    const brokenProbePdf = join(dir, 'x.pdf');
+    await writeFile(brokenProbePdf, 'x');
     const enqueueParse = vi.fn(async () => ({ markdown: '# scan', pages: [{ page: 1, score: 0.8 }] }));
-    const out = await executeDocumentRead({ documents: ['/tmp/x.pdf'] }, ctx, {
+    const out = await executeDocumentRead({ documents: [brokenProbePdf] }, ctx, {
       enqueueParse,
       needsDocumentParse: () => false,
       ensureDocumentParse: async () => {},
@@ -150,9 +159,12 @@ describe('executeDocumentRead', () => {
   });
 
   it('keeps a dense electronic pdf native and does not enqueue', async () => {
+    const dir = await tempDir();
+    const densePdf = join(dir, 'dense.pdf');
+    await writeFile(densePdf, 'x');
     const enqueueParse = vi.fn();
     const page = '合同条款'.repeat(40);
-    const out = await executeDocumentRead({ documents: ['/tmp/dense.pdf'] }, ctx, {
+    const out = await executeDocumentRead({ documents: [densePdf] }, ctx, {
       enqueueParse,
       probePdf: async () => ({ textLayer: page + page, pageCount: 2, pages: [page, page] }),
     });

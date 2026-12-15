@@ -316,6 +316,8 @@ export type TenderHandoffApi = ProjectStoreApi & Pick<
 export interface TenderHandoffImportResult {
   project: ProjectFile;
   saved: string[];
+  /** 原始交接文件名 → 实际 `input/` 保存名（含 `_2` 重命名）。 */
+  savedFiles: Array<{ name: string; saved: string }>;
   notices: string[];
   /**
    * 提交点**之后**才发现的残留（交接目录删不掉）：项目已经建成，不能据此报失败，
@@ -349,10 +351,12 @@ export async function importTenderHandoff(deps: TenderHandoffImportDeps): Promis
   }
 
   let saved: string[] = [];
+  let savedFiles: Array<{ name: string; saved: string }> = [];
   const notices: string[] = [];
   if (materials.length > 0) {
     const outcome = await importMaterialFiles(api, { sessionId, workspacePath, files: materials });
     saved = outcome.saved;
+    savedFiles = outcome.savedFiles;
     notices.push(...outcome.notices);
     if (saved.length === 0) throw new Error('导入中止：招标附件没能写入项目资料（input/）。');
   }
@@ -415,5 +419,5 @@ export async function importTenderHandoff(deps: TenderHandoffImportDeps): Promis
       residue.push(dir);
     }
   }
-  return { project, saved, notices, residue };
+  return { project, saved, savedFiles, notices, residue };
 }

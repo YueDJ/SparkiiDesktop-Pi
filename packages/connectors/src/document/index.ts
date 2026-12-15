@@ -79,8 +79,8 @@ export const documentConnector: Connector = {
   id: 'document',
   tools: [{
     name: 'document.read',
-    description: '读取并解析本地文档（PDF/Word/Excel/文本/图片）为纯文本。',
-    params: { type: 'object', properties: { documents: { type: 'array', items: { type: 'string' } } }, required: ['documents'] },
+    description: '读取并解析本地文档（PDF/Word/Excel/文本/图片）。扫描/图片 PDF 在模型支持图像时返回页图（图片内容）；可用 pageStart/pageLimit 续读后续页。',
+    params: { type: 'object', properties: { documents: { type: 'array', items: { type: 'string' } }, pageStart: { type: 'number', description: '起始页（从 1 开始，仅扫描/图片 PDF 视觉读取使用）' }, pageLimit: { type: 'number', description: '本次最多读取页数（默认 5）' } }, required: ['documents'] },
     sideEffect: 'read',
     host: 'main',
     handler,

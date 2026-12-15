@@ -90,6 +90,48 @@ class FakeLoopTests(unittest.TestCase):
             real.assert_not_called()
         self.assertTrue(is_fake_mode())
 
+    def test_fake_render_emits_page_frames_and_pagination(self) -> None:
+        import base64
+
+        stdin = io.StringIO(
+            '{"id":"r1","method":"render","params":{"path":"C:/docs/scan.pdf","total":3,"pageStart":1,"pageLimit":2}}\n'
+        )
+        stdout = io.StringIO()
+        code = run_loop(stdin, stdout, io.StringIO())
+        self.assertEqual(code, 0)
+        frames = parse_stdout_lines(stdout.getvalue())
+        pages = [f for f in frames if f.get("method") == "render_page"]
+        self.assertEqual([f["params"]["page"] for f in pages], [1, 2])
+        self.assertEqual([f["params"]["total"] for f in pages], [3, 3])
+        raw = base64.b64decode(pages[0]["params"]["data"])
+        self.assertTrue(raw.startswith(b"\xff\xd8\xff"))
+        self.assertEqual(pages[0]["params"]["mimeType"], "image/jpeg")
+        result = [f for f in frames if "result" in f][0]["result"]
+        self.assertEqual(result["total"], 3)
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["remainingPages"], 1)
+        self.assertEqual(result["nextPage"], 3)
+        self.assertEqual(len(result["renderedPages"]), 2)
+
+    def test_fake_render_page_out_of_range_is_page_limit(self) -> None:
+        stdin = io.StringIO(
+            '{"id":"r2","method":"render","params":{"path":"C:/docs/scan.pdf","total":2,"pageStart":5}}\n'
+        )
+        stdout = io.StringIO()
+        run_loop(stdin, stdout, io.StringIO())
+        frames = parse_stdout_lines(stdout.getvalue())
+        self.assertEqual(frames[0]["error"]["code"], "PAGE_LIMIT")
+        self.assertNotIn("renderedPages", json.dumps(frames))
+
+    def test_fake_render_jpeg_bytes_match_metadata(self) -> None:
+        import base64
+
+        from sparkii_document_parse.loop import FAKE_JPEG_B64
+
+        raw = base64.b64decode(FAKE_JPEG_B64)
+        self.assertTrue(raw.startswith(b"\xff\xd8\xff"))
+        self.assertTrue(raw.endswith(b"\xff\xd9"))
+
     def test_fake_shutdown_exits_0(self) -> None:
         env = os.environ.copy()
         env["SPARKII_DOCUMENT_PARSE_FAKE"] = "1"

@@ -647,7 +647,7 @@ export function ContractAgentSurface(props: AgentSurfaceProps) {
             <b>合同原文</b>
             <RecognitionQuality
               quality={load?.meta?.quality}
-              engine={load?.engine === 'native' || load?.engine === 'structure' ? load.engine : undefined}
+              engine={load?.engine === 'native' || load?.engine === 'structure' || load?.engine === 'vision' ? load.engine : undefined}
             />
             {firstInput?.missing && <span className="contract-missing">无法找到原文件</span>}
             <button

@@ -1,4 +1,4 @@
-export type DocumentEngine = 'native' | 'structure';
+export type DocumentEngine = 'native' | 'structure' | 'vision';
 export type RecognitionLevel = 'high' | 'mid' | 'low';
 export type DocumentKind = 'pdf' | 'docx' | 'xlsx' | 'text' | 'image';
 
@@ -18,5 +18,11 @@ export interface ParsedDocument {
     quality?: RecognitionQuality;
     skippedModules?: string[];
     ignoredCount?: number;
+    pageStart?: number;
+    pageLimit?: number;
+    truncated?: boolean;
+    remainingPages?: number;
+    nextPage?: number;
+    warnings?: string[];
   };
 }

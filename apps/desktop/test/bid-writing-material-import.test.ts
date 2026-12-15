@@ -123,6 +123,8 @@ describe('importMaterialFiles — 导入即解析', () => {
     // 解析出的正文落成 input/<原名>.md
     const derived = await readFile(join(root, 'input', '招标文件.docx.md'), 'utf8');
     expect(derived).toContain('docx body text');
+    expect(derived).toContain('由本地解析生成');
+    expect(derived).not.toContain('由平台从');
 
     // manifest 里能同时找到原件与解析文本
     const manifest = await readFile(join(root, 'input', 'manifest.md'), 'utf8');
@@ -155,7 +157,8 @@ describe('importMaterialFiles — 导入即解析', () => {
     expect(out.saved).toEqual(['扫描件.pdf']);
     expect(out.notices.join('\n')).toContain('扫描件');
     expect(out.notices.join('\n')).toContain('已保留原件');
-    expect(out.notices.join('\n')).toContain('OCR');
+    expect(out.notices.join('\n')).toContain('document.read');
+    expect(out.notices.join('\n')).not.toMatch(/worker|sidecar|OCR|Paddle|JSON-RPC/i);
     // 原件在、没有假造的空 .md
     expect((await readFile(join(root, 'input', '扫描件.pdf'))).byteLength).toBe(scan.byteLength);
     await expect(readFile(join(root, 'input', '扫描件.pdf.md'), 'utf8')).rejects.toThrow();

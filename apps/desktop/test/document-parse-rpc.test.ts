@@ -91,6 +91,57 @@ describe('DocumentParseClient', () => {
     expect(result.pages[0]).toEqual({ page: 1, score: 0.91 });
   });
 
+  it('collects render_page frames and resolves the render result', async () => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const written = captureWrites(stdin);
+    const client = new DocumentParseClient({ stdin, stdout });
+    const seen: Array<{ page: number; total: number; data: string }> = [];
+    const pending = client.render(
+      { path: 'C:/docs/scan.pdf', pageStart: 1, pageLimit: 2, maxWidth: 1000, maxHeight: 1000, maxBytes: 100000, jpegQuality: 70 },
+      (page) => seen.push({ page: page.page, total: page.total, data: page.data }),
+    );
+    const id = readRequestId(written());
+    expect(JSON.parse(written().split('\n')[0]!)).toMatchObject({
+      method: 'render',
+      params: { path: 'C:/docs/scan.pdf', pageStart: 1, pageLimit: 2, maxWidth: 1000, jpegQuality: 70 },
+    });
+    stdout.write(`${JSON.stringify({
+      id, method: 'render_page',
+      params: { page: 1, total: 3, mimeType: 'image/jpeg', data: 'QUJD', width: 10, height: 20, bytes: 3 },
+    })}\n`);
+    stdout.write(`${JSON.stringify({
+      id, method: 'render_page',
+      params: { page: 2, total: 3, mimeType: 'image/jpeg', data: 'REVG', width: 10, height: 20, bytes: 3 },
+    })}\n`);
+    stdout.write(`${JSON.stringify({
+      id,
+      result: {
+        total: 3, pageStart: 1, pageLimit: 2, truncated: true, remainingPages: 1, nextPage: 3,
+        renderedPages: [
+          { page: 1, width: 10, height: 20, bytes: 3, quality: 70 },
+          { page: 2, width: 10, height: 20, bytes: 3, quality: 70 },
+        ],
+      },
+    })}\n`);
+    const result = await pending;
+    expect(seen).toEqual([{ page: 1, total: 3, data: 'QUJD' }, { page: 2, total: 3, data: 'REVG' }]);
+    expect(result.pages).toHaveLength(2);
+    expect(result.pages[1]).toMatchObject({ page: 2, total: 3, data: 'REVG', mimeType: 'image/jpeg', width: 10, height: 20, bytes: 3 });
+    expect(result).toMatchObject({ total: 3, truncated: true, remainingPages: 1, nextPage: 3 });
+  });
+
+  it('rejects render with typed error code including ENCRYPTED', async () => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const written = captureWrites(stdin);
+    const client = new DocumentParseClient({ stdin, stdout });
+    const pending = client.render({ path: 'C:/docs/scan.pdf' });
+    const id = readRequestId(written());
+    stdout.write(`${JSON.stringify({ id, error: { code: 'ENCRYPTED', message: 'document is encrypted' } })}\n`);
+    await expect(pending).rejects.toMatchObject({ message: 'document is encrypted', code: 'ENCRYPTED' });
+  });
+
   it('round-trips with the fake parse process', async () => {
     const child = spawn(process.execPath, [fixturePath], { stdio: ['pipe', 'pipe', 'pipe'] });
     children.push(child);

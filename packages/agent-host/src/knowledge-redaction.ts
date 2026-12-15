@@ -59,9 +59,97 @@ function stripCitation(citation: unknown): { value: unknown; changed: boolean } 
   return { value: rest, changed: true };
 }
 
+const DOCUMENT_READ_TOOL_NAMES = new Set(['document.read', 'document_read']);
+export const DOCUMENT_IMAGE_REDACTED_PLACEHOLDER =
+  '[document.read 页图已从历史记录剥离（不保存图片）；需要时请重新调用 document.read 读取对应页]';
+
+function isDocumentReadTool(name: unknown): boolean {
+  return typeof name === 'string' && DOCUMENT_READ_TOOL_NAMES.has(name.trim());
+}
+
+function stripImagesInJson(value: unknown, depth = 0): { value: unknown; changed: boolean } {
+  if (depth > 6) return { value, changed: false };
+  if (Array.isArray(value)) {
+    let changed = false;
+    const next = value.map((item) => {
+      const res = stripImagesInJson(item, depth + 1);
+      if (res.changed) changed = true;
+      return res.value;
+    });
+    return changed ? { value: next, changed: true } : { value, changed: false };
+  }
+  if (!isRecord(value)) return { value, changed: false };
+  let changed = false;
+  const clone: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (key === 'images' && Array.isArray(entry)) {
+      let localChanged = false;
+      const nextImages = entry.map((item) => {
+        if (!isRecord(item)) return item;
+        if ('data' in item) {
+          localChanged = true;
+          const { data: _data, ...rest } = item;
+          return rest;
+        }
+        return item;
+      });
+      if (localChanged) changed = true;
+      clone[key] = nextImages;
+      continue;
+    }
+    const nested = stripImagesInJson(entry, depth + 1);
+    if (nested.changed) changed = true;
+    clone[key] = nested.value;
+  }
+  return changed ? { value: clone, changed: true } : { value, changed: false };
+}
+
+function scrubDocumentToolResultText(text: string): { text: string; changed: boolean } {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { return { text, changed: false }; }
+  const stripped = stripImagesInJson(parsed);
+  if (!stripped.changed) return { text, changed: false };
+  return { text: JSON.stringify({ ...(stripped.value as Record<string, unknown>), redacted: true, note: '页图不落历史，需要时重新读取' }), changed: true };
+}
+
+function scrubDocumentToolResult(message: Record<string, unknown>, content: unknown[]): unknown[] {
+  let changed = false;
+  let hadImage = false;
+  const next: unknown[] = [];
+  for (const part of content) {
+    if (isRecord(part) && part.type === 'image') {
+      changed = true;
+      hadImage = true;
+      continue;
+    }
+    if (isRecord(part) && part.type === 'text' && typeof part.text === 'string') {
+      const scrubbed = scrubDocumentToolResultText(part.text);
+      if (scrubbed.changed) {
+        changed = true;
+        next.push({ ...part, text: scrubbed.text });
+        continue;
+      }
+    }
+    next.push(part);
+  }
+  if (!changed) return content;
+  if (hadImage) {
+    next.push({ type: 'text', text: DOCUMENT_IMAGE_REDACTED_PLACEHOLDER });
+  }
+  return next;
+}
+
 function scrubToolResult(message: Record<string, unknown>): boolean {
-  if (!isKnowledgeSearchTool(message.toolName)) return false;
   if (!Array.isArray(message.content)) return false;
+  const isKnowledge = isKnowledgeSearchTool(message.toolName);
+  const isDocument = isDocumentReadTool(message.toolName);
+  if (!isKnowledge && !isDocument) return false;
+  if (isDocument) {
+    const next = scrubDocumentToolResult(message, message.content);
+    if (next === message.content) return false;
+    message.content = next;
+    return true;
+  }
   let changed = false;
   const content = message.content.map((part) => {
     if (!isRecord(part) || part.type !== 'text' || typeof part.text !== 'string') return part;

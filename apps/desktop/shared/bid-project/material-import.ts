@@ -45,6 +45,8 @@ export interface MaterialImportOptions {
 export interface MaterialImportOutcome {
   /** 已落盘的文件名（同名自动加 _2 后缀）。 */
   saved: string[];
+  /** 原始文件名 → 实际保存名（含 _2 重命名）。 */
+  savedFiles: Array<{ name: string; saved: string }>;
   /** 索引可见的资料清单（原件名，不含派生的 .md）。 */
   materials: Array<{ name: string; text: string }>;
   /** 需要给用户看的人话提示（解析失败、扫描件、过大……），失败不静默。 */
@@ -144,11 +146,11 @@ async function parseOne(
     const text = (result.text ?? '').trim();
     if (!text) {
       return {
-        notice: `${name} 是扫描件，没有文字层，已保留原件；需要 OCR 请先转成可复制文本再导入。`,
+        notice: `${name} 是扫描件，没有文字层，已保留原件；可在对话中用 document.read 读取原件（支持本地文字识别或页图识别），或先转成可复制文本再导入。`,
       };
     }
     const pageCount = typeof result.meta?.pageCount === 'number' ? result.meta.pageCount : 0;
-    const headerLines = [`> 由平台从 ${name} 自动解析生成（原件保留在同目录）。`];
+    const headerLines = [`> 由本地解析生成（原件保留在同目录）。`];
     if (pageCount > 0) headerLines.push(`> 共 ${pageCount} 页。`);
     const written = await api.workspaceWrite({
       sessionId,
@@ -169,8 +171,9 @@ async function parseOne(
     };
   }
   const reason = 'error' in result ? String(result.error) : '未知原因';
+  const code = 'code' in result && typeof result.code === 'string' && result.code ? `[${result.code}] ` : '';
   return {
-    notice: `${name} 解析失败（${reason}），已保留原件；如为扫描件或加密文件，请先转成可复制文本再导入。`,
+    notice: `${name} 解析失败（${code}${reason}），已保留原件；可在对话中用 document.read 重试或换用支持图片识别的模型，详见设置 → 诊断。`,
   };
 }
 
@@ -184,6 +187,7 @@ export async function importMaterialFiles(
 ): Promise<MaterialImportOutcome> {
   const { sessionId, files } = opts;
   const saved: string[] = [];
+  const savedFiles: Array<{ name: string; saved: string }> = [];
   const notices: string[] = [];
   const decoded: Record<string, string> = {};
   let lastRel = '';
@@ -202,6 +206,7 @@ export async function importMaterialFiles(
       continue;
     }
     saved.push(name);
+    savedFiles.push({ name: file.name, saved: name });
     lastRel = rel;
     if (isTextFileName(name)) decoded[rel] = new TextDecoder('utf-8').decode(file.bytes);
     const parsed = await parseOne(api, {
@@ -214,7 +219,7 @@ export async function importMaterialFiles(
     if (parsed.notice) notices.push(parsed.notice);
   }
 
-  if (saved.length === 0) return { saved, materials: [], notices, lastRel: '' };
+  if (saved.length === 0) return { saved, savedFiles, materials: [], notices, lastRel: '' };
 
   const after = await api.workspaceList?.({ sessionId, path: 'input' });
   const names = (after?.ok && Array.isArray(after.entries) ? after.entries : saved)
@@ -251,5 +256,5 @@ export async function importMaterialFiles(
   const materials = entries
     .filter((entry) => !isDerivedTextName(entry.name))
     .map((entry) => ({ name: entry.name, text: decoded[`input/${entry.name}`] ?? entry.text }));
-  return { saved, materials, notices, lastRel };
+  return { saved, savedFiles, materials, notices, lastRel };
 }

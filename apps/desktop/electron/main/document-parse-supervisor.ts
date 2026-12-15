@@ -1,10 +1,13 @@
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
-import { DocumentParseClient, type ParseResult } from './document-parse-rpc.js';
+import { DocumentParseClient, type ParseResult, type RenderParams, type RenderResult, type RenderPage } from './document-parse-rpc.js';
 import { killProcessTree } from './document-parse-kill.js';
 import { resolveDocumentParsePaths } from './document-parse-layout.js';
 
 export const DOCUMENT_PARSE_STOPPED = '文档解析已停止。';
 export const DOCUMENT_PARSE_SPAWN_FAILED = '内存不足或文档解析无法启动，请到设置 → 文档解析查看。';
+export const DOCUMENT_PARSE_TIMEOUT = '文档解析超时，请重试。';
+export const DOCUMENT_PARSE_RENDER_NOT_READY = '文档解析组件缺失，无法渲染页图，请重新安装或到设置 → 文档解析查看。';
+export const DOCUMENT_PARSE_ABORTED_FALLBACK = '文档解析被中断，请重试。';
 
 export type DocumentParseStatus = 'stopped' | 'starting' | 'parsing' | 'idle' | 'resident';
 
@@ -32,6 +35,24 @@ export interface DocumentParseJob {
   path: string;
   modules: string[];
   total?: number;
+  mode?: 'parse' | 'render';
+  pageStart?: number;
+  pageLimit?: number;
+  maxWidth?: number;
+  maxHeight?: number;
+  maxBytes?: number;
+  jpegQuality?: number;
+  timeoutMs?: number;
+}
+
+export interface DocumentParseDiagnostic {
+  phase: 'start' | 'progress' | 'done' | 'fail' | 'stopped' | 'timeout' | 'exit' | 'spawn_failed';
+  sessionId?: string;
+  fileName?: string;
+  page?: number;
+  total?: number;
+  elapsedMs?: number;
+  errorCode?: string;
 }
 
 type SpawnFn = (
@@ -57,12 +78,14 @@ export type DocumentParseSupervisorDeps = {
   appendLog?: (chunk: string) => void;
   env?: NodeJS.ProcessEnv;
   onError?: (message: string) => void;
+  onDiagnostic?: (entry: DocumentParseDiagnostic) => void;
+  jobTimeoutMs?: number;
 };
 
 export type DocumentParseErrorReporter = (message: string) => void;
 
 type InternalJob = DocumentParseJob & {
-  resolve: (result: ParseResult) => void;
+  resolve: (result: ParseResult | RenderResult) => void;
   reject: (error: Error) => void;
   abort: () => void;
   abortPromise: Promise<void>;
@@ -109,6 +132,8 @@ export class DocumentParseSupervisor {
   private readonly appendLog: (chunk: string) => void;
   private readonly env: NodeJS.ProcessEnv;
   private errorReporter: DocumentParseErrorReporter | null;
+  private diagnosticLogger: ((entry: DocumentParseDiagnostic) => void) | null;
+  private jobTimeoutMs: number;
 
   private status: DocumentParseStatus = 'stopped';
   private child: ChildProcess | null = null;
@@ -134,10 +159,24 @@ export class DocumentParseSupervisor {
     this.appendLog = deps.appendLog ?? (() => {});
     this.env = deps.env ?? process.env;
     this.errorReporter = deps.onError ?? null;
+    this.diagnosticLogger = deps.onDiagnostic ?? null;
+    this.jobTimeoutMs = typeof deps.jobTimeoutMs === 'number' && deps.jobTimeoutMs > 0 ? deps.jobTimeoutMs : 120_000;
   }
 
   setErrorReporter(fn: DocumentParseErrorReporter): void {
     this.errorReporter = fn;
+  }
+
+  setDiagnosticLogger(fn: (entry: DocumentParseDiagnostic) => void): void {
+    this.diagnosticLogger = fn;
+  }
+
+  setJobTimeoutMs(ms: number): void {
+    if (Number.isFinite(ms) && ms > 0) this.jobTimeoutMs = ms;
+  }
+
+  hasActiveJobForSession(sessionId: string): boolean {
+    return this.current?.sessionId === sessionId || this.queue.some((job) => job.sessionId === sessionId);
   }
 
   enqueueParse(job: DocumentParseJob): Promise<ParseResult> {
@@ -148,17 +187,33 @@ export class DocumentParseSupervisor {
       return Promise.reject(new Error(DOCUMENT_PARSE_SPAWN_FAILED));
     }
 
-    const internal = this.createJob(job);
+    const internal = this.createJob({ ...job, mode: 'parse' });
     this.clearIdleTimer();
     this.queue.push(internal);
     this.notify();
     void this.pump();
-    return internal.promise;
+    return internal.promise as Promise<ParseResult>;
+  }
+
+  enqueueRender(job: Omit<DocumentParseJob, 'mode' | 'modules'> & { modules?: string[] }): Promise<RenderResult> {
+    if (this.quitting) {
+      return Promise.reject(new Error(DOCUMENT_PARSE_STOPPED));
+    }
+    if (this.circuitOpenFlag) {
+      return Promise.reject(new Error(DOCUMENT_PARSE_SPAWN_FAILED));
+    }
+    const internal = this.createJob({ ...job, modules: job.modules ?? ['baseline'], mode: 'render' });
+    this.clearIdleTimer();
+    this.queue.push(internal);
+    this.notify();
+    void this.pump();
+    return internal.promise as Promise<RenderResult>;
   }
 
   async stopCurrent(): Promise<void> {
     if (!this.current) return;
-    this.failJob(this.current, DOCUMENT_PARSE_STOPPED);
+    this.diagnostic('stopped', this.current, undefined, 'DOCUMENT_PARSE_STOPPED');
+    this.failJob(this.current, DOCUMENT_PARSE_STOPPED, 'DOCUMENT_PARSE_STOPPED');
     this.current = null;
     await this.destroyChild();
     this.notify();
@@ -167,7 +222,8 @@ export class DocumentParseSupervisor {
 
   async release(): Promise<void> {
     if (this.current) {
-      this.failJob(this.current, DOCUMENT_PARSE_STOPPED);
+      this.diagnostic('stopped', this.current, undefined, 'DOCUMENT_PARSE_STOPPED');
+      this.failJob(this.current, DOCUMENT_PARSE_STOPPED, 'DOCUMENT_PARSE_STOPPED');
       this.current = null;
     }
     this.clearIdleTimer();
@@ -185,7 +241,7 @@ export class DocumentParseSupervisor {
     const jobs = [...(this.current ? [this.current] : []), ...this.queue];
     this.queue = [];
     this.current = null;
-    for (const job of jobs) this.failJob(job, DOCUMENT_PARSE_STOPPED);
+    for (const job of jobs) this.failJob(job, DOCUMENT_PARSE_STOPPED, 'DOCUMENT_PARSE_STOPPED');
     this.clearIdleTimer();
     await this.destroyChild();
     this.status = 'stopped';
@@ -203,6 +259,7 @@ export class DocumentParseSupervisor {
     this.queue = kept;
     this.notify();
     if (this.current?.sessionId === sessionId) {
+      this.diagnostic('stopped', this.current, undefined, 'DOCUMENT_PARSE_STOPPED');
       await this.stopCurrent();
     }
   }
@@ -271,14 +328,14 @@ export class DocumentParseSupervisor {
     this.notify();
   }
 
-  private createJob(job: DocumentParseJob): InternalJob & { promise: Promise<ParseResult> } {
+  private createJob(job: DocumentParseJob): InternalJob & { promise: Promise<ParseResult | RenderResult> } {
     let abort!: () => void;
     const abortPromise = new Promise<void>((resolve) => {
       abort = resolve;
     });
-    let resolve!: (result: ParseResult) => void;
+    let resolve!: (result: ParseResult | RenderResult) => void;
     let reject!: (error: Error) => void;
-    const promise = new Promise<ParseResult>((res, rej) => {
+    const promise = new Promise<ParseResult | RenderResult>((res, rej) => {
       resolve = res;
       reject = rej;
     });
@@ -296,12 +353,39 @@ export class DocumentParseSupervisor {
     };
   }
 
-  private failJob(job: InternalJob, message: string): void {
+  private failJob(job: InternalJob, message: string, code?: string): void {
     job.aborted = true;
     job.abort();
     if (!job.settled) {
       job.settled = true;
-      job.reject(new Error(message));
+      const error = new Error(message) as Error & { code?: string };
+      if (code) error.code = code;
+      job.reject(error);
+    }
+  }
+
+  private diagnostic(
+    phase: DocumentParseDiagnostic['phase'],
+    job: Pick<DocumentParseJob, 'sessionId' | 'fileName'> | null | undefined,
+    elapsedMs?: number,
+    errorCode?: string,
+    page?: number,
+    total?: number,
+  ): void {
+    if (!this.diagnosticLogger) return;
+    try {
+      const entry: DocumentParseDiagnostic = {
+        phase,
+        ...(job?.sessionId ? { sessionId: job.sessionId } : {}),
+        ...(job?.fileName ? { fileName: job.fileName } : {}),
+        ...(typeof elapsedMs === 'number' ? { elapsedMs } : {}),
+        ...(errorCode ? { errorCode } : {}),
+        ...(typeof page === 'number' ? { page } : {}),
+        ...(typeof total === 'number' ? { total } : {}),
+      };
+      this.diagnosticLogger(entry);
+    } catch {
+      // Diagnostics must never break parsing.
     }
   }
 
@@ -353,43 +437,82 @@ export class DocumentParseSupervisor {
     this.clearIdleTimer();
     this.page = undefined;
     this.total = undefined;
+    const startedAt = Date.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       if (this.circuitOpenFlag) {
-        this.failJob(job, DOCUMENT_PARSE_SPAWN_FAILED);
+        this.failJob(job, DOCUMENT_PARSE_SPAWN_FAILED, 'CIRCUIT_OPEN');
         return;
       }
       await this.ensureProcess(job);
       if (job.aborted || this.quitting) return;
       this.status = 'parsing';
+      this.diagnostic('start', job, Date.now() - startedAt);
       this.notify();
       const client = this.client;
       if (!client) {
-        this.failJob(job, DOCUMENT_PARSE_SPAWN_FAILED);
+        this.failJob(job, DOCUMENT_PARSE_SPAWN_FAILED, 'SPAWN_FAILED');
         return;
       }
-      const result = await Promise.race([
-        client.parse(
+      const timeoutMs = typeof job.timeoutMs === 'number' && job.timeoutMs > 0 ? job.timeoutMs : this.jobTimeoutMs;
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(DOCUMENT_PARSE_TIMEOUT));
+        }, timeoutMs);
+      });
+      const updateProgress = (page: number, total: number): void => {
+        if (this.current !== job) return;
+        this.page = page;
+        this.total = total;
+        this.diagnostic('progress', job, Date.now() - startedAt, undefined, page, total);
+        this.notify();
+      };
+      const requestPromise: Promise<ParseResult | RenderResult> = job.mode === 'render'
+        ? client.render(
+          {
+            path: job.path,
+            ...(job.pageStart !== undefined ? { pageStart: job.pageStart } : {}),
+            ...(job.pageLimit !== undefined ? { pageLimit: job.pageLimit } : {}),
+            ...(job.maxWidth !== undefined ? { maxWidth: job.maxWidth } : {}),
+            ...(job.maxHeight !== undefined ? { maxHeight: job.maxHeight } : {}),
+            ...(job.maxBytes !== undefined ? { maxBytes: job.maxBytes } : {}),
+            ...(job.jpegQuality !== undefined ? { jpegQuality: job.jpegQuality } : {}),
+          } satisfies RenderParams,
+          (page: RenderPage) => updateProgress(page.page, page.total),
+        )
+        : client.parse(
           {
             path: job.path,
             modules: job.modules,
             ...(typeof job.total === 'number' && job.total > 0 ? { total: job.total } : {}),
           },
-          (progress) => {
-          if (this.current !== job) return;
-          this.page = progress.page;
-          this.total = progress.total;
-          this.notify();
-        }),
+          (progress) => updateProgress(progress.page, progress.total),
+        );
+      const result = await Promise.race([
+        requestPromise,
         job.abortPromise.then(() => {
           throw new Error('aborted');
         }),
+        timeoutPromise,
       ]);
+      if (timer) clearTimeout(timer);
       if (job.aborted) return;
       job.settled = true;
       job.resolve(result);
+      this.diagnostic('done', job, Date.now() - startedAt);
     } catch (err) {
+      if (timer) clearTimeout(timer);
       if (job.aborted) return;
-      this.failJob(job, userFacingErrorMessage(err));
+      if (err instanceof Error && err.message === DOCUMENT_PARSE_TIMEOUT) {
+        this.diagnostic('timeout', job, Date.now() - startedAt, 'TIMEOUT');
+        this.failJob(job, DOCUMENT_PARSE_TIMEOUT, 'TIMEOUT');
+        this.current = null;
+        await this.destroyChild();
+        return;
+      }
+      const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code ?? '') : '';
+      this.diagnostic('fail', job, Date.now() - startedAt, code || 'PARSE_FAILED');
+      this.failJob(job, userFacingErrorMessage(err), code || undefined);
     }
   }
 
@@ -445,7 +568,8 @@ export class DocumentParseSupervisor {
     this.child = null;
     this.client = null;
     if (this.current && !this.current.aborted && this.status === 'parsing') {
-      this.failJob(this.current, DOCUMENT_PARSE_SPAWN_FAILED);
+      this.diagnostic('exit', this.current, undefined, 'CHILD_EXIT');
+      this.failJob(this.current, DOCUMENT_PARSE_SPAWN_FAILED, 'CHILD_EXIT');
       this.current = null;
       this.reportUserError(DOCUMENT_PARSE_SPAWN_FAILED);
     }
@@ -456,6 +580,7 @@ export class DocumentParseSupervisor {
   }
 
   private noteSpawnFailure(): void {
+    this.diagnostic('spawn_failed', this.current, undefined, 'SPAWN_FAILED');
     this.spawnFailCount += 1;
     if (this.spawnFailCount >= CIRCUIT_THRESHOLD) {
       this.circuitOpenFlag = true;

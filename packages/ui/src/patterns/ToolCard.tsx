@@ -1,6 +1,37 @@
 import { useState, type ReactNode } from 'react';
 import { toolResultFailed } from './chat-detail-level.js';
 
+function sanitizeToolPayload(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => {
+      if (item && typeof item === 'object' && (item as { type?: unknown }).type === 'image'
+        && typeof (item as { data?: unknown }).data === 'string') {
+        return { type: 'text', text: '[页图已省略]' };
+      }
+      return sanitizeToolPayload(item);
+    });
+  }
+  if (!value || typeof value !== 'object') return value;
+  const rec = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(rec)) {
+    if (key === 'images' && Array.isArray(entry)) {
+      out[key] = entry.map((item) => {
+        if (!item || typeof item !== 'object') return item;
+        const { data: _data, ...meta } = item as Record<string, unknown>;
+        return sanitizeToolPayload(meta);
+      });
+      continue;
+    }
+    if (key === 'content' || key === 'result' || key === 'data' || key === 'details' || key === 'input') {
+      out[key] = sanitizeToolPayload(entry);
+      continue;
+    }
+    out[key] = entry;
+  }
+  return out;
+}
+
 const TOOL_GLYPH: Record<string, string> = {
   bash: '›_', write: '✎', edit: '✎', read: '◉', read_file: '◉', patch: '✚',
   apply_patch: '✚', search: '⌕', grep: '⌕', knowledge: '❖', report: '▤',
@@ -56,7 +87,7 @@ export function ToolCard({
           {open ? '详情 ▾' : '详情 ▸'}
         </button>
       </div>
-      {open && <div className="ui-tool-card-detail">{detail ?? <pre className="ui-payload">{JSON.stringify({ input, result }, null, 2)}</pre>}</div>}
+      {open && <div className="ui-tool-card-detail">{detail ?? <pre className="ui-payload">{JSON.stringify(sanitizeToolPayload({ input, result }), null, 2)}</pre>}</div>}
     </div>
   );
 }

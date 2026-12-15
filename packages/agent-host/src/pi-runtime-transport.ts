@@ -15,10 +15,20 @@ export interface ProposalDecision {
   approvalScope?: 'once' | 'task';
 }
 
+export type ConnectorReadImageLimits = {
+  maxWidth?: number;
+  maxHeight?: number;
+  maxBytes?: number;
+  jpegQuality?: number;
+};
+
 export type ConnectorReadRequest = {
   requestId: string;
   toolName: string;
   args: Record<string, unknown>;
+  /** Current model capability gate: only render page images when true. */
+  supportsImages?: boolean;
+  imageLimits?: ConnectorReadImageLimits;
 };
 
 export type ConnectorReadResult = {

@@ -157,7 +157,9 @@ export function unwrapToolResult(result: unknown): Record<string, unknown> | und
 
 function structureDocumentRead(result: unknown): boolean {
   const data = unwrapToolResult(result)?.data;
-  return Boolean(data && typeof data === 'object' && (data as { engine?: string }).engine === 'structure');
+  if (!data || typeof data !== 'object') return false;
+  const engine = (data as { engine?: string }).engine;
+  return engine === 'structure' || engine === 'vision';
 }
 
 /**

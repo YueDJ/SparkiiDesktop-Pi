@@ -105,6 +105,136 @@ def iter_chunks(stdin: TextIO) -> Iterator[str]:
         yield chunk
 
 
+FAKE_JPEG_B64 = (
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0a"
+    "HBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAA"
+    "AAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q=="
+)
+
+
+def _render_page_params(frame_id: str, params: dict[str, Any]) -> dict[str, Any]:
+    def number(name: str, default: int) -> int:
+        value = params.get(name)
+        return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else default
+
+    return {
+        "pageStart": max(1, number("pageStart", 1)),
+        "pageLimit": max(1, number("pageLimit", 5)),
+        "maxWidth": max(64, number("maxWidth", 2000)),
+        "maxHeight": max(64, number("maxHeight", 2000)),
+        "maxBytes": max(1024, number("maxBytes", 4718592)),
+        "jpegQuality": max(20, min(95, number("jpegQuality", 80))),
+    }
+
+
+def handle_render_fake(frame_id: str, params: dict[str, Any], out: TextIO) -> None:
+    import base64
+
+    opts = _render_page_params(frame_id, params)
+    total = params.get("total")
+    total = int(total) if isinstance(total, (int, float)) and not isinstance(total, bool) and int(total) > 0 else 1
+    start = opts["pageStart"]
+    if start > total:
+        write_error(frame_id, "requested page is out of range", out, code="PAGE_LIMIT")
+        return
+    end = min(total, start + opts["pageLimit"] - 1)
+    data_bytes = base64.b64decode(FAKE_JPEG_B64)
+    rendered = []
+    for page in range(start, end + 1):
+        write_frame(
+            {
+                "id": frame_id,
+                "method": "render_page",
+                "params": {
+                    "page": page,
+                    "total": total,
+                    "mimeType": "image/jpeg",
+                    "data": FAKE_JPEG_B64,
+                    "width": 1,
+                    "height": 1,
+                    "bytes": len(data_bytes),
+                    "quality": opts["jpegQuality"],
+                },
+            },
+            out,
+        )
+        rendered.append({"page": page, "width": 1, "height": 1, "bytes": len(data_bytes), "quality": opts["jpegQuality"]})
+    write_frame(
+        {
+            "id": frame_id,
+            "result": {
+                "total": total,
+                "pageStart": start,
+                "pageLimit": opts["pageLimit"],
+                "renderedPages": rendered,
+                "truncated": end < total,
+                "remainingPages": max(0, total - end),
+                "nextPage": end + 1 if end < total else None,
+            },
+        },
+        out,
+    )
+
+
+def handle_render_real(frame_id: str, params: dict[str, Any], out: TextIO, err: TextIO) -> None:
+    path = params.get("path")
+    if not isinstance(path, str) or not path:
+        write_error(frame_id, "missing path", out, code="FILE_NOT_FOUND")
+        return
+    opts = _render_page_params(frame_id, params)
+    try:
+        from sparkii_document_parse import light_ocr
+
+        with redirect_stdout(err):
+            session = light_ocr.render_pdf_pages(
+                path,
+                page_start=opts["pageStart"],
+                page_limit=opts["pageLimit"],
+                max_width=opts["maxWidth"],
+                max_height=opts["maxHeight"],
+                max_bytes=opts["maxBytes"],
+                jpeg_quality=opts["jpegQuality"],
+            )
+            rendered = []
+            for frame in session["frames"]:
+                write_frame({"id": frame_id, "method": "render_page", "params": frame}, out)
+                rendered.append(
+                    {
+                        "page": frame["page"],
+                        "width": frame["width"],
+                        "height": frame["height"],
+                        "bytes": frame["bytes"],
+                        "quality": frame["quality"],
+                    }
+                )
+    except Exception as exc:
+        code = getattr(exc, "code", None)
+        if code:
+            write_error(frame_id, getattr(exc, "message", "render failed"), out, code=str(code))
+            return
+        if isinstance(exc, FileNotFoundError):
+            write_error(frame_id, "document not found", out, code="FILE_NOT_FOUND")
+            return
+        log_err(traceback.format_exc(), err)
+        write_error(frame_id, "render failed", out, code="CORRUPT")
+        return
+    write_frame(
+        {
+            "id": frame_id,
+            "result": {
+                "total": session["total"],
+                "pageStart": session["pageStart"],
+                "pageLimit": session["pageLimit"],
+                "renderedPages": rendered,
+                "truncated": session["truncated"],
+                "remainingPages": session["remainingPages"],
+                "nextPage": session["nextPage"],
+            },
+        },
+        out,
+    )
+
+
 def handle_parse_fake(frame_id: str, params: dict[str, Any], out: TextIO) -> None:
     path = params.get("path") if isinstance(params.get("path"), str) else ""
     name = path_basename(path)
@@ -161,9 +291,17 @@ def handle_parse_real(
         if index == 0:
             write_error(frame_id, "document parse produced no pages", out)
             return
-    except Exception:
+    except Exception as exc:
         log_err(traceback.format_exc(), err)
-        write_error(frame_id, "document parse failed", out)
+        text = str(exc).lower()
+        if isinstance(exc, FileNotFoundError):
+            write_error(frame_id, "document not found", out, code="FILE_NOT_FOUND")
+        elif "password" in text or "encrypt" in text:
+            write_error(frame_id, "document is encrypted", out, code="ENCRYPTED")
+        elif isinstance(exc, PermissionError):
+            write_error(frame_id, "permission denied", out, code="FILE_NOT_FOUND")
+        else:
+            write_error(frame_id, "document parse failed", out, code="PARSE_FAILED")
         return
 
     write_frame(
@@ -186,6 +324,15 @@ def handle_frame(frame: Any, out: TextIO, err: TextIO) -> Optional[int]:
     if method == "shutdown":
         out.flush()
         return 0
+    if method == "render":
+        params = frame.get("params")
+        if not isinstance(params, dict):
+            params = {}
+        if is_fake_mode():
+            handle_render_fake(frame_id, params, out)
+        else:
+            handle_render_real(frame_id, params, out, err)
+        return None
     if method != "parse":
         return None
     params = frame.get("params")

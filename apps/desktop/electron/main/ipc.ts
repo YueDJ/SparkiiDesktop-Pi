@@ -74,6 +74,8 @@ import type {
 } from '../preload/api-types.js';
 import type { AgentDataPrincipal } from './agent-data-service.js';
 import { promptContextPrefix, stageContextFiles, type ContextFileBytes, type StagedContextFiles } from './context-files.js';
+import { buildImportedContextPrefix, sanitizeContextPromptPrefix } from './context-prefix.js';
+import { redactChatEventForRenderer } from './chat-event-redaction.js';
 import {
   BID_IMPORT_ACTION,
   BID_IMPORT_AGENT,
@@ -324,6 +326,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
   const clientVersion = (): string => rt.appVersion
     ?? (typeof app.getVersion === 'function' ? app.getVersion() : '0.0.0');
   const pendingContextPrefixes = new Map<string, string>();
+  const importInFlightSessions = new Set<string>();
   const subscriptionOwners = new Map<string, { owner: string; senderId?: number }>();
   const senderId = (event: IpcMainInvokeEvent | null | undefined): number | undefined => event?.sender?.id;
   const principalFor = (event: IpcMainInvokeEvent | null | undefined, sessionId?: unknown): AgentDataPrincipal | undefined => {
@@ -1497,6 +1500,11 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       type: 'runtime_error', message, errorId: id, source: '文档解析',
     });
   });
+  documentParseSupervisor.setDiagnosticLogger?.((entry) => {
+    const level = entry.phase === 'fail' || entry.phase === 'timeout' || entry.phase === 'exit' || entry.phase === 'spawn_failed'
+      ? 'warn' : 'info';
+    void logger.log({ level, msg: 'document parse diagnostic', ctx: { ...entry } });
+  });
   void loadSettings(rt.dataDir).then((prev) => {
     const dp = documentParseFromSettings(prev);
     documentParseSupervisor.setIdleMinutes(dp.idleMinutes);
@@ -1680,9 +1688,13 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     if (lease === undefined) return;
     const timer = setTimeout(() => {
       idleTimers.delete(sessionId);
-      if (rt.pool.getBinding(sessionId)?.lease === lease) {
-        void releaseSessionSlotInternal(sessionId).catch(() => {});
+      if (rt.pool.getBinding(sessionId)?.lease !== lease) return;
+      // 导入中/解析渲染任务活跃时 idle 回收不杀解析：延迟重排，显式停止/释放仍走 failSession。
+      if (importInFlightSessions.has(sessionId) || documentParseSupervisor.hasActiveJobForSession?.(sessionId)) {
+        scheduleIdleRelease(sessionId);
+        return;
       }
+      void releaseSessionSlotInternal(sessionId).catch(() => {});
     }, sessionIdleReleaseMs);
     idleTimers.set(sessionId, timer);
   }
@@ -1981,7 +1993,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const off = slot.client.onEvent((ev) => {
       const sessionId = slot.getSessionId();
       if (!sessionId) return;
-      getWindow()?.webContents.send('sparkii:event:chat-event', { ...ev, sessionId });
+      getWindow()?.webContents.send('sparkii:event:chat-event', redactChatEventForRenderer({ ...ev, sessionId }));
       if (ev.type === 'agent_start' || ev.type === 'turn_start') {
         const turn = promptTurnsBySession.get(sessionId);
         if (turn?.readyForSettled) turn.started = true;
@@ -2354,8 +2366,15 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         actor: rt.subject.userId,
         requestId: req.requestId,
         agentDisplayName: displayName,
+        supportsVision: req.supportsImages === true,
+        ...(req.imageLimits ? { imageLimits: req.imageLimits } : {}),
       });
       assertBinding();
+      if (!result.ok) {
+        const fileName = Array.isArray(req.args.documents) && typeof req.args.documents[0] === 'string'
+          ? basename(req.args.documents[0]) : undefined;
+        void logger.log({ level: 'warn', msg: 'document.read failed', ctx: { sessionId, tool: 'document.read', fileName, code: result.error?.code } });
+      }
       if (rt.security && authorizedTaskId) rt.security.taskLifecycle.assertOwner(sessionId, owner);
       await rt.audit.append({
         actor: rt.subject.userId,
@@ -2854,6 +2873,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const residue = new Set<string>();
     const { sessionId, workspacePath, autoAllocated, contextDir } = partial;
     if (sessionId) {
+      cancelIdleRelease(sessionId);
+      importInFlightSessions.delete(sessionId);
       try {
         await withSessionDeletion(sessionId, async () => {
           const rec = rt.chatSessions.get(sessionId);
@@ -2931,6 +2952,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       try {
         const opened = await openOrCreateSession(null, { profileId: agentId, workspacePath, workspaceKind: 'auto' });
         sessionId = opened.sessionId;
+        importInFlightSessions.add(sessionId);
         const resolvedWorkspace = opened.workspacePath ?? workspacePath;
         // 崩溃窗口标记：分配工作区之后、写交接单之前。
         await markImportInflight(resolvedWorkspace, { targetTenderId: String(promptContext.targetTenderId ?? ''), sessionId });
@@ -2950,7 +2972,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
           promptContext: promptContext as StagedHandoff['promptContext'],
           files: (staged?.paths ?? []).map((path) => ({ name: basename(path), path })),
         };
-        scheduleIdleRelease(sessionId);
+        // 导入 commit（含解析）完成前不启动 15s idle 回收；由 finishImport 在提交成功后调度。
         return {
           ok: true as const,
           sessionId,
@@ -2960,6 +2982,11 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
           handoff,
         };
       } catch (error) {
+        if (sessionId) {
+          cancelIdleRelease(sessionId);
+          importInFlightSessions.delete(sessionId);
+          pendingContextPrefixes.delete(sessionId);
+        }
         return {
           ok: false as const,
           error: { code: 'WORKSPACE_FAILED', message: error instanceof Error ? error.message : 'workspace could not be prepared' },
@@ -2976,6 +3003,19 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
           dir: input.contextDir,
           handoff: { ...input.handoff } as unknown as TenderHandoff,
         });
+        // commit 成功后用实际保存名重建首条 prompt 前缀：只引用 input/<saved>，
+        // 删除已删除 context 目录引用与 handoff.json 行。
+        const tenderPrefix = promptContextPrefix(input.handoff.promptContext);
+        const savedFiles = imported.savedFiles.length > 0
+          ? imported.savedFiles
+          : input.handoff.files.map((file, index) => ({
+            name: file.name,
+            saved: imported.saved[index] ?? basename(file.path),
+          }));
+        pendingContextPrefixes.set(
+          input.sessionId,
+          buildImportedContextPrefix(tenderPrefix, savedFiles),
+        );
         return {
           ok: true as const,
           projectId: imported.project.id,
@@ -2987,6 +3027,15 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       }
     },
     rollback: rollbackImport,
+    finishImport: ({ sessionId, outcome }) => {
+      importInFlightSessions.delete(sessionId);
+      if (outcome === 'committed') {
+        scheduleIdleRelease(sessionId);
+      } else {
+        cancelIdleRelease(sessionId);
+        pendingContextPrefixes.delete(sessionId);
+      }
+    },
     auditContext: async ({ owner, serviceId, event, action, targetTenderId }) => {
       await rt.externalServices?.recordContextEvent(owner, serviceId, event, { action, targetTenderId });
     },
@@ -3512,7 +3561,16 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       await preparePendingContext(resolvedSessionId, workspacePath, context);
       assertBinding();
     }
-    const contextPrefix = pendingContextPrefixes.get(resolvedSessionId) ?? '';
+    const rawContextPrefix = pendingContextPrefixes.get(resolvedSessionId) ?? '';
+    let contextPrefix = rawContextPrefix;
+    if (rawContextPrefix && workspacePath) {
+      const sanitized = sanitizeContextPromptPrefix(rawContextPrefix, workspacePath);
+      if (sanitized !== rawContextPrefix) {
+        contextPrefix = sanitized;
+        if (sanitized) pendingContextPrefixes.set(resolvedSessionId, sanitized);
+        else pendingContextPrefixes.delete(resolvedSessionId);
+      }
+    }
     const finalText = buildAttachmentPrompt(contextPrefix ? `${contextPrefix}\n\n${text}` : text, staged);
 
     const images = await Promise.all(imageAtts.map(async (att) => {
@@ -4574,12 +4632,27 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         sessionId: sessionId ?? '',
         actor: rt.subject.userId,
         agentDisplayName: rec?.profileId ?? 'preview',
+        // 导入/预览阶段只能使用解析文本（不向模型送图），页图仅在对话 document.read 使用。
+        supportsVision: false,
       },
     );
     if (!result.ok) {
-      return { ok: false as const, error: result.error?.message ?? '文档解析失败' };
+      const fileName = basename(String(path ?? ''));
+      const code = result.error?.code ?? 'UNKNOWN';
+      const message = result.error?.message ?? '文档解析失败';
+      void logger.log({ level: 'warn', msg: 'document parse preview failed', ctx: { sessionId: sessionId ?? undefined, fileName, code } });
+      if (sessionId) {
+        rt.errors?.append?.({
+          id: `doc-parse-${sessionId}-${fileName}`,
+          message: `${fileName} 解析失败（${message}）`,
+          source: '文档解析',
+          createdAt: Date.now(),
+        });
+      }
+      return { ok: false as const, error: message, code };
     }
     const data = result.data as { text?: string; engine?: string; meta?: Record<string, unknown> };
+    // parseDocumentPreview 只用于导入/预览，永不携带页图 images。
     return {
       ok: true as const,
       text: typeof data?.text === 'string' ? data.text : '',
@@ -5182,7 +5255,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
             finish(error instanceof Error ? error : new Error(String(error)));
             return;
           }
-          win?.webContents.send('sparkii:event:chat-event', { ...ev, sessionId });
+          win?.webContents.send('sparkii:event:chat-event', redactChatEventForRenderer({ ...ev, sessionId }));
           if (ev.type === 'agent_end' && ev.willRetry !== true) {
             terminalEvent = true;
             if (sendSettled) finish();

@@ -21,7 +21,7 @@ if (-not (Test-Path (Join-Path $venv "Scripts\python.exe"))) {
 $vp = Join-Path $venv "Scripts\python.exe"
 & $vp -m pip install -U pip
 & $vp -m pip install -r (Join-Path $pkg "requirements-light.txt") pyinstaller
-& $vp -c "import rapidocr, onnxruntime, pypdfium2; import importlib.util as u; assert u.find_spec('paddle') is None; assert u.find_spec('onnxruntime-gpu') is None or True"
+& $vp -c "import rapidocr, onnxruntime, pypdfium2, PIL; from PIL import Image; import importlib.util as u; assert u.find_spec('paddle') is None; assert u.find_spec('onnxruntime-gpu') is None or True"
 
 $dist = Join-Path $pkg "dist"
 $work = Join-Path $pkg "build\work"
@@ -32,7 +32,7 @@ New-Item -ItemType Directory -Force -Path $dist, $work, $specDir | Out-Null
 $env:PYTHONPATH = $pkg
 Remove-Item Env:SPARKII_DOCUMENT_PARSE_FAKE -ErrorAction SilentlyContinue
 & $vp -m PyInstaller --noconfirm --clean --onedir --console --name sparkii-document-parse `
-  --collect-all rapidocr --collect-all onnxruntime --collect-all pypdfium2 `
+  --collect-all rapidocr --collect-all onnxruntime --collect-all pypdfium2 --collect-all PIL `
   --exclude-module paddle --exclude-module paddleocr --exclude-module paddlex `
   --exclude-module torch --exclude-module paddlepaddle `
   --distpath $dist --workpath $work --specpath $specDir `

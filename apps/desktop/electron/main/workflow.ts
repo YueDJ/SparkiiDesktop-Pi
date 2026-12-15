@@ -435,8 +435,13 @@ export async function runTool(
         sessionId,
         actor: rt.subject?.userId ?? 'agent',
         agentDisplayName: displayName,
+        supportsVision: false,
       });
       assertBinding?.();
+      if (result && typeof result === 'object' && 'images' in result) {
+        const { images: _images, ...withoutImages } = result;
+        return withoutImages;
+      }
       return result;
     }
     if (toolName === 'knowledge.search') {

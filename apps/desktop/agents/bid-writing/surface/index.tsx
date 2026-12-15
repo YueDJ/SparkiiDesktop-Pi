@@ -3547,6 +3547,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
                   : filePreview?.kind === 'text' && typeof filePreview.text === 'string'
                     ? <>
                         {filePreview.engine === 'structure' && <div className="bw-hint">（扫描/版式文档，已自动识别文字）</div>}
+                        {filePreview.engine === 'vision' && <div className="bw-hint">（扫描文档，已通过页图识别）</div>}
                         <pre className="bw-ws-preview-text">{filePreview.text.slice(0, 5000)}</pre>
                         {filePreview.text.length > 5000 && <div className="bw-hint">（仅显示前 5000 字）</div>}
                       </>
