@@ -138,7 +138,12 @@ describe("resolveToolDefinitions", () => {
     });
     const otherPath = join(otherSkills, "secret", "SKILL.md");
     const result = await (defs[0] as any).execute("t1", { path: otherPath }, undefined, undefined, {});
-    expect((result as any).content?.[0]?.text).toBe(`拒绝访问:${otherPath} 不在工作区内`);
+    const text = (result as any).content?.[0]?.text ?? '';
+    expect(result.isError).toBe(true);
+    expect(text).toContain('OUTSIDE_WORKSPACE');
+    expect(text).toContain(otherPath);
+    expect(text).toContain(ws);
+    expect(text).toMatch(/不在工作区内/);
   });
 
   it("denies trust-anchor reads even when the file is inside the workspace", async () => {
@@ -451,7 +456,10 @@ describe("resolveToolDefinitions", () => {
     const ownUser = await generalRead.execute("t1", { path: userPath }, undefined, undefined, {});
     const crossPackage = await generalRead.execute("t2", { path: packagePath }, undefined, undefined, {});
     expect(ownUser.content?.[0]?.text).toContain("user library skill");
-    expect(crossPackage.content?.[0]?.text).toBe(`拒绝访问:${packagePath} 不在工作区内`);
+    expect(crossPackage.isError).toBe(true);
+    expect(crossPackage.content?.[0]?.text).toContain('OUTSIDE_WORKSPACE');
+    expect(crossPackage.content?.[0]?.text).toContain(packagePath);
+    expect(crossPackage.content?.[0]?.text).toMatch(/不在工作区内/);
 
     const packageRead = resolveToolDefinitions(["read"], {
       cwd: tmpdir(), workspaceRoot: ws, skillsDir: packageSkills, propose,
@@ -459,6 +467,150 @@ describe("resolveToolDefinitions", () => {
     const ownPackage = await packageRead.execute("t3", { path: packagePath }, undefined, undefined, {});
     const crossUser = await packageRead.execute("t4", { path: userPath }, undefined, undefined, {});
     expect(ownPackage.content?.[0]?.text).toContain("package skill");
-    expect(crossUser.content?.[0]?.text).toBe(`拒绝访问:${userPath} 不在工作区内`);
+    expect(crossUser.isError).toBe(true);
+    expect(crossUser.content?.[0]?.text).toContain('OUTSIDE_WORKSPACE');
+    expect(crossUser.content?.[0]?.text).toContain(userPath);
+    expect(crossUser.content?.[0]?.text).toMatch(/不在工作区内/);
+  });
+
+  it("resolves relative ls against workspaceRoot when ctx.cwd is the app anchor", async () => {
+    const ws = mkdtempSync(join(tmpdir(), "ws-ls-relative-"));
+    mkdirSync(join(ws, "input"), { recursive: true });
+    mkdirSync(join(ws, ".sparkii"), { recursive: true });
+    writeFileSync(join(ws, "input", "manifest.md"), "# list", "utf8");
+    writeFileSync(join(ws, ".sparkii", "memory.json"), "secret", "utf8");
+    const anchor = mkdtempSync(join(tmpdir(), "apps-desktop-"));
+    const actions: any[] = [];
+    const defs = resolveToolDefinitions(["ls"], {
+      cwd: anchor,
+      workspaceRoot: ws,
+      propose,
+      requestAction: async (request) => {
+        actions.push(request);
+        return {
+          requestId: request.requestId,
+          status: "executed",
+          decision: { decision: "allow", ruleId: "workspace.read", reason: "ok" },
+          result: { authorized: true, canonicalPath: request.args.path },
+        };
+      },
+    });
+    const result = await (defs[0] as any).execute("t-ls", { path: "input" }, undefined, undefined, { cwd: anchor });
+    expect(result.isError).not.toBe(true);
+    expect(result.content?.[0]?.text).toContain("manifest.md");
+    expect(result.content?.[0]?.text).not.toContain(".sparkii");
+    expect(actions[0]).toMatchObject({ toolName: "ls", args: { path: join(ws, "input") } });
+  });
+
+  it("read on a directory returns an actionable DIRECTORY error telling the model to use ls", async () => {
+    const ws = mkdtempSync(join(tmpdir(), "ws-read-dir-"));
+    mkdirSync(join(ws, "input"), { recursive: true });
+    writeFileSync(join(ws, "input", "manifest.md"), "# list", "utf8");
+    const reports: any[] = [];
+    const defs = resolveToolDefinitions(["read"], {
+      cwd: tmpdir(),
+      workspaceRoot: ws,
+      propose,
+      requestAction: async (request) => ({
+        requestId: request.requestId,
+        status: "executed",
+        decision: { decision: "allow", ruleId: "workspace.read", reason: "ok" },
+        result: { authorized: true, canonicalPath: request.args.path },
+      }),
+      reportToolOutcome: (event) => reports.push(event),
+    });
+    const result = await (defs[0] as any).execute("t-dir", { path: "input" }, undefined, undefined, {});
+    expect(result.isError).toBe(true);
+    const text = result.content?.[0]?.text ?? "";
+    expect(text).toContain("DIRECTORY");
+    expect(text).toMatch(/ls/);
+    expect(text).toContain("input");
+    expect(text).not.toContain("EISDIR: illegal operation");
+    expect(reports).toContainEqual(expect.objectContaining({
+      decision: 'denied',
+      toolName: 'read',
+      code: 'DIRECTORY',
+      rawPath: 'input',
+      workspaceRoot: ws,
+    }));
+  });
+
+  it("reports structured local guard denials and post-authorization local failures", async () => {
+    const ws = mkdtempSync(join(tmpdir(), "ws-audit-"));
+    const reports: any[] = [];
+    const defs = resolveToolDefinitions(["read"], {
+      cwd: tmpdir(),
+      workspaceRoot: ws,
+      propose,
+      reportToolOutcome: (event) => reports.push(event),
+      requestAction: async (request) => ({
+        requestId: request.requestId,
+        status: "executed",
+        decision: { decision: "allow", ruleId: "workspace.read", reason: "ok" },
+        result: { authorized: true, canonicalPath: request.args.path },
+      }),
+    });
+    const read = defs[0] as any;
+    const outside = await read.execute("t-out", { path: "../outside.txt" }, undefined, undefined, {});
+    expect(outside.isError).toBe(true);
+    expect(outside.content?.[0]?.text).toContain("OUTSIDE_WORKSPACE");
+    expect(reports).toContainEqual(expect.objectContaining({
+      decision: 'denied',
+      toolName: 'read',
+      code: 'OUTSIDE_WORKSPACE',
+      rawPath: '../outside.txt',
+      workspaceRoot: ws,
+    }));
+
+    await expect(read.execute("t-missing", { path: "missing.txt" }, undefined, undefined, {}))
+      .rejects.toThrow(/ENOENT/);
+    expect(reports).toContainEqual(expect.objectContaining({
+      decision: 'failed',
+      toolName: 'read',
+      code: 'ENOENT',
+      rawPath: 'missing.txt',
+      resolvedPath: join(ws, 'missing.txt'),
+      workspaceRoot: ws,
+    }));
+  });
+
+  it("general agent relative edit/write/delete/move resolve against workspaceRoot with wrong ctx.cwd", async () => {
+    const ws = mkdtempSync(join(tmpdir(), "ws-general-"));
+    mkdirSync(join(ws, "input"), { recursive: true });
+    writeFileSync(join(ws, "input", "requirements.json"), '{"old":true}', "utf8");
+    const anchor = mkdtempSync(join(tmpdir(), "general-anchor-"));
+    const actions: any[] = [];
+    const defs = resolveToolDefinitions(
+      ["read", "ls", "write", "edit", "delete", "move"],
+      {
+        cwd: anchor,
+        workspaceRoot: ws,
+        propose,
+        requestAction: async (request) => {
+          actions.push(request);
+          return {
+            requestId: request.requestId,
+            status: "executed",
+            decision: { decision: "allow", ruleId: "workspace.read", reason: "ok" },
+            result: { authorized: true, canonicalPath: request.args.path },
+          };
+        },
+      },
+    );
+    const byName = new Map(defs.map((d) => [d.name, d as any]));
+    await byName.get('write')!.execute('g-write', { path: 'output/notes.md', content: 'x' }, undefined, undefined, { cwd: anchor });
+    await byName.get('edit')!.execute('g-edit', {
+      path: 'input/requirements.json',
+      edits: [{ oldText: 'true', newText: 'false' }],
+    }, undefined, undefined, { cwd: anchor });
+    await byName.get('delete')!.execute('g-delete', { path: 'generated' }, undefined, undefined, { cwd: anchor });
+    await byName.get('move')!.execute('g-move', { from: 'a.txt', to: 'b.txt' }, undefined, undefined, { cwd: anchor });
+    expect(actions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ toolName: 'write', args: expect.objectContaining({ path: join(ws, 'output', 'notes.md') }) }),
+      expect.objectContaining({ toolName: 'read', args: { path: join(ws, 'input', 'requirements.json') } }),
+      expect.objectContaining({ toolName: 'edit', args: { path: join(ws, 'input', 'requirements.json'), content: '{"old":false}' } }),
+      expect.objectContaining({ toolName: 'delete', args: { path: join(ws, 'generated') } }),
+      expect.objectContaining({ toolName: 'move', args: { from: join(ws, 'a.txt'), to: join(ws, 'b.txt') } }),
+    ]));
   });
 });

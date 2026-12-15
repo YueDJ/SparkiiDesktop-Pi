@@ -31,6 +31,7 @@ import { describeSaveOutcome, SNAPSHOT_RETRY_HINT, type SnapshotAttempt } from '
 import { createSessionLoadGuard, runExclusiveSessionLoad } from './session-load.js';
 import { runWithLoading, withDetail } from '../../../shared/run-with-loading.js';
 import { handoffImportNotice, importTenderHandoff, readTenderHandoff } from './tender-handoff.js';
+import { buildStartWritingPrompt, collectWorkspaceListing } from '../../../shared/bid-project/start-prompt.js';
 import { buildIndex, loadIndex as loadMaterialIndex, loadMaterialDocs, retrieve } from './project-index.js';
 import { arrayBufferToBase64, importMaterialFiles, isTextFileName } from './material-import.js';
 import { extractSourceChips, sourceChip, type ContextBlock } from './context-lines.js';
@@ -2322,18 +2323,21 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       setActiveProject(started);
       await refreshProjects();
 
-      // Compose the first prompt from everything the user confirmed. No model
-      // work has happened up to this point.
-      const kbNames = started.knowledgeBases.map((k) => k.name).join('、') || '（未选）';
-      const matNames = setupMaterials.map((m) => m.name).join('、') || '（未上传）';
-      const lines = [
-        `请开始撰写标书项目「${started.name}」。`,
-        `项目元信息：甲方 ${started.client ?? '未填'}；截止日 ${started.deadline ?? '未填'}；编号 ${started.projectCode ?? '未填'}；模板 ${started.template ?? '未填'}。`,
-        `公司知识库：${kbNames}。项目参考资料：${matNames}。`,
-      ];
-      if (req) lines.push(`补充需求与要求：\n${req}`);
-      lines.push('请先阅读 project.json、input/ 下的资料清单与补充需求，根据标书要求制定章节大纲，把大纲写入 project.json 的 chapters 字段（稳定 id + 标题 + file 文件名，保留其它字段不变），然后与我讨论确认；正文按确认的大纲逐章推进。');
-      const res = await sparkii.promptSession(sessionId, lines.join('\n'), undefined, undefined, {
+      // Compose the first prompt from the actual workspace listing (never a
+      // guessed fixed file list). workspaceList failure degrades to a fixed
+      // "use ls" instruction; it must never block or invent files.
+      const listing = await collectWorkspaceListing(sparkii, sessionId);
+      const firstPrompt = buildStartWritingPrompt({
+        projectName: started.name,
+        client: started.client,
+        deadline: started.deadline,
+        projectCode: started.projectCode,
+        template: started.template,
+        knowledgeBaseNames: started.knowledgeBases.map((k) => k.name),
+        setupReq: req,
+        listing,
+      });
+      const res = await sparkii.promptSession(sessionId, firstPrompt, undefined, undefined, {
         allowDegradedKnowledge: true,
       } as never) as PromptResult;
       if (res?.ok === false) setStatus(res.error ?? '开始写作失败');

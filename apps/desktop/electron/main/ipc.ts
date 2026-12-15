@@ -128,6 +128,7 @@ import { preparePendingFigures, type PendingChapter } from '../../shared/figures
 import type { FigureKind } from '../../shared/figure-size.js';
 import { figureBaseNameOf, figureKindOf } from '../../shared/manuscript/figure-kind.js';
 import { createRuntimeActionRouter } from './security/runtime-action-router.js';
+import { recordToolAuditEvent } from './security/tool-audit.js';
 import { authorizeDocumentReadPaths } from './security/document-access.js';
 import { ShellGrantStore } from './security/shell-grant-store.js';
 import { resolveSessionPermissionMode } from './security/session-permission-mode.js';
@@ -831,6 +832,28 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       assertRuntimeRequest(context, captured);
       return result;
     });
+    // Local guard rejections and post-authorization local failures are emitted
+    // by the utility process; record them in Main's audit store and log without
+    // recording file contents or secrets.
+    if (typeof slot.supervisor.onToolAudit === 'function') {
+      slot.supervisor.onToolAudit((event, context) => {
+        try {
+          assertRuntimeRequest(context, captured);
+        } catch {
+          return;
+        }
+        const rec = rt.chatSessions.get(sessionId);
+        void recordToolAuditEvent({
+          event,
+          sessionId,
+          actor: rt.subject?.userId ?? 'agent',
+          workspaceRoot: rec?.workspacePath,
+          profileId: rec?.profileId,
+          audit: rt.audit,
+          logger,
+        });
+      });
+    }
   };
 
   const bindProposalRequests = (

@@ -17,6 +17,7 @@ import {
   runtimeActionEnvelope,
   type RuntimeActionRequest,
 } from "../src/runtime-actions.js";
+import { toolAuditEnvelope } from "../src/tool-audit.js";
 
 class FakeHandle implements PiRuntimeHostHandle {
   sent: PiRuntimeEnvelope[] = [];
@@ -111,6 +112,30 @@ describe("PiRuntimeSupervisor", () => {
       approved: false, proposalId: "p2", status: "denied",
     }));
     expect(client).toBeTruthy();
+  });
+
+  it("forwards structured tool audit envelopes to the Main handler", async () => {
+    const handle = new FakeHandle();
+    const sup = new PiRuntimeSupervisor(() => handle);
+    const onToolAudit = vi.fn();
+    sup.onToolAudit(onToolAudit);
+    const client = await sup.start();
+    expect(client).toBeTruthy();
+    handle.emit(toolAuditEnvelope({
+      decision: 'denied',
+      toolName: 'write',
+      rawPath: '../outside.txt',
+      resolvedPath: '../outside.txt',
+      workspaceRoot: 'C:/ws',
+      code: 'OUTSIDE_WORKSPACE',
+      ruleId: 'tool.guard.outside_workspace',
+    }, 0, 'origin-1'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onToolAudit).toHaveBeenCalledWith(
+      expect.objectContaining({ decision: 'denied', toolName: 'write', code: 'OUTSIDE_WORKSPACE' }),
+      expect.objectContaining({ sessionGeneration: 0, originToken: 'origin-1' }),
+    );
+    expect(handle.sent).toEqual([]);
   });
 
   it("routes connector_read to the handler and replies", async () => {

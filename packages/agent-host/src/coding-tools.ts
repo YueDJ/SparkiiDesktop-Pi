@@ -11,23 +11,44 @@ import type {
   ActionExecutionResult,
   RuntimeActionRequest,
 } from "./runtime-actions.js";
-import { isPathInside, isPlatformReservedPath, resolveGuardedReadPath } from "./workspace-guard.js";
+import {
+  isPathInside,
+  isPlatformReservedPath,
+  resolveGuardedReadPath,
+  resolveWorkspacePath,
+  workspaceGuardError,
+  WorkspaceGuardError,
+} from "./workspace-guard.js";
+import { reportToolAudit, type ToolAuditReporter } from "./tool-audit.js";
 
 export interface CodingToolsContext {
   cwd: string;
   workspaceRoot: string;
   requestAction(request: RuntimeActionRequest): Promise<ActionExecutionResult>;
   recordSessionEntry?(customType: string, data: Record<string, unknown>): void;
+  reportToolOutcome?: ToolAuditReporter;
 }
 
 const activeToolCallId = new AsyncLocalStorage<string>();
 
 function guardPath(ctx: CodingToolsContext, absolutePath: string): void {
   if (!isPathInside(ctx.workspaceRoot, absolutePath)) {
-    throw new Error(`拒绝访问:${absolutePath} 不在工作区内`);
+    throw new WorkspaceGuardError(
+      'OUTSIDE_WORKSPACE',
+      `拒绝访问：[OUTSIDE_WORKSPACE] 路径 "${absolutePath}" 不在工作区内（当前工作区根：${ctx.workspaceRoot}）。请使用相对工作区根的路径（如 input/manifest.md）或位于工作区内的绝对路径。`,
+      absolutePath,
+      absolutePath,
+      ctx.workspaceRoot,
+    );
   }
   if (isPlatformReservedPath(absolutePath)) {
-    throw new Error(`拒绝访问:${absolutePath} .sparkii 是平台保留目录`);
+    throw new WorkspaceGuardError(
+      'PLATFORM_RESERVED',
+      `拒绝访问：[PLATFORM_RESERVED] 路径 "${absolutePath}"：.sparkii 是平台保留目录（工作区根：${ctx.workspaceRoot}）。请改用不带 .sparkii 的工作区路径。`,
+      absolutePath,
+      absolutePath,
+      ctx.workspaceRoot,
+    );
   }
 }
 
@@ -49,7 +70,101 @@ function executionError(
   result: ActionExecutionResult,
 ): Error {
   const detail = result.error?.message ?? result.decision.reason;
-  return new Error(`${toolName}未执行:${result.status}:${detail}`);
+  const error = new Error(`${toolName}未执行:${result.status}:${detail}`);
+  // Main already wrote the action.denied / action.failed audit row for this
+  // path; do not duplicate it as a local tool failure.
+  (error as Error & { mainAudited?: boolean }).mainAudited = true;
+  return error;
+}
+
+function toolErrorCode(error: unknown): string {
+  if (error instanceof WorkspaceGuardError) return error.code;
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (typeof code === 'string' && /^[A-Z0-9_]+$/.test(code)) return code;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /\b(ENOENT|EISDIR|EACCES|EPERM|ENOTDIR|EEXIST)\b/.exec(message)?.[1] ?? 'TOOL_EXECUTION_FAILED';
+}
+
+function reportCodingToolOutcome(
+  ctx: CodingToolsContext,
+  decision: 'denied' | 'failed',
+  toolName: string,
+  toolCallId: string,
+  rawPath: string,
+  resolvedPath: string,
+  code: string,
+  ruleId: string,
+): void {
+  reportToolAudit(ctx.reportToolOutcome, {
+    decision,
+    toolName,
+    toolCallId,
+    rawPath,
+    resolvedPath,
+    workspaceRoot: ctx.workspaceRoot,
+    code,
+    ruleId,
+  });
+}
+
+function withWorkspacePathResolution(
+  def: ToolDefinition<any, any, any>,
+  ctx: CodingToolsContext,
+): ToolDefinition<any, any, any> {
+  const original = def.execute.bind(def);
+  return {
+    ...def,
+    execute: async (toolCallId: string, params: any, signal: any, onUpdate: any, sessionCtx: any) => {
+      const rawPath = typeof params?.path === 'string' ? params.path : '';
+      if (!rawPath.trim()) {
+        const message = `拒绝访问：[INVALID_PATH] 路径不能为空（工作区根：${ctx.workspaceRoot}）。请提供工作区内的相对路径或绝对路径。`;
+        reportCodingToolOutcome(ctx, 'denied', def.name, toolCallId, rawPath, ctx.workspaceRoot, 'INVALID_PATH', 'tool.guard.invalid_path');
+        throw new WorkspaceGuardError('INVALID_PATH', message, rawPath, ctx.workspaceRoot, ctx.workspaceRoot);
+      }
+      // Resolve relative paths against workspaceRoot (never Pi's ctx.cwd) and
+      // hand the native tool an absolute canonical path. Hard-link rejection is
+      // deferred to the post-Main authorization check in edit.readFile so the
+      // existing Main read/write ordering stays intact.
+      const resolved = await resolveWorkspacePath(ctx.workspaceRoot, rawPath, { deferHardlink: true });
+      if (!resolved.ok) {
+        reportCodingToolOutcome(
+          ctx,
+          'denied',
+          def.name,
+          toolCallId,
+          rawPath,
+          resolved.resolvedPath,
+          resolved.code,
+          `tool.guard.${resolved.code.toLowerCase()}`,
+        );
+        throw workspaceGuardError(resolved);
+      }
+      try {
+        return await original(
+          toolCallId,
+          { ...params, path: resolved.canonicalPath },
+          signal,
+          onUpdate,
+          sessionCtx,
+        );
+      } catch (error) {
+        if ((error as { mainAudited?: boolean } | undefined)?.mainAudited) throw error;
+        const decision = error instanceof WorkspaceGuardError ? 'denied' : 'failed';
+        const code = toolErrorCode(error);
+        reportCodingToolOutcome(
+          ctx,
+          decision,
+          def.name,
+          toolCallId,
+          rawPath,
+          resolved.canonicalPath,
+          code,
+          decision === 'denied' ? `tool.guard.${code.toLowerCase()}` : 'tool.execution.failed',
+        );
+        throw error;
+      }
+    },
+  };
 }
 
 function shellExec() {
@@ -92,7 +207,15 @@ export function createCodingToolDefinitions(ctx: CodingToolsContext): Array<Tool
         });
         if (result.status !== "executed") throw executionError("读取", result);
         const guarded = await resolveGuardedReadPath(ctx.workspaceRoot, absolutePath);
-        if (!guarded.ok) throw new Error(`拒绝读取:${guarded.message}`);
+        if (!guarded.ok) {
+          throw new WorkspaceGuardError(
+            guarded.code,
+            `拒绝访问：[${guarded.code}] 路径 "${absolutePath}" 校验失败：${guarded.message}（工作区根：${ctx.workspaceRoot}）。`,
+            absolutePath,
+            guarded.resolvedPath ?? absolutePath,
+            ctx.workspaceRoot,
+          );
+        }
         return readFile(guarded.canonicalPath);
       },
       access: async (absolutePath: string) => {
@@ -126,5 +249,6 @@ export function createCodingToolDefinitions(ctx: CodingToolsContext): Array<Tool
     },
   });
 
-  return [bash, edit, write].map(withToolCallScope);
+  return [bash, withWorkspacePathResolution(edit, ctx), withWorkspacePathResolution(write, ctx)]
+    .map(withToolCallScope);
 }

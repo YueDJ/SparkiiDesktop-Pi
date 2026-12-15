@@ -1,17 +1,24 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, readdir } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type {
   ActionExecutionResult,
   RuntimeActionRequest,
 } from './runtime-actions.js';
-import { isPathInside, isPlatformReservedPath } from './workspace-guard.js';
+import {
+  isPlatformReservedPath,
+  resolveWorkspacePath,
+  workspaceGuardError,
+  WorkspaceGuardError,
+} from './workspace-guard.js';
+import { reportToolAudit, type ToolAuditReporter } from './tool-audit.js';
 
 export interface WorkspaceToolContext {
   cwd: string;
   workspaceRoot: string;
   requestAction(request: RuntimeActionRequest): Promise<ActionExecutionResult>;
+  reportToolOutcome?: ToolAuditReporter;
 }
 
 async function rejectReservedDescendants(absolutePath: string): Promise<void> {
@@ -34,18 +41,66 @@ async function rejectReservedDescendants(absolutePath: string): Promise<void> {
   }
 }
 
-async function targetPath(ctx: WorkspaceToolContext, value: unknown): Promise<string> {
-  const path = String(value ?? '').trim();
-  if (!path) throw new Error('路径不能为空');
-  const absolute = resolve(ctx.workspaceRoot, path);
-  if (!isPathInside(ctx.workspaceRoot, absolute)) {
-    throw new Error(`拒绝访问:${path} 不在工作区内`);
+async function targetPath(
+  ctx: WorkspaceToolContext,
+  value: unknown,
+): Promise<{ absolutePath: string; rawPath: string; resolvedPath: string }> {
+  const rawPath = String(value ?? '').trim();
+  if (!rawPath) {
+    throw new WorkspaceGuardError(
+      'INVALID_PATH',
+      `拒绝访问：[INVALID_PATH] 路径不能为空（工作区根：${ctx.workspaceRoot}）。请提供工作区内的相对路径或绝对路径。`,
+      rawPath,
+      ctx.workspaceRoot,
+      ctx.workspaceRoot,
+    );
   }
-  if (isPlatformReservedPath(absolute)) {
-    throw new Error(`拒绝访问:${path} .sparkii 是平台保留目录`);
+  const resolved = await resolveWorkspacePath(ctx.workspaceRoot, rawPath);
+  if (!resolved.ok) throw workspaceGuardError(resolved);
+  try {
+    await rejectReservedDescendants(resolved.canonicalPath);
+  } catch (error) {
+    if (error instanceof WorkspaceGuardError) throw error;
+    if (error instanceof Error && error.message.includes('.sparkii')) {
+      throw new WorkspaceGuardError(
+        'PLATFORM_RESERVED',
+        `拒绝访问：[PLATFORM_RESERVED] 路径 "${rawPath}" 包含平台保留目录 .sparkii（工作区根：${ctx.workspaceRoot}）：.sparkii 是平台保留目录。`,
+        rawPath,
+        resolved.canonicalPath,
+        ctx.workspaceRoot,
+      );
+    }
+    throw error;
   }
-  await rejectReservedDescendants(absolute);
-  return absolute;
+  return { absolutePath: resolved.canonicalPath, rawPath, resolvedPath: resolved.canonicalPath };
+}
+
+function reportWorkspaceToolError(
+  ctx: WorkspaceToolContext,
+  toolName: string,
+  toolCallId: string,
+  rawPath: string,
+  resolvedPath: string,
+  error: unknown,
+): void {
+  if ((error as { mainAudited?: boolean } | undefined)?.mainAudited) return;
+  const denied = error instanceof WorkspaceGuardError;
+  const code = denied
+    ? error.code
+    : (typeof (error as NodeJS.ErrnoException | undefined)?.code === 'string'
+        && /^[A-Z0-9_]+$/.test((error as NodeJS.ErrnoException).code!))
+      ? (error as NodeJS.ErrnoException).code!
+      : 'TOOL_EXECUTION_FAILED';
+  reportToolAudit(ctx.reportToolOutcome, {
+    decision: denied ? 'denied' : 'failed',
+    toolName,
+    toolCallId,
+    rawPath,
+    resolvedPath,
+    workspaceRoot: ctx.workspaceRoot,
+    code,
+    ruleId: denied ? `tool.guard.${code.toLowerCase()}` : 'tool.execution.failed',
+  });
 }
 
 async function executeAction(
@@ -62,7 +117,9 @@ async function executeAction(
   });
   if (result.status !== 'executed') {
     const message = result.error?.message ?? result.decision.reason;
-    throw new Error(`${toolName}未执行:${result.status}:${message}`);
+    const error = new Error(`${toolName}未执行:${result.status}:${message}`);
+    (error as Error & { mainAudited?: boolean }).mainAudited = true;
+    throw error;
   }
   return {
     content: [{ type: 'text', text: JSON.stringify(result.result ?? { ok: true }) }],
@@ -85,10 +142,19 @@ export function createDeleteToolDefinition(
       required: ['path'],
       additionalProperties: false,
     },
-    execute: async (toolCallId: string, params: { path?: unknown }) =>
-      executeAction(ctx, toolCallId, 'delete', {
-        path: await targetPath(ctx, params?.path),
-      }),
+    execute: async (toolCallId: string, params: { path?: unknown }) => {
+      const rawPath = String(params?.path ?? '').trim();
+      let resolvedPath = rawPath;
+      try {
+        const target = await targetPath(ctx, params?.path);
+        resolvedPath = target.resolvedPath;
+        return await executeAction(ctx, toolCallId, 'delete', { path: target.absolutePath });
+      } catch (error) {
+        if (error instanceof WorkspaceGuardError && error.resolvedPath) resolvedPath = error.resolvedPath;
+        reportWorkspaceToolError(ctx, 'delete', toolCallId, rawPath, resolvedPath, error);
+        throw error;
+      }
+    },
   } as ToolDefinition<any, any, any>;
 }
 
@@ -111,9 +177,22 @@ export function createMoveToolDefinition(
     execute: async (
       toolCallId: string,
       params: { from?: unknown; to?: unknown },
-    ) => executeAction(ctx, toolCallId, 'move', {
-      from: await targetPath(ctx, params?.from),
-      to: await targetPath(ctx, params?.to),
-    }),
+    ) => {
+      const rawPath = String(params?.from ?? '').trim();
+      let resolvedPath = rawPath;
+      try {
+        const from = await targetPath(ctx, params?.from);
+        resolvedPath = from.resolvedPath;
+        const to = await targetPath(ctx, params?.to);
+        return await executeAction(ctx, toolCallId, 'move', {
+          from: from.absolutePath,
+          to: to.absolutePath,
+        });
+      } catch (error) {
+        if (error instanceof WorkspaceGuardError && error.resolvedPath) resolvedPath = error.resolvedPath;
+        reportWorkspaceToolError(ctx, 'move', toolCallId, rawPath, resolvedPath, error);
+        throw error;
+      }
+    },
   } as ToolDefinition<any, any, any>;
 }

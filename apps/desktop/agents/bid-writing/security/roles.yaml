@@ -1,9 +1,9 @@
 roles:
   - name: reviewer
     pages: [home]
-    tools: [read, document.read, knowledge.search]
+    tools: [read, ls, document.read, knowledge.search]
     canApprove: []
   - name: admin
     pages: [home, audit]
-    tools: [read, write, edit, delete, move, document.read, knowledge.search, report.export]
+    tools: [read, ls, write, edit, delete, move, document.read, knowledge.search, report.export]
     canApprove: []

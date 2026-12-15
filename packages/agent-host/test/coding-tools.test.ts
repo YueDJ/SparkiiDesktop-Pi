@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, symlinkSync } from 'node:fs';
 import { link, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +13,9 @@ import type {
 } from '../src/runtime-actions.js';
 
 const toolCtx = {
+  // Real Pi sessions carry the process/anchor cwd (historically apps/desktop),
+  // never the project workspaceRoot. Tool relative paths must not use this.
+  cwd: join(tmpdir(), 'apps-desktop-anchor'),
   sessionManager: {
     getSessionId: () => 'test-session',
     getSessionFile: () => null,
@@ -48,14 +51,16 @@ function harness(overrides: Partial<CodingToolsContext> = {}) {
     });
   });
   const records: Array<{ customType: string; data: Record<string, unknown> }> = [];
+  const reports: any[] = [];
   const context: CodingToolsContext = {
     cwd: join(tmpdir(), 'anchor'),
     workspaceRoot: mkdtempSync(join(tmpdir(), 'ws-')),
     requestAction,
     recordSessionEntry: (customType, data) => records.push({ customType, data }),
+    reportToolOutcome: (event) => reports.push(event),
     ...overrides,
   };
-  return { context, requestAction, requests, records };
+  return { context, requestAction, requests, records, reports };
 }
 
 describe('createCodingToolDefinitions', () => {
@@ -236,7 +241,33 @@ describe('createCodingToolDefinitions', () => {
     expect(h.requestAction).not.toHaveBeenCalled();
   });
 
-  it('resolves relative paths against the workspace, not the process anchor', async () => {
+  it('blocks write/edit through a symlink escaping the workspace before Main', async () => {
+    const h = harness();
+    const outside = mkdtempSync(join(tmpdir(), 'outside-dir-'));
+    symlinkSync(outside, join(h.context.workspaceRoot, 'escape'), process.platform === 'win32' ? 'junction' : 'dir');
+    const write = createCodingToolDefinitions(h.context)
+      .find((definition) => definition.name === 'write')!;
+    await expect((write as any).execute(
+      'call-symlink',
+      { path: 'escape/evil.txt', content: 'x' },
+      undefined,
+      undefined,
+      toolCtx,
+    )).rejects.toThrow(/OUTSIDE_WORKSPACE/);
+    const edit = createCodingToolDefinitions(h.context)
+      .find((definition) => definition.name === 'edit')!;
+    await expect((edit as any).execute(
+      'call-symlink-edit',
+      { path: 'escape/evil.txt', edits: [{ oldText: 'a', newText: 'b' }] },
+      undefined,
+      undefined,
+      toolCtx,
+    )).rejects.toThrow(/OUTSIDE_WORKSPACE/);
+    expect(h.requestAction).not.toHaveBeenCalled();
+    expect(h.reports.every((event) => event.code === 'OUTSIDE_WORKSPACE')).toBe(true);
+  });
+
+  it('resolves relative write paths against the workspace, not the process anchor', async () => {
     const h = harness();
     const write = createCodingToolDefinitions(h.context)
       .find((definition) => definition.name === 'write')!;
@@ -252,6 +283,71 @@ describe('createCodingToolDefinitions', () => {
         path: join(h.context.workspaceRoot, 'src', 'a.txt'),
         content: 'x',
       },
+    }));
+  });
+
+  it('resolves relative edit paths against the workspace when ctx.cwd is the app anchor', async () => {
+    const h = harness();
+    await writeFile(join(h.context.workspaceRoot, 'input', 'requirements.json'), '{"old":true}', { flag: 'w' }).catch(async () => {
+      await mkdir(join(h.context.workspaceRoot, 'input'), { recursive: true });
+      await writeFile(join(h.context.workspaceRoot, 'input', 'requirements.json'), '{"old":true}');
+    });
+    const edit = createCodingToolDefinitions(h.context)
+      .find((definition) => definition.name === 'edit')!;
+    await (edit as any).execute(
+      'call-relative-edit',
+      { path: 'input/requirements.json', edits: [{ oldText: 'true', newText: 'false' }] },
+      undefined,
+      undefined,
+      toolCtx,
+    );
+    expect(h.requestAction).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: 'edit',
+      args: {
+        path: join(h.context.workspaceRoot, 'input', 'requirements.json'),
+        content: '{"old":false}',
+      },
+    }));
+  });
+
+  it('reports structured denied/failed local audit events without file content', async () => {
+    const h = harness();
+    const write = createCodingToolDefinitions(h.context)
+      .find((definition) => definition.name === 'write')!;
+    await expect((write as any).execute(
+      'call-audit-outside',
+      { path: '../outside.txt', content: 'SECRET-CONTENT' },
+      undefined,
+      undefined,
+      toolCtx,
+    )).rejects.toThrow(/OUTSIDE_WORKSPACE/);
+    expect(h.reports).toContainEqual(expect.objectContaining({
+      decision: 'denied',
+      toolName: 'write',
+      toolCallId: 'call-audit-outside',
+      rawPath: '../outside.txt',
+      workspaceRoot: h.context.workspaceRoot,
+      code: 'OUTSIDE_WORKSPACE',
+    }));
+    expect(JSON.stringify(h.reports)).not.toContain('SECRET-CONTENT');
+
+    const edit = createCodingToolDefinitions(h.context)
+      .find((definition) => definition.name === 'edit')!;
+    await expect((edit as any).execute(
+      'call-audit-missing',
+      { path: 'input/missing.json', edits: [{ oldText: 'a', newText: 'b' }] },
+      undefined,
+      undefined,
+      toolCtx,
+    )).rejects.toThrow(/ENOENT/);
+    expect(h.reports).toContainEqual(expect.objectContaining({
+      decision: 'failed',
+      toolName: 'edit',
+      toolCallId: 'call-audit-missing',
+      rawPath: 'input/missing.json',
+      resolvedPath: join(h.context.workspaceRoot, 'input', 'missing.json'),
+      workspaceRoot: h.context.workspaceRoot,
+      code: 'ENOENT',
     }));
   });
 

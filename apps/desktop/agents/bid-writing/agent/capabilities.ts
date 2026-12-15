@@ -11,6 +11,7 @@
  */
 export const bidWritingAgentTools = [
   'read',
+  'ls',
   'write',
   'edit',
   'delete',

@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { loadProfile } from '@sparkii/config';
 import { bidWritingAgentTools } from '../agents/bid-writing/agent/capabilities.js';
+import { toolLabel } from '../agents/bid-writing/surface/tool-labels.js';
 import { DEFAULT_TOOL_DESCRIPTORS } from '../electron/main/security/action-normalizer.js';
 import { normalizeProfilePolicy } from '../electron/main/security/profile-policy.js';
 
@@ -29,7 +30,7 @@ describe('bid-writing profile — real platform loader', () => {
 
     // agent/tools.yaml must match the capabilities declared in the manifest
     expect(p.agent.tools).toEqual([
-      'read', 'write', 'edit', 'delete', 'move',
+      'read', 'ls', 'write', 'edit', 'delete', 'move',
       'document.read', 'knowledge.search', 'report.export',
     ]);
 
@@ -37,6 +38,7 @@ describe('bid-writing profile — real platform loader', () => {
     expect(p.manifest.capabilities.tools).toEqual(p.agent.tools);
     expect(bidWritingAgentTools).toEqual(p.agent.tools);
     expect(p.agent.tools).toContain('document.read');
+    expect(p.agent.tools).toContain('ls');
 
     // agent/skills/** — 排版纪律（typography）与五个写作技能都在，且带 frontmatter description
     expect(p.agent.skills.map((s) => s.name).sort()).toEqual([
@@ -55,6 +57,10 @@ describe('bid-writing profile — real platform loader', () => {
 
     // security policy parses
     expect(Array.isArray(p.security.roles)).toBe(true);
+    expect(toolLabel('ls')).toBe('列出目录');
+    for (const role of p.security.roles as Array<{ tools?: string[] }>) {
+      if (Array.isArray(role.tools)) expect(role.tools).toContain('ls');
+    }
   });
 
   it('declares the fixed workspace boundary and nothing else opts in', async () => {

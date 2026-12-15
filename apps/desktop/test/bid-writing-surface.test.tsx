@@ -411,6 +411,76 @@ describe('bid-writing surface — P9 setup phase (create ≠ write)', () => {
       expect(screen.queryByText(/准备阶段 · 尚未开始写作/)).toBeNull();
     });
   });
+
+  it('first prompt lists actual input files and states no formal tender document when only manifest/source exist', async () => {
+    const api = makeApi({ sessions: [], project: projectFixture({ status: 'setup' }) });
+    api.workspaceList.mockImplementation(async ({ path }: { path: string }) => ({
+      ok: true,
+      op: 'list',
+      path,
+      entries: path === '.' || path === ''
+        ? ['input', 'output', 'project.json']
+        : path === 'input'
+          ? ['manifest.md', '来源-招标雷达.md', '.index', '~$临时.docx']
+          : [],
+    }));
+    (window as any).sparkii = api;
+    renderSurface(api, 's1');
+    await screen.findByText(/准备阶段 · 尚未开始写作/);
+    await act(async () => { fireEvent.click(screen.getByText(/确认信息，开始写作/)); });
+    await waitFor(() => expect(api.promptSession).toHaveBeenCalledTimes(1));
+    const prompt = api.promptSession.mock.calls[0][1] as string;
+    expect(prompt).toContain('- project.json');
+    expect(prompt).toContain('- input/manifest.md');
+    expect(prompt).toContain('- input/来源-招标雷达.md');
+    expect(prompt).not.toContain('.index');
+    expect(prompt).not.toContain('~$临时');
+    expect(prompt).toContain('无正式招标文件');
+    expect(prompt).toContain('待正式招标文件确认');
+    expect(prompt).not.toContain('- input/requirements.md');
+    expect(prompt).not.toContain('- input/招标文件.md');
+  });
+
+  it('first prompt lists actual originals and parsed .md when attachments exist', async () => {
+    const api = makeApi({ sessions: [], project: projectFixture({ status: 'setup' }) });
+    api.workspaceList.mockImplementation(async ({ path }: { path: string }) => ({
+      ok: true,
+      op: 'list',
+      path,
+      entries: path === '.' || path === ''
+        ? ['input', 'output', 'project.json', '.sparkii']
+        : path === 'input'
+          ? ['manifest.md', '来源-招标雷达.md', '招标文件.pdf', '招标文件.pdf.md']
+          : path === 'output/manuscript'
+            ? ['01-投标函.md']
+            : [],
+    }));
+    (window as any).sparkii = api;
+    renderSurface(api, 's1');
+    await screen.findByText(/准备阶段 · 尚未开始写作/);
+    await act(async () => { fireEvent.click(screen.getByText(/确认信息，开始写作/)); });
+    await waitFor(() => expect(api.promptSession).toHaveBeenCalledTimes(1));
+    const prompt = api.promptSession.mock.calls[0][1] as string;
+    expect(prompt).toContain('- input/招标文件.pdf');
+    expect(prompt).toContain('- input/招标文件.pdf.md');
+    expect(prompt).toContain('- output/manuscript/01-投标函.md');
+    expect(prompt).toContain('当前不存在 input/requirements.md');
+    expect(prompt).not.toContain('无正式招标文件');
+    expect(prompt).not.toContain('.sparkii');
+  });
+
+  it('first prompt degrades to the fixed ls fallback when workspaceList fails without erroring', async () => {
+    const api = makeApi({ sessions: [], project: projectFixture({ status: 'setup' }) });
+    api.workspaceList.mockRejectedValue(new Error('workspace list unavailable'));
+    (window as any).sparkii = api;
+    renderSurface(api, 's1');
+    await screen.findByText(/准备阶段 · 尚未开始写作/);
+    await act(async () => { fireEvent.click(screen.getByText(/确认信息，开始写作/)); });
+    await waitFor(() => expect(api.promptSession).toHaveBeenCalledTimes(1));
+    const prompt = api.promptSession.mock.calls[0][1] as string;
+    expect(prompt).toContain('发送前无清单，请先用 ls 查看 input/，不要猜文件名');
+    expect(prompt).not.toContain('开始写作失败');
+  });
 });
 
 describe('bid-writing surface — B2 two context lines (architect review)', () => {
@@ -1446,7 +1516,10 @@ describe('bid-writing 招标雷达交接单导入', () => {
     await act(async () => { fireEvent.click(screen.getByText(/确认信息，开始写作/)); });
     await waitFor(() => {
       expect(api.promptSession).toHaveBeenCalledTimes(1);
-      expect(api.promptSession.mock.calls[0][1]).toContain(TITLE);
+      const prompt = api.promptSession.mock.calls[0][1] as string;
+      expect(prompt).toContain(TITLE);
+      expect(prompt).toContain('input/招标公告.txt');
+      expect(prompt).not.toContain('发送前无清单');
     });
   });
 

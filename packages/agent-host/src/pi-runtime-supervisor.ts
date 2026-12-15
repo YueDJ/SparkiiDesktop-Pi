@@ -16,6 +16,7 @@ import type {
   ActionExecutionResult,
   RuntimeActionRequest,
 } from "./runtime-actions.js";
+import type { ToolAuditEvent } from "./tool-audit.js";
 import { actionResultEnvelope } from "./runtime-actions.js";
 import type { ProposalRequest } from "@sparkii/approval";
 import type { NormalizedEvent, RpcCommand, RpcResponse } from "./types.js";
@@ -33,6 +34,10 @@ type ActionHandler = (
   request: RuntimeActionRequest,
   context: PiRuntimeRequestContext,
 ) => Promise<ActionExecutionResult>;
+type ToolAuditHandler = (
+  event: ToolAuditEvent,
+  context: PiRuntimeRequestContext,
+) => Promise<void> | void;
 
 const ORIGIN_REQUIRED = "Runtime request has no prompt-turn origin";
 
@@ -87,6 +92,7 @@ class PiRuntimeClientImpl implements PiRuntimeClient {
     private onProposal: ProposalHandler,
     private onConnectorRead: ConnectorReadHandler,
     private onAction: ActionHandler,
+    private onToolAudit: ToolAuditHandler,
     private sendTimeoutMs = 300_000,
     private readinessTimeoutMs = 60_000,
   ) {
@@ -223,6 +229,21 @@ class PiRuntimeClientImpl implements PiRuntimeClient {
       this.handle?.postMessage(actionResultEnvelope(request.requestId, result, sessionGeneration));
       return;
     }
+    if ("toolAudit" in envelope) {
+      const sessionGeneration = envelope.sessionGeneration ?? 0;
+      if (sessionGeneration !== this.generation) return;
+      const context: PiRuntimeRequestContext = {
+        client: this,
+        sessionGeneration,
+        ...(hasOrigin(envelope) ? { originToken: envelope.originToken } : {}),
+      };
+      try {
+        await this.onToolAudit(envelope.toolAudit, context);
+      } catch {
+        // Audit forwarding must never affect the tool result.
+      }
+      return;
+    }
     if ("connectorRead" in envelope) {
       const sessionGeneration = envelope.sessionGeneration ?? 0;
       const request = envelope.connectorRead;
@@ -283,6 +304,7 @@ export class PiRuntimeSupervisor {
   });
   private connectorReadCb: ConnectorReadHandler = async () => UNHANDLED_READ;
   private actionCb: ActionHandler = async (request) => UNHANDLED_ACTION(request);
+  private toolAuditCb: ToolAuditHandler = async () => {};
 
   constructor(
     private makeHandle: () => PiRuntimeHostHandle,
@@ -298,6 +320,7 @@ export class PiRuntimeSupervisor {
       (request, context) => this.proposalCb(request, context),
       (request, context) => this.connectorReadCb(request, context),
       (request, context) => this.actionCb(request, context),
+      (event, context) => this.toolAuditCb(event, context),
       this.opts.sendTimeoutMs,
       this.opts.readinessTimeoutMs,
     );
@@ -411,5 +434,9 @@ export class PiRuntimeSupervisor {
 
   onAction(cb: ActionHandler): void {
     this.actionCb = cb;
+  }
+
+  onToolAudit(cb: ToolAuditHandler): void {
+    this.toolAuditCb = cb;
   }
 }

@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import {
@@ -20,7 +21,13 @@ import type {
   ActionExecutionResult,
   RuntimeActionRequest,
 } from "./runtime-actions.js";
-import { isPathInside, isPlatformReservedPath, resolveGuardedReadPath } from "./workspace-guard.js";
+import {
+  isPathInside,
+  isPlatformReservedPath,
+  resolveWorkspacePath,
+  WorkspaceGuardError,
+} from "./workspace-guard.js";
+import { reportToolAudit, type ToolAuditReporter } from "./tool-audit.js";
 
 export const WORKSPACE_NOT_CREATED = "工作区尚未创建（尚无写操作）。请先让智能体创建文件，或在输入框上方指定工作区。";
 
@@ -34,11 +41,28 @@ export interface RegistryContext {
   /** Runtime-registered main tools, selected by the serialized saddle. */
   extraTools?: Array<ToolDef | ExternalToolDefinition>;
   recordSessionEntry?(customType: string, data: Record<string, unknown>): void;
+  reportToolOutcome?: ToolAuditReporter;
 }
 
 const CONNECTOR_TOOLS = new Map<string, ToolDef>(
   [documentConnector, knowledgeConnector, reportConnector, sparkiiOntoConnector].flatMap((c) => c.tools.map((t) => [t.name, t] as const)),
 );
+
+function toolErrorResult(text: string, code: string): {
+  content: Array<{ type: "text"; text: string }>;
+  details: Record<string, unknown>;
+  isError: true;
+} {
+  return { content: [{ type: "text", text }], details: { code }, isError: true };
+}
+
+function errorCode(error: unknown): string {
+  if (error instanceof WorkspaceGuardError) return error.code;
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (typeof code === 'string' && /^[A-Z0-9_]+$/.test(code)) return code;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /\b(ENOENT|EISDIR|EACCES|EPERM|ENOTDIR|EEXIST)\b/.exec(message)?.[1] ?? 'TOOL_EXECUTION_FAILED';
+}
 
 function withWorkspaceGuard(
   def: ToolDefinition,
@@ -46,18 +70,38 @@ function withWorkspaceGuard(
   pathCwd: string,
   skillsDir?: string,
   requestAction?: RegistryContext["requestAction"],
+  reportToolOutcome?: ToolAuditReporter,
 ): ToolDefinition {
   const original = def.execute.bind(def);
+  const report = (
+    decision: 'denied' | 'failed',
+    toolCallId: string,
+    rawPath: string,
+    resolvedPath: string,
+    code: string,
+    ruleId: string,
+  ) => reportToolAudit(reportToolOutcome, {
+    decision,
+    toolName: def.name,
+    toolCallId,
+    rawPath,
+    resolvedPath,
+    workspaceRoot: root,
+    code,
+    ruleId,
+  });
   return {
     ...def,
     execute: async (toolCallId: string, params: any, signal: any, onUpdate: any, ctx: any) => {
       const path: unknown = params?.path;
-      const absolute = resolve(pathCwd, typeof path === "string" ? path : ".");
+      const rawPath = typeof path === 'string' && path.trim() ? path : '.';
+      const absolute = resolve(pathCwd, rawPath);
       if (isPlatformReservedPath(absolute)) {
-        return {
-          content: [{ type: "text", text: `拒绝访问:${String(path ?? absolute)} .sparkii 是平台保留目录` }],
-          details: {},
-        };
+        report('denied', toolCallId, rawPath, absolute, 'PLATFORM_RESERVED', 'tool.guard.platform_reserved');
+        return toolErrorResult(
+          `拒绝访问：[PLATFORM_RESERVED] 路径 "${rawPath}" 解析为 "${absolute}"：.sparkii 是平台保留目录（工作区根：${root}）。请改用不带 .sparkii 的工作区路径。`,
+          'PLATFORM_RESERVED',
+        );
       }
       const skillPath = Boolean(
         typeof path === "string"
@@ -65,8 +109,16 @@ function withWorkspaceGuard(
         && isPathInside(skillsDir, absolute),
       );
       if (!existsSync(root) && !skillPath) {
-        return { content: [{ type: "text", text: WORKSPACE_NOT_CREATED }], details: {} };
+        report('denied', toolCallId, rawPath, absolute, 'WORKSPACE_NOT_CREATED', 'tool.guard.workspace_not_created');
+        return {
+          content: [{ type: "text", text: WORKSPACE_NOT_CREATED }],
+          details: { code: 'WORKSPACE_NOT_CREATED' },
+          isError: true,
+        } as any;
       }
+
+      let targetPath = absolute;
+      let resolvedPath = absolute;
       if (!skillPath && requestAction) {
         const result = await requestAction({
           requestId: randomUUID(),
@@ -76,7 +128,7 @@ function withWorkspaceGuard(
         });
         if (result.status !== "executed") {
           const reason = result.error?.message ?? result.decision.reason;
-          return { content: [{ type: "text", text: `拒绝访问:${path} ${reason}` }], details: {} };
+          return toolErrorResult(`拒绝访问:${rawPath} ${reason}`, result.error?.code ?? 'DENIED');
         }
         const authorized = result.result as { canonicalPath?: unknown } | undefined;
         const authorizedPath = typeof authorized?.canonicalPath === "string"
@@ -84,41 +136,63 @@ function withWorkspaceGuard(
           : absolute;
         // Approval authorizes the requested root; it must not turn a directory
         // alias into an unreviewed route into retained or out-of-workspace data.
-        const guarded = await resolveGuardedReadPath(root, authorizedPath, skillsDir);
+        const guarded = await resolveWorkspacePath(root, authorizedPath, { skillsDir });
         if (!guarded.ok) {
-          const detail = guarded.code === 'OUTSIDE_WORKSPACE'
-            ? '不在工作区内'
-            : guarded.message;
-          return {
-            content: [{ type: "text", text: `拒绝访问:${path ?? absolute} ${detail}` }],
-            details: {},
-          };
+          report('denied', toolCallId, rawPath, guarded.resolvedPath, guarded.code, `tool.guard.${guarded.code.toLowerCase()}`);
+          return toolErrorResult(guarded.message, guarded.code);
         }
-        return original(
+        targetPath = guarded.canonicalPath;
+        resolvedPath = guarded.canonicalPath;
+      } else {
+        const guarded = await resolveWorkspacePath(root, absolute, { skillsDir });
+        if (!guarded.ok) {
+          report('denied', toolCallId, rawPath, guarded.resolvedPath, guarded.code, `tool.guard.${guarded.code.toLowerCase()}`);
+          return toolErrorResult(guarded.message, guarded.code);
+        }
+        targetPath = guarded.canonicalPath;
+        resolvedPath = guarded.canonicalPath;
+      }
+
+      if (def.name === 'read') {
+        let info;
+        try {
+          info = await stat(targetPath);
+        } catch {
+          info = undefined;
+        }
+        if (info?.isDirectory()) {
+          const shown = rawPath === '.' ? '.' : rawPath;
+          const message = `拒绝访问：[DIRECTORY] 路径 "${shown}" 解析为 "${targetPath}"：目标是目录，不能直接用 read 读取。请用 ls 列出该目录（例如 ls ${shown}）查看其中的文件。`;
+          report('denied', toolCallId, rawPath, targetPath, 'DIRECTORY', 'tool.guard.directory');
+          return toolErrorResult(message, 'DIRECTORY');
+        }
+      }
+
+      try {
+        const output = await original(
           toolCallId,
-          { ...params, path: guarded.canonicalPath },
+          { ...params, path: targetPath },
           signal,
           onUpdate,
           ctx,
         );
+        if (output && typeof output === 'object' && (output as { isError?: unknown }).isError === true) {
+          report('failed', toolCallId, rawPath, resolvedPath, 'TOOL_EXECUTION_FAILED', 'tool.execution.failed');
+        }
+        return output;
+      } catch (error) {
+        const code = errorCode(error);
+        const decision = error instanceof WorkspaceGuardError ? 'denied' : 'failed';
+        report(
+          decision,
+          toolCallId,
+          rawPath,
+          resolvedPath,
+          code,
+          decision === 'denied' ? `tool.guard.${code.toLowerCase()}` : 'tool.execution.failed',
+        );
+        throw error;
       }
-      const guarded = await resolveGuardedReadPath(root, absolute, skillsDir);
-      if (!guarded.ok) {
-        const detail = guarded.code === 'OUTSIDE_WORKSPACE'
-          ? '不在工作区内'
-          : guarded.message;
-        return {
-          content: [{ type: "text", text: `拒绝访问:${path ?? absolute} ${detail}` }],
-          details: {},
-        };
-      }
-      return original(
-        toolCallId,
-        { ...params, path: guarded.canonicalPath },
-        signal,
-        onUpdate,
-        ctx,
-      );
     },
   };
 }
@@ -139,16 +213,19 @@ export function resolveToolDefinitions(toolNames: string[], ctx: RegistryContext
     workspaceRoot: ctx.workspaceRoot ?? pathCwd,
     requestAction,
     recordSessionEntry: ctx.recordSessionEntry,
+    reportToolOutcome: ctx.reportToolOutcome,
   }).map((d) => [d.name, d]));
   codingByName.set('delete', createDeleteToolDefinition({
     cwd: pathCwd,
     workspaceRoot: ctx.workspaceRoot ?? pathCwd,
     requestAction,
+    reportToolOutcome: ctx.reportToolOutcome,
   }));
   codingByName.set('move', createMoveToolDefinition({
     cwd: pathCwd,
     workspaceRoot: ctx.workspaceRoot ?? pathCwd,
     requestAction,
+    reportToolOutcome: ctx.reportToolOutcome,
   }));
   const memoryTools = new Map(createMemoryToolDefinitions({ requestAction }).map((d) => [d.name, d]));
   const searchByName = new Map(createWorkspaceSearchToolDefinitions(pathCwd).map((d) => [d.name, d]));
@@ -182,12 +259,12 @@ export function resolveToolDefinitions(toolNames: string[], ctx: RegistryContext
     }
     if (name === "read") {
       const def = createReadToolDefinition(pathCwd, { autoResizeImages: false }) as ToolDefinition;
-      out.push(ctx.workspaceRoot ? withWorkspaceGuard(def, ctx.workspaceRoot, pathCwd, ctx.skillsDir, ctx.requestAction) : def);
+      out.push(ctx.workspaceRoot ? withWorkspaceGuard(def, ctx.workspaceRoot, pathCwd, ctx.skillsDir, ctx.requestAction, ctx.reportToolOutcome) : def);
       continue;
     }
     if (name === "ls" || name === "grep" || name === "find") {
       const def = searchByName.get(name)!;
-      out.push(ctx.workspaceRoot ? withWorkspaceGuard(def, ctx.workspaceRoot, pathCwd, ctx.skillsDir, ctx.requestAction) : def);
+      out.push(ctx.workspaceRoot ? withWorkspaceGuard(def, ctx.workspaceRoot, pathCwd, ctx.skillsDir, ctx.requestAction, ctx.reportToolOutcome) : def);
       continue;
     }
     const connector = CONNECTOR_TOOLS.get(name);

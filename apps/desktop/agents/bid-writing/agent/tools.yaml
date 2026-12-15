@@ -1,5 +1,6 @@
 tools:
   - read
+  - ls
   - write
   - edit
   - delete

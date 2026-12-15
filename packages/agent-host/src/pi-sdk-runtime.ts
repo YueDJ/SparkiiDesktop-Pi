@@ -18,7 +18,9 @@ import {
 } from "./skill-prompt.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { join } from "node:path";
+import { mkdirSync } from "node:fs";
 import type { ToolDef } from "@sparkii/connectors";
+import { toolAuditEnvelope } from "./tool-audit.js";
 import { resolveToolDefinitions } from "./tool-registry.js";
 import { wrapSessionManagerPersistence, DOCUMENT_IMAGE_REDACTED_PLACEHOLDER } from "./knowledge-redaction.js";
 import {
@@ -72,13 +74,27 @@ export function resolveAgentDir(explicit?: string): string {
 }
 
 /**
+ * Controlled, stable session cwd used by Pi only as a process/anchor directory.
+ * It must never be the repo apps/desktop or the user-writable workspaceRoot.
+ */
+export function resolveRuntimeAnchorCwd(agentDir: string, explicitCwd?: string): string {
+  const explicit = explicitCwd?.trim() || process.env.SPARKII_PI_CWD?.trim();
+  if (explicit) return explicit;
+  const anchor = join(agentDir, "runtime-anchor");
+  mkdirSync(anchor, { recursive: true });
+  return anchor;
+}
+
+/**
  * Pi 1.0 默认开启 prompt cache warming（`settings.cacheWarming` 缺省 `"streaming"`，见
  * `settings-manager.js` 的 `getCacheWarmingMode()`），会在长 prompt 的 run 期间对 provider
  * 额外发一次计费请求，并往会话 JSONL 追加 `usage/cache_warm` 条目。
  * 本产品口径是「升级不改变既有行为」，因此在这里显式关闭（幂等，只在需要时落盘一次）。
  */
 export function createPiSettingsManager(cwd: string, agentDir: string): SettingsManager {
-  const settingsManager = SettingsManager.create(cwd, agentDir);
+  // Project files (workspaceRoot) are task data, not trusted instructions.
+  // Never read cwd/.pi/settings.json or project resources from the session cwd.
+  const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
   if (settingsManager.getCacheWarmingMode() !== "off") settingsManager.setCacheWarmingMode("off");
   if (settingsManager.getImageAutoResize()) settingsManager.setImageAutoResize(false);
   return settingsManager;
@@ -260,9 +276,9 @@ export async function createPiSdkSessionHost(
     }
   });
 
-  const fallbackCwd = options.cwd ?? process.env.SPARKII_PI_CWD ?? process.cwd();
-  const fallbackWorkspaceRoot = options.workspaceRoot ?? process.env.SPARKII_WORKSPACE_ROOT ?? fallbackCwd;
   const agentDir = resolveAgentDir(options.agentDir);
+  const fallbackCwd = resolveRuntimeAnchorCwd(agentDir, options.cwd);
+  const fallbackWorkspaceRoot = options.workspaceRoot ?? process.env.SPARKII_WORKSPACE_ROOT ?? fallbackCwd;
   const sessionDir = join(agentDir, "sessions");
 
   const requireOrigin = (): RuntimeOriginToken => {
@@ -310,6 +326,13 @@ export async function createPiSdkSessionHost(
       extraTools: saddle.extraTools,
       recordSessionEntry: (customType, data) => {
         if (liveSession) appendCustomEntryAndEmit(liveSession, customType, data);
+      },
+      reportToolOutcome: (event) => {
+        options.transport.postMessage(toolAuditEnvelope(
+          event,
+          options.transport.sessionGeneration ?? 0,
+          currentPromptOriginToken(),
+        ));
       },
     });
 
@@ -423,9 +446,13 @@ export async function createPiSdkSessionHost(
     const saddleTools = saddle ? buildSaddleTools(saddle) : [];
     const services = await createAgentSessionServices({
       cwd: effectiveCwd,
+      agentDir,
       modelRuntime,
       settingsManager: createPiSettingsManager(effectiveCwd, agentDir),
       resourceLoaderOptions: {
+        // Never load AGENTS.md/CLAUDE.md or project .pi resources from the
+        // session cwd (old JSONL files may still carry cwd=apps/desktop).
+        noContextFiles: true,
         additionalSkillPaths: saddle?.skillsDir ? [saddle.skillsDir] : options.skillsDir ? [options.skillsDir] : [],
         extensionFactories: [
           systemPromptExtensionFactory(

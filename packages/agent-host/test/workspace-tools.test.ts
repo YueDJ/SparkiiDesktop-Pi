@@ -148,4 +148,36 @@ describe('workspace tools', () => {
     )).rejects.toThrow(/不在工作区/);
     expect(h.requestAction).not.toHaveBeenCalled();
   });
+
+  it('reports structured audit for local guard denials and nested .sparkii', async () => {
+    const h = harness();
+    const reports: any[] = [];
+    const source = join(h.workspaceRoot, 'src');
+    mkdirSync(join(source, '.sparkii'), { recursive: true });
+    writeFileSync(join(source, '.sparkii', 'memory.json'), 'retained-content');
+    const del = createDeleteToolDefinition({
+      cwd: h.workspaceRoot,
+      workspaceRoot: h.workspaceRoot,
+      requestAction: h.requestAction,
+      reportToolOutcome: (event) => reports.push(event),
+    });
+    await expect((del as any).execute('call-reserved', { path: 'src' }, undefined, () => {}, toolCtx))
+      .rejects.toThrow(/\.sparkii 是平台保留目录/);
+    expect(reports).toContainEqual(expect.objectContaining({
+      decision: 'denied',
+      toolName: 'delete',
+      rawPath: 'src',
+      workspaceRoot: h.workspaceRoot,
+      code: 'PLATFORM_RESERVED',
+    }));
+    await expect((del as any).execute('call-outside', { path: '../outside.txt' }, undefined, () => {}, toolCtx))
+      .rejects.toThrow(/OUTSIDE_WORKSPACE/);
+    expect(reports).toContainEqual(expect.objectContaining({
+      decision: 'denied',
+      toolName: 'delete',
+      rawPath: '../outside.txt',
+      code: 'OUTSIDE_WORKSPACE',
+      workspaceRoot: h.workspaceRoot,
+    }));
+  });
 });
