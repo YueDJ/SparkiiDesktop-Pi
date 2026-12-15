@@ -89,6 +89,7 @@ const DEFAULT_MAX_HEIGHT = 2000;
 const DEFAULT_MAX_BYTES = 4718592;
 const DEFAULT_JPEG_QUALITY = 80;
 const DEFAULT_LOW_QUALITY_THRESHOLD = 0.35;
+const DEFAULT_MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 
 const FILE_MISSING_COPY = '文件不存在或路径已失效，请确认 input/ 下的原件，或重新导入。';
 const FILE_DIRECTORY_COPY = '路径指向的是文件夹，请指定 input/ 下的具体文件。';
@@ -376,7 +377,7 @@ async function runVision(
       maxBytes: positiveInt(limits.maxBytes, DEFAULT_MAX_BYTES),
       jpegQuality: positiveInt(limits.jpegQuality, DEFAULT_JPEG_QUALITY),
     });
-    const images: ToolImage[] = rendered.pages.map((page) => ({
+    let images: ToolImage[] = rendered.pages.map((page) => ({
       page: page.page,
       total: page.total,
       mimeType: 'image/jpeg',
@@ -388,17 +389,34 @@ async function runVision(
     if (images.length === 0) {
       return fail('CONNECTOR_IO', FILE_CORRUPT_COPY);
     }
+    const total = rendered.total;
+    // 单次总字节上限（单页已受 maxBytes 限制）；超出时截断并显式提示续读，不静默丢页。
+    const totalByteLimit = Math.max(
+      positiveInt(limits.maxBytes, DEFAULT_MAX_BYTES),
+      DEFAULT_MAX_TOTAL_BYTES,
+    );
+    let keptBytes = 0;
+    const cappedImages: ToolImage[] = [];
+    for (const image of images) {
+      if (cappedImages.length > 0 && keptBytes + image.bytes > totalByteLimit) break;
+      cappedImages.push(image);
+      keptBytes += image.bytes;
+    }
+    const byteCapped = cappedImages.length < images.length;
+    images = cappedImages;
     const firstPage = images[0]!.page;
     const lastPage = images[images.length - 1]!.page;
-    const total = rendered.total;
+    const truncated = rendered.truncated || byteCapped;
+    const remainingPages = Math.max(rendered.total - lastPage, 0);
+    const nextPage = remainingPages > 0 ? lastPage + 1 : undefined;
     const warnings: string[] = [];
-    if (rendered.truncated) {
-      warnings.push(`仅提供第 ${firstPage}-${lastPage} 页，共 ${total} 页；剩余 ${rendered.remainingPages} 页可用 document.read 指定 pageStart=${rendered.nextPage ?? lastPage + 1} 继续读取。`);
+    if (truncated) {
+      warnings.push(`仅提供第 ${firstPage}-${lastPage} 页，共 ${total} 页；剩余 ${remainingPages} 页可用 document.read 指定 pageStart=${nextPage ?? lastPage + 1} 继续读取。`);
     }
     if (extras.lowQuality) {
       warnings.push('本地文字识别置信度较低，页图用于模型核对原文。');
     }
-    const intro = `已附上《${fileName}》第 ${firstPage}-${lastPage} 页图片（共 ${total} 页）。请直接查看页图识别内容，并按“${fileName} + 第 N 页”引用来源；不确定或图片不清的内容请如实说明。${rendered.truncated ? `本次仅读取第 ${firstPage}-${lastPage} 页，剩余 ${rendered.remainingPages} 页可继续指定 pageStart=${rendered.nextPage ?? lastPage + 1} 读取。` : ''}`;
+    const intro = `已附上《${fileName}》第 ${firstPage}-${lastPage} 页图片（共 ${total} 页）。请直接查看页图识别内容，并按“${fileName} + 第 N 页”引用来源；不确定或图片不清的内容请如实说明。${truncated ? `本次仅读取第 ${firstPage}-${lastPage} 页，剩余 ${remainingPages} 页可继续指定 pageStart=${nextPage ?? lastPage + 1} 读取。` : ''}`;
     const text = extras.ocrMarkdown
       ? `${intro}\n\n本地文字识别参考（低置信度，可能有误）：\n${extras.ocrMarkdown}`
       : intro;
@@ -412,9 +430,9 @@ async function runVision(
           pageCount: total,
           pageStart: rendered.pageStart,
           pageLimit: rendered.pageLimit,
-          truncated: rendered.truncated,
-          remainingPages: rendered.remainingPages,
-          ...(typeof rendered.nextPage === 'number' ? { nextPage: rendered.nextPage } : {}),
+          truncated,
+          remainingPages,
+          ...(typeof nextPage === 'number' ? { nextPage } : {}),
           ...(warnings.length ? { warnings } : {}),
         },
         documents,
@@ -467,7 +485,7 @@ export async function executeDocumentRead(
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         const name = err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : '';
-        if (/password/i.test(name) || /password|encrypt/i.test(message)) {
+        if (errorCodeOf(err) === 'ENCRYPTED' || /password/i.test(name) || /password|encrypt/i.test(message)) {
           return fail('CONNECTOR_IO', FILE_ENCRYPTED_COPY);
         }
         textLayer = null;
@@ -494,18 +512,32 @@ export async function executeDocumentRead(
       });
       const supportsVision = ctx.supportsVision === true && ext === '.pdf';
       if (ocr.kind === 'ok') {
-        if (supportsVision && ocr.score < lowQualityThreshold) {
-          const vision = await runVision(path, kind, args, ctx, documents, deps ?? {}, {
-            ocrMarkdown: ocr.markdown,
-            lowQuality: true,
-          });
-          if (vision.ok) return vision;
+        if (ocr.score < lowQualityThreshold) {
+          if (supportsVision) {
+            const vision = await runVision(path, kind, args, ctx, documents, deps ?? {}, {
+              ocrMarkdown: ocr.markdown,
+              lowQuality: true,
+            });
+            if (vision.ok) return vision;
+            const data = ocr.result.data as ParsedDocument;
+            return {
+              ...ocr.result,
+              data: {
+                ...data,
+                meta: { ...data.meta, warnings: ['本地文字识别置信度较低，且未能生成页图；请核对原文。'] },
+              },
+            };
+          }
+          // 无 vision：保留 OCR 文本不丢弃，但必须给模型/用户明确低质量警告。
           const data = ocr.result.data as ParsedDocument;
           return {
             ...ocr.result,
             data: {
               ...data,
-              meta: { ...data.meta, warnings: ['本地文字识别置信度较低，且未能生成页图；请核对原文。'] },
+              meta: {
+                ...data.meta,
+                warnings: [...(data.meta.warnings ?? []), '本地文字识别置信度较低，请核对原文并谨慎引用。'],
+              },
             },
           };
         }

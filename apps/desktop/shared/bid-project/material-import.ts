@@ -171,9 +171,8 @@ async function parseOne(
     };
   }
   const reason = 'error' in result ? String(result.error) : '未知原因';
-  const code = 'code' in result && typeof result.code === 'string' && result.code ? `[${result.code}] ` : '';
   return {
-    notice: `${name} 解析失败（${code}${reason}），已保留原件；可在对话中用 document.read 重试或换用支持图片识别的模型，详见设置 → 诊断。`,
+    notice: `${name} 解析失败（${reason}），已保留原件；可在对话中用 document.read 重试或换用支持图片识别的模型，详见设置 → 诊断。`,
   };
 }
 

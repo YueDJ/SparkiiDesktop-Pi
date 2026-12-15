@@ -162,6 +162,12 @@ export async function probePdf(path: string): Promise<{
     return { textLayer, pageCount: doc.numPages, pages };
   } catch (err) {
     if (err instanceof ConnectorError) throw err;
+    const record = err && typeof err === 'object' ? err as { name?: unknown; message?: unknown } : {};
+    const name = typeof record.name === 'string' ? record.name : '';
+    const message = err instanceof Error ? err.message : typeof record.message === 'string' ? record.message : '';
+    if (/password/i.test(name) || /password|encrypt/i.test(message)) {
+      throw new ConnectorError('ENCRYPTED', 'document is encrypted');
+    }
     throw new ConnectorError('CONNECTOR_IO', '无法读取该文件。');
   }
 }

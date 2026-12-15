@@ -1,3 +1,4 @@
+import type { ToolImage } from "@sparkii/connectors";
 import type { RpcCommand, RpcResponse, NormalizedEvent } from "./types.js";
 import type { ProposalRequest } from "@sparkii/approval";
 import type { RuntimeOriginToken } from "./runtime-actions.js";
@@ -35,6 +36,8 @@ export type ConnectorReadResult = {
   ok: boolean;
   data?: unknown;
   error?: { code: string; message: string };
+  /** 独立图片通道（主进程 → 子进程）；base64 仅内存/本轮模型使用，不落盘。 */
+  images?: ToolImage[];
 };
 
 export type PiRuntimeEnvelope =

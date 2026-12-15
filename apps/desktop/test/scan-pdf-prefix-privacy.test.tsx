@@ -99,6 +99,30 @@ describe('R2 renderer event/UI redaction', () => {
     expect(JSON.stringify(event)).toContain(base64);
   });
 
+  it('recursively strips toolResult images under entry and partialResult event shapes', () => {
+    const event = {
+      type: 'tool_execution_update',
+      partialResult: {
+        content: [
+          { type: 'text', text: '{"ok":true}' },
+          { type: 'image', data: base64, mimeType: 'image/jpeg' },
+        ],
+      },
+      entry: {
+        type: 'message',
+        message: {
+          role: 'toolResult',
+          toolName: 'document_read',
+          content: [{ type: 'image', data: base64, mimeType: 'image/jpeg' }],
+        },
+      },
+    };
+    const redacted = redactChatEventForRenderer(event);
+    expect(JSON.stringify(redacted)).not.toContain(base64);
+    expect(JSON.stringify(redacted)).toContain('页图已省略');
+    expect(JSON.stringify(event)).toContain(base64);
+  });
+
   it('does not strip ordinary user attachment image blocks (only toolResult images)', () => {
     const event = {
       type: 'message_end',

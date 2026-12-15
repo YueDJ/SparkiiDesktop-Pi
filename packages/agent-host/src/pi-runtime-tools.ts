@@ -42,36 +42,40 @@ function extractToolImages(result: unknown): { sanitized: unknown; images: Array
   const rec = result as Record<string, unknown>;
   if (!Array.isArray(rec.images)) return { sanitized: result, images: [] };
   const rawImages = rec.images;
+  if (rawImages.length === 0) return { sanitized: result, images: [] };
   const images: Array<{ data: string; mimeType: string }> = [];
-  const metadata = rawImages.flatMap((item) => {
-    if (!item || typeof item !== 'object') return [];
+  // 只要存在 images 数组就一律剥掉 data/base64：即使条目缺 mimeType/无效，text JSON 也不能漏 data。
+  const metadata = rawImages.map((item) => {
+    if (!item || typeof item !== 'object') return {};
     const img = item as Record<string, unknown>;
     if (typeof img.data === 'string' && typeof img.mimeType === 'string' && img.data.length > 0) {
       images.push({ data: img.data, mimeType: img.mimeType });
     }
-    return [{
+    return {
       ...(typeof img.page === 'number' ? { page: img.page } : {}),
       ...(typeof img.total === 'number' ? { total: img.total } : {}),
       ...(typeof img.mimeType === 'string' ? { mimeType: img.mimeType } : {}),
       ...(typeof img.width === 'number' ? { width: img.width } : {}),
       ...(typeof img.height === 'number' ? { height: img.height } : {}),
       ...(typeof img.bytes === 'number' ? { bytes: img.bytes } : {}),
-    }];
+    };
   });
   const { images: _strip, ...rest } = rec;
-  if (images.length === 0) return { sanitized: result, images: [] };
   return { sanitized: { ...rest, images: metadata }, images };
 }
 
-function toolExecutionResult(result: unknown): {
+function toolExecutionResult(result: unknown, opts?: { supportsImages?: boolean }): {
   content: PiToolContentBlock[];
   details: unknown;
   isError?: boolean;
 } {
   const { sanitized, images } = extractToolImages(result);
   const content: PiToolContentBlock[] = [{ type: 'text', text: JSON.stringify(sanitized) }];
-  for (const image of images) {
-    content.push({ type: 'image', data: image.data, mimeType: image.mimeType });
+  // 工具层防御门控：即使 main 误返回图片，模型不支持 image 时也不追加 image block。
+  if (opts?.supportsImages !== false) {
+    for (const image of images) {
+      content.push({ type: 'image', data: image.data, mimeType: image.mimeType });
+    }
   }
   return {
     content,
@@ -111,6 +115,7 @@ export function buildPiRuntimeTools(opts: {
         if (def.host === "main" && def.sideEffect === "read") {
           const model = ctx?.model;
           const supportsImages = Array.isArray(model?.input) && model.input.includes('image');
+          const gate = ctx ? { supportsImages } : undefined;
           const resize = model?.inputLimits?.images?.resize;
           const imageLimits = resize && typeof resize === 'object'
             ? {
@@ -131,9 +136,11 @@ export function buildPiRuntimeTools(opts: {
               ...capabilityFields,
             })
             : { ok: false, error: { code: "CONNECTOR_DENIED", message: "unhandled" } };
-          return toolExecutionResult(result);
+          return toolExecutionResult(result, gate);
         }
         if (def.sideEffect === "read") {
+          const model = ctx?.model;
+          const supportsImages = ctx ? Array.isArray(model?.input) && model.input.includes('image') : undefined;
           if (!("handler" in def) || typeof def.handler !== "function") {
             return toolExecutionResult({ ok: false, error: { code: "CONNECTOR_DENIED", message: "external read handler is not installed in child" } });
           }
@@ -143,7 +150,7 @@ export function buildPiRuntimeTools(opts: {
             actor: "agent",
             requestId: toolCallId,
           });
-          return toolExecutionResult(result);
+          return toolExecutionResult(result, { supportsImages });
         }
         const decision = await opts.propose(connectorWriteProposal(def.name, params, {
           requestId: toolCallId,

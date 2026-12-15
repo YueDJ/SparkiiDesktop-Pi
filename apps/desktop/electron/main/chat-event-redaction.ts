@@ -56,11 +56,12 @@ function sanitizeValue(value: unknown, inToolResult: boolean): unknown {
       out[key] = sanitizeValue(entry, childToolResult);
       continue;
     }
-    if (key === 'result') {
+    if (key === 'result' || key === 'partialResult') {
       out[key] = sanitizeValue(entry, true);
       continue;
     }
-    out[key] = entry;
+    // 防御性递归所有普通对象键（覆盖 entry/entry_appended 等未来事件面）。
+    out[key] = sanitizeValue(entry, childToolResult);
   }
   return out;
 }

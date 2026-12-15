@@ -34,7 +34,7 @@ export class ConnectorError extends Error {
   /** 平台信封的 data.reason（只作枚举，不参与雷达信封）。 */
   readonly remoteReason: string | undefined;
   constructor(
-    public code: 'CONNECTOR_UNSUPPORTED' | 'CONNECTOR_IO' | 'CONNECTOR_DENIED',
+    public code: 'CONNECTOR_UNSUPPORTED' | 'CONNECTOR_IO' | 'CONNECTOR_DENIED' | 'ENCRYPTED',
     message: string,
     detail?: { status?: number; remoteCode?: number; remoteReason?: string },
   ) {

@@ -9,7 +9,7 @@ import {
   wrapSessionManagerPersistence,
 } from '../src/knowledge-redaction.js';
 import { createPiSdkSessionHost } from '../src/pi-sdk-runtime.js';
-import type { PiRuntimeEnvelope } from '../src/pi-runtime-transport.js';
+import { connectorReadResultEnvelope, type PiRuntimeEnvelope } from '../src/pi-runtime-transport.js';
 
 const IMAGE_DATA = 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=';
 let dir = '';
@@ -95,6 +95,38 @@ describe('PI native tool-result image blocks', () => {
     const [tool] = buildPiRuntimeTools({ tools: [read], propose: vi.fn(), connectorRead });
     await tool.execute('c1', { documents: ['a.txt'] }, undefined, undefined, { model: { input: ['text'] } });
     expect(connectorRead).toHaveBeenCalledWith(expect.objectContaining({ supportsImages: false }));
+  });
+
+  it('defensively strips data from invalid images entries and blocks images for non-vision ctx', async () => {
+    const read = {
+      name: 'document.read', description: 'read', sideEffect: 'read' as const, host: 'main' as const,
+      params: { type: 'object', properties: {} }, handler: vi.fn(),
+    };
+    const invalid = vi.fn(async () => ({
+      ok: true,
+      data: { engine: 'vision' },
+      images: [{ page: 1, data: IMAGE_DATA }],
+    }));
+    const [tool1] = buildPiRuntimeTools({ tools: [read], propose: vi.fn(), connectorRead: invalid });
+    const out1 = await tool1.execute('c-invalid', { documents: ['a.pdf'] });
+    expect(JSON.stringify(out1)).not.toContain(IMAGE_DATA);
+    expect(out1.content).toHaveLength(1);
+    expect(out1.content[0].type).toBe('text');
+    expect((out1.content[0] as { text: string }).text).toContain('"page":1');
+
+    const vision = vi.fn(async () => documentResult());
+    const [tool2] = buildPiRuntimeTools({ tools: [read], propose: vi.fn(), connectorRead: vision });
+    const out2 = await tool2.execute('c-no-vision', { documents: ['a.pdf'] }, undefined, undefined, { model: { input: ['text'] } });
+    expect(out2.content).toHaveLength(1);
+    expect((out2.content[0] as { text: string }).text).not.toContain(IMAGE_DATA);
+  });
+
+  it('transport envelope round-trips images without dropping them', () => {
+    const envelope = connectorReadResultEnvelope('r1', documentResult());
+    if (!('connectorReadResult' in envelope)) throw new Error('expected connectorReadResult envelope');
+    const parsed = JSON.parse(JSON.stringify(envelope)) as typeof envelope;
+    if (!('connectorReadResult' in parsed)) throw new Error('expected connectorReadResult');
+    expect(parsed.connectorReadResult.images?.[0]).toMatchObject({ page: 1, data: IMAGE_DATA, mimeType: 'image/jpeg' });
   });
 
   it('leaves existing non-image tool results byte-for-byte unchanged', async () => {

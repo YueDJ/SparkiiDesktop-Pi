@@ -175,36 +175,39 @@ def render_pdf_pages(
         quality = int(jpeg_quality or DEFAULT_JPEG_QUALITY)
 
         def frames():
-            for index in range(start, end + 1):
-                page = doc[index - 1]
-                try:
-                    width_pt, height_pt = page.get_size()
-                    if width_pt and height_pt and width_pt > 0 and height_pt > 0:
-                        scale = min(max_w / width_pt, max_h / height_pt)
-                    else:
-                        scale = 2.0
-                    scale = max(0.05, min(scale, 12.0))
-                    image = page.render(scale=scale).to_pil()
+            try:
+                for index in range(start, end + 1):
+                    page = doc[index - 1]
                     try:
-                        data, width, height, used_quality = _encode_jpeg_with_limits(
-                            image, max_w, max_h, max_b, quality
-                        )
+                        width_pt, height_pt = page.get_size()
+                        if width_pt and height_pt and width_pt > 0 and height_pt > 0:
+                            scale = min(max_w / width_pt, max_h / height_pt)
+                        else:
+                            scale = 2.0
+                        scale = max(0.05, min(scale, 12.0))
+                        image = page.render(scale=scale).to_pil()
+                        try:
+                            data, width, height, used_quality = _encode_jpeg_with_limits(
+                                image, max_w, max_h, max_b, quality
+                            )
+                        finally:
+                            close_image = getattr(image, "close", None)
+                            if callable(close_image):
+                                close_image()
                     finally:
-                        close_image = getattr(image, "close", None)
-                        if callable(close_image):
-                            close_image()
-                finally:
-                    page.close()
-                yield {
-                    "page": index,
-                    "total": total,
-                    "mimeType": "image/jpeg",
-                    "data": base64.b64encode(data).decode("ascii"),
-                    "width": width,
-                    "height": height,
-                    "bytes": len(data),
-                    "quality": used_quality,
-                }
+                        page.close()
+                    yield {
+                        "page": index,
+                        "total": total,
+                        "mimeType": "image/jpeg",
+                        "data": base64.b64encode(data).decode("ascii"),
+                        "width": width,
+                        "height": height,
+                        "bytes": len(data),
+                        "quality": used_quality,
+                    }
+            finally:
+                doc.close()
 
         return {
             "total": total,
