@@ -437,8 +437,36 @@ describe('bid-writing surface — P9 setup phase (create ≠ write)', () => {
     expect(prompt).not.toContain('~$临时');
     expect(prompt).toContain('无正式招标文件');
     expect(prompt).toContain('待正式招标文件确认');
+    expect(prompt).toContain('也没有补充需求文件 input/requirements.md');
     expect(prompt).not.toContain('- input/requirements.md');
     expect(prompt).not.toContain('- input/招标文件.md');
+  });
+
+  it('first prompt references the wizard-filled requirements.md when no formal attachment exists', async () => {
+    const api = makeApi({ sessions: [], project: projectFixture({ status: 'setup' }) });
+    api.workspaceList.mockImplementation(async ({ path }: { path: string }) => ({
+      ok: true,
+      op: 'list',
+      path,
+      entries: path === '.' || path === ''
+        ? ['input', 'output', 'project.json']
+        : path === 'input'
+          ? ['manifest.md', '来源-招标雷达.md', 'requirements.md']
+          : [],
+    }));
+    (window as any).sparkii = api;
+    renderSurface(api, 's1');
+    const reqBox = await screen.findByPlaceholderText(/重点突出技术方案/) as HTMLTextAreaElement;
+    fireEvent.change(reqBox, { target: { value: '按评分办法组织技术方案' } });
+    await act(async () => { fireEvent.click(screen.getByText(/确认信息，开始写作/)); });
+    await waitFor(() => expect(api.promptSession).toHaveBeenCalledTimes(1));
+    const prompt = api.promptSession.mock.calls[0][1] as string;
+    expect(prompt).toContain('- input/requirements.md');
+    expect(prompt).toContain('清单中存在准备阶段填写的补充需求 input/requirements.md：请阅读它');
+    expect(prompt).toContain('按评分办法组织技术方案');
+    expect(prompt).toContain('无正式招标文件');
+    expect(prompt).not.toContain('也没有补充需求文件 input/requirements.md');
+    expect(prompt).not.toContain('不得引用或读取不存在的 input/招标文件.md、input/requirements.md、input/补充需求.md');
   });
 
   it('first prompt lists actual originals and parsed .md when attachments exist', async () => {

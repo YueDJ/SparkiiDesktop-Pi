@@ -473,6 +473,44 @@ describe("resolveToolDefinitions", () => {
     expect(crossUser.content?.[0]?.text).toMatch(/不在工作区内/);
   });
 
+  it("accepts Main canonical paths when workspaceRoot itself is a symlink/junction", async () => {
+    const realWs = mkdtempSync(join(tmpdir(), "ws-root-link-real-"));
+    mkdirSync(join(realWs, "input"), { recursive: true });
+    writeFileSync(join(realWs, "a.txt"), "hello canonical root", "utf8");
+    writeFileSync(join(realWs, "input", "manifest.md"), "# list", "utf8");
+    const base = mkdtempSync(join(tmpdir(), "ws-root-link-link-"));
+    const linkRoot = join(base, "workspace-link");
+    symlinkSync(realWs, linkRoot, process.platform === "win32" ? "junction" : "dir");
+    const anchor = mkdtempSync(join(tmpdir(), "apps-desktop-"));
+    const actions: any[] = [];
+    const defs = resolveToolDefinitions(["read", "ls"], {
+      cwd: anchor,
+      workspaceRoot: linkRoot,
+      propose,
+      requestAction: async (request) => {
+        actions.push(request);
+        const rawPath = String(request.args.path ?? ".");
+        const canonicalPath = rawPath.startsWith(linkRoot)
+          ? join(realWs, rawPath.slice(linkRoot.length).replace(/^[\\/]+/, ""))
+          : rawPath;
+        return {
+          requestId: request.requestId,
+          status: "executed",
+          decision: { decision: "allow", ruleId: "workspace.read", reason: "ok" },
+          result: { authorized: true, canonicalPath },
+        };
+      },
+    });
+    const byName = new Map(defs.map((d) => [d.name, d as any]));
+    const read = await byName.get("read")!.execute("t-link-read", { path: "a.txt" }, undefined, undefined, { cwd: anchor });
+    expect(read.isError).not.toBe(true);
+    expect(read.content?.[0]?.text).toContain("hello canonical root");
+    const ls = await byName.get("ls")!.execute("t-link-ls", { path: "." }, undefined, undefined, { cwd: anchor });
+    expect(ls.isError).not.toBe(true);
+    expect(ls.content?.[0]?.text).toContain("a.txt");
+    expect(ls.content?.[0]?.text).toContain("input/");
+  });
+
   it("resolves relative ls against workspaceRoot when ctx.cwd is the app anchor", async () => {
     const ws = mkdtempSync(join(tmpdir(), "ws-ls-relative-"));
     mkdirSync(join(ws, "input"), { recursive: true });
@@ -581,7 +619,7 @@ describe("resolveToolDefinitions", () => {
     const anchor = mkdtempSync(join(tmpdir(), "general-anchor-"));
     const actions: any[] = [];
     const defs = resolveToolDefinitions(
-      ["read", "ls", "write", "edit", "delete", "move"],
+      ["read", "ls", "grep", "find", "write", "edit", "delete", "move"],
       {
         cwd: anchor,
         workspaceRoot: ws,
@@ -605,12 +643,18 @@ describe("resolveToolDefinitions", () => {
     }, undefined, undefined, { cwd: anchor });
     await byName.get('delete')!.execute('g-delete', { path: 'generated' }, undefined, undefined, { cwd: anchor });
     await byName.get('move')!.execute('g-move', { from: 'a.txt', to: 'b.txt' }, undefined, undefined, { cwd: anchor });
+    const grepOut = await byName.get('grep')!.execute('g-grep', { pattern: 'old', path: 'input/requirements.json' }, undefined, undefined, { cwd: anchor });
+    expect(grepOut.content?.[0]?.text).toContain('old');
+    const findOut = await byName.get('find')!.execute('g-find', { pattern: '**/*', path: '.' }, undefined, undefined, { cwd: anchor });
+    expect(findOut.content?.[0]?.text).toContain('requirements.json');
     expect(actions).toEqual(expect.arrayContaining([
       expect.objectContaining({ toolName: 'write', args: expect.objectContaining({ path: join(ws, 'output', 'notes.md') }) }),
       expect.objectContaining({ toolName: 'read', args: { path: join(ws, 'input', 'requirements.json') } }),
       expect.objectContaining({ toolName: 'edit', args: { path: join(ws, 'input', 'requirements.json'), content: '{"old":false}' } }),
       expect.objectContaining({ toolName: 'delete', args: { path: join(ws, 'generated') } }),
       expect.objectContaining({ toolName: 'move', args: { from: join(ws, 'a.txt'), to: join(ws, 'b.txt') } }),
+      expect.objectContaining({ toolName: 'grep', args: expect.objectContaining({ path: join(ws, 'input', 'requirements.json') }) }),
+      expect.objectContaining({ toolName: 'find', args: expect.objectContaining({ path: join(ws) }) }),
     ]));
   });
 });

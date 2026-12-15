@@ -152,7 +152,8 @@ describe('real pi sdk host workspace resolution and context isolation', () => {
     const lsOutcome = outcomes.find((o) => o.name === 'ls');
     expect(lsOutcome?.text).toContain('manifest.md');
     expect(lsOutcome?.isError).not.toBe(true);
-    expect(outcomes.every((o) => o.ok && !o.isError || o.name === 'delete' || o.name === 'move')).toBe(true);
+    expect(outcomes).toHaveLength(actions.length);
+    expect(outcomes.every((o) => o.ok && !o.isError)).toBe(true);
 
     expect(actionRequests).toEqual(expect.arrayContaining([
       expect.objectContaining({ toolName: 'ls', args: expect.objectContaining({ path: join(ws1, 'input') }) }),

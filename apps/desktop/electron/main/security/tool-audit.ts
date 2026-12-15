@@ -33,6 +33,14 @@ function clean(value: unknown, max = 1024): string | undefined {
   return trimmed.length > max ? `${trimmed.slice(0, max)}…` : trimmed;
 }
 
+/** Avoid spreading the local username/home path from external targets into audit/logs. */
+export function redactUserHomePath(value: string | undefined): string | undefined {
+  if (!value) return value;
+  return value
+    .replace(/^([A-Za-z]:[\\/]Users[\\/])[^\\/]+/i, '$1<user>')
+    .replace(/^(\/(?:Users|home)\/)[^/]+/, '$1<user>');
+}
+
 /**
  * Main-side sink for utility-process local guard/execution audit events.
  * Deliberately whitelists metadata fields only: file contents, prompts,
@@ -46,25 +54,31 @@ export async function recordToolAuditEvent(input: RecordToolAuditInput): Promise
   const ruleId = clean(event.ruleId, 160);
   if (!toolName || !code || !ruleId) return;
   const workspaceRoot = clean(event.workspaceRoot, 1024) ?? clean(input.workspaceRoot, 1024);
+  const safeRawPath = redactUserHomePath(clean(event.rawPath));
+  const safeResolvedPath = redactUserHomePath(clean(event.resolvedPath));
   const payload = {
     toolName,
     ...(clean(event.toolCallId, 200) ? { toolCallId: clean(event.toolCallId, 200) } : {}),
-    ...(clean(event.rawPath) ? { rawPath: clean(event.rawPath) } : {}),
-    ...(clean(event.resolvedPath) ? { resolvedPath: clean(event.resolvedPath) } : {}),
+    ...(safeRawPath ? { rawPath: safeRawPath } : {}),
+    ...(safeResolvedPath ? { resolvedPath: safeResolvedPath } : {}),
     ...(workspaceRoot ? { workspaceRoot } : {}),
     code,
     ruleId,
   };
   const action = event.decision === 'denied' ? 'tool.local.denied' : 'tool.local.failed';
-  await input.audit.append({
-    actor: input.actor,
-    action,
-    resource: toolName,
-    decision: event.decision,
-    ruleId,
-    sessionId: input.sessionId,
-    payloadSummary: JSON.stringify(payload),
-  }).catch(() => undefined);
+  try {
+    await input.audit.append({
+      actor: input.actor,
+      action,
+      resource: toolName,
+      decision: event.decision,
+      ruleId,
+      sessionId: input.sessionId,
+      payloadSummary: JSON.stringify(payload),
+    });
+  } catch {
+    // Audit failure must never break tool execution or logging.
+  }
   try {
     input.logger?.log({
       level: event.decision === 'denied' ? 'warn' : 'info',

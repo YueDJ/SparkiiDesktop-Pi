@@ -65,6 +65,48 @@ describe('Main tool audit handler (local guard denials / failures)', () => {
     });
   });
 
+  it('redacts user home segments from external paths in audit payload and logs', async () => {
+    const h = harness();
+    await recordToolAuditEvent({
+      event: {
+        decision: 'denied',
+        toolName: 'read',
+        rawPath: 'C:\\Users\\alice\\Secrets\\note.txt',
+        resolvedPath: 'C:\\Users\\alice\\Secrets\\note.txt',
+        workspaceRoot: 'C:\\ws',
+        code: 'OUTSIDE_WORKSPACE',
+        ruleId: 'tool.guard.outside_workspace',
+      },
+      sessionId: 's3',
+      actor: 'tester',
+      audit: h.audit,
+      logger: h.logger,
+    });
+    const payload = JSON.parse(h.auditEvents[0].payloadSummary);
+    expect(payload.rawPath).toBe('C:\\Users\\<user>\\Secrets\\note.txt');
+    expect(payload.resolvedPath).toBe('C:\\Users\\<user>\\Secrets\\note.txt');
+    expect(h.auditEvents[0].payloadSummary).not.toContain('alice');
+    expect(JSON.stringify(h.logEntries)).not.toContain('alice');
+  });
+
+  it('swallows synchronous audit sink failures instead of rejecting', async () => {
+    await expect(recordToolAuditEvent({
+      event: {
+        decision: 'failed',
+        toolName: 'read',
+        rawPath: 'input/missing.md',
+        resolvedPath: 'C:/ws/input/missing.md',
+        workspaceRoot: 'C:/ws',
+        code: 'ENOENT',
+        ruleId: 'tool.execution.failed',
+      },
+      sessionId: 's4',
+      actor: 'tester',
+      audit: { append: () => { throw new Error('audit down'); } } as any,
+      logger: { log: () => { throw new Error('log down'); } } as any,
+    })).resolves.toBeUndefined();
+  });
+
   it('records post-authorization local failures as a distinct failed decision', async () => {
     const h = harness();
     await recordToolAuditEvent({

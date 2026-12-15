@@ -55,7 +55,7 @@ async function targetPath(
       ctx.workspaceRoot,
     );
   }
-  const resolved = await resolveWorkspacePath(ctx.workspaceRoot, rawPath);
+  const resolved = await resolveWorkspacePath(ctx.workspaceRoot, rawPath, { rejectReparse: true });
   if (!resolved.ok) throw workspaceGuardError(resolved);
   try {
     await rejectReservedDescendants(resolved.canonicalPath);
@@ -178,18 +178,22 @@ export function createMoveToolDefinition(
       toolCallId: string,
       params: { from?: unknown; to?: unknown },
     ) => {
-      const rawPath = String(params?.from ?? '').trim();
+      let rawPath = String(params?.from ?? '').trim();
       let resolvedPath = rawPath;
       try {
         const from = await targetPath(ctx, params?.from);
         resolvedPath = from.resolvedPath;
+        rawPath = from.rawPath;
         const to = await targetPath(ctx, params?.to);
         return await executeAction(ctx, toolCallId, 'move', {
           from: from.absolutePath,
           to: to.absolutePath,
         });
       } catch (error) {
-        if (error instanceof WorkspaceGuardError && error.resolvedPath) resolvedPath = error.resolvedPath;
+        if (error instanceof WorkspaceGuardError) {
+          if (error.rawPath) rawPath = error.rawPath;
+          if (error.resolvedPath) resolvedPath = error.resolvedPath;
+        }
         reportWorkspaceToolError(ctx, 'move', toolCallId, rawPath, resolvedPath, error);
         throw error;
       }

@@ -13,6 +13,7 @@ export type WorkspacePathErrorCode =
   | 'TRUST_ANCHOR'
   | 'HARDLINK'
   | 'PLATFORM_RESERVED'
+  | 'REPARSE_POINT'
   | 'DIRECTORY'
   | 'INVALID_PATH';
 
@@ -20,7 +21,7 @@ export type GuardedReadPath =
   | { ok: true; canonicalPath: string }
   | {
       ok: false;
-      code: Exclude<WorkspacePathErrorCode, 'DIRECTORY' | 'INVALID_PATH'>;
+      code: Exclude<WorkspacePathErrorCode, 'DIRECTORY' | 'INVALID_PATH' | 'REPARSE_POINT'>;
       message: string;
       resolvedPath?: string;
     };
@@ -130,6 +131,12 @@ export async function resolveGuardedReadPath(
 
 export interface ResolveWorkspacePathOptions extends ResolveGuardedPathOptions {
   skillsDir?: string;
+  /**
+   * Reject any existing symlink/junction/reparse component below the workspace
+   * (or skills) root. Mutation tools must never follow a link and hand the
+   * linked target to Main as if it were an ordinary path.
+   */
+  rejectReparse?: boolean;
 }
 
 export type ResolvedWorkspacePath =
@@ -183,12 +190,49 @@ function guardErrorMessage(
         message: `拒绝访问：[WORKSPACE_NOT_CREATED] 工作区尚未创建（${workspaceRoot}）。请先创建文件或指定工作区后再访问 "${rawPath}"。`,
         suggestion: '请先让智能体创建文件，或在输入框上方指定工作区',
       };
+    case 'REPARSE_POINT':
+      return {
+        message: `拒绝访问：[REPARSE_POINT] 路径 "${rawPath}" 的组件 "${resolvedPath}" 是符号链接/junction/重解析点（工作区根：${workspaceRoot}），智能体工具不会跟随链接读写或删除其目标。请改用工作区内普通文件或目录的实际路径。`,
+        suggestion: '请改用工作区内普通文件或目录的实际路径，不要通过符号链接或 junction 访问',
+      };
     case 'INVALID_PATH':
       return {
         message: `拒绝访问：[INVALID_PATH] 路径 "${rawPath}" 无效（工作区根：${workspaceRoot}）。请提供工作区内的相对路径或绝对路径。`,
         suggestion: '请提供工作区内的相对路径或绝对路径',
       };
   }
+}
+
+/** Return the first existing symlink/junction component below base, if any. */
+async function findReparseComponent(base: string, target: string): Promise<string | undefined> {
+  const rel = relative(resolve(base), resolve(target));
+  if (!rel || rel === '.' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    return undefined;
+  }
+  let current = resolve(base);
+  for (const part of rel.split(sep).filter(Boolean)) {
+    current = resolve(current, part);
+    let info;
+    try {
+      info = await lstat(current);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
+      throw error;
+    }
+    if (info.isSymbolicLink()) return current;
+  }
+  return undefined;
+}
+
+function reparseBase(lexical: string, candidates: Array<string | undefined>): string | undefined {
+  let best: string | undefined;
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (!isPathInside(candidate, lexical)) continue;
+    if (!best || resolve(candidate).length > resolve(best).length) best = candidate;
+  }
+  return best;
 }
 
 /**
@@ -203,12 +247,18 @@ export async function resolveWorkspacePath(
 ): Promise<ResolvedWorkspacePath> {
   const root = resolve(workspaceRoot);
   const raw = typeof rawPath === 'string' ? rawPath.trim() : '';
+  const canonicalRoot = await realpath(root).catch(() => root);
+  const skillsDir = options.skillsDir ? resolve(options.skillsDir) : undefined;
+  const canonicalSkills = skillsDir ? await realpath(skillsDir).catch(() => skillsDir) : undefined;
   const lexical = raw
     ? (isAbsolute(raw) ? resolve(raw) : resolve(root, raw))
     : root;
 
-  const insideRoot = isPathInside(root, lexical);
-  const insideSkills = Boolean(options.skillsDir && isPathInside(options.skillsDir, lexical));
+  const insideRoot = isPathInside(root, lexical) || isPathInside(canonicalRoot, lexical);
+  const insideSkills = Boolean(
+    (skillsDir && isPathInside(skillsDir, lexical))
+    || (canonicalSkills && isPathInside(canonicalSkills, lexical)),
+  );
   if (!insideRoot && !insideSkills) {
     const { message, suggestion } = guardErrorMessage('OUTSIDE_WORKSPACE', raw, lexical, root);
     return {
@@ -249,7 +299,33 @@ export async function resolveWorkspacePath(
     };
   }
 
-  const canonicalRoot = await realpath(root).catch(() => root);
+  if (options.rejectReparse) {
+    const base = reparseBase(lexical, [root, canonicalRoot, skillsDir, canonicalSkills]);
+    if (base) {
+      let linkedComponent: string | undefined;
+      try {
+        linkedComponent = await findReparseComponent(base, lexical);
+      } catch {
+        linkedComponent = undefined;
+      }
+      if (linkedComponent) {
+        const { message, suggestion } = guardErrorMessage('REPARSE_POINT', raw, linkedComponent, root);
+        return {
+          ok: false,
+          rawPath: raw,
+          resolvedPath: linkedComponent,
+          workspaceRoot: root,
+          code: 'REPARSE_POINT',
+          message,
+          suggestion,
+        };
+      }
+    }
+  }
+
+  // A Main-returned canonical path under a symlinked workspace root may not be
+  // lexically inside `root`; compute the relative path from canonicalRoot in
+  // that case (and walk reparse components from the matching base).
   const rel = relative(isPathInside(root, guarded.canonicalPath) ? root : canonicalRoot, guarded.canonicalPath);
   return {
     ok: true,
@@ -259,6 +335,29 @@ export async function resolveWorkspacePath(
     workspaceRoot: root,
     relativePath: rel ? rel.replace(/\\/g, '/') : '.',
   };
+}
+
+/**
+ * Containment check that accepts both the lexical workspace root and its
+ * canonical target (workspace root itself may be a symlink/junction).
+ */
+export async function isPathWithinWorkspace(
+  workspaceRoot: string,
+  target: string,
+  skillsDir?: string,
+): Promise<boolean> {
+  const root = resolve(workspaceRoot);
+  const resolvedTarget = resolve(target);
+  if (isPathInside(root, resolvedTarget)) return true;
+  const canonicalRoot = await realpath(root).catch(() => root);
+  if (isPathInside(canonicalRoot, resolvedTarget)) return true;
+  if (skillsDir) {
+    const skills = resolve(skillsDir);
+    if (isPathInside(skills, resolvedTarget)) return true;
+    const canonicalSkills = await realpath(skills).catch(() => skills);
+    if (isPathInside(canonicalSkills, resolvedTarget)) return true;
+  }
+  return false;
 }
 
 export class WorkspaceGuardError extends Error {

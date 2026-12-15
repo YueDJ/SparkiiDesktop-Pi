@@ -38,9 +38,54 @@ describe('start writing prompt — actual workspace listing and no-attachment wo
     expect(prompt).toContain('无正式招标文件');
     expect(prompt).toContain('待正式招标文件确认');
     expect(prompt).toContain('不得编造评分办法、资格条件、废标条款或格式要求');
-    expect(prompt).toContain('不得引用或读取不存在的 input/招标文件.md');
+    expect(prompt).toContain('不得引用或读取不存在的 input/招标文件.md、input/requirements.md、input/补充需求.md');
+    expect(prompt).not.toContain('- input/requirements.md');
+    expect(prompt).toContain('也没有补充需求文件 input/requirements.md');
     expect(prompt).not.toMatch(/[A-Za-z]:\\|\/Users\//);
     expect(prompt).toContain('ls');
+  });
+
+  it('handles wizard-filled supplement requirements.md without contradiction in the no-attachment branch', () => {
+    const prompt = buildStartWritingPrompt({
+      projectName: '向导无附件已填补充需求',
+      knowledgeBaseNames: [],
+      setupReq: '重点突出技术方案',
+      listing: baseListing({
+        input: ['manifest.md', '来源-招标雷达.md', 'requirements.md'],
+      }),
+    });
+    expect(prompt).toContain('- input/requirements.md');
+    expect(prompt).toContain('清单中存在准备阶段填写的补充需求 input/requirements.md：请阅读它');
+    expect(prompt).toContain('重点突出技术方案');
+    expect(prompt).toContain('无正式招标文件');
+    expect(prompt).not.toContain('也没有补充需求文件 input/requirements.md');
+    expect(prompt).not.toContain('不得引用或读取不存在的 input/招标文件.md、input/requirements.md、input/补充需求.md');
+    expect(prompt).toContain('不得引用或读取不存在的 input/招标文件.md、input/补充需求.md');
+  });
+
+  it('tells the model to read existing requirements.json before modifying in the no-attachment branch', () => {
+    const prompt = buildStartWritingPrompt({
+      projectName: '重开无附件项目',
+      knowledgeBaseNames: [],
+      listing: baseListing({
+        input: ['manifest.md', '来源-招标雷达.md', 'requirements.md', 'requirements.json'],
+      }),
+    });
+    expect(prompt).toContain('- input/requirements.json');
+    expect(prompt).toContain('实际清单中已存在 input/requirements.json：请先读取它再按需合并修改');
+    expect(prompt).not.toContain('需要时可创建 input/requirements.json');
+  });
+
+  it('does not treat source notes, readme/notes, or extensionless folders as formal tender documents', () => {
+    const prompt = buildStartWritingPrompt({
+      projectName: '非正式文件噪声',
+      knowledgeBaseNames: [],
+      listing: baseListing({
+        input: ['manifest.md', '来源-招标雷达.md', '来源-公告备份.txt', 'notes.md', 'readme.md', 'attachments'],
+      }),
+    });
+    expect(prompt).toContain('无正式招标文件');
+    expect(prompt).not.toContain('input/ 下存在正式招标资料');
   });
 
   it('lists actual originals and parsed .md when formal materials exist; only mentions requirements.md if present', () => {

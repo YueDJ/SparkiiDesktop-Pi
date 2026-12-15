@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -147,6 +147,79 @@ describe('workspace tools', () => {
       toolCtx,
     )).rejects.toThrow(/不在工作区/);
     expect(h.requestAction).not.toHaveBeenCalled();
+  });
+
+  it('rejects delete/move of symlink/junction paths without touching targets', async () => {
+    const h = harness();
+    const targetDir = join(h.workspaceRoot, 'target-dir');
+    mkdirSync(targetDir, { recursive: true });
+    writeFileSync(join(targetDir, 'keep.txt'), 'keep');
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    symlinkSync(targetDir, join(h.workspaceRoot, 'link-dir'), linkType);
+    writeFileSync(join(h.workspaceRoot, 'source.txt'), 'source');
+    const reports: any[] = [];
+    const del = createDeleteToolDefinition({
+      cwd: h.workspaceRoot,
+      workspaceRoot: h.workspaceRoot,
+      requestAction: h.requestAction,
+      reportToolOutcome: (event) => reports.push(event),
+    });
+    const move = createMoveToolDefinition({
+      cwd: h.workspaceRoot,
+      workspaceRoot: h.workspaceRoot,
+      requestAction: h.requestAction,
+      reportToolOutcome: (event) => reports.push(event),
+    });
+    await expect((del as any).execute('del-link', { path: 'link-dir' }, undefined, () => {}, toolCtx))
+      .rejects.toThrow(/REPARSE_POINT/);
+    await expect((move as any).execute('move-link', { from: 'link-dir', to: 'moved' }, undefined, () => {}, toolCtx))
+      .rejects.toThrow(/REPARSE_POINT/);
+    await expect((move as any).execute('move-into-link', { from: 'source.txt', to: 'link-dir/source.txt' }, undefined, () => {}, toolCtx))
+      .rejects.toThrow(/REPARSE_POINT/);
+    expect(h.requestAction).not.toHaveBeenCalled();
+    expect(readFileSync(join(targetDir, 'keep.txt'), 'utf8')).toBe('keep');
+    expect(existsSync(targetDir)).toBe(true);
+    expect(existsSync(join(h.workspaceRoot, 'moved'))).toBe(false);
+    expect(existsSync(join(targetDir, 'source.txt'))).toBe(false);
+    expect(reports.filter((e) => e.code === 'REPARSE_POINT')).toHaveLength(3);
+  });
+
+  it('reports the actual failing side for move target rejections', async () => {
+    const h = harness();
+    const reports: any[] = [];
+    const move = createMoveToolDefinition({
+      cwd: h.workspaceRoot,
+      workspaceRoot: h.workspaceRoot,
+      requestAction: h.requestAction,
+      reportToolOutcome: (event) => reports.push(event),
+    });
+    await expect((move as any).execute('move-to-outside', { from: 'a.txt', to: '../outside.txt' }, undefined, () => {}, toolCtx))
+      .rejects.toThrow(/OUTSIDE_WORKSPACE/);
+    expect(reports).toContainEqual(expect.objectContaining({
+      decision: 'denied',
+      toolName: 'move',
+      rawPath: '../outside.txt',
+      code: 'OUTSIDE_WORKSPACE',
+    }));
+  });
+
+  it('allows normal relative delete/move when workspaceRoot itself is a symlink/junction', async () => {
+    const realWs = mkdtempSync(join(tmpdir(), 'ws-tools-link-root-real-'));
+    writeFileSync(join(realWs, 'a.txt'), 'a');
+    const base = mkdtempSync(join(tmpdir(), 'ws-tools-link-root-link-'));
+    const linkRoot = join(base, 'workspace-link');
+    symlinkSync(realWs, linkRoot, process.platform === 'win32' ? 'junction' : 'dir');
+    const h = harness();
+    const move = createMoveToolDefinition({
+      cwd: linkRoot,
+      workspaceRoot: linkRoot,
+      requestAction: h.requestAction,
+    });
+    await (move as any).execute('move-root-link', { from: 'a.txt', to: 'b.txt' }, undefined, () => {}, toolCtx);
+    expect(h.requestAction).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: 'move',
+      args: { from: join(realWs, 'a.txt'), to: join(realWs, 'b.txt') },
+    }));
   });
 
   it('reports structured audit for local guard denials and nested .sparkii', async () => {

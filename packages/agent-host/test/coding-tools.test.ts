@@ -1,4 +1,4 @@
-import { mkdtempSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, symlinkSync } from 'node:fs';
 import { link, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -265,6 +265,72 @@ describe('createCodingToolDefinitions', () => {
     )).rejects.toThrow(/OUTSIDE_WORKSPACE/);
     expect(h.requestAction).not.toHaveBeenCalled();
     expect(h.reports.every((event) => event.code === 'OUTSIDE_WORKSPACE')).toBe(true);
+  });
+
+  it('rejects write/edit through an internal symlink/junction without touching its target', async () => {
+    const h = harness();
+    const realDir = join(h.context.workspaceRoot, 'real');
+    mkdirSync(realDir, { recursive: true });
+    await writeFile(join(realDir, 'target.txt'), 'original');
+    symlinkSync(realDir, join(h.context.workspaceRoot, 'alias'), process.platform === 'win32' ? 'junction' : 'dir');
+    const write = createCodingToolDefinitions(h.context)
+      .find((definition) => definition.name === 'write')!;
+    await expect((write as any).execute(
+      'call-internal-link-write',
+      { path: 'alias/target.txt', content: 'overwritten' },
+      undefined,
+      undefined,
+      toolCtx,
+    )).rejects.toThrow(/REPARSE_POINT/);
+    const edit = createCodingToolDefinitions(h.context)
+      .find((definition) => definition.name === 'edit')!;
+    await expect((edit as any).execute(
+      'call-internal-link-edit',
+      { path: 'alias/target.txt', edits: [{ oldText: 'original', newText: 'changed' }] },
+      undefined,
+      undefined,
+      toolCtx,
+    )).rejects.toThrow(/REPARSE_POINT/);
+    expect(h.requestAction).not.toHaveBeenCalled();
+    expect(await readFile(join(realDir, 'target.txt'), 'utf8')).toBe('original');
+    expect(h.reports.every((event) => event.code === 'REPARSE_POINT' || event.code === 'OUTSIDE_WORKSPACE')).toBe(true);
+  });
+
+  it('resolves relative write/edit correctly when workspaceRoot itself is a symlink/junction', async () => {
+    const realWs = mkdtempSync(join(tmpdir(), 'ws-symlink-root-real-'));
+    mkdirSync(join(realWs, 'input'), { recursive: true });
+    await writeFile(join(realWs, 'input', 'requirements.json'), '{"old":true}');
+    const base = mkdtempSync(join(tmpdir(), 'ws-symlink-root-link-'));
+    const linkRoot = join(base, 'workspace-link');
+    symlinkSync(realWs, linkRoot, process.platform === 'win32' ? 'junction' : 'dir');
+    const h = harness({ workspaceRoot: linkRoot });
+    const write = createCodingToolDefinitions(h.context)
+      .find((definition) => definition.name === 'write')!;
+    await (write as any).execute(
+      'call-root-link-write',
+      { path: 'output/note.md', content: 'x' },
+      undefined,
+      undefined,
+      toolCtx,
+    );
+    expect(h.requestAction).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: 'write',
+      args: expect.objectContaining({ path: join(realWs, 'output', 'note.md'), content: 'x' }),
+    }));
+    const edit = createCodingToolDefinitions(h.context)
+      .find((definition) => definition.name === 'edit')!;
+    await (edit as any).execute(
+      'call-root-link-edit',
+      { path: 'input/requirements.json', edits: [{ oldText: 'true', newText: 'false' }] },
+      undefined,
+      undefined,
+      toolCtx,
+    );
+    expect(h.requestAction).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: 'edit',
+      args: expect.objectContaining({ path: join(realWs, 'input', 'requirements.json'), content: '{"old":false}' }),
+    }));
+    expect(existsSync(linkRoot)).toBe(true);
   });
 
   it('resolves relative write paths against the workspace, not the process anchor', async () => {

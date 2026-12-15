@@ -1,4 +1,4 @@
-# 标书写作工作区路径/列目录/初始提示系统修复（计划 v1，item 275）
+# 标书写作工作区路径/列目录/初始提示系统修复（计划 v2，item 275）
 
 现象（owner 真机）：导入「浙江科佳…淳安县中小学直饮水机采购项目」到标书写作（项目 `calm-brook-ns3`，雷达附件为空，`input/` 只有 `来源-招标雷达.md` + `manifest.md`）后，助手初始：
 - `read input` → `EISDIR: illegal operation on a directory, read`；助手没有列目录工具，开始猜 `input/requirements.json`/`补充需求.md`/`招标文件.md` 全 ENOENT；

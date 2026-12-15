@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
@@ -52,6 +52,49 @@ describe('resolveWorkspacePath', () => {
     if (!anchor.ok) {
       expect(anchor.code).toBe('TRUST_ANCHOR');
       expect(anchor.message).toContain('TRUST_ANCHOR');
+    }
+  });
+
+  it('rejects internal symlink/junction components for mutation tools without following them', async () => {
+    const ws = mkdtempSync(join(tmpdir(), 'ws-guard-links-'));
+    mkdirSync(join(ws, 'target'), { recursive: true });
+    writeFileSync(join(ws, 'target', 'keep.txt'), 'keep', 'utf8');
+    symlinkSync(join(ws, 'target'), join(ws, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+    const linked = await resolveWorkspacePath(ws, 'link/keep.txt', { rejectReparse: true });
+    expect(linked.ok).toBe(false);
+    if (!linked.ok) {
+      expect(linked.code).toBe('REPARSE_POINT');
+      expect(linked.message).toContain('[REPARSE_POINT]');
+      expect(linked.resolvedPath).toContain('link');
+    }
+    // Escape through a link still reports OUTSIDE_WORKSPACE (never hands the target on).
+    const outside = mkdtempSync(join(tmpdir(), 'ws-guard-outside-'));
+    symlinkSync(outside, join(ws, 'escape'), process.platform === 'win32' ? 'junction' : 'dir');
+    const escaped = await resolveWorkspacePath(ws, 'escape/secret.txt', { rejectReparse: true });
+    expect(escaped.ok).toBe(false);
+    if (!escaped.ok) expect(escaped.code).toBe('OUTSIDE_WORKSPACE');
+  });
+
+  it('accepts relative and canonical paths when workspaceRoot itself is a symlink/junction', async () => {
+    const realWs = mkdtempSync(join(tmpdir(), 'ws-root-real-'));
+    mkdirSync(join(realWs, 'input'), { recursive: true });
+    writeFileSync(join(realWs, 'input', 'manifest.md'), '# list', 'utf8');
+    const base = mkdtempSync(join(tmpdir(), 'ws-root-link-'));
+    const linkRoot = join(base, 'workspace-link');
+    symlinkSync(realWs, linkRoot, process.platform === 'win32' ? 'junction' : 'dir');
+
+    const relative = await resolveWorkspacePath(linkRoot, 'input/manifest.md', { rejectReparse: true });
+    expect(relative.ok).toBe(true);
+    if (relative.ok) {
+      expect(relative.canonicalPath).toBe(join(realWs, 'input', 'manifest.md'));
+      expect(relative.relativePath).toBe('input/manifest.md');
+    }
+    // Main normalizes the target and returns a canonical path outside the lexical link root.
+    const canonical = await resolveWorkspacePath(linkRoot, join(realWs, 'input', 'manifest.md'), { rejectReparse: true });
+    expect(canonical.ok).toBe(true);
+    if (canonical.ok) {
+      expect(canonical.canonicalPath).toBe(join(realWs, 'input', 'manifest.md'));
+      expect(canonical.relativePath).toBe('input/manifest.md');
     }
   });
 });

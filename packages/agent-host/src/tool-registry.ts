@@ -136,7 +136,7 @@ function withWorkspaceGuard(
           : absolute;
         // Approval authorizes the requested root; it must not turn a directory
         // alias into an unreviewed route into retained or out-of-workspace data.
-        const guarded = await resolveWorkspacePath(root, authorizedPath, { skillsDir });
+        const guarded = await resolveWorkspacePath(root, authorizedPath, { skillsDir, rejectReparse: true });
         if (!guarded.ok) {
           report('denied', toolCallId, rawPath, guarded.resolvedPath, guarded.code, `tool.guard.${guarded.code.toLowerCase()}`);
           return toolErrorResult(guarded.message, guarded.code);
@@ -144,7 +144,7 @@ function withWorkspaceGuard(
         targetPath = guarded.canonicalPath;
         resolvedPath = guarded.canonicalPath;
       } else {
-        const guarded = await resolveWorkspacePath(root, absolute, { skillsDir });
+        const guarded = await resolveWorkspacePath(root, absolute, { skillsDir, rejectReparse: true });
         if (!guarded.ok) {
           report('denied', toolCallId, rawPath, guarded.resolvedPath, guarded.code, `tool.guard.${guarded.code.toLowerCase()}`);
           return toolErrorResult(guarded.message, guarded.code);

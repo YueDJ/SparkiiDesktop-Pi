@@ -12,7 +12,7 @@ import type {
   RuntimeActionRequest,
 } from "./runtime-actions.js";
 import {
-  isPathInside,
+  isPathWithinWorkspace,
   isPlatformReservedPath,
   resolveGuardedReadPath,
   resolveWorkspacePath,
@@ -31,8 +31,8 @@ export interface CodingToolsContext {
 
 const activeToolCallId = new AsyncLocalStorage<string>();
 
-function guardPath(ctx: CodingToolsContext, absolutePath: string): void {
-  if (!isPathInside(ctx.workspaceRoot, absolutePath)) {
+async function guardPath(ctx: CodingToolsContext, absolutePath: string): Promise<void> {
+  if (!(await isPathWithinWorkspace(ctx.workspaceRoot, absolutePath))) {
     throw new WorkspaceGuardError(
       'OUTSIDE_WORKSPACE',
       `拒绝访问：[OUTSIDE_WORKSPACE] 路径 "${absolutePath}" 不在工作区内（当前工作区根：${ctx.workspaceRoot}）。请使用相对工作区根的路径（如 input/manifest.md）或位于工作区内的绝对路径。`,
@@ -125,7 +125,7 @@ function withWorkspacePathResolution(
       // hand the native tool an absolute canonical path. Hard-link rejection is
       // deferred to the post-Main authorization check in edit.readFile so the
       // existing Main read/write ordering stays intact.
-      const resolved = await resolveWorkspacePath(ctx.workspaceRoot, rawPath, { deferHardlink: true });
+      const resolved = await resolveWorkspacePath(ctx.workspaceRoot, rawPath, { deferHardlink: true, rejectReparse: true });
       if (!resolved.ok) {
         reportCodingToolOutcome(
           ctx,
@@ -198,7 +198,7 @@ export function createCodingToolDefinitions(ctx: CodingToolsContext): Array<Tool
   const edit = createEditToolDefinition(pathCwd, {
     operations: {
       readFile: async (absolutePath: string) => {
-        guardPath(ctx, absolutePath);
+        await guardPath(ctx, absolutePath);
         // Native edit reads and matches oldText before requesting its write.
         // Authorize the source read in Main first so aliases cannot act as a
         // protected-content oracle; access() above is metadata-only.
@@ -219,11 +219,11 @@ export function createCodingToolDefinitions(ctx: CodingToolsContext): Array<Tool
         return readFile(guarded.canonicalPath);
       },
       access: async (absolutePath: string) => {
-        guardPath(ctx, absolutePath);
+        await guardPath(ctx, absolutePath);
         await access(absolutePath);
       },
       writeFile: async (absolutePath: string, content: string) => {
-        guardPath(ctx, absolutePath);
+        await guardPath(ctx, absolutePath);
         const result = await requestToolAction(ctx, "edit", {
           path: absolutePath,
           content,
@@ -236,10 +236,10 @@ export function createCodingToolDefinitions(ctx: CodingToolsContext): Array<Tool
   const write = createWriteToolDefinition(pathCwd, {
     operations: {
       mkdir: async (dir: string) => {
-        guardPath(ctx, dir);
+        await guardPath(ctx, dir);
       },
       writeFile: async (absolutePath: string, content: string) => {
-        guardPath(ctx, absolutePath);
+        await guardPath(ctx, absolutePath);
         const result = await requestToolAction(ctx, "write", {
           path: absolutePath,
           content,

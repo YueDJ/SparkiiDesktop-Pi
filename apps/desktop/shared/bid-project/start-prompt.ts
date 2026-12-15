@@ -28,7 +28,23 @@ const INPUT_METADATA_NAMES = new Set([
   '来源-招标雷达.md',
   'requirements.md',
   'requirements.json',
+  'notes.md',
+  'note.md',
+  'readme.md',
+  'readme.txt',
+  '说明.md',
+  '备注.md',
 ]);
+
+function isMetadataInputName(name: string): boolean {
+  const lower = name.toLowerCase();
+  if (INPUT_METADATA_NAMES.has(lower)) return true;
+  // Other radar source notes (e.g. 来源-招标雷达-2.md / 来源_xxx.txt).
+  if (/^来源[-_].*\.(md|txt)$/i.test(name)) return true;
+  // Extensionless entries are usually directories (or empty folders), not tender files.
+  if (!/\.[a-z0-9]+$/i.test(name)) return true;
+  return false;
+}
 
 /** Filter reserved/hidden/index/temp entries before they reach the prompt. */
 export function filterWorkspaceEntries(entries: readonly unknown[]): string[] {
@@ -119,13 +135,15 @@ function formatListing(listing: WorkspaceListing): { text: string; truncated: bo
 function classifyInput(inputFiles: string[]): {
   hasFormalDocument: boolean;
   hasRequirementsMd: boolean;
+  hasRequirementsJson: boolean;
   attachments: string[];
 } {
   const lower = new Set(inputFiles.map((name) => name.toLowerCase()));
-  const attachments = inputFiles.filter((name) => !INPUT_METADATA_NAMES.has(name.toLowerCase()));
+  const attachments = inputFiles.filter((name) => !isMetadataInputName(name));
   return {
     hasFormalDocument: attachments.length > 0,
     hasRequirementsMd: lower.has('requirements.md'),
+    hasRequirementsJson: lower.has('requirements.json'),
     attachments,
   };
 }
@@ -156,11 +174,16 @@ export function buildStartWritingPrompt(input: StartWritingPromptInput): string 
     lines.push(`发送前工作区实际清单（相对工作区根，仅列实际存在的条目）：\n${formatted.text}${formatted.truncated ? '\n…（清单已截断，请用 ls 查看完整目录）' : ''}`);
     const info = classifyInput(input.listing.input);
     if (!info.hasFormalDocument) {
-      lines.push(
-        `当前 input/ 下无正式招标文件${info.hasRequirementsMd ? '（仅通过准备阶段填写了补充需求 input/requirements.md）' : '，也没有补充需求文件 input/requirements.md'}。`,
-        '不得引用或读取不存在的 input/招标文件.md、input/requirements.md、input/补充需求.md；不得编造评分办法、资格条件、废标条款或格式要求。',
-        '可基于 input/来源-招标雷达.md 中的公告元信息生成大纲草稿，大纲标注「按公告/品类常规草稿，待招标文件确认」；需要时可创建 input/requirements.json，但 items 只能来自实际存在的 input/来源-招标雷达.md 中可核对的真实信息（quote/source.file 指向实际文件），缺失内容在 note 写明「待正式招标文件确认」。',
-      );
+      const requirementLine = info.hasRequirementsMd
+        ? '当前 input/ 下无正式招标文件，但清单中存在准备阶段填写的补充需求 input/requirements.md：请阅读它，并结合上方的补充需求与要求。'
+        : '当前 input/ 下无正式招标文件，也没有补充需求文件 input/requirements.md。';
+      const forbiddenLine = info.hasRequirementsMd
+        ? '不得引用或读取不存在的 input/招标文件.md、input/补充需求.md；不得编造评分办法、资格条件、废标条款或格式要求。'
+        : '不得引用或读取不存在的 input/招标文件.md、input/requirements.md、input/补充需求.md；不得编造评分办法、资格条件、废标条款或格式要求。';
+      const requirementsJsonLine = info.hasRequirementsJson
+        ? '实际清单中已存在 input/requirements.json：请先读取它再按需合并修改，保留已有条目的 status/evidence，不要覆盖已有判定；新增 items 只能来自实际存在的 input/来源-招标雷达.md 中可核对的真实信息（quote/source.file 指向实际文件），缺失内容在 note 写明「待正式招标文件确认」；大纲标注「按公告/品类常规草稿，待招标文件确认」。'
+        : '可基于 input/来源-招标雷达.md 中的公告元信息生成大纲草稿，大纲标注「按公告/品类常规草稿，待招标文件确认」；需要时可创建 input/requirements.json，但 items 只能来自实际存在的 input/来源-招标雷达.md 中可核对的真实信息（quote/source.file 指向实际文件），缺失内容在 note 写明「待正式招标文件确认」。';
+      lines.push(requirementLine, forbiddenLine, requirementsJsonLine);
     } else {
       lines.push(
         'input/ 下存在正式招标资料（以上清单已列出实际原件与已解析的同名 .md，如存在）。请以清单为准读取实际文件，优先读同名 .md，或使用 document.read 读取原件。',
