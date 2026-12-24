@@ -318,6 +318,7 @@ describe('renderer browser-safe imports（白屏/Node-only 回归守卫）', () 
       ['nested-better-sqlite3', 'bad.cjs', 'const m = "better_sqlite3.node";\n'],
       ['nested-electron', 'bad.js', 'import "electron";\n'],
       ['nested-css-marker', 'bad.css', '/* __vite-browser-external */\n'],
+      ['nested-bare-node-builtin', 'bad-bare.js', 'import fs from "fs/promises";\n'],
     ];
     for (const [label, fileName, code] of cases) {
       const dir = mkdtempSync(join(tmpdir(), `renderer-bundle-${label}-`));

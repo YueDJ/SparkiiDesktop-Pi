@@ -3,7 +3,7 @@ import { dialog } from 'electron';
 import { existsSync, realpathSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { listPiSessions } from '@sparkii/agent-host';
 import {
   ApprovalGate,
@@ -7762,7 +7762,7 @@ describe('ipc user skill library', () => {
     expect(openedGeneral.entries.some((entry) => entry.type === 'message')).toBe(true);
   });
 
-  it('BLOCK A: contract-review createSession rejects protected/relative workspace without mkdir', async () => {
+  it('BLOCK A: contract-review createSession rejects protected/relative/boundary/reparse workspace without mkdir', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'ipc-ws-fence-'));
     dirs.push(dataDir);
     const piAgentDir = join(dataDir, 'pi-agent');
@@ -7770,12 +7770,20 @@ describe('ipc user skill library', () => {
     const workspacePath = join(dataDir, 'ws-ok');
     const protectedRoot = join(dataDir, 'protected-closure');
     const protectedTarget = join(protectedRoot, 'evil');
+    const boundaryRoot = join(dataDir, 'boundary-root');
+    const reparseTarget = join(dataDir, 'ws-reparse');
     const relativeTarget = '../relative-contract-ws';
     const sessionId = 'sess-ws-fence';
     const sessionFile = join(piAgentDir, 'sessions', `${sessionId}.jsonl`);
     await mkdir(dirname(sessionFile), { recursive: true });
     await writeFile(sessionFile, JSON.stringify({ type: 'session', version: 3, id: sessionId, timestamp: '2026-12-24T00:00:00.000Z', cwd: workspacePath }), 'utf8');
     const rows = new Map<string, any>();
+    const createdRecords: any[] = [];
+    const auditEvents: Array<Record<string, unknown>> = [];
+    const audit = {
+      append: vi.fn(async (ev: Record<string, unknown>) => { auditEvents.push(ev); return ev; }),
+      query: vi.fn(async () => []),
+    };
     const client = {
       onEvent: () => () => {},
       send: async (command: any) => {
@@ -7789,7 +7797,7 @@ describe('ipc user skill library', () => {
       rawPiSessionFile: (id: string) => rows.get(id)?.piSessionFile ?? undefined,
       list: () => [...rows.values()],
       profileBindings: () => [...rows.values()].map((r) => ({ id: r.id, profileId: r.profileId })),
-      create: (rec: any) => { rows.set(rec.id, { ...rec, createdAt: 1, updatedAt: 2 }); return rows.get(rec.id); },
+      create: (rec: any) => { const row = { ...rec, createdAt: 1, updatedAt: 2 }; rows.set(rec.id, row); createdRecords.push(row); return row; },
       update: vi.fn(),
       delete: (id: string) => { rows.delete(id); },
     };
@@ -7801,19 +7809,34 @@ describe('ipc user skill library', () => {
       },
       router: { resolve: () => undefined },
     } as any;
+    const baseSecurity = makeWorkspaceSecurity([
+      { path: protectedRoot, policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'credentials' },
+      { path: boundaryRoot, policy: 'boundary', riskClass: 'deny' },
+    ]);
+    const security = {
+      ...baseSecurity,
+      pathProbe: {
+        ...baseSecurity.pathProbe,
+        inspect: async (value: string) => {
+          const info = await baseSecurity.pathProbe.inspect(value);
+          return resolve(value) === resolve(reparseTarget) ? { ...info, isReparsePoint: true } : info;
+        },
+      },
+    };
     await makeRuntime({
-      dataDir, piAgentDir, client, profile, chatSessions,
+      dataDir, piAgentDir, client, profile, chatSessions, audit,
       platform: { ticket: () => null, contractUserKey: () => 'local-test-key' },
-      security: makeWorkspaceSecurity([{ path: protectedRoot, policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'credentials' }]),
+      security,
     });
     const handlers = await registeredHandlers();
 
-    // 1) 受保护闭包根（如凭据目录）内的工作区：拒绝且不创建任何目录
+    // 1) 受保护闭包根（如凭据目录）内的工作区：拒绝且不创建任何目录；写失败审计
     await expect(Promise.resolve().then(() => handlers.get('sparkii:createSession')!(null, {
       profileId: 'contract-review', workspacePath: protectedTarget, workspaceKind: 'user',
     }))).rejects.toThrow('合同审核工作区不可用');
     expect(existsSync(protectedRoot)).toBe(false);
     expect(existsSync(protectedTarget)).toBe(false);
+    expect(auditEvents.some((e) => e.action === 'workspace-file.mkdir' && e.decision === 'failed')).toBe(true);
 
     // 2) 相对路径：拒绝且不裸 mkdir
     await expect(Promise.resolve().then(() => handlers.get('sparkii:createSession')!(null, {
@@ -7821,12 +7844,63 @@ describe('ipc user skill library', () => {
     }))).rejects.toThrow('合同审核工作区路径无效');
     expect(existsSync(relativeTarget)).toBe(false);
 
-    // 3) 正规绝对路径仍成功创建（隔离后同 sessionId 重新建）
+    // 3) boundary root 自身：拒绝且不创建
+    await expect(Promise.resolve().then(() => handlers.get('sparkii:createSession')!(null, {
+      profileId: 'contract-review', workspacePath: boundaryRoot, workspaceKind: 'user',
+    }))).rejects.toThrow('合同审核工作区不可用');
+    expect(existsSync(boundaryRoot)).toBe(false);
+
+    // 4) 已存在重解析点目标：拒绝且不创建
+    await expect(Promise.resolve().then(() => handlers.get('sparkii:createSession')!(null, {
+      profileId: 'contract-review', workspacePath: reparseTarget, workspaceKind: 'user',
+    }))).rejects.toThrow('合同审核工作区不可用');
+    expect(existsSync(reparseTarget)).toBe(false);
+
+    // 5) 正规绝对路径仍成功创建，并写 workspace-file.mkdir allowed 审计
     const created = await handlers.get('sparkii:createSession')!(null, {
       profileId: 'contract-review', workspacePath, workspaceKind: 'user',
     }) as { ok: boolean; sessionId?: string };
     expect(created).toMatchObject({ ok: true, sessionId });
     expect(existsSync(workspacePath)).toBe(true);
+    expect(auditEvents.some((e) => e.action === 'workspace-file.mkdir' && e.decision === 'allowed' && e.resource === '.')).toBe(true);
+
+    // 6) 旧/已有会话打开分支：记录里的 workspacePath 落到受保护根也拒绝且不创建
+    const validRow = rows.get(sessionId)!;
+    validRow.workspacePath = protectedTarget;
+    await expect(Promise.resolve().then(() => handlers.get('sparkii:promptSession')!(
+      null, sessionId, 'hi', undefined, undefined, { allowDegradedKnowledge: true },
+    ))).rejects.toThrow('合同审核工作区不可用');
+    expect(existsSync(protectedTarget)).toBe(false);
+    validRow.workspacePath = workspacePath;
+
+    // 7) 新建合同审核会话后续步骤失败：自动分配的工作区目录随会话一起回滚清理
+    const failSessionId = 'sess-ws-fail';
+    const failFile = join(piAgentDir, 'sessions', `${failSessionId}.jsonl`);
+    await writeFile(failFile, JSON.stringify({ type: 'session', version: 3, id: failSessionId, timestamp: '2026-12-24T00:00:00.000Z', cwd: '' }), 'utf8');
+    const failClient = {
+      onEvent: () => () => {},
+      send: async (command: any) => {
+        if (command.type === 'new_session') return { success: true };
+        if (command.type === 'get_state') return { success: true, data: { sessionId: failSessionId, sessionFile: failFile } };
+        if (command.type === 'append_workflow_entry') return { success: false, error: 'owner write failed' };
+        return { success: true };
+      },
+    };
+    await makeRuntime({
+      dataDir, piAgentDir, client: failClient, profile, chatSessions, audit,
+      platform: { ticket: () => null, contractUserKey: () => 'local-test-key' },
+      security,
+    });
+    const failHandlers = await registeredHandlers();
+    const beforeFail = createdRecords.length;
+    await expect(Promise.resolve().then(() => failHandlers.get('sparkii:createSession')!(null, {
+      profileId: 'contract-review', workspaceKind: 'auto',
+    }))).rejects.toThrow();
+    const failedRow = createdRecords[createdRecords.length - 1];
+    expect(createdRecords.length).toBeGreaterThan(beforeFail);
+    expect(failedRow?.workspacePath).toBeTruthy();
+    expect(existsSync(failedRow.workspacePath)).toBe(false);
+    expect(rows.has(failSessionId)).toBe(false);
   });
 
   it('R8-P0-2 privacy deletion stops the active task, extraction and Pi binding before memory cleanup', async () => {

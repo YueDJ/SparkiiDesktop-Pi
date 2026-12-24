@@ -28,6 +28,7 @@ export const FORBIDDEN_PATTERNS = [
   { marker: 'better-sqlite3', pattern: /better[-_]sqlite3/ },
   { marker: '__vite-browser-external', pattern: /__vite-browser-external/ },
   { marker: 'node-builtin', pattern: new RegExp(`['"\`](?:node:(?:${NODE_BUILTINS}))['"\`]`) },
+  { marker: 'node-builtin-bare', pattern: new RegExp(`(?:from\\s*|require\\s*\\(\\s*|import\\s*\\(\\s*|import\\s+)['"\`](?:${NODE_BUILTINS})(?:/[a-z_-]+)?['"\`]`) },
   { marker: 'electron', pattern: /['"`]electron['"`]/ },
 ];
 
