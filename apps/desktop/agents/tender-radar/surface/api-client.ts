@@ -121,7 +121,11 @@ function errorCode(error: string, status = 0, message?: string, current?: unknow
   // 403 只有一个枚举位：无雷达资格（requireRadarAccess）与无配置权（CanConfigure）
   // 在雷达信封里都是 FORBIDDEN，客户端分辨不出，文案只能是权限语义、不能写角色名。
   if (status === 403) return new TenderRadarError('FORBIDDEN', 'CONNECTOR_FORBIDDEN', { status, ...currentOption });
-  if (known[error]) return new TenderRadarError(known[error], error, { status, ...currentOption });
+  if (known[error]) {
+    const supplied = typeof message === 'string' ? message.trim() : '';
+    const humanMessage = supplied && !/^[A-Z][A-Z0-9_]+$/.test(supplied);
+    return new TenderRadarError(known[error], humanMessage ? supplied : error, { status, ...currentOption });
+  }
   if (status >= 400) return new TenderRadarError(statusCode(status), error, { status, ...currentOption });
   // 有码但不认识：对方回了信封，只是码表还没跟上 ⇒ 不能冒充传输失败
   // （TRANSPORT_ERROR 的文案是「连不上平台」，会把真实原因盖成查网线）。
@@ -281,17 +285,20 @@ export class RadarApi {
     this.injectedTransport = transport;
     const wire = transport ?? new ConnectorTransport(api);
     this.wire = wire instanceof ConnectorTransport ? wire : undefined;
-    this.client = new TenderRadarClient({ transport: wire });
+    // Design §3.7 N6: desktop client never layers retries on top of main transport.
+    this.client = new TenderRadarClient({ transport: wire, maxRetries: 0 });
   }
   /** Explicit mock config or fixture injection only; a live failure never reaches this branch. */
-  async initialize(injectedMock?: TenderRadarMockTransport): Promise<'mock' | 'live'> {
+  async initialize(injectedMock?: TenderRadarMockTransport, isStale?: () => boolean): Promise<'mock' | 'live'> {
     this.error = null;
     if (injectedMock ?? (this.injectedTransport instanceof TenderRadarMockTransport ? this.injectedTransport : undefined)) {
       const transport = injectedMock ?? this.injectedTransport!;
-      this.mode = 'mock'; this.configured = true; this.config = { ok: true, configured: true, mode: 'mock' }; this.client = new TenderRadarClient({ transport }); return 'mock';
+      this.mode = 'mock'; this.configured = true; this.config = { ok: true, configured: true, mode: 'mock' }; this.client = new TenderRadarClient({ transport, maxRetries: 0 }); return 'mock';
     }
     if (typeof this.api.connectorGetConfig !== 'function') throw new TenderRadarError('SERVICE_UNAVAILABLE', '连接器配置暂不可用');
     const config = await this.api.connectorGetConfig(SERVICE);
+    // RR1: an account-switched/stale initialize must not mutate the shared RadarApi mode/config.
+    if (isStale?.()) return this.mode ?? (config.ok && config.mode === 'mock' ? 'mock' : 'live');
     if (!config.ok || !config.configured) {
       this.mode = null; this.configured = false; this.config = config.ok ? config : null;
       throw new TenderRadarError('SERVICE_UNAVAILABLE', config.ok ? '招标雷达尚未配置' : typeof config.error === 'string' ? config.error : config.error.message);

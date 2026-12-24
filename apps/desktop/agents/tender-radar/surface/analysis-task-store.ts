@@ -702,4 +702,14 @@ export class AnalysisTaskStore {
   dispose(): void {
     this.supervisor?.dispose();
   }
+
+  /** Account switch (§3.8): abort all work AND drop every old-account task/report entry. */
+  resetForAccountSwitch(): void {
+    this.supervisor?.dispose();
+    this.entries.clear();
+    this.reportTouchedAt.clear();
+    this.activeTenderId = null;
+    this.snapshot = { entries: {}, version: this.snapshot.version + 1 };
+    for (const listener of [...this.listeners]) listener();
+  }
 }

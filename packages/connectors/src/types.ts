@@ -13,7 +13,7 @@ export interface ToolImage {
 export interface ToolResult {
   ok: boolean;
   data?: unknown;
-  error?: { code: string; message: string };
+  error?: { code: string; message: string; status?: number; requestId?: string; current?: unknown };
   /** 独立图片通道：仅工具层转成原生 image blocks，不进入 text JSON/JSONL/工作流/审计。 */
   images?: ToolImage[];
 }

@@ -613,3 +613,26 @@ describe('supervisor: hydrate, recovery, watchdog and report handling', () => {
     expect(supervisor.pendingTimers()).toBe(0);
   });
 });
+
+describe('R1 account switch task reset', () => {
+  it('resetForAccountSwitch aborts live subscriptions and drops every old-account entry/report', async () => {
+    const signals: AbortSignal[] = [];
+    const { client } = createClient({
+      subscribeImpl: (_id, options) => {
+        if (options?.signal) signals.push(options.signal);
+        return streamFrom([], options?.signal, true);
+      },
+    });
+    const { store, supervisor } = supervisorFor(client);
+    stores.push(store);
+    await supervisor.hydrate(TENDER, target());
+    await vi.waitFor(() => expect(supervisor.activeSubscriptions()).toBe(1));
+    const before = store.getSnapshot();
+    store.resetForAccountSwitch();
+    expect(store.getSnapshot().entries).toEqual({});
+    expect(store.getSnapshot().version).toBeGreaterThan(before.version);
+    expect(supervisor.activeSubscriptions()).toBe(0);
+    expect(supervisor.pendingTimers()).toBe(0);
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+  });
+});

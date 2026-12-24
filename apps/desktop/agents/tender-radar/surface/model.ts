@@ -1411,14 +1411,19 @@ export const RISK_EMPTY_NOTE = '平台没有下发硬性门槛、评分风险或
 export const LOCAL_RISK_EMPTY_NOTE = '本地规则只按品类、字段完整度与截止时间算分，没有硬门槛判据。这一块没有可核对的风险。';
 
 export type WriteIntent = 'claim' | 'release' | 'status' | 'feedback' | 'export' | 'cancel-analysis';
-export interface WriteConfirmCopy { title: string; body: string; confirmLabel: string }
+export interface WriteConfirmCopy { title: string; body: string; confirmLabel: string; hint?: string }
+
+export const UNCLAIMED_ARCHIVED_RESULT_HINT = '只有认领人或管理员（可代管理）可以回填这条商机的中标/未中标结果。';
 
 /**
  * APP 内写操作确认的唯一文案源（原来这些句子写在主进程的原生弹框里）。
  * 硬规定：文案等于行为——新建分析就说新建分析，只改状态就说只改状态，不写
  * 「会更新团队商机记录」这种把新建说成更新的句子。
  */
-export function writeConfirmCopy(intent: WriteIntent, args: { item?: { title?: string }; status?: string } = {}): WriteConfirmCopy {
+export function writeConfirmCopy(intent: WriteIntent, args: {
+  item?: { title?: string; archiveState?: string; claim?: { userId?: string } | null; followUp?: { ownerUserId?: string } | null };
+  status?: string;
+} = {}): WriteConfirmCopy {
   switch (intent) {
     case 'claim':
       return {
@@ -1430,7 +1435,22 @@ export function writeConfirmCopy(intent: WriteIntent, args: { item?: { title?: s
       return { title: '取消认领', body: '取消后这条商机回到未认领，团队其他成员可以认领；商机字段不变。', confirmLabel: '确认取消' };
     case 'status': {
       const label = args.status ? STATUS_FILTER_LABELS[args.status as FilterStatus] ?? args.status : '新状态';
-      return { title: '更新跟进状态', body: `把跟进状态改为「${label}」；只改这一个字段，不新建分析、不改商机其它内容。`, confirmLabel: '确认更新' };
+      const archived = args.item?.archiveState === 'archived';
+      const resultFill = args.status === 'won' || args.status === 'lost';
+      if (archived && resultFill) {
+        const unclaimed = !args.item?.claim?.userId && !args.item?.followUp?.ownerUserId;
+        return {
+          title: '回填中标结果',
+          body: `把结果回填为「${label}」；归档商机只能回填中标或未中标结果，其它状态不可改。`,
+          confirmLabel: '确认回填',
+          ...(unclaimed ? { hint: UNCLAIMED_ARCHIVED_RESULT_HINT } : {}),
+        };
+      }
+      return {
+        title: '更新跟进状态',
+        body: `把跟进状态改为「${label}」，可附一条结果说明（≤4000 字）。不新建分析、不改商机其它内容。`,
+        confirmLabel: '确认更新',
+      };
     }
     case 'feedback':
       return { title: '提交详评反馈', body: '平台只记下你对这条详评的判定（值得 / 不值得）；不改商机记录，也不生成新详评。', confirmLabel: '确认提交' };
