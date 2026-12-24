@@ -1,0 +1,3255 @@
+{
+  "schemaVersion": 1,
+  "seedVersion": "2026.12.0",
+  "rules": [
+    {
+      "id": "gen-001",
+      "category": "general",
+      "title": "使用公司最新模板且锁定条款不得擅改、可填字段填完整",
+      "severity": "medium",
+      "enabled": true,
+      "checkpoints": [
+        "合同未使用公司现行最新版本模板，或使用作废/旧版模板即 fail。",
+        "模板中的锁定条款被擅自改动、删除或新增例外而未走审批确认即 fail。",
+        "模板中标注为可填字段（主体信息、金额、日期、账户等）存在空白、占位符或明显错填即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "legal_confirm",
+      "revisions": {
+        "a": "本合同采用双方确认的现行版本标准合同模板订立，模板锁定条款未经双方书面同意及我方内部审批不得修改或删除，全部可填字段均已逐项填写完整。",
+        "b": "本合同以公司现行标准合同模板为基础订立，锁定条款如需调整应经我方商务及法务书面确认，可填字段已完整填写并核对一致。",
+        "c": "本合同采用双方认可的标准文本订立，合同条款以正文及附件完整约定为准，关键空白字段已填写完毕。"
+      },
+      "basis": "公司规则 · 合同注意事项 一-1",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "cp-template-mismatch",
+            "match_text": "合同未使用公司现行最新版本模板，或使用作废/旧版模板即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百九十六条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百九十七条"
+              }
+            ],
+            "checker": {
+              "key": "template.mismatch",
+              "params": {
+                "coverage_threshold": 0.6,
+                "min_clauses": 3
+              }
+            }
+          },
+          {
+            "id": "cp-template-lock-changed",
+            "match_text": "模板中的锁定条款被擅自改动、删除或新增例外而未走审批确认即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百九十六条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百九十七条"
+              }
+            ],
+            "checker": {
+              "key": "template.lock-changed",
+              "params": {
+                "min_literal_chars": 2
+              }
+            }
+          },
+          {
+            "id": "cp-template-fillable-missing",
+            "match_text": "模板中标注为可填字段（主体信息、金额、日期、账户等）存在空白、占位符或明显错填即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百九十六条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百九十七条"
+              }
+            ],
+            "checker": {
+              "key": "template.fillable-missing",
+              "params": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "gen-002",
+      "category": "general",
+      "title": "公司名称与主体全称全文一致（含封面、附件、签章页）",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "封面、甲乙方定义、正文、附件、签字盖章页中我方名称未使用营业执照登记全称，或出现简称、别名、错字即 fail。",
+        "同一主体在合同不同位置名称写法不一致，或与营业执照/统一社会信用代码不匹配即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "本合同各页（含封面、正文、附件及签字盖章页）所载双方名称均为营业执照登记的全称，与统一社会信用代码一致；任何一方名称变更应提前书面通知对方并签订补充协议。",
+        "b": "本合同首部、正文、附件及签署页的当事人名称应与营业执照全称一致，如有名称变更以书面通知及补充协议为准。",
+        "c": "本合同当事人名称以签署页加盖公章所载全称为准；附件中可使用简称，但首部应明确简称与全称的对应关系。"
+      },
+      "basis": "公司规则 · 合同注意事项 一-2",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "gen-002-cp1",
+            "match_text": "封面、甲乙方定义、正文、附件、签字盖章页中我方名称未使用营业执照登记全称，或出现简称、别名、错字即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百七十条"
+              }
+            ],
+            "checker": {
+              "key": "party.consistency",
+              "params": {
+                "fields": [
+                  "cover",
+                  "parties",
+                  "body",
+                  "attachments",
+                  "signature"
+                ],
+                "check_legal_name": true,
+                "alias_blacklist": true
+              }
+            }
+          },
+          {
+            "id": "gen-002-cp2",
+            "match_text": "同一主体在合同不同位置名称写法不一致，或与营业执照/统一社会信用代码不匹配即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百七十条"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "gen-003",
+      "category": "general",
+      "title": "正文、附件与补充协议不得矛盾并明确优先顺序",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "正文、附件、补充协议对同一事项（金额、范围、工期、质量标准等）约定不一致且未明确以哪份文件为准即 fail。",
+        "补充协议未明确与原合同的效力关系或变更范围即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "本合同正文、附件及补充协议共同构成完整合同；如附件或补充协议与正文不一致，除补充协议明确写明变更原合同相应条款外，以本合同正文为准，且形成时间在后的书面补充协议优先适用于其明确变更的事项。",
+        "b": "本合同附件与正文具有同等法律效力；如内容不一致，以正文为准，但双方另行签署的书面补充协议对其明确变更的事项优先适用。",
+        "c": "本合同正文与附件不一致时，以双方书面确认的版本为准；补充协议仅在其明确约定的范围内变更原合同。"
+      },
+      "basis": "公司规则 · 合同注意事项 一-4",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "gen-003-cp1",
+            "match_text": "正文、附件、补充协议对同一事项（金额、范围、工期、质量标准等）约定不一致且未明确以哪份文件为准即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百六十六条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百四十三条"
+              }
+            ]
+          },
+          {
+            "id": "gen-003-cp2",
+            "match_text": "补充协议未明确与原合同的效力关系或变更范围即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百六十六条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百四十三条"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "party-001",
+      "category": "parties",
+      "title": "双方主体与联系信息完整准确",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "任一方公司全称、统一社会信用代码、注册地址、法定代表人、联系人、电话、邮箱中任一必填项缺失或明显错误即 fail。",
+        "合同记载的主体信息与营业执照、国家企业信用信息公示系统或对方书面确认信息不一致即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "双方在本合同首部及签署页准确载明公司全称、统一社会信用代码、注册地址、法定代表人、联系人、联系电话及电子邮箱，并保证上述信息真实、准确、完整；信息变更应提前书面通知对方。",
+        "b": "双方应在本合同中完整填写公司全称、统一社会信用代码、注册地址、法定代表人及联系人、电话、邮箱，并对其真实性负责。",
+        "c": "双方主体信息以本合同签署页及通知条款所列内容为准，如有变更应及时以书面方式通知对方。"
+      },
+      "basis": "公司规则 · 合同注意事项 二-1",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "party-001-cp1",
+            "match_text": "任一方公司全称、统一社会信用代码、注册地址、法定代表人、联系人、电话、邮箱中任一必填项缺失或明显错误即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百七十条"
+              }
+            ],
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "party_basic_info",
+                "required_keywords": [
+                  "统一社会信用代码",
+                  "注册地址",
+                  "法定代表人",
+                  "联系人",
+                  "邮箱"
+                ],
+                "fail_if": "any_required_keyword_missing"
+              }
+            }
+          },
+          {
+            "id": "party-001-cp2",
+            "match_text": "合同记载的主体信息与营业执照、国家企业信用信息公示系统或对方书面确认信息不一致即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百七十条"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "party-002",
+      "category": "parties",
+      "title": "盖章主体一致且签字人有合法授权",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同首部载明的当事人与签字盖章页所加盖公章/合同专用章的主体不一致即 fail。",
+        "签字人非法定代表人且未附授权委托书，或授权范围不涵盖签署本合同即 fail。",
+        "对方使用财务章、部门章、项目部章等非合同签署用章且未取得有效授权即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "本合同由双方法定代表人或其书面授权的委托代理人签署并加盖公司公章或合同专用章；非法定代表人签署的，应附有效授权委托书并由授权人在授权范围内签署，盖章主体应与合同当事人一致。",
+        "b": "本合同经双方签字并加盖公司公章或合同专用章后生效；签字人为授权代表的，应提供授权委托书或书面授权证明。",
+        "c": "本合同由双方授权代表签字并盖章确认，授权文件可在签署时一并提供备查。"
+      },
+      "basis": "公司规则 · 合同注意事项 二-2",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "party-002-cp1",
+            "match_text": "合同首部载明的当事人与签字盖章页所加盖公章/合同专用章的主体不一致即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百九十条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百零四条"
+              }
+            ],
+            "checker": {
+              "key": "party.consistency",
+              "params": {
+                "fields": [
+                  "parties",
+                  "signature"
+                ],
+                "check_seal_subject": true
+              }
+            }
+          },
+          {
+            "id": "party-002-cp2",
+            "match_text": "签字人非法定代表人且未附授权委托书，或授权范围不涵盖签署本合同即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百九十条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百零四条"
+              }
+            ]
+          },
+          {
+            "id": "party-002-cp3",
+            "match_text": "对方使用财务章、部门章、项目部章等非合同签署用章且未取得有效授权即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百九十条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百零四条"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "party-003",
+      "category": "parties",
+      "title": "合同标识信息完整且甲乙方角色不写反",
+      "severity": "medium",
+      "enabled": true,
+      "checkpoints": [
+        "合同名称、合同编号、签订日期、签订地点中任一缺失或明显错误即 fail。",
+        "我方在合同中被列为甲方或乙方与本次业务实际角色不一致，或正文权利义务与所列角色错位即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "priority",
+      "revisions": {
+        "a": "本合同名称为《____》，合同编号为____，由双方于____年__月__日在____签订；双方确认甲方为____、乙方为____，本合同项下双方权利义务与前述角色一致。",
+        "b": "本合同载明合同名称、编号、签订日期及签订地点，双方甲乙方身份明确，权利义务按首部所列角色对应确定。",
+        "c": "本合同的名称、编号、签订日期及地点以首部记载为准，甲乙方身份以签署页及正文约定相互印证。"
+      },
+      "basis": "公司规则 · 合同注意事项 二-3、二-4",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "party-003-cp1",
+            "match_text": "合同名称、合同编号、签订日期、签订地点中任一缺失或明显错误即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "contract_identification",
+                "required_keywords": [
+                  "合同编号",
+                  "签订日期",
+                  "签订地点"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "party-003-cp2",
+            "match_text": "我方在合同中被列为甲方或乙方与本次业务实际角色不一致，或正文权利义务与所列角色错位即 fail。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "scope-001",
+      "category": "scope",
+      "title": "服务与交付范围包含项、排除项明确",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同未以清单、附件或条款列明服务/交付的具体内容与边界即 fail。",
+        "合同未明确不包含的事项、排除范围或第三方责任边界即 fail。",
+        "服务范围依赖模糊表述（如「相关服务」「配套工作」）而无法判断具体交付内容即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "乙方服务范围以本合同附件《服务范围与交付清单》列明的项目为限；清单未列明的事项（包括但不限于____）不属于乙方服务范围，如需增加须按变更程序书面确认并另行计价。",
+        "b": "乙方按本合同及附件约定的服务内容和交付清单提供服务；未列入清单的额外需求不纳入本合同范围，双方另行签订书面变更协议确认。",
+        "c": "乙方按本合同约定的服务内容提供交付，具体成果以附件清单为准；范围外事项双方可签订补充协议确认。"
+      },
+      "basis": "公司规则 · 合同注意事项 三-1",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "scope-001-cp1",
+            "match_text": "合同未以清单、附件或条款列明服务/交付的具体内容与边界即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "service_scope",
+                "required_keywords": [
+                  "服务范围",
+                  "服务内容",
+                  "交付内容",
+                  "工作范围"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "scope-001-cp2",
+            "match_text": "合同未明确不包含的事项、排除范围或第三方责任边界即 fail。"
+          },
+          {
+            "id": "scope-001-cp3",
+            "match_text": "服务范围依赖模糊表述（如「相关服务」「配套工作」）而无法判断具体交付内容即 fail。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "scope-002",
+      "category": "scope",
+      "title": "交付成果清单与技术标准可量化验收",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "交付成果未列明名称、数量、格式、版本或提交节点，无法逐项验收即 fail。",
+        "交付成果的技术标准/质量标准未约定或与附件不一致即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "乙方交付成果、数量、格式、技术标准及提交节点以附件《交付清单》为准，附件未列明或不符合约定标准的，乙方应在甲方书面提出后约定期限内补正。",
+        "b": "乙方按附件交付清单所列成果、格式及质量标准交付，双方按清单逐项核对确认。",
+        "c": "乙方按双方确认的交付清单提交成果，成果的具体格式和标准以附件记载为准。"
+      },
+      "basis": "公司规则 · 合同注意事项 三-1",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "scope-002-cp1",
+            "match_text": "交付成果未列明名称、数量、格式、版本或提交节点，无法逐项验收即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "deliverable_list",
+                "required_keywords": [
+                  "交付成果",
+                  "交付清单",
+                  "提交节点",
+                  "交付物"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "scope-002-cp2",
+            "match_text": "交付成果的技术标准/质量标准未约定或与附件不一致即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "deliverable_quality_standard",
+                "required_keywords": [
+                  "技术标准",
+                  "质量标准",
+                  "验收标准"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "scope-003",
+      "category": "scope",
+      "title": "禁止「按甲方要求提供全部服务」式无限扩大范围",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同出现「按甲方要求提供全部服务」「甲方要求的其他工作」等无限扩大乙方范围的表述即 fail。",
+        "合同约定甲方可单方增加工作内容而无需调整价款或工期即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "乙方仅按本合同及附件明确列明的范围提供服务；甲方要求超出约定范围的工作，须经双方书面确认工作量、价款及工期调整后实施，否则乙方有权拒绝且不构成违约。",
+        "b": "乙方服务范围以本合同及其附件列明内容为限，超出部分需双方书面确认调整工作范围、价款和工期。",
+        "c": "乙方按约定范围提供服务，新增需求由双方以书面补充协议确认。"
+      },
+      "basis": "公司规则 · 合同注意事项 三-4",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "party_b"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "scope-003-cp1",
+            "match_text": "合同出现「按甲方要求提供全部服务」「甲方要求的其他工作」等无限扩大乙方范围的表述即 fail。",
+            "checker": {
+              "key": "wording.prohibited",
+              "params": {
+                "terms": [
+                  "按甲方要求提供全部服务",
+                  "按甲方要求提供全部",
+                  "甲方要求的其他工作",
+                  "甲方可随时要求乙方提供"
+                ],
+                "match": "substring"
+              }
+            }
+          },
+          {
+            "id": "scope-003-cp2",
+            "match_text": "合同约定甲方可单方增加工作内容而无需调整价款或工期即 fail。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "scope-004",
+      "category": "scope",
+      "title": "甲方配合义务与履行前提条件明确",
+      "severity": "medium",
+      "enabled": true,
+      "checkpoints": [
+        "合同未明确甲方应提供的资料、数据、场地、接口、审批或人员配合事项及提供时限即 fail。",
+        "因甲方未按期配合导致延期或无法交付时，未约定工期顺延及乙方免责即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "priority",
+      "revisions": {
+        "a": "甲方应在本合同约定的期限内向乙方提供履行合同所需的资料、数据、场地、接口、审批及人员配合；因甲方未按期提供或提供内容有误导致工期延误或成果无法交付的，交付期限相应顺延，乙方不承担由此产生的违约责任。",
+        "b": "甲方应按约定期限提供必要的资料、数据及配合事项，因甲方原因造成延误的，双方相应顺延交付期限。",
+        "c": "甲方应配合提供乙方履行合同所需的必要资料与条件，因甲方原因导致的延误由双方按实际情况顺延工期。"
+      },
+      "basis": "公司规则 · 合同注意事项 三-1",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "party_b"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "scope-004-cp1",
+            "match_text": "合同未明确甲方应提供的资料、数据、场地、接口、审批或人员配合事项及提供时限即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "party_a_cooperation",
+                "required_keywords": [
+                  "甲方配合",
+                  "甲方应提供",
+                  "提供资料",
+                  "配合事项"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "scope-004-cp2",
+            "match_text": "因甲方未按期配合导致延期或无法交付时，未约定工期顺延及乙方免责即 fail。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "pay-001",
+      "category": "payment",
+      "title": "合同金额大小写一致且币种明确",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同总价或任一分项金额的中文大写与阿拉伯数字不一致即 fail。",
+        "合同未明确计价币种，或金额未同时以中文大写和阿拉伯数字列明即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "本合同总价为人民币（大写）____元整（¥____），分项金额以本合同价款清单为准；大小写金额应当一致，如不一致以中文大写金额为准，币种均为人民币。",
+        "b": "本合同总价以人民币计价，金额同时以中文大写和阿拉伯数字列明，二者不一致时以中文大写金额为准。",
+        "c": "本合同金额以人民币计价，大小写金额不一致时以中文大写为准，双方应在签署前核对一致。"
+      },
+      "basis": "公司规则 · 合同注意事项 四-1",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "pay-001-cp1",
+            "match_text": "合同总价或任一分项金额的中文大写与阿拉伯数字不一致即 fail。",
+            "checker": {
+              "key": "amount.case-mismatch",
+              "params": {
+                "fields": [
+                  "total_amount",
+                  "item_amounts"
+                ],
+                "currency": "CNY",
+                "on_mismatch": "fail"
+              }
+            }
+          },
+          {
+            "id": "pay-001-cp2",
+            "match_text": "合同未明确计价币种，或金额未同时以中文大写和阿拉伯数字列明即 fail。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "pay-002",
+      "category": "payment",
+      "title": "含税价、税率、发票类型与开票时间明确",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同未明确价款为含税价还是不含税价，或未约定适用税率、发票类型（增值税专用发票/普通发票）及开票时间即 fail。",
+        "税率调整或发票不合规时的价款调整与补开责任未约定即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "本合同价款为含税价，适用税率为__%，乙方应向甲方开具增值税专用发票（税率以国家现行规定及开票时点为准）；乙方应在每笔付款条件成就后__日内开具合规发票，税率调整的，不含税价款不变、税额及含税总价相应调整。",
+        "b": "本合同价款为【含税/不含税】价（以勾选为准），适用税率及发票类型在本条明确；乙方按约定期限开具合法有效发票，发票不合规的应及时补开或换开。",
+        "c": "本合同价款已包含/不包含税款，乙方按国家规定开具发票，发票信息以甲方书面提供的开票资料为准。"
+      },
+      "basis": "公司规则 · 合同注意事项 四-1",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "pay-002-cp1",
+            "match_text": "合同未明确价款为含税价还是不含税价，或未约定适用税率、发票类型（增值税专用发票/普通发票）及开票时间即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "tax_and_invoice",
+                "required_keywords": [
+                  "含税",
+                  "税率",
+                  "发票",
+                  "增值税"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "pay-002-cp2",
+            "match_text": "税率调整或发票不合规时的价款调整与补开责任未约定即 fail。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "pay-003",
+      "category": "payment",
+      "title": "付款节点比例合计、触发条件与验收挂钩",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同未逐项约定预付款、进度款、验收款、尾款等付款节点的比例/金额、触发条件及付款期限即 fail。",
+        "各付款节点比例合计不等于100%，或节点金额合计与合同总价不一致（超出约定容差）即 fail。",
+        "付款未与交付或验收挂钩，或未验收即需支付大部分款项即 fail。",
+        "每笔付款所需提交的材料、开票时间及对方付款期限未明确即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "合同价款按以下节点支付：预付款__%、进度款__%、验收款__%、尾款__%，各节点比例合计100%；每笔款项以对应交付成果验收合格为付款前提，乙方提交付款申请及合规发票后甲方应在__日内支付；未经验收合格的，甲方不得要求支付后续节点款项。",
+        "b": "合同价款按预付款、进度款、验收款、尾款分节点支付，各节点比例及触发条件以本条约定为准且合计为100%；乙方提交符合约定的交付成果、验收文件及发票后，甲方在约定期限内支付相应款项。",
+        "c": "合同价款按双方确认的付款节点支付，各节点比例合计为100%，付款前双方按约定完成对应成果的核对确认。"
+      },
+      "basis": "公司规则 · 合同注意事项 四-2、四-3、四-4",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "pay-003-cp1",
+            "match_text": "合同未逐项约定预付款、进度款、验收款、尾款等付款节点的比例/金额、触发条件及付款期限即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "payment_nodes",
+                "required_keywords": [
+                  "付款",
+                  "支付",
+                  "进度款",
+                  "验收款"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "pay-003-cp2",
+            "match_text": "各付款节点比例合计不等于100%，或节点金额合计与合同总价不一致（超出约定容差）即 fail。",
+            "checker": {
+              "key": "payment.percent-sum",
+              "params": {
+                "expected_percent": 100,
+                "tolerance": 0.01,
+                "node_field": "payment_nodes"
+              }
+            }
+          },
+          {
+            "id": "pay-003-cp3",
+            "match_text": "付款未与交付或验收挂钩，或未验收即需支付大部分款项即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "payment_acceptance_link",
+                "required_keywords": [
+                  "验收",
+                  "交付"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "pay-003-cp4",
+            "match_text": "每笔付款所需提交的材料、开票时间及对方付款期限未明确即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "payment_materials_invoice_terms",
+                "required_keywords": [
+                  "付款期限",
+                  "发票",
+                  "付款申请"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "pay-004",
+      "category": "payment",
+      "title": "逾期付款违约责任明确且对我方有利",
+      "severity": "medium",
+      "enabled": true,
+      "checkpoints": [
+        "合同未约定甲方逾期付款的违约责任或逾期利息/违约金计算方式即 fail。",
+        "逾期付款责任明显低于乙方逾期责任，或约定甲方逾期付款无需承担责任即 fail。",
+        "未约定逾期付款超过一定期限时乙方有权暂停履行或解除合同即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "priority",
+      "revisions": {
+        "a": "甲方未按约定期限付款的，每逾期一日应按应付未付金额的【__】‰向乙方支付逾期违约金；逾期超过【__】日的，乙方有权暂停履行且工期相应顺延，并有权要求甲方支付已完成工作的价款及逾期违约金。",
+        "b": "甲方逾期付款的，应按应付未付金额及实际逾期天数，以合同约定标准向乙方支付逾期付款违约金；逾期超过约定期限的，乙方有权暂停后续工作并顺延工期。",
+        "c": "甲方逾期付款的，双方按合同约定标准结算逾期付款违约金；逾期期间乙方有权相应顺延交付期限。"
+      },
+      "basis": "公司规则 · 合同注意事项 四-5",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "party_b"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "pay-004-cp1",
+            "match_text": "合同未约定甲方逾期付款的违约责任或逾期利息/违约金计算方式即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百七十七条"
+              }
+            ],
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "late_payment_liability",
+                "required_keywords": [
+                  "逾期付款",
+                  "逾期支付",
+                  "逾期利息",
+                  "违约金"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "pay-004-cp2",
+            "match_text": "逾期付款责任明显低于乙方逾期责任，或约定甲方逾期付款无需承担责任即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百七十七条"
+              }
+            ]
+          },
+          {
+            "id": "pay-004-cp3",
+            "match_text": "未约定逾期付款超过一定期限时乙方有权暂停履行或解除合同即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百七十七条"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "delivery-001",
+      "category": "delivery",
+      "title": "工期与里程碑明确且日期先后不矛盾",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同未约定开始时间、完成时间及关键里程碑节点即 fail。",
+        "签署日期、生效日期、开始日期、交付日期、验收日期、质保期起止之间存在先后矛盾（如签署晚于生效、交付晚于验收、质保期早于验收）即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "本合同自双方签署并盖章之日起生效；乙方应于____年__月__日前开始履行，并于____年__月__日前完成全部交付；关键里程碑节点以附件《项目进度计划》为准，各日期先后应保持一致，任何日期调整须经双方书面确认。",
+        "b": "本合同自双方签署之日起生效，履行期限自____起至____止，关键里程碑以附件约定为准；日期确需调整的，双方书面确认后相应顺延。",
+        "c": "本合同履行期限及里程碑以附件进度计划为准，合同签署日期、生效日期与履行起止日期应相互一致。"
+      },
+      "basis": "公司规则 · 合同注意事项 五-1",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "delivery-001-cp1",
+            "match_text": "合同未约定开始时间、完成时间及关键里程碑节点即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "schedule_and_milestones",
+                "required_keywords": [
+                  "开始时间",
+                  "完成时间",
+                  "交付时间",
+                  "工期",
+                  "里程碑"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "delivery-001-cp2",
+            "match_text": "签署日期、生效日期、开始日期、交付日期、验收日期、质保期起止之间存在先后矛盾（如签署晚于生效、交付晚于验收、质保期早于验收）即 fail。",
+            "checker": {
+              "key": "date.order",
+              "params": {
+                "pairs": [
+                  [
+                    "sign_date",
+                    "effective_date"
+                  ],
+                  [
+                    "effective_date",
+                    "start_date"
+                  ],
+                  [
+                    "delivery_date",
+                    "acceptance_date"
+                  ],
+                  [
+                    "acceptance_date",
+                    "warranty_end"
+                  ]
+                ],
+                "fail_on": "order_violation"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "delivery-002",
+      "category": "delivery",
+      "title": "验收标准客观明确、整改次数期限受限、禁用「甲方满意」",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同未约定验收标准、验收方法、验收流程或验收组织方式即 fail。",
+        "未约定验收期限、整改次数及每次整改时限，或约定无限次整改即 fail。",
+        "验收标准出现「甲方满意」「甲方认可为准」「满意为止」等主观表述即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "乙方提交交付成果后，甲方应在__个工作日内按照附件《验收标准与测试方法》组织验收；验收不合格的，乙方应在甲方书面提出具体整改意见后__个工作日内完成整改，整改不超过__次；验收标准以本合同及附件约定的技术指标、功能清单和客观测试结果为唯一依据，不以主观满意为标准。",
+        "b": "甲方应在收到交付成果后约定期限内按合同及附件约定的客观标准完成验收，不合格的乙方按书面意见在约定期限内整改并申请复验，整改次数以约定为限。",
+        "c": "双方按合同及附件所列客观标准进行验收，甲方在约定期限内反馈验收意见，乙方按意见完成整改后复验。"
+      },
+      "basis": "公司规则 · 合同注意事项 五-2、五-3",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "delivery-002-cp1",
+            "match_text": "合同未约定验收标准、验收方法、验收流程或验收组织方式即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "acceptance_standard_process",
+                "required_keywords": [
+                  "验收标准",
+                  "验收流程",
+                  "验收方式"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "delivery-002-cp2",
+            "match_text": "未约定验收期限、整改次数及每次整改时限，或约定无限次整改即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "acceptance_period_and_rectification",
+                "required_keywords": [
+                  "验收期限",
+                  "整改",
+                  "复验"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "delivery-002-cp3",
+            "match_text": "验收标准出现「甲方满意」「甲方认可为准」「满意为止」等主观表述即 fail。",
+            "checker": {
+              "key": "wording.prohibited",
+              "params": {
+                "terms": [
+                  "甲方满意",
+                  "以甲方满意为准",
+                  "甲方满意为标准",
+                  "满意为止"
+                ],
+                "match": "substring"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "delivery-003",
+      "category": "delivery",
+      "title": "延期责任对等、顺延情形与书面确认明确",
+      "severity": "medium",
+      "enabled": true,
+      "checkpoints": [
+        "合同仅约定乙方延期责任而未约定甲方原因或不可抗力等顺延情形，或双方延期责任明显不对等即 fail。",
+        "工期顺延是否需书面确认及确认程序未约定即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "priority",
+      "revisions": {
+        "a": "因甲方原因、甲方指令变更或不可抗力导致乙方无法按期履行的，交付期限相应顺延，乙方应在知悉后__日内书面通知甲方并说明原因；工期顺延以双方书面确认的顺延天数为准，双方延期责任按本合同约定对等承担。",
+        "b": "因甲方原因或不可抗力造成延误的，工期相应顺延；乙方应及时书面通知甲方，双方以书面方式确认顺延期限，双方延期责任按合同约定对等处理。",
+        "c": "因非乙方原因造成的延误，工期可相应顺延，双方以书面方式确认具体顺延天数。"
+      },
+      "basis": "公司规则 · 合同注意事项 五-4",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "delivery-003-cp1",
+            "match_text": "合同仅约定乙方延期责任而未约定甲方原因或不可抗力等顺延情形，或双方延期责任明显不对等即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百九十条"
+              }
+            ],
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "delay_and_extension",
+                "required_keywords": [
+                  "延期",
+                  "顺延",
+                  "不可抗力"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "delivery-003-cp2",
+            "match_text": "工期顺延是否需书面确认及确认程序未约定即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百九十条"
+              }
+            ],
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "extension_written_confirmation",
+                "required_keywords": [
+                  "书面确认",
+                  "顺延"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "change-001",
+      "category": "change",
+      "title": "需求/范围变更须书面申请确认并留存记录",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同未约定需求/范围变更应以书面形式提出并经双方书面确认即 fail。",
+        "未约定变更后金额、工期调整方式，或允许口头变更、事后补签即 fail。",
+        "未约定变更单、会议纪要、确认邮件等变更文件的留存与效力即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "任何需求或范围变更均应由提出方以书面变更申请提出，经双方授权代表书面确认并签署变更单后生效；口头变更、会议讨论或未签署书面确认文件的事项不构成对本合同的变更，变更所涉金额、工期按本合同约定调整。",
+        "b": "需求或范围变更应以书面形式提出并经双方书面确认；变更单、经双方确认的会议纪要或确认邮件作为变更依据，并据此调整相应价款与工期。",
+        "c": "涉及范围或需求调整的，双方应以书面方式确认变更内容及对价款和工期的影响，确认记录作为合同附件保存。"
+      },
+      "basis": "公司规则 · 合同注意事项 六-1、六-2",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "change-001-cp1",
+            "match_text": "合同未约定需求/范围变更应以书面形式提出并经双方书面确认即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百四十三条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百四十四条"
+              }
+            ],
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "written_change_procedure",
+                "required_keywords": [
+                  "变更",
+                  "书面申请",
+                  "书面确认"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "change-001-cp2",
+            "match_text": "未约定变更后金额、工期调整方式，或允许口头变更、事后补签即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百四十三条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百四十四条"
+              }
+            ],
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "change_price_schedule_adjustment",
+                "required_keywords": [
+                  "变更",
+                  "工期",
+                  "价款"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "change-001-cp3",
+            "match_text": "未约定变更单、会议纪要、确认邮件等变更文件的留存与效力即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百四十三条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百四十四条"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "change-002",
+      "category": "change",
+      "title": "变更计价方式明确，禁止只写「另行协商」",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同未约定变更计价方式（如报价单单价、工时费率、人天单价或成本加合理利润）即 fail。",
+        "变更条款只写「另行协商」「另行商定」「另行约定」而无计价规则或上限即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "变更工作的计价按本合同附件《变更计价标准》所列单价及费率执行；附件未列明的项目，按双方事前书面确认的报价执行，未经书面确认前乙方不负有实施变更的义务，甲方亦无需支付未经确认的变更费用。",
+        "b": "变更费用按合同附件约定的单价或工时费率计算，由双方在变更单中书面确认金额及工期影响后实施。",
+        "c": "变更费用及工期影响由双方在签署变更单时一并明确，并以书面变更单记载为准。"
+      },
+      "basis": "公司规则 · 合同注意事项 六-3",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "change-002-cp1",
+            "match_text": "合同未约定变更计价方式（如报价单单价、工时费率、人天单价或成本加合理利润）即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "change_pricing_method",
+                "required_keywords": [
+                  "变更计价",
+                  "单价",
+                  "工时",
+                  "人天",
+                  "费率"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "change-002-cp2",
+            "match_text": "变更条款只写「另行协商」「另行商定」「另行约定」而无计价规则或上限即 fail。",
+            "checker": {
+              "key": "wording.prohibited",
+              "params": {
+                "terms": [
+                  "另行协商",
+                  "另行商定",
+                  "另行约定"
+                ],
+                "match": "substring"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "change-003",
+      "category": "change",
+      "title": "变更审批权限、确认时限与签证文件效力明确",
+      "severity": "medium",
+      "enabled": true,
+      "checkpoints": [
+        "合同未明确变更申请的提交对象、审批/确认时限及逾期未回复的处理方式即 fail。",
+        "合同未明确有权签署变更单/签证的授权代表或盖章要求，导致现场人员口头确认即可变更即 fail。",
+        "合同未约定变更单、会议纪要、确认邮件等文件的留存方式与证明效力即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "priority",
+      "revisions": {
+        "a": "需求或范围变更由提出方以书面变更申请提交对方授权代表，对方应在收到后约定期限内书面确认或提出异议，逾期未书面回复的视为不同意变更；变更单经双方授权代表签字并加盖公章或合同专用章后生效，变更单、经双方确认的会议纪要及确认邮件作为变更签证的有效凭证并留存归档。",
+        "b": "变更申请应以书面形式提交对方授权代表确认，双方应在约定期限内完成审批；经双方授权代表签署的变更单或书面确认文件作为变更依据并留存。",
+        "c": "涉及变更的，双方应以书面变更单或确认文件记录变更内容及影响，并由双方授权人员确认后留存。"
+      },
+      "basis": "公司规则 · 合同注意事项 六-1、六-2",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "change-003-cp1",
+            "match_text": "合同未明确变更申请的提交对象、审批/确认时限及逾期未回复的处理方式即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "change_approval_authority_deadline",
+                "required_keywords": [
+                  "变更",
+                  "审批",
+                  "确认时限"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "change-003-cp2",
+            "match_text": "合同未明确有权签署变更单/签证的授权代表或盖章要求，导致现场人员口头确认即可变更即 fail。"
+          },
+          {
+            "id": "change-003-cp3",
+            "match_text": "合同未约定变更单、会议纪要、确认邮件等文件的留存方式与证明效力即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "change_document_evidence",
+                "required_keywords": [
+                  "变更单",
+                  "会议纪要",
+                  "确认邮件"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "ip-001",
+      "category": "ip_confidentiality",
+      "title": "交付成果知识产权归属明确（含源代码交付安排）",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同未明确交付成果（含模型、图纸、文档、软件、源代码等）的知识产权归属及使用权范围即 fail。",
+        "约定全部成果无条件归对方所有而未保留乙方依法或依约应有的权利即 fail。",
+        "涉及源代码交付的，未在合同或附件中明确交付范围、交付条件及许可方式并标记需法务确认即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "乙方为履行本合同专门交付的成果（含模型、图纸、文档及定制软件）的著作权归甲方所有；乙方在本合同签订前已有的技术、通用组件、工具库及开源组件不因本合同转移，乙方仅授予甲方为使用上述交付成果所必需的、非独占的使用许可；涉及源代码交付的，双方应在附件中明确源代码清单、交付条件与许可范围。",
+        "b": "交付成果的知识产权归属按本合同及附件约定确定，甲方在约定范围内享有使用权；乙方保留其原有技术、通用组件及工具库的权利，并授权甲方在必要范围内使用。",
+        "c": "双方确认交付成果的权利归属及使用范围以本合同约定为准，乙方原有技术及通用组件不因交付而转移。"
+      },
+      "basis": "公司规则 · 合同注意事项 七-1",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "ip-001-cp1",
+            "match_text": "合同未明确交付成果（含模型、图纸、文档、软件、源代码等）的知识产权归属及使用权范围即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国著作权法",
+                "article_no": "第十九条"
+              }
+            ],
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "ip_ownership",
+                "required_keywords": [
+                  "知识产权",
+                  "著作权",
+                  "成果归属"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "ip-001-cp2",
+            "match_text": "约定全部成果无条件归对方所有而未保留乙方依法或依约应有的权利即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国著作权法",
+                "article_no": "第十九条"
+              }
+            ]
+          },
+          {
+            "id": "ip-001-cp3",
+            "match_text": "涉及源代码交付的，未在合同或附件中明确交付范围、交付条件及许可方式并标记需法务确认即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国著作权法",
+                "article_no": "第十九条"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "ip-002",
+      "category": "ip_confidentiality",
+      "title": "我方原有技术与通用组件保留权利、开源及第三方许可合规",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同未明确乙方原有技术、通用组件、工具库、背景知识产权归乙方所有或未限定授权范围即 fail。",
+        "合同要求乙方将既有技术或通用组件全部无条件转让给甲方即 fail。",
+        "未约定交付成果中使用的第三方软件、开源组件、族库素材的许可披露及合规责任即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "乙方在本合同签订前已拥有的技术、通用组件、工具库及背景知识产权始终归乙方所有，不因本合同履行或成果交付而转移；乙方交付成果中使用的第三方软件、开源组件及族库素材均应符合其许可协议，并在附件清单中列明；因第三方许可限制导致甲方使用受限的，乙方应及时书面告知并提出替代方案。",
+        "b": "乙方原有技术及通用组件不因本合同转移，乙方授权甲方在交付成果使用范围内使用；乙方保证所用开源组件及第三方素材许可合规，并在甲方要求时提供清单。",
+        "c": "双方确认乙方既有技术及通用组件权利不因本合同转移，交付成果中使用的第三方组件应符合其许可要求。"
+      },
+      "basis": "公司规则 · 合同注意事项 七-2、七-3",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "party_b"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "ip-002-cp1",
+            "match_text": "合同未明确乙方原有技术、通用组件、工具库、背景知识产权归乙方所有或未限定授权范围即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "background_ip_retention",
+                "required_keywords": [
+                  "原有技术",
+                  "背景知识产权",
+                  "通用组件",
+                  "工具库"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "ip-002-cp2",
+            "match_text": "合同要求乙方将既有技术或通用组件全部无条件转让给甲方即 fail。"
+          },
+          {
+            "id": "ip-002-cp3",
+            "match_text": "未约定交付成果中使用的第三方软件、开源组件、族库素材的许可披露及合规责任即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "third_party_open_source",
+                "required_keywords": [
+                  "开源",
+                  "第三方软件",
+                  "族库",
+                  "许可"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "ip-003",
+      "category": "ip_confidentiality",
+      "title": "保密期限、数据使用、个人信息保护与数据出境确认",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同未约定保密信息范围、保密期限、保密例外及泄密责任即 fail。",
+        "未约定数据使用目的、范围、期限及个人信息保护责任分配即 fail。",
+        "涉及个人信息出境、重要数据出境或对方要求无限制使用我方数据而未设置确认条件的即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "legal_confirm",
+      "revisions": {
+        "a": "双方对因履行本合同知悉的对方商业秘密及保密信息承担保密义务，保密期限自合同签订之日起至合同终止后__年止；保密信息仅可用于履行本合同之目的，未经披露方书面同意不得向第三方披露或用于其他用途；涉及个人信息处理的，双方按《个人信息保护法》等规定履行告知、同意义务并采取安全措施；未经数据提供方书面同意并依法完成出境安全评估或备案等手续，任何一方不得将个人信息或重要数据传输至境外。",
+        "b": "双方对履约中知悉的对方保密信息承担保密义务，保密期限至合同终止后约定期限；数据仅用于履行本合同，涉及个人信息处理的双方依法承担各自责任，向境外提供数据须另行取得书面同意并履行法定程序。",
+        "c": "双方应按合同约定对保密信息及数据履行保密和安全保护义务，保密期限及数据使用范围以本条约定为准，数据出境应遵守法律法规规定。"
+      },
+      "basis": "公司规则 · 合同注意事项 七-4、七-5",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "ip-003-cp1",
+            "match_text": "合同未约定保密信息范围、保密期限、保密例外及泄密责任即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百零一条"
+              },
+              {
+                "law_name": "中华人民共和国个人信息保护法",
+                "article_no": "第三十九条"
+              },
+              {
+                "law_name": "中华人民共和国个人信息保护法",
+                "article_no": "第五十五条"
+              }
+            ],
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "confidentiality_scope_and_term",
+                "required_keywords": [
+                  "保密",
+                  "保密期限",
+                  "保密信息"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "ip-003-cp2",
+            "match_text": "未约定数据使用目的、范围、期限及个人信息保护责任分配即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百零一条"
+              },
+              {
+                "law_name": "中华人民共和国个人信息保护法",
+                "article_no": "第三十九条"
+              },
+              {
+                "law_name": "中华人民共和国个人信息保护法",
+                "article_no": "第五十五条"
+              }
+            ],
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "data_use_personal_information",
+                "required_keywords": [
+                  "数据使用",
+                  "个人信息",
+                  "保密"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "ip-003-cp3",
+            "match_text": "涉及个人信息出境、重要数据出境或对方要求无限制使用我方数据而未设置确认条件的即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百零一条"
+              },
+              {
+                "law_name": "中华人民共和国个人信息保护法",
+                "article_no": "第三十九条"
+              },
+              {
+                "law_name": "中华人民共和国个人信息保护法",
+                "article_no": "第五十五条"
+              }
+            ],
+            "checker": {
+              "key": "wording.prohibited",
+              "params": {
+                "terms": [
+                  "无限制使用",
+                  "无限期使用",
+                  "任意使用"
+                ],
+                "match": "substring"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "breach-001",
+      "category": "breach",
+      "title": "违约金合理且双方违约责任对等",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同未约定违约金计算方式/比例，或约定违约金明显过高、过低即 fail。",
+        "只约定乙方违约金而未约定甲方违约责任，或双方违约金比例明显不对等即 fail。",
+        "约定一方单方无限追责、单方免责或排除对方主要权利即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "任何一方违反本合同约定的，应按本合同约定的违约金标准向守约方支付违约金；双方违约金比例及计算基数对等，违约金不足以弥补守约方实际损失的，守约方有权就不足部分另行主张赔偿，但受本合同赔偿限额条款约束。",
+        "b": "双方应按照本合同约定对等承担违约责任，违约金比例及计算方式在合同中明确；违约金过分高于或低于实际损失的，任何一方可请求依法调整。",
+        "c": "一方违约的，按本合同约定的违约金标准承担责任，双方违约责任按合同约定执行。"
+      },
+      "basis": "公司规则 · 合同注意事项 八-1、八-4",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "breach-001-cp1",
+            "match_text": "合同未约定违约金计算方式/比例，或约定违约金明显过高、过低即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百八十五条"
+              }
+            ],
+            "checker": {
+              "key": "rate.threshold",
+              "params": {
+                "metric": "liquidated_damages_ratio",
+                "mode": "flag_excessive_or_missing",
+                "threshold": null,
+                "threshold_source": "enterprise_config_or_legal_review"
+              }
+            }
+          },
+          {
+            "id": "breach-001-cp2",
+            "match_text": "只约定乙方违约金而未约定甲方违约责任，或双方违约金比例明显不对等即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百八十五条"
+              }
+            ],
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "mutual_breach_liability",
+                "required_keywords": [
+                  "违约金",
+                  "违约责任"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "breach-001-cp3",
+            "match_text": "约定一方单方无限追责、单方免责或排除对方主要权利即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百八十五条"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "breach-002",
+      "category": "breach",
+      "title": "赔偿有上限并排除间接损失、利润损失",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同未约定赔偿责任上限（如累计赔偿总额上限）即 fail。",
+        "未排除间接损失、利润损失、数据丢失等损失（故意或重大过失、人身损害除外）即 fail。",
+        "存在无上限赔偿、单方无限追责或排除法定责任的约定即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "除故意或重大过失、人身损害及侵犯知识产权情形外，任何一方在本合同项下承担的累计赔偿责任不超过本合同总价；就间接损失、利润损失、数据丢失及商誉损失，双方互不承担责任，但因故意或重大过失、人身损害或侵犯知识产权造成的损失除外。",
+        "b": "除法律另有规定或一方存在故意、重大过失外，任何一方在本合同项下的赔偿责任以本合同总价为上限，并不包括间接损失及利润损失。",
+        "c": "因履行本合同产生的赔偿责任以本合同约定范围为限，双方对间接损失按法律规定及合同约定处理。"
+      },
+      "basis": "公司规则 · 合同注意事项 八-2、八-4",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "breach-002-cp1",
+            "match_text": "合同未约定赔偿责任上限（如累计赔偿总额上限）即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百八十四条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百零六条"
+              }
+            ],
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "liability_cap",
+                "required_keywords": [
+                  "赔偿上限",
+                  "赔偿限额",
+                  "责任上限",
+                  "累计赔偿"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "breach-002-cp2",
+            "match_text": "未排除间接损失、利润损失、数据丢失等损失（故意或重大过失、人身损害除外）即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百八十四条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百零六条"
+              }
+            ],
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "exclude_indirect_loss",
+                "required_keywords": [
+                  "间接损失",
+                  "利润损失",
+                  "可得利益"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "breach-002-cp3",
+            "match_text": "存在无上限赔偿、单方无限追责或排除法定责任的约定即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百八十四条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百零六条"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "breach-003",
+      "category": "breach",
+      "title": "解除条件、结算交接明确，分包转包需书面同意",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同未约定解除条件、通知期或通知方式，或赋予一方随时无条件解除权即 fail。",
+        "未约定合同解除后已完成工作如何结算、已付款项如何处理及资料/成果如何交接即 fail。",
+        "未约定是否允许分包、转包及是否需我方书面同意即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "除法定解除情形外，任何一方解除合同应提前__日书面通知对方；因一方违约导致合同解除的，违约方应赔偿守约方损失；合同解除后，双方应在__日内完成已完成工作的计量结算、已付款项的核对返还或抵扣及资料成果交接；未经对方书面同意，任何一方不得将本合同项下全部或部分义务分包、转包或转让。",
+        "b": "任何一方解除合同应提前约定期限书面通知对方，合同解除后双方按已完成工作量结算并完成资料与成果交接；分包或转包须事先取得对方书面同意。",
+        "c": "合同解除后双方按实际完成工作量结算并交接相关资料，涉及分包的应事先取得对方书面同意。"
+      },
+      "basis": "公司规则 · 合同注意事项 八-3、八-4、八-5",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "breach-003-cp1",
+            "match_text": "合同未约定解除条件、通知期或通知方式，或赋予一方随时无条件解除权即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百六十三条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百六十六条"
+              }
+            ],
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "termination_conditions_notice",
+                "required_keywords": [
+                  "解除",
+                  "通知期",
+                  "通知"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "breach-003-cp2",
+            "match_text": "未约定合同解除后已完成工作如何结算、已付款项如何处理及资料/成果如何交接即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百六十三条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百六十六条"
+              }
+            ],
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "post_termination_settlement",
+                "required_keywords": [
+                  "解除",
+                  "结算",
+                  "交接"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "breach-003-cp3",
+            "match_text": "未约定是否允许分包、转包及是否需我方书面同意即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百六十三条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百六十六条"
+              }
+            ],
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "subcontracting_consent",
+                "required_keywords": [
+                  "分包",
+                  "转包"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "dispute-001",
+      "category": "dispute",
+      "title": "适用法律、争议解决方式与管辖地明确且对我方便利",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同未约定适用法律、争议解决方式（诉讼或仲裁）及管辖法院/仲裁机构即 fail。",
+        "同时约定诉讼和仲裁，或管辖法院/仲裁机构约定不明即 fail。",
+        "管辖地/仲裁机构明显不便利我方，或约定违反级别管辖、专属管辖规定即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "本合同的订立、履行、解释及争议解决均适用中华人民共和国法律；因本合同引起的争议，双方应友好协商解决，协商不成的，任何一方均可向合同签订地（我方所在地）有管辖权的人民法院提起诉讼。",
+        "b": "本合同适用中华人民共和国法律；因本合同产生的争议，双方协商不成的，提交【双方确认的我方所在地】有管辖权的人民法院诉讼解决。",
+        "c": "本合同适用中华人民共和国法律，争议协商不成的，任何一方可向有管辖权的人民法院提起诉讼。"
+      },
+      "basis": "公司规则 · 合同注意事项 九-1",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "dispute-001-cp1",
+            "match_text": "合同未约定适用法律、争议解决方式（诉讼或仲裁）及管辖法院/仲裁机构即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民事诉讼法",
+                "article_no": "第三十五条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百零七条"
+              }
+            ],
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "dispute_resolution_jurisdiction",
+                "required_keywords": [
+                  "争议解决",
+                  "管辖",
+                  "仲裁",
+                  "人民法院"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "dispute-001-cp2",
+            "match_text": "同时约定诉讼和仲裁，或管辖法院/仲裁机构约定不明即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民事诉讼法",
+                "article_no": "第三十五条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百零七条"
+              }
+            ]
+          },
+          {
+            "id": "dispute-001-cp3",
+            "match_text": "管辖地/仲裁机构明显不便利我方，或约定违反级别管辖、专属管辖规定即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民事诉讼法",
+                "article_no": "第三十五条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第五百零七条"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "dispute-002",
+      "category": "dispute",
+      "title": "通知送达地址、联系人与送达生效方式明确",
+      "severity": "medium",
+      "enabled": true,
+      "checkpoints": [
+        "合同未载明双方通知送达地址、联系人、电话及电子邮箱即 fail。",
+        "未约定通知送达方式及送达生效时间（如签收、邮件发送成功、短信到达）即 fail。",
+        "未约定送达地址变更通知义务及地址错误、拒收时的视为送达后果即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "concede",
+      "revisions": {
+        "a": "双方在本合同首部列明通知送达地址、联系人、电话及电子邮箱；一方发送至对方上述地址或邮箱的通知，于邮件发送成功之日或签收之日视为送达；送达地址变更应提前书面通知对方，否则按原地址送达即视为有效送达。",
+        "b": "双方以本合同载明的地址、联系人及电子邮箱作为通知送达方式，通知发送至约定邮箱或地址即视为送达，地址变更应及时书面告知对方。",
+        "c": "双方确认本合同首部所列联系人、地址及邮箱为有效通知方式，如有变更以书面方式通知对方。"
+      },
+      "basis": "公司规则 · 合同注意事项 九-2",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "dispute-002-cp1",
+            "match_text": "合同未载明双方通知送达地址、联系人、电话及电子邮箱即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "notice_and_service",
+                "required_keywords": [
+                  "通知",
+                  "送达",
+                  "地址",
+                  "邮箱"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "dispute-002-cp2",
+            "match_text": "未约定通知送达方式及送达生效时间（如签收、邮件发送成功、短信到达）即 fail。"
+          },
+          {
+            "id": "dispute-002-cp3",
+            "match_text": "未约定送达地址变更通知义务及地址错误、拒收时的视为送达后果即 fail。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "dispute-003",
+      "category": "dispute",
+      "title": "合同有效期、续签条件与排他条款明确（不自动续签、排他不过宽）",
+      "severity": "medium",
+      "enabled": true,
+      "checkpoints": [
+        "合同未明确有效期起止日期、到期终止或续签的处理方式即 fail。",
+        "合同约定自动续签但未设置提前书面提醒及任一方可拒绝续签的机制即 fail。",
+        "合同存在排他/独家条款但未限定范围、期限、地域或对价，或排他范围明显过宽即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "legal_confirm",
+      "revisions": {
+        "a": "本合同有效期为自双方签署并盖章之日起至____年__月__日止；合同期满即终止，如需续签应由双方在期满前另行签署书面续签协议，不自动续签；任何排他或独家安排须在本合同附件中明确范围、期限、地域及对价，未经我方商务及法务书面确认不生效。",
+        "b": "本合同有效期以首部约定为准，期满前任何续签须经双方书面确认；如设排他或独家条款，应明确其适用范围、期限并作为独立附件经双方书面确认。",
+        "c": "本合同有效期及续签条件以本条约定为准，期满后双方可协商签署书面续签协议；排他安排以双方书面约定为准。"
+      },
+      "basis": "公司规则 · 合同注意事项 九-3、十一",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "dispute-003-cp1",
+            "match_text": "合同未明确有效期起止日期、到期终止或续签的处理方式即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "contract_term_expiry",
+                "required_keywords": [
+                  "有效期",
+                  "期限",
+                  "终止"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "dispute-003-cp2",
+            "match_text": "合同约定自动续签但未设置提前书面提醒及任一方可拒绝续签的机制即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "renewal_conditions",
+                "required_keywords": [
+                  "续签",
+                  "续约"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "dispute-003-cp3",
+            "match_text": "合同存在排他/独家条款但未限定范围、期限、地域或对价，或排他范围明显过宽即 fail。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "attach-001",
+      "category": "attachments",
+      "title": "附件清单齐全且正文与附件金额、范围、工期一致",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同未列明附件清单（附件名称、份数、页数/版本），或合同提及的附件缺失即 fail。",
+        "正文与附件在金额、范围、工期等关键内容上不一致且未约定优先适用顺序即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "本合同附件清单如下：附件一《____》、附件二《____》……；各附件与本合同正文具有同等法律效力，附件应逐页编号并由双方签字盖章；正文与附件不一致时，除附件经双方明确约定优先适用外，以本合同正文为准。",
+        "b": "本合同附件包括____，附件清单及页数/份数由双方核对确认；附件与正文不一致时以正文为准，但双方明确约定优先适用的附件除外。",
+        "c": "本合同附件以文末所列清单为准，双方确认附件与正文一并签署并具有同等法律效力。"
+      },
+      "basis": "公司规则 · 合同注意事项 十-1、十-2",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "attach-001-cp1",
+            "match_text": "合同未列明附件清单（附件名称、份数、页数/版本），或合同提及的附件缺失即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "attachment_list",
+                "required_keywords": [
+                  "附件清单",
+                  "附件一",
+                  "附件1",
+                  "附件"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "attach-001-cp2",
+            "match_text": "正文与附件在金额、范围、工期等关键内容上不一致且未约定优先适用顺序即 fail。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "attach-002",
+      "category": "attachments",
+      "title": "签字页、骑缝章、日期与盖章位置规范且不漏签漏盖",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同未设置签字盖章页，或签字页缺少双方名称、签字/盖章位置、签署日期即 fail。",
+        "未约定骑缝章、页码编号或附件签署方式，导致合同及附件存在漏签漏盖风险即 fail。",
+        "合同最后一页及所有附件未签字盖章或仅盖单方章即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "本合同及全部附件由双方法定代表人或授权代表签字并加盖公章或合同专用章，签署日期以最后一方签署日期为准；合同及附件应加盖骑缝章并连续编号，最后一页及所有附件不得漏签漏盖。",
+        "b": "本合同及附件由双方签字并盖章后生效，双方应核对末页及附件签署页完整、日期填写齐全，并加盖骑缝章。",
+        "c": "本合同及附件经双方签字盖章后生效，双方应确保签署页及附件签署完整。"
+      },
+      "basis": "公司规则 · 合同注意事项 十-3、十-4",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "attach-002-cp1",
+            "match_text": "合同未设置签字盖章页，或签字页缺少双方名称、签字/盖章位置、签署日期即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百九十条"
+              }
+            ],
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "signature_page",
+                "required_keywords": [
+                  "签字",
+                  "盖章",
+                  "签署日期"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "attach-002-cp2",
+            "match_text": "未约定骑缝章、页码编号或附件签署方式，导致合同及附件存在漏签漏盖风险即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百九十条"
+              }
+            ]
+          },
+          {
+            "id": "attach-002-cp3",
+            "match_text": "合同最后一页及所有附件未签字盖章或仅盖单方章即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百九十条"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "attach-003",
+      "category": "attachments",
+      "title": "正文与附件金额、范围、工期一致性核对",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "正文与附件所载合同金额、含税/不含税口径或分项金额不一致即 fail。",
+        "正文与附件所载服务范围、交付清单或数量不一致即 fail。",
+        "正文与附件所载工期、交付节点或验收期限不一致即 fail。",
+        "正文与附件不一致且未约定优先适用顺序即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "本合同正文与各附件所载金额、服务范围、交付清单及工期应当一致；如附件与正文存在不一致，以本合同正文为准，但双方在补充协议中明确变更的事项按其约定执行。",
+        "b": "双方确认正文与附件在金额、范围及工期上保持一致；如出现不一致，除双方另有书面约定外，以正文为准。",
+        "c": "正文与附件不一致时，双方以书面确认的文本为准，并在签署前核对金额、范围及工期一致。"
+      },
+      "basis": "公司规则 · 合同注意事项 十-2、一-4",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "attach-003-cp1",
+            "match_text": "正文与附件所载合同金额、含税/不含税口径或分项金额不一致即 fail。"
+          },
+          {
+            "id": "attach-003-cp2",
+            "match_text": "正文与附件所载服务范围、交付清单或数量不一致即 fail。"
+          },
+          {
+            "id": "attach-003-cp3",
+            "match_text": "正文与附件所载工期、交付节点或验收期限不一致即 fail。"
+          },
+          {
+            "id": "attach-003-cp4",
+            "match_text": "正文与附件不一致且未约定优先适用顺序即 fail。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "nego-001",
+      "category": "negotiation",
+      "title": "整体约60%偏向我方且不设苛刻、显失公平条款",
+      "severity": "medium",
+      "enabled": true,
+      "checkpoints": [
+        "合同条款整体明显偏向对方，我方核心利益（付款、验收、知识产权、违约责任）无保障即 fail。",
+        "合同存在明显苛刻、显失公平或对方明显无法接受的条款即 fail。",
+        "合同权利义务分配未体现约60%偏向我方的平衡尺度，或存在单方不合理权利即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "priority",
+      "revisions": {
+        "a": "双方确认本合同条款系经充分协商后确定，双方权利义务基本对等；任何一方不得以格式条款不合理地免除或减轻自身责任、加重对方责任或限制对方主要权利。",
+        "b": "本合同条款由双方协商确定，双方应按公平、诚信原则履行；涉及己方主要权利的格式条款应以显著方式提示对方注意并予以说明。",
+        "c": "本合同条款以双方协商一致为基础，未尽事宜按法律规定及诚信原则处理。"
+      },
+      "basis": "公司规则 · 合同注意事项 一-3、十一",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "nego-001-cp1",
+            "match_text": "合同条款整体明显偏向对方，我方核心利益（付款、验收、知识产权、违约责任）无保障即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百九十六条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百九十七条"
+              }
+            ]
+          },
+          {
+            "id": "nego-001-cp2",
+            "match_text": "合同存在明显苛刻、显失公平或对方明显无法接受的条款即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百九十六条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百九十七条"
+              }
+            ]
+          },
+          {
+            "id": "nego-001-cp3",
+            "match_text": "合同权利义务分配未体现约60%偏向我方的平衡尺度，或存在单方不合理权利即 fail。",
+            "legal_basis_refs": [
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百九十六条"
+              },
+              {
+                "law_name": "中华人民共和国民法典",
+                "article_no": "第四百九十七条"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "nego-002",
+      "category": "negotiation",
+      "title": "四档谈判尺度落地与必须坚持项不得让步",
+      "severity": "medium",
+      "enabled": true,
+      "checkpoints": [
+        "必须坚持项（主体名称正确、金额与付款节点清楚、验收标准明确、知识产权归属清楚、保密与数据安全、赔偿上限、争议管辖）任一被要求让步或删除即 fail。",
+        "重点争取项（付款比例与期限、逾期付款责任、验收整改次数、违约金对等、解除后结算）未争取直接接受对方方案即 fail。",
+        "可让步项（通知方式、轻微期限、格式性条款、非核心配合义务）过度消耗谈判资源或未换取对价即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "本合同涉及主体名称、金额与付款节点、验收标准、知识产权归属、保密与数据安全、赔偿上限及争议管辖的条款，须按双方明确约定执行，未经我方书面确认不得变更或让步；其他条款以双方书面约定为准。",
+        "b": "本合同核心条款（金额、付款、验收、知识产权、保密、赔偿上限及争议解决）以正文及附件明确约定为准，任何变更须经双方书面确认。",
+        "c": "本合同条款以双方签署的书面文本为准，合同变更须经双方书面确认。"
+      },
+      "basis": "公司规则 · 合同注意事项 十一（谈判尺度）",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "nego-002-cp1",
+            "match_text": "必须坚持项（主体名称正确、金额与付款节点清楚、验收标准明确、知识产权归属清楚、保密与数据安全、赔偿上限、争议管辖）任一被要求让步或删除即 fail。"
+          },
+          {
+            "id": "nego-002-cp2",
+            "match_text": "重点争取项（付款比例与期限、逾期付款责任、验收整改次数、违约金对等、解除后结算）未争取直接接受对方方案即 fail。"
+          },
+          {
+            "id": "nego-002-cp3",
+            "match_text": "可让步项（通知方式、轻微期限、格式性条款、非核心配合义务）过度消耗谈判资源或未换取对价即 fail。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "nego-003",
+      "category": "negotiation",
+      "title": "需商务/法务确认事项强制升级（模板锁定、排他、无上限赔偿、源代码、数据出境）",
+      "severity": "low",
+      "enabled": true,
+      "checkpoints": [
+        "合同出现模板锁定条款改动、排他条款、无上限赔偿、源代码交付或数据出境任一项时，未标记需商务或法务确认即 fail。",
+        "合同存在自动续签、续签条件不明或排他范围/期限过宽而未提示升级确认即 fail。",
+        "需确认事项未记录确认人及确认意见即视为未完成确认即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "legal_confirm",
+      "revisions": {
+        "a": "本合同涉及模板锁定条款变更、排他安排、无上限赔偿、源代码交付或数据出境的事项，须经双方商务及法务书面确认后方可生效；合同有效期届满前，任何续签须经双方另行签署书面协议，不自动续签。",
+        "b": "涉及模板锁定条款调整、排他条款、无上限赔偿、源代码交付或数据出境的事项，应经我方商务及法务确认并在合同或补充协议中明确约定；合同续签以双方书面确认为准。",
+        "c": "本合同有效期及续签条件以本合同约定为准，涉及排他、源代码交付或数据出境的安排应经双方书面确认。"
+      },
+      "basis": "公司规则 · 合同注意事项 十一（谈判尺度）",
+      "contractTypes": [
+        "*"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "nego-003-cp1",
+            "match_text": "合同出现模板锁定条款改动、排他条款、无上限赔偿、源代码交付或数据出境任一项时，未标记需商务或法务确认即 fail。"
+          },
+          {
+            "id": "nego-003-cp2",
+            "match_text": "合同存在自动续签、续签条件不明或排他范围/期限过宽而未提示升级确认即 fail。"
+          },
+          {
+            "id": "nego-003-cp3",
+            "match_text": "需确认事项未记录确认人及确认意见即视为未完成确认即 fail。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "bim-001",
+      "category": "bim_special",
+      "title": "BIM 模型精度等级、建模深度与审查要求明确",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同未约定模型精度等级（如 LOD/LOI 或项目精度标准）或建模深度、构件范围即 fail。",
+        "合同未约定成果审查要求、审查轮次或修改范围即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "乙方按附件《BIM 模型精度标准》约定的精度等级、建模深度和构件范围提交模型；未列入约定的建模内容不属于乙方服务范围。甲方应在收到模型后约定期限内完成审查并一次性提出书面修改意见，乙方按书面意见修改至符合约定精度标准。",
+        "b": "乙方按双方确认的精度标准及建模深度提交模型，甲方审查意见应具体明确并符合约定精度要求；超出约定精度或范围的要求，双方按书面变更程序确认工作量和费用。",
+        "c": "乙方按国家及行业通行的 BIM 建模精度标准及双方确认的交付清单提交模型，具体精度要求以附件记载为准。"
+      },
+      "basis": "公司规则 · 合同注意事项 三-2",
+      "contractTypes": [
+        "bim_consulting"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "bim-001-cp1",
+            "match_text": "合同未约定模型精度等级（如 LOD/LOI 或项目精度标准）或建模深度、构件范围即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "bim_precision",
+                "required_keywords": [
+                  "精度",
+                  "LOD",
+                  "LOI",
+                  "建模深度"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "bim-001-cp2",
+            "match_text": "合同未约定成果审查要求、审查轮次或修改范围即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "bim_review_requirement",
+                "required_keywords": [
+                  "审查",
+                  "审核",
+                  "复核"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "bim-002",
+      "category": "bim_special",
+      "title": "BIM 交付格式、提交平台、文件命名与版本管理明确",
+      "severity": "medium",
+      "enabled": true,
+      "checkpoints": [
+        "合同未明确交付文件格式（如 IFC/RVT/DWG 等）或提交平台/传输方式即 fail。",
+        "合同未明确文件命名规则、版本号或成果归档与移交要求即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "priority",
+      "revisions": {
+        "a": "乙方按附件约定以【IFC/RVT/DWG 等】格式提交模型及成果，并通过双方确认的项目协同平台或指定传输方式交付；成果文件应按约定规则命名并标注版本号，版本更新应保留变更记录并书面通知甲方。",
+        "b": "乙方按双方确认的文件格式和提交方式交付成果，文件命名及版本号应清晰可辨，交付记录以平台记录或双方签收记录为准。",
+        "c": "乙方按双方认可的文件格式提交成果，文件命名与版本以双方确认的交付记录为准。"
+      },
+      "basis": "公司规则 · 合同注意事项 三-2",
+      "contractTypes": [
+        "bim_consulting"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "bim-002-cp1",
+            "match_text": "合同未明确交付文件格式（如 IFC/RVT/DWG 等）或提交平台/传输方式即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "bim_delivery_format_platform",
+                "required_keywords": [
+                  "格式",
+                  "IFC",
+                  "RVT",
+                  "DWG",
+                  "提交平台"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "bim-002-cp2",
+            "match_text": "合同未明确文件命名规则、版本号或成果归档与移交要求即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "bim_naming_versioning",
+                "required_keywords": [
+                  "命名",
+                  "版本",
+                  "归档"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "bim-003",
+      "category": "bim_special",
+      "title": "BIM 交付清单、提交节点与成果确认流程明确",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同未列明交付清单/成果明细（模型、碰撞报告、图纸、计算书等）即 fail。",
+        "合同未明确各阶段提交节点、里程碑与成果确认流程即 fail。",
+        "审查修改轮次及超出轮次的处理方式未约定即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "乙方按附件《BIM 交付清单》列明的成果（如各专业模型、碰撞检查报告、工程量清单、图纸及计算书等）及提交节点交付；甲方应在收到成果后约定期限内完成审查并书面确认，审查修改轮次以约定为限，超出轮次的新增要求按变更程序处理。",
+        "b": "乙方按双方确认的交付清单及提交节点提交成果，甲方按约定流程审查并反馈书面意见，修改轮次在合同中明确，超出部分双方书面确认。",
+        "c": "乙方按附件交付清单及节点提交成果，双方按约定流程完成审查确认，具体成果范围以清单记载为准。"
+      },
+      "basis": "公司规则 · 合同注意事项 三-2",
+      "contractTypes": [
+        "bim_consulting"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "bim-003-cp1",
+            "match_text": "合同未列明交付清单/成果明细（模型、碰撞报告、图纸、计算书等）即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "bim_deliverable_list",
+                "required_keywords": [
+                  "交付清单",
+                  "成果清单",
+                  "模型",
+                  "碰撞"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "bim-003-cp2",
+            "match_text": "合同未明确各阶段提交节点、里程碑与成果确认流程即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "bim_submission_milestones",
+                "required_keywords": [
+                  "提交节点",
+                  "里程碑",
+                  "交付时间"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "bim-003-cp3",
+            "match_text": "审查修改轮次及超出轮次的处理方式未约定即 fail。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "bim-004",
+      "category": "bim_special",
+      "title": "BIM 驻场/配合方式、人员与费用承担明确",
+      "severity": "medium",
+      "enabled": true,
+      "checkpoints": [
+        "合同未明确是否驻场、驻场地点、频次、时长及配合方式即 fail。",
+        "合同未明确驻场人员资质/数量或甲方接口人及配合时限即 fail。",
+        "合同未明确差旅/驻场费用承担与超出约定配合的工作量计价即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "priority",
+      "revisions": {
+        "a": "双方确认乙方是否驻场及驻场地点、频次、时长和配合方式以附件约定为准；乙方按约定配备符合资质的驻场人员，甲方应指定接口人并在约定期限内响应配合事项；驻场产生的差旅、住宿等费用由【甲方/乙方】承担，超出约定驻场或配合范围的工作按变更程序确认费用。",
+        "b": "乙方按合同约定的方式提供驻场或远程配合服务，驻场地点、频次及人员由双方书面确认；因甲方要求增加的驻场或配合工作，费用及工期按变更程序调整。",
+        "c": "乙方按双方约定的方式配合甲方工作，具体驻场安排及费用承担以合同附件为准。"
+      },
+      "basis": "公司规则 · 合同注意事项 三-2",
+      "contractTypes": [
+        "bim_consulting"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "bim-004-cp1",
+            "match_text": "合同未明确是否驻场、驻场地点、频次、时长及配合方式即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "bim_onsite_cooperation",
+                "required_keywords": [
+                  "驻场",
+                  "配合"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "bim-004-cp2",
+            "match_text": "合同未明确驻场人员资质/数量或甲方接口人及配合时限即 fail。"
+          },
+          {
+            "id": "bim-004-cp3",
+            "match_text": "合同未明确差旅/驻场费用承担与超出约定配合的工作量计价即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "bim_onsite_cost",
+                "required_keywords": [
+                  "差旅",
+                  "费用承担"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "software-001",
+      "category": "software_special",
+      "title": "软件功能清单、需求规格与功能边界明确",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同未附功能清单或需求规格说明书，或未列明功能模块及范围边界即 fail。",
+        "合同未明确不包含的功能、第三方接口、数据前提及甲方配合事项即 fail。",
+        "合同以「按甲方要求开发全部功能」等无限范围表述约定开发内容即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "乙方开发范围以本合同附件《功能清单及需求规格说明书》列明的功能模块、接口及交付内容为限；清单未列明的功能、第三方系统改造及甲方配合事项不属于乙方义务，确需增加的按变更程序书面确认并调整价款和工期。",
+        "b": "乙方按双方确认的功能清单及需求规格说明书完成开发，未列明的功能需求不包含在本合同范围内，双方可通过书面变更确认新增需求。",
+        "c": "乙方按本合同附件功能清单完成开发，功能范围以附件记载为准，新增需求双方签订书面补充协议确认。"
+      },
+      "basis": "公司规则 · 合同注意事项 三-3",
+      "contractTypes": [
+        "software_development"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "software-001-cp1",
+            "match_text": "合同未附功能清单或需求规格说明书，或未列明功能模块及范围边界即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "software_feature_list",
+                "required_keywords": [
+                  "功能清单",
+                  "需求规格",
+                  "功能模块"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "software-001-cp2",
+            "match_text": "合同未明确不包含的功能、第三方接口、数据前提及甲方配合事项即 fail。"
+          },
+          {
+            "id": "software-001-cp3",
+            "match_text": "合同以「按甲方要求开发全部功能」等无限范围表述约定开发内容即 fail。",
+            "checker": {
+              "key": "wording.prohibited",
+              "params": {
+                "terms": [
+                  "按甲方要求开发全部",
+                  "以甲方要求为准",
+                  "甲方可随时增加功能"
+                ],
+                "match": "substring"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "software-002",
+      "category": "software_special",
+      "title": "软件性能要求与上线时间/里程碑明确",
+      "severity": "medium",
+      "enabled": true,
+      "checkpoints": [
+        "合同未约定性能指标（如并发用户数、响应时间、可用性、兼容运行环境等）即 fail。",
+        "合同未明确上线时间/关键里程碑及上线前置条件（如甲方环境准备、数据准备、第三方接口就绪）即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "priority",
+      "revisions": {
+        "a": "乙方交付的软件应满足附件《性能指标与运行环境》约定的并发数、响应时间、可用性及兼容性要求；项目计划以附件《上线计划》为准，乙方应于____年__月__日前完成上线，因甲方环境、数据或第三方接口未就绪导致延期的，上线时间相应顺延。",
+        "b": "软件性能应达到合同附件约定的指标要求，运行环境及上线时间在项目计划中明确；因甲方原因或第三方原因导致上线延期的，双方书面确认顺延。",
+        "c": "乙方按合同及附件约定的性能要求和上线计划交付软件，具体指标与时间节点以附件为准。"
+      },
+      "basis": "公司规则 · 合同注意事项 三-3",
+      "contractTypes": [
+        "software_development"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "software-002-cp1",
+            "match_text": "合同未约定性能指标（如并发用户数、响应时间、可用性、兼容运行环境等）即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "software_performance",
+                "required_keywords": [
+                  "性能",
+                  "并发",
+                  "响应时间",
+                  "可用性"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "software-002-cp2",
+            "match_text": "合同未明确上线时间/关键里程碑及上线前置条件（如甲方环境准备、数据准备、第三方接口就绪）即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "software_launch_schedule",
+                "required_keywords": [
+                  "上线时间",
+                  "上线节点",
+                  "里程碑"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "software-003",
+      "category": "software_special",
+      "title": "软件培训、运维期限与服务标准明确",
+      "severity": "medium",
+      "enabled": true,
+      "checkpoints": [
+        "合同未约定培训对象、培训内容、课时/场次及培训方式即 fail。",
+        "合同未明确运维/质保期限、起算点、服务范围、响应时效及超出范围的处理即 fail。",
+        "合同未区分免费质保期与有偿运维服务，或运维费用承担不明即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "priority",
+      "revisions": {
+        "a": "乙方应在系统上线前向甲方提供不少于__场、每场不少于__课时的操作及管理员培训，并提供培训文档；免费质保/运维期自项目验收合格之日起__个月，期内乙方提供故障响应及修复服务并按约定时限响应，质保期满后的运维服务范围、期限及费用由双方另行签订书面协议确认。",
+        "b": "乙方应按约定为甲方提供系统操作培训及文档，并在质保期内提供运维支持；质保期自验收合格之日起计算，响应时效及服务范围以合同约定为准，期满后运维另行签订书面协议。",
+        "c": "乙方按合同约定提供培训和质保期内运维服务，培训和运维的具体内容及期限以本条约定为准。"
+      },
+      "basis": "公司规则 · 合同注意事项 三-3",
+      "contractTypes": [
+        "software_development"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "software-003-cp1",
+            "match_text": "合同未约定培训对象、培训内容、课时/场次及培训方式即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "software_training",
+                "required_keywords": [
+                  "培训"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "software-003-cp2",
+            "match_text": "合同未明确运维/质保期限、起算点、服务范围、响应时效及超出范围的处理即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "software_maintenance",
+                "required_keywords": [
+                  "运维",
+                  "质保",
+                  "响应"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "software-003-cp3",
+            "match_text": "合同未区分免费质保期与有偿运维服务，或运维费用承担不明即 fail。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "software-004",
+      "category": "software_special",
+      "title": "软件验收测试标准、缺陷整改与上线验收流程明确",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同未约定验收测试标准、测试用例/测试环境及通过标准即 fail。",
+        "合同未约定缺陷分级、整改期限及复验流程即 fail。",
+        "合同未明确上线验收、试运行期限及上线后验收确认方式即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "项目验收按附件《验收测试方案》执行，测试内容包括功能、性能、安全及接口测试，测试通过标准以约定用例全部通过为准；发现的缺陷按严重程度分级并在约定期限内整改、复验；上线后试运行__日无重大缺陷的，双方签署最终验收确认书。",
+        "b": "乙方提交验收申请及测试报告后，双方按合同及附件约定的测试标准进行验收；验收不合格的缺陷由乙方在约定期限内整改并申请复验，试运行期满且符合约定标准的视为验收合格。",
+        "c": "双方按合同及附件约定的验收标准对软件进行测试和验收，验收中发现的问题由乙方整改后复验。"
+      },
+      "basis": "公司规则 · 合同注意事项 三-3",
+      "contractTypes": [
+        "software_development"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "software-004-cp1",
+            "match_text": "合同未约定验收测试标准、测试用例/测试环境及通过标准即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "software_acceptance_test",
+                "required_keywords": [
+                  "验收测试",
+                  "测试标准",
+                  "测试用例"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "software-004-cp2",
+            "match_text": "合同未约定缺陷分级、整改期限及复验流程即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "software_defect_rectification",
+                "required_keywords": [
+                  "缺陷",
+                  "整改",
+                  "复验"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "software-004-cp3",
+            "match_text": "合同未明确上线验收、试运行期限及上线后验收确认方式即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "software_launch_acceptance",
+                "required_keywords": [
+                  "上线验收",
+                  "试运行",
+                  "初验",
+                  "终验"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "procure-001",
+      "category": "procurement_special",
+      "title": "采购标的、规格型号、数量与质量标准明确",
+      "severity": "high",
+      "enabled": true,
+      "checkpoints": [
+        "合同未列明采购标的名称、规格型号、技术参数、数量及计量单位即 fail。",
+        "合同未明确质量标准、验收依据、包装及运输要求即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "must_hold",
+      "revisions": {
+        "a": "本合同采购标的的名称、规格型号、技术参数、数量及单位以附件《采购清单》为准；质量标准应符合国家/行业标准及附件约定，包装和运输应满足标的防护及交付要求，不符合约定的甲方有权拒收并要求更换。",
+        "b": "乙方按合同及附件采购清单约定供应货物，货物规格、数量及质量标准以清单及质量标准条款为准，包装运输应保证货物完好送达。",
+        "c": "本合同采购标的的名称、规格、数量及质量标准以合同及附件记载为准，双方按约交付和接收。"
+      },
+      "basis": "公司规则 · 合同注意事项 三-1、五-2",
+      "contractTypes": [
+        "procurement"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "procure-001-cp1",
+            "match_text": "合同未列明采购标的名称、规格型号、技术参数、数量及计量单位即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "procurement_subject",
+                "required_keywords": [
+                  "标的",
+                  "规格",
+                  "型号",
+                  "数量"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "procure-001-cp2",
+            "match_text": "合同未明确质量标准、验收依据、包装及运输要求即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "procurement_quality",
+                "required_keywords": [
+                  "质量标准",
+                  "包装",
+                  "运输"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "procure-002",
+      "category": "procurement_special",
+      "title": "采购交货、风险转移、质保期与售后责任明确",
+      "severity": "medium",
+      "enabled": true,
+      "checkpoints": [
+        "合同未明确交货时间、交货地点、交货方式及运费/装卸费承担即 fail。",
+        "合同未明确货物风险转移时点及到货检验期限即 fail。",
+        "合同未明确质保期及起算点、售后响应及备件供应责任即 fail。"
+      ],
+      "tiers": [
+        "must_hold",
+        "priority",
+        "concede"
+      ],
+      "defaultTier": "priority",
+      "revisions": {
+        "a": "乙方应于约定期限内将货物送至甲方指定地点，运费及装卸费由【乙方】承担；货物毁损、灭失风险自甲方签收并验收合格之日起转移；质保期自验收合格之日起计算，质保期内出现质量问题乙方应在约定时限内响应并免费维修或更换，并保证备件供应。",
+        "b": "乙方按合同约定的时间、地点交付货物，货物风险自交付并经甲方签收时转移；质保期自验收合格之日起计算，质保期内乙方按约定提供售后维修或更换服务。",
+        "c": "双方按合同约定的交货时间、地点交付货物，风险转移及质保售后责任以本条约定为准。"
+      },
+      "basis": "公司规则 · 合同注意事项 五-1、五-2",
+      "contractTypes": [
+        "procurement"
+      ],
+      "roles": [
+        "*"
+      ],
+      "_desktop": {
+        "checkpoints": [
+          {
+            "id": "procure-002-cp1",
+            "match_text": "合同未明确交货时间、交货地点、交货方式及运费/装卸费承担即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "procurement_delivery",
+                "required_keywords": [
+                  "交货",
+                  "交货地点",
+                  "交货时间"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "procure-002-cp2",
+            "match_text": "合同未明确货物风险转移时点及到货检验期限即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "procurement_risk_inspection",
+                "required_keywords": [
+                  "风险转移",
+                  "到货",
+                  "检验"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          },
+          {
+            "id": "procure-002-cp3",
+            "match_text": "合同未明确质保期及起算点、售后响应及备件供应责任即 fail。",
+            "checker": {
+              "key": "clause.presence",
+              "params": {
+                "topic": "procurement_warranty_after_sales",
+                "required_keywords": [
+                  "质保",
+                  "售后",
+                  "备件"
+                ],
+                "fail_if": "none_found"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
