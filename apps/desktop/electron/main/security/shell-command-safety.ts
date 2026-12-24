@@ -31,6 +31,13 @@ const DISK_DESTRUCTION =
   /(^|[\s;|&])mkfs(?:\.\w+)?(\s|$)|(^|[\s;|&])format\s+[A-Za-z]:(\s|$)|(^|[\s;|&])dd\s[^\n|;&]*\bof=\/dev\//i;
 const HIGH_RISK_COMMAND =
   /\b(reg\s+add\b[^\n]*CurrentVersion[\\/]+Run|schtasks\s+\/create\b|sc\s+create\b|cmdkey\b|vaultcmd\b)|id_rsa|id_ed25519|\.ssh[\\/]|\.aws[\\/]|\.gnupg[\\/]/i;
+const RAW_GIT_PUSH =
+  /(?:^|[^A-Za-z0-9_])git(?:\.exe|\.cmd)?\b[^\n;&|]*\bpush\b/i;
+const RAW_GIT_RESET_HARD =
+  /(?:^|[^A-Za-z0-9_])git(?:\.exe|\.cmd)?\b[^\n;&|]*\breset\b[^\n;&|]*--hard\b/i;
+const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const SHELL_INTERPRETERS = new Set(['bash', 'sh', 'zsh', 'dash', 'cmd', 'powershell', 'pwsh']);
+const MAX_SHELL_DEPTH = 8;
 
 function tokenize(command: string): string[] {
   const tokens: string[] = [];
@@ -111,20 +118,219 @@ function splitCommandSegments(command: string): string[][] {
   return segments;
 }
 
+/**
+ * Conservative raw tokenization that ignores quote boundaries so nested
+ * `bash -c '...'` / `cmd /c "..."` payloads are still scanned for catastrophic
+ * commands and raw git push/reset patterns.
+ */
+function rawCommandSegments(command: string): string[][] {
+  const segments: string[][] = [];
+  let tokens: string[] = [];
+  let current = '';
+  const pushToken = (): void => {
+    if (current) {
+      tokens.push(current);
+      current = '';
+    }
+  };
+  const pushSegment = (): void => {
+    pushToken();
+    if (tokens.length > 0) {
+      segments.push(tokens);
+      tokens = [];
+    }
+  };
+  for (const char of command) {
+    const isSegmentBreak = char === ';'
+      || char === '|'
+      || char === '&'
+      || char === '('
+      || char === ')'
+      || char === '`'
+      || char === '\n'
+      || char === '\r';
+    if (isSegmentBreak) {
+      pushSegment();
+      continue;
+    }
+    if (/\s/.test(char) || char === '"' || char === "'" || char === '<' || char === '>') {
+      pushToken();
+      continue;
+    }
+    current += char;
+  }
+  pushSegment();
+  return segments;
+}
+
 function tokenBaseName(token: string): string {
   const cleaned = token.replace(/^["']|["']$/g, '');
   const base = cleaned.split(/[\\/]/).pop() ?? cleaned;
   return base.toLowerCase().replace(/\.(?:exe|cmd)$/i, '');
 }
 
-function findGitIndex(tokens: string[]): number {
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index];
-    if (index === 0 || /[\\/]/.test(token)) {
-      if (tokenBaseName(token) === 'git') return index;
+function skipWrapperOptions(tokens: string[], valueFlags: Set<string>): string[] {
+  let rest = tokens;
+  while (rest.length > 0) {
+    const token = rest[0];
+    if (token === '--') return rest.slice(1);
+    if (!token.startsWith('-')) break;
+    const lower = token.toLowerCase();
+    rest = rest.slice(1);
+    if (valueFlags.has(lower) && rest.length > 0) rest = rest.slice(1);
+  }
+  return rest;
+}
+
+/** Remove leading env assignments and common wrapper commands. */
+function unwrapCommandTokens(input: string[]): string[] {
+  let current = input.slice();
+  for (let guard = 0; guard < 12 && current.length > 0; guard += 1) {
+    let changed = false;
+    while (current.length > 0 && ENV_ASSIGNMENT.test(current[0])) {
+      current = current.slice(1);
+      changed = true;
+    }
+    if (current.length === 0) return current;
+    const name = tokenBaseName(current[0]);
+    if (name === 'env') {
+      current = current.slice(1);
+      while (current.length > 0) {
+        const token = current[0];
+        if (token === '--') {
+          current = current.slice(1);
+          break;
+        }
+        if (ENV_ASSIGNMENT.test(token)) {
+          current = current.slice(1);
+          continue;
+        }
+        if (token.startsWith('-')) {
+          const lower = token.toLowerCase();
+          current = current.slice(1);
+          if ((lower === '-u' || lower === '--unset') && current.length > 0) {
+            current = current.slice(1);
+          }
+          continue;
+        }
+        break;
+      }
+      changed = true;
+      continue;
+    }
+    if (name === 'command' || name === 'exec' || name === 'nohup' || name === 'busybox') {
+      current = current.slice(1);
+      if (name === 'busybox') {
+        while (current.length > 0 && current[0].startsWith('-')) current = current.slice(1);
+      } else {
+        current = skipWrapperOptions(current, new Set());
+      }
+      changed = true;
+      continue;
+    }
+    if (name === 'sudo') {
+      current = skipWrapperOptions(
+        current.slice(1),
+        new Set([
+          '-u', '--user', '-g', '--group', '-c', '--close-from',
+          '-h', '--host', '-p', '--prompt', '-r', '--role',
+          '-t', '--type', '-U', '--other-user',
+        ]),
+      );
+      changed = true;
+      continue;
+    }
+    if (name === 'timeout') {
+      let rest = skipWrapperOptions(
+        current.slice(1),
+        new Set(['-s', '--signal', '-k', '--kill-after']),
+      );
+      if (rest.length > 0) rest = rest.slice(1);
+      current = rest;
+      changed = true;
+      continue;
+    }
+    if (name === 'nice') {
+      current = skipWrapperOptions(current.slice(1), new Set(['-n', '--adjustment']));
+      changed = true;
+      continue;
+    }
+    if (name === 'npx') {
+      current = skipWrapperOptions(
+        current.slice(1),
+        new Set(['-p', '--package', '-c', '--call']),
+      );
+      changed = true;
+      continue;
+    }
+    if (name === 'pnpm' || name === 'npm') {
+      let execIndex = 1;
+      while (execIndex < current.length && current[execIndex].startsWith('-')) execIndex += 1;
+      if (execIndex < current.length && current[execIndex].toLowerCase() === 'exec') {
+        current = skipWrapperOptions(
+          current.slice(execIndex + 1),
+          new Set(['-p', '--package', '-c', '--call']),
+        );
+        changed = true;
+        continue;
+      }
+    }
+    if (!changed) break;
+  }
+  return current;
+}
+
+/**
+ * Normalize a segment to its effective command tokens. Also collapses an
+ * unquoted Windows executable path containing spaces (for example
+ * `C:/Program Files/Git/bin/git.exe status`) into the executable token.
+ */
+function normalizeCommandTokens(tokens: string[]): string[] {
+  const current = unwrapCommandTokens(tokens);
+  if (current.length === 0) return current;
+  if (/[\\/]/.test(current[0]) && !/\.(?:exe|cmd)$/i.test(current[0])) {
+    const exeIndex = current.findIndex(
+      (token, index) => index > 0 && /\.(?:exe|cmd)$/i.test(token),
+    );
+    if (exeIndex > 0) return current.slice(exeIndex);
+  }
+  return current;
+}
+
+function extractShellPayload(tokens: string[]): string | null {
+  const commandName = tokenBaseName(tokens[0] ?? '');
+  if (!SHELL_INTERPRETERS.has(commandName)) return null;
+  const args = tokens.slice(1);
+  if (commandName === 'cmd') {
+    for (let index = 0; index < args.length; index += 1) {
+      const lower = args[index].toLowerCase();
+      if (lower === '/c' || lower === '/k') {
+        const payload = args.slice(index + 1).join(' ').trim();
+        return payload || null;
+      }
+    }
+    return null;
+  }
+  if (commandName === 'powershell' || commandName === 'pwsh') {
+    for (let index = 0; index < args.length; index += 1) {
+      const lower = args[index].toLowerCase();
+      if (lower === '-c' || lower === '-command') {
+        const payload = args.slice(index + 1).join(' ').trim();
+        return payload || null;
+      }
+      if (lower === '-encodedcommand' || lower === '-enc') return null;
+    }
+    return null;
+  }
+  for (let index = 0; index < args.length; index += 1) {
+    const token = args[index];
+    const lower = token.toLowerCase();
+    if (lower === '-c' || /^-[a-z]*c[a-z]*$/i.test(token)) {
+      const payload = args.slice(index + 1).join(' ').trim();
+      return payload || null;
     }
   }
-  return -1;
+  return null;
 }
 
 interface RmArguments {
@@ -166,11 +372,31 @@ function analyzeRmArguments(args: string[]): RmArguments {
   return { recursive, force, operands };
 }
 
+function analyzeRdArguments(args: string[]): { recursive: boolean; force: boolean; operands: string[] } {
+  let recursive = false;
+  let force = false;
+  const operands: string[] = [];
+  for (const token of args) {
+    const lower = token.toLowerCase();
+    if (lower === '/s' || lower === '-s') {
+      recursive = true;
+      continue;
+    }
+    if (lower === '/q' || lower === '-q') {
+      force = true;
+      continue;
+    }
+    if (/^\/[a-z]+$/i.test(token) || /^-[a-z]+$/i.test(token)) continue;
+    operands.push(token);
+  }
+  return { recursive, force, operands };
+}
+
 function isRootTarget(token: string): boolean {
   const value = token.replace(/^["']|["']$/g, '');
   if (!value) return false;
   if (/^[\\/]+\*?$/.test(value)) return true;
-  if (/^~[\\/]?\*?$/.test(value)) return true;
+  if (/^~[^\\/]*[\\/]?\*?$/.test(value)) return true;
   if (/^\$\{?HOME\}?[\\/]?\*?$/i.test(value)) return true;
   if (/^%USERPROFILE%[\\/]?\*?$/i.test(value)) return true;
   if (/^[a-z]:[\\/]*\*?$/i.test(value)) return true;
@@ -187,43 +413,101 @@ interface DangerousAnalysis {
   hasGit: boolean;
 }
 
-function analyzeDangerousCommand(command: string): DangerousAnalysis {
-  let denyReason: string | undefined;
-  let highRiskReason: string | undefined;
-  let hasGit = false;
+function applyRawFallbacks(command: string, result: DangerousAnalysis): void {
   const noteDeny = (reason: string): void => {
-    if (!denyReason) denyReason = reason;
+    if (!result.denyReason) result.denyReason = reason;
   };
   const noteHighRisk = (reason: string): void => {
-    if (!highRiskReason) highRiskReason = reason;
+    if (!result.highRiskReason) result.highRiskReason = reason;
+  };
+
+  if (RAW_GIT_PUSH.test(command)) noteHighRisk('Git 远端写操作需要高危确认');
+  if (RAW_GIT_RESET_HARD.test(command)) noteHighRisk('Git reset --hard 需要高危确认');
+
+  for (const tokens of rawCommandSegments(command)) {
+    for (let index = 0; index < tokens.length; index += 1) {
+      const name = tokenBaseName(tokens[index]);
+      const args = tokens.slice(index + 1);
+      if (name === 'rm') {
+        const parsed = analyzeRmArguments(args);
+        if (parsed.recursive && parsed.force && parsed.operands.some(isRootTarget)) {
+          noteDeny('灾难性磁盘或根目录破坏命令');
+        }
+      } else if (name === 'rd' || name === 'rmdir') {
+        const parsed = analyzeRdArguments(args);
+        if (parsed.recursive && parsed.force && parsed.operands.some(isRootTarget)) {
+          noteDeny('灾难性磁盘或根目录破坏命令');
+        }
+      } else if (name === 'format') {
+        if (args.some(isDriveRootArgument)) noteDeny('灾难性磁盘或根目录破坏命令');
+      } else if (name === 'mkfs' || name.startsWith('mkfs.')) {
+        noteDeny('灾难性磁盘或根目录破坏命令');
+      } else if (name === 'dd') {
+        if (args.some((token) => /^of=\/dev\//i.test(token))) {
+          noteDeny('灾难性磁盘或根目录破坏命令');
+        }
+      }
+    }
+  }
+}
+
+function mergeNestedAnalysis(target: DangerousAnalysis, nested: DangerousAnalysis): void {
+  if (!target.denyReason && nested.denyReason) target.denyReason = nested.denyReason;
+  if (!target.highRiskReason && nested.highRiskReason) target.highRiskReason = nested.highRiskReason;
+  if (nested.hasGit) target.hasGit = true;
+}
+
+function analyzeCommandString(command: string, depth: number): DangerousAnalysis {
+  const result: DangerousAnalysis = { hasGit: false };
+  const noteDeny = (reason: string): void => {
+    if (!result.denyReason) result.denyReason = reason;
+  };
+  const noteHighRisk = (reason: string): void => {
+    if (!result.highRiskReason) result.highRiskReason = reason;
   };
 
   if (DISK_DESTRUCTION.test(command)) noteDeny('灾难性磁盘或根目录破坏命令');
   if (HIGH_RISK_PROCESS.test(command)) noteHighRisk('高危命令或访问凭据/启动项');
   if (HIGH_RISK_COMMAND.test(command)) noteHighRisk('高危命令或访问凭据/启动项');
+  applyRawFallbacks(command, result);
 
-  for (const tokens of splitCommandSegments(command)) {
+  if (depth <= 0) return result;
+
+  for (const rawTokens of splitCommandSegments(command)) {
+    const tokens = normalizeCommandTokens(rawTokens);
     if (tokens.length === 0) continue;
-    const gitIndex = findGitIndex(tokens);
-    if (gitIndex >= 0) {
-      hasGit = true;
-      const gitArgs = tokens.slice(gitIndex + 1).map((token) => token.toLowerCase());
-      if (gitArgs.some((token) => token === 'push')) {
-        noteHighRisk('Git 远端写操作需要高危确认');
-      } else if (gitArgs.includes('reset') && gitArgs.includes('--hard')) {
-        noteHighRisk('Git reset --hard 需要高危确认');
-      }
-    }
-
     const commandName = tokenBaseName(tokens[0]);
     const args = tokens.slice(1);
-    if (commandName === 'rm') {
+
+    const shellPayload = extractShellPayload(tokens);
+    if (shellPayload) {
+      mergeNestedAnalysis(result, analyzeCommandString(shellPayload, depth - 1));
+    }
+
+    if (commandName === 'git') {
+      result.hasGit = true;
+      const lowerArgs = args.map((token) => token.toLowerCase());
+      if (lowerArgs.some((token) => token === 'push')) {
+        noteHighRisk('Git 远端写操作需要高危确认');
+      } else if (lowerArgs.includes('reset') && lowerArgs.includes('--hard')) {
+        noteHighRisk('Git reset --hard 需要高危确认');
+      }
+    } else if (commandName === 'rm') {
       const parsed = analyzeRmArguments(args);
       if (parsed.recursive && parsed.force) {
         if (parsed.operands.some(isRootTarget)) {
           noteDeny('灾难性磁盘或根目录破坏命令');
         } else {
           noteHighRisk('递归强制删除需要高危确认');
+        }
+      }
+    } else if (commandName === 'rd' || commandName === 'rmdir') {
+      const parsed = analyzeRdArguments(args);
+      if (parsed.recursive && parsed.force) {
+        if (parsed.operands.some(isRootTarget)) {
+          noteDeny('灾难性磁盘或根目录破坏命令');
+        } else {
+          noteHighRisk('递归删除需要高危确认');
         }
       }
     } else if (commandName === 'format') {
@@ -253,7 +537,11 @@ function analyzeDangerousCommand(command: string): DangerousAnalysis {
       noteHighRisk('高危命令或访问凭据/启动项');
     }
   }
-  return { denyReason, highRiskReason, hasGit };
+  return result;
+}
+
+function analyzeDangerousCommand(command: string): DangerousAnalysis {
+  return analyzeCommandString(command, MAX_SHELL_DEPTH);
 }
 
 const SAFE_FLAGS: Record<string, RegExp> = {
@@ -415,7 +703,7 @@ export async function classifyShellCommand(
   if (!shape.safe) return ask(shape.reason ?? '不在安全白名单', true);
 
   for (const rawPath of shape.paths) {
-    if (/^~($|[\\/])/.test(rawPath)) {
+    if (/^~[^/\\]*(?:[\\/]|$)/.test(rawPath)) {
       return ask('以 ~ 开头的路径参数需要确认', true);
     }
     const resolved = isAbsolutePath(rawPath)

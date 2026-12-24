@@ -1,23 +1,35 @@
+import { win32 } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { WorkspacePathProbe } from '@sparkii/approval';
 import { classifyShellCommand } from '../electron/main/security/shell-command-safety.js';
 
+function normalizeProbePath(value: string): string {
+  if (/^[A-Za-z]:[\\/]/.test(value)) {
+    return win32.normalize(value.replace(/\//g, '\\')).replace(/\\/g, '/');
+  }
+  return value;
+}
+
 const probe: WorkspacePathProbe = {
-  inspect: async (target) => ({
-    displayPath: target,
-    canonicalPath: target,
-    identity: `object:${target.toLowerCase()}`,
-    nearestExistingAncestor: target,
-    isDirectory: false,
-    isReparsePoint: false,
-    exists: true,
-  }),
+  inspect: async (target) => {
+    const canonicalPath = normalizeProbePath(target);
+    return {
+      displayPath: target,
+      canonicalPath,
+      identity: `object:${canonicalPath.toLowerCase()}`,
+      nearestExistingAncestor: canonicalPath,
+      isDirectory: false,
+      isReparsePoint: false,
+      exists: true,
+    };
+  },
   isSameOrDescendant: async (root, target) => {
-    const r = root.toLowerCase();
-    const t = target.toLowerCase();
+    const r = normalizeProbePath(root).toLowerCase();
+    const t = normalizeProbePath(target).toLowerCase();
     return t === r || t.startsWith(`${r}/`);
   },
-  isSameObject: async (a, b) => a.toLowerCase() === b.toLowerCase(),
+  isSameObject: async (a, b) =>
+    normalizeProbePath(a).toLowerCase() === normalizeProbePath(b).toLowerCase(),
 };
 
 const opts = {
@@ -116,6 +128,8 @@ describe('classifyShellCommand allow list', () => {
     'wc -lw a.txt',
     'cat a.txt b.txt',
     'cat ~/secret.txt',
+    'cat ~root/secret.txt',
+    'cat C:/ws/../outside.txt',
     'type C:/ws/.env',
     'where C:/Windows/win.ini',
   ])('never allows dangerous or unknown shape: %s', async (command) => {
@@ -169,6 +183,119 @@ describe('classifyShellCommand allow list', () => {
         sessionEligible: false,
       });
     }
+  });
+
+  it('hard-denies wrapped and nested catastrophic commands', async () => {
+    for (const command of [
+      "bash -c 'rm -rf /'",
+      'sh -c "rm -rf /"',
+      "bash -c 'rm -r -f /'",
+      "sh -c 'rm --recursive --force /'",
+      'command rm -rf /',
+      'env rm -rf /',
+      'sudo rm -rf /',
+      'timeout 5 rm -rf /',
+      'busybox rm -rf /',
+      'nice -n 5 rm -rf /',
+      "bash -c 'sudo rm -r -f /'",
+      'cmd /c format /q C:',
+      'cmd.exe /c "format /fs:ntfs C:"',
+      'bash -c "format /q C:"',
+      'env FOO=1 rm -r -f C:\\',
+    ]) {
+      expect(await classifyShellCommand(command, opts), command).toMatchObject({
+        tier: 'deny',
+        hardDenyRule: 'platform.catastrophic-target',
+        sessionEligible: false,
+      });
+    }
+  });
+
+  it('hard-denies Windows rd/rmdir recursive silent deletes on roots and marks relative ones high-risk', async () => {
+    for (const command of ['rd /s /q C:\\', 'rmdir /s /q C:/', 'cmd /c rd /s /q C:\\']) {
+      expect(await classifyShellCommand(command, opts), command).toMatchObject({
+        tier: 'deny',
+        hardDenyRule: 'platform.catastrophic-target',
+        sessionEligible: false,
+      });
+    }
+    for (const command of ['rd /s /q src', 'rmdir /s /q build']) {
+      expect(await classifyShellCommand(command, opts), command).toMatchObject({
+        tier: 'high-risk',
+        sessionEligible: false,
+      });
+    }
+  });
+
+  it('does not allow whitelist commands through wrappers or nested shells', async () => {
+    for (const command of [
+      "bash -c 'ls -l'",
+      'env ls -l',
+      'command cat README.md',
+      'sudo cat README.md',
+      'pnpm exec ls -l',
+      'npx ls',
+      'busybox cat README.md',
+      'timeout 5 ls -l',
+    ]) {
+      const result = await classifyShellCommand(command, opts);
+      expect(result.tier, command).not.toBe('allow');
+    }
+  });
+
+  it('marks wrapped and nested git push/reset high-risk and never session-eligible', async () => {
+    for (const command of [
+      'env git push origin main',
+      'FOO=1 git push origin main',
+      'GIT_PAGER=cat git push origin main',
+      'command git push origin main',
+      "bash -c 'git push origin main'",
+      'sh -c "git push origin main"',
+      'sudo git push origin main',
+      'timeout 5 git push origin main',
+      'busybox git push origin main',
+      'env git.exe push origin main',
+      'pnpm exec git push origin main',
+      'npm exec --yes git push origin main',
+      "bash -c 'git reset HEAD --hard'",
+      'FOO=1 git reset HEAD --hard',
+      'sudo git reset --hard HEAD',
+    ]) {
+      expect(await classifyShellCommand(command, opts), command).toMatchObject({
+        tier: 'high-risk',
+        sessionEligible: false,
+      });
+    }
+  });
+
+  it('classifies wrapped and nested git status/log as ask and never session-eligible', async () => {
+    for (const command of [
+      'env git status',
+      'FOO=1 git status',
+      'GIT_PAGER=cat git log',
+      'pnpm exec git status',
+      'npm exec --yes git status',
+      "bash -c 'git status'",
+      'command git status',
+      'sudo git status',
+      'npx git status',
+      'cmd /c git status',
+      "sh -c 'git log --oneline -n 5'",
+    ]) {
+      const result = await classifyShellCommand(command, opts);
+      expect(result.tier, command).toBe('ask');
+      expect(result.sessionEligible, command).toBe(false);
+    }
+  });
+
+  it('does not mistake path arguments named git for git commands', async () => {
+    expect(await classifyShellCommand('ls C:/ws/git', opts)).toMatchObject({
+      tier: 'allow',
+      sessionEligible: false,
+    });
+    const catGit = await classifyShellCommand('cat /git', opts);
+    expect(catGit.tier).toBe('ask');
+    expect(catGit.sessionEligible).toBe(true);
   });
 
   it('treats git.exe and path-form git commands as git and never session-eligible', async () => {

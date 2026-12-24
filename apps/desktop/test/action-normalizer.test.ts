@@ -448,6 +448,29 @@ describe('ActionNormalizer', () => {
     });
   });
 
+  it('classifies wrapped catastrophic and git commands through the normalizer', async () => {
+    const catastrophic = await normalizer().normalize({
+      requestId: 'r11',
+      toolName: 'bash',
+      args: { command: "bash -c 'rm -r -f /'" },
+    }, grant);
+    expect(catastrophic.hardDenyRule).toBe('platform.catastrophic-target');
+    expect(catastrophic).toMatchObject({
+      risk: 'high-risk',
+      shellSafety: { tier: 'deny', sessionEligible: false },
+    });
+    const git = await normalizer().normalize({
+      requestId: 'r12',
+      toolName: 'bash',
+      args: { command: 'env git push origin main' },
+    }, grant);
+    expect(git).toMatchObject({
+      approvalClass: 'human_required',
+      risk: 'high-risk',
+      shellSafety: { tier: 'high-risk', sessionEligible: false },
+    });
+  });
+
   it('hard-denies a recursive delete aimed at an OS, home or drive root', async () => {
     for (const command of [
       'rm -rf /',
