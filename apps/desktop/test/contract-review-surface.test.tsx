@@ -381,6 +381,10 @@ describe('W6 上传确认（03/04）与 preflight/startReview', () => {
     fireEvent.change(screen.getByTestId('select-contract-type'), { target: { value: 'service' } });
     await waitFor(() => expect(contractPreflight.mock.calls.some((c: any[]) => c[0]?.draftInput?.contractType === 'service')).toBe(true));
     expect(workspaceMkdir).toHaveBeenCalledTimes(1);
+    // 重新选文件会让工作区缓存失效，重新做一次 workspaceMkdir 校验/补建
+    fireEvent.click(screen.getByText('更换文件'));
+    await waitFor(() => expect(workspaceMkdir).toHaveBeenCalledTimes(2));
+    await screen.findByTestId('confirm-contract-type');
   });
 
   it('已有会话（旧会话）每次 preflight 前也确保 workspaceMkdir ok；失败常驻报错', async () => {
@@ -501,6 +505,56 @@ describe('W6 上传确认（03/04）与 preflight/startReview', () => {
     expect(screen.getByTestId('contract-progress')).toBeTruthy();
     expect(screen.queryByTestId('result-summary')).toBeNull();
     expect(contractGetReview).toHaveBeenCalledTimes(1);
+  });
+
+  it('BLOCK D: live 同会话起审后切到历史旧会话仍能加载（不会被一次置位永久跳过）', async () => {
+    const oldRecord = makeReviewRecord({ meta: { sessionId: 's-old' } });
+    const contractListReviews = vi.fn().mockResolvedValue({
+      reviews: [{
+        reviewId: REVIEW_ID,
+        sessionId: 's-old',
+        fileName: DOCUMENT_NAME,
+        status: 'completed',
+        configVersion: 3,
+        configSource: 'enterprise',
+        checklistLabel: '辰普森标准清单 v3',
+        updatedAt: '2026-12-23T02:28:00Z',
+        documentPath: DOCUMENT_PATH,
+      }],
+    });
+    const contractGetReview = vi.fn().mockResolvedValue(oldRecord);
+    const contractStartReview = vi.fn().mockResolvedValue({
+      ok: true, reviewId: REVIEW_ID_2, sessionId: 's-new', resumed: false,
+    });
+    const ctx = renderSurface(
+      { contractListReviews, contractGetReview, contractStartReview },
+      {},
+      { sessionId: 's-new' },
+    );
+    await waitFor(() => expect(screen.getByTestId('config-sync-chip').textContent).toContain('企业配置 v3'));
+    await screen.findAllByTestId('recent-row');
+    fireEvent.click(screen.getByTestId('upload'));
+    await screen.findByTestId('confirm-contract-type');
+    fireEvent.click(screen.getByTestId('start-review'));
+    await screen.findByTestId('contract-progress');
+    expect(ctx.actions.focusSession).not.toHaveBeenCalled();
+    // live 同会话起审不应触发旧 review 读取
+    expect(contractGetReview).not.toHaveBeenCalled();
+
+    // 从侧栏切到另一个历史会话 s-old：必须触发历史恢复并用 s-old 读旧 review
+    ctx.rerender(
+      <ContractAgentSurface
+        agent={AGENT}
+        sessionId="s-old"
+        mode="history"
+        session={makeSession()}
+        actions={ctx.actions}
+      />,
+    );
+    await screen.findByTestId('result-summary');
+    expect(contractGetReview).toHaveBeenCalledWith({ sessionId: 's-old', reviewId: REVIEW_ID });
+    expect(contractGetReview).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('contract-progress')).toBeNull();
   });
 
   it('03/04 折叠默认值来自 configSummary/preflight，展开修改后重装审查范围，开始审核传入确认值且连点一次', async () => {

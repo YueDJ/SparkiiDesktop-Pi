@@ -250,6 +250,8 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
   const preflightChecklist = preflight?.checklistPreview;
 
   const selectFile = async (path: string, name?: string) => {
+    // 新选文件时失效工作区缓存：工作区若已被外部删除，本次会重新经 workspaceMkdir 校验/补建。
+    workspaceReadyRef.current = null;
     const seq = preflightSeq.current + 1;
     preflightSeq.current = seq;
     draftSeq.current += 1;
@@ -337,6 +339,7 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
   };
 
   const resetFile = () => {
+    workspaceReadyRef.current = null;
     preflightSeq.current += 1;
     draftSeq.current += 1;
     setSelectedPath(null);

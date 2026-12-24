@@ -523,28 +523,34 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
   };
 
   // 历史会话：从 session 自定义条目 / 最近列表恢复该 review（contractGetReview）。
-  const historyOpenedRef = useRef(false);
+  // 用 handled sessionId 跟踪（不是一次性 boolean）：切换不同历史会话仍会加载；离开 history 模式重置。
+  const historyHandledRef = useRef<string | null>(null);
   useEffect(() => {
-    if (props.mode !== 'history' || historyOpenedRef.current) return;
+    if (props.mode !== 'history') {
+      historyHandledRef.current = null;
+      return;
+    }
+    const historyKey = sessionId ?? '__no_session__';
+    if (historyHandledRef.current === historyKey) return;
     const entryReviewId = reviewIdFromEntries(session);
     if (entryReviewId) {
-      historyOpenedRef.current = true;
+      historyHandledRef.current = historyKey;
       void loadAndShowReview(entryReviewId, null);
       return;
     }
     if (recentLoading || recent.length === 0) return;
     const match = recent.find((item) => item.sessionId && item.sessionId === sessionId);
     if (match) {
-      historyOpenedRef.current = true;
+      historyHandledRef.current = historyKey;
       void loadAndShowReview(match.reviewId, match);
     }
   }, [props.mode, session, sessionId, recent, recentLoading]);
 
   const handleReviewStarted = (info: ActiveProgressInfo) => {
-    // 草稿态从最近列表打开旧 review 后点「重新审核」：下方会 focusSession 切到该会话的 history 模式；
-    // 先把 historyOpenedRef 置真，避免 history 恢复 effect 把刚启动的进度页覆盖回旧结果页。
-    historyOpenedRef.current = true;
+    // 只有真正要切到另一个会话（focusSession 进 history 模式）时才把目标会话标记为已处理，
+    // 防止 BLOCK C 的历史恢复 effect 覆盖刚启动的进度页；同会话 live 起审不置位，避免永久跳过后续历史加载。
     if (info.sessionId && info.sessionId !== sessionId) {
+      historyHandledRef.current = info.sessionId;
       try {
         if (typeof actions.focusSession === 'function') actions.focusSession(info.sessionId);
         else actions.openSession(info.sessionId);
