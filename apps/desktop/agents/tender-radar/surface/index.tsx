@@ -133,7 +133,9 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const sessionRef = useRef<string | null>(null);
   const pendingSessionRef = useRef<Promise<string | null> | null>(null);
   const privacyEpochRef = useRef(0);
-  useEffect(() => { sessionRef.current = effectiveSessionId; }, [effectiveSessionId]);
+  // sessionRef 与 effectiveSessionId 必须在同一拍一起写（所有 setEffectiveSessionId 调用点都
+  // 紧邻 sessionRef.current 赋值）。不要再用 effect 镜像 state：隔离期间 setEffectiveSessionId(null)
+  // 后的被动 effect 可能晚到，把隔离完成后新会话的 sessionRef 覆盖回 null，导致恢复 effect 再建一条会话。
   // 侧栏点历史时宿主把这条会话的 id 传下来；采用前先按 session-history.ts 的规则核隐私状态。
   const incomingSessionId = props.sessionId ?? null;
   const incomingRef = useRef<string | null>(incomingSessionId);
