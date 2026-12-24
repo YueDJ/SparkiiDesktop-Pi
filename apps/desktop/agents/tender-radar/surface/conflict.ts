@@ -2,7 +2,9 @@ import type { Tender, TenderConflictCurrent, TenderWriteLifecycle } from '@spark
 import { STATUS_FILTER_LABELS, UNCLAIMED_ARCHIVED_RESULT_HINT, formatWhen, isOpaqueUserId, type Opportunity } from './model.js';
 
 export type ConflictAction =
-  | 'claim' | 'release' | 'status' | 'feedback' | 'export' | 'cancel-analysis' | 'generate' | 'share' | 'other';
+  | 'claim' | 'release' | 'status' | 'feedback' | 'export' | 'cancel-analysis' | 'generate' | 'share'
+  | 'annotation.create' | 'annotation.update' | 'annotation.delete' | 'annotation.import'
+  | 'other';
 
 export interface ConflictCardState {
   code: string;
@@ -34,6 +36,10 @@ const ACTION_LABEL: Record<ConflictAction, string> = {
   'cancel-analysis': '取消详评',
   generate: '生成团队详评',
   share: '共享商机',
+  'annotation.create': '发布团队批注',
+  'annotation.update': '编辑团队批注',
+  'annotation.delete': '删除团队批注',
+  'annotation.import': '导入本机批注到团队',
   other: '本次操作',
 };
 

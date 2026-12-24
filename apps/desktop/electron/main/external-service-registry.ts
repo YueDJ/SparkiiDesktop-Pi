@@ -2,6 +2,16 @@ import { ExternalServiceHub } from './external-service.js';
 import { externalServicePlugins } from './external-service-plugins.js';
 import type { Runtime } from './runtime.js';
 
+/** A late read-403/401 callback is valid only for the account that issued the request. */
+export function requestRadarAccountStillCurrent(
+  rt: Pick<Runtime, 'platform'>,
+  requestAccountKey: string | undefined,
+): string | undefined {
+  if (!requestAccountKey) return undefined;
+  const account = rt.platform.resolveAccount();
+  return account.state === 'confirmed' && account.accountKey === requestAccountKey ? requestAccountKey : undefined;
+}
+
 /**
  * Any /v1 read GET 403 cleanup (shared by real assembly and integration tests):
  * clear cloud metadata/index/bytes + reset syncToken once, NEVER clear the login ticket.
@@ -58,9 +68,24 @@ export function assembleExternalServices(
     // 112 / 401 的动作顺序由 platform-session 负责；这里只报告。
     onPlatformAuthFailure: () => { void rt.platform.handleAuthFailure('expired'); },
     onPlatformAccessDisabled: () => { rt.platform.noteAccessDisabled(); },
+    radarLifecycle: () => rt.radarLifecycle,
+    radarAccount: () => rt.platform.resolveAccount(),
     // Read GET 403: clear cloud metadata cache + reset syncToken/attachment index+bytes, NEVER the login ticket.
-    onReadForbidden: async ({ serviceId, code }) => {
+    // Account-scoped (BLOCK-5): a late 403 for a previous account must never clear the new account.
+    onReadForbidden: async ({ serviceId, code, accountKey }) => {
+      const currentAccountKey = requestRadarAccountStillCurrent(rt, accountKey);
+      if (!currentAccountKey) return;
+      if (rt.radarSyncCoordinator) {
+        const normalized = code === 'PLATFORM_ACCESS_DISABLED' || code === 'ACCESS_DISABLED' ? 'ACCESS_DISABLED' : 'FORBIDDEN';
+        await rt.radarSyncCoordinator.handleReadForbidden(currentAccountKey, normalized);
+        return;
+      }
       await handleRadarReadForbidden(rt, { serviceId, ...(code ? { code } : {}) });
+    },
+    onRadarAuthRequired: (requestAccountKey) => {
+      const currentAccountKey = requestRadarAccountStillCurrent(rt, requestAccountKey);
+      if (!currentAccountKey) return;
+      rt.radarSyncCoordinator?.handleAuthRequired(currentAccountKey, 'AUTHENTICATION_REQUIRED');
     },
   });
   for (const plugin of externalServicePlugins) {

@@ -232,6 +232,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [busy, setBusy] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<ConflictCardState | null>(null);
+  const [conflictRefreshNonce, setConflictRefreshNonce] = useState(0);
   const [writeValidationError, setWriteValidationError] = useState<string | null>(null);
   const [attachmentWarning, setAttachmentWarning] = useState<string | null>(null);
   const [attachmentCacheRevision, setAttachmentCacheRevision] = useState(0);
@@ -433,12 +434,15 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       if (event.reason === 'read-forbidden') {
         // Read GET 403 unified permission revocation (design §3.5): never keep browseable team
         // annotation/detail cache on screen; local manual data stays usable.
+        loadEpochRef.current += 1;
         selectionEpochRef.current += 1;
         selectedRef.current = null;
         setSelected(null);
         setView('list');
         setDetailError('当前账号无权查看团队商机');
         setConflict(null);
+        setModal(null);
+        setPendingWrite(null);
         setItems((prev) => prev.filter((item) => isPrivate(item)));
         setError('当前账号无权查看团队商机');
         setOffline(false);
@@ -819,6 +823,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         setError('招标雷达尚未配置。请先在 设置 → 知识与数据 登录平台。');
         setModeLabel(null);
       }
+      // Sync/5xx failures must never wipe the currently displayed team rows back to manual-only
+      // (offline reads keep the local cache visible); manual rows still come from the local snapshot.
       setItems([...local.manual, ...previousTeam]);
       setHasMore(false);
     } finally { if (mounted.current && epoch === loadEpochRef.current) setLoading(false); }
@@ -1201,9 +1207,10 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     let plan: MigrationImportBatch[] = [];
     let completed: AnnotationImportResult[] = [];
     let batchIndex = 0;
+    let onlyIds: string[] | undefined;
     try {
       const currentNotes = notes;
-      const onlyIds = opts.onlyIds;
+      onlyIds = opts.onlyIds ?? opts.retry?.onlyIds;
       const manualIds = new Set(storeRef.current.snapshot().manual.map((entry) => entry.id));
       const prep = prepareAnnotationImport(currentNotes, manualIds, { includeSkipped: Boolean(onlyIds) });
       const only = onlyIds ? new Set(onlyIds) : null;
@@ -1271,9 +1278,11 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     } catch (reason) {
       migrationImportAttemptRef.current = {
         snapshot, batches: plan.slice(batchIndex), completed,
-        ...(opts.onlyIds ? { onlyIds: opts.onlyIds } : {}),
+        ...(onlyIds ? { onlyIds } : {}),
       };
       setMigrationImportError(describeError(reason));
+      // Keep the modal visible for retry/close even when a result-card "重试跳过项" failed after it closed.
+      if (mounted.current) setMigrationImportPrompt(true);
     } finally {
       migrationGateRef.current.release(gateKey);
       if (mounted.current) setMigrationImportBusy(false);
@@ -1468,6 +1477,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       if (!isPrivate(fresh)) {
         setItems((prev) => prev.map((item) => item.id === fresh.id ? fresh : item));
         replaceSelected((prev) => prev && prev.id === fresh.id ? fresh : prev);
+        // Explicit manual refresh syncs the annotation editor captured expectedRevision once.
+        setConflictRefreshNonce((value) => value + 1);
       }
     } catch (reason) {
       if (accountGen !== storeRef.current.accountGeneration() || epoch !== selectionEpochRef.current) return;
@@ -2278,6 +2289,13 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     })}
     onNotesChange={setNotes}
     onTenderPatch={patchTender}
+    onWriteConflict={(reason, context) => {
+      handleWriteFailure(reason, {
+        action: context.action,
+        item: selectedRef.current ?? undefined,
+      });
+    }}
+    conflictRefreshNonce={conflictRefreshNonce}
   /> : undefined;
   const chatDisabledReason = !loading && modeLabel === null
     ? '招标雷达尚未配置，暂不能对话。请先在 设置 → 知识与数据 登录平台。'

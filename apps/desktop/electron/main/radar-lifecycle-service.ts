@@ -4,6 +4,7 @@ import {
   type TenderConflictCurrent, type TenderDelta, type TenderDeltaRemoved,
 } from '@sparkii/connectors';
 import { createRadarLifecycleDatabase, radarLifecycleSchemaVersion } from './radar-lifecycle-db.js';
+import type { RadarSyncStatus, RadarSyncStatusView } from './radar-sync-coordinator.js';
 import type { RadarAccountResolution } from './tender-radar-account.js';
 
 export type RadarTenderCacheSource = 'list' | 'delta' | 'detail' | 'write' | 'conflict';
@@ -92,6 +93,42 @@ export interface RadarCacheChangedEvent {
   deleted?: boolean;
   code?: string;
   current?: TenderConflictCurrent;
+  /** Renderer-safe sync status (never contains accountKey/userId). */
+  sync?: RadarSyncStatusView;
+  epoch?: number;
+  status?: RadarSyncStatus;
+  lastSyncedAt?: number | null;
+  errorCode?: string | null;
+  retryAfterMs?: number;
+}
+
+export interface RadarDeltaRemovedEntry {
+  id: string;
+  reason: string;
+  revision: number;
+}
+
+export interface RadarDeltaPageInput {
+  items: unknown[];
+  removed: RadarDeltaRemovedEntry[];
+  /** True during the whole first-full drain (defensive: removed must be ignored). */
+  full: boolean;
+  generation: number;
+  hasMore: boolean;
+  syncToken: string | null;
+  nextCursor?: string | null;
+  now?: number;
+}
+
+export interface RadarDeltaPageResult {
+  /** False when the run targeted a stale generation (account switch/rebuild raced it). */
+  applied: boolean;
+  itemsAccepted: number;
+  removedApplied: number;
+  removedIgnored: number;
+  diagnostics: string[];
+  committed: boolean;
+  lastSyncedAt: number | null;
 }
 
 export interface RadarSyncHttpResult {
@@ -358,6 +395,17 @@ export class RadarLifecycleService {
     return true;
   }
 
+  /** Delta 304 no-change: keep token/data/rebuilding, update only last_synced_at. */
+  touchSyncSyncedAt(accountKey: string, at = this.now(), opts: { archiveState?: string; includeReject?: number } = {}): void {
+    const archiveState = opts.archiveState ?? 'all';
+    const includeReject = opts.includeReject ?? 0;
+    this.ensureSyncState(accountKey, archiveState, includeReject);
+    this.database.prepare(`
+      UPDATE radar_sync_state SET last_synced_at = ?
+      WHERE account_key = ? AND archive_state = ? AND include_reject = ?
+    `).run(at, accountKey, archiveState, includeReject);
+  }
+
   recordSyncError(accountKey: string, code: string, opts: { at?: number; archiveState?: string; includeReject?: number } = {}): void {
     const archiveState = opts.archiveState ?? 'all';
     const includeReject = opts.includeReject ?? 0;
@@ -566,6 +614,18 @@ export class RadarLifecycleService {
     return Boolean(row && row.detailRevision !== null && row.detailRevision === row.revision);
   }
 
+  /** Weak ETag for detail conditional GET, or undefined when the cached payload is not a complete detail. */
+  detailEtag(accountKey: string, id: string): string | undefined {
+    const row = this.getTender(accountKey, id);
+    return row && row.detailRevision !== null && row.detailRevision === row.revision ? `W/"${row.revision}"` : undefined;
+  }
+
+  /** 304 only refreshes fetched_at; revision/detail_revision/token stay untouched. */
+  touchTenderFetchedAt(accountKey: string, id: string, at = this.now()): boolean {
+    const info = this.database.prepare('UPDATE radar_tender SET fetched_at = ? WHERE account_key = ? AND id = ?').run(at, accountKey, id);
+    return info.changes > 0;
+  }
+
   // ── tombstones ────────────────────────────────────────────────────────────
 
   private getRemovedRaw(accountKey: string, id: string): { accountKey: string; id: string; reason: string; revision: number; lastTitle: string | null; removedAt: number; acknowledged: number } | undefined {
@@ -702,6 +762,14 @@ export class RadarLifecycleService {
 
   getRemoved(accountKey: string, id: string): { accountKey: string; id: string; reason: string; revision: number; lastTitle: string | null; removedAt: number; acknowledged: number } | undefined {
     return this.getRemovedRaw(accountKey, id);
+  }
+
+  listRemoved(accountKey: string): Array<{ accountKey: string; id: string; reason: string; revision: number; lastTitle: string | null; removedAt: number; acknowledged: number }> {
+    return this.database.prepare(`
+      SELECT account_key AS accountKey, id, reason, revision, last_title AS lastTitle,
+             removed_at AS removedAt, acknowledged
+      FROM radar_tender_removed WHERE account_key = ? ORDER BY removed_at DESC, id DESC
+    `).all(accountKey) as Array<{ accountKey: string; id: string; reason: string; revision: number; lastTitle: string | null; removedAt: number; acknowledged: number }>;
   }
 
   // ── annotation cache ──────────────────────────────────────────────────────
@@ -1186,6 +1254,224 @@ export class RadarLifecycleService {
     const generation = run();
     this.emitCacheChanged({ reason: 'metadata-cleared' });
     return generation;
+  }
+
+  revokeAccountReadPermission(accountKey: string, code: string, opts: { archiveState?: string; includeReject?: number; now?: number } = {}): void {
+    const archiveState = opts.archiveState ?? 'all';
+    const includeReject = opts.includeReject ?? 0;
+    const now = opts.now ?? this.now();
+    const run = this.database.transaction(() => {
+      this.ensureSyncState(accountKey, archiveState, includeReject);
+      this.database.prepare(`
+        UPDATE radar_sync_state SET sync_token = NULL, rebuilding = 0, stage_cursor = NULL,
+          last_error_code = ?, last_error_at = ?
+        WHERE account_key = ? AND archive_state = ? AND include_reject = ?
+      `).run(code, now, accountKey, archiveState, includeReject);
+      this.database.prepare('DELETE FROM radar_tender WHERE account_key = ?').run(accountKey);
+      this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ?').run(accountKey);
+      this.database.prepare('DELETE FROM radar_tender_removed WHERE account_key = ?').run(accountKey);
+      this.database.prepare('DELETE FROM radar_attachment_cache WHERE account_key = ?').run(accountKey);
+    });
+    run();
+    this.emitCacheChanged({ reason: 'permission-revoked', errorCode: code });
+  }
+
+  private patchPayloadArchiveState(accountKey: string, id: string, archiveState: 'active' | 'archived', fetchedAt: number): void {
+    const row = this.database.prepare('SELECT payload_json AS payloadJson FROM radar_tender WHERE account_key = ? AND id = ?')
+      .get(accountKey, id) as { payloadJson: string } | undefined;
+    if (!row) return;
+    try {
+      const payload = object(JSON.parse(row.payloadJson));
+      if (!payload) return;
+      payload.archiveState = archiveState;
+      this.database.prepare('UPDATE radar_tender SET payload_json = ?, fetched_at = ? WHERE account_key = ? AND id = ?')
+        .run(JSON.stringify(payload), fetchedAt, accountKey, id);
+    } catch { /* leave payload untouched when unparseable */ }
+  }
+
+  /**
+   * Atomic per-page delta application (design §3.3/§3.4): items upsert -> removed
+   * handling -> token commit ONLY on `hasMore=false`, all in one transaction.
+   */
+  applyDeltaPageForCoordinator(accountKey: string, input: RadarDeltaPageInput): RadarDeltaPageResult {
+    const now = input.now ?? this.now();
+    const diagnostics: string[] = [];
+    const events: Array<Omit<RadarCacheChangedEvent, 'type'>> = [];
+    const cleanupTenders: string[] = [];
+    let itemsAccepted = 0;
+    let removedApplied = 0;
+    let removedIgnored = 0;
+    let committed = false;
+    let applied = false;
+    let lastSyncedAt: number | null = null;
+    const knownRemoved = new Set(['deleted', 'excluded', 'archived', 'unarchived', 'band_reject', 'unknown']);
+    const rawReason = (value: unknown): string => typeof value === 'string' && value.length > 0 ? value : 'unknown';
+
+    const run = this.database.transaction(() => {
+      const state = this.getSyncState(accountKey);
+      if (!state || state.generation !== input.generation) return;
+      applied = true;
+      lastSyncedAt = state.lastSyncedAt;
+
+      const tombstoneStmt = this.database.prepare(`
+        SELECT account_key AS accountKey, id, reason, revision, last_title AS lastTitle,
+               removed_at AS removedAt, acknowledged
+        FROM radar_tender_removed WHERE account_key = ? AND id = ?
+      `);
+      const tenderStmt = this.database.prepare('SELECT revision, title FROM radar_tender WHERE account_key = ? AND id = ?');
+      const upsertTenderStmt = this.database.prepare(`
+        INSERT INTO radar_tender(
+          account_key, id, revision, detail_revision, content_version, attachments_version,
+          archive_state, archived_at, archive_reason, title, buyer, deadline, updated_at,
+          payload_json, fetched_at, hidden, hidden_reason, generation
+        ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?)
+        ON CONFLICT(account_key, id) DO UPDATE SET
+          revision = excluded.revision,
+          detail_revision = NULL,
+          content_version = excluded.content_version,
+          attachments_version = excluded.attachments_version,
+          archive_state = excluded.archive_state,
+          archived_at = excluded.archived_at,
+          archive_reason = excluded.archive_reason,
+          title = excluded.title,
+          buyer = excluded.buyer,
+          deadline = excluded.deadline,
+          updated_at = excluded.updated_at,
+          payload_json = excluded.payload_json,
+          fetched_at = excluded.fetched_at,
+          hidden = 0,
+          hidden_reason = NULL,
+          generation = excluded.generation
+        WHERE excluded.revision >= radar_tender.revision
+      `);
+      const deleteTombstoneStmt = this.database.prepare('DELETE FROM radar_tender_removed WHERE account_key = ? AND id = ?');
+      const upsertRemovedStmt = this.database.prepare(`
+        INSERT INTO radar_tender_removed(account_key, id, reason, revision, last_title, removed_at, acknowledged)
+        VALUES (?, ?, ?, ?, ?, ?, 0)
+        ON CONFLICT(account_key, id) DO UPDATE SET
+          reason = excluded.reason, revision = excluded.revision, last_title = excluded.last_title,
+          removed_at = excluded.removed_at, acknowledged = 0
+        WHERE excluded.revision >= radar_tender_removed.revision
+      `);
+
+      for (const rawItem of input.items ?? []) {
+        const tender = object(rawItem);
+        if (!tender) { diagnostics.push('invalid-item'); continue; }
+        const id = tender.id;
+        if (typeof id !== 'string' || !id || id.length > 200) { diagnostics.push('invalid-item-id'); continue; }
+        let cols: ReturnType<RadarLifecycleService['tenderColumns']>;
+        try { cols = this.tenderColumns(tender); }
+        catch { diagnostics.push('invalid-item-revision'); continue; }
+        const tombstone = tombstoneStmt.get(accountKey, id) as { revision: number } | undefined;
+        if (tombstone && cols.revision < tombstone.revision) { diagnostics.push('stale-item-blocked-by-tombstone'); continue; }
+        const info = upsertTenderStmt.run(
+          accountKey, id, cols.revision, cols.contentVersion, cols.attachmentsVersion,
+          cols.archiveState, cols.archivedAt, cols.archiveReason, cols.title, cols.buyer, cols.deadline, cols.updatedAt,
+          cols.payloadJson, now, input.generation,
+        );
+        if (info.changes > 0) {
+          itemsAccepted += 1;
+          deleteTombstoneStmt.run(accountKey, id);
+          const attachmentIds = Array.isArray(tender.attachments)
+            ? tender.attachments
+              .map((entry) => object(entry)?.id)
+              .filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+            : undefined;
+          this.syncAttachmentFlags(accountKey, id, {
+            ...(attachmentIds ? { attachments: attachmentIds } : {}),
+            archiveState: cols.archiveState,
+            ...(cols.contentVersion !== null ? { version: cols.contentVersion } : {}),
+            ...(cols.attachmentsVersion !== null ? { attachmentsVersion: cols.attachmentsVersion } : { attachmentsVersion: null }),
+          });
+          events.push({ reason: 'tender-upserted', tenderId: id, revision: cols.revision, detailRevision: null });
+        } else {
+          diagnostics.push('stale-item-ignored');
+        }
+      }
+
+      const handleRemoved = (entry: RadarDeltaRemovedEntry): void => {
+        if (typeof entry.id !== 'string' || !entry.id || entry.id.length > 200) { removedIgnored += 1; return; }
+        if (!Number.isSafeInteger(entry.revision) || entry.revision < 0) { removedIgnored += 1; diagnostics.push('invalid-removed-revision'); return; }
+        if (input.full) { removedIgnored += 1; return; }
+        const reasonRaw = rawReason(entry.reason);
+        const reason = knownRemoved.has(reasonRaw) ? reasonRaw : 'unknown';
+        const tender = tenderStmt.get(accountKey, entry.id) as { revision: number; title: string } | undefined;
+        const existing = tombstoneStmt.get(accountKey, entry.id) as { revision: number; lastTitle: string | null } | undefined;
+        if (!tender && !existing) { removedIgnored += 1; return; }
+        if (tender && entry.revision < tender.revision) { removedIgnored += 1; return; }
+        if (existing && entry.revision < existing.revision) { removedIgnored += 1; return; }
+        const lastTitle = tender?.title ?? existing?.lastTitle ?? null;
+        if (reason === 'deleted' || reason === 'excluded') {
+          if (tender) this.database.prepare('DELETE FROM radar_tender WHERE account_key = ? AND id = ?').run(accountKey, entry.id);
+          upsertRemovedStmt.run(accountKey, entry.id, reason, entry.revision, lastTitle, now);
+          this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ? AND tender_id = ?').run(accountKey, entry.id);
+          cleanupTenders.push(entry.id);
+          removedApplied += 1;
+          events.push({ reason: 'tender-removed', tenderId: entry.id, revision: entry.revision });
+          return;
+        }
+        if (reason === 'archived') {
+          if (tender) {
+            this.database.prepare("UPDATE radar_tender SET archive_state = 'archived' WHERE account_key = ? AND id = ?").run(accountKey, entry.id);
+            this.patchPayloadArchiveState(accountKey, entry.id, 'archived', now);
+            this.syncAttachmentFlags(accountKey, entry.id, { archiveState: 'archived' });
+          }
+          upsertRemovedStmt.run(accountKey, entry.id, 'archived', entry.revision, lastTitle, now);
+          removedApplied += 1;
+          events.push({ reason: 'tender-removed', tenderId: entry.id, revision: entry.revision });
+          return;
+        }
+        if (reason === 'unarchived') {
+          if (tender) {
+            this.database.prepare("UPDATE radar_tender SET archive_state = 'active' WHERE account_key = ? AND id = ?").run(accountKey, entry.id);
+            this.patchPayloadArchiveState(accountKey, entry.id, 'active', now);
+            this.syncAttachmentFlags(accountKey, entry.id, { archiveState: 'active' });
+          }
+          deleteTombstoneStmt.run(accountKey, entry.id);
+          removedApplied += 1;
+          events.push({ reason: 'tender-unremoved', tenderId: entry.id, revision: entry.revision });
+          return;
+        }
+        // band_reject / unknown: hide from default list, keep payload, write tombstone, keep attachments.
+        if (tender) {
+          this.database.prepare('UPDATE radar_tender SET hidden = 1, hidden_reason = ? WHERE account_key = ? AND id = ?')
+            .run(reason, accountKey, entry.id);
+        }
+        upsertRemovedStmt.run(accountKey, entry.id, reason, entry.revision, lastTitle, now);
+        removedApplied += 1;
+        events.push({ reason: 'tender-removed', tenderId: entry.id, revision: entry.revision });
+      };
+
+      if (input.full && (input.removed?.length ?? 0) > 0) {
+        diagnostics.push('full-sync-removed-ignored');
+        removedIgnored += input.removed.length;
+      } else {
+        for (const entry of input.removed ?? []) handleRemoved(entry);
+      }
+
+      if (!input.hasMore) {
+        const fullSyncAt = input.full ? now : state.lastFullSyncAt;
+        const info = this.database.prepare(`
+          UPDATE radar_sync_state
+          SET sync_token = ?, last_synced_at = ?, last_full_sync_at = ?, rebuilding = 0,
+              stage_cursor = NULL, last_error_code = NULL, last_error_at = NULL
+          WHERE account_key = ? AND archive_state = 'all' AND include_reject = 0 AND generation = ?
+        `).run(input.syncToken ?? null, now, fullSyncAt, accountKey, input.generation);
+        committed = info.changes > 0;
+        if (committed) lastSyncedAt = now;
+      }
+    });
+    run();
+
+    if (applied && cleanupTenders.length) {
+      for (const tenderId of cleanupTenders) {
+        void this.scheduleAttachmentCleanup(accountKey, tenderId, 'tender-removed');
+      }
+    }
+    if (applied) {
+      for (const event of events) this.emitCacheChanged(event);
+    }
+    return { applied, itemsAccepted, removedApplied, removedIgnored, diagnostics, committed, lastSyncedAt };
   }
 
   private metadataCacheRowCount(accountKey: string): number {

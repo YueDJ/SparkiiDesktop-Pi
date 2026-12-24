@@ -4,6 +4,7 @@ import { mkdirSync, readdirSync, existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assemble, type Runtime } from './runtime.js';import { registerIpc } from './ipc.js';
+import { startRadarNetworkRecovery } from './radar-network-recovery.js';
 import { KnowledgeScrubber } from './knowledge-scrub.js';
 import { installDocumentParseQuitHook } from './document-parse-quit.js';
 import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
@@ -328,6 +329,25 @@ app.whenReady().then(async () => {
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: join(__dirname, '../preload/index.cjs') },
   });
   registerIpc(rt, () => (win && !win.isDestroyed() ? win : null), logger);
+  if (rt.radarSyncCoordinator) {
+    const sync = rt.radarSyncCoordinator;
+    const updateVisibility = () => {
+      sync.setVisible(Boolean(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()));
+    };
+    win.on('show', updateVisibility);
+    win.on('hide', updateVisibility);
+    win.on('minimize', updateVisibility);
+    win.on('restore', updateVisibility);
+    win.on('focus', () => {
+      updateVisibility();
+      void sync.notifyForeground({ visible: sync.isVisible() }).catch(() => undefined);
+    });
+    // Network offline→online edge recovery (Electron net has no online event; poll edge like update-bootstrap).
+    const networkRecovery = startRadarNetworkRecovery({ net, coordinator: sync });
+    win.on('closed', () => { networkRecovery.stop(); sync.dispose(); });
+    updateVisibility();
+    sync.startPeriodicTimer();
+  }
   rt.platform.start();
   /**
    * 白屏诊断：渲染进程 / GPU 崩溃、preload 失败、主文档加载失败都必须落到主进程日志。

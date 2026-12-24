@@ -31,6 +31,7 @@ import { Keyring } from "./keyring.js";
 import { PlatformSession } from "./platform-session.js";
 import { RadarLifecycleService } from "./radar-lifecycle-service.js";
 import { RadarCapabilityProbe, probeRadarCapabilitiesForAccount } from "./radar-capability-probe.js";
+import { RadarSyncCoordinator } from "./radar-sync-coordinator.js";
 import { TenderRadarAttachmentCache } from "./tender-radar-attachment-cache.js";
 import { TenderRadarViewSnapshots } from "./tender-radar-view-snapshot.js";
 import { handleRadarAccountChange } from "./tender-radar-account-change.js";
@@ -113,6 +114,7 @@ export interface Runtime {
   externalServices?: ExternalServiceHub;
   radarLifecycle?: RadarLifecycleService;
   radarCapabilities?: RadarCapabilityProbe;
+  radarSyncCoordinator?: RadarSyncCoordinator;
   radarAttachments?: TenderRadarAttachmentCache;
   radarSnapshots?: TenderRadarViewSnapshots;
   /** Optional verified approver identity for a service-owned tool; local agents keep their existing subject. */
@@ -421,9 +423,13 @@ export async function assemble(opts: {
     onAccountChanged: async (change) => {
       const current = runtimeRef.current;
       if (!current) return;
+      // Abort in-flight external requests/ETag reuse immediately on account switch/logout/auth failure.
+      current.externalServices?.abortAllOperations();
+      current.externalServices?.clearRadarEtagCache();
       await handleRadarAccountChange({
         lifecycle: current.radarLifecycle,
         capabilities: current.radarCapabilities,
+        syncCoordinator: current.radarSyncCoordinator,
         attachments: current.radarAttachments,
         snapshots: current.radarSnapshots,
         principal: current.agentDataSessions?.currentDesktop(current.subject.userId),
@@ -440,9 +446,57 @@ export async function assemble(opts: {
         accountKey,
         current.platform.knowledgeConnection(),
       );
+      // Startup/mount trigger: cache snapshot is served locally first, then delta kicks off.
+      void current.radarSyncCoordinator?.sync('startup').catch(() => undefined);
     },
   });
   platformRef.current = platform;
+  const radarSyncCoordinator = new RadarSyncCoordinator({
+    lifecycle: radarLifecycle,
+    capabilities: radarCapabilities,
+    resolveAccount: () => platformRef.current?.resolveAccount() ?? { state: 'local', accountKey: 'local' },
+    request: async (input) => {
+      const hub = runtimeRef.current?.externalServices;
+      if (!hub) return { ok: false, error: { code: 'CONNECTOR_IO', message: 'radar sync transport unavailable' } };
+      const result = await hub.requestSync('radar-sync:main', 'tender-radar', {
+        method: input.method,
+        path: input.path,
+        ...(input.query ? { query: input.query } : {}),
+        ...(input.headers ? { headers: input.headers } : {}),
+      }, { ...(input.signal ? { signal: input.signal } : {}) });
+      if (result.ok) {
+        return { ok: true, status: result.status, headers: result.headers, data: result.data };
+      }
+      return {
+        ok: false,
+        ...(result.error.status !== undefined ? { status: result.error.status } : {}),
+        error: {
+          code: result.error.code,
+          ...(result.error.message ? { message: result.error.message } : {}),
+          ...(result.error.retryAfterMs !== undefined ? { retryAfterMs: result.error.retryAfterMs } : {}),
+        },
+      };
+    },
+    clearAccountAttachmentBytes: async (accountKey, reason) => {
+      const current = runtimeRef.current;
+      if (!current) return;
+      const principal = agentDataSessions.currentDesktop(current.subject.userId);
+      if (!principal) return;
+      await radarAttachments.clearAccountAttachments(accountKey, principal, reason);
+    },
+    reprobeCapabilities: async (accountKey) => {
+      const current = runtimeRef.current;
+      if (!current) return;
+      await probeRadarCapabilitiesForAccount(
+        current.radarCapabilities,
+        accountKey,
+        current.platform.knowledgeConnection(),
+      );
+    },
+    ...(opts.logger ? {
+      log: (level, msg, ctx) => { void opts.logger!.log({ level, msg, ...(ctx ? { ctx } : {}) }); },
+    } : {}),
+  });
   const contractLaw = new ContractLawLibraryRuntime({
     dataDir: opts.dataDir,
     platform,
@@ -583,6 +637,7 @@ export async function assemble(opts: {
     contractLaw,
     radarLifecycle,
     radarCapabilities,
+    radarSyncCoordinator,
     radarAttachments,
     radarSnapshots,
     security,

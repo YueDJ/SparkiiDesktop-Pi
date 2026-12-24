@@ -281,17 +281,29 @@ describe('P1-4 annotations UI — capability gating, canEdit and 403', () => {
     expect(screen.queryByTestId('annotation-delete-A1')).toBeNull();
   });
 
-  it('annotation write 409/428 shows a persistent conflict card, preserves the edit text, refreshes manually and never auto-replays', async () => {
+  it('B13 annotation write 409/428 converges on the shared global conflict card (one node), syncs expectedRevision on refresh and never auto-replays', async () => {
     const fixture = createUiFixture();
     let listCalls = 0;
+    let detailGets = 0;
     let patchMode: 'conflict' | 'precondition' = 'conflict';
     fixture.transport.handler = (request) => {
       if (request.method === 'GET' && request.path === '/v1/tenders/T1/annotations') {
         listCalls += 1;
         return { status: 200, headers: {}, data: { items: [ann('A1', { canEdit: true })], page: { hasMore: false } } };
       }
+      if (request.method === 'GET' && request.path === '/v1/tenders/T1') {
+        detailGets += 1;
+        // First detail read is the normal open; later manual conflict refresh returns the newer revision.
+        return detailGets === 1
+          ? { status: 200, headers: {}, data: { ...TENDER, attachments: [], versions: [] } }
+          : { status: 200, headers: {}, data: { ...TENDER, revision: 8, title: '刷新后的商机', attachments: [], versions: [] } };
+      }
       if (request.method === 'PATCH' && request.path === '/v1/annotations/A1') {
         if (patchMode === 'conflict') {
+          // Simulate main-process conflict-current broadcast arriving alongside the IPC error.
+          fixture.emit('radar-cache-changed', {
+            type: 'radar-cache-changed', reason: 'conflict-current', code: 'REVISION_CONFLICT', tenderId: 'T1', current: conflictCurrent(),
+          });
           return { status: 409, headers: {}, data: { error: { code: 'REVISION_CONFLICT', message: '商机已被更新', current: conflictCurrent() } } };
         }
         return { status: 428, headers: {}, data: { error: { code: 'PRECONDITION_REQUIRED', message: '缺少 If-Match' } } };
@@ -305,21 +317,36 @@ describe('P1-4 annotations UI — capability gating, canEdit and 403', () => {
     const editor = await screen.findByRole('textbox', { name: '编辑团队批注' });
     fireEvent.change(editor, { target: { value: '冲突后保留的文本' } });
     fireEvent.click(screen.getByTestId('annotation-edit-save'));
-    await screen.findByText('这条商机已被其他人更新');
-    expect(screen.getByTestId('annotation-decision-card').textContent).toContain('r8');
+    await screen.findByTestId('radar-conflict-card');
+    // Single conflict node (global only, no local annotation-decision-card for conflict codes).
+    expect(screen.getAllByTestId('radar-conflict-card')).toHaveLength(1);
+    expect(screen.queryByTestId('annotation-decision-card')).toBeNull();
+    const conflictCard = screen.getByTestId('radar-conflict-card');
+    expect(conflictCard.textContent).toContain('最新版本 r8');
+    expect(conflictCard.textContent).toContain('状态 跟进中');
+    expect(conflictCard.textContent).toContain('认领：已认领（其他成员）');
+    expect(conflictCard.textContent).toContain('更新于');
     expect(fixture.transport.requests.filter((request) => request.method === 'PATCH')).toHaveLength(1);
     expect((screen.getByRole('textbox', { name: '编辑团队批注' }) as HTMLTextAreaElement).value).toBe('冲突后保留的文本');
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(fixture.transport.requests.filter((request) => request.method === 'PATCH')).toHaveLength(1);
-    fireEvent.click(screen.getByTestId('annotation-card-refresh'));
-    await waitFor(() => expect(listCalls).toBe(2));
-    expect(screen.queryByText('这条商机已被其他人更新')).toBeNull();
+    // Global card 刷新最新: unconditional detail GET updates item + syncs editor expectedRevision.
+    fireEvent.click(screen.getByTestId('conflict-refresh'));
+    await waitFor(() => expect(fixture.transport.requests.filter((request) => request.method === 'GET' && request.path === '/v1/tenders/T1')).toHaveLength(2));
+    await waitFor(() => expect(document.body.textContent).toContain('刷新后的商机'));
+    expect(fixture.transport.requests.filter((request) => request.method === 'GET' && request.path === '/v1/tenders/T1')[1]!.headers?.['If-None-Match']).toBeUndefined();
     expect(fixture.transport.requests.filter((request) => request.method === 'PATCH')).toHaveLength(1);
-
+    expect(listCalls).toBeGreaterThanOrEqual(1);
+    // Second attempt after refresh uses the NEW captured revision r8 (expectedRevision synced by nonce).
     patchMode = 'precondition';
     fireEvent.click(screen.getByTestId('annotation-edit-save'));
-    await screen.findByText('需要先刷新这条商机再操作');
-    expect(fixture.transport.requests.filter((request) => request.method === 'PATCH')).toHaveLength(2);
+    await waitFor(() => expect(fixture.transport.requests.filter((request) => request.method === 'PATCH')).toHaveLength(2));
+    const patchReqs = fixture.transport.requests.filter((request) => request.method === 'PATCH' && request.path === '/v1/annotations/A1');
+    expect(patchReqs[0]!.headers?.['If-Match']).toBe('W/"5"');
+    expect(patchReqs[1]!.headers?.['If-Match']).toBe('W/"8"');
+    await screen.findByTestId('radar-conflict-card');
+    expect(screen.getAllByTestId('radar-conflict-card')).toHaveLength(1);
+    expect(screen.queryByTestId('annotation-decision-card')).toBeNull();
     await new Promise((resolve) => setTimeout(resolve, 120));
     expect(fixture.transport.requests.filter((request) => request.method === 'PATCH')).toHaveLength(2);
   });
@@ -643,12 +670,13 @@ describe('P1-4 annotations UI — parent revision linkage, truncation and captur
       }
       return undefined;
     };
+    const onWriteConflict = vi.fn();
     const makeProps = (revision: number): RadarAnnotationsProps => ({
       item: { ...TENDER, revision }, notes: [], allNotes: {}, manualTenderIds: [], draft: undefined,
       capabilities: readyCapabilities(),
       client: new RadarApi({}, fixture.transport as TenderRadarTransport).client,
       store: fixture.store,
-      onDraftChange: vi.fn(), onNotesChange: vi.fn(), onTenderPatch: vi.fn(),
+      onDraftChange: vi.fn(), onNotesChange: vi.fn(), onTenderPatch: vi.fn(), onWriteConflict,
     });
     const view = render(<RadarAnnotations {...makeProps(5)} />);
     fireEvent.click(await screen.findByTestId('annotation-edit-A1'));
@@ -656,7 +684,8 @@ describe('P1-4 annotations UI — parent revision linkage, truncation and captur
     fireEvent.change(editor, { target: { value: '编辑正文' } });
     view.rerender(<RadarAnnotations {...makeProps(8)} />);
     fireEvent.click(screen.getByTestId('annotation-edit-save'));
-    await screen.findByText('这条商机已被其他人更新');
+    await waitFor(() => expect(onWriteConflict).toHaveBeenCalledWith(expect.objectContaining({ code: 'REVISION_CONFLICT' }), { action: 'annotation.update' }));
+    expect(screen.queryByTestId('annotation-decision-card')).toBeNull();
     expect(patchHeaders?.['If-Match']).toBe('W/"5"');
     expect(fixture.transport.requests.filter((request) => request.method === 'PATCH')).toHaveLength(1);
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -959,13 +988,16 @@ describe('P1-4 review blockers — UI refresh, retry keys, IME, migration and re
     const view = render(<RadarAnnotations {...directProps(fixture, 5)} />);
     await screen.findByText('旧团队正文');
     expect(screen.getByTestId('annotation-edit-A1')).toBeTruthy();
+    const replacesBefore403 = fixture.cacheReplaceCalls.length;
     view.rerender(<RadarAnnotations {...directProps(fixture, 6)} />);
     await screen.findByTestId('annotation-forbidden');
     expect(screen.queryByText('旧团队正文')).toBeNull();
     expect(screen.queryByTestId('annotation-team-zone')).toBeNull();
     expect(screen.queryByTestId('annotation-edit-A1')).toBeNull();
     expect(screen.queryByTestId('annotation-publish')).toBeNull();
-    expect(fixture.cache.get('T1')?.state).toMatchObject({ complete: false, tenderRevision: null });
+    // B14: the 403 branch must not call cache.replace with an empty incomplete state row.
+    expect(fixture.cacheReplaceCalls).toHaveLength(replacesBefore403);
+    expect(fixture.cacheReplaceCalls.every((call) => call.count !== 0)).toBe(true);
     expect(gets).toBe(2);
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(gets).toBe(2);
@@ -1224,7 +1256,7 @@ describe('P1-4 review blockers — UI refresh, retry keys, IME, migration and re
     };
     renderSurface(fixture);
     const copyModal = await screen.findByTestId('migration-modal');
-    expect(copyModal.contains(document.activeElement)).toBe(true);
+    await waitFor(() => expect(copyModal.contains(document.activeElement)).toBe(true));
     fireEvent.click(screen.getByTestId('migration-modal-confirm'));
     const errorCard = await screen.findByTestId('migration-error');
     expect(within(errorCard).getByTestId('migration-error-retry')).toBeTruthy();
@@ -1486,5 +1518,284 @@ describe('P1-4 review blockers — own-write cache state (B9) and write ACCESS_D
     expect(screen.getByTestId('annotation-decision-card').textContent).not.toContain('重试');
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(fixture.transport.requests.filter((request) => request.method === 'PATCH')).toHaveLength(1);
+  });
+});
+
+describe('P1-4 R2 review — B12 retry-skipped, B13 shared conflict convergence', () => {
+  function directProps(fixture: ReturnType<typeof createUiFixture>, revision: number, extra: Partial<RadarAnnotationsProps> = {}): RadarAnnotationsProps {
+    return {
+      item: { ...TENDER, revision }, notes: [], allNotes: {}, manualTenderIds: [], draft: undefined,
+      capabilities: readyCapabilities(),
+      client: new RadarApi({}, fixture.transport as TenderRadarTransport).client,
+      store: fixture.store,
+      onDraftChange: vi.fn(), onNotesChange: vi.fn(), onTenderPatch: vi.fn(),
+      ...extra,
+    };
+  }
+
+  function importFixtureWithSkippedNote() {
+    const fixture = createUiFixture();
+    return {
+      fixture,
+      async seed() {
+        await fixture.store.setNotes('T1', [
+          { id: 'n-skip', tenderId: 'T1', text: '原跳过正文', createdAt: '2026-12-24T10:00:00Z', basedOn: 0 },
+          { id: 'n-imp', tenderId: 'T1', text: '已导入不应重发', createdAt: '2026-12-24T10:00:00Z', basedOn: 0, syncState: 'imported', platformNoteId: 'ann_old', importedAt: '2026-12-24T10:00:00Z' },
+        ]);
+      },
+    };
+  }
+
+  it('B12 annotation tab: retry-skipped first failure keeps onlyIds, error-card retry resends only skipped with the same key and never reports 没有可导入', async () => {
+    const { fixture, seed } = importFixtureWithSkippedNote();
+    await seed();
+    let calls = 0;
+    fixture.transport.handler = (request) => {
+      if (request.method === 'GET' && request.path === '/v1/tenders/T1/annotations') {
+        return { status: 200, headers: {}, data: { items: [], page: { hasMore: false } } };
+      }
+      if (request.method === 'POST' && request.path === '/v1/annotations/import') {
+        calls += 1;
+        const items = (request.json as { items: Array<{ sourceLocalId: string }> }).items;
+        if (calls === 1) {
+          return { status: 200, headers: {}, data: { imported: 0, importedItems: [], skipped: [{ sourceLocalId: 'n-skip', tenderId: 'T1', reason: 'tender_not_visible' }], tenderRevisions: [], revision: 5 } };
+        }
+        if (calls === 2) {
+          return { status: 503, headers: {}, data: { error: { code: 'SERVICE_UNAVAILABLE', message: '平台服务出错' } } };
+        }
+        return {
+          status: 200, headers: {},
+          data: { imported: items.length, importedItems: items.map((entry, index) => ({ sourceLocalId: entry.sourceLocalId, tenderId: 'T1', id: `ann-retry-${index}` })), skipped: [], tenderRevisions: [{ tenderId: 'T1', revision: 6 }], revision: 6 },
+        };
+      }
+      return undefined;
+    };
+    renderSurface(fixture);
+    await openAnnotationTab();
+    fireEvent.click(await screen.findByTestId('annotation-import-open'));
+    fireEvent.click(within(await screen.findByTestId('annotation-import-modal')).getByTestId('annotation-import-modal-confirm'));
+    await screen.findByTestId('annotation-import-result-card');
+    fireEvent.click(screen.getByTestId('annotation-import-retry-skipped'));
+    await screen.findByText('提交失败');
+    expect(calls).toBe(2);
+    fireEvent.click(screen.getByTestId('annotation-card-retry'));
+    await screen.findByTestId('annotation-import-result-card');
+    expect(screen.queryByText('没有可导入的本机批注')).toBeNull();
+    expect(calls).toBe(3);
+    const posts = fixture.transport.requests.filter((request) => request.method === 'POST' && request.path === '/v1/annotations/import');
+    expect(posts).toHaveLength(3);
+    expect((posts[1]!.json as { items: Array<{ sourceLocalId: string }> }).items.map((entry) => entry.sourceLocalId)).toEqual(['n-skip']);
+    expect((posts[2]!.json as { items: Array<{ sourceLocalId: string }> }).items.map((entry) => entry.sourceLocalId)).toEqual(['n-skip']);
+    expect(posts[2]!.idempotencyKey).toBe(posts[1]!.idempotencyKey);
+    expect(posts.every((post) => !(post.json as { items: Array<{ sourceLocalId: string }> }).items.some((entry) => entry.sourceLocalId === 'n-imp'))).toBe(true);
+  });
+
+  it('B12 annotation tab: retry-skipped failure then edited local note: retry uses a new key and edited body, still only skipped ids', async () => {
+    const { fixture, seed } = importFixtureWithSkippedNote();
+    await seed();
+    let calls = 0;
+    fixture.transport.handler = (request) => {
+      if (request.method === 'GET' && request.path === '/v1/tenders/T1/annotations') {
+        return { status: 200, headers: {}, data: { items: [], page: { hasMore: false } } };
+      }
+      if (request.method === 'POST' && request.path === '/v1/annotations/import') {
+        calls += 1;
+        if (calls === 1) {
+          return { status: 200, headers: {}, data: { imported: 0, importedItems: [], skipped: [{ sourceLocalId: 'n-skip', tenderId: 'T1', reason: 'tender_not_visible' }], tenderRevisions: [], revision: 5 } };
+        }
+        if (calls === 2) {
+          return { status: 503, headers: {}, data: { error: { code: 'SERVICE_UNAVAILABLE', message: '平台服务出错' } } };
+        }
+        const items = (request.json as { items: Array<{ sourceLocalId: string }> }).items;
+        return { status: 200, headers: {}, data: { imported: items.length, importedItems: items.map((entry) => ({ sourceLocalId: entry.sourceLocalId, tenderId: 'T1', id: 'ann-retry-edited' })), skipped: [], tenderRevisions: [{ tenderId: 'T1', revision: 6 }], revision: 6 } };
+      }
+      return undefined;
+    };
+    renderSurface(fixture);
+    await openAnnotationTab();
+    fireEvent.click(await screen.findByTestId('annotation-import-open'));
+    fireEvent.click(within(await screen.findByTestId('annotation-import-modal')).getByTestId('annotation-import-modal-confirm'));
+    await screen.findByTestId('annotation-import-result-card');
+    fireEvent.click(screen.getByTestId('annotation-import-retry-skipped'));
+    await screen.findByText('提交失败');
+    fireEvent.click(screen.getByLabelText('编辑本机批注'));
+    fireEvent.change(screen.getByRole('textbox', { name: '我的补充' }), { target: { value: '改后的跳过正文' } });
+    fireEvent.click(screen.getByRole('button', { name: '更新' }));
+    await waitFor(() => expect((screen.getByRole('textbox', { name: '我的补充' }) as HTMLTextAreaElement).value).toBe(''));
+    fireEvent.click(screen.getByTestId('annotation-card-retry'));
+    await screen.findByTestId('annotation-import-result-card');
+    const posts = fixture.transport.requests.filter((request) => request.method === 'POST' && request.path === '/v1/annotations/import');
+    expect(posts).toHaveLength(3);
+    expect(posts[2]!.idempotencyKey).not.toBe(posts[1]!.idempotencyKey);
+    expect((posts[2]!.json as { items: Array<{ sourceLocalId: string; body: string }> }).items).toEqual([
+      { tenderId: 'T1', sourceLocalId: 'n-skip', body: '改后的跳过正文', createdAt: '2026-12-24T10:00:00Z' },
+    ]);
+  });
+
+  it('B12 migration import: retry-skipped failure keeps onlyIds, error-card retry resends only skipped with the same key and stays in the modal', async () => {
+    const oldStore = {
+      manual: [], shared: [],
+      overlays: { T1: [{ id: 'mig-1', tenderId: 'T1', text: '迁移跳过正文', createdAt: '2026-12-24T10:00:00Z', basedOn: 0 }] },
+      isolatedSessions: [], annotationDrafts: {},
+      privacy: { privateModelAllowed: false, personalContextAllowed: false }, privacyRevision: 0, privacyState: 'active',
+    };
+    const fixture = createUiFixture({ oldStore });
+    let calls = 0;
+    fixture.transport.handler = (request) => {
+      if (request.method === 'GET' && request.path === '/v1/tenders/T1/annotations') {
+        return { status: 200, headers: {}, data: { items: [], page: { hasMore: false } } };
+      }
+      if (request.method === 'POST' && request.path === '/v1/annotations/import') {
+        calls += 1;
+        const items = (request.json as { items: Array<{ sourceLocalId: string }> }).items;
+        if (calls === 1) {
+          return { status: 200, headers: {}, data: { imported: 0, importedItems: [], skipped: [{ sourceLocalId: 'mig-1', tenderId: 'T1', reason: 'tender_not_visible' }], tenderRevisions: [], revision: 5 } };
+        }
+        if (calls === 2) {
+          return { status: 503, headers: {}, data: { error: { code: 'SERVICE_UNAVAILABLE', message: '平台服务出错' } } };
+        }
+        return { status: 200, headers: {}, data: { imported: items.length, importedItems: items.map((entry) => ({ sourceLocalId: entry.sourceLocalId, tenderId: 'T1', id: 'ann-mig-retry' })), skipped: [], tenderRevisions: [{ tenderId: 'T1', revision: 6 }], revision: 6 } };
+      }
+      return undefined;
+    };
+    renderSurface(fixture);
+    await screen.findByTestId('migration-modal');
+    fireEvent.click(screen.getByTestId('migration-modal-confirm'));
+    await screen.findByTestId('migration-import-modal');
+    fireEvent.click(screen.getByTestId('migration-import-modal-confirm'));
+    await screen.findByTestId('migration-import-result-card');
+    fireEvent.click(screen.getByTestId('migration-import-retry-skipped'));
+    await screen.findByTestId('migration-import-error');
+    expect(screen.getByTestId('migration-import-modal')).toBeTruthy();
+    expect(calls).toBe(2);
+    fireEvent.click(screen.getByTestId('migration-import-error-retry'));
+    await screen.findByTestId('migration-import-result-card');
+    expect(screen.queryByText('没有可导入的本机批注')).toBeNull();
+    expect(calls).toBe(3);
+    const posts = fixture.transport.requests.filter((request) => request.method === 'POST' && request.path === '/v1/annotations/import');
+    expect(posts).toHaveLength(3);
+    expect((posts[1]!.json as { items: Array<{ sourceLocalId: string }> }).items.map((entry) => entry.sourceLocalId)).toEqual(['mig-1']);
+    expect((posts[2]!.json as { items: Array<{ sourceLocalId: string }> }).items.map((entry) => entry.sourceLocalId)).toEqual(['mig-1']);
+    expect(posts[2]!.idempotencyKey).toBe(posts[1]!.idempotencyKey);
+  });
+
+  it.each([false, true])('B13 TENDER_ARCHIVED without/with current (current=%s): single global card, selected switches archived/readonly, blocked entries send zero requests', async (withCurrent) => {
+    const fixture = createUiFixture();
+    let claimPosts = 0;
+    let analysisPosts = 0;
+    fixture.transport.handler = (request) => {
+      if (request.method === 'GET' && request.path === '/v1/tenders/T1/annotations') {
+        return { status: 200, headers: {}, data: { items: [ann('A1', { canEdit: true, body: '原文' })], page: { hasMore: false } } };
+      }
+      if (request.method === 'PATCH' && request.path === '/v1/annotations/A1') {
+        return { status: 409, headers: {}, data: { error: { code: 'TENDER_ARCHIVED', message: '商机已归档', ...(withCurrent ? { current: conflictCurrent({ revision: 9, archiveState: 'archived', archivedAt: '2026-12-25T10:00:00+08:00', archiveReason: 'manual' }) } : {}) } } };
+      }
+      if (request.method === 'POST' && request.path === '/v1/tenders/T1/claim') { claimPosts += 1; return { status: 200, headers: {}, data: {} }; }
+      if (request.method === 'POST' && request.path === '/v1/tenders/T1/analyses') { analysisPosts += 1; return { status: 200, headers: {}, data: {} }; }
+      return undefined;
+    };
+    renderSurface(fixture);
+    await openAnnotationTab();
+    fireEvent.click(await screen.findByTestId('annotation-edit-A1'));
+    fireEvent.change(await screen.findByRole('textbox', { name: '编辑团队批注' }), { target: { value: '归档冲突' } });
+    fireEvent.click(screen.getByTestId('annotation-edit-save'));
+    await screen.findByTestId('radar-conflict-card');
+    expect(screen.getAllByTestId('radar-conflict-card')).toHaveLength(1);
+    expect(screen.queryByTestId('annotation-decision-card')).toBeNull();
+    expect(screen.getByTestId('radar-conflict-card').textContent).toContain('这条商机已归档');
+    // Local read-only matrix is active because selected archiveState switched to archived (with and without current).
+    fireEvent.click(screen.getByTestId('claim-toggle'));
+    expect(claimPosts).toBe(0);
+    expect(screen.getByTestId('radar-conflict-card').textContent).toContain('这条商机已归档');
+    fireEvent.click(screen.getByTestId('generate-detail'));
+    expect(analysisPosts).toBe(0);
+    expect(screen.getByTestId('radar-conflict-card').textContent).toContain('这条商机已归档');
+    expect(fixture.transport.requests.filter((request) => request.method === 'PATCH')).toHaveLength(1);
+  });
+
+  it('B13 TENDER_DELETED: single global card includes imported-project hint, removes selected/detail, no replay', async () => {
+    const fixture = createUiFixture();
+    fixture.transport.handler = (request) => {
+      if (request.method === 'GET' && request.path === '/v1/tenders/T1/annotations') {
+        return { status: 200, headers: {}, data: { items: [ann('A1', { canEdit: true, body: '原文' })], page: { hasMore: false } } };
+      }
+      if (request.method === 'PATCH' && request.path === '/v1/annotations/A1') {
+        fixture.emit('radar-cache-changed', {
+          type: 'radar-cache-changed', reason: 'conflict-current', code: 'TENDER_DELETED', tenderId: 'T1', deleted: true,
+          current: conflictCurrent({ revision: 10, deletedAt: '2026-12-25T12:00:00+08:00' }),
+        });
+        return { status: 409, headers: {}, data: { error: { code: 'TENDER_DELETED', message: '已删除', current: conflictCurrent({ revision: 10, deletedAt: '2026-12-25T12:00:00+08:00' }) } } };
+      }
+      return undefined;
+    };
+    renderSurface(fixture);
+    await openAnnotationTab();
+    fireEvent.click(await screen.findByTestId('annotation-edit-A1'));
+    fireEvent.change(await screen.findByRole('textbox', { name: '编辑团队批注' }), { target: { value: '删除冲突' } });
+    fireEvent.click(screen.getByTestId('annotation-edit-save'));
+    await screen.findByTestId('radar-conflict-card');
+    expect(screen.getAllByTestId('radar-conflict-card')).toHaveLength(1);
+    expect(screen.queryByTestId('annotation-decision-card')).toBeNull();
+    const card = screen.getByTestId('radar-conflict-card');
+    expect(card.textContent).toContain('内容已下线');
+    expect(card.textContent).toContain('已导入的标书项目仍可在本机打开');
+    expect(screen.queryByText('原文')).toBeNull();
+    expect(screen.queryByTestId('annotation-team-zone')).toBeNull();
+    expect(fixture.transport.requests.filter((request) => request.method === 'PATCH')).toHaveLength(1);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fixture.transport.requests.filter((request) => request.method === 'PATCH')).toHaveLength(1);
+  });
+});
+
+describe('P1-4 R2 review — B12 migration retry-skipped edited body', () => {
+  it('B12 migration import: retry-skipped failure then edited local note uses a new key and new body', async () => {
+    const oldStore = {
+      manual: [], shared: [],
+      overlays: { T1: [{ id: 'mig-1', tenderId: 'T1', text: '迁移跳过原正文', createdAt: '2026-12-24T10:00:00Z', basedOn: 0 }] },
+      isolatedSessions: [], annotationDrafts: {},
+      privacy: { privateModelAllowed: false, personalContextAllowed: false }, privacyRevision: 0, privacyState: 'active',
+    };
+    const fixture = createUiFixture({ oldStore });
+    let calls = 0;
+    fixture.transport.handler = (request) => {
+      if (request.method === 'GET' && request.path === '/v1/tenders/T1/annotations') {
+        return { status: 200, headers: {}, data: { items: [], page: { hasMore: false } } };
+      }
+      if (request.method === 'POST' && request.path === '/v1/annotations/import') {
+        calls += 1;
+        const items = (request.json as { items: Array<{ sourceLocalId: string }> }).items;
+        if (calls === 1) {
+          return { status: 200, headers: {}, data: { imported: 0, importedItems: [], skipped: [{ sourceLocalId: 'mig-1', tenderId: 'T1', reason: 'tender_not_visible' }], tenderRevisions: [], revision: 5 } };
+        }
+        if (calls === 2) {
+          return { status: 503, headers: {}, data: { error: { code: 'SERVICE_UNAVAILABLE', message: '平台服务出错' } } };
+        }
+        return { status: 200, headers: {}, data: { imported: items.length, importedItems: items.map((entry) => ({ sourceLocalId: entry.sourceLocalId, tenderId: 'T1', id: 'ann-mig-edited' })), skipped: [], tenderRevisions: [{ tenderId: 'T1', revision: 6 }], revision: 6 } };
+      }
+      return undefined;
+    };
+    renderSurface(fixture);
+    await screen.findByTestId('migration-modal');
+    fireEvent.click(screen.getByTestId('migration-modal-confirm'));
+    await screen.findByTestId('migration-import-modal');
+    fireEvent.click(screen.getByTestId('migration-import-modal-confirm'));
+    await screen.findByTestId('migration-import-result-card');
+    fireEvent.click(screen.getByTestId('migration-import-retry-skipped'));
+    await screen.findByTestId('migration-import-error');
+    // Edit the copied local note through the detail tab behind the modal.
+    fireEvent.click(await screen.findByText('团队测试商机'));
+    fireEvent.click(await screen.findByRole('tab', { name: /批注/ }));
+    fireEvent.click(await screen.findByLabelText('编辑本机批注'));
+    fireEvent.change(screen.getByRole('textbox', { name: '我的补充' }), { target: { value: '迁移跳过改后正文' } });
+    fireEvent.click(screen.getByRole('button', { name: '更新' }));
+    await waitFor(() => expect((screen.getByRole('textbox', { name: '我的补充' }) as HTMLTextAreaElement).value).toBe(''));
+    fireEvent.click(screen.getByTestId('migration-import-error-retry'));
+    await screen.findByTestId('migration-import-result-card');
+    const posts = fixture.transport.requests.filter((request) => request.method === 'POST' && request.path === '/v1/annotations/import');
+    expect(posts).toHaveLength(3);
+    expect(posts[2]!.idempotencyKey).not.toBe(posts[1]!.idempotencyKey);
+    expect((posts[2]!.json as { items: Array<{ sourceLocalId: string; body: string }> }).items).toEqual([
+      { tenderId: 'T1', sourceLocalId: 'mig-1', body: '迁移跳过改后正文', createdAt: '2026-12-24T10:00:00Z' },
+    ]);
   });
 });

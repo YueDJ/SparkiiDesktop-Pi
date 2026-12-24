@@ -173,17 +173,24 @@ export async function handleTenderRadarAnnotationAction(input: {
     const currentRaw = (result.error as { current?: unknown }).current;
     const normalized = normalizeConflictCurrent(currentRaw);
     const tenderId = parentTenderId ?? normalized?.id;
+    let deletedByConflict = false;
     if (result.error.code === 'TENDER_DELETED') {
       // Shared delete helper: tombstone + row/annotation/state cleanup + bytes-first attachment cleanup + event with deleted/current.
       if (tenderId) await lifecycle.markTenderDeleted(accountKey, tenderId, 'deleted', normalized?.revision, result.error.code, normalized);
+      deletedByConflict = true;
     } else if (normalized) {
-      await lifecycle.applyConflictCurrent(accountKey, normalized, result.error.code);
+      const applied = await lifecycle.applyConflictCurrent(accountKey, normalized, result.error.code);
+      deletedByConflict = applied?.deleted === true;
     }
-    if (tenderId && REFRESH_CODES.has(result.error.code)) {
-      // At most one automatic detail refresh, never with If-None-Match; failures are best effort.
+    if (tenderId && REFRESH_CODES.has(result.error.code) && !deletedByConflict) {
+      // At most one automatic detail refresh, never with If-None-Match; a 404 becomes a tombstone.
       try {
         const refreshed = await transport({ method: 'GET', path: `/v1/tenders/${encodeURIComponent(tenderId)}` });
-        if (refreshed.ok) lifecycle.upsertTenderFromDetail(accountKey, refreshed.data);
+        if (refreshed.ok) {
+          lifecycle.upsertTenderFromDetail(accountKey, refreshed.data);
+        } else if (refreshed.error.status === 404 || refreshed.error.code === 'NOT_FOUND' || refreshed.error.code === 'TENDER_DELETED') {
+          await lifecycle.markTenderDeleted(accountKey, tenderId, 'deleted', undefined, refreshed.error.code);
+        }
       } catch { /* best effort */ }
     }
   }

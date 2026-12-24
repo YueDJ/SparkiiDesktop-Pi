@@ -288,7 +288,8 @@ export class RadarApi {
     this.injectedTransport = transport;
     const wire = transport ?? new ConnectorTransport(api);
     this.wire = wire instanceof ConnectorTransport ? wire : undefined;
-    // Design §3.7 N6: desktop client never layers retries on top of main transport.
+    // Design §3.7 N6: desktop client never layers retries on top of main transport
+    // (sync GET maxRetries=0, non-sync GET single-layer <=1+2, writes 0).
     this.client = new TenderRadarClient({ transport: wire, maxRetries: 0 });
   }
   /** Explicit mock config or fixture injection only; a live failure never reaches this branch. */

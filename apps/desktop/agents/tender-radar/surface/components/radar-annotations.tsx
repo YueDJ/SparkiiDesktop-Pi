@@ -26,6 +26,8 @@ export interface RadarAnnotationsProps {
   onDraftChange(itemId: string, draft: AnnotationDraft | undefined): void;
   onNotesChange(next: Record<string, PersonalNote[]>): void;
   onTenderPatch(tenderId: string, patch: Partial<Tender>): void;
+  onWriteConflict?(reason: unknown, context: { action: 'annotation.create' | 'annotation.update' | 'annotation.delete' }): void;
+  conflictRefreshNonce?: number;
   onFocusOriginal?(anchor: string): void;
 }
 
@@ -126,7 +128,7 @@ function annotationErrorCard(reason: unknown, action: 'create' | 'update' | 'del
 export function RadarAnnotations(props: RadarAnnotationsProps) {
   const {
     item, notes, allNotes, manualTenderIds, draft, capabilities, offline, client, store,
-    onDraftChange, onNotesChange, onTenderPatch, onFocusOriginal,
+    onDraftChange, onNotesChange, onTenderPatch, onWriteConflict, conflictRefreshNonce, onFocusOriginal,
   } = props;
   const annotationsEnabled = capabilities.confirmed && capabilities.state === 'ready' && capabilities.enabled.annotations === true;
   const writeEnabled = annotationsEnabled && capabilities.enabled.writeIdempotency === true;
@@ -185,6 +187,13 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
   latestNotesRef.current = allNotes;
 
   // Restore draft only when the tender changes; a parent revision refresh must not overwrite the composer.
+  // Global conflict card's user-initiated “刷新最新” updates the parent revision prop; sync the
+  // edit context only on that explicit signal (background delta/refresh must keep the captured revision).
+  useEffect(() => {
+    if (conflictRefreshNonce === undefined) return;
+    setEditContext((current) => current ? { ...current, expectedRevision: itemRevisionRef.current } : current);
+  }, [conflictRefreshNonce]);
+
   useEffect(() => {
     draftRestoredRef.current = null;
     attemptedKeyRef.current = null;
@@ -305,7 +314,8 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
         setImportConfirmOpen(false);
         setCard(null);
         setFailed(null);
-        void saveCache(tenderId, [], false, null);
+        // B14: main-process handleRadarReadForbidden already cleared the account cache/state; never write
+        // an empty radar_annotation_state row back from the renderer (keeps #10 zero rows + idempotency).
       } else {
         if (seen.size > 0) {
           const list = [...seen.values()];
@@ -393,7 +403,6 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
         setHasMore(false);
         setNextCursor(null);
         setListError(null);
-        void saveCache(tenderId, [], false, null);
       } else setListError('批注刷新失败');
     } finally {
       if (itemIdRef.current === tenderId) setLoadingMore(false);
@@ -499,6 +508,16 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
     setPendingPublish({ body: checked.value, expectedRevision, key: newKey() });
   };
 
+  const delegateWriteConflict = (reason: unknown, action: 'annotation.create' | 'annotation.update' | 'annotation.delete'): boolean => {
+    const code = (reason as { code?: string } | null)?.code ?? '';
+    if (code !== 'REVISION_CONFLICT' && code !== 'PRECONDITION_REQUIRED' && code !== 'TENDER_ARCHIVED' && code !== 'TENDER_DELETED') return false;
+    // Converge on the shared Index conflict state machine: one global conflict card only.
+    setCard(null);
+    setFailed(null);
+    onWriteConflict?.(reason, { action });
+    return true;
+  };
+
   const runCreate = async (attempt: Extract<FailedAttempt, { kind: 'create' }>, opts: { gateAcquired?: boolean } = {}) => {
     const gateKey = `annotation-create:${item.id}`;
     if (!opts.gateAcquired && !gateRef.current.tryAcquire(gateKey)) return;
@@ -520,6 +539,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       notify('批注已发布');
     } catch (reason) {
       if (itemIdRef.current !== item.id) return;
+      if (delegateWriteConflict(reason, 'annotation.create')) return;
       const copy = annotationErrorCard(reason, 'create');
       setCard(copy);
       const code = (reason as { code?: string })?.code ?? '';
@@ -574,6 +594,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       notify('批注已更新');
     } catch (reason) {
       if (itemIdRef.current !== item.id) return;
+      if (delegateWriteConflict(reason, 'annotation.update')) return;
       const copy = annotationErrorCard(reason, 'update');
       setCard(copy);
       const code = (reason as { code?: string })?.code ?? '';
@@ -626,6 +647,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       notify('批注已删除');
     } catch (reason) {
       if (itemIdRef.current !== item.id) return;
+      if (delegateWriteConflict(reason, 'annotation.delete')) return;
       const copy = annotationErrorCard(reason, 'delete');
       setCard(copy);
       const code = (reason as { code?: string })?.code ?? '';
@@ -699,9 +721,11 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
     let plan: ImportPlanBatch[] = [];
     let completed: AnnotationImportResult[] = [];
     let batchIndex = 0;
+    let onlyIds: string[] | undefined;
     try {
       const currentNotes = latestNotesRef.current;
-      const only = opts.onlyIds ? new Set(opts.onlyIds) : null;
+      onlyIds = opts.onlyIds ?? opts.retry?.onlyIds;
+      const only = onlyIds ? new Set(onlyIds) : null;
       const prep = prepareAnnotationImport(currentNotes, new Set(manualTenderIds), { includeSkipped: only !== null });
       const selected = only
         ? {
@@ -811,7 +835,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       // the current local request snapshot is byte-identical (otherwise a new plan/new keys).
       const retryState: ImportRetryState = {
         snapshot, batches: plan.slice(batchIndex), completed,
-        ...(opts.onlyIds ? { onlyIds: opts.onlyIds } : {}),
+        ...(onlyIds ? { onlyIds } : {}),
       };
       setFailed(copy.showRetry ? { kind: 'import', retry: retryState } : null);
       if (code === 'FORBIDDEN') {

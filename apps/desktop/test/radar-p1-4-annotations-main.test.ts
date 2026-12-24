@@ -87,7 +87,8 @@ function fullCurrent(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function createFixture(initialHandler?: Handler) {
+function createFixture(initialHandler?: Handler, options: { platformMode?: boolean } = {}) {
+  const platformMode = options.platformMode !== false;
   const base = tempDir('radar-p1-4-');
   let handler: Handler = initialHandler ?? (() => undefined);
   const calls: RecordedCall[] = [];
@@ -134,6 +135,11 @@ function createFixture(initialHandler?: Handler) {
   }) as unknown as typeof fetch;
   const hub = new ExternalServiceHub({
     dataDir: base, audit, safeStorage: storage, fetchImpl,
+    ...(platformMode ? {
+      platformTicket: () => FIXTURE_CREDENTIAL,
+      platformRoute: () => true,
+      platformBaseUrl: () => API_BASE,
+    } : {}),
     onReadForbidden: async ({ serviceId, code }) => {
       await handleRadarReadForbidden(runtime, { serviceId, ...(code ? { code } : {}) });
     },
@@ -783,5 +789,117 @@ describe('P1-4 drafts, limits, migration copy and old-server capability gating',
     });
     expect(noKey).toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
     expect(fixture.fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe('P1-4 R2 review — B13 auto-refresh 404 tombstone and B15 legacy 403 guard', () => {
+  it('B13 annotation conflict auto detail refresh 404 becomes tombstone (row/cache/attachment cleanup + deleted event)', async () => {
+    const fixture = createFixture();
+    await fixture.ready();
+    seedTender(fixture);
+    fixture.lifecycle.replaceTenderAnnotations('user-A', 'T1', [annotationFixture({ id: 'A1' })], { tenderRevision: 5, complete: true });
+    fixture.lifecycle.upsertAttachmentIndex('user-A', {
+      tenderId: 'T1', attachmentId: 'att1', attachmentsVersion: 1, path: 'radar-cache/accounts/user-A/attachments/T1/v1/att1.pdf',
+      name: 'a.pdf', contentType: 'application/pdf', sizeBytes: 1, downloadedAt: 1, lastAccessAt: 1, superseded: false, archivedOwner: false,
+    });
+    fixture.setHandler((call) => {
+      if (call.method === 'PATCH' && call.path === '/v1/annotations/A1') {
+        return json({ error: { code: 'REVISION_CONFLICT', message: 'stale', current: fullCurrent({ revision: 21 }) } }, 409);
+      }
+      if (call.method === 'GET' && call.path === '/v1/tenders/T1') {
+        return json({ error: { code: 'NOT_FOUND', message: 'gone' } }, 404);
+      }
+      return undefined;
+    });
+    fixture.events.length = 0;
+    fixture.calls.length = 0;
+    const result = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'PATCH', path: '/v1/annotations/A1', action: 'annotation.update', json: { body: '改' },
+      headers: { 'If-Match': 'W/"5"' }, idempotencyKey: 'auto-404-key',
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'REVISION_CONFLICT' } });
+    expect(fixture.calls.filter((call) => call.method === 'PATCH')).toHaveLength(1);
+    expect(fixture.calls.filter((call) => call.method === 'GET' && call.path === '/v1/tenders/T1')).toHaveLength(1);
+    expect(fixture.lifecycle.getTender('user-A', 'T1')).toBeUndefined();
+    expect(fixture.lifecycle.getRemoved('user-A', 'T1')).toMatchObject({ reason: 'deleted' });
+    expect(fixture.lifecycle.listAnnotations('user-A', 'T1')).toEqual([]);
+    expect(fixture.lifecycle.getAnnotationState('user-A', 'T1')).toBeUndefined();
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T1')).toEqual([]);
+    const deletedEvent = [...fixture.events].reverse().find((entry) => entry.tenderId === 'T1' && entry.deleted === true);
+    expect(deletedEvent).toBeDefined();
+  });
+
+  it('B13 applyConflictCurrent already deleted current skips the extra detail refresh GET', async () => {
+    const fixture = createFixture();
+    await fixture.ready();
+    seedTender(fixture);
+    fixture.setHandler((call) => call.method === 'PATCH' && call.path === '/v1/annotations/A1'
+      ? json({ error: { code: 'REVISION_CONFLICT', message: 'deleted', current: fullCurrent({ revision: 22, deletedAt: '2026-12-25T12:00:00+08:00' }) } }, 409)
+      : undefined);
+    fixture.calls.length = 0;
+    const result = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'PATCH', path: '/v1/annotations/A1', action: 'annotation.update', json: { body: '改' },
+      headers: { 'If-Match': 'W/"5"' }, idempotencyKey: 'deleted-current-key',
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'REVISION_CONFLICT' } });
+    expect(fixture.calls.filter((call) => call.method === 'PATCH')).toHaveLength(1);
+    expect(fixture.calls.filter((call) => call.method === 'GET' && call.path === '/v1/tenders/T1')).toHaveLength(0);
+    expect(fixture.lifecycle.getTender('user-A', 'T1')).toBeUndefined();
+    expect(fixture.lifecycle.getRemoved('user-A', 'T1')).toMatchObject({ reason: 'deleted' });
+  });
+
+  it('B15 legacy/non-platform GET 403 does not clear cache or create radar_sync_state/read-forbidden; platform GET 403 contrast cleans', async () => {
+    const legacy = createFixture(undefined, { platformMode: false });
+    await legacy.ready();
+    // Seed tender/annotations without creating radar_sync_state, so we can prove legacy 403 creates none.
+    legacy.lifecycle.upsertTenderFromList('user-A', tenderFixture());
+    legacy.lifecycle.replaceTenderAnnotations('user-A', 'T1', [annotationFixture({ id: 'A1' })], { tenderRevision: 5, complete: true });
+    legacy.lifecycle.upsertAttachmentIndex('user-A', {
+      tenderId: 'T1', attachmentId: 'att1', attachmentsVersion: 1, path: 'radar-cache/accounts/user-A/attachments/T1/v1/att1.pdf',
+      name: 'a.pdf', contentType: 'application/pdf', sizeBytes: 1, downloadedAt: 1, lastAccessAt: 1, superseded: false, archivedOwner: false,
+    });
+    legacy.events.length = 0;
+    legacy.setHandler((call) => call.method === 'GET' && call.path === '/v1/tenders/T1/annotations'
+      ? json({ error: { code: 'FORBIDDEN', message: 'no' } }, 403) : undefined);
+    const denied = await legacy.hub.request(OWNER, TENDER_RADAR_SERVICE, { method: 'GET', path: '/v1/tenders/T1/annotations' });
+    expect(denied).toMatchObject({ ok: false, error: { code: 'FORBIDDEN', status: 403 } });
+    expect(legacy.lifecycle.getTender('user-A', 'T1')).toBeDefined();
+    expect(legacy.lifecycle.listAnnotations('user-A', 'T1')).toHaveLength(1);
+    expect(legacy.lifecycle.getAnnotationState('user-A', 'T1')).toMatchObject({ complete: true, tenderRevision: 5 });
+    expect(legacy.lifecycle.listAttachmentIndex('user-A', 'T1')).toHaveLength(1);
+    expect(legacy.lifecycle.getSyncState('user-A')).toBeUndefined();
+    expect(legacy.events.some((event) => event.reason === 'read-forbidden')).toBe(false);
+
+    const platform = createFixture();
+    await platform.ready();
+    seedTender(platform);
+    platform.lifecycle.replaceTenderAnnotations('user-A', 'T1', [annotationFixture({ id: 'A1' })], { tenderRevision: 5, complete: true });
+    platform.setHandler((call) => call.method === 'GET' && call.path === '/v1/tenders/T1/annotations'
+      ? json({ error: { code: 'FORBIDDEN', message: 'no' } }, 403) : undefined);
+    platform.events.length = 0;
+    const platformDenied = await platform.hub.request(OWNER, TENDER_RADAR_SERVICE, { method: 'GET', path: '/v1/tenders/T1/annotations' });
+    expect(platformDenied).toMatchObject({ ok: false, error: { code: 'FORBIDDEN', status: 403 } });
+    expect(platform.lifecycle.getTender('user-A', 'T1')).toBeUndefined();
+    expect(platform.lifecycle.listAnnotations('user-A', 'T1')).toEqual([]);
+    expect(platform.lifecycle.getAnnotationState('user-A', 'T1')).toBeUndefined();
+    expect(platform.lifecycle.getSyncState('user-A')).toMatchObject({ syncToken: null, rebuilding: 1, lastErrorCode: 'FORBIDDEN' });
+    expect(platform.events.some((event) => event.reason === 'read-forbidden')).toBe(true);
+  });
+
+  it('B14 ensureMetadataCleared idempotency: consecutive read 403s advance generation once and leave zero state rows', async () => {
+    const fixture = createFixture();
+    await fixture.ready();
+    seedTender(fixture);
+    fixture.lifecycle.replaceTenderAnnotations('user-A', 'T1', [annotationFixture({ id: 'A1' })], { tenderRevision: 5, complete: true });
+    fixture.lifecycle.commitSyncToken('user-A', 'tok-before', { full: true });
+    await handleRadarReadForbidden(fixture.runtime, { serviceId: 'tender-radar', code: 'FORBIDDEN' });
+    const generationAfterFirst = fixture.lifecycle.getSyncState('user-A')?.generation;
+    expect(tableCount(fixture, 'radar_tender')).toBe(0);
+    expect(tableCount(fixture, 'radar_annotation_cache')).toBe(0);
+    expect(tableCount(fixture, 'radar_annotation_state')).toBe(0);
+    expect(fixture.lifecycle.getSyncState('user-A')?.syncToken).toBeNull();
+    await handleRadarReadForbidden(fixture.runtime, { serviceId: 'tender-radar', code: 'FORBIDDEN' });
+    expect(fixture.lifecycle.getSyncState('user-A')?.generation).toBe(generationAfterFirst);
+    expect(tableCount(fixture, 'radar_annotation_state')).toBe(0);
   });
 });
