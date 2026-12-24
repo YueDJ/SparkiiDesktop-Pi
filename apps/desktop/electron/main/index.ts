@@ -175,7 +175,7 @@ async function setupUpdateService(dataDir: string, logger: Logger): Promise<void
       chatSessions: rt.chatSessions,
       errors: rt.errors,
       gate: rt.gate,
-      reviewer: { dispose: async () => { await rt.security?.reviewer.dispose(); } },
+      reviewer: { dispose: async () => {} },
       documentParseSupervisor: { beginQuit: async () => { await getDocumentParseSupervisor().beginQuit(); } },
     }, dataDir, {
       audit: rt.audit,
@@ -210,7 +210,7 @@ async function setupUpdateService(dataDir: string, logger: Logger): Promise<void
       chatSessions: rt.chatSessions,
       errors: rt.errors,
       gate: rt.gate,
-      reviewer: { dispose: async () => { await rt.security?.reviewer.dispose(); } },
+      reviewer: { dispose: async () => {} },
       documentParseSupervisor: { beginQuit: async () => { await getDocumentParseSupervisor().beginQuit(); } },
     },
     isUpdatingRef: isUpdating,
@@ -302,11 +302,6 @@ app.whenReady().then(async () => {
   });
   await rt.platform.init().catch((e) => {
     void logger.log({ level: 'error', msg: 'platform init failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
-  });
-  // The hidden reviewer worker must not outlive the app. Idempotent, and it
-  // never touches normal Agent sessions.
-  app.on('before-quit', () => {
-    void rt.security?.reviewer.dispose().catch(() => {});
   });
   // Plaintext "open in place" copies live in temp for at most the session; sweep on quit.
   app.on('before-quit', () => {

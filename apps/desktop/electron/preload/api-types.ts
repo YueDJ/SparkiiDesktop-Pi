@@ -855,7 +855,10 @@ export interface SparkiiApi {
   }>>;
   probeOntologyGraph(): Promise<OntologyGraphProbeResult>;
   listPendingApprovals(): Promise<unknown[]>;
-  decideApproval(id: string, approved: boolean, note?: string, approvalScope?: 'once' | 'task'): Promise<unknown>;
+  decideApproval(id: string, approved: boolean, note?: string, approvalScope?: 'once' | 'session' | 'trust-dir'): Promise<unknown>;
+  listTrustedDirs(): Promise<TrustedDirView[]>;
+  addTrustedDir(path: string): Promise<{ ok: true; entry: TrustedDirView } | { ok: false; error: { code: string; message: string } }>;
+  removeTrustedDir(path: string): Promise<{ ok: boolean }>;
   /**
    * 审计查询。不传 `limit` / `cursor` 时返回完整 `AuditEvent[]`（导出与旧调用方依赖这一点）；
    * 传了分页参数时返回 `AuditPage`（`{ rows, nextCursor, hasMore, total, facets }`）。
@@ -930,6 +933,12 @@ export interface SparkiiApi {
   getUpdateSettings(): Promise<UpdateSettingsPublic>;
   saveUpdateSettings(partial: UpdateSettingsPatch): Promise<UpdateActionResult>;
   resetInstallId(): Promise<UpdateActionResult>;
+}
+
+export interface TrustedDirView {
+  path: string;
+  addedAt: number;
+  source: 'settings' | 'approval-card';
 }
 
 export interface PermissionModeState {

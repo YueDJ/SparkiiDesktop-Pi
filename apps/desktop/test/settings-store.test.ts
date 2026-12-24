@@ -92,6 +92,20 @@ describe('settings store', () => {
     expect(loaded.modelThinkingLevels).toEqual({ 'deepseek/deepseek-v4-pro': 'max' });
   });
 
+  it('persists approvalTrustedDirs and keeps them across partial updates', async () => {
+    const d = await makeDir();
+    await saveSettings(d, {
+      approvalTrustedDirs: [{ path: 'C:/projects/proj', addedAt: 123, source: 'approval-card' }],
+    });
+    expect((await loadSettings(d)).approvalTrustedDirs).toEqual([
+      { path: 'C:/projects/proj', addedAt: 123, source: 'approval-card' },
+    ]);
+    await updateSettings(d, (current) => ({ ...current, maxAgents: 3 }));
+    expect((await loadSettings(d)).approvalTrustedDirs).toEqual([
+      { path: 'C:/projects/proj', addedAt: 123, source: 'approval-card' },
+    ]);
+  });
+
   it('normalizes the legacy Kimi Coding base URL on save and load', async () => {
     const d = await makeDir();
     await saveSettings(d, {

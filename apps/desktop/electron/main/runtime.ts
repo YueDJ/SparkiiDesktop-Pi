@@ -54,9 +54,8 @@ import { normalizeProfilePolicy } from "./security/profile-policy.js";
 import { TaskLifecycle } from "./security/task-lifecycle.js";
 import { createWindowsSandboxAdapter } from "./security/windows-sandbox.js";
 import { createHostShellAdapter, resolveHelperPath } from "./security/host-shell.js";
-import { ShellGrantStore } from "./security/shell-grant-store.js";
-import { createPiShellReviewer, type ShellReviewer } from "./security/shell-reviewer.js";
-import { resolveReviewerConfig } from "./settings.js";
+import { createTrustedDirStore, type TrustedDirStore } from './security/trusted-dirs.js';
+import { createSessionApprovalMemory, type SessionApprovalMemory } from './security/approval-memory.js';
 import { loadSettings, loadApiKey, saveApiKey } from "./settings.js";
 import type { Logger } from "./logger.js";
 import type { TaskAdmissionToken, TaskOwner } from "./security/task-lifecycle.js";
@@ -137,11 +136,8 @@ export interface RuntimeSecurity {
   /** Windows Shell main path: host Git Bash under a Job Object. Not a sandbox. */
   hostShell: HostShellAdapter;
   hostShellReport: HostShellProbeReport;
-  shellGrants: ShellGrantStore;
-  /** Platform-owned, hidden, tool-less Pi worker. Never an Agent, never in the pool. */
-  reviewer: ShellReviewer;
-  reviewerModel: string;
-  reviewerPolicyVersion: string;
+  trustedDirs: TrustedDirStore;
+  approvalMemory: SessionApprovalMemory;
   /** AppContainer prototype kept for research only; the main path never runs it. */
   researchSandbox: WorkspaceSandboxAdapter;
   capabilityGateway: CapabilityGateway;
@@ -384,6 +380,15 @@ export async function assemble(opts: {
       readReparsePointAttribute: async (path) => readWindowsReparseAttributes([path])[0] ?? 0,
     });
     const protectedRoots = windowsProtectedRoots(options);
+    const trustedDirs = createTrustedDirStore({
+      dataDir: opts.dataDir,
+      probe: pathProbe,
+      protectedRoots,
+      audit,
+      actor: () => runtimeRef?.subject?.userId ?? 'agent',
+    });
+    await trustedDirs.init();
+    const approvalMemory = createSessionApprovalMemory();
     const taskGrants = new TaskGrantRegistry();
     const capabilityGateway = new CapabilityGateway();
     const runtimePaths = resolveRuntimePaths();
@@ -395,26 +400,6 @@ export async function assemble(opts: {
       }),
     });
     const hostShellReport = await hostShell.probe();
-    const reviewerConfig = resolveReviewerConfig(settings);
-    const reviewerLogger = opts.logger ?? { log: async () => {} };
-    const reviewer = createPiShellReviewer({
-      provider: reviewerConfig.provider,
-      modelId: reviewerConfig.modelId,
-      timeoutMs: reviewerConfig.timeoutMs,
-      idleMs: reviewerConfig.idleMs,
-      keyFor: keyStore.keyFor,
-      logger: reviewerLogger,
-      makeClient: async () => {
-        const supervisor = new PiRuntimeSupervisor(
-          () => createUtilityHostHandle(entry, env),
-        );
-        const client = await supervisor.start();
-        return {
-          send: (command) => client.send(command as never),
-          stop: () => supervisor.stop(),
-        };
-      },
-    });
     security = {
       pathProbe,
       protectedRoots,
@@ -422,8 +407,13 @@ export async function assemble(opts: {
         descriptors: DEFAULT_TOOL_DESCRIPTORS,
         protectedRoots,
         probe: pathProbe,
+        trustedDirs: () => trustedDirs.paths(),
       }),
-      workspaceExecutor: createWorkspaceExecutor({ probe: pathProbe, dataDir: opts.dataDir }),
+      workspaceExecutor: createWorkspaceExecutor({
+        probe: pathProbe,
+        dataDir: opts.dataDir,
+        trustedDirs: () => trustedDirs.paths(),
+      }),
       taskGrants,
       taskLifecycle: new TaskLifecycle(taskGrants),
       capabilityGateway,
@@ -432,10 +422,8 @@ export async function assemble(opts: {
       bashPath: runtimePaths.bashPath,
       hostShell,
       hostShellReport,
-      shellGrants: new ShellGrantStore(),
-      reviewer,
-      reviewerModel: reviewerConfig.modelId,
-      reviewerPolicyVersion: reviewerConfig.policyVersion,
+      trustedDirs,
+      approvalMemory,
       // Research prototype only. Probing or running AppContainer is never a
       // prerequisite for process.exec any more.
       researchSandbox: createWindowsSandboxAdapter({
@@ -486,6 +474,7 @@ export async function assemble(opts: {
       descriptors: toolDescriptors,
       protectedRoots: security.protectedRoots,
       probe: security.pathProbe,
+      trustedDirs: () => security!.trustedDirs.paths(),
     });
   }
   for (const [id, pr] of profiles) {

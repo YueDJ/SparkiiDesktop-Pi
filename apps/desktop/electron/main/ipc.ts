@@ -106,8 +106,7 @@ import {
 import type { AgentRuntime } from './agent-registry.js';
 import {
   hashPayload,
-  resolvePermissionMode,
-  type PlatformPermissionMode,
+  DEFAULT_APPROVAL_TIMEOUT_MS,
   type Proposal,
   type SecurityAction,
   type TaskGrant,
@@ -130,9 +129,7 @@ import { figureBaseNameOf, figureKindOf } from '../../shared/manuscript/figure-k
 import { createRuntimeActionRouter } from './security/runtime-action-router.js';
 import { recordToolAuditEvent } from './security/tool-audit.js';
 import { authorizeDocumentReadPaths } from './security/document-access.js';
-import { ShellGrantStore } from './security/shell-grant-store.js';
-import { resolveSessionPermissionMode } from './security/session-permission-mode.js';
-import { REVIEWER_USER_TASK_LIMIT } from './security/reviewer-policy.js';
+import { buildApprovalPreview } from './security/approval-preview.js';
 
 /** 按后端探活：读该后端自己的配置块与凭据，再交给 `knowledge-probe`。 */
 async function probeKnowledgeConnection(
@@ -538,59 +535,13 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     memoryConsolidation.start();
     app.once('will-quit', () => memoryConsolidation.stop());
   }
-  const shellGrants = rt.security?.shellGrants ?? new ShellGrantStore();
   const transientPromptCancels = new Map<string, Array<{ lease: number; admission?: TaskAdmissionToken; cancel: () => void }>>();
-  /** The prompt text of the live Task, trimmed, for the Reviewer only. */
-  const userTaskBySession = new Map<string, string>();
-  /** Only "can the platform still review?" and the last verdict leave Main. */
-  let reviewerUnavailable = false;
-  const lastReviewBySession = new Map<string, {
-    decision: 'allow' | 'ask' | 'deny';
-    risk: string;
-    reason: string;
-  }>();
   const actionRouter = rt.security
     ? createRuntimeActionRouter({
       lifecycle: rt.security.taskLifecycle,
       normalizer: rt.security.actionNormalizer,
-      shellGrants,
       allowShellExecution: rt.security.hostShellReport.status === 'available',
-      reviewerModel: rt.security.reviewerModel,
-      reviewerPolicyVersion: rt.security.reviewerPolicyVersion,
-      userTaskOf: (sessionId) => userTaskBySession.get(sessionId) ?? '',
-      async reviewShell(input) {
-        const reviewer = rt.security?.reviewer;
-        if (!reviewer) throw new Error('Reviewer unavailable');
-        try {
-          const reviewed = await reviewer.review(input);
-          reviewerUnavailable = false;
-          lastReviewBySession.set(input.sessionId, {
-            decision: reviewed.decision,
-            risk: reviewed.risk,
-            reason: reviewed.reason,
-          });
-          getWindow()?.webContents.send('sparkii:event:permission-event', {
-            sessionId: input.sessionId,
-            taskId: input.taskId,
-            decision: reviewed.decision,
-            risk: reviewed.risk,
-            reason: reviewed.reason,
-          });
-          return reviewed;
-        } catch (error) {
-          reviewerUnavailable = true;
-          void logger.log({
-            level: 'warn',
-            msg: 'reviewer.availability.changed',
-            ctx: {
-              available: false,
-              sessionId: input.sessionId,
-              error: error instanceof Error ? error.message : String(error),
-            },
-          });
-          throw error;
-        }
-      },
+      approvalMemory: rt.security.approvalMemory,
       profilePolicyOf: (profileId) =>
         rt.security?.profilePolicies.get(profileId)
         ?? {
@@ -612,11 +563,11 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
           && rt.security.profilePolicies.has(action.profileId)
           && rt.security.platformReadyFor(action),
         ),
-      async execute(action, grant) {
+      async execute(action, grant, auth) {
         if (!rt.security) throw new Error('platform security unavailable');
         if (action.capability === 'fs.write') {
           return {
-            result: await rt.security.workspaceExecutor.execute(action, grant),
+            result: await rt.security.workspaceExecutor.execute(action, grant, auth),
           };
         }
         if (action.capability === 'fs.read') {
@@ -660,20 +611,26 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         }
         throw new Error(`execution backend unavailable for ${action.capability}`);
       },
-      async requestApproval(action, _grant, riskOverride) {
+      async requestApproval(action, _grant, outcome) {
+        const previewLines = await buildApprovalPreview(action);
         const decision = await broker.request({
           requestId: action.id,
           toolName: action.toolName,
           targetSystem: `platform:${action.capability}`,
-          summary: action.reason,
-          preview: {
-            kind: 'text',
-            lines: action.resources.map((resource) =>
-              `${resource.scope}: ${resource.value}`),
-          },
+          summary: (() => {
+            const impact = previewLines.find((line) => line.startsWith('可能影响'));
+            const labels: Record<string, string> = { write: '写入', edit: '编辑', delete: '删除', move: '移动' };
+            const label = labels[action.toolName] ?? action.toolName;
+            return action.capability === 'fs.write' && impact ? `${impact}：${label}` : action.reason;
+          })(),
+          preview: { kind: 'text', lines: previewLines },
           payload: action.payload,
-          risk: riskOverride ?? action.risk,
+          risk: outcome.risk ?? action.risk,
           executionMode: 'caller',
+          capability: action.capability,
+          resourceKind: action.resources[0]?.kind,
+          memoryEligible: outcome.memoryEligible ?? null,
+          highRiskCategory: action.resources.find((r) => r.highRiskReason)?.highRiskReason,
         }, {
           sessionId: action.sessionId,
           profileId: action.profileId,
@@ -688,9 +645,25 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         ) {
           return { choice: 'deny' as const };
         }
+        const choice = decision.approvalScope === 'session'
+          ? 'session' as const
+          : decision.approvalScope === 'trust-dir'
+            ? 'trust-dir' as const
+            : 'once' as const;
+        return { choice, proposalId: proposal.id };
+      },
+      trustDirectory: async (action, grant) => {
+        if (!rt.security) return { ok: false as const, code: 'UNAVAILABLE', message: '平台安全层不可用' };
+        const target = action.resources.find((resource) => resource.kind === 'path');
+        if (!target) return { ok: false as const, code: 'NO_TARGET', message: '动作没有路径目标' };
+        const dir = dirname(target.value);
+        const added = await rt.security.trustedDirs.add(dir, 'approval-card', { workspaceRoot: grant.workspaceRoot });
+        if (!added.ok) {
+          return { ok: false as const, code: added.error.code, message: added.error.message };
+        }
         return {
-          choice: decision.approvalScope === 'task' ? 'task' as const : 'once' as const,
-          proposalId: proposal.id,
+          ok: true as const,
+          rollback: async () => { await rt.security?.trustedDirs.remove(dir); },
         };
       },
       validateApproval(action, resolution) {
@@ -740,13 +713,6 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       sandboxVersion: rt.security?.hostShellReport.version,
     })
     : null;
-
-  // A Task that ends takes its routing state with it: no shell grant, no
-  // evidence, no denial memory. A new Task starts from zero.
-  rt.security?.taskGrants.onRevoke((taskId) => {
-    shellGrants.revoke(taskId);
-    actionRouter?.clearTask(taskId);
-  });
 
   const captureTaskOwner = (sessionId: string): TaskOwner | undefined => {
     const lifecycle = rt.security?.taskLifecycle;
@@ -916,13 +882,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       actorId: rt.subject.userId,
       unattended: false,
       planMode: 'execute',
-      permissionMode: resolvePermissionMode({
-        sessionId,
-        profileId,
-        sessionMode: rt.chatSessions.get(sessionId)?.permissionMode ?? rec.permissionMode,
-        profileDefaultMode: policy.defaultPermissionMode,
-        allowedModes: policy.allowedPermissionModes,
-      }),
+      permissionMode: 'ask',
       workspacePath,
       scratchParent: security.scratchParent,
       inputRoots: inputs,
@@ -948,11 +908,6 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       );
       security.taskLifecycle.registerCancellation(
         startedGrant.taskId,
-        'reviewer',
-        () => security.reviewer.cancel(startedGrant.taskId),
-      );
-      security.taskLifecycle.registerCancellation(
-        startedGrant.taskId,
         'capability-gateway',
         async () => { security.capabilityGateway.revokeTask(startedGrant.taskId); },
       );
@@ -960,11 +915,6 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         startedGrant.taskId,
         'pending-approval',
         () => broker.cancelTask(startedGrant.taskId, 'task-revoked'),
-      );
-      security.taskLifecycle.registerCancellation(
-        startedGrant.taskId,
-        'user-task',
-        async () => { userTaskBySession.delete(sessionId); },
       );
     }, sessionId);
     try {
@@ -2750,19 +2700,6 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       };
       await mkdir(anchorDir(createdSessionId), { recursive: true });
       if (!ownsCreated()) throw new Error(`session ${createdSessionId} is no longer bound`);
-      // A draft carries the mode the user picked before the row existed. A mode
-      // the profile does not allow silently degrades to Ask.
-      let permissionMode: PlatformPermissionMode = 'ask';
-      const policy = rt.security?.profilePolicies.get(profileId);
-      if (context.permissionMode && policy) {
-        try {
-          permissionMode = resolveSessionPermissionMode(
-            createdSessionId, profileId, policy, context.permissionMode,
-          );
-        } catch {
-          permissionMode = 'ask';
-        }
-      }
       rt.chatSessions.create({
         id: createdSessionId,
         profileId,
@@ -2771,7 +2708,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         model: target ? modelTargetKey(target) : null,
         thinkingLevel: context.thinkingLevel ?? null,
         piSessionFile: sessionFile ?? null,
-        permissionMode,
+        permissionMode: 'ask',
       });
       createdRecord = true;
       rt.memory?.ensureProject(workspacePath, workspaceKind);
@@ -3683,11 +3620,6 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       }
     };
     assertPromptOwnership();
-    // A new prompt starts a new Task, so the Reviewer only ever sees the prompt
-    // that owns the current Task. steer/followUp keep the existing one.
-    if (behavior === 'prompt') {
-      userTaskBySession.set(resolvedSessionId, text.slice(0, REVIEWER_USER_TASK_LIMIT));
-    }
 
     if (turn) {
       turn.taskId = promptTaskId;
@@ -4694,71 +4626,13 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     if (!rt.security) return { ok: false };
     return rt.security.trustedDirs.remove(String(path ?? ''));
   });
-  ipcMain.handle('sparkii:listPendingApprovals', () => rt.gate.listPending());
-  ipcMain.handle('sparkii:getPermissionModeState', (_e, agentId: string, sessionId?: string | null) => {
-    const policy = rt.security?.profilePolicies.get(agentId);
-    const rec = sessionId ? rt.chatSessions.get(sessionId) : null;
-    const allowedModes = policy?.allowedPermissionModes ?? ['ask', 'auto_review'];
-    let mode: PlatformPermissionMode = 'ask';
-    try {
-      mode = resolvePermissionMode({
-        sessionId: sessionId ?? '',
-        profileId: agentId,
-        sessionMode: rec?.permissionMode,
-        profileDefaultMode: policy?.defaultPermissionMode,
-        allowedModes,
-      });
-    } catch {
-      mode = 'ask';
-    }
-    return {
-      mode,
-      allowedModes,
-      taskActive: Boolean(sessionId && rt.security?.taskLifecycle.active(sessionId)),
-      hostShellAvailable: rt.security?.hostShellReport.status === 'available',
-      reviewerAvailable: Boolean(rt.security?.reviewer) && !reviewerUnavailable,
-      limitations: rt.security?.hostShellReport.limitations ?? ['平台安全层不可用'],
-      ...(sessionId ? { lastReview: lastReviewBySession.get(sessionId) } : {}),
-    };
-  });
-  ipcMain.handle('sparkii:setChatPermissionMode', async (
-    _e,
-    sessionId: string,
-    mode: PlatformPermissionMode,
-  ) => {
-    const rec = rt.chatSessions.get(sessionId);
-    if (!rec) return { ok: false, error: 'session not found' };
-    const policy = rt.security?.profilePolicies.get(rec.profileId);
-    if (!policy) return { ok: false, error: 'no security policy for this profile' };
-    let resolved: PlatformPermissionMode;
-    try {
-      resolved = resolveSessionPermissionMode(sessionId, rec.profileId, policy, mode);
-    } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) };
-    }
-    const previous = rec.permissionMode;
-    // A mode change never retroactively cancels executed work, but the running
-    // Task and its shell grant must not carry the old privilege level.
-    const activeTask = rt.security?.taskLifecycle.active(sessionId);
-    const admission = rt.security?.taskLifecycle.currentAdmission?.(sessionId);
-    rt.chatSessions.update(sessionId, { permissionMode: resolved });
-    if (activeTask) rt.security?.shellGrants.revoke(activeTask.taskId);
-    await rt.security?.taskLifecycle.end(sessionId, 'permission-mode-changed', admission);
-    await rt.audit.append({
-      actor: rt.subject?.userId ?? 'agent',
-      action: 'permission-mode.changed',
-      resource: 'permission-mode',
-      payloadSummary: JSON.stringify({
-        from: previous,
-        to: resolved,
-        policyVersion: rt.security?.reviewerPolicyVersion,
-      }),
-      sessionId,
-      taskId: activeTask?.taskId,
-      ruleId: 'permission-mode.changed',
-    });
-    return { ok: true, mode: resolved };
-  });
+  ipcMain.handle('sparkii:listPendingApprovals', () =>
+    rt.gate.listPending().map((proposal) => ({
+      ...proposal,
+      timeoutMs: proposal.timeoutMs
+        ?? rt.profiles.get(proposal.profileId)?.profile.security.approval.timeoutMs
+        ?? DEFAULT_APPROVAL_TIMEOUT_MS,
+    })));
   async function guardApprovedExternalTarget(proposal: Proposal): Promise<{ ok: true } | { ok: false; message: string }> {
     if (rt.sessionPromptGuard) {
       const admission = await rt.sessionPromptGuard(proposal.sessionId, proposal.profileId);
@@ -4790,7 +4664,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     id: string,
     approved: boolean,
     note?: string,
-    approvalScope?: 'once' | 'task',
+    approvalScope?: 'once' | 'session' | 'trust-dir',
   ) => {
     const expectedTaskId = broker.ownerTaskId(id);
     const pending = rt.gate.get(id);

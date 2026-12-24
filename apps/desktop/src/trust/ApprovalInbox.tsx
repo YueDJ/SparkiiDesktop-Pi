@@ -15,7 +15,7 @@ interface InboxValue {
     id: string,
     approved: boolean,
     note?: string,
-    scope?: 'once' | 'task',
+    scope?: 'once' | 'session' | 'trust-dir',
   ): Promise<ApprovalDecisionResult>;
   onDecided(cb: () => void): () => void;
 }
@@ -101,7 +101,7 @@ export function ApprovalInboxProvider({ api, children }: { api: SparkiiApi; chil
     id: string,
     approved: boolean,
     note?: string,
-    scope?: 'once' | 'task',
+    scope?: 'once' | 'session' | 'trust-dir',
   ): Promise<ApprovalDecisionResult> => {
     setProposals((prev) => {
       if (!prev.has(id)) return prev;

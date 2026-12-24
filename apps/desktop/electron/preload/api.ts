@@ -120,6 +120,9 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     listPendingApprovals: () => invoke('listPendingApprovals') as Promise<unknown[]>,
     decideApproval: (id, approved, note, approvalScope) =>
       invoke('decideApproval', id, approved, note, approvalScope),
+    listTrustedDirs: () => invoke('listTrustedDirs') as ReturnType<SparkiiApi['listTrustedDirs']>,
+    addTrustedDir: (path) => invoke('addTrustedDir', path) as ReturnType<SparkiiApi['addTrustedDir']>,
+    removeTrustedDir: (path) => invoke('removeTrustedDir', path) as ReturnType<SparkiiApi['removeTrustedDir']>,
     queryAudit: (filter) => invoke('queryAudit', filter) as Promise<unknown[]>,
     getSettings: () => invoke('getSettings'),
     saveSettings: (settings) => invoke('saveSettings', settings),

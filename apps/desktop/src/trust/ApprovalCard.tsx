@@ -10,7 +10,7 @@ export interface ApprovalCardProps {
     id: string,
     approved: boolean,
     note?: string,
-    scope?: 'once' | 'task',
+    scope?: 'once' | 'session' | 'trust-dir',
   ): void;
 }
 
@@ -45,7 +45,7 @@ export function ApprovalCard({ proposal, onDecide }: ApprovalCardProps) {
       <div className="ui-panel-actions">
         <Button className="ui-panel-action" onClick={() => onDecide(proposal.id, false)}>{vm.actions.reject}</Button>
         {shell && (
-          <Button className="ui-panel-action" onClick={() => onDecide(proposal.id, true, undefined, 'task')}>
+          <Button className="ui-panel-action" onClick={() => onDecide(proposal.id, true, undefined, 'session')}>
             本任务允许 Shell
           </Button>
         )}
