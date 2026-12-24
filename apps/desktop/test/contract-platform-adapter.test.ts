@@ -156,6 +156,9 @@ describe('contract platform adapter (wire → NormalizedContractConfig)', () => 
     expect(template?.comparisonEnabled).toBe(false);
     expect(template?.clauses).toHaveLength(2);
     expect(template?.lockedClauseCount).toBe(2);
+    // additive：configSummary 透出 comparisonEnabled=false 供 UI 显示「模板检查未启用」
+    const config = adaptContractConfig(withTemplate(payload));
+    expect(buildConfigSummary(config, 'enterprise').template?.comparisonEnabled).toBe(false);
   });
 
   it('maps ok missing comparison_enabled to null (never coerces to false) + template_invalid diagnostic', () => {
@@ -189,8 +192,39 @@ describe('contract platform adapter (wire → NormalizedContractConfig)', () => 
     expect(template?.comparisonEnabled).toBe(true);
     expect(template?.clauses).toEqual([]);
     expect(diagnostics.some((d) => d.code === 'template_clauses_invalid')).toBe(true);
+    expect(template?.structureInvalid).toBe(true);
     expect(template?.lockedClauseCount).toBe(2);
     expect(template?.fillableFieldCount).toBe(2);
+  });
+
+  it('B4: malformed ok template structure is preserved as structureInvalid + template_clauses_invalid (never silently defaulted)', () => {
+    const cases: Array<[string, (p: any) => void, string]> = [
+      ['missing locked_clauses', (p) => { delete p.locked_clauses; }, 'locked_clauses'],
+      ['missing fillable_fields', (p) => { delete p.fillable_fields; }, 'fillable_fields'],
+      ['locked_clauses string', (p) => { p.locked_clauses = 'oops'; }, 'locked_clauses'],
+      ['fillable_fields string', (p) => { p.fillable_fields = 'oops'; }, 'fillable_fields'],
+      ['clause missing locked', (p) => { delete p.clauses[0].locked; }, 'clauses'],
+      ['clause missing fillable', (p) => { delete p.clauses[0].fillable; }, 'clauses'],
+      ['clause missing fillable_fields', (p) => { delete p.clauses[0].fillable_fields; }, 'clauses'],
+      ['clause fillable_fields string', (p) => { p.clauses[0].fillable_fields = 'party_a_name'; }, 'clauses'],
+      ['clause non-string fillable field', (p) => { p.clauses[0].fillable_fields = [1]; }, 'clauses'],
+      ['fillable required non-boolean', (p) => { p.fillable_fields[0].required = 'yes'; }, 'fillable_fields'],
+    ];
+    for (const [name, mutate, pathSuffix] of cases) {
+      const payload = templateFixture('template-ok');
+      mutate(payload);
+      const { template, diagnostics } = parseTemplateWire(payload);
+      expect(template, name).not.toBeNull();
+      expect(template?.templateAccess, name).toBe('ok');
+      expect(template?.structureInvalid, name).toBe(true);
+      const diags = diagnostics.filter((d) => d.code === 'template_clauses_invalid');
+      expect(diags.length, name).toBeGreaterThan(0);
+      expect(diags.some((d) => d.path.endsWith(pathSuffix)), name).toBe(true);
+    }
+    // 合法 template-ok 不带 structureInvalid / 结构错误诊断
+    const ok = parseTemplateWire(templateFixture('template-ok'));
+    expect(ok.template?.structureInvalid).toBeUndefined();
+    expect(ok.diagnostics.some((d) => d.code === 'template_clauses_invalid')).toBe(false);
   });
 
   it('builds sanitized configSummary (no etag/rules/clauses; enterprise values; builtin defaults)', () => {
@@ -212,6 +246,7 @@ describe('contract platform adapter (wire → NormalizedContractConfig)', () => 
       documentName: '2026 版软件委托开发合同模板.docx',
       lockedCount: 2,
       fillableCount: 2,
+      comparisonEnabled: true,
     });
     const serialized = JSON.stringify(summary);
     expect(serialized).not.toContain('reviewRules');

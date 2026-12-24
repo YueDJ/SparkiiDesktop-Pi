@@ -17,6 +17,13 @@ const requestAction = vi.fn(async (request: any) => ({
   result: { path: request.args.path },
 }));
 
+const approveRead = async (request: any) => ({
+  requestId: request.requestId,
+  status: "executed" as const,
+  decision: { decision: "allow" as const, ruleId: "workspace.read", reason: "ok" },
+  result: { authorized: true, canonicalPath: request.args.path },
+});
+
 describe("resolveToolDefinitions", () => {
   it("resolves coding and connector tool names", () => {
     const defs = resolveToolDefinitions(["read", "bash", "document.read"], {
@@ -72,7 +79,7 @@ describe("resolveToolDefinitions", () => {
     const ws = mkdtempSync(join(tmpdir(), "ws-"));
     writeFileSync(join(ws, "a.txt"), "hello workspace", "utf8");
     const anchor = mkdtempSync(join(tmpdir(), "anchor-"));
-    const defs = resolveToolDefinitions(["read"], { cwd: anchor, workspaceRoot: ws, propose });
+    const defs = resolveToolDefinitions(["read"], { cwd: anchor, workspaceRoot: ws, propose, requestAction: approveRead });
     const read = defs[0];
     const result = await (read as any).execute("t1", { path: "a.txt" }, undefined, undefined, {});
     expect((result as any).content?.[0]?.text).toContain("hello workspace");
@@ -85,7 +92,7 @@ describe("resolveToolDefinitions", () => {
       "base64",
     );
     writeFileSync(join(ws, "pixel.png"), png);
-    const defs = resolveToolDefinitions(["read"], { cwd: tmpdir(), workspaceRoot: ws, propose });
+    const defs = resolveToolDefinitions(["read"], { cwd: tmpdir(), workspaceRoot: ws, propose, requestAction: approveRead });
     const read = defs[0];
     const result = await (read as any).execute("t1", { path: "pixel.png" }, undefined, undefined, {});
     const content = (result as any).content;
@@ -121,36 +128,57 @@ describe("resolveToolDefinitions", () => {
     const skillsDir = mkdtempSync(join(tmpdir(), "skills-"));
     writeFileSync(join(ws, "a.txt"), "hello workspace", "utf8");
     const defs = resolveToolDefinitions(["read"], {
-      cwd: tmpdir(), workspaceRoot: ws, skillsDir, propose,
+      cwd: tmpdir(), workspaceRoot: ws, skillsDir, propose, requestAction: approveRead,
     });
     const result = await (defs[0] as any).execute("t1", { path: "a.txt" }, undefined, undefined, {});
     expect((result as any).content?.[0]?.text).toContain("hello workspace");
   });
 
-  it("denies another agent's skill path even when workspace exists", async () => {
+  it("delegates another agent's skill path to Main instead of judging locally", async () => {
     const ws = mkdtempSync(join(tmpdir(), "ws-"));
     const skillsDir = mkdtempSync(join(tmpdir(), "skills-own-"));
     const otherSkills = mkdtempSync(join(tmpdir(), "skills-other-"));
     mkdirSync(join(otherSkills, "secret"), { recursive: true });
     writeFileSync(join(otherSkills, "secret", "SKILL.md"), "other agent skill", "utf8");
-    const defs = resolveToolDefinitions(["read"], {
-      cwd: tmpdir(), workspaceRoot: ws, skillsDir, propose,
-    });
     const otherPath = join(otherSkills, "secret", "SKILL.md");
+    const requestAction = vi.fn(async (request: any) => ({
+      requestId: request.requestId,
+      status: "denied" as const,
+      decision: { decision: "deny" as const, ruleId: "test.deny", reason: "not authorized" },
+    }));
+    const defs = resolveToolDefinitions(["read"], {
+      cwd: tmpdir(), workspaceRoot: ws, skillsDir, propose, requestAction,
+    });
     const result = await (defs[0] as any).execute("t1", { path: otherPath }, undefined, undefined, {});
     const text = (result as any).content?.[0]?.text ?? '';
     expect(result.isError).toBe(true);
-    expect(text).toContain('OUTSIDE_WORKSPACE');
-    expect(text).toContain(otherPath);
-    expect(text).toContain(ws);
-    expect(text).toMatch(/不在工作区内/);
+    expect(text).toContain('拒绝访问');
+    expect(text).not.toContain('other agent skill');
+    expect(text).not.toContain('OUTSIDE_WORKSPACE');
+    expect(requestAction).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: 'read',
+      args: expect.objectContaining({ path: otherPath }),
+    }));
   });
 
-  it("denies trust-anchor reads even when the file is inside the workspace", async () => {
+  it("delegates trust-anchor reads to Main policy (no local trust-anchor name denial)", async () => {
     const ws = mkdtempSync(join(tmpdir(), "ws-"));
-    writeFileSync(join(ws, ".env"), "SECRET=value", "utf8");
+    const envPath = join(ws, ".env");
+    writeFileSync(envPath, "SECRET=value", "utf8");
+    const requests: any[] = [];
     const defs = resolveToolDefinitions(["read"], {
-      cwd: tmpdir(), workspaceRoot: ws, propose,
+      cwd: tmpdir(),
+      workspaceRoot: ws,
+      propose,
+      requestAction: async (request) => {
+        requests.push(request);
+        return {
+          requestId: request.requestId,
+          status: "executed",
+          decision: { decision: "allow", ruleId: "user.approved", reason: "approved" },
+          result: { authorized: true, canonicalPath: envPath },
+        };
+      },
     });
     const result = await (defs[0] as any).execute(
       "t1",
@@ -159,17 +187,25 @@ describe("resolveToolDefinitions", () => {
       undefined,
       {},
     );
-    expect((result as any).content?.[0]?.text).toMatch(/信任锚|拒绝访问/);
-    expect((result as any).content?.[0]?.text).not.toContain("SECRET=value");
+    expect(requests).toHaveLength(1);
+    expect((result as any).content?.[0]?.text).toContain("SECRET=value");
   });
 
-  it("denies symlink escapes from the workspace", async () => {
+  it("rejects symlink escapes locally after Main authorization", async () => {
     const outside = mkdtempSync(join(tmpdir(), "outside-"));
     const ws = mkdtempSync(join(tmpdir(), "ws-"));
     writeFileSync(join(outside, "secret.txt"), "outside-secret", "utf8");
     symlinkSync(outside, join(ws, "escape"), process.platform === "win32" ? "junction" : "dir");
     const defs = resolveToolDefinitions(["read"], {
-      cwd: tmpdir(), workspaceRoot: ws, propose,
+      cwd: tmpdir(),
+      workspaceRoot: ws,
+      propose,
+      requestAction: async (request) => ({
+        requestId: request.requestId,
+        status: "executed",
+        decision: { decision: "allow", ruleId: "workspace.read", reason: "main approved" },
+        result: { authorized: true, canonicalPath: request.args.path },
+      }),
     });
     const result = await (defs[0] as any).execute(
       "t1",
@@ -201,6 +237,63 @@ describe("resolveToolDefinitions", () => {
     );
     expect((result as any).content?.[0]?.text).toMatch(/hard|拒绝访问/);
     expect((result as any).content?.[0]?.text).not.toContain("shared-secret");
+  });
+
+  it("runs external read, ls, grep and find with Main canonicalPath and no OUTSIDE_WORKSPACE", async () => {
+    const ws = mkdtempSync(join(tmpdir(), 'ws-ext-'));
+    const outside = mkdtempSync(join(tmpdir(), 'outside-'));
+    const file = join(outside, 'note.txt');
+    writeFileSync(file, 'hello external content');
+    const requests: any[] = [];
+    const requestAction = vi.fn(async (r: any) => {
+      requests.push(r);
+      const target = typeof r.args.path === 'string' && r.args.path ? r.args.path : ws;
+      return {
+        requestId: r.requestId,
+        status: 'executed' as const,
+        decision: { decision: 'allow' as const, ruleId: 'workspace.read', reason: 'read' },
+        result: { canonicalPath: target },
+      };
+    });
+    const defs = resolveToolDefinitions(['read', 'ls', 'grep', 'find'], {
+      cwd: ws, workspaceRoot: ws, propose, requestAction,
+    });
+    const byName = new Map(defs.map((d) => [d.name, d]));
+    const readResult = await (byName.get('read') as any).execute('c-read', { path: file }, undefined, undefined, { cwd: ws });
+    expect(readResult.isError).not.toBe(true);
+    expect(JSON.stringify(readResult)).toContain('hello external content');
+    expect(JSON.stringify(readResult)).not.toContain('OUTSIDE_WORKSPACE');
+    const lsResult = await (byName.get('ls') as any).execute('c-ls', { path: outside }, undefined, undefined, { cwd: ws });
+    expect(lsResult.isError).not.toBe(true);
+    expect(lsResult.content?.[0]?.text).toContain('note.txt');
+    const grepResult = await (byName.get('grep') as any).execute('c-grep', { pattern: 'hello', path: outside }, undefined, undefined, { cwd: ws });
+    expect(grepResult.isError).not.toBe(true);
+    expect(grepResult.content?.[0]?.text).toContain('hello external content');
+    const findResult = await (byName.get('find') as any).execute('c-find', { path: outside, pattern: '*.txt' }, undefined, undefined, { cwd: ws });
+    expect(findResult.isError).not.toBe(true);
+    expect(findResult.content?.[0]?.text).toContain('note.txt');
+    for (const out of [lsResult, grepResult, findResult]) {
+      expect(JSON.stringify(out)).not.toContain('OUTSIDE_WORKSPACE');
+    }
+    expect(requests.map((r) => r.toolName).sort()).toEqual(['find', 'grep', 'ls', 'read']);
+  });
+
+  it('routes a credential-named file inside skillsDir through Main instead of local skill bypass', async () => {
+    const ws = mkdtempSync(join(tmpdir(), 'ws-skill-env-'));
+    const skillsDir = mkdtempSync(join(tmpdir(), 'skills-env-'));
+    writeFileSync(join(skillsDir, '.env'), 'SKILL_SECRET=1', 'utf8');
+    const requestAction = vi.fn(async (request: any) => ({
+      requestId: request.requestId,
+      status: 'denied' as const,
+      decision: { decision: 'deny' as const, ruleId: 'platform.high-risk-confirm', reason: 'needs approval' },
+    }));
+    const defs = resolveToolDefinitions(['read'], {
+      cwd: tmpdir(), workspaceRoot: ws, skillsDir, propose, requestAction,
+    });
+    const result = await (defs[0] as any).execute('t-env', { path: join(skillsDir, '.env') }, undefined, undefined, {});
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).not.toContain('SKILL_SECRET');
+    expect(requestAction).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'read' }));
   });
 
   it("asks Main before reading a workspace file", async () => {
@@ -451,7 +544,7 @@ describe("resolveToolDefinitions", () => {
     });
   });
 
-  it("isolates user-library and package skill roots across two agent saddles", async () => {
+  it("isolates own skill roots locally and delegates other skill roots to Main", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "data-"));
     const packageDir = mkdtempSync(join(tmpdir(), "pkg-"));
     const userSkills = join(dataDir, "agents", "general", "skills");
@@ -471,9 +564,9 @@ describe("resolveToolDefinitions", () => {
     const crossPackage = await generalRead.execute("t2", { path: packagePath }, undefined, undefined, {});
     expect(ownUser.content?.[0]?.text).toContain("user library skill");
     expect(crossPackage.isError).toBe(true);
-    expect(crossPackage.content?.[0]?.text).toContain('OUTSIDE_WORKSPACE');
-    expect(crossPackage.content?.[0]?.text).toContain(packagePath);
-    expect(crossPackage.content?.[0]?.text).toMatch(/不在工作区内/);
+    expect(crossPackage.content?.[0]?.text).toContain('拒绝访问');
+    expect(crossPackage.content?.[0]?.text).not.toContain('package skill');
+    expect(crossPackage.content?.[0]?.text).not.toContain('OUTSIDE_WORKSPACE');
 
     const packageRead = resolveToolDefinitions(["read"], {
       cwd: tmpdir(), workspaceRoot: ws, skillsDir: packageSkills, propose,
@@ -482,9 +575,9 @@ describe("resolveToolDefinitions", () => {
     const crossUser = await packageRead.execute("t4", { path: userPath }, undefined, undefined, {});
     expect(ownPackage.content?.[0]?.text).toContain("package skill");
     expect(crossUser.isError).toBe(true);
-    expect(crossUser.content?.[0]?.text).toContain('OUTSIDE_WORKSPACE');
-    expect(crossUser.content?.[0]?.text).toContain(userPath);
-    expect(crossUser.content?.[0]?.text).toMatch(/不在工作区内/);
+    expect(crossUser.content?.[0]?.text).toContain('拒绝访问');
+    expect(crossUser.content?.[0]?.text).not.toContain('user library skill');
+    expect(crossUser.content?.[0]?.text).not.toContain('OUTSIDE_WORKSPACE');
   });
 
   it("accepts Main canonical paths when workspaceRoot itself is a symlink/junction", async () => {
@@ -603,14 +696,14 @@ describe("resolveToolDefinitions", () => {
       }),
     });
     const read = defs[0] as any;
-    const outside = await read.execute("t-out", { path: "../outside.txt" }, undefined, undefined, {});
-    expect(outside.isError).toBe(true);
-    expect(outside.content?.[0]?.text).toContain("OUTSIDE_WORKSPACE");
+    const reserved = await read.execute("t-out", { path: ".sparkii/secret.txt" }, undefined, undefined, {});
+    expect(reserved.isError).toBe(true);
+    expect(reserved.content?.[0]?.text).toContain("PLATFORM_RESERVED");
     expect(reports).toContainEqual(expect.objectContaining({
       decision: 'denied',
       toolName: 'read',
-      code: 'OUTSIDE_WORKSPACE',
-      rawPath: '../outside.txt',
+      code: 'PLATFORM_RESERVED',
+      rawPath: '.sparkii/secret.txt',
       workspaceRoot: ws,
     }));
 
@@ -663,12 +756,12 @@ describe("resolveToolDefinitions", () => {
     expect(findOut.content?.[0]?.text).toContain('requirements.json');
     expect(actions).toEqual(expect.arrayContaining([
       expect.objectContaining({ toolName: 'write', args: expect.objectContaining({ path: join(ws, 'output', 'notes.md') }) }),
-      expect.objectContaining({ toolName: 'read', args: { path: join(ws, 'input', 'requirements.json') } }),
       expect.objectContaining({ toolName: 'edit', args: { path: join(ws, 'input', 'requirements.json'), content: '{"old":false}' } }),
       expect.objectContaining({ toolName: 'delete', args: { path: join(ws, 'generated') } }),
       expect.objectContaining({ toolName: 'move', args: { from: join(ws, 'a.txt'), to: join(ws, 'b.txt') } }),
       expect.objectContaining({ toolName: 'grep', args: expect.objectContaining({ path: join(ws, 'input', 'requirements.json') }) }),
       expect.objectContaining({ toolName: 'find', args: expect.objectContaining({ path: join(ws) }) }),
     ]));
+    expect(actions.filter((action) => action.toolName === 'read')).toHaveLength(0);
   });
 });

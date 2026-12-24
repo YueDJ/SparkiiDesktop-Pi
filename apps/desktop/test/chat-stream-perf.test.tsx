@@ -30,7 +30,6 @@ function makeApi() {
     on: vi.fn(() => () => {}),
     getChatSession: vi.fn().mockResolvedValue({ workspacePath: 'C:/ws' }),
     getChatState: vi.fn().mockResolvedValue({ streaming: false, steering: [], followUp: [] }),
-    getPermissionModeState: vi.fn().mockResolvedValue({ mode: 'ask', allowedModes: ['ask'], taskActive: false, hostShellAvailable: false, reviewerAvailable: false, limitations: [] }),
     listThinkingLevels: vi.fn().mockResolvedValue(['off', 'high']),
     getModelOptions: vi.fn().mockResolvedValue({ provider: 'deepseek', models: ['deepseek-v4-flash'], defaultModel: 'deepseek-v4-flash' }),
     getSettings: vi.fn().mockResolvedValue({ chatDetailLevel: 'standard' }),

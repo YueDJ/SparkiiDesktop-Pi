@@ -5,11 +5,9 @@ import { ErrorProvider, useErrors, type ErrorStoreAdapter, type RuntimePoolSumma
 import type { SparkiiApi, UpdateProgress, UpdateState } from './types/sparkii-api.js';
 import { SettingsView, type SettingsPaneRequest } from './shell/SettingsView.js';
 import { readSavedTheme, setTheme, type ThemeChoice } from './shell/theme.js';
-import { ApprovalCenter } from './trust/ApprovalCenter.js';
 import { ApprovalDrawer } from './trust/ApprovalDrawer.js';
 import { HighRiskApprovalDialog } from './trust/HighRiskApprovalDialog.js';
 import { ApprovalInboxProvider, useApprovalInbox } from './trust/ApprovalInbox.js';
-import { PermissionModeProvider } from './trust/PermissionModeSelect.js';
 import { HomeView } from './platform/HomeView.js';
 import { LoginGate } from './platform/LoginGate.js';
 import type { PlatformStatusView } from '../electron/preload/api-types.js';
@@ -199,7 +197,6 @@ function AgentFrame(props: {
           resetKey={sessionId ?? 'draft'}
           onError={props.onSurfaceError}
         >
-          <PermissionModeProvider api={window.sparkii} agentId={agent.id} sessionId={sessionId}>
             {session.error && (
               <div
                 className="ui-session-load-error"
@@ -221,7 +218,6 @@ function AgentFrame(props: {
               draft={draft}
               active
             />
-          </PermissionModeProvider>
         </SurfaceBoundary>
       )}
     </div>
@@ -811,6 +807,10 @@ function AppShell() {
   const statusText = '';
 
   const navigate = (s: ScreenId) => {
+    if (s === 'approvals') {
+      setDrawerDismissed(false);
+      return;
+    }
     const isAgent = agents.some((a) => a.id === s);
     if (isAgent) {
       commitCurrent(openNew(s));
@@ -884,7 +884,7 @@ function AppShell() {
       },
       requestExport: (payload) => {
         const sid = currentSessionId(agentId);
-        if (!sid) { commitCurrent(openPage('approvals')); return; }
+        if (!sid) { setDrawerDismissed(false); return; }
         // 失败必须 reject 回给 surface：它负责 busy/error 三态与重试；
         // 报错中心由 surface 侧的 useExportFeedback 统一写一条，避免重复。
         return api.requestExportReport(sid, payload ?? {}).then((res) => {
@@ -912,15 +912,8 @@ function AppShell() {
         onNavigate={navigate}
         onOpenSession={onOpenSession}
         onFocusSessionSearch={() => setRailSearchSignal((n) => n + 1)}
+        onOpenApprovals={() => setDrawerDismissed(false)}
       />
-    ),
-    approvals: (
-      <div>
-        <h3 style={{ margin: '0 0 12px', fontSize: 15 }}>审批中心</h3>
-        <ApprovalCenter
-          onOpenDetail={() => setDrawerDismissed(false)}
-        />
-      </div>
     ),
     settings: (
       <SettingsView

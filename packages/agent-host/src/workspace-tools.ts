@@ -8,7 +8,7 @@ import type {
 } from './runtime-actions.js';
 import {
   isPlatformReservedPath,
-  resolveWorkspacePath,
+  preflightToolPath,
   workspaceGuardError,
   WorkspaceGuardError,
 } from './workspace-guard.js';
@@ -55,7 +55,7 @@ async function targetPath(
       ctx.workspaceRoot,
     );
   }
-  const resolved = await resolveWorkspacePath(ctx.workspaceRoot, rawPath, { rejectReparse: true });
+  const resolved = await preflightToolPath(ctx.workspaceRoot, rawPath);
   if (!resolved.ok) throw workspaceGuardError(resolved);
   try {
     await rejectReservedDescendants(resolved.canonicalPath);

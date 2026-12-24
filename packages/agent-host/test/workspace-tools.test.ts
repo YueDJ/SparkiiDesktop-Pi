@@ -132,21 +132,46 @@ describe('workspace tools', () => {
     expect(h.requestAction).not.toHaveBeenCalled();
   });
 
-  it('rejects paths outside the workspace before Main is called', async () => {
-    const h = harness();
-    const tool = createDeleteToolDefinition({
-      cwd: h.workspaceRoot,
-      workspaceRoot: h.workspaceRoot,
-      requestAction: h.requestAction,
-    });
-    await expect((tool as any).execute(
-      'call-outside',
-      { path: join(tmpdir(), 'outside.txt') },
-      undefined,
-      () => {},
-      toolCtx,
-    )).rejects.toThrow(/不在工作区/);
-    expect(h.requestAction).not.toHaveBeenCalled();
+  it('forwards an external delete target to Main instead of throwing OUTSIDE_WORKSPACE', async () => {
+    const requests: RuntimeActionRequest[] = [];
+    const workspaceRoot = mkdtempSync(join(tmpdir(), 'ws-tools-del-ws-'));
+    const externalDir = mkdtempSync(join(tmpdir(), 'ws-tools-del-external-'));
+    const external = join(externalDir, 'target.txt');
+    const ctx = {
+      cwd: workspaceRoot,
+      workspaceRoot,
+      requestAction: async (r: RuntimeActionRequest) => {
+        requests.push(r);
+        return allow(r);
+      },
+    };
+    const del = createDeleteToolDefinition(ctx);
+    await (del as any).execute('call-del', { path: external });
+    expect(requests).toHaveLength(1);
+    expect(requests[0].toolName).toBe('delete');
+    expect(requests[0].args.path).toBe(external);
+  });
+
+  it('forwards an external move destination to Main instead of throwing OUTSIDE_WORKSPACE', async () => {
+    const requests: RuntimeActionRequest[] = [];
+    const workspaceRoot = mkdtempSync(join(tmpdir(), 'ws-tools-move-ws-'));
+    const externalDir = mkdtempSync(join(tmpdir(), 'ws-tools-move-external-'));
+    const from = join(workspaceRoot, 'a.txt');
+    writeFileSync(from, 'x');
+    const to = join(externalDir, 'moved.txt');
+    const ctx = {
+      cwd: workspaceRoot,
+      workspaceRoot,
+      requestAction: async (r: RuntimeActionRequest) => {
+        requests.push(r);
+        return allow(r);
+      },
+    };
+    const move = createMoveToolDefinition(ctx);
+    await (move as any).execute('call-move-ext', { from, to });
+    expect(requests).toHaveLength(1);
+    expect(requests[0].toolName).toBe('move');
+    expect(requests[0].args).toEqual({ from, to });
   });
 
   it('rejects delete/move of symlink/junction paths without touching targets', async () => {
@@ -193,13 +218,13 @@ describe('workspace tools', () => {
       requestAction: h.requestAction,
       reportToolOutcome: (event) => reports.push(event),
     });
-    await expect((move as any).execute('move-to-outside', { from: 'a.txt', to: '../outside.txt' }, undefined, () => {}, toolCtx))
-      .rejects.toThrow(/OUTSIDE_WORKSPACE/);
+    await expect((move as any).execute('move-to-reserved', { from: 'a.txt', to: '.sparkii/outside.txt' }, undefined, () => {}, toolCtx))
+      .rejects.toThrow(/PLATFORM_RESERVED/);
     expect(reports).toContainEqual(expect.objectContaining({
       decision: 'denied',
       toolName: 'move',
-      rawPath: '../outside.txt',
-      code: 'OUTSIDE_WORKSPACE',
+      rawPath: '.sparkii/outside.txt',
+      code: 'PLATFORM_RESERVED',
     }));
   });
 
@@ -243,13 +268,13 @@ describe('workspace tools', () => {
       workspaceRoot: h.workspaceRoot,
       code: 'PLATFORM_RESERVED',
     }));
-    await expect((del as any).execute('call-outside', { path: '../outside.txt' }, undefined, () => {}, toolCtx))
-      .rejects.toThrow(/OUTSIDE_WORKSPACE/);
+    await expect((del as any).execute('call-empty', { path: '' }, undefined, () => {}, toolCtx))
+      .rejects.toThrow(/路径不能为空/);
     expect(reports).toContainEqual(expect.objectContaining({
       decision: 'denied',
       toolName: 'delete',
-      rawPath: '../outside.txt',
-      code: 'OUTSIDE_WORKSPACE',
+      rawPath: '',
+      code: 'INVALID_PATH',
       workspaceRoot: h.workspaceRoot,
     }));
   });

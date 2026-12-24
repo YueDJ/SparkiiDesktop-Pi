@@ -118,13 +118,12 @@ import {
 } from './skill-library.js';
 import type { AgentRuntime } from './agent-registry.js';
 import {
+  DEFAULT_APPROVAL_TIMEOUT_MS,
   hashPayload,
   isAbsolutePath,
   isSameOrDescendantPath,
   relativePath,
-  resolvePermissionMode,
   resolveSinglePath,
-  type PlatformPermissionMode,
   type Proposal,
   type SecurityAction,
   type TaskGrant,
@@ -156,9 +155,7 @@ import { figureBaseNameOf, figureKindOf } from '../../shared/manuscript/figure-k
 import { createRuntimeActionRouter } from './security/runtime-action-router.js';
 import { recordToolAuditEvent } from './security/tool-audit.js';
 import { authorizeDocumentReadPaths } from './security/document-access.js';
-import { ShellGrantStore } from './security/shell-grant-store.js';
-import { resolveSessionPermissionMode } from './security/session-permission-mode.js';
-import { REVIEWER_USER_TASK_LIMIT } from './security/reviewer-policy.js';
+import { buildApprovalPreview } from './security/approval-preview.js';
 
 /** 按后端探活：读该后端自己的配置块与凭据，再交给 `knowledge-probe`。 */
 async function probeKnowledgeConnection(
@@ -587,73 +584,19 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     memoryConsolidation.start();
     app.once('will-quit', () => memoryConsolidation.stop());
   }
-  const shellGrants = rt.security?.shellGrants ?? new ShellGrantStore();
   const transientPromptCancels = new Map<string, Array<{ lease: number; admission?: TaskAdmissionToken; cancel: () => void }>>();
-  /** The prompt text of the live Task, trimmed, for the Reviewer only. */
-  const userTaskBySession = new Map<string, string>();
-  /** Only "can the platform still review?" and the last verdict leave Main. */
-  let reviewerUnavailable = false;
-  const lastReviewBySession = new Map<string, {
-    decision: 'allow' | 'ask' | 'deny';
-    risk: string;
-    reason: string;
-  }>();
   const actionRouter = rt.security
     ? createRuntimeActionRouter({
       lifecycle: rt.security.taskLifecycle,
       normalizer: rt.security.actionNormalizer,
-      shellGrants,
       allowShellExecution: rt.security.hostShellReport.status === 'available',
-      reviewerModel: rt.security.reviewerModel,
-      reviewerPolicyVersion: rt.security.reviewerPolicyVersion,
-      userTaskOf: (sessionId) => userTaskBySession.get(sessionId) ?? '',
-      async reviewShell(input) {
-        const reviewer = rt.security?.reviewer;
-        if (!reviewer) throw new Error('Reviewer unavailable');
-        try {
-          const reviewed = await reviewer.review(input);
-          reviewerUnavailable = false;
-          lastReviewBySession.set(input.sessionId, {
-            decision: reviewed.decision,
-            risk: reviewed.risk,
-            reason: reviewed.reason,
-          });
-          getWindow()?.webContents.send('sparkii:event:permission-event', {
-            sessionId: input.sessionId,
-            taskId: input.taskId,
-            decision: reviewed.decision,
-            risk: reviewed.risk,
-            reason: reviewed.reason,
-          });
-          return reviewed;
-        } catch (error) {
-          reviewerUnavailable = true;
-          void logger.log({
-            level: 'warn',
-            msg: 'reviewer.availability.changed',
-            ctx: {
-              available: false,
-              sessionId: input.sessionId,
-              error: error instanceof Error ? error.message : String(error),
-            },
-          });
-          throw error;
-        }
-      },
+      approvalMemory: rt.security.approvalMemory,
       profilePolicyOf: (profileId) =>
         rt.security?.profilePolicies.get(profileId)
         ?? {
-          // Unknown profiles fail closed: Ask only, everything needs approval.
-          defaultPermissionMode: 'ask',
-          allowedPermissionModes: ['ask'],
-          requireApproval: [
-            'fs.read',
-            'fs.write',
-            'process.exec',
-            'net.connect',
-            'connector.invoke',
-            'task.delegate',
-          ],
+          // Unknown profiles fail closed via platformReady.
+          requireApproval: [],
+          timeoutMs: 300_000,
         },
       platformReady: (action) =>
         Boolean(
@@ -661,11 +604,11 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
           && rt.security.profilePolicies.has(action.profileId)
           && rt.security.platformReadyFor(action),
         ),
-      async execute(action, grant) {
+      async execute(action, grant, auth) {
         if (!rt.security) throw new Error('platform security unavailable');
         if (action.capability === 'fs.write') {
           return {
-            result: await rt.security.workspaceExecutor.execute(action, grant),
+            result: await rt.security.workspaceExecutor.execute(action, grant, auth),
           };
         }
         if (action.capability === 'fs.read') {
@@ -709,20 +652,26 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         }
         throw new Error(`execution backend unavailable for ${action.capability}`);
       },
-      async requestApproval(action, _grant, riskOverride) {
+      async requestApproval(action, _grant, outcome) {
+        const previewLines = await buildApprovalPreview(action);
         const decision = await broker.request({
           requestId: action.id,
           toolName: action.toolName,
           targetSystem: `platform:${action.capability}`,
-          summary: action.reason,
-          preview: {
-            kind: 'text',
-            lines: action.resources.map((resource) =>
-              `${resource.scope}: ${resource.value}`),
-          },
+          summary: (() => {
+            const impact = previewLines.find((line) => line.startsWith('可能影响'));
+            const labels: Record<string, string> = { write: '写入', edit: '编辑', delete: '删除', move: '移动' };
+            const label = labels[action.toolName] ?? action.toolName;
+            return action.capability === 'fs.write' && impact ? `${impact}：${label}` : action.reason;
+          })(),
+          preview: { kind: 'text', lines: previewLines },
           payload: action.payload,
-          risk: riskOverride ?? action.risk,
+          risk: outcome.risk ?? action.risk,
           executionMode: 'caller',
+          capability: action.capability,
+          resourceKind: action.resources[0]?.kind,
+          memoryEligible: outcome.memoryEligible ?? null,
+          highRiskCategory: action.resources.find((r) => r.highRiskReason)?.highRiskReason,
         }, {
           sessionId: action.sessionId,
           profileId: action.profileId,
@@ -737,9 +686,28 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         ) {
           return { choice: 'deny' as const };
         }
+        const choice = decision.approvalScope === 'session'
+          ? 'session' as const
+          : decision.approvalScope === 'trust-dir'
+            ? 'trust-dir' as const
+            : 'once' as const;
+        return { choice, proposalId: proposal.id };
+      },
+      trustDirectory: async (action, grant) => {
+        if (!rt.security) return { ok: false as const, code: 'UNAVAILABLE', message: '平台安全层不可用' };
+        const paths = action.resources.filter((resource) => resource.kind === 'path');
+        const target = action.toolName === 'move'
+          ? paths[paths.length - 1] ?? paths[0]
+          : paths[0];
+        if (!target) return { ok: false as const, code: 'NO_TARGET', message: '动作没有路径目标' };
+        const dir = dirname(target.value);
+        const added = await rt.security.trustedDirs.add(dir, 'approval-card', { workspaceRoot: grant.workspaceRoot });
+        if (!added.ok) {
+          return { ok: false as const, code: added.error.code, message: added.error.message };
+        }
         return {
-          choice: decision.approvalScope === 'task' ? 'task' as const : 'once' as const,
-          proposalId: proposal.id,
+          ok: true as const,
+          rollback: async () => { await rt.security?.trustedDirs.remove(dir); },
         };
       },
       validateApproval(action, resolution) {
@@ -789,13 +757,6 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       sandboxVersion: rt.security?.hostShellReport.version,
     })
     : null;
-
-  // A Task that ends takes its routing state with it: no shell grant, no
-  // evidence, no denial memory. A new Task starts from zero.
-  rt.security?.taskGrants.onRevoke((taskId) => {
-    shellGrants.revoke(taskId);
-    actionRouter?.clearTask(taskId);
-  });
 
   const captureTaskOwner = (sessionId: string): TaskOwner | undefined => {
     const lifecycle = rt.security?.taskLifecycle;
@@ -965,13 +926,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       actorId: rt.subject.userId,
       unattended: false,
       planMode: 'execute',
-      permissionMode: resolvePermissionMode({
-        sessionId,
-        profileId,
-        sessionMode: rt.chatSessions.get(sessionId)?.permissionMode ?? rec.permissionMode,
-        profileDefaultMode: policy.defaultPermissionMode,
-        allowedModes: policy.allowedPermissionModes,
-      }),
+      permissionMode: 'ask',
       workspacePath,
       scratchParent: security.scratchParent,
       inputRoots: inputs,
@@ -997,11 +952,6 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       );
       security.taskLifecycle.registerCancellation(
         startedGrant.taskId,
-        'reviewer',
-        () => security.reviewer.cancel(startedGrant.taskId),
-      );
-      security.taskLifecycle.registerCancellation(
-        startedGrant.taskId,
         'capability-gateway',
         async () => { security.capabilityGateway.revokeTask(startedGrant.taskId); },
       );
@@ -1009,11 +959,6 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         startedGrant.taskId,
         'pending-approval',
         () => broker.cancelTask(startedGrant.taskId, 'task-revoked'),
-      );
-      security.taskLifecycle.registerCancellation(
-        startedGrant.taskId,
-        'user-task',
-        async () => { userTaskBySession.delete(sessionId); },
       );
     }, sessionId);
     try {
@@ -2967,6 +2912,33 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     throw new Error('stop timeout');
   }
 
+  /** R6：新建 contract-review 会话时立即写 owner（不依赖 startReview 才写）。 */
+  const contractOwnerKeysNow = (): { userKey: string; scopeKey: string } => {
+    const userKey = rt.platform.contractUserKey();
+    const scopeKey = rt.platform.ticket() ? userKey : LOCAL_REVIEW_SCOPE;
+    return { userKey, scopeKey };
+  };
+
+  async function writeContractSessionOwner(
+    client: { send: (command: any) => Promise<{ success?: boolean; error?: string } | undefined> },
+    sessionId: string,
+    ownsCurrent: () => boolean,
+  ): Promise<void> {
+    const owner = contractOwnerKeysNow();
+    const resp = await client.send({
+      type: 'append_workflow_entry',
+      customType: 'contract_owner',
+      data: {
+        sessionId,
+        userKey: owner.userKey,
+        scopeKey: owner.scopeKey,
+        createdAt: new Date().toISOString(),
+      },
+    });
+    if (!ownsCurrent()) throw new Error(`session ${sessionId} is no longer bound`);
+    if (!resp?.success) throw new Error(resp?.error ?? 'append_workflow_entry failed');
+  }
+
   async function openOrCreateSession(
     sessionId: string | null,
     context: DraftPromptContext,
@@ -3065,19 +3037,6 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       };
       await mkdir(anchorDir(createdSessionId), { recursive: true });
       if (!ownsCreated()) throw new Error(`session ${createdSessionId} is no longer bound`);
-      // A draft carries the mode the user picked before the row existed. A mode
-      // the profile does not allow silently degrades to Ask.
-      let permissionMode: PlatformPermissionMode = 'ask';
-      const policy = rt.security?.profilePolicies.get(profileId);
-      if (context.permissionMode && policy) {
-        try {
-          permissionMode = resolveSessionPermissionMode(
-            createdSessionId, profileId, policy, context.permissionMode,
-          );
-        } catch {
-          permissionMode = 'ask';
-        }
-      }
       rt.chatSessions.create({
         id: createdSessionId,
         profileId,
@@ -3086,7 +3045,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         model: target ? modelTargetKey(target) : null,
         thinkingLevel: context.thinkingLevel ?? null,
         piSessionFile: sessionFile ?? null,
-        permissionMode,
+        permissionMode: 'ask',
       });
       createdRecord = true;
       rt.memory?.ensureProject(workspacePath, workspaceKind);
@@ -3105,6 +3064,9 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       bindProposalRequests(slot, createdSessionId!, profileId);
       bindRuntimeActions(slot, createdSessionId!);
       bindConnectorRead(slot, profileId);
+      if (profileId === 'contract-review') {
+        await writeContractSessionOwner(slot.client, createdSessionId, ownsCreated);
+      }
       return { open: entry, sessionId: createdSessionId, workspacePath };
     } catch (e) {
       if (createdSessionId && createdLease !== undefined) {
@@ -3114,6 +3076,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         if (entry && openSessions.get(createdSessionId) === entry) openSessions.delete(createdSessionId);
         if (ownsCreated) {
           if (createdRecord) rt.chatSessions.delete(createdSessionId);
+          if (createdRecord) rt.security?.approvalMemory.clearSession(createdSessionId);
           await rt.pool.release(createdSessionId, createdLease);
         }
       } else {
@@ -3231,6 +3194,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
           }
           // 3：会话行。
           rt.chatSessions.delete(sessionId);
+          rt.security?.approvalMemory.clearSession(sessionId);
           // 4：Pi jsonl（与 `deleteChatSession` 同口径：先记录里的文件名，再回落到扫目录）。
           try {
             if (deletedFile) await rm(deletedFile, { force: true });
@@ -3245,6 +3209,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       } catch {
         // `withSessionDeletion` 自己的失败（会话在删除期间被重新绑定）：至少把行删了。
         try { rt.chatSessions.delete(sessionId); } catch { /* ignore */ }
+        rt.security?.approvalMemory.clearSession(sessionId);
         residue.add(`session:${sessionId}`);
       }
     }
@@ -3512,16 +3477,22 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }
     return readContractOwnerCustomEntry(file);
   };
-  const assertContractSessionVisible = async (sessionId: string, profileId?: string): Promise<void> => {
+  const assertContractSessionVisible = async (sessionId: string, profileId?: string, piFile?: string | null): Promise<void> => {
     if (profileId !== 'contract-review') return;
     const scopeKey = contractScopeKeyNow();
-    const owner = await resolveContractSessionOwner(sessionId);
+    const owner = await resolveContractSessionOwner(sessionId, piFile);
     if (owner) {
       if (owner.scopeKey !== scopeKey) throw new Error('无权访问该会话');
       return;
     }
     // 无 owner 的 legacy v1 会话仅在本地/未登录范围显示。
     if (scopeKey !== 'local') throw new Error('无权访问该会话');
+  };
+
+  const inferContractProfileFromCwd = (cwd: unknown): string | undefined => {
+    if (typeof cwd !== 'string' || !cwd) return undefined;
+    const match = /[\\/]Sparkii[\\/]workspaces[\\/]([^\\/]+)[\\/][^\\/]+[\\/]?$/.exec(cwd);
+    return match?.[1];
   };
 
   ipcMain.handle('sparkii:openChatSession', async (event, sessionId: string) => {
@@ -3554,11 +3525,22 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }
     const rec = rt.chatSessions.get(sessionId) ?? (await listPiSessions(join(rt.piAgentDir, 'sessions'))).find((s) => s.id === sessionId);
     if (!rec) throw new Error('session not found');
-    registerPrincipal(sessionId, event);
     const stored = rt.chatSessions.get(sessionId);
     const file = (stored ? rt.chatSessions.rawPiSessionFile(sessionId) : undefined)
       ?? (rec as { piSessionFile?: string | null }).piSessionFile
       ?? (rec as { path?: string }).path;
+    // B3/R6：磁盘回退分支（会话不在 chat_sessions 表）也要在读取 entries 前校验 owner。
+    // profile 可能来自表记录、review meta/contract_owner 或自动工作区路径反推；无 owner 且非 local 拒绝。
+    const diskOwner = await resolveContractSessionOwner(sessionId, file);
+    const diskProfileId = stored?.profileId
+      ?? (rec as { profileId?: string }).profileId
+      ?? (diskOwner ? 'contract-review' : inferContractProfileFromCwd((rec as { cwd?: string }).cwd));
+    // B3：磁盘回退（不在 chat_sessions 表）无法确认 profile 且无 owner 时，非 local 范围一律拒绝（不泄露）。
+    if (!diskProfileId && !diskOwner && contractScopeKeyNow() !== 'local') {
+      throw new Error('无权访问该会话');
+    }
+    await assertContractSessionVisible(sessionId, diskProfileId, file);
+    registerPrincipal(sessionId, event);
     const dead = (entries: unknown[]) => ({
       entries,
       streamingMessage: null,
@@ -4293,11 +4275,6 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       }
     };
     assertPromptOwnership();
-    // A new prompt starts a new Task, so the Reviewer only ever sees the prompt
-    // that owns the current Task. steer/followUp keep the existing one.
-    if (behavior === 'prompt') {
-      userTaskBySession.set(resolvedSessionId, text.slice(0, REVIEWER_USER_TASK_LIMIT));
-    }
 
     if (turn) {
       turn.taskId = promptTaskId;
@@ -5043,6 +5020,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       rt.agentDataSessions?.closeSession(sessionId);
       pendingContextPrefixes.delete(sessionId);
       rt.chatSessions.delete(sessionId);
+      rt.security?.approvalMemory.clearSession(sessionId);
       try {
         if (deletedFile) await rm(deletedFile, { force: true });
         else {
@@ -5308,71 +5286,30 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     (_e, path: string, sessionId?: string | null, includeStructure?: boolean) =>
       parseDocumentPreviewFor(path, sessionId, includeStructure === true),
   );
-  ipcMain.handle('sparkii:listPendingApprovals', () => rt.gate.listPending());
-  ipcMain.handle('sparkii:getPermissionModeState', (_e, agentId: string, sessionId?: string | null) => {
-    const policy = rt.security?.profilePolicies.get(agentId);
-    const rec = sessionId ? rt.chatSessions.get(sessionId) : null;
-    const allowedModes = policy?.allowedPermissionModes ?? ['ask', 'auto_review'];
-    let mode: PlatformPermissionMode = 'ask';
+  ipcMain.handle('sparkii:listTrustedDirs', () => rt.security?.trustedDirs.list() ?? []);
+  ipcMain.handle('sparkii:addTrustedDir', async (_e, rawPath: string) => {
+    if (!rt.security) return { ok: false, error: { code: 'UNAVAILABLE', message: '平台安全层不可用' } };
+    let workspaceRoots: string[] = [];
     try {
-      mode = resolvePermissionMode({
-        sessionId: sessionId ?? '',
-        profileId: agentId,
-        sessionMode: rec?.permissionMode,
-        profileDefaultMode: policy?.defaultPermissionMode,
-        allowedModes,
-      });
+      workspaceRoots = rt.chatSessions.list()
+        .map((session) => session.workspacePath)
+        .filter((path): path is string => typeof path === 'string' && path.trim().length > 0);
     } catch {
-      mode = 'ask';
+      workspaceRoots = [];
     }
-    return {
-      mode,
-      allowedModes,
-      taskActive: Boolean(sessionId && rt.security?.taskLifecycle.active(sessionId)),
-      hostShellAvailable: rt.security?.hostShellReport.status === 'available',
-      reviewerAvailable: Boolean(rt.security?.reviewer) && !reviewerUnavailable,
-      limitations: rt.security?.hostShellReport.limitations ?? ['平台安全层不可用'],
-      ...(sessionId ? { lastReview: lastReviewBySession.get(sessionId) } : {}),
-    };
+    return rt.security.trustedDirs.add(String(rawPath ?? ''), 'settings', { workspaceRoots });
   });
-  ipcMain.handle('sparkii:setChatPermissionMode', async (
-    _e,
-    sessionId: string,
-    mode: PlatformPermissionMode,
-  ) => {
-    const rec = rt.chatSessions.get(sessionId);
-    if (!rec) return { ok: false, error: 'session not found' };
-    const policy = rt.security?.profilePolicies.get(rec.profileId);
-    if (!policy) return { ok: false, error: 'no security policy for this profile' };
-    let resolved: PlatformPermissionMode;
-    try {
-      resolved = resolveSessionPermissionMode(sessionId, rec.profileId, policy, mode);
-    } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) };
-    }
-    const previous = rec.permissionMode;
-    // A mode change never retroactively cancels executed work, but the running
-    // Task and its shell grant must not carry the old privilege level.
-    const activeTask = rt.security?.taskLifecycle.active(sessionId);
-    const admission = rt.security?.taskLifecycle.currentAdmission?.(sessionId);
-    rt.chatSessions.update(sessionId, { permissionMode: resolved });
-    if (activeTask) rt.security?.shellGrants.revoke(activeTask.taskId);
-    await rt.security?.taskLifecycle.end(sessionId, 'permission-mode-changed', admission);
-    await rt.audit.append({
-      actor: rt.subject?.userId ?? 'agent',
-      action: 'permission-mode.changed',
-      resource: 'permission-mode',
-      payloadSummary: JSON.stringify({
-        from: previous,
-        to: resolved,
-        policyVersion: rt.security?.reviewerPolicyVersion,
-      }),
-      sessionId,
-      taskId: activeTask?.taskId,
-      ruleId: 'permission-mode.changed',
-    });
-    return { ok: true, mode: resolved };
+  ipcMain.handle('sparkii:removeTrustedDir', async (_e, path: string) => {
+    if (!rt.security) return { ok: false };
+    return rt.security.trustedDirs.remove(String(path ?? ''));
   });
+  ipcMain.handle('sparkii:listPendingApprovals', () =>
+    rt.gate.listPending().map((proposal) => ({
+      ...proposal,
+      timeoutMs: proposal.timeoutMs
+        ?? rt.profiles.get(proposal.profileId)?.profile.security.approval.timeoutMs
+        ?? DEFAULT_APPROVAL_TIMEOUT_MS,
+    })));
   async function guardApprovedExternalTarget(proposal: Proposal): Promise<{ ok: true } | { ok: false; message: string }> {
     if (rt.sessionPromptGuard) {
       const admission = await rt.sessionPromptGuard(proposal.sessionId, proposal.profileId);
@@ -5404,7 +5341,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     id: string,
     approved: boolean,
     note?: string,
-    approvalScope?: 'once' | 'task',
+    approvalScope?: 'once' | 'session' | 'trust-dir',
   ) => {
     const expectedTaskId = broker.ownerTaskId(id);
     const pending = rt.gate.get(id);
@@ -5705,6 +5642,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     await updateSettings(rt.dataDir, (prev) => ({
       ...prev,
       ...rest,
+      approvalTrustedDirs: prev.approvalTrustedDirs,
       rag: prev.rag,
       sparkiionto: prev.sparkiionto,
       documentParse: prev.documentParse,
@@ -6171,18 +6109,20 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
               rt, text, task, args.sessionId, assertBinding, () => {}, admission,
             ),
             law: async ({ pointer, userKey }: { pointer: { id: string; version: string; checksum: string }; userKey: string }) => {
-              const connection = rt.platform.knowledgeConnection();
-              const result = await resolveLawLibrary(pointer, {
-                baseUrl: connection?.baseUrl ?? '',
-                token: connection?.credential ?? '',
-                userKey,
-                dataDir: rt.dataDir,
-                maxAttempts: 1,
-                timeoutMs: 5000,
-                onAuthFailure: (reason) => {
-                  void rt.platform.handleAuthFailure(reason === 'revoked' ? 'revoked' : 'expired');
-                },
-              });
+              // N4：复用 runtime 级 LawLibraryClient（保留 ETag，后续真实发 If-None-Match/304）。
+              const result = rt.contractLaw
+                ? await rt.contractLaw.resolve(pointer, userKey)
+                : await resolveLawLibrary(pointer, {
+                    baseUrl: rt.platform.knowledgeConnection()?.baseUrl ?? '',
+                    token: rt.platform.knowledgeConnection()?.credential ?? '',
+                    userKey,
+                    dataDir: rt.dataDir,
+                    maxAttempts: 1,
+                    timeoutMs: 5000,
+                    onAuthFailure: (reason) => {
+                      void rt.platform.handleAuthFailure(reason === 'revoked' ? 'revoked' : 'expired');
+                    },
+                  });
               return {
                 snapshot: result.snapshot,
                 status: result.status,
@@ -6336,6 +6276,13 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       dataDir: rt.dataDir,
       reviewRuntime: contractReviewRuntime,
       contractRunRegistry,
+      ...(rt.contractLaw
+        ? {
+            prepareLawSnapshot: async (pointer: { id: string; version: string; checksum: string }) => {
+              await rt.contractLaw!.resolve(pointer);
+            },
+          }
+        : {}),
       getWindow: () => {
         const win = getWindow();
         return win ? {

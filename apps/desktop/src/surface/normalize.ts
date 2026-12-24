@@ -21,6 +21,15 @@ function parseTimestamp(value: unknown): number | undefined {
   return undefined;
 }
 
+const LEGACY_APPROVAL_CUSTOM_TYPES = new Set(['approval_required', 'approval_resolved']);
+
+function isLegacyApprovalEntry(raw: unknown): boolean {
+  const rec = asRecord(raw);
+  const entry = rec.type === 'entry_appended' ? asRecord(rec.entry) : rec;
+  return entry.type === 'custom'
+    && LEGACY_APPROVAL_CUSTOM_TYPES.has(String(entry.customType ?? ''));
+}
+
 function customFrom(raw: unknown): CustomSessionEntry | null {
   const rec = asRecord(raw);
   const entry = rec.type === 'entry_appended' ? asRecord(rec.entry) : rec;
@@ -69,6 +78,7 @@ export function normalizeSessionEntries(entries: unknown[]): SessionEntry[] {
     chatBuf.length = 0;
   };
   for (const e of entries) {
+    if (isLegacyApprovalEntry(e)) continue;
     const c = customFrom(e);
     if (c) {
       flushChat();
@@ -83,6 +93,7 @@ export function normalizeSessionEntries(entries: unknown[]): SessionEntry[] {
 
 /** Apply a single live event onto the current timeline (chat + custom JSONL rows). */
 export function applySurfaceEvent(entries: SessionEntry[], ev: unknown): SessionEntry[] {
+  if (isLegacyApprovalEntry(ev)) return entries;
   const c = customFrom(ev);
   if (c) {
     if (c.id && entries.some((e) => e.id === c.id)) return entries;

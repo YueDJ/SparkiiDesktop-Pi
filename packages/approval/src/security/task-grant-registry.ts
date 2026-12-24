@@ -11,6 +11,7 @@ export type TaskRevokeReason =
   | string;
 
 type RevokeListener = (taskId: string, reason: TaskRevokeReason) => void;
+type SessionRevokeListener = (taskId: string, reason: TaskRevokeReason, sessionId: string) => void;
 
 function freezeGrant(grant: TaskGrant): TaskGrant {
   const copy = structuredClone(grant);
@@ -31,6 +32,7 @@ export class TaskGrantRegistry {
   /** Task ids are cancellation/approval keys, so they are never reusable. */
   private usedTaskIds = new Set<string>();
   private listeners = new Set<RevokeListener>();
+  private sessionListeners = new Set<SessionRevokeListener>();
   private readonly now: () => number;
 
   constructor(opts: { now?: () => number } = {}) {
@@ -70,7 +72,7 @@ export class TaskGrantRegistry {
     const grant = this.grants.get(sessionId);
     if (!grant) return;
     this.grants.delete(sessionId);
-    this.emit(grant.taskId, reason);
+    this.emit(grant.taskId, reason, sessionId);
   }
 
   revokeTask(taskId: string, reason: TaskRevokeReason): void {
@@ -78,7 +80,7 @@ export class TaskGrantRegistry {
       .find(([, grant]) => grant.taskId === taskId);
     if (!entry) return;
     this.grants.delete(entry[0]);
-    this.emit(entry[1].taskId, reason);
+    this.emit(entry[1].taskId, reason, entry[0]);
   }
 
   onRevoke(listener: RevokeListener): () => void {
@@ -86,10 +88,22 @@ export class TaskGrantRegistry {
     return () => this.listeners.delete(listener);
   }
 
-  private emit(taskId: string, reason: TaskRevokeReason): void {
+  onRevokeWithSession(listener: SessionRevokeListener): () => void {
+    this.sessionListeners.add(listener);
+    return () => this.sessionListeners.delete(listener);
+  }
+
+  private emit(taskId: string, reason: TaskRevokeReason, sessionId: string): void {
     for (const listener of [...this.listeners]) {
       try {
         listener(taskId, reason);
+      } catch {
+        // Revocation must continue for every interested subsystem.
+      }
+    }
+    for (const listener of [...this.sessionListeners]) {
+      try {
+        listener(taskId, reason, sessionId);
       } catch {
         // Revocation must continue for every interested subsystem.
       }

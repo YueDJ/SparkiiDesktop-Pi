@@ -136,7 +136,6 @@ function makeApi() {
     listChatSessions: vi.fn().mockResolvedValue([]),
     getSettings: vi.fn().mockResolvedValue({ chatDetailLevel: 'standard' }),
     getModelOptions: vi.fn().mockResolvedValue({ defaultModel: 'deepseek-v4-flash', models: ['deepseek-v4-flash'], provider: 'deepseek' }),
-    getPermissionModeState: vi.fn().mockResolvedValue({ mode: 'ask', allowedModes: ['ask', 'auto_review'], taskActive: false, hostShellAvailable: true, reviewerAvailable: true, limitations: [] }),
     queryAudit: vi.fn().mockResolvedValue([]),
     platformStatus: vi.fn().mockResolvedValue({
       state: 'live',

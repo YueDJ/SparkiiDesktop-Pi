@@ -22,8 +22,6 @@ function makeApi(over: Record<string, unknown> = {}) {
     on: vi.fn((channel: string, cb: (p: any) => void) => { channels[channel] = cb; return () => {}; }),
     getChatSession: vi.fn().mockResolvedValue({ model: null }),
     getChatState: vi.fn().mockResolvedValue({ streaming: false, steering: [], followUp: [] }),
-    getPermissionModeState: vi.fn().mockResolvedValue({ mode: 'ask', allowedModes: ['ask'], taskActive: false, hostShellAvailable: true, reviewerAvailable: true, limitations: [] }),
-    setChatPermissionMode: vi.fn(async (_id: string, mode: string) => ({ ok: true, mode })),
     promptSession: vi.fn().mockResolvedValue({ ok: true }),
     abortChat: vi.fn().mockResolvedValue({ ok: true, cleared: { steering: [], followUp: [] } }),
     queueMutate: vi.fn().mockResolvedValue({ ok: true }),

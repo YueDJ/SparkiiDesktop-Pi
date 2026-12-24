@@ -57,7 +57,7 @@ export function ReadonlySettings(props: ReadonlySettingsProps) {
     {
       preflightReason: (configState as any).templateCheck?.reason
         ?? ((configState as any).template?.comparisonEnabled === false ? 'comparison_disabled' : undefined)
-        ?? ((template as any)?.comparisonEnabled === false || (template as any)?.comparison_enabled === false ? 'comparison_disabled' : undefined),
+        ?? (template?.comparisonEnabled === false ? 'comparison_disabled' : undefined),
     },
   );
   const knowledgeDatasets = Array.isArray(knowledge?.datasets) ? knowledge.datasets : [];

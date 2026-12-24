@@ -114,9 +114,9 @@
         { "name": "onSessionCreated", "inType": "both", "passedBy": "both", "state": "required", "action": "keep", "reason": "雷达宿主用它 adoptSession 并恢复帧；标书由 bid-chat 包装层注入做两阶段命名" },
         { "name": "api", "inType": "both", "passedBy": "none", "state": "optional", "action": "keep", "reason": "只给测试注入替身用，生产宿主一律不传，因此不算死 prop" },
         { "name": "draft", "inType": "both", "passedBy": "bid", "state": "required", "action": "keep", "reason": "标书右栏在项目已打开但会话还没建好的那一帧就要渲染草稿态" },
-        { "name": "renderApprovalCard", "inType": "both", "passedBy": "radar", "state": "required", "action": "keep", "reason": "两侧的审批对象是两类东西：雷达是平台侧写操作，标书是文件写入，卡片要描述各自的对象" },
+        { "name": "renderApprovalCard", "inType": "both", "passedBy": "none", "state": "optional", "action": "keep", "reason": "P0 统一审批收口到 ApprovalCard claimOnMount，旧 renderApprovalCard 钩子不再接线" },
         { "name": "emptySessionView", "inType": "both", "passedBy": "bid", "state": "required", "action": "keep", "reason": "标书空态是新建会话引导屏，雷达空态是行内提示加三条技能建议" },
-        { "name": "permissionMode", "inType": "both", "passedBy": "bid", "state": "required", "action": "keep", "security": true, "guard": "profile.allowedPermissionModes", "reason": "标书用 auto_review 且 profile 允许；雷达 profile 只允许 ask，所以雷达禁止接线" },
+        { "name": "permissionMode", "inType": "both", "passedBy": "none", "state": "optional", "action": "keep", "security": true, "reason": "P0 已撤审批模式选择：类型保留兼容但两侧宿主都不再接线" },
         { "name": "renderAssistantMessage", "inType": "both", "passedBy": "bid", "state": "required", "action": "keep", "reason": "标书要渲染补丁应用与引用来源，雷达没有这个概念" },
         { "name": "headerExtra", "inType": "both", "passedBy": "bid", "state": "required", "action": "keep", "reason": "标书用它在内建头部塞新建对话按钮；雷达自绘头部，与 hideSessionHeader 互斥" },
         { "name": "hideAttachments", "inType": "both", "passedBy": "radar", "state": "required", "action": "keep", "reason": "雷达智能体没有文件工具，上传了也去不了任何地方" },
@@ -129,7 +129,7 @@
         { "name": "onDetailLevelChange", "inType": "both", "passedBy": "radar", "state": "required", "action": "keep", "pair": "detailLevel", "reason": "与 detailLevel 同进同出，只传一个会让受控与非受控混用" }
       ],
       "forbidden": [
-        { "side": "radar", "prop": "permissionMode", "why": "security/approval.yaml 只允许 ask，profile-policy.test.ts 有断言；雷达接线这个 prop 就是安全回归" },
+        { "side": "radar", "prop": "permissionMode", "why": "P0 已撤审批模式选择，两侧宿主都不应再接线这个已退役 prop" },
         { "side": "radar", "prop": "emptySessionView", "why": "雷达空态是行内提示加技能建议，换成新建会话引导屏会盖住未登录平台的说明" }
       ],
       "antiVacuity": {

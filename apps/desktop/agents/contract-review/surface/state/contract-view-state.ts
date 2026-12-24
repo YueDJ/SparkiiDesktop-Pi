@@ -27,7 +27,11 @@ import type {
   ConfigSummaryTemplate,
   ContractConfigViewState,
 } from '../../../../shared/contract-review/types-config.js';
+import { suggestExportFileName, validateExportFileName } from '../../../../shared/contract-review/export/filename.js';
+import { summarizeDecisions } from '../../../../shared/contract-review/decisions.js';
 import type { ReviewListItem } from './types.js';
+
+export { validateExportFileName };
 
 export type FindingFilter = 'all' | 'mustFix' | 'negotiate' | 'lowConfirm' | 'needsLegal';
 
@@ -73,34 +77,20 @@ export function deriveFindingCounts(
   items: readonly ReviewItem[],
   decisions: Record<string, ReviewDecision> | undefined,
 ): FindingCounts {
-  let mustFix = 0;
-  let negotiate = 0;
-  let lowConfirm = 0;
-  let needsLegal = 0;
-  let accepted = 0;
-  let ignored = 0;
-  for (const item of items) {
-    const { decision } = decisionFor(item, decisions);
-    const handled = decision.status === 'accepted' || decision.status === 'ignored';
-    if (!handled) {
-      if (item.severity === 'high') mustFix += 1;
-      else if (item.severity === 'medium') negotiate += 1;
-      else lowConfirm += 1;
-    }
-    if (decision.status === 'accepted') accepted += 1;
-    if (decision.status === 'ignored') ignored += 1;
-    if (decision.needsLegal) needsLegal += 1;
-  }
+  // N3：与 decisions.ts summarizeDecisions / IPC getReview·listReviews / 导出唯一同口径。
+  // 四计数（mustFix/negotiate/lowConfirm/needsLegal）按全部 items 随 decisions 重算；
+  // “已处理/待处理”另设 accepted/ignored/handled/pending，不用剩余数改四计数。
+  const summary = summarizeDecisions(items, decisions);
   return {
-    total: items.length,
-    mustFix,
-    negotiate,
-    lowConfirm,
-    needsLegal,
-    accepted,
-    ignored,
-    handled: accepted + ignored,
-    pending: items.length - accepted - ignored,
+    total: summary.total,
+    mustFix: summary.mustFix,
+    negotiate: summary.negotiate,
+    lowConfirm: summary.lowConfirm,
+    needsLegal: summary.needsLegal,
+    accepted: summary.accepted,
+    ignored: summary.ignored,
+    handled: summary.accepted + summary.ignored,
+    pending: summary.pending,
   };
 }
 
@@ -155,7 +145,7 @@ export function concludeSummary(counts: FindingCounts): string {
   if (counts.lowConfirm > 0) parts.push(`需确认 ${counts.lowConfirm}`);
   parts.push(`需法务确认 ${counts.needsLegal}`);
   if (counts.handled > 0) {
-    return `发现 ${counts.total} 处：已处理 ${counts.handled} 处，剩余${parts.join('、')}`;
+    return `发现 ${counts.total} 处：${parts.join('、')}；已处理 ${counts.handled} 处（待处理 ${counts.pending} 处）`;
   }
   return `发现 ${counts.total} 处：${parts.join('、')}`;
 }
@@ -211,7 +201,7 @@ export interface TemplateDisplay {
 }
 
 export function templateDisplayFromSummary(
-  template: (ConfigSummaryTemplate & { comparisonEnabled?: boolean | null; comparison_enabled?: boolean | null }) | null | undefined,
+  template: ConfigSummaryTemplate | null | undefined,
   opts: { preflightReason?: string } = {},
 ): TemplateDisplay {
   if (!template) {
@@ -229,7 +219,6 @@ export function templateDisplayFromSummary(
     ? template.templateAccess
     : 'none';
   const comparisonDisabled = template.comparisonEnabled === false
-    || template.comparison_enabled === false
     || opts.preflightReason === 'comparison_disabled';
   const lockedCount = typeof template.lockedCount === 'number' ? template.lockedCount : 0;
   const fillableCount = typeof template.fillableCount === 'number' ? template.fillableCount : 0;
@@ -432,21 +421,8 @@ export interface ConfigNotice {
 export function deriveConfigNotice(state: ContractConfigViewState): ConfigNotice | null {
   const cached = hasCachedEnterprise(state);
   const version = state.active?.configVersion;
-  if (state.phase === 'stale' || state.lastError) {
-    const kind = state.lastError?.kind ?? 'server';
-    let title = '配置同步失败：平台暂时不可用';
-    if (kind === 'bootstrap-partial') title = '配置同步异常：平台返回配置不完整';
-    else if (kind === 'invalid') title = '配置同步失败：平台配置格式异常';
-    else if (kind === 'regression') title = '配置同步失败：平台版本回退已忽略';
-    else if (kind === 'forbidden') title = '企业配置不可用：当前账号无权限';
-    else if (kind === 'network') title = '配置同步失败：网络连接异常';
-    else if (kind === 'platform-unsupported') title = '平台暂不支持企业配置';
-    else if (kind === 'auth') title = '登录已失效，请重新登录';
-    const detail = cached
-      ? `${kind === 'bootstrap-partial' ? '登录状态正常，本机审核记录不受影响。当前继续使用本机缓存的企业配置' : '登录状态正常，本机审核记录不受影响。当前继续使用上次同步的企业配置'} v${version}${state.active?.publishedAt ? `（${formatDateTime(state.active.publishedAt)} 发布）` : ''}；平台恢复后可重试，审核会固定使用 v${version}。`
-      : '登录状态正常，本机审核记录不受影响。当前使用通用内置清单，可继续审核；平台恢复后可重试。';
-    return { tone: 'error', title, detail, showRetry: true, testId: 'contract-config-error' };
-  }
+  // N5：终态回退分支先于通用 stale/lastError 判定，避免被 lastError 抢走不可达；
+  // acl_not_ready（phase=ready + source=builtin + lastError.message=权限未就绪）单独文案。
   if (state.phase === 'platform-unsupported') {
     return {
       tone: 'warn',
@@ -464,6 +440,30 @@ export function deriveConfigNotice(state: ContractConfigViewState): ConfigNotice
       showRetry: false,
       testId: 'contract-config-fallback',
     };
+  }
+  if (state.lastError && /权限未就绪/.test(state.lastError.message)) {
+    return {
+      tone: 'warn',
+      title: '权限未就绪，已使用通用内置清单',
+      detail: '当前账号暂时无法读取企业配置（权限未就绪）；企业清单、模板与知识库不可用，你仍然可以直接审核。',
+      showRetry: false,
+      testId: 'contract-config-fallback',
+    };
+  }
+  if (state.phase === 'stale' || state.lastError) {
+    const kind = state.lastError?.kind ?? 'server';
+    let title = '配置同步失败：平台暂时不可用';
+    if (kind === 'bootstrap-partial') title = '配置同步异常：平台返回配置不完整';
+    else if (kind === 'invalid') title = '配置同步失败：平台配置格式异常';
+    else if (kind === 'regression') title = '配置同步失败：平台版本回退已忽略';
+    else if (kind === 'forbidden') title = '企业配置不可用：当前账号无权限';
+    else if (kind === 'network') title = '配置同步失败：网络连接异常';
+    else if (kind === 'platform-unsupported') title = '平台暂不支持企业配置';
+    else if (kind === 'auth') title = '登录已失效，请重新登录';
+    const detail = cached
+      ? `${kind === 'bootstrap-partial' ? '登录状态正常，本机审核记录不受影响。当前继续使用本机缓存的企业配置' : '登录状态正常，本机审核记录不受影响。当前继续使用上次同步的企业配置'} v${version}${state.active?.publishedAt ? `（${formatDateTime(state.active.publishedAt)} 发布）` : ''}；平台恢复后可重试，审核会固定使用 v${version}。`
+      : '登录状态正常，本机审核记录不受影响。当前使用通用内置清单，可继续审核；平台恢复后可重试。';
+    return { tone: 'error', title, detail, showRetry: true, testId: 'contract-config-error' };
   }
   if (state.phase === 'auth-required') {
     return {
@@ -518,6 +518,11 @@ export function knowledgeNotice(state: ContractConfigViewState): string | null {
 export function resultKnowledgeNotice(result: ReviewResultPackage): string | null {
   const ks = result.knowledgeStatus;
   if (!ks) return null;
+  // gate 降级（enabled=false / SPARKII_CONTRACT_KNOWLEDGE_DISABLED=1）→ local-only：
+  // 与 W4 返回一致（configured=true 但 degradedReason=not_configured），不谎称「未绑定」。
+  if (ks.degradedReason === 'not_configured') {
+    return ks.configured ? '企业知识库未启用（本次仅使用本地清单与法规库）' : '未绑定知识库';
+  }
   if (ks.degradedReason === 'no_binding' || (ks.configured && (ks.datasetIds?.length ?? 0) === 0 && (ks.missingDatasetCount ?? 0) === 0)) {
     return '企业未绑定知识库';
   }
@@ -525,7 +530,7 @@ export function resultKnowledgeNotice(result: ReviewResultPackage): string | nul
     return '绑定库均无权访问';
   }
   if ((ks.missingDatasetCount ?? 0) > 0) return `部分知识库你无权访问（${ks.missingDatasetCount} 个）`;
-  if (!ks.configured || ks.degradedReason === 'not_configured') return '未绑定知识库';
+  if (!ks.configured) return '未绑定知识库';
   if (!ks.available) {
     const reason = ks.degradedReason === 'offline'
       ? '离线'
@@ -713,41 +718,8 @@ export function stageSummary(progress: ContractProgress | null | undefined): {
 }
 
 export function exportDefaultFileName(fileName: string | undefined, kind: 'opinion' | 'revised' | 'clean'): string {
-  const base = (fileName ?? '合同审核').replace(/\.[^./\\]+$/, '').trim() || '合同审核';
-  const suffix = kind === 'opinion' ? '审查意见书' : kind === 'revised' ? '修订版' : '清洁版';
-  return `${base}_${suffix}.docx`;
-}
-
-const WINDOWS_RESERVED = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
-
-export function validateExportFileName(raw: string): { ok: true; fileName: string } | { ok: false; message: string } {
-  if (typeof raw !== 'string' || raw.trim().length === 0) {
-    return { ok: false, message: '文件名不能为空' };
-  }
-  if (/[\u0000-\u001f\u007f]/.test(raw)) {
-    return { ok: false, message: '文件名不能包含控制字符' };
-  }
-  if (raw === '.' || raw === '..' || raw.includes('..')) {
-    return { ok: false, message: '文件名不能包含 ..' };
-  }
-  if (/[/\\:*?"<>|]/.test(raw)) {
-    return { ok: false, message: '文件名不能包含 / \\ : * ? " < > |' };
-  }
-  if (/\s$/.test(raw) || /\.$/.test(raw)) {
-    return { ok: false, message: '文件名不能以空格或点结尾' };
-  }
-  if (raw.length > 120) {
-    return { ok: false, message: '文件名过长（不超过 120 个字符）' };
-  }
-  if (!/\.docx$/i.test(raw)) {
-    return { ok: false, message: '文件名必须以 .docx 结尾' };
-  }
-  const base = raw.replace(/\.docx$/i, '');
-  if (!base.trim()) return { ok: false, message: '文件名不能为空' };
-  if (WINDOWS_RESERVED.test(base)) {
-    return { ok: false, message: '文件名不能使用系统保留名（如 CON、PRN、NUL）' };
-  }
-  return { ok: true, fileName: raw };
+  // 与 W5 共享同一默认建议名生成（拒绝式校验仍是 validateExportFileName）。
+  return suggestExportFileName(fileName && fileName.trim() ? fileName : '合同审核', kind);
 }
 
 /** 服务端/异常信息不直接进 DOM：识别 JSON/stack 后退回人话。 */
@@ -767,22 +739,16 @@ export function humanizeExportError(error: unknown): { title: string; detail: st
   const code = typeof rec.code === 'string' ? rec.code : '';
   const rawText = typeof error === 'string' ? error : '';
   const all = `${code} ${rawText}`.toLowerCase();
-  if (/approval[_-]?expired|approval[_-]?timeout|timeout/.test(all)) {
+  if (/approval[_-]?expired|approval[_-]?timeout|export_approval_expired|timeout/.test(all)) {
     return {
       title: '审批已过期或超时',
       detail: '审批被拒绝或已过期。请重试（如审批已过期，会再次提示），或联系审批人后重新提交。',
     };
   }
-  if (/approval[_-]?denied|denied|rejected|refused/.test(all)) {
+  if (/workspace[_-]?changed|export_workspace_changed/.test(all)) {
     return {
-      title: '审批被拒绝',
-      detail: '审批人拒绝了本次导出。可调整导出内容或文件名后重新提交，重试时仍需经过审批门。',
-    };
-  }
-  if (/busy|ebusy|eacces|eperm|locked|占用/.test(all)) {
-    return {
-      title: '导出失败：文件被占用',
-      detail: '无法写入目标文件。请关闭占用该文件的 Word 窗口后重试，或更换文件名后重试。',
+      title: '导出失败：工作区已变更',
+      detail: '会话工作区已变更，不能写入旧位置。请确认当前会话工作区后重新提交导出（重试仍需经过审批门）。',
     };
   }
   if (/invalid[_-]?filename|filename|文件名/.test(all)) {
@@ -791,10 +757,34 @@ export function humanizeExportError(error: unknown): { title: string; detail: st
       detail: '请检查文件名（不能包含 / \\ : * ? " < > |，必须以 .docx 结尾），修改后重试。',
     };
   }
-  if (/workspace|path|fence|denied.*path/.test(all)) {
+  if (/export_write_failed|write[_-]?failed|导出文件写入失败/.test(all)) {
+    return {
+      title: '导出失败：写入文件失败',
+      detail: '文件未能写入当前工作区 output/contract-review/。请检查工作区是否可写后重试；重试仍需经过审批门。',
+    };
+  }
+  if (/export_path_denied|path[_-]?denied|fence|workspace|path/.test(all)) {
     return {
       title: '导出失败：保存位置不可用',
       detail: '文件只能导出到当前工作区 output/contract-review/。请确认工作区可用后重试。',
+    };
+  }
+  if (/busy|ebusy|eacces|eperm|locked|占用/.test(all)) {
+    return {
+      title: '导出失败：文件被占用',
+      detail: '无法写入目标文件。请关闭占用该文件的 Word 窗口后重试，或更换文件名后重试。',
+    };
+  }
+  if (/not[_-]?approved|export_not_approved/.test(all)) {
+    return {
+      title: '导出未获批准',
+      detail: '本次导出未通过审批门。请重试（会再次请求审批），或联系审批人后重新提交。',
+    };
+  }
+  if (/approval[_-]?denied|export_denied|denied|rejected|refused/.test(all)) {
+    return {
+      title: '审批被拒绝',
+      detail: '审批人拒绝了本次导出。可调整导出内容或文件名后重新提交，重试时仍需经过审批门。',
     };
   }
   return {

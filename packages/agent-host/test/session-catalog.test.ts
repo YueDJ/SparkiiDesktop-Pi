@@ -47,6 +47,21 @@ describe("session-catalog", () => {
     expect(entries[2]).toMatchObject({ type: "compaction", tokensBefore: 1000 });
   });
 
+  it("filters legacy approval custom entries from readPiSessionEntries", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sparkii-session-catalog-"));
+    const file = join(dir, "s.jsonl");
+    writeFileSync(file, [
+      { type: "session", id: "s1", version: 3 },
+      { type: "message", id: "m1", message: { role: "user", content: "hi" } },
+      { type: "custom", id: "c1", customType: "approval_required", data: { requestId: "r1", toolName: "write" } },
+      { type: "custom", id: "c2", customType: "approval_resolved", data: { requestId: "r1", status: "approved" } },
+      { type: "custom", id: "c3", customType: "workflow_state", data: { stepId: "report" } },
+    ].map((e) => JSON.stringify(e)).join("\n"));
+    const entries = readPiSessionEntries(file) as Array<Record<string, unknown>>;
+    expect(entries.some((e) => e.type === "custom" && String(e.customType).startsWith("approval_"))).toBe(false);
+    expect(entries.some((e) => e.type === "custom" && e.customType === "workflow_state")).toBe(true);
+  });
+
   it("maps SessionManager.listAll results into summaries", async () => {
     const created = new Date("2026-08-26T00:00:00.000Z");
     const modified = new Date("2026-08-26T00:01:00.000Z");

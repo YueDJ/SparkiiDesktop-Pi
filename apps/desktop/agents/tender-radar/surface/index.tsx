@@ -2,8 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { AgentSurfaceProps } from '../../../src/surface/contract.js';
 import { useAgentSession } from '../../../src/surface/use-agent-session.js';
 import { useSessionApprovals } from '../../../src/trust/ApprovalInbox.js';
-import { InlineApprovalCard } from '../../../src/trust/InlineApprovalCard.js';
-import type { SessionEntry } from '../../../src/surface/contract.js';
+import { ApprovalCard } from '../../../src/trust/ApprovalCard.js';
 import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
 import { TenderRadarError } from '@sparkii/connectors/src/tender-radar/index.js';
 import type { Analysis, AnalysisStatus, NewsItem, Tender, Usage } from '@sparkii/connectors';
@@ -134,7 +133,9 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const sessionRef = useRef<string | null>(null);
   const pendingSessionRef = useRef<Promise<string | null> | null>(null);
   const privacyEpochRef = useRef(0);
-  useEffect(() => { sessionRef.current = effectiveSessionId; }, [effectiveSessionId]);
+  // sessionRef 与 effectiveSessionId 必须在同一拍一起写（所有 setEffectiveSessionId 调用点都
+  // 紧邻 sessionRef.current 赋值）。不要再用 effect 镜像 state：隔离期间 setEffectiveSessionId(null)
+  // 后的被动 effect 可能晚到，把隔离完成后新会话的 sessionRef 覆盖回 null，导致恢复 effect 再建一条会话。
   // 侧栏点历史时宿主把这条会话的 id 传下来；采用前先按 session-history.ts 的规则核隐私状态。
   const incomingSessionId = props.sessionId ?? null;
   const incomingRef = useRef<string | null>(incomingSessionId);
@@ -1192,12 +1193,6 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   // Sending carries no injected context: privacy is enforced by radar.view.get and the
   // personal tools on the main side. The guard only stops sends during a privacy flip.
   const { waiting } = useSessionApprovals(effectiveSessionId);
-  const approvalByRequestId = useMemo(() => new Map(waiting.map((proposal) => [proposal.requestId, proposal])), [waiting]);
-  const renderApprovalCard = useCallback((entry: Extract<SessionEntry, { kind: 'tool' }>) => {
-    const requestId = entry.approvalRequestId;
-    const proposal = requestId ? approvalByRequestId.get(requestId) : undefined;
-    return proposal ? <InlineApprovalCard proposal={proposal} /> : null;
-  }, [approvalByRequestId]);
   const sendGuard = useMemo(() => createSendGuard({
     isChanging: () => privacyChangingRef.current,
     isBlocked: () => privacyBlockedRef.current,
@@ -1546,6 +1541,13 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       </header>
       {privacyHint ? <div className="chat-privacy-hint" data-testid="privacy-hint" role="status"><Icon name="lock" size={11} /><span>{privacyHint}</span><button className="icon-btn" aria-label="关闭说明" onClick={() => setPrivacyHint(null)}><Icon name="close" size={11} /></button></div> : null}
       <div className="chat-panel-body">
+        {waiting.length > 0 && (
+          <div className="approval-inline-stack">
+            {waiting.map((proposal) => (
+              <ApprovalCard key={proposal.id} proposal={proposal} claimOnMount />
+            ))}
+          </div>
+        )}
         <RadarChatSurface
           agent={agent}
           sessionId={effectiveSessionId}
@@ -1570,7 +1572,6 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
             { label: '起草团队跟进话术', prompt: '/followup_draft 起草团队跟进话术', skill: 'followup_draft' },
           ]}
           onSessionCreated={(sessionId: string) => { adoptSession(sessionId); if (incomingRef.current && incomingRef.current !== sessionId) restoreFrame(sessionId); else actionsRef.current.openSession(sessionId, '招标雷达'); }}
-          renderApprovalCard={renderApprovalCard}
           onBeforeSend={beforeSend}
         />
       </div>

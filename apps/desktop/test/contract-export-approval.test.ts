@@ -327,7 +327,7 @@ describe('contract export service — approval gate, ordering, summary, audit', 
     expect(payload.path).toBe(expectedTarget);
     expect(JSON.stringify(payload.contractReview)).not.toContain(content.slice(0, 32));
 
-    // 审计摘要不含 base64/content
+    // P0：proposal.created 审计摘要只记 toolName/target 元数据，不含文件名/正文/base64。
     const auditCreated = await h.harness.audit.query({ action: 'proposal.created' });
     expect(auditCreated).toHaveLength(1);
     const auditSummary = String(auditCreated[0]!.payloadSummary ?? '');
@@ -335,7 +335,8 @@ describe('contract export service — approval gate, ordering, summary, audit', 
     expect(auditSummary).not.toContain('UEsDB');
     expect(auditSummary).not.toContain('"content"');
     expect(auditSummary).not.toContain('"base64"');
-    expect(auditSummary).toContain('采购合同.docx');
+    expect(auditSummary).not.toContain('采购合同.docx');
+    expect(JSON.parse(auditSummary)).toEqual({ toolName: 'report.export', target: expect.any(String) });
     const auditApproved = await h.harness.audit.query({ action: 'proposal.approved' });
     expect(auditApproved).toHaveLength(1);
     const auditExecuted = await h.harness.audit.query({ action: 'proposal.executed' });

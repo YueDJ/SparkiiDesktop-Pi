@@ -2,7 +2,8 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, renderHook, act, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { ApprovalInboxProvider, useSessionApprovals, useApprovalInbox } from '../src/trust/ApprovalInbox.js';
-import { InlineApprovalCard } from '../src/trust/InlineApprovalCard.js';
+import { ApprovalCard } from '../src/trust/ApprovalCard.js';
+import { ApprovalDrawer } from '../src/trust/ApprovalDrawer.js';
 
 afterEach(cleanup);
 
@@ -83,7 +84,7 @@ describe('ApprovalInbox', () => {
     await waitFor(() => expect(result.current.proposals.has('p1')).toBe(true));
   });
 
-  it('InlineApprovalCard claims on mount', async () => {
+  it('ApprovalCard claims on mount', async () => {
     const api = makeApi({ listPendingApprovals: async () => [proposal()] });
     function Probe() {
       const { claimed } = useApprovalInbox();
@@ -91,14 +92,14 @@ describe('ApprovalInbox', () => {
     }
     render(
       <ApprovalInboxProvider api={api as never}>
-        <InlineApprovalCard proposal={proposal() as never} />
+        <ApprovalCard proposal={proposal() as never} claimOnMount />
         <Probe />
       </ApprovalInboxProvider>,
     );
     await waitFor(() => expect(screen.getByTestId('claimed').textContent).toBe('yes'));
   });
 
-  it('passes task scope for process.exec only', async () => {
+  it('passes session scope for ordinary shell only', async () => {
     const decideApproval = vi.fn(async () => ({}));
     const api = makeApi({
       listPendingApprovals: async () => [],
@@ -106,20 +107,22 @@ describe('ApprovalInbox', () => {
     });
     render(
       <ApprovalInboxProvider api={api as never}>
-        <InlineApprovalCard proposal={proposal({
+        <ApprovalCard proposal={proposal({
           toolName: 'bash',
           targetSystem: 'platform:process.exec',
-        }) as never} />
+          capability: 'process.exec',
+          risk: 'write',
+          memoryEligible: 'session-shell',
+        }) as never} claimOnMount />
       </ApprovalInboxProvider>,
     );
-    expect(await screen.findByRole('button', { name: '允许一次' })).toBeTruthy();
-    expect(screen.getByText('宿主执行，非沙箱')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '本任务允许 Shell' }));
+    expect(await screen.findByText('宿主执行，非沙箱')).toBeTruthy();
+    fireEvent.click(screen.getByText('本会话允许普通 Shell'));
     await waitFor(() => expect(decideApproval)
-      .toHaveBeenCalledWith('p1', true, undefined, 'task'));
+      .toHaveBeenCalledWith('p1', true, undefined, 'session'));
   });
 
-  it('offers no task scope for an external write', async () => {
+  it('offers reject / only-this-time / trust-this-dir for an external path write', async () => {
     const decideApproval = vi.fn(async () => ({}));
     const api = makeApi({
       listPendingApprovals: async () => [],
@@ -127,23 +130,24 @@ describe('ApprovalInbox', () => {
     });
     render(
       <ApprovalInboxProvider api={api as never}>
-        <InlineApprovalCard proposal={proposal({
-          toolName: 'report.export',
-          targetSystem: 'report',
+        <ApprovalCard proposal={proposal({
+          capability: 'fs.write',
+          resourceKind: 'path',
+          risk: 'write',
+          memoryEligible: null,
         }) as never} />
       </ApprovalInboxProvider>,
     );
-    expect(await screen.findByRole('button', { name: '允许' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: '本任务允许 Shell' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '允许' }));
-    await waitFor(() => expect(decideApproval).toHaveBeenCalledWith('p1', true, undefined, undefined));
+    expect(screen.getByText('仅本次')).toBeTruthy();
+    expect(screen.getByText('信任此目录')).toBeTruthy();
+    expect(screen.queryByText('本会话允许普通 Shell')).toBeNull();
   });
 
-  it('offers no task scope for a high-risk shell command', async () => {
+  it('offers no session/trust scope for a high-risk shell command', async () => {
     const api = makeApi({ listPendingApprovals: async () => [] });
     render(
       <ApprovalInboxProvider api={api as never}>
-        <InlineApprovalCard proposal={proposal({
+        <ApprovalCard proposal={proposal({
           toolName: 'bash',
           targetSystem: 'platform:process.exec',
           risk: 'high-risk',
@@ -151,6 +155,24 @@ describe('ApprovalInbox', () => {
       </ApprovalInboxProvider>,
     );
     expect(await screen.findByRole('button', { name: '拒绝' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: '本任务允许 Shell' })).toBeNull();
+    expect(screen.queryByText('本会话允许普通 Shell')).toBeNull();
+    expect(screen.queryByText('信任此目录')).toBeNull();
+  });
+
+  it('excludes a claimed inline card from the unclaimed drawer list', async () => {
+    const api = {
+      listPendingApprovals: async () => [proposal({ capability: 'fs.write', resourceKind: 'path', risk: 'write', memoryEligible: null })],
+      decideApproval: vi.fn(async () => ({})),
+      on: () => () => {},
+    };
+    render(
+      <ApprovalInboxProvider api={api as never}>
+        <ApprovalCard proposal={proposal({ capability: 'fs.write', resourceKind: 'path', risk: 'write', memoryEligible: null }) as never} claimOnMount />
+        <ApprovalDrawer open currentSessionId="g1" onClose={() => {}} />
+      </ApprovalInboxProvider>,
+    );
+    await screen.findByTestId('approval-queue-item');
+    await waitFor(() => expect(screen.getAllByTestId('approval-queue-item')).toHaveLength(1));
+    expect(screen.getByText('没有待确认的事项')).toBeTruthy();
   });
 });

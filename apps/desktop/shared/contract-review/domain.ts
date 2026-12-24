@@ -285,6 +285,12 @@ export interface TemplateModel {
   clauses: TemplateClause[];
   lockedClauses: LockedClause[];
   fillableFields: FillableField[];
+  /**
+   * adapter 内部结构非法标记（B4）：wire 的 locked_clauses/fillable_fields 缺失或非数组、
+   * clause 缺 required 布尔/数组等。不得进 configSummary/UI/结果包/导出；
+   * validateTemplateClausesStructure 必须因此判 clauses_invalid（绝不静默 evaluated/报通过）。
+   */
+  structureInvalid?: boolean;
 }
 
 export interface TemplateCheckSummary {

@@ -15,6 +15,7 @@ import { loadSettings, updateSettings } from './settings.js';
 import { ensureRuntime, runtimeArchivePath, runtimeToolsPath, verifyRuntime } from './runtime-provision.js';
 import { initUpdateService, type UpdateDeps, type UpdateService } from './update/service.js';
 import { snapshotDataDir } from './update/installer.js';
+import { pruneExpiredWorkspaceBackups } from './security/workspace-backup.js';
 import type { AppSettingsLike } from './update/config.js';
 import type { LoggerLike } from './update/types.js';
 import {
@@ -127,6 +128,23 @@ function scheduleAuditMaintenance(runtime: Runtime, logger: Logger): void {
   timer.unref?.();
 }
 
+function scheduleWorkspaceBackupPrune(runtime: Runtime, logger: Logger): void {
+  const timer = setTimeout(() => {
+    void pruneExpiredWorkspaceBackups(runtime.dataDir).then((removed) => {
+      if (removed > 0) {
+        void logger.log({ level: 'info', msg: 'workspace backups pruned', ctx: { removed } });
+      }
+    }).catch((error) => {
+      void logger.log({
+        level: 'warn',
+        msg: 'workspace backup prune failed',
+        ctx: { error: error instanceof Error ? error.message : String(error) },
+      });
+    });
+  }, 8_000);
+  timer.unref?.();
+}
+
 function loggerAdapter(logger: Logger): LoggerLike {
   return {
     info: (m) => { void logger.log({ level: 'info', msg: m }); },
@@ -157,7 +175,7 @@ async function setupUpdateService(dataDir: string, logger: Logger): Promise<void
       chatSessions: rt.chatSessions,
       errors: rt.errors,
       gate: rt.gate,
-      reviewer: { dispose: async () => { await rt.security?.reviewer.dispose(); } },
+      reviewer: { dispose: async () => {} },
       documentParseSupervisor: { beginQuit: async () => { await getDocumentParseSupervisor().beginQuit(); } },
     }, dataDir, {
       audit: rt.audit,
@@ -192,7 +210,7 @@ async function setupUpdateService(dataDir: string, logger: Logger): Promise<void
       chatSessions: rt.chatSessions,
       errors: rt.errors,
       gate: rt.gate,
-      reviewer: { dispose: async () => { await rt.security?.reviewer.dispose(); } },
+      reviewer: { dispose: async () => {} },
       documentParseSupervisor: { beginQuit: async () => { await getDocumentParseSupervisor().beginQuit(); } },
     },
     isUpdatingRef: isUpdating,
@@ -268,6 +286,7 @@ app.whenReady().then(async () => {
     version: app.getVersion(),
   });
   scheduleAuditMaintenance(rt, logger);
+  scheduleWorkspaceBackupPrune(rt, logger);
   // 读取本机登录状态是同步的（只读 settings + keyring），网络探测走后台，不阻塞首屏。
   // 会话 JSONL 的知识正文：启动清扫（崩溃残留也走同一条路径），失败必须可见。
   const knowledgeScrub = new KnowledgeScrubber({
@@ -287,14 +306,12 @@ app.whenReady().then(async () => {
   await rt.contractConfig?.init().catch((e) => {
     void logger.log({ level: 'error', msg: 'contract config init failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
   });
-  // The hidden reviewer worker must not outlive the app. Idempotent, and it
-  // never touches normal Agent sessions.
-  app.on('before-quit', () => {
-    void rt.security?.reviewer.dispose().catch(() => {});
-  });
   // Plaintext "open in place" copies live in temp for at most the session; sweep on quit.
   app.on('before-quit', () => {
     void sweepAttachmentTemp(join(app.getPath('temp'), 'sparkii-attachments'), 0).catch(() => undefined);
+  });
+  app.on('before-quit', () => {
+    rt.security?.approvalMemory.clear();
   });
   attachRecovery(rt, logger);
   win = new BrowserWindow({

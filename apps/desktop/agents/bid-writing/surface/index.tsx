@@ -135,14 +135,6 @@ import './styles.css';
 
 const AGENT_ID = 'bid-writing';
 
-/**
- * 标书写作的审批方式是固定的，不由用户选：工作区内自由读写、工作区外只读、
- * 绝不改工作区外（底层工作区边界策略由 Profile 自己声明，surface 只负责不再
- * 把「自动审查 / 每次都询问」这个下拉画出来 —— 一个用户根本不该做的选择）。
- * 首个 prompt 随会话创建一起传下去，与平台对话区同一条路径。
- */
-export const BID_PERMISSION_MODE = 'auto_review';
-
 function api(): SparkiiApi {
   return ((window as unknown as { sparkii?: SparkiiApi }).sparkii ?? {}) as SparkiiApi;
 }
@@ -4232,7 +4224,6 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
             active={active}
             hideWorkspace
             emptySessionView="create-session"
-            permissionMode={BID_PERMISSION_MODE}
             promptOptions={{ allowDegradedKnowledge: true }}
             emptyCopy={{ hint: '发送消息开始写作或微调…' }}
             onBeforeSend={guardSetupSend}

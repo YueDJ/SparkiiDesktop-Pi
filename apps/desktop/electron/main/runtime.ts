@@ -35,6 +35,7 @@ import { TenderRadarAttachmentCache } from "./tender-radar-attachment-cache.js";
 import { TenderRadarViewSnapshots } from "./tender-radar-view-snapshot.js";
 import { handleRadarAccountChange } from "./tender-radar-account-change.js";
 import { ContractConfigService } from "./contract-review/config-service.js";
+import { ContractLawLibraryRuntime, bundledLawPointer } from "./contract-review/law-library-runtime.js";
 import type { KnowledgeScrubber } from "./knowledge-scrub.js";
 import { AgentDataService, AgentDataSessionRegistry } from "./agent-data-service.js";
 import { assembleExternalServices } from "./external-service-registry.js";
@@ -60,9 +61,12 @@ import { normalizeProfilePolicy } from "./security/profile-policy.js";
 import { TaskLifecycle } from "./security/task-lifecycle.js";
 import { createWindowsSandboxAdapter } from "./security/windows-sandbox.js";
 import { createHostShellAdapter, resolveHelperPath } from "./security/host-shell.js";
-import { ShellGrantStore } from "./security/shell-grant-store.js";
-import { createPiShellReviewer, type ShellReviewer } from "./security/shell-reviewer.js";
-import { resolveReviewerConfig } from "./settings.js";
+import { createTrustedDirStore, type TrustedDirStore } from './security/trusted-dirs.js';
+import {
+  bindApprovalMemoryToGrantRevocations,
+  createSessionApprovalMemory,
+  type SessionApprovalMemory,
+} from './security/approval-memory.js';
 import { loadSettings, loadApiKey, saveApiKey } from "./settings.js";
 import type { Logger } from "./logger.js";
 import type { TaskAdmissionToken, TaskOwner } from "./security/task-lifecycle.js";
@@ -82,6 +86,8 @@ export interface Runtime {
   platform: PlatformSession;
   /** 合同审核平台配置消费（W1；启动/登录/登出经 platform 回调接线）。 */
   contractConfig?: ContractConfigService;
+  /** 合同审核法规库运行时（N4：复用 LawLibraryClient/ETag；连接 config pin 与审核链路）。 */
+  contractLaw?: ContractLawLibraryRuntime;
   /** 启动清扫 + 诊断（会话 JSONL 的知识正文）。装配层在 index.ts 注入。 */
   knowledgeScrub?: KnowledgeScrubber;
   /** 应用版本：所有平台与雷达请求的 x-client-version。 */
@@ -149,11 +155,8 @@ export interface RuntimeSecurity {
   /** Windows Shell main path: host Git Bash under a Job Object. Not a sandbox. */
   hostShell: HostShellAdapter;
   hostShellReport: HostShellProbeReport;
-  shellGrants: ShellGrantStore;
-  /** Platform-owned, hidden, tool-less Pi worker. Never an Agent, never in the pool. */
-  reviewer: ShellReviewer;
-  reviewerModel: string;
-  reviewerPolicyVersion: string;
+  trustedDirs: TrustedDirStore;
+  approvalMemory: SessionApprovalMemory;
   /** AppContainer prototype kept for research only; the main path never runs it. */
   researchSandbox: WorkspaceSandboxAdapter;
   capabilityGateway: CapabilityGateway;
@@ -333,6 +336,7 @@ export async function assemble(opts: {
   // 平台票与 device-id 在 keyring；其余配置只在内存 read model（§3.3）。
   const runtimeRef: { current?: Runtime } = {};
   const contractConfigRef: { current?: ContractConfigService } = {};
+  const contractLawRef: { current?: ContractLawLibraryRuntime } = {};
   const platformRef: { current?: PlatformSession } = {};
   const radarLifecycle = new RadarLifecycleService({
     dataDir: opts.dataDir,
@@ -377,9 +381,17 @@ export async function assemble(opts: {
       await runtimeRef.current?.externalServices?.purgeLegacyCredentials();
     },
     onBootstrapChanged: (slice, userKey) => {
-      // 登录/换号/切设备首次及 bootstrap 更新：先消费 app_configs/partial，再强制刷新 §4。
+      // 登录/换号/切设备首次及 bootstrap 更新：先消费 app_configs/partial，再强制刷新 §4；
+      // 配置拿到后解析法规库快照（复用 runtime 级 LawLibraryClient，结果供 config pin/设置来源使用）。
       void contractConfigRef.current?.onBootstrapChanged(slice, userKey)
         .then(() => contractConfigRef.current?.ensureFresh({ forceAcl: true, reason: 'login' }))
+        .then(async () => {
+          const active = contractConfigRef.current?.getActiveConfig();
+          const pointer = active?.lawLibrary?.id
+            ? { id: active.lawLibrary.id, version: active.lawLibrary.version, checksum: active.lawLibrary.checksum }
+            : bundledLawPointer();
+          await contractLawRef.current?.resolve(pointer, userKey).catch(() => undefined);
+        })
         .catch(() => undefined);
     },
     onAuthOrLogout: (prevUserKey) => {
@@ -407,10 +419,16 @@ export async function assemble(opts: {
     },
   });
   platformRef.current = platform;
+  const contractLaw = new ContractLawLibraryRuntime({
+    dataDir: opts.dataDir,
+    platform,
+  });
+  contractLawRef.current = contractLaw;
   const contractConfig = new ContractConfigService({
     dataDir: opts.dataDir,
     platform,
     clientVersion: opts.version ?? "0.0.0",
+    resolveLawSnapshot: () => contractLaw.resolveSnapshot(),
     ...(opts.logger
       ? {
           log: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => {
@@ -444,6 +462,7 @@ export async function assemble(opts: {
       localAppData,
       dataDir: opts.dataDir,
       volumes,
+      installDirs: [dirname(process.execPath), process.resourcesPath].filter(Boolean),
     };
     // 重解析点属性走常驻原生探针（SandboxProbe.exe reparse-daemon）。默认实现每次
     // inspect 启动一个 PowerShell（本机 ~0.7s），而一次工作区准入会 inspect ~87 次，
@@ -453,7 +472,17 @@ export async function assemble(opts: {
       readReparsePointAttribute: async (path) => readWindowsReparseAttributes([path])[0] ?? 0,
     });
     const protectedRoots = windowsProtectedRoots(options);
+    const trustedDirs = createTrustedDirStore({
+      dataDir: opts.dataDir,
+      probe: pathProbe,
+      protectedRoots,
+      audit,
+      actor: () => runtimeRef.current?.subject.userId ?? 'agent',
+    });
+    await trustedDirs.init();
+    const approvalMemory = createSessionApprovalMemory();
     const taskGrants = new TaskGrantRegistry();
+    bindApprovalMemoryToGrantRevocations(taskGrants, approvalMemory);
     const capabilityGateway = new CapabilityGateway();
     const runtimePaths = resolveRuntimePaths();
     const hostShell = createHostShellAdapter({
@@ -464,26 +493,6 @@ export async function assemble(opts: {
       }),
     });
     const hostShellReport = await hostShell.probe();
-    const reviewerConfig = resolveReviewerConfig(settings);
-    const reviewerLogger = opts.logger ?? { log: async () => {} };
-    const reviewer = createPiShellReviewer({
-      provider: reviewerConfig.provider,
-      modelId: reviewerConfig.modelId,
-      timeoutMs: reviewerConfig.timeoutMs,
-      idleMs: reviewerConfig.idleMs,
-      keyFor: keyStore.keyFor,
-      logger: reviewerLogger,
-      makeClient: async () => {
-        const supervisor = new PiRuntimeSupervisor(
-          () => createUtilityHostHandle(entry, env),
-        );
-        const client = await supervisor.start();
-        return {
-          send: (command) => client.send(command as never),
-          stop: () => supervisor.stop(),
-        };
-      },
-    });
     security = {
       pathProbe,
       protectedRoots,
@@ -491,8 +500,13 @@ export async function assemble(opts: {
         descriptors: DEFAULT_TOOL_DESCRIPTORS,
         protectedRoots,
         probe: pathProbe,
+        trustedDirs: () => trustedDirs.paths(),
       }),
-      workspaceExecutor: createWorkspaceExecutor({ probe: pathProbe }),
+      workspaceExecutor: createWorkspaceExecutor({
+        probe: pathProbe,
+        dataDir: opts.dataDir,
+        trustedDirs: () => trustedDirs.paths(),
+      }),
       taskGrants,
       taskLifecycle: new TaskLifecycle(taskGrants),
       capabilityGateway,
@@ -501,10 +515,8 @@ export async function assemble(opts: {
       bashPath: runtimePaths.bashPath,
       hostShell,
       hostShellReport,
-      shellGrants: new ShellGrantStore(),
-      reviewer,
-      reviewerModel: reviewerConfig.modelId,
-      reviewerPolicyVersion: reviewerConfig.policyVersion,
+      trustedDirs,
+      approvalMemory,
       // Research prototype only. Probing or running AppContainer is never a
       // prerequisite for process.exec any more.
       researchSandbox: createWindowsSandboxAdapter({
@@ -543,6 +555,7 @@ export async function assemble(opts: {
     setKnowledgeToken: knowledgeSecrets.setKnowledgeToken,
     platform,
     contractConfig,
+    contractLaw,
     radarLifecycle,
     radarCapabilities,
     radarAttachments,
@@ -560,6 +573,7 @@ export async function assemble(opts: {
       descriptors: toolDescriptors,
       protectedRoots: security.protectedRoots,
       probe: security.pathProbe,
+      trustedDirs: () => security!.trustedDirs.paths(),
     });
   }
   for (const [id, pr] of profiles) {

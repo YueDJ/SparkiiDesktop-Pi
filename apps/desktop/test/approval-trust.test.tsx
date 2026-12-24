@@ -1,10 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { ApprovalInboxProvider } from '../src/trust/ApprovalInbox.js';
 import { ApprovalDrawer } from '../src/trust/ApprovalDrawer.js';
 import { HighRiskApprovalDialog } from '../src/trust/HighRiskApprovalDialog.js';
-import { ApprovalCenter } from '../src/trust/ApprovalCenter.js';
 
 afterEach(cleanup);
 
@@ -22,29 +21,6 @@ function renderApproval(ui: ReactNode, proposals: unknown[] = [], decideApproval
   };
   return render(<ApprovalInboxProvider api={api as never}>{ui}</ApprovalInboxProvider>);
 }
-
-describe('ApprovalCenter', () => {
-  it('lists routine proposals by title without mid-risk chrome', async () => {
-    const onOpenDetail = vi.fn();
-    renderApproval(<ApprovalCenter onOpenDetail={onOpenDetail} />, [PROPOSAL]);
-    expect(await screen.findByText('导出审核报告')).toBeTruthy();
-    expect(screen.queryByText(/中风险/)).toBeNull();
-    expect(screen.queryByText(/report\.export/)).toBeNull();
-    fireEvent.click(screen.getByText('详情'));
-    expect(onOpenDetail).toHaveBeenCalledWith(PROPOSAL);
-    expect(document.querySelector('.dot')).toBeNull();
-  });
-
-  it('shows high-risk badge and countdown', async () => {
-    renderApproval(
-      <ApprovalCenter onOpenDetail={vi.fn()} />,
-      [{ ...PROPOSAL, risk: 'high-risk', summary: '永久删除 reports/' }],
-    );
-    expect(await screen.findByText('永久删除 reports/')).toBeTruthy();
-    expect(screen.getByText('高风险')).toBeTruthy();
-    expect(document.querySelector('.ui-countdown')).toBeTruthy();
-  });
-});
 
 describe('ApprovalDrawer', () => {
   it('shows the summary and decides without a note', async () => {
@@ -106,7 +82,7 @@ describe('HighRiskApprovalDialog', () => {
   it('requires a second confirm for high-risk approvals', async () => {
     const decideApproval = vi.fn(async () => ({}));
     renderApproval(<HighRiskApprovalDialog />, [{ ...PROPOSAL, risk: 'high-risk', summary: '永久删除 reports/' }], decideApproval);
-    expect(await screen.findByText('可能无法恢复')).toBeTruthy();
+    expect(await screen.findByText(/高风险操作，可能影响应用数据\/系统\/凭据，每次都会再次询问/)).toBeTruthy();
     expect(screen.getByText('高风险')).toBeTruthy();
     fireEvent.click(screen.getByText('允许'));
     expect(decideApproval).not.toHaveBeenCalled();
@@ -115,8 +91,112 @@ describe('HighRiskApprovalDialog', () => {
     expect(decideApproval.mock.calls[0].slice(0, 2)).toEqual(['p1', true]);
   });
 
+  it('shows the fixed red warning copy and two-click confirmation with a 300s default countdown', async () => {
+    const decideApproval = vi.fn(async () => ({}));
+    renderApproval(<HighRiskApprovalDialog />, [
+      { ...PROPOSAL, risk: 'high-risk', summary: '永久删除 reports/', timeoutMs: 300_000 },
+    ], decideApproval);
+    expect(await screen.findByText(/高风险操作，可能影响应用数据\/系统\/凭据，每次都会再次询问/)).toBeTruthy();
+    // Countdown 格式为 `${Math.max(0, Math.ceil((until - Date.now()) / 1000))}s`，300s 超时显示 300s/299s。
+    expect(document.querySelector('.ui-countdown')?.textContent).toMatch(/^(300|299|298)s$/);
+    fireEvent.click(screen.getByText('允许'));
+    expect(decideApproval).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('再次确认允许'));
+    await waitFor(() => expect(decideApproval).toHaveBeenCalled());
+    expect(decideApproval.mock.calls[0].slice(0, 2)).toEqual(['p1', true]);
+  });
+
+  it('accepts a 60s profile timeout and never shows memory/trust buttons', async () => {
+    renderApproval(<HighRiskApprovalDialog />, [{ ...PROPOSAL, risk: 'high-risk', timeoutMs: 60_000 }]);
+    expect(await screen.findByText(/高风险操作/)).toBeTruthy();
+    expect(document.querySelector('.ui-countdown')?.textContent).toMatch(/^(60|59|58)s$/);
+    expect(screen.queryByText('本会话允许普通 Shell')).toBeNull();
+    expect(screen.queryByText('信任此目录')).toBeNull();
+  });
+
   it('renders nothing when there is no high-risk proposal', async () => {
     renderApproval(<HighRiskApprovalDialog />, [PROPOSAL]);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('resets armed confirmation when the current high-risk proposal changes', async () => {
+    const decideApproval = vi.fn(async () => ({}));
+    const a = { ...PROPOSAL, id: 'pA', requestId: 'rA', risk: 'high-risk', summary: '永久删除 A/' };
+    const b = { ...PROPOSAL, id: 'pB', requestId: 'rB', risk: 'high-risk', summary: '永久删除 B/' };
+    renderApproval(<HighRiskApprovalDialog />, [a, b], decideApproval);
+
+    expect(await screen.findByRole('dialog', { name: '永久删除 A/' })).toBeTruthy();
+    fireEvent.click(screen.getByText('允许'));
+    expect(screen.getByText('再次确认允许')).toBeTruthy();
+    fireEvent.click(screen.getByText('拒绝'));
+
+    expect(await screen.findByRole('dialog', { name: '永久删除 B/' })).toBeTruthy();
+    await waitFor(() => expect(screen.getByText('允许')).toBeTruthy());
+    expect(screen.queryByText('再次确认允许')).toBeNull();
+    expect(decideApproval.mock.calls.filter((call) => call[0] === 'pB')).toHaveLength(0);
+
+    fireEvent.click(screen.getByText('允许'));
+    expect(decideApproval.mock.calls.filter((call) => call[0] === 'pB')).toHaveLength(0);
+    expect(screen.getByText('再次确认允许')).toBeTruthy();
+    fireEvent.click(screen.getByText('再次确认允许'));
+    await waitFor(() => expect(decideApproval.mock.calls.filter((call) => call[0] === 'pB')).toHaveLength(1));
+    expect(decideApproval.mock.calls.find((call) => call[0] === 'pB')?.slice(0, 2)).toEqual(['pB', true]);
+  });
+
+  it('resets armed confirmation when a decision fails and the same proposal is restored', async () => {
+    const decideApproval = vi.fn()
+      .mockRejectedValueOnce(new Error('NOT_PENDING'))
+      .mockResolvedValue({});
+    renderApproval(
+      <HighRiskApprovalDialog />,
+      [{ ...PROPOSAL, risk: 'high-risk', summary: '永久删除 reports/' }],
+      decideApproval,
+    );
+
+    expect(await screen.findByRole('dialog', { name: '永久删除 reports/' })).toBeTruthy();
+    fireEvent.click(screen.getByText('允许'));
+    fireEvent.click(screen.getByText('再次确认允许'));
+    await waitFor(() => expect(decideApproval).toHaveBeenCalledTimes(1));
+
+    expect(await screen.findByText('允许')).toBeTruthy();
+    expect(screen.queryByText('再次确认允许')).toBeNull();
+    fireEvent.click(screen.getByText('允许'));
+    expect(decideApproval).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText('再次确认允许'));
+    await waitFor(() => expect(decideApproval).toHaveBeenCalledTimes(2));
+    expect(decideApproval.mock.calls[1].slice(0, 2)).toEqual(['p1', true]);
+  });
+
+  it('resets armed confirmation after an external removal and reappearance', async () => {
+    const decideApproval = vi.fn(async () => ({}));
+    const high = { ...PROPOSAL, risk: 'high-risk', summary: '永久删除 reports/' };
+    let emit: ((payload: unknown) => void) | undefined;
+    const api = {
+      listPendingApprovals: async () => [high],
+      decideApproval,
+      on: (channel: string, cb: (payload: unknown) => void) => {
+        if (channel === 'approval') emit = cb;
+        return () => {};
+      },
+    };
+    render(
+      <ApprovalInboxProvider api={api as never}>
+        <HighRiskApprovalDialog />
+      </ApprovalInboxProvider>,
+    );
+
+    expect(await screen.findByRole('dialog', { name: '永久删除 reports/' })).toBeTruthy();
+    fireEvent.click(screen.getByText('允许'));
+    expect(screen.getByText('再次确认允许')).toBeTruthy();
+    act(() => { emit?.({ id: 'p1', status: 'approved' }); });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    act(() => { emit?.(high); });
+    expect(await screen.findByRole('dialog', { name: '永久删除 reports/' })).toBeTruthy();
+    expect(screen.getByText('允许')).toBeTruthy();
+    expect(screen.queryByText('再次确认允许')).toBeNull();
+    fireEvent.click(screen.getByText('允许'));
+    expect(decideApproval).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('再次确认允许'));
+    await waitFor(() => expect(decideApproval).toHaveBeenCalledTimes(1));
   });
 });

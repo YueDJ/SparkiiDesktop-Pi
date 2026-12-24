@@ -68,9 +68,37 @@ const shellAction = (patch: Partial<SecurityAction> = {}): SecurityAction => ({
 
 const profilePolicy: PlatformProfilePolicy = {
   defaultPermissionMode: 'ask',
-  allowedPermissionModes: ['ask', 'auto_review'],
-  requireApproval: ['fs.write'],
-  autoApprove: [],
+  allowedPermissionModes: ['ask'],
+  requireApproval: [],
+  timeoutMs: 300_000,
+};
+
+const externalWrite = (patch: Partial<SecurityAction> = {}): SecurityAction => ({
+  ...workspaceWrite,
+  resources: [{ kind: 'path', value: 'C:/outside/a.txt', identity: 'file:2', scope: 'external' }],
+  ...patch,
+});
+const externalRead: SecurityAction = {
+  ...workspaceWrite,
+  toolName: 'read',
+  capability: 'fs.read',
+  risk: 'read',
+  resources: [{ kind: 'path', value: 'C:/outside/a.txt', identity: 'file:2', scope: 'external' }],
+};
+const highRiskWrite: SecurityAction = {
+  ...workspaceWrite,
+  risk: 'high-risk',
+  resources: [{
+    kind: 'path',
+    value: 'C:/ws/.env',
+    identity: 'file:env',
+    scope: 'workspace',
+    highRiskReason: 'credentials',
+  }],
+};
+const trustedWrite: SecurityAction = {
+  ...workspaceWrite,
+  resources: [{ kind: 'path', value: 'C:/trusted/a.txt', identity: 'file:t', scope: 'trusted' }],
 };
 
 function evaluate(patch: Partial<PolicyInput> = {}) {
@@ -116,24 +144,90 @@ describe('evaluatePolicy', () => {
           scope: 'input',
         }],
       },
-    }).decision).toBe('allow');
+    })).toMatchObject({ decision: 'allow', ruleId: 'workspace.read' });
   });
 
-  it('denies a structured write outside the workspace instead of asking', () => {
+  it('allows external reads with no ask, asks once for external writes and never denies them', () => {
+    expect(evaluate({ action: externalRead }))
+      .toMatchObject({ decision: 'allow', ruleId: 'workspace.read-outside' });
+    expect(evaluate({ action: externalWrite() })).toMatchObject({
+      decision: 'ask',
+      ruleId: 'platform.external-write',
+      memoryEligible: null,
+    });
+  });
+
+  it('asks high-risk confirm for credential/config targets inside workspace and skips every memory exemption', () => {
+    expect(evaluate({ action: highRiskWrite })).toMatchObject({
+      decision: 'ask',
+      ruleId: 'platform.high-risk-confirm',
+      risk: 'high-risk',
+      memoryEligible: null,
+    });
+    expect(evaluate({
+      action: {
+        ...highRiskWrite,
+        resources: [{ ...highRiskWrite.resources[0], scope: 'trusted' }],
+      },
+    })).toMatchObject({ decision: 'ask', ruleId: 'platform.high-risk-confirm' });
+  });
+
+  it('allows trusted dir CRUD and keeps plan mode read-only before allow', () => {
+    expect(evaluate({ action: trustedWrite }))
+      .toMatchObject({ decision: 'allow', ruleId: 'trusted.crud' });
+    expect(evaluate({ action: trustedWrite, grant: { ...grant, planMode: 'plan' } }))
+      .toMatchObject({ decision: 'deny', ruleId: 'plan-mode.read-only' });
+    expect(evaluate({ action: externalWrite(), grant: { ...grant, planMode: 'plan' } }))
+      .toMatchObject({ decision: 'deny', ruleId: 'plan-mode.read-only' });
+  });
+
+  it('allows safe shell, asks ordinary shell with session-shell memory and asks high-risk shell strongly', () => {
+    expect(evaluate({
+      action: shellAction({ shellSafety: { tier: 'allow', reason: 'safe', sessionEligible: false } }),
+    })).toMatchObject({ decision: 'allow', ruleId: 'shell.safe-command' });
+    expect(evaluate({
+      action: shellAction({ shellSafety: { tier: 'ask', reason: 'normal', sessionEligible: true } }),
+    })).toMatchObject({ decision: 'ask', ruleId: 'platform.base-ask', memoryEligible: 'session-shell' });
+    expect(evaluate({
+      action: shellAction({
+        risk: 'high-risk',
+        shellSafety: { tier: 'high-risk', reason: 'git', sessionEligible: false },
+      }),
+    })).toMatchObject({
+      decision: 'ask',
+      ruleId: 'platform.high-risk-confirm',
+      risk: 'high-risk',
+      memoryEligible: null,
+    });
+    expect(evaluate({
+      action: shellAction({
+        shellSafety: { tier: 'ask', reason: 'git', sessionEligible: false },
+      }),
+    })).toMatchObject({ decision: 'ask', memoryEligible: null });
+  });
+
+  it('hard-denies alias trust anchors and critical targets even in trusted scopes', () => {
     expect(evaluate({
       action: {
         ...workspaceWrite,
         resources: [{
-          kind: 'path',
-          value: 'C:/outside/a.txt',
-          identity: 'file:2',
-          scope: 'external',
+          ...workspaceWrite.resources[0],
+          scope: 'critical',
+          hardDenyReason: 'alias',
+          trustAnchor: true,
         }],
       },
-    })).toMatchObject({
-      decision: 'deny',
-      ruleId: 'workspace.write-outside',
-    });
+    })).toMatchObject({ decision: 'deny', ruleId: 'platform.trust-anchor' });
+    expect(evaluate({
+      action: {
+        ...workspaceWrite,
+        resources: [{
+          ...workspaceWrite.resources[0],
+          scope: 'critical',
+          hardDenyReason: 'reserved',
+        }],
+      },
+    })).toMatchObject({ decision: 'deny', ruleId: 'platform.critical-target' });
   });
 
   it('keeps shell as base ask and never uses autoApprove as allow', () => {
@@ -162,7 +256,7 @@ describe('evaluatePolicy', () => {
     })).toMatchObject({ decision: 'ask', ruleId: 'platform.human-required' });
   });
 
-  it('hard-denies critical targets, trust anchors and derived hard deny rules', () => {
+  it('hard-denies critical targets and derived hard deny rules', () => {
     expect(evaluate({
       action: {
         ...workspaceWrite,
@@ -170,24 +264,178 @@ describe('evaluatePolicy', () => {
       },
     })).toMatchObject({ decision: 'deny', ruleId: 'platform.critical-target' });
     expect(evaluate({
-      action: {
-        ...workspaceWrite,
-        resources: [{
-          kind: 'path',
-          value: 'C:/ws/.env',
-          identity: 'file:env',
-          scope: 'workspace',
-          trustAnchor: true,
-        }],
-      },
-    })).toMatchObject({ decision: 'deny', ruleId: 'platform.trust-anchor' });
-    expect(evaluate({
       action: shellAction({ hardDenyRule: 'platform.catastrophic-target' }),
       grant: { ...grant, permissionMode: 'auto_review' },
     })).toMatchObject({
       decision: 'deny',
       ruleId: 'platform.catastrophic-target',
     });
+  });
+
+  it('applies requireApproval only on top of a base allow and never on already-ask/high-risk', () => {
+    expect(evaluate({
+      action: workspaceWrite,
+      profilePolicy: { ...profilePolicy, requireApproval: ['fs.write'] },
+    })).toMatchObject({ decision: 'ask', ruleId: 'profile.require-approval', memoryEligible: null });
+    expect(evaluate({
+      action: externalWrite(),
+      profilePolicy: { ...profilePolicy, requireApproval: ['fs.write'] },
+    })).toMatchObject({ decision: 'ask', ruleId: 'platform.external-write' });
+    expect(evaluate({
+      action: highRiskWrite,
+      profilePolicy: { ...profilePolicy, requireApproval: ['fs.write'] },
+    })).toMatchObject({ decision: 'ask', ruleId: 'platform.high-risk-confirm' });
+  });
+
+  it('denies input writes and unbound capabilities', () => {
+    expect(evaluate({
+      action: {
+        ...workspaceWrite,
+        resources: [{ ...workspaceWrite.resources[0], scope: 'input' }],
+      },
+    })).toMatchObject({ decision: 'deny', ruleId: 'workspace.input-readonly' });
+    expect(evaluate({
+      action: {
+        ...workspaceWrite,
+        capability: 'connector.invoke',
+        approvalClass: 'auto',
+        resources: [],
+      },
+    })).toMatchObject({ decision: 'deny', ruleId: 'platform.capability-not-granted' });
+  });
+
+  it('evaluates mixed-scope move resources per resource (workspace→external, workspace→trusted, trusted→external)', () => {
+    const ws = {
+      kind: 'path' as const,
+      value: 'C:/ws/a.txt',
+      identity: 'f:ws',
+      scope: 'workspace' as const,
+    };
+    const trusted = {
+      kind: 'path' as const,
+      value: 'C:/trusted/a.txt',
+      identity: 'f:t',
+      scope: 'trusted' as const,
+    };
+    const external = {
+      kind: 'path' as const,
+      value: 'C:/outside/a.txt',
+      identity: 'f:o',
+      scope: 'external' as const,
+    };
+    const move = (resources: typeof ws[]) => evaluate({
+      action: { ...workspaceWrite, toolName: 'move', resources },
+    });
+    expect(move([ws, external]))
+      .toMatchObject({ decision: 'ask', ruleId: 'platform.external-write', memoryEligible: null });
+    expect(move([trusted, external]))
+      .toMatchObject({ decision: 'ask', ruleId: 'platform.external-write' });
+    expect(move([ws, trusted]))
+      .toMatchObject({ decision: 'allow', ruleId: 'trusted.crud' });
+    expect(move([ws, { ...ws, scope: 'input' }]))
+      .toMatchObject({ decision: 'deny', ruleId: 'workspace.input-readonly' });
+  });
+
+  it('allows mixed-scope path reads as long as no write/input/high-risk rule blocks them', () => {
+    const readMove = evaluate({
+      action: {
+        ...workspaceWrite,
+        toolName: 'read',
+        capability: 'fs.read',
+        risk: 'read',
+        resources: [
+          { kind: 'path', value: 'C:/ws/a.txt', identity: 'f:ws', scope: 'workspace' },
+          { kind: 'path', value: 'C:/outside/b.txt', identity: 'f:out', scope: 'external' },
+        ],
+      },
+    });
+    expect(readMove).toMatchObject({ decision: 'allow', ruleId: 'workspace.read-outside' });
+  });
+
+  it('asks high-risk confirm for a high-risk shell tier even when action risk is write', () => {
+    expect(evaluate({
+      action: shellAction({
+        risk: 'write',
+        shellSafety: { tier: 'high-risk', reason: 'rm -r -f src', sessionEligible: false },
+      }),
+    })).toMatchObject({
+      decision: 'ask',
+      ruleId: 'platform.high-risk-confirm',
+      risk: 'high-risk',
+      memoryEligible: null,
+    });
+  });
+
+  it('denies a shellSafety deny tier even without a hardDenyRule', () => {
+    expect(evaluate({
+      action: shellAction({
+        shellSafety: { tier: 'deny', reason: '灾难命令', sessionEligible: false },
+      }),
+    })).toMatchObject({ decision: 'deny', ruleId: 'platform.catastrophic-target' });
+  });
+
+  it('asks high-risk confirm for high-risk path reads', () => {
+    expect(evaluate({
+      action: {
+        ...externalRead,
+        resources: [{
+          kind: 'path',
+          value: 'C:/ws/.env',
+          identity: 'file:env',
+          scope: 'workspace',
+          highRiskReason: 'credentials',
+        }],
+      },
+    })).toMatchObject({
+      decision: 'ask',
+      ruleId: 'platform.high-risk-confirm',
+      risk: 'high-risk',
+      memoryEligible: null,
+    });
+  });
+
+  it('allows external reads in plan mode and keeps Phase A report.export fs.write path behavior explicit', () => {
+    expect(evaluate({ action: externalRead, grant: { ...grant, planMode: 'plan' } }))
+      .toMatchObject({ decision: 'allow', ruleId: 'workspace.read-outside' });
+    const exportPath: SecurityAction = {
+      ...workspaceWrite,
+      toolName: 'report.export',
+      approvalClass: 'human_required',
+    };
+    expect(evaluate({ action: exportPath }))
+      .toMatchObject({ decision: 'allow', ruleId: 'workspace.crud' });
+    expect(evaluate({
+      action: {
+        ...exportPath,
+        resources: [{
+          ...workspaceWrite.resources[0],
+          value: 'C:/outside/report.docx',
+          scope: 'external',
+        }],
+      },
+    })).toMatchObject({ decision: 'ask', ruleId: 'platform.external-write' });
+  });
+
+  it('reports the shell reason and risk for high-risk shell commands even with legacy highRiskDoubleConfirm:false', () => {
+    const out = evaluate({
+      action: shellAction({
+        risk: 'high-risk',
+        shellSafety: { tier: 'high-risk', reason: 'Git 远端写操作需要高危确认', sessionEligible: false },
+      }),
+      profilePolicy: {
+        ...profilePolicy,
+        requireApproval: [],
+        timeoutMs: 300_000,
+        highRiskDoubleConfirm: false,
+      },
+    });
+    expect(out).toMatchObject({
+      decision: 'ask',
+      ruleId: 'platform.high-risk-confirm',
+      risk: 'high-risk',
+      memoryEligible: null,
+    });
+    expect(out.reason).toBe('Git 远端写操作需要高危确认');
   });
 
   it('denies an action that does not belong to the granted principal or task', () => {
@@ -225,7 +473,7 @@ describe('evaluatePolicy', () => {
     }).decision).toBe('allow');
   });
 
-  it('asks for profile-required capabilities and for unbound expansion', () => {
+  it('asks for profile-required capabilities on top of allow', () => {
     expect(evaluate({
       action: {
         ...workspaceWrite,
@@ -236,16 +484,6 @@ describe('evaluatePolicy', () => {
       },
       profilePolicy: { ...profilePolicy, requireApproval: ['fs.read'] },
     })).toMatchObject({ decision: 'ask', ruleId: 'profile.require-approval' });
-    expect(evaluate({
-      action: {
-        ...workspaceWrite,
-        capability: 'fs.read',
-        approvalClass: 'auto',
-        risk: 'read',
-        resources: [{ kind: 'path', value: 'C:/outside/x.txt', identity: 'f', scope: 'external' }],
-      },
-      profilePolicy: { ...profilePolicy, requireApproval: [] },
-    })).toMatchObject({ decision: 'ask', ruleId: 'platform.capability-expansion' });
   });
 
   it('allows a connector call that the task grant already binds', () => {

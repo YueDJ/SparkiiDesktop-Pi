@@ -165,6 +165,12 @@ export interface ConfigSummaryTemplate {
   lockedCount: number;
   /** 来自 fillable_field_count（缺省 0）或 ok 数组数量 */
   fillableCount: number;
+  /**
+   * W6 集成 additive（仅 ok 且 wire 为合法 boolean 时出现）：
+   * comparison_enabled=false → 模板检查未启用（不得显示通过）；缺省/非法不出现（不得 coercion 为 false）。
+   * forbidden/missing 保持受限 6 字段脱敏形状，不带本字段。
+   */
+  comparisonEnabled?: boolean;
 }
 
 /** R2：renderer 所需的脱敏配置摘要；绝不包含 etag/票/规则全文/clauses 原文/调试字段。 */

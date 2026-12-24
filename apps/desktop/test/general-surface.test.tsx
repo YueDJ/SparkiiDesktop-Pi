@@ -189,47 +189,28 @@ describe('GeneralAgentSurface titles', () => {
     expect(api.setChatTitle).toHaveBeenCalledWith('g1', '你好', 'agent');
   });
 
-  it('projects approval_required onto the tool card', async () => {
+  it('does not project legacy approval_required onto the tool card', async () => {
     const api = makeApi();
     renderGeneral({
       api,
       entries: [
         { kind: 'tool', id: 't1', toolName: 'write', input: { path: 'a.ts' }, toolCallId: 'c1' },
-        {
-          kind: 'custom',
-          id: 'e1',
-          customType: 'approval_required',
-          data: { requestId: 'r1', toolName: 'write', status: 'pending', toolCallId: 'c1' },
-        },
+        { kind: 'custom', id: 'e1', customType: 'approval_required', data: { requestId: 'r1', toolName: 'write', status: 'pending', toolCallId: 'c1' } },
       ],
     });
-    expect(await screen.findByText(/等待审批/)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText(/等待审批/)).toBeNull());
   });
 
-  it('renders an inline approval card under the awaiting tool card', async () => {
+  it('renders a pending proposal with the shared ApprovalCard claimOnMount', async () => {
     const api = makeApi({
-      listPendingApprovals: vi.fn().mockResolvedValue([
-        {
-          id: 'p1', requestId: 'r1', sessionId: 'g1', risk: 'write', status: 'pending',
-          summary: '写入 a.ts', toolName: 'write', targetSystem: 'general', payload: {}, payloadHash: 'h',
-          profileId: 'general', createdAt: Date.now(),
-        },
-      ]),
+      listPendingApprovals: vi.fn().mockResolvedValue([{
+        id: 'p1', requestId: 'r1', sessionId: 'g1', risk: 'write', status: 'pending',
+        summary: '写入 a.ts', toolName: 'write', targetSystem: 'platform:fs.write', payload: {}, payloadHash: 'h',
+        profileId: 'general', createdAt: Date.now(),
+      }]),
     });
-    renderGeneral({
-      api,
-      entries: [
-        { kind: 'tool', id: 't1', toolName: 'write', input: { path: 'a.ts' }, toolCallId: 'c1' },
-        {
-          kind: 'custom',
-          id: 'e1',
-          customType: 'approval_required',
-          data: { requestId: 'r1', toolName: 'write', status: 'pending', toolCallId: 'c1' },
-        },
-      ],
-    });
+    renderGeneral({ api, entries: [] });
     expect(await screen.findByTestId('approval-queue-item')).toBeTruthy();
-    expect(screen.getByText('等待审批')).toBeTruthy();
     expect(screen.getByText('写入 a.ts')).toBeTruthy();
   });
 });

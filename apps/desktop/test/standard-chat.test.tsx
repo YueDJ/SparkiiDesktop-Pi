@@ -24,8 +24,6 @@ function makeApi(over: Record<string, unknown> = {}) {
     getChatSession: vi.fn().mockResolvedValue({ workspacePath: 'C:/ws/SparkiiXyZ9202608251710' }),
     getChatMessages: vi.fn().mockResolvedValue([]),
     getChatState: vi.fn().mockResolvedValue({ streaming: false, steering: [], followUp: [] }),
-    getPermissionModeState: vi.fn().mockResolvedValue({ mode: 'ask', allowedModes: ['ask', 'auto_review'], taskActive: false, hostShellAvailable: true, reviewerAvailable: true, limitations: [] }),
-    setChatPermissionMode: vi.fn(async (_id: string, mode: string) => ({ ok: true, mode })),
     promptSession: vi.fn().mockResolvedValue({ ok: true }),
     abortChat: vi.fn().mockResolvedValue({ ok: true, cleared: { steering: [], followUp: [] } }),
     queueMutate: vi.fn().mockResolvedValue({ ok: true }),
@@ -84,18 +82,18 @@ describe('StandardChatSurface (contract)', () => {
     expect(screen.getByTestId('composer-input')).toBeTruthy();
   });
 
-  it('keeps permission selection in the composer without task capability details', async () => {
+  it('omits the retired permission selection from the composer without task capability details', async () => {
     const getTaskCapabilities = vi.fn().mockResolvedValue({ active: true, workspaceWrite: true });
     const { api } = makeApi({ getTaskCapabilities });
     render(<StandardChatSurface {...baseProps('s1', { api })} />);
 
-    expect(await screen.findByTestId('permission-mode-trigger')).toBeTruthy();
+    expect(await screen.findByTestId('composer-input')).toBeTruthy();
+    expect(screen.queryByTestId('permission-mode-trigger')).toBeNull();
     const toolbar = document.querySelector('.ui-composer-toolbar-left');
-    // 上下文圆环在最左（用户要求贴着左边缘，不再留一大段空白），其后是附件 / 工作区 / 审批方式。
+    // 上下文圆环在最左（用户要求贴着左边缘，不再留一大段空白），其后是附件 / 工作区。
     expect(toolbar?.children[0]).toBe(screen.getByTestId('context-bar'));
     expect(toolbar?.children[1]).toBe(screen.getByRole('button', { name: '上传文件' }));
     expect(toolbar?.children[2].querySelector('[data-testid="composer-workspace"]')).toBeTruthy();
-    expect(toolbar?.children[3].querySelector('[data-testid="permission-mode-trigger"]')).toBeTruthy();
     expect(screen.queryByText('工作区可写')).toBeNull();
     expect(screen.queryByText('Host Git Bash')).toBeNull();
     expect(screen.queryByText('撤销本任务权限')).toBeNull();

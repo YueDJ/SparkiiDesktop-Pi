@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentSession, AgentSurfaceProps } from '../../../src/surface/contract.js';
 import { CONTRACT_IPC_CHANNELS, type ContractConfigViewState } from '../../../shared/contract-review/types-config.js';
 import type { ContractProgress, ReviewDecision } from '../../../shared/contract-review/domain.js';
+import { CONTRACT_REVIEW_PROGRESS_EVENT } from '../../../shared/contract-review/runtime-types.js';
 import { LegacyContractSurface, LegacyContractAgentSurface, type ContractSurfaceProps } from './LegacySurface.js';
 import { ProgressView } from './components/ProgressView.js';
 import { ReadonlySettings } from './components/ReadonlySettings.js';
@@ -11,6 +12,7 @@ import { WorkbenchHome, type ActiveProgressInfo } from './components/WorkbenchHo
 import {
   deriveConfigNotice,
   isLocalScope,
+  safeHumanMessage,
   sortReviewList,
   type ConfigNotice,
 } from './state/contract-view-state.js';
@@ -29,8 +31,6 @@ import './styles.css';
 
 export { LegacyContractSurface as ContractSurface };
 export type { ContractSurfaceProps };
-
-const PROGRESS_EVENTS = ['contract-progress', 'contract-review-progress', 'sparkii:event:contract-progress'];
 
 function hasLegacySessionData(session: AgentSession): boolean {
   const entries = session.entries ?? [];
@@ -143,6 +143,7 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
   const mountedRef = useRef(true);
   const pollBusyRef = useRef(false);
   const activeRef = useRef<ActiveProgressInfo | null>(null);
+  const pendingProgressRef = useRef<{ reviewId: string; progress: ContractProgress } | null>(null);
   activeRef.current = activeProgress;
 
   useEffect(() => {
@@ -188,29 +189,46 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
     };
   }, [api]);
 
-  // ── 管理员身份（仅管理员显示平台设置入口）────────────────────────────
+  // ── 管理员身份（仅管理员显示平台设置入口；以平台会话 roles 为准）────────
+  // 说明：Main 的 openPlatformContractSettings 独立校验平台角色（同一 admin/super_admin 口径），
+  // 这里只决定入口可见性；平台未登录/无角色时不显示。
   useEffect(() => {
     let cancelled = false;
     const fromState = (configState as any).roles ?? (configState as any).currentUserRoles;
     if ((configState as any).isAdmin === true || isAdminRole(fromState)) { setIsAdmin(true); return; }
+    const applyStatus = (status: any) => {
+      if (cancelled || !mountedRef.current) return;
+      if (!status || typeof status !== 'object') return;
+      setIsAdmin(status.isAdmin === true || isAdminRole(status.roles ?? status.userRoles ?? status.currentUserRoles));
+    };
+    let offStatus: (() => void) | undefined;
+    try {
+      if (typeof api.on === 'function') {
+        offStatus = api.on('platform-status', (payload) => applyStatus(payload));
+      }
+    } catch { /* noop */ }
     const read = async () => {
       try {
+        if (typeof api.platformStatus === 'function') {
+          const status: any = await api.platformStatus();
+          if (status && (Array.isArray(status.roles) || Array.isArray(status.userRoles) || typeof status.isAdmin === 'boolean')) {
+            applyStatus(status);
+            return;
+          }
+        }
+        // 仅当平台状态没有 roles 字段（旧宿主/测试桩）时才回退本地 subject。
         if (typeof api.getLocalSubject === 'function') {
           const subject = await api.getLocalSubject();
           if (!cancelled && mountedRef.current) setIsAdmin(isAdminRole(subject?.roles));
-          return;
-        }
-        if (typeof api.platformStatus === 'function') {
-          const status: any = await api.platformStatus();
-          if (!cancelled && mountedRef.current) {
-            setIsAdmin(status?.isAdmin === true || isAdminRole(status?.roles ?? status?.userRoles));
-          }
         }
       } catch { /* 未登录/读取失败按非管理员处理 */ }
     };
     void read();
-    return () => { cancelled = true; };
-  }, [api, (configState as any).roles]);
+    return () => {
+      cancelled = true;
+      try { offStatus?.(); } catch { /* noop */ }
+    };
+  }, [api, configState]);
 
   // ── 最近审核列表（按 userKey 过滤；local 范围合并旧版本地会话）──────────
   const loadRecent = useCallback(async () => {
@@ -238,7 +256,7 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
         try {
           const sessions: any = await api.listChatSessions('contract-review');
           if (!mountedRef.current) return;
-          const list = Array.isArray(sessions) ? sessions : [];
+          const list = (Array.isArray(sessions) ? sessions : []).filter((s: any) => s && s.legacy === true);
           const legacyItems: ReviewListItem[] = list.map((s: any) => ({
             reviewId: `legacy:${String(s.id ?? '')}`,
             sessionId: typeof s.id === 'string' ? s.id : undefined,
@@ -312,33 +330,35 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
     }
   }, [configLoaded, recentLoading, recent, session, api, sessionId, view]);
 
-  // ── 进行中审核进度事件（挂载即订阅，避免切页/启动后漏事件）────────────
+  // ── 进行中审核进度事件（真实频道 sparkii:event:contract-review-progress；挂载即订阅）─
   useEffect(() => {
-    const offs: Array<() => void> = [];
-    for (const eventName of PROGRESS_EVENTS) {
-      try {
-        const off = api.on?.(eventName, (payload) => {
-          if (!mountedRef.current) return;
-          const current = activeRef.current;
-          if (!current) return;
-          const rec = payload && typeof payload === 'object' ? (payload as any) : {};
-          const pid = rec.reviewId ?? rec.progress?.reviewId;
-          if (typeof pid === 'string' && pid && pid !== current.reviewId) return;
-          const progressCandidate = rec.progress ?? rec;
-          const loaded = normalizeLoadedReview({ progress: progressCandidate, reviewId: current.reviewId }, current.reviewId);
-          if (!loaded.progress) return;
-          setActiveProgress((prev) => {
-            if (!prev || prev.reviewId !== current.reviewId) return prev;
-            return { ...prev, progress: loaded.progress, status: loaded.progress?.status ?? prev.status };
-          });
+    let off: (() => void) | undefined;
+    try {
+      off = api.on?.(CONTRACT_REVIEW_PROGRESS_EVENT, (payload) => {
+        if (!mountedRef.current) return;
+        const rec = payload && typeof payload === 'object' ? (payload as any) : {};
+        const pid = rec.reviewId ?? rec.progress?.reviewId;
+        const progressCandidate = rec.progress ?? rec;
+        const current = activeRef.current;
+        if (!current) {
+          // 启动响应未返回/跨页恢复前到达的事件：先缓存，等 activeProgress 建立后补应用。
+          if (typeof pid === 'string' && pid) {
+            const loaded = normalizeLoadedReview({ progress: progressCandidate, reviewId: pid }, pid);
+            if (loaded.progress) pendingProgressRef.current = { reviewId: pid, progress: loaded.progress };
+          }
+          return;
+        }
+        if (typeof pid === 'string' && pid && pid !== current.reviewId) return;
+        const loaded = normalizeLoadedReview({ progress: progressCandidate, reviewId: current.reviewId }, current.reviewId);
+        if (!loaded.progress) return;
+        setActiveProgress((prev) => {
+          if (!prev || prev.reviewId !== current.reviewId) return prev;
+          return { ...prev, progress: loaded.progress, status: loaded.progress?.status ?? prev.status };
         });
-        if (typeof off === 'function') offs.push(off);
-      } catch { /* noop */ }
-    }
+      });
+    } catch { /* noop */ }
     return () => {
-      for (const off of offs) {
-        try { off(); } catch { /* noop */ }
-      }
+      try { off?.(); } catch { /* noop */ }
     };
   }, [api]);
 
@@ -433,7 +453,14 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
     try {
       let loaded: LoadedReview;
       if (typeof api.contractGetReview === 'function' && !reviewId.startsWith('legacy:')) {
-        const raw = await api.contractGetReview({ sessionId: sessionId ?? '', reviewId });
+        const raw: any = await api.contractGetReview({ sessionId: sessionId ?? '', reviewId });
+        if (raw && typeof raw === 'object' && raw.ok === false) {
+          if (!mountedRef.current) return;
+          setReviewLoadError(safeHumanMessage(raw.error?.message, '审核记录读取失败，请返回工作台重试'));
+          setLoadedReview(null);
+          setView('result');
+          return;
+        }
         loaded = normalizeLoadedReview(raw, reviewId);
       } else if (fallbackItem) {
         loaded = emptyReviewFromList(fallbackItem);
@@ -449,10 +476,13 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
       if (!loaded.fileName && fallbackItem) loaded = { ...loaded, fileName: fallbackItem.fileName };
       if (!loaded.documentPath && fallbackItem?.documentPath) loaded = { ...loaded, documentPath: fallbackItem.documentPath };
       if (!mountedRef.current) return;
-      const status = loaded.status ?? loaded.progress?.status ?? fallbackItem?.status ?? 'completed';
+      const resultUnavailable = loaded.resultState === 'invalid' || loaded.resultState === 'missing';
+      const status = resultUnavailable
+        ? 'completed'
+        : (loaded.status ?? loaded.progress?.status ?? fallbackItem?.status ?? 'completed');
       setLoadedReview(loaded);
       setDecisions(loaded.decisions);
-      if (status === 'running' || status === 'cancelled' || status === 'failed') {
+      if (!resultUnavailable && (status === 'running' || status === 'cancelled' || status === 'failed')) {
         setActiveProgress({
           reviewId: loaded.reviewId || reviewId,
           ...(fallbackItem?.sessionId ? { sessionId: fallbackItem.sessionId } : {}),
@@ -507,10 +537,16 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
         else actions.openSession(info.sessionId);
       } catch { /* noop */ }
     }
+    // 补应用在 startReview 响应返回前已到达的进度事件（避免丢第一帧）。
+    const pending = pendingProgressRef.current;
+    const merged = pending && pending.reviewId === info.reviewId
+      ? { ...info, progress: pending.progress, status: pending.progress.status ?? info.status }
+      : info;
+    pendingProgressRef.current = null;
     setLoadedReview(null);
     setDecisions({});
     setReviewLoadError(null);
-    setActiveProgress(info);
+    setActiveProgress(merged);
     setView('progress');
   };
 

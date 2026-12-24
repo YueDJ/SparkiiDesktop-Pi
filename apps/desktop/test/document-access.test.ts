@@ -54,6 +54,13 @@ const normalizer = createActionNormalizer({
   probe,
 });
 
+const normalizerWithTrusted = createActionNormalizer({
+  descriptors: DEFAULT_TOOL_DESCRIPTORS,
+  protectedRoots: [{ path: 'C:/Windows', policy: 'closure' }],
+  probe,
+  trustedDirs: () => ['C:/trusted'],
+});
+
 describe('authorizeDocumentReadPaths', () => {
   it('allows workspace files and bound inputs', async () => {
     await expect(authorizeDocumentReadPaths(
@@ -64,13 +71,31 @@ describe('authorizeDocumentReadPaths', () => {
   });
 
   it('denies outside, protected, and trust-anchor documents', async () => {
+    await expect(authorizeDocumentReadPaths(
+      ['C:/Users/me/secret.docx'],
+      grant,
+      normalizer,
+    )).resolves.toMatchObject({ ok: false, code: 'SCOPE_DENIED' });
     for (const target of [
-      'C:/Users/me/secret.docx',
       'C:/Windows/win.ini',
       'C:/ws/.env',
+      'C:/ws/.git/config',
     ]) {
-      await expect(authorizeDocumentReadPaths([target], grant, normalizer))
-        .resolves.toMatchObject({ ok: false });
+      await expect(authorizeDocumentReadPaths([target], grant, normalizer), target)
+        .resolves.toMatchObject({ ok: false, code: 'HIGH_RISK_DENIED' });
     }
+    await expect(authorizeDocumentReadPaths(
+      ['C:/ws/.sparkii/memory.json'],
+      grant,
+      normalizer,
+    )).resolves.toMatchObject({ ok: false, code: 'TRUST_ANCHOR' });
+  });
+
+  it('keeps P0 document.read denied for trusted targets without crashing', async () => {
+    await expect(authorizeDocumentReadPaths(
+      ['C:/trusted/a.docx'],
+      grant,
+      normalizerWithTrusted,
+    )).resolves.toMatchObject({ ok: false, code: 'SCOPE_DENIED' });
   });
 });

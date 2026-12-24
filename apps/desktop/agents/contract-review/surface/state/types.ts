@@ -40,11 +40,12 @@ export interface ContractStartReviewResult {
 }
 
 export interface SaveDecisionRequest {
-  sessionId: string | null;
+  sessionId: string;
   reviewId: string;
   reviewPointId: string;
   action: 'accept' | 'ignore' | 'use_fallback' | 'needs_legal' | 'edit_text' | 'reset';
-  text?: string;
+  /** 与 W4 DecisionAction / contract-ipc 实际读取一致（edit_text 必填） */
+  finalText?: string;
   needsLegal?: boolean;
   note?: string;
 }
@@ -69,6 +70,7 @@ export interface ContractReviewWindowApi {
   readDocumentBytes?(path: string, sessionId?: string | null): Promise<unknown>;
   openWorkspace?(path: string): Promise<unknown>;
   openPath?(path: string): Promise<unknown>;
+  getPathForFile?(file: unknown): string;
   getLocalSubject?(): Promise<{ userId?: string; roles?: string[] }>;
   platformStatus?(): Promise<Record<string, unknown> & { roles?: string[] }>;
   listChatSessions?(profileId?: string, opts?: Record<string, unknown>): Promise<unknown>;
@@ -203,6 +205,10 @@ export interface LoadedReview {
   fileName?: string;
   status?: string;
   error?: string;
+  /** W4 runtime-types：completed/partial/running/failed/cancelled/missing/invalid */
+  resultState?: string;
+  resultError?: string;
+  summary?: ReviewResultPackage['summary'] | null;
 }
 
 function asRecord(value: unknown): Record<string, any> | null {
@@ -307,6 +313,10 @@ export function normalizeLoadedReview(raw: unknown, fallbackReviewId = ''): Load
     root.fileName,
     container.fileName,
   );
+  const resultState = pickString(root.resultState, root.result_state);
+  const resultError = pickString(root.resultError, root.result_error);
+  const errorMessage = pickString(asRecord(root.error)?.message, asRecord(container.error)?.message);
+  const summary = asRecord(root.summary) ?? resultCandidate?.summary ?? null;
   return {
     reviewId,
     meta,
@@ -316,6 +326,10 @@ export function normalizeLoadedReview(raw: unknown, fallbackReviewId = ''): Load
     ...(documentPath ? { documentPath } : {}),
     ...(fileName ? { fileName } : {}),
     status: pickString(root.status, container.status, progress?.status, meta?.status, resultCandidate?.status),
+    ...(resultState ? { resultState } : {}),
+    ...(resultError ? { resultError } : {}),
+    ...(errorMessage ? { error: errorMessage } : {}),
+    ...(summary ? { summary: summary as ReviewResultPackage['summary'] } : {}),
   };
 }
 
@@ -359,24 +373,33 @@ export function normalizeReviewListResult(
     ) ?? '未命名合同';
     const status = pickString(rec.status, progress?.status, meta?.status, result?.status, legacy ? 'completed' : undefined) ?? 'completed';
     const summaryRaw = asRecord(rec.summary) ?? asRecord(result?.summary);
+    // W4 ContractListReviewsResult 把计数平铺在 item 上（total/mustFix/negotiate/lowConfirm/needsLegal，
+    // 无嵌套 summary）；同时兼容嵌套形状。
+    const flatSummary = {
+      total: typeof rec.total === 'number' ? rec.total : undefined,
+      mustFix: typeof rec.mustFix === 'number' ? rec.mustFix : undefined,
+      negotiate: typeof rec.negotiate === 'number' ? rec.negotiate : undefined,
+      lowConfirm: typeof rec.lowConfirm === 'number' ? rec.lowConfirm : undefined,
+      needsLegal: typeof rec.needsLegal === 'number' ? rec.needsLegal : undefined,
+    };
     const item: ReviewListItem = {
       reviewId: key,
       fileName,
       status,
       configVersion: typeof rec.configVersion === 'number'
         ? rec.configVersion
-        : (typeof rec.config_version === 'number' ? rec.config_version : (typeof meta?.configVersion === 'number' ? meta.configVersion : null)),
-      configSource: (rec.configSource ?? rec.config_source ?? meta?.configSource) === 'enterprise' ? 'enterprise' : 'builtin',
+        : (typeof meta?.configVersion === 'number' ? meta.configVersion : null),
+      configSource: (rec.configSource ?? meta?.configSource) === 'enterprise' ? 'enterprise' : 'builtin',
       checklistLabel: pickString(rec.checklistLabel, rec.checklist_label, meta?.checklistLabel, result?.input?.checklistLabel, rec.configSource === 'enterprise' ? undefined : '通用内置清单') ?? '通用内置清单',
       ...(pickString(rec.updatedAt, rec.updated_at, meta?.updatedAt) ? { updatedAt: pickString(rec.updatedAt, rec.updated_at, meta?.updatedAt) } : {}),
       ...(pickString(rec.createdAt, rec.created_at, meta?.createdAt) ? { createdAt: pickString(rec.createdAt, rec.created_at, meta?.createdAt) } : {}),
       ...(pickString(rec.documentPath, rec.document_path, meta?.document?.path) ? { documentPath: pickString(rec.documentPath, rec.document_path, meta?.document?.path) } : {}),
-      summary: summaryRaw ? {
-        total: typeof summaryRaw.total === 'number' ? summaryRaw.total : undefined,
-        mustFix: typeof summaryRaw.mustFix === 'number' ? summaryRaw.mustFix : undefined,
-        negotiate: typeof summaryRaw.negotiate === 'number' ? summaryRaw.negotiate : undefined,
-        lowConfirm: typeof summaryRaw.lowConfirm === 'number' ? summaryRaw.lowConfirm : undefined,
-        needsLegal: typeof summaryRaw.needsLegal === 'number' ? summaryRaw.needsLegal : undefined,
+      summary: summaryRaw || Object.values(flatSummary).some((v) => typeof v === 'number') ? {
+        total: typeof summaryRaw?.total === 'number' ? summaryRaw.total : flatSummary.total,
+        mustFix: typeof summaryRaw?.mustFix === 'number' ? summaryRaw.mustFix : flatSummary.mustFix,
+        negotiate: typeof summaryRaw?.negotiate === 'number' ? summaryRaw.negotiate : flatSummary.negotiate,
+        lowConfirm: typeof summaryRaw?.lowConfirm === 'number' ? summaryRaw.lowConfirm : flatSummary.lowConfirm,
+        needsLegal: typeof summaryRaw?.needsLegal === 'number' ? summaryRaw.needsLegal : flatSummary.needsLegal,
       } : undefined,
       progress,
       ...(legacy ? { legacy: true } : {}),
