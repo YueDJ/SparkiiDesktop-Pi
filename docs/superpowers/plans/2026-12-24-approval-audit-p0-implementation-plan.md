@@ -605,6 +605,8 @@ export function windowsProtectedRoots(
 Run: `pnpm vitest run apps/desktop/test/windows-platform.test.ts apps/desktop/test/task-grant-factory.test.ts packages/approval/test/workspace-admission.test.ts`
 Expected: PASS。
 
+说明：`windowsProtectedRoots` 按 spec §2.2 将整个 `localAppData`/`appData` 标为 high-risk；Windows 上 `os.tmpdir()` 默认在 `%LOCALAPPDATA%\Temp`，但 Task 12 验收测试手工注入自己的 `roots`（不含真实 localAppData），因此临时测试目录不会误判为 high-risk；生产以 runtime 注入的真实 roots 为准，此点属 spec 口径而非计划偏离。
+
 - [ ] **Step 5: 提交**
 
 ```bash
@@ -2694,11 +2696,11 @@ git commit -m "feat(security): add session approval memory store"
 - Consumes: `SessionApprovalMemory`（Task 8）；`ExecutionAuthorization`（Task 1）；`PolicyOutcome.risk/memoryEligible`（Task 5）；`SecurityAction.shellMeta`（Task 4）。
 - Produces:
   - `type ApprovalResolution = { choice: 'deny' } | { choice: 'once' | 'session' | 'trust-dir'; proposalId: string }`
-  - `RuntimeActionRouterOptions`：删除 `shellGrants`/`reviewerModel`/`reviewerPolicyVersion`/`userTaskOf`/`reviewShell`；新增 `approvalMemory: SessionApprovalMemory`、`trustDirectory(action: SecurityAction, grant: TaskGrant): Promise<{ ok: true } | { ok: false; code: string; message: string }>`；`execute(action, grant, auth: ExecutionAuthorization)`；`requestApproval(action, grant, outcome: PolicyOutcome)`。
+  - `RuntimeActionRouterOptions`：删除 `shellGrants`/`reviewerModel`/`reviewerPolicyVersion`/`userTaskOf`/`reviewShell`；新增 `approvalMemory: SessionApprovalMemory`、`trustDirectory(action: SecurityAction, grant: TaskGrant): Promise<{ ok: true; rollback?: () => Promise<void> } | { ok: false; code: string; message: string }>`；`execute(action, grant, auth: ExecutionAuthorization)`；`requestApproval(action, grant, outcome: PolicyOutcome)`。
   - 审计 `payloadSummary`：有 `action.shellMeta` 时为 `JSON.stringify({ ruleId, reason, ...shellMeta })`，否则维持 `${ruleId}: ${reason}`。
   - session 记忆命中时不再发 `action.ask`，直接 `action.allowed`（ruleId `session-memory.shell` / `session-memory.tool`）。
   - 用户批准 scope 校验：`session` 仅 `memoryEligible==='session-shell'|'session-tool'` 且非高危有效；`trust-dir` 仅 `platform.external-write` 且非高危有效；否则写 `action.denied` 并返回 `INVALID_APPROVAL_SCOPE`，**不写 `action.approved`**。
-  - `action.approved` 在 scope/`trustDirectory` 校验全部成功后用 `auditDecision`（不吞错）写入；写入失败返回 `AUDIT_FAILED` 且不执行；返回的 allow outcome 保留 `risk` 且 `memoryEligible: null`。
+  - `action.approved` 在 scope/`trustDirectory` 校验全部成功后用 `auditDecision`（不吞错）写入；写入失败回滚本次新信任目录（`trustDirectory` 返回的 `rollback`）并返回 `AUDIT_FAILED` 且不执行；session 的 `approval.session-granted` 也在授予内存记忆前审计，失败则不授予记忆且不执行（不回滚旧记忆，明确接受若 action.approved 已写则该审计边缘已发生但动作不执行）；返回的 allow outcome 保留 `risk` 且 `memoryEligible: null`。
 
 - [ ] **Step 1: 写失败测试（重写 `runtime-action-router.test.ts` harness）**
 
@@ -2714,7 +2716,7 @@ interface HarnessOptions {
   canonicalApproval?: (action: SecurityAction) => SecurityAction | null;
   allowShellExecution?: boolean;
   onAudit?: (event: Record<string, unknown>) => void | Promise<void>;
-  trustDir?: { ok: true } | { ok: false; code: string; message: string };
+  trustDir?: { ok: true; rollback?: () => Promise<void> } | { ok: false; code: string; message: string };
 }
 
 const approvalMemory = createSessionApprovalMemory();
@@ -2790,6 +2792,19 @@ it('rejects trust-dir when adding the directory fails and never writes action.ap
   const out = await h.router.route({ requestId: 'r1', toolName: 'write', args: { path: 'C:/outside/a.txt', content: 'x' } }, 's1');
   expect(out).toMatchObject({ status: 'denied', error: { code: 'TRUST_DIR_REJECTED' } });
   expect(h.auditEvents.some((e) => e.action === 'action.approved')).toBe(false);
+});
+
+it('rolls back a newly trusted directory when the approval audit fails', async () => {
+  const rollback = vi.fn(async () => undefined);
+  const h = harness({
+    approval: { choice: 'trust-dir', proposalId: 'p1' },
+    trustDir: { ok: true, rollback },
+    onAudit: (event) => { if (event.action === 'action.approved') throw new Error('audit down'); },
+  });
+  const out = await h.router.route({ requestId: 'r1', toolName: 'write', args: { path: 'C:/outside/a.txt', content: 'x' } }, 's1');
+  expect(out).toMatchObject({ status: 'denied', error: { code: 'AUDIT_FAILED' } });
+  expect(rollback).toHaveBeenCalledTimes(1);
+  expect(h.execute).not.toHaveBeenCalled();
 });
 
 it('remembers ordinary shell for the session but never git or high-risk shell', async () => {
@@ -2929,6 +2944,7 @@ export interface RuntimeActionRouterOptions {
         return { deniedResult: denied(requestId, outcome, 'INVALID_APPROVAL_SCOPE', 'Session scope is not valid for this action') };
       }
     }
+    let rollbackTrustDir: (() => Promise<void>) | undefined;
     if (approval.choice === 'trust-dir') {
       if (highRisk || outcome.ruleId !== 'platform.external-write' || !options.trustDirectory) {
         await auditDenial(action, 'action.denied', 'trust-dir scope is not valid for this action', 'approval.invalid-scope', 'denied');
@@ -2939,11 +2955,17 @@ export interface RuntimeActionRouterOptions {
         await auditDenial(action, 'action.denied', trusted.message, trusted.code, 'denied');
         return { deniedResult: denied(requestId, outcome, 'TRUST_DIR_REJECTED', trusted.message) };
       }
+      rollbackTrustDir = trusted.rollback;
     }
-    // 只有 scope 校验与信任目录变更全部成功后才写 action.approved；写入失败 fail closed（不执行）。
+    // 只有 scope 校验与信任目录变更全部成功后才写 action.approved；
+    // 审计失败 fail closed（不执行）并回滚本次新加的信任目录；会话记忆在两项审计都成功后才授予（不 clearSession 误伤旧记忆）。
     try {
       await auditDecision(action, 'action.approved', `${outcome.ruleId}: approved`, outcome.ruleId, 'approved');
+      if (approval.choice === 'session') {
+        await auditDecision(action, 'approval.session-granted', `${outcome.ruleId}: session grant`, 'approval.session-granted', 'approved');
+      }
     } catch (error) {
+      await rollbackTrustDir?.().catch(() => undefined);
       await auditDenial(action, 'action.denied',
         `approval audit failed: ${error instanceof Error ? error.message : String(error)}`,
         'approval.audit-failed', 'denied');
@@ -2955,13 +2977,6 @@ export interface RuntimeActionRouterOptions {
       } else {
         const resourceKey = action.resources[0]?.value ?? '';
         options.approvalMemory.grantTool(action.sessionId, action.toolName, resourceKey);
-      }
-      try {
-        await auditDecision(action, 'approval.session-granted', `${outcome.ruleId}: session grant`, 'approval.session-granted', 'approved');
-      } catch (error) {
-        options.approvalMemory.clearSession(action.sessionId);
-        await auditDenial(action, 'action.denied', 'session grant audit failed', 'approval.audit-failed', 'denied');
-        return { deniedResult: denied(requestId, outcome, 'AUDIT_FAILED', 'Session grant could not be audited') };
       }
     }
     return {
@@ -3718,6 +3733,9 @@ async function world(
   mkdirSync(externalDir, { recursive: true });
   mkdirSync(winDir, { recursive: true });
   mkdirSync(homeDir, { recursive: true });
+  // 注意：这里的 roots 是手工注入的测试 roots，不等同于真实 windowsProtectedRoots；
+  // 真实环境 %TEMP% 位于 LocalAppData 下，按 spec §2.2 会被 Task 2 的 localAppData 根标为 high-risk；
+  // 生产由 runtime 注入真实 roots，本验收测试只验证注入 roots 下的分类/执行/审批行为。
   const roots: ProtectedRoot[] = [
     { path: dataDir, policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'app-data' },
     { path: winDir, policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'system' },
@@ -3763,9 +3781,14 @@ async function world(
       }
       const target = action.resources.find((r) => r.kind === 'path');
       const canonical = target?.value ?? '';
-      // 真实读取文件内容，确保 P0-A1/A4/A18 的“读成功”不是只返回一个路径字符串。
-      const bytes = Buffer.byteLength(readFileSync(canonical, 'utf8'), 'utf8');
-      return { result: { authorized: true, canonicalPath: canonical, bytes } };
+      // 真实读取文件内容，确保 P0-A1/A4/A18 的“读成功”不是只返回一个路径字符串；
+      // 文件不存在时返回结构化结果而不是抛出 ENOENT 中断路由。
+      try {
+        const bytes = Buffer.byteLength(readFileSync(canonical, 'utf8'), 'utf8');
+        return { result: { authorized: true, canonicalPath: canonical, bytes } };
+      } catch {
+        return { result: { authorized: true, canonicalPath: canonical, ok: false, code: 'ENOENT' } };
+      }
     },
     requestApproval: async (action, _grant, outcome) => {
       asks.push({ action, outcome, preview: await buildApprovalPreview(action) });
@@ -3822,8 +3845,8 @@ describe('P0 acceptance (real disk)', () => {
   });
 
   it('P0-A9b failure: external overwrite with backup failure leaves target bytes unchanged', async () => {
-    const w = await world({ choice: 'once' }, {});
-    const blocked = join(w.base, 'backup-blocker');
+    const blockerBase = mkdtempSync(join(tmpdir(), 'sparkii-p0-blocker-'));
+    const blocked = join(blockerBase, 'backup-blocker');
     writeFileSync(blocked, 'not-a-directory');
     const failing = await world({ choice: 'once' }, { backupDataDir: blocked });
     const target = join(failing.externalDir, 'overwrite-fail.txt');
@@ -4063,12 +4086,12 @@ export async function buildApprovalPreview(action: SecurityAction): Promise<stri
 
 `ipc.ts`：
 
-1. 新增导入 `buildApprovalPreview`（`./security/approval-preview.js`）与 `DEFAULT_APPROVAL_TIMEOUT_MS`（`@sparkii/approval`）；删除 `REVIEWER_USER_TASK_LIMIT`、`ShellGrantStore` 导入；保留 `resolveSessionPermissionMode`/`resolvePermissionMode`/`type PlatformPermissionMode` 导入及两个 mode handler 到 Task 16 删除（Task 12 不能先删导入，否则 4720-4750 的 handler 会 typecheck 失败）；但把 `startSessionTask`（919-924）与草稿 `createSession`（2755-2775）的 permissionMode 都改为常量 `'ask'`（旧 auto_review 数据从 Task 12 起就不再生效）：
+1. 新增导入 `buildApprovalPreview`（`./security/approval-preview.js`）与 `DEFAULT_APPROVAL_TIMEOUT_MS`（`@sparkii/approval`）；删除 `resolveSessionPermissionMode`、`resolvePermissionMode`、`type PlatformPermissionMode`、`REVIEWER_USER_TASK_LIMIT`、`ShellGrantStore` 导入；**在 Task 12 就删除两个 mode IPC handler 整块**（`getPermissionModeState` 4689-4713 与 `setChatPermissionMode` 4715-4750），避免它们继续引用本任务要删的 `reviewerUnavailable`/`lastReviewBySession`/`RuntimeSecurity.reviewer`/`reviewerPolicyVersion`/`shellGrants`；Task 16 只负责删 preload/UI/配置与相应测试。把 `startSessionTask`（919-924）与草稿 `createSession`（2755-2775）的 permissionMode 都改为常量 `'ask'`（旧 auto_review 数据从 Task 12 起就不再生效）：
    ```ts
    // startSessionTask 与草稿 createSession 均直接写：
    permissionMode: 'ask',
    ```
-   删除草稿路径的 `let permissionMode ... resolveSessionPermissionMode(...)` 块（2757-2766）、`userTaskBySession` Map（544）与唯一写入（3689 `userTaskBySession.set(...)`）、`shellGrants` 常量（541）与 actionRouter 的 `shellGrants,` 选项（556）、onRevoke 回调中的 `shellGrants.revoke(taskId)` 与 `actionRouter?.clearTask(taskId)`，并删除整段 onRevoke 回调（742-749）；删除 `setChatPermissionMode` 内部的 `rt.security?.shellGrants.revoke(activeTask.taskId)`（4736；整个 handler 在 Task 16 删除）；删除 `reviewerUnavailable`、`lastReviewBySession`、`reviewShell` 回调、reviewer 取消钩子。
+   删除草稿路径的 `let permissionMode ... resolveSessionPermissionMode(...)` 块（2757-2766）；删除 `userTaskBySession` Map（544）、唯一写入（3689 `userTaskBySession.set(...)`）与 `'user-task'` 取消钩子注册整段（964-968，含 `userTaskBySession.delete(sessionId)`）；删除 `shellGrants` 常量（541）与 actionRouter 的 `shellGrants,` 选项（556）；删除 onRevoke 回调中的 `shellGrants.revoke(taskId)` 与 `actionRouter?.clearTask(taskId)`，并删除整段 onRevoke 回调（742-749）；删除 reviewer 取消钩子注册（950-954，`security.reviewer.cancel`）；删除 `reviewerUnavailable`、`lastReviewBySession`（546-553）、`reviewShell` 回调及 reviewer 取消钩子；`createRuntimeActionRouter` 替换片段中不再有 `userTaskOf`/`reviewShell`/`shellGrants`。
 2. `runtime.ts`：删除 `ShellGrantStore`/`createPiShellReviewer`/`resolveReviewerConfig`/`ShellReviewer` 导入与创建段（`reviewerConfig`/`reviewer`/`reviewerLogger`，约 399-437）；`RuntimeSecurity` 删除 `shellGrants`/`reviewer`/`reviewerModel`/`reviewerPolicyVersion`，新增 `trustedDirs`/`approvalMemory`（见上）。`createRuntimeActionRouter` 参数改为：
 
 ```ts
@@ -4129,7 +4152,9 @@ export async function buildApprovalPreview(action: SecurityAction): Promise<stri
           targetSystem: `platform:${action.capability}`,
           summary: (() => {
             const impact = previewLines.find((line) => line.startsWith('可能影响'));
-            return action.capability === 'fs.write' && impact ? `${impact}：${action.toolName}` : action.reason;
+            const labels: Record<string, string> = { write: '写入', edit: '编辑', delete: '删除', move: '移动' };
+            const label = labels[action.toolName] ?? action.toolName;
+            return action.capability === 'fs.write' && impact ? `${impact}：${label}` : action.reason;
           })(),
           preview: { kind: 'text', lines: previewLines },
           payload: action.payload,
@@ -4157,7 +4182,12 @@ export async function buildApprovalPreview(action: SecurityAction): Promise<stri
         const target = action.resources.find((resource) => resource.kind === 'path');
         if (!target) return { ok: false as const, code: 'NO_TARGET', message: '动作没有路径目标' };
         const dir = dirname(target.value);
-        return rt.security.trustedDirs.add(dir, 'approval-card', { workspaceRoot: grant.workspaceRoot });
+        const added = await rt.security.trustedDirs.add(dir, 'approval-card', { workspaceRoot: grant.workspaceRoot });
+        if (!added.ok) return added;
+        return {
+          ok: true as const,
+          rollback: async () => { await rt.security?.trustedDirs.remove(dir); },
+        };
       },
       validateApproval(action, resolution) {
         if (resolution.choice === 'deny') return null;
@@ -4194,7 +4224,7 @@ export async function buildApprovalPreview(action: SecurityAction): Promise<stri
     : null;
 ```
 
-3. 确认删除 `taskGrants.onRevoke` 回调（`actionRouter` 无任务级状态；Task 16 再删 `ipc.ts` 的 `resolvePermissionMode` / `PlatformPermissionMode` 与两个 mode IPC handler）。
+3. 确认删除 `taskGrants.onRevoke` 回调（`actionRouter` 无任务级状态；两个 mode IPC handler、其导入与 `permission-mode.changed` 在本任务 Step 3 bullet 1/2 已删，Task 16 只删 preload/UI/配置及测试）。
 4. `decideApproval` 的 `approvalScope` 参数类型改为 `'once' | 'session' | 'trust-dir'`；其余 report.export 执行段 P0 保留不变（P0b 才迁 `connector-action-executor`）。
 5. `sparkii:listPendingApprovals` 返回时补 `timeoutMs` 兼容：
 
@@ -4210,10 +4240,12 @@ export async function buildApprovalPreview(action: SecurityAction): Promise<stri
 
 6. `preload/api-types.ts`：`decideApproval(... approvalScope?: 'once' | 'session' | 'trust-dir')`；新增 `TrustedDirView { path: string; addedAt: number; source: 'settings' | 'approval-card' }` 与三个方法；`preload/api.ts` 用 `invoke('listTrustedDirs')` 等转发。
 
-- [ ] **Step 4: 跑测试确认通过**
+- [ ] **Step 4: 跑测试、类型检查与残留清零确认通过**
 
 Run: `pnpm vitest run apps/desktop/test/approval-preview.test.ts apps/desktop/test/approval-p0-acceptance.test.ts apps/desktop/test/preload-api.test.ts`
-Expected: PASS（`preload-api.test.ts` 更新 API 键清单：新增 `listTrustedDirs`/`addTrustedDir`/`removeTrustedDir`）。
+Run: `pnpm --filter @sparkii/desktop typecheck`
+Run: `rg -n "userTaskBySession|userTaskOf|reviewerUnavailable|lastReviewBySession|reviewShell" apps/desktop/electron/main`
+Expected: 测试 PASS；`typecheck` PASS（Phase B 门禁：mode handler 已删、reviewer/shellGrants 字段已从 runtime/ipc 移除后无悬空引用）；`rg` 无输出（0 条）。
 
 - [ ] **Step 5: 提交**
 
@@ -4692,7 +4724,7 @@ it('excludes a claimed inline card from the unclaimed drawer list', async () => 
 
 （`approval-inbox.test.tsx` 顶部补充导入 `ApprovalCard`、`ApprovalDrawer` 与 `waitFor`。）
 
-`approval-trust.test.tsx`：删除 `ApprovalCenter` describe；把现有 `requires a second confirm for high-risk approvals` 用例中的 `expect(await screen.findByText('可能无法恢复')).toBeTruthy()` 改为 `expect(await screen.findByText(/高风险操作，可能影响应用数据\/系统\/凭据，每次都会再次询问/)).toBeTruthy()`，其余两击确认保持；HighRisk 新测试改为（现有 `Countdown` 渲染 `${left}s` 秒数，不改 Countdown 组件，也不改 packages/ui 测试）：
+`approval-trust.test.tsx`：先删除第 7 行 `import { ApprovalCenter } from '../src/trust/ApprovalCenter.js';` 与第 26-47 行整个 `describe('ApprovalCenter', ...)` 块（否则导入已删模块）；再把现有 `requires a second confirm for high-risk approvals` 用例中的 `expect(await screen.findByText('可能无法恢复')).toBeTruthy()` 改为 `expect(await screen.findByText(/高风险操作，可能影响应用数据\/系统\/凭据，每次都会再次询问/)).toBeTruthy()`，其余两击确认保持；HighRisk 新测试改为（现有 `Countdown` 渲染 `${left}s` 秒数，不改 Countdown 组件，也不改 packages/ui 测试）：
 
 ```ts
 it('shows the fixed red warning copy and two-click confirmation with a 300s default countdown', async () => {
@@ -5145,14 +5177,14 @@ git commit -m "feat(ui): add trusted directories settings pane"
 - Modify: `apps/desktop/electron/main/security/profile-policy.ts:1-91`
 - Modify: `apps/desktop/electron/main/security/task-grant-factory.ts:128-145`（permissionMode 强制 `ask`）
 - Modify: `apps/desktop/electron/main/settings.ts:12-150`
-- Modify: `apps/desktop/electron/main/ipc.ts:105-140,541,747,919-924,2755-2775,3689,4688-4752`（Task 12 已处理部分，本任务确认清零）
+- Verify/Modify: `apps/desktop/electron/main/ipc.ts`（Task 12 已删 mode handler/导入/reviewer 状态/shellGrants/userTaskBySession，本任务只需 rg 确认清零，无需再改 ipc.ts）
 - Modify: `apps/desktop/test/ipc.test.ts:26,7397,7811-7905,7955,7994,7020-7131`（ShellGrantStore import/helper、R8 shell grant 断言、permission mode IPC 用例）
 - Modify: `apps/desktop/electron/preload/{api-types.ts:714-720,api.ts:37-38}`
 - Modify: `apps/desktop/src/types/sparkii-api.ts:1-20`
 - Modify: `apps/desktop/src/{App.tsx:12,201-223,surface/standard-chat.tsx:5,265,616,938}`
 - Modify: `apps/desktop/agents/bid-writing/surface/index.tsx:120-132,3913`
 - Modify: `apps/desktop/agents/general/agent/prompts/system.md:7`
-- Modify: `apps/desktop/agents/{general,bid-writing,contract-review,procurement-review,knowledge-qa,tender-radar}/security/approval.yaml`
+- Modify: 逐文件改写以下 6 个 profile 配置（删除 `autoApprove`/`highRiskDoubleConfirm`/`defaultPermissionMode`/`allowedPermissionModes`/`workspaceBoundary`/`mode`，否则 Step 4 的 `rg` 无输出会失败）：`apps/desktop/agents/general/security/approval.yaml`、`apps/desktop/agents/bid-writing/security/approval.yaml`、`apps/desktop/agents/contract-review/security/approval.yaml`、`apps/desktop/agents/procurement-review/security/approval.yaml`、`apps/desktop/agents/knowledge-qa/security/approval.yaml`、`apps/desktop/agents/tender-radar/security/approval.yaml`（即 `apps/desktop/agents/*/security/approval.yaml`）
 - Modify tests: `apps/desktop/test/{profile-policy,bid-writing-profile,permission-mode-conformance,runtime-assemble,ipc,account-logout-entry,app-bid-new-conversation,app-general,app-knowledge,app-surface-crash,app-workflow,approval-shell,chat-detail-level-menu,chat-send-feedback,chat-stream-perf,contract-surface,model-capability-warning}.test.{ts,tsx}`
 
 **Interfaces:**
@@ -5406,7 +5438,7 @@ function normalizeSettings(settings: AppSettings): AppSettings {
 
 （`AppSettings` 中删除 `approvalTimeoutMs`/`permissionModes` 字段；保留 `approvalTrustedDirs`。注意上面类型转换只是为了让旧 JSON 可被解构，可在 `AppSettings` 中删字段后改为 `Record<string, unknown>` 形式。）
 
-`ipc.ts`：确认 Task 12 已删的 `REVIEWER_USER_TASK_LIMIT`/`ShellGrantStore` 无残留；本任务删除剩余的 `resolveSessionPermissionMode`、`resolvePermissionMode`、`type PlatformPermissionMode` 导入与 `ipcMain.handle('sparkii:getPermissionModeState', ...)`、`sparkii:setChatPermissionMode` 整块（4688-4752），并删除 `permission-mode.changed` 相关实现；`startSessionTask`（919-924）与草稿 `createSession`（2755-2775）均保持常量 `permissionMode: 'ask'`。运行以下清零检查：
+`ipc.ts`：两个 mode handler（`getPermissionModeState`/`setChatPermissionMode`）与 `resolveSessionPermissionMode`/`resolvePermissionMode`/`PlatformPermissionMode`/`REVIEWER_USER_TASK_LIMIT`/`ShellGrantStore` 导入已在 Task 12 删除；本任务确认无残留（含 `permission-mode.changed` 实现），`startSessionTask`（919-924）与草稿 `createSession`（2755-2775）保持常量 `permissionMode: 'ask'`；随后删 `preload/api-types.ts`/`api.ts`/`SparkiiApi` 的 mode 方法并删 UI 选择器/配置。运行以下清零检查：
 
 ```bash
 rg -n "resolveSessionPermissionMode|REVIEWER_USER_TASK_LIMIT|shellGrants|resolvePermissionMode|PlatformPermissionMode|getPermissionModeState|setChatPermissionMode|userTaskBySession" apps/desktop/electron/main
@@ -5414,11 +5446,12 @@ rg -n "resolveSessionPermissionMode|REVIEWER_USER_TASK_LIMIT|shellGrants|resolve
 Expected: 无输出（0 条）。
 
 `apps/desktop/test/ipc.test.ts`（具体改法）：
+0. 先 `rg -n "security:\s*\{" apps/desktop/test/ipc.test.ts` 找出全部 security 桩（已知：:1983、:2669、:6573、:6709、:6972、:7868、:8051、:8139、:8885 等）；凡可能进入 `actionRouter` ask 分支的对象都必须有 `approvalMemory` 对象/`createSessionApprovalMemory()`（否则普通 shell/外部写 ask 时 `options.approvalMemory.allowsShell` 抛错）；不进入 ask 的桩也建议补上以保一致。
 1. 删除 `:26` 的 `import { ShellGrantStore } from '../electron/main/security/shell-grant-store.js';`。
 2. `bindingRuntime({ shellGrants?: ShellGrantStore })`（:7397）删除 `shellGrants` 参数；`exportRuntime(clientOverride?, shellGrants?)`（:7811）改为 `exportRuntime(clientOverride?: any)`；删除 `shellGrants` 传参与返回字段；安全桩（:7868）用 `approvalMemory: { allowsShell: () => false, grantShell: vi.fn(), allowsTool: () => false, grantTool: vi.fn(), clearSession: vi.fn(), clear: vi.fn() }` 替代 `shellGrants`，删除 `reviewer: { cancel: ... }`；`profilePolicies` 夹具可保留 `{ requireApproval: [], timeoutMs: 300_000 }`。
 3. R8 归属用例（:7892-7898、:7955、:7994）：删除 `const shellGrants = new ShellGrantStore(); grantSpy/allowsSpy`、`shellGrants.grant(taskBC!, ...)` 与 `expect(grantSpy/allowsSpy/shellGrants.allows...)` 断言行；改为 `const h = await exportRuntime(client);`（保留 late action/proposal/connector 的 `ORIGIN_REQUIRED` 与未执行断言）。
-4. 删除 permission mode IPC 用例（:7020-7131）：`reads the session permission mode...`、`writes the mode...`、`revokes the shell task grant...`、`R8 review runtime B8...`、`refuses a permission mode...`、`reports the reviewer...`、`does not expose the Reviewer...`；保留 `securityStub`（供后续 host-shell 用例）并删其 `reviewerModel`/`reviewerPolicyVersion`/`shellGrants`/`reviewer` 字段，改加 `approvalMemory` 对象；若 `permissionRuntime` 在删除后无其他引用（`rg -n permissionRuntime apps/desktop/test/ipc.test.ts` 仅剩定义），一并删除。
-5. 其余 runtime 桩里的 `shellGrants: { ... }` 字段可保留（JS 对象多余键不影响），但建议用 `rg -n "shellGrants|ShellGrantStore" apps/desktop/test/ipc.test.ts` 确认仅剩无引用或一并清掉；`ipc.test.ts` 中 `highRiskDoubleConfirm`/`defaultPermissionMode`/`allowedPermissionModes`/`workspaceBoundary` 夹具若是 `ApprovalGate.configureProfile` 的 policy，确保保留 `requireApproval` 与 `timeoutMs`（旧键可删但非必须），带 `defaultPermissionMode` 的 `profilePolicies` Map 改为 `{ requireApproval: [], timeoutMs: 300_000 }` 即可。
+4. 删除 permission mode IPC 用例（:7020-7131）：`reads the session permission mode...`、`writes the mode...`、`revokes the shell task grant...`、`R8 review runtime B8...`、`refuses a permission mode...`、`reports the reviewer...`、`does not expose the Reviewer...`；保留 `securityStub`（供后续 host-shell 用例）并删其 `withReviewer` 参数与 `if (options.withReviewer !== false) ...` 分支、`reviewerModel`/`reviewerPolicyVersion`/`shellGrants`/`reviewer` 字段，改加 `approvalMemory` 对象；若 `permissionRuntime` 在删除后无其他引用（`rg -n permissionRuntime apps/desktop/test/ipc.test.ts` 仅剩定义），一并删除。
+5. 删除 `ipc.test.ts` 所有桩里的 `shellGrants`/`reviewer`/`reviewerModel`/`reviewerPolicyVersion` 字段（含 :1983、:2669、:6573、:6709、:6972、:7868、:8051、:8139、:8885 等），统一改用 `approvalMemory` 对象；带 `defaultPermissionMode` 的 `profilePolicies` Map 改为 `{ requireApproval: [], timeoutMs: 300_000 }`（若对应 case 仍走 router，需 `profilePolicyOf` fallback 已带齐字段）。
 6. 所有会被 `actionRouter` 用到的 `security` 桩（`securityStub`、host-shell 用例、`exportRuntime`、`:8885` race 用例等）补 `approvalMemory: createSessionApprovalMemory()` 或等价对象 `{ allowsShell: () => false, grantShell: vi.fn(), allowsTool: () => false, grantTool: vi.fn(), clearSession: vi.fn(), clear: vi.fn() }`，并删除 `reviewer`/`reviewerModel`/`reviewerPolicyVersion` 字段。
 7. 重写 host-shell 用例（:7133-7315）：去掉 `review`/`reviewer`；用例改为合法只读命令 `node --version`（Task 4 安全白名单自动 allow，不走人工/Reviewer），断言：
    ```ts
@@ -5449,8 +5482,10 @@ Expected: 无输出（0 条）。
 Run: `pnpm vitest run packages/config/test/approval-policy.test.ts apps/desktop/test/profile-policy.test.ts apps/desktop/test/bid-writing-profile.test.ts apps/desktop/test/permission-mode-conformance.test.ts apps/desktop/test/runtime-assemble.test.ts apps/desktop/test/settings-store.test.ts apps/desktop/test/ipc.test.ts`
 Run: `pnpm --filter @sparkii/desktop typecheck`
 Run: `rg -n "resolveSessionPermissionMode|REVIEWER_USER_TASK_LIMIT|shellGrants|resolvePermissionMode|PlatformPermissionMode" apps/desktop/electron/main apps/desktop/test/ipc.test.ts`
-Run: `rg -n "highRiskDoubleConfirm|defaultPermissionMode|allowedPermissionModes|workspaceBoundary" apps packages --glob '!**/node_modules/**' --glob '!**/test/**' --glob '!docs/**'`
-Expected: 测试 PASS；`typecheck` 无 `PermissionMode`/`reviewer`/`shell-reviewer` 引用错误；前一个 `rg` 无生产/residual 调用命中（`ipc.test.ts` 中可保留无调用意义的对象字面量键，但不得 import ShellGrantStore）；后一个 `rg` 无生产代码/配置字段残留（schema/类型已删，旧 YAML 已清）。
+Run: `rg -n "highRiskDoubleConfirm|defaultPermissionMode|allowedPermissionModes|workspaceBoundary|autoApprove" apps packages --glob '!**/node_modules/**' --glob '!**/test/**' --glob '!docs/**'`
+Run: `rg -n "highRiskDoubleConfirm|defaultPermissionMode|allowedPermissionModes|workspaceBoundary|autoApprove" apps/desktop/agents/*/security/approval.yaml`
+Run: `rg -n "permissionRuntime|securityStub\(\{ withReviewer|reviewerModel|reviewerPolicyVersion" apps/desktop/test/ipc.test.ts`
+Expected: 测试 PASS；`typecheck` 无 `PermissionMode`/`reviewer`/`shell-reviewer` 引用错误；四个 `rg` 均无输出（生产与 ipc.test 的 mode/ShellGrantStore/shellGrants/reviewer 残留已清；schema/类型/6 个 YAML 已清；`permissionRuntime` 已删且 `securityStub` 不再带 reviewer 字段/`withReviewer` 选项）。
 
 - [ ] **Step 5: 提交**
 
@@ -5547,7 +5582,7 @@ it('drops legacy approval custom rows instead of rendering pending approval card
 });
 ```
 
-`apps/desktop/test/general-surface.test.tsx`：把旧的「projects approval_required onto the tool card」改为：
+`apps/desktop/test/general-surface.test.tsx`：现有 `renderGeneral`（约 51-68 行）已经用 `<ApprovalInboxProvider api={opts.api as any}>` 包裹 `GeneralAgentSurface`，新增用例直接复用，不得绕过 Provider（否则 `ApprovalCard claimOnMount` 的 `useApprovalInbox` 会抛错）。把旧的「projects approval_required onto the tool card」改为：
 
 ```tsx
 it('does not project legacy approval_required onto the tool card', async () => {
@@ -6111,7 +6146,30 @@ for f in \
   apps/desktop/test/host-shell-adapter.test.ts apps/desktop/test/preload-api.test.ts \
   apps/desktop/test/runtime-assemble.test.ts; do test -f "$f" || echo "MISSING $f"; done
 ```
-Expected: 无 `MISSING` 输出。再逐行核对本文映射表：每个断言对应测试文件里有对应 `it(...)`（用 `rg -n "P0-A[0-9]|P0 acceptance" apps/desktop/test/approval-p0-acceptance.test.ts` 等确认）；在 PR 描述中贴出每行测试名与 pass 结果；确认无跳过（`.skip`/`.only`）用例。
+Expected: 无 `MISSING` 输出。再校验关键断言对应的测试名真实存在：
+
+```bash
+check_test() { rg -qF "$2" "$1" || echo "MISSING TEST $1 :: $2"; }
+check_test apps/desktop/test/approval-p0-acceptance.test.ts "P0-A1: external ordinary file read"
+check_test apps/desktop/test/approval-p0-acceptance.test.ts "P0-A9b: external overwrite preview"
+check_test apps/desktop/test/approval-p0-acceptance.test.ts "P0-A9b failure: external overwrite"
+check_test apps/desktop/test/approval-p0-acceptance.test.ts "P0-A3: external write asks exactly once"
+check_test apps/desktop/test/approval-p0-acceptance.test.ts "P0-A4: trusted dir 10 writes + 10 reads"
+check_test apps/desktop/test/approval-p0-acceptance.test.ts "P0-A5: four high-risk root types"
+check_test apps/desktop/test/approval-p0-acceptance.test.ts "P0-A6: dataDir target does not exist"
+check_test apps/desktop/test/approval-p0-acceptance.test.ts "P0-A7: hard-link alias"
+check_test apps/desktop/test/approval-p0-acceptance.test.ts "P0-A8: another agent workspace"
+check_test apps/desktop/test/approval-p0-acceptance.test.ts "P0-A17/A19: scratch ordinary file"
+check_test apps/desktop/test/approval-p0-acceptance.test.ts "P0-A18: reading ~/.ssh/id_rsa"
+check_test packages/approval/test/security-policy.test.ts "evaluates mixed-scope move resources"
+check_test packages/agent-host/test/tool-registry.test.ts "runs external read, ls, grep and find"
+check_test apps/desktop/test/approval-inbox.test.tsx "excludes a claimed inline card"
+check_test apps/desktop/test/approval-trust.test.tsx "shows the fixed red warning copy"
+check_test packages/agent-host/test/coding-tools.test.ts "sends bash through Main"
+check_test packages/agent-host/test/workspace-guard.test.ts "allows outside and credential paths"
+```
+
+Expected: 无 `MISSING TEST` 输出。再逐行核对本文映射表：每个断言对应测试文件里有对应 `it(...)`（若映射表新增条目，同步往上述 `check_test` 追加）；在 PR 描述中贴出每行测试名与 pass 结果；确认无跳过（`.skip`/`.only`）用例。
 
 - [ ] **Step 5: 最终提交与 PR**
 
@@ -6178,5 +6236,6 @@ git commit -m "test: complete P0 approval & audit acceptance coverage"
 2. **Placeholder scan**：全文无未定事项、无「同 Task N 省略代码」、无未定义类型引用；删除/配置/测试步骤均给出实际命令或代码。
 3. **Type consistency**：`ResourceScope`（含 `trusted`/`high-risk`/`plugin`）、`ResourceKind`（含 `connector-target`/`memory`）、`PolicyOutcome.risk/memoryEligible`、`ExecutionAuthorization{approvedHighRisk,actionId,approvedPayloadHash}`、`ApprovalResolution.choice`（`once|session|trust-dir|deny`）、`TrustedDirStore.paths(): string[]`、`classifyShellCommand()` 异步签名、`createWorkspaceExecutor({probe,dataDir,trustedDirs})`、`ConnectorAuditMode/ConnectorExportResult/ConnectorActionExecutor` 在相邻 Task 的 Consumes/Produces 中一致。
 4. **判定口径修正**：R4 十条注意项已分别收编（对照表）；R4 #5 的 `planMode`/`external fs.write` 显式顺序在 Task 5 实现并测；R4 #8 git 不进入 session 记忆在 Task 4/5/9 实现并测；R4 #10 信任目录写穿缓存在 Task 11 实现并测。
-5. **计划评审修复（arch-review-plan-p0.md，9 BLOCK + 14 非阻塞）**：倒计时改为 `Countdown` 实际 `${left}s` 断言（Task 14）；`action.approved` 移至 scope/trust-dir 校验之后并改 `auditDecision` fail-closed（Task 9）；`fs.write` 多资源逐项判定（move 混合 scope，Task 5）；`GuardedReadPath`/`preflightToolPath` 类型闭合与 typecheck（Task 13）；`ipc.ts` 残留 `resolveSessionPermissionMode`/`REVIEWER_USER_TASK_LIMIT`/`shellGrants`/草稿 createSession 全量列出（Task 12/16）；`ipc.test.ts` `ShellGrantStore`/host-shell/R8 与 `approval-shell.test.tsx` ApprovalCenter 用例具体改法（Task 16/17）；P0-A4 改 `choice:'deny'` 并补 10 次真实读（Task 12）；验收测试补齐 P0-A1/A5/A9b/P0-A17 settings 与 A16 ls/grep/find 并同步映射（Task 12/13）；`PlatformProfilePolicy` 保持必填直到 Task 16、Task 5/9/12 fixture 带全字段与 Task 16 删除后 fallback（Task 1/5/9/12/16）；非阻塞项（PowerShell profile、volume 断言、shell reason、type/where、prune symlink、ensureAuthorizedDirectory reparse、OTHER_WORKSPACE trusted、summary 提示、settings 写盘断言、claim 测试、Task 19 文件存在性校验）均已收编。
+5. **计划评审 R2 修复（arch-review-plan-p0-r2.md，2 BLOCK + 13 非阻塞）**：Task 12 同步删除两个 mode IPC handler（getPermissionModeState/setChatPermissionMode）与全部导入，避免引用已删 reviewer 字段/常量，补删 ipc.ts:964-968 的 `'user-task'` 取消钩子与 950-954 的 reviewer 取消钩子，Step 4 加 typecheck + 残留 rg；Task 9 `trustDirectory` 返回 rollback 在 action.approved 审计失败时回滚新信任目录，session-granted 审计改到两项审计均成功后才授予记忆（不再 clearSession）；Task 12 world read try/catch + 删未用变量 + 注明注入测试 roots 与真实 localAppData/%TEMP% 口径；Task 16 补 ipc.test 全部 security 桩 rg、permissionRuntime/securityStub 清零、6 个 approval.yaml 显式清单与 rg；Task 14 补 ApprovalCenter import/describe 删除行号；Task 17 补 renderGeneral Provider 说明；Task 12 summary 改用中文动作词；Task 19 加测试名存在性脚本。原 9 BLOCK + 14 非阻塞修复保留：
+6. **上一轮计划评审修复（arch-review-plan-p0.md，9 BLOCK + 14 非阻塞）**：倒计时改为 `Countdown` 实际 `${left}s` 断言（Task 14）；`action.approved` 移至 scope/trust-dir 校验之后并改 `auditDecision` fail-closed（Task 9）；`fs.write` 多资源逐项判定（move 混合 scope，Task 5）；`GuardedReadPath`/`preflightToolPath` 类型闭合与 typecheck（Task 13）；`ipc.ts` 残留 `resolveSessionPermissionMode`/`REVIEWER_USER_TASK_LIMIT`/`shellGrants`/草稿 createSession 全量列出（Task 12/16）；`ipc.test.ts` `ShellGrantStore`/host-shell/R8 与 `approval-shell.test.tsx` ApprovalCenter 用例具体改法（Task 16/17）；P0-A4 改 `choice:'deny'` 并补 10 次真实读（Task 12）；验收测试补齐 P0-A1/A5/A9b/P0-A17 settings 与 A16 ls/grep/find 并同步映射（Task 12/13）；`PlatformProfilePolicy` 保持必填直到 Task 16、Task 5/9/12 fixture 带全字段与 Task 16 删除后 fallback（Task 1/5/9/12/16）；非阻塞项（PowerShell profile、volume 断言、shell reason、type/where、prune symlink、ensureAuthorizedDirectory reparse、OTHER_WORKSPACE trusted、summary 提示、settings 写盘断言、claim 测试、Task 19 文件存在性校验）均已收编。
 
