@@ -7,6 +7,11 @@ import { PrivacyBadge } from './radar-list.js';
 import { ConfirmModal, Layer } from './radar-forms.js';
 import { DocumentPreview, formatFileSize, kindLabel, previewKindOf, type PreviewKind } from './document-preview.js';
 import { DecisionCard, StatusSlot } from '../../../../shared/feedback/index.js';
+
+/** True fixed slot heights (px): empty and non-empty slots keep the exact same height;
+ *  overflow scrolls inside the slot instead of pushing the fact strip/tabs/body down. */
+export const ARCHIVE_SLOT_HEIGHT = 78;
+export const DETAIL_ALERT_SLOT_HEIGHT = 92;
 import {
   ARCHIVED_BANNER_NOTE, ARCHIVED_READONLY_NOTE, ARCHIVED_RESULT_ACTION_NOTE, GENERATE_CONFIRM_NOTE, UNCLAIMED_ARCHIVED_RESULT_HINT, analysisTiming, archiveBannerLine, attachmentLabels, bandLabel, buildChangeFeed, claimDisplay, dailyQuotaBlocked, dailyQuotaBlockedReason, dailyQuotaLine, deadlineState, decisionOf, describeBasis, dimensionLabel, documentGroups, evidenceBasis, factStripOf, factsOf, followersOf, formatWhen,
   hasStructuredPages, isArchivedTeam, isClaimedTeam, isPrivate, nextStepReason, originalScopeNotes, pageGapLabel, parseDocumentAnchor, reportSummaryOf, riskItemsOf, LOCAL_RISK_EMPTY_NOTE, RISK_EMPTY_NOTE, SIMILAR_BASIS_MISSING, SIMILAR_HISTORY_CAPTION, similarEndpointMissing, similarLatestLine,
@@ -472,6 +477,12 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   const [document, setDocument] = useState<TenderDocument | null>(null);
   const [timeline, setTimeline] = useState<TenderTimelineItem[]>([]);
   const [timelineLoading, setTimelineLoading] = useState(false);
+  const [timelineError, setTimelineError] = useState<string | null>(null);
+  const [timelineDismissed, setTimelineDismissed] = useState(false);
+  const [timelineAttempt, setTimelineAttempt] = useState(0);
+  const [documentError, setDocumentError] = useState<string | null>(null);
+  const [casesError, setCasesError] = useState<string | null>(null);
+  const [casesAttempt, setCasesAttempt] = useState(0);
   const [cases, setCases] = useState<SimilarCase[]>([]);
   /** 平台给的 `page.total`（按相似度序的全部历史条数）；`undefined` = 老服务端没给。 */
   const [casesTotal, setCasesTotal] = useState<number | undefined>(undefined);
@@ -548,7 +559,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   useLayoutEffect(() => {
     if (resetItemIdRef.current === item.id) return;
     resetItemIdRef.current = item.id;
-    setTab('team'); setDocument(null); setTimeline([]); setCases([]); setCasesTotal(undefined); setCasesLoad('idle'); setCasesHasMore(false); setCasesCursor(undefined); setCasesLoadingMore(false); setCasesMoreError(null); setCasesMoreNote(null); setDraft(''); setAnchor(''); setEditing(null); setContact(null); setContactError(null); setPreview(null); setFeedbackSent(null); setHighlightAttachment(null); setFocusAnchor(null); setLocalCopies([]); setCopiesLoaded(false); setFileWarning(null); setAttachmentError(null); setAnnotations({ state: 'idle', items: [] }); annotationsFetchRef.current = null; onError(null);
+    setTab('team'); setDocument(null); setTimeline([]); setTimelineError(null); setTimelineDismissed(false); setTimelineAttempt(0); setDocumentError(null); setCasesError(null); setCasesAttempt(0); setCases([]); setCasesTotal(undefined); setCasesLoad('idle'); setCasesHasMore(false); setCasesCursor(undefined); setCasesLoadingMore(false); setCasesMoreError(null); setCasesMoreNote(null); setDraft(''); setAnchor(''); setEditing(null); setContact(null); setContactError(null); setPreview(null); setFeedbackSent(null); setHighlightAttachment(null); setFocusAnchor(null); setLocalCopies([]); setCopiesLoaded(false); setFileWarning(null); setAttachmentError(null); setAnnotations({ state: 'idle', items: [] }); annotationsFetchRef.current = null; onError(null);
   }, [item.id, onError]);
   /*
    * Team annotations are counted ONLY after the user opens the annotation tab
@@ -613,20 +624,22 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
     return () => { alive = false; };
   }, [item.id, localContactAvailable]);
   useEffect(() => {
-    if (privateItem) { setTimeline([]); setTimelineLoading(false); return; }
+    if (privateItem) { setTimeline([]); setTimelineLoading(false); setTimelineError(null); setTimelineDismissed(false); return; }
     let alive = true;
     setTimelineLoading(true);
+    setTimelineError(null);
+    setTimelineDismissed(false);
     actions.loadTimeline(item)
       .then((value) => { if (alive) setTimeline(value); })
       .catch((reason: unknown) => {
         if (!alive) return;
         const forbiddenCode = forbiddenReadCode(reason);
         if (forbiddenCode && onReadForbiddenRef.current) onReadForbiddenRef.current(forbiddenCode);
-        else onError(reason instanceof Error ? reason.message : String(reason));
+        else setTimelineError(reason instanceof Error ? reason.message : String(reason));
       })
       .finally(() => { if (alive) setTimelineLoading(false); });
     return () => { alive = false; };
-  }, [item.id, privateItem]);
+  }, [item.id, privateItem, timelineAttempt]);
   /*
    * 同类中标一页：进详情就取（首屏「同类中标条数」与依据 2 都读它，不能等到点开二屏 tab）。
    * 只发一次：tab 切换不再重发（重读会多打一次请求，也可能把已展示的条数刷掉）。
@@ -636,6 +649,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
     if (privateItem) return;
     let alive = true;
     setCasesLoad('loading');
+    setCasesError(null);
     setCasesHasMore(false); setCasesCursor(undefined); setCasesLoadingMore(false); setCasesMoreError(null); setCasesMoreNote(null);
     actions.loadCases(item)
       // 分页追加也不重排：服务端顺序就是展示顺序（similar.go 已按 similarity 排好）。
@@ -654,10 +668,10 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
         // 「平台还没有这个接口」是平台的回答，不是空结果；其余失败走既有错误文案。
         if (similarEndpointMissing(reason)) { setCases([]); setCasesTotal(undefined); setCasesLoad('unavailable'); return; }
         setCasesLoad('failed');
-        onError(reason instanceof Error ? reason.message : String(reason));
+        setCasesError(reason instanceof Error ? reason.message : String(reason));
       });
     return () => { alive = false; };
-  }, [item.id, privateItem]);
+  }, [item.id, privateItem, casesAttempt]);
   /** 相似案例按平台 cursor 增量追加：去重、保留已有卡片；失败只提示不清空。 */
   const loadMoreCases = async () => {
     if (casesLoadingMore || !casesHasMore || !casesCursor) return;
@@ -693,13 +707,13 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   };
   const loadDocument = async () => {
     if (privateItem) return;
-    setLoading(true); onError(null);
+    setLoading(true); setDocumentError(null);
     try { setDocument(await actions.loadOriginal(item)); }
     catch (reason) {
       setDocument(null);
       const forbiddenCode = forbiddenReadCode(reason);
       if (forbiddenCode && onReadForbiddenRef.current) onReadForbiddenRef.current(forbiddenCode);
-      else onError(reason instanceof Error ? reason.message : String(reason));
+      else setDocumentError(reason instanceof Error ? reason.message : String(reason));
     } finally { setLoading(false); }
   };
   const save = async () => {
@@ -831,12 +845,30 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
         {/* 头部只放身份与出处：动作全部在「下一步」，1024 下头部不再重复主按钮。 */}
         <p className="detail-meta" data-testid="detail-meta"><span className="mono">{facts?.bidNo?.trim() || '—'}</span><span>{item.region?.trim() || '—'}</span><span>{(facts?.categoryNames?.length ? facts.categoryNames.join('、') : item.category)?.trim() || '—'}</span><span>更新于 {formatWhen(item.updatedAt)}</span></p>
       </header>
-      {archived ? <div className="archive-banner" data-testid="archive-banner" role="status">
-        <b>{archiveBannerLine(item)}</b>
-        <span>{ARCHIVED_BANNER_NOTE}</span>
-      </div> : null}
+      <div className="archive-slot" data-testid="archive-slot" data-empty={archived ? 'false' : 'true'} style={{ height: ARCHIVE_SLOT_HEIGHT }}>
+        {archived ? <div className="archive-banner" data-testid="archive-banner" role="status">
+          <b>{archiveBannerLine(item)}</b>
+          <span>{ARCHIVED_BANNER_NOTE}</span>
+        </div> : null}
+      </div>
       <StatusSlot testId="detail-offline-slot" tone="error" text={offline ? '离线 · 正在显示本地缓存内容；可查看但不能提交写操作。' : ''} />
-      {error ? <Failure error={error} retry={onRefreshDetail} onDismiss={onDismissError} /> : null}
+      <div className="radar-alert-slot detail-alert-slot" data-testid="detail-alert-slot" data-empty={!error && !attachmentWarning && !fileWarning && !attachmentError ? 'true' : 'false'} style={{ height: DETAIL_ALERT_SLOT_HEIGHT }}>
+        {error ? <Failure error={error} retry={onRefreshDetail} onDismiss={onDismissError} /> : null}
+        {attachmentWarning || fileWarning ? <DecisionCard
+          title="附件缓存清理失败"
+          detail={attachmentWarning || fileWarning || ''}
+          tone="error"
+          testId="attachment-warning"
+          actions={<button type="button" className="btn small ghost" data-testid="attachment-warning-close" onClick={() => { setFileWarning(null); onDismissAttachmentWarning?.(); }}>关闭</button>}
+        /> : null}
+        {attachmentError ? <DecisionCard
+          title="附件读取失败"
+          detail={attachmentError}
+          tone="error"
+          testId="attachment-error"
+          actions={<button type="button" className="btn small ghost" data-testid="attachment-error-close" onClick={() => setAttachmentError(null)}>关闭</button>}
+        /> : null}
+      </div>
       <FactStrip cells={strip} item={item} score={item.score ? { total: item.score.total, band: item.score.band } : undefined} />
       <div className="decision-body">
         <div className="decision-main">
@@ -891,7 +923,14 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
           <WhoFollows rows={privateItem ? [] : followersOf(item, timeline)} item={item} busy={busy} onStatus={(status) => actions.status(item, status)} bidImported={privateItem ? null : bidImported ?? null} offline={offline} lifecycleEnabled={lifecycleEnabled} />
           {localContactAvailable ? <section className="local-contact-card" data-testid="local-contact-card" aria-label="本地联系人">
             <div className="section-head"><h2>联系人</h2><span className="muted">只在本机</span></div>
-            <p className="local-contact"><Icon name="lock" size={10} /><b>{contactLoading ? '读取中…' : contact?.name ?? '未录入'}{contact?.phone ? ` · ${contact.phone}` : ''}</b><button className="icon-btn" aria-label="删除本地联系人" title="删除本地联系人" disabled={busy} onClick={() => setConfirming({ title: '删除本地联系人', body: '联系人只保存在本机，删除后无法恢复。', confirmLabel: '删除', run: removeContact })}><Icon name="trash" size={12} /></button>{contactError ? <small className="error-text" role="alert">{contactError}</small> : null}</p>
+            <p className="local-contact"><Icon name="lock" size={10} /><b>{contactLoading ? '读取中…' : contact?.name ?? '未录入'}{contact?.phone ? ` · ${contact.phone}` : ''}</b><button className="icon-btn" aria-label="删除本地联系人" title="删除本地联系人" disabled={busy} onClick={() => setConfirming({ title: '删除本地联系人', body: '联系人只保存在本机，删除后无法恢复。', confirmLabel: '删除', run: removeContact })}><Icon name="trash" size={12} /></button></p>
+            {contactError ? <DecisionCard
+              title="本地联系人操作失败"
+              detail={contactError}
+              tone="error"
+              testId="contact-error"
+              actions={<button type="button" className="btn small ghost" data-testid="contact-error-close" onClick={() => setContactError(null)}>关闭</button>}
+            /> : null}
           </section> : null}
           <Shortcuts onGo={goTab} rows={privateItem ? [] : [
             { key: 'original' as DetailTab, label: '招标原文', note: originalNote, warn: originalNote === '平台未收录' },
@@ -922,9 +961,16 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
           <div className="section-head"><h3>平台评分理由</h3><span className="muted">平台写的长句，未改写</span></div>
           <ul>{(item.score?.reasons ?? []).filter((entry) => entry.trim()).map((entry) => <li key={entry}>{entry}</li>)}</ul>
         </section> : null}<TeamReport item={item} analysis={analysis} task={taskView} busy={busy} actions={actions} partial={partial} feedbackSent={feedbackSent} onFeedback={(worthwhile) => { setFeedbackSent(worthwhile ? 'yes' : 'no'); actions.feedback(item, worthwhile); }} lastFailure={lastAnalysisFailure} generateDisabled={quotaBlocked || archived} generateDisabledReason={archived ? '已归档商机不能生成新详评' : quotaBlockedReason} generating={generating} onRetryHydrate={onRetryHydrate} archived={archived} offline={offline} />
-        {privateItem ? null : timelineLoading || changeFeed.length ? <details className="tl-fold" data-testid="team-timeline-fold">
-          <summary><span>变更与行动</span><small className="muted">{timelineLoading ? '读取中…' : `${changeFeed.length} 条`}</small></summary>
-          {timelineLoading ? <p className="muted">正在读取平台的变更记录…</p> : <ChangeFeed entries={changeFeed} />}
+        {privateItem ? null : timelineLoading || timelineError || timelineDismissed || changeFeed.length ? <details className="tl-fold" data-testid="team-timeline-fold" open={Boolean(timelineError || timelineDismissed) || undefined}>
+          <summary><span>变更与行动</span><small className="muted">{timelineError || timelineDismissed ? '读取失败' : timelineLoading ? '读取中…' : `${changeFeed.length} 条`}</small></summary>
+          {timelineError ? <DecisionCard
+            title="时间线读取失败"
+            detail={timelineError}
+            tone="error"
+            testId="timeline-error-card"
+            actions={<><button type="button" className="btn small" data-testid="timeline-retry" onClick={() => setTimelineAttempt((value) => value + 1)}>重试</button><button type="button" className="btn small ghost" data-testid="timeline-error-close" onClick={() => { setTimelineError(null); setTimelineDismissed(true); }}>关闭</button></>}
+          /> : timelineDismissed ? <StatusSlot testId="timeline-dismissed-slot" tone="error" text="时间线读取失败，可重试" action={<button type="button" className="btn small" data-testid="timeline-retry" onClick={() => { setTimelineDismissed(false); setTimelineAttempt((value) => value + 1); }}>重试</button>} />
+            : timelineLoading ? <p className="muted">正在读取平台的变更记录…</p> : <ChangeFeed entries={changeFeed} />}
         </details> : null}
       </div> : null}
       {tab === 'personal' ? <div role="tabpanel" id="radar-panel-personal" aria-labelledby="radar-tab-personal">{annotationPanel ?? <section className="personal-wrap">{!privateItem && actions.loadAnnotations ? <section className="team-annotations" data-testid="team-annotations" aria-label="团队批注">
@@ -938,30 +984,22 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
             <div className="nc-text">{annotation.body}</div>
           </div>)}
         </div> : annotations.state === 'ready' ? <p className="muted">还没有团队批注</p> : annotations.state === 'error' ? <p className="muted">团队批注读取失败；本机批注仍可使用。</p> : null}
-      </section> : null}{staleNotes.length ? <div className="state-banner offline" role="status">部分批注基于旧版详评，未自动合并。</div> : null}<div className="personal-editor"><h3>我的补充 / 修改</h3><textarea aria-label="我的补充" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="记录判断、需要确认的点…" /><input aria-label="批注定位" value={anchor} onChange={(event) => setAnchor(event.target.value)} placeholder="批注定位（选填）" /><div className="pe-actions"><span>{notes.length} 条批注 · 仅保存在本机</span><button className="btn primary small" disabled={!draft.trim() || busy} onClick={() => void save()}>{editing ? '更新' : '保存'}</button>{editing ? <button className="btn small" onClick={() => { setEditing(null); setDraft(''); }}>取消</button> : null}</div></div><div><div className="section-head"><h3>我的批注</h3><span className="local-tag"><Icon name="lock" size={10} /></span></div>{notes.length ? <div className="note-list">{notes.map((note) => <div className="note-card" key={note.id}><div className="nc-head">{parseDocumentAnchor(note.anchor) ? <button className="nc-anchor nc-jump" title="在招标原文里定位" onClick={() => { setFocusAnchor(note.anchor ?? null); setTab('original'); if (!document) void loadDocument(); }}>{note.anchor}</button> : <span className="nc-anchor">{note.anchor || '全文补充'}</span>}<span className="local-tag"><Icon name="lock" size={10} /></span><button className="icon-btn" aria-label="编辑" onClick={() => { setEditing(note.id); setDraft(note.text); setAnchor(note.anchor ?? ''); }}><Icon name="edit" size={13} /></button><button className="icon-btn" aria-label="删除" disabled={busy} onClick={() => setConfirming({ title: '删除批注', body: '批注只保存在本机，删除后无法恢复。', confirmLabel: '删除', run: () => actions.deleteNote(item, note.id) })}><Icon name="trash" size={13} /></button></div><div className="nc-text">{note.text}</div><div className="nc-meta">{formatWhen(note.createdAt)} · 基于团队详评版本 v{note.basedOn}</div></div>)}</div> : <div className="empty-state"><span className="empty-icon"><Icon name="edit" /></span><h3>还没有批注</h3></div>}</div></section>}</div> : null}
+      </section> : null}<StatusSlot testId="stale-notes-note" tone="info" text={staleNotes.length ? '部分批注基于旧版详评，未自动合并。' : ''} /><div className="personal-editor"><h3>我的补充 / 修改</h3><textarea aria-label="我的补充" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="记录判断、需要确认的点…" /><input aria-label="批注定位" value={anchor} onChange={(event) => setAnchor(event.target.value)} placeholder="批注定位（选填）" /><div className="pe-actions"><span>{notes.length} 条批注 · 仅保存在本机</span><button className="btn primary small" disabled={!draft.trim() || busy} onClick={() => void save()}>{editing ? '更新' : '保存'}</button>{editing ? <button className="btn small" onClick={() => { setEditing(null); setDraft(''); }}>取消</button> : null}</div></div><div><div className="section-head"><h3>我的批注</h3><span className="local-tag"><Icon name="lock" size={10} /></span></div>{notes.length ? <div className="note-list">{notes.map((note) => <div className="note-card" key={note.id}><div className="nc-head">{parseDocumentAnchor(note.anchor) ? <button className="nc-anchor nc-jump" title="在招标原文里定位" onClick={() => { setFocusAnchor(note.anchor ?? null); setTab('original'); if (!document) void loadDocument(); }}>{note.anchor}</button> : <span className="nc-anchor">{note.anchor || '全文补充'}</span>}<span className="local-tag"><Icon name="lock" size={10} /></span><button className="icon-btn" aria-label="编辑" onClick={() => { setEditing(note.id); setDraft(note.text); setAnchor(note.anchor ?? ''); }}><Icon name="edit" size={13} /></button><button className="icon-btn" aria-label="删除" disabled={busy} onClick={() => setConfirming({ title: '删除批注', body: '批注只保存在本机，删除后无法恢复。', confirmLabel: '删除', run: () => actions.deleteNote(item, note.id) })}><Icon name="trash" size={13} /></button></div><div className="nc-text">{note.text}</div><div className="nc-meta">{formatWhen(note.createdAt)} · 基于团队详评版本 v{note.basedOn}</div></div>)}</div> : <div className="empty-state"><span className="empty-icon"><Icon name="edit" /></span><h3>还没有批注</h3></div>}</div></section>}</div> : null}
       {/* 原文版本由服务端保证：/document 只返回当前版本（tender.CurrentVersion）的 chunk，客户端不做任何版本过滤。 */}
       {tab === 'original' ? <div role="tabpanel" id="radar-panel-original" aria-labelledby="radar-tab-original">{privateItem ? null : loading ? <Loading label="正在读取招标原文…" /> : !document
-        ? <div className="empty-state" data-testid="original-unavailable"><span className="empty-icon"><Icon name="doc" /></span><h3>原文暂不可用</h3><p className="muted">这次没有读到原文；若上方有错误提示，可按提示重试。</p></div>
+        ? documentError ? <DecisionCard
+          title="原文读取失败"
+          detail={documentError}
+          tone="error"
+          testId="document-error-card"
+          actions={<><button type="button" className="btn small" data-testid="document-retry" onClick={() => void loadDocument()}>重试</button><button type="button" className="btn small ghost" data-testid="document-error-close" onClick={() => setDocumentError(null)}>关闭</button></>}
+        /> : <div className="empty-state" data-testid="original-unavailable"><span className="empty-icon"><Icon name="doc" /></span><h3>原文暂不可用</h3><p className="muted">这次没有读到原文，可重试读取。</p><button type="button" className="btn small" data-testid="original-unavailable-retry" onClick={() => void loadDocument()}>重试</button></div>
         : document.pages.length === 0
           ? <OriginalEmpty document={document} onRefresh={() => void loadDocument()} />
           : <DocumentBody document={document} attachments={attachments} focusAnchor={focusAnchor} onShowAttachment={(attachmentId) => { setHighlightAttachment(attachmentId); setFocusAnchor(null); setTab('attachments'); }} />}</div> : null}
 
       {tab === 'attachments' ? <div role="tabpanel" id="radar-panel-attachments" aria-labelledby="radar-tab-attachments">
         {archivedItem ? <p className="attach-hint" data-testid="attachment-archived-status">已归档 · 附件只读；平台清空或替换后，本机已下载副本仍可查看。</p> : null}
-        {attachmentWarning || fileWarning ? <DecisionCard
-          title="附件缓存清理失败"
-          detail={attachmentWarning || fileWarning || ''}
-          tone="error"
-          testId="attachment-warning"
-          actions={<button type="button" onClick={() => { setFileWarning(null); onDismissAttachmentWarning?.(); }}>关闭</button>}
-        /> : null}
-        {attachmentError ? <DecisionCard
-          title="附件读取失败"
-          detail={attachmentError}
-          tone="error"
-          testId="attachment-error"
-          actions={<button type="button" onClick={() => setAttachmentError(null)}>关闭</button>}
-        /> : null}
         {attachments.length || historicalCopies.length ? <section className="attach-list">
           <p className="attach-hint">{privateItem ? '文件已随商机保存到本机；可直接打开，无需先下载。' : '团队附件按当前内容版本缓存在本机（小于 2 MB）；平台更新或归档后会重新读取。'}</p>
           {attachments.map((file, index) => {
@@ -1006,7 +1044,14 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
       {tab === 'timeline' ? <div role="tabpanel" id="radar-panel-timeline" aria-labelledby="radar-tab-timeline"><section>{privateItem ? item.timeline.length ? <Timeline items={item.timeline} /> : <div className="empty-state"><h3>还没有本地时间线</h3></div> : null}</section></div> : null}
       {tab === 'cases' ? <div role="tabpanel" id="radar-panel-cases" aria-labelledby="radar-tab-cases">{casesLoad === 'loading' ? <Loading /> : casesLoad === 'unavailable'
         ? <div className="empty-state" data-testid="cases-unavailable"><span className="empty-icon"><Icon name="doc" /></span><h3>平台还未开放同类中标数据</h3><p className="muted">不是检索失败：平台的同类中标接口还没有上线。</p></div>
-        : casesLoad === 'failed' ? null
+        : casesLoad === 'idle' ? <div className="empty-state" data-testid="cases-idle"><span className="empty-icon"><Icon name="doc" /></span><h3>同类中标尚未加载</h3><button type="button" className="btn small" data-testid="cases-idle-retry" onClick={() => { setCasesLoad('loading'); setCasesAttempt((value) => value + 1); }}>重试</button></div>
+        : casesLoad === 'failed' ? <DecisionCard
+          title="同类中标读取失败"
+          detail={casesError ?? '请稍后重试。'}
+          tone="error"
+          testId="cases-error-card"
+          actions={<><button type="button" className="btn small" data-testid="cases-retry" onClick={() => setCasesAttempt((value) => value + 1)}>重试</button><button type="button" className="btn small ghost" data-testid="cases-error-close" onClick={() => { setCasesError(null); setCasesLoad('idle'); }}>关闭</button></>}
+        />
           : casesLoad === 'ready' ? <>
             {/* 头两句只说平台事实：条数是 `page.total`（按相似度序的全部历史，不是一页的条数），
                 第一行是平台排在最前的那一家（不自己排序）。*/}
@@ -1020,7 +1065,13 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
               : casesTotal !== undefined && casesTotal > 0
                 ? <div className="empty-state" data-testid="cases-empty-page"><span className="empty-icon"><Icon name="doc" /></span><h3>这一页没有返回记录</h3><p className="muted">平台报告共 {casesTotal} 条同类中标，这一页没有返回内容；不是「没有同类中标」。</p></div>
                 : <div className="empty-state" data-testid="cases-empty"><span className="empty-icon"><Icon name="doc" /></span><h3>没有找到同类中标记录</h3><p className="muted">不是检索失败：平台查过这条商机，确实没有同类中标记录。</p></div>}
-            {casesMoreError ? <p className="state-banner error" role="alert" data-testid="cases-more-error">{casesMoreError}</p> : null}
+            {casesMoreError ? <DecisionCard
+              title="加载更多同类中标失败"
+              detail={casesMoreError}
+              tone="error"
+              testId="cases-more-error"
+              actions={<button type="button" className="btn small ghost" data-testid="cases-more-error-close" onClick={() => setCasesMoreError(null)}>关闭</button>}
+            /> : null}
             {casesMoreNote ? <p className="muted" data-testid="cases-more-note">{casesMoreNote}</p> : null}
             {casesHasMore ? <div className="case-more">
               <button type="button" className="btn small" data-testid="cases-load-more" disabled={casesLoadingMore || !casesCursor} onClick={() => void loadMoreCases()}>
@@ -1059,6 +1110,22 @@ const CITATION_REF_LABELS: Record<'evidence' | 'requirement' | 'fact', string> =
 };
 
 function TeamReport({ item, analysis, task, busy, actions, partial, feedbackSent, onFeedback, lastFailure, generateDisabled, generateDisabledReason, generating, onRetryHydrate, archived = false, offline = false }: { item: Opportunity; analysis: Analysis | null; task: AnalysisTaskView | null; busy: boolean; actions: DetailActions; partial: PartialNotice | null; feedbackSent?: 'yes' | 'no' | null; onFeedback?(worthwhile: boolean): void; lastFailure?: { title: string; at: string; reason?: string } | null; generateDisabled?: boolean; generateDisabledReason?: string | null; generating?: boolean; onRetryHydrate?(): void; archived?: boolean; offline?: boolean }) {
+  const [dismissedError, setDismissedError] = useState<string | null>(null);
+  const errorFeedback = (key: string, testId: string, title: string, detail: string, retry?: { testId: string; run(): void }) => {
+    if (dismissedError === key) {
+      return <StatusSlot testId={`${testId}-dismissed`} tone="error" text={`${title}，可重试`} action={retry ? <button type="button" className="btn small" data-testid={retry.testId} onClick={retry.run}>重试</button> : undefined} />;
+    }
+    return <DecisionCard
+      title={title}
+      detail={detail}
+      tone="error"
+      testId={testId}
+      actions={<>
+        {retry ? <button type="button" className="btn small" data-testid={retry.testId} onClick={retry.run}>重试</button> : null}
+        <button type="button" className="btn small ghost" data-testid={`${testId}-close`} onClick={() => setDismissedError(key)}>关闭</button>
+      </>}
+    />;
+  };
   /*
    * 生成入口就地一份（空态：生成 / 失败态：重试 / 部分结果：补齐），右栏继续保留一颗
    * 同名次按钮。同一动作在同一个视图里只能有一颗主按钮（这里那颗是 primary，右栏是 small），
@@ -1076,15 +1143,21 @@ function TeamReport({ item, analysis, task, busy, actions, partial, feedbackSent
   if (isPrivate(item)) return <div className="empty-report"><span className="er-icon"><Icon name="user" size={24} /></span><h2>共享后可生成团队详评</h2><div className="er-meta">共享入口在右栏「下一步」；联系人、电话与我的补充不会跟着共享。</div></div>;
   if (task?.status === 'hydrating') {
     if (task.phase === 'hydrating-error' || task.hydratingError) {
-      return <div className="state-banner error" role="alert" data-testid="hydrate-error">读取进度失败：{task.hydratingError ?? '请稍后重试'}<button className="btn small" data-testid="hydrate-retry" onClick={() => onRetryHydrate?.()}>重试</button></div>;
+      const message = task.hydratingError ?? '请稍后重试';
+      return <>{errorFeedback(`hydrate:${message}`, 'hydrate-error', '读取进度失败', message, { testId: 'hydrate-retry', run: () => onRetryHydrate?.() })}</>;
     }
     return <div className="progress-card" data-testid="analysis-hydrating">
       <div className="progress-head"><h2>正在同步分析进度…</h2></div>
       <p className="muted">正在向平台读取这次团队详评的真实进度，不会用假百分比占位。</p>
     </div>;
   }
-  if (task?.status === 'failed') return <div className="state-banner error" role="alert">{task.error?.message ?? '团队详评生成失败'}{inPlaceGenerate('重试', false)}</div>;
-  if (task?.status === 'cancelled') return <div className="state-banner offline" role="status" data-testid="analysis-cancelled">这次详评已取消，可重新生成{inPlaceGenerate('重新生成', false)}</div>;
+  if (task?.status === 'failed') {
+    const message = task.error?.message ?? '团队详评生成失败';
+    return <div className="empty-report">{dismissedError === `failed:${message}`
+      ? <StatusSlot testId="analysis-failed-dismissed" tone="error" text="团队详评生成失败，可重试" action={inPlaceGenerate('重试', false)} />
+      : <DecisionCard title="团队详评生成失败" detail={message} tone="error" testId="analysis-failed-card" actions={<>{inPlaceGenerate('重试', false)}<button type="button" className="btn small ghost" data-testid="analysis-failed-close" onClick={() => setDismissedError(`failed:${message}`)}>关闭</button></>} />}</div>;
+  }
+  if (task?.status === 'cancelled') return <div className="empty-report"><StatusSlot testId="analysis-cancelled" tone="info" text="这次详评已取消，可重新生成" action={inPlaceGenerate('重新生成', false)} /></div>;
   if (live) {
     /*
      * 排队态与运行态是两种事实，卡片上说哪一种由平台给什么决定：
@@ -1108,7 +1181,7 @@ function TeamReport({ item, analysis, task, busy, actions, partial, feedbackSent
     return <div className="progress-card">
       <div className="progress-head"><h2>{queued ? '排队中' : syncing ? '正在同步分析进度…' : '正在生成团队详评'}</h2>{percent === null ? null : <span className="badge blue">{percent}%</span>}</div>
       {hydrateError
-        ? <div className="state-banner error" role="alert" data-testid="hydrate-error">读取进度失败：{live.hydratingError ?? '请稍后重试'}<button className="btn small" data-testid="hydrate-retry" onClick={() => onRetryHydrate?.()}>重试</button></div>
+        ? errorFeedback(`hydrate:${live.hydratingError ?? '请稍后重试'}`, 'hydrate-error', '读取进度失败', live.hydratingError ?? '请稍后重试', { testId: 'hydrate-retry', run: () => onRetryHydrate?.() })
         : phaseNote ? <p className="progress-phase-note" data-testid="progress-phase">{phaseNote}</p> : null}
       {timing.line
         ? <p className="progress-timing" data-testid="progress-timing" data-queue-position={timing.queuePosition} data-eta-minutes={timing.etaMinutes}>{timing.line}{timing.estimated ? <span className="badge warn" data-testid="eta-estimated">估算中</span> : null}</p>
@@ -1119,9 +1192,9 @@ function TeamReport({ item, analysis, task, busy, actions, partial, feedbackSent
       <button className="btn small" onClick={() => actions.cancel(live.analysisId)}>取消</button>
     </div>;
   }
-  if (task?.status === 'succeeded' && !analysis) return <div className="empty-report" data-testid="report-loading"><span className="spinner" />正在读取团队详评…{task.reportError ? <div className="state-banner error" role="alert" data-testid="report-error"><span>{task.reportError}</span><button className="btn small" data-testid="report-retry" onClick={() => onRetryHydrate?.()}>重试</button></div> : null}</div>;
-  if (!analysis) return <div className="empty-report" data-testid="team-report-empty"><span className="er-icon"><Icon name="spark" size={24} /></span><h2>还没有团队详评</h2><div className="er-meta">{GENERATE_CONFIRM_NOTE}</div><div className="er-actions">{inPlaceGenerate('生成团队详评', true)}</div>{lastFailure ? <div className="state-banner offline" role="status" data-testid="analysis-failure">平台记录：{lastFailure.title} · 失败{lastFailure.at ? ` · ${formatWhen(lastFailure.at)}` : ''}{lastFailure.reason ? `（${lastFailure.reason}）` : '（平台没有给出失败原因）'}</div> : null}</div>;
-  return <div className="team-report">{task?.reportError ? <div className="state-banner error" role="alert" data-testid="report-error"><span>{task.reportError}</span><button className="btn small" data-testid="report-retry" onClick={() => onRetryHydrate?.()}>重试</button></div> : null}{partial ? <div className="partial-note" data-testid="report-partial" role="status">
+  if (task?.status === 'succeeded' && !analysis) return <div className="empty-report" data-testid="report-loading"><span className="spinner" />正在读取团队详评…{task.reportError ? errorFeedback(`report:${task.reportError}`, 'report-error', '团队详评读取失败', task.reportError, { testId: 'report-retry', run: () => onRetryHydrate?.() }) : null}</div>;
+  if (!analysis) return <div className="empty-report" data-testid="team-report-empty"><span className="er-icon"><Icon name="spark" size={24} /></span><h2>还没有团队详评</h2><div className="er-meta">{GENERATE_CONFIRM_NOTE}</div><div className="er-actions">{inPlaceGenerate('生成团队详评', true)}</div><StatusSlot testId="analysis-failure" tone="info" text={lastFailure ? `平台记录：${lastFailure.title} · 失败${lastFailure.at ? ` · ${formatWhen(lastFailure.at)}` : ''}${lastFailure.reason ? `（${lastFailure.reason}）` : '（平台没有给出失败原因）'}` : ''} /></div>;
+  return <div className="team-report">{task?.reportError ? errorFeedback(`report:${task.reportError}`, 'report-error', '团队详评读取失败', task.reportError, { testId: 'report-retry', run: () => onRetryHydrate?.() }) : null}{partial ? <div className="partial-note" data-testid="report-partial" role="status">
     <p><span className="badge warn">{partial.badge}</span></p>
     {partial.reasons.length ? <ul data-testid="partial-reasons">{partial.reasons.map((reason) => <li key={reason} data-testid="partial-reason">{reason}</li>)}</ul> : null}
     <p className="partial-actions">{inPlaceGenerate('补齐缺失', false)}</p>

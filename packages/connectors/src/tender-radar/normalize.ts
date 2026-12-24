@@ -407,17 +407,24 @@ export function normalizeAnnotationImportResult(raw: unknown): AnnotationImportR
       ...(existingId ? { existingId } : {}),
     }];
   });
+  const revisionValue = (value: unknown): number | undefined => {
+    if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+    if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+      const parsed = Number(value.trim());
+      return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
+    }
+    return undefined;
+  };
   const tenderRevisions: AnnotationTenderRevision[] = list(source.tenderRevisions).flatMap((entry) => {
     const row = record(entry);
     const tenderId = text(row.tenderId);
-    const revision = typeof row.revision === 'number' ? row.revision : Number(row.revision);
-    return tenderId && Number.isSafeInteger(revision) && revision >= 0 ? [{ tenderId, revision }] : [];
+    const revision = revisionValue(row.revision);
+    return tenderId && revision !== undefined ? [{ tenderId, revision }] : [];
   });
   const imported = typeof source.imported === 'number' && Number.isFinite(source.imported)
     ? source.imported
     : importedItems.length;
-  const rawRevision = typeof source.revision === 'number' ? source.revision : Number(source.revision);
-  const revision = Number.isSafeInteger(rawRevision) && rawRevision >= 0 ? rawRevision : 0;
+  const revision = revisionValue(source.revision) ?? 0;
   return { imported, importedItems, skipped, tenderRevisions, revision };
 }
 

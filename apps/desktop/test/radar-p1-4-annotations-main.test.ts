@@ -117,6 +117,12 @@ function createFixture(initialHandler?: Handler, options: { platformMode?: boole
   const runtime = {
     dataDir: base, audit, subject: { userId: 'user-1' }, agentData, agentDataSessions,
     chatSessions: new Map(), executor: { register: vi.fn() }, platform, radarLifecycle: lifecycle, radarSnapshots: snapshots,
+    radarCapabilities: {
+      snapshot: () => ({
+        state: 'ready', legacy: false, confirmed: true, stale: false,
+        enabled: { lifecycle: true, delta: true, annotations: true, writeIdempotency: true },
+      }),
+    },
   } as unknown as Runtime;
   let coordinator: RadarSyncCoordinator | undefined;
   let attachmentCache: TenderRadarAttachmentCache | undefined;
@@ -855,6 +861,7 @@ describe('P1-4 R2 review — B13 auto-refresh 404 tombstone and B15 legacy 403 g
       headers: { 'If-Match': 'W/"5"' }, idempotencyKey: 'auto-404-key',
     });
     expect(result).toMatchObject({ ok: false, error: { code: 'TENDER_DELETED' } });
+    expect((result as { error?: { current?: { deletedAt?: string | null } } }).error?.current?.deletedAt).toBeTruthy();
     expect(fixture.calls.filter((call) => call.method === 'PATCH')).toHaveLength(1);
     expect(fixture.calls.filter((call) => call.method === 'GET' && call.path === '/v1/tenders/T1')).toHaveLength(1);
     expect(fixture.lifecycle.getTender('user-A', 'T1')).toBeUndefined();

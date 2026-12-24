@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AuditStore } from '@sparkii/approval';
-import { TENDER_RADAR_SERVICE, type TenderConflictCurrent, type ToolResult } from '@sparkii/connectors';
+import { TENDER_RADAR_SERVICE, TenderRadarClient, type TenderConflictCurrent, type TenderRadarTransport, type ToolResult } from '@sparkii/connectors';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentDataService, AgentDataSessionRegistry } from '../electron/main/agent-data-service.js';
 import { ExternalServiceHub } from '../electron/main/external-service.js';
@@ -1561,4 +1561,191 @@ describe('R3 反例：分析子资源 cancel/feedback/export 404 不删除 tende
     expect(events.some((event) => event.deleted === true || event.reason === 'tender-removed')).toBe(false);
     fixture.lifecycle.close();
   }, 20_000);
+});
+
+describe('P1-7 legacy 0.1.7 main-process regression: no /delta, no sync_state, old query/write bodies, capability unknown', () => {
+  it('old /v1/me without capabilities + empty list => legacy; no /delta; no radar_sync_state rows; no P1 list query keys', async () => {
+    const base = tempDir('radar-p1-7-legacy-main-');
+    const requests: Array<{ path: string; method: string; query: URLSearchParams; headers: Headers }> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? 'GET';
+      requests.push({ path: url.pathname, method, query: url.searchParams, headers: new Headers(init?.headers) });
+      if (url.pathname === '/v1/me') return json({ userId: 'user-A', displayName: '旧用户', tenantId: 't1', roles: ['sales'], permissions: [] });
+      if (url.pathname === '/v1/tenders') return json({ items: [], page: { hasMore: false, total: 0 }, counts: { all: 0 } });
+      if (url.pathname === '/v1/tenders/delta') return json({ error: { code: 'NOT_FOUND', message: 'old stub' } }, 404);
+      return json({ code: 404 }, 404);
+    }) as unknown as typeof fetch;
+    const resolution: RadarAccountResolution = { state: 'confirmed', accountKey: 'user-A' };
+    const platform = { resolveAccount: () => resolution, knowledgeConnection: () => ({ baseUrl: 'https://platform.example', credential: 'spk_ticket' }) };
+    const probe = new RadarCapabilityProbe({ fetchImpl });
+    const snapshot = await probe.probe({ accountKey: 'user-A', baseUrl: 'https://platform.example', token: 'spk_ticket' });
+    expect(snapshot).toMatchObject({ state: 'legacy', legacy: true, confirmed: true });
+    const fixture = radarRuntimeFixture(base, { platform, fetchImpl, capabilities: probe });
+
+    // Empty tender list does not misclassify the server (capability detection is /v1/me only).
+    // Drive the legacy list through the real renderer client -> hub chain (never self-compose the
+    // query in the test): the captured wire query/headers must be exactly old-params-only.
+    const hubTransport: TenderRadarTransport = {
+      request: async <T>(request: Parameters<TenderRadarTransport['request']>[0]) => {
+        const result = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+          method: request.method, path: request.path,
+          ...(request.query ? { query: request.query } : {}),
+          ...(request.headers ? { headers: request.headers } : {}),
+        });
+        if (!result.ok) return { status: result.error.status ?? 500, headers: {}, data: { error: result.error } } as never;
+        return { status: result.status, headers: result.headers ?? {}, data: result.data as T };
+      },
+      subscribe: () => (async function* () {})() as AsyncIterable<never>,
+    };
+    const legacyClient = new TenderRadarClient({ transport: hubTransport, maxRetries: 0 });
+    const list = await legacyClient.listTenders({ limit: 100 });
+    expect(list.items).toEqual([]);
+    const listRequest = requests.filter((entry) => entry.path === '/v1/tenders').at(-1)!;
+    expect([...listRequest.query.keys()].sort()).toEqual(['limit']);
+    expect([...listRequest.query.entries()]).toEqual([['limit', '100']]);
+    expect(listRequest.query.has('archiveState')).toBe(false);
+    expect(listRequest.query.has('buyer')).toBe(false);
+    expect(listRequest.query.has('deadlineFrom')).toBe(false);
+    expect(listRequest.query.has('deadlineTo')).toBe(false);
+    expect(listRequest.headers.get('if-match')).toBeNull();
+    expect([...listRequest.headers.keys()].some((key) => key.toLowerCase() === 'if-match')).toBe(false);
+    // The legacy server must not be asked for /delta by the renderer path either.
+    expect(requests.some((entry) => entry.path === '/v1/tenders/delta')).toBe(false);
+
+    const sync = await fixture.hub.invokeLocalAction(OWNER, TENDER_RADAR_SERVICE, 'radar.lifecycle.sync', { archiveState: 'active' });
+    expect(sync).toMatchObject({ ok: true, data: { ok: true, skipped: true, reason: 'legacy' } });
+    expect(requests.some((entry) => entry.path === '/v1/tenders/delta')).toBe(false);
+    expect(fixture.lifecycle.getSyncState('user-A')).toBeUndefined();
+    const rows = fixture.lifecycle.database.prepare('SELECT COUNT(*) AS count FROM radar_sync_state').get() as { count: number };
+    expect(rows.count).toBe(0);
+    fixture.lifecycle.close();
+  });
+
+  it('old status write body is exactly {status}; new note body keys [note,status] with note verbatim and no revision/ifMatch', async () => {
+    const base = tempDir('radar-p1-7-legacy-body-');
+    const bodies: unknown[] = [];
+    const headersSeen: Array<Record<string, string>> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? 'GET';
+      if (url.pathname === '/v1/me') return json({ userId: 'user-A', tenantId: 't1', roles: ['sales'] });
+      if (url.pathname === '/v1/tenders/T-1' && method === 'GET') return json(baseTender({ id: 'T-1', revision: 5 }));
+      if (url.pathname === '/v1/tenders/T-1/status' && method === 'POST') {
+        bodies.push(typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body);
+        headersSeen.push(Object.fromEntries(new Headers(init?.headers).entries()));
+        return json({ status: 'following', updatedAt: '2026-12-24T00:00:00+08:00' });
+      }
+      return json({ code: 404 }, 404);
+    }) as unknown as typeof fetch;
+    const resolution: RadarAccountResolution = { state: 'confirmed', accountKey: 'user-A' };
+    const platform = { resolveAccount: () => resolution, knowledgeConnection: () => ({ baseUrl: 'https://platform.example', credential: 'spk_ticket' }) };
+    const fixture = radarRuntimeFixture(base, {
+      platform, fetchImpl,
+      capabilities: fakeProbe({ state: 'legacy', legacy: true, confirmed: true, enabled: { lifecycle: false, delta: false, annotations: false, writeIdempotency: false } }),
+    });
+    fixture.lifecycle.upsertTenderFromList('user-A', baseTender({ id: 'T-1', revision: 5 }));
+    const oldBody = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'POST', path: '/v1/tenders/T-1/status', action: 'tender.status',
+      json: { status: 'following' }, headers: { 'If-Match': 'W/"5"' }, idempotencyKey: 'legacy-old-body',
+    });
+    expect(oldBody).toMatchObject({ ok: true });
+    expect(bodies[0]).toEqual({ status: 'following' });
+    expect(Object.keys(bodies[0] as Record<string, unknown>)).toEqual(['status']);
+    expect(headersSeen[0]?.['if-match']).toBeUndefined();
+    expect(headersSeen[0]?.['idempotency-key']).toBe('legacy-old-body');
+
+    const withNote = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'POST', path: '/v1/tenders/T-1/status', action: 'tender.status',
+      json: { status: 'won', note: '  已中标，说明  ' }, idempotencyKey: 'legacy-note-body',
+    });
+    expect(withNote).toMatchObject({ ok: true });
+    expect(bodies[1]).toEqual({ status: 'won', note: '  已中标，说明  ' });
+    expect(Object.keys(bodies[1] as Record<string, unknown>).sort()).toEqual(['note', 'status']);
+    expect(JSON.stringify(bodies[1])).not.toMatch(/revision|ifMatch/);
+    fixture.lifecycle.close();
+  });
+
+  it('legacy 409/404 without current keeps one old-semantic error, no auto replay; old key is not assumed to dedupe', async () => {
+    const base = tempDir('radar-p1-7-legacy-errors-');
+    let mode: 'conflict' | 'notfound' = 'conflict';
+    let statusPosts = 0;
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? 'GET';
+      if (url.pathname === '/v1/me') return json({ userId: 'user-A', tenantId: 't1', roles: ['sales'] });
+      if (url.pathname === '/v1/tenders/T-1/status' && method === 'POST') {
+        statusPosts += 1;
+        return mode === 'conflict'
+          ? json({ error: { code: 'CONFLICT', message: '已被他人认领' } }, 409)
+          : json({ error: { code: 'NOT_FOUND', message: '商机不存在' } }, 404);
+      }
+      if (url.pathname === '/v1/tenders/T-1' && method === 'GET') return json(baseTender({ id: 'T-1', revision: 5 }));
+      return json({ code: 404 }, 404);
+    }) as unknown as typeof fetch;
+    const resolution: RadarAccountResolution = { state: 'confirmed', accountKey: 'user-A' };
+    const platform = { resolveAccount: () => resolution, knowledgeConnection: () => ({ baseUrl: 'https://platform.example', credential: 'spk_ticket' }) };
+    const fixture = radarRuntimeFixture(base, {
+      platform, fetchImpl,
+      capabilities: fakeProbe({ state: 'legacy', legacy: true, confirmed: true, enabled: { lifecycle: false, delta: false, annotations: false, writeIdempotency: false } }),
+    });
+    fixture.lifecycle.upsertTenderFromList('user-A', baseTender({ id: 'T-1', revision: 5 }));
+    const conflict = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'POST', path: '/v1/tenders/T-1/status', action: 'tender.status',
+      json: { status: 'following' }, idempotencyKey: 'old-key-1',
+    });
+    expect(conflict).toMatchObject({ ok: false, error: { code: 'CONFLICT' } });
+    expect((conflict as { error?: { current?: unknown } }).error?.current).toBeUndefined();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(statusPosts).toBe(1);
+
+    mode = 'notfound';
+    const notFound = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'POST', path: '/v1/tenders/T-1/status', action: 'tender.status',
+      json: { status: 'following' }, idempotencyKey: 'old-key-2',
+    });
+    expect(notFound).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(statusPosts).toBe(2);
+    // Repeating an old write with the same key still hits the server (old endpoints ignore Idempotency-Key).
+    await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'POST', path: '/v1/tenders/T-1/status', action: 'tender.status',
+      json: { status: 'following' }, idempotencyKey: 'old-key-2',
+    });
+    expect(statusPosts).toBe(3);
+    fixture.lifecycle.close();
+  });
+
+  it('confirmed account without capability probe: tool write returns CAPABILITY_UNKNOWN with zero HTTP', async () => {
+    const resolution: RadarAccountResolution = { state: 'confirmed', accountKey: 'user-A' };
+    const runtime = {
+      platform: { resolveAccount: () => resolution },
+      radarCapabilities: undefined,
+    } as unknown as Runtime;
+    const request = vi.fn(async () => ({ ok: true as const, data: {} }));
+    const result = await tenderRadarRemoteExecutor(runtime)({
+      toolName: 'tender.status', args: { status: 'following' }, owner: OWNER,
+      targetTenderId: 'T-1', target: { id: 'T-1' }, request,
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'CAPABILITY_UNKNOWN' } });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('hook-only account-level attachment cleanup calls the hook (undefined tenderId) and keeps index rows on failure', async () => {
+    const base = tempDir('radar-p1-7-hook-only-');
+    const lifecycle = new RadarLifecycleService({ dataDir: base, now: () => 1000 });
+    lifecycle.upsertTenderFromList('user-A', baseTender({ id: 'T-1', revision: 3 }));
+    lifecycle.upsertAttachmentIndex('user-A', {
+      tenderId: 'T-1', attachmentId: 'a1', attachmentsVersion: 1,
+      name: 'a.pdf', contentType: 'application/pdf', sizeBytes: 3, path: 'x',
+      downloadedAt: 1, lastAccessAt: 1, superseded: 0, archivedOwner: 0,
+    });
+    const hook = vi.fn(async () => ({ ok: false, failedCount: 1, failureCodes: { EACCES: 1 } }));
+    lifecycle.setAttachmentCleanupHook(hook);
+    const outcome = await lifecycle.cleanupAccountAttachments('user-A', 'forbidden');
+    expect(outcome.ok).toBe(false);
+    expect(hook).toHaveBeenCalledWith('user-A', undefined, 'forbidden');
+    expect(lifecycle.listAttachmentIndex('user-A')).toHaveLength(1);
+    lifecycle.close();
+  });
 });
