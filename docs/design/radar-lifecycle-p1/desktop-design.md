@@ -1,86 +1,81 @@
-# 招标雷达生命周期 P1 · Desktop 侧系统设计（对齐 contract-v1）
+# 招标雷达生命周期 P1 · Desktop 侧系统设计（对齐 contract-v1 v1.1）
 
-- 状态：**评审稿 v2（docs-only，不写代码；架构评审 15 条 BLOCK 修复版）**；按平台侧 `SparkiiRAG` PR #73 分支 `docs/radar-lifecycle-p1-design` 的 `docs/design/radar-lifecycle-p1/contract-v1.md`（559 行）与 `platform-design.md`（636 行）对齐；契约未合入 main 前若两处表述不一致，以 `contract-v1.md` 为准。
-- Changelog（2026-12-24 rev2，评审基准 head `6d67ad07` + 架构评审 15 条 BLOCK 修复）：已对齐 `contract-v1` + `contract-v1-addendum.md`（含 `annotationCount`、`error.current.claimedByName`、`importedItems`）并折入 owner 最新拍板（标书项目=平台账号资产+旧 local 可认领；归档未认领结果回填保持现状）。本轮按架构评审 15 条 BLOCK 补：详情 `detail_revision` 完整性、身份未确认态、账号桶 `personal.*` 路由、removed 未知名忽略、items 清除 tombstone、首次全量 generation 持久化、WriteGate 获取点、写前预检与契约优先级、归档副本配额、工具写方案 A、详情 403 全局权限收回、附件账号级路径、`annotationDrafts` 归一化，并补 §11.4 契约缺口（待契约确认）与同步/分页/搜索/重试计数等非阻塞修正。
+- 状态：**评审稿 v3（docs-only，不写代码；对齐平台 PR #73 @4aa9ae72）**。
+- 契约依据：`SparkiiRAG` PR #73 分支 `docs/radar-lifecycle-p1-design` @ `4aa9ae72808538b89082379ba395ed52ac4d92d3`：`contract-v1.md` v1.1（611 行，冻结验收依据）、`review-resolution.md`（152 行）、`platform-design.md` v1.1（630 行）；`contract-v1-addendum.md`（23 行）已被 v1.1 吸收并标 superseded（其 `annotationCount`、`claimedByName` 两条被 owner 裁定 10 撤回）。
 - 基线：Desktop `main@2ff83059a85b3e696db0921bded658065cd8f4ca`（本仓库）。本文所有 `path:line` 均对应这个提交。
 - 约束：只改 `docs/**`，不改代码/测试/配置；不保存任何密钥/token 真实值；弹窗一律 APP 内；不自行 merge/rebase 到 main。
-- 引用约定：`contract-v1.md §X` 指平台侧 PR #73 的冻结契约；`desktop-spike` 指 `SparkiiDesktop-Pi/radar-storage-facts/RADAR-P1-SPIKE-DESKTOP.md`（只读参考，不复制进本仓库）；本仓库路径一律相对仓库根。正文中 `index.tsx`/`api-client.ts`/`radar-detail.tsx` 等短名仅用于同段已出现完整路径后的续引，完整路径清单见文末「关键现状证据」。 
+- 引用约定：`contract-v1.md §X` 指 v1.1 契约；`platform-design.md` 指 v1.1 平台实现设计；`desktop-spike` 指 `SparkiiDesktop-Pi/radar-storage-facts/RADAR-P1-SPIKE-DESKTOP.md`（只读参考，不复制进本仓库）；本仓库路径一律相对仓库根。短文件名引用仅用于同段已出现完整路径后的续引，完整路径清单见文末。
 
 ---
 
 ## 0. 结论摘要（核心设计决定，先看这 10 条）
 
-1. **团队商机缓存与同步协调器放主进程**：新增主进程 `RadarLifecycleService`，用 `<dataDir>/radar-lifecycle.db`（SQLite，`better-sqlite3`）保存云缓存、delta 状态、批注缓存、附件索引；渲染层只通过本地 action 读快照、触发同步、提交写后回填。理由：平台 userId 只在主进程（`apps/desktop/electron/main/platform-session.ts:471-473`），`PlatformStatusView` 不向渲染层暴露 userId（`apps/desktop/electron/preload/api-types.ts:584-618`），同步 token 与缓存必须按账号隔离且能跨界面卸载存活。
-2. **用户数据与云缓存分家**：本地手动商机、`shared`、本机批注（overlays）、批注草稿仍走现有 `agent-data` 分桶文件（`<principal>/personal/...`）；云缓存/同步状态/附件字节索引是可重建缓存，单独放主进程 SQLite + `radar-cache/`。`SYNC_TOKEN_INVALID` 重建只清可重建缓存，**不碰**草稿、本机批注、`manual`/`shared`、`project.json`、`privacy/*`。
-3. **delta 用单一 `archiveState=all&includeReject=0` 窗口**（按账号分桶）维护完整本地集，active/archived 视图在本地过滤；只有 `hasMore=false` 才在一个事务里把响应 `syncToken` 写入 `radar_sync_state`；搜索走 `/v1/tenders` 的 keyset 分页，**不写 syncToken**，也不回写云缓存。
-4. **写路径全部带乐观锁与幂等**：`If-Match: W/"<revision>"` 取自用户确认弹窗打开时那条 `Tender.revision`；新接口（批注/导入）强制；旧接口有 revision 就带、旧服务端无该字段则不带回退旧行为。所有用户确认写生成一次 `Idempotency-Key`；渲染层统一 `WriteGate` 同步占位，连点/双击确认 N 次 = 1 次请求。
-5. **409 停在人工**：不自动重放写。`REVISION_CONFLICT`/`TENDER_ARCHIVED`/`TENDER_DELETED` 统一用 `error.current` 合并本地行并最多刷新一次详情；用 APP 内常驻 `DecisionCard` 呈现，冲突保留草稿与输入，用户重新确认才发新请求。
-6. **归档只读是本地的第一道闸，服务端仍是权威**：归档商机本地先禁用认领/释放/推进阶段/新分析/上传附件；只开结果回填（`won`/`lost`+`note`）、批注、反馈、导出、读详情/原文/附件/时间线/历史分析与导入标书项目。服务端拒绝（`TENDER_ARCHIVED`）再走统一处理，绝不自动重试。
-7. **删/排除不静默消失**：`removed` 或 `TENDER_DELETED`/404 落到本地 tombstone（`radar_tender_removed`），列表给「已删除/不可见」入口与计数条，详情给「内容已下线」页，**不冒充网络错误**、不假报重试。
-8. **团队批注与本地批注并排展示但物理分离**：`radar_annotation`（团队可见）走平台接口；本机 `overlays` 保持私有；只有用户显式确认才按 `(author_id, source_local_id)` 批量导入，`skipped` 逐条保留本地按原因展示、不自动重试。
-9. **附件缓存按 `attachmentsVersion` 分键**：账号根 `radar-cache/accounts/<accountKey>/attachments/<tenderId>/v<attachmentsVersion>/<attId>.<ext>`（相对键字面一致），字段缺失回退 `v<version>`；索引表做活跃/归档配额、LRU 与旧版本清理（归档优先级低于活跃、超归档配额可清，最终总量有上限）；supersede 后本机已下载副本在配额内仍可读。
-10. **标书项目 = 平台账号资产（owner 已拍板）**：`project.json.source.accountId` 为准（缺省视 `local`）+ `snapshot?`；默认不跨账号可见/不共享导出；旧 `local` 项目登录后在 APP 内「本机未归属项目」入口逐项/批量认领到当前账号（APP 内 ConfirmModal，写 `accountId` 原子、失败回滚保留 local、取消不写）；若当前账号已有同 `targetTenderId` 项目则明确判重冲突提示，不自动新建/覆盖；打开已有项目零雷达网络请求。
+1. **团队商机缓存与同步协调器放主进程**：`RadarLifecycleService` + `<dataDir>/radar-lifecycle.db`（SQLite）保存云缓存、delta 状态、批注缓存、附件索引；渲染层只通过本地 action 读快照/触发同步/写后回填。平台 userId 只在主进程（`apps/desktop/electron/main/platform-session.ts:471-473`），`PlatformStatusView` 不暴露 userId（`apps/desktop/electron/preload/api-types.ts:584-618`）。
+2. **用户数据与云缓存分家**：`manual/shared/overlays/annotationDrafts` 等用户数据在 `agent-data`（按账号分桶；旧桶原样保留）；云缓存/同步状态/附件索引是可重建缓存。`SYNC_TOKEN_INVALID` 只清元数据缓存（含 `radar_tender_removed`、附件索引），**不碰**用户桶/`project.json`/`privacy/*`；附件字节按版本键可保留（contract §6.4）。
+3. **delta 用单一 `archiveState=all&includeReject=0` 窗口**；首次全量 token `full:true`（多页全程 `removed=[]`），只有 `hasMore=false` 才原子写 `syncToken`（`full:false`）；搜索走 `/v1/tenders`（旧参数含显式 `archiveState=active`→offset，archived/all/buyer/deadlineFrom/To→keyset），不写 token、不回写缓存。
+4. **写路径**：`If-Match: W/"<revision>"` 取自确认弹窗打开时的 `Tender.revision`；新接口强制，旧接口可选（无则旧并发）；旧接口（除 analyses 24h）忽略 `Idempotency-Key`（contract §5.1），新接口强制持久幂等；`WriteGate` 只包实际请求函数，同一确认拍连点 N 次 = 1 次请求。
+5. **409/428 停在人工**：不自动重放写。`REVISION_CONFLICT`/`TENDER_ARCHIVED`/`TENDER_DELETED`/428 的 `error.current`（若有）用共享 `applyConflictCurrent` 合并本地行、清 `detail_revision`、至多刷新一次不带 `If-None-Match` 的详情；APP 内常驻 `DecisionCard`，保留草稿/输入，用户重新确认才发新请求。`error.current` 不含 `claimedByName`（owner 裁定 10）：`claimedBy` 非空优先本地 `ownerName`，否则回退「已认领（其他成员）」。
+6. **归档只读**：本地先禁认领/释放/推进阶段/新分析/上传附件；只开结果回填（`won`/`lost`+`note` ≤4000）、批注、反馈、导出、取消既有分析、读详情/原文/附件/时间线/历史 L3/导入标书。结果回填仅认领人或管理员（`CanClaimAny`）可成功（owner 裁定 2，不加豁免）；未认领归档行普通用户看到选项时提示专属文案，服务端 403 兜底且不重试。
+7. **删/排除不静默消失**：`removed` 或 `TENDER_DELETED`/404 落本地 tombstone（`radar_tender_removed`），列表给移除计数条与视图、详情给「内容已下线」页；未知 id removed 幂等忽略（不写 tombstone/不计数）；不冒充网络错误。
+8. **团队批注与本地批注物理分离**：团队可见 `radar_annotation` 走 `/v1`；本机 `overlays` 私有；只有用户显式确认才批量导入（`sourceLocalId = note.id`，`importedItems` 逐条映射 `platformNoteId`，`tenderRevisions` 逐 tender 回填）；列表**不做** `annotationCount`（owner 裁定 10，服务端不返回、桌面不编造），仅打开详情/批注 tab 后按 `GET /annotations` 已加载结果展示数量。
+9. **附件**：账号根 `radar-cache/accounts/<accountKey>/attachments/<tenderId>/v<attachmentsVersion>/<attId>.<ext>`（相对键字面一致），缺字段回退 `v<version>`；索引表活跃/归档分额清理（归档优先级低于活跃、超归档配额可清，最终总量有上限）；supersede 后本机已下载副本在配额内仍可读。
+10. **标书项目 = 平台账号资产（owner 裁定 1）**：`project.json.source.accountId` 为准（缺省 `local`）+ `snapshot?: {title:string; buyer?:string; deadline?:string; contentVersion?:number; fetchedAt:number}`；默认不跨账号可见/判重/不共享导出；旧 `local` 项目登录后在 APP 内「本机未归属项目」入口逐项/批量认领（ConfirmModal、原子写、失败回滚保留 local、取消不写；同 `targetTenderId` 冲突提示不自动新建/覆盖）；打开已有项目零雷达网络。
 
 ---
 
-## 0.1 契约口径落地总表（逐条落实或标「桌面侧无需改动」）
+## 0.1 契约 v1.1 口径落地总表（逐条落实或标「桌面侧无需改动」）
 
-| # | contract-v1 冻结口径 | Desktop 落点 | 状态 |
+| # | contract-v1 v1.1 冻结口径 | Desktop 落点 | 状态 |
 |---|---|---|---|
-| 1 | `archiveState=active|archived|all`，缺省 active；`all`=active∪archived 绝不含 excluded；归档详情 200 / 无权 403 / 不存在 404；软删与 excluded 保持 404（§3.1#1/#3，§7.1） | 列表生命周期筛选映射 `archiveState`（§9.3）；详情归档只读态（§4.3/§9.3）；tombstone 处理（§4.4） | 本设计落实 |
-| 2 | 独立增量端点 `GET /v1/tenders/delta`，回包 `{items,removed,nextCursor,hasMore,syncToken}`；`removed.reason` 冻结 `deleted|excluded|archived|unarchived|band_reject`；仅 `hasMore=false` 推进 token；token 失效 400 `SYNC_TOKEN_INVALID`；子资源变化由父行 revision 带出（§3.1#2，§6.1–6.5） | 主进程同步状态机与 SQLite 表（§2、§3.3）；removed 处置表（§3.4）；失效重建（§3.5）；revision 联动（§6.5） | 本设计落实 |
-| 3 | ETag/If-None-Match 304 只是优化：详情 `W/"<revision>"`；列表/delta/news 弱摘要含用户/请求/响应；403/404 不得被 304 绕过（§6.4） | 只对详情/搜索页/（可选）delta 发条件请求；304 不改 token/不清缓存（§3.6） | 本设计落实 |
-| 4 | `GET /v1/tenders` 新增 `archiveState/buyer/deadlineFrom/deadlineTo`；新参数（`archiveState` 非缺省/`buyer`/`deadlineFrom`/`deadlineTo`）走 keyset opaque cursor；**仅 `q`（及旧参数）时保留 offset**；`category/region/status/minScore/hasDetail/deadlineBefore/deadlineAfter` 是保留旧参数；`scope=mine` 语义不变（§3.1#1） | 搜索模式（§9.3 A）：按契约区分 offset/keyset；不解析 cursor；搜索态只查平台商机、本地手动商机不混入；`我的` 映射 `scope=mine`（不是本地手动商机）；见 §9.3 A | 本设计落实
-| 5 | `If-Match: W/"<revision>"` 头（非 body）；旧接口可选、新接口强制缺 428 `PRECONDITION_REQUIRED`；409 信封固定 `error.code/message/current`，`current` 精确字段；所有 tender 写回包带最新 `revision/attachmentsVersion/archiveState/archivedAt/archiveReason`（§3，§4） | 写接口表（§5.1）；If-Match 捕获/回填（§5.2）；409 处理（§5.3）；错误传播链修复（§5.5） | 本设计落实 |
-| 6 | `TENDER_ARCHIVED` 用 409 独立 code；`TENDER_DELETED` 仅新接口/带 If-Match 返回 409，旧路径保持 404；`status.note?` 放行且 ≤4000 字，归档仅允许 `won/lost` 结果回填（§3.1#6–8，§4） | 归档写矩阵与本地禁用（§4.3）；status note 与结果回填（§5.6）；白名单修复（§5.5） | 本设计落实 |
-| 7 | 归档后禁：新认领/释放/改派/推进阶段/新分析/客户端上传新增附件/非终态 status；允许：结果回填 `won/lost`、追加/编辑/软删批注、反馈、导出/下载、取消既有分析、读详情/附件/时间线/历史 L3、导入标书（§7.2，§7.3） | 详情只读态按钮矩阵（§9.3）；本地 disabled + 服务端拒绝双保险（§10.2） | 本设计落实（改派/管理员端点属管理台，桌面侧无需改动：renderer action 列表无 admin 路由，`apps/desktop/electron/main/external-service-registration.ts:301-331`） |
-| 8 | `radar_annotation` 新表：P1 仅 team；有雷达读权限但不可见 tender → 404，无雷达读权限 → 403 `FORBIDDEN`；作者可编辑/软删；`/v1` 与 `/admin` 端点；`source_local_id` 幂等范围 `(author_id, source_local_id)`；批量导入 `{imported,importedItems:[{sourceLocalId,tenderId,id}],skipped,tenderRevisions:[{tenderId,revision}]}`（`importedItems`/`tenderRevisions` 为平台新契约；`tenderRevisions` 待 PR #73 新 commit 核对），reason 冻结 `tender_not_visible|tender_deleted|tender_excluded|invalid|duplicate`；新写强制 `Idempotency-Key`，旧接口忽略 `Idempotency-Key`（analyses 24h 旧表例外）（§2.4，§3.2，§5） | 批注缓存/UI/草稿/导入（§6）；`canEdit` 用服务端字段（§6.2）；`sourceLocalId→id` 直接映射（§6.4）；按 `tenderRevisions` 逐 tender 回填（§6.4）；skipped 文案表（§6.4） | 本设计落实（`/admin` 端点桌面侧无需改动；管理台信封路由按平台新契约） |
-| 9 | 附件不改 `currentVersion`；`Tender.attachmentsVersion` 独立 +1（新增/替换/解析完成/删除/清空）；冻结相对键 `<tenderId>/v<attachmentsVersion>/<attId>.<ext>`，缺字段回退 `v<version>`；详情只回未 superseded；superseded 下载 404；`clearAttachments` 改 supersede 不硬删（§2.1，§3.1#5，§6.4 platform-design） | 账号级根目录 `radar-cache/accounts/<accountKey>/attachments/<tenderId>/...` 保持相对键字面一致（§7.1）；键/索引/迁移/清理（§7）；归档可读与本地旧副本（§7.3）；文案修正（§7.4） | 本设计落实（账号目录 BLOCK 14） |
-| 10 | 时间线固定事件目录/排序 `occurredAt DESC, id DESC`，新增 `released/annotation/feedback/export/attachment/archived/restored` 与 `payload/edited/visibility`；`radar_export` 最小台账，export 响应增 `exportId/revision`（§2.5，§2.6，§3.1#4/#11/#12） | 扩展 `TIMELINE_KINDS` 与解析（§4.3、§5.5）；渲染新增 kind 文案；export 成功回填 revision；不新增导出管理页 | 本设计落实（无管理台 exports 页；桌面侧无需新增台账页） |
-| 11 | 单组织运行时无 `tenant_id` 列；`radar_sequence` 单行全局计数器事务内发 `revision`（contract §2.1.1，§2.2） | 桌面只消费 `revision`；端到端不请求/不持久化 `tenant_id`：`packages/connectors/src/tender-radar/types.ts:92-103`（ListQuery）与 `:217-239`（Tender）均无该字段 | **桌面侧无需改动**（平台内部实现） |
-| 12 | 资讯窗口：`GET /v1/news` 无参数仍顶层数组；带 `from/to/limit/cursor` 返回对象；新增 `GET /v1/news/:id`；`radar_news.revision`（§3.1#17/#18） | 现有桌面 `listNews` 只发无参数 `GET /v1/news`（`packages/connectors/src/tender-radar/client.ts:348-350`），默认分支不变 | **桌面侧无需改动**（P1 不新增资讯 UI；仅共享错误传播链升级） |
-| 13 | 标书项目归属 F（owner 已拍板：平台账号资产）：`project.json.source.accountId` 为准（缺省 `local`）、默认不跨账号可见/判重/不共享导出、`source.snapshot`、打开已有项目不依赖 `/v1/tenders/:id`、旧 `local` 项目可在 APP 内认领到当前账号（§9.10，§10.2） | §8 全节（含认领流程与界面）；`normalizeSource`/`sourceTag` 保留字段（§8.2） | 本设计落实（owner 拍板） |
-| 14 | 本地数据分桶、迁移确认模态、overlays 导入规则、隐私账本保留、文案修正、重复点击守卫、409 不自动重放（§9.1–9.11）；`shared` 只留旧桶、`personal.load` 合并视图；`annotationDrafts` 归一化放行（架构评审 BLOCK 3/15） | §2.3、§2.4、§6.4、§5.4、§9 | 本设计落实 |
-
-> `contract-v1-addendum.md`（PlatformOwner，2026-12-24；不修改 `contract-v1.md` §1–§10）回应 Desktop §11.3 缺口：① 列表项与 delta items 增 `annotationCount`（非负整数，0 也返回、不省略）；② `error.current` 增可选 `claimedByName`（`claimedBy` 非空且能查到非空昵称才给键，否则不给键）；③ `POST /v1/annotations/import` 响应增 `importedItems:[{sourceLocalId,id}]`（平台后续评审 B8 拟扩为 `{sourceLocalId,tenderId,id}` 并增 `tenderRevisions:[{tenderId,revision}]`，以 PR #73 新 commit 为准）。
-> 平台架构评审裁定（2026-12-24，`ARCH-REVIEW-RADAR-P1.md` B1–B12 + 追加同步）：旧服务端能力探测改走 `GET /v1/me` 的 additive `capabilities`（B12）；旧接口忽略 `Idempotency-Key`（B4）；时间保持本地偏移 RFC3339（B5）；时间线旧四类事件 id 保持 `version-/claim-/job-/followup-` 形式（B6）；`radar_annotation.body` 用 MEDIUMTEXT（B7）；导入回传 `importedItems` + `tenderRevisions`（B8）；`source.snapshot` 用 `contentVersion` 而非 `tenderVersion`（B9）；`exportId` 为真实 `radar_export.id`（B10）；sweep 排除 `band=reject` 改命中 30（owner 最新拍板；桌面只按响应字段展示，不依赖数量）。
+| 1 | `archiveState=active|archived|all`（缺省 active，`all`=active∪archived 绝不含 excluded）；归档详情 200/无权 403/不存在 404；软删/excluded 404（§3.1#1/#3、§7.1） | 列表生命周期筛选（§9.3）；详情归档只读（§4.3/§9.3）；tombstone（§4.4） | 落实 |
+| 2 | delta `removed` 原因/优先级 `deleted > excluded > archived/unarchived > band_reject`；首次全量 token `full:true` 多页 `removed=[]`；仅 `hasMore=false` 持久化 `syncToken`（full:false）；`SYNC_TOKEN_INVALID` 只清元数据缓存（含 `radar_tender_removed`/附件索引），附件字节保留（§3.1#2、§6、§9.2） | 同步状态机（§3.3）；removed 表（§3.4）；重建（§3.5） | 落实 |
+| 3 | ETag 304 仅优化：详情 `W/\"<revision>\"`；列表/delta/news 弱摘要；403/404 不 304（§6.4） | 详情仅 `detail_revision==revision` 可带 If-None-Match；搜索页同请求指纹才带（§3.6） | 落实 |
+| 4 | `GET /v1/tenders` 新增 `archiveState/buyer/deadlineFrom/deadlineTo`；表 3.1-A：仅旧参数（含仅 q、**显式 archiveState=active**）→offset；archived/all 或 buyer/deadlineFrom/To → keyset；q 仅 title；日期半开 `[from,to)`（§3.1#1、§2.8） | 搜索态映射表（§9.3 A）；`scope=mine` 与本地「我的」分离 | 落实 |
+| 5 | `If-Match: W/\"<revision>\"`；旧可选、新强制缺 428（**可带 current**）；409 `error.current` 固定键集（无 claimedByName）；所有 tender 写回包全集 `revision/contentVersion/attachmentsVersion/archiveState/archivedAt/archiveReason` + 专属字段（§3.0-4/5/7、§4） | 写表（§5.1）；If-Match（§5.2）；409/428（§5.3）；传输链（§5.5） | 落实 |
+| 6 | 归档写矩阵（含控制台）：禁 claim/release/reassign/推进阶段/新分析/控制台上新分析/客户端上传/非结果 status；允许结果回填 `won/lost`（仅 owner/`CanClaimAny`）、批注、反馈、导出、取消分析、读、导入标书；管理台补附件/归档恢复等管理端点（§7.2） | 只读态矩阵（§4.3/§9.3）；结果回填（§5.6）；管理台/控制台桌面不调用→无需改动 | 落实（桌面无 `/api/v1/radar/*` 调用，`external-service-registration.ts:301-331`） |
+| 7 | `radar_annotation`：team 可见；无读权限 403，有读权限但不可见 404；作者改/软删；`/v1` 与 `/api/v1/radar/admin/*`；`body MEDIUMTEXT` 20k Unicode 字符且 ≤80k UTF-8 字节；`updatedAt=createdAt`；导入 `{imported, importedItems:[{sourceLocalId,tenderId,id}], skipped, tenderRevisions:[{tenderId,revision}], revision}`，顶层 revision 仅提示（§2.4、§3.2、§5、§8.4、§9.3/9.9） | 批注缓存/UI/草稿/导入（§6）；`canEdit` 用服务端；`importedItems` 直接映射；`tenderRevisions` 逐 tender 回填 | 落实（`/admin` 端点桌面侧无需改动） |
+| 8 | 附件：`attachmentsVersion` 独立 +1；相对键 `<tenderId>/v<attachmentsVersion>/<attId>.<ext>`，允许账号根前缀 `radar-cache/accounts/<accountKey>/attachments/...`；缺字段回退 `v<version>`；superseded 404；`clearAttachments`/`ReplaceEvidence` supersede 不硬删；读路径过滤 superseded（§2.1、§3.1#5、§6.4 platform-design、§9.4） | 账号级根路径/索引/迁移/配额（§7）；归档副本可读（§7.3）；文案修正（§7.4） | 落实（BLOCK 14/D-3） |
+| 9 | 时间线事件目录/排序 `occurredAt DESC, id DESC`；旧四类 id 保持 `version-/claim-/job-/followup-`，新事件 `claim-release-/annotation-/feedback-/analysis-/export-/attachment-/audit-/opportunity-`；历史导出仅 `radar_export` 台账行进时间线；`exportId`=真实台账 id 并入 ticket `eid`；下载仅更新该行（§2.5、§2.6、§3.1#11-13） | 扩展 normalize/渲染（§4.3/§5.5）；exportId 当 opaque、下载只用响应 `url`（§4.3/§5.1）；不新增台账页 | 落实 |
+| 10 | 时间与时区：服务器本地偏移 RFC3339（+08:00），日期参数半开 `[from,to)`（`YYYY-MM-DD` to 为次日 00:00 不含）；`deadlineBefore/After` 旧语义不变；sweep 同 `NOW()-7d`（§2.8、§3.1#1、§7.1） | 搜索日期（§9.3 A）；时间展示按时间戳解析（§4/§9）；不假设 UTC `Z` | 落实 |
+| 11 | 单组织无 `tenant_id`；`radar_sequence` sequence-first 发号；B3 事务边界（§2.1.1/§2.2、platform-design §3） | 桌面只消费 `revision`；类型无 tenant 字段（`types.ts:92-103,217-239`） | **桌面侧无需改动**（平台内部实现） |
+| 12 | `/v1/me` additive `capabilities:{lifecycle,delta,annotations,writeIdempotency}` 恒出现；旧服务端无字段即 legacy；禁止用 `/tenders/delta` 404 判定（§3.0-8、§3.1#0、§9.12） | 能力探测/legacy（§0.2 A-2、§1.3、§3.7、§5.5）；测试旧服务端 JSON 404 stub | 落实 |
+| 13 | 标书项目归属=平台账号资产；`source.accountId`、旧 local 可认领、默认不跨账号可见/判重/共享导出；`source.snapshot` 精确形状 `{title,buyer?,deadline?,contentVersion?,fetchedAt}`；旧项目不重写；source 不存归档状态（§9.14/9.15、§10.1） | §2.6、§8 全节；`normalizeSource`/`sourceTag` round-trip | 落实（owner 裁定 1） |
+| 14 | 本地分桶/旧桶保留；旧桶 `shared` 不迁移留旧桶，**新账号桶可含新建 shared**，旧 shared 只读可见/可认领；隐私不按账号重置；`personal.load` 合并视图；`annotationDrafts` 归一化；文案/重复点击/409/403 客户端义务（§9.1–9.17） | §2.3/§2.4/§6.6/§5.4/§9 | 落实（v1.1 对 shared 的更新见 §2.3） |
+| 15 | 列表/详情/批注 **不做** `annotationCount`（P1 撤回；桌面不得编造未加载计数）；`error.current` **不加** `claimedByName`（撤回；fallback 本地 ownerName/「已认领（其他成员）」）；`anchor`/`basedOn` 不落库；旧 `feedback.id` + `feedbackId`（§2.1、§2.4、§3.1#11、§4、§9.7/9.9/9.17、§10.1） | §6.2（仅详情/批注 tab 按 GET annotations 结果计数）；§5.3/§9.3 C fallback；§4.3 时间线；§5.1 feedback | 落实（owner 裁定 10 撤回两条） |
+| 16 | 资讯：无参数 `GET /v1/news` 仍顶层数组+旧 7 字段（不加新字段）；带参数/`/v1/news/:id` 新字段；`radar_news.revision`（§3.1#17/#18） | 现有 `listNews` 无参数不动（`client.ts:348-350`） | **桌面侧无需改动**（P1 不新增资讯 UI；仅共享错误链升级） |
 
 ---
 
-## 0.2 假设与待确认（先读）
+## 0.2 已定口径与仅余待确认（先读）
 
-### 假设（含「等 PR #73 新 commit 再核」条目）
+### 6 项契约最终核对结果（v1.1 @4aa9ae72 已定死，本文已按新契约改写）
 
-- **A-1 契约版本**：本稿按 `SparkiiRAG` PR #73 已合分支 `contract-v1.md`（559 行）+ `contract-v1-addendum.md`（156 行）+ `ARCH-REVIEW-RADAR-P1.md` B1–B12 及协调者转达的平台新裁定编写；平台 PR #73 新 commit 尚未推送，下列精确形状/字段以「等 PR #73 新 commit 再核」标注，不猜实现值：① `GET /v1/me` 的 `capabilities` 精确键名（按 mail：`lifecycle/delta/annotations/writeIdempotency` 布尔集合，旧服务端无此字段）；② `source.snapshot` 精确可选性/空值（按 B9：`{title:string; buyer?:string; deadline?:string; contentVersion?:number; fetchedAt:number(epoch ms)}`）；③ 导入响应 `importedItems` 是否含 `tenderId` 与 `tenderRevisions` 精确形状（按 mail/B8：`{sourceLocalId,tenderId,id}` + `tenderRevisions:[{tenderId,revision}]`）；④ 428 是否携带 `current`；⑤ 时间字段最终序列化偏移/`deadlineTo` 边界（平台裁定保持本地偏移 RFC3339；`deadlineTo` `YYYY-MM-DD` 含当日边界以新契约为准）；⑥ `SYNC_TOKEN_INVALID` 是否要求清附件字节（本稿按 R-19 保留版本化字节、清元数据缓存）。新 commit 推送后须逐条复核并在实现前更新本文。
-- **A-2 旧服务端 capability 探测（B12 已定，等 PR #73 新 commit 核对字段名）**：**不使用 `/delta` 探测**（旧服务端会把 `delta` 当作 `:id` 返回 JSON 404 `NOT_FOUND`，不得据此判 legacy/删除/空列表）。主进程登录/bootstrap 成功后先 `GET /v1/me`：响应含 `capabilities` 且 `lifecycle/delta/annotations/writeIdempotency` 为真 → lifecycle 模式；无 `capabilities` 字段（旧服务端 200）→ legacy 模式；网络失败/未登录 → 保持上次已确认 capability（首次未知时显示「正在确认平台能力…」并禁用 delta 与团队批注写，不把未知判 legacy/删除）。旧服务端 legacy 行为：不发 `If-Match`、不请求 delta、附件回退 `v<version>`、隐藏归档分段/团队批注入口、旧 409/404 语义。
-- **A-3 项目归属 F（owner 已拍板：平台账号资产）**：`project.json.source.accountId` 为准；默认不跨账号可见/判重/不共享导出；旧 `local` 项目登录后可在 APP 内「本机未归属项目」入口认领到当前账号（§8）；不再标为未定。
-- **A-4 文案**：§9 中文案/按钮是评审草案，产品可改字；改字不得改变状态机、否定式断言与数据字段。
-- **A-5 UI 不改路由**：P1 不新增页面/路由；归档、批注、项目认领都挂现有列表/详情/项目列表内入口（`apps/desktop/agents/tender-radar/surface/index.tsx:1453` 只有 list/detail 分流）。
-- **A-6 `source.snapshot`（B9 修订，等 PR #73 新 commit 核精确形状）**：桌面本地结构，平台不校验；按 B9 建议采用 `{title: string; buyer?: string; deadline?: string; contentVersion?: number; fetchedAt: number}`（`fetchedAt` epoch ms；`buyer` 取平台原始 purchaser；`deadline` 存平台 RFC3339 字符串原值；旧项目缺 snapshot 中性降级）。旧版 addendum 中「全部可选/可 null」的表述以新契约为准；桌面读取端对缺字段/非法值一律按缺失处理，不编造。
+| # | 项目 | contract-v1 v1.1 最终文本 | 本稿落点 |
+|---|---|---|---|
+| 1 | `/v1/me` capabilities 精确键名 | `GET /v1/me` additive `capabilities:{lifecycle,delta,annotations,writeIdempotency}` 四布尔恒出现；旧服务端 200 无字段即 legacy；不得用 `/delta` 404 判 legacy（§3.0-8、§3.1#0、§9.12） | §0.2 A-2、§1.3、§3.2、§3.7、§5.5、§10.2 #3/#51 |
+| 2 | `source.snapshot` 精确可选性/空值 | `snapshot?: {title:string; buyer?:string; deadline?:string; contentVersion?:number; fetchedAt:number}`；`fetchedAt` epoch ms；`deadline` RFC3339 带偏移（空值省略或 null 由桌面归一化统一）；buyer 原始 purchaser；title 原值不截断；平台不解析不校验；旧项目不重写；source 不存归档状态（§9.15） | §2.6、§8.1、§10.2 #43 |
+| 3 | `importedItems`+`tenderRevisions` 精确形状 | 200 `{imported, importedItems:[{sourceLocalId,tenderId,id}], skipped:[{sourceLocalId,tenderId?,reason,existingId?}], tenderRevisions:[{tenderId,revision}], revision}`；`importedItems` 按请求顺序且 `imported==len`；`tenderRevisions` 每受影响 tender 最新 revision；顶层 `revision` 仅提示（多 tender 取最大），不用于父行回填（§3.2#23、§9.3） | §5.1、§6.1、§6.4、§10.2 #26/#40 |
+| 4 | 428 是否带 `current` | **允许带** `error.current`（与 409 同形状，可定位时应带；§4、§3.0-7/§8.2）；校验顺序冻结：①权限/可见性(401/403/404) → ②新接口幂等重放 → ③If-Match 428/格式400 → ④删除/归档检查(TENDER_DELETED/TENDER_ARCHIVED) → ⑤revision 409 REVISION_CONFLICT → ⑥业务校验；桌面若 428 带 current 按 409 合并，无 current 则只刷新详情一次（§4、§9.7） | §4.2、§5.3、§5.5、§9.3 C、§10.2 #17/#21/#39 |
+| 5 | 时间偏移/`deadlineTo` 边界 | 全部时间以服务器本地偏移 RFC3339（+08:00）存取/输出，不转 UTC；`YYYY-MM-DD` 统一半开 `[from,to)`：`to`/`deadlineTo` 表示次日 00:00 不含；RFC3339 按瞬时 `>=from`/`<to`；旧 `deadlineBefore/After` 保持 RFC3339 `<=`/`>=`（§2.8、§3.1#1 表 3.1-A） | §9.3 A、§4.3 时间展示、§10.2 #46；统一去掉 UTC 假设 |
+| 6 | `SYNC_TOKEN_INVALID` 是否清附件字节 | **只清云端元数据缓存**：`radar_tender`/`radar_annotation_cache`/`radar_tender_removed`（属元数据）/`radar_attachment_cache` 索引 + `syncToken`；**附件字节不强制删**（按 `attachmentsVersion` 键可重新命中，按桌面配额清理）；403 整片收回清元数据+索引，附件字节按桌面配额策略处理（§4、§6.4、§9.2） | §3.5、§3.7、§10.2 #9/#10 |
 
-### 已定口径（owner 最新拍板 / 平台裁定）
+### 已定口径（owner 2026-12-25 裁定 + 平台 v1.1；不再写「待 owner/待契约」）
 
-- **项目归属（owner 拍板）**：标书项目 = 平台账号资产；`source.accountId` 决定归属；旧 `local` 项目可 APP 内认领（逐项/批量，ConfirmModal，原子写、失败回滚保留 local、取消不写）；当前账号已有同 `targetTenderId` 项目时冲突提示不自动新建/覆盖；默认不跨账号可见/不共享导出（§8）。
-- **归档未认领结果回填（owner 拍板）**：保持现状——仅认领人或管理员（`CanClaimAny`）可回填 `won/lost`，平台不加豁免；普通成员本地可看到选项但服务端 403，专属文案 `只有认领人或管理员（可代管理）可以回填这条商机的中标/未中标结果。`（§4.3、§5.3、§9.3 C）。
-- **旧接口 `Idempotency-Key`（平台裁定 B4）**：旧写接口（除 `POST /v1/tenders/:id/analyses` 既有 24h 表）**忽略** `Idempotency-Key`；新接口（批注新增/编辑/软删、`/admin` 归档/恢复/隐藏）强制并按契约幂等；批量导入可选。桌面旧写仍可携带 key 但不依赖服务端去重，且不自动重试（§5.4/§5.5）。
-- **能力探测（平台裁定 B12）**：`GET /v1/me` additive `capabilities`（旧服务端缺失即 legacy），不先调用 `/delta`（§0.2 A-2、§1.3）。
-- **工具写通道（平台裁定/方案 A）**：主进程唯一注入——从 `radar_tender.revision` 列取最新 revision 注入 `If-Match`，每次工具写尝试生成一次 `Idempotency-Key`（传输重试复用、不重复生成）；工具写 409/428 由主进程 `applyConflictCurrent(accountKey, current)` 合并缓存、失效 `detail_revision`、广播并最多刷新一次不带 `If-None-Match` 的详情；工具结果带 `error.current`/结构化冲突给模型/界面，不自动重放（§5.7）。
-- **详情 ETag/304（BLOCK 1）**：`radar_tender.detail_revision` 才决定是否发详情 `If-None-Match`；列表/delta upsert/写成功回填（非完整详情）/409 刷新均失效或不带条件；只有 `detail_revision == revision` 才可 304（§3.6）。
-- **账号身份（BLOCK 2）**：登录/bootstrap 成功持久化 `platformUserId`（settings.platform 或 StoredSession，非密钥）；有有效票时 `accountKey` 优先取持久化 userId，绝不以 `'local'` 兜底；无 userId 但 probing/degraded → 身份未确认：云缓存/项目导入/工具写只读/待定，不写任何账号桶或云缓存（§2.3、§3.1）。
-- **账号桶路由（BLOCK 3）**：`shared` 只留旧桶不复制进账号桶；`personal.load` 合并视图 = 账号桶 `manual/overlays/annotationDrafts` + 旧桶 `shared` + 旧桶 `privacy/privacyRevision/privacyState/isolatedSessions`；所有 `personal.*` 写 action 按数据归属路由（§2.3 路由表）。
-- **附件目录（BLOCK 14）**：账号级根 `radar-cache/accounts/<accountKey>/attachments/<tenderId>/v<attachmentsVersion>/<attId>.<ext>`，相对键与契约冻结字面一致；旧无账号路径首次命中归属/迁移当前账号，legacy 读取不跨账号复用，登出/切换清无归属旧路径（§7）。
-- **归档副本配额（BLOCK 9）**：活跃/归档分开配额 `ATTACHMENT_CACHE_MAX_BYTES=512MB`、`ATTACHMENT_ARCHIVE_MAX_BYTES=256MB`、`ATTACHMENT_TOTAL_MAX_BYTES=768MB`；归档项优先级低于活跃项，仅在活跃清完仍超总上限或超归档配额时按 `last_access_at` 清理，最终总量必 ≤ 总上限（§7.2）。
-- **时间与事件（平台 B5/B6）**：时间字段保持本地偏移 RFC3339（如 `+08:00`），桌面按时间戳解析而非字符串比较；时间线旧四类事件 id 保持现有 `version-<id>/claim-<id>/job-<id>/followup-<id>`，新事件用命名空间 id，桌面两者都接受（§4.3/§5.5）。
-- **annotationCount / claimedByName / importedItems + tenderRevisions**：按已合 addendum + B8 新契约消费；列表/delta 缺 `annotationCount` 仅 legacy；本地写/删/导入后乐观更新并按 revision 幂等，下次 delta/详情服务端权威（§6.2/§6.4/§6.5）。
-- **source.snapshot**：按 B9 `{title,buyer?,deadline?,contentVersion?,fetchedAt}`；桌面本地结构，平台不校验；旧项目缺 snapshot 中性降级（§8.1）。
-- **批注 `anchor`/`basedOn` 不落库 + 旧 `feedback.id`**：P1 平台不存 `anchor/basedOn`（导入丢弃，本机保留显示）；旧 `feedback.id` 沿用原样、新增 `feedbackId` 为真行 id（已冻结，不再待确认）。
-- **sweep `band=reject` 与 21 行历史 excluded（owner 最新拍板）**：sweep 排除 `band='reject'`（生产/测试库命中按平台口径 30，不再把 reject 归档）；21 行历史 `deadline_passed excluded` 保持 excluded 不迁移；桌面只按响应字段展示，不自行推断扫描范围。
-- 其余已定：`archiveOverride` 不向普通用户展示；`version`/`contentVersion`/`attachmentsVersion` 分工；`status.note` 本地 4000 预校验（超长阻断请求数 0、服务端 400 兜底）；批注列表/详情 P1 无 ETag；`attachmentsVersion` 解析完成 bump 重下载不回退；`exportId` 为真实 `radar_export.id` 且下载映射由平台按 ticket 绑定；`annotation.body` 平台 MEDIUMTEXT，桌面按 Unicode 码点计数 1..20000；`import` 多 tender 按 `tenderRevisions` 逐项消费；`428` 不合并 `current`。
+- **owner 裁定 10 撤回两条**：P1 **不做**列表/delta `annotationCount`（服务端不返回，桌面不得编造未加载计数；批注数仅在打开详情/批注 tab 后按 `GET /annotations` 已加载结果展示，截断标「已加载」）；**不加** `error.current.claimedByName`（`current` 固定键集；`claimedBy` 非空优先本地已有 `ownerName`，否则「已认领（其他成员）」，刷新详情后补名；不得把 userId 当显示名渲染）。
+- **标书项目归属（owner 裁定 1）**：平台账号资产，`source.accountId` 为准；旧 `local` 项目不删不猜、登录后 APP 内「本机未归属项目」入口逐项/批量认领（ConfirmModal、原子写、失败回滚保留 local、取消不写；同 `targetTenderId` 冲突提示，不自动新建/覆盖）；默认不跨账号可见/判重/不共享导出（§8）。
+- **归档未认领结果回填（owner 裁定 2）**：保持现状仅 owner 或 `CanClaimAny`，平台不加豁免；未认领归档行普通用户看到 `won/lost` 选项时**必须提示** `只有认领人或管理员（可代管理）可以回填这条商机的中标/未中标结果。`；服务端 403 兜底、不重试（§4.3/§5.3/§5.6/§9.3 B/C）。
+- **sweep（owner 裁定 3/4）**：排除 `band='reject'`（测试库 30 行）；21 行历史 `deadline_passed excluded` 保持 excluded 不迁移；桌面只按响应 `archiveState/archiveReason` 展示，不推断扫描范围。
+- **旧接口 `Idempotency-Key`（B4/owner 7）**：旧 `/v1` 写（claim/release/status/cancel/feedback/export/opportunities/uploads/config）与控制台旧写一律忽略 `Idempotency-Key`；`POST /v1/tenders/:id/analyses` 唯一例外沿用 24h `radar_idempotency`；只有新接口走 `radar_write_idempotency`（无 TTL）；桌面旧写不依赖服务端去重且不自动重试（§5.1/§5.4/§5.5）。
+- **工具写通道（owner 24/§9.11）**：主进程唯一注入——从缓存 `radar_tender.revision`（无缓存先读一次详情）生成 `If-Match: W/"<revision>"`；每次写尝试一次 UUID 的 `Idempotency-Key`（按钮/工具共用、不重复生成、传输重试复用）；409/428 不自动重放，把 `error.current` 回传模型/界面；主进程 `applyConflictCurrent` 合并本地行、`detail_revision` 失效并至多刷新一次不带 If-None-Match 的详情；白名单放行 `status.note` ≤4000（§5.7）。
+- **本地分桶/身份（§9.1）**：登录/bootstrap 持久化 `platform.userId`；有有效票优先持久化 userId，绝不以 `'local'` 兜底；有票无 userId=`unconfirmed` 不写任何账号桶/云缓存/拒绝项目导入/工具写/草稿；`local` 仅无票 loggedOut。旧桶 `shared` 不迁移留旧桶；新账号桶可含新建 `shared`；旧 `shared` 只读可见/可认领；隐私账本保留 OS principal（§2.3）。
+- **时间/事件/导出（B5/B6/B10）**：本地偏移 RFC3339；日期半开 `[from,to)`；旧四类 id 保持 `version-/claim-/job-/followup-`、新事件 `claim-release-/annotation-/feedback-/analysis-/export-/attachment-/audit-/opportunity-`；`exportId`=真实台账 id 并入 ticket `eid`，下载仅更新该行；历史审计导出不进时间线（§2.5/§2.6/§4.3/§5.1）。
+- **批注/附件/能力（B7/B8/B12）**：`body` MEDIUMTEXT，20k Unicode 字符且 ≤80k UTF-8 字节，`updatedAt=createdAt`；导入 `importedItems`+`tenderRevisions`；`/v1/me capabilities` 四布尔；`attachmentsVersion` 账号根前缀允许。
+- **其它已定**：`archiveOverride` 不向普通用户展示；`version`/`contentVersion`/`attachmentsVersion`/`revision` 分工；`status.note` 本地 4000 预校验；批注列表/详情无 ETag；解析完成 bump 重下载不回退；`428` 带 current 按 409 合并。
 
-### 待确认（仅剩非阻塞/等平台新 commit）
+### 仅余待确认 / 需平台澄清（1 条契约内部不一致 + 运维门禁）
 
-1. **生产数据量 113 SSH 只读补核（非阻塞本稿；上线/开 sweep 门禁）**：PlatformOwner 已实核测试环境（`radar_tender` 369 行等，按 10 万行余量设计）；正式上线前仍按契约 §10.1 完成生产只读补核 + `radar_sequence`/10 万行 delta 压测后再开 sweep。桌面常量（`limit=100`、前台 60s/定时 5min）可调。
-2. **等 PR #73 新 commit 核对**：见 A-1 列出的 6 项精确字段/边界（capabilities、snapshot、`importedItems`+`tenderRevisions`、428 current、时间偏移/`deadlineTo` 边界、`SYNC_TOKEN_INVALID` 附件字节），本文已按平台邮件/B 系列裁定给出兼容实现与假设，不猜实现值。
+1. **契约内部不一致（需平台澄清，不阻塞桌面双码兼容）**：`contract-v1.md` §3.0-7/§4 冻结的通用校验顺序为「④ 删除/归档检查（TENDER_ARCHIVED）→ ⑤ If-Match revision 不等（REVISION_CONFLICT）」，但 §3.1 #9（`POST /v1/tenders/:id/analyses`）写「带 If-Match 不等 REVISION_CONFLICT 优先于归档检查」。桌面本地已先禁归档行新分析（不发请求）；若旧 UI 仍发，对两种返回（`REVISION_CONFLICT`/`TENDER_ARCHIVED`）都走各自冲突卡，不依赖服务端优先级；建议平台在契约 v1.2 统一一处措辞（列 §11.4 #1）。
+2. **生产只读补核 + 10 万行压测硬门禁（运维，非桌面设计阻塞）**：按契约 §10.2 / platform-design §10.3/§11，开启 sweep/上生产前完成生产 113 只读补核与 `radar_sequence`/10 万行 delta+首次全量压测，期间 `RADAR_ARCHIVE_SWEEP=off`。桌面同步常量（limit=100、前台 60s/定时 5min）可调。
 
 ---
 
@@ -149,7 +144,7 @@
 |---|---|---|---|
 | Electron main（新 `RadarLifecycleService`） | 进程内服务 + IPC/local actions | 账号边界、同步协调、delta 页循环、token 提交、写后缓存回填、附件缓存索引清理、跨窗口事件 | 平台 userId/票/keyring 只在主进程（`platform-session.ts:471-473,33`；`runtime.ts:293`）；渲染层拿不到 userId（`api-types.ts:584-618`）；同步要跨雷达面板卸载与多窗口存活；网络头 `authorization/idempotency-key` 由主进程组装（`external-service.ts:617-620`） |
 | 主进程 SQLite `<dataDir>/radar-lifecycle.db` | `%LOCALAPPDATA%/SparkiiDesktop/data`（`paths.ts:11-18`；`main/index.ts:239` `SPARKII_DATA_DIR` 可覆盖） | 团队商机快照、revision/归档字段、每窗口 syncToken、tombstone、团队批注缓存、附件缓存索引 | 云缓存是可重建数据，量级是 500+ 商机×字段+批注；需要按 revision/archiveState 查询、事务交换 generation、容量清理；仓库已有 `better-sqlite3` 用法（`runtime.ts:274-275`；`chat-session-store.ts:1-2`）；避免 `agent-data` 单文件 8MB 上限与逐文件递归删除（desktop-spike §3.3/§4.2） |
-| agent-data（用户数据） | `<dataDir>/agent-data/tender-radar/<principal=OS用户>/personal/`（`agent-data-service.ts:88-105`；`ipc.ts:333-352`；`runtime.ts:455`） | 旧桶 `store.json`（`manual/shared/overlays/privacy/privacyRevision/privacyState/isolatedSessions`）；新账号桶 `accounts/<accountKey>/store.json`（`manual/overlays/annotationDrafts`，**不含 `shared`/`privacy` 复制**）；`account-migration.json`；本机手动附件 | 用户创作数据必须跨缓存重建/账号切换离线保留；沿用现有 `AgentDataService.mutate` 原子写与审计/fenced 保护（`tender-radar-personal-store.ts:240-252`；`agent-data-service.ts:165-173`）；`privacyRevision` 被会话守卫读取（`external-service-registration.ts:38-49`）不能按账号重置；`shared` 只留旧桶（契约 §9.1） |
+| agent-data（用户数据） | `<dataDir>/agent-data/tender-radar/<principal=OS用户>/personal/`（`agent-data-service.ts:88-105`；`ipc.ts:333-352`；`runtime.ts:455`） | 旧桶 `store.json`（`manual/shared/overlays/privacy/privacyRevision/privacyState/isolatedSessions`）；新账号桶 `accounts/<accountKey>/store.json`（`manual/overlays/annotationDrafts/shared(新)`；**不含 `privacy`、不复制旧桶 `shared`**）；`account-migration.json`；本机手动附件 | 用户创作数据必须跨缓存重建/账号切换离线保留；沿用现有 `AgentDataService.mutate` 原子写与审计/fenced 保护（`tender-radar-personal-store.ts:240-252`；`agent-data-service.ts:165-173`）；`privacyRevision` 被会话守卫读取（`external-service-registration.ts:38-49`）不能按账号重置；旧 `shared` 留旧桶不迁移、新 `shared` 可入账号桶（契约 §9.1） |
 | agent-data（附件字节） | `<dataDir>/agent-data/tender-radar/<principal>/radar-cache/accounts/<accountKey>/attachments/<tenderId>/v<attachmentsVersion>/<attId>.<ext>` | 团队附件字节（≤2MB 现有上限：`index.tsx:1366`） | 现有缓存已在 agent-data（`index.tsx:1353-1373`）；账号级根目录使相对键 `<tenderId>/v<attachmentsVersion>/<attId>.<ext>` 与契约字面一致（BLOCK 14）；沿用 fenced 读写，主进程新增索引/清理调用 `agentDataDelete`（`ipc.ts:403-410`） |
 | 渲染层内存 | 现有 React state（`index.tsx:141-179`） | 当前列表投影、选中项、筛选/搜索态、弹窗、编辑缓冲 | 临时 UI 态；不把同步真相放渲染层，避免重挂丢失/多窗口不一致 |
 
@@ -261,7 +256,7 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
 <dataDir>/agent-data/tender-radar/<principal=OS用户名>/
   personal/store.json                         # 旧桶 = 'local'（原样保留；shared/privacy 唯一所在）
   personal/account-migration.json             # {decidedFor, at, decision, fromStoreAt}
-  personal/accounts/<accountKey>/store.json   # 账号桶（manual/overlays/annotationDrafts；无 shared/privacy）
+  personal/accounts/<accountKey>/store.json   # 账号桶（manual/overlays/annotationDrafts/shared(新建)；privacy 仍仅旧桶）
   personal/attachments/...                    # 本机手动附件（随所属桶保存）
   privacy/epoch.json, privacy/sessions/*.json # OS principal；不按账号重置（契约 §9.11）
   radar-cache/accounts/<accountKey>/attachments/... # 团队附件字节（BLOCK 14，§7）
@@ -285,10 +280,10 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
 
 | 数据 | 存储文件 | 说明 |
 |---|---|---|
-| 账号桶 `manual` / `overlays` / `annotationDrafts` | `personal/accounts/<accountKey>/store.json`；`accountKey='local'` 时即旧桶 `personal/store.json` | 按账号隔离；不复制旧桶 `manual/overlays` 到账号桶（除非用户迁移确认时显式复制批注/manual） |
-| 旧桶 `shared`（含密封联系人 ref、`privateId` 映射、批注 sidecar） | 仅旧桶 `personal/store.json` | **永不得复制进账号桶**；任何账号清理/重建不动它；`archiveShared`/`contact.delete` 只操作旧桶 `shared` |
+| 账号桶 `manual` / `overlays` / `annotationDrafts` / `shared`（新账号新建的 shared） | `personal/accounts/<accountKey>/store.json`；`accountKey='local'` 时即旧桶 `personal/store.json` | 按账号隔离；不复制旧桶 `manual/overlays` 到账号桶（除非用户迁移确认时显式复制批注/manual）；`shared` 仅存本账号新建的共享 sidecar（契约 §9.1 允许新账号桶含新建 shared） |
+| 旧桶 `shared`（含密封联系人 ref、`privateId` 映射、批注 sidecar） | 仅旧桶 `personal/store.json` | **不迁移、不复制**，旧桶原样保留；旧 shared 在合并视图只读可见/可认领（显式确认后复制到当前账号桶 shared，旧桶字节不变）；任何清理/重建不动它；`contact.delete` 两边都扫 |
 | `privacy` / `privacyRevision` / `privacyState` / `isolatedSessions` | 仅旧桶 `personal/store.json` 顶层 | OS principal 级；不按账号重置；会话隔离守卫读取路径不变（`external-service-registration.ts:38-49`） |
-| `personal.load` 返回合并视图 | 只读聚合（不写盘） | = 当前账号桶 `{manual, overlays, annotationDrafts}` + 旧桶 `{shared, privacy, privacyRevision, privacyState, isolatedSessions}`（`accountKey='local'` 时同一份旧桶）。账号桶文件内不存在 `shared/privacy` 字段；即使旧文件里有也忽略不读 |
+| `personal.load` 返回合并视图 | 只读聚合（不写盘） | = 当前账号桶 `{manual, overlays, annotationDrafts, shared(新)}` + 旧桶 `{shared(legacy, 标 origin/legacy 只读), privacy, privacyRevision, privacyState, isolatedSessions}`（`accountKey='local'` 时同一份旧桶）。账号桶不含 `privacy` 字段；旧 shared 记录在内存视图中带 `legacy:true`（不写盘、不改旧桶） |
 
 **主进程写 action 路由表（全部 `personal.*` 与草稿 action 按数据归属落文件）**：
 
@@ -298,24 +293,25 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
 | `personal.manual.save` / `personal.status` / `personal.contact.delete`（manual 部分） | 当前账号桶（或 local 桶） | 手动商机按账号隔离；`contact.delete` 先删当前桶 manual 的 sealed refs，再删旧桶 shared 的 refs（两边都扫，命中的同一 principal sealed ref 去重后删） |
 | `personal.notes.set` / `personal.notes.save`（模型工具） | 当前账号桶（或 local 桶） | `overlays` 落当前桶；`PersonalNote` additive 字段两层归一化放行；仍 `containsContactData` 拦截 |
 | `radar.annotation.draft.save` / `radar.annotation.draft.delete` | 当前账号桶（或 local 桶） | 见 §2.4/§6.6 校验与原子规则；身份 unconfirmed 拒绝 |
-| `personal.archive`（`archiveShared`） | **跨两文件但 `shared` 只写旧桶**：旧桶写 `shared` + 当前桶删 `manual` 并移动 `overlays` | 顺序：① 校验当前桶 manual 存在；② 旧桶 `mutate` 幂等写入 `shared`（key privateId+tenderId）；③ 当前桶 `mutate` 删除 manual、把 `overlays[privateId]` 合并到 `overlays[tenderId]`；②成功③失败时重试可幂等完成（旧桶记录已存在、manual 仍在），不丢数据；绝不往账号桶写 `shared` |
-| `personal.contact.delete` | 旧桶 `shared` + 当前桶 `manual` | sealed ref 清理后同步移除旧桶 shared 的 `contact`/记录引用和当前桶 manual 引用；任一文件失败不静默，返回错误并保留未删部分，UI 可重试 |
+| `personal.archive`（`archiveShared`） | 当前账号桶（`shared` 新记录 + 删 `manual` + 移动 `overlays`）；`accountKey='local'` 时同一旧桶 | 账号模式：同一账号桶文件内原子 `mutate`（写 shared、删 manual、移动 overlays[privateId]→overlays[tenderId]）；local 模式写旧桶；**旧桶 legacy shared 不动** |
+| `personal.archive.claim`（旧 shared 认领，可选但设计提供 APP 内入口） | 旧桶只读 + 当前账号桶 `shared` | 显式 ConfirmModal（复制不移动）：把选中的旧 shared 记录（含 sealed contact ref/privateId 映射/本地批注 sidecar）复制到当前账号桶 `shared`；若当前账号已有同 `privateId/tenderId` → 冲突跳过；旧桶字节不变；失败回滚保留旧桶/不写半成品 |
+| `personal.contact.delete` | 当前账号桶 `manual` + `shared` + 旧桶 `shared` | sealed ref 清理后同步移除当前账号桶 manual/shared 与旧桶 legacy shared 的 `contact`/记录引用；任一文件失败不静默，返回错误并保留未删部分，UI 可重试 |
 | `personal.privacy.prepare` / `commit` / `recover` | 仅旧桶顶层 | 不按账号重置；会话隔离守卫行为不变 |
-| `personal.archive` 的 `shared` 读取/删除 | 仅旧桶 | 账号切换后旧 `shared` 仍可读（旧桶合并视图）；**两账号不串 shared = 账号桶不含 shared、不产生第二份 shared 副本、账号 A 的 manual/overlays/drafts 不进入账号 B 视图** |
+| `personal.load` 的 shared 合并 | 只读合并 | 账号视图返回当前账号桶新 shared + 旧桶 legacy shared（标 `legacy:true`）；账号切换后旧 shared 仍可读/可认领；两账号不串 = 账号 A 的 manual/overlays/drafts/新 shared 不出现在账号 B 视图（B 仅看到旧桶 legacy shared 只读） |
 
 **迁移与旧桶**：
 
-- **旧桶归属**：旧 `personal/store.json` 保持为 `local` 桶，不删除不移动；`shared` 留在旧桶，任何清理/重建不动（契约 §9.1）。
+- **旧桶归属**：旧 `personal/store.json` 保持为 `local` 桶，不删除不移动；旧 `shared` 留在旧桶不迁移，任何清理/重建不动（契约 §9.1）；新账号桶新建的 `shared` 只放当前账号桶。
 - **首次登录 APP 内迁移确认**（契约 §9.2，禁止原生弹窗）：登录成功且旧桶存在 `overlays` 或 `manual` 且 `account-migration.json` 无当前 `decidedFor` 时弹一次 `ConfirmModal`（`radar-forms.tsx:87-89`/`shared/feedback`）：
   - 文案：`这台电脑上有 {N} 条本机批注、{M} 条手动商机。要把它们复制到当前账号 {email} 吗？原数据仍保留在本机，复制失败不会删除原数据。`
   - 选项：主按钮 `归属到当前账号`（**只复制** `manual`/`overlays`/`annotationDrafts` 到 `accounts/<accountKey>/store.json`，**不复制 `shared`/`privacy`**；原 `local` 桶不动；随后按 §6.4 导入可见商机批注，不导入 manual 商机批注）；次按钮 `仅本机保留`（不复制；账号桶初始为空；旧桶仍只在 `local` 视图/认领入口读取）。
   - 关闭/Esc 视为未决定：不写 `decidedFor`，下次再问；点击后写 `account-migration.json` `{decidedFor, at, decision:'claim_to_account'|'local_only'}`；旧桶为空直接写 `'empty'`。复制失败保留旧桶、不写 `decidedFor`，常驻错误卡 `复制失败，本机数据未变` + `重试`。
 - **账号桶字段（归一化放行清单，含 BLOCK 15）**：
-  - `manual`, `overlays`, `annotationDrafts`；`privacy?`/`isolatedSessions` 仅旧桶（账号桶 schema 不含，读到也忽略）。
-  - `annotationDrafts`: `Record<tenderId, { annotationId?: string; body: string; updatedAt: string; baseRevision: number }>`：必须加入主进程 `LocalStore`/`parseLocalStore`、`cleanNotes` 同级校验器 `cleanAnnotationDrafts`、渲染层 `PersonalStoreData` 类型与 `normalize`，以及 `personal.load`/所有写 action 的保留清单。校验规则：键 `tenderId` 满足 `safeLocalId`（同现有 safe id 字符集/长度，不合法整条丢弃）；`body` 字符串且 Unicode 码点数 1..20000（trim 后空串视为删除该草稿，不落盘）；`baseRevision` 非负安全整数（缺省 0）；`updatedAt` 字符串 RFC3339（不合法丢弃该条）；`annotationId` 若存在须 safe id；最多 1000 条（超限拒绝写并返回 `INVALID_ARGS`）；沿用隐私拦截 `containsContactData(body)`（与 `personal.notes.set` 一致，命中返回 `CONTACT_DATA_DENIED`，保留旧草稿不变）。原子保存：`radar.annotation.draft.save` 在主进程 `personal.mutate(当前桶)` 内一次事务 upsert 单键（`tenderId` 为键，同键覆盖），返回合并视图；`radar.annotation.draft.delete` 一次事务删键；两个 action 在 `identity_unconfirmed` 时拒绝。
+  - `manual`, `overlays`, `annotationDrafts`, `shared`（新账号新建）；`privacy?`/`isolatedSessions` 仅旧桶（账号桶 schema 不含，读到也忽略）。
+  - `annotationDrafts`: `Record<tenderId, { annotationId?: string; body: string; updatedAt: string; baseRevision: number }>`：必须加入主进程 `LocalStore`/`parseLocalStore`、`cleanNotes` 同级校验器 `cleanAnnotationDrafts`、渲染层 `PersonalStoreData` 类型与 `normalize`，以及 `personal.load`/所有写 action 的保留清单。校验规则：键 `tenderId` 满足 `safeLocalId`（不合法整条丢弃）；`body` 字符串且 Unicode 码点数 1..20000 **且 UTF-8 字节数 ≤80000**（trim 后空串视为删除该草稿，不落盘）；`baseRevision` 非负安全整数（缺省 0）；`updatedAt` 字符串 RFC3339（不合法丢弃该条）；`annotationId` 若存在须 safe id；最多 1000 条（超限拒绝写并返回 `INVALID_ARGS`）；沿用隐私拦截 `containsContactData(body)`（与 `personal.notes.set` 一致，命中返回 `CONTACT_DATA_DENIED`，保留旧草稿不变）。原子保存：`radar.annotation.draft.save` 在主进程 `personal.mutate(当前桶)` 内一次事务 upsert 单键（`tenderId` 为键，同键覆盖），返回合并视图；`radar.annotation.draft.delete` 一次事务删键；两个 action 在 `identity_unconfirmed` 时拒绝。
   - `PersonalNote` 扩展（可选 additive，旧记录无字段照常读）：`platformNoteId?: string`、`syncState?: 'local'|'imported'|'skipped'`、`skipReason?: string`、`importedAt?: string`；`anchor?`/`basedOn` 保留本地。渲染层 `surface/personal-store.ts:123-146` 与主进程 `tender-radar-personal-store.ts:208-223` 必须同时放行 `annotationDrafts` 与上述字段。
 - **视图快照清理**：`TenderRadarViewSnapshots` 在账号切换/登出时 `clearPrincipal`（`tender-radar-local-actions.ts:120`；TTL/上限 `tender-radar-view-snapshot.ts:60-62`）。
-- **验收断言（BLOCK 3/15）**：账号切换后旧 `shared` 联系人仍可读（合并视图）；账号 A 的 `manual/overlays/annotationDrafts` 不出现在账号 B 视图；两个账号桶文件都不含 `shared` 字段；`privacyRevision/privacyState` 在切换/登出后不变；草稿 save→重新 load→仍在→发布成功删除；非法草稿字段不落盘且旧值不变；含联系人草稿被拒且旧草稿不变。
+- **验收断言（BLOCK 3/15，按 v1.1 shared 口径更新）**：账号切换后旧 `shared` 联系人仍可读（合并视图 legacy 只读）；新账号 `archiveShared` 只写当前账号桶 `shared`，不写/不复制到旧桶；旧 shared 认领只能显式复制到当前账号桶且旧桶字节不变/冲突跳过；账号 A 的 `manual/overlays/annotationDrafts/shared(新)` 不出现在账号 B 视图（B 仅见 legacy shared 只读）；`privacyRevision/privacyState` 在切换/登出后不变；草稿 save→重新 load→仍在→发布成功删除；非法草稿字段不落盘且旧值不变；含联系人草稿被拒且旧草稿不变。
 
 ### 2.4 批注本地存储与草稿
 
@@ -323,7 +319,7 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
 |---|---|---|
 | 本机私有批注 | 旧桶/账号桶 `overlays`（`Record<tenderId, PersonalNote[]>`） | 现有 `model.ts:53-60`；新字段 additive（§2.3）；仅本机可见，`containsContactData` 仍拦截（`surface/personal-store.ts:273-275`；`tender-radar-personal-store.ts:212`） |
 | 团队批注缓存 | 主进程 SQLite `radar_annotation_cache` | 从 `GET /v1/tenders/:id/annotations` 拉取，记录 `tender_revision`；只作展示与离线只读，不是真源 |
-| 批注草稿 | 当前账号桶（或 local 桶）`annotationDrafts[tenderId]` | 输入后 400ms 去抖保存；`radar.annotation.draft.save` 主进程 `personal.mutate` 原子 UPSERT；成功发布/保存后 `draft.delete`；失败/冲突/离线保留；账号切换按桶隔离；缓存重建不触碰；字段校验与 `containsContactData` 隐私拦截、Unicode 码点≤20000（§2.3、§6.6） |
+| 批注草稿 | 当前账号桶（或 local 桶）`annotationDrafts[tenderId]` | 输入后 400ms 去抖保存；`radar.annotation.draft.save` 主进程 `personal.mutate` 原子 UPSERT；成功发布/保存后 `draft.delete`；失败/冲突/离线保留；账号切换按桶隔离；缓存重建不触碰；字段校验与 `containsContactData` 隐私拦截、Unicode 码点 1..20000 且 UTF-8 ≤80000 字节（§2.3、§6.6） |
 | 导入映射 | `PersonalNote.platformNoteId/syncState/skipReason/importedAt` | 落在用户桶；批注正文 `createdAt` 保留原值；`sourceLocalId = note.id` 不改写 |
 
 ### 2.5 附件缓存目录与索引
@@ -335,7 +331,7 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
 
 ### 2.6 标书项目 `source.accountId` / `snapshot`（owner 已拍板：平台账号资产；详见 §8）
 
-- `ProjectSource`（`apps/desktop/shared/bid-project/project-store.ts:48-53`）扩展：`accountId?: string`、`snapshot?: { title: string; buyer?: string; deadline?: string; contentVersion?: number; fetchedAt: number }`（B9 建议形状，等 PR #73 新 commit 核对精确可选性；`fetchedAt` epoch ms、`buyer` 取原始 purchaser、`deadline` 存平台 RFC3339 原值、`contentVersion` 为公告内容版本；旧项目缺字段/非法值按缺失处理，不编造；平台不解析/校验/回传）。
+- `ProjectSource`（`apps/desktop/shared/bid-project/project-store.ts:48-53`）扩展：`accountId?: string`、`snapshot?: { title: string; buyer?: string; deadline?: string; contentVersion?: number; fetchedAt: number }`（**contract v1.1 §9.15 冻结**：`fetchedAt` epoch ms；`deadline` RFC3339 带偏移，空值省略/null 由桌面归一化统一；`buyer` 取原始 purchaser；`contentVersion` 为公告内容版本；`title` 原值不截断；旧项目缺字段/非法值按缺失处理，不编造；平台不解析/校验/回传）。
 - 读取归一化 `normalizeSource`（`:171-180`）与主进程 `sourceTag`（`chat-session-titles.ts:170-183`）必须保留两字段（round-trip）；缺 `accountId` 的有效归属为 `'local'`（待认领）。
 - `project.json` 继续存 `<documents>/Sparkii/workspaces/bid-writing/<workspaceKey>/project.json`（`apps/desktop/electron/main/workspace.ts:36-45`）；旧文件不自动改写，只有用户确认认领才原子写 `accountId`（§8.5）。
 
@@ -392,7 +388,7 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
    - 首请求 `GET /v1/tenders/delta?archiveState=all&limit=100`（`since` 省略/空）；增量带 `since=syncToken`。
 3. 每页响应 `{items, removed, nextCursor, hasMore, syncToken}`：
    - 在一个 SQLite 事务里按 `id` + `revision` upsert `items`（仅当 `入参 revision >= 现有 revision`）；**任何 `items` upsert 成功后同事务 `DELETE FROM radar_tender_removed WHERE account_key=? AND id=?` 并置 `hidden=0, hidden_reason=NULL`（BLOCK 5）**；**列表/delta item 仅含列表字段，upsert 时将 `detail_revision=NULL`（BLOCK 1，除非同事务能证明 payload 是完整详情）**；写入当前 target `generation`；按 `removed` 更新/移除/tombstone（§3.4，先做未知名幂等忽略）；**不写 `sync_token`**。
-   - **首次全量防御（待契约确认，§11.4 #1）**：首次全量直到首个 `hasMore=false` 前，即使响应出现 `removed`（若平台未修多页首轮语义），一律忽略不删除/不写 tombstone，并记诊断日志；依赖契约保证首轮 `removed=[]`。
+   - **首次全量 `full:true`**：`since` 缺省/空等价于 `r=0, full:true`；多页每页 `nextCursor` 保留 `full:true`，直到 `hasMore=false` 才给 `syncToken`（`full:false` + 水位）；首次全量全程 `removed=[]`（平台已修多页首轮语义，contract §6.1/§6.2）。客户端防御仍保留：`full=true`/首次全量直到首个 `hasMore=false` 前若收到非空 `removed`，一律忽略不删行/不写 tombstone 并记诊断；只有 `syncToken` 且 `full:false` 才进入增量模式。
    - `hasMore=true`：下一页用 `since=response.nextCursor`；继续循环；`syncToken` 字段忽略（首次为 null / 增量为旧 token 回显，契约 §3.1#2）。
    - `hasMore=false`：在**同一事务**提交本页并 `UPDATE radar_sync_state SET sync_token=response.syncToken, last_synced_at=now, last_full_sync_at=(首次?now:保留), rebuilding=0, last_error_code=NULL`；若本次为首次全量，同事务删除 `radar_tender WHERE account_key=? AND generation < newGen`（旧 committed/prior partial 幽灵行）。只有这里能改持久化 token 并解除 rebuilding。
    - 若页数上限保护 `MAX_PAGES=1000` 触发：按失败处理，不写 token/不清 rebuilding，显示明确错误（不静默截断；下次重试新 generation 清场）。
@@ -416,17 +412,17 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
 | `band_reject` | `radar_tender.hidden=1, hidden_reason='band_reject'`；写 `radar_tender_removed(reason='band_reject', last_title)` 供「含归档/已移除」提示；不删 payload；**后续若作为 item 恢复（非 reject）：upsert 清除 tombstone + `hidden=0, hidden_reason=NULL`** | 默认列表不再显示；移除提示文案「匹配度变为不推荐，已移出默认列表」；不算删除，不显示「内容已下线」；恢复后提示条计数减 1 |
 | `unknown`（未来新增） | 若 id 在缓存中存在：移出默认列表并写 tombstone `reason='unknown'`（保留 payload 以便回滚），显示中性「已从平台列表移除（原因未识别）」；若不在缓存：**幂等忽略**（不写 tombstone，不报错） | 契约 §6.5：对未知 id 必须幂等忽略；日志记录 code/reason 供诊断 |
 
-补充：`removed` 的条目与 `items` 共享 revision 窗口；同一页先 upsert items（含清 tombstone）再处理 removed。PlatformOwner 已定：单桶 `archiveState=all` 合法；`removed` 的 `archived`/`unarchived` 在单桶下不发生，本表保留二者用于未来独立 `active`/`archived` 窗口。**owner 最新拍板：sweep 排除 `band=reject` 改命中 30（与旧契约冻结 37 不同，以 owner 最新为准）；桌面不依赖归档扫描数量，只按 response `archiveState/archiveReason` 展示；21 行历史 `deadline_passed excluded` 保持 excluded。**
+补充：**removed 原因优先级冻结（contract §6.5/R-18）：`deleted` > `excluded` > `archived`/`unarchived`（离开当前 archiveState 窗口）> `band_reject`；一行只产出一个 reason。** `removed` 条目与 `items` 共享 revision 窗口；同一页先 upsert items（含清 tombstone）再处理 removed。单桶 `archiveState=all` 合法；单桶下不产生 `archived`/`unarchived` removed，本表保留二者供未来独立窗口。sweep 排除 `band=reject`（测试库命中 30）；21 行历史 `deadline_passed excluded` 保持；桌面只按 response `archiveState/archiveReason` 展示。
 
 ### 3.5 `SYNC_TOKEN_INVALID` 与权限收回恢复（BLOCK 13）
 
-**400 `SYNC_TOKEN_INVALID`（契约 §6.1、§4；清缓存口径待 PR #73 新 commit 确认，§11.4 #4）：**
+**400 `SYNC_TOKEN_INVALID`（契约 §6.1、§4、§6.4、§9.2）：**
 
-1. 不重试旧 token（禁止循环）；`RadarSyncCoordinator` 原子清该账号的云端缓存：`sync_token=NULL`、`radar_tender`/`radar_annotation_cache`/`radar_tender_removed` 该账号行清空（`radar_tender_removed` 属可重建云端缓存，一并清）、`sync_state.rebuilding=1`、generation 按 §3.3 新目标递增；**不触碰**用户桶（`manual/shared/overlays/annotationDrafts`）、`project.json`、`privacy/*`、旧桶；附件字节暂不批量删（版本化内容缓存，按 R-19/平台待确认口径；孤立项由 §7 清理策略回收，`deleted/excluded` 已在 §3.4 清；若平台新 commit 要求一并清附件字节，按新契约改为清当前账号附件字节/索引）。
+1. 不重试旧 token（禁止循环）；`RadarSyncCoordinator` 原子清该账号的**云端元数据缓存**：`sync_token=NULL`、`radar_tender`/`radar_annotation_cache`/`radar_tender_removed`（属元数据缓存）/`radar_attachment_cache` 索引该账号行清空、`sync_state.rebuilding=1`、generation 按 §3.3 新目标递增；**不触碰**用户桶（`manual/shared/overlays/annotationDrafts`）、`project.json`、`privacy/*`、旧桶；**附件字节不强制删**（按 `attachmentsVersion` 键可重新命中；孤立字节由 §7.2 配额清理回收；`deleted/excluded` 清字节在 §3.4）。
 2. 渲染层保留上一份内存快照继续显示，标固定状态条 `正在重建本地缓存…`（`StatusSlot`），不清屏、不把旧数据冒充最新；状态条可带 `详情` 看最后一次同步时间。
 3. 立即执行一次**首次全量**（`since` 省略）多页 drain；只有 `hasMore=false` 写新 token、`rebuilding=0`；成功后广播全量快照替换，旧内存快照丢弃；失败保留空缓存 + 旧内存快照仅本次会话可见，常驻错误卡（手动 `重试`，最多 2 次自动退避重试：30s、2min；禁止无限循环）。
 4. 重建可重入：再次收到 `SYNC_TOKEN_INVALID` 仍按上述流程，不叠加并发（single-flight）。
-5. **平台迁移/滚动与回滚（B11/C18）**：平台上线/迁移顺序要求先停旧写副本或整批切新 + 修复 `revision=0` 行后再开放桌面 0.1.8；若平台因 repair/密钥轮换使 token 失效，桌面按本流程首次全量重建；旧客户端不推送 delta；桌面不缓存跨平台升级的旧 token/旧详情断言。
+5. **平台迁移/滚动与回滚（B11/C18）**：平台上线/迁移顺序要求先停旧写副本（单写者切换）→ repair `revision=0` 行 → 递增 `sync.token.version` 使旧 token 失效后再开放桌面 0.1.8；桌面收到 `SYNC_TOKEN_INVALID` 按本流程清元数据缓存+首次全量重建，不缓存跨平台升级的旧 token/旧详情断言；回滚后再升级同样 repair + 强制全量；平台不会把恢复权限前的旧 token 判无效（客户端自行清 token 后发无 since 首次全量）。
 6. **旧接口忽略 gate 的说明**：§5.4 的 gate 是桌面本地防重复提交，不依赖旧接口服务端幂等；网络失败后的旧写重试必须先刷新确认。
 
 **403 `FORBIDDEN` / `ACCESS_DISABLED`（契约 §6.3，BLOCK 13）：**
@@ -478,7 +474,7 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
   3. 新账号从自己的桶读缓存/首次全量；绝不显示上一账号的 `manual/shared/overlays`/附件缓存（契约 §8.4 #7）。
 - **登出**（`platform-session.ts:848-890` 现状只清票/settings）：
   - 主进程收到登出/live→loggedOut：停止同步；清当前账号的可重建云缓存（`radar_tender`/`radar_annotation_cache`/`radar_tender_removed`/`radar_sync_state` 该账号行 + 该账号附件字节与索引，契约 §9.4「账号登出/切换清该账号缓存」）。
-  - 用户数据（账号桶 + 旧桶 `manual/shared/overlays/annotationDrafts`）**不删除**但不可见；重新登录同账号可恢复；其他账号/未登录看不到（未登录只读 `local` 旧桶；旧 `shared`/`privacy` 按 §2.3 合并视图规则：只读旧桶，不复制进账号桶）。显式「同时清除本机数据」才删账号桶（本设计留设置入口，P1 不新增 UI 也可通过登出后手动清理；列 §11.3 可选）。
+  - 用户数据（账号桶 + 旧桶 `manual/shared/overlays/annotationDrafts`）**不删除**但不可见；重新登录同账号可恢复；其他账号/未登录看不到（未登录只读 `local` 旧桶；旧 `shared` 留旧桶、新 `shared` 在账号桶，旧 `shared` 按 §2.3 合并视图只读可见/可显式认领；`privacy` 只读旧桶）。显式「同时清除本机数据」才删账号桶（本设计留设置入口，P1 不新增 UI 也可通过登出后手动清理；列 §11.3 可选）。
   - 旧桶 `local` 始终保留（契约 §9.1）；`privacy/epoch.json`、`privacy/sessions/*`、`privacyRevision` 保留在 OS principal 不按账号重置（契约 §9.11；`external-service-registration.ts:24-25,38-49`）；`TenderRadarViewSnapshots` 清空（`tender-radar-local-actions.ts:120`）；**登出/切换同时清理所有无归属旧附件路径 `radar-cache/attachments/<tenderId>/...`（BLOCK 14）**。
 
 ---
@@ -510,13 +506,13 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
 | 403 `ACCESS_DISABLED` | 部署关闭客户端接入 | 沿用现状提示（`api-client.ts:90-91`），不重试 | 否 |
 | 403 `CLIENT_UPGRADE_REQUIRED` | 旧客户端导出签发被拒 | 沿用现状提示升级（契约 §4） | 否 |
 | 404 `NOT_FOUND` | 不存在/excluded/软删；superseded 附件；已软删批注；不可见 tender 的批注 | 若当前行在缓存中 → 转 tombstone 并显示**内容已下线/不可见**（不是网络错）；若查询前就无缓存 → 空态 `平台已不提供这条商机（已删除或不可见）`；附件 404 → `平台未提供该附件（已下线或已被替换）`；不显示「请检查网络」 | 否 |
-| 409 `REVISION_CONFLICT` | 写 | §5.3 冲突卡：合入 `current`（认领人显示名优先 `current.claimedByName`）+ 至多刷新一次**不带 If-None-Match 的详情（必须 200）**，写 `detail_revision`；保留草稿；不自动重放 | 仅用户重新确认 |
+| 409 `REVISION_CONFLICT` | 写 | §5.3 冲突卡：用 `applyConflictCurrent` 合入 `current`（固定键集，无 `claimedByName`；认领人显示名用本地 `ownerName`，否则「已认领（其他成员）」）+ 至多刷新一次**不带 If-None-Match 的详情（必须 200）**，写 `detail_revision`；保留草稿；不自动重放 | 仅用户重新确认 |
 | 409 `TENDER_ARCHIVED` | 归档行禁止写 | 切归档只读态 + 常驻卡 `这条商机已归档，仅支持结果回填、批注、反馈与导出；本次操作没有提交` | 否 |
 | 409 `TENDER_DELETED` | 新接口/带 If-Match 命中软删 | tombstone + 清附件缓存 + 详情「内容已下线」；已导入项目仍可打开 | 否 |
 | 409 `IDEMPOTENCY_CONFLICT` | 同 key 不同请求 | 常驻错误 `请求标识冲突，本次操作没有提交`；用户重新发起用新 key | 否（不自动） |
 | 409 `CONFLICT`（旧语义） | 已被他人认领/tenderVersion 非当前/不可重试/excluded | 沿用旧提示 `这条商机已被其他人更新，请刷新后重试`（`api-client.ts:315`）+ 刷新一次；不循环 | 否 |
 | 409 `RESULT_NOT_EXPORTABLE` | 分析不可导出 | 沿用现状提示原因（`CODE_COPY` 可扩展） | 否 |
-| 428 `PRECONDITION_REQUIRED` | 新接口缺 If-Match（应是客户端 bug/状态漂移） | 常驻卡 `需要先刷新这条商机再操作`，先刷新详情一次（**不带 If-None-Match，必须 200 写 `detail_revision`**），不自动重发写；记诊断 id；**不合并 `current`（428 按缺失兼容，即使响应携带也忽略）** | 仅用户重新确认 |
+| 428 `PRECONDITION_REQUIRED` | 新接口缺 If-Match（应是客户端 bug/状态漂移；contract v1.1 允许带 `current`） | 常驻卡 `需要先刷新这条商机再操作`；**若带 `error.current` 按 §5.3 用 `applyConflictCurrent` 合并（同 409 形状）并刷新详情至多 1 次（不带 If-None-Match，必须 200 写 `detail_revision`）；无 `current` 则仅刷新详情一次**；不自动重发写；记诊断 id | 仅用户重新确认 |
 | 429 `QUOTA_EXCEEDED` | 配额/预算 | 沿用现状（`api-client.ts:316`；详情已有 quota 文案） | 否 |
 | 429 `RATE_LIMITED` | 频率限制 | 沿用 `操作太频繁了，请稍后重试`；保留输入/缓存 | 退避/手动 |
 | 5xx `SERVICE_UNAVAILABLE`/`INTERNAL_ERROR` 等 | 平台错误 | 状态条/持久错误 `平台服务出错（HTTP 5xx，码），可以稍后重试`；**不冒充网络错误**（现状 `describeFailure` 已区分，`api-client.ts:371-403`）；保留缓存 | 退避/手动 |
@@ -548,7 +544,7 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
 |---|---|---|
 | 认领/取消认领（`radar-detail.tsx:683`） | **禁** | 按钮 disabled + 文本 `已归档 · 不能认领`/`已归档 · 不能取消认领`；`onClick` 受 gate 拦截，请求数 0；tooltip `归档商机仅支持只读查看与结果回填` |
 | 生成/重新生成详评（`:687`） | **禁** | disabled，标题 `已归档商机不能生成新详评`；不发 POST、不扣配额 |
-| 状态选择器（`WhoFollows` `:126` / 下一步 `:695`） | 仅 `won`/`lost` 可选；`new/following/paused` disabled；**仅认领人或管理员（`CanClaimAny`）可成功回填（owner 拍板保持现状，平台不加豁免）** | 选择 `已中标`/`未中标` → 弹 `回填中标结果` 确认（含可选结果说明 ≤4000 字）；选择其它被禁项无反应；文案 `归档商机只能回填中标或未中标结果`；**普通成员对未认领归档行提交时服务端 403：常驻错误卡专属文案 `只有认领人或管理员（可代管理）可以回填这条商机的中标/未中标结果。`，不重试；不加提前提示（renderer 无平台 userId/角色，不做本地角色判断）** |
+| 状态选择器（`WhoFollows` `:126` / 下一步 `:695`） | 仅 `won`/`lost` 可选；`new/following/paused` disabled；**仅认领人或管理员（`CanClaimAny`）可成功回填（owner 裁定 2，平台不加豁免）** | 选择 `已中标`/`未中标` → 弹 `回填中标结果` 确认（含可选结果说明 ≤4000 字）；选择其它被禁项无反应；文案 `归档商机只能回填中标或未中标结果`；**未认领归档行在选项下方固定提示 `只有认领人或管理员（可代管理）可以回填这条商机的中标/未中标结果。`（不做本地角色判断，所有未认领归档行均显示该提示；已认领行仍按 owner/管理员权限提交）**；普通成员提交服务端 403 时用同文案常驻错误卡，不重试 |
 | 取消既有分析（`actions.cancel`；按钮渲染 `radar-detail.tsx:867`） | 允许 | 保留按钮；服务端允许（契约 §7.2） |
 | 提交反馈（`worthwhile`） | 允许 | 保留；成功 toast `感谢反馈，已记录` |
 | 导出简报 / 下载导出 | 允许 | 保留；成功流程不变（`index.tsx:869-884`、`:1581`）；响应回填 revision |
@@ -566,7 +562,7 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
 - `attachment`：`附件更新`（名称/解析状态；superseded 标 `已替换`）；
 - `archived`/`restored`：`商机已归档`/`商机已恢复`（原因/原因文字）；
 - `released`：`已取消认领`；
-- 未知 kind：不丢弃整条，用 `kind` 原值降级 `时间线事件`（修复 `normalize.ts:233-257` 目前只认 `TIMELINE_KINDS` 白名单会吞新事件；`types.ts:293` 联合类型需要扩展）；**旧四类事件 id 保持现有 `version-<id>/claim-<id>/job-<id>/followup-<id>`，新事件用 `annotation:/feedback:/export:/attachment:/audit:/opportunity:` 命名空间；桌面不得解析/重写事件 id，只作为稳定 key 消费（B6）**。
+- 未知 kind：不丢弃整条，用 `kind` 原值降级 `时间线事件`（修复 `normalize.ts:233-257` 目前只认 `TIMELINE_KINDS` 白名单会吞新事件；`types.ts:293` 联合类型需要扩展）；**事件 id 冻结（B6/契约 §2.5）：旧四类保持 `version-<id>`/`claim-<id>`/`job-<id>`/`followup-<id>`；新事件 `claim-release-<id>`/`annotation-<id>`/`feedback-<id>`/`analysis-<id>`/`export-<id>`/`attachment-<id>`/`audit-<id>`/`opportunity-<id>`；桌面不得解析/重写事件 id，只作为稳定 key 消费**；历史仅审计的导出不进入时间线（仅 `radar_export` 台账行投影 `export` 事件）；软删批注 `payload.deleted=true` 仍输出事件。
 - 现状渲染 `buildChangeFeed`/`followersOf`（`radar-detail.tsx:604,695`）需消费新 kind 的 `actorName/payload/edited`；旧事件兼容。
 
 **历史 L3：** 归档行仍可读 `GET /v1/analyses/:id`、导出、文档；只在点击「生成团队详评」时被本地闸门挡住（服务端返回 `TENDER_ARCHIVED` 同样兜底）。
@@ -602,12 +598,12 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
 | 生成分析 | `POST /v1/tenders/:id/analyses` | 可选；带父 tender revision | 既有 24h `radar_idempotency`（例外，按旧语义） | 现有响应 + `revision`/archive 字段；body `tenderVersion` 用 `contentVersion`（数值=现有 `version`），不得用 `revision` | 禁 | `index.tsx:885-951`；已有 `submittingRef` |
 | 取消分析 | `POST /v1/analyses/:id/cancel` | 可选；父 tender revision | 现有 `id('cancel')` | 现有响应 + `revision` | 允许 | `index.tsx:953-981`；已有 `cancelPendingRef` |
 | 反馈 | `POST /v1/analyses/:id/feedback` | 可选；父 tender revision | 现有 `id('feedback')` | 现有 + `feedbackId`（真行 id；旧 `id` 沿用原样）、`revision` | 允许 | `index.tsx:998-1006`；仅 `busy`/`feedbackSent` |
-| 导出签发 | `POST /v1/analyses/:id/export` | 可选；父 tender revision | 可选（桌面带 `id('export')`） | 现有 + `exportId`、`revision` | 允许 | `index.tsx:869-884`；仅 `busy` |
+| 导出签发 | `POST /v1/analyses/:id/export` | 可选；父 tender revision | 可选（桌面带 `id('export')`） | 现有 `{exportId,url,expiresAt}` + 同通用规则全集；`exportId`=真实 `radar_export.id`（string，桌面只当 opaque，不用于下载 URL/校验；下载只用响应 `url`/ticket） | 允许 | `index.tsx:869-884`；仅 `busy` |
 | 共享商机/上传（私有行） | `POST /v1/uploads`、`POST /v1/opportunities` | N/A（新 tender） | 现有固定 key `id('upload')`/`share-${id}` | `revision/archiveState`（opportunities） | 不适用 | `index.tsx:1080-1097`；仅 `busy` |
 | 新增团队批注 | `POST /v1/tenders/:id/annotations` | **强制** | **强制** | 批注对象 + `revision/attachmentsVersion/archiveState/...` | 允许 | 新接口 |
 | 编辑团队批注 | `PATCH /v1/annotations/:id` | **强制**（父 tender revision） | **强制** | 完整批注 + `revision` | 允许 | 新接口 |
 | 软删团队批注 | `DELETE /v1/annotations/:id` | **强制** | **强制** | `{id,deletedAt,revision}` | 允许 | 新接口 |
-| 批量导入本机批注 | `POST /v1/annotations/import` | 不需 | 可选（整批；桌面每批生成 key，长度 1..128） | `{imported,importedItems:[{sourceLocalId,tenderId,id}],skipped,tenderRevisions:[{tenderId,revision}]}`（`tenderRevisions` 待 PR #73 新 commit 核对；若响应仍只有单一 `revision` 按 §11.4 #2 处理） | 允许 | 新接口 |
+| 批量导入本机批注 | `POST /v1/annotations/import` | 不需 | 可选（整批；桌面每批生成 key，长度 1..128） | `{imported, importedItems:[{sourceLocalId,tenderId,id}], skipped:[{sourceLocalId,tenderId?,reason,existingId?}], tenderRevisions:[{tenderId,revision}], revision}`（顶层 `revision` 仅提示不用于父行回填；契约 §3.2#23/B8） | 允许 | 新接口 |
 
 说明：`If-Match` 一律 header，**不进 body**；旧接口 body 键集合不变（contract §8.4 #2）。`Idempotency-Key` 现有连接器已支持 `idempotencyKey` 字段并写入 header（`packages/connectors/src/tender-radar/types.ts:15,25`；`external-service.ts:619`）；**平台裁定 B4：旧接口（除 analyses 24h）忽略 `Idempotency-Key`，桌面旧写不依赖服务端幂等、不自动重试**（§5.4）。`Idempotency-Key` 长度收紧为契约 `1..128` 字符 `[A-Za-z0-9._:-]`（主进程 `validateRequest` `external-service.ts:225-252` 现为 1..200，改为 1..128；超长 400/本地拒绝）。主进程 `exactKeys` 需放行 `note`（现状 `external-service-registration.ts:308` 仅 `['status']`），并校验 `note` ≤4000 字符串；`writeConfirmCopy` 的 status 文案「只改这一个字段」需同步改（`model.ts:1425`）。本地 `status.note` 4000 校验 + 提醒保留（§5.6）。工具写通道的 `If-Match`/`Idempotency-Key` 按方案 A 在主进程注入（§5.7）。
 
@@ -620,7 +616,7 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
 - **legacy 模式**：`target.revision` 缺失时不带 `If-Match`，不显示版本提示；走旧 409/404 语义。
 - **成功回填**：写响应回来（任何成功 2xx）：
   1. 解析 `revision` 与 `attachmentsVersion/archiveState/archivedAt/archiveReason`（契约 §3 通用约定）；若缺（legacy/old response）保持旧逻辑不报错；若回包为单一 `revision`（旧接口/import 多 tender 不确定）**不得把该 revision 写到所有父行**（import 按 `tenderRevisions` 逐项处理，§6.4/§11.4 #2）。
-  2. 主进程缓存 `upsert` 该 id：`payload` 合并响应对象对应字段（claim → `claim`；release → 删 `claim`；status → `followUp`；分析/反馈/导出更新对应状态与父行 revision；批注写同时更新批注缓存与父行 revision/archive 字段），仅当响应 revision ≥ 缓存 revision 时覆盖 revision/归档字段；**除非响应本身是完整详情（如未来详情写接口/明确的完整详情标记），写成功回填一律将 `detail_revision=NULL`（BLOCK 1）**；`annotationCount` 按 §6.2 本地规则更新（仅当 response revision 推进时）。
+  2. 主进程缓存 `upsert` 该 id：`payload` 合并响应对象对应字段（claim → `claim`；release → 删 `claim`；status → `followUp`；分析/反馈/导出更新对应状态与父行 revision；批注写同时更新批注缓存与父行 revision/archive 字段），仅当响应 revision ≥ 缓存 revision 时覆盖 revision/归档字段；**除非响应本身是完整详情（如未来详情写接口/明确的完整详情标记），写成功回填一律将 `detail_revision=NULL`（BLOCK 1）**；**不更新任何列表批注计数字段（P1 无 annotationCount）**；详情/批注 tab 的已加载批注数由批注缓存长度推导（§6.2）。
   3. 广播 `radar-cache-changed`；渲染层 `updateItem`/`replaceSelected` 更新列表与详情，关闭确认模态并清对应草稿（只有成功才清批注草稿）；toast 结果（如 `已认领`/`已更新`/`批注已发布`）。
   4. `ETag` 响应头可选校验与 body revision 一致；不一致仅记日志，以 body 为准。
 - **版本字段口径（已定）**：`revision` 只用于 `If-Match`/`ETag`/delta 与冲突判定；分析请求 `tenderVersion` 取 `contentVersion`（数值等于现有 `version`）；附件缓存键 `attachmentsVersion` 优先、缺字段回退 `v<version>`（§7.1）。保留断言「`tenderVersion != revision`」。
@@ -631,12 +627,12 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
 
 | 错误 | 合并本地行 | 用户看到（文案草案） | 按钮 | 后续 |
 |---|---|---|---|---|
-| 409 `REVISION_CONFLICT` | **主进程共享 `applyConflictCurrent(accountKey, current)`**：用 `error.current` 精确字段（`id/revision/contentVersion/attachmentsVersion/archiveState/archivedAt/archiveReason/deadline/followUpStatus/claimedBy/claimedByName/title/updatedAt/deletedAt`）patch 缓存行与详情展示，写 `detail_revision=NULL`，广播 `radar-cache-changed`；保留本地输入/草稿；触发至多 1 次 `GET /v1/tenders/:id` **不带 `If-None-Match`（必须 200）**补全详情，200 后才写 `detail_revision`；若 404 → 走 deleted | 常驻 `DecisionCard`（`tone=error`）：标题 `这条商机已被其他人更新`；明细 `最新版本 r{current.revision} · 状态 {状态中文} · 认领：{claimedByName 优先；缺键回退短 id /「已认领（其他成员）」；claimedBy 空显示「未认领」} · 更新于 {formatWhen(updatedAt)}`；正文 `你的操作没有提交，输入和草稿已保留。` | `刷新最新`（主动作，重新拉一次不带 If-None-Match 的详情并刷新界面，不自动提交） / `取消`（手动关闭，保留输入） | 用户点 `刷新最新` 后需自己重新点操作/确认（新 `Idempotency-Key`）；**绝不自动重放原请求**；若 current.deletedAt 非空改走 TENDER_DELETED |
+| 409 `REVISION_CONFLICT` | **主进程共享 `applyConflictCurrent(accountKey, current)`**：用 `error.current` 精确字段（`id/revision/contentVersion/attachmentsVersion/archiveState/archivedAt/archiveReason/deadline/followUpStatus/claimedBy/title/updatedAt/deletedAt`；**无 `claimedByName`**）patch 缓存行与详情展示，写 `detail_revision=NULL`，广播 `radar-cache-changed`；保留本地输入/草稿；触发至多 1 次 `GET /v1/tenders/:id` **不带 `If-None-Match`（必须 200）**补全详情，200 后才写 `detail_revision`；若 404 → 走 deleted | 常驻 `DecisionCard`（`tone=error`）：标题 `这条商机已被其他人更新`；明细 `最新版本 r{current.revision} · 状态 {状态中文} · 认领：{claimedBy 空→「未认领」；否则本地已有 ownerName 优先；无则「已认领（其他成员）」，不得渲染 userId 为显示名} · 更新于 {formatWhen(updatedAt)}`；正文 `你的操作没有提交，输入和草稿已保留。` | `刷新最新`（主动作，重新拉一次不带 If-None-Match 的详情并刷新界面，不自动提交） / `取消`（手动关闭，保留输入） | 用户点 `刷新最新` 后需自己重新点操作/确认（新 `Idempotency-Key`）；**绝不自动重放原请求**；若 current.deletedAt 非空改走 TENDER_DELETED |
 | 409 `TENDER_ARCHIVED` | 同上用 `applyConflictCurrent` 置 `archiveState='archived'` 并更新归档字段、清 `detail_revision`；若缺 current 刷新详情 1 次（不带 If-None-Match） | 切归档只读态；常驻 `DecisionCard`：标题 `这条商机已归档`；正文 `归档后仅支持结果回填、追加批注、提交反馈与导出；{动作名}没有提交。`（动作名映射：认领/取消认领/更新状态/生成团队详评/上传附件） | `知道了`（关闭卡，保持只读态） / `返回列表` | 不重试；按 §4.3 禁用对应入口；`won/lost` 回填仍仅 owner/管理员可用 |
 | 409 `TENDER_DELETED`（或旧路径 404） | 调用 `applyConflictCurrent` 标记删除：写 `radar_tender_removed(reason='deleted')`（仅本地已有行）；删 `radar_tender` 行；清附件字节+索引+批注缓存；广播刷新；保留本项目 `project.json` | 详情切「内容已下线」：`这条商机已从平台删除，无法继续操作。已导入的标书项目仍可在本机打开。`；列表移除计数条 +1（仅已有行） | `返回列表` / `打开标书项目（本机）`（若已导入） | 不重试；不假报网络错 |
-| 428 `PRECONDITION_REQUIRED` | **不合并 `current`（428 按缺失兼容，即使响应携带也忽略）**；触发 1 次详情刷新（不带 If-None-Match，200 后写 `detail_revision`）拿最新 revision；不自动重发写 | 常驻卡：标题 `需要先刷新这条商机再操作`；正文 `这次操作没有提交。请刷新最新内容后重新确认。`；记诊断 id（`requestId`） | `刷新最新`（重新拉详情）/ `取消` | 不自动重发写；属于客户端状态漂移，日志上报 |
+| 428 `PRECONDITION_REQUIRED` | **若带 `error.current`（与 409 同形状）用 `applyConflictCurrent` 合并、清 `detail_revision`、广播（同 409）；无 `current` 不合并**；然后至多刷新 1 次详情（不带 If-None-Match，200 后写 `detail_revision`）拿最新 revision；不自动重发写 | 常驻卡：标题 `需要先刷新这条商机再操作`；正文 `这次操作没有提交。请刷新最新内容后重新确认。`；有 `current` 时显示与 409 相同的摘要行（认领显示名按 `current` 规则 fallback）；记诊断 id（`requestId`） | `刷新最新`（重新拉详情）/ `取消` | 不自动重发写；属于客户端状态漂移，日志上报 |
 | 409 `IDEMPOTENCY_CONFLICT` | 无 | 常驻卡：`请求标识冲突，本次操作没有提交。`正文 `请重新发起这次操作。` | `知道了` / `取消` | 不自动；用户重新点击会用新 key |
-| 403 `FORBIDDEN`（非授权/非作者/非 owner/非 owner 回填归档结果） | **动作级，不清缓存/不改 token（与读 GET 403 区分）**；若为批注写且提示非作者，刷新批注列表重算 `canEdit` | 常驻卡：标题 `没有权限执行这次操作`；正文用服务端动作语义：批注 `当前账号无权修改这条批注。`；一般状态/认领 `只有认领人或管理员可以更新这条商机。`；**归档结果回填专属：`只有认领人或管理员（可代管理）可以回填这条商机的中标/未中标结果。`**；其它 `当前账号没有操作团队商机的权限，请联系管理员或切换账号。` | `关闭` | 不重试；**未认领归档行普通成员 403 不重试、不自动重试；本地不加提前提示** |
+| 403 `FORBIDDEN`（非授权/非作者/非 owner/非 owner 回填归档结果） | **动作级，不清缓存/不改 token（与读 GET 403 区分）**；若为批注写且提示非作者，刷新批注列表重算 `canEdit` | 常驻卡：标题 `没有权限执行这次操作`；正文用服务端动作语义：批注 `当前账号无权修改这条批注。`；一般状态/认领 `只有认领人或管理员可以更新这条商机。`；**归档结果回填专属：`只有认领人或管理员（可代管理）可以回填这条商机的中标/未中标结果。`**；其它 `当前账号没有操作团队商机的权限，请联系管理员或切换账号。` | `关闭` | 不重试；**未认领归档行普通成员 403 不重试；选项下方固定提示同专属文案（§4.3）** |
 | 400 `VALIDATION_ERROR` | 无 | 常驻错误条/卡显示人话原因；保留输入 | `关闭` / 改完重试（新 key） | 不自动 |
 | 429 / 5xx / 网络失败 | 无（保留缓存与草稿） | 常驻错误条 `提交失败：{原因}；{下一步}`（例 `平台服务出错（HTTP 503），稍后重试`）；网络失败用离线文案 | `重试`（同一请求体复用同一 `Idempotency-Key`，见 §5.4）/ `关闭` | 自动最多由传输层/退避；不产生第二条提示 |
 
@@ -672,18 +668,18 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
 | 方法与路径 | action | body 白名单/校验 | 必填头 | 目标预检规则 |
 |---|---|---|---|---|
 | `GET /v1/tenders/:id/annotations` | 无（GET） | query `limit`/`cursor`；主进程透传 | 无 | 不预检目标（由服务端裁决 404/403） |
-| `POST /v1/tenders/:id/annotations` | `annotation.create` | `exactKeys(['body','visibility'])`；body 1..20000 码点；visibility 缺省 `team` 只允许 `team` | `If-Match` 强制；`Idempotency-Key` 强制（1..128） | 有 `If-Match`/新接口：预检若 404/TARGET_UNKNOWN 不拦截，放行到服务端返回 428/400/404/409（TENDER_DELETED/REVISION_CONFLICT/…）；本地已禁归档） |
+| `POST /v1/tenders/:id/annotations` | `annotation.create` | `exactKeys(['body','visibility'])`；body 1..20000 码点且 UTF-8 ≤80000 字节；visibility 缺省 `team` 只允许 `team` | `If-Match` 强制；`Idempotency-Key` 强制（1..128） | 有 `If-Match`/新接口：预检若 404/TARGET_UNKNOWN 不拦截，放行到服务端返回 428/400/404/409（TENDER_DELETED/REVISION_CONFLICT/…）；本地已禁归档） |
 | `PATCH /v1/annotations/:id` | `annotation.update` | `exactKeys(['body'])`；body 同新增 | `If-Match` 强制（父 tender revision）；`Idempotency-Key` 强制 | path 无 tenderId：主进程先从 `radar_annotation_cache(accountKey,id)` 反查父 `tender_id`，取 `radar_tender.revision`（或批注缓存的父 revision）做目标复核与 `If-Match` 校验（渲染层传入的 expectedRevision 优先用于冲突捕获）；缓存无该 id 时**不拦截**，放行让服务端按契约返回 404/403/409；不得把预检 404 当最终结果 |
 | `DELETE /v1/annotations/:id` | `annotation.delete` | 无 body（空体/`{}`） | 同上 | 同上从缓存反查父 tender 与 revision（用于目标复核/If-Match）；缓存缺失时放行服务端裁决（或提示刷新，不返回预检 404） |
-| `POST /v1/annotations/import` | `annotation.import` | `items` 1..200；每项 `exactKeys(['tenderId','sourceLocalId','body','createdAt'])`；sourceLocalId 1..128 字符集；body 1..20000；createdAt RFC3339 | `Idempotency-Key` 可选（有则 1..128）；无 If-Match | 不对单条 tender 预检拦截（不可见/已删/排除由服务端逐条 `skipped` 返回；`tenderRevisions`/`importedItems` 回包按 §6.4） |
-| `GET /v1/me` | 无（GET） | 无 | 无 | 能力探测：返回 `capabilities`（精确形状待 PR #73 新 commit）；403/401 按契约处理 |
+| `POST /v1/annotations/import` | `annotation.import` | `items` 1..200；每项 `exactKeys(['tenderId','sourceLocalId','body','createdAt'])`；sourceLocalId 1..128 字符集；body 1..20000 码点且 UTF-8 ≤80000 字节；createdAt RFC3339 | `Idempotency-Key` 可选（有则 1..128）；无 If-Match | 不对单条 tender 预检拦截（不可见/已删/排除由服务端逐条 `skipped` 返回；`tenderRevisions`/`importedItems` 回包按 §6.4） |
+| `GET /v1/me` | 无（GET） | 无 | 无 | 能力探测：返回 `capabilities:{lifecycle,delta,annotations,writeIdempotency}` 四布尔恒出现（contract v1.1 §3.0-8/§3.1#0）；旧服务端无该字段即 legacy；403/401 按契约处理 |
 
-   - **契约优先级与预检规则（BLOCK 8）**：校验/错误优先级按契约 §4：① 401 → ② 428（新接口缺 If-Match）→ ③ 400（If-Match 格式、Idempotency-Key、body/参数）→ ④ 404/409 TENDER_DELETED → ⑤ 409 REVISION_CONFLICT → ⑥ 409 TENDER_ARCHIVED → ⑦ 业务 403/409。**带 `If-Match` 的旧接口和所有新接口：写前 `validateTarget` 遇 404/TARGET_UNKNOWN 不得直接 fail 返回旧的 `TARGET_UNKNOWN`/预检 404**；只要路由/方法/头/body 格式合法，就放行到服务端由服务端按契约返回 404/409 `TENDER_DELETED`/428；若主进程需要本地合成（例如无网络不可发），必须严格按上述优先级（先 If-Match 存在性/格式与 body 校验，再 404/TENDER_DELETED），不得用预检 404 替代 428/409。
+   - **契约优先级与预检规则（BLOCK 8，按 v1.1 §3.0-7/§4 更新）**：① 鉴权/权限/可见性（401/403；有读权限但不可见/不存在 404）→ ② 新接口幂等重放（同键同体返回首次；异体 409 `IDEMPOTENCY_CONFLICT`）→ ③ If-Match 校验：新接口缺 If-Match → 428 `PRECONDITION_REQUIRED`（**可带 `error.current`**）；格式非法 → 400 `VALIDATION_ERROR` → ④ 删除/归档检查：软删（新接口或带 If-Match）→ 409 `TENDER_DELETED`；旧接口无 If-Match 按各端点现状；归档写矩阵 → 409 `TENDER_ARCHIVED`（带 `current`）→ ⑤ If-Match revision 不等 → 409 `REVISION_CONFLICT`（带 `current`）→ ⑥ 业务校验 400/409/403。**带 `If-Match` 的旧接口和所有新接口：写前 `validateTarget` 遇 404/TARGET_UNKNOWN 不得直接 fail 返回旧的 `TARGET_UNKNOWN`/预检 404**；只要路由/方法/头/body 格式合法，就放行到服务端由服务端按契约返回 428/400/404/409 `TENDER_DELETED`/`TENDER_ARCHIVED`/`REVISION_CONFLICT`；若主进程需要本地合成（例如无网络不可发），必须严格按上述优先级，不得用预检 404 替代 428/409。**注：contract §3.1#9 与通用顺序在 analyses “REVISION_CONFLICT 优先于归档检查”上存在内部不一致（§0.2 仅余待确认 1）；桌面本地已禁归档行新分析，若收到两码均按对应冲突卡处理，不依赖顺序。**
    - **无 If-Match 的旧接口保留现状**：预检 404/TARGET_UNKNOWN 仍按旧行为拦截（向后兼容）；旧接口忽略 `Idempotency-Key`（B4）。
    - 目标二次复核（`:342-357`）：归档行不再在前置校验阶段误判；目标存在即可，归档禁止由平台返回 `TENDER_ARCHIVED`（客户端本地已先禁）；对带 If-Match/新接口的 404 同样不得提前失败（同上）。
    - 工具写通路 `tenderRadarRemoteExecutor`（`:176-222`）：方案 A（§5.7）——主进程从 `radar_tender.revision` 列取最新 revision 注入 `If-Match`，每次尝试生成一次 `Idempotency-Key`（不重复生成），与按钮写共用同一套冲突语义，不要求模型传 `expectedRevision`；工具写 409/428 由主进程调用 `applyConflictCurrent` 并至多刷新一次详情，结果带 `error.current` 给模型/界面。
 6. 渲染层新写 API 方法（connector client + api-client）：`createAnnotation`/`updateAnnotation`/`deleteAnnotation`/`importAnnotations`、`listAnnotations`、`getTenderDelta`、`getMe`（读 capabilities）、`listTenders` 扩展 query 类型（`archiveState/buyer/deadlineFrom/deadlineTo`）；写方法接受 `ifMatch`/`idempotencyKey` 选项，**传入 key 时不得再次自动生成**（`client.ts:392-399` 改为优先使用传入 key，缺失才生成）。
-7. 新增 `normalizeTenderDelta`（不要复用只读 `items` 的 `normalizeTenderList`：`normalize.ts:223-225` 会丢 `removed/nextCursor/hasMore/syncToken`）；`normalizeTimelineItem` 扩展新 kind 与 `payload/edited/visibility`/`payload.deleted`（`normalize.ts:15,233-257`；`types.ts:293-310`），**保留旧四类 id 原字符串不重写**；`normalizeAnnotation` 新增；`normalizeTender` 保留 `annotationCount`（缺失仅 legacy，不得与 0 混）。
+7. 新增 `normalizeTenderDelta`（不要复用只读 `items` 的 `normalizeTenderList`：`normalize.ts:223-225` 会丢 `removed/nextCursor/hasMore/syncToken`）；`normalizeTimelineItem` 扩展新 kind 与 `payload/edited/visibility`/`payload.deleted`（`normalize.ts:15,233-257`；`types.ts:293-310`），**保留旧四类 id 原字符串不重写**；`normalizeAnnotation` 新增；**`normalizeTender` 不解析 `annotationCount`（P1 不存在）；`current` 不解析 `claimedByName`（不存在）**。
 
 ### 5.6 `status.note` 与归档结果回填
 
@@ -694,16 +690,16 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
   - 修改 `model.ts:1407-1432` `writeConfirmCopy('status')` 不再写「只改这一个字段」除非 note 为空且 UI 确实不显示 note；统一用上面的新文案。
 - 提交后按 §5.2 回填 `followUp`、`revision`、归档字段；归档结果回填成功后详情保持只读态并更新状态显示。
 - `status.note` 本地校验：提交前校验去首尾空白后 ≤4000 字，超长在界面阻断（请求数 0）并显示 `结果说明不能超过 4000 字` 提醒；服务端仍为准（契约 §8.2）。
-- **归档结果回填权限（owner 最新拍板：保持现状，平台不加豁免）**：`status` 需 owner 或 `CanClaimAny`；未认领归档行普通成员本地仍可选 `won/lost` 并提交，服务端 403 时按 §5.3 呈现专属文案 **`只有认领人或管理员（可代管理）可以回填这条商机的中标/未中标结果。`**，**不重试、不加提前提示**（renderer 无平台 userId/角色，不做本地角色判断）。
+- **归档结果回填权限（owner 裁定 2，保持现状、平台不加豁免）**：`status` 需 owner 或 `CanClaimAny`；未认领归档行普通成员本地仍可选 `won/lost` 并提交，**选项下方固定提示 `只有认领人或管理员（可代管理）可以回填这条商机的中标/未中标结果。`（不做本地角色判断；未认领归档行统一显示）**；服务端 403 时按 §5.3 同文案常驻卡，不重试。
 
 ### 5.7 工具写通道（`tenderRadarRemoteExecutor`，方案 A 冻结；对齐 contract-v1 §10.10 + 平台 addendum §2.9 + 评审 §3 缺口⑤/B12）
 
 - **适用入口**：主进程工具写通路 `tenderRadarRemoteExecutor`（`apps/desktop/electron/main/external-service-registration.ts:176-222`）发起的既有 tender 写（`tender.claim`/`tender.status`/`tender.generate_analysis`/`tender.feedback` 等）与新增批注写同理；工具本身不需要、也不要求模型传 `expectedRevision`/`idempotencyKey`。
 - **If-Match 注入（修正：只读 `radar_tender.revision` 列）**：主进程在发写请求前从本地缓存表 `radar_tender.revision` **列**（不是 `payload_json.revision` JSON）取该 `tenderId` 的最新 revision，按 `W/"<revision>"` 注入 `If-Match` header；不读渲染层传入值、不信模型入参。若为 legacy 模式（capabilities 未确认 lifecycle）或缓存无该 tender（无 revision），按旧行为不带 `If-Match` 回退，不报错；若需写前详情，先拉一次详情（不带 If-None-Match，200 写 `detail_revision`）并取新 revision。
 - **Idempotency-Key 注入（不重复生成）**：主进程为**每次工具写尝试**生成一次 `crypto.randomUUID()` 作为 `Idempotency-Key`（1..128 字符）；同一尝试内的传输层重试**复用同一 key**（P1 写不自动重试，见 §3.7）；现有 `tenderRadarRemoteExecutor` 写请求与 `TenderRadarClient.writeRequest` 必须显式接收该 key、**不得再自动生成第二个 key**（`writeRequest` 传入 key 即用）；模型/用户重新发起则新 key。
-- **共享冲突合并 helper**：主进程新增共享 `applyConflictCurrent(accountKey, current)`（按钮写与工具写共用，§5.3）：按 §5.3 字段集合 patch `radar_tender` 缓存行（`revision/contentVersion/attachmentsVersion/archiveState/archivedAt/archiveReason/deadline/followUpStatus/claimedBy/claimedByName/title/updatedAt/deletedAt`；`deletedAt` 非空则转 tombstone并清附件/批注缓存），**将 `detail_revision=NULL`**，广播 `radar-cache-changed`（含 `reason`/`current`摘要）；工具写收到 409/428 时由 `tenderRadarRemoteExecutor` 调用它，并触发**至多一次不带 `If-None-Match` 的详情刷新**（仅 200 写 `detail_revision`；404 转删除处理）；不自动重放写请求。
-- **工具结果**：工具写错误结果带 `error.code`/`message`/`error.current`（仅在 409 时合并/透出；428 不合并 current，仅触发刷新），并以结构化 conflict 摘要供模型/界面展示；409 `REVISION_CONFLICT`/`TENDER_ARCHIVED`/`TENDER_DELETED`/428/403/幂等冲突不自动重试；成功响应按 §5.2 回填缓存、`detail_revision=NULL`与 revision。
-- **验收（含 addendum §2.9 对应项）**：① 工具发起写时 header 含 `If-Match: W/"<radar_tender.revision 列>"` 与唯一 `Idempotency-Key`（同一尝试不出现第二个 key），模型入参不带两者也能工作；② 缓存 revision 落后于服务端 → 收到 409 后调用 `applyConflictCurrent` 更新缓存行与 `detail_revision=NULL`、广播 1 次、请求数保持 1、不自动重放；至多 1 次无 If-None-Match 详情刷新且 200 写 `detail_revision`；③ 428 不合并 current、触发 1 次无 If-None-Match 刷新、请求数保持 1；④ legacy（capabilities 非 lifecycle/缓存无 revision）→ 不带 `If-Match`；⑤ 写成功回填后下一次工具写用新 revision；⑥ 工具写错误结果包含 `error.current`（409）并可被界面按 §5.3 渲染。
+- **共享冲突合并 helper**：主进程新增共享 `applyConflictCurrent(accountKey, current)`（按钮写与工具写共用，§5.3）：按 §5.3 字段集合 patch `radar_tender` 缓存行（`revision/contentVersion/attachmentsVersion/archiveState/archivedAt/archiveReason/deadline/followUpStatus/claimedBy/title/updatedAt/deletedAt`；无 `claimedByName`；`deletedAt` 非空则转 tombstone并清附件/批注缓存），**将 `detail_revision=NULL`**，广播 `radar-cache-changed`（含 `reason`/`current`摘要）；工具写收到 409 或带 `current` 的 428 时由 `tenderRadarRemoteExecutor` 调用它，并触发**至多一次不带 `If-None-Match` 的详情刷新**（仅 200 写 `detail_revision`；404 转删除处理）；不自动重放写请求。
+- **工具结果**：工具写错误结果带 `error.code`/`message`/`error.current`（409 与带 current 的 428 均合并/透出；无 current 的 428 仅触发刷新），并以结构化 conflict 摘要供模型/界面展示；409 `REVISION_CONFLICT`/`TENDER_ARCHIVED`/`TENDER_DELETED`/428/403/幂等冲突不自动重试；成功响应按 §5.2 回填缓存、`detail_revision=NULL`与 revision。
+- **验收（对齐 contract §9.11，原 addendum §2.9）**：① 工具发起写时 header 含 `If-Match: W/"<radar_tender.revision 列>"` 与唯一 `Idempotency-Key`（同一尝试不出现第二个 key），模型入参不带两者也能工作；② 缓存 revision 落后于服务端 → 收到 409 后调用 `applyConflictCurrent` 更新缓存行与 `detail_revision=NULL`、广播 1 次、请求数保持 1、不自动重放；至多 1 次无 If-None-Match 详情刷新且 200 写 `detail_revision`；③ 428：带 current 时同 409 合并+广播+至多 1 次刷新；无 current 时至多 1 次无 If-None-Match 刷新；请求数均保持 1；④ legacy（capabilities 非 lifecycle/缓存无 revision）→ 不带 `If-Match`；⑤ 写成功回填后下一次工具写用新 revision；⑥ 工具写错误结果包含 `error.current`（409/带 current 428）并可被界面按 §5.3 渲染。
 
 ---
 
@@ -711,14 +707,14 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
 
 ### 6.1 数据模型、权限与端点（对齐 contract-v1 §2.4、§3.2、§5）
 
-- 平台表 `radar_annotation`；P1 仅 `visibility='team'`；无雷达读权限/不可见 tender → 404（不泄漏）；作者可编辑/软删（软删不物理删）；管理员隐藏走 `/admin`（桌面不调用）。
+- 平台表 `radar_annotation`；P1 仅 `visibility='team'`；**无雷达读权限 → 403 `FORBIDDEN`（全局闸）；有雷达读权限但 tender excluded/软删/不可见 → 404 `NOT_FOUND`**（契约 §2.4/§3.0-1/§3.2#19）；作者可编辑/软删（软删不物理删）；管理员隐藏走 `/api/v1/radar/admin/*`（桌面不调用）。
 - 桌面只用 `/v1` 端点：
-  - `GET /v1/tenders/:id/annotations?limit=100&cursor=` → `{items:[{id,tenderId,authorId,authorName,body,visibility,createdAt,updatedAt,editedAt,source,canEdit}], page:{hasMore,cursor?}}`，排序 `created_at DESC, id DESC`；归档 tender 可读；**分页上限 `limit=100` × `MAX_PAGES=10` = 1000（与单 tender 未软删上限一致）；若 10 页后 `hasMore` 仍为 true 或提前截断，不得将该批批注标记为完整（`tender_revision=NULL`/incomplete）**；可见性：有雷达读权限但 tender 不可见/已删/排除 → 404，无雷达读权限 → 403 `FORBIDDEN`。
+  - `GET /v1/tenders/:id/annotations?limit=100&cursor=`（契约默认 limit 50，桌面可传 100）→ `{items:[{id,tenderId,authorId,authorName,body,visibility,createdAt,updatedAt,editedAt,source,canEdit}], page:{hasMore,cursor?}}`，排序 `created_at DESC, id DESC`；归档 tender 可读；`updatedAt=createdAt`（创建时）；**分页上限 `limit=100` × `MAX_PAGES=10` = 1000（与单 tender 未软删上限一致）；若 10 页后 `hasMore` 仍为 true 或提前截断，不得将该批批注标记为完整（`tender_revision=NULL`/incomplete）**；响应无 `annotationCount`/无 total（契约 §2.1/§3.2#19）。
   - `POST /v1/tenders/:id/annotations`（`If-Match: W/"<parent revision>"` 强制 + `Idempotency-Key` 强制；body `{body, visibility:'team'}`；201 返回完整批注 + `revision/attachmentsVersion/archiveState/archivedAt/archiveReason`）。
-  - `PATCH /v1/annotations/:id`（强制 If-Match 父 tender revision + Idempotency-Key；body `{body}`；200 完整批注 + revision）。
-  - `DELETE /v1/annotations/:id`（强制 If-Match + Idempotency-Key；200 `{id,deletedAt,revision}`）。
-  - `POST /v1/annotations/import`（`Idempotency-Key` 可选；body `{items:[{tenderId, sourceLocalId, body, createdAt}]}` ≤200/批；回 `{imported, importedItems:[{sourceLocalId,tenderId,id}], skipped:[{sourceLocalId,tenderId?,reason,existingId?}], tenderRevisions:[{tenderId,revision}]}`；`importedItems` 仅含本批成功插入项、`tenderRevisions` 逐受影响 tender 给各自新 revision（**待 PR #73 新 commit 核对 exact 形状**；若平台仍只回单一 `revision`，按 §11.4 #2 仅作“有变化”信号、不写入多父行）；无需 If-Match）。
-- 上限本地预检：单条 `body` 按 **Unicode 码点**（`[...body].length`，不是 JS UTF-16 `.length`）1..20000 码点（去首尾空白非空；平台 MEDIUMTEXT 支持 20k 多字节字符/B7）；单 tender 团队批注（未软删）≤1000 条；超出在发布前提示并禁用/报错，服务端仍为准。
+  - `PATCH /v1/annotations/:id`（强制 If-Match 父 tender revision + Idempotency-Key；body `{body}`；200 完整批注 + **同通用规则全集**）。
+  - `DELETE /v1/annotations/:id`（强制 If-Match + Idempotency-Key；200 `{id,deletedAt}` + **同通用规则全集**）。
+  - `POST /v1/annotations/import`（`Idempotency-Key` 可选；body `{items:[{tenderId, sourceLocalId, body, createdAt}]}` ≤200/批；回 `{imported, importedItems:[{sourceLocalId,tenderId,id}], skipped:[{sourceLocalId,tenderId?,reason,existingId?}], tenderRevisions:[{tenderId,revision}], revision}`（**契约 v1.1 §3.2#23 冻结**：`importedItems` 按请求顺序且 `imported==len`；`tenderRevisions` 列每个受影响 tender 最新 revision；顶层 `revision` 仅提示/不用于父行回填）；无需 If-Match）。
+- 上限本地预检：单条 `body` 按 **Unicode 码点**（`[...body].length`，不是 JS UTF-16 `.length`）1..20000 码点且 **UTF-8 字节数 ≤80000**（`new TextEncoder().encode(body).length`；去首尾空白非空；平台 MEDIUMTEXT 支持 20k 多字节/emoji，契约 §2.4/B7）；单 tender 团队批注（未软删）≤1000 条；超出在发布前提示并禁用/报错，服务端仍为准。
 - **权限判定**：只信服务端返回的 `canEdit`（contract §2.4/§3.2；`canEdit = authorId == 当前用户`）。渲染层拿不到平台 userId（`platform-session.ts:471-473`、`api-types.ts:584-618`），**不得**用邮箱/显示名或本地 OS 用户猜作者；`canEdit=false` 不渲染编辑/删除按钮。非作者直接调 API 返回 403 → 常驻错误卡 + 刷新列表。
 
 ### 6.2 列表与详情展示
@@ -728,19 +724,12 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
     1. **团队批注（{N}）**：`团队成员可见` 标签；列表项显示 `authorName`、`formatWhen(createdAt)`、`editedAt` 非空时 `已编辑` 徽标、正文（保留换行，超长折叠 `展开`）；`canEdit ? [编辑][删除] : null`；空态 `还没有团队批注`；分页 `加载更多`（`page.hasMore` + cursor，按钮 disabled while loading）。
     2. **本机批注（{M}）**：保留现有 `仅保存在本机` 锁标签、本机新增/编辑/删除（现有 `saveNote/deleteNote`、`containsContactData` 拦截）；每条显示 `已导入`/`未导入 · 跳过：{原因}` 徽标（若 `syncState`）；顶部按钮 `导入本机批注到团队…`（仅 lifecycle 模式启用；legacy 模式禁用并提示 `当前平台不支持团队批注`）。
   - 批注草稿恢复：进入某商机若 `annotationDrafts[tenderId]` 存在，预填 composer 并显示状态行 `已恢复本机草稿（{时间}，仅本机保存）`；清空/发布成功后删草稿。
-- **列表 chip（`annotationCount` 已由 `contract-v1-addendum.md` §1.1 解决）**：列表项与 delta items 携带 `annotationCount`（非负 int，**新服务端恒出现，`0` 也返回不省略；字段缺失仅可能是 legacy 旧服务端**）。消费规则：
-  - 字段存在且为有限数值（包括 `0`）→ 标题后显示稳定中性 chip `批注 {n}`（`0` 显示 `批注 0`，tooltip `团队成员可见批注数`）；0 条与无字段必须区分，不得把 0 当缺失。
-  - 字段缺失（legacy）→ **不编造数量**，回退为仅当该 tender 批注已在本会话缓存加载过（`radar_annotation_cache` 有行）时显示 `批注 {n}`（tooltip `已加载的团队批注`），否则不显示 chip。
-  - **本地写/删/导入后 `annotationCount` 更新算法（精确值，§11.4 #5）**：以响应 `revision` 推进为条件（仅当 response/tenderRevision > 缓存行 revision 时 apply；同一响应重放/幂等重放 revision 不前进 → 不重复增减）：
-    - 新增批注成功（201）：对应 tender `annotationCount = max(0, old+1)`；删除自己的批注成功（200）：`max(0, old-1)`；编辑不改数量；旧/重复 `Idempotency-Replayed` 响应 revision 不前进 → 不变。
-    - 批量导入：用 `importedItems` 按请求 `sourceLocalId` 反查/携带的 `tenderId` 分组计数，对每个受影响 tender `annotationCount += 该 tender 本批 importedItems 数`（`duplicate`/`skipped` 不计入）；若回包含 `tenderRevisions`，仅对对应 tender 写各自 revision 并按上述计数；若仍只有单一 `revision`（旧/待确认）则**不写入多 tender 父行**，仅标对应 tender `annotationCount` 乐观 + 本地脏标 `annotation_count_dirty=1`，下次 delta/详情以服务端 `annotationCount` 权威覆盖（不回写单一 revision）。
-    - 写入后本地另存 `annotation_count_dirty=1`；下一次 delta item/详情响应（带 `annotationCount`）无条件以服务端值覆盖并将 dirty 清 0（即使本地乐观值与服务端不同，以服务端为准）。
-    - 软删/管理员隐藏批注不通过本地删除路径时不手改；下次 delta/详情权威覆盖。
-  - 归档列表同样适用；`annotationCount` 仅用于展示，不用于权限或上限判断（上限仍以服务端为准，本地预检用详情/响应）。
-
+- **列表与详情计数（owner 裁定 10 / contract v1.1 §2.1）**：
+  - **列表不做/不显示 `annotationCount`**：服务端列表与 delta items **不返回** `annotationCount`（P1 撤回）；桌面**不得编造未加载计数**、不得在列表显示 `批注 0` 或基于未加载猜测的数字；列表行不渲染批注数量 chip。
+  - **详情/批注 tab**：仅在用户打开详情并切到批注 tab 后，基于实际 `GET /v1/tenders/:id/annotations` 拉取结果展示数量：`团队批注（{n} 条）` 当且仅当本次拉取完整（分页 `hasMore=false` 且未超 10 页/未截断）；若截断/未完整/加载中 → 显示 `团队批注（已加载 {n} 条）` 或加载中，不声称总数；未打开/未加载不显示任何数量。写/删/导入成功后按缓存中已加载列表增删并保持同样完整/已加载文案；服务端不提供 total/count，不维护本地 `annotation_count` 字段或跨列表计数。
 ### 6.3 发布 / 编辑 / 软删流程
 
-- **新增**：composer textarea `写下团队可见的批注…`（maxLength 20000，右下 `{n}/20000`）→ 点 `发布给团队`（离线时按钮 disabled，title `当前离线，联网后才能发布到团队`；先自动存草稿）→ 打开 `ConfirmModal`：标题 `发布团队批注`，正文 `发布后，所有有雷达读权限的团队成员都能看到这条批注，作者显示为「{当前用户显示名}」。`，提示 `取消不会发起请求。`，确认 `发布给团队`；`onConfirm` 经 `WriteGate`（key `annotation-create:{tenderId}`）发 POST；成功清草稿、把新批注插入团队列表顶部、更新父行 revision/archive 字段；失败保留草稿并按 §5.3 处理。
+- **新增**：composer textarea `写下团队可见的批注…`（maxLength 20000，右下 `{n}/20000`）→ 点 `发布给团队`（离线时按钮 disabled，title `当前离线，联网后才能发布到团队`；先自动存草稿）→ 打开 `ConfirmModal`：标题 `发布团队批注`，正文 `发布后，所有有雷达读权限的团队成员都能看到这条批注，作者显示为「{当前用户显示名}」。`，提示 `取消不会发起请求。`，确认 `发布给团队`；打开模态时预生成 `idempotencyKey` 存入 pending 写（按 §5.4）；`onConfirm` 同步 acquire `WriteGate`（key `annotation-create:{tenderId}`）后才关闭模态并发 POST；成功清草稿、把新批注插入团队列表顶部、更新父行 revision/archive 字段；失败保留草稿并按 §5.3 处理。
 - **编辑**：仅 `canEdit`；点击 `编辑` 把正文载入编辑器（inline 或复用 composer，带 `正在编辑团队批注` 标记与 `取消`）；点 `保存修改` → `WriteGate` `annotation-edit:{id}` 发 PATCH（`If-Match` 用弹窗/编辑器打开时记录的父 `revision`；保存时若缓存 revision 已前进，仍按记录的 revision 提交，冲突交给 409 处理）；成功更新列表项与父 revision；409 保留草稿，冲突卡 `刷新最新` 后合并服务端最新列表但保留草稿文本，用户再保存。（编辑不弹确认，因为已显式点保存；按钮仍 gate。）
 - **软删**：仅 `canEdit`；点击 `删除` → `ConfirmModal` 标题 `删除批注`，正文 `删除后团队成员将看不到这条批注。`，确认 `删除批注`；`WriteGate` `annotation-delete:{id}` 发 DELETE；成功从列表移除、更新父 revision、toast `批注已删除`；404（已删/不可见）刷新列表并提示 `这条批注已不存在`。
 - **归档商机**：以上全部允许（契约 §7.2）。
@@ -754,9 +743,10 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
 - **只导入当前用户可读平台商机的批注**（active/archived；本地私有 `manual` 商机批注留本地不迁，契约 §9.3）。实现：以本地 `manual` id 集合排除手动商机；其余按缓存中存在的 tender 过滤（缓存没有的由服务端 `tender_not_visible` 兜底，不本地猜测不可见）。`sourceLocalId = note.id`（现有 `note-<uuid>`：`index.tsx:861`；满足 `[A-Za-z0-9._:-]{1,128}`）；`createdAt` 用 `note.createdAt` RFC3339（本地 ISO 已满足）；**不发送 anchor/basedOn**（平台不落，契约 §10.6）。
 - 分批：按 ≤200 条/批；每批一个 `Idempotency-Key`；每批经 `WriteGate`（key `annotation-import:{accountKey}`）单飞，重复点击不重复发批。
 - **确认模态文案**：标题 `导入本机批注到团队`；正文 `本机有 {N} 条可导入批注，分布在 {M} 条商机上。导入后归属当前账号 {email}，所有团队成员可见；已导入的不会重复创建。锚点与基于版本只保留在本机。`；按钮 `导入到团队` / `仅保留本机` / 关闭。
-- **响应处理**：`{imported, importedItems:[{sourceLocalId,tenderId,id}], skipped, tenderRevisions:[{tenderId,revision}]}`（`importedItems` 已由 addendum 提供；`tenderId`/`tenderRevisions` 为 B8 新契约，待 PR #73 新 commit 核对；`skipped` 语义不变）：
-  - 成功导入映射：直接用 `importedItems` 建 `sourceLocalId → id`（及 `tenderId`，若响应未含 tenderId 则从请求 items 中按 sourceLocalId 反查）映射，把对应本地 note 写 `platformNoteId=id`、`syncState='imported'`、`importedAt`；**不再按内容/正文+作者+createdAt 匹配猜 `platformNoteId`**，也不再为此额外刷新 annotations 列表。若某源条目既不在 `importedItems` 也不在 `skipped`（防御），保持 `local` 状态并记诊断，不猜测、不自动重试。
-  - 多 tender revision 消费（§11.4 #2）：**不得把顶层 `revision` 写到所有受影响 tender 行**；按 `tenderRevisions` 逐 `tenderId` 写该行 `revision`、更新归档/附件字段并 `detail_revision=NULL`、按 `importedItems` 分组增 `annotationCount`（规则 §6.2）；若平台未返回 `tenderRevisions`（待确认/旧形）则只把响应 `revision` 当作“有变化”信号，不写入任何父行，标受影响 tender `detail_revision=NULL` 并触发一次受影响 tender 的批注/详情重拉（或等 delta 权威）。
+- **响应处理**：`{imported, importedItems:[{sourceLocalId,tenderId,id}], skipped:[{sourceLocalId,tenderId?,reason,existingId?}], tenderRevisions:[{tenderId,revision}], revision}`（contract v1.1 §3.2#23 冻结）：
+  - 成功导入映射：直接用 `importedItems` 数组按 `sourceLocalId → {id, tenderId}` 建映射（`importedItems` 按请求顺序且 `imported==importedItems.length`；每项自带 `tenderId`），把对应本地 note 写 `platformNoteId=id`、`syncState='imported'`、`importedAt`；**不再按内容/正文+作者+createdAt 匹配猜 `platformNoteId`**，也不再为此额外刷新 annotations 列表。若某源条目既不在 `importedItems` 也不在 `skipped`（防御），保持 `local` 状态并记诊断，不猜测、不自动重试。
+  - 多 tender revision 消费：**不得把顶层 `revision`（仅提示/本次最大）写到任何父行**；按 `tenderRevisions` 逐 `{tenderId,revision}` 写对应行 `revision`、更新响应中的归档/附件字段并 `detail_revision=NULL`；`GET annotations`/批注 tab 的已加载列表按 `importedItems` 的 `tenderId` 合并新增项；不存在/未影响 tender 不改。
+  - 顶层 `revision` 仅用于界面提示/日志，不参与父行 revision 回填。
   - 每个 skipped 条目按 `reason` 映射本地 note 的 `syncState='skipped'`、`skipReason=reason`；**保留本地内容**；`duplicate` 带 `existingId` 时直接写 `platformNoteId=existingId`、`syncState='imported'`（视为已导入，不显示为错误）。
 
 **skipped 文案表（按契约冻结枚举）：**
@@ -767,7 +757,7 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
 | `tender_not_visible` | `skipped` | `商机当前不可见（不存在或无权限），批注保留在本机` |
 | `tender_deleted` | `skipped` | `商机已从平台删除，批注保留在本机` |
 | `tender_excluded` | `skipped` | `商机已被平台排除，批注保留在本机` |
-| `invalid` | `skipped` | `内容不符合平台要求（空、超过 20000 字、超过 1000 条上限、时间或标识非法），批注保留在本机` |
+| `invalid` | `skipped` | `内容不符合平台要求（空、超过 20000 字或 80000 字节、超过 1000 条上限、时间或标识非法），批注保留在本机` |
 | 其它/未知（防御） | `skipped` | `平台未说明跳过原因（{reason}），批注保留在本机` |
 
 **结果展示**（渠道 4「要读明细」用 `PayloadDialog` 或常驻 `DecisionCard`，不用会自动消失的 toast；`feedback/index.tsx:1-36`、`DESIGN.md:100-135`）：
@@ -790,7 +780,7 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
 ### 6.6 离线草稿
 
 - 输入变化 400ms 去抖调用主进程本地 action `radar.annotation.draft.save`，写入当前账号桶 `annotationDrafts[tenderId] = {annotationId?, body, updatedAt, baseRevision}`；显示 inline 状态 `草稿已保存到本机 · {HH:mm}`（固定文案，不抖动布局）。
-- **草稿校验/隐私（BLOCK 15 + 非阻塞）**：键 tenderId `safeLocalId`；body 按 Unicode 码点 1..20000（trim 后空串 → 删除草稿键而非存空）；`baseRevision` 非负安全整数；`updatedAt` RFC3339；`annotationId` 可选 safe id；单 store ≤1000 条；**沿用 `containsContactData(body)` 隐私拦截**（与本地批注一致，命中返回 `CONTACT_DATA_DENIED`，不落盘且保留旧草稿，文案 `批注不能包含联系人或电话`）；主进程 `parseLocalStore`/`normalize`/`PersonalStoreData` 均放行并校验（§2.3）。
+- **草稿校验/隐私（BLOCK 15 + 非阻塞）**：键 tenderId `safeLocalId`；body 按 Unicode 码点 1..20000 **且 UTF-8 字节数 ≤80000**（trim 后空串 → 删除草稿键而非存空）；`baseRevision` 非负安全整数；`updatedAt` RFC3339；`annotationId` 可选 safe id；单 store ≤1000 条；**沿用 `containsContactData(body)` 隐私拦截**（与本地批注一致，命中返回 `CONTACT_DATA_DENIED`，不落盘且保留旧草稿，文案 `批注不能包含联系人或电话`）；主进程 `parseLocalStore`/`normalize`/`PersonalStoreData` 均放行并校验（§2.3）。
 - 断网/离线：composer 可编辑并持续存草稿；`发布给团队` 禁用（title `当前离线，联网后才能发布到团队`）；本地批注仍可正常保存/编辑（纯本机）。
 - 账号切换：读对应账号桶草稿；看不到其他账号草稿；登出后账号桶不可见但不删除；缓存重建（`SYNC_TOKEN_INVALID`）不触碰用户桶，草稿保留（§3.5）；身份未确认（§2.3）时不写草稿（拒绝 `IDENTITY_UNCONFIRMED`）。
 - 发布成功/批注删除成功：调用 `radar.annotation.draft.delete` 删除对应草稿；发布失败/409：保留草稿并在冲突卡关闭后仍在输入框。
@@ -860,7 +850,7 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
 
 ### 8.1 数据模型（`project.json.source`）
 
-现状：`ProjectSource = { kind:'tender-radar'; targetTenderId:string; importedAt:number }`（`apps/desktop/shared/bid-project/project-store.ts:48-53`）；`normalizeSource` 只重建这三字段（`:171-180`）；主进程 `sourceTag` 只读三字段（`apps/desktop/electron/main/chat-session-titles.ts:170-183`）；任何新增字段会在下一次读/列表投影被丢掉（desktop-spike §5.1）。P1 设计（B9 建议形状，等 PR #73 新 commit 核对精确可选性）：
+现状：`ProjectSource = { kind:'tender-radar'; targetTenderId:string; importedAt:number }`（`apps/desktop/shared/bid-project/project-store.ts:48-53`）；`normalizeSource` 只重建这三字段（`:171-180`）；主进程 `sourceTag` 只读三字段（`apps/desktop/electron/main/chat-session-titles.ts:170-183`）；任何新增字段会在下一次读/列表投影被丢掉（desktop-spike §5.1）。P1 设计（**contract v1.1 §9.15 冻结**）：
 
 ```ts
 export interface ProjectSource {
@@ -989,16 +979,15 @@ export interface ProjectSource {
   - 恢复：toast `已恢复同步 · 更新 {k} 条`
 - 范围分段（现有）：`全部` / `团队` / `我的`（默认缓存视图不发送 `scope` 查询，`我的`=本地手动商机；搜索态映射见下方搜索与筛选）。
 - 生命周期分段（新增，位于范围旁）：`活跃` / `已归档` / `全部（含归档）`（tooltip：`全部（含归档）= 活跃 + 已归档；平台排除或已删除的商机不会出现在这里。`）。默认 `活跃`；切到 `已归档` 标题下说明 `归档商机仍可查看详情、原文、附件与时间线。`；切到 `全部（含归档）` 说明 `包含活跃与已归档；不含平台排除或已删除。`
-- 搜索与筛选（按契约 §3.1#1 修正，R-12/非阻塞）：
-  - 搜索框 placeholder `搜索商机标题`（`q` 映射服务端 `q` = **title contains**，不是采购人；采购人用独立 `buyer` 输入；输入 300ms 去抖后进入服务端搜索；清空回到本地缓存列表）。
-  - 筛选抽屉（现有 `radar-list.tsx:142-168`）在默认缓存视图保留现有筛选；新增字段：`采购人` 输入（映射 `buyer`）、`截止日期从`/`截止日期到`（`date`，映射 `deadlineFrom/deadlineTo` 为 `YYYY-MM-DD`；时间解析按平台最终契约——平台裁定保留本地偏移 RFC3339；`deadlineTo` `YYYY-MM-DD` 边界以 PR #73 新 commit 为准，客户端只传 `YYYY-MM-DD` 不自行算 UTC 边界）。
-  - 服务端搜索态：当任一服务端参数非默认值（`q`、`buyer`、`deadlineFrom`、`deadlineTo`、`category`、`region`、`status`、`hasDetail`、`archiveState` 非默认）→ 进入服务端搜索模式：
-    - **游标算法表（以服务端响应 cursor opaque 为准，客户端不解析）**：
+- 搜索与筛选（按契约 v1.1 §3.1#1 + 表 3.1-A + §2.8 修正）：
+  - 搜索框 placeholder `搜索商机标题`（`q` 映射服务端 `q` = **title contains only**，不是采购人；采购人用独立 `buyer` 输入；输入 300ms 去抖后进入服务端搜索；清空回到本地缓存列表）。
+  - 筛选抽屉（现有 `radar-list.tsx:142-168`）在默认缓存视图保留现有筛选；新增字段：`采购人` 输入（映射 `buyer`）、`截止日期从`/`截止日期到`（`date`，映射 `deadlineFrom/deadlineTo` 为 `YYYY-MM-DD`；**半开 `[from,to)`**：`deadlineFrom` 为所选本地日 00:00 含边界，`deadlineTo` 为所选日期**次日 00:00 不含边界**（契约 §2.8）；时间展示按 RFC3339 本地偏移解析时间戳，不做字符串比较，不假设 UTC `Z`）。
+  - 服务端搜索态：当任一服务端参数非默认值（`q`、`buyer`、`deadlineFrom`、`deadlineTo`、`category`、`region`、`status`、`hasDetail`、`archiveState` 非缺省/显式 active）→ 进入服务端搜索模式：
+    - **游标算法表（contract v1.1 表 3.1-A 冻结；cursor opaque 不解析）**：
       | 请求特征 | 服务端游标 | 客户端行为 |
       |---|---|---|
-      | 仅旧参数（含仅 `q`；`archiveState` 不传或为缺省 `active`） | 旧 offset 编码 | 透传 cursor，不猜类型 |
-      | `archiveState` 非缺省（archived/all 或显式且服务端判定为新参）或任一 `buyer`/`deadlineFrom`/`deadlineTo` | keyset opaque | 透传 cursor，不解析 |
-      | 显式 `archiveState=active` 是否触发 keyset：待 PR #73 新 commit 明文；客户端不依赖具体算法，只把服务端回包 cursor 原样带回（不混用两套 cursor） | 以服务端为准 | 每次换参数清 cursor |
+      | 仅旧参数（limit/cursor/sort/includeReject/scope=mine/q/category/region/status/minScore/deadlineBefore/deadlineAfter/hasDetail），含仅 `q`、含**显式 `archiveState=active`** | legacy offset 游标 `o:N` | 透传 cursor，不解析 |
+      | 出现 `archiveState=archived`/`archiveState=all`，或任一 `buyer`/`deadlineFrom`/`deadlineTo` | keyset opaque 游标 | 透传 cursor，不解析；换参数清 cursor，不混两套 |
     - 发送的服务端参数：`q`（title）、`category`、`region`、`status`（仅团队状态映射；本地 `viewed/ignored` 不发服务端）、`hasDetail`、`buyer`、`deadlineFrom`、`deadlineTo`、`archiveState`（当前生命周期）、`limit=50`、`cursor`；**不发送桌面独有的 `band`/`urgent`**（搜索态禁用并在抽屉显示 `匹配度/仅紧急请在清除搜索后使用`）；`scope` 按下行规则。
     - **本地 scope / 本地手动商机（R-12/R-17）**：搜索态只显示平台商机；**本地手动商机（`kind:'private'`）不参与搜索、不出现在结果中**，列表顶部固定说明 `搜索显示平台商机；本机手动商机请清除搜索后查看`。范围分段：`全部`/`团队` 不发 `scope`（服务端默认无 scope 过滤，返回所有团队可见商机）；`我的` 在搜索态**发送 `scope=mine`**（服务端语义=当前账号已认领的团队商机，**不是**本机手动商机，与本地「我的」同名不同义）；切回本地缓存视图时 `我的` 仍为本地手动商机。
     - 清空所有搜索字段后回到默认缓存列表；搜索态不写 syncToken、不入云缓存；搜索分页 `加载更多` 独立 cursor。
@@ -1009,7 +998,7 @@ export interface ProjectSource {
   - 标题 + `已归档` 徽标 + 现有 `已导入标书 · 打开`（若已导入）。
   - meta：`{buyer 或 '采购人待补充'} · {region} · 归档于 {YYYY-MM-DD} · {原因}`；原因：`截止已过（自动归档）` / `管理员归档` / `平台未说明归档原因`。
   - 不显示「立即跟进/认领」类操作；点击整行打开详情。
-- 批注 chip：列表项含 `annotationCount`（platform addendum）时按 §6.2 显示 `批注 {n}`（含 `批注 0`，0 条与无字段区分）；字段缺失时不编造数量，回退仅显示已加载缓存的批注数。
+- 批注计数（owner 裁定 10 / v1.1 §2.1）：**列表不显示任何 `annotationCount` chip/0 值/未加载计数**（服务端不返回该字段）；详情/批注 tab 仅在打开后按 `GET /annotations` 已加载结果展示（完整拉取显示 `团队批注（n 条）`，截断/未完整显示 `团队批注（已加载 n 条）`；§6.2）。
 - 移除提示条（若存在未确认 tombstone）：`有 {N} 条商机已删除或不可见` + `查看` + `关闭`。
 - 空态：
   - 活跃无商机：`还没有商机` / `团队商机会随同步自动出现在这里；也可以先手动录入一条本机商机。`（沿用现有文案 `radar-list.tsx:169-173`）按钮 `手动添加商机` / `刷新`。
@@ -1025,6 +1014,7 @@ export interface ProjectSource {
   - `已归档 · {YYYY-MM-DD HH:mm} · {原因}`（原因同列表）
   - `仍可查看详情、原文、附件与时间线；可回填中标结果、追加批注、提交反馈和导出；不能认领、推进状态或生成新详评。`
 - 「下一步」动作按钮（现有 `radar-detail.tsx:672-694`）：
+  - 归档结果回填提示：未认领归档行在 `已中标/未中标` 选项下方固定显示 `只有认领人或管理员（可代管理）可以回填这条商机的中标/未中标结果。`（不做本地角色判断，所有未认领归档行统一显示）；普通成员提交 403 用同文案常驻卡。
   - 归档：认领按钮 `已归档 · 不能认领`（disabled；`aria-disabled=true`；点击无请求）；若归档前已认领：`已归档 · 不能取消认领` disabled；生成详评 `已归档 · 不能生成新详评` disabled（title `归档商机不能生成新详评`）；`导出简报` 保持可用；`已中标/未中标` 选择见 §5.6；`导入到标书写作` 槽位保持可用（已导入显示 `已导入标书 · 打开`）。
   - 头部 / 下一步下方的操作说明行：`归档商机仅支持结果回填、批注、反馈、导出与只读查看。`
 - 详情错误/状态：
@@ -1041,7 +1031,7 @@ export interface ProjectSource {
 
 - 冲突卡（`REVISION_CONFLICT`）：
   - 标题：`这条商机已被其他人更新`
-  - 摘要：`最新版本 r{current.revision} · 状态 {状态中文} · 认领：{claimedByName 优先；缺键回退短 id /「已认领（其他成员）」；claimedBy 空为「未认领」} · 更新于 {MM-DD HH:mm}`
+  - 摘要：`最新版本 r{current.revision} · 状态 {状态中文} · 认领：{claimedBy 空→「未认领」；否则本地已有 ownerName 优先；无则「已认领（其他成员）」，不渲染 userId 为显示名} · 更新于 {MM-DD HH:mm}`
   - 正文：`你的操作没有提交，输入和草稿已保留。请刷新最新内容后重新确认。`
   - 按钮：`刷新最新`（主动作）、`取消`
 - 归档拒绝卡（`TENDER_ARCHIVED`）：
@@ -1056,7 +1046,7 @@ export interface ProjectSource {
   - 标题：`没有权限执行这次操作`
   - 正文按动作：`当前账号无权修改这条批注。` / `只有认领人或管理员可以更新这条商机。` / **归档结果回填未认领行：`只有认领人或管理员（可代管理）可以回填这条商机的中标/未中标结果。`** / `当前账号没有操作团队商机的权限，请联系管理员或切换账号。`
   - 按钮：`关闭`
-- 前置条件卡（428，不合并 current）：标题 `需要先刷新这条商机再操作`；正文 `这次操作没有提交。请刷新最新内容后重新确认。`；按钮 `刷新最新`（拉取不带 If-None-Match 的 200 详情）、`取消`。
+- 前置条件卡（428，可带 current）：标题 `需要先刷新这条商机再操作`；正文 `这次操作没有提交。请刷新最新内容后重新确认。`；若带 `error.current` 显示与 409 相同摘要行并按 `applyConflictCurrent` 合并（同 409）；按钮 `刷新最新`（拉取不带 If-None-Match 的 200 详情）、`取消`。
 - 幂等冲突卡：标题 `请求标识冲突`；正文 `本次操作没有提交，请重新发起。`；按钮 `关闭`。
 - 通用失败条（网络/5xx）：`提交失败：{describeFailure 文案}`；按钮 `重试`、`关闭`、`详情`（PayloadDialog 显示 requestId/诊断 id，不带 token/正文）。
 
@@ -1075,11 +1065,11 @@ export interface ProjectSource {
 
 | 步骤 | 范围 | 交付 | 验收（含否定式） |
 |---|---|---|---|
-| **P1-0 契约类型与传输链** | 扩展 `Tender`（`annotationCount`、`revision/detail` 字段）/`TenderListQuery`/新错误 code/`current`/`claimedByName`；导入响应 `importedItems`+`tenderRevisions` 类型；主进程错误信封透传；`If-Match`/`Idempotency-Key` 1..128 header 透传；`exactKeys` 放行 `note`；`WriteGate` 基础（仅请求函数占位）；`normalizeTimelineItem` 新 kind+旧 id 保留；`normalizeTenderDelta`/annotation 类型；`/v1/me` capabilities 类型；版本字段助手（`tenderVersion` 取 `contentVersion`、附件键 `attachmentsVersion` 优先回退 `v<version>`） | 不改 UI 也能通过契约单测 | ① 旧响应无新字段照常渲染、不报错、附件键回退 `v<version>`；② 旧写请求 body 键集合与旧白名单一致，不含 `revision/ifMatch`；③ 返回 409 `error.current` 能到 `TenderRadarError.current`（含可选 `claimedByName`）；④ 同一写入口同拍触发 N=5 次 → 请求计数 1（gate 只包请求函数）；⑤ 409/428 后该 action 请求计数仍 1（无自动重放）；⑥ 分析请求 `tenderVersion` 取 `contentVersion`/`version`，不等于 `revision`；⑦ `Idempotency-Key` 1..128 校验（超长拒绝）；旧接口忽略 key 的语义不依赖 |
-| **P1-1 主进程缓存/同步/账号桶** | `radar-lifecycle.db` 表（含 `detail_revision`、`generation/rebuilding`）、`RadarLifecycleService`/协调器、delta 分页与 token 规则、removed 处置（未知名忽略/清 tombstone）、详情 `detail_revision` 完整性、账号身份 `resolveAccount()` + `platform.userId` 持久化、`/v1/me` capabilities 探测、`personal.*` 路由/合并视图/`annotationDrafts`、清理与登出 | 缓存/同步服务 + 本地 action/IPC + 事件广播；测试用临时 dataDir | ① 多页 delta 第 2 页失败 → `sync_token` 未变，重试后从旧 token 合并幂等；② `hasMore=true` 的 `syncToken` 永不落盘，只有 false 落盘；③ `SYNC_TOKEN_INVALID` → 一次首次全量，不循环；本地 `overlays/annotationDrafts/project.json` 字节不变；④ 详情/同步 GET 403 → 清该账号 `radar_tender`/`radar_annotation_cache`/`removed`/附件索引字节、清 token、状态 `forbidden`；⑤ 切换账号不返回上一账号缓存；旧 `shared` 仍可读、账号桶无 `shared`、隐私开关不重置；⑥ 旧服务端（`/v1/me` 无 capabilities）不发 delta/`If-Match`、不写 sync state；⑦ 仅 delta/列表缓存行打开详情不得 304；409/428 刷新必须 200 不是 304；⑧ 首次全量失败/重启后 `rebuilding=1` 不展示 partial 幽灵行，重试新 generation 清场；⑨ 身份 unconfirmed 不写任何桶/缓存，离线重启有票读同一账号缓存，bootstrap 失败不落 local；⑩ `annotationDrafts` save→load→仍在；发布成功删除 |
-| **P1-2 读路径与归档 UI** | 列表缓存视图/生命周期分段/归档行；详情只读态与按钮矩阵（归档未认领回填 403 专属文案）；removed 计数条与已移除视图；错误组件接入 `shared/feedback`；重试/离线状态；列表批注 chip 消费 `annotationCount`；服务端搜索 offset/keyset 区分、`scope=mine` 与本地手动商机分离；时间线软删批注 `payload.deleted` | 列表/详情 UI 改造 | ① 归档商机本地认领/生成分析按钮 disabled → 请求数 0；② 归档商机仍能打开附件/时间线/历史 L3；③ 归档商机 `won/lost` 回填：owner/管理员成功，普通成员未认领行 403 专属文案且请求计数 1 不重试；④ `removed deleted/excluded` 后列表不静默消失、详情显示已下线且无网络错误文案；未知 id removed 无 tombstone/计数不变；⑤ 同步失败保留团队缓存行（不回退到只有 manual）；⑥ 搜索不发 syncToken、不写缓存；仅 q 用 offset、新参数用 keyset（不混 cursor）；搜索态本地手动商机不显示、`我的` 发 `scope=mine`；⑦ 旧服务端响应仍能渲染列表/详情；⑧ `annotationCount=0` 显示 `批注 0`，字段缺失不编造 0；⑨ 详情 403 后缓存清空 |
-| **P1-3 写路径冲突/回填** | If-Match 捕获与格式、写成功 revision/归档字段回填（非完整详情清 `detail_revision`）、`applyConflictCurrent` 共享 helper、428/409 冲突/归档/删除/幂等冲突处理、`WriteGate` 获取点（请求函数入口+模态预生成 key）、`status` note 与归档结果回填、`claimedByName` 文案、工具写方案 A（`radar_tender.revision` 注入+唯一 key+冲突 helper）、写前预检 404 放行（BLOCK 8） | 写操作 UI 与错误卡 | ① 连点 N 次各写入口 → 每次请求数 1；取消重开旧 key 未发、新 key 1 次；失败重试同 body 复用 key、改 body/重新确认新 key；② 409 `REVISION_CONFLICT` 不自动发第二次写、`current` 摘要（`claimedByName` 优先/缺键回退短 id 或「已认领（其他成员）」）、草稿保留、`刷新最新` 拉 200 无 If-None-Match 并写 `detail_revision`；③ 409 `TENDER_ARCHIVED` 切只读、不重试；④ 409 `TENDER_DELETED`/旧 404 已下线且不重试；⑤ 写成功缓存 revision 更新且 `detail_revision=NULL`；旧响应无 revision 不崩；⑥ `status.note` ≤4000 通过主进程白名单且值到达传输层、>4000 本地阻断；⑦ 工具写自动注入 `radar_tender.revision` 列与唯一 key，409/428 调用 helper 并至多刷新 1 次无 If-None-Match 详情，结果带 `error.current`；⑧ 写前预检遇 404 不替代服务端 428/409：通过主进程 IPC 对已删行写测试返回 409 `TENDER_DELETED`/428 |
-| **P1-4 团队批注** | annotations GET(limit=100, MAX_PAGES=10)/POST/PATCH/DELETE/import 客户端与缓存；批注 tab 两区；草稿（`annotationDrafts` 归一化/校验/隐私拦截）；权限 `canEdit`；批量导入 `importedItems`+`tenderRevisions` 多 tender 消费；`annotationCount` 本地更新算法；父 revision 联动；pagination 截断不标完整；MEDIUMTEXT/码点 20000 | 批注功能 + 测试 | ① 导入同一批本机批注两次 → 服务端/请求幂等，`duplicate` 不改本地正文、不自动重试；② 连点 `导入到团队`/发布 N 次 → 请求 1；③ 非 `canEdit` 不显示编辑/删除且直接调 API 403 常驻提示；④ 导入结果 `imported/skipped` 分开展示，`importedItems` 逐条写 `platformNoteId`（只认 `sourceLocalId`，不比较内容）、`tenderRevisions` 逐 tender 写各自 revision（不把单一 revision 写多行）、skipped 文案按枚举且本地保留；⑤ 父 revision 变化触发一次批注刷新且不覆盖草稿；⑥ 缓存重建后草稿仍在；草稿 save→重新 load→仍在→发布成功删除，非法/含联系人草稿拒绝且旧值不变；⑦ 旧服务端隐藏团队批注入口不报错；⑧ 20k 多字节字符通过、1000 条上限/截断不标完整 |
+| **P1-0 契约类型与传输链** | 扩展 `Tender`（`revision/contentVersion/attachmentsVersion/archiveState/...`；**无 `annotationCount`**）/`TenderListQuery`/新错误 code/`current`（**无 `claimedByName`**）；导入响应 `importedItems`+`tenderRevisions` 类型；主进程错误信封透传；`If-Match`/`Idempotency-Key` 1..128 header 透传；`exactKeys` 放行 `note`；`WriteGate` 基础（仅请求函数占位）；`normalizeTimelineItem` 新 kind+旧 id 保留（新 id 连字符命名空间）；`normalizeTenderDelta`/annotation 类型；`/v1/me` capabilities 四布尔类型；版本字段助手（`tenderVersion` 取 `contentVersion`、附件键 `attachmentsVersion` 优先回退 `v<version>`） | 不改 UI 也能通过契约单测 | ① 旧响应无新字段照常渲染、不报错、附件键回退 `v<version>`；② 旧写请求 body 键集合与旧白名单一致，不含 `revision/ifMatch`；③ 返回 409/428 `error.current` 能到 `TenderRadarError.current`（固定键集，无 `claimedByName`）；④ 同一写入口同拍触发 N=5 次 → 请求计数 1（gate 只包请求函数）；⑤ 409/428 后该 action 请求计数仍 1（无自动重放）；⑥ 分析请求 `tenderVersion` 取 `contentVersion`/`version`，不等于 `revision`；⑦ `Idempotency-Key` 1..128 校验（超长拒绝）；旧接口忽略 key；⑧ `GET /v1/me` capabilities 四布尔解析，缺失判 legacy |
+| **P1-1 主进程缓存/同步/账号桶** | `radar-lifecycle.db` 表（含 `detail_revision`、`generation/rebuilding`）、`RadarLifecycleService`/协调器、delta 分页与 token 规则、removed 处置（未知名忽略/清 tombstone）、详情 `detail_revision` 完整性、账号身份 `resolveAccount()` + `platform.userId` 持久化、`/v1/me` capabilities 探测、`personal.*` 路由/合并视图/`annotationDrafts`、清理与登出 | 缓存/同步服务 + 本地 action/IPC + 事件广播；测试用临时 dataDir | ① 多页 delta 第 2 页失败 → `sync_token` 未变，重试后从旧 token 合并幂等；② `hasMore=true` 的 `syncToken` 永不落盘，只有 false 落盘；③ `SYNC_TOKEN_INVALID` → 一次首次全量，不循环；本地 `overlays/annotationDrafts/project.json` 字节不变；④ 详情/同步 GET 403 → 清该账号 `radar_tender`/`radar_annotation_cache`/`removed`/附件索引字节、清 token、状态 `forbidden`；⑤ 切换账号不返回上一账号缓存；旧 `shared` 合并视图可读且留在旧桶、新 `archiveShared` 只写当前账号桶 shared、旧 shared 显式认领复制不删旧桶、隐私开关不重置；⑥ 旧服务端（`/v1/me` 无 capabilities）不发 delta/`If-Match`、不写 sync state；⑦ 仅 delta/列表缓存行打开详情不得 304；409/428 刷新必须 200 不是 304；⑧ 首次全量失败/重启后 `rebuilding=1` 不展示 partial 幽灵行，重试新 generation 清场；⑨ 身份 unconfirmed 不写任何桶/缓存，离线重启有票读同一账号缓存，bootstrap 失败不落 local；⑩ `annotationDrafts` save→load→仍在；发布成功删除 |
+| **P1-2 读路径与归档 UI** | 列表缓存视图/生命周期分段/归档行；详情只读态与按钮矩阵（归档未认领回填提示+403 专属文案）；removed 计数条与已移除视图；错误组件接入 `shared/feedback`；重试/离线状态；**列表不显示/不编造 annotationCount；详情/批注 tab 按 GET annotations 已加载结果计数**；服务端搜索 offset/keyset 精确表（显式 archiveState=active→offset；archived/all/buyer/deadline*→keyset）、`scope=mine` 与本地手动商机分离、日期半开；时间线软删批注 `payload.deleted` | 列表/详情 UI 改造 | ① 归档商机本地认领/生成分析按钮 disabled → 请求数 0；② 归档商机仍能打开附件/时间线/历史 L3；③ 归档商机 `won/lost` 回填：owner/管理员成功；未认领归档行显示专属提示，普通成员 403 专属文案且请求计数 1 不重试；④ `removed` 后列表不静默消失、详情显示已下线且无网络错误文案；未知 id removed 无 tombstone/计数不变；⑤ 同步失败保留团队缓存行（不回退到只有 manual）；⑥ 搜索不发 syncToken、不写缓存；仅旧参数/仅 q/显式 archiveState=active 用 offset，archived/all/buyer/deadline* 用 keyset（不混 cursor）；搜索态本地手动商机不显示、`我的` 发 `scope=mine`；日期半开 [from,to)；⑦ 旧服务端响应仍能渲染列表/详情；⑧ **列表无 annotationCount/`批注 0` chip；批注数仅在打开详情/批注 tab 后按 GET annotations 结果展示，截断显示「已加载」**；⑨ 详情 403 后缓存清空 |
+| **P1-3 写路径冲突/回填** | If-Match 捕获与格式、写成功 revision/归档字段回填（非完整详情清 `detail_revision`）、`applyConflictCurrent` 共享 helper、**428（可带 current）/409 冲突/归档/删除/幂等冲突处理（按 v1.1 校验顺序）**、`WriteGate` 获取点（请求函数入口+模态预生成 key）、`status` note 与归档结果回填、**`claimedBy` fallback（无 claimedByName）**、工具写方案 A（`radar_tender.revision` 注入+唯一 key+冲突 helper）、写前预检 404 放行（BLOCK 8） | 写操作 UI 与错误卡 | ① 连点 N 次各写入口 → 每次请求数 1；取消重开旧 key 未发、新 key 1 次；失败重试同 body 复用 key、改 body/重新确认新 key；② 409 `REVISION_CONFLICT` 不自动发第二次写、`current` 摘要（本地 ownerName 优先，否则「已认领（其他成员）」，不渲染 userId）、草稿保留、`刷新最新` 拉 200 无 If-None-Match 并写 `detail_revision`；③ 428：带 current 同 409 合并/刷新，无 current 仅刷新，均不自动重发写；④ 409 `TENDER_ARCHIVED` 切只读、不重试；⑤ 409 `TENDER_DELETED`/旧 404 已下线且不重试；⑥ 写成功缓存 revision 更新且 `detail_revision=NULL`；旧响应无 revision 不崩；⑦ `status.note` ≤4000 通过主进程白名单且值到达传输层、>4000 本地阻断；⑧ 工具写自动注入 `radar_tender.revision` 列与唯一 key，409/带 current 428 调用 helper 并至多刷新 1 次无 If-None-Match 详情，结果带 `error.current`；⑨ 写前预检遇 404 不替代服务端 428/409（主进程 IPC 已删行写测试） |
+| **P1-4 团队批注** | annotations GET(limit=100, MAX_PAGES=10；默认契约 limit=50)/POST/PATCH/DELETE/import 客户端与缓存；批注 tab 两区；草稿（`annotationDrafts` 归一化/校验/隐私拦截）；权限 `canEdit`；批量导入 `importedItems`+`tenderRevisions` 多 tender 消费；**不做 annotationCount/不本地维护计数**（仅详情/批注 tab 按已加载结果展示）；父 revision 联动；pagination 截断不标完整；MEDIUMTEXT/20k 码点+80k UTF-8 字节 | 批注功能 + 测试 | ① 导入同一批本机批注两次 → 服务端/请求幂等，`duplicate` 不改本地正文、不自动重试；② 连点 `导入到团队`/发布 N 次 → 请求 1；③ 非 `canEdit` 不显示编辑/删除且直接调 API 403 常驻提示；④ 导入结果 `imported/skipped` 分开展示，`importedItems` 逐条按 `sourceLocalId→{id,tenderId}` 写 `platformNoteId`（不比较内容）、`tenderRevisions` 逐 tender 写各自 revision（顶层 revision 仅提示）、skipped 文案按枚举且本地保留；⑤ 父 revision 变化触发一次批注刷新且不覆盖草稿；⑥ 缓存重建后草稿仍在；草稿 save→重新 load→仍在→发布成功删除，非法/含联系人草稿拒绝且旧值不变；⑦ 旧服务端隐藏团队批注入口不报错；⑧ 20k emoji（80k 字节内）通过、超 80k 字节/1000 条上限/截断不标完整 |
 | **P1-5 附件 v2** | 账号级根路径 `radar-cache/accounts/<accountKey>/attachments/...`（相对键字面一致）；回退 `v<version>`；索引表；活跃/归档配额与清理；旧无账号路径首次归属/迁移/登出清理；supersede/归档本机副本；解析完成 bump 重下载不擅自同键复用；文案修正 | 附件缓存服务 + UI 提示 | ① `attachmentsVersion` 缺失 → key 用 `v<version>`；存在（含 0）→ 用 `v<attachmentsVersion>`；② 版本 bump（含解析完成）→ 新键 miss 重取，不复用旧键；③ 归档商机清空后本机已下载副本仍可打开，未下载显示平台未提供而非网络错；④ `deleted/excluded` 清该商机缓存；⑤ 超配额先驱逐活跃旧版本，活跃清完/超归档配额才按 LRU 清归档，**最终总字节 ≤ `ATTACHMENT_TOTAL_MAX_BYTES` 且文件数 ≤ 上限**；⑥ 登出清该账号附件字节及无归属旧路径；⑦ 旧无账号路径首次命中归属当前账号并删除旧键、legacy 不跨账号复用；⑧ 文案 `PlatformSection.tsx:304/308`、`radar-detail.tsx:741` 已与事实一致 |
 | **P1-6 标书项目归属（owner 已定）** | `ProjectSource.accountId/snapshot`（B9 `{title,buyer?,deadline?,contentVersion?,fetchedAt}`）类型 + 双归一化 + 主进程写入 `accountId`；lookup/batch/项目列表按账号过滤；项目列表缓存账号键；404/403 snapshot 降级；**旧 local 项目认领（APP 内入口、逐项/批量、冲突预检、临时文件+rename 原子写、失败保留 local、取消不写、成功后判重命中）**；先过 §8.2 检查项 | 项目归属/认领 + 测试 | ① 新导入项目写 `accountId`=当前账号，登出写 `local`；旧项目读为 `local` 且文件字节不变；② 归一化 round-trip 保留 `accountId/snapshot`（含缺失/非法）；③ 账号 B 看不到/不判重账号 A 的项目，也不共享导出；④ 打开已有项目（含已删除/已归档商机）→ `/v1/tenders*` 请求数 0；⑤ 项目列表缓存不泄漏上一账号行；⑥ 无 snapshot/字段缺失旧项目中性降级不编造标题；⑦ 旧 local 项目认领：取消零写入、冲突不写/不覆盖/不新建、失败原字节不变、成功只改 `source.accountId`、认领后 `bidImportLookup/Batch` 命中、逐项/批量结果汇总；⑧ 身份 unconfirmed 导入/认领拒绝且零写入 |
 | **P1-7 收尾/文案/回归** | 统一 `shared/feedback` 在雷达 P1 新增面；移除 P1 相关旧私有 toast/流内错误（或加关闭+固定布局）；旧 0.1.7 兼容回归；文档测试 | 回归套件 + 验收报告 | ① 旧客户端否定式（契约 §8.4 1–7）逐条通过；② 浅色/深色错误可读且常驻手动关闭；③ 不出现系统原生弹窗；④ 工作区仅 docs/代码按后续 PR 范围；无 token/密钥字样 |
@@ -1088,6 +1078,7 @@ export interface ProjectSource {
 
 **兼容与回退**
 
+1. 旧响应缺 `revision/contentVersion/attachmentsVersion/archiveState/archivedAt/archiveReason/syncToken/annotationCount/claimedByName` → 列表/详情照常渲染，不报错、不显示 `0` 假值、不清缓存、不创建 `radar_sync_state`（断言：sync 表行数 0、附件键含 `v<version>`；无 annotationCount/claimedByName 键也不期待它们）。
 2. 旧写 `POST /v1/tenders/:id/status` body 只有 `status`（或旧客户端请求）→ 主进程放行/平台处理成功；新客户端 `status` 带 `note` 可过主进程白名单，**且 note 值逐字到达传输层请求 body**（断言：传输层捕获 JSON 键集合 `['status','note']` 且 note 值与输入一致），body 无 `revision/ifMatch` 字段。
 3. 新客户端在旧服务端（`GET /v1/me` 无 `capabilities`）→ legacy：所有写请求 header 不含 `If-Match`；请求序列**不含 `/v1/tenders/delta`**（即使旧服务端对 `/delta` 返回 JSON 404 也不得触发删除/空列表/首次全量失败）；list query 不含 `archiveState/buyer/deadlineFrom/deadlineTo`；不出现归档分段（或禁用+中性说明）；附件键 `v<version>`；空列表不会被误判为 legacy（能力只看 `/v1/me`，不看列表是否为空）。
 4. 对旧服务端收到 409/404（无 `current`）→ 只显示一条旧语义提示、不自动重发、不因缺 `current` 崩溃；旧接口忽略 `Idempotency-Key`，恢复不依赖 key 去重。
@@ -1095,8 +1086,8 @@ export interface ProjectSource {
 6. `normalizeTimelineItem` 对新增 kind（`annotation/feedback/export/attachment/archived/restored/released`）不丢弃；对未知 kind 保留降级条目而非整条消失（反例 fixture：未知 kind）；**旧四类 id 保持 `version-/claim-/job-/followup-` 原字符串，新事件 id 不被解析/重写**；`payload.deleted=true` 的 annotation 事件展示 `已删除` 且无编辑/删除入口。
 
 7. 多页 delta：第 2 页失败/被取消 → `radar_sync_state.sync_token` 严格等于旧值（不推进）；旧数据未清；重试成功后按 revision 幂等合并无重复行。
-8. 首次全量/增量最后一页 `hasMore=false` → 同一事务写 `sync_token=响应.syncToken`；`hasMore=true` 时任何页都不写 token（断言：拦截 DB 写，token 仅在 false 时变化）；**首次全量直到首个 false 前即使响应出现 removed 也忽略不清本地行（防御 §11.4 #1）**。
-9. `SYNC_TOKEN_INVALID`：收到 400 后请求序列不含拿旧 token 的第二次 delta（不循环）；首次全量请求 `since` 缺省/空；本地 `overlays`/`annotationDrafts`/`project.json` 字节不变；重建期间旧内存快照可见；`radar_tender_removed` 属云缓存一并清空；附件字节按当前口径暂保留（平台新 commit 若要求清则按新契约断言清空）。
+8. 首次全量/增量最后一页 `hasMore=false` → 同一事务写 `sync_token=响应.syncToken`（首次全量产出 `full:false`，多页 `nextCursor` 保持 `full:true`、全程 `removed=[]`）；`hasMore=true` 时任何页都不写 token（断言：拦截 DB 写，token 仅在 false 时变化）；**首次全量（`full:true`/首次直到首个 false）即使响应异常出现 removed 也忽略不清本地行（防御）**。
+9. `SYNC_TOKEN_INVALID`：收到 400 后请求序列不含拿旧 token 的第二次 delta（不循环）；首次全量请求 `since` 缺省/空（`full:true`）；本地 `overlays`/`annotationDrafts`/`project.json` 字节不变；重建期间旧内存快照可见；**清空 `radar_tender`/`radar_annotation_cache`/`radar_tender_removed` 与 `radar_attachment_cache` 索引 + `sync_token`；附件字节保留（按 `attachmentsVersion` 键仍可命中/由配额清理）**。
 10. 同步/详情 GET 403 `FORBIDDEN`：**任一路径（delta 或详情）403** 后 `sync_token` 清空、该账号 `radar_tender`/`radar_annotation_cache`/`radar_tender_removed` 计数为 0、附件索引/字节计数为 0、状态 `forbidden`；恢复权限后下一请求不带旧 token（无 since 首次全量）；**写 403 不触发清缓存/不改 token**（对照断言）。
 11. 离线/5xx：同步失败后列表 `items` 仍含缓存团队行（断言请求后 `items` 中团队行数不变，修复现状 `index.tsx:506` 只留 manual）；状态为离线而非空白/网络假报。
 12. 刷新在飞窗口内连点 N 次（N=2/5）：主进程单飞，**实际 delta 请求序列严格为 1 次**（不是 N-1、不是 N、不含额外重试）；完成后下一次手动刷新才发新 1 次。
@@ -1107,11 +1098,11 @@ export interface ProjectSource {
 **写路径**
 
 16. 连点否定式（每个写入口）：同拍 N 次触发（含 modal 确认双击、`select onChange` 连点确认、批注发布双击）→ 底层 transport 该 action 请求计数 1；`Idempotency-Key` header 唯一 1 个；成功后再次点击 → 请求计数 +1（新 key）；**模态打开不占 gate（取消后可立即发起另一写）；同一模态双击 confirm 走同一预生成 key；取消/重开旧 key 从未出现在请求且新开用新 key；失败后点重试（同 body）复用失败尝试同一 key，改 body/重新确认用新 key；写请求无自动重试（传输层计数 1）**。
-17. 冲突否定式：409 `REVISION_CONFLICT` 带 `current` → 主进程调用共享 `applyConflictCurrent`（按钮写与工具写均走）：只渲染 1 个冲突提示节点；该写 action 请求计数保持 1（无自动重放）；`current` 最新摘要字段正确；**`detail_revision` 被清空**；草稿/输入未被覆盖；**至多 1 次补全详情请求且不带 `If-None-Match`、响应必须 200 后写 `detail_revision`**；点 `刷新最新` 后需要用户再次确认才发新请求（新 key）。428 按缺失兼容：不合并 current（即使响应携带）、不带 If-None-Match 刷新一次 200、不自动重发写。
+17. 冲突否定式：409 `REVISION_CONFLICT` 带 `current` → 主进程调用共享 `applyConflictCurrent`（按钮写与工具写均走）：只渲染 1 个冲突提示节点；该写 action 请求计数保持 1（无自动重放）；`current` 最新摘要字段正确（无 `claimedByName`，显示名 fallback 本地 ownerName/「已认领（其他成员）」，不渲染 userId）；**`detail_revision` 被清空**；草稿/输入未被覆盖；**至多 1 次补全详情请求且不带 `If-None-Match`、响应必须 200 后写 `detail_revision`**；点 `刷新最新` 后需要用户再次确认才发新请求（新 key）。**428：带 `current` 同 409 合并/清 detail_revision/至多 1 次无 If-None-Match 200 刷新；无 current 仅至多 1 次无 If-None-Match 200 刷新；均不自动重发写；请求计数保持 1**。
 18. 409 `TENDER_ARCHIVED`：本地只读态切换 + 常驻卡；该写请求计数 1；无第二次请求；被禁入口后续点击请求计数 0。
-19. 归档商机允许项：owner/管理员 `status={won/lost, note}` 成功（模拟 200）并更新 followUp/revision；**未认领归档行普通成员提交 → 403 专属文案 `只有认领人或管理员（可代管理）可以回填这条商机的中标/未中标结果。`、请求计数 1、不重试、不自动刷新冲突**；`feedback`/`export`/批注写/附件读成功；`analyses` 请求在本地被禁不发；即使绕过本地直接调，模拟 409 `TENDER_ARCHIVED` 后不重试。
+19. 归档商机允许项：owner/管理员 `status={won/lost, note}` 成功（模拟 200）并更新 followUp/revision；**未认领归档行在选项下方显示专属提示；普通成员提交 → 403 专属文案 `只有认领人或管理员（可代管理）可以回填这条商机的中标/未中标结果。`、请求计数 1、不重试、不自动刷新冲突**；`feedback`/`export`/批注写/附件读成功；`analyses` 请求在本地被禁不发；即使绕过本地直接调，模拟 409 `TENDER_ARCHIVED` 后不重试；analyses 若返回 `REVISION_CONFLICT` 按冲突卡处理（不依赖契约内部优先级不一致）。
 20. `TENDER_DELETED`/旧 404：tombstone 保存；附件索引/字节清除；详情已下线页；无 `重试` 按钮；已导入项目打开仍成功（tender 请求 0）。
-21. `If-Match` 格式：发出严格 `W/"<revision>"`（含引号、弱前缀）；body 无 revision；缺 `revision`（legacy）不发；428 到达时不自动重发、触发不带 If-None-Match 的一次 200 详情刷新后需用户重新确认；**写前 `validateTarget` 遇 404 对带 If-Match/新接口不得直接 fail（须放行服务端按契约优先级返回 428/409 TENDER_DELETED/404）；无 If-Match 旧接口保留旧 404**（通过主进程 IPC 对已删行写测试）。
+21. `If-Match` 格式：发出严格 `W/"<revision>"`（含引号、弱前缀）；body 无 revision；缺 `revision`（legacy）不发；428 到达时不自动重发：带 current 同 409 合并，无 current 触发不带 If-None-Match 的一次 200 详情刷新，均需用户重新确认；**写前 `validateTarget` 遇 404 对带 If-Match/新接口不得直接 fail（须放行服务端按契约 v1.1 §3.0-7 优先级返回 428/409 TENDER_DELETED/409 TENDER_ARCHIVED/409 REVISION_CONFLICT/404）；无 If-Match 旧接口保留旧 404**（通过主进程 IPC 对已删行写测试）。
 22. 写成功回填：响应含最新 `revision/attachmentsVersion/archiveState/archivedAt/archiveReason` → 缓存/详情/列表同步更新，后续写用新 revision；**除非响应为完整详情，写回填后 `detail_revision=NULL`**；响应无这些字段（legacy）不崩、保持旧流程。
 23. 幂等重试（B4 修正）：**新接口（批注新增/编辑/软删）**网络超时后用户点重试（同 body）复用同一 `Idempotency-Key`（长度 1..128），改 body 或重新确认生成新 key；409 `IDEMPOTENCY_CONFLICT` 不自动重试；**旧接口（claim/release/status/feedback/export/share）服务端忽略 key，客户端不自动重试，网络超时后提示先刷新确认再重试**；`analyses` 保持既有 24h 幂等。
 24. `status.note` >4000：本地按码点校验先挡（请求数 0），显示原因；服务端 400 兜底；**合法 note 值到达传输层（§10.2 #2）**；归档商机选择 `new/following/paused` 本地不发请求。
@@ -1121,9 +1112,9 @@ export interface ProjectSource {
 25. 团队批注 `canEdit=false` 不渲染编辑/删除；直接调用返回 403 → 常驻错误、不重试、刷新列表。
 26. 批量导入：同一 `sourceLocalId` 重复提交 → 服务端 `duplicate`（`existingId`）不新增行；本地第二次导入不发包含已 `imported` 的条目；skipped 条目 `syncState='skipped'` 且本地内容保留；不会把 skipped 文案显示为成功；**多 tender `tenderRevisions` 逐 tender 写各自 revision（单值 revision 不写多行）；`importedItems` 含/可反查 `tenderId` 计数**。
 27. 导入结果文案覆盖 5 个枚举（`duplicate/tender_not_visible/tender_deleted/tender_excluded/invalid`）各 1 条 fixture；未知 reason 走中性兜底且保留本地。
-28. 批注草稿（BLOCK 15）：**`radar.annotation.draft.save` 保存 → 重新 `personal.load` → 草稿仍在（文本/annotationId/baseRevision/updatedAt 一致）→ 发布成功调用 draft.delete → 重新 load 不再有草稿**；非法字段（tenderId 不合法/body>20000 码点/baseRevision 负数/updatedAt 非法/超 1000 条）不落盘且旧值不变；含联系人正文被 `CONTACT_DATA_DENIED` 拒且旧草稿不变；账号切换按桶隔离、其他账号不可见；缓存重建/发布失败/离线保留。
+28. 批注草稿（BLOCK 15）：**`radar.annotation.draft.save` 保存 → 重新 `personal.load` → 草稿仍在（文本/annotationId/baseRevision/updatedAt 一致）→ 发布成功调用 draft.delete → 重新 load 不再有草稿**；非法字段（tenderId 不合法/body>20000 码点或>80000 UTF-8 字节/baseRevision 负数/updatedAt 非法/超 1000 条）不落盘且旧值不变；含联系人正文被 `CONTACT_DATA_DENIED` 拒且旧草稿不变；账号切换按桶隔离、其他账号不可见；缓存重建/发布失败/离线保留。
 29. 父 revision 联动：delta 更新父行 revision → 打开/正在看批注 tab 时仅刷新批注一次（请求数 1），不覆盖草稿；再次 revision 变化才再拉；不循环；**`GET annotations?limit=100` 分页最多 10 页=1000；若 10 页后 hasMore 仍 true/中途截断，`tender_revision` 置 NULL（不标完整），UI 显示已加载部分**。
-30. 批注写/删/导入成功后父行 revision 更新；`annotationCount` 本地算法：新增 +1 / 删除 -1（下限 0）/ 编辑不变 / 导入按 `importedItems` 分组增量（skipped/duplicate 不计）/ 同 revision 重放不重复增减 / 下次 delta 或详情服务端值权威覆盖；批注列表分页游标不写入 syncToken。
+30. 批注写/删/导入成功后父行 revision 更新（import 按 `tenderRevisions` 逐 tender；顶层 revision 不写父行）；**列表/delta/详情响应不返回 `annotationCount`，桌面不维护列表计数/不显示 `批注 0`；仅在详情/批注 tab 完整拉取后展示 `团队批注（n 条）`，截断/未完整显示 `已加载 n 条`**；批注列表分页游标不写入 syncToken。
 31. 附件缓存键（BLOCK 14）：**`radar-cache/accounts/<accountKey>/attachments/<tenderId>/v<attachmentsVersion>/<attId>.<ext>`（账号根后相对键 = 契约字面键）**；缺字段回退 `v<version>`；版本 bump 后新 key miss、旧 key 命中不再复用（反例 fixture：相同字节但 version 不同，断言请求了网络取新版本）。
 32. 归档 + supersede：平台详情 `attachments=[]` 且 GET 旧附件 404 → 本地已下载副本仍可打开/保存（网络请求 0）；未下载显示 `平台未提供该附件（已清空或已替换）` 而非网络错误。
 33. 清理（BLOCK 9）：构造超过活跃配额/文件数的缓存 → 先删活跃非当前/被 supersede 项，再删活跃最旧；活跃清完仍超总上限或超归档配额才按 LRU 清归档（先非当前/已 supersede）；`deleted/excluded` 清该商机项；登出清该账号项；**清理后断言 `Σ size_bytes ≤ ATTACHMENT_TOTAL_MAX_BYTES` 且文件数 ≤ `ATTACHMENT_CACHE_MAX_FILES`、活跃 ≤ `ATTACHMENT_CACHE_MAX_BYTES`、归档 ≤ `ATTACHMENT_ARCHIVE_MAX_BYTES`（归档不再“永不驱逐”）**。
@@ -1134,102 +1125,87 @@ export interface ProjectSource {
 35. 项目归属（owner 已定）：`source.accountId` 写入/保留 round-trip；旧项目无字段读为 `local` 且读时不重写；新导入写当前确认账号（无票写 `local`，unconfirmed 拒绝零写入）；账号 B 看不到/不判重/不导出账号 A 项目；打开已有项目（归档/删除/离线）`/v1/tenders*` 请求数 0；项目列表缓存按账号 key 隔离不泄漏；**旧 local 认领：取消/Esc 零文件写入，冲突展示不写冲突项/不覆盖/不新建，写盘失败原字节不变，成功仅改 `source.accountId` 且认领后 `bidImportLookup/Batch` 命中、未归属计数减、当前账号列表出现、其他账号仍不可见；批量逐项原子汇总**。
 36. 反馈：错误提示浅色/深色可读（按 `--fb-*` 令牌渲染，检查对比度）；常驻错误必须手动 `关闭` 才消失；瞬时成功 ≤6s 消失；同一句不跨两个渠道出现；无 `alert/confirm/dialog.showMessageBox` 调用。
 37. 证据风格：每个新增界面结论都有「没有 X 时不许出现 Y」反例 fixture（例如无 `canEdit` 不许出现编辑按钮、无 `syncToken` 不许出现已同步缓存状态、无 `attachmentsVersion` 不许用新键、无 `current` 不许显示冲突摘要数值）。
-38. `annotationCount`（addendum）：新服务端列表/delta item 恒有 `annotationCount`；`=0` → 显示 `批注 0`；字段缺失仅 legacy → 不显示 0、回退已加载缓存规则；本地写/删/导入按 §6.2 算法精确更新（精确值断言：创建 +1、删除 -1、导入跨 2 tender +2/+1、duplicate/skipped +0、重放同 revision 不重复、下次 delta 服务端权威覆盖）。
-39. `claimedByName`（addendum）：**仅 409 `current`** 合并/展示：`claimedBy` 非空且有 `claimedByName` → 显示名；缺键 → 短 id /「已认领（其他成员）」；`claimedBy` 空 → 「未认领」（反例 fixture：有键/缺键/空 claimedBy 三态）；428 不合并 current。
+38. **`annotationCount` 已撤回（owner 裁定 10 / contract v1.1 §2.1）**：列表/delta/详情响应不含 `annotationCount`；桌面不显示列表 chip/不显示 `批注 0`/不编造未加载计数；仅在打开详情/批注 tab 后按 `GET /annotations` 已加载结果展示（完整 `团队批注（n 条）`，截断 `已加载 n 条`）；`GET /annotations` 响应无 total，测试断言不存在 `annotationCount` 键也不渲染该文案。
+39. **`claimedByName` 已撤回（owner 裁定 10 / contract v1.1 §4/§9.17）**：`error.current` 固定键集不含 `claimedByName`；`claimedBy` 空→「未认领」；非空优先本地已有 `ownerName`，否则「已认领（其他成员）」（不得渲染 userId 为显示名）；反例 fixture：有本地 ownerName/无 ownerName/claimedBy 空 三态；428/409 同 fallback。
 40. `importedItems`（addendum + B8）：本批成功项按 `sourceLocalId→id`（含/反查 `tenderId`）精确写 `platformNoteId`；测试中即使存在正文相同但 id 不同的批注也正确映射（反例：映射只读 `sourceLocalId`/`id`，不比较正文/作者/时间）；未在 `importedItems`/`skipped` 的项防御性保持 local，不谎报 imported；`imported == importedItems.length`；整批重放不重复映射。
-41. 工具写通道方案 A（§5.7）：工具发起写时主进程注入 `If-Match: W/"<radar_tender.revision 列>"` 与唯一 `Idempotency-Key`（同一尝试不出现第二个 key，模型入参无须传）；cache revision 落后时收到 409 → 调用 `applyConflictCurrent` 更新缓存行 + `detail_revision=NULL` + 广播 1 次、请求数保持 1、不自动重放；至多 1 次无 If-None-Match 详情 200 刷新；428 不合并 current、同样至多 1 次刷新、请求数 1；工具结果含 `error.current`；legacy/无缓存 revision 不带 If-Match；写成功回填后下一次工具写用新 revision。
+41. 工具写通道方案 A（§5.7/contract §9.11）：工具发起写时主进程注入 `If-Match: W/"<radar_tender.revision 列>"` 与唯一 `Idempotency-Key`（同一尝试不出现第二个 key，模型入参无须传）；cache revision 落后时收到 409 → 调用 `applyConflictCurrent` 更新缓存行 + `detail_revision=NULL` + 广播 1 次、请求数保持 1、不自动重放；至多 1 次无 If-None-Match 详情 200 刷新；**428：带 current 同 409 合并/刷新，无 current 至多 1 次刷新，请求数 1**；工具结果含 `error.current`；legacy/无缓存 revision 不带 If-Match；写成功回填后下一次工具写用新 revision。
 42. 版本字段：分析请求 body `tenderVersion` 严格等于响应 `contentVersion`（缺失时 `version`），且 `tenderVersion != revision` 断言；附件键只取 `attachmentsVersion`（缺字段回退 `v<version>`）；`revision` 只出现在 If-Match/ETag/同步/冲突语义中。
-43. `source.snapshot` 与 `archiveOverride`：snapshot 按 B9 `{title,buyer?,deadline?,contentVersion?,fetchedAt}`（精确可选性待 PR #73 新 commit 核）；缺字段/旧项目缺 snapshot 中性降级不编造（fixture：全缺失、全 null、非法类型）；`archiveOverride` 不向普通用户界面渲染。
+43. `source.snapshot` 与 `archiveOverride`：snapshot 按 contract v1.1 §9.15 冻结 `{title:string; buyer?:string; deadline?:string; contentVersion?:number; fetchedAt:number}`（fetchedAt epoch ms；deadline RFC3339 带偏移/空值归一；title 原值；round-trip 保留）；旧项目缺 snapshot/字段缺失中性降级不编造（fixture：全缺失、全 null、非法类型）；source 不存动态归档状态；`archiveOverride` 不向普通用户界面渲染。
 44. **首次全量 generation（BLOCK 6）**：首次全量开始前事务持久化 `generation=newGen, rebuilding=1` 并清场；第 2 页失败/进程重启后 `rebuilding=1` 或 token 空但有 partial 行时，读接口不返回 partial 为完整缓存，重启重试使用 `newGen+1` 并清除旧幽灵行；成功后 `rebuilding=0`、token=响应 syncToken、删 `<newGen` 行。
 45. **详情完整性（BLOCK 1）**：列表/delta upsert 后 `detail_revision=NULL`，打开详情发无 If-None-Match 请求得 200 并写 `detail_revision=revision`；随后相同 revision 可 304；写成功回填（非完整详情）、409/428/`applyConflictCurrent` 后 `detail_revision` 再次为 NULL；缓存 payload 不完整（如缺 attachments/versions）时不得带 If-None-Match。
-46. **搜索契约（R-12/非阻塞）**：仅 `q` 请求走旧 offset cursor；带 `archiveState` 非缺省/buyer/deadlineFrom/deadlineTo 的请求走 keyset cursor；两者 cursor 不混用；`category/region/status/hasDetail` 作为保留旧参数发送，`band/urgent` 搜索态禁用；搜索态本地手动商机不显示、`我的` 发送 `scope=mine`（与本地手动商机分开）、清除搜索后回本地视图；搜索/筛选不写 syncToken、不回写云缓存。
+46. **搜索契约（R-12/表 3.1-A/§2.8）**：仅旧参数（含仅 `q`、**含显式 `archiveState=active`**）走 legacy offset `o:N`；出现 `archiveState=archived/all` 或 `buyer`/`deadlineFrom`/`deadlineTo` 走 keyset cursor；两者 cursor 不混用；`category/region/status/hasDetail` 作为保留旧参数发送，`band/urgent` 搜索态禁用；日期 `YYYY-MM-DD` 半开 `[from,to)`（deadlineFrom 当日 00:00 含，deadlineTo 次日 00:00 不含）；搜索态本地手动商机不显示、`我的` 发送 `scope=mine`（与本地手动商机分开）、清除搜索后回本地视图；搜索/筛选不写 syncToken、不回写云缓存。
 47. **重试计数口径（非阻塞）**：写请求（含带 key）自动重试次数 0（传输层计数 1）；GET/同步 429/5xx 仅主进程单层最多 1+2 次；渲染层 client `maxRetries=0` 不叠加；连点 N 次 = 用户发起 1 次、底层写请求 1 次。
-48. **身份/桶路由（BLOCK 2/3）**：有票无 userId → `unconfirmed` 拒绝所有写（含草稿/导入/工具写）且不创建任何桶/缓存；离线重启有票用持久化 userId 读同账号缓存；bootstrap 失败不落 local 桶；切换后旧 `shared` 联系人可读、两账号桶文件均无 `shared`、A 的 manual/overlays/drafts 不出现在 B、`privacyRevision/privacyState` 不被重置；`personal.archive` 失败可幂等重试不丢数据。
+48. **身份/桶路由（BLOCK 2/3 + v1.1 §9.1 shared 修订）**：有票无 userId → `unconfirmed` 拒绝所有写（含草稿/导入/工具写）且不创建任何桶/缓存；离线重启有票用持久化 userId 读同账号缓存；bootstrap 失败不落 local 桶；切换后旧 `shared` 合并视图可读（legacy 只读/可显式复制认领到当前账号桶 shared，旧桶字节不变/冲突跳过）；新 `archiveShared` 写当前账号桶 shared 不写旧桶；账号 A 的 manual/overlays/annotationDrafts/shared(新) 不出现在 B（B 仅见 legacy shared 只读）；`privacyRevision/privacyState` 不被重置；`personal.archive` 失败可幂等重试不丢数据。
 49. **写前预检（BLOCK 8）**：通过主进程 IPC 对已软删行发起带 If-Match 的旧接口写与新批注写 → 不返回预检 `TARGET_UNKNOWN`/旧 404，按契约优先级得到 409 `TENDER_DELETED`（或缺失 If-Match 的新接口 428）；无 If-Match 旧接口仍旧 404 行为；归档行旧接口带 If-Match 得到 409 `TENDER_ARCHIVED`。
-50. **批注多字节/上限/分页（B7/非阻塞）**：`body` 20000 个多字节字符（如中文/emoji 码点）本地校验通过并送服务端（平台 MEDIUMTEXT）；1000 条上限 400/本地阻断；annotations 分页 100×10 截断时 `tender_revision=NULL` 且不显示为完整。
-51. **legacy 能力探测（B12）**：`/v1/me` 无 capabilities（旧服务端，含列表为空）→ legacy，不请求 `/delta`；旧服务端 `/v1/tenders/delta` 返回 JSON 404 的 stub 下不误删本地行、不显示「已删除」、不进入错误循环；`/v1/me` 网络失败时显示能力确认中，不误判 legacy。
+50. **批注多字节/上限/分页（B7）**：`body` 20000 个 emoji/多字节字符（≤80000 UTF-8 字节）本地校验通过并送服务端（平台 MEDIUMTEXT，C20）；20001 字符或 >80000 字节/1000 条上限本地阻断+服务端 400；annotations 分页 100×10 截断时 `tender_revision=NULL` 且显示「已加载」不称完整。
+51. **legacy 能力探测（B12/v1.1 §9.12）**：`/v1/me` 无 capabilities（旧服务端，含列表为空）→ legacy，不请求 `/delta`；`/v1/me` 返回 `capabilities:{lifecycle:true,delta:true,annotations:true,writeIdempotency:true}` → lifecycle；旧服务端 `/v1/tenders/delta` 返回 JSON 404 的 stub 下不误删本地行、不显示「已删除」、不进入错误循环；`/v1/me` 网络失败时显示能力确认中，不误判 legacy。
+52. **导出（B10）**：`POST /v1/analyses/:id/export` 响应 `exportId` 为 string（真实台账 id），桌面只当 opaque 透传/展示，不用它构造下载 URL 或校验；下载只打开响应 `url`（ticket `eid` 由平台校验）；归档商机仍可导出；历史仅审计的导出不出现在时间线（`export` 事件仅来自 `radar_export`）。
 
 ---
 
-## 11. 对齐清单、已定口径与契约缺口
+## 11. v1.1 对齐记录、修正清单与仍存缺口
 
-### 11.1 已定（owner 最新拍板 / 平台裁定）与仅余待确认
+### 11.1 六项契约最终核对（v1.1 @4aa9ae72 已定死）
 
-**owner 最新拍板（已定，已折入正文）**：
-1. **标书项目 = 平台账号资产**：`project.json.source.accountId` 为准；旧 `local` 项目登录后在 APP 内「本机未归属项目」入口逐项/批量认领到当前账号（APP 内 ConfirmModal，写 `accountId` 原子、失败回滚保留 local、取消不写）；默认不跨账号可见/判重/不共享导出；当前账号已有同 `targetTenderId` 时冲突提示，不自动新建/覆盖（§2.6、§8、§10.2 #35）。
-2. **归档未认领商机结果回填 = 保持现状**：仅认领人或管理员（`CanClaimAny`）可回填 `won/lost`，平台不加豁免；普通成员本地可看到选项但服务端 403，专属文案 `只有认领人或管理员（可代管理）可以回填这条商机的中标/未中标结果。`（§4.3、§5.3、§5.6、§9.3 C）。
-3. **sweep 排除 `band=reject` 改命中 30；21 行历史 `deadline_passed excluded` 保持 excluded**（以 owner 最新拍板为准，覆盖旧契约 37 冻结；桌面只按响应 `archiveState/archiveReason` 展示，不推断扫描范围）。
-4. `source.snapshot` 按 B9 建议形状 `{title,buyer?,deadline?,contentVersion?,fetchedAt}`（等 PR #73 新 commit 核精确可选性）；旧项目缺 snapshot 中性降级（§2.6、§8.1）。
-5. 批注 `anchor`/`basedOn` 不落库 + 旧 `feedback.id` 语义（已冻结）：导入丢弃、本机保留显示；旧 `id` 原样、新增 `feedbackId` 为真行 id。
-6. 平台裁定：旧接口忽略 `Idempotency-Key`（B4）；`/v1/me` 加 `capabilities` 做旧服务端探测（B12）；时区保持本地偏移 RFC3339（B5）；时间线旧四类 id 保持旧格式（B6）；`annotation.body` 用 MEDIUMTEXT（B7）；导入返回 `importedItems`（含 tenderId）+ `tenderRevisions`（B8）；`exportId` 为真实 `radar_export.id`（B10）；`/admin` 沿用平台信封（B1，桌面无 `/admin` 调用）；新 `/admin` 端点沿用平台信封（桌面无影响）。
+1. **`/v1/me` capabilities**：`contract-v1.md` v1.1 §3.0-8 + §3.1 #0：`GET /v1/me` 新增 additive `capabilities:{lifecycle,delta,annotations,writeIdempotency}`（四布尔，恒出现）；旧服务端 200 无此字段 → 桌面 legacy；**禁止**用 `/v1/tenders/delta` 404 判定（旧服务端返回 JSON 404 `NOT_FOUND`）。设计已改死：§0.2 A-2、§1.3、§3.2、§3.7、§4.1、§5.5、§10.2 #3/#51；已按 v1.1 写死。
+2. **`source.snapshot`**：§9.15 冻结：`snapshot?: {title: string; buyer?: string; deadline?: string; contentVersion?: number; fetchedAt: number}`；`fetchedAt` epoch ms；`deadline` RFC3339 带偏移（空值省略或 null 由桌面归一化统一）；`buyer` 原始 purchaser；`title` 原值不截断；`contentVersion` 不用 `tenderVersion`；平台不解析/校验；`normalizeSource`/`sourceTag` round-trip；旧项目不重写；`source` 不存动态归档状态。设计已改死：§2.6、§8.1、§8.3、§10.2 #43。
+3. **`importedItems` + `tenderRevisions`**：§3.2 #23 + §9.3：`{imported, importedItems:[{sourceLocalId,tenderId,id}], skipped:[{sourceLocalId,tenderId?,reason,existingId?}], tenderRevisions:[{tenderId,revision}], revision}`；`importedItems` 按请求顺序且 `imported==len`；`tenderRevisions` 逐受影响 tender 最新 revision；顶层 `revision` 仅提示（多 tender 取最大），**不得用于父行回填**。设计已改死：§5.1、§6.1、§6.4、§10.2 #26/#40，删除了「单值 revision 兜底」分支。
+4. **428 是否带 current**：§3.0-7 + §4：**428 允许带 `error.current`（与 409 同形状，可定位时应带；§9.7 若带按 409 合并）**；校验顺序冻结：①鉴权/权限/可见性（401/403；有读权但不可见 404）→ ②新接口幂等重放 → ③If-Match 428/格式 400 → ④删除/归档检查（软删 409 `TENDER_DELETED`；归档 409 `TENDER_ARCHIVED`）→ ⑤If-Match revision 不等 409 `REVISION_CONFLICT` → ⑥业务校验。设计已改死：§4.2、§5.3、§5.5、§5.7、§9.3 C、§10.2 #17/#21/#39/#41。
+5. **时间偏移 / `deadlineTo` 边界**：§2.8 + §3.1 #1 + 表 3.1-A：全部时间以服务器本地偏移 RFC3339（+08:00）存取/输出，不转 UTC；`YYYY-MM-DD` 统一半开 `[from,to)`，`to`/`deadlineTo` 表示次日 00:00:00 不含；RFC3339 按瞬时 `>=from`/`<to`；旧 `deadlineBefore/After` 保持 RFC3339 `<=`/`>=`。设计已改死：§9.3 A 搜索日期/游标表、§4.3/§9 时间展示说明；无 UTC 假设。
+6. **`SYNC_TOKEN_INVALID` 是否清附件字节**：§4 + §6.4 + §9.2：**只清云端元数据缓存**（`radar_tender`/`radar_annotation_cache`/`radar_tender_removed`/`radar_attachment_cache` 索引）+ `syncToken`；**附件字节不强制删**（按版本键可保留/重新命中，走配额清理）；403 整片收回清元数据+索引，§6.3 明确平台不把旧 token 判无效，客户端自行清 token 后无 since 首次全量。设计已改死：§3.5、§3.7、§10.2 #9/#10。
 
-**仅余待确认（均非阻塞本稿）**：
-1. **生产数据量 113 SSH 只读补核**：PlatformOwner 已实核测试环境（`radar_tender` 369 行、客户端可见 130、去 reject feed 84 等，按 10 万行余量设计）；**上线/开启 sweep 前仍需完成生产只读补核 + `radar_sequence`/10 万行 delta 压测门禁**；桌面常量（`limit=100`、前台 60s/定时 5min）可调，§3.2。
-2. **等 PR #73 新 commit 再核（不猜）**：见 §0.2 A-1 的 6 项——`/v1/me capabilities` 精确键名；`source.snapshot` 精确可选性/空值；`importedItems`+`tenderRevisions` 精确形状；428 是否携带 `current`；时间字段偏移/`deadlineTo` 边界；`SYNC_TOKEN_INVALID` 是否要求清附件字节。本文已按平台邮件/B 系列裁定给出兼容实现与假设（§11.4）。
+### 11.2 与 contract-v1 v1.1 的修正/冲突清单（旧口径 → v1.1 最终；设计已改）
 
-### 11.2 口径变更/冲突清单（旧口径 → 新口径）
-
-| 项 | 旧口径（v0/早期） | 新口径（contract-v1 + addendum + B1–B12 + owner 最新拍板；设计以此为准） | desktop 设计处理 |
+| 项 | 旧口径/早期设计 | v1.1 最终口径 | 设计处理 |
 |---|---|---|---|
-| 详情 ETag | 弱摘要笼统涵盖所有响应 | 详情 `ETag: W/"<revision>"`；列表/delta/news 弱摘要；**新增 BLOCK 1：只有 `detail_revision == revision` 才可带详情 `If-None-Match`，列表/delta/写回填/409-428 后失效或强制 200** | §2.2、§3.6、§4.1、§5.2-5.3、§10.2 #13/#45 |
-| 写回包字段 | 仅 revision | tender 相关写回包全集 `revision/attachmentsVersion/archiveState/archivedAt/archiveReason`（批注 PATCH/DELETE 至少含 contract 规定字段，缺字段不崩） | §5.1/§5.2；缺字段按 legacy 兼容 |
-| If-Match 格式 | 仅说头 | 唯一 `W/"<十进制 revision>"`；非法 400；不支持 `*`/强 ETag/裸数字 | §5.2、§10.2 #21 |
-| 批量导入回包/原因枚举 | `{imported,skipped:[{sourceLocalId,reason}],revision}` | `{imported,importedItems:[{sourceLocalId,tenderId,id}],skipped,tenderRevisions:[{tenderId,revision}]}`（B8，等新 commit）；reason=`tender_not_visible|tender_deleted|tender_excluded|invalid|duplicate`；重放带 `Idempotent-Replayed` | §6.4 用 importedItems 映射、按 tenderRevisions 逐 tender 回填；单值 revision 不写多行（§11.4 #2） |
-| 旧接口 Idempotency-Key | 摘要说所有写可带 key 幂等 | **平台裁定 B4：旧接口（除 analyses 24h）忽略 `Idempotency-Key`；新接口强制；桌面旧写不依赖服务端去重且不自动重试** | §5.1、§5.4、§5.5、§10.2 #4/#23 |
-| 旧服务端能力探测 | 字段探测 + `/delta` 404 判 legacy | **平台裁定 B12：`GET /v1/me` additive `capabilities`（旧服务端无该字段即 legacy）；禁止用 `/delta` JSON 404 判 legacy/删除/空** | §0.2 A-2、§1.3、§3.7、§10.2 #3/#51 |
-| 时间/时区 | 「一律 UTC RFC3339」 | **平台裁定 B5：保持本地偏移 RFC3339（如 +08:00）；桌面按时间戳解析、不字符串比 UTC；`deadlineTo` 边界以新契约为准** | §9.3 搜索日期；§11.4 #6 |
-| 时间线事件 id | 全部新命名空间 | **平台裁定 B6：旧四类保持 `version-/claim-/job-/followup-`；新事件用命名空间** | §4.3/§5.5；normalize 不重写 id |
-| 批注 body 列类型 | `TEXT` | **平台裁定 B7：`MEDIUMTEXT`；桌面按 Unicode 码点 1..20000（允许 20k 多字节）** | §6.1/§6.2/§6.6、§10.2 #50 |
-| 账号键/身份 | `platformUserId ?? 'local'` | **BLOCK 2：持久化 `platform.userId`；有票优先持久化 userId，绝不用 local 兜底；有票无 userId → unconfirmed 不读写缓存/桶/项目导入/工具写；local 仅无票 loggedOut** | §2.3、§3.1、§3.7-3.8、§5.7、§8.2、§10.2 #15/#48 |
-| `shared`/privacy 桶 | 账号桶可含 shared/privacy（早期不一致） | **BLOCK 3/平台新契约：`shared` 只留旧桶不复制进账号桶；`personal.load` 合并视图 = 账号桶 manual/overlays/annotationDrafts + 旧桶 shared + 旧桶 privacy/...；所有写 action 按归属路由** | §2.3 路由表、§2.4、§10.2 #48 |
-| attachments 缓存路径 | `<accountKey>` 直接作 attachments 子目录 | **BLOCK 14：账号级根 `radar-cache/accounts/<accountKey>/attachments/<tenderId>/v<attachmentsVersion>/<attId>.<ext>`（相对键字面一致）；旧无账号路径首次命中归属/迁移当前账号，legacy 不跨账号复用，登出切换清理** | §2.1/§2.5/§7、§10.2 #31/#34 |
-| 归档副本清理 | 归档副本永不自动驱逐 | **BLOCK 9：活跃/归档分配额；归档优先级低于活跃，仅在活跃清完仍超总上限或超归档配额时按 LRU 清；最终总量 ≤ 总上限** | §7.2、§10.2 #33 |
-| 项目归属 F | 归属未定；旧 local 登录后不可见 | **owner 拍板：平台账号资产；旧 local 可在 APP 内逐项/批量认领到当前账号（ConfirmModal、原子写、失败回滚保留 local、取消不写）；冲突提示不自动新建/覆盖；默认不跨账号可见/不共享导出** | §8 全节、§10.1 P1-6、§10.2 #35 |
-| 归档未认领回填 | 权限未定是否放宽 | **owner 拍板：保持现状（仅 owner/`CanClaimAny`，不加豁免）；403 专属文案** | §4.3、§5.3、§5.6、§9.3 C、§10.2 #19 |
-| sweep reject/21 行 | 契约旧冻结 reject 也归档 37 | **owner 最新拍板：sweep 排除 band=reject 命中 30；21 行 excluded 保持** | 桌面只按响应字段展示（§3.4） |
-| `source.snapshot` | `tenderVersion` 字段名；全部可选/null | **B9 建议 `{title,buyer?,deadline?,contentVersion?,fetchedAt}`（等新 commit 核精确）；桌面本地结构，旧项目缺 snapshot 中性降级** | §2.6、§8.1、§10.2 #43 |
-| 工具写通道 | 早期缓存 payload_json.revision；可能重复生成 key | **方案 A 冻结：主进程从 `radar_tender.revision` 列注入 If-Match；每次尝试唯一 key（传输重用/不重复生成）；共享 `applyConflictCurrent` 合并缓存+清 `detail_revision`+广播+至多一次无 If-None-Match 详情；结果带 `error.current`** | §5.7、§10.2 #41 |
-| 写前预检 | `validateTarget` 404 直接 fail | **BLOCK 8：带 If-Match/新接口预检 404 放行服务端按契约优先级返回 404/409 TENDER_DELETED/428；无 If-Match 旧接口保留旧 404** | §5.5、§10.2 #21/#49 |
-| 详情 403 | 仅显示 403 页 | **BLOCK 13：任何详情/同步 GET 403 统一进入整片权限收回（清缓存/token/附件索引字节/状态 forbidden）；写 403 仅动作级错误卡** | §3.5、§4.2、§4.4、§9.1、§10.2 #10 |
-| `annotationDrafts` | 仅提及字段 | **BLOCK 15：加入 LocalStore/PersonalStoreData/parseLocalStore/cleanNotes 同级校验/normalize/写 action；校验规则+原子 UPSERT/删除+隐私拦截** | §2.3、§2.4、§6.6、§10.2 #28 |
-| `radar_export`/exportId | 早期台账未冻结 exportId/下载行 | **B10：`exportId` 为真实 `radar_export.id`，ticket 绑定 export 行；桌面只展示下载链接，消费 exportId/revision additive** | §4.3/§5.1；桌面无台账页面 |
-| 资讯窗口/单组织 | 未展开 | 无参数 `GET /v1/news` 不变；tenant 无列；桌面无需改动 | 标「桌面侧无需改动」 |
-| `annotationCount`/`claimedByName` | 早期缺口 | addendum 已给 `annotationCount`、`claimedByName`；B8 补 `tenderRevisions`；本地消费规则已定 | §6.2/§6.4/§5.3；本地计数算法明确 |
+| `annotationCount`（addendum §1.1） | addendum 新增列表/delta `annotationCount`，桌面本地乐观计数/显示 chip | **撤回（owner 裁定 10）：P1 不做列表 `annotationCount`；桌面不得编造未加载计数；仅打开详情/批注 tab 后由 `GET /annotations` 已加载结果展示** | §6.2 重写、§9.3 A、§10.1 P1-2/P1-4、§10.2 #30/#38；删除本地计数算法/列表 chip/`annotation-normalize` 字段 |
+| `claimedByName`（addendum §1.2） | addendum 新增 `error.current.claimedByName`，冲突卡优先显示 | **撤回（owner 裁定 10）：`error.current` 固定键集不含 `claimedByName`；`claimedBy` 空=未认领，非空用本地 ownerName 或「已认领（其他成员）」，不得渲染 userId** | §4.2、§5.3、§5.7、§9.3 C、§10.2 #17/#39；删除 current 字段与解析 |
+| `source.snapshot` | 早期 `tenderVersion`/全部可选/null | §9.15 精确 `{title:string; buyer?:string; deadline?:string; contentVersion?:number; fetchedAt:number}`；epoch ms；deadline RFC3339 偏移；旧项目不重写；source 不存归档状态 | §2.6、§8.1/#43 更新；已按 v1.1 写死 |
+| `shared` 桶 | 桌面早期按 BLOCK 3：账号桶不含 shared、old shared 只读合并；旧 shared 留旧桶 | §9.1：**旧桶 `shared` 不迁移留旧桶；新账号桶可含新建 `shared`；旧 shared 只读可见/可认领**（review-resolution B9/G-4） | §2.3 路由表/存储布局/验收更新：账号桶新增 `shared` 新记录；旧 shared legacy 只读/显式复制认领（旧桶字节不变/冲突跳过）；`contact.delete` 两边扫 |
+| `import` 回包 | 早期 `{imported,skipped,revision}` 或 `importedItems` 无 `tenderId`；单值 revision 兜底 | §3.2#23：`importedItems:[{sourceLocalId,tenderId,id}]` + `tenderRevisions:[{tenderId,revision}]` + 顶层 `revision` 仅提示 | §5.1/§6.1/§6.4/#40 改死；删除单值兜底 |
+| 旧接口 `Idempotency-Key` | 早期所有写带 key 可幂等 | B4：旧 `/v1` 写与控制台旧写忽略 key（analyses 24h 例外）；只有新接口持久幂等 | §5.1/§5.4/§5.5/#4/#23 已更新 |
+| 428 / 校验优先级 | 早期「428 不合并 current」与 428→400→404/TENDER_DELETED→REVISION→ARCHIVED | 428 可带 current；顺序 权限/可见性→幂等重放→428/400→删除/归档→REVISION→业务 | §0.2 表/§4.2/§5.3/§5.5/§10.2 改死；同时列出 §3.1#9 analyses 内部矛盾待平台澄清 |
+| 时间/时区 | 早期「UTC RFC3339/UTC 边界」 | B5/§2.8：服务器本地偏移 RFC3339；`YYYY-MM-DD` 半开 `[from,to)`；旧 deadlineBefore/After 不变 | §9.3 A/§4/§10.2 #46 更新 |
+| `SYNC_TOKEN_INVALID` | 早期清云端缓存含附件字节？/暂不删 | §4/§6.4：只清元数据缓存（tender/annotation/removed/附件索引），附件字节保留；removed 属元数据 | §3.5/§3.7/#9 改死 |
+| 首次全量 removed | 早期无 `full` token 语义、仅靠客户端防御忽略 removed | §6.1/§6.2：token `full:true` 多页全程 `removed=[]`，仅 false 给 syncToken；单桶 all 不产 archived/unarchived | §3.3/§3.4/#8 更新（保留防御忽略） |
+| 时间线事件 id | 早期新事件用 `annotation:/feedback:` 冒号 | B6/§2.5：旧四类 `version-/claim-/job-/followup-`；新事件 `claim-release-/annotation-/feedback-/analysis-/export-/attachment-/audit-/opportunity-` | §4.3/§5.5/#6/#50 更新；无冒号 |
+| 批注 body | 早期 20000 码点 | B7/§2.4：MEDIUMTEXT，20k Unicode 字符且 ≤80k UTF-8 字节；`updatedAt=createdAt` | §2.3/§2.4/§6.1/§6.6/#28/#50 加字节上限 |
+| 导出 | 早期只提 `exportId`/revision | B10/§2.6：`exportId`=真实 `radar_export.id` 入 ticket `eid`；下载仅更新该行；历史审计导出不进时间线 | §4.3/§5.1/#52 更新说明；桌面只当 opaque 并用 response.url |
+| 能力探测 | 早期字段探测/delta404 | B12/§3.0-8/§3.1#0/§9.12：`/v1/me` capabilities 四布尔；缺失即 legacy；禁止 delta404 | §0.2/§1.3/§3.7/§5.5/#3/#51 更新 |
+| `annotationCount` / `claimedByName` addendum 状态 | 早期「addendum 已解决」 | addendum superseded，两条撤回；`importedItems` 升级并入 v1.1 | 全套引用改为 v1.1；§0.1/§0.2/§11.3 |
 
-### 11.3 原 §11.3 缺口关闭记录（保留编号追溯）
+### 11.3 原 §11.3 缺口关闭记录（v1.1 最终状态）
 
-1. **`annotationCount`（addendum §1.1 已解决）**：新服务端恒出现（含 0）；缺失仅 legacy；本地消费与写/删/导入更新算法见 §6.2、§10.2 #38。
-2. **`error.current.claimedByName?`（addendum §1.2 已解决）**：仅 409 `current` 消费；缺键回退短 id/`已认领（其他成员）`；`claimedBy` 空=未认领（§5.3、§9.3 C）；428 不合并 current。
-3. **import 映射（addendum §1.3 + B8 扩展）**：`importedItems` 含 `tenderId`，配 `tenderRevisions` 逐 tender 回填（等新 commit 核精确形状）；不再按内容匹配（§6.4）。
-4. **`source.snapshot`（B9 修订）**：`{title,buyer?,deadline?,contentVersion?,fetchedAt}`，平台不校验，旧项目中性降级（§8.1）。
-5. **工具写通道（方案 A 冻结）**：主进程 `radar_tender.revision` 注入 If-Match + 每次尝试唯一 key + `applyConflictCurrent` + 至多一次无 If-None-Match 刷新 + 结果带 current（§5.7）。
-6. **旧服务端 capability（B12 已定）**：`GET /v1/me` capabilities，旧服务端无字段即 legacy；不请求 `/delta` 探测（§0.2 A-2）。
-7. **归档未认领回填（owner 拍板已定）**：保持现状仅 owner/`CanClaimAny`；403 专属文案（§4.3、§5.3、§5.6）。
-8. **单桶 `archiveState=all`（已定）**：平台确认合法；单桶不产生 archived/unarchived removed；`band_reject`/sweep 按 owner 最新（§3.1、§3.4）。
-9. **批注列表/详情无 ETag（已定）**：P1 无 ETag，按父 revision 联动（§6.5）。
-10. **`attachmentsVersion` 解析完成重下载（已定）**：不回退、不擅自同键复用（§7.3）。
-11. **项目列表缓存/项目文件按账号过滤（已定）**：§8.2 检查项 + 认领流程（§8.4）。
-12. **`archiveOverride` 不展示（已定）**：§11.2 已定口径。
-13. **`version`/`contentVersion`/`attachmentsVersion`/`revision` 分工（已定）**：§5.2、§7.1、§10.2 #42。
-14. **`status.note` 本地 4000 校验（已定）**：超长阻断、请求数 0；合法值到达传输层（§5.6、§10.2 #2/#24）。
-15. **`feedback` 旧 `id`（已定）**：旧 `id` 原样、`feedbackId` 真行 id；桌面 additive 消费（§5.1）。
+1. **列表 `annotationCount`**：**撤回（P1 不做）**——桌面不得编造；仅详情/批注 tab 按 `GET /annotations` 已加载结果展示（§6.2/#38）。
+2. **`error.current.claimedByName`**：**撤回（P1 不加）**——固定键集；fallback 本地 `ownerName`/「已认领（其他成员）」；428/409 同（§5.3/§9.3 C/#39）。
+3. **import 映射**：**已解决并升级**——`importedItems:[{sourceLocalId,tenderId,id}]` + `tenderRevisions`；顶层 revision 仅提示（§6.4/#40）。
+4. **`source.snapshot`**：**已冻结** `{title,buyer?,deadline?,contentVersion?,fetchedAt}`（§8.1/#43）。
+5. **工具写通道**：**已冻结方案 A**（contract §9.11；主进程唯一注入，`radar_tender.revision` 列 + 一次一 UUID key + 共享 `applyConflictCurrent`；§5.7/#41）。
+6. **旧服务端能力探测**：**已冻结 `/v1/me.capabilities`**（§0.2 A-2/§1.3/#51）。
+7. **归档未认领回填**：**owner 裁定 2 保持现状**（仅 owner/`CanClaimAny`；未认领归档行显示提示 + 403 专属文案；§4.3/§5.3/#19）。
+8. **单桶 `archiveState=all`**：**合法**；单桶不产 archived/unarchived removed；sweep 排除 reject 命中 30；21 行历史 excluded 保持（§3.1/§3.4/§11.1）。
+9. **批注无 ETag**：**已冻结**（按父 revision 联动；§6.5）。
+10. **`attachmentsVersion` 解析完成 bump 重下载**：**已冻结不回退**（§7.3）。
+11. **项目列表缓存/项目文件按账号过滤**：**已冻结**（§8.2 检查项 + §8.4 认领）。
+12. **`archiveOverride` 不展示**：**已冻结**（§0.2/§11.2）。
+13. **`version/contentVersion/attachmentsVersion/revision` 分工**：**已冻结**（§5.2/§7.1/#42）。
+14. **`status.note` 本地 4000 校验**：**已冻结**（§5.6/#2/#24）。
+15. **`feedback` 旧 `id` + `feedbackId`**：**已冻结**（§5.1）。
+16. **`shared` 桶口径**：v1.1 §9.1 明确「旧 shared 留旧桶、新账号桶可含新建 shared、旧 shared 可读/可认领」——已按新契约修订 §2.3 路由表/验收（这是 v1.1 相对早期 BLOCK 3 的唯一 shared 语义变更；旧 shared 不自动迁移、不删旧桶）。
+17. **428 `current` / 校验顺序**：v1.1 §3.0-7/§4 已冻结（§5.3/§5.5/#17/#21）；但 §3.1#9 与通用顺序有 1 处措辞冲突（见 §11.4）。
+18. **`SYNC_TOKEN_INVALID` 清缓存范围**：v1.1 §6.4 冻结只清元数据缓存（含 `radar_tender_removed`/附件索引）、附件字节保留（§3.5/#9）。
+19. **首次全量多页 removed**：v1.1 §6.1/§6.2 用 token `full:true` 多页全程抑制 removed（§3.3/#8）。
+20. **`scope=mine` 同名不同义**：v1.1 §9.10 只定义服务端=`claimed_by`、不得混入本地 manual；搜索态呈现由桌面定（§9.3 A/#46）。
 
-### 11.4 契约缺口（平台侧将改；设计按「待契约确认」标注并写兼容/假设；等 PR #73 新 commit 再核）
+### 11.4 仍存在的契约缺口 / 待平台澄清（如有）
 
-> 平台侧 B1（`/admin` 信封/路由/控制台写路径）、B2（`TENDER_DELETED` 与 admin）、B3（`radar_sequence` 锁序/事务）、B10（`exportId`/ticket 绑定 `radar_export.id`）、B11（迁移/滚动/回滚 repair revision）属平台内部实现/接口契约，桌面不调用 `/admin` 且无导出管理页（§0.1/§11.2）；桌面只负责 capabilities 探测（B12）、旧接口忽略 key（B4）、本地时区解析（B5）、时间线旧 id 保兼容（B6）、批注码点上限（B7）、import 映射（B8）、snapshot（B9）、工具写方案 A。
+1. **`POST /v1/tenders/:id/analyses` 归档与 REVISION_CONFLICT 优先级内部不一致（待平台 v1.2 澄清）**：
+   - `contract-v1.md` §3.0-7 与 §4「错误触发/校验顺序」冻结：④ 删除/归档检查（`TENDER_ARCHIVED`）→ ⑤ If-Match revision 不等（`REVISION_CONFLICT`）。
+   - `contract-v1.md` §3.1 #9（`analyses` 行）又写「带 If-Match 不等 `REVISION_CONFLICT` 优先于归档检查」。
+   - **桌面处理（不依赖顺序）**：本地对归档行已禁用新分析（请求数 0）；若旧 UI/绕过本地仍发出，收到 `REVISION_CONFLICT` 走冲突卡（`current` 合并+最多一次无 If-None-Match 刷新），收到 `TENDER_ARCHIVED` 走归档只读卡；两码均不自动重试（§4.2/§5.3/§5.6/#19）。建议平台统一两处措辞（不影响桌面双码兼容）。
+2. **运维硬门禁（非契约/非桌面设计缺口）**：§10.2 生产 113 只读补核 + `radar_sequence`/10 万行 delta+首次全量压测通过前，`RADAR_ARCHIVE_SWEEP=off` 且不上生产；管理台前端与平台 supersede/新 admin 端点同批发布。桌面设计常量（limit=100、前台 60s/定时 5min）可按生产数据调整。
+3. **桌面侧无其它未决项**：v1.1 已定死 6 项契约、owner 裁定、B1–B12、Desktop 10 条缺口、`review-resolution.md` D-1–D-10；桌面不调用 `/api/v1/radar/*` 与 `/api/v1/radar/admin/*`（平台内部信封/路由/写矩阵/sequence 事务/迁移 repair 属平台实现，§11.2 已注明桌面无需改动）。
 
-1. **首次全量多页 `removed` 语义冲突**：平台实现若把第二页 `nextCursor`（r>0）当增量可能发 `removed`。设计依赖契约保证首轮 `removed=[]`，并加防御：首次全量直到首个 `hasMore=false` 前，任何 `removed` 全部忽略（不删行、不写 tombstone、记诊断日志）（§3.3）；验收断言 §10.2 #8。**待 PR #73 新 commit 确认首轮 removed 修复。**
-2. **`POST /v1/annotations/import` 单值 `revision` 与多 tender 各自取号不一致**：设计消费 `importedItems`（含/反查 `tenderId`）+ `tenderRevisions:[{tenderId,revision}]` 逐 tender 回填；若新契约仍只有单值 `revision`，**不写入任何父行**，只作「受影响 tender 有变化」信号，标 `detail_revision=NULL` 并触发受影响 tender 的批注/详情重拉或等 delta；`annotationCount` 按 importedItems 分组乐观更新，下次 delta 服务端权威（§6.2/§6.4）。**等新 commit 核 exact 字段。**
-3. **`attachmentsVersion` 键与账号隔离前缀**：已按 BLOCK 14 采用账号级根 `radar-cache/accounts/<accountKey>/attachments/...`，相对键保持契约冻结字面；待平台新契约/平台确认账号前缀不改变冻结键语义（§7.1）。
-4. **`SYNC_TOKEN_INVALID` 清云端缓存是否含附件字节**：设计明确 `radar_tender_removed` 属云端元数据缓存，随 `SYNC_TOKEN_INVALID` 一并清；附件字节按 R-19 暂不批量删（版本化内容缓存，孤立项走 §7.2 配额清理）；若 PR #73 新 commit 要求一并清附件字节，按新契约改为清当前账号附件索引+字节并同步断言（§3.5、§10.2 #9）。**等新 commit 核。**
-5. **`annotationCount` 写入后归属**：平台写回包不保证带 `annotationCount`；设计允许本地按 §6.2 算法乐观 ±（仅 response revision 推进时），下次 delta/详情服务端权威覆盖；若平台新契约在写回包补 `annotationCount`，优先用回包值。**等新 commit 核写回包是否带该字段。**
-6. **428 是否携带 `current`**：设计明确**只对 409 的 `current` 做合并/摘要**；428 按缺失兼容（即使响应带 `current` 也忽略、不合并，只触发一次无 If-None-Match 详情 200 刷新）；**等新 commit 确认 428 current 口径**（§4.2/§5.3/§10.2 #17）。
-7. **工具写方案 A 在 contract §10.10 的冻结位置**：设计以 `contract-v1-addendum.md` §2.9 与平台评审 §3 缺口⑤为准，注明主进程唯一注入（`radar_tender.revision` 列，不要求模型传 expectedRevision）、不重复生成 key、共享 `applyConflictCurrent`；**待 PR #73 新 commit 把该条写进 §10.10。**
-8. **未认领归档回填**：已由 owner 拍板写入设计（保持现状 + 403 专属文案）；平台新 commit 需同步 §10.4 为「已定」。
-9. **`GET /v1/tenders` 的 `scope=mine` 与桌面本地「我的」同名不同义**：设计搜索态 `我的` 发 `scope=mine`（平台已认领团队商机），本地手动商机搜索态不显示；默认缓存视图 `我的` 仍为本地手动商机；两处 UI 有说明（§9.3 A）；**待新契约确认搜索态规范文案/参数映射无变化。**
-10. **客户端写前 404 预检不得替代服务端 428/409**：设计在 §5.5（BLOCK 8）明确预检 404 放行到服务端按契约优先级裁决，无 If-Match 旧接口保留现状；**待新契约确认 `/v1/me capabilities` 字段与 428 优先级一致。**
-11. **能力探测 exact 形状**：按平台邮件/B12 使用 `GET /v1/me` 的 `capabilities`（`lifecycle/delta/annotations/writeIdempotency` 布尔）；**等 PR #73 新 commit 核对精确键名/缺失语义**；网络失败不判 legacy（§0.2 A-2、§3.7）。
-12. **时间字段/`deadlineTo` 边界**：平台裁定保持本地偏移 RFC3339；`deadlineTo` `YYYY-MM-DD` 含边界以新契约为准；设计只传日期、不客户端算边界，展示按时间戳解析（§9.3 A）。
 
 ---
 
