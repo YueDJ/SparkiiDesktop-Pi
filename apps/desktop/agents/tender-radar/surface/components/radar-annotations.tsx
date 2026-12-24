@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Annotation, AnnotationImportResult, Tender } from '@sparkii/connectors';
-import { formatIfMatch } from '@sparkii/connectors';
+import { formatIfMatch } from '@sparkii/connectors/src/tender-radar/index.js';
 import { ConfirmModal, DecisionCard, NoticeStack, NoticeToast } from '../../../../shared/feedback/index.js';
 import { platformApi } from '../api-client.js';
 import { createWriteGate } from '../write-gate.js';
