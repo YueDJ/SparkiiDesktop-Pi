@@ -156,6 +156,9 @@ describe('contract platform adapter (wire → NormalizedContractConfig)', () => 
     expect(template?.comparisonEnabled).toBe(false);
     expect(template?.clauses).toHaveLength(2);
     expect(template?.lockedClauseCount).toBe(2);
+    // additive：configSummary 透出 comparisonEnabled=false 供 UI 显示「模板检查未启用」
+    const config = adaptContractConfig(withTemplate(payload));
+    expect(buildConfigSummary(config, 'enterprise').template?.comparisonEnabled).toBe(false);
   });
 
   it('maps ok missing comparison_enabled to null (never coerces to false) + template_invalid diagnostic', () => {
@@ -212,6 +215,7 @@ describe('contract platform adapter (wire → NormalizedContractConfig)', () => 
       documentName: '2026 版软件委托开发合同模板.docx',
       lockedCount: 2,
       fillableCount: 2,
+      comparisonEnabled: true,
     });
     const serialized = JSON.stringify(summary);
     expect(serialized).not.toContain('reviewRules');

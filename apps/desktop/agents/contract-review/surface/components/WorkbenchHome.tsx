@@ -292,7 +292,13 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
     if (list.length === 0) return;
     // P0 只允许单文件：仅取第一份，其余忽略（不发起多文件审核）。
     const first: any = list[0];
-    const path = typeof first?.path === 'string' && first.path ? first.path : '';
+    // Electron 32+ 移除了 File.path：优先用 preload 的 webUtils.getPathForFile（真实路径），
+    // 测试/旧宿主才回退 first.path。
+    let path = '';
+    try {
+      if (typeof api.getPathForFile === 'function') path = api.getPathForFile(first) || '';
+    } catch { path = ''; }
+    if (!path && typeof first?.path === 'string' && first.path) path = first.path;
     if (!path) {
       setPreflightError('无法读取拖入的文件路径，请点击「选择合同」');
       return;
@@ -591,7 +597,7 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
                         <div className="cr-cfield">
                           <div className="cr-cfield-k">使用清单</div>
                           <div className="cr-cfield-v" data-testid="confirm-checklist">
-                            {configState.configSummary?.checklistLabel || '通用内置清单'}
+                            {preflightChecklist?.checklistLabel || configState.configSummary?.checklistLabel || '通用内置清单'}
                             <small>{preflightChecklist ? `${preflightChecklist.enabledCount} 条启用` : sourceIsBuiltin ? '通用内置规则' : '企业审查清单'}</small>
                           </div>
                         </div>
@@ -847,11 +853,13 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
                   <span>当前清单：{configState.configSummary?.checklistLabel || '企业审查清单'}</span>
                   <span className="cr-sep" />
                   <span>
-                    {configState.configSummary?.template?.templateAccess === 'ok' && configState.configSummary.template.documentName
-                      ? `模板 ${configState.configSummary.template.documentName}`
-                      : configState.configSummary?.template?.templateAccess === 'forbidden' || configState.configSummary?.template?.templateAccess === 'missing'
-                        ? '模板不可用'
-                        : '未配置模板'}
+                    {configState.configSummary?.template?.templateAccess === 'ok' && configState.configSummary.template.comparisonEnabled === false
+                      ? '模板检查未启用'
+                      : configState.configSummary?.template?.templateAccess === 'ok' && configState.configSummary.template.documentName
+                        ? `模板 ${configState.configSummary.template.documentName}`
+                        : configState.configSummary?.template?.templateAccess === 'forbidden' || configState.configSummary?.template?.templateAccess === 'missing'
+                          ? '模板不可用'
+                          : '未配置模板'}
                   </span>
                   <span className="cr-sep" />
                   <span>{configState.knowledge?.datasets?.length ? `知识库 ${configState.knowledge.datasets.length} 个可用` : '未绑定知识库'}</span>

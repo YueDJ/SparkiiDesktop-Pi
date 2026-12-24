@@ -183,8 +183,11 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     resetInstallId: () => invoke('resetInstallId') as Promise<UpdateActionResult>,
     on: (channel, cb) => {
       const listener = (_e: unknown, payload: unknown) => cb(payload);
-      ipc.on(`sparkii:event:${channel}`, listener);
-      return () => ipc.removeListener(`sparkii:event:${channel}`, listener as any);
+      // 兼容两种调用：短名（'contract-config'，既有约定）与完整频道名（'sparkii:event:contract-config'，
+      // CONTRACT_IPC_CHANNELS.configEvent / CONTRACT_REVIEW_PROGRESS_EVENT）。
+      const fullChannel = channel.startsWith('sparkii:') ? channel : `sparkii:event:${channel}`;
+      ipc.on(fullChannel, listener);
+      return () => ipc.removeListener(fullChannel, listener as any);
     },
   };
 }

@@ -507,7 +507,7 @@ describe('W6 结果页（06/07/08/15）', () => {
     fireEvent.click(screen.getByTestId('save-edit'));
     await waitFor(() => expect(save).toHaveBeenLastCalledWith(expect.objectContaining({
       action: 'edit_text',
-      text: '编辑后的改法文本：30% / 60% / 10%。',
+      finalText: '编辑后的改法文本：30% / 60% / 10%。',
     })));
     await waitFor(() => expect((screen.getByTestId('finding-final-text') as HTMLTextAreaElement).value).toBe('编辑后的改法文本：30% / 60% / 10%。'));
 
@@ -642,9 +642,9 @@ describe('W6 导出面板（09/10）', () => {
     expect((screen.getByTestId('export-filename') as HTMLInputElement).value).toBe('软件委托开发合同（2026-03）_修订版.docx');
     fireEvent.click(screen.getByTestId('export-kind-clean'));
     expect((screen.getByTestId('export-filename') as HTMLInputElement).value).toBe('软件委托开发合同（2026-03）_清洁版.docx');
-    // 非法文件名就地拒绝，不调用后端
+    // 非法文件名就地拒绝（W5 共享 validateExportFileName 拒绝式语义），不调用后端
     fireEvent.change(screen.getByTestId('export-filename'), { target: { value: '../evil.docx' } });
-    expect(screen.getByTestId('filename-error').textContent).toContain('..');
+    expect(screen.getByTestId('filename-error').textContent).toContain('文件名不能包含');
     expect((screen.getByTestId('export-submit') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByTestId('export-submit'));
     expect(exportMock).not.toHaveBeenCalled();
@@ -661,12 +661,21 @@ describe('W6 导出面板（09/10）', () => {
       fileName: '合法文件名.docx',
     });
     expect((screen.getByTestId('export-submit') as HTMLButtonElement).disabled).toBe(true);
-    resolveExport!({ ok: true, kind: 'clean', fileName: '合法文件名.docx', targetPath: 'C:/ws/output/contract-review/合法文件名.docx' });
+    resolveExport!({
+      ok: true,
+      kind: 'clean',
+      fileName: '合法文件名.docx',
+      targetPath: 'C:/ws/output/contract-review/合法文件名.docx',
+      warnings: ['1 条已采纳建议因无法定位原文未自动应用'],
+    });
     const success = await screen.findByTestId('export-success');
     expect(success.textContent).toContain('导出成功');
     expect(screen.getByTestId('export-target').textContent).toContain('合法文件名.docx');
+    // W5 ContractExportResult.warnings：面板常驻可读提示（不丢失）
+    expect(screen.getByTestId('export-warnings').textContent).toContain('1 条已采纳建议因无法定位原文未自动应用');
     fireEvent.click(screen.getByTestId('open-export-folder'));
-    expect(openWorkspace).toHaveBeenCalledWith('C:/ws/output/contract-review/合法文件名.docx');
+    // 打开的是固定导出目录（不能把文件路径交给 openWorkspace 当目录）
+    expect(openWorkspace).toHaveBeenCalledWith('C:/ws/output/contract-review');
     expect(screen.getByTestId('result-status-right').textContent).toContain('已导出');
     expect(alertSpy).not.toHaveBeenCalled();
     expect(confirmSpy).not.toHaveBeenCalled();

@@ -57,7 +57,7 @@ export function ExportPanel(props: ExportPanelProps) {
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<{ title: string; detail: string } | null>(null);
-  const [success, setSuccess] = useState<{ fileName: string; targetPath?: string } | null>(null);
+  const [success, setSuccess] = useState<{ fileName: string; targetPath?: string; warnings?: string[] } | null>(null);
   const submittingRef = useRef(false);
   const mountedRef = useRef(true);
   const onCloseRef = useRef(onClose);
@@ -144,7 +144,8 @@ export function ExportPanel(props: ExportPanelProps) {
       if (res && res.ok === true) {
         const outName = res.fileName ?? checked.fileName;
         const targetPath = res.targetPath;
-        setSuccess({ fileName: outName, ...(targetPath ? { targetPath } : {}) });
+        const warnings = Array.isArray(res.warnings) ? res.warnings.filter((w) => typeof w === 'string' && w.trim()) : [];
+        setSuccess({ fileName: outName, ...(targetPath ? { targetPath } : {}), ...(warnings.length ? { warnings } : {}) });
         onStatusMessage(`已导出：${targetPath ?? outName}`);
       } else {
         const err = humanizeExportError(res && typeof res === 'object' ? (res.error ?? res) : res);
@@ -164,10 +165,16 @@ export function ExportPanel(props: ExportPanelProps) {
 
   const openDirectory = () => {
     const target = success?.targetPath ?? success?.fileName ?? '';
-    if (typeof api.openWorkspace === 'function') {
+    if (!target) return;
+    // openWorkspace 是工作区/目录打开入口（会确保目录存在再 shell.openPath）；
+    // 不能把文件路径交给它（否则会尝试把文件名当目录）。这里取固定导出目录。
+    const dir = target.replace(/[\\/][^\\/]*$/, '');
+    if (dir && dir !== target && typeof api.openWorkspace === 'function') {
+      void api.openWorkspace(dir);
+    } else if (typeof api.openWorkspace === 'function') {
       void api.openWorkspace(target);
     } else if (typeof api.openPath === 'function') {
-      void api.openPath(target);
+      void api.openPath(dir || target);
     }
   };
 
@@ -204,6 +211,16 @@ export function ExportPanel(props: ExportPanelProps) {
               <div className="cr-hint-box" data-testid="export-target">
                 {success.targetPath ?? success.fileName}
               </div>
+              {success.warnings && success.warnings.length > 0 ? (
+                <div className="cr-banner cr-banner--warn" role="status" data-testid="export-warnings">
+                  <div className="cr-banner-body">
+                    <b>导出提示（{success.warnings.length} 条）</b>
+                    {success.warnings.map((warning, index) => (
+                      <span key={index}>{warning}</span>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
               <div className="cr-row-actions">
                 <button type="button" className="cr-btn cr-btn--sm" data-testid="open-export-folder" onClick={openDirectory}>
                   打开文件夹

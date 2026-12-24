@@ -343,6 +343,8 @@ export class PlatformSession {
       managed: this.managedByPlatform(),
       ...(this.managedSince ? { managedSince: this.managedSince } : {}),
       ...(this.managedSaveFailed ? { managedSaveFailed: true } : {}),
+      // 只读角色列表（bootstrap user.roles）；供界面判断管理员入口可见性，Main 仍独立校验。
+      roles: this.model ? [...this.model.user.roles] : [],
     };
   }
 

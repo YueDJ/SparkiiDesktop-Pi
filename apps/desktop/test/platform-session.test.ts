@@ -946,6 +946,8 @@ describe('platform bootstrap contract slice (W1)', () => {
       roles: ['sales'],
     });
     expect(session.contractRoles()).toEqual(['sales']);
+    // W6 管理员入口可见性用：platformStatus 暴露只读 roles（同样来自 bootstrap user.roles）
+    expect(session.status().roles).toEqual(['sales']);
     expect(session.contractServerBaseUrl()).toBe('https://rag.corp.com');
     expect(session.contractAccount()).toMatchObject({
       origin: 'https://rag.corp.com',

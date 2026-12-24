@@ -206,6 +206,8 @@ export function summarizeTemplate(template: TemplateModel | null | undefined): C
   if (template.templateAccess === 'ok') {
     if (template.version) summary.version = template.version;
     if (template.documentName) summary.documentName = template.documentName;
+    // additive：只有合法 boolean 才透出；null（wire 缺失/非法）不 coercion 为 false。
+    if (typeof template.comparisonEnabled === 'boolean') summary.comparisonEnabled = template.comparisonEnabled;
   }
   return summary;
 }
