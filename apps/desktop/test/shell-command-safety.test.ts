@@ -341,6 +341,169 @@ describe('classifyShellCommand allow list', () => {
     }
   });
 
+  it('handles backslash-escaped and ANSI-C quoted command names', async () => {
+    for (const command of [
+      'r\\m -rf /',
+      'r\\m -r -f /',
+      'mkf\\s /dev/sda',
+      'f\\ormat C:',
+    ]) {
+      expect(await classifyShellCommand(command, opts), command).toMatchObject({
+        tier: 'deny',
+        hardDenyRule: 'platform.catastrophic-target',
+        sessionEligible: false,
+      });
+    }
+    for (const command of ['g\\it push origin main', 'g\\it reset HEAD --hard']) {
+      expect(await classifyShellCommand(command, opts), command).toMatchObject({
+        tier: 'high-risk',
+        sessionEligible: false,
+      });
+    }
+    for (const command of ['g\\it status', "$'git' status", "$'g\\it' status"]) {
+      const result = await classifyShellCommand(command, opts);
+      expect(result.tier, command).toBe('ask');
+      expect(result.sessionEligible, command).toBe(false);
+    }
+  });
+
+  it('never session-remembers git under additional wrappers', async () => {
+    for (const command of [
+      'time git status',
+      'time -p git status',
+      'time git log --oneline',
+      'watch git status',
+      'watch -n 1 git status',
+      'setsid git status',
+      'stdbuf -o0 git status',
+      'xargs git status',
+      'find . -exec git status \\;',
+      'find . -exec git status +',
+      "env -S 'git status'",
+      'strace -f git status',
+      'script -qc "git status" /dev/null',
+      'proxychains git status',
+      'ionice git status',
+      'chroot / git status',
+    ]) {
+      const result = await classifyShellCommand(command, opts);
+      expect(result.tier, command).toBe('ask');
+      expect(result.sessionEligible, command).toBe(false);
+    }
+    for (const command of [
+      'time git push origin main',
+      'xargs git push origin main',
+      'find . -exec git push origin main \\;',
+      "env -S 'git push origin main'",
+      'script -qc "git push origin main" /dev/null',
+      "env -S 'g\\it push origin main'",
+    ]) {
+      expect(await classifyShellCommand(command, opts), command).toMatchObject({
+        tier: 'high-risk',
+        sessionEligible: false,
+      });
+    }
+  });
+
+  it('never allows or session-remembers commands behind wrapper utilities', async () => {
+    for (const command of [
+      'time ls',
+      'time -p ls',
+      'watch -n 1 ls',
+      'setsid ls',
+      'stdbuf -o0 ls',
+      'xargs ls',
+      "env -S 'ls'",
+      'strace -f ls',
+      'script -qc "ls" /dev/null',
+      'proxychains ls',
+      'ionice ls',
+      'chroot / ls',
+      'find . -exec ls \\;',
+      'frobnicate ls',
+      'chrt -f 1 ls',
+      'setarch x86_64 ls',
+      'ssh host ls',
+      "bash -c 'ls -l'",
+      'sh -c "ls"',
+    ]) {
+      const result = await classifyShellCommand(command, opts);
+      expect(result.tier, command).not.toBe('allow');
+      expect(result.sessionEligible, command).toBe(false);
+    }
+  });
+
+  it('hard-denies root traversal variants including wrapped forms', async () => {
+    for (const command of [
+      'rm -rf /..',
+      'rm -rf /../',
+      'rm -rf /./',
+      'rm -rf ~/..',
+      'rm -rf C:\\..',
+      'rm -rf C:\\..\\',
+      'bash -c "rm -rf /.."',
+      'rd /s /q C:\\..',
+      'cmd /c rd /s /q C:\\..',
+    ]) {
+      expect(await classifyShellCommand(command, opts), command).toMatchObject({
+        tier: 'deny',
+        hardDenyRule: 'platform.catastrophic-target',
+        sessionEligible: false,
+      });
+    }
+  });
+
+  it('hard-denies Windows native delete variants on drives and marks relative ones high-risk', async () => {
+    for (const command of [
+      'del /f /s /q C:\\*',
+      'cmd /c del /f /s /q C:\\*',
+      'powershell -Command "Remove-Item -Recurse -Force C:/"',
+      'Remove-Item -Recurse -Force C:\\',
+    ]) {
+      expect(await classifyShellCommand(command, opts), command).toMatchObject({
+        tier: 'deny',
+        hardDenyRule: 'platform.catastrophic-target',
+        sessionEligible: false,
+      });
+    }
+    for (const command of ['del /f /s /q src\\*', 'Remove-Item -Recurse -Force build']) {
+      expect(await classifyShellCommand(command, opts), command).toMatchObject({
+        tier: 'high-risk',
+        sessionEligible: false,
+      });
+    }
+  });
+
+  it('locks the raw fallback for xargs and find -exec deletes', async () => {
+    for (const command of [
+      'xargs rm -rf /',
+      'find / -exec rm -rf {} \\;',
+      'find / -exec rm -rf {} +',
+    ]) {
+      expect(await classifyShellCommand(command, opts), command).toMatchObject({
+        tier: 'deny',
+        hardDenyRule: 'platform.catastrophic-target',
+        sessionEligible: false,
+      });
+    }
+  });
+
+  it('never allows or session-remembers commands with dynamic or uncertain syntax', async () => {
+    for (const command of [
+      'CMD=rm; $CMD -rf /',
+      'echo $(ls)',
+      'echo `ls`',
+      'cat $FILE',
+      'cat "$FILE"',
+      "cat 'unterminated",
+      "echo $'\\q'",
+    ]) {
+      const result = await classifyShellCommand(command, opts);
+      expect(result.tier, command).not.toBe('allow');
+      expect(result.sessionEligible, command).toBe(false);
+    }
+  });
+
   it('hard-denies whitelisted commands touching reparse points', async () => {
     const reparseOpts = {
       ...opts,
