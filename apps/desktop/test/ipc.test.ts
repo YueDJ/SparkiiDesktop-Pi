@@ -3042,6 +3042,22 @@ describe('ipc provider handlers', () => {
       expect(snapshotRes['project.json']?.text ?? '').not.toContain('user-A');
       expect(JSON.parse(snapshotRes['project.json']!.text!).source.accountId).toBe(readObj.source.accountId);
 
+      // 1b) Path aliases must resolve to canonical project.json and stay sanitized.
+      const aliasPaths = ['x/../project.json', '././project.json', join(ws, 'project.json')];
+      for (const alias of aliasPaths) {
+        const aliasRead = await read(null, { sessionId: 's-io', path: alias }) as any;
+        expect(aliasRead.ok).toBe(true);
+        expect(aliasRead.content).not.toContain('user-A');
+        expect(JSON.parse(aliasRead.content).source.accountId).toMatch(/^scope_[0-9a-f]+$/);
+        const aliasBytes = await readBytes(null, { sessionId: 's-io', path: alias }) as any;
+        expect(aliasBytes.ok).toBe(true);
+        const aliasText = Buffer.from(aliasBytes.bytesBase64, 'base64').toString('utf8');
+        expect(aliasText).not.toContain('user-A');
+        expect(JSON.parse(aliasText).source.accountId).toMatch(/^scope_[0-9a-f]+$/);
+      }
+      const snapshotAlias = await snapshotApi(null, { sessionId: 's-io', paths: ['././project.json'] }) as Record<string, { text?: string }>;
+      expect(JSON.stringify(snapshotAlias)).not.toContain('user-A');
+
       // 2) Writing back a renderer-sanitized payload (with scopeId or stripped accountId) restores raw userId.
       const nextPayload = { ...readObj, status: 'exported', updatedAt: 222 };
       const writeRes = await write(null, { sessionId: 's-io', path: 'project.json', content: JSON.stringify(nextPayload) }) as any;
@@ -3062,6 +3078,16 @@ describe('ipc provider handlers', () => {
       const diskAfterStripped = JSON.parse(await readFile(projectPath, 'utf8'));
       expect(diskAfterStripped.source.accountId).toBe('user-A');
       expect(diskAfterStripped.updatedAt).toBe(333);
+      // 2c) Alias write path also goes through authority guard and restores raw userId.
+      const aliasPayload = JSON.stringify({ ...readObj, updatedAt: 344 });
+      expect(await write(null, { sessionId: 's-io', path: 'x/../project.json', content: aliasPayload })).toMatchObject({ ok: true });
+      const diskAfterAlias = JSON.parse(await readFile(projectPath, 'utf8'));
+      expect(diskAfterAlias.source.accountId).toBe('user-A');
+      expect(diskAfterAlias.updatedAt).toBe(344);
+      expect(await write(null, { sessionId: 's-io', path: '././project.json', content: JSON.stringify({ ...readObj, updatedAt: 355 }) })).toMatchObject({ ok: true });
+      expect(JSON.parse(await readFile(projectPath, 'utf8')).source.accountId).toBe('user-A');
+      expect(await write(null, { sessionId: 's-io', path: join(ws, 'project.json'), content: JSON.stringify({ ...readObj, updatedAt: 366 }) })).toMatchObject({ ok: true });
+      expect(JSON.parse(await readFile(projectPath, 'utf8')).source.accountId).toBe('user-A');
 
       // 3) Foreign account (B) cannot overwrite project.json or change ownership; A/B do not cross.
       const beforeForeign = await readFile(projectPath, 'utf8');
@@ -3071,6 +3097,36 @@ describe('ipc provider handlers', () => {
       expect(foreignWrite).toMatchObject({ ok: false, code: 'DENIED' });
       expect(await readFile(projectPath, 'utf8')).toBe(beforeForeign);
       expect((await ownership(null)).ownership['s-io']).toBe('foreign');
+      // 3b) Alias paths cannot bypass foreign write guard or rename/move/delete project.json.
+      for (const alias of ['x/../project.json', '././project.json', join(ws, 'project.json')]) {
+        const aliasForeignWrite = await write(null, { sessionId: 's-io', path: alias, content: JSON.stringify(foreignPayload) }) as any;
+        expect(aliasForeignWrite).toMatchObject({ ok: false, code: 'DENIED' });
+        expect(await readFile(projectPath, 'utf8')).toBe(beforeForeign);
+        const aliasForeignRead = await read(null, { sessionId: 's-io', path: alias }) as any;
+        expect(JSON.stringify(aliasForeignRead)).not.toContain('user-A');
+      }
+      const aliasForeignBytes = await handlers.get('sparkii:workspaceWriteBytes')!(null, {
+        sessionId: 's-io', path: 'x/../project.json', bytesBase64: Buffer.from(JSON.stringify(foreignPayload), 'utf8').toString('base64'),
+      }) as any;
+      expect(aliasForeignBytes).toMatchObject({ ok: false, code: 'DENIED' });
+      expect(await readFile(projectPath, 'utf8')).toBe(beforeForeign);
+      const renameApi = handlers.get('sparkii:workspaceRename')!;
+      const moveApi = handlers.get('sparkii:workspaceMove')!;
+      const deleteApi = handlers.get('sparkii:workspaceDelete')!;
+      for (const sourcePath of ['project.json', 'x/../project.json', '././project.json']) {
+        expect(await renameApi(null, { sessionId: 's-io', path: sourcePath, to: 'raw.json' })).toMatchObject({ ok: false, code: 'DENIED' });
+        expect(await moveApi(null, { sessionId: 's-io', path: sourcePath, to: 'raw.json' })).toMatchObject({ ok: false, code: 'DENIED' });
+        expect(await deleteApi(null, { sessionId: 's-io', path: sourcePath })).toMatchObject({ ok: false, code: 'DENIED' });
+      }
+      for (const target of ['project.json', '././project.json', 'x/../project.json']) {
+        expect(await renameApi(null, { sessionId: 's-io', path: 'manual-copy.json', to: target })).toMatchObject({ ok: false, code: 'DENIED' });
+        expect(await moveApi(null, { sessionId: 's-io', path: 'manual-copy.json', to: target })).toMatchObject({ ok: false, code: 'DENIED' });
+      }
+      expect(existsSync(join(ws, 'raw.json'))).toBe(false);
+      expect(existsSync(projectPath)).toBe(true);
+      expect(await readFile(projectPath, 'utf8')).toBe(beforeForeign);
+      const rawAliasRead = await read(null, { sessionId: 's-io', path: 'raw.json' }) as any;
+      expect(rawAliasRead.ok).toBe(false);
       // B's read strips A's raw userId entirely
       const bRead = await read(null, { sessionId: 's-io', path: 'project.json' }) as any;
       expect(bRead.content).not.toContain('user-A');
@@ -3097,12 +3153,21 @@ describe('ipc provider handlers', () => {
       expect(await write(null, { sessionId: 's-io', path: 'project.json', content: JSON.stringify(noSource) })).toMatchObject({ ok: false, code: 'INVALID' });
       expect(await readFile(projectPath, 'utf8')).toBe(beforeStripKind);
 
-      // 5) New manual project write unchanged; workspaceWriteBytes on project.json restores raw too.
+      // 5) New manual project write (file did not exist before) succeeds unchanged; workspaceWriteBytes restores raw too.
       const newManual = { id: 'bid-new-manual', name: '新手动项目', status: 'setup', workspacePath: ws, knowledgeBases: [], chapters: [], progress: { done: 0, total: 0 }, version: 1, createdAt: 1, updatedAt: 1 };
-      // fresh workspace/session for new file
       const newWs = join(h.rt.dataDir, 'project-new');
       await mkdir(newWs, { recursive: true });
       h.rows.push({ id: 's-new-manual', profileId: 'bid-writing', workspaceKind: 'auto', workspacePath: newWs, model: null, thinkingLevel: null, piSessionFile: null, createdAt: 1, updatedAt: 2 });
+      const newManualWrite = await write(null, { sessionId: 's-new-manual', path: 'project.json', content: JSON.stringify(newManual, null, 2) }) as any;
+      expect(newManualWrite).toMatchObject({ ok: true });
+      const newManualDisk = JSON.parse(await readFile(join(newWs, 'project.json'), 'utf8'));
+      expect(newManualDisk).toEqual(newManual);
+      expect(newManualDisk.source).toBeUndefined();
+      // alias path for a brand-new manual project also passes canonical normalization
+      h.rows.push({ id: 's-new-manual-alias', profileId: 'bid-writing', workspaceKind: 'auto', workspacePath: newWs, model: null, thinkingLevel: null, piSessionFile: null, createdAt: 1, updatedAt: 2 });
+      // (overwrite same manual project via alias is also allowed without guard false positive)
+      expect(await write(null, { sessionId: 's-new-manual', path: '././project.json', content: JSON.stringify({ ...newManual, name: '新手动项目-改名' }) })).toMatchObject({ ok: true });
+      expect(JSON.parse(await readFile(join(newWs, 'project.json'), 'utf8')).name).toBe('新手动项目-改名');
       const bytesWrite = (await write(null, { sessionId: 's-io', path: 'project.json', content: JSON.stringify({ ...diskAfterStripped, updatedAt: 555 }) })) as any;
       expect(bytesWrite).toMatchObject({ ok: true });
       // workspaceWriteBytes on existing radar project restores raw too

@@ -119,7 +119,11 @@ import {
 import type { AgentRuntime } from './agent-registry.js';
 import {
   hashPayload,
+  isAbsolutePath,
+  isSameOrDescendantPath,
+  relativePath,
   resolvePermissionMode,
+  resolveSinglePath,
   type PlatformPermissionMode,
   type Proposal,
   type SecurityAction,
@@ -1070,8 +1074,50 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
   // 渲染层可见的 project.json 只带不透明 scopeId（当前账号）/ 'local'（未归属）/ 无（其他账号剥离），
   // 永不返回平台 userId 原文；渲染层写回时主进程按磁盘现有归属还原真实 accountId，拒绝覆盖 foreign。
   const isProjectJsonPath = (path: unknown): boolean => {
-    const normalized = String(path ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+    const normalized = String(path ?? '').replace(/\\/g, '/').replace(/^\.\/+/, '').toLowerCase();
     return normalized === 'project.json';
+  };
+  /**
+   * 把所有 workspace IPC 的路径收敛到解析后的工作区相对路径：
+   * - 相对别名（././、x/../）按段折叠，逃出工作区（.. 越过根）拒绝；
+   * - 工作区内绝对路径按会话工作区换算为相对路径，工作区外绝对路径拒绝；
+   * - 拒绝 Windows 尾点/空格段、冒号段（ADS）与空/NUL 路径。
+   * 判定 project.json 只看这个 canonical 相对路径（不看原始 req.path）。
+   */
+  const canonicalizeWorkspacePath = (
+    sessionId: string,
+    rawPath: unknown,
+  ): { ok: true; path: string } | { ok: false; code: 'INVALID' | 'DENIED'; reason: string } => {
+    const raw = String(rawPath ?? '');
+    if (!raw || raw.includes('\0')) return { ok: false, code: 'INVALID', reason: 'invalid path' };
+    let relInput = raw;
+    const looksAbsolute = isAbsolutePath(raw) || /^[A-Za-z]:/.test(raw) || raw.startsWith('/') || raw.startsWith('\\\\');
+    if (looksAbsolute) {
+      const record = rt.chatSessions.get(sessionId) as { workspacePath?: string | null } | null;
+      const workspaceRoot = typeof record?.workspacePath === 'string' ? record.workspacePath.trim() : '';
+      if (!workspaceRoot) return { ok: false, code: 'INVALID', reason: 'invalid path' };
+      const rootAbs = resolveSinglePath(workspaceRoot);
+      const targetAbs = resolveSinglePath(raw);
+      if (!isSameOrDescendantPath(rootAbs, targetAbs)) {
+        return { ok: false, code: 'DENIED', reason: 'target escaped the workspace' };
+      }
+      relInput = relativePath(rootAbs, targetAbs);
+    }
+    const parts: string[] = [];
+    for (const part of relInput.replace(/\\/g, '/').split('/')) {
+      if (!part || part === '.') continue;
+      if (part === '..') {
+        if (parts.length === 0) return { ok: false, code: 'DENIED', reason: 'target escaped the workspace' };
+        parts.pop();
+        continue;
+      }
+      if (/[ .]$/.test(part) || part.includes(':')) {
+        return { ok: false, code: 'INVALID', reason: 'invalid path segment' };
+      }
+      parts.push(part);
+    }
+    if (parts.length === 0) return { ok: true, path: '.' };
+    return { ok: true, path: parts.join('/') };
   };
   const projectSourceRecord = (record: Record<string, unknown>): Record<string, unknown> | null => {
     const source = record.source;
@@ -1149,7 +1195,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       const canonical = resolved.state === 'confirmed' ? (resolved.accountKey ?? 'local') : 'local';
       return {
         ok: true,
-        content: JSON.stringify({ ...incomingRecord, source: { ...incomingSource!, accountId: canonical } }),
+        content: JSON.stringify({ ...incomingRecord, source: { ...incomingSource!, accountId: canonical } }, null, 2),
       };
     }
     if (!existingIsRadar) {
@@ -1177,7 +1223,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     }
     return {
       ok: true,
-      content: JSON.stringify({ ...incomingRecord, source: { ...incomingSource!, accountId: canonicalOwner } }),
+      content: JSON.stringify({ ...incomingRecord, source: { ...incomingSource!, accountId: canonicalOwner } }, null, 2),
     };
   };
   const withProjectReadSanitization = (req: { sessionId: string; path: string }, op: WorkspaceFileOp, result: Awaited<ReturnType<typeof workspaceFiles.execute>>) => {
@@ -1198,9 +1244,12 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
   };
   const workspaceFileHandler = (op: WorkspaceFileOp) =>
     async (_e: unknown, req: { sessionId: string; path: string; content?: string; bytesBase64?: string; to?: string }) => {
+      const sessionId = String(req?.sessionId ?? '');
+      const canonical = canonicalizeWorkspacePath(sessionId, req?.path);
+      if (!canonical.ok) return canonical;
       const request = {
-        sessionId: String(req?.sessionId ?? ''),
-        path: String(req?.path ?? ''),
+        sessionId,
+        path: canonical.path,
         ...(typeof req?.content === 'string' ? { content: req.content } : {}),
         ...(typeof req?.bytesBase64 === 'string' ? { bytesBase64: req.bytesBase64 } : {}),
         ...(typeof req?.to === 'string' ? { to: req.to } : {}),
@@ -1209,10 +1258,35 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       if (op === 'read' || op === 'readBytes') return withProjectReadSanitization(request, op, result);
       return result;
     };
+  const workspaceMutationHandler = (op: 'delete' | 'rename' | 'move') =>
+    async (_e: unknown, req: { sessionId: string; path: string; to?: string }) => {
+      const sessionId = String(req?.sessionId ?? '');
+      const canonical = canonicalizeWorkspacePath(sessionId, req?.path);
+      if (!canonical.ok) return canonical;
+      if (isProjectJsonPath(canonical.path)) {
+        return { ok: false as const, code: 'DENIED' as const, reason: 'project.json 不能通过此操作删除/改名/移动' };
+      }
+      let toPath: string | undefined;
+      if (op !== 'delete') {
+        const target = canonicalizeWorkspacePath(sessionId, req?.to);
+        if (!target.ok) return target;
+        if (isProjectJsonPath(target.path)) {
+          return { ok: false as const, code: 'DENIED' as const, reason: 'project.json 不能作为改名/移动目标' };
+        }
+        toPath = target.path;
+      }
+      return workspaceFiles.execute(op, {
+        sessionId,
+        path: canonical.path,
+        ...(toPath !== undefined ? { to: toPath } : {}),
+      });
+    };
   const projectJsonWriteHandler = (op: 'write' | 'writeBytes') =>
     async (_e: unknown, req: { sessionId: string; path: string; content?: string; bytesBase64?: string }) => {
       const sessionId = String(req?.sessionId ?? '');
-      const path = String(req?.path ?? '');
+      const canonical = canonicalizeWorkspacePath(sessionId, req?.path);
+      if (!canonical.ok) return canonical;
+      const path = canonical.path;
       if (!isProjectJsonPath(path)) {
         return workspaceFiles.execute(op, {
           sessionId,
@@ -1252,9 +1326,9 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
   ipcMain.handle('sparkii:workspaceWriteBytes', projectJsonWriteHandler('writeBytes'));
   ipcMain.handle('sparkii:workspaceList', workspaceFileHandler('list'));
   ipcMain.handle('sparkii:workspaceMkdir', workspaceFileHandler('mkdir'));
-  ipcMain.handle('sparkii:workspaceDelete', workspaceFileHandler('delete'));
-  ipcMain.handle('sparkii:workspaceRename', workspaceFileHandler('rename'));
-  ipcMain.handle('sparkii:workspaceMove', workspaceFileHandler('move'));
+  ipcMain.handle('sparkii:workspaceDelete', workspaceMutationHandler('delete'));
+  ipcMain.handle('sparkii:workspaceRename', workspaceMutationHandler('rename'));
+  ipcMain.handle('sparkii:workspaceMove', workspaceMutationHandler('move'));
 
   // ── P0 产物观测底座（只读；设计 §4.1）──────────────────────────────────
   // 版本 = 内容 sha256，读一律走上面这个 fenced 服务（admission + 审计），
