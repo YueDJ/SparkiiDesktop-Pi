@@ -2789,7 +2789,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     } catch (e) {
       const mapped = platformKnowledgeFailure(e);
       if (mapped) return { ok: false, error: mapped };
-      return { ok: false, error: { code: 'CONNECTOR_IO', message: (e as Error).message } };
+      return { ok: false, error: { code: 'CONNECTOR_IO', message: 'rag-cache 路径非法或写入失败' } };
     }
   }
 

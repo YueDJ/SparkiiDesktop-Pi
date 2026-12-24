@@ -303,9 +303,10 @@ describe('P0b-A4 real router/gate/audit integration', () => {
 describe('P0b-A4 saddle and tool-registry unified wiring', () => {
   it('buildAgentSaddle carries all P0B unified tools and tool-registry routes them via requestAction', async () => {
     const { P0B_UNIFIED_TOOL_NAMES } = await import('../electron/main/security/p0b-rollout.js');
-    expect(new Set(P0B_UNIFIED_TOOL_NAMES).size).toBe(18);
+    expect(new Set(P0B_UNIFIED_TOOL_NAMES).size).toBe(19);
     expect(P0B_UNIFIED_TOOL_NAMES).toContain('report.export');
     expect(P0B_UNIFIED_TOOL_NAMES).toContain('document.read');
+    expect(P0B_UNIFIED_TOOL_NAMES).toContain('knowledge.fetch_document');
     const agent = {
       id: 'tender-radar', tools: [...P0B_UNIFIED_TOOL_NAMES], dir: 'C:/agents/tender-radar',
       skillsDir: 'C:/agents/tender-radar/skills', systemPrompt: 'test',

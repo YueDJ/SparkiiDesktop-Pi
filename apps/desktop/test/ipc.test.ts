@@ -11421,3 +11421,139 @@ describe('P0b-2 production IPC acceptance (report.export + requestExportReport +
     h.audit.close();
   });
 });
+
+describe('P0b-3 production IPC knowledge.fetch_document', () => {
+  it('routes knowledge.fetch_document through actionRouter/executeConnectorRead/cacheRagFile with 0 ask, no action.allowed, trusting rag-cache (guard does not apply)', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-p0b3-kb-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    const workspace = join(dataDir, 'workspace');
+    await mkdir(piAgentDir, { recursive: true });
+    await mkdir(workspace, { recursive: true });
+    await writeFile(join(dataDir, 'settings.json'), JSON.stringify({ rag: { baseUrl: 'http://rag.example:9380' } }), 'utf8');
+    const { loadProfile } = await import('@sparkii/config');
+    const profile = await loadProfile(join(__dirname, '..', 'agents', 'knowledge-qa'), { allowUnsigned: true });
+    const policy = profile.security.approval;
+    const rbac = new Rbac(profile.security.roles);
+    const audit = new AuditStore(':memory:');
+    const gate = new ApprovalGate({ audit, policy, rbac });
+    gate.configureProfile('knowledge-qa', { policy, rbac });
+    const registry = new TaskGrantRegistry();
+    const lifecycle = new TaskLifecycle(registry);
+    const key = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const pathProbe = {
+      inspect: vi.fn(async (target: string) => ({
+        displayPath: target, canonicalPath: target, identity: `object:${key(target)}`,
+        nearestExistingAncestor: target, isDirectory: false, isReparsePoint: false, exists: false, linkCount: 1,
+      })),
+      isSameOrDescendant: async (root: string, target: string) => {
+        const r = key(root); const t = key(target);
+        return t === r || t.startsWith(`${r}/`);
+      },
+      isSameObject: async (left: string, right: string) => key(left) === key(right),
+    };
+    const {
+      DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS,
+      createActionNormalizer: createNormalizer, mergeToolDescriptors,
+    } = await import('../electron/main/security/action-normalizer.js');
+    const actionNormalizer = createNormalizer({
+      descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS),
+      protectedRoots: [], probe: pathProbe, trustedDirs: () => [],
+      resolveMemoryForgetTargets: () => [], redactMemoryPreview: (line: string) => line,
+      containsValue: () => false, recordPreviewDrop: () => {},
+    });
+    const externalServices = {
+      definitions: () => [], serviceForTool: () => undefined,
+      invokeTool: vi.fn(), validateProposalTarget: vi.fn(async () => ({ ok: true })),
+      setBidImporter: vi.fn(), identity: vi.fn(async () => ({ userId: 'u1', roles: ['admin'] })),
+    };
+    const security = {
+      profilePolicies: new Map([['knowledge-qa', policy]]),
+      hostShellReport: { backend: 'host', status: 'available', executionBoundary: 'host', version: 'test', limitations: [] },
+      approvalMemory: createSessionApprovalMemory(),
+      taskLifecycle: lifecycle, taskGrants: registry, scratchParent: join(dataDir, 'tasks'),
+      hostShell: { run: vi.fn(), probe: vi.fn(), terminate: vi.fn(async () => {}) },
+      actionNormalizer, pathProbe, protectedRoots: [],
+      workspaceExecutor: {
+        execute: vi.fn(async () => ({ ok: true })),
+        ensureWorkspace: vi.fn(async () => ({
+          displayPath: workspace, canonicalPath: workspace, identity: `object:${key(workspace)}`,
+          nearestExistingAncestor: workspace, isDirectory: true, isReparsePoint: false, exists: true,
+        })),
+        liveWorkspaceIdentity: () => `object:${key(workspace)}`,
+      },
+      capabilityGateway: new CapabilityGateway(), platformReadyFor: () => true,
+    };
+    const profileRuntime = {
+      dir: join(dataDir, 'profiles', 'knowledge-qa'),
+      profile: {
+        manifest: { name: 'knowledge-qa', displayName: '企业知识问答', knowledge: { enabled: true, picker: 'session', backend: 'sparkiirag' } },
+        security: profile.security,
+        agent: { tools: profile.agent.tools, prompts: { system: 'test' } },
+      },
+      router: { resolve: () => undefined },
+    };
+    const approvalEvents: Proposal[] = [];
+    let guardActive = true;
+    const guard = vi.fn(async () => guardActive
+      ? { ok: true }
+      : { ok: false, error: { code: 'SESSION_ISOLATED', message: 'must not apply' } });
+    const client = new FakeHandle(async (command: any) => command.type === 'get_state'
+      ? { success: true, data: { sessionId: 's1', sessionFile: null, isStreaming: false } }
+      : { success: true });
+    const record = { id: 's1', profileId: 'knowledge-qa', workspacePath: workspace, workspaceKind: 'user', kind: 'chat', model: null, piSessionFile: null };
+    const rt = await makeRuntime({
+      dataDir, piAgentDir, client, audit, security, gate, externalServices, profile: profileRuntime,
+      chatSession: record as any,
+      keyFor: async (id: string) => (id === 'sparkiirag' ? 'rag-key' : null),
+      register: ((rtArg: any, gw: any, lg: any) => {
+        rtArg.sessionPromptGuard = guard;
+        registerIpc(rtArg, gw, lg);
+      }) as any,
+      getWindow: () => ({
+        on: () => {}, isDestroyed: () => false,
+        webContents: { send: (channel: string, payload: Proposal) => { if (channel === 'sparkii:event:approval') approvalEvents.push(payload); } },
+      }) as any,
+    });
+    (rt as any).chatSessions.get = (id: string) => id === 's1' ? record : null;
+    (rt as any).chatSessions.update = vi.fn();
+    (rt as any).chatSessions.list = vi.fn(() => [record]);
+    const fetched: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      fetched.push(`${path}:${new Headers(init?.headers).get('authorization')}`);
+      if (path === '/api/v1/datasets') {
+        return new Response('{"code":0,"data":[{"id":"ds","name":"知识库"}]}', { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (path === '/api/v1/datasets/ds/documents/doc1') {
+        return new Response(new Uint8Array([104, 105, 106]), { status: 200, headers: { 'content-type': 'application/octet-stream' } });
+      }
+      throw new Error(`unexpected request ${url}`);
+    }));
+    const handlers = await registeredHandlers();
+    await handlers.get('sparkii:promptSession')!(null, 's1', 'start');
+    guardActive = false;
+    guard.mockClear();
+    const onAction = (rt as any).__onAction as (req: any, originToken?: string) => Promise<any>;
+    const out = await onAction({
+      requestId: 'kb-fetch-1', toolName: 'knowledge.fetch_document',
+      args: { datasetId: 'ds', documentId: 'doc1', fileName: '原文.PDF' },
+    });
+    expect(out.status).toBe('executed');
+    const expectedPath = join(dataDir, 'rag-cache', 'sparkiirag', 'ds', 'doc1.pdf');
+    expect(out.result).toMatchObject({ ok: true, data: { path: expectedPath } });
+    expect(existsSync(expectedPath)).toBe(true);
+    expect((await readFile(expectedPath)).toString()).toBe('hij');
+    expect(fetched).toContain('/api/v1/datasets/ds/documents/doc1:Bearer rag-key');
+    expect(guard).not.toHaveBeenCalled();
+    expect(approvalEvents).toHaveLength(0);
+    const rows = await audit.query({});
+    expect(rows.some((r) => String(r.action).startsWith('action.'))).toBe(false);
+    const reads = rows.filter((r) => r.action === 'tool.read');
+    expect(reads).toHaveLength(1);
+    expect(String(reads[0].payloadSummary)).not.toContain('doc1.pdf');
+    expect(String(reads[0].payloadSummary)).not.toContain('hij');
+    expect(lifecycle.active('s1')).toBeTruthy();
+    audit.close();
+  });
+});

@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { readdir } from 'node:fs/promises';
-import { fetchAndCacheDocument } from '../electron/main/rag-open.js';
+import { fetchAndCacheDocument, resolveCachePath, safeCacheFileName, SAFE_CACHE_EXTENSIONS } from '../electron/main/rag-open.js';
 
 let dirs: string[] = [];
 afterEach(async () => {
@@ -114,6 +115,47 @@ describe('fetchAndCacheDocument', () => {
     });
     expect((await readFile(out.path)).byteLength).toBe(bytes.byteLength);
     expect(fetchDocument).toHaveBeenCalledTimes(1);
+  });
+
+  it('whitelists safe cache extensions case-insensitively and drops unsafe names', () => {
+    expect(SAFE_CACHE_EXTENSIONS.has('.pdf')).toBe(true);
+    expect(safeCacheFileName('a.PDF')).toBe('.pdf');
+    expect(safeCacheFileName('doc.docx')).toBe('.docx');
+    expect(safeCacheFileName('evil.exe')).toBe('');
+    expect(safeCacheFileName('secret.env')).toBe('');
+    expect(safeCacheFileName(undefined)).toBe('');
+  });
+
+  it('resolveCachePath rejects traversal and escapes while allowing descendants', () => {
+    const cacheDir = join(tmpdir(), 'rag-cache-root');
+    expect(() => resolveCachePath(cacheDir, ['..'], 'x.pdf')).toThrow('cache path escapes rag-cache');
+    expect(() => resolveCachePath(cacheDir, ['ds'], '../../x.pdf')).toThrow('cache path escapes rag-cache');
+    const ok = resolveCachePath(cacheDir, ['sparkiirag', 'ds'], 'x.pdf');
+    expect(relative(cacheDir, ok)).toBe(join('sparkiirag', 'ds', 'x.pdf'));
+  });
+
+  it('bounds sanitized segments and file names and never writes unsafe extensions', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'rag-cache-'));
+    dirs.push(cacheDir);
+    const fetchDocument = vi.fn(async () => new Uint8Array([1, 2]));
+    const out = await fetchAndCacheDocument({
+      client: { fetchDocument },
+      cacheDir,
+      backend: 'sparkiirag',
+      datasetId: 'd'.repeat(300),
+      documentId: 'x'.repeat(300),
+      fileName: 'long.PDF',
+    });
+    const parts = relative(cacheDir, out.path).split(/[\\/]/);
+    expect(parts).toHaveLength(3);
+    expect(parts[1]!.length).toBeLessThanOrEqual(120);
+    expect(parts[2]!.length).toBeLessThanOrEqual(255);
+    expect(parts[2]!.endsWith('.pdf')).toBe(true);
+    const bad = await fetchAndCacheDocument({
+      client: { fetchDocument }, cacheDir, backend: 'sparkiirag', datasetId: 'ds', documentId: 'doc1', fileName: 'evil.exe',
+    });
+    expect(bad.path.endsWith('.exe')).toBe(false);
+    expect(existsSync(bad.path)).toBe(true);
   });
 
   it('leaves no cache file when the download fails or times out', async () => {
