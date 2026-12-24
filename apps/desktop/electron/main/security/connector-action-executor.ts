@@ -196,6 +196,7 @@ export function createConnectorActionExecutor(deps: {
   dataDir: string; capabilityGateway: {
     issue(action: SecurityAction, grant: TaskGrant): { id: string };
     execute(action: SecurityAction, leaseId: string, grant: TaskGrant, run: () => Promise<unknown>): Promise<unknown>;
+    revokeTask?(taskId: string): number;
   };
   resolveExportPath: (context?: import('@sparkii/approval').ConnectorBindContext) => Promise<string | undefined>;
   external: {
@@ -513,6 +514,7 @@ export function createConnectorActionExecutor(deps: {
         payloadHash: action.payloadHash, capability: action.capability, decision: 'approved',
       });
     } catch {
+      try { deps.capabilityGateway.revokeTask?.(action.taskId); } catch { /* best effort lease cleanup */ }
       return failure('failed', 'AUDIT_FAILED', 'audit failed', 'audit.failed', false);
     }
     let result: unknown;
@@ -586,6 +588,16 @@ export function createConnectorActionExecutor(deps: {
         if (rec.ok === false) return rec.error ?? {};
         return null;
       };
+      const unwrapReadData = (value: unknown): unknown => {
+        if (!value || typeof value !== 'object') return value;
+        const rec = value as Record<string, unknown>;
+        if ('data' in rec) return rec.data;
+        if (rec.ok === true) {
+          const { ok: _ok, ...rest } = rec;
+          return rest;
+        }
+        return value;
+      };
       let data: unknown;
       let summary = JSON.stringify({ toolName: action.toolName });
       if (action.toolName === 'document.read') {
@@ -616,13 +628,13 @@ export function createConnectorActionExecutor(deps: {
         const result = await deps.knowledge.runSearch(action, grant, hooks.assertOwner);
         const failed = asFailure(result);
         if (failed) return readFail(failed.code === 'TASK_REVOKED' ? 'denied' : 'failed', failed.code ?? 'CONNECTOR_IO', failed.code === 'TASK_REVOKED' ? 'task-grant.revoked' : 'action.execution-failed', failed.message ?? 'knowledge search failed');
-        data = result && typeof result === 'object' && 'data' in (result as Record<string, unknown>) ? (result as { data?: unknown }).data : result;
+        data = unwrapReadData(result);
         summary = searchAuditSummary(String((action.payload as Record<string, unknown> | undefined)?.query ?? ''), data);
       } else if (action.toolName === 'knowledge.fetch_document') {
         const result = await deps.knowledge.fetchDocument(action, grant, hooks.assertOwner);
         const failed = asFailure(result);
         if (failed) return readFail(failed.code === 'TASK_REVOKED' ? 'denied' : 'failed', failed.code ?? 'CONNECTOR_IO', failed.code === 'TASK_REVOKED' ? 'task-grant.revoked' : 'action.execution-failed', failed.message ?? 'knowledge fetch failed');
-        data = result && typeof result === 'object' && 'data' in (result as Record<string, unknown>) ? (result as { data?: unknown }).data : result;
+        data = unwrapReadData(result);
         summary = searchAuditSummary('', data);
       } else {
         if (!deps.external.invokeTool) return readFail('failed', 'CONNECTOR_IO', 'action.execution-failed', 'external invoke unavailable');
@@ -642,7 +654,7 @@ export function createConnectorActionExecutor(deps: {
         }
         data = res.data;
         summary = action.toolName.startsWith('ontology.')
-          ? ontologyAuditSummary(action.toolName, (action.payload ?? {}) as Record<string, unknown>, data)
+          ? ontologyAuditSummary(action.toolName, (action.payload ?? {}) as Record<string, unknown>, res)
           : JSON.stringify({ toolName: action.toolName, ok: true });
       }
       try { hooks.assertOwner(); }

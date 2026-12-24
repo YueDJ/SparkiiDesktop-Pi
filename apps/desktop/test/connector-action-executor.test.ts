@@ -351,10 +351,51 @@ describe('P0b connector action executor', () => {
       const audit = mkAudit();
       const errors: any[] = [];
       const executor = mkExecutor({ audit, errorStore: { append: (rec: any) => errors.push(rec) }, capabilityGateway: { issue: () => ({ id: 'l', fingerprint: 'f' }), execute: async (_a: any, _l: any, _g: any, fn: any) => fn() } });
-      const res = await executor.executeApprovedExport({ proposal: P1, action, grant, admission: toMainAdmissionToken(token), auditMode: 'business-proposal', audit, state: { assertExecutable: () => true, completeExecution: async () => undefined, failExecution: async () => undefined } as any, assertOwner: () => {}, bindSavePath: async () => bound as any });
+      const failExecutionUndefined = vi.fn(async () => undefined);
+      const res = await executor.executeApprovedExport({ proposal: P1, action, grant, admission: toMainAdmissionToken(token), auditMode: 'business-proposal', audit, state: { assertExecutable: () => false, completeExecution: async () => undefined, failExecution: failExecutionUndefined } as any, assertOwner: () => {}, bindSavePath: async () => bound as any });
       expect(res).toMatchObject({ ok: false, error: { code: 'APPROVAL_INVALIDATED' }, kind: 'validation-failed', audited: false });
+      expect(failExecutionUndefined).toHaveBeenCalledTimes(1);
       expect(audit.businessProvenance).toHaveBeenCalledWith(expect.objectContaining({ type: 'execution.blocked', proposalId: 'p1' }));
       expect(errors.length).toBeGreaterThan(0);
+
+      const throwAudit = mkAudit();
+      const throwErrors: any[] = [];
+      const throwExec = await mkExecutor({ audit: throwAudit, errorStore: { append: (rec: any) => throwErrors.push(rec) } }).executeApprovedExport({ proposal: P1, action, grant, admission: toMainAdmissionToken(token), auditMode: 'business-proposal', audit: throwAudit, state: { assertExecutable: () => false, completeExecution: async () => undefined, failExecution: async () => { throw new Error('gate down'); } } as any, assertOwner: () => {}, bindSavePath: async () => bound as any });
+      expect(throwExec).toMatchObject({ ok: false, error: { code: 'APPROVAL_INVALIDATED' }, kind: 'validation-failed', audited: false });
+      expect(throwAudit.businessProvenance).toHaveBeenCalledWith(expect.objectContaining({ type: 'execution.blocked', proposalId: 'p1' }));
+      expect(throwErrors.length).toBeGreaterThan(0);
+    });
+
+    it('N15 knowledge search/fetch failures write tool.read.failed + action.failed; successes write single tool.read', async () => {
+      const searchAudit = mkAudit();
+      const failSearch = await mkExecutor({ audit: searchAudit, knowledge: { runSearch: vi.fn(async () => ({ ok: false, error: { code: 'CONNECTOR_DENIED', message: 'denied' } })), fetchDocument: vi.fn() } }).executeConnectorRead(readAction('knowledge.search', { capability: 'connector.invoke', risk: 'read', resources: [{ kind: 'connector', value: 'knowledge.search', scope: 'external' }], payload: { query: 'q' } }), grant, auth, searchAudit, { assertOwner: () => {} });
+      expect(failSearch).toMatchObject({ failure: { decision: 'failed', code: 'CONNECTOR_DENIED', ruleId: 'action.execution-failed', audited: true } });
+      expect(searchAudit.engineProvenance).toHaveBeenCalledWith(expect.objectContaining({ type: 'tool.read.failed' }));
+      expect(searchAudit.engineAction).toHaveBeenCalledWith(expect.objectContaining({ type: 'action.failed' }));
+
+      const fetchAudit = mkAudit();
+      const okFetch = await mkExecutor({ audit: fetchAudit, knowledge: { runSearch: vi.fn(), fetchDocument: vi.fn(async () => ({ ok: true, data: { path: 'C:/cache/a.pdf' } })) } }).executeConnectorRead(readAction('knowledge.fetch_document', { capability: 'connector.invoke', risk: 'read', resources: [{ kind: 'connector', value: 'knowledge.fetch_document', scope: 'external' }], payload: { datasetId: 'd', documentId: 'x' } }), grant, auth, fetchAudit, { assertOwner: () => {} });
+      expect(okFetch).toEqual({ result: { path: 'C:/cache/a.pdf' } });
+      expect(fetchAudit.engineProvenance).toHaveBeenCalledTimes(1);
+      expect(fetchAudit.engineProvenance).toHaveBeenCalledWith(expect.objectContaining({ type: 'tool.read', decision: 'allowed' }));
+      const failFetchAudit = mkAudit();
+      const failFetch = await mkExecutor({ audit: failFetchAudit, knowledge: { runSearch: vi.fn(), fetchDocument: vi.fn(async () => ({ ok: false, error: { code: 'CONNECTOR_IO', message: 'bad' } })) } }).executeConnectorRead(readAction('knowledge.fetch_document', { capability: 'connector.invoke', risk: 'read', resources: [{ kind: 'connector', value: 'knowledge.fetch_document', scope: 'external' }], payload: { datasetId: 'd', documentId: 'x' } }), grant, auth, failFetchAudit, { assertOwner: () => {} });
+      expect(failFetch).toMatchObject({ failure: { decision: 'failed', code: 'CONNECTOR_IO', ruleId: 'action.execution-failed' } });
+      expect(failFetchAudit.engineProvenance).toHaveBeenCalledWith(expect.objectContaining({ type: 'tool.read.failed' }));
+    });
+
+    it('N16 lease-issued and blocked provenance audit failures return AUDIT_FAILED; lease audit failure revokes task lease', async () => {
+      const audit = mkAudit({ engineProvenance: vi.fn(async (e: any) => { if (e.type === 'gateway.lease-issued') throw new Error('audit down'); }) });
+      const revokeTask = vi.fn(() => 1);
+      const gateway = { issue: vi.fn(() => ({ id: 'lease-1', fingerprint: 'fp' })), execute: vi.fn(), revokeTask };
+      const out = await mkExecutor({ audit, capabilityGateway: gateway }).executeConnectorAction(connectorAction(), grant, auth, audit, { assertOwner: () => {} });
+      expect(out).toMatchObject({ failure: { decision: 'failed', code: 'AUDIT_FAILED', ruleId: 'audit.failed', audited: false } });
+      expect(gateway.execute).not.toHaveBeenCalled();
+      expect(revokeTask).toHaveBeenCalledWith('t1');
+
+      const blockedAudit = mkAudit({ engineProvenance: vi.fn(async (e: any) => { if (e.type === 'gateway.execution-blocked') throw new Error('audit down'); }) });
+      const blocked = await mkExecutor({ audit: blockedAudit, external: { validateProposalTarget: async () => ({ ok: false, error: { code: 'TARGET_DENIED', message: 'denied' } }), invokeTool: vi.fn() } }).executeConnectorAction(connectorAction(), grant, auth, blockedAudit, { assertOwner: () => {} });
+      expect(blocked).toMatchObject({ failure: { decision: 'failed', code: 'AUDIT_FAILED', ruleId: 'audit.failed', audited: false } });
     });
 
     it('B5 business P2 pending blocked is attributed to P1 with second-confirmation-pending and does not failExecution', async () => {
