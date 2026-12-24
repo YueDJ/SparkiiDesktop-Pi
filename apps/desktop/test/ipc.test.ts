@@ -10849,3 +10849,202 @@ it('requestApproval uses presentation summary and ordered preview lines, meta ca
   expect(ipcSource).toContain("if (typeof pid !== 'string' || pid.length === 0)");
   expect(ipcSource).toContain("allowedScopes: ['once', 'session', 'trust-dir']");
 });
+
+describe('P0b-A4 production IPC/router integration', () => {
+  async function tenderRuntime() {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-tender-p0b-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    const workspace = join(dataDir, 'workspace');
+    await mkdir(piAgentDir, { recursive: true });
+    await mkdir(workspace, { recursive: true });
+    const audit = new AuditStore(':memory:');
+    const rbac = new Rbac([{ name: 'admin', pages: [], tools: [], canApprove: ['write', 'high-risk'] }]);
+    const gate = new ApprovalGate({ audit, policy: { requireApproval: [], timeoutMs: 300_000 }, rbac });
+    gate.configureProfile('tender-radar', { policy: { requireApproval: [], timeoutMs: 300_000 }, rbac });
+    const registry = new TaskGrantRegistry();
+    const taskLifecycle = new TaskLifecycle(registry);
+    const key = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const pathProbe = {
+      inspect: vi.fn(async (target: string) => ({
+        displayPath: target, canonicalPath: target, identity: `object:${key(target)}`,
+        nearestExistingAncestor: target, isDirectory: true, isReparsePoint: false, exists: true, linkCount: 1,
+      })),
+      isSameOrDescendant: async (root: string, target: string) => key(target) === key(root) || key(target).startsWith(`${key(root)}/`),
+      isSameObject: async (left: string, right: string) => key(left) === key(right),
+    };
+    const { TENDER_RADAR_TOOL_DECLARATIONS } = await import('@sparkii/connectors');
+    const { DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS, createActionNormalizer, mergeToolDescriptors, externalToolDescriptors } = await import('../electron/main/security/action-normalizer.js');
+    const actionNormalizer = createActionNormalizer({
+      descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS, externalToolDescriptors(TENDER_RADAR_TOOL_DECLARATIONS)),
+      protectedRoots: [], probe: pathProbe, trustedDirs: () => [],
+      resolveMemoryForgetTargets: () => [], redactMemoryPreview: (s: string) => s, containsValue: () => false, recordPreviewDrop: () => {},
+    });
+    const invokeTool = vi.fn(async (_serviceId: string, toolName: string) => ({ ok: true, data: { ok: true, toolName } }));
+    const validateProposalTarget = vi.fn(async () => ({ ok: true }));
+    const externalServices = {
+      definitions: () => [...TENDER_RADAR_TOOL_DECLARATIONS],
+      serviceForTool: () => ({ id: 'tender-radar' }),
+      invokeTool, validateProposalTarget, setBidImporter: vi.fn(),
+      identity: vi.fn(async () => ({ userId: 'tester', roles: ['admin'] })),
+    };
+    const security = {
+      profilePolicies: new Map([['tender-radar', { requireApproval: [], timeoutMs: 300_000 }]]),
+      hostShellReport: { backend: 'host', status: 'available', executionBoundary: 'host', version: 'test', limitations: [] },
+      approvalMemory: createSessionApprovalMemory(),
+      taskLifecycle, taskGrants: registry, scratchParent: join(dataDir, 'tasks'),
+      hostShell: { run: vi.fn(), probe: vi.fn(), terminate: vi.fn(async () => {}) },
+      actionNormalizer, pathProbe, protectedRoots: [],
+      workspaceExecutor: {
+        execute: vi.fn(async () => ({ ok: true })),
+        ensureWorkspace: vi.fn(async () => ({ displayPath: workspace, canonicalPath: workspace, identity: `object:${key(workspace)}`, nearestExistingAncestor: workspace, isDirectory: true, isReparsePoint: false, exists: true })),
+        liveWorkspaceIdentity: () => `object:${key(workspace)}`,
+      },
+      capabilityGateway: new CapabilityGateway(),
+      platformReadyFor: () => true,
+    };
+    const tools = [...TENDER_RADAR_TOOL_DECLARATIONS.map((t) => t.name), 'knowledge.search'];
+    const profile = {
+      dir: join(dataDir, 'profiles', 'tender-radar'),
+      profile: {
+        manifest: { name: 'tender-radar' },
+        security: { approval: { requireApproval: [], timeoutMs: 300_000 } },
+        agent: { tools, prompts: { system: 'test' } },
+      },
+      router: { resolve: () => undefined },
+    };
+    const approvalEvents: Proposal[] = [];
+    let guardActive = true;
+    const sessionPromptGuard = vi.fn(async () => guardActive
+      ? { ok: true }
+      : { ok: false, error: { code: 'SESSION_ISOLATED', message: 'isolated' } });
+    const client = new FakeHandle(async (command: any) => command.type === 'get_state'
+      ? { success: true, data: { sessionId: 's1', sessionFile: null, isStreaming: false } }
+      : { success: true });
+    const rt = await makeRuntime({
+      dataDir, piAgentDir, client, audit, security, gate, externalServices, profile,
+      chatSession: { profileId: 'tender-radar', workspacePath: workspace, model: null } as any,
+      register: ((rtArg: any, gw: any, lg: any) => { rtArg.sessionPromptGuard = sessionPromptGuard; registerIpc(rtArg, gw, lg); }) as any,
+      getWindow: () => ({
+        on: () => {}, isDestroyed: () => false,
+        webContents: { send: (channel: string, payload: Proposal) => { if (channel === 'sparkii:event:approval') approvalEvents.push(payload); } },
+      }) as any,
+    });
+    const record = { id: 's1', profileId: 'tender-radar', workspacePath: workspace, workspaceKind: 'user', kind: 'chat', model: null, piSessionFile: null };
+    (rt as any).chatSessions.get = (id: string) => id === 's1' ? record : null;
+    (rt as any).chatSessions.update = vi.fn();
+    const handlers = await registeredHandlers();
+    await handlers.get('sparkii:promptSession')!(null, 's1', 'start');
+    return { rt, handlers, audit, gate, approvalEvents, invokeTool, validateProposalTarget, externalServices, setGuard: (active: boolean) => { guardActive = active; } };
+  }
+
+  it('read tools execute through production IPC router/executor with zero action.allowed and guard injection enforced', async () => {
+    const h = await tenderRuntime();
+    const onAction = (h.rt as any).__onAction as (req: any, originToken?: string) => Promise<any>;
+    for (const [toolName, args] of [
+      ['tender.search', { keyword: 'x' }], ['tender.get', { targetTenderId: 'T-42' }],
+      ['analysis.get', { targetTenderId: 'T-42' }], ['news.list', {}],
+      ['sources.health', {}], ['personal.notes.get', { targetTenderId: 'T-42' }],
+      ['radar.view.get', {}],
+    ] as const) {
+      const res = await onAction({ requestId: `read-${toolName}`, toolName, args });
+      expect(res.status, toolName).toBe('executed');
+      expect(res.decision, toolName).toMatchObject({ decision: 'allow', ruleId: 'platform.connector-read' });
+    }
+    expect(h.approvalEvents).toHaveLength(0);
+    expect(h.invokeTool).toHaveBeenCalledTimes(7);
+    const rows = await h.audit.query({});
+    expect(rows.filter((r) => r.action === 'action.allowed')).toEqual([]);
+    const toolReads = rows.filter((r) => r.action === 'tool.read');
+    expect(toolReads).toHaveLength(7);
+    expect(toolReads.find((r) => r.resource === 'personal.notes.get')?.scope).toBe('plugin');
+    h.setGuard(false);
+    const before = h.invokeTool.mock.calls.length;
+    const denied = await onAction({ requestId: 'read-guard', toolName: 'tender.get', args: { targetTenderId: 'T-42' } });
+    expect(denied).toMatchObject({ status: 'denied', error: { code: 'CONNECTOR_DENIED' } });
+    expect(h.invokeTool).toHaveBeenCalledTimes(before);
+    const afterRows = await h.audit.query({});
+    expect(afterRows.some((r) => r.action === 'tool.read.denied')).toBe(true);
+    h.audit.close();
+  });
+
+  it('tender.status asks via production requestApproval/decideApproval, remembers session per target, re-asks new target, rejects trust-dir', async () => {
+    const h = await tenderRuntime();
+    const onAction = (h.rt as any).__onAction as (req: any, originToken?: string) => Promise<any>;
+    const firstPromise = onAction({ requestId: 'w1', toolName: 'tender.status', args: { targetTenderId: 'T-42', status: 'following' } });
+    await waitUntil(() => h.approvalEvents.length === 1);
+    const first = h.approvalEvents[0]!;
+    expect(first).toMatchObject({ toolName: 'tender.status', risk: 'write', memoryEligible: 'session-tool', capability: 'connector.invoke' });
+    await h.handlers.get('sparkii:decideApproval')!(null, first.id, true, undefined, 'session');
+    expect((await firstPromise).status).toBe('executed');
+    const second = await onAction({ requestId: 'w2', toolName: 'tender.status', args: { targetTenderId: 'T-42', status: 'won' } });
+    expect(second.status).toBe('executed');
+    expect(h.approvalEvents).toHaveLength(1);
+    expect(h.invokeTool).toHaveBeenCalledTimes(2);
+    const thirdPromise = onAction({ requestId: 'w3', toolName: 'tender.status', args: { targetTenderId: 'T-99', status: 'won' } });
+    await waitUntil(() => h.approvalEvents.length === 2);
+    await h.handlers.get('sparkii:decideApproval')!(null, h.approvalEvents[1]!.id, true);
+    expect((await thirdPromise).status).toBe('executed');
+    const beforeDeniedInvoke = h.invokeTool.mock.calls.length;
+    const trustPromise = onAction({ requestId: 'w4', toolName: 'tender.status', args: { targetTenderId: 'T-77', status: 'won' } });
+    await waitUntil(() => h.approvalEvents.length === 3);
+    await h.handlers.get('sparkii:decideApproval')!(null, h.approvalEvents[2]!.id, true, undefined, 'trust-dir');
+    const trustOut = await trustPromise;
+    expect(trustOut).toMatchObject({ status: 'denied', error: { code: 'INVALID_APPROVAL_SCOPE' } });
+    expect(h.invokeTool).toHaveBeenCalledTimes(beforeDeniedInvoke);
+    const rows = await h.audit.query({});
+    expect(rows.filter((r) => r.action === 'trust-dir.added')).toEqual([]);
+    expect(rows.filter((r) => r.action === 'action.ask')).toHaveLength(3);
+    expect(rows.filter((r) => r.action === 'action.approved')).toHaveLength(2);
+    h.audit.close();
+  });
+
+  it('tender.generate_analysis high-risk requestApproval carries risk high-risk, memoryEligible null, summary/preview and executes with gateway lease', async () => {
+    const h = await tenderRuntime();
+    const onAction = (h.rt as any).__onAction as (req: any, originToken?: string) => Promise<any>;
+    const pending = onAction({ requestId: 'g1', toolName: 'tender.generate_analysis', args: { targetTenderId: 'T-42', analysisType: 'team' } });
+    await waitUntil(() => h.approvalEvents.length === 1);
+    const proposal = h.approvalEvents[0]!;
+    expect(proposal).toMatchObject({ toolName: 'tender.generate_analysis', risk: 'high-risk', memoryEligible: null, summary: '生成团队详评' });
+    expect(proposal.preview?.lines.join('|')).toContain('预计成本 ¥2');
+    await h.handlers.get('sparkii:decideApproval')!(null, proposal.id, true);
+    expect((await pending).status).toBe('executed');
+    const rows = await h.audit.query({});
+    expect(rows.filter((r) => r.action === 'action.ask')).toHaveLength(1);
+    expect(rows.filter((r) => r.action === 'action.approved')).toHaveLength(1);
+    expect(rows.filter((r) => r.action === 'action.allowed')).toEqual([]);
+    expect(rows.filter((r) => r.action === 'gateway.lease-issued')).toHaveLength(1);
+    expect(rows.filter((r) => r.action === 'trust-dir.added')).toEqual([]);
+    h.audit.close();
+  });
+
+  it('personal.notes.save uses plugin scope in real AuditStore and non-handoff write target failure skips invoke', async () => {
+    const h = await tenderRuntime();
+    const onAction = (h.rt as any).__onAction as (req: any, originToken?: string) => Promise<any>;
+    const personalPromise = onAction({ requestId: 'p1', toolName: 'personal.notes.save', args: { targetTenderId: 'T-42', text: 'note' } });
+    await waitUntil(() => h.approvalEvents.length === 1);
+    const personalProposal = h.approvalEvents[0]!;
+    await h.handlers.get('sparkii:decideApproval')!(null, personalProposal.id, true);
+    expect((await personalPromise).status).toBe('executed');
+    let rows = await h.audit.query({});
+    const ask = rows.filter((r) => r.action === 'action.ask');
+    expect(ask).toHaveLength(1);
+    expect(ask[0]).toMatchObject({ scope: 'plugin', capability: 'connector.invoke' });
+    expect(rows.filter((r) => r.action === 'trust-dir.added')).toEqual([]);
+    expect(rows.some((r) => r.action === 'gateway.lease-issued' && r.scope === 'plugin')).toBe(true);
+
+    h.validateProposalTarget.mockResolvedValueOnce({ ok: false, error: { code: 'TARGET_DENIED', message: 'bad target' } });
+    const beforeInvoke = h.invokeTool.mock.calls.length;
+    const targetPromise = onAction({ requestId: 'w-target', toolName: 'tender.status', args: { targetTenderId: 'T-99', status: 'won' } });
+    await waitUntil(() => h.approvalEvents.length === 2);
+    await h.handlers.get('sparkii:decideApproval')!(null, h.approvalEvents[1]!.id, true);
+    const targetOut = await targetPromise;
+    expect(targetOut.status).toBe('denied');
+    expect(h.invokeTool).toHaveBeenCalledTimes(beforeInvoke);
+    rows = await h.audit.query({});
+    expect(rows.some((r) => r.action === 'gateway.execution-blocked')).toBe(true);
+    expect(rows.some((r) => r.action === 'action.denied')).toBe(true);
+    expect(rows.filter((r) => r.action === 'action.failed')).toEqual([]);
+    h.audit.close();
+  });
+});

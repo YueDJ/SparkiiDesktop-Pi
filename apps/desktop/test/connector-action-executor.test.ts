@@ -375,13 +375,16 @@ describe('P0b connector action executor', () => {
 
       const fetchAudit = mkAudit();
       const okFetch = await mkExecutor({ audit: fetchAudit, knowledge: { runSearch: vi.fn(), fetchDocument: vi.fn(async () => ({ ok: true, data: { path: 'C:/cache/a.pdf' } })) } }).executeConnectorRead(readAction('knowledge.fetch_document', { capability: 'connector.invoke', risk: 'read', resources: [{ kind: 'connector', value: 'knowledge.fetch_document', scope: 'external' }], payload: { datasetId: 'd', documentId: 'x' } }), grant, auth, fetchAudit, { assertOwner: () => {} });
-      expect(okFetch).toEqual({ result: { path: 'C:/cache/a.pdf' } });
+      expect(okFetch).toEqual({ result: { ok: true, data: { path: 'C:/cache/a.pdf' } } });
       expect(fetchAudit.engineProvenance).toHaveBeenCalledTimes(1);
       expect(fetchAudit.engineProvenance).toHaveBeenCalledWith(expect.objectContaining({ type: 'tool.read', decision: 'allowed' }));
       const failFetchAudit = mkAudit();
       const failFetch = await mkExecutor({ audit: failFetchAudit, knowledge: { runSearch: vi.fn(), fetchDocument: vi.fn(async () => ({ ok: false, error: { code: 'CONNECTOR_IO', message: 'bad' } })) } }).executeConnectorRead(readAction('knowledge.fetch_document', { capability: 'connector.invoke', risk: 'read', resources: [{ kind: 'connector', value: 'knowledge.fetch_document', scope: 'external' }], payload: { datasetId: 'd', documentId: 'x' } }), grant, auth, failFetchAudit, { assertOwner: () => {} });
       expect(failFetch).toMatchObject({ failure: { decision: 'failed', code: 'CONNECTOR_IO', ruleId: 'action.execution-failed' } });
       expect(failFetchAudit.engineProvenance).toHaveBeenCalledWith(expect.objectContaining({ type: 'tool.read.failed' }));
+      const planAudit = mkAudit();
+      const planOut = await mkExecutor({ audit: planAudit, knowledge: { runSearch: vi.fn(async () => ({ ok: true, chunks: [] })), fetchDocument: vi.fn() } }).executeConnectorRead(readAction('knowledge.search', { capability: 'connector.invoke', risk: 'read', resources: [{ kind: 'connector', value: 'knowledge.search', scope: 'external' }], payload: { query: 'x' } }), grant, auth, planAudit, { assertOwner: () => {} });
+      expect(planOut).toMatchObject({ result: { ok: true, chunks: [] } });
     });
 
     it('N16 lease-issued and blocked provenance audit failures return AUDIT_FAILED; lease audit failure revokes task lease', async () => {

@@ -1392,3 +1392,76 @@ describe('P-TR5 tool dispatch and idempotency', () => {
     expect(await hooks.sessionIsolation('general-session')).toEqual({ ok: true });
   });
 });
+
+describe('P0b unified executor real external hub integration', () => {
+  it('bid.create_project contextHandoff skips outer target validation, runs real hub importer once and post-write guard keeps success', async () => {
+    const platformTeam = 'T-p0b-handoff';
+    const context = fixture({
+      roles: ['sales'], enforceConfigRole: false, platformTeam: [platformTeam],
+      platformAnalysis: [], target: { id: platformTeam, privacy: 'team', title: 'Platform team tender' },
+    });
+    await ready(context);
+    const importer = vi.fn(async () => ({
+      ok: true as const, projectId: 'bid-p0b', sessionId: 'bid-session', workspacePath: '/tmp/w', importedMaterials: 1, reused: false,
+    }));
+    context.hub.setBidImporter(importer);
+    const { createConnectorActionExecutor } = await import('../electron/main/security/connector-action-executor.js');
+    let guardCalls = 0;
+    const validateProposalTarget = vi.fn(async () => ({ ok: true as const }));
+    const events: any[] = [];
+    const audit = {
+      containsValue: () => false,
+      engineAction: vi.fn(async (e: any) => { events.push(e.type); }),
+      businessProvenance: vi.fn(async () => {}),
+      engineProvenance: vi.fn(async (e: any) => { events.push(e.type); }),
+    };
+    const gateway = { issue: vi.fn(() => ({ id: 'lease-1', fingerprint: 'fp' })), execute: vi.fn(async (_a: any, _l: any, _g: any, fn: any) => fn()) };
+    const executor = createConnectorActionExecutor({
+      broker: {} as any, gate: {} as any, audit, isCurrentAdmission: () => true,
+      pathProbe: { inspect: async (p: string) => ({ displayPath: p, canonicalPath: p, identity: p, nearestExistingAncestor: p, isDirectory: false, isReparsePoint: false, exists: false }) } as any,
+      buildOldFileSummaryLines: async () => [], authorizeTarget: async (t: string) => ({ kind: 'path', value: t, scope: 'workspace' }),
+      dataDir: 'C:/data', capabilityGateway: gateway as any, resolveExportPath: async () => undefined,
+      external: {
+        sessionPromptGuard: async () => { guardCalls += 1; return guardCalls === 1 ? { ok: true } : { ok: false, error: { code: 'SESSION_ISOLATED', message: 'changed' } }; },
+        validateProposalTarget,
+        invokeTool: async (action: any) => context.hub.invokeTool('tender-radar', 'bid.create_project', action.payload as Record<string, unknown>, OWNER),
+      },
+      document: {} as any, knowledge: {} as any,
+    });
+    const grant = { taskId: 'task-p0b', sessionId: 'user-1', agentId: 'tender-radar', profileId: 'tender-radar', actorId: 'user-1', workspaceRoot: 'C:/ws', expiresAt: Date.now() + 60_000 } as any;
+    const action = { id: 'a-p0b', subjectId: 'user-1', taskId: 'task-p0b', sessionId: 's-p0b', agentId: 'tender-radar', profileId: 'tender-radar', toolName: 'bid.create_project', capability: 'connector.invoke', approvalClass: 'human_required', resources: [{ kind: 'connector-target', value: `connector-target:${platformTeam}`, scope: 'external' }], payload: { targetTenderId: platformTeam }, payloadHash: 'h', risk: 'write', reason: '创建投标项目', externalEffect: 'connector' } as any;
+    const out = await executor.executeConnectorAction(action, grant, { approvedHighRisk: false, actionId: 'a-p0b', approvedPayloadHash: 'h' }, audit, { assertOwner: () => {} });
+    expect(out).toMatchObject({ result: { projectId: 'bid-p0b', sessionId: 'bid-session' } });
+    expect(validateProposalTarget).not.toHaveBeenCalled();
+    expect(importer).toHaveBeenCalledTimes(1);
+    expect(importer).toHaveBeenCalledWith(expect.objectContaining({ action: 'bid.create_project', targetTenderId: platformTeam }));
+    expect(events).toContain('connector.guard-post-failed');
+    expect(events).not.toContain('action.failed');
+    expect(gateway.issue).toHaveBeenCalledTimes(1);
+    expect(gateway.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('external read through unified executor uses real hub target validation and reports failures as tool.read.failed', async () => {
+    const platformTeam = 'T-p0b-read';
+    const context = fixture({
+      roles: ['sales'], enforceConfigRole: false, platformTeam: [platformTeam],
+      target: { id: platformTeam, privacy: 'private', title: 'Private target' },
+    });
+    await ready(context);
+    const { createConnectorActionExecutor } = await import('../electron/main/security/connector-action-executor.js');
+    const audit = { containsValue: () => false, engineAction: vi.fn(async () => {}), businessProvenance: vi.fn(async () => {}), engineProvenance: vi.fn(async () => {}) };
+    const executor = createConnectorActionExecutor({
+      broker: {} as any, gate: {} as any, audit, isCurrentAdmission: () => true,
+      pathProbe: {} as any, buildOldFileSummaryLines: async () => [], authorizeTarget: async () => ({ kind: 'path', value: 'C:/ws', scope: 'workspace' }),
+      dataDir: 'C:/data', capabilityGateway: {} as any, resolveExportPath: async () => undefined,
+      external: { sessionPromptGuard: async () => ({ ok: true }), invokeTool: async (action: any) => context.hub.invokeTool('tender-radar', 'tender.get', action.payload as Record<string, unknown>, OWNER) },
+      document: {} as any, knowledge: {} as any,
+    });
+    const grant = { taskId: 'task-p0b', sessionId: 'user-1', agentId: 'tender-radar', profileId: 'tender-radar', actorId: 'user-1', workspaceRoot: 'C:/ws', expiresAt: Date.now() + 60_000 } as any;
+    const action = { id: 'a-read', subjectId: 'user-1', taskId: 'task-p0b', sessionId: 's-p0b', agentId: 'tender-radar', profileId: 'tender-radar', toolName: 'tender.get', capability: 'connector.invoke', approvalClass: 'auto', resources: [{ kind: 'connector-target', value: `connector-target:${platformTeam}`, scope: 'external' }], payload: { targetTenderId: platformTeam }, payloadHash: 'h', risk: 'read', reason: '读', externalEffect: 'connector' } as any;
+    const out = await executor.executeConnectorRead(action, grant, { approvedHighRisk: false, actionId: 'a-read', approvedPayloadHash: 'h' }, audit, { assertOwner: () => {} });
+    expect(out).toMatchObject({ failure: { decision: 'failed', ruleId: 'action.execution-failed' } });
+    expect(audit.engineAction).toHaveBeenCalledWith(expect.objectContaining({ type: 'action.failed' }));
+    expect(audit.engineProvenance).toHaveBeenCalledWith(expect.objectContaining({ type: 'tool.read.failed' }));
+  });
+});

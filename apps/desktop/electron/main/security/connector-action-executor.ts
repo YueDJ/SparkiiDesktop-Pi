@@ -15,6 +15,7 @@ import { backupExistingFile } from './workspace-backup.js';
 import { atomicWriteBytes, AtomicWriteError } from './atomic-file.js';
 import { verifyDocumentReadTargets } from './document-access.js';
 import { documentReadAuditSummary, ontologyAuditSummary, searchAuditSummary } from './connector-audit-summary.js';
+import { auditScopeOf } from './action-audit.js';
 import type { ActionNormalizer } from './action-normalizer.js';
 import type { buildOldFileSummaryLines } from './approval-preview.js';
 
@@ -406,7 +407,7 @@ export function createConnectorActionExecutor(deps: {
       return finalizeFailure(approvedAction, canonicalProposal, 'IO_FAILED', 'action.execution-failed', 'technical-failure', 'failed', message || 'gateway issue failed', 'connector.export.failed');
     }
     try {
-      await request.audit.engineProvenance({ type: 'gateway.lease-issued', action: approvedAction, resource: approvedAction.toolName, ruleId: 'gateway.lease', payloadSummary: lease.id, sessionId: approvedAction.sessionId, actionId: approvedAction.id, payloadHash: approvedAction.payloadHash, capability: approvedAction.capability, decision: 'approved' });
+      await request.audit.engineProvenance({ type: 'gateway.lease-issued', action: approvedAction, resource: approvedAction.toolName, ruleId: 'gateway.lease', payloadSummary: lease.id, sessionId: approvedAction.sessionId, actionId: approvedAction.id, payloadHash: approvedAction.payloadHash, capability: approvedAction.capability, scope: auditScopeOf(approvedAction), decision: 'approved' });
     } catch {
       return { ok: false, error: { code: 'AUDIT_FAILED', message: 'audit failed', ruleId: 'audit.failed' }, kind: 'audit-failed', audited: false };
     }
@@ -451,7 +452,7 @@ export function createConnectorActionExecutor(deps: {
       }
       try {
         if (engine) {
-          await request.audit.engineProvenance({ type: 'connector.export.completed', action: approvedAction, resource: approvedAction.toolName, ruleId: 'report.export', payloadSummary: canonicalPath, sessionId: approvedAction.sessionId, actionId: approvedAction.id, payloadHash: approvedAction.payloadHash, capability: approvedAction.capability, decision: 'approved' });
+          await request.audit.engineProvenance({ type: 'connector.export.completed', action: approvedAction, resource: approvedAction.toolName, ruleId: 'report.export', payloadSummary: canonicalPath, sessionId: approvedAction.sessionId, actionId: approvedAction.id, payloadHash: approvedAction.payloadHash, capability: approvedAction.capability, scope: auditScopeOf(approvedAction), decision: 'approved' });
         } else {
           await request.audit.businessProvenance({ type: 'connector.export.completed', proposalId: canonicalProposal.id, toolName: canonicalProposal.toolName, sessionId: canonicalProposal.sessionId, detail: 'report.export' });
         }
@@ -479,7 +480,7 @@ export function createConnectorActionExecutor(deps: {
         await audit.engineProvenance({
           type: 'gateway.execution-blocked', action, resource: action.toolName, ruleId,
           payloadSummary: JSON.stringify({ toolName: action.toolName, code }), sessionId: action.sessionId,
-          actionId: action.id, payloadHash: action.payloadHash, capability: action.capability, decision,
+          actionId: action.id, payloadHash: action.payloadHash, capability: action.capability, scope: auditScopeOf(action), decision,
         });
       } catch {
         return failure('failed', 'AUDIT_FAILED', 'audit failed', 'audit.failed', false);
@@ -511,7 +512,7 @@ export function createConnectorActionExecutor(deps: {
       await audit.engineProvenance({
         type: 'gateway.lease-issued', action, resource: action.toolName, ruleId: 'gateway.lease',
         payloadSummary: lease.id, sessionId: action.sessionId, actionId: action.id,
-        payloadHash: action.payloadHash, capability: action.capability, decision: 'approved',
+        payloadHash: action.payloadHash, capability: action.capability, scope: auditScopeOf(action), decision: 'approved',
       });
     } catch {
       try { deps.capabilityGateway.revokeTask?.(action.taskId); } catch { /* best effort lease cleanup */ }
@@ -550,7 +551,7 @@ export function createConnectorActionExecutor(deps: {
       const guard = await deps.external.sessionPromptGuard(action.sessionId, action.profileId);
       if (!guard.ok) {
         try {
-          await audit.engineProvenance({ type: 'connector.guard-post-failed', action, resource: action.toolName, ruleId: 'privacy.session-isolated', payloadSummary: JSON.stringify({ toolName: action.toolName, code: guard.error?.code ?? 'CONNECTOR_DENIED' }), sessionId: action.sessionId, actionId: action.id, decision: 'allowed' });
+          await audit.engineProvenance({ type: 'connector.guard-post-failed', action, resource: action.toolName, ruleId: 'privacy.session-isolated', payloadSummary: JSON.stringify({ toolName: action.toolName, code: guard.error?.code ?? 'CONNECTOR_DENIED' }), sessionId: action.sessionId, actionId: action.id, scope: auditScopeOf(action), decision: 'allowed' });
         } catch (error) {
           try {
             deps.errorStore?.append({ id: randomUUID(), message: `connector.guard-post-failed audit failed: tool=${action.toolName} session=${action.sessionId} error=${error instanceof Error ? error.message : String(error)}`, source: 'gate', createdAt: Date.now() });
@@ -567,7 +568,7 @@ export function createConnectorActionExecutor(deps: {
         await audit.engineProvenance({
           type: provenanceType, action, resource: action.toolName, ruleId,
           payloadSummary: JSON.stringify({ toolName: action.toolName, code }), sessionId: action.sessionId,
-          actionId: action.id, payloadHash: action.payloadHash, capability: action.capability, decision,
+          actionId: action.id, payloadHash: action.payloadHash, capability: action.capability, scope: auditScopeOf(action), decision,
         });
       } catch {
         return failure('failed', 'AUDIT_FAILED', 'audit failed', 'audit.failed', false);
@@ -588,15 +589,10 @@ export function createConnectorActionExecutor(deps: {
         if (rec.ok === false) return rec.error ?? {};
         return null;
       };
-      const unwrapReadData = (value: unknown): unknown => {
+      const summaryData = (value: unknown): unknown => {
         if (!value || typeof value !== 'object') return value;
         const rec = value as Record<string, unknown>;
-        if ('data' in rec) return rec.data;
-        if (rec.ok === true) {
-          const { ok: _ok, ...rest } = rec;
-          return rest;
-        }
-        return value;
+        return 'data' in rec ? rec.data : value;
       };
       let data: unknown;
       let summary = JSON.stringify({ toolName: action.toolName });
@@ -628,14 +624,14 @@ export function createConnectorActionExecutor(deps: {
         const result = await deps.knowledge.runSearch(action, grant, hooks.assertOwner);
         const failed = asFailure(result);
         if (failed) return readFail(failed.code === 'TASK_REVOKED' ? 'denied' : 'failed', failed.code ?? 'CONNECTOR_IO', failed.code === 'TASK_REVOKED' ? 'task-grant.revoked' : 'action.execution-failed', failed.message ?? 'knowledge search failed');
-        data = unwrapReadData(result);
-        summary = searchAuditSummary(String((action.payload as Record<string, unknown> | undefined)?.query ?? ''), data);
+        data = result;
+        summary = searchAuditSummary(String((action.payload as Record<string, unknown> | undefined)?.query ?? ''), summaryData(result));
       } else if (action.toolName === 'knowledge.fetch_document') {
         const result = await deps.knowledge.fetchDocument(action, grant, hooks.assertOwner);
         const failed = asFailure(result);
         if (failed) return readFail(failed.code === 'TASK_REVOKED' ? 'denied' : 'failed', failed.code ?? 'CONNECTOR_IO', failed.code === 'TASK_REVOKED' ? 'task-grant.revoked' : 'action.execution-failed', failed.message ?? 'knowledge fetch failed');
-        data = unwrapReadData(result);
-        summary = searchAuditSummary('', data);
+        data = result;
+        summary = searchAuditSummary('', summaryData(result));
       } else {
         if (!deps.external.invokeTool) return readFail('failed', 'CONNECTOR_IO', 'action.execution-failed', 'external invoke unavailable');
         let res: { ok: boolean; data?: unknown; error?: { code?: string; message?: string } };
@@ -664,7 +660,7 @@ export function createConnectorActionExecutor(deps: {
         if (!guard.ok) return readFail('denied', 'CONNECTOR_DENIED', 'privacy.session-isolated', guard.error?.message ?? 'blocked');
       }
       try {
-        await audit.engineProvenance({ type: 'tool.read', action, resource: action.toolName, ruleId: 'tool.read', payloadSummary: summary, sessionId: action.sessionId, actionId: action.id, payloadHash: action.payloadHash, capability: action.capability, decision: 'allowed' });
+        await audit.engineProvenance({ type: 'tool.read', action, resource: action.toolName, ruleId: 'tool.read', payloadSummary: summary, sessionId: action.sessionId, actionId: action.id, payloadHash: action.payloadHash, capability: action.capability, scope: auditScopeOf(action), decision: 'allowed' });
       } catch {
         return failure('failed', 'AUDIT_FAILED', 'audit failed', 'audit.failed', false);
       }
