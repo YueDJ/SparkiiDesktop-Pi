@@ -22,14 +22,29 @@ describe('P1-2 #46 server-search offset/keyset table', () => {
   });
 
   it('builds the exact query: q title only, scope=mine only for 我的, dates stay YYYY-MM-DD, no band/urgent/syncToken', () => {
+    // Only q (old parameters only): no P1 archiveState is injected unless explicitly requested.
+    expect(buildTenderSearchQuery({ q: ' 医院 ', scope: 'all', category: 'all', region: 'all', status: 'viewed', hasDetail: false }))
+      .toEqual({ limit: 50, q: '医院' });
+    // Explicit archiveState=active stays on offset.
     const active = buildTenderSearchQuery({
       q: ' 医院 ', archiveState: 'active', scope: 'all', category: 'all', region: 'all',
       status: 'viewed', hasDetail: false, buyer: '', deadlineFrom: '', deadlineTo: '',
     });
     expect(active).toEqual({ limit: 50, archiveState: 'active', q: '医院' });
+    expect(tenderSearchCursorKind(active)).toBe('offset');
     expect('band' in active).toBe(false);
     expect('urgent' in active).toBe(false);
     expect('syncToken' in active).toBe(false);
+
+    // Per-bit lifecycle=false hides only archiveState, keeping buyer/deadline advanced filters.
+    const lifecycleOff = buildTenderSearchQuery({
+      q: 'x', archiveState: 'archived', buyer: '采购人', deadlineFrom: '2026-12-01', sendLifecycleState: false,
+    });
+    expect(lifecycleOff).toEqual({ limit: 50, q: 'x', buyer: '采购人', deadlineFrom: '2026-12-01' });
+    expect(tenderSearchCursorKind(lifecycleOff)).toBe('keyset');
+    // Legacy / capability-unknown: legacy=true omits every P1-only field.
+    expect(buildTenderSearchQuery({ q: 'x', buyer: '采购人', deadlineFrom: '2026-12-01', legacy: true }))
+      .toEqual({ limit: 50, q: 'x' });
 
     expect(buildTenderSearchQuery({ q: '医院', archiveState: 'active', scope: 'private' }).scope).toBe('mine');
     expect('scope' in buildTenderSearchQuery({ q: '医院', archiveState: 'active', scope: 'team' })).toBe(false);
@@ -46,10 +61,12 @@ describe('P1-2 #46 server-search offset/keyset table', () => {
     expect(tenderSearchCursorKind(dated)).toBe('keyset');
   });
 
-  it('never mixes offset and keyset cursors; legacy never sends P1-only keys', () => {
+  it('never mixes offset and keyset cursors; missing cursorKind drops cursor; legacy never sends P1-only keys', () => {
     expect(buildTenderSearchQuery({ archiveState: 'active', q: 'x', cursor: 'o:50', cursorKind: 'offset' }).cursor).toBe('o:50');
+    expect(buildTenderSearchQuery({ archiveState: 'active', q: 'x', cursor: 'o:50' }).cursor).toBeUndefined();
     expect(buildTenderSearchQuery({ archiveState: 'archived', cursor: 'o:50', cursorKind: 'offset' }).cursor).toBeUndefined();
     expect(buildTenderSearchQuery({ archiveState: 'archived', buyer: 'x', cursor: 'k:9', cursorKind: 'keyset' }).cursor).toBe('k:9');
+    expect(buildTenderSearchQuery({ q: 'x', cursor: 'o:50', cursorKind: 'offset' }).cursor).toBe('o:50');
 
     const legacy = buildTenderSearchQuery({
       q: 'x', archiveState: 'archived', buyer: 'X', deadlineFrom: '2026-01-01', deadlineTo: '2026-02-01',

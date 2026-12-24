@@ -1,4 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Analysis, AnalysisProgress, AnnotationList, TenderDetail, TenderTimelineItem } from '@sparkii/connectors';
 import { TenderRadarError, type TenderRadarTransport, type TenderRadarTransportRequest, type TenderRadarTransportResponse } from '../../../packages/connectors/src/tender-radar/index.js';
@@ -9,8 +12,9 @@ import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js'
 import { RadarList, type RemovedRow } from '../agents/tender-radar/surface/components/radar-list.js';
 import { RadarDetail, type DetailActions } from '../agents/tender-radar/surface/components/radar-detail.js';
 import {
-  DEFAULT_FILTERS, UNCLAIMED_ARCHIVED_RESULT_HINT, filterOpportunities, type Opportunity,
+  DEFAULT_FILTERS, UNCLAIMED_ARCHIVED_RESULT_HINT, filterOpportunities, formatArchiveDate, writeConfirmCopy, type Opportunity,
 } from '../agents/tender-radar/surface/model.js';
+import { radarCapabilityGates } from '../agents/tender-radar/surface/capability-gates.js';
 import { installMemoryStorage } from './fixtures/memory-storage.js';
 import { createTenderRadarLocalActions } from '../electron/main/tender-radar-local-actions.js';
 import { TenderRadarViewSnapshots } from '../electron/main/tender-radar-view-snapshot.js';
@@ -137,6 +141,42 @@ function jsonResponse(data: unknown, status = 200): TenderRadarTransportResponse
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+function wireRadarActions(
+  localActionMock: ReturnType<typeof vi.fn>,
+  capabilityData: unknown,
+  overrides: Record<string, ((args: Record<string, unknown>) => unknown) | unknown> = {},
+) {
+  const delegate = localActionMock.getMockImplementation();
+  localActionMock.mockImplementation(async (service: string, action: string, args?: Record<string, unknown>) => {
+    if (action === 'radar.capabilities.get') return { ok: true, data: capabilityData ?? null };
+    if (Object.prototype.hasOwnProperty.call(overrides, action)) {
+      const handler = overrides[action];
+      const data = typeof handler === 'function' ? (handler as (a: Record<string, unknown>) => unknown)(args ?? {}) : handler;
+      return { ok: true, data };
+    }
+    if (action === 'radar.lifecycle.removed.list') return { ok: true, data: { items: [] } };
+    return delegate ? delegate(service, action, args) : { ok: true, data: { revision: 1 } };
+  });
+  return localActionMock;
+}
+const READY_CAPABILITY = { state: 'ready', legacy: false, enabled: { lifecycle: true, delta: false, annotations: true, writeIdempotency: true }, confirmed: true };
+
+async function mountSurface(
+  transport: TenderRadarTransport,
+  opts: {
+    capability?: unknown;
+    overrides?: Record<string, ((args: Record<string, unknown>) => unknown) | unknown>;
+    setup?: (store: PersonalStore) => Promise<void>;
+  } = {},
+) {
+  const { store, localActionMock } = memoryStore();
+  if (opts.setup) await opts.setup(store);
+  wireRadarActions(localActionMock, opts.capability === undefined ? READY_CAPABILITY : opts.capability, opts.overrides);
+  const sparkii = mockWindow(localActionMock);
+  renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi(sparkii, transport)} personalStore={store} />);
+  return { store, localActionMock, sparkii };
+}
+
 describe('P1-2 ①/②/⑧ list lifecycle, archive rows, no annotation count, shared feedback', () => {
   it('filters active/archived/all, renders archived badge + reason, and never shows annotation chips', () => {
     const active = teamTender({ id: 'A1', title: '活跃商机' });
@@ -163,7 +203,7 @@ describe('P1-2 ①/②/⑧ list lifecycle, archive rows, no annotation count, sh
     />);
     expect(screen.getByText('归档商机')).toBeTruthy();
     expect(screen.getByTestId('archived-badge-R1').textContent).toBe('已归档');
-    expect(screen.getByTestId('archived-meta-R1').textContent).toContain('归档于 2026-12-25 · 管理员归档');
+    expect(screen.getByTestId('archived-meta-R1').textContent).toContain(`归档于 ${formatArchiveDate('2026-12-25T00:43:22+08:00')} · 管理员归档`);
     expect(screen.queryByText('活跃商机')).toBeNull();
     expect(screen.queryByRole('button', { name: /认领|生成/ })).toBeNull();
 
@@ -264,6 +304,9 @@ describe('P1-2 ②/③/⑧ detail archive matrix, annotations count, timeline de
     expect(options.find((option) => option.value === 'paused')?.disabled).toBe(true);
     expect(options.find((option) => option.value === 'won')?.disabled).toBe(false);
     expect(options.find((option) => option.value === 'lost')?.disabled).toBe(false);
+    // Local guard: programmatic change to a disabled non-result status is a no-op (no request/card).
+    fireEvent.change(select, { target: { value: 'following' } });
+    expect(actions.status).not.toHaveBeenCalled();
     fireEvent.change(select, { target: { value: 'won' } });
     expect(actions.status).toHaveBeenCalledWith(item, 'won');
 
@@ -373,6 +416,7 @@ interface TransportFixtureOptions {
   detailStatus?: number;
   statusPost?: (request: TenderRadarTransportRequest) => TenderRadarTransportResponse<unknown>;
   listResponse?: (request: TenderRadarTransportRequest, attempt: number) => TenderRadarTransportResponse<unknown> | undefined;
+  onRequest?: (request: TenderRadarTransportRequest) => TenderRadarTransportResponse<unknown> | undefined;
   capability?: unknown;
 }
 
@@ -393,6 +437,8 @@ function fixtureTransport(options: TransportFixtureOptions = {}) {
   const transport: TenderRadarTransport = {
     async request<T>(request: TenderRadarTransportRequest): Promise<TenderRadarTransportResponse<T>> {
       requests.push(request);
+      const customAny = options.onRequest?.(request);
+      if (customAny) return customAny as TenderRadarTransportResponse<T>;
       const path = request.path;
       if (path === '/v1/tenders') {
         listAttempt += 1;
@@ -648,26 +694,28 @@ describe('P1-2 ④⑤⑥⑦⑨ surface: removed panel, sync failure cache, searc
     expect(screen.queryByTestId('radar-error-card')).toBeNull();
   });
 
-  it('④ detail 404 shows offline panel (no network error/retry) and records a tombstone only for known rows', async () => {
+  it('④ detail 404 is neutral (not asserted deleted): generic copy, no retry, neutral record reason only for known cached rows', async () => {
     const fixture = fixtureTransport({ listItems: [teamTender({ id: 'T-ACTIVE', title: '将下线商机' })], detailStatus: 404 });
     const { store, localActionMock } = memoryStore();
     const delegate = localActionMock.getMockImplementation();
     localActionMock.mockImplementation(async (service: string, action: string, args?: Record<string, unknown>) => {
       if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, enabled: { lifecycle: true, delta: false, annotations: true, writeIdempotency: true }, confirmed: true } };
       if (action === 'radar.lifecycle.removed.list') return { ok: true, data: { items: [] } };
-      if (action === 'radar.lifecycle.removed.record') return { ok: true, data: { recorded: true } };
+      if (action === 'radar.lifecycle.removed.record') return { ok: true, data: { recorded: true, reason: 'unknown' } };
       return delegate!(service, action, args);
     });
     const sparkii = mockWindow(localActionMock);
     renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi(sparkii, fixture.transport)} personalStore={store} />);
     fireEvent.click(await screen.findByText('将下线商机'));
     const panel = await screen.findByTestId('detail-removed-panel');
-    expect(panel.textContent).toContain('内容已下线');
-    expect(panel.textContent).toContain('这条商机已从平台删除，无法继续查看或操作');
+    expect(panel.textContent).toContain('内容不可用');
+    expect(panel.textContent).not.toContain('内容已下线');
+    expect(panel.textContent).toContain('平台已不提供这条商机（已删除或不可见）');
+    expect(panel.textContent).not.toContain('这条商机已从平台删除');
     expect(panel.textContent).not.toContain('请检查网络');
     expect(panel.textContent).not.toContain('连不上');
     expect(within(panel).queryByRole('button', { name: '重试' })).toBeNull();
-    await waitFor(() => expect(localActionMock).toHaveBeenCalledWith('tender-radar', 'radar.lifecycle.removed.record', expect.objectContaining({ id: 'T-ACTIVE', reason: 'deleted' })));
+    await waitFor(() => expect(localActionMock).toHaveBeenCalledWith('tender-radar', 'radar.lifecycle.removed.record', expect.objectContaining({ id: 'T-ACTIVE', reason: 'unknown' })));
     expect(within(panel).getByRole('button', { name: '返回列表' })).toBeTruthy();
   });
 
@@ -687,7 +735,7 @@ describe('P1-2 ④⑤⑥⑦⑨ surface: removed panel, sync failure cache, searc
     expect(panel.textContent).toContain('无权查看这条商机');
     expect(panel.textContent).toContain('当前账号没有雷达读权限，或权限已被收回。');
     expect(panel.textContent).not.toContain('请检查网络');
-    await waitFor(() => expect(localActionMock).toHaveBeenCalledWith('tender-radar', 'radar.lifecycle.forbidden', {}));
+    await waitFor(() => expect(localActionMock).toHaveBeenCalledWith('tender-radar', 'radar.lifecycle.forbidden', expect.objectContaining({ code: 'FORBIDDEN' })));
     fireEvent.click(within(panel).getByRole('button', { name: '返回列表' }));
     await waitFor(() => expect(screen.queryByText('无权商机')).toBeNull());
     expect(screen.queryByTestId('tender-row-T-ACTIVE')).toBeNull();
@@ -706,7 +754,7 @@ describe('P1-2 ④⑤⑥⑦⑨ surface: removed panel, sync failure cache, searc
         return undefined;
       },
     });
-    const { store, localActionMock, files } = memoryStore();
+    const { store, localActionMock } = memoryStore();
     await store.addManual(privateItem() as never, {});
     const delegate = localActionMock.getMockImplementation();
     localActionMock.mockImplementation(async (service: string, action: string, args?: Record<string, unknown>) => {
@@ -754,10 +802,11 @@ describe('P1-2 ④⑤⑥⑦⑨ surface: removed panel, sync failure cache, searc
       const query = fixture.requests.filter((request) => request.path === '/v1/tenders' && request.query?.archiveState === 'archived').at(-1)?.query;
       expect(query).toMatchObject({ buyer: '某采购人', deadlineFrom: '2026-12-01', deadlineTo: '2026-12-31' });
     }, { timeout: 3000 });
-    // Search never writes local personal/cache files or sync state.
+    // Search never writes local personal/cache files or sync state / token.
     expect(store.snapshot().manual).toHaveLength(1);
-    expect([...files.keys()].filter((path) => path.includes('radar-lifecycle'))).toEqual([]);
+    expect(localActionMock.mock.calls.some((call) => call[1] === 'radar.lifecycle.sync')).toBe(false);
     expect(fixture.requests.some((request) => request.path === '/v1/tenders/delta')).toBe(false);
+    expect(fixture.requests.every((request) => request.query?.syncToken === undefined)).toBe(true);
   }, 25_000);
 
   it('③⑦ legacy server: old responses render, no lifecycle segments, and search sends no P1-only query keys', async () => {
@@ -803,5 +852,476 @@ describe('P1-2 ④⑤⑥⑦⑨ surface: removed panel, sync failure cache, searc
     expect(query).not.toHaveProperty('deadlineFrom');
     expect(query).not.toHaveProperty('deadlineTo');
     expect(fixture.requests.some((request) => request.path === '/v1/tenders/delta')).toBe(false);
+    // Legacy/annotations=false never injects the team-annotations reader.
+    fireEvent.click(screen.getByText('旧服务端商机'));
+    await screen.findByRole('heading', { name: '旧服务端商机' });
+    fireEvent.click(screen.getByRole('tab', { name: '我的补充' }));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(fixture.requests.some((request) => request.path.endsWith('/annotations'))).toBe(false);
+  }, 20_000);
+});
+
+describe('P1-2 review-block fixes (B1/B2/B8/B10/B11 + non-blocking)', () => {
+  it('B2 capability gates: null/unknown is unknown (not legacy, not enabled); 4 per-bit false flags stay independent', () => {
+    expect(radarCapabilityGates(null)).toMatchObject({ known: false, legacy: false, unknown: true, lifecycle: false, delta: false, annotations: false, writeIdempotency: false, label: '正在确认平台能力…' });
+    expect(radarCapabilityGates({ state: 'capability_unknown' })).toMatchObject({ known: false, legacy: false, unknown: true, lifecycle: false, delta: false, annotations: false, writeIdempotency: false });
+    expect(radarCapabilityGates({ state: 'legacy', legacy: true })).toMatchObject({ known: true, legacy: true, unknown: false, lifecycle: false, delta: false, annotations: false, writeIdempotency: false });
+    const ready = { lifecycle: true, delta: true, annotations: true, writeIdempotency: true };
+    expect(radarCapabilityGates({ state: 'ready', enabled: ready })).toMatchObject({ known: true, legacy: false, unknown: false, lifecycle: true, delta: true, annotations: true, writeIdempotency: true });
+    for (const bit of ['lifecycle', 'delta', 'annotations', 'writeIdempotency'] as const) {
+      const gates = radarCapabilityGates({ state: 'ready', enabled: { ...ready, [bit]: false } });
+      expect(gates).toMatchObject({ known: true, legacy: false, unknown: false });
+      for (const other of ['lifecycle', 'delta', 'annotations', 'writeIdempotency'] as const) {
+        expect(gates[other]).toBe(other === bit ? false : true);
+      }
+    }
+  });
+
+  it('B1 historical followUp owner does not hide the unclaimed archived hint; a current claim hides both detail and modal hint', () => {
+    const unclaimed = archivedTender({
+      claim: undefined,
+      followUp: { status: 'following', ownerUserId: 'old-u', ownerName: '旧认领人', updatedAt: '2026-12-02T00:00:00+08:00' },
+    });
+    render(<RadarDetail
+      item={unclaimed} items={[unclaimed]} notes={[]} analysis={null} progress={null} busy={false} error={null}
+      onError={vi.fn()} onSelect={vi.fn()} actions={detailActions()} localContactAvailable={false}
+    />);
+    expect(screen.getByTestId('detail-archived-result-hint').textContent).toBe(UNCLAIMED_ARCHIVED_RESULT_HINT);
+    expect(writeConfirmCopy('status', { item: unclaimed, status: 'won' }).hint).toBe(UNCLAIMED_ARCHIVED_RESULT_HINT);
+    cleanup();
+    const claimed = archivedTender({
+      claim: { userId: 'u1', userName: '张三', claimedAt: '2026-12-24T00:00:00+08:00' },
+      followUp: { status: 'following', ownerUserId: 'old-u', ownerName: '旧认领人', updatedAt: '2026-12-02T00:00:00+08:00' },
+    });
+    render(<RadarDetail
+      item={claimed} items={[claimed]} notes={[]} analysis={null} progress={null} busy={false} error={null}
+      onError={vi.fn()} onSelect={vi.fn()} actions={detailActions()} localContactAvailable={false}
+    />);
+    expect(screen.queryByTestId('detail-archived-result-hint')).toBeNull();
+    expect(writeConfirmCopy('status', { item: claimed, status: 'won' }).hint).toBeUndefined();
+  });
+
+  it('B8 archived unscored row disables Fit 生成/重算评分 locally with zero generate calls', () => {
+    const item = archivedTender({
+      score: undefined,
+      scoreUnavailable: { code: 'failed', reason: '评分失败', retryable: true },
+      hasDetail: false,
+    });
+    const actions = detailActions();
+    render(<RadarDetail
+      item={item} items={[item]} notes={[]} analysis={null} progress={null} busy={false} error={null}
+      onError={vi.fn()} onSelect={vi.fn()} actions={actions} localContactAvailable={false}
+    />);
+    const retry = screen.getByTestId('fit-generate-retry') as HTMLButtonElement;
+    expect(retry.disabled).toBe(true);
+    expect(retry.getAttribute('aria-disabled')).toBe('true');
+    expect(retry.textContent).toContain('重算评分');
+    expect(retry.title).toBe('已归档商机不能生成新详评');
+    fireEvent.click(retry);
+    expect(actions.generate).not.toHaveBeenCalled();
+  });
+
+  it('non-blocking #5 offline detail disables team writes with an explicit offline reason', () => {
+    const item = teamTender({ id: 'T-OFF', title: '离线商机' });
+    render(<RadarDetail
+      item={item} items={[item]} notes={[]} analysis={null} progress={null} busy={false} error={null}
+      onError={vi.fn()} onSelect={vi.fn()} actions={detailActions()} localContactAvailable={false} offline
+    />);
+    expect((screen.getByTestId('claim-toggle') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('claim-toggle') as HTMLButtonElement).title).toBe('当前离线，联网后才能提交');
+    expect((screen.getByTestId('generate-detail') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('generate-detail') as HTMLButtonElement).title).toBe('当前离线，联网后才能提交');
+    expect((screen.getByTestId('export-brief') as HTMLButtonElement).disabled).toBe(true);
+    const statusSelect = screen.getByRole('combobox', { name: '商机状态' }) as HTMLSelectElement;
+    expect(statusSelect.disabled).toBe(true);
+    expect(statusSelect.title).toBe('当前离线，联网后才能提交');
+  });
+
+  it('B10 measures real row height for virtualized rows (88px rows -> spacer uses 88)', () => {
+    const items = Array.from({ length: 250 }, (_, index) => teamTender({ id: `V-${index}`, title: `商机 ${index}` }));
+    const spy = vi.spyOn(HTMLTableRowElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      height: 88, width: 600, top: 0, left: 0, right: 600, bottom: 88, x: 0, y: 0, toJSON() { return {}; },
+    } as DOMRect);
+    try {
+      const { container } = render(<RadarList
+        items={items} filters={{ ...DEFAULT_FILTERS, archiveState: 'all' }} setFilters={vi.fn()}
+        loading={false} error={null} offline={false} onRefresh={vi.fn()} onOpen={vi.fn()} onManual={vi.fn()}
+      />);
+      fireEvent.scroll(container.querySelector('.table-scroll')!, { target: { scrollTop: 1760 } });
+      const spacer = container.querySelector('.tender-table tbody tr[aria-hidden="true"] td') as HTMLElement;
+      expect(spacer.style.height).toBe(`${15 * 88}px`);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('B11 radar-detail source has no standalone merge-residue text node n', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const source = readFileSync(resolve(here, '..', 'agents/tender-radar/surface/components/radar-detail.tsx'), 'utf8');
+    expect(source.split(/\r?\n/).some((line) => line === 'n')).toBe(false);
+  });
+});
+
+describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () => {
+  beforeEach(() => { installMemoryStorage(); });
+
+  it('B2 capability null and capability_unknown show confirming state, old-only search params, and never call annotations', async () => {
+    for (const capabilityData of [null, { state: 'capability_unknown', legacy: false, confirmed: false, enabled: { lifecycle: false, delta: false, annotations: false, writeIdempotency: false } }]) {
+      cleanup();
+      const item = teamTender({ id: 'T-ACTIVE', title: '能力未确认商机' });
+      const fixture = fixtureTransport({
+        listItems: [item],
+        onRequest: (request) => {
+          if (request.path === '/v1/tenders/T-ACTIVE/annotations') return jsonResponse({ items: [], page: { hasMore: false } });
+          if (request.path === '/v1/tenders/T-ACTIVE') return jsonResponse(item);
+          return undefined;
+        },
+      });
+      const { localActionMock } = await mountSurface(fixture.transport, { capability: capabilityData });
+      expect(await screen.findByText('能力未确认商机')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: '已归档' })).toBeNull();
+      expect(screen.getByTestId('capability-unknown-note').textContent).toContain('正在确认平台能力…');
+      fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '能力' } });
+      await waitFor(() => expect(fixture.requests.some((request) => request.path === '/v1/tenders' && request.query?.q === '能力')).toBe(true), { timeout: 3000 });
+      const query = fixture.requests.find((request) => request.path === '/v1/tenders' && request.query?.q === '能力')!.query!;
+      expect(query).toEqual({ limit: 50, q: '能力' });
+      expect(query).not.toHaveProperty('archiveState');
+      expect(query).not.toHaveProperty('buyer');
+      expect(query).not.toHaveProperty('deadlineFrom');
+      expect(query).not.toHaveProperty('deadlineTo');
+      fireEvent.click(await screen.findByText('能力未确认商机'));
+      await screen.findByRole('heading', { name: '能力未确认商机' });
+      fireEvent.click(screen.getByRole('tab', { name: '我的补充' }));
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(fixture.requests.some((request) => request.path.endsWith('/annotations'))).toBe(false);
+      expect(localActionMock.mock.calls.some((call) => call[1] === 'radar.lifecycle.sync')).toBe(false);
+      expect(fixture.requests.some((request) => request.path === '/v1/tenders/delta')).toBe(false);
+    }
+  }, 25_000);
+
+  it('B2 ready lifecycle=false hides only archive segments, still sends buyer/date search, and still allows annotations', async () => {
+    const item = teamTender({ id: 'T-ACTIVE', title: '按位能力商机' });
+    const fixture = fixtureTransport({
+      listItems: [item],
+      onRequest: (request) => {
+        if (request.path === '/v1/tenders/T-ACTIVE/annotations') return jsonResponse({ items: [], page: { hasMore: false } });
+        if (request.path === '/v1/tenders/T-ACTIVE') return jsonResponse(item);
+        return undefined;
+      },
+    });
+    await mountSurface(fixture.transport, {
+      capability: { state: 'ready', legacy: false, confirmed: true, enabled: { lifecycle: false, delta: false, annotations: true, writeIdempotency: true } },
+    });
+    expect(await screen.findByText('按位能力商机')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '已归档' })).toBeNull();
+    expect(screen.getByTestId('lifecycle-disabled-note').textContent).toContain('当前平台不支持归档筛选');
+    fireEvent.click(screen.getByRole('button', { name: /^筛选/ }));
+    fireEvent.change(screen.getByLabelText('采购人'), { target: { value: '某采购人' } });
+    fireEvent.change(screen.getByLabelText('截止日期从'), { target: { value: '2026-12-01' } });
+    fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '按位' } });
+    await waitFor(() => expect(fixture.requests.some((request) => request.path === '/v1/tenders' && request.query?.q === '按位')).toBe(true), { timeout: 3000 });
+    const query = fixture.requests.find((request) => request.path === '/v1/tenders' && request.query?.q === '按位')!.query!;
+    expect(query).toMatchObject({ q: '按位', buyer: '某采购人', deadlineFrom: '2026-12-01' });
+    expect(query).not.toHaveProperty('archiveState');
+    fireEvent.click(await screen.findByText('按位能力商机'));
+    await screen.findByRole('heading', { name: '按位能力商机' });
+    fireEvent.click(screen.getByRole('tab', { name: '我的补充' }));
+    expect(await screen.findByTestId('team-annotations-heading')).toBeTruthy();
+    await waitFor(() => expect(fixture.requests.some((request) => request.path.endsWith('/annotations'))).toBe(true));
+  }, 25_000);
+
+  it('B2 ready annotations=false hides the team annotation reader; delta=false/writeIdempotency=false issue no delta/sync', async () => {
+    const item = teamTender({ id: 'T-ACTIVE', title: '禁批注商机' });
+    const fixture = fixtureTransport({
+      listItems: [item],
+      onRequest: (request) => {
+        if (request.path === '/v1/tenders/T-ACTIVE') return jsonResponse(item);
+        if (request.path.endsWith('/annotations')) return jsonResponse({ items: [], page: { hasMore: false } });
+        return undefined;
+      },
+    });
+    const { localActionMock } = await mountSurface(fixture.transport, {
+      capability: { state: 'ready', legacy: false, confirmed: true, enabled: { lifecycle: true, delta: false, annotations: false, writeIdempotency: false } },
+    });
+    expect(await screen.findByText('禁批注商机')).toBeTruthy();
+    fireEvent.click(screen.getByText('禁批注商机'));
+    await screen.findByRole('heading', { name: '禁批注商机' });
+    fireEvent.click(screen.getByRole('tab', { name: '我的补充' }));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(fixture.requests.some((request) => request.path.endsWith('/annotations'))).toBe(false);
+    expect(screen.queryByTestId('team-annotations')).toBeNull();
+    expect(fixture.requests.some((request) => request.path === '/v1/tenders/delta')).toBe(false);
+    expect(localActionMock.mock.calls.some((call) => call[1] === 'radar.lifecycle.sync')).toBe(false);
+  }, 20_000);
+
+  it('B3 band_reject event never shows 内容已下线; row shows matching-reject copy and removed bar increments', async () => {
+    const item = teamTender({ id: 'T-ACTIVE', title: '降档商机' });
+    let removedItems: RemovedRow[] = [];
+    const fixture = fixtureTransport({
+      listItems: [item],
+      onRequest: (request) => {
+        if (request.path === '/v1/tenders/T-ACTIVE') return jsonResponse(item);
+        if (request.path.endsWith('/annotations')) return jsonResponse({ items: [], page: { hasMore: false } });
+        return undefined;
+      },
+    });
+    const { localActionMock, sparkii } = await mountSurface(fixture.transport, {
+      overrides: { 'radar.lifecycle.removed.list': () => ({ items: removedItems }) },
+    });
+    fireEvent.click(await screen.findByText('降档商机'));
+    await screen.findByRole('heading', { name: '降档商机' });
+    removedItems = [{ id: 'T-ACTIVE', reason: 'band_reject', lastTitle: '降档商机', removedAt: Date.now(), acknowledged: false }];
+    act(() => { sparkii.emit('radar-cache-changed', { reason: 'tender-removed', tenderId: 'T-ACTIVE', removedReason: 'band_reject' }); });
+    expect(screen.queryByTestId('detail-removed-panel')).toBeNull();
+    expect(screen.queryByText('内容已下线')).toBeNull();
+    expect(screen.getByRole('heading', { name: '降档商机' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '返回列表' }));
+    await waitFor(() => expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条商机已删除或不可见'));
+    expect(screen.getByTestId('row-removed-T-ACTIVE').textContent).toBe('已移出默认列表（匹配度） · 不可再操作');
+    expect(screen.getByTestId('row-removed-T-ACTIVE').textContent).not.toContain('已删除');
+    expect(localActionMock.mock.calls.some((call) => call[1] === 'radar.lifecycle.forbidden')).toBe(false);
+  }, 20_000);
+
+  it('B3 archived/unarchived events move window direction without offline page; deleted event shows 内容已下线', async () => {
+    const item = teamTender({ id: 'T-ACTIVE', title: '窗口商机' });
+    const fixture = fixtureTransport({
+      listItems: [item],
+      onRequest: (request) => {
+        if (request.path === '/v1/tenders/T-ACTIVE') return jsonResponse(item);
+        if (request.path.endsWith('/annotations')) return jsonResponse({ items: [], page: { hasMore: false } });
+        return undefined;
+      },
+    });
+    const { sparkii, localActionMock } = await mountSurface(fixture.transport);
+    fireEvent.click(await screen.findByText('窗口商机'));
+    await screen.findByRole('heading', { name: '窗口商机' });
+    act(() => { sparkii.emit('radar-cache-changed', { reason: 'tender-removed', tenderId: 'T-ACTIVE', removedReason: 'archived' }); });
+    expect(screen.queryByTestId('detail-removed-panel')).toBeNull();
+    act(() => { sparkii.emit('radar-cache-changed', { reason: 'tender-removed', tenderId: 'T-ACTIVE', removedReason: 'unarchived' }); });
+    expect(screen.queryByTestId('detail-removed-panel')).toBeNull();
+    expect(localActionMock.mock.calls.some((call) => call[1] === 'attachment.clear-tender')).toBe(false);
+    act(() => { sparkii.emit('radar-cache-changed', { reason: 'tender-removed', tenderId: 'T-ACTIVE', removedReason: 'deleted' }); });
+    const panel = await screen.findByTestId('detail-removed-panel');
+    expect(panel.textContent).toContain('内容已下线');
+    expect(panel.textContent).toContain('这条商机已从平台删除，无法继续查看或操作');
+  }, 20_000);
+
+  it('B4 detail 404 with existing excluded tombstone shows excluded copy and preserves excluded overlay; unknown-id 404 stays neutral with no removed row', async () => {
+    const item = teamTender({ id: 'T-ACTIVE', title: '排除商机' });
+    const fixture = fixtureTransport({ listItems: [item], detailStatus: 404 });
+    await mountSurface(fixture.transport, {
+      overrides: {
+        'radar.lifecycle.removed.list': () => ({ items: [{ id: 'T-ACTIVE', reason: 'excluded', lastTitle: '排除商机', removedAt: Date.now(), acknowledged: true }] }),
+        'radar.lifecycle.removed.record': () => ({ recorded: false, reason: 'excluded', existing: true }),
+      },
+    });
+    fireEvent.click(await screen.findByText('排除商机'));
+    const panel = await screen.findByTestId('detail-removed-panel');
+    expect(panel.textContent).toContain('内容已下线');
+    expect(panel.textContent).toContain('平台已将这条商机排除，不再对桌面可见。');
+    expect(panel.textContent).not.toContain('从平台删除');
+    fireEvent.click(within(panel).getByRole('button', { name: '返回列表' }));
+    await waitFor(() => expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条商机已删除或不可见'));
+    expect(screen.getByTestId('row-removed-T-ACTIVE').textContent).toBe('平台不可见 · 不可再操作');
+    cleanup();
+
+    const item2 = teamTender({ id: 'T-ACTIVE', title: '未知商机' });
+    const fixture2 = fixtureTransport({ listItems: [item2], detailStatus: 404 });
+    await mountSurface(fixture2.transport, {
+      overrides: { 'radar.lifecycle.removed.record': () => ({ recorded: false, reason: null }) },
+    });
+    fireEvent.click(await screen.findByText('未知商机'));
+    const neutral = await screen.findByTestId('detail-removed-panel');
+    expect(neutral.textContent).toContain('内容不可用');
+    expect(neutral.textContent).toContain('平台已不提供这条商机（已删除或不可见）');
+    expect(screen.queryByTestId('removed-bar')).toBeNull();
+    fireEvent.click(within(neutral).getByRole('button', { name: '返回列表' }));
+    expect(screen.queryByTestId('row-removed-T-ACTIVE')).toBeNull();
+  }, 25_000);
+
+  it('B6 search result detail 403 clears all team UI/search state, resets search, and keeps local manual row', async () => {
+    const item = teamTender({ id: 'T-ACTIVE', title: '搜索403商机' });
+    const fixture = fixtureTransport({
+      listItems: [item],
+      detailStatus: 403,
+      listResponse: (request) => request.query?.q === '搜索'
+        ? jsonResponse({ items: [item], page: { hasMore: false } })
+        : undefined,
+    });
+    const { localActionMock } = await mountSurface(fixture.transport, {
+      setup: async (store) => { await store.addManual(privateItem() as never, {}); },
+    });
+    await screen.findByText('搜索403商机');
+    expect(screen.getByText('本机手动商机')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '搜索' } });
+    await waitFor(() => expect(screen.queryByText('本机手动商机')).toBeNull());
+    fireEvent.click(await screen.findByText('搜索403商机'));
+    const panel = await screen.findByTestId('detail-forbidden-panel');
+    expect(panel.textContent).toContain('无权查看这条商机');
+    await waitFor(() => expect(localActionMock).toHaveBeenCalledWith('tender-radar', 'radar.lifecycle.forbidden', expect.objectContaining({ code: 'FORBIDDEN' })));
+    fireEvent.click(within(panel).getByRole('button', { name: '返回列表' }));
+    await waitFor(() => expect(screen.getByText('本机手动商机')).toBeTruthy());
+    expect(screen.queryByText('搜索403商机')).toBeNull();
+    expect(screen.queryByTestId('search-mode-note')).toBeNull();
+  }, 20_000);
+
+  it('B6 search 加载更多 403 triggers forbidden cleanup once (no retry), clears search results and shows forbidden state', async () => {
+    const first = teamTender({ id: 'T-S1', title: '分页结果一' });
+    const fixture = fixtureTransport({
+      listItems: [first],
+      listResponse: (request) => {
+        if (request.query?.q !== '分页') return undefined;
+        if (request.query?.cursor === 'o:50') return jsonResponse({ error: { code: 'FORBIDDEN', message: 'forbidden' } }, 403);
+        return jsonResponse({ items: [first], page: { hasMore: true, cursor: 'o:50' } });
+      },
+    });
+    const { localActionMock } = await mountSurface(fixture.transport);
+    await screen.findByText('分页结果一');
+    fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '分页' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: '加载更多' })).toBeTruthy(), { timeout: 3000 });
+    fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
+    const card = await screen.findByTestId('radar-error-card');
+    expect(card.textContent).toContain('当前账号无权查看团队商机');
+    expect(card.textContent).not.toContain('重试');
+    await waitFor(() => expect(localActionMock).toHaveBeenCalledWith('tender-radar', 'radar.lifecycle.forbidden', expect.objectContaining({ code: 'FORBIDDEN' })));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const pageRequests = fixture.requests.filter((request) => request.path === '/v1/tenders' && request.query?.q === '分页');
+    expect(pageRequests).toHaveLength(2);
+    expect(pageRequests[1]?.query?.cursor).toBe('o:50');
+    expect(screen.queryByText('分页结果一')).toBeNull();
+    expect(screen.queryByTestId('search-mode-note')).toBeNull();
+    expect(localActionMock.mock.calls.filter((call) => call[1] === 'radar.lifecycle.forbidden')).toHaveLength(1);
+  }, 20_000);
+
+  it('B6 annotations GET 403 enters forbidden panel, clears team UI, and calls forbidden once with original code', async () => {
+    const item = teamTender({ id: 'T-ACTIVE', title: '批注403商机' });
+    const fixture = fixtureTransport({
+      listItems: [item],
+      onRequest: (request) => {
+        if (request.path === '/v1/tenders/T-ACTIVE') return jsonResponse(item);
+        if (request.path === '/v1/tenders/T-ACTIVE/annotations') return jsonResponse({ error: { code: 'FORBIDDEN', message: 'forbidden' } }, 403);
+        return undefined;
+      },
+    });
+    const { localActionMock } = await mountSurface(fixture.transport);
+    fireEvent.click(await screen.findByText('批注403商机'));
+    await screen.findByRole('heading', { name: '批注403商机' });
+    fireEvent.click(screen.getByRole('tab', { name: '我的补充' }));
+    const panel = await screen.findByTestId('detail-forbidden-panel');
+    expect(panel.textContent).toContain('无权查看这条商机');
+    await waitFor(() => expect(localActionMock).toHaveBeenCalledWith('tender-radar', 'radar.lifecycle.forbidden', expect.objectContaining({ code: 'FORBIDDEN' })));
+    fireEvent.click(within(panel).getByRole('button', { name: '返回列表' }));
+    await waitFor(() => expect(screen.queryByText('批注403商机')).toBeNull());
+  }, 20_000);
+
+  it('B7 search ignores stale local band/urgent/local status filters, disables sort, sends scope=mine, and paginates offset cursor o:50', async () => {
+    const strong = teamTender({ id: 'T-S1', title: '医院强匹配', score: { type: 'quick', total: 90, band: 'strong', confidence: 'high', dimensions: [], reasons: [], risks: [], blockers: [], rubricVersion: 'r', modelVersion: 'm' } as never });
+    const watch = teamTender({ id: 'T-S2', title: '医院观察中', deadline: '2099-12-31', score: { type: 'quick', total: 55, band: 'watch', confidence: 'high', dimensions: [], reasons: [], risks: [], blockers: [], rubricVersion: 'r', modelVersion: 'm' } as never });
+    const third = teamTender({ id: 'T-S3', title: '医院第三页' });
+    const fixture = fixtureTransport({
+      listItems: [strong],
+      listResponse: (request) => {
+        if (request.query?.q !== '医院') return undefined;
+        if (request.query?.cursor === 'o:50') return jsonResponse({ items: [third], page: { hasMore: false } });
+        return jsonResponse({ items: [strong, watch], page: { hasMore: true, cursor: 'o:50' } });
+      },
+    });
+    const { localActionMock } = await mountSurface(fixture.transport, {
+      setup: async (store) => { await store.addManual(privateItem() as never, {}); },
+    });
+    await screen.findByText('医院强匹配');
+    // Set all local-only filters that would normally hide server rows.
+    fireEvent.click(screen.getByRole('button', { name: '我的' }));
+    fireEvent.click(screen.getByRole('button', { name: /^筛选/ }));
+    fireEvent.change(screen.getByLabelText('状态筛选'), { target: { value: 'viewed' } });
+    fireEvent.change(screen.getByLabelText('匹配度筛选'), { target: { value: 'strong' } });
+    fireEvent.click(screen.getByLabelText('仅紧急'));
+    fireEvent.click(screen.getByRole('button', { name: '完成' }));
+    fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '医院' } });
+    await waitFor(() => expect(fixture.requests.some((request) => request.path === '/v1/tenders' && request.query?.q === '医院')).toBe(true), { timeout: 3000 });
+    await waitFor(() => expect(screen.getByText('医院观察中')).toBeTruthy());
+    expect(screen.getByText('医院强匹配')).toBeTruthy();
+    expect(screen.queryByText('本机手动商机')).toBeNull();
+    const first = fixture.requests.find((request) => request.path === '/v1/tenders' && request.query?.q === '医院')!;
+    expect(first.query).toMatchObject({ q: '医院', archiveState: 'active', scope: 'mine', limit: 50 });
+    expect(first.query).not.toHaveProperty('band');
+    expect(first.query).not.toHaveProperty('urgent');
+    expect(first.query).not.toHaveProperty('status');
+    expect((screen.getByLabelText('商机排序') as HTMLSelectElement).disabled).toBe(true);
+    // Offset continuation carries the opaque o:50 cursor without mixing families.
+    fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
+    await waitFor(() => expect(fixture.requests.some((request) => request.path === '/v1/tenders' && request.query?.q === '医院' && request.query?.cursor === 'o:50')).toBe(true), { timeout: 3000 });
+    expect(await screen.findByText('医院第三页')).toBeTruthy();
+    const second = fixture.requests.find((request) => request.path === '/v1/tenders' && request.query?.q === '医院' && request.query?.cursor === 'o:50')!;
+    expect(second.query).toMatchObject({ archiveState: 'active', scope: 'mine', cursor: 'o:50', limit: 50 });
+    expect(second.query).not.toHaveProperty('syncToken');
+    expect(fixture.requests.some((request) => request.path === '/v1/tenders/delta')).toBe(false);
+    expect(localActionMock.mock.calls.some((call) => call[1] === 'radar.lifecycle.sync')).toBe(false);
+  }, 25_000);
+
+  it('B8 surface: archived unscored Fit retry click sends zero non-GET requests', async () => {
+    const archived = archivedTender({ score: undefined, scoreUnavailable: { code: 'failed', reason: '评分失败', retryable: true }, hasDetail: false, analysisSummary: undefined });
+    const fixture = fixtureTransport({ listItems: [archived], detailItem: archived });
+    await mountSurface(fixture.transport);
+    await screen.findByText('招标雷达');
+    fireEvent.click(await screen.findByRole('button', { name: '已归档' }));
+    fireEvent.click(await screen.findByText('归档商机'));
+    await screen.findByRole('heading', { name: '归档商机' });
+    const retry = screen.getByTestId('fit-generate-retry') as HTMLButtonElement;
+    expect(retry.disabled).toBe(true);
+    fireEvent.click(retry);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(fixture.requests.filter((request) => request.method !== 'GET')).toHaveLength(0);
+  }, 20_000);
+
+  it('B9 loadMore failure stays as a persistent closeable error card (never a success toast) beyond 6s', async () => {
+    const first = teamTender({ id: 'T-ACTIVE', title: '分页失败首页' });
+    const fixture = fixtureTransport({
+      listItems: [first],
+      listResponse: (request) => request.query?.cursor === 'next'
+        ? jsonResponse({ error: { code: 'VALIDATION_ERROR', message: '加载失败' } }, 400)
+        : jsonResponse({ items: [first], page: { hasMore: true, cursor: 'next' } }),
+    });
+    await mountSurface(fixture.transport);
+    expect(await screen.findByText('分页失败首页')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
+    const card = await screen.findByTestId('radar-error-card');
+    expect(card.textContent).toContain('加载更多失败');
+    expect(within(card).getByRole('button', { name: '关闭' })).toBeTruthy();
+    expect(screen.queryByTestId('notice-toast')).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 6100));
+    expect(screen.getByTestId('radar-error-card')).toBeTruthy();
+    fireEvent.click(within(card).getByRole('button', { name: '关闭' }));
+    expect(screen.queryByTestId('radar-error-card')).toBeNull();
+  }, 25_000);
+
+  it('⑤ delta=true sync failure keeps cached team rows (no manual-only fallback), offline slot, and closable error card', async () => {
+    const cached = teamTender({ id: 'T-ACTIVE', title: '同步缓存团队商机' });
+    let failSync = false;
+    const fixture = fixtureTransport({ listItems: [cached] });
+    const { localActionMock } = await mountSurface(fixture.transport, {
+      capability: { state: 'ready', legacy: false, confirmed: true, enabled: { lifecycle: true, delta: true, annotations: true, writeIdempotency: true } },
+      overrides: {
+        'radar.lifecycle.sync': () => failSync
+          ? { ok: false, status: 'offline_stale', error: { code: 'SERVICE_UNAVAILABLE', status: 503, message: '平台服务暂时不可用' } }
+          : { ok: true, status: 'synced', pages: 1, items: 1, removed: 0, syncToken: 'token-1' },
+        'radar.lifecycle.snapshot': () => ({
+          accountState: 'confirmed',
+          rows: [{ payload: cached }],
+          syncState: { syncToken: 'token-1', rebuilding: 0, lastSyncedAt: Date.now() },
+        }),
+      },
+    });
+    expect(await screen.findByText('同步缓存团队商机')).toBeTruthy();
+    expect(fixture.requests.some((request) => request.path === '/v1/tenders')).toBe(false);
+    failSync = true;
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    const card = await screen.findByTestId('radar-error-card');
+    expect(card.textContent).toContain('无法连接招标雷达');
+    expect(screen.getByText('同步缓存团队商机')).toBeTruthy();
+    expect(screen.getByTestId('radar-offline-slot').textContent).toContain('当前离线，显示最近可用的团队数据');
+    expect(within(card).getByRole('button', { name: '关闭' })).toBeTruthy();
+    expect(localActionMock.mock.calls.filter((call) => call[1] === 'radar.lifecycle.sync')).toHaveLength(2);
+    expect(fixture.requests.some((request) => request.path === '/v1/tenders')).toBe(false);
   }, 20_000);
 });

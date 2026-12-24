@@ -312,7 +312,7 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
         return { ok: true, data: { notModified: result.notModified, ...(result.row ? { row: publicTenderRow(result.row) } : {}) } };
       }
       if (action === 'radar.lifecycle.removed.list') {
-        const rows = rt.radarLifecycle.listRemoved(accountKey).map(publicTenderRow);
+        const rows = rt.radarLifecycle.listRemoved(accountKey);
         return { ok: true, data: { items: rows } };
       }
       if (action === 'radar.lifecycle.removed.ack') {
@@ -324,16 +324,18 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
       if (action === 'radar.lifecycle.removed.record') {
         const id = args.id;
         if (!safeLocalId(id)) return fail('INVALID_ARGS', 'invalid removed id');
-        const reason = ['deleted', 'excluded', 'unknown'].includes(String(args.reason)) ? String(args.reason) : 'deleted';
-        const recorded = rt.radarLifecycle.recordRemovedFromDetail(accountKey, id, reason);
-        return { ok: true, data: { recorded } };
+        const reason = ['deleted', 'excluded', 'unknown', 'band_reject', 'archived', 'unarchived'].includes(String(args.reason)) ? String(args.reason) : 'unknown';
+        const result = await rt.radarLifecycle.recordRemovedFromDetail(accountKey, id, reason);
+        return { ok: true, data: result };
       }
       if (action === 'radar.lifecycle.forbidden') {
         // Read GET 403/ACCESS_DISABLED (design §3.5): clear metadata/token via the shared idempotent
         // cleanup and run the bytes-first attachment cleanup protocol; login ticket stays intact.
-        rt.radarLifecycle.ensureMetadataCleared(accountKey, 'FORBIDDEN');
+        const rawCode = typeof args.code === 'string' && args.code.trim() ? args.code.trim().slice(0, 64) : undefined;
+        const code = rawCode === 'ACCESS_DISABLED' || rawCode === 'PLATFORM_ACCESS_DISABLED' ? 'ACCESS_DISABLED' : rawCode ? 'FORBIDDEN' : 'FORBIDDEN';
+        rt.radarLifecycle.ensureMetadataCleared(accountKey, code);
         const outcome = await rt.radarLifecycle.cleanupAccountAttachments(accountKey, 'forbidden');
-        rt.radarLifecycle.emitCacheChanged({ reason: 'forbidden' });
+        rt.radarLifecycle.emitCacheChanged({ reason: 'forbidden', code });
         return { ok: true, data: { forbidden: true, cleared: true, cleanupFailed: outcome.ok === false } };
       }
       if (action === 'radar.lifecycle.tender.get') {

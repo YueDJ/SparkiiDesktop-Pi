@@ -102,10 +102,27 @@ export function archiveReasonLabel(reason?: string | null): string {
 export function isArchivedTeam(item: Opportunity): boolean {
   return !isPrivate(item) && item.archiveState === 'archived';
 }
-/** Contract `claimedBy` presence is inferred from platform claim/owner fields. */
+/**
+ * Contract `claimedBy` presence is the CURRENT platform claim only (contract §4/§9.16).
+ * `followUp` is the latest historical follow-up row and may still name a previous
+ * owner after release; it must never be used to decide whether an archived row is claimed.
+ */
+export function hasCurrentClaim(item: { claim?: { userId?: string; userName?: string } | null } | null | undefined): boolean {
+  const claim = item?.claim;
+  if (!claim) return false;
+  return Boolean((typeof claim.userId === 'string' && claim.userId.trim()) || (typeof claim.userName === 'string' && claim.userName.trim()));
+}
 export function isClaimedTeam(item: Opportunity): boolean {
   if (isPrivate(item)) return false;
-  return Boolean(item.claim?.userId || item.claim?.userName || item.followUp?.ownerUserId || item.followUp?.ownerName);
+  return hasCurrentClaim(item);
+}
+export function formatArchiveDate(value?: string | null): string {
+  if (!value) return '时间未知';
+  const at = Date.parse(value);
+  if (!Number.isFinite(at)) return String(value).slice(0, 10);
+  const date = new Date(at);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 export function formatArchiveDateTime(value?: string | null): string {
   if (!value) return '时间未知';
@@ -113,7 +130,7 @@ export function formatArchiveDateTime(value?: string | null): string {
   if (!Number.isFinite(at)) return String(value).slice(0, 16);
   const date = new Date(at);
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return `${formatArchiveDate(value)} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 export function archiveBannerLine(item: Opportunity): string {
   if (!isArchivedTeam(item)) return '';
@@ -124,8 +141,7 @@ export function archiveListMeta(item: Opportunity): string | null {
   if (!isArchivedTeam(item)) return null;
   const tender = item as Tender;
   if (!tender.archivedAt) return archiveReasonLabel(tender.archiveReason);
-  const date = tender.archivedAt.slice(0, 10);
-  return `归档于 ${date} · ${archiveReasonLabel(tender.archiveReason)}`;
+  return `归档于 ${formatArchiveDate(tender.archivedAt)} · ${archiveReasonLabel(tender.archiveReason)}`;
 }
 /**
  * 「这一轮对话带什么上下文」是用户的显式选择，不再靠“有没有选中商机”推。
@@ -1510,7 +1526,7 @@ export interface WriteConfirmCopy { title: string; body: string; confirmLabel: s
  * 「会更新团队商机记录」这种把新建说成更新的句子。
  */
 export function writeConfirmCopy(intent: WriteIntent, args: {
-  item?: { title?: string; archiveState?: string; claim?: { userId?: string } | null; followUp?: { ownerUserId?: string; ownerName?: string } | null };
+  item?: { title?: string; archiveState?: string; claim?: { userId?: string; userName?: string } | null; followUp?: { ownerUserId?: string; ownerName?: string } | null };
   status?: string;
 } = {}): WriteConfirmCopy {
   switch (intent) {
@@ -1527,7 +1543,7 @@ export function writeConfirmCopy(intent: WriteIntent, args: {
       const archived = args.item?.archiveState === 'archived';
       const resultFill = args.status === 'won' || args.status === 'lost';
       if (archived && resultFill) {
-        const unclaimed = !args.item?.claim?.userId && !args.item?.followUp?.ownerUserId && !args.item?.followUp?.ownerName;
+        const unclaimed = !hasCurrentClaim(args.item);
         return {
           title: '回填中标结果',
           body: `把结果回填为「${label}」；归档商机只能回填中标或未中标结果，其它状态不可改。`,

@@ -23,14 +23,19 @@ export interface TenderSearchParams {
   buyer?: string;
   deadlineFrom?: string;
   deadlineTo?: string;
+  /** Only sent when explicitly provided (default/omitted keeps the legacy old-params shape). */
   archiveState?: TenderArchiveState | 'all';
   scope?: 'all' | 'team' | 'private';
   limit?: number;
   cursor?: string | null;
-  /** Cursor family that produced `cursor`; mismatches are dropped instead of mixed. */
+  /** Cursor family that produced `cursor`; required whenever `cursor` is present (no mixing). */
   cursorKind?: TenderSearchCursorKind;
-  /** Legacy server (no /v1/me capabilities): never send P1-only query keys. */
+  /** Legacy server (missing /v1/me capabilities) or capability unknown: old query keys only. */
   legacy?: boolean;
+  /** Per-bit lifecycle gate: when false, omit `archiveState` but keep buyer/deadline old-extension params. */
+  sendLifecycleState?: boolean;
+  /** Advanced search fields (buyer / deadlineFrom / deadlineTo). */
+  advancedFilters?: boolean;
 }
 
 const TEAM_STATUSES: ReadonlySet<string> = new Set(['new', 'following', 'won', 'lost', 'paused']);
@@ -65,11 +70,13 @@ export function hasTenderServerSearchCriteria(params: TenderSearchParams): boole
  */
 export function buildTenderSearchQuery(params: TenderSearchParams): TenderListQuery {
   const legacy = params.legacy === true;
-  const archiveState = params.archiveState ?? 'active';
+  const advanced = !legacy && params.advancedFilters !== false;
+  const sendLifecycle = !legacy && params.sendLifecycleState !== false;
   const query: TenderListQuery = {
     limit: typeof params.limit === 'number' && Number.isFinite(params.limit) ? params.limit : 50,
-    ...(legacy ? {} : { archiveState }),
   };
+  // Only an explicit archiveState is sent (q-only stays old-params; explicit active is offset).
+  if (sendLifecycle && params.archiveState !== undefined) query.archiveState = params.archiveState;
   const q = trimmed(params.q);
   if (q) query.q = q;
   if (params.category && params.category !== 'all') query.category = params.category;
@@ -77,16 +84,23 @@ export function buildTenderSearchQuery(params: TenderSearchParams): TenderListQu
   if (params.status && TEAM_STATUSES.has(params.status)) query.status = params.status as TenderFollowUpStatus;
   if (params.hasDetail === true) query.hasDetail = true;
   const buyer = trimmed(params.buyer);
-  if (!legacy && buyer) query.buyer = buyer;
+  if (advanced && buyer) query.buyer = buyer;
   const deadlineFrom = trimmed(params.deadlineFrom);
-  if (!legacy && deadlineFrom) query.deadlineFrom = deadlineFrom;
+  if (advanced && deadlineFrom) query.deadlineFrom = deadlineFrom;
   const deadlineTo = trimmed(params.deadlineTo);
-  if (!legacy && deadlineTo) query.deadlineTo = deadlineTo;
+  if (advanced && deadlineTo) query.deadlineTo = deadlineTo;
   if (params.scope === 'private') query.scope = 'mine';
   const cursor = typeof params.cursor === 'string' ? params.cursor.trim() : '';
   if (cursor) {
-    const kind = tenderSearchCursorKind({ legacy, archiveState, ...(params.buyer !== undefined ? { buyer: params.buyer } : {}), ...(params.deadlineFrom !== undefined ? { deadlineFrom: params.deadlineFrom } : {}), ...(params.deadlineTo !== undefined ? { deadlineTo: params.deadlineTo } : {}) });
-    if (params.cursorKind === undefined || params.cursorKind === kind) query.cursor = cursor;
+    const kind = tenderSearchCursorKind({
+      legacy,
+      ...(params.archiveState !== undefined ? { archiveState: params.archiveState } : {}),
+      ...(params.buyer !== undefined ? { buyer: params.buyer } : {}),
+      ...(params.deadlineFrom !== undefined ? { deadlineFrom: params.deadlineFrom } : {}),
+      ...(params.deadlineTo !== undefined ? { deadlineTo: params.deadlineTo } : {}),
+    });
+    // Never forward a cursor unless the caller declares which family produced it (no mixing).
+    if (params.cursorKind === kind) query.cursor = cursor;
   }
   return query;
 }

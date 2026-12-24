@@ -18,9 +18,17 @@ export function TenderForbiddenPanel({ onBack, onRecheck }: { onBack(): void; on
   </div>;
 }
 
+function removedTitle(reason?: string | null): string {
+  // Only deleted/excluded are asserted as 内容已下线 (design §4.4 / review B3/B4).
+  if (reason === 'deleted' || reason === 'excluded') return '内容已下线';
+  return '内容不可用';
+}
 function removedCopy(reason?: string | null): string {
   if (reason === 'deleted') return '这条商机已从平台删除，无法继续查看或操作。已导入的标书项目仍可在本机打开。';
   if (reason === 'excluded') return '平台已将这条商机排除，不再对桌面可见。';
+  if (reason === 'band_reject') return '这条商机的匹配度变为不推荐，已移出默认列表（不是删除）；可清除筛选或刷新后查看。';
+  if (reason === 'archived') return '这条商机已归档，可在「已归档」查看。';
+  if (reason === 'unarchived') return '这条商机已恢复为活跃。';
   return '平台已不提供这条商机（已删除或不可见）。';
 }
 
@@ -41,7 +49,7 @@ export function TenderRemovedPanel({
       <DecisionCard
         tone="info"
         testId="removed-card"
-        title="内容已下线"
+        title={removedTitle(reason)}
         detail={removedCopy(reason)}
         actions={<>
           <button type="button" className="btn small" onClick={onBack}>返回列表</button>

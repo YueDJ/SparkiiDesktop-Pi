@@ -56,10 +56,12 @@ export interface DetailActions {
   loadAnnotations?(item: Opportunity, cursor?: string): Promise<AnnotationList>;
 }
 function Loading({ label = '正在加载…' }: { label?: string }) { return <div className="empty-state" role="status"><span className="spinner" />{label}</div>; }
-function isForbiddenRead(error: unknown): boolean {
+function forbiddenReadCode(error: unknown): 'FORBIDDEN' | 'ACCESS_DISABLED' | undefined {
   const code = error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code ?? '') : '';
   const status = error && typeof error === 'object' && 'status' in error ? (error as { status?: unknown }).status : undefined;
-  return code === 'FORBIDDEN' || code === 'ACCESS_DISABLED' || status === 403;
+  if (code === 'ACCESS_DISABLED') return 'ACCESS_DISABLED';
+  if (code === 'FORBIDDEN' || status === 403) return 'FORBIDDEN';
+  return undefined;
 }
 function Failure({ error, retry, onDismiss }: { error: string; retry?(): void; onDismiss?(): void }) {
   const [dismissed, setDismissed] = useState<string | null>(null);
@@ -143,12 +145,13 @@ function DecisionBar({ item, decision, pendingExpired, onRefresh }: {
  * 「谁在跟」：认领人 / 跟进状态 / 最近一次动作 / 是否已导入标书。
  * 认领人只有 UUID 时显示「某成员」并把 id 放 title（`followersOf` 已处理）。
  */
-function WhoFollows({ rows, item, busy, onStatus, bidImported }: {
+function WhoFollows({ rows, item, busy, onStatus, bidImported, offline = false }: {
   rows: ReturnType<typeof followersOf>;
   item: Opportunity;
   busy: boolean;
   onStatus(status: string): void;
   bidImported?: { imported: boolean; projectName?: string } | null;
+  offline?: boolean;
 }) {
   if (!rows.length) return null;
   const privateItem = isPrivate(item);
@@ -161,7 +164,7 @@ function WhoFollows({ rows, item, busy, onStatus, bidImported }: {
     <dl>{rows.map((row) => <div className="fact-row value" key={row.key} data-who={row.key} title={row.title}>
       <dt>{row.label}</dt>
       <dd>{row.key === 'status' && !privateItem
-        ? <select aria-label="商机状态" value={item.followUp?.status ?? 'new'} disabled={busy} onChange={(event) => onStatus(event.target.value)}><option value="new" disabled={archived}>新商机</option><option value="following" disabled={archived}>跟进中</option><option value="paused" disabled={archived}>已暂停</option><option value="won">已中标</option><option value="lost">未中标</option></select>
+        ? <select aria-label="商机状态" value={item.followUp?.status ?? 'new'} disabled={busy || offline} title={offline ? '当前离线，联网后才能提交' : undefined} onChange={(event) => { const value = event.target.value; if (archived && value !== 'won' && value !== 'lost') return; onStatus(value); }}><option value="new" disabled={archived}>新商机</option><option value="following" disabled={archived}>跟进中</option><option value="paused" disabled={archived}>已暂停</option><option value="won">已中标</option><option value="lost">未中标</option></select>
         : row.value}</dd>
     </div>)}
     {bidRow ? <div className="fact-row value" data-who={bidRow.key} title={bidRow.title}><dt>{bidRow.label}</dt><dd>{bidRow.value}</dd></div> : null}
@@ -228,15 +231,17 @@ function FactTable({ rows }: { rows: FactRow[] }) {
   </section>;
 }
 
-function FitPanel({ item, busy, actions, pendingExpired, onRefresh, analysis, document, deadline, casesTotal, casesLoad }: {
+function FitPanel({ item, busy, actions, pendingExpired, onRefresh, analysis, document, deadline, casesTotal, casesLoad, offline = false }: {
   item: Opportunity; busy: boolean; actions: DetailActions; pendingExpired: boolean; onRefresh(): void;
   analysis: Analysis | null; document: TenderDocument | null;
   /** 三个数字里的另两个：距截止与同类中标条数（条数只认平台 `page.total`）。 */
   deadline: DeadlineState;
   casesTotal: number | undefined;
   casesLoad: 'idle' | 'loading' | 'ready' | 'unavailable' | 'failed';
+  offline?: boolean;
 }) {
   const score = item.score;
+  const archived = isArchivedTeam(item);
   const decision = decisionOf(item);
   const pending = decision.code === 'pending' && !pendingExpired;
   const expired = decision.code === 'pending' && pendingExpired;
@@ -300,7 +305,14 @@ function FitPanel({ item, busy, actions, pendingExpired, onRefresh, analysis, do
       <p><b>{expired ? '还没算完' : decision.label}</b>{pending ? <span className="verdict-dot" aria-hidden="true" /> : null}</p>
       <p className="muted">{expired ? '可稍后刷新一次；客户端不会自动重试。' : `${decision.reasons[0]}。评分后会给出匹配理由与硬性门槛。`}</p>
       {expired ? <button className="btn small" onClick={onRefresh}>刷新</button> : null}
-      {decision.retry ? <button className="btn primary small" onClick={() => actions.generate(item)} disabled={busy}>{isPrivate(item) || !item.scoreUnavailable ? '生成评分' : '重算评分'}</button> : null}
+      {decision.retry ? <button
+        className="btn primary small"
+        data-testid="fit-generate-retry"
+        onClick={() => { if (!archived) actions.generate(item); }}
+        disabled={busy || archived || offline}
+        aria-disabled={busy || archived || offline ? 'true' : undefined}
+        title={archived ? '已归档商机不能生成新详评' : offline ? '当前离线，联网后才能提交' : undefined}
+      >{isPrivate(item) || !item.scoreUnavailable ? '生成评分' : '重算评分'}</button> : null}
     </div>}
   </section>;
 }
@@ -444,7 +456,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   /** Persistent error cards must be manually dismissible (shared/feedback §9.2). */
   onDismissError?(): void;
   /** Any read GET 403 (detail sub-resources too) enters the whole-cache revoke branch (§3.5/§4.2). */
-  onReadForbidden?(): void;
+  onReadForbidden?(code?: 'FORBIDDEN' | 'ACCESS_DISABLED'): void;
   /** Main-reported attachment cleanup warning (persistent until dismissed). */
   attachmentWarning?: string | null;
   attachmentCacheRevision?: number;
@@ -562,7 +574,8 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
         }
         if (alive && itemIdRef.current === tenderId) setAnnotations({ state: complete ? 'ready' : 'incomplete', items: collected });
       } catch (reason) {
-        if (isForbiddenRead(reason) && onReadForbiddenRef.current) onReadForbiddenRef.current();
+        const forbiddenCode = forbiddenReadCode(reason);
+        if (forbiddenCode && onReadForbiddenRef.current) onReadForbiddenRef.current(forbiddenCode);
         else if (alive && itemIdRef.current === tenderId) setAnnotations({ state: 'error', items: collected });
       }
     })();
@@ -601,7 +614,8 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
       .then((value) => { if (alive) setTimeline(value); })
       .catch((reason: unknown) => {
         if (!alive) return;
-        if (isForbiddenRead(reason) && onReadForbiddenRef.current) onReadForbiddenRef.current();
+        const forbiddenCode = forbiddenReadCode(reason);
+        if (forbiddenCode && onReadForbiddenRef.current) onReadForbiddenRef.current(forbiddenCode);
         else onError(reason instanceof Error ? reason.message : String(reason));
       })
       .finally(() => { if (alive) setTimelineLoading(false); });
@@ -629,7 +643,8 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
       })
       .catch((reason: unknown) => {
         if (!alive) return;
-        if (isForbiddenRead(reason) && onReadForbiddenRef.current) { onReadForbiddenRef.current(); return; }
+        const forbiddenCode = forbiddenReadCode(reason);
+        if (forbiddenCode && onReadForbiddenRef.current) { onReadForbiddenRef.current(forbiddenCode); return; }
         // 「平台还没有这个接口」是平台的回答，不是空结果；其余失败走既有错误文案。
         if (similarEndpointMissing(reason)) { setCases([]); setCasesTotal(undefined); setCasesLoad('unavailable'); return; }
         setCasesLoad('failed');
@@ -663,7 +678,8 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
       if (fresh.length === 0) setCasesMoreNote('这一页没有返回更多记录');
     } catch (reason: unknown) {
       if (itemIdRef.current !== itemId) return;
-      if (isForbiddenRead(reason) && onReadForbiddenRef.current) { onReadForbiddenRef.current(); return; }
+      const forbiddenCode = forbiddenReadCode(reason);
+      if (forbiddenCode && onReadForbiddenRef.current) { onReadForbiddenRef.current(forbiddenCode); return; }
       setCasesMoreError(`加载更多失败：${reason instanceof Error ? reason.message : String(reason)}`);
     } finally {
       if (itemIdRef.current === itemId) setCasesLoadingMore(false);
@@ -675,7 +691,8 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
     try { setDocument(await actions.loadOriginal(item)); }
     catch (reason) {
       setDocument(null);
-      if (isForbiddenRead(reason) && onReadForbiddenRef.current) onReadForbiddenRef.current();
+      const forbiddenCode = forbiddenReadCode(reason);
+      if (forbiddenCode && onReadForbiddenRef.current) onReadForbiddenRef.current(forbiddenCode);
       else onError(reason instanceof Error ? reason.message : String(reason));
     } finally { setLoading(false); }
   };
@@ -693,7 +710,8 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
     setAttachmentError(null);
     try { await run(); }
     catch (reason) {
-      if (isForbiddenRead(reason) && onReadForbiddenRef.current) onReadForbiddenRef.current();
+      const forbiddenCode = forbiddenReadCode(reason);
+      if (forbiddenCode && onReadForbiddenRef.current) onReadForbiddenRef.current(forbiddenCode);
       else setAttachmentError(reason instanceof Error ? reason.message : String(reason));
     }
     finally { setFileBusyId(null); }
@@ -819,7 +837,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
           {/* 第一问：值不值得跟（一句判断 + 维度条 + 三个数字 + 依据）。 */}
           <section className="judgement" data-testid="judgement" aria-label="值不值得跟">
             <DecisionBar item={item} decision={decision} pendingExpired={pendingCode === 'pending' && pendingExpired} onRefresh={refreshDetail} />
-            <FitPanel item={item} busy={busy} actions={actions} pendingExpired={pendingCode === 'pending' && pendingExpired} onRefresh={refreshDetail} analysis={analysis} document={document} deadline={deadline} casesTotal={casesTotal} casesLoad={casesLoad} />
+            <FitPanel item={item} busy={busy} actions={actions} pendingExpired={pendingCode === 'pending' && pendingExpired} onRefresh={refreshDetail} analysis={analysis} document={document} deadline={deadline} casesTotal={casesTotal} casesLoad={casesLoad} offline={offline} />
           </section>
           {/* 第二问之一：能不能跟。 */}
           <RiskPanel items={risks} onGo={goTab} note={privateItem ? LOCAL_RISK_EMPTY_NOTE : RISK_EMPTY_NOTE} />
@@ -842,9 +860,9 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
                   className={`btn next-primary${item.claim ? '' : ' primary'}`}
                   data-testid="claim-toggle"
                   onClick={() => { if (!archived) actions.claim(item); }}
-                  disabled={busy || archived}
-                  aria-disabled={busy || archived ? 'true' : undefined}
-                  title={archived ? '归档商机仅支持只读查看与结果回填' : undefined}
+                  disabled={busy || archived || offline}
+                  aria-disabled={busy || archived || offline ? 'true' : undefined}
+                  title={archived ? '归档商机仅支持只读查看与结果回填' : offline ? '当前离线，联网后才能提交' : undefined}
                 >{archived ? (item.claim ? '已归档 · 不能取消认领' : '已归档 · 不能认领') : item.claim ? '取消认领' : <><Icon name="user" />认领并跟进</>}</button>
                 {/* 导入那一格：状态属于 surface 的 `useBidImport`，这里只给位置。 */}
                 <div className="next-import">{bidSlot}</div>
@@ -853,10 +871,10 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
                     className="btn small"
                     data-testid="generate-detail"
                     onClick={() => { if (!archived) actions.generate(item); }}
-                    disabled={busy || archived || Boolean(activeAnalysis) || summaryActive || Boolean(generating) || Boolean(taskView?.submitting) || quotaBlocked}
-                    title={archived ? '已归档商机不能生成新详评' : quotaBlockedReason ?? undefined}
+                    disabled={busy || archived || offline || Boolean(activeAnalysis) || summaryActive || Boolean(generating) || Boolean(taskView?.submitting) || quotaBlocked}
+                    title={archived ? '已归档商机不能生成新详评' : offline ? '当前离线，联网后才能提交' : quotaBlockedReason ?? undefined}
                   ><Icon name="spark" />{archived ? '已归档 · 不能生成新详评' : item.hasDetail ? '重新生成详评' : '生成团队详评'}</button>
-                  <button className="btn small ghost" data-testid="export-brief" disabled={!analysisId || busy} onClick={() => actions.export(item)} title={partial?.badge}><Icon name="download" />导出简报</button>
+                  <button className="btn small ghost" data-testid="export-brief" disabled={!analysisId || busy || offline} onClick={() => actions.export(item)} title={offline ? '当前离线，联网后才能提交' : partial?.badge}><Icon name="download" />导出简报</button>
                 </div>
               </>}
               <p className="next-reason" data-testid="next-reason">{reason}</p>
@@ -864,7 +882,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
               {!privateItem && quotaLine ? <span className="quota-line" data-testid="quota-line" data-quota={quota?.state} title={quota?.resetAt ? `平台口径：明日 ${formatWhen(quota.resetAt)} 重置` : undefined}>{quotaLine}</span> : null}
             </div>
           </section>
-          <WhoFollows rows={privateItem ? [] : followersOf(item, timeline)} item={item} busy={busy} onStatus={(status) => actions.status(item, status)} bidImported={privateItem ? null : bidImported ?? null} />
+          <WhoFollows rows={privateItem ? [] : followersOf(item, timeline)} item={item} busy={busy} onStatus={(status) => actions.status(item, status)} bidImported={privateItem ? null : bidImported ?? null} offline={offline} />
           {localContactAvailable ? <section className="local-contact-card" data-testid="local-contact-card" aria-label="本地联系人">
             <div className="section-head"><h2>联系人</h2><span className="muted">只在本机</span></div>
             <p className="local-contact"><Icon name="lock" size={10} /><b>{contactLoading ? '读取中…' : contact?.name ?? '未录入'}{contact?.phone ? ` · ${contact.phone}` : ''}</b><button className="icon-btn" aria-label="删除本地联系人" title="删除本地联系人" disabled={busy} onClick={() => setConfirming({ title: '删除本地联系人', body: '联系人只保存在本机，删除后无法恢复。', confirmLabel: '删除', run: removeContact })}><Icon name="trash" size={12} /></button>{contactError ? <small className="error-text" role="alert">{contactError}</small> : null}</p>
@@ -897,7 +915,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
         ? <section className="score-reasons" data-testid="score-reasons">
           <div className="section-head"><h3>平台评分理由</h3><span className="muted">平台写的长句，未改写</span></div>
           <ul>{(item.score?.reasons ?? []).filter((entry) => entry.trim()).map((entry) => <li key={entry}>{entry}</li>)}</ul>
-        </section> : null}<TeamReport item={item} analysis={analysis} task={taskView} busy={busy} actions={actions} partial={partial} feedbackSent={feedbackSent} onFeedback={(worthwhile) => { setFeedbackSent(worthwhile ? 'yes' : 'no'); actions.feedback(item, worthwhile); }} lastFailure={lastAnalysisFailure} generateDisabled={quotaBlocked || archived} generateDisabledReason={archived ? '已归档商机不能生成新详评' : quotaBlockedReason} generating={generating} onRetryHydrate={onRetryHydrate} archived={archived} />
+        </section> : null}<TeamReport item={item} analysis={analysis} task={taskView} busy={busy} actions={actions} partial={partial} feedbackSent={feedbackSent} onFeedback={(worthwhile) => { setFeedbackSent(worthwhile ? 'yes' : 'no'); actions.feedback(item, worthwhile); }} lastFailure={lastAnalysisFailure} generateDisabled={quotaBlocked || archived} generateDisabledReason={archived ? '已归档商机不能生成新详评' : quotaBlockedReason} generating={generating} onRetryHydrate={onRetryHydrate} archived={archived} offline={offline} />
         {privateItem ? null : timelineLoading || changeFeed.length ? <details className="tl-fold" data-testid="team-timeline-fold">
           <summary><span>变更与行动</span><small className="muted">{timelineLoading ? '读取中…' : `${changeFeed.length} 条`}</small></summary>
           {timelineLoading ? <p className="muted">正在读取平台的变更记录…</p> : <ChangeFeed entries={changeFeed} />}
@@ -979,7 +997,6 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
             : <><h3>平台未提供该附件（已清空或已替换）</h3><p className="muted">不是网络错误：平台已清空或替换了附件，本机也没有此前下载的副本。</p></>)
           : <><h3>平台侧还没有这条商机的标书文件</h3><p className="muted">不是加载失败：平台没有为这条商机提供附件。</p></>}</div>}
       </div> : null}
-n
       {tab === 'timeline' ? <div role="tabpanel" id="radar-panel-timeline" aria-labelledby="radar-tab-timeline"><section>{privateItem ? item.timeline.length ? <Timeline items={item.timeline} /> : <div className="empty-state"><h3>还没有本地时间线</h3></div> : null}</section></div> : null}
       {tab === 'cases' ? <div role="tabpanel" id="radar-panel-cases" aria-labelledby="radar-tab-cases">{casesLoad === 'loading' ? <Loading /> : casesLoad === 'unavailable'
         ? <div className="empty-state" data-testid="cases-unavailable"><span className="empty-icon"><Icon name="doc" /></span><h3>平台还未开放同类中标数据</h3><p className="muted">不是检索失败：平台的同类中标接口还没有上线。</p></div>
@@ -1035,7 +1052,7 @@ const CITATION_REF_LABELS: Record<'evidence' | 'requirement' | 'fact', string> =
   evidence: '原文证据', requirement: '招标要求', fact: '招标事实',
 };
 
-function TeamReport({ item, analysis, task, busy, actions, partial, feedbackSent, onFeedback, lastFailure, generateDisabled, generateDisabledReason, generating, onRetryHydrate, archived = false }: { item: Opportunity; analysis: Analysis | null; task: AnalysisTaskView | null; busy: boolean; actions: DetailActions; partial: PartialNotice | null; feedbackSent?: 'yes' | 'no' | null; onFeedback?(worthwhile: boolean): void; lastFailure?: { title: string; at: string; reason?: string } | null; generateDisabled?: boolean; generateDisabledReason?: string | null; generating?: boolean; onRetryHydrate?(): void; archived?: boolean }) {
+function TeamReport({ item, analysis, task, busy, actions, partial, feedbackSent, onFeedback, lastFailure, generateDisabled, generateDisabledReason, generating, onRetryHydrate, archived = false, offline = false }: { item: Opportunity; analysis: Analysis | null; task: AnalysisTaskView | null; busy: boolean; actions: DetailActions; partial: PartialNotice | null; feedbackSent?: 'yes' | 'no' | null; onFeedback?(worthwhile: boolean): void; lastFailure?: { title: string; at: string; reason?: string } | null; generateDisabled?: boolean; generateDisabledReason?: string | null; generating?: boolean; onRetryHydrate?(): void; archived?: boolean; offline?: boolean }) {
   /*
    * 生成入口就地一份（空态：生成 / 失败态：重试 / 部分结果：补齐），右栏继续保留一颗
    * 同名次按钮。同一动作在同一个视图里只能有一颗主按钮（这里那颗是 primary，右栏是 small），
@@ -1046,9 +1063,9 @@ function TeamReport({ item, analysis, task, busy, actions, partial, feedbackSent
   const inPlaceGenerate = (label: string, primary: boolean) => <button
     className={`btn ${primary ? 'primary ' : ''}small`.trim()}
     data-testid="team-generate"
-    onClick={() => { if (!archived) actions.generate(item); }}
-    disabled={busy || archived || Boolean(live) || summaryActive || Boolean(generateDisabled) || Boolean(generating)}
-    title={archived ? '已归档商机不能生成新详评' : generateDisabledReason ?? undefined}
+    onClick={() => { if (!archived && !offline) actions.generate(item); }}
+    disabled={busy || archived || offline || Boolean(live) || summaryActive || Boolean(generateDisabled) || Boolean(generating)}
+    title={archived ? '已归档商机不能生成新详评' : offline ? '当前离线，联网后才能提交' : generateDisabledReason ?? undefined}
   ><Icon name="spark" />{archived ? '已归档 · 不能生成新详评' : label}</button>;
   if (isPrivate(item)) return <div className="empty-report"><span className="er-icon"><Icon name="user" size={24} /></span><h2>共享后可生成团队详评</h2><div className="er-meta">共享入口在右栏「下一步」；联系人、电话与我的补充不会跟着共享。</div></div>;
   if (task?.status === 'hydrating') {
@@ -1102,5 +1119,5 @@ function TeamReport({ item, analysis, task, busy, actions, partial, feedbackSent
     <p><span className="badge warn">{partial.badge}</span></p>
     {partial.reasons.length ? <ul data-testid="partial-reasons">{partial.reasons.map((reason) => <li key={reason} data-testid="partial-reason">{reason}</li>)}</ul> : null}
     <p className="partial-actions">{inPlaceGenerate('补齐缺失', false)}</p>
-  </div> : null}{analysis.sections.map((section) => <section className="report-section" key={section.number}><div className="section-head"><span className="section-num">{section.number}</span><h3>{section.title}</h3></div><Markdown text={section.markdown} />{section.citations.length ? <div className="citation-list">{section.citations.map((id) => { const citation = analysis.citations.find((entry) => entry.id === id); return citation ? <div className="citation" key={id}>{citation.ref ? <span className="c-type">{CITATION_REF_LABELS[citation.ref]}</span> : null}<span>{citation.title} {citation.locator}</span></div> : null; })}</div> : null}</section>)}<div className="feedback-strip"><span>{feedbackSent ? '已反馈，感谢' : '这条详评对你有用吗'}</span><button className="btn small" disabled={busy || Boolean(feedbackSent)} onClick={() => onFeedback ? onFeedback(true) : actions.feedback(item, true)}>值得</button><button className="btn small ghost" disabled={busy || Boolean(feedbackSent)} onClick={() => onFeedback ? onFeedback(false) : actions.feedback(item, false)}>不值得</button></div></div>;
+  </div> : null}{analysis.sections.map((section) => <section className="report-section" key={section.number}><div className="section-head"><span className="section-num">{section.number}</span><h3>{section.title}</h3></div><Markdown text={section.markdown} />{section.citations.length ? <div className="citation-list">{section.citations.map((id) => { const citation = analysis.citations.find((entry) => entry.id === id); return citation ? <div className="citation" key={id}>{citation.ref ? <span className="c-type">{CITATION_REF_LABELS[citation.ref]}</span> : null}<span>{citation.title} {citation.locator}</span></div> : null; })}</div> : null}</section>)}<div className="feedback-strip"><span>{feedbackSent ? '已反馈，感谢' : '这条详评对你有用吗'}</span><button className="btn small" disabled={busy || offline || Boolean(feedbackSent)} title={offline ? '当前离线，联网后才能提交' : undefined} onClick={() => onFeedback ? onFeedback(true) : actions.feedback(item, true)}>值得</button><button className="btn small ghost" disabled={busy || offline || Boolean(feedbackSent)} title={offline ? '当前离线，联网后才能提交' : undefined} onClick={() => onFeedback ? onFeedback(false) : actions.feedback(item, false)}>不值得</button></div></div>;
 }

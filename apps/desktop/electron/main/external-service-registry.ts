@@ -20,6 +20,9 @@ export async function handleRadarReadForbidden(
   rt.radarLifecycle?.ensureMetadataCleared(accountKey, code);
   if (rt.radarLifecycle) {
     await rt.radarLifecycle.cleanupAccountAttachments(accountKey, 'forbidden');
+    // Broadcast the forbidden transition so every renderer clears team-scoped UI state
+    // (search results, selected detail, removed rows) even when the 403 came through the hub.
+    rt.radarLifecycle.emitCacheChanged({ reason: 'forbidden', ...(code ? { code } : {}) });
     return;
   }
   const principal = rt.agentDataSessions?.currentDesktop(rt.subject.userId);

@@ -197,6 +197,14 @@ afterEach(() => {
 async function openTeamTender(title = '测试商机', radarApi?: RadarApi, options: { archived?: boolean } = {}) {
   const api = (window as unknown as { sparkii: never }).sparkii;
   const radar = radarApi ?? new RadarApi(api as never, transport);
+  if (options.archived) {
+    const mock = sparkiiMock().connectorLocalAction;
+    const previous = mock.getMockImplementation();
+    mock.mockImplementation(async (service: string, action: string, args?: Record<string, unknown>) => {
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, confirmed: true, enabled: { lifecycle: true, delta: false, annotations: true, writeIdempotency: true } } };
+      return previous ? previous(service, action, args) : { ok: true, data: { revision: 1 } };
+    });
+  }
   render(<ApprovalInboxProvider api={api}><TenderRadarSurface {...props} radarApi={radar} personalStore={store} /></ApprovalInboxProvider>);
   fireEvent.click(screen.getByRole('button', { name: '打开聊天' }));
   if (options.archived) fireEvent.click(await screen.findByRole('button', { name: '已归档' }));
@@ -527,12 +535,12 @@ describe('P1-3 B4 status.note / 归档结果回填 / B2 旧写404 / B8 写后 re
     expect((transport.posts('/status')[0]?.json as Record<string, unknown>).note).toBe('已中标原因');
     // No retry button; close is manual.
     expect(screen.queryByTestId('conflict-refresh')).toBeNull();
-    // Archived non-result status is blocked locally with 0 additional requests.
+    fireEvent.click(screen.getByTestId('conflict-close'));
+    expect(screen.queryByTestId('radar-conflict-card')).toBeNull();
+    // Archived non-result status is blocked locally with 0 additional requests and no card/modal.
     fireEvent.change(screen.getByRole('combobox', { name: '商机状态' }), { target: { value: 'following' } });
     expect(transport.posts('/status')).toHaveLength(1);
     expect(screen.queryByRole('dialog', { name: '更新跟进状态' })).toBeNull();
-    expect(screen.getByTestId('radar-conflict-card').textContent).toContain('这条商机已归档');
-    fireEvent.click(screen.getByTestId('conflict-close'));
     expect(screen.queryByTestId('radar-conflict-card')).toBeNull();
 
     // Claimed archived row has no unclaimed hint.

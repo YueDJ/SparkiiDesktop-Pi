@@ -48,6 +48,13 @@ export function removedReasonLabel(reason: string): string {
   if (reason === 'unarchived') return '已恢复活跃';
   return '平台不可见';
 }
+function removedRowNote(reason: string): string {
+  if (reason === 'deleted') return '已删除 · 不可再操作';
+  if (reason === 'band_reject') return '已移出默认列表（匹配度） · 不可再操作';
+  if (reason === 'archived') return '已移入已归档 · 不可再操作';
+  if (reason === 'unarchived') return '已恢复活跃';
+  return '平台不可见 · 不可再操作';
+}
 function removedTitle(row: RemovedRow): string {
   const title = row.lastTitle?.trim();
   return title || `未知商机（${row.id.slice(0, 8)}）`;
@@ -86,7 +93,7 @@ function TenderRow({ item, onOpen, measure, selected, imported, onOpenImported, 
       <div className="opportunity-meta">
         {item.buyer || '待补充'}<span className="sep">·</span>{item.region}<PrivacyBadge item={item} />
         {archived && archiveMeta ? <><span className="sep">·</span><span data-testid={`archived-meta-${item.id}`}>{archiveMeta}</span></> : null}
-        {disabled ? <><span className="sep">·</span><span data-testid={`row-removed-${item.id}`}>已删除 · 不可再操作</span></> : null}
+        {disabled ? <><span className="sep">·</span><span data-testid={`row-removed-${item.id}`}>{removedRowNote(removed ?? 'deleted')}</span></> : null}
       </div>
     </td>
     <td>{item.category}</td>
@@ -111,6 +118,7 @@ export function RadarList({
   items, facets, counts, filters, setFilters, loading, loadingMore, hasMore, serverTotal, error, offline,
   onRefresh, onOpen, onManual, onLoadMore, onNotice, selectedId, imported, onOpenImported,
   onDismissError, removed, removedRowIds, onAcknowledgeRemoved, searchMode = false, onClearSearch, legacy = false,
+  lifecycleEnabled = true, advancedSearchEnabled = true, capabilityUnknown = false,
 }: {
   items: Opportunity[]; facets?: RadarFacets; counts?: RadarCounts; filters: Filters; setFilters(filters: Filters): void; loading: boolean;
   loadingMore?: boolean; hasMore?: boolean; serverTotal?: number; error: string | null; offline: boolean;
@@ -127,8 +135,14 @@ export function RadarList({
   /** Server-side search mode (design §9.3 A): platform rows only, no invented totals. */
   searchMode?: boolean;
   onClearSearch?(): void;
-  /** Legacy server (no capabilities): hide P1-only filters and give neutral copy. */
+  /** Legacy server (no /v1/me capabilities): hide P1-only filters and give neutral copy. */
   legacy?: boolean;
+  /** Per-bit lifecycle capability: ready+lifecycle=false hides only archive segments. */
+  lifecycleEnabled?: boolean;
+  /** Ready capability allows buyer/date filters; legacy or capability_unknown do not. */
+  advancedSearchEnabled?: boolean;
+  /** /v1/me not yet definitive: show 正在确认平台能力… instead of guessing legacy. */
+  capabilityUnknown?: boolean;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   // 筛选项全部收进抽屉（用户拍的板）：列表上方只留搜索 + 范围 + 排序 + 一个「筛选 N」。
@@ -151,7 +165,7 @@ export function RadarList({
   const measureRow = useCallback((node: HTMLTableRowElement | null) => {
     if (!node) return;
     const height = Math.round(node.getBoundingClientRect().height);
-    if (height > 0) setRowHeight((current) => current === height ? height : current);
+    if (height > 0) setRowHeight((current) => current === height ? current : height);
   }, []);
   const fallbackStrong = items.filter((item) => item.score?.band === 'strong').length;
   const fallbackUrgent = items.filter((item) => { const left = daysLeft(item.deadline); return left !== null && left >= 0 && left <= 7; }).length;
@@ -208,7 +222,8 @@ export function RadarList({
       title="读取失败"
       detail={error}
       actions={<>
-        <button type="button" className="btn small" onClick={onRefresh}>重试</button>
+        {/* Read-403 forbidden state is not retryable here (§4.2); only manual close. */}
+        {/无权查看团队商机/.test(error) ? null : <button type="button" className="btn small" onClick={onRefresh}>重试</button>}
         <button type="button" className="btn small ghost" onClick={() => onDismissError?.()}>关闭</button>
       </>}
     /></div> : null}
@@ -234,10 +249,13 @@ export function RadarList({
       <div className="list-toolbar">
         <div className="segmented" aria-label="范围">{([['all', '全部'], ['team', '团队'], ['private', '我的']] as Array<[Scope, string]>).map(([key, label]) => <button key={key} className={`seg ${filters.scope === key ? 'active' : ''}`} onClick={() => changeScope(key)}>{key === 'private' ? <Icon name="lock" size={11} /> : null}{label}</button>)}</div>
         <span className="scope-hint muted">{filters.scope === 'private' ? (searchMode ? '平台已认领商机' : '仅本机手动商机') : '团队同步商机'}</span>
-        {legacy ? <span className="muted" data-testid="legacy-lifecycle-note">当前平台不支持归档筛选</span> : <div className="segmented" aria-label="生命周期">
-          {([['active', '活跃', ''], ['archived', '已归档', '归档商机仍可查看详情、原文、附件与时间线。'], ['all', '全部（含归档）', '全部（含归档）= 活跃 + 已归档；平台排除或已删除的商机不会出现在这里。']] as Array<[ArchiveSegment, string, string]>).map(([key, label, title]) => <button key={key} title={title || undefined} className={`seg ${lifecycle === key ? 'active' : ''}`} onClick={() => { setRemovedOpen(false); patch({ archiveState: key }); }}>{label}</button>)}
-        </div>}
-        <select className="sort-select" aria-label="商机排序" value={filters.sort} onChange={(event) => patch({ sort: event.target.value as Filters['sort'] })}><option value="recommended">推荐排序</option><option value="latest">最新发布</option><option value="deadline">截止最近</option><option value="score">分数最高</option><option value="budget">预算最高</option></select>
+        {legacy ? <span className="muted" data-testid="legacy-lifecycle-note">当前平台不支持归档筛选</span>
+          : capabilityUnknown ? <span className="muted" data-testid="capability-unknown-note">正在确认平台能力…</span>
+            : lifecycleEnabled ? <div className="segmented" aria-label="生命周期">
+              {([['active', '活跃', ''], ['archived', '已归档', '归档商机仍可查看详情、原文、附件与时间线。'], ['all', '全部（含归档）', '全部（含归档）= 活跃 + 已归档；平台排除或已删除的商机不会出现在这里。']] as Array<[ArchiveSegment, string, string]>).map(([key, label, title]) => <button key={key} title={title || undefined} className={`seg ${lifecycle === key ? 'active' : ''}`} onClick={() => { setRemovedOpen(false); patch({ archiveState: key }); }}>{label}</button>)}
+              </div>
+              : <span className="muted" data-testid="lifecycle-disabled-note">当前平台不支持归档筛选</span>}
+        <select className="sort-select" aria-label="商机排序" disabled={searchMode} title={searchMode ? '搜索态按平台顺序展示，暂不支持本地排序' : undefined} value={filters.sort} onChange={(event) => patch({ sort: event.target.value as Filters['sort'] })}><option value="recommended">推荐排序</option><option value="latest">最新发布</option><option value="deadline">截止最近</option><option value="score">分数最高</option><option value="budget">预算最高</option></select>
         <button
           type="button"
           className={`btn small filter-toggle${activeFilters.length ? ' is-active' : ''}`}
@@ -268,7 +286,7 @@ export function RadarList({
               <b>筛选</b>
               <button type="button" className="icon-btn" aria-label="关闭筛选" onClick={() => setFiltersOpen(false)}><Icon name="close" size={12} /></button>
             </div>
-            {legacy ? null : <>
+            {!advancedSearchEnabled ? null : <>
               <label className="filter-field">采购人
                 <input aria-label="采购人" value={filters.buyer ?? ''} onChange={(event) => patch({ buyer: event.target.value })} placeholder="采购人名称" />
               </label>

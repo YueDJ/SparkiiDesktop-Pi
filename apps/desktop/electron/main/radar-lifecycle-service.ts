@@ -89,6 +89,21 @@ export interface RadarCacheChangedEvent {
   removedReason?: string;
 }
 
+export interface RadarRemovedRow {
+  id: string;
+  reason: string;
+  revision: number;
+  lastTitle: string | null;
+  removedAt: number;
+  acknowledged: number;
+}
+
+export interface RadarRemovedRecordResult {
+  recorded: boolean;
+  reason: string | null;
+  existing?: boolean;
+}
+
 export interface RadarSyncHttpResult {
   status: number;
   data: unknown;
@@ -698,13 +713,13 @@ export class RadarLifecycleService {
     return this.getRemovedRaw(accountKey, id);
   }
 
-  listRemoved(accountKey: string): Array<{ accountKey: string; id: string; reason: string; revision: number; lastTitle: string | null; removedAt: number; acknowledged: number }> {
+  listRemoved(accountKey: string): RadarRemovedRow[] {
     return this.database.prepare(`
-      SELECT account_key AS accountKey, id, reason, revision, last_title AS lastTitle,
+      SELECT id, reason, revision, last_title AS lastTitle,
              removed_at AS removedAt, acknowledged
       FROM radar_tender_removed WHERE account_key = ?
       ORDER BY removed_at DESC, id DESC
-    `).all(accountKey) as Array<ReturnType<RadarLifecycleService['getRemoved']> & Record<string, unknown>>;
+    `).all(accountKey) as RadarRemovedRow[];
   }
 
   acknowledgeRemoved(accountKey: string, id?: string): number {
@@ -716,30 +731,28 @@ export class RadarLifecycleService {
   }
 
   /**
-   * Detail 404 / removed handling: only ids already cached get a tombstone (unknown ids are
-   * idempotently ignored, design §3.4/#14); deleted/excluded also drop per-tender annotation
-   * cache and attachment index rows. Attachment bytes are owned by the attachment cache layer.
+   * Detail 404 handling (B4/B5): reuse the shared delete helper so tombstone revision advances
+   * (+1 blocks stale same-revision re-upsert), P1-5 bytes-first cleanup runs (unknown ids clean
+   * orphan attachments only, no tombstone), and any existing tombstone reason is preserved.
    */
-  recordRemovedFromDetail(accountKey: string, id: string, reason: string): boolean {
-    const tender = this.database.prepare('SELECT revision, title FROM radar_tender WHERE account_key = ? AND id = ?')
-      .get(accountKey, id) as { revision: number; title: string } | undefined;
-    if (!tender) return false;
-    const accepted = this.writeRemoved(accountKey, { id, reason, revision: tender.revision, lastTitle: tender.title });
-    if (!accepted) return false;
-    if (reason === 'deleted' || reason === 'excluded') {
-      const run = this.database.transaction(() => {
-        this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ? AND tender_id = ?').run(accountKey, id);
-        // Attachment bytes/index cleanup is owned by the configured cleanup provider (P1-5); only
-        // fall back to dropping index rows here when no provider exists (isolated tests).
-        if (!this.attachmentCleanupHook && !this.attachmentCleaner) {
-          this.database.prepare('DELETE FROM radar_attachment_cache WHERE account_key = ? AND tender_id = ?').run(accountKey, id);
-        }
-        this.database.prepare('DELETE FROM radar_tender WHERE account_key = ? AND id = ?').run(accountKey, id);
-      });
-      run();
-      this.emitCacheChanged({ reason: 'tender-cleared', tenderId: id, revision: tender.revision });
+  async recordRemovedFromDetail(accountKey: string, id: string, reason = 'unknown'): Promise<RadarRemovedRecordResult> {
+    const existing = this.getRemovedRaw(accountKey, id);
+    if (existing) {
+      // Preserve the existing (possibly higher-priority) reason and retry bytes-first cleanup if
+      // an earlier cleanup failed and left index rows retryable (P1-5 protocol).
+      await this.performAttachmentCleanup(accountKey, id, existing.reason);
+      return { recorded: false, reason: existing.reason, existing: true };
     }
-    return true;
+    const allowed = new Set(['deleted', 'excluded', 'unknown', 'band_reject', 'archived', 'unarchived']);
+    const normalized = allowed.has(reason) ? reason : 'unknown';
+    const row = this.database.prepare('SELECT revision FROM radar_tender WHERE account_key = ? AND id = ?')
+      .get(accountKey, id) as { revision: number } | undefined;
+    const result = await this.deleteTenderCompletely(accountKey, id, {
+      reason: normalized,
+      ...(row ? { revision: row.revision + 1 } : {}),
+      eventReason: 'tender-removed',
+    });
+    return { recorded: result.changed, reason: result.changed ? normalized : null, existing: false };
   }
 
   // ── annotation cache ──────────────────────────────────────────────────────
@@ -1027,7 +1040,11 @@ export class RadarLifecycleService {
     const state = this.getSyncState(accountKey, archiveState, includeReject);
     const alreadyCleared = Boolean(state && state.rebuilding === 1 && state.syncToken === null && this.metadataCacheRowCount(accountKey) === 0);
     const generation = alreadyCleared ? state!.generation : this.clearAccountMetadataCache(accountKey, { archiveState, includeReject, includeAttachmentIndex: false });
-    if (errorCode) this.recordSyncError(accountKey, errorCode, { archiveState, includeReject });
+    // Preserve the first/original error code on idempotent repeat (e.g. ACCESS_DISABLED must not
+    // be overwritten by a follow-up FORBIDDEN local action; design §3.5 last_error_code=原始 code).
+    if (errorCode && (!alreadyCleared || !state?.lastErrorCode)) {
+      this.recordSyncError(accountKey, errorCode, { archiveState, includeReject });
+    }
     return generation;
   }
 
@@ -1088,7 +1105,9 @@ export class RadarLifecycleService {
     await this.performAttachmentCleanup(accountKey, tenderId, reason);
     this.emitCacheChanged({
       reason: opts.eventReason ?? 'tender-removed',
-      tenderId, revision: targetRevision, deleted: true,
+      tenderId, revision: targetRevision,
+      deleted: reason === 'deleted' || reason === 'excluded',
+      removedReason: reason,
       ...(opts.code ? { code: opts.code } : {}),
       ...(opts.current ? { current: opts.current } : {}),
     });
