@@ -145,17 +145,18 @@ function DecisionBar({ item, decision, pendingExpired, onRefresh }: {
  * 「谁在跟」：认领人 / 跟进状态 / 最近一次动作 / 是否已导入标书。
  * 认领人只有 UUID 时显示「某成员」并把 id 放 title（`followersOf` 已处理）。
  */
-function WhoFollows({ rows, item, busy, onStatus, bidImported, offline = false }: {
+function WhoFollows({ rows, item, busy, onStatus, bidImported, offline = false, lifecycleEnabled = true }: {
   rows: ReturnType<typeof followersOf>;
   item: Opportunity;
   busy: boolean;
   onStatus(status: string): void;
   bidImported?: { imported: boolean; projectName?: string } | null;
   offline?: boolean;
+  lifecycleEnabled?: boolean;
 }) {
   if (!rows.length) return null;
   const privateItem = isPrivate(item);
-  const archived = isArchivedTeam(item);
+  const archived = lifecycleEnabled && isArchivedTeam(item);
   const bidRow = privateItem || !bidImported
     ? null
     : { key: 'bid-import', label: '标书项目', value: bidImported.imported ? `已导入${bidImported.projectName ? ` · ${bidImported.projectName}` : ''}` : '未导入', title: bidImported.imported ? '导入入口在「下一步」里' : undefined };
@@ -231,7 +232,7 @@ function FactTable({ rows }: { rows: FactRow[] }) {
   </section>;
 }
 
-function FitPanel({ item, busy, actions, pendingExpired, onRefresh, analysis, document, deadline, casesTotal, casesLoad, offline = false }: {
+function FitPanel({ item, busy, actions, pendingExpired, onRefresh, analysis, document, deadline, casesTotal, casesLoad, offline = false, lifecycleEnabled = true }: {
   item: Opportunity; busy: boolean; actions: DetailActions; pendingExpired: boolean; onRefresh(): void;
   analysis: Analysis | null; document: TenderDocument | null;
   /** 三个数字里的另两个：距截止与同类中标条数（条数只认平台 `page.total`）。 */
@@ -239,9 +240,10 @@ function FitPanel({ item, busy, actions, pendingExpired, onRefresh, analysis, do
   casesTotal: number | undefined;
   casesLoad: 'idle' | 'loading' | 'ready' | 'unavailable' | 'failed';
   offline?: boolean;
+  lifecycleEnabled?: boolean;
 }) {
   const score = item.score;
-  const archived = isArchivedTeam(item);
+  const archived = lifecycleEnabled !== false && isArchivedTeam(item);
   const decision = decisionOf(item);
   const pending = decision.code === 'pending' && !pendingExpired;
   const expired = decision.code === 'pending' && pendingExpired;
@@ -425,7 +427,7 @@ function AttachmentRow({ label, name, size, meta, kind, local, reading, highligh
     </div>
   </div>;
 }
-export function RadarDetail({ item, items, notes, analysis, progress, task, generating, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail, onRetryHydrate, bidSlot, quota, bidImported, offline = false, annotationPanel, onDismissError, onReadForbidden, attachmentWarning, attachmentCacheRevision, onDismissAttachmentWarning }: {
+export function RadarDetail({ item, items, notes, analysis, progress, task, generating, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail, onRetryHydrate, bidSlot, quota, bidImported, offline = false, annotationPanel, onDismissError, onReadForbidden, attachmentWarning, attachmentCacheRevision, onDismissAttachmentWarning, lifecycleEnabled = true }: {
   item: Opportunity; items: Opportunity[]; notes: PersonalNote[]; analysis: Analysis | null; progress: AnalysisProgress | null;
   /** Store-driven task view (hydrating/reconnecting/terminal). `progress` stays for legacy callers/tests. */
   task?: AnalysisTaskView | null;
@@ -453,6 +455,8 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   bidImported?: { imported: boolean; projectName?: string } | null;
   /** Offline read-only state: cached detail stays visible, writes stay disabled with a reason. */
   offline?: boolean;
+  /** Per-bit lifecycle capability: ready+lifecycle=false never shows archived read-only/banner chrome. */
+  lifecycleEnabled?: boolean;
   /** P1-4 team annotations + local notes two-zone panel (only when capabilities.annotations=true). */
   annotationPanel?: ReactNode;
   /** Persistent error cards must be manually dismissible (shared/feedback §9.2). */
@@ -512,7 +516,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   const onReadForbiddenRef = useRef(onReadForbidden);
   onReadForbiddenRef.current = onReadForbidden;
   const fileBusy = fileBusyId !== null;
-  const archived = isArchivedTeam(item);
+  const archived = lifecycleEnabled && isArchivedTeam(item);
   const [confirming, setConfirming] = useState<{ title: string; body: string; confirmLabel: string; run(): Promise<void> } | null>(null);
   const privateItem = isPrivate(item);
   const paneRef = useRef<HTMLElement | null>(null);
@@ -769,7 +773,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   const summaryActive = !privateItem && (item.analysisSummary?.status === 'queued' || item.analysisSummary?.status === 'running');
 
   const attachments = privateItem ? item.attachments : teamAttachments(item);
-  const archivedItem = !privateItem && item.archiveState === 'archived';
+  const archivedItem = lifecycleEnabled && !privateItem && item.archiveState === 'archived';
   const currentAttachmentVersion = !privateItem && typeof item.attachmentsVersion === 'number' && Number.isFinite(item.attachmentsVersion)
     ? item.attachmentsVersion : -1;
   const listedAttachmentIds = new Set(attachments.map((entry) => entry.id));
@@ -848,7 +852,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
           {/* 第一问：值不值得跟（一句判断 + 维度条 + 三个数字 + 依据）。 */}
           <section className="judgement" data-testid="judgement" aria-label="值不值得跟">
             <DecisionBar item={item} decision={decision} pendingExpired={pendingCode === 'pending' && pendingExpired} onRefresh={refreshDetail} />
-            <FitPanel item={item} busy={busy} actions={actions} pendingExpired={pendingCode === 'pending' && pendingExpired} onRefresh={refreshDetail} analysis={analysis} document={document} deadline={deadline} casesTotal={casesTotal} casesLoad={casesLoad} offline={offline} />
+            <FitPanel item={item} busy={busy} actions={actions} pendingExpired={pendingCode === 'pending' && pendingExpired} onRefresh={refreshDetail} analysis={analysis} document={document} deadline={deadline} casesTotal={casesTotal} casesLoad={casesLoad} offline={offline} lifecycleEnabled={lifecycleEnabled} />
           </section>
           {/* 第二问之一：能不能跟。 */}
           <RiskPanel items={risks} onGo={goTab} note={privateItem ? LOCAL_RISK_EMPTY_NOTE : RISK_EMPTY_NOTE} />
@@ -893,7 +897,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
               {!privateItem && quotaLine ? <span className="quota-line" data-testid="quota-line" data-quota={quota?.state} title={quota?.resetAt ? `平台口径：明日 ${formatWhen(quota.resetAt)} 重置` : undefined}>{quotaLine}</span> : null}
             </div>
           </section>
-          <WhoFollows rows={privateItem ? [] : followersOf(item, timeline)} item={item} busy={busy} onStatus={(status) => actions.status(item, status)} bidImported={privateItem ? null : bidImported ?? null} offline={offline} />
+          <WhoFollows rows={privateItem ? [] : followersOf(item, timeline)} item={item} busy={busy} onStatus={(status) => actions.status(item, status)} bidImported={privateItem ? null : bidImported ?? null} offline={offline} lifecycleEnabled={lifecycleEnabled} />
           {localContactAvailable ? <section className="local-contact-card" data-testid="local-contact-card" aria-label="本地联系人">
             <div className="section-head"><h2>联系人</h2><span className="muted">只在本机</span></div>
             <p className="local-contact"><Icon name="lock" size={10} /><b>{contactLoading ? '读取中…' : contact?.name ?? '未录入'}{contact?.phone ? ` · ${contact.phone}` : ''}</b><button className="icon-btn" aria-label="删除本地联系人" title="删除本地联系人" disabled={busy} onClick={() => setConfirming({ title: '删除本地联系人', body: '联系人只保存在本机，删除后无法恢复。', confirmLabel: '删除', run: removeContact })}><Icon name="trash" size={12} /></button>{contactError ? <small className="error-text" role="alert">{contactError}</small> : null}</p>

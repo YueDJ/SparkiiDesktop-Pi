@@ -115,7 +115,8 @@ describe('P1-1b delta sync token rules, multi-page failure and removed handling'
       // 模拟第二页网络失败/取消。
       throw new Error('network down on page 2');
     });
-    const failed = await lifecycle.sync({ accountKey: 'user-A' });
+    const readyLifecycle = { state: 'ready' as const, confirmed: true, enabled: { delta: true, lifecycle: true } };
+    const failed = await lifecycle.sync({ accountKey: 'user-A', capabilities: readyLifecycle });
     expect(failed).toMatchObject({ ok: false, status: 'offline_stale' });
     expect(attempt).toBe(2);
     const afterFailure = lifecycle.getSyncState('user-A');
@@ -142,7 +143,7 @@ describe('P1-1b delta sync token rules, multi-page failure and removed handling'
         hasMore: false, nextCursor: null, syncToken: 'sync-token-final',
       }));
     });
-    const ok = await lifecycle.sync({ accountKey: 'user-A' });
+    const ok = await lifecycle.sync({ accountKey: 'user-A', capabilities: readyLifecycle });
     expect(ok).toMatchObject({ ok: true, status: 'synced', pages: 2, items: 2, syncToken: 'sync-token-final' });
     expect(lifecycle.getSyncState('user-A')).toMatchObject({ syncToken: 'sync-token-final', rebuilding: 0 });
     expect(lifecycle.listTenders('user-A').map((row) => row.id).sort()).toEqual(['T-1', 'T-2']);
@@ -498,7 +499,10 @@ describe('P1-1b SYNC_TOKEN_INVALID / 403 / ETag detail and capabilities gating',
     expect(requestPaths).toEqual(['/v1/tenders/delta']);
     // B5: caller-supplied active/includeReject=1 is ignored; single bucket all/0 is used.
     expect(requestQueries[0]).toEqual({ limit: 100, archiveState: 'all', includeReject: 0 });
-    await lifecycle.sync({ accountKey: 'user-A', archiveState: 'active', includeReject: 1 });
+    await lifecycle.sync({
+      accountKey: 'user-A', archiveState: 'active', includeReject: 1,
+      capabilities: { state: 'ready', confirmed: true, enabled: { delta: true, lifecycle: true } },
+    });
     expect(requestQueries[1]).toEqual({ limit: 100, archiveState: 'all', includeReject: 0, ...(lifecycle.getSyncState('user-A')?.syncToken ? { since: lifecycle.getSyncState('user-A')?.syncToken } : {}) });
     expect(requestPaths.some((path) => path.includes('annotation'))).toBe(false);
     lifecycle.close();

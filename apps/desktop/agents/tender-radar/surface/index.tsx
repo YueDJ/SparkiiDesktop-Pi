@@ -463,8 +463,12 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     setRemovedRows((current) => current.map((row) => (!id || row.id === id ? { ...row, acknowledged: true } : row)));
     void invokeLocalAction('radar.lifecycle.removed.ack', id ? { id } : {}).then(() => { if (mounted.current) void loadRemoved(); });
   }, [invokeLocalAction, loadRemoved]);
-  const recordRemoved = useCallback(async (id: string, reason: string): Promise<{ recorded: boolean; reason: string | null; existing?: boolean }> => {
-    const data = await invokeLocalAction('radar.lifecycle.removed.record', { id, reason }) as { recorded?: unknown; reason?: unknown; existing?: unknown } | undefined;
+  const recordRemoved = useCallback(async (id: string, reason: string, extra: { revision?: number; title?: string } = {}): Promise<{ recorded: boolean; reason: string | null; existing?: boolean }> => {
+    const data = await invokeLocalAction('radar.lifecycle.removed.record', {
+      id, reason,
+      ...(extra.revision !== undefined ? { revision: extra.revision } : {}),
+      ...(extra.title ? { title: extra.title } : {}),
+    }) as { recorded?: unknown; reason?: unknown; existing?: unknown } | undefined;
     await loadRemoved();
     return {
       recorded: data?.recorded === true,
@@ -502,6 +506,9 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     lastTeamTenderIdRef.current = undefined;
     setLoading(false);
     setLoadingMore(false);
+    setNextCursor(null);
+    setHasMore(false);
+    setServerTotal(undefined);
     setItems(storeRef.current.snapshot().manual);
     setSearchItems([]);
     setSearchError(null);
@@ -1052,11 +1059,12 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       if (stale()) return;
       const configured = apiRef.current.configured;
       const code = reason instanceof TenderRadarError ? reason.code : undefined;
+      const forbiddenCode = forbiddenReadCodeOf(reason);
       const local = storeRef.current.snapshot();
       const previousTeam = itemsRef.current.filter((item) => !isPrivate(item));
-      if (configured && (code === 'FORBIDDEN' || code === 'ACCESS_DISABLED')) {
+      if (configured && forbiddenCode) {
         // R2: read 403 permission revocation is not an offline/network condition.
-        applyForbiddenUiState(code);
+        applyForbiddenUiState(forbiddenCode);
         setError('当前账号无权查看团队商机');
         setOffline(false);
         setHasMore(false);
@@ -1108,9 +1116,9 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setHasMore(Boolean(response.page?.hasMore));
     } catch (reason) {
       if (!mounted.current || epoch !== loadEpochRef.current) return;
-      const code = reason instanceof TenderRadarError ? reason.code : undefined;
-      if (code === 'FORBIDDEN' || code === 'ACCESS_DISABLED') {
-        applyForbiddenUiState(code);
+      const forbiddenCode = forbiddenReadCodeOf(reason);
+      if (forbiddenCode) {
+        applyForbiddenUiState(forbiddenCode);
         setError('当前账号无权查看团队商机');
         setOffline(false);
       } else {
@@ -1168,9 +1176,9 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
           setSearchHasMore(Boolean(response.page?.hasMore));
         } catch (reason) {
           if (!mounted.current || epoch !== searchEpochRef.current) return;
-          const code = reason instanceof TenderRadarError ? reason.code : undefined;
-          if (code === 'FORBIDDEN' || code === 'ACCESS_DISABLED') {
-            applyForbiddenUiState(code);
+          const forbiddenCode = forbiddenReadCodeOf(reason);
+          if (forbiddenCode) {
+            applyForbiddenUiState(forbiddenCode);
             setError('当前账号无权查看团队商机');
           } else {
             setSearchItems([]);
@@ -1206,9 +1214,9 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setSearchHasMore(Boolean(response.page?.hasMore));
     } catch (reason) {
       if (!mounted.current || epoch !== searchEpochRef.current) return;
-      const code = reason instanceof TenderRadarError ? reason.code : undefined;
-      if (code === 'FORBIDDEN' || code === 'ACCESS_DISABLED') {
-        applyForbiddenUiState(code);
+      const forbiddenCode = forbiddenReadCodeOf(reason);
+      if (forbiddenCode) {
+        applyForbiddenUiState(forbiddenCode);
         setError('当前账号无权查看团队商机');
       } else {
         setSearchError(`加载更多失败：${describeError(reason)}`);
@@ -1331,7 +1339,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         if (isCurrent() && !(reason instanceof TenderRadarError && reason.code === 'CANCELLED')) {
           const code = reason instanceof TenderRadarError ? reason.code : undefined;
           const status = reason instanceof TenderRadarError ? reason.status : undefined;
-          const forbidden = code === 'FORBIDDEN' || code === 'ACCESS_DISABLED' || status === 403;
+          const forbiddenCode = forbiddenReadCodeOf(reason) ?? (code === 'FORBIDDEN' || code === 'ACCESS_DISABLED' || status === 403 ? (code === 'ACCESS_DISABLED' ? 'ACCESS_DISABLED' : 'FORBIDDEN') : undefined);
+          const forbidden = Boolean(forbiddenCode);
           const notFound = code === 'NOT_FOUND' || code === 'TENDER_DELETED' || status === 404;
           setDetailFailure(
             reason instanceof TenderRadarError
@@ -1341,7 +1350,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
           if (forbidden) {
             // Read 403: clear EVERY team-scoped renderer state + main metadata/token; keep login ticket.
             const fallbackItem = selected;
-            applyForbiddenUiState(code === 'ACCESS_DISABLED' ? 'ACCESS_DISABLED' : 'FORBIDDEN');
+            applyForbiddenUiState(forbiddenCode ?? 'FORBIDDEN');
             // Keep the local imported-project fallback snapshot (§8.3), not team data.
             void platformApi().bidImportLookup?.(BID_IMPORT_AGENT, tenderId).then((hit) => {
               if (!mounted.current || !hit || !fallbackItem) return;
@@ -1352,10 +1361,15 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
             // Main preserves any existing tombstone reason, advances tombstone revision (+1), and
             // runs shared delete cleanup; unknown ids stay untombstoned and only clean orphans.
             const requested = code === 'TENDER_DELETED' ? 'deleted' : 'unknown';
+            const fallbackRevision = capturedRevisionOf(selected);
+            const fallbackTitle = typeof selected.title === 'string' && selected.title.trim() ? selected.title.trim().slice(0, 200) : undefined;
             setDetailError(null);
             setDetailForbidden(false);
             setDetailRemoved({ reason: requested === 'deleted' ? 'deleted' : undefined });
-            void recordRemoved(tenderId, requested).then((result) => {
+            void recordRemoved(tenderId, requested, {
+              ...(fallbackRevision !== undefined ? { revision: fallbackRevision } : {}),
+              ...(fallbackTitle ? { title: fallbackTitle } : {}),
+            }).then((result) => {
               if (!mounted.current) return;
               const finalReason = result.reason;
               if (finalReason === 'deleted' || finalReason === 'excluded') {
@@ -1400,7 +1414,9 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     });
     replaceSelected((current) => current ? patch(current) : current);
   }, [taskSnapshot, selectedId, replaceSelected]);
-  const displayItems = searchActive ? searchItems.filter((item) => !isPrivate(item)) : items;
+  const displayItems = searchActive
+    ? searchItems.filter((item) => !isPrivate(item) && (lifecycleEnabled || item.archiveState !== 'archived'))
+    : lifecycleEnabled ? items : items.filter((item) => isPrivate(item) || item.archiveState !== 'archived');
   const baseItems = useMemo(() => {
     if (searchActive) return displayItems;
     return displayItems.filter((item) => filters.scope === 'all' || (filters.scope === 'private' ? isPrivate(item) : !isPrivate(item)));
@@ -2856,7 +2872,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
               onBack={() => { setView('list'); clearSelected(); setDetailRemoved(null); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}
               {...(selected && selectedLocalImported ? { projectName: selectedLocalImported.projectName, onOpenImported: () => openImportedRow(selected) } : {})}
             />
-              : selected ? <RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={null} task={selectedTaskView} generating={selectedId ? submittingIds.has(selectedId) : false} busy={busy} error={detailError} attachmentWarning={attachmentWarning} attachmentCacheRevision={attachmentCacheRevision} onDismissAttachmentWarning={() => setAttachmentWarning(null)} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} onRetryHydrate={() => { if (selectedId) taskSupervisor.retryHydrate(selectedId); }} bidSlot={bidSlot} quota={dailyQuota(usage, usageAccess)} bidImported={bidImported} annotationPanel={annotationPanel} offline={offline} onDismissError={() => setDetailError(null)} onReadForbidden={(code) => applyForbiddenUiState(code)} /> : null}
+              : selected ? <RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={null} task={selectedTaskView} generating={selectedId ? submittingIds.has(selectedId) : false} busy={busy} error={detailError} attachmentWarning={attachmentWarning} attachmentCacheRevision={attachmentCacheRevision} onDismissAttachmentWarning={() => setAttachmentWarning(null)} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} onRetryHydrate={() => { if (selectedId) taskSupervisor.retryHydrate(selectedId); }} bidSlot={bidSlot} quota={dailyQuota(usage, usageAccess)} bidImported={bidImported} annotationPanel={annotationPanel} offline={offline} lifecycleEnabled={lifecycleEnabled} onDismissError={() => setDetailError(null)} onReadForbidden={(code) => applyForbiddenUiState(code)} /> : null}
       </>}
     </div>
     {/* 收起态不用 display:none：面板继续参与布局，聊天里的滚动/测量（自动贴底、消息高度）

@@ -78,12 +78,13 @@ export function removedBarTitle(rows: RemovedRow[]): string {
   return `有 ${count} 条商机已删除或不可见`;
 }
 
-function TenderRow({ item, onOpen, measure, selected, imported, onOpenImported, removed }: {
+function TenderRow({ item, onOpen, measure, selected, imported, onOpenImported, removed, lifecycleEnabled = true }: {
   item: Opportunity; onOpen(item: Opportunity): void; measure?: (node: HTMLTableRowElement | null) => void; selected?: boolean;
   imported?: ImportedRow | null; onOpenImported?(item: Opportunity, mark: ImportedRow): void; removed?: string;
+  lifecycleEnabled?: boolean;
 }) {
   const left = daysLeft(item.deadline);
-  const archived = isArchivedTeam(item);
+  const archived = lifecycleEnabled && isArchivedTeam(item);
   const archiveMeta = archiveListMeta(item);
   const disabled = Boolean(removed);
   // Returning from the detail view should say which row was just read.
@@ -121,16 +122,16 @@ function TenderRow({ item, onOpen, measure, selected, imported, onOpenImported, 
     <td className="row-actions">{!disabled && imported ? <button type="button" className="row-imported" data-testid={`row-imported-${item.id}`} title={imported.projectName ? `打开已导入的标书项目：${imported.projectName}` : '打开已导入的标书项目'} onClick={(event) => { event.stopPropagation(); onOpenImported?.(item, imported); }}>已导入标书 · 打开</button> : null}{disabled ? null : <button className="icon-btn" aria-label={`查看 ${item.title}`} onClick={(event) => { event.stopPropagation(); onOpen(item); }}><Icon name="arrow" /></button>}</td>
   </tr>;
 }
-function TenderRows({ items, onOpen, scrollTop, height, rowHeight, measure, selectedId, imported, onOpenImported, removedRowIds }: {
+function TenderRows({ items, onOpen, scrollTop, height, rowHeight, measure, selectedId, imported, onOpenImported, removedRowIds, lifecycleEnabled = true }: {
   items: Opportunity[]; onOpen(item: Opportunity): void; scrollTop: number; height: number; rowHeight: number; measure?(node: HTMLTableRowElement | null): void; selectedId?: string | null;
   imported?: Record<string, ImportedRow>; onOpenImported?(item: Opportunity, mark: ImportedRow): void;
-  removedRowIds?: Readonly<Record<string, string>>;
+  removedRowIds?: Readonly<Record<string, string>>; lifecycleEnabled?: boolean;
 }) {
   const markOf = (item: Opportunity) => imported?.[item.id] ?? null;
-  if (items.length <= 200) return <>{items.map((item, index) => <TenderRow key={item.id} item={item} onOpen={onOpen} measure={index === 0 ? measure : undefined} selected={item.id === selectedId} imported={markOf(item)} onOpenImported={onOpenImported} removed={removedRowIds?.[item.id]} />)}</>;
+  if (items.length <= 200) return <>{items.map((item, index) => <TenderRow key={item.id} item={item} onOpen={onOpen} measure={index === 0 ? measure : undefined} selected={item.id === selectedId} imported={markOf(item)} onOpenImported={onOpenImported} removed={removedRowIds?.[item.id]} lifecycleEnabled={lifecycleEnabled} />)}</>;
   const start = Math.max(0, Math.floor(scrollTop / rowHeight) - 5);
   const end = Math.min(items.length, Math.ceil((scrollTop + height) / rowHeight) + 5);
-  return <><tr aria-hidden="true"><td colSpan={7} style={{ height: start * rowHeight, padding: 0, border: 0 }} /></tr>{items.slice(start, end).map((item, index) => <TenderRow key={item.id} item={item} onOpen={onOpen} measure={index === 0 ? measure : undefined} selected={item.id === selectedId} imported={markOf(item)} onOpenImported={onOpenImported} removed={removedRowIds?.[item.id]} />)}<tr aria-hidden="true"><td colSpan={7} style={{ height: (items.length - end) * rowHeight, padding: 0, border: 0 }} /></tr></>;
+  return <><tr aria-hidden="true"><td colSpan={7} style={{ height: start * rowHeight, padding: 0, border: 0 }} /></tr>{items.slice(start, end).map((item, index) => <TenderRow key={item.id} item={item} onOpen={onOpen} measure={index === 0 ? measure : undefined} selected={item.id === selectedId} imported={markOf(item)} onOpenImported={onOpenImported} removed={removedRowIds?.[item.id]} lifecycleEnabled={lifecycleEnabled} />)}<tr aria-hidden="true"><td colSpan={7} style={{ height: (items.length - end) * rowHeight, padding: 0, border: 0 }} /></tr></>;
 }
 export function RadarList({
   items, facets, counts, filters, setFilters, loading, loadingMore, hasMore, serverTotal, error, offline,
@@ -379,7 +380,7 @@ export function RadarList({
         const el = event.currentTarget;
         setScrollTop(el.scrollTop);
         if (hasMore && onLoadMore && !loadingMore && el.scrollHeight - el.scrollTop - el.clientHeight < 240) onLoadMore();
-      }}><table className="tender-table"><thead><tr><th>匹配度</th><th>商机</th><th>品类</th><th className="budget-col">预算</th><th>截止</th><th>状态</th><th aria-label="操作" /></tr></thead><tbody><TenderRows items={items} onOpen={onOpen} scrollTop={scrollTop} height={tableHeight} rowHeight={rowHeight} measure={measureRow} selectedId={selectedId} imported={imported} onOpenImported={onOpenImported} removedRowIds={removedRowIds} /></tbody></table></div>}
+      }}><table className="tender-table"><thead><tr><th>匹配度</th><th>商机</th><th>品类</th><th className="budget-col">预算</th><th>截止</th><th>状态</th><th aria-label="操作" /></tr></thead><tbody><TenderRows items={items} onOpen={onOpen} scrollTop={scrollTop} height={tableHeight} rowHeight={rowHeight} measure={measureRow} selectedId={selectedId} imported={imported} onOpenImported={onOpenImported} removedRowIds={removedRowIds} lifecycleEnabled={lifecycleEnabled} /></tbody></table></div>}
       {!removedOpen && !loading && items.length > 0 ? <div className="list-foot">
         <span className="muted">{searchMode ? `已加载 ${items.length} 条` : hasMore ? `已加载 ${items.length}${typeof serverTotal === 'number' ? ` / ${serverTotal}` : ''} 条 · 继续滚动加载` : `共 ${items.length} 条`}</span>
         {hasMore && onLoadMore ? <button className="btn small" disabled={loadingMore} onClick={onLoadMore}>{loadingMore ? '加载中…' : '加载更多'}</button> : null}
