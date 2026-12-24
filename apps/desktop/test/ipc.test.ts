@@ -9860,37 +9860,30 @@ describe('R8 runtime binding regressions', () => {
     expect(replacementTaskId).toBeTruthy();
   });
 
-  it('R8 B2 stale export admission cannot replace or revoke a replacement task', async () => {
-    const h = await exportRuntime();
-    const admissionGate = deferred();
-    const inspect = h.pathProbe.inspect.getMockImplementation()!;
-    let admissions = 0;
-    h.pathProbe.inspect.mockImplementation(async (target: string) => {
-      admissions += 1;
-      if (admissions === 1) await admissionGate.promise;
-      return inspect(target);
-    });
-    const stale = Promise.resolve(h.handlers.get('sparkii:requestExportReport')!(null, 's1', { title: '旧导出' }));
-    await waitUntil(() => admissions === 1);
-    await replaceBinding(h.rt);
-    const replacing = Promise.resolve(h.handlers.get('sparkii:requestExportReport')!(null, 's1', { title: '替代导出' }));
-    await waitUntil(() => h.approvalEvents.length === 1);
-    const replacementProposal = h.approvalEvents[0];
-    const replacementTask = h.taskLifecycle.active('s1');
-    const replacementLease = h.rt.pool.getBinding('s1')?.lease;
-    expect(replacementProposal.payload).toEqual({ title: '替代导出' });
-    expect(replacementTask).toBeTruthy();
-    admissionGate.resolve();
-
-    await expect(stale).rejects.toThrow('session s1 is no longer bound');
-    expect(h.taskLifecycle.active('s1')?.taskId).toBe(replacementTask?.taskId);
-    expect(h.registry.get('s1')?.taskId).toBe(replacementTask?.taskId);
-    expect(h.gate.listPending().map((proposal) => proposal.payload)).toEqual([{ title: '替代导出' }]);
-    expect(h.sent.filter((command) => command.type === 'append_workflow_entry')).toEqual([]);
-    expect(h.rt.pool.getBinding('s1')).toEqual({ client: h.client, lease: replacementLease });
-    await h.handlers.get('sparkii:decideApproval')!(null, replacementProposal.id, false);
-    await expect(replacing).resolves.toMatchObject({ ok: true, approved: false });
-  });
+  it('R8 B2 stale export after same-client rebind rejects and revokes only its own task, keeping replacement binding', async () => {
+  const h = await exportRuntime();
+  const stale = Promise.resolve(h.handlers.get('sparkii:requestExportReport')!(null, 's1', { title: '旧导出' }));
+  await waitUntil(() => h.approvalEvents.length === 1);
+  const oldProposal = h.approvalEvents[0]!;
+  const replacement = await replaceBinding(h.rt);
+  await h.handlers.get('sparkii:decideApproval')!(null, oldProposal.id, false);
+  await expect(stale).rejects.toThrow('session s1 is no longer bound');
+  expect(h.sent.filter((c) => c.type === 'append_workflow_entry')).toEqual([]);
+  expect(h.rt.pool.getBinding('s1')).toEqual({ client: h.client, lease: replacement.replacementLease });
+  expect(h.taskLifecycle.active('s1')).toBeUndefined();
+  expect(h.registry.get('s1')).toBeUndefined();
+});
+it('R8 B2 approved stale export after same-client rebind rejects without append or replacement-task revoke', async () => {
+  const h = await exportRuntime();
+  const stale = Promise.resolve(h.handlers.get('sparkii:requestExportReport')!(null, 's1', { title: '旧导出' }));
+  await waitUntil(() => h.approvalEvents.length === 1);
+  const oldProposal = h.approvalEvents[0]!;
+  const replacement = await replaceBinding(h.rt);
+  await h.handlers.get('sparkii:decideApproval')!(null, oldProposal.id, true);
+  await expect(stale).rejects.toThrow('session s1 is no longer bound');
+  expect(h.sent.filter((c) => c.type === 'append_workflow_entry')).toEqual([]);
+  expect(h.rt.pool.getBinding('s1')).toEqual({ client: h.client, lease: replacement.replacementLease });
+});
 
   it('R8 B2 approval cannot append a journal after a same-client rebind', async () => {
     const h = await exportRuntime();
@@ -9913,104 +9906,85 @@ describe('R8 runtime binding regressions', () => {
     expect(h.rt.pool.getBinding('s1')).toEqual({ client: h.client, lease: replacement.replacementLease });
   });
   it.each([
-    { name: 'rejection', response: () => Promise.reject(new Error('journal transport rejected')) },
-    { name: 'success false', response: () => Promise.resolve({ success: false, error: 'journal refused' }) },
-  ])('R8 runtime round3 B5 export propagates journal $name and revokes only its grant', async ({ name, response }) => {
-    const h = await exportRuntime();
-    const journal = vi.fn(response);
-    h.client.send.mockImplementation(async (command: any) => {
-      h.sent.push(command);
-      if (command.type === 'append_workflow_entry') return journal();
-      return { success: true };
-    });
-    const exporting = Promise.resolve(h.handlers.get('sparkii:requestExportReport')!(null, 's1', {
-      title: 'journal failure', path: join(h.dataDir, 'report.docx'),
-    }));
-    await waitUntil(() => h.approvalEvents.length === 1);
-    const proposal = h.approvalEvents[0];
-    const exportingTask = h.taskLifecycle.active('s1');
-    expect(exportingTask).toBeTruthy();
-
-    await h.handlers.get('sparkii:decideApproval')!(null, proposal.id, true);
-    await expect(exporting).rejects.toThrow(name === 'rejection' ? 'journal transport rejected' : 'journal refused');
-    expect(journal).toHaveBeenCalledTimes(1);
-    expect(h.taskLifecycle.active('s1')).toBeUndefined();
-    expect(h.registry.get('s1')).toBeUndefined();
-    expect(h.sent.map((command) => command.type)).toEqual(['append_workflow_entry']);
-    expect(h.sent[0]).toMatchObject({
-      type: 'append_workflow_entry', customType: 'workflow_state',
-      data: { stepId: 'report', action: 'report_exported', title: 'journal failure', path: join(h.dataDir, 'report.docx') },
-    });
+  { name: 'rejection', response: () => Promise.reject(new Error('journal transport rejected')) },
+  { name: 'success false', response: () => Promise.resolve({ success: false, error: 'journal refused' }) },
+])('R8 B5 append $name is error-store only: export succeeds, task stays active, journal has no path', async ({ response }) => {
+  const h = await exportRuntime();
+  const target = join(h.rt.chatSessions.get('s1')!.workspacePath!, 'journal-failure.docx');
+  vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: target } as any);
+  const journal = vi.fn(response);
+  h.client.send.mockImplementation(async (command: any) => {
+    h.sent.push(command);
+    if (command.type === 'append_workflow_entry') return journal();
+    return { success: true };
   });
-
-  it('R8 runtime round3 B5 stale export journal failure cannot revoke a replacement task', async () => {
-    const h = await exportRuntime();
-    randomUUIDControl.setSequence(['R8-B5-SAME-TASK', 'R8-B5-OLD-PROPOSAL']);
-    const stale = Promise.resolve(h.handlers.get('sparkii:requestExportReport')!(null, 's1', {
-      title: '旧导出', path: join(h.dataDir, 'old-same-task.docx'),
-    }));
-    await waitUntil(() => h.approvalEvents.length === 1);
-    const oldProposal = h.approvalEvents[0];
-    const oldTask = h.taskLifecycle.active('s1');
-    expect(oldTask?.taskId).toBe('task-R8-B5-SAME-TASK');
-    const journalGate = deferred();
-    h.client.send.mockImplementation(async (command: any) => {
-      h.sent.push(command);
-      if (command.type === 'append_workflow_entry') {
-        await journalGate.promise;
-        throw new Error('stale journal rejected');
-      }
-      return { success: true };
-    });
-    await h.handlers.get('sparkii:decideApproval')!(null, oldProposal.id, true);
-    await waitUntil(() => h.sent.some((command) => command.type === 'append_workflow_entry'));
-
-    randomUUIDControl.setSequence(['R8-B5-REPLACEMENT-TASK', 'R8-B5-REPLACEMENT-PROPOSAL']);
-    const replacing = Promise.resolve(h.handlers.get('sparkii:requestExportReport')!(null, 's1', { title: '替代导出' }));
-    await waitUntil(() => h.approvalEvents.some((proposal) => proposal.id === 'R8-B5-REPLACEMENT-PROPOSAL'));
-    const replacementProposal = h.approvalEvents.find((proposal) => proposal.id === 'R8-B5-REPLACEMENT-PROPOSAL')!;
-    const replacementTask = h.taskLifecycle.active('s1');
-    expect(replacementTask?.taskId).not.toBe(oldTask?.taskId);
-    const replacementLease = h.rt.pool.getBinding('s1')?.lease;
-    const commands = h.sent.map((command) => command.type);
-    expect(commands).toEqual(['append_workflow_entry']);
-    journalGate.resolve();
-
-    await expect(stale).rejects.toThrow('stale journal rejected');
-    expect(h.taskLifecycle.active('s1')?.taskId).toBe(replacementTask?.taskId);
-    expect(h.registry.get('s1')?.taskId).toBe(replacementTask?.taskId);
-    expect(h.sent.map((command) => command.type)).toEqual(commands);
-    expect(h.rt.pool.getBinding('s1')?.lease).toBe(replacementLease);
-    await h.handlers.get('sparkii:decideApproval')!(null, replacementProposal.id, false);
-    await expect(replacing).resolves.toEqual({ ok: true, approved: false });
+  const exporting = Promise.resolve(h.handlers.get('sparkii:requestExportReport')!(null, 's1', {
+    title: 'journal failure', path: join(h.dataDir, 'report.docx'),
+  }));
+  await waitUntil(() => h.approvalEvents.length === 1);
+  await h.handlers.get('sparkii:decideApproval')!(null, h.approvalEvents[0]!.id, true);
+  await expect(exporting).resolves.toEqual({ ok: true, approved: true });
+  await waitUntil(() => h.sent.some((command) => command.type === 'append_workflow_entry'));
+  expect(journal).toHaveBeenCalledTimes(1);
+  expect(h.sent[0]).toMatchObject({
+    type: 'append_workflow_entry', customType: 'workflow_state',
+    data: { stepId: 'report', action: 'report_exported', title: 'journal failure' },
   });
+  expect((h.sent[0] as any).data.path).toBeUndefined();
+  expect((await stat(target)).size).toBeGreaterThan(0);
+  expect(h.taskLifecycle.active('s1')).toBeTruthy();
+});
 
-  it('R8 runtime round3 B5 export rejects when its binding changes during the journal await', async () => {
-    const h = await exportRuntime();
-    const journalGate = deferred();
-    let deferJournal = true;
-    h.client.send.mockImplementation(async (command: any) => {
-      h.sent.push(command);
-      if (deferJournal && command.type === 'append_workflow_entry') await journalGate.promise;
-      return { success: true };
-    });
-    const exporting = Promise.resolve(h.handlers.get('sparkii:requestExportReport')!(null, 's1', {
-      title: 'rebound export', path: join(h.dataDir, 'rebound.docx'),
-    }));
-    await waitUntil(() => h.approvalEvents.length === 1);
-    await h.handlers.get('sparkii:decideApproval')!(null, h.approvalEvents[0].id, true);
-    await waitUntil(() => h.sent.some((command) => command.type === 'append_workflow_entry'));
-    deferJournal = false;
-    const replacement = await replaceBinding(h.rt);
-    const commands = h.sent.map((command) => command.type);
-    expect(commands).toEqual(['append_workflow_entry']);
-    journalGate.resolve();
-
-    await expect(exporting).rejects.toThrow('session s1 is no longer bound');
-    expect(h.taskLifecycle.active('s1')).toBeUndefined();
-    expect(h.sent.map((command) => command.type)).toEqual(commands);
-    expect(h.rt.pool.getBinding('s1')).toEqual({ client: h.client, lease: replacement.replacementLease });
+  it('R8 B5 stale journal failure keeps replacement binding and resolves success without path', async () => {
+  const h = await exportRuntime();
+  const target = join(h.rt.chatSessions.get('s1')!.workspacePath!, 'old-same-task.docx');
+  vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: target } as any);
+  const journalGate = deferred();
+  h.client.send.mockImplementation(async (command: any) => {
+    h.sent.push(command);
+    if (command.type === 'append_workflow_entry') {
+      await journalGate.promise;
+      throw new Error('stale journal rejected');
+    }
+    return { success: true };
   });
+  const stale = Promise.resolve(h.handlers.get('sparkii:requestExportReport')!(null, 's1', {
+    title: '旧导出', path: join(h.dataDir, 'old-same-task.docx'),
+  }));
+  await waitUntil(() => h.approvalEvents.length === 1);
+  await h.handlers.get('sparkii:decideApproval')!(null, h.approvalEvents[0]!.id, true);
+  await waitUntil(() => h.sent.some((command) => command.type === 'append_workflow_entry'));
+  const replacement = await replaceBinding(h.rt);
+  journalGate.resolve();
+  await expect(stale).resolves.toEqual({ ok: true, approved: true });
+  expect(h.rt.pool.getBinding('s1')).toEqual({ client: h.client, lease: replacement.replacementLease });
+  expect((h.sent[0] as any).data.path).toBeUndefined();
+});
+
+  it('R8 B5 binding changes during journal await still resolves success without revoking replacement', async () => {
+  const h = await exportRuntime();
+  const target = join(h.rt.chatSessions.get('s1')!.workspacePath!, 'rebound.docx');
+  vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: target } as any);
+  const journalGate = deferred();
+  let deferJournal = true;
+  h.client.send.mockImplementation(async (command: any) => {
+    h.sent.push(command);
+    if (deferJournal && command.type === 'append_workflow_entry') await journalGate.promise;
+    return { success: true };
+  });
+  const exporting = Promise.resolve(h.handlers.get('sparkii:requestExportReport')!(null, 's1', {
+    title: 'rebound export', path: join(h.dataDir, 'rebound.docx'),
+  }));
+  await waitUntil(() => h.approvalEvents.length === 1);
+  await h.handlers.get('sparkii:decideApproval')!(null, h.approvalEvents[0]!.id, true);
+  await waitUntil(() => h.sent.some((command) => command.type === 'append_workflow_entry'));
+  deferJournal = false;
+  const replacement = await replaceBinding(h.rt);
+  journalGate.resolve();
+  await expect(exporting).resolves.toEqual({ ok: true, approved: true });
+  expect(h.rt.pool.getBinding('s1')).toEqual({ client: h.client, lease: replacement.replacementLease });
+  expect((h.sent[0] as any).data.path).toBeUndefined();
+});
 });
 
 describe('approval execution canonical race regressions', () => {
@@ -10144,6 +10118,7 @@ describe('approval execution canonical race regressions', () => {
       security,
       gate,
       executor,
+      externalServices: { definitions: () => [], serviceForTool: () => undefined, setBidImporter: () => {} },
       profile: {
         dir: join(dataDir, 'profiles', 'general'),
         profile: {
@@ -10155,7 +10130,7 @@ describe('approval execution canonical race regressions', () => {
 
             },
           },
-          agent: { tools: [], prompts: { system: 'test' } },
+          agent: { tools: ['report.export'], prompts: { system: 'test' } },
         },
         router: { resolve: () => undefined },
       } as any,

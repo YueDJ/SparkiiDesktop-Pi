@@ -119,6 +119,7 @@ import {
 import type { AgentRuntime } from './agent-registry.js';
 import {
   DEFAULT_APPROVAL_TIMEOUT_MS,
+  GateError,
   hashPayload,
   isAbsolutePath,
   isSameOrDescendantPath,
@@ -167,7 +168,9 @@ import { recordToolAuditEvent } from './security/tool-audit.js';
 import { authorizeDocumentReadPaths } from './security/document-access.js';
 import { buildApprovalPreview, buildOldFileSummaryLines } from './security/approval-preview.js';
 import { createConnectorExportAudit } from './security/action-audit.js';
-import { createConnectorActionExecutor, toMainAdmissionToken, toTaskAdmissionToken, mapConnectorExportOutcome } from './security/connector-action-executor.js';
+import { createConnectorActionExecutor, buildBusinessAction, toMainAdmissionToken, toTaskAdmissionToken, mapConnectorExportOutcome } from './security/connector-action-executor.js';
+import { P0B_UNIFIED_TOOLS } from './security/p0b-rollout.js';
+import { createContractExportProposeContext } from './contract-review/propose-context.js';
 import { createExportBindSavePath } from './security/export-bind.js';
 import { validateApproval } from './security/approval-settlement.js';
 
@@ -621,7 +624,8 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       return true;
     } catch { return false; }
   };
-  const exportAudit = createConnectorExportAudit({ audit: rt.audit, actor: () => rt.subject?.userId ?? 'agent', containsValue: (v) => rt.audit.containsValue(v), platformName: process.platform, sandboxVersion: rt.security?.hostShellReport.version });
+  const auditContainsValue = (value: unknown): boolean => (typeof rt.audit.containsValue === 'function' ? rt.audit.containsValue(value) : false);
+  const exportAudit = createConnectorExportAudit({ audit: rt.audit, actor: () => rt.subject?.userId ?? 'agent', containsValue: auditContainsValue, platformName: process.platform, sandboxVersion: rt.security?.hostShellReport.version });
   const buildOldFileLines = async (canonicalPath: string, classified: ResourceRef) => buildOldFileSummaryLines(canonicalPath, classified);
   async function handleConnectorReadForUnified(
     req: ConnectorReadRequest, profileId: string, sessionId: string, assertOwner: () => void,
@@ -713,6 +717,14 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       now: Date.now,
     })
     : undefined;
+  const requestExportBindSavePath = createExportBindSavePath({
+    auditMode: 'business-proposal',
+    resolvePath: () => resolveExportPath(getWindow, process.env, (win, opts) => dialog.showSaveDialog(win as BrowserWindow, opts)),
+    authorizeTarget: (target, grant) => rt.security!.actionNormalizer.authorizeTarget(target, grant),
+    pathProbe: rt.security?.pathProbe as never,
+    buildOldFileSummaryLines: buildOldFileLines,
+    broker, gate: rt.gate, audit: exportAudit, isCurrentAdmission: isCurrentAdmissionToken,
+  });
   const connectorActionExecutor: (ConnectorActionExecutor & {
     executeConnectorAction: (action: SecurityAction, grant: TaskGrant, auth: import('@sparkii/approval').ExecutionAuthorization, audit: import('@sparkii/approval').ConnectorExportAudit, hooks: { assertOwner: () => void; hints?: import('@sparkii/agent-host').RuntimeActionHints }) => Promise<import('./security/connector-action-executor.js').ConnectorExecutionOutcome>;
     executeConnectorRead: (action: SecurityAction, grant: TaskGrant, auth: import('@sparkii/approval').ExecutionAuthorization, audit: import('@sparkii/approval').ConnectorExportAudit, hooks: { assertOwner: () => void; hints?: import('@sparkii/agent-host').RuntimeActionHints }) => Promise<import('./security/connector-action-executor.js').ConnectorExecutionOutcome>;
@@ -881,7 +893,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
           expectedRisk: p1.risk, expectedPayloadHash: p1.payloadHash,
           decision: { approvalScope: approval.choice },
           allowedScopes: ['once', 'session', 'trust-dir'],
-          audit: { containsValue: (value) => rt.audit.containsValue(value) },
+          audit: { containsValue: (value) => auditContainsValue(value) },
         });
         if (!result.ok) return null;
         return {
@@ -1177,6 +1189,24 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     subjectUserId: rt.subject?.userId ?? 'agent',
   });
   const contractExportFence = createWorkspaceFileFence(rt.security);
+  const contractBindSavePath = createExportBindSavePath({
+    auditMode: 'business-proposal',
+    resolvePath: async (context) => {
+      const raw = context && context.proposal.payload && typeof context.proposal.payload === 'object'
+        ? (context.proposal.payload as Record<string, unknown>).path : undefined;
+      return typeof raw === 'string' && raw.trim() ? raw : undefined;
+    },
+    authorizeTarget: (target, grant) => rt.security!.actionNormalizer.authorizeTarget(target, grant),
+    pathProbe: rt.security?.pathProbe as never,
+    buildOldFileSummaryLines: buildOldFileLines,
+    broker, gate: rt.gate, audit: exportAudit, isCurrentAdmission: isCurrentAdmissionToken,
+    verifyTarget: async ({ context }) => {
+      const current = rt.chatSessions.get(context.proposal.sessionId);
+      const checked = await verifyContractExportWorkspaceTarget({ payload: context.proposal.payload, currentWorkspacePath: current?.workspacePath, fence: contractExportFence });
+      if (!checked.ok) return { ok: false, error: { code: 'TARGET_DENIED', message: checked.message, ruleId: 'contract-export.target' } };
+      return { ok: true };
+    },
+  });
   // 会话列表的 project.json 标题回退：按工作区去重 + 4 路并发 + mtime 缓存。
   // 内容仍走 fenced 服务（按 sessionId），缓存只按 workspacePath 记结果。
   const resolveProjectTitles = createProjectTitleResolver({
@@ -4979,35 +5009,100 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const open = await ensureOpenSession(sessionId);
     assertOpenBinding(sessionId, open);
     ensureProcessPipe(open.slot);
-    const { grant, admission } = await startSessionTask(sessionId, open.profileId, true, () => assertCapturedBinding(sessionId, open, open.slot.client, open.lease));
-    const assertBinding = (): void => {
-      assertCapturedBinding(sessionId, open, open.slot.client, open.lease);
-      if (admission) rt.security?.taskLifecycle.assertCurrentAdmission?.(sessionId, admission);
+    const safeSummary = { ...(summary ?? {}) };
+    delete (safeSummary as Record<string, unknown>).path;
+    const capturedForStart = (): void => assertCapturedBinding(sessionId, open, open.slot.client, open.lease);
+    let grant: TaskGrant | undefined;
+    let admission: TaskAdmissionToken | undefined;
+    let revoked = false;
+    const revokeOnce = async (): Promise<void> => {
+      if (revoked || !grant) return;
+      try { await rt.security?.taskLifecycle.revokeTask(grant.taskId, 'runtime-released', admission); revoked = true; }
+      catch (e) {
+        try { rt.errors.append({ id: randomUUID(), message: `revokeTask failed: task=${grant.taskId} error=${String(e)} session=${sessionId}`, source: 'contract-export', createdAt: Date.now() }); } catch { /* best effort */ }
+      }
     };
-    assertBinding();
+    const assertBinding = (): void => {
+      capturedForStart();
+      if (admission) rt.security?.taskLifecycle.assertCurrentAdmission(sessionId, admission);
+      if (grant?.taskId) rt.security?.taskLifecycle.assertOwner(sessionId, { taskId: grant.taskId, ...(admission ? { admission } : {}) });
+    };
+    const emitError = (message: string, extra: Record<string, unknown> = {}) => {
+      try { rt.errors.append({ id: randomUUID(), message, source: 'contract-export', createdAt: Date.now(), ...extra }); } catch { /* best effort */ }
+    };
+    const block = (proposalId: string, detail: string) => exportAudit.businessProvenance({ type: 'execution.blocked', proposalId, toolName: 'report.export', sessionId, detail }).catch(() => {});
+    const fail = async (code: string, message: string, detail: string, proposalId = '') => {
+      emitError(`${code}: ${message}`);
+      await block(proposalId, detail);
+      await revokeOnce();
+      return { ok: false, approved: false, error: { code, message } };
+    };
     try {
-      const d = await broker.route({
-        ...connectorWriteProposal('report.export', summary, {
-          requestId: randomUUID(),
-          risk: 'write',
+      let started: { grant?: TaskGrant; admission?: TaskAdmissionToken } = {};
+      try {
+        started = await startSessionTask(sessionId, open.profileId, true, capturedForStart);
+      } catch {
+        return await fail('TASK_REVOKED', 'task-grant.revoked', 'task-revoked');
+      }
+      grant = started.grant;
+      admission = started.admission;
+      const committed = Boolean(grant?.taskId && admission && isCurrentAdmissionToken(sessionId, toMainAdmissionToken(admission)));
+      if (!committed) return await fail('TASK_REVOKED', 'task-grant.revoked', 'task-revoked');
+      const toolPres = writeToolPresentation('report.export', safeSummary);
+      const safeLines = (toolPres.preview?.lines ?? []).map((line) => safePresentationLine(line)).filter((line): line is string => Boolean(line));
+      const summaryLine = safePresentationLine(toolPres.summary, 240) ?? '导出报告';
+      const details = safeLines.length > 0 ? safeLines : [summaryLine];
+      const presentation = { summary: summaryLine, details };
+      const submission = {
+        ...connectorWriteProposal('report.export', safeSummary, {
+          requestId: randomUUID(), risk: 'write', memoryEligible: null, presentation,
         }),
-        auditMode: 'business-proposal',
-      }, { sessionId, profileId: open.profileId, taskId: grant?.taskId, admission }, assertBinding);
+        auditMode: 'business-proposal' as const,
+      };
+      const d = await broker.route(submission, {
+        sessionId, profileId: open.profileId, taskId: grant!.taskId, proposalTaskId: grant!.taskId,
+        admission,
+      }, assertBinding);
       assertBinding();
-      if (d.approved) {
-        assertBinding();
+      if (d.code === 'PRIVACY_REDACTED') return await fail('PRIVACY_REDACTED', 'privacy.redacted', 'privacy-redacted', typeof d.proposalId === 'string' ? d.proposalId : '');
+      if (d.code === 'TASK_REVOKED') return await fail('TASK_REVOKED', 'task-grant.revoked', 'task-revoked', typeof d.proposalId === 'string' ? d.proposalId : '');
+      if (!d.approved) {
+        const code = d.status === 'expired' ? 'EXPORT_APPROVAL_EXPIRED' : 'EXPORT_DENIED';
+        return await fail(code, d.status === 'expired' ? 'approval expired' : 'export denied', d.cancelReason ?? d.status, typeof d.proposalId === 'string' ? d.proposalId : '');
+      }
+      const pid = d.proposalId;
+      if (typeof pid !== 'string' || pid.length === 0) return await fail('APPROVAL_INVALIDATED', 'approval.invalidated', 'approval.invalidated');
+      const proposal = rt.gate.get(pid);
+      if (!proposal || !rt.gate.isApprovedExecutable(proposal)) return await fail('APPROVAL_INVALIDATED', 'approval.invalidated', 'approval.invalidated', pid);
+      if (!connectorActionExecutor) return await fail('TASK_REVOKED', 'task-grant.revoked', 'task-revoked', pid);
+      const mainAdmission = toMainAdmissionToken(admission!);
+      const result = await connectorActionExecutor.executeApprovedExport({
+        proposal, action: buildBusinessAction(proposal, grant!), grant: grant!, admission: mainAdmission,
+        auditMode: 'business-proposal', audit: exportAudit, state: executionStatePort,
+        assertOwner: assertBinding, bindSavePath: requestExportBindSavePath,
+      });
+      if (!result.ok) {
+        await revokeOnce();
+        emitError(`report.export failed: ${result.error.code} proposal=${result.canonicalProposalId ?? ''}`);
+        return { ok: false, approved: false, error: { code: result.error.code, message: result.error.message } };
+      }
+      try { assertBinding(); }
+      catch (e) {
+        emitError(`post-export binding inactive: session=${sessionId} error=${String(e)} proposal=${result.canonicalProposalId} path=${result.path}`);
+      }
+      try {
         const resp = await open.slot.client.send({
-          type: 'append_workflow_entry',
-          customType: 'workflow_state',
-          data: { stepId: 'report', action: 'report_exported', at: new Date().toISOString(), ...summary },
+          type: 'append_workflow_entry', customType: 'workflow_state',
+          data: { stepId: 'report', action: 'report_exported', at: new Date().toISOString(), ...safeSummary },
         });
-        assertBinding();
         if (!resp.success) throw new Error(resp.error ?? 'append workflow_state failed');
+      } catch (e) {
+        try { rt.errors.append({ id: randomUUID(), message: `append report_exported failed: session=${sessionId} error=${String(e)} proposal=${result.canonicalProposalId} path=${result.path}`, source: 'contract-export', createdAt: Date.now() }); } catch { /* best effort */ }
       }
       if (!hasCurrentWorkflowRun(sessionId)) scheduleIdleRelease(sessionId);
-      return { ok: true, approved: d.approved };
+      return { ok: true, approved: true };
     } catch (error) {
-      if (grant) await rt.security?.taskLifecycle.revokeTask(grant.taskId, 'runtime-released', admission);
+      await revokeOnce();
       throw error;
     }
   });
@@ -5586,6 +5681,10 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     return { ok: false, message: checked.error.message };
   }
 
+  const isDeclaredToolForProfile = (profileId: string, toolName: string): boolean => {
+    try { return rt.agentOf(profileId).tools.some((tool) => tool.toLowerCase() === toolName.toLowerCase()); }
+    catch { return false; }
+  };
   ipcMain.handle('sparkii:decideApproval', async (
     _e,
     id: string,
@@ -5614,31 +5713,47 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       try {
         broker.assertOwner(id);
       } catch (error) {
+        let failed: Proposal | undefined;
+        let gateAuditFailed = false;
+        try {
+          failed = await rt.gate.failApprovedExecution(out, 'task-revoked');
+        } catch (e) {
+          if (e instanceof GateError && e.code === 'AUDIT_FAILED') {
+            gateAuditFailed = true;
+            try { rt.errors.append({ id: randomUUID(), message: `failApprovedExecution audit failed: proposal=${out.id} session=${out.sessionId} code=AUDIT_FAILED`, source: 'gate', createdAt: Date.now() }); } catch { /* best effort */ }
+          } else throw e;
+        }
         const message = error instanceof Error ? error.message : String(error);
-        out = { ...out, execution: { ok: false, error: message } };
-        broker.decide(out.id, { approved: false, status: 'denied' });
-        return out;
+        const next = failed ?? out;
+        next.execution = { ok: false, error: message };
+        broker.decide(out.id, {
+          approved: false, status: 'denied', cancelReason: 'owner-inactive',
+          code: gateAuditFailed ? 'AUDIT_FAILED' : 'TASK_REVOKED',
+          ruleId: gateAuditFailed ? 'audit.failed' : 'task-grant.revoked',
+          reason: gateAuditFailed ? 'audit failure after owner inactive' : 'owner inactive after approval',
+        });
+        return next;
       }
     }
-    let result: unknown;
-    let executionBlocked = false;
-    if (
-      out.status === 'approved'
+    const legacyEligible = out.status === 'approved'
       && out.executionMode !== 'caller'
       && out.toolName !== 'workflow.approval'
-    ) {
+      && out.auditMode !== 'business-proposal'
+      && out.auditMode !== 'engine-action'
+      && !P0B_UNIFIED_TOOLS.has(out.toolName)
+      && isDeclaredToolForProfile(out.profileId, out.toolName);
+    if (legacyEligible) {
+      let result: unknown;
+      let executionBlocked = false;
       if (out.toolName === 'report.export') {
         const payload = (out.payload ?? {}) as Record<string, unknown>;
         const suggested = typeof payload.path === 'string' && payload.path.trim() ? payload.path : undefined;
         const path = suggested ?? await resolveExportPath(getWindow, process.env, (win, opts) =>
-          dialog.showSaveDialog(win as BrowserWindow, opts),
-        );
+          dialog.showSaveDialog(win as BrowserWindow, opts));
         broker.assertOwner(id);
         if (path) {
           const canonical = approvedProposalForExecution(rt, out.id, out);
-          const updated = canonical
-            ? rt.gate.updateApprovedPayload(canonical, { ...payload, path })
-            : undefined;
+          const updated = canonical ? rt.gate.updateApprovedPayload(canonical, { ...payload, path }) : undefined;
           if (!updated) {
             executionBlocked = true;
             out = rt.gate.get(out.id) ?? out;
@@ -5650,120 +5765,69 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
           out.execution = { ok: false, error: 'export path canceled' };
         }
       }
-      if (
-        !executionBlocked
-        && out.toolName === 'report.export'
-        && out.payload
-        && typeof out.payload === 'object'
-        && (out.payload as Record<string, unknown>).contractReview
-      ) {
+      if (!executionBlocked && out.toolName === 'report.export' && out.payload
+        && typeof out.payload === 'object' && (out.payload as Record<string, unknown>).contractReview) {
         const currentSession = rt.chatSessions.get(out.sessionId);
-        const targetCheck = await verifyContractExportWorkspaceTarget({
-          payload: out.payload,
-          currentWorkspacePath: currentSession?.workspacePath,
-          fence: contractExportFence,
-        });
+        const targetCheck = await verifyContractExportWorkspaceTarget({ payload: out.payload, currentWorkspacePath: currentSession?.workspacePath, fence: contractExportFence });
         if (!targetCheck.ok) {
           executionBlocked = true;
           out = { ...out, execution: { ok: false, error: targetCheck.message } };
-          await rt.audit.append({
-            actor: rt.subject.userId,
-            action: 'execution.blocked',
-            resource: out.toolName,
-            sessionId: out.sessionId,
-            decision: 'denied',
-            payloadSummary: targetCheck.code,
-            payloadHash: out.payloadHash,
-          });
+          await rt.audit.append({ actor: rt.subject.userId, action: 'execution.blocked', resource: out.toolName, sessionId: out.sessionId, decision: 'denied', payloadSummary: targetCheck.code, payloadHash: out.payloadHash });
         }
       }
       if (!executionBlocked && out.execution?.error !== 'export path canceled') {
         broker.assertOwner(id);
         if (rt.security) {
-          let grant: TaskGrant | undefined;
-          let action: SecurityAction | undefined;
+          let legacyGrant: TaskGrant | undefined;
+          let legacyAction: SecurityAction | undefined;
           try {
             if (!expectedTaskId) throw new Error('approval has no owning task');
-            grant = rt.security.taskLifecycle.assertActive(out.sessionId, expectedTaskId);
+            legacyGrant = rt.security.taskLifecycle.assertActive(out.sessionId, expectedTaskId);
             broker.assertOwner(id);
-            action = {
-              id: out.id,
-              subjectId: rt.subject.userId,
-              taskId: grant.taskId,
-              sessionId: out.sessionId,
-              agentId: grant.agentId,
-              profileId: out.profileId,
-              toolName: out.toolName,
-              capability: 'connector.invoke',
-              approvalClass: 'human_required',
-              resources: [{
-                kind: 'connector',
-                value: out.toolName,
-                scope: 'external',
-              }],
-              payload: out.payload,
-              payloadHash: out.payloadHash,
-              risk: out.risk,
-              reason: out.summary,
+            legacyAction = {
+              id: out.id, subjectId: rt.subject.userId, taskId: legacyGrant.taskId, sessionId: out.sessionId,
+              agentId: legacyGrant.agentId, profileId: out.profileId, toolName: out.toolName,
+              capability: 'connector.invoke', approvalClass: 'human_required',
+              resources: [{ kind: 'connector', value: out.toolName, scope: 'external' }],
+              payload: out.payload, payloadHash: out.payloadHash, risk: out.risk, reason: out.summary,
               externalEffect: 'connector',
             };
-            const lease = rt.security.capabilityGateway.issue(action, grant);
+            const lease = rt.security.capabilityGateway.issue(legacyAction, legacyGrant);
             await rt.audit.append({
-              actor: rt.subject.userId,
-              action: 'gateway.lease-issued',
-              resource: out.toolName,
-              payloadSummary: lease.fingerprint,
-              sessionId: out.sessionId,
-              taskId: action.taskId,
-              actionId: action.id,
-              ruleId: 'gateway.lease',
-              capability: action.capability,
-              payloadHash: action.payloadHash,
-              platform: process.platform,
-              sandboxVersion: rt.security.hostShellReport.version,
-              decision: 'approved',
+              actor: rt.subject.userId, action: 'gateway.lease-issued', resource: out.toolName,
+              payloadSummary: lease.fingerprint, sessionId: out.sessionId, taskId: legacyAction.taskId,
+              actionId: legacyAction.id, ruleId: 'gateway.lease', capability: legacyAction.capability,
+              payloadHash: legacyAction.payloadHash, platform: process.platform,
+              sandboxVersion: rt.security.hostShellReport.version, decision: 'approved',
             });
             broker.assertOwner(id);
             rt.security.taskLifecycle.assertActive(out.sessionId, expectedTaskId);
             const canonical = approvedProposalForExecution(rt, out.id, out);
-            if (!canonical || !proposalMatchesConnectorAction(canonical, action)) {
+            if (!canonical || !proposalMatchesConnectorAction(canonical, legacyAction)) {
               throw new Error('approval invalidated before gateway execution');
             }
             out = canonical;
-            out = await rt.security.capabilityGateway.execute(
-              action,
-              lease.id,
-              grant,
-              async () => {
-                broker.assertOwner(id);
-                rt.security?.taskLifecycle.assertActive(out.sessionId, expectedTaskId);
-                const current = approvedProposalForExecution(rt, out.id, out);
-                if (!current || !action || !proposalMatchesConnectorAction(current, action)) {
-                  throw new Error('approval invalidated before connector execution');
-                }
-                const target = await guardApprovedExternalTarget(current);
-                if (!target.ok) throw new Error(target.message);
-                return rt.executor.execute(current, { actor: rt.subject.userId });
-              },
-            );
+            out = await rt.security.capabilityGateway.execute(legacyAction, lease.id, legacyGrant, async () => {
+              broker.assertOwner(id);
+              rt.security?.taskLifecycle.assertActive(out.sessionId, expectedTaskId);
+              const current = approvedProposalForExecution(rt, out.id, out);
+              if (!current || !proposalMatchesConnectorAction(current, legacyAction!)) {
+                throw new Error('approval invalidated before connector execution');
+              }
+              const target = await guardApprovedExternalTarget(current);
+              if (!target.ok) throw new Error(target.message);
+              return rt.executor.execute(current, { actor: rt.subject.userId });
+            });
             result = out.execution?.result;
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             out.execution = { ok: false, error: message };
             await rt.audit.append({
-              actor: rt.subject.userId,
-              action: 'gateway.execution-blocked',
-              resource: out.toolName,
-              payloadSummary: message,
-              sessionId: out.sessionId,
-              taskId: grant?.taskId,
-              actionId: action?.id,
-              ruleId: 'gateway.execution-blocked',
-              capability: action?.capability,
-              payloadHash: action?.payloadHash,
-              platform: process.platform,
-              sandboxVersion: rt.security.hostShellReport.version,
-              decision: 'failed',
+              actor: rt.subject.userId, action: 'gateway.execution-blocked', resource: out.toolName,
+              payloadSummary: message, sessionId: out.sessionId, taskId: legacyGrant?.taskId,
+              actionId: legacyAction?.id, ruleId: 'gateway.execution-blocked', capability: legacyAction?.capability,
+              payloadHash: legacyAction?.payloadHash, platform: process.platform,
+              sandboxVersion: rt.security?.hostShellReport.version, decision: 'failed',
             });
           }
         } else {
@@ -5783,18 +5847,28 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
           }
         }
       }
+      const current = rt.gate.get(out.id);
+      const legacyOk = !executionBlocked && out.execution?.ok !== false
+        && Boolean(current && !current.privacyRedacted && (current.status === 'approved' || current.status === 'executed'));
+      broker.decide(out.id, {
+        approved: legacyOk,
+        status: legacyOk ? out.status : current?.privacyRedacted ? 'denied' : 'failed',
+        result: legacyOk ? result : undefined,
+        ...(approvalScope ? { approvalScope } : {}),
+      });
+      return legacyOk ? out : current;
     }
-    const current = rt.gate.get(out.id);
-    const executionOk = !executionBlocked && out.execution?.ok !== false
-      && Boolean(current && !current.privacyRedacted && (current.status === 'approved' || current.status === 'executed'));
+    if (out.status === 'approved') {
+      broker.decide(out.id, { approved: true, status: out.status, ...(approvalScope ? { approvalScope } : {}) });
+      return out;
+    }
     broker.decide(out.id, {
-      approved: executionOk,
-      status: executionOk ? out.status : current?.privacyRedacted ? 'denied' : 'failed',
-      result: executionOk ? result : undefined,
+      approved: false, status: 'denied', cancelReason: 'user-denied',
       ...(approvalScope ? { approvalScope } : {}),
     });
-    return executionOk ? out : current;
+    return out;
   });
+
   // 审计查询：`limit` / `cursor` 都不传时保持旧契约（完整数组，导出与旧调用方依赖它）。
   //
   // 带分页参数时，**所有维度都下推到 SQL**：筛选、事件类型、结果、会话归属、游标分页。
@@ -6474,6 +6548,11 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         }
       },
     };
+    const failClosedConnectorExecutor: ConnectorActionExecutor = {
+      async executeApprovedExport() {
+        return { ok: false, error: { code: 'TASK_REVOKED', message: 'security executor unavailable', ruleId: 'platform.security-unavailable' }, kind: 'task-revoked', audited: false };
+      },
+    };
     const contractExportService = new ContractExportService({
       dataDir: rt.dataDir,
       resolveUserKey: () => rt.contractConfig!.getState().userKey,
@@ -6482,35 +6561,25 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         return rec ? { id: rec.id, profileId: rec.profileId, workspacePath: rec.workspacePath } : undefined;
       },
       fence: contractExportFence,
+      connectorExecutor: connectorActionExecutor ?? failClosedConnectorExecutor,
+      audit: exportAudit,
+      bindSavePath: contractBindSavePath,
       loadStructure: async (meta) => {
         const documentPath = typeof meta?.document?.path === 'string' ? meta.document.path : '';
         if (!documentPath) return null;
         const parsed = await parseDocument(documentPath, { includeStructure: true });
         return parsed.structure ?? null;
       },
-      propose: async (input) => {
-        const rec = rt.chatSessions.get(input.sessionId);
-        if (!rec) return { approved: false, status: 'denied', proposalId: input.request.requestId };
-        let started: { grant?: TaskGrant; admission?: TaskAdmissionToken } = {};
-        try {
-          started = await startSessionTask(input.sessionId, rec.profileId, true);
-        } catch {
-          return { approved: false, status: 'denied', proposalId: input.request.requestId };
-        }
-        try {
-          const decision = await broker.route({ ...input.request, auditMode: 'business-proposal' }, {
-            sessionId: input.sessionId,
-            profileId: rec.profileId,
-            taskId: started.grant?.taskId,
-            admission: started.admission,
-          });
-          return decision;
-        } finally {
-          if (started.grant) {
-            await rt.security?.taskLifecycle.revokeTask(started.grant.taskId, 'runtime-released', started.admission);
-          }
-        }
-      },
+      propose: createContractExportProposeContext({
+        rt: rt as never,
+        broker,
+        startSessionTask,
+        captureRuntimeBinding,
+        isCurrentAdmissionToken,
+        toMainAdmissionToken,
+        buildBusinessAction,
+        executionStatePort,
+      }),
       recordSessionEntry: async (sessionId, customType, data) => {
         try {
           const open = openSessions.get(sessionId);

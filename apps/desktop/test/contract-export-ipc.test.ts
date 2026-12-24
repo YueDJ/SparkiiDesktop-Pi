@@ -4,6 +4,9 @@ import { dirname, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ContractExportSessionLike, ExportProposeInput } from '../electron/main/contract-review/export-service.js';
 import { ContractExportService } from '../electron/main/contract-review/export-service.js';
+import { hashPayload } from '@sparkii/approval';
+import { buildBusinessAction, toMainAdmissionToken } from '../electron/main/security/connector-action-executor.js';
+import { createConnectorExportAudit } from '../electron/main/security/action-audit.js';
 import { registerContractExportIpc } from '../electron/main/contract-review/export-ipc.js';
 import { CONTRACT_IPC_CHANNELS } from '../shared/contract-review/types-config.js';
 import {
@@ -79,6 +82,14 @@ async function setupIpc(opts: { userKey?: string; sessionId?: string } = {}) {
   await writeReviewFiles({ dataDir, userKey, sessionId, result, decisions });
   const events: string[] = [];
   const sessionRef: ContractExportSessionLike = { id: sessionId, profileId: 'contract-review', workspacePath: workspace };
+  const makeProposal = (input: ExportProposeInput) => {
+    const payload = input.request.payload as Record<string, unknown>;
+    const p = { id: 'proposal-1', requestId: input.request.requestId, profileId: input.profileId, sessionId: input.sessionId, taskId: 'task-1', toolName: 'report.export', targetSystem: 'report', summary: '导出', payload, payloadHash: hashPayload(payload), risk: 'write', executionMode: 'proposal', auditMode: 'business-proposal', status: 'approved', createdAt: Date.now() } as any;
+    const grant = { taskId: 'task-1', sessionId: input.sessionId, agentId: 'contract-review', profileId: input.profileId, actorId: 'admin', workspaceRoot: input.workspaceRoot, scratchRoot: '/tmp', inputRoots: [], networkDomains: [], externalCapabilities: [], planMode: 'execute', permissionMode: 'ask', unattended: false, createdAt: 1, expiresAt: 9_999_999_999_999, workspaceIdentity: 'ws' } as any;
+    return { proposal: p, action: buildBusinessAction(p, grant), grant };
+  };
+  const fakeExportAudit = createConnectorExportAudit({ audit: { append: async () => ({}) }, actor: () => 'admin', containsValue: () => false });
+  const fakeBindSavePath = vi.fn(async () => ({ ok: false as const, error: { code: 'EXPORT_PATH_CANCELED' as const, message: 'contract export does not use save dialog', ruleId: 'report.export.path-canceled' }, kind: 'post-approval-cancel' as const, audited: false }));
   const service = new ContractExportService({
     dataDir,
     resolveUserKey: () => userKey,
@@ -86,14 +97,24 @@ async function setupIpc(opts: { userKey?: string; sessionId?: string } = {}) {
     fence: makeFence(),
     propose: async (input: ExportProposeInput) => {
       events.push('propose');
-      // 模拟审批通过 + report.export 执行写盘
-      const payload = input.request.payload as Record<string, unknown>;
-      const target = String(payload.path ?? '');
-      await mkdir(dirname(target), { recursive: true });
-      await writeFile(target, Buffer.from(String(payload.content ?? ''), 'base64'));
-      events.push('write');
-      return { approved: true, status: 'executed', proposalId: 'proposal-1' };
+      const { proposal, action, grant } = makeProposal(input);
+      return {
+        decision: { approved: true, status: 'approved', proposalId: 'proposal-1' }, proposal, action, grant,
+        state: { assertExecutable: () => true, completeExecution: async () => proposal, failExecution: async () => proposal },
+        assertOwner: () => {}, admission: toMainAdmissionToken({ sessionId: input.sessionId, generation: 1 }), release: vi.fn(async () => {}),
+      };
     },
+    connectorExecutor: {
+      executeApprovedExport: async (req) => {
+        const payload = req.proposal.payload as Record<string, unknown>;
+        const target = String(payload.path ?? '');
+        await mkdir(dirname(target), { recursive: true });
+        await writeFile(target, Buffer.from(String(payload.content ?? ''), 'base64'));
+        events.push('write');
+        return { ok: true, path: target, canonicalProposalId: req.proposal.id };
+      },
+    },
+    audit: fakeExportAudit, bindSavePath: fakeBindSavePath,
     loadStructure: async () => structure,
   });
   registerContractExportIpc({ exportService: service });
@@ -152,6 +173,9 @@ describe('contract export IPC handler（权限/归属/路径穿越/固定目录�
       readSession: () => h2.sessionRef,
       fence: makeFence(),
       propose: async () => { throw new Error('must not propose'); },
+      connectorExecutor: { executeApprovedExport: async () => ({ ok: true, path: '', canonicalProposalId: 'unused' }) },
+      audit: createConnectorExportAudit({ audit: { append: async () => ({}) }, actor: () => 'admin', containsValue: () => false }),
+      bindSavePath: vi.fn(async () => ({ ok: false as const, error: { code: 'EXPORT_PATH_CANCELED' as const, message: 'unused', ruleId: 'report.export.path-canceled' }, kind: 'post-approval-cancel' as const, audited: false })),
       loadStructure: async () => makePlainStructure('x'),
     });
     registerContractExportIpc({ exportService: serviceOther });

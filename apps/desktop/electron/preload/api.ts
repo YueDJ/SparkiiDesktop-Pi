@@ -95,7 +95,7 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     setChatThinkingLevel: (sessionId, level) => invoke('setChatThinkingLevel', sessionId, level) as Promise<{ ok: boolean }>,
     setChatWorkspace: (sessionId, path) => invoke('setChatWorkspace', sessionId, path) as Promise<{ ok: boolean }>,
     updateWorkflowState: (sessionId, entry) => invoke('updateWorkflowState', sessionId, entry) as Promise<{ ok: boolean }>,
-    requestExportReport: (sessionId, summary) => invoke('requestExportReport', sessionId, summary) as Promise<{ ok: boolean; approved: boolean }>,
+    requestExportReport: (sessionId, summary) => invoke('requestExportReport', sessionId, summary) as Promise<{ ok: boolean; approved: boolean; error?: { code: string; message: string } }>,
     allocateAutoWorkspace: (agentId) => invoke('allocateAutoWorkspace', agentId) as Promise<{ workspacePath: string }>,
     chooseWorkspace: (opts) => invoke('chooseWorkspace', opts) as Promise<{ path?: string }>,
     openWorkspace: (path) => invoke('openWorkspace', path) as Promise<{ ok: boolean; error?: string }>,

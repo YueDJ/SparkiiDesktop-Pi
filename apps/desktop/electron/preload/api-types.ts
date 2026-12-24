@@ -908,7 +908,7 @@ export interface SparkiiApi {
   setChatThinkingLevel(sessionId: string, level: string | null): Promise<{ ok: boolean }>;
   setChatWorkspace(sessionId: string, path: string | null): Promise<{ ok: boolean }>;
   updateWorkflowState(sessionId: string, entry: Record<string, unknown>): Promise<{ ok: boolean }>;
-  requestExportReport(sessionId: string, summary: Record<string, unknown>): Promise<{ ok: boolean; approved: boolean }>;
+  requestExportReport(sessionId: string, summary: Record<string, unknown>): Promise<{ ok: boolean; approved: boolean; error?: { code: string; message: string } }>;
   allocateAutoWorkspace(agentId: string): Promise<{ workspacePath: string }>;
   chooseWorkspace(opts?: { defaultPath?: string }): Promise<{ path?: string }>;
   openWorkspace(path: string): Promise<{ ok: boolean; error?: string }>;

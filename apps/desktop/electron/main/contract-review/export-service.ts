@@ -13,8 +13,18 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
-import { connectorWriteProposal } from '@sparkii/agent-host';
-import type { ProposalRequest } from '@sparkii/approval';
+import { connectorWriteProposal, safePresentationLine } from '@sparkii/agent-host';
+import type {
+  ConnectorActionExecutor,
+  ConnectorExecutionStatePort,
+  ConnectorExportAudit,
+  MainAdmissionToken,
+  Proposal,
+  ProposalRequest,
+  SecurityAction,
+  TaskGrant,
+} from '@sparkii/approval';
+import { buildBusinessAction } from '../security/connector-action-executor.js';
 import type { DocumentStructure } from '@sparkii/connectors';
 import type {
   ReviewDecisionsFile,
@@ -94,6 +104,17 @@ export interface ExportProposeInput {
   fileName: string;
 }
 
+export interface ContractExportProposeResult {
+  decision: ExportDecision;
+  proposal?: Proposal;
+  action?: SecurityAction;
+  grant?: TaskGrant;
+  state?: ConnectorExecutionStatePort;
+  assertOwner?: () => void;
+  admission?: MainAdmissionToken;
+  release?: () => Promise<void>;
+}
+
 export interface ContractExportServiceDeps {
   dataDir: string;
   /** 当前用户隔离键（W1 configService.getState().userKey）。 */
@@ -101,7 +122,10 @@ export interface ContractExportServiceDeps {
   readSession: (sessionId: string) => ContractExportSessionLike | undefined;
   fence: WorkspaceFileFence;
   /** 走现有审批门（Main 内 broker.route / report.export 提案）；测试可注入假门。 */
-  propose: (input: ExportProposeInput) => Promise<ExportDecision>;
+  propose: (input: ExportProposeInput) => Promise<ContractExportProposeResult>;
+  connectorExecutor: ConnectorActionExecutor;
+  audit: ConnectorExportAudit;
+  bindSavePath: import('@sparkii/approval').ConnectorExportRequest['bindSavePath'];
   /** 成功/失败追加 session 自定义条目 `contract_export`（best-effort）。 */
   recordSessionEntry?: (sessionId: string, customType: string, data: Record<string, unknown>) => Promise<void> | void;
   /** 解析合同 DocumentStructure（修订/清洁版需要）；缺省尝试 review 目录 structure.json。 */
@@ -598,18 +622,22 @@ export class ContractExportService {
       content: docxBuffer.toString('base64'),
       contractReview: contractReviewPayload,
     };
+    const safeSummary = safePresentationLine(presentation.summary, 240) ?? '合同导出';
+    const safeDetails = presentation.details
+      .map((line) => safePresentationLine(line, 300))
+      .filter((line): line is string => Boolean(line));
+    const safePresentation = { summary: safeSummary, details: safeDetails.length > 0 ? safeDetails : [safeSummary] };
     const proposalRequest = connectorWriteProposal('report.export', proposalArgs, {
       requestId: randomUUID(),
       risk: 'write',
-      presentation: {
-        summary: presentation.summary,
-        details: presentation.details,
-      },
+      presentation: safePresentation,
+      memoryEligible: null,
+      auditMode: 'business-proposal',
     }) as ExportProposalRequest;
 
-    let decision: ExportDecision;
+    let ctx: ContractExportProposeResult;
     try {
-      decision = await this.deps.propose({
+      ctx = await this.deps.propose({
         sessionId,
         profileId: session.profileId ?? 'contract-review',
         request: proposalRequest,
@@ -637,104 +665,73 @@ export class ContractExportService {
       return errorResult('EXPORT_FAILED', '导出失败，请稍后重试', true, kind);
     }
 
-    const proposalId = decision?.proposalId ?? proposalRequest.requestId;
-    if (!decision || !decision.approved) {
-      const status = decision?.status;
-      let code = 'EXPORT_NOT_APPROVED';
-      let message = '导出未获批准，请重试（重试会再次请求审批）';
-      let logStatus = 'denied';
-      if (status === 'expired') {
-        code = 'EXPORT_APPROVAL_EXPIRED';
-        message = '审批已过期，请重试（如审批已过期，会再次提示）';
-        logStatus = 'expired';
-      } else if (status === 'denied') {
-        code = 'EXPORT_DENIED';
-        message = '已取消导出（审批未通过），请重试';
-        logStatus = 'denied';
-      } else if (status === 'failed') {
+    if (!ctx?.decision?.approved) {
+      const status = ctx?.decision?.status;
+      let code = status === 'expired' ? 'EXPORT_APPROVAL_EXPIRED' : status === 'denied' ? 'EXPORT_DENIED' : status === 'failed' ? 'EXPORT_WRITE_FAILED' : 'EXPORT_NOT_APPROVED';
+      let message = status === 'expired' ? '审批已过期，请重试（如审批已过期，会再次提示）'
+        : status === 'denied' ? '已取消导出（审批未通过），请重试'
+        : status === 'failed' ? '导出文件写入失败，请检查工作区是否可写后重试'
+        : '导出未获批准，请重试（重试会再次请求审批）';
+      let logStatus = status === 'expired' ? 'expired' : status === 'denied' ? 'denied' : 'failed';
+      if (status === 'failed') {
         let workspaceChanged = false;
         try {
           const current = this.deps.readSession(sessionId);
-          const currentCheck = await verifyContractExportWorkspaceTarget({
-            payload: proposalArgs,
-            currentWorkspacePath: current?.workspacePath,
-            fence: this.deps.fence,
-          });
+          const currentCheck = await verifyContractExportWorkspaceTarget({ payload: proposalArgs, currentWorkspacePath: current?.workspacePath, fence: this.deps.fence });
           workspaceChanged = !currentCheck.ok && currentCheck.code === 'EXPORT_WORKSPACE_CHANGED';
-        } catch {
-          workspaceChanged = false;
-        }
+        } catch { workspaceChanged = false; }
         if (workspaceChanged) {
-          code = 'EXPORT_WORKSPACE_CHANGED';
-          message = '工作区已变更，请重新导出';
-          logStatus = 'failed';
-        } else {
-          code = 'EXPORT_WRITE_FAILED';
-          message = '导出文件写入失败，请检查工作区是否可写后重试';
-          logStatus = 'failed';
+          code = 'EXPORT_WORKSPACE_CHANGED'; message = '工作区已变更，请重新导出'; logStatus = 'failed';
         }
       }
-      const entry: ExportLogEntry = {
-        kind,
-        fileName,
-        targetPath,
-        proposalId,
-        at: this.now().toISOString(),
-        status: logStatus,
-        errorCode: code,
-        errorMessage: message,
-        resultDigest: loaded.resultDigest,
-        decisionsDigest: loaded.decisionsDigest,
-      };
-      await this.writeLog(reviewDir, reviewId, entry, sessionId);
+      await this.writeLog(reviewDir, reviewId, { kind, fileName, targetPath, proposalId: proposalRequest.requestId, at: this.now().toISOString(), status: logStatus, errorCode: code, errorMessage: message, resultDigest: loaded.resultDigest, decisionsDigest: loaded.decisionsDigest }, sessionId);
       return errorResult(code, message, true, kind);
     }
-
-    // 审批执行完成：确认目标文件确实已落盘（不信任半成品/无文件）。
-    try {
-      const written = await stat(targetPath);
-      if (!written.isFile()) throw new Error('not a file');
-      if (written.size !== docxBuffer.length) throw new Error('size mismatch');
-    } catch {
-      const entry: ExportLogEntry = {
-        kind,
-        fileName,
-        targetPath,
-        proposalId,
-        at: this.now().toISOString(),
-        status: 'failed',
-        errorCode: 'EXPORT_WRITE_FAILED',
-        errorMessage: '导出文件写入失败，请检查工作区是否可写后重试',
-        resultDigest: loaded.resultDigest,
-        decisionsDigest: loaded.decisionsDigest,
-      };
-      await this.writeLog(reviewDir, reviewId, entry, sessionId);
-      return errorResult('EXPORT_WRITE_FAILED', '导出文件写入失败，请检查工作区是否可写后重试', true, kind);
+    const { proposal, action, grant, state, assertOwner, admission, release } = ctx;
+    if (!proposal || !grant || !state || !assertOwner || !admission || !release) {
+      try { await release?.(); } catch { /* best effort */ }
+      return errorResult('EXPORT_FAILED', '导出失败（TASK_REVOKED），请稍后重试', true, kind);
     }
-
-    const digest = sha256Hex(docxBuffer);
-    const entry: ExportLogEntry = {
-      kind,
-      fileName,
-      targetPath,
-      proposalId,
-      approvedAt: this.now().toISOString(),
-      at: this.now().toISOString(),
-      size: docxBuffer.length,
-      sha256: digest,
-      resultDigest: loaded.resultDigest,
-      decisionsDigest: loaded.decisionsDigest,
-      status: 'succeeded',
-      ...(warnings.length ? { warnings } : {}),
-    };
-    await this.writeLog(reviewDir, reviewId, entry, sessionId);
-    const result: ContractExportResult = {
-      ok: true,
-      kind,
-      fileName,
-      targetPath,
-      ...(warnings.length ? { warnings } : {}),
-    };
-    return result;
+    try {
+      const result = await this.deps.connectorExecutor.executeApprovedExport({
+        proposal, action: action ?? buildBusinessAction(proposal, grant), grant, admission,
+        auditMode: 'business-proposal', audit: this.deps.audit, state, assertOwner, bindSavePath: this.deps.bindSavePath,
+      });
+      if (!result.ok) {
+        let mapped: { code: string; retryable: boolean };
+        if (result.error.code === 'EXPORT_PATH_CANCELED' || result.error.code === 'EXPORT_HIGH_RISK_DENIED' || result.error.code === 'EXPORT_OVERWRITE_CANCELLED') {
+          mapped = { code: 'EXPORT_DENIED', retryable: true };
+        } else if (result.error.code === 'TARGET_DENIED' || result.error.code === 'TARGET_CHANGED') {
+          let workspaceChanged = false;
+          try {
+            const current = this.deps.readSession(sessionId);
+            const currentCheck = await verifyContractExportWorkspaceTarget({ payload: proposalArgs, currentWorkspacePath: current?.workspacePath, fence: this.deps.fence });
+            workspaceChanged = !currentCheck.ok && currentCheck.code === 'EXPORT_WORKSPACE_CHANGED';
+          } catch { workspaceChanged = false; }
+          mapped = { code: workspaceChanged ? 'EXPORT_WORKSPACE_CHANGED' : 'EXPORT_TARGET_INVALID', retryable: false };
+        } else if (result.error.code === 'BACKUP_FAILED' || result.error.code === 'ATOMIC_WRITE_FAILED' || result.error.code === 'IO_FAILED') {
+          mapped = { code: 'EXPORT_WRITE_FAILED', retryable: true };
+        } else {
+          mapped = { code: 'EXPORT_FAILED', retryable: true };
+        }
+        const humanMessage = mapped.code === 'EXPORT_DENIED' ? '已取消导出（审批未通过），请重试'
+          : mapped.code === 'EXPORT_WORKSPACE_CHANGED' ? '工作区已变更，请重新导出'
+          : mapped.code === 'EXPORT_WRITE_FAILED' ? '导出文件写入失败，请检查工作区是否可写后重试'
+          : mapped.code === 'EXPORT_TARGET_INVALID' ? '导出目标无效，请重新导出'
+          : '导出失败，请稍后重试';
+        await this.writeLog(reviewDir, reviewId, { kind, fileName, targetPath, proposalId: result.canonicalProposalId ?? proposalRequest.requestId, at: this.now().toISOString(), status: mapped.code === 'EXPORT_DENIED' ? 'denied' : 'failed', errorCode: mapped.code, errorMessage: humanMessage, resultDigest: loaded.resultDigest, decisionsDigest: loaded.decisionsDigest }, sessionId);
+        return errorResult(mapped.code, humanMessage, mapped.retryable, kind);
+      }
+      const written = await stat(result.path);
+      if (!written.isFile() || written.size !== docxBuffer.length) {
+        await this.writeLog(reviewDir, reviewId, { kind, fileName, targetPath, proposalId: result.canonicalProposalId, at: this.now().toISOString(), status: 'failed', errorCode: 'EXPORT_WRITE_FAILED', errorMessage: '写入文件校验失败', resultDigest: loaded.resultDigest, decisionsDigest: loaded.decisionsDigest }, sessionId);
+        return errorResult('EXPORT_WRITE_FAILED', '导出文件写入失败，请检查工作区是否可写后重试', true, kind);
+      }
+      const digest = sha256Hex(docxBuffer);
+      await this.writeLog(reviewDir, reviewId, { kind, fileName, targetPath: result.path, proposalId: result.canonicalProposalId, approvedAt: this.now().toISOString(), at: this.now().toISOString(), size: written.size, sha256: digest, resultDigest: loaded.resultDigest, decisionsDigest: loaded.decisionsDigest, status: 'succeeded', ...(warnings.length ? { warnings } : {}) }, sessionId);
+      return { ok: true, kind, fileName, targetPath: result.path, ...(warnings.length ? { warnings } : {}) };
+    } finally {
+      await release?.();
+    }
   }
 }

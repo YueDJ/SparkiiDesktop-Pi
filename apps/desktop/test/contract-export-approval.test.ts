@@ -1,11 +1,14 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { dirname, join, resolve } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalGate, AuditStore, ConnectorExecutor } from '@sparkii/approval';
 import { Rbac } from '@sparkii/identity';
-import { reportConnector } from '@sparkii/connectors';
-import { ContractExportService, verifyContractExportWorkspaceTarget, type ContractExportSessionLike, type ExportDecision, type ExportProposeInput } from '../electron/main/contract-review/export-service.js';
+import { reportConnector, renderReportOutput } from '@sparkii/connectors';
+import type { ConnectorExecutionStatePort } from '@sparkii/approval';
+import { ContractExportService, verifyContractExportWorkspaceTarget, type ContractExportProposeResult, type ContractExportSessionLike, type ExportDecision, type ExportProposeInput } from '../electron/main/contract-review/export-service.js';
+import { buildBusinessAction, toMainAdmissionToken } from '../electron/main/security/connector-action-executor.js';
+import { createConnectorExportAudit } from '../electron/main/security/action-audit.js';
 import type { ContractExportRequest } from '../shared/contract-review/types-config.js';
 import { zipText } from './zip-entry.js';
 import {
@@ -105,7 +108,7 @@ interface HarnessOptions {
   beforeExecute?: (input: ExportProposeInput, proposalId: string) => Promise<{ ok: true } | { ok: false; message: string }> | { ok: true } | { ok: false; message: string };
 }
 
-function makeApprovalHarness(opts: HarnessOptions) {
+function makeApprovalHarness(opts: HarnessOptions, sessionId: string, profileId: string) {
   const audit = new AuditStore(join(opts.dataDir, 'audit.db'));
   audits.push(audit);
   const gate = new ApprovalGate({
@@ -114,67 +117,79 @@ function makeApprovalHarness(opts: HarnessOptions) {
     rbac: new Rbac([{ name: 'admin', pages: [], tools: [], canApprove: ['write', 'high-risk'] }]),
   });
   const executor = new ConnectorExecutor(audit);
-  const tool = reportConnector.tools.find((t) => t.name === 'report.export')!;
-  executor.register('report.export', async (args, ctx) => {
-    if (opts.failWrite) {
-      return { ok: false, error: { code: 'CONNECTOR_IO', message: '模拟写失败' } };
-    }
-    return tool.handler(args, ctx);
+  executor.register('report.export', async (args) => {
+    if (opts.failWrite) return { ok: false, error: { code: 'CONNECTOR_IO', message: '模拟写失败' } };
+    const target = String((args as any).path ?? '');
+    await mkdir(dirname(target), { recursive: true });
+    const bytes = await renderReportOutput((args ?? {}) as Record<string, unknown>);
+    await writeFile(target, bytes);
+    return { ok: true, data: { path: target } };
   });
   const proposals: Array<{ id: string; request: ExportProposeInput['request'] }> = [];
   let calls = 0;
   const modes = opts.modes ?? ['approve'];
   const events = opts.events ?? [];
-
-  const propose = async (input: ExportProposeInput): Promise<ExportDecision> => {
+  const statePort: ConnectorExecutionStatePort = {
+    assertExecutable: (p) => gate.isApprovedExecutable(p),
+    completeExecution: (p) => gate.completeApprovedExecution(p),
+    failExecution: (p, r) => gate.failApprovedExecution(p, r),
+  };
+  const exportAudit = createConnectorExportAudit({ audit, actor: () => 'admin', containsValue: (v) => audit.containsValue(v) });
+  const makeGrant = (input: ExportProposeInput) => ({
+    taskId: 'task-1', sessionId, agentId: 'contract-review', profileId, actorId: 'admin',
+    workspaceRoot: input.workspaceRoot, scratchRoot: join(opts.dataDir, 'scratch'), inputRoots: [],
+    networkDomains: [], externalCapabilities: [], planMode: 'execute', permissionMode: 'ask',
+    unattended: false, createdAt: 1, expiresAt: 9_999_999_999_999, workspaceIdentity: 'ws',
+  }) as any;
+  const emptyContext = (input: ExportProposeInput, decision: ContractExportProposeResult['decision'], proposal?: any) => ({
+    decision, proposal, action: undefined, grant: makeGrant(input), state: statePort, assertOwner: () => {},
+    admission: toMainAdmissionToken({ sessionId, generation: 1 }), release: vi.fn(async () => {}),
+  });
+  const connectorExecutor = {
+    async executeApprovedExport(req: any) {
+      events.push('executor.execute');
+      const payload = req.proposal.payload as Record<string, unknown>;
+      const targetPath = String(payload.path ?? '');
+      const executed = await executor.execute(req.proposal, { actor: 'admin' });
+      const ok = executed.status === 'executed' && executed.execution?.ok === true;
+      return ok
+        ? { ok: true as const, path: targetPath, canonicalProposalId: req.proposal.id }
+        : { ok: false as const, error: { code: 'IO_FAILED' as const, message: '导出文件写入失败，请检查工作区是否可写后重试', ruleId: 'action.execution-failed' }, kind: 'technical-failure' as const, audited: false, canonicalProposalId: req.proposal.id };
+    },
+  };
+  const propose = async (input: ExportProposeInput): Promise<ContractExportProposeResult> => {
     calls += 1;
     const attempt = calls;
     const mode = modes[Math.min(attempt - 1, modes.length - 1)]!;
     events.push('gate.submit');
-    const proposal = await gate.submit(input.request, {
-      profileId: input.profileId,
-      sessionId: input.sessionId,
-      actor: 'agent',
-    });
+    const submission = { ...input.request, auditMode: 'business-proposal' as const, executionMode: 'proposal' as const, memoryEligible: null };
+    const proposal = await gate.submit(submission as any, { profileId: input.profileId, sessionId: input.sessionId, actor: 'agent', taskId: 'task-1' } as any);
     proposals.push({ id: proposal.id, request: input.request });
     await opts.onSubmitted?.(input, proposal.id, attempt);
     if (mode === 'deny') {
       events.push('gate.decide');
-      await gate.decide(proposal.id, { userId: 'admin', roles: ['admin'] }, false, 'denied in test');
-      return { approved: false, status: 'denied', proposalId: proposal.id };
+      const denied = await gate.decide(proposal.id, { userId: 'admin', roles: ['admin'] }, false, 'denied in test');
+      return emptyContext(input, { approved: false, status: 'denied', proposalId: proposal.id }, denied);
     }
     if (mode === 'expire') {
       events.push('gate.expire');
       const expired = await gate.expire(proposal.id);
-      return { approved: false, status: expired?.status === 'expired' ? 'expired' : 'denied', proposalId: proposal.id };
+      return emptyContext(input, { approved: false, status: expired?.status === 'expired' ? 'expired' : 'denied', proposalId: proposal.id }, expired ?? proposal);
     }
     events.push('gate.decide');
     const approved = await gate.decide(proposal.id, { userId: 'admin', roles: ['admin'] }, true, 'ok');
+    const grant = makeGrant(input);
     if (opts.beforeExecute) {
       const checked = await opts.beforeExecute(input, proposal.id);
-      if (!checked.ok) {
-        return { approved: false, status: 'failed', proposalId: proposal.id };
-      }
+      if (!checked.ok) return emptyContext(input, { approved: false, status: 'failed', proposalId: proposal.id }, approved);
     }
-    events.push('executor.execute');
-    const executed = await executor.execute(approved, { actor: 'admin' });
-    const ok = executed.status === 'executed' && executed.execution?.ok === true;
     return {
-      approved: ok,
-      status: executed.status,
-      proposalId: proposal.id,
-      result: executed.execution?.result,
+      decision: { approved: true, status: 'approved', proposalId: proposal.id },
+      proposal: approved, action: buildBusinessAction(approved, grant), grant, state: statePort, assertOwner: () => {},
+      admission: toMainAdmissionToken({ sessionId, generation: 1 }), release: vi.fn(async () => {}),
     };
   };
-
-  return {
-    audit,
-    gate,
-    executor,
-    propose,
-    proposals,
-    get calls() { return calls; },
-  };
+  return { audit, gate, executor, connectorExecutor, exportAudit, propose, proposals, get calls() { return calls; } };
 }
 
 interface SetupOptions {
@@ -232,7 +247,7 @@ async function setup(opts: SetupOptions = {}) {
     events,
     onSubmitted: opts.onSubmitted,
     beforeExecute: opts.beforeExecute,
-  });
+  }, sessionId, 'contract-review');
   const sessionEntries: Array<{ sessionId: string; customType: string; data: Record<string, unknown> }> = [];
   const service = new ContractExportService({
     dataDir,
@@ -243,6 +258,11 @@ async function setup(opts: SetupOptions = {}) {
       events.push('propose');
       return harness.propose(input);
     },
+    connectorExecutor: harness.connectorExecutor,
+    audit: harness.exportAudit,
+    bindSavePath: async () => ({
+      ok: false, error: { code: 'EXPORT_PATH_CANCELED', message: 'contract export does not use save dialog', ruleId: 'report.export.path-canceled' }, kind: 'post-approval-cancel', audited: false,
+    }),
     recordSessionEntry: async (sid, customType, data) => {
       sessionEntries.push({ sessionId: sid, customType, data });
     },
@@ -428,8 +448,11 @@ describe('contract export service — approval gate, ordering, summary, audit', 
       fence: rawFence,
       propose: async () => {
         events.push('propose');
-        return { approved: true, status: 'executed' };
+        return { decision: { approved: false, status: 'denied', proposalId: 'unused' } };
       },
+      connectorExecutor: { executeApprovedExport: async () => ({ ok: true, path: '', canonicalProposalId: 'unused' }) },
+      audit: createConnectorExportAudit({ audit: h.harness.audit, actor: () => 'admin', containsValue: () => false }),
+      bindSavePath: vi.fn(async () => ({ ok: false, error: { code: 'EXPORT_PATH_CANCELED', message: 'unused', ruleId: 'report.export.path-canceled' }, kind: 'post-approval-cancel', audited: false })),
       loadStructure: async () => exportStructure(),
     });
     const result = await service.export(request());
@@ -742,4 +765,44 @@ describe('contract export service — approval failure & retry semantics', () =>
     const log = await readJson<{ entries: Array<Record<string, unknown>> }>(join(h.reviewDir, 'export-log.json'));
     expect(log.entries).toHaveLength(1);
   });
+});
+
+import { createContractExportProposeContext } from '../electron/main/contract-review/propose-context.js';
+it('contract export propose missing admission throws TASK_REVOKED and revokes once; forged shape throws INVALID_ADMISSION_TOKEN', async () => {
+  const input = { sessionId: 's1', profileId: 'contract-review', request: { requestId: 'r1', toolName: 'report.export', targetSystem: 'report', summary: '导出', payload: {}, risk: 'write' }, workspaceRoot: 'C:/ws', workspaceCanonicalRoot: 'C:/ws', targetPath: 'C:/ws/output/contract-review/a.docx', reviewId: 'rv', kind: 'opinion', fileName: 'a.docx' } as any;
+  const makeDeps = (startResult: any, current = true) => {
+    const errors: any[] = [];
+    const revokeTask = vi.fn(async () => {});
+    const broker = { route: vi.fn() };
+    const rt: any = {
+      chatSessions: { get: () => ({ id: 's1', profileId: 'contract-review', workspacePath: 'C:/ws' }) },
+      errors: { append: (rec: any) => errors.push(rec) },
+      gate: { get: vi.fn(), isApprovedExecutable: vi.fn(() => true) },
+      security: { taskLifecycle: { owner: () => undefined, assertOwner: () => {}, assertCurrentAdmission: () => {}, revokeTask } },
+    };
+    return {
+      deps: { rt, broker, startSessionTask: vi.fn(async () => startResult), captureRuntimeBinding: () => ({ assertBinding: () => {} }), isCurrentAdmissionToken: () => current, toMainAdmissionToken, buildBusinessAction, executionStatePort: { assertExecutable: () => true, completeExecution: async () => undefined, failExecution: async () => undefined } },
+      errors, revokeTask, broker,
+    };
+  };
+  const noGrant = makeDeps({});
+  await expect(createContractExportProposeContext(noGrant.deps as any)(input)).rejects.toThrow('TASK_REVOKED');
+  expect(noGrant.revokeTask).toHaveBeenCalledTimes(0);
+  const grantNoAdmission = makeDeps({ grant: { taskId: 't1', sessionId: 's1', profileId: 'contract-review', agentId: 'a1', actorId: 'u1' } });
+  await expect(createContractExportProposeContext(grantNoAdmission.deps as any)(input)).rejects.toThrow('TASK_REVOKED');
+  expect(grantNoAdmission.revokeTask).toHaveBeenCalledTimes(1);
+  expect(grantNoAdmission.revokeTask).toHaveBeenCalledWith('t1', 'runtime-released', undefined);
+  const grantAdmission = makeDeps({ grant: { taskId: 't1', sessionId: 's1', profileId: 'contract-review', agentId: 'a1', actorId: 'u1' }, admission: { sessionId: 's1', generation: 1 } }, false);
+  await expect(createContractExportProposeContext(grantAdmission.deps as any)(input)).rejects.toThrow('TASK_REVOKED');
+  expect(grantAdmission.revokeTask).toHaveBeenCalledTimes(1);
+  expect(noGrant.errors.every((e) => e.source === 'contract-export' && typeof e.id === 'string' && typeof e.createdAt === 'number')).toBe(true);
+  const startReject = makeDeps({});
+  startReject.deps.startSessionTask = vi.fn(async () => { throw new Error('boom'); });
+  await expect(createContractExportProposeContext(startReject.deps as any)(input)).rejects.toThrow('TASK_REVOKED');
+  expect(startReject.errors[0]).toMatchObject({ source: 'contract-export' });
+  expect(startReject.errors[0]!.message).toContain('startSessionTask failed:');
+  const badToken = makeDeps({ grant: { taskId: 't1', sessionId: 's1', profileId: 'contract-review', agentId: 'a1', actorId: 'u1' }, admission: { sessionId: 's1', generation: 1 } });
+  badToken.deps.toMainAdmissionToken = () => { throw new Error('forged shape'); };
+  await expect(createContractExportProposeContext(badToken.deps as any)(input)).rejects.toThrow('INVALID_ADMISSION_TOKEN');
+  expect(badToken.revokeTask).toHaveBeenCalledTimes(1);
 });

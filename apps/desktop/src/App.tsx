@@ -878,7 +878,7 @@ function AppShell() {
         // 失败必须 reject 回给 surface：它负责 busy/error 三态与重试；
         // 报错中心由 surface 侧的 useExportFeedback 统一写一条，避免重复。
         return api.requestExportReport(sid, payload ?? {}).then((res) => {
-          if (res && res.ok === false) throw new Error('导出未获批准或写入失败');
+          if (res && res.ok === false) throw new Error(res.error?.message ?? '导出未获批准或写入失败');
           if (res && res.approved === false) throw new Error('导出未获批准');
         });
       },
