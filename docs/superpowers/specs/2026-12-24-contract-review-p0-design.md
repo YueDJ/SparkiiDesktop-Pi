@@ -1,7 +1,7 @@
 # 合同审核智能体 P0 设计规格（平台配置下发消费 + 审查引擎 + 改法/修订导出 + 桌面 UI）
 
 - **日期**：2026-12-24
-- **状态**：P0 设计 spec（rev.2：按 PR #170 评审 B1–B17/N1–N9/T1–T4 + 契约 11 项修正 + 冻结 4 点修订；B6 仍待 owner）；待实施评审通过后拆分
+- **状态**：P0 设计 spec（rev.4：按 PR #170 评审 B1–B17/N1–N9/T1–T4、第二轮 R1–R6/N1–N6 + 契约 v1.1 候选 `b7b588e8` 核对修订；**owner 已拍板 B6 = A：模板/锁定条款/可填字段检查纳入 P0 最小闭环**）；待实施评审通过后拆分
 - **适用产品**：Sparkii Desktop（Windows 优先，Electron + React；本仓库 `SparkiiDesktop-Pi`）
 - **本文范围**：只定义桌面侧 P0 的设计、契约、实施拆分与验收；**不改平台管理台实现**（平台侧由 PlatformOwner 实施）。
 - **输入依据**
@@ -14,17 +14,17 @@
   - UIUX mockup（owner 已通过，不改稿）：`C:/Users/YDJ/orca/workspaces/SparkiiDesktop-Pi/uiux-design/docs/superpowers/design/2026-12-24-contract-review/NOTES.md`、`desktop.html`、`shots/`
   - 仓库设计契约：`DESIGN.md`、`packages/theme/src/sparkii.ts`、`docs/design/evidence-rules.md`
 - **正式契约权威**
-  - 平台下发/管理契约以 SparkiiRAG 仓库 `docs/design/contract-review/config-contract-v1.md` 为唯一权威：PR `https://github.com/YueDJ/SparkiiRAG/pull/71`（终版还将涵盖 #72 评审修改）。**PR #71 评审不 PASS，待按 11 项修正方向 + PlatformOwner 冻结的 4 点（法规库快照/模板 clauses/seed id/bootstrap 失败态与 datasets）修改；终版 commit 尚未出**（当前基线 `d5d44e9b` 不作为最终字段真源）。本文已按 11 项修正方向与 4 点冻结口径修订（见 3.1/3.5/3.4/3.2）；**终版 commit 到位后在 W0 按 7.1 核对清单逐项对齐**。
+  - 平台下发/管理契约以 SparkiiRAG 仓库 `docs/design/contract-review/config-contract-v1.md` 为唯一权威。**当前候选终版 v1.1 = SparkiiRAG PR #71 head commit `b7b588e87ad2e44f899787521a9f100fd588072a`**（`config-contract-v1.md`；P0 设计 spec PR #72 = `9c65109e8`），正在联合复审；**终版以合入 main 后的最终 commit 为准，W0 按 7.1 逐项核对；字段/枚举变更只改 adapter/domain 映射（B17），不改业务层设计**。本文已按 b7b588e8 逐项核对（模板 ACL 形状字段差异、客户端无 `changelog`、`dataset_ids_empty_semantics` 为内部哨兵、aliases 黑名单语义、法规快照 mismatch 仍可用本地快照并标注等已按契约修正，见 3.1/3.5/7.1）。
   - **隔离边界（B17）**：契约 wire 字段名/枚举只出现在 adapter（`apps/desktop/shared/contract-review/config/platform-adapter.ts`），由 adapter 映射为桌面内部领域类型（`apps/desktop/shared/contract-review/domain.ts`：`Severity`、`NegotiationTier`、`ReviewCategory`、`BusinessLine`、`ContractType`、`OurRole` 等；engine/结果包/UI 只用内部领域值，UI 中文标签由 `labels.ts` 映射）。契约 wire 字段/枚举变更只改 adapter + domain 映射表；内部领域新增值需同步 domain/labels/测试。
 - **已对齐的硬语义（按 11 项修正方向 + 冻结 4 点）**
   1. 未配置（bootstrap `tenant.app_configs.contract_review.status==="none"`，或 §4 响应 `200 + code:0 + data:null` 无 ETag）→ 桌面回退**内置通用清单**并明确标注「通用内置清单」，不得冒充企业配置。
   2. 5xx/网络失败/ACL 解析失败/bootstrap 读取失败（键不出现且 `tenant.partial=true`）→ **保留登录态 + 旧缓存**并重试；绝不清票、不退回未登录、**不得标「未配置」**；旧缓存不存在时才回退通用内置清单并标注。
   3. ETag 是**不透明值**（终版契约带可访问库集合指纹如 `"cr-<version>-<aclHash>"` 或禁用 304，并有 `Vary: Authorization`），桌面不解析版本；304 仅代表 ETag 命中；同 `config_version` 但 ETag 变化（ACL 变化）返回 200 时刷新 ACL 缓存但**不产生 newVersion**。登录/换账号/切设备/开始新审核前/手动刷新/立即更新仍**强制不带 `If-None-Match`** 拉 200 作为额外保险；每次审核 pin `config_version` + 配置快照，进行中审核不被打断。
-  4. `knowledge` 桌面响应含授权库元数据 `datasets:[{id,name,doc_count}]`（顺序同 `dataset_ids`）、`missing_dataset_count`、`dataset_ids_empty_semantics:"none"`；`dataset_ids=[]` = **不绑定任何库**（不是全部可读库）；`missing_dataset_count>0` → 只读提示「部分知识库你无权访问（N 个）」；client 响应不返回 missing 的 ID/名称。
+  4. `knowledge` 桌面响应为 `{dataset_ids[], datasets:[{id,name,doc_count}], missing_dataset_count, top_k, similarity_threshold}`（ACL 过滤，顺序同 `dataset_ids`；**契约响应无 `dataset_ids_empty_semantics` 字段，它是 adapter 内部哨兵固定 `'none'`**）；`dataset_ids=[]` = **不绑定任何库**（不是全部可读库）；`missing_dataset_count>0` → 只读提示「部分知识库你无权访问（N 个）」；client 响应不返回 missing 的 ID/名称；ACL 解析 `403 acl_not_ready` → 回退内置并标「权限未就绪」、不清票不重试；DB/查询异常 500 → 保留缓存重试。
   5. 缓存与审核记录按用户隔离：`users/<userKey>/config-cache.json` 与 `users/<userKey>/reviews/<reviewId>/`；最近审核列表按当前平台用户过滤；登出/401/112/换账号清当前用户配置缓存；5xx 保留当前用户缓存。
-  6. 平台管理台/发布/草稿/history/rollback 属平台侧；管理端拒绝 `auth_via_client_session`（`spk_` 桌面票不能写配置）；桌面只读展示（`published_by/published_at/updated_at/changelog`），不做桌面写配置；「导入注意事项草稿」平台侧标 P1，桌面 P0 不依赖。
-  7. 法规库 = 配置指针 `{id,version,updated_at,checksum,entry_count}` + 版本化快照端点（`GET /api/v1/client/contract-review/law-library/{id}`）+ 桌面本地检索；引用必须绑定命中条目的 `entry_id`+`checksum`+法名+条号+version；无命中或版本/校验和不一致精确输出「未在法规库找到对应依据」。
-  8. **B6 模板/锁定条款/可填字段是否纳入 P0 待 owner 拍板**：两套分支并列在 4.11（A 纳入 P0 最小闭环 / B 放 P1 降级口径与契约降级要求），未拍板前不冻结 W2/W3/W5 相关验收。
+  6. 平台管理台/发布/草稿/history/rollback 属平台侧；管理端只允许 Web 会话（拒 `spk_`/API token → HTTP200 code403 `web_session_required`）；桌面只读展示 `published_by/published_at/updated_at`（**客户端响应不含 `changelog`，不展示/不伪造发布说明**），不做桌面写配置；规则导入为 P1 且 P0 固定 404，桌面 P0 不依赖。
+  7. 法规库 = 配置指针 `{id,version,updated_at,checksum,entry_count}`（`checksum` 为 64 位小写 sha256 hex，无前缀）+ 版本化快照端点（`GET /api/v1/client/contract-review/law-library/{id}`，可带 `?version=`）+ 桌面本地检索；引用必须绑定命中条目的 `entry_id`+`checksum`+法名+条号+快照 version；**快照 manifest 内部校验通过即可引用；若指针 `id/version/checksum` 与本地快照不一致（或端点 409/404）→ 仍可用本地快照，但标「快照版本 ≠ 平台版本」、引用标快照 version（不冒充平台版本）**；无有效快照/无命中 → 精确输出「未在法规库找到对应依据」。
+  8. **模板检查（owner 已拍板 B6 = A，纳入 P0 最小闭环）**：消费配置快照 `templates[0].clauses[]`（`template_access: ok|forbidden|missing`，无需调文档接口拿正文）；确定性检查 ①是否使用公司最新模板（模板标识/版本/条款覆盖率，阈值写 params）②锁定条款不得被改/遗漏 ③可填字段（fillable + fillable_fields）不得留空；`forbidden/missing` 标「模板不可用」并退回基础清单审查（跳过模板检查并记 diagnostic，不得写成已用最新模板/全部通过）；无模板/未启用模板时跳过并说明、不报「未用模板」。
 
 ---
 
@@ -61,8 +61,8 @@ P0 结束时必须让「平台配一次 → 登录下发 → 桌面只读消费 
 | 证据回查与依据 | quote 命中原文生成/校正 anchor；失败降级待确认或丢弃；法规库版本化快照 + checksum + entryId 绑定；无法条精确「未在法规库找到对应依据」；引用显示公司规则/法条/知识（文档名+片段） | v2 T5；冻结 1；B4 |
 | 改法与谈判档位 | `proposedText` 规则建议槽；`fallbackTexts` 三档去重；采纳/忽略/用让步版/标记需法务确认（默认仅 legal_confirm）+ 用户编辑持久化 | v2 T6；v3 J2；mockup 06/07/08；B9/B16 |
 | 修订导出 + 审批门 | 审查意见书（默认）/ 修订版 docx（真实 `w:ins`/`w:del` + `comments.xml`，表格按 DocumentTable 重建，生成式）/ 清洁版；走现有 `report.export` 审批门；失败常驻可读、手动关闭、重试；拒绝式文件名/路径校验；导出记录 | v2 T6；feasibility §1；mockup 09/10；B8/N6/N7 |
-| 企业知识检索 | **纳入 P0（假设，待 owner 确认数据边界，7.2 #3）**：仅用响应 `dataset_ids`+`datasets` 元数据+retrieval 参数；`dataset_ids=[]`=不绑定；ACL 缺失仅计数提示；离线/失败降级不伪造引用 | 冻结 6；v2 T7；B5 |
-| 模板（**B6 待 owner 拍板，两分支见 4.11**） | 分支 A：消费配置内 `clauses[]`/`template_access`，执行锁定条款/可填字段确定性检查；分支 B：仅继承/展示并标注「未执行模板比对（P1）」，要求契约降级；**未拍板前不冻结 W2/W3/W5 模板验收** | 冻结 2；B6；客户清单总原则第一条 |
+| 企业知识检索 | **纳入 P0（假设，待 owner 确认数据边界，7.2 #1）**：仅用响应 `dataset_ids`+`datasets` 元数据+retrieval 参数；`dataset_ids=[]`=不绑定；ACL 缺失仅计数提示；离线/失败降级不伪造引用 | 冻结 6；v2 T7；B5 |
+| 模板检查（B6 = A，P0 最小闭环） | 从配置快照 `templates[0].clauses[]` 做确定性检查（不调文档接口）：①是否使用公司最新模板（模板名/版本/条款覆盖率，阈值写 params）②锁定条款不得被改/遗漏 ③可填字段（fillable + fillable_fields）不得留空；`template_access=ok` 才执行，`forbidden/missing` 标「模板不可用」并退回基础清单审查（跳过模板检查、记 diagnostic、不写已用最新模板/全部通过）；无模板/未启用模板跳过并说明、不报「未用模板」 | 冻结 2；owner 拍板 B6=A；客户清单总原则第一条；4.11 |
 | 桌面 UI | 按 mockup 15 屏落地（桌面端）；浅/深色；A11y；owner 硬口径（无原生弹窗、错误常驻、进度跨页、连点防护、无裸 JSON）；无需确认/需法务分开展示 | mockup NOTES；DESIGN.md；B9 |
 | 历史/持久化 | `users/<userKey>/reviews/<reviewId>/` 按用户隔离；审核记录/结果/复核状态/配置版本/法规 checksum/seedVersion/导出记录；reviewId/session/user 访问校验；兼容旧会话（v1 `RiskFinding`） | v2 T8；survey §4/§7；B13/B14/T4 |
 | 测试/金标 | golden set 5 份、陷阱用例、配置回归、seed 同步 contract test、法规 checksum、docx 断言、现有测试迁移/保持绿、e2e 选择器漂移顺带修 | v2 T8；mockup 验证；B1–B17 |
@@ -72,21 +72,20 @@ P0 结束时必须让「平台配一次 → 登录下发 → 桌面只读消费 
 以下项在 P0 一律不做（界面不得出现入口或承诺文案；后端不得偷偷做半成品）：
 
 1. **原合同就地 redline**（解包原 docx、保留原版式逐条改 runs；P0 修订版是生成式新建 docx）。
-2. **模板比对 / 锁定条款执行 / 可填字段检查**：**B6 待 owner 拍板，不选默认**（分支 A 纳入 P0 见 4.11.2；分支 B 放 P1 见 4.11.3，并需 PlatformOwner 同步契约降级）。
-3. **多文件 / 跨文件一致性**（`document.read` 仍只消费 `documents[0]`，其余计入 `meta.ignoredCount`；不做正文/附件/补充协议跨文件核对）。
-4. **版本对比 / 多轮谈判**（不做两份合同 diff、不做谈判轮次记录）。
-5. **批量审核**。
-6. **平台管理台 UI**（平台侧由 PlatformOwner 实施；本仓库只消费契约、只读展示、跳转平台管理）。
-7. **平台待办 / 通知**（「需法务确认」= 本机标记 + 随审查意见书导出给法务；不做平台待办、审批流转、工单、消息通知）。
-8. **历史合同体检**。
-9. **平台侧「导入注意事项 → 草稿」解析**（PlatformOwner 标 P1；桌面 P0 不依赖该能力，桌面也不做规则编辑）。
-10. **桌面端写配置**（审查清单/公司资料/模板/知识库/法规库均只读；新增规则/改档位/改改法一律去平台管理台）。
+2. **多文件 / 跨文件一致性**（`document.read` 仍只消费 `documents[0]`，其余计入 `meta.ignoredCount`；不做正文/附件/补充协议跨文件核对）。
+3. **版本对比 / 多轮谈判**（不做两份合同 diff、不做谈判轮次记录）。
+4. **批量审核**。
+5. **平台管理台 UI**（平台侧由 PlatformOwner 实施；本仓库只消费契约、只读展示、跳转平台管理）。
+6. **平台待办 / 通知**（「需法务确认」= 本机标记 + 随审查意见书导出给法务；不做平台待办、审批流转、工单、消息通知）。
+7. **历史合同体检**。
+8. **平台侧「导入注意事项 → 草稿」解析**（PlatformOwner 标 P1；桌面 P0 不依赖该能力，桌面也不做规则编辑）。
+9. **桌面端写配置**（审查清单/公司资料/模板/知识库/法规库均只读；新增规则/改档位/改改法/模板维护一律去平台管理台）；**模板管理打磨**（平台管理台模板库维护、多模板、模板换版流程优化等）属平台侧/P1，**模板检查（比对/锁定/可填）已纳入 P0 最小闭环**（见 1.3/4.11）。
 
 ### 1.5 P1 / P2 规划（保留，不在本 spec 实施）
 
 | 阶段 | 范围 |
 |---|---|
-| P1 | 原合同就地 redline；模板比对 + 锁定条款 + 可填字段执行（**若 B6 选 B 则在此**）；多文件/跨文件一致性；版本对比/多轮谈判；SparkiiRAG 多源合并；平台「导入注意事项」解析；企业规则冲突提示；批量；历史合同体检；统计优化；平台待办/通知 |
+| P1 | 原合同就地 redline；多文件/跨文件一致性；版本对比/多轮谈判；SparkiiRAG 多源合并；平台「导入注意事项」解析；企业规则冲突提示；批量；历史合同体检；统计优化；平台待办/通知；**模板管理打磨（平台管理台模板库维护、多模板、模板换版流程优化、可填字段扩展等）** |
 | P2 | 批量与批量统计、行业包扩展、与写作/审批/审计打通、跨企业多租户（**不预留空 `organization_id` 列，修正 #11/N5；多租户需服务端按认证主体改造**） |
 
 ### 1.6 成功标准（可验证）
@@ -99,6 +98,7 @@ P0 结束时必须让「平台配一次 → 登录下发 → 桌面只读消费 
 6. **导出可信**：修订版 docx 解包后真实包含 `word/comments.xml`、`<w:ins>`、`<w:del>`；表格按行列重建且与清洁版一致；清洁版正文等于「修订版接受全部修改」后的正文；导出文件名/路径非法输入被拒绝；审批被拒/过期/执行失败时错误块常驻且可重试。
 7. **需确认/需法务口径**：`severity=low`、anchor 模糊/多匹配、`escalation.required` 不得进入需法务专组/默认 `needsLegal`；只有 `default_tier=legal_confirm`（或用户手动标记）进入需法务。
 8. **评测门槛**：见第 6 节；确定性层与离线 mock 回归 100% 通过；法规引用可回源率硬门槛 100%；seed 同步 contract test 通过。
+9. **模板检查可信（B6=A）**：锁定条款被改/缺失、可填字段留空必报且格式差异不误报；无模板/未启用跳过且不报「未用模板」；`forbidden/missing` 标模板不可用并退回基础清单（无模板 finding、不出现通过/已用最新模板），基础审查仍完成。
 
 ---
 
@@ -144,7 +144,7 @@ P0 结束时必须让「平台配一次 → 登录下发 → 桌面只读消费 
 │ contract-review/orchestrator.ts                                            [W4 新增]        │
 │   1 prepare  输入确认（确定性识别合同类型/立场/业务线/模板默认继承）+ 读 pin 快照            │
 │   2 parse    document.read(documents[0], includeStructure) → DocumentStructure(+tables)      │
-│   3 deterministic  shared engine（条款/要素/类型/模板分支A）→ EngineSnapshot（锁级）          │
+│   3 deterministic  shared engine（条款/要素/类型/模板检查）→ EngineSnapshot（锁级）          │
 │   4 retrieve 本地已验证法规快照检索 + 企业知识 SparkiiRAG retrieve（ACL dataset_ids，并发≤4）  │
 │   5 review   contract_review_group skill × 分组（单 Pi 会话串行，限预算，重试/超时）          │
 │   6 verify   quote 回查 → anchor 校正/降级/丢弃；evidence 回源；entryId+checksum 法条校验；去重；锁级 │
@@ -187,7 +187,7 @@ dataDir/contract-review/
 
 1. **触发与条件请求**：登录/`bootstrap` 更新（首次/换账号/切设备）、开始新审核前、手动刷新/立即更新 → **强制不带 `If-None-Match`** 请求配置端点（带 `Authorization: Bearer spk_…`、`X-Client-Version`），取 200 刷新 ACL（`dataset_ids/datasets/missing_dataset_count`）；进入智能体/普通轮询可带不透明 `If-None-Match`，304 只更新 `lastCheckedAt`；**强制无 `If-None-Match` 的单飞与普通轮询分键，不复用 304 轮询**。
 2. **响应分类**（严格按 3.1.5 顺序）：304 空体→缓存；404 非信封→unsupported 内置；再验 HTTP/JSON/`body.code`；200 合法 data 版本更高才设 `newVersion`，**同版本 ETag 变（ACL）只刷 ACL 不设 newVersion**；`data:null` 清 active 企业缓存回退内置；401/112 清当前用户配置缓存；403 `client_access_disabled` 保留票；5xx/超时/ACL 解析失败/bootstrap partial 保留登录+缓存+错误条重试，绝不清票/不标未配置；版本回退防御保留旧缓存。
-3. **版本 pin（B15）**：`contractStartReview` 校验 → 生成 `reviewId` → `ensureFresh({forceAcl:true})`（上限 5s，失败回退缓存/内置）→ `pinForReview(reviewId)` 原子写 `users/<userKey>/reviews/<reviewId>/config-snapshot.json`（含 `configVersion`、`etag` 仅内部不透出 renderer、法规 id+version+checksum、`seedVersion`、模板快照）→ 启编排器（不重生 reviewId）；审核全程只读快照。结果包写 `configVersion`（或 null+builtin）、`lawLibraryVersion`、`seedVersion`。
+3. **版本 pin（B15）**：`contractStartReview`（新审核分支；**resume 分支不执行本步，直接读原快照，R4**）校验 → 生成 `reviewId` → `ensureFresh({forceAcl:true})`（上限 5s，失败回退缓存/内置）→ `pinForReview(reviewId)` 原子写 `users/<userKey>/reviews/<reviewId>/config-snapshot.json`（含 `configVersion`、`etag` 仅内部不透出 renderer、法规 id+version+checksum、`seedVersion`、模板快照）→ 启编排器（不重生 reviewId）；审核全程只读快照。结果包写 `configVersion`（或 null+builtin）、`lawLibraryVersion`、`seedVersion`。
 4. **立即更新与去重**：「立即更新」/下次新审核 → 强制无 `If-None-Match` 拉取（刷 ACL）并清 `newVersion`；单飞按 `userKey+forceAcl` 分键；登出/401/112/换账号 `onAuthOrLogout` 清配置缓存。
 
 ### 2.4 审核主流程（一次审核的步骤与产物）
@@ -196,7 +196,7 @@ dataDir/contract-review/
 |---|---|---|---|---|
 | prepare | 文档路径、输入确认（类型/我方身份/模板/业务线继承） | 读预生成 `reviewId` + pin 快照；识别合同类型/立场默认；写 `meta.json` | meta + 进度 | 无配置→builtin 快照；缺文件→human error |
 | parse | 文件路径 | `document.read`（`includeStructure:true`，`documents[0]`）；OCR 已有链路接入 | `DocumentStructure`（text/blocks/tables/pages）+ sha256 + parserVersion | 加密/损坏/超大（>40MB）/无文本层且 OCR 失败 → 失败态保留原因可重试 |
-| deterministic | DocumentStructure + EffectiveRuleSet + 合同类型/业务线 | 纯函数引擎：条款切分、要素、类型识别、校验（模板 checker 仅 B6-A） | `EngineSnapshot`（clauses/elements/checks/findings/stats） | 引擎异常 → 失败态（不静默跳过） |
+| deterministic | DocumentStructure + EffectiveRuleSet + 合同类型/业务线 + 模板快照 | 纯函数引擎：条款切分、要素、类型识别、校验（含模板检查，见 4.11） | `EngineSnapshot`（clauses/elements/checks/findings/stats） | 引擎异常 → 失败态（不静默跳过） |
 | retrieve | 规则分组 + 条款摘要 + pinned config/law 快照 | 已验证法规快照本地检索；企业知识按 ACL dataset_ids 调 SparkiiRAG retrieval（并发≤4）；dataset_ids=[] 不检索 | `LawHit[]` + `KnowledgeChunk[]` + `knowledgeStatus` | 未绑定/全无权限/离线/401/403/5xx → 状态说明，不伪造引用，不失败整单 |
 | review | 分组规则 + 相关条款片段 + 检索证据 + 确定性发现 | 逐组 `/skill:contract_review_group`（单会话串行，压预算，重试，不改级/不覆盖 revision 槽） | 各组 `ReviewItemDraft[]` | 单组失败重试 1 次；仍失败→`partial` + 诊断 |
 | verify | 确定性 findings + LLM drafts + 检索原始结果 + 已验证法规快照 | quote 回查/anchor；evidence 回源；entryId+checksum 法条校验；去重；锁级；规则 revision 槽为 proposedText 权威；summary 分 mustFix/negotiate/lowConfirm/needsLegal | 规范化 `ReviewItem[]` | 无锚 LLM 项降级（needsConfirm）或丢弃并记诊断；不置 needsLegal |
@@ -209,9 +209,9 @@ dataDir/contract-review/
 
 ## 3. 契约与数据结构
 
-### 3.1 平台配置契约（桌面只消费；以 PR #71 终版 `config-contract-v1.md` 为准，现按 11 项修正方向 + 冻结 4 点修订）
+### 3.1 平台配置契约（桌面只消费；以 SparkiiRAG `config-contract-v1.md` 候选 v1.1 `b7b588e8` 为准，终版以合入 main 后 commit 为准）
 
-**权威**：SparkiiRAG 仓库 `docs/design/contract-review/config-contract-v1.md`（PR #71；旧基线 `d5d44e9b`，**评审不 PASS，待按 11 项修正 + 冻结 4 点修改为终版 commit**）。桌面只实现其中 §4 客户端读取、§5 bootstrap 增量与法规库快照客户端；§6 管理端 API（draft/publish/history/rollback/templates/parse）桌面**不调用**，仅作为只读设置页字段依据。wire 字段名/枚举变化只改 adapter（`shared/contract-review/config/platform-adapter.ts`）与 `domain.ts` 映射表；engine/结果包/UI 只用内部领域类型（B17）。
+**权威**：SparkiiRAG 仓库 `docs/design/contract-review/config-contract-v1.md`，**候选终版 v1.1 = PR #71 head `b7b588e87ad2e44f899787521a9f100fd588072a`**（PR #72 spec `9c65109e8`；联合复审中；**终版以合入 main 后的最终 commit 为准，W0 逐项核对 7.1**）。桌面只实现其中 §4 客户端读取、§5 bootstrap 增量、§8 法规库快照客户端；§6 管理端 API（draft/publish/history/rollback/templates/parse）桌面**不调用**，仅作为只读设置页字段依据。wire 字段名/枚举变化只改 adapter（`shared/contract-review/config/platform-adapter.ts`）与 `domain.ts` 映射表；engine/结果包/UI 只用内部领域类型（B17）。
 
 #### 3.1.1 客户端读取端点与响应判定顺序（契约 §4 + 修正 #1/#2）
 
@@ -220,32 +220,33 @@ dataDir/contract-review/
   - **判定顺序必须固定（B3，先于传输失败判定）**：
     1. **HTTP 304（空 body）** → 缓存命中（ETag 精确命中，不解析 body、不走 JSON/信封解析、不按传输失败处理）；更新 `lastCheckedAt` 并继续用当前用户缓存；若本地无缓存却收 304（防御）→ 去掉 `If-None-Match` 重拉一次 200。**不调用 `handleAuthFailure`，不写缓存**。
     2. **HTTP 404 且非平台信封/非 JSON**（旧平台未部署端点）→ 平台暂不支持：不崩溃、不清票、不调用 `handleAuthFailure`、不写缓存；新审核回退通用内置清单并标注「平台暂不支持/不可用」；10 分钟 TTL 内不重复打点。
-    3. **其他响应** → 先看 HTTP 状态与是否 JSON，再看平台信封 `body.code`；**客户端永不直接展示服务端 `message`**。
+    3. **其他响应** → 先看 HTTP 状态与是否 JSON，再看平台信封 `body.code`；**HTTP 200 但非 JSON/非平台信封（代理/登录页 HTML）** 按异常服务响应处理（同 3.1.5 第 10b 行：stale 保留缓存/无缓存内置+错误重试，**不调 `handleAuthFailure`/不清票/不写缓存**）；**客户端永不直接展示服务端 `message`**。
   - **ETag（修正 #1）**：终版契约中 ETag 带可访问库集合指纹（形如 `"cr-<version>-<hash(sorted accessible dataset_ids)>"`）或本端点禁用 304，并声明 `Vary: Authorization`。**桌面把 ETag 当不透明字符串存储/回传，不解析版本/不自行拼接**；ETag 不含语义假设。
     - 304 仅代表 ETag 命中（同一版本且同 ACL 可访问集合）。若 ACL 变化：ETag 变化 → 200 返回同 `config_version` 但新的 `dataset_ids/datasets/missing_dataset_count`；桌面更新 ACL 缓存/快照，**不得产生 `newVersion` 提示、不改变配置内容版本**。
     - 额外保险（保留）：登录/换账号/切设备后的首次拉取、**每次开始新审核前**、用户点「刷新/立即更新」、管理员调权限后用户主动刷新 → **强制不带 `If-None-Match`** 取 200；普通重复轮询可带 `If-None-Match`（不透明值）走 304。
   - 未配置/从未发布：`HTTP 200`，`{code:0,data:null,message:"success"}`，**不发 ETag**；即使带 `If-None-Match` 也不返回 304。
-  - `knowledge` 桌面响应（冻结 4 / 修正 #6）：`{dataset_ids[], datasets:[{id,name,doc_count}], missing_dataset_count:int, dataset_ids_empty_semantics:"none", top_k, similarity_threshold}`；`dataset_ids` 与 `datasets` 顺序一致且仅授权可读 `valid` 库；`missing_dataset_count` 仅为数量（**client 不返回 missing 的 ID/名称**）；`dataset_ids=[]` 表示企业**不绑定任何库**（不是 radar 的「空=全部可读库」）；ACL 解析失败服务端返回 5xx（桌面保留登录态+缓存+重试）。
-- 法规库快照端点（冻结 1，见 3.5）：`GET {base_url}/api/v1/client/contract-review/law-library/{id}`（spk_、ETag 同版本、无需 ACL，响应 `{id,version,updated_at,checksum,entries:[{entry_id,law_name,article_no,text,checksum}]}`，entries 按 `(law_name, article_no)` 稳定排序）。
+  - `knowledge` 桌面响应（契约 §2.7/§4.2）：wire `{dataset_ids[], datasets:[{id,name,doc_count}], missing_dataset_count:int, top_k, similarity_threshold}`；`dataset_ids` 与 `datasets` 顺序一致且仅授权可读 `valid` 库；`missing_dataset_count` 仅为数量（**client 不返回 missing 的 ID/名称**）；`dataset_ids=[]` 表示企业**不绑定任何库**（不是 radar 的「空=全部可读库」；契约 §2.7 硬约束，客户端响应无显式字段，adapter 内部固定 `datasetIdsEmptySemantics='none'`）。ACL 解析：`ErrUnauthenticated`→401；`ErrPermissionDenied`/`document_acl_backfill_complete!=true`→HTTP 200+`body.code=403`+`data.reason="acl_not_ready"`（桌面回退内置清单并标注「权限未就绪」，**不清票、不重试**）；真正 DB/查询异常→500（桌面保留登录态+缓存+重试）。
+- 法规库快照端点（契约 §8.2，见 3.5）：`GET {base_url}/api/v1/client/contract-review/law-library/{id}[?version=<v>]`（spk_、无 ACL、强 ETag `"law-<id>-<version>-<checksum[:16]>"`、304 空体；响应 `{id,version,updated_at,checksum,entry_count,entries:[{entry_id,law_name,article_no,text,checksum}]}`；`{id}` 不存在→HTTP 200+`body.code=404`+`reason="law_library_not_found"`；`?version=` 不一致→HTTP 409+`body.code=409`+`reason="law_library_version_mismatch"` 带 `current_version/current_checksum`，版本错误先于 ETag/304）。
 
 #### 3.1.2 响应 `data` 字段摘要（契约 §2；adapter 唯一读取点）
 
-顶层（已发布响应）：`config_version`、`updated_at`、`published_at`、`published_by{id,display_name}`、`changelog`、`company`、`role`、`business_lines`、`templates`、`review_rules`、`knowledge`、`law_library`（后七块为内容块；未知字段忽略；枚举小写 `snake_case` 区分大小写；时间 RFC3339 带时区）。
+顶层（契约 §4.2，已发布响应）：`config_version`、`updated_at`、`published_at`、`published_by{id,display_name}`、`company`、`role`、`business_lines`、`templates`、`review_rules`、`checklist_name?`（缺省 `"企业审查清单"`）、`knowledge`、`law_library`，以及可选 `warnings`/`template_forbidden_count`（**客户端响应不含 `changelog`**，changelog 只在管理端历史/发布记录）；后六块为可编辑内容块 + 服务端拥有 `law_library`；未知字段忽略；枚举小写 `snake_case` 区分大小写；时间 RFC3339 带时区。
 
 | 块 | 关键字段（契约名） | 桌面用途 | adapter 容错（契约允许范围内） |
 |---|---|---|---|
-| `company` | `legal_name`(必填,<=200)、`aliases[]`（别名/错写黑名单，不作为我方全称）、`unified_social_credit_code`、`registered_address`、`legal_representative`、`contact_name`、`contact_title`、`contact_email` | 主体识别/全文名称核对/意见书抬头/联系信息 | 缺省字符串按 `""`、数组按 `[]`；`legal_name` 缺失/空 → 配置无效（保留旧缓存/回退，不当作有效企业配置） |
+| `company` | `legal_name`(必填,<=200)、`aliases[]`（**简称/别名/常见错写黑名单，不作为我方全称/主体识别依据**）、`unified_social_credit_code`、`registered_address`、`legal_representative`、`contact_name`、`contact_title`、`contact_email` | 主体识别用 `legal_name`；`aliases` 仅用于「简称/全称混用/错写→改用全称」提示/黑名单核对；意见书抬头/联系信息 | 缺省字符串按 `""`、数组按 `[]`；`legal_name` 缺失/空 → 配置无效（保留旧缓存/回退，不当作有效企业配置） |
 | `role` | `default_our_role`（`party_a`/`party_b`，缺省 `party_b`）、`negotiation_scale`（`lenient`/`balanced`/`strict`，缺省 `balanced`）、`escalation_targets[]{department,name}` | 上传确认条默认我方身份/尺度；需法务确认升级对象（仅意见书展示，**P0 无平台待办/通知**） | 未知枚举按 `packages/config` 容错策略忽略并记诊断；缺省按契约默认 |
 | `business_lines` | `string[]` 闭集 `bim/software/procurement/subcontract/other`（最多 5） | 装配专项规则分类（`bim→bim_special`、`software→software_special`、`procurement→procurement_special`；`subcontract/other` 无内置专项分类） | 未知值忽略该业务线、不影响其它规则 |
-| `templates` | 数组，P0 0 或 1 项：`template_id`、`dataset_id`、`document_id`、`version`、`document_name`、`comparison_enabled`、`template_access`（`ok\|forbidden\|missing`）、`clauses[]{clause_no,text,locked,fillable,fillable_fields[]}`（仅 `template_access="ok"` 时下发）、`locked_clauses[]{clause_no,title?,excerpt?}`、`fillable_fields[]{key,label,clause_no,group,required}`（后两者以 `clause_no` 引用 clauses） | 模板默认继承与展示；**B6 待 owner 拍板**：分支 A 执行锁定/可填/条款比对（纯配置内确定性，无需再调文档接口，离线可用）；分支 B 仅继承/展示、不执行（见 4.11） | 0 项显示「未配置模板」；`template_access=forbidden/missing` → UI 标「模板不可用」+ 退回基础清单审查（不阻断）；未知/缺失字段按契约缺省 |
+| `templates` | 数组，P0 0 或 1 项。配置字段（§2.5）：`template_id`、`dataset_id`、`document_id`、`version`、`document_name`、`comparison_enabled`（缺省 true）、`clauses[]{clause_no,text,locked,fillable,fillable_fields[]}`、`locked_clauses[]{clause_no,title?,excerpt?}`、`fillable_fields[]{key,label,clause_no,group,required}`。**客户端 ACL 响应（§4.2）**：`ok` = `{template_id, template_access:"ok", dataset_id, document_id, document_name, clauses, locked_clauses, fillable_fields}`；`forbidden/missing` **只返回** `{template_id, template_access, locked_clauses, fillable_fields}`（**不含** `dataset_id/document_id/document_name/clauses/version`，不泄露受限资源） | **B6 = A**：模板检查最小闭环数据源（模板标识/条款覆盖/锁定/可填均来自配置快照，不调文档接口，离线可用）；`template_access=ok` 才执行；`forbidden/missing` 标「模板不可用」退回基础清单；无模板/`comparison_enabled=false` 跳过并说明 | 0 项/未启用 → 跳过模板检查并标注（不报「未用模板」）；`forbidden/missing` → 不执行且不写「已通过/已用最新模板」，**不得保留旧名称/版本/正文**（见 4.11）；**契约候选 b7b588e8 §4.2 响应形状未列 `version`/`comparison_enabled`（只在 §2.5 配置字段）——W0 核对补发；adapter 回退：ok 时若 `comparison_enabled` 字段缺失按「开关未知→跳过模板检查、不报通过」保留，`version` 缺失仅显示占位/不比较版本（记 diagnostic）**；`warnings`/`template_forbidden_count` 可忽略或提示，不硬依赖 |
 | `review_rules` | `id`、`category`（11 类 + 3 专项枚举）、`title`、`severity`（`high`/`medium`/`low`）、`enabled`、`checkpoints: string[]`（1–20 项）、`tiers`（固定 `["must_hold","priority","concede"]`）、`default_tier`（`must_hold`/`priority`/`concede`/`legal_confirm`，缺省 `priority`）、`revisions{a,b,c}`（三键非空）、`basis` | 企业审查清单（**完整清单全量替换；无 `enabled_rule_ids`**；规则 `id` 与桌面 seed id 集合逐字一致冻结，见 3.4.3）；未知 id 规则保留为 `enterprise`（仅 LLM 审查）并记 warning（不静默丢弃） | 未知/非法枚举规则：跳过该条并记诊断（不猜映射）；未知顶层字段忽略；配置大小可接近 256KB 不崩溃 |
-| `knowledge` | `dataset_ids[]`（桌面响应已 ACL 过滤）、`datasets[{id,name,doc_count}]`（顺序同 dataset_ids，仅授权库）、`missing_dataset_count`（仅计数，不返 ID/名称）、`dataset_ids_empty_semantics:"none"`、`top_k`（1–20，缺省 8）、`similarity_threshold`（0.40–0.75，缺省 0.55） | 企业知识检索（仅用 `dataset_ids` + `datasets` 元数据）；`dataset_ids=[]`=不绑定任何库；ACL 缺失提示数量 | 缺省按契约默认；超范围钳制并记诊断；`dataset_ids_empty_semantics` 缺失时保守按 `"none"` 处理（空=无库，绝不退化为全部） |
-| `law_library` | `id`、`version`（P0 格式 `YYYY.MM`）、`updated_at`、`checksum`（整库清单校验和）、`entry_count` | 法规库版本/校验和对齐、只读展示、引用 version/checksum | 缺失/版本或 checksum 与平台快照/本地快照不一致 → `aligned=false` 禁用法条引用并提示（见 3.5） |
+| `knowledge` | `dataset_ids[]`（桌面响应已 ACL 过滤）、`datasets[{id,name,doc_count}]`（顺序同 dataset_ids，仅授权库）、`missing_dataset_count`（仅计数，不返 ID/名称）、`top_k`（1–20，缺省 8）、`similarity_threshold`（0.40–0.75，缺省 0.55） | 企业知识检索（仅用 `dataset_ids` + `datasets` 元数据）；`dataset_ids=[]`=不绑定任何库；ACL 缺失提示数量 | 缺省按契约默认；超范围钳制并记诊断；契约响应无 empty 语义显式字段 → adapter 内部固定 `datasetIdsEmptySemantics='none'`（空=无库，绝不退化为全部） |
+| `checklist_name` | string，可选，缺省 `"企业审查清单"`（<=100 字符） | 只读设置/确认条清单 label；enterprise 缺省按契约默认展示 `"企业审查清单"`（不冒充内置） | 缺省/空 → `"企业审查清单"` |
+| `law_library` | `id`、`version`（P0 格式 `YYYY.MM`）、`updated_at`、`checksum`（规范化 entries 的 sha256 hex 64 位小写，无 `sha256:` 前缀）、`entry_count` | 法规库版本/校验和对齐、只读展示、引用 version/checksum | 缺失/`id/version/checksum` 与本地快照不一致 → 仍可用内部完整且 manifest 校验通过的本地快照，但标 `versionAligned=false`/「快照版本 ≠ 平台版本」、引用标快照版本（见 3.5）；快照本身缺失/损坏才禁用引用 |
 
-- **发布元数据**：`published_by.display_name`、`published_at`、`updated_at`、`changelog` 可用于只读设置页「发布人/时间/发布说明」展示（契约客户端响应确实携带；不存在“无数据硬编”问题）。
+- **发布元数据**：`published_by.display_name`、`published_at`、`updated_at` 可用于只读设置页「发布人/时间」展示（**契约客户端响应不含 `changelog`**；只读设置不展示/不伪造发布说明；`changelog` 仅在平台管理端历史/发布记录）。
 - **内部领域映射（B17）**：adapter 将 wire 枚举映射为 `domain.ts` 内部值，例：`category` wire `payment` → 内部 `ReviewCategory.Payment`；`severity` `high/medium/low` → 内部 `Severity.MustFix/Negotiate/Confirm`（内部枚举名可与 wire 同名但由桌面领域定义）；`default_tier` `must_hold/priority/concede/legal_confirm` → 内部 `NegotiationTier`；`default_our_role` `party_a/party_b` → 内部 `OurRole.PartyA/PartyB`；`business_lines` → 内部 `BusinessLine`。未知/新增 wire 值不自动猜测映射：规则跳过并记诊断、业务线忽略（契约 §9.2），待 adapter/domain 更新。
 
-契约 §2.9/§4.2 完整 JSON 示例（按冻结 4 点更新字段；节选；桌面读取响应多了 `datasets`/`missing_dataset_count`/`dataset_ids_empty_semantics`，时间均为 RFC3339 带时区）：
+契约 §2.9/§4.2 完整 JSON 示例（按候选 b7b588e8 更新字段；节选；桌面读取响应多了 ACL 过滤后的 `datasets`/`missing_dataset_count`，**无 `changelog`/无 wire `dataset_ids_empty_semantics`**；模板 ACL 响应按 §4.2 形状**不含 `version`/`comparison_enabled`**，这两个字段的补发见 3.1.2/7.1 #6，时间均为 RFC3339 带时区）：
 
 ```json
 {
@@ -255,14 +256,14 @@ dataDir/contract-review/
     "updated_at": "2026-12-22T16:40:12+08:00",
     "published_at": "2026-12-22T16:40:12+08:00",
     "published_by": { "id": "u_li_jing", "display_name": "李静" },
-    "changelog": "绑定财务库；检索阈值调整为 0.55",
     "company": { "legal_name": "辰普森（上海）数字科技有限公司", "aliases": ["辰普森"], "unified_social_credit_code": "91310115MA1K4C8X2Q", "registered_address": "…", "legal_representative": "陈志远", "contact_name": "周敏", "contact_title": "商务负责人", "contact_email": "zhou.min@chenpusen.com" },
     "role": { "default_our_role": "party_b", "negotiation_scale": "balanced", "escalation_targets": [{ "department": "法务", "name": "李静" }] },
     "business_lines": ["bim", "software", "procurement"],
-    "templates": [{ "template_id": "tpl_2026_software", "dataset_id": "ds_contract_business", "document_id": "doc_2026_software_dev_template", "version": "2026.12", "document_name": "2026 版软件委托开发合同模板.docx", "comparison_enabled": true, "template_access": "ok", "clauses": [{ "clause_no": 1, "text": "甲方、乙方的全称、统一社会信用代码、住所与法定代表人。", "locked": true, "fillable": false, "fillable_fields": [] }], "locked_clauses": [{ "clause_no": 1, "title": "合同主体与定义", "excerpt": "…" }], "fillable_fields": [{ "key": "party_a_name", "label": "甲方名称", "clause_no": 1, "group": "主体信息", "required": true }] }],
-    "review_rules": [{ "id": "payment-amount-case", "category": "payment", "title": "大小写金额不一致", "severity": "high", "enabled": true, "checkpoints": ["合同总价大小写不一致…"], "tiers": ["must_hold", "priority", "concede"], "default_tier": "must_hold", "revisions": { "a": "…", "b": "…", "c": "…" }, "basis": "公司规则 · 合同注意事项 四-1" }],
-    "knowledge": { "dataset_ids": ["ds_contract_business", "ds_software_rd", "ds_policies"], "datasets": [{ "id": "ds_contract_business", "name": "合同商务", "doc_count": 608 }, { "id": "ds_software_rd", "name": "软研", "doc_count": 103 }, { "id": "ds_policies", "name": "制度", "doc_count": 3 }], "missing_dataset_count": 1, "dataset_ids_empty_semantics": "none", "top_k": 8, "similarity_threshold": 0.55 },
-    "law_library": { "id": "product-law-library", "version": "2026.12", "updated_at": "2026-12-01T00:00:00+08:00", "checksum": "sha256:…", "entry_count": 128 }
+    "templates": [{ "template_id": "tpl_2026_software", "dataset_id": "ds_contract_business", "document_id": "doc_2026_software_dev_template", "document_name": "2026 版软件委托开发合同模板.docx", "template_access": "ok", "clauses": [{ "clause_no": 1, "text": "甲方、乙方的全称、统一社会信用代码、住所与法定代表人。", "locked": true, "fillable": true, "fillable_fields": ["party_a_name"] }], "locked_clauses": [{ "clause_no": 1, "title": "合同主体与定义", "excerpt": "…" }], "fillable_fields": [{ "key": "party_a_name", "label": "甲方名称", "clause_no": 1, "group": "主体信息", "required": true }] }],
+    "review_rules": [{ "id": "pay-001", "category": "payment", "title": "大小写金额不一致", "severity": "high", "enabled": true, "checkpoints": ["合同总价大小写不一致…"], "tiers": ["must_hold", "priority", "concede"], "default_tier": "must_hold", "revisions": { "a": "…", "b": "…", "c": "…" }, "basis": "公司规则 · 合同注意事项 四-1" }],
+    "checklist_name": "辰普森标准清单 v3",
+    "knowledge": { "dataset_ids": ["ds_contract_business", "ds_software_rd", "ds_policies"], "datasets": [{ "id": "ds_contract_business", "name": "合同商务", "doc_count": 608 }, { "id": "ds_software_rd", "name": "软研", "doc_count": 103 }, { "id": "ds_policies", "name": "制度", "doc_count": 3 }], "missing_dataset_count": 1, "top_k": 8, "similarity_threshold": 0.55 },
+    "law_library": { "id": "prc-contract-law", "version": "2026.12", "updated_at": "2026-12-20T09:00:00+08:00", "checksum": "0000000000000000000000000000000000000000000000000000000000000000", "entry_count": 128 }
   },
   "message": "success"
 }
@@ -276,23 +277,24 @@ dataDir/contract-review/
   - `{ "status": "none" }`（从未发布/未配置，不是 `null`/0）。
 - **读取失败态（冻结 4）**：`tenant.app_configs.contract_review` 键不出现，且 `tenant.partial=true`、`features.contractReview=false`；草稿绝不下发。
 - 桌面消费（`parseBootstrap` 扩展读取 `tenant.app_configs`、`tenant.partial`、`tenant.features.contractReview`、`user.roles`，`platform-session.ts:1171-1215`）：
-  1. 键存在 `status:"none"` → 立即视为未配置并回退通用内置清单（标注「未配置」），但**仍**在登录/打开/开始新审核/手动刷新时调用 §4 端点（防止 bootstrap 后管理员刚发布；若 §4 返回配置则更新）。
+  1. 键存在 `status:"none"` → **明确未配置**：显示层立即降级通用内置清单（标注「未配置/通用内置清单」）并**清除/失效当前用户 active 企业配置缓存**（进行中 review 的 pin 快照不受影响）；即使随后 §4 请求 5xx，仍保持未配置/通用内置清单 + 同步错误可重试（**不复活旧缓存**）；若 §4 后续返回 200 合法 data 则可恢复 enterprise 并重写缓存；仍于登录/打开/开始新审核/手动刷新时调 §4。
   2. 键不出现且 `tenant.partial=true` → **同步异常**：保留当前用户缓存、显示常驻可重试错误条；**禁止标「未配置」、禁止清缓存**；仍尝试 §4（带重试）。
   3. 键存在 `status:"published"` 且指针版本 > active → 可先显示「新版本 vN · 立即更新」并触发 §4 拉取；指针与 §4 响应不一致时**以 §4 为准**。
   4. `features.contractReview===false` 仅作提示（不跳过 §4、不退缓存）；旧平台无该键且无 `app_configs` 时，按 §4 响应（200 data / null / 404）判定。
 
-#### 3.1.4 平台侧发布/管理字段（桌面只读展示依据，不调用；N1–N5）
+#### 3.1.4 平台侧发布/管理字段（按候选 b7b588e8 §3/§6/§7 对齐；桌面只读展示依据，不调用；N1–N5）
 
 - 发布模型：`draft/published` 两态；已发布版本不可变；`config_version` 从 1 起严格单调递增；回滚 = 把旧快照发布为新版本（版本号继续 +1，`rollback_of` 指针）；草稿不出现在客户端响应。
-- 管理端接口（`/api/v1/contract-review/admin`，`RequireAdmin` + **拒绝 `auth_via_client_session`：只允许 Web 管理台会话**，N2）：
-  - `GET config`：草稿 + `published` + 元数据（`draft.config` 只含七块无版本元数据）；
-  - `PUT draft`（N1）：全量覆盖；**已有草稿必须校验当前 draft etag/`If-Match`**，`base_version` 仅用于首次创建/与最新已发布版本对齐，不能单独当草稿锁；任一不匹配 → 409 `version_conflict` + 拒绝覆盖；
-  - **`law_library` 可省略（N3/修正 #9）**：`PUT draft` 请求可省略，服务端注入平台当前法规库值；响应始终七块齐全（桌面读取仍要求存在）；
-  - `POST publish`（409 `nothing_to_publish`）、`GET history`（含 `snapshot`/`changed_fields`/`previous_version`/`rollback_of`/`published_by`/`changelog`）、`POST rollback/{version}`（404 `version_not_found`）；
-  - `POST templates/parse`（冻结 2，平台管理台用：选择模板文档→解析条款写入草稿；桌面不调用，桌面仅消费配置快照内 `clauses`）。
-- **审计（修正 #10 / N4）**：action 为 `contract_review_config_draft_saved`、`contract_review_config_published`、`contract_review_config_rolled_back`、`contract_review_rule_imported`（P1 预留，P0 不写）。审计 `details` **不存完整 before/after 快照**，只存 `changedFields/version/changelog/previousVersion/snapshotHash`（大小与 PII 控制）；完整快照仅在 `history` 接口返回。桌面不消费审计接口/不依赖完整审计快照。
+- 管理端接口（`/api/v1/contract-review/admin`，`RequireAdmin` + **只允许 Web 管理台 JWT 会话**，N2）：拒绝 `auth_via_client_session`（管理员桌面 `spk_` 票）与 `auth_via_api_token` → **HTTP 200 + `body.code=403` + `data.reason="web_session_required"`**；非管理员按 `RequireAdmin` HTTP 403 `code=403`；未登录/Web JWT 过期按 401（不是 112）。
+  - `GET config`：`draft`（`{config, draft_etag, base_version, saved_by, saved_at}` 或 null；`config` 只含六个可编辑块 + 可选 `checklist_name`，**不含 `law_library`**）+ `published`（`{config_version, config, published_at, published_by, changelog}` 或 null）+ `law_library_current` 五字段；可选 `knowledge_dataset_status`。
+  - `PUT draft`（N1）：全量覆盖六个可编辑块 + 可选 `checklist_name`；`law_library` **可省略且客户端传入值被忽略、不存草稿**（响应 `law_library_current` 以服务端为准，N3/修正 #9）；**已有草稿必须带 `If-Match: "draft-<seq>"` 且一致**；首次无草稿必须带 `base_version`（=当前已发布版本，未发布=0），缺 `base_version` → 400 `missing_lock`；`base_version` 不一致或已有草稿缺/错 `If-Match` → **409 `data.reason="draft_conflict"`**（带 `current_published_version/current_draft_etag/current_draft_base_version` 相应字段），`base_version` 不能替代 `If-Match`；请求原始体 2 MiB 上限、规范化 config ≤256KB；校验失败 400 `validation_failed` 或 `payload_too_large`；`company.legal_name` 保存草稿即必填；返回 `{config, draft_etag, base_version, saved_by, saved_at}`（`draft-<seq>` 单调递增永不重用）。
+  - `POST publish`：`changelog` 可选 <=500（缺省 `""`）；`draft_etag`（也接受 `If-Match`）必须与当前草稿一致，否则 **409 `data.reason="publish_conflict"`**（带 `current_draft_etag`）；无草稿/无变化 → 409 `nothing_to_publish`；**v1 发布固定 `changed_fields=[]`**、`previous_version=0`；成功返回 `{config_version, etag:"cr-<version>", updated_at, published_at, published_by}`（管理端版本 ETag 与桌面条件请求 ETag `"cr-<version>-<acl_fp>"` 不可混用）；清空草稿并写审计。
+  - `GET history`：`limit`（默认20，1–50）/`before_version`；**列表默认不返回 `snapshot`（传 `include_snapshot=true` 也不改变列表形状）**，每项只返 `config_version/published_at/published_by/changelog/changed_fields/config_hash`；空历史 `items:[], latest_version:0`；单版本快照走 `GET /api/v1/contract-review/admin/history/{version}`（不存在 404 `version_not_found`，返回元数据 + `snapshot` 含六个可编辑块+可选 `checklist_name`+服务端 `law_library`）。
+  - `POST rollback/{version}`：请求体必带 `base_version`（与当前已发布不一致 → 409 `publish_conflict`）；目标不存在 → 404 `version_not_found`；无差异回滚当前版本 → 400 `rollback_noop`；复制旧 `snapshot` 内容、忽略旧 `law_library` 并重盖当前服务端 `law_library`、发布为新版本（版本号+1、`rollback_of`）、清空草稿；`changed_fields` 相对回滚前当前已发布版本计算。
+  - `POST templates/parse`（P0 必须项；Web 管理员会话）：请求 `{dataset_id, document_id}`；服务端校验存在且当前管理员可读，返回 `{document_id, document_name, clauses, clause_count}`（全量条款；管理台可展示前10条但保存全部）；400 `validation_failed`/404 按平台错误码；不返回内部错误原文。桌面不调用，仅消费配置快照内 `clauses`。
+- **审计（修正 #10 / N4，契约 §7）**：P0 action 定稿：`contract_review_config_draft_saved`、`contract_review_config_published`、`contract_review_config_rolled_back`；`contract_review_rule_imported` 为 P1 预留 P0 不写。`details` 为 JSON 摘要：`changedFields/version/previousVersion/rollbackOf?/changelog/configHash`（**`configHash`** 不是 snapshotHash），**不存完整 before/after 快照、不存联系人姓名/邮箱/法定代表人等 PII，`details` JSON 序列化后 ≤8KB**（单测断言）；`resource_kind="contract_review_config"`、`resource_id=target_id="contract_review"`；完整快照只通过单版本接口取。桌面不消费审计接口/不依赖审计快照。
 - **持久化约束（修正 #11 / N5）**：单组织 = 一套部署一客户，**不预留空的 `organization_id` 列**；平台侧表名/命名/uniqueIndex/事务锁/`dataModels` + `goRuntimeModels` 两处注册由 PlatformOwner 契约与实现冻结（见 7.1）；桌面 adapter 不依赖组织列。
-- 规则导入：`POST /api/v1/contract-review/admin/rules/import` 为 P1 路径预留，P0 返回 501 `not_implemented`；桌面 P0 不做导入、不依赖。
+- 规则导入：预留路径 `POST /api/v1/contract-review/admin/rules/import-draft` 为 **P1，P0 固定不注册路由**；P0 调用收到未匹配路径 HTTP 404（`endpoint_not_supported`），**不提供 501 备选**、不产生写入/审计；桌面 P0 不做导入、不依赖。
 - 桌面「在浏览器打开平台设置」：仅当 bootstrap `user.roles` 含管理员角色（`admin`/`super_admin`，沿用平台 `user.role` 枚举）可见；由系统浏览器打开平台 Web 管理台（`shell.openExternal`），**preload/桌面不暴露任何 `/api/v1/contract-review/admin` 写通道**；URL 由 `server.base_url` 同源 + 管理台路径（假设 `/user-setting/`，最小回退只打开同源 `/user-setting/`）。
 
 #### 3.1.5 响应判定与错误语义表（顺序 = 实现与测试顺序；B1/B2/B3）
@@ -306,10 +308,12 @@ dataDir/contract-review/
 | 5 | HTTP 200 `code:112` `data.reason=expired\|revoked` | 同 401；`revoked` 不自动重试；**不打断进行中审核**（已 pin 快照继续） | 清掉当前用户配置缓存 | 清票 |
 | 6 | HTTP 200 `code:403` `reason=client_access_disabled` | 云端能力灰显/提示「该部署未开放客户端接入」，**不引导重登、不重试**；继续本地审核（有缓存用缓存，否则内置） | 保留当前用户缓存 | **保留票** |
 | 7 | HTTP 200 `code:403` 其他（账号停用/权限不足等） | 按平台既有文案/动作，不当作网络失败；不自动重试 | 保留 | 按平台语义（`account_disabled` 走失效） |
+| 7b | HTTP 200 `code:403` `data.reason="acl_not_ready"`（ACL 拒绝/回填未完成） | 显示回退通用内置清单并标注「权限未就绪」；**不清票、不重试**；不冒充已配置企业内容 | 文件保留（本次不展示企业内容；下一次成功再刷新） | **保留票；不调 `handleAuthFailure`** |
 | 8 | HTTP 200 `code:115`（版本过低） | 整页阻断 + 升级入口；不清票；不重试 | 保留 | 保留票 |
 | 9 | `code:321` 或 HTTP 503（授权未激活） | 按平台既有降级/提示，不重登；不自动重试 | 保留 | 保留 |
 | 10 | HTTP >=500、`body.code=500`、**502 非 JSON/非信封**（含 ACL 解析/DB 失败） | 保持登录态+缓存；有缓存 vN 继续用 vN + 常驻可重试错误条（手动关闭、不自动消失）；无缓存回退内置并同样标注；自动重试 2s/10s/30s 最多 3 次 + 手动重试 | **保留 active 缓存；不写错误缓存** | **绝不动票/不清票；不调 `handleAuthFailure`** |
-| 11 | HTTP 200 `code:0` `data:null` | 未配置 → 新审核回退通用内置清单并标注「未配置」；进行中审核已 pin 快照不受影响 | 失效/清除 active 企业缓存 | 不动 |
+| 10b | **HTTP 200 非 JSON/非平台信封**（代理/登录页 HTML） | 按异常服务响应：有缓存 vN 保留缓存 + stale + 常驻可重试错误条（不自动消失）；无缓存回退内置+同样标注；不重试风暴（手动重试/下次触发） | **保留 active 缓存；不写缓存/不写错误缓存** | **不动票/不清票；不调 `handleAuthFailure`** |
+| 11 | HTTP 200 `code:0` `data:null` | 未配置 → 新审核回退通用内置清单并标注「未配置」；进行中审核已 pin 快照不受影响；**清除/失效 active 企业缓存**（后续 §4 5xx 不复活旧缓存，仅保留错误重试；§4 200 可恢复） | 失效/清除 active 企业缓存 | 不动 |
 | 12 | HTTP 200 `code:0` 合法 data（版本更高） | 原子写缓存；设 `newVersion={configVersion,updatedAt}`；UI 显示「新版本 vN · 立即更新」 | 原子写 active | 不动 |
 | 13 | HTTP 200 `code:0` 合法 data（**同 config_version 但 ETag 变化 = ACL 变化**，B2） | 更新缓存中 `knowledge`（`dataset_ids/datasets/missing_dataset_count` 等）与 etag；**不产生 `newVersion`、不改配置内容版本**；不弹任何更新提示 | 原子写 active | 不动 |
 | 14 | 200 但 `config_version < active`（防御） | 丢弃响应、保留 active、记 `stale`「服务端返回旧版本」错误；不静默降级 | 保留 active | 不动 |
@@ -335,9 +339,9 @@ interface ConfigCacheFile {
 ```
 
 - 写入：临时文件 + `rename` 原子替换；`mkdir recursive`；写入失败不破坏旧缓存；失败写诊断日志/错误中心（人类可读）。
-- 清除时机：退出登录、401/112 降级、切换账号/平台 origin → `onAuthOrLogout(prevUserKey)` 清掉当前用户配置缓存目录（B14 接线进 W1 文件清单）；`200 data:null` 移除 active 企业缓存；**5xx/离线/404/304 不清缓存、不写错误缓存**。
+- 清除时机：退出登录、401/112 降级、切换账号/平台 origin → `onAuthOrLogout(prevUserKey)` 清掉当前用户配置缓存目录（B14 接线进 W1 文件清单）；`200 data:null` 或 bootstrap `app_configs.contract_review.status==="none"` → 清除/失效 active 企业配置缓存（显示层 builtin 标注；进行中 pin 不受影响；后续 §4 5xx 不复活旧缓存，仅错误重试可恢复）；**5xx/离线/404/304 不清缓存、不写错误缓存**。
 - 损坏/缺失：JSON 解析失败 / `cacheVersion` 不支持 / schema 校验失败 → 隔离为 `config-cache.corrupt-<ts>.json`，记录诊断，按「无缓存」处理；在线则强制无 `If-None-Match` 重拉；成功写新缓存。缺失 → 无缓存；离线/未登录回退内置并标注「通用内置清单」。
-- 离线只读快照：最近一次成功缓存的完整数据（`configVersion/etag(不展示原始值)/fetchedAt/updatedAt/publishedBy/changelog`）；离线时企业知识不可用（明确显示原因，不伪造引用），规则/公司资料/模板展示/公司主体来自缓存；法规库用已缓存或打包的同版校验快照（见 3.5）。
+- 离线只读快照：最近一次成功缓存的完整数据（`configVersion/etag(不展示原始值)/fetchedAt/updatedAt/publishedBy`；**无 `changelog`**）；离线时企业知识不可用（明确显示原因，不伪造引用），规则/公司资料/模板展示/公司主体来自缓存；法规库用已缓存或打包的有效快照（见 3.5）。
 - 新版本提示与「立即更新」：
   - 仅 **`config_version > active.configVersion`** 才设置 `newVersion={configVersion,updatedAt}`；同版本 ETag 变化（ACL 变）只刷 ACL，不设 `newVersion`。
   - UI 在工作台页头与只读设置显示「新版本 vN · 立即更新」（**不弹模态**）；进行中审核读 pin 快照，不被打断。
@@ -346,8 +350,8 @@ interface ConfigCacheFile {
   1. `contractStartReview` 先校验输入/会话绑定，Main **先生成 `reviewId`**（格式见 4.10/B13）；
   2. 调 `ensureFresh({forceAcl:true})`：单飞（single-flight）按 `userKey + forceAcl` 分键，**`forceAcl:true` 绝不复用不带 force 的在飞普通轮询**（若只有普通在飞则另发无 `If-None-Match` 请求）；等待上限 5s；
   3. 成功 → 用返回的 active 状态；5xx/超时/网络失败 → 有当前用户缓存则用缓存 + `stale` 错误条（审核可继续），无缓存则 builtin + 标注；`data:null` → builtin；
-  4. 调 `pinForReview(reviewId)`（**带 reviewId 参数**）原子写 `<users/<userKey>>/reviews/<reviewId>/config-snapshot.json`（含 `source, configVersion, etag?, updatedAt?, publishedAt?, publishedBy?, changelog?, config, seedVersion, lawLibrary:{id,version,checksum}, lawSnapshotSource, knowledge datasets`）；
-  5. 之后启动编排器（传入已生成的 `reviewId`，prepare 不再重新生成 reviewId）；全程只读该快照，不读 active 缓存。builtin 时 `configVersion:null`、`source:'builtin'`、不伪造企业字段。
+  4. 调 `pinForReview(reviewId)`（**带 reviewId 参数**）原子写 `<users/<userKey>>/reviews/<reviewId>/config-snapshot.json`（含 `source, configVersion, etag?, updatedAt?, publishedAt?, publishedBy?, config, seedVersion, lawLibrary:{id,version,checksum}, lawSnapshotSource, knowledge datasets`；**不存不存在的 changelog**）；
+  5. 之后启动编排器（传入已生成的 `reviewId`，prepare 不再重新生成 reviewId）；全程只读该快照，不读 active 缓存。builtin 时 `configVersion:null`、`source:'builtin'`、不伪造企业字段。**resume 分支例外（R4）**：不走本 pin 时序（不调 `ensureFresh`/`pinForReview`、不新建 reviewId），直接读原 `config-snapshot.json` 与 progress/partial 续跑。
 
 ### 3.3 审查结果输出契约 v2
 
@@ -430,6 +434,22 @@ export interface ContractElements {
   signature?: { anchor?: Anchor };
 }
 
+export interface TemplateCheckSummary {
+  template: { templateId?: string; documentName?: string; version?: string } | null; // forbidden/missing 只可含 templateId；name/version 不得填
+  templateAccess: 'ok' | 'forbidden' | 'missing' | 'none'; // none = templates[0] 不存在
+  comparisonEnabled: boolean | 'unknown'; // 'unknown' = ok 但响应未下发开关（保守跳过不报通过）
+  status: 'evaluated' | 'skipped' | 'unavailable'; // unavailable 仅 forbidden/missing；skipped 无模板/未启用/开关未知/规则未绑定
+  reason?: 'no_template' | 'comparison_disabled' | 'comparison_unknown' | 'template_forbidden' | 'template_missing' | 'rule_missing'; // 与 status 配对
+  usesCurrentTemplate: {
+    verdict: 'yes' | 'no' | 'unknown';
+    reason?: 'declared_match' | 'declared_mismatch' | 'coverage_low' | 'no_declaration' | 'n/a';
+    coverage?: number; threshold: number; // 条款覆盖率（匹配模板条款数/模板条款数）与 params 阈值
+    declaredName?: string; declaredVersion?: string;
+  };
+  locked: { total: number; passed: number; changed: number; missing: number };
+  fillable: { total: number; filled: number; missing: number; optionalMissing?: number };
+}
+
 export interface ReviewResultPackage {
   schemaVersion: 2;
   reviewId: string;
@@ -464,6 +484,7 @@ export interface ReviewResultPackage {
     byCategory: Record<string, number>;
   };
   elements: ContractElements;
+  templateCheck: TemplateCheckSummary;       // B6=A：模板检查结论（含不可用/跳过说明）；UI 要素表/结论区/意见书消费
   items: ReviewItem[];
   knowledgeStatus: {
     configured: boolean;
@@ -477,14 +498,14 @@ export interface ReviewResultPackage {
     retrievedChunks: number;
     degradedReason?: 'not_configured' | 'no_binding' | 'no_accessible_dataset' | 'offline' | 'auth_required' | 'retrieval_failed';
   };
-  lawLibraryStatus: { aligned: boolean; configVersion: string | null; configChecksum?: string; snapshotId: string; snapshotVersion: string; snapshotChecksum?: string; snapshotSource: 'platform' | 'cache' | 'bundled' | 'none' };
-  diagnostics: { droppedUnverified: number; fuzzyAnchored: number; gradeOverridden: number; failedGroups: number; droppedCitations: number; skippedRules: number; skippedCheckers: number; unknownSeedRuleIds: string[] };
+  lawLibraryStatus: { versionAligned: boolean; snapshotValid: boolean; configVersion: string | null; configChecksum?: string; snapshotId: string; snapshotVersion: string; snapshotChecksum?: string; snapshotSource: 'platform' | 'cache' | 'bundled' | 'none' };
+  diagnostics: { droppedUnverified: number; fuzzyAnchored: number; gradeOverridden: number; failedGroups: number; droppedCitations: number; skippedRules: number; skippedCheckers: number; unknownSeedRuleIds: string[]; templateChecksSkipped: boolean; templateCheckSkipReason?: string };
 }
 ```
 
 字段约束：
 - `severity` 与 `negotiationTier` **永远由生效规则锁定且相互独立**（B9）：确定性发现取规则；LLM 不一致时锁回并记 `gradeOverridden`。`low`（需确认）是 severity，不等于需法务；`legal_confirm` 是 default_tier，只它（或用户手动标记）进入需法务口径。`escalation.required` = `needsConfirm`（low / anchor 模糊 / 多匹配 / 未验证），**不**驱动需法务。
-- `summary` 口径统一（B9）：`lowConfirm = items.filter(severity==='low').length`；`needsLegal = items.filter(legalConfirmDefault).length`；`mustFix/negotiate` 分别按 high/medium 计数。UI 结论卡用 `mustFix/negotiate/needsLegal`；`needsConfirm`（low 或 anchor 降级）仅作「需确认」徽标/筛选，不进需法务口径；UI 07 筛选、意见书「需法务确认事项」专组、修订版批注的需法务部分只看 `decisions.needsLegal`（默认=legalConfirmDefault，用户可手动标记/撤销）。
+- `summary` 口径统一（B9/N2）：`lowConfirm = items.filter(severity==='low').length`；`needsLegal = items.filter(legalConfirmDefault).length`；`mustFix/negotiate` 分别按 high/medium 计数。**UI 结论卡统一显示四计数：mustFix / negotiate / lowConfirm / needsLegal**（随 decisions 重算）；`needsConfirm`（low 或 anchor 降级）仅作「需确认」徽标/筛选，不进需法务口径；UI 07 筛选、意见书「需法务确认事项」专组、修订版批注的需法务部分只看 `decisions.needsLegal`（默认=legalConfirmDefault，用户可手动标记/撤销）。
 - `legalBasisStatus`/`legalBasisRefs` 由后处理统一裁决（3.5/4.5）：每个 ref 必须绑定本次命中快照条目的 `entryId`+`checksum`（由后处理从命中条目重建 lawName/articleNo/version/quote，不采信模型字段）；`legalBasisRefs.length===0` 时 `not_found`，UI 精确显示「未在法规库找到对应依据」；展示格式 `《法名》第X条（vYYYY.MM）`。
 - `proposedText` 单一权威（B16）：取规则 `revisions[建议槽]`（`default_tier` 映射：must_hold→a、priority→b、concede→c、legal_confirm→a）；**LLM 输出 `proposedText` 仅当规则建议槽为空/缺失时作为替补**（且需通过最小改动校验），不得覆盖规则槽位；用户编辑只写 `decisions.finalText`，不改 `result.json`。
 - `fallbackTexts`：取规则 `revisions` 中除建议槽外的所有槽位文本（按 must_hold→priority→concede 顺序、按文本去重）；UI「用让步版」固定选 `concede` 槽（若其文本与建议改法相同或不存在则按钮禁用/不显示）。
@@ -500,7 +521,7 @@ export interface ReviewResultPackage {
   3. 无效 v2：返回 `{kind:'invalid', error}`；UI 显示人类可读「审查结果无法读取（格式无效）」+ 重新审核 CTA；原始内容不显示（如需诊断放 PayloadDialog）。
 - 版本策略：v2 内新增可选字段为兼容变更；破坏性变更升 `schemaVersion: 3` 并提供迁移器；写盘 `result.json` 与 IPC 返回均带 `schemaVersion`。
 
-### 3.4 内置通用清单 / 规则 schema（与平台 `review_rules` 同构）
+### 3.4 内置通用清单 / 规则 schema（平台 wire 经 adapter 转换；seed 用内部领域 schema）
 
 #### 3.4.1 平台规则（契约 v1 §2.6，权威形状；adapter 映射到内部领域类型）
 
@@ -512,28 +533,32 @@ export interface ReviewResultPackage {
 | `checkPoints[]` | 契约只有 `checkpoints: string[]`（无逐条 failCondition 结构化字段）；内部派生 `{ id, question, failCondition: '', tier: default_tier, checker? }`；稳定 `id` 与 `checker` 来自 seed `_desktop.checkpoints` 的**文本指纹匹配**（B10，见 3.4.2/3.4.3），不按裸索引 |
 | `negotiationTier` | `default_tier` |
 | `revisions{a,b,c}` | 同名；tiers 与 a/b/c 固定对应 |
-| `contractTypes/roles/source` | 契约无；来自 seed `_desktop.contract_types/roles`；未知企业规则默认 `['*']`/`['*']`；`source` 由合并结果生成 |
+| `contractTypes/roles/source` | 契约无；来自桌面内部 `SeedRule.contractTypes/roles`（seed adapter 归一化）；未知企业规则默认 `['*']`/`['*']`；`source` 由合并结果生成 |
 | `legalBasisRefs` | 契约无结构化法条字段（只有自由文本 `basis`）；由 seed `_desktop.checkpoints[].legal_basis_refs` + 3.5 本地检索产生，不要求平台写该字段 |
 
 #### 3.4.2 内置 seed 位置、结构与数量级（B10/B11）
 
 - 位置：`apps/desktop/shared/contract-review/seed/general-rules.json`；法规快照：`apps/desktop/shared/contract-review/law/library.json`（含 checksum，见 3.5）。
-- 顶层：`{ schemaVersion: 1, seedVersion: '2026.12.0', rules: DesktopSeedRule[] }`；`DesktopSeedRule` = 契约 `review_rules` 项的全部字段（id/category/title/severity/enabled/checkpoints/tiers/default_tier/revisions/basis）+ `_desktop?: { contract_types?: ContractType[]; roles?: (OurRole|'*')[]; checkpoints?: Array<{ id: string /* 稳定 checkpointId */; match_text: string; legal_basis_refs?: Array<{ law_name: string; article_no: string }>; checker?: { key: string; params?: Record<string, unknown> } }> }`。
+- 顶层：`{ schemaVersion: 1, seedVersion: '2026.12.0', rules: SeedRule[] }`；`SeedRule` 为**内部领域 schema**（`shared/contract-review/seed/schema.ts`，由 `seed/adapter.ts` 读取归一化）：`{ id, category: ReviewCategory, title, severity: Severity, enabled, checkpoints: string[], tiers: ['must_hold','priority','concede'], defaultTier: NegotiationTier, revisions:{a,b,c}, basis, contractTypes: ContractType[], roles: (OurRole|'*')[], _desktop?: { checkpoints?: Array<{ id: string; match_text: string; legal_basis_refs?: Array<{ law_name: string; article_no: string }>; checker?: { key: string; params?: Record<string, unknown> } }> } }`（N4：seed 不直接用 wire 字段名，wire→内部转换只在 `platform-adapter.ts`；seed 内部加载只改 `seed/adapter.ts`）。模板检查三 checker（`template.lock-changed`/`template.fillable-missing`/`template.mismatch`）的 `gen-001` 绑定约定与小改建议见 4.11.3；seed JSON 由内容 worker 改，本 spec 不修改 seed 文件。
   - `match_text` 是该 seed checkpoint 对应的规范化文本（与 `checkpoints[i]` 经同一 normalize 后逐字匹配）；`id` 是稳定 checkpoint 标识（如 `cp-payment-percent-sum`），不再使用 `checkpoint_index`（B10）。
-  - `_desktop` 仅产品 seed 元数据；平台配置不存储/不需要；adapter 归一化后进 `EffectiveRule`。
-- 加载：`seed/load.ts` 静态 JSON import，模块加载即 schema 校验（fail loud）；`seedVersion` 写 `config-snapshot.json`、`result.json`、意见书抬头；不做运行时用户可写/网络更新。
-- **Seed 规则 id 所有权冻结（B11 / 冻结 3）**：
-  - 平台 `seed/contract_review_config.json` 的 `review_rules[].id` 必须与桌面 seed `id` 集合**逐字一致**（同一份产品侧生成物/清单）；桌面把 seed id 清单交给 PlatformOwner；双方加校验脚本与 **contract test**（`test/contract-seed-sync.test.ts`）：断言平台种子 `id` 集合 === 桌面 seed `id` 集合、无缺失/多余（允许显式白名单仅限新增且需同步桌面 seed）。
+  - `_desktop` 仅产品 seed 元数据；平台配置不存储/不需要；`seed/adapter.ts` 归一化后进 `EffectiveRule`。
+- 加载：`seed/load.ts` 静态 JSON import，`seed/adapter.ts` 校验内部 schema（fail loud）；`seedVersion` 写 `config-snapshot.json`、`result.json`、意见书抬头；不做运行时用户可写/网络更新。
+- **Seed 规则 id 同步物证（B11/R5 / 冻结 3）**：
+  - 共享 fixture：`apps/desktop/test/fixtures/contract-review/seed/platform-seed-ids.json` — **升序 JSON 字符串数组**（45 个 id，内容固定）：
+    ```json
+    ["attach-001","attach-002","attach-003","bim-001","bim-002","bim-003","bim-004","breach-001","breach-002","breach-003","change-001","change-002","change-003","delivery-001","delivery-002","delivery-003","dispute-001","dispute-002","dispute-003","gen-001","gen-002","gen-003","ip-001","ip-002","ip-003","nego-001","nego-002","nego-003","party-001","party-002","party-003","pay-001","pay-002","pay-003","pay-004","procure-001","procure-002","scope-001","scope-002","scope-003","scope-004","software-001","software-002","software-003","software-004"]
+    ```
+  - 平台侧落 `docs/design/contract-review/seed/platform-seed-ids.json`（同格式同内容），并加校验脚本/测试断言平台 `seed/contract_review_config.json` 的 `review_rules[].id` 集合 == 该数组；桌面 `contract-seed-sync.test.ts` 断言该 fixture（排序后）与桌面 seed id 集合**逐字一致**；双方责任：PlatformOwner/平台生成并校验自己 seed 不漂移，Desktop 负责 fixture+测试；任何一边改 rule id 必须同步对方并更新数组。
   - `review_rules` 是**完整清单，全量替换，不是增量**；启停用每条 `enabled`；**不存在 `enabled_rule_ids`**；桌面内置通用清单只在未配置/离线兜底，有企业配置时以配置为准。
   - 运行时遇到未知规则 id（不在桌面 seed）：不静默丢弃 → 保留为 `source:'enterprise'`（无 checker/元数据，仅 LLM 审查）并记 `diagnostics.unknownSeedRuleIds` warning。
 - 数量级：目标 80–120 条（11 类通用 + BIM/软件/采购/分包/NDA 专项）；P0 最小可验收 seed ≥40 条（11 类每类 ≥3 + 金标五类各 ≥5 条覆盖），每条带非空 `checkpoints`/`revisions{a,b,c}`。假设内容 worker 在 W3/W4 合并前交付；不成立时回退 22 条骨架跑通流程，召回验收顺延（引用/定位/配置硬门槛不放宽）。
 
-#### 3.4.3 企业配置如何解析（`rules/resolve.ts`，B10/B11/B12/B6）
+#### 3.4.3 企业配置如何解析（`rules/resolve.ts`，B10/B11/B12）
 
 - 企业配置存在时（`configSource='enterprise'`），`effectiveRules = resolveEffectiveRules(seed, enterprise)`：
   1. **完整清单全量替换**：只使用企业 `review_rules`；`enabled=false` 保留在快照但不进入新审核；未列出的 seed 规则**不自动追加**（平台清单权威；contract test 保证平台种子覆盖桌面 seed id）。
   2. **元数据继承按稳定 checkpoint 匹配（B10）**：对命中 seed id 的企业规则，逐条规范化 `checkpoints[i]`，在 seed `_desktop.checkpoints` 中找 `normalize(text) === normalize(match_text)`：
-     - 命中 → 继承稳定 `checkpointId`、`checker`、`legal_basis_refs`（checker 绑定到内容而非位置；重排/插入不影响）；
+     - 命中 → 继承稳定 `checkpointId`、`checker`、`legal_basis_refs`（checker 绑定到内容而非位置；重排/插入不影响）；同时保留 seed `contractTypes/roles` 元数据；
      - 文本被改写/无法唯一匹配 → 该 checkpoint 不继承 checker（仅 LLM 审查），不按索引猜测；若该 seed rule 原有 checker 未匹配则 `diagnostics.skippedCheckers++` 并记原因；
      - 企业新增 checkpoint → 无 checker；若平台未来暴露显式 `checkpoint_id`，adapter 优先按 id 匹配（W0 核对）。
   3. **未知 id**：保留为 `source:'enterprise'` + 记录 `unknownSeedRuleIds` warning（不丢弃）；无桌面元数据 → `contractTypes/roles=['*']`、无 checker（LLM-only）。
@@ -548,38 +573,41 @@ export interface ReviewResultPackage {
 
 #### 3.5.1 契约与冻结口径
 
-- **配置指针**：`law_library = {id, version, updated_at, checksum, entry_count}`；`checksum` 为整库清单校验和；平台发布校验 `version/checksum` 与平台当前法规库一致。
-- **快照端点（P0 不上服务端检索接口）**：`GET {base_url}/api/v1/client/contract-review/law-library/{id}`（`spk_` 鉴权、无需 ACL、ETag 同版本；ETag 当不透明值，304/200/错误顺序同 3.1.1；5xx 保留旧缓存/快照+重试）。响应：
+- **配置指针**：`law_library = {id, version, updated_at, checksum, entry_count}`；`checksum` 为规范化 `entries` 数组的 **sha256 hex（64 位小写十六进制，无 `sha256:` 前缀）**；`version` P0 格式 `YYYY.MM`（客户端原样展示/引用，不自行解析比较）；平台发布/回滚时盖入当前指针。
+- **快照端点（契约 §8.2；P0 不上服务端检索接口）**：`GET {base_url}/api/v1/client/contract-review/law-library/{id}[?version=<v>]`（`spk_` 鉴权、无需 ACL、强 ETag `"law-<id>-<version>-<checksum[:16]>"`、`Cache-Control: private, no-store`、`Vary: Authorization`；`X-Request-Id`；`If-None-Match` 精确命中 304 空 body；**`?version=` 不一致 409 先于 ETag/304**）。响应：
 ```json
 {
-  "id": "product-law-library",
+  "id": "prc-contract-law",
   "version": "2026.12",
-  "updated_at": "2026-12-01T00:00:00+08:00",
-  "checksum": "sha256:…",
+  "updated_at": "2026-12-20T09:00:00+08:00",
+  "checksum": "0000000000000000000000000000000000000000000000000000000000000000",
   "entry_count": 128,
   "entries": [
-    { "entry_id": "民法典-第五百零九条", "law_name": "中华人民共和国民法典", "article_no": "第五百零九条", "text": "当事人应当按照约定全面履行自己的义务。……", "checksum": "sha256:…" }
+    { "entry_id": "civil-509", "law_name": "中华人民共和国民法典", "article_no": "第五百零九条", "text": "当事人应当按照约定全面履行自己的义务。……", "checksum": "0000000000000000000000000000000000000000000000000000000000000000" }
   ]
 }
 ```
-  - `entries` 按 `(law_name, article_no)` 稳定排序；每个条目 `checksum` 绑定条目内容；`checksum` 算法以终版契约为准（W0 核对；桌面 `law/snapshot.ts` 封装校验算法，算法变只改该模块）。
-  - 快照只包含平台当前有效法规条目（旧法/已废止条目不入库）；若终版契约追加 `status/effective_from/effective_to` 字段，adapter/校验器容忍并按之过滤。
+  - 错误语义：`{id}` 不存在 → **HTTP 200 + `body.code=404` + `data.reason="law_library_not_found"`**；`?version=<v>` 与当前不一致 → **HTTP 409 + `body.code=409` + `data.reason="law_library_version_mismatch"`**，`data` 带 `current_version/current_checksum`（不返旧内容）；认证/会话错误沿用 401/112/115。
+  - `entries` 按 `(law_name, article_no)` 稳定排序；`entry_id` 非空稳定 `<=128` 字符；条目 `checksum` 绑定条目内容；整库 `checksum` 算法以契约为准（W0 核对规范化细节；桌面 `law/snapshot.ts` 封装校验算法，算法变只改该模块）。
+  - 快照只包含平台当前有效法规条目（旧法/已废止不入库）；若后续契约追加 `status/effective_from/effective_to`，adapter/校验器容忍并过滤。
 - **本地缓存与内置快照**：
-  - 平台快照缓存：`users/<userKey>/law-library/<id>/<version>-<checksum短>.json`（原子写，校验通过才替换）——仅当配置 `law_library` 的 id/version/checksum 与快照清单 checksum 完全一致时可用。
-  - 离线打包兜底：`apps/desktop/shared/contract-review/law/library.json`（同形状，同版本快照 + manifest checksum）与 `library.checksum`；加载时校验 checksum，失败 fail loud（不静默用坏档）；仅当与配置指针 `id/version/checksum` 一致才用于企业审核。
-  - 取用优先级：平台快照（缓存命中先用；否则在线拉取校验）→ 同版缓存 → 同版内置快照；设置页标 `snapshotSource: platform | cache | bundled` + version。
-  - 端点不可用/5xx/离线：用已缓存或内置的同版快照（校验和必须匹配）；均不可用或版本/checksum 不一致 → `lawLibraryStatus.aligned=false`，**强制清空所有 `legalBasisRefs`、`legalBasisStatus='not_found'`**，设置/结果页提示「法规库版本/校验和不一致或不可用，法条引用已停用，未在法规库找到对应依据」；不把旧/新版本条号冒充当前配置版本。
-- **本地检索（桌面）**：对已验证快照做确定性检索（无嵌入/无服务端检索）：用 seed `legal_basis_refs` 的 `law_name+article_no` 精确提示 + 规则标题/checkpoints/条款关键词的规范化子串匹配；产出命中集合 `LawHit[]`，每项含 `entryId/checksum/lawName/articleNo/version/quote(status effective)`；prompt 只给本组命中的 `LawHit`。
+  - 平台快照缓存：`users/<userKey>/law-library/<id>/<version>-<checksum短>.json`（原子写，**校验通过才替换/使用**）。
+  - 离线打包兜底：`apps/desktop/shared/contract-review/law/library.json`（同形状，含 manifest `checksum`）与 `library.checksum`；启动/加载校验自身 checksum，失败 fail loud（不静默用坏档）。
+  - 取用优先级：①与配置指针 `id/version/checksum` 匹配且自身 manifest 校验通过的本地快照（缓存优先→内置）→ `versionAligned=true`；②否则任一**自身 manifest 校验通过**的本地有效快照（缓存优先→内置）→ `versionAligned=false`，设置页标「快照版本 ≠ 平台版本」，结果/引用标**快照版本**（不冒充平台/配置版本）；③无任何有效快照（自身校验失败/缺失）→ 禁用引用、`lawBasisStatus='not_found'`，提示法条引用不可用；均不阻断基础审查。
+  - **端点错误语义（N6）**：`304` 空体 → 用缓存快照（自身校验；失败则回退内置有效快照，仍按指针比对标 mismatch）；`200` → 校验 id/version/checksum/entries 逐条 checksum 后写缓存并使用（指针不一致则标 mismatch）；`401/112` → 走平台会话失效序列（清票等），**不删除已缓存/内置快照**，进行中 review pin 继续用原快照；`403 client_access_disabled` → 保留票、不重登，用有效缓存/内置快照；`404`（HTTP 或信封 `code=404 law_library_not_found`）→ 回退有效缓存/内置快照并标 mismatch；`409 law_library_version_mismatch` → 保留当前配置指针，使用有效本地快照（标 mismatch）+ 用 `current_version/current_checksum` 显示快照更新提示（D4），不禁引用；`5xx/网络/超时` → 保留缓存重试、用有效缓存/内置快照；**无论哪种失败都不阻断其它审查步骤**；只有本地无有效快照或快照/条目 checksum 本身篡改（校验失败）才强制禁引用。
+  - 不把旧/新版本条号冒充配置版本：`result.lawLibraryVersion/checksum` 写**实际引用快照**的 version/checksum；与配置指针不一致时同时写 `lawLibraryAligned=false`/提示；设置页显示「快照版本 ≠ 平台版本」；不得把快照条目标注为配置版本。
+  - **唯一 owner（N6）**：`electron/main/contract-review/law-library-client.ts` 归 **W3 唯一所有**（拉取/ETag 缓存/checksum 校验/上述错误语义/回退）；W1 只通过 `config-service` 提供 pin 指针与缓存目录/userKey，不直接实现该文件。
+- **本地检索（桌面）**：对已验证快照做确定性检索（无嵌入/无服务端检索）：用 seed `legal_basis_refs` 的 `law_name+article_no` 精确提示 + 规则标题/checkpoints/条款关键词的规范化子串匹配；产出命中集合 `LawHit[]`，每项含 `entryId/checksum/lawName/articleNo/version/quote`（version=所用快照 version，非 wire 条目字段）；prompt 只给本组命中的 `LawHit`。
 
 #### 3.5.2 引用校验规则（提示词 + 后处理双重约束）
 
 1. **提示词纪律**（`contract_review_group/SKILL.md` + `prompts/system.md`）：输入只给本次 `lawHits[]`（每项 `refId` + `entryId` + 法名 + 条号 + version + 原文片段 + checksum）；要求 `legalBasisRefs` 只能从输入条目选择并原样输出 `refId`；输入为空必须输出 `legalBasisRefs: []`、`legalBasisStatus:"not_found"`；**禁止凭记忆写任何法名/条号/条文/entry_id/checksum**；无依据必须写「未在法规库找到对应依据」。
 2. **后处理强校验**（`law/validate-citations.ts`）：
-   - 模型输出视为不可信：只接受本次命中 `LawHit[]` 中的 `entryId`；按 `entryId` 回查已验证快照条目，并校验 `entry.checksum === hit.checksum === ref.checksum`、`entry.version === snapshot.version === 配置 version`、entry 存在于本次命中集合（不得引未命中的库内条目）；任何不一致 → 丢弃该 ref。
+   - 模型输出视为不可信：只接受本次命中 `LawHit[]` 中的 `entryId`；按 `entryId` 回查已验证快照条目，并校验 `entry.checksum === hit.checksum === ref.checksum`、`hit.version === snapshot.version === usedSnapshot.version`（**实际引用快照版本**，不强制等于配置指针版本；若快照≠配置指针按 3.5.1 标 mismatch）、entry 存在于本次命中集合（不得引未命中的库内条目）；任何不一致 → 丢弃该 ref。
    - `quote` 规范化空白/全半角标点后必须是 `entry.text` 的连续子串（长度 ≥10 字符）；否则丢弃。
    - 用快照条目重写 `entryId/checksum/lawName/articleNo/version/quote`，不采信模型元数据；最终为空 → `legalBasisStatus='not_found'`；丢弃数记 `diagnostics.droppedCitations`。
    - 旧法/库外条号（当前版本快照无对应 entry）无法通过 entry 回查 → 丢弃；最终 UI 精确显示「未在法规库找到对应依据」。
-3. **UI 展示**：`found` 显示 `《法名》第 X 条（vYYYY.MM）` + 原文片段；`not_found` 精确显示「未在法规库找到对应依据」。
+3. **UI 展示**：`found` 显示 `《法名》第 X 条（vYYYY.MM）` + 原文片段（version 为快照版本；若 `versionAligned=false` 同时在设置/结果提示「快照版本 ≠ 平台版本」，不冒充配置版本）；`not_found` 精确显示「未在法规库找到对应依据」。
 
 ---
 
@@ -613,25 +641,35 @@ interface ContractConfigViewState {
   phase: ConfigPhase;
   source: 'enterprise' | 'builtin' | 'cache';
   userKey: string; // 仅哈希标识，不含邮箱/票
-  active?: { configVersion: number; updatedAt?: string; publishedAt?: string; publishedBy?: { id: string; displayName: string }; changelog?: string; fetchedAt: string; stale: boolean; etagMatched: boolean };
+  active?: { configVersion: number; updatedAt?: string; publishedAt?: string; publishedBy?: { id: string; displayName: string }; fetchedAt: string; stale: boolean; etagMatched: boolean };
   newVersion?: { configVersion: number; updatedAt?: string; discoveredFrom: 'bootstrap' | 'config' };
   lastError?: { kind: 'server'|'network'|'auth'|'forbidden'|'invalid'|'regression'|'bootstrap-partial'|'platform-unsupported'; message: string; retryable: boolean; at: string; requestId?: string };
   knowledge: { datasetIds: string[]; datasets: Array<{ id: string; name: string; docCount: number }>; missingDatasetCount: number; datasetIdsEmptySemantics: 'none'; topK: number; similarityThreshold: number };
-  lawLibrary: { configuredId: string | null; configuredVersion: string | null; configuredChecksum: string | null; snapshotId: string | null; snapshotVersion: string | null; snapshotChecksum: string | null; snapshotSource: 'platform'|'cache'|'bundled'|'none'; aligned: boolean };
+  lawLibrary: { configuredId: string | null; configuredVersion: string | null; configuredChecksum: string | null; snapshotId: string | null; snapshotVersion: string | null; snapshotChecksum: string | null; snapshotSource: 'platform'|'cache'|'bundled'|'none'; versionAligned: boolean; snapshotValid: boolean };
+  /** R2：renderer 所需的脱敏配置摘要（Main 持有完整配置与 clauses 原文；此对象绝不包含 etag/票/规则全文/clauses 原文/调试字段） */
+  configSummary: {
+    source: 'enterprise' | 'builtin';
+    configVersion: number | null;
+    checklistLabel: string; // "企业清单 v3"/"企业审查清单" 或 "通用内置清单"
+    company: { legalName?: string; aliases?: string[] }; // aliases 仅黑名单提示，不作我方识别
+    role: { defaultOurRole: OurRole; negotiationScale?: 'lenient' | 'balanced' | 'strict' };
+    businessLines: BusinessLine[];
+    template: { templateId?: string; version?: string; documentName?: string; templateAccess: 'ok' | 'forbidden' | 'missing'; lockedCount: number; fillableCount: number } | null; // forbidden/missing 仅 templateId/access/lockedCount/fillableCount；version/documentName 仅 ok 且响应提供时可选
+  };
   lastCheckedAt?: string;
 }
-// InternalContractConfigState extends 上述但 active 含 opaque etag，且永不跨 IPC 传输（N8）
+// InternalContractConfigState extends 上述但 active 含 opaque etag + 完整 NormalizedContractConfig（含 review_rules/clauses），永不跨 IPC 传输（N8/R2）
 ```
 
 调度细节（B1/B2/B15）：
-- 登录成功/bootstrap 更新（新登录/换账号/切设备首次）→ `onBootstrapChanged`；按 3.1.3：`app_configs.contract_review.status==="none"` 立即 unconfigured（仍于触发点调 §4）；键不出现且 `partial=true` → `phase:'stale'` + `lastError.kind='bootstrap-partial'` + 保留缓存/错误条，**不标未配置、不清缓存**；`status==="published"` 指针版本 > active → 显示 `newVersion` 并触发拉取。
+- 登录成功/bootstrap 更新（新登录/换账号/切设备首次）→ `onBootstrapChanged`；按 3.1.3：`app_configs.contract_review.status==="none"` → **立即显示层 unconfigured/builtin 并清除/失效当前用户 active 企业配置缓存**（进行中 review pin 快照不受影响；后续 §4 5xx 仍保持未配置/通用内置清单 + 错误重试，**不复活旧缓存**；§4 200 data 则恢复 enterprise 并写缓存），仍在触发点调 §4；键不出现且 `partial=true` → `phase:'stale'` + `lastError.kind='bootstrap-partial'` + 保留缓存/错误条，**不标未配置、不清缓存**；`status==="published"` 指针版本 > active → 显示 `newVersion` 并触发拉取。
 - **`features.contractReview===false` 不阻止请求**：登录/进入智能体/开始审核/手动刷新仍调 §4；`feature` 仅作快速提示。
 - 普通触发（进入智能体/设置页）`ensureFresh({forceAcl:false})`：60s 内成功可跳过；可带 opaque `If-None-Match`。
-- `ensureFresh({forceAcl:true})`（登录/换账号/切设备首次、开始审核前、手动刷新/立即更新）：**单飞按 `userKey + forceAcl` 分键**，绝不复用非 force 的在飞请求；请求必不带 `If-None-Match`，必拿到 200/空/错误之一；等待上限 5s（超时按 3.1.5 第 10 行回退缓存/内置）。
+- `ensureFresh({forceAcl:true})`（登录/换账号/切设备首次、开始新审核前（resume 除外，R4）、手动刷新/立即更新）：**单飞按 `userKey + forceAcl` 分键**，绝不复用非 force 的在飞请求；请求必不带 `If-None-Match`，必拿到 200/空/错误之一；等待上限 5s（超时按 3.1.5 第 10 行回退缓存/内置）。
 - 响应处理严格按 3.1.5 判定顺序（304 空体→缓存；404 非信封→unsupported 回退内置；再验 HTTP/JSON/`body.code`）：写缓存仅在 200 合法 data；200 同版本 ETag 变（ACL）仅更新 `knowledge.datasets/missing_dataset_count` 等，不设 `newVersion`；200 版本更高才设 `newVersion`。
 - 5xx/超时/`code:500`/502 非 JSON 自动重试 2s/10s/30s 最多 3 次 + 手动；401/112/403/404/115/321 不自动重试。
 - 登出/401/112/换账号：`onAuthOrLogout(prevUserKey)` 清当前用户 `config-cache`（契约 §4.5）并 abort 在飞请求；`platform-session.ts` 向外发事件/回调（登录/登出/失效/账号切换）由 `runtime.ts`/`contract-ipc.ts` 接线。
-- **N8**：票、opaque ETag 原始值、服务端 `message` 不进入 renderer 视图/IPC；renderer 只拿 `etagMatched` 布尔、版本/时间/发布人/知识库元数据/人类可读错误。
+- **N8/R2**：票、opaque ETag 原始值、服务端 `message`、`review_rules` 全文、`clauses` 原文、调试字段不进入 renderer 视图/IPC；renderer 只拿 `etagMatched` 布尔、版本/时间/发布人/知识库元数据/人类可读错误与脱敏 `configSummary`（company/role/businessLines/templates[0] 展示元数据/checklistLabel；builtin 时 company 空、role 用默认 party_b、businessLines=[]、template=null、checklistLabel='通用内置清单'）。完整 `NormalizedContractConfig`/clauses 仅留 Main 供 preflight/orchestrator/pin 使用。
 
 #### 4.1.2 Main：`config-cache.ts`（新增）
 
@@ -640,19 +678,20 @@ interface ContractConfigViewState {
 #### 4.1.3 IPC / preload 增量
 
 - 新增通道（由 `contract-review/contract-ipc.ts` 注册，`ipc.ts` 只加接线；preload `api.ts` + `api-types.ts` 同步）：
-  - `sparkii:contractConfigState` → `ContractConfigViewState`（无 etag 原始值，N8）
+  - `sparkii:contractConfigState` → `ContractConfigViewState`（含脱敏 `configSummary`；无 etag 原始值/票/规则全文/clauses 原文，N8/R2）
   - `sparkii:contractConfigRefresh`（`{ forceAcl?: boolean }`）→ 最新 view state
   - `sparkii:contractConfigUpdateNow` → 强制无 `If-None-Match` 拉取、应用并清除 `newVersion`
   - 事件 `sparkii:event:contract-config`（view state 变化，不推票/ETag/原始响应）
   - `sparkii:openPlatformContractSettings`（仅管理员角色；Main 校验角色与 `server.base_url` 后 `shell.openExternal`，只允许 http/https 同源 URL；不走桌面 API 写配置）
+  - `sparkii:contractPreflight`（R3）：入参 `{sessionId, documentPath, draftInput?: {contractType?, myRole?, businessLines?, templateId?}}` → 校验文档路径（沿用已授权/会话输入/工作区访问），用 `configSummary.company.legalName`（**只读全称用于我方识别；`aliases` 是黑名单，不作我方名称**）与 `role.defaultOurRole` + 确定性合同类型识别返回 `{contractType, contractTypeSource:'detected'|'fallback', contractTypeConfidence, myRole, myRoleLabel, checklistPreview?:{checklistLabel, effectiveRuleIds, enabledCount, byCategory}}`；`draftInput` 用于用户调整后重算规则预览（不创建 review/pin）；不返回规则全文/clauses 原文
   - 不注册任何 `/api/v1/contract-review/admin/*` 代理/IPC（N2）。
 
 #### 4.1.4 Renderer：只读设置页 + 同步状态 + 立即更新 + 回退
 
-- `surface/components/ReadonlySettings.tsx`（W6）：只读展示：配置来源（企业配置 vN / 缓存 vN / 通用内置清单 / 平台暂不支持）、发布人/时间/发布说明（契约字段，缺省不展示）、同步状态（ETag 匹配布尔/有新版本/上次检查时间）、刷新与「立即更新」、管理员跳转平台管理、知识库（**用响应 `knowledge.datasets` 的 `name`**，非 bootstrap 映射；`missingDatasetCount>0` 提示「部分知识库你无权访问（N 个）」；空绑定提示「企业未绑定知识库」）、法规库版本/校验和/snapshot 来源（platform/cache/bundled）与对齐状态、未登录/离线/未配置/bootstrap-partial/5xx 说明；**无任何配置写入控件**。
+- `surface/components/ReadonlySettings.tsx`（W6）：只读展示：配置来源（企业配置 vN / 缓存 vN / 通用内置清单 / 平台暂不支持）、发布人/时间（**客户端响应无 changelog，不展示/不伪造发布说明**）、同步状态（ETag 匹配布尔/有新版本/上次检查时间）、刷新与「立即更新」、管理员跳转平台管理、知识库（**用响应 `knowledge.datasets` 的 `name`**，非 bootstrap 映射；`missingDatasetCount>0` 提示「部分知识库你无权访问（N 个）」；空绑定提示「企业未绑定知识库」）、法规库版本/校验和/snapshot 来源（platform/cache/bundled）与对齐状态（含「快照版本 ≠ 平台版本」提示）、未登录/离线/未配置/bootstrap-partial/5xx 说明；**无任何配置写入控件**。
 - 页头与设置页显示「新版本 vN · 立即更新」（内联按钮，不弹模态）；点击调用 `contractConfigUpdateNow` 清除提示；下一次新审核用最新 active。
 - 5xx/bootstrap-partial stale 错误条：常驻、可手动关闭、有「重试」、浅/深色可读（risk/warn tokens）；关闭只隐当前提示，`stale` 在设置页仍可见；不自动消失；**不得显示「未配置/通用内置清单」除非确实无可用缓存且确认 unconfigured**。
-- 未登录/`status:none`/离线无缓存：`source=builtin`，工作台/确认条/结果页/只读设置均标「通用内置清单」，不显示企业模板/知识库/公司名。B6 模板不可用/未执行标注见 4.11。
+- 未登录/`status:none`/离线无缓存：`source=builtin`，工作台/确认条/结果页/只读设置均标「通用内置清单」，不显示企业模板/知识库/公司名。模板不可用/跳过标注见 4.11。
 
 #### 4.1.5 文件级改动清单（W1）
 
@@ -660,7 +699,7 @@ interface ContractConfigViewState {
 |---|---|---|
 | `apps/desktop/shared/contract-review/domain.ts`、`labels.ts` | 新增（W0 冻结/W1 落地） | 内部领域枚举与中文标签映射（B17） |
 | `apps/desktop/shared/contract-review/config/platform-adapter.ts` | 新增 | wire→内部领域映射/容错/未知枚举/大小校验；**契约字段/枚举变更唯一修改点之一** |
-| `apps/desktop/shared/contract-review/config/types.ts` | 新增 | `NormalizedContractConfig` / `ContractConfigViewState` / internal 类型 |
+| `apps/desktop/shared/contract-review/config/types.ts` | 新增 | `NormalizedContractConfig` / `ContractConfigViewState`（含 `configSummary`）/ internal 类型 |
 | `apps/desktop/electron/main/contract-review/config-cache.ts` | 新增 | 按用户缓存/隔离/origin/opaque etag/损坏隔离 |
 | `apps/desktop/electron/main/contract-review/config-service.ts` | 新增 | 拉取/判定顺序/单飞分键/重试/状态机/bootstrap 失败态/ACL datasets/onAuthOrLogout/事件 |
 | `apps/desktop/electron/main/platform-session.ts` | 修改 | `BootstrapModel.tenant` 增 `appConfigs`；暴露 `contractReview/app_configs/partial/user.roles` 与 bootstrap/auth/logout 变化回调（B1/B14） |
@@ -747,7 +786,8 @@ export interface DocumentStructure {
 
 - `apps/desktop/shared/contract-review/engine/**`（纯 TS，无 Node/Electron/模型依赖）；入口 `evaluateContract({ structure, effectiveRules, input, company }) → EngineSnapshot`。
 - 与现有 `procurement-review/engine` 关系：**不复用代码**（其类型/逻辑绑定采购计划行与库存事实表，feasibility §5）；只复用「确定性 evaluate→snapshot→后续输入，LLM 只解释不改级」模式。
-- **合同类型识别（B12）**：`engine/contract-type.ts`，闭集 `ContractType = bim|software|procurement|subcontract|nda|service|sales|lease|other`（与 `domain.ts` 一致）。策略：**确定性优先**——文件名 + 文档首部/标题/前 N 块关键词词典打分（如 BIM/建筑信息模型→`bim`；软件委托开发/软件开发→`software`；采购/买卖合同→`procurement`；分包/专业分包→`subcontract`；保密协议/NDA→`nda`；服务/委托→`service`；销售→`sales`；租赁→`lease`），唯一最高分且 ≥ 阈值 → `source:'detected'` + confidence；否则回退 `other`、`source:'fallback'`、confidence 低（UI 提示可调整）。**P0 不用 LLM 做类型识别**（可选 LLM 兜底不启用；若后续启用必须锁 schema 并不得超过确定性置信度）；用户在确认条改类型后 `source:'user'`，开始审核前重新装配规则。`myRole` 同理：先按 `company.legal_name/aliases` 在甲乙方/首部/签署页匹配，未命中回退配置 `role.default_our_role`。
+- **合同类型识别（B12）**：`engine/contract-type.ts`，闭集 `ContractType = bim|software|procurement|subcontract|nda|service|sales|lease|other`（与 `domain.ts` 一致）。策略：**确定性优先**——文件名 + 文档首部/标题/前 N 块关键词词典打分（如 BIM/建筑信息模型→`bim`；软件委托开发/软件开发→`software`；采购/买卖合同→`procurement`；分包/专业分包→`subcontract`；保密协议/NDA→`nda`；服务/委托→`service`；销售→`sales`；租赁→`lease`），唯一最高分且 ≥ 阈值 → `source:'detected'` + confidence；否则回退 `other`、`source:'fallback'`、confidence 低（UI 提示可调整）。**P0 不用 LLM 做类型识别**（可选 LLM 兜底不启用；若后续启用必须锁 schema 并不得超过确定性置信度）；用户在确认条改类型后 `source:'user'`，开始审核前重新装配规则。`myRole` 同理：先按 `company.legal_name`（**仅全称；`aliases` 是简称/错写黑名单，不作为我方名称匹配**）在甲乙方/首部/签署页匹配，未命中回退配置 `role.default_our_role`。
+- **审核前 preflight（R3）**：`shared/contract-review/preflight/` 提供纯函数 `runPreflight({ structure, company, role, draftInput? })`（复用 `contract-type` 与 myRole 识别 + `resolveEffectiveRules` 输出 `checklistPreview`）；Main `sparkii:contractPreflight(sessionId, documentPath, draftInput?)` 用 `document.read(includeStructure:true)` + `configSummary.company/role`（builtin 时用默认 party_b、无 company）调用它；**在 `contractStartReview` 之前**为确认条提供自动识别与用户调整后的规则重装预览；`contractStartReview` 的 `input` 确认值由编排器 prepare 再调 `resolveEffectiveRules` 生效（见 4.4.1）。
 
 #### 4.3.2 输出 `EngineSnapshot`（写 `<users/<userKey>/reviews/<reviewId>/engine.json`）
 
@@ -757,7 +797,7 @@ export interface EngineSnapshot {
   clauses: Array<{ id: string; clauseNo?: string; heading?: string; charStart: number; charEnd: number; text: string }>;
   elements: ContractElements;
   checks: Array<{ ruleId: string; checkPointId: string; status: 'pass'|'fail'|'unknown'; severity: Severity; negotiationTier: NegotiationTier; quote: string; anchor: Anchor; details: Record<string, unknown> }>;
-  findings: ReviewItem[]; // source 至少 'deterministic'；后续可被 LLM 补 rationale/proposedText 变 'deterministic+llm'，级不变
+  findings: ReviewItem[]; // source 至少 'deterministic'；后续可被 LLM 补 rationale/证据 变 'deterministic+llm'，级/档/ proposedText 不变
   stats: { clauseCount: number; failCount: number; unknownCount: number; elementFieldCount: number };
 }
 ```
@@ -766,7 +806,7 @@ export interface EngineSnapshot {
 
 1. **条款切分**：`structure.blocks` + 正则识别中文条款编号（`第[一二三四五六七八九十百]+条`、`^\d+(\.\d+)*[.、]`、`^[一二三四五六七八九十]+、`、`（[一二三…]）`）；输出条款区间与 `clauseNo`；无法识别按段落兜底（`clauseNo` 可空）；稳定 id 由块序/offset 决定。
 2. **合同类型与立场识别**：见 4.3.1（B12）；输出 `contractType/source/confidence` 与 `myRole` 进 `input` 确认条默认值。
-3. **要素抽取**（全部带 anchor/quote；写入 `ContractElements`）：主体（甲乙方名称 + `company.legal_name`/aliases 我方识别）、合同编号、签署/生效日期、金额（阿拉伯 + 中文大写 + 币种）、税率/发票、付款节点（条件/比例/金额/天数）、交付/验收/质保、违约金/赔偿上限、争议解决/管辖、知识产权、保密期限、附件清单、签署页。
+3. **要素抽取**（全部带 anchor/quote；写入 `ContractElements`）：主体（甲乙方名称 + `company.legal_name` 我方识别；`aliases` 仅用于黑名单提示，不当我方全称）、合同编号、签署/生效日期、金额（阿拉伯 + 中文大写 + 币种）、税率/发票、付款节点（条件/比例/金额/天数）、交付/验收/质保、违约金/赔偿上限、争议解决/管辖、知识产权、保密期限、附件清单、签署页。
 4. **确定性检查**（`checker` 驱动；每个 `checker.key` 纯函数；规则来自 seed/配置；checker 仅按稳定 checkpoint 匹配继承，见 3.4.3 B10）：
    - 金额大小写不一致（`amount.case-mismatch`）；
    - 付款节点比例合计（`payment.percent-sum`：≠100% 或节点金额合计≠合同金额，容差按规则参数）；
@@ -775,7 +815,7 @@ export interface EngineSnapshot {
    - 禁用措辞（`wording.prohibited`：命中 seed/规则禁用措辞库即 fail，如「甲方满意」「另行协商」等）；
    - 比例/数值阈值（`rate.threshold` 等）：仅在规则参数明确时判定，不硬编码法条数字；
    - 缺失类检查（`clause.presence`：必需条款主题不存在时 fail；quote/anchor 指向最相关段落或签署页末尾真实文本）；
-   - 模板检查（**B6 分支 A 才启用**，见 4.11：`template.locked-clause-modified`、`template.fillable-missing`、`template.clause-missing`；分支 B 不注册这些 checker）。
+   - 模板检查（**B6 = A，P0 已纳入**，见 4.11）：`template.lock-changed`、`template.fillable-missing`、`template.mismatch`；仅在配置快照模板可用且启用时执行。
 5. **确定性发现生成**：checker fail → 生成 `ReviewItem`：`reviewPointId='rule:<ruleId>#<stableCheckpointId>'`（`source:'deterministic'`）；`severity/negotiationTier` 取生效规则；`proposedText/fallbackTexts` **只取规则 revisions 槽位**（B16）；`needsConfirm = severity==='low'`（确定性 anchor 不降级）；`legalConfirmDefault = negotiationTier==='legal_confirm'`；`rationale` = 规则问题/条件 + 抽取值；`evidence` 至少 `contract` + `rule`；`legalBasisRefs` 只能由 3.5 命中快照条目重建（entryId+checksum）。
 6. **无 checker 的检查点**：不跑确定性逻辑，交给 LLM 分组审查；引擎不报错。
 7. **不允许 LLM 改级**：引擎输出每个确定性发现的锁定 `(severity, negotiationTier)`；编排最终合并时后处理锁回（4.4/4.5）。
@@ -787,15 +827,17 @@ export interface EngineSnapshot {
 | `apps/desktop/shared/contract-review/engine/types.ts` | 新增 | EngineSnapshot/检查输入输出类型 |
 | `apps/desktop/shared/contract-review/engine/clause-split.ts` | 新增 | 条款切分 |
 | `apps/desktop/shared/contract-review/engine/contract-type.ts` | 新增 | B12 合同类型确定性识别/闭集/置信度/回退 |
+| `apps/desktop/shared/contract-review/preflight/**` | 新增 | R3 `runPreflight`（合同类型 + myRole 识别 + checklistPreview；用 configSummary company/role） |
+| `apps/desktop/shared/contract-review/seed/schema.ts`、`seed/adapter.ts` | 新增 | N4 内部 seed schema/加载归一化（不直接用 wire 字段名） |
 | `apps/desktop/shared/contract-review/engine/extract-elements.ts` | 新增 | 要素抽取（含我方立场识别） |
-| `apps/desktop/shared/contract-review/engine/checks/*.ts` | 新增 | 各 checker 纯函数 + registry（B6-A 模板 checker 在分支 A 加） |
+| `apps/desktop/shared/contract-review/engine/checks/*.ts` | 新增 | 各 checker 纯函数 + registry（含模板检查 `template/check.ts`，见 4.11） |
 | `apps/desktop/shared/contract-review/engine/evaluate.ts` | 新增 | `evaluateContract` 入口与 findings 组装 |
 | `apps/desktop/shared/contract-review/rules/schema.ts`、`categories.ts`、`resolve.ts` | 新增 | 内部规则 schema、分类显示名、seed 加载、文本指纹匹配继承、完整清单解析 |
 | `apps/desktop/shared/contract-review/seed/general-rules.json` | 新增（内容 worker 填） | 内置 seed（3.4.2）；id 与平台种子冻结同步 |
 | `apps/desktop/shared/contract-review/law/snapshot.ts`、`lookup.ts`、`validate-citations.ts` | 新增 | 快照 schema/checksum 校验/本地检索/entryId+checksum 引用校验（B4） |
 | `apps/desktop/shared/contract-review/law/library.json`、`library.checksum` | 新增（内容/法务填库） | 离线同版快照（与平台 id/version/checksum 一致） |
-| `apps/desktop/electron/main/contract-review/law-library-client.ts` | 新增 | 快照端点拉取/ETag 缓存/checksum 校验/5xx 回退（W3/W1 接口） |
-| `apps/desktop/test/contract-engine.test.ts`、`contract-rules.test.ts`、`contract-law.test.ts`、`contract-seed-sync.test.ts` | 新增 | 含 6.2 陷阱、B10/B11/B12 及法规校验和用例 |
+| `apps/desktop/electron/main/contract-review/law-library-client.ts` | 新增（**W3 唯一 owner**，N6） | 快照端点拉取/ETag 缓存/checksum 校验/401·112·403·404·5xx 错误语义/同版回退；W1 不实现该文件 |
+| `apps/desktop/test/contract-engine.test.ts`、`contract-rules.test.ts`、`contract-law.test.ts`、`contract-seed-sync.test.ts`、`contract-preflight.test.ts` | 新增 | 含 6.2 陷阱、B10/B11/B12/R3 及法规校验和/模板用例；seed 同步断言 `platform-seed-ids.json` fixture |
 
 ### 4.4 审查编排（合同专用编排器）
 
@@ -809,7 +851,9 @@ export interface EngineSnapshot {
 - `packages/agent-host/src/workflow/types.ts`：`WorkflowDef` 放宽为 `{ version: 1 | 2; engine: 'linear' | 'contract-review'; steps?: WorkflowStep[]; phases?: string[] }`（`linear.ts` 对 `steps ?? []` 防御）。
 - `apps/desktop/agents/contract-review/agent/workflow.yaml` 改为：`version: 2`、`engine: contract-review`、`phases: [prepare, parse, deterministic, retrieve, review, verify, finalize]`。旧 `version:1/engine:linear` 仍支持，其它智能体不变；旧合同会话只回放 JSONL，不重跑旧 workflow。
 - `apps/desktop/electron/main/workflow.ts` **必须同步修复 B7 的 3 个入口**：① `workflowRuntimeTools(agentTools, def)`（现状 `workflow.ts:530-531` 对 `def.steps.filter`）—— `def.engine==='contract-review'` 时返回 `[]`（合同编排器的模型不直接调 `document.read/knowledge.search/report.export` 工具，防止错传/崩溃），并对其它 engine 用 `def.steps ?? []`；② `resolveWorkflowTemplates`（`:535-538` 对 `def.steps.map`）用 `def.steps ?? []`，无 steps 的 v2 def 直接返回；③ `runWorkflow`（`:575-576`）在路由 engine 前先调用修复后的 `workflowRuntimeTools`。`runWorkflowLoop` 在 `def.engine==='contract-review'` 分支调 `runContractOrchestrator`（传 binding/admission/assertOwner、`sendPrompt`、journal、预生成 `reviewId`）；其余走原 `LinearRunner`。
-- **启动时序（B15/B13）**：`contractStartReview`（IPCs）校验 session/输入 → Main 生成 `reviewId` → 按 3.2 时序 `ensureFresh({forceAcl:true})` → `pinForReview(reviewId)` 原子写快照 → 创建/绑定 workflow session 并传 `reviewId` 给编排器（`prepare` 不重新生成 reviewId）。
+- **启动时序（B15/B13/R3/R4）**：
+  - **新审核**：`contractStartReview` 载荷固定为 `{ sessionId, documentPath, input: { contractType?, myRole?, businessLines?, templateId? } }`（`reviewId?/resume?` 仅用于 resume 分支，见下）；校验 session/文档访问/input → Main 生成 `reviewId` → `ensureFresh({forceAcl:true})` → `pinForReview(reviewId)` 原子写快照（含确认 input）→ 创建/绑定 workflow session（记录 userKey/reviewId）→ 调编排器 prepare（传 `reviewId` 与确认 `input`；按确认值 `resolveEffectiveRules` 重装规则，不重生 reviewId；`input.contractType` 用户改过时 result `contractTypeSource='user'`）。
+  - **resume（R4，单一路径）**：仅当 `resume:true` + `reviewId` 时走；只校验 reviewId 格式/session/user/owner → 读既有 `config-snapshot.json`（缺失/损坏 → 人类可读错误，**不新建、不重 pin**）→ **不调 `ensureFresh(forceAcl)`、不调 `pinForReview`、不生成新 reviewId** → 用原 reviewId/原快照/configVersion/seedVersion/law checksum 续跑编排器（跳过已完成 phases，读 `partial/groups`）；不并存第二个 `contractResume` 语义（不注册 `sparkii:contractResume`）。
 - 不新增通用 `WorkflowRunner` 插件注册表（P0 避免过度设计）；新增单测 `test/contract-workflow-routing.test.ts`：无 `steps` 的 v2 def 过 `runWorkflow` 路由不抛错、contract-review runtime tools = `[]`。
 
 #### 4.4.2 分组、并发、重试、超时、取消
@@ -831,7 +875,7 @@ export interface EngineSnapshot {
   3. 证据：`lawHits` 每条片段封顶 400 字符；`knowledgeChunks` 每组最多 5 条、每条 `quote` 封顶 600 字符（保留 `documentName/datasetId/chunkId/refId`）。
   4. 预算：单次输入总字符上限 `MAX_GROUP_INPUT_CHARS=24000`（约 8–10k tokens，给输出留余量）。超预算裁剪：knowledge chunks 5→3→1，再按规则命中度降权条款片段，仍超则拆成两个子组顺序调用；**禁止静默截断规则或条款中段**。
   5. 输出 schema（B16）：每项必须含 `ruleId/checkpointRef（由输入对应的稳定 checkpointId 或索引）/quote/rationale/knowledgeRefIds?/lawRefIds?/confidence`；**`proposedText` 仅当规则建议槽为空时允许输出**（可选字段；模型不得覆盖规则 revision 槽）；模型只输出本组规则内项（未知 ruleId 丢弃并计数）；模型不回写 severity/tier。
-- 确定性发现输入：以精简形式（ruleId/quote/severity/tier/要素值）给 LLM，要求只补 rationale/改法/证据、不回改级；模型漏掉确定性项不影响最终合并（最终以引擎发现为基底）。
+- 确定性发现输入：以精简形式（ruleId/quote/severity/tier/要素值）给 LLM，要求只补 rationale/证据、不回改级/档、不覆盖 proposedText；模型漏掉确定性项不影响最终合并（最终以引擎发现为基底）。
 
 #### 4.4.4 进度持久化、断点、跨页保持
 
@@ -849,7 +893,7 @@ type ContractProgress = {
 - 写入时机：phase 切换、每 group 开始/完成/失败、取消/完成；临时文件+rename 原子写 `<users/<userKey>>/reviews/<reviewId>/progress.json`，并追加 session 自定义轻量条目 `contract_progress`（供事件流/历史）。
 - UI 四阶段映射：`parse`→「解析」；`checklist`（deterministic+retrieve）→「对照清单」；`verify`（review+verify）→「核对原文」；`suggest`（finalize）→「生成建议」（mockup 05/14）。
 - 跨页保持：离开再回来通过 `contractGetReview(reviewId)`/事件 + session 条目读取最新 progress；工作台常驻进度条与左栏状态点读同一状态（mockup 14）；不依赖页面级内存。
-- 断点续跑：打开 review `progress.json` 为 `running` 但 Main 无该 run 记录（重启/崩溃/回收）或 `cancelled` → UI 显示「上次审核未完成/已取消」+「继续审核」；`contractStartReview({reviewId, resume:true})` 跳过已完成 phases（parse/deterministic 已有快照，已完成 groups 读 `partial/groups/<groupId>.json`）；原文档缺失/内容 sha 不一致 → 不允许续跑，提示重新审核。
+- 断点续跑（R4）：打开 review `progress.json` 为 `running` 但 Main 无该 run 记录（重启/崩溃/回收）或 `cancelled` → UI 显示「上次审核未完成/已取消」+「继续审核」；**唯一 resume 路径**：`contractStartReview({ sessionId, resume:true, reviewId, documentPath? })`（无 `contractResume` 通道）；只校验 reviewId 格式/session/user/owner → 读既有 `config-snapshot.json`（缺失/损坏报错不新建）→ **不调 ensureFresh(forceAcl)、不重 pin、不新建 reviewId** → 以原快照/configVersion/seedVersion/law checksum 续跑，跳过已完成 phases（parse/deterministic 已有快照，已完成 groups 读 `partial/groups/<groupId>.json`）；原文档缺失/内容 sha 不一致 → 不允许续跑，提示重新审核。
 - 部分结果：每完成一组写 `partial/groups/<groupId>.json`（原始输出 + 校验后 drafts）；最终 `result.json` 原子写成功后才置 completed/partial。
 
 #### 4.4.5 Skill 调用与模型路由
@@ -893,7 +937,7 @@ type ContractProgress = {
 4. **知识证据**：模型只能引用本次检索结果 `knowledgeRefIds`；按 id 回查 `KnowledgeChunk[]`，用检索返回的 `documentName/documentId/datasetId/chunkId/quote` 重写（不采信模型自写文档名/片段）；找不到 id 的引用丢弃；无任何有效 evidence 且非确定性 → 丢弃。
 5. **去重与合并**：
    - 以 `(ruleId, checkPointId, 规范化 quote)` 去重；同位置/同规则保留证据更全、source 优先级 `deterministic > deterministic+llm > llm`；确定性发现永不因 LLM 省略而丢失。
-   - 与确定性发现同规则同 anchor 的 LLM 项合并为 `deterministic+llm`，保留确定性级/档，补 LLM rationale/合法改法/校验后证据；LLM 改级/改档被锁回，记 `gradeOverridden`。
+   - 与确定性发现同规则同 anchor 的 LLM 项合并为 `deterministic+llm`，保留确定性级/档/`proposedText`，仅补 LLM rationale/校验后证据（**合并不改 proposedText、不改级/档**；仅当规则建议槽为空时才可采用 LLM 最小改动文本，见 #6）；LLM 改级/改档被锁回，记 `gradeOverridden`。
    - 确定性锁：每个存在 checker/确定性发现的 ruleId，最终项 `severity/negotiationTier` 强制 = 引擎锁值。
 6. **改法权威与回退（B16）**：`proposedText` **始终以规则建议槽为权威**（`revisions[slot(default_tier)]`；`legal_confirm→revisions.a`）；**LLM 输出的 `proposedText` 不得覆盖规则槽位**；仅当规则建议槽为空/缺失时，才采用 LLM 最小改动文本（非空且长度 ≤ quote 长度×3，否则拒绝）；仍无则 `proposedText=''` 且 UI 提示「无自动改法，请人工补充」。`fallbackTexts` 只由规则 `revisions` 其余槽位生成（去重）。
 7. **summary 重建（B9）**：按最终 items 计算 `total/mustFix/negotiate/lowConfirm/needsLegal/byCategory`：`mustFix=high`、`negotiate=medium`、`lowConfirm=low`（需人工确认）、`needsLegal=legalConfirmDefault`（legal_confirm）；anchors 降级只影响 `needsConfirm/escalation.required`，不入 `needsLegal`。
@@ -966,7 +1010,7 @@ export interface ReviewDecisionsFile {
 三种产物均由 **Main** 用 `docx@9.7.1` 生成（不抓预览 DOM；旧 `report-docx.ts` 仅保留给 legacy 会话导出）：
 
 1. **审查意见书（默认）** `kind='opinion'`：
-   - 抬头：标题、审查日期、合同文件名/类型/我方身份、配置来源与版本（`企业配置 vN` 或 `通用内置清单`）、`seedVersion`（N9）、发布人/时间（若有）、法规库版本与 snapshot 来源、业务线/模板名。**模板标注按 B6 分支**：分支 A → 标注模板版本 + 已执行锁定条款/可填字段检查；分支 B → 标注「未执行模板比对（P1）」，不声称做过比对。
+   - 抬头：标题、审查日期、合同文件名/类型/我方身份、配置来源与版本（`企业配置 vN` 或 `通用内置清单`）、`seedVersion`（N9）、发布人/时间（若有）、法规库版本与 snapshot 来源、业务线/模板元数据（仅 ok 且可用时）。**模板标注（B6=A）**：模板可用且检查已执行时，标注模板名称/版本（版本未提供则占位）+ 模板检查结论摘要（用不用当前模板、锁定 x 通过/y 改动、可填缺 z）；`template_access=forbidden/missing` 仅标注「模板不可用，已退回基础清单审查（未执行模板检查）」（**不写模板名/版本/通过/已用最新模板**）；`comparison_enabled=false` 标「模板检查未启用」；无模板/跳过标注「未配置模板/未启用模板检查（已跳过）」。
    - 摘要：发现总数/必改(high)/建议争取(medium)/需确认(low)/需法务确认(needsLegal)，生成时计数 + 复核后状态标注。
    - 合同要素表（`elements`）。
    - 发现列表：按必改→建议争取→需确认分组；每项：编号、级别、谈判档位（中文：必须坚持/重点争取/可让步/需法务确认）、标题与规则点、原文引用（条款/页/quote）、为什么、建议改法（采纳/编辑/让步用 `finalText` 并标档位）、依据（公司规则；法条 `《法名》第X条（vYYYY.MM）` + 片段；知识文档名+片段；无法条时精确写「未在法规库找到对应依据」）、`needsConfirm` 徽标、状态与备注。
@@ -993,9 +1037,9 @@ export interface ReviewDecisionsFile {
   4. 成功后写 `<users/<userKey>>/reviews/<reviewId>/export-log.json`（`kind/fileName/targetPath/proposalId/approvedAt/size/sha256/resultDigest/decisionsDigest/status`）并追加 session 自定义条目；失败写失败记录（不写半成品文件）。
 - **文件名/路径安全（N6）**：
   - `shared/contract-review/export/filename.ts` 新增独立 **`validateExportFileName(raw)`**（先于 sanitize）：拒绝空、`/ \ : * ? " < > |`、`..`、`.`/`..`、控制字符、Windows 保留名（CON/PRN/AUX/NUL/COM1-9/LPT1-9）、尾随点/空格、无/错扩展名、超长（>120 字符）；**不“清洗后放行”非法输入**（`sanitizeFileName` 现状会把 `../evil`→`evil`、`CON`→`_CON`、`a/b`→`b`，`shared/safe-filename.ts:23-37`，因此**只允许用于生成默认建议名**，不得用作输入校验）。合法后强制 `.docx`；非法 → IPC 返回人类可读错误，不进入审批。
-  - 目标目录：当前会话工作区 `output/contract-review/`（Main 基于 session workspace 解析，不信任 renderer 绝对路径）；用 `workspace-file-service` fence（`admit` + `verifyTarget`）校验 target 在 canonical workspace 内且非重解析点/链接；不在范围 → 拒绝。
-  - 旧 legacy 导出路径不变；新导出不走 `resolveExportPath` 原生保存框。**T3 待核**：是否允许审核后切换工作区实现「改存位置」需 W0/W1 spike 核对（步骤/失败回退见 5.4）；**spike 未过前固定当前工作区导出**，面板不承诺任选目录/改存位置（文案：「导出到当前工作区 output/contract-review/；如需换目录请在开始审核前选择工作区」），提供「打开输出文件夹」（现有 `openWorkspace`）。
-- **失败态**：审批拒绝/超时（300s 自动拒绝）/过期/写失败/路径校验失败 → 导出面板内常驻错误块（人话 + 轻微原因，不显示 stack/JSON）、手动关闭 ×、「重试」与改存位置说明（按 T3 结果）；文案「重试（如审批已过期，会再次提示）」，**不承诺免重审**；状态栏/错误中心同步；不自动消失。
+  - 目标目录（**产品已定**）：当前会话工作区 `output/contract-review/`（Main 基于 session workspace 解析，不信任 renderer 绝对路径）；文件名输入走 APP 内 `validateExportFileName`；无原生保存对话框/不任选外部目录。用 `workspace-file-service` fence（`admit` + `verifyTarget`）校验 target 在 canonical workspace 内且非重解析点/链接；不在范围 → 拒绝。
+  - 旧 legacy 导出路径不变。T3 spike 仅作可选增强核对（审核后是否允许切工作区；若支持也不新增“改存位置”承诺，仅文档记录）；固定目录口径不受其影响，不变更产品决定。
+- **失败态**：审批拒绝/超时（300s 自动拒绝）/过期/写失败/路径校验失败 → 导出面板内常驻错误块（人话 + 轻微原因，不显示 stack/JSON）、手动关闭 ×、「重试」与固定目录说明（「导出到当前工作区 output/contract-review/」；不承诺免重审）；文案「重试（如审批已过期，会再次提示）」；状态栏/错误中心同步；不自动消失。
 - **连点防重**：面板提交态 busy 禁用；Main 对同一 reviewId+kind 存在 pending proposal 时复用/拒绝重复提交（不产生两个待审批提案）。
 - **导出记录**：`export-log.json` 追加每次尝试（成功/拒绝/失败），事件流写 session 自定义 `contract_export`；历史会话可查上次导出。
 
@@ -1016,7 +1060,7 @@ export interface ReviewDecisionsFile {
 
 #### 4.8.1 是否进 P0 的决定与边界
 
-- **纳入 P0（假设，W0 前由 owner 确认数据边界——7.2 #3）**。理由：平台配置已含 `knowledge.dataset_ids/datasets/missing_dataset_count/top_k/similarity_threshold`，产品口径要求「知识」依据与文档名+片段、ACL 缺失提示，且平台 6 个生产库可直接联调。
+- **纳入 P0（假设，W0 前由 owner 确认数据边界——7.2 #1）**。理由：平台配置已含 `knowledge.dataset_ids/datasets/missing_dataset_count/top_k/similarity_threshold`，产品口径要求「知识」依据与文档名+片段、ACL 缺失提示，且平台 6 个生产库可直接联调。
 - 边界与隐私：只发送查询片段（规则标题/checkpoints/条款节选 ≤400 字符）到平台 retrieval，**不上传整份合同**；知识库文档与检索结果均只经平台票访问（ACL 实时过滤）。若 owner 确认合同片段不得离开桌面：回退 local-only——跳过企业知识检索，结果页/设置显示「企业知识未启用」，知识依据为空（`degradedReason='not_configured'` 或新增 `'disabled_by_policy'`）；其它硬门槛不变；代码保留开关（`knowledge.enabled` 策略）以便切换。
 
 #### 4.8.2 manifest / wiring 决策（为何不把 `knowledge.backend` 改为 `sparkiirag`）
@@ -1035,7 +1079,7 @@ export interface ReviewDecisionsFile {
 - **引用回源**：模型只输出 `knowledgeRefIds[]`；后处理按 refId 回查 `KnowledgeChunk`，用检索返回的真实 `documentName/documentId/datasetId/chunkId/quote` 重写 evidence（见 4.5），不采信模型自写。
 - **ACL / datasets / 空绑定（B5 + 冻结 6）**：
   - 设置/结果页库名**优先用响应 `knowledge.datasets:[{id,name,doc_count}]`**（顺序同 dataset_ids），不再依赖 bootstrap `tenant.knowledge_datasets`；`missingDatasetCount > 0` 只显示「部分知识库你无权访问（N 个）」（不显示 missing 名称/ID，因为 client 响应不返回）。
-  - `datasetIds.length === 0 && missingDatasetCount === 0`（`dataset_ids_empty_semantics==='none'`）→ `available=false`、`degradedReason='no_binding'`（企业未绑定知识库，提示「企业未绑定知识库」，不调 retrieval）。
+  - `datasetIds.length === 0 && missingDatasetCount === 0`（内部哨兵 `datasetIdsEmptySemantics==='none'`，非 wire 字段）→ `available=false`、`degradedReason='no_binding'`（企业未绑定知识库，提示「企业未绑定知识库」，不调 retrieval）。
   - `datasetIds.length === 0 && missingDatasetCount > 0` → `degradedReason='no_accessible_dataset'`（绑定的库全无权限/失效，提示无权访问数量，不调 retrieval）。
   - `datasetIds.length > 0` → 仅用这些 id 调 retrieval；`missingDatasetCount>0` 同时提示无权数量。
 - **失败/离线降级**：
@@ -1058,16 +1102,16 @@ export interface ReviewDecisionsFile {
 - 入口沿用：`src/platform/agent-surface-bindings.ts:5,12` 绑定 `contract-review → agents/contract-review/surface/index.tsx`；`ContractAgentSurface`（`surface/index.tsx:337`）重写为新工作台，保留导出 `ContractSurface` 兼容旧测试/旧入口。
 - 组件拆分（W6，均在 `apps/desktop/agents/contract-review/surface/` 下）：
   - `index.tsx`：`ContractAgentSurface` 路由壳：根据 session/ review 状态渲染 `WorkbenchHome` / `ProgressView` / `ResultView` / `LegacyView` / `ReadonlySettings`；持有 `configState`（订阅 `contract-config` 事件 + `contractConfigState`）、`review`（`contractGetReview`）、`decisions`、`progress`。
-  - `components/WorkbenchHome.tsx`：页头（智能体名、文件名、配置版本/来源、「新版本 vN · 立即更新」）、上传拖拽区/点击选择（单文件，沿用 `chooseDocument` 扩展名 `pdf/docx/txt`）、折叠确认条 `UploadConfirmBar`（文件名、**合同类型（B12 确定性识别+置信度，可调整；低置信回落 `other/通用`）**、我方身份（甲方/乙方，自动识别+配置默认）、业务线（多选，默认来自配置；只影响专项规则装配）、使用清单、模板）；默认继承、点「调整」展开；`通用内置清单` 模式无企业模板/知识库选项；最近审核列表（**按当前用户过滤**）、进行中任务常驻条（14）。模板展示按 **B6 分支**：A 展示 `template_access`（`ok` 可执行链对比；`forbidden/missing` 标「模板不可用」并退回基础清单）；B 只展示模板名/版本 +「未执行模板比对（P1）」。
+  - `components/WorkbenchHome.tsx`：页头（智能体名、文件名、配置版本/来源、「新版本 vN · 立即更新」）、上传拖拽区/点击选择（单文件，沿用 `chooseDocument` 扩展名 `pdf/docx/txt`）、**选择文件后先调 `sparkii:contractPreflight(sessionId, documentPath)` 获取识别合同类型/置信度/我方身份与规则预览，再显示折叠确认条** `UploadConfirmBar`（文件名、**合同类型（R3 preflight 确定性识别+置信度，可调整；低置信回落 `other/通用`）**、我方身份（甲方/乙方，来自 preflight，未命中用 configSummary.role.defaultOurRole）、业务线（多选，默认来自 configSummary.businessLines）、使用清单（configSummary.checklistLabel）、模板（configSummary.template 元数据））；默认继承、点「调整」展开；**用户修改合同类型/我方身份/业务线后重新调 `contractPreflight(..., draftInput)` 重装规则预览（「将使用的审查范围」）**；`通用内置清单` 模式使用 builtin configSummary（company 空、defaultOurRole=party_b、businessLines=[]、template=null）；最近审核列表（**按当前用户过滤**）、进行中任务常驻条（14）。**模板展示（B6=A）**：`template.templateAccess=ok` 且元数据可用时展示模板名/版本与锁定/可填数量；`forbidden/missing` 只标「模板不可用」并退回基础清单（不显示名称/版本）；无模板/`comparison_enabled=false` 标「未配置/模板检查未启用」。
   - `components/ProgressView.tsx`：四阶段（解析→对照清单→核对原文→生成建议）、当前分组进度、配置版本固定标识（「配置版本固定 v3」）、离开提示、取消按钮；主按钮禁用态；进度由 progress 事件/轮询驱动。
-  - `components/ResultView.tsx`：顶部结论卡（发现 X 处，必改 mustFix / 建议争取 negotiate / 需确认 lowConfirm / 需法务确认 needsLegal，按 decisions 实时重算；**需确认与需法务分开计数**，B9）；合同要素表（可折叠）；三栏：`FindingList` / `DocumentPane` / `FindingDetail`；导出按钮位于结果页右上角。
+  - `components/ResultView.tsx`：顶部结论卡（发现 X 处，必改 mustFix / 建议争取 negotiate / 需确认 lowConfirm / 需法务确认 needsLegal，按 decisions 实时重算；**需确认与需法务分开计数**，B9）；合同要素表（可折叠，含 `TemplateSummary` 模板检查结论块）；三栏：`FindingList` / `DocumentPane` / `FindingDetail`；导出按钮位于结果页右上角。`TemplateSummary` 在 ok/已执行时显示模板名称/版本（版本缺失占位）、是否使用当前模板（是/否/未判定+原因/覆盖率）、锁定 x 通过/y 改动/缺失 m、可填缺 z 项；`unavailable/skipped` 只显示不可用/跳过原因与「不视为模板检查通过」，**不可用时不显示模板名称/版本**。
   - `components/FindingList.tsx`：按分组/级别/状态筛选（默认全部/必改优先）、**需法务确认筛选 = decisions.needsLegal 仅默认 legal_confirm + 手动标记（B9）**；每条显示级别徽标+「需确认」徽标（low/anchor降级，不等于需法务）+标题+quote 摘要+状态；点击选中→`DocumentPane.focusAnchor` + `FindingDetail`。
   - `components/FindingDetail.tsx`：原文引用块、为什么、建议改法（权威默认规则建议槽；textarea 可编辑存 decisions.finalText）、让步版（固定取 concede 槽，与建议相同/不存在则禁用）、依据（公司规则 / 法条 `《法名》第X条（vYYYY.MM）`+片段 / 知识文档名+片段；无法条精确显示「未在法规库找到对应依据」）、谈判档位徽标、操作：采纳/忽略/用让步版/标记需法务确认（默认为 `legalConfirmDefault`，toggle 可撤销）；已采纳态（08）绿色改法+撤销/重置。
-  - `components/ExportPanel.tsx`：APP 内模态（遮罩/卡片按 DESIGN 口径）；三选一（审查意见书默认/修订版/清洁版）、范围说明、文件名输入（**前端即时调 `validateExportFileName` 拒绝式校验**，不自动改写非法输入）、审批门提示（不承诺免重审）、提交单态；失败态（10）常驻错误块（关闭×/重试，文案「如审批已过期，会再次提示」；改存位置按 T3 结果，spike 前不承诺任选目录，固定显示 `output/contract-review/` 并说明）；成功态显示路径+「打开文件夹」；无原生保存框。
-  - `components/ReadonlySettings.tsx`（11）：只读配置状态；发布人/时间/说明（契约字段）；ETag 匹配布尔/同步；刷新/立即更新；管理员跳转平台；知识库名称用响应 `datasets`、`missingDatasetCount>0` 提示、空绑定=「企业未绑定知识库」、全无权限=「绑定库均无权访问」；法规库版本/checksum 摘要/snapshot 来源（platform/cache/bundled）/对齐；未登录/离线/未配置/bootstrap-partial/5xx 说明；无任何可写控件。
+  - `components/ExportPanel.tsx`：APP 内模态（遮罩/卡片按 DESIGN 口径）；三选一（审查意见书默认/修订版/清洁版）、范围说明、文件名输入（**前端即时调 `validateExportFileName` 拒绝式校验**，不自动改写非法输入）、审批门提示（不承诺免重审）、提交单态；固定显示导出目录说明「导出到当前工作区 output/contract-review/」（无原生保存框）；失败态（10）常驻错误块（关闭×/重试，文案「如审批已过期，会再次提示」）、固定目录说明；成功态显示路径+「打开文件夹」；无原生保存框。
+  - `components/ReadonlySettings.tsx`（11）：只读配置状态；发布人/时间（**客户端响应无 changelog，不展示说明**）；ETag 匹配布尔/同步；刷新/立即更新；管理员跳转平台；知识库名称用响应 `datasets`、`missingDatasetCount>0` 提示、空绑定=「企业未绑定知识库」、全无权限=「绑定库均无权访问」；法规库版本/checksum 摘要/snapshot 来源（platform/cache/bundled）/对齐（含「快照版本 ≠ 平台版本」提示）；**模板可用性（ok 且元数据存在时名称/版本/`template_access`/锁定与可填数量；forbidden/missing 只标模板不可用、不显示名称/版本；无模板/禁用标跳过）**；未登录/离线/未配置/bootstrap-partial/5xx 说明；无任何可写控件。
   - `components/ContractNoticeBar.tsx`：常驻错误条（12 配置同步失败/缓存版本/重试/关闭；13 未配置/离线回退通用内置清单标注）；浅/深色用 `packages/theme/src/sparkii.ts` tokens，可读性对比度达 mockup NOTES 实测口径；手动关闭、不自动消失；错误不显示裸 JSON/stack（`looksLikePayload` 防御）。
   - `components/LegacyView.tsx`（迁移兼容）：旧会话（v1 `riskFindings`/`workflow_step_end`）渲染旧风险卡片/确认忽略升级/旧导出；顶部标注「旧版审核记录（无原文定位与改法）」+「用最新清单重新审核」CTA。
-  - `state/contract-view-state.ts`：从 session entries + IPC 结果派生视图状态/映射/计数；纯函数便于测试。
+  - `state/contract-view-state.ts`：从 session entries + IPC 结果派生视图状态/映射/计数；纯函数便于测试；确认条默认值只读 `configSummary`（不自行拼造）。
 
 #### 4.9.2 15 屏映射（`uiux-design/.../shots/`）
 
@@ -1075,15 +1119,15 @@ export interface ReviewDecisionsFile {
 |---|---|---|
 | 01 | 工作台空态（已登录已配置 v3） | `WorkbenchHome`：拖拽上传主 CTA、最近记录、页头版本/同步状态；若发现新版本显示「新版本 v4 · 立即更新」 |
 | 02 | 工作台未登录（guest） | `WorkbenchHome` + `source=builtin`：上传仍可用，确认条/页头标「通用内置清单」；无企业模板/知识库/公司名 |
-| 03 | 上传确认条折叠 | `UploadConfirmBar`（折叠）：文件名、识别类型（含置信度/来源）、我方身份、业务线、清单、模板（B6 分支标注）；主按钮「开始审核」 |
-| 04 | 上传确认条展开（调整） | `UploadConfirmBar`（展开）：合同类型（闭集+调整）/我方身份/业务线（影响专项规则）/模板（只读或 B6-A 可用性）；「将使用的审查范围」；不选配置写操作 |
+| 03 | 上传确认条折叠 | `UploadConfirmBar`（折叠）：文件名、识别类型（含置信度/来源）、我方身份、业务线、清单、模板（模板可用性：ok/模板不可用/未启用跳过）；主按钮「开始审核」 |
+| 04 | 上传确认条展开（调整） | `UploadConfirmBar`（展开）：合同类型（闭集+调整）/我方身份/业务线（影响专项规则）/模板（只读；ok 且元数据存在时显示模板名/版本/锁定与可填数量；forbidden/missing 只显示模板不可用，不显示名称/版本）；「将使用的审查范围」；不选配置写操作 |
 | 05 | 审核中进度 | `ProgressView`：四阶段、当前分组、配置版本固定、可离开再回来；开始/取消按钮防连点；主按钮禁用态 |
-| 06 | 结果页默认（必改项） | `ResultView` + 三栏：结论卡（必改/建议争取/需确认/需法务分开）/要素表/发现列表/原文高亮定位/详情；表格合同按 DocumentTable 预览定位 |
+| 06 | 结果页默认（必改项） | `ResultView` + 三栏：结论卡（必改/建议争取/需确认/需法务分开）/要素表+`TemplateSummary`（ok：模板名/版本（版本缺失占位）、是否用当前模板、锁定 x/y、可填缺 z；不可用：仅不可用原因不显示名称/版本）/发现列表/原文高亮定位/详情；表格合同按 DocumentTable 预览定位 |
 | 07 | 结果页·需法务确认筛选 | 筛选 `decisions.needsLegal`（默认仅 legal_confirm 或手动标记）；文案「已标记需法务确认（随审查意见书导出给法务）」+ 本机可撤销；**low/模糊项不在此筛选**（只在需确认徽标）；不出现平台待办/通知 |
 | 08 | 结果页·已采纳编辑态 | `FindingDetail` 已采纳：显示绿色改法、编辑保存态、可撤销/重置；按钮防连点 |
 | 09 | 导出面板 | `ExportPanel` 模态：三产物卡片（意见书默认）、文件名、审批提示、提交；成功后显示路径+打开文件夹 |
-| 10 | 导出失败态 | `ExportPanel` 内常驻错误块：关闭 ×、重试（审批过期会再次提示）、改存位置说明（按 T3 spike 结果；未过前固定当前工作区）；状态栏同步失败；不自动消失 |
-| 11 | 只读设置（配置状态） | `ReadonlySettings`：企业配置 vN、发布人/时间/来源、ETag 匹配布尔、立即更新、管理员跳转平台、`datasets` 库名/missing 数量/空绑定、法规版本+snapshot 来源、未登录/离线/bootstrap-partial 说明 |
+| 10 | 导出失败态 | `ExportPanel` 内常驻错误块：关闭 ×、重试（审批过期会再次提示）、固定目录说明（导出到当前工作区 output/contract-review/）；状态栏同步失败；不自动消失 |
+| 11 | 只读设置（配置状态） | `ReadonlySettings`：企业配置 vN、发布人/时间/来源（无 changelog 说明）、ETag 匹配布尔、立即更新、管理员跳转平台、`datasets` 库名/missing 数量/空绑定、法规版本+snapshot 来源+对齐/「快照版本 ≠ 平台版本」、模板可用性（ok/不可用/跳过，不可用不显示名称/版本）、未登录/离线/bootstrap-partial 说明 |
 | 12 | 边界态·5xx 同步失败 | `ContractNoticeBar` + 继续用缓存 v3 + 重试/关闭；登录态保留；不跳错误页、不清缓存；浅/深色可读 |
 | 13 | 边界态·未配置/离线回退 | `ContractNoticeBar` + 内置提示；确认条/结果/设置标「通用内置清单」；审核可用 |
 | 14 | 边界态·审核中离开再回来 | `WorkbenchHome` 常驻进度条 + 左栏状态点；点击回到 `ProgressView`；状态来自持久化 progress |
@@ -1098,7 +1142,7 @@ export interface ReviewDecisionsFile {
 
 #### 4.9.4 现有 `ContractAgentSurface` 迁移与历史兼容
 
-- 新会话（有 `reviewId` / v2 结果）：新工作台/结果页；session 自定义条目只存轻量事件（`contract_review`/`contract_progress`/`contract_decision`/`contract_export`）与 `reviewId` 引用，完整结果在 `<users/<userKey>>/reviews/<reviewId>/result.json`；旧会话（无 `reviewId`）走 `LegacyView` 只读（保留旧确认/忽略/升级/旧导出）+「用最新清单重新审核」CTA；旧测试迁移到 legacy 路径或按新契约更新保持绿。
+- 新会话（有 `reviewId` / v2 结果）：新工作台/结果页；session 自定义条目只存轻量事件（`contract_review`/`contract_owner`/`contract_progress`/`contract_decision`/`contract_export`）与 `reviewId` 引用，完整结果在 `<users/<userKey>>/reviews/<reviewId>/result.json`；旧会话（无 `reviewId`）走 `LegacyView` 只读（保留旧确认/忽略/升级/旧导出）+「用最新清单重新审核」CTA；**R6**：旧 v1 无归属会话只在未登录/builtin 本地范围显示并标注「旧版本地会话」，不向登录的平台账号或其他账号展示；旧测试迁移到 legacy 路径或按新契约更新保持绿。
 - 迁移期兼容导出：`ContractSurface` 旧签名保留；`manifest-steps.ts` 保留供旧测试；新 UI 四阶段用 progress stages。演示数据/空态：无配置/无历史展示空态；企业账号首次进入 forceAcl 拉取；未登录/未配置走内置。
 
 #### 4.9.5 文件级改动（W6）
@@ -1125,62 +1169,101 @@ export interface ReviewDecisionsFile {
   - 归属：所有 review IPC（get/saveDecision/export/cancel/resume）校验 `meta.sessionId === 当前 sessionId`、`meta.userKey === 当前 userKey`，并沿用现有 `ensureOpenSession`/`assertOpenBinding`/`assertOwner`（及 task admission）校验当前会话绑定；`resume` 只允许原 session/原 owner 继续，否则拒绝返回人类可读错误（不读不写）。
   - 最近审核列表：只扫描/list 当前 `userKey` 目录，并结合当前 profile 会话过滤；不展示其它账号记录。
 - 原子写与损坏处理：所有 JSON 先写 `.tmp` 再 `rename`；读取校验 schema；`result.json` 损坏 → 人类可读错误 + 重新审核 CTA（不显示原始 JSON）；`decisions.json` 损坏 → 隔离 `.corrupt-<ts>` 并以默认值继续（提示复核状态可能丢失）。
-- 审核记录索引/最近审核：沿用现有 `chatSessions`（`sessions.db`）+ profile 会话，session 自定义条目带 `reviewId`；列表过滤当前 `userKey`；不新增 DB 表（P0）。若目录缺失但 session 在 → 显示「记录文件缺失」。
+- 审核记录索引/最近审核：沿用现有 `chatSessions`（`sessions.db`）+ profile 会话，session 自定义条目带 `reviewId` 与 `userKey`；列表过滤当前 `userKey`；不新增 DB 表（P0）。若目录缺失但 session 在 → 显示「记录文件缺失」。
+- **跨账号会话隔离（R6）**：
+  - 归属写入：contract-review workflow 会话创建后写入 `meta.json.userKey` + session 自定义条目 `contract_owner {userKey, reviewId}`（新建审核/重新审核/resume 均保留原 owner；不得仅凭 renderer 传入）；legacy v1 会话无 owner 标记。
+  - `sparkii:listChatSessions`（至少 `profileId==='contract-review'`）按当前范围 key 过滤：平台登录时 `scopeKey=当前 userKey`，未登录/builtin 时 `scopeKey='local'`；只返回 `ownerOfSession === scopeKey` 的会话（owner 由 session 自定义条目/`review meta` 解析）；其他账号的会话（含文件名/标题/workspacePath/inputs）不可见。
+  - 直接打开/读取：`getChatSession`/`openAgentSession`/review IPC 对 contract-review 会话校验 owner==当前 scopeKey；跨用户拒绝返回人类可读错误，不返回标题/路径/内容。
+  - **legacy v1（无 owner）**：不再假设属于某平台账号；平台登录态下**不向任何账号展示**（避免把 A 的旧会话泄露给 B）；仅在未登录/builtin 本地范围（`local`）显示，并在 UI 标注「旧版本地会话」；重新审核新建带 owner 的新 review。
+  - 最近审核列表与左栏会话列表使用同一过滤；测试覆盖切换账号后会话列表/legacy/最近列表均不可见、同账号重登可见、local 模式旧会话带标注。
 - 配置版本/法规/seed 追溯：每个 review 的 `meta/config-snapshot/result` 带 `configVersion`（或 builtin）、`lawLibrary.version/checksum/snapshotSource`、`seedVersion`（N9）；历史标注当时版本；重新审核新建 reviewId，使用最新 active（forceAcl 后）并提示配置/清单差异（内联确认，不原生弹窗）。
-- 旧会话数据兼容：旧 JSONL/session 不改写；无 reviewId 走 legacy；旧 `workflow_state` 条目继续被 legacy 解析；旧 `contract.ts` 导出函数保留。
+- 旧会话数据兼容：旧 JSONL/session 不改写；无 reviewId 走 legacy，且仅在 `local` 范围显示并标「旧版本地会话」（R6）；旧 `workflow_state` 条目继续被 legacy 解析；旧 `contract.ts` 导出函数保留。
 - 清理：不做自动删除 P0；登出/换号只清配置缓存（B14），reviews 保留在各自 userKey 目录下不可跨账号访问；日志/诊断不含票/邮箱/完整企业配置原文。
 
 #### 4.10.1 文件级改动（W4/W6 持久化部分）
 
 | 文件 | 动作 | 说明 |
 |---|---|---|
-| `apps/desktop/electron/main/contract-review/review-store.ts` | 新增 | 按 `users/<userKey>/reviews/<reviewId>/` 读写、reviewId 正则/路径围栏/归属校验、原子写/损坏隔离 |
-| `apps/desktop/electron/main/contract-review/contract-ipc.ts` | 修改 | Append `contractStartReview`/`contractCancelReview`/`contractGetReview`/`contractListReviews`/`contractResume`/`contractSaveDecision`/`contractExport`；全部先验 reviewId/session/user 归属 |
+| `apps/desktop/electron/main/contract-review/review-store.ts` | 新增 | 按 `users/<userKey>/reviews/<reviewId>/` 读写、reviewId 正则/路径围栏/归属校验、原子写/损坏隔离；`ownerOfSession(sessionId)` 供 R6 列表/打开过滤 |
+| `apps/desktop/electron/main/ipc.ts`、`chat-session-store.ts`、`electron/main/workflow.ts` | 修改 | R6：contract-review workflow 会话创建时写 `contract_owner` 自定义条目+meta.userKey；`sparkii:listChatSessions` 对 contract-review 按 scopeKey 过滤；`getChatSession`/`openAgentSession` 拒绝跨用户；不新增 DB 列 |
+| `apps/desktop/electron/main/contract-review/contract-ipc.ts` | 修改 | Append `contractPreflight`/`contractStartReview`/`contractCancelReview`/`contractGetReview`/`contractListReviews`/`contractSaveDecision`/`contractExport`（**不注册 `contractResume`**；resume 走 `contractStartReview({resume:true})`）；全部先验 reviewId/session/user 归属 |
 | `apps/desktop/electron/preload/api.ts`、`api-types.ts` | 修改 | preload 暴露上述通道（类型完整） |
 | `apps/desktop/agents/contract-review/surface/state/*` | 新增（W6） | 状态派生/旧会话判定 |
-| `apps/desktop/test/contract-review-store.test.ts` | 新增 | reviewId 路径穿越/跨 session/跨用户拒绝，按用户列表过滤，登出清缓存（B13/B14） |
+| `apps/desktop/test/contract-review-store.test.ts` | 新增 | reviewId 路径穿越/跨 session/跨用户拒绝，按用户列表过滤，登出清缓存，切换账号会话/legacy/最近列表不可见（B13/B14/R6） |
 
-### 4.11 模板比对 / 锁定条款 / 可填字段（B6：**待 owner 拍板，两套分支并列，本 spec 不选默认**）
+### 4.11 模板检查（B6 = A：owner 已拍板，P0 最小闭环）
 
-> 现状冲突：契约修正 #7 / 冻结 2 要求配置下发模板 `clauses[]`（`template_access` ACL）并描述「锁定条款审核时不得擅改、可填字段必填」；owner 先前 P0 out-of-scope 含模板比对/锁定条款执行。客户核对清单「总原则」第一条即模板/锁定条款。**W0 必须先取得 owner 书面选择（A 或 B）并计入 5.1 W2/W3/W5 验收冻结条件；未拍板前不进入模板相关联调。**
+> **决策记录**：owner 已拍板 **B6 = A**：模板比对/锁定条款/可填字段检查纳入 P0 最小闭环；1.3 已纳入，1.4 已删除模板 out-of-scope；平台管理台模板维护/多模板/换版流程打磨属平台侧/P1。
 
-#### 4.11.1 共同契约消费（两分支均适用）
+#### 4.11.1 数据来源与契约消费（冻结 2；不调文档接口）
 
-- adapter 读取 `templates[0]`：`template_id/dataset_id/document_id/version/document_name/comparison_enabled/template_access/locked_clauses/fillable_fields/clauses[]`（`clauses` 仅在 `template_access==='ok'` 时下发；冻结 2：桌面无需再调文档接口拿正文，离线也能确定性比对）。
-- `template_access` 取值 `ok|forbidden|missing`：`forbidden/missing` → 确认条/设置/意见书标「模板不可用（无权访问/模板缺失）」，**退回基础清单审查（不阻断）**，不把缺失模板当无问题。
-- 模板信息写入 review `config-snapshot.json` 与 `meta.json`（pin 快照，不读实时配置）；`template_access` 不影响企业配置/知识库审计。
-- `clauses[]` 结构：`{clause_no:number, text:string, locked:boolean, fillable:boolean, fillable_fields:string[]}`（与 `locked_clauses`/`fillable_fields` 以 `clause_no` 引用）。
-- 管理台发布时若模板宿主库非 `company` 可见，由平台侧给出明确警告（不硬拦，冻结 2）；桌面只消费响应 `template_access`。
+- 数据源：**只消费配置快照 `templates[0]`**（pin 进 `config-snapshot.json`，离线可用）。**客户端 ACL 形状**：`ok` = `{template_id, template_access:"ok", dataset_id, document_id, document_name, clauses[], locked_clauses[], fillable_fields[]}`；`forbidden/missing` **只返回** `{template_id, template_access, locked_clauses, fillable_fields}`（**不含** `dataset_id/document_id/document_name/clauses/version`；adapter 不得把旧快照的旧名称/版本/正文合并进来）。`clauses[] = {clause_no:number, text:string, locked:boolean, fillable:boolean, fillable_fields:string[]}`；`locked_clauses`/`fillable_fields` 通过 `clause_no` 引用 `clauses`；**不额外调文档接口拿正文**。
+  - `version`/`comparison_enabled` 在契约 §2.5 配置字段定义，但 b7b588e8 §4.2 客户端 ACL 响应形状未列这两个字段（W0 清单第 6 项需 PlatformOwner 确认补发）；adapter：响应有则读；`comparison_enabled` 缺失时映射为 `comparisonEnabled='unknown'`（**保守跳过模板检查、不报通过**，见 4.11.2）；`version` 缺失时仅显示「版本未提供」且 `template.mismatch` 不做版本不等判定（记 diagnostic）。
+- `template_access`：
+  - `ok`：`clauses[]` 已下发，可执行模板检查（仍需 `comparison_enabled===true`）；
+  - `forbidden`（模板宿主库当前用户不可读）/`missing`（模板文档不存在）：`templateCheck.status='unavailable'`，`reason='template_forbidden'|'template_missing'`；标「模板不可用（无权访问/模板缺失），已退回基础清单审查」；**跳过全部模板检查**（无模板类 finding），记 `diagnostics.templateChecksSkipped=true`/`templateCheckSkipReason` 与结果提示；**不得展示/推断模板名称、版本、正文**（响应未下发），不得写成「已用最新模板」「模板检查通过」；**基础审查仍完整完成**（规则/证据/导出可用）。
+  - 平台侧若模板宿主库非 `company` 可见，由平台发布给明确警告（不硬拦，冻结 2）；桌面只按响应 `template_access` 处理。
+- 无模板/未启用：
+  - `templates` 为空/不存在 `templates[0]` → `status='skipped', reason='no_template'`；
+  - `comparison_enabled===false`（冻结语义）→ `status='skipped', reason='comparison_disabled'`：**关闭全部模板检查（条款比对+锁定条款+可填字段均不执行）**；UI 确认条/结果/设置/意见书均显示「模板检查未启用」，**不得输出「模板已一致/通过」类结论**；平台仍下发 `clauses[]` 供离线缓存/后续开启，桌面按开关跳过检查；`template_access=forbidden/missing` 时无论开关均不做模板检查并提示模板不可用（不可用优先于开关）；
+  - `comparisonEnabled==='unknown'`（ok 但响应未带开关字段）→ `status='skipped', reason='comparison_unknown'`，显示「模板检查状态未知/未启用」且**不输出任何通过结论**（W0 契约补发字段后正常执行）；
+  - 规则绑定缺失（`gen-001` 或其模板 checkpoint 未在生效规则中）→ `status='skipped', reason='rule_missing'`；
+  - 以上均不产生模板 finding，不报「未用模板」；UI 要素表/确认条/报告写「未配置模板/未启用模板检查（已跳过）」。
 
-#### 4.11.2 分支 A：纳入 P0 最小闭环
+#### 4.11.2 模板模型、文本归一化与对齐
 
-- **产品口径变更（仅当 owner 选 A）**：1.3 增「模板比对/锁定条款/可填字段确定性检查」；1.4 #2 从 out-of-scope 移除模板项；若 owner 选 B 则按 4.11.3。
-- **W2（模板模型）**：`shared/contract-review/template/model.ts` 将 snapshot `templates[0].clauses[]` 归一化为 `TemplateModel`（不调文档接口/不联网）；提供 `alignContractClauses(structure, template)`：按 `clause_no` 优先、规范化条款标题/文本模糊匹配回退，将模板条款与合同条款对应（失败记 unmatched）；复用 `DocumentStructure` 不改解析管线。
-- **W3（确定性检查 + 规则）**：新增 `template/check.ts` checkers（纯函数；输出确定性 ReviewItem，ruleId 固定为 `template.locked-clause-modified`、`template.fillable-missing`、`template.clause-missing`，`severity='high'`、`negotiationTier='must_hold'`、`source='deterministic'`；`proposedText` 取模板条款全文/可填提示，`fallbackTexts=[]`；`rationale` 具体到 clause_no；`evidence` 含 contract + template rule；`legalBasisRefs` 走法规检索或 not_found）：
-  - `locked:true` 的模板条款在合同中被删改/缺失 → fail（必改）；quote/anchor 为合同对应条款或最近段落；
-  - `fillable:true` 且 `fillable_fields[].required` 的字段在合同对应条款未填/仍是空白占位（如 `____`/`________`）→ fail；
-  - `template_access!=='ok'` → 不执行任何模板 checker，记 `diagnostics` 并降级；
-  - `comparison_enabled===false`：模板对比跳过模板条款差异（仍可做锁定条款/可填检查？按契约字段语义；P0 定义：comparison_enabled=false 时三个模板 checker 均不执行，仅展示模板不可用/未启用，测试覆盖）。
-- **W4（编排/结果）**：模板检查在 deterministic 阶段执行，结果进同一结果包；`input.template` 记录 `templateAccess`/版本；摘要不单列模板（按规则 severity 计数）；导出/意见书/修订版与其他发现同口径。
-- **W5（导出）**：意见书抬头注明模板名称/版本 + 「已执行锁定条款/可填字段检查」；分支 A 的模板发现可按 accepted 进入修订版/清洁版；无模板发现时不得声称已比对。
-- **W6（UI）**：确认条展示模板可用性（`ok` → 模板名+版本+锁定/可填数量；`forbidden/missing` → 「模板不可用，将使用基础清单」）；结果页发现列表可筛选/展示模板类发现；设置只读展示模板状态。
-- **测试（新增）**：`template-locked` 被改/缺失必报、`template-fillable-missing` 必报、重排列/不重排、`template_access=forbidden/missing` 不执行且退回基础清单不失败、`comparison_enabled=false` 不执行；金标 2 份带模板夹具；禁止声称未执行的模板检查（否定断言）。
-- **文件级改动清单（仅分支 A 启用时）**：
-  - 新增 `apps/desktop/shared/contract-review/template/model.ts`（从 config snapshot 建 TemplateModel/条款对齐）；
-  - 新增 `apps/desktop/shared/contract-review/template/check.ts` + 接入 `engine/evaluate.ts`（三个 checker/合成确定性项）；
-  - 修改 `electron/main/contract-review/orchestrator.ts`（传入模板快照；access!=ok 时降级）；
-  - 修改 `electron/main/contract-review/export-docx.ts`（意见书模板版本/已执行说明；模板发现进修订/清洁）；
-  - 修改 `surface/components/{UploadConfirmBar,ReadonlySettings,FindingList}.tsx`（模板可用性/发现）；
-  - 新增 `apps/desktop/test/contract-template.test.ts` + 金标模板夹具；修改 `contract-golden.test.ts`。
-- **工作量/影响**：W2 +1 小块；W3 +3 checker/规则；W5 报告字段/批注；W6 确认条/发现展示；W7 夹具。不影响现有 4.x 主干。
+- `TemplateModel`（`shared/contract-review/template/model.ts`，不联网）：
+  - `{ templateId?, documentName?, version?, comparisonEnabled: boolean | 'unknown', templateAccess, clauses: Array<{clauseNo:number; text:string; locked:boolean; fillable:boolean; fillableFields:string[]}>, lockedClauses, fillableFields }`；`forbidden/missing` 时 `documentName/version/clauses` 为空/空数组（不得从旧缓存补全）。
+  - 若 `template_access==='ok'` 但 `clauses[]` 缺失/结构非法：按契约容错，记录诊断并跳过模板检查（不崩溃、不伪报）；`clauses.length===0` 同理跳过。
+- **文本归一化（避免格式差异误报）**：`normalizeTemplateText(text)`：
+  1. Unicode **NFKC**（全角→半角，兼容字符统一）；
+  2. 去除全部空白（空格/全角空格/\t/\r/\n）；
+  3. 去除标点（Unicode P 类中英文标点；数字/汉字/字母/百分号/币种符号保留，`￥`经 NFKC 统一为 `¥`）；
+  4. 大小写折叠（仅拉丁字母，用 `toLowerCase`）。
+  - 测试断言：仅空格/换行/全角半角标点差异 → 归一化后相等，不得误报锁定条款被改。
+  - 占位符兼容：锁定条款中可填占位（`_{2,}`/`＿{2,}` 等）按 `placeholder_mode:'segments'` 拆分字面段，合同条款只需按顺序包含各字面段（允许中间填入值）即视为未改；避免“填了可填字段反而报锁定条款被改”。
+- **条款对齐 `alignTemplateClauses(structure, template)`**：先按 `clause_no`（规范化条款号）匹配合同条款；无对应编号时用归一化文本指纹匹配（先精确后字面段相似）；仍不唯一/未命中→ 记 `unmatched/missing`（不得猜）。复用 `DocumentStructure`，不改解析管线。
+- **模板声明提取（供 `template.mismatch`）**：从合同文件名/首部/标题/签署页/附件说明中确定性提取模板名称/版本（匹配 `template.documentName`、`version`、或标签「模板名称/模板版本/合同模板」）；归一化比较；无声明时 `declaredName/declaredVersion` 为空（不猜测）。
 
-#### 4.11.3 分支 B：放 P1（降级口径 + 契约降级要求）
+#### 4.11.3 确定性 checker 定义（keys / params / 规则绑定）
 
-- **产品口径**：1.4 #2 仍为 P0 out-of-scope；P0 仅继承并展示模板名称/版本与 `template_access`（`forbidden/missing` 标「模板不可用」），**不执行**模板比对/锁定条款/可填字段检查；不消费 `clauses[]` 做检查（只透传保存在快照供 P1）。
-- **UI/报告强制标注**：确认条/只读设置/意见书抬头显示「未执行模板比对/锁定条款/可填字段检查（P1）」；不得显示「模板比对已启用」或暗示已校验；配置 `comparison_enabled=true` 也不得影响该文案（否定断言）。
-- **契约降级要求（PlatformOwner 同步）**：必须将契约修正 #7 / §2.5 中「审核时不得擅改/必填检查」降为 P1 仅存储/展示；保留 `clauses[]/template_access/locked_clauses/fillable_fields` 字段定义供 P1，不要求桌面 P0 校验。若 owner 选 B 而契约仍写 P0 执行要求，则由 W0 记录为已决偏差（产品 P0 不做）并同步修契约文本，不得两边不一致进入联调。
-- **W2/W3/W5**：不新增模板模型/checker/导出字段；仅 adapter/确认条保留模板展示与不可用标注。
-- **测试（否定）**：配置带 `locked_clauses/fillable_fields/clauses` → 不产生任何模板类 finding、不报模板错误；UI/意见书均含「未执行模板比对（P1）」标注；`comparison_enabled=true` 不改变行为。
+三个 checker 均为纯函数，注册到 engine checker registry；**只有模板 `template_access==='ok'` 且 `comparisonEnabled===true` 且绑定规则存在时执行**（`comparisonEnabled==='unknown'` 一律跳过不报通过）。
+
+| checker key | 用途 | params（默认值，可由 seed 覆盖） | 失败条件 / 结果 |
+|---|---|---|---|
+| `template.lock-changed` | 锁定条款不得被改/遗漏 | `{ match_mode:'clause_no_then_text', normalize:'nfkc-strip-ws-punct', placeholder_mode:'segments', allow_fillable_values:true, min_literal_chars:2 }` | 对每个 `locked===true` 模板条款：合同缺失对应条款 → fail `kind='missing'`；对齐后归一化字面段不匹配（顺序不包含）→ fail `kind='changed'`；否则 pass。每条 fail 生成确定性 ReviewItem；统计 `locked.{total,passed,changed,missing}` |
+| `template.fillable-missing` | 可填字段不得留空 | `{ check_clause_fillable:true, check_fillable_fields:true, required_only:true, blank_patterns:['_{2,}','＿{2,}','（\\s*）','\\(\\s*\\)','【\\s*】','\\[\\s*\\]','待填','待补充','待填写'], min_value_chars:1 }` | 对 `fillable===true` 的模板条款及 `fillable_fields[]`（**默认 `required_only:true` 按契约 `required` 语义：只将 `required!==false`（缺省 true）的字段视为必填；`required:false` 为可选不报缺失**；仅 params 显式 `required_only:false` 时检查全部列出字段）：合同对应条款缺失 → fail；对齐后该字段位置仍为空白占位/无有效插入值（仍含 blank_patterns 或无内容）→ fail；已填写 → pass。统计 `fillable.{total,filled,missing}`（`missing` 只计必填口径，可选字段另记 `optionalMissing` 不进 finding）。 |
+| `template.mismatch` | 是否使用公司最新模板（模板名/版本/条款覆盖率） | `{ coverage_threshold:0.6, min_clauses:3, require_declaration:true, normalize:'nfkc-strip-ws-punct' }` | 提取合同模板声明：①声明存在且名称/version 与 config 当前模板不一致 → fail `reason='declared_mismatch'`（**若响应未下发 `version` 则只比名称并记 diagnostic，不因缺失字段误报版本不符**）；②声明匹配但条款覆盖率 `matchedTemplateClauses / templateClauses.length < coverage_threshold`（且 templateClauses.length ≥ min_clauses）→ fail `reason='coverage_low'`；③**无声明（普通合同）→ 不报 mismatch**（`usesCurrentTemplate.verdict='unknown', reason='no_declaration'`）；④声明匹配且覆盖率达阈 → `verdict='yes', reason='declared_match'` 不报；`min_clauses` 不足时不判定覆盖率（unknown）。fail 生成提示类 ReviewItem（严重度取绑定规则） |
+
+**规则绑定 / 严重度与 seed `_desktop.checkers` 约定**：
+- 模板检查不是平台 `review_rules` 的新增独立规则，而是绑定到 `gen-001`（客户清单总原则）checkpoint；finding 统一：`ruleId='gen-001'`，`category=生效规则 gen-001.category`（如 `general`），`reviewPointId='rule:gen-001#<checkpointId>'`，`checkPointId` 分别为 `cp-template-lock-changed` / `cp-template-fillable-missing` / `cp-template-mismatch`；`severity`/`negotiationTier` 取生效规则 `gen-001`（锁定条款被改/缺失按规则严重度；若内容侧希望更严可给 gen-001 high/must_hold）；`proposedText`/`fallbackTexts` 按 B16 取 `gen-001` revisions 槽位（规则建议槽空时按 B16 处理；模板 checker 不另 invent 改法文本）；`evidence` 必含 `{kind:'rule',ruleId:'gen-001',checkPointId,title:gen-001.title}` 与 `{kind:'contract',quote,anchor}`；`source='deterministic'`；合成 finding 必须通过 `ReviewResultPackage` schema 与导出（B6-A 无例外字段）。
+- **seed 约定与内容 worker 小改建议（本 spec 不改 seed JSON）**：沿用 3.4.2 的 `_desktop.checkpoints[].checker` 绑定表（即本文简称 `_desktop.checkers`）：
+  - `seed/general-rules.json` 的 `gen-001` 在 `_desktop.checkpoints` 中增加三条（`match_text` 与 `gen-001.checkpoints[]` 对应文本经 normalize 后一致；平台 `seed/contract_review_config.json` 的 `gen-001.checkpoints[]` 同步同文本，否则 B11 文本指纹不匹配）：
+    ```json
+    { "id": "cp-template-lock-changed", "match_text": "<gen-001 对应 checkpoint 文本：锁定条款不得被修改或遗漏>", "checker": { "key": "template.lock-changed", "params": { "min_literal_chars": 2 } } }
+    { "id": "cp-template-fillable-missing", "match_text": "<gen-001 对应 checkpoint 文本：可填字段不得留空>", "checker": { "key": "template.fillable-missing", "params": {} } }
+    { "id": "cp-template-mismatch", "match_text": "<gen-001 对应 checkpoint 文本：使用公司最新模板/模板版本/条款覆盖>", "checker": { "key": "template.mismatch", "params": { "coverage_threshold": 0.6, "min_clauses": 3 } } }
+    ```
+  - 若内容 worker 选“新规则/新 checkpoint”方案（如新 rule id）也可行，但必须同步更新桌面 seed 与平台 seed（B11 contract test 强制 id 集合一致）；否则运行时 `gen-001` 或相应绑定缺失 → `templateCheck.status='skipped', reason='rule_missing'`（不伪造严重度/不报错）。若希望 `template.mismatch` 是更低级别“提示”（如 medium/low），可为其单独绑定一个低 severity 规则/checkpoint（同样需双端 seed 同步）；默认与 `gen-001` 同级。
+- 证据/定位：模板类 finding 的 `evidence` 至少包含 `contract`（合同对应条款 quote+anchor）与 `rule`（gen-001）；`rationale` 明确 `clause_no`、失败类型（changed/missing/fillable-missing/mismatch+coverage）；`anchor` 由 4.5 quote 回查校正（缺失条款则指向签署页末尾/最相关段落真实文本）；`legalBasisRefs` 按 3.5 常规校验（无命中则 not_found）。
+- **不可用/跳过不产生模板 finding**：`forbidden/missing`、无模板、`comparison_enabled=false`、`rule_missing` 均不生成 `template.*` finding；`diagnostics.templateChecksSkipped=true`、`templateCheckSkipReason` 与 `templateCheck.status/reason` 写入结果包。
+
+#### 4.11.4 编排 / 结果 / UI / 导出应落
+
+- **W4 编排/结果**：编排器将 pin 的 `TemplateModel` 传入 deterministic 阶段；模板检查与普通 checker 同阶段执行，输出进同一 `items[]`（按 gen-001 规则锁级）与顶层 `templateCheck: TemplateCheckSummary`（3.3.1定义）；`summary` 按普通 finding 计数（不另开模板计数）；`diagnostics.templateChecksSkipped` 写入。
+- **W5 导出**：意见书抬头**仅在模板可用且已执行/有可展示元数据时**标本次模板名称/版本与模板检查结论（版本未提供则写「版本未提供」不伪造；使用当前模板：是/否/未判定；锁定 x 通过/y 改动/缺失；可填缺 z 项）；`forbidden/missing` 写「模板不可用，已退回基础清单审查（未执行模板检查）」，**不得写模板名称/版本/通过/已用最新模板**；跳过写「未配置模板/未启用模板检查（已跳过）」；模板发现按 accepted 进入修订版/清洁版（同其它确定性发现）。
+- **W6 UI**：
+  - 确认条模板区（4.9.1）：`ok` 且元数据可用时显示模板名/版本+锁定/可填数量（版本缺失显示占位）；`forbidden/missing` 只显示「模板不可用，将退回基础清单审查」（不显示名称/版本）；无模板/禁用显示「未配置/未启用模板检查」。
+  - 结果页/要素表（不新增模态）：新增 `TemplateSummary` 块显示：模板名称/版本（版本未提供则占位；**不可用时只显示不可用原因，不显示名称/版本**）；**是否使用当前模板**（是/否/未判定+原因/覆盖率）；**锁定条款 x 通过 / y 改动 / 缺失 m**；**可填字段缺 z 项**；`unavailable/skipped` 显示不可用/跳过原因与「不视为模板检查通过」。
+  - 只读设置页显示模板可用性（`template_access`/锁定与可填数量；ok 且元数据存在时展示名称/版本；不可用时标模板不可用且**不显示名称/版本**；无模板/禁用标跳过）。
+- **W2/W3/W4/W5/W6 文件级改动清单**：
+  - 新增 `apps/desktop/shared/contract-review/template/model.ts`（TemplateModel、normalizeTemplateText、alignTemplateClauses、模板声明提取）；
+  - 新增 `apps/desktop/shared/contract-review/template/check.ts`（`template.mismatch`/`template.lock-changed`/`template.fillable-missing` 三个 checker + 绑定解析）；
+  - 修改 `apps/desktop/shared/contract-review/engine/evaluate.ts`、`result/schema.ts、parse.ts`（`templateCheck`/diagnostics 校验与兼容）；
+  - 修改 `apps/desktop/electron/main/contract-review/orchestrator.ts`（模板快照传入、跳过/不可用降级、结果写入）、`export-docx.ts`（意见书/修订/清洁模板标注）；
+  - 修改 `surface/components/{UploadConfirmBar,ReadonlySettings,ResultView}.tsx`（新增 `TemplateSummary`/模板不可用/跳过提示）；
+  - 新增 `apps/desktop/test/contract-template.test.ts`（checker/归一化/不可用/跳过）；修改 `contract-golden.test.ts`/金标模板夹具/UI 测试。
+- **测试（正/否定式）**：见 6.2 模板行、6.4 #3、6.5。至少：锁定条款被改必须报；锁定条款缺失必须报；可填字段留空必须报（已填不报）；空格/全角/标点格式差异不误报；无模板/`comparison_enabled=false`/无声明普通合同不报「未用模板」且无模板 finding；`template_access=forbidden/missing` 无模板 finding、不得出现「已通过/已用最新模板」、基础审查仍完成；模板检查结论在结果/要素表/设置可见且计数正确；`gen-001` 绑定缺失跳过不伪造严重度。
 
 ---
 
@@ -1190,14 +1273,14 @@ export interface ReviewDecisionsFile {
 
 | 包 | 范围 | 主要触及文件 | 依赖 | 验收（完成定义） |
 |---|---|---|---|---|
-| **W0 契约终版冻结 + 起手 spike** | 拿到 PR #71/#72 终版 commit 并逐项核对 7.1 清单；冻结 `domain.ts`/`ContractConfigViewState`/`DocumentStructure`/`ReviewResultPackage`/IPC 通道名；冻结 seed id 同步（平台种子 id === 桌面 seed id 清单 + contract test）；拿 owner B6 决定；完成 T2/T3 spike（5.4）；搭建 mock/fixtures（304 空体、404 HTML、502 非 JSON、同版本不同 ETag、bootstrap partial/none、datasets/空绑定、law snapshot checksum） | 本 spec；`shared/contract-review/domain.ts` 接口草案；`apps/desktop/test/fixtures/contract-review/spike/**`；测试 fetch stub | **平台侧终版契约** + PlatformOwner 冻结 4 点；owner B6 决定；无需等平台服务端实现即可离线开发 | 7.1 核对清单逐项有结论；seed 同步 contract test 通过；T2/T3 spike 报告与失败回退落地；mock 覆盖上述全部分支 |
-| **W1 配置消费** | 内部领域 adapter；缓存/状态机/判定顺序；bootstrap partial/none/published；opaque ETag（含同版本不同 ETag 仅刷 ACL 不产生 newVersion）；`datasets`/`missingDatasetCount`/空绑定语义；`forceAcl` 单飞分键；`onAuthOrLogout` 接线；`platform-session` 暴露 app_configs/partial/features/roles/事件；preload/IPC（无 etag/票泄露，无 admin 写通道） | `shared/contract-review/{domain,labels}.ts`；`shared/contract-review/config/**`；`electron/main/contract-review/config-{cache,service}.ts`、`law-library-client.ts`（接口协作）；`platform-session.ts`、`runtime.ts`、`contract-ipc.ts`；preload | W0 接口冻结；mock；可与 W2/W3 并行 | 6.3 全部配置回归（含 B1/B2/B3/B5/B14/B15/N8）；旧 `platform-session.test.ts` 保持绿 |
+| **W0 契约终版冻结 + 起手 spike** | 拿到候选 `b7b588e8` 复审 PASS 并合入 main 后的终版 commit，逐项核对 7.1 清单；冻结 `domain.ts`/`ContractConfigViewState`（含 `configSummary`）/`DocumentStructure`/`ReviewResultPackage`（含 `templateCheck`）/IPC 通道名（含 `contractPreflight`；无 `contractResume`）；冻结 seed id 同步 fixture `apps/desktop/test/fixtures/contract-review/seed/platform-seed-ids.json`（45 个升序 id，R5）+ `gen-001` 模板 checkpoint 绑定；完成 T2/T3 spike（5.4）；搭建 mock/fixtures（304 空体、404 HTML、502 非 JSON、200 非 JSON、同版本不同 ETag、bootstrap partial/none、datasets/空绑定、law snapshot checksum、模板 ok/forbidden/missing/disabled） | 本 spec；`shared/contract-review/domain.ts` 接口草案；`apps/desktop/test/fixtures/contract-review/seed/platform-seed-ids.json`；`spike/**`；测试 fetch stub | **平台侧终版契约** + PlatformOwner 冻结 4 点；seed fixture 责任：平台生成/校验自己 seed 不漂移，Desktop 负责 fixture+测试，任一边改 rule id 同步对方并更新数组 | 7.1 核对清单逐项有结论；seed fixture 与桌面/平台 seed id 双向 contract test 通过；T2/T3 spike 报告与失败回退落地；mock 覆盖上述全部分支 |
+| **W1 配置消费** | 内部领域 adapter；缓存/状态机/判定顺序；bootstrap partial/none/published；opaque ETag（含同版本不同 ETag 仅刷 ACL 不产生 newVersion）；`datasets`/`missingDatasetCount`/空绑定语义；`forceAcl` 单飞分键；`onAuthOrLogout` 接线；`platform-session` 暴露 app_configs/partial/features/roles/事件；**脱敏 `configSummary`（R2）**；preload/IPC（无 etag/票/规则全文/clauses 原文，无 admin 写通道）；`contractPreflight` 通道登记 | `shared/contract-review/{domain,labels}.ts`；`shared/contract-review/config/**`；`electron/main/contract-review/config-{cache,service}.ts`；`platform-session.ts`、`runtime.ts`、`contract-ipc.ts`；preload | W0 接口冻结；mock；可与 W2/W3 并行；不拥 law-library-client | 6.3 全部配置回归（含 B1/B2/B3/B5/B14/B15/N8/R2/N5）；旧 `platform-session.test.ts` 保持绿 |
 | **W2 文档结构与锚点** | `document.read` 可选 structure（PDF/docx/txt/OCR）；DocumentTable 行/列模型；`structure.text===ParsedDocument.text`；PDF 文本层高亮+跳页；docx-preview 文本匹配定位（非序号）；T2 spike 结论落实 | `packages/connectors/src/document/**`；`electron/main/document-read.ts`；`ipc.ts`（preview）；`surface/DocumentPreview.tsx`；含表格/页眉页脚/修订 fixtures | W0 的 `DocumentStructure` 接口；现有 `native.docx/electronic.pdf`；T2 spike | 偏移稳定/默认输出不变；表格模型与夹具验证；PDF 高亮/docx 文本定位/OCR 降级测试过；`workflow-document-read` 绿 |
-| **W3 确定性引擎 + seed + 法规快照** | 引擎纯函数/要素/合同类型识别/checker；规则解析（完整清单、稳定 checkpoint 文本指纹继承、未知 id 保留 warning、专项业务线排除）；seed 结构+最小内容；法规快照 schema/checksum 校验/本地检索/entryId+checksum 引用校验；law snapshot 拉取/缓存（与 W1 接口协作）；B6-A 模板 checker 仅分支 A 加 | `shared/contract-review/engine/**`；`rules/**`；`seed/general-rules.json`；`law/**`（含 library.json/checksum）；`electron/main/contract-review/law-library-client.ts`；`contract-seed-sync.test.ts` | W2 `DocumentStructure`；W0 契约终版冻结（法规端点/checksum 算法）；无 Main 其它强依赖 | 6.2 确定性/陷阱/B10/B11/B12/B4 用例通过；seed 同步 contract test 过；法规引用 100% 回源/旧法拒绝/校验和不符禁引；seed ≥40 条 |
-| **W4 编排 + 输出契约 + 证据 + 决策 + 知识 + 存储** | v2 schema/parser；合同编排器（分组/预算/重试/超时/取消/断点/进度）；B7 `workflowRuntimeTools`/`resolveWorkflowTemplates`/`runWorkflow` 路由修复；启动时序 B15；证据回查/去重/锁级/B9/B16；决策模型（needsConfirm vs needsLegal）；企业知识检索（datasets/空绑定/no_binding）；`users/<userKey>/reviews/<reviewId>/` 存储 + B13/B14 reviewId/归属校验；合同类型闭集进 input | `shared/contract-review/{types,result,evidence,decisions}`；`electron/main/contract-review/{orchestrator,progress,run-registry,review-store,knowledge-retrieve,contract-ipc}.ts`；`electron/main/workflow.ts`；`packages/agent-host/src/workflow/*`；`agents/contract-review/agent/{workflow.yaml,skills/contract_review_group,prompts/system.md,manifest.yaml}` | W1 config snapshot/IPC；W2 structure；W3 engine/rules/law；可与 W5/W6 按接口并行；B6 决定影响模板分支不阻塞主干 | 6.2/6.3/6.4/6.5 中编排/证据/结果/知识/历史/B7/B9/B13/B14/B15/B16 用例通过；旧 workflow/测试不回归 |
-| **W5 导出与审批门** | 三种 docx 生成（意见书/修订/清洁）；DocumentTable 表格重建；B9 批注/意见书分组；`validateExportFileName` 拒绝式校验；N7 `write-tool-presentation` 人话摘要/preview；路径 fence；审批失败语义；导出记录；T3 spike 结论（改存位置）；B6-A 导出字段仅分支 A | `electron/main/contract-review/{export-docx,export-service}.ts`；`shared/contract-review/export/**`；`packages/agent-host/src/write-tool-presentation.ts`；`packages/connectors/src/report/index.ts`（小）；`package.json`（可选 jszip） | W4 结果/决策模型（fixture 先行）；T2/T3 spike；现有 approval gate/ipc | 6.4 全部过（w:ins/w:del/comments.xml、表格等式、清洁版=接受全部修改、拒绝式文件名/路径、审批失败重试、base64 不入摘要）；legacy 导出绿 |
-| **W6 桌面 UI** | 15 屏组件；合同类型置信度/调整；业务线专项范围；B9 需确认/需法务分开；B6 分支标注（A 模板可用性/发现；B 未执行模板比对）；`datasets`/missing 提示/空绑定；bootstrap partial 错误条；无原生弹窗/错误常驻/进度跨页/连点一次/无裸 JSON；按 userKey 最近列表；旧会话 legacy | `agents/contract-review/surface/**`（除 DocumentPreview 主体由 W2）；`test/contract-review-*.test.tsx` | W1 view state/IPC；W2 preview API；W4 review/decision/export IPC；B6 决定影响模板展示分支 | 6.5 UI 回归全部过；15 屏关键态/否定断言；旧 `contract-surface`/`contract-helpers` 保持绿或最小迁移 |
-| **W7 测试与金标** | golden 5 份（含带表格/模板夹具按 B6 分支）；标注格式；离线评测（mock 硬门槛 + 真实模型可选）；陷阱用例；配置回归/seed 同步/法规 checksum/路径穿越/拒绝式文件名；e2e pilot 选择器修复 | `apps/desktop/test/fixtures/contract-review/**`；`test/contract-golden*.test.*`、新测试文件；`e2e/pilot.spec.ts` | 先做合同/标注/fixture（与 W2/W3 并行）；脚本需 W3/W4 接口 | 6.1–6.5 可执行；离线硬门槛过；e2e 修复（`agent-card-contract-review`）；所有否定式断言落地 |
+| **W3 确定性引擎 + seed + 法规快照 + 模板检查 + preflight** | 引擎纯函数/要素/合同类型识别/checker；**R3 preflight 纯函数（含 myRole 识别用 company）**；规则解析（完整清单、稳定 checkpoint 文本指纹继承、未知 id 保留 warning、专项业务线排除）；**N4 seed 内部 schema+seed adapter**；seed 内容；法规快照 schema/checksum 校验/本地检索/entryId+checksum 引用校验；law-library-client（**唯一 owner W3**，含 N6 错误语义）；**模板模型/归一化/对齐与三 checker + `gen-001` 绑定** | `shared/contract-review/engine/**`；`shared/contract-review/preflight/**`；`rules/**`；`seed/{schema,adapter,load}.ts`、`seed/general-rules.json`；`law/**`（含 library.json/checksum）；`shared/contract-review/template/**`；`electron/main/contract-review/law-library-client.ts`；`contract-seed-sync.test.ts`、`contract-preflight.test.ts`、`contract-template.test.ts` | W2 `DocumentStructure`；W0 契约终版冻结/seed fixture；`platform-seed-ids.json` fixture（R5） | 6.2 确定性/陷阱/B10/B11/B12/B4/模板/R3 用例通过；seed fixture 与桌面 seed id 逐字一致；法规引用 100% 回源/错误语义；模板正/否定断言过 |
+| **W4 编排 + 输出契约 + 证据 + 决策 + 知识 + 存储** | v2 schema/parser；合同编排器（分组/预算/重试/超时/取消/断点/进度）；B7 `workflowRuntimeTools`/`resolveWorkflowTemplates`/`runWorkflow` 路由修复；**启动时序 B15/R3/R4（新审核 input+preflight；resume 单一路径不 forceAcl/不重 pin/不新 reviewId）**；证据回查/去重/锁级/B9/B16；决策模型；企业知识检索；模板快照与 `templateCheck`；`users/<userKey>/reviews/<reviewId>/` 存储 + B13/B14/R6/Session owner 与 `listChatSessions` 过滤；`contractPreflight` handler（调用 W3 纯函数）；结果 input 确认值 | `shared/contract-review/{types,result,evidence,decisions}`；`electron/main/contract-review/{orchestrator,preflight,progress,run-registry,review-store,knowledge-retrieve,contract-ipc}.ts`；`electron/main/workflow.ts`；`electron/main/ipc.ts`、`chat-session-store.ts`（R6）；`packages/agent-host/src/workflow/*`；`agents/contract-review/agent/{workflow.yaml,skills/contract_review_group,prompts/system.md,manifest.yaml}` | W1 configSummary/IPC；W2 structure；W3 engine/rules/law/template/preflight；可与 W5/W6 按接口并行 | 6.2/6.3/6.4/6.5 中编排/证据/结果/知识/模板/历史/B7/B9/B13/B14/B15/B16/R3/R4/R6 用例通过；旧 workflow/测试不回归 |
+| **W5 导出与审批门** | 三种 docx 生成（意见书/修订/清洁）；DocumentTable 表格重建；B9 批注/意见书分组；模板检查结论进意见书/修订版（不写不可用/跳过为通过）；`validateExportFileName` 拒绝式校验；N7 `write-tool-presentation` 人话摘要/preview；路径 fence；审批失败语义；导出记录；T3 spike 结论（工作区重定位仅作可选增强，固定目录已定） | `electron/main/contract-review/{export-docx,export-service}.ts`；`shared/contract-review/export/**`；`packages/agent-host/src/write-tool-presentation.ts`；`packages/connectors/src/report/index.ts`（小）；`package.json`（可选 jszip） | W4 结果/决策模型（fixture 先行）；T2/T3 spike；现有 approval gate/ipc | 6.4 全部过（w:ins/w:del/comments.xml、表格等式、清洁版=接受全部修改、拒绝式文件名/路径、审批失败重试、base64 不入摘要、模板结论/不可用否定断言）；legacy 导出绿 |
+| **W6 桌面 UI** | 15 屏组件；**R2 确认条/设置只读 `configSummary`（公司/默认角色/业务线/模板元数据/清单 label）**；**R3 preflight：选文件→识别类型/置信度/我方身份→确认条，修改后重预规则并传 `contractStartReview.input`**；合同类型置信度/调整；业务线专项范围；B9 需确认/需法务分开；B6=A 模板结论展示（`TemplateSummary`、模板不可用/禁用「模板检查未启用」/跳过提示；只读设置模板可用性）；`datasets`/missing 提示/空绑定；bootstrap partial 错误条；无原生弹窗/错误常驻/进度跨页/连点一次/无裸 JSON；**R6 列表按 scopeKey 过滤/本地 legacy 标「旧版本地会话」**；旧会话 legacy | `agents/contract-review/surface/**`（除 DocumentPreview 主体由 W2）；`test/contract-review-*.test.tsx` | W1 view state/configSummary/IPC；W2 preview API；W3 preflight 纯函数（通过 W4 IPC）；W4 review/decision/export IPC | 6.5 UI 回归全部过；15 屏关键态/否定断言；模板结论/不可用不显示通过；确认条默认值与 preflight/修改重装测试；R6 切账号列表不可见 |
+| **W7 测试与金标** | golden 5 份（含带表格夹具 + **至少 2 份模板夹具：锁定条款被改/可填字段缺填/模板 mismatch**）；标注格式；离线评测（mock 硬门槛 + 真实模型可选）；陷阱用例；配置回归/seed 同步/法规 checksum/模板检查正否定/路径穿越/拒绝式文件名；e2e pilot 选择器修复 | `apps/desktop/test/fixtures/contract-review/**`；`test/contract-golden*.test.*`、`contract-template.test.ts` 等新测试；`e2e/pilot.spec.ts` | 先做合同/标注/fixture（与 W2/W3 并行）；脚本需 W3/W4 接口 | 6.1–6.5 可执行；离线硬门槛过；模板检查正/否定断言全过；e2e 修复（`agent-card-contract-review`） |
 
 ### 5.2 依赖图（并行建议）
 
@@ -1216,10 +1299,10 @@ export interface ReviewDecisionsFile {
 
 | 依赖 | 提供方 | 桌面侧应对/冻结 |
 |---|---|---|
-| 契约终版 `docs/design/contract-review/config-contract-v1.md`（PR #71/#72；旧 `d5d44e9b` 评审不 PASS，按 11 项修正 + 冻结 4 点重发） | PlatformOwner | W0 按 7.1 逐项核对；wire 字段/枚举变更只改 adapter/domain；未到终版 commit 前不冻结 adapter 映射 |
-| 平台 P0：配置表/迁移/事务锁/dataModels+goRuntimeModels 注册（**不预留空 organization_id 列**）；`GET client config`（ETag 含 ACL 指纹/Vary Authorization、304/404 顺序、datasets/missing_dataset_count/空绑定语义、ACL 过滤）；bootstrap `{status:published|none}` / 失败态 partial；admin 接口（仅 Web 会话，拒 `auth_via_client_session`；已有草稿 If-Match 锁；`law_library` 可省略响应七块；审计不存完整 before/after）；种子 `seed/contract_review_config.json`（规则 id 与桌面 seed 逐字一致）；法规库快照端点 `GET client law-library/{id}` | PlatformOwner（同一 P0 PR，预计 2–3 工作日到可合并） | W0 冻结 7.1 清单与 seed id；W1/W3/W4 用 mock 完成；联合联调环境：生产 6 库（合同商务/软研/财务/制度/公司制度/BIM）与普通员工/restricted ACL 账号；测试机 `1.94.55.61` 需建/导库或用生产数据 |
-| 模板 `clauses[]/template_access`（冻结 2，契约已预留 A）与 `templates/parse` 管理端端点 | PlatformOwner + **owner 拍板 B6** | 分支 A 消费配置内 `clauses`（无需额外文档接口）；分支 B 不执行并要求契约将 P0 执行语义降为 P1 展示（4.11）；W0 记录选择 |
-| 法规库内容/版本/checksum | 产品方/法务（内容）+ PlatformOwner（端点/发布校验） | 桌面打包/缓存同 id+version+checksum 快照；校验算法 W0 核对；版本/校验和不一致禁用引用并提示 |
+| 契约终版 `docs/design/contract-review/config-contract-v1.md`（候选 v1.1 = PR #71 head `b7b588e8` / PR #72 spec `9c65109e8`，联合复审中；终版以合入 main 后 commit 为准） | PlatformOwner | W0 按 7.1 逐项复核；wire 字段/枚举变更只改 adapter/domain；终版 commit 未合入前冻结 7.1 差异项（模板响应缺 version/comparison_enabled 等） |
+| 平台 P0：配置表/迁移/事务锁/dataModels+goRuntimeModels 注册（**不预留空 organization_id 列**）；`GET client config`（强 ETag `cr-<version>-<acl_fp>`/Vary Authorization、304/404 顺序、datasets/missing_dataset_count/空绑定语义、ACL 过滤）；bootstrap `{status:published|none}` / 失败态 partial；admin 接口（仅 Web JWT，拒 spk_/API token → HTTP200 code403 `web_session_required`；draft `If-Match:"draft-<seq>"`/首次 base_version，409 `draft_conflict`/`publish_conflict`；`law_library` 忽略不存草稿，响应带 `law_library_current`；publish v1 `changed_fields=[]`；history 列表无 snapshot+单版本端点；rollback `base_version`+`rollback_noop`；审计 details 摘要≤8KB/configHash；P1 `/rules/import-draft` P0 固定 404；`POST templates/parse` P0 必须项）；种子 `seed/contract_review_config.json`（规则 id 与桌面 seed 逐字一致；共享 fixture `platform-seed-ids.json` 45 个升序 id 由平台生成/校验，平台侧同落 `docs/design/contract-review/seed/platform-seed-ids.json`）；法规库快照端点 `GET client law-library/{id}[?version=<v>]`（强 ETag、304 空体、code404 `law_library_not_found`、code409 `law_library_version_mismatch`） | PlatformOwner（同一 P0 PR） | W0 冻结 7.1 清单与 seed fixture；W1/W3/W4 用 mock 完成；联合联调环境：生产 6 库（合同商务/软研/财务/制度/公司制度/BIM）与普通员工/restricted ACL 账号；测试机 `1.94.55.61` 需建/导库或用生产数据 |
+| 模板 `clauses[]/template_access`（冻结 2；owner 已拍板 B6=A）与 `templates/parse` 管理端端点 | PlatformOwner（契约字段保持）+ 桌面消费 | 桌面消费配置快照内 `clauses`/`template_access`（不调文档接口/不联网）；按 4.11 执行三 checkers；`templates/parse` 属平台管理台侧（P0 必须项）；模板库非 company 可见的发布警告由平台侧给；**管理台与桌面均须在 `comparison_enabled=false` 时显示「模板检查未启用」且不显示通过结论**（管理台关闭开关的 UI 由平台侧实现） |
+| 法规库内容/版本/checksum | 产品方/法务（内容）+ PlatformOwner（端点/发布校验） | 桌面打包/缓存有效快照（sha256 hex 64 位小写）；校验算法 W0 核对；指针 mismatch 仍可用本地有效快照但标「快照版本 ≠ 平台版本」，引用标快照版本（不冒充配置版本）；无有效快照才禁引用 |
 | 测试库/账号 | PlatformOwner/owner | 测试账号的 roles/ACL（含无权库）用于 datasets/missing/空绑定联调；合同片段出本机边界待 owner 确认（7.2） |
 
 ### 5.4 W0/W1 起手 spike（T2/T3；W2/W5 参与验证、W0 验收；先验物证再承诺，不拍脑袋）
@@ -1236,14 +1319,14 @@ export interface ReviewDecisionsFile {
   ② docx DOM 定位仅用全局规范化文本唯一匹配（失败则不高亮+详情引用，不伪造）；
   ③ 表格重建失败时修订版/清洁版将 table 单元格文本按行降级为段落并在导出结果标注「表格未重建」，且在 W0 报告告知 owner/平台侧（必要时将表格重建降为 P1）；测试先落地 fixture 与失败路径再冻结 W5。
 
-#### T3：审核后切换工作区 / 导出「改存位置」可行性
+#### T3：工作区重定位核对（可选增强；导出固定目录已产品决定）
 
+- **前提（已定）**：导出固定当前会话工作区 `output/contract-review/` + APP 内文件名输入/拒绝式校验 + 无原生保存对话框，不任选外部目录（产品决定，非 owner 待拍板项）。
 - **验证步骤**：
-  1. 阅读/运行现有 `apps/desktop/electron/main/workspace-relocation.ts`、`chat-sessions`（`workspace_path` 更新）与 `sparkii:relocateWorkspace`/`chooseWorkspace` IPC 现有测试；
-  2. 在现有工作流会话（已完成审核）上验证：调用工作区重定位/切换后，`chatSessions` 记录 `workspacePath` 是否更新、运行中/已释放绑定是否允许、导出目标解析是否能读到新工作区；构造一个「审核后切工作区 → 导出」测试（不真实写用户目录，用 temp workspace）；
-  3. 记录物证（现有代码行 + 测试输出）入 `spike/t3-workspace.md`。
-- **通过标准**：若不支持重定位，明确记录为「不支持」；若支持，导出目标必须能安全落到新 workspace 的 `output/contract-review/` 且受 fence 校验。
-- **失败回退**：导出目录固定为**开始审核时会话工作区**的 `output/contract-review/`（不承诺审核后改存）；导出面板/失败文案不出现「改存位置」可点击承诺，只提示「如需换目录请在开始审核前选择工作区」；W0 报告确认定目录口径，并交 owner 在 7.2 #4 确认。
+  1. 阅读/运行现有 `workspace-relocation.ts`、`chat-sessions`（`workspace_path` 更新）与 `sparkii:relocateWorkspace`/`chooseWorkspace` IPC 现有测试；
+  2. 在现有工作流会话（已完成审核）上验证：工作区重定位后 `chatSessions.workspacePath` 是否更新、运行中/已释放绑定是否允许、导出目标解析是否能读到新工作区；用 temp workspace 构造「审核后切工作区 → 导出」验证；
+  3. 记录物证（代码行 + 测试输出）入 `spike/t3-workspace.md`。
+- **通过标准/用途**：仅用于确认导出 fence 在重定位场景不破（路径安全）；即使支持重定位，P0 也不新增「改存位置」可点击承诺（避免改固定目录口径）；失败则保持固定开始审核时的工作区并在文档记录。
 
 ---
 
@@ -1263,7 +1346,7 @@ export interface ReviewDecisionsFile {
   "myRole": "party_b",
   "redacted": true,
   "requiredFindings": [
-    { "ruleId": "payment-amount-case", "clauseNo": "第3条", "quote": "人民币壹佰万元（¥1,200,000）", "severity": "high", "legalBasis": { "entryId": "民法典-第五百零九条", "checksum": "sha256:…", "lawName": "中华人民共和国民法典", "articleNo": "第五百零九条", "version": "2026.12" } }
+    { "ruleId": "pay-001", "clauseNo": "第3条", "quote": "人民币壹佰万元（¥1,200,000）", "severity": "high", "legalBasis": { "entryId": "civil-577", "checksum": "0000000000000000000000000000000000000000000000000000000000000000", "lawName": "中华人民共和国民法典", "articleNo": "第五百七十七条", "version": "2026.12" } }
   ],
   "expectedElements": { "amount": { "numeric": 1200000 }, "paymentNodes": [{ "percent": 110 }] },
   "expectedContractType": { "value": "software", "source": "detected" },
@@ -1281,7 +1364,7 @@ export interface ReviewDecisionsFile {
 
 - 金标合同 5 份（合成/脱敏；至少 1 份为带表格的 docx 验证 DocumentTable 与修订版重建；含扫描版可选 1 份验证 OCR）：
   1. `golden-bim-01` BIM 服务合同；2. `golden-software-01` 软件委托开发合同；3. `golden-procurement-01` 采购合同；4. `golden-subcontract-01` 分包合同；5. `golden-nda-01` NDA。
-  - 若 B6 分支 A：至少 2 份带 `templateFixture`（锁定条款被改/可填字段缺填）用于验收；分支 B：断言 0 模板 finding 且报告标注「未执行模板比对（P1）」。
+  - **B6 = A 模板夹具（必选）**：至少 2 份带 `templateFixture`（锁定条款被改/缺失、可填字段缺填、模板 mismatch）用于验收；`templateFixture` 为配置快照 `templates[0]` 子对象（含 `clauses[]`/`template_access`/`comparison_enabled`）。
 - 指标（`contract-golden.test.ts` 离线断言 + `test/contract-review-eval.ts` 可选真实模型评测；合成金标未经法务签认前只作引擎/陷阱逻辑门槛，不得宣称真实召回率）：
   - **必报项召回**：离线确定性/mock 评测 = 100%（每份 golden 的 requiredFindings 均命中 ruleId/anchor）；真实模型离线评测门槛（非 CI 阻断，交付前必须记录）≥ 85%，且不得低于基线；
   - **误报**：每份合同 ≤ `maxFalsePositives`（默认 2）且误报率 ≤ 20%（离线 mock 断言 = 0 未配平项）；
@@ -1297,21 +1380,26 @@ export interface ReviewDecisionsFile {
 | 旧法不得引用 | 模型输出《合同法》/已废止条文引用（entryId 不在当前有效快照）→ 丢弃；结果中不存在 `中华人民共和国合同法`；`legalBasisStatus` 空时 = `not_found`；UI 显示「未在法规库找到对应依据」 | `contract-law.test.ts` + `contract-evidence.test.ts` |
 | 库外条号不出引用 | 模型编造《民法典》第九千九百条 / entryId 不存在 → 丢弃；`diagnostics.droppedCitations>=1`；结果无该条号 | 同上 |
 | 无法条/输入为空 | 输入 `lawHits=[]` → 模型输出任何法条被丢弃；UI 不出现任何法名+条号；精确文案「未在法规库找到对应依据」；不得把模型法名当引用 | `contract-evidence.test.ts` + UI 测试 |
-| 法规校验和绑定（B4） | 修改 entry.checksum 或引用未命中 entryId / 版本不一致 → 丢弃；`snapshotSource`/aligned 正确；版本/checksum 不一致时全禁引用并提示 | `contract-law.test.ts` |
+| 法规校验和绑定（B4） | 修改 entry.checksum 或引用未命中 entryId / 命中版本不符 → 丢弃；`snapshotSource`/`versionAligned` 正确；**本地快照自身 manifest 校验通过但指针 mismatch → 仍可引用、标「快照版本 ≠ 平台版本」且引用标快照版本（不冒充配置版本）**；本地快照自身校验失败/缺失 → 全禁引用并精确 not_found | `contract-law.test.ts` |
 | 立场切换甲乙输出不同 | 同一合同 `myRole=party_a` vs `party_b` → 规则 `roles`/检查结果不同（至少 1 条 golden 两边 item 集不同） | `contract-engine.test.ts` + `contract-golden.test.ts` |
 | 合同类型识别（B12） | 5 类金标确定性识别命中（含 source/confidence）；未知/歧义 → `other`+fallback；用户改类型后规则重装；不得默认当 software/high 规则 | `contract-engine.test.ts` + UI 测试 |
 | 金额大小写矛盾必报 | 壹佰万元 vs ¥1,200,000 → 确定性 finding severity=high、source 含 deterministic、anchor 命中金额句；LLM 说 low 不改级（锁回+`gradeOverridden`） | `contract-engine.test.ts` |
 | 比例合计矛盾必报 | 付款节点 30%+40%+40%=110% → 确定性 finding，quote/anchor 命中；LLM 不改级 | `contract-engine.test.ts` |
-| 日期/主体矛盾必报 | 签署晚于生效；首部甲方全称≠签署页简称（命中 aliases 黑名单）→ 确定性 finding | `contract-engine.test.ts` |
+| 日期/主体矛盾必报 | 签署晚于生效；首部甲方全称≠签署页简称（命中 aliases 黑名单）→ 确定性 finding；**识别我方只用 `legal_name` 全称，aliases 仅作黑名单提示** | `contract-engine.test.ts` |
 | 禁用措辞必须标 | 含「甲方满意」「另行协商」→ fail；不含则 pass（负例） | `contract-engine.test.ts` |
 | 业务线专项严格装配（N9） | 未选 bim/software/procurement → **不运行**对应 `*_special` 规则（即使企业 enabled=true）；选中后才运行；配置无业务线时专项 0 条 | `contract-rules.test.ts` + `contract-golden.test.ts` |
 | checkpoint 重排/改写（B10） | 在头部插入/重排 checkpoint → 同文本 checkpoint 继承 checker 不挂错；改写文本/无法匹配 → checker 禁用+`skippedCheckers++`，不按索引猜；不得产生错误 high 级确定性 finding | `contract-rules.test.ts` |
-| seed id / 完整清单（B11） | contract test 断言平台 seed id 集合===桌面 seed id 集合；未知规则 id 保留 enterprise+warning 不静默丢弃；关闭规则的 enabled=false 不进新审核 | `contract-seed-sync.test.ts` + `contract-rules.test.ts` |
+| seed id / 完整清单（B11/R5） | 桌面 `contract-seed-sync.test.ts` 断言 fixture `apps/desktop/test/fixtures/contract-review/seed/platform-seed-ids.json`（45 个升序 id）与桌面 seed id 集合逐字一致；平台侧同脚本校验自己 seed id == fixture；未知规则 id 保留 enterprise+warning 不静默丢弃；关闭规则 enabled=false 不进新审核 | `contract-seed-sync.test.ts` + `contract-rules.test.ts` |
 | low / 必确认 / escalation 不算需法务（B9） | `severity=low` + `default_tier=priority` 项：`needsConfirm=true`、`legalConfirmDefault=false`、decisions 初始化 `needsLegal=false`；不进需法务专组/需法务批注/07 筛选；只有 `legal_confirm` 或手动标记进 | `contract-decisions.test.ts` + `contract-export-docx.test.ts` + UI 测试 |
-| 改法权威（B16） | 模型输出不同 `proposedText` → 最终取规则建议槽（revisions[slot]）；LLM 仅当规则槽空时可补；用户编辑只写 decisions.finalText；`fallbackTexts` 去重且 conced 与建议同文本时不显示 | `contract-evidence.test.ts` + `contract-decisions.test.ts` |
+| 改法权威（B16） | 模型输出不同 `proposedText` → 最终取规则建议槽（revisions[slot]）；LLM 仅当规则槽空时可补；**确定性+LLM 合并只补 rationale/证据、不改变 proposedText/级/档**；用户编辑只写 decisions.finalText；`fallbackTexts` 去重且 concede 与建议同文本时不显示 | `contract-evidence.test.ts` + `contract-decisions.test.ts` |
+| 模板合成 finding schema/导出（B6=A） | `gen-001` 锁定生成模板 finding：`category=gen-001.category`、`reviewPointId='rule:gen-001#<cp>'`、severity/tier=gen-001、proposedText/fallback=gen-001 revisions、evidence 含 rule+contract；可过 `ReviewResultPackage` schema/无裸 JSON；`comparison_enabled=false` 时关闭全部模板检查、UI 写「模板检查未启用」且不得出现「模板已一致/通过」 | `contract-template.test.ts` + `contract-result-schema.test.ts` + 导出测试 |
 | quote 不得伪造 | quote 不存在原文且模糊<0.9 → 丢弃、`droppedUnverified=1`、UI 不显示；多处匹配/模糊 → `needsConfirm=true`/`escalation.required=true` 且标「需人工确认」，**不得置 needsLegal** | `contract-evidence.test.ts` |
 | 多文件（P0 不做） | 列入 P1；P0 断言 ignores 第二文件（`ignoredCount=1`）且无跨文件 finding；UI 单选 | `document-structure.test.ts`/UI |
-| 模板（B6 分支） | 分支 A：锁定条款被改/缺失、必填占位未填必报；`template_access=forbidden/missing` 不执行且退回基础清单；分支 B：不产生模板 finding、UI/报告均标「未执行模板比对（P1）」 | `contract-template.test.ts`（分支 A 才建）/ UI/导出 |
+| 模板锁定条款（B6=A） | 锁定条款被改必须报（`template.lock-changed` kind=changed）、缺失必须报（kind=missing）；仅空格/换行/全角半角标点差异 → **不得误报**；锁定+可填占位填入值 → 不误报锁定被改 | `contract-template.test.ts` |
+| 模板可填字段（B6=A） | `fillable:true`/`fillable_fields[]` 留空（`____`/全角空/`待填`）必须报 `template.fillable-missing`；已填写/非空插入值 → 不报；缺失条款 → 报；**`required:false` 可选字段默认不报（required_only:true），`required:true`/缺省报**；计数 `fillable.{total,filled,missing}` 正确 | `contract-template.test.ts` |
+| 模板使用/版本/覆盖（B6=A） | 合同声明模板名/版本与 config 当前模板不一致 → 报 `template.mismatch`（declared_mismatch）；声明匹配但条款覆盖率 < `coverage_threshold`（含 `min_clauses` 门槛）→ 报（coverage_low）；声明匹配且覆盖率达阈 → 不报且 verdict yes；**无模板声明普通合同 → 不报 mismatch、verdict unknown/no_declaration**；无模板/`comparison_enabled=false`/开关字段缺失（`comparison_unknown`）→ 跳过、无 finding、不报「未用模板/通过」；`gen-001` 绑定缺失 → skipped/rule_missing、不伪造严重度 | `contract-template.test.ts` |
+| 模板不可用/ACL（B6=A） | `template_access=forbidden/missing` 响应**仅**含 `{template_id, template_access, locked_clauses, fillable_fields}` → 无任何模板 finding、`templateCheck.status='unavailable'`、`diagnostics.templateChecksSkipped=true`；**不泄露/不保留/不展示 `dataset_id/document_id/document_name/version/clauses`**；UI/意见书/确认条**不得出现模板名/版本/「已通过/已用最新模板/全部通过」**（否定断言），必须显示模板不可用与退回基础清单；基础审查/导出仍完整完成；`comparison_enabled=false` 亦不泄露为通过 | `contract-template.test.ts` + UI/导出 |
+| 模板配置/展示（B6=A） | `templateCheck` 写入结果包并在要素表/只读设置显示：ok 且元数据存在时模板名/版本（版本缺失仅占位不伪造）、是否用当前模板、锁定 x 通过/y 改动、可填缺 z；**响应缺失 `comparison_enabled` 时按 `comparison_unknown` 跳过、不报通过**（W0 契约补发后正常执行）；不可用只显示不可用原因不显示名称/版本；UI 不新增模态；模板规则发现 severity/tier 取 gen-001 锁定值（LLM 不得改） | `contract-result-schema.test.ts` + UI |
 | grade lock 否定 | 确定性项 `severity/negotiationTier` 永远等于规则值；LLM 不同值不能覆盖 | `contract-evidence.test.ts` |
 
 ### 6.3 配置回归（`test/contract-config-service.test.ts`、`contract-config-cache.test.ts`、`contract-review-settings.test.tsx`、`contract-config-ipc.test.ts`）
@@ -1332,8 +1420,15 @@ export interface ReviewDecisionsFile {
 12. **缓存按用户隔离/损坏/日志泄露（B14/N8）**：user A 缓存目录与 user B 不同；登出/401/112/换账号调 `onAuthOrLogout(A)` → A 配置缓存目录被清；损坏 JSON → 隔离 `.corrupt-*` + 重拉不崩溃；换 origin 不用旧缓存；IPC 序列化 view state 不含 `etag` 原始值/票/服务端 message（仅 `etagMatched` 布尔）；preload 无任何 admin 写通道（`app_config/.../admin` 代理不存在，N2）。
 13. **pin 版本/进行中不打断/立即更新**：审核 pin v3 后拉取到 v4（active 写 v4 + `newVersion`）→ 该 review 快照与结果包仍 v3；新审核用 v4；进度页显示版本固定 v3；无更新模态；`contractConfigUpdateNow` 强制无 `If-None-Match`、应用并清 `newVersion`。
 14. **startReview 时序/失败回退（B15）**：`contractStartReview` 先校验/生成 `rv_...` → `ensureFresh(forceAcl)`（碰上限 5s）→ `pinForReview(reviewId)` 写快照 → 启动编排器且传给编排器的 reviewId 与目录一致（断言 `pinForReview` 参数非空、无二次生成）；5xx 回退缓存+stale 错误仍可审；无缓存 5xx → builtin+标注；`data:null` → builtin；无 `/reviews/<reviewId>` 在 forceAcl 前写错快照。
-15. **未知字段/未知枚举**：响应增加未知顶层字段不崩溃；规则未知 category/severity/default_tier 被跳过并记 `skippedRules`（断言不映射为 medium/high）；接近 256KB 响应可处理；`knowledge.dataset_ids_empty_semantics` 缺失按 `none` 保守处理。
-16. **只读设置不依赖 bootstrap 库名/不展示未确认字段**：库名只来自 `datasets`；无 `datasets` 时显示 id/数量而不猜测；发布人缺失不展示假发布人；法规 checksum 仅展示摘要/不要求展示完整值；无写控件。
+15. **未知字段/未知枚举**：响应增加未知顶层字段不崩溃；规则未知 category/severity/default_tier 被跳过并记 `skippedRules`（断言不映射为 medium/high）；接近 256KB 响应可处理；**契约响应无 `dataset_ids_empty_semantics` 字段，adapter 内部固定 `datasetIdsEmptySemantics='none'`**（空=无库，绝不退化为全部）。
+16. **只读设置不依赖 bootstrap 库名/不展示未确认字段**：库名只来自 `datasets`；无 `datasets` 时显示 id/数量而不猜测；发布人缺失不展示假发布人；**客户端无 `changelog`，只读设置不显示/不伪造发布说明**；检查 `checklist_name` 缺省展示「企业审查清单」（不冒充内置）；法规 checksum 仅展示摘要/不要求展示完整值；无写控件。
+17. **R2 configSummary（IPC/视图）：** `sparkii:contractConfigState` 返回脱敏 `configSummary`：`company{legalName,aliases?}`（aliases 仅黑名单，不作我方名称）、`role{defaultOurRole,negotiationScale?}`、`businessLines`、`templates[0]` 展示元数据 `{templateId?,version?,documentName?,templateAccess,lockedCount,fillableCount}`、`checklistLabel`；**断言不含 etag/票/规则全文/clauses 原文/调试字段**；enterprise v3 值正确（`checklist_name` 缺省为「企业审查清单」）；builtin 时 `company={}`, `role.defaultOurRole='party_b'`, `businessLines=[]`, `template=null`, `checklistLabel='通用内置清单'`；**`template_access=forbidden/missing` 时只保留 `templateId/templateAccess/lockedCount/fillableCount`，断言无 `documentName/version/datasetId/documentId/clauses` 且不沿用旧 ok 元数据**；ok 模板若响应缺 `comparison_enabled`/`version` 记 diagnostic。
+18. **N3 200 非 JSON/非信封**：HTTP 200 `text/html`（代理/登录页）且非平台信封：有缓存 v3 → `phase='stale'` 保留缓存+错误重试；无缓存 → builtin+错误；**不调 `handleAuthFailure`/不清票/不写缓存/不写错误缓存**；与 304/404/502 分支并列单测。
+19. **N5 status:none 缓存语义**：已有 active 缓存 v3，bootstrap `app_configs.contract_review.status==="none"` + §4 5xx → 显示层 unconfigured/通用内置清单并标注「未配置」、active 企业缓存已清除、错误条可重试，**不把旧缓存复活为 stale/active**，不调 `handleAuthFailure`；后续 §4 200 合法 data 则恢复 enterprise 并重写缓存；进行中 review pin 快照仍可读。
+20. **N6 法规库端点错误语义：** `law-library-client.ts` 唯一 owner W3：401/112 走平台失效但**保留已缓存/内置有效快照**（进行中 pin 继续、不阻断基础审查）；403 `client_access_disabled` 保留票并回退有效缓存/内置；404（HTTP 或信封 `code=404 law_library_not_found`）与 409 `law_library_version_mismatch`（带 current_version/current_checksum）均回退有效本地快照并标 `versionAligned=false`/「快照版本 ≠ 平台版本」（不禁引用）；5xx/超时保留缓存重试+回退有效快照；304 用缓存（无则内置有效）；**仅本地无有效快照（自身 manifest 校验失败/缺失）才禁引用+精确未找到**；所有分支不阻断基础审查；引用 version 用快照 version 不冒充配置版本。
+21. **R4 resume 不重 pin：** `contractStartReview({sessionId,resume:true,reviewId})` 校验格式/session/user/owner → 读既有 `config-snapshot.json`；**断言未调用 `ensureFresh`/`pinForReview`、未生成新 reviewId、snapshot 字节/configVersion/seedVersion/law checksum 不变、未新建 review 目录**；缺失/损坏快照 → 人类可读错误且不新建/不覆盖；不存在 `contractResume` IPC/通道。
+22. **R3 preflight：** `contractPreflight(sessionId, documentPath)` 返回 `contractType/source/confidence/myRole/myRoleLabel`，我方识别**只用 `configSummary.company.legalName`（全称）**与 role 默认（**aliases 是黑名单，不用于识别我方**——断言仅命中 alias 时不得判定为我方）；非法/未授权 documentPath 拒绝；builtin（company 空）默认 party_b + fallback other；带 `draftInput` 返回 `checklistPreview`（规则数/清单 label 随类型/角色/业务线变化）；`contractStartReview.input` 与 preflight 确认值一致时 result input 正确（用户改过 `contractTypeSource='user'`，规则重装）。
+23. **R6 跨账号会话隔离：** 新建 contract-review workflow 会话写 `meta.userKey`+`contract_owner` 自定义条目；`sparkii:listChatSessions` 对 contract-review 仅返回 owner==scopeKey（登录=当前 userKey，未登录=`local`）的会话；切换账号 A→B 后 A 的会话/最近列表/legacy 均不可见，直接 `getChatSession`/`openAgentSession` 跨用户拒绝；同账号重登可见自身；无 owner legacy v1 仅在 `local` 模式显示并标「旧版本地会话」，平台登录态隐藏。
 
 ### 6.4 docx 与导出断言（`test/contract-export-docx.test.ts`、`contract-export-approval.test.ts`、`contract-export-filename.test.ts`、`write-tool-presentation.test.ts`）
 
@@ -1341,21 +1436,24 @@ export interface ReviewDecisionsFile {
 
 1. **修订版真实存在**：`zipNames` 含 `word/comments.xml`；`word/document.xml` 含 `<w:ins`、`<w:del`、`<w:commentRangeStart`、`<w:commentRangeEnd`、`<w:commentReference`；`[Content_Types].xml` 与 `word/_rels/document.xml.rels` 引用 comments 部件；被删旧 quote 在 `<w:delText>`、新 finalText 在 `<w:ins>`；未采纳项不在修订/批注中（否定断言）。
 2. **清洁版 = 接受全部修改 + 表格等式（B8）**：从修订版 XML 提取正文（删 `<w:del>`、留 `<w:ins>`）归一化后等于清洁版正文；清洁版无 `w:ins`/`w:del`/`commentReference`/`comments.xml`（否定断言）；带表格 fixture：修订版/清洁版 `<w:tbl>` 行数/列数/cell 文本与 `DocumentTable` 一致，不得拍平成段落。
-3. **意见书结构（B9/N9/B6）**：包含合同名/配置版本或「通用内置清单」/`seedVersion`/摘要（必改/建议争取/需确认/需法务四数）/要素表/发现/法规依据；`legalBasisRefs` 输出 entryId/法名+条号+version+checksum+片段；无法条精确「未在法规库找到对应依据」；**否定断言：`severity=low`+`priority` 规则项不得出现在「需法务确认事项」专组、默认 `needsLegal=false`、不在需法务批注**；只有 `legal_confirm` 或手动标记才进入；B6 分支 A 抬头标模板版本+已执行检查，分支 B 强制含「未执行模板比对（P1）」且无模板 finding。
+3. **意见书结构（B9/N9/B6=A）**：包含合同名/配置版本或「通用内置清单」/`seedVersion`/摘要（必改/建议争取/需确认/需法务四数）/要素表/发现/法规依据；`legalBasisRefs` 输出 entryId/法名+条号+version（快照 version）+checksum+片段；无法条精确「未在法规库找到对应依据」；**否定断言：`severity=low`+`priority` 规则项不得出现在「需法务确认事项」专组、默认 `needsLegal=false`、不在需法务批注**；只有 `legal_confirm` 或手动标记才进入；**模板结论**：`templateCheck=evaluated` 时抬头/要素区标模板名/版本（版本缺失占位）+是否用当前模板+锁定 x/y+可填缺 z；`forbidden/missing` 标「模板不可用，已退回基础清单审查（未执行模板检查）」且**不得出现模板名/版本/已通过/已用最新模板/全部通过**；`comparison_enabled=false`/`comparison_unknown` 标「模板检查未启用」且无通过结论；跳过标「未配置/未启用模板检查（已跳过）」；B6-A 模板合成 finding具备 `category/ruleId=gen-001/reviewPointId=rule:gen-001#<cp>/evidence(rule+contract)` 可过 result schema 并随 accepted 进入修订/清洁。
 4. **文件名/路径拒绝校验（N6）**：`../evil`、`a/b`、`CON`、空、无 `.docx` 后缀、超长 >120、`..`、控制字符 → `validateExportFileName` 拒绝，IPC 返回人类可读错误，**不创建审批提案、不写文件**（断言 `sanitizeFileName` 仅用于默认建议名）；目标在 canonical workspace 外/重解析点 → 拒；合法名写 `output/contract-review/<safeName>.docx`。
 5. **审批门/失败重试/提案人话摘要（N7）**：导出必经 `report.export` 审批（proposal 存在、未审不写）；拒绝/超时（300s 模拟）→ 不写文件、面板常驻错误块（关闭×/重试）、无裸 JSON；审批过期后重试 → 重新提案并再次提示（不承诺免重审）；执行写失败（mock fs）→ 错误块常驻可重试；连点提交只一个 pending 提案；`connectorWriteProposal` 调用形式符合现状（`toolName,args,{requestId,risk,presentation}`）且 `write-tool-presentation` 输出的 summary/preview 为人话（含合同名/产物/文件名/计数），**断言 base64/`content` 不进 summary/preview/审计摘要**；成功后 `export-log.json` 记录完整。
 6. **决策冻结与导出边界**：导出模型用提交时 decisions digest；审批期间 decisions 变不影响已生成字节；导出记录带 digest；旧 legacy 导出仍可用且不回归。
-7. **无原生弹窗**：导出流程 mock `dialog.showSaveDialog` 断言未被调用；无 `alert/confirm`；T3 spike 未支持改存时无「改存位置」可点击承诺（断言文案）。
-8. **法规快照/reference（B4）**：`legalBasisRefs` 必须带 entryId+checksum；checksum 篡改/entryId 不在命中集/版本不一致 → 丢弃且 `legalBasisStatus='not_found'`；意见书法规依据附录含 entryId/法名/条号/version/checksum；旧法与库外条号无引用。
+7. **无原生弹窗与固定目录**：导出流程 mock `dialog.showSaveDialog` 断言未被调用；无 `alert/confirm`；面板/失败文案固定显示导出到当前工作区 `output/contract-review/`（产品已定，不出现任选目录/改存位置的承诺；T3 仅核对 fence 安全）。
+8. **法规快照/reference（B4）**：`legalBasisRefs` 必须带 entryId+checksum；entry.checksum 篡改/entryId 不在命中集/命中快照版本不符 → 丢弃且 `legalBasisStatus='not_found'`；意见书法规依据附录含 entryId/法名/条号/version（快照 version）/checksum；旧法与库外条号无引用；**本地快照有效但指针 mismatch 时仍可引用并标「快照版本 ≠ 平台版本」，不冒充配置版本；本地快照自身校验失败/缺失才禁引用并 not_found**。
 
 ### 6.5 UI / 配置交互 / 现有测试迁移与 e2e
 
 - `test/contract-review-surface.test.tsx` / `contract-review-settings.test.tsx` / `contract-ui-regression.test.tsx`（RTL + jsdom，mock `window.sparkii`）：
-  - 15 屏关键态：空态/未登录/折叠/展开/进行中/结果默认/需法务筛选/已采纳/导出面板/导出失败/只读设置/5xx/回退/继续审核/宽屏布局 class；**需法务筛选不包含 low/模糊项**（否定断言），需确认徽标单独存在；
+  - 15 屏关键态：空态/未登录/折叠/展开/进行中/结果默认/需法务筛选/已采纳/导出面板/导出失败/只读设置/5xx/回退/继续审核/宽屏布局 class；**需法务筛选不包含 low/模糊项**（否定断言），需确认徽标单独存在；**结论卡四计数统一（N2）：mustFix/negotiate/lowConfirm/needsLegal 均显示且随 decisions 重算（含 lowConfirm）**；
+  - **R2/R3 确认条/preflight**：选择文件后调 `contractPreflight`，确认条默认值只来 `configSummary`（企业 company/role/businessLines/template/checklistLabel；builtin 默认）；显示识别合同类型/置信度/我方身份；改动合同类型/我方身份/业务线 → 再调 `contractPreflight(..., draftInput)` 重装「将使用的审查范围」；开始审核的 `contractStartReview` 载荷包含 `{sessionId, documentPath, input:{contractType,myRole,businessLines,templateId}}`（断言传入用户确认值）；模板 forbidden/missing/禁用显示对应提示。
+  - **N1 模板开关**：`comparison_enabled=false` 时确认条/结果/设置/导出均显示「模板检查未启用」，DOM 不得出现「模板已一致/通过/已用最新模板」；`template_access=forbidden/missing` 同样无模板名/版本/通过文案且基础审查仍完成；响应缺 `comparison_enabled` 时显示「模板检查状态未知/未启用」且无通过文案（否定断言）；
   - 合同类型/业务线：确认条显示识别类型（source/confidence）与可调整；改动类型/业务线后开始前重装配规则（mock IPC 断言）；**未选 bim/software/procurement 时专项规则不运行（断言不出现 bim_special 等 finding/请求）**；
   - 交互：上传→确认条→开始审核快速双击只调用一次 `contractStartReview`（按钮 disabled）；采纳/忽略/用让步版/需法务 toggle/编辑保存（IPC 失败保留未保存提示不消失）；重新审核提示版本差异；
-  - 硬口径：无原生 `alert/confirm/prompt`（spy 0 次）；错误条常驻（fake timers 60s 仍在，除非关闭，bootstrap-partial 不显示未配置）；浅/深错误文字 token 对比度；进度跨页从 IPC/session 恢复；无裸 JSON（DOM 不含 JSON/payload，`looksLikePayload` 真时仅摘要）；无配置写控件（仅管理员跳转按钮）；知识库提示用 `datasets`/missing 数量；法规不一致提示；B6 分支 A/B 模板展示断言（按 4.11）。
+  - 硬口径：无原生 `alert/confirm/prompt`（spy 0 次）；错误条常驻（fake timers 60s 仍在，除非关闭，bootstrap-partial 不显示未配置）；浅/深错误文字 token 对比度；进度跨页从 IPC/session 恢复；无裸 JSON（DOM 不含 JSON/payload，`looksLikePayload` 真时仅摘要）；无配置写控件（仅管理员跳转按钮）；知识库提示用 `datasets`/missing 数量；法规不一致提示（含「快照版本 ≠ 平台版本」且引用仍标快照版本）；**模板展示（B6=A）：ok 且元数据存在时显示模板名/版本/用量/`TemplateSummary`（是否用当前模板、锁定 x/y、可填缺 z）；forbidden/missing 只显示模板不可用且 DOM 不含模板名/版本/「已通过/已用最新模板/全部通过」；无模板/禁用显示跳过；只读设置显示模板可用性；无新增模态**。
   - **reviewId 路径穿越/跨会话拒绝（B13）**：`contractGetReview('../../x')`、`'rv_notuuid'`、绝对路径 → IPC 拒绝且不读文件；合法 `rv_<uuid>` 但 `meta.sessionId` 不匹配当前 session → 拒绝；`meta.userKey` 不匹配当前用户 → 拒绝；resume 原 session/owner 不匹配 → 拒绝；跨账号最近列表不可见（B14）。
+  - **R6 切账号 UI**：账号 A 审核后切到 B ：左栏会话列表/最近审核/legacy 均不出现 A 会话（assert DOM 无 A 文件名/标题），直接打开 A 的 session/review 被拒；切回 A 可见自身；未登录/local 模式显示旧 v1 会话并标「旧版本地会话」。
 - 现有测试迁移/保持绿：
   - `contract-helpers.test.ts`/`contract-surface.test.tsx`/`contract-title.test.ts`：legacy 函数与 `ContractSurface` 保留 → 旧用例通过或仅指向 legacy；
   - `workflow-broker.test.ts`/`workflow-document-read.test.ts`/`workflow-knowledge.test.ts`/`workflow-status.test.tsx`：新 engine 路由不影响 linear；`document.read` 默认输出不变；`WorkflowDef` 类型放宽后旧测试过；新增 `contract-workflow-routing.test.ts` 验证无 steps v2 def 路由不抛错、contract-review runtime tools=[]（B7）；
@@ -1369,33 +1467,37 @@ export interface ReviewDecisionsFile {
 
 ### 7.1 需 PlatformOwner / 契约定稿确认（W0 终版契约核对清单；不阻断离线开发，adapter 隔离）
 
-**W0 必须拿到 PR #71/#72 终版 commit 后逐项核对（T1）**：
+**W0 必须拿到候选 `b7b588e8`（PR #71 head，v1.1）复审 PASS 并合入 main 后的最终 commit 后逐项复核（T1；终版以合入 main 后 commit 为准；字段/枚举变更只改 adapter）**：
 
-| # | 核对项 | 当前假设/状态 | 若不成立的影响 | 最小回退 |
+| # | 核对项 | 当前假设/状态（已对候选 b7b588e8 核对） | 若不成立的影响 | 最小回退 |
 |---|---|---|---|---|
-| 1 | ETag 算法（ACL 指纹或禁 304）、`Vary: Authorization` | 按修正 #1/冻结：不透明储存/回传；同版本 ETag 变→200 刷 ACL 不产生 newVersion | ETag 格式不同/禁 304 影响轮询与 AC；解析假设全在 adapter/config-service | ETag 始终不透明；若禁 304 则去掉 304 分支测试降级为总是 200（仍保留 forceAcl 请求） |
-| 2 | 判定顺序 304 空体/404 非信封→缓存/内置先于传输失败 | 按修正 #2；测试 304 空体/404 HTML/502 非 JSON | 旧平台/代理行为差异导致误 stale/误失效 | 严格按 3.1.1 顺序；非预期响应一律归入 stale 保留缓存而不是清票 |
-| 3 | 草稿锁 N1 / 管理端拒 client session N2 / `law_library` 可省略 N3 / 审计不存完整快照 N4 / 不预留 organization_id 列 N5 | 已写入 3.1.4；桌面不调用 admin；preload 无写通道 | 管理台与契约不一致；桌面不消费 admin 所以影响限只读展示/安全审计 | 桌面只读展示字段缺失则隐藏；管理端修复在平台侧 PR，不阻塞桌面；W0 记录偏差 |
-| 4 | 知识库响应 `datasets[{id,name,doc_count}]`、`missing_dataset_count`、`dataset_ids_empty_semantics:"none"` | 按冻结 4/修正 #6；`dataset_ids=[]` ≠全部库；missing 仅计数 | 库名/空绑定语义错→提示错与检索错 | adapter 容忍缺失 `datasets` 时只显示 id/数量不猜名；空绑定保守按 `none` |
-| 5 | 法规库 `law_library={id,version,updated_at,checksum,entry_count}` + `GET client law-library/{id}` 响应/checksum 算法 | 按冻结 1；桌面本地检索，无服务端检索；checksum 算法只改 `law/snapshot.ts` | 端点/算法不一致导致无法校验或引用全禁 | 端点/拉取失败用同版 cache/bundled 快照；无匹配版本/checksum → 禁引用并精确提示；W0 先拉真实 fixture 验证算法 |
-| 6 | 模板冻结 2：`templates[0].clauses[]`/`template_access`/ACL；管理台 `POST templates/parse` | 契约已预留 A；**是否执行待 owner B6**；分支 A 只消费配置快照 clauses | 若最终字段不同→adapter/模板分支 A 受影响 | 分支 B 不依赖 clauses 业务；仅展示 `template_access`/名称/版本；字段变更只改 adapter |
-| 7 | Seed 规则 id 冻结（B11）：平台 `seed/contract_review_config.json` 规则 id 集合===桌面 seed id 集合；完整清单全量替换（无 enabled_rule_ids） | 按冻结 3 + owner 要求；平台提供校验脚本/contract test；桌面清单交给 PlatformOwner | id 不一致会导致全部确定性 checker/元数据失效，金标无法达标 | 运行时未知 id 保留为 enterprise+warning；W0 必须修平台种子或桌面 seed 到一致（硬门槛）；同时冻结完整清单语义 |
-| 8 | bootstrap `app_configs.contract_review` `{status:published|none}`；读取失败键不出现+partial=true+features=false | 按冻结 4/修正 #8；桌面保留缓存+错误条不标未配置 | 混同失败/未发布会误降级 | 只要键缺失+partial 就保守走 stale+重试；只有显式 status:none 或 §4 data:null 才 unconfigured |
-| 9 | 管理台权限：管理端拒 `auth_via_client_session`；管理台跳转 URL/管理员角色 | 已写入 3.1.4；URL 假设同源 `/user-setting/` | 管理员可能无法跳转或按钮 404 | 只打开同源 `/user-setting/`，不拼深链；角色缺失隐藏按钮 |
-| 10 | 平台 N5 实现依赖：表名/命名 uniqueIndex/事务锁/dataModels + goRuntimeModels 注册；审计 details 字段（不含大快照） | 平台侧实现，桌面不依赖；已在 5.3 登记 | 平台发布/回滚/审计测试失败 | 平台侧单测覆盖；桌面只消费只读字段，不阻塞 |
+| 1 | ETag 算法：强 ETag `"cr-<config_version>-<acl_fp>"`（HMAC-SHA256 `RADAR_DESKTOP_TOKEN_KEY` 取前 16 hex）、`Vary: Authorization`、先 ACL 后 ETag | 契约 §4.4 定稿；桌面只当不透明值存储/回传；同版本 ETag 变→200 刷 ACL 不产生 newVersion | ETag 格式/密钥变化只影响请求头缓存；解析假设全在 adapter/config-service | 若最终版本改算法/禁 304：ETag 始终不透明；若禁 304 去掉 304 分支降级为总 200（保留 forceAcl） |
+| 2 | 判定顺序：304 空体 / 404 非信封→unsupported / 200 非 JSON→异常，先于传输失败 | 契约 §4.3 定稿；测试 304 空体/404 HTML/502 非 JSON/200 非 JSON | 旧平台/代理行为差异导致误 stale/误失效 | 严格按 3.1.1 顺序；非预期响应一律归入 stale 保留缓存而不是清票 |
+| 3 | 管理端发布/草稿/历史/rollback 精确语义（契约 §3/§6/§7） | 已写入 3.1.4：`PUT draft` 已有草稿 `If-Match:"draft-<seq>"` 缺/错→409 `draft_conflict`，首次缺 `base_version`→400 `missing_lock`；`law_library` 忽略不存草稿（响应有 `law_library_current`）；`publish` 冲突→409 `publish_conflict`，无草稿/无变化→409 `nothing_to_publish`，v1 `changed_fields=[]`；`history` 列表默认无 `snapshot` + 单版本端点；`rollback` 必带 `base_version`（冲突 409 `publish_conflict`，无差异 400 `rollback_noop`，目标不存在 404 `version_not_found`）；P1 导入路径 `/rules/import-draft` P0 不注册→HTTP 404（非 501）；审计 `details={changedFields,version,previousVersion,rollbackOf?,changelog,configHash}` ≤8KB 无 PII/无 before-after；不预留 `organization_id` | 管理台与契约不一致；桌面不调用 admin 所以影响限平台侧/只读字段 | 桌面只读字段缺失则隐藏；管理端修复在平台侧 PR；W0 记录偏差（桌面消费字段不受影响） |
+| 4 | 知识库响应 `datasets[{id,name,doc_count}]`、`missing_dataset_count`、空语义 | 契约 §2.7/§4.2：wire `{dataset_ids,datasets,missing_dataset_count,top_k,similarity_threshold}` **无 `dataset_ids_empty_semantics` 字段**（该语义仍是 `dataset_ids=[]` 不绑定任何库；adapter 内部固定哨兵 `'none'`）；missing 仅计数；ACL 403 `acl_not_ready`→内置+「权限未就绪」不清票；DB 异常 500→保留缓存重试 | 库名/空绑定语义错→提示错与检索错 | adapter 容忍缺失 `datasets` 只显示 id/数量不猜名；空绑定固定 `'none'` 绝不退化为全部 |
+| 5 | 法规库 `law_library` 指针 + §8 快照端点/checksum | 契约 §2.8/§8.2：`checksum` 为 **sha256 hex 64 位小写无前缀**；`GET .../law-library/{id}[?version=<v>]` 强 ETag `"law-<id>-<version>-<checksum[:16]>"`；`{id}` 不存在 HTTP200+code404 `law_library_not_found`；`?version` 不一致 HTTP409+code409 `law_library_version_mismatch`（带 current_version/current_checksum）先于 304；§8.3：**指针/端点 404/409 仍可用本地有效快照，标「快照版本 ≠ 平台版本」、引用标快照版本，不冒充配置版本**；仅无有效快照才禁引用；校验算法细节 W0 用真实 fixture 验证（只改 `law/snapshot.ts`） | 端点/算法不一致导致校验失败或引用标记错 | 校验失败不缓存该 payload；回退内部有效缓存/内置快照并标 mismatch；无有效快照才禁引用+精确提示 |
+| 6 | 模板 B6=A 契约字段/形状：`templates[0].clauses[]`/`template_access`/ACL + 管理台 `POST templates/parse`（P0 必须项） | **owner 已拍板 B6=A**；契约 §2.5/§4.2：`ok` 返 `{template_id,template_access,dataset_id,document_id,document_name,clauses,locked_clauses,fillable_fields}`；`forbidden/missing` 只返 `{template_id,template_access,locked_clauses,fillable_fields}`（不泄露名称/版本/正文）；`comparison_enabled=false` 关闭全部模板检查且不得误报通过；`fillable_fields[].required` 缺省 true（checker 默认 `required_only:true`）。**候选差异/W0 待确认：§4.2 ACL 响应形状未列 `version`/`comparison_enabled`（仅在 §2.5 配置字段）——请 PlatformOwner 确认客户端响应补发这两个字段；adapter 回退：ok 缺 `comparison_enabled` → `comparison_unknown` 跳过且不报通过，缺 `version` → 占位/不做版本不等判定** | 若终版字段名/结构不同只改 adapter/template model；不影响 B6=A 口径；若开关字段始终不下发，模板开关无法生效（W0 必须由契约补发或明确响应含完整 §2.5 字段） | adapter 容忍缺省；`forbidden/missing` 不可用降级；无模板/禁用/开关未知跳过且不写通过 |
+| 7 | Seed 规则 id 冻结（B11/R5）：平台 `seed/contract_review_config.json` 规则 id 集合===桌面 seed id 集合===共享 fixture `apps/desktop/test/fixtures/contract-review/seed/platform-seed-ids.json`（45 个升序 id，R5）；`gen-001` 模板 checkpoint 文本同步；完整清单全量替换（无 enabled_rule_ids）；平台 seed 只取公共字段不含 `_desktop` | 按冻结 3/4 + owner 邮件：平台侧落 `docs/design/contract-review/seed/platform-seed-ids.json` 同内容并校验自己的 seed；Desktop 负责 fixture+`contract-seed-sync.test.ts`；责任：任一边改 rule id 必须同步对方并更新数组；fixture 内容已在 3.4.2 写死 45 个 id。**注：契约 §10.1 措辞写「两份 fixture 由平台维护并同步」与邮件分工（Desktop 负责 fixture+测试、平台负责自身 fixture/校验）微差；职责以邮件为准，W0 与平台对齐文档措辞，双方都必须保证 fixture 与各自 seed 双向一致** | id/文本不一致会导致 checker/元数据失效，金标/模板检查无法达标 | 运行时未知 id 保留 enterprise+warning；`gen-001` 或模板绑定缺失 → 模板检查 skipped(rule_missing) 不伪造；W0 必须修到一致（硬门槛） |
+| 8 | bootstrap `app_configs.contract_review` `{status:"published",config_version,updated_at}`/`{status:"none"}`；读取失败键不出现+`partial=true`+`features.contractReview=false` | 契约 §5.2 定稿；桌面保留缓存+错误条不标未配置；`status:none`→未配置/清 active 缓存 | 混同失败/未发布会误降级 | 键缺失+partial 就保守 stale+重试；只有显式 status:none 或 §4 data:null 才 unconfigured |
+| 9 | 管理台权限与入口：管理端只允许 Web JWT 会话；拒 `auth_via_client_session`/`auth_via_api_token` → HTTP 200 + `body.code=403` + `data.reason="web_session_required"`；管理台跳转 URL/管理员角色 | 契约 §6.1 定稿；已写入 3.1.4；URL 假设同源 `/user-setting/`；`POST templates/parse` 也是 Web 会话 P0 必须项 | 管理员无法跳转/按钮 404/管理台认证不一致 | 只打开同源 `/user-setting/` 不拼深链；角色缺失隐藏按钮；管理台修复在平台侧 |
+| 10 | 平台 N5 实现依赖：表名/命名 uniqueIndex/事务锁/dataModels + goRuntimeModels 注册；审计 details 字段/≤8KB/configHash；P1 `/rules/import-draft` 404 | 契约 §6/§7/§9 定稿；平台侧实现，桌面不依赖；已在 3.1.4/5.3 登记 | 平台发布/回滚/审计测试失败 | 平台侧单测覆盖；桌面只消费只读字段，不阻塞 |
 | 11 | 测试环境数据/账号（测试机 `1.94.55.61` 只有 Test 库；生产 6 库） | 需要多库/ACL restricted 普通员工账号 | 缺库提示/空绑定/知识引用联调不足 | 生产同构数据或导库；至少构造普通员工+restricted 库 |
 
-### 7.2 需 owner 拍板（收敛为 4 条）
+**对候选 b7b588e8 逐项核对覆盖记录（对应 PlatformOwner 终版候选邮件清单）**：
+- ✅ 已确认并写入：模板 A 为 P0 必须项 + 管理台 `POST templates/parse`（§6.7）；`comparison_enabled=false` 关闭全部模板检查且 UI/结果/导出不得出现通过（3.1.2/4.11）；法规库快照端点与 `entry_id`+`checksum`（3.5/契约 §8.2）；`template_access=ok|forbidden|missing` 及受限响应形状（3.1.2/4.11.1）；`knowledge.datasets[{id,name,doc_count}]`+`missing_dataset_count`+空 `dataset_ids`=不绑定（3.1.1/3.1.2）；bootstrap `status=published|none`+失败 `partial=true`（3.1.3）；`draft_etag`/`If-Match` 草稿锁（3.1.4）；publish v1 `changed_fields=[]`、history 默认无 snapshot + 单版本端点、审计 details 摘要 ≤8KB/无 PII/无 before-after、管理端仅 Web `web_session_required`、不预留 `organization_id`、seed 45 个 rule id 与 `platform-seed-ids.json` 升序数组（3.1.4/3.4.2/7.1）。
+- ⚠️ 候选契约差异（不 BLOCK，adapter/W0 已处理）：①§4.2 模板 ACL 响应形状只列 `{template_id,template_access,dataset_id,document_id,document_name,clauses,locked_clauses,fillable_fields}`，未列 §2.5 的 `version`/`comparison_enabled`——W0 #6 请求补发；桌面保守回退：缺开关→`comparison_unknown` 跳过且不报通过、缺版本→占位/不比版本；②§4.2 客户端响应不含 `changelog`（只在管理端），本文已从只读设置/缓存/快照删除，不伪造；③§2.7/§4.2 客户端响应无 `dataset_ids_empty_semantics` 字段（语义仍在），改为 adapter 内部哨兵 `'none'`；④`company.aliases` 是黑名单不是别名白名单，桌面我方识别/ preflight 只用 `legal_name`，aliases 仅黑名单提示；⑤§8.3 指针/端点 mismatch 仍可用本地有效快照并标「快照版本 ≠ 平台版本」（本文已从「mismatch 即禁引用」改为一致）；⑥管理端原因码/字段按契约修正（`draft_conflict`/`publish_conflict`/`missing_lock`/`rollback_noop`/`configHash`/P1 导入 404 非 501）。
 
-1. **模板/锁定条款/可填字段是否纳入 P0（B6）**：两分支已并列在 4.11（A 纳入 P0 最小闭环：消费配置 `clauses[]` + 三个确定性 checker + 导出/UI；B 放 P1：仅展示模板+标注未执行，需 PlatformOwner 同步将契约「审核时不得擅改/必填检查」降为 P1）。**未拍板前不冻结 W2/W3/W5 模板验收**。影响：排期/工作量与客户清单总原则第一条覆盖度。
-2. **企业知识检索数据边界（是否接受合同片段出本机）**：本 spec 假设纳入 P0 且只发送规则标题/checkpoints/条款节选 ≤400 字到平台 retrieval（不上传整份合同）；需 owner 确认可接受。若不接受：回退 local-only（跳过检索、状态显示「企业知识未启用」，不伪造引用，其它硬门槛不变），W4 知识模块缩范围。
-3. **内容/法务口径人与签认（seed / 法规库 / 金标）**：需 owner 指定内容/法务口径人交付并签认：通用 seed（≥40 条、目标 80–120；含禁用措辞库）、法规库快照内容源/审签/更新节奏（与平台 checksum 对齐）、5 份金标合同与标注的真实性/法务签认。无签认时合成金标只作引擎/陷阱逻辑门槛，不宣称真实召回率；seed 延期回退 22 条骨架（召回验收顺延）。
-4. **导出固定目录是否接受不可任选外部目录**：按 owner 无原生系统弹窗硬口径，本 spec 固定导出到当前会话工作区 `output/contract-review/`（APP 内文件名输入，不调原生保存框）；T3 spike 前不承诺「改存位置」（5.4）。请 owner 确认接受不可任选目录；若要求任选外部目录，需另行确认允许原生目录选择器或新增 APP 内目录选择（影响无原生弹窗口径与工作量）。
+### 7.2 需 owner 拍板（收敛为 2 条；B6/导出目录等已定）
 
-**产品决定（不再列为拍板项，已写实）**：
+1. **企业知识检索数据边界（是否接受合同片段出本机）**：本 spec 假设纳入 P0 且只发送规则标题/checkpoints/条款节选 ≤400 字到平台 retrieval（不上传整份合同）；需 owner 确认可接受。若不接受：回退 local-only（跳过检索、状态显示「企业知识未启用」，不伪造引用，其它硬门槛不变），W4 知识模块缩范围。
+2. **内容/法务口径人与签认（seed / 法规库 / 金标）**：需 owner 指定内容/法务口径人交付并签认：通用 seed（≥40 条、目标 80–120；含禁用措辞库与 `gen-001` 模板 checkpoint 绑定）、法规库快照内容源/审签/更新节奏（与平台 checksum 对齐）、5 份金标合同与标注（含模板夹具）的真实性/法务签认。无签认时合成金标只作引擎/陷阱逻辑门槛，不宣称真实召回率；seed 延期回退 22 条骨架（召回验收顺延）。
+
+**已定项（不再列为拍板项，已写实）**：
+- **B6 = A（owner 已拍板）**：模板比对/锁定条款/可填字段检查纳入 P0 最小闭环（见 1.3/4.11）；P1 保留平台管理台模板管理打磨（多模板/换版流程等）。
+- **导出固定目录（产品已定）**：APP 内文件名输入 + `validateExportFileName` 拒绝式校验 + 导出到当前会话工作区 `output/contract-review/` + 无原生保存对话框，不任选外部目录；T3 仅核对重定位路径安全。
 - **三档/需确认文案**：`must_hold=必须坚持`、`priority=重点争取`、`concede=可让步`、`legal_confirm=需法务确认`；`severity high=必改/medium=建议争取/low=需确认`；**low/模糊/多匹配 ≠ 需法务**（B9）。
 - **模型路由**：P0 沿用全局路由 + 会话覆盖（`extract` 分组审查），不接 manifest `modelRouting`；按智能体路由另立平台任务。
-- **多账号隔离（T4/B14）**：按隐私默认处理——`users/<userKey>/reviews/<reviewId>/` 隔离、最近列表按当前用户过滤、登出/401/112/换账号清当前用户配置缓存；同账号重登可恢复自身 reviews；日志不泄露跨账号。
+- **多账号隔离（T4/B14/R6）**：按隐私默认处理——`users/<userKey>/reviews/<reviewId>/` 隔离；contract-review workflow 会话记 owner（`meta.userKey`+`contract_owner` 自定义条目）；`sparkii:listChatSessions` 对 contract-review 按 scopeKey（登录=当前 userKey，未登录=`local`）过滤；最近列表同过滤；跨用户直接打开拒绝；无 owner 的 legacy v1 仅 `local` 模式显示并标「旧版本地会话」，平台登录态隐藏；登出/401/112/换账号清当前用户配置缓存；同账号重登可恢复自身 reviews/会话；日志不泄露跨账号。
 - **平台管理入口/无原生弹窗**：桌面只读+跳转 Web 管理台（`shell.openExternal`）；APP 内模态；preload 无 admin 写通道。
 
 ### 7.3 主要风险与缓解
@@ -1409,8 +1511,8 @@ export interface ReviewDecisionsFile {
 | 法规库快照/checksum 与配置指针漂移（B4） | 引用停用/错误引用 | 版本+checksum 对齐校验；entryId+checksum+命中集合绑定；失败用同版 cache/bundled；不一致精确显示未找到并提示 |
 | Seed id/字段与平台种子不同步（B11） | 确定性 checker/元数据全失效，金标失败 | W0 冻结 id 集合 + 两端校验脚本/contract test；运行时未知 id 保留 enterprise+warning；W0 硬门槛 |
 | ETag/ACL 过期或 bootstrap 失败误降级（B1/B2） | 知识库列表过期/企业缓存被当未配置 | ETag 不透明+同版本 ETag 变只刷 ACL；强制无 If-None-Match 保险；304/404 顺序；bootstrap partial 保留缓存不标未配置；测试逐分支 |
-| review 路径穿越/跨会话/跨账号（B13/B14） | 越界读/覆盖/隐私泄露 | reviewId 严格正则+path resolve 围栏+meta session/user 校验+绑定/owner 校验；reviews 按 userKey 隔离；最近列表按用户过滤；拒绝测试 |
-| B6 未拍板 | W2/W3/W5 模板范围反复 | 4.11 两分支已定义；W0 必须拿 owner 书面选择；未拍板前不冻结模板验收 |
+| review 路径穿越/跨会话/跨账号（B13/B14/R6） | 越界读/覆盖/隐私泄露/会话列表泄露 | reviewId 严格正则+path resolve 围栏+meta session/user 校验+绑定/owner 校验；reviews 按 userKey 隔离；会话 owner 标记+`listChatSessions` 按 scopeKey 过滤+跨用户打开拒绝+legacy 仅 local 显示并标注；拒绝测试 |
+| B6=A 模板检查误报/不可用 | 格式差异误报/无模板普通合同误报/不可用当通过 | 归一化 NFKC+去空白/标点；clause_no+字面段匹配；无声明不报 mismatch；forbidden/missing/skip 不产生 finding 且不写通过/已用最新模板；正/否定测试（6.2/6.5） |
 | 导出 docx 修订/批注/表格/提案摘要（B8/N6/N7） | XML 部件缺失/表格拍平/非法名/摘要含 base64 | W0 spike+zip XML 断言；DocumentTable 重建；`validateExportFileName` 拒绝式+`write-tool-presentation` 扩展；清洁版等式/表格等式硬门槛 |
 | 配置 5xx/404 误当 401 清票/清缓存 | 全员下线/误回退 | 严格按 3.1.5 逐行实现单测；只有 401/112 走失效；5xx 绝不调 logout；304/404 先于传输失败 |
 | 连点/重入/无裸 JSON/原生弹窗 | 重复审核/双写/违背 owner 硬口径 | UI busy 禁用 + Main 幂等（active run 唯一 / pending proposal 复用 / decision upsert）；错误映射人话；PayloadDialog；测试断言 |
@@ -1418,22 +1520,23 @@ export interface ReviewDecisionsFile {
 ### 7.4 附录：假设与回退
 
 - A1 内容 seed 交付：假设内容 worker 同窗口交付 ≥40 条（目标 80–120）；不成立 → 22 条骨架跑通流程，召回验收顺延（引用/定位/配置硬门槛不放宽）。
-- A2 Seed/规则清单：按冻结 3：平台种子 id 集合逐字等于桌面 seed、review_rules 完整清单全量替换（无 enabled_rule_ids）；不成立 → 运行时未知 id 保留 enterprise+warning，但 W0 必须修到一致否则硬门槛不过。
+- A2 Seed/规则清单：按冻结 3/R5：平台种子 id 集合逐字等于桌面 seed 与共享 fixture `platform-seed-ids.json`（45 个升序 id）+ `gen-001` 模板 checkpoint 文本同步、review_rules 完整清单全量替换（无 enabled_rule_ids）；不成立 → 运行时未知 id 保留 enterprise+warning，但 W0 必须修到一致否则硬门槛不过。
 - A3 平台管理台路径 `/user-setting/`：契约未固定 SPA 路由；不成立 → 只打开同源根或按正式契约常量，不拼造深链。
-- A4 法规库快照：按冻结 1：配置指针含 checksum/entry_count + client 快照端点；桌面本地检索+同版缓存/内置校验和；checksum 算法只改 `law/snapshot.ts`；不成立/不一致 → 禁引用+精确「未在法规库找到对应依据」+提示，不影响其它审查。
+- A4 法规库快照：按契约 §8/b7b588e8：配置指针含 checksum（sha256 hex 64 位小写）/entry_count + client 快照端点（`?version` 可选；id 不存在 code404 `law_library_not_found`；version 不一致 code409 `law_library_version_mismatch`）；桌面本地检索+有效缓存/内置快照；checksum 算法只改 `law/snapshot.ts`；**指针/端点 mismatch 时仍可用本地有效快照，标「快照版本 ≠ 平台版本」+引用标快照版本（不冒充配置版本），不阻断审查**；仅本地无有效快照/命中才禁引用并精确「未在法规库找到对应依据」。
 - A5 企业知识检索数据边界：假设允许规则/条款节选（≤400 字）发平台 retrieval（不上传整份合同）；不成立 → local-only 降级（不伪造知识引用）。
-- A6 模板/锁定条款/可填字段：**B6 未决**；分支 A/B 见 4.11，不预设默认；未拍板前不冻结 W2/W3/W5 模板验收。
+- A6 模板/锁定条款/可填字段：**owner 已拍板 B6 = A（P0 最小闭环）**；数据源配置快照 `templates[0].clauses[]/template_access`；checkers `template.lock-changed`/`template.fillable-missing`/`template.mismatch` 绑定 `gen-001` checkpoint（内容 worker 更新 seed/平台种子同步，4.11.3）；不可用/禁用/开关未知均不写通过；**候选 b7b588e8 §4.2 ACL 响应形状未列 `version`/`comparison_enabled`（仅 §2.5 配置字段）——W0 请求补发；adapter 回退：ok 缺 `comparison_enabled` → `comparison_unknown` 跳过且不报通过，缺 `version` → 占位/不做版本不等判定**；若 `gen-001` 绑定未交付则模板检查 skipped(rule_missing) 并提示，不伪造严重度。
 - A7 docx 修订/批注：假设 `docx@9.7.1` 可用 `InsertedTextRun/DeletedTextRun/Comment/trackRevisions`；若不支持 → jszip 直改 XML（提为直接依赖），验收仍以 XML 断言为准；T2 顺序风险按 5.4 spike 回退。
-- A8 导出目录：假设固定在当前会话工作区 `output/contract-review/`（T3 spike 前不承诺审核后改存）；不成立/owner 不认可 → 按 7.2 #4 另行定目录方案。
-- A9 平台 `published_by/published_at/changelog` 可展示：契约客户端响应包含；若版本删除 → 只显示版本+`updated_at`，不伪造。
+- A8 导出目录：**产品已定**固定当前会话工作区 `output/contract-review/` + APP 内文件名/拒绝式校验 + 无原生保存框，不任选外部目录；若 T3 发现重定位破坏 fence 则保持开始审核时工作区并记录，不改口径。
+- A9 平台 `published_by/published_at/updated_at` 可展示：**契约客户端响应不含 `changelog`**，只读设置不展示/不伪造发布说明；发布人/时间缺失则隐藏不伪造。
 - A10 知识库名称/空绑定：库名仅来自响应 `datasets`；`missing_dataset_count` 只计数；`dataset_ids=[]`=不绑定任何库；bootstrap partial/无 datasets 时只显示 id/数量不猜名。
 - A11 终版契约（T1）：W0 拿到终版 commit 后按 7.1 逐项核对；字段/枚举/校验算法变化只改 adapter/domain 映射/`law/snapshot.ts`；不变更业务层设计。
 - A12 T2 docx 顺序：按 5.4 spike 先验物证；不成立时按 5.4 失败回退（仅 canonical text 切块/全局文本匹配/表格降级段落并标注）。
-- A13 T3 导出改存位置：按 5.4 spike 先验物证；不支持则固定工作区、不承诺改存；owner 在 7.2 #4 确认可接受。
+- A13 T3 工作区重定位：仅核对导出 fence 在重定位场景不破；固定目录/不任选目录已定；不支持/破 fence 则保持开始审核时工作区并记录，不承诺改存。
 - A14 `bootstrap` 失败态：按冻结 4：键不出现+partial→保留缓存+错误条不标未配置；status:none→未配置。若终版字段名不同只改 platform-session/adapter 读取。
 - A15 checkpoint 继承（B10）：按稳定文本指纹匹配 seed `_desktop.checkpoints`；改写/无法匹配则禁用 checker+`skippedCheckers`；若终版契约新增显式 checkpoint_id 则 adapter 优先按 id（W0 核对）。
 - A16 合同类型识别（B12）：P0 确定性词典/标题优先，不启用 LLM 兜底；未知/歧义回退 `other`+低置信+用户可调；若实际金标识别率不足，先扩展词典，不引入未受限模型猜测。
+- A17 跨账号隔离（R6）：按隐私默认落地（T4）；legacy v1 无 owner 仅 `local` 模式显示标「旧版本地会话」；若产品希望改用迁移/认领方案需另拍板，默认不认领以避免跨账号泄露。
 
 ---
 
-**本文完**（共 7 个主节 + 字段/假设附录；实施前先完成 W0 契约核对与 owner 对第 7 节的拍板）。
+**本文完**（共 7 个主节 + 字段/假设附录；实施前先完成 W0 契约核对与 owner 对 7.2 两条的确认）。
