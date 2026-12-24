@@ -75,6 +75,22 @@ describe('present', () => {
     expect(p2.actions.trustDir).toBeNull();
   });
 
+  it('presents real tender high-risk and plugin personal proposals without session/trust buttons', () => {
+    const tender = present({
+      summary: '生成团队详评', risk: 'high-risk', capability: 'connector.invoke', resourceKind: 'connector',
+      memoryEligible: null, highRiskCategory: 'cost', preview: { kind: 'text', lines: ['预计成本 ¥2 · 约 1–3 分钟 · 缓存优先'] },
+    });
+    expect(tender.chrome.mode).toBe('modal');
+    expect(tender.actions.session).toBeNull();
+    expect(tender.actions.trustDir).toBeNull();
+    const personal = present({
+      summary: '保存笔记', risk: 'write', capability: 'connector.invoke', resourceKind: 'connector-target',
+      memoryEligible: 'session-tool', scope: 'plugin', preview: { kind: 'text', lines: [] },
+    });
+    expect(personal.actions.session).toBe('本会话允许此工具');
+    expect(personal.actions.trustDir).toBeNull();
+  });
+
   it('partitions pending proposals by chrome mode', () => {
     const write = { id: 'w', summary: '写入', risk: 'write' };
     const high = { id: 'h', summary: '删除', risk: 'high-risk' };

@@ -301,9 +301,11 @@ describe('P0b-A4 real router/gate/audit integration', () => {
 });
 
 describe('P0b-A4 saddle and tool-registry unified wiring', () => {
-  it('buildAgentSaddle carries all 16 P0B unified tools and tool-registry routes them via requestAction', async () => {
+  it('buildAgentSaddle carries all P0B unified tools and tool-registry routes them via requestAction', async () => {
     const { P0B_UNIFIED_TOOL_NAMES } = await import('../electron/main/security/p0b-rollout.js');
-    expect(new Set(P0B_UNIFIED_TOOL_NAMES).size).toBe(16);
+    expect(new Set(P0B_UNIFIED_TOOL_NAMES).size).toBe(18);
+    expect(P0B_UNIFIED_TOOL_NAMES).toContain('report.export');
+    expect(P0B_UNIFIED_TOOL_NAMES).toContain('document.read');
     const agent = {
       id: 'tender-radar', tools: [...P0B_UNIFIED_TOOL_NAMES], dir: 'C:/agents/tender-radar',
       skillsDir: 'C:/agents/tender-radar/skills', systemPrompt: 'test',
@@ -322,7 +324,7 @@ describe('P0b-A4 saddle and tool-registry unified wiring', () => {
       cwd: 'C:/ws', workspaceRoot: 'C:/ws', propose, requestAction,
       extraTools: declarations, unifiedTools: [...P0B_UNIFIED_TOOL_NAMES],
     } as any);
-    expect(defs).toHaveLength(16);
+    expect(defs).toHaveLength(P0B_UNIFIED_TOOL_NAMES.length);
     const status = defs.find((d) => d.name === 'tender_status')!;
     await (status as any).execute('c1', { targetTenderId: 'T-42', status: 'following' }, undefined, undefined, {});
     expect(requestAction).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'tender.status', args: { targetTenderId: 'T-42', status: 'following' } }));
