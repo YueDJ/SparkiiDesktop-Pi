@@ -405,7 +405,7 @@ export class RadarSyncCoordinator {
 
       if (outcome.kind === 'token_invalid' && !full) {
         // No old-token retry loop: clear cloud metadata cache atomically, then one first-full rebuild.
-        const nextGeneration = this.lifecycle.clearAccountMetadataCache(accountKey);
+        const nextGeneration = this.lifecycle.clearAccountMetadataCache(accountKey, { includeAttachmentIndex: true });
         this.lifecycle.recordSyncError(accountKey, 'SYNC_TOKEN_INVALID', { at: this.scheduler.now() });
         const retryState = this.retryStates.get(accountKey);
         if (retryState) { retryState.attemptsUsed = 0; retryState.mode = 'rebuild'; }
@@ -564,7 +564,7 @@ export class RadarSyncCoordinator {
         return { kind: 'done', pages, itemsAccepted, removedApplied, removedIgnored, lastSyncedAt: at, notModified: true };
       }
       const delta = normalizeTenderDelta(normalized.data);
-      const applied = this.lifecycle.applyDeltaPage(accountKey, {
+      const applied = this.lifecycle.applyDeltaPageForCoordinator(accountKey, {
         items: delta.items,
         removed: delta.removed,
         full: ctx.full,

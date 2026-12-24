@@ -116,6 +116,8 @@ export interface ConnectorRequest {
   multipart?: { field: string; filename: string; contentType: string };
   headers?: Record<string, string>;
   idempotencyKey?: string;
+  /** Internal main-owned hint: 0 disables transport retries (sync GET/writes). */
+  maxRetries?: 0;
   signalId?: string;
   /** `bytes` forces the response body to stay raw bytes even for JSON/text/xml content-types (attachment downloads). */
   responseType?: 'bytes';

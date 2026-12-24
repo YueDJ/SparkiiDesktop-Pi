@@ -11,7 +11,10 @@ import {
   type CreateAnalysisResult,
   type CurrentUser,
   type Digest,
+  type NewsDetailItem,
   type NewsItem,
+  type NewsListQuery,
+  type NewsPage,
   type ProductCard,
   type SharedOpportunityInput,
   type SharedOpportunityRequest,
@@ -28,12 +31,14 @@ import {
   type TenderFollowUp,
   type TenderList,
   type TenderListQuery,
+  type TenderRadarConditionalRead,
   type TenderRadarErrorCode,
   type TenderRadarRequestOptions,
   type TenderRadarSseEvent,
   type TenderRadarSseOptions,
   type TenderRadarTransport,
   type TenderRadarTransportRequest,
+  type TenderRadarTransportResponse,
   type TenderRadarWriteOptions,
   type TenderTimelineItem,
   type TenantConfig,
@@ -44,7 +49,9 @@ import {
 } from './types.js';
 import { containsContactData } from './redaction.js';
 import {
-  normalizeCurrentUser, normalizeDocument, normalizeSimilarCases, normalizeSimilarCasesPage, normalizeTender, normalizeTenderDelta, normalizeTimeline, normalizeUsage,
+  normalizeCurrentUser, normalizeDocument, normalizeNewsDetail, normalizeNewsLegacy, normalizeNewsPage,
+  normalizeSimilarCases, normalizeSimilarCasesPage, normalizeTender, normalizeTenderDelta, normalizeTenderList,
+  normalizeTimeline, normalizeUsage,
 } from './normalize.js';
 
 export * from './types.js';
@@ -200,6 +207,8 @@ export class TenderRadarClient {
   private readonly maxRetries: number;
   private readonly retryDelayMs: number;
   private readonly sleep: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
+  /** Per-instance conditional read cache (never shared across accounts; cleared on account switch/write/conflict). */
+  private readonly readCache = new Map<string, { etag: string; data: unknown }>();
 
   constructor(options: TenderRadarClientOptions) {
     this.transport = options.transport;
@@ -209,17 +218,58 @@ export class TenderRadarClient {
     this.sleep = options.sleep ?? defaultSleep;
   }
 
+  clearReadCache(scope?: 'list' | 'detail' | 'news'): void {
+    if (!scope) { this.readCache.clear(); return; }
+    const prefix = `${scope}:`;
+    for (const key of [...this.readCache.keys()]) if (key.startsWith(prefix)) this.readCache.delete(key);
+  }
+
+  private wireQuery(query: Record<string, unknown>): Record<string, string | number | boolean | undefined> {
+    const wire: Record<string, string | number | boolean | undefined> = {};
+    for (const [key, value] of Object.entries(query)) if (value !== undefined) wire[key] = value as string | number | boolean;
+    return wire;
+  }
+
+  private fingerprint(query: Record<string, string | number | boolean | undefined>): string {
+    return JSON.stringify(Object.keys(query).sort().map((key) => [key, query[key]]));
+  }
+
+  private decodeList(raw: unknown): TenderList {
+    const source = record(raw);
+    const items = normalizeTenderList({ items: source.items });
+    const page = record(source.page);
+    return {
+      ...(source as unknown as TenderList),
+      items,
+      page: {
+        ...(page as unknown as TenderList['page']),
+        hasMore: page.hasMore === true,
+      },
+    };
+  }
+
   listTenders(query: TenderListQuery = {}, options: TenderRadarRequestOptions = {}): Promise<TenderList> {
-    const wireQuery: Record<string, string | number | boolean | undefined> = {};
-    for (const [key, value] of Object.entries(query)) {
-      if (value !== undefined) wireQuery[key] = value;
-    }
-    return this.request<TenderList>({ method: 'GET', path: '/v1/tenders', query: wireQuery, signal: options.signal });
+    const wireQuery = this.wireQuery(query as Record<string, unknown>);
+    return this.cachedRead('list', this.fingerprint(wireQuery), {
+      method: 'GET', path: '/v1/tenders', query: wireQuery, signal: options.signal,
+    }, this.decodeList, options);
+  }
+
+  listTendersConditional(query: TenderListQuery = {}, options: TenderRadarRequestOptions = {}): Promise<TenderRadarConditionalRead<TenderList>> {
+    const wireQuery = this.wireQuery(query as Record<string, unknown>);
+    return this.conditionalRead('list', this.fingerprint(wireQuery), {
+      method: 'GET', path: '/v1/tenders', query: wireQuery, signal: options.signal,
+    }, this.decodeList, options);
   }
 
   getTender(tenderId: string, options: TenderRadarRequestOptions = {}): Promise<TenderDetail> {
-    return this.request<unknown>(this.read(`/v1/tenders/${this.id(tenderId)}`, options))
-      .then(normalizeTender);
+    const id = this.id(tenderId);
+    return this.cachedRead('detail', id, this.read(`/v1/tenders/${id}`, options), (raw) => normalizeTender(raw), options);
+  }
+
+  getTenderConditional(tenderId: string, options: TenderRadarRequestOptions = {}): Promise<TenderRadarConditionalRead<TenderDetail>> {
+    const id = this.id(tenderId);
+    return this.conditionalRead('detail', id, this.read(`/v1/tenders/${id}`, options), (raw) => normalizeTender(raw), options);
   }
 
   getTenderDocument(tenderId: string, options: TenderRadarRequestOptions = {}): Promise<TenderDocument> {
@@ -365,8 +415,44 @@ export class TenderRadarClient {
     });
   }
 
+  /** No-parameter legacy branch: top-level array, ONLY the legacy 7 fields. */
   listNews(options: TenderRadarRequestOptions = {}): Promise<NewsItem[]> {
-    return this.request<NewsItem[]>(this.read('/v1/news', options));
+    return this.cachedRead('news', 'legacy', this.read('/v1/news', options), normalizeNewsLegacy, options);
+  }
+
+  listNewsLegacyConditional(options: TenderRadarRequestOptions = {}): Promise<TenderRadarConditionalRead<NewsItem[]>> {
+    return this.conditionalRead('news', 'legacy', this.read('/v1/news', options), normalizeNewsLegacy, options);
+  }
+
+  /** Parameterized branch (from/to/limit/cursor): {items, page} with additive fields. */
+  listNewsPage(query: NewsListQuery = {}, options: TenderRadarRequestOptions = {}): Promise<NewsPage> {
+    const wireQuery = this.wireQuery(query as Record<string, unknown>);
+    if (!Object.keys(wireQuery).length) {
+      return Promise.reject(new TenderRadarError('VALIDATION_ERROR', 'news page query requires at least one of from/to/limit/cursor'));
+    }
+    return this.cachedRead('news', `page:${this.fingerprint(wireQuery)}`, {
+      ...this.read('/v1/news', options), query: wireQuery,
+    }, normalizeNewsPage, options);
+  }
+
+  listNewsPageConditional(query: NewsListQuery = {}, options: TenderRadarRequestOptions = {}): Promise<TenderRadarConditionalRead<NewsPage>> {
+    const wireQuery = this.wireQuery(query as Record<string, unknown>);
+    if (!Object.keys(wireQuery).length) {
+      return Promise.reject(new TenderRadarError('VALIDATION_ERROR', 'news page query requires at least one of from/to/limit/cursor'));
+    }
+    return this.conditionalRead('news', `page:${this.fingerprint(wireQuery)}`, {
+      ...this.read('/v1/news', options), query: wireQuery,
+    }, normalizeNewsPage, options);
+  }
+
+  getNews(id: string, options: TenderRadarRequestOptions = {}): Promise<NewsDetailItem> {
+    const encoded = this.id(id);
+    return this.cachedRead('news', `detail:${encoded}`, this.read(`/v1/news/${encoded}`, options), normalizeNewsDetail, options);
+  }
+
+  getNewsConditional(id: string, options: TenderRadarRequestOptions = {}): Promise<TenderRadarConditionalRead<NewsDetailItem>> {
+    const encoded = this.id(id);
+    return this.conditionalRead('news', `detail:${encoded}`, this.read(`/v1/news/${encoded}`, options), normalizeNewsDetail, options);
   }
 
   getDigest(options: TenderRadarRequestOptions = {}): Promise<Digest> {
@@ -453,14 +539,16 @@ export class TenderRadarClient {
     if (signal?.aborted) throw new TenderRadarError('CANCELLED', '请求已取消', { cause: signal.reason });
   }
 
-  private async request<T>(request: TenderRadarTransportRequest): Promise<T> {
-    const retryable = request.method === 'GET' || Boolean(request.idempotencyKey);
+  private async requestEnvelope<T>(request: TenderRadarTransportRequest): Promise<TenderRadarTransportResponse<T>> {
+    // Design §3.7 N6: writes (including keyed writes and legacy writes) never auto-retry.
+    const retryable = request.method === 'GET';
     for (let attempt = 0; ; attempt += 1) {
       this.throwIfCancelled(request.signal);
       try {
         const response = await this.transport.request<T>(request);
         this.throwIfCancelled(request.signal);
-        if (response.status >= 200 && response.status < 300) return response.data;
+        if (response.status === 304) return response;
+        if (response.status >= 200 && response.status < 300) return response;
         const error = mappedError(response.status, response.data, response.headers);
         if (!retryable || !error.retryable || attempt >= this.maxRetries) throw error;
         await this.retryDelay(attempt, error, request.signal);
@@ -473,6 +561,52 @@ export class TenderRadarClient {
         await this.retryDelay(attempt, error, request.signal);
       }
     }
+  }
+
+  private async conditionalRead<T>(
+    scope: 'list' | 'detail' | 'news',
+    key: string,
+    request: TenderRadarTransportRequest,
+    decode: (raw: unknown) => T,
+    options: TenderRadarRequestOptions,
+  ): Promise<TenderRadarConditionalRead<T>> {
+    const cacheKey = `${scope}:${key}`;
+    const cached = this.readCache.get(cacheKey);
+    const ifNoneMatch = options.ifNoneMatch ?? cached?.etag;
+    const headers = ifNoneMatch
+      ? { ...(request.headers ?? {}), 'If-None-Match': ifNoneMatch }
+      : request.headers;
+    const response = await this.requestEnvelope<unknown>({ ...request, ...(headers ? { headers } : {}) });
+    const etag = header(response.headers, 'etag') ?? undefined;
+    const cacheControl = header(response.headers, 'cache-control') ?? undefined;
+    if (response.status === 304) {
+      return { notModified: true, ...(etag ? { etag } : ifNoneMatch ? { etag: ifNoneMatch } : {}), ...(cacheControl ? { cacheControl } : {}) };
+    }
+    const data = decode(response.data);
+    if (etag) this.readCache.set(cacheKey, { etag, data });
+    else if (cached) this.readCache.delete(cacheKey);
+    return { notModified: false, status: response.status, data, ...(etag ? { etag } : {}), ...(cacheControl ? { cacheControl } : {}) };
+  }
+
+  private async cachedRead<T>(
+    scope: 'list' | 'detail' | 'news',
+    key: string,
+    request: TenderRadarTransportRequest,
+    decode: (raw: unknown) => T,
+    options: TenderRadarRequestOptions,
+  ): Promise<T> {
+    const cacheKey = `${scope}:${key}`;
+    const result = await this.conditionalRead(scope, key, request, decode, options);
+    if (!result.notModified) return result.data;
+    const cached = this.readCache.get(cacheKey);
+    if (!cached) throw new TenderRadarError('INTERNAL_ERROR', '304 Not Modified without a local cached response');
+    return cached.data as T;
+  }
+
+  private async request<T>(request: TenderRadarTransportRequest): Promise<T> {
+    const response = await this.requestEnvelope<T>(request);
+    if (response.status === 304) throw new TenderRadarError('INTERNAL_ERROR', '304 Not Modified for an unconditional request');
+    return response.data;
   }
 
   private async retryDelay(attempt: number, error: TenderRadarError, signal?: AbortSignal): Promise<void> {

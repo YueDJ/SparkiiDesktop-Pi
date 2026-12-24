@@ -12,6 +12,32 @@ export function requestRadarAccountStillCurrent(
   return account.state === 'confirmed' && account.accountKey === requestAccountKey ? requestAccountKey : undefined;
 }
 
+/**
+ * Any /v1 read GET 403 cleanup (shared by real assembly and integration tests):
+ * clear cloud metadata/index/bytes + reset syncToken once, NEVER clear the login ticket.
+ */
+export async function handleRadarReadForbidden(
+  rt: Runtime,
+  input: { serviceId: string; code?: string },
+): Promise<void> {
+  if (input.serviceId !== 'tender-radar') return;
+  const resolved = rt.platform.resolveAccount();
+  if (resolved.state === 'unconfirmed') return;
+  const accountKey = resolved.accountKey;
+  const code = input.code === 'PLATFORM_ACCESS_DISABLED' ? 'ACCESS_DISABLED' : input.code;
+  // R5-2: metadata cleanup must not pre-delete attachment index rows; unified cleanup
+  // deletes bytes first, deletes index only on success, and reports failures via onAttachmentCleanupError.
+  rt.radarLifecycle?.ensureMetadataCleared(accountKey, code);
+  if (rt.radarLifecycle) {
+    await rt.radarLifecycle.cleanupAccountAttachments(accountKey, 'forbidden');
+    return;
+  }
+  const principal = rt.agentDataSessions?.currentDesktop(rt.subject.userId);
+  if (rt.radarAttachments && principal) {
+    try { await rt.radarAttachments.clearAccountAttachments(accountKey, principal, 'forbidden'); } catch { /* best effort */ }
+  }
+}
+
 /** Composition root for optional business-service adapters. */
 export function assembleExternalServices(
   rt: Runtime,
@@ -44,10 +70,17 @@ export function assembleExternalServices(
     onPlatformAccessDisabled: () => { rt.platform.noteAccessDisabled(); },
     radarLifecycle: () => rt.radarLifecycle,
     radarAccount: () => rt.platform.resolveAccount(),
-    onRadarReadForbidden: async (code, requestAccountKey) => {
-      const currentAccountKey = requestRadarAccountStillCurrent(rt, requestAccountKey);
+    // Read GET 403: clear cloud metadata cache + reset syncToken/attachment index+bytes, NEVER the login ticket.
+    // Account-scoped (BLOCK-5): a late 403 for a previous account must never clear the new account.
+    onReadForbidden: async ({ serviceId, code, accountKey }) => {
+      const currentAccountKey = requestRadarAccountStillCurrent(rt, accountKey);
       if (!currentAccountKey) return;
-      await rt.radarSyncCoordinator?.handleReadForbidden(currentAccountKey, code);
+      if (rt.radarSyncCoordinator) {
+        const normalized = code === 'PLATFORM_ACCESS_DISABLED' || code === 'ACCESS_DISABLED' ? 'ACCESS_DISABLED' : 'FORBIDDEN';
+        await rt.radarSyncCoordinator.handleReadForbidden(currentAccountKey, normalized);
+        return;
+      }
+      await handleRadarReadForbidden(rt, { serviceId, ...(code ? { code } : {}) });
     },
     onRadarAuthRequired: (requestAccountKey) => {
       const currentAccountKey = requestRadarAccountStillCurrent(rt, requestAccountKey);
