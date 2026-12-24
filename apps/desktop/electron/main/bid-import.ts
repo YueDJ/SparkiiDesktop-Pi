@@ -410,6 +410,9 @@ export function createBidImportCommand(host: BidImportHost): BidImportCommand {
       // 崩溃标记：失败也删（提交点没达成，磁盘上不该留「正在导入」）。
       await host.clearInflight(created.workspacePath).catch(() => undefined);
       host.finishImport?.({ sessionId: created.sessionId, outcome: 'failed' });
+      if (committed.error.code === 'IDENTITY_UNCONFIRMED') {
+        return fail('IDENTITY_UNCONFIRMED', MESSAGES.IDENTITY_UNCONFIRMED, true, residue);
+      }
       return fail('PROJECT_COMMIT_FAILED', MESSAGES.PROJECT_COMMIT_FAILED, true, residue);
     }
 

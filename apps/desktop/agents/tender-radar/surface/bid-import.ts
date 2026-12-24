@@ -31,6 +31,8 @@
  * 不做：`bid.importTender` 单一命令与事务性提交协议（PR-2）。
  */
 
+import type { ProjectSourceSnapshot } from '../../../shared/bid-project/project-store.js';
+
 /** 导入动作名 = 工具名本身。PR-2 之后它只出现在**主进程命令内部**（审计的 `action`），
  *  渲染层不再自己预检（预检已删）。 */
 export const BID_IMPORT_ACTION = 'bid.create_project';
@@ -224,6 +226,8 @@ export interface BidImportLookup {
   projectName?: string;
   status?: string;
   importedAt?: number;
+  /** `project.json.source.snapshot`（旧项目可能没有）。 */
+  snapshot?: ProjectSourceSnapshot;
 }
 
 export interface BidImportDeps {
@@ -289,6 +293,8 @@ export interface BidImporter {
    * 没有批量通道（旧部署 / 测试替身）时返回已缓存的那部分，不退回逐行 IPC。
    */
   probeMany(targetTenderIds: string[]): Promise<Map<string, BidImportLookup>>;
+  /** 认领成功等外部变化后清掉进程内判重缓存（下一次 probe/lookup 重新读盘）。 */
+  clearCache(): void;
 }
 
 const failure = (code: string, source: unknown, residue?: string[]): BidImportErr => ({
@@ -464,5 +470,11 @@ export function createBidImporter(deps: BidImportDeps): BidImporter {
     probe,
     probeMany,
     recheck,
+    clearCache: () => {
+      known.clear();
+      imported.clear();
+      probing.clear();
+      inFlight.clear();
+    },
   };
 }
