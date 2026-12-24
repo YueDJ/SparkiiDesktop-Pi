@@ -608,6 +608,50 @@ describe('W6 否定断言与硬口径', () => {
     await waitFor(() => expect(screen.queryByTestId('export-panel')).toBeNull());
   });
 
+  it('R6/跨账号 UI：最近审核列表只显示当前账号会话，切换账号后不出现另一账号合同', async () => {
+    const reviews = [
+      {
+        reviewId: 'rv_aaaaaaaa-1111-4111-8111-111111111111',
+        fileName: '账号A合同.docx',
+        status: 'completed',
+        configVersion: 3,
+        configSource: 'enterprise',
+        checklistLabel: '企业清单 A',
+        updatedAt: '2026-12-24T03:00:00Z',
+        userKey: 'user-a',
+      },
+      {
+        reviewId: 'rv_bbbbbbbb-2222-4222-8222-222222222222',
+        fileName: '账号B合同.docx',
+        status: 'completed',
+        configVersion: 3,
+        configSource: 'enterprise',
+        checklistLabel: '企业清单 B',
+        updatedAt: '2026-12-24T02:00:00Z',
+        userKey: 'user-b',
+      },
+    ];
+    const ctxA = renderSurface({
+      contractConfigState: vi.fn().mockResolvedValue(enterpriseConfig({ userKey: 'user-a' })),
+      contractListReviews: vi.fn().mockResolvedValue({ reviews }),
+    });
+    await screen.findByTestId('recent-row');
+    expect(screen.getByTestId('recent-row').textContent).toContain('账号A合同.docx');
+    expect(document.body.textContent).not.toContain('账号B合同.docx');
+    ctxA.unmount();
+    cleanup();
+    clearSparkii();
+
+    const ctxB = renderSurface({
+      contractConfigState: vi.fn().mockResolvedValue(enterpriseConfig({ userKey: 'user-b' })),
+      contractListReviews: vi.fn().mockResolvedValue({ reviews }),
+    });
+    await screen.findByTestId('recent-row');
+    expect(screen.getByTestId('recent-row').textContent).toContain('账号B合同.docx');
+    expect(document.body.textContent).not.toContain('账号A合同.docx');
+    ctxB.unmount();
+  });
+
   it('R6/legacy：本地范围显示旧版本地会话标记，企业登录态隐藏；旧会话走 LegacyView 并可用最新清单重新审核', async () => {
     // 1) 本地 builtin 显示 legacy 最近项
     const legacyItem = {
