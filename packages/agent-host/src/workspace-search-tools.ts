@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { access, readFile, readdir, stat } from "node:fs/promises";
 import { createInterface } from "node:readline";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import {
   createFindToolDefinition,
   createGrepToolDefinition,
@@ -34,6 +34,16 @@ function posixPath(path: string): string {
   return path.split(sep).join("/");
 }
 
+function globMatches(pattern: string, candidate: string, ignoreCase: boolean): boolean {
+  const normalizedPattern = ignoreCase ? pattern.toLowerCase() : pattern;
+  const normalizedCandidate = ignoreCase ? candidate.toLowerCase() : candidate;
+  try {
+    return posix.matchesGlob(normalizedCandidate, normalizedPattern);
+  } catch {
+    return false;
+  }
+}
+
 function managedSearchToolPath(name: string): string {
   const executable = process.platform === "win32" ? `${name}.exe` : name;
   const managed = join(getAgentDir(), "bin", executable);
@@ -61,16 +71,25 @@ async function guardedGlob(
     current = parent;
   }
   if (!insideGitRepo) args.push("--no-require-git");
-  args.push("--max-results", String(options.limit));
-  let effectivePattern = pattern;
-  if (pattern.includes("/")) {
+  // Pi 1.6+ 把带 "/" 的 pattern 解释为相对搜索根锚定（`src/*.ts` 不匹配
+  // `pkg/src/a.ts`，`**/src/*.ts` 才跨层匹配；绝对 pattern 按原样匹配）。fd 的
+  // --full-path 在 Windows 上跨版本行为不一致，因此查询仍用宽匹配拿到超集，
+  // 再按 1.11 的语义过滤，保证 Windows/POSIX 一致且保留 .sparkii 排除。
+  let effectivePattern = process.platform === "win32" ? pattern.replaceAll("\\", "/") : pattern;
+  effectivePattern = effectivePattern.replace(/^(?:\.\/)+/, "");
+  const fullPathPattern = effectivePattern.includes("/");
+  const ignoreCase = effectivePattern === effectivePattern.toLowerCase();
+  const relativePathPattern = fullPathPattern && !isAbsolute(effectivePattern);
+  if (!fullPathPattern) args.push("--max-results", String(options.limit));
+  let fdPattern = effectivePattern;
+  if (fullPathPattern) {
     args.push("--full-path");
-    if (!pattern.startsWith("/") && !pattern.startsWith("**/") && pattern !== "**") {
-      effectivePattern = `**/${pattern}`;
+    if (relativePathPattern && !effectivePattern.startsWith("**/") && effectivePattern !== "**") {
+      fdPattern = `**/${effectivePattern}`;
     }
-    if (process.platform === "win32") effectivePattern = effectivePattern.replaceAll("/", String.raw`[/\\]`);
+    if (process.platform === "win32") fdPattern = fdPattern.replaceAll("/", String.raw`[/\\]`);
   }
-  args.push("--", effectivePattern, root);
+  args.push("--", fdPattern, root);
 
   return new Promise((resolveResults, reject) => {
     const child = spawn(managedSearchToolPath("fd"), args, { stdio: ["ignore", "pipe", "pipe"] });
@@ -78,8 +97,16 @@ async function guardedGlob(
     const results: string[] = [];
     let stderr = "";
     lines.on("line", (line) => {
+      if (results.length >= options.limit) return;
       const value = line.replace(/\r$/, "").trim();
-      if (value) results.push(value);
+      if (!value || isPlatformReservedPath(value)) return;
+      if (fullPathPattern) {
+        const rootRelativePath = posixPath(relative(root, value));
+        const candidate = relativePathPattern ? rootRelativePath : posixPath(value);
+        if (!globMatches(effectivePattern, candidate, ignoreCase)) return;
+      }
+      results.push(value);
+      if (fullPathPattern && results.length >= options.limit) child.kill();
     });
     child.stderr?.on("data", (chunk) => { stderr += chunk.toString(); });
     child.on("error", (error) => {

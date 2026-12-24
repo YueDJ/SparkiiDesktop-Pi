@@ -4,7 +4,8 @@
  * 磁盘上的工具名不止一种写法：连接器注册的是 `knowledge.search`，而 Pi 运行时把
  * 工具名当 function name 下发（点号非法），回写会话时记的是 `knowledge_search`。
  */
-import { appendFileSync, closeSync, openSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, mkdirSync, openSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 
 const KNOWLEDGE_TURN = 'knowledge_turn';
 const KNOWLEDGE_TOOL = 'knowledge.search';
@@ -281,6 +282,9 @@ export function wrapSessionManagerPersistence<T extends { appendMessage(message:
     if (!this.persist || !this.sessionFile) return;
     if (!this.flushed) {
       if (this._hasConversation && !this._hasConversation()) return;
+      // Pi 1.8+ 不再在打开会话时创建会话目录（延后到首次真正写文件）。
+      // 本函数覆盖了 SessionManager._persist，因此必须自己补齐目录创建。
+      mkdirSync(dirname(this.sessionFile), { recursive: true });
       const fd = openSync(this.sessionFile, 'wx');
       try {
         for (const item of this.fileEntries ?? []) writeFileSync(fd, serializeEntryForDisk(item));
@@ -294,6 +298,8 @@ export function wrapSessionManagerPersistence<T extends { appendMessage(message:
   };
   manager._rewriteFile = function rewriteRedacted(this: WrappableSessionManager): void {
     if (!this.persist || !this.sessionFile) return;
+    // 同 _persist：Pi 1.8+ 用文件写入触发目录创建，这里覆盖了原实现，需要显式建目录。
+    mkdirSync(dirname(this.sessionFile), { recursive: true });
     const fd = openSync(this.sessionFile, 'w');
     try {
       for (const item of this.fileEntries ?? []) writeFileSync(fd, serializeEntryForDisk(item));

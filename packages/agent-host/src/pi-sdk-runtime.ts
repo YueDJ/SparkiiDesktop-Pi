@@ -87,7 +87,7 @@ export function resolveRuntimeAnchorCwd(agentDir: string, explicitCwd?: string):
 
 /**
  * Pi 1.0 默认开启 prompt cache warming（`settings.cacheWarming` 缺省 `"streaming"`，见
- * `settings-manager.js` 的 `getCacheWarmingMode()`），会在长 prompt 的 run 期间对 provider
+ * `settings-manager.js` 的 `getCacheWarmingMode()`），1.5.1 起缺省改为 `"idle"`，都会在
  * 额外发一次计费请求，并往会话 JSONL 追加 `usage/cache_warm` 条目。
  * 本产品口径是「升级不改变既有行为」，因此在这里显式关闭（幂等，只在需要时落盘一次）。
  */

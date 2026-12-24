@@ -7,12 +7,12 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.5.0",
+    "@earendil-works/pi-coding-agent": "1.11.0",
     "@sparkii/approval": "workspace:*",
     "@sparkii/connectors": "workspace:*"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.5.0",
+    "@earendil-works/pi-ai": "1.11.0",
     "@sparkii/config": "workspace:*",
     "@sparkii/identity": "workspace:*",
     "typescript": "^6.0.3"

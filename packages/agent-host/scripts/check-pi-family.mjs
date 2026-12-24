@@ -13,7 +13,7 @@ const requiredPackages = [
   'pi-telemetry',
   'pi-tui',
 ];
-const expectedVersion = '1.5.0';
+const expectedVersion = '1.11.0';
 const agentHostRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 function findWorkspaceRoot(start) {

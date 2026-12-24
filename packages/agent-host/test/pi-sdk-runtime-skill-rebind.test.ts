@@ -28,6 +28,7 @@ vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
         getEntry: () => undefined,
         isPersisted: () => false,
         getSessionDir: () => "/tmp",
+        getCustomSessionDir: () => "/tmp",
         getSessionFile: () => "/tmp/s.jsonl",
         newSession: () => {},
       },
@@ -60,7 +61,7 @@ vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
         agentDir: opts.agentDir ?? opts.cwd,
         diagnostics: [],
         resourceLoader: { getSkills: () => ({ skills: [], diagnostics: [] }) },
-        modelRuntime: {},
+        modelRuntime: opts.modelRuntime,
         settingsManager: {},
       };
     }),

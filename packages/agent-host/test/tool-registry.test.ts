@@ -373,6 +373,20 @@ describe("resolveToolDefinitions", () => {
       expect(text).not.toContain("memory.json");
     });
 
+    it("find anchors relative path patterns at the search directory", async () => {
+      const ws = workspaceFixture();
+      mkdirSync(join(ws, "pkg", "src"), { recursive: true });
+      writeFileSync(join(ws, "pkg", "src", "nested.ts"), "nested", "utf8");
+      const direct = await execute("find", ws, { pattern: "src/*.ts", path: "." });
+      const directText = direct.result.content?.[0]?.text ?? "";
+      expect(directText).toContain("src/app.ts");
+      expect(directText).not.toContain("pkg/src/nested.ts");
+      const recursive = await execute("find", ws, { pattern: "**/src/*.ts", path: "." });
+      const recursiveText = recursive.result.content?.[0]?.text ?? "";
+      expect(recursiveText).toContain("src/app.ts");
+      expect(recursiveText).toContain("pkg/src/nested.ts");
+    });
+
     it("find cannot target .sparkii with its glob pattern", async () => {
       const ws = workspaceFixture();
       const { result } = await execute("find", ws, { pattern: "**/.sparkii/**", path: "." });
