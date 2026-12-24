@@ -138,7 +138,7 @@ describe('P1-2 B4/B5 removed tombstones, detail 404 shared delete path and read-
     service.close();
   });
 
-  it('existing band_reject/archived/unknown tombstones keep row/annotations/attachment index on 404; upgrade to deleted still cleans', async () => {
+  it('existing band_reject/archived/unknown tombstones keep row/annotations/attachment index and reason on 404 (never overwritten by higher-rev deleted)', async () => {
     const base = tempDir('radar-p1-2-removed-non-delete-');
     const service = new RadarLifecycleService({ dataDir: base, now: () => 1000 });
     const cleanupHook = vi.fn(async (accountKey: string, tenderId?: string) => {
@@ -172,21 +172,22 @@ describe('P1-2 B4/B5 removed tombstones, detail 404 shared delete path and read-
       expect(events).toEqual(expect.arrayContaining([expect.objectContaining({ reason: 'tender-removed', tenderId: id, removedReason: reason, deleted: false })]));
     }
 
-    // A higher-priority deleted detail 404 on an existing band_reject row upgrades and cleans.
-    service.upsertTenderFromList('user-A', { id: 'T-UPGRADE', revision: 7, title: '升级删除', archiveState: 'active' });
-    service.upsertAnnotation('user-A', { id: 'N-UP', tenderId: 'T-UPGRADE', body: '将清理', authorId: 'u', authorName: 'u', createdAt: 't', updatedAt: 't' });
+    // Existing band_reject tombstone + row must keep its reason/row/attachments even when a
+    // detail 404 arrives with incoming 'deleted' at a higher revision (never overwrite to deleted).
+    service.upsertTenderFromList('user-A', { id: 'T-UPGRADE', revision: 7, title: '保持降档', archiveState: 'active' });
+    service.upsertAnnotation('user-A', { id: 'N-UP', tenderId: 'T-UPGRADE', body: '保留批注', authorId: 'u', authorName: 'u', createdAt: 't', updatedAt: 't' });
     service.upsertAttachmentIndex('user-A', {
       tenderId: 'T-UPGRADE', attachmentId: 'up1', attachmentsVersion: 0, path: 'p-up', name: 'n', contentType: 'c',
       sizeBytes: 1, downloadedAt: 1, lastAccessAt: 1, superseded: 0, archivedOwner: 0,
     });
     expect(service.writeRemoved('user-A', { id: 'T-UPGRADE', reason: 'band_reject', revision: 7 })).toBe(true);
-    const upgraded = await service.recordRemovedFromDetail('user-A', 'T-UPGRADE', 'deleted');
-    expect(upgraded).toMatchObject({ recorded: true, reason: 'deleted', existing: true });
-    expect(service.getTender('user-A', 'T-UPGRADE')).toBeUndefined();
-    expect(service.listAnnotations('user-A', 'T-UPGRADE')).toEqual([]);
-    expect(service.listAttachmentIndex('user-A', 'T-UPGRADE')).toEqual([]);
-    expect(service.listRemoved('user-A').find((row) => row.id === 'T-UPGRADE')).toMatchObject({ reason: 'deleted', revision: 8 });
-    expect(cleanupHook).toHaveBeenCalledWith('user-A', 'T-UPGRADE', 'deleted');
+    const preserved = await service.recordRemovedFromDetail('user-A', 'T-UPGRADE', 'deleted', { fallbackRevision: 7 });
+    expect(preserved).toMatchObject({ recorded: true, reason: 'band_reject', existing: true });
+    expect(service.getTender('user-A', 'T-UPGRADE')).toMatchObject({ id: 'T-UPGRADE', revision: 7, hidden: 1, hiddenReason: 'band_reject' });
+    expect(service.listAnnotations('user-A', 'T-UPGRADE')).toHaveLength(1);
+    expect(service.listAttachmentIndex('user-A', 'T-UPGRADE')).toHaveLength(1);
+    expect(service.listRemoved('user-A').find((row) => row.id === 'T-UPGRADE')).toMatchObject({ reason: 'band_reject', revision: 8 });
+    expect(cleanupHook).not.toHaveBeenCalled();
     service.close();
   });
 
@@ -326,5 +327,203 @@ describe('P1-2 B4/B5 removed tombstones, detail 404 shared delete path and read-
     // Login state is not touched by read-403 cleanup.
     expect(resolution).toEqual({ state: 'confirmed', accountKey: 'user-A' });
     lifecycle.close();
+  });
+});
+
+describe('P1-2 M2 uncached search detail 404 fallback revision/title tombstones', () => {
+  it('uncached row with fallbackRevision writes deleted tombstone rev+1/lastTitle, cleans attachments, blocks stale upsert; no revision writes none', async () => {
+    const base = tempDir('radar-p1-2-m2-');
+    const service = new RadarLifecycleService({ dataDir: base, now: () => 1000 });
+    try {
+      const cleanupHook = vi.fn(async (accountKey: string, tenderId?: string) => {
+        if (tenderId) service.deleteTenderAttachmentIndex(accountKey, tenderId);
+        return { ok: true, failedCount: 0 };
+      });
+      service.setAttachmentCleanupHook(cleanupHook);
+      service.upsertAttachmentIndex('user-A', {
+        tenderId: 'T-SEARCH', attachmentId: 'a1', attachmentsVersion: 0, path: 'p', name: 'n', contentType: 'c',
+        sizeBytes: 1, downloadedAt: 1, lastAccessAt: 1, superseded: 0, archivedOwner: 0,
+      });
+      const recorded = await service.recordRemovedFromDetail('user-A', 'T-SEARCH', 'unknown', { fallbackRevision: 12, fallbackTitle: '搜索未缓存' });
+      expect(recorded).toMatchObject({ recorded: true, reason: 'deleted', existing: false });
+      expect(service.getTender('user-A', 'T-SEARCH')).toBeUndefined();
+      expect(service.getRemoved('user-A', 'T-SEARCH')).toMatchObject({ reason: 'deleted', revision: 13, lastTitle: '搜索未缓存' });
+      expect(service.listAttachmentIndex('user-A', 'T-SEARCH')).toEqual([]);
+      expect(cleanupHook).toHaveBeenCalledWith('user-A', 'T-SEARCH', 'deleted');
+      // Stale rev12 list/delta upsert cannot revive the removed row or lower the tombstone.
+      service.upsertTenderFromList('user-A', { id: 'T-SEARCH', revision: 12, title: 'stale-revive', archiveState: 'active' });
+      expect(service.getTender('user-A', 'T-SEARCH')).toBeUndefined();
+      expect(service.getRemoved('user-A', 'T-SEARCH')).toMatchObject({ reason: 'deleted', revision: 13, lastTitle: '搜索未缓存' });
+      expect(service.listRemoved('user-A')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'T-SEARCH', reason: 'deleted', revision: 13, lastTitle: '搜索未缓存' }),
+      ]));
+
+      // No row/existing/fallbackRevision: never fabricate a tombstone/revision; orphan cleanup still runs for deleted.
+      const noRev = await service.recordRemovedFromDetail('user-A', 'T-NOREV', 'deleted');
+      expect(noRev).toMatchObject({ recorded: false, reason: null });
+      expect(service.getRemoved('user-A', 'T-NOREV')).toBeUndefined();
+      expect(service.listRemoved('user-A').some((row) => row.id === 'T-NOREV')).toBe(false);
+
+      // refreshTenderDetailWithEtag supports fallbackRevision/title and preserves an existing tombstone reason.
+      const request404 = async () => ({ status: 404, data: { error: { code: 'NOT_FOUND', message: 'gone' } }, headers: {} });
+      const refreshed = await service.refreshTenderDetailWithEtag('user-A', 'T-REFRESH', request404, { fallbackRevision: 12, fallbackTitle: '刷新搜索行' });
+      expect(refreshed).toMatchObject({ ok: false, status: 404, code: 'NOT_FOUND' });
+      expect(service.getRemoved('user-A', 'T-REFRESH')).toMatchObject({ reason: 'deleted', revision: 13, lastTitle: '刷新搜索行' });
+      service.upsertTenderFromList('user-A', { id: 'T-REFRESH', revision: 12, title: 'stale-refresh', archiveState: 'active' });
+      expect(service.getTender('user-A', 'T-REFRESH')).toBeUndefined();
+
+      service.upsertTenderFromList('user-A', { id: 'T-EX-REFRESH', revision: 7, title: '已排除刷新行', archiveState: 'active' });
+      expect(service.writeRemoved('user-A', { id: 'T-EX-REFRESH', reason: 'excluded', revision: 7 })).toBe(true);
+      await service.refreshTenderDetailWithEtag('user-A', 'T-EX-REFRESH', request404, { fallbackRevision: 7, fallbackTitle: '已排除刷新行' });
+      expect(service.getRemoved('user-A', 'T-EX-REFRESH')?.reason).toBe('excluded');
+      expect(service.getTender('user-A', 'T-EX-REFRESH')).toBeUndefined();
+    } finally {
+      service.close();
+    }
+  });
+
+  it('local action removed.record forwards revision/title to create tombstone for uncached row', async () => {
+    const base = tempDir('radar-p1-2-m2-action-');
+    const audit = { append: vi.fn(async (event: Record<string, unknown>) => ({ ...event, id: 'audit', ts: 1 })) } as unknown as AuditStore;
+    const storage = safeStorage();
+    const agentData = new AgentDataService({ dataDir: base, audit, storage });
+    const sessions = new AgentDataSessionRegistry();
+    sessions.register('session-1', 'user-1');
+    const resolution: RadarAccountResolution = { state: 'confirmed', accountKey: 'user-A' };
+    const platform = { resolveAccount: () => resolution, knowledgeConnection: () => null };
+    const lifecycle = new RadarLifecycleService({ dataDir: base, resolveAccount: () => resolution });
+    try {
+      const runtime = {
+        dataDir: base, audit, subject: { userId: 'user-1' }, agentData, agentDataSessions: sessions,
+        chatSessions: new Map(), executor: { register: vi.fn() }, platform, radarLifecycle: lifecycle,
+      } as unknown as Runtime;
+      const hub = new ExternalServiceHub({
+        dataDir: base, audit, safeStorage: storage, fetchImpl: vi.fn(async () => json({ code: 404 }, 404)) as unknown as typeof fetch,
+      });
+      registerTenderRadarExternalService(hub, runtime);
+      expect(await hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.removed.record', {
+        id: 'T-SEARCH', reason: 'unknown', revision: 12, title: '搜索未缓存',
+      })).toMatchObject({ ok: true, data: { recorded: true, reason: 'deleted', existing: false } });
+      expect(lifecycle.getRemoved('user-A', 'T-SEARCH')).toMatchObject({ reason: 'deleted', revision: 13, lastTitle: '搜索未缓存' });
+      expect(await hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.removed.record', {
+        id: 'T-NOREV', reason: 'unknown',
+      })).toMatchObject({ ok: true, data: { recorded: false, reason: null } });
+      expect(lifecycle.getRemoved('user-A', 'T-NOREV')).toBeUndefined();
+    } finally {
+      lifecycle.close();
+    }
+  });
+});
+
+describe('P1-2 M3 lifecycle=false + delta=true capability window gating', () => {
+  it('coordinator omits archiveState/includeReject, syncs active rows normally, defensively filters archived rows and archived/unarchived removed', async () => {
+    const base = tempDir('radar-p1-2-m3-coord-');
+    const resolution: RadarAccountResolution = { state: 'confirmed', accountKey: 'user-A' };
+    const lifecycle = new RadarLifecycleService({ dataDir: base, resolveAccount: () => resolution, now: () => 1000 });
+    try {
+      const queries: Array<Record<string, unknown>> = [];
+      const capabilities = {
+        snapshot: () => ({ state: 'ready', legacy: false, confirmed: true, enabled: { lifecycle: false, delta: true, annotations: false, writeIdempotency: true } }),
+      } as unknown as RadarCapabilityProbe;
+      const coordinator = new RadarSyncCoordinator({
+        lifecycle, capabilities, resolveAccount: () => resolution,
+        request: async (request) => {
+          queries.push({ ...(request.query ?? {}) });
+          return {
+            ok: true, status: 200,
+            data: {
+              items: [
+                { id: 'T-active', revision: 1, title: '活跃', archiveState: 'active', updatedAt: '2026-12-24T10:00:00+08:00', version: 1, contentVersion: 1, attachmentsVersion: 1, archivedAt: null, archiveReason: null },
+                { id: 'T-arch', revision: 1, title: '归档', archiveState: 'archived', archivedAt: '2026-12-20T00:00:00+08:00', updatedAt: '2026-12-24T10:00:00+08:00', version: 1, contentVersion: 1, attachmentsVersion: 1, archiveReason: 'manual' },
+              ],
+              removed: [
+                { id: 'T-active', reason: 'unarchived', revision: 1 },
+                { id: 'T-arch', reason: 'archived', revision: 1 },
+              ],
+              nextCursor: null, hasMore: false, syncToken: 'tok-m3',
+            },
+          };
+        },
+        now: () => 1000,
+      });
+      try {
+        const result = await coordinator.sync('manual');
+        expect(result).toMatchObject({ ok: true, status: 'synced' });
+        expect(queries).toHaveLength(1);
+        expect(queries[0]).not.toHaveProperty('archiveState');
+        expect(queries[0]).not.toHaveProperty('includeReject');
+        expect(queries[0]).toMatchObject({ limit: 100 });
+        expect(lifecycle.listTenders('user-A').map((row) => row.id)).toEqual(['T-active']);
+        expect(lifecycle.listTenders('user-A', { archiveState: 'archived' })).toEqual([]);
+        expect(lifecycle.listRemoved('user-A')).toEqual([]);
+      } finally {
+        coordinator.dispose();
+      }
+    } finally {
+      lifecycle.close();
+    }
+  });
+
+  it('legacy service sync and local-action fallback omit archiveState/includeReject when ready lifecycle=false delta=true and filter archived', async () => {
+    const base = tempDir('radar-p1-2-m3-service-');
+    const resolution: RadarAccountResolution = { state: 'confirmed', accountKey: 'user-A' };
+    const lifecycle = new RadarLifecycleService({ dataDir: base, resolveAccount: () => resolution, now: () => 1000 });
+    try {
+      const queries: Array<Record<string, string | number>> = [];
+      lifecycle.setSyncRequester(async (request) => {
+        queries.push({ ...(request.query ?? {}) });
+        return {
+          status: 200,
+          data: {
+            items: [
+              { id: 'T-active-2', revision: 1, title: '活跃2', archiveState: 'active', updatedAt: '2026-12-24T10:00:00+08:00', version: 1, contentVersion: 1, attachmentsVersion: 1, archivedAt: null, archiveReason: null },
+              { id: 'T-arch-2', revision: 1, title: '归档2', archiveState: 'archived', archivedAt: '2026-12-20T00:00:00+08:00', updatedAt: '2026-12-24T10:00:00+08:00', version: 1, contentVersion: 1, attachmentsVersion: 1, archiveReason: 'manual' },
+            ],
+            removed: [{ id: 'T-active-2', reason: 'archived', revision: 1 }],
+            nextCursor: null, hasMore: false, syncToken: 'tok-m3-service',
+          },
+        };
+      });
+      const result = await lifecycle.sync({
+        accountKey: 'user-A',
+        capabilities: { state: 'ready', confirmed: true, enabled: { delta: true, lifecycle: false } },
+      });
+      expect(result).toMatchObject({ ok: true, status: 'synced' });
+      expect(queries[0]).not.toHaveProperty('archiveState');
+      expect(queries[0]).not.toHaveProperty('includeReject');
+      expect(lifecycle.listTenders('user-A').map((row) => row.id)).toEqual(['T-active-2']);
+      expect(lifecycle.listTenders('user-A', { archiveState: 'archived' })).toEqual([]);
+      expect(lifecycle.listRemoved('user-A').some((row) => row.id === 'T-active-2')).toBe(false);
+
+      // Local-action fallback without coordinator must gate the same way.
+      const audit = { append: vi.fn(async (event: Record<string, unknown>) => ({ ...event, id: 'audit', ts: 1 })) } as unknown as AuditStore;
+      const storage = safeStorage();
+      const agentData = new AgentDataService({ dataDir: base, audit, storage });
+      const sessions = new AgentDataSessionRegistry();
+      sessions.register('session-1', 'user-1');
+      const platform = { resolveAccount: () => resolution, knowledgeConnection: () => null };
+      const runtime = {
+        dataDir: base, audit, subject: { userId: 'user-1' }, agentData, agentDataSessions: sessions,
+        chatSessions: new Map(), executor: { register: vi.fn() }, platform, radarLifecycle: lifecycle,
+        radarCapabilities: {
+          snapshot: () => ({ state: 'ready', legacy: false, confirmed: true, enabled: { lifecycle: false, delta: true, annotations: false, writeIdempotency: true } }),
+        },
+      } as unknown as Runtime;
+      const hub = new ExternalServiceHub({
+        dataDir: base, audit, safeStorage: storage, fetchImpl: vi.fn(async () => json({ code: 404 }, 404)) as unknown as typeof fetch,
+      });
+      registerTenderRadarExternalService(hub, runtime);
+      // Reset state so the fallback starts a fresh full delta.
+      lifecycle.clearAccountMetadataCache('user-A');
+      const before = queries.length;
+      const action = await hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.sync', {});
+      expect(action).toMatchObject({ ok: true, data: { ok: true, status: 'synced' } });
+      expect(queries.length).toBe(before + 1);
+      expect(queries.at(-1)).not.toHaveProperty('archiveState');
+      expect(queries.at(-1)).not.toHaveProperty('includeReject');
+      expect(lifecycle.listTenders('user-A').map((row) => row.id)).toEqual(['T-active-2']);
+    } finally {
+      lifecycle.close();
+    }
   });
 });
