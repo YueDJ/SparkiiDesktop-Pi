@@ -221,6 +221,32 @@ describe('contract export docx — opinion（审查意见书）', () => {
     expect(text).not.toContain('通过');
   });
 
+  it('no_template with comparisonEnabled=false: prints skipped wording, not 模板检查未启用', async () => {
+    const result = makeResult({
+      items: [],
+      templateCheck: makeTemplateCheck({
+        template: null,
+        templateAccess: 'none',
+        comparisonEnabled: false,
+        status: 'skipped',
+        reason: 'no_template',
+        lockedClauseCount: 0,
+        fillableFieldCount: 0,
+        locked: { total: 0, passed: 0, changed: 0, missing: 0 },
+        fillable: { total: 0, filled: 0, missing: 0 },
+      }),
+    });
+    const built = await buildContractExportDocx('opinion', {
+      result,
+      decisions: makeDecisionsFile({}),
+      snapshot: null,
+    });
+    const text = visibleText(docXml(built.buffer));
+    expect(text).toContain('未配置/未启用模板检查（已跳过）');
+    expect(text).not.toContain('模板检查未启用');
+    for (const word of NO_PASS_WORDS) expect(text).not.toContain(word);
+  });
+
   it('template skipped for invalid/clauses/rule_missing: 未配置/未启用模板检查（已跳过） no pass', async () => {
     for (const reason of ['template_invalid', 'clauses_invalid', 'rule_missing'] as const) {
       const result = makeResult({
