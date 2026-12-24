@@ -578,7 +578,7 @@ export function createConnectorActionExecutor(deps: {
     try {
       if (guardApplies && deps.external.sessionPromptGuard) {
         const guard = await deps.external.sessionPromptGuard(action.sessionId, action.profileId);
-        if (!guard.ok) return readFail('denied', guard.error?.code ?? 'CONNECTOR_DENIED', 'privacy.session-isolated', guard.error?.message ?? 'blocked');
+        if (!guard.ok) return readFail('denied', 'CONNECTOR_DENIED', 'privacy.session-isolated', guard.error?.message ?? 'blocked');
       }
       const asFailure = (value: unknown): { code?: string; message?: string } | null => {
         if (!value || typeof value !== 'object') return null;
@@ -649,7 +649,7 @@ export function createConnectorActionExecutor(deps: {
       catch { return readFail('denied', 'TASK_REVOKED', 'task-grant.revoked', 'owner inactive before read completion'); }
       if (guardApplies && deps.external.sessionPromptGuard) {
         const guard = await deps.external.sessionPromptGuard(action.sessionId, action.profileId);
-        if (!guard.ok) return readFail('denied', guard.error?.code ?? 'CONNECTOR_DENIED', 'privacy.session-isolated', guard.error?.message ?? 'blocked');
+        if (!guard.ok) return readFail('denied', 'CONNECTOR_DENIED', 'privacy.session-isolated', guard.error?.message ?? 'blocked');
       }
       try {
         await audit.engineProvenance({ type: 'tool.read', action, resource: action.toolName, ruleId: 'tool.read', payloadSummary: summary, sessionId: action.sessionId, actionId: action.id, payloadHash: action.payloadHash, capability: action.capability, decision: 'allowed' });

@@ -1,4 +1,7 @@
-export const P0B_UNIFIED_TOOL_NAMES = [] as const;
+export const P0B_UNIFIED_TOOL_NAMES = [
+  'tender.search', 'tender.get', 'analysis.get', 'news.list',
+  'sources.health', 'knowledge.search', 'personal.notes.get', 'radar.view.get',
+] as const;
 export const P0B_UNIFIED_TOOLS: ReadonlySet<string> = new Set<string>(P0B_UNIFIED_TOOL_NAMES);
 export type LegacyProposalRejection = { rejected: true; error: { code: 'TOOL_ROUTE_MIGRATED' | 'TOOL_NOT_DECLARED'; message: string } };
 export function rejectLegacyProposalTool(toolName: string, declaredTools: ReadonlySet<string>): LegacyProposalRejection | null {
