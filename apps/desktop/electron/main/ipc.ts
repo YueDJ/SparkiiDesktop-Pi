@@ -130,7 +130,12 @@ import {
 } from '@sparkii/approval';
 import { createTaskGrant } from './security/task-grant-factory.js';
 import type { TaskAdmissionToken, TaskOwner } from './security/task-lifecycle.js';
-import { createWorkspaceFileService, createWorkspaceFileFence, type WorkspaceFileOp } from './security/workspace-file-service.js';
+import {
+  createWorkspaceFileService,
+  createWorkspaceFileFence,
+  type WorkspaceFileOp,
+  type WorkspaceTargetPolicy,
+} from './security/workspace-file-service.js';
 import { createArtifactService } from './artifacts/service.js';
 import { versionOf } from './artifacts/version.js';
 import { createFigurePipeline, stagingStampPath, type FigurePipeline } from './artifacts/pipeline.js';
@@ -1171,21 +1176,41 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       content: JSON.stringify({ ...incomingRecord, source: { ...incomingSource!, accountId: canonicalOwner } }, null, 2),
     };
   };
-  const withProjectReadSanitization = (req: { sessionId: string; path: string }, op: WorkspaceFileOp, result: Awaited<ReturnType<typeof workspaceFiles.execute>>) => {
-    if (!result.ok || !isProjectJsonPath(req.path)) return result;
-    if (op === 'read' && typeof result.content === 'string') {
-      return { ...result, content: sanitizeProjectJsonForRenderer(result.content) };
+  /**
+   * 所有 renderer workspace IPC 的真实目标策略（基于 verifyTarget/realpath 的
+   * canonicalRelative，而不是原始路径字符串）：解 Windows 8.3 短名、大小写别名与符号别名。
+   */
+  const workspaceProjectPolicy: WorkspaceTargetPolicy = async (info) => {
+    const rel = info.canonicalRelative.replace(/\\/g, '/').replace(/^\.\/+/g, '');
+    const isProject = rel.toLowerCase() === 'project.json';
+    if (!isProject) return { action: 'allow' };
+    if (info.op === 'read' || info.op === 'readBytes') {
+      return { action: 'allow', transformText: sanitizeProjectJsonForRenderer };
     }
-    if (op === 'readBytes' && typeof result.bytesBase64 === 'string') {
-      try {
-        const text = Buffer.from(result.bytesBase64, 'base64').toString('utf8');
-        const sanitized = sanitizeProjectJsonForRenderer(text);
-        if (sanitized !== text) {
-          return { ...result, bytesBase64: Buffer.from(sanitized, 'utf8').toString('base64') };
-        }
-      } catch { /* keep original bytes if not UTF-8 */ }
+    if (info.op === 'write' || info.op === 'writeBytes') {
+      // 大小写/别名不一致时不能写到另一个大小写文件名（POSIX 写偏）；Windows 上 realpath 会归一为实际 project.json。
+      if (rel !== 'project.json') {
+        return { action: 'deny', code: 'DENIED', reason: 'project.json 大小写/别名不一致，拒绝写入' };
+      }
+      let text = '';
+      if (info.op === 'write') {
+        if (typeof info.content !== 'string') return { action: 'allow' };
+        text = info.content;
+      } else {
+        if (typeof info.bytesBase64 !== 'string') return { action: 'allow' };
+        text = Buffer.from(info.bytesBase64, 'base64').toString('utf8');
+      }
+      const guarded = await guardProjectJsonWrite(info.sessionId, text);
+      if (!guarded.ok) return { action: 'deny', code: guarded.code, reason: guarded.reason };
+      return { action: 'allow', content: guarded.content };
     }
-    return result;
+    if (info.op === 'mkdir') {
+      return { action: 'deny', code: 'DENIED', reason: 'project.json 不能通过 mkdir 创建' };
+    }
+    if (info.op === 'delete' || info.op === 'rename' || info.op === 'move') {
+      return { action: 'deny', code: 'DENIED', reason: 'project.json 不能通过此操作删除/改名/移动' };
+    }
+    return { action: 'allow' };
   };
   const workspaceFileHandler = (op: WorkspaceFileOp) =>
     async (_e: unknown, req: { sessionId: string; path: string; content?: string; bytesBase64?: string; to?: string }) => {
@@ -1199,9 +1224,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         ...(typeof req?.bytesBase64 === 'string' ? { bytesBase64: req.bytesBase64 } : {}),
         ...(typeof req?.to === 'string' ? { to: req.to } : {}),
       };
-      const result = await workspaceFiles.execute(op, request);
-      if (op === 'read' || op === 'readBytes') return withProjectReadSanitization(request, op, result);
-      return result;
+      return workspaceFiles.execute(op, request, workspaceProjectPolicy);
     };
   const workspaceMutationHandler = (op: 'delete' | 'rename' | 'move') =>
     async (_e: unknown, req: { sessionId: string; path: string; to?: string }) => {
@@ -1224,47 +1247,9 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         sessionId,
         path: canonical.path,
         ...(toPath !== undefined ? { to: toPath } : {}),
-      });
+      }, workspaceProjectPolicy);
     };
-  const projectJsonWriteHandler = (op: 'write' | 'writeBytes') =>
-    async (_e: unknown, req: { sessionId: string; path: string; content?: string; bytesBase64?: string }) => {
-      const sessionId = String(req?.sessionId ?? '');
-      const canonical = canonicalizeWorkspacePath(sessionId, req?.path);
-      if (!canonical.ok) return canonical;
-      const path = canonical.path;
-      if (!isProjectJsonPath(path)) {
-        return workspaceFiles.execute(op, {
-          sessionId,
-          path,
-          ...(typeof req?.content === 'string' ? { content: req.content } : {}),
-          ...(typeof req?.bytesBase64 === 'string' ? { bytesBase64: req.bytesBase64 } : {}),
-        });
-      }
-      let text: string;
-      if (op === 'write') {
-        if (typeof req?.content !== 'string') {
-          return { ok: false as const, code: 'INVALID' as const, reason: 'content required' };
-        }
-        text = req.content;
-      } else {
-        if (typeof req?.bytesBase64 !== 'string') {
-          return { ok: false as const, code: 'INVALID' as const, reason: 'bytesBase64 required' };
-        }
-        text = Buffer.from(req.bytesBase64, 'base64').toString('utf8');
-      }
-      const guarded = await guardProjectJsonWrite(sessionId, text);
-      if (!guarded.ok) {
-        return { ok: false as const, code: guarded.code, reason: guarded.reason };
-      }
-      if (op === 'write') {
-        return workspaceFiles.execute('write', { sessionId, path, content: guarded.content });
-      }
-      return workspaceFiles.execute('writeBytes', {
-        sessionId,
-        path,
-        bytesBase64: Buffer.from(guarded.content, 'utf8').toString('base64'),
-      });
-    };
+  const projectJsonWriteHandler = (op: 'write' | 'writeBytes') => workspaceFileHandler(op);
   ipcMain.handle('sparkii:workspaceRead', workspaceFileHandler('read'));
   ipcMain.handle('sparkii:workspaceReadBytes', workspaceFileHandler('readBytes'));
   ipcMain.handle('sparkii:workspaceWrite', projectJsonWriteHandler('write'));
@@ -1295,7 +1280,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
   const artifacts = createArtifactService({
     chatSessions: rt.chatSessions,
     security: rt.security,
-    workspaceFiles: { execute: (op, req) => workspaceFiles.execute(op, req) },
+    workspaceFiles: { execute: (op, req) => workspaceFiles.execute(op, req, workspaceProjectPolicy) },
     emit: (payload) => emitArtifactEvent(payload),
     pipeline: {
       register: (input) => figurePipeline?.register(input),

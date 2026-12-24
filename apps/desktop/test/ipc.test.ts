@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { dialog } from 'electron';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { listPiSessions } from '@sparkii/agent-host';
 import {
   ApprovalGate,
@@ -2162,6 +2162,12 @@ describe('ipc provider handlers', () => {
         profileBindings: vi.fn(() => []),
       };
       const key = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      const canonicalRealPath = (target: string): string => {
+        try { return realpathSync.native(target); } catch { /* missing target */ }
+        const parent = dirname(target);
+        if (parent === target) return target;
+        try { return join(realpathSync.native(parent), relative(parent, target)); } catch { return target; }
+      };
       const pathProbe = {
         inspect: async (target: string) => {
           if (options.denyClaimTemp && key(target).includes('.claim-') && key(target).endsWith('.tmp')) {
@@ -2183,9 +2189,10 @@ describe('ipc provider handlers', () => {
             exists = true;
             isDirectory = info.isDirectory();
           } catch { /* missing path: allowed for writes */ }
+          const canonicalPath = canonicalRealPath(target);
           return {
-            displayPath: target, canonicalPath: target, identity: `object:${key(target)}`,
-            nearestExistingAncestor: target, isDirectory, isReparsePoint: false, exists, linkCount: 1,
+            displayPath: target, canonicalPath, identity: `object:${key(canonicalPath)}`,
+            nearestExistingAncestor: canonicalPath, isDirectory, isReparsePoint: false, exists, linkCount: 1,
           };
         },
         isSameOrDescendant: async (root: string, target: string) => key(target) === key(root) || key(target).startsWith(`${key(root)}/`),
@@ -3164,7 +3171,6 @@ describe('ipc provider handlers', () => {
       expect(newManualDisk).toEqual(newManual);
       expect(newManualDisk.source).toBeUndefined();
       // alias path for a brand-new manual project also passes canonical normalization
-      h.rows.push({ id: 's-new-manual-alias', profileId: 'bid-writing', workspaceKind: 'auto', workspacePath: newWs, model: null, thinkingLevel: null, piSessionFile: null, createdAt: 1, updatedAt: 2 });
       // (overwrite same manual project via alias is also allowed without guard false positive)
       expect(await write(null, { sessionId: 's-new-manual', path: '././project.json', content: JSON.stringify({ ...newManual, name: '新手动项目-改名' }) })).toMatchObject({ ok: true });
       expect(JSON.parse(await readFile(join(newWs, 'project.json'), 'utf8')).name).toBe('新手动项目-改名');
@@ -3178,6 +3184,161 @@ describe('ipc provider handlers', () => {
       const diskAfterBytes = JSON.parse(await readFile(projectPath, 'utf8'));
       expect(diskAfterBytes.source.accountId).toBe('user-A');
       expect(diskAfterBytes.updatedAt).toBe(666);
+    });
+    it('P1-6: real-target identity catches Windows 8.3 short names, case/backslash/trailing-space aliases and mkdir project.json', async () => {
+      const h = await harness({ platform: { resolveAccount: () => ({ state: 'confirmed', accountKey: 'user-A' }) } });
+      const ws = join(h.rt.dataDir, 'project-identity');
+      await mkdir(ws, { recursive: true });
+      const projectPath = join(ws, 'project.json');
+      const rawProject = {
+        id: 'bid-identity', name: '身份保护项目', status: 'setup', workspacePath: ws,
+        knowledgeBases: [], chapters: [], progress: { done: 0, total: 0 }, version: 1, createdAt: 1, updatedAt: 111,
+        source: {
+          kind: 'tender-radar', targetTenderId: 'T-id', importedAt: 1, accountId: 'user-A',
+          snapshot: { title: '身份标题', buyer: '采购人', contentVersion: 2, fetchedAt: 5 },
+        },
+      };
+      await writeFile(projectPath, JSON.stringify(rawProject, null, 2), 'utf8');
+      h.rows.push({
+        id: 's-id', profileId: 'bid-writing', workspaceKind: 'auto', workspacePath: ws,
+        model: null, thinkingLevel: null, piSessionFile: null, createdAt: 1, updatedAt: 2,
+      });
+      const handlers = await registeredHandlers();
+      const read = handlers.get('sparkii:workspaceRead')!;
+      const readBytes = handlers.get('sparkii:workspaceReadBytes')!;
+      const write = handlers.get('sparkii:workspaceWrite')!;
+      const writeBytes = handlers.get('sparkii:workspaceWriteBytes')!;
+      const mkdirApi = handlers.get('sparkii:workspaceMkdir')!;
+      const renameApi = handlers.get('sparkii:workspaceRename')!;
+      const moveApi = handlers.get('sparkii:workspaceMove')!;
+      const deleteApi = handlers.get('sparkii:workspaceDelete')!;
+      const shortName = 'PROJEC~1.JSO';
+      let shortAvailable = false;
+      try {
+        shortAvailable = existsSync(join(ws, shortName))
+          && realpathSync.native(join(ws, shortName)) === realpathSync.native(projectPath);
+      } catch { shortAvailable = false; }
+
+      // 1) Aliases resolve to real project.json identity; reads stay sanitized and never leak userId.
+      const readAliases = [
+        'project.json', 'PROJECT.JSON', '././project.json', 'x/../project.json', 'x\\..\\project.json', 'project.json ',
+        join(ws, 'project.json'),
+        ...(shortAvailable ? [shortName] : []),
+      ];
+      for (const alias of readAliases) {
+        const res = await read(null, { sessionId: 's-id', path: alias }) as any;
+        if (res.ok) {
+          expect(res.content).not.toContain('user-A');
+          expect(JSON.parse(res.content).source.accountId).toMatch(/^scope_[0-9a-f]+$/);
+        } else {
+          expect(JSON.stringify(res)).not.toContain('user-A');
+        }
+        const bytesRes = await readBytes(null, { sessionId: 's-id', path: alias }) as any;
+        if (bytesRes.ok) {
+          const text = Buffer.from(bytesRes.bytesBase64, 'base64').toString('utf8');
+          expect(text).not.toContain('user-A');
+          expect(JSON.parse(text).source.accountId).toMatch(/^scope_[0-9a-f]+$/);
+        } else {
+          expect(JSON.stringify(bytesRes)).not.toContain('user-A');
+        }
+      }
+
+      // 2) A alias writes restore raw userId; especially Windows 8.3 short name writes to real project.json.
+      const sanitized = JSON.parse((await read(null, { sessionId: 's-id', path: 'project.json' }) as any).content);
+      const writeAliases = [
+        'x/../project.json', 'x\\..\\project.json',
+        join(ws, 'project.json'),
+        ...(shortAvailable ? [shortName] : []),
+      ];
+      let nextUpdatedAt = 700;
+      for (const alias of writeAliases) {
+        const payload = JSON.stringify({ ...sanitized, updatedAt: ++nextUpdatedAt });
+        expect(await write(null, { sessionId: 's-id', path: alias, content: payload })).toMatchObject({ ok: true });
+        const disk = JSON.parse(await readFile(projectPath, 'utf8'));
+        expect(disk.source.accountId).toBe('user-A');
+        expect(disk.source.accountId).not.toMatch(/^scope_/);
+        expect(disk.updatedAt).toBe(nextUpdatedAt);
+      }
+      if (shortAvailable) {
+        const snap = await handlers.get('sparkii:artifactsSnapshot')!(null, { sessionId: 's-id', paths: [shortName] }) as Record<string, { text?: string }>;
+        expect(JSON.stringify(snap)).not.toContain('user-A');
+        const snapText = Object.values(snap)[0]?.text ?? '';
+        if (snapText) expect(JSON.parse(snapText).source.accountId).toMatch(/^scope_[0-9a-f]+$/);
+      }
+      // writeBytes through short alias (when available) also restores raw userId.
+      if (shortAvailable) {
+        const bytesPayload = Buffer.from(JSON.stringify({ ...sanitized, updatedAt: 777 }), 'utf8').toString('base64');
+        expect(await writeBytes(null, { sessionId: 's-id', path: shortName, bytesBase64: bytesPayload })).toMatchObject({ ok: true });
+        const disk = JSON.parse(await readFile(projectPath, 'utf8'));
+        expect(disk.source.accountId).toBe('user-A');
+        expect(disk.updatedAt).toBe(777);
+      }
+
+      // 3) Foreign (B) cannot overwrite project.json by any alias; disk bytes unchanged.
+      const beforeForeign = await readFile(projectPath, 'utf8');
+      (h.rt.platform as any).resolveAccount = () => ({ state: 'confirmed', accountKey: 'user-B' });
+      const foreignPayload = JSON.stringify({
+        ...JSON.parse(beforeForeign),
+        source: { ...JSON.parse(beforeForeign).source, accountId: 'user-B' },
+      });
+      const foreignWriteAliases = [
+        'project.json', 'PROJECT.JSON', 'x/../project.json', 'x\\..\\project.json', 'project.json ',
+        join(ws, 'project.json'),
+        ...(shortAvailable ? [shortName] : []),
+      ];
+      for (const alias of foreignWriteAliases) {
+        const res = await write(null, { sessionId: 's-id', path: alias, content: foreignPayload }) as any;
+        expect(res.ok).toBe(false);
+        expect(JSON.stringify(res)).not.toContain('user-A');
+        expect(await readFile(projectPath, 'utf8')).toBe(beforeForeign);
+        const readRes = await read(null, { sessionId: 's-id', path: alias }) as any;
+        expect(JSON.stringify(readRes)).not.toContain('user-A');
+      }
+      if (shortAvailable) {
+        const bytesForeign = await writeBytes(null, {
+          sessionId: 's-id', path: shortName, bytesBase64: Buffer.from(foreignPayload, 'utf8').toString('base64'),
+        }) as any;
+        expect(bytesForeign.ok).toBe(false);
+        expect(await readFile(projectPath, 'utf8')).toBe(beforeForeign);
+      }
+
+      // 4) delete / rename / move of project.json via real identity (short name / case / aliases) are DENIED.
+      const mutationAliases = [
+        'project.json', '././project.json', 'x/../project.json', 'x\\..\\project.json', 'PROJECT.JSON',
+        ...(shortAvailable ? [shortName] : []),
+      ];
+      for (const alias of mutationAliases) {
+        expect(await renameApi(null, { sessionId: 's-id', path: alias, to: 'raw-moved.json' })).toMatchObject({ ok: false });
+        expect(await moveApi(null, { sessionId: 's-id', path: alias, to: 'raw-moved.json' })).toMatchObject({ ok: false });
+        expect(await deleteApi(null, { sessionId: 's-id', path: alias })).toMatchObject({ ok: false });
+      }
+      for (const target of ['project.json', '././project.json', 'x/../project.json', 'PROJECT.JSON', ...(shortAvailable ? [shortName] : [])]) {
+        expect(await renameApi(null, { sessionId: 's-id', path: 'plain.txt', to: target })).toMatchObject({ ok: false });
+        expect(await moveApi(null, { sessionId: 's-id', path: 'plain.txt', to: target })).toMatchObject({ ok: false });
+      }
+      expect(existsSync(join(ws, 'raw-moved.json'))).toBe(false);
+      expect(existsSync(projectPath)).toBe(true);
+      expect(await readFile(projectPath, 'utf8')).toBe(beforeForeign);
+
+      // 5) mkdir cannot create project.json (normal / alias / short name); trailing-space path rejected.
+      for (const path of ['project.json', '././project.json', 'PROJECT.JSON', ...(shortAvailable ? [shortName] : [])]) {
+        expect(await mkdirApi(null, { sessionId: 's-id', path })).toMatchObject({ ok: false });
+      }
+      expect(existsSync(projectPath)).toBe(true);
+      expect((await mkdirApi(null, { sessionId: 's-id', path: 'project.json ' }) as any).ok).toBe(false);
+      expect(await readFile(projectPath, 'utf8')).toBe(beforeForeign);
+
+      // 6) Ordinary non-project file operations remain allowed (no guard false positives).
+      (h.rt.platform as any).resolveAccount = () => ({ state: 'confirmed', accountKey: 'user-A' });
+      expect(await mkdirApi(null, { sessionId: 's-id', path: 'notes' })).toMatchObject({ ok: true });
+      expect(await write(null, { sessionId: 's-id', path: 'notes/a.txt', content: 'hello' })).toMatchObject({ ok: true });
+      expect(await renameApi(null, { sessionId: 's-id', path: 'notes/a.txt', to: 'notes/b.txt' })).toMatchObject({ ok: true });
+      expect(await moveApi(null, { sessionId: 's-id', path: 'notes/b.txt', to: 'notes/c.txt' })).toMatchObject({ ok: true });
+      expect(await read(null, { sessionId: 's-id', path: 'notes/c.txt' })).toMatchObject({ ok: true, content: 'hello' });
+      expect(await deleteApi(null, { sessionId: 's-id', path: 'notes/c.txt' })).toMatchObject({ ok: true });
+      // Regular project writes still work and keep real userId.
+      expect(await write(null, { sessionId: 's-id', path: 'project.json', content: JSON.stringify({ ...JSON.parse(beforeForeign), updatedAt: 888 }) })).toMatchObject({ ok: true });
+      expect(JSON.parse(await readFile(projectPath, 'utf8')).source.accountId).toBe('user-A');
     });
   });
 

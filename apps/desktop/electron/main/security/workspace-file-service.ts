@@ -30,6 +30,7 @@ import {
   dirnamePath,
   isSameOrDescendantPath,
   joinPath,
+  relativePath,
   resolvePath,
   resolveSinglePath,
 } from '@sparkii/approval';
@@ -76,6 +77,36 @@ interface WorkspaceFileDenied {
 export type WorkspaceFileResult =
   | { ok: true; op: WorkspaceFileOp; path: string; content?: string; bytesBase64?: string; entries?: string[] }
   | WorkspaceFileDenied;
+
+/**
+ * 真实目标身份（verifyTarget 之后）：canonicalRelative 是经 realpath/canonicalRoot 解析后的
+ * 规范化工作区相对路径（可解开 Windows 8.3 短名、大小写别名、符号路径等），供上层做
+ * project.json 等路径策略判定，而不是只看原始请求字符串。
+ */
+export interface WorkspaceTargetResolution {
+  sessionId: string;
+  op: WorkspaceFileOp;
+  rel: string;
+  role: 'source' | 'target';
+  target: string;
+  canonicalRelative: string;
+  content?: string;
+  bytesBase64?: string;
+}
+
+export type WorkspaceTargetDecision =
+  | {
+    action: 'allow';
+    /** write / writeBytes 改写后的 UTF-8 内容（可选）。 */
+    content?: string;
+    /** read / readBytes 返回前对文本的脱敏/变换（可选）。 */
+    transformText?: (text: string) => string;
+  }
+  | { action: 'deny'; code: WorkspaceFileErrorCode; reason: string };
+
+export type WorkspaceTargetPolicy = (
+  info: WorkspaceTargetResolution,
+) => Promise<WorkspaceTargetDecision> | WorkspaceTargetDecision;
 
 export interface WorkspaceFileServiceDeps {
   chatSessions: ChatSessionStore;
@@ -247,6 +278,35 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
     async (path) => (await deps.security!.pathProbe.inspect(path)).isReparsePoint,
   );
 
+  const canonicalRelativeOf = (ctx: WorkspaceFenceContext, target: string): string => {
+    const rel = relativePath(ctx.canonicalRoot, target).replace(/\\/g, '/').replace(/^\.\/+/g, '');
+    return rel === '' ? '.' : rel;
+  };
+  const applyPolicy = async (
+    policy: WorkspaceTargetPolicy | undefined,
+    req: WorkspaceFileRequest,
+    op: WorkspaceFileOp,
+    ctx: WorkspaceFenceContext,
+    rel: string,
+    target: string,
+    role: 'source' | 'target',
+  ): Promise<WorkspaceTargetDecision> => {
+    if (!policy) return { action: 'allow' };
+    try {
+      return await policy({
+        sessionId: req.sessionId,
+        op,
+        rel,
+        role,
+        target,
+        canonicalRelative: canonicalRelativeOf(ctx, target),
+        ...(typeof req.content === 'string' ? { content: req.content } : {}),
+        ...(typeof req.bytesBase64 === 'string' ? { bytesBase64: req.bytesBase64 } : {}),
+      });
+    } catch (error) {
+      return { action: 'deny', code: 'DENIED', reason: error instanceof Error ? error.message : 'target policy failed' };
+    }
+  };
   const auditOk = async (req: WorkspaceFileRequest, op: WorkspaceFileOp, ctx: WorkspaceFenceContext) => {
     await deps.audit.append({
       actor: deps.subjectUserId,
@@ -260,7 +320,11 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
   };
 
   return {
-    async execute(op: WorkspaceFileOp, req: WorkspaceFileRequest): Promise<WorkspaceFileResult> {
+    async execute(
+      op: WorkspaceFileOp,
+      req: WorkspaceFileRequest,
+      policy?: WorkspaceTargetPolicy,
+    ): Promise<WorkspaceFileResult> {
       const rel = workspaceRelative(req.path);
       if (rel === null) return deny(deps, req, op, 'INVALID', 'invalid path');
       if (isPlatformReservedPath(rel)) {
@@ -278,7 +342,10 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
             if (typeof target !== 'string') return target;
             const info = await stat(target);
             if (!info.isFile()) return deny(deps, req, op, 'INVALID', 'not a file', ctx);
-            const content = await readFile(target, 'utf8');
+            const decision = await applyPolicy(policy, req, op, ctx, rel, target, 'source');
+            if (decision.action === 'deny') return deny(deps, req, op, decision.code, decision.reason, ctx);
+            let content = await readFile(target, 'utf8');
+            if (decision.transformText) content = decision.transformText(content);
             await auditOk(req, op, ctx);
             return { ok: true, op, path: rel, content };
           }
@@ -287,7 +354,10 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
             if (typeof target !== 'string') return target;
             const info = await stat(target);
             if (!info.isFile()) return deny(deps, req, op, 'INVALID', 'not a file', ctx);
-            const bytes = await readFile(target);
+            const decision = await applyPolicy(policy, req, op, ctx, rel, target, 'source');
+            if (decision.action === 'deny') return deny(deps, req, op, decision.code, decision.reason, ctx);
+            let bytes = await readFile(target);
+            if (decision.transformText) bytes = Buffer.from(decision.transformText(bytes.toString('utf8')), 'utf8');
             await auditOk(req, op, ctx);
             return { ok: true, op, path: rel, bytesBase64: bytes.toString('base64') };
           }
@@ -295,10 +365,13 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
             if (typeof req.content !== 'string') return deny(deps, req, op, 'INVALID', 'content required', ctx);
             const target = await verifyTarget(req, op, ctx, rel, true);
             if (typeof target !== 'string') return target;
+            const decision = await applyPolicy(policy, req, op, ctx, rel, target, 'source');
+            if (decision.action === 'deny') return deny(deps, req, op, decision.code, decision.reason, ctx);
+            const content = typeof decision.content === 'string' ? decision.content : req.content;
             await mkdir(dirnamePath(target), { recursive: true });
             // Atomic replace via temp file in the same directory.
             const temp = joinPath(dirnamePath(target), `.${Math.random().toString(36).slice(2)}.tmp`);
-            await writeFile(temp, req.content, 'utf8');
+            await writeFile(temp, content, 'utf8');
             await rename(temp, target);
             await auditOk(req, op, ctx);
             return { ok: true, op, path: rel };
@@ -307,7 +380,11 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
             if (typeof req.bytesBase64 !== 'string') return deny(deps, req, op, 'INVALID', 'bytesBase64 required', ctx);
             const target = await verifyTarget(req, op, ctx, rel, true);
             if (typeof target !== 'string') return target;
-            const bytes = Buffer.from(req.bytesBase64, 'base64');
+            const decision = await applyPolicy(policy, req, op, ctx, rel, target, 'source');
+            if (decision.action === 'deny') return deny(deps, req, op, decision.code, decision.reason, ctx);
+            const bytes = typeof decision.content === 'string'
+              ? Buffer.from(decision.content, 'utf8')
+              : Buffer.from(req.bytesBase64, 'base64');
             await mkdir(dirnamePath(target), { recursive: true });
             const temp = joinPath(dirnamePath(target), `.${Math.random().toString(36).slice(2)}.tmp`);
             await writeFile(temp, bytes);
@@ -318,6 +395,8 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
           case 'mkdir': {
             const target = await verifyTarget(req, op, ctx, rel, true);
             if (typeof target !== 'string') return target;
+            const decision = await applyPolicy(policy, req, op, ctx, rel, target, 'source');
+            if (decision.action === 'deny') return deny(deps, req, op, decision.code, decision.reason, ctx);
             await mkdir(target, { recursive: true });
             await auditOk(req, op, ctx);
             return { ok: true, op, path: rel };
@@ -337,6 +416,8 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
             if (resolveSinglePath(target) === ctx.canonicalRoot) {
               return deny(deps, req, op, 'DENIED', 'workspace root cannot be deleted', ctx);
             }
+            const decision = await applyPolicy(policy, req, op, ctx, rel, target, 'source');
+            if (decision.action === 'deny') return deny(deps, req, op, decision.code, decision.reason, ctx);
             await fenceTree(target);
             await rm(target, { recursive: true, force: false });
             await auditOk(req, op, ctx);
@@ -371,6 +452,10 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
             if (resolveSinglePath(from) === ctx.canonicalRoot || resolveSinglePath(to) === ctx.canonicalRoot) {
               return deny(deps, req, op, 'DENIED', 'workspace root cannot be moved', ctx);
             }
+            const fromDecision = await applyPolicy(policy, req, op, ctx, rel, from, 'source');
+            if (fromDecision.action === 'deny') return deny(deps, req, op, fromDecision.code, fromDecision.reason, ctx);
+            const toDecision = await applyPolicy(policy, req, op, ctx, toRel, to, 'target');
+            if (toDecision.action === 'deny') return deny(deps, req, op, toDecision.code, toDecision.reason, ctx);
             await fenceTree(from);
             await mkdir(dirnamePath(to), { recursive: true });
             await rename(from, to);
