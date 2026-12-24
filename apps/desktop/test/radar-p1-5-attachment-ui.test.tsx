@@ -1,9 +1,14 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TenderDetail } from '@sparkii/connectors';
 import { PlatformSection } from '../src/shell/PlatformSection.js';
 import { RadarDetail, type AttachmentCopy, type DetailActions } from '../agents/tender-radar/surface/components/radar-detail.js';
 
+const here = dirname(fileURLToPath(import.meta.url));
+const FEEDBACK_CSS = readFileSync(resolve(here, '..', 'shared/feedback/feedback.css'), 'utf8');
 afterEach(cleanup);
 
 const BASE: TenderDetail = {
@@ -82,8 +87,9 @@ describe('P1-5 acceptance ③ archived local copies and platform-unavailable sta
     const readAttachment = vi.fn(async () => { throw new Error('should not call network/current read'); });
     const readAttachmentCopy = vi.fn(async () => ({ name: copy.name, bytes: new Uint8Array([5, 6]), contentType: copy.contentType }));
     const openAttachmentCopy = vi.fn(async () => undefined);
+    const saveAttachmentCopy = vi.fn(async () => undefined);
     const actions = detailActions({
-      readAttachment, readAttachmentCopy, openAttachmentCopy,
+      readAttachment, readAttachmentCopy, openAttachmentCopy, saveAttachmentCopy,
       listAttachmentCopies: vi.fn(async () => [copy]),
     });
     renderDetail({ archiveState: 'archived', attachmentsVersion: 2, attachments: [] }, actions);
@@ -98,6 +104,9 @@ describe('P1-5 acceptance ③ archived local copies and platform-unavailable sta
     expect(readAttachment).not.toHaveBeenCalled();
     fireEvent.click(within(row).getByRole('button', { name: '预览' }));
     await waitFor(() => expect(readAttachmentCopy).toHaveBeenCalledTimes(1));
+    // Save path also uses the local copy reader, never the network/current attachment path.
+    fireEvent.click(within(row).getByRole('button', { name: '下载' }));
+    await waitFor(() => expect(saveAttachmentCopy).toHaveBeenCalledTimes(1));
     expect(readAttachment).not.toHaveBeenCalled();
   });
 
@@ -105,8 +114,20 @@ describe('P1-5 acceptance ③ archived local copies and platform-unavailable sta
     const actions = detailActions({ listAttachmentCopies: vi.fn(async () => []) });
     renderDetail({ archiveState: 'archived', attachmentsVersion: 4, attachments: [] }, actions);
     fireEvent.click(screen.getByRole('tab', { name: '附件' }));
-    expect(screen.getByText('平台未提供该附件（已清空或已替换）')).toBeTruthy();
+    expect(await screen.findByText('平台未提供该附件（已清空或已替换）')).toBeTruthy();
     expect(screen.getByText(/不是网络错误/)).toBeTruthy();
+  });
+
+  it('does not show the platform-unavailable terminal state before local copies finish loading', async () => {
+    let finish: ((copies: AttachmentCopy[]) => void) | undefined;
+    const pending = new Promise<AttachmentCopy[]>((resolvePromise) => { finish = resolvePromise; });
+    const actions = detailActions({ listAttachmentCopies: vi.fn(() => pending) });
+    renderDetail({ archiveState: 'archived', attachmentsVersion: 4, attachments: [] }, actions);
+    fireEvent.click(screen.getByRole('tab', { name: '附件' }));
+    expect(screen.queryByText('平台未提供该附件（已清空或已替换）')).toBeNull();
+    expect(screen.getByText('正在读取本机附件副本…')).toBeTruthy();
+    await act(async () => { finish?.([]); await pending; });
+    expect(await screen.findByText('平台未提供该附件（已清空或已替换）')).toBeTruthy();
   });
 
   it('shows an attachment cleanup warning persistently with a manual close button', async () => {
@@ -123,7 +144,34 @@ describe('P1-5 acceptance ③ archived local copies and platform-unavailable sta
     fireEvent.click(screen.getByRole('button', { name: '预览' }));
     const warning = await screen.findByTestId('attachment-warning');
     expect(warning.textContent).toContain('本机旧缓存清理失败');
+    // Shared feedback channel + --fb-* token layer (not a private state-banner).
+    expect(warning.className).toContain('ui-fb');
+    expect(warning.className).toContain('bw-decision-card');
+    expect(warning.className).toContain('bw-decision-card-error');
+    expect(warning.className).not.toContain('state-banner');
+    expect(FEEDBACK_CSS).toContain('--fb-risk');
+    expect(FEEDBACK_CSS).toContain('.ui-fb');
+    // Persistent until the user explicitly closes it.
+    expect(screen.getByTestId('attachment-warning')).toBeTruthy();
     fireEvent.click(within(warning).getByRole('button', { name: '关闭' }));
     expect(screen.queryByTestId('attachment-warning')).toBeNull();
+  });
+
+  it('uses the shared DecisionCard for persistent attachment read errors with manual close', async () => {
+    const actions = detailActions({
+      readAttachment: vi.fn(async () => { throw new Error('平台未提供该附件（已清空或已替换）'); }),
+    });
+    renderDetail({
+      attachments: [{ id: 'a1', name: '备注.txt', contentType: 'text/plain', size: 2, parseStatus: 'parsed' }],
+    }, actions);
+    fireEvent.click(screen.getByRole('tab', { name: '附件' }));
+    fireEvent.click(screen.getByRole('button', { name: '预览' }));
+    const errorCard = await screen.findByTestId('attachment-error');
+    expect(errorCard.className).toContain('ui-fb');
+    expect(errorCard.className).toContain('bw-decision-card-error');
+    expect(errorCard.className).not.toContain('state-banner');
+    expect(errorCard.textContent).toContain('平台未提供该附件（已清空或已替换）');
+    fireEvent.click(within(errorCard).getByRole('button', { name: '关闭' }));
+    expect(screen.queryByTestId('attachment-error')).toBeNull();
   });
 });

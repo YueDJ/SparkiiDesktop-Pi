@@ -341,6 +341,11 @@ export async function assemble(opts: {
   const radarLifecycle = new RadarLifecycleService({
     dataDir: opts.dataDir,
     resolveAccount: () => platformRef.current?.resolveAccount() ?? { state: 'local', accountKey: 'local' },
+    ...(opts.logger ? {
+      onAttachmentCleanupError: (event) => {
+        void opts.logger!.log({ level: 'warn', msg: 'radar_attachment_cleanup_error', ctx: { ...event } });
+      },
+    } : {}),
   });
   const radarCapabilities = new RadarCapabilityProbe({
     ...(opts.version ? { clientVersion: opts.version } : {}),
@@ -359,11 +364,11 @@ export async function assemble(opts: {
       },
     } : {}),
   });
-  radarLifecycle.setAttachmentCleanupHook(async (accountKey, tenderId) => {
+  radarLifecycle.setAttachmentCleanupHook(async (accountKey, tenderId, reason) => {
     const current = runtimeRef.current;
-    if (!current) return;
+    if (!current) return { ok: false, failedCount: 1 };
     const principal = agentDataSessions.currentDesktop(current.subject.userId);
-    await radarAttachments.clearTenderAttachments(accountKey, tenderId, principal);
+    return radarAttachments.clearTenderAttachments(accountKey, tenderId, principal, reason);
   });
   const radarSnapshots = new TenderRadarViewSnapshots();
   const platform = new PlatformSession({
@@ -421,6 +426,9 @@ export async function assemble(opts: {
         attachments: current.radarAttachments,
         snapshots: current.radarSnapshots,
         principal: current.agentDataSessions?.currentDesktop(current.subject.userId),
+        ...(current.logger ? {
+          log: (level, msg, ctx) => { void current.logger!.log({ level, msg, ctx }); },
+        } : {}),
       }, change);
     },
     onAccountConfirmed: async (accountKey) => {

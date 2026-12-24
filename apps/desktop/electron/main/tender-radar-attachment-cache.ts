@@ -43,6 +43,8 @@ export interface AttachmentCleanupResult {
   archiveBytes: number;
   failedCount: number;
   ok: boolean;
+  /** Non-sensitive failure code counts retained for diagnostics/retry (no paths/account plaintext). */
+  failureCodes?: Record<string, number>;
 }
 
 export interface AttachmentCleanupLog extends AttachmentCleanupResult {
@@ -209,22 +211,29 @@ export class TenderRadarAttachmentCache {
     try { return nodeFromBase64(result.content); } catch { return null; }
   }
 
-  private async deleteBytes(path: string, principal: AgentDataPrincipal): Promise<boolean> {
+  private async deleteBytesResult(path: string, principal: AgentDataPrincipal): Promise<{ ok: true } | { ok: false; code: string }> {
     try {
       const result = await this.agentData.delete('tender-radar', path, principal);
-      return result.ok || result.error.code === 'NOT_FOUND';
+      if (result.ok || result.error.code === 'NOT_FOUND') return { ok: true };
+      return { ok: false, code: result.error.code || 'DELETE_FAILED' };
     } catch {
-      return false;
+      return { ok: false, code: 'DELETE_FAILED' };
     }
   }
 
-  private async deletePathBestEffort(path: string, principal: AgentDataPrincipal): Promise<boolean> {
-    try {
-      const result = await this.agentData.delete('tender-radar', path, principal);
-      return result.ok || result.error.code === 'NOT_FOUND';
-    } catch {
-      return false;
-    }
+  private async deleteBytes(path: string, principal: AgentDataPrincipal): Promise<boolean> {
+    return (await this.deleteBytesResult(path, principal)).ok;
+  }
+
+  private async deletePathBestEffort(path: string, principal: AgentDataPrincipal): Promise<{ ok: true } | { ok: false; code: string }> {
+    return this.deleteBytesResult(path, principal);
+  }
+
+  private recordLog(accountKey: string, reason: string, result: AttachmentCleanupResult): AttachmentCleanupLog {
+    const log: AttachmentCleanupLog = { ...result, reason, at: this.now() };
+    this.cleanupLogs.set(accountKey, log);
+    try { this.onLog?.(log); } catch { /* logging must not break cleanup */ }
+    return log;
   }
 
   async readAttachment(
@@ -312,8 +321,21 @@ export class TenderRadarAttachmentCache {
     const accountKey = account.resolution.accountKey;
     const info = attachmentCacheVersionInfo(tender);
     const path = accountAttachmentPath(accountKey, tender.id, info.segment, attachmentId, name);
+    const existing = this.lifecycle.getAttachmentIndex(accountKey, tender.id, attachmentId, info.indexVersion);
+    const replacingPath = existing && existing.path !== path ? existing.path : undefined;
     const written = await this.agentData.write('tender-radar', path, nodeToBase64(bytes), principal);
     if (!written.ok) return { ok: false, error: written.error };
+    if (replacingPath) {
+      const oldRemoved = await this.deleteBytesResult(replacingPath, principal);
+      if (!oldRemoved.ok) {
+        // Roll back the new file; keep the old index row + bytes intact instead of leaving an orphan.
+        await this.deleteBytes(path, principal);
+        return {
+          ok: false,
+          error: { code: 'ATTACHMENT_OLD_COPY_DELETE_FAILED', message: '附件旧缓存删除失败，未覆盖索引' },
+        };
+      }
+    }
     const at = this.now();
     this.lifecycle.upsertAttachmentIndex(accountKey, {
       tenderId: tender.id,
@@ -402,10 +424,18 @@ export class TenderRadarAttachmentCache {
     reason: string,
     opts: { hints?: Map<string, TenderVersionHint> } = {},
   ): Promise<AttachmentCleanupResult> {
-    const rows = this.lifecycle.listAttachmentIndex(accountKey);
+    const rows = [...this.lifecycle.listAttachmentIndex(accountKey)];
     let removedCount = 0;
     let removedBytes = 0;
     let failedCount = 0;
+    const failureCodes: Record<string, number> = {};
+    const failedKeys = new Set<string>();
+    const rowKey = (row: RadarAttachmentIndexRow): string =>
+      `${row.tenderId}\u0000${row.attachmentId}\u0000${row.attachmentsVersion}`;
+    const noteFailure = (code: string): void => {
+      failedCount += 1;
+      failureCodes[code] = (failureCodes[code] ?? 0) + 1;
+    };
 
     const hints = new Map<string, TenderVersionHint>();
     for (const info of this.lifecycle.listTenderAttachmentVersionInfo(accountKey)) {
@@ -454,16 +484,25 @@ export class TenderRadarAttachmentCache {
       }
       return { activeBytes, archiveBytes, remainingBytes, count: rows.length };
     };
-    const removeRow = async (row: RadarAttachmentIndexRow): Promise<void> => {
+    const removeRow = async (row: RadarAttachmentIndexRow): Promise<boolean> => {
+      const key = rowKey(row);
+      if (failedKeys.has(key)) return false;
+      // Bytes first: only a confirmed delete (or NOT_FOUND) may remove the index row.
+      // On failure keep both row and bytes so the next cleanup/retry can still see them.
+      const deleted = await this.deleteBytesResult(row.path, principal);
+      if (!deleted.ok) {
+        failedKeys.add(key);
+        noteFailure(deleted.code);
+        return false;
+      }
       const index = rows.findIndex((entry) => entry.accountKey === row.accountKey && entry.tenderId === row.tenderId
         && entry.attachmentId === row.attachmentId && entry.attachmentsVersion === row.attachmentsVersion);
-      if (index < 0) return;
-      rows.splice(index, 1);
+      if (index >= 0) rows.splice(index, 1);
       this.lifecycle.deleteAttachmentIndex(accountKey, row.tenderId, row.attachmentId, row.attachmentsVersion);
-      const deleted = await this.deleteBytes(row.path, principal);
-      if (!deleted) failedCount += 1;
+      failedKeys.delete(key);
       removedCount += 1;
       removedBytes += row.sizeBytes;
+      return true;
     };
 
     // Rule 1: non-archived historical versions beyond KEEP (oldest first, superseded preferred).
@@ -481,7 +520,9 @@ export class TenderRadarAttachmentCache {
       if (historical.length <= this.oldVersionKeep) continue;
       historical.sort((a, b) => b.superseded - a.superseded || a.downloadedAt - b.downloadedAt || oldestAccess(a, b));
       const excess = historical.length - this.oldVersionKeep;
-      for (const victim of historical.slice(0, excess)) await removeRow(victim);
+      for (const victim of historical.slice(0, excess)) {
+        if (!(await removeRow(victim))) break;
+      }
     }
 
     const activeRowsOf = () => rows.filter((row) => row.archivedOwner === 0);
@@ -492,14 +533,14 @@ export class TenderRadarAttachmentCache {
     while (safety-- > 0) {
       const totalsNow = totals();
       if (totalsNow.activeBytes <= this.cacheMaxBytes && totalsNow.count <= this.maxFiles) break;
-      const active = activeRowsOf();
+      const active = activeRowsOf().filter((row) => !failedKeys.has(rowKey(row)));
       const nonCurrent = active.filter((row) => !isCurrent(row) || row.superseded === 1).sort(oldestAccess);
       let victim: RadarAttachmentIndexRow | undefined = nonCurrent[0];
       if (!victim && totalsNow.activeBytes > this.cacheMaxBytes) {
         victim = active.slice().sort(oldestAccess)[0];
       }
       if (!victim) break;
-      await removeRow(victim);
+      if (!(await removeRow(victim)) && !failedKeys.has(rowKey(victim))) break;
     }
 
     // Rule 3: archived lower-priority cleanup (historical/superseded first, then current).
@@ -510,7 +551,7 @@ export class TenderRadarAttachmentCache {
       const overTotal = totalsNow.remainingBytes > this.totalMaxBytes;
       const overFiles = totalsNow.count > this.maxFiles;
       if (!overArchive && !overTotal && !overFiles) break;
-      const archive = archiveRowsOf();
+      const archive = archiveRowsOf().filter((row) => !failedKeys.has(rowKey(row)));
       const nonCurrent = archive.filter((row) => !isCurrent(row) || row.superseded === 1).sort(oldestAccess);
       const victim = nonCurrent[0] ?? archive.slice().sort(oldestAccess)[0];
       if (!victim) break;
@@ -522,7 +563,7 @@ export class TenderRadarAttachmentCache {
     while (safety-- > 0) {
       const totalsNow = totals();
       if (totalsNow.remainingBytes <= this.totalMaxBytes && totalsNow.count <= this.maxFiles) break;
-      const sorted = rows.slice().sort((a, b) => {
+      const sorted = rows.filter((row) => !failedKeys.has(rowKey(row))).sort((a, b) => {
         const aHistoric = (!isCurrent(a) || a.superseded === 1) ? 0 : 1;
         const bHistoric = (!isCurrent(b) || b.superseded === 1) ? 0 : 1;
         return aHistoric - bHistoric || b.archivedOwner - a.archivedOwner || oldestAccess(a, b);
@@ -542,10 +583,9 @@ export class TenderRadarAttachmentCache {
       archiveBytes: final.archiveBytes,
       failedCount,
       ok: failedCount === 0,
+      ...(Object.keys(failureCodes).length ? { failureCodes } : {}),
     };
-    const log: AttachmentCleanupLog = { ...result, reason, at: this.now() };
-    this.cleanupLogs.set(accountKey, log);
-    try { this.onLog?.(log); } catch { /* logging must not break cleanup */ }
+    this.recordLog(accountKey, reason, result);
     return result;
   }
 
@@ -581,31 +621,93 @@ export class TenderRadarAttachmentCache {
     accountKey: string,
     tenderId: string,
     principal: AgentDataPrincipal,
-  ): Promise<{ ok: boolean; removedCount: number; removedBytes: number; failedCount: number }> {
+    reason = 'tender-removed',
+  ): Promise<{ ok: boolean; removedCount: number; removedBytes: number; failedCount: number; failureCodes?: Record<string, number> }> {
     const rows = this.lifecycle.listAttachmentIndex(accountKey, tenderId);
-    let removedBytes = 0;
+    const failureCodes: Record<string, number> = {};
     let failedCount = 0;
+    const noteFailure = (code: string): void => {
+      failedCount += 1;
+      failureCodes[code] = (failureCodes[code] ?? 0) + 1;
+    };
     for (const row of rows) {
-      removedBytes += row.sizeBytes;
-      if (!(await this.deleteBytes(row.path, principal))) failedCount += 1;
+      const deleted = await this.deleteBytesResult(row.path, principal);
+      if (!deleted.ok) noteFailure(deleted.code);
     }
     const tenderDir = `${accountAttachmentRoot(accountKey)}/${encodeURIComponent(tenderId)}`;
-    if (!(await this.deletePathBestEffort(tenderDir, principal))) failedCount += 1;
+    if (failedCount === 0) {
+      const dirResult = await this.deletePathBestEffort(tenderDir, principal);
+      if (!dirResult.ok) noteFailure(dirResult.code);
+    }
     const legacyTenderDir = `${LEGACY_ATTACHMENT_ROOT}/${encodeURIComponent(tenderId)}`;
-    // Best-effort legacy unowned path cleanup for the removed tender; another account cannot own it.
-    await this.deletePathBestEffort(legacyTenderDir, principal);
-    this.lifecycle.deleteTenderAttachmentIndex(accountKey, tenderId);
-    return { ok: failedCount === 0, removedCount: rows.length, removedBytes, failedCount };
+    if (failedCount === 0) {
+      // Best-effort legacy unowned path cleanup for the removed tender; another account cannot own it.
+      const legacyResult = await this.deletePathBestEffort(legacyTenderDir, principal);
+      if (!legacyResult.ok) noteFailure(legacyResult.code);
+    }
+    const totalBytes = rows.reduce((sum, row) => sum + row.sizeBytes, 0);
+    if (failedCount === 0) {
+      this.lifecycle.deleteTenderAttachmentIndex(accountKey, tenderId);
+      this.recordLog(accountKey, reason, {
+        removedCount: rows.length,
+        removedBytes: totalBytes,
+        remainingCount: 0,
+        remainingBytes: 0,
+        activeBytes: 0,
+        archiveBytes: 0,
+        failedCount: 0,
+        ok: true,
+      });
+      return { ok: true, removedCount: rows.length, removedBytes: totalBytes, failedCount: 0 };
+    }
+    // Keep every index row when any byte delete failed; retry will see NOT_FOUND for already-removed files.
+    const remaining = this.lifecycle.listAttachmentIndex(accountKey, tenderId);
+    const remainingBytes = remaining.reduce((sum, row) => sum + row.sizeBytes, 0);
+    this.recordLog(accountKey, reason, {
+      removedCount: 0,
+      removedBytes: 0,
+      remainingCount: remaining.length,
+      remainingBytes,
+      activeBytes: remaining.filter((row) => row.archivedOwner === 0).reduce((sum, row) => sum + row.sizeBytes, 0),
+      archiveBytes: remaining.filter((row) => row.archivedOwner === 1).reduce((sum, row) => sum + row.sizeBytes, 0),
+      failedCount,
+      ok: false,
+      failureCodes,
+    });
+    return { ok: false, removedCount: 0, removedBytes: 0, failedCount, failureCodes };
   }
 
   /** Delete one account's cached bytes + index rows (logout/switch/removed). */
-  async clearAccountAttachments(accountKey: string, principal: AgentDataPrincipal): Promise<void> {
-    this.lifecycle.deleteAccountAttachmentIndex(accountKey);
+  async clearAccountAttachments(accountKey: string, principal: AgentDataPrincipal, reason = 'logout'): Promise<void> {
+    const rows = this.lifecycle.listAttachmentIndex(accountKey);
+    const totalBytes = rows.reduce((sum, row) => sum + row.sizeBytes, 0);
     const root = accountAttachmentRoot(accountKey);
-    const result = await this.agentData.delete('tender-radar', root, principal);
-    if (!result.ok && result.error.code !== 'NOT_FOUND') {
-      throw Object.assign(new Error(result.error.message), { code: result.error.code });
+    const result = await this.deletePathBestEffort(root, principal);
+    if (!result.ok) {
+      this.recordLog(accountKey, reason, {
+        removedCount: 0,
+        removedBytes: 0,
+        remainingCount: rows.length,
+        remainingBytes: totalBytes,
+        activeBytes: rows.filter((row) => row.archivedOwner === 0).reduce((sum, row) => sum + row.sizeBytes, 0),
+        archiveBytes: rows.filter((row) => row.archivedOwner === 1).reduce((sum, row) => sum + row.sizeBytes, 0),
+        failedCount: 1,
+        ok: false,
+        failureCodes: { [result.code]: 1 },
+      });
+      throw Object.assign(new Error('agent-data account attachment cleanup failed'), { code: result.code });
     }
+    this.lifecycle.deleteAccountAttachmentIndex(accountKey);
+    this.recordLog(accountKey, reason, {
+      removedCount: rows.length,
+      removedBytes: totalBytes,
+      remainingCount: 0,
+      remainingBytes: 0,
+      activeBytes: 0,
+      archiveBytes: 0,
+      failedCount: 0,
+      ok: true,
+    });
   }
 
   /** Delete every unowned legacy path under `radar-cache/attachments/**`. */
@@ -647,8 +749,9 @@ export class TenderRadarAttachmentCache {
     accountKey: string,
     tenderId: string,
     principal: AgentDataPrincipal,
-  ): Promise<{ ok: boolean; removedCount: number; removedBytes: number; failedCount: number }> {
-    return this.clearTenderAttachments(accountKey, tenderId, principal);
+    reason = 'tender-removed',
+  ): Promise<{ ok: boolean; removedCount: number; removedBytes: number; failedCount: number; failureCodes?: Record<string, number> }> {
+    return this.clearTenderAttachments(accountKey, tenderId, principal, reason);
   }
 
   /** Existing legacy path helper kept for callers reading the current miss key. */

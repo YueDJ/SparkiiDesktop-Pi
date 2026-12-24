@@ -14,7 +14,10 @@ import {
   ATTACHMENT_ARCHIVE_MAX_BYTES, ATTACHMENT_CACHE_MAX_BYTES, ATTACHMENT_CACHE_MAX_FILES,
   ATTACHMENT_MAX_STORE_BYTES, ATTACHMENT_OLD_VERSION_KEEP, ATTACHMENT_TOTAL_MAX_BYTES,
   accountAttachmentPath, legacyAttachmentPath, TenderRadarAttachmentCache,
+  type AttachmentCleanupLog,
 } from '../electron/main/tender-radar-attachment-cache.js';
+import { readLocalAttachmentCopyBytes, readTeamAttachmentBytes } from '../agents/tender-radar/surface/attachment-cache.js';
+import type { Tender } from '@sparkii/connectors';
 import type { RadarAccountResolution } from '../electron/main/tender-radar-account.js';
 import type { Runtime } from '../electron/main/runtime.js';
 
@@ -60,13 +63,20 @@ function cacheFixture(base: string, initial: RadarAccountResolution = { state: '
   const { agentData } = agentDataFixture(base);
   let resolution = initial;
   let clock = 1000;
-  const lifecycle = new RadarLifecycleService({ dataDir: base, resolveAccount: () => resolution, now: () => clock });
+  const logs: AttachmentCleanupLog[] = [];
+  const cleanupErrors: Array<{ reason: string; code: string; count: number }> = [];
+  const lifecycle = new RadarLifecycleService({
+    dataDir: base, resolveAccount: () => resolution, now: () => clock,
+    onAttachmentCleanupError: (event) => cleanupErrors.push(event),
+  });
   lifecycles.push(lifecycle);
   const cache = new TenderRadarAttachmentCache({
-    agentData, lifecycle, resolveAccount: () => resolution, now: () => clock, ...quota,
+    agentData, lifecycle, resolveAccount: () => resolution, now: () => clock,
+    onLog: (log) => logs.push(log),
+    ...quota,
   });
   return {
-    agentData, lifecycle, cache,
+    agentData, lifecycle, cache, logs, cleanupErrors,
     setAccount(next: RadarAccountResolution) { resolution = next; },
     tick(value = 100) { clock += value; return clock; },
   };
@@ -125,6 +135,14 @@ describe('P1-5 attachment constants and index-driven read/write flow', () => {
     });
     expect(await fixture.cache.readAttachment(PRINCIPAL, { ...fallback, version: 4 }, 'a2', 'b.pdf'))
       .toMatchObject({ ok: true, hit: false, path: 'radar-cache/accounts/user-A/attachments/T-V/v4/a2.pdf' });
+    // B3: overwriting the fallback -1 PK deletes the old v3 bytes instead of leaving an orphan.
+    expect(await fixture.cache.writeAttachment(PRINCIPAL, { ...fallback, version: 4 }, 'a2', 'b.pdf', new Uint8Array([4, 4]))).toMatchObject({
+      ok: true, path: 'radar-cache/accounts/user-A/attachments/T-V/v4/a2.pdf',
+    });
+    expect(await fixture.agentData.read('tender-radar', 'radar-cache/accounts/user-A/attachments/T-V/v3/a2.pdf', PRINCIPAL))
+      .toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-V').map((row) => row.path))
+      .toEqual(['radar-cache/accounts/user-A/attachments/T-V/v4/a2.pdf']);
     fixture.lifecycle.close();
   });
 
@@ -180,11 +198,21 @@ describe('P1-5 attachment constants and index-driven read/write flow', () => {
     expect(hit).toMatchObject({ ok: true, data: { hit: true } });
     expect(decode((hit as { data: { bytes: string } }).data.bytes)).toEqual([4, 5, 6]);
 
+    // Long legacy names and missing/mistyped contentType must not break the old attachment path.
+    const longName = `${'a'.repeat(300)}.pdf`;
+    expect(await hub.invokeLocalAction(OWNER, 'tender-radar', 'attachment.read', {
+      tender: meta, attachmentId: 'a2', name: longName, contentType: 123,
+    })).toMatchObject({ ok: true, data: { hit: false } });
+    expect(await hub.invokeLocalAction(OWNER, 'tender-radar', 'attachment.store', {
+      tender: meta, attachmentId: 'a2', name: longName, bytes: b64(new Uint8Array([8, 8])),
+    })).toMatchObject({ ok: true, data: { stored: true } });
+    expect(lifecycle.getAttachmentIndex('user-A', 'T-1', 'a2', 0)).toMatchObject({ contentType: 'application/octet-stream' });
+
     const copies = await hub.invokeLocalAction(OWNER, 'tender-radar', 'attachment.copies', { tenderId: 'T-1' });
     expect(copies).toMatchObject({ ok: true });
     const copyRows = (copies as { data: { copies: Array<Record<string, unknown>> } }).data.copies;
-    expect(copyRows).toHaveLength(1);
-    expect(copyRows[0]).toMatchObject({ attachmentId: 'a1', attachmentsVersion: 0, superseded: 0, archivedOwner: 0 });
+    expect(copyRows).toHaveLength(2);
+    expect(copyRows.find((row) => row.attachmentId === 'a1')).toMatchObject({ attachmentsVersion: 0, superseded: 0, archivedOwner: 0 });
     expect(JSON.stringify(copies)).not.toContain('radar-cache');
     expect(JSON.stringify(copies)).not.toContain('accountKey');
 
@@ -200,8 +228,9 @@ describe('P1-5 attachment constants and index-driven read/write flow', () => {
       tender: { ...meta, archiveState: 'archived', attachments: [] },
     });
     const afterSync = await hub.invokeLocalAction(OWNER, 'tender-radar', 'attachment.copies', { tenderId: 'T-1' });
-    expect((afterSync as { data: { copies: Array<{ superseded: number; archivedOwner: number }> } }).data.copies[0])
-      .toMatchObject({ superseded: 1, archivedOwner: 1 });
+    for (const row of (afterSync as { data: { copies: Array<{ superseded: number; archivedOwner: number }> } }).data.copies) {
+      expect(row).toMatchObject({ superseded: 1, archivedOwner: 1 });
+    }
     const copyRead = await hub.invokeLocalAction(OWNER, 'tender-radar', 'attachment.read-copy', {
       tenderId: 'T-1', attachmentId: 'a1', attachmentsVersion: 0,
     });
@@ -496,5 +525,263 @@ describe('P1-5 legacy path ownership, unconfirmed and logout cleanup', () => {
       .toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
     expect(snapshots.size).toBe(0);
     fixture.lifecycle.close();
+  });
+});
+
+describe('P1-5 review fixes: failure retry, flags, last_access and surface request counts', () => {
+  async function seedRow(
+    fixture: ReturnType<typeof cacheFixture>,
+    opts: { tenderId: string; attachmentId: string; version: number; size: number; lastAccess: number; archived?: boolean; superseded?: boolean },
+  ) {
+    const path = accountAttachmentPath('user-A', opts.tenderId, `v${opts.version >= 0 ? opts.version : 1}`, opts.attachmentId, `${opts.attachmentId}.pdf`);
+    await fixture.agentData.write('tender-radar', path, b64(new Uint8Array(opts.size)), PRINCIPAL);
+    fixture.lifecycle.upsertAttachmentIndex('user-A', {
+      tenderId: opts.tenderId, attachmentId: opts.attachmentId, attachmentsVersion: opts.version, path,
+      name: `${opts.attachmentId}.pdf`, contentType: 'application/pdf', sizeBytes: opts.size,
+      downloadedAt: opts.lastAccess, lastAccessAt: opts.lastAccess, superseded: opts.superseded ? 1 : 0,
+      archivedOwner: opts.archived ? 1 : 0,
+    });
+    return path;
+  }
+
+  it('B2: logout account-change logs byte-delete failure and keeps the attachment index for retry', async () => {
+    const base = tempDir('radar-p1-5-account-change-fail-');
+    const fixture = cacheFixture(base);
+    fixture.lifecycle.upsertTenderFromList('user-A', { id: 'T-1', revision: 1, title: '商机', archiveState: 'active' });
+    expect(await fixture.cache.writeAttachment(PRINCIPAL, { id: 'T-1', version: 1, attachmentsVersion: 0, archiveState: 'active' }, 'a1', 'a1.pdf', new Uint8Array([1]))).toMatchObject({ ok: true });
+    const path = fixture.lifecycle.getAttachmentIndex('user-A', 'T-1', 'a1', 0)!.path;
+    const log = vi.fn();
+    vi.spyOn(fixture.agentData, 'delete').mockResolvedValueOnce({ ok: false, error: { code: 'DENIED', message: 'denied' } });
+    await handleRadarAccountChange({ lifecycle: fixture.lifecycle, attachments: fixture.cache, principal: PRINCIPAL, log }, {
+      reason: 'logout', previousAccountKey: 'user-A', state: 'local',
+    });
+    expect(log).toHaveBeenCalledWith('warn', 'radar_account_attachment_cleanup_failed', expect.objectContaining({ code: 'DENIED', count: 1 }));
+    // The lifecycle metadata cleanup must not wipe the retryable attachment index on byte failure.
+    expect(fixture.lifecycle.listAttachmentIndex('user-A')).toHaveLength(1);
+    expect(await fixture.agentData.read('tender-radar', path, PRINCIPAL)).toMatchObject({ ok: true });
+    expect(fixture.lifecycle.listTenders('user-A')).toEqual([]);
+    await handleRadarAccountChange({ lifecycle: fixture.lifecycle, attachments: fixture.cache, principal: PRINCIPAL, log }, {
+      reason: 'logout', previousAccountKey: 'user-A', state: 'local',
+    });
+    expect(fixture.lifecycle.listAttachmentIndex('user-A')).toEqual([]);
+    expect(await fixture.agentData.read('tender-radar', path, PRINCIPAL)).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+    fixture.lifecycle.close();
+  });
+
+  it('B2: cleanup keeps the row+bytes on delete failure, records failure code/count, and retry enforces caps', async () => {
+    const base = tempDir('radar-p1-5-cleanup-fail-');
+    const fixture = cacheFixture(base, { state: 'confirmed', accountKey: 'user-A' }, {
+      cacheMaxBytes: 50, archiveMaxBytes: 1000, totalMaxBytes: 1000, maxFiles: 10, oldVersionKeep: 99,
+    });
+    const path = await seedRow(fixture, { tenderId: 'T-1', attachmentId: 'a1', version: 0, size: 80, lastAccess: 10 });
+    vi.spyOn(fixture.agentData, 'delete').mockResolvedValueOnce({ ok: false, error: { code: 'DENIED', message: 'denied' } });
+    const failed = await fixture.cache.cleanupAccount('user-A', PRINCIPAL, 'failure');
+    expect(failed).toMatchObject({
+      ok: false, failedCount: 1, removedCount: 0, removedBytes: 0, remainingCount: 1, remainingBytes: 80,
+      failureCodes: { DENIED: 1 },
+    });
+    // Failure not tracked as removed; row + file still visible for retry and the log has code/count only.
+    expect(fixture.lifecycle.listAttachmentIndex('user-A')).toHaveLength(1);
+    expect(await fixture.agentData.read('tender-radar', path, PRINCIPAL)).toMatchObject({ ok: true });
+    expect(fixture.logs.at(-1)).toMatchObject({ reason: 'failure', failedCount: 1, failureCodes: { DENIED: 1 } });
+    expect(JSON.stringify(fixture.logs.at(-1))).not.toContain('radar-cache');
+    expect(JSON.stringify(fixture.logs.at(-1))).not.toContain('user-A');
+
+    const retry = await fixture.cache.cleanupAccount('user-A', PRINCIPAL, 'retry');
+    expect(retry).toMatchObject({ ok: true, failedCount: 0, removedCount: 1, removedBytes: 80, remainingCount: 0, remainingBytes: 0 });
+    expect(fixture.lifecycle.listAttachmentIndex('user-A')).toEqual([]);
+    expect(await fixture.agentData.read('tender-radar', path, PRINCIPAL)).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+    fixture.lifecycle.close();
+  });
+
+  it('B2: clearTenderAttachments/clearAccountAttachments keep index rows on delete failure and retry cleanly', async () => {
+    const base = tempDir('radar-p1-5-clear-fail-');
+    const fixture = cacheFixture(base);
+    await fixture.lifecycle.upsertTenderFromList('user-A', { id: 'T-1', revision: 1, title: '删除', archiveState: 'active' });
+    await fixture.lifecycle.upsertTenderFromList('user-A', { id: 'T-2', revision: 1, title: '保留', archiveState: 'active' });
+    expect(await fixture.cache.writeAttachment(PRINCIPAL, { id: 'T-1', version: 1, attachmentsVersion: 0, archiveState: 'active' }, 'a1', 'a1.pdf', new Uint8Array([1]))).toMatchObject({ ok: true });
+    expect(await fixture.cache.writeAttachment(PRINCIPAL, { id: 'T-1', version: 1, attachmentsVersion: 0, archiveState: 'active' }, 'a2', 'a2.pdf', new Uint8Array([2]))).toMatchObject({ ok: true });
+    expect(await fixture.cache.writeAttachment(PRINCIPAL, { id: 'T-2', version: 1, attachmentsVersion: 0, archiveState: 'active' }, 'c1', 'c1.pdf', new Uint8Array([3]))).toMatchObject({ ok: true });
+    const t1a1 = fixture.lifecycle.getAttachmentIndex('user-A', 'T-1', 'a1', 0)!.path;
+    const originalDelete = fixture.agentData.delete.bind(fixture.agentData);
+    const spy = vi.spyOn(fixture.agentData, 'delete').mockImplementation(async (agent, path, principal) => {
+      if (path === t1a1) return { ok: false, error: { code: 'EACCES', message: 'denied' } };
+      return originalDelete(agent, path, principal);
+    });
+    const failed = await fixture.cache.clearTenderAttachments('user-A', 'T-1', PRINCIPAL, 'deleted');
+    expect(failed).toMatchObject({ ok: false, removedCount: 0, removedBytes: 0, failedCount: 1, failureCodes: { EACCES: 1 } });
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-1')).toHaveLength(2);
+    expect(await fixture.agentData.read('tender-radar', t1a1, PRINCIPAL)).toMatchObject({ ok: true });
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-2')).toHaveLength(1);
+    expect(fixture.logs.at(-1)).toMatchObject({ reason: 'deleted', failedCount: 1, failureCodes: { EACCES: 1 } });
+    spy.mockRestore();
+    const retried = await fixture.cache.clearTenderAttachments('user-A', 'T-1', PRINCIPAL, 'deleted');
+    expect(retried).toMatchObject({ ok: true, removedCount: 2, removedBytes: 2, failedCount: 0 });
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-1')).toEqual([]);
+    expect(await fixture.agentData.read('tender-radar', t1a1, PRINCIPAL)).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-2')).toHaveLength(1);
+
+    // Account cleanup: delete root failure keeps index rows; retry clears A and leaves B untouched.
+    await fixture.agentData.write('tender-radar', accountAttachmentPath('user-B', 'T-B', 'v0', 'b1', 'b1.pdf'), b64(new Uint8Array([9])), PRINCIPAL);
+    fixture.lifecycle.upsertAttachmentIndex('user-B', {
+      tenderId: 'T-B', attachmentId: 'b1', attachmentsVersion: 0,
+      path: accountAttachmentPath('user-B', 'T-B', 'v0', 'b1', 'b1.pdf'), name: 'b1.pdf', contentType: 'application/pdf',
+      sizeBytes: 1, downloadedAt: 1, lastAccessAt: 1, superseded: 0, archivedOwner: 0,
+    });
+    vi.spyOn(fixture.agentData, 'delete').mockResolvedValueOnce({ ok: false, error: { code: 'DENIED', message: 'denied' } });
+    await expect(fixture.cache.clearAccountAttachments('user-A', PRINCIPAL, 'logout'))
+      .rejects.toMatchObject({ code: 'DENIED' });
+    expect(fixture.lifecycle.listAttachmentIndex('user-A').length).toBeGreaterThan(0);
+    expect(fixture.logs.at(-1)).toMatchObject({ reason: 'logout', failedCount: 1, failureCodes: { DENIED: 1 } });
+    await fixture.cache.clearAccountAttachments('user-A', PRINCIPAL, 'logout');
+    expect(fixture.lifecycle.listAttachmentIndex('user-A')).toEqual([]);
+    expect(fixture.lifecycle.listAttachmentIndex('user-B')).toHaveLength(1);
+    expect(await fixture.agentData.read('tender-radar', accountAttachmentPath('user-B', 'T-B', 'v0', 'b1', 'b1.pdf'), PRINCIPAL))
+      .toMatchObject({ ok: true });
+    fixture.lifecycle.close();
+  });
+
+  it('B2: deleted/excluded writeRemoved keeps index on hook delete failure and retries cleanly', async () => {
+    const base = tempDir('radar-p1-5-removed-fail-');
+    const fixture = cacheFixture(base);
+    fixture.lifecycle.upsertTenderFromList('user-A', { id: 'T-1', revision: 1, title: '删除', archiveState: 'active' });
+    expect(await fixture.cache.writeAttachment(PRINCIPAL, { id: 'T-1', version: 1, attachmentsVersion: 0, archiveState: 'active' }, 'a1', 'a1.pdf', new Uint8Array([1]))).toMatchObject({ ok: true });
+    const path = fixture.lifecycle.getAttachmentIndex('user-A', 'T-1', 'a1', 0)!.path;
+    fixture.lifecycle.setAttachmentCleanupHook((accountKey, tenderId, reason) =>
+      fixture.cache.clearTenderAttachments(accountKey, tenderId, PRINCIPAL, reason));
+    vi.spyOn(fixture.agentData, 'delete').mockResolvedValueOnce({ ok: false, error: { code: 'EACCES', message: 'denied' } });
+    expect(fixture.lifecycle.writeRemoved('user-A', { id: 'T-1', reason: 'deleted', revision: 2 })).toBe(true);
+    await fixture.lifecycle.whenAttachmentCleanupsSettled();
+    // writeRemoved must not pre-delete index rows; failed byte delete leaves row + file retryable.
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-1')).toHaveLength(1);
+    expect(await fixture.agentData.read('tender-radar', path, PRINCIPAL)).toMatchObject({ ok: true });
+    expect(fixture.logs.at(-1)).toMatchObject({ failedCount: 1, failureCodes: { EACCES: 1 } });
+    expect(fixture.cleanupErrors.at(-1)).toMatchObject({ reason: 'attachment-cleanup-failed', code: 'EACCES', count: 1 });
+    const retry = await fixture.cache.clearTenderAttachments('user-A', 'T-1', PRINCIPAL, 'deleted');
+    expect(retry).toMatchObject({ ok: true, failedCount: 0, removedCount: 1 });
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-1')).toEqual([]);
+    expect(await fixture.agentData.read('tender-radar', path, PRINCIPAL)).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+    fixture.lifecycle.close();
+  });
+
+  it('superseded only follows current attachments[] membership; version bumps keep historical rows un-superseded', async () => {
+    const base = tempDir('radar-p1-5-flags-');
+    const fixture = cacheFixture(base);
+    expect(await fixture.cache.writeAttachment(PRINCIPAL, { id: 'T-1', version: 3, attachmentsVersion: 0, archiveState: 'active' }, 'a1', 'a1.pdf', new Uint8Array([1]))).toMatchObject({ ok: true });
+    // Version bump + attachment still listed => old version row is historical, NOT "platform cleared".
+    fixture.lifecycle.upsertTenderFromDetail('user-A', {
+      id: 'T-1', revision: 2, version: 3, attachmentsVersion: 1, archiveState: 'archived', title: 'T1',
+      attachments: [{ id: 'a1', name: 'a1.pdf' }],
+    });
+    expect(fixture.lifecycle.getAttachmentIndex('user-A', 'T-1', 'a1', 0)).toMatchObject({ superseded: 0, archivedOwner: 1 });
+    expect(await fixture.cache.writeAttachment(PRINCIPAL, { id: 'T-1', version: 3, attachmentsVersion: 1, archiveState: 'archived' }, 'a1', 'a1.pdf', new Uint8Array([2]))).toMatchObject({ ok: true });
+    expect(fixture.lifecycle.getAttachmentIndex('user-A', 'T-1', 'a1', 0)).toMatchObject({ superseded: 0, archivedOwner: 1 });
+    expect(fixture.lifecycle.getAttachmentIndex('user-A', 'T-1', 'a1', 1)).toMatchObject({ superseded: 0, archivedOwner: 1 });
+    // Cleared attachments[] => both rows become superseded=1.
+    fixture.lifecycle.upsertTenderFromDetail('user-A', {
+      id: 'T-1', revision: 3, version: 3, attachmentsVersion: 2, archiveState: 'archived', title: 'T1', attachments: [],
+    });
+    expect(fixture.lifecycle.getAttachmentIndex('user-A', 'T-1', 'a1', 0)).toMatchObject({ superseded: 1, archivedOwner: 1 });
+    expect(fixture.lifecycle.getAttachmentIndex('user-A', 'T-1', 'a1', 1)).toMatchObject({ superseded: 1, archivedOwner: 1 });
+    fixture.lifecycle.close();
+  });
+
+  it('last_access_at updates on cache hit and local-copy read', async () => {
+    const base = tempDir('radar-p1-5-touch-');
+    const fixture = cacheFixture(base);
+    const tender = { id: 'T-1', version: 1, attachmentsVersion: 0, archiveState: 'active' };
+    expect(await fixture.cache.writeAttachment(PRINCIPAL, tender, 'a1', 'a1.pdf', new Uint8Array([1]))).toMatchObject({ ok: true });
+    expect(fixture.lifecycle.getAttachmentIndex('user-A', 'T-1', 'a1', 0)!.lastAccessAt).toBe(1000);
+    fixture.tick(100);
+    expect(await fixture.cache.readAttachment(PRINCIPAL, tender, 'a1', 'a1.pdf')).toMatchObject({ ok: true, hit: true });
+    expect(fixture.lifecycle.getAttachmentIndex('user-A', 'T-1', 'a1', 0)!.lastAccessAt).toBe(1100);
+    fixture.tick(100);
+    expect(await fixture.cache.readLocalCopy(PRINCIPAL, 'T-1', 'a1', 0)).toMatchObject({ ok: true, hit: true });
+    expect(fixture.lifecycle.getAttachmentIndex('user-A', 'T-1', 'a1', 0)!.lastAccessAt).toBe(1200);
+    fixture.lifecycle.close();
+  });
+
+  it('B4: surface reader counts network requests for version bump (same bytes) and zero requests for archived local copies', async () => {
+    const base = tempDir('radar-p1-5-reader-');
+    const { audit, storage, agentData } = agentDataFixture(base);
+    const resolution: RadarAccountResolution = { state: 'confirmed', accountKey: 'user-A' };
+    let clock = 1000;
+    const lifecycle = new RadarLifecycleService({ dataDir: base, resolveAccount: () => resolution, now: () => clock });
+    lifecycles.push(lifecycle);
+    const cache = new TenderRadarAttachmentCache({ agentData, lifecycle, resolveAccount: () => resolution, now: () => clock });
+    const sessions = new AgentDataSessionRegistry();
+    sessions.register('session-1', 'user-1');
+    const runtime = {
+      dataDir: base, audit, subject: { userId: 'user-1' }, agentData, agentDataSessions: sessions,
+      chatSessions: new Map(), executor: { register: vi.fn() },
+      platform: { resolveAccount: () => resolution, knowledgeConnection: () => null },
+      radarLifecycle: lifecycle, radarAttachments: cache, radarSnapshots: new TenderRadarViewSnapshots(),
+    } as unknown as Runtime;
+    const hub = new ExternalServiceHub({
+      dataDir: base, audit, safeStorage: storage, fetchImpl: vi.fn(async () => rawJson({ code: 404 }, 404)) as unknown as typeof fetch,
+    });
+    registerTenderRadarExternalService(hub, runtime);
+    const localAction = async (_service: string, action: string, args?: Record<string, unknown>) => {
+      const result = await hub.invokeLocalAction(OWNER, 'tender-radar', action, args ?? {});
+      if (result.ok) return { ok: true, data: result.data };
+      return { ok: false, error: result.error };
+    };
+    const itemV0 = {
+      id: 'T-1', version: 3, attachmentsVersion: 0, archiveState: 'active',
+      attachments: [{ id: 'a1', name: 'a1.pdf', contentType: 'application/pdf' }],
+    } as unknown as Tender;
+    const sameBytes = new Uint8Array([1, 2, 3]);
+    let networkCalls = 0;
+    const getNetworkBytes = async () => { networkCalls += 1; return sameBytes; };
+    const readV0 = () => readTeamAttachmentBytes({
+      item: itemV0, attachmentId: 'a1',
+      file: { name: 'a1.pdf', contentType: 'application/pdf' },
+      localAction, legacyPath: 'unused', getNetworkBytes,
+    });
+    const first = await readV0();
+    expect(first.bytes).toEqual(sameBytes);
+    expect(networkCalls).toBe(1);
+    const pathV0 = accountAttachmentPath('user-A', 'T-1', 'v0', 'a1', 'a1.pdf');
+    expect(await agentData.read('tender-radar', pathV0, PRINCIPAL)).toMatchObject({ ok: true });
+    expect(lifecycle.getAttachmentIndex('user-A', 'T-1', 'a1', 0)).toMatchObject({ path: pathV0 });
+    const lastAccess0 = lifecycle.getAttachmentIndex('user-A', 'T-1', 'a1', 0)!.lastAccessAt;
+    clock += 100;
+    const second = await readV0();
+    expect(second.bytes).toEqual(sameBytes);
+    expect(networkCalls).toBe(1); // v0 hit: zero network
+    expect(lifecycle.getAttachmentIndex('user-A', 'T-1', 'a1', 0)!.lastAccessAt).toBeGreaterThan(lastAccess0);
+
+    // Bump to v1 with the SAME bytes: must fetch network once and store v1; v0 row stays but is not current hit.
+    const itemV1 = { ...itemV0, attachmentsVersion: 1 } as unknown as Tender;
+    const readV1 = () => readTeamAttachmentBytes({
+      item: itemV1, attachmentId: 'a1',
+      file: { name: 'a1.pdf', contentType: 'application/pdf' },
+      localAction, legacyPath: 'unused', getNetworkBytes,
+    });
+    const bumped = await readV1();
+    expect(bumped.bytes).toEqual(sameBytes);
+    expect(networkCalls).toBe(2);
+    const pathV1 = accountAttachmentPath('user-A', 'T-1', 'v1', 'a1', 'a1.pdf');
+    expect(await agentData.read('tender-radar', pathV1, PRINCIPAL)).toMatchObject({ ok: true });
+    expect(lifecycle.listAttachmentIndex('user-A', 'T-1').map((row) => [row.attachmentsVersion, row.path]).sort((a, b) => Number(a[0]) - Number(b[0])))
+      .toEqual([[0, pathV0], [1, pathV1]]);
+    const third = await readV1();
+    expect(third.bytes).toEqual(sameBytes);
+    expect(networkCalls).toBe(2); // v1 hit, old v0 not reused as current key either
+
+    // Archived cleared copy: open + save simulations read local copy only, network request count stays flat.
+    const archived = { id: 'T-ARC', version: 2, attachmentsVersion: 4, archiveState: 'archived' };
+    expect(await cache.writeAttachment(PRINCIPAL, archived, 'old', 'old.pdf', new Uint8Array([7, 8]))).toMatchObject({ ok: true });
+    await cache.syncTenderMetadata(PRINCIPAL, { ...archived, attachments: [] });
+    const copy = cache.listTenderCopies('user-A', 'T-ARC')[0]!;
+    expect(copy.superseded).toBe(1);
+    const copyRef = { attachmentId: copy.attachmentId, attachmentsVersion: copy.attachmentsVersion, name: copy.name, contentType: copy.contentType };
+    const callsBeforeCopy = networkCalls;
+    const opened = await readLocalAttachmentCopyBytes({ tenderId: 'T-ARC', copy: copyRef, localAction });
+    const saved = await readLocalAttachmentCopyBytes({ tenderId: 'T-ARC', copy: copyRef, localAction });
+    expect(opened.bytes).toEqual(new Uint8Array([7, 8]));
+    expect(saved.bytes).toEqual(new Uint8Array([7, 8]));
+    expect(networkCalls).toBe(callsBeforeCopy); // open + save: 0 network requests
+    lifecycle.close();
   });
 });

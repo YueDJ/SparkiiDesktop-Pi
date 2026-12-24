@@ -5,6 +5,7 @@ import type { AnalysisTaskView } from '../analysis-task-store.js';
 import { Icon } from './icons.js';
 import { PrivacyBadge } from './radar-list.js';
 import { ConfirmModal, Layer } from './radar-forms.js';
+import { DecisionCard } from '../../../../shared/feedback/index.js';
 import { DocumentPreview, formatFileSize, kindLabel, previewKindOf, type PreviewKind } from './document-preview.js';
 import {
   GENERATE_CONFIRM_NOTE, analysisTiming, attachmentLabels, bandLabel, buildChangeFeed, claimDisplay, dailyQuotaBlocked, dailyQuotaBlockedReason, dailyQuotaLine, deadlineState, decisionOf, describeBasis, dimensionLabel, documentGroups, evidenceBasis, factStripOf, factsOf, followersOf, formatWhen,
@@ -389,7 +390,7 @@ function AttachmentRow({ label, name, size, meta, kind, local, reading, highligh
     </div>
   </div>;
 }
-export function RadarDetail({ item, items, notes, analysis, progress, task, generating, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail, onRetryHydrate, bidSlot, quota, bidImported, attachmentWarning, onDismissAttachmentWarning }: {
+export function RadarDetail({ item, items, notes, analysis, progress, task, generating, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail, onRetryHydrate, bidSlot, quota, bidImported, attachmentWarning, attachmentCacheRevision, onDismissAttachmentWarning }: {
   item: Opportunity; items: Opportunity[]; notes: PersonalNote[]; analysis: Analysis | null; progress: AnalysisProgress | null;
   /** Store-driven task view (hydrating/reconnecting/terminal). `progress` stays for legacy callers/tests. */
   task?: AnalysisTaskView | null;
@@ -417,6 +418,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   bidImported?: { imported: boolean; projectName?: string } | null;
   /** Main-reported attachment cleanup warning (persistent until dismissed). */
   attachmentWarning?: string | null;
+  attachmentCacheRevision?: number;
   onDismissAttachmentWarning?(): void;
 }) {
   const [tab, setTab] = useState<DetailTab>('team');
@@ -448,6 +450,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   /** Which attachment row is fetching bytes; the row shows progress and its actions stay disabled. */
   const [fileBusyId, setFileBusyId] = useState<string | null>(null);
   const [localCopies, setLocalCopies] = useState<AttachmentCopy[]>([]);
+  const [copiesLoaded, setCopiesLoaded] = useState(false);
   const [fileWarning, setFileWarning] = useState<string | null>(null);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   /** 原文段头的「查看附件」落到附件 tab：切过去并高亮那一行（同一组件内，不发新请求）。 */
@@ -493,18 +496,23 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   useLayoutEffect(() => {
     if (resetItemIdRef.current === item.id) return;
     resetItemIdRef.current = item.id;
-    setTab('team'); setDocument(null); setTimeline([]); setCases([]); setCasesTotal(undefined); setCasesLoad('idle'); setCasesHasMore(false); setCasesCursor(undefined); setCasesLoadingMore(false); setCasesMoreError(null); setCasesMoreNote(null); setDraft(''); setAnchor(''); setEditing(null); setContact(null); setContactError(null); setPreview(null); setFeedbackSent(null); setHighlightAttachment(null); setFocusAnchor(null); setLocalCopies([]); setFileWarning(null); setAttachmentError(null); onError(null);
+    setTab('team'); setDocument(null); setTimeline([]); setCases([]); setCasesTotal(undefined); setCasesLoad('idle'); setCasesHasMore(false); setCasesCursor(undefined); setCasesLoadingMore(false); setCasesMoreError(null); setCasesMoreNote(null); setDraft(''); setAnchor(''); setEditing(null); setContact(null); setContactError(null); setPreview(null); setFeedbackSent(null); setHighlightAttachment(null); setFocusAnchor(null); setLocalCopies([]); setCopiesLoaded(false); setFileWarning(null); setAttachmentError(null); onError(null);
   }, [item.id, onError]);
   const attachmentVersionDep = !isPrivate(item) ? item.attachmentsVersion : undefined;
   const archiveStateDep = !isPrivate(item) ? item.archiveState : undefined;
   useEffect(() => {
-    if (isPrivate(item) || !actions.listAttachmentCopies) { setLocalCopies([]); return undefined; }
+    if (isPrivate(item) || !actions.listAttachmentCopies) {
+      setLocalCopies([]);
+      setCopiesLoaded(true);
+      return undefined;
+    }
     let alive = true;
+    setCopiesLoaded(false);
     actions.listAttachmentCopies(item)
-      .then((copies) => { if (alive) setLocalCopies(copies); })
-      .catch(() => { if (alive) setLocalCopies([]); });
+      .then((copies) => { if (alive) { setLocalCopies(copies); setCopiesLoaded(true); } })
+      .catch(() => { if (alive) { setLocalCopies([]); setCopiesLoaded(true); } });
     return () => { alive = false; };
-  }, [item.id, tab, attachmentVersionDep, archiveStateDep]);
+  }, [item.id, attachmentVersionDep, archiveStateDep, attachmentCacheRevision]);
   useEffect(() => {
     if (!localContactAvailable) return;
     let alive = true;
@@ -801,14 +809,20 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
           : <DocumentBody document={document} attachments={attachments} focusAnchor={focusAnchor} onShowAttachment={(attachmentId) => { setHighlightAttachment(attachmentId); setFocusAnchor(null); setTab('attachments'); }} />}</div> : null}
       {tab === 'attachments' ? <div role="tabpanel" id="radar-panel-attachments" aria-labelledby="radar-tab-attachments">
         {archivedItem ? <p className="attach-hint" data-testid="attachment-archived-status">已归档 · 附件只读；平台清空或替换后，本机已下载副本仍可查看。</p> : null}
-        {attachmentWarning || fileWarning ? <div className="state-banner error" role="alert" data-testid="attachment-warning">
-          <span>{attachmentWarning || fileWarning}</span>
-          <button className="btn small" onClick={() => { setFileWarning(null); onDismissAttachmentWarning?.(); }}>关闭</button>
-        </div> : null}
-        {attachmentError ? <div className="state-banner error" role="alert" data-testid="attachment-error">
-          <span>{attachmentError}</span>
-          <button className="btn small" onClick={() => setAttachmentError(null)}>关闭</button>
-        </div> : null}
+        {attachmentWarning || fileWarning ? <DecisionCard
+          title="附件缓存清理失败"
+          detail={attachmentWarning || fileWarning || ''}
+          tone="error"
+          testId="attachment-warning"
+          actions={<button type="button" onClick={() => { setFileWarning(null); onDismissAttachmentWarning?.(); }}>关闭</button>}
+        /> : null}
+        {attachmentError ? <DecisionCard
+          title="附件读取失败"
+          detail={attachmentError}
+          tone="error"
+          testId="attachment-error"
+          actions={<button type="button" onClick={() => setAttachmentError(null)}>关闭</button>}
+        /> : null}
         {attachments.length || historicalCopies.length ? <section className="attach-list">
           <p className="attach-hint">{privateItem ? '文件已随商机保存到本机；可直接打开，无需先下载。' : '团队附件按当前内容版本缓存在本机（小于 2 MB）；平台更新或归档后会重新读取。'}</p>
           {attachments.map((file, index) => {
@@ -845,7 +859,9 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
             })}
           </section> : null}
         </section> : <div className="empty-state" data-testid="attachments-empty"><span className="empty-icon"><Icon name="paperclip" /></span>{privateItem ? <h3>还没有本地附件</h3> : archivedItem
-          ? <><h3>平台未提供该附件（已清空或已替换）</h3><p className="muted">不是网络错误：平台已清空或替换了附件，本机也没有此前下载的副本。</p></>
+          ? (!copiesLoaded
+            ? <><h3>正在读取本机附件副本…</h3><p className="muted">正在确认本机是否保留了此前下载的副本。</p></>
+            : <><h3>平台未提供该附件（已清空或已替换）</h3><p className="muted">不是网络错误：平台已清空或替换了附件，本机也没有此前下载的副本。</p></>)
           : <><h3>平台侧还没有这条商机的标书文件</h3><p className="muted">不是加载失败：平台没有为这条商机提供附件。</p></>}</div>}
       </div> : null}
       {tab === 'timeline' ? <div role="tabpanel" id="radar-panel-timeline" aria-labelledby="radar-tab-timeline"><section>{privateItem ? item.timeline.length ? <Timeline items={item.timeline} /> : <div className="empty-state"><h3>还没有本地时间线</h3></div> : null}</section></div> : null}

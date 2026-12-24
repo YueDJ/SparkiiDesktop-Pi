@@ -83,6 +83,8 @@ export interface RadarLifecycleServiceOptions {
   dataDir: string;
   resolveAccount?: () => RadarAccountResolution;
   now?: () => number;
+  /** Non-sensitive diagnostics for attachment cleanup failures (code/count only). */
+  onAttachmentCleanupError?: (event: { reason: string; code: string; count: number }) => void;
 }
 
 export interface RadarTenderAttachmentVersionInfo {
@@ -113,13 +115,19 @@ export class RadarLifecycleService {
   private readonly resolveAccount: () => RadarAccountResolution;
   private readonly now: () => number;
   private readonly listeners = new Set<(event: RadarCacheChangedEvent) => void>();
-  private attachmentCleanupHook?: (accountKey: string, tenderId: string, reason: string) => void | Promise<void>;
+  private readonly onAttachmentCleanupError?: (event: { reason: string; code: string; count: number }) => void;
+  private attachmentCleanupHook?: (
+    accountKey: string,
+    tenderId: string,
+    reason: string,
+  ) => void | Promise<void | { ok: boolean; failedCount?: number; failureCodes?: Record<string, number> }>;
   private readonly pendingAttachmentCleanups = new Set<Promise<void>>();
 
   constructor(options: RadarLifecycleServiceOptions) {
     this.database = createRadarLifecycleDatabase(options.dataDir);
     this.resolveAccount = options.resolveAccount ?? (() => ({ state: 'local', accountKey: 'local' }));
     this.now = options.now ?? (() => Date.now());
+    this.onAttachmentCleanupError = options.onAttachmentCleanupError;
   }
 
   schemaVersion(): number | undefined {
@@ -147,7 +155,13 @@ export class RadarLifecycleService {
   }
 
   /** Main-process byte cleanup hook for `deleted`/`excluded` removed rows (design §3.4 / §7.2). */
-  setAttachmentCleanupHook(hook: (accountKey: string, tenderId: string, reason: string) => void | Promise<void>): void {
+  setAttachmentCleanupHook(
+    hook: (
+      accountKey: string,
+      tenderId: string,
+      reason: string,
+    ) => void | Promise<void | { ok: boolean; failedCount?: number; failureCodes?: Record<string, number> }>,
+  ): void {
     this.attachmentCleanupHook = hook;
   }
 
@@ -440,15 +454,31 @@ export class RadarLifecycleService {
     `).run(accountKey, entry.id, entry.reason, entry.revision, lastTitle, this.now());
     if (!info.changes) return false;
     if (entry.reason === 'deleted' || entry.reason === 'excluded') {
-      this.database.prepare('DELETE FROM radar_attachment_cache WHERE account_key = ? AND tender_id = ?').run(accountKey, entry.id);
+      // Bytes + index cleanup is owned by the attachment cache hook; never pre-delete index rows
+      // here (a failed byte delete must keep the row visible for retry).
       const hook = this.attachmentCleanupHook;
       if (hook) {
-        let task: Promise<void>;
-        try {
-          task = Promise.resolve(hook(accountKey, entry.id, entry.reason)).catch(() => undefined);
-        } catch {
-          task = Promise.resolve();
-        }
+        const task = (async () => {
+          try {
+            const outcome = await hook(accountKey, entry.id, entry.reason);
+            if (outcome && typeof outcome === 'object' && outcome.ok === false) {
+              const codes = outcome.failureCodes ?? {};
+              const firstCode = Object.keys(codes)[0] ?? 'ATTACHMENT_DELETE_FAILED';
+              this.onAttachmentCleanupError?.({
+                reason: 'attachment-cleanup-failed',
+                code: firstCode,
+                count: outcome.failedCount ?? 1,
+              });
+            }
+          } catch (error) {
+            const code = (error as { code?: unknown })?.code;
+            this.onAttachmentCleanupError?.({
+              reason: 'attachment-cleanup-failed',
+              code: typeof code === 'string' && code ? code : 'ATTACHMENT_CLEANUP_FAILED',
+              count: 1,
+            });
+          }
+        })();
         this.pendingAttachmentCleanups.add(task);
         void task.finally(() => { this.pendingAttachmentCleanups.delete(task); });
       }
@@ -630,8 +660,6 @@ export class RadarLifecycleService {
   ): { updated: number; superseded: number; archived: number } {
     const rows = this.listAttachmentIndex(accountKey, tenderId);
     if (!rows.length) return { updated: 0, superseded: 0, archived: 0 };
-    const hasAttachmentsVersion = typeof input.attachmentsVersion === 'number' && Number.isFinite(input.attachmentsVersion);
-    const fallbackVersion = typeof input.version === 'number' && Number.isFinite(input.version) ? input.version : 0;
     const listed = input.attachments ? new Set(input.attachments) : undefined;
     let updated = 0;
     for (const row of rows) {
@@ -639,10 +667,10 @@ export class RadarLifecycleService {
       if (input.archiveState === 'archived') patch.archivedOwner = 1;
       else if (input.archiveState === 'active') patch.archivedOwner = 0;
       if (listed) {
-        const versionMatches = hasAttachmentsVersion
-          ? row.attachmentsVersion === input.attachmentsVersion
-          : row.attachmentsVersion === -1 && this.attachmentPathTreeMatchesFallback(row.path, tenderId, fallbackVersion);
-        patch.superseded = listed.has(row.attachmentId) && versionMatches ? 0 : 1;
+        // superseded means the platform's current attachments[] no longer lists this attachment.
+        // A historical attachmentsVersion is expressed by the row version/path, not by this flag
+        // (otherwise a parse-completion version bump would show misleading "平台已清空" copy).
+        patch.superseded = listed.has(row.attachmentId) ? 0 : 1;
       }
       if (patch.superseded !== undefined || patch.archivedOwner !== undefined) {
         this.updateAttachmentFlags(accountKey, row, patch);
@@ -655,12 +683,6 @@ export class RadarLifecycleService {
       superseded: after.filter((row) => row.superseded === 1).length,
       archived: after.filter((row) => row.archivedOwner === 1).length,
     };
-  }
-
-  private attachmentPathTreeMatchesFallback(path: string, tenderId: string, version: number): boolean {
-    const escapedTender = encodeURIComponent(tenderId);
-    return path.includes(`/attachments/${escapedTender}/v${version}/`)
-      || path.includes(`/attachments/${tenderId}/v${version}/`);
   }
 
   /** Raw cached tender version info (readable even while rebuilding/hidden). */
@@ -691,12 +713,15 @@ export class RadarLifecycleService {
   }
 
   /** Logout / account switch: clear every rebuildable cloud metadata row for one account. */
-  clearAccountCloudCache(accountKey: string): void {
+  clearAccountCloudCache(accountKey: string, opts: { includeAttachmentIndex?: boolean } = {}): void {
+    const includeAttachmentIndex = opts.includeAttachmentIndex !== false;
     const run = this.database.transaction(() => {
       this.database.prepare('DELETE FROM radar_tender WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_tender_removed WHERE account_key = ?').run(accountKey);
-      this.database.prepare('DELETE FROM radar_attachment_cache WHERE account_key = ?').run(accountKey);
+      if (includeAttachmentIndex) {
+        this.database.prepare('DELETE FROM radar_attachment_cache WHERE account_key = ?').run(accountKey);
+      }
       this.database.prepare('DELETE FROM radar_sync_state WHERE account_key = ?').run(accountKey);
     });
     run();
@@ -731,9 +756,13 @@ export class RadarLifecycleService {
   }
 
   /** Account switch cleanup (no-op for unconfirmed). */
-  handleAccountChange(previousAccountKey: string | undefined, nextAccountKey: string | undefined): void {
+  handleAccountChange(
+    previousAccountKey: string | undefined,
+    nextAccountKey: string | undefined,
+    opts: { includeAttachmentIndex?: boolean } = {},
+  ): void {
     if (previousAccountKey && previousAccountKey !== nextAccountKey) {
-      this.clearAccountCloudCache(previousAccountKey);
+      this.clearAccountCloudCache(previousAccountKey, opts);
     }
     this.emitCacheChanged({ reason: 'account-changed' });
   }

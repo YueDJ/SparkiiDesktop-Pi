@@ -160,10 +160,13 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
       const parseAttachmentMeta = (): { tender: NonNullable<ReturnType<typeof parseTenderMeta>>; attachmentId: string; name: string; contentType: string } | null => {
         const tender = parseTenderMeta(args.tender);
         const attachmentId = args.attachmentId;
-        const name = args.name;
-        const contentType = args.contentType === undefined ? 'application/octet-stream' : args.contentType;
-        if (!tender || !safeLocalId(attachmentId) || typeof name !== 'string' || !name || name.length > 255) return null;
-        if (typeof contentType !== 'string' || !contentType || contentType.length > 120) return null;
+        const rawName = typeof args.name === 'string' ? args.name.trim() : '';
+        const rawContentType = typeof args.contentType === 'string' ? args.contentType.trim() : '';
+        if (!tender || !safeLocalId(attachmentId) || !rawName) return null;
+        // Long legacy names keep their tail (extension) instead of failing the whole read/store path.
+        const name = rawName.length > 255 ? rawName.slice(-255) : rawName;
+        // Old/abnormal responses may omit or mistype contentType; fall back instead of rejecting.
+        const contentType = rawContentType ? rawContentType.slice(0, 120) : 'application/octet-stream';
         return { tender, attachmentId, name, contentType };
       };
       const accountKey = resolution.accountKey;
@@ -252,7 +255,7 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
       if (action === 'attachment.clear-tender') {
         const tenderId = args.tenderId;
         if (!safeLocalId(tenderId)) return fail('INVALID_ARGS', 'invalid attachment clear request');
-        const result = await rt.radarAttachments.clearTenderAttachments(accountKey, tenderId, principal);
+        const result = await rt.radarAttachments.clearTenderAttachments(accountKey, tenderId, principal, 'attachment-clear');
         return { ok: true, data: result };
       }
       return fail('LOCAL_ACTION_NOT_FOUND', 'unknown attachment action');
