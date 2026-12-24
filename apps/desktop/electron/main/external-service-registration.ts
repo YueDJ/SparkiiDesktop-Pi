@@ -522,7 +522,7 @@ export function registerTenderRadarExternalService(hub: ExternalServiceHub, rt: 
     credentialRequired: true,
     tools: [...TENDER_RADAR_TOOL_DECLARATIONS],
     ...(localExecutor ? { localExecutor } : {}),
-    ...(rt.agentData && rt.agentDataSessions ? { localAction: createTenderRadarLocalActions(rt, snapshots), quietLocalActions: ['view.snapshot', 'view.clear'] } : {}),
+    ...(rt.agentData && rt.agentDataSessions ? { localAction: createTenderRadarLocalActions(rt, snapshots), quietLocalActions: ['view.snapshot', 'view.clear', 'attachment.sync'] } : {}),
     remoteExecutor: tenderRadarRemoteExecutor(rt),
     rendererAction: tenderRadarRendererAction(rt),
     configRole: 'admin',
