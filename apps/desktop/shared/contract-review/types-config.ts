@@ -361,6 +361,8 @@ export interface ContractExportResult {
   kind?: ContractExportKind;
   fileName?: string;
   targetPath?: string;
+  /** W5 最小 additive：未能自动应用的已采纳建议等导出警告（面板常驻提示）。 */
+  warnings?: string[];
   error?: { code: string; message: string; retryable?: boolean };
 }
 

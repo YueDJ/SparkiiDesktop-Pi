@@ -1,5 +1,7 @@
 import {
   TenderRadarError,
+  isValidIdempotencyKey,
+  isValidIfMatch,
   type Analysis,
   type AnalysisExport,
   type AnalysisFeedback,
@@ -19,6 +21,8 @@ import {
   type SimilarCasesResult,
   type SourceHealth,
   type TenderClaim,
+  type TenderDelta,
+  type TenderDeltaQuery,
   type TenderDetail,
   type TenderDocument,
   type TenderFollowUp,
@@ -40,7 +44,7 @@ import {
 } from './types.js';
 import { containsContactData } from './redaction.js';
 import {
-  normalizeDocument, normalizeSimilarCases, normalizeSimilarCasesPage, normalizeTender, normalizeTimeline, normalizeUsage,
+  normalizeCurrentUser, normalizeDocument, normalizeSimilarCases, normalizeSimilarCasesPage, normalizeTender, normalizeTenderDelta, normalizeTimeline, normalizeUsage,
 } from './normalize.js';
 
 export * from './types.js';
@@ -60,7 +64,10 @@ export interface TenderRadarClientOptions {
 
 const ERROR_CODES: ReadonlySet<string> = new Set<TenderRadarErrorCode>([
   'VALIDATION_ERROR', 'AUTHENTICATION_REQUIRED', 'FORBIDDEN', 'NOT_FOUND',
-  'CONFLICT', 'ANALYSIS_ALREADY_COMPLETE', 'QUOTA_EXCEEDED', 'RATE_LIMITED',
+  'CONFLICT', 'REVISION_CONFLICT', 'TENDER_ARCHIVED', 'TENDER_DELETED',
+  'PRECONDITION_REQUIRED', 'SYNC_TOKEN_INVALID', 'IDEMPOTENCY_CONFLICT',
+  'RESULT_NOT_EXPORTABLE', 'ACCESS_DISABLED', 'CLIENT_UPGRADE_REQUIRED',
+  'ANALYSIS_ALREADY_COMPLETE', 'QUOTA_EXCEEDED', 'RATE_LIMITED',
   'SOURCE_UNAVAILABLE', 'SERVICE_UNAVAILABLE', 'TRANSPORT_ERROR', 'CANCELLED',
   'INTERNAL_ERROR',
 ]);
@@ -78,6 +85,7 @@ const HTTP_ERROR_MAP: Readonly<Record<number, TenderRadarErrorCode>> = {
   404: 'NOT_FOUND',
   409: 'CONFLICT',
   422: 'VALIDATION_ERROR',
+  428: 'PRECONDITION_REQUIRED',
   429: 'RATE_LIMITED',
   500: 'INTERNAL_ERROR',
   502: 'SERVICE_UNAVAILABLE',
@@ -176,11 +184,13 @@ function mappedError(status: number, data: unknown, headers: Readonly<Record<str
     : HTTP_ERROR_MAP[status] ?? 'INTERNAL_ERROR';
   const message = nested.message ?? payload.message ?? `招标雷达请求失败（HTTP ${status}）`;
   const retryAfter = Number(header(headers, 'retry-after'));
+  const hasCurrent = Object.prototype.hasOwnProperty.call(nested, 'current') && nested.current !== null && nested.current !== undefined;
   return new TenderRadarError(code, String(message), {
     status,
     requestId: header(headers, 'x-request-id'),
     retryable: status === 429 || status >= 500,
     retryAfterMs: Number.isFinite(retryAfter) && retryAfter >= 0 ? retryAfter * 1000 : undefined,
+    ...(hasCurrent ? { current: nested.current } : {}),
   });
 }
 
@@ -230,6 +240,16 @@ export class TenderRadarClient {
   getTenderTimeline(tenderId: string, options: TenderRadarRequestOptions = {}): Promise<TenderTimelineItem[]> {
     return this.request<unknown>(this.read(`/v1/tenders/${this.id(tenderId)}/timeline`, options))
       .then(normalizeTimeline);
+  }
+
+  getTenderDelta(query: TenderDeltaQuery = {}, options: TenderRadarRequestOptions = {}): Promise<TenderDelta> {
+    const wireQuery: Record<string, string | number | boolean | undefined> = {};
+    for (const [key, value] of Object.entries(query)) {
+      if (value === undefined) continue;
+      wireQuery[key] = typeof value === 'boolean' ? (value ? 1 : 0) : value;
+    }
+    return this.request<unknown>({ ...this.read('/v1/tenders/delta', options), query: wireQuery })
+      .then(normalizeTenderDelta);
   }
 
   /**
@@ -341,7 +361,7 @@ export class TenderRadarClient {
     return this.request<UploadAttachmentResult>({
       ...request,
       bytes: input.bytes,
-      headers: { 'Content-Type': input.contentType },
+      headers: { ...(request.headers ?? {}), 'Content-Type': input.contentType },
     });
   }
 
@@ -374,7 +394,7 @@ export class TenderRadarClient {
   }
 
   getMe(options: TenderRadarRequestOptions = {}): Promise<CurrentUser> {
-    return this.request<CurrentUser>(this.read('/v1/me', options));
+    return this.request<unknown>(this.read('/v1/me', options)).then(normalizeCurrentUser);
   }
 
   private id(value: string): string {
@@ -391,10 +411,30 @@ export class TenderRadarClient {
 
   private writeRequest(path: string, options: TenderRadarWriteOptions): TenderRadarTransportRequest {
     this.throwIfCancelled(options.signal);
+    let idempotencyKey: string;
+    if (options.idempotencyKey !== undefined) {
+      if (!isValidIdempotencyKey(options.idempotencyKey)) {
+        throw new TenderRadarError('VALIDATION_ERROR', 'Idempotency-Key must be 1..128 characters');
+      }
+      idempotencyKey = options.idempotencyKey;
+    } else {
+      idempotencyKey = this.generateKey();
+      if (!isValidIdempotencyKey(idempotencyKey)) {
+        throw new TenderRadarError('VALIDATION_ERROR', 'Idempotency-Key must be 1..128 characters');
+      }
+    }
+    let headers: Record<string, string> | undefined;
+    if (options.ifMatch !== undefined) {
+      if (!isValidIfMatch(options.ifMatch)) {
+        throw new TenderRadarError('VALIDATION_ERROR', 'If-Match must be W/"<revision>"');
+      }
+      headers = { 'If-Match': options.ifMatch };
+    }
     return {
       method: 'POST',
       path,
-      idempotencyKey: options.idempotencyKey?.trim() || this.generateKey(),
+      idempotencyKey,
+      ...(headers ? { headers } : {}),
       signal: options.signal,
     };
   }

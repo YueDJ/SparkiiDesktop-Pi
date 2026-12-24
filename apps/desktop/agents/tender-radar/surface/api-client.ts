@@ -4,6 +4,7 @@ import {
   TenderRadarMockTransport,
   type TenderRadarSseEvent,
   type TenderRadarErrorCode,
+  type TenderConflictCurrent,
   type TenderRadarTransport,
   type TenderRadarTransportRequest,
   type TenderRadarTransportResponse,
@@ -12,7 +13,7 @@ import {
 export const SERVICE = 'tender-radar';
 export type ConnectorConfig = { ok: true; configured: boolean; mode: 'mock' | 'live' | 'disabled'; source?: 'platform' | 'local'; managed?: boolean; superseded?: boolean; baseUrl?: string; timeoutMs?: number } | { ok: false; error: ConnectorError };
 export type ConnectorSaveInput = { mode: 'mock' | 'live'; baseUrl?: string; timeoutMs?: number; token?: string };
-export type ConnectorError = string | { code: string; status?: number; message: string };
+export type ConnectorError = string | { code: string; status?: number; message: string; current?: unknown };
 export type ConnectorResponse<T = unknown> = { ok: true; status: number; headers: Record<string, string>; data: T; requestId?: string } | { ok: false; status?: number; error: ConnectorError };
 export interface ConnectorEvent { subscriptionId: string; event: TenderRadarSseEvent<unknown> }
 /** Local declarations only: platform preload types are owned by another agent. */
@@ -84,31 +85,48 @@ const GATE_COPY: Record<string, { code: TenderRadarErrorCode; copy: string }> = 
 function statusCode(status: number): TenderRadarErrorCode {
   if (status >= 500) return 'SERVICE_UNAVAILABLE';
   if (status === 429) return 'RATE_LIMITED';
+  if (status === 428) return 'PRECONDITION_REQUIRED';
   if (status === 409) return 'CONFLICT';
   if (status === 404) return 'NOT_FOUND';
   if (status === 401) return 'AUTHENTICATION_REQUIRED';
   return 'VALIDATION_ERROR';
 }
-function errorCode(error: string, status = 0): TenderRadarError {
+const NEW_RADAR_CODES: ReadonlySet<string> = new Set([
+  'REVISION_CONFLICT', 'TENDER_ARCHIVED', 'TENDER_DELETED', 'PRECONDITION_REQUIRED',
+  'SYNC_TOKEN_INVALID', 'IDEMPOTENCY_CONFLICT', 'RESULT_NOT_EXPORTABLE',
+  'ACCESS_DISABLED', 'CLIENT_UPGRADE_REQUIRED',
+]);
+function errorCode(error: string, status = 0, message?: string, current?: unknown): TenderRadarError {
   const known: Record<string, ConstructorParameters<typeof TenderRadarError>[0]> = {
     AUTHENTICATION_REQUIRED: 'AUTHENTICATION_REQUIRED', FORBIDDEN: 'FORBIDDEN', NOT_FOUND: 'NOT_FOUND', CONFLICT: 'CONFLICT',
+    REVISION_CONFLICT: 'REVISION_CONFLICT', TENDER_ARCHIVED: 'TENDER_ARCHIVED', TENDER_DELETED: 'TENDER_DELETED',
+    PRECONDITION_REQUIRED: 'PRECONDITION_REQUIRED', SYNC_TOKEN_INVALID: 'SYNC_TOKEN_INVALID', IDEMPOTENCY_CONFLICT: 'IDEMPOTENCY_CONFLICT',
+    RESULT_NOT_EXPORTABLE: 'RESULT_NOT_EXPORTABLE', ACCESS_DISABLED: 'ACCESS_DISABLED', CLIENT_UPGRADE_REQUIRED: 'CLIENT_UPGRADE_REQUIRED',
     QUOTA_EXCEEDED: 'QUOTA_EXCEEDED', RATE_LIMITED: 'RATE_LIMITED', SOURCE_UNAVAILABLE: 'SOURCE_UNAVAILABLE',
     SERVICE_UNAVAILABLE: 'SERVICE_UNAVAILABLE', ROUTE_NOT_FOUND: 'SERVICE_UNAVAILABLE', CANCELLED: 'CANCELLED', INTERNAL_ERROR: 'INTERNAL_ERROR', VALIDATION_ERROR: 'VALIDATION_ERROR',
     // 主进程自己的「这一步根本没拿到响应」标记（连接失败 / 对端断了）：这才是传输问题。
     CONNECTOR_IO: 'TRANSPORT_ERROR',
   };
   const gate = GATE_COPY[error];
-  if (gate) return new TenderRadarError(gate.code, gate.copy, { status: status || undefined });
+  if (gate) return new TenderRadarError(gate.code, gate.copy, { status: status || undefined, ...(current === undefined ? {} : { current }) });
+  const currentOption = current === undefined ? {} : { current };
+  // P1 new envelope codes keep code/message/status/current intact; never collapse to legacy CONFLICT.
+  if (NEW_RADAR_CODES.has(error)) {
+    const text = typeof message === 'string' ? message.trim() : '';
+    return new TenderRadarError(known[error]!, text && !/^[A-Z][A-Z0-9_]+$/.test(text) ? text : error, {
+      status: status || undefined, ...currentOption,
+    });
+  }
   // 403 只有一个枚举位：无雷达资格（requireRadarAccess）与无配置权（CanConfigure）
   // 在雷达信封里都是 FORBIDDEN，客户端分辨不出，文案只能是权限语义、不能写角色名。
-  if (status === 403) return new TenderRadarError('FORBIDDEN', 'CONNECTOR_FORBIDDEN', { status });
-  if (known[error]) return new TenderRadarError(known[error], error, { status });
-  if (status >= 400) return new TenderRadarError(statusCode(status), error, { status });
+  if (status === 403) return new TenderRadarError('FORBIDDEN', 'CONNECTOR_FORBIDDEN', { status, ...currentOption });
+  if (known[error]) return new TenderRadarError(known[error], error, { status, ...currentOption });
+  if (status >= 400) return new TenderRadarError(statusCode(status), error, { status, ...currentOption });
   // 有码但不认识：对方回了信封，只是码表还没跟上 ⇒ 不能冒充传输失败
   // （TRANSPORT_ERROR 的文案是「连不上平台」，会把真实原因盖成查网线）。
-  if (typeof error === 'string' && error.trim()) return new TenderRadarError('INTERNAL_ERROR', error, { status });
+  if (typeof error === 'string' && error.trim()) return new TenderRadarError('INTERNAL_ERROR', error, { status, ...currentOption });
   // 连码都没有：未知，不是网络。文案走 describeFailure 的「未知错误 + 诊断 id」。
-  return new TenderRadarError('INTERNAL_ERROR', 'unknown error code', { status });
+  return new TenderRadarError('INTERNAL_ERROR', 'unknown error code', { status, ...currentOption });
 }
 
 /** 主进程超时 / 主动 abort 后回乘的形状。两者都是 AbortError 家族，区分不了。 */
@@ -162,7 +180,7 @@ export class ConnectorTransport implements TenderRadarTransport {
       const response = await (aborted ? Promise.race([pending, aborted]) : pending);
       if (signal?.aborted) throw new TenderRadarError('CANCELLED', '请求已取消');
       if (!response.ok) {
-        const detail = typeof response.error === 'string' ? { message: response.error, code: 'CONNECTOR_ERROR', status: undefined } : response.error;
+        const detail = typeof response.error === 'string' ? { message: response.error, code: 'CONNECTOR_ERROR', status: undefined, current: undefined } : response.error;
         // 主进程已把两套信封各自解析成这两个内部码；这里只负责给用户可见文案，
         // 不再把平台 reason 或雷达 error.code 混回对方的枚举。
         if (detail.code === 'PLATFORM_ACCESS_DISABLED') {
@@ -171,7 +189,7 @@ export class ConnectorTransport implements TenderRadarTransport {
         if (detail.code === 'PLATFORM_SESSION_EXPIRED') {
           throw new TenderRadarError('AUTHENTICATION_REQUIRED', detail.message || '平台登录已失效，请重新登录', { status: detail.status ?? 401 });
         }
-        throw errorCode(detail.code, detail.status ?? response.status);
+        throw errorCode(detail.code, detail.status ?? response.status, detail.message, detail.current);
       }
       return { status: response.status, headers: response.headers ?? {}, data: response.data as T };
     } catch (error) {
@@ -217,8 +235,8 @@ export class ConnectorTransport implements TenderRadarTransport {
         try {
           const response = await api.connectorSubscribe(SERVICE, wire);
           if (!response.ok) {
-            const error = typeof response.error === 'string' ? { message: response.error, code: 'CONNECTOR_ERROR', status: undefined } : response.error;
-            throw errorCode(error.code, error.status);
+            const error = typeof response.error === 'string' ? { message: response.error, code: 'CONNECTOR_ERROR', status: undefined, current: undefined } : response.error;
+            throw errorCode(error.code, error.status, error.message, error.current);
           }
           subscriptionId = response.subscriptionId;
           for (const event of earlyEvents.splice(0)) {
@@ -313,6 +331,15 @@ const CODE_COPY: Record<TenderRadarErrorCode, string> = {
   FORBIDDEN: '无权限。',
   NOT_FOUND: '这条商机或详评已不存在，请刷新后重试。',
   CONFLICT: '这条商机已被其他人更新，请刷新后重试。',
+  REVISION_CONFLICT: '这条商机已被其他人更新，请刷新后重试。',
+  TENDER_ARCHIVED: '这条商机已归档，仅支持结果回填、批注、反馈与导出。',
+  TENDER_DELETED: '这条商机已删除，无法继续操作。',
+  PRECONDITION_REQUIRED: '需要先刷新这条商机再操作。',
+  SYNC_TOKEN_INVALID: '同步游标已失效，请重新同步。',
+  IDEMPOTENCY_CONFLICT: '请求标识冲突，本次操作没有提交。',
+  RESULT_NOT_EXPORTABLE: '这份详评暂不支持导出。',
+  ACCESS_DISABLED: '该部署未开放客户端接入。',
+  CLIENT_UPGRADE_REQUIRED: '当前客户端版本过旧，请升级后再试。',
   ANALYSIS_ALREADY_COMPLETE: '这条商机的团队详评已生成，请刷新查看。',
   QUOTA_EXCEEDED: '额度已用完（QUOTA_EXCEEDED）：平台没有说是哪一档额度（每人每日次数 / 每月 token / 每月成本 / 今日正文抓取），请稍后再试或联系管理员。',
   RATE_LIMITED: '操作太频繁了，请稍后重试。',
@@ -332,6 +359,8 @@ export interface FailureCopy {
   code?: TenderRadarErrorCode;
   /** 未知错误的诊断 id：只给管理员对着日志查，不往“网络”上引。 */
   diagnosticId?: string;
+  /** 409/428 冲突摘要（contract-v1 §4 精确键集；调用方按本地 ownerName 回退显示名）。 */
+  current?: TenderConflictCurrent;
 }
 
 const TIMEOUT_WITH_SECONDS = /(\d+)\s*秒/;
@@ -371,40 +400,42 @@ function serverSideCopy(error: TenderRadarError): string {
 export function describeFailure(error: unknown): FailureCopy {
   const code = error instanceof TenderRadarError ? error.code : undefined;
   const status = error instanceof TenderRadarError ? error.status : undefined;
+  const current = error instanceof TenderRadarError ? error.current : undefined;
+  const currentPart = current === undefined ? {} : { current };
   const raw = messageOf(error).trim();
   const human = Boolean(raw) && !INTERNAL_MESSAGE.test(raw) && !RUNTIME_NOISE.test(raw);
   const retryableByCode = code === 'RATE_LIMITED' || code === 'SOURCE_UNAVAILABLE' || code === 'SERVICE_UNAVAILABLE';
   const unknown = (): FailureCopy => {
     const diagnosticId = diagnosticIdOf(error);
     // 未知错误的文案里绝不出现“网络”：那是把“我们不知道”写成“你网线坏了”。
-    return { message: `未知错误（诊断 id：${diagnosticId}）：这次操作没有完成，请把诊断 id 告诉管理员查日志。`, retryable: false, ...(code ? { code } : {}), diagnosticId };
+    return { message: `未知错误（诊断 id：${diagnosticId}）：这次操作没有完成，请把诊断 id 告诉管理员查日志。`, retryable: false, ...(code ? { code } : {}), diagnosticId, ...currentPart };
   };
   // 取消不是错误：不写“失败”，也不给重试按钮。
-  if (code === 'CANCELLED') return { message: CODE_COPY.CANCELLED, retryable: false, code };
+  if (code === 'CANCELLED') return { message: CODE_COPY.CANCELLED, retryable: false, code, ...currentPart };
   if (code === 'TIMEOUT' || /^(?:ABORTED|AbortError)$/i.test(raw) || /\bAbortError\b/.test(raw)) {
     const seconds = TIMEOUT_WITH_SECONDS.exec(raw)?.[1];
     const base = seconds ? `平台在 ${seconds} 秒内没有返回结果（超时）` : human ? raw : '请求超时：平台没有在规定时间内返回结果';
-    return { message: `${base}；可以重试。`, retryable: true, code: 'TIMEOUT' };
+    return { message: `${base}；可以重试。`, retryable: true, code: 'TIMEOUT', ...currentPart };
   }
   // 只有“本机没拿到响应”才配叫传输问题；这句已经写清楚了怎么办。
-  if (code === 'TRANSPORT_ERROR') return { message: CODE_COPY.TRANSPORT_ERROR, retryable: true, code };
+  if (code === 'TRANSPORT_ERROR') return { message: CODE_COPY.TRANSPORT_ERROR, retryable: true, code, ...currentPart };
   // 平台真的回了 HTTP 错：状态码 + 雷达码一起说（英文原文对用户不是人话）。
   if ((status ?? 0) >= 500) {
-    return { message: serverSideCopy(error as TenderRadarError), retryable: true, ...(code ? { code } : {}) };
+    return { message: serverSideCopy(error as TenderRadarError), retryable: true, ...(code ? { code } : {}), ...currentPart };
   }
   // 主进程闸门 / 平台内部码给的是中文句子：那是服务写给人的，原样透出。
-  if (human && code !== 'INTERNAL_ERROR') return { message: raw, retryable: retryableByCode, ...(code ? { code } : {}) };
+  if (human && code !== 'INTERNAL_ERROR') return { message: raw, retryable: retryableByCode, ...(code ? { code } : {}), ...currentPart };
   if (retryableByCode) {
-    return { message: CODE_COPY[code as TenderRadarErrorCode], retryable: true, ...(code ? { code } : {}) };
+    return { message: CODE_COPY[code as TenderRadarErrorCode], retryable: true, ...(code ? { code } : {}), ...currentPart };
   }
   // 未知 / 空码：有诊断 id，没有“网络”。
   if (!code) {
     const token = TOKEN_COPY[raw];
-    if (token) return { message: token, retryable: false };
+    if (token) return { message: token, retryable: false, ...currentPart };
     return unknown();
   }
   if (code === 'INTERNAL_ERROR') return unknown();
-  return { message: CODE_COPY[code], retryable: false, code };
+  return { message: CODE_COPY[code], retryable: false, code, ...currentPart };
 }
 
 /** `describeFailure` 的兼容包装：界面只需要那一句话的地方用它。 */
@@ -412,3 +443,5 @@ export function describeError(error: unknown): string {
   return describeFailure(error).message;
 }
 export { TenderRadarError };
+
+export { WriteGate, createWriteGate } from './write-gate.js';

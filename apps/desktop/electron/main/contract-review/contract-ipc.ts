@@ -13,6 +13,8 @@ import {
   type ContractConfigViewState,
 } from '../../../shared/contract-review/types-config.js';
 import type { ContractConfigService, ContractPlatformSession } from './config-service.js';
+import type { ContractExportService } from './export-service.js';
+import { registerContractExportIpc } from './export-ipc.js';
 
 export interface ContractIpcPlatform extends ContractPlatformSession {
   contractRoles?(): string[];
@@ -30,6 +32,8 @@ export interface ContractIpcContext {
   openExternal?: (url: string) => Promise<void> | void;
   /** 测试/上层需要可观测事件时注入；缺省走 getWindow().webContents.send。 */
   onConfigEvent?: (state: ContractConfigViewState) => void;
+  /** W5：合同导出服务（Main 注入；缺省不注册导出通道，保持配置 IPC 测试兼容）。 */
+  exportService?: ContractExportService;
 }
 
 export function isPlatformAdminRoles(roles: readonly string[]): boolean {
@@ -110,4 +114,5 @@ function sanitizeConfigEvent(state: ContractConfigViewState): ContractConfigView
  */
 export function registerContractReviewIpc(ctx: ContractIpcContext): void {
   registerContractConfigIpc(ctx);
+  registerContractExportIpc(ctx);
 }

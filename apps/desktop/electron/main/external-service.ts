@@ -9,7 +9,7 @@ import {
   type BidImportSource,
 } from './bid-import.js';
 import {
-  declareExternalTool, validateExternalArgs,
+  declareExternalTool, isValidIfMatch, normalizeConflictCurrent, validateExternalArgs,
   type ExternalToolDefinition, type ToolResult,
 } from '@sparkii/connectors';
 import type {
@@ -227,7 +227,7 @@ function validateRequest(raw: ConnectorRequest): ConnectorRequest {
   if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(raw.method)) throw new Error('unsupported method');
   const path = validatePath(raw.path);
   if (raw.json !== undefined && raw.bytes !== undefined) throw new Error('choose json or bytes, not both');
-  if (raw.idempotencyKey !== undefined && !/^[A-Za-z0-9._:-]{1,200}$/.test(raw.idempotencyKey)) throw new Error('invalid idempotency key');
+  if (raw.idempotencyKey !== undefined && !/^[A-Za-z0-9._:-]{1,128}$/.test(raw.idempotencyKey)) throw new ConnectorServiceError('INVALID_ARGS', 'invalid idempotency key');
   if (raw.signalId !== undefined && !/^[A-Za-z0-9:_-]{1,200}$/.test(raw.signalId)) throw new Error('invalid signal id');
   if (raw.responseType !== undefined && raw.responseType !== 'bytes') throw new Error('invalid response type');
   const headers: Record<string, string> = {};
@@ -235,6 +235,7 @@ function validateRequest(raw: ConnectorRequest): ConnectorRequest {
     const lower = key.toLowerCase();
     if (FORBIDDEN_HEADERS.has(lower) || lower.startsWith('x-sparkii-')) throw new Error('renderer cannot override protected headers');
     if (typeof value !== 'string' || value.includes('\r') || value.includes('\0') || value.length > 8192) throw new Error('invalid header');
+    if (lower === 'if-match' && !isValidIfMatch(value)) throw new ConnectorServiceError('INVALID_ARGS', 'If-Match must be W/"<revision>"');
     headers[key] = value;
   }
   if (raw.bytes !== undefined && (!(raw.bytes instanceof Uint8Array) || raw.bytes.length > 32 * 1024 * 1024)) throw new Error('invalid request bytes');
@@ -377,6 +378,23 @@ export class ExternalServiceHub {
     if (!error || typeof error !== 'object' || Array.isArray(error)) return undefined;
     const code = (error as { code?: unknown }).code;
     return typeof code === 'string' ? code : undefined;
+  }
+
+  /** Parse a fixed `/v1/*` error envelope: `{error:{code,message,current?}}` (contract v1.1 §4). */
+  private radarEnvelopeError(result: HttpResult): { code: string; message?: string; current?: unknown } | undefined {
+    const data = result.data !== null && typeof result.data === 'object' && !Array.isArray(result.data)
+      ? result.data as { error?: unknown }
+      : null;
+    const error = data?.error;
+    if (!error || typeof error !== 'object' || Array.isArray(error)) return undefined;
+    const source = error as Record<string, unknown>;
+    const code = typeof source.code === 'string' && source.code ? source.code : undefined;
+    if (!code) return undefined;
+    const message = typeof source.message === 'string' && source.message.trim() ? source.message : undefined;
+    const current = Object.prototype.hasOwnProperty.call(source, 'current')
+      ? normalizeConflictCurrent(source.current)
+      : undefined;
+    return { code, ...(message ? { message } : {}), ...(current === undefined ? {} : { current }) };
   }
 
   private token(config: StoredConfig): string | undefined {
@@ -762,10 +780,16 @@ export class ExternalServiceHub {
             const retryAfter = retryAfterMs(header(result.headers, 'retry-after'));
             const retryable = result.status === 429 || result.status >= 500;
             if ((!retryable || !retryAllowed || attempt === MAX_RETRIES) && result.status < 400) break;
-            lastError = requestError('HTTP_ERROR', 'external service returned an error', {
-              status: result.status, requestId: headerRequestId, retryable: retryable && retryAllowed && attempt < MAX_RETRIES,
-              retryAfterMs: retryAfter,
-            });
+            const envelope = this.radarEnvelopeError(result);
+            lastError = envelope
+              ? requestError(envelope.code, envelope.message ?? envelope.code, {
+                status: result.status, requestId: headerRequestId, retryable: retryable && retryAllowed && attempt < MAX_RETRIES,
+                retryAfterMs: retryAfter, ...(envelope.current === undefined ? {} : { current: envelope.current }),
+              })
+              : requestError('HTTP_ERROR', 'external service returned an error', {
+                status: result.status, requestId: headerRequestId, retryable: retryable && retryAllowed && attempt < MAX_RETRIES,
+                retryAfterMs: retryAfter,
+              });
             if (!retryable || !retryAllowed || attempt === MAX_RETRIES) break;
           } catch (e) {
             if (isCancelled(e)) throw abortError();

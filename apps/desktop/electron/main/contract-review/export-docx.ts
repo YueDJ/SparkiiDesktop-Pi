@@ -1,0 +1,690 @@
+/**
+ * 合同审核导出 docx 生成器（W5）。
+ *
+ * 三种产物：
+ * - opinion：审查意见书（模板结论、四数摘要、合同要素、发现分组、需法务专组、已忽略附录、法规依据附录）
+ * - revised：基于 DocumentStructure blocks/tables 重建的修订版合同（w:ins/w:del 真修订 + comments.xml 批注）
+ * - clean：同一 EditableDocModel 直接应用 accepted 的 finalText（无修订标记/批注；正文=接受全部修改）
+ *
+ * docx@9.7.1 原生支持 comments + InsertedTextRun/DeletedTextRun；其打包会总是带上空
+ * comments.xml，故无批注产物用 jszip 移除 comments 部件（content types / rels / 文件）。
+ */
+import {
+  CommentRangeEnd,
+  CommentRangeStart,
+  CommentReference,
+  DeletedTextRun,
+  Document,
+  HeadingLevel,
+  InsertedTextRun,
+  Packer,
+  PageBreak,
+  Paragraph,
+  Table,
+  TableCell,
+  TableRow,
+  TextRun,
+  WidthType,
+  type ParagraphChild,
+} from 'docx';
+import JSZip from 'jszip';
+import type { DocumentStructure } from '@sparkii/connectors';
+import type {
+  ContractElements,
+  ReviewDecisionsFile,
+  ReviewItem,
+  ReviewResultPackage,
+  TemplateCheckSummary,
+} from '../../../shared/contract-review/domain.js';
+import {
+  businessLineLabel,
+  contractTypeLabel,
+  negotiationTierLabel,
+  ourRoleLabel,
+  severityLabel,
+} from '../../../shared/contract-review/domain.js';
+import type { ContractExportKind, PinnedConfigSnapshot } from '../../../shared/contract-review/types-config.js';
+import {
+  EXPORT_AUTHOR,
+  applyPlanToUnitText,
+  editableModelFromStructure,
+  formatExportCommentText,
+  legalBasisInline,
+  planEditableDoc,
+  renderUnitTokens,
+  resolveDecisionForItem,
+  type EditableDocModel,
+  type EditablePlan,
+  type EditableUnit,
+  type UnitToken,
+} from '../../../shared/contract-review/export/model.js';
+
+export interface ContractExportDocxInput {
+  result: ReviewResultPackage;
+  decisions: ReviewDecisionsFile | null;
+  snapshot?: PinnedConfigSnapshot | null;
+  structure?: DocumentStructure | null;
+  exportedAt?: string;
+  /** 测试/确定性用：覆盖批注与修订时间。 */
+  timestamp?: string;
+}
+
+export interface ContractExportDocxOutput {
+  buffer: Buffer;
+  warnings: string[];
+  unappliedCount: number;
+}
+
+const TITLE = '合同审查意见书';
+const TEMPLATE_UNAVAILABLE_TEXT = '模板不可用，已退回基础清单审查（未执行模板检查）';
+const TEMPLATE_DISABLED_TEXT = '模板检查未启用';
+const TEMPLATE_SKIPPED_TEXT = '未配置/未启用模板检查（已跳过）';
+const NO_LEGAL_BASIS_TEXT = '未在法规库找到对应依据';
+
+const STATUS_LABELS: Record<string, string> = {
+  pending: '待复核',
+  accepted: '已采纳',
+  ignored: '已忽略',
+};
+
+function sourceLabel(source: string): string {
+  switch (source) {
+    case 'platform': return '平台';
+    case 'cache': return '本地缓存';
+    case 'bundled': return '内置';
+    default: return '无';
+  }
+}
+
+function configLabel(result: ReviewResultPackage): string {
+  if (result.configSource === 'builtin' || result.configVersion === null) return '通用内置清单';
+  return `企业配置 v${result.configVersion}`;
+}
+
+function ruleTitleOf(item: ReviewItem): string {
+  const ruleEvidence = item.evidence?.find((ev) => ev.kind === 'rule');
+  if (ruleEvidence && ruleEvidence.kind === 'rule' && ruleEvidence.title) return ruleEvidence.title;
+  return item.ruleId ?? item.reviewPointId;
+}
+
+function itemTitleLine(item: ReviewItem): string {
+  const title = ruleTitleOf(item);
+  return `${title}（${item.reviewPointId}）`;
+}
+
+function legalRefsDetail(item: ReviewItem): string {
+  if (item.legalBasisStatus === 'not_found' || !item.legalBasisRefs || item.legalBasisRefs.length === 0) {
+    return NO_LEGAL_BASIS_TEXT;
+  }
+  return item.legalBasisRefs
+    .map((ref) => `《${ref.lawName}》${ref.articleNo}（v${ref.version}）[entryId：${ref.entryId}；checksum：${ref.checksum}]；片段：${ref.quote}`)
+    .join('；');
+}
+
+function knowledgeEvidenceLines(item: ReviewItem): string[] {
+  const lines: string[] = [];
+  for (const ev of item.evidence ?? []) {
+    if (ev.kind === 'knowledge') {
+      lines.push(`知识库引用：${ev.documentName}：${ev.quote}`);
+    }
+  }
+  return lines;
+}
+
+function elementRows(elements: ContractElements): Array<[string, string]> {
+  const rows: Array<[string, string]> = [];
+  const parties = (elements.parties ?? [])
+    .map((party) => `${party.roleLabel}${party.name ? `：${party.name}` : ''}`)
+    .join('；');
+  if (parties) rows.push(['合同主体', parties]);
+  if (elements.contractNo) rows.push(['合同编号', elements.contractNo]);
+  if (elements.signDate) rows.push(['签署日期', elements.signDate]);
+  if (elements.effectiveDate) rows.push(['生效日期', elements.effectiveDate]);
+  if (elements.amount) {
+    const amount = elements.amount;
+    const parts = [
+      amount.numeric !== undefined ? String(amount.numeric) : '',
+      amount.currency ?? '',
+      amount.upperCase ?? '',
+    ].filter(Boolean);
+    if (parts.length) rows.push(['合同金额', parts.join(' / ')]);
+  }
+  if (elements.taxRate?.value) rows.push(['税率', elements.taxRate.value]);
+  if ((elements.paymentNodes ?? []).length) {
+    rows.push([
+      '付款节点',
+      elements.paymentNodes.map((node) => {
+        const parts = [`第${node.index}期`];
+        if (node.percent !== undefined) parts.push(`${node.percent}%`);
+        if (node.amount !== undefined) parts.push(`金额 ${node.amount}`);
+        if (node.condition) parts.push(node.condition);
+        if (node.days !== undefined) parts.push(`${node.days}日内`);
+        return parts.join(' ');
+      }).join('；'),
+    ]);
+  }
+  if (elements.delivery?.period) rows.push(['交付期限', elements.delivery.period]);
+  if (elements.acceptance) {
+    const parts = [elements.acceptance.period ?? '', elements.acceptance.standard ?? ''].filter(Boolean);
+    if (parts.length) rows.push(['验收', parts.join('；')]);
+  }
+  if (elements.breach) {
+    const parts = [elements.breach.rate ?? '', elements.breach.cap ?? ''].filter(Boolean);
+    if (parts.length) rows.push(['违约责任', parts.join('；')]);
+  }
+  if (elements.jurisdiction?.text) rows.push(['争议解决', elements.jurisdiction.text]);
+  if (elements.ip?.ownership) rows.push(['知识产权', elements.ip.ownership]);
+  if (elements.confidentiality?.term) rows.push(['保密期限', elements.confidentiality.term]);
+  if ((elements.attachments ?? []).length) {
+    rows.push(['附件', elements.attachments.map((a) => a.name).join('；')]);
+  }
+  return rows;
+}
+
+function paragraph(text: string, opts?: { bold?: boolean; heading?: (typeof HeadingLevel)[keyof typeof HeadingLevel] }): Paragraph {
+  return new Paragraph({
+    ...(opts?.heading ? { heading: opts.heading } : {}),
+    children: text ? [new TextRun({ text, ...(opts?.bold ? { bold: true } : {}) })] : [],
+  });
+}
+
+function kvParagraph(label: string, value: string): Paragraph {
+  return new Paragraph({
+    children: [
+      new TextRun({ text: `${label}：`, bold: true }),
+      new TextRun({ text: value }),
+    ],
+  });
+}
+
+function simpleTable(headers: string[] | null, rows: string[][]): Table {
+  const columns = Math.max(headers?.length ?? 0, ...rows.map((r) => r.length), 1);
+  const cell = (text: string, header = false): TableCell => new TableCell({
+    children: [new Paragraph({
+      children: text ? [new TextRun({ text, bold: header })] : [],
+    })],
+  });
+  const tableRows: TableRow[] = [];
+  if (headers && headers.length) {
+    tableRows.push(new TableRow({ children: headers.map((h) => cell(h, true)) }));
+  }
+  for (const row of rows) {
+    const cells: TableCell[] = [];
+    for (let i = 0; i < columns; i += 1) cells.push(cell(row[i] ?? ''));
+    tableRows.push(new TableRow({ children: cells }));
+  }
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    rows: tableRows,
+  });
+}
+
+/** 模板结论块（B6=A）：不可用/未启用/跳过绝不写通过结论，也不泄露受限模板名/版本。 */
+export function templateConclusionLines(check: TemplateCheckSummary): string[] {
+  if (
+    check.templateAccess === 'forbidden'
+    || check.templateAccess === 'missing'
+    || check.status === 'unavailable'
+  ) {
+    return [
+      TEMPLATE_UNAVAILABLE_TEXT,
+      `锁定条款 ${check.lockedClauseCount ?? 0} / 可填字段 ${check.fillableFieldCount ?? 0}`,
+    ];
+  }
+  if (check.status === 'evaluated' && check.templateAccess === 'ok' && check.comparisonEnabled === true) {
+    const name = check.template?.documentName ?? check.template?.templateId ?? '当前模板';
+    const version = check.template?.version ?? '未知版本';
+    const verdict = check.usesCurrentTemplate?.verdict;
+    const verdictText = verdict === 'yes' ? '是' : verdict === 'no' ? '否' : '待确认';
+    const locked = check.locked ?? { total: 0, passed: 0, changed: 0, missing: 0 };
+    const fillable = check.fillable ?? { total: 0, filled: 0, missing: 0 };
+    const lines = [
+      `模板：${name}（版本 ${version}）`,
+      `是否使用当前模板：${verdictText}`,
+      `锁定条款 ${locked.total} 条：通过 ${locked.passed} 条，改动 ${locked.changed} 条，缺失 ${locked.missing} 条`,
+      `可填字段 ${fillable.total} 个：已填 ${fillable.filled} 个，缺失 ${fillable.missing} 个`,
+    ];
+    if ((fillable.unresolved ?? 0) > 0) lines.push(`可填字段待人工确认 ${fillable.unresolved} 项`);
+    return lines;
+  }
+  if (check.comparisonEnabled === false || check.reason === 'comparison_disabled') {
+    return [TEMPLATE_DISABLED_TEXT];
+  }
+  return [TEMPLATE_SKIPPED_TEXT];
+}
+
+function templateEvaluatedHeaderLines(result: ReviewResultPackage): string[] {
+  const check = result.templateCheck;
+  if (!check) return [];
+  if (check.status !== 'evaluated' || check.templateAccess !== 'ok' || check.comparisonEnabled !== true) return [];
+  const name = check.template?.documentName ?? check.template?.templateId ?? '当前模板';
+  const version = check.template?.version ?? '未知版本';
+  return [`模板：${name}（版本 ${version}）`];
+}
+
+export async function buildOpinionDocx(input: ContractExportDocxInput): Promise<ContractExportDocxOutput> {
+  const { result, decisions, snapshot } = input;
+  const children: Array<Paragraph | Table> = [];
+  const resolved = new Map<string, ReturnType<typeof resolveDecisionForItem>>();
+  for (const item of result.items) resolved.set(item.reviewPointId, resolveDecisionForItem(item, decisions));
+  const legalCount = result.items.filter((item) => resolved.get(item.reviewPointId)?.needsLegal === true).length;
+
+  children.push(paragraph(TITLE, { bold: true, heading: HeadingLevel.TITLE }));
+  const generatedDate = typeof result.generatedAt === 'string' && result.generatedAt
+    ? result.generatedAt.slice(0, 10)
+    : (input.timestamp ?? new Date().toISOString()).slice(0, 10);
+  children.push(kvParagraph('审查日期', generatedDate));
+  children.push(kvParagraph('合同名称', result.document.fileName));
+  children.push(kvParagraph('合同类型', contractTypeLabel(result.input.contractType)));
+  children.push(kvParagraph('我方身份', ourRoleLabel(result.input.myRole)));
+  children.push(kvParagraph('配置来源与版本', configLabel(result)));
+  children.push(kvParagraph('审查清单', result.input.checklistLabel || '通用内置清单'));
+  children.push(kvParagraph('seedVersion', result.seedVersion));
+  if (result.configPublishedBy?.displayName) {
+    const publishedAt = result.configPublishedAt ? `（${result.configPublishedAt}）` : '';
+    children.push(kvParagraph('配置发布人', `${result.configPublishedBy.displayName}${publishedAt}`));
+  }
+  const businessLines = (result.input.businessLines ?? []).map((line) => businessLineLabel(line));
+  if (businessLines.length) children.push(kvParagraph('业务线', businessLines.join('、')));
+  const lawStatus = result.lawLibraryStatus;
+  if (lawStatus) {
+    const aligned = lawStatus.versionAligned ? '' : '；快照版本 ≠ 平台版本';
+    children.push(kvParagraph(
+      '法规库快照',
+      `${lawStatus.snapshotId} v${lawStatus.snapshotVersion}（来源：${sourceLabel(lawStatus.snapshotSource)}${aligned}）`,
+    ));
+  }
+  for (const line of templateEvaluatedHeaderLines(result)) children.push(paragraph(line));
+
+  children.push(paragraph('一、审查摘要', { bold: true, heading: HeadingLevel.HEADING_1 }));
+  children.push(simpleTable(null, [
+    ['发现总数', String(result.summary.total)],
+    ['必改（high）', String(result.summary.mustFix)],
+    ['建议争取（medium）', String(result.summary.negotiate)],
+    ['需确认（low）', String(result.summary.lowConfirm)],
+    ['需法务确认', `生成时 ${result.summary.needsLegal} 项；复核后 ${legalCount} 项`],
+  ]));
+
+  children.push(paragraph('二、模板检查结论', { bold: true, heading: HeadingLevel.HEADING_1 }));
+  for (const line of templateConclusionLines(result.templateCheck)) children.push(paragraph(line));
+
+  children.push(paragraph('三、合同要素', { bold: true, heading: HeadingLevel.HEADING_1 }));
+  const elements = elementRows(result.elements ?? {
+    parties: [],
+    paymentNodes: [],
+    attachments: [],
+  });
+  if (elements.length) children.push(simpleTable(['要素', '内容'], elements.map(([k, v]) => [k, v])));
+  else children.push(paragraph('未提取到合同要素。'));
+
+  children.push(paragraph('四、发现与建议', { bold: true, heading: HeadingLevel.HEADING_1 }));
+  const nonIgnored = result.items.filter((item) => resolved.get(item.reviewPointId)?.status !== 'ignored');
+  const groups: Array<{ severity: ReviewItem['severity']; title: string }> = [
+    { severity: 'high', title: '必改' },
+    { severity: 'medium', title: '建议争取' },
+    { severity: 'low', title: '需确认' },
+  ];
+  let sequence = 0;
+  for (const group of groups) {
+    const items = nonIgnored.filter((item) => item.severity === group.severity);
+    children.push(paragraph(`${group.title}（${severityLabel(group.severity)} / ${group.severity}）：${items.length} 项`, {
+      bold: true,
+      heading: HeadingLevel.HEADING_2,
+    }));
+    if (items.length === 0) {
+      children.push(paragraph('无'));
+      continue;
+    }
+    for (const item of items) {
+      sequence += 1;
+      const decision = resolved.get(item.reviewPointId)!;
+      const tier = decision.chosenTier ?? item.negotiationTier;
+      children.push(paragraph(`【${sequence}】${itemTitleLine(item)}`, { bold: true }));
+      children.push(paragraph(
+        `级别：${severityLabel(item.severity)}（${item.severity}）；谈判档位：${negotiationTierLabel(tier)}（${tier}）；`
+        + `需确认：${item.needsConfirm ? '是' : '否'}；需法务确认：${decision.needsLegal ? '是' : '否'}`,
+      ));
+      const anchor = item.anchor ?? { charStart: 0, charEnd: 0 };
+      const anchorBits = [
+        anchor.clauseNo ? `条款 ${anchor.clauseNo}` : '',
+        anchor.page ? `第 ${anchor.page} 页` : '',
+        anchor.paragraph !== undefined ? `段落 ${anchor.paragraph}` : '',
+      ].filter(Boolean).join('，');
+      children.push(paragraph(`原文引用：${item.quote}${anchorBits ? `（${anchorBits}）` : ''}`));
+      children.push(paragraph(`为什么：${item.rationale}`));
+      const statusLabel = STATUS_LABELS[decision.status] ?? decision.status;
+      let suggestionLabel = '建议改法';
+      if (decision.status === 'accepted') {
+        suggestionLabel = decision.edited
+          ? `已采纳（用户编辑，${negotiationTierLabel(tier)}）`
+          : tier === 'concede'
+            ? `已采纳（让步版，${negotiationTierLabel(tier)}）`
+            : `已采纳（${negotiationTierLabel(tier)}）`;
+      } else {
+        suggestionLabel = `建议改法（${negotiationTierLabel(tier)}）`;
+      }
+      const finalText = decision.finalText && decision.finalText.length > 0 ? decision.finalText : item.proposedText;
+      children.push(paragraph(`${suggestionLabel}：${finalText}`));
+      const ruleBasis = item.ruleId ? `公司规则：${item.ruleId} ${ruleTitleOf(item)}` : `规则点：${ruleTitleOf(item)}`;
+      children.push(paragraph(`依据：${ruleBasis}；法条：${legalRefsDetail(item)}`));
+      for (const line of knowledgeEvidenceLines(item)) children.push(paragraph(`依据：${line}`));
+      children.push(paragraph(`复核状态：${statusLabel}${decision.note ? `；备注：${decision.note}` : ''}`));
+    }
+  }
+
+  children.push(paragraph('五、需法务确认事项', { bold: true, heading: HeadingLevel.HEADING_1 }));
+  children.push(paragraph('随审查意见书导出给法务；本期不做平台待办或通知。'));
+  const escalationTargets = snapshot?.config?.role?.escalationTargets ?? [];
+  if (escalationTargets.length) {
+    children.push(paragraph(
+      `升级对象：${escalationTargets.map((target) => `${target.department}${target.name ? ` ${target.name}` : ''}`).join('、')}`,
+    ));
+  }
+  const legalItems = result.items.filter((item) => resolved.get(item.reviewPointId)?.needsLegal === true);
+  if (legalItems.length === 0) {
+    children.push(paragraph('无需法务确认事项。'));
+  } else {
+    for (const item of legalItems) {
+      const decision = resolved.get(item.reviewPointId)!;
+      children.push(paragraph(
+        `- ${itemTitleLine(item)}；级别：${severityLabel(item.severity)}；状态：${STATUS_LABELS[decision.status] ?? decision.status}`,
+      ));
+    }
+  }
+
+  children.push(paragraph('六、已忽略项（不要求修改）', { bold: true, heading: HeadingLevel.HEADING_1 }));
+  const ignoredItems = result.items.filter((item) => resolved.get(item.reviewPointId)?.status === 'ignored');
+  if (ignoredItems.length === 0) {
+    children.push(paragraph('无。'));
+  } else {
+    for (const item of ignoredItems) {
+      children.push(paragraph(`- ${itemTitleLine(item)}；原文：${item.quote}`));
+    }
+  }
+
+  children.push(paragraph('七、法规依据附录', { bold: true, heading: HeadingLevel.HEADING_1 }));
+  if (lawStatus) {
+    const aligned = lawStatus.versionAligned ? '' : '（快照版本 ≠ 平台版本）';
+    children.push(paragraph(
+      `法规库快照：${lawStatus.snapshotId} v${lawStatus.snapshotVersion}，来源：${sourceLabel(lawStatus.snapshotSource)}${aligned}`,
+    ));
+  }
+  const seenRefs = new Set<string>();
+  const refs: Array<NonNullable<ReviewItem['legalBasisRefs']>[number]> = [];
+  for (const item of result.items) {
+    if (item.legalBasisStatus === 'not_found') continue;
+    for (const ref of item.legalBasisRefs ?? []) {
+      const key = `${ref.entryId}|${ref.checksum}|${ref.version}|${ref.lawName}|${ref.articleNo}`;
+      if (seenRefs.has(key)) continue;
+      seenRefs.add(key);
+      refs.push(ref);
+    }
+  }
+  if (refs.length === 0) {
+    children.push(paragraph(NO_LEGAL_BASIS_TEXT));
+  } else {
+    for (const ref of refs) {
+      children.push(paragraph(
+        `${ref.entryId}：《${ref.lawName}》${ref.articleNo}（v${ref.version}）；checksum：${ref.checksum}；片段：${ref.quote}`,
+      ));
+    }
+  }
+
+  const doc = new Document({
+    creator: 'Sparkii',
+    title: TITLE,
+    sections: [{ children }],
+  });
+  let buffer = await Packer.toBuffer(doc);
+  buffer = await stripCommentsParts(buffer);
+  return { buffer, warnings: [], unappliedCount: 0 };
+}
+
+interface RenderState {
+  nextRevisionId: number;
+  timestamp: string;
+}
+
+function tokenChildren(tokens: UnitToken[], state: RenderState): ParagraphChild[] {
+  const out: ParagraphChild[] = [];
+  for (const token of tokens) {
+    switch (token.type) {
+      case 'text':
+        if (token.text) out.push(new TextRun({ text: token.text }));
+        break;
+      case 'del':
+        out.push(new DeletedTextRun({
+          id: state.nextRevisionId++,
+          author: EXPORT_AUTHOR,
+          date: state.timestamp,
+          text: token.text,
+        }));
+        break;
+      case 'ins':
+        if (token.text) {
+          out.push(new InsertedTextRun({
+            id: state.nextRevisionId++,
+            author: EXPORT_AUTHOR,
+            date: state.timestamp,
+            text: token.text,
+          }));
+        }
+        break;
+      case 'commentStart':
+        out.push(new CommentRangeStart(token.id));
+        break;
+      case 'commentEnd':
+        out.push(new CommentRangeEnd(token.id));
+        break;
+      case 'commentRef':
+        out.push(new TextRun({ children: [new CommentReference(token.id)] }));
+        break;
+    }
+  }
+  return out;
+}
+
+function unitParagraph(
+  unit: EditableUnit,
+  plan: EditablePlan,
+  mode: 'revised' | 'clean',
+  state: RenderState,
+  opts?: { heading?: (typeof HeadingLevel)[keyof typeof HeadingLevel] },
+): Paragraph {
+  const tokens = renderUnitTokens(unit, plan, mode);
+  return new Paragraph({
+    ...(opts?.heading ? { heading: opts.heading } : {}),
+    ...(unit.kind === 'listItem' ? { indent: { left: 360 } } : {}),
+    children: tokenChildren(tokens, state),
+  });
+}
+
+function renderEditableBlocks(
+  model: EditableDocModel,
+  plan: EditablePlan,
+  mode: 'revised' | 'clean',
+  state: RenderState,
+): Array<Paragraph | Table> {
+  const out: Array<Paragraph | Table> = [];
+  for (const block of model.blocks) {
+    if (block.kind === 'table' && block.tableId) {
+      const table = model.tables[block.tableId];
+      if (!table) continue;
+      if (table.caption) out.push(paragraph(table.caption, { bold: true }));
+      const rows = table.rows.map((row) => {
+        const cells = row.cells.map((cell) => {
+          const unit = model.units[cell.unitId];
+          const children = unit
+            ? [unitParagraph(unit, plan, mode, state)]
+            : [new Paragraph({ children: [] })];
+          return new TableCell({
+            children,
+            ...(cell.rowSpan && cell.rowSpan > 1 ? { rowSpan: cell.rowSpan } : {}),
+            ...(cell.colSpan && cell.colSpan > 1 ? { columnSpan: cell.colSpan } : {}),
+          });
+        });
+        return new TableRow({ children: cells });
+      });
+      out.push(new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows }));
+      continue;
+    }
+    if (block.kind === 'pageBreak') {
+      out.push(new Paragraph({ children: [new PageBreak()] }));
+      continue;
+    }
+    if (!block.unitId) continue;
+    const unit = model.units[block.unitId];
+    if (!unit) continue;
+    out.push(unitParagraph(
+      unit,
+      plan,
+      mode,
+      state,
+      block.kind === 'heading' ? { heading: HeadingLevel.HEADING_1 } : undefined,
+    ));
+  }
+  return out;
+}
+
+function appendixBlocks(plan: EditablePlan, state: RenderState): Array<Paragraph> {
+  if (plan.unapplied.length === 0) return [];
+  const out: Paragraph[] = [
+    new Paragraph({ heading: HeadingLevel.HEADING_1, children: [new TextRun({ text: '未自动应用的建议', bold: true })] }),
+  ];
+  for (const entry of plan.unapplied) {
+    const { item, decision, reason } = entry;
+    const text = decision.status === 'accepted'
+      ? decision.finalText && decision.finalText.length > 0 ? decision.finalText : item.proposedText
+      : item.proposedText;
+    const reasonText = reason === 'overlap' ? '原文位置与其它修改重叠' : '未能回查定位原文位置';
+    out.push(new Paragraph({
+      children: [new TextRun({
+        text: `${itemTitleLine(item)}：${reasonText}；原文：${item.quote}；建议改法：${text}`,
+      })],
+    }));
+    // 保持 state 参数在签名中使用，避免未来扩展时遗漏。
+    void state;
+  }
+  return out;
+}
+
+async function buildEditableDocx(
+  mode: 'revised' | 'clean',
+  input: ContractExportDocxInput,
+): Promise<ContractExportDocxOutput> {
+  if (!input.structure) throw new Error('DOCUMENT_STRUCTURE_UNAVAILABLE');
+  const model = editableModelFromStructure(input.structure);
+  const plan = planEditableDoc(model, input.result.items, input.decisions);
+  const timestamp = input.timestamp ?? input.exportedAt ?? new Date().toISOString();
+  const state: RenderState = { nextRevisionId: 1, timestamp };
+  const children: Array<Paragraph | Table> = renderEditableBlocks(model, plan, mode, state);
+  children.push(...appendixBlocks(plan, state));
+
+  const comments = mode === 'revised' ? plan.comments : [];
+  const doc = new Document({
+    creator: 'Sparkii',
+    title: mode === 'revised' ? '合同修订版' : '合同清洁版',
+    ...(mode === 'revised' ? { features: { trackRevisions: true } } : {}),
+    ...(comments.length > 0
+      ? {
+          comments: {
+            children: comments.map((comment) => ({
+              id: comment.id,
+              author: comment.author,
+              initials: '审',
+              date: new Date(timestamp),
+              children: [new Paragraph({ children: [new TextRun({ text: comment.text })] })],
+            })),
+          },
+        }
+      : {}),
+    sections: [{ children }],
+  });
+  let buffer = await Packer.toBuffer(doc);
+  if (comments.length === 0) buffer = await stripCommentsParts(buffer);
+
+  const unappliedAccepted = plan.unapplied.filter((entry) => entry.decision.status === 'accepted');
+  const warnings = unappliedAccepted.length > 0
+    ? [`有 ${unappliedAccepted.length} 项已采纳建议未能自动应用到合同原文，请查看文末「未自动应用的建议」`]
+    : [];
+  return { buffer, warnings, unappliedCount: unappliedAccepted.length };
+}
+
+export async function buildContractExportDocx(
+  kind: ContractExportKind,
+  input: ContractExportDocxInput,
+): Promise<ContractExportDocxOutput> {
+  if (kind === 'opinion') return buildOpinionDocx(input);
+  if (kind === 'revised') return buildEditableDocx('revised', input);
+  return buildEditableDocx('clean', input);
+}
+
+/**
+ * 移除 docx 包总会生成的空 comments 部件（清洁版/意见书/无批注修订版）。
+ * 同时清理 [Content_Types].xml 与 word/_rels/document.xml.rels 中对 comments 的引用。
+ */
+export async function stripCommentsParts(buffer: Buffer): Promise<Buffer> {
+  const zip = await JSZip.loadAsync(buffer);
+  const removeNames = new Set([
+    'word/comments.xml',
+    'word/_rels/comments.xml.rels',
+    'word/commentsExtended.xml',
+    'word/_rels/commentsExtended.xml.rels',
+  ]);
+  let changed = false;
+  for (const name of Object.keys(zip.files)) {
+    if (removeNames.has(name)) {
+      zip.remove(name);
+      changed = true;
+    }
+  }
+  const contentTypeFile = zip.file('[Content_Types].xml');
+  if (contentTypeFile) {
+    const raw = await contentTypeFile.async('string');
+    const patched = raw
+      .replace(/<Override[^>]*PartName="\/word\/comments\.xml"[^>]*\/>/g, '')
+      .replace(/<Override[^>]*PartName="\/word\/commentsExtended\.xml"[^>]*\/>/g, '');
+    if (patched !== raw) {
+      zip.file('[Content_Types].xml', patched);
+      changed = true;
+    }
+  }
+  const relsFile = zip.file('word/_rels/document.xml.rels');
+  if (relsFile) {
+    const raw = await relsFile.async('string');
+    const patched = raw
+      .replace(/<Relationship[^>]*Type="[^"]*\/relationships\/comments"[^>]*\/>/g, '')
+      .replace(/<Relationship[^>]*Type="[^"]*\/relationships\/commentsExtended"[^>]*\/>/g, '');
+    if (patched !== raw) {
+      zip.file('word/_rels/document.xml.rels', patched);
+      changed = true;
+    }
+  }
+  if (!changed) return buffer;
+  const out = await zip.generateAsync({ type: 'uint8array' });
+  return Buffer.from(out);
+}
+
+/** 导出用：测试/预览可从模型与计划核对清洁版文本。 */
+export function editableModelCleanText(model: EditableDocModel, plan: EditablePlan): string[] {
+  const texts: string[] = [];
+  for (const block of model.blocks) {
+    if (block.kind === 'table' && block.tableId) {
+      const table = model.tables[block.tableId];
+      if (!table) continue;
+      for (const row of table.rows) {
+        for (const cell of row.cells) {
+          const unit = model.units[cell.unitId];
+          if (unit) texts.push(applyPlanToUnitText(unit, plan));
+        }
+      }
+      continue;
+    }
+    if (!block.unitId) continue;
+    const unit = model.units[block.unitId];
+    if (unit) texts.push(applyPlanToUnitText(unit, plan));
+  }
+  return texts;
+}
+
+export { formatExportCommentText, legalBasisInline };
