@@ -33,6 +33,7 @@ import {
 import type { Runtime } from '../electron/main/runtime.js';
 import { downloadDocumentParseModule } from '../electron/main/document-parse-modules.js';
 import { AgentDataSessionRegistry } from '../electron/main/agent-data-service.js';
+import { createWindowsPathProbe } from '../electron/main/security/windows-platform.js';
 
 vi.mock('@sparkii/agent-host', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@sparkii/agent-host')>();
@@ -215,6 +216,42 @@ afterEach(async () => {
   await rm(join(tmpdir(), 'sparkii-test-documents'), { recursive: true, force: true });
   vi.unstubAllGlobals();
 });
+
+/** 测试用真实 path-shape 感知探针（不跑 PowerShell 重解析探测）。 */
+function makeWorkspaceSecurity(protectedRoots: Array<{ path: string; policy: 'closure' | 'boundary'; riskClass: 'high-risk' | 'deny'; highRiskCategory?: string }> = []) {
+  const probe = createWindowsPathProbe({
+    home: tmpdir(),
+    windowsDir: 'C:/Windows',
+    programFiles: 'C:/Program Files',
+    appData: tmpdir(),
+    localAppData: tmpdir(),
+    dataDir: tmpdir(),
+    volumes: [],
+    readReparsePointAttribute: async () => 0,
+  });
+  return {
+    pathProbe: probe,
+    protectedRoots,
+    profilePolicies: new Map([['contract-review', { requireApproval: [], timeoutMs: 300_000 }]]),
+    hostShellReport: {
+      backend: 'host-git-bash',
+      status: 'available',
+      executionBoundary: 'host',
+      version: 'test',
+      limitations: [],
+    },
+    taskLifecycle: new TaskLifecycle(new TaskGrantRegistry()),
+    scratchParent: join(tmpdir(), 'sparkii-test-tasks'),
+    taskGrants: { onRevoke: () => () => {} },
+    approvalMemory: createSessionApprovalMemory(),
+    actionNormalizer: {},
+    workspaceExecutor: { ensureWorkspace: vi.fn(), execute: vi.fn() },
+    hostShell: { run: vi.fn(), probe: vi.fn(), terminate: vi.fn(async () => {}) },
+    trustedDirs: { paths: () => [], add: vi.fn(), remove: vi.fn() },
+    capabilityGateway: { issue: vi.fn(), execute: vi.fn(), revokeTask: vi.fn() },
+    platformReadyFor: () => false,
+  };
+}
 
 async function makeRuntime(opts: {
   dataDir: string;
@@ -7577,9 +7614,10 @@ describe('ipc user skill library', () => {
       },
       router: { resolve: () => undefined },
     } as any;
+    const security = makeWorkspaceSecurity([]);
     // 1) 登录态 A 新建未审核会话 → 立即写入 contract_owner {userKey,scopeKey}
     await makeRuntime({
-      dataDir, piAgentDir, client: makeClient(), profile,
+      dataDir, piAgentDir, client: makeClient(), profile, security,
       platform: { ticket: () => 'spk_a', contractUserKey: () => USER_A },
       chatSessions: chatSessionsFor(true),
     });
@@ -7722,6 +7760,73 @@ describe('ipc user skill library', () => {
     handlers = await registeredHandlers();
     const openedGeneral = await handlers.get('sparkii:openChatSession')!(null, generalId) as { entries: any[] };
     expect(openedGeneral.entries.some((entry) => entry.type === 'message')).toBe(true);
+  });
+
+  it('BLOCK A: contract-review createSession rejects protected/relative workspace without mkdir', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-ws-fence-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const workspacePath = join(dataDir, 'ws-ok');
+    const protectedRoot = join(dataDir, 'protected-closure');
+    const protectedTarget = join(protectedRoot, 'evil');
+    const relativeTarget = '../relative-contract-ws';
+    const sessionId = 'sess-ws-fence';
+    const sessionFile = join(piAgentDir, 'sessions', `${sessionId}.jsonl`);
+    await mkdir(dirname(sessionFile), { recursive: true });
+    await writeFile(sessionFile, JSON.stringify({ type: 'session', version: 3, id: sessionId, timestamp: '2026-12-24T00:00:00.000Z', cwd: workspacePath }), 'utf8');
+    const rows = new Map<string, any>();
+    const client = {
+      onEvent: () => () => {},
+      send: async (command: any) => {
+        if (command.type === 'new_session') return { success: true };
+        if (command.type === 'get_state') return { success: true, data: { sessionId, sessionFile } };
+        return { success: true };
+      },
+    };
+    const chatSessions = {
+      get: (id: string) => rows.get(id) ?? null,
+      rawPiSessionFile: (id: string) => rows.get(id)?.piSessionFile ?? undefined,
+      list: () => [...rows.values()],
+      profileBindings: () => [...rows.values()].map((r) => ({ id: r.id, profileId: r.profileId })),
+      create: (rec: any) => { rows.set(rec.id, { ...rec, createdAt: 1, updatedAt: 2 }); return rows.get(rec.id); },
+      update: vi.fn(),
+      delete: (id: string) => { rows.delete(id); },
+    };
+    const profile = {
+      dir: join(dataDir, 'profiles', 'contract-review'),
+      profile: {
+        manifest: { name: 'contract-review', displayName: '合同审核' },
+        agent: { tools: ['read'], prompts: { system: 'sys' }, workflow: { version: 1, engine: 'linear', steps: [] } },
+      },
+      router: { resolve: () => undefined },
+    } as any;
+    await makeRuntime({
+      dataDir, piAgentDir, client, profile, chatSessions,
+      platform: { ticket: () => null, contractUserKey: () => 'local-test-key' },
+      security: makeWorkspaceSecurity([{ path: protectedRoot, policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'credentials' }]),
+    });
+    const handlers = await registeredHandlers();
+
+    // 1) 受保护闭包根（如凭据目录）内的工作区：拒绝且不创建任何目录
+    await expect(Promise.resolve().then(() => handlers.get('sparkii:createSession')!(null, {
+      profileId: 'contract-review', workspacePath: protectedTarget, workspaceKind: 'user',
+    }))).rejects.toThrow('合同审核工作区不可用');
+    expect(existsSync(protectedRoot)).toBe(false);
+    expect(existsSync(protectedTarget)).toBe(false);
+
+    // 2) 相对路径：拒绝且不裸 mkdir
+    await expect(Promise.resolve().then(() => handlers.get('sparkii:createSession')!(null, {
+      profileId: 'contract-review', workspacePath: relativeTarget, workspaceKind: 'user',
+    }))).rejects.toThrow('合同审核工作区路径无效');
+    expect(existsSync(relativeTarget)).toBe(false);
+
+    // 3) 正规绝对路径仍成功创建（隔离后同 sessionId 重新建）
+    const created = await handlers.get('sparkii:createSession')!(null, {
+      profileId: 'contract-review', workspacePath, workspaceKind: 'user',
+    }) as { ok: boolean; sessionId?: string };
+    expect(created).toMatchObject({ ok: true, sessionId });
+    expect(existsSync(workspacePath)).toBe(true);
   });
 
   it('R8-P0-2 privacy deletion stops the active task, extraction and Pi binding before memory cleanup', async () => {

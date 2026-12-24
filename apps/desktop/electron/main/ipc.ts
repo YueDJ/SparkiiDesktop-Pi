@@ -2924,6 +2924,23 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     if (!resp?.success) throw new Error(resp?.error ?? 'append_workflow_entry failed');
   }
 
+  /**
+   * 合同审核会话的工作区目录创建必须过安全围栏：不许对 renderer 传入/存储的路径裸 mkdir。
+   * 走与工作区文件服务同一套 admitWorkspace + verifyTarget（protectedRoots / 重解析点 / 相对路径
+   * 全部 fail-closed）；非 Windows 宿主没有 security 层时也 fail-closed，不退回裸 mkdir。
+   */
+  const ensureContractWorkspaceDir = async (workspacePath: string): Promise<void> => {
+    const target = String(workspacePath ?? '').trim();
+    if (!target || !isAbsolute(target)) throw new Error('合同审核工作区路径无效');
+    if (!rt.security) throw new Error('合同审核工作区安全围栏不可用');
+    const fence = createWorkspaceFileFence(rt.security);
+    const admitted = await fence.admit(target, 'contract-review');
+    if (!admitted.ok) throw new Error('合同审核工作区不可用');
+    const verified = await fence.verifyTarget(admitted.ctx, '.', true);
+    if (!verified.ok) throw new Error('合同审核工作区不可用');
+    await mkdir(verified.target, { recursive: true });
+  };
+
   async function openOrCreateSession(
     sessionId: string | null,
     context: DraftPromptContext,
@@ -2940,7 +2957,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       // 合同审核的导出/工作区文件操作都要求会话工作区目录真实存在；旧会话（或上一版未建目录的会话）
       // 重新打开时补齐目录，避免后续报 WORKSPACE_MISSING/保存位置不可用。
       if (rec?.profileId === 'contract-review' && typeof rec.workspacePath === 'string' && rec.workspacePath.trim()) {
-        await ensureWorkspaceDir(rec.workspacePath);
+        await ensureContractWorkspaceDir(rec.workspacePath);
       }
       const settings = await loadSettings(rt.dataDir);
       assertOpenBinding(sessionId, open);
@@ -3040,7 +3057,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       createdRecord = true;
       // 合同审核会话自动分配/指定的工作区必须落盘为真实目录（createSession 其它 agent 仍保持
       // 不自动建目录的既有约定，避免影响 bid-writing 的零残留/骨架测试）。
-      if (profileId === 'contract-review') await ensureWorkspaceDir(workspacePath);
+      if (profileId === 'contract-review') await ensureContractWorkspaceDir(workspacePath);
       rt.memory?.ensureProject(workspacePath, workspaceKind);
       if (target) {
         const apiKey = await rt.keyFor(target.provider);
