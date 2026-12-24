@@ -117,7 +117,8 @@ button { font: inherit; color: inherit; }
 }
 .ui-dismiss:hover { color: var(--color-text); background: color-mix(in srgb, var(--color-text) 8%, transparent); }
 .ui-drawer-body, .ui-modal-body { padding: var(--spacing-sm) var(--spacing-md); overflow: auto; flex: 1; }
-.ui-modal-mask { position: fixed; inset: 0; background: var(--color-modalMask); display: flex; align-items: center; justify-content: center; z-index: var(--z-modal); }
+/* 模态框（含高风险审批/更新弹窗）必须高于审批抽屉（z-modal+1），否则 960/1024 宽下抽屉会盖住允许按钮。 */
+.ui-modal-mask { position: fixed; inset: 0; background: var(--color-modalMask); display: flex; align-items: center; justify-content: center; z-index: calc(var(--z-modal) + 2); }
 .ui-modal { width: 420px; max-width: 92%; background: var(--color-surface); border-radius: var(--radius-overlay); box-shadow: var(--shadow-overlay); }
 .ui-menu { position: absolute; min-width: 220px; max-height: min(320px, 60vh); overflow-y: auto; background: var(--color-surface); border: 1px solid var(--color-borderStrong); border-radius: var(--radius-card); box-shadow: var(--shadow-overlay); padding: var(--spacing-xs); z-index: var(--z-dropdown); }
 .ui-menu--fixed { position: fixed; transform: translateX(0); }
@@ -129,7 +130,7 @@ button { font: inherit; color: inherit; }
 .ui-menu-item-hint { margin-left: auto; color: var(--color-textMuted); font-size: var(--font-size-sm); }
 
 /* 全局命令面板（Ctrl/Cmd+K）：只搜命令、智能体与已加载的会话标题。 */
-.ui-palette-mask { position: fixed; inset: 0; z-index: var(--z-modal); display: flex; align-items: flex-start; justify-content: center; padding: 12vh var(--spacing-md) var(--spacing-md); background: var(--color-modalMask); }
+.ui-palette-mask { position: fixed; inset: 0; z-index: calc(var(--z-modal) + 2); display: flex; align-items: flex-start; justify-content: center; padding: 12vh var(--spacing-md) var(--spacing-md); background: var(--color-modalMask); }
 .ui-palette { display: grid; gap: var(--spacing-xs); width: min(560px, 100%); max-height: 100%; padding: var(--spacing-xs); border: 1px solid var(--color-borderStrong); border-radius: var(--radius-card); background: var(--color-surface); box-shadow: var(--shadow-overlay); overflow: hidden; }
 .ui-palette-input { width: 100%; }
 .ui-palette-list { display: grid; align-content: start; min-height: 0; max-height: min(360px, calc(100vh - 12vh - 160px)); overflow-y: auto; }
