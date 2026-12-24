@@ -194,6 +194,12 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
     if (!sid) throw new Error('创建审核会话失败，请稍后重试');
     sessionIdRef.current = sid;
     try { actions.openSession(sid); } catch { /* noop */ }
+    // createSession 只建会话记录，不建工作区目录骨架；导出要求当前工作区真实存在，这里通过
+    // fenced workspaceMkdir 先落 output/contract-review（递归建根目录，可重复调用）。
+    const mkdir = (api as any).workspaceMkdir;
+    if (typeof mkdir === 'function') {
+      try { await mkdir({ sessionId: sid, path: 'output/contract-review' }); } catch { /* export will retry */ }
+    }
     return sid;
   };  useEffect(() => () => { mountedRef.current = false; }, []);
 

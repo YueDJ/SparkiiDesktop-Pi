@@ -291,10 +291,11 @@ describe('W6 上传确认（03/04）与 preflight/startReview', () => {
 
   it('草稿态（sessionId=null）首次上传前自动 createSession 并绑定，preflight/startReview 使用新会话', async () => {
     const createSession = vi.fn().mockResolvedValue({ ok: true, sessionId: 's-new', workspacePath: 'C:/ws/new' });
+    const workspaceMkdir = vi.fn().mockResolvedValue({ ok: true, op: 'mkdir', path: 'output/contract-review' });
     const contractPreflight = vi.fn().mockResolvedValue(makePreflight());
     const contractStartReview = vi.fn().mockResolvedValue({ ok: true, reviewId: REVIEW_ID, sessionId: 's-new', resumed: false });
     const ctx = renderSurface(
-      { createSession, contractPreflight, contractStartReview },
+      { createSession, workspaceMkdir, contractPreflight, contractStartReview },
       {},
       { sessionId: null },
     );
@@ -304,6 +305,7 @@ describe('W6 上传确认（03/04）与 preflight/startReview', () => {
     expect(createSession).toHaveBeenCalledTimes(1);
     expect(createSession).toHaveBeenCalledWith({ profileId: 'contract-review' });
     expect(ctx.actions.openSession).toHaveBeenCalledWith('s-new');
+    expect(workspaceMkdir).toHaveBeenCalledWith({ sessionId: 's-new', path: 'output/contract-review' });
     expect(contractPreflight).toHaveBeenCalledWith({ sessionId: 's-new', documentPath: DOCUMENT_PATH });
     fireEvent.click(screen.getByTestId('start-review'));
     await waitFor(() => expect(contractStartReview).toHaveBeenCalledTimes(1));
