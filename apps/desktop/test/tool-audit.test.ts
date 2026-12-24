@@ -130,4 +130,31 @@ describe('Main tool audit handler (local guard denials / failures)', () => {
     expect(h.logEntries).toEqual([]);
     expect(JSON.parse(h.auditEvents[0].payloadSummary)).toMatchObject({ code: 'ENOENT' });
   });
+
+  it('records unaccounted tool calls as metadata-only tool.local.unaccounted', async () => {
+    const h = harness();
+    await recordToolAuditEvent({
+      event: {
+        decision: 'unaccounted', toolName: 'unknown_tool', toolCallId: 'call-u1',
+        code: 'UNKNOWN_TOOL', ruleId: 'tool.execution.unaccounted',
+        ...({ content: 'SECRET' } as any),
+      },
+      sessionId: 's-u1',
+      actor: 'tester',
+      audit: h.audit,
+      logger: h.logger,
+    });
+    expect(h.auditEvents).toHaveLength(1);
+    expect(h.auditEvents[0]).toMatchObject({
+      action: 'tool.local.unaccounted',
+      decision: 'failed',
+      resource: 'unknown_tool',
+      ruleId: 'tool.execution.unaccounted',
+      sessionId: 's-u1',
+    });
+    const payload = JSON.parse(h.auditEvents[0].payloadSummary);
+    expect(payload).toMatchObject({ toolName: 'unknown_tool', toolCallId: 'call-u1', code: 'UNKNOWN_TOOL', ruleId: 'tool.execution.unaccounted' });
+    expect(h.auditEvents[0].payloadSummary).not.toContain('SECRET');
+    expect(h.logEntries).toEqual([]);
+  });
 });
