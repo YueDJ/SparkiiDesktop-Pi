@@ -1,10 +1,11 @@
-import type { Analysis, DocumentPage, ScoreBand, ScoreUnavailableCode, SimilarBasis, SimilarBasisKey, SimilarCase, Tender, TenderAttachment, TenderContentGap, TenderDocument, TenderFacts, TenderScore, TenderTimelineItem, TenderVersion, Usage } from '@sparkii/connectors';
+import type { Analysis, DocumentPage, ScoreBand, ScoreUnavailableCode, SimilarBasis, SimilarBasisKey, SimilarCase, Tender, TenderAttachment, TenderContentGap, TenderDocument, TenderFacts, TenderListQuery, TenderScore, TenderTimelineItem, TenderVersion, Usage } from '@sparkii/connectors';
 import { redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
 
 export { containsContactData, redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
 
 export const AGENT_ID = 'tender-radar';
 export type Scope = 'all' | 'team' | 'private';
+export type LifecycleFilter = 'active' | 'archived' | 'all';
 export type DetailTab = 'team' | 'personal' | 'original' | 'attachments' | 'timeline' | 'cases';
 export interface LocalAttachment { id: string; name: string; size: number; type?: string; storagePath?: string }
 export interface SealedContact { name?: { ref: string }; phone?: { ref: string } }
@@ -74,8 +75,137 @@ export interface PersonalStoreData {
   privacy?: PrivacyFlags;
 }
 export type SortKey = 'recommended' | 'latest' | 'deadline' | 'score' | 'budget';
-export interface Filters { q: string; category: string; region: string; band: string; status: string; urgent: boolean; hasDetail: boolean; scope: Scope; sort: SortKey }
-export const DEFAULT_FILTERS: Filters = { q: '', category: 'all', region: 'all', band: 'all', status: 'all', urgent: false, hasDetail: false, scope: 'all', sort: 'recommended' };
+export interface Filters {
+  q: string;
+  buyer: string;
+  deadlineFrom: string;
+  deadlineTo: string;
+  category: string;
+  region: string;
+  band: string;
+  status: string;
+  urgent: boolean;
+  hasDetail: boolean;
+  scope: Scope;
+  sort: SortKey;
+  /** P1 read path lifecycle segment; default active (legacy callers may temporarily pass all). */
+  lifecycle: LifecycleFilter;
+}
+export const DEFAULT_FILTERS: Filters = {
+  q: '', buyer: '', deadlineFrom: '', deadlineTo: '',
+  category: 'all', region: 'all', band: 'all', status: 'all', urgent: false, hasDetail: false,
+  scope: 'all', sort: 'recommended', lifecycle: 'active',
+};
+export interface RemovedRow {
+  id: string;
+  reason: string;
+  revision: number;
+  lastTitle: string | null;
+  removedAt: number;
+  acknowledged: number;
+}
+
+/** Archived rows carry the platform archive state only for team tenders. */
+export function isArchivedOpportunity(item: Opportunity): boolean {
+  return !isPrivate(item) && item.archiveState === 'archived';
+}
+
+/** Design §4.3 reason copy; never invent a reason the platform did not send. */
+export function archiveReasonLabel(reason?: string | null): string {
+  if (reason === 'deadline_passed') return '截止已过（自动归档）';
+  if (reason === 'manual') return '管理员归档';
+  return '平台未说明归档原因';
+}
+
+function pad2(value: number): string { return String(value).padStart(2, '0'); }
+/** List row date: local YYYY-MM-DD (parse RFC3339 offset as an instant; no UTC string guess). */
+export function formatArchiveDate(value?: string | null): string {
+  if (!value) return '—';
+  const at = Date.parse(value);
+  if (!Number.isFinite(at)) return String(value).slice(0, 10);
+  const date = new Date(at);
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+/** Detail banner timestamp: local YYYY-MM-DD HH:mm. */
+export function formatArchiveDateTime(value?: string | null): string {
+  if (!value) return '—';
+  const at = Date.parse(value);
+  if (!Number.isFinite(at)) return String(value).slice(0, 16);
+  const date = new Date(at);
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+export function archiveRowCopy(item: Opportunity): { archived: boolean; reason?: string; at?: string } {
+  if (isPrivate(item) || item.archiveState !== 'archived') return { archived: false };
+  return { archived: true, reason: archiveReasonLabel(item.archiveReason), at: formatArchiveDate(item.archivedAt) };
+}
+
+/**
+ * Half-open deadline filter `[from, to)`: `to`/`deadlineTo` is the selected date whose
+ * end boundary is the next day 00:00 exclusive (contract §2.8). We compare the
+ * server-local date prefix (platform outputs RFC3339 with offset) without any UTC shift.
+ */
+export function deadlineWithinHalfOpen(deadline: string | undefined, from: string, to: string): boolean {
+  const date = typeof deadline === 'string' ? deadline.trim().slice(0, 10) : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  if (from && date < from) return false;
+  if (to && date > to) return false;
+  return true;
+}
+
+/** Defensive lifecycle filter used for cache views and server-search responses. */
+export function applyLifecycleFilter<T extends Opportunity>(items: T[], lifecycle: LifecycleFilter): T[] {
+  if (lifecycle === 'all') return items;
+  return items.filter((item) => {
+    if (isPrivate(item)) return lifecycle === 'active';
+    const archived = item.archiveState === 'archived';
+    return lifecycle === 'archived' ? archived : !archived;
+  });
+}
+
+/**
+ * Build the GET /v1/tenders query from UI filters (design §9.3 A / contract table 3.1-A).
+ * Legacy/capability-off callers NEVER receive archiveState/buyer/deadlineFrom/deadlineTo.
+ * The cursor is opaque: callers only pass back the server's page.cursor; never parse it.
+ */
+export function buildTenderListQuery(
+  filters: Filters,
+  opts: { lifecycleEnabled: boolean; search: boolean; cursor?: string; limit?: number },
+): TenderListQuery {
+  const limit = opts.limit ?? (opts.search ? 50 : 100);
+  const query: TenderListQuery = { limit };
+  if (opts.cursor) query.cursor = opts.cursor;
+  if (!opts.lifecycleEnabled) return query;
+  query.archiveState = filters.lifecycle;
+  if (!opts.search) return query;
+  const q = filters.q.trim();
+  const buyer = filters.buyer.trim();
+  if (q) query.q = q;
+  if (buyer) query.buyer = buyer;
+  if (filters.deadlineFrom) query.deadlineFrom = filters.deadlineFrom;
+  if (filters.deadlineTo) query.deadlineTo = filters.deadlineTo;
+  if (filters.category !== 'all') query.category = filters.category;
+  if (filters.region !== 'all') query.region = filters.region;
+  if (filters.status !== 'all' && !LOCAL_ONLY_STATUSES.includes(filters.status as FilterStatus)) {
+    query.status = filters.status as TenderListQuery['status'];
+  }
+  if (filters.hasDetail) query.hasDetail = true;
+  // Search state "我的" maps to platform scope=mine (claimed team tenders), not local manual rows.
+  if (filters.scope === 'private') query.scope = 'mine';
+  // Deliberately never sends desktop-only band/urgent/sort/minScore/deadlineBefore/After.
+  return query;
+}
+
+/** True when any server-side filter is non-default in lifecycle mode (design §9.3 A). */
+export function isServerSearchFilters(filters: Filters): boolean {
+  return filters.q.trim() !== ''
+    || filters.buyer.trim() !== ''
+    || Boolean(filters.deadlineFrom)
+    || Boolean(filters.deadlineTo)
+    || filters.category !== 'all'
+    || filters.region !== 'all'
+    || (filters.status !== 'all' && !LOCAL_ONLY_STATUSES.includes(filters.status as FilterStatus))
+    || filters.hasDetail;
+}
 export const isPrivate = (item: Opportunity): item is PrivateOpportunity => item.kind === 'private';
 /**
  * 「这一轮对话带什么上下文」是用户的显式选择，不再靠“有没有选中商机”推。
@@ -96,7 +226,12 @@ export function summarizeFilters(filters: Filters): string {
   const parts: string[] = [];
   if (filters.scope === 'team') parts.push('团队');
   else if (filters.scope === 'private') parts.push('我的');
+  if (filters.lifecycle === 'archived') parts.push('已归档');
+  else if (filters.lifecycle === 'all') parts.push('全部（含归档）');
   if (filters.q.trim()) parts.push(`搜「${redactContactData(filters.q.trim())}」`);
+  if (filters.buyer.trim()) parts.push(`采购人 ${redactContactData(filters.buyer.trim())}`);
+  if (filters.deadlineFrom) parts.push(`截止从 ${filters.deadlineFrom}`);
+  if (filters.deadlineTo) parts.push(`截止到 ${filters.deadlineTo}`);
   if (filters.category !== 'all') parts.push(`品类 ${filters.category}`);
   if (filters.region !== 'all') parts.push(`地区 ${filters.region}`);
   if (filters.band !== 'all') parts.push(bandLabel(filters.band) ?? '匹配度');
@@ -164,7 +299,17 @@ export function filterOpportunities(items: Opportunity[], filters: Filters): Opp
   return items.filter((item) => {
     if (filters.scope === 'team' && isPrivate(item)) return false;
     if (filters.scope === 'private' && !isPrivate(item)) return false;
+    if (filters.lifecycle !== 'all') {
+      if (isPrivate(item)) { if (filters.lifecycle === 'archived') return false; }
+      else {
+        const archived = item.archiveState === 'archived';
+        if (filters.lifecycle === 'archived' && !archived) return false;
+        if (filters.lifecycle === 'active' && archived) return false;
+      }
+    }
     if (query && !`${item.title} ${item.buyer ?? ''} ${item.region} ${item.category}`.toLocaleLowerCase().includes(query)) return false;
+    if (filters.buyer.trim() && !(item.buyer ?? '').toLocaleLowerCase().includes(filters.buyer.trim().toLocaleLowerCase())) return false;
+    if ((filters.deadlineFrom || filters.deadlineTo) && !deadlineWithinHalfOpen(item.deadline, filters.deadlineFrom, filters.deadlineTo)) return false;
     if (filters.category !== 'all' && item.category !== filters.category) return false;
     if (filters.region !== 'all' && item.region !== filters.region) return false;
     if (filters.band !== 'all' && item.score?.band !== filters.band) return false;
@@ -228,6 +373,8 @@ export interface ChangeEntry {
   details?: string[];
   /** 标题的 tooltip：认领人只有 UUID 时把 id 放这里，不把它拼进标题。 */
   hint?: string;
+  /** Short state tag (e.g. 已编辑 / 已删除 / 已替换), only when the platform event carries it. */
+  tag?: string;
 }
 /* ------------------------------------------------------------------ *
  * 招标原文：按来源分区（公告 / 各附件 / 附件文本 / 未标注来源）。
@@ -1198,6 +1345,45 @@ export function buildChangeFeed(item: Opportunity, timeline: TenderTimelineItem[
       entries.push({ id: event.id, at: event.occurredAt, title: `状态改为 ${status ? STATUS_FILTER_LABELS[status as FilterStatus] ?? status : '已更新'}` });
     } else if (event.kind === 'news') {
       entries.push({ id: event.id, at: event.occurredAt, title: '相关动态', ...eventChange(event) });
+    } else if (event.kind === 'annotation') {
+      const deleted = event.payload?.deleted === true;
+      const actor = event.actorName?.trim();
+      entries.push({
+        id: event.id, at: event.occurredAt, title: '团队批注',
+        ...(deleted ? { tag: '已删除' } : event.edited ? { tag: '已编辑' } : {}),
+        ...(actor && !isOpaqueUserId(actor) ? { detail: actor } : {}),
+        ...(!deleted && !actor ? eventChange(event) : {}),
+      });
+    } else if (event.kind === 'feedback') {
+      const verdict = typeof event.payload?.verdict === 'string' ? event.payload.verdict : event.detail;
+      const label = verdict === 'worthwhile' || verdict === '值得' ? '值得' : verdict === 'not_worthwhile' || verdict === '不值得' ? '不值得' : undefined;
+      entries.push({ id: event.id, at: event.occurredAt, title: '详评反馈', ...(label ? { detail: label } : eventChange(event)) });
+    } else if (event.kind === 'export') {
+      entries.push({ id: event.id, at: event.occurredAt, title: '导出简报', ...eventChange(event) });
+    } else if (event.kind === 'attachment') {
+      const superseded = event.payload?.superseded === true;
+      entries.push({
+        id: event.id, at: event.occurredAt, title: '附件更新',
+        ...(superseded ? { tag: '已替换' } : {}),
+        ...eventChange(event),
+      });
+    } else if (event.kind === 'archived' || event.kind === 'restored') {
+      const reason = typeof event.payload?.reason === 'string' ? event.payload.reason : undefined;
+      entries.push({
+        id: event.id, at: event.occurredAt,
+        title: event.kind === 'archived' ? '商机已归档' : '商机已恢复',
+        ...(reason ? { detail: archiveReasonLabel(reason) } : eventChange(event)),
+      });
+    } else if (event.kind === 'released') {
+      entries.push({ id: event.id, at: event.occurredAt, title: '已取消认领', ...eventChange(event) });
+    } else if (event.kind === 'shared') {
+      entries.push({ id: event.id, at: event.occurredAt, title: '商机已共享', ...eventChange(event) });
+    } else {
+      // Unknown server kinds stay visible as a neutral event instead of vanishing.
+      entries.push({
+        id: event.id, at: event.occurredAt, title: '时间线事件',
+        ...(event.detail?.trim() ? { detail: event.detail.trim() } : event.title ? { detail: event.title } : {}),
+      });
     }
   }
   // 变更流按时间从新到旧：打开详情先看到最新一条，而不是从最早的事件往下翻。

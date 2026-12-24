@@ -220,7 +220,7 @@ describe('buildChangeFeed', () => {
     expect(feed[2].detail).toBeUndefined();
   });
 
-  it('turns kinds into sentences and drops the rows nobody can explain', () => {
+  it('turns known kinds into sentences and degrades unknown kinds to a neutral event (P1 §4.3)', () => {
     const feed = buildChangeFeed(versionTender, timeline);
     const text = feed.map((entry) => `${entry.title} ${entry.detail ?? ''}`).join('\n');
     expect(text).toContain('公告发布');
@@ -228,7 +228,9 @@ describe('buildChangeFeed', () => {
     expect(text).toContain('调整预算');
     expect(text).toContain('李工');
     expect(text).toContain('跟进中');
-    expect(text).not.toContain('看不懂');
+    // P1: unknown server kinds are preserved as a neutral event instead of vanishing.
+    expect(text).toContain('时间线事件');
+    expect(text).toContain('看不懂');
     expect(text).not.toContain('{');
   });
 });

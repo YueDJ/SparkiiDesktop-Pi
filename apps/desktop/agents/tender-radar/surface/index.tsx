@@ -30,11 +30,11 @@ import {
 } from './attachment-cache.js';
 import { sessionDisplayName, relativeTimeLabel } from '../../../src/session-display-name.js';
 import {
-  DEFAULT_FILTERS, GENERATE_CONFIRM_NOTE, LOCAL_STATUS_NAMES, analysisQuota, buildViewSnapshot, containsContactData, contextOptions, contextSwitchNote, dailyQuota, daysLeft, filterOpportunities, formatWhen,
+  DEFAULT_FILTERS, GENERATE_CONFIRM_NOTE, LOCAL_STATUS_NAMES, analysisQuota, applyLifecycleFilter, buildTenderListQuery, buildViewSnapshot, containsContactData, contextOptions, contextSwitchNote, dailyQuota, daysLeft, filterOpportunities, formatWhen, isServerSearchFilters,
   isPrivate, localExport, parseAnnouncementLocally, partialNotice, quotaFailureCopy, quotaScopeNote, quotaWarning, redactContactData, safeFilename, scoreLocally, summarizeFilters, teamAttachments, usageForbidden,
   writeConfirmCopy,
   type ContextMode, type DailyQuotaAccess, type Filters, type LocalAttachment, type LocalFollowUpStatus, type Opportunity, type PersonalNote, type PrivacyFlags,
-  type PrivateOpportunity,
+  type PrivateOpportunity, type RemovedRow,
 } from './model.js';
 import { privacyTransition } from './privacy-session.js';
 import { createSendGuard } from './send-guard.js';
@@ -89,6 +89,18 @@ function capturedRevisionOf(item: Opportunity | null | undefined): number | unde
 }
 function newIdempotencyKey(): string {
   return globalThis.crypto?.randomUUID?.() ?? `radar-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+interface RadarCapabilityState { ready: boolean; lifecycle: boolean; delta: boolean }
+const NO_RADAR_CAPABILITIES: RadarCapabilityState = { ready: false, lifecycle: false, delta: false };
+function parseCapabilitySnapshot(data: unknown): RadarCapabilityState {
+  if (!data || typeof data !== 'object') return { ...NO_RADAR_CAPABILITIES };
+  const snapshot = data as { state?: unknown; enabled?: { lifecycle?: unknown; delta?: unknown } };
+  const ready = snapshot.state === 'ready';
+  return {
+    ready,
+    lifecycle: ready && snapshot.enabled?.lifecycle === true,
+    delta: ready && snapshot.enabled?.delta === true,
+  };
 }
 /** Apply the store's terminal/new-run task state onto an opportunity summary/score (list + selected stay fresh). */
 function patchOpportunityWithTasks(item: Opportunity, entries: Readonly<Record<string, AnalysisTaskEntry>>): Opportunity {
@@ -163,6 +175,22 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const itemsRef = useRef<Opportunity[]>([]);
   itemsRef.current = items;
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
+  const filtersRef = useRef(filters);
+  filtersRef.current = filters;
+  const [capability, setCapability] = useState<RadarCapabilityState>(NO_RADAR_CAPABILITIES);
+  const [searchResults, setSearchResults] = useState<Opportunity[]>([]);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchCursor, setSearchCursor] = useState<string | null>(null);
+  const [searchHasMore, setSearchHasMore] = useState(false);
+  const [searchLoadingMore, setSearchLoadingMore] = useState(false);
+  const [searchRetryTick, setSearchRetryTick] = useState(0);
+  const searchEpochRef = useRef(0);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const searchLoadingMoreRef = useRef(false);
+  const searchSignatureRef = useRef('');
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+  const [removedRows, setRemovedRows] = useState<RemovedRow[]>([]);
   const [selected, setSelected] = useState<Opportunity | null>(null);
   const [lastViewedId, setLastViewedId] = useState<string | null>(null);
   /** 详情刷新计数：pending 退化后的「刷新」与打开详情都走同一条加载路径。 */
@@ -183,6 +211,11 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [error, setError] = useState<string | null>(null);
   const [offline, setOffline] = useState(false);
   const [modeLabel, setModeLabel] = useState<'mock' | 'live' | null>(null);
+  const lifecycleEnabled = modeLabel === 'live' && capability.ready && capability.lifecycle;
+  const serverSearchActive = lifecycleEnabled && isServerSearchFilters(filters);
+  const searchQuerySignature = serverSearchActive
+    ? JSON.stringify(buildTenderListQuery(filters, { lifecycleEnabled: true, search: true, limit: 50 }))
+    : '';
   const [news, setNews] = useState<NewsItem[]>([]);
   const [usage, setUsage] = useState<Usage | null>(null);
   /** `/v1/usage` 的三种状态：`forbidden` = 未放行账号（403，不报错、不显示次数）。 */
@@ -347,6 +380,22 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         // epochs so late responses cannot write back, then reload for the new account.
         loadEpochRef.current += 1;
         selectionEpochRef.current += 1;
+        searchEpochRef.current += 1;
+        searchAbortRef.current?.abort();
+        searchAbortRef.current = null;
+        searchLoadingMoreRef.current = false;
+        searchSignatureRef.current = '';
+        setCapability({ ...NO_RADAR_CAPABILITIES });
+        setSearchResults([]);
+        setSearchLoading(false);
+        setSearchError(null);
+        setSearchCursor(null);
+        setSearchHasMore(false);
+        setSearchLoadingMore(false);
+        setSearchRetryTick(0);
+        setLoadMoreError(null);
+        setRemovedRows([]);
+        setFilters({ ...DEFAULT_FILTERS });
         selectedRef.current = null;
         setSelected(null);
         setView('list');
@@ -571,41 +620,68 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     settingsReloadRef.current = () => { void loadSettings(); };
     return () => { settingsReloadRef.current = null; };
   }, [loadSettings]);
-  const readDeltaCapability = useCallback(async (): Promise<boolean> => {
+  const readCapabilities = useCallback(async (): Promise<RadarCapabilityState> => {
     const api = platformApi();
-    if (typeof api.connectorLocalAction !== 'function') return false;
+    if (typeof api.connectorLocalAction !== 'function') return { ...NO_RADAR_CAPABILITIES };
     try {
       const result = await api.connectorLocalAction('tender-radar', 'radar.capabilities.get', {});
-      if (!result.ok || !result.data || typeof result.data !== 'object') return false;
-      const snapshot = result.data as { state?: unknown; enabled?: { delta?: unknown } };
-      // Only ready capabilities with delta=true opt into delta sync; legacy / unknown / delta=false keep old list path.
-      return snapshot.state === 'ready' && snapshot.enabled?.delta === true;
-    } catch { return false; }
+      if (!result.ok || !result.data) return { ...NO_RADAR_CAPABILITIES };
+      return parseCapabilitySnapshot(result.data);
+    } catch { return { ...NO_RADAR_CAPABILITIES }; }
   }, []);
-  const readLifecycleTeamRows = useCallback(async (): Promise<Opportunity[] | null> => {
+  const readLifecycleSnapshot = useCallback(async (): Promise<{ team: Opportunity[]; removed: RemovedRow[] } | null> => {
     const api = platformApi();
     if (typeof api.connectorLocalAction !== 'function') return null;
     try {
       const result = await api.connectorLocalAction('tender-radar', 'radar.lifecycle.snapshot', {});
       if (!result.ok || !result.data || typeof result.data !== 'object') return null;
-      const rows = (result.data as { rows?: unknown }).rows;
-      if (!Array.isArray(rows)) return null;
+      const payload = result.data as { rows?: unknown; removed?: unknown };
+      if (!Array.isArray(payload.rows)) return null;
       const team: Opportunity[] = [];
-      for (const entry of rows) {
+      for (const entry of payload.rows) {
         if (!entry || typeof entry !== 'object') continue;
-        const payload = (entry as { payload?: unknown }).payload;
-        if (payload && typeof payload === 'object' && typeof (payload as { id?: unknown }).id === 'string') {
-          team.push(payload as Opportunity);
+        const item = (entry as { payload?: unknown }).payload;
+        if (item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string') {
+          team.push(item as Opportunity);
         }
       }
-      return team;
+      const removed: RemovedRow[] = [];
+      if (Array.isArray(payload.removed)) {
+        for (const entry of payload.removed) {
+          if (!entry || typeof entry !== 'object') continue;
+          const row = entry as Record<string, unknown>;
+          if (typeof row.id !== 'string' || !row.id) continue;
+          if (typeof row.reason !== 'string' || !row.reason) continue;
+          if (typeof row.revision !== 'number' || !Number.isFinite(row.revision)) continue;
+          if (typeof row.removedAt !== 'number' || !Number.isFinite(row.removedAt)) continue;
+          removed.push({
+            id: row.id,
+            reason: row.reason,
+            revision: row.revision,
+            lastTitle: typeof row.lastTitle === 'string' ? row.lastTitle : null,
+            removedAt: row.removedAt,
+            acknowledged: row.acknowledged === 1 ? 1 : 0,
+          });
+        }
+      }
+      return { team, removed };
     } catch { return null; }
+  }, []);
+  const acknowledgeRemoved = useCallback(async () => {
+    const accountGen = storeRef.current.accountGeneration();
+    setRemovedRows((current) => current.map((row) => ({ ...row, acknowledged: 1 })));
+    const api = platformApi();
+    if (typeof api.connectorLocalAction !== 'function') return;
+    try {
+      await api.connectorLocalAction('tender-radar', 'radar.lifecycle.removed.acknowledge', {});
+      if (!mounted.current || accountGen !== storeRef.current.accountGeneration()) return;
+    } catch { /* acknowledgement is best effort; local bar already closed */ }
   }, []);
   const load = useCallback(async () => {
     const privacyRevision = privacyRevisionRef.current;
     const epoch = ++loadEpochRef.current;
     const stale = () => !mounted.current || epoch !== loadEpochRef.current;
-    setLoading(true); setError(null); setOffline(false);
+    setLoading(true); setError(null); setOffline(false); setLoadMoreError(null);
     try {
       const recovered = await storeRef.current.recoverPrivacy();
       if (stale()) return;
@@ -632,8 +708,11 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       await apiRef.current.initialize(undefined, stale);
       if (stale()) return;
       setModeLabel(apiRef.current.mode); setOffline(false);
-      const deltaAllowed = apiRef.current.mode === 'live' && await readDeltaCapability();
+      const caps = apiRef.current.mode === 'live' ? await readCapabilities() : { ...NO_RADAR_CAPABILITIES };
       if (stale()) return;
+      setCapability(caps);
+      const deltaAllowed = apiRef.current.mode === 'live' && caps.ready && caps.delta;
+      const lifecycleAllowed = apiRef.current.mode === 'live' && caps.ready && caps.lifecycle;
       let fallbackToList = !deltaAllowed;
       if (deltaAllowed) {
         // P1-1b: mount/manual refresh drives main-process delta sync when capabilities allow it.
@@ -668,8 +747,11 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         }
         if (!fallbackToList) {
           if (stale()) return;
-          const teamRows = await readLifecycleTeamRows();
+          const snapshot = await readLifecycleSnapshot();
           if (stale()) return;
+          const teamRows = snapshot?.team ?? null;
+          if (snapshot) setRemovedRows(snapshot.removed);
+          else if (syncFailure?.kind === 'forbidden') setRemovedRows([]);
           const local = storeRef.current.snapshot();
           const previousTeam = itemsRef.current.filter((item) => !isPrivate(item));
           // R2: forbidden must not retain old-account team rows; auth shows cached snapshot only;
@@ -689,6 +771,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
             setError('当前账号无权查看团队商机');
             setOffline(false);
             setDetailError('当前账号无权查看团队商机');
+            setSearchResults([]);
           } else if (syncFailure?.kind === 'auth') {
             setError('平台登录已失效，请重新登录');
             setOffline(false);
@@ -702,6 +785,16 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         }
       }
       if (stale()) return;
+      if (lifecycleAllowed && !deltaAllowed) {
+        const query = buildTenderListQuery(filtersRef.current, { lifecycleEnabled: true, search: false, limit: 100 });
+        const response = await apiRef.current.client.listTenders(query);
+        if (stale()) return;
+        setItems([...storeRef.current.snapshot().manual, ...applyLifecycleFilter(response.items, filtersRef.current.lifecycle)]);
+        setNextCursor(response.page?.cursor ?? null);
+        setHasMore(Boolean(response.page?.hasMore));
+        setServerTotal(typeof response.page?.total === 'number' ? response.page.total : undefined);
+        return;
+      }
       const response = await apiRef.current.client.listTenders({ limit: 100 });
       if (stale()) return;
       setItems([...storeRef.current.snapshot().manual, ...response.items]);
@@ -717,6 +810,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       if (configured && (code === 'FORBIDDEN' || code === 'ACCESS_DISABLED')) {
         // R2: read 403 permission revocation is not an offline/network condition.
         setItems([...local.manual]);
+        setRemovedRows([]);
+        setSearchResults([]);
         setError('当前账号无权查看团队商机');
         setOffline(false);
         setHasMore(false);
@@ -739,24 +834,94 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setItems([...local.manual, ...previousTeam]);
       setHasMore(false);
     } finally { if (mounted.current && epoch === loadEpochRef.current) setLoading(false); }
-  }, [ensureSession, readDeltaCapability, readLifecycleTeamRows]);
+  }, [ensureSession, readCapabilities, readLifecycleSnapshot]);
   useEffect(() => {
     reloadRef.current = () => { void load(); };
     return () => { reloadRef.current = null; };
   }, [load]);
+  const lifecycleEnabledRef = useRef(lifecycleEnabled);
+  lifecycleEnabledRef.current = lifecycleEnabled;
   useEffect(() => { void load(); }, [load]);
+  const prevLifecycleRef = useRef(filters.lifecycle);
+  useEffect(() => {
+    if (prevLifecycleRef.current === filters.lifecycle) return;
+    prevLifecycleRef.current = filters.lifecycle;
+    if (lifecycleEnabled && !capability.delta && !serverSearchActive) reloadRef.current?.();
+  }, [filters.lifecycle, lifecycleEnabled, capability.delta, serverSearchActive]);
   useEffect(() => {
     if (modeLabel) void loadSettings();
   }, [modeLabel, loadSettings]);
+  useEffect(() => {
+    if (!serverSearchActive) {
+      searchEpochRef.current += 1;
+      searchAbortRef.current?.abort();
+      searchAbortRef.current = null;
+      searchLoadingMoreRef.current = false;
+      searchSignatureRef.current = '';
+      setSearchResults([]);
+      setSearchLoading(false);
+      setSearchError(null);
+      setSearchCursor(null);
+      setSearchHasMore(false);
+      setSearchLoadingMore(false);
+      return undefined;
+    }
+    const accountGen = storeRef.current.accountGeneration();
+    const epoch = ++searchEpochRef.current;
+    const query = buildTenderListQuery(filters, { lifecycleEnabled: true, search: true, limit: 50 });
+    searchSignatureRef.current = searchQuerySignature;
+    const controller = new AbortController();
+    searchAbortRef.current?.abort();
+    searchAbortRef.current = controller;
+    setSearchLoading(true);
+    setSearchError(null);
+    setSearchResults([]);
+    setSearchCursor(null);
+    setSearchHasMore(false);
+    setSearchLoadingMore(false);
+    searchLoadingMoreRef.current = false;
+    setLoadMoreError(null);
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const response = await apiRef.current.client.listTenders(query, { signal: controller.signal });
+          if (!mounted.current || epoch !== searchEpochRef.current || accountGen !== storeRef.current.accountGeneration()) return;
+          setSearchResults(applyLifecycleFilter(response.items, filters.lifecycle));
+          setSearchCursor(typeof response.page?.cursor === 'string' && response.page.cursor ? response.page.cursor : null);
+          setSearchHasMore(Boolean(response.page?.hasMore));
+        } catch (reason) {
+          if (!mounted.current || epoch !== searchEpochRef.current || accountGen !== storeRef.current.accountGeneration()) return;
+          if (reason instanceof TenderRadarError && reason.code === 'CANCELLED') return;
+          setSearchError(describeError(reason));
+        } finally {
+          if (mounted.current && epoch === searchEpochRef.current) setSearchLoading(false);
+        }
+      })();
+    }, 300);
+    return () => { clearTimeout(timer); controller.abort(); };
+    // searchQuerySignature encodes every filter field the query depends on; searchRetryTick re-runs a manual retry.
+  }, [serverSearchActive, searchQuerySignature, searchRetryTick]);
+  const retrySearch = useCallback(() => {
+    setSearchError(null);
+    setLoadMoreError(null);
+    setSearchRetryTick((value) => value + 1);
+  }, []);
   const MAX_LOADED_ITEMS = 500;
   const loadMore = useCallback(async () => {
-    if (!nextCursor || loadingMoreRef.current) return;
+    if (!nextCursor || loadingMoreRef.current || serverSearchActive) return;
     if (items.length >= MAX_LOADED_ITEMS) { setHasMore(false); return; }
     loadingMoreRef.current = true;
     setLoadingMore(true);
+    setLoadMoreError(null);
     try {
       const epoch = loadEpochRef.current;
-      const response = await apiRef.current.client.listTenders({ limit: 100, cursor: nextCursor });
+      const query = buildTenderListQuery(filtersRef.current, {
+        lifecycleEnabled: lifecycleEnabledRef.current,
+        search: false,
+        limit: 100,
+        cursor: nextCursor,
+      });
+      const response = await apiRef.current.client.listTenders(query);
       if (!mounted.current || epoch !== loadEpochRef.current) return;
       setItems((current) => {
         const seen = new Set(current.map((item) => item.id));
@@ -765,9 +930,41 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setNextCursor(response.page?.cursor ?? null);
       setHasMore(Boolean(response.page?.hasMore));
     } catch (reason) {
-      if (mounted.current) setNotice(`加载更多失败：${describeError(reason)}`);
+      if (mounted.current) setLoadMoreError(`加载更多失败：${describeError(reason)}`);
     } finally { loadingMoreRef.current = false; if (mounted.current) setLoadingMore(false); }
-  }, [nextCursor, items.length]);
+  }, [nextCursor, items.length, serverSearchActive]);
+  const loadMoreSearch = useCallback(async () => {
+    if (!serverSearchActive || searchLoadingMoreRef.current || !searchCursor || !searchHasMore) return;
+    searchLoadingMoreRef.current = true;
+    setSearchLoadingMore(true);
+    setLoadMoreError(null);
+    const accountGen = storeRef.current.accountGeneration();
+    const epoch = searchEpochRef.current;
+    const signature = searchSignatureRef.current;
+    const currentFilters = filtersRef.current;
+    try {
+      const response = await apiRef.current.client.listTenders(buildTenderListQuery(currentFilters, {
+        lifecycleEnabled: true, search: true, limit: 50, cursor: searchCursor,
+      }));
+      if (!mounted.current || epoch !== searchEpochRef.current || signature !== searchSignatureRef.current
+        || accountGen !== storeRef.current.accountGeneration()) return;
+      const incoming = applyLifecycleFilter(response.items, currentFilters.lifecycle);
+      setSearchResults((current) => {
+        const seen = new Set(current.map((item) => item.id));
+        return [...current, ...incoming.filter((item) => !seen.has(item.id))];
+      });
+      setSearchCursor(typeof response.page?.cursor === 'string' && response.page.cursor ? response.page.cursor : null);
+      setSearchHasMore(Boolean(response.page?.hasMore));
+    } catch (reason) {
+      if (!mounted.current || epoch !== searchEpochRef.current || signature !== searchSignatureRef.current
+        || accountGen !== storeRef.current.accountGeneration()) return;
+      if (reason instanceof TenderRadarError && reason.code === 'CANCELLED') return;
+      setLoadMoreError(`加载更多失败：${describeError(reason)}`);
+    } finally {
+      searchLoadingMoreRef.current = false;
+      if (mounted.current && epoch === searchEpochRef.current) setSearchLoadingMore(false);
+    }
+  }, [serverSearchActive, searchCursor, searchHasMore]);
 
   // 侧栏点历史 → 面板就用这条会话：读它的条目、接着聊，不再 createSession。
   // 只有确实没有可用会话（新会话 / 无历史）时才建新的。
@@ -871,18 +1068,27 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
           ? patchOpportunityWithTasks(freshDetail, taskStore.getSnapshot().entries)
           : freshDetail;
         setItems((current) => current.map((item) => item.id === tenderId ? detail : item));
+        setSearchResults((current) => current.map((item) => item.id === tenderId ? detail : item));
         replaceSelected((current) => current?.id === tenderId ? detail : current);
         taskSupervisor.setTarget(tenderId, detail);
         await taskSupervisor.hydrate(tenderId, detail);
       } catch (reason) {
         if (isCurrent() && !(reason instanceof TenderRadarError && reason.code === 'CANCELLED')) {
-          const message = describeError(reason);
+          const forbidden = reason instanceof TenderRadarError && (reason.code === 'FORBIDDEN' || reason.code === 'ACCESS_DISABLED');
+          const message = forbidden ? '当前账号无权查看这条商机' : describeError(reason);
           setDetailError(message);
           setDetailFailure(
             reason instanceof TenderRadarError
               ? { code: reason.code, ...(typeof reason.status === 'number' ? { status: reason.status } : {}) }
               : null,
           );
+          if (forbidden) {
+            // Read 403 permission revocation: drop team cache rows/search results, never mark offline.
+            setItems((current) => current.filter((item) => isPrivate(item)));
+            setSearchResults([]);
+            setError('当前账号无权查看团队商机');
+            setOffline(false);
+          }
           const currentEntry = taskStore.getEntry(tenderId);
           if (currentEntry && currentEntry.status === 'hydrating' && currentEntry.phase === 'hydrating') {
             taskStore.hydrateFailed(tenderId, message, { requestEpoch: currentEntry.runEpoch });
@@ -906,8 +1112,24 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     });
     replaceSelected((current) => current ? patch(current) : current);
   }, [taskSnapshot, selectedId, replaceSelected]);
-  const baseItems = useMemo(() => items.filter((item) => filters.scope === 'all' || (filters.scope === 'private' ? isPrivate(item) : !isPrivate(item))), [items, filters.scope]);
-  const visibleItems = useMemo(() => filterOpportunities(items, filters), [items, filters]);
+  const sourceItems = serverSearchActive ? searchResults : items;
+  const baseItems = useMemo(() => {
+    const lifecycleFilter = lifecycleEnabled ? filters.lifecycle : 'all';
+    return sourceItems.filter((item) => {
+      if (filters.scope === 'private' && !isPrivate(item)) return false;
+      if (filters.scope === 'team' && isPrivate(item)) return false;
+      if (serverSearchActive && isPrivate(item)) return false;
+      if (lifecycleFilter === 'all') return true;
+      if (isPrivate(item)) return lifecycleFilter !== 'archived';
+      const archived = item.archiveState === 'archived';
+      return lifecycleFilter === 'archived' ? archived : !archived;
+    });
+  }, [sourceItems, filters.scope, filters.lifecycle, lifecycleEnabled, serverSearchActive]);
+  const visibleItems = useMemo(() => {
+    if (serverSearchActive) return applyLifecycleFilter(searchResults, filters.lifecycle);
+    const effectiveFilters = lifecycleEnabled ? filters : { ...filters, lifecycle: 'all' as const };
+    return filterOpportunities(items, effectiveFilters);
+  }, [serverSearchActive, searchResults, items, filters, lifecycleEnabled]);
   const counts: RadarCounts = useMemo(() => ({
     total: baseItems.length,
     strong: baseItems.filter((item) => item.score?.band === 'strong').length,
@@ -2061,6 +2283,12 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
    * 额度只当“提示”不当“门”：每日次数优先读 `dailyAnalysis`，缺失时回落 `automaticUsage`；
    * 退化数据 `0/0` 时 `quotaWarning` 返回 null（未知），按钮照常可点，让平台自己回答能不能生成。
    */
+  const clearSearchFilters = () => {
+    setFilters((current) => ({
+      ...current, q: '', buyer: '', deadlineFrom: '', deadlineTo: '',
+      category: 'all', region: 'all', status: 'all', urgent: false, hasDetail: false, band: 'all',
+    }));
+  };
   const generateQuotaWarning = quotaWarning(analysisQuota(usage));
   const writeCopy = pendingWrite
     ? writeConfirmCopy(pendingWrite.intent, {
@@ -2094,7 +2322,39 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       />
     </div> : null}
     <div className="radar-workspace"><div className="radar-content">
-      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} imported={importedRows} onOpenImported={openImportedRow} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button>{degradedImported && selected && selectedLocalImported ? <ImportedProjectFallback projectName={selectedLocalImported.projectName} snapshot={selectedLocalImported.snapshot} importedAt={selectedLocalImported.importedAt} error={detailError} onOpen={() => openImportedRow(selected)} /> : <RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={null} task={selectedTaskView} generating={selectedId ? submittingIds.has(selectedId) : false} busy={busy} error={detailError} attachmentWarning={attachmentWarning} attachmentCacheRevision={attachmentCacheRevision} onDismissAttachmentWarning={() => setAttachmentWarning(null)} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} onRetryHydrate={() => { if (selectedId) taskSupervisor.retryHydrate(selectedId); }} bidSlot={bidSlot} quota={dailyQuota(usage, usageAccess)} bidImported={bidImported} />}</>}
+      {view === 'list' || !selected ? <RadarList
+        items={visibleItems}
+        facets={facets}
+        counts={counts}
+        hasMore={serverSearchActive ? searchHasMore : hasMore}
+        serverTotal={serverSearchActive ? undefined : serverTotal}
+        loadingMore={serverSearchActive ? searchLoadingMore : loadingMore}
+        onLoadMore={() => { if (serverSearchActive) void loadMoreSearch(); else void loadMore(); }}
+        filters={filters}
+        setFilters={setFilters}
+        loading={serverSearchActive ? searchLoading : loading}
+        error={serverSearchActive ? null : error}
+        offline={serverSearchActive ? false : offline}
+        onRefresh={() => { if (serverSearchActive) retrySearch(); else void load(); }}
+        onDismissError={() => setError(null)}
+        searchError={searchError}
+        onRetrySearch={retrySearch}
+        onDismissSearchError={() => setSearchError(null)}
+        onClearSearch={clearSearchFilters}
+        loadMoreError={loadMoreError}
+        onDismissLoadMoreError={() => setLoadMoreError(null)}
+        onRetryLoadMore={() => { if (serverSearchActive) void loadMoreSearch(); else void loadMore(); }}
+        lifecycleEnabled={lifecycleEnabled}
+        serverSearch={serverSearchActive}
+        removed={removedRows}
+        onAcknowledgeRemoved={() => { void acknowledgeRemoved(); }}
+        onOpen={openItem}
+        onManual={() => setManualOpen(true)}
+        onNotice={setNotice}
+        selectedId={lastViewedId}
+        imported={importedRows}
+        onOpenImported={openImportedRow}
+      /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button>{degradedImported && selected && selectedLocalImported ? <ImportedProjectFallback projectName={selectedLocalImported.projectName} snapshot={selectedLocalImported.snapshot} importedAt={selectedLocalImported.importedAt} error={detailError} onOpen={() => openImportedRow(selected)} /> : <RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={null} task={selectedTaskView} generating={selectedId ? submittingIds.has(selectedId) : false} busy={busy} error={detailError} attachmentWarning={attachmentWarning} attachmentCacheRevision={attachmentCacheRevision} onDismissAttachmentWarning={() => setAttachmentWarning(null)} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} onRetryHydrate={() => { if (selectedId) taskSupervisor.retryHydrate(selectedId); }} bidSlot={bidSlot} quota={dailyQuota(usage, usageAccess)} bidImported={bidImported} detailFailure={detailFailure} />}</>}
     </div>
     {/* 收起态不用 display:none：面板继续参与布局，聊天里的滚动/测量（自动贴底、消息高度）
         才不会因为开关而失真。可见性交给 CSS 的 visibility + 位移，交互交给 inert。 */}

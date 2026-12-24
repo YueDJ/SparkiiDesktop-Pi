@@ -695,6 +695,26 @@ export class RadarLifecycleService {
     return this.getRemovedRaw(accountKey, id);
   }
 
+  /** All tombstones for one account, newest first; renderer reads the removed bar/view from this. */
+  listRemoved(accountKey: string): Array<{ accountKey: string; id: string; reason: string; revision: number; lastTitle: string | null; removedAt: number; acknowledged: number }> {
+    return this.database.prepare(`
+      SELECT account_key AS accountKey, id, reason, revision, last_title AS lastTitle,
+             removed_at AS removedAt, acknowledged
+      FROM radar_tender_removed WHERE account_key = ?
+      ORDER BY removed_at DESC, id DESC
+    `).all(accountKey) as Array<{ accountKey: string; id: string; reason: string; revision: number; lastTitle: string | null; removedAt: number; acknowledged: number }>;
+  }
+
+  /** User closed the removed notice: mark all (or one) tombstone acknowledged; returns changed count. */
+  acknowledgeRemoved(accountKey: string, id?: string): number {
+    if (id !== undefined) {
+      return this.database.prepare('UPDATE radar_tender_removed SET acknowledged = 1 WHERE account_key = ? AND id = ? AND acknowledged = 0')
+        .run(accountKey, id).changes;
+    }
+    return this.database.prepare('UPDATE radar_tender_removed SET acknowledged = 1 WHERE account_key = ? AND acknowledged = 0')
+      .run(accountKey).changes;
+  }
+
   // ── annotation cache ──────────────────────────────────────────────────────
 
   upsertAnnotation(accountKey: string, input: unknown): RadarAnnotationCacheRow {

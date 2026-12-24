@@ -260,7 +260,7 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
       }
       return fail('LOCAL_ACTION_NOT_FOUND', 'unknown attachment action');
     }
-    if (action === 'radar.lifecycle.snapshot' || action === 'radar.lifecycle.tender.get' || action === 'radar.lifecycle.tender.detail' || action === 'radar.lifecycle.sync' || action === 'radar.capabilities.get' || action === 'radar.capabilities.probe') {
+    if (action === 'radar.lifecycle.snapshot' || action === 'radar.lifecycle.tender.get' || action === 'radar.lifecycle.tender.detail' || action === 'radar.lifecycle.sync' || action === 'radar.lifecycle.removed.acknowledge' || action === 'radar.capabilities.get' || action === 'radar.capabilities.probe') {
       if (action === 'radar.capabilities.get') {
         const snapshot = rt.radarCapabilities?.snapshot(resolution.state === 'confirmed' ? resolution.accountKey : undefined)
           ?? { state: 'capability_unknown', legacy: false, enabled: { lifecycle: false, delta: false, annotations: false, writeIdempotency: false }, confirmed: false };
@@ -315,10 +315,17 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
         const row = rt.radarLifecycle.getTender(accountKey, args.id);
         return row ? { ok: true, data: publicTenderRow(row) } : fail('NOT_FOUND', 'tender is not cached');
       }
+      if (action === 'radar.lifecycle.removed.acknowledge') {
+        const id = args.id === undefined ? undefined : args.id;
+        if (id !== undefined && !safeLocalId(id)) return fail('INVALID_ARGS', 'invalid removed id');
+        const updated = rt.radarLifecycle.acknowledgeRemoved(accountKey, id);
+        return { ok: true, data: { updated } };
+      }
       const archiveState = args.archiveState === 'active' || args.archiveState === 'archived' ? args.archiveState : 'all';
       const rows = rt.radarLifecycle.listTenders(accountKey, { archiveState }).map(publicTenderRow);
+      const removed = rt.radarLifecycle.listRemoved(accountKey).map(publicTenderRow);
       const syncState = rt.radarLifecycle.getSyncState(accountKey);
-      return { ok: true, data: { accountState: resolution.state, rows, syncState: publicSyncState(syncState ?? null) } };
+      return { ok: true, data: { accountState: resolution.state, rows, removed, syncState: publicSyncState(syncState ?? null) } };
     }
     if (action === 'personal.load') {
       const result = await personal.read(principal);
