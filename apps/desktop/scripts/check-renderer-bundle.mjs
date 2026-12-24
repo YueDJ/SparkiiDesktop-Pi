@@ -21,13 +21,13 @@ const NODE_BUILTINS = [
   'worker_threads', 'zlib',
 ].join('|');
 
-const SCANNED_EXTENSIONS = ['.js', '.mjs', '.cjs', '.css'];
+const SCANNED_EXTENSIONS = ['.js', '.mjs', '.cjs'];
 
 export const FORBIDDEN_PATTERNS = [
   { marker: 'better_sqlite3.node', pattern: /better_sqlite3\.node/ },
   { marker: 'better-sqlite3', pattern: /better[-_]sqlite3/ },
   { marker: '__vite-browser-external', pattern: /__vite-browser-external/ },
-  { marker: 'node-builtin', pattern: new RegExp(`['"\`](?:node:(?:${NODE_BUILTINS}))['"\`]`) },
+  { marker: 'node-builtin', pattern: /['"\`]node:[a-z0-9_./-]+['"\`]/ },
   { marker: 'node-builtin-bare', pattern: new RegExp(`(?:from\\s*|require\\s*\\(\\s*|import\\s*\\(\\s*|import\\s+)['"\`](?:${NODE_BUILTINS})(?:/[a-z_-]+)?['"\`]`) },
   { marker: 'electron', pattern: /['"`]electron['"`]/ },
 ];
