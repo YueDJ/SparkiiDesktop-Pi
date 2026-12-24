@@ -1224,7 +1224,7 @@ export class RadarLifecycleService {
         }
         upsertRemovedStmt.run(accountKey, entry.id, reason, entry.revision, lastTitle, now);
         removedApplied += 1;
-        events.push({ reason: 'tender-removed', tenderId: entry.id, revision: entry.revision });
+        events.push({ reason: 'tender-removed', tenderId: entry.id, revision: entry.revision, removedReason: reason });
       };
 
       if (input.full && (input.removed?.length ?? 0) > 0) {
@@ -1314,13 +1314,13 @@ export class RadarLifecycleService {
   async deleteTenderCompletely(
     accountKey: string,
     tenderId: string,
-    opts: { reason?: string; revision?: number; code?: string; current?: TenderConflictCurrent; eventReason?: string; lastTitle?: string } = {},
+    opts: { reason?: string; revision?: number; code?: string; current?: TenderConflictCurrent; eventReason?: string; lastTitle?: string; forceTombstone?: boolean } = {},
   ): Promise<{ changed: boolean; revision: number }> {
     const reason = opts.reason ?? 'deleted';
     const row = this.database.prepare('SELECT revision, title FROM radar_tender WHERE account_key = ? AND id = ?')
       .get(accountKey, tenderId) as { revision: number; title: string } | undefined;
     const existing = this.getRemovedRaw(accountKey, tenderId);
-    if (!row && !existing) {
+    if (!row && !existing && !opts.forceTombstone) {
       // Unknown id: no tombstone, but still best-effort clean any orphan bytes under the account root.
       await this.performAttachmentCleanup(accountKey, tenderId, reason);
       return { changed: false, revision: opts.revision ?? 0 };
@@ -1763,7 +1763,7 @@ export class RadarLifecycleService {
     accountKey: string,
     tenderId: string,
     requestFn: RadarSyncRequester,
-    options: { conditional?: boolean } = {},
+    options: { conditional?: boolean; fallbackRevision?: number; fallbackTitle?: string } = {},
   ): Promise<{ ok: true; notModified: boolean; row?: RadarTenderRow } | { ok: false; status: number; code: string; message?: string }> {
     const row = this.getTender(accountKey, tenderId);
     const canConditional = options.conditional !== false && this.canUseDetail304(accountKey, tenderId) && row && row.revision > 0;
@@ -1796,10 +1796,27 @@ export class RadarLifecycleService {
     if (result.status === 404) {
       // Unified transactional delete + byte cleanup (B3). +1 blocks stale same-revision re-upsert.
       // Preserve an existing tombstone reason (excluded/unknown/etc.) so the detail offline panel can explain it.
+      // A search result may not be in the local cache yet; when the UI supplies its revision we create
+      // the tombstone at revision+1 so refresh keeps the removed bar and stale upserts cannot revive it.
       const tombstone = this.getRemovedRaw(accountKey, tenderId);
+      const fallbackRevision = typeof options.fallbackRevision === 'number'
+        && Number.isSafeInteger(options.fallbackRevision) && options.fallbackRevision > 0
+        ? options.fallbackRevision : undefined;
+      if (!row && !tombstone && fallbackRevision === undefined) {
+        // Unknown id with no revision: never invent a tombstone/revision; still best-effort orphan cleanup.
+        await this.deleteTenderCompletely(accountKey, tenderId, { reason: 'deleted' });
+        return { ok: false, status: 404, code: 'NOT_FOUND' };
+      }
       const reason = tombstone?.reason ?? 'deleted';
-      const baseRevision = Math.max(row?.revision ?? 0, tombstone?.revision ?? 0);
-      await this.markTenderDeleted(accountKey, tenderId, reason, (row || tombstone) ? baseRevision + 1 : undefined);
+      const baseRevision = Math.max(row?.revision ?? 0, tombstone?.revision ?? 0, fallbackRevision ?? 0);
+      const fallbackTitle = !row && !tombstone?.lastTitle && typeof options.fallbackTitle === 'string' && options.fallbackTitle.trim()
+        ? options.fallbackTitle.trim().slice(0, 200) : undefined;
+      await this.deleteTenderCompletely(accountKey, tenderId, {
+        reason,
+        revision: baseRevision + 1,
+        ...(fallbackTitle ? { lastTitle: fallbackTitle } : {}),
+        ...(!row && !tombstone ? { forceTombstone: true } : {}),
+      });
       return { ok: false, status: 404, code: 'NOT_FOUND' };
     }
     if (result.status < 200 || result.status >= 300) {

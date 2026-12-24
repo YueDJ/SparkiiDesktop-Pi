@@ -175,9 +175,9 @@ function installCommonRoutes() {
   };
 }
 
-function renderSurface() {
+function renderSurface(customTransport?: TenderRadarTransport) {
   const api = (window as unknown as { sparkii: never }).sparkii;
-  render(<ApprovalInboxProvider api={api}><TenderRadarSurface {...props} radarApi={new RadarApi(api, transport)} personalStore={store} /></ApprovalInboxProvider>);
+  render(<ApprovalInboxProvider api={api}><TenderRadarSurface {...props} radarApi={new RadarApi(api, customTransport ?? transport)} personalStore={store} /></ApprovalInboxProvider>);
   fireEvent.click(screen.getByRole('button', { name: '打开聊天' }));
 }
 
@@ -1013,13 +1013,15 @@ describe('P1-2 persistent error cards and detail removed panel', () => {
     expect(screen.queryByTitle('活跃商机')).toBeNull();
   });
 
-  it('B1 detail action 403: whole forbidden clear, no direct detail GET, list row gone and manual kept', async () => {
+  it('B1 detail action 403: whole forbidden clear + dedicated permission page, no direct detail GET, list row gone and manual kept', async () => {
     let cleared = false;
-    setLocalActions((action) => {
+    const cleanupCalls: Array<Record<string, unknown>> = [];
+    setLocalActions((action, args) => {
       if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', confirmed: true, enabled: { lifecycle: true, delta: true, annotations: false, writeIdempotency: true } } };
       if (action === 'radar.lifecycle.sync') return { ok: true, data: { ok: true, status: 'synced' } };
       if (action === 'radar.lifecycle.snapshot') return { ok: true, data: { accountState: 'confirmed', rows: cleared ? [] : [{ payload: activeTender }], removed: [], syncState: null } };
       if (action === 'radar.lifecycle.tender.detail') { cleared = true; return { ok: false, error: { code: 'FORBIDDEN', message: 'no radar' } }; }
+      if (action === 'radar.lifecycle.read.cleanup') { cleanupCalls.push(args ?? {}); return { ok: true, data: { kind: 'forbidden', code: 'FORBIDDEN' } }; }
       return { ok: true, data: { revision: 1 } };
     });
     const original = sparkiiMock().connectorLocalAction.getMockImplementation()!;
@@ -1029,9 +1031,11 @@ describe('P1-2 persistent error cards and detail removed panel', () => {
     });
     renderSurface();
     fireEvent.click(await screen.findByText('活跃商机'));
-    await screen.findByText('当前账号无权查看这条商机');
-    const detailSlot = screen.getByTestId('detail-error-slot');
-    expect(detailSlot.contains(await screen.findByTestId('detail-error-card'))).toBe(true);
+    const forbiddenPage = await screen.findByTestId('detail-forbidden');
+    expect(forbiddenPage.textContent).toContain('当前账号没有雷达读权限，或权限已被收回。');
+    expect(screen.getByRole('heading', { name: '无权查看这条商机' })).toBeTruthy();
+    expect(screen.getByTestId('detail-forbidden-retry').textContent).toBe('重新检查');
+    await waitFor(() => expect(cleanupCalls.some((args) => args.tenderId === 'T-active' && args.code === 'FORBIDDEN')).toBe(true));
     expect(transport.gets('/v1/tenders/T-active')).toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: '返回列表' }));
     await screen.findByText('当前账号无权查看团队商机');
@@ -1060,7 +1064,8 @@ describe('P1-2 persistent error cards and detail removed panel', () => {
     fireEvent.click(await screen.findByText('活跃商机'));
     await waitFor(() => expect(cleanupCalls.length).toBe(1));
     expect(cleanupCalls[0]).toMatchObject({ code: 'FORBIDDEN', tenderId: 'T-active' });
-    await screen.findByText('当前账号无权查看这条商机');
+    const forbiddenPage = await screen.findByTestId('detail-forbidden');
+    expect(forbiddenPage.textContent).toContain('当前账号没有雷达读权限，或权限已被收回。');
     fireEvent.click(screen.getByRole('button', { name: '返回列表' }));
     await screen.findByText('当前账号无权查看团队商机');
     expect(screen.queryByTitle('活跃商机')).toBeNull();
@@ -1142,5 +1147,259 @@ describe('P1-2 persistent error cards and detail removed panel', () => {
     expect(screen.getByTestId('radar-list-error')).toBeTruthy();
     fireEvent.click(within(card).getByRole('button', { name: '关闭' }));
     expect(screen.queryByTestId('radar-list-error')).toBeNull();
+  });
+});
+
+describe('R2-review R1 real ConnectorTransport PLATFORM_ACCESS_DISABLED mapping', () => {
+  function installRealConnector(disabled: (req: { method: string; path: string; query?: Record<string, unknown> }) => boolean) {
+    const api = (window as unknown as { sparkii: {
+      connectorRequest?: ReturnType<typeof vi.fn>;
+      connectorCancel?: ReturnType<typeof vi.fn>;
+    } }).sparkii;
+    const disabledPaths: string[] = [];
+    api.connectorRequest = vi.fn(async (_service: string, req: {
+      method?: string; path: string; query?: Record<string, unknown>; headers?: Record<string, string>; json?: unknown; signalId?: string;
+    }) => {
+      const method = req.method ?? 'GET';
+      if (disabled({ method, path: req.path, ...(req.query ? { query: req.query } : {}) })) {
+        disabledPaths.push(req.path);
+        return { ok: false, status: 403, error: { code: 'PLATFORM_ACCESS_DISABLED', message: '该部署未开放客户端接入', status: 403 } };
+      }
+      const res = await transport.request({
+        method, path: req.path,
+        ...(req.query ? { query: req.query } : {}),
+        ...(req.headers ? { headers: req.headers } : {}),
+        ...(req.json !== undefined ? { json: req.json } : {}),
+      } as TenderRadarTransportRequest);
+      if (res.status >= 400) {
+        const data = res.data as { error?: { code?: string; message?: string } } | undefined;
+        return { ok: false, status: res.status, error: { code: data?.error?.code ?? 'HTTP_ERROR', message: data?.error?.message ?? 'error', status: res.status } };
+      }
+      return { ok: true, status: res.status, headers: res.headers, data: res.data };
+    });
+    return { api, disabledPaths };
+  }
+
+  it('R1 timeline read PLATFORM_ACCESS_DISABLED/403 maps to ACCESS_DISABLED and clears to forbidden page', async () => {
+    const cleanupCalls: Array<Record<string, unknown>> = [];
+    setLocalActions((action, args) => {
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', confirmed: true, enabled: { lifecycle: true, delta: true, annotations: false, writeIdempotency: true } } };
+      if (action === 'radar.lifecycle.sync') return { ok: true, data: { ok: true, status: 'synced' } };
+      if (action === 'radar.lifecycle.snapshot') return { ok: true, data: { accountState: 'confirmed', rows: cleanupCalls.length ? [] : [{ payload: activeTender }], removed: [], syncState: null } };
+      if (action === 'radar.lifecycle.read.cleanup') { cleanupCalls.push(args ?? {}); return { ok: true, data: { kind: 'forbidden', code: 'ACCESS_DISABLED' } }; }
+      return { ok: true, data: { revision: 1 } };
+    });
+    const { api } = installRealConnector(({ method, path }) => method === 'GET' && path === '/v1/tenders/T-active/timeline');
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders/T-active' && request.method === 'GET') return json({ ...activeTender, attachments: [], versions: [] });
+      if (request.path === '/v1/tenders/T-active/similar' && request.method === 'GET') return json({ items: [], page: { hasMore: false, total: 0 } });
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyUsage: null, dailyAnalysis: { used: 1, limit: 10 } });
+      return errorJson('NOT_FOUND', 'not found', 404);
+    };
+    renderSurface(new ConnectorTransport(api as never));
+    fireEvent.click(await screen.findByText('活跃商机'));
+    const forbiddenPage = await screen.findByTestId('detail-forbidden');
+    expect(forbiddenPage.textContent).toContain('当前账号没有雷达读权限，或权限已被收回。');
+    await waitFor(() => expect(cleanupCalls.some((args) => args.tenderId === 'T-active' && args.code === 'ACCESS_DISABLED')).toBe(true));
+    expect(screen.queryByText(/当前离线/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '返回列表' }));
+    await screen.findByText('当前账号无权查看团队商机');
+    expect(screen.queryByTitle('活跃商机')).toBeNull();
+  });
+
+  it('R1 list read PLATFORM_ACCESS_DISABLED/403 clears to forbidden/error without offline and calls read.cleanup', async () => {
+    const cleanupCalls: Array<Record<string, unknown>> = [];
+    setLocalActions((action, args) => {
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'legacy', legacy: true, confirmed: true, enabled: { lifecycle: false, delta: false, annotations: false, writeIdempotency: false } } };
+      if (action === 'radar.lifecycle.read.cleanup') { cleanupCalls.push(args ?? {}); return { ok: true, data: { kind: 'forbidden', code: 'ACCESS_DISABLED' } }; }
+      return { ok: true, data: { revision: 1 } };
+    });
+    const original = sparkiiMock().connectorLocalAction.getMockImplementation()!;
+    sparkiiMock().connectorLocalAction.mockImplementation(async (_service: string, action: string, args?: Record<string, unknown>) => {
+      if (action === 'personal.load') return { ok: true, data: personalData([manualOpportunity('M-keep', '保留的手动商机')]) };
+      return await original(_service, action, args);
+    });
+    const { api } = installRealConnector(({ method, path }) => method === 'GET' && path === '/v1/tenders');
+    transport.handler = async (request) => {
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyUsage: null, dailyAnalysis: { used: 1, limit: 10 } });
+      return errorJson('NOT_FOUND', 'not found', 404);
+    };
+    renderSurface(new ConnectorTransport(api as never));
+    await screen.findByText('当前账号无权查看团队商机');
+    await waitFor(() => expect(cleanupCalls.some((args) => args.code === 'ACCESS_DISABLED')).toBe(true));
+    expect(screen.queryByText(/当前离线/)).toBeNull();
+    expect(screen.queryByTitle('活跃商机')).toBeNull();
+    expect(screen.getByText('保留的手动商机')).toBeTruthy();
+    expect(screen.queryByText('还没有商机')).toBeNull();
+  });
+
+  it.each([
+    { reason: 'sync-status', status: 'forbidden', errorCode: 'FORBIDDEN' },
+    { reason: 'permission-revoked', errorCode: 'ACCESS_DISABLED' },
+  ])('R1 renderer listens to $reason broadcast to clear team state', async (eventPayload) => {
+    lifecycleActions({ rows: [{ payload: activeTender }] });
+    renderSurface();
+    await screen.findByText('活跃商机');
+    act(() => { emitWindow('radar-cache-changed', eventPayload); });
+    await screen.findByText('当前账号无权查看团队商机');
+    expect(screen.queryByTitle('活跃商机')).toBeNull();
+    expect(screen.queryByText(/当前离线/)).toBeNull();
+  });
+
+  it('R1 detail fallback direct GET PLATFORM_ACCESS_DISABLED/403 enters forbidden page + cleanup', async () => {
+    const cleanupCalls: Array<Record<string, unknown>> = [];
+    setLocalActions((action, args) => {
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'legacy', legacy: true, confirmed: true, enabled: { lifecycle: false, delta: false, annotations: false, writeIdempotency: false } } };
+      if (action === 'radar.lifecycle.read.cleanup') { cleanupCalls.push(args ?? {}); return { ok: true, data: { kind: 'forbidden', code: 'ACCESS_DISABLED' } }; }
+      return { ok: true, data: { revision: 1 } };
+    });
+    const { api } = installRealConnector(({ method, path }) => method === 'GET' && path === '/v1/tenders/T-active');
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders' && request.method === 'GET') return json({ items: [activeTender], page: { hasMore: false } });
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyUsage: null, dailyAnalysis: { used: 1, limit: 10 } });
+      return errorJson('NOT_FOUND', 'not found', 404);
+    };
+    renderSurface(new ConnectorTransport(api as never));
+    fireEvent.click(await screen.findByText('活跃商机'));
+    const forbiddenPage = await screen.findByTestId('detail-forbidden');
+    expect(forbiddenPage.textContent).toContain('当前账号没有雷达读权限，或权限已被收回。');
+    await waitFor(() => expect(cleanupCalls.some((args) => args.tenderId === 'T-active' && args.code === 'ACCESS_DISABLED')).toBe(true));
+    expect(screen.queryByText(/当前离线/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '返回列表' }));
+    await screen.findByText('当前账号无权查看团队商机');
+    expect(screen.queryByTitle('活跃商机')).toBeNull();
+  });
+});
+
+describe('R2-review R2 uncached search detail 404 tombstone semantics and child 404', () => {
+  it('R2 uncached search result with revision: passes revision to detail action, snapshot tombstone persists through refresh', async () => {
+    const detailArgs: Array<Record<string, unknown>> = [];
+    let tombstone = false;
+    const tombstoneRow = { id: 'S-uncached', reason: 'deleted', revision: 13, lastTitle: '搜索未缓存', removedAt: 1766000000000, acknowledged: 0 };
+    setLocalActions((action, args) => {
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', confirmed: true, enabled: { lifecycle: true, delta: true, annotations: false, writeIdempotency: true } } };
+      if (action === 'radar.lifecycle.sync') return { ok: true, data: { ok: true, status: 'synced' } };
+      if (action === 'radar.lifecycle.snapshot') return { ok: true, data: { accountState: 'confirmed', rows: [], removed: tombstone ? [tombstoneRow] : [], syncState: null } };
+      if (action === 'radar.lifecycle.tender.detail') { detailArgs.push(args ?? {}); tombstone = true; return { ok: false, error: { code: 'NOT_FOUND', message: 'gone' } }; }
+      if (action === 'radar.lifecycle.removed.get') return { ok: true, data: { removed: tombstone ? tombstoneRow : null } };
+      return { ok: true, data: { revision: 1 } };
+    });
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders' && request.query?.q === '未缓存') {
+        return json({ items: [teamItem({ id: 'S-uncached', title: '搜索未缓存', revision: 12 })], page: { hasMore: false } });
+      }
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyUsage: null, dailyAnalysis: { used: 1, limit: 10 } });
+      return errorJson('NOT_FOUND', 'not found', 404);
+    };
+    renderSurface();
+    await screen.findByText('还没有商机');
+    fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '未缓存' } });
+    fireEvent.click(await screen.findByText('搜索未缓存', undefined, { timeout: 1500 }));
+    const panel = await screen.findByTestId('removed-detail');
+    expect(panel.getAttribute('data-removed-reason')).toBe('deleted');
+    expect(detailArgs[0]).toMatchObject({ id: 'S-uncached', revision: 12, title: '搜索未缓存' });
+    fireEvent.click(screen.getByRole('button', { name: '返回列表' }));
+    expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条商机已删除或不可见');
+    fireEvent.click(screen.getByTestId('clear-server-search'));
+    await waitFor(() => expect(screen.getByTestId('removed-bar')).toBeTruthy());
+    fireEvent.click(screen.getAllByRole('button', { name: '刷新' })[0]!);
+    await waitFor(() => expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条商机已删除或不可见'));
+    expect(screen.queryByTitle('搜索未缓存')).toBeNull();
+  });
+
+  it('R2 uncached search result without any revision: no fabricated revision/tombstone/removed bar; 404 empty state stays consistent after refresh', async () => {
+    const detailArgs: Array<Record<string, unknown>> = [];
+    let snapshotCalls = 0;
+    setLocalActions((action, args) => {
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', confirmed: true, enabled: { lifecycle: true, delta: true, annotations: false, writeIdempotency: true } } };
+      if (action === 'radar.lifecycle.sync') return { ok: true, data: { ok: true, status: 'synced' } };
+      if (action === 'radar.lifecycle.snapshot') { snapshotCalls += 1; return { ok: true, data: { accountState: 'confirmed', rows: [], removed: [], syncState: null } }; }
+      if (action === 'radar.lifecycle.tender.detail') { detailArgs.push(args ?? {}); return { ok: false, error: { code: 'NOT_FOUND', message: 'gone' } }; }
+      if (action === 'radar.lifecycle.removed.get') return { ok: true, data: { removed: null } };
+      return { ok: true, data: { revision: 1 } };
+    });
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders' && request.query?.q === '无版本') {
+        const noRev = teamItem({ id: 'S-norev', title: '无版本搜索行' });
+        delete (noRev as Record<string, unknown>).revision;
+        return json({ items: [noRev], page: { hasMore: false } });
+      }
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyUsage: null, dailyAnalysis: { used: 1, limit: 10 } });
+      return errorJson('NOT_FOUND', 'not found', 404);
+    };
+    renderSurface();
+    await screen.findByText('还没有商机');
+    fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '无版本' } });
+    fireEvent.click(await screen.findByText('无版本搜索行', undefined, { timeout: 1500 }));
+    const panel = await screen.findByTestId('removed-detail');
+    expect(panel.getAttribute('data-removed-reason')).toBe('unknown');
+    expect(detailArgs[0]).not.toHaveProperty('revision');
+    fireEvent.click(screen.getByRole('button', { name: '返回列表' }));
+    expect(screen.queryByTestId('removed-bar')).toBeNull();
+    fireEvent.click(screen.getByTestId('clear-server-search'));
+    const before = snapshotCalls;
+    fireEvent.click(screen.getAllByRole('button', { name: '刷新' })[0]!);
+    await waitFor(() => expect(snapshotCalls).toBe(before + 1));
+    expect(screen.queryByTestId('removed-bar')).toBeNull();
+    expect(screen.queryByTitle('无版本搜索行')).toBeNull();
+  });
+
+  it.each(['timeline', 'document'])('R2 child %s 404 calls read.cleanup and shows deleted offline panel', async (kind) => {
+    const cleanupCalls: Array<Record<string, unknown>> = [];
+    setLocalActions((action, args) => {
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', confirmed: true, enabled: { lifecycle: true, delta: true, annotations: false, writeIdempotency: true } } };
+      if (action === 'radar.lifecycle.sync') return { ok: true, data: { ok: true, status: 'synced' } };
+      if (action === 'radar.lifecycle.snapshot') return { ok: true, data: { accountState: 'confirmed', rows: cleanupCalls.length ? [] : [{ payload: activeTender }], removed: [], syncState: null } };
+      if (action === 'radar.lifecycle.read.cleanup') {
+        cleanupCalls.push(args ?? {});
+        return { ok: true, data: { kind: 'removed', removed: { id: 'T-active', reason: 'deleted', revision: 6, lastTitle: '活跃商机', removedAt: 1766000000000, acknowledged: 0 } } };
+      }
+      return { ok: true, data: { revision: 1 } };
+    });
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders/T-active' && request.method === 'GET') return json({ ...activeTender, attachments: [], versions: [] });
+      if (request.path === '/v1/tenders/T-active/timeline' && request.method === 'GET') {
+        return kind === 'timeline' ? errorJson('NOT_FOUND', 'gone', 404) : json([]);
+      }
+      if (request.path === '/v1/tenders/T-active/document' && request.method === 'GET') return errorJson('NOT_FOUND', 'gone', 404);
+      if (request.path === '/v1/tenders/T-active/similar' && request.method === 'GET') return json({ items: [], page: { hasMore: false, total: 0 } });
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyUsage: null, dailyAnalysis: { used: 1, limit: 10 } });
+      return errorJson('NOT_FOUND', 'not found', 404);
+    };
+    renderSurface();
+    fireEvent.click(await screen.findByText('活跃商机'));
+    if (kind === 'document') {
+      await screen.findByRole('tab', { name: '招标原文' });
+      fireEvent.click(screen.getByRole('tab', { name: '招标原文' }));
+    }
+    const panel = await screen.findByTestId('removed-detail');
+    expect(panel.getAttribute('data-removed-reason')).toBe('deleted');
+    expect(cleanupCalls.some((args) => args.tenderId === 'T-active' && args.code === 'NOT_FOUND')).toBe(true);
+  });
+
+  it('removed broadcast updates existing tombstone reason and resets acknowledged so bar returns', async () => {
+    lifecycleActions({
+      rows: [{ payload: activeTender }],
+      removed: [{ id: 'T-active', reason: 'excluded', revision: 6, lastTitle: '活跃商机', removedAt: 1766000000000, acknowledged: 1 }],
+    });
+    renderSurface();
+    await screen.findByText('活跃商机');
+    expect(screen.queryByTestId('removed-bar')).toBeNull();
+    act(() => {
+      emitWindow('radar-cache-changed', { reason: 'tender-removed', tenderId: 'T-active', removedReason: 'deleted', revision: 8 });
+    });
+    const bar = await screen.findByTestId('removed-bar');
+    expect(bar.textContent).toContain('有 1 条商机已删除或不可见');
+    expect(screen.getByTestId('removed-inplace-badge-T-active').textContent).toBe('已删除 · 不可再操作');
+    fireEvent.click(screen.getByTestId('removed-view-open'));
+    const view = await screen.findByTestId('removed-view');
+    expect(view.textContent).toContain('已删除');
+    expect(view.textContent).not.toContain('平台不可见');
   });
 });

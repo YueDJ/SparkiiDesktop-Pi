@@ -120,7 +120,7 @@ function tender(id: string, revision: number, extra: Record<string, unknown> = {
   };
 }
 
-async function detailFixture(base: string, fetchImpl: typeof fetch) {
+async function detailFixture(base: string, fetchImpl: typeof fetch, options: { withCoordinator?: boolean } = {}) {
   const { secrets, session } = await loggedInPlatformSession(base);
   const audit = { append: vi.fn(async (event: Record<string, unknown>) => ({ ...event, id: 'audit', ts: 1 })) } as unknown as AuditStore;
   const agentData = new AgentDataService({ dataDir: base, audit, storage: safeStorage() });
@@ -128,11 +128,20 @@ async function detailFixture(base: string, fetchImpl: typeof fetch) {
   sessions.register('session-1', 'user-1');
   const lifecycle = new RadarLifecycleService({ dataDir: base, resolveAccount: () => session.resolveAccount(), now: () => 1000 });
   const attachments = new TenderRadarAttachmentCache({ agentData, lifecycle, resolveAccount: () => session.resolveAccount(), now: () => 1000 });
+  const coordinator = options.withCoordinator ? new RadarSyncCoordinator({
+    lifecycle, capabilities: fakeProbe(), resolveAccount: () => session.resolveAccount(),
+    request: async () => ({ ok: true, status: 200, data: { items: [], removed: [], nextCursor: null, hasMore: false, syncToken: 'tok-coord' } }),
+    now: () => 1000,
+    clearAccountAttachmentBytes: async (accountKey, reason) => {
+      await attachments.clearAccountAttachments(accountKey, PRINCIPAL, reason);
+    },
+  }) : undefined;
   const runtime = {
     dataDir: base, audit, subject: { userId: 'user-1' }, agentData, agentDataSessions: sessions,
     chatSessions: new Map(), executor: { register: vi.fn() },
     platform: session, radarLifecycle: lifecycle, radarAttachments: attachments,
     radarCapabilities: fakeProbe(),
+    ...(coordinator ? { radarSyncCoordinator: coordinator } : {}),
   } as unknown as Runtime;
   const hub = new ExternalServiceHub({
     dataDir: base, audit, safeStorage: safeStorage(), fetchImpl,
@@ -140,11 +149,17 @@ async function detailFixture(base: string, fetchImpl: typeof fetch) {
     platformRoute: () => true, platformManaged: () => false, legacyBlocked: () => false,
     platformBaseUrl: () => 'https://platform.example', platformLoginOrigin: () => 'https://platform.example',
     onPlatformAuthFailure: () => { void session.handleAuthFailure('expired'); },
+    ...(coordinator ? {
+      onRadarReadForbidden: async (code, accountKey) => {
+        if (!accountKey) return;
+        await coordinator.handleReadForbidden(accountKey, code);
+      },
+    } : {}),
   });
   registerTenderRadarExternalService(hub, runtime);
   runtime.externalServices = hub;
   wireRadarLifecycleTransport(runtime, hub);
-  return { lifecycle, attachments, agentData, session, secrets, hub, runtime };
+  return { lifecycle, attachments, agentData, session, secrets, hub, runtime, coordinator };
 }
 
 function simpleFixture() {
@@ -403,6 +418,140 @@ describe('P1-2 B5 lifecycle=false + delta=true main window falls back to active'
       expect(queries[0]).not.toHaveProperty('archiveState');
       expect(queries[0]).not.toHaveProperty('includeReject');
       expect(lifecycle.listTenders('user-A').map((row) => row.id)).toEqual(['T-active-2']);
+    } finally { lifecycle.close(); }
+  });
+});
+
+describe('PR #204 R2阻断修复：搜索态未缓存详情 404 tombstone + coordinator detail 403 + coordinator removed', () => {
+  it('R2 detail 404 for uncached search row with revision writes deleted tombstone at revision+1; snapshot/removed keep it; stale upsert blocked; no revision creates no tombstone', async () => {
+    const base = tempDir('radar-p1-2-r2-uncached-');
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.startsWith('/v1/tenders/')) return json({ error: { code: 'NOT_FOUND', message: 'gone' } }, 404);
+      return json({ code: 404 }, 404);
+    }) as unknown as typeof fetch;
+    const fixture = await detailFixture(base, fetchImpl);
+    try {
+      // Search result was never written to main cache; UI passes its known revision+title.
+      const detail = await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.tender.detail', {
+        id: 'T-search', revision: 12, title: '搜索命中',
+      });
+      expect(detail).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+      expect(fixture.lifecycle.getTender('user-A', 'T-search')).toBeUndefined();
+      expect(fixture.lifecycle.getRemoved('user-A', 'T-search')).toMatchObject({
+        reason: 'deleted', revision: 13, lastTitle: '搜索命中',
+      });
+      const snapshot = await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.snapshot', {});
+      const snapshotData = snapshot as { data: { rows: Array<{ id: string }>; removed: Array<{ id: string; reason: string; revision: number }> } };
+      expect(snapshotData.data.rows.some((row) => row.id === 'T-search')).toBe(false);
+      expect(snapshotData.data.removed.find((row) => row.id === 'T-search')).toMatchObject({ reason: 'deleted', revision: 13 });
+      expect(await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.removed.get', { id: 'T-search' }))
+        .toMatchObject({ ok: true, data: { removed: { id: 'T-search', reason: 'deleted', revision: 13 } } });
+      // Stale list/delta upsert with the old revision cannot revive the removed row.
+      fixture.lifecycle.upsertTenderFromList('user-A', tender('T-search', 12, { title: 'stale-revive' }));
+      expect(fixture.lifecycle.getTender('user-A', 'T-search')).toBeUndefined();
+      expect(fixture.lifecycle.getRemoved('user-A', 'T-search')?.revision).toBe(13);
+
+      // No revision available: never fabricate a tombstone/revision.
+      const noRev = await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.tender.detail', { id: 'T-norev' });
+      expect(noRev).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+      expect(fixture.lifecycle.getRemoved('user-A', 'T-norev')).toBeUndefined();
+      const cleanupNoRev = await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.read.cleanup', {
+        code: 'NOT_FOUND', tenderId: 'T-norev',
+      });
+      expect(cleanupNoRev).toMatchObject({ ok: true, data: { kind: 'not_found' } });
+      expect(fixture.lifecycle.getRemoved('user-A', 'T-norev')).toBeUndefined();
+    } finally { fixture.lifecycle.close(); }
+  });
+
+  it('R1 detail 403 with coordinator wired: forbidden status + cache/index/bytes/token cleared, login ticket retained', async () => {
+    const base = tempDir('radar-p1-2-r1-coord-');
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/tenders/T-1') return json({ error: { code: 'FORBIDDEN', message: 'no radar' } }, 403);
+      return json({ code: 404 }, 404);
+    }) as unknown as typeof fetch;
+    const fixture = await detailFixture(base, fetchImpl, { withCoordinator: true });
+    try {
+      expect(fixture.coordinator).toBeTruthy();
+      const row = tender('T-1', 5, { title: '协调器403商机' });
+      fixture.lifecycle.upsertTenderFromDetail('user-A', row);
+      fixture.lifecycle.ensureSyncState('user-A');
+      fixture.lifecycle.commitSyncToken('user-A', 'tok-old', { full: true });
+      const written = await fixture.attachments.writeAttachment(PRINCIPAL, row as never, 'a1', 'a.pdf', new Uint8Array([7]));
+      expect(written.ok).toBe(true);
+      const events: Array<Record<string, unknown>> = [];
+      fixture.lifecycle.onCacheChanged((event) => events.push(event as unknown as Record<string, unknown>));
+
+      const detail = await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.tender.detail', { id: 'T-1' });
+      expect(detail).toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
+      expect(fixture.coordinator!.getStatus().status).toBe('forbidden');
+      expect(fixture.lifecycle.getTender('user-A', 'T-1')).toBeUndefined();
+      expect(fixture.lifecycle.listTenders('user-A')).toEqual([]);
+      expect(fixture.lifecycle.getSyncState('user-A')?.syncToken).toBeNull();
+      expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-1')).toEqual([]);
+      if (written.ok) {
+        expect(await fixture.agentData.read('tender-radar', written.path, PRINCIPAL)).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+      }
+      expect(events.some((event) => event.reason === 'permission-revoked' || event.type === 'radar-cache-changed')).toBe(true);
+      expect(await fixture.secrets.get(PLATFORM_SESSION_KEY)).not.toBeNull();
+      expect(fixture.session.resolveAccount()).toEqual({ state: 'confirmed', accountKey: 'user-A' });
+    } finally { fixture.lifecycle.close(); }
+  });
+
+  it('R2 coordinator removed fixture: deleted/excluded/unknown/band_reject tombstones and removedReason events', async () => {
+    const base = tempDir('radar-p1-2-r2-coord-removed-');
+    const resolution: RadarAccountResolution = { state: 'confirmed', accountKey: 'user-A' };
+    const lifecycle = new RadarLifecycleService({ dataDir: base, resolveAccount: () => resolution, now: () => 1000 });
+    try {
+      const events: Array<Record<string, unknown>> = [];
+      lifecycle.onCacheChanged((event) => events.push(event as unknown as Record<string, unknown>));
+      let call = 0;
+      const coordinator = new RadarSyncCoordinator({
+        lifecycle,
+        capabilities: fakeProbe(),
+        resolveAccount: () => resolution,
+        request: async () => {
+          call += 1;
+          if (call === 1) {
+            return {
+              ok: true, status: 200,
+              data: {
+                items: [
+                  tender('T-del', 1), tender('T-ex', 1), tender('T-unk', 1), tender('T-rej', 1), tender('T-keep', 1),
+                ],
+                removed: [], nextCursor: null, hasMore: false, syncToken: 'tok-r1',
+              },
+            };
+          }
+          return {
+            ok: true, status: 200,
+            data: {
+              items: [],
+              removed: [
+                { id: 'T-del', reason: 'deleted', revision: 2 },
+                { id: 'T-ex', reason: 'excluded', revision: 2 },
+                { id: 'T-unk', reason: 'unknown', revision: 2 },
+                { id: 'T-rej', reason: 'band_reject', revision: 2 },
+              ],
+              nextCursor: null, hasMore: false, syncToken: 'tok-r2',
+            },
+          };
+        },
+        now: () => 1000,
+      });
+      expect(await coordinator.sync('manual')).toMatchObject({ ok: true, status: 'synced' });
+      expect(await coordinator.sync('manual')).toMatchObject({ ok: true, status: 'synced' });
+      expect(lifecycle.listTenders('user-A', { archiveState: 'all' }).map((row) => row.id)).toEqual(['T-keep']);
+      expect(lifecycle.listRemoved('user-A').map((row) => ({ id: row.id, reason: row.reason })).sort((a, b) => a.id.localeCompare(b.id))).toEqual([
+        { id: 'T-del', reason: 'deleted' },
+        { id: 'T-ex', reason: 'excluded' },
+        { id: 'T-rej', reason: 'band_reject' },
+        { id: 'T-unk', reason: 'unknown' },
+      ]);
+      for (const id of ['T-del', 'T-ex', 'T-unk', 'T-rej']) {
+        expect(events.some((event) => event.reason === 'tender-removed' && event.tenderId === id && typeof event.removedReason === 'string')).toBe(true);
+      }
     } finally { lifecycle.close(); }
   });
 });

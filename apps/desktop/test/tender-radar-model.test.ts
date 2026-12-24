@@ -227,6 +227,7 @@ describe('radar transport internal platform codes', () => {
       await transportFor({ code: 'PLATFORM_ACCESS_DISABLED', message: '该部署未开放客户端接入', status: 403 })
         .request({ method: 'GET', path: '/v1/tenders' });
     } catch (error) { caught = error; }
+    expect(caught).toMatchObject({ code: 'ACCESS_DISABLED', status: 403 });
     expect(describeError(caught)).toBe('该部署未开放客户端接入');
     expect(describeError(caught)).not.toContain('重新登录');
   });

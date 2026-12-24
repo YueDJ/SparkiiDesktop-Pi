@@ -33,7 +33,7 @@ export function PrivacyBadge({ item }: { item: Opportunity }) { return isPrivate
 export function ArchivedBadge() { return <span className="badge outline archived-badge" data-testid="archived-badge">已归档</span>; }
 function removedInPlaceLabel(reason: string): string {
   if (reason === 'excluded') return '平台不可见 · 不可再操作';
-  if (reason === 'band_reject') return '已移出默认列表 · 不可再操作';
+  if (reason === 'band_reject') return '已移出默认列表（匹配度） · 不可再操作';
   return '已删除 · 不可再操作';
 }
 function TenderRow({ item, onOpen, measure, selected, imported, onOpenImported, removedReason, lifecycleEnabled }: {

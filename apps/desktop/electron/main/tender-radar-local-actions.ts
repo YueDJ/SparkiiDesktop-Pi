@@ -316,8 +316,13 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
             headers: {} as Record<string, string>,
           };
         };
+        const revisionArg = args.revision;
+        const fallbackRevision = typeof revisionArg === 'number' && Number.isSafeInteger(revisionArg) && revisionArg > 0 ? revisionArg : undefined;
+        const titleArg = typeof args.title === 'string' && args.title.length <= 200 ? args.title : undefined;
         const result = await rt.radarLifecycle.refreshTenderDetailWithEtag(accountKey, String(args.id), requester, {
           conditional: args.conditional !== false,
+          ...(fallbackRevision !== undefined ? { fallbackRevision } : {}),
+          ...(titleArg ? { fallbackTitle: titleArg } : {}),
         });
         if (!result.ok) return fail(result.code, result.message ?? result.code);
         return { ok: true, data: { notModified: result.notModified, ...(result.row ? { row: publicTenderRow(result.row) } : {}) } };
@@ -355,8 +360,23 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
           const existing = rt.radarLifecycle.getRemoved(accountKey, String(id));
           const reason = existing?.reason ?? 'deleted';
           const row = rt.radarLifecycle.getTender(accountKey, String(id));
-          const revision = (row || existing) ? Math.max(row?.revision ?? 0, existing?.revision ?? 0) + 1 : undefined;
-          await rt.radarLifecycle.markTenderDeleted(accountKey, String(id), reason, revision);
+          const revisionArg = args.revision;
+          const fallbackRevision = typeof revisionArg === 'number' && Number.isSafeInteger(revisionArg) && revisionArg > 0 ? revisionArg : undefined;
+          const titleArg = typeof args.title === 'string' && args.title.length <= 200 ? args.title : undefined;
+          if (!row && !existing && fallbackRevision === undefined) {
+            // Never invent a tombstone/revision when the row was never cached and UI has no revision.
+            return { ok: true, data: { kind: 'not_found', reason: 'deleted' } };
+          }
+          const baseRevision = Math.max(row?.revision ?? 0, existing?.revision ?? 0, fallbackRevision ?? 0);
+          const revision = baseRevision + 1;
+          if (!row && !existing && fallbackRevision !== undefined) {
+            await rt.radarLifecycle.deleteTenderCompletely(accountKey, String(id), {
+              reason: 'deleted', revision, forceTombstone: true,
+              ...(titleArg ? { lastTitle: titleArg } : {}),
+            });
+          } else {
+            await rt.radarLifecycle.markTenderDeleted(accountKey, String(id), reason, revision);
+          }
           const removed = rt.radarLifecycle.getRemoved(accountKey, String(id));
           return { ok: true, data: { kind: 'removed', ...(removed ? { removed: publicTenderRow(removed) } : {}) } };
         }

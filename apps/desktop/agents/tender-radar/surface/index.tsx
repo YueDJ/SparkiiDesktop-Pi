@@ -92,6 +92,14 @@ function newIdempotencyKey(): string {
 }
 interface RadarCapabilityState { ready: boolean; lifecycle: boolean; delta: boolean }
 const NO_RADAR_CAPABILITIES: RadarCapabilityState = { ready: false, lifecycle: false, delta: false };
+function isForbiddenReadError(reason: unknown): reason is TenderRadarError {
+  if (!(reason instanceof TenderRadarError)) return false;
+  return reason.code === 'FORBIDDEN' || reason.code === 'ACCESS_DISABLED'
+    || (reason.status === 403 && reason.code !== 'CLIENT_UPGRADE_REQUIRED');
+}
+function forbiddenCleanupCode(reason: TenderRadarError): 'ACCESS_DISABLED' | 'FORBIDDEN' {
+  return reason.code === 'ACCESS_DISABLED' ? 'ACCESS_DISABLED' : 'FORBIDDEN';
+}
 function removedRowFrom(raw: unknown): RemovedRow | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const row = raw as Record<string, unknown>;
@@ -208,6 +216,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [removedInPlace, setRemovedInPlace] = useState<Record<string, string>>({});
   const [detailRemovedReason, setDetailRemovedReason] = useState<string | null>(null);
   const detailTerminalRef = useRef(false);
+  const clearTeamForbiddenRef = useRef<(code?: string) => void>(() => undefined);
   const [listSettled, setListSettled] = useState(false);
   const [searchSettled, setSearchSettled] = useState(false);
   const wasServerSearchActiveRef = useRef(false);
@@ -395,7 +404,10 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     const api = sparkii() as { on?: (channel: string, listener: (payload: unknown) => void) => () => void };
     const off = api.on?.('radar-cache-changed', (payload) => {
       const event = payload && typeof payload === 'object' ? payload as {
-        reason?: string; tenderId?: string; revision?: number; removedReason?: string; deleted?: boolean; code?: string; current?: TenderConflictCurrent;
+        reason?: string; tenderId?: string; revision?: number; removedReason?: string; deleted?: boolean; code?: string;
+        errorCode?: string; status?: string;
+        sync?: { status?: string; errorCode?: string | null };
+        current?: TenderConflictCurrent;
       } : {};
       apiRef.current.client.clearReadCache();
       if (event.reason === 'account-changed') {
@@ -462,6 +474,13 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         settingsReloadRef.current?.();
         return;
       }
+      const syncStatus = typeof event.status === 'string' ? event.status
+        : event.sync && typeof event.sync === 'object' && typeof event.sync.status === 'string' ? event.sync.status : undefined;
+      if (event.reason === 'permission-revoked' || (event.reason === 'sync-status' && syncStatus === 'forbidden')) {
+        const rawCode = String(event.errorCode ?? event.sync?.errorCode ?? '');
+        clearTeamForbiddenRef.current(rawCode.includes('ACCESS_DISABLED') ? 'ACCESS_DISABLED' : rawCode === 'FORBIDDEN' ? 'FORBIDDEN' : undefined);
+        return;
+      }
       const eventReason = typeof event.removedReason === 'string' && event.removedReason ? event.removedReason : '';
       if ((eventReason === 'archived' || eventReason === 'unarchived') && event.tenderId) {
         const nextState = eventReason === 'archived' ? 'archived' : 'active';
@@ -474,13 +493,21 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       if (event.reason === 'tender-removed' && event.tenderId) {
         const id = event.tenderId;
         const disabledReason = eventReason || 'unknown';
+        detailTerminalRef.current = true;
         setRemovedInPlace((prev) => ({ ...prev, [id]: disabledReason }));
         const title = itemsRef.current.find((item) => item.id === id)?.title
           ?? (selectedRef.current?.id === id ? selectedRef.current.title : null);
-        setRemovedRows((prev) => prev.some((row) => row.id === id) ? prev : [{
-          id, reason: disabledReason, revision: typeof event.revision === 'number' ? event.revision : 0,
-          lastTitle: title, removedAt: Date.now(), acknowledged: 0,
-        }, ...prev]);
+        setRemovedRows((prev) => {
+          const existing = prev.find((row) => row.id === id);
+          const nextRow: RemovedRow = {
+            id, reason: disabledReason,
+            revision: typeof event.revision === 'number' ? event.revision : existing?.revision ?? 0,
+            lastTitle: title ?? existing?.lastTitle ?? null,
+            removedAt: Date.now(),
+            acknowledged: 0,
+          };
+          return existing ? prev.map((row) => row.id === id ? { ...row, ...nextRow } : row) : [nextRow, ...prev];
+        });
         if (selectedRef.current?.id === id) {
           setDetailFailure({ code: 'NOT_FOUND', status: 404 });
           setDetailRemovedReason(disabledReason);
@@ -871,8 +898,11 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       const code = reason instanceof TenderRadarError ? reason.code : undefined;
       const local = storeRef.current.snapshot();
       const previousTeam = itemsRef.current.filter((item) => !isPrivate(item));
-      if (configured && (code === 'FORBIDDEN' || code === 'ACCESS_DISABLED')) {
+      if (configured && isForbiddenReadError(reason)) {
         // R2: read 403 permission revocation is not an offline/network condition.
+        const cleanupCode = forbiddenCleanupCode(reason);
+        void platformApi().connectorLocalAction?.('tender-radar', 'radar.lifecycle.read.cleanup', { code: cleanupCode }).catch(() => undefined);
+        setListSettled(false);
         setItems([...local.manual]);
         setRemovedRows([]);
         setSearchResults([]);
@@ -1129,6 +1159,17 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     // Returning to the list only clears the UI selection; the store entries and subscriptions stay alive.
     replaceSelected(null);
   }, [replaceSelected]);
+  const removeTenderRowOnly = useCallback((tenderId: string) => {
+    detailTerminalRef.current = true;
+    setItems((current) => current.filter((item) => item.id !== tenderId));
+    setSearchResults((current) => current.filter((item) => item.id !== tenderId));
+    setRemovedInPlace((current) => {
+      if (!(tenderId in current)) return current;
+      const next = { ...current };
+      delete next[tenderId];
+      return next;
+    });
+  }, []);
   const markTenderRemoved = useCallback((tenderId: string, reason: string, removed?: RemovedRow) => {
     detailTerminalRef.current = true;
     const fallbackTitle = itemsRef.current.find((item) => item.id === tenderId)?.title
@@ -1167,15 +1208,17 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     setDetailError('当前账号无权查看这条商机');
     setDetailFailure({ ...(code ? { code } : {}), status: 403 });
   }, []);
+  clearTeamForbiddenRef.current = clearTeamForbidden;
   const handleChildReadFailure = useCallback(async (reason: unknown, tenderId: string, kind: 'document' | 'timeline' | 'attachment' | 'other'): Promise<boolean> => {
     if (!(reason instanceof TenderRadarError)) return false;
     if (detailTerminalRef.current) return false;
     const code = reason.code;
-    if (code === 'FORBIDDEN' || code === 'ACCESS_DISABLED') {
+    if (isForbiddenReadError(reason)) {
+      const cleanupCode = forbiddenCleanupCode(reason);
       try {
-        await platformApi().connectorLocalAction?.('tender-radar', 'radar.lifecycle.read.cleanup', { code, tenderId });
+        await platformApi().connectorLocalAction?.('tender-radar', 'radar.lifecycle.read.cleanup', { code: cleanupCode, tenderId });
       } catch { /* main cleanup is best effort; renderer clear still runs */ }
-      clearTeamForbidden(code);
+      clearTeamForbidden(cleanupCode);
       return true;
     }
     const mainMode = capabilityRef.current.ready && (capabilityRef.current.lifecycle || capabilityRef.current.delta);
@@ -1193,15 +1236,15 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
           }
         }
       } catch { /* tombstone lookup best effort */ }
-      const removedReason = removed?.reason ?? 'unknown';
-      markTenderRemoved(tenderId, removedReason, removed);
+      if (removed) markTenderRemoved(tenderId, removed.reason, removed);
+      else removeTenderRowOnly(tenderId);
       setDetailFailure({ code, status: 404 });
-      setDetailRemovedReason((prev) => removed?.reason ?? (prev && prev !== 'unknown' ? prev : 'unknown'));
+      setDetailRemovedReason((prev) => removed?.reason ?? (prev && prev !== 'unknown' ? prev : null));
       setDetailError(null);
       return true;
     }
     return false;
-  }, [clearTeamForbidden, markTenderRemoved]);
+  }, [clearTeamForbidden, markTenderRemoved, removeTenderRowOnly]);
   useEffect(() => {
     if (!selected || isPrivate(selected)) {
       if (selected && isPrivate(selected)) taskStore.setActiveTender(null);
@@ -1230,8 +1273,12 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         const viaMain = apiRef.current.mode === 'live' && mainMode && typeof localApi.connectorLocalAction === 'function';
         let freshDetail: Tender | undefined;
         if (viaMain) {
+          const fallbackRevision = capturedRevisionOf(selected);
+          const fallbackTitle = typeof selected.title === 'string' && selected.title.trim() ? selected.title.trim().slice(0, 200) : undefined;
           const result = await localApi.connectorLocalAction!('tender-radar', 'radar.lifecycle.tender.detail', {
             id: tenderId, conditional: true,
+            ...(fallbackRevision !== undefined ? { revision: fallbackRevision } : {}),
+            ...(fallbackTitle ? { title: fallbackTitle } : {}),
           });
           if (!isCurrent()) return;
           if (!result.ok) {
@@ -1250,14 +1297,17 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
                   removed = removedRowFrom((lookup.data as { removed?: unknown }).removed);
                 }
               } catch { /* tombstone reason falls back to unknown */ }
-              markTenderRemoved(tenderId, removed?.reason ?? 'unknown', removed);
+              if (removed) markTenderRemoved(tenderId, removed.reason, removed);
+              else removeTenderRowOnly(tenderId);
               setDetailFailure({ code: errCode, status: 404 });
-              setDetailRemovedReason(removed?.reason ?? 'unknown');
+              setDetailRemovedReason(removed?.reason ?? null);
               setDetailError(null);
               return;
             }
             if (errCode === 'FORBIDDEN' || errCode === 'ACCESS_DISABLED') {
-              clearTeamForbidden(errCode);
+              const cleanupCode = errCode === 'ACCESS_DISABLED' ? 'ACCESS_DISABLED' : 'FORBIDDEN';
+              void localApi.connectorLocalAction!('tender-radar', 'radar.lifecycle.read.cleanup', { code: cleanupCode, tenderId }).catch(() => undefined);
+              clearTeamForbidden(cleanupCode);
               return;
             }
             if (errCode === 'AUTHENTICATION_REQUIRED' || errCode === 'PLATFORM_SESSION_EXPIRED') {
@@ -1278,6 +1328,9 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
           freshDetail = await apiRef.current.client.getTender(tenderId, { signal: controller.signal });
           if (!isCurrent()) return;
         }
+        // A child read (timeline/document/attachment) may have entered forbidden/removed terminal state
+        // while the detail request was in flight; never clear that terminal state or overwrite it.
+        if (detailTerminalRef.current) return;
         // Fresh detail without an analysisSummary.analysisId is authoritative (version bump / job
         // removed): keep it raw so hydrate releases any stale store entry/subscription instead of
         // re-injecting the old summary onto the new version.
@@ -1293,8 +1346,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         taskSupervisor.setTarget(tenderId, detail);
         await taskSupervisor.hydrate(tenderId, detail);
       } catch (reason) {
-        if (isCurrent() && !(reason instanceof TenderRadarError && reason.code === 'CANCELLED')) {
-          const forbidden = reason instanceof TenderRadarError && (reason.code === 'FORBIDDEN' || reason.code === 'ACCESS_DISABLED');
+        if (isCurrent() && !detailTerminalRef.current && !(reason instanceof TenderRadarError && reason.code === 'CANCELLED')) {
+          const forbidden = isForbiddenReadError(reason);
           const message = forbidden ? '当前账号无权查看这条商机' : describeError(reason);
           setDetailError(message);
           setDetailFailure(
@@ -1302,7 +1355,11 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
               ? { code: reason.code, ...(typeof reason.status === 'number' ? { status: reason.status } : {}) }
               : null,
           );
-          if (forbidden) clearTeamForbidden(reason.code);
+          if (forbidden) {
+            const cleanupCode = forbiddenCleanupCode(reason);
+            void platformApi().connectorLocalAction?.('tender-radar', 'radar.lifecycle.read.cleanup', { code: cleanupCode, tenderId }).catch(() => undefined);
+            clearTeamForbidden(cleanupCode);
+          }
           const currentEntry = taskStore.getEntry(tenderId);
           if (currentEntry && currentEntry.status === 'hydrating' && currentEntry.phase === 'hydrating') {
             taskStore.hydrateFailed(tenderId, message, { requestEpoch: currentEntry.runEpoch });
@@ -1312,7 +1369,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     };
     void load();
     return () => { alive = false; controller.abort(); };
-  }, [selectedId, replaceSelected, detailRevision, taskStore, taskSupervisor, clearTeamForbidden, markTenderRemoved]);
+  }, [selectedId, replaceSelected, detailRevision, taskStore, taskSupervisor, clearTeamForbidden, markTenderRemoved, removeTenderRowOnly]);
   // Terminal/new-run updates flow back into items and selected.analysisSummary so list rows, export
   // and the chat view snapshot never keep a stale analysis status/score.
   useEffect(() => {

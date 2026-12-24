@@ -681,6 +681,8 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   const archivedItem = lifecycleEnabled && !privateItem && item.archiveState === 'archived';
   const detailRemoved = !privateItem && Boolean(detailFailure
     && (detailFailure.code === 'NOT_FOUND' || detailFailure.code === 'TENDER_DELETED' || detailFailure.status === 404));
+  const detailForbidden = !privateItem && !detailRemoved && Boolean(detailFailure
+    && (detailFailure.status === 403 || detailFailure.code === 'FORBIDDEN' || detailFailure.code === 'ACCESS_DISABLED'));
   const removedKind = removedReason === 'deleted' || removedReason === 'excluded' ? removedReason : 'unknown';
   const removedCopy = removedKind === 'deleted'
     ? { body: '这条商机已从平台删除，无法继续查看或操作。已导入的标书项目仍可在本机打开。' }
@@ -743,6 +745,18 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   const originalNote = loadedDocument
     ? loadedDocument.status === 'missing' ? '平台未收录' : `${loadedDocument.pages.length} 段正文`
     : '—';
+  if (detailForbidden) return <div className="detail-view">
+    <article className="report-pane"><div className="report-wrap">
+      <header className="detail-header"><div className="detail-title-row"><h1>无权查看这条商机</h1></div></header>
+      <div className="detail-error-slot" data-testid="detail-error-slot" />
+      <section className="removed-detail" data-testid="detail-forbidden" role="status">
+        <p>当前账号没有雷达读权限，或权限已被收回。</p>
+        <div className="removed-detail-actions">
+          <button type="button" className="btn primary small" data-testid="detail-forbidden-retry" onClick={() => onRefreshDetail?.()}>重新检查</button>
+        </div>
+      </section>
+    </div></article>
+  </div>;
   if (detailRemoved) return <div className="detail-view">
     <article className="report-pane"><div className="report-wrap">
       <header className="detail-header"><div className="detail-title-row"><h1>内容已下线</h1></div></header>
