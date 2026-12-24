@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { listPiSessions, readPiSessionEntries, connectorWriteProposal, type PiProviderInfo, type SessionSaddle, type ConnectorReadRequest, type ConnectorReadResult, type PiRuntimeRequestContext } from '@sparkii/agent-host';
-import { knowledgeConnector, sparkiiOntoConnector, SparkiiRagClient, type DocumentStructure } from '@sparkii/connectors';
+import { knowledgeConnector, parseDocument, sparkiiOntoConnector, SparkiiRagClient, type DocumentStructure } from '@sparkii/connectors';
 import { applyThinkingLevel, createBroker, modelTargetKey, resolveModelTarget, resolveSessionModel, resolveThinkingLevel, runWorkflow, selectModel, sendPromptForSession } from './workflow.js';
 import { documentReadAuditSummary, executeDocumentRead } from './document-read.js';
 import { executeOntologyTool, ontologyAuditSummary } from './ontology-tools.js';
@@ -21,6 +21,7 @@ import {
   scanReviewOwners,
 } from './contract-review/review-store.js';
 import { CONTRACT_REVIEW_PROGRESS_EVENT, type ContractReviewRunArgs } from '../../shared/contract-review/runtime-types.js';
+import { ContractExportService, verifyContractExportWorkspaceTarget } from './contract-review/export-service.js';
 import { explainModelCompatibility, findCompatibleModels, type ModelCapability } from '@sparkii/model-router';
 import { sortAgents } from './agent-catalog.js';
 import { resolveExportPath } from './export-path.js';
@@ -1025,6 +1026,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     security: rt.security,
     subjectUserId: rt.subject?.userId ?? 'agent',
   });
+  const contractExportFence = createWorkspaceFileFence(rt.security);
   // 会话列表的 project.json 标题回退：按工作区去重 + 4 路并发 + mtime 缓存。
   // 内容仍走 fenced 服务（按 sessionId），缓存只按 workspacePath 记结果。
   const resolveProjectTitles = createProjectTitleResolver({
@@ -4972,6 +4974,33 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
           out.execution = { ok: false, error: 'export path canceled' };
         }
       }
+      if (
+        !executionBlocked
+        && out.toolName === 'report.export'
+        && out.payload
+        && typeof out.payload === 'object'
+        && (out.payload as Record<string, unknown>).contractReview
+      ) {
+        const currentSession = rt.chatSessions.get(out.sessionId);
+        const targetCheck = await verifyContractExportWorkspaceTarget({
+          payload: out.payload,
+          currentWorkspacePath: currentSession?.workspacePath,
+          fence: contractExportFence,
+        });
+        if (!targetCheck.ok) {
+          executionBlocked = true;
+          out = { ...out, execution: { ok: false, error: targetCheck.message } };
+          await rt.audit.append({
+            actor: rt.subject.userId,
+            action: 'execution.blocked',
+            resource: out.toolName,
+            sessionId: out.sessionId,
+            decision: 'denied',
+            payloadSummary: targetCheck.code,
+            payloadHash: out.payloadHash,
+          });
+        }
+      }
       if (!executionBlocked && out.execution?.error !== 'export path canceled') {
         broker.assertOwner(id);
         if (rt.security) {
@@ -5760,6 +5789,54 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         }
       },
     };
+    const contractExportService = new ContractExportService({
+      dataDir: rt.dataDir,
+      resolveUserKey: () => rt.contractConfig!.getState().userKey,
+      readSession: (sessionId) => {
+        const rec = rt.chatSessions.get(sessionId);
+        return rec ? { id: rec.id, profileId: rec.profileId, workspacePath: rec.workspacePath } : undefined;
+      },
+      fence: contractExportFence,
+      loadStructure: async (meta) => {
+        const documentPath = typeof meta?.document?.path === 'string' ? meta.document.path : '';
+        if (!documentPath) return null;
+        const parsed = await parseDocument(documentPath, { includeStructure: true });
+        return parsed.structure ?? null;
+      },
+      propose: async (input) => {
+        const rec = rt.chatSessions.get(input.sessionId);
+        if (!rec) return { approved: false, status: 'denied', proposalId: input.request.requestId };
+        let started: { grant?: TaskGrant; admission?: TaskAdmissionToken } = {};
+        try {
+          started = await startSessionTask(input.sessionId, rec.profileId, true);
+        } catch {
+          return { approved: false, status: 'denied', proposalId: input.request.requestId };
+        }
+        try {
+          const decision = await broker.route(input.request, {
+            sessionId: input.sessionId,
+            profileId: rec.profileId,
+            taskId: started.grant?.taskId,
+            admission: started.admission,
+          });
+          return decision;
+        } finally {
+          if (started.grant) {
+            await rt.security?.taskLifecycle.revokeTask(started.grant.taskId, 'runtime-released', started.admission);
+          }
+        }
+      },
+      recordSessionEntry: async (sessionId, customType, data) => {
+        try {
+          const open = openSessions.get(sessionId);
+          const client = open?.slot.client ?? rt.pool.get(sessionId);
+          if (!client?.send) return;
+          await client.send({ type: 'append_workflow_entry', customType, data });
+        } catch {
+          // best-effort session entry; export-log.json already records the attempt.
+        }
+      },
+    });
     registerContractReviewIpc({
       configService: contractConfigService,
       platform: rt.platform,
@@ -5774,6 +5851,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
           },
         } : null;
       },
+      exportService: contractExportService,
     });
   }
   ipcMain.handle('sparkii:listErrors', () => rt.errors.list());

@@ -1,5 +1,6 @@
-import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import type { Connector, ToolHandler } from '../types.js';
 
 export interface ReportTable {
@@ -45,21 +46,33 @@ export async function buildReportDocx(input: ReportInput): Promise<Buffer> {
   return Packer.toBuffer(doc);
 }
 
+async function writeFileAtomic(outPath: string, data: Buffer): Promise<void> {
+  const dir = dirname(outPath);
+  await mkdir(dir, { recursive: true });
+  const temp = join(dir, `.${randomUUID()}.tmp`);
+  try {
+    await writeFile(temp, data);
+    await rename(temp, outPath);
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
 const handler: ToolHandler = async (args) => {
   try {
     const payload = args as { path?: string; content?: string };
     const outPath = String(payload.path);
-    await mkdir(dirname(outPath), { recursive: true });
     if (typeof payload.content === 'string' && payload.content.trim()) {
       const buf = Buffer.from(payload.content, 'base64');
-      await writeFile(outPath, buf);
+      await writeFileAtomic(outPath, buf);
       return { ok: true, data: { path: outPath, size: buf.length } };
     }
     const buf = await buildReportDocx(args as unknown as ReportInput);
-    await writeFile(outPath, buf);
+    await writeFileAtomic(outPath, buf);
     return { ok: true, data: { path: outPath, size: buf.length } };
-  } catch (e) {
-    return { ok: false, error: { code: 'CONNECTOR_IO', message: (e as Error).message } };
+  } catch {
+    return { ok: false, error: { code: 'CONNECTOR_IO', message: '写入导出文件失败，请检查工作区是否可写' } };
   }
 };
 

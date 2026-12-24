@@ -13,13 +13,14 @@ import { ipcMain, shell } from 'electron';
 import {
   CONTRACT_IPC_CHANNELS,
   type ContractConfigViewState,
-  type ContractExportRequest,
   type ContractPreflightDraftInput,
   type ContractPreflightRequest,
   type ContractStartReviewInput,
   type ContractStartReviewRequest,
 } from '../../../shared/contract-review/types-config.js';
 import type { ContractConfigService, ContractPlatformSession } from './config-service.js';
+import type { ContractExportService } from './export-service.js';
+import { registerContractExportIpc } from './export-ipc.js';
 import type {
   ContractCancelReviewRequest,
   ContractCancelReviewResult,
@@ -124,6 +125,8 @@ export interface ContractIpcContext {
   now?: () => number;
   reviewEnsureFreshTimeoutMs?: number;
   contractRunRegistry?: ContractRunRegistry;
+  /** W5：合同导出服务（Main 注入；缺省不注册导出通道，保持配置 IPC 测试兼容）。 */
+  exportService?: ContractExportService;
 }
 
 const VALID_CONTRACT_TYPES = new Set(['bim', 'software', 'procurement', 'subcontract', 'nda', 'service', 'sales', 'lease', 'other']);
@@ -815,10 +818,8 @@ export function registerContractReviewFlowIpc(ctx: ContractIpcContext, registry:
  */
 export function registerContractReviewIpc(ctx: ContractIpcContext): void {
   registerContractConfigIpc(ctx);
+  registerContractExportIpc(ctx);
   const registry = ctx.contractRunRegistry ?? createContractRunRegistry();
   registerContractPreflightIpc(ctx);
   registerContractReviewFlowIpc(ctx, registry);
 }
-
-// W5 合并后由 W5 在此 Append contractExport handler（本 PR 不注册）。
-export type ContractExportRequestReference = ContractExportRequest;
