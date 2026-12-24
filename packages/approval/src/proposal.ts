@@ -1,5 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { SideEffect } from '@sparkii/connectors';
+import type { HighRiskReason } from './security/types.js';
+
+export const DEFAULT_APPROVAL_TIMEOUT_MS = 300_000;
 
 export type ProposalStatus = 'pending' | 'approved' | 'denied' | 'expired' | 'executed' | 'failed';
 export type ApprovalPreviewKind = 'diff' | 'text';
@@ -9,6 +12,13 @@ export interface ProposalRequest {
   preview?: ApprovalPreview; payload: unknown; risk: SideEffect;
   /** `caller` means the initiating platform router executes after approval. */
   executionMode?: 'proposal' | 'caller';
+  timeoutMs?: number;
+  capability?: string;
+  resourceKind?: string;
+  memoryEligible?: 'session-shell' | 'session-tool' | null;
+  highRiskCategory?: HighRiskReason;
+  parentProposalId?: string;
+  parentActionId?: string;
 }
 export type ProposalSubmission = ProposalRequest & { requestId: string };
 export interface Proposal {
@@ -22,6 +32,13 @@ export interface Proposal {
   decidedAt?: number; decisionBy?: string; decisionNote?: string;
   execution?: { ok: boolean; result?: unknown; error?: string };
   privacyRedacted?: boolean;
+  timeoutMs?: number;
+  capability?: string;
+  resourceKind?: string;
+  memoryEligible?: 'session-shell' | 'session-tool' | null;
+  highRiskCategory?: HighRiskReason;
+  parentProposalId?: string;
+  parentActionId?: string;
 }
 
 export function toPreviewLines(text: string): string[] {
@@ -53,6 +70,13 @@ export function createProposal(req: ProposalSubmission, meta: { profileId: strin
     risk: req.risk, executionMode: req.executionMode ?? 'proposal',
     status: 'pending', createdAt: Date.now(),
     ...(req.preview !== undefined ? { preview: req.preview } : {}),
+    ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
+    ...(req.capability !== undefined ? { capability: req.capability } : {}),
+    ...(req.resourceKind !== undefined ? { resourceKind: req.resourceKind } : {}),
+    ...(req.memoryEligible !== undefined ? { memoryEligible: req.memoryEligible } : {}),
+    ...(req.highRiskCategory !== undefined ? { highRiskCategory: req.highRiskCategory } : {}),
+    ...(req.parentProposalId !== undefined ? { parentProposalId: req.parentProposalId } : {}),
+    ...(req.parentActionId !== undefined ? { parentActionId: req.parentActionId } : {}),
   };
 }
 
