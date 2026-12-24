@@ -26,6 +26,19 @@ describe('buildApprovalPreview', () => {
     expect(lines.join('\n')).not.toContain('line-21');
   });
 
+  it('shows metadata but not credential body for a high-risk credential overwrite', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sparkii-preview-'));
+    const target = join(dir, '.env');
+    writeFileSync(target, 'API_KEY=SECRET_VALUE\nSECOND=LINE');
+    const lines = await buildApprovalPreview(action(target, {
+      resources: [{ kind: 'path', value: target, scope: 'workspace', highRiskReason: 'credentials' }],
+    }));
+    const text = lines.join('\n');
+    expect(text).toContain('sha256:');
+    expect(text).not.toContain('SECRET_VALUE');
+    expect(text).not.toContain('SECOND=LINE');
+  });
+
   it('marks a missing target as a new file', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'sparkii-preview-'));
     const lines = await buildApprovalPreview(action(join(dir, 'new.txt')));

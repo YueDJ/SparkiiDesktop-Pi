@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
-import { lstat, readFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { lstat } from 'node:fs/promises';
 import type { SecurityAction } from '@sparkii/approval';
+
+const MAX_PREVIEW_BYTES = 64 * 1024;
 
 const OTHER_WORKSPACE = /\/Sparkii\/workspaces\/([^/]+)\/([^/]+)/i;
 
@@ -16,11 +19,27 @@ export async function buildApprovalPreview(action: SecurityAction): Promise<stri
       } else if (info.isDirectory()) {
         lines.push('目标是目录');
       } else {
-        const buffer = await readFile(resource.value);
-        const sha256 = createHash('sha256').update(buffer).digest('hex');
-        lines.push(`已存在文件：${buffer.length} bytes，sha256: ${sha256}`);
-        lines.push('--- 旧文件前 20 行 ---');
-        lines.push(...buffer.toString('utf8').split(/\r?\n/).slice(0, 20));
+        const hash = createHash('sha256');
+        let size = 0;
+        let previewBytes = 0;
+        const chunks: Buffer[] = [];
+        for await (const chunk of createReadStream(resource.value)) {
+          const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+          size += buffer.length;
+          hash.update(buffer);
+          if (previewBytes < MAX_PREVIEW_BYTES) {
+            const slice = buffer.subarray(0, MAX_PREVIEW_BYTES - previewBytes);
+            chunks.push(slice);
+            previewBytes += slice.length;
+          }
+        }
+        const sha256 = hash.digest('hex');
+        lines.push(`已存在文件：${size} bytes，sha256: ${sha256}`);
+        const sensitiveCredential = action.resources.some((item) => item.highRiskReason === 'credentials');
+        if (!sensitiveCredential) {
+          lines.push('--- 旧文件前 20 行 ---');
+          lines.push(...Buffer.concat(chunks).toString('utf8').split(/\r?\n/).slice(0, 20));
+        }
       }
     }
     // 统一按正斜杠匹配（大小写不敏感），信任目录内的其他智能体工作区也要提示。

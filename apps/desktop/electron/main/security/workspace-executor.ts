@@ -218,10 +218,7 @@ export function createWorkspaceExecutor(opts: {
     if (resource.scope === 'scratch' && !isInside(grant.scratchRoot, inspected.canonicalPath)) {
       throw new WorkspaceExecutionError('SCOPE_DENIED', 'target escaped the task scratch root');
     }
-    if (
-      resource.scope === 'trusted'
-      && trustedDirs().some((dir) => equalPath(dir, inspected.canonicalPath))
-    ) {
+    if (trustedDirs().some((dir) => equalPath(dir, inspected.canonicalPath))) {
       throw new WorkspaceExecutionError(
         'CRITICAL_TARGET',
         'a trusted directory root cannot be replaced',
@@ -531,6 +528,13 @@ export function createWorkspaceExecutor(opts: {
             ? trustedDirs().find((dir) => isInside(dir, destination.canonicalPath))
             : undefined;
           await ensureAuthorizedDirectory(dirname(destination.canonicalPath), trustedRoot);
+        }
+        const destinationRace = await lstat(destination.canonicalPath).catch(() => undefined);
+        if (destinationRace) {
+          throw new WorkspaceExecutionError(
+            'TARGET_INVALID',
+            'move destination already exists',
+          );
         }
         try {
           await rename(source.canonicalPath, destination.canonicalPath);

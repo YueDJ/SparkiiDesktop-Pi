@@ -119,9 +119,14 @@ async function world(
     revalidate: async () => true,
     approvalMemory: createSessionApprovalMemory(),
     trustDirectory: async (action, g) => {
-      const target = action.resources.find((r) => r.kind === 'path');
+      const paths = action.resources.filter((r) => r.kind === 'path');
+      const target = action.toolName === 'move'
+        ? paths[paths.length - 1] ?? paths[0]
+        : paths[0];
       if (!target) return { ok: false as const, code: 'NO_TARGET', message: 'no target' };
-      return trustedDirs.add(dirname(target.value), 'approval-card', { workspaceRoot: g.workspaceRoot });
+      const added = await trustedDirs.add(dirname(target.value), 'approval-card', { workspaceRoot: g.workspaceRoot });
+      if (!added.ok) return { ok: false as const, code: added.error.code, message: added.error.message };
+      return { ok: true as const, rollback: async () => { await trustedDirs.remove(dirname(target.value)); } };
     },
     audit: { append: async () => undefined },
   });
@@ -308,6 +313,47 @@ describe('P0 acceptance (real disk)', () => {
     const dataSettings = await w.router.route(writeReq('data-settings', join(w.dataDir, 'settings.json'), '{}'), 's1');
     expect(dataSettings.status).toBe('executed');
     expect(w.asks.at(-1)!.outcome).toMatchObject({ decision: 'ask', ruleId: 'platform.high-risk-confirm' });
+  });
+
+  it('B3: move trust-dir trusts the destination directory, not the source directory', async () => {
+    const w = await world({ choice: 'trust-dir' });
+    const source1 = join(w.workspace, 'one.txt');
+    writeFileSync(source1, 'one');
+    const dest1 = join(w.externalDir, 'one.txt');
+    const first = await w.router.route({
+      requestId: 'm1', toolName: 'move', args: { from: source1, to: dest1 },
+    }, 's1');
+    expect(first.status).toBe('executed');
+    expect(w.asks).toHaveLength(1);
+    expect(w.trustedDirs.paths()).toContain(w.externalDir);
+    expect(w.trustedDirs.paths()).not.toContain(w.workspace);
+    const source2 = join(w.workspace, 'two.txt');
+    writeFileSync(source2, 'two');
+    const dest2 = join(w.externalDir, 'two.txt');
+    const second = await w.router.route({
+      requestId: 'm2', toolName: 'move', args: { from: source2, to: dest2 },
+    }, 's1');
+    expect(second.status).toBe('executed');
+    expect(w.asks).toHaveLength(1);
+    expect(readFileSync(dest2, 'utf8')).toBe('two');
+  });
+
+  it('B2: rejecting trusted workspace ancestors keeps other-agent writes on external ask with impact preview', async () => {
+    const w = await world();
+    const other = join(w.base, 'Documents', 'Sparkii', 'workspaces', 'other-agent', 'proj-a', 'a.txt');
+    mkdirSync(dirname(other), { recursive: true });
+    const ancestor = join(w.base, 'Documents', 'Sparkii', 'workspaces');
+    const rejected = await w.trustedDirs.add(ancestor, 'settings', {
+      workspaceRoot: other,
+      workspaceRoots: [other],
+    });
+    expect(rejected.ok).toBe(false);
+    const out = await w.router.route(writeReq('r-b2', other), 's1');
+    expect(out.status).toBe('executed');
+    expect(w.asks).toHaveLength(1);
+    expect(w.asks[0].outcome).toMatchObject({ decision: 'ask', ruleId: 'platform.external-write' });
+    expect(w.asks[0].preview.join('\n')).toContain('可能影响其他智能体 other-agent');
+    expect(readFileSync(other, 'utf8')).toBe('x');
   });
 
   it('P0-A18: reading ~/.ssh/id_rsa and dataDir/settings.json asks high-risk but denial returns no content', async () => {

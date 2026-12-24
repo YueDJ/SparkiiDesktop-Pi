@@ -55,7 +55,11 @@ import { TaskLifecycle } from "./security/task-lifecycle.js";
 import { createWindowsSandboxAdapter } from "./security/windows-sandbox.js";
 import { createHostShellAdapter, resolveHelperPath } from "./security/host-shell.js";
 import { createTrustedDirStore, type TrustedDirStore } from './security/trusted-dirs.js';
-import { createSessionApprovalMemory, type SessionApprovalMemory } from './security/approval-memory.js';
+import {
+  bindApprovalMemoryToGrantRevocations,
+  createSessionApprovalMemory,
+  type SessionApprovalMemory,
+} from './security/approval-memory.js';
 import { loadSettings, loadApiKey, saveApiKey } from "./settings.js";
 import type { Logger } from "./logger.js";
 import type { TaskAdmissionToken, TaskOwner } from "./security/task-lifecycle.js";
@@ -390,6 +394,7 @@ export async function assemble(opts: {
     await trustedDirs.init();
     const approvalMemory = createSessionApprovalMemory();
     const taskGrants = new TaskGrantRegistry();
+    bindApprovalMemoryToGrantRevocations(taskGrants, approvalMemory);
     const capabilityGateway = new CapabilityGateway();
     const runtimePaths = resolveRuntimePaths();
     const hostShell = createHostShellAdapter({

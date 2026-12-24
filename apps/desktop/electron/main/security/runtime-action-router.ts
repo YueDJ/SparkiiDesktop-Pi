@@ -358,7 +358,18 @@ export function createRuntimeActionRouter(options: RuntimeActionRouterOptions) {
             reason: '本会话已允许此类操作',
           };
         } else {
-          await auditDecision(action, 'action.ask', `${outcome.ruleId}: ${outcome.reason}`, outcome.ruleId);
+          try {
+            await auditDecision(action, 'action.ask', `${outcome.ruleId}: ${outcome.reason}`, outcome.ruleId);
+          } catch (error) {
+            await auditDenial(
+              action,
+              'action.denied',
+              `ask audit failed: ${error instanceof Error ? error.message : String(error)}`,
+              'approval.audit-failed',
+              'denied',
+            );
+            return denied(request.requestId, outcome, 'AUDIT_FAILED', 'Approval request could not be audited');
+          }
           const settled = await askUser(request.requestId, action, grant, outcome, assertTask);
           if (settled.deniedResult) return settled.deniedResult;
           outcome = settled.outcome!;

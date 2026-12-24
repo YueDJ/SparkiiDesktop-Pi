@@ -1,6 +1,6 @@
 import type { ProtectedRoot, WorkspacePathProbe } from '@sparkii/approval';
 import { isAbsolutePath, resolvePath, resolveProtectedRootRiskClass } from '@sparkii/approval';
-import { dirname } from 'node:path';
+import { win32 } from 'node:path';
 import { loadSettings, updateSettings, type ApprovalTrustedDir } from '../settings.js';
 
 export interface TrustedDirAuditSink {
@@ -21,7 +21,7 @@ export interface TrustedDirStore {
   add(
     rawPath: string,
     source: ApprovalTrustedDir['source'],
-    opts?: { workspaceRoot?: string },
+    opts?: { workspaceRoot?: string; workspaceRoots?: string[] },
   ): Promise<
     | { ok: true; entry: ApprovalTrustedDir }
     | { ok: false; error: { code: string; message: string } }
@@ -33,8 +33,27 @@ function key(value: string): string {
   return value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 }
 
+function isUncRoot(value: string): boolean {
+  if (!/^[\\/]{2}[^\\/]/.test(value)) return false;
+  try {
+    const normalized = win32.normalize(value.replace(/\//g, '\\'));
+    return /^\\\\[^\\]+\\[^\\]+\\*$/.test(normalized);
+  } catch {
+    return false;
+  }
+}
+
 function isRootPath(value: string): boolean {
-  return /^[a-z]:\/?$/i.test(value) || value === '/' || value === '\\';
+  const trimmed = String(value ?? '').trim();
+  if (!trimmed) return false;
+  const extended = trimmed.replace(/^\\\\\?\\/i, '');
+  if (extended !== trimmed) {
+    if (/^UNC\\/i.test(extended)) return isUncRoot(`\\\\${extended.slice(4)}`);
+    return /^[a-z]:[\\/]*$/i.test(extended) || /^[\\/]+$/.test(extended);
+  }
+  if (/^[a-z]:[\\/]*$/i.test(trimmed)) return true;
+  if (/^[\\/]+$/.test(trimmed)) return true;
+  return isUncRoot(trimmed);
 }
 
 export function createTrustedDirStore(opts: {
@@ -51,6 +70,59 @@ export function createTrustedDirStore(opts: {
     await updateSettings(opts.dataDir, (prev) => ({ ...prev, approvalTrustedDirs: next }));
   };
 
+  const validateTarget = async (
+    target: string,
+    workspaceRoots: string[],
+  ): Promise<
+    | { ok: true; canonical: string }
+    | { ok: false; error: { code: string; message: string } }
+  > => {
+    let inspected;
+    try {
+      inspected = await opts.probe.inspect(target);
+    } catch (error) {
+      return { ok: false, error: { code: 'PROBE_FAILED', message: error instanceof Error ? error.message : String(error) } };
+    }
+    const canonical = inspected.canonicalPath;
+    if (!inspected.exists || !inspected.isDirectory) {
+      return { ok: false, error: { code: 'NOT_DIRECTORY', message: '信任目录必须是已存在的文件夹' } };
+    }
+    if (inspected.isReparsePoint || isRootPath(canonical) || isRootPath(target)) {
+      return { ok: false, error: { code: 'INVALID_TRUSTED_ROOT', message: '不能信任盘符根、文件系统根、UNC 根或 reparse 目录' } };
+    }
+    for (const root of opts.protectedRoots) {
+      const riskClass = resolveProtectedRootRiskClass(root);
+      if (
+        riskClass === 'deny'
+        && (
+          await opts.probe.isSameObject(root.path, canonical)
+          || await opts.probe.isSameOrDescendant(canonical, root.path)
+        )
+      ) {
+        return { ok: false, error: { code: 'PROTECTED_ROOT', message: '不能信任用户主目录根、盘符根或其祖先目录' } };
+      }
+      if (
+        riskClass === 'high-risk'
+        && (
+          await opts.probe.isSameObject(root.path, canonical)
+          || await opts.probe.isSameOrDescendant(root.path, canonical)
+          || await opts.probe.isSameOrDescendant(canonical, root.path)
+        )
+      ) {
+        return { ok: false, error: { code: 'HIGH_RISK_ROOT', message: '高危目录或其祖先/子目录不能加入信任目录' } };
+      }
+    }
+    const canonicalKey = key(canonical);
+    for (const workspaceRoot of workspaceRoots) {
+      const wsKey = key(workspaceRoot);
+      if (!wsKey) continue;
+      if (canonicalKey === wsKey || wsKey.startsWith(`${canonicalKey}/`)) {
+        return { ok: false, error: { code: 'WORKSPACE_ROOT', message: '工作区根及其父/祖先目录不能加入信任目录' } };
+      }
+    }
+    return { ok: true, canonical };
+  };
+
   return {
     async init() {
       const settings = await loadSettings(opts.dataDir);
@@ -59,11 +131,15 @@ export function createTrustedDirStore(opts: {
       for (const raw of settings.approvalTrustedDirs ?? []) {
         if (!raw || typeof raw.path !== 'string' || !raw.path.trim()) continue;
         if (raw.source !== 'settings' && raw.source !== 'approval-card') continue;
-        const k = key(raw.path);
+        const rawPath = raw.path.trim();
+        const target = isAbsolutePath(rawPath) ? rawPath : resolvePath('C:/', rawPath);
+        const checked = await validateTarget(target, []);
+        if (!checked.ok) continue;
+        const k = key(checked.canonical);
         if (seen.has(k)) continue;
         seen.add(k);
         entries.push({
-          path: raw.path,
+          path: checked.canonical,
           addedAt: Number.isFinite(raw.addedAt) ? raw.addedAt : Date.now(),
           source: raw.source,
         });
@@ -76,48 +152,16 @@ export function createTrustedDirStore(opts: {
       if (!trimmed) {
         return { ok: false, error: { code: 'INVALID_PATH', message: '路径不能为空' } };
       }
-      let inspected;
-      try {
-        inspected = await opts.probe.inspect(
-          isAbsolutePath(trimmed) ? trimmed : resolvePath(addOpts?.workspaceRoot ?? 'C:/', trimmed),
-        );
-      } catch (error) {
-        return { ok: false, error: { code: 'PROBE_FAILED', message: error instanceof Error ? error.message : String(error) } };
-      }
-      const canonical = inspected.canonicalPath;
-      if (!inspected.exists || !inspected.isDirectory) {
-        return { ok: false, error: { code: 'NOT_DIRECTORY', message: '信任目录必须是已存在的文件夹' } };
-      }
-      if (inspected.isReparsePoint || isRootPath(canonical)) {
-        return { ok: false, error: { code: 'INVALID_TRUSTED_ROOT', message: '不能信任盘符根、文件系统根或 reparse 目录' } };
-      }
-      for (const root of opts.protectedRoots) {
-        const riskClass = resolveProtectedRootRiskClass(root);
-        if (riskClass === 'deny' && await opts.probe.isSameObject(root.path, canonical)) {
-          return { ok: false, error: { code: 'PROTECTED_ROOT', message: '不能信任用户主目录根或盘符根' } };
-        }
-        if (
-          riskClass === 'high-risk'
-          && (
-            await opts.probe.isSameObject(root.path, canonical)
-            || await opts.probe.isSameOrDescendant(root.path, canonical)
-          )
-        ) {
-          return { ok: false, error: { code: 'HIGH_RISK_ROOT', message: '高危目录不能加入信任目录' } };
-        }
-        if (
-          riskClass === 'high-risk'
-          && await opts.probe.isSameOrDescendant(canonical, root.path)
-        ) {
-          return { ok: false, error: { code: 'HIGH_RISK_ROOT', message: '信任目录不能包含高危目录' } };
-        }
-      }
-      if (addOpts?.workspaceRoot && isAbsolutePath(addOpts.workspaceRoot)) {
-        const ws = addOpts.workspaceRoot;
-        if (key(canonical) === key(ws) || key(canonical) === key(dirname(ws))) {
-          return { ok: false, error: { code: 'WORKSPACE_ROOT', message: '工作区根及其父目录不能加入信任目录' } };
-        }
-      }
+      const workspaceRoots = [...new Set(
+        [addOpts?.workspaceRoot, ...(addOpts?.workspaceRoots ?? [])]
+          .filter((value): value is string => typeof value === 'string' && value.trim().length > 0),
+      )];
+      const target = isAbsolutePath(trimmed)
+        ? trimmed
+        : resolvePath(addOpts?.workspaceRoot ?? workspaceRoots[0] ?? 'C:/', trimmed);
+      const checked = await validateTarget(target, workspaceRoots);
+      if (!checked.ok) return { ok: false, error: checked.error };
+      const canonical = checked.canonical;
       if (entries.some((entry) => key(entry.path) === key(canonical))) {
         return { ok: false, error: { code: 'ALREADY_TRUSTED', message: '该目录已在信任目录中' } };
       }
@@ -126,6 +170,11 @@ export function createTrustedDirStore(opts: {
       entries = [...entries, entry];
       try {
         await persist(entries);
+      } catch (error) {
+        entries = previous;
+        return { ok: false, error: { code: 'PERSIST_FAILED', message: error instanceof Error ? error.message : String(error) } };
+      }
+      try {
         await opts.audit?.append({
           actor: actor(),
           action: 'trust-dir.added',
@@ -137,7 +186,7 @@ export function createTrustedDirStore(opts: {
       } catch (error) {
         entries = previous;
         await persist(previous).catch(() => undefined);
-        return { ok: false, error: { code: 'PERSIST_FAILED', message: error instanceof Error ? error.message : String(error) } };
+        return { ok: false, error: { code: 'AUDIT_FAILED', message: error instanceof Error ? error.message : String(error) } };
       }
       return { ok: true, entry };
     },
@@ -149,6 +198,11 @@ export function createTrustedDirStore(opts: {
       entries = next;
       try {
         await persist(next);
+      } catch {
+        entries = previous;
+        return { ok: false };
+      }
+      try {
         await opts.audit?.append({
           actor: actor(),
           action: 'trust-dir.removed',

@@ -654,7 +654,10 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       },
       trustDirectory: async (action, grant) => {
         if (!rt.security) return { ok: false as const, code: 'UNAVAILABLE', message: '平台安全层不可用' };
-        const target = action.resources.find((resource) => resource.kind === 'path');
+        const paths = action.resources.filter((resource) => resource.kind === 'path');
+        const target = action.toolName === 'move'
+          ? paths[paths.length - 1] ?? paths[0]
+          : paths[0];
         if (!target) return { ok: false as const, code: 'NO_TARGET', message: '动作没有路径目标' };
         const dir = dirname(target.value);
         const added = await rt.security.trustedDirs.add(dir, 'approval-card', { workspaceRoot: grant.workspaceRoot });
@@ -2736,6 +2739,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         if (entry && openSessions.get(createdSessionId) === entry) openSessions.delete(createdSessionId);
         if (ownsCreated) {
           if (createdRecord) rt.chatSessions.delete(createdSessionId);
+          if (createdRecord) rt.security?.approvalMemory.clearSession(createdSessionId);
           await rt.pool.release(createdSessionId, createdLease);
         }
       } else {
@@ -2853,6 +2857,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
           }
           // 3：会话行。
           rt.chatSessions.delete(sessionId);
+          rt.security?.approvalMemory.clearSession(sessionId);
           // 4：Pi jsonl（与 `deleteChatSession` 同口径：先记录里的文件名，再回落到扫目录）。
           try {
             if (deletedFile) await rm(deletedFile, { force: true });
@@ -2867,6 +2872,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       } catch {
         // `withSessionDeletion` 自己的失败（会话在删除期间被重新绑定）：至少把行删了。
         try { rt.chatSessions.delete(sessionId); } catch { /* ignore */ }
+        rt.security?.approvalMemory.clearSession(sessionId);
         residue.add(`session:${sessionId}`);
       }
     }
@@ -4364,6 +4370,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       rt.agentDataSessions?.closeSession(sessionId);
       pendingContextPrefixes.delete(sessionId);
       rt.chatSessions.delete(sessionId);
+      rt.security?.approvalMemory.clearSession(sessionId);
       try {
         if (deletedFile) await rm(deletedFile, { force: true });
         else {
@@ -4620,7 +4627,15 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   ipcMain.handle('sparkii:listTrustedDirs', () => rt.security?.trustedDirs.list() ?? []);
   ipcMain.handle('sparkii:addTrustedDir', async (_e, rawPath: string) => {
     if (!rt.security) return { ok: false, error: { code: 'UNAVAILABLE', message: '平台安全层不可用' } };
-    return rt.security.trustedDirs.add(String(rawPath ?? ''), 'settings');
+    let workspaceRoots: string[] = [];
+    try {
+      workspaceRoots = rt.chatSessions.list()
+        .map((session) => session.workspacePath)
+        .filter((path): path is string => typeof path === 'string' && path.trim().length > 0);
+    } catch {
+      workspaceRoots = [];
+    }
+    return rt.security.trustedDirs.add(String(rawPath ?? ''), 'settings', { workspaceRoots });
   });
   ipcMain.handle('sparkii:removeTrustedDir', async (_e, path: string) => {
     if (!rt.security) return { ok: false };

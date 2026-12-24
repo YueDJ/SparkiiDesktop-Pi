@@ -85,4 +85,53 @@ describe('TrustedDirStore', () => {
     await next.init();
     expect(next.list()).toMatchObject([{ path: 'C:/projects/proj', source: 'approval-card' }]);
   });
+
+  it('rejects backslash drive roots, UNC roots and ancestors of deny roots', async () => {
+    const { store } = await setup();
+    existing.add('d:');
+    existing.add('//server/share');
+    existing.add('c:/users');
+    for (const bad of ['D:\\', '\\\\server\\share\\', 'C:\\Users', '\\\\?\\C:\\']) {
+      const result = await store.add(bad, 'settings');
+      expect(result.ok, bad).toBe(false);
+    }
+  });
+
+  it('rejects workspace ancestors and any configured workspaceRoots for settings IPC', async () => {
+    const { store } = await setup();
+    existing.add('c:/users/me/documents/sparkii/workspaces');
+    existing.add('c:/users/me/documents/sparkii/workspaces/general');
+    const project = 'C:/Users/me/Documents/Sparkii/workspaces/general/proj-a';
+    expect((await store.add(
+      'C:/Users/me/Documents/Sparkii/workspaces',
+      'settings',
+      { workspaceRoot: project, workspaceRoots: [project] },
+    )).ok).toBe(false);
+    expect((await store.add(
+      'C:/Users/me/Documents/Sparkii/workspaces/general',
+      'settings',
+      { workspaceRoots: [project] },
+    )).ok).toBe(false);
+  });
+
+  it('dropping invalid persisted entries during init and keeps valid ones', async () => {
+    const { writeFileSync } = await import('node:fs');
+    const dataDir = mkdtempSync(join(tmpdir(), 'sparkii-trusted-init-'));
+    existing.add('d:');
+    existing.add('//server/share');
+    existing.add('c:/users');
+    existing.add('c:/projects/proj');
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+      approvalTrustedDirs: [
+        { path: 'D:\\', addedAt: 1, source: 'settings' },
+        { path: '\\\\server\\share\\', addedAt: 1, source: 'settings' },
+        { path: 'C:\\Users', addedAt: 1, source: 'settings' },
+        { path: 'C:/projects/proj', addedAt: 2, source: 'approval-card' },
+      ],
+    }));
+    const store = createTrustedDirStore({ dataDir, probe: probe(), protectedRoots: roots });
+    await store.init();
+    expect(store.paths()).toEqual(['C:/projects/proj']);
+    expect(store.list()).toMatchObject([{ path: 'C:/projects/proj', source: 'approval-card' }]);
+  });
 });

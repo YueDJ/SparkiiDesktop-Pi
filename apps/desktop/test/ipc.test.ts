@@ -24,6 +24,8 @@ import { resetGrantedDocumentPaths } from '../electron/main/document-bytes.js';
 import { selectModel } from '../electron/main/workflow.js';
 import { TaskLifecycle } from '../electron/main/security/task-lifecycle.js';
 import { ShellGrantStore } from '../electron/main/security/shell-grant-store.js';
+import { createTrustedDirStore } from '../electron/main/security/trusted-dirs.js';
+import { createSessionApprovalMemory } from '../electron/main/security/approval-memory.js';
 import { ExtractionScheduler } from '../electron/main/memory/index.js';
 import {
   DEFAULT_TOOL_DESCRIPTORS,
@@ -9408,5 +9410,126 @@ describe('sparkii:queryAudit paging at production audit volume', () => {
 
     const byResource = await queryAudit(null, { resource: 'docs/文件-1.md' }) as unknown[];
     expect(Array.isArray(byResource)).toBe(true);
+  });
+});
+
+describe('trusted dirs IPC', () => {
+  it('passes workspace roots, rejects workspace ancestors, audits add/remove and preserves settings', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'ipc-trusted-dirs-'));
+    dirs.push(base);
+    const ancestor = join(base, 'workspaces');
+    const project = join(ancestor, 'general', 'proj');
+    const safeDir = join(base, 'projects', 'safe');
+    const key = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const existing = new Set([ancestor, project, safeDir].map(key));
+    const probe = {
+      inspect: async (target: string) => ({
+        displayPath: target,
+        canonicalPath: target,
+        identity: `object:${key(target)}`,
+        nearestExistingAncestor: target,
+        isDirectory: existing.has(key(target)),
+        isReparsePoint: false,
+        exists: existing.has(key(target)),
+      }),
+      isSameOrDescendant: async (root: string, target: string) => {
+        const r = key(root);
+        const t = key(target);
+        return t === r || t.startsWith(`${r}/`);
+      },
+      isSameObject: async (left: string, right: string) => key(left) === key(right),
+    };
+    const auditEvents: Array<Record<string, unknown>> = [];
+    const trustedDirs = createTrustedDirStore({
+      dataDir: base,
+      probe,
+      protectedRoots: [],
+      audit: { append: async (event) => { auditEvents.push(event); } },
+      actor: () => 'u1',
+    });
+    await trustedDirs.init();
+    const chatSessions = {
+      get: () => null,
+      rawPiSessionFile: () => undefined,
+      list: () => [{ workspacePath: project }],
+      profileBindings: () => [],
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+    };
+    await makeRuntime({
+      dataDir: base,
+      piAgentDir: join(base, 'pi-agent'),
+      client: { send: async () => ({ success: true }) },
+      chatSessions,
+      security: {
+        trustedDirs,
+        approvalMemory: createSessionApprovalMemory(),
+        hostShellReport: {
+          status: 'unavailable', version: 'test', backend: 'host',
+          executionBoundary: 'host', limitations: [],
+        },
+      },
+    });
+    const handlers = await registeredHandlers();
+    const rejected = await handlers.get('sparkii:addTrustedDir')!(null, ancestor) as any;
+    expect(rejected.ok).toBe(false);
+    expect(rejected.error.code).toBe('WORKSPACE_ROOT');
+    const added = await handlers.get('sparkii:addTrustedDir')!(null, safeDir) as any;
+    expect(added.ok).toBe(true);
+    expect(await handlers.get('sparkii:listTrustedDirs')!(null)).toMatchObject([{ path: safeDir }]);
+    expect(auditEvents.at(-1)).toMatchObject({ action: 'trust-dir.added', resource: safeDir });
+    await handlers.get('sparkii:saveSettings')!(null, {
+      maxAgents: 2,
+      approvalTrustedDirs: [{ path: 'C:/fake', addedAt: 1, source: 'settings' }],
+    });
+    const saved = JSON.parse(await readFile(join(base, 'settings.json'), 'utf8'));
+    expect(saved.maxAgents).toBe(2);
+    expect(saved.approvalTrustedDirs).toMatchObject([{ path: safeDir }]);
+    expect(await handlers.get('sparkii:removeTrustedDir')!(null, safeDir)).toEqual({ ok: true });
+    expect(auditEvents.at(-1)).toMatchObject({ action: 'trust-dir.removed', resource: safeDir });
+  });
+});
+
+describe('approval memory IPC', () => {
+  it('clears session approval memory when deleting a chat session', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'ipc-approval-memory-'));
+    dirs.push(base);
+    const memory = createSessionApprovalMemory();
+    memory.grantShell('s1');
+    memory.grantTool('s1', 'tool', 'r');
+    const chatSessions = {
+      get: (id: string) => id === 's1'
+        ? { id: 's1', profileId: 'general', workspacePath: join(base, 'ws'), piSessionFile: null }
+        : null,
+      rawPiSessionFile: () => undefined,
+      list: () => [],
+      profileBindings: () => [],
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+    };
+    await makeRuntime({
+      dataDir: base,
+      piAgentDir: join(base, 'pi-agent'),
+      client: { send: async () => ({ success: true }) },
+      chatSessions,
+      security: {
+        approvalMemory: memory,
+        trustedDirs: { list: () => [], add: vi.fn(), remove: vi.fn() },
+        taskLifecycle: {
+          end: vi.fn(async () => {}),
+          currentAdmission: () => undefined,
+        },
+        hostShellReport: {
+          status: 'unavailable', version: 'test', backend: 'host',
+          executionBoundary: 'host', limitations: [],
+        },
+      },
+    });
+    const handlers = await registeredHandlers();
+    expect(await handlers.get('sparkii:deleteChatSession')!(null, 's1')).toEqual({ ok: true });
+    expect(memory.allowsShell('s1')).toBe(false);
+    expect(memory.allowsTool('s1', 'tool', 'r')).toBe(false);
   });
 });

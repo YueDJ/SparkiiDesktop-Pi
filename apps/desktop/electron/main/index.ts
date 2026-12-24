@@ -307,6 +307,9 @@ app.whenReady().then(async () => {
   app.on('before-quit', () => {
     void sweepAttachmentTemp(join(app.getPath('temp'), 'sparkii-attachments'), 0).catch(() => undefined);
   });
+  app.on('before-quit', () => {
+    rt.security?.approvalMemory.clear();
+  });
   attachRecovery(rt, logger);
   win = new BrowserWindow({
     width: 1280,

@@ -12,7 +12,10 @@ import {
   DEFAULT_TOOL_DESCRIPTORS,
   createActionNormalizer,
 } from '../electron/main/security/action-normalizer.js';
-import { createSessionApprovalMemory } from '../electron/main/security/approval-memory.js';
+import {
+  bindApprovalMemoryToGrantRevocations,
+  createSessionApprovalMemory,
+} from '../electron/main/security/approval-memory.js';
 import { TaskLifecycle } from '../electron/main/security/task-lifecycle.js';
 import {
   createRuntimeActionRouter,
@@ -81,6 +84,7 @@ async function harness(options: HarnessOptions = {}) {
   const registry = new TaskGrantRegistry();
   const lifecycle = new TaskLifecycle(registry);
   const approvalMemory = createSessionApprovalMemory();
+  bindApprovalMemoryToGrantRevocations(registry, approvalMemory);
   const baseGrant = grant({
     unattended: options.unattended ?? false,
     taskId: options.taskId ?? 't1',
@@ -269,6 +273,18 @@ describe('ask mode and session memory', () => {
     expect(h.auditEvents.some((e) => e.action === 'action.denied')).toBe(true);
   });
 
+  it('fails closed with AUDIT_FAILED when action.ask audit cannot be written', async () => {
+    h = await harness({
+      approval: { choice: 'once', proposalId: 'p1' },
+      onAudit: (event) => { if (event.action === 'action.ask') throw new Error('ask audit down'); },
+    });
+    const out = await h.router.route(bash('r1', 'npm install'), 's1');
+    expect(out).toMatchObject({ status: 'denied', error: { code: 'AUDIT_FAILED' } });
+    expect(h.requestApproval).not.toHaveBeenCalled();
+    expect(h.execute).not.toHaveBeenCalled();
+    expect(h.auditEvents.some((e) => e.action === 'action.denied')).toBe(true);
+  });
+
   it('fails closed without execution when the approval decision audit cannot be written', async () => {
     h = await harness({
       approval: { choice: 'once', proposalId: 'p1' },
@@ -319,7 +335,7 @@ describe('ask mode and session memory', () => {
     expect(h.auditEvents.some((e) => e.action === 'approval.session-granted')).toBe(true);
     await h.router.route(bash('r2', 'pnpm build'), 's1');
     expect(h.requestApproval).toHaveBeenCalledTimes(1);
-    expect(h.auditEvents.some((e) => e.action === 'session-memory.shell' && e.ruleId === 'session-memory.shell')).toBe(false);
+    expect(h.auditEvents.some((e) => e.action === 'action.allowed' && e.ruleId === 'session-memory.shell')).toBe(true);
     await h.router.route(bash('r3', 'git status --porcelain=v1'), 's1');
     expect(h.requestApproval).toHaveBeenCalledTimes(2);
     await h.router.route(bash('r4', 'npm install'), 's1');
@@ -335,6 +351,20 @@ describe('ask mode and session memory', () => {
     expect(out).toMatchObject({ status: 'denied', error: { code: 'AUDIT_FAILED' } });
     expect(h.approvalMemory.allowsShell('s1')).toBe(false);
     expect(h.execute).not.toHaveBeenCalled();
+  });
+
+  it('clears session shell memory on session-ended but preserves it across prompt replacement', async () => {
+    h = await harness({ approval: { choice: 'session', proposalId: 'p1' } });
+    await h.router.route(bash('r1', 'npm install'), 's1');
+    expect(h.requestApproval).toHaveBeenCalledTimes(1);
+    expect(h.approvalMemory.allowsShell('s1')).toBe(true);
+    await h.lifecycle.start(async () => grant({ taskId: 't2' }), undefined, undefined, 's1');
+    expect(h.approvalMemory.allowsShell('s1')).toBe(true);
+    await h.lifecycle.end('s1', 'session-ended');
+    expect(h.approvalMemory.allowsShell('s1')).toBe(false);
+    await h.lifecycle.start(async () => grant({ taskId: 't3' }), undefined, undefined, 's1');
+    await h.router.route(bash('r2', 'pnpm build'), 's1');
+    expect(h.requestApproval).toHaveBeenCalledTimes(2);
   });
 
   it('asks a high-risk shell command strongly and does not remember it', async () => {
