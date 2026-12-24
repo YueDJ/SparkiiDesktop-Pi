@@ -4,6 +4,7 @@ import type { RadarAccountResolution } from './tender-radar-account.js';
 
 export const LOCAL_STORE_PATH = 'personal/store.json';
 export const ACCOUNT_STORE_PREFIX = 'personal/accounts';
+export const ACCOUNT_MIGRATION_PATH = 'personal/account-migration.json';
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const LOCAL_STATUSES = new Set(['new', 'viewed', 'ignored', 'following']);
 const SYNC_STATES = new Set(['local', 'imported', 'skipped']);
@@ -556,7 +557,106 @@ export function createTenderRadarPersonalStore(store: AgentDataService, options:
     });
     return updated.ok ? { ok: true, recovered: true } : updated;
   };
-  return { read, mutate, mutateOld, readOld, readAccount, privacyState, recoverPrivacy, resolveAccount: resolve };
+  const migrationStatus = async (principal: AgentDataPrincipal): Promise<{
+    ok: true; data: { needed: boolean; decidedFor?: string; decision?: string; counts: { notes: number; manual: number; drafts: number } };
+  } | { ok: false; result: ToolResult }> => {
+    const account = resolve();
+    if (account.state === 'unconfirmed') return identityFailure();
+    if (account.accountKey === 'local') return { ok: true, data: { needed: false, counts: { notes: 0, manual: 0, drafts: 0 } } };
+    const oldData = await readOld(principal, false);
+    if (!oldData.ok) return oldData;
+    const counts = {
+      notes: Object.values(oldData.data.overlays).reduce((total, notes) => total + notes.length, 0),
+      manual: oldData.data.manual.length,
+      drafts: Object.keys(oldData.data.annotationDrafts).length,
+    };
+    let decision: string | undefined;
+    let decidedFor: string | undefined;
+    const migration = await store.read('tender-radar', ACCOUNT_MIGRATION_PATH, principal);
+    if (migration.ok) {
+      try {
+        const parsed = object(JSON.parse(migration.content));
+        if (typeof parsed?.decidedFor === 'string') decidedFor = parsed.decidedFor;
+        if (typeof parsed?.decision === 'string') decision = parsed.decision;
+      } catch { /* ignore corrupt decision file */ }
+    }
+    const needed = decidedFor !== account.accountKey && counts.notes + counts.manual + counts.drafts > 0;
+    return { ok: true, data: { needed, ...(decidedFor ? { decidedFor } : {}), ...(decision ? { decision } : {}), counts } };
+  };
+
+  const writeMigrationDecision = async (principal: AgentDataPrincipal, accountKey: string, decision: 'claim_to_account' | 'local_only' | 'empty'): Promise<{ ok: true } | { ok: false; result: ToolResult }> => {
+    const now = new Date().toISOString();
+    const result = await store.mutate('tender-radar', ACCOUNT_MIGRATION_PATH, principal, () => JSON.stringify({
+      decidedFor: accountKey, at: now, decision, fromStoreAt: now,
+    }));
+    return result.ok ? { ok: true } : { ok: false, result: failure(result.error.code, 'account migration decision could not be saved') };
+  };
+
+  /** Copy old-bucket manual/overlays/annotationDrafts to the confirmed account bucket only (no network). */
+  const migrationCopy = async (principal: AgentDataPrincipal): Promise<{ ok: true; data: { notes: number; manual: number; drafts: number } } | { ok: false; result: ToolResult }> => {
+    const account = resolve();
+    if (account.state === 'unconfirmed') return identityFailure();
+    if (account.accountKey === 'local') return { ok: true, data: { notes: 0, manual: 0, drafts: 0 } };
+    const oldData = await readOld(principal, false);
+    if (!oldData.ok) return oldData;
+    const notes = Object.values(oldData.data.overlays).reduce((total, entries) => total + entries.length, 0);
+    if (notes + oldData.data.manual.length + Object.keys(oldData.data.annotationDrafts).length === 0) {
+      const decision = await writeMigrationDecision(principal, account.accountKey, 'empty');
+      if (!decision.ok) return decision;
+      return { ok: true, data: { notes: 0, manual: 0, drafts: 0 } };
+    }
+    const existingAccount = await readAccount(principal, account.accountKey);
+    if (!existingAccount.ok) return existingAccount;
+    const mergedDraftKeys = new Set([
+      ...Object.keys(existingAccount.data.annotationDrafts),
+      ...Object.keys(oldData.data.annotationDrafts),
+    ]);
+    if (mergedDraftKeys.size > MAX_ANNOTATION_DRAFTS) {
+      return {
+        ok: false,
+        result: failure('INVALID_ARGS', '本机与当前账号的批注草稿合计超过 1000 条上限，未执行复制'),
+      };
+    }
+    const result = await store.mutate('tender-radar', accountStorePath(account.accountKey), principal, (current) => {
+      let accountData: AccountStoreData;
+      try { accountData = current === undefined ? emptyAccountStore() : parseAccountStore(JSON.parse(current)); }
+      catch { throw Object.assign(new Error('invalid store'), { code: 'LOCAL_STORE_INVALID' }); }
+      // Copy old entries without overwriting account entries that already exist.
+      const manualIds = new Set(accountData.manual.map((item) => item.id));
+      const mergedManual = [...accountData.manual, ...oldData.data.manual.filter((item) => !manualIds.has(item.id))];
+      const mergedOverlays: Record<string, LocalNote[]> = { ...accountData.overlays };
+      for (const [tenderId, entries] of Object.entries(oldData.data.overlays)) {
+        const existing = mergedOverlays[tenderId] ?? [];
+        const seen = new Set(existing.map((note) => note.id));
+        mergedOverlays[tenderId] = [...existing, ...entries.filter((note) => !seen.has(note.id))];
+      }
+      // Account drafts take priority; never silently drop existing account drafts on merge.
+      const mergedDrafts: Record<string, AnnotationDraft> = { ...accountData.annotationDrafts };
+      for (const [tenderId, draft] of Object.entries(oldData.data.annotationDrafts)) {
+        if (Object.prototype.hasOwnProperty.call(mergedDrafts, tenderId)) continue;
+        if (Object.keys(mergedDrafts).length >= MAX_ANNOTATION_DRAFTS) break;
+        mergedDrafts[tenderId] = draft;
+      }
+      const next: AccountStoreData = { manual: mergedManual, overlays: mergedOverlays, annotationDrafts: mergedDrafts };
+      return JSON.stringify(next);
+    });
+    if (!result.ok) return { ok: false, result: failure(result.error.code, 'local data could not be copied to the account bucket') };
+    const decision = await writeMigrationDecision(principal, account.accountKey, 'claim_to_account');
+    if (!decision.ok) return decision;
+    return {
+      ok: true,
+      data: { notes, manual: oldData.data.manual.length, drafts: Object.keys(oldData.data.annotationDrafts).length },
+    };
+  };
+
+  const migrationLocalOnly = async (principal: AgentDataPrincipal): Promise<{ ok: true } | { ok: false; result: ToolResult }> => {
+    const account = resolve();
+    if (account.state === 'unconfirmed') return identityFailure();
+    if (account.accountKey === 'local') return { ok: true };
+    return writeMigrationDecision(principal, account.accountKey, 'local_only');
+  };
+
+  return { read, mutate, mutateOld, readOld, readAccount, privacyState, recoverPrivacy, migrationStatus, migrationCopy, migrationLocalOnly, resolveAccount: resolve };
 }
 
 export type TenderRadarPersonalStore = ReturnType<typeof createTenderRadarPersonalStore>;

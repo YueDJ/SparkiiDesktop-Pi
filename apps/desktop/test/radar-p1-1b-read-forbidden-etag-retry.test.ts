@@ -484,7 +484,7 @@ describe('P1-1b ETag/304 boundary through main transport + detail cache', () => 
   });
 
   it('read GET 403 is never bypassed by a matching If-None-Match', async () => {
-    const h = createHubFixture();
+    const h = createHubFixture({ platformMode: true });
     await h.configure();
     await seedCache(h);
     h.setRespond((call) => {

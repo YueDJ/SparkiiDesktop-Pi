@@ -6,6 +6,14 @@ import {
   type AnalysisExport,
   type AnalysisFeedback,
   type AnalysisFeedbackInput,
+  type AnnotationCreateInput,
+  type AnnotationDeleteWriteResult,
+  type AnnotationImportInput,
+  type AnnotationImportResult,
+  type AnnotationLifecycleEcho,
+  type AnnotationList,
+  type AnnotationUpdateInput,
+  type AnnotationWriteResult,
   type AnalysisProgress,
   type CreateAnalysisInput,
   type CreateAnalysisResult,
@@ -49,6 +57,7 @@ import {
 } from './types.js';
 import { containsContactData } from './redaction.js';
 import {
+  normalizeAnnotation, normalizeAnnotationImportResult, normalizeAnnotationList,
   normalizeCurrentUser, normalizeDocument, normalizeNewsDetail, normalizeNewsLegacy, normalizeNewsPage,
   normalizeSimilarCases, normalizeSimilarCasesPage, normalizeTender, normalizeTenderDelta, normalizeTenderList,
   normalizeTimeline, normalizeUsage,
@@ -182,6 +191,20 @@ export function buildSharedOpportunityRequest(input: SharedOpportunityInput): Sh
   return output as unknown as SharedOpportunityRequest;
 }
 
+function annotationLifecycleEcho(raw: unknown): AnnotationLifecycleEcho {
+  const source = record(raw);
+  const echo: AnnotationLifecycleEcho = {};
+  if (typeof source.revision === 'number' && Number.isSafeInteger(source.revision) && source.revision >= 0) echo.revision = source.revision;
+  if (typeof source.contentVersion === 'number' && Number.isSafeInteger(source.contentVersion) && source.contentVersion >= 0) echo.contentVersion = source.contentVersion;
+  if (typeof source.attachmentsVersion === 'number' && Number.isSafeInteger(source.attachmentsVersion) && source.attachmentsVersion >= 0) echo.attachmentsVersion = source.attachmentsVersion;
+  if (source.archiveState === 'active' || source.archiveState === 'archived') echo.archiveState = source.archiveState;
+  if (source.archivedAt === null || typeof source.archivedAt === 'string') echo.archivedAt = source.archivedAt as string | null;
+  if (source.archiveReason === null || source.archiveReason === 'deadline_passed' || source.archiveReason === 'manual') {
+    echo.archiveReason = source.archiveReason as AnnotationLifecycleEcho['archiveReason'];
+  }
+  return echo;
+}
+
 function mappedError(status: number, data: unknown, headers: Readonly<Record<string, string>>): TenderRadarError {
   const payload = record(data);
   const nested = record(payload.error);
@@ -290,6 +313,74 @@ export class TenderRadarClient {
   getTenderTimeline(tenderId: string, options: TenderRadarRequestOptions = {}): Promise<TenderTimelineItem[]> {
     return this.request<unknown>(this.read(`/v1/tenders/${this.id(tenderId)}/timeline`, options))
       .then(normalizeTimeline);
+  }
+
+  /** Team annotations for one tender (contract default limit=50; desktop fetch loop passes limit=100). */
+  listAnnotations(
+    tenderId: string,
+    query: { limit?: number; cursor?: string } = {},
+    options: TenderRadarRequestOptions = {},
+  ): Promise<AnnotationList> {
+    const limit = query.limit ?? 50;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      throw new TenderRadarError('VALIDATION_ERROR', 'annotations limit must be 1..100');
+    }
+    const wireQuery: Record<string, string | number | undefined> = { limit };
+    if (query.cursor !== undefined) {
+      if (typeof query.cursor !== 'string' || !query.cursor) {
+        throw new TenderRadarError('VALIDATION_ERROR', 'annotations cursor must be non-empty');
+      }
+      wireQuery.cursor = query.cursor;
+    }
+    return this.request<unknown>({ ...this.read(`/v1/tenders/${this.id(tenderId)}/annotations`, options), query: wireQuery })
+      .then(normalizeAnnotationList);
+  }
+
+  createAnnotation(
+    tenderId: string,
+    input: AnnotationCreateInput,
+    options: TenderRadarWriteOptions = {},
+  ): Promise<AnnotationWriteResult> {
+    return this.write<unknown>(`/v1/tenders/${this.id(tenderId)}/annotations`, input, options)
+      .then((raw) => {
+        const annotation = normalizeAnnotation(raw);
+        if (!annotation) throw new TenderRadarError('INTERNAL_ERROR', 'invalid annotation response');
+        return { ...annotation, ...annotationLifecycleEcho(raw) };
+      });
+  }
+
+  updateAnnotation(
+    annotationId: string,
+    input: AnnotationUpdateInput,
+    options: TenderRadarWriteOptions = {},
+  ): Promise<AnnotationWriteResult> {
+    return this.write<unknown>(`/v1/annotations/${this.id(annotationId)}`, input, options, 'PATCH')
+      .then((raw) => {
+        const annotation = normalizeAnnotation(raw);
+        if (!annotation) throw new TenderRadarError('INTERNAL_ERROR', 'invalid annotation response');
+        return { ...annotation, ...annotationLifecycleEcho(raw) };
+      });
+  }
+
+  deleteAnnotation(
+    annotationId: string,
+    options: TenderRadarWriteOptions = {},
+  ): Promise<AnnotationDeleteWriteResult> {
+    return this.write<unknown>(`/v1/annotations/${this.id(annotationId)}`, undefined, options, 'DELETE')
+      .then((raw) => {
+        const source = record(raw);
+        const id = typeof source.id === 'string' ? source.id : annotationId;
+        const deletedAt = typeof source.deletedAt === 'string' ? source.deletedAt : '';
+        return { id, deletedAt, ...annotationLifecycleEcho(raw) };
+      });
+  }
+
+  importAnnotations(
+    input: AnnotationImportInput,
+    options: TenderRadarWriteOptions = {},
+  ): Promise<AnnotationImportResult> {
+    return this.write<unknown>('/v1/annotations/import', input, options)
+      .then(normalizeAnnotationImportResult);
   }
 
   getTenderDelta(query: TenderDeltaQuery = {}, options: TenderRadarRequestOptions = {}): Promise<TenderDelta> {
@@ -529,7 +620,7 @@ export class TenderRadarClient {
     path: string,
     json: unknown,
     options: TenderRadarWriteOptions,
-    method: 'POST' | 'PUT' | 'DELETE' = 'POST',
+    method: 'POST' | 'PUT' | 'PATCH' | 'DELETE' = 'POST',
   ): Promise<T> {
     const request = { ...this.writeRequest(path, options), method, json };
     return this.request<T>(request);

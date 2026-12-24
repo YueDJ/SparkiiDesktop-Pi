@@ -945,3 +945,11 @@ input[type=checkbox] { accent-color:var(--accent); }
 }
 
 .radar-conflict-slot { padding: 8px 16px 0; }
+
+.annotation-sections { display: flex; flex-direction: column; gap: 16px; }
+.annotation-team-zone, .annotation-local-zone { display: flex; flex-direction: column; gap: 8px; }
+.annotation-local-zone { border-top: 1px solid var(--border); padding-top: 12px; }
+.annotation-sections .note-list { display: flex; flex-direction: column; gap: 8px; }
+.annotation-edit-box { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.annotation-edit-box textarea { min-height: 72px; resize: vertical; }
+.annotation-sections .personal-editor textarea { min-height: 88px; resize: vertical; }
