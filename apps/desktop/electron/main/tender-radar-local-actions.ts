@@ -2,10 +2,11 @@ import type { Runtime } from './runtime.js';
 import type { AgentDataPrincipal } from './agent-data-service.js';
 import type { ExternalLocalActionResult } from './external-service.js';
 import {
-  cleanItem, cleanNotes, createTenderRadarPersonalStore,
+  cleanAnnotationDraft, cleanItem, cleanNotes, createTenderRadarPersonalStore,
   safeLocalId, type LocalItem,
 } from './tender-radar-personal-store.js';
 import type { TenderRadarViewSnapshots } from './tender-radar-view-snapshot.js';
+import type { RadarAccountResolution } from './tender-radar-account.js';
 
 const AGENT_ID = 'tender-radar';
 const fail = (code: string, message: string): ExternalLocalActionResult => ({ ok: false, error: { code, message } });
@@ -15,10 +16,36 @@ const contactRefs = (contact: unknown): string[] => {
   const value = object(contact);
   return [object(value?.name)?.ref, object(value?.phone)?.ref].filter((ref): ref is string => typeof ref === 'string');
 };
+const sameRefSet = (left: string[], right: string[]): boolean =>
+  left.length === right.length && left.every((ref) => right.includes(ref));
+const errorOf = (result: { result: { ok: boolean; error?: { code: string; message: string } } }): { code: string; message: string } =>
+  result.result.ok ? { code: 'DENIED', message: 'denied' } : result.result.error!;
+
+/** Renderer never receives platform userId/accountKey (design §2.3). */
+function publicTenderRow<T extends { accountKey: string }>(row: T): Omit<T, 'accountKey'> {
+  const { accountKey: _accountKey, ...rest } = row;
+  return rest;
+}
+function publicSyncState<T extends { accountKey: string }>(state: T | null): Omit<T, 'accountKey'> | null {
+  if (!state) return null;
+  const { accountKey: _accountKey, ...rest } = state;
+  return rest;
+}
+
+export const IDENTITY_UNCONFIRMED_MESSAGE = '当前账号尚未确认，请联网后重试';
+const identityUnconfirmed = () => fail('IDENTITY_UNCONFIRMED', IDENTITY_UNCONFIRMED_MESSAGE);
 
 function principalForOwner(rt: Runtime, owner: string): AgentDataPrincipal | undefined {
   if (owner.startsWith('session:')) return rt.agentDataSessions?.principalForSession(owner.slice('session:'.length));
   return rt.agentDataSessions?.currentDesktop(rt.subject.userId);
+}
+
+function accountResolverFor(rt: Runtime): () => RadarAccountResolution {
+  const platform = (rt as unknown as { platform?: { resolveAccount?: () => RadarAccountResolution } }).platform;
+  return () => {
+    if (platform && typeof platform.resolveAccount === 'function') return platform.resolveAccount();
+    return { state: 'local', accountKey: 'local' };
+  };
 }
 
 function parsePrivacy(value: unknown): { privateModelAllowed: boolean; personalContextAllowed: boolean } {
@@ -61,7 +88,8 @@ function cleanSessionFlagsRecord(value: unknown, requireRecordedAt: boolean): Se
 }
 
 export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRadarViewSnapshots): NonNullable<import('./external-service.js').ExternalServiceDefinition['localAction']> {
-  const personal = rt.agentData ? createTenderRadarPersonalStore(rt.agentData) : undefined;
+  const resolveAccount = accountResolverFor(rt);
+  const personal = rt.agentData ? createTenderRadarPersonalStore(rt.agentData, { resolveAccount }) : undefined;
   return async (owner, action, args) => {
     const principal = principalForOwner(rt, owner);
     if (!personal || !rt.agentData || !principal) return fail('PRINCIPAL_DENIED', 'a registered local principal is required');
@@ -96,18 +124,52 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
       snapshots.clear(`session:${principal.sessionId}`);
       return { ok: true, data: { cleared: true } };
     }
+    const resolution = resolveAccount();
+    if (resolution.state === 'unconfirmed') return identityUnconfirmed();
+    if (action === 'radar.lifecycle.snapshot' || action === 'radar.lifecycle.tender.get' || action === 'radar.lifecycle.sync' || action === 'radar.capabilities.get' || action === 'radar.capabilities.probe') {
+      if (action === 'radar.capabilities.get') {
+        const snapshot = rt.radarCapabilities?.snapshot(resolution.state === 'confirmed' ? resolution.accountKey : undefined)
+          ?? { state: 'capability_unknown', legacy: false, enabled: { lifecycle: false, delta: false, annotations: false, writeIdempotency: false }, confirmed: false };
+        return { ok: true, data: snapshot };
+      }
+      if (action === 'radar.capabilities.probe') {
+        if (!rt.radarCapabilities) return fail('UNAVAILABLE', 'radar capability probe is unavailable');
+        if (resolution.state !== 'confirmed') return identityUnconfirmed();
+        const connection = rt.platform?.knowledgeConnection?.();
+        if (!connection) return { ok: true, data: rt.radarCapabilities.snapshot(resolution.accountKey) };
+        const snapshot = await rt.radarCapabilities.probe({
+          accountKey: resolution.accountKey, baseUrl: connection.baseUrl, token: connection.credential,
+        });
+        return { ok: true, data: snapshot };
+      }
+      if (!rt.radarLifecycle) return fail('UNAVAILABLE', 'radar lifecycle is unavailable');
+      if (action === 'radar.lifecycle.sync') {
+        const placeholder = await rt.radarLifecycle.syncPlaceholder();
+        return { ok: true, data: placeholder };
+      }
+      const accountKey = resolution.accountKey;
+      if (action === 'radar.lifecycle.tender.get') {
+        if (!safeLocalId(args.id)) return fail('INVALID_ARGS', 'invalid tender id');
+        const row = rt.radarLifecycle.getTender(accountKey, args.id);
+        return row ? { ok: true, data: publicTenderRow(row) } : fail('NOT_FOUND', 'tender is not cached');
+      }
+      const archiveState = args.archiveState === 'active' || args.archiveState === 'archived' ? args.archiveState : 'all';
+      const rows = rt.radarLifecycle.listTenders(accountKey, { archiveState }).map(publicTenderRow);
+      const syncState = rt.radarLifecycle.getSyncState(accountKey);
+      return { ok: true, data: { accountState: resolution.state, rows, syncState: publicSyncState(syncState ?? null) } };
+    }
     if (action === 'personal.load') {
       const result = await personal.read(principal);
-      return result.ok ? { ok: true, data: result.data } : { ok: false, error: result.result.ok ? { code: 'DENIED', message: 'denied' } : result.result.error! };
+      return result.ok ? { ok: true, data: result.data } : { ok: false, error: errorOf(result) };
     }
     if (action === 'personal.privacy.recover') {
       const result = await personal.recoverPrivacy(principal);
-      return result.ok ? { ok: true, data: { recovered: result.recovered } } : { ok: false, error: result.result.ok ? { code: 'DENIED', message: 'denied' } : result.result.error! };
+      return result.ok ? { ok: true, data: { recovered: result.recovered } } : { ok: false, error: errorOf(result) };
     }
     if (action === 'personal.privacy.prepare' || action === 'personal.privacy.commit') {
       const privacy = parsePrivacy(args.privacy);
       if (action === 'personal.privacy.prepare') {
-        const result = await personal.mutate(principal, (data) => {
+        const result = await personal.mutateOld(principal, (data) => {
           const previous = data.privacy ?? { privateModelAllowed: false, personalContextAllowed: false };
           const restricting = (!privacy.privateModelAllowed && previous.privateModelAllowed) || (!privacy.personalContextAllowed && previous.personalContextAllowed);
           const revision = restricting ? (data.privacyRevision ?? 0) + 1 : (data.privacyRevision ?? 0);
@@ -118,21 +180,22 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
         });
         // Only this desktop user's projections; another window's panel keeps its own.
         if (result.ok && result.value.restricting) snapshots.clearPrincipal(principal.principalId);
-        return result.ok
-          ? { ok: true, data: { data: result.data, revision: result.value.revision, restricting: result.value.restricting } }
-          : { ok: false, error: result.result.ok ? { code: 'DENIED', message: 'denied' } : result.result.error! };
+        if (!result.ok) return { ok: false, error: errorOf(result) };
+        const merged = await personal.read(principal);
+        if (!merged.ok) return { ok: false, error: errorOf(merged) };
+        return { ok: true, data: { data: merged.data, revision: result.value.revision, restricting: result.value.restricting } };
       }
       const revision = args.revision;
       if (!Number.isSafeInteger(revision) || (revision as number) < 0) return fail('INVALID_ARGS', 'invalid privacy revision');
-      const result = await personal.mutate(principal, (data) => {
+      const result = await personal.mutateOld(principal, (data) => {
         if ((data.privacyRevision ?? 0) !== revision) throw Object.assign(new Error('privacy revision changed'), { code: 'PRIVACY_REVISION_MISMATCH' });
         data.privacy = privacy;
         data.privacyState = 'active';
         return true;
       });
-      return result.ok
-        ? { ok: true, data: result.data }
-        : { ok: false, error: result.result.ok ? { code: 'DENIED', message: 'denied' } : result.result.error! };
+      if (!result.ok) return { ok: false, error: errorOf(result) };
+      const merged = await personal.read(principal);
+      return merged.ok ? { ok: true, data: merged.data } : { ok: false, error: errorOf(merged) };
     }
     if (action === 'personal.manual.save') {
       const item = object(args.item);
@@ -164,7 +227,7 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
       });
       if (!result.ok) {
         await Promise.all(sealedRefs.map((ref) => rt.agentData!.deleteSealed(AGENT_ID, ref, principal).catch(() => undefined)));
-        return { ok: false, error: result.result.ok ? { code: 'DENIED', message: 'denied' } : result.result.error! };
+        return { ok: false, error: errorOf(result) };
       }
       await Promise.all(result.value.filter((ref) => !sealedRefs.includes(ref)).map((ref) => rt.agentData!.deleteSealed(AGENT_ID, ref, principal).catch(() => undefined)));
       return { ok: true, data: result.data };
@@ -182,7 +245,7 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
         current.timeline = [...current.timeline, { id: `status-${Date.now()}`, at: now, title: '本地状态更新', detail: String(status) }];
         return current;
       });
-      return result.ok ? { ok: true, data: result.data } : { ok: false, error: result.result.ok ? { code: 'DENIED', message: 'denied' } : result.result.error! };
+      return result.ok ? { ok: true, data: result.data } : { ok: false, error: errorOf(result) };
     }
     if (action === 'personal.notes.set') {
       const tenderId = args.tenderId;
@@ -192,31 +255,83 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
         data.overlays[tenderId] = cleanNotes(notes, tenderId);
         return true;
       });
-      return result.ok ? { ok: true, data: result.data } : { ok: false, error: result.result.ok ? { code: 'DENIED', message: 'denied' } : result.result.error! };
+      return result.ok ? { ok: true, data: result.data } : { ok: false, error: errorOf(result) };
+    }
+    if (action === 'radar.annotation.draft.save') {
+      const tenderId = args.tenderId;
+      if (!safeLocalId(tenderId)) return fail('INVALID_ARGS', 'invalid draft tender id');
+      const draftInput = object(args.draft) ?? args;
+      let checked;
+      try { checked = cleanAnnotationDraft(draftInput, tenderId); }
+      catch (error) {
+        const code = (error as { code?: string }).code ?? 'INVALID_ARGS';
+        return fail(code, error instanceof Error ? error.message : 'invalid annotation draft');
+      }
+      const result = await personal.mutate(principal, (data) => {
+        if (checked.empty) {
+          delete data.annotationDrafts[tenderId];
+          return true;
+        }
+        const exists = Object.prototype.hasOwnProperty.call(data.annotationDrafts, tenderId);
+        if (!exists && Object.keys(data.annotationDrafts).length >= 1000) {
+          throw Object.assign(new Error('too many annotation drafts'), { code: 'INVALID_ARGS' });
+        }
+        data.annotationDrafts[tenderId] = checked.draft;
+        return true;
+      });
+      return result.ok ? { ok: true, data: result.data } : { ok: false, error: errorOf(result) };
+    }
+    if (action === 'radar.annotation.draft.delete') {
+      const tenderId = args.tenderId;
+      if (!safeLocalId(tenderId)) return fail('INVALID_ARGS', 'invalid draft tender id');
+      const result = await personal.mutate(principal, (data) => {
+        delete data.annotationDrafts[tenderId];
+        return true;
+      });
+      return result.ok ? { ok: true, data: result.data } : { ok: false, error: errorOf(result) };
     }
     if (action === 'personal.archive') {
       const item = object(args.item);
       const tenderId = args.tenderId;
       if (!item || !safeLocalId(tenderId)) return fail('INVALID_ARGS', 'invalid shared local record');
-      const result = await personal.mutate(principal, (data) => {
-        const cleaned = cleanItem(item);
-        data.manual = data.manual.filter((entry) => entry.id !== cleaned.id);
+      let cleaned: LocalItem;
+      try { cleaned = cleanItem(item); }
+      catch (error) {
+        const code = (error as { code?: string }).code ?? 'INVALID_ARGS';
+        return fail(code, error instanceof Error ? error.message : 'invalid local item');
+      }
+      // ① validate the current bucket still has the manual row
+      const current = await personal.read(principal);
+      if (!current.ok) return { ok: false, error: errorOf(current) };
+      if (!current.data.manual.some((entry) => entry.id === cleaned.id)) return fail('NOT_FOUND', 'local item not found');
+      // ② shared always writes the OLD bucket (idempotent keyed by privateId + tenderId)
+      const shared = await personal.mutateOld(principal, (data) => {
         data.shared = [{ privateId: cleaned.id, tenderId, sharedAt: new Date().toISOString(), item: cleaned }, ...data.shared.filter((record) => {
           const value = object(record);
           return value?.privateId !== cleaned.id && value?.tenderId !== tenderId;
         })];
+        return true;
+      });
+      if (!shared.ok) return { ok: false, error: errorOf(shared) };
+      // ③ current bucket drops manual and moves overlays; retry after failure is idempotent
+      const moved = await personal.mutate(principal, (data) => {
+        data.manual = data.manual.filter((entry) => entry.id !== cleaned.id);
         const notes = data.overlays[cleaned.id];
-        if (notes?.length) data.overlays[tenderId] = [...notes, ...(data.overlays[tenderId] ?? [])].filter((note, index, all) => all.findIndex((entry) => entry.id === note.id) === index).map((note) => ({ ...note, tenderId }));
+        if (notes?.length) {
+          data.overlays[tenderId] = [...notes, ...(data.overlays[tenderId] ?? [])]
+            .filter((note, index, all) => all.findIndex((entry) => entry.id === note.id) === index)
+            .map((note) => ({ ...note, tenderId }));
+        }
         delete data.overlays[cleaned.id];
         return true;
       });
-      return result.ok ? { ok: true, data: result.data } : { ok: false, error: result.result.ok ? { code: 'DENIED', message: 'denied' } : result.result.error! };
+      return moved.ok ? { ok: true, data: moved.data } : { ok: false, error: errorOf(moved) };
     }
     if (action === 'personal.contact.delete') {
       const ownerId = args.ownerId;
       if (!safeLocalId(ownerId)) return fail('INVALID_ARGS', 'invalid contact owner');
       const current = await personal.read(principal);
-      if (!current.ok) return { ok: false, error: current.result.ok ? { code: 'DENIED', message: 'denied' } : current.result.error! };
+      if (!current.ok) return { ok: false, error: errorOf(current) };
       const manual = current.data.manual.find((entry) => entry.id === ownerId);
       const shared = current.data.shared.map(object).find((entry) => entry?.tenderId === ownerId);
       const sharedItem = object(shared?.item);
@@ -225,19 +340,51 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
         const deleted = await rt.agentData.deleteSealed(AGENT_ID, ref, principal);
         if (!deleted.ok) return { ok: false, error: deleted.error };
       }
-      const result = await personal.mutate(principal, (data) => {
-        const latestManual = data.manual.find((entry) => entry.id === ownerId);
-        const latestShared = data.shared.map(object).find((entry) => entry?.tenderId === ownerId);
-        const latestSharedItem = object(latestShared?.item);
-        const latestRefs = [...new Set([...contactRefs(latestManual?.contact), ...contactRefs(latestSharedItem?.contact)])];
-        if (latestRefs.length !== refs.length || latestRefs.some((ref) => !refs.includes(ref))) {
-          throw Object.assign(new Error('contact changed during deletion'), { code: 'CONTACT_REVISION_MISMATCH' });
-        }
-        if (latestManual) { delete latestManual.contact; latestManual.updatedAt = new Date().toISOString(); }
-        if (latestSharedItem) delete latestSharedItem.contact;
-        return true;
-      });
-      return result.ok ? { ok: true, data: result.data } : { ok: false, error: result.result.ok ? { code: 'DENIED', message: 'denied' } : result.result.error! };
+      if (resolution.accountKey === 'local') {
+        const result = await personal.mutate(principal, (data) => {
+          const latestManual = data.manual.find((entry) => entry.id === ownerId);
+          const latestShared = data.shared.map(object).find((entry) => entry?.tenderId === ownerId);
+          const latestSharedItem = object(latestShared?.item);
+          const latestRefs = [...new Set([...contactRefs(latestManual?.contact), ...contactRefs(latestSharedItem?.contact)])];
+          if (latestRefs.length !== refs.length || latestRefs.some((ref) => !refs.includes(ref))) {
+            throw Object.assign(new Error('contact changed during deletion'), { code: 'CONTACT_REVISION_MISMATCH' });
+          }
+          if (latestManual) { delete latestManual.contact; latestManual.updatedAt = new Date().toISOString(); }
+          if (latestSharedItem) delete latestSharedItem.contact;
+          return true;
+        });
+        return result.ok ? { ok: true, data: result.data } : { ok: false, error: errorOf(result) };
+      }
+      // Confirmed account: current bucket owns manual refs; old bucket owns shared refs.
+      const manualRefsBefore = contactRefs(manual?.contact);
+      const sharedRefsBefore = contactRefs(sharedItem?.contact);
+      if (manual && manualRefsBefore.length > 0) {
+        const manualResult = await personal.mutate(principal, (data) => {
+          const latestManual = data.manual.find((entry) => entry.id === ownerId);
+          if (!latestManual || !sameRefSet(contactRefs(latestManual.contact), manualRefsBefore)) {
+            throw Object.assign(new Error('contact changed during deletion'), { code: 'CONTACT_REVISION_MISMATCH' });
+          }
+          delete latestManual.contact;
+          latestManual.updatedAt = new Date().toISOString();
+          return true;
+        });
+        if (!manualResult.ok) return { ok: false, error: errorOf(manualResult) };
+      }
+      // Skip rewriting the old bucket entirely when no shared contact matched it.
+      if (sharedItem && sharedRefsBefore.length > 0) {
+        const sharedResult = await personal.mutateOld(principal, (data) => {
+          const latestShared = data.shared.map(object).find((entry) => entry?.tenderId === ownerId);
+          const latestSharedItem = object(latestShared?.item);
+          if (!latestSharedItem || !sameRefSet(contactRefs(latestSharedItem.contact), sharedRefsBefore)) {
+            throw Object.assign(new Error('contact changed during deletion'), { code: 'CONTACT_REVISION_MISMATCH' });
+          }
+          delete latestSharedItem.contact;
+          return true;
+        });
+        if (!sharedResult.ok) return { ok: false, error: errorOf(sharedResult) };
+      }
+      const after = await personal.read(principal);
+      return after.ok ? { ok: true, data: after.data } : { ok: false, error: errorOf(after) }; 
     }
     return fail('LOCAL_ACTION_NOT_FOUND', 'unknown local action');
   };

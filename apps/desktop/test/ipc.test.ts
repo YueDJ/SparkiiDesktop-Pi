@@ -2467,6 +2467,28 @@ describe('ipc provider handlers', () => {
       expect(h.contextEvents.map((entry) => entry.event)).toEqual(['context.opened']);
     });
 
+    it('rejects unconfirmed identity on the button, tool and legacy openAgentWithContext entries with zero writes', async () => {
+      const h = await harness();
+      (h.rt.platform as any).resolveAccount = () => ({ state: 'unconfirmed' });
+      const viaButton = await h.importVia();
+      expect(viaButton).toMatchObject({ ok: false, code: 'IDENTITY_UNCONFIRMED' });
+      const viaTool = await h.toolImporter()({
+        owner: 'desktop:tester', serviceId: 'tender-radar', agentId: 'bid-writing',
+        action: 'bid.create_project', targetTenderId: TARGET, source: 'tool',
+      });
+      expect(viaTool).toMatchObject({ ok: false, code: 'IDENTITY_UNCONFIRMED' });
+      const viaLegacy = await h.handlers.get('sparkii:openAgentWithContext')!(null, 'bid-writing', {
+        externalTarget: { service: 'tender-radar', targetTenderId: TARGET, action: 'bid.create_project' },
+      }, []);
+      expect(viaLegacy).toMatchObject({ ok: false, error: { code: 'IDENTITY_UNCONFIRMED' } });
+      // Zero writes/side effects: no target resolution, no attachment fetch, no session/workspace, no navigation/audit.
+      expect(h.resolveImportTarget).not.toHaveBeenCalled();
+      expect(h.loadImportAttachments).not.toHaveBeenCalled();
+      expect(h.rt.chatSessions.create).not.toHaveBeenCalled();
+      expect(h.contextEvents).toEqual([]);
+      expect(h.notifications).toEqual([]);
+    });
+
     it('leaves the no-tender session flow alone', async () => {
       const h = await harness();
       await expect(h.handlers.get('sparkii:createSession')!(null, { profileId: 'bid-writing' }))

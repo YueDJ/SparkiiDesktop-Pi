@@ -55,7 +55,8 @@ export type BidImportCode =
   | 'WORKSPACE_FAILED'
   | 'PROJECT_COMMIT_FAILED'
   | 'ALREADY_IMPORTING'
-  | 'OPEN_FAILED';
+  | 'OPEN_FAILED'
+  | 'IDENTITY_UNCONFIRMED';
 
 export interface BidImportSuccess {
   ok: true;
@@ -233,6 +234,7 @@ const MESSAGES: Record<BidImportCode, string> = {
   PROJECT_COMMIT_FAILED: '项目文件没能写成，项目没有建成。',
   ALREADY_IMPORTING: '这条商机正在导入中，请稍候。',
   OPEN_FAILED: '项目已建好，但没能打开工作台。',
+  IDENTITY_UNCONFIRMED: '当前账号尚未确认，请联网后重试。',
 };
 
 /** 从平台错误里取码：形状不合就当没有码（不把英文句子当码）。 */
@@ -257,6 +259,7 @@ const RETRYABLE: Record<BidImportCode, boolean> = {
   PROJECT_COMMIT_FAILED: true,
   ALREADY_IMPORTING: false,
   OPEN_FAILED: true,
+  IDENTITY_UNCONFIRMED: true,
 };
 
 /** 附件错误码 → 命令码：保留具体原因，再兜底到旧的 CONTEXT_FILES_DENIED/ATTACHMENT_FAILED。 */

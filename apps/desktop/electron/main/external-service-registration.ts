@@ -147,7 +147,19 @@ export function tenderRadarRemoteExecutor(rt: Runtime): NonNullable<ExternalServ
       return value?.privacy?.privateModelAllowed === true || value?.privacy?.personalContextAllowed === true;
     } catch { return true; }
   };
+  const WRITE_TOOLS = new Set(['tender.generate_analysis', 'tender.status', 'tender.claim', 'tender.feedback']);
   return async ({ toolName, args, owner, targetTenderId, target, request }) => {
+    if (WRITE_TOOLS.has(toolName)) {
+      const platform = (rt as unknown as { platform?: { resolveAccount?: () => import('./tender-radar-account.js').RadarAccountResolution } }).platform;
+      const resolved = platform && typeof platform.resolveAccount === 'function' ? platform.resolveAccount() : undefined;
+      if (resolved?.state === 'unconfirmed') {
+        return failure('IDENTITY_UNCONFIRMED', '当前账号尚未确认，请联网后重试');
+      }
+      if (rt.radarCapabilities && resolved?.state === 'confirmed') {
+        const snapshot = rt.radarCapabilities.snapshot(resolved.accountKey);
+        if (!snapshot.confirmed) return failure('CAPABILITY_UNKNOWN', '正在确认平台能力，请稍后重试');
+      }
+    }
     if (toolName === 'tender.search') {
       const privateContext = await privateContextEnabled(owner);
       const privateFields = ['q', 'category', 'region', 'cursor'].filter((key) => typeof args[key] === 'string');
@@ -484,8 +496,16 @@ export function registerTenderRadarExternalService(hub: ExternalServiceHub, rt: 
       return { userId: rt.subject.userId, roles: [] };
     }
   };
-  const snapshots = new TenderRadarViewSnapshots();
-  const localExecutor = rt.agentData && rt.agentDataSessions ? createTenderRadarLocalExecutor(rt.agentData, rt.agentDataSessions, snapshots) : undefined;
+  const snapshots = rt.radarSnapshots ?? (rt.radarSnapshots = new TenderRadarViewSnapshots());
+  const resolveAccount = () => {
+    const platform = (rt as unknown as { platform?: { resolveAccount?: () => import('./tender-radar-account.js').RadarAccountResolution } }).platform;
+    return platform && typeof platform.resolveAccount === 'function'
+      ? platform.resolveAccount()
+      : { state: 'local' as const, accountKey: 'local' as const };
+  };
+  const localExecutor = rt.agentData && rt.agentDataSessions
+    ? createTenderRadarLocalExecutor(rt.agentData, rt.agentDataSessions, snapshots, { resolveAccount })
+    : undefined;
   const mock = createTenderRadarMockTransport();
   hub.register({
     id: TENDER_RADAR_SERVICE,
