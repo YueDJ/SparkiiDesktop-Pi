@@ -518,11 +518,14 @@ export class RadarSyncCoordinator {
     let itemsAccepted = 0;
     let removedApplied = 0;
     let removedIgnored = 0;
+    const capability = this.capabilities.snapshot(accountKey);
+    const lifecycleWindow = capability.state === 'ready' && capability.enabled.lifecycle === true;
     for (;;) {
       if (!ctx.isCurrent()) return { kind: 'aborted' };
       pages += 1;
       const query: Record<string, string | number | boolean | undefined> = {
-        archiveState: RADAR_SYNC_ARCHIVE_STATE,
+        // lifecycle=false: omit the new archiveState/includeReject window so the server defaults to active.
+        ...(lifecycleWindow ? { archiveState: RADAR_SYNC_ARCHIVE_STATE, includeReject: RADAR_SYNC_INCLUDE_REJECT } : {}),
         limit: RADAR_SYNC_LIMIT,
         ...(since ? { since } : {}),
       };
@@ -564,9 +567,13 @@ export class RadarSyncCoordinator {
         return { kind: 'done', pages, itemsAccepted, removedApplied, removedIgnored, lastSyncedAt: at, notModified: true };
       }
       const delta = normalizeTenderDelta(normalized.data);
+      // lifecycle=false has no archive lifecycle: defensively filter archived rows and
+      // archived/unarchived window-move removed entries even if a server ignores the default.
+      const windowItems = lifecycleWindow ? delta.items : delta.items.filter((item) => item.archiveState !== 'archived');
+      const windowRemoved = lifecycleWindow ? delta.removed : delta.removed.filter((entry) => entry.reason !== 'archived' && entry.reason !== 'unarchived');
       const applied = this.lifecycle.applyDeltaPageForCoordinator(accountKey, {
-        items: delta.items,
-        removed: delta.removed,
+        items: windowItems,
+        removed: windowRemoved,
         full: ctx.full,
         generation: ctx.generation,
         hasMore: delta.hasMore,

@@ -289,11 +289,13 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
           return { ok: true, data: result };
         }
         const snapshot = rt.radarCapabilities?.snapshot(resolution.state === 'confirmed' ? accountKey : undefined);
+        const lifecycleWindow = snapshot?.state === 'ready' && snapshot.enabled.lifecycle === true;
         // Desktop P1 single bucket (§3.1/§6.2): ignore any caller-supplied archiveState/includeReject.
+        // Only ready+lifecycle=true sends the new lifecycle delta window; otherwise omit it
+        // (server defaults active) and let the service defensively filter archived rows.
         const result = await rt.radarLifecycle.sync({
           accountKey,
-          archiveState: 'all',
-          includeReject: 0,
+          ...(lifecycleWindow ? { archiveState: 'all' as const, includeReject: 0 } : {}),
           ...(snapshot ? { capabilities: snapshot } : { capabilities: { state: 'legacy' as const } }),
         });
         return { ok: true, data: result };
@@ -317,8 +319,13 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
             headers: {} as Record<string, string>,
           };
         };
+        const revisionArg = args.revision;
+        const fallbackRevision = typeof revisionArg === 'number' && Number.isSafeInteger(revisionArg) && revisionArg > 0 ? revisionArg : undefined;
+        const titleArg = typeof args.title === 'string' && args.title.trim() ? args.title.trim().slice(0, 200) : undefined;
         const result = await rt.radarLifecycle.refreshTenderDetailWithEtag(accountKey, String(args.id), requester, {
           conditional: args.conditional !== false,
+          ...(fallbackRevision !== undefined ? { fallbackRevision } : {}),
+          ...(titleArg ? { fallbackTitle: titleArg } : {}),
         });
         if (!result.ok) return fail(result.code, result.message ?? result.code);
         return { ok: true, data: { notModified: result.notModified, ...(result.row ? { row: publicTenderRow(result.row) } : {}) } };
@@ -337,7 +344,13 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
         const id = args.id;
         if (!safeLocalId(id)) return fail('INVALID_ARGS', 'invalid removed id');
         const reason = ['deleted', 'excluded', 'unknown', 'band_reject', 'archived', 'unarchived'].includes(String(args.reason)) ? String(args.reason) : 'unknown';
-        const result = await rt.radarLifecycle.recordRemovedFromDetail(accountKey, id, reason);
+        const revisionArg = args.revision;
+        const fallbackRevision = typeof revisionArg === 'number' && Number.isSafeInteger(revisionArg) && revisionArg > 0 ? revisionArg : undefined;
+        const titleArg = typeof args.title === 'string' && args.title.trim() ? args.title.trim().slice(0, 200) : undefined;
+        const result = await rt.radarLifecycle.recordRemovedFromDetail(accountKey, id, reason, {
+          ...(fallbackRevision !== undefined ? { fallbackRevision } : {}),
+          ...(titleArg ? { fallbackTitle: titleArg } : {}),
+        });
         return { ok: true, data: result };
       }
       if (action === 'radar.lifecycle.forbidden') {

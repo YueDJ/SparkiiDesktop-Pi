@@ -187,7 +187,7 @@ export interface RadarSyncOptions {
   capabilities?: {
     state: 'capability_unknown' | 'legacy' | 'ready';
     confirmed?: boolean;
-    enabled?: { delta?: boolean };
+    enabled?: { delta?: boolean; lifecycle?: boolean };
   };
 }
 
@@ -799,41 +799,92 @@ export class RadarLifecycleService {
     return info.changes;
   }
 
+  private validFallbackRevision(value: unknown): number | undefined {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+  }
+
+  private validFallbackTitle(value: unknown): string | undefined {
+    if (typeof value !== 'string') return undefined;
+    const trimmed = value.trim();
+    return trimmed ? trimmed.slice(0, 200) : undefined;
+  }
+
   /**
-   * Detail 404 handling (B4/B5): reuse the shared delete helper so tombstone revision advances
-   * (+1 blocks stale same-revision re-upsert), P1-5 bytes-first cleanup runs (unknown ids clean
-   * orphan attachments only, no tombstone), and any existing tombstone reason is preserved.
+   * Detail 404 handling (B4/B5/R2): reuse the shared delete helper so tombstone revision advances
+   * (+1 blocks stale same-revision re-upsert), P1-5 bytes-first cleanup runs (unknown ids without
+   * any known revision clean orphan attachments only, no tombstone), and any existing tombstone
+   * reason is preserved. A search result row that was never cached but carries a UI-known
+   * fallbackRevision writes a deleted tombstone at fallbackRevision+1 with the UI title.
    */
-  async recordRemovedFromDetail(accountKey: string, id: string, reason = 'unknown'): Promise<RadarRemovedRecordResult> {
+  async recordRemovedFromDetail(
+    accountKey: string,
+    id: string,
+    reason = 'unknown',
+    options: { fallbackRevision?: number; fallbackTitle?: string } = {},
+  ): Promise<RadarRemovedRecordResult> {
+    return this.recordDetailNotFound(accountKey, id, reason, options);
+  }
+
+  private async recordDetailNotFound(
+    accountKey: string,
+    id: string,
+    reason: string,
+    options: { fallbackRevision?: number; fallbackTitle?: string } = {},
+  ): Promise<RadarRemovedRecordResult> {
     const allowed = new Set(['deleted', 'excluded', 'unknown', 'band_reject', 'archived', 'unarchived']);
     const incoming = allowed.has(reason) ? reason : 'unknown';
     const existing = this.getRemovedRaw(accountKey, id);
     const row = this.database.prepare('SELECT revision, title FROM radar_tender WHERE account_key = ? AND id = ?')
       .get(accountKey, id) as { revision: number; title: string } | undefined;
+    const fallbackRevision = this.validFallbackRevision(options.fallbackRevision);
+    const fallbackTitle = this.validFallbackTitle(options.fallbackTitle);
     if (!row && !existing) {
-      // Unknown id: never write a tombstone. A confirmed deleted/excluded reason may still
-      // expose orphan bytes under this id, so retry bytes-first cleanup; non-delete reasons must
-      // not touch attachments for rows that never existed.
-      if (incoming === 'deleted' || incoming === 'excluded') {
-        await this.performAttachmentCleanup(accountKey, id, incoming);
+      if (fallbackRevision === undefined) {
+        // Unknown id with no known revision: never write a tombstone. A confirmed deleted/excluded
+        // reason may still expose orphan bytes under this id, so retry bytes-first cleanup;
+        // non-delete reasons must not touch attachments for rows that never existed.
+        if (incoming === 'deleted' || incoming === 'excluded') {
+          await this.performAttachmentCleanup(accountKey, id, incoming);
+        }
+        return { recorded: false, reason: null, existing: false };
       }
-      return { recorded: false, reason: null, existing: false };
+      // Search-state row not yet cached: UI knows its revision/title, so 404 must leave a durable
+      // deleted tombstone at revision+1 (lastTitle from UI) and clean attachment index/bytes.
+      const finalReason = incoming === 'excluded' ? 'excluded' : 'deleted';
+      const targetRevision = fallbackRevision + 1;
+      await this.deleteTenderCompletely(accountKey, id, {
+        reason: finalReason,
+        revision: targetRevision,
+        ...(fallbackTitle ? { lastTitle: fallbackTitle } : {}),
+        forceTombstone: true,
+        eventReason: 'tender-removed',
+      });
+      return { recorded: true, reason: finalReason, existing: false };
     }
     // Reason priority (§3.4): deleted > excluded > archived/unarchived > band_reject > unknown.
-    // An ambiguous detail 404 (unknown) preserves any existing higher-priority reason.
+    // Existing tombstones stay authoritative on detail 404 (including excluded/band_reject, which
+    // must not be overwritten by a higher-revision generic 'deleted' inference); only an
+    // existing placeholder 'unknown' may upgrade to a higher-priority incoming reason.
     const incomingPriority = RadarLifecycleService.REMOVED_PRIORITY[incoming] ?? 0;
     const existingPriority = existing ? (RadarLifecycleService.REMOVED_PRIORITY[existing.reason] ?? 0) : 0;
-    const existingIsDelete = existing?.reason === 'deleted' || existing?.reason === 'excluded';
-    // Existing deleted/excluded tombstones stay authoritative (retry cleanup without downgrading
-    // to an ambiguous detail-404 unknown); otherwise priority upgrades only when higher.
-    const finalReason = existing && (existingIsDelete || incomingPriority <= existingPriority) ? existing.reason : incoming;
+    const finalReason = existing
+      ? (existing.reason !== 'unknown' || incomingPriority <= existingPriority ? existing.reason : incoming)
+      : incoming;
+    let targetRevision: number;
+    if (row) {
+      targetRevision = Math.max(existing?.revision ?? 0, row.revision + 1, fallbackRevision !== undefined ? fallbackRevision + 1 : 0);
+    } else if (existing) {
+      targetRevision = Math.max(existing.revision, fallbackRevision !== undefined ? fallbackRevision + 1 : 0);
+    } else {
+      targetRevision = fallbackRevision! + 1;
+    }
+    const uiTitle = fallbackTitle && !row && !existing?.lastTitle ? fallbackTitle : undefined;
     if (finalReason === 'deleted' || finalReason === 'excluded') {
-      const targetRevision = row
-        ? Math.max(existing?.revision ?? 0, row.revision + 1)
-        : (existing?.revision ?? 0);
       await this.deleteTenderCompletely(accountKey, id, {
         reason: finalReason,
         ...(targetRevision > 0 ? { revision: targetRevision } : {}),
+        ...(uiTitle ? { lastTitle: uiTitle } : {}),
+        ...(!row && !existing ? { forceTombstone: true } : {}),
         eventReason: 'tender-removed',
       });
       return { recorded: !existing || Boolean(row), reason: finalReason, existing: Boolean(existing) };
@@ -842,10 +893,7 @@ export class RadarLifecycleService {
     // and unknown hide the row, archived/unarchived move its archive bucket, and never run the
     // attachment cleanup hook. Existing tombstones still get their row state repaired so a 404
     // cannot leave a visible/half-deleted row behind.
-    const targetRevision = row
-      ? Math.max(existing?.revision ?? 0, row.revision + 1)
-      : (existing?.revision ?? 0);
-    const marked = this.markRemovedInPlace(accountKey, id, finalReason, targetRevision, row?.title ?? existing?.lastTitle ?? undefined, Boolean(row), Boolean(existing));
+    const marked = this.markRemovedInPlace(accountKey, id, finalReason, targetRevision, row?.title ?? existing?.lastTitle ?? uiTitle, Boolean(row), Boolean(existing));
     if (marked.changed) {
       this.emitCacheChanged({
         reason: 'tender-removed', tenderId: id, revision: targetRevision,
@@ -1702,13 +1750,13 @@ export class RadarLifecycleService {
   async deleteTenderCompletely(
     accountKey: string,
     tenderId: string,
-    opts: { reason?: string; revision?: number; code?: string; current?: TenderConflictCurrent; eventReason?: string; lastTitle?: string; cleanupAttachments?: boolean } = {},
+    opts: { reason?: string; revision?: number; code?: string; current?: TenderConflictCurrent; eventReason?: string; lastTitle?: string; cleanupAttachments?: boolean; forceTombstone?: boolean } = {},
   ): Promise<{ changed: boolean; revision: number }> {
     const reason = opts.reason ?? 'deleted';
     const row = this.database.prepare('SELECT revision, title FROM radar_tender WHERE account_key = ? AND id = ?')
       .get(accountKey, tenderId) as { revision: number; title: string } | undefined;
     const existing = this.getRemovedRaw(accountKey, tenderId);
-    if (!row && !existing) {
+    if (!row && !existing && !opts.forceTombstone) {
       // Unknown id: no tombstone, but still best-effort clean any orphan bytes under the account root
       // unless the caller explicitly disabled attachment cleanup (non-delete reasons).
       if (opts.cleanupAttachments !== false) await this.performAttachmentCleanup(accountKey, tenderId, reason);
@@ -1869,10 +1917,14 @@ export class RadarLifecycleService {
       }
       if (caps.enabled?.delta !== true) return { ok: true, skipped: true, reason: 'delta-disabled', status: 'delta_disabled' };
     }
-    // Desktop P1 single-bucket invariant (§3.1/§6.2): always (all, includeReject=0);
+    // Desktop P1 single-bucket invariant (§3.1/§6.2): always (all, includeReject=0) internally;
     // any active/archived/1 input is normalized so shared generation/read filters stay consistent.
     const archiveState = 'all';
     const includeReject = 0;
+    // Per-bit capability gate (§1.3/§10.2 #3/#51): only ready+lifecycle=true sends the new
+    // archiveState/includeReject delta window; otherwise omit both (server defaults active) and
+    // defensively filter archived rows/removed entries from the response.
+    const lifecycleWindow = caps !== undefined && caps.state === 'ready' && caps.enabled?.lifecycle === true;
     if (!this.requestFn) {
       return { ok: false, status: 'unavailable', error: { code: 'SYNC_UNAVAILABLE', message: '同步通道不可用' } };
     }
@@ -1880,7 +1932,7 @@ export class RadarLifecycleService {
     const running = this.syncInflight.get(key);
     // B6/§3.2 single-flight: force only affects outer cooldown/throttle, never bypasses in-flight join.
     if (running) return running;
-    const task = this.runSync(accountKey, archiveState, includeReject, options.limit ?? 100);
+    const task = this.runSync(accountKey, archiveState, includeReject, options.limit ?? 100, lifecycleWindow);
     this.syncInflight.set(key, task);
     try {
       return await task;
@@ -1898,7 +1950,7 @@ export class RadarLifecycleService {
     return { ...(code ? { code } : {}), ...(original ? { originalCode: original } : {}), ...(message ? { message } : {}) };
   }
 
-  private async runSync(accountKey: string, archiveState: string, includeReject: number, limit: number): Promise<RadarSyncResult> {
+  private async runSync(accountKey: string, archiveState: string, includeReject: number, limit: number, lifecycleWindow: boolean): Promise<RadarSyncResult> {
     const requestFn = this.requestFn!;
     const safeLimit = Math.min(100, Math.max(1, Math.floor(limit)));
     const existing = this.getSyncState(accountKey, archiveState, includeReject);
@@ -1918,7 +1970,8 @@ export class RadarLifecycleService {
         this.recordSyncError(accountKey, 'MAX_PAGES_EXCEEDED', { archiveState, includeReject });
         return { ok: false, status: 'rebuilding', error: { code: 'MAX_PAGES_EXCEEDED', message: '同步分页超过上限' } };
       }
-      const query: Record<string, string | number> = { limit: safeLimit, archiveState, includeReject };
+      const query: Record<string, string | number> = { limit: safeLimit };
+      if (lifecycleWindow) { query.archiveState = archiveState; query.includeReject = includeReject; }
       if (since) query.since = since;
       let result: RadarSyncHttpResult;
       try {
@@ -1989,7 +2042,14 @@ export class RadarLifecycleService {
         const status = result.status === 429 ? 'rate_limited' : result.status === 400 ? 'validation_error' : 'offline_stale';
         return { ok: false, status, error: { code, status: result.status, message: envelope.message ?? 'sync failed' } };
       }
-      const page = normalizeTenderDelta(result.data);
+      const rawPage = normalizeTenderDelta(result.data);
+      // lifecycle=false has no archive lifecycle: defensively keep only active rows and drop
+      // archived/unarchived window-move removed entries even if a server sends them.
+      const page = lifecycleWindow ? rawPage : {
+        ...rawPage,
+        items: rawPage.items.filter((item) => item.archiveState !== 'archived'),
+        removed: rawPage.removed.filter((entry) => entry.reason !== 'archived' && entry.reason !== 'unarchived'),
+      };
       const applied = this.applyDeltaPage(accountKey, page, {
         full, archiveState, includeReject, hasMore: page.hasMore, syncToken: page.syncToken, nextCursor: page.nextCursor,
       });
@@ -2147,7 +2207,7 @@ export class RadarLifecycleService {
     accountKey: string,
     tenderId: string,
     requestFn: RadarSyncRequester,
-    options: { conditional?: boolean } = {},
+    options: { conditional?: boolean; fallbackRevision?: number; fallbackTitle?: string } = {},
   ): Promise<{ ok: true; notModified: boolean; row?: RadarTenderRow } | { ok: false; status: number; code: string; message?: string }> {
     const row = this.getTender(accountKey, tenderId);
     const canConditional = options.conditional !== false && this.canUseDetail304(accountKey, tenderId) && row && row.revision > 0;
@@ -2178,8 +2238,12 @@ export class RadarLifecycleService {
       return { ok: false, status: 401, code: this.errorFromResult(result).code ?? 'AUTHENTICATION_REQUIRED' };
     }
     if (result.status === 404) {
-      // Unified transactional delete + byte cleanup (B3). +1 blocks stale same-revision re-upsert.
-      await this.markTenderDeleted(accountKey, tenderId, 'deleted', row ? row.revision + 1 : undefined);
+      // Unified detail-404 handling (B3/B5/R2): preserve an existing tombstone reason, advance
+      // revision (+1 blocks stale re-upsert), and use UI fallbackRevision/title for uncached rows.
+      await this.recordDetailNotFound(accountKey, tenderId, 'deleted', {
+        ...(options.fallbackRevision !== undefined ? { fallbackRevision: options.fallbackRevision } : {}),
+        ...(options.fallbackTitle !== undefined ? { fallbackTitle: options.fallbackTitle } : {}),
+      });
       return { ok: false, status: 404, code: 'NOT_FOUND' };
     }
     if (result.status < 200 || result.status >= 300) {
