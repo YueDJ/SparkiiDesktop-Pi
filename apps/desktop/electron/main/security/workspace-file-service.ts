@@ -181,6 +181,8 @@ function workspaceRelative(path: string): string | null {
   return value;
 }
 
+const WRITE_OPS = new Set<WorkspaceFileOp>(['write', 'writeBytes', 'mkdir', 'delete', 'rename', 'move']);
+
 function deny(
   deps: WorkspaceFileServiceDeps,
   req: WorkspaceFileRequest,
@@ -198,6 +200,8 @@ function deny(
     ruleId: `workspace-file.${code.toLowerCase()}`,
     payloadSummary: JSON.stringify({ reason, sessionId: req.sessionId, projectPath: ctx?.workspaceRoot }),
     sessionId: req.sessionId,
+    risk: WRITE_OPS.has(op) ? 'write' : 'read',
+    scope: 'workspace',
   }).catch(() => {});
   return { ok: false, code, reason };
 }
@@ -244,18 +248,6 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
     async (path) => (await deps.security!.pathProbe.inspect(path)).isReparsePoint,
   );
 
-  const auditOk = async (req: WorkspaceFileRequest, op: WorkspaceFileOp, ctx: WorkspaceFenceContext) => {
-    await deps.audit.append({
-      actor: deps.subjectUserId,
-      action: `workspace-file.${op}`,
-      resource: req.path,
-      decision: 'allowed',
-      ruleId: 'workspace-file.allowed',
-      payloadSummary: JSON.stringify({ sessionId: req.sessionId, projectPath: ctx.workspaceRoot }),
-      sessionId: req.sessionId,
-    }).catch(() => {});
-  };
-
   return {
     async execute(op: WorkspaceFileOp, req: WorkspaceFileRequest): Promise<WorkspaceFileResult> {
       const rel = workspaceRelative(req.path);
@@ -276,7 +268,6 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
             const info = await stat(target);
             if (!info.isFile()) return deny(deps, req, op, 'INVALID', 'not a file', ctx);
             const content = await readFile(target, 'utf8');
-            await auditOk(req, op, ctx);
             return { ok: true, op, path: rel, content };
           }
           case 'readBytes': {
@@ -285,7 +276,6 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
             const info = await stat(target);
             if (!info.isFile()) return deny(deps, req, op, 'INVALID', 'not a file', ctx);
             const bytes = await readFile(target);
-            await auditOk(req, op, ctx);
             return { ok: true, op, path: rel, bytesBase64: bytes.toString('base64') };
           }
           case 'write': {
@@ -297,7 +287,6 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
             const temp = joinPath(dirnamePath(target), `.${Math.random().toString(36).slice(2)}.tmp`);
             await writeFile(temp, req.content, 'utf8');
             await rename(temp, target);
-            await auditOk(req, op, ctx);
             return { ok: true, op, path: rel };
           }
           case 'writeBytes': {
@@ -309,14 +298,12 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
             const temp = joinPath(dirnamePath(target), `.${Math.random().toString(36).slice(2)}.tmp`);
             await writeFile(temp, bytes);
             await rename(temp, target);
-            await auditOk(req, op, ctx);
             return { ok: true, op, path: rel };
           }
           case 'mkdir': {
             const target = await verifyTarget(req, op, ctx, rel, true);
             if (typeof target !== 'string') return target;
             await mkdir(target, { recursive: true });
-            await auditOk(req, op, ctx);
             return { ok: true, op, path: rel };
           }
           case 'list': {
@@ -325,7 +312,6 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
             const info = await stat(target);
             if (!info.isDirectory()) return deny(deps, req, op, 'INVALID', 'not a directory', ctx);
             const entries = (await readdir(target)).filter((entry) => entry.toLowerCase() !== '.sparkii');
-            await auditOk(req, op, ctx);
             return { ok: true, op, path: rel, entries };
           }
           case 'delete': {
@@ -336,7 +322,6 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
             }
             await fenceTree(target);
             await rm(target, { recursive: true, force: false });
-            await auditOk(req, op, ctx);
             return { ok: true, op, path: rel };
           }
           case 'rename':
@@ -353,7 +338,6 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
             await fenceTree(from);
             await mkdir(dirnamePath(to), { recursive: true });
             await rename(from, to);
-            await auditOk(req, op, ctx);
             return { ok: true, op, path: toRel };
           }
           default:

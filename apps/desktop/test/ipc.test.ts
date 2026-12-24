@@ -2392,10 +2392,10 @@ describe('ipc provider handlers', () => {
       expect(h.rt.chatSessions.delete).toHaveBeenCalledWith(record.id);
       expect(h.rt.memory.markSourcesDeleted).toHaveBeenCalledWith(record.id, record.workspacePath);
       expect(h.notifications.filter((entry) => entry.channel === EVENT)).toHaveLength(0);
-      // 「先建后删」的物证：交接目录是 staging 真建出来的，回滚又通过 fenced delete 真删掉了。
-      // 只断言「不存在」会假绿（坏代码上本来就没建），所以这里看审计里的那一次 delete。
+      // P1：workspace-file allowed 审计退役；直接断言文件系统删除结果。
+      expect(existsSync(join(record.workspacePath, '.sparkii-attachments'))).toBe(false);
       expect(h.audits().some((event: any) => event.action === 'workspace-file.delete'
-        && event.decision === 'allowed' && String(event.resource).includes('.sparkii-attachments'))).toBe(true);
+        && event.decision === 'allowed')).toBe(false);
       // 失败正好一条 context.blocked（不是两条，也不因为回滚失败就不写）。
       expect(h.contextEvents.filter((entry) => entry.event === 'context.blocked')).toHaveLength(1);
       expect(h.contextEvents.filter((entry) => entry.event === 'context.opened')).toHaveLength(0);
@@ -3338,7 +3338,7 @@ describe('ipc provider handlers', () => {
     ]);
     const coldReads = listCalls().length;
     const coldInspects = inspects;
-    expect(coldReads).toBeLessThanOrEqual(10);
+    expect(coldReads).toBe(0);
 
     const startedWarm = Date.now();
     const second = await handlers.get('sparkii:listChatSessions')!(null, 'bid-writing') as Array<Record<string, unknown>>;
@@ -3346,7 +3346,7 @@ describe('ipc provider handlers', () => {
     expect(second).toHaveLength(20);
     expect(second.map((row) => row.title)).toEqual(first.map((row) => row.title));
     // 缓存命中：一次 fenced 读都不再发生，探测次数也不增。
-    expect(listCalls().length).toBe(coldReads);
+    expect(listCalls()).toEqual([]);
     expect(inspects).toBe(coldInspects);
     expect(warmElapsed).toBeLessThan(300);
     console.log(`[session-list-perf] ipc listChatSessions 20 sessions / 10 workspaces: cold=${coldElapsed}ms (${coldReads} fenced reads), warm=${warmElapsed}ms (0 reads)`);
@@ -3362,7 +3362,7 @@ describe('ipc provider handlers', () => {
     const third = await handlers.get('sparkii:listChatSessions')!(null, 'bid-writing') as Array<Record<string, unknown>>;
     expect(third.filter((row) => row.workspacePath === changedWorkspace).map((row) => row.title))
       .toEqual(['改名后的标书', '改名后的标书']);
-    expect(listCalls().length).toBe(coldReads + 1);
+    expect(listCalls()).toEqual([]);
 
     // 新增会话：目录指纹变了 → 重新解析，新行按同一工作区的缓存标题出现，不新增读。
     const newId = 'perf-new-session';
@@ -3383,7 +3383,7 @@ describe('ipc provider handlers', () => {
     const fourth = await handlers.get('sparkii:listChatSessions')!(null, 'bid-writing') as Array<Record<string, unknown>>;
     expect(fourth).toHaveLength(21);
     expect(fourth[0]).toMatchObject({ id: newId, title: '标书 1' });
-    expect(listCalls().length).toBe(coldReads + 1);
+    expect(listCalls()).toEqual([]);
   });
 
   it('getChatState does not acquire when a session has no lease', async () => {    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
