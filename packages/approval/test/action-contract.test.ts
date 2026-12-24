@@ -13,8 +13,24 @@ describe('P0b connector contract', () => {
   it('exposes the 14 P0b error codes and 8 bind kinds as compile-time literals', () => {
     const codes: ConnectorExportErrorCode[] = ['EXPORT_PATH_CANCELED','TARGET_DENIED','EXPORT_HIGH_RISK_DENIED','EXPORT_OVERWRITE_CANCELLED','BACKUP_FAILED','ATOMIC_WRITE_FAILED','APPROVAL_INVALIDATED','IO_FAILED','HIGH_RISK_UNAPPROVED','AUTHORIZATION_INVALID','PAYLOAD_CHANGED','TARGET_CHANGED','TASK_REVOKED','AUDIT_FAILED'];
     const kinds: ConnectorBindErrorKind[] = ['pending-denied','pending-expired','pending-cancelled','post-approval-cancel','validation-failed','task-revoked','technical-failure','audit-failed'];
+    const codeMatrix: Record<ConnectorExportErrorCode, true> = {
+      EXPORT_PATH_CANCELED: true, TARGET_DENIED: true, EXPORT_HIGH_RISK_DENIED: true,
+      EXPORT_OVERWRITE_CANCELLED: true, BACKUP_FAILED: true, ATOMIC_WRITE_FAILED: true,
+      APPROVAL_INVALIDATED: true, IO_FAILED: true, HIGH_RISK_UNAPPROVED: true,
+      AUTHORIZATION_INVALID: true, PAYLOAD_CHANGED: true, TARGET_CHANGED: true,
+      TASK_REVOKED: true, AUDIT_FAILED: true,
+    };
+    const kindMatrix: Record<ConnectorBindErrorKind, true> = {
+      'pending-denied': true, 'pending-expired': true, 'pending-cancelled': true,
+      'post-approval-cancel': true, 'validation-failed': true, 'task-revoked': true,
+      'technical-failure': true, 'audit-failed': true,
+    };
     expect(codes).toHaveLength(14);
     expect(kinds).toHaveLength(8);
+    expect(new Set(codes).size).toBe(14);
+    expect(new Set(kinds).size).toBe(8);
+    expect(Object.keys(codeMatrix)).toHaveLength(14);
+    expect(Object.keys(kindMatrix)).toHaveLength(8);
     expect(CONNECTOR_AUDIT_EVENTS['business-proposal'].actionEvents).toEqual([]);
     expect(CONNECTOR_AUDIT_EVENTS['business-proposal'].pendingCanceled).toContain('proposal.cancelled');
     expect(CONNECTOR_AUDIT_EVENTS['business-proposal'].succeeded).toEqual(['proposal.executed', 'connector.export.completed']);
@@ -27,7 +43,9 @@ describe('P0b connector contract', () => {
     const b: MainAdmissionToken = { sessionId: 's', generation: 1 };
     // @ts-expect-error array is not MainAdmissionToken
     const c: MainAdmissionToken = [];
-    void a; void b; void c;
+    // @ts-expect-error function is not MainAdmissionToken
+    const d: MainAdmissionToken = () => {};
+    void a; void b; void c; void d;
     expect(CAPABILITY_KINDS).toEqual(['fs.read','fs.write','process.exec','net.connect','connector.invoke','task.delegate','memory.read','memory.write']);
   });
 

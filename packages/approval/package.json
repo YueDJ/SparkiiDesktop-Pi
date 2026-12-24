@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "type": "module",
   "main": "src/index.ts",
-  "scripts": { "test": "vitest run" },
+  "scripts": { "test": "vitest run", "typecheck": "tsc --noEmit -p tsconfig.json" },
   "dependencies": {
     "@sparkii/config": "workspace:*",
     "@sparkii/connectors": "workspace:*",

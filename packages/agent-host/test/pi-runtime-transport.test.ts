@@ -42,8 +42,11 @@ describe("pi runtime transport envelopes", () => {
 
 import type { ProposalDecision } from '../src/pi-runtime-transport.js';
 it('allows pre-submit denials without proposalId and carries rejection fields', () => {
-  const d: ProposalDecision = { approved: false, status: 'denied', cancelReason: 'owner-inactive', code: 'TASK_REVOKED', ruleId: 'task-grant.revoked', reason: 'owner inactive' };
+  const buildDecision = (): ProposalDecision => ({ approved: false, status: 'denied', cancelReason: 'owner-inactive', code: 'TASK_REVOKED', ruleId: 'task-grant.revoked', reason: 'owner inactive' });
+  const d = buildDecision();
   expect(d.proposalId).toBeUndefined();
+  expect(d).toMatchObject({ approved: false, status: 'denied', cancelReason: 'owner-inactive', code: 'TASK_REVOKED', ruleId: 'task-grant.revoked', reason: 'owner inactive' });
+  expect(proposalDecisionEnvelope('r1', d)).toMatchObject({ direction: 'main-to-runtime', requestId: 'r1', proposalDecision: d });
   const legacy: ProposalDecision = { approved: false, status: 'denied', proposalId: 'p1' };
   expect(legacy.proposalId).toBe('p1');
 });
