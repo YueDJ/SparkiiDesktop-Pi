@@ -9,6 +9,7 @@ import {
 import { documentConnector, knowledgeConnector, reportConnector, sparkiiOntoConnector, type ToolDef, type ExternalToolDefinition } from "@sparkii/connectors";
 import { classifyHighRiskSegment, type ProposalRequest } from "@sparkii/approval";
 import { buildPiRuntimeTools } from "./pi-runtime-tools.js";
+import { TOOL_ANNOTATIONS, withToolAnnotations } from "./tool-annotations.js";
 import { createCodingToolDefinitions } from "./coding-tools.js";
 import {
   createDeleteToolDefinition,
@@ -259,7 +260,8 @@ export function resolveToolDefinitions(toolNames: string[], ctx: RegistryContext
     }
     if (name === "read") {
       const def = createReadToolDefinition(pathCwd, { autoResizeImages: false }) as ToolDefinition;
-      out.push(ctx.workspaceRoot ? withWorkspaceGuard(def, ctx.workspaceRoot, pathCwd, ctx.skillsDir, requestAction, ctx.reportToolOutcome) : def);
+      const guarded = ctx.workspaceRoot ? withWorkspaceGuard(def, ctx.workspaceRoot, pathCwd, ctx.skillsDir, requestAction, ctx.reportToolOutcome) : def;
+      out.push(withToolAnnotations(guarded, TOOL_ANNOTATIONS.readOnly));
       continue;
     }
     if (name === "ls" || name === "grep" || name === "find") {
