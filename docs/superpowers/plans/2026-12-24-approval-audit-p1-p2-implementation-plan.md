@@ -67,8 +67,8 @@
 | P1-A2 无二次确认普通外部写获批决策事件至多 `action.ask`+`action.approved`、无 `action.executed`、Gate/executor 不为工具动作写 `proposal.*`；被拒 `action.ask`+`action.denied`；business-proposal 无 `action.*` | Task 3, Task 4, Task 8 | `apps/desktop/test/runtime-action-router.test.ts`（ask/approved/denied 计数与事件名）；`packages/approval/test/audit-proposal-ownership.test.ts`（caller 无 proposal.*，business 有元数据 proposal.*）；`apps/desktop/test/audit-p1-acceptance.test.ts`（P1-A2 真实 Gate+router） |
 | P1-A3 `proposal.created`/`action.*` 的 `payload_summary` 不含命令/文件内容/导出参数/payload JSON | Task 4, Task 6, Task 8 | `packages/approval/test/gate.test.ts`（business payload 含 secret 时 created 仅 toolName/target）；`apps/desktop/test/runtime-action-router.test.ts`（action.* 无命令正文）；`apps/desktop/test/audit-p1-acceptance.test.ts`（全表扫描无 secret/正文） |
 | P1-A4 本地守卫拒绝新增 1 行 `tool.local.denied`，`sparkii.log.jsonl` 不新增镜像行 | Task 6 | `apps/desktop/test/tool-audit.test.ts`（logger 从未调用、审计 1 行） |
-| P1-A5 90 天/50,000 行搬 archive 不静默删；新归档事件无正文；旧归档历史行不重写 | Task 2 | `packages/approval/test/audit-paging.test.ts`（保留策略原有断言）；`packages/approval/test/audit-migration.test.ts`（旧归档追加列 + 旧行原样 + 新行含 risk/scope；新归档无正文） |
-| P1-A6 审计页筛选后导出仅含当前筛选行，不调用 `api.diagnostics()`、不夹带日志 | Task 7 | `apps/desktop/test/audit-export.test.ts`（导出 helper 只写传入 JSONL；App.tsx 无 `api.diagnostics()`）；`apps/desktop/test/audit-view.test.tsx`（筛选后导出只含匹配行） |
+| P1-A5 90 天/50,000 行搬 archive 不静默删；新归档事件无正文；旧归档历史行不重写 | Task 1, Task 2 | `packages/approval/test/audit-paging.test.ts`（保留策略原有断言 + `compactReadHistory()` 与 `archive()` 经新 `INSERT_SQL` 全通过）；`packages/approval/test/audit-migration.test.ts`（旧归档追加列 + 旧行原样 + 新行含 risk/scope；新归档无正文） |
+| P1-A6 审计页筛选后导出仅含当前筛选行，不调用 `api.diagnostics()`、不夹带日志 | Task 7 | `apps/desktop/test/audit-export.test.ts`（导出 helper 只写传入 JSONL；App.tsx 无 `api.diagnostics()`）；`apps/desktop/test/audit-view.test.tsx`（筛选后导出只含匹配行、JSONL 剥离派生 agent 字段）；`apps/desktop/test/ipc.test.ts`（无分页 queryAudit 服务端应用 agent/eventType/result 筛选且返回 raw 行） |
 | P1-A7 旧主库迁移加 risk/scope 幂等；旧 proposal.created 改 `legacy-proposal:<tool>:<id前16>` 且 hash NULL；ontology query 改 `legacy-ontology-query:<sha前16>` 幂等；旧归档追加不报 no such column | Task 1, Task 2 | `packages/approval/test/audit-migration.test.ts`（P1-A7 主库迁移/二次打开不变/旧行保留；旧归档追加列） |
 | P1-A8 事件矩阵落地：工具动作无 Gate `proposal.*`；provenance 保留元数据无正文；`tool.read` ontology query 不写原文；`execution.blocked` 仅拒绝/失败 | Task 4, Task 5, Task 6, Task 8 | `apps/desktop/test/audit-p1-acceptance.test.ts`（P1-A8 扫描矩阵事件 + 无正文）；`apps/desktop/test/ipc.test.ts`（ontology.query 摘要无 SELECT 原文）；`packages/approval/test/audit-proposal-ownership.test.ts`；`apps/desktop/test/pipeline-principal.test.ts`（provenance 只有 path/bytes/sha256） |
 
@@ -76,12 +76,12 @@
 
 | 断言 | 任务 | 测试文件（关键断言） |
 | --- | --- | --- |
-| P2-A1 write/edit 后 JSONL 无 `content`/`edits` 原文，只有 path+sha256+bytes/lineCount/行范围引用且 hash 与执行内容一致 | Task 9, Task 10, Task 14 | `packages/agent-host/test/session-content-policy.test.ts`（write/edit 引用结构与 hash 计算）；`packages/agent-host/test/knowledge-redaction.test.ts`（真实 AgentSession 落盘零 content/edits 原文、磁盘 hash 匹配）；`apps/desktop/test/approval-p2-acceptance.test.tsx` |
+| P2-A1 write/edit 后 JSONL 无 `content`/`edits` 原文，只有 path+sha256+bytes/lineCount/行范围引用且 hash 与执行内容一致 | Task 9, Task 10, Task 14 | `packages/agent-host/test/session-content-policy.test.ts`（write/edit 引用结构与 hash 计算、多 part 截断、serialize-error）；`packages/agent-host/test/knowledge-redaction.test.ts`（真实 AgentSession 落盘零 content/edits 原文、磁盘 hash 匹配、onError）；`apps/desktop/test/approval-p2-acceptance.test.tsx` |
 | P2-A2 read/bash 输出 >256 KiB 持久化不超过 256 KiB 带 `truncated/totalBytes/sha256`；bash 命令 >64 KiB 截断带 hash；30 天后 read/bash 内容 TTL 为 hash/bytes 标记 | Task 9, Task 10, Task 14 | `packages/agent-host/test/session-content-policy.test.ts`（const 值、截断上限、TTL 30 天边界）；`packages/agent-host/test/knowledge-redaction.test.ts`（落盘截断/命令上限）；`apps/desktop/test/knowledge-scrub.test.ts`（31 天 TTL、30 天保留、幂等） |
 | P2-A3 31 天前会话清扫后 read/bash 命令/输出变 `ttl-expired`（保留结构/hash/bytes）；30 天内保留；已引用化/TTL 条目跳过 | Task 9, Task 13, Task 14 | `packages/agent-host/test/session-content-policy.test.ts`（TTL 边界）；`apps/desktop/test/knowledge-scrub.test.ts`（31 天 vs 30 天、二次 scrub changed=false） |
-| P2-A4 历史 JSONL 迁移：write/edit 引用化、read/bash 截断/TTL、旧 approval custom 移除；未知/不可解析保留且不抛；文件被占用返回失败清单/error-store/不破坏原文件/原子与 fallback；打开会话前 await 路径锁但失败不阻塞、live 写入竞态不覆盖新行 | Task 13, Task 14 | `apps/desktop/test/knowledge-scrub.test.ts`（迁移、未知行、EPERM fallback、并发追加保留、bestEffort 失败不抛并登记 error）；`apps/desktop/test/ipc.test.ts`（openChatSession 前清扫后读取）；`packages/agent-host/test/session-catalog.test.ts`（迁移后条目可读） |
-| P2-A5 `ToolDefinition.annotations` 与 `DEFAULT_TOOL_DESCRIPTORS`/`externalToolDescriptors` 一一对应且方向一致；Main 决策仍只读描述符 | Task 11 | `apps/desktop/test/tool-annotations-contract.test.ts`（各工具 annotations 反向断言 + Main 描述符无 annotations 且 normalize/policy 不变） |
-| P2-A6 未知/被阻断未入 execute 的调用 `tool_execution_end` 写 1 条 `tool.local.unaccounted`；已知工具错误不重复记；未注册 `tool_call`/`tool_result` | Task 12 | `packages/agent-host/test/tool-unaccounted-audit.test.ts`（事件判定）；`apps/desktop/test/tool-audit.test.ts`（Main 写 `tool.local.unaccounted`）；`apps/desktop/test/approval-p2-acceptance.test.tsx`（源码级 hook 契约断言） |
+| P2-A4 历史 JSONL 迁移：write/edit 引用化、read/bash 截断/TTL、旧 approval custom 移除；未知/不可解析保留且不抛；文件被占用返回失败清单/error-store/不破坏原文件/原子与 fallback；打开会话前 await 路径锁但失败不阻塞、live 写入竞态不覆盖新行 | Task 13, Task 14 | `apps/desktop/test/knowledge-scrub.test.ts`（迁移、未知行、EPERM fallback、并发追加保留、bestEffort 失败不抛并登记 error、serialize-error error-store）；`apps/desktop/test/ipc.test.ts`（openChatSession live/dead 前清扫、ensureOpenSessionOwned 在 pool.acquire 前清扫且活跃会话不重扫）；`packages/agent-host/test/session-catalog.test.ts`（迁移后条目可读） |
+| P2-A5 `ToolDefinition.annotations` 与 `DEFAULT_TOOL_DESCRIPTORS`/`externalToolDescriptors` 一一对应且方向一致；Main 决策仍只读描述符 | Task 11 | `apps/desktop/test/tool-annotations-contract.test.ts`（resolveToolDefinitions 真实 read/全部本地工具 + SDK 名 `report_export`/`document_read` + externalToolDescriptors 方向断言 + Main 描述符无 annotations 且 normalize/policy 不变） |
+| P2-A6 未知/被阻断未入 execute 的调用 `tool_execution_end` 写 1 条 `tool.local.unaccounted`；已知工具错误不重复记（先判定后删 entered）；未注册 `tool_call`/`tool_result` | Task 12 | `packages/agent-host/test/tool-unaccounted-audit.test.ts`（事件判定 + handleToolExecutionEnd 先判定后删）；`apps/desktop/test/tool-audit.test.ts`（Main 写 `tool.local.unaccounted`）；`apps/desktop/test/approval-p2-acceptance.test.tsx`（源码级 hook 契约断言） |
 | P2-A7 重开含引用化 write/edit、TTL bash、截断 read 的会话：投影/`session-catalog`/`pi-timeline`/`ToolCard` 不报错/不空白/坏 JSON；卡片显示引用/TTL/截断摘要；下一轮 provider 请求不失败；compaction/branch 输入无旧正文且不报错；`context` hook 补 note/合成 command 占位且不改权限/当轮结果 | Task 10, Task 13, Task 14 | `packages/agent-host/test/knowledge-redaction.test.ts`（重开会话投影、getBranch 无正文且不抛、context hook 下 provider 请求成功）；`apps/desktop/test/tool-card.test.tsx`（write/edit/bash TTL/truncated read 卡片摘要）；`apps/desktop/test/pi-timeline.test.ts`（历史条目规范化不崩溃）；`packages/agent-host/test/session-catalog.test.ts`；`apps/desktop/test/approval-p2-acceptance.test.tsx` |
 
 ---
@@ -96,7 +96,7 @@
 | `apps/desktop/test/workspace-file-service.integration.test.ts` | `allows a normal in-workspace write/read and audits sessionId→projectPath` | workspace-file allowed 退役 | 断言 `audits.length===0`（成功），另用越界用例断言 denied/failed 审计存在 |
 | `apps/desktop/test/tool-audit.test.ts` | 期望 `h.logEntries[0]` 镜像行 | `tool.local.*` 不再镜像日志 | 断言 `logger.log` 未被调用、`logEntries=[]`；新增 unaccounted 用例 |
 | `apps/desktop/test/ontology-tools.test.ts` | `ontologyAuditSummary('ontology.query', ...)` 含 query 文本 | 新摘要只含 `querySha256`/`length` | 断言包含 `ontology.query` 与 `querySha256:`，`not.toContain('SELECT ?s')` |
-| `apps/desktop/test/ipc.test.ts` | (1) `ontology.query` tool.read 行含 `SELECT ?s WHERE`；(2) `listChatSessions` 统计 `workspace-file.read` allowed 行；(3) bid import 回滚断言 `workspace-file.delete allowed`；(4) 其他 workspace-file read 统计 | (1) 摘要无 query 原文；(2) allowed 行恒 0；(3) 删除无 allowed 审计；(4) 成功读无 allowed 审计 | (1) 断言含 `ontology.query`/`querySha256:` 且不含 `SELECT ?s WHERE`、不含 token；(2) `listCalls()` 为空、保留缓存/探测次数断言；(3) 用 `existsSync` 验证目录已删除并注明审计行退役；(4) 改为断言 0 行或只断言业务结果 |
+| `apps/desktop/test/ipc.test.ts` | (1) `ontology.query` tool.read 行含 `SELECT ?s WHERE`；(2) `listChatSessions` 统计 `workspace-file.read` allowed 行；(3) bid import 回滚断言 `workspace-file.delete allowed`；(4) 其他 workspace-file read 统计；(5) `:7268` host shell 用例断言 `action.executed`；(6) `:9027-9030` caller-mode privacy race 在 `window==='audit'` 等 `action.allowed` 才 paused | (1) 摘要无 query 原文；(2) allowed 行恒 0；(3) 删除无 allowed 审计；(4) 成功读无 allowed 审计；(5) 成功执行无 `action.executed`；(6) 审批通过路径无 `action.allowed`，只写 `action.ask`/`action.approved` | (1) 断言含 `ontology.query`/`querySha256:` 且不含 `SELECT ?s WHERE`、不含 token；(2) `listCalls()` 为空、保留缓存/探测次数断言；(3) 用 `existsSync` 验证目录已删除并注明审计行退役；(4) 改为断言 0 行或只断言业务结果；(5) `:7268` 改断言存在 `{action:'action.allowed', ruleId:'shell.safe-command'}` 且无 `action.executed`；(6) `:9027` 改为在 `event.action==='action.approved'` 处 paused/release，并补充断言该次审批路径无 `action.allowed` |
 | `apps/desktop/test/pipeline-principal.test.ts` | 断言 `audit:allowed` 顺序与 `workspace-file.writeBytes` | 产物 provenance 保留（spec 例外）且补 `bytes/sha256` 元数据 | 保留原断言，补 `JSON.parse(payloadSummary)` 含 `bytes`/`sha256` 且不含文件正文 |
 | `packages/approval/test/invariants.test.ts` | 默认 proposal 的 `proposal.created` 恰 1 条 | 默认 business proposal 仍保留，无需改行为 | 保留；可补一条说明该测试走 business proposal |
 | `apps/desktop/test/gate-expire.test.ts` | 默认 proposal 的 `proposal.created`/`proposal.cancelled` | 默认 business proposal 保留 | 无需改；若给 helper 加 executionMode:'caller' 则需同步改断言（本计划不改 helper，保持默认 business） |
@@ -120,7 +120,7 @@
 ## Task 1: Audit schema v2 与主库迁移（`risk`/`scope` + `2026-12-24-audit-v2`）
 
 **Files:**
-- Modify: `packages/approval/src/audit.ts:6-41`（`AuditEvent`/`AuditRow` 增 `risk`/`scope`）、`packages/approval/src/audit.ts:61-81`（`AUDIT_TABLE_SQL` 新列）、`packages/approval/src/audit.ts:216-230`（`mapRow`）、`packages/approval/src/audit.ts:232-289`（构造函数+列迁移+`audit_migrations`）、`packages/approval/src/audit.ts:480-511`（`INSERT_SQL`/`insertParams`）、`packages/approval/src/audit.ts:513-536`（`append` 写入）
+- Modify: `packages/approval/src/audit.ts:6-41`（`AuditEvent`/`AuditRow` 增 `risk`/`scope`）、`:61-81`（`AUDIT_TABLE_SQL` 新列）、`:216-230`（`mapRow`）、`:232-289`（构造函数+列迁移+`audit_migrations`）、`:480-511`（`INSERT_SQL`/`insertParams`）、`:513-536`（`append` 写入）、`:776-852`（`archive()` 插入参数补 `risk`/`scope`）、`:863-905`（`compactReadHistory()` 直接使用 `INSERT_SQL` 的 `insert.run` 补 `risk:null, scope:null`）
 - Create: `packages/approval/test/audit-migration.test.ts`
 - Test: `packages/approval/test/audit.test.ts`
 
@@ -319,6 +319,31 @@ export function ensureAuditV2Columns(db: Database.Database): void {
       risk: full.risk ?? null,
       scope: full.scope ?? null,
 
+// 直接使用 INSERT_SQL 的两个调用方必须同步补齐命名参数（否则 better-sqlite3 抛 Missing named parameter "risk"）：
+// (a) archive() 内 insert.run 改为完整对象：
+            insert.run({
+              id: row.id, ts: row.ts, actor: row.actor, action: row.action,
+              resource: row.resource, payloadSummary: row.payload_summary,
+              decision: row.decision, modelRoute: row.model_route, sessionId: row.session_id,
+              taskId: row.task_id, actionId: row.action_id, ruleId: row.rule_id,
+              capability: row.capability, payloadHash: row.payload_hash,
+              platform: row.platform, sandboxVersion: row.sandbox_version,
+              risk: row.risk ?? null, scope: row.scope ?? null,
+              eventCount: row.event_count ?? 1, firstTs: row.first_ts, coalesceKey: row.coalesce_key,
+            });
+// (b) compactReadHistory() 内 insert.run 改为完整对象：
+        insert.run({
+          id: randomUUID(), ts: group.lastTs, firstTs: group.firstTs, eventCount: group.n,
+          actor: group.actor, action: group.action, resource: group.resource,
+          payloadSummary: `${group.action} × ${group.n}（${group.day}，按会话与文件聚合）`,
+          decision: 'allowed', modelRoute: null, sessionId: group.sessionId,
+          taskId: null, actionId: null, ruleId: null, capability: null, payloadHash: null,
+          platform: null, sandboxVersion: null, risk: null, scope: null,
+          coalesceKey: auditCoalesceKey({
+            ts: group.lastTs, action: group.action, sessionId: group.sessionId ?? undefined, resource: group.resource ?? undefined,
+          }),
+        });
+
 // 构造函数：在原有列补齐循环之后、建 audit_migrations 之前调用 ensureAuditV2Columns(this.db)
     ensureAuditV2Columns(this.db);
     this.db.exec(`CREATE TABLE IF NOT EXISTS audit_migrations (
@@ -354,7 +379,7 @@ export function ensureAuditV2Columns(db: Database.Database): void {
 - [ ] **Step 4: 运行测试确认通过**
 
 Run: `pnpm vitest run packages/approval/test/audit-migration.test.ts packages/approval/test/audit.test.ts packages/approval/test/audit-paging.test.ts`
-Expected: PASS（所有原有 `AuditEvent` 测试不因新增可选字段失败）。
+Expected: PASS（`compactReadHistory()` 与 `archive()` 均不再因 `INSERT_SQL` 新命名参数报错；所有原有 `AuditEvent` 测试不因新增可选字段失败）。
 
 - [ ] **Step 5: 提交**
 
@@ -368,7 +393,7 @@ git commit -m "feat(audit): add risk/scope columns and v2 legacy audit migration
 ## Task 2: 归档库追加兼容（旧月度库补列、不改写旧行）
 
 **Files:**
-- Modify: `packages/approval/src/audit.ts:776-852`（`archive()` 打开归档库、插入参数）
+- Modify: `packages/approval/src/audit.ts:776-852`（`archive()` 打开归档库时调用 `ensureAuditV2Columns`；`risk`/`scope` 插入参数已在 Task 1 补齐，本任务只加旧归档库补列逻辑）
 - Test: `packages/approval/test/audit-migration.test.ts`（追加归档测试）、`packages/approval/test/audit-paging.test.ts`（保留既有保留策略测试）
 
 **Interfaces:**
@@ -449,15 +474,15 @@ describe('audit archive compatibility', () => {
 Run: `pnpm vitest run packages/approval/test/audit-migration.test.ts -t "appends new rows to an old archive database"`
 Expected: FAIL，`no such column: risk`（旧 `INSERT_SQL` 或归档库缺列）或文件未补列。
 
-- [ ] **Step 3: 实现 archive 补列与插入参数**
+- [ ] **Step 3: 实现旧归档库补列（插入参数已在 Task 1 同步）**
 
 ```ts
-// packages/approval/src/audit.ts archive() 内，打开 archive 后：
+// packages/approval/src/audit.ts archive() 内，打开 archive 后按顺序执行：
       const archive = new Database(file);
       try {
         archive.pragma('secure_delete = ON');
         archive.exec(AUDIT_TABLE_SQL);
-        ensureAuditV2Columns(archive);
+        ensureAuditV2Columns(archive); // 旧 19 列归档库在此幂等补 risk/scope，再 prepare INSERT_SQL
         archive.exec(AUDIT_INDEX_SQL);
         const insert = archive.prepare(AuditStore.INSERT_SQL);
         archive.transaction(() => {
@@ -469,7 +494,7 @@ Expected: FAIL，`no such column: risk`（旧 `INSERT_SQL` 或归档库缺列）
               taskId: row.task_id, actionId: row.action_id, ruleId: row.rule_id,
               capability: row.capability, payloadHash: row.payload_hash,
               platform: row.platform, sandboxVersion: row.sandbox_version,
-              risk: row.risk, scope: row.scope,
+              risk: row.risk ?? null, scope: row.scope ?? null,
               eventCount: row.event_count ?? 1, firstTs: row.first_ts, coalesceKey: row.coalesce_key,
             });
           }
@@ -497,7 +522,7 @@ git commit -m "fix(audit): migrate archive columns before appending archived row
 
 **Files:**
 - Modify: `apps/desktop/electron/main/security/runtime-action-router.ts:14-33`（`AuditSink` 类型加 risk/scope）、`:119-147`（`auditDecision` 填 risk/scope）、`:147-232`（settle 分支只写决策事件）、`:400-455`（allow 分支写 allowed 条件、移除 executed、失败 best-effort）
-- Test: `apps/desktop/test/runtime-action-router.test.ts:190-460`
+- Test: `apps/desktop/test/runtime-action-router.test.ts:190-460`、`apps/desktop/test/ipc.test.ts:7268,9020-9065`
 
 **Interfaces:**
 - Consumes: `SecurityAction.resources[].scope/highRiskReason`、`PolicyOutcome.risk/ruleId`、`ExecutionAuthorization`。
@@ -511,6 +536,27 @@ git commit -m "fix(audit): migrate archive columns before appending archived row
 ```ts
 // apps/desktop/test/runtime-action-router.test.ts 中修改 workspace CRUD 用例断言
     expect(h.auditEvents).toEqual([]);
+```
+
+```ts
+// apps/desktop/test/ipc.test.ts 两处现有断言同步修：
+// (1) host shell 用例（约 :7268）：
+    expect(auditEvents).toContainEqual(expect.objectContaining({ action: 'action.allowed', ruleId: 'shell.safe-command' }));
+    expect(auditEvents.some((event) => event.action === 'action.executed')).toBe(false);
+
+// (2) caller-mode workspace privacy race（约 :9020-9065）：audit 窗口改为在 action.approved 处暂停
+      } else {
+        const append = h.audit.append.getMockImplementation()!;
+        h.audit.append.mockImplementation(async (event: any) => {
+          if (event.action === 'action.approved') {
+            paused = true;
+            await release.promise;
+          }
+          return append(event);
+        });
+      }
+// 并在该用例结尾补充：
+      expect(h.audit.append.mock.calls.some(([event]) => event.action === 'action.allowed')).toBe(false);
 ```
 
 ```ts
@@ -699,8 +745,8 @@ function sanitizeFailureReason(message: string): string {
 
 - [ ] **Step 4: 运行 router 测试**
 
-Run: `pnpm vitest run apps/desktop/test/runtime-action-router.test.ts apps/desktop/test/approval-p0-acceptance.test.ts`
-Expected: PASS；P0 验收测试的 ask/approval 断言不受影响（其 audit sink 是 no-op，只检查 asks/executed）。
+Run: `pnpm vitest run apps/desktop/test/runtime-action-router.test.ts apps/desktop/test/approval-p0-acceptance.test.ts apps/desktop/test/ipc.test.ts -t "host shell|caller-mode workspace execution|shell"`
+Expected: PASS；P0 验收测试的 ask/approval 断言不受影响（其 audit sink 是 no-op，只检查 asks/executed）；ipc 两项断言改用 `action.allowed`/`action.approved` 后通过。
 
 - [ ] **Step 5: 提交**
 
@@ -714,20 +760,20 @@ git commit -m "feat(audit): layer router action events with zero-row CRUD and no
 ## Task 4: ApprovalGate / ConnectorExecutor 退役工具动作 `proposal.*`（业务 proposal 仅元数据）
 
 **Files:**
-- Modify: `packages/approval/src/proposal.ts:9-38`（`ProposalRequest`/`Proposal` 加 `auditMode`）、`:79-102`（`createProposal` 透传 + 导出 `isBusinessAuditedProposal`）
+- Modify: `packages/approval/src/proposal.ts:9-38`（`ProposalRequest`/`Proposal` 加 `auditMode?: ConnectorAuditMode`，直接复用 P0 契约类型）、`:79-102`（`createProposal` 透传 + 导出 `isBusinessAuditedProposal`）
 - Modify: `packages/approval/src/gate.ts:52-104,125-205`（submit/decide/expire/cancel/abort 仅对 business proposal 写 `proposal.*`）
 - Modify: `packages/approval/src/executor.ts:1-38`（engine-action/caller 不写 `proposal.executed`/`proposal.failed`/`execution.blocked`）
-- Modify: `apps/desktop/electron/main/ipc.ts:299-331`（保持匹配）、`:640-670`（requestApproval 标 engine-action）、`:790-812`（runtime propose 标 engine-action）、`:4218-4228`（requestExportReport 标 business-proposal）、`:5713-5730`（合同导出业务路径标 business-proposal）
-- Modify: `apps/desktop/electron/main/workflow.ts:520-530`（workflow tool step 标 engine-action）、`:876-885`（workflow human step 标 business-proposal）
-- Test: `packages/approval/test/gate.test.ts`、`apps/desktop/test/gate-expire.test.ts`、新建 `packages/approval/test/audit-proposal-ownership.test.ts`
+- Modify: `apps/desktop/electron/main/ipc.ts:299-331`（保持匹配）、`:640-670`（requestApproval 标 engine-action）、`:800-811`（`handleMemoryToolAction` 的 `propose` 桥标 engine-action）、`:862-872`（真实 `bindProposalRequests` 的 `slot.supervisor.onProposal` → `broker.route` 标 engine-action）、`:4218-4228`（requestExportReport 标 business-proposal）、`:5713-5730`（合同导出业务路径标 business-proposal）
+- Modify: `apps/desktop/electron/main/workflow.ts:520-530`（workflow `runTool` tool step 标 engine-action）、`:694`（workflow runtime `slot.supervisor.onProposal` → `broker.route` 标 engine-action）、`:876-885`（workflow human step 标 business-proposal）
+- Test: `packages/approval/test/gate.test.ts`、`apps/desktop/test/gate-expire.test.ts`、新建 `packages/approval/test/audit-proposal-ownership.test.ts`、新建 `apps/desktop/test/proposal-audit-bridge.test.ts`
 
 **Interfaces:**
 - Consumes: `Proposal.executionMode`、`Proposal.auditMode`、`Gate.submit/decide/expire/cancelSession`、`ConnectorExecutor.execute`。
 - Produces:
-  - `export type ProposalAuditMode = 'engine-action' | 'business-proposal'`
-  - `ProposalRequest.auditMode?: ProposalAuditMode`、`Proposal.auditMode?: ProposalAuditMode`
+  - 复用 P0 `packages/approval/src/security/connector-contract.ts` 已导出的 `ConnectorAuditMode`（`import type { ConnectorAuditMode } from './security/connector-contract.js'`；不另起与 P0 重名的 `ProposalAuditMode` 类型）
+  - `ProposalRequest.auditMode?: ConnectorAuditMode`、`Proposal.auditMode?: ConnectorAuditMode`
   - `export function isBusinessAuditedProposal(p: Pick<Proposal, 'executionMode' | 'auditMode'>): boolean`（`auditMode === 'business-proposal'` 为 true；`auditMode === 'engine-action'` 或 `executionMode === 'caller'` 为 false；未指定时 `executionMode !== 'caller'` 保持默认 business，兼容 Gate 单测与既有业务 proposal）
-  - Main 侧固定标记：router requestApproval / runtime propose bridge / workflow tool step = `engine-action`；requestExportReport / workflow human step / contract-review 渲染层导出 = `business-proposal`。
+  - Main 侧固定标记：router requestApproval / `handleMemoryToolAction` propose / `bindProposalRequests` onProposal / workflow runtime onProposal / workflow runTool tool step = `engine-action`；requestExportReport / workflow human step / contract-review 渲染层导出 = `business-proposal`。
 
 - [ ] **Step 1: 写失败测试（Gate/Executor 归属）**
 
@@ -808,6 +854,23 @@ describe('proposal audit ownership', () => {
 ```
 
 ```ts
+// apps/desktop/test/proposal-audit-bridge.test.ts（源码接线契约，覆盖两份 onProposal 桥）
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+describe('tool proposal bridge audit ownership', () => {
+  it('marks every runtime onProposal / memory propose bridge as engine-action', () => {
+    const ipc = readFileSync(new URL('../electron/main/ipc.ts', import.meta.url), 'utf8');
+    expect(ipc).toContain("propose: (proposal) => broker.route({ ...proposal, auditMode: 'engine-action' }");
+    expect(ipc).toContain("broker.route({ ...request, auditMode: 'engine-action' }");
+    const workflow = readFileSync(new URL('../electron/main/workflow.ts', import.meta.url), 'utf8');
+    expect(workflow).toContain("broker.route({ ...req, auditMode: 'engine-action' }");
+    expect(workflow).toContain("auditMode: 'engine-action'");
+  });
+});
+```
+
+```ts
 // packages/approval/test/gate.test.ts 第二个用例改为 business proposal（去掉 caller/auditMode）：
   it('never writes payload text into proposal.created and fills timeoutMs from the profile policy', async () => {
     const audit = new AuditStore(join(mkdtempSync(join(tmpdir(), 'g-timeout-')), 'a.db'));
@@ -853,13 +916,13 @@ Expected: FAIL：caller 仍写 `proposal.created`/`proposal.approved`/`proposal.
 
 ```ts
 // packages/approval/src/proposal.ts
-export type ProposalAuditMode = 'engine-action' | 'business-proposal';
+import type { ConnectorAuditMode } from './security/connector-contract.js';
 
 // ProposalRequest 内新增
-  auditMode?: ProposalAuditMode;
+  auditMode?: ConnectorAuditMode;
 
 // Proposal 内新增
-  auditMode?: ProposalAuditMode;
+  auditMode?: ConnectorAuditMode;
 
 // createProposal 返回对象新增（在 parentActionId 之前）
     ...(req.auditMode !== undefined ? { auditMode: req.auditMode } : {}),
@@ -966,18 +1029,20 @@ import { isBusinessAuditedProposal, transition, type Proposal } from './proposal
 ```
 
 ```ts
-// apps/desktop/electron/main/ipc.ts（四处调用点显式固定归属）
+// apps/desktop/electron/main/ipc.ts（五处调用点显式固定归属）
 // 1) requestApproval 内 broker.request 对象增加：
           executionMode: 'caller',
           auditMode: 'engine-action',
-// 2) bindProposalRequests 内 propose 回调改为：
+// 2) handleMemoryToolAction 分支（ipc.ts:808）的 propose 桥改为：
           propose: (proposal) => broker.route({ ...proposal, auditMode: 'engine-action' }, { sessionId, profileId: rec?.profileId ?? '', taskId, admission }, assertOwner),
-// 3) sparkii:requestExportReport 内 broker.route 的第一个参数改为：
+// 3) 真实 bindProposalRequests（ipc.ts:862-872）的 onProposal 桥改为：
+      const decision = await broker.route({ ...request, auditMode: 'engine-action' }, { sessionId, profileId, taskId, admission }, assertOwner);
+// 4) sparkii:requestExportReport 内 broker.route 的第一个参数改为：
       const d = await broker.route({
         ...connectorWriteProposal('report.export', summary, { requestId: randomUUID(), risk: 'write' }),
         auditMode: 'business-proposal',
       }, { sessionId, profileId: open.profileId, taskId: grant?.taskId, admission }, assertBinding);
-// 4) ContractExportService propose 回调内 broker.route 的第一个参数改为：
+// 5) ContractExportService propose 回调内 broker.route 的第一个参数改为：
           const decision = await broker.route({ ...input.request, auditMode: 'business-proposal' }, {
             sessionId: input.sessionId,
             profileId: rec.profileId,
@@ -987,8 +1052,11 @@ import { isBusinessAuditedProposal, transition, type Proposal } from './proposal
 ```
 
 ```ts
-// apps/desktop/electron/main/workflow.ts（两处）
-// runTool() 的 tool step broker.route 第一个参数：
+// apps/desktop/electron/main/workflow.ts（三处）
+// (a) workflow runtime slot.supervisor.onProposal（workflow.ts:694）改为：
+      const decision = await broker.route({ ...req, auditMode: 'engine-action' }, { sessionId: sessionId!, profileId, taskId, admission }, assertOwner);
+
+// (b) runTool() 的 tool step broker.route 第一个参数：
   const d = await broker.route({
     ...connectorWriteProposal(toolName, args, { requestId: randomUUID(), risk: tool.sideEffect }),
     auditMode: 'engine-action',
@@ -996,7 +1064,7 @@ import { isBusinessAuditedProposal, transition, type Proposal } from './proposal
     sessionId, profileId, taskId: routeOwner?.taskId, admission: routeOwner?.admission,
   }, assertBinding);
 
-// workflow human step requestApproval 内 broker.route：
+// (c) workflow human step requestApproval 内 broker.route：
         const d = await broker.route({ ...req, requestId: randomUUID(), auditMode: 'business-proposal' }, {
           sessionId, profileId, taskId: workflowTaskId, admission: workflowAdmission,
         }, assertBinding);
@@ -1004,13 +1072,13 @@ import { isBusinessAuditedProposal, transition, type Proposal } from './proposal
 
 - [ ] **Step 4: 运行 Gate/Executor 与相关业务测试**
 
-Run: `pnpm vitest run packages/approval/test/audit-proposal-ownership.test.ts packages/approval/test/gate.test.ts packages/approval/test/executor.test.ts packages/approval/test/invariants.test.ts apps/desktop/test/gate-expire.test.ts apps/desktop/test/contract-export-approval.test.ts apps/desktop/test/workflow-broker.test.ts`
-Expected: PASS；business 路径（requestExportReport/合同导出/workflow.approval）保留元数据 `proposal.*`，caller/engine-action 为 0。
+Run: `pnpm vitest run packages/approval/test/audit-proposal-ownership.test.ts packages/approval/test/gate.test.ts packages/approval/test/executor.test.ts packages/approval/test/invariants.test.ts apps/desktop/test/gate-expire.test.ts apps/desktop/test/contract-export-approval.test.ts apps/desktop/test/proposal-audit-bridge.test.ts apps/desktop/test/workflow-broker.test.ts`
+Expected: PASS；business 路径（requestExportReport/合同导出/workflow.approval）保留元数据 `proposal.*`；caller/engine-action（含 ipc/workflow 的 onProposal 桥与 memory propose）为 0。
 
 - [ ] **Step 5: 提交**
 
 ```bash
-git add packages/approval/src/proposal.ts packages/approval/src/gate.ts packages/approval/src/executor.ts apps/desktop/electron/main/ipc.ts apps/desktop/electron/main/workflow.ts packages/approval/test/audit-proposal-ownership.test.ts packages/approval/test/gate.test.ts
+git add packages/approval/src/proposal.ts packages/approval/src/gate.ts packages/approval/src/executor.ts apps/desktop/electron/main/ipc.ts apps/desktop/electron/main/workflow.ts packages/approval/test/audit-proposal-ownership.test.ts packages/approval/test/gate.test.ts apps/desktop/test/proposal-audit-bridge.test.ts
 git commit -m "refactor(audit): retire proposal events for tool approvals and mark business proposals"
 ```
 
@@ -1086,7 +1154,7 @@ git commit -m "refactor(audit): retire proposal events for tool approvals and ma
 ```
 
 ```ts
-// apps/desktop/test/pipeline-principal.test.ts 追加断言
+// apps/desktop/test/pipeline-principal.test.ts 先扩展 Fixture['audits'] 项类型（追加可选 risk?: string; scope?: string）再断言：
     const provenance = JSON.parse(String(audit.payloadSummary));
     expect(provenance).toMatchObject({ workspaceId: 'ws1', specPath: 'output/figures/x.json', specVersion: 'v1' });
     expect(provenance.bytes).toBeGreaterThan(0);
@@ -1220,7 +1288,8 @@ git commit -m "refactor(audit): retire workspace-file allowed rows and keep pipe
 
 ```ts
 // apps/desktop/test/tool-audit.test.ts
-// setup 的 harness 移除 logger？保留用于反向断言：
+// setup 的 harness 保留 logger 用于反向断言；原 `expect(h.logEntries[0])...` 镜像断言必须删除替换为空数组断言：
+// 兼容字段注释：RecordToolAuditInput.logger?: ToolAuditLogger 标 `/** @deprecated 不再写入日志，仅为兼容旧调用保留 */`。
 function harness() {
   const auditEvents: any[] = [];
   const logEntries: any[] = [];
@@ -1367,15 +1436,34 @@ git commit -m "refactor(audit): stop mirroring tool.local to logs and hash ontol
 **Files:**
 - Create: `apps/desktop/src/audit/audit-export.ts`
 - Modify: `apps/desktop/src/App.tsx:514-534`（`exportAudit` 直接用传入 `jsonl`，删除 `api.diagnostics()` 调用；`downloadText` 先于 `exportAudit` 定义）
-- Test: `apps/desktop/test/audit-export.test.ts`（新）、`apps/desktop/test/audit-view.test.tsx:90-105,190-235`
+- Modify: `apps/desktop/electron/main/ipc.ts:5029-5065`（无分页分支对 `agent/eventType/result` 也做服务端筛选：抽出 bindings/semanticQuery，`query` 拿完整筛选数组；无分页响应仍返回 raw 行不带派生字段）
+- Modify: `apps/desktop/src/audit/AuditView.tsx:147-164`（导出时对完成服务端筛选的数组响应做本地安全过滤：有 `agentId` 时按完整 filter，无 `agentId` 时跳过 agent 维度只校 eventType/result；序列化前剔除 `agentId`/`agentName`）
+- Test: `apps/desktop/test/audit-export.test.ts`（新）、`apps/desktop/test/audit-view.test.tsx:30-40,90-105,190-235`、`apps/desktop/test/ipc.test.ts:9155-9345`
 
 **Interfaces:**
-- Consumes: `AuditView.onExport(jsonl: string)`（已有：按当前 filter 无分页查询并序列化）、`downloadText(filename,text)`。
+- Consumes: `AuditView.onExport(jsonl: string)`、`audit-query.ts` 的 `auditStoreFilter`/`resolveAgentScope`/`filterAuditRows`、`downloadText(filename,text)`。
 - Produces:
   - `export function createAuditExporter(download: (filename: string, text: string) => void, now?: () => Date): (jsonl: string) => void`
-  - `apps/desktop/src/App.tsx` 的 `onExportAudit` 只下载传入的筛选 JSONL，不再调用 `api.diagnostics()`；`sparkii:diagnostics` 保持给诊断页/日志使用。
+  - `sparkii:queryAudit` 无 `limit`/`cursor` 时保持 `AuditQueryRow[]`（不带派生 `agentId/agentName`），但语义筛选（含 `agent` → `resolveAgentScope` sessionIds、`eventType`、`result`）已全部进入 `rt.audit.query`；有分页路径不变。
+  - `AuditView.exportJsonl` 将服务端筛选后的完整数组序列化为 JSONL，剔除派生 `agentId/agentName`；`App.tsx` 的 `onExportAudit` 只下载传入的筛选 JSONL，不再调用 `api.diagnostics()`；`sparkii:diagnostics` 保持给诊断页/日志使用。
 
 - [ ] **Step 1: 写失败测试**
+
+```ts
+// 追加到 apps/desktop/test/ipc.test.ts 的 queryAudit 测试区：fakeAuditStore.query 改为 filtered(q)，并新增：
+  // 在 fakeAuditStore 中：query: vi.fn(async (q: Record<string, unknown> = {}) => filtered(q)),
+  it('applies agent/eventType/result filters to non-paged export queries without derived fields', async () => {
+    const { queryAudit } = await runtimeWithAudit();
+    const filtered = await queryAudit(null, {
+      eventType: 'tool', result: 'executed', agent: 'bid-writing',
+    }) as Array<Record<string, unknown>>;
+    expect(Array.isArray(filtered)).toBe(true);
+    expect(filtered.length).toBeGreaterThan(0);
+    expect(filtered.every((row) => String(row.action).startsWith('tool.'))).toBe(true);
+    expect(filtered.every((row) => row.sessionId === 'sess-bid')).toBe(true);
+    expect(filtered.every((row) => row.agentId === undefined && row.agentName === undefined)).toBe(true);
+  });
+```
 
 ```ts
 // apps/desktop/test/audit-export.test.ts
@@ -1402,6 +1490,18 @@ describe('audit export', () => {
 ```
 
 ```tsx
+// apps/desktop/test/audit-view.test.tsx helper 同步修：无分页分支也模拟服务端完整筛选并返回 raw 行
+function pagedApi(rows: AuditQueryRow[]) {
+  const queryAudit = vi.fn(async (filter: AuditQueryFilter) => {
+    const attributed = rows.map(withAgent);
+    if (filter.limit === undefined && filter.cursor === undefined) {
+      return filterAuditRows(attributed, filter).map(({ agentId: _agentId, agentName: _agentName, ...rest }) => rest);
+    }
+    return buildAuditPage(attributed, filter);
+  });
+  return { queryAudit } as any;
+}
+
 // 追加到 apps/desktop/test/audit-view.test.tsx 末尾
   it('exports only rows matching the selected agent and result filters', async () => {
     const api = pagedApi(MIXED);
@@ -1425,10 +1525,10 @@ describe('audit export', () => {
 
 - [ ] **Step 2: 运行测试确认失败**
 
-Run: `pnpm vitest run apps/desktop/test/audit-export.test.ts`
-Expected: FAIL：模块 `audit-export.ts` 不存在；`App.tsx` 仍含 `api.diagnostics()`。
+Run: `pnpm vitest run apps/desktop/test/audit-export.test.ts apps/desktop/test/audit-view.test.tsx apps/desktop/test/ipc.test.ts -t "exports only rows|applies agent/eventType/result|exports the whole"`
+Expected: FAIL：模块 `audit-export.ts` 不存在；`App.tsx` 仍含 `api.diagnostics()`；no-limit query 未按 agent/eventType/result 筛选。
 
-- [ ] **Step 3: 实现导出适配器并修 App 接线**
+- [ ] **Step 3: 实现导出适配器、Main 服务端筛选与 AuditView 导出接线**
 
 ```ts
 // apps/desktop/src/audit/audit-export.ts
@@ -1440,6 +1540,82 @@ export function createAuditExporter(
     download(`sparkii-audit-${now().toISOString().slice(0, 10)}.jsonl`, jsonl);
   };
 }
+```
+
+```ts
+// apps/desktop/electron/main/ipc.ts sparkii:queryAudit 开头重构（分页与非分页共用语义谓词）：
+  ipcMain.handle('sparkii:queryAudit', async (_e, rawFilter: unknown) => {
+    const filter = (rawFilter && typeof rawFilter === 'object' ? rawFilter : {}) as AuditQueryFilter;
+    const storeFilter = auditStoreFilter(filter);
+    const agentsBySession = new Map<string, { id: string; name: string }>();
+    let bindings: Array<{ id: string; profileId: string }> = [];
+    try {
+      bindings = rt.chatSessions.profileBindings();
+      for (const binding of bindings) {
+        const name = rt.profiles.get(binding.profileId)?.profile.manifest.displayName ?? binding.profileId;
+        agentsBySession.set(binding.id, { id: binding.profileId, name });
+      }
+    } catch {
+      agentsBySession.clear();
+      bindings = [];
+    }
+    const semanticQuery = {
+      ...storeFilter,
+      ...(filter.eventType && filter.eventType !== 'all' ? { eventType: filter.eventType } : {}),
+      ...(filter.result === 'executed' || filter.result === 'not-executed' ? { result: filter.result } : {}),
+      ...resolveAgentScope(typeof filter.agent === 'string' ? filter.agent : undefined, bindings),
+    };
+    if (filter.limit === undefined && filter.cursor === undefined) {
+      return await rt.audit.query(semanticQuery) as AuditQueryRow[];
+    }
+    const limit = clampAuditLimit(filter.limit);
+    const page = await rt.audit.queryPage({ ...semanticQuery, limit, cursor: filter.cursor });
+    const counts = await rt.audit.facetCounts();
+    const total = Object.keys(semanticQuery).length > 0 ? await rt.audit.count(semanticQuery) : counts.total;
+    const withOwner = (row: AuditQueryRow): AuditQueryRow => {
+      const owner = row.sessionId ? agentsBySession.get(row.sessionId) : undefined;
+      return owner ? { ...row, agentId: owner.id, agentName: owner.name } : row;
+    };
+    return {
+      rows: page.rows.map(withOwner),
+      nextCursor: page.nextCursor,
+      hasMore: page.hasMore,
+      total,
+      facets: auditFacetsFromCounts(counts, agentsBySession),
+    };
+  });
+```
+
+```tsx
+// apps/desktop/src/audit/AuditView.tsx exportJsonl() 内替换：
+  const exportJsonl = () => {
+    if (exportState === 'busy') return;
+    setExportState('busy');
+    setExportError('');
+    queryAudit(filter)
+      .then((response) => {
+        let full: AuditQueryRow[];
+        if (isAuditPage(response)) {
+          full = response.rows;
+        } else {
+          const raw = Array.isArray(response) ? response as AuditQueryRow[] : [];
+          // Main 已在无分页分支完成服务端语义筛选；有 agentId（旧测试/自定义 api）时再校完整 filter，
+          // 无 agentId 的 raw 行只校 eventType/result（agent 已由服务端 sessionIds 筛选）。
+          const hasAgentAttribution = raw.some((row) => row.agentId !== undefined);
+          full = filterAuditRows(raw, hasAgentAttribution ? filter : { ...filter, agent: undefined });
+        }
+        const jsonl = full.map((row) => {
+          const { agentId: _agentId, agentName: _agentName, ...persisted } = row;
+          return JSON.stringify(persisted);
+        }).join('\n');
+        props.onExport?.(jsonl);
+        setExportState('idle');
+      })
+      .catch((cause: unknown) => {
+        setExportError(failureMessage(cause));
+        setExportState('error');
+      });
+  };
 ```
 
 ```tsx
@@ -1463,13 +1639,13 @@ import { createAuditExporter } from './audit/audit-export.js';
 
 - [ ] **Step 4: 运行测试确认通过**
 
-Run: `pnpm vitest run apps/desktop/test/audit-export.test.ts apps/desktop/test/audit-view.test.tsx apps/desktop/test/audit-query.test.ts apps/desktop/test/settings-redesign.test.tsx apps/desktop/test/app-general.test.tsx`
-Expected: PASS；筛选导出 JSONL 只含匹配行，`api.diagnostics()` 在 App 中不再出现。
+Run: `pnpm vitest run apps/desktop/test/audit-export.test.ts apps/desktop/test/audit-view.test.tsx apps/desktop/test/audit-query.test.ts apps/desktop/test/ipc.test.ts -t "exports only rows|applies agent/eventType/result|exports the whole|still returns the full array" apps/desktop/test/settings-redesign.test.tsx apps/desktop/test/app-general.test.tsx`
+Expected: PASS；筛选导出 JSONL 只含匹配行（含智能体维度），导出 JSONL 不含派生 `agentId/agentName`，`api.diagnostics()` 在 App 中不再出现，Main no-limit 返回 raw 行且已服务端筛选。
 
 - [ ] **Step 5: 提交**
 
 ```bash
-git add apps/desktop/src/audit/audit-export.ts apps/desktop/src/App.tsx apps/desktop/test/audit-export.test.ts apps/desktop/test/audit-view.test.tsx
+git add apps/desktop/src/audit/audit-export.ts apps/desktop/src/App.tsx apps/desktop/electron/main/ipc.ts apps/desktop/src/audit/AuditView.tsx apps/desktop/test/audit-export.test.ts apps/desktop/test/audit-view.test.tsx apps/desktop/test/ipc.test.ts
 git commit -m "fix(audit): export only the filtered audit JSONL from the audit page"
 ```
 
@@ -1632,7 +1808,9 @@ describe('P1 audit acceptance', () => {
     }, 's1');
     expect(out.status).toBe('executed');
     const rows = await w.audit.query({});
-    expect(rows.map((r) => r.action)).toEqual(['action.ask', 'action.approved']);
+    // AuditStore.query 固定 ORDER BY ts DESC, id DESC；同毫秒下按随机 UUID 倒序，不能断言数组顺序。
+    expect(rows).toHaveLength(2);
+    expect(rows.map((r) => r.action).sort()).toEqual(['action.approved', 'action.ask']);
     expect(rows.every((r) => r.scope === 'external' && r.risk === 'write')).toBe(true);
     expect(JSON.stringify(rows)).not.toContain('EXT_BODY_SECRET');
     expect(JSON.stringify(rows)).not.toContain('proposal.');
@@ -1647,8 +1825,9 @@ describe('P1 audit acceptance', () => {
     }, 's1');
     expect(out.status).toBe('denied');
     const rows = await w.audit.query({});
-    expect(rows.map((r) => r.action)).toEqual(['action.ask', 'action.denied']);
-    expect(rows[1]).toMatchObject({ decision: 'denied', risk: 'write', scope: 'external' });
+    expect(rows).toHaveLength(2);
+    expect(rows.map((r) => r.action).sort()).toEqual(['action.ask', 'action.denied']);
+    expect(rows.find((r) => r.action === 'action.denied')).toMatchObject({ decision: 'denied', risk: 'write', scope: 'external' });
     w.audit.close();
   });
 
@@ -1661,7 +1840,8 @@ describe('P1 audit acceptance', () => {
     }, { profileId: 'contract-review', sessionId: 's1', actor: 'u1' });
     await w.gate.decide(p.id, { userId: 'admin', roles: ['admin'] }, true);
     const rows = await w.audit.query({});
-    expect(rows.map((r) => r.action)).toEqual(['proposal.created', 'proposal.approved']);
+    expect(rows).toHaveLength(2);
+    expect(rows.map((r) => r.action).sort()).toEqual(['proposal.approved', 'proposal.created']);
     expect(rows.some((r) => r.action.startsWith('action.'))).toBe(false);
     expect(JSON.stringify(rows)).not.toContain('SECRET');
     w.audit.close();
@@ -1703,11 +1883,15 @@ git commit -m "test(audit): lock P1 negative acceptance assertions end to end"
 **Interfaces:**
 - Consumes: Node `node:crypto` 的 `createHash`/`Buffer`；无 IO、无 Electron、无 Pi import。
 - Produces（后续任务严格使用这些名字/类型）：
-  - 常量：`SESSION_CONTENT_TTL_DAYS = 30`、`SESSION_TOOL_RESULT_MAX_BYTES = 256 * 1024`、`SESSION_BASH_COMMAND_MAX_BYTES = 64 * 1024`、`WRITE_REFERENCE_NOTE = '正文已引用化，需要时请重新 read 该文件'`、`BASH_TTL_COMMAND_PLACEHOLDER = '<命令正文已过 TTL，已省略>'`、`BASH_TTL_COMMAND_NOTE = '命令正文已过 TTL，需要时重新执行'`、`READ_TTL_NOTE = '内容已过 TTL，需要时重新读取'`、`BASH_TTL_OUTPUT_NOTE = '输出已过 TTL，需要时重新执行'`。
-  - `export interface SessionContentPolicyResult { value: unknown; changed: boolean; remove?: true }`
+  - 常量：`SESSION_CONTENT_TTL_DAYS = 30`、`SESSION_TOOL_RESULT_MAX_BYTES = 256 * 1024`、`SESSION_BASH_COMMAND_MAX_BYTES = 64 * 1024`、`WRITE_REFERENCE_NOTE = '正文已引用化，需要时请重新 read 该文件'`、`SERIALIZE_ERROR_NOTE = '内容序列化失败，已省略原始正文'`、`BASH_TTL_COMMAND_PLACEHOLDER = '<命令正文已过 TTL，已省略>'`、`BASH_TTL_COMMAND_NOTE = '命令正文已过 TTL，需要时重新执行'`、`READ_TTL_NOTE = '内容已过 TTL，需要时重新读取'`、`BASH_TTL_OUTPUT_NOTE = '输出已过 TTL，需要时重新执行'`。
+  - `export interface SessionContentPolicyError { code: 'serialize-error'; message: string }`
+  - `export interface SessionContentPolicyResult { value: unknown; changed: boolean; remove?: true; error?: SessionContentPolicyError }`
   - `export function redactSessionEntryForPersistence(entry: unknown, now?: number): SessionContentPolicyResult`
   - `export function normalizeHistoryMessagesForProvider(messages: unknown[]): unknown[]`
   - `export const TRUNCATION_MARKER_RE = /\[truncated: totalBytes=(\d+), sha256=([0-9a-f]{64})\]$/`（供 UI/测试复用解析）。
+  - 语义约定（回应审核非阻塞 2）：`write.sha256/bytes/lineCount` 是写入正文字节真值；`edit` 因持久化时只有 `edits[{oldText,newText}]` 而不读盘，`sha256Before/After` 为各 `oldText`/`newText` 以 `\u0000` 连接的编辑文本聚合摘要、`bytesBefore/After` 为各文本字节数之和，`range.startLine`/`endLine` 优先取 tool args 自带行号，缺省为该 hunk 的 1-based 相对行范围 `1..lineCount(oldText)`；逐 hunk 的 `oldTextSha256/newTextSha256` 才是与执行内容逐字一致的 hash。
+  - 失败安全（spec §6）：含 `content`/`edits` 但形状不可识别、类型不是字符串/数组、或哈希计算抛错时，返回 `{ path, redacted: 'serialize-error', note: SERIALIZE_ERROR_NOTE }` 并带 `error: { code:'serialize-error', message }`；绝不把原始 `content`/`edits` 或异常对象落盘；该标记本身幂等（再次处理 `changed:false`）。
+  - 截断上限（回应审核非阻塞 3）：一条 toolResult 可有多个 text part，截断按整条消息所有 text part 的总字节预算 `SESSION_TOOL_RESULT_MAX_BYTES` 执行（marker 附在最后一个 text part），不按单 part 各自 256 KiB 而让总消息超限。
 
 - [ ] **Step 1: 写纯函数失败测试**
 
@@ -1818,16 +2002,68 @@ describe('write/edit reference redaction', () => {
     expect(redactSessionEntryForPersistence(out.value, NOW).changed).toBe(false);
   });
 
-  it('write/edit toolResult keeps only ok/path/bytes/backupPath metadata', () => {
+  it('write/edit toolResult keeps only ok/path/bytes/backupPath metadata and is idempotent', () => {
     const writeResult = toolResult('write', JSON.stringify({ ok: true, path: 'C:/ws/a.txt', bytes: 12, backupPath: 'C:/b/a', content: 'SECRET_CONTENT' }));
     const out = redactSessionEntryForPersistence(writeResult, NOW);
     expect(out.changed).toBe(true);
     expect(resultTextOf(out.value)).not.toContain('SECRET_CONTENT');
     expect(JSON.parse(resultTextOf(out.value))).toEqual({ ok: true, path: 'C:/ws/a.txt', bytes: 12, backupPath: 'C:/b/a' });
+    const again = redactSessionEntryForPersistence(out.value, NOW);
+    expect(again.changed).toBe(false);
+    expect(again.value).toEqual(out.value);
+  });
+
+  it('fail-safe marks malformed write/edit arguments as serialize-error and never keeps raw body', () => {
+    const writeBad = redactSessionEntryForPersistence(assistantToolCall('write', {
+      path: 'C:/ws/a.txt', content: { secret: 'RAW_WRITE_OBJECT' } as unknown as string,
+    }), NOW);
+    expect(writeBad.changed).toBe(true);
+    expect(writeBad.error).toMatchObject({ code: 'serialize-error' });
+    expect(JSON.stringify(writeBad.value)).not.toContain('RAW_WRITE_OBJECT');
+    expect(argsOf(writeBad.value)).toMatchObject({ path: 'C:/ws/a.txt', redacted: 'serialize-error', note: '内容序列化失败，已省略原始正文' });
+    expect(redactSessionEntryForPersistence(writeBad.value, NOW).changed).toBe(false);
+
+    const editBad = redactSessionEntryForPersistence(assistantToolCall('edit', {
+      path: 'C:/ws/a.txt',
+      edits: [{ oldText: 'VALID_OLD_SECRET', newText: 'x' }, { oldText: 123, newText: 'y' }],
+    }), NOW);
+    expect(editBad.changed).toBe(true);
+    expect(editBad.error).toMatchObject({ code: 'serialize-error' });
+    expect(JSON.stringify(editBad.value)).not.toContain('VALID_OLD_SECRET');
+    expect(argsOf(editBad.value)).toMatchObject({ path: 'C:/ws/a.txt', redacted: 'serialize-error' });
+    expect(redactSessionEntryForPersistence(editBad.value, NOW).changed).toBe(false);
+
+    const stringArgs = assistantToolCall('write', 'RAW_STRING_ARGS' as unknown as Record<string, unknown>);
+    const stringOut = redactSessionEntryForPersistence(stringArgs, NOW);
+    expect(stringOut.changed).toBe(true);
+    expect(stringOut.error).toMatchObject({ code: 'serialize-error' });
+    expect(JSON.stringify(stringOut.value)).not.toContain('RAW_STRING_ARGS');
+    expect(argsOf(stringOut.value)).toMatchObject({ redacted: 'serialize-error' });
   });
 });
 
 describe('read/bash truncation and TTL', () => {
+  it('caps total persisted bytes across multiple text parts of one toolResult', () => {
+    const entry = {
+      type: 'message', id: 'r-multi', parentId: 'a1', timestamp: new Date(FRESH).toISOString(),
+      message: {
+        role: 'toolResult', toolCallId: 'c-multi', toolName: 'read',
+        content: [
+          { type: 'text', text: 'A'.repeat(SESSION_TOOL_RESULT_MAX_BYTES - 1000) },
+          { type: 'text', text: 'B'.repeat(2000) },
+        ],
+      },
+    };
+    const out = redactSessionEntryForPersistence(entry, NOW);
+    expect(out.changed).toBe(true);
+    const total = (out.value as any).message.content.reduce(
+      (sum: number, part: any) => sum + Buffer.byteLength(part.text ?? '', 'utf8'), 0,
+    );
+    expect(total).toBeLessThanOrEqual(SESSION_TOOL_RESULT_MAX_BYTES);
+    expect(JSON.stringify(out.value)).toContain('[truncated: totalBytes=');
+    expect(redactSessionEntryForPersistence(out.value, NOW).changed).toBe(false);
+  });
+
   it('P2-A2 truncates oversized read and bash outputs to <=256KiB with totalBytes/sha256 marker', () => {
     const huge = 'R'.repeat(SESSION_TOOL_RESULT_MAX_BYTES + 5000);
     for (const toolName of ['read', 'bash']) {
@@ -1949,6 +2185,7 @@ export const SESSION_CONTENT_TTL_DAYS = 30;
 export const SESSION_TOOL_RESULT_MAX_BYTES = 256 * 1024;
 export const SESSION_BASH_COMMAND_MAX_BYTES = 64 * 1024;
 export const WRITE_REFERENCE_NOTE = '正文已引用化，需要时请重新 read 该文件';
+export const SERIALIZE_ERROR_NOTE = '内容序列化失败，已省略原始正文';
 export const BASH_TTL_COMMAND_PLACEHOLDER = '<命令正文已过 TTL，已省略>';
 export const BASH_TTL_COMMAND_NOTE = '命令正文已过 TTL，需要时重新执行';
 export const READ_TTL_NOTE = '内容已过 TTL，需要时重新读取';
@@ -1958,10 +2195,16 @@ export const TRUNCATION_MARKER_RE = /\[truncated: totalBytes=(\d+), sha256=([0-9
 const TTL_MS = SESSION_CONTENT_TTL_DAYS * 24 * 60 * 60 * 1000;
 const LEGACY_APPROVAL_TYPES = new Set(['approval_required', 'approval_resolved']);
 
+export interface SessionContentPolicyError {
+  code: 'serialize-error';
+  message: string;
+}
+
 export interface SessionContentPolicyResult {
   value: unknown;
   changed: boolean;
   remove?: true;
+  error?: SessionContentPolicyError;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -2010,65 +2253,148 @@ function truncationDigest(text: string): { bytes: number; sha256: string } {
   return { bytes: utf8Bytes(text), sha256: sha256Hex(text) };
 }
 
-function truncateToolResultText(text: string): { text: string; changed: boolean } {
-  if (TRUNCATION_MARKER_RE.test(text)) return { text, changed: false };
-  const totalBytes = utf8Bytes(text);
-  if (totalBytes <= SESSION_TOOL_RESULT_MAX_BYTES) return { text, changed: false };
-  const sha256 = sha256Hex(text);
+function normalizeToolResultContent(content: unknown[], expired: boolean, toolName: string): { content: unknown[]; changed: boolean } {
+  const textParts = content.filter((part): part is Record<string, unknown> & { text: string } =>
+    isRecord(part) && part.type === 'text' && typeof part.text === 'string');
+  if (!textParts.length) return { content, changed: false };
+  if (expired) {
+    let changed = false;
+    const next = content.map((part) => {
+      if (!isRecord(part) || part.type !== 'text' || typeof part.text !== 'string') return part;
+      try {
+        const parsed = JSON.parse(part.text);
+        if (isRecord(parsed) && parsed.redacted === 'ttl-expired') return part;
+      } catch {
+        // 原正文直接 TTL。
+      }
+      const digest = truncationDigest(part.text);
+      changed = true;
+      return {
+        ...part,
+        text: JSON.stringify({
+          redacted: 'ttl-expired',
+          sha256: digest.sha256,
+          bytes: digest.bytes,
+          note: toolName === 'read' ? READ_TTL_NOTE : BASH_TTL_OUTPUT_NOTE,
+        }),
+      };
+    });
+    return { content: changed ? next : content, changed };
+  }
+  if (textParts.some((part) => TRUNCATION_MARKER_RE.test(part.text))) {
+    return { content, changed: false };
+  }
+  const combined = textParts.map((part) => part.text).join('');
+  const totalBytes = utf8Bytes(combined);
+  if (totalBytes <= SESSION_TOOL_RESULT_MAX_BYTES) return { content, changed: false };
+  const sha256 = sha256Hex(combined);
   const marker = `\n[truncated: totalBytes=${totalBytes}, sha256=${sha256}]`;
-  const headBudget = Math.max(0, SESSION_TOOL_RESULT_MAX_BYTES - utf8Bytes(marker));
-  return { text: `${truncateUtf8Prefix(text, headBudget)}${marker}`, changed: true };
-}
-
-function scrubWriteArgs(args: Record<string, unknown>): { args: Record<string, unknown>; changed: boolean } {
-  if (typeof args.content !== 'string') return { args, changed: false };
-  const content = args.content;
-  return {
-    changed: true,
-    args: {
-      path: typeof args.path === 'string' ? args.path : '',
-      sha256: sha256Hex(content),
-      bytes: utf8Bytes(content),
-      lineCount: lineCount(content),
-      redacted: true,
-      note: WRITE_REFERENCE_NOTE,
-    },
-  };
-}
-
-function scrubEditArgs(args: Record<string, unknown>): { args: Record<string, unknown>; changed: boolean } {
-  if (!Array.isArray(args.edits)) return { args, changed: false };
-  const rawEdits = args.edits.filter(isRecord);
-  const hasPlainText = rawEdits.some((edit) => typeof edit.oldText === 'string' || typeof edit.newText === 'string');
-  if (!hasPlainText) return { args, changed: false };
-  const olds = rawEdits.map((edit) => (typeof edit.oldText === 'string' ? edit.oldText : ''));
-  const news = rawEdits.map((edit) => (typeof edit.newText === 'string' ? edit.newText : ''));
-  const refs = rawEdits.map((edit, index) => {
-    const oldText = olds[index]!;
-    const newText = news[index]!;
-    const startLine = typeof edit.startLine === 'number' ? edit.startLine : 1;
-    const endLine = typeof edit.endLine === 'number' ? edit.endLine : Math.max(1, lineCount(oldText));
-    return {
-      range: { startLine, endLine },
-      oldTextSha256: sha256Hex(oldText),
-      newTextSha256: sha256Hex(newText),
-      oldBytes: utf8Bytes(oldText),
-      newBytes: utf8Bytes(newText),
-    };
+  let budget = Math.max(0, SESSION_TOOL_RESULT_MAX_BYTES - utf8Bytes(marker));
+  let lastTruncatedIndex = -1;
+  const next = content.map((part) => {
+    if (!isRecord(part) || part.type !== 'text' || typeof part.text !== 'string') return part;
+    const partBytes = utf8Bytes(part.text);
+    if (budget >= partBytes) {
+      budget -= partBytes;
+      return part;
+    }
+    const head = truncateUtf8Prefix(part.text, budget);
+    budget = 0;
+    lastTruncatedIndex = content.indexOf(part);
+    return { ...part, text: head };
   });
+  const targetIndex = lastTruncatedIndex >= 0
+    ? lastTruncatedIndex
+    : next.reduce((last, part, index) => (isRecord(part) && part.type === 'text' ? index : last), 0);
+  const target = next[targetIndex] as Record<string, unknown> & { text?: string };
+  next[targetIndex] = { ...target, text: `${target.text ?? ''}${marker}` };
+  // marker 附在最后一个 text part 末尾；若 budget=0 且 target 已有 part，不再超出：确保总字节 <= max。
+  const actualTotal = next.reduce((sum, part) => sum + (isRecord(part) && part.type === 'text' && typeof part.text === 'string' ? utf8Bytes(part.text) : 0), 0);
+  if (actualTotal > SESSION_TOOL_RESULT_MAX_BYTES && targetIndex >= 0) {
+    const overflow = actualTotal - SESSION_TOOL_RESULT_MAX_BYTES;
+    const current = String((next[targetIndex] as { text?: string }).text ?? '');
+    next[targetIndex] = { ...(next[targetIndex] as object), text: truncateUtf8Prefix(current, Math.max(0, utf8Bytes(current) - overflow)) };
+  }
+  return { content: next, changed: true };
+}
+
+function serializeErrorArgs(args: Record<string, unknown>, message: string): { args: Record<string, unknown>; changed: true; error: SessionContentPolicyError } {
   return {
     changed: true,
+    error: { code: 'serialize-error', message },
     args: {
       path: typeof args.path === 'string' ? args.path : '',
-      sha256Before: sha256Hex(olds.join('\u0000')),
-      sha256After: sha256Hex(news.join('\u0000')),
-      bytesBefore: olds.reduce((sum, text) => sum + utf8Bytes(text), 0),
-      bytesAfter: news.reduce((sum, text) => sum + utf8Bytes(text), 0),
-      edits: refs,
-      redacted: true,
-      note: WRITE_REFERENCE_NOTE,
+      redacted: 'serialize-error',
+      note: SERIALIZE_ERROR_NOTE,
     },
   };
+}
+
+function scrubWriteArgs(args: Record<string, unknown>): { args: Record<string, unknown>; changed: boolean; error?: SessionContentPolicyError } {
+  if (!Object.prototype.hasOwnProperty.call(args, 'content')) return { args, changed: false };
+  if (typeof args.content !== 'string') return serializeErrorArgs(args, 'write.content 不是字符串');
+  try {
+    const content = args.content;
+    return {
+      changed: true,
+      args: {
+        path: typeof args.path === 'string' ? args.path : '',
+        sha256: sha256Hex(content),
+        bytes: utf8Bytes(content),
+        lineCount: lineCount(content),
+        redacted: true,
+        note: WRITE_REFERENCE_NOTE,
+      },
+    };
+  } catch (error) {
+    return serializeErrorArgs(args, error instanceof Error ? error.message : String(error));
+  }
+}
+
+function scrubEditArgs(args: Record<string, unknown>): { args: Record<string, unknown>; changed: boolean; error?: SessionContentPolicyError } {
+  if (!Object.prototype.hasOwnProperty.call(args, 'edits')) return { args, changed: false };
+  if (!Array.isArray(args.edits)) return serializeErrorArgs(args, 'edit.edits 不是数组');
+  if (args.edits.length === 0) return { args, changed: false };
+  const alreadyReference = args.edits.every((edit) =>
+    isRecord(edit) && typeof edit.oldTextSha256 === 'string' && typeof edit.newTextSha256 === 'string'
+      && !Object.prototype.hasOwnProperty.call(edit, 'oldText') && !Object.prototype.hasOwnProperty.call(edit, 'newText'));
+  if (alreadyReference) return { args, changed: false };
+  const valid = args.edits.every((edit) =>
+    isRecord(edit) && typeof edit.oldText === 'string' && typeof edit.newText === 'string');
+  if (!valid) return serializeErrorArgs(args, 'edit.edits 形状无法识别');
+  try {
+    const rawEdits = args.edits as Array<Record<string, unknown>>;
+    const olds = rawEdits.map((edit) => edit.oldText as string);
+    const news = rawEdits.map((edit) => edit.newText as string);
+    const refs = rawEdits.map((edit, index) => {
+      const oldText = olds[index]!;
+      const newText = news[index]!;
+      const startLine = typeof edit.startLine === 'number' ? edit.startLine : 1;
+      const endLine = typeof edit.endLine === 'number' ? edit.endLine : Math.max(1, lineCount(oldText));
+      return {
+        range: { startLine, endLine },
+        oldTextSha256: sha256Hex(oldText),
+        newTextSha256: sha256Hex(newText),
+        oldBytes: utf8Bytes(oldText),
+        newBytes: utf8Bytes(newText),
+      };
+    });
+    return {
+      changed: true,
+      args: {
+        path: typeof args.path === 'string' ? args.path : '',
+        sha256Before: sha256Hex(olds.join('\u0000')),
+        sha256After: sha256Hex(news.join('\u0000')),
+        bytesBefore: olds.reduce((sum, text) => sum + utf8Bytes(text), 0),
+        bytesAfter: news.reduce((sum, text) => sum + utf8Bytes(text), 0),
+        edits: refs,
+        redacted: true,
+        note: WRITE_REFERENCE_NOTE,
+      },
+    };
+  } catch (error) {
+    return serializeErrorArgs(args, error instanceof Error ? error.message : String(error));
+  }
 }
 
 function scrubBashArgs(args: Record<string, unknown>, expired: boolean): { args: Record<string, unknown>; changed: boolean } {
@@ -2109,65 +2435,57 @@ function scrubBashArgs(args: Record<string, unknown>, expired: boolean): { args:
   };
 }
 
-function scrubToolResultMessage(message: Record<string, unknown>, expired: boolean): { message: Record<string, unknown>; changed: boolean } {
+function scrubToolResultMessage(message: Record<string, unknown>, expired: boolean): { message: Record<string, unknown>; changed: boolean; error?: SessionContentPolicyError } {
   const toolName = typeof message.toolName === 'string' ? message.toolName.trim() : '';
   if (toolName === 'write' || toolName === 'edit') {
     if (!Array.isArray(message.content)) return { message, changed: false };
     let changed = false;
+    let error: SessionContentPolicyError | undefined;
+    const allowedKeys = new Set(['ok', 'path', 'bytes', 'backupPath']);
     const content = message.content.map((part) => {
       if (!isRecord(part) || part.type !== 'text' || typeof part.text !== 'string') return part;
-      let meta: Record<string, unknown> = {};
-      try {
-        const parsed = JSON.parse(part.text);
-        if (isRecord(parsed)) {
-          for (const key of ['ok', 'path', 'bytes', 'backupPath']) {
-            if (parsed[key] !== undefined) meta[key] = parsed[key];
-          }
-        }
-      } catch {
-        meta = { redacted: true, note: '工具结果仅保留元数据' };
+      let parsed: unknown;
+      try { parsed = JSON.parse(part.text); } catch {
+        // 不可解析的旧结果：写成 serialize-error 标记，下次幂等跳过。
+        if (part.text.includes('"redacted":"serialize-error"') || part.text.includes('"redacted": "serialize-error"')) return part;
+        changed = true;
+        error = { code: 'serialize-error', message: 'write/edit toolResult 不是合法 JSON' };
+        return { ...part, text: JSON.stringify({ redacted: 'serialize-error', note: SERIALIZE_ERROR_NOTE }) };
+      }
+      if (!isRecord(parsed)) {
+        changed = true;
+        error = { code: 'serialize-error', message: 'write/edit toolResult 不是对象' };
+        return { ...part, text: JSON.stringify({ redacted: 'serialize-error', note: SERIALIZE_ERROR_NOTE }) };
+      }
+      const keys = Object.keys(parsed);
+      const onlyAllowed = keys.every((key) => allowedKeys.has(key));
+      const alreadySerializeError = parsed.redacted === 'serialize-error' && keys.every((key) => key === 'redacted' || key === 'note');
+      if (alreadySerializeError) return part;
+      if (onlyAllowed) return part; // 已是元数据形状：不再改写，保证幂等
+      const meta: Record<string, unknown> = {};
+      for (const key of ['ok', 'path', 'bytes', 'backupPath']) {
+        if (parsed[key] !== undefined) meta[key] = parsed[key];
       }
       changed = true;
       return { ...part, text: JSON.stringify(meta) };
     });
-    return changed ? { message: { ...message, content }, changed: true } : { message, changed: false };
+    if (!changed) return { message, changed: false };
+    return { message: { ...message, content }, changed: true, ...(error ? { error } : {}) };
   }
   if (toolName !== 'read' && toolName !== 'bash') return { message, changed: false };
-  const parts = typeof message.content === 'string'
+  const content = typeof message.content === 'string'
     ? [{ type: 'text', text: message.content }]
     : Array.isArray(message.content) ? message.content : null;
-  if (!parts) return { message, changed: false };
-  let changed = false;
-  const nextContent = parts.map((part) => {
-    if (!isRecord(part) || part.type !== 'text' || typeof part.text !== 'string') return part;
-    const text = part.text;
-    if (expired) {
-      try {
-        const parsed = JSON.parse(text);
-        if (isRecord(parsed) && parsed.redacted === 'ttl-expired') return part;
-      } catch {
-        // 原正文直接 TTL。
-      }
-      const digest = truncationDigest(text);
-      changed = true;
-      return {
-        ...part,
-        text: JSON.stringify({
-          redacted: 'ttl-expired',
-          sha256: digest.sha256,
-          bytes: digest.bytes,
-          note: toolName === 'read' ? READ_TTL_NOTE : BASH_TTL_OUTPUT_NOTE,
-        }),
-      };
-    }
-    const truncated = truncateToolResultText(text);
-    if (!truncated.changed) return part;
-    changed = true;
-    return { ...part, text: truncated.text };
-  });
-  if (!changed) return { message, changed: false };
+  if (!content) return { message, changed: false };
+  const normalized = normalizeToolResultContent(content, expired, toolName);
+  if (!normalized.changed) return { message, changed: false };
   return {
-    message: { ...message, ...(typeof message.content === 'string' ? { content: (nextContent[0] as { text?: string }).text ?? message.content } : { content: nextContent }) },
+    message: {
+      ...message,
+      ...(typeof message.content === 'string'
+        ? { content: (normalized.content[0] as { text?: string }).text ?? message.content }
+        : { content: normalized.content }),
+    },
     changed: true,
   };
 }
@@ -2182,25 +2500,34 @@ export function redactSessionEntryForPersistence(entry: unknown, now = Date.now(
   const expired = isExpired(entry, now);
   if (message.role === 'assistant' && Array.isArray(message.content)) {
     let changed = false;
+    let error: SessionContentPolicyError | undefined;
     const content = message.content.map((block) => {
       if (!isRecord(block) || block.type !== 'toolCall') return block;
       const toolName = String(block.name ?? '').trim();
-      if (!isRecord(block.arguments)) return block;
-      let result: { args: Record<string, unknown>; changed: boolean } | null = null;
+      if (!isRecord(block.arguments)) {
+        if (toolName === 'write' || toolName === 'edit') {
+          changed = true;
+          error = { code: 'serialize-error', message: `${toolName} arguments 不是对象` };
+          return { ...block, arguments: { redacted: 'serialize-error', note: SERIALIZE_ERROR_NOTE } };
+        }
+        return block;
+      }
+      let result: { args: Record<string, unknown>; changed: boolean; error?: SessionContentPolicyError } | null = null;
       if (toolName === 'write') result = scrubWriteArgs(block.arguments);
       else if (toolName === 'edit') result = scrubEditArgs(block.arguments);
       else if (toolName === 'bash') result = scrubBashArgs(block.arguments, expired);
       if (!result || !result.changed) return block;
       changed = true;
+      if (result.error) error = result.error;
       return { ...block, arguments: result.args };
     });
     if (!changed) return { value: entry, changed: false };
-    return { value: { ...entry, message: { ...message, content } }, changed: true };
+    return { value: { ...entry, message: { ...message, content } }, changed: true, ...(error ? { error } : {}) };
   }
   if (message.role === 'toolResult') {
     const scrubbed = scrubToolResultMessage(message, expired);
     if (!scrubbed.changed) return { value: entry, changed: false };
-    return { value: { ...entry, message: scrubbed.message }, changed: true };
+    return { value: { ...entry, message: scrubbed.message }, changed: true, ...(scrubbed.error ? { error: scrubbed.error } : {}) };
   }
   return { value: entry, changed: false };
 }
@@ -2216,6 +2543,11 @@ export function normalizeHistoryMessagesForProvider(messages: unknown[]): unknow
         const toolName = String(block.name ?? '').trim();
         const args = block.arguments;
         if (toolName === 'write' || toolName === 'edit') {
+          if (args.redacted === 'serialize-error') {
+            if (typeof args.note === 'string' && args.note.length > 0) return block;
+            localChanged = true;
+            return { ...block, arguments: { ...args, note: SERIALIZE_ERROR_NOTE } };
+          }
           if (args.redacted !== true) return block;
           if (typeof args.note === 'string' && args.note.length > 0) return block;
           localChanged = true;
@@ -2268,18 +2600,21 @@ git commit -m "feat(agent-host): add pure session content policy for JSONL slimm
 ## Task 10: 写盘/回放接线 + `context` hook + ToolCard/pi-timeline 摘要
 
 **Files:**
-- Modify: `packages/agent-host/src/knowledge-redaction.ts:185-205`（`scrubKnowledgeSessionText` 组合内容策略与旧审批移除，支持 `now`）、`:253-317`（`serializeEntryForDisk` 走策略、`_persist`/`_rewriteFile` 跳过 remove、`getBranch` 过滤 remove 并应用策略）
-- Modify: `packages/agent-host/src/pi-sdk-runtime.ts:203-222`（扩展工厂注册 `context` hook）
+- Modify: `packages/agent-host/src/knowledge-redaction.ts:185-205`（`scrubKnowledgeSessionText(raw, now?, onPolicyError?)` 组合内容策略与旧审批移除）、`:253-317`（`serializeEntryForDisk` 走策略并捕获 JSON.stringify 异常返回安全标记行、`_persist`/`_rewriteFile` 跳过 remove、`getBranch` 过滤 remove 并应用策略与 onError）
+- Modify: `packages/agent-host/src/pi-sdk-runtime.ts:203-222`（扩展工厂注册 `context` hook）、`:438-445`（`wrapSessionManagerPersistence` 传 `onError` 将序列化错误以 `contentPolicyError` envelope 回传 Main）
+- Modify: `packages/agent-host/src/pi-runtime-transport.ts:50-65`（新增 `contentPolicyError` envelope 与 `contentPolicyErrorEnvelope`）、`packages/agent-host/src/pi-runtime-supervisor.ts:37-100,240-250,305-325,430-445`（转发 `onContentPolicyError`）
+- Modify: `apps/desktop/electron/main/ipc.ts:825-855`（bindRuntimeActions 注册 `slot.supervisor.onContentPolicyError` → `rt.errors.append({source:'session-content-policy'})`）
 - Create: `packages/ui/src/patterns/tool-content-summary.ts`；Modify `packages/ui/src/patterns/ToolCard.tsx:1-93`、`packages/ui/src/index.ts:23`（导出 helper）、`apps/desktop/src/workbench/ToolCard.tsx:11-31`、`packages/ui/src/patterns/pi-timeline.ts:240-265`（toolCall arguments 健壮解析）
 - Test: `packages/agent-host/test/knowledge-redaction.test.ts`、`apps/desktop/test/tool-card.test.tsx`、`apps/desktop/test/pi-timeline.test.ts`、`packages/agent-host/test/session-catalog.test.ts`
 
 **Interfaces:**
 - Consumes: Task 9 的 `redactSessionEntryForPersistence`、`normalizeHistoryMessagesForProvider`、`TRUNCATION_MARKER_RE`、`WRITE_REFERENCE_NOTE`、`BASH_TTL_COMMAND_PLACEHOLDER` 及常量。
 - Produces:
-  - `scrubKnowledgeSessionText(raw: string, now?: number): { text: string; changed: boolean }`（知识/文档剥离 + Task 9 策略 + 旧审批 custom 移除，未知/不可解析行原样）。
-  - `wrapSessionManagerPersistence(sessionManager, options?: { now?: () => number })`（现有调用不传 options 保持兼容；只改写盘/`getBranch` 副本，不改内存 entry）。
+  - `scrubKnowledgeSessionText(raw: string, now?: number, onPolicyError?: (error: SessionContentPolicyError) => void): { text: string; changed: boolean }`（知识/文档剥离 + Task 9 策略 + 旧审批 custom 移除，未知/不可解析行原样；`policy.error` 回调给调用方；`JSON.stringify` 抛错时改写成 `{"type":"custom","customType":"serialize_error","data":{"redacted":"serialize-error","note":...}}` 并回调错误，绝不落原始正文）。
+  - `wrapSessionManagerPersistence(sessionManager, options?: { now?: () => number; onError?: (error: SessionContentPolicyError) => void })`（现有调用不传 options 保持兼容；只改写盘/`getBranch` 副本，不改内存 entry；`onError` 收到策略/序列化错误）。
+  - `contentPolicyErrorEnvelope(error: { code: string; message: string }, sessionGeneration?: number)`（transport）；supervisor 新增 `ContentPolicyErrorHandler` 与 `onContentPolicyError(cb)`，Main 绑到 error-store（source `session-content-policy`）。
   - `packages/ui/src/patterns/tool-content-summary.ts` 导出 `summarizeToolInput(toolName, input): string`、`summarizeToolResult(result): string | undefined`。
-  - `pi-sdk-runtime.ts` 注册 `pi.on("context", handler)`（不注册 `tool_call`/`tool_result`）。
+  - `pi-sdk-runtime.ts` 注册 `pi.on("context", handler)`（不注册 `tool_call`/`tool_result`）；`normalizeHistoryMessagesForProvider` 对 `redacted:'serialize-error'` 补 `SERIALIZE_ERROR_NOTE`（raw 未标记历史不伪造内容，留待清扫重试；错误通过 onError/error-store 可见）。
 
 - [ ] **Step 1: 写失败测试**
 
@@ -2326,6 +2661,25 @@ import { createHash } from 'node:crypto';
     const reopened = SessionManager.open(file!);
     expect(JSON.stringify(reopened.buildSessionProjection().messages)).not.toContain('WRITE_SECRET_BODY');
     expect(JSON.stringify(reopened.buildSessionProjection().messages)).toContain('[truncated: totalBytes=');
+  });
+
+  it('P2-A3/A4/B13: serialize failures emit onError and persist only serialize-error marker', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'pi-serialize-error-'));
+    const manager = SessionManager.create(dir, dir);
+    const file = manager.getSessionFile();
+    const errors: Array<{ code: string; message: string }> = [];
+    wrapSessionManagerPersistence(manager, {
+      now: () => 1_800_000_000_000,
+      onError: (error) => errors.push(error),
+    });
+    manager.appendMessage({
+      role: 'assistant', timestamp: 1_800_000_000_000,
+      content: [{ type: 'toolCall', id: 'c-bad', name: 'write', arguments: { path: 'C:/ws/a.txt', content: { secret: 'RAW_BODY_SECRET' } } }],
+    } as never);
+    const raw = await readFile(file!, 'utf8');
+    expect(raw).not.toContain('RAW_BODY_SECRET');
+    expect(raw).toContain('serialize-error');
+    expect(errors).toEqual([expect.objectContaining({ code: 'serialize-error' })]);
   });
 
   it('P2-A3: scrubKnowledgeSessionText applies TTL and removes legacy approval custom entries idempotently', async () => {
@@ -2419,19 +2773,23 @@ import { createHash } from 'node:crypto';
 ```
 
 ```tsx
-// 追加到 apps/desktop/test/tool-card.test.tsx
+// 追加到 apps/desktop/test/tool-card.test.tsx（多次 render 后 DOM 会累积多个 card，统一取最后一个或用 cleanup）
   it('renders reference summary for redacted write/edit and TTL/truncated summaries without blank', () => {
     render(<ToolCard toolName="write" input={{ path: 'C:/ws/a.txt', sha256: 'a'.repeat(64), bytes: 42, lineCount: 3, redacted: true, note: '正文已引用化，需要时请重新 read 该文件' }} result={{ ok: true, path: 'C:/ws/a.txt', bytes: 42 }} />);
     expect(screen.getByText(/已引用化/)).toBeTruthy();
     expect(screen.getByText(/C:\/ws\/a\.txt/)).toBeTruthy();
-    expect(screen.getByTestId('tool-card').textContent).toContain('aaaaaaaaaaaa');
+    let cards = screen.getAllByTestId('tool-card');
+    expect(cards.at(-1)!.textContent).toContain('aaaaaaaaaaaa');
 
     render(<ToolCard toolName="bash" input={{ command: '<命令正文已过 TTL，已省略>', commandSha256: 'b'.repeat(64), commandLength: 18, redacted: 'ttl-expired', note: '命令正文已过 TTL，需要时重新执行' }} result={{ content: [{ type: 'text', text: '{"redacted":"ttl-expired","sha256":"' + 'c'.repeat(64) + '","bytes":9,"note":"输出已过 TTL，需要时重新执行"}' }] }} />);
-    expect(screen.getByTestId('tool-card').textContent).toContain('TTL');
-    expect(screen.getByTestId('tool-card').textContent).toContain('bbbbbbbbbbbb');
+    cards = screen.getAllByTestId('tool-card');
+    expect(cards).toHaveLength(2);
+    expect(cards.at(-1)!.textContent).toContain('TTL');
+    expect(cards.at(-1)!.textContent).toContain('bbbbbbbbbbbb');
 
     render(<ToolCard toolName="read" input={{ path: 'big.txt' }} result={{ content: [{ type: 'text', text: 'HEAD\n[truncated: totalBytes=999, sha256=' + 'd'.repeat(64) + ']' }] }} />);
-    const cards = screen.getAllByTestId('tool-card');
+    cards = screen.getAllByTestId('tool-card');
+    expect(cards).toHaveLength(3);
     expect(cards.at(-1)!.textContent).toContain('截断');
     expect(cards.at(-1)!.textContent).toContain('999');
     expect(cards.at(-1)!.textContent).toContain('dddddddddddd');
@@ -2485,13 +2843,19 @@ Expected: FAIL：write/edit/read 原文仍落盘；ToolCard 没有引用/TTL/截
 ```ts
 // packages/agent-host/src/knowledge-redaction.ts
 import {
+  SERIALIZE_ERROR_NOTE,
   redactSessionEntryForPersistence,
+  type SessionContentPolicyError,
   type SessionContentPolicyResult,
 } from './session-content-policy.js';
 
 // 替换 scrubKnowledgeSessionText
 /** 逐行处理一个 JSONL 文本；知识/内容策略 + 旧审批移除；不可解析行原样保留。 */
-export function scrubKnowledgeSessionText(raw: string, now = Date.now()): { text: string; changed: boolean } {
+export function scrubKnowledgeSessionText(
+  raw: string,
+  now = Date.now(),
+  onPolicyError?: (error: SessionContentPolicyError) => void,
+): { text: string; changed: boolean } {
   let changed = false;
   const next: string[] = [];
   for (const line of raw.split('\n')) {
@@ -2500,10 +2864,16 @@ export function scrubKnowledgeSessionText(raw: string, now = Date.now()): { text
     try { entry = JSON.parse(line); } catch { next.push(line); continue; }
     const knowledgeChanged = scrubKnowledgeEntry(entry);
     const policy = redactSessionEntryForPersistence(entry, now);
+    if (policy.error) onPolicyError?.(policy.error);
     if (policy.remove) { changed = true; continue; }
     if (knowledgeChanged || policy.changed) {
       changed = true;
-      next.push(JSON.stringify(policy.value));
+      try {
+        next.push(JSON.stringify(policy.value));
+      } catch (error) {
+        onPolicyError?.({ code: 'serialize-error', message: error instanceof Error ? error.message : String(error) });
+        next.push(JSON.stringify({ type: 'custom', customType: 'serialize_error', data: { redacted: 'serialize-error', note: SERIALIZE_ERROR_NOTE } }));
+      }
       continue;
     }
     next.push(line);
@@ -2514,21 +2884,30 @@ export function scrubKnowledgeSessionText(raw: string, now = Date.now()): { text
 function applyPersistencePolicies(entry: unknown, now: number): SessionContentPolicyResult {
   const knowledge = redactKnowledgeEntryForSerialization(entry);
   const policy = redactSessionEntryForPersistence(knowledge.value, now);
-  return policy.changed
-    ? policy
-    : { value: knowledge.value, changed: knowledge.changed };
+  if (policy.changed) return policy;
+  return { value: knowledge.value, changed: knowledge.changed, ...(policy.error ? { error: policy.error } : {}) };
 }
 
-function serializeEntryForDisk(entry: unknown, now: number): string | null {
+function serializeEntryForDisk(
+  entry: unknown,
+  now: number,
+  onError?: (error: SessionContentPolicyError) => void,
+): string | null {
   const result = applyPersistencePolicies(entry, now);
+  if (result.error) onError?.(result.error);
   if (result.remove) return null;
-  return `${JSON.stringify(result.value)}\n`;
+  try {
+    return `${JSON.stringify(result.value)}\n`;
+  } catch (error) {
+    onError?.({ code: 'serialize-error', message: error instanceof Error ? error.message : String(error) });
+    return `${JSON.stringify({ type: 'custom', customType: 'serialize_error', data: { redacted: 'serialize-error', note: SERIALIZE_ERROR_NOTE } })}\n`;
+  }
 }
 
 // wrapSessionManagerPersistence 签名增加 options
 export function wrapSessionManagerPersistence<T extends { appendMessage(message: unknown): unknown }>(
   sessionManager: T,
-  options: { now?: () => number } = {},
+  options: { now?: () => number; onError?: (error: SessionContentPolicyError) => void } = {},
 ): T {
   if (wrappedManagers.has(sessionManager as object)) return sessionManager;
   wrappedManagers.add(sessionManager as object);
@@ -2543,7 +2922,7 @@ export function wrapSessionManagerPersistence<T extends { appendMessage(message:
       const fd = openSync(this.sessionFile, 'wx');
       try {
         for (const item of this.fileEntries ?? []) {
-          const line = serializeEntryForDisk(item, now);
+          const line = serializeEntryForDisk(item, now, options.onError);
           if (line !== null) writeFileSync(fd, line);
         }
       } finally {
@@ -2551,7 +2930,7 @@ export function wrapSessionManagerPersistence<T extends { appendMessage(message:
       }
       this.flushed = true;
     } else {
-      const line = serializeEntryForDisk(entry, now);
+      const line = serializeEntryForDisk(entry, now, options.onError);
       if (line !== null) appendFileSync(this.sessionFile, line);
     }
   };
@@ -2562,7 +2941,7 @@ export function wrapSessionManagerPersistence<T extends { appendMessage(message:
     const fd = openSync(this.sessionFile, 'w');
     try {
       for (const item of this.fileEntries ?? []) {
-        const line = serializeEntryForDisk(item, now);
+        const line = serializeEntryForDisk(item, now, options.onError);
         if (line !== null) writeFileSync(fd, line);
       }
     } finally {
@@ -2576,6 +2955,7 @@ export function wrapSessionManagerPersistence<T extends { appendMessage(message:
       const out: unknown[] = [];
       for (const entry of originalGetBranch.call(manager, fromId)) {
         const result = applyPersistencePolicies(entry, now);
+        if (result.error) options.onError?.(result.error);
         if (result.remove) continue;
         out.push(result.value);
       }
@@ -2589,6 +2969,17 @@ export function wrapSessionManagerPersistence<T extends { appendMessage(message:
 ```ts
 // packages/agent-host/src/pi-sdk-runtime.ts
 import { normalizeHistoryMessagesForProvider } from './session-content-policy.js';
+import { contentPolicyErrorEnvelope } from './pi-runtime-transport.js';
+
+// createRuntime() 中包持久化时传 onError（错误经 transport 送回 Main error-store）：
+    wrapSessionManagerPersistence(sessionManager as unknown as { appendMessage(message: unknown): unknown }, {
+      onError: (error) => {
+        options.transport.postMessage(contentPolicyErrorEnvelope(
+          error,
+          options.transport.sessionGeneration ?? 0,
+        ));
+      },
+    });
 
 // systemPromptExtensionFactory 保持现有参数，在 before_agent_start 之后追加：
     pi.on("context", (event: any) => {
@@ -2597,6 +2988,72 @@ import { normalizeHistoryMessagesForProvider } from './session-content-policy.js
       const normalized = normalizeHistoryMessagesForProvider(messages);
       return normalized === messages ? undefined : { ...event, messages: normalized };
     });
+```
+
+```ts
+// packages/agent-host/src/pi-runtime-transport.ts
+// PiRuntimeEnvelope union 增加：
+  | { direction: "runtime-to-main"; contentPolicyError: { code: string; message: string }; sessionGeneration?: number }
+
+// 文件末尾新增：
+export function contentPolicyErrorEnvelope(
+  contentPolicyError: { code: string; message: string },
+  sessionGeneration = 0,
+): PiRuntimeEnvelope {
+  return { direction: "runtime-to-main", contentPolicyError, sessionGeneration };
+}
+```
+
+```ts
+// packages/agent-host/src/pi-runtime-supervisor.ts
+// 新增 handler 类型
+ type ContentPolicyErrorHandler = (
+   error: { code: string; message: string },
+   context: PiRuntimeRequestContext,
+ ) => Promise<void> | void;
+
+// 在 PiRuntimeClientImpl 构造函数新增参数
+    private onContentPolicyError: ContentPolicyErrorHandler,
+
+// consume() 中紧跟 toolAudit 分支新增：
+    if ("contentPolicyError" in envelope) {
+      const sessionGeneration = envelope.sessionGeneration ?? 0;
+      if (sessionGeneration !== this.generation) return;
+      const context: PiRuntimeRequestContext = { client: this, sessionGeneration };
+      try {
+        await this.onContentPolicyError(envelope.contentPolicyError, context);
+      } catch {
+        // Error-store forwarding must never affect session persistence.
+      }
+      return;
+    }
+
+// 新增默认回调字段与 setter（与 toolAuditCb 同形）：
+  private contentPolicyErrorCb: ContentPolicyErrorHandler = async () => {};
+  onContentPolicyError(cb: ContentPolicyErrorHandler): void {
+    this.contentPolicyErrorCb = cb;
+  }
+// start() 创建 PiRuntimeClientImpl 时紧跟 this.toolAuditCb 传入：
+      (error, context) => this.contentPolicyErrorCb(error, context),
+```
+
+```ts
+// apps/desktop/electron/main/ipc.ts bindRuntimeActions() 中紧跟 onToolAudit 后新增：
+    if (typeof slot.supervisor.onContentPolicyError === 'function') {
+      slot.supervisor.onContentPolicyError((error, context) => {
+        try {
+          assertRuntimeRequest(context, captured);
+        } catch {
+          return;
+        }
+        rt.errors.append({
+          id: `session-policy-${sessionId}-${Date.now()}`,
+          message: `会话内容序列化失败：${error.message}`,
+          source: 'session-content-policy',
+          createdAt: Date.now(),
+        });
+      });
+    }
 ```
 
 ```ts
@@ -2737,13 +3194,13 @@ function normalizeToolArguments(raw: unknown): Record<string, unknown> {
 
 - [ ] **Step 4: 运行测试确认通过**
 
-Run: `pnpm vitest run packages/agent-host/test/session-content-policy.test.ts packages/agent-host/test/knowledge-redaction.test.ts apps/desktop/test/tool-card.test.tsx apps/desktop/test/pi-timeline.test.ts packages/agent-host/test/session-catalog.test.ts`
-Expected: PASS；磁盘无 write/edit 原文，ToolCard 显示引用/TTL/截断摘要，pi-timeline 不产生空白/坏 JSON。
+Run: `pnpm vitest run packages/agent-host/test/session-content-policy.test.ts packages/agent-host/test/knowledge-redaction.test.ts apps/desktop/test/tool-card.test.tsx apps/desktop/test/pi-timeline.test.ts packages/agent-host/test/session-catalog.test.ts packages/agent-host/test/pi-runtime-supervisor.test.ts`
+Expected: PASS；磁盘无 write/edit 原文，序列化失败只落 `serialize-error` 标记并触发 onError/envelope，ToolCard 显示引用/TTL/截断摘要，pi-timeline 不产生空白/坏 JSON。
 
 - [ ] **Step 5: 提交**
 
 ```bash
-git add packages/agent-host/src/knowledge-redaction.ts packages/agent-host/src/pi-sdk-runtime.ts packages/ui/src/patterns/tool-content-summary.ts packages/ui/src/patterns/ToolCard.tsx packages/ui/src/patterns/pi-timeline.ts packages/ui/src/index.ts apps/desktop/src/workbench/ToolCard.tsx packages/agent-host/test/knowledge-redaction.test.ts apps/desktop/test/tool-card.test.tsx apps/desktop/test/pi-timeline.test.ts packages/agent-host/test/session-catalog.test.ts
+git add packages/agent-host/src/knowledge-redaction.ts packages/agent-host/src/pi-sdk-runtime.ts packages/agent-host/src/pi-runtime-transport.ts packages/agent-host/src/pi-runtime-supervisor.ts apps/desktop/electron/main/ipc.ts packages/ui/src/patterns/tool-content-summary.ts packages/ui/src/patterns/ToolCard.tsx packages/ui/src/patterns/pi-timeline.ts packages/ui/src/index.ts apps/desktop/src/workbench/ToolCard.tsx packages/agent-host/test/knowledge-redaction.test.ts apps/desktop/test/tool-card.test.tsx apps/desktop/test/pi-timeline.test.ts packages/agent-host/test/session-catalog.test.ts
 git commit -m "feat(session): persist redacted JSONL copies and render content references"
 ```
 
@@ -2761,70 +3218,76 @@ git commit -m "feat(session): persist redacted JSONL copies and render content r
 - Produces:
   - `export interface ToolAnnotations { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean; openWorldHint: boolean }`
   - `export const TOOL_ANNOTATIONS`（`readOnly` / `write` / `destructive` / `destructiveOpenWorld` / `remember`）及 `withToolAnnotations<T extends object>(definition: T, annotations: ToolAnnotations): T & { annotations: ToolAnnotations }`
-  - 方向固定：read/ls/grep/find/memory_search = readOnly+tidempotent；write/edit/move/memory_remember = idempotent 非只读（memory_remember 非只读非幂等）；delete/memory_forget = destructive；bash/外部写 = destructive + openWorld；外部 read = readOnly+idempotent。
+  - 方向固定：read/ls/grep/find/memory_search/外部 read = readOnly+tidempotent（非 destructive/openWorld）；write/edit/move = idempotent 非只读非 destructive；memory_remember = 非只读、非 destructive、非幂等（`remember` preset）；delete/memory_forget = destructive；bash/外部写 = destructive + openWorld。`PiToolDefinition` 公开接口必须声明 `annotations?: ToolAnnotations`。
 
 - [ ] **Step 1: 写失败测试**
 
 ```ts
 // apps/desktop/test/tool-annotations-contract.test.ts
 import { describe, expect, it } from 'vitest';
-import { buildPiRuntimeTools } from '@sparkii/agent-host';
-import { createCodingToolDefinitions } from '../../../packages/agent-host/src/coding-tools.js';
-import { createDeleteToolDefinition, createMoveToolDefinition } from '../../../packages/agent-host/src/workspace-tools.js';
-import { createWorkspaceSearchToolDefinitions } from '../../../packages/agent-host/src/workspace-search-tools.js';
-import { createMemoryToolDefinitions } from '../../../packages/agent-host/src/memory-tools.js';
+import { resolveToolDefinitions } from '../../../packages/agent-host/src/tool-registry.js';
+import { externalToolDescriptors } from '../electron/main/security/action-normalizer.js';
 import { DEFAULT_TOOL_DESCRIPTORS } from '../electron/main/security/action-normalizer.js';
 
-const toolCtx = { cwd: 'C:/ws', workspaceRoot: 'C:/ws', requestAction: async () => ({ status: 'denied' }) } as any;
-
 function definitions() {
-  const coding = createCodingToolDefinitions({
-    cwd: 'C:/ws', workspaceRoot: 'C:/ws', requestAction: async () => ({
-      requestId: 'r', status: 'executed', decision: { decision: 'allow', ruleId: 'workspace.crud', reason: 'ok' }, result: {},
+  const ctx = {
+    cwd: 'C:/ws', workspaceRoot: 'C:/ws',
+    requestAction: async (request: any) => ({
+      requestId: request.requestId, status: 'executed' as const,
+      decision: { decision: 'allow' as const, ruleId: 'workspace.crud', reason: 'ok' }, result: {},
     }),
-  });
-  const workspace = [createDeleteToolDefinition(toolCtx), createMoveToolDefinition(toolCtx)];
-  const search = createWorkspaceSearchToolDefinitions('C:/ws');
-  const memory = createMemoryToolDefinitions({ requestAction: async () => ({
-    requestId: 'r', status: 'executed', decision: { decision: 'allow', ruleId: 'memory.trusted-branch', reason: 'ok' }, result: {},
-  }) });
-  const connector = buildPiRuntimeTools({
-    tools: [
-      { name: 'report.export', description: 'x', sideEffect: 'write', host: 'main', params: { type: 'object', properties: {} } } as any,
-      { name: 'document.read', description: 'x', sideEffect: 'read', host: 'main', params: { type: 'object', properties: {} } } as any,
-    ],
     propose: async () => ({ approved: false, proposalId: 'p', status: 'denied' }),
-  });
-  return [...coding, ...workspace, ...search, ...memory, ...connector] as any[];
+    connectorRead: async () => ({ ok: false, error: { code: 'CONNECTOR_DENIED', message: 'read stub' } }),
+  };
+  return resolveToolDefinitions([
+    'read', 'ls', 'grep', 'find', 'write', 'edit', 'delete', 'move', 'bash',
+    'memory_search', 'memory_remember', 'memory_forget', 'report.export', 'document.read',
+  ], ctx as any) as any[];
 }
 
 describe('tool annotations contract', () => {
   it('annotates every local/external tool and matches Main trusted descriptor direction', () => {
     const byName = new Map(definitions().map((def) => [def.name, def]));
-    const expectedReadOnly = ['read', 'ls', 'grep', 'find', 'memory_search'];
+    const expectedReadOnly = ['read', 'ls', 'grep', 'find', 'memory_search', 'document_read'];
     const expectedWrite = ['write', 'edit', 'move'];
     const expectedDestructive = ['delete', 'memory_forget'];
+    const expectedDestructiveOpenWorld = ['bash', 'report_export'];
     for (const name of expectedReadOnly) {
-      const def = name === 'read'
-        ? buildPiRuntimeTools({
-            tools: [{ name: 'x', description: 'x', sideEffect: 'read', host: 'internal', params: { type: 'object', properties: {} } } as any],
-            propose: async () => ({ approved: false, proposalId: 'p', status: 'denied' }),
-          })[0]
-        : byName.get(name);
-      expect(def).toBeTruthy();
-      expect(def!.annotations).toMatchObject({ readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false });
+      expect(byName.get(name), name).toBeTruthy();
+      expect(byName.get(name)!.annotations).toMatchObject({ readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false });
     }
     for (const name of expectedWrite) {
       expect(byName.get(name)!.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true });
     }
+    expect(byName.get('memory_remember')!.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
     for (const name of expectedDestructive) {
       expect(byName.get(name)!.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: false });
     }
-    expect(byName.get('bash')!.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, openWorldHint: true });
-    expect(byName.get('report.export')!.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, openWorldHint: true });
-    expect(byName.get('document.read')!.annotations).toMatchObject({ readOnlyHint: true, idempotentHint: true, openWorldHint: false });
+    for (const name of expectedDestructiveOpenWorld) {
+      expect(byName.get(name)!.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, openWorldHint: true });
+    }
+    // 与 Main 可信描述符逐项方向对齐（含 externalToolDescriptors）
+    const external = externalToolDescriptors([
+      { name: 'tender.generate_analysis', description: 'x', sideEffect: 'high-risk', host: 'main', params: { type: 'object', properties: {} } } as any,
+    ]);
+    expect(external[0]).toMatchObject({ toolName: 'tender.generate_analysis', approvalClass: 'human_required' });
+    const externalSdk = resolveToolDefinitions(['tender.generate_analysis'], {
+      cwd: 'C:/ws', workspaceRoot: 'C:/ws',
+      extraTools: [{ name: 'tender.generate_analysis', description: 'x', sideEffect: 'high-risk', host: 'main', params: { type: 'object', properties: {} } }] as any,
+      propose: async () => ({ approved: false, proposalId: 'p', status: 'denied' }),
+    } as any) as any[];
+    expect(externalSdk[0].name).toBe('tender_generate_analysis');
+    expect(externalSdk[0].annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, openWorldHint: true });
     for (const descriptor of DEFAULT_TOOL_DESCRIPTORS) {
       expect(Object.prototype.hasOwnProperty.call(descriptor, 'annotations')).toBe(false);
+      const tool = byName.get(descriptor.toolName);
+      if (!tool) continue;
+      if (descriptor.capability === 'fs.read') expect(tool.annotations.readOnlyHint).toBe(true);
+      if (descriptor.toolName === 'write' || descriptor.toolName === 'edit' || descriptor.toolName === 'move') {
+        expect(tool.annotations).toMatchObject({ readOnlyHint: false, idempotentHint: true });
+      }
+      if (descriptor.toolName === 'delete') expect(tool.annotations.destructiveHint).toBe(true);
+      if (descriptor.toolName === 'bash') expect(tool.annotations).toMatchObject({ destructiveHint: true, openWorldHint: true });
     }
   });
 
@@ -2931,7 +3394,7 @@ import { TOOL_ANNOTATIONS, withToolAnnotations } from './tool-annotations.js';
 
 ```ts
 // packages/agent-host/src/memory-tools.ts
-import { TOOL_ANNOTATIONS, withToolAnnotations } from './tool-annotations.js';
+import { TOOL_ANNOTATIONS, withToolAnnotations, type ToolAnnotations } from './tool-annotations.js';
 
 // definition 增加 annotations 参数并在返回对象加入 annotations:
 function definition(name: string, label: string, description: string, parameters: Record<string, unknown>, ctx: MemoryToolContext, annotations: ToolAnnotations): ToolDefinition<any, any, any> {
@@ -2955,7 +3418,29 @@ function definition(name: string, label: string, description: string, parameters
 
 ```ts
 // packages/agent-host/src/pi-runtime-tools.ts
-import { TOOL_ANNOTATIONS, withToolAnnotations } from './tool-annotations.js';
+import { TOOL_ANNOTATIONS, withToolAnnotations, type ToolAnnotations } from './tool-annotations.js';
+
+// PiToolDefinition 接口增加 annotations 字段（保持公开返回类型契约）：
+export interface PiToolDefinition {
+  name: string;
+  label: string;
+  description: string;
+  parameters: unknown;
+  annotations?: ToolAnnotations;
+  execute: (
+    toolCallId: string,
+    params: Record<string, unknown>,
+    signal?: AbortSignal,
+    onUpdate?: unknown,
+    ctx?: {
+      model?: {
+        input?: unknown;
+        inputLimits?: { images?: { resize?: Record<string, unknown> } };
+      };
+    },
+  ) => Promise<{ content: PiToolContentBlock[]; details: unknown; isError?: boolean }>;
+}
+
 // 在 return opts.tools.map((def) => { ... } 内，把原 `return { name: sdkName, label: sdkName, description: def.description, parameters: ..., async execute(...) { ... } };`
 // 改为：
     const definition = {
@@ -3059,7 +3544,7 @@ git commit -m "feat(agent-host): annotate Pi tool definitions and lock descripto
 ## Task 12: `tool_execution_end` 兜底审计 `tool.local.unaccounted`（未知/被阻断未入 execute 调用）
 
 **Files:**
-- Modify: `packages/agent-host/src/tool-audit.ts:8-22`（`ToolAuditDecision` 增加 `'unaccounted'`）、文末新增 `unaccountedToolAuditEvent`
+- Modify: `packages/agent-host/src/tool-audit.ts:8-22`（`ToolAuditDecision` 增加 `'unaccounted'`）、文末新增 `unaccountedToolAuditEvent` 与 `handleToolExecutionEnd`
 - Modify: `packages/agent-host/src/pi-sdk-runtime.ts:203-222`（扩展工厂注册 `tool_execution_end`）、`:290-345`（`buildSaddleTools` 包装 execute 记录已进入调用的 toolCallId）、`:450-470`（把 `enteredToolCalls` 与上报函数传给扩展工厂）
 - Modify: `apps/desktop/electron/main/security/tool-audit.ts:49-75`（映射 `unaccounted` → `tool.local.unaccounted`，不带路径/正文）
 - Test: `packages/agent-host/test/tool-unaccounted-audit.test.ts`（新）、`apps/desktop/test/tool-audit.test.ts`
@@ -3070,6 +3555,7 @@ git commit -m "feat(agent-host): annotate Pi tool definitions and lock descripto
   - `ToolAuditDecision = 'denied' | 'failed' | 'unaccounted'`
   - `export interface ToolExecutionEndLike { toolCallId?: string; toolName?: string; isError?: boolean; result?: unknown }`
   - `export function unaccountedToolAuditEvent(event: ToolExecutionEndLike, enteredToolCallIds: ReadonlySet<string>): ToolAuditEvent | undefined`（仅 `isError===true` 且未进入任何工具 `execute` 时返回；`code` 取 `result.errorCode`/`result.code` 否则 `'UNACCOUNTED_TOOL_CALL'`，`ruleId:'tool.execution.unaccounted'`）
+  - `export function handleToolExecutionEnd(event: ToolExecutionEndLike, enteredToolCalls: Set<string>): ToolAuditEvent | undefined`：**先**调用 `unaccountedToolAuditEvent(event, enteredToolCalls)` 判定，**再**从集合删除 `event.toolCallId`，返回判定结果；Pi hook 只用这个组合函数。
   - Main `recordToolAuditEvent` 对 `decision:'unaccounted'` 写 `action:'tool.local.unaccounted'`、`decision:'failed'`、payload 只含白名单元数据（toolName/toolCallId/code/ruleId）。
   - 扩展工厂只注册 `before_agent_start`、`context`、`tool_execution_end`；不注册 `tool_call`/`tool_result`。
 
@@ -3078,7 +3564,7 @@ git commit -m "feat(agent-host): annotate Pi tool definitions and lock descripto
 ```ts
 // packages/agent-host/test/tool-unaccounted-audit.test.ts
 import { describe, expect, it } from 'vitest';
-import { unaccountedToolAuditEvent } from '../src/tool-audit.js';
+import { handleToolExecutionEnd, unaccountedToolAuditEvent } from '../src/tool-audit.js';
 
 describe('unaccounted tool execution audit', () => {
   it('returns an audit event for an errored call that never entered execute', () => {
@@ -3114,6 +3600,22 @@ describe('unaccounted tool execution audit', () => {
       code: 'UNACCOUNTED_TOOL_CALL',
       ruleId: 'tool.execution.unaccounted',
     });
+  });
+
+  it('handleToolExecutionEnd judges before deleting: known errored tool is never counted as unaccounted', () => {
+    const entered = new Set(['call-known']);
+    const event = handleToolExecutionEnd(
+      { toolCallId: 'call-known', toolName: 'write', isError: true, result: { code: 'TOOL_EXECUTION_FAILED' } },
+      entered,
+    );
+    expect(event).toBeUndefined();
+    expect(entered.has('call-known')).toBe(false);
+
+    const unknown = handleToolExecutionEnd(
+      { toolCallId: 'call-unknown', toolName: 'unknown_tool', isError: true },
+      entered,
+    );
+    expect(unknown).toMatchObject({ decision: 'unaccounted', toolName: 'unknown_tool' });
   });
 });
 ```
@@ -3191,11 +3693,22 @@ export function unaccountedToolAuditEvent(
     ruleId: 'tool.execution.unaccounted',
   };
 }
+
+/** 先判定再清理 entered 集合：已进入 execute 的已知工具错误不得误计为 unaccounted。 */
+export function handleToolExecutionEnd(
+  event: ToolExecutionEndLike,
+  enteredToolCalls: Set<string>,
+): ToolAuditEvent | undefined {
+  const auditEvent = unaccountedToolAuditEvent(event, enteredToolCalls);
+  const toolCallId = typeof event?.toolCallId === 'string' ? event.toolCallId : '';
+  if (toolCallId) enteredToolCalls.delete(toolCallId);
+  return auditEvent;
+}
 ```
 
 ```ts
 // packages/agent-host/src/pi-sdk-runtime.ts
-import { toolAuditEnvelope, unaccountedToolAuditEvent } from "./tool-audit.js";
+import { handleToolExecutionEnd, toolAuditEnvelope } from "./tool-audit.js";
 
 // systemPromptExtensionFactory 参数列表末尾追加：
   onToolExecutionEnd: (event: unknown) => void,
@@ -3242,9 +3755,7 @@ import { toolAuditEnvelope, unaccountedToolAuditEvent } from "./tool-audit.js";
 
 // systemPromptExtensionFactory(...) 调用处追加最后一个参数：
           (event) => {
-            const toolCallId = typeof (event as any)?.toolCallId === 'string' ? (event as any).toolCallId : '';
-            if (toolCallId) enteredToolCalls.delete(toolCallId);
-            const auditEvent = unaccountedToolAuditEvent(event as any, enteredToolCalls);
+            const auditEvent = handleToolExecutionEnd(event as any, enteredToolCalls);
             if (!auditEvent) return;
             options.transport.postMessage(toolAuditEnvelope(
               auditEvent,
@@ -3312,17 +3823,17 @@ git commit -m "feat(audit): record unaccounted tool executions from tool_executi
 ## Task 13: 历史会话清扫迁移 + 打开前 await 路径锁 + 竞态/失败不阻塞
 
 **Files:**
-- Modify: `apps/desktop/electron/main/knowledge-scrub.ts:20-45`（`ScrubFileOptions` 加 `now?: number`）、`:185-247`（`scrubKnowledgeSessionText(raw, now)`、`scrubSessionFileBestEffort`、`KnowledgeScrubberOptions.now`、sweep 传 now）
-- Modify: `apps/desktop/electron/main/ipc.ts:12`（import `scrubSessionFileBestEffort`）、`:2180-2200`（新增 `scrubSessionFileBeforeOpen` helper）、`:2635-2655`（`openOrCreateSession` 既有 session 分支打开前 await）、`:3195-3220`（`sparkii:openChatSession` dead 分支读取前 await）
+- Modify: `apps/desktop/electron/main/knowledge-scrub.ts:20-45`（`ScrubFileOptions` 加 `now?: number; onPolicyError?: (error: SessionContentPolicyError) => void`）、`:185-247`（`scrubKnowledgeSessionText(raw, now, onPolicyError)`、`scrubSessionFileBestEffort` 透传 onPolicyError、`KnowledgeScrubberOptions.now`、sweep 传 now 并把策略错误写 error-store `source:'session-content-policy'`）
+- Modify: `apps/desktop/electron/main/ipc.ts:12`（import `scrubSessionFileBestEffort`）、`:2180-2200`（新增 `scrubSessionFileBeforeOpen` helper）、`:1933-1975`（**统一 resume 入口** `ensureOpenSessionOwned`：在已有 `openSessions.get` 早退之后、`rt.pool.acquire` 之前 `await scrubSessionFileBeforeOpen(resumeFile, sessionId)` 并把同一 `resumeFile` 传给 `resumeSessionFile`）、`:3165-3195`（`sparkii:openChatSession` live 分支与 dead 分支）
 - Test: `apps/desktop/test/knowledge-scrub.test.ts`、`apps/desktop/test/ipc.test.ts`
 
 **Interfaces:**
-- Consumes: Task 9/10 的 `scrubKnowledgeSessionText(raw, now)`（经 `knowledge-redaction.ts`/`knowledge-scrub.ts` 重导出）、现有 `scrubKnowledgeSessionFile(path, options)`（原子重写/路径锁/`assertUnchanged` 5 次重试/EPERM fallback）、`KnowledgeScrubber`。
+- Consumes: Task 9/10 的 `scrubKnowledgeSessionText(raw, now, onPolicyError?)`（经 `knowledge-redaction.ts`/`knowledge-scrub.ts` 重导出）、现有 `scrubKnowledgeSessionFile(path, options)`（原子重写/路径锁/`assertUnchanged` 5 次重试/EPERM fallback）、`KnowledgeScrubber`。
 - Produces:
-  - `ScrubFileOptions.now?: number`：测试可注入固定时钟（生产缺省 `Date.now()`）。
-  - `export async function scrubSessionFileBestEffort(path: string, options?: { now?: number; scrubFile?: (path: string) => Promise<ScrubResult>; log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void; registerError?: (rec: { message: string; source: string }) => void }): Promise<void>`（永不抛错；失败记录 warn + error-store `source:'knowledge-scrub.open'`，下次启动重试）。
-  - `KnowledgeScrubberOptions.now?: () => number`（sweep 每文件以该时钟调用 `scrubKnowledgeSessionFile`）。
-  - Main `scrubSessionFileBeforeOpen(file, sessionId)` 在打开/读取历史会话前 `await` 清扫（失败不影响打开，不抛错）；与 live Pi 写入竞态由 `scrubKnowledgeSessionFile` 的路径锁+`assertUnchanged` 保护，最多 5 次重读，仍变化则返回 `ok:false` 并记录错误、不覆盖新追加行。
+  - `ScrubFileOptions.now?: number`、`ScrubFileOptions.onPolicyError?: (error: SessionContentPolicyError) => void`：`scrubKnowledgeSessionFile` 将 `onPolicyError` 透传给 `scrubKnowledgeSessionText`。
+  - `export async function scrubSessionFileBestEffort(path: string, options?: { now?: number; scrubFile?: (path: string) => Promise<ScrubResult>; log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void; registerError?: (rec: { message: string; source: string }) => void }): Promise<void>`（永不抛错；文件失败记录 warn + error-store `source:'knowledge-scrub.open'`；策略错误登记 `source:'session-content-policy'`，下次启动重试）。
+  - `KnowledgeScrubberOptions.now?: () => number`（sweep 每文件以该时钟调用 `scrubKnowledgeSessionFile`；默认 scrubFile 同时传 `onPolicyError` 把序列化失败登记 error-store）。
+  - Main `scrubSessionFileBeforeOpen(file, sessionId)` 在**首次打开/恢复历史会话**前 `await` 清扫（失败不影响打开，不抛错）；统一挂在 `ensureOpenSessionOwned`（`openSessions.get` 直接返回之后、`pool.acquire` 之前）与 `openChatSession` live/dead 读取路径；已打开会话的每轮 `promptSession` 不再重复清扫（活跃会话由 `openSessions` 早退保护，历史批量清扫由启动后 8s 的 `KnowledgeScrubber.sweep` 负责）。与 live Pi 写入竞态由 `scrubKnowledgeSessionFile` 的路径锁+`assertUnchanged` 保护，最多 5 次重读，仍变化则返回 `ok:false` 并记录错误、不覆盖新追加行。
 
 - [ ] **Step 1: 写失败测试**
 
@@ -3366,9 +3877,52 @@ import { scrubSessionFileBestEffort } from '../electron/main/knowledge-scrub.js'
     expect(cleaned).toContain('UNKNOWN_ENTRY_KEEP');
     expect(cleaned).toContain('"role":"assistant"');
     expect(cleaned).toContain('ttl-expired');
-    // 幂等：二次清扫不再改动。
+    // 写工具结果已是元数据形状，二次清扫不再改动。
     const second = await scrubKnowledgeSessionFile(file, { now });
     expect(second).toEqual({ ok: true, changed: false });
+  });
+
+  it('P2-A4/B13: malformed write/edit arguments persist only serialize-error marker and report policy errors', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'scrub-serialize-error-'));
+    const file = join(dir, 'bad.jsonl');
+    const now = 1_800_000_000_000;
+    const freshTs = new Date(now - 24 * 60 * 60 * 1000).toISOString();
+    await writeFile(file, [
+      { type: 'message', id: 'm-bad-write', timestamp: freshTs, message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.txt', content: { secret: 'BAD_WRITE_RAW' } } }] } },
+      { type: 'message', id: 'm-bad-edit', timestamp: freshTs, message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c2', name: 'edit', arguments: { path: 'a.txt', edits: 'not-an-array' } }] } },
+      { type: 'message', id: 'm-bad-result', timestamp: freshTs, message: { role: 'toolResult', toolCallId: 'c1', toolName: 'write', content: [{ type: 'text', text: JSON.stringify({ ok: true, path: 'a.txt', bytes: 31, content: 'RAW_RESULT_BODY' }) }] } },
+    ].map((entry) => JSON.stringify(entry)).join('\n') + '\n', 'utf8');
+    const policyErrors: Array<{ code: string; message: string }> = [];
+    const result = await scrubKnowledgeSessionFile(file, { now, onPolicyError: (error) => policyErrors.push(error) });
+    expect(result).toEqual({ ok: true, changed: true });
+    const cleaned = await readFile(file, 'utf8');
+    expect(cleaned).not.toContain('BAD_WRITE_RAW');
+    expect(cleaned).not.toContain('not-an-array');
+    expect(cleaned).not.toContain('RAW_RESULT_BODY');
+    expect(cleaned).toContain('"redacted":"serialize-error"');
+    expect(policyErrors).toEqual([
+      expect.objectContaining({ code: 'serialize-error' }),
+      expect.objectContaining({ code: 'serialize-error' }),
+    ]);
+    expect(await scrubKnowledgeSessionFile(file, { now })).toEqual({ ok: true, changed: false });
+  });
+
+  it('KnowledgeScrubber.sweep records serialize-error policy errors in error-store with source session-content-policy', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'scrub-policy-errorstore-'));
+    const sessions = join(dir, 'sessions');
+    await mkdir(sessions, { recursive: true });
+    const file = join(sessions, 'bad.jsonl');
+    const now = 1_800_000_000_000;
+    await writeFile(file, JSON.stringify({
+      type: 'message', id: 'm1', timestamp: new Date(now - 24 * 60 * 60 * 1000).toISOString(),
+      message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.txt', content: 42 } }] },
+    }) + '\n', 'utf8');
+    const registerError = vi.fn();
+    const scrubber = new KnowledgeScrubber({ dirs: [sessions], now: () => now, registerError });
+    const result = await scrubber.sweep();
+    expect(result).toMatchObject({ scanned: 1, scrubbed: 1, failed: [] });
+    expect(registerError).toHaveBeenCalledWith(expect.objectContaining({ source: 'session-content-policy' }));
+    expect(await readFile(file, 'utf8')).not.toContain('42');
   });
 
   it('P2-A3: keeps content within 30 days unchanged while TTLing older entries', async () => {
@@ -3451,12 +4005,43 @@ import { scrubSessionFileBestEffort } from '../electron/main/knowledge-scrub.js'
     expect(JSON.stringify(opened.entries)).toContain('redacted');
   });
 
+  it('ensureOpenSessionOwned scrubs the resume file before pool.acquire and skips active sessions', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-resume-scrub-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const file = join(dataDir, 'resume.jsonl');
+    const now = Date.now();
+    await writeFile(file, [
+      { type: 'session', version: 3, id: 'resume', timestamp: new Date(now).toISOString(), cwd: dataDir },
+      { type: 'message', id: 'm1', parentId: null, timestamp: new Date(now).toISOString(), message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.txt', content: 'RESUME_WRITE_SECRET' } }] } },
+    ].map((entry) => JSON.stringify(entry)).join('\n') + '\n', 'utf8');
+    let diskAtSend = '';
+    const rt = await makeRuntime({
+      dataDir, piAgentDir,
+      client: {
+        send: async (command: any) => {
+          if (command.type === 'append_workflow_entry') diskAtSend = await readFile(file, 'utf8');
+          return { success: true };
+        },
+      },
+      chatSession: { profileId: 'general', model: null, piSessionFile: file },
+    });
+    const handlers = await registeredHandlers();
+    await handlers.get('sparkii:updateWorkflowState')!(null, 'resume', { action: 'start' });
+    expect(rt.pool.acquire).toHaveBeenCalledTimes(1);
+    expect(diskAtSend).not.toContain('RESUME_WRITE_SECRET');
+    expect(diskAtSend).toContain('redacted');
+    // 已有活跃 open session：再次 update 不重复 pool.acquire，也不再次重扫活跃文件。
+    await handlers.get('sparkii:updateWorkflowState')!(null, 'resume', { action: 'next' });
+    expect(rt.pool.acquire).toHaveBeenCalledTimes(1);
+  });
 ```
 
 - [ ] **Step 2: 运行测试确认失败**
 
 Run: `pnpm vitest run apps/desktop/test/knowledge-scrub.test.ts`
-Expected: FAIL：`scrubSessionFileBestEffort` 未导出；`scrubKnowledgeSessionFile` 不支持 `now`，历史 write/edit/approval 未处理。
+Expected: FAIL：`scrubSessionFileBestEffort` 未导出；`scrubKnowledgeSessionFile` 不支持 `now`，历史 write/edit/approval 未处理；`ensureOpenSessionOwned` 尚未在 acquire 前清扫。
 
 - [ ] **Step 3: 实现清扫迁移、best-effort 与打开前接线**
 
@@ -3466,18 +4051,24 @@ import {
   scrubKnowledgeEntry,
   scrubKnowledgeSessionText,
 } from '@sparkii/agent-host';
+import type { SessionContentPolicyError } from '@sparkii/agent-host';
 
-// ScrubFileOptions 增加 now
+// ScrubFileOptions 增加 now / onPolicyError
 export interface ScrubFileOptions {
   renameFile?: (from: string, to: string) => Promise<void>;
   openFile?: (path: string, flags: string) => Promise<ScrubFileHandle>;
   retryDelaysMs?: number[];
   sleep?: (ms: number) => Promise<void>;
   now?: number;
+  onPolicyError?: (error: SessionContentPolicyError) => void;
 }
 
 // scrubKnowledgeSessionFile 内调用改为：
-        const { text, changed } = scrubKnowledgeSessionText(raw, options.now ?? Date.now());
+        const { text, changed } = scrubKnowledgeSessionText(
+          raw,
+          options.now ?? Date.now(),
+          options.onPolicyError,
+        );
 
 // 新增 best-effort helper（放在 scrubKnowledgeSessionFile 之后）
 export async function scrubSessionFileBestEffort(
@@ -3489,9 +4080,16 @@ export async function scrubSessionFileBestEffort(
     registerError?: (rec: { message: string; source: string }) => void;
   } = {},
 ): Promise<void> {
+  const reportPolicyError = (error: SessionContentPolicyError): void => {
+    options.log?.('warn', 'session content serialization failed', { path, code: error.code, error: error.message });
+    options.registerError?.({ message: `会话内容序列化失败：${error.message}`, source: 'session-content-policy' });
+  };
   try {
     const result = await (options.scrubFile
-      ?? ((target: string) => scrubKnowledgeSessionFile(target, options.now !== undefined ? { now: options.now } : {})))(path);
+      ?? ((target: string) => scrubKnowledgeSessionFile(target, {
+        ...(options.now !== undefined ? { now: options.now } : {}),
+        onPolicyError: reportPolicyError,
+      })))(path);
     if (result.ok) return;
     const error = result.error ?? 'unknown';
     options.log?.('warn', 'session content scrub failed before read', { path, error });
@@ -3512,9 +4110,15 @@ export interface KnowledgeScrubberOptions {
   now?: () => number;
 }
 
-// sweep 默认 scrubFile 改为传 now：
+// sweep 默认 scrubFile 改为传 now + onPolicyError（策略错误写 error-store）：
       const scrubFile = this.options.scrubFile
-        ?? ((path: string) => scrubKnowledgeSessionFile(path, this.options.now ? { now: this.options.now() } : {}));
+        ?? ((path: string) => scrubKnowledgeSessionFile(path, {
+          ...(this.options.now ? { now: this.options.now() } : {}),
+          onPolicyError: (error) => {
+            this.options.log?.('warn', 'session content serialization failed', { path, code: error.code, error: error.message });
+            this.options.registerError?.({ message: `会话内容序列化失败：${error.message}`, source: 'session-content-policy' });
+          },
+        }));
       const one = await scrubFile(file);
 ```
 
@@ -3538,14 +4142,24 @@ import { scrubKnowledgeSessionFile, scrubSessionFileBestEffort } from './knowled
     });
   }
 
-// 在 openOrCreateSession 的 if (sessionId) { 之后、cancelIdleRelease(sessionId); 之前插入三行（其余既有代码保持不变）：
-      let storedFile: string | undefined;
-      try { storedFile = rt.chatSessions.rawPiSessionFile(sessionId); } catch { storedFile = undefined; }
-      await scrubSessionFileBeforeOpen(storedFile, sessionId);
+// 统一 resume 入口：ensureOpenSessionOwned() 中，在 openSessions.get(sessionId) 早退与 rec 检查之后、listPiSessions/pool.acquire 之前插入：
+    let resumeSessionFile: string | undefined;
+    try { resumeSessionFile = rt.chatSessions.rawPiSessionFile(sessionId); } catch { resumeSessionFile = undefined; }
+    await scrubSessionFileBeforeOpen(resumeSessionFile, sessionId);
+    assertOpeningCurrent();
+// 并把随后 rt.pool.acquire 参数里的 `resumeSessionFile: rt.chatSessions.rawPiSessionFile(sessionId)` 改为：
+      resumeSessionFile,
+// 注意：不要改 openOrCreateSession（它每轮 promptSession 都调用）；活跃会话由 openSessions.get 早退跳过重复清扫。
 ```
 
 ```ts
-// apps/desktop/electron/main/ipc.ts sparkii:openChatSession dead 分支：
+// apps/desktop/electron/main/ipc.ts sparkii:openChatSession live 分支与 dead 分支：
+// live 分支在 Promise.all(get_session_entries/get_state) 前 await 一次（按打开路径而不是每轮 prompt）：
+    await scrubSessionFileBeforeOpen((() => {
+      try { return rt.chatSessions.rawPiSessionFile(sessionId); } catch { return undefined; }
+    })(), sessionId);
+
+// dead 分支：
     if (!file) return dead([]);
     await scrubSessionFileBeforeOpen(file, sessionId);
     try {
@@ -3559,7 +4173,7 @@ import { scrubKnowledgeSessionFile, scrubSessionFileBestEffort } from './knowled
 - [ ] **Step 4: 运行迁移与打开测试确认通过**
 
 Run: `pnpm vitest run apps/desktop/test/knowledge-scrub.test.ts packages/agent-host/test/knowledge-redaction.test.ts apps/desktop/test/ipc.test.ts packages/agent-host/test/session-catalog.test.ts`
-Expected: PASS；31 天 TTL、30 天内保留、write/edit 引用化、旧审批移除、未知/半行保留、失败不抛并写 error-store、并发锁串行、openChatSession 读前清扫。
+Expected: PASS；31 天 TTL、30 天内保留、write/edit 引用化、旧审批移除、未知/半行保留、序列化失败只落 serialize-error 并登记 error-store、失败不抛、并发锁串行、ensureOpenSessionOwned 在 `pool.acquire` 前清扫且不重复清扫活跃会话、openChatSession 读前清扫。
 
 - [ ] **Step 5: 提交**
 
@@ -3610,7 +4224,8 @@ function jsonl(entries: unknown[]): string {
 describe('P2 acceptance', () => {
   it('P2-A1/A2/A7: migrates/reopens write/edit/TTL bash/truncated read without content, cards non-empty, next-turn context valid', () => {
     const writeBody = 'WRITE_BODY_SECRET\nline2';
-    const readHuge = 'READ_SECRET_'.repeat(20_000);
+    // 必须超过 256KiB（UTF-8 字节）才能触达截断路径。
+    const readHuge = 'READ_SECRET_'.repeat(Math.ceil(SESSION_TOOL_RESULT_MAX_BYTES / 12) + 10);
     const raw = jsonl([
       { type: 'session', version: 3, id: 'p2', timestamp: new Date(FRESH).toISOString(), cwd: 'C:/ws' },
       { type: 'custom', id: 'approval', customType: 'approval_required', data: {} },
@@ -3631,8 +4246,8 @@ describe('P2 acceptance', () => {
     }
     expect(scrubbed.text).toContain('ttl-expired');
     expect(scrubbed.text).toContain('[truncated: totalBytes=');
-    expect(readHuge.length).toBeGreaterThan(SESSION_TOOL_RESULT_MAX_BYTES);
-    // 二次清扫幂等
+    expect(Buffer.byteLength(readHuge, 'utf8')).toBeGreaterThan(SESSION_TOOL_RESULT_MAX_BYTES);
+    // 二次清扫幂等（write/edit toolResult 已是元数据形状时不得再改写）
     expect(scrubKnowledgeSessionText(scrubbed.text, NOW).changed).toBe(false);
 
     const entries = scrubbed.text.trim().split('\n').map((line) => JSON.parse(line));
@@ -3715,12 +4330,32 @@ describe('P2 acceptance', () => {
     expect(JSON.stringify(scrubbed.text)).not.toContain('BODY');
   });
 
+  it('P2-A4/B13: malformed write/edit arguments become serialize-error markers without raw body', () => {
+    const raw = jsonl([
+      { type: 'message', id: 'm1', timestamp: new Date(FRESH).toISOString(), message: { role: 'assistant', content: [
+        { type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.txt', content: { leak: 'MALFORMED_WRITE_BODY' } } },
+        { type: 'toolCall', id: 'c2', name: 'edit', arguments: { path: 'a.txt', edits: 'BAD_EDIT_SHAPE' } },
+      ] } },
+    ]);
+    const errors: Array<{ code: string }> = [];
+    const scrubbed = scrubKnowledgeSessionText(raw, NOW, (error) => errors.push(error));
+    expect(scrubbed.changed).toBe(true);
+    expect(scrubbed.text).not.toContain('MALFORMED_WRITE_BODY');
+    expect(scrubbed.text).not.toContain('BAD_EDIT_SHAPE');
+    expect(scrubbed.text).toContain('"redacted":"serialize-error"');
+    expect(errors.length).toBeGreaterThanOrEqual(2);
+    expect(scrubKnowledgeSessionText(scrubbed.text, NOW).changed).toBe(false);
+  });
+
   it('P2-A5/A6: hook contract registers only context/tool_execution_end and no approval gate hooks', () => {
     const source = readFileSync(new URL('../../../packages/agent-host/src/pi-sdk-runtime.ts', import.meta.url), 'utf8');
     expect(source).toContain('pi.on("context"');
     expect(source).toContain('pi.on("tool_execution_end"');
     expect(source).not.toContain('pi.on("tool_call"');
     expect(source).not.toContain('pi.on("tool_result"');
+    const ipcSource = readFileSync(new URL('../electron/main/ipc.ts', import.meta.url), 'utf8');
+    expect(ipcSource).toContain('onContentPolicyError');
+    expect(ipcSource).toContain("source: 'session-content-policy'");
   });
 });
 ```
@@ -3749,8 +4384,8 @@ git commit -m "test(session): lock P2 content policy and replay acceptance asser
 
 ## 自查与交付检查（实施完成后执行）
 
-- [ ] **Spec coverage**：P1-A1/A1b/A2/A3/A4/A5/A6/A7/A8 与 P2-A1..A7 均映射到上表任务与测试文件；§4.1 事件矩阵、§4.2 内容策略/TTL/回放/compaction、§4.3 迁移/归档/旧配置兼容、§6 失败模式、§8 已知风险（旧归档不重写、归档无上限、旧 ontology query 在主库迁移）均在 Task 1/2/13 与测试中覆盖。
+- [ ] **Spec coverage**：P1-A1/A1b/A2/A3/A4/A5/A6/A7/A8 与 P2-A1..A7 均映射到上表任务与测试文件；§4.1 事件矩阵、§4.2 内容策略/TTL/回放/compaction、§4.3 迁移/归档/旧配置兼容、§6 失败模式（含序列化 `serialize-error` 标记 + onError/error-store + 不落原始 content/edits）、§8 已知风险（旧归档不重写、归档无上限、旧 ontology query 在主库迁移）均在 Task 1/2/9/10/12/13 与测试中覆盖。
 - [ ] **Placeholder scan**：全文无 `TBD`/`TODO`/`implement later`/`fill in details`/无代码步骤；每条实施步骤含真实代码/命令/期望。
-- [ ] **Type consistency**：`AuditEvent.risk/scope`、`ensureAuditV2Columns`、`ProposalAuditMode`/`isBusinessAuditedProposal`、`SessionContentPolicyResult`/`redactSessionEntryForPersistence`/`normalizeHistoryMessagesForProvider`、`ToolAnnotations`/`withToolAnnotations`、`unaccountedToolAuditEvent`、`scrubSessionFileBestEffort` 在跨任务引用中名称与签名一致。
+- [ ] **Type consistency**：`AuditEvent.risk/scope`、`ensureAuditV2Columns`、`ConnectorAuditMode`/`isBusinessAuditedProposal`、`SessionContentPolicyError`/`SessionContentPolicyResult`/`redactSessionEntryForPersistence`/`normalizeHistoryMessagesForProvider`、`ToolAnnotations`/`withToolAnnotations`、`unaccountedToolAuditEvent`/`handleToolExecutionEnd`、`scrubSessionFileBestEffort`/`onPolicyError`、`contentPolicyErrorEnvelope`/`onContentPolicyError` 在跨任务引用中名称与签名一致。
 - [ ] **PR**：仅新增本计划文件；docs-only PR 标题 `docs: P1+P2 implementation plan for approval & audit redesign`，base `main`，不 merge/rebase。
 
