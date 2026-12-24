@@ -7522,7 +7522,8 @@ describe('host shell IPC', () => {
       command: 'node --version',
     }));
     expect(executionOrder).toEqual(['ensure-workspace', 'shell-run']);
-    expect(auditEvents).toContainEqual(expect.objectContaining({ action: 'action.executed' }));
+    expect(auditEvents).toContainEqual(expect.objectContaining({ action: 'action.allowed', ruleId: 'shell.safe-command' }));
+    expect(auditEvents.some((event) => event.action === 'action.executed')).toBe(false);
     expect(JSON.stringify(result)).not.toMatch(/沙箱|sandbox/);
   });
 });
@@ -9281,7 +9282,7 @@ describe('approval execution canonical race regressions', () => {
       } else {
         const append = h.audit.append.getMockImplementation()!;
         h.audit.append.mockImplementation(async (event: any) => {
-          if (event.action === 'action.allowed') {
+          if (event.action === 'action.approved') {
             paused = true;
             await release.promise;
           }
@@ -9320,6 +9321,7 @@ describe('approval execution canonical race regressions', () => {
       const result = await routing;
       expect(result).toMatchObject({ status: 'denied', error: { code: 'APPROVAL_INVALIDATED' } });
       expect(h.workspaceHandler).not.toHaveBeenCalled();
+      expect(h.audit.append.mock.calls.some(([event]) => event.action === 'action.allowed')).toBe(false);
     },
   );
 });
