@@ -64,6 +64,37 @@ export const CHAT_OPEN_STORAGE_KEY = 'radar:chatOpen';
 function readChatOpen(): boolean {
   try { return localStorage.getItem(CHAT_OPEN_STORAGE_KEY) === 'open'; } catch { return false; }
 }
+/** Read-403 code from renderer errors or coordinator results; preserves ACCESS_DISABLED over FORBIDDEN. */
+function forbiddenReadCodeOf(reason: unknown): 'FORBIDDEN' | 'ACCESS_DISABLED' | undefined {
+  const source = reason && typeof reason === 'object' ? reason as { code?: unknown; status?: unknown } : null;
+  const raw = source ? String(source.code ?? '') : '';
+  const upper = raw.toUpperCase();
+  const status = source?.status;
+  if (upper === 'ACCESS_DISABLED' || upper === 'PLATFORM_ACCESS_DISABLED') return 'ACCESS_DISABLED';
+  if (upper === 'FORBIDDEN' || status === 403) return 'FORBIDDEN';
+  return undefined;
+}
+/** Human copy for coordinator/lifecycle sync failures; never surfaces raw status/code enums. */
+function syncFailureCopy(code: string | undefined, status: string, message?: string): string {
+  const rawCode = (code ?? '').trim();
+  const lowerCode = rawCode.toLowerCase();
+  const enumStatuses = new Set(['synced', 'offline_stale', 'rebuilding', 'forbidden', 'auth_required', 'legacy', 'capability_unknown', 'identity_unconfirmed', 'rate_limited', 'validation_error', 'unavailable']);
+  const usableCode = rawCode && !enumStatuses.has(lowerCode) && lowerCode !== status.toLowerCase() ? rawCode : '';
+  if (usableCode) {
+    try {
+      const copy = describeError(new TenderRadarError(usableCode as never, ''));
+      if (copy && !copy.startsWith('未知错误')) return copy;
+    } catch { /* fall through to status copy */ }
+  }
+  const human = message?.trim();
+  if (human && !/^[A-Z0-9_]+$/.test(human) && !enumStatuses.has(human.toLowerCase())) return human;
+  if (status === 'offline_stale' || status === 'unavailable') return '平台服务暂时不可用，请稍后重试。';
+  if (status === 'rebuilding') return '本地缓存正在重建，请稍后重试。';
+  if (status === 'rate_limited') return '操作太频繁了，请稍后重试。';
+  if (status === 'validation_error') return '同步数据校验失败，请稍后重试。';
+  if (status === 'identity_unconfirmed') return '当前账号尚未确认，请联网后重试。';
+  return '同步失败，请稍后重试。';
+}
 /** 卡片两行头部的断点：按卡片自己的宽度算，不按窗口（见 radar.css 顶部注释）。 */
 const CHAT_TWO_ROW_MIN_WIDTH = 520;
 export interface TenderRadarSurfaceProps extends AgentSurfaceProps { radarApi?: RadarApi; personalStore?: PersonalStore; /** Test/ops overrides for the task subscription supervisor timers. */ analysisOptions?: AnalysisSupervisorTiming }
@@ -402,6 +433,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     }
   }, [lifecycleEnabled, filters.archiveState]);
   const applyForbiddenUiState = useCallback((code?: string, notifyMain = true) => {
+    const normalizedCode = forbiddenReadCodeOf({ code }) ?? (code ? 'FORBIDDEN' : undefined);
     // §3.5/§4.2 read-403: clear every team-scoped renderer derivative; local manual rows stay.
     setItems(storeRef.current.snapshot().manual);
     setSearchItems([]);
@@ -420,14 +452,15 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     setForbiddenImported(null);
     setDetailForbidden(true);
     setFilters((current) => ({ ...DEFAULT_FILTERS, scope: current.scope, sort: current.sort, archiveState: 'active' }));
-    if (notifyMain) void invokeLocalAction('radar.lifecycle.forbidden', code ? { code } : {});
+    if (notifyMain) void invokeLocalAction('radar.lifecycle.forbidden', normalizedCode ? { code: normalizedCode } : {});
   }, [invokeLocalAction]);
   useEffect(() => {
     const api = sparkii() as { on?: (channel: string, listener: (payload: unknown) => void) => () => void };
     const off = api.on?.('radar-cache-changed', (payload) => {
       if (!mounted.current) return;
       const event = payload && typeof payload === 'object' ? payload as {
-        reason?: string; tenderId?: string; removedReason?: string; code?: string;
+        reason?: string; tenderId?: string; removedReason?: string; code?: string; errorCode?: string;
+        status?: string; sync?: { status?: string; errorCode?: string | null };
       } : {};
       if (event.reason === 'tender-removed' && typeof event.tenderId === 'string') {
         const id = event.tenderId;
@@ -469,7 +502,11 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
           });
         }
       } else if (event.reason === 'forbidden') {
-        applyForbiddenUiState(event.code, false);
+        applyForbiddenUiState(event.code ?? event.errorCode, false);
+      } else if (event.reason === 'permission-revoked') {
+        applyForbiddenUiState(event.errorCode ?? event.code, false);
+      } else if (event.reason === 'sync-status' && (event.status === 'forbidden' || event.sync?.status === 'forbidden')) {
+        applyForbiddenUiState(event.errorCode ?? event.sync?.errorCode ?? event.code, false);
       } else if (event.reason === 'account-changed') {
         setRemovedRows([]); setRemovedRowIds({}); setDetailForbidden(false); setDetailRemoved(null);
         setSearchItems([]); setSearchError(null); setCapability(null);
@@ -791,24 +828,47 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
             const err = synced && typeof synced.error === 'object' ? synced.error : { message: typeof synced?.error === 'string' ? synced.error : '同步失败' };
             const code = String((err as { code?: unknown }).code ?? '');
             const message = (err as { message?: string }).message;
-            if (code === 'FORBIDDEN' || code === 'ACCESS_DISABLED') syncFailure = { kind: 'forbidden', code };
+            const forbidden = forbiddenReadCodeOf({ code });
+            if (forbidden) syncFailure = { kind: 'forbidden', code: forbidden };
             else if (code === 'AUTHENTICATION_REQUIRED' || code === 'PLATFORM_SESSION_EXPIRED') syncFailure = { kind: 'auth', code };
-            else syncFailure = { kind: 'offline', code, ...(message ? { message } : {}) };
+            else syncFailure = { kind: 'offline', code, message: syncFailureCopy(code, '', message) };
           } else {
-            const payload = synced.data as { ok?: boolean; status?: string; error?: { code?: string; message?: string }; skipped?: boolean; reason?: string } | undefined;
-            if (payload?.skipped) {
-              // N7: capability race (sync skipped legacy/unknown/delta-disabled) -> fall back to old list path.
+            const payload = synced.data as {
+              ok?: boolean; status?: string; error?: { code?: string; message?: string };
+              errorCode?: string | null; statusView?: { status?: string; errorCode?: string | null };
+              skipped?: boolean | string; reason?: string;
+            } | undefined;
+            const skippedRaw = payload?.skipped;
+            const skipReason = typeof skippedRaw === 'string' ? skippedRaw.toLowerCase() : (skippedRaw === true ? String(payload?.reason ?? '').toLowerCase() : '');
+            const status = String(payload?.status ?? payload?.statusView?.status ?? '');
+            const rawCode = String(payload?.errorCode ?? payload?.statusView?.errorCode ?? payload?.error?.code ?? '');
+            const code = rawCode.toUpperCase().includes('ACCESS_DISABLED') ? 'ACCESS_DISABLED' : rawCode === 'PLATFORM_ACCESS_DISABLED' ? 'ACCESS_DISABLED' : rawCode;
+            const message = payload?.error?.message;
+            const fallbackReasons = new Set(['legacy', 'capability-unknown', 'capability_unknown', 'delta-disabled', 'delta_disabled', 'local']);
+            const capabilitySkip = skippedRaw === true
+              ? !skipReason || fallbackReasons.has(skipReason)
+              : fallbackReasons.has(skipReason);
+            if (capabilitySkip) {
+              // N7: capability race (sync skipped legacy/unknown/delta-disabled/local) -> fall back to old list path.
               fallbackToList = true;
-            } else if (payload && payload.ok === false) {
-              const status = payload.status ?? '';
-              const code = payload.error?.code ?? status;
-              if (status === 'forbidden' || code === 'FORBIDDEN' || code === 'ACCESS_DISABLED') syncFailure = { kind: 'forbidden', code };
-              else if (status === 'auth_required' || code === 'AUTHENTICATION_REQUIRED' || code === 'PLATFORM_SESSION_EXPIRED') syncFailure = { kind: 'auth', code };
-              else syncFailure = { kind: 'offline', code, ...(payload.error?.message ? { message: payload.error.message } : {}) };
+            } else if (payload && (payload.ok === false || skippedRaw)) {
+              const forbidden = forbiddenReadCodeOf({ code, status: status === 'forbidden' || skipReason === 'forbidden' ? 403 : undefined });
+              if (status === 'forbidden' || skipReason === 'forbidden' || code === 'FORBIDDEN' || code === 'ACCESS_DISABLED') {
+                syncFailure = { kind: 'forbidden', code: forbidden ?? (code === 'ACCESS_DISABLED' ? 'ACCESS_DISABLED' : 'FORBIDDEN') };
+              } else if (status === 'auth_required' || skipReason === 'auth_required' || code === 'AUTHENTICATION_REQUIRED' || code === 'PLATFORM_SESSION_EXPIRED') {
+                syncFailure = { kind: 'auth', code };
+              } else if (status === 'capability_unknown' || status === 'legacy') {
+                fallbackToList = true;
+              } else if (skipReason === 'fresh' || skipReason === 'cooldown' || skipReason === 'hidden' || skipReason === 'aborted') {
+                // No sync failure: reuse the main-process snapshot without marking offline or falling back.
+                syncFailure = null;
+              } else {
+                syncFailure = { kind: 'offline', code, message: syncFailureCopy(code, status || 'offline_stale', message) };
+              }
             }
           }
         } catch (reason) {
-          syncFailure = { kind: 'offline', code: 'TRANSPORT_ERROR', message: describeError(reason) };
+          syncFailure = { kind: 'offline', code: 'TRANSPORT_ERROR', message: syncFailureCopy('TRANSPORT_ERROR', 'offline_stale', describeError(reason)) };
         }
         if (!fallbackToList) {
           if (stale()) return;
@@ -837,7 +897,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
             setError('平台登录已失效，请重新登录');
             setOffline(false);
           } else if (syncFailure) {
-            setError(`无法连接招标雷达：${syncFailure.message ?? syncFailure.code ?? '同步失败'}`);
+            setError(`无法连接招标雷达：${syncFailure.message ?? syncFailureCopy(syncFailure.code, 'offline_stale')}`);
             setOffline(true);
           } else {
             setError(null); setOffline(false);
@@ -1544,6 +1604,13 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       }
     } catch (reason) {
       if (accountGen !== storeRef.current.accountGeneration() || epoch !== selectionEpochRef.current) return;
+      const forbidden = forbiddenReadCodeOf(reason);
+      if (forbidden) {
+        // R2 BLOCK 3: refreshConflictLatest is a read GET too; 403 must enter the same global
+        // forbidden cleanup, clear search/selection/conflict and notify main once.
+        applyForbiddenUiState(forbidden);
+        return;
+      }
       if (reason instanceof TenderRadarError && (reason.code === 'NOT_FOUND' || reason.code === 'TENDER_DELETED')) {
         removeItemById(tenderId);
         setConflict((prev) => prev ? { ...prev, code: 'TENDER_DELETED', deleted: true } : prev);

@@ -343,12 +343,20 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
       if (action === 'radar.lifecycle.forbidden') {
         // Read GET 403/ACCESS_DISABLED (design §3.5): clear metadata/token via the shared idempotent
         // cleanup and run the bytes-first attachment cleanup protocol; login ticket stays intact.
+        // Coordinator/hub forbidden paths may already have done this: do not clear twice or bump
+        // generation again, and preserve the first/original error code (ACCESS_DISABLED).
         const rawCode = typeof args.code === 'string' && args.code.trim() ? args.code.trim().slice(0, 64) : undefined;
-        const code = rawCode === 'ACCESS_DISABLED' || rawCode === 'PLATFORM_ACCESS_DISABLED' ? 'ACCESS_DISABLED' : rawCode ? 'FORBIDDEN' : 'FORBIDDEN';
+        const upper = rawCode?.toUpperCase();
+        const code = upper === 'ACCESS_DISABLED' || upper === 'PLATFORM_ACCESS_DISABLED' ? 'ACCESS_DISABLED' : 'FORBIDDEN';
+        const alreadyCleared = rt.radarLifecycle.isReadForbiddenStateCleared(accountKey);
         rt.radarLifecycle.ensureMetadataCleared(accountKey, code);
-        const outcome = await rt.radarLifecycle.cleanupAccountAttachments(accountKey, 'forbidden');
-        rt.radarLifecycle.emitCacheChanged({ reason: 'forbidden', code });
-        return { ok: true, data: { forbidden: true, cleared: true, cleanupFailed: outcome.ok === false } };
+        // Only retry cleanup when cleanup was not completed yet or failed index rows remain.
+        const needsCleanup = !alreadyCleared || rt.radarLifecycle.hasAccountAttachmentIndex(accountKey);
+        const outcome = needsCleanup
+          ? await rt.radarLifecycle.cleanupAccountAttachments(accountKey, 'forbidden')
+          : { ok: true };
+        if (!alreadyCleared) rt.radarLifecycle.emitCacheChanged({ reason: 'forbidden', code });
+        return { ok: true, data: { forbidden: true, cleared: true, cleanupFailed: outcome.ok === false, ...(alreadyCleared ? { skipped: true } : {}) } };
       }
       if (action === 'radar.lifecycle.tender.get') {
         if (!safeLocalId(args.id)) return fail('INVALID_ARGS', 'invalid tender id');

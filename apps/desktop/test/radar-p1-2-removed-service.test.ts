@@ -9,6 +9,8 @@ import { ExternalServiceHub } from '../electron/main/external-service.js';
 import { registerTenderRadarExternalService } from '../electron/main/external-service-registration.js';
 import { handleRadarReadForbidden } from '../electron/main/external-service-registry.js';
 import { RadarLifecycleService } from '../electron/main/radar-lifecycle-service.js';
+import { RadarSyncCoordinator } from '../electron/main/radar-sync-coordinator.js';
+import { RadarCapabilityProbe } from '../electron/main/radar-capability-probe.js';
 import type { RadarAccountResolution } from '../electron/main/tender-radar-account.js';
 import type { Runtime } from '../electron/main/runtime.js';
 
@@ -49,24 +51,34 @@ describe('P1-2 B4/B5 removed tombstones, detail 404 shared delete path and read-
       sizeBytes: 1, downloadedAt: 1, lastAccessAt: 1, superseded: 0, archivedOwner: 0,
     });
     // 404 is ambiguous -> neutral reason 'unknown', never a false 'deleted' assertion.
+    // Non-delete reasons keep the cached row/annotations/attachment index (§3.4).
     const recorded = await service.recordRemovedFromDetail('user-A', 'T-1', 'unknown');
     expect(recorded).toMatchObject({ recorded: true, reason: 'unknown' });
     expect(service.listRemoved('user-A')).toMatchObject([{ id: 'T-1', reason: 'unknown', revision: 6, lastTitle: '待下线商机', acknowledged: 0 }]);
-    expect(service.getTender('user-A', 'T-1')).toBeUndefined();
-    expect(service.listAnnotations('user-A', 'T-1')).toEqual([]);
-    expect(service.listAttachmentIndex('user-A', 'T-1')).toEqual([]);
-    expect(events).toEqual(expect.arrayContaining([expect.objectContaining({ reason: 'tender-removed', tenderId: 'T-1', removedReason: 'unknown' })]));
-    // Stale same-revision (r5) item cannot revive the row or erase the r6 tombstone.
+    expect(service.getTender('user-A', 'T-1')).toMatchObject({ id: 'T-1', hidden: 1, hiddenReason: 'unknown', revision: 5 });
+    expect(service.listAnnotations('user-A', 'T-1')).toHaveLength(1);
+    expect(service.listAttachmentIndex('user-A', 'T-1')).toHaveLength(1);
+    expect(events).toEqual(expect.arrayContaining([expect.objectContaining({ reason: 'tender-removed', tenderId: 'T-1', removedReason: 'unknown', deleted: false })]));
+    // Stale same-revision (r5) item cannot revive the hidden row or erase the r6 tombstone.
     service.upsertTenderFromList('user-A', { id: 'T-1', revision: 5, title: 'stale-revive', archiveState: 'active' });
-    expect(service.getTender('user-A', 'T-1')).toBeUndefined();
+    expect(service.getTender('user-A', 'T-1')).toMatchObject({ hidden: 1, hiddenReason: 'unknown' });
     expect(service.listRemoved('user-A')[0]).toMatchObject({ reason: 'unknown', revision: 6 });
 
-    // Existing higher-priority excluded tombstone is preserved and never overwritten by a 404/deleted call.
+    // Existing higher-priority excluded tombstone is preserved, but a cached row still gets the
+    // shared delete cleanup (row/annotations/attachment index removed, revision advances).
     service.upsertTenderFromList('user-A', { id: 'T-EX', revision: 3, title: '已排除商机', archiveState: 'active' });
+    service.upsertAnnotation('user-A', { id: 'N-EX', tenderId: 'T-EX', body: '排除批注', authorId: 'u', authorName: 'u', createdAt: 't', updatedAt: 't' });
+    service.upsertAttachmentIndex('user-A', {
+      tenderId: 'T-EX', attachmentId: 'ex1', attachmentsVersion: 0, path: 'p-ex', name: 'n', contentType: 'c',
+      sizeBytes: 1, downloadedAt: 1, lastAccessAt: 1, superseded: 0, archivedOwner: 0,
+    });
     expect(service.writeRemoved('user-A', { id: 'T-EX', reason: 'excluded', revision: 3 })).toBe(true);
     const repeated = await service.recordRemovedFromDetail('user-A', 'T-EX', 'deleted');
-    expect(repeated).toMatchObject({ recorded: false, reason: 'excluded', existing: true });
-    expect(service.listRemoved('user-A').find((row) => row.id === 'T-EX')).toMatchObject({ reason: 'excluded', revision: 3 });
+    expect(repeated).toMatchObject({ recorded: true, reason: 'excluded', existing: true });
+    expect(service.listRemoved('user-A').find((row) => row.id === 'T-EX')).toMatchObject({ reason: 'excluded', revision: 4 });
+    expect(service.getTender('user-A', 'T-EX')).toBeUndefined();
+    expect(service.listAnnotations('user-A', 'T-EX')).toEqual([]);
+    expect(service.listAttachmentIndex('user-A', 'T-EX')).toEqual([]);
 
     // Unknown id: no tombstone / no removed count, but orphan attachment cleanup still runs.
     service.upsertAttachmentIndex('user-A', {
@@ -124,6 +136,110 @@ describe('P1-2 B4/B5 removed tombstones, detail 404 shared delete path and read-
     expect(hook).toHaveBeenCalledTimes(2);
     expect(service.listAttachmentIndex('user-A', 'T-HOOK')).toEqual([]);
     service.close();
+  });
+
+  it('existing band_reject/archived/unknown tombstones keep row/annotations/attachment index on 404; upgrade to deleted still cleans', async () => {
+    const base = tempDir('radar-p1-2-removed-non-delete-');
+    const service = new RadarLifecycleService({ dataDir: base, now: () => 1000 });
+    const cleanupHook = vi.fn(async (accountKey: string, tenderId?: string) => {
+      if (tenderId) service.deleteTenderAttachmentIndex(accountKey, tenderId);
+      else service.deleteAccountAttachmentIndex(accountKey);
+      return { ok: true, failedCount: 0 };
+    });
+    service.setAttachmentCleanupHook(cleanupHook);
+    const events: Array<Record<string, unknown>> = [];
+    service.onCacheChanged((event) => events.push(event as unknown as Record<string, unknown>));
+
+    for (const reason of ['band_reject', 'archived', 'unknown'] as const) {
+      const id = `T-${reason}`;
+      service.upsertTenderFromList('user-A', {
+        id, revision: 5, title: `保留 ${reason}`, archiveState: reason === 'archived' ? 'archived' : 'active',
+      });
+      service.upsertAnnotation('user-A', { id: `N-${reason}`, tenderId: id, body: '保留批注', authorId: 'u', authorName: 'u', createdAt: 't', updatedAt: 't' });
+      service.upsertAttachmentIndex('user-A', {
+        tenderId: id, attachmentId: `a-${reason}`, attachmentsVersion: 0, path: `p-${reason}`, name: 'n', contentType: 'c',
+        sizeBytes: 1, downloadedAt: 1, lastAccessAt: 1, superseded: 0, archivedOwner: 0,
+      });
+      expect(service.writeRemoved('user-A', { id, reason, revision: 5 })).toBe(true);
+      const result = await service.recordRemovedFromDetail('user-A', id, 'unknown');
+      expect(result).toMatchObject({ reason, existing: true });
+      // Row, annotations and attachment index/bytes survive; cleanup hook never ran for non-delete reasons.
+      expect(service.getTender('user-A', id)).toMatchObject({ id, revision: 5 });
+      expect(service.listAnnotations('user-A', id)).toHaveLength(1);
+      expect(service.listAttachmentIndex('user-A', id)).toHaveLength(1);
+      expect(cleanupHook).not.toHaveBeenCalled();
+      expect(service.listRemoved('user-A').find((row) => row.id === id)).toMatchObject({ reason, revision: 6 });
+      expect(events).toEqual(expect.arrayContaining([expect.objectContaining({ reason: 'tender-removed', tenderId: id, removedReason: reason, deleted: false })]));
+    }
+
+    // A higher-priority deleted detail 404 on an existing band_reject row upgrades and cleans.
+    service.upsertTenderFromList('user-A', { id: 'T-UPGRADE', revision: 7, title: '升级删除', archiveState: 'active' });
+    service.upsertAnnotation('user-A', { id: 'N-UP', tenderId: 'T-UPGRADE', body: '将清理', authorId: 'u', authorName: 'u', createdAt: 't', updatedAt: 't' });
+    service.upsertAttachmentIndex('user-A', {
+      tenderId: 'T-UPGRADE', attachmentId: 'up1', attachmentsVersion: 0, path: 'p-up', name: 'n', contentType: 'c',
+      sizeBytes: 1, downloadedAt: 1, lastAccessAt: 1, superseded: 0, archivedOwner: 0,
+    });
+    expect(service.writeRemoved('user-A', { id: 'T-UPGRADE', reason: 'band_reject', revision: 7 })).toBe(true);
+    const upgraded = await service.recordRemovedFromDetail('user-A', 'T-UPGRADE', 'deleted');
+    expect(upgraded).toMatchObject({ recorded: true, reason: 'deleted', existing: true });
+    expect(service.getTender('user-A', 'T-UPGRADE')).toBeUndefined();
+    expect(service.listAnnotations('user-A', 'T-UPGRADE')).toEqual([]);
+    expect(service.listAttachmentIndex('user-A', 'T-UPGRADE')).toEqual([]);
+    expect(service.listRemoved('user-A').find((row) => row.id === 'T-UPGRADE')).toMatchObject({ reason: 'deleted', revision: 8 });
+    expect(cleanupHook).toHaveBeenCalledWith('user-A', 'T-UPGRADE', 'deleted');
+    service.close();
+  });
+
+  it('coordinator forbidden broadcast + local forbidden action are idempotent: ACCESS_DISABLED kept, generation unchanged, no second cleanup', async () => {
+    const base = tempDir('radar-p1-2-forbidden-idempotent-');
+    const audit = { append: vi.fn(async (event: Record<string, unknown>) => ({ ...event, id: 'audit', ts: 1 })) } as unknown as AuditStore;
+    const storage = safeStorage();
+    const agentData = new AgentDataService({ dataDir: base, audit, storage });
+    const sessions = new AgentDataSessionRegistry();
+    sessions.register('session-1', 'user-1');
+    const resolution: RadarAccountResolution = { state: 'confirmed', accountKey: 'user-A' };
+    const platform = { resolveAccount: () => resolution, knowledgeConnection: () => null };
+    const lifecycle = new RadarLifecycleService({ dataDir: base, resolveAccount: () => resolution });
+    const events: Array<Record<string, unknown>> = [];
+    lifecycle.onCacheChanged((event) => events.push(event as unknown as Record<string, unknown>));
+    const cleanupHook = vi.fn(async (accountKey: string, tenderId?: string) => {
+      if (tenderId) lifecycle.deleteTenderAttachmentIndex(accountKey, tenderId);
+      else lifecycle.deleteAccountAttachmentIndex(accountKey);
+      return { ok: true, failedCount: 0 };
+    });
+    lifecycle.setAttachmentCleanupHook(cleanupHook);
+    const runtime = {
+      dataDir: base, audit, subject: { userId: 'user-1' }, agentData, agentDataSessions: sessions,
+      chatSessions: new Map(), executor: { register: vi.fn() }, platform, radarLifecycle: lifecycle,
+    } as unknown as Runtime;
+    const hub = new ExternalServiceHub({
+      dataDir: base, audit, safeStorage: storage, fetchImpl: vi.fn(async () => json({ code: 404 }, 404)) as unknown as typeof fetch,
+    });
+    registerTenderRadarExternalService(hub, runtime);
+    lifecycle.ensureSyncState('user-A');
+    lifecycle.upsertTenderFromList('user-A', { id: 'T-1', revision: 3, title: '缓存', archiveState: 'active' });
+    lifecycle.upsertAttachmentIndex('user-A', {
+      tenderId: 'T-1', attachmentId: 'a1', attachmentsVersion: 0, path: 'p', name: 'n', contentType: 'c',
+      sizeBytes: 1, downloadedAt: 1, lastAccessAt: 1, superseded: 0, archivedOwner: 0,
+    });
+    lifecycle.commitSyncToken('user-A', 'tok-before', { full: true });
+    const generationBefore = lifecycle.getSyncState('user-A')?.generation;
+    const coordinator = new RadarSyncCoordinator({
+      lifecycle, capabilities: new RadarCapabilityProbe({}), resolveAccount: () => resolution,
+      request: async () => ({ ok: false, error: { code: 'FORBIDDEN' } }),
+    });
+    await coordinator.handleReadForbidden('user-A', 'ACCESS_DISABLED');
+    expect(lifecycle.getSyncState('user-A')).toMatchObject({ syncToken: null, rebuilding: 0, lastErrorCode: 'ACCESS_DISABLED', generation: generationBefore });
+    expect(events).toEqual(expect.arrayContaining([expect.objectContaining({ reason: 'forbidden', code: 'ACCESS_DISABLED' })]));
+    const forbiddenEventsBefore = events.filter((event) => event.reason === 'forbidden').length;
+
+    const forbidden = await hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.forbidden', { code: 'FORBIDDEN' });
+    expect(forbidden).toMatchObject({ ok: true, data: { forbidden: true, cleared: true, skipped: true } });
+    // Original code preserved, generation not advanced, cleanup hook not called a second time.
+    expect(lifecycle.getSyncState('user-A')).toMatchObject({ syncToken: null, rebuilding: 0, lastErrorCode: 'ACCESS_DISABLED', generation: generationBefore });
+    expect(events.filter((event) => event.reason === 'forbidden')).toHaveLength(forbiddenEventsBefore);
+    expect(cleanupHook).not.toHaveBeenCalled();
+    lifecycle.close();
   });
 
   it('local actions expose removed.list/record/ack and forbidden cleanup with original error code preservation', async () => {

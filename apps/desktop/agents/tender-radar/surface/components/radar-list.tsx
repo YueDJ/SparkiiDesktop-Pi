@@ -55,6 +55,13 @@ function removedRowNote(reason: string): string {
   if (reason === 'unarchived') return '已恢复活跃';
   return '平台不可见 · 不可再操作';
 }
+function removedStatusText(reason: string): string {
+  if (reason === 'deleted') return '已删除';
+  if (reason === 'archived') return '已归档';
+  if (reason === 'unarchived') return '活跃';
+  if (reason === 'band_reject') return '已移出列表';
+  return '不可见';
+}
 function removedTitle(row: RemovedRow): string {
   const title = row.lastTitle?.trim();
   return title || `未知商机（${row.id.slice(0, 8)}）`;
@@ -99,7 +106,7 @@ function TenderRow({ item, onOpen, measure, selected, imported, onOpenImported, 
     <td>{item.category}</td>
     <td className="budget-col">{money(isPrivate(item) ? item.budget : item.budget?.amount)}</td>
     <td><span className={left !== null && left <= 7 && left >= 0 ? 'urgent-text' : ''}>{item.deadline?.slice(5) ?? '待确认'}</span>{left !== null ? <small className="deadline-days">{left < 0 ? '已截止' : `${left} 天`}</small> : null}</td>
-    <td>{disabled ? <span className="status-pill">已删除</span> : isPrivate(item) ? <><span className={`status-pill ${item.status === 'following' ? 'ok' : ''}`}>{statusNames[item.status ?? 'new']}</span><span className="badge purple" title="本地状态"><Icon name="lock" size={10} /></span></> : <span className={`status-pill ${item.followUp?.status === 'following' ? 'ok' : ''}`}>{statusNames[item.followUp?.status ?? 'new']}</span>}</td>
+    <td>{disabled ? <span className="status-pill" data-testid={`row-removed-status-${item.id}`}>{removedStatusText(removed ?? 'deleted')}</span> : isPrivate(item) ? <><span className={`status-pill ${item.status === 'following' ? 'ok' : ''}`}>{statusNames[item.status ?? 'new']}</span><span className="badge purple" title="本地状态"><Icon name="lock" size={10} /></span></> : <span className={`status-pill ${item.followUp?.status === 'following' ? 'ok' : ''}`}>{statusNames[item.followUp?.status ?? 'new']}</span>}</td>
     <td className="row-actions">{!disabled && imported ? <button type="button" className="row-imported" data-testid={`row-imported-${item.id}`} title={imported.projectName ? `打开已导入的标书项目：${imported.projectName}` : '打开已导入的标书项目'} onClick={(event) => { event.stopPropagation(); onOpenImported?.(item, imported); }}>已导入标书 · 打开</button> : null}{disabled ? null : <button className="icon-btn" aria-label={`查看 ${item.title}`} onClick={(event) => { event.stopPropagation(); onOpen(item); }}><Icon name="arrow" /></button>}</td>
   </tr>;
 }

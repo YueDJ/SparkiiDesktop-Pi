@@ -734,6 +734,9 @@ export class RadarSyncCoordinator {
       }
     }
     this.lifecycle.revokeAccountReadPermission(accountKey, code, { now: this.scheduler.now() });
+    // Broadcast the unified forbidden transition so production coordinator paths wake the same
+    // renderer cleanup listener as hub handleRadarReadForbidden (design §3.5 / review R2 BLOCK 3).
+    this.lifecycle.emitCacheChanged({ reason: 'forbidden', code });
   }
 
   /** 401: status auth_required, never auto-retry, keep cache rows/token. */
