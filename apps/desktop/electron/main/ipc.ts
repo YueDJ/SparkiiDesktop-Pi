@@ -3198,6 +3198,21 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     return match?.[1];
   };
 
+  /** 仅识别合同审核会话专属 metadata（不误伤普通/其他 agent 的磁盘孤儿会话）。 */
+  const hasContractSessionMetadata = (file: string | undefined | null): boolean => {
+    if (!file) return false;
+    try {
+      const entries = readPiSessionEntries(file) as unknown[];
+      return entries.some((entry) => {
+        if (!entry || typeof entry !== 'object') return false;
+        const customType = (entry as { customType?: unknown }).customType;
+        return typeof customType === 'string' && customType.startsWith('contract_');
+      });
+    } catch {
+      return false;
+    }
+  };
+
   ipcMain.handle('sparkii:openChatSession', async (event, sessionId: string) => {
     const preRec = rt.chatSessions.get(sessionId);
     if (preRec) await assertContractSessionVisible(sessionId, preRec.profileId);
@@ -3233,15 +3248,14 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       ?? (rec as { piSessionFile?: string | null }).piSessionFile
       ?? (rec as { path?: string }).path;
     // B3/R6：磁盘回退分支（会话不在 chat_sessions 表）也要在读取 entries 前校验 owner。
-    // profile 可能来自表记录、review meta/contract_owner 或自动工作区路径反推；无 owner 且非 local 拒绝。
+    // profile 可能来自表记录、review meta/contract_owner、合同专属 metadata 或自动工作区路径反推；
+    // 仅当可判定属于 contract-review 时才按 owner/fail-closed 校验（不误伤普通 agent 的用户自选工作区孤儿会话）。
     const diskOwner = await resolveContractSessionOwner(sessionId, file);
     const diskProfileId = stored?.profileId
       ?? (rec as { profileId?: string }).profileId
-      ?? (diskOwner ? 'contract-review' : inferContractProfileFromCwd((rec as { cwd?: string }).cwd));
-    // B3：磁盘回退（不在 chat_sessions 表）无法确认 profile 且无 owner 时，非 local 范围一律拒绝（不泄露）。
-    if (!diskProfileId && !diskOwner && contractScopeKeyNow() !== 'local') {
-      throw new Error('无权访问该会话');
-    }
+      ?? (diskOwner || hasContractSessionMetadata(file)
+        ? 'contract-review'
+        : inferContractProfileFromCwd((rec as { cwd?: string }).cwd));
     await assertContractSessionVisible(sessionId, diskProfileId, file);
     registerPrincipal(sessionId, event);
     const dead = (entries: unknown[]) => ({

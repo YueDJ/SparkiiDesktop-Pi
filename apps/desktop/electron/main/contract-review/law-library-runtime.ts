@@ -20,6 +20,8 @@ export function bundledLawPointer(): PinnedLawLibraryRef {
   return { ...cachedBundledPointer };
 }
 
+export const DEFAULT_LAW_LIBRARY_TIMEOUT_MS = 5000;
+
 export interface LawLibraryRuntimePlatform {
   knowledgeConnection(): { baseUrl: string; credential: string } | null;
   handleAuthFailure(reason: 'expired' | 'revoked'): void | Promise<void>;
@@ -70,7 +72,8 @@ export class ContractLawLibraryRuntime {
       ...(this.options.now ? { now: this.options.now } : {}),
       maxAttempts: this.options.maxAttempts ?? 1,
       ...(this.options.retryDelayMs !== undefined ? { retryDelayMs: this.options.retryDelayMs } : {}),
-      ...(this.options.timeoutMs !== undefined ? { timeoutMs: this.options.timeoutMs } : {}),
+      // N4a：默认 5000ms（旧 ipc 显式值）；可注入以便测试/调用方覆盖，避免网络挂起卡住审核。
+      timeoutMs: this.options.timeoutMs ?? DEFAULT_LAW_LIBRARY_TIMEOUT_MS,
       ...(this.options.sleep ? { sleep: this.options.sleep } : {}),
       onAuthFailure: (reason) => this.options.platform.handleAuthFailure(
         reason === 'revoked' ? 'revoked' : 'expired',

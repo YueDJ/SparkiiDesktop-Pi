@@ -433,6 +433,17 @@ export function deriveConfigNotice(state: ContractConfigViewState): ConfigNotice
     };
   }
   if (state.phase === 'access-disabled') {
+    // N5 回归：config-service 在 client_access_disabled 时保留 active/source=cache；
+    // 有缓存就显示继续使用缓存 vN，只有真正 builtin 才写通用内置清单。
+    if (cached) {
+      return {
+        tone: 'warn',
+        title: `企业配置暂不可用（权限未就绪）· 继续使用缓存 v${version}`,
+        detail: `当前账号暂时无法读取企业配置；登录状态与本机记录不受影响，继续使用本机缓存的企业配置 v${version}${state.active?.publishedAt ? `（${formatDateTime(state.active.publishedAt)} 发布）` : ''}，你仍然可以直接审核。`,
+        showRetry: false,
+        testId: 'contract-config-fallback',
+      };
+    }
     return {
       tone: 'warn',
       title: '企业配置暂不可用（权限未就绪）· 当前使用通用内置清单',
