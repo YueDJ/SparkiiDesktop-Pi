@@ -4,6 +4,7 @@ import { mkdirSync, readdirSync, existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assemble, type Runtime } from './runtime.js';import { registerIpc } from './ipc.js';
+import { startRadarNetworkRecovery } from './radar-network-recovery.js';
 import { KnowledgeScrubber } from './knowledge-scrub.js';
 import { installDocumentParseQuitHook } from './document-parse-quit.js';
 import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
@@ -341,7 +342,9 @@ app.whenReady().then(async () => {
       updateVisibility();
       void sync.notifyForeground({ visible: sync.isVisible() }).catch(() => undefined);
     });
-    win.on('closed', () => sync.dispose());
+    // Network offline→online edge recovery (Electron net has no online event; poll edge like update-bootstrap).
+    const networkRecovery = startRadarNetworkRecovery({ net, coordinator: sync });
+    win.on('closed', () => { networkRecovery.stop(); sync.dispose(); });
     updateVisibility();
     sync.startPeriodicTimer();
   }

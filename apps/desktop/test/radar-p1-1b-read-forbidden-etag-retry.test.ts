@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentDataService, AgentDataSessionRegistry } from '../electron/main/agent-data-service.js';
 import { ExternalServiceHub, type ExternalServiceDefinition } from '../electron/main/external-service.js';
 import { registerTenderRadarExternalService } from '../electron/main/external-service-registration.js';
+import { requestRadarAccountStillCurrent } from '../electron/main/external-service-registry.js';
+import { handleRadarAccountChange } from '../electron/main/tender-radar-account-change.js';
 import { RadarCapabilityProbe } from '../electron/main/radar-capability-probe.js';
 import { RadarLifecycleService } from '../electron/main/radar-lifecycle-service.js';
 import { RadarSyncCoordinator, type RadarSyncRequestResult } from '../electron/main/radar-sync-coordinator.js';
@@ -66,6 +68,7 @@ interface HubCall {
   path: string;
   headers: Headers;
   body: unknown;
+  signal?: AbortSignal;
 }
 
 function createHubFixture(options: { platformMode?: boolean } = {}) {
@@ -99,11 +102,13 @@ function createHubFixture(options: { platformMode?: boolean } = {}) {
       path: url.pathname,
       headers: new Headers(init?.headers),
       body: typeof rawBody === 'string' && rawBody ? JSON.parse(rawBody) : rawBody,
+      ...(init?.signal ? { signal: init.signal } : {}),
     };
     calls.push(call);
     return respond(call);
   }) as unknown as typeof fetch;
-  const onPlatformAuthFailure = vi.fn();
+  let platformTicket: string | null = FIXTURE_TOKEN;
+  const onPlatformAuthFailure = vi.fn(() => { platformTicket = null; });
   const onPlatformAccessDisabled = vi.fn();
   const hub = new ExternalServiceHub({
     dataDir: base,
@@ -111,7 +116,7 @@ function createHubFixture(options: { platformMode?: boolean } = {}) {
     safeStorage: safeStorage(),
     fetchImpl,
     ...(options.platformMode ? {
-      platformTicket: () => FIXTURE_TOKEN,
+      platformTicket: () => platformTicket,
       platformRoute: () => true,
       platformManaged: () => true,
       platformBaseUrl: () => 'https://radar.example',
@@ -121,13 +126,15 @@ function createHubFixture(options: { platformMode?: boolean } = {}) {
     onPlatformAccessDisabled,
     radarLifecycle: () => lifecycle,
     radarAccount: () => resolution,
-    onRadarReadForbidden: async (code) => {
-      if (resolution.state !== 'confirmed') return;
-      await coordinator.handleReadForbidden(resolution.accountKey, code);
+    onRadarReadForbidden: async (code, requestAccountKey) => {
+      const currentKey = requestRadarAccountStillCurrent({ platform: { resolveAccount: () => resolution } } as unknown as Runtime, requestAccountKey);
+      if (!currentKey) return;
+      await coordinator.handleReadForbidden(currentKey, code);
     },
-    onRadarAuthRequired: () => {
-      if (resolution.state !== 'confirmed') return;
-      coordinator.handleAuthRequired(resolution.accountKey, 'AUTHENTICATION_REQUIRED');
+    onRadarAuthRequired: (requestAccountKey) => {
+      const currentKey = requestRadarAccountStillCurrent({ platform: { resolveAccount: () => resolution } } as unknown as Runtime, requestAccountKey);
+      if (!currentKey) return;
+      coordinator.handleAuthRequired(currentKey, 'AUTHENTICATION_REQUIRED');
     },
   });
   const definition: ExternalServiceDefinition = {
@@ -146,6 +153,8 @@ function createHubFixture(options: { platformMode?: boolean } = {}) {
     setRespond(next: (call: HubCall) => Response | Promise<Response>) { respond = next; },
     onPlatformAuthFailure,
     onPlatformAccessDisabled,
+    getPlatformTicket: () => platformTicket,
+    setPlatformTicket: (next: string | null) => { platformTicket = next; },
     async configure() {
       if (options.platformMode) return;
       expect(await hub.saveConfig(OWNER, 'tender-radar', {
@@ -193,8 +202,8 @@ describe('P1-1b read GET 403 whole-permission revocation vs write 403 (hub trans
     '/v1/tenders/T-1/annotations',
   ];
 
-  it('any /v1 read GET 403 FORBIDDEN clears metadata/index/bytes/token, records raw code, forbidden status, keeps login hooks untouched', async () => {
-    const h = createHubFixture();
+  it('any /v1 read GET 403 FORBIDDEN (platform ticket mode) clears metadata/index/bytes/token, records raw code, forbidden status, keeps login ticket untouched', async () => {
+    const h = createHubFixture({ platformMode: true });
     await h.configure();
     for (const path of readPaths) {
       await seedCache(h);
@@ -212,8 +221,9 @@ describe('P1-1b read GET 403 whole-permission revocation vs write 403 (hub trans
       expect(h.lifecycle.getSyncState('user-A'), path).toMatchObject({ syncToken: null, rebuilding: 0, lastErrorCode: 'FORBIDDEN' });
       expect(h.coordinator.getStatus(), path).toMatchObject({ status: 'forbidden', errorCode: 'FORBIDDEN' });
     }
-    // 403 read must never trigger ticket clearing (only 401 does).
+    // 403 read must never trigger ticket clearing (only 401 does); platform ticket stays present.
     expect(h.onPlatformAuthFailure).not.toHaveBeenCalled();
+    expect(h.getPlatformTicket()).toBe(FIXTURE_TOKEN);
     h.cleanup();
   });
 
@@ -231,11 +241,12 @@ describe('P1-1b read GET 403 whole-permission revocation vs write 403 (hub trans
     expect(await h.agentData.read('tender-radar', ATTACHMENT_BYTES_PATH, PRINCIPAL)).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
     expect(h.lifecycle.getSyncState('user-A')).toMatchObject({ syncToken: null, lastErrorCode: 'ACCESS_DISABLED' });
     expect(h.coordinator.getStatus()).toMatchObject({ status: 'forbidden', errorCode: 'ACCESS_DISABLED' });
+    expect(h.getPlatformTicket()).toBe(FIXTURE_TOKEN);
     h.cleanup();
   });
 
-  it('write 403 (FORBIDDEN/ACCESS_DISABLED) is action-level only: cache metadata, attachment bytes/index and token stay intact', async () => {
-    const h = createHubFixture();
+  it('write 403 (FORBIDDEN/ACCESS_DISABLED) is action-level only: cache metadata, attachment bytes/index, token and login ticket stay intact', async () => {
+    const h = createHubFixture({ platformMode: true });
     await h.configure();
     await seedCache(h);
     const tokenBefore = h.lifecycle.getSyncState('user-A')?.syncToken;
@@ -263,30 +274,27 @@ describe('P1-1b read GET 403 whole-permission revocation vs write 403 (hub trans
     expect(h.lifecycle.listTenders('user-A')).toHaveLength(2);
     expect(h.lifecycle.listAttachmentIndex('user-A')).toHaveLength(1);
     expect(h.lifecycle.getSyncState('user-A')).toMatchObject({ syncToken: tokenBefore, lastErrorCode: null });
+    expect(h.onPlatformAuthFailure).not.toHaveBeenCalled();
+    expect(h.getPlatformTicket()).toBe(FIXTURE_TOKEN);
     h.cleanup();
   });
 
-  it('401 keeps cache and token (status auth_required); sync GET uses exactly 1 HTTP and never auto-retries', async () => {
-    const h = createHubFixture();
-    await h.configure();
+  it('platform ticket 401 never auto-replays (exactly 1 HTTP), triggers auth_required + clears ticket once, and keeps cache/token/attachments', async () => {
+    const h = createHubFixture({ platformMode: true });
     await seedCache(h);
     h.setRespond(() => json({ error: { code: 'AUTHENTICATION_REQUIRED', message: 'login expired' } }, 401));
     const read = await h.hub.request(OWNER, 'tender-radar', { method: 'GET', path: '/v1/tenders/T-1' });
-    expect(read).toMatchObject({ ok: false, error: { code: 'AUTHENTICATION_REQUIRED', status: 401 } });
+    expect(read).toMatchObject({ ok: false, error: { code: 'PLATFORM_SESSION_EXPIRED', status: 401 } });
     expect(h.calls).toHaveLength(1);
+    expect(h.onPlatformAuthFailure).toHaveBeenCalledTimes(1);
+    expect(h.getPlatformTicket()).toBeNull();
     expect(h.lifecycle.listTenders('user-A')).toHaveLength(2);
+    expect(h.lifecycle.listAnnotations('user-A')).toHaveLength(1);
+    expect(h.lifecycle.listRemoved('user-A')).toHaveLength(1);
     expect(h.lifecycle.listAttachmentIndex('user-A')).toHaveLength(1);
+    expect(await h.agentData.read('tender-radar', ATTACHMENT_BYTES_PATH, PRINCIPAL)).toMatchObject({ ok: true });
     expect(h.lifecycle.getSyncState('user-A')).toMatchObject({ syncToken: 'tok-old', lastErrorCode: 'AUTHENTICATION_REQUIRED' });
     expect(h.coordinator.getStatus()).toMatchObject({ status: 'auth_required', errorCode: 'AUTHENTICATION_REQUIRED' });
-
-    // Sync GET (coordinator-exclusive path) forced maxRetries=0 -> exactly 1 HTTP and no cache clear.
-    const callsBefore = h.calls.length;
-    const syncResult = await h.hub.requestSync(OWNER, 'tender-radar', {
-      method: 'GET', path: '/v1/tenders/delta', query: { archiveState: 'all', limit: 100, since: 'tok-old' },
-    });
-    expect(syncResult).toMatchObject({ ok: false, error: { code: 'AUTHENTICATION_REQUIRED', status: 401 } });
-    expect(h.calls.length).toBe(callsBefore + 1);
-    expect(h.lifecycle.getSyncState('user-A')).toMatchObject({ syncToken: 'tok-old' });
     h.cleanup();
   });
 });
@@ -403,7 +411,76 @@ describe('P1-1b ETag/304 boundary through main transport + detail cache', () => 
     });
     expect(delta).toMatchObject({ ok: true });
     expect(listHits).toBe(4);
+    // /v1/tenders/delta must never be misclassified as detail id "delta" / upserted as a tender.
+    expect(h.lifecycle.getTender('user-A', 'delta')).toBeUndefined();
+    expect((h.lifecycle.database.prepare('SELECT COUNT(*) AS n FROM radar_tender WHERE id = ?').get('delta') as { n: number }).n).toBe(0);
     h.cleanup();
+  });
+
+  it('late A read-GET 403/401 after switch to B are ignored for B cache/state/attachments/ticket and in-flight A request is aborted', async () => {
+    for (const lateCase of [
+      { status: 403, body: { error: { code: 'FORBIDDEN', message: 'old account revoked' } } },
+      { status: 401, body: { error: { code: 'AUTHENTICATION_REQUIRED', message: 'old account expired' } } },
+    ] as const) {
+      const h = createHubFixture({ platformMode: true });
+      await probeReady(h.probe, 'user-A');
+      await seedCache(h);
+      let resolveA: ((response: Response) => void) | undefined;
+      h.setRespond((call) => call.path === '/v1/tenders/T-1'
+        ? new Promise<Response>((resolve) => { resolveA = resolve; })
+        : json({ error: { code: 'NOT_FOUND', message: 'no route' } }, 404));
+      const pending = h.hub.request(OWNER, 'tender-radar', { method: 'GET', path: '/v1/tenders/T-1' });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(resolveA).toBeDefined();
+      const callA = h.calls.at(-1)!;
+      expect(callA.signal?.aborted ?? false).toBe(false);
+
+      // Switch account A→B: runtime aborts in-flight external ops + clears A cache; B starts fresh with own cache.
+      h.hub.abortAllOperations();
+      h.setResolution({ state: 'confirmed', accountKey: 'user-B' });
+      await handleRadarAccountChange({
+        lifecycle: h.lifecycle,
+        capabilities: h.probe,
+        syncCoordinator: h.coordinator,
+        attachments: h.attachments,
+        principal: PRINCIPAL,
+      }, { reason: 'login', previousAccountKey: 'user-A', nextAccountKey: 'user-B', state: 'confirmed' });
+      expect(callA.signal?.aborted).toBe(true);
+      await probeReady(h.probe, 'user-B');
+      h.lifecycle.ensureSyncState('user-B');
+      h.lifecycle.upsertTenderFromDetail('user-B', tender('T-B', 5, { privacy: 'team', attachments: [] }));
+      h.lifecycle.upsertAnnotation('user-B', {
+        id: 'N-B', tenderId: 'T-B', body: 'b', authorId: 'u', authorName: 'u', createdAt: 't', updatedAt: 't',
+      });
+      h.lifecycle.writeRemoved('user-B', { id: 'T-B0', reason: 'deleted', revision: 1 });
+      h.lifecycle.commitSyncToken('user-B', 'tok-B', { full: true });
+      await h.attachments.writeAttachment(PRINCIPAL, { id: 'T-B', version: 1, attachmentsVersion: 0 }, 'b1', 'b.pdf', new Uint8Array([4, 5, 6]));
+      const bPath = 'radar-cache/accounts/user-B/attachments/T-B/v0/b1.pdf';
+      expect(await h.agentData.read('tender-radar', bPath, PRINCIPAL)).toMatchObject({ ok: true });
+
+      // Old account A response lands late (mock ignores abort). Must not touch B.
+      resolveA!(json(lateCase.body, lateCase.status));
+      const late = await pending;
+      expect(late).toMatchObject({ ok: false });
+      expect(h.lifecycle.getTender('user-B', 'T-B')).toMatchObject({ revision: 5 });
+      expect(h.lifecycle.listAnnotations('user-B', 'T-B')).toHaveLength(1);
+      expect(h.lifecycle.listAttachmentIndex('user-B')).toHaveLength(1);
+      expect(await h.agentData.read('tender-radar', bPath, PRINCIPAL)).toMatchObject({ ok: true });
+      expect(h.lifecycle.getSyncState('user-B')).toMatchObject({ syncToken: 'tok-B', lastErrorCode: null });
+      expect(h.coordinator.getStatus().status).not.toBe('forbidden');
+      expect(h.onPlatformAuthFailure).not.toHaveBeenCalled();
+      expect(h.getPlatformTicket()).toBe(FIXTURE_TOKEN);
+      h.cleanup();
+    }
+  });
+
+  it('registry account guard ignores stale request account keys for both 403 and 401 callbacks', () => {
+    const runtimeFor = (account: RadarAccountResolution) => ({ platform: { resolveAccount: () => account } }) as unknown as Runtime;
+    expect(requestRadarAccountStillCurrent(runtimeFor({ state: 'confirmed', accountKey: 'user-B' }), 'user-A')).toBeUndefined();
+    expect(requestRadarAccountStillCurrent(runtimeFor({ state: 'confirmed', accountKey: 'user-B' }), 'user-B')).toBe('user-B');
+    expect(requestRadarAccountStillCurrent(runtimeFor({ state: 'unconfirmed' }), 'user-A')).toBeUndefined();
+    expect(requestRadarAccountStillCurrent(runtimeFor({ state: 'local', accountKey: 'local' }), 'user-A')).toBeUndefined();
+    expect(requestRadarAccountStillCurrent(runtimeFor({ state: 'confirmed', accountKey: 'user-A' }), undefined)).toBeUndefined();
   });
 
   it('read GET 403 is never bypassed by a matching If-None-Match', async () => {

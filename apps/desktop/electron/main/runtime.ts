@@ -422,6 +422,9 @@ export async function assemble(opts: {
     onAccountChanged: async (change) => {
       const current = runtimeRef.current;
       if (!current) return;
+      // Abort in-flight external requests/ETag reuse immediately on account switch/logout/auth failure.
+      current.externalServices?.abortAllOperations();
+      current.externalServices?.clearRadarEtagCache();
       await handleRadarAccountChange({
         lifecycle: current.radarLifecycle,
         capabilities: current.radarCapabilities,
@@ -480,6 +483,15 @@ export async function assemble(opts: {
       const principal = agentDataSessions.currentDesktop(current.subject.userId);
       if (!principal) return;
       await radarAttachments.clearAccountAttachments(accountKey, principal, reason);
+    },
+    reprobeCapabilities: async (accountKey) => {
+      const current = runtimeRef.current;
+      if (!current) return;
+      await probeRadarCapabilitiesForAccount(
+        current.radarCapabilities,
+        accountKey,
+        current.platform.knowledgeConnection(),
+      );
     },
     ...(opts.logger ? {
       log: (level, msg, ctx) => { void opts.logger!.log({ level, msg, ...(ctx ? { ctx } : {}) }); },

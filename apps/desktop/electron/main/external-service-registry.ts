@@ -2,6 +2,16 @@ import { ExternalServiceHub } from './external-service.js';
 import { externalServicePlugins } from './external-service-plugins.js';
 import type { Runtime } from './runtime.js';
 
+/** A late read-403/401 callback is valid only for the account that issued the request. */
+export function requestRadarAccountStillCurrent(
+  rt: Pick<Runtime, 'platform'>,
+  requestAccountKey: string | undefined,
+): string | undefined {
+  if (!requestAccountKey) return undefined;
+  const account = rt.platform.resolveAccount();
+  return account.state === 'confirmed' && account.accountKey === requestAccountKey ? requestAccountKey : undefined;
+}
+
 /** Composition root for optional business-service adapters. */
 export function assembleExternalServices(
   rt: Runtime,
@@ -34,15 +44,15 @@ export function assembleExternalServices(
     onPlatformAccessDisabled: () => { rt.platform.noteAccessDisabled(); },
     radarLifecycle: () => rt.radarLifecycle,
     radarAccount: () => rt.platform.resolveAccount(),
-    onRadarReadForbidden: async (code) => {
-      const account = rt.platform.resolveAccount();
-      if (account.state !== 'confirmed') return;
-      await rt.radarSyncCoordinator?.handleReadForbidden(account.accountKey, code);
+    onRadarReadForbidden: async (code, requestAccountKey) => {
+      const currentAccountKey = requestRadarAccountStillCurrent(rt, requestAccountKey);
+      if (!currentAccountKey) return;
+      await rt.radarSyncCoordinator?.handleReadForbidden(currentAccountKey, code);
     },
-    onRadarAuthRequired: () => {
-      const account = rt.platform.resolveAccount();
-      if (account.state !== 'confirmed') return;
-      rt.radarSyncCoordinator?.handleAuthRequired(account.accountKey, 'AUTHENTICATION_REQUIRED');
+    onRadarAuthRequired: (requestAccountKey) => {
+      const currentAccountKey = requestRadarAccountStillCurrent(rt, requestAccountKey);
+      if (!currentAccountKey) return;
+      rt.radarSyncCoordinator?.handleAuthRequired(currentAccountKey, 'AUTHENTICATION_REQUIRED');
     },
   });
   for (const plugin of externalServicePlugins) {

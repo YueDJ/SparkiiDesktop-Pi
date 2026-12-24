@@ -128,9 +128,9 @@ export interface ExternalServiceOptions {
   radarLifecycle?(): RadarLifecycleService | undefined;
   radarAccount?(): RadarAccountResolution;
   /** Any `/v1` read GET returning 403 FORBIDDEN/ACCESS_DISABLED enters the whole-permission revocation branch. */
-  onRadarReadForbidden?(code: 'FORBIDDEN' | 'ACCESS_DISABLED'): void | Promise<void>;
+  onRadarReadForbidden?(code: 'FORBIDDEN' | 'ACCESS_DISABLED', accountKey: string | undefined): void | Promise<void>;
   /** Any `/v1` read GET returning 401 flips sync status to auth_required (login clearing stays in platform-session). */
-  onRadarAuthRequired?(): void | Promise<void>;
+  onRadarAuthRequired?(accountKey: string | undefined): void | Promise<void>;
 }
 interface StoredConfig {
   mode: ConnectorMode | 'disabled'; baseUrl?: string; timeoutMs?: number;
@@ -332,6 +332,23 @@ export class ExternalServiceHub {
   clearRadarEtagCache(): void {
     this.listEtagCache.clear();
     this.lastRadarAccountKey = undefined;
+  }
+
+  private clearRadarEtagCacheFor(accountKey: string | undefined): void {
+    if (!accountKey) {
+      this.listEtagCache.clear();
+      return;
+    }
+    const prefix = `${accountKey}|`;
+    for (const key of [...this.listEtagCache.keys()]) {
+      if (key.startsWith(prefix)) this.listEtagCache.delete(key);
+    }
+  }
+
+  /** Account switch/logout/auth failure: abort every in-flight external request (no old-account result lands later). */
+  abortAllOperations(): void {
+    for (const operation of this.operations.values()) operation.controller.abort();
+    this.operations.clear();
   }
 
   private service(id: unknown): ExternalServiceDefinition {
@@ -777,6 +794,11 @@ export class ExternalServiceHub {
       const radarAccount = serviceId === 'tender-radar' ? this.options.radarAccount?.() : undefined;
       const radarAccountKey = radarAccount?.state === 'confirmed' ? radarAccount.accountKey : undefined;
       const radarLifecycle = serviceId === 'tender-radar' ? this.options.radarLifecycle?.() : undefined;
+      const radarAccountCurrent = (): boolean => {
+        if (!radarAccountKey) return false;
+        const current = this.options.radarAccount?.();
+        return current?.state === 'confirmed' && current.accountKey === radarAccountKey;
+      };
       if (serviceId === 'tender-radar' && radarAccountKey !== this.lastRadarAccountKey) {
         this.listEtagCache.clear();
         this.lastRadarAccountKey = radarAccountKey;
@@ -798,7 +820,7 @@ export class ExternalServiceHub {
         }
       }
       let detailId: string | undefined;
-      if (request.method === 'GET' && radarAccountKey && radarLifecycle) {
+      if (request.method === 'GET' && radarAccountKey && radarLifecycle && request.path !== '/v1/tenders/delta') {
         const match = /^\/v1\/tenders\/([^/]+)$/.exec(request.path);
         if (match) {
           try { detailId = decodeURIComponent(match[1]); } catch { detailId = undefined; }
@@ -832,7 +854,6 @@ export class ExternalServiceHub {
       try {
         let result: HttpResult | undefined;
         let lastError: unknown;
-        let refreshed = false;
         let servedFrom304 = false;
         // Writes never auto-retry (including old writes and Idempotency-Key writes); only GETs retry.
         const retryAllowed = request.method === 'GET';
@@ -851,24 +872,19 @@ export class ExternalServiceHub {
             const headerRequestId = header(result.headers, 'x-request-id')?.slice(0, 200) || requestId;
             if (usingPlatform && this.radarErrorCode(result) === 'ACCESS_DISABLED') {
               if (request.method === 'GET' && serviceId === 'tender-radar') {
-                this.listEtagCache.clear();
-                if (!opts.internalSync) await this.options.onRadarReadForbidden?.('ACCESS_DISABLED');
+                this.clearRadarEtagCacheFor(radarAccountKey);
+                if (!opts.internalSync) await this.options.onRadarReadForbidden?.('ACCESS_DISABLED', radarAccountKey);
               }
-              this.options.onPlatformAccessDisabled?.();
+              if (serviceId !== 'tender-radar' || !radarAccountKey || radarAccountCurrent()) this.options.onPlatformAccessDisabled?.();
               return requestError('PLATFORM_ACCESS_DISABLED', '该部署未开放客户端接入', { status: result.status, requestId: headerRequestId });
             }
             if (result.status === 401 && usingPlatform) {
-              if (!refreshed && retryAllowed && maxRetries > 0) {
-                // 契约 §3.2：至多一次重放，不带任何换票动作，仍 401 就地降级。
-                // Writes and sync GETs (maxRetries=0) never replay: exactly one HTTP per attempt.
-                refreshed = true;
-                continue;
-              }
+              // 401 never auto-retries (design §3.7/§4.2; N6 only retries 429/5xx): exactly 1 HTTP.
               if (request.method === 'GET' && serviceId === 'tender-radar') {
-                this.listEtagCache.clear();
-                if (!opts.internalSync) await this.options.onRadarAuthRequired?.();
+                this.clearRadarEtagCacheFor(radarAccountKey);
+                if (!opts.internalSync) await this.options.onRadarAuthRequired?.(radarAccountKey);
               }
-              this.options.onPlatformAuthFailure?.();
+              if (serviceId !== 'tender-radar' || !radarAccountKey || radarAccountCurrent()) this.options.onPlatformAuthFailure?.();
               return requestError('PLATFORM_SESSION_EXPIRED', '平台登录已失效，请重新登录', { status: 401, requestId: headerRequestId });
             }
             if (result.status === 304 && request.method === 'GET' && listEtagApplied && listCacheKey) {
@@ -879,7 +895,7 @@ export class ExternalServiceHub {
                 break;
               }
             }
-            if (result.status === 304 && request.method === 'GET' && detailId && radarAccountKey && radarLifecycle) {
+            if (result.status === 304 && request.method === 'GET' && detailId && radarAccountKey && radarLifecycle && radarAccountCurrent()) {
               radarLifecycle.touchTenderFetchedAt(radarAccountKey, detailId);
               const cached = radarLifecycle.getTender(radarAccountKey, detailId);
               if (cached) {
@@ -895,13 +911,13 @@ export class ExternalServiceHub {
             if (result.status === 403 && request.method === 'GET' && serviceId === 'tender-radar') {
               const rawCode = this.radarErrorCode(result);
               if (rawCode === 'FORBIDDEN' || rawCode === 'ACCESS_DISABLED') {
-                this.listEtagCache.clear();
-                if (!opts.internalSync) await this.options.onRadarReadForbidden?.(rawCode);
+                this.clearRadarEtagCacheFor(radarAccountKey);
+                if (!opts.internalSync) await this.options.onRadarReadForbidden?.(rawCode, radarAccountKey);
               }
             }
             if (result.status === 401 && request.method === 'GET' && serviceId === 'tender-radar') {
-              this.listEtagCache.clear();
-              if (!opts.internalSync) await this.options.onRadarAuthRequired?.();
+              this.clearRadarEtagCacheFor(radarAccountKey);
+              if (!opts.internalSync) await this.options.onRadarAuthRequired?.(radarAccountKey);
             }
             lastError = envelope
               ? requestError(envelope.code, envelope.message ?? envelope.code, {
@@ -927,7 +943,7 @@ export class ExternalServiceHub {
         if (!result) throw lastError instanceof ConnectorServiceError ? lastError : new ConnectorServiceError('CONNECTOR_IO', 'external service request failed');
         if (result.status >= 400) return lastError as ConnectorRequestResult;
         const publicRequestId = header(result.headers, 'x-request-id')?.slice(0, 200) || requestId;
-        if (!servedFrom304 && request.method === 'GET' && listCacheKey && result.status >= 200 && result.status < 300) {
+        if (!servedFrom304 && request.method === 'GET' && listCacheKey && result.status >= 200 && result.status < 300 && radarAccountCurrent()) {
           const etag = header(result.headers, 'etag');
           if (etag) {
             this.listEtagCache.set(listCacheKey, { etag, data: result.data });
@@ -939,7 +955,7 @@ export class ExternalServiceHub {
             this.listEtagCache.delete(listCacheKey);
           }
         }
-        if (!servedFrom304 && request.method === 'GET' && detailId && radarAccountKey && radarLifecycle && result.status >= 200 && result.status < 300) {
+        if (!servedFrom304 && request.method === 'GET' && detailId && radarAccountKey && radarLifecycle && result.status >= 200 && result.status < 300 && radarAccountCurrent()) {
           try { radarLifecycle.upsertTenderFromDetail(radarAccountKey, result.data); }
           catch { /* malformed detail must not fail the read */ }
         }

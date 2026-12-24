@@ -299,6 +299,17 @@ export class RadarLifecycleService {
     return true;
   }
 
+  /** Delta 304 no-change: keep token/data/rebuilding, update only last_synced_at. */
+  touchSyncSyncedAt(accountKey: string, at = this.now(), opts: { archiveState?: string; includeReject?: number } = {}): void {
+    const archiveState = opts.archiveState ?? 'all';
+    const includeReject = opts.includeReject ?? 0;
+    this.ensureSyncState(accountKey, archiveState, includeReject);
+    this.database.prepare(`
+      UPDATE radar_sync_state SET last_synced_at = ?
+      WHERE account_key = ? AND archive_state = ? AND include_reject = ?
+    `).run(at, accountKey, archiveState, includeReject);
+  }
+
   recordSyncError(accountKey: string, code: string, opts: { at?: number; archiveState?: string; includeReject?: number } = {}): void {
     const archiveState = opts.archiveState ?? 'all';
     const includeReject = opts.includeReject ?? 0;

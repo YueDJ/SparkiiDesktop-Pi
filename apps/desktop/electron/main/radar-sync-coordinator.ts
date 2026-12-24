@@ -80,6 +80,8 @@ export interface RadarSyncCoordinatorOptions {
   request: RadarSyncRequester;
   /** Delete one account's attachment BYTES (and index) for read-GET 403 revocation. */
   clearAccountAttachmentBytes?: (accountKey: string, reason: string) => Promise<void> | void;
+  /** Manual/foreground trigger may re-probe /v1/me when capability state is still unknown. */
+  reprobeCapabilities?: (accountKey: string) => Promise<RadarCapabilitySnapshot | void> | void;
   now?: () => number;
   scheduler?: RadarSyncScheduler;
   log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
@@ -101,6 +103,10 @@ const NETWORK_CODES = new Set([
   'TRANSPORT_ERROR', 'TIMEOUT', 'CONNECTOR_IO', 'CONNECTOR_ERROR', 'HTTP_ERROR',
   'SERVICE_UNAVAILABLE', 'INTERNAL_ERROR', 'SOURCE_UNAVAILABLE',
 ]);
+const BACKOFF_CODES = new Set([
+  ...NETWORK_CODES, 'RATE_LIMITED', 'QUOTA_EXCEEDED', 'TIMEOUT', 'ABORTED', 'CANCELLED',
+]);
+const isBackoffErrorCode = (code: string | null | undefined): boolean => Boolean(code && BACKOFF_CODES.has(code));
 
 const defaultScheduler: RadarSyncScheduler = {
   now: () => Date.now(),
@@ -165,6 +171,7 @@ export class RadarSyncCoordinator {
   private readonly resolveAccount: () => RadarAccountResolution;
   private readonly request: RadarSyncRequester;
   private readonly clearAccountAttachmentBytes?: (accountKey: string, reason: string) => Promise<void> | void;
+  private readonly reprobeCapabilities?: (accountKey: string) => Promise<RadarCapabilitySnapshot | void> | void;
   private readonly scheduler: RadarSyncScheduler;
   private readonly log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
   private readonly inflight = new Map<string, Promise<RadarSyncResult>>();
@@ -184,6 +191,7 @@ export class RadarSyncCoordinator {
     this.resolveAccount = options.resolveAccount;
     this.request = options.request;
     this.clearAccountAttachmentBytes = options.clearAccountAttachmentBytes;
+    this.reprobeCapabilities = options.reprobeCapabilities;
     this.scheduler = options.scheduler ?? {
       now: options.now ?? defaultScheduler.now,
       setTimeout: defaultScheduler.setTimeout,
@@ -194,7 +202,7 @@ export class RadarSyncCoordinator {
 
   // ── public trigger surface ───────────────────────────────────────────────
 
-  sync(reason: RadarSyncReason = 'manual', opts: { visible?: boolean } = {}): Promise<RadarSyncResult> {
+  sync(reason: RadarSyncReason = 'manual', opts: { visible?: boolean } = {}, internal: { skipReprobe?: boolean } = {}): Promise<RadarSyncResult> {
     const resolved = this.resolveAccount();
     if (resolved.state === 'unconfirmed') {
       const view = this.statusView(undefined, { status: 'identity_unconfirmed', epoch: this.currentEpoch });
@@ -211,6 +219,13 @@ export class RadarSyncCoordinator {
 
     const capability = this.capabilities.snapshot(accountKey);
     if (capability.state === 'capability_unknown') {
+      const canReprobe = !internal.skipReprobe && (reason === 'manual' || reason === 'foreground') && Boolean(this.reprobeCapabilities);
+      if (canReprobe) {
+        return Promise.resolve(this.reprobeCapabilities!(accountKey)).then(
+          () => this.sync(reason, opts, { ...internal, skipReprobe: true }),
+          () => this.sync(reason, opts, { ...internal, skipReprobe: true }),
+        );
+      }
       const view = this.statusView(accountKey, { status: 'capability_unknown', capability });
       this.emitStatus(view);
       return Promise.resolve({ ok: false, status: 'capability_unknown', epoch: view.epoch, lastSyncedAt: view.lastSyncedAt, errorCode: null, skipped: 'capability_unknown', statusView: view });
@@ -274,12 +289,21 @@ export class RadarSyncCoordinator {
       if (state?.rebuilding === 1) return 'rebuilding';
       if (!stale) return 'fresh';
     }
+    if (reason === 'startup') {
+      // A persisted offline/5xx/429 failure is exhausted automatic backoff: only manual/foreground reset it.
+      // A persisted rebuilding=1 still gets its restart first-full (design §3.3).
+      if (errorCode && isBackoffErrorCode(errorCode) && state?.rebuilding !== 1) return 'backoff';
+    }
     if (reason === 'timer') {
       if (!visible) return 'hidden';
       if (state?.rebuilding === 1) return 'rebuilding';
+      // Timer pauses during any failed/backoff state; retries are exclusively owned by the retry scheduler.
+      if (errorCode) return 'backoff';
     }
     if (reason === 'online') {
       if (!stale) return 'fresh';
+      // Network recovery is a fresh recovery trigger: bypass 30s auto cooldown when stale.
+      return undefined;
     }
     const lastAuto = this.lastAutoTriggerAt.get(accountKey) ?? 0;
     if (lastAuto > 0 && now - lastAuto < RADAR_SYNC_AUTO_COOLDOWN_MS) return 'cooldown';
@@ -299,11 +323,8 @@ export class RadarSyncCoordinator {
   }
 
   async notifyOnline(): Promise<RadarSyncResult> {
-    const resolved = this.resolveAccount();
-    if (resolved.state === 'confirmed') {
-      this.clearRetryTimer(resolved.accountKey);
-      this.retryStates.delete(resolved.accountKey);
-    }
+    // Do NOT clear backoff before precheck: if online is skipped (fresh) the pending retry timer must remain.
+    // Retry state is reset inside sync() only when a run actually starts.
     return this.sync('online');
   }
 
@@ -423,8 +444,11 @@ export class RadarSyncCoordinator {
 
       // failure path
       if (outcome.status === 'forbidden') {
+        const current = this.resolveAccount();
+        if (current.state !== 'confirmed' || current.accountKey !== accountKey) return this.abortedResult(accountKey, epoch);
         await this.enterForbidden(accountKey, outcome.errorCode, { abortActive: false });
         const view = this.statusView(accountKey, { status: 'forbidden', epoch, errorCode: outcome.errorCode });
+        this.emitStatus(view);
         return { ok: false, status: 'forbidden', epoch, lastSyncedAt: view.lastSyncedAt, errorCode: outcome.errorCode, statusView: view };
       }
       this.lifecycle.recordSyncError(accountKey, outcome.errorCode, { at: this.scheduler.now() });
@@ -534,8 +558,10 @@ export class RadarSyncCoordinator {
         return failure;
       }
       if (normalized.status === 304) {
-        // Delta default must not send If-None-Match; if a server returns 304 anyway, never clear/advance token.
-        return { kind: 'done', pages, itemsAccepted, removedApplied, removedIgnored, lastSyncedAt: this.lifecycle.getSyncState(accountKey)?.lastSyncedAt ?? null, notModified: true };
+        // Delta default must not send If-None-Match; if a server returns 304 anyway, keep token/data and only touch last_synced_at.
+        const at = this.scheduler.now();
+        this.lifecycle.touchSyncSyncedAt(accountKey, at);
+        return { kind: 'done', pages, itemsAccepted, removedApplied, removedIgnored, lastSyncedAt: at, notModified: true };
       }
       const delta = normalizeTenderDelta(normalized.data);
       const applied = this.lifecycle.applyDeltaPage(accountKey, {
@@ -680,6 +706,8 @@ export class RadarSyncCoordinator {
 
   /** Unified read-GET 403 FORBIDDEN/ACCESS_DISABLED branch (design §3.5). */
   async handleReadForbidden(accountKey: string, code: 'FORBIDDEN' | 'ACCESS_DISABLED' | string): Promise<void> {
+    const current = this.resolveAccount();
+    if (current.state !== 'confirmed' || current.accountKey !== accountKey) return;
     const rawCode = code.includes('ACCESS_DISABLED') ? 'ACCESS_DISABLED' : 'FORBIDDEN';
     // Abort any in-flight run for this account and bump epoch so its result cannot write.
     const controller = this.controllers.get(accountKey);

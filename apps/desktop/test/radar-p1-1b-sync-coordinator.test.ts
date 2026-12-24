@@ -136,6 +136,7 @@ function createHarness(options: {
   resolution?: RadarAccountResolution;
   now?: number;
   clearAccountAttachmentBytes?: (accountKey: string, reason: string) => Promise<void> | void;
+  reprobeCapabilities?: (accountKey: string) => Promise<void> | void;
 } = {}) {
   const base = tempDir('radar-p1-1b-sync-');
   const scheduler = createFakeScheduler(options.now);
@@ -162,6 +163,7 @@ function createHarness(options: {
     now: scheduler.now,
     scheduler,
     ...(options.clearAccountAttachmentBytes ? { clearAccountAttachmentBytes: options.clearAccountAttachmentBytes } : {}),
+    ...(options.reprobeCapabilities ? { reprobeCapabilities: options.reprobeCapabilities } : {}),
   });
   const events: RadarCacheChangedEvent[] = [];
   lifecycle.onCacheChanged((event) => events.push(event));
@@ -348,9 +350,72 @@ describe('P1-1b RadarSyncCoordinator delta paging and token commit', () => {
     expect(h.lifecycle.listTenders('user-A').map((row) => row.id)).toEqual(['T-recovered']);
     h.cleanup();
   });
+
+  it('single all bucket: archived row arrives as an items update (archive_state archived), not as removed', async () => {
+    const h = createHarness();
+    await probeReady(h.probe, 'user-A');
+    h.lifecycle.upsertTenderFromList('user-A', tender('T-1', 1));
+    h.lifecycle.ensureSyncState('user-A');
+    h.lifecycle.commitSyncToken('user-A', 'tok-1', { full: true });
+    h.setHandler(async () => ok(deltaPage({
+      items: [tender('T-1', 2, { archiveState: 'archived', archivedAt: '2026-12-25T00:00:00+08:00', archiveReason: 'manual' })],
+      removed: [],
+      hasMore: false,
+      syncToken: 'tok-2',
+    })));
+    const result = await h.coordinator.sync('manual');
+    expect(result).toMatchObject({ ok: true, status: 'synced', itemsAccepted: 1, removedApplied: 0 });
+    expect(h.lifecycle.listRemoved('user-A')).toEqual([]);
+    expect(h.lifecycle.getRemoved('user-A', 'T-1')).toBeUndefined();
+    expect(h.lifecycle.getTender('user-A', 'T-1')).toMatchObject({
+      archiveState: 'archived', archivedAt: '2026-12-25T00:00:00+08:00', archiveReason: 'manual', revision: 2, detailRevision: null,
+    });
+    expect(h.lifecycle.listTenders('user-A', { archiveState: 'all' }).map((row) => row.id)).toEqual(['T-1']);
+    h.cleanup();
+  });
 });
 
 describe('P1-1b SYNC_TOKEN_INVALID rebuild, 403/401 and account lifecycle', () => {
+  it('delta 403 failure emits sync-status forbidden and revokes cache/bytes (delta path guard)', async () => {
+    const clearBytes = vi.fn(async () => undefined);
+    const h = createHarness({ clearAccountAttachmentBytes: clearBytes });
+    await probeReady(h.probe, 'user-A');
+    h.lifecycle.ensureSyncState('user-A');
+    h.lifecycle.upsertTenderFromDetail('user-A', tender('T-1', 5));
+    h.lifecycle.commitSyncToken('user-A', 'tok-old', { full: true });
+    h.setHandler(async () => fail('FORBIDDEN', 403));
+    const result = await h.coordinator.sync('manual');
+    expect(result).toMatchObject({ ok: false, status: 'forbidden', errorCode: 'FORBIDDEN' });
+    expect(h.lifecycle.listTenders('user-A')).toEqual([]);
+    expect(h.lifecycle.getSyncState('user-A')).toMatchObject({ syncToken: null, lastErrorCode: 'FORBIDDEN' });
+    const lastStatus = h.events.filter((event) => event.reason === 'sync-status').at(-1);
+    expect(lastStatus).toMatchObject({ status: 'forbidden', errorCode: 'FORBIDDEN' });
+    expect(h.calls.at(-1)?.aborted).toBe(false);
+    // clearAccountAttachmentBytes hook is invoked through the forbidden revocation path.
+    expect(clearBytes).toHaveBeenCalledWith('user-A', 'permission-revoked');
+    expect(h.lifecycle.listAttachmentIndex('user-A')).toEqual([]);
+    h.cleanup();
+  });
+
+  it('delta 304 keeps token/rows and only updates last_synced_at (no token/rebuilding/data mutation)', async () => {
+    const h = createHarness();
+    await probeReady(h.probe, 'user-A');
+    h.lifecycle.upsertTenderFromList('user-A', tender('T-1', 1));
+    h.lifecycle.ensureSyncState('user-A');
+    h.lifecycle.commitSyncToken('user-A', 'tok-1', { full: true });
+    const lastFull = h.lifecycle.getSyncState('user-A')?.lastFullSyncAt;
+    await h.scheduler.advance(5000);
+    h.setHandler(async () => ({ ok: true, status: 304, headers: {}, data: null }));
+    const result = await h.coordinator.sync('manual');
+    expect(result).toMatchObject({ ok: true, status: 'synced' });
+    expect(h.calls).toHaveLength(1);
+    expect(h.lifecycle.getSyncState('user-A')).toMatchObject({
+      syncToken: 'tok-1', rebuilding: 0, lastSyncedAt: h.scheduler.now(), lastFullSyncAt: lastFull, lastErrorCode: null,
+    });
+    expect(h.lifecycle.listTenders('user-A')).toHaveLength(1);
+    h.cleanup();
+  });
+
   it('SYNC_TOKEN_INVALID does not loop old token, rebuilds once via first-full, clears metadata/index but keeps bytes and user data', async () => {
     const h = createHarness();
     await probeReady(h.probe, 'user-A');
@@ -650,6 +715,12 @@ describe('P1-1b removed handling matrix', () => {
       });
       await attachments.writeAttachment(PRINCIPAL, { id: tenderId, version: 1, attachmentsVersion: 0 }, 'a1', 'a.pdf', new Uint8Array([1, 2, 3]));
     }
+    // Pre-seed attachment + annotation for an id that is NOT in radar_tender/tombstones:
+    // an unknown-id removed entry must not clear any of them.
+    lifecycle.upsertAnnotation('user-A', {
+      id: 'N-never-cached', tenderId: 'T-never-cached', body: 'keep', authorId: 'u', authorName: 'u', createdAt: 't', updatedAt: 't',
+    });
+    await attachments.writeAttachment(PRINCIPAL, { id: 'T-never-cached', version: 1, attachmentsVersion: 0 }, 'a1', 'a.pdf', new Uint8Array([9]));
     const bytesPath = (id: string) => `radar-cache/accounts/user-A/attachments/${id}/v0/a1.pdf`;
 
     const removedTick: number[] = [];
@@ -691,8 +762,11 @@ describe('P1-1b removed handling matrix', () => {
     expect(result).toMatchObject({ ok: true, status: 'synced', removedApplied: 6, removedIgnored: 2 });
     await lifecycle.whenAttachmentCleanupsSettled();
 
-    // Unknown id: no tombstone, no count, no cleanup.
+    // Unknown id: no tombstone, no count, no cleanup (pre-seeded attachment/annotation survive).
     expect(lifecycle.getRemoved('user-A', 'T-never-cached')).toBeUndefined();
+    expect(lifecycle.listAnnotations('user-A', 'T-never-cached')).toHaveLength(1);
+    expect(lifecycle.listAttachmentIndex('user-A', 'T-never-cached')).toHaveLength(1);
+    expect(await agentData.read('tender-radar', bytesPath('T-never-cached'), PRINCIPAL)).toMatchObject({ ok: true });
     // Stale removed ignored; newer row remains.
     expect(lifecycle.getRemoved('user-A', 'T-stale')).toBeUndefined();
     expect(lifecycle.getTender('user-A', 'T-stale')).toMatchObject({ revision: 5 });
@@ -838,6 +912,116 @@ describe('P1-1b retry budgets, triggers, single-flight, MAX_PAGES and status bro
     expect(rate.scheduler.delays()).toEqual([7_000]);
     expect(rate.lifecycle.getSyncState('user-A')).toMatchObject({ syncToken: 'tok-1', lastErrorCode: 'RATE_LIMITED' });
     rate.cleanup();
+  });
+
+  it('timer pauses during offline/5xx backoff, does not reset N6 budget and total sync HTTP stays <=4', async () => {
+    const h = createHarness();
+    await probeReady(h.probe, 'user-A');
+    h.lifecycle.ensureSyncState('user-A');
+    h.lifecycle.commitSyncToken('user-A', 'tok-1', { full: true });
+    h.setHandler(async () => fail('SERVICE_UNAVAILABLE', 503));
+    const stop = h.coordinator.startPeriodicTimer(300_000);
+    const first = await h.coordinator.sync('manual');
+    expect(first).toMatchObject({ ok: false, status: 'offline_stale', retryScheduled: true });
+    expect(h.calls).toHaveLength(1);
+    await h.scheduler.advance(30_000);
+    expect(h.calls).toHaveLength(2);
+    await h.scheduler.advance(120_000);
+    expect(h.calls).toHaveLength(3);
+    // 5min periodic tick fires while in exhausted backoff: must not send a fresh delta or reset attempts.
+    await h.scheduler.advance(300_000);
+    expect(h.calls).toHaveLength(3);
+    expect(await h.coordinator.sync('timer')).toMatchObject({ skipped: 'backoff' });
+    expect(h.calls).toHaveLength(3);
+    // Third scheduled retry -> total 4 HTTP; subsequent 5min/10min ticks remain skipped.
+    await h.scheduler.advance(300_000);
+    expect(h.calls).toHaveLength(4);
+    await h.scheduler.advance(600_000);
+    await h.scheduler.advance(600_000);
+    expect(h.calls).toHaveLength(4);
+    stop();
+    expect(await h.coordinator.sync('timer')).toMatchObject({ skipped: 'backoff' });
+    h.cleanup();
+  });
+
+  it('online recovery: stale online bypasses cooldown and resets backoff; fresh online preserves pending retry timer', async () => {
+    const h = createHarness();
+    await probeReady(h.probe, 'user-A');
+    h.lifecycle.ensureSyncState('user-A');
+    h.lifecycle.commitSyncToken('user-A', 'tok-1', { full: true });
+    await h.scheduler.advance(120_000); // last sync is stale (>60s)
+    let mode: 'fail' | 'succeed' = 'fail';
+    h.setHandler(async () => mode === 'fail'
+      ? fail('SERVICE_UNAVAILABLE', 503)
+      : ok(deltaPage({ items: [tender('T-1', 1)], hasMore: false, syncToken: 'tok-2' })));
+    const failed = await h.coordinator.sync('manual');
+    expect(failed).toMatchObject({ ok: false, retryScheduled: true });
+    expect(h.calls).toHaveLength(1);
+    // 10s after failure (inside 30s cooldown): stale online must trigger immediately and reset backoff.
+    await h.scheduler.advance(10_000);
+    mode = 'succeed';
+    const online = await h.coordinator.notifyOnline();
+    expect(online).toMatchObject({ ok: true, status: 'synced' });
+    expect(h.calls).toHaveLength(2);
+    expect(h.scheduler.pending()).toBe(0);
+    expect(h.lifecycle.getSyncState('user-A')).toMatchObject({ syncToken: 'tok-2', lastErrorCode: null });
+    h.cleanup();
+
+    // Fresh (non-stale) online is skipped but must keep the pending retry timer/state alive.
+    const f = createHarness();
+    await probeReady(f.probe, 'user-A');
+    f.lifecycle.ensureSyncState('user-A');
+    f.lifecycle.commitSyncToken('user-A', 'tok-1', { full: true });
+    f.setHandler(async (_input, index) => index === 0
+      ? fail('SERVICE_UNAVAILABLE', 503)
+      : ok(deltaPage({ items: [], hasMore: false, syncToken: 'tok-2' })));
+    await f.coordinator.sync('manual');
+    await f.scheduler.advance(10_000);
+    expect(await f.coordinator.notifyOnline()).toMatchObject({ skipped: 'fresh' });
+    expect(f.scheduler.pending()).toBe(1);
+    expect(f.calls).toHaveLength(1);
+    await f.scheduler.advance(20_000);
+    expect(f.calls).toHaveLength(2);
+    expect(f.lifecycle.getSyncState('user-A')).toMatchObject({ syncToken: 'tok-2' });
+    f.cleanup();
+  });
+
+  it('timer is skipped while rebuilding=1; capability_unknown manual/foreground re-probe /v1/me while timer does not; /v1/me 403 stays capability_unknown with zero delta', async () => {
+    const rebuildHarness = createHarness();
+    await probeReady(rebuildHarness.probe, 'user-A');
+    rebuildHarness.lifecycle.ensureSyncState('user-A');
+    rebuildHarness.lifecycle.beginFullSync('user-A');
+    rebuildHarness.setHandler(async () => ok(deltaPage({ items: [], hasMore: false, syncToken: 'tok-rebuild' })));
+    expect(await rebuildHarness.coordinator.sync('timer')).toMatchObject({ skipped: 'rebuilding' });
+    expect(rebuildHarness.calls).toHaveLength(0);
+    rebuildHarness.cleanup();
+
+    let probeMode: 'forbidden' | 'ready' = 'forbidden';
+    let reprobes = 0;
+    const ref: { current?: ReturnType<typeof createHarness> } = {};
+    const h = createHarness({
+      reprobeCapabilities: async (accountKey) => {
+        reprobes += 1;
+        const fetchImpl = (async () => probeMode === 'ready'
+          ? jsonResponse({ userId: accountKey, capabilities: ALL_TRUE })
+          : jsonResponse({ error: { code: 'FORBIDDEN', message: 'no radar' } }, 403)) as unknown as typeof fetch;
+        await ref.current!.probe.probe({ accountKey, baseUrl: 'https://radar.example', token: FIXTURE_TOKEN, fetchImpl });
+      },
+    });
+    ref.current = h;
+    h.setHandler(async () => ok(deltaPage({ items: [tender('T-1', 1)], hasMore: false, syncToken: 'tok-1' })));
+    expect(await h.coordinator.sync('timer')).toMatchObject({ skipped: 'capability_unknown' });
+    expect(reprobes).toBe(0);
+    expect(await h.coordinator.sync('manual')).toMatchObject({ skipped: 'capability_unknown' });
+    expect(reprobes).toBe(1);
+    expect(h.probe.snapshot('user-A')).toMatchObject({ state: 'capability_unknown', legacy: false, confirmed: false });
+    expect(h.calls).toHaveLength(0);
+    expect(h.lifecycle.getSyncState('user-A')).toBeUndefined();
+    probeMode = 'ready';
+    expect(await h.coordinator.sync('foreground')).toMatchObject({ ok: true, status: 'synced' });
+    expect(reprobes).toBe(2);
+    expect(h.calls).toHaveLength(1);
+    h.cleanup();
   });
 
   it('clicking refresh N times while in-flight joins the same Promise: strictly 1 delta request; next manual sends +1', async () => {
