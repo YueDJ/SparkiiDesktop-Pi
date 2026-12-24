@@ -1,4 +1,4 @@
-import { containsContactData, type LocalFollowUpStatus, type PersonalStoreData, type PersonalNote, type PrivateOpportunity, type SealedContact } from './model.js';
+import { containsContactData, type AnnotationDraft, type LocalFollowUpStatus, type PersonalStoreData, type PersonalNote, type PrivateOpportunity, type SealedContact } from './model.js';
 import type { Tender, TenderScore } from '@sparkii/connectors';
 
 export interface DataResult<T = unknown> { ok: boolean; content?: string; data?: T; value?: T; error?: string | { code: string; message: string }; status?: number }
@@ -15,7 +15,7 @@ export interface LocalDataApi {
 export function localApi(): LocalDataApi {
   return ((window as unknown as { sparkii?: LocalDataApi }).sparkii ?? {});
 }
-const empty = (): PersonalStoreData => ({ manual: [], shared: [], overlays: {}, isolatedSessions: [] });
+const empty = (): PersonalStoreData => ({ manual: [], shared: [], overlays: {}, annotationDrafts: {}, isolatedSessions: [] });
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 function errorOf(result: DataResult): string { return typeof result.error === 'string' ? result.error : result.error?.message ?? '本地数据操作失败'; }
 function contactRefs(contact?: SealedContact): string[] { return [contact?.name?.ref, contact?.phone?.ref].filter((ref): ref is string => Boolean(ref)); }
@@ -29,6 +29,34 @@ const text = (value: unknown, max = 20_000): value is string => typeof value ===
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const bands = new Set(['strong', 'follow', 'watch', 'reject', 'excluded']);
 const statuses = new Set(['new', 'viewed', 'ignored', 'following']);
+const syncStates = new Set(['local', 'imported', 'skipped']);
+const rfc3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const validTimestamp = (value: unknown): value is string => typeof value === 'string' && value.length <= 64 && rfc3339.test(value) && Number.isFinite(Date.parse(value));
+function normalizeDrafts(value: unknown): Record<string, AnnotationDraft> {
+  const raw = record(value);
+  if (!raw) return {};
+  const drafts: Record<string, AnnotationDraft> = {};
+  let count = 0;
+  for (const [tenderId, entry] of Object.entries(raw)) {
+    if (!safeId(tenderId)) continue;
+    const draft = record(entry);
+    if (!draft || typeof draft.body !== 'string' || containsContactData(draft.body)) continue;
+    const body = draft.body.trim();
+    if (!body || [...body].length > 20_000 || new TextEncoder().encode(body).length > 80_000) continue;
+    if (!validTimestamp(draft.updatedAt)) continue;
+    if (draft.baseRevision !== undefined && (!Number.isSafeInteger(draft.baseRevision) || (draft.baseRevision as number) < 0)) continue;
+    if (draft.annotationId !== undefined && !safeId(draft.annotationId)) continue;
+    drafts[tenderId] = {
+      ...(draft.annotationId !== undefined ? { annotationId: draft.annotationId as string } : {}),
+      body,
+      updatedAt: draft.updatedAt,
+      baseRevision: typeof draft.baseRevision === 'number' ? draft.baseRevision : 0,
+    };
+    count += 1;
+    if (count >= 1000) break;
+  }
+  return drafts;
+}
 function normalizeScore(value: unknown): TenderScore | undefined {
   const score = record(value);
   if (!score || !finite(score.total)) return undefined;
@@ -128,7 +156,14 @@ function normalize(raw: Partial<PersonalStoreData>): PersonalStoreData {
       overlays[tenderId] = value.flatMap((entry) => {
         const note = record(entry);
         return note && safeId(note.id) && note.tenderId === tenderId && text(note.text) && note.text.trim() && text(note.createdAt, 64) && Number.isSafeInteger(note.basedOn)
-          ? [{ id: note.id, tenderId, text: note.text, createdAt: note.createdAt, basedOn: note.basedOn as number, ...(text(note.anchor, 500) ? { anchor: note.anchor } : {}) }] : [];
+          ? [{
+            id: note.id, tenderId, text: note.text, createdAt: note.createdAt, basedOn: note.basedOn as number,
+            ...(text(note.anchor, 500) ? { anchor: note.anchor } : {}),
+            ...(safeId(note.platformNoteId) ? { platformNoteId: note.platformNoteId } : {}),
+            ...(typeof note.syncState === 'string' && syncStates.has(note.syncState) ? { syncState: note.syncState as PersonalNote['syncState'] } : {}),
+            ...(text(note.skipReason, 200) ? { skipReason: note.skipReason } : {}),
+            ...(text(note.importedAt, 64) ? { importedAt: note.importedAt } : {}),
+          }] : [];
       });
     }
   }
@@ -141,6 +176,7 @@ function normalize(raw: Partial<PersonalStoreData>): PersonalStoreData {
         ? [{ privateId: value.privateId, tenderId: value.tenderId, sharedAt: value.sharedAt, item }] : [];
     }) : [],
     overlays,
+    annotationDrafts: normalizeDrafts(raw?.annotationDrafts),
     isolatedSessions: Array.isArray(raw?.isolatedSessions) ? raw.isolatedSessions.filter((id): id is string => typeof id === 'string') : [],
     privacy: { privateModelAllowed: raw?.privacy?.privateModelAllowed === true, personalContextAllowed: raw?.privacy?.personalContextAllowed === true },
   };
@@ -163,7 +199,7 @@ export class PersonalStore {
       // A rejected note or an invalid status is a business answer, not a broken store.
       // Enumerate the business verdicts; anything unknown (store corrupt, transport,
       // permission) takes every local feature offline until the next load().
-      const businessVerdict = ['INVALID_ARGS', 'NOT_FOUND', 'CONTACT_DATA_DENIED', 'PRIVACY_DENIED', 'PRIVACY_REVISION_MISMATCH'].includes(code ?? '');
+      const businessVerdict = ['INVALID_ARGS', 'NOT_FOUND', 'CONTACT_DATA_DENIED', 'PRIVACY_DENIED', 'PRIVACY_REVISION_MISMATCH', 'IDENTITY_UNCONFIRMED'].includes(code ?? '');
       const fatal = !businessVerdict;
       if (fatal) {
         this.available = false;
@@ -274,5 +310,14 @@ export class PersonalStore {
     if (notes.some((note) => containsContactData(note.text) || (note.anchor !== undefined && containsContactData(note.anchor)))) throw new Error('个人补充不能包含联系人或电话');
     const result = await this.action<PersonalStoreData>('personal.notes.set', { tenderId, notes });
     this.apply(result);
+  }
+  async saveAnnotationDraft(tenderId: string, draft: AnnotationDraft): Promise<PersonalStoreData> {
+    if (containsContactData(draft.body)) throw new Error('批注不能包含联系人或电话');
+    const result = await this.action<PersonalStoreData>('radar.annotation.draft.save', { tenderId, draft });
+    return this.apply(result);
+  }
+  async deleteAnnotationDraft(tenderId: string): Promise<PersonalStoreData> {
+    const result = await this.action<PersonalStoreData>('radar.annotation.draft.delete', { tenderId });
+    return this.apply(result);
   }
 }

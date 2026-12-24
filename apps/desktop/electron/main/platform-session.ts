@@ -21,6 +21,10 @@ import { loadSettings, updateSettings, type AppSettings } from './settings.js';
 import { pruneStaleRagBindings } from './rag-settings.js';
 import type { BootstrapContractSlice } from '../../shared/contract-review/types-config.js';
 import { contractUserKey } from './contract-review/config-cache.js';
+import {
+  isValidPlatformUserId, normalizeUserIdBinding, resolveAccount as resolveRadarAccount, ticketFingerprint,
+  type PlatformUserIdBinding, type RadarAccountResolution,
+} from './tender-radar-account.js';
 
 export type PlatformState = PlatformStatusView['state'];
 
@@ -77,6 +81,13 @@ export type PlatformAuditEvent =
   | { action: 'platform_managed_set'; detail: Record<string, string> }
   | { action: 'platform_managed_cleared'; detail: Record<string, string> };
 
+export interface PlatformAccountChange {
+  reason: 'login' | 'bootstrap' | 'logout' | 'auth_failure';
+  previousAccountKey?: string;
+  nextAccountKey?: string;
+  state: 'confirmed' | 'unconfirmed' | 'local';
+}
+
 export interface PlatformSessionOptions {
   dataDir: string;
   secrets: PlatformSecretStore;
@@ -91,6 +102,8 @@ export interface PlatformSessionOptions {
   onBootstrapChanged?: (slice: BootstrapContractSlice, userKey: string) => void;
   /** 登出 / 401·112 失效 / 换账号：通知上层清理 prevUserKey 的配置缓存。 */
   onAuthOrLogout?: (prevUserKey?: string) => void;
+  /** Radar account generation/binding changes (login/switch/logout/auth failure). */
+  onAccountChanged?: (change: PlatformAccountChange) => void | Promise<void>;
   /** 旧连接 superseded 事务第 ② 步：把 external-services/*.json 置 disabled。 */
   disableLegacyServices?: () => Promise<void>;
   /** 第 ③ 步：清掉内存里的旧地址 / 旧凭据引用。 */
@@ -234,6 +247,10 @@ export class PlatformSession {
   private idleEpoch = 0;
   private persistedBaseUrl = '';
   private persistedEmail: string | undefined;
+  private persistedUserId: string | undefined;
+  private persistedUserIdBinding: PlatformUserIdBinding | undefined;
+  private authGeneration = 0;
+  private modelGeneration = -1;
   /** 托管标记：票被清也不丢（expired/revoked/登录回滚），只由用户显式登出并确认后删。 */
   private managedSince: string | undefined;
   private managedSaveFailed = false;
@@ -261,6 +278,9 @@ export class PlatformSession {
     this.firstRun = settings.platform === undefined;
     this.persistedBaseUrl = settings.platform?.baseUrl ?? '';
     this.persistedEmail = settings.platform?.email;
+    this.persistedUserId = typeof settings.platform?.userId === 'string' ? settings.platform.userId : undefined;
+    this.persistedUserIdBinding = normalizeUserIdBinding(settings.platform?.userIdBinding);
+    this.authGeneration = this.persistedUserIdBinding?.generation ?? 0;
     this.revokedAt = settings.platform?.revoked?.at;
     this.managedSince = settings.legacy?.managedSince;
     this.stored = await this.readStored();
@@ -538,6 +558,106 @@ export class PlatformSession {
     return { baseUrl: origin, credential: ticket };
   }
 
+  /** Radar account identity (§2.3): the single main-process entry point. */
+  resolveAccount(): RadarAccountResolution {
+    const ticket = this.stored?.token;
+    return resolveRadarAccount({
+      hasTicket: Boolean(ticket),
+      ...(this.model?.user.id ? { modelUserId: this.model.user.id } : {}),
+      modelGeneration: this.modelGeneration,
+      authGeneration: this.authGeneration,
+      ...(this.persistedUserId ? { persistedUserId: this.persistedUserId } : {}),
+      ...(this.persistedUserIdBinding ? { persistedBinding: this.persistedUserIdBinding } : {}),
+      ...(ticket ? { currentTicketFingerprint: ticketFingerprint(ticket) } : {}),
+      ...(this.stored?.sessionId ? { currentSessionId: this.stored.sessionId } : {}),
+      loggedOut: !ticket && (this.state === 'loggedOut' || this.state === 'expired' || this.state === 'revoked'),
+    });
+  }
+
+  private currentConfirmedAccountKey(): string | undefined {
+    const resolved = this.resolveAccount();
+    return resolved.state === 'confirmed' ? resolved.accountKey : undefined;
+  }
+
+  private async fireAccountChanged(reason: PlatformAccountChange['reason'], previousAccountKey?: string): Promise<void> {
+    if (!this.options.onAccountChanged) return;
+    const resolved = this.resolveAccount();
+    const nextAccountKey = resolved.state === 'confirmed' ? resolved.accountKey : undefined;
+    if (!previousAccountKey && !nextAccountKey && resolved.state === 'local') return;
+    try {
+      await this.options.onAccountChanged({
+        reason,
+        ...(previousAccountKey ? { previousAccountKey } : {}),
+        ...(nextAccountKey ? { nextAccountKey } : {}),
+        state: resolved.state,
+      });
+    } catch (error) {
+      this.options.log?.('warn', 'onAccountChanged callback failed', { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  private async persistIdentityBinding(userId: string | undefined, binding: PlatformUserIdBinding | undefined, what: string): Promise<void> {
+    this.persistedUserId = userId;
+    this.persistedUserIdBinding = binding;
+    await this.persistPlatformSettings((current) => {
+      const platform = { ...(current.platform ?? {}) };
+      if (userId) platform.userId = userId; else delete platform.userId;
+      if (binding) platform.userIdBinding = { ...binding }; else delete platform.userIdBinding;
+      return { ...current, platform };
+    }, what);
+  }
+
+  /**
+   * Reconcile the persisted userId with the bootstrap model after a successful
+   * bootstrap. A missing userId clears the binding (never keeps a stale account);
+   * a changed userId increments the generation and fires an account change so
+   * the previous account's cloud cache can be cleared.
+   */
+  private async reconcileBootstrapIdentity(): Promise<void> {
+    if (!this.stored?.token) return;
+    const rawId = this.model?.user.id;
+    const userId = isValidPlatformUserId(rawId) ? rawId : undefined;
+    if (this.model && !userId) delete this.model.user.id;
+    const fingerprint = ticketFingerprint(this.stored.token);
+    const previousKey = this.currentConfirmedAccountKey();
+    if (!userId) {
+      if (this.persistedUserId || this.persistedUserIdBinding || previousKey) {
+        this.authGeneration += 1;
+        this.modelGeneration = -1;
+        await this.persistIdentityBinding(undefined, undefined, '账号绑定');
+        await this.fireAccountChanged('bootstrap', previousKey);
+      } else {
+        this.modelGeneration = -1;
+      }
+      return;
+    }
+    const binding = this.persistedUserIdBinding;
+    const matches = this.persistedUserId === userId && binding !== undefined
+      && binding.generation === this.authGeneration
+      && binding.ticketFingerprint === fingerprint
+      && (!binding.sessionId || !this.stored.sessionId || binding.sessionId === this.stored.sessionId);
+    if (matches) {
+      this.modelGeneration = this.authGeneration;
+      return;
+    }
+    // Same-ticket user mismatch (or a manually edited settings binding): never
+    // reuse the previous account's generation.
+    const bindingStillCurrent = binding !== undefined
+      && binding.generation === this.authGeneration
+      && binding.ticketFingerprint === fingerprint;
+    if (bindingStillCurrent && this.persistedUserId && this.persistedUserId !== userId) {
+      this.authGeneration += 1;
+    }
+    const generation = this.authGeneration;
+    this.modelGeneration = generation;
+    await this.persistIdentityBinding(userId, {
+      generation,
+      ticketFingerprint: fingerprint,
+      ...(this.stored.sessionId ? { sessionId: this.stored.sessionId } : {}),
+    }, '账号绑定');
+    await this.fireAccountChanged('bootstrap', previousKey);
+  }
+
   /** 按平台用户主键判断「是不是我认领的」（不再用 OS 用户名）。 */
   platformUserId(): string | undefined {
     return this.model?.user.id;
@@ -573,6 +693,7 @@ export class PlatformSession {
   async handleAuthFailure(reason: 'expired' | 'revoked'): Promise<void> {
     const previousSessionId = this.stored?.sessionId ?? this.model?.session.sessionId;
     const previousUserKey = this.stored?.token || this.model ? this.contractUserKey() : undefined;
+    const previousAccountKey = this.currentConfirmedAccountKey();
     // ① 先落状态，避免 UI 读到半清空状态。
     this.state = reason === 'revoked' ? 'revoked' : 'expired';
     this.blocked = null;
@@ -585,10 +706,16 @@ export class PlatformSession {
     // ③ 删票与内存配置。
     this.stored = null;
     this.model = null;
+    this.authGeneration += 1;
+    this.modelGeneration = -1;
+    this.persistedUserId = undefined;
+    this.persistedUserIdBinding = undefined;
     await this.options.secrets.delete(PLATFORM_SESSION_KEY).catch(() => false);
-    // ④ 保留 baseUrl / email；⑤ revoked 写标记。托管标记不动（降级≠解除托管）。
+    // ④ 保留 baseUrl / email；⑤ revoked 写标记；userId 绑定随票清除。托管标记不动（降级≠解除托管）。
     await this.persistSettings((current) => {
       const platform = { ...(current.platform ?? {}) };
+      delete platform.userId;
+      delete platform.userIdBinding;
       if (reason === 'revoked') {
         platform.revoked = {
           at: iso(this.now()),
@@ -606,6 +733,7 @@ export class PlatformSession {
     }
     // ⑥ 不 reload、不切路由。
     this.emit();
+    await this.fireAccountChanged('auth_failure', previousAccountKey);
     if (previousUserKey) this.fireAuthOrLogout(previousUserKey);
   }
 
@@ -702,6 +830,20 @@ export class PlatformSession {
       const user = object(data?.user);
       const hadPreviousSession = Boolean(this.stored?.token || this.model);
       const previousUserKey = hadPreviousSession ? this.contractUserKey() : undefined;
+      const previousAccountKey = this.currentConfirmedAccountKey();
+      const rawUserId = user?.id;
+      const loginUserId = isValidPlatformUserId(rawUserId) ? rawUserId : undefined;
+      // N3: a new ticket gets a new auth generation. The old userId binding is
+      // cleared/replaced BEFORE the new ticket is written, so a failed bootstrap
+      // can never fall back to the previous account.
+      this.authGeneration += 1;
+      const generation = this.authGeneration;
+      this.modelGeneration = -1;
+      const nextBinding: PlatformUserIdBinding | undefined = loginUserId
+        ? { generation, ticketFingerprint: ticketFingerprint(token), ...(sessionId ? { sessionId } : {}) }
+        : undefined;
+      this.persistedUserId = loginUserId;
+      this.persistedUserIdBinding = nextBinding;
       const stored: StoredSession = {
         version: 1,
         token,
@@ -710,33 +852,39 @@ export class PlatformSession {
         baseUrl,
         email: str(user?.email, 320) ?? email,
       };
+      const remember = input.remember !== false;
+      await this.persistPlatformSettings((current) => {
+        const platform = { ...(current.platform ?? {}) };
+        delete platform.revoked;
+        delete platform.userId;
+        delete platform.userIdBinding;
+        if (loginUserId) platform.userId = loginUserId;
+        if (nextBinding) platform.userIdBinding = { ...nextBinding };
+        return {
+          ...current,
+          platform: remember
+            ? { ...platform, baseUrl, email: stored.email, lastLoginAt: iso(this.now()) }
+            : { ...platform, baseUrl, lastLoginAt: iso(this.now()) },
+        };
+      }, '登录信息');
       if (!(await this.writeStored(stored))) {
         // DPAPI 不可用：票只在本次进程内存里，绝不退化成明文落盘（§3.3 第 6 条）。
         // 登录本身仍然成功，只是不会被记住。
         this.persistedTicket = false;
       }
       this.stored = stored;
+      this.model = null;
       this.blocked = null;
       this.requiredVersion = undefined;
       this.notice = undefined;
       this.failure = undefined;
-      const remember = input.remember !== false;
-      await this.persistPlatformSettings((current) => {
-        const platform = { ...(current.platform ?? {}) };
-        delete platform.revoked;
-        return {
-          ...current,
-          platform: remember
-            ? { ...platform, baseUrl, email: stored.email, lastLoginAt: iso(this.now()) }
-            : { baseUrl, lastLoginAt: iso(this.now()) },
-        };
-      }, '登录信息');
       this.revokedAt = undefined;
       this.firstRun = false;
       this.persistedBaseUrl = baseUrl;
       this.persistedEmail = remember ? stored.email : undefined;
       this.state = 'probing';
       this.emit();
+      await this.fireAccountChanged('login', previousAccountKey);
       this.options.onAudit?.({
         action: 'client_login_success',
         detail: { code: '0', ...(sessionId ? { session_id: sessionId } : {}) },
@@ -776,8 +924,14 @@ export class PlatformSession {
   private async rollbackLogin(): Promise<void> {
     const token = this.stored?.token;
     const baseUrl = this.stored?.baseUrl;
+    const previousAccountKey = this.currentConfirmedAccountKey();
     this.stored = null;
     this.model = null;
+    this.authGeneration += 1;
+    this.modelGeneration = -1;
+    this.persistedUserId = undefined;
+    this.persistedUserIdBinding = undefined;
+    await this.persistIdentityBinding(undefined, undefined, '登录回滚');
     await this.options.secrets.delete(PLATFORM_SESSION_KEY).catch(() => false);
     if (token && baseUrl) {
       await this.send(`${baseUrl}/api/v1/client/logout`, {
@@ -791,6 +945,7 @@ export class PlatformSession {
     this.state = 'loggedOut';
     this.notice = 'server_error';
     this.emit();
+    await this.fireAccountChanged('logout', previousAccountKey);
   }
 
   // ── bootstrap ───────────────────────────────────────────────────────────
@@ -858,6 +1013,7 @@ export class PlatformSession {
         this.stored = { ...this.stored, expiresAt: this.model.session.expiresAt };
         await this.writeStored(this.stored).catch(() => undefined);
       }
+      await this.reconcileBootstrapIdentity();
       this.emit();
       this.fireBootstrapChanged();
       return 'ok';
@@ -929,6 +1085,7 @@ export class PlatformSession {
     const token = this.stored?.token;
     const baseUrl = this.stored?.baseUrl;
     const previousUserKey = token || this.model ? this.contractUserKey() : undefined;
+    const previousAccountKey = this.currentConfirmedAccountKey();
     if (token && baseUrl) {
       await this.send(`${baseUrl}/api/v1/client/logout`, {
         method: 'POST',
@@ -941,6 +1098,10 @@ export class PlatformSession {
     this.abortPlatformRequests();
     this.stored = null;
     this.model = null;
+    this.authGeneration += 1;
+    this.modelGeneration = -1;
+    this.persistedUserId = undefined;
+    this.persistedUserIdBinding = undefined;
     this.state = 'loggedOut';
     this.notice = undefined;
     this.failure = undefined;
@@ -969,6 +1130,7 @@ export class PlatformSession {
     }
     this.revokedAt = undefined;
     this.emit();
+    await this.fireAccountChanged('logout', previousAccountKey);
     if (previousUserKey) this.fireAuthOrLogout(previousUserKey);
     return { ok: true };
   }

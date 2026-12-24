@@ -3108,6 +3108,12 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
    * 唯一命令入口（按钮路径）。工具路径走 `setBidImporter` 注入的同一个实例。
    * `source` 只用于审计/诊断，不改变语义。
    */
+  const importIdentityUnconfirmed = () => {
+    const resolved = rt.platform?.resolveAccount?.();
+    return resolved?.state === 'unconfirmed'
+      ? { ok: false as const, code: 'IDENTITY_UNCONFIRMED' as const, message: '当前账号尚未确认，请联网后重试', retryable: true }
+      : undefined;
+  };
   ipcMain.handle('sparkii:bidImportTender', async (event, request: {
     agentId?: string; targetTenderId?: string; source?: 'renderer' | 'tool'; force?: boolean;
   }) => {
@@ -3115,6 +3121,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     if (!principal || !rt.externalServices) {
       return { ok: false, code: 'PLATFORM_OFFLINE', message: '平台服务不可用。', retryable: true };
     }
+    const identityBlocked = importIdentityUnconfirmed();
+    if (identityBlocked) return identityBlocked;
     return bidImporter.importTender({
       agentId: typeof request?.agentId === 'string' ? request.agentId : BID_IMPORT_AGENT,
       targetTenderId: typeof request?.targetTenderId === 'string' ? request.targetTenderId : '',
@@ -3132,6 +3140,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     if (!rt.agents.has(agentId)) {
       return { ok: false, code: 'TARGET_DENIED', message: '目标智能体不可用。', retryable: false } as BidImportResult;
     }
+    const identityBlocked = importIdentityUnconfirmed();
+    if (identityBlocked) return identityBlocked as BidImportResult;
     return bidImporter.importTender({ agentId, targetTenderId, source, owner, serviceId, action });
   });
 
@@ -5392,6 +5402,10 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   // 只暴露派生视图：这里没有、也不许新增任何返回票面值或密码的 channel。
   rt.platform.subscribe((status) => {
     getWindow()?.webContents.send('sparkii:event:platform-status', status);
+  });
+  rt.radarLifecycle?.onCacheChanged((event) => {
+    const win = getWindow();
+    if (win && !win.isDestroyed()) win.webContents.send('sparkii:event:radar-cache-changed', event);
   });
   ipcMain.handle('sparkii:platformStatus', () => rt.platform.status());
   ipcMain.handle('sparkii:platformLogin', async (_e, input: unknown) => {

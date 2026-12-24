@@ -3,13 +3,19 @@ import { containsContactData, redactContactData, type ToolResult } from '@sparki
 import type { AgentDataPrincipal, AgentDataService, AgentDataSessionRegistry } from './agent-data-service.js';
 import { createTenderRadarPersonalStore, safeLocalId } from './tender-radar-personal-store.js';
 import { sanitizeViewSnapshot, type TenderRadarViewSnapshots } from './tender-radar-view-snapshot.js';
+import type { RadarAccountResolution } from './tender-radar-account.js';
 
 const LOCAL_STATUSES = new Set(['new', 'viewed', 'ignored', 'following']);
 const failure = (code: string, message: string): ToolResult => ({ ok: false, error: { code, message } });
 const text = (value: unknown, max: number): string | undefined => typeof value === 'string' && value.length <= max ? value : undefined;
 
-export function createTenderRadarLocalExecutor(store: AgentDataService, sessions: AgentDataSessionRegistry, snapshots: TenderRadarViewSnapshots) {
-  const personal = createTenderRadarPersonalStore(store);
+export function createTenderRadarLocalExecutor(
+  store: AgentDataService,
+  sessions: AgentDataSessionRegistry,
+  snapshots: TenderRadarViewSnapshots,
+  options: { resolveAccount?: () => RadarAccountResolution } = {},
+) {
+  const personal = createTenderRadarPersonalStore(store, options);
   const principal = (owner: string): AgentDataPrincipal | undefined => owner.startsWith('session:')
     ? sessions.principalForSession(owner.slice('session:'.length))
     : undefined;

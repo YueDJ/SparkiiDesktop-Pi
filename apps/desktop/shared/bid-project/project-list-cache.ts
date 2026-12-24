@@ -84,6 +84,18 @@ export type ProjectListCache = Record<string, ProjectListCacheEntry>;
 export interface ProjectListCacheStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  removeItem?(key: string): void;
+}
+
+/** Account switch / logout cleanup: drop the persisted project list cache for this browser profile. */
+export function clearProjectListCache(storage: ProjectListCacheStorage | null = defaultStorage()): void {
+  if (!storage) return;
+  try {
+    if (typeof storage.removeItem === 'function') storage.removeItem(PROJECT_LIST_CACHE_KEY);
+    else storage.setItem(PROJECT_LIST_CACHE_KEY, '');
+  } catch {
+    // Best-effort cleanup: a blocked storage must not break logout/switch.
+  }
 }
 
 function defaultStorage(): ProjectListCacheStorage | null {
