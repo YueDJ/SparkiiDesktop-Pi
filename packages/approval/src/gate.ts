@@ -5,7 +5,7 @@ import { AuditStore } from './audit.js';
 
 export class GateError extends Error {
   constructor(
-    public code: 'UNAUTHORIZED' | 'NOT_FOUND' | 'NOT_PENDING' | 'SHUTTING_DOWN',
+    public code: 'UNAUTHORIZED' | 'NOT_FOUND' | 'NOT_PENDING' | 'SHUTTING_DOWN' | 'AUDIT_FAILED',
     message: string,
   ) { super(message); }
 }
@@ -68,6 +68,24 @@ export class ApprovalGate {
       p.timeoutMs = policyTimeout ?? DEFAULT_APPROVAL_TIMEOUT_MS;
     }
     if (safeReq.redacted || safeMeta.redacted) p.privacyRedacted = true;
+    if (p.privacyRedacted || this.opts.audit.containsValue(p)) {
+      const denied: Proposal = {
+        ...p, status: 'denied', privacyRedacted: true,
+        decisionBy: 'system:privacy-redacted', decidedAt: Date.now(), decisionNote: 'privacy.redacted',
+      };
+      if (isBusinessAuditedProposal(denied)) {
+        try {
+          await this.opts.audit.append({
+            actor: 'system', action: 'proposal.denied', resource: denied.toolName, decision: 'denied',
+            payloadSummary: JSON.stringify({ toolName: denied.toolName, targetSystem: denied.targetSystem }),
+            sessionId: denied.sessionId,
+          });
+        } catch (error) {
+          throw new GateError('AUDIT_FAILED', error instanceof Error ? error.message : String(error));
+        }
+      }
+      return denied;
+    }
     this.proposals.set(p.id, p);
     if (isBusinessAuditedProposal(p)) {
       await this.opts.audit.append({
@@ -81,7 +99,8 @@ export class ApprovalGate {
     // Privacy invalidation or a concurrent transition may have replaced the map entry while audit was pending.
     const canonical = this.proposals.get(p.id);
     if (!canonical) throw new GateError('NOT_FOUND', p.id);
-    return canonical;  }
+    return canonical;
+  }
 
   async decide(id: string, by: Subject, approved: boolean, note?: string, expectedTaskId?: string): Promise<Proposal> {
     this.assertPrivacyAvailable();
@@ -129,11 +148,87 @@ export class ApprovalGate {
     return next;
   }
 
+  isApprovedExecutable(expected: Proposal): boolean {
+    this.assertPrivacyAvailable();
+    const current = this.proposals.get(expected.id);
+    return Boolean(current
+      && current === expected
+      && current.status === 'approved'
+      && !current.privacyRedacted
+      && !this.opts.audit.containsValue(current)
+      && current.payloadHash === hashPayload(current.payload));
+  }
+
+  async failApprovedExecution(expected: Proposal, reason: string): Promise<Proposal | undefined> {
+    this.assertPrivacyAvailable();
+    if (!this.isApprovedExecutable(expected)) return undefined;
+    const p = this.proposals.get(expected.id)!;
+    const out = transition(p, 'failed');
+    const safeReason = this.opts.audit.redactText(reason.replace(/[\r\n]+/g, ' ').slice(0, 200));
+    out.decisionNote = safeReason;
+    if (isBusinessAuditedProposal(p)) {
+      try {
+        await this.opts.audit.append({
+          actor: 'system', action: 'proposal.failed', resource: p.toolName, decision: 'failed',
+          payloadSummary: JSON.stringify({ toolName: p.toolName, targetSystem: p.targetSystem }),
+          sessionId: p.sessionId,
+        });
+      } catch (error) {
+        throw new GateError('AUDIT_FAILED', error instanceof Error ? error.message : String(error));
+      }
+    }
+    this.proposals.set(p.id, out);
+    return out;
+  }
+
+  async completeApprovedExecution(expected: Proposal): Promise<Proposal | undefined> {
+    this.assertPrivacyAvailable();
+    if (!this.isApprovedExecutable(expected)) return undefined;
+    const p = this.proposals.get(expected.id)!;
+    const out = transition(p, 'executed');
+    if (isBusinessAuditedProposal(p)) {
+      try {
+        await this.opts.audit.append({
+          actor: 'system', action: 'proposal.executed', resource: p.toolName, decision: 'executed',
+          payloadSummary: JSON.stringify({ toolName: p.toolName, targetSystem: p.targetSystem }),
+          sessionId: p.sessionId,
+        });
+      } catch (error) {
+        throw new GateError('AUDIT_FAILED', error instanceof Error ? error.message : String(error));
+      }
+    }
+    this.proposals.set(p.id, out);
+    return out;
+  }
+
+  async cancelPending(id: string, reason: string): Promise<Proposal | undefined> {
+    this.assertPrivacyAvailable();
+    const p = this.proposals.get(id);
+    if (!p || p.status !== 'pending') return undefined;
+    const out = transition(p, 'denied');
+    out.decisionBy = 'system:owner-inactive';
+    const safeReason = this.opts.audit.redactText(reason.replace(/[\r\n]+/g, ' ').slice(0, 200));
+    out.decisionNote = safeReason;
+    if (isBusinessAuditedProposal(p)) {
+      try {
+        await this.opts.audit.append({
+          actor: 'system', action: 'proposal.cancelled', resource: p.toolName,
+          payloadSummary: safeReason, decision: 'denied', sessionId: p.sessionId,
+        });
+      } catch {
+        return undefined;
+      }
+    }
+    this.proposals.set(id, out);
+    return out;
+  }
+
   async expire(id: string): Promise<Proposal | undefined> {
     this.assertPrivacyAvailable();
     const p = this.proposals.get(id);
     if (!p || p.status !== 'pending') return p;
-    if (Date.now() - p.createdAt >= this.profileOf(p.profileId).policy.timeoutMs) {
+    const timeout = p.timeoutMs ?? this.profileOf(p.profileId).policy.timeoutMs;
+    if (Date.now() - p.createdAt >= timeout) {
       const out = transition(p, 'expired');
       this.proposals.set(id, out);
       if (isBusinessAuditedProposal(p)) {

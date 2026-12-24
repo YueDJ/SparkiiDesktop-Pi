@@ -316,11 +316,13 @@ describe('ApprovalGate', () => {
       risk: 'write',
     }, { profileId: 'p', sessionId: `session-${secret}`, actor: `actor-${escaped}` });
     expect(pending.privacyRedacted).toBe(true);
+    expect(pending.status).toBe('denied');
+    expect(gate.get(pending.id)).toBeUndefined();
     expect(pending.payloadHash).toBe(hashPayload(pending.payload));
     expect(JSON.stringify(pending)).not.toContain(secret);
     expect(JSON.stringify(pending)).not.toContain(JSON.stringify(escaped).slice(1, -1));
     await expect(gate.decide(pending.id, { userId: 'u1', roles: ['admin'] }, true))
-      .rejects.toMatchObject({ code: 'NOT_PENDING' });
+      .rejects.toMatchObject({ code: 'NOT_FOUND' });
 
     const noted = await gate.submit({
       requestId: 'note', toolName: 'report.export', targetSystem: 'report', summary: 'safe', payload: {}, risk: 'write',
@@ -398,25 +400,33 @@ describe('ApprovalGate', () => {
       summary: fragments.join(' '), payload: { nested: [{ text: fragments.join('|') }] }, risk: 'write',
     }, { profileId: 'p', sessionId: 's', actor: 'agent' });
     if (restart) {
+      expect(existing.status).toBe('denied');
       expect(existing.privacyRedacted).toBe(true);
+      expect(gate.get(existing.id)).toBeUndefined();
+      expect(existing.payloadHash).toBe(hashPayload(existing.payload));
+      for (const value of forbidden) expect(JSON.stringify(existing)).not.toContain(value);
+      await expect(gate.decide(existing.id, { userId: 'u1', roles: ['admin'] }, true))
+        .rejects.toMatchObject({ code: 'NOT_FOUND' });
     } else {
       expect(gate.redactTexts([secret])).toBe(1);
+      const canonical = gate.get(existing.id)!;
+      expect(canonical.privacyRedacted).toBe(true);
+      expect(canonical.payloadHash).toBe(hashPayload(canonical.payload));
+      for (const value of forbidden) expect(JSON.stringify(canonical)).not.toContain(value);
+      await expect(gate.decide(canonical.id, { userId: 'u1', roles: ['admin'] }, true))
+        .rejects.toMatchObject({ code: 'NOT_PENDING' });
     }
-    const canonical = gate.get(existing.id)!;
-    expect(canonical.privacyRedacted).toBe(true);
-    expect(canonical.payloadHash).toBe(hashPayload(canonical.payload));
-    for (const value of forbidden) expect(JSON.stringify(canonical)).not.toContain(value);
-    await expect(gate.decide(canonical.id, { userId: 'u1', roles: ['admin'] }, true))
-      .rejects.toMatchObject({ code: 'NOT_PENDING' });
 
     const future = await gate.submit({
       requestId: 'future-lines', toolName: 'report.export', targetSystem: 'report',
       summary: JSON.stringify(beta).slice(1, -1), payload: { text: `${gamma} ${alpha}` }, risk: 'write',
     }, { profileId: 'p', sessionId: 's', actor: 'agent' });
+    expect(future.status).toBe('denied');
     expect(future.privacyRedacted).toBe(true);
+    expect(gate.get(future.id)).toBeUndefined();
     for (const value of forbidden) expect(JSON.stringify(future)).not.toContain(value);
     await expect(gate.decide(future.id, { userId: 'u1', roles: ['admin'] }, true))
-      .rejects.toMatchObject({ code: 'NOT_PENDING' });
+      .rejects.toMatchObject({ code: 'NOT_FOUND' });
 
     const output = JSON.stringify(await audit.query({})) + await audit.exportJsonl();
     const bytes = [path, `${path}-wal`, `${path}-shm`, `${path}-journal`]
@@ -547,5 +557,93 @@ describe('ApprovalGate', () => {
     expect(gate.get(second.id)?.status).toBe('pending');
     expect((await audit.query({ sessionId: 's1' })).map((e) => e.action))
       .toContain('proposal.cancelled');
+  });
+});
+
+describe('P0b gate state APIs', () => {
+  function makeAudit() {
+    const rows: any[] = [];
+    return {
+      rows,
+      audit: {
+        append: vi.fn(async (e: any) => { rows.push(e); }),
+        containsValue: vi.fn(() => false),
+        redactValue: (v: any) => ({ value: v, redacted: false }),
+        redactText: (t: string) => t,
+        redactTexts: vi.fn(),
+      } as unknown as AuditStore,
+    };
+  }
+  const base = {
+    requestId: 'r1', toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出',
+    payload: { title: 'x' }, risk: 'write' as const, executionMode: 'proposal' as const, auditMode: 'business-proposal' as const,
+  };
+  const meta = { profileId: 'p1', sessionId: 's1', actor: 'u1', taskId: 't1' };
+  const fs = { policy: { requireApproval: [], timeoutMs: 60_000 }, rbac: { canApprove: () => true } } as any;
+
+  it('submit privacy terminal state is not stored and writes only business proposal.denied', async () => {
+    const { audit, rows } = makeAudit();
+    (audit.containsValue as any).mockReturnValue(true);
+    const gate = new ApprovalGate({ audit, policy: fs.policy, rbac: fs.rbac });
+    gate.configureProfile('p1', fs);
+    const p = await gate.submit(base, meta);
+    expect(p.status).toBe('denied');
+    expect(p.privacyRedacted).toBe(true);
+    expect(p.decisionBy).toBe('system:privacy-redacted');
+    expect(gate.get(p.id)).toBeUndefined();
+    expect(gate.listPending()).toEqual([]);
+    expect(rows.map((r) => r.action)).toEqual(['proposal.denied']);
+  });
+
+  it('cancelPending moves pending to denied and writes proposal.cancelled; audit failure keeps pending and returns undefined', async () => {
+    const { audit, rows } = makeAudit();
+    const gate = new ApprovalGate({ audit, policy: fs.policy, rbac: fs.rbac });
+    gate.configureProfile('p1', fs);
+    const p = await gate.submit(base, meta);
+    const out = await gate.cancelPending(p.id, 'owner-inactive');
+    expect(out?.status).toBe('denied');
+    expect(rows.some((r) => r.action === 'proposal.cancelled')).toBe(true);
+
+    const { audit: audit2 } = makeAudit();
+    const gate2 = new ApprovalGate({ audit: audit2, policy: fs.policy, rbac: fs.rbac });
+    gate2.configureProfile('p1', fs);
+    const p2 = await gate2.submit(base, meta);
+    (audit2.append as any).mockRejectedValueOnce(new Error('db down'));
+    await expect(gate2.cancelPending(p2.id, 'owner-inactive')).resolves.toBeUndefined();
+    expect(gate2.get(p2.id)?.status).toBe('pending');
+  });
+
+  it('failApprovedExecution/completeApprovedExecution require canonical approved object and expose AUDIT_FAILED', async () => {
+    const { audit, rows } = makeAudit();
+    const gate = new ApprovalGate({ audit, policy: fs.policy, rbac: fs.rbac });
+    gate.configureProfile('p1', fs);
+    const p = await gate.submit(base, meta);
+    const approved = await gate.decide(p.id, { userId: 'u1', roles: ['admin'] } as any, true);
+    expect(gate.isApprovedExecutable(approved)).toBe(true);
+    const failed = await gate.failApprovedExecution(approved, 'task-revoked');
+    expect(failed?.status).toBe('failed');
+    expect(rows.filter((r) => r.action === 'proposal.failed')).toHaveLength(1);
+    expect(rows.at(-1)?.payloadSummary).toBe(JSON.stringify({ toolName: 'report.export', targetSystem: 'platform:connector.invoke' }));
+
+    const { audit: audit2 } = makeAudit();
+    const gate2 = new ApprovalGate({ audit: audit2, policy: fs.policy, rbac: fs.rbac });
+    gate2.configureProfile('p1', fs);
+    const p2 = await gate2.submit(base, meta);
+    const a2 = await gate2.decide(p2.id, { userId: 'u1', roles: ['admin'] } as any, true);
+    (audit2.append as any).mockRejectedValueOnce(new Error('db down'));
+    await expect(gate2.failApprovedExecution(a2, 'task-revoked')).rejects.toMatchObject({ code: 'AUDIT_FAILED' });
+    expect(gate2.get(a2.id)?.status).toBe('approved');
+  });
+
+  it('privacy pattern makes isApprovedExecutable false and expire uses proposal timeoutMs', async () => {
+    const { audit } = makeAudit();
+    const gate = new ApprovalGate({ audit, policy: fs.policy, rbac: fs.rbac });
+    gate.configureProfile('p1', fs);
+    const p = await gate.submit({ ...base, timeoutMs: 10 }, meta);
+    const approved = await gate.decide(p.id, { userId: 'u1', roles: ['admin'] } as any, true);
+    expect(approved.timeoutMs).toBe(10);
+    (audit.containsValue as any).mockReturnValue(true);
+    expect(gate.isApprovedExecutable(approved)).toBe(false);
+    expect(await gate.completeApprovedExecution(approved)).toBeUndefined();
   });
 });

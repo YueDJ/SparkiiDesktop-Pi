@@ -342,7 +342,7 @@ it('settles a caller waiter as denied when privacy redaction invalidates its pro
   await expect(pending).resolves.toEqual({ approved: false, proposalId: 'privacy-p1', status: 'denied' });
 });
 
-it('canonicalizes a stale approved broker completion against privacy-redacted gate state', async () => {
+it('resolves privacy-redacted gate state before showing UI or waiting for completion', async () => {
   const { rt, getWindow, send } = makeHarness({ steps: [], timeoutMs: 1000 });
   const proposal: any = { id: 'privacy-p2', status: 'approved', privacyRedacted: true };
   rt.gate = {
@@ -355,10 +355,11 @@ it('canonicalizes a stale approved broker completion against privacy-redacted ga
     requestId: 'privacy-request-2', toolName: 'memory_forget', targetSystem: 'memory',
     summary: 'forget', payload: {}, risk: 'high-risk', executionMode: 'caller',
   }, { sessionId: 'wf-session', profileId: 'contract-review' });
-  await waitUntil(() => send.mock.calls.length > 0);
-  broker.decide('privacy-p2', { approved: true, status: 'approved' });
-
-  await expect(pending).resolves.toEqual({ approved: false, proposalId: 'privacy-p2', status: 'denied' });
+  await expect(pending).resolves.toEqual({
+    approved: false, proposalId: 'privacy-p2', status: 'denied',
+    code: 'PRIVACY_REDACTED', ruleId: 'privacy.redacted', cancelReason: 'privacy-redacted',
+  });
+  expect(send).not.toHaveBeenCalled();
 });
 
 it('acquires the workflow slot with the agent display name, not the session id', async () => {
@@ -1490,7 +1491,7 @@ describe('broker approval timeout vs long-running execution', () => {
       payload: { command: 'sleep 1' }, risk: 'write',
     }, { sessionId: 's1', profileId: 'general' });
 
-    await expect(decision).resolves.toEqual({ approved: false, proposalId: 'p1', status: 'expired' });
+    await expect(decision).resolves.toEqual({ approved: false, proposalId: 'p1', status: 'expired', cancelReason: 'timeout' });
   });
 
   it('pushes the expired proposal to the renderer only when truly expired', async () => {
@@ -1502,7 +1503,7 @@ describe('broker approval timeout vs long-running execution', () => {
       payload: { command: 'sleep 1' }, risk: 'write',
     }, { sessionId: 's1', profileId: 'general' });
 
-    await expect(decision).resolves.toEqual({ approved: false, proposalId: 'p1', status: 'expired' });
+    await expect(decision).resolves.toEqual({ approved: false, proposalId: 'p1', status: 'expired', cancelReason: 'timeout' });
     expect(sent.filter((s: any) => s.status === 'expired')).toHaveLength(1);
     expect((sent.find((s: any) => s.status === 'expired') as any).id).toBe('p1');
   });
@@ -1566,5 +1567,77 @@ describe('broker approval timeout vs long-running execution', () => {
       approved: false,
       status: 'denied',
     });
+  });
+});
+
+describe('P0b broker state transport', () => {
+  it('broker pre-submit denial returns without proposalId and does not submit or write pending', async () => {
+    const submit = vi.fn();
+    const gate = { submit, get: vi.fn(), cancelPending: vi.fn(), listPending: () => [] };
+    const rt: any = { gate, audit: { containsValue: () => false }, subject: { userId: 'u1' }, profileOf: () => ({ profile: { security: { approval: { timeoutMs: 60_000 } } } }) };
+    const broker = createBroker(rt, () => null);
+    const d = await broker.request({ requestId: 'r1' } as any, { sessionId: 's1', profileId: 'p1', taskId: 't1', admission: { sessionId: 's1', generation: 1 } as any });
+    expect(d).toMatchObject({ approved: false, status: 'denied', code: 'TASK_REVOKED', ruleId: 'task-grant.revoked' });
+    expect(d.proposalId).toBeUndefined();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('broker resolves PRIVACY_REDACTED before ownerActive and never shows UI', async () => {
+    const proposal = { id: 'p1', status: 'denied', privacyRedacted: true, toolName: 'memory_forget', summary: '删除 1 条记忆' };
+    const gate = { submit: vi.fn(async () => proposal), cancelPending: vi.fn(), expire: vi.fn() };
+    const send = vi.fn();
+    const rt: any = { gate, audit: { containsValue: () => false }, subject: { userId: 'u1' }, profileOf: () => ({ profile: { security: { approval: { timeoutMs: 60_000 } } } }) };
+    const broker = createBroker(rt, () => ({ webContents: { send } }));
+    const d = await broker.request({ requestId: 'r1' } as any, { sessionId: 's1', profileId: 'p1' });
+    expect(d).toMatchObject({ approved: false, proposalId: 'p1', status: 'denied', code: 'PRIVACY_REDACTED', ruleId: 'privacy.redacted', cancelReason: 'privacy-redacted' });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('onProposalInvalidated 隐私失效立即 settle pending resolver', async () => {
+    const send = vi.fn();
+    let listener: ((p: any) => void) | undefined;
+    const gate = {
+      submit: vi.fn(async (req: any) => ({ id: 'p1', ...req, status: 'pending', createdAt: Date.now() })),
+      expire: vi.fn(),
+      get: vi.fn(),
+      onProposalInvalidated: (cb: (p: any) => void) => { listener = cb; return () => {}; },
+    };
+    const rt: any = { gate, audit: { containsValue: () => false }, subject: { userId: 'u1' }, profileOf: () => ({ profile: { security: { approval: { timeoutMs: 60_000 } } } }) };
+    const broker = createBroker(rt, () => ({ webContents: { send } }));
+    const pending = broker.request({ requestId: 'r1' } as any, { sessionId: 's1', profileId: 'p1' });
+    await new Promise((r) => setTimeout(r, 0));
+    listener!({ id: 'p1', status: 'approved', privacyRedacted: true });
+    await expect(pending).resolves.toEqual({ approved: false, proposalId: 'p1', status: 'denied' });
+  });
+
+  it('settle preserves explicit AUDIT_FAILED code over ownerActive and keeps proposalId on cancelTask/cancelSession', async () => {
+    const send = vi.fn();
+    const proposals = new Map<string, any>();
+    let nextId = 0;
+    const gate = {
+      submit: vi.fn(async (req: any) => { const p = { id: `p${++nextId}`, ...req, status: 'pending', createdAt: Date.now() }; proposals.set(p.id, p); return p; }),
+      expire: vi.fn(async (id: string) => proposals.get(id)),
+      get: vi.fn((id: string) => proposals.get(id)),
+      cancelTask: vi.fn(async () => []),
+      cancelSession: vi.fn(async () => []),
+    };
+    let ownerAlive = true;
+    const lifecycle = { owner: () => ownerAlive ? { taskId: 't1' } : undefined };
+    const rt: any = { gate, audit: { containsValue: () => false }, security: { taskLifecycle: lifecycle }, subject: { userId: 'u1' }, profileOf: () => ({ profile: { security: { approval: { timeoutMs: 60_000 } } } }) };
+    const broker = createBroker(rt, () => ({ webContents: { send } }));
+    const pending = broker.request({ requestId: 'r1' } as any, { sessionId: 's1', profileId: 'p1', taskId: 't1', proposalTaskId: 't1' });
+    await new Promise((r) => setTimeout(r, 0));
+    ownerAlive = false;
+    broker.decide('p1', { approved: false, status: 'denied', cancelReason: 'owner-inactive', code: 'AUDIT_FAILED', ruleId: 'audit.failed' });
+    await expect(pending).resolves.toMatchObject({ approved: false, proposalId: 'p1', code: 'AUDIT_FAILED', ruleId: 'audit.failed', cancelReason: 'owner-inactive' });
+    ownerAlive = true;
+    const pending2 = broker.request({ requestId: 'r2' } as any, { sessionId: 's1', profileId: 'p1', taskId: 't1', proposalTaskId: 't1' });
+    await new Promise((r) => setTimeout(r, 0));
+    await broker.cancelTask('t1', 'cancelled');
+    await expect(pending2).resolves.toMatchObject({ approved: false, proposalId: 'p2', status: 'denied', cancelReason: 'task-revoked', code: 'TASK_REVOKED', ruleId: 'task-grant.revoked' });
+    const pending3 = broker.request({ requestId: 'r3' } as any, { sessionId: 's1', profileId: 'p1' });
+    await new Promise((r) => setTimeout(r, 0));
+    await broker.cancelSession('s1', 'cancelled');
+    await expect(pending3).resolves.toMatchObject({ proposalId: 'p3', status: 'denied', cancelReason: 'task-revoked' });
   });
 });

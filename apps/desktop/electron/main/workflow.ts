@@ -23,12 +23,13 @@ const allTools = new Map<string, ToolDef>(
   [documentConnector, knowledgeConnector, reportConnector, sparkiiOntoConnector].flatMap((c) => c.tools.map((t) => [t.name, t] as const)),
 );
 
-type BrokerMeta = {
+export interface BrokerMeta {
   sessionId: string;
   profileId: string;
   taskId?: string;
+  proposalTaskId?: string;
   admission?: TaskAdmissionToken;
-};
+}
 
 export function createBroker(rt: Runtime, getWindow: () => BrowserWindow | null) {
   const resolvers = new Map<string, {
@@ -42,18 +43,14 @@ export function createBroker(rt: Runtime, getWindow: () => BrowserWindow | null)
     if (!entry) return;
     clearTimeout(entry.timer);
     if (!ownerActive(entry.meta, entry.assertBinding)) {
-      entry.resolve({ approved: false, proposalId: id, status: 'denied' });
+      const base = decision.code ? decision : { ...decision, cancelReason: 'owner-inactive' as const, code: 'TASK_REVOKED', ruleId: 'task-grant.revoked' };
+      entry.resolve({ ...base, approved: false, status: 'denied', proposalId: id });
       resolvers.delete(id);
       return;
     }
     entry.resolve({ ...decision, proposalId: id });
     resolvers.delete(id);
   };
-  if (typeof rt.gate.onProposalInvalidated === 'function') {
-    rt.gate.onProposalInvalidated((proposal) => {
-      settle(proposal.id, { approved: false, status: 'denied' });
-    });
-  }
   const bindingActive = (assertBinding?: () => void): boolean => {
     if (!assertBinding) return true;
     try { assertBinding(); return true; } catch { return false; }
@@ -72,64 +69,63 @@ export function createBroker(rt: Runtime, getWindow: () => BrowserWindow | null)
     if (meta.admission && rt.security?.taskLifecycle.currentAdmission?.(meta.sessionId) !== meta.admission) return false;
     return true;
   };
+  if (typeof rt.gate.onProposalInvalidated === 'function') {
+    rt.gate.onProposalInvalidated((proposal) => {
+      settle(proposal.id, { approved: false, status: 'denied' });
+    });
+  }
   return {
     async request(req: ProposalSubmission, meta: BrokerMeta, assertBinding?: () => void): Promise<ProposalDecision> {
-      assertBinding?.();
-      const p = await rt.gate.submit(req, { profileId: meta.profileId, sessionId: meta.sessionId, actor: rt.subject?.userId ?? 'agent', taskId: meta.taskId });
-      if (!ownerActive(meta, assertBinding)) throw new Error(`session ${meta.sessionId} proposal owner is no longer active`);
+      try { assertBinding?.(); }
+      catch { return { approved: false, status: 'denied', cancelReason: 'owner-inactive', code: 'TASK_REVOKED', ruleId: 'task-grant.revoked' }; }
+      let admissionActive = true;
+      if (meta.admission) {
+        const owner = rt.security?.taskLifecycle.owner(meta.sessionId);
+        admissionActive = false;
+        if (owner && owner.admission === meta.admission && (!meta.taskId || owner.taskId === meta.taskId)) {
+          try {
+            rt.security!.taskLifecycle.assertCurrentAdmission(meta.sessionId, meta.admission);
+            admissionActive = true;
+          } catch { admissionActive = false; }
+        }
+      }
+      if (!admissionActive) {
+        return { approved: false, status: 'denied', cancelReason: 'owner-inactive', code: 'TASK_REVOKED', ruleId: 'task-grant.revoked' };
+      }
+      const p = await rt.gate.submit(req, { profileId: meta.profileId, sessionId: meta.sessionId, actor: rt.subject?.userId ?? 'agent', taskId: meta.proposalTaskId ?? meta.taskId });
+      const auditCheck = typeof rt.audit?.containsValue === 'function' ? rt.audit.containsValue(p) : false;
+      if (p.privacyRedacted || auditCheck) {
+        return { approved: false, proposalId: p.id, status: 'denied', code: 'PRIVACY_REDACTED', ruleId: 'privacy.redacted', cancelReason: 'privacy-redacted' };
+      }
+      if (!ownerActive(meta, assertBinding)) {
+        try { if (typeof rt.gate.cancelPending === 'function') await rt.gate.cancelPending(p.id, 'owner-inactive'); } catch { /* broker resolves denied without throwing */ }
+        return { approved: false, proposalId: p.id, status: 'denied', cancelReason: 'owner-inactive', code: 'TASK_REVOKED', ruleId: 'task-grant.revoked' };
+      }
       getWindow()?.webContents.send('sparkii:event:approval', p);
       return new Promise<ProposalDecision>((resolve) => {
+        const timeoutMs = p.timeoutMs ?? rt.profileOf(meta.profileId).profile.security.approval.timeoutMs;
         const timer = setTimeout(() => {
-          if (!ownerActive(meta, assertBinding)) {
-            resolvers.delete(p.id);
-            resolve({ approved: false, proposalId: p.id, status: 'denied' });
-            return;
-          }
-          // 只把「仍处于 pending、用户一直没处理」的提案判为超时拒绝。
-          // 提案一旦已被批准并进入执行（status 已离开 pending），超时回调绝不能
-          // 抢先回「未执行」——否则长命令（docker compose pull / git clone 等）
-          // 会在真实下载进行中收到 {approved:false, status:'approved'}，
-          // 子进程据此打印「操作未执行:approved」。此时应继续等 decideApproval
-          // 执行完毕由 broker.decide 回真实结果。
           void rt.gate.expire(p.id).then((expired) => {
-            if (!ownerActive(meta, assertBinding)) {
-              resolvers.delete(p.id);
-              resolve({ approved: false, proposalId: p.id, status: 'denied' });
-              return;
-            }
-            if (!expired) {
-              resolvers.delete(p.id);
-              resolve({ approved: false, proposalId: p.id, status: 'expired' });
-              return;
-            }
-            if (expired.status === 'expired') {
+            if (expired?.status === 'expired' && ownerActive(meta, assertBinding)) {
               getWindow()?.webContents.send('sparkii:event:approval', expired);
-              resolvers.delete(p.id);
-              resolve({ approved: false, proposalId: p.id, status: 'expired' });
-              return;
             }
-            // approved/executed（长命令执行中）或仍未到期：不推、不 resolve，
-            // 等 decideApproval 完成由 broker.decide 回真实结果。
+            if (!expired || expired.status === 'expired') {
+              settle(p.id, { approved: false, status: 'expired', cancelReason: 'timeout' });
+            }
           });
-        }, rt.profileOf(meta.profileId).profile.security.approval.timeoutMs);
+        }, timeoutMs);
         resolvers.set(p.id, { resolve, timer, meta, assertBinding });
       });
     },
-    route(req: ProposalSubmission, meta: BrokerMeta, assertBinding?: () => void): Promise<ProposalDecision> {
-      assertBinding?.();
+    async route(req: ProposalSubmission, meta: BrokerMeta, assertBinding?: () => void): Promise<ProposalDecision> {
+      try { assertBinding?.(); }
+      catch { return { approved: false, status: 'denied', cancelReason: 'owner-inactive', code: 'TASK_REVOKED', ruleId: 'task-grant.revoked' }; }
       if (['bash', 'edit', 'write', 'delete', 'move'].includes(req.toolName)) {
         void rt.audit?.append({
-          actor: rt.subject?.userId ?? 'agent',
-          action: 'execution.blocked',
-          resource: req.toolName,
-          payloadSummary: 'runtime action protocol required',
-          sessionId: meta.sessionId,
+          actor: rt.subject?.userId ?? 'agent', action: 'execution.blocked', resource: req.toolName,
+          payloadSummary: 'runtime action protocol required', sessionId: meta.sessionId,
         });
-        return Promise.resolve({
-          approved: false,
-          proposalId: req.requestId,
-          status: 'denied',
-        });
+        return { approved: false, proposalId: req.requestId, status: 'denied', cancelReason: 'user-denied', code: 'USER_DENIED', ruleId: 'runtime.action-protocol-required', reason: 'runtime action protocol required' };
       }
       return this.request(req, meta, assertBinding);
     },
@@ -163,28 +159,22 @@ export function createBroker(rt: Runtime, getWindow: () => BrowserWindow | null)
       settle(id, decision);
     },
     async cancelSession(sessionId: string, reason: string): Promise<void> {
-      const cancelled = typeof rt.gate.cancelSession === 'function'
-        ? await rt.gate.cancelSession(sessionId, reason)
-        : [];
-      for (const proposal of cancelled) {
-        getWindow()?.webContents.send('sparkii:event:approval', proposal);
-      }
+      const cancelled = typeof rt.gate.cancelSession === 'function' ? await rt.gate.cancelSession(sessionId, reason) : [];
+      for (const proposal of cancelled) getWindow()?.webContents.send('sparkii:event:approval', proposal);
       for (const [id, entry] of [...resolvers.entries()]) {
         if (entry.meta.sessionId !== sessionId) continue;
         clearTimeout(entry.timer);
-        entry.resolve({ approved: false, proposalId: id, status: 'denied' });
+        entry.resolve({ approved: false, proposalId: id, status: 'denied', cancelReason: 'task-revoked', code: 'TASK_REVOKED', ruleId: 'task-grant.revoked' });
         resolvers.delete(id);
       }
     },
     async cancelTask(taskId: string, reason: string): Promise<void> {
-      const cancelled = await rt.gate.cancelTask(taskId, reason);
-      for (const proposal of cancelled) {
-        getWindow()?.webContents.send('sparkii:event:approval', proposal);
-      }
+      const cancelled = typeof rt.gate.cancelTask === 'function' ? await rt.gate.cancelTask(taskId, reason) : [];
+      for (const proposal of cancelled) getWindow()?.webContents.send('sparkii:event:approval', proposal);
       for (const [id, entry] of [...resolvers.entries()]) {
         if (entry.meta.taskId !== taskId) continue;
         clearTimeout(entry.timer);
-        entry.resolve({ approved: false, proposalId: id, status: 'denied' });
+        entry.resolve({ approved: false, proposalId: id, status: 'denied', cancelReason: 'task-revoked', code: 'TASK_REVOKED', ruleId: 'task-grant.revoked' });
         resolvers.delete(id);
       }
     },
