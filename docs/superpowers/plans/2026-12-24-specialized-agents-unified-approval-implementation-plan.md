@@ -12,11 +12,11 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-24-specialized-agents-unified-approval-design.md` @ `bb2ec326`（PR #205 R17 PASS；与主 spec `docs/superpowers/specs/2026-12-24-approval-audit-redesign-design.md` §3.1/§3.7/§4.1/§7/§8 一致）。
 
-**基线:** `origin/main` `bb2ec326`（已含 P0/P1/P2（PR #176/#197/#201）、P0b spec R17 PASS 与 PR #203/a59dda61 radar P1-2 M1/M2/M3 行为）。实施前执行 `git show bb2ec326:<path>` 对齐行号；radar 行为保持 `a59dda61` 基线。本计划不改 P0/P1/P2 已合入的内容策略/审计矩阵（除 P0b spec 明确依赖的 `action.*` 归属、`connector.guard-post-failed`/`connector.export.completed` provenance、`engineProvenance` 子联合与业务路径 `proposal.*` 状态 API）。
+**基线:** `origin/main` `976e5839`（Merge PR #207 radar P1-7；自 `bb2ec326` 起仅 tender-radar/surface/rag 相关 25 个文件变化，未触及 P0/P1/P2/P0b 契约与主 spec 文件；R5 已确认）。实施前执行 `git show 976e5839:<path>` 对齐行号；radar 行为保持 `976e5839` 基线。本计划不改 P0/P1/P2 已合入的内容策略/审计矩阵（除 P0b spec 明确依赖的 `action.*` 归属、`connector.guard-post-failed`/`connector.export.completed` provenance、`engineProvenance` 子联合与业务路径 `proposal.*` 状态 API）。
 
 ## Global Constraints
 
-- 只新增本计划文件；实施分支从 `origin/main` `bb2ec326` 新开，不 merge/rebase 到 main；每个 Task 独立 commit；本计划不修改 P0b spec。
+- 只新增本计划文件；实施分支从 `origin/main` `976e5839` 新开，不 merge/rebase 到 main；每个 Task 独立 commit；本计划不修改 P0b spec。
 - 所有权限决策只在 Main 的 `RuntimeActionRouter` + `ActionNormalizer` + `evaluatePolicy`；Pi extension、Utility 进程、渲染层不新增第二道审批闸；Runtime 不得设置 `SecurityAction.presentation`/`noopReason`/`sessionMemoryExcluded`/`ExecutionAuthorization`。
 - 工作区外普通文件读保持 2026-12-01 口径 allow（只读 0 ask）；不改 P0 信任目录、高危二次确认、硬拒绝、原子写/备份与审计分层规则；不新增 OS 沙箱、不新增 MCP/codemode/网络域/外部服务注册。
 - `CapabilityKind` 全集固定 8 个：`fs.read`、`fs.write`、`process.exec`、`net.connect`、`connector.invoke`、`task.delegate`、`memory.read`、`memory.write`；`CAPABILITY_KINDS` 是 `profile-policy.ts` 与测试白名单唯一来源。
@@ -4212,6 +4212,8 @@ it('contract export propose missing admission throws TASK_REVOKED and revokes on
 // apps/desktop/test/contract-export-approval.test.ts 真正替换 makeApprovalHarness/setup：
 // 1) 只改现有 vitest import 行追加 vi，保留文件其余全部 imports；再追加：
 import type { ConnectorExecutionStatePort } from '@sparkii/approval';
+import { renderReportOutput } from '@sparkii/connectors';
+import { dirname } from 'node:path';
 import { buildBusinessAction, toMainAdmissionToken } from '../electron/main/security/connector-action-executor.js';
 import { createConnectorExportAudit } from '../electron/main/security/action-audit.js';
 import type { ContractExportProposeResult } from '../electron/main/contract-review/export-service.js';
@@ -4226,10 +4228,13 @@ function makeApprovalHarness(opts: HarnessOptions, sessionId: string, profileId:
     rbac: new Rbac([{ name: 'admin', pages: [], tools: [], canApprove: ['write', 'high-risk'] }]),
   });
   const executor = new ConnectorExecutor(audit);
-  const tool = reportConnector.tools.find((t) => t.name === 'report.export')!;
-  executor.register('report.export', async (args, ctx) => {
+  executor.register('report.export', async (args) => {
     if (opts.failWrite) return { ok: false, error: { code: 'CONNECTOR_IO', message: '模拟写失败' } };
-    return tool.handler(args, ctx);
+    const target = String((args as any).path ?? '');
+    await mkdir(dirname(target), { recursive: true });
+    const bytes = await renderReportOutput((args ?? {}) as Record<string, unknown>);
+    await writeFile(target, bytes);
+    return { ok: true, data: { path: target } };
   });
   const proposals: Array<{ id: string; request: ExportProposeInput['request'] }> = [];
   let calls = 0;
@@ -4247,10 +4252,12 @@ function makeApprovalHarness(opts: HarnessOptions, sessionId: string, profileId:
     networkDomains: [], externalCapabilities: [], planMode: 'execute', permissionMode: 'ask',
     unattended: false, createdAt: 1, expiresAt: 9_999_999_999_999, workspaceIdentity: 'ws',
   }) as any;
+  // N6: 拒绝/过期由真实 createContractExportProposeContext 在返回前 revokeOnce；Service 不重复 release，emptyContext 也无真实 grant 资源。
   const emptyContext = (input: ExportProposeInput, decision: ContractExportProposeResult['decision'], proposal?: any) => ({
     decision, proposal, action: undefined, grant: makeGrant(input), state: statePort, assertOwner: () => {},
     admission: toMainAdmissionToken({ sessionId, generation: 1 }), release: vi.fn(async () => {}),
   });
+  // N7: 本 harness 只保留旧 contract-export 时序断言；真实共享 executor 审计/状态矩阵由 Task 13 A7/A8 与 connector-action-executor.test 独立覆盖。
   const connectorExecutor = {
     async executeApprovedExport(req: any) {
       events.push('executor.execute');
@@ -4317,13 +4324,25 @@ const service = new ContractExportService({
 // 4) 同文件手动 new ContractExportService 的另一处（path fence reparse 用例，现 :424）替换为：
 const service = new ContractExportService({
   dataDir: h.dataDir, resolveUserKey: () => h.userKey, readSession: () => h.sessionRef, fence: rawFence,
-  propose: async () => { events.push('propose'); return { decision: { approved: true, status: 'executed' } }; },
+  propose: async () => { events.push('propose'); return { decision: { approved: false, status: 'denied', proposalId: 'unused' } }; },
   connectorExecutor: { executeApprovedExport: async () => ({ ok: true, path: '', canonicalProposalId: 'unused' }) },
   audit: createConnectorExportAudit({ audit: h.harness.audit, actor: () => 'admin', containsValue: () => false }),
   bindSavePath: vi.fn(async () => ({ ok: false, error: { code: 'EXPORT_PATH_CANCELED', message: 'unused', ruleId: 'report.export.path-canceled' }, kind: 'post-approval-cancel', audited: false })),
   loadStructure: async () => exportStructure(),
 });
 // 该用例的 fence 在 propose 前即拒绝，因此不会调用这些执行依赖；随后原 `const result = await service.export(request())` 不变。
+
+// 5) 同文件 write failure 用例末尾直接调 reportConnector handler 的段（main:601-616）整段替换为：
+const failDir = await mkdtemp(join(process.env.TEMP ?? process.env.TMP ?? '/tmp', 'report-fail-'));
+dirs.push(failDir);
+const targetDir = join(failDir, 'taken.docx');
+await mkdir(targetDir, { recursive: true });
+const bytes = await renderReportOutput({ title: 'x', format: 'docx', content: Buffer.from('PK content').toString('base64') });
+expect(bytes.subarray(0, 2).toString()).toBe('PK');
+const { atomicWriteBytes } = await import('../electron/main/security/atomic-file.js');
+await expect(atomicWriteBytes(targetDir, bytes)).rejects.toBeTruthy();
+expect(readdirSync(failDir).filter((name) => name.includes('.tmp'))).toEqual([]);
+// 旧 reportConnector handler 的 CONNECTOR_HANDLER_RETIRED 断言由 Task 18 在 handler 退役后补上（见 Task 18 contract-export-approval 追加用例）。
 
 // apps/desktop/test/contract-export-ipc.test.ts 真正替换 setupIpc 构造：
 // 顶部 import 追加（不重复已有 import）：
@@ -4387,8 +4406,11 @@ const dependencyFixture = {
   fence: {} as any, connectorExecutor, audit: { containsValue: () => false, engineAction: vi.fn(), businessProvenance: vi.fn(async () => {}), engineProvenance: vi.fn(async () => {}) }, bindSavePath: vi.fn(),
   propose: vi.fn(async (input: any) => ({ decision: { approved: false, status: 'denied', proposalId: 'p1' }, proposal: { id: 'p1' }, action: undefined, grant: { taskId: 't1' }, state: {}, assertOwner: () => {}, admission: toMainAdmissionToken({ sessionId: 's1', generation: 1 }), release: vi.fn(async () => {}) })),
 };
-expect(typeof dependencyFixture.propose).toBe('function');
-expect(typeof dependencyFixture.connectorExecutor.executeApprovedExport).toBe('function');
+// dependencyFixture 形状断言移入 it，避免模块顶层裸 expect：
+it('dependencyFixture matches ContractExportServiceDeps shapes', () => {
+  expect(typeof dependencyFixture.propose).toBe('function');
+  expect(typeof dependencyFixture.connectorExecutor.executeApprovedExport).toBe('function');
+});
 
 // ipc.test.ts 既有 exportRuntime/requestExportReport 夹具（main test:9046）实际迁移：
 // import { DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS, createActionNormalizer, mergeToolDescriptors } from '../electron/main/security/action-normalizer.js';
@@ -4404,18 +4426,19 @@ const actionNormalizer = createActionNormalizer({
 // vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: target } as any);
 // 4) main ipc.test.ts 的 5 个旧 R8 导出回归用例按新语义整段替换（保留 R8 B1/其它用例不动）：
 // 4a) R8 B2 stale export admission / approval cannot replace or revoke a replacement task：
-it('R8 B2 stale export after same-client rebind rejects without revoking replacement task', async () => {
+it('R8 B2 stale export after same-client rebind rejects and revokes only its own task, keeping replacement binding', async () => {
   const h = await exportRuntime();
   const stale = Promise.resolve(h.handlers.get('sparkii:requestExportReport')!(null, 's1', { title: '旧导出' }));
   await waitUntil(() => h.approvalEvents.length === 1);
   const oldProposal = h.approvalEvents[0]!;
-  const oldTaskId = h.taskLifecycle.active('s1')?.taskId;
   const replacement = await replaceBinding(h.rt);
   await h.handlers.get('sparkii:decideApproval')!(null, oldProposal.id, false);
   await expect(stale).rejects.toThrow('session s1 is no longer bound');
   expect(h.sent.filter((c) => c.type === 'append_workflow_entry')).toEqual([]);
   expect(h.rt.pool.getBinding('s1')).toEqual({ client: h.client, lease: replacement.replacementLease });
-  expect(h.taskLifecycle.active('s1')?.taskId).toBe(oldTaskId);
+  // 新 handler 外层 catch 按 spec “失败/异常 revoke 一次”会 revoke 自己的旧 task；不得再断言旧 task 仍 active。
+  expect(h.taskLifecycle.active('s1')).toBeUndefined();
+  expect(h.registry.get('s1')).toBeUndefined();
 });
 it('R8 B2 approved stale export after same-client rebind rejects without append or replacement-task revoke', async () => {
   const h = await exportRuntime();
@@ -6058,11 +6081,12 @@ export const SAFE_CACHE_EXTENSIONS = new Set(['.pdf','.doc','.docx','.xls','.xls
 
 ```ts
 // apps/desktop/test/knowledge-qa-approval-p0b.test.ts
-import { describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, existsSync, writeFileSync } from 'node:fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, existsSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { evaluatePolicy } from '@sparkii/approval';
+import type { AppSettings } from '../electron/main/settings.js';
 import { createActionNormalizer, mergeToolDescriptors, DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS } from '../electron/main/security/action-normalizer.js';
 import { fetchAndCacheDocument, SAFE_CACHE_EXTENSIONS } from '../electron/main/rag-open.js';
 
@@ -6073,6 +6097,11 @@ const probe = {
   isSameObject: async () => false,
 } as any;
 const memoryCallbacks = { resolveMemoryForgetTargets: () => [], redactMemoryPreview: (line: string) => line, containsValue: () => false, recordPreviewDrop: () => {} };
+const tmpDirs: string[] = [];
+afterEach(() => {
+  vi.unstubAllGlobals();
+  for (const dir of tmpDirs.splice(0)) { try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } }
+});
 
 describe('P0b-A4/A10 knowledge-qa', () => {
   it('knowledge fetch document rag-cache write stays allow without high-risk ask', async () => {
@@ -6123,6 +6152,7 @@ describe('P0b-A4/A10 knowledge-qa', () => {
     const { runMainKnowledgeSearch } = await import('../electron/main/rag-search.js');
     const { knowledgeBackendSettings, patchKnowledgeSettings } = await import('../electron/main/knowledge-settings.js');
     const dataDir = mkdtempSync(join(tmpdir(), 'wf-rag-p0b-'));
+    tmpDirs.push(dataDir);
     writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ rag: { baseUrl: 'http://rag.example:9380' } }));
     const paths: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => {
@@ -6131,7 +6161,8 @@ describe('P0b-A4/A10 knowledge-qa', () => {
       if (path === '/api/v1/datasets') return new Response('{"code":0,"data":[{"id":"law","name":"法规"}]}', { status: 200, headers: { 'content-type': 'application/json' } });
       return new Response('{"code":0,"data":{"chunks":[],"doc_aggs":[]}}', { status: 200, headers: { 'content-type': 'application/json' } });
     }));
-    const local = knowledgeBackendSettings('sparkiirag', JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8')));
+    const parsedSettings = JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8')) as AppSettings;
+    const local = knowledgeBackendSettings('sparkiirag', parsedSettings);
     const out = await runMainKnowledgeSearch({
       args: { query: '高温津贴怎么发' }, profileId: 'rag-agent', sessionId: 's1', backend: 'sparkiirag', selection: null,
       knowledge: { enabled: true, picker: 'hidden', backend: 'sparkiirag' } as any,
@@ -6141,18 +6172,18 @@ describe('P0b-A4/A10 knowledge-qa', () => {
     });
     expect(out.ok).toBe(true);
     expect(paths).toContain('/api/v1/retrieval');
-    const settings = JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8')) as any;
-    expect(settings.rag.bindings).toEqual([{ agentId: 'rag-agent', defaultDatasetId: 'law' }]);
+    const settings = JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8')) as AppSettings & { sparkiionto?: unknown };
+    expect(settings.rag?.bindings).toEqual([{ agentId: 'rag-agent', defaultDatasetId: 'law' }]);
     expect(settings.sparkiionto).toBeUndefined();
-    vi.unstubAllGlobals();
   });
 
   it('migrated workflow platform search uses platform origin/ticket never local key', async () => {
     const { runMainKnowledgeSearch } = await import('../electron/main/rag-search.js');
     const { knowledgeBackendSettings, resolveKnowledgeConnection } = await import('../electron/main/knowledge-settings.js');
     const dataDir = mkdtempSync(join(tmpdir(), 'wf-platform-p0b-'));
+    tmpDirs.push(dataDir);
     writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ rag: { baseUrl: 'http://127.0.0.1:9380' } }));
-    const local = knowledgeBackendSettings('sparkiirag', { rag: { baseUrl: 'http://127.0.0.1:9380' } });
+    const local = knowledgeBackendSettings('sparkiirag', { rag: { baseUrl: 'http://127.0.0.1:9380' } } as AppSettings);
     const route = resolveKnowledgeConnection({ backend: 'sparkiirag', managedByPlatform: () => true, knowledgeConnection: () => ({ baseUrl: 'https://platform.example', credential: 'spk_platform' }), localBaseUrl: local.baseUrl, localCredential: 'local-key-must-not-be-used' });
     if (!route.ok) throw new Error('platform connection should be available');
     const seen: Array<{ origin: string; auth: string | null }> = [];
@@ -6171,7 +6202,6 @@ describe('P0b-A4/A10 knowledge-qa', () => {
     expect(seen.length).toBeGreaterThan(0);
     expect(new Set(seen.map((row) => row.origin))).toEqual(new Set(['https://platform.example']));
     expect(seen.every((row) => row.auth === 'Bearer spk_platform')).toBe(true);
-    vi.unstubAllGlobals();
   });
 });
 ```
@@ -6971,11 +7001,20 @@ export async function runTool(
   const result = await hooks.routeAction(request, owner ?? {}, allowedTools);
   assertBinding?.();
   if (result.status === 'executed') {
-    let payload = result.result as { ok?: unknown; data?: unknown; images?: unknown } | undefined;
-    if (payload && typeof payload === 'object' && 'images' in payload) {
-      const { images: _images, ...withoutImages } = payload;
-      payload = withoutImages;
-    }
+    // N10: 统一在 workflow 边界递归剥离任意层级的 images 字段，避免图片进入 workflow JSONL/state。
+    const stripImagesDeep = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(stripImagesDeep);
+      if (value && typeof value === 'object') {
+        const out: Record<string, unknown> = {};
+        for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+          if (key === 'images') continue;
+          out[key] = stripImagesDeep(item);
+        }
+        return out;
+      }
+      return value;
+    };
+    const payload = stripImagesDeep(result.result) as { ok?: unknown; data?: unknown } | undefined;
     if (payload && typeof payload === 'object' && payload.ok === true && 'data' in payload) return payload as { ok: boolean; data?: unknown };
     return { ok: true, data: payload };
   }
@@ -7122,14 +7161,14 @@ describe('workflow knowledge.search routing', () => {
   });
 });
 
-// workflow-broker.test.ts:1039 旧 runTool(report.export) 7 参调用整段替换：
+// workflow-broker.test.ts:1039 旧 runTool(report.export) 7 参调用整段替换（变量名保持 pending，与后续两条原断言一致）：
 const routeAction = vi.fn(async (req: any) => {
   assertBinding();
   const decision = await broker.route({ ...req, toolName: req.toolName, requestId: req.requestId, summary: '导出', payload: req.args, risk: 'write', targetSystem: 'report' }, { sessionId, profileId: 'contract-review' }, assertBinding);
   assertBinding();
   return { requestId: req.requestId, status: 'executed' as const, decision: { decision: 'allow' as const, ruleId: 'platform.connector-read', reason: 'ok' }, result: decision };
 });
-const pendingTool = runTool(rt, broker, 'report.export', { title: '旧绑定报告', sections: [] }, sessionId, 'contract-review', assertBinding, undefined, { routeAction }, new Set(['report.export']));
+const pending = runTool(rt, broker, 'report.export', { title: '旧绑定报告', sections: [] }, sessionId, 'contract-review', assertBinding, undefined, { routeAction }, new Set(['report.export']));
 // 原断言 await expect(pending).rejects.toThrow('stale binding') 保留（assertBinding 在 routeAction 内/后抛错，runTool 不吞错）。
 // workflow-broker.test.ts:758（persists workflow_step_end failed status when a step throws）整段替换为：
 it('persists workflow_step_end failed status when a step throws', async () => {
@@ -7375,7 +7414,8 @@ export type PiRuntimeEnvelope =
 // 删除 proposalEnvelope / proposalDecisionEnvelope / connectorReadEnvelope / connectorReadResultEnvelope 与 connectorRead 成员。
 
 // packages/agent-host/src/pi-runtime-supervisor.ts（Task 18 完整可编译改动；独立提交即可通过 Step4 source 断言与 typecheck）
-// 1) 顶部 import 替换为：
+// 1) 顶部 import 替换为（必须保留 randomUUID）：
+import { randomUUID } from "node:crypto";
 import { commandEnvelope, type PiRuntimeClient, type PiRuntimeEnvelope, type PiRuntimeEventContext, type PiRuntimeHostHandle, type PiRuntimeRequestContext, type ProposalDecision } from "./pi-runtime-transport.js";
 import type { ActionExecutionResult, RuntimeActionRequest } from "./runtime-actions.js";
 import type { ToolAuditEvent } from "./tool-audit.js";
@@ -7393,8 +7433,71 @@ constructor(
   private sendTimeoutMs = 300_000,
   private readinessTimeoutMs = 60_000,
 ) { /* body unchanged: readyPromise + handle.onMessage(envelope => void this.consume(envelope)) */ }
-// 3) consume() 删除整个 `if ("proposal" in envelope) { ... }` 与 `if ("connectorRead" in envelope) { ... }` 分支；
-// 保留 ready/response/event/action/toolAudit/contentPolicyError；action 分支仍处理 ORIGIN_REQUIRED/stale/generation/actionResultEnvelope。
+// 3) consume() 最终实际代码（删除 proposal/connectorRead 两个分支后的完整方法）：
+private async consume(envelope: PiRuntimeEnvelope): Promise<void> {
+  if ("ready" in envelope) { this.resolveReady(); return; }
+  if ("response" in envelope) {
+    const key = envelope.response.id ?? envelope.id;
+    const entry = this.pending.get(key);
+    if (entry) {
+      if (envelope.response.command === "new_session" || envelope.response.command === "switch_session") {
+        const data = envelope.response.data as { sessionGeneration?: unknown } | undefined;
+        if (envelope.response.success && typeof data?.sessionGeneration === "number") {
+          this.generation = data.sessionGeneration;
+        }
+      }
+      this.pending.delete(key); clearTimeout(entry.timer); entry.resolve(envelope.response);
+    }
+    return;
+  }
+  if ("event" in envelope) {
+    const sessionGeneration = envelope.sessionGeneration ?? 0;
+    if (sessionGeneration !== this.generation) return;
+    const context = { sessionGeneration };
+    for (const listener of this.listeners) listener(envelope.event, context);
+    return;
+  }
+  if ("action" in envelope) {
+    const sessionGeneration = envelope.sessionGeneration ?? 0;
+    const request = envelope.action;
+    let result: ActionExecutionResult;
+    if (!hasOrigin(envelope)) {
+      result = { ...staleAction(request), error: { code: "ORIGIN_REQUIRED", message: ORIGIN_REQUIRED } };
+    } else if (sessionGeneration !== this.generation) {
+      result = staleAction(request);
+    } else {
+      const originToken = envelope.originToken;
+      try {
+        result = await this.onAction(request, { client: this, sessionGeneration, originToken });
+        if (!hasOrigin(envelope) || sessionGeneration !== this.generation) result = staleAction(request);
+      } catch (error) {
+        result = {
+          requestId: request.requestId, status: "failed",
+          decision: { decision: "deny", ruleId: "platform.action-handler-failed", reason: error instanceof Error ? error.message : String(error) },
+          error: { code: "ACTION_HANDLER_FAILED", message: error instanceof Error ? error.message : String(error) },
+        };
+      }
+    }
+    this.handle?.postMessage(actionResultEnvelope(request.requestId, result, sessionGeneration));
+    return;
+  }
+  if ("toolAudit" in envelope) {
+    const sessionGeneration = envelope.sessionGeneration ?? 0;
+    if (sessionGeneration !== this.generation) return;
+    const context: PiRuntimeRequestContext = {
+      client: this, sessionGeneration,
+      ...(hasOrigin(envelope) ? { originToken: envelope.originToken } : {}),
+    };
+    try { await this.onToolAudit(envelope.toolAudit, context); } catch { /* Audit forwarding must never affect the tool result. */ }
+    return;
+  }
+  if ("contentPolicyError" in envelope) {
+    const sessionGeneration = envelope.sessionGeneration ?? 0;
+    if (sessionGeneration !== this.generation) return;
+    const context: PiRuntimeRequestContext = { client: this, sessionGeneration };
+    try { await this.onContentPolicyError(envelope.contentPolicyError, context); } catch { /* Error-store forwarding must never affect session persistence. */ }
+  }
+}
 
 // 4) PiRuntimeSupervisor 字段/方法最终形态：
 private proposalCb: ProposalHandler = async (request) => ({
@@ -7418,14 +7521,22 @@ onProposal(cb: ProposalHandler): void {
   else this.proposalCb = cb;
 }
 
-// packages/agent-host/src/types.ts（SessionSaddle 接口删除 unifiedTools 字段）：
-// export interface SessionSaddle { cwd?: string; workspaceRoot?: string; skillsDir?: string; tools: string[]; extraTools?: Array<ToolDef | ExternalToolDefinition>; } // 不再含 unifiedTools
-// apps/desktop/electron/main/saddle.ts：
-// 删除 `import { P0B_UNIFIED_TOOL_NAMES } from './security/p0b-rollout.js';`（若有）；
-// buildProfileSaddle/buildAgentSaddle 返回对象中删除 `unifiedTools: [...P0B_UNIFIED_TOOL_NAMES],` 行（两处）；
+// packages/agent-host/src/types.ts（整段替换 SessionSaddle 中的 unifiedTools 宣言）：
+export interface SessionSaddle {
+  cwd?: string;
+  workspaceRoot?: string;
+  skillsDir?: string;
+  tools: string[];
+  extraTools?: Array<ToolDef | ExternalToolDefinition>;
+}
+// apps/desktop/electron/main/saddle.ts（两处 builder 实际删改）：
+// 删除 `import { P0B_UNIFIED_TOOL_NAMES } from './security/p0b-rollout.js';`
+// buildProfileSaddle 与 buildAgentSaddle 的 return 对象各删除一行 `unifiedTools: [...P0B_UNIFIED_TOOL_NAMES],`；
+// 最终 return 形状（无 unifiedTools 字段）：
+// return { cwd: profile.dir, workspaceRoot: workspace, skillsDir, tools, extraTools };
 // apps/desktop/electron/main/security/runtime-action-router.ts：
-// 删除对 `P0B_UNIFIED_TOOLS`/`unifiedTools` 的 import 与分支；declaredToolsOf 直接按 profile manifest 工具清单判定（无灰度旁路）；
-// apps/desktop/electron/main/ipc.ts 与 workflow.ts：删除任何 `unifiedTools` 字段引用（grep 确认 `unifiedTools` 在 src 下 0 命中）。
+// Task 7 未在 router 增加 unifiedTools；若本地有 `import { P0B_UNIFIED_TOOLS } from './p0b-rollout.js'` 或 `unifiedTools` 引用则删除，declaredToolsOf(profileId) 为唯一声明判定。
+// apps/desktop/electron/main/ipc.ts / workflow.ts / pi-sdk-runtime.ts：删除任何 `unifiedTools:` 传参/字段（grep `unifiedTools` 在 src 下 0 命中）。
 ```
 
 ```ts
@@ -7471,7 +7582,7 @@ describe('main-hosted connector reads', () => {
 // packages/agent-host/test/tool-registry.test.ts（保留现有全部用例，不再新增/重复任何 import 头）：
 // 1) 顶部已有 vitest/resolveToolDefinitions 导入保留；只把现有 import 行后面追加一行：
 // import { declareExternalTool } from '@sparkii/connectors';
-// 2) 删除模块级 `const propose = ...` 与 `import type { ProposalDecision }...`；把每个 ctx 对象里的 `propose` 属性/简写删掉（现有 requestAction/approveRead 已定义）；
+// 2) 删除模块级 `const propose = ...` 与 `import type { ProposalDecision }...`；同步删除 `wires coding writes to the Runtime action requester` 用例末尾第 60 行 `expect(propose).not.toHaveBeenCalled();`（该用例已断言 requestAction 收到调用；不得留下未定义 propose 引用）；把每个 ctx 对象里的 `propose` 属性/简写删掉，并逐个保持 decode 用例的 `requestAction`/`approveRead` 传入（无主授权的本地 skill/缺失工作区用例可依赖 RegistryContext.requestAction 可选 + 默认 denied 兜底）；
 // 3) 在现有 describe 内追加下面这一条用例（局部变量，不重复 import）：
 it('routes connector and external tools through requestAction without propose', async () => {
   const ws = mkdtempSync(join(tmpdir(), 'ws-connector-'));
@@ -7497,7 +7608,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildReportDocx, reportConnector, renderReportOutput } from '../src/report/index.js';
-import { registerConnectorHandlers } from '../../../apps/desktop/electron/main/connector-registry.js';
+// N9: 不在 packages/connectors 测试跨包导入 desktop connector-registry；注册表不包含 report.export 由 apps/desktop/test/p0b-architecture.test.ts 与 Task 19 source 断言覆盖。
 
 describe('report', () => {
   it('returns a valid zip/docx byte buffer', async () => {
@@ -7520,26 +7631,82 @@ describe('report', () => {
     expect((tool.params as any).required).not.toContain('path');
     expect((tool.params as any).properties?.path).toBeUndefined();
   });
-  it('reportConnector handler is retired, writes nothing, and is not registered', async () => {
+  it('renderReportOutput returns ready-made content bytes without rebuilding', async () => {
+    const bytes = Buffer.from('PK ready-docx');
+    const out = await renderReportOutput({ title: 'x', format: 'docx', content: bytes.toString('base64') });
+    expect(out).toEqual(bytes);
+  });
+  it('renderReportOutput builds docx buffer for report args', async () => {
+    const buf = await renderReportOutput({ title: 'T', format: 'docx', sections: [] });
+    expect(buf.subarray(0, 2).toString()).toBe('PK');
+  }, 15_000);
+  it('reportConnector handler is retired and writes nothing', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'p0b-report-retired-'));
     const out = join(dir, 'x.docx');
     const res = await reportConnector.tools[0]!.handler({ path: out, title: 'T', format: 'docx' }, { profileId: 'p', sessionId: 's', actor: 'u', requestId: 'r' });
     expect(res).toMatchObject({ ok: false, error: { code: 'CONNECTOR_HANDLER_RETIRED' } });
     expect(existsSync(out)).toBe(false);
-    const registered: string[] = [];
-    registerConnectorHandlers({ register: (name: string) => registered.push(name) } as any);
-    expect(registered).not.toContain('report.export');
-    const buf = await renderReportOutput({ title: 'T', format: 'docx' });
-    expect(Buffer.isBuffer(buf)).toBe(true);
-    expect(buf.length).toBeGreaterThan(0);
   });
+});
+
+// apps/desktop/test/contract-export-approval.test.ts（Task 18 追加；验证 handler 退役后不再写盘，并保留 renderReportOutput/atomicWriteBytes 预算校验）：
+it('reportConnector handler is retired after Task 18 and cannot write', async () => {
+  const dir = await mkdtemp(join(process.env.TEMP ?? process.env.TMP ?? '/tmp', 'contract-retired-'));
+  dirs.push(dir);
+  const out = join(dir, 'x.docx');
+  const tool = reportConnector.tools.find((t) => t.name === 'report.export')!;
+  const res = await tool.handler({ title: 'x', format: 'docx', path: out, content: Buffer.from('PK').toString('base64') }, { profileId: 'p', sessionId: 's', actor: 'u', requestId: 'r1' });
+  expect(res).toMatchObject({ ok: false, error: { code: 'CONNECTOR_HANDLER_RETIRED' } });
+  expect(existsSync(out)).toBe(false);
 });
 
 // packages/agent-host/test/pi-runtime-supervisor.test.ts（保留现有全部 action/origin/stale/ready/response/M3 用例；精确改动）：
 // 1) 顶部 import 只保留现有需要的：删除 proposalEnvelope、proposalDecisionEnvelope、connectorReadResultEnvelope 三个导入；
 // 2) 删除四个旧用例：`streams events and routes proposals`、`denies a proposal when the approval handler rejects`、`routes connector_read to the handler and replies`、`denies connector_read when no handler is registered`；
-// 3) 改写 `R8 final review rejects late runtime requests and events from a replaced session` 与 `R8 B1 fails closed ...`：删除 onProposal/onConnectorRead 变量、sup.onProposal/onConnectorRead 调用、proposalEnvelope/connectorRead 发射与对应 sent 断言，仅保留 event/action 的 late/origin 断言（action 仍断言 STALE_RUNTIME_REQUEST/ORIGIN_REQUIRED）；
-// 4) 在 describe 内追加：
+// 3) 用下面两个用例整段替换 `R8 final review ...` 与 `R8 B1 fails closed ...`（保留其余 ready/response/exit/M3 用例不动）：
+it('R8 final review rejects late runtime events and actions from a replaced session', async () => {
+  const handle = new FakeHandle();
+  const sup = new PiRuntimeSupervisor(() => handle);
+  const onAction = vi.fn(async (request: RuntimeActionRequest) => ({
+    requestId: request.requestId, status: 'executed' as const,
+    decision: { decision: 'allow' as const, ruleId: 'test', reason: 'test' },
+  }));
+  const onEvent = vi.fn();
+  sup.onAction(onAction);
+  const client = await sup.start();
+  client.onEvent(onEvent);
+  handle.emit(readyEnvelope());
+  const replaced = client.send({ type: 'new_session' });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const command = handle.sent.at(-1)!;
+  const id = 'id' in command ? command.id : '';
+  handle.emit(responseEnvelope(id, { id, type: 'response', command: 'new_session', success: true, data: { sessionGeneration: 1 } }));
+  await replaced;
+  handle.emit(eventEnvelope({ type: 'agent_start' }, 0));
+  handle.emit(runtimeActionEnvelope({ requestId: 'late-a', toolName: 'write', args: {} }, 0, 'origin-late'));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(onEvent).not.toHaveBeenCalled();
+  expect(onAction).not.toHaveBeenCalled();
+  expect(handle.sent).toContainEqual(expect.objectContaining({
+    requestId: 'late-a', sessionGeneration: 0,
+    actionResult: expect.objectContaining({ status: 'denied', decision: expect.objectContaining({ ruleId: 'platform.stale-runtime-request' }) }),
+  }));
+});
+it('R8 B1 fails closed for same-generation action envelopes without origin', async () => {
+  const handle = new FakeHandle();
+  const sup = new PiRuntimeSupervisor(() => handle);
+  const onAction = vi.fn();
+  sup.onAction(onAction);
+  await sup.start();
+  handle.emit(runtimeActionEnvelope({ requestId: 'no-origin-a', toolName: 'write', args: {} }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(onAction).not.toHaveBeenCalled();
+  expect(handle.sent).toContainEqual(expect.objectContaining({
+    requestId: 'no-origin-a',
+    actionResult: expect.objectContaining({ status: 'denied', error: expect.objectContaining({ code: 'ORIGIN_REQUIRED' }) }),
+  }));
+});
+// 4) 在 describe 内追加 source 断言：
 import { readFileSync } from 'node:fs';
 it('removes legacy proposal/connectorRead envelope transport from supervisor', async () => {
   const source = readFileSync(new URL('../src/pi-runtime-supervisor.ts', import.meta.url), 'utf8');
@@ -7588,13 +7755,13 @@ if (req.toolName === 'document.read') {
 
 - [ ] **Step 4: 运行测试确认通过**
 
-Run: `pnpm vitest run packages/agent-host/test/pi-runtime-tools.test.ts packages/agent-host/test/tool-registry.test.ts packages/agent-host/test/coding-tools.test.ts packages/agent-host/test/workspace-tools.test.ts packages/agent-host/test/connector-read.test.ts packages/agent-host/test/pi-runtime-transport.test.ts packages/agent-host/test/pi-sdk-runtime.test.ts packages/agent-host/test/pi-runtime-supervisor.test.ts apps/desktop/test/tool-annotations-contract.test.ts packages/connectors/test/report.test.ts apps/desktop/test/document-access.test.ts`
+Run: `pnpm vitest run packages/agent-host/test/pi-runtime-tools.test.ts packages/agent-host/test/tool-registry.test.ts packages/agent-host/test/coding-tools.test.ts packages/agent-host/test/workspace-tools.test.ts packages/agent-host/test/connector-read.test.ts packages/agent-host/test/pi-runtime-transport.test.ts packages/agent-host/test/pi-sdk-runtime.test.ts packages/agent-host/test/pi-runtime-supervisor.test.ts apps/desktop/test/tool-annotations-contract.test.ts packages/connectors/test/report.test.ts apps/desktop/test/document-access.test.ts apps/desktop/test/contract-export-approval.test.ts`
 Expected: PASS（模型工具源码无 propose/connectorRead 分支、envelope 仅 requestAction、report handler 退役不注册、旧 document-access 语义删除、annotations 方向不变）。
 
 - [ ] **Step 5: 提交**
 
 ```bash
-git add packages/agent-host/src/pi-runtime-tools.ts packages/agent-host/src/tool-registry.ts packages/agent-host/src/pi-sdk-runtime.ts packages/agent-host/src/pi-runtime-supervisor.ts packages/agent-host/src/pi-runtime-transport.ts packages/agent-host/src/types.ts apps/desktop/electron/main/saddle.ts apps/desktop/electron/main/security/runtime-action-router.ts packages/connectors/src/report/index.ts apps/desktop/electron/main/connector-registry.ts apps/desktop/electron/main/security/document-access.ts packages/agent-host/test/pi-runtime-tools.test.ts packages/agent-host/test/tool-registry.test.ts packages/agent-host/test/coding-tools.test.ts packages/agent-host/test/workspace-tools.test.ts packages/agent-host/test/connector-read.test.ts packages/agent-host/test/pi-runtime-transport.test.ts packages/agent-host/test/pi-sdk-runtime.test.ts packages/agent-host/test/pi-runtime-supervisor.test.ts apps/desktop/test/tool-annotations-contract.test.ts packages/connectors/test/report.test.ts
+git add packages/agent-host/src/pi-runtime-tools.ts packages/agent-host/src/tool-registry.ts packages/agent-host/src/pi-sdk-runtime.ts packages/agent-host/src/pi-runtime-supervisor.ts packages/agent-host/src/pi-runtime-transport.ts packages/agent-host/src/types.ts apps/desktop/electron/main/saddle.ts apps/desktop/electron/main/security/runtime-action-router.ts packages/connectors/src/report/index.ts apps/desktop/electron/main/connector-registry.ts apps/desktop/electron/main/security/document-access.ts packages/agent-host/test/pi-runtime-tools.test.ts packages/agent-host/test/tool-registry.test.ts packages/agent-host/test/coding-tools.test.ts packages/agent-host/test/workspace-tools.test.ts packages/agent-host/test/connector-read.test.ts packages/agent-host/test/pi-runtime-transport.test.ts packages/agent-host/test/pi-sdk-runtime.test.ts packages/agent-host/test/pi-runtime-supervisor.test.ts apps/desktop/test/tool-annotations-contract.test.ts packages/connectors/test/report.test.ts apps/desktop/test/contract-export-approval.test.ts
 git commit -m "refactor(agent-host): remove propose/connectorRead tool bypass and retire report handler"
 ```
 
@@ -7780,15 +7947,21 @@ if (typeof slot.supervisor.onProposal === 'function') {
 ```ts
 // packages/agent-host/src/pi-runtime-supervisor.ts（实际代码修改）
 // 1) proposal envelope 分支：无论 onProposal 回调是否安装，直接拒绝旧协议并返回 TOOL_ROUTE_MIGRATED
-// Task 18 已从 PiRuntimeEnvelope 移除 proposal 成员；此处以旧协议形状兼容读取（不重新导出旧 envelope 类型）
+// Task 18 已从 PiRuntimeEnvelope 移除 proposal 成员；此处以旧协议形状兼容读取（不重新导出旧 envelope 类型）。
+// N11: 仅兼容旧 utility 进程的窄类型，后续清理 PiRuntimeEnvelope 时不得误删此 helper。
+type LegacyProposalDecisionEnvelope = {
+  direction: "main-to-runtime"; requestId: string; sessionGeneration: number;
+  proposalDecision: { approved: false; proposalId: string; status: "denied"; code: "TOOL_ROUTE_MIGRATED"; ruleId: "platform.tool-route-migrated"; reason: string };
+};
 function legacyProposalDecisionEnvelope(requestId: string, sessionGeneration: number): PiRuntimeEnvelope {
-  return {
+  const legacyEnvelope: LegacyProposalDecisionEnvelope = {
     direction: "main-to-runtime", requestId, sessionGeneration,
     proposalDecision: {
       approved: false, proposalId: requestId, status: "denied",
       code: "TOOL_ROUTE_MIGRATED", ruleId: "platform.tool-route-migrated", reason: "proposal envelope retired",
     },
-  } as unknown as PiRuntimeEnvelope;
+  };
+  return legacyEnvelope as unknown as PiRuntimeEnvelope;
 }
 const legacy = envelope as unknown as { proposal?: { requestId: string; toolName?: string }; sessionGeneration?: number };
 if (legacy.proposal) {
@@ -8168,7 +8341,7 @@ git commit -m "test(p0b): lock P0b-A1..A13 acceptance assertions and regression 
 - [ ] **Type consistency**：`CAPABILITY_KINDS`、`SecurityAction.presentation/noopReason/sessionMemoryExcluded`、`RuntimeActionHints`、`MainAdmissionToken`/`toMainAdmissionToken`/`toTaskAdmissionToken`、`ConnectorExportAudit`（`containsValue`/`engineAction`/`businessProvenance`/`engineProvenance`）、`ConnectorExportRequest`/`ConnectorBindContext`/`ConnectorBindSavePathResult`、`validateApproval(input)` 四 kind、`ConnectorExecutionStatePort`、`BrokerMeta.proposalTaskId`、`createExportBindSavePath`/`requestSecondaryExportConfirmation`、`executeMemoryToolAction`/`createMemoryActionGateway` 在跨任务引用中名称与签名一致。
 - [ ] **既有测试回归**：`approval-p0-acceptance.test.ts`、`audit-p1-acceptance.test.ts`、`approval-p2-acceptance.test.tsx` 断言不改并全绿；P1/P2 内容策略/审计矩阵未被越界修改（仅 P0b spec 明确依赖的 `action.*` 归属/`connector.guard-post-failed`/`connector.export.completed`/`engineProvenance` 与业务 `proposal.*` 状态 API）。
 - [ ] **灰度与回滚**：Phase 0–4 每阶段可通过移除 `P0B_UNIFIED_TOOLS` 对应工具回滚；Phase 5 删除 `p0b-rollout.ts`/旧通道/legacy 分支/旧 report handler 后用 git revert 对应发布提交回滚。
-- [ ] **docs-only PR**：本 PR 只新增 `docs/superpowers/plans/2026-12-24-specialized-agents-unified-approval-implementation-plan.md`；base `main`（`bb2ec326`）；标题 `docs: P0b implementation plan for specialized agents unified approval`；不 merge/rebase 到 main。
+- [ ] **docs-only PR**：本 PR 只新增 `docs/superpowers/plans/2026-12-24-specialized-agents-unified-approval-implementation-plan.md`；base `main`（`976e5839`）；标题 `docs: P0b implementation plan for specialized agents unified approval`；不 merge/rebase 到 main。
 
 ```bash
 git status --short
@@ -8327,6 +8500,28 @@ git diff --stat origin/main...HEAD
 | N7 | Task 19 supervisor 兼容回复 | 抽出 `legacyProposalDecisionEnvelope` helper 统一构造 `proposalDecision` 拒绝形状并加 `handle` 可空保护。 |
 | N8 | Task 20 A7 `exportRuntime` | 迁移说明明确平台描述符、save dialog mock、`security` 依赖完整；A7 用例通过真实 `sparkii:requestExportReport` handler 写盘与 append 断言。 |
 | N9 | Task 13 A8 真实 Gate owner 失败 | 新增实 Gate `failApprovedExecution` 将 P2 从 approved 转 failed、只写 `proposal.failed` 且零 `action.*` 的测试。 |
-| N10 | 全计划行号/自检 | 实施前以 `bb2ec326` 实际行号对齐；Task 18 生产代码/旧测试均为可执行替换或完整文件，不再以注释占位；自检 Placeholder scan 与 R4 映射表同步。 |
+| N10 | 全计划行号/自检 | 实施前以 `976e5839` 实际行号对齐；Task 18 生产代码/旧测试均为可执行替换或完整文件，不再以注释占位；自检 Placeholder scan 与 R4 映射表同步。 |
+
+### R5 架构评审（PR #208）BLOCK/N 修复映射
+
+| R5 项 | 计划位置 | 修复摘要 |
+|---|---|---|
+| B1 | Task 9 contract-export harness / write failure 用例 + Task 18 追加退役用例 | `makeApprovalHarness` 的 `report.export` 注册改用 `renderReportOutput` 写字节，不再调 `reportConnector.handler`；Task 9 write-failure 旧直接 handler 段替换为 `renderReportOutput` + `atomicWriteBytes` 清理校验；Task 18 在 `contract-export-approval.test.ts` 追加 handler 返回 `CONNECTOR_HANDLER_RETIRED` 且不写盘用例。 |
+| B2 | Task 9 `ipc.test.ts` R8 B2 首条用例 | 新 handler catch `revokeOnce()` 会 revoke 自己的旧 task，断言改为 `active('s1')===undefined` 且 `registry.get('s1')===undefined`，同时保留 replacement binding 断言。 |
+| B3 | Task 18 `pi-runtime-supervisor.ts` | import 首行补 `import { randomUUID } from "node:crypto";`；给出删除 proposal/connectorRead 分支后的完整 `consume()` 实际方法代码。 |
+| B4 | Task 18 `tool-registry.test.ts` 指令 | 删除模块级 `const propose` 时同步删除第 60 行 `expect(propose).not.toHaveBeenCalled()`（改为仅保留 requestAction 调用断言），并逐个移除 ctx 的 propose 属性/保持 requestAction 传入。 |
+| B5 | Task 17 `workflow-broker.test.ts:1039` 片段 | 变量名恢复为 `const pending = runTool(...)`，与后续原断言 `await expect(pending).rejects.toThrow('stale binding')` 一致。 |
+| N1 | Task 9 contract-export-approval 手动 service | reparse 用例 propose 改为 `{decision:{approved:false,status:'denied',proposalId:'unused'}}`，去除非法 `status:'executed'`。 |
+| N2 | Task 18 supervisor `consume()` | 已在上方展开最终实际代码（含 ready/response/event/action/toolAudit/contentPolicyError）。 |
+| N3 | Task 18 saddle/types/router | 给出 `SessionSaddle` 实际接口代码、两处 builder 删除 `unifiedTools` 行与 router 无引用约束。 |
+| N4 | Task 18 supervisor 测试 | 给出两个改写用例的完整可执行代码 + source 断言；保留其余 ready/response/exit/M3 用例。 |
+| N5 | Task 18 tool-registry ctx | 明确 `RegistryContext.requestAction` 可选 + 默认 denied 兜底；逐用例保留/补齐 `requestAction`/`approveRead`。 |
+| N6 | Task 9 contract harness release | 注明真实 `createContractExportProposeContext` 在拒绝/过期返回前已 `revokeOnce()`，Service 不重复 release；Task 13 propose 测试覆盖。 |
+| N7 | Task 9 contract harness audit | 注明本 harness 仅保留旧时序断言，真实共享 executor 审计/状态矩阵由 Task 13 A7/A8 独立覆盖。 |
+| N8 | Task 15 knowledge 测试 | 增加 `afterEach` 清理 fetch stub 与临时目录、`AppSettings` 类型标注，移除测试尾部零散 `unstubAllGlobals`。 |
+| N9 | Task 18 report.test | 移除跨包 `connector-registry` import/注册断言（由 desktop `p0b-architecture` 覆盖）；保留 buildReportDocx 覆盖并新增 `renderReportOutput` ready-made/public 构建用例。 |
+| N10 | Task 17 `runTool` images | 改为递归 `stripImagesDeep` 剥离任意层级 `images` 字段，防止嵌套图片进入 workflow JSONL/state。 |
+| N11 | Task 19 legacy helper | 新增窄类型 `LegacyProposalDecisionEnvelope` 与注释，显式限定仅兼容旧 utility 进程。 |
+| N12 | Task 9 dependencyFixture | 顶层裸 `expect` 包入 `it('dependencyFixture matches ContractExportServiceDeps shapes')`；基线统一 `976e5839`。 |
 
 
