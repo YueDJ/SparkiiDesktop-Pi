@@ -29,6 +29,11 @@ import { MemoryService } from "./memory/service.js";
 import { readWindowsReparseAttributes } from "./memory/truth-path.js";
 import { Keyring } from "./keyring.js";
 import { PlatformSession } from "./platform-session.js";
+import { RadarLifecycleService } from "./radar-lifecycle-service.js";
+import { RadarCapabilityProbe, probeRadarCapabilitiesForAccount } from "./radar-capability-probe.js";
+import { TenderRadarAttachmentCache } from "./tender-radar-attachment-cache.js";
+import { TenderRadarViewSnapshots } from "./tender-radar-view-snapshot.js";
+import { handleRadarAccountChange } from "./tender-radar-account-change.js";
 import { ContractConfigService } from "./contract-review/config-service.js";
 import type { KnowledgeScrubber } from "./knowledge-scrub.js";
 import { AgentDataService, AgentDataSessionRegistry } from "./agent-data-service.js";
@@ -99,6 +104,10 @@ export interface Runtime {
   agentData?: AgentDataService;
   agentDataSessions?: AgentDataSessionRegistry;
   externalServices?: ExternalServiceHub;
+  radarLifecycle?: RadarLifecycleService;
+  radarCapabilities?: RadarCapabilityProbe;
+  radarAttachments?: TenderRadarAttachmentCache;
+  radarSnapshots?: TenderRadarViewSnapshots;
   /** Optional verified approver identity for a service-owned tool; local agents keep their existing subject. */
   approvalSubject?(profileId: string, sessionId: string, toolName: string): Promise<Subject | undefined>;
   /** Optional fail-closed session admission check shared by prompt, steer and follow-up. */
@@ -324,6 +333,20 @@ export async function assemble(opts: {
   // 平台票与 device-id 在 keyring；其余配置只在内存 read model（§3.3）。
   const runtimeRef: { current?: Runtime } = {};
   const contractConfigRef: { current?: ContractConfigService } = {};
+  const platformRef: { current?: PlatformSession } = {};
+  const radarLifecycle = new RadarLifecycleService({
+    dataDir: opts.dataDir,
+    resolveAccount: () => platformRef.current?.resolveAccount() ?? { state: 'local', accountKey: 'local' },
+  });
+  const radarCapabilities = new RadarCapabilityProbe({
+    ...(opts.version ? { clientVersion: opts.version } : {}),
+  });
+  const radarAttachments = new TenderRadarAttachmentCache({
+    agentData,
+    lifecycle: radarLifecycle,
+    resolveAccount: () => platformRef.current?.resolveAccount() ?? { state: 'local', accountKey: 'local' },
+  });
+  const radarSnapshots = new TenderRadarViewSnapshots();
   const platform = new PlatformSession({
     dataDir: opts.dataDir,
     secrets: keyring,
@@ -362,7 +385,28 @@ export async function assemble(opts: {
     onAuthOrLogout: (prevUserKey) => {
       void contractConfigRef.current?.onAuthOrLogout(prevUserKey).catch(() => undefined);
     },
+    onAccountChanged: async (change) => {
+      const current = runtimeRef.current;
+      if (!current) return;
+      await handleRadarAccountChange({
+        lifecycle: current.radarLifecycle,
+        capabilities: current.radarCapabilities,
+        attachments: current.radarAttachments,
+        snapshots: current.radarSnapshots,
+        principal: current.agentDataSessions?.currentDesktop(current.subject.userId),
+      }, change);
+    },
+    onAccountConfirmed: async (accountKey) => {
+      const current = runtimeRef.current;
+      if (!current) return;
+      await probeRadarCapabilitiesForAccount(
+        current.radarCapabilities,
+        accountKey,
+        current.platform.knowledgeConnection(),
+      );
+    },
   });
+  platformRef.current = platform;
   const contractConfig = new ContractConfigService({
     dataDir: opts.dataDir,
     platform,
@@ -499,6 +543,10 @@ export async function assemble(opts: {
     setKnowledgeToken: knowledgeSecrets.setKnowledgeToken,
     platform,
     contractConfig,
+    radarLifecycle,
+    radarCapabilities,
+    radarAttachments,
+    radarSnapshots,
     security,
   };
   runtimeRef.current = runtime;

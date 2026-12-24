@@ -50,12 +50,26 @@ export interface PrivateOpportunity {
   timeline: LocalTimelineItem[];
 }
 export type Opportunity = Tender | PrivateOpportunity;
-export interface PersonalNote { id: string; tenderId: string; anchor?: string; text: string; createdAt: string; basedOn: number }
+export interface PersonalNote {
+  id: string; tenderId: string; anchor?: string; text: string; createdAt: string; basedOn: number;
+  /** P1 additive import mapping fields (old records omit them). */
+  platformNoteId?: string;
+  syncState?: 'local' | 'imported' | 'skipped';
+  skipReason?: string;
+  importedAt?: string;
+}
+export interface AnnotationDraft {
+  annotationId?: string;
+  body: string;
+  updatedAt: string;
+  baseRevision: number;
+}
 export interface SharedManualRecord { privateId: string; tenderId: string; sharedAt: string; item: PrivateOpportunity }
 export interface PersonalStoreData {
   manual: PrivateOpportunity[];
   shared: SharedManualRecord[];
   overlays: Record<string, PersonalNote[]>;
+  annotationDrafts: Record<string, AnnotationDraft>;
   isolatedSessions: string[];
   privacy?: PrivacyFlags;
 }

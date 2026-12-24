@@ -186,6 +186,17 @@ describe('bid import: F4 「新建一份」 = one explicit force import (superse
 });
 
 describe('bid import: an unmapped code gets an honest retryable copy instead of a network failure', () => {
+  it('maps IDENTITY_UNCONFIRMED to the account confirmation copy (not unknown F5) and keeps the raw code', () => {
+    const failure = classifyImportFailure({ code: 'IDENTITY_UNCONFIRMED', message: '当前账号尚未确认，请联网后重试。' });
+    expect(failure.code).toBe('IDENTITY_UNCONFIRMED');
+    expect(failure.family).toBe('F2');
+    expect(failure.channel).toBe('card');
+    expect(failure.message).toBe('当前账号尚未确认，请联网后重试。');
+    expect(failure.detail).toContain('当前账号尚未确认，请联网后重试');
+    expect(failure.message).not.toContain('平台没有接受');
+    expect(failure.message).not.toContain('网络');
+  });
+
   it('keeps the raw code and says the project was not created', async () => {
     const { importTender, deps: wired } = deps();
     importTender.mockResolvedValueOnce({ ok: false, code: 'TARGET_QUARANTINED_V2', message: 'target is quarantined', retryable: true });

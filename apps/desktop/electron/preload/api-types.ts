@@ -488,7 +488,8 @@ export type BidImportCommandCode =
   | 'WORKSPACE_FAILED'
   | 'PROJECT_COMMIT_FAILED'
   | 'ALREADY_IMPORTING'
-  | 'OPEN_FAILED';
+  | 'OPEN_FAILED'
+  | 'IDENTITY_UNCONFIRMED';
 
 export type BidImportCommandResult =
   | {

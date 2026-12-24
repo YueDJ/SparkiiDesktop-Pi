@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -15,6 +16,7 @@ vi.mock('electron', () => ({
 import { loadProfile } from '@sparkii/config';
 import { assemble, type Runtime } from '../electron/main/runtime.js';
 import { resolveReviewerConfig } from '../electron/main/settings.js';
+import { tenderRadarRemoteExecutor } from '../electron/main/external-service-registration.js';
 import { buildAgentSaddle } from '../electron/main/saddle.js';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -236,6 +238,88 @@ describe('assemble', () => {
     const profile = await loadProfile(contractDir, { allowUnsigned: true });
     expect(profile.agent.skills.map((s) => s.name)).not.toContain('extra-user-skill');
   });
+
+  it('wires login/bootstrap capability probe into the tool-write gate (runtime integration)', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'runtime-capability-'));
+    dirs.push(dataDir);
+    const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    let meMode: 'legacy' | 'ready' = 'legacy';
+    const mePaths: string[] = [];
+    const jsonResponse = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
+      status, headers: { 'content-type': 'application/json' },
+    });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/v1/client/login/public_key') return jsonResponse({ pem });
+      if (url.pathname === '/api/v1/client/login') {
+        return jsonResponse({ code: 0, data: { token: 'spk_runtime', session_id: 's-runtime', user: { id: 'user-A', email: 'a@example.com' } } });
+      }
+      if (url.pathname === '/api/v1/client/bootstrap') {
+        return jsonResponse({
+          code: 0,
+          data: {
+            server: { base_url: 'https://platform.example' },
+            user: { id: 'user-A', display_name: 'A', roles: ['sales'], email: 'a@example.com' },
+            tenant: { knowledge_datasets: [], features: { tenderRadar: true } },
+            session: { session_id: 's-runtime' },
+            policy: {},
+          },
+        });
+      }
+      if (url.pathname === '/api/v1/client/logout') return jsonResponse({ code: 0 });
+      if (url.pathname === '/v1/me') {
+        mePaths.push(url.pathname);
+        return jsonResponse(meMode === 'legacy'
+          ? { userId: 'user-A', tenantId: 't1', roles: ['sales'] }
+          : { userId: 'user-A', tenantId: 't1', roles: ['sales'], capabilities: { lifecycle: true, delta: true, annotations: true, writeIdempotency: true } });
+      }
+      return jsonResponse({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404);
+    }) as typeof fetch;
+    let rt: Runtime | undefined;
+    try {
+      rt = await assemble({
+        profiles: [{ id: 'tender-radar', dir: tenderRadarDir }],
+        dataDir, allowUnsigned: true, version: '0.1.8',
+      });
+      runtimes.push(rt);
+      await rt.platform.init();
+      expect(await rt.platform.login({ baseUrl: 'https://platform.example', email: 'a@example.com', password: 'pw' })).toEqual({ ok: true });
+      await rt.platform.whenIdle();
+      // runtime.ts onAccountConfirmed actually drove GET /v1/me and populated the gate snapshot.
+      expect(mePaths.length).toBeGreaterThanOrEqual(1);
+      expect(mePaths.every((path) => path === '/v1/me')).toBe(true);
+      expect(rt.radarCapabilities?.snapshot('user-A')).toMatchObject({ state: 'legacy', confirmed: true });
+      expect(rt.radarCapabilities?.toolWriteAllowed('user-A')).toBe(true);
+      const request = vi.fn(async () => ({ ok: true as const, data: {} }));
+      const write = () => tenderRadarRemoteExecutor(rt!)({
+        toolName: 'tender.status', args: { targetTenderId: 'T-1', status: 'following' }, owner: 'desktop:tester',
+        targetTenderId: 'T-1', target: { id: 'T-1' }, request,
+      });
+      expect(await write()).toMatchObject({ ok: true });
+      expect(request).toHaveBeenCalledTimes(1);
+      // Clearing the snapshot closes the gate (CAPABILITY_UNKNOWN) before any request is issued.
+      rt.radarCapabilities?.clear();
+      const blockedRequest = vi.fn(async () => ({ ok: true as const, data: {} }));
+      const blocked = await tenderRadarRemoteExecutor(rt)({
+        toolName: 'tender.status', args: { targetTenderId: 'T-1', status: 'following' }, owner: 'desktop:tester',
+        targetTenderId: 'T-1', target: { id: 'T-1' }, request: blockedRequest,
+      });
+      expect(blocked).toMatchObject({ ok: false, error: { code: 'CAPABILITY_UNKNOWN' } });
+      expect(blockedRequest).not.toHaveBeenCalled();
+      // Retry/bootstrap probes ready capabilities and updates the lifecycle gate.
+      meMode = 'ready';
+      expect(await rt.platform.bootstrap()).toBe('ok');
+      await rt.platform.whenIdle();
+      expect(rt.radarCapabilities?.snapshot('user-A')).toMatchObject({ state: 'ready', confirmed: true });
+      expect(rt.radarCapabilities?.toolWriteRequiresIfMatch('user-A')).toBe(true);
+      expect(mePaths.every((path) => path === '/v1/me')).toBe(true);
+    } finally {
+      globalThis.fetch = originalFetch;
+      rt?.radarLifecycle?.close();
+    }
+  }, 15_000);
 });
 
 describe('assemble security wiring', () => {
