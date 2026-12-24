@@ -109,7 +109,7 @@
 | **无 `If-Match`（旧接口 + legacy 模式）** | 旧接口不带 header 时保持旧并发规则；桌面在 lifecycle 模式下对旧接口有 revision 就带，legacy 无 revision 不带 | 契约 §3 通用约定、§3.1 #6–12；现状写 options 无 header 透传：`packages/connectors/src/tender-radar/types.ts:6-10`、`client.ts:392-409` |
 | **无 `attachmentsVersion`** | 回退 `v<version>` 键（保持现状），`attachmentsVersion` 字段存在（哪怕 0）就优先用该值；不清旧缓存 | 契约 §2.1、§9.4；现状 `index.tsx:121-124,1353` |
 | **无 `syncToken` / capabilities 缺 delta** | 不进入增量模式；legacy 列表整页替换；不创建/写 `radar_sync_state`；不显示「已同步」假状态；`/delta` 的 JSON 404 不得触发删除/空列表 | 旧客户端否定式：契约 §8.4 #1；本设计 §3.1；B12 |
-| **旧本地数据** | `personal/store.json`（旧桶）既有条目（`manual/overlays/privacy/shared` 历史记录）不迁移、不整体重写；迁移/账号切换/登出本身不改动旧条目；允许在旧桶新增 `shared` 与 `archiveShared`/`contact.delete` 等现有功能对旧桶 `shared` 定向写入/更新/清联系人引用（因此旧 `personal/store.json` 字节可变）；账号桶永不含 `shared`/`privacy`；旧 `project.json` 无 `accountId` 视为 `local`（登录后可在 APP 内认领到当前账号，§8）；旧附件缓存目录 `radar-cache/attachments/<tenderId>/...` 首次命中归属/迁移当前账号，legacy 读取不得跨账号复用，登出/切换清无归属旧路径 | 契约 §9.1、§9.14；现有 store 结构 `apps/desktop/electron/main/tender-radar-personal-store.ts:4,15-21`；旧 `cachedTenders` 清理 `:235-246`；BLOCK 14 |
+| **旧本地数据** | `personal/store.json` 旧桶既有记录（`manual`/`shared`/`privacy`）不迁移、不整体删除；只有 `archiveShared`/`contact.delete` 等显式 shared 写操作会定向更新旧桶 `shared`（含新建 shared），`privacy` 不因账号写操作改变；其他流程（缓存清理/重建、账号切换、登出、导入等）不得改旧桶；旧 `project.json` 无 `accountId` 视为 `local`（登录后可在 APP 内认领到当前账号，§8）；旧附件缓存目录 `radar-cache/attachments/<tenderId>/...` 首次命中归属/迁移当前账号，legacy 读取不得跨账号复用，登出/切换清无归属旧路径 | 契约 §9.1、§9.14；现有 store 结构 `apps/desktop/electron/main/tender-radar-personal-store.ts:4,15-21`；旧 `cachedTenders` 清理 `:235-246`；BLOCK 14 |
 | **旧 `Tender` 响应** | 不因缺 `revision/contentVersion/attachmentsVersion/archiveState/syncToken` 报错、清缓存或显示 0/空值；字段缺失与 null 分开（缺失=老服务端/不知道，null=平台明确无值） | 证据规则 `docs/design/evidence-rules.md:21-27`；契约 §2.1 `archivedAt/archiveReason` 始终出现可 null，`deadline` 缺省=null |
 | **写请求 body / 旧接口幂等** | 新字段一律走 header（`If-Match`/`Idempotency-Key`）或新接口 body；旧接口 body 键集合保持现行白名单，不塞 `revision/ifMatch`；**旧接口忽略 `Idempotency-Key`（B4，analyses 24h 旧表例外）**，桌面旧写不依赖服务端去重、不自动重试 | 现状 `exactKeys`：`external-service-registration.ts:301-331`；契约 §8.4 #2；平台裁定 B4 |
 
@@ -250,11 +250,11 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
 
 ### 2.3 账号身份、用户数据分桶与 `personal.*` 路由（agent-data）
 
-**目录布局（旧桶既有条目不迁移/不整体重写；允许旧桶 `shared` 定向写入/更新/清联系人引用，字节可变）：**
+**目录布局（旧桶既有记录不迁移、不整体删除）：**
 
 ```text
 <dataDir>/agent-data/tender-radar/<principal=OS用户名>/
-  personal/store.json                         # 旧桶 = 'local'（既有条目不迁移/不整体重写；shared/privacy 唯一所在；shared 可由 §2.3 路由定向写入/更新/清联系人引用）
+  personal/store.json                         # 旧桶 = 'local'；shared/privacy 唯一所在，仅 shared 写操作定向更新
   personal/account-migration.json             # {decidedFor, at, decision, fromStoreAt}
   personal/accounts/<accountKey>/store.json   # 账号桶（manual/overlays/annotationDrafts；无 shared/privacy）
   personal/attachments/...                    # 本机手动附件（随所属桶保存）
@@ -1101,7 +1101,7 @@ export interface ProjectSource {
 12. 刷新在飞窗口内连点 N 次（N=2/5）：主进程单飞，**实际 delta 请求序列严格为 1 次**（不是 N-1、不是 N、不含额外重试）；完成后下一次手动刷新才发新 1 次。
 13. `ETag` 304：**仅 `detail_revision == revision`** 的完整详情缓存第二次可命中 304 → 不发新业务请求、不清缓存、不改 token、不改草稿；**仅由 delta/列表缓存的行（`detail_revision=NULL`）或写回填/409-428 current 合并后打开详情不得带 If-None-Match、不得 304，必须 200 并写 `detail_revision`**；409/428 冲突后补全详情请求不带 If-None-Match 且必须 200；切 cursor/筛选/账号后不带旧 `If-None-Match`；不同账号不共享 304 缓存（反例 fixture：两个 user 同 query）。
 14. `removed`：**所有 reason 先判未知名 — id 不在本地缓存/tombstone 的 removed 幂等忽略：不写 tombstone、`removedCount` 不变、不清附件/批注、不报错**；已存在 id 才写/更新 tombstone、列表/详情可见且不冒充网络错；`archived/unarchived` 在 active/archived 窗口按方向移动且不清附件；`band_reject` 隐藏但不算删除；**后续该行作为 items 恢复（非 reject）→ tombstone 被删除、`removedCount` 减 1、`hidden=0/hidden_reason=NULL`**。
-15. 账号切换/登出/身份：① 切换后列表 0 行来自旧账号（反例 fixture：两账号都有同 id 不同 title 的 tender，断言显示新账号 title）；② **账号切换/登出本身不改动旧条目、不写旧桶；旧桶既有 `manual/overlays/privacy/shared` 记录不因切换/登出改变（不整体重写/不迁移；`shared` 仅在 §2.3 路由表 `archiveShared`/`contact.delete` 执行时定向写入/更新/清联系人引用）**；`privacyRevision/epoch` 文件未被重置；③ **离线重启有票（有持久化 userId）读同一账号缓存**；bootstrap 失败/degraded 不写 local 桶、不切账号；恢复后仍读同一账号缓存；④ **有票但无任何 userId（unconfirmed）→ 不读写任何账号桶/云缓存、项目导入/工具写/批注写拒绝**，列表显示正在确认账号。
+15. 账号切换/登出/身份：① 切换后列表 0 行来自旧账号（反例 fixture：两账号都有同 id 不同 title 的 tender，断言显示新账号 title）；② 切换/登出流程不写旧桶：旧桶 `shared`/`privacy` 既有记录与 `privacyRevision/epoch` 不被重置或改动（未发生显式 `archiveShared`/`contact.delete` 时旧桶字节不变）；③ **离线重启有票（有持久化 userId）读同一账号缓存**；bootstrap 失败/degraded 不写 local 桶、不切账号；恢复后仍读同一账号缓存；④ **有票但无任何 userId（unconfirmed）→ 不读写任何账号桶/云缓存、项目导入/工具写/批注写拒绝**，列表显示正在确认账号。
 
 **写路径**
 
