@@ -36,6 +36,7 @@
  */
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { normalizeSourceSnapshot, type ProjectSourceSnapshot } from '../../shared/bid-project/project-store.js';
 
 /** The subset of a list row this resolver reads and writes. */
 export interface ChatSessionTitleRow {
@@ -54,6 +55,8 @@ export interface ProjectSourceTag {
   kind?: string;
   targetTenderId?: string;
   importedAt?: number;
+  accountId?: string;
+  snapshot?: ProjectSourceSnapshot;
 }
 
 /** 缓存里存的解析结果：标题、状态、来源、项目 id 一次解析，多个读者共用。 */
@@ -78,6 +81,8 @@ export interface ProjectSourceHit {
   status?: string;
   /** `source.importedAt`（缺失按 0 算，只用于多份并存时选最新）。 */
   importedAt: number;
+  /** 原始 source（含 accountId/snapshot，用于降级展示与归属判定）。 */
+  source?: ProjectSourceTag;
 }
 
 export interface ProjectTitleResolverDeps {
@@ -114,6 +119,7 @@ export interface ProjectTitleResolver {
   findLatestBySourceBatch: (
     rows: ChatSessionTitleRow[],
     targetTenderIds: Iterable<string>,
+    options?: { accept?: (source: ProjectSourceTag) => boolean },
   ) => Promise<Map<string, ProjectSourceHit>>;
   /** Drop every cached summary (tests, or a caller that knows the files moved). */
   clearCache: () => void;
@@ -172,10 +178,16 @@ function sourceTag(value: unknown): ProjectSourceTag | undefined {
   const record = value as Record<string, unknown>;
   const targetTenderId = typeof record.targetTenderId === 'string' ? record.targetTenderId.trim() : '';
   if (!targetTenderId) return undefined;
+  const accountId = typeof record.accountId === 'string' && record.accountId.trim()
+    ? record.accountId.trim()
+    : undefined;
+  const snapshot = normalizeSourceSnapshot(record.snapshot);
   return {
     ...(typeof record.kind === 'string' ? { kind: record.kind } : {}),
     targetTenderId,
     ...(typeof record.importedAt === 'number' && Number.isFinite(record.importedAt) ? { importedAt: record.importedAt } : {}),
+    ...(accountId !== undefined ? { accountId } : {}),
+    ...(snapshot !== undefined ? { snapshot } : {}),
   };
 }
 
@@ -261,6 +273,7 @@ export function createProjectTitleResolver(deps: ProjectTitleResolverDeps): Proj
   const scanSources = async (
     rows: ChatSessionTitleRow[],
     keyOf: (source: ProjectSourceTag) => string | null,
+    accept?: (source: ProjectSourceTag) => boolean,
   ): Promise<Map<string, ProjectSourceHit>> => {
     // 与 `apply` 的同一份去重口径：同一工作区只读一次；这里**不**按标题过滤，
     // 有标题的会话也可能是那个项目（标题是 Pi jsonl 的 name，不是判重依据）。
@@ -276,6 +289,7 @@ export function createProjectTitleResolver(deps: ProjectTitleResolverDeps): Proj
       const summary = await load(key, group.workspacePath, group.sessionId);
       const source = summary?.source;
       if (!summary || !source) return;
+      if (accept && !accept(source)) return;
       const target = keyOf(source);
       if (!target) return;
       const hit: ProjectSourceHit = {
@@ -285,6 +299,7 @@ export function createProjectTitleResolver(deps: ProjectTitleResolverDeps): Proj
         ...(summary.name ? { name: summary.name } : {}),
         ...(summary.status ? { status: summary.status } : {}),
         importedAt: source.importedAt ?? 0,
+        source,
       };
       const current = hits.get(target);
       // supersede（plan §6-C3）：同一商机多份时，`importedAt` 最新的那份是当前项目。
@@ -304,6 +319,7 @@ export function createProjectTitleResolver(deps: ProjectTitleResolverDeps): Proj
   const findLatestBySourceBatch = async (
     rows: ChatSessionTitleRow[],
     targetTenderIds: Iterable<string>,
+    options?: { accept?: (source: ProjectSourceTag) => boolean },
   ): Promise<Map<string, ProjectSourceHit>> => {
     const targets = new Set<string>();
     for (const value of targetTenderIds) {
@@ -314,7 +330,7 @@ export function createProjectTitleResolver(deps: ProjectTitleResolverDeps): Proj
     return scanSources(rows, (source) => {
       const target = source.targetTenderId;
       return target && targets.has(target) ? target : null;
-    });
+    }, options?.accept);
   };
 
   return {

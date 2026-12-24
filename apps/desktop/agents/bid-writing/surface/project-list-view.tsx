@@ -5,7 +5,7 @@
  * 所以两套视图的字段与口径不会漂移。这里只负责渲染与交互回调，
  * 写盘 / 导出 / 打开工作区都由 surface（index.tsx）接，列表自己不调用模型。
  */
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   buildProjectListItem,
   buildUnreadableProjectItem,
@@ -28,11 +28,16 @@ import {
 } from './project-list.js';
 import type { RequirementSummary } from './requirement-coverage.js';
 import ExportFormatNote from './export-format-note.js';
-import { NoticeStack, StatusSlot } from '../../../shared/feedback/index.js';
+import { ConfirmModal, DecisionCard, NoticeStack, StatusSlot } from '../../../shared/feedback/index.js';
 import { isPendingMaterialWarning } from '../../../shared/figures/pending-figures.js';
 import { ManuscriptFindingsList, describeFindings } from './manuscript-findings.js';
 import { severityCounts, type ManuscriptFinding } from './manuscript-health.js';
-import type { ProjectFile } from './project-store.js';
+import { formatImportedAt, type ProjectFile } from './project-store.js';
+import type {
+  ProjectClaimBatchResult,
+  ProjectClaimConflictInfo,
+  ProjectClaimPrecheckResult,
+} from '../../../electron/preload/api-types.js';
 import type { CompileFormatSummary } from '../../../shared/docx-format-summary.js';
 
 export interface ProjectListExport {
@@ -44,6 +49,11 @@ export interface ProjectListExport {
   findings?: ManuscriptFinding[];
   /** 本次导出实际按哪套格式走（来自招标要求；没有就是默认中文投标格式）。 */
   format?: CompileFormatSummary;
+}
+
+export interface UnclaimedProjectItem {
+  project: ProjectFile;
+  sessionId: string;
 }
 
 export interface BidProjectListViewProps {
@@ -64,6 +74,12 @@ export interface BidProjectListViewProps {
   status?: string;
   statusTone?: string;
   wizard?: ReactNode;
+  accountState?: 'confirmed' | 'unconfirmed' | 'local';
+  accountEmail?: string;
+  unclaimed?: UnclaimedProjectItem[];
+  onClaimPrecheck?(items: UnclaimedProjectItem[]): Promise<ProjectClaimPrecheckResult>;
+  onClaim?(items: UnclaimedProjectItem[]): Promise<ProjectClaimBatchResult>;
+  onOpenConflict?(conflict: ProjectClaimConflictInfo): void;
   onNewProject(): void;
   onOpen(project: ProjectFile, options?: { chapterId?: string | null; workspaceOpen?: boolean }): void;
   onExport(project: ProjectFile): void;
@@ -364,6 +380,12 @@ export default function BidProjectListView({
   status,
   statusTone,
   wizard,
+  accountState = 'local',
+  accountEmail,
+  unclaimed = [],
+  onClaimPrecheck,
+  onClaim,
+  onOpenConflict,
   onNewProject,
   onOpen,
   onExport,
@@ -374,6 +396,90 @@ export default function BidProjectListView({
   const [prefs, setPrefs] = useState<ProjectListPrefs>(() => readPrefs());
   const [query, setQuery] = useState('');
   const [onlyPending, setOnlyPending] = useState(false);
+  const [selectedUnclaimed, setSelectedUnclaimed] = useState<Set<string>>(new Set());
+  const [claimPrechecking, setClaimPrechecking] = useState(false);
+  const [claimBusy, setClaimBusy] = useState(false);
+  const [claimModal, setClaimModal] = useState<{
+    targets: UnclaimedProjectItem[];
+    conflicts: ProjectClaimConflictInfo[];
+    nonConflict: UnclaimedProjectItem[];
+  } | null>(null);
+  const [claimResult, setClaimResult] = useState<ProjectClaimBatchResult | null>(null);
+  const [claimError, setClaimError] = useState<string | null>(null);
+  const claimGateRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const valid = new Set(unclaimed.map((entry) => entry.sessionId));
+    setSelectedUnclaimed((prev) => {
+      const next = new Set([...prev].filter((id) => valid.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [unclaimed]);
+
+  const selectedItems = useMemo(
+    () => unclaimed.filter((entry) => selectedUnclaimed.has(entry.sessionId)),
+    [unclaimed, selectedUnclaimed],
+  );
+
+  const openClaimModal = async (targets: UnclaimedProjectItem[]): Promise<void> => {
+    if (claimPrechecking || claimBusy || claimGateRef.current.has('project.claim')) return;
+    const candidates = targets.filter((entry) => entry.sessionId);
+    if (candidates.length === 0) return;
+    if (!onClaimPrecheck || !onClaim) {
+      setClaimError('当前版本不支持项目认领，请升级后重试');
+      return;
+    }
+    setClaimError(null);
+    setClaimPrechecking(true);
+    try {
+      const pre = await onClaimPrecheck(candidates);
+      if (!pre.ok) {
+        setClaimError(pre.message ?? '认领前检查失败');
+        return;
+      }
+      const conflicts = Array.isArray(pre.conflicts) ? pre.conflicts : [];
+      const conflictSessions = new Set(conflicts.map((entry) => entry.sessionId));
+      const conflictProjects = new Set(conflicts.map((entry) => entry.projectId).filter((value): value is string => Boolean(value)));
+      const nonConflict = candidates.filter((entry) => (
+        !conflictSessions.has(entry.sessionId) && !conflictProjects.has(entry.project.id)
+      ));
+      setClaimModal({ targets: candidates, conflicts, nonConflict });
+    } catch (error) {
+      setClaimError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setClaimPrechecking(false);
+    }
+  };
+
+  const confirmClaim = async (): Promise<void> => {
+    const modal = claimModal;
+    if (!modal || !onClaim) return;
+    const key = 'project.claim';
+    if (claimGateRef.current.has(key) || claimBusy) return;
+    const toClaim = modal.conflicts.length > 0 ? modal.nonConflict : modal.targets;
+    if (toClaim.length === 0) return;
+    claimGateRef.current.add(key);
+    setClaimBusy(true);
+    try {
+      const result = await onClaim(toClaim);
+      setClaimModal(null);
+      if (result.succeeded.length === 0 && result.conflicts.length === 0 && result.failed.length === 0) {
+        setClaimError(result.message ?? '项目认领未完成');
+      } else {
+        setClaimResult(result);
+      }
+      if (result.succeeded.length > 0) {
+        const done = new Set(result.succeeded.map((entry) => entry.sessionId));
+        setSelectedUnclaimed((prev) => new Set([...prev].filter((id) => !done.has(id))));
+      }
+    } catch (error) {
+      setClaimError(`认领失败：${error instanceof Error ? error.message : String(error)}`);
+      setClaimModal(null);
+    } finally {
+      claimGateRef.current.delete(key);
+      setClaimBusy(false);
+    }
+  };
 
   const updatePrefs = (patch: Partial<ProjectListPrefs>): void => {
     setPrefs((prev) => {
@@ -422,6 +528,16 @@ export default function BidProjectListView({
     onCopyPath,
     onStartCheck,
   };
+  const confirmingAccount = accountState === 'unconfirmed';
+  const claimSummary = claimResult
+    ? `已认领 ${claimResult.succeeded.length} 项；冲突 ${claimResult.conflicts.length} 项；失败 ${claimResult.failed.length} 项`
+    : '';
+  const claimFailedDetail = claimResult
+    ? [
+      ...claimResult.conflicts.map((entry) => `冲突：${entry.name ?? entry.projectId ?? entry.sessionId} · 同一商机已有项目：${entry.existingProjectName ?? '未命名项目'}`),
+      ...claimResult.failed.map((entry) => `失败：${entry.name ?? entry.projectId ?? entry.sessionId} · ${entry.message ?? entry.code}`),
+    ].join('\n')
+    : '';
 
   return (
     <div className="bw-root bw-list">
@@ -429,13 +545,149 @@ export default function BidProjectListView({
         <div>
           <h2>我的标书项目</h2>
           <div className="bw-list-stats" data-testid="project-list-stats">
-            {showSkeleton
-              ? '正在读取项目…'
-              : `共 ${stats.total} 个项目 · 编制中 ${stats.drafting} · 7 天内截标 ${stats.dueSoon}`}
+            {confirmingAccount
+              ? '正在确认账号…'
+              : showSkeleton
+                ? '正在读取项目…'
+                : `共 ${stats.total} 个项目 · 编制中 ${stats.drafting} · 7 天内截标 ${stats.dueSoon}`}
           </div>
         </div>
-        <button className="bw-btn bw-btn-primary" onClick={onNewProject}>＋ 新建项目</button>
+        {!confirmingAccount && <button className="bw-btn bw-btn-primary" onClick={onNewProject}>＋ 新建项目</button>}
       </div>
+      {confirmingAccount ? (
+        <div className="bw-report-confirming" data-testid="project-account-confirming" role="status">
+          正在确认账号…
+        </div>
+      ) : (
+        <>
+      {claimError && (
+        <DecisionCard
+          title="项目认领未完成"
+          detail={claimError}
+          tone="error"
+          testId="project-claim-error"
+          actions={<button type="button" className="bw-btn bw-btn-small" onClick={() => setClaimError(null)}>关闭</button>}
+        />
+      )}
+      {claimResult && (
+        <DecisionCard
+          title={claimSummary}
+          detail={claimFailedDetail || undefined}
+          tone={claimResult.conflicts.length > 0 || claimResult.failed.length > 0 ? 'error' : 'ok'}
+          testId="project-claim-result"
+          actions={<button type="button" className="bw-btn bw-btn-small" data-testid="project-claim-result-close" onClick={() => setClaimResult(null)}>关闭</button>}
+        />
+      )}
+      {accountState === 'confirmed' && (
+        <section className="bw-unclaimed" data-testid="unclaimed-projects">
+          <div className="bw-unclaimed-head">
+            <h3 data-testid="unclaimed-title">本机未归属项目（{unclaimed.length}）</h3>
+            <button
+              type="button"
+              className="bw-btn bw-btn-small"
+              data-testid="unclaimed-claim-selected"
+              disabled={selectedItems.length === 0 || claimBusy || claimPrechecking}
+              onClick={() => void openClaimModal(selectedItems)}
+            >认领所选（{selectedItems.length}）</button>
+          </div>
+          {unclaimed.length === 0 ? (
+            <p className="bw-hint" data-testid="unclaimed-empty">本机没有待认领的雷达导入项目。</p>
+          ) : (
+            <div className="bw-unclaimed-list">
+              {unclaimed.map((entry) => {
+                const project = entry.project;
+                const importedAt = project.source?.importedAt ?? 0;
+                const imported = formatImportedAt(importedAt) || '未记录';
+                const snapshotTitle = project.source?.snapshot?.title;
+                const origin = snapshotTitle || project.source?.targetTenderId || '未记录';
+                return (
+                  <div className="bw-unclaimed-row" key={entry.sessionId} data-testid={`unclaimed-row-${project.id}`}>
+                    <input
+                      type="checkbox"
+                      aria-label={`选择 ${project.name}`}
+                      data-testid={`unclaimed-check-${project.id}`}
+                      checked={selectedUnclaimed.has(entry.sessionId)}
+                      disabled={claimBusy || claimPrechecking}
+                      onChange={(event) => {
+                        setSelectedUnclaimed((prev) => {
+                          const next = new Set(prev);
+                          if (event.target.checked) next.add(entry.sessionId);
+                          else next.delete(entry.sessionId);
+                          return next;
+                        });
+                      }}
+                    />
+                    <div className="bw-unclaimed-fields">
+                      <b className="bw-unclaimed-name">{project.name}</b>
+                      <span>采购人 {project.client ?? '未记录'}</span>
+                      <span>截止 {project.deadline ?? '未记录'}</span>
+                      <span>导入时间 {imported}</span>
+                      <span title={project.source?.targetTenderId}>来源商机 {origin}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="bw-btn bw-btn-small"
+                      data-testid={`unclaimed-claim-${project.id}`}
+                      disabled={claimBusy || claimPrechecking}
+                      onClick={() => void openClaimModal([entry])}
+                    >认领到当前账号</button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+      {claimModal && (
+        <ConfirmModal
+          title="认领本机项目到当前账号"
+          busy={claimBusy}
+          confirmLabel={claimModal.conflicts.length > 0
+            ? `只认领无冲突项（${claimModal.nonConflict.length} 个）`
+            : '确认认领'}
+          confirmDisabled={claimModal.conflicts.length > 0 && claimModal.nonConflict.length === 0}
+          onConfirm={() => void confirmClaim()}
+          onClose={() => { if (!claimBusy) setClaimModal(null); }}
+          testId="project-claim-modal"
+        >
+          <p data-testid="project-claim-body">
+            将把以下 {claimModal.targets.length} 个项目归到你当前账号 {accountEmail ?? ''}：
+          </p>
+          <ul className="bw-claim-list" data-testid="project-claim-list">
+            {claimModal.targets.map((entry) => (
+              <li key={entry.sessionId}>
+                {entry.project.name} · {formatImportedAt(entry.project.source?.importedAt ?? 0) || '未记录'}
+              </li>
+            ))}
+          </ul>
+          <p>认领后其他账号不可见；只写 project.json 的 source.accountId，不改项目内容。</p>
+          {claimModal.conflicts.length > 0 && (
+            <div className="bw-claim-conflicts" data-testid="project-claim-conflicts">
+              <b>当前账号已有同一条商机的项目</b>
+              {claimModal.conflicts.map((conflict) => {
+                const local = claimModal.targets.find((entry) => (
+                  entry.sessionId === conflict.sessionId
+                  || (conflict.projectId !== undefined && entry.project.id === conflict.projectId)
+                ));
+                return (
+                  <div className="bw-claim-conflict-row" key={conflict.sessionId} data-testid={`claim-conflict-${conflict.sessionId}`}>
+                    <span>
+                      {local?.project.name ?? conflict.name ?? '未命名项目'} · 同一商机已有项目：{conflict.existingProjectName ?? '未命名项目'}
+                    </span>
+                    <button
+                      type="button"
+                      className="bw-link-btn"
+                      data-testid={`claim-conflict-open-${conflict.sessionId}`}
+                      onClick={() => { if (!claimBusy) onOpenConflict?.(conflict); }}
+                    >打开已有项目</button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <p className="bw-hint">取消不会写入任何文件。</p>
+        </ConfirmModal>
+      )}
       {wizard}
       {/* 渠道 3 / 4：列表页的读盘失败与导出结果是浮层（fixed），不在列表上方插行。 */}
       {(error || lastExport) && (
@@ -600,6 +852,8 @@ export default function BidProjectListView({
         <ProjectEmptyState variant="no-results" onNewProject={onNewProject} onClearFilters={clearFilters} />
       )}
       {status && <StatusSlot text={status} tone={statusTone as 'info' | 'ok' | 'error' | undefined} testId="project-list-status" />}
+        </>
+      )}
     </div>
   );
 }

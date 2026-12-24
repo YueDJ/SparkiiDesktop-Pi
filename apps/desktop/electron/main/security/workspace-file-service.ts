@@ -20,6 +20,7 @@
  * 实现**，普通用户写盘与产物管线的内部 principal（`artifact-pipeline`）都走它。
  * 内部身份不是"裸写路径"，只是换了 actor/白名单/审计 ruleId，围栏一厘米都不放宽。
  */
+import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import type { AuditStore } from '@sparkii/approval';
 import type { ChatSessionStore } from '../chat-session-store.js';
@@ -37,6 +38,7 @@ import {
   collectWorkspaceTree,
   WorkspaceTreeFenceError,
 } from './workspace-tree-fence.js';
+import { writeProjectClaimAtomic } from './project-claim-write.js';
 
 export type WorkspaceFileOp =
   | 'read'
@@ -47,7 +49,8 @@ export type WorkspaceFileOp =
   | 'mkdir'
   | 'delete'
   | 'rename'
-  | 'move';
+  | 'move'
+  | 'claim';
 
 export interface WorkspaceFileRequest {
   sessionId: string;
@@ -336,6 +339,24 @@ export function createWorkspaceFileService(deps: WorkspaceFileServiceDeps) {
             }
             await fenceTree(target);
             await rm(target, { recursive: true, force: false });
+            await auditOk(req, op, ctx);
+            return { ok: true, op, path: rel };
+          }
+          case 'claim': {
+            // Main-only §8.4 N7: fenced atomic project.json claim write.
+            if (typeof req.content !== 'string') return deny(deps, req, op, 'INVALID', 'content required', ctx);
+            const target = await verifyTarget(req, op, ctx, rel, false);
+            if (typeof target !== 'string') return target;
+            const info = await stat(target);
+            if (!info.isFile()) return deny(deps, req, op, 'INVALID', 'not a file', ctx);
+            const slash = rel.lastIndexOf('/');
+            const dirRel = slash >= 0 ? rel.slice(0, slash + 1) : '';
+            const tempName = `project.json.claim-${randomUUID()}.tmp`;
+            const tempRel = `${dirRel}${tempName}`;
+            const tempTarget = await verifyTarget(req, op, ctx, tempRel, true);
+            if (typeof tempTarget !== 'string') return tempTarget;
+            const written = await writeProjectClaimAtomic({ target, temp: tempTarget, content: req.content });
+            if (!written.ok) return deny(deps, req, op, 'IO_FAILED', written.reason, ctx);
             await auditOk(req, op, ctx);
             return { ok: true, op, path: rel };
           }

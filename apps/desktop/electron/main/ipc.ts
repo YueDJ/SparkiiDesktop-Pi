@@ -129,6 +129,14 @@ import { createWorkspaceFileService, createWorkspaceFileFence, type WorkspaceFil
 import { createArtifactService } from './artifacts/service.js';
 import { createFigurePipeline, stagingStampPath, type FigurePipeline } from './artifacts/pipeline.js';
 import { createProjectTitleResolver } from './chat-session-titles.js';
+import { effectiveAccountId, snapshotFromTender } from '../../shared/bid-project/project-store.js';
+import {
+  claimProjects,
+  precheckProjectClaim,
+  type ProjectClaimExisting,
+  type ProjectClaimHost,
+  type ProjectClaimRequestItem,
+} from './project-claim.js';
 import { createRenderDiagramService } from './security/render-diagram-service.js';
 import { createElectronSvgRenderer } from './security/electron-svg-renderer.js';
 import { compileDocx, type CompileResult } from './security/docx-compile-service.js';
@@ -1032,6 +1040,24 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
   const resolveProjectTitles = createProjectTitleResolver({
     readProjectFile: (sessionId) => workspaceFiles.execute('read', { sessionId, path: 'project.json' }),
   });
+  /** P1-6 账号解析：测试 runtime 桩没有 resolveAccount 时按未登录 local 处理（与旧测试兼容）。 */
+  const resolveProjectAccount = (): { state: 'confirmed' | 'unconfirmed' | 'local'; accountKey?: string } => {
+    const resolved = (rt.platform as { resolveAccount?: () => { state: 'confirmed' | 'unconfirmed' | 'local'; accountKey?: string } } | undefined)?.resolveAccount?.();
+    if (resolved) return resolved;
+    return { state: 'local', accountKey: 'local' };
+  };
+  const currentProjectAccountKey = (): string | undefined => {
+    const resolved = resolveProjectAccount();
+    return resolved.state === 'unconfirmed' ? undefined : (resolved.accountKey ?? 'local');
+  };
+  const emitProjectChanged = (payload: Record<string, unknown>): void => {
+    resolveProjectTitles.clearCache();
+    const win = getWindow();
+    const destroyed = typeof (win as { isDestroyed?: unknown } | null)?.isDestroyed === 'function'
+      ? (win as unknown as { isDestroyed(): boolean }).isDestroyed()
+      : false;
+    if (win && !destroyed) win.webContents.send('sparkii:event:project-changed', payload);
+  };
   /** 读工作区文本（读不到 / 不是文本 → undefined）：导出时读 `input/requirements.json` 用。 */
   const readWorkspaceText = async (sessionId: string, path: string): Promise<string | undefined> => {
     const result = await workspaceFiles.execute('read', { sessionId, path });
@@ -2989,10 +3015,17 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }),
     findExisting: async ({ agentId, targetTenderId }) => {
       // 与 `sparkii:bidImportLookup` 同一套扫描（按工作区去重 + mtime 缓存），不另写遍历器。
+      const accountKey = currentProjectAccountKey();
+      if (!accountKey) return null;
       const rows = rt.chatSessions.list()
         .filter((record) => record.profileId === agentId)
         .map((record) => ({ id: record.id, workspacePath: record.workspacePath }));
-      const hit = await resolveProjectTitles.findLatestBySource(rows, (source) => source.targetTenderId === targetTenderId);
+      const hit = await resolveProjectTitles.findLatestBySource(
+        rows,
+        (source) => source.kind === 'tender-radar'
+          && source.targetTenderId === targetTenderId
+          && effectiveAccountId({ accountId: source.accountId }) === accountKey,
+      );
       if (!hit) return null;
       return {
         sessionId: hit.sessionId,
@@ -3054,12 +3087,21 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     },
     commit: async (input: BidImportCommitInput) => {
       try {
+        const resolved = resolveProjectAccount();
+        if (resolved.state === 'unconfirmed') {
+          return { ok: false as const, error: { code: 'IDENTITY_UNCONFIRMED', message: '当前账号尚未确认，请联网后重试' } };
+        }
+        const accountKey = resolved.accountKey ?? 'local';
+        const tender = input.handoff.promptContext.tender as Record<string, unknown>;
+        const snapshot = snapshotFromTender(tender, Date.now());
         const imported = await importTenderHandoff({
           api: importWorkspaceApi(input.sessionId),
           sessionId: input.sessionId,
           workspacePath: input.workspacePath,
           dir: input.contextDir,
           handoff: { ...input.handoff } as unknown as TenderHandoff,
+          accountId: accountKey,
+          ...(snapshot ? { snapshot } : {}),
         });
         // commit 成功后用实际保存名重建首条 prompt 前缀：只引用 input/<saved>，
         // 删除已删除 context 目录引用与 handoff.json 行。
@@ -3586,19 +3628,25 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     try {
       // 会话行来自会话表（`list()` 已脱敏）：id 与渲染层手里的那个一致，
       // `openAgentSession` / fenced 读都接受它；`profileId` 决定只看这个智能体的项目。
+      const accountKey = currentProjectAccountKey();
+      if (!accountKey) return null;
       const rows = rt.chatSessions.list()
         .filter((record) => record.profileId === agentId)
         .map((record) => ({ id: record.id, workspacePath: record.workspacePath }));
       const hit = await resolveProjectTitles.findLatestBySource(
         rows,
-        (source) => source.targetTenderId === target,
+        (source) => source.kind === 'tender-radar'
+          && source.targetTenderId === target
+          && effectiveAccountId({ accountId: source.accountId }) === accountKey,
       );
       if (!hit) return null;
+      const snapshot = hit.source?.snapshot;
       return {
         sessionId: hit.sessionId,
         ...(hit.name ? { projectName: hit.name } : {}),
         ...(hit.status ? { status: hit.status } : {}),
         ...(hit.importedAt ? { importedAt: hit.importedAt } : {}),
+        ...(snapshot ? { snapshot } : {}),
       };
     } catch {
       return null;
@@ -3627,23 +3675,122 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }
     if (targets.length === 0) return {};
     try {
+      const accountKey = currentProjectAccountKey();
+      if (!accountKey) return {};
       const rows = rt.chatSessions.list()
         .filter((record) => record.profileId === agentId)
         .map((record) => ({ id: record.id, workspacePath: record.workspacePath }));
-      const hits = await resolveProjectTitles.findLatestBySourceBatch(rows, targets);
-      const result: Record<string, { sessionId: string; projectName?: string; status?: string; importedAt?: number }> = {};
+      const hits = await resolveProjectTitles.findLatestBySourceBatch(rows, targets, {
+        accept: (source) => source.kind === 'tender-radar'
+          && effectiveAccountId({ accountId: source.accountId }) === accountKey,
+      });
+      const result: Record<string, { sessionId: string; projectName?: string; status?: string; importedAt?: number; snapshot?: unknown }> = {};
       for (const [target, hit] of hits) {
+        const snapshot = hit.source?.snapshot;
         result[target] = {
           sessionId: hit.sessionId,
           ...(hit.name ? { projectName: hit.name } : {}),
           ...(hit.status ? { status: hit.status } : {}),
           ...(hit.importedAt ? { importedAt: hit.importedAt } : {}),
+          ...(snapshot ? { snapshot } : {}),
         };
       }
       return result;
     } catch {
       return {};
     }
+  });
+
+  // ── P1-6 标书项目归属：账号解析 + 旧 local 项目认领 ─────────────────────────
+  ipcMain.handle('sparkii:projectAccount', () => {
+    const resolved = resolveProjectAccount();
+    if (resolved.state === 'unconfirmed') return { state: 'unconfirmed' };
+    const email = (rt.platform as { status?: () => { email?: string } } | undefined)?.status?.()?.email;
+    return {
+      state: resolved.state,
+      accountKey: resolved.accountKey ?? 'local',
+      ...(typeof email === 'string' && email ? { email } : {}),
+    };
+  });
+
+  const claimItemsFromInput = (input: unknown): ProjectClaimRequestItem[] => {
+    const source = Array.isArray(input)
+      ? input
+      : (input && typeof input === 'object'
+        ? (Array.isArray((input as { items?: unknown }).items) ? (input as { items: unknown[] }).items : [input])
+        : []);
+    const items: ProjectClaimRequestItem[] = [];
+    for (const raw of source) {
+      if (!raw || typeof raw !== 'object') continue;
+      const rec = raw as { sessionId?: unknown; projectId?: unknown };
+      const sessionId = typeof rec.sessionId === 'string' ? rec.sessionId.trim() : '';
+      if (!sessionId) continue;
+      items.push({
+        sessionId,
+        ...(typeof rec.projectId === 'string' && rec.projectId.trim() ? { projectId: rec.projectId.trim() } : {}),
+      });
+    }
+    return items;
+  };
+
+  const findClaimExisting = async (accountKey: string, targetTenderIds: string[]): Promise<Map<string, ProjectClaimExisting>> => {
+    const out = new Map<string, ProjectClaimExisting>();
+    if (targetTenderIds.length === 0) return out;
+    const rows = rt.chatSessions.list()
+      .filter((record) => record.profileId === BID_IMPORT_AGENT)
+      .map((record) => ({ id: record.id, workspacePath: record.workspacePath }));
+    const hits = await resolveProjectTitles.findLatestBySourceBatch(rows, targetTenderIds, {
+      accept: (source) => source.kind === 'tender-radar'
+        && effectiveAccountId({ accountId: source.accountId }) === accountKey,
+    });
+    for (const [target, hit] of hits) {
+      out.set(target, {
+        sessionId: hit.sessionId,
+        ...(hit.projectId ? { projectId: hit.projectId } : {}),
+        ...(hit.name ? { name: hit.name } : {}),
+      });
+    }
+    return out;
+  };
+
+  const projectClaimHost: ProjectClaimHost = {
+    resolveAccount: () => {
+      const resolved = resolveProjectAccount();
+      if (resolved.state === 'confirmed') return { state: 'confirmed', accountKey: resolved.accountKey ?? '' };
+      if (resolved.state === 'unconfirmed') return { state: 'unconfirmed' };
+      return { state: 'local', accountKey: 'local' };
+    },
+    readProject: async (sessionId) => {
+      const read = await workspaceFiles.execute('read', { sessionId, path: 'project.json' });
+      if (!read.ok || typeof read.content !== 'string') {
+        return { ok: false, reason: read.ok ? 'empty project.json' : read.reason };
+      }
+      return { ok: true, content: read.content };
+    },
+    findExisting: findClaimExisting,
+    atomicWrite: async ({ sessionId, content }) => {
+      const written = await workspaceFiles.execute('claim', { sessionId, path: 'project.json', content });
+      if (!written.ok) return { ok: false, code: 'CLAIM_FAILED', reason: written.reason };
+      return { ok: true };
+    },
+    onClaimed: () => {
+      emitProjectChanged({ reason: 'claimed' });
+    },
+  };
+
+  let projectClaimQueue: Promise<unknown> = Promise.resolve();
+  const serializedClaim = <T>(task: () => Promise<T>): Promise<T> => {
+    const next = projectClaimQueue.then(task, task);
+    projectClaimQueue = next.then(() => undefined, () => undefined);
+    return next;
+  };
+  ipcMain.handle('sparkii:projectClaimPrecheck', async (_event, input: unknown) => {
+    const items = claimItemsFromInput(input);
+    return serializedClaim(() => precheckProjectClaim(projectClaimHost, items));
+  });
+  ipcMain.handle('sparkii:projectClaim', async (_event, input: unknown) => {
+    const items = claimItemsFromInput(input);
+    return serializedClaim(() => claimProjects(projectClaimHost, items));
   });
 
   ipcMain.handle('sparkii:isolateSession', async (_event, sessionId: string) => {

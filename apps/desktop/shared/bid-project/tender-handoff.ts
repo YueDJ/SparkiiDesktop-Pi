@@ -10,7 +10,7 @@
  */
 import type { SparkiiApi } from '../../src/types/sparkii-api.js';
 import { importMaterialFiles, type MaterialImportFile } from './material-import.js';
-import { ensureSkeleton, newProject, writeProject, type ProjectFile, type ProjectStoreApi } from './project-store.js';
+import { ensureSkeleton, newProject, writeProject, type ProjectFile, type ProjectSourceSnapshot, type ProjectStoreApi } from './project-store.js';
 
 /** 与主进程 `context-files.ts` 的目录约定一致。 */
 export const ATTACHMENTS_DIR = '.sparkii-attachments';
@@ -302,6 +302,13 @@ export interface TenderHandoffImportDeps {
   /** `readTenderHandoff` 返回的目录（工作区相对路径）。 */
   dir: string;
   handoff: TenderHandoff;
+  /**
+   * 主进程 `resolveAccount()` 解析出的 accountId（confirmed=userId，local='local'）。
+   * 渲染层不传；旧调用点未提供时省略（读时按 `'local'` 处理）。
+   */
+  accountId?: string;
+  /** 主进程核实过的 `GET /v1/tenders/:id` 快照。 */
+  snapshot?: ProjectSourceSnapshot;
 }
 
 /**
@@ -388,6 +395,8 @@ export async function importTenderHandoff(deps: TenderHandoffImportDeps): Promis
    * 退回 `tender.id`（雷达列表里的商机 id 与它是同一个值）。
    */
   const targetTenderId = asString(handoff.promptContext.targetTenderId) ?? asString(handoff.promptContext.tender.id) ?? '';
+  const accountId = typeof deps.accountId === 'string' && deps.accountId.trim() ? deps.accountId.trim() : undefined;
+  const snapshot = deps.snapshot;
   const project: ProjectFile = {
     ...newProject({
       id: `bid-${Date.now()}`,
@@ -397,7 +406,15 @@ export async function importTenderHandoff(deps: TenderHandoffImportDeps): Promis
       deadline: prefill.deadline ?? undefined,
       template: undefined,
       knowledgeBases: prefill.knowledgeBases,
-      ...(targetTenderId ? { source: { kind: 'tender-radar', targetTenderId, importedAt } } : {}),
+      ...(targetTenderId ? {
+        source: {
+          kind: 'tender-radar',
+          targetTenderId,
+          importedAt,
+          ...(accountId !== undefined ? { accountId } : {}),
+          ...(snapshot !== undefined ? { snapshot } : {}),
+        },
+      } : {}),
       // 交接单已消费（一个发布周期的兼容标记，见 ProjectFile.handoffConsumedAt）。
       handoffConsumedAt: importedAt,
     }),

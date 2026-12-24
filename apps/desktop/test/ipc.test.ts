@@ -2121,6 +2121,9 @@ describe('ipc provider handlers', () => {
       resolve?: () => Promise<unknown>;
       /** 把 `project.json` 的每一次读/写都拒掉（模拟提交点写不进去）。 */
       denyProjectJson?: boolean;
+      /** 把 claim 临时文件路径标成 reparse，模拟 fenced 原子写失败。 */
+      denyClaimTemp?: boolean;
+      platform?: Record<string, unknown>;
     }
 
     /**
@@ -2161,6 +2164,12 @@ describe('ipc provider handlers', () => {
       const key = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
       const pathProbe = {
         inspect: async (target: string) => {
+          if (options.denyClaimTemp && key(target).includes('.claim-') && key(target).endsWith('.tmp')) {
+            return {
+              displayPath: target, canonicalPath: target, identity: `object:${key(target)}`,
+              nearestExistingAncestor: target, isDirectory: false, isReparsePoint: true, exists: false, linkCount: 1,
+            };
+          }
           if (options.denyProjectJson && key(target).endsWith('/project.json')) {
             return {
               displayPath: target, canonicalPath: target, identity: `object:${key(target)}`,
@@ -2215,6 +2224,7 @@ describe('ipc provider handlers', () => {
           pathProbe, protectedRoots: [],
         },
         audit: { append: vi.fn(async (event) => event) },
+        ...(options.platform ? { platform: options.platform } : {}),
         getWindow: () => ({ on: () => {}, webContents: { send: (channel: string, payload: unknown) => notifications.push({ channel, payload }) } }),
       });
       (rt as any).agentDataSessions = { currentDesktop: () => ({ principalId: 'tester' }), register: vi.fn(), closeSession: vi.fn() };
@@ -2599,6 +2609,284 @@ describe('ipc provider handlers', () => {
       expect(await lookupBatch(null, 'tender-radar', [TARGET])).toEqual({});
       expect(await lookupBatch(null, 'bid-writing', [])).toEqual({});
       expect(rt.chatSessions.create).not.toHaveBeenCalled();
+    });
+
+    it('P1-6: new import writes resolved accountId + verified snapshot; logged-out local writes local', async () => {
+      const resolved = {
+        ok: true as const,
+        target: {
+          id: TARGET, privacy: 'team', title: '平台商机标题', purchaser: '平台采购人',
+          deadline: '2026-12-31T09:00:00+08:00', contentVersion: 4, version: 1,
+        },
+      };
+      const confirmed = await harness({
+        resolve: async () => resolved,
+        platform: { resolveAccount: () => ({ state: 'confirmed', accountKey: 'user-A' }) },
+      });
+      expect(await confirmed.importVia()).toMatchObject({ ok: true });
+      const recordA = (confirmed.rt.chatSessions.create as any).mock.calls[0][0];
+      const projectA = JSON.parse(await readFile(join(recordA.workspacePath, 'project.json'), 'utf8'));
+      expect(projectA.source).toMatchObject({
+        kind: 'tender-radar',
+        targetTenderId: TARGET,
+        accountId: 'user-A',
+        snapshot: {
+          title: '平台商机标题',
+          buyer: '平台采购人',
+          deadline: '2026-12-31T09:00:00+08:00',
+          contentVersion: 4,
+          fetchedAt: expect.any(Number),
+        },
+      });
+      // lookup includes snapshot for 404/403 neutral fallback
+      const lookup = confirmed.handlers.get('sparkii:bidImportLookup')!;
+      expect(await lookup(null, 'bid-writing', TARGET)).toMatchObject({
+        sessionId: recordA.id,
+        snapshot: { title: '平台商机标题', buyer: '平台采购人', contentVersion: 4 },
+      });
+
+      const local = await harness({
+        resolve: async () => resolved,
+        platform: { resolveAccount: () => ({ state: 'local', accountKey: 'local' }) },
+      });
+      expect(await local.importVia()).toMatchObject({ ok: true });
+      const recordL = (local.rt.chatSessions.create as any).mock.calls[0][0];
+      const projectL = JSON.parse(await readFile(join(recordL.workspacePath, 'project.json'), 'utf8'));
+      expect(projectL.source.accountId).toBe('local');
+    });
+
+    it('P1-6: lookup/batch are account-scoped and unconfirmed returns nothing', async () => {
+      const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+      dirs.push(dataDir);
+      const piAgentDir = join(dataDir, 'pi-agent');
+      await mkdir(piAgentDir, { recursive: true });
+      const seeded = async (name: string, project: Record<string, unknown>) => {
+        const workspacePath = join(dataDir, name);
+        await mkdir(workspacePath, { recursive: true });
+        await writeFile(join(workspacePath, 'project.json'), JSON.stringify(project), 'utf8');
+        return workspacePath;
+      };
+      const wsA = await seeded('ws-a', {
+        id: 'bid-a', name: 'A 项目', status: 'setup',
+        source: { kind: 'tender-radar', targetTenderId: TARGET, importedAt: 1700000000001, accountId: 'user-A' },
+      });
+      const wsB = await seeded('ws-b', {
+        id: 'bid-b', name: 'B 项目', status: 'setup',
+        source: { kind: 'tender-radar', targetTenderId: TARGET, importedAt: 1700000000002, accountId: 'user-B' },
+      });
+      const wsManual = await seeded('ws-m', { id: 'bid-m', name: '手动项目', status: 'drafting' });
+      const wsALocal = await seeded('ws-a-local', {
+        id: 'bid-local', name: 'A 本机未归属', status: 'setup',
+        source: { kind: 'tender-radar', targetTenderId: 'T-A-LOCAL', importedAt: 1700000000003 },
+      });
+      const wsAOnly = await seeded('ws-a-only', {
+        id: 'bid-a-only', name: 'A 独有', status: 'setup',
+        source: { kind: 'tender-radar', targetTenderId: 'T-A-ONLY', importedAt: 1700000000004, accountId: 'user-A' },
+      });
+      const key = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      const pathProbe = {
+        inspect: async (t: string) => ({
+          displayPath: t, canonicalPath: t, identity: `object:${key(t)}`,
+          nearestExistingAncestor: t, isDirectory: true, isReparsePoint: false, exists: true, linkCount: 1,
+        }),
+        isSameOrDescendant: async (root: string, t: string) => key(t) === key(root) || key(t).startsWith(`${key(root)}/`),
+        isSameObject: async (a: string, b: string) => key(a) === key(b),
+      };
+      const session = (id: string, workspacePath: string) => ({
+        id, profileId: 'bid-writing', workspaceKind: 'auto' as const, workspacePath,
+        model: null, thinkingLevel: null, piSessionFile: null, createdAt: 1, updatedAt: 2,
+      });
+      const rows = [
+        session('s-a', wsA), session('s-b', wsB), session('s-m', wsManual),
+        session('s-a-local', wsALocal), session('s-a-only', wsAOnly),
+      ];
+      const rt = await makeRuntime({
+        dataDir, piAgentDir,
+        client: { send: async () => ({ success: true }) },
+        agents: new Map([['bid-writing', { id: 'bid-writing' }]]),
+        security: {
+          profilePolicies: new Map(), taskGrants: { onRevoke: () => () => {} },
+          hostShellReport: { version: 'v1', status: 'available', backend: 'host', executionBoundary: 'host', limitations: [] },
+          taskLifecycle: { active: vi.fn(() => undefined), end: vi.fn(async () => {}) },
+          pathProbe, protectedRoots: [],
+        },
+        audit: { append: vi.fn(async (e) => e) },
+        platform: { resolveAccount: () => ({ state: 'confirmed', accountKey: 'user-A' }) },
+      });
+      rt.chatSessions.list = () => rows;
+      rt.chatSessions.get = ((id: string) => rows.find((row) => row.id === id) ?? null) as never;
+      const handlers = await registeredHandlers();
+      const lookup = handlers.get('sparkii:bidImportLookup')!;
+      const batch = handlers.get('sparkii:bidImportLookupBatch')!;
+      expect(await lookup(null, 'bid-writing', TARGET)).toMatchObject({ sessionId: 's-a', projectName: 'A 项目' });
+      expect(await batch(null, 'bid-writing', [TARGET])).toEqual({
+        [TARGET]: { sessionId: 's-a', projectName: 'A 项目', status: 'setup', importedAt: 1700000000001 },
+      });
+      // manual project never matches lookup
+      expect(await lookup(null, 'bid-writing', 'manual')).toBeNull();
+      // unclaimed local radar project does not participate in confirmed account dedupe
+      expect(await lookup(null, 'bid-writing', 'T-A-LOCAL')).toBeNull();
+      expect(await batch(null, 'bid-writing', ['T-A-LOCAL'])).toEqual({});
+      expect(await lookup(null, 'bid-writing', 'T-A-ONLY')).toMatchObject({ sessionId: 's-a-only' });
+      // switch to account B: no leak of A name or A-only project, returns B project
+      (rt.platform as any).resolveAccount = () => ({ state: 'confirmed', accountKey: 'user-B' });
+      expect(await lookup(null, 'bid-writing', TARGET)).toMatchObject({ sessionId: 's-b', projectName: 'B 项目' });
+      expect(await batch(null, 'bid-writing', [TARGET])).toMatchObject({
+        [TARGET]: { sessionId: 's-b', projectName: 'B 项目' },
+      });
+      expect(await lookup(null, 'bid-writing', 'T-A-ONLY')).toBeNull();
+      expect(await lookup(null, 'bid-writing', 'T-A-LOCAL')).toBeNull();
+      // unconfirmed returns null / {} (no project leakage)
+      (rt.platform as any).resolveAccount = () => ({ state: 'unconfirmed' });
+      expect(await lookup(null, 'bid-writing', TARGET)).toBeNull();
+      expect(await batch(null, 'bid-writing', [TARGET])).toEqual({});
+    });
+
+    it('P1-6: projectClaim/precheck enforce eligibility, atomic accountId-only write, conflict, manual deny, failure and unconfirmed zero write', async () => {
+      const h = await harness({ platform: { resolveAccount: () => ({ state: 'confirmed', accountKey: 'user-A' }) } });
+      const seedClaim = async (name: string, project: Record<string, unknown>, sessionId: string) => {
+        const workspacePath = join(h.rt.dataDir, name);
+        await mkdir(workspacePath, { recursive: true });
+        await writeFile(join(workspacePath, 'project.json'), JSON.stringify(project, null, 2), 'utf8');
+        h.rows.push({
+          id: sessionId, profileId: 'bid-writing', workspaceKind: 'auto', workspacePath,
+          model: null, thinkingLevel: null, piSessionFile: null, createdAt: 1, updatedAt: 2,
+        });
+        return workspacePath;
+      };
+      const base = {
+        status: 'setup', workspacePath: 'x', knowledgeBases: [], chapters: [],
+        version: 1, createdAt: 1, updatedAt: 111, progress: { done: 2, total: 5 },
+      };
+      const wsExisting = await seedClaim('claim-existing', {
+        ...base, id: 'bid-existing', name: '已有项目',
+        source: { kind: 'tender-radar', targetTenderId: TARGET, importedAt: 1, accountId: 'user-A' },
+      }, 's-existing');
+      const wsConflict = await seedClaim('claim-conflict', {
+        ...base, id: 'bid-conflict', name: '本机冲突项目',
+        source: {
+          kind: 'tender-radar', targetTenderId: TARGET, importedAt: 2,
+          snapshot: { title: '原标题', buyer: '采购人', deadline: '2026-12-31T09:00:00+08:00', contentVersion: 2, fetchedAt: 5 },
+        },
+      }, 's-conflict');
+      const wsFree = await seedClaim('claim-free', {
+        ...base, id: 'bid-free', name: '本机可认领项目',
+        source: {
+          kind: 'tender-radar', targetTenderId: 'T-2', importedAt: 3,
+          snapshot: { title: '标题2', buyer: '采购人2', contentVersion: 3, fetchedAt: 6 },
+        },
+      }, 's-free');
+      const wsManual = await seedClaim('claim-manual', { ...base, id: 'bid-manual', name: '手动项目' }, 's-manual');
+      const conflictPath = join(wsConflict, 'project.json');
+      const freePath = join(wsFree, 'project.json');
+      const manualPath = join(wsManual, 'project.json');
+      const conflictBefore = await readFile(conflictPath, 'utf8');
+      const conflictMtime = (await stat(conflictPath)).mtimeMs;
+      const freeBefore = JSON.parse(await readFile(freePath, 'utf8'));
+      const manualBefore = await readFile(manualPath, 'utf8');
+
+      const handlers = await registeredHandlers();
+      const precheck = handlers.get('sparkii:projectClaimPrecheck')!;
+      const claim = handlers.get('sparkii:projectClaim')!;
+
+      const lookupBefore = handlers.get('sparkii:bidImportLookup')!;
+      expect(await lookupBefore(null, 'bid-writing', 'T-2')).toBeNull();
+      // precheck reports same-tender conflict only; no write
+      const pre = await precheck(null, { items: [{ sessionId: 's-conflict', projectId: 'bid-conflict' }, { sessionId: 's-free', projectId: 'bid-free' }] });
+      expect(pre).toMatchObject({ ok: true });
+      expect((pre as any).conflicts).toMatchObject([{
+        sessionId: 's-conflict', projectId: 'bid-conflict',
+        existingSessionId: 's-existing', existingProjectId: 'bid-existing', existingProjectName: '已有项目',
+      }]);
+      expect(await readFile(conflictPath, 'utf8')).toBe(conflictBefore);
+
+      // conflict claim writes nothing / does not overwrite or create another project
+      const conflictResult = await claim(null, { items: [{ sessionId: 's-conflict', projectId: 'bid-conflict' }] });
+      expect(conflictResult).toMatchObject({ ok: false, code: 'CLAIM_CONFLICT' });
+      expect(await readFile(conflictPath, 'utf8')).toBe(conflictBefore);
+      expect((await stat(conflictPath)).mtimeMs).toBe(conflictMtime);
+      expect(h.rows.filter((row) => row.workspacePath === wsExisting)).toHaveLength(1);
+
+      // free item claims atomically; parsed JSON changes only source.accountId
+      const okClaims = h.notifications.filter((entry) => entry.channel === 'sparkii:event:project-changed');
+      const claimed = await claim(null, { items: [{ sessionId: 's-free', projectId: 'bid-free' }] });
+      expect(claimed).toMatchObject({
+        ok: true,
+        succeeded: [{ projectId: 'bid-free', name: '本机可认领项目', sessionId: 's-free' }],
+        conflicts: [],
+        failed: [],
+      });
+      const freeAfter = JSON.parse(await readFile(freePath, 'utf8'));
+      expect(freeAfter.source.accountId).toBe('user-A');
+      expect(freeAfter.updatedAt).toBe(freeBefore.updatedAt);
+      expect(freeAfter.progress).toEqual(freeBefore.progress);
+      expect(freeAfter.source.snapshot).toEqual(freeBefore.source.snapshot);
+      expect({ ...freeAfter, source: { ...freeAfter.source, accountId: undefined } })
+        .toEqual({ ...freeBefore, source: { ...freeBefore.source, accountId: undefined } });
+      // no temp files left; audit kept; broadcast emitted; lookup now hits claimed project (title cache cleared)
+      const leftovers = (await readdir(wsFree)).filter((name) => name.includes('.claim-') || name.endsWith('.tmp'));
+      expect(leftovers).toEqual([]);
+      expect(h.audits().some((event: any) => event.action === 'workspace-file.claim' && event.decision === 'allowed')).toBe(true);
+      expect(h.audits().some((event: any) => event.action === 'workspace-file.read' && event.decision === 'allowed')).toBe(true);
+      expect(h.notifications.filter((entry) => entry.channel === 'sparkii:event:project-changed').length)
+        .toBeGreaterThan(okClaims.length);
+      const lookup = handlers.get('sparkii:bidImportLookup')!;
+      expect(await lookup(null, 'bid-writing', 'T-2')).toMatchObject({
+        sessionId: 's-free', projectName: '本机可认领项目',
+        snapshot: { title: '标题2' },
+      });
+
+      // re-importing the same tender after claim reuses/opens the claimed project (no new import)
+      const importedAgain = await h.importVia('T-2');
+      expect(importedAgain).toMatchObject({ ok: true, reused: true, sessionId: 's-free' });
+      expect(h.resolveImportTarget).not.toHaveBeenCalled();
+
+      // double-claim same item returns CLAIM_CONFLICT and leaves bytes untouched
+      const afterFirst = await readFile(freePath, 'utf8');
+      expect(await claim(null, { items: [{ sessionId: 's-free', projectId: 'bid-free' }] }))
+        .toMatchObject({ ok: false, code: 'CLAIM_CONFLICT' });
+      expect(await readFile(freePath, 'utf8')).toBe(afterFirst);
+
+      // manual project without source cannot be claimed; zero write
+      expect(await claim(null, { items: [{ sessionId: 's-manual', projectId: 'bid-manual' }] }))
+        .toMatchObject({ ok: false, code: 'CLAIM_FAILED' });
+      expect(await readFile(manualPath, 'utf8')).toBe(manualBefore);
+
+      // fenced claim temp failure -> CLAIM_FAILED, original bytes unchanged, retryable
+      const hFail = await harness({
+        denyClaimTemp: true,
+        platform: { resolveAccount: () => ({ state: 'confirmed', accountKey: 'user-A' }) },
+      });
+      const failWs = join(hFail.rt.dataDir, 'claim-fail');
+      await mkdir(failWs, { recursive: true });
+      const failProject = JSON.stringify({
+        ...base, id: 'bid-fail', name: '本机待认领',
+        source: { kind: 'tender-radar', targetTenderId: 'T-9', importedAt: 4 },
+      }, null, 2);
+      await writeFile(join(failWs, 'project.json'), failProject, 'utf8');
+      hFail.rows.push({
+        id: 's-fail', profileId: 'bid-writing', workspaceKind: 'auto', workspacePath: failWs,
+        model: null, thinkingLevel: null, piSessionFile: null, createdAt: 1, updatedAt: 2,
+      });
+      const failHandlers = await registeredHandlers();
+      const failResult = await failHandlers.get('sparkii:projectClaim')!(null, { items: [{ sessionId: 's-fail' }] });
+      expect(failResult).toMatchObject({ ok: false, code: 'CLAIM_FAILED' });
+      expect((failResult as any).failed).toMatchObject([{ sessionId: 's-fail', code: 'CLAIM_FAILED' }]);
+      expect(await readFile(join(failWs, 'project.json'), 'utf8')).toBe(failProject);
+
+      // unconfirmed: both precheck and claim reject with IDENTITY_UNCONFIRMED and zero writes
+      const hUn = await harness({ platform: { resolveAccount: () => ({ state: 'unconfirmed' }) } });
+      const unWs = join(hUn.rt.dataDir, 'claim-unconfirmed');
+      await mkdir(unWs, { recursive: true });
+      const unProject = JSON.stringify({ ...base, id: 'bid-un', name: '本机项目', source: { kind: 'tender-radar', targetTenderId: 'T-u', importedAt: 1 } }, null, 2);
+      await writeFile(join(unWs, 'project.json'), unProject, 'utf8');
+      hUn.rows.push({ id: 's-un', profileId: 'bid-writing', workspaceKind: 'auto', workspacePath: unWs, model: null, thinkingLevel: null, piSessionFile: null, createdAt: 1, updatedAt: 2 });
+      const unHandlers = await registeredHandlers();
+      expect(await unHandlers.get('sparkii:projectClaimPrecheck')!(null, { items: [{ sessionId: 's-un' }] }))
+        .toMatchObject({ ok: false, code: 'IDENTITY_UNCONFIRMED' });
+      expect(await unHandlers.get('sparkii:projectClaim')!(null, { items: [{ sessionId: 's-un' }] }))
+        .toMatchObject({ ok: false, code: 'IDENTITY_UNCONFIRMED' });
+      expect(await readFile(join(unWs, 'project.json'), 'utf8')).toBe(unProject);
     });
   });
 

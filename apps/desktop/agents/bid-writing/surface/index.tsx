@@ -31,6 +31,11 @@ import { describeSaveOutcome, SNAPSHOT_RETRY_HINT, type SnapshotAttempt } from '
 import { createSessionLoadGuard, runExclusiveSessionLoad } from './session-load.js';
 import { describeFailure, runWithLoading, withDetail } from '../../../shared/run-with-loading.js';
 import { handoffImportNotice, importTenderHandoff, readTenderHandoff } from './tender-handoff.js';
+import type {
+  ProjectClaimBatchResult,
+  ProjectClaimConflictInfo,
+  ProjectClaimPrecheckResult,
+} from '../../../electron/preload/api-types.js';
 import { buildStartWritingPrompt, collectWorkspaceListing } from '../../../shared/bid-project/start-prompt.js';
 import { buildIndex, loadIndex as loadMaterialIndex, loadMaterialDocs, retrieve } from './project-index.js';
 import { arrayBufferToBase64, importMaterialFiles, isTextFileName } from './material-import.js';
@@ -63,8 +68,11 @@ import BidProjectListView from './project-list-view.js';
 import type { UnreadableProjectRef } from './project-list.js';
 import {
   buildProjectListCacheEntry,
+  clearProjectListCacheForAccount,
+  forgetCachedProject,
   mapBounded,
   planProjectListPaint,
+  projectListCacheKey,
   PROJECT_LIST_READ_CONCURRENCY,
   putProjectListEntry,
   readProjectListCache,
@@ -79,6 +87,12 @@ import {
   type ProjectListPaint,
   type ProjectListPaintTarget,
 } from './project-list-cache.js';
+import {
+  canExportProject,
+  partitionProjects,
+  projectOwnership,
+  type ProjectAccountView,
+} from '../../../shared/bid-project/project-ownership.js';
 import { readRequirementSummarySnapshot, syncRequirementSummary } from './requirement-summary.js';
 import type { RequirementSummarySnapshot } from './requirement-summary.js';
 import type { RequirementSummary } from './requirement-coverage.js';
@@ -636,14 +650,21 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   // 首屏同步种子：第一次 render 之前就把上次的快照铺开（0 次 IPC、0 次读盘）。
   // 真机 7.3s / 17.3s 都是因为“画行”被挂在 `await listChatSessions` 后面，而那个 IPC
   // 自己会为每个还没标题的会话去读 project.json（主进程的标题回退）。种子把这个顺序拆开了。
+  const initialAccount: ProjectAccountView = typeof (api() as { projectAccount?: unknown }).projectAccount === 'function'
+    ? { state: 'unconfirmed' }
+    : { state: 'local', accountKey: 'local' };
   const listSeedRef = useRef<ProjectListPaint | null>(null);
   if (!listSeedRef.current) {
     const startedSeed = nowMs();
-    const seed = seedProjectListPaint();
+    const seed = initialAccount.state === 'unconfirmed'
+      ? { rows: [], unreadable: [], needsRead: [], sessions: {} }
+      : seedProjectListPaint(readProjectListCache(projectListCacheKey(initialAccount.accountKey ?? 'local')));
     recordListPhase('cache-paint', nowMs() - startedSeed, `rows=${seed.rows.length} unreadable=${seed.unreadable.length}`);
     listSeedRef.current = seed;
   }
   const listSeed = listSeedRef.current;
+  const [projectAccount, setProjectAccount] = useState<ProjectAccountView>(initialAccount);
+  const accountKey = projectAccount.state === 'unconfirmed' ? '' : (projectAccount.accountKey ?? 'local');
   const [projects, setProjects] = useState<ProjectFile[]>(listSeed.rows);
   const [activeProject, setActiveProject] = useState<ProjectFile | null>(null);
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -730,10 +751,16 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const [convQuery, setConvQuery] = useState('');
   // 会话行要比对"这一行的 title 是不是只抄了项目名"。用项目列表里的 workspacePath
   // → name，而不是 activeProject：切换项目的瞬间 activeProject 可能还是上一个。
+  const projectOwnershipPartition = useMemo(
+    () => partitionProjects(projects, projectAccount),
+    [projects, projectAccount],
+  );
+  const visibleProjects = projectOwnershipPartition.visible;
+  const unclaimedProjects = projectOwnershipPartition.unclaimed;
   const projectNameOf = useCallback((workspacePath?: string): string | undefined => {
     if (!workspacePath) return undefined;
-    return projects.find((p) => p.workspacePath === workspacePath)?.name;
-  }, [projects]);
+    return visibleProjects.find((p) => p.workspacePath === workspacePath)?.name;
+  }, [visibleProjects]);
   // 对话记录按显示名搜索（内部会话 UUID 不是用户语言，标题里的编号也不是）。
   const visibleProjectSessions = useMemo(() => {
     const q = convQuery.trim().toLowerCase();
@@ -1013,6 +1040,13 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   // 过 TTL / 刚写过盘” 的工作区才读盘，4 路并发、读到一行刷一行，从不阻塞首屏。
   const refreshProjects = useCallback(async (options?: { force?: boolean }) => {
     const sparkii = api();
+    if (projectAccount.state === 'unconfirmed' || !accountKey) {
+      setProjects([]);
+      setUnreadableProjects([]);
+      setProjectsLoading(false);
+      setProjectsError(null);
+      return;
+    }
     try {
       const startedDirectory = nowMs();
       const rows = (await sparkii.listChatSessions?.(AGENT_ID, { includeEmpty: true })) as SessionMeta[] | undefined;
@@ -1040,10 +1074,11 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
 
       // ① 目录对账：缓存里有的行原封不动地重新铺一遍（仅限目录里还在的工作区），
       //    过期的也先画，后台再换。首屏那次已经在 useState 里画完了。
-      const stored: ProjectListCache = readProjectListCache();
+      const stored: ProjectListCache = readProjectListCache(accountKey);
       const startedPaint = nowMs();
       const paint = planProjectListPaint(targets, stored, {
         force: options?.force === true,
+        account: projectAccount,
       });
       recordListPhase(
         'cache-paint',
@@ -1073,6 +1108,12 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       const cache: ProjectListCache = stored;
       const applyEntry = (target: ProjectListPaintTarget, entry: ProjectListCacheEntry) => {
         if (entry.project) {
+          if (projectOwnership(entry.project, projectAccount) === 'foreign') {
+            projectsByPath.delete(target.workspacePath);
+            unreadableByPath.delete(target.workspacePath);
+            publish();
+            return;
+          }
           projectsByPath.set(target.workspacePath, { ...entry.project, workspacePath: target.workspacePath });
           unreadableByPath.delete(target.workspacePath);
         } else {
@@ -1093,10 +1134,14 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           // ① project.json 一到：这一行先上屏（不用等摘要）。
           (partial) => applyEntry(target, partial),
         );
-        // 逐条合并写回：不整份覆盖，避免抹掉摘要 effect 刚写进另一条工作区的记录。
-        putProjectListEntry(entry);
-        // ② 摘要也回来了：同一个工作区再刷一次（覆盖列变成真实数字）。
-        applyEntry(target, entry);
+        // 归属过滤：不属于当前账号的行不写进本账号缓存（避免缓存泄漏上一账号项目）。
+        const foreign = Boolean(entry.project && projectOwnership(entry.project, projectAccount) === 'foreign');
+        if (!foreign) {
+          // 逐条合并写回：不整份覆盖，避免抹掉摘要 effect 刚写进另一条工作区的记录。
+          putProjectListEntry(entry, undefined, accountKey);
+          // ② 摘要也回来了：同一个工作区再刷一次（覆盖列变成真实数字）。
+          applyEntry(target, entry);
+        }
       });
       publish();
       setProjectsError(null);
@@ -1106,8 +1151,69 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     } finally {
       setProjectsLoading(false);
     }
-  }, []);
+  }, [accountKey, projectAccount]);
 
+  // P1-6 账号解析 + 账号切换/登出清理 + 认领后的项目变更刷新。
+  const applyProjectAccount = useCallback((next: ProjectAccountView) => {
+    setProjectAccount((prev) => (
+      prev.state === next.state
+      && (prev.accountKey ?? '') === (next.accountKey ?? '')
+      && (prev.email ?? '') === (next.email ?? '')
+        ? prev
+        : next
+    ));
+  }, []);
+  const refreshProjectAccount = useCallback(async () => {
+    const sparkii = api() as unknown as SparkiiApi & { projectAccount?: () => Promise<ProjectAccountView> };
+    if (typeof sparkii.projectAccount !== 'function') {
+      applyProjectAccount({ state: 'local', accountKey: 'local' });
+      return;
+    }
+    try {
+      const next = await sparkii.projectAccount();
+      if (next && (next.state === 'confirmed' || next.state === 'unconfirmed' || next.state === 'local')) {
+        applyProjectAccount({
+          state: next.state,
+          ...(next.accountKey ? { accountKey: next.accountKey } : {}),
+          ...(next.email ? { email: next.email } : {}),
+        });
+        return;
+      }
+    } catch { /* fall through to local */ }
+    applyProjectAccount({ state: 'local', accountKey: 'local' });
+  }, [applyProjectAccount]);
+  useEffect(() => {
+    let alive = true;
+    void refreshProjectAccount();
+    const sparkii = api();
+    const offStatus = sparkii.on?.('platform-status', () => { if (alive) void refreshProjectAccount(); });
+    const offCache = sparkii.on?.('radar-cache-changed', (payload) => {
+      const reason = (payload as { reason?: unknown } | null)?.reason;
+      if (reason !== 'account-changed') return;
+      clearProjectListCacheForAccount(accountKey);
+      if (alive) void refreshProjectAccount();
+    });
+    const offProject = sparkii.on?.('project-changed', () => {
+      if (alive) void refreshProjects({ force: true });
+    });
+    return () => { alive = false; offStatus?.(); offCache?.(); offProject?.(); };
+  }, [accountKey, refreshProjectAccount, refreshProjects]);
+
+  // 账号变化时先把该账号作用域缓存同步种子铺开（不读盘）；随后 refreshProjects 对账。
+  useEffect(() => {
+    if (projectAccount.state === 'unconfirmed' || !accountKey) {
+      setProjects([]);
+      setUnreadableProjects([]);
+      setProjectsLoading(false);
+      summaryCacheRef.current.clear();
+      return;
+    }
+    const seed = seedProjectListPaint(readProjectListCache(accountKey));
+    setProjects(seed.rows);
+    setUnreadableProjects(seed.unreadable);
+    setWorkspaceSessions(seed.sessions);
+    summaryCacheRef.current.clear();
+  }, [accountKey, projectAccount.state]);
   useEffect(() => {
     void refreshProjects();
   }, [refreshProjects]);
@@ -1141,8 +1247,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     }
     const cache = summaryCacheRef.current;
     // ① 持久缓存里已经有版本的摘要直接用（第二次打开列表：这 17 次读一并归零）。
-    const stored = readProjectListCache();
-    for (const project of projects) {
+    const stored = readProjectListCache(accountKey);
+    for (const project of visibleProjects) {
       const entry = stored[project.workspacePath];
       if (!entry || entry.summaryVersion === null) continue;
       const hit = cache.get(project.id);
@@ -1151,11 +1257,11 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     }
     const collect = (): Record<string, RequirementSummary | null> => {
       const next: Record<string, RequirementSummary | null> = {};
-      for (const project of projects) next[project.id] = cache.get(project.id)?.summary ?? null;
+      for (const project of visibleProjects) next[project.id] = cache.get(project.id)?.summary ?? null;
       return next;
     };
     // ② 没有版本记录的（第一次见 / 旧缓存没有这个字段）才去读一次快照。
-    const stale = projects.filter((project) => {
+    const stale = visibleProjects.filter((project) => {
       if (!workspaceSessions[project.workspacePath]) return false;
       return !cache.has(project.id);
     });
@@ -1178,13 +1284,13 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           workspacePath: project.workspacePath,
           version: snapshot.version,
           summary: snapshot.summary,
-        });
+        }, undefined, accountKey);
       });
       recordListPhase('summary-read', nowMs() - startedSummaries, `count=${stale.length}`);
       if (!cancelled) setSummaries(collect());
     })();
     return () => { cancelled = true; };
-  }, [projects, workspaceSessions, view]);
+  }, [accountKey, visibleProjects, workspaceSessions, view]);
 
   const loadWorkspaceEntries = useCallback(async (dir: string) => {
     if (!sessionId) return;
@@ -1422,7 +1528,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
    */
   const patchProjectRow = useCallback((next: ProjectFile) => {
     // 列表缓存跟着这一行走：否则下次挂载会拿写盘前的旧行盖回来。
-    rememberProjectListRow(next);
+    rememberProjectListRow(next, undefined, accountKey);
     setProjects((prev) => {
       const index = prev.findIndex((p) => p.id === next.id);
       if (index < 0) return prev;
@@ -2526,12 +2632,68 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     }
   }, [openConversation, notify, leaveProjectView]);
 
+  const claimProjectsFromUnclaimed = useCallback(async (targets: Array<{ project: ProjectFile; sessionId: string }>): Promise<ProjectClaimBatchResult> => {
+    const sparkii = api();
+    const empty: ProjectClaimBatchResult = {
+      ok: false, code: 'CLAIM_FAILED', message: '当前版本不支持认领', succeeded: [], conflicts: [], failed: [],
+    };
+    if (typeof sparkii.projectClaim !== 'function') return empty;
+    const items = targets.filter((entry) => entry.sessionId).map((entry) => ({ sessionId: entry.sessionId, projectId: entry.project.id }));
+    const result = await sparkii.projectClaim({ items });
+    if (result.succeeded.length > 0) {
+      const succeededSessions = new Set(result.succeeded.map((entry) => entry.sessionId));
+      for (const target of targets) {
+        if (succeededSessions.has(target.sessionId)) {
+          forgetCachedProject(target.project, undefined, accountKey);
+        }
+      }
+      clearProjectListCacheForAccount(accountKey);
+      await refreshProjects({ force: true });
+    }
+    return result;
+  }, [accountKey, refreshProjects]);
+
+  const precheckProjectClaim = useCallback(async (targets: Array<{ project: ProjectFile; sessionId: string }>): Promise<ProjectClaimPrecheckResult> => {
+    const sparkii = api();
+    if (typeof sparkii.projectClaimPrecheck !== 'function') {
+      return { ok: false, code: 'CLAIM_FAILED', message: '当前版本不支持认领', conflicts: [] };
+    }
+    return sparkii.projectClaimPrecheck({
+      items: targets.filter((entry) => entry.sessionId).map((entry) => ({ sessionId: entry.sessionId, projectId: entry.project.id })),
+    });
+  }, []);
+
+  const openClaimConflict = useCallback(async (conflict: ProjectClaimConflictInfo) => {
+    const found = visibleProjects.find((project) => (
+      (conflict.existingProjectId && project.id === conflict.existingProjectId)
+      || (conflict.existingSessionId && workspaceSessions[project.workspacePath] === conflict.existingSessionId)
+    ));
+    if (found) {
+      await openProject(found);
+      return;
+    }
+    if (conflict.existingSessionId) {
+      await api().openAgentSession?.('bid-writing', conflict.existingSessionId);
+    }
+  }, [openProject, visibleProjects, workspaceSessions]);
+
+  const unclaimedEntries = useMemo(
+    () => unclaimedProjects
+      .map((project) => ({ project, sessionId: workspaceSessions[project.workspacePath] ?? '' }))
+      .filter((entry) => entry.sessionId),
+    [unclaimedProjects, workspaceSessions],
+  );
+
   /**
    * 列表页导出：复用工作台同一条 `compileDocx` 路径，但按**项目自己的工作区**读正文。
    * 进行中禁用按钮防重复点击；成功后给出产物位置（output/final/..）+ 「打开工作区」。
    */
   const exportProjectFromList = useCallback(async (p: ProjectFile) => {
     if (listExportRef.current) return;
+    if (!canExportProject(p, projectAccount)) {
+      notify('这个项目不属于当前账号，不能从这里导出', 'error');
+      return;
+    }
     const sid = workspaceSessions[p.workspacePath] ?? (activeProject?.id === p.id ? sessionId : null);
     if (!sid) {
       notify('找不到该项目的工作区会话，请先打开项目再导出', 'error');
@@ -2628,7 +2790,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         setExportingId(null);
       }
     }
-  }, [workspaceSessions, activeProject?.id, sessionId, notify, refreshProjects, figurePipeline.tasks]);
+  }, [workspaceSessions, activeProject?.id, sessionId, notify, refreshProjects, figurePipeline.tasks, projectAccount]);
 
   const copyProjectPath = useCallback(async (p: ProjectFile) => {
     try {
@@ -3299,7 +3461,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     ) : null;
     return (
       <BidProjectListView
-        projects={projects}
+        projects={visibleProjects}
         unreadable={unreadableProjects}
         error={projectsError}
         // 错误态的重试 = 真的再读一遍盘：强制跳过缓存（否则修好的文件永远显示不出来）。
@@ -3311,6 +3473,12 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
         status={status}
         statusTone={statusTone}
         wizard={listWizard}
+        accountState={projectAccount.state}
+        accountEmail={projectAccount.email}
+        unclaimed={unclaimedEntries}
+        onClaimPrecheck={precheckProjectClaim}
+        onClaim={claimProjectsFromUnclaimed}
+        onOpenConflict={(conflict) => void openClaimConflict(conflict)}
         onNewProject={() => { setWizardStep(1); setWizardError(''); setWizardOpen(true); }}
         onOpen={openProject}
         onExport={(project) => void exportProjectFromList(project)}

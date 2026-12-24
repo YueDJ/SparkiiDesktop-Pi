@@ -20,6 +20,8 @@ import type {
   ContractStartReviewResult,
 } from '../../shared/contract-review/runtime-types.js';
 import type { DocumentStructure } from '@sparkii/connectors';
+import type { ProjectAccountView } from '../../shared/bid-project/project-ownership.js';
+import type { ProjectSourceSnapshot } from '../../shared/bid-project/project-store.js';
 
 export interface ProviderEntryInfo {
   id: string;
@@ -467,6 +469,50 @@ export interface BidImportLookupInfo {
   status?: string;
   /** `source.importedAt`：多份并存时主进程已按它取最新的一份。 */
   importedAt?: number;
+  /** `source.snapshot`（旧项目没有 / 非法字段按缺失）。 */
+  snapshot?: ProjectSourceSnapshot;
+}
+
+export interface ProjectClaimConflictInfo {
+  sessionId: string;
+  projectId?: string;
+  name?: string;
+  targetTenderId: string;
+  existingSessionId?: string;
+  existingProjectId?: string;
+  existingProjectName?: string;
+  reason?: 'same-tender';
+}
+
+export interface ProjectClaimSucceededInfo {
+  projectId: string;
+  name: string;
+  sessionId: string;
+}
+
+export interface ProjectClaimFailedInfo {
+  projectId?: string;
+  name?: string;
+  sessionId: string;
+  code: 'CLAIM_FAILED' | 'CLAIM_CONFLICT';
+  message?: string;
+}
+
+export interface ProjectClaimBatchResult {
+  ok: boolean;
+  code?: 'IDENTITY_UNCONFIRMED' | 'CLAIM_FAILED' | 'CLAIM_CONFLICT';
+  message?: string;
+  retryable?: boolean;
+  succeeded: ProjectClaimSucceededInfo[];
+  conflicts: ProjectClaimConflictInfo[];
+  failed: ProjectClaimFailedInfo[];
+}
+
+export interface ProjectClaimPrecheckResult {
+  ok: boolean;
+  code?: 'IDENTITY_UNCONFIRMED' | 'CLAIM_FAILED';
+  message?: string;
+  conflicts: ProjectClaimConflictInfo[];
 }
 
 /**
@@ -782,6 +828,20 @@ export interface SparkiiApi {
     /** F4 的「新建一份」：显式新建第二份，跳过“已导入就复用”的判重（旧的不删）。 */
     force?: boolean;
   }): Promise<BidImportCommandResult>;
+  /** P1-6：当前账号身份（渲染层只拿 {state, accountKey, email}，用于项目归属/缓存键/认领入口）。 */
+  projectAccount(): Promise<ProjectAccountView>;
+  /** P1-6：认领前冲突预检（只读）。 */
+  projectClaimPrecheck(input: {
+    items?: Array<{ sessionId: string; projectId?: string }>;
+    sessionId?: string;
+    projectId?: string;
+  }): Promise<ProjectClaimPrecheckResult>;
+  /** P1-6：旧 local 雷达项目认领（逐项原子写；accountId 由主进程解析）。 */
+  projectClaim(input: {
+    items?: Array<{ sessionId: string; projectId?: string }>;
+    sessionId?: string;
+    projectId?: string;
+  }): Promise<ProjectClaimBatchResult>;
   agentDataRead(agentId: string, path: string, sessionId?: string): Promise<AgentDataReadResult>;
   agentDataWrite(agentId: string, path: string, content: string, sessionId?: string): Promise<AgentDataSimpleResult>;
   agentDataList(agentId: string, path: string, sessionId?: string): Promise<AgentDataListResult>;
