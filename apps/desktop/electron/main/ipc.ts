@@ -4685,6 +4685,15 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   }
   ipcMain.handle('sparkii:parseDocumentPreview', (_e, path: string, sessionId?: string | null) =>
     parseDocumentPreviewFor(path, sessionId));
+  ipcMain.handle('sparkii:listTrustedDirs', () => rt.security?.trustedDirs.list() ?? []);
+  ipcMain.handle('sparkii:addTrustedDir', async (_e, rawPath: string) => {
+    if (!rt.security) return { ok: false, error: { code: 'UNAVAILABLE', message: '平台安全层不可用' } };
+    return rt.security.trustedDirs.add(String(rawPath ?? ''), 'settings');
+  });
+  ipcMain.handle('sparkii:removeTrustedDir', async (_e, path: string) => {
+    if (!rt.security) return { ok: false };
+    return rt.security.trustedDirs.remove(String(path ?? ''));
+  });
   ipcMain.handle('sparkii:listPendingApprovals', () => rt.gate.listPending());
   ipcMain.handle('sparkii:getPermissionModeState', (_e, agentId: string, sessionId?: string | null) => {
     const policy = rt.security?.profilePolicies.get(agentId);
@@ -5055,6 +5064,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     await updateSettings(rt.dataDir, (prev) => ({
       ...prev,
       ...rest,
+      approvalTrustedDirs: prev.approvalTrustedDirs,
       rag: prev.rag,
       sparkiionto: prev.sparkiionto,
       documentParse: prev.documentParse,

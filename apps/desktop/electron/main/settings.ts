@@ -5,6 +5,12 @@ import { normalizeCustomProvider, type CustomProvider } from './provider-catalog
 import type { LogLevel } from './logger.js';
 import { SHELL_REVIEWER_POLICY_VERSION } from './security/reviewer-policy.js';
 
+export interface ApprovalTrustedDir {
+  path: string;
+  addedAt: number;
+  source: 'settings' | 'approval-card';
+}
+
 export interface AppSettings {
   activeProviderId?: string;
   providers?: CustomProvider[];
@@ -16,6 +22,7 @@ export interface AppSettings {
   queueEnabled?: boolean;
   chatDetailLevel?: 'minimal' | 'standard' | 'debug';
   approvalTimeoutMs?: number;
+  approvalTrustedDirs?: ApprovalTrustedDir[];
   theme?: 'light' | 'dark';
   language?: string;
   logLevel?: LogLevel;
