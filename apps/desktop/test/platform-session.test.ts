@@ -1,4 +1,5 @@
 import { generateKeyPairSync } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -73,6 +74,8 @@ async function setup(opts: {
   secrets?: MemorySecrets;
   now?: () => number;
   registerError?: (rec: { message: string; source: string }) => void;
+  onBootstrapChanged?: (slice: any, userKey: string) => void;
+  onAuthOrLogout?: (prevUserKey?: string) => void;
 }) {
   dir = await mkdtemp(join(tmpdir(), 'platform-session-'));
   if (opts.settings) await saveSettings(dir, opts.settings);
@@ -91,6 +94,8 @@ async function setup(opts: {
     deviceName: 'DESKTOP-1 / tester',
     onAudit: (event) => events.push(event.action),
     ...(opts.registerError ? { registerError: opts.registerError } : {}),
+    ...(opts.onBootstrapChanged ? { onBootstrapChanged: opts.onBootstrapChanged } : {}),
+    ...(opts.onAuthOrLogout ? { onAuthOrLogout: opts.onAuthOrLogout } : {}),
     probeTimeoutMs: 50,
     requestTimeoutMs: 50,
   });
@@ -915,3 +920,174 @@ describe('platform managed marker', () => {
   });
 });
 
+
+describe('platform bootstrap contract slice (W1)', () => {
+  const fixtureBootstrapBody = (name: string) =>
+    JSON.parse(readFileSync(join(__dirname, 'fixtures', 'contract-review', 'config', `${name}.json`), 'utf8')).response.body;
+
+  it('exposes published bootstrap slice (app_configs/features/partial/roles) and fires onBootstrapChanged', async () => {
+    const secrets = new MemorySecrets();
+    const bootstraps: Array<{ slice: any; userKey: string }> = [];
+    const { session } = await setup({
+      secrets,
+      onBootstrapChanged: (slice, userKey) => bootstraps.push({ slice, userKey }),
+      fetchImpl: (url) => url.endsWith('/bootstrap')
+        ? json(fixtureBootstrapBody('bootstrap-published-v3'))
+        : json({ code: 404 }),
+    });
+    await primeReturning(secrets);
+    await session.init();
+    expect(await session.bootstrap()).toBe('ok');
+    const slice = session.contractBootstrapSlice();
+    expect(slice).toEqual({
+      featureEnabled: true,
+      appConfig: { status: 'published', configVersion: 3, updatedAt: '2026-12-22T16:40:12+08:00' },
+      partial: false,
+      roles: ['sales'],
+    });
+    expect(session.contractRoles()).toEqual(['sales']);
+    expect(session.contractServerBaseUrl()).toBe('https://rag.corp.com');
+    expect(session.contractAccount()).toMatchObject({
+      origin: 'https://rag.corp.com',
+      platformUserId: 'u-1',
+      email: 'zhang@corp.com',
+    });
+    expect(session.contractUserKey()).toMatch(/^[0-9a-f]{16}$/);
+    expect(bootstraps).toHaveLength(1);
+    expect(bootstraps[0].slice).toEqual(slice);
+    expect(bootstraps[0].userKey).toBe(session.contractUserKey());
+    expect(JSON.stringify(slice)).not.toContain('spk_secret');
+  });
+
+  it('exposes bootstrap status:none slice without marking partial', async () => {
+    const secrets = new MemorySecrets();
+    const { session } = await setup({
+      secrets,
+      fetchImpl: (url) => url.endsWith('/bootstrap')
+        ? json(fixtureBootstrapBody('bootstrap-none'))
+        : json({ code: 404 }),
+    });
+    await primeReturning(secrets);
+    await session.init();
+    expect(await session.bootstrap()).toBe('ok');
+    expect(session.contractBootstrapSlice()).toEqual({
+      featureEnabled: false,
+      appConfig: { status: 'none' },
+      partial: false,
+      roles: ['sales'],
+    });
+  });
+
+  it('exposes partial failure slice: appConfig key absent + partial=true + feature=false', async () => {
+    const secrets = new MemorySecrets();
+    const { session } = await setup({
+      secrets,
+      fetchImpl: (url) => url.endsWith('/bootstrap')
+        ? json(fixtureBootstrapBody('bootstrap-partial-missing-app-config'))
+        : json({ code: 404 }),
+    });
+    await primeReturning(secrets);
+    await session.init();
+    expect(await session.bootstrap()).toBe('ok');
+    const slice = session.contractBootstrapSlice();
+    expect(slice.featureEnabled).toBe(false);
+    expect(slice.partial).toBe(true);
+    expect('appConfig' in slice).toBe(false);
+    expect(slice.roles).toEqual(['sales']);
+  });
+
+  it('tolerates legacy bootstrap without app_configs/partial/contractReview fields as missing', async () => {
+    const secrets = new MemorySecrets();
+    const { session } = await setup({
+      secrets,
+      fetchImpl: (url) => url.endsWith('/bootstrap') ? json(BOOTSTRAP) : json({ code: 404 }),
+    });
+    await primeReturning(secrets);
+    await session.init();
+    expect(await session.bootstrap()).toBe('ok');
+    const slice = session.contractBootstrapSlice();
+    expect(slice.featureEnabled).toBe(false);
+    expect(slice.partial).toBe(false);
+    expect('appConfig' in slice).toBe(false);
+    expect(slice.roles).toEqual(['sales']);
+    expect(session.status().knowledgePartial).toBe(false);
+  });
+
+  it('fires onAuthOrLogout with previous userKey on logout and on auth failure', async () => {
+    const secrets = new MemorySecrets();
+    const logoutKeys: Array<string | undefined> = [];
+    const { session } = await setup({
+      secrets,
+      onAuthOrLogout: (prev) => logoutKeys.push(prev),
+      fetchImpl: (url) => url.endsWith('/bootstrap')
+        ? json(fixtureBootstrapBody('bootstrap-published-v3'))
+        : json({ code: 404 }),
+    });
+    await primeReturning(secrets);
+    await session.init();
+    expect(await session.bootstrap()).toBe('ok');
+    const keyBefore = session.contractUserKey();
+    await session.logout();
+    expect(logoutKeys).toEqual([keyBefore]);
+
+    const secrets2 = new MemorySecrets();
+    const authKeys: Array<string | undefined> = [];
+    const second = await setup({
+      secrets: secrets2,
+      onAuthOrLogout: (prev) => authKeys.push(prev),
+      fetchImpl: (url) => url.endsWith('/bootstrap')
+        ? json(fixtureBootstrapBody('bootstrap-published-v3'))
+        : json({ code: 404 }),
+    });
+    await primeReturning(secrets2);
+    await second.session.init();
+    expect(await second.session.bootstrap()).toBe('ok');
+    const keyBeforeFailure = second.session.contractUserKey();
+    await second.session.handleAuthFailure('expired');
+    expect(authKeys).toEqual([keyBeforeFailure]);
+  });
+
+  it('fires onAuthOrLogout(previous key) and onBootstrapChanged(new key) when logging into another account', async () => {
+    const secrets = new MemorySecrets();
+    const bootstrapCalls = { count: 0 };
+    const bootstrapFor = (userId: string, email: string) => ({
+      code: 0,
+      data: {
+        ...fixtureBootstrapBody('bootstrap-published-v3').data,
+        user: { id: userId, display_name: userId, roles: ['sales'], email },
+      },
+    });
+    const authEvents: Array<string | undefined> = [];
+    const bootstrapEvents: Array<{ slice: any; userKey: string }> = [];
+    const { session } = await setup({
+      secrets,
+      onAuthOrLogout: (prev) => authEvents.push(prev),
+      onBootstrapChanged: (slice, userKey) => bootstrapEvents.push({ slice, userKey }),
+      fetchImpl: (url) => {
+        if (url.endsWith('/public_key')) return json({ pem: PEM });
+        if (url.endsWith('/api/v1/client/login')) {
+          return json({ code: 0, data: { token: 'spk_b', session_id: 's-2', user: { email: 'b@corp.com' } } });
+        }
+        if (url.endsWith('/bootstrap')) {
+          bootstrapCalls.count += 1;
+          return bootstrapCalls.count === 1
+            ? json(bootstrapFor('u-1', 'zhang@corp.com'))
+            : json(bootstrapFor('u-2', 'b@corp.com'));
+        }
+        return json({ code: 0 });
+      },
+    });
+    await primeReturning(secrets);
+    await session.init();
+    expect(await session.bootstrap()).toBe('ok');
+    const previousKey = session.contractUserKey();
+    const login = await session.login({ baseUrl: 'https://rag.corp.com', email: 'b@corp.com', password: 'x' });
+    expect(login.ok).toBe(true);
+    await session.whenIdle();
+    const nextKey = session.contractUserKey();
+    expect(nextKey).not.toBe(previousKey);
+    expect(authEvents).toContain(previousKey);
+    expect(bootstrapEvents.at(-1)?.userKey).toBe(nextKey);
+    expect(bootstrapEvents.at(-1)?.slice.roles).toEqual(['sales']);
+  });
+});

@@ -29,6 +29,7 @@ import { MemoryService } from "./memory/service.js";
 import { readWindowsReparseAttributes } from "./memory/truth-path.js";
 import { Keyring } from "./keyring.js";
 import { PlatformSession } from "./platform-session.js";
+import { ContractConfigService } from "./contract-review/config-service.js";
 import type { KnowledgeScrubber } from "./knowledge-scrub.js";
 import { AgentDataService, AgentDataSessionRegistry } from "./agent-data-service.js";
 import { assembleExternalServices } from "./external-service-registry.js";
@@ -74,6 +75,8 @@ export interface Runtime {
   profiles: Map<string, ProfileRuntime>;
   /** 平台登录会话（票的唯一出口；renderer 只拿派生视图）。 */
   platform: PlatformSession;
+  /** 合同审核平台配置消费（W1；启动/登录/登出经 platform 回调接线）。 */
+  contractConfig?: ContractConfigService;
   /** 启动清扫 + 诊断（会话 JSONL 的知识正文）。装配层在 index.ts 注入。 */
   knowledgeScrub?: KnowledgeScrubber;
   /** 应用版本：所有平台与雷达请求的 x-client-version。 */
@@ -319,7 +322,8 @@ export async function assemble(opts: {
   });
   const keyStore = createKeyStore(keyring);
   // 平台票与 device-id 在 keyring；其余配置只在内存 read model（§3.3）。
-  let runtimeRef: Runtime | undefined;
+  const runtimeRef: { current?: Runtime } = {};
+  const contractConfigRef: { current?: ContractConfigService } = {};
   const platform = new PlatformSession({
     dataDir: opts.dataDir,
     secrets: keyring,
@@ -337,7 +341,7 @@ export async function assemble(opts: {
     registerError: (rec) => {
       void errors.append({ id: randomUUID(), message: rec.message, source: rec.source, createdAt: Date.now() });
     },
-    disableLegacyServices: async () => { await runtimeRef?.externalServices?.supersedeLegacy(); },
+    disableLegacyServices: async () => { await runtimeRef.current?.externalServices?.supersedeLegacy(); },
     clearLegacyRuntimeRefs: () => { /* keyStore/knowledge caches are unreachable behind the source gate */ },
     purgeLegacySecrets: async () => {
       // 旧 Key 的历史名与新名都清；baseUrl / supersededAt / purgedAt 保留。
@@ -347,9 +351,31 @@ export async function assemble(opts: {
       ]) {
         await keyring.deleteLegacy(name).catch(() => false);
       }
-      await runtimeRef?.externalServices?.purgeLegacyCredentials();
+      await runtimeRef.current?.externalServices?.purgeLegacyCredentials();
+    },
+    onBootstrapChanged: (slice, userKey) => {
+      // 登录/换号/切设备首次及 bootstrap 更新：先消费 app_configs/partial，再强制刷新 §4。
+      void contractConfigRef.current?.onBootstrapChanged(slice, userKey)
+        .then(() => contractConfigRef.current?.ensureFresh({ forceAcl: true, reason: 'login' }))
+        .catch(() => undefined);
+    },
+    onAuthOrLogout: (prevUserKey) => {
+      void contractConfigRef.current?.onAuthOrLogout(prevUserKey).catch(() => undefined);
     },
   });
+  const contractConfig = new ContractConfigService({
+    dataDir: opts.dataDir,
+    platform,
+    clientVersion: opts.version ?? "0.0.0",
+    ...(opts.logger
+      ? {
+          log: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => {
+            void opts.logger!.log({ level, msg, ctx });
+          },
+        }
+      : {}),
+  });
+  contractConfigRef.current = contractConfig;
   const knowledgeSecrets = createKnowledgeSecretStore(keyring, keyStore, async () => {
     // 三个具名谓词之一：托管（含无票的 expired/revoked）或已 superseded。
     return platform.legacyKeyBlocked();
@@ -472,9 +498,10 @@ export async function assemble(opts: {
     knowledgeToken: knowledgeSecrets.knowledgeToken,
     setKnowledgeToken: knowledgeSecrets.setKnowledgeToken,
     platform,
+    contractConfig,
     security,
   };
-  runtimeRef = runtime;
+  runtimeRef.current = runtime;
   runtime.externalServices = assembleExternalServices(runtime, safeStorage);
   const toolDescriptors = [
     ...DEFAULT_TOOL_DESCRIPTORS,

@@ -284,6 +284,9 @@ app.whenReady().then(async () => {
   await rt.platform.init().catch((e) => {
     void logger.log({ level: 'error', msg: 'platform init failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
   });
+  await rt.contractConfig?.init().catch((e) => {
+    void logger.log({ level: 'error', msg: 'contract config init failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
+  });
   // The hidden reviewer worker must not outlive the app. Idempotent, and it
   // never touches normal Agent sessions.
   app.on('before-quit', () => {

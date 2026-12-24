@@ -11,6 +11,7 @@ import { executeOntologyTool, ontologyAuditSummary } from './ontology-tools.js';
 import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
 import { scrubKnowledgeSessionFile } from './knowledge-scrub.js';
 import { platformKnowledgeFailure as mapPlatformKnowledgeFailure } from './platform-session.js';
+import { registerContractReviewIpc } from './contract-review/contract-ipc.js';
 import { explainModelCompatibility, findCompatibleModels, type ModelCapability } from '@sparkii/model-router';
 import { sortAgents } from './agent-catalog.js';
 import { resolveExportPath } from './export-path.js';
@@ -5417,6 +5418,20 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     return { kind: probe.kind };
   });
   ipcMain.handle('sparkii:platformRefreshKnowledge', () => rt.platform.refreshKnowledge());
+  if (rt.contractConfig) {
+    registerContractReviewIpc({
+      configService: rt.contractConfig,
+      platform: rt.platform,
+      getWindow: () => {
+        const win = getWindow();
+        return win ? {
+          webContents: {
+            send: (channel: string, payload: unknown) => win.webContents.send(channel, payload),
+          },
+        } : null;
+      },
+    });
+  }
   ipcMain.handle('sparkii:listErrors', () => rt.errors.list());
   ipcMain.handle('sparkii:appendError', (_e, rec: { id: string; message: string; source: string; createdAt: number }) => rt.errors.append(rec));
   ipcMain.handle('sparkii:clearError', (_e, id: string) => { rt.errors.clearOne(id); return { ok: true }; });

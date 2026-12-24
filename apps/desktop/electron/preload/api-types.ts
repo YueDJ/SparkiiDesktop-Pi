@@ -1,4 +1,8 @@
 import type { RuntimePoolSnapshot } from '@sparkii/agent-host';
+import type {
+  ContractConfigRefreshRequest,
+  ContractConfigViewState,
+} from '../../shared/contract-review/types-config.js';
 import type { DocumentStructure } from '@sparkii/connectors';
 
 export interface ProviderEntryInfo {
@@ -909,6 +913,14 @@ export interface SparkiiApi {
   platformProbe(input?: { baseUrl?: string }): Promise<{ kind: 'ok' | 'unsupported' | 'network' }>;
   /** 重新拉取知识库数据集（平台模式下实时取，不落盘）。 */
   platformRefreshKnowledge(): Promise<{ ok: boolean; error?: string }>;
+  /** 合同审核平台配置只读视图（脱敏 configSummary，无 etag/票/规则全文/clauses 原文）。 */
+  contractConfigState(): Promise<ContractConfigViewState>;
+  /** 刷新合同审核配置（forceAcl=true 强制无 If-None-Match；普通/强制单飞分键）。 */
+  contractConfigRefresh(req?: ContractConfigRefreshRequest): Promise<ContractConfigViewState>;
+  /** 立即更新：强制无 If-None-Match 拉取、应用并清除 newVersion。 */
+  contractConfigUpdateNow(): Promise<ContractConfigViewState>;
+  /** 管理员打开平台合同审核设置（Main 校验角色与 server.base_url 同源同 http/https）。 */
+  openPlatformContractSettings(): Promise<{ ok: boolean; error?: string }>;
   listErrors(): Promise<ErrorRecord[]>;
   appendError(rec: { id: string; message: string; source: string; createdAt: number }): Promise<ErrorRecord>;
   clearError(id: string): Promise<{ ok: boolean }>;
