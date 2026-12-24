@@ -1518,3 +1518,72 @@
 }
 .bw-setup-source-time { color: var(--bw-text-3); font-size: var(--bw-font-xs); }
 .bw-setup-source-note { color: var(--bw-text); }
+
+/* P1-6 本机未归属项目认领入口 + 认领模态（浅/深色均走主题令牌）。 */
+.bw-report-confirming {
+  margin-top: 12px;
+  padding: 16px;
+  border: 1px solid var(--bw-border);
+  border-radius: var(--bw-r-card);
+  background: var(--bw-surface);
+  color: var(--bw-text-2);
+  font-size: var(--bw-font-body);
+}
+.bw-unclaimed {
+  margin: 0 0 16px;
+  padding: 14px;
+  border: 1px solid var(--bw-border-strong);
+  border-radius: var(--bw-r-card);
+  background: var(--bw-surface);
+}
+.bw-unclaimed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.bw-unclaimed-head h3 {
+  margin: 0;
+  font-size: var(--bw-font-lg);
+  color: var(--bw-text);
+}
+.bw-unclaimed-head .bw-btn { margin-left: 0; }
+.bw-unclaimed-list { display: grid; gap: 8px; margin-top: 10px; }
+.bw-unclaimed-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 12px;
+  border: 1px solid var(--bw-border);
+  border-radius: var(--bw-r-control);
+  background: var(--bw-surface-2);
+}
+.bw-unclaimed-row .bw-btn { margin-left: 0; }
+.bw-unclaimed-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--bw-text-2);
+  font-size: var(--bw-font-sm);
+  min-width: 0;
+}
+.bw-unclaimed-name { color: var(--bw-text); font-size: var(--bw-font-body); }
+.bw-claim-list { margin: 0; padding-left: 18px; color: var(--bw-text); font-size: var(--bw-font-sm); }
+.bw-claim-conflicts {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--bw-risk-border);
+  border-radius: var(--bw-r-control);
+  background: var(--bw-risk-bg);
+  color: var(--bw-risk-ink);
+  font-size: var(--bw-font-sm);
+}
+.bw-claim-conflict-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}

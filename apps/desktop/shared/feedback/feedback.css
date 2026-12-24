@@ -278,3 +278,16 @@ textarea.bw-modal-payload { width: 100%; box-sizing: border-box; }
 
 /* 没有 `--bw-scrim` 的 surface（雷达）在深色主题下的纱：不跟文字色走。 */
 .dark .ui-fb.bw-modal-backdrop { --fb-scrim: rgb(0 0 0 / 58%); }
+/* ConfirmModal body (shared feedback modal shell already covers backdrop/card). */
+.bw-modal-body { display: grid; gap: 10px; padding: 14px 18px; font-size: var(--fb-font-sm); color: var(--fb-text); }
+.bw-modal > .bw-modal-actions { padding: 0 18px 16px; }
+.bw-modal .bw-btn {
+  border: 1px solid var(--fb-border);
+  background: var(--fb-surface);
+  color: var(--fb-text);
+  border-radius: 8px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+.bw-modal .bw-btn:disabled { opacity: .55; cursor: not-allowed; }
+.bw-modal .bw-btn-primary { background: var(--fb-accent, var(--fb-text)); color: var(--fb-on-primary); border-color: var(--fb-accent, var(--fb-text)); }
