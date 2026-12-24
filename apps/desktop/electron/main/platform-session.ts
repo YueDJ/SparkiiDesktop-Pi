@@ -19,6 +19,8 @@ import type {
 } from '../preload/api-types.js';
 import { loadSettings, updateSettings, type AppSettings } from './settings.js';
 import { pruneStaleRagBindings } from './rag-settings.js';
+import type { BootstrapContractSlice } from '../../shared/contract-review/types-config.js';
+import { contractUserKey } from './contract-review/config-cache.js';
 
 export type PlatformState = PlatformStatusView['state'];
 
@@ -52,6 +54,10 @@ interface BootstrapModel {
     features: Record<string, unknown>;
     /** 平台知识库部分读取失败（如 DB/ACL 抖动）：datasets 为空不代表真的没有库，不能据此清本地绑定。 */
     partial: boolean;
+    /** 原始 tenant.partial（只作合同审核 bootstrap 失败态判定，不混入缺 knowledge_datasets）。 */
+    contractPartial: boolean;
+    /** 合同审核 bootstrap 切片（features.contractReview / app_configs.contract_review / roles）。 */
+    contractSlice: BootstrapContractSlice;
   };
   session: { sessionId?: string; expiresAt?: string };
   policy: Record<string, unknown>;
@@ -81,6 +87,10 @@ export interface PlatformSessionOptions {
   log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
   onStatus?: (status: PlatformStatusView) => void;
   onAudit?: (event: PlatformAuditEvent) => void;
+  /** bootstrap 更新且包含合同审核切片（app_configs / features / partial / roles）。 */
+  onBootstrapChanged?: (slice: BootstrapContractSlice, userKey: string) => void;
+  /** 登出 / 401·112 失效 / 换账号：通知上层清理 prevUserKey 的配置缓存。 */
+  onAuthOrLogout?: (prevUserKey?: string) => void;
   /** 旧连接 superseded 事务第 ② 步：把 external-services/*.json 置 disabled。 */
   disableLegacyServices?: () => Promise<void>;
   /** 第 ③ 步：清掉内存里的旧地址 / 旧凭据引用。 */
@@ -455,6 +465,67 @@ export class PlatformSession {
     return Boolean(this.stored?.token);
   }
 
+  /** 合同审核 bootstrap 切片（当前模型；未 bootstrap/未登录时为空缺口径）。 */
+  contractBootstrapSlice(): BootstrapContractSlice {
+    if (!this.model) return { featureEnabled: false, partial: false, roles: [] };
+    return cloneContractSlice(this.model.tenant.contractSlice);
+  }
+
+  /** bootstrap user.roles（未登录/未 bootstrap 为空）。 */
+  contractRoles(): string[] {
+    return this.model ? [...this.model.user.roles] : [];
+  }
+
+  /** server.base_url（bootstrap 优先，其次已保存/已存票地址）；用于管理员跳转同源校验。 */
+  contractServerBaseUrl(): string | null {
+    return this.model?.server.baseUrl ?? this.stored?.baseUrl ?? this.persistedBaseUrl ?? null;
+  }
+
+  /** 合同配置账号身份（origin + 平台用户主键/邮箱）；不含票。 */
+  contractAccount(): { origin: string | null; platformUserId?: string; email?: string } {
+    const base = this.model?.server.baseUrl ?? this.stored?.baseUrl ?? this.persistedBaseUrl;
+    const origin = base ? platformOrigin(base) : null;
+    const platformUserId = this.model?.user.id;
+    const email = this.model?.user.email ?? this.stored?.email ?? this.persistedEmail;
+    return {
+      origin,
+      ...(platformUserId ? { platformUserId } : {}),
+      ...(email ? { email } : {}),
+    };
+  }
+
+  contractUserKey(): string {
+    const account = this.contractAccount();
+    return contractUserKey(account.origin ?? '', {
+      ...(account.platformUserId ? { platformUserId: account.platformUserId } : {}),
+      ...(account.email ? { email: account.email } : {}),
+    });
+  }
+
+  private fireAuthOrLogout(prevUserKey: string | undefined): void {
+    try {
+      this.options.onAuthOrLogout?.(prevUserKey);
+    } catch (error) {
+      this.options.log?.('warn', 'onAuthOrLogout callback failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  private fireBootstrapChanged(): void {
+    if (!this.model) return;
+    try {
+      this.options.onBootstrapChanged?.(
+        cloneContractSlice(this.model.tenant.contractSlice),
+        this.contractUserKey(),
+      );
+    } catch (error) {
+      this.options.log?.('warn', 'onBootstrapChanged callback failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   /** 平台模式下的知识库连接（地址与凭据都来自 bootstrap / 票）。 */
   knowledgeConnection(): { baseUrl: string; credential: string } | null {
     const ticket = this.stored?.token;
@@ -501,6 +572,7 @@ export class PlatformSession {
    */
   async handleAuthFailure(reason: 'expired' | 'revoked'): Promise<void> {
     const previousSessionId = this.stored?.sessionId ?? this.model?.session.sessionId;
+    const previousUserKey = this.stored?.token || this.model ? this.contractUserKey() : undefined;
     // ① 先落状态，避免 UI 读到半清空状态。
     this.state = reason === 'revoked' ? 'revoked' : 'expired';
     this.blocked = null;
@@ -534,6 +606,7 @@ export class PlatformSession {
     }
     // ⑥ 不 reload、不切路由。
     this.emit();
+    if (previousUserKey) this.fireAuthOrLogout(previousUserKey);
   }
 
   // ── 探测 ────────────────────────────────────────────────────────────────
@@ -627,6 +700,8 @@ export class PlatformSession {
       const sessionId = str(data?.session_id, 128);
       const expiresAt = str(data?.expires_at, 64);
       const user = object(data?.user);
+      const hadPreviousSession = Boolean(this.stored?.token || this.model);
+      const previousUserKey = hadPreviousSession ? this.contractUserKey() : undefined;
       const stored: StoredSession = {
         version: 1,
         token,
@@ -673,6 +748,10 @@ export class PlatformSession {
       // 旧连接迁移是登录的副作用，不是登录前提：失败只记日志，不回滚登录（§2.4）。
       await this.supersedeLegacyIfNeeded('login');
       const bootstrap = await this.bootstrap();
+      if (hadPreviousSession && previousUserKey) {
+        const nextUserKey = this.contractUserKey();
+        if (nextUserKey !== previousUserKey) this.fireAuthOrLogout(previousUserKey);
+      }
       return { ok: true, ...(bootstrap === 'ok' ? {} : { bootstrapFailed: true }) };
     }
     const reason = str(object(envelope?.data)?.reason, 64);
@@ -780,6 +859,7 @@ export class PlatformSession {
         await this.writeStored(this.stored).catch(() => undefined);
       }
       this.emit();
+      this.fireBootstrapChanged();
       return 'ok';
     }
     if (code === 112) {
@@ -848,6 +928,7 @@ export class PlatformSession {
   async logout(input?: { clearManaged?: boolean }): Promise<{ ok: boolean }> {
     const token = this.stored?.token;
     const baseUrl = this.stored?.baseUrl;
+    const previousUserKey = token || this.model ? this.contractUserKey() : undefined;
     if (token && baseUrl) {
       await this.send(`${baseUrl}/api/v1/client/logout`, {
         method: 'POST',
@@ -888,6 +969,7 @@ export class PlatformSession {
     }
     this.revokedAt = undefined;
     this.emit();
+    if (previousUserKey) this.fireAuthOrLogout(previousUserKey);
     return { ok: true };
   }
 
@@ -1168,12 +1250,60 @@ function defaultDeviceName(): string {
   return joined.slice(0, 255) || 'Sparkii Desktop';
 }
 
+function parseContractAppConfig(tenant: Record<string, unknown>): BootstrapContractSlice['appConfig'] {
+  const appConfigs = object(tenant.app_configs);
+  if (!appConfigs || !Object.prototype.hasOwnProperty.call(appConfigs, 'contract_review')) {
+    return undefined;
+  }
+  const raw = appConfigs.contract_review;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  if (rec.status === 'none') return { status: 'none' };
+  if (rec.status === 'published') {
+    const version = Number(rec.config_version);
+    const updatedAt = str(rec.updated_at, 64);
+    if (Number.isInteger(version) && version >= 1 && updatedAt) {
+      return { status: 'published', configVersion: version, updatedAt };
+    }
+    return null;
+  }
+  return null;
+}
+
+function parseContractBootstrapSlice(
+  tenant: Record<string, unknown>,
+  roles: string[],
+): BootstrapContractSlice {
+  const features = object(tenant.features) ?? {};
+  const appConfig = parseContractAppConfig(tenant);
+  return {
+    featureEnabled: features.contractReview === true,
+    ...(appConfig !== undefined ? { appConfig } : {}),
+    partial: tenant.partial === true,
+    roles: [...roles],
+  };
+}
+
+function cloneContractSlice(slice: BootstrapContractSlice): BootstrapContractSlice {
+  return {
+    featureEnabled: slice.featureEnabled,
+    ...(slice.appConfig !== undefined
+      ? { appConfig: slice.appConfig === null ? null : { ...slice.appConfig } }
+      : {}),
+    partial: slice.partial,
+    roles: [...slice.roles],
+  };
+}
+
 function parseBootstrap(data: Record<string, unknown>, headers: Headers): BootstrapModel {
   const server = object(data.server) ?? {};
   const user = object(data.user) ?? {};
   const tenant = object(data.tenant) ?? {};
   const session = object(data.session) ?? {};
   const policy = object(data.policy) ?? {};
+  const roles = Array.isArray(user.roles)
+    ? user.roles.filter((role): role is string => typeof role === 'string')
+    : [];
   const datasetsListed = Array.isArray(tenant.knowledge_datasets);
   const rawDatasets = datasetsListed ? tenant.knowledge_datasets as unknown[] : [];
   const datasets = rawDatasets.flatMap((item) => {
@@ -1195,13 +1325,15 @@ function parseBootstrap(data: Record<string, unknown>, headers: Headers): Bootst
       ...(str(user.id, 128) ? { id: str(user.id, 128) } : {}),
       ...(str(user.display_name, 255) ? { displayName: str(user.display_name, 255) } : {}),
       ...(str(user.email, 320) ? { email: str(user.email, 320) } : {}),
-      roles: Array.isArray(user.roles) ? user.roles.filter((role): role is string => typeof role === 'string') : [],
+      roles,
     },
     tenant: {
       datasets,
       features: object(tenant.features) ?? {},
       // 平台 code 0 但知识库读取失败会带 tenant.partial=true；缺字段/非数组同样按不完整处理。
       partial: tenant.partial === true || !datasetsListed,
+      contractPartial: tenant.partial === true,
+      contractSlice: parseContractBootstrapSlice(tenant, roles),
     },
     session: {
       ...(str(session.session_id, 128) ? { sessionId: str(session.session_id, 128) } : {}),
