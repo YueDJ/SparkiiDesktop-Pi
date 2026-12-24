@@ -102,15 +102,22 @@ describe('① 事实条：五格常显，未知写「—」', () => {
   });
 
   it('keeps the deadline as 还剩 N 天（MM-DD HH:mm） and the raw ISO in the title', () => {
-    const cells = factStripOf({ ...BASE, score: SCORE } as unknown as Opportunity, Date.parse('2026-12-12T09:30:00+08:00'));
+    const now = Date.parse('2026-12-12T09:30:00+08:00');
+    const cells = factStripOf({ ...BASE, score: SCORE } as unknown as Opportunity, now);
     const deadline = cells.find((cell) => cell.key === 'deadline')!;
     expect(deadline.value).toMatch(/^还剩 7 天（12-19 09:30）$/);
     expect(deadline.title).toBe('2026-12-19T09:30:00+08:00');
 
-    renderDetail({ score: SCORE });
-    const shown = screen.getByTestId('deadline-copy');
-    expect(shown.textContent).toMatch(/还剩 \d+ 天（12-19 09:30）/);
-    expect(shown.getAttribute('title')).toBe('2026-12-19T09:30:00+08:00');
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    try {
+      renderDetail({ score: SCORE });
+      const shown = screen.getByTestId('deadline-copy');
+      expect(shown.textContent).toBe('还剩 7 天（12-19 09:30）');
+      expect(shown.getAttribute('title')).toBe('2026-12-19T09:30:00+08:00');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
