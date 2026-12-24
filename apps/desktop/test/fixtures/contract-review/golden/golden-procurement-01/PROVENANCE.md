@@ -44,13 +44,15 @@
 - **不得包含**：`locked_clauses`/`fillable_fields` 数组、`clauses`、`dataset_id`/`document_id`/`document_name` 及任何 excerpt/title/label。
 - 期望：`templateCheck.status = "unavailable"`、`diagnostics.templateChecksSkipped = true`，无任何模板 finding，不出现模板名/版本/「已通过/已用最新模板」类结论；基础审查与导出仍完整完成。本份 `expected.json` 不含 `gen-001` 必报项。
 
-## 法务审签状态
+## 法务审签状态与 legalBasis 回填
 
 - **待审签**：合同文本、检查点与陷阱设计均未经过法务审签，仅作 P0 引擎/金标测试数据。
-- **W7 回填项**：各 `requiredFindings` 标记 `legalBasisPending: true`，未填写 `legalBasis`；待法规库快照产出后由 W7 按 `entryId`+`checksum`+`lawName`+`articleNo`+`version` 回填并校验，禁止编造。
+- **已回填 legalBasis（1 项，取自 `law/library.json` version `2026.12`）**：
+  - `breach-001` → `civil-585`（《中华人民共和国民法典》第五百八十五条，checksum `fd7b5d2a8384d3725dca66fb8ebdc267e5ec1de5e30a60345e8d408e25a8e302`）。
+- **仍待签注/无库内引用（4 项）**：`delivery-001`（两处）、`change-002`、`attach-003` 在 seed 中没有 `legal_basis_refs`，保持 `legalBasisPending: true` 且不写 `legalBasis`（不编造）；全部 seed 引用仍待法务审签与运行期法规库校验。
 
 ## 文件与 SHA-256
 
 - `contract.docx`: `9c5ef01ea8440281b4916532359ee8f0d6311e1c3f8ec2b4b5fb3e610c8fa74b`
-- `expected.json`: `f6dcda7f67a8486fcba7c6404ae3edf0770e534aeabfa4819d3bfa8fa5817f5f`
+- `expected.json`: `c6bfc060b7406d5c80ce77ec5f93ba1b30dea326a5e70b1eadd96a0116c8dd96`
 - `template-snapshot.json`: `2fdf05b240fd7403d8011e91e400ddcccf23238dcf35f1ef10126db9962629ac`

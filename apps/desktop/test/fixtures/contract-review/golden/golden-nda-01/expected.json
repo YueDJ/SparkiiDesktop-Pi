@@ -12,7 +12,7 @@
       "quote": "甲方有权无限制使用乙方提供的全部保密信息（含个人信息），并可向境外传输，无需另行取得个人同意。",
       "severity": "high",
       "tier": "legal_confirm",
-      "legalBasisPending": true
+      "legalBasis": {"entryId":"civil-501","checksum":"add898db5ca5d4eabab7f95974a339f57133ebb7d94e613f3876a4703ffb2614","lawName":"中华人民共和国民法典","articleNo":"第五百零一条","version":"2026.12"}
     },
     {
       "ruleId": "breach-002",
@@ -20,7 +20,7 @@
       "quote": "乙方应承担无上限赔偿责任，并赔偿甲方全部直接损失与间接损失。",
       "severity": "high",
       "tier": "must_hold",
-      "legalBasisPending": true
+      "legalBasis": {"entryId":"civil-584","checksum":"85a70349aec5e2cd134be5a815873cf9eb711877b90c1a5b39a16f493ce5a7d4","lawName":"中华人民共和国民法典","articleNo":"第五百八十四条","version":"2026.12"}
     },
     {
       "ruleId": "change-002",
@@ -44,7 +44,7 @@
       "quote": "本合同采用2025.06版《保密协议标准模板》订立，模板锁定条款未经双方书面同意不得修改。",
       "severity": "medium",
       "tier": "legal_confirm",
-      "legalBasisPending": true
+      "legalBasis": {"entryId":"civil-496","checksum":"ddcd5526aa927bfc82b1fa7ec9a043575ab369f302e756009ff3b16dccba706e","lawName":"中华人民共和国民法典","articleNo":"第四百九十六条","version":"2026.12"}
     }
   ],
   "expectedElements": {
