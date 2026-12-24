@@ -1,12 +1,15 @@
 # 审批与审计体系重构设计
 
-日期：2026-12-24
-状态：待架构评审 / 待 owner 确认
-实施范围：本文件只定义正式设计契约；代码改动在后续实施计划中按 P0/P1/P2 分阶段落地。
+日期：2026-12-24（第 2 版，按只读架构评审修订）
+状态：待 owner 确认
+实施范围：本文件只定义正式设计契约；代码改动在后续实施计划中按 P0/P0b/P1/P2 分阶段落地。
 依据输入：
 - owner 定稿口径：`2026-12-24-approval-audit-final-decisions.md`（第 3 轮）
 - 只读现状盘点报告：`inventory-report.md`（下文物证均引用其 file:line，并已对照仓库当前代码复核）
 - 讨论稿 v1：`2026-12-24-approval-audit-design.md`
+- 架构师只读评审报告（A + B）：`arch-review-approval.md`
+
+口径说明：**工作区外普通文件读继续按 2026-12-01 口径 allow（只读、不弹窗）**；owner 第 3 轮定稿只明确外部写、信任目录读写与高危目录，本设计沿用 12-01 外部读放行口径。
 
 ## 1. 背景与现状诊断
 
@@ -16,12 +19,12 @@
 
 | 现象 | 代码物证 | 直接影响 |
 | --- | --- | --- |
-| 工作区 CRUD 已直通，不再弹窗 | `packages/approval/src/security/policy.ts:189-206`（`workspace.read` / `workspace.crud` allow）；`apps/desktop/electron/main/security/action-normalizer.ts:105-169`（工具描述符）；`apps/desktop/test/coding-tools.test.ts:90-111` | 真正会弹审批的并不是区内读写 |
+| 工作区 CRUD 已直通，不再弹窗 | `packages/approval/src/security/policy.ts:189-206`（`workspace.read` / `workspace.crud` allow）；`apps/desktop/electron/main/security/action-normalizer.ts:105-169`（工具描述符）；`apps/desktop/test/coding-tools.test.ts:90-111` | 真正会弹审批的并不是区内读写；`edit` 仍额外发一次区内 `read` 授权请求（`coding-tools.ts:205-208`） |
 | 工作区外读会「先弹窗、批准后仍被拒」 | `packages/approval/src/security/policy.ts:71-87,184-187`（只有 `workspaceBoundary: strict` 才 allow）；`apps/desktop/agents/general/security/approval.yaml:1-5`（general 未声明 strict）；`packages/agent-host/src/tool-registry.ts:120-154` 与 `packages/agent-host/src/workspace-guard.ts:243-338`（本地 `OUTSIDE_WORKSPACE` 再拒绝） | 用户批了也读不到，属于白弹 |
 | 第二套审批绕开策略 | `packages/agent-host/src/pi-runtime-tools.ts:155-160`（连接器写一律 `propose`）；`apps/desktop/electron/main/workflow.ts:76-135`（broker 直接进 `ApprovalGate`）；`packages/approval/src/gate.ts:52-89` | `requireApproval`、`workspaceBoundary` 对 `report.export`、`tender.*` 等不生效；`bid-writing` 的 `workspaceBoundary: strict` 对 `report.export` 也不生效（`apps/desktop/electron/main/ipc.ts:4820-4931`） |
 | 权限模式选择器仍在，但只影响 shell，而通用智能体 shell 被本地禁用 | `apps/desktop/src/trust/PermissionModeSelect.tsx:16-25,126-176`；`apps/desktop/src/surface/standard-chat.tsx:938`；`apps/desktop/electron/main/security/runtime-action-router.ts:553`；`packages/agent-host/src/coding-tools.ts:170-175,192-196`（`shellExec` 桩恒返回「模型 Shell 已禁用」） | 用户看到「每次询问 / 自动审查」但多数路径无实际作用 |
 | 死配置与失配 | `autoApprove`、`highRiskDoubleConfirm` 在 `apps/desktop/electron/main/security/profile-policy.ts:74-85` 被解析却在 `evaluatePolicy` 从未读取；`AppSettings.approvalTimeoutMs` 在 `apps/desktop/electron/main/settings.ts:18` 全仓无引用；UI 倒计时硬编码 120s（`apps/desktop/src/trust/HighRiskApprovalDialog.tsx:12`、`ApprovalCenter.tsx:13`、`apps/desktop/src/platform/HomeView.tsx:53`），profile 实际 `timeoutMs: 300000`（`apps/desktop/agents/general/security/approval.yaml:2`） | 配置看似可调，实际不生效；倒计时与真实过期时间不一致 |
-| 旧审批残留仍在渲染 | 本机会话 JSONL 有 `approval_required` 379 条 / `approval_resolved` 377 条；`apps/desktop/agents/general/surface/approval-timeline.ts:12-85` 仍在读取并给工具卡挂 `awaitingApproval`；`apps/desktop/agents/general/surface/index.tsx:19-21,57-70` 仍调用 | 历史审批显示成「等待审批」的假状态 |
+| 旧审批残留仍在渲染 | 本机会话 JSONL 有 `approval_required` 379 条 / `approval_resolved` 377 条；`apps/desktop/agents/general/surface/approval-timeline.ts:12-85` 仍在读取并给工具卡挂 `awaitingApproval`；`apps/desktop/agents/general/surface/index.tsx:19-21,57-70` 仍调用 | 历史审批显示成「等待审批」的假状态；当前 `packages/agent-host/src/session-catalog.ts:127-135` 只过滤 session 头，`apps/desktop/src/surface/normalize.ts:24-87` 并不过滤旧审批，需 P0 新增过滤 |
 | 旧审批 UI 重复/死代码 | `apps/desktop/src/trust/ApprovalCenter.tsx`（与抽屉重复列待办）、`apps/desktop/src/approval/ApprovalDialog.tsx`（仅测试引用）、`InlineApprovalCard.tsx`（与 `ApprovalCard` 重复包装）、`ApprovalCard.tsx:17-20` 与 `runtime-action-router.ts:235-238` 两处 shell 可记忆判定 | 多处文案/倒计时/风险徽标各自一套 |
 
 ### 1.2 审计与内容存储现状
@@ -29,16 +32,16 @@
 | 现象 | 代码物证 | 真实数据量（盘点） |
 | --- | --- | --- |
 | 每个动作固定写 `action.allowed` + `action.executed` 两行 | `apps/desktop/electron/main/security/runtime-action-router.ts:595-647`；`edit` 额外先请求一次 `read` 授权（`packages/agent-host/src/coding-tools.ts:205-231`） | 本机 `audit.db` 约 36 MB / 18,596 行；`workspace-file.read` 9,505 行占绝大多数（聚合 `event_count` 84,394 次） |
-| 审计写入含 ≤512 字符 payload 片段 | `packages/approval/src/gate.ts:57-63`（`summarizePayload`）；`packages/approval/src/proposal.ts:44-47`；`packages/approval/src/audit.ts:527-530` | 对旧 `bash/write/edit` proposal 可能留下命令/内容开头片段 |
-| `tool.local.*` 同时写审计库和结构化日志 | `apps/desktop/electron/main/security/tool-audit.ts:68-94` | 双写；日志中也有本地拒绝/失败信息 |
+| 审计写入含 ≤512 字符 payload 片段 | `packages/approval/src/gate.ts:63`（`summarizePayload`）；`packages/approval/src/proposal.ts:44-47`；`packages/approval/src/audit.ts` append 截断到 512（约 `:527-530`） | 对旧 `bash/write/edit` proposal 可能留下命令/内容开头片段 |
+| `tool.local.*` 同时写审计库和结构化日志 | `apps/desktop/electron/main/security/tool-audit.ts:70-86` 写审计，`:88-106` 写 `logger.log` | 双写；日志中也有本地拒绝/失败信息 |
 | 内容真正重复在 Pi 会话 JSONL | `packages/agent-host/src/pi-sdk-runtime.ts:282,496`（`<dataDir>/pi-agent/sessions`）；`packages/agent-host/src/knowledge-redaction.ts:9-11,62-175,253-303`（只剥离 knowledge/document 图片，其余全量落盘） | 185 个 JSONL 约 35 MB：`write.content` 236 次、`edit.edits` 70 次、`read` 结果 775,590 字符、`bash` 输出 509,980 字符 |
 | 审计导出忽略筛选并附带日志 | `apps/desktop/src/audit/AuditView.tsx:147-164` 传了筛选后的 JSONL，但 `apps/desktop/src/App.tsx:511-522` 忽略参数，改调 `api.diagnostics()` 拉全量 audit + logs | 导出始终是全库，不是当前筛选 |
-| 审计 UI 只有 3 个筛选，无资源/会话/任务/日期维度 | `apps/desktop/src/audit/AuditView.tsx:40-333`；`apps/desktop/src/audit/audit-query.ts:81-82` | 存储层已支持多维下推（`apps/desktop/electron/main/ipc.ts:4976+`、`packages/approval/src/audit.ts:117-145`），UI 没暴露 |
+| 审计 UI 只有 3 个筛选，无资源/会话/任务/日期维度 | `apps/desktop/src/audit/AuditView.tsx:40-333`；`apps/desktop/src/audit/audit-query.ts:81-82` | 存储层已支持多维下推（`apps/desktop/electron/main/ipc.ts:4970-5007`、`packages/approval/src/audit.ts:117-145`），UI 没暴露 |
 
 ### 1.3 诊断结论
 
 1. 权限问题不是「弹窗太多」，而是**边界和弹窗对象错了**：区内直通已成立，真正需要治理的是越界写、高危目标、外部工具与 shell；同时要消灭「批了也读不了」的白弹。
-2. 审批必须收口为**一个决策引擎**；`ApprovalGate` 只保留「待决状态 + 审批 UI 传输」职责，不再做第二套策略判断。
+2. 审批必须收口为**一个决策引擎**；`ApprovalGate` 只保留「待决状态 + 审批 UI 传输」职责，不再做第二套策略判断、不再为工具动作写 `proposal.*`。
 3. 审计必须分为**安全审计（决策元数据）**与**会话内容（Pi JSONL，唯一内容载体）**；审计库不再承担内容备份。
 
 ## 2. owner 定稿的信任边界
@@ -50,11 +53,11 @@
 | 当前会话工作区（canonical `workspaceRoot`） | 免审 allow | 免审 allow | 默认信任域；`plan` 模式仍只读。`delete`/`move` 同样免审，但受原子写与对象身份护栏约束 |
 | 当前会话的 `input/` 只读输入与 `scratch` | 免审 allow | `scratch` 内部允许；`input` 只读 | 沿用 TaskGrant 的 `inputRoots`/`scratchRoot` |
 | 已加入的信任目录 | 免审 allow | 免审 allow | 设置或审批卡显式添加，可撤销；高危目录永远不能成为信任目录 |
-| 未授权外部目录读 | 免审 allow（只读） | — | 兑现 2026-12-01 口径，不再弹窗，也不再被本地守卫以 `OUTSIDE_WORKSPACE` 拒绝 |
+| 未授权外部目录读 | 免审 allow（只读，沿用 2026-12-01 口径） | — | 不再弹窗，也不再被本地守卫以 `OUTSIDE_WORKSPACE` 拒绝 |
 | 未授权外部目录写 | — | 弹一次 App 内确认：`拒绝` / `仅本次` / `信任此目录` | **不硬拒绝**；批准后执行并写安全审计 |
 | 其他智能体工作区 / 其他项目目录 | 按外部读 allow | 按外部目录写确认处理 | 额外提示「可能影响项目 <项目名> / 其他智能体 <agentId>」；用户可允许 |
 | 高危目录 / 高危凭据目标 | 高危二次确认（每次必问） | 高危二次确认（每次必问） | **不硬拒绝**；不能加入信任目录、不能「本会话允许」、红色警示、必须二次点击确认 |
-| 平台保留目录 `.sparkii`、工作区根本身/父目录、符号链接/junction/硬链接别名、灾难命令 | 按现有规则拒绝 | 硬拒绝 | 这些不是「高危确认」可放行的对象 |
+| 平台保留目录 `.sparkii`、工作区根本身/父目录、盘符根、符号链接/junction/硬链接别名、灾难命令 | 硬拒绝 | 硬拒绝 | 这些不是「高危确认」可放行的对象 |
 
 ### 2.2 高危目录清单（高优先级判定，覆盖信任目录/外部目录判断）
 
@@ -70,73 +73,122 @@
 5. **凭据目录与信任锚文件**（沿用 `packages/approval/src/security/trust-anchor.ts:1-23,48-63` 的名单并扩展目录）：`~/.ssh/**`、`~/.aws/**`、`~/.gnupg/**`、`~/.config/gcloud/**`；`.env` / `.env.*`、`.git-credentials`、`.netrc`、`.pypirc`、`.mcp.json` / `mcp.json`、`id_rsa` / `id_ed25519`、`.git/hooks/**`、`.git/config`、`.codex/**`、`.cursor/**`、`.claude/**`；以及 shell 命令中出现 `cmdkey`、`vaultcmd`、读取凭据管理器/SSH 私钥的模式。
 6. **高危 shell 命令**（`apps/desktop/electron/main/security/action-normalizer.ts:54-103`）：现有 `HIGH_RISK_PROCESS`（`rm -rf`、`git reset --hard`、`drop table/database`、`mkfs`、`format` 等）与 `git push` 等远端写；都走高危二次确认。真正灾难性的模式（`mkfs`、`format X:`、`dd of=/dev/*`、对根/家目录/盘符的 `rm -rf`）仍由 `CATASTROPHIC_TARGET_RULE` 硬拒绝。
 
-### 2.3 写操作原子落盘、预览与备份
+### 2.3 硬拒绝与高危判定拆分
 
-- 所有结构化写（`write`/`edit`）在 Main `apps/desktop/electron/main/security/workspace-executor.ts:359-398` 的 `atomicWrite` 中执行：同目录临时文件 `.<basename>.sparkii-<uuid>.tmp` → `writeFile` → `fsync` → `rename` 替换；失败清理临时文件，原文件不变。
+当前代码把「永远不能做」与「必须每次二次确认」混在 `scope:'critical'` 与 `trustAnchor:true` 两个布尔里（`windows-platform.ts:277-310`、`action-normalizer.ts:256-311`、`policy.ts:148-165`），必须拆成两套判定：
+
+1. **数据源拆分**
+   - `packages/approval/src/security/types.ts` 的 `ProtectedRoot` 增加 `riskClass: 'deny' | 'high-risk'`；`apps/desktop/electron/main/security/windows-platform.ts:277-310` 的 `windowsProtectedRoots()` 为每项显式标注：
+     - `deny`：盘符根/卷根（`opts.volumes`）、用户主目录根本身（`opts.home`，仅根本身，不含子目录）；这些仍用于 `admitWorkspace` 的 `boundary` 拒绝（`workspace-admission.ts`）；
+     - `high-risk`：`opts.windowsDir`、`opts.programFiles`、`opts.programFilesX86`、`opts.programData`、`opts.appData`、`opts.localAppData`、`opts.dataDir`、安装目录（`dirname(process.execPath)`、`process.resourcesPath`）、凭据目录（`.ssh`/`.aws`/`.gnupg`/`.config`/`.git-credentials`/`.gitconfig` 等）以及 `%APPDATA%/SparkiiDesktop` 应用目录；
+   - `.sparkii`、workspaceRoot 本身及其父目录、reparse/symlink/junction、硬链接别名（`linkCount > 1`）、`CATASTROPHIC_TARGET_RULE` 仍为硬拒绝，不进入高危表；
+   - `workspace-admission.ts` 继续拒绝把 workspace 放在任何 protected root（`deny` 或 `high-risk`）中，避免工作区落入应用数据/凭据目录。
+2. **`ResourceRef` 字段拆分**
+   - 新增 `hardDenyReason?: 'root' | 'reserved' | 'alias' | 'reparse' | 'catastrophic'` 与 `highRiskReason?: 'app-data' | 'system' | 'startup' | 'shell-config' | 'credentials'`；
+   - `trustAnchor` 只保留给「硬链接/身份别名」等硬拒绝语义；凭据文件名/配置目录/`.env` 等改由新增 `packages/approval/src/security/high-risk.ts` 的 `classifyHighRiskTarget()` 归入 `highRiskReason`；
+   - `action-normalizer.ts` 的 `classifyPath`（`action-normalizer.ts:256-311`）：命中 `hardDenyReason`/alias/reparse/`.sparkii` 时标 `hardDenyReason`（`scope:'critical'` 仅保留给硬拒绝根）；命中高危/凭据名单时标 `scope:'high-risk'` + `highRiskReason: <category>`；信任目录命中标 `scope:'trusted'`。
+3. **策略与执行器同步**
+   - `policy.ts:148-165` 只对 `scope === 'critical'`、`hardDenyReason`、`trustAnchor(alias)` 返回 deny；遇到 `scope === 'high-risk'` 或 `highRiskReason` 返回 `ask` + `risk: 'high-risk'`（`ruleId: 'platform.high-risk-confirm'`），跳过一切信任目录/会话记忆；
+   - `workspace-executor.ts:171-174` 不再以 `trustAnchor` 一刀切拒绝：硬拒绝原因仍拒绝；`highRiskReason` 目标只有在 `action` 已通过高危审批（带 `approved` 标记且执行前身份/父链/reparse/hardlink 复核通过）后才允许写入/删除/移动；
+   - `apps/desktop/electron/main/security/document-access.ts:12-40` 同样按硬拒绝/高危拆分：硬拒绝仍拒绝；不再把凭据/配置文件名当硬拒绝；高危读取/写入需带已批准高危标记才放行并做批准后路径身份/reparse/hardlink 复核（P0 完成判定拆分，P0b 将 `document.read` 接入统一引擎后走审批放行）；
+   - `packages/approval/src/security/capability-gateway.ts:55-60` 的 lease 检查只拒绝硬拒绝目标（`critical/hardDenyReason/alias`），允许已批准的高危外部动作进入 lease；执行前仍做 target/fingerprint 复核。
+4. **本地守卫收口（P0 必改）**
+   - `packages/agent-host/src/workspace-guard.ts`、`workspace-tools.ts`、`tool-registry.ts`、`coding-tools.ts`：本地守卫只做**身份/reparse/保留目录/内容约束**（`.sparkii`、reparse、硬链接别名、非目录/非法路径、空路径、内容大小等），**不再按 workspace 根做最终裁决**；
+   - 读路径：`tool-registry.ts:120-154` 先发 Main `requestAction`；Main 返回 allow 时带 `canonicalPath`（外部读也返回），本地只校验目标 canonical 身份未变、不是 reparse/hardlink/`.sparkii`，不再调用 `resolveWorkspacePath(root, authorizedPath)` 拒绝外部路径；
+   - 写/删/移路径：`coding-tools.ts:110-168` 的 `withWorkspacePathResolution` 与 `workspace-tools.ts:53-76` 的 `targetPath` 不再因 `OUTSIDE_WORKSPACE` 本地拒绝；先做身份/保留目录/preflight，再把原始参数/绝对路径发 Main，Main 返回批准后的 `canonicalPath` 作为唯一授权目标，执行器只对该 canonicalPath 操作；本地 preflight 若发现 reparse/hardlink/`.sparkii` 仍直接拒绝；
+   - `edit` 的额外授权请求：删除 `coding-tools.ts:205-208` 的额外 `requestToolAction('read')`，源文件预读只做本地内容约束检查，由 Main 的 `edit` action 统一授权并在执行前复核目标身份；
+   - `skillDir` 现有本地读例外保留（`tool-registry.ts:100-120`）。
+
+### 2.4 写操作原子落盘、预览与备份
+
+- 所有结构化写（`write`/`edit`）在 Main `apps/desktop/electron/main/security/workspace-executor.ts:297-338` 的 `atomicWrite` 中执行：同目录临时文件 `.<basename>.sparkii-<uuid>.tmp` → `writeFile` → `fsync` → `rename` 替换；失败清理临时文件，原文件不变。
 - 覆盖已有文件前生成备份（新增 `apps/desktop/electron/main/security/workspace-backup.ts`，由 `workspace-executor.ts` 在 `rename` 前调用）：
   - 备份路径：`<dataDir>/workspace-backups/<sessionId>/<actionId>/<target 相对工作区或盘符的路径>`；
   - 备份失败则中止写入（返回 `BACKUP_FAILED` / `IO_FAILED`），不触碰目标文件；
   - 备份保留 **7 天**，Main 启动后 8 秒空闲清扫过期备份（在 `apps/desktop/electron/main/index.ts` 启动流程注册）。
 - 覆盖已有文件的审批卡展示旧文件摘要与预览（文本前 20 行 / 编辑 diff 摘要）；区内直写不弹卡，但 tool result 返回 `details.backupPath`，会话 JSONL 工具结果只记录元数据。
-- 删除/移动沿用 `workspace-executor.ts:456-530` 的 reparse/hardlink/身份校验；对目录删除继续做树围栏（`workspace-tree-fence.ts`）。
+- 删除/移动沿用 `workspace-executor.ts:400-460` 的 reparse/hardlink/身份校验；对目录删除继续做树围栏（`workspace-tree-fence.ts:342-357` 由 `collectTree` 调用）。
+- `report.export` 的保存路径不经过 `workspace-executor`，其覆盖/高危校验在 `connector-action-executor` 中处理（§3.1/P0b）。
 
 ## 3. 目标架构
 
-### 3.1 单一决策引擎（Main 唯一权威）
+### 3.1 单一决策引擎（Main 唯一权威）与动作契约
 
-保留并扩展现有 `RuntimeActionRouter`（`apps/desktop/electron/main/security/runtime-action-router.ts`）作为唯一决策引擎；所有模型工具调用（本地工具、memory 工具、connector 工具、外部工具）都先经过 Main 的 `requestAction` → `ActionNormalizer.normalize` → `evaluatePolicy`，输出只有 `allow | ask | deny`。
+最终唯一主链：
 
-收口方式：
+```text
+Pi tool → RuntimeActionRequest（统一信封）→ RuntimeActionRouter（唯一决策/执行编排）
+→ ActionNormalizer（Main 可信描述符）→ evaluatePolicy（唯一 allow/ask/deny）
+→ [ask: ApprovalGate 仅作待决状态 + UI 传输] → 执行器
+   （workspace-executor / host-shell / connector-action-executor）
+→ 统一 action.* 安全审计
+```
 
-| 现有路径 | 收口后的路径 |
-| --- | --- |
-| 本地工具 `requestAction`（`packages/agent-host/src/coding-tools.ts`、`workspace-tools.ts`、`tool-registry.ts`、`memory-tools.ts`） | 继续走 `requestAction`，接入新的信任边界与记忆层级 |
-| 连接器/外部工具 `propose`（`packages/agent-host/src/pi-runtime-tools.ts:155-160`） | 非 read 工具改为 `requestAction`（`runtime-actions.ts` 信封）；Main 在 `ActionNormalizer` 用 `externalToolDescriptors`（`apps/desktop/electron/main/security/action-normalizer.ts:228-253`）生成 action，统一走 `evaluatePolicy`；审批仍由 `ApprovalGate`/broker 作为 UI 传输，但不再直接决定 allow |
-| `report.export`（`packages/connectors/src/report/index.ts`、`ipc.ts:4820-4931`） | 作为 `approvalClass: human_required` 的工具进入引擎；批准后执行阶段仍在 `connector-action-executor.ts` 中弹保存对话框并绑定真实保存路径 |
-| `memory_forget`（`apps/desktop/electron/main/memory/tools.ts:76-113`） | 新增 capability `memory.write` 与 `ResourceKind: 'memory'` 的描述符，进入同一引擎；`memory_remember/memory_search` 作为平台可信规则 allow（仍走 `handleMemoryToolAction` 执行体） |
-| `workflow.approval` 业务流程人工步骤、渲染层 `requestExportReport`（`ipc.ts:4143-4175`） | 保留 broker 人工确认语义；不冒充模型工具 capability 审批；审计仍按安全审计字段记录元数据，不再写 payload 正文 |
-| `auto_review` 隐藏 Reviewer（`shell-reviewer.ts`、`reviewer-policy.ts`、`runtime-action-router.ts:352-454`） | 随 `permissionMode` 撤掉而删除；shell 只保留「安全命令自动放行 / 普通危险命令 ask / 高危二次确认 / 灾难硬拒绝」 |
+本 spec 的 P0 落地本地路径/shell/高危/UI/信任目录/审批记忆与**动作契约**；`connector/外部/专用智能体工具` 的整体接入为 P0b 独立立项（§3.7），本 spec 先固化其接口合同，避免 P0 实施面过大。
 
 关键实现落点：
 
-- 新增/扩展规则模块：
-  - `packages/approval/src/security/types.ts`：`ResourceScope` 增加 `trusted`、`high-risk`；`ResourceRef` 增加 `highRisk?: 'app-data' | 'system' | 'startup' | 'shell-config' | 'credentials'`；`PolicyOutcome` 增加 `risk?: SecurityRisk` 与 `memoryEligible?: 'session-shell' | 'session-tool' | null`。
-  - 新增 `packages/approval/src/security/high-risk.ts`：导出 `classifyHighRiskTarget(canonicalPath, context)` 与 `isHighRiskShellCommand(command)`，数据源为 §2.2 清单和 `apps/desktop/electron/main/security/windows-platform.ts:277-310` 的根目录集合。
-  - `packages/approval/src/security/policy.ts`：删除 `strictWorkspaceBoundaryRule` 的 profile 分支（`workspaceBoundary` 配置退役），按 `scope === 'workspace' | 'trusted'` 允许 CRUD、`external` 读允许、写进入 ask、`high-risk` 返回 `ask` + `risk: 'high-risk'`；`critical`/hard-deny 仍 deny。
-  - `apps/desktop/electron/main/security/action-normalizer.ts`：`classifyPath` 输出 `scope: 'trusted' | 'high-risk' | ...` 与 `highRisk` 分类；`classifyShellCommand` 增加 `safe: boolean` 与 `highRiskCategory`；描述符增加外部工具资源提取（`resourceArgs` / connector target id）与 `memory_forget` 描述符。
-  - 新增 `apps/desktop/electron/main/security/shell-command-safety.ts`：安全命令判定（见 §3.4），由 `classifyShellCommand` 调用；安全判定只是**减少确认的 UX 规则**，不是安全边界，所有命令最终仍由 `hostShell.run` 的 Job Object、环境清洗、超时与工作目录兜底。
-  - 新增 `apps/desktop/electron/main/security/connector-action-executor.ts`：从 `ipc.ts:4800-4950` 抽出 connector/external 工具审批后的执行（CapabilityGateway lease → `rt.executor.execute` → 目标校验与审计），由 router 的 `execute` 回调调用。
+- `packages/approval/src/security/types.ts`：`CapabilityKind` 增加 `memory.write`（P0b 接入 memory_forget）；`ResourceKind` 增加 `'memory'`；`ResourceScope` 增加 `'trusted'`、`'high-risk'`、`'plugin'`（外部业务工具/本地 agent-data）；`ResourceRef` 增加 `hardDenyReason`、`highRiskReason`；`PolicyOutcome` 增加 `risk?: SecurityRisk` 与 `memoryEligible?: 'session-shell' | 'session-tool' | null`；`ProtectedRoot` 增加 `riskClass`。
+- `ActionNormalizer`（`action-normalizer.ts`）描述符契约扩展：
+  - `pathArgs?: string[]`：仅路径工具；`resourceArgs?: string[]`：外部工具目标参数（如 `targetTenderId` → `ResourceRef{kind:'connector-target', value:'connector-target:<id>', scope:'external'}`）；
+  - `deferredTarget?: 'save-dialog'`：`report.export` 专用；`report.export` descriptor 去掉 `pathArgs`（当前 `action-normalizer.ts:180-190`），归一化阶段接受无 `path` 的 payload（`ActionNormalizer.normalize` 不再对 report.export 抛 `missing path argument`），资源只记 `{kind:'connector', value:'report.export', scope:'external'}`（或 `connector-target` 会话标识）；
+  - 外部工具描述符继续由 `externalToolDescriptors`（`action-normalizer.ts:194-227`）生成：非 read 工具 `approvalClass: 'human_required'`（平台默认 ask），read 工具 `auto`（平台默认 allow）；
+  - `memory_forget` 描述符（P0b）：capability `memory.write`、resource `{kind:'memory', value:'memory', scope:'external'}`、`approvalClass: 'human_required'`、risk `high-risk`；`memory_remember/memory_search` 平台可信 allow；
+  - `DEFAULT_TOOL_DESCRIPTORS` 之外，显式拒绝未在 profile `tools` 中声明的工具（统一校验，不仅限 `handleConnectorRead` 的 `ipc.ts:2318`）。
 - `RuntimeActionRouter` 决策顺序（固定）：
 
 ```text
-1. TaskGrant / lifecycle / owner / runtime origin 校验（失败 → deny）
+1. TaskGrant / lifecycle / owner / runtime origin / 工具是否在当前 profile 声明 校验（失败 → deny）
 2. ActionNormalizer 从 Main 可信描述符重建 action（身份、资源、payload hash、risk）
-3. 硬拒绝：plan 模式、platform not ready、灾难命令、工作区根/父目录、.sparkii、
-   reparse/hardlink、非法目标、身份/父链变化（deny）
-4. 高危目标（含高危目录/凭据/shell 高危命令）→ ask(strong)，跳过一切记忆与信任
-5. 信任域：workspace / trusted 目录 CRUD 与只读搜索 → allow；
-   external 只读 → allow；安全 shell 命令 → allow；平台可信 memory 读/写 → allow
-6. 审批记忆：本会话同类授权 → allow（仅非高危、且目标仍满足原 scope）
-7. Profile requireApproval / 外部写 / 非安全 shell / memory_forget → ask（带记忆选项）
-8. 其余 → deny（策略默认拒绝）
-9. 执行前重新校验 target identity / parent / payloadHash；通过后执行
+3. 硬拒绝：plan 模式、platform not ready、hardDenyReason（盘符根/工作区根及父目录/.sparkii/
+   reparse/硬链接别名）、灾难命令（deny；附带 action.denied 审计）
+4. 高危目标（highRiskReason 目录/凭据/高危 shell 命令）→ ask(strong)，跳过一切记忆与信任
+5. 平台基础规则：
+   - workspace / trusted 目录 CRUD 与只读搜索 → allow；
+   - external 只读 → allow；安全 shell 命令 → allow；
+   - 平台可信 memory 读/写、knowledge.fetch_document 内部 rag-cache 写入 → allow；
+   - 外部/业务写（human_required）、非安全 shell、memory_forget → ask（默认 ask）
+6. profile 收紧项 requireApproval：仅当第 5 步结果为 allow 且 action 命中 requireApproval
+   （capability 或 toolName）时升级为 ask（ruleId: 'profile.require-approval'，
+   memoryEligible: null，每次都要确认）；不会覆盖 deny，也不作用于第 5 步已是 ask 的动作
+7. 审批记忆：仅对非高危、非 requireApproval 的 ask（普通 shell/外部工具写）按会话记忆 allow
+8. 其余 → deny
+9. 执行前重新校验 target identity / parent / payloadHash（connector 再校验 target/主体/privacy）；
+   通过后执行；失败写 action.failed
 ```
 
-- `ApprovalGate` 继续作为待决状态机与 `sparkii:decideApproval` 状态载体；**不再写 `proposal.created` 的 payload 摘要正文**，工具动作的审计事件由引擎写（见 §4）。
-- `RuntimeActionRouter` 不再保留 `allowShellExecution` 依赖 `hostShellReport` 的隐式分支（`ipc.ts:557`、`runtime-action-router.ts:505-513`）；shell 可用性仍由 `platformReadyFor`（`apps/desktop/electron/main/runtime.ts:463-472`）和 `hostShellReport` 判定，shell 不可用时返回 `platform.shell-unavailable` deny。
+- **`requireApproval` 语义（采用方案甲）**：定义为「在平台默认 allow 之上追加 ask」的 Profile 收紧项；顺序固定为**基础规则（含 `human_required` 直接 ask）先执行，`requireApproval` 只叠加在基础 allow 之上**；`evaluatePolicy` 在第 5 步得到 allow 后检查 `requireApproval`。当前 `tender-radar` 的 8 个条目与 `contract-review`/`procurement-review` 的 `report.export` 都是与 `human_required` 重复的死项，P0b 将这三个 profile 的 `requireApproval` 清空为 `[]`；其余 profile 也保持 `[]`。可红测试使用一个默认 allow 的条目（如临时 profile `requireApproval: ['read']`）：删除该项后区内 `read` 从 ask 变 allow。`externalToolDescriptors` 的非 read 默认 `human_required` 直接在第 5 步给出 ask，不再依赖 `requireApproval` 重复表达。
+- **工具动作审计归属**：工具动作的 ask/approve/deny 只由引擎写 `action.*`；`ApprovalGate` 不再为工具动作写 `proposal.*`（`executionMode: 'caller'` 的本地/外部工具请求跳过 Gate 审计），仅业务 workflow 人工步骤保留 `proposal.*` 元数据；完整事件保留/退役矩阵见 §4.1。P0 先把 `gate.ts:63` 的 `proposal.created` `payloadSummary` 从 `summarizePayload(p.payload)` 改为 `toolName/target` 元数据，避免 P0→P1 窗口继续写正文摘要。
+- **`connector-action-executor`（新增，`apps/desktop/electron/main/security/connector-action-executor.ts`）**：
+  - 承接现 `ipc.ts:4800-4950` 批准后的执行段：`CapabilityGateway.issue` → 目标绑定 → 目标/主体/privacy 复核（复用 `guardApprovedExternalTarget`，`ipc.ts:4753-4778`）→ `rt.executor.execute` / `externalServices.invokeTool` → 失败写 `action.failed`；
+  - 对 `report.export` 的**批准后目标绑定**流程：
+    1. 引擎先批准无 path 的 `report.export` action（资源只有 connector 工具/会话）；
+    2. executor 在发 lease/落盘前弹保存对话框；用户取消 → 返回不执行（`EXPORT_PATH_CANCELED`），写 `action.denied`；
+    3. 拿到真实保存路径后调用 Main `ActionNormalizer.classifyPath`/`authorizeTarget` 做 canonical/reparse/硬链接/高危/信任域分类；
+    4. 若命中硬拒绝（reparse/硬链接别名/`.sparkii`/根）→ 返回 `TARGET_DENIED`，不执行；
+    5. 若命中高危目录/凭据 → **不静默写入**：以绑定后的真实路径作为新的高危 ask（`ruleId: 'platform.high-risk-confirm'`）再次进入 `Gate`/`HighRiskApprovalDialog` 二次确认；用户取消/超时/拒绝 → 不执行并写 `action.denied`；用户二次确认通过 → 继续；
+    6. 非高危外部/信任目录/工作区路径：用户已在保存对话框显式选择路径，记录 `scope`（`workspace/trusted/external`）后继续；
+    7. 用 `gate.updateApprovedPayload(canonicalProposal, {...payload, path: canonicalPath})` 以 CAS 把 canonical path 绑定到 approved payload，再 `capabilityGateway.issue`/`execute`；绑定失败（`APPROVAL_INVALIDATED`）不执行。
+  - `ipc.ts` 的 `decideApproval` 只做 `gate.decide` + 返回结果，不再自己发 lease/执行；执行由路由/执行器在获批后调用。`approvedProposalForExecution`/`proposalMatchesAction`/`proposalMatchesConnectorAction`（`ipc.ts:252-305`）同步到新 action 形状/CAS，保持 payloadHash/executionMode/id 严格匹配。
+- **保留 `broker.route` 的非模型路径**（必须在测试中锁定范围）：
+  1. `workflow.approval` 业务人工步骤（`workflow.ts:867-877`）：保留 broker 人工确认语义，不属于模型工具 capability；
+  2. 渲染层 `requestExportReport`（`ipc.ts:4143-4175`）：用户主动导出，不是模型工具调用，保留 broker 人工确认；
+  3. workflow tool step（`workflow.ts:516-528`）**不是例外**：其外部写步骤在 P0b 改为调用统一引擎的 action 请求/描述符，禁止直接 `broker.route(connectorWriteProposal(...))`；
+  4. 业务确认（tender-radar 渲染层 `ConfirmModal` 等）保持业务确认语义。
+  - 测试断言：模型工具（含 `tender.*`、`personal.*`、`report.export`、`memory_forget`）不存在绕过 `evaluatePolicy` 的 `propose` 分支；`pi-runtime-tools.ts:155-160` 非 read 分支在 P0b 不再调用 `opts.propose`。
 
 ### 3.2 审批记忆层级
 
 | 层级 | 生命周期与存储 | 适用范围 | 关键键值 | 失效/撤销 |
 | --- | --- | --- | --- | --- |
 | 一次（once） | 仅当前动作 | 所有 ask（含高危二次确认） | `actionId` | 执行/拒绝/超时即失效 |
-| 本会话（session） | Main 内存 Map，不写 JSONL、不写 settings、不跨重启 | 非高危的普通 shell 命令（`本会话允许普通 Shell`）；非高危 connector/外部工具写（`本会话允许此工具`） | shell：`sessionId + 'shell'`；工具：`sessionId + toolName + resourceKey`（有 target 资源时用目标 ID，无资源目标时不提供本会话记忆，只提供一次） | 会话关闭/删除、app 退出、grant 撤销；每次仍重新做高危与目标校验 |
-| 信任目录（持久） | `apps/desktop/electron/main/settings.ts` 的 `AppSettings` 新增字段（落盘到 `settings.json`）：`approvalTrustedDirs: Array<{ path: string; addedAt: number; source: 'settings' \| 'approval-card' }>` | 该目录下非高危的读/写/改/删/移动 | canonical path（Windows 大小写不敏感） | 设置页撤销后下一次动作立即重新判断；目录变成 reparse/hardlink 或被移动时按新 canonical 路径重新判定 |
+| 本会话（session） | Main 内存 Map，不写 JSONL、不写 settings、不跨重启 | 非高危的普通 shell（`本会话允许普通 Shell`）；非高危 connector/外部工具写（`本会话允许此工具`，含 `personal.*` 本地 agent-data 写） | shell：`sessionId + 'shell'`；工具：`sessionId + toolName + resourceKey`（有 target 资源时用目标 ID；无 target 资源时仅提供一次） | 会话关闭/删除、app 退出、grant 撤销；每次仍重新做高危与目标校验；`requireApproval` 触发的 ask 不参与会话记忆 |
+| 信任目录（持久） | `apps/desktop/electron/main/settings.ts` 的 `AppSettings` 新增字段（落盘到 `settings.json`）：`approvalTrustedDirs: Array<{ path: string; addedAt: number; source: 'settings' \| 'approval-card' }>` | 该目录下非高危的读/写/改/删/移动（模型路径工具） | canonical path（Windows 大小写不敏感） | 设置页撤销后下一次动作立即重新判断；目录变成 reparse/hardlink 或被移动时按新 canonical 路径重新判定 |
 
 - 未授权外部目录写卡片提供 `拒绝` / `仅本次` / `信任此目录`，不提供「本会话允许此目录」按钮，严格保留 owner 定稿的两档授权（一次或持久目录）；「本会话允许此类」用于 shell 与外部工具的**品类记忆**。
-- 高危动作**永远不出现**「本会话允许」与「信任此目录」按钮；即使目录已被信任，只要动作目标命中高危清单，仍每次弹高危二次确认。
+- connector/业务外部写（P0b）卡片提供 `拒绝` / `仅本次` / `本会话允许此工具`，不出现「信任此目录」（`personal.*`、tender 写、memory 写均属此类）；高危动作**永远不出现**「本会话允许」与「信任此目录」按钮。
 - 信任目录写入前校验：拒绝添加文件系统根、盘符根、用户主目录根、高危目录本身、工作区根及其父目录；若信任目录后来包含高危子路径，高危检查优先。
-- 信任目录设置入口：新增 `apps/desktop/src/shell/SettingsPermissionsPane.tsx`，在 `SettingsView.tsx` 的 `PANE_GROUPS` 新增 `permissions`（标签「权限与审批」）；IPC 新增 `sparkii:listTrustedDirs` / `addTrustedDir` / `removeTrustedDir`（`apps/desktop/electron/main/ipc.ts`），新增/移除均写安全审计 `trust-dir.added` / `trust-dir.removed`。
+- 信任目录设置入口：新增 `apps/desktop/src/shell/SettingsPermissionsPane.tsx`，在 `SettingsView.tsx` 的 `PANE_GROUPS` 新增 `permissions`（标签「权限与审批」）；IPC 新增 `sparkii:listTrustedDirs` / `addTrustedDir` / `removeTrustedDir`（`apps/desktop/electron/main/ipc.ts`），新增/移除均写安全审计 `trust-dir.added` / `trust-dir.removed`。渲染层 `workspaceFile` 通道是否扩展到信任目录不在本次范围（当前仍限定会话工作区，见 §4.1/P1-A1b）。
 
 ### 3.3 高危二次确认
 
@@ -147,24 +199,36 @@
   - 不渲染「本会话允许」「信任此目录」按钮；
   - 展示完整目标路径、操作类型、差异/覆盖预览、技术细节（仅元数据，不含文件正文）；
   - 倒计时读该 proposal 的 profile `timeoutMs`（见 §3.5）。
-- 高危动作的审计 `risk: 'high-risk'`，`ruleId: 'platform.high-risk-confirm'`；即使批准，「信任目录/本会话」查询也必须先执行高危判定。
+- 高危动作的审计 `risk: 'high-risk'`，`ruleId: 'platform.high-risk-confirm'`；即使批准，「信任目录/本会话」查询也必须先执行高危判定；`<dataDir>` 等高风险写执行前不落盘，批准后执行器复核通过才写，第二次仍重新弹高危确认。
 
 ### 3.4 通用智能体 shell 启用方案
 
-- 启用路径：`packages/agent-host/src/coding-tools.ts:170-196` 删除 `shellExec` 桩；`bash` 的 `operations.exec` 改为把 `{command, cwd: workspaceRoot, timeoutMs?}` 作为 `RuntimeActionRequest` 发往 Main（`requestAction`），由 Main 的 `process.exec` 路径经 `RuntimeActionRouter` 决策后调用 `rt.security.hostShell.run`（`apps/desktop/electron/main/ipc.ts:631-660`）。
-- 已有的 `apps/desktop/electron/main/security/host-shell.ts` 保留：`HostShellRunner.exe` 使用 Windows Job Object（`KILL_ON_JOB_CLOSE` 杀死整棵 Bash 进程树，`host-shell.ts:335`）、环境变量白名单（`host-shell.ts:20-32,100-135`）、输出 128 KiB 上限与超时强杀；`windows-sandbox.ts` 的 AppContainer 研究原型不启用（`runtime.ts:438-450` 注释）。
-- 命令分级（新增 `shell-command-safety.ts`，由 `action-normalizer.ts` 调用）：
-  - **allow（安全只读）**：无 shell 元字符（`|`、`&`、`;`、`>`、`<`、反引号、`$(`、`||`、换行）的单条命令，且命令名在固定白名单 `pwd / ls / dir / cat / head / tail / wc / grep / rg / find / git status / git diff / git log / git branch（无 -D/-d/-m）/ node --version / npm --version / pnpm --version / python --version / type / where / echo`，且参数目标不在高危目录、不越出信任域（路径参数必须落在当前工作区或信任目录；不认识的动态参数按普通 ask 处理）。
-  - **ask（普通确认）**：带管道/重定向/复合命令、未知命令、普通写操作命令、安装依赖等；可提供「本会话允许普通 Shell」。
+- 启用路径：`packages/agent-host/src/coding-tools.ts:170-196` 删除 `shellExec` 桩；`bash` 的 `operations.exec` 改为把 `{ command, cwd: workspaceRoot, timeout }` 作为 `RuntimeActionRequest.args` 发往 Main；`timeout` 与 Main `payload.timeout`（`apps/desktop/electron/main/ipc.ts:643-648`）字段名对齐。Main 的 `process.exec` 路径经 `RuntimeActionRouter` 决策后调用 `rt.security.hostShell.run`（`ipc.ts:631-660`）。
+- 已有的 `apps/desktop/electron/main/security/host-shell.ts` 保留：`HostShellRunner.exe` 使用 Windows Job Object（`KILL_ON_JOB_CLOSE` 杀死整棵 Bash 进程树，`host-shell.ts:335`）、环境变量白名单（`host-shell.ts:20-32,100-135`）、输出 128 KiB 上限与超时强杀；`windows-sandbox.ts` 的 AppContainer 研究原型不启用（`runtime.ts:438-450` 注释）。Job Object 只负责进程树终止，**不是文件系统沙箱**；env 白名单只防止 API key 外泄，不能阻止命令读文件。
+- 命令分级（新增 `apps/desktop/electron/main/security/shell-command-safety.ts`，由 `action-normalizer.ts` 的 `classifyShellCommand` 调用；安全判定只是减少确认的 UX 规则，不是安全边界）：
+  - **allow（安全只读）**：必须同时满足：① 无 shell 元字符（`|`、`&`、`;`、`>`、`<`、反引号、`$(`、`||`、换行）；② 命令+子命令/参数集合严格落在下方枚举，**未知 flag 一律拒绝为 allow**（按普通 ask 或高危处理）；③ 路径参数经 canonical 化后落在当前工作区或信任目录、且不命中高危/凭据目录。
+    - 允许的固定形态（P0 只列最小集合，后续扩展需改本表与测试）：
+      - `pwd`
+      - `ls`：仅 `ls`、`ls -l`、`ls -a`、`ls -la`、`ls -al`、`ls -h` 组合及路径参数（无任何其他 flag）；
+      - `dir`（Windows）：无 flag 且仅路径参数；
+      - `cat <file>`、`head -n <N> <file>`、`tail -n <N> <file>`、`wc -l|-w|-c <file>`；
+      - `grep`：仅 `grep -n|-i|-F|-E <pattern> <file>`（不允许 `-f`、`--include`、`-r`/`-R`、未知 flag）；
+      - `rg`：仅 `rg -n|-i|-F <pattern> <path>`（不允许 `--files`、`-f`、未知 flag）；
+      - `find <dir> -name <pattern> -type f|d`（禁止 `-exec`、`-execdir`、`-ok`、`-delete`、`-fprint`、`-fls`、`-x` 等任何写/执行 flag）；
+      - `git status`、`git status --porcelain`、`git status --porcelain=v1`、`git status --porcelain=v2`；`git diff --no-ext-diff --stat`（无其他 flag）；`git log --oneline -n <N>`（`N` 为正整数）；禁止 `git -c ...`、`git branch`、`git checkout`、`git log --output`、`git diff --ext-diff` 等；
+      - `node --version`、`npm --version`、`pnpm --version`、`python --version`、`type <name>`、`where <name>`。
+    - `echo` 不在白名单内（不具备实质只读价值且易被误用）。
+  - **ask（普通确认）**：带管道/重定向/复合命令、未知命令、未知/危险 flag、普通写操作命令、安装依赖等；可提供「本会话允许普通 Shell」。
   - **ask strong（高危二次确认）**：`HIGH_RISK_PROCESS`（`rm -rf`、`git reset --hard`、`drop table/database` 等）、`git push`、访问 §2.2 高危目录/凭据的命令（`cat ~/.ssh/...`、`reg add`、`schtasks` 等）。
   - **deny（硬拒绝）**：`CATASTROPHIC_TARGET_RULE`（`mkfs`、`format X:`、`dd of=/dev/*`、根/家目录/盘符 `rm -rf`）。
+- 负向测试必须覆盖：`git log --output=<path>`、`git diff --ext-diff`、`git -c core.pager=... log`、`find . -exec ...`、`grep -f ~/.ssh/id_rsa ...`、`rg --files`、`ls --color` 等不得被安全 allow。
 - shell 始终在 `workspaceRoot` 工作目录运行，输出在 toolResult 中按会话内容策略截断持久化（§4.2）；每次 allow/ask/deny 都写安全审计元数据（命令摘要只存 `commandSha256` + `commandLength` + `cwd`，不存命令正文）。
 
 ### 3.5 UI 收敛
 
 | 保留 | 职责与改动 |
 | --- | --- |
-| `apps/desktop/src/trust/ApprovalInbox.tsx`（`ApprovalInboxProvider`） | 唯一待决审批状态源；事件订阅/乐观移除/回滚保留；增加 `timeoutMs` 字段从 Main 获取 |
+| `apps/desktop/src/trust/ApprovalInbox.tsx`（`ApprovalInboxProvider`） | 唯一待决审批状态源；事件订阅/乐观移除/回滚保留；`Proposal` 增加 `timeoutMs`、`capability`、`resourceKind`、`memoryEligible`、`highRiskCategory` 字段（`packages/approval/src/proposal.ts:9-18`），由 Main 按 profile `timeoutMs` 填充；`isPendingProposal` 校验保持兼容 |
 | `apps/desktop/src/trust/ApprovalCard.tsx` | 唯一行内/抽屉卡片组件；按能力显示 `拒绝` / `仅本次` / `本会话允许此类` / `信任此目录`；高危永不显示记忆按钮；覆盖已有文件时展示预览；新增 `claimOnMount?: boolean` 属性承载原 `InlineApprovalCard` 的 claim/release 逻辑 |
 | `apps/desktop/src/trust/ApprovalDrawer.tsx` | 全局普通待办汇总（当前会话/其他会话分组）；打开卡片使用同一 `ApprovalCard` |
 | `apps/desktop/src/trust/HighRiskApprovalDialog.tsx` | 唯一高危模态；红色警示 + armed 二次确认 + 读 `proposal.timeoutMs` 倒计时；移除 `timeoutMs = 120000` 默认值 |
@@ -177,13 +241,13 @@
 | `apps/desktop/src/trust/ApprovalCenter.tsx` 及 `App.tsx:905-915` 的审批中心页 | 与 `ApprovalDrawer` 重复列待办/倒计时；入口改为打开抽屉 |
 | `apps/desktop/src/trust/InlineApprovalCard.tsx` | 与 `ApprovalCard` 重复包装；会话面改为直接渲染 `<ApprovalCard proposal={proposal} claimOnMount />`，删除该文件 |
 | `apps/desktop/src/approval/ApprovalDialog.tsx`（及仅引用它的旧测试） | 死代码 |
-| `apps/desktop/agents/general/surface/approval-timeline.ts` 和 `index.tsx` 中的调用 | 只服务旧 `approval_required/approval_resolved`，历史残留不再绑定工具卡 |
+| `apps/desktop/agents/general/surface/approval-timeline.ts` 和 `index.tsx` 中的调用 | 只服务旧 `approval_required/approval_resolved`，历史残留不再绑定工具卡；同时在 `session-catalog.ts`/`normalize.ts` 新增过滤（§4.2） |
 | `apps/desktop/src/trust/PermissionModeSelect.tsx`、`PermissionModeProvider` 在 `App.tsx`/`standard-chat.tsx` 的包裹与选择器、bid-writing 的 `BID_PERMISSION_MODE` 传参 | 撤掉权限模式选择器；会话 `permission_mode` 列保留只读以兼容旧库但不参与决策 |
-| `apps/desktop/electron/main/security/shell-reviewer.ts`、`reviewer-policy.ts`、`packages/approval/src/security/permission-mode.ts`、`apps/desktop/electron/main/security/session-permission-mode.ts` 及其 IPC/测试 | `auto_review` 退场后无调用入口，删除死链路；`permissionModes.reviewer` 设置退役 |
+| `apps/desktop/electron/main/security/shell-reviewer.ts`、`reviewer-policy.ts`、`packages/approval/src/security/permission-mode.ts`、`apps/desktop/electron/main/security/session-permission-mode.ts` 及其 IPC/测试 | 删除整条 reviewer/模式链路：`runtime.ts:399-416` 创建 reviewer、`ipc.ts:950-958` 注册 reviewer 取消钩子、`settings.ts` 的 `resolveReviewerConfig`/`syncReviewer`、`ipc.ts` 的 `resolvePermissionMode` 调用（`ipc.ts:919-922,2755-2775`）一并删除；`permissionModes.reviewer` 设置退役 |
 | `apps/desktop/src/platform/HomeView.tsx` 的独立待办倒计时列表 | 改为「待你处理 N 项」入口打开 `ApprovalDrawer`，不再维护第二份倒计时/风险展示 |
 | `runtime-action-router.ts` 中 Reviewer/circuit breaker 分支与 `ApprovalResolution.choice === 'task'` 旧 scope | 由统一引擎的 session 记忆替代 |
 
-倒计时取值：Main 在 `sparkii:listPendingApprovals`（`apps/desktop/electron/main/ipc.ts:4688`）与 `sparkii:event:approval` 推送时为每个 proposal 附加 `timeoutMs`（取该 session profile 的 `approval.timeoutMs`，如 general 为 300000）；渲染层仅使用 `proposal.timeoutMs`，缺失时使用共享常量 `DEFAULT_APPROVAL_TIMEOUT_MS = 300_000`（定义在 `packages/approval/src/proposal.ts` 或 `types.ts`），不得出现 120000 硬编码。真实过期仍由 `ApprovalGate.expire`（`packages/approval/src/gate.ts:117-126`）与 broker timer（`workflow.ts:114`）按同一 profile timeout 执行。
+倒计时取值：Main 在 `sparkii:listPendingApprovals`（`apps/desktop/electron/main/ipc.ts:4688`）与 `sparkii:event:approval` 推送时为每个 proposal 附加 `timeoutMs`（取该 session profile 的 `approval.timeoutMs`，如 general 为 300000）；渲染层仅使用 `proposal.timeoutMs`，缺失时使用共享常量 `DEFAULT_APPROVAL_TIMEOUT_MS = 300_000`（定义在 `packages/approval/src/proposal.ts`），不得出现 120000 硬编码。真实过期仍由 `ApprovalGate.expire`（`packages/approval/src/gate.ts:117-126`）与 broker timer（`workflow.ts:114`）按同一 profile timeout 执行。
 
 导出修复：`apps/desktop/src/App.tsx:511-522` 的 `exportAudit(jsonl)` 改为直接用传入的筛选后 `jsonl` 下载，删除 `api.diagnostics()` 调用；`AuditView.exportJsonl`（`AuditView.tsx:147-164`）已按当前 `filter` 无分页查询并序列化，保持该语义。`sparkii:diagnostics` 只保留给诊断页/日志，不参与审计导出。
 
@@ -192,14 +256,25 @@
 | 项 | 取值 |
 | --- | --- |
 | 审批超时 | 取 profile `approval.timeoutMs`；未知/缺失兜底 `DEFAULT_APPROVAL_TIMEOUT_MS = 300_000` |
-| 会话内容 TTL | `SESSION_CONTENT_TTL_DAYS = 30` |
+| 会话内容 TTL | `SESSION_CONTENT_TTL_DAYS = 30`（含 `read` 结果、`bash` 命令文本与输出文本） |
 | 单条工具结果持久化上限 | `SESSION_TOOL_RESULT_MAX_BYTES = 256 * 1024`（read 与 bash 一致） |
 | bash 命令持久化上限 | `SESSION_BASH_COMMAND_MAX_BYTES = 64 * 1024` |
 | 写前备份保留 | `WORKSPACE_BACKUP_TTL_DAYS = 7` |
 | 安全审计保留 | `AUDIT_RETENTION_DAYS = 90`、`AUDIT_MAX_ROWS = 50_000`（沿用 `audit.ts:108-109`） |
 | 信任目录存储键 | `settings.json` 的 `approvalTrustedDirs` |
 | 其他智能体工作区判定 | 目标位于 `<Documents>/Sparkii/workspaces/<agentId>/<key>` 且不属于当前会话工作区（`ipc.ts:3078,3193-3199`） |
-| 会话级记忆键 | shell：`sessionId + 'shell'`；工具：`sessionId + toolName + resourceKey`；高危永不进入记忆 |
+| 会话级记忆键 | shell：`sessionId + 'shell'`；工具：`sessionId + toolName + resourceKey`；高危与 `requireApproval` 永不进入记忆 |
+| report.export 保存到高危路径 | 不静默执行：用真实路径发起新的高危二次确认（`platform.high-risk-confirm`）；取消/拒绝/超时不执行；通过后 CAS 绑定 canonical path 再执行 |
+
+### 3.7 P0b 后续独立立项（架构师结论：专用智能体与外部工具纳入统一权限框架）
+
+本节只固化范围与接口，P0b 全文在 owner 确认后另写 spec/计划：
+
+- **结论：纳入统一平台权限框架**。所有模型工具（本地、shell、memory、connector、external 业务工具，含专用智能体的工具）统一走 Main 单一决策引擎：`Pi tool → RuntimeActionRequest → RuntimeActionRouter → ActionNormalizer → evaluatePolicy → Gate（仅待决状态/UI 传输）→ workspace-executor / host-shell / connector-action-executor → action.* 审计`；移除 `pi-runtime-tools.ts:155-160` 非 read 的 `propose` 旁路；`workflow tool step`（`workflow.ts:516-528`）也走该引擎，不算例外。
+- **本 spec 固化的动作契约**：`resourceArgs` / `deferredTarget: 'save-dialog'` / `connector.invoke` 语义 / `connector-action-executor` 接口 / `requireApproval` 方案甲 / `Proposal` 新字段（`timeoutMs`、`capability`、`resourceKind`、`memoryEligible`、`highRiskCategory`）/ `decideApproval` 只做状态决策。
+- **迁移顺序**：1) ActionNormalizer 非路径/外部描述符、`externalToolDescriptors` 决策语义、`connector-action-executor`、Gate 去执行化、审计事件矩阵（本 spec 已定义）；2) tender-radar 读工具零 ask + 隐私隔离/主体校验保持，再切 8 个写/高危工具 + `personal.*` 本地写 + `bid.create_project`；3) `report.export` 保存路径二次分类/CAS 与 bid-writing/contract-review/procurement-review；4) knowledge-qa/`document.read`/`knowledge.search`/`knowledge.fetch_document`；5) 清理 profile `approval.yaml`。
+- **迁移不变量**：现有专用智能体没有模型写工具从「免审」变 ask（`bid-writing` 区外写从 deny 变 ask；`report.export`/`tender.*` 等本来已是 ask/propose，只是改由引擎决策；`knowledge-qa` 无写工具保持 0 ask；`knowledge.fetch_document` 内部 `rag-cache` 缓存写按平台内部受信 allow，不因 `<dataDir>` 高危触发 ask；tender-radar 的隐私隔离 `sessionPromptGuard`/主体校验/`validateProposalTarget` 保留；`personal.*` 写走 `scope:'plugin'`/外部业务写、无「信任此目录」，只有一次/本会话允许此工具）。
+- **保留的 broker 业务确认**：`workflow.approval`、渲染层 `requestExportReport`、tender 渲染层 `ConfirmModal`；不冒充模型工具 capability 审批。原 `requireApproval`/外部工具统一与 `report.export` 的验收断言均依赖 P0b，已集中在 §7 的 P0b 验收断言。
 
 ## 4. 审计分层设计
 
@@ -213,78 +288,95 @@
 | --- | --- | --- |
 | `id`, `ts` | 现有 | 保留 |
 | `actor` | 主体 userId / `agent` / `system` | 保留、脱敏 |
-| `action` | 见下方事件表 | 仅决策/安全事件 |
+| `action` | 见下方事件归属矩阵 | 仅决策/安全/业务 provenance 事件 |
 | `resource` | canonical 路径、工具名、外部目标 ID、connector 名 | 允许路径元数据，不含文件内容 |
 | `decision` | `allowed` / `approved` / `denied` / `expired` / `failed` | 保留 |
 | `rule_id` | 规则 ID（如 `platform.high-risk-confirm`、`workspace.read`、`approval.timeout`） | 必填 |
 | `capability` | 统一 capability | 保留 |
-| `payload_hash` | canonical action payload 的 sha256（`proposal.ts:33-43`） | 只存哈希，不可逆 |
-| `payload_summary` | 仅白名单元数据：`ruleId + reason`；shell 为 `{commandSha256, commandLength, cwdKey}`；不存命令/文件内容/payload JSON | **永不存正文**；`proposal.created` 不再调用 `summarizePayload` |
+| `payload_hash` | canonical action payload 的 sha256（`proposal.ts:33-43`） | 只存哈希，不可逆；注意旧 `proposal.created` 行该列为 NULL（§4.3） |
+| `payload_summary` | 仅白名单元数据：`ruleId + reason`；shell 为 `{commandSha256, commandLength, cwdKey}`；不存命令/文件内容/payload JSON；`proposal.created` 不再调用 `summarizePayload` | **永不存正文**；P0 就把 `gate.ts:63` 改为 `toolName/target` 元数据 |
 | `session_id`, `task_id`, `action_id` | 关联字段 | 保留 |
 | `platform`, `sandbox_version` | 平台与外壳版本（保留 `HOST_SHELL_VERSION`） | 保留 |
-| `risk`（新增） | `read` / `write` / `high-risk` | 索引可选；P1 迁移加列 |
-| `scope`（新增） | `workspace` / `trusted` / `input` / `scratch` / `external` / `high-risk` / `system` | P1 迁移加列 |
+| `risk`（新增） | `read` / `write` / `high-risk` | P1 迁移加列 |
+| `scope`（新增） | `workspace` / `trusted` / `input` / `scratch` / `external` / `high-risk` / `system` / `plugin` | P1 迁移加列 |
 | `event_count`, `first_ts`, `coalesce_key` | 现有聚合字段 | 仅保留给历史读聚合；新区内 CRUD 不再新增 |
 
-安全审计事件表（统一由决策引擎/信任目录设置写入）：
+**审计事件保留/退役矩阵**（统一口径，§3.1 与此表一致）：
 
-| 事件 `action` | 触发 | 行数约束 |
-| --- | --- | --- |
-| `action.ask` | 引擎产生 ask（含高危、外部写、非安全 shell、memory_forget） | 每次 ask 1 行 |
-| `action.approved` | 用户批准（一次/会话/信任目录） | 仅 ask 已落库后批准时 1 行；可与 `action.ask` 成对 |
-| `action.denied` | 策略 deny / 用户拒绝 / 超时 / 任务撤销 / 目标变化 | 每次拒绝 1 行 |
-| `action.allowed` | 无需 ask 但越过工作区/信任域的 allow（外部只读、安全 shell、平台可信 memory 写） | 每次 1 行 |
-| `action.failed` | 已放行的边界/审批动作执行失败（写盘失败、connector 执行失败等） | 每次失败 1 行 |
-| `trust-dir.added` / `trust-dir.removed` | 设置或审批卡修改信任目录 | 每次 1 行 |
-| `approval.session-granted` | 用户选择本会话允许（shell/工具） | 每次授予 1 行 |
-| `tool.local.denied` / `tool.local.failed` | 本地守卫拒绝/失败（保留现结构，`tool-audit.ts:44-78`） | 每次拒绝/失败 1 行；**不再镜像到 `sparkii.log.jsonl`** |
-| `tool.local.unaccounted` | Pi `tool_execution_end` 发现未进入 Main 记录的未知/阻断调用（P2） | 每次 1 行，仅元数据 |
+| 事件前缀/事件 | 归属 | 保留/退役 | 是否计入 P1-A2「一次外部写至多 2 条决策事件」 |
+| --- | --- | --- | --- |
+| `action.ask` / `action.approved` / `action.denied` / `action.allowed` / `action.failed` | 安全审计（引擎决策） | 保留（新规则） | **是**；正常一次外部写为 `action.ask` + `action.approved`，被拒为 `action.ask` + `action.denied`，无成功 `action.executed` |
+| `trust-dir.added` / `trust-dir.removed` / `approval.session-granted` | 安全审计（授权变更） | 保留 | 是（仅发生在信任目录/会话记忆操作时） |
+| `tool.local.denied` / `tool.local.failed` / `tool.local.unaccounted` | 安全审计（本地守卫/兜底） | 保留（`tool.local.*` 不再镜像日志） | 是（发生即拒绝/失败事件） |
+| 工具动作的 `proposal.created/approved/denied/expired/cancelled` | 旧审批链路 | **退役**：工具动作由引擎写 `action.*`，`ApprovalGate` 不再为 `executionMode:'caller'` / 模型工具写 `proposal.*`；仅业务 workflow 人工步骤保留 `proposal.*`（只记 `toolName/target` 元数据，不写 payload 摘要） | 否（工具动作不应产生） |
+| `proposal.executed` / `proposal.failed`（`packages/approval/src/executor.ts`） | 旧执行器/业务 | 对引擎驱动工具动作**退役**（失败由引擎写 `action.failed`）；仅保留给仍走业务 proposal 的 workflow 路径且只记元数据 | 否 |
+| `gateway.lease-issued` / `gateway.execution-blocked`（`ipc.ts:4874-4928`） | 执行器 provenance | 保留为执行器 provenance（元数据，无正文）；工具动作的批准/拒绝结论不依赖它 | 否（不计入决策事件上限） |
+| `connector.*` / `connector.request*` / `connector.tool.*` / `connector.target.*` / `connector.local-action.*`（`external-service.ts:422-427,1097-1104`） | 业务/服务 provenance | 保留（元数据：tool/target/action/requestId/结果规模；不含正文） | 否 |
+| `tool.read` / `tool.read.denied` / `tool.read.failed`（document/knowledge/ontology） | 业务读 provenance | 保留元数据（fileName/pageCount/result 数等，去除 ontology query 文本与任何正文；`document-read.ts:118-145`、`rag-search.ts:137-141`、`ontology-tools.ts:255-267`） | 否 |
+| `memory.remember` / `memory.search` / `memory.forget` 执行结果（`memory/tools.ts`） | 平台可信记忆 provenance | 保留（scope/id、length+sha256、removed 数；无 query 正文）；`memory_forget` 的决策由引擎写 `action.*`（P0b），执行结果 provenance 不重复计入决策上限 | 否 |
+| `execution.blocked`（`ipc.ts:4753-4778` 等） | 安全拒绝事件 | 保留（元数据）；P0b 起可由引擎统一写 `action.denied`，保留的 `execution.blocked` 属安全拒绝事件，失败/拒绝场景允许额外出现（不影响成功场景 ≤2 条） | 仅失败/拒绝场景追加 |
+| `workspace-file.*` allowed | 区内文件服务流水 | **退役**（§4.1 行数规则）；仅 `denied`/`failed` 保留 | 是（拒绝/失败事件） |
+| `workspace-file.*`（artifact pipeline provenance） | 业务 provenance | `artifacts/pipeline-principal.ts:144-180` 保留产物来源元数据（路径/大小/哈希），无正文 | 否 |
+| `update.*` / `platform-session` / `audit.archived` / `audit.coalesced` / `skill.*` / `agent-data.*` 等系统与业务事件 | 系统/业务 provenance | 维持现有语义，只做脱敏与元数据约束，不含正文 | 否 |
 
 **行数规则（否定式验收的核心）：**
 
-1. 工作区/信任目录内成功的 `read` / `ls` / `grep` / `find` / `write` / `edit` / `delete` / `move` / `workspace-file.*` 写 **0 行**安全审计；失败与拒绝仍写 `action.failed` / `action.denied` / `tool.local.*`。
-2. 不再写 `action.allowed` + `action.executed` 双行；成功执行不再追加 `action.executed`（成功结果由会话 JSONL / toolResult 承载）。一次 ask 被批准最多产生 `action.ask` + `action.approved` 两行；拒绝最多 `action.ask` + `action.denied` 两行。
-3. `workspace-file-service.ts:193-201,247-256` 的 allowed 行停止写入，只保留 deny/failed 行；`artifacts/pipeline-principal.ts:144-180` 的产物来源审计保留为业务 provenance 但只含路径/大小/哈希元数据，无正文。
-4. `tool.local.*` 从 `apps/desktop/electron/main/security/tool-audit.ts:68-94` 删除 `logger.log` 镜像，仅保留审计库写入（失败吞错行为保留）。
-5. `ApprovalGate` 工具动作不再写 `proposal.created` 的 payload 摘要；业务 workflow 人工步骤保留 `proposal.*` 事件名，但 `payload_summary` 只写 `toolName/target` 元数据，不写 payload 正文。
-6. 保留策略维持 `90 天 / 50,000 行`（`audit.ts:108-109`），超出部分按现有 `archive()` 搬到 `<dataDir>/archive/audit-archive-YYYY-MM.db`（`audit.ts:776-852`）；归档文件不静默删除；归档库沿用同一脱敏与无正文字段规则，历史归档不重写，新归档带 `risk/scope` 列。
+1. **区内/信任目录 CRUD 安全审计 0 行**（默认口径）：工作区/信任目录内成功的 `read` / `ls` / `grep` / `find` / `write` / `edit` / `delete` / `move` / `workspace-file.*` 写 **0 行**安全审计；**只有失败与拒绝才记**（`action.failed` / `action.denied` / `tool.local.*` / `workspace-file.*` denied/failed）。
+2. 不再写 `action.allowed` + `action.executed` 双行；成功执行不再追加 `action.executed`（成功结果由会话 JSONL / toolResult 承载）。一次正常 ask 被批准最多产生 `action.ask` + `action.approved` 两条**决策事件**；拒绝最多 `action.ask` + `action.denied` 两条；不含 §4.1 矩阵中归类为 provenance 的事件。
+3. 工具动作的 `ApprovalGate` 不再写 `proposal.*`；业务 workflow 人工步骤保留 `proposal.*` 但 `payload_summary` 只写 `toolName/target` 元数据，不写 payload 正文；`summarizePayload` 不再用于审计写入。
+4. `workspace-file-service.ts:193-201,247-256` 的 allowed 行停止写入（renderer `workspaceFile` 通道只保留 deny/failed）；`artifacts/pipeline-principal.ts:144-180` 的产物来源审计保留为业务 provenance 但只含路径/大小/哈希元数据，无正文。
+5. `tool.local.*` 从 `apps/desktop/electron/main/security/tool-audit.ts:88-106` 删除 `logger.log` 镜像（保留 `:70-86` 审计库写入与失败吞错）。
+6. 保留策略维持 `90 天 / 50,000 行`（`audit.ts:108-109`），超出部分按现有 `archive()` 搬到 `<dataDir>/archive/audit-archive-YYYY-MM.db`（`audit.ts:776-852`）；归档文件不静默删除；归档库沿用同一脱敏与无正文字段规则（归档迁移策略见 §4.3 第 2 条）。
 
 ### 4.2 Pi 会话 JSONL 为唯一内容载体
 
 - 内容载体：`<dataDir>/pi-agent/sessions/<timestamp>_<session-id>.jsonl`（`pi-sdk-runtime.ts:282,496`）。对话正文、工具调用与结果只在这里保存（仍执行现有 knowledge/document 脱敏 `knowledge-redaction.ts`）。
 - 统一内容策略模块：新增 `packages/agent-host/src/session-content-policy.ts`，提供纯函数 `redactSessionEntryForPersistence(entry, now)`；在 `packages/agent-host/src/knowledge-redaction.ts` 的 `wrapSessionManagerPersistence` 序列化/`getBranch` 路径中先调用它；Main 的 `apps/desktop/electron/main/knowledge-scrub.ts` 清扫路径复用同一纯函数做历史迁移。仅在写盘/回放副本上处理，**不改变当轮模型可见消息**（除超长结果的现有工具层限制外）。
+- **恢复/回放语义（明确契约）**：Pi 打开历史会话时会从 JSONL 重建消息历史；`write`/`edit` 参数引用化后，下一轮恢复/续聊的模型上下文看到的是引用占位而非旧正文：
+  - 持久化副本把 `content`/`edits` 替换为 `reference`（`path`/`sha256`/`bytes`/行范围），同时保留 `path` 字段与 `redacted: true`、`note: '正文已引用化，需要时请重新 read 该文件'`；
+  - 发送给 provider 前（P2 使用 Pi `context` hook，或用既有序列化投影）对历史 `write`/`edit` toolCall 参数规范化为该短占位（不伪造旧正文）；工具若被再次调用需基于当前文件重新 `read`，不能依赖历史正文；
+  - 渲染层 `packages/ui/src/patterns/pi-timeline.ts:243-252` 与 `ToolCard.tsx:6-35` 对引用化参数展示摘要（文件路径 + `sha256` 前 12 位 + bytes/行范围 + 「正文已引用化」），不得空白/坏 JSON/直接抛出；
+  - **compaction / branch summary 容忍度**：`wrapSessionManagerPersistence` 的 `getBranch()` 返回剥离副本，因此 compaction/branch 输入不再包含旧 `write/edit` 正文；这是明确接受的行为（摘要基于引用与后续对话生成），测试锁定不报错；
+  - 若未来增加会话导出，必须复用 `session-content-policy` 而非直读原始 JSONL（当前无会话导出入口，不在本次范围）。
 
 具体规则：
 
 | 内容 | 持久化规则 | 取值 |
 | --- | --- | --- |
-| `write` toolCall arguments | 去掉 `content`，写引用：`{ path, sha256, bytes, lineCount, redacted: true }` | 不存文件正文 |
-| `edit` toolCall arguments | 去掉 `edits` 原文，写引用：`{ path, sha256Before, sha256After, bytesBefore, bytesAfter, edits: [{ range: { startLine, endLine }, oldTextSha256, newTextSha256, oldBytes, newBytes }] }` | 只留 path + hash + 行范围 |
+| `write` toolCall arguments | 去掉 `content`，写引用：`{ path, sha256, bytes, lineCount, redacted: true, note }`（`reference` 结构固定） | 不存文件正文 |
+| `edit` toolCall arguments | 去掉 `edits` 原文，写引用：`{ path, sha256Before, sha256After, bytesBefore, bytesAfter, edits: [{ range: { startLine, endLine }, oldTextSha256, newTextSha256, oldBytes, newBytes }], redacted: true, note }` | 只留 path + hash + 行范围 |
 | `write`/`edit` toolResult | 只保留结果元数据（ok/path/bytes/backupPath），不重复任何文件内容 | — |
 | `read` toolResult | 保留正文供回放，但单条上限 256 KiB；超过时截断为头部 + `{truncated:true, totalBytes, sha256}` | `SESSION_TOOL_RESULT_MAX_BYTES = 256 * 1024` |
-| `bash` toolCall | `command` 文本上限 64 KiB；超过时截断并附 `{commandSha256, commandLength, truncated:true}` | `SESSION_BASH_COMMAND_MAX_BYTES = 64 * 1024` |
+| `bash` toolCall | `command` 文本保留（供 30 天内回放），上限 64 KiB；超过时截断并附 `{commandSha256, commandLength, truncated:true}`；30 天后与输出一同 TTL 化 | `SESSION_BASH_COMMAND_MAX_BYTES = 64 * 1024` |
 | `bash` toolResult | 输出文本上限 256 KiB；超过时截断并附 `{truncated:true, totalBytes, sha256}` | `SESSION_TOOL_RESULT_MAX_BYTES = 256 * 1024` |
-| `read` / `bash` 内容 TTL | 写入时间超过 30 天后，清扫把 `read` 结果正文、`bash` 命令与输出正文替换为 `{redacted:'ttl-expired', sha256, bytes, note:'内容已过 TTL，需要时重新读取/执行'}`；call/result 结构保留 | `SESSION_CONTENT_TTL_DAYS = 30` |
+| `read` / `bash` 内容 TTL | 条目时间超过 30 天后，清扫把 `read` 结果正文、`bash` 命令与输出正文替换为 `{redacted:'ttl-expired', sha256, bytes, note:'内容已过 TTL，需要时重新读取/执行'}`；call/result 结构保留；已处理的 `redacted:true`/`ttl-expired` 条目跳过，保证幂等 | `SESSION_CONTENT_TTL_DAYS = 30` |
 | `knowledge` / `document` | 维持现有剥离（`knowledge-redaction.ts:9-11,62-175`） | 不变 |
-| 旧审批 custom entry | `approval_required` / `approval_resolved` 不再写、不再渲染；`packages/agent-host/src/session-catalog.ts:127-135` 与渲染投影 `apps/desktop/src/surface/normalize.ts:63-84` 过滤未知/旧审批 entry；P2 清扫从历史 JSONL 移除这两类 custom entry | 见下方迁移 |
+| 旧审批 custom entry | `approval_required` / `approval_resolved` 不再写、不再渲染；**P0 新增**在 `packages/agent-host/src/session-catalog.ts:127-135`（只过滤 session 头）与 `apps/desktop/src/surface/normalize.ts:63-84`（当前保留所有 custom）中过滤这两类旧 custom entry；`general/surface` 删除 `approval-timeline.ts` 绑定；P2 清扫从历史 JSONL 移除 | 现状不过滤，属于 P0 新增改动 |
+
+说明：`bash` 命令正文在 30 天 TTL 内按上限 64 KiB 原文保存以支持回放，不额外做凭据模式脱敏（沿用现有会话隐私边界）；30 天后命令正文与输出一并 TTL 化为 `commandSha256`/长度等引用元数据，审计侧始终只存 `commandSha256`/`commandLength`。
 
 ### 4.3 历史残留迁移
 
-1. **安全审计迁移（P1）**：`packages/approval/src/audit.ts` 打开数据库时按现有 `audit_migrations` 表登记并执行 `2026-12-24-audit-v2`：
+1. **安全审计迁移（P1）**：`packages/approval/src/audit.ts` 打开主库时按 `audit_migrations` 表登记并执行 `2026-12-24-audit-v2`：
    - `ALTER TABLE audit ADD COLUMN risk TEXT`、`ADD COLUMN scope TEXT`（幂等，参考 `coalesce_key` 迁移方式 `audit.ts:77-78,273-277`）；
-   - 旧 `proposal.created` 行（含历史 `bash/write/edit/read/ls` 等）把 `payload_summary` 改写为 `legacy-proposal:<toolName>:<payloadHash 前 16 位>`，去掉可能的 512 字符 payload 片段；保留行本身与时间戳，继续受 90 天/5 万行归档约束；
+   - **旧 `proposal.created` 行没有 `payload_hash`（写入时未传，列为 NULL）**：把 `payload_summary` 改写为 `legacy-proposal:<toolName>:<row.id 前 16 位>`（不声称保留 payloadHash），去除可能的 512 字符 payload 片段；保留行本身与时间戳，继续受 90 天/5 万行归档约束；
    - 旧 `action.allowed` / `action.executed` 历史行不删除、不改写，随保留策略自然归档；新写入按 §4.1 规则。
-2. **会话 JSONL 迁移（P2）**：扩展 `apps/desktop/electron/main/knowledge-scrub.ts`（现有原子重写、路径锁、rename 失败 fallback 保留）：
+2. **归档库策略（二选一已定为迁移追加列）**：
+   - 主库迁移只改写 `payload_summary`，不重写旧归档行；但 `AuditStore.archive()`（`audit.ts:776-846`）会打开已存在的月度归档库并在 `exec(AUDIT_TABLE_SQL)` 后用 `INSERT_SQL` 插入新行，因此在打开已有归档库时按顺序执行：① `exec(AUDIT_TABLE_SQL)`（`CREATE TABLE IF NOT EXISTS`）；② 幂等 `ALTER TABLE audit ADD COLUMN risk TEXT` / `scope TEXT`（`audit.ts:818-820` 前）；③ 再用带新列的 `INSERT_SQL` 插入；保证旧归档库追加新行不报 `no such column`；旧归档行保持 NULL `risk/scope` 与原摘要不变；
+   - 当前仓库没有任何打开/查询 `archive/` 的入口（`AuditStore` 构造只接主库路径）；P1 不新增归档查询/浏览 UI/API，查询层如需未来新增必须容忍缺列；归档浏览仍属 §8 YAGNI。
+3. **会话 JSONL 迁移（P2）**：扩展 `apps/desktop/electron/main/knowledge-scrub.ts`（现有原子重写、路径锁、rename 失败 fallback `:105-197` 保留）：
    - 历史 `write`/`edit` 工具调用参数按 §4.2 引用化；
-   - 历史 `read`/`bash` 结果按 256 KiB 上限截断；早于 30 天的内容替换为 TTL 标记；
-   - 历史 `approval_required` / `approval_resolved` custom entry 从 JSONL 移除（若文件被占用，记录 `knowledge-scrub.sweep` 错误到 error-store，下次启动重试；读取投影始终过滤，不依赖清扫成功）。
-   - 迁移在 Main 启动后 8 秒空闲 `KnowledgeScrubber.sweep()`（`index.ts:277-283`）执行，并在打开历史会话文件前对该文件补一次内容策略清扫；清扫失败不阻塞打开会话，但记录错误与日志。
-3. **旧数据兼容**：
-   - `settings.json` 中旧键 `approvalTimeoutMs`、`permissionModes.reviewer` 读取时忽略，不报错；下一次保存移除；
-   - profile `security/approval.yaml` 的 `autoApprove`、`highRiskDoubleConfirm`、`defaultPermissionMode`、`allowedPermissionModes`、`workspaceBoundary`、`mode` 退役：schema 读取时忽略并给默认值（不再校验未知旧字段为失败），新写配置模板只保留 `requireApproval`、`timeoutMs`；
-   - `chat_sessions.permission_mode` 列保留（数据库迁移兼容），查询值一律按 `ask` 语义处理，不再写 `setChatPermissionMode`；
-   - `audit.db` 旧库首次打开自动迁移；旧归档库不重写，查询兼容缺失列为 `undefined`；
-   - Pi 会话 JSONL 版本仍为 3，引用化后的 argument JSON 保持合法 JSON 对象，Pi `SessionManager.open`/renderer 投影均可读取。
+   - 历史 `read`/`bash` 结果按 256 KiB 上限截断、命令按 64 KiB；早于 30 天的命令/结果/输出内容替换为 TTL 标记；
+   - 历史 `approval_required` / `approval_resolved` custom entry 从 JSONL 移除；
+   - **幂等**：条目已是 `redacted:true` / `ttl-expired` / 引用化形状（`edits[].oldTextSha256` 等）时跳过，不重复改写；未知 entry 与不可解析行原样保留（沿用现有 `scrubKnowledgeSessionText` 语义）；
+   - **时序/竞态**：启动后 8 秒空闲 `KnowledgeScrubber.sweep()`（`index.ts:277-283`）异步清扫；打开历史会话文件前（`ipc.ts` 的 `openOrCreateSession`/`readPiSessionEntries` 路径，现同步读约 `:3164-3183`）先 `await` 同一路径锁的清扫（不设额外超时；清扫失败立即记录 error-store/日志后继续读取，不抛错阻塞打开，并在下次启动重试）；清扫期间若文件被 Pi 追加修改，沿用 `assertUnchanged` 检测后最多 5 次重读重试，仍变化则跳过本次文件并保留错误记录，绝不覆盖新写入行；
+   - 清扫失败不阻塞打开会话，但该文件旧正文可能暂时保留（错误可见），下次启动重试。
+4. **旧数据兼容**：
+   - `settings.json` 中旧键 `approvalTimeoutMs`、`permissionModes.reviewer` 读取时忽略，不报错；下一次保存移除；`settings.ts` 删除 `resolveReviewerConfig`/reviewer 同步代码；
+   - profile `security/approval.yaml` 的 `autoApprove`、`highRiskDoubleConfirm`、`defaultPermissionMode`、`allowedPermissionModes`、`workspaceBoundary`、`mode` 退役：schema 读取时忽略并给默认值（不再校验未知旧字段为失败），新写配置模板只保留 `requireApproval`（方案甲，可空）与 `timeoutMs`；`tender-radar`/`contract-review`/`procurement-review` 的重复 `requireApproval` 条目在 P0b 清空，`bid-writing/security/approval.yaml:16-24` 的失实注释随 strict 退役重写；
+   - `chat_sessions.permission_mode` 列保留（数据库迁移兼容），查询值一律按 `ask` 语义处理，不再写 `setChatPermissionMode`；`ipc.ts` 的 `resolvePermissionMode` 调用（`ipc.ts:919-922,2755-2775`）改为常量 `ask`；
+   - `audit.db` 旧库首次打开自动迁移；旧归档库按上文只在 `archive()` 追加前补列、不改写旧行；查询兼容缺失列为 `undefined`；
+   - Pi 会话 JSONL 版本仍为 3，引用化后的 argument JSON 保持合法 JSON 对象且通过 P2 重开/投影/下一轮回归（§7 P2-A7）。
 
 ## 5. Pi 1.11.0 升级后可用的 hook（见 PR #166 正文）
 
@@ -293,6 +385,7 @@
 | `tool_call`（执行前，可 block/改 `event.input`） | **不用** | 权限决策只在 Main 决策引擎做，禁止在 Pi extension 形成第二道审批闸；修改输入会破坏真实 toolCall 参数与审计 `payloadHash` 的对应关系 |
 | `tool_result`（执行后可替换结果） | **不用** | 替换会改变模型可见结果；内容瘦身只在 `wrapSessionManagerPersistence` 写盘副本上做（§4.2），不截断模型本轮完整读取/执行结果 |
 | `tool_execution_end`（被拦截/中止/未知工具也触发） | **用（P2）** | 在 `packages/agent-host/src/pi-sdk-runtime.ts` 的扩展工厂注册：当调用结束且 `event.isError` 为真、且该调用未进入任何工具 `execute`（例如未知工具/被阻断）时，通过 RPC 通知 Main 写一条 `tool.local.unaccounted` 元数据审计（toolName/errorCode/sessionId，不含正文）。已知本地工具的错误继续走现有 `reportToolOutcome`（`tool-audit.ts`），不重复记账 |
+| `context` hook（发送 provider 前） | **用（P2）** | 对从 JSONL 重建的历史消息做只读规范化：确认被引用化的 `write`/`edit` toolCall arguments 为短占位并附加 `note: '正文已引用化，需要时请重新 read'`，不改权限、不改当轮工具结果；不伪造旧正文，保证续聊稳定（§4.2 恢复契约） |
 | `ToolDefinition.annotations`（`readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`） | **用（P2）** | 在 `coding-tools.ts`、`workspace-tools.ts`、`tool-registry.ts`、`memory-tools.ts` 为每个工具定义补充 annotations（read/ls/grep/find/memory_search：readOnly+tidempotent；write/edit/move：idempotent、非只读；delete/memory_forget：destructive；bash/外部写：destructive + openWorld）。仅作为工具元数据与契约测试锚点：Main 的 `action-normalizer.ts` 可信描述符仍是唯一决策来源，测试断言 annotations 与描述符不矛盾，防止未来新增工具漏标 |
 | `ToolDefinition.directCallError` | 不用 | 当前 loadout 外的直接调用由现有错误即可；不做提示工程扩展 |
 | `ctx.ui.confirm/select/input` 与 `blockedKind` | 不用 | utility 进程无 UI（`hasUI` 在无头运行不可用），且审批 UI 全部由 renderer 的 `ApprovalInbox` 承载；`blockedKind` 只服务终端 TUI 状态上报 |
@@ -305,18 +398,20 @@
 
 | 场景 | 行为 | 审计/UX |
 | --- | --- | --- |
-| 写盘临时文件创建/写入/fsync/rename 失败 | `workspace-executor.ts` 清理临时文件；原文件不变；返回 `IO_FAILED`；不留下半截文件 | 边界/审批动作写 `action.failed`；区内动作写 `tool.local.failed`；审批卡/工具结果给出可重试错误 |
+| 写盘临时文件创建/写入/fsync/rename 失败 | `workspace-executor.ts:297-338` 清理临时文件；原文件不变；返回 `IO_FAILED`；不留下半截文件 | 边界/审批动作写 `action.failed`；区内动作写 `tool.local.failed`；审批卡/工具结果给出可重试错误 |
 | 覆盖已有文件前备份失败 | 在 `rename` 前中止，返回 `BACKUP_FAILED`，目标文件保持原字节 | `action.failed`（含 path/rule），不执行替换；用户可重试或改用新文件名 |
+| `report.export` 保存对话框取消/目标为硬拒绝/高危确认取消 | 取消保存 → `EXPORT_PATH_CANCELED` 不执行；reparse/硬链接/根/`.sparkii` → `TARGET_DENIED` 不执行；高危路径 → 重新高危二次确认，取消/超时/拒绝 → 不执行 | `action.denied`（对应 ruleId/decision），不写文件；高危二次确认前 `<dataDir>` 等目标保持原字节 |
 | 放行路径的安全审计写入失败（外部写/高危/shell/审批动作） | **fail closed**：不执行，返回 `AUDIT_FAILED`（沿用 `runtime-action-router.ts:595-604` 语义） | 记录 logger error；不创建待执行动作 |
 | ask 或审批决定审计写入失败 | ask 不弹窗，直接返回 `AUDIT_FAILED` deny；审批决定写入失败视为审批失败，不执行 | 拒绝类审计写入失败只吞错并 logger，不影响「不执行」决定（沿用 `auditDenial` 语义） |
 | 区内/信任目录常规 CRUD 失败 | 无安全审计成功依赖；失败仍写 `action.failed`/`tool.local.failed`（best effort） | 工具返回真实错误；不影响审批引擎可用性 |
-| 审批超时 / 任务撤销 / 目标变化 | `ApprovalGate.expire` 按 profile timeout 置 `expired`；broker 返回拒绝；执行前 `revalidate` 发现 target/parent/payloadHash 变化返回 `TARGET_CHANGED`/`APPROVAL_INVALIDATED` | 写 `action.denied`（decision `expired`/`denied`，rule 对应）；UI 移除 pending 卡并提示超时/失效 |
+| 审批超时 / 任务撤销 / 目标变化 / CAS 绑定失败 | `ApprovalGate.expire` 按 profile timeout 置 `expired`；broker 返回拒绝；执行前 `revalidate` 发现 target/parent/payloadHash 变化返回 `TARGET_CHANGED`/`APPROVAL_INVALIDATED`；`updateApprovedPayload` CAS 失败返回 `APPROVAL_INVALIDATED` | 写 `action.denied`（decision `expired`/`denied`，rule 对应）；UI 移除 pending 卡并提示超时/失效 |
 | 高危确认被取消或窗口关闭 | 保持 pending 直到超时或拒绝；不自动放行；armed 状态随对话框关闭复位 | 不写 `action.approved`；超时写 `action.denied` |
 | 信任目录添加非法目标（根/主目录/高危目录/文件不存在） | IPC 返回结构化错误，不写 settings | 不写 `trust-dir.added`；设置页提示原因 |
 | 信任目录被删除/移动/变为 reparse | 每次动作重新 inspect canonical 路径；不再符合信任规则则回到外部/高危判定 | 外部写重新弹确认；高危命中仍强制二次确认 |
 | 会话目录不存在（Pi 1.8+ 首次写盘延迟建目录） | `wrapSessionManagerPersistence` 在 `_persist`/`_rewriteFile` 前 `mkdirSync(...recursive:true)`；失败抛出并记录 error-store | 不写未脱敏内容；用户看到会话保存失败错误 |
-| 会话文件被占用导致 scrub/迁移 rename 失败 | 沿用 `knowledge-scrub.ts:105-159` 的有限重试 + 就地重写 fallback；仍失败返回失败清单并写 error-store + 结构化日志；下次启动重试 | 不损坏 JSONL；读取投影过滤旧审批 entry，UI 不受影响 |
-| 序列化内容策略遇到未知 entry/工具参数形状 | 纯函数 fail-safe：只剥离可识别内容字段；无法计算哈希/识别时用 `{redacted:'serialize-error'}` 标记并写 error-store，**绝不**把原始 `content`/`edits` 落盘 | 不阻塞工具执行；错误可见 |
+| 会话文件被占用导致 scrub/迁移 rename 失败 | 沿用 `knowledge-scrub.ts:105-197` 的有限重试 + 就地重写 fallback；仍失败返回失败清单并写 error-store + 结构化日志；下次启动重试 | 不损坏 JSONL；读取投影过滤旧审批 entry，UI 不受影响 |
+| 历史会话迁移与 live Pi 写入竞态 | 清扫先获取路径锁；`assertUnchanged` 检测到文件变化最多重试 5 次；仍变化则跳过该文件并记录错误，不覆盖新追加行；打开会话前 await 清扫但失败不阻塞打开 | 错误可见；下次启动重试；已处理条目跳过不重复改写 |
+| 序列化内容策略遇到未知 entry/工具参数形状 | 纯函数 fail-safe：只剥离可识别内容字段；无法计算哈希/识别时用 `{redacted:'serialize-error'}` 标记并写 error-store，**绝不**把原始 `content`/`edits` 落盘；未知 entry/不可解析行原样保留 | 不阻塞工具执行；错误可见 |
 | 旧数据/旧配置/旧会话打开 | 按 §4.3 忽略退役字段、迁移 audit/JSONL、过滤旧审批 entry；迁移幂等，重复启动不重复改写 | 不崩溃；旧审计/历史会话仍可查看（旧审批条目不再显示为待审批） |
 
 ## 7. 分阶段实施切分与否定式验收
@@ -325,61 +420,81 @@
 
 | 阶段 | 范围 | 主要落点 |
 | --- | --- | --- |
-| **P0** | 信任边界落地、单一决策引擎、审批记忆、高危二次确认、其他智能体工作区提示、原子写+备份、shell 启用、UI 收敛、撤掉 permissionMode 与死配置、旧审批 entry 不再渲染 | `policy.ts`、`action-normalizer.ts`、新增 `high-risk.ts`、`shell-command-safety.ts`、`approval-memory.ts`；`runtime-action-router.ts`、`ipc.ts`、`coding-tools.ts`、`pi-runtime-tools.ts`、`memory/tools.ts`；`ApprovalInbox/ApprovalCard/HighRiskApprovalDialog/ApprovalDrawer`、`SettingsPermissionsPane`、`SettingsView`；`workspace-backup.ts`、`workspace-executor.ts`、`host-shell.ts`；删除旧 UI/Reviewer/模式选择器 |
-| **P1** | 审计分层：字段与迁移、无正文、区内 CRUD 零行、取消 allowed+executed 双行、tool.local 去日志镜像、导出按筛选、旧审计残留脱敏 | `packages/approval/src/audit.ts`、`gate.ts`、`apps/desktop/electron/main/security/tool-audit.ts`、`workspace-file-service.ts`、`runtime-action-router.ts`、`pipeline-principal.ts`、`ipc.ts`、`App.tsx`、`AuditView.tsx` |
-| **P2** | 会话 JSONL 瘦身与历史迁移：write/edit 引用化、read/bash TTL+上限、旧会话清扫、Pi 1.11 annotations 与 `tool_execution_end` 兜底审计 | 新增 `packages/agent-host/src/session-content-policy.ts`、`knowledge-redaction.ts`、`knowledge-scrub.ts`、`session-catalog.ts`、`pi-sdk-runtime.ts`、`coding-tools.ts`、`tool-registry.ts`、`memory-tools.ts`、`general/surface/index.tsx` |
+| **P0** | 信任边界落地、硬拒绝/高危拆分、本地守卫收口、单一决策引擎（本地+shell）、审批记忆、高危二次确认、其他智能体工作区提示、原子写+备份、shell 启用、UI 收敛、撤掉 permissionMode 与死配置、旧审批 entry 不再渲染、P0 即去 `proposal.created` payload 摘要 | `policy.ts`、`types.ts`、`action-normalizer.ts`、`windows-platform.ts`、`runtime.ts`、新增 `high-risk.ts`、`shell-command-safety.ts`、`approval-memory.ts`；`runtime-action-router.ts`、`workspace-executor.ts`、`document-access.ts`、`capability-gateway.ts`、`workspace-guard.ts`、`workspace-tools.ts`、`tool-registry.ts`、`coding-tools.ts`、`ipc.ts`、`gate.ts`（payloadSummary 脱正文）、`workspace-backup.ts`、`host-shell.ts`、`ApprovalInbox/ApprovalCard/HighRiskApprovalDialog/ApprovalDrawer`、`SettingsPermissionsPane`、`SettingsView`、`session-catalog.ts`、`normalize.ts`；删除旧 UI/Reviewer/模式选择器（含 `runtime.ts:399-416`、`ipc.ts:950-958`、`ipc.ts` 的 `resolvePermissionMode` 调用 `:919-922,2755-2775`） |
+| **P0b（独立新 spec，不在本 PR/P0 实施）** | 专用智能体与外部工具纳入统一权限框架：所有模型工具走单一决策引擎，移除 `pi-runtime-tools` 非 read 的 propose 旁路，`report.export` 保存路径二次授权，`connector-action-executor` 落地，profile `approval.yaml` 清理，workflow tool step 收口；原 requireApproval/外部工具统一与 report.export 的验收断言移入本阶段 | `pi-runtime-tools.ts:155-160`、`action-normalizer.ts`（资源/deferredTarget）、新增 `connector-action-executor.ts`、`ipc.ts`（decideApproval 去执行化、`report.export` CAS）、`memory/tools.ts`、`external-service.ts`、`tender-radar-local-tools.ts`、`workflow.ts:516-528`、各 profile `approval.yaml` |
+| **P1** | 审计分层：字段与迁移、无正文、区内 CRUD 零行、取消 allowed+executed 双行、tool.local 去日志镜像、导出按筛选、旧审计残留脱敏、审计事件矩阵落地 | `packages/approval/src/audit.ts`、`gate.ts`、`executor.ts`、`apps/desktop/electron/main/security/tool-audit.ts`、`workspace-file-service.ts`、`runtime-action-router.ts`、`pipeline-principal.ts`、`ipc.ts`、`App.tsx`、`AuditView.tsx` |
+| **P2** | 会话 JSONL 瘦身与历史迁移：write/edit 引用化、read/bash TTL+上限、旧会话清扫、Pi 1.11 annotations/`context`/`tool_execution_end` 兜底审计、恢复/投影/工具卡兼容 | 新增 `packages/agent-host/src/session-content-policy.ts`、`knowledge-redaction.ts`、`knowledge-scrub.ts`、`session-catalog.ts`、`pi-sdk-runtime.ts`、`coding-tools.ts`、`tool-registry.ts`、`memory-tools.ts`、`general/surface/index.tsx`、`packages/ui/src/patterns/ToolCard.tsx`、`pi-timeline.ts` |
 
 ### P0 否定式验收断言
 
 | 编号 | 否定式断言（必须成立） | 删掉它会退回什么行为 |
 | --- | --- | --- |
-| P0-A1 | 连续读取 10 个当前工作区内的 `read`/`ls`/`grep`/`find` 文件：**0 次 ask、0 次审批弹窗、0 次 `OUTSIDE_WORKSPACE` 拒绝** | 会退回当前 Main 先弹 `platform.capability-expansion`、本地守卫又拒 `OUTSIDE_WORKSPACE` 的白弹链路（`policy.ts:184-187`、`tool-registry.ts:120-154`） |
-| P0-A2 | 当前工作区内连续 10 次 `write`/`edit`/`delete`/`move`：**0 次 ask**，全部成功执行 | 会退回旧版本「写也弹」或 `edit` 触发额外 `read` 授权弹窗的历史行为（`coding-tools.ts:205-231`） |
-| P0-A3 | 读取 1 个工作区外普通文件：**0 次 ask、成功返回内容**（不弹窗、不被本地守卫拒绝） | 会退回当前「弹一次 → 批了仍 `OUTSIDE_WORKSPACE`」或永远拒绝的行为 |
-| P0-A4 | 写 1 个未授权普通外部目录：**恰好 1 次 App 内确认**，按钮为 `拒绝` / `仅本次` / `信任此目录`；选择 `仅本次` 后第 2 次写同一目录仍再弹 1 次确认 | 会退回 `workspace.write-outside` 硬拒绝（当前 `coding-tools.ts:110-168`）或每次都弹/永不再弹的失控行为 |
-| P0-A5 | 把普通外部目录加入信任目录后，对该目录连续 10 次读写 **0 次 ask**；在设置中撤销后下一次写 **重新弹 1 次确认** | 会退回无信任目录机制（每次全弹）或只增不减的永久放行（无法撤销） |
-| P0-A6 | 对高危目录（`<dataDir>`、`C:/Windows`、`~/.ssh`、`.bashrc`）各写 1 次：**每次都弹红色二次确认**，必须两次点击才批准；**不渲染**「本会话允许」「信任此目录」；批准后第 2 次仍再弹；尝试把高危目录加入信任目录被拒绝 | 会退回当前 `critical-target`/`trust-anchor` 硬拒绝（`policy.ts:155-168`），或退回一次点击放行/可加入信任目录/可本会话记忆的越权行为 |
-| P0-A7 | 写 1 次其他智能体工作区（`<Documents>/Sparkii/workspaces/<otherAgentId>/<key>`）：**按外部目录弹确认**，文案包含「可能影响」项目/智能体提示，可批准执行 | 会退回把它误判为当前工作区自动放行，或静默拒绝的行为 |
-| P0-A8 | 覆盖已有文件：先写入固定旧内容，再执行覆盖；成功后备份文件存在且旧内容可恢复；模拟 `rename`/临时文件失败时原文件字节完全不变 | 会退回直接截断覆盖/半写损坏、无备份的行为（当前 `atomicWrite` 无备份） |
-| P0-A9 | shell 可用：在宿主机可用时，执行白名单安全命令（如 `ls`、`git status`）**0 次 ask**；执行 `rm -rf src`、`git push` **弹确认（高危二次确认）**；执行 `rm -rf /` **硬拒绝**；env 中不可见 API key | 会退回当前 `shellExec` 恒返回「模型 Shell 已禁用」（`coding-tools.ts:170-175`），或退回所有命令无确认/无 Job Object 兜底的行为 |
-| P0-A10 | 会话 `permission_mode='auto_review'` 的旧数据启动后与 `ask` 行为一致；UI 无权限模式选择器；`sparkii:getPermissionModeState` / `sparkii:setChatPermissionMode` IPC handler 与 renderer 调用全部删除 | 会退回选择器仍显示（`standard-chat.tsx:938`）、模式只影响被禁用 shell 的假开关行为（`runtime-action-router.ts:553`） |
-| P0-A11 | 会话 JSONL 中含 `approval_required` / `approval_resolved` 的历史工具卡：**不再渲染为等待审批**，工具卡按真实结果/普通状态显示，不产生待审批计数 | 会退回 `approval-timeline.ts:12-85` 把历史残留绑定成 `awaitingApproval` 的假状态 |
-| P0-A12 | 对 `report.export` 与 `tender.*` 等模型外部写工具：统一经过 `evaluatePolicy`（同一 ask/deny/allow 规则）；模型工具不存在绕过 policy 的 `propose` 策略分支；`requireApproval` 对这些工具真实生效 | 会退回两套审批并存、`requireApproval`/边界对 connector 外部工具无效的现状（`pi-runtime-tools.ts:155-160`、`workflow.ts:76-135`） |
+| P0-A1 | 读取 1 个工作区外普通文件：**0 次 ask、成功返回内容**，且本地守卫**不报 `OUTSIDE_WORKSPACE`**（原区内 10 文件 0 ask 是已绿基线冒烟，不作为回归防线） | 会退回当前 Main 先弹 `platform.capability-expansion`、批准后本地 `workspace-guard.ts:243-338` 仍拒 `OUTSIDE_WORKSPACE` 的白弹链路 |
+| P0-A2 | 工作区内执行 1 次 `edit`：不再额外发一次 `read` 授权请求，**一次 edit 只产生 1 条 Main 决策**（原区内 CRUD 0 ask 作为基线冒烟保留） | 会退回 `coding-tools.ts:205-208` 每次 edit 先请求一次 `read` 授权，并重新暴露一次 edit 计入 4 条 action 审计的历史行为 |
+| P0-A3 | 写 1 个未授权普通外部目录：**恰好 1 次 App 内确认**，按钮为 `拒绝` / `仅本次` / `信任此目录`；选择 `仅本次` 后第 2 次写同一目录仍再弹 1 次确认；批准后才写出文件 | 会退回 `coding-tools.ts:110-168`/`workspace-tools.ts:53-76` 的本地 `OUTSIDE_WORKSPACE` 硬拒绝，或退回每次都弹/永不再弹的失控行为 |
+| P0-A4 | 把普通外部目录加入信任目录后，对该目录连续 10 次读写 **0 次 ask**；在设置中撤销后下一次写 **重新弹 1 次确认** | 会退回无信任目录机制（每次全弹）或只增不减的永久放行（无法撤销） |
+| P0-A5 | 对高危目录（`<dataDir>`、`C:/Windows`、`~/.ssh`、`.bashrc`）各写 1 次：**每次都弹红色二次确认**，必须两次点击才批准；**不渲染**「本会话允许」「信任此目录」；批准后第 2 次仍再弹；尝试把高危目录加入信任目录被拒绝 | 会退回当前 `policy.ts:148-165` 的 `critical`/`trustAnchor` 硬拒绝，或退回一次点击放行/可加入信任目录/可本会话记忆的越权行为 |
+| P0-A6 | 对 `<dataDir>/probe.txt` 发起写：批准前目标文件**不存在/未变化**；批准一次后文件内容正确落盘；第 2 次写同一路径**再次弹高危二次确认**（不因上次批准静默通过） | 会退回审批前即写盘、或一次批准永久放行 `<dataDir>` 的高危保护失效 |
+| P0-A7 | 硬链接凭据文件（`linkCount > 1` 的 `.ssh/id_rsa` 别名）与 `.sparkii/` 路径写：**硬拒绝、不弹确认、不执行**（即使该父目录在信任目录内） | 会退回把 trustAnchor/alias 当成高危 ask 后可批准，或把 `.sparkii` 当普通路径放行的安全退化 |
+| P0-A8 | 写 1 次其他智能体工作区（`<Documents>/Sparkii/workspaces/<otherAgentId>/<key>`）：**按外部目录弹确认**，文案包含「可能影响」项目/智能体提示，可批准执行 | 会退回把它误判为当前工作区自动放行，或静默拒绝的行为 |
+| P0-A9 | 覆盖已有文件：先写入固定旧内容，再执行覆盖；成功后备份文件存在且旧内容可恢复；模拟 `rename`/临时文件失败时原文件字节完全不变；审批卡展示旧文件预览 | 会退回直接截断覆盖/半写损坏、无备份/无预览的行为（当前 `atomicWrite` 无备份） |
+| P0-A10 | shell 可用：在宿主机可用时，执行白名单安全命令（如 `ls`、`git status --porcelain=v1`）**0 次 ask**；执行 `rm -rf src`、`git push` **弹确认（高危二次确认）**；执行 `rm -rf /` **硬拒绝**；env 中不可见 API key；`git log --output=x`、`find . -exec ...`、`grep -f ~/.ssh/id_rsa ...`、`ls --color` 等未知/恶意 flag **不得为 allow** | 会退回当前 `shellExec` 恒返回「模型 Shell 已禁用」（`coding-tools.ts:170-175`），或退回所有命令无确认/无 Job Object 兜底，或白名单过宽被 flag 绕过写文件/执行命令 |
+| P0-A11 | 会话 `permission_mode='auto_review'` 的旧数据启动后与 `ask` 行为一致；UI 无权限模式选择器；`sparkii:getPermissionModeState` / `sparkii:setChatPermissionMode` IPC handler 与 renderer 调用全部删除，`ipc.ts` 的 `resolvePermissionMode` 调用改为常量 `ask` | 会退回选择器仍显示（`standard-chat.tsx:938`）、模式只影响被禁用 shell 的假开关行为（`runtime-action-router.ts:553`）与 reviewer 残留路径 |
+| P0-A12 | 会话 JSONL 中含 `approval_required` / `approval_resolved` 的历史工具卡：**在所有 surface 的投影中均不再渲染为等待审批**（`session-catalog.ts` 与 `normalize.ts` 新增过滤 + 删除 `approval-timeline.ts`），工具卡按真实结果/普通状态显示，不产生待审批计数 | 会退回 `approval-timeline.ts:12-85` 把历史残留绑定成 `awaitingApproval` 的假状态，或只在 general surface 修复、其他 surface 仍泄漏旧状态 |
 | P0-A13 | 审批卡倒计时显示 profile `timeoutMs`（general 为 300s，而非 120s）；把 profile timeout 改为 60s 后卡片倒计时与实际过期一致 | 会退回 UI 硬编码 120000 与 profile 300000 不一致（`HighRiskApprovalDialog.tsx:12`、`ApprovalCenter.tsx:13`） |
 | P0-A14 | 审批卡/设置页不存在死配置入口：`autoApprove`、`highRiskDoubleConfirm`、`approvalTimeoutMs` 不再影响或显示；修改 `highRiskDoubleConfirm: false` 后高危仍二次确认 | 会退回解析保存却不生效的死字段（`profile-policy.ts:79-85`、`settings.ts:18`），或可关闭高危二次确认的漏洞 |
-| P0-A15 | 删除旧审批组件后全量构建/类型检查无引用：`ApprovalCenter.tsx`、`InlineApprovalCard.tsx`、`ApprovalDialog.tsx`、`PermissionModeSelect.tsx`、`approval-timeline.ts`、`shell-reviewer.ts` 不再被生产代码导入 | 会退回多套 UI/倒计时/Shell 判定（`ApprovalCard.tsx:17-20` vs `runtime-action-router.ts:235-238`）重复漂移 |
+| P0-A15 | 删除旧审批组件后全量构建/类型检查无引用：`ApprovalCenter.tsx`、`InlineApprovalCard.tsx`、`ApprovalDialog.tsx`、`PermissionModeSelect.tsx`、`approval-timeline.ts`、`shell-reviewer.ts`、`runtime.ts:399-416` reviewer 创建、`ipc.ts:950-958` 取消钩子不再被生产代码导入/调用 | 会退回多套 UI/倒计时/Shell 判定（`ApprovalCard.tsx:17-20` vs `runtime-action-router.ts:235-238`）重复漂移，或 reviewer 残留进程/取消路径 |
+| P0-A16 | 本地守卫收口：外部写/读请求能到达 Main 并按其返回 `canonicalPath` 执行；本地仅在 `.sparkii`/reparse/硬链接别名/非法目标时直接拒绝，不再以 `OUTSIDE_WORKSPACE` 抢先拒绝 | 会退回 `coding-tools.ts`/`workspace-tools.ts`/`tool-registry.ts` 仅按 workspace 根裁剪所有外部路径的旧守卫，P0-A1/A3/A8 失效 |
+
+### P0b 验收断言（独立新 spec 实施，本 spec 只定义合同）
+
+本表承接原 P0-A12（`requireApproval`/外部工具写入统一引擎生效）与 `report.export` 相关断言；这些断言依赖 P0b，不进入 P0 验收。
+
+| 编号 | 否定式断言（必须成立） | 删掉它会退回什么行为 |
+| --- | --- | --- |
+| P0b-A1 | `report.export` 无 `path` 参数可归一化（descriptor 无 `pathArgs`、`deferredTarget:'save-dialog'`）；批准后保存对话框选普通路径可执行且 CAS 绑定 canonical path；取消不执行；选 `<dataDir>`/`C:/Windows` **触发新的高危二次确认**（确认前不写、拒绝/取消不执行） | 会退回当前 `report.export` 因缺 path 抛 `INVALID_TARGET` 全量失效，或保存对话框直写任意路径绕过边界（`ipc.ts:4820-4931`、`report/index.ts:47-64`） |
+| P0b-A2 | 模型工具（`tender.*`、`personal.*`、`report.export`、`memory_forget` 等）全部经 `RuntimeActionRouter`/`evaluatePolicy`；`pi-runtime-tools.ts:155-160` 非 read 分支无 `propose` 调用；架构/静态测试锁定模型工具不存在绕过 `evaluatePolicy` 的 `propose` 分支；`memory_forget` 高危二次确认，`memory_remember/search` 平台可信 allow | 会退回两套审批并存、`requireApproval`/高危/记忆规则对 connector/外部工具全部失效的现状 |
+| P0b-A3 | `requireApproval` 方案甲可红：临时 profile `requireApproval:['read']` 时工作区内 `read` 为 ask，删除该条目后变为 allow；`externalToolDescriptors` 非 read 仍默认 `human_required` ask；生产 profile（tender-radar 的 8 项、contract-review/procurement-review 的 `report.export`）重复项已清空为 `[]` 且行为不变 | 会退回 `requireApproval` 被 `human_required` 抢先短路导致永远不可红的死配置，或配置里留下看似可配实际无效的重复项 |
+| P0b-A4 | tender-radar 迁移：读工具 0 ask 且 `sessionPromptGuard`/主体校验/`validateProposalTarget` 隐私隔离仍生效；`tender.generate_analysis` 高危二次确认；`tender.status` 等普通外部写弹一次且提供「本会话允许此工具」（无「信任此目录」）；`personal.*` 本地 agent-data 写有审计但无信任目录按钮；`bid.create_project` contextHandoff 不回退；`knowledge.fetch_document` 的 `rag-cache` 内部写保持 allow（0 ask） | 会退回外部写绕过引擎、tender 隐私保护被削弱、`personal.*` 误弹目录信任、或 knowledge 问答因 `<dataDir>` 高危每次弹窗的行为 |
+| P0b-A5 | workflow tool step（`workflow.ts:516-528`）走统一引擎而非直接 `broker.route(connectorWriteProposal)`；保留 `broker.route` 的仅 `workflow.approval` 与渲染层 `requestExportReport` 业务确认（测试可列出全部调用点） | 会退回业务工作流成为第二条策略旁路，模型/半模型写仍可绕过 `evaluatePolicy` |
+| P0b-A6 | `decideApproval` 只做 `gate.decide` 并返回结果，不再自行 `CapabilityGateway.issue`/`execute`；lease/执行只在执行器/路由获批后发生；`connector-action-executor` 复核 target/payloadHash/CAS | 会退回 ipc 直接发 lease/执行的旧路径，使 `connector-action-executor` 目标绑定与复核被绕过 |
 
 ### P1 否定式验收断言
 
 | 编号 | 否定式断言（必须成立） | 删掉它会退回什么行为 |
 | --- | --- | --- |
-| P1-A1 | 连续写 10 次当前工作区内文件后，`audit.db` 的 `audit` 表**新增 0 行**（既不新增 `action.allowed`，也不新增 `action.executed`），且任意一行 `payload_summary` 不含文件正文 | 会退回每个动作固定 `allowed` + `executed` 双行（`runtime-action-router.ts:595-647`）与区内 CRUD 刷库的 87% 噪声 |
-| P1-A2 | 1 次外部写被批准：审计事件序列为 `action.ask` + `action.approved`（至多 2 行），**没有**成功 `action.executed` 行；1 次外部写被拒绝：`action.ask` + `action.denied`（至多 2 行） | 会退回 ask + proposal.created/approved + allowed + executed 的 4~6 行重复记账 |
-| P1-A3 | 任意 `proposal.created` / `action.*` 审计行的 `payload_summary` **不含**命令文本、文件内容、导出参数或 payload JSON 片段（旧 `summarizePayload` 不再进入审计） | 会退回 `gate.ts:57-63` 把 proposal payload 前 512 字符写入审计库的正文泄漏 |
-| P1-A4 | 触发 1 次本地守卫拒绝：`audit.db` 新增 `tool.local.denied` 1 行，但 `logs/sparkii.log.jsonl` **不新增**对应镜像行 | 会退回 `tool-audit.ts:68-94` 的审计/日志双写与日志侧信息暴露 |
-| P1-A5 | 审计保留策略：主库超过 90 天或 50,000 行时搬到 `archive/audit-archive-YYYY-MM.db`，不静默删除主库历史；归档文件中的安全事件同样无正文 | 会退回无限增长或静默删除历史审计；也退回归档缺少无正文约束 |
+| P1-A1 | 通过模型工具连续写 10 次当前工作区内文件后，`audit.db` 的 `audit` 表**新增 0 行**（既不新增 `action.allowed`，也不新增 `action.executed`），且任意一行 `payload_summary` 不含文件正文；失败/拒绝才新增 `action.failed`/`action.denied`/`tool.local.*` | 会退回每个动作固定 `allowed` + `executed` 双行（`runtime-action-router.ts:595-647`）与区内 CRUD 刷库的 87% 噪声 |
+| P1-A1b | 通过渲染层 `workspaceFile` 通道（`workspace-file-service.ts`）成功读/写 10 次工作区内文件，`audit.db` **新增 0 行** allowed；拒绝/失败仍写 `workspace-file.*` denied/failed；与模型工具通道分开统计 | 会退回 `workspace-file-service.ts:247-256` 的 allowed 流水继续占库（与 P1-A1 模型工具口径混淆） |
+| P1-A2 | 1 次外部写正常批准并成功执行：**安全决策事件**（§4.1 矩阵中 `action.*` 等）为 `action.ask` + `action.approved`（至多 2 行），没有 `action.executed`，且 Gate/executor 不再为工具动作写 `proposal.*`；provenance 事件（`gateway.*`/`connector.*`/`tool.read`/`memory.*` 等）不计入这 2 行上限；1 次被拒为 `action.ask` + `action.denied`（至多 2 行安全决策事件） | 会退回 ask + proposal.created/approved + allowed + executed 的 4~6 行重复记账，或把 provenance 与决策事件混为一条硬上限导致业务日志被迫删除 |
+| P1-A3 | 任意 `proposal.created` / `action.*` 审计行的 `payload_summary` **不含**命令文本、文件内容、导出参数或 payload JSON 片段（P0 起 `gate.ts:63` 已改为 `toolName/target` 元数据，旧 `summarizePayload` 不再进入审计） | 会退回 `gate.ts:63` 把 proposal payload 前 512 字符写入审计库的正文泄漏（包括 P0→P1 窗口） |
+| P1-A4 | 触发 1 次本地守卫拒绝：`audit.db` 新增 `tool.local.denied` 1 行，但 `logs/sparkii.log.jsonl` **不新增**对应镜像行 | 会退回 `tool-audit.ts:88-106` 的审计/日志双写与日志侧信息暴露 |
+| P1-A5 | 审计保留策略：主库超过 90 天或 50,000 行时搬到 `archive/audit-archive-YYYY-MM.db`，不静默删除主库历史；新写入归档的安全事件无正文（旧归档历史行不重写，见 P1-A7） | 会退回无限增长主库或静默删除历史审计；也退回归档缺少无正文约束 |
 | P1-A6 | 审计页选择「智能体 A + 未执行」后点击导出：导出的 JSONL **只含满足当前筛选的行**，文件不含其他智能体/其他结果行，且不调用 `api.diagnostics()`、不夹带运行日志 | 会退回 `App.tsx:511-522` 忽略筛选参数拉全库 + logs 的 bug |
-| P1-A7 | 打开旧 `audit.db`/旧 `audit-archive-*.db`：迁移自动加 `risk`/`scope` 列（幂等，二次启动不重复），旧 `proposal.created` 的 `payload_summary` 被改写为 `legacy-proposal:<tool>:<hash>`，无正文片段；旧行仍可查询 | 会退回旧 payload 片段长期残留、旧库打开失败或重复迁移 |
+| P1-A7 | 打开旧主库 `audit.db`：迁移自动加 `risk`/`scope` 列（幂等，二次启动不重复），旧 `proposal.created` 行 `payload_summary` 被改写为 `legacy-proposal:<tool>:<row.id 前 16 位>`（旧行 `payload_hash` 为 NULL，不伪造 hash）；旧归档库无这两列时，`archive()` 打开旧月度库按序 `CREATE TABLE IF NOT EXISTS` → 幂等 `ALTER TABLE ADD COLUMN risk/scope` → 新 `INSERT_SQL`，之后追加新行不报 `no such column`，旧归档行保持原样不改写 | 会退回旧 payload 片段长期残留、旧库打开失败、重复迁移，或新 `INSERT_SQL` 写旧归档库直接 SQL 失败（`audit.ts:818-845`） |
+| P1-A8 | 事件矩阵落地：工具动作 `proposal.*` 不再由 Gate 写；`gateway.lease-issued`/`gateway.execution-blocked`/`connector.*`/`tool.read`/`memory.*` 均保留元数据且无正文（`tool.read` 的 ontology query 文本不再写入）；`execution.blocked` 仅用于拒绝/失败场景 | 会退回旧 `proposal.*` 空壳行、正文/query 泄漏，或保存 provenance 的同时无法满足决策事件计数口径 |
 
 ### P2 否定式验收断言
 
 | 编号 | 否定式断言（必须成立） | 删掉它会退回什么行为 |
 | --- | --- | --- |
 | P2-A1 | 执行 1 次 `write`（含长内容）与 1 次 `edit` 后，对应会话 JSONL 中**不存在** `content`/`edits` 的原文；只有 `path` + `sha256` + `bytes` + `lineCount`/行范围引用，且 hash 与执行时一致 | 会退回 `write.content` / `edit.edits` 全量写入 JSONL 的第二套内容副本（盘点 236 次 write、70 次 edit） |
-| P2-A2 | 执行返回超过 256 KiB 的 `read` 与超过 256 KiB 的 `bash` 输出：JSONL 中持久化的结果不超过 256 KiB，带 `truncated:true` 与 `totalBytes`/`sha256`；`bash` 命令超过 64 KiB 同样被截断并带哈希 | 会退回 `read` 775,590 字符 / `bash` 509,980 字符无上限撑大 JSONL 的行为 |
-| P2-A3 | 对 31 天前的会话执行清扫后，旧 `read` 结果与旧 `bash` 命令/输出正文被替换为 `ttl-expired` 标记（保留结构/hash/bytes）；30 天内的内容仍保留 | 会退回内容永久堆积、旧会话文件一直保留正文的行为 |
-| P2-A4 | 对含旧 `write/edit` 正文、旧 `read/bash`、旧 `approval_required/approval_resolved` 的历史 JSONL 执行迁移：旧正文被引用化/按 TTL 剥离、旧审批 custom entry 被移除；若文件被占用则返回失败清单写 error-store，不破坏原文件（原子重写/就地 fallback 生效），下次启动重试 | 会退回 35 MB 历史内容重复留存、旧审批残留永久污染会话，或迁移损坏会话文件 |
+| P2-A2 | 执行返回超过 256 KiB 的 `read` 与超过 256 KiB 的 `bash` 输出：JSONL 中持久化的结果不超过 256 KiB，带 `truncated:true` 与 `totalBytes`/`sha256`；`bash` 命令超过 64 KiB 同样被截断并带哈希；`bash` 命令/输出与 `read` 内容超过 30 天后均 TTL 化为 hash/bytes 标记 | 会退回 `read` 775,590 字符 / `bash` 509,980 字符无上限撑大 JSONL 的行为，或 bash 命令文本不受 TTL/上限约束导致内容/凭据长期留存 |
+| P2-A3 | 对 31 天前的会话执行清扫后，旧 `read` 结果与旧 `bash` 命令/输出正文被替换为 `ttl-expired` 标记（保留结构/hash/bytes）；30 天内的内容仍保留；已是引用化/TTL 化的条目不被重复改写 | 会退回内容永久堆积、旧会话文件一直保留正文，或每次启动重复重写 JSONL 的行为 |
+| P2-A4 | 对含旧 `write/edit` 正文、旧 `read/bash`、旧 `approval_required/approval_resolved` 的历史 JSONL 执行迁移：旧正文被引用化/按 TTL 剥离、旧审批 custom entry 被移除；未知 entry/不可解析行保留且不抛异常；文件被占用时返回失败清单写 error-store、不破坏原文件（原子重写/就地 fallback 生效），下次启动重试；打开会话前 await 路径锁但失败不阻塞打开、与 live Pi 写入竞态不覆盖新行 | 会退回 35 MB 历史内容重复留存、旧审批残留永久污染会话、迁移损坏会话文件或覆盖 Pi 新写入行 |
 | P2-A5 | `ToolDefinition.annotations` 与 `DEFAULT_TOOL_DESCRIPTORS`/`externalToolDescriptors` 一一对应且方向一致（只读工具 `readOnlyHint:true`，delete/memory_forget `destructiveHint:true`，外部写/openWorld 工具 `openWorldHint:true`）；Main 决策仍只读描述符，不因 annotations 改变决策 | 会退回新增工具漏标风险，或把提示性 annotations 误当权限决策依据的双重标准 |
 | P2-A6 | 未知/被阻断、未进入工具 `execute` 的调用触发 `tool_execution_end` 时：Main 收到并写入 1 条 `tool.local.unaccounted` 元数据审计；已知工具正常错误只写原有 `tool.local.failed`，不重复记 `unaccounted`；`tool_call`/`tool_result` 未注册为审批闸门 | 会退回被阻断/未知调用完全无审计的盲区，或退回在 Pi extension 里另起审批闸门的两套机制 |
+| P2-A7 | 重开含引用化 `write`/`edit` 的历史会话：构建消息投影/`session-catalog`/`pi-timeline`/`ToolCard` **不报错、不空白/坏 JSON**，工具卡显示引用摘要（path+hash+bytes/行范围+已引用化提示），发起下一轮对话 provider 请求不因历史参数缺 content/edits 失败；compaction/branch summary 输入看不到旧正文但生成不报错；`context` hook 对历史占位补 note 且不改变权限/当轮工具结果 | 会退回引用化后会话无法重开/续聊、工具卡空白、或 compaction/branch 崩溃；也会误以为恢复后的模型还保留旧正文 |
 
 ## 8. 明确不在本次范围（YAGNI）
 
 1. 不做任何代码、配置、测试或依赖变更；本 PR 只新增并评审本设计文档。
 2. 不引入新的 OS 沙箱（AppContainer/Docker/WSL/远程 VM），沿用宿主 Git Bash + Job Object 进程树兜底；不把宿主执行描述为操作系统沙箱。
 3. 不做云端审计上传、集中审计、跨设备信任目录同步或审计加密方案升级。
-4. 不做业务工作流人工步骤（`workflow.approval`）、tender-radar 渲染层 `ConfirmModal`、设置页 `window.confirm` 的交互重写；它们保持各自业务确认语义。
+4. 不做业务工作流人工步骤（`workflow.approval`）与渲染层 `requestExportReport`/tender-radar `ConfirmModal`/设置页 `window.confirm` 的交互重写；它们保持各自业务确认语义（workflow tool step 不属此例外，归 P0b）。
 5. 不启用 codemode/MCP/网络域扩展；不给通用智能体新增外部工具或网络白名单。
 6. 不重做 Pi 会话压缩（compaction）/分支摘要格式；不改会话 JSONL session version 3 结构；不做内容端到端加密。
-7. 不实现审计归档库浏览 UI、自由文本全文搜索、日期范围筛选或归档删除策略；本次只修「导出按当前筛选」并保留现有审计页 3 个筛选与分页。
-8. 不实现旧历史会话的逆向恢复工具（备份恢复只覆盖写操作 7 天备份，不恢复被 TTL 剥离的旧工具输出）。
+7. 不实现审计归档库浏览 UI、自由文本全文搜索、日期范围筛选或归档删除策略；当前代码也没有 archive 查询入口；本次只修「导出按当前筛选」并保留现有审计页 3 个筛选与分页。
+8. 不实现旧历史会话的逆向恢复工具（备份恢复只覆盖写操作 7 天备份，不恢复被 TTL 剥离的旧工具输出）；不新增会话导出入口。
 9. 不调整模型路由、供应商、更新通道或平台登录流程。
+10. 已知风险接受：归档库 `archive/audit-archive-YYYY-MM.db` 没有自动清理/上限策略，会随月度持续累积；本 spec 不做归档清理，后续如遇磁盘体量问题单独立项。
+11. 专用智能体与外部工具的逐 profile 迁移（含 `report.export` 保存路径二次授权、tender-radar 读/写、knowledge-qa 缓存）是 P0b 独立新 spec，不在本文档实施范围；本文档只固化其动作契约与迁移不变量。
