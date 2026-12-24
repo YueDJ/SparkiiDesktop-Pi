@@ -884,6 +884,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         setError('招标雷达尚未配置。请先在 设置 → 知识与数据 登录平台。');
         setModeLabel(null);
       }
+      // Sync/5xx failures must never wipe the currently displayed team rows back to manual-only
+      // (offline reads keep the local cache visible); manual rows still come from the local snapshot.
       setItems([...local.manual, ...previousTeam]);
       setHasMore(false);
     } finally { if (mounted.current && epoch === loadEpochRef.current) setLoading(false); }

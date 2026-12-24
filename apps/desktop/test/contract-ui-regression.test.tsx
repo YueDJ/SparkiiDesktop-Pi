@@ -143,6 +143,28 @@ describe('W6 否定断言与硬口径', () => {
     cleanup();
     clearSparkii();
 
+    const noTemplateCtx = await openResult({}, {}, {
+      templateCheck: {
+        template: null,
+        templateAccess: 'none',
+        comparisonEnabled: false,
+        status: 'skipped',
+        reason: 'no_template',
+        lockedClauseCount: 0,
+        fillableFieldCount: 0,
+        usesCurrentTemplate: { verdict: 'unknown', threshold: 0.6 },
+        locked: { total: 0, passed: 0, changed: 0, missing: 0 },
+        fillable: { total: 0, filled: 0, missing: 0 },
+      },
+    });
+    expect(screen.getByTestId('template-summary').getAttribute('data-template-state')).toBe('skipped');
+    expect(screen.getByTestId('template-status').textContent).toContain('未配置模板（模板检查已跳过）');
+    expect(screen.getByTestId('template-summary').textContent).not.toContain('模板检查未启用');
+    expect(screen.getByTestId('template-summary').textContent).not.toContain('通过');
+    noTemplateCtx.unmount();
+    cleanup();
+    clearSparkii();
+
     const disabledCtx = await openResult({}, {}, {
       templateCheck: {
         template: { templateId: 'tpl-x', documentName: '2026 版模板', version: '2026' },
@@ -184,6 +206,27 @@ describe('W6 否定断言与硬口径', () => {
     expect(screen.getByTestId('template-summary').textContent).not.toContain('通过');
     expect(invalidCtx.container.textContent).not.toContain('模板检查通过');
     invalidCtx.unmount();
+    cleanup();
+    clearSparkii();
+
+    // template_invalid 且 comparisonEnabled=false（templateAccess=none）不能被误判成「模板检查未启用」
+    const invalidDisabledCtx = await openResult({}, {}, {
+      templateCheck: {
+        template: null,
+        templateAccess: 'none',
+        comparisonEnabled: false,
+        status: 'skipped',
+        reason: 'template_invalid',
+        lockedClauseCount: 0,
+        fillableFieldCount: 0,
+        usesCurrentTemplate: { verdict: 'unknown', threshold: 0.6 },
+        locked: { total: 0, passed: 0, changed: 0, missing: 0 },
+        fillable: { total: 0, filled: 0, missing: 0 },
+      },
+    });
+    expect(screen.getByTestId('template-status').textContent).toContain('模板配置异常');
+    expect(screen.getByTestId('template-status').textContent).not.toContain('模板检查未启用');
+    invalidDisabledCtx.unmount();
     cleanup();
     clearSparkii();
 
@@ -532,6 +575,10 @@ describe('W6 否定断言与硬口径', () => {
     expect(humanizeExportError({ code: 'EXPORT_WORKSPACE_CHANGED' }).title).toContain('工作区已变更');
     expect(humanizeExportError({ code: 'EXPORT_WRITE_FAILED' }).title).toContain('写入文件失败');
     expect(humanizeExportError({ code: 'EXPORT_PATH_DENIED' }).title).toContain('保存位置不可用');
+    expect(humanizeExportError({ code: 'WORKSPACE_MISSING' }).title).toContain('工作区不存在');
+    expect(humanizeExportError({ code: 'WORKSPACE_MISSING' }).detail).toContain('重新发起审核');
+    expect(humanizeExportError({ code: 'WORKSPACE_MISSING' }).detail).toContain('output/contract-review/');
+    expect(humanizeExportError({ code: 'WORKSPACE_MISSING' }).detail).not.toContain('重新选择工作区');
     expect(humanizeExportError({ code: 'EXPORT_FILENAME_INVALID' }).title).toContain('文件名不合法');
   });
 

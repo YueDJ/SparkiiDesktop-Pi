@@ -1111,7 +1111,7 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
     const fixture = fixtureTransport({ listItems: [item], detailStatus: 404 });
     await mountSurface(fixture.transport, {
       overrides: {
-        'radar.lifecycle.removed.list': () => ({ items: [{ id: 'T-ACTIVE', reason: 'excluded', lastTitle: '排除商机', removedAt: Date.now(), acknowledged: true }] }),
+        'radar.lifecycle.removed.list': () => ({ items: [{ id: 'T-ACTIVE', reason: 'excluded', lastTitle: '排除商机', removedAt: Date.now(), acknowledged: false }] }),
         'radar.lifecycle.removed.record': () => ({ recorded: false, reason: 'excluded', existing: true }),
       },
     });
