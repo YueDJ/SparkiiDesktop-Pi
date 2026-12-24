@@ -111,6 +111,20 @@ describe('P1-2 lifecycle/deadline filtering (negative assertions)', () => {
       .toEqual(['T-boundary', 'T-from']);
   });
 
+  it('deadline half-open handles Z and non-+08 offsets by timestamp offset instead of comparing UTC date prefix', () => {
+    expect(deadlineWithinHalfOpen('2027-01-10T23:30:00Z', '2027-01-01', '2027-01-10')).toBe(true);
+    expect(deadlineWithinHalfOpen('2027-01-11T00:00:00Z', '2027-01-01', '2027-01-10')).toBe(false);
+    expect(deadlineWithinHalfOpen('2027-01-10T23:30:00-05:00', '2027-01-10', '2027-01-10')).toBe(true);
+    expect(deadlineWithinHalfOpen('2027-01-11T00:30:00-05:00', '2027-01-10', '2027-01-10')).toBe(false);
+    expect(deadlineWithinHalfOpen('2027-01-01T00:00:00-05:00', '2027-01-01', '2027-01-10')).toBe(true);
+    expect(deadlineWithinHalfOpen('2026-12-31T23:59:59-05:00', '2027-01-01', '2027-01-10')).toBe(false);
+    const rows = [
+      team('T-z-edge', { deadline: '2027-01-10T23:30:00Z' }),
+      team('T-z-next', { deadline: '2027-01-11T00:00:00Z' }),
+    ];
+    expect(filterOpportunities(rows, filters({ deadlineTo: '2027-01-10' })).map((row) => row.id)).toEqual(['T-z-edge']);
+  });
+
   it('buyer filter is a contains match and q remains local in cache mode', () => {
     const rows = [team('A', { buyer: '深圳市水务局' }), team('B', { buyer: '广州市水务局' })];
     expect(filterOpportunities(rows, filters({ buyer: '深圳' })).map((row) => row.id)).toEqual(['A']);
@@ -135,23 +149,30 @@ describe('P1-2 timeline new kinds, deleted annotation payload and unknown kind d
 
   it('keeps event ids unchanged and renders annotation deleted/edited, feedback, export, attachment, archive, release, shared', () => {
     const entries = buildChangeFeed(item, [
-      event({ id: 'annotation-del', kind: 'annotation', payload: { deleted: true }, edited: true }),
-      event({ id: 'annotation-edit', kind: 'annotation', actorName: '张三', edited: true }),
+      event({ id: 'annotation-del', kind: 'annotation', payload: { deleted: true, raw: 'RAW' }, actorName: '张三', detail: '已删批注正文', edited: true }),
+      event({ id: 'annotation-edit', kind: 'annotation', actorName: '张三', detail: '批注正文', edited: true }),
       event({ id: 'feedback-1', kind: 'feedback', payload: { verdict: 'worthwhile' } }),
       event({ id: 'export-1', kind: 'export' }),
       event({ id: 'attachment-1', kind: 'attachment', payload: { superseded: true } }),
-      event({ id: 'opportunity-archive-1', kind: 'archived', payload: { reason: 'manual' } }),
+      event({ id: 'opportunity-archive-1', kind: 'archived', payload: { reason: 'manual' }, actorName: '李工' }),
       event({ id: 'opportunity-restore-1', kind: 'restored', payload: { reason: 'deadline_passed' } }),
       event({ id: 'claim-release-1', kind: 'released' }),
       event({ id: 'audit-share-1', kind: 'shared' }),
     ]);
     const byId = new Map(entries.map((entry) => [entry.id, entry]));
     expect(byId.get('annotation-del')).toMatchObject({ title: '团队批注', tag: '已删除' });
-    expect(byId.get('annotation-edit')).toMatchObject({ title: '团队批注', tag: '已编辑', detail: '张三' });
+    expect(byId.get('annotation-del')?.detail).toContain('张三');
+    expect(byId.get('annotation-del')?.detail).toContain('已删批注正文');
+    expect(byId.get('annotation-del')?.detail).not.toContain('RAW');
+    expect(byId.get('annotation-edit')).toMatchObject({ title: '团队批注', tag: '已编辑' });
+    expect(byId.get('annotation-edit')?.detail).toContain('张三');
+    expect(byId.get('annotation-edit')?.detail).toContain('批注正文');
     expect(byId.get('feedback-1')).toMatchObject({ title: '详评反馈', detail: '值得' });
     expect(byId.get('export-1')).toMatchObject({ title: '导出简报' });
     expect(byId.get('attachment-1')).toMatchObject({ title: '附件更新', tag: '已替换' });
-    expect(byId.get('opportunity-archive-1')).toMatchObject({ title: '商机已归档', detail: '管理员归档' });
+    expect(byId.get('opportunity-archive-1')?.title).toBe('商机已归档');
+    expect(byId.get('opportunity-archive-1')?.detail).toContain('管理员归档');
+    expect(byId.get('opportunity-archive-1')?.detail).toContain('李工');
     expect(byId.get('opportunity-restore-1')).toMatchObject({ title: '商机已恢复', detail: '截止已过（自动归档）' });
     expect(byId.get('claim-release-1')).toMatchObject({ title: '已取消认领' });
     expect(byId.get('audit-share-1')).toMatchObject({ title: '商机已共享' });
@@ -164,9 +185,13 @@ describe('P1-2 timeline new kinds, deleted annotation payload and unknown kind d
 
   it('unknown timeline kinds degrade to a neutral event instead of disappearing', () => {
     const entries = buildChangeFeed(item, [
-      event({ id: 'future-1', kind: 'some_future_kind', title: '平台新事件', detail: '新细节' }),
+      event({ id: 'future-1', kind: 'some_future_kind', title: '平台新事件', detail: '新细节', actorName: '王五', payload: { raw: 'RAW_PAYLOAD' } }),
     ]);
     expect(entries).toHaveLength(1);
-    expect(entries[0]).toMatchObject({ id: 'future-1', title: '时间线事件', detail: '新细节' });
+    expect(entries[0]).toMatchObject({ id: 'future-1', title: '时间线事件' });
+    expect(entries[0]?.detail).toContain('王五');
+    expect(entries[0]?.detail).toContain('新细节');
+    expect(entries[0]?.detail).not.toContain('RAW_PAYLOAD');
+    expect(entries[0]?.detail).not.toContain('{');
   });
 });

@@ -82,6 +82,7 @@ export interface RadarCacheChangedEvent {
   revision?: number;
   detailRevision?: number | null;
   removedCount?: number;
+  removedReason?: string;
   deleted?: boolean;
   code?: string;
   current?: TenderConflictCurrent;
@@ -161,7 +162,7 @@ export interface RadarSyncOptions {
   capabilities?: {
     state: 'capability_unknown' | 'legacy' | 'ready';
     confirmed?: boolean;
-    enabled?: { delta?: boolean };
+    enabled?: { delta?: boolean; lifecycle?: boolean };
   };
 }
 
@@ -746,7 +747,7 @@ export class RadarLifecycleService {
       if (entry.reason === 'deleted' || entry.reason === 'excluded') {
         void this.scheduleAttachmentCleanup(accountKey, entry.id, entry.reason);
       }
-      this.emitCacheChanged({ reason: 'tender-removed', tenderId: entry.id, revision: entry.revision });
+      this.emitCacheChanged({ reason: 'tender-removed', tenderId: entry.id, revision: entry.revision, removedReason: entry.reason });
     }
     return changed;
   }
@@ -1191,7 +1192,7 @@ export class RadarLifecycleService {
           this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ? AND tender_id = ?').run(accountKey, entry.id);
           cleanupTenders.push(entry.id);
           removedApplied += 1;
-          events.push({ reason: 'tender-removed', tenderId: entry.id, revision: entry.revision });
+          events.push({ reason: 'tender-removed', tenderId: entry.id, revision: entry.revision, removedReason: reason });
           return;
         }
         if (reason === 'archived') {
@@ -1202,7 +1203,7 @@ export class RadarLifecycleService {
           }
           upsertRemovedStmt.run(accountKey, entry.id, 'archived', entry.revision, lastTitle, now);
           removedApplied += 1;
-          events.push({ reason: 'tender-removed', tenderId: entry.id, revision: entry.revision });
+          events.push({ reason: 'tender-removed', tenderId: entry.id, revision: entry.revision, removedReason: reason });
           return;
         }
         if (reason === 'unarchived') {
@@ -1339,7 +1340,7 @@ export class RadarLifecycleService {
     await this.performAttachmentCleanup(accountKey, tenderId, reason);
     this.emitCacheChanged({
       reason: opts.eventReason ?? 'tender-removed',
-      tenderId, revision: targetRevision, deleted: true,
+      tenderId, revision: targetRevision, deleted: true, removedReason: reason,
       ...(opts.code ? { code: opts.code } : {}),
       ...(opts.current ? { current: opts.current } : {}),
     });
@@ -1481,6 +1482,8 @@ export class RadarLifecycleService {
     // any active/archived/1 input is normalized so shared generation/read filters stay consistent.
     const archiveState = 'all';
     const includeReject = 0;
+    // lifecycle=false: omit archiveState/includeReject from the wire query (server default active).
+    const lifecycleWindow = caps?.enabled?.lifecycle !== false;
     if (!this.requestFn) {
       return { ok: false, status: 'unavailable', error: { code: 'SYNC_UNAVAILABLE', message: '同步通道不可用' } };
     }
@@ -1488,7 +1491,7 @@ export class RadarLifecycleService {
     const running = this.syncInflight.get(key);
     // B6/§3.2 single-flight: force only affects outer cooldown/throttle, never bypasses in-flight join.
     if (running) return running;
-    const task = this.runSync(accountKey, archiveState, includeReject, options.limit ?? 100);
+    const task = this.runSync(accountKey, archiveState, includeReject, options.limit ?? 100, lifecycleWindow);
     this.syncInflight.set(key, task);
     try {
       return await task;
@@ -1506,7 +1509,7 @@ export class RadarLifecycleService {
     return { ...(code ? { code } : {}), ...(original ? { originalCode: original } : {}), ...(message ? { message } : {}) };
   }
 
-  private async runSync(accountKey: string, archiveState: string, includeReject: number, limit: number): Promise<RadarSyncResult> {
+  private async runSync(accountKey: string, archiveState: string, includeReject: number, limit: number, lifecycleWindow = true): Promise<RadarSyncResult> {
     const requestFn = this.requestFn!;
     const safeLimit = Math.min(100, Math.max(1, Math.floor(limit)));
     const existing = this.getSyncState(accountKey, archiveState, includeReject);
@@ -1526,7 +1529,7 @@ export class RadarLifecycleService {
         this.recordSyncError(accountKey, 'MAX_PAGES_EXCEEDED', { archiveState, includeReject });
         return { ok: false, status: 'rebuilding', error: { code: 'MAX_PAGES_EXCEEDED', message: '同步分页超过上限' } };
       }
-      const query: Record<string, string | number> = { limit: safeLimit, archiveState, includeReject };
+      const query: Record<string, string | number> = { limit: safeLimit, ...(lifecycleWindow ? { archiveState, includeReject } : {}) };
       if (since) query.since = since;
       let result: RadarSyncHttpResult;
       try {
@@ -1597,7 +1600,12 @@ export class RadarLifecycleService {
         const status = result.status === 429 ? 'rate_limited' : result.status === 400 ? 'validation_error' : 'offline_stale';
         return { ok: false, status, error: { code, status: result.status, message: envelope.message ?? 'sync failed' } };
       }
-      const page = normalizeTenderDelta(result.data);
+      const rawPage = normalizeTenderDelta(result.data);
+      const page = lifecycleWindow ? rawPage : {
+        ...rawPage,
+        items: rawPage.items.filter((item) => item.archiveState !== 'archived'),
+        removed: rawPage.removed.filter((entry) => entry.reason !== 'archived' && entry.reason !== 'unarchived'),
+      };
       const applied = this.applyDeltaPage(accountKey, page, {
         full, archiveState, includeReject, hasMore: page.hasMore, syncToken: page.syncToken, nextCursor: page.nextCursor,
       });
@@ -1787,7 +1795,11 @@ export class RadarLifecycleService {
     }
     if (result.status === 404) {
       // Unified transactional delete + byte cleanup (B3). +1 blocks stale same-revision re-upsert.
-      await this.markTenderDeleted(accountKey, tenderId, 'deleted', row ? row.revision + 1 : undefined);
+      // Preserve an existing tombstone reason (excluded/unknown/etc.) so the detail offline panel can explain it.
+      const tombstone = this.getRemovedRaw(accountKey, tenderId);
+      const reason = tombstone?.reason ?? 'deleted';
+      const baseRevision = Math.max(row?.revision ?? 0, tombstone?.revision ?? 0);
+      await this.markTenderDeleted(accountKey, tenderId, reason, (row || tombstone) ? baseRevision + 1 : undefined);
       return { ok: false, status: 404, code: 'NOT_FOUND' };
     }
     if (result.status < 200 || result.status >= 300) {

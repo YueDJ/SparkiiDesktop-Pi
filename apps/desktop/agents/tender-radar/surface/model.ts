@@ -144,11 +144,40 @@ export function archiveRowCopy(item: Opportunity): { archived: boolean; reason?:
  * end boundary is the next day 00:00 exclusive (contract §2.8). We compare the
  * server-local date prefix (platform outputs RFC3339 with offset) without any UTC shift.
  */
+function addCalendarDay(date: string): string {
+  const [year, month, day] = date.split('-').map(Number);
+  const utc = new Date(Date.UTC(year!, month! - 1, day! + 1));
+  return `${utc.getUTCFullYear()}-${String(utc.getUTCMonth() + 1).padStart(2, '0')}-${String(utc.getUTCDate()).padStart(2, '0')}`;
+}
 export function deadlineWithinHalfOpen(deadline: string | undefined, from: string, to: string): boolean {
-  const date = typeof deadline === 'string' ? deadline.trim().slice(0, 10) : '';
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
-  if (from && date < from) return false;
-  if (to && date > to) return false;
+  const trimmed = typeof deadline === 'string' ? deadline.trim() : '';
+  const dateMatch = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
+  if (!dateMatch) return false;
+  const datePart = dateMatch[1]!;
+  const offsetMatch = /(Z|[+-]\d{2}:\d{2})$/.exec(trimmed);
+  const at = Date.parse(trimmed);
+  if (!Number.isFinite(at)) {
+    if (from && datePart < from) return false;
+    if (to && datePart > to) return false;
+    return true;
+  }
+  // Server outputs RFC3339 with its local offset; for Z/other offsets use the timestamp's own
+  // offset to build date boundaries instead of comparing a UTC date prefix against local dates.
+  const offset = offsetMatch?.[1] ?? (trimmed.includes('T') ? 'Z' : null);
+  if (!offset) {
+    if (from && datePart < from) return false;
+    if (to && datePart > to) return false;
+    return true;
+  }
+  if (from) {
+    const start = Date.parse(`${from}T00:00:00${offset}`);
+    if (Number.isFinite(start) && at < start) return false;
+  }
+  if (to) {
+    // deadlineTo=D means [., D+1 00:00) in the timestamp's server-local offset (to date inclusive).
+    const end = Date.parse(`${addCalendarDay(to)}T00:00:00${offset}`);
+    if (Number.isFinite(end) && at >= end) return false;
+  }
   return true;
 }
 
@@ -1301,7 +1330,15 @@ export function claimActorName(item: Opportunity, actor?: string, actorName?: st
   return { name: id };
 }
 
-/** 时间线 + 版本 → 人话。只丢“kind / 标题都不认识”的条目。 */
+function timelineActor(event: TenderTimelineItem): string | undefined {
+  const named = event.actorName?.trim();
+  if (named && !isOpaqueUserId(named)) return named;
+  const actor = event.actor?.trim();
+  if (actor && !isOpaqueUserId(actor)) return actor;
+  return undefined;
+}
+
+/** 时间线 + 版本 → 人话。未知 kind 保留中性事件，不丢整条。 */
 export function buildChangeFeed(item: Opportunity, timeline: TenderTimelineItem[]): ChangeEntry[] {
   if (isPrivate(item)) {
     return item.timeline.map((entry) => ({ id: entry.id, at: entry.at, title: entry.title, ...(entry.detail ? { detail: entry.detail } : {}) }));
@@ -1347,12 +1384,13 @@ export function buildChangeFeed(item: Opportunity, timeline: TenderTimelineItem[
       entries.push({ id: event.id, at: event.occurredAt, title: '相关动态', ...eventChange(event) });
     } else if (event.kind === 'annotation') {
       const deleted = event.payload?.deleted === true;
-      const actor = event.actorName?.trim();
+      const actor = timelineActor(event);
+      const change = eventChange(event);
+      const parts = [actor, change.detail, ...(change.details ?? [])].filter((part): part is string => Boolean(part && part.trim()));
       entries.push({
         id: event.id, at: event.occurredAt, title: '团队批注',
         ...(deleted ? { tag: '已删除' } : event.edited ? { tag: '已编辑' } : {}),
-        ...(actor && !isOpaqueUserId(actor) ? { detail: actor } : {}),
-        ...(!deleted && !actor ? eventChange(event) : {}),
+        ...(parts.length ? { detail: [...new Set(parts)].join(' · ') } : {}),
       });
     } else if (event.kind === 'feedback') {
       const verdict = typeof event.payload?.verdict === 'string' ? event.payload.verdict : event.detail;
@@ -1369,20 +1407,29 @@ export function buildChangeFeed(item: Opportunity, timeline: TenderTimelineItem[
       });
     } else if (event.kind === 'archived' || event.kind === 'restored') {
       const reason = typeof event.payload?.reason === 'string' ? event.payload.reason : undefined;
+      const actor = timelineActor(event);
+      const change = eventChange(event);
+      const reasonText = reason ? archiveReasonLabel(reason) : undefined;
+      const parts = [actor, reasonText ?? change.detail, ...(reasonText ? (change.details ?? []) : [])]
+        .filter((part): part is string => Boolean(part && part.trim()));
       entries.push({
         id: event.id, at: event.occurredAt,
         title: event.kind === 'archived' ? '商机已归档' : '商机已恢复',
-        ...(reason ? { detail: archiveReasonLabel(reason) } : eventChange(event)),
+        ...(parts.length ? { detail: [...new Set(parts)].join(' · ') } : {}),
       });
     } else if (event.kind === 'released') {
       entries.push({ id: event.id, at: event.occurredAt, title: '已取消认领', ...eventChange(event) });
     } else if (event.kind === 'shared') {
       entries.push({ id: event.id, at: event.occurredAt, title: '商机已共享', ...eventChange(event) });
     } else {
-      // Unknown server kinds stay visible as a neutral event instead of vanishing.
+      // Unknown server kinds stay visible as a neutral event instead of vanishing; keep actor/detail, never raw payload.
+      const actor = timelineActor(event);
+      const change = eventChange(event);
+      const detailText = change.detail ?? (change.details?.length ? change.details.join(' · ') : event.title);
+      const parts = [actor, detailText].filter((part): part is string => Boolean(part && part.trim()));
       entries.push({
         id: event.id, at: event.occurredAt, title: '时间线事件',
-        ...(event.detail?.trim() ? { detail: event.detail.trim() } : event.title ? { detail: event.title } : {}),
+        ...(parts.length ? { detail: [...new Set(parts)].join(' · ') } : {}),
       });
     }
   }

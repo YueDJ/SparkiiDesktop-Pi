@@ -31,26 +31,36 @@ export function money(value?: number): string {
 export function score(item: Opportunity) { const label = bandLabel(item.score?.band); return item.score ? <span className={`score-band ${item.score.band}`}><b>{item.score.total}</b>{label ? <small>{label}</small> : null}</span> : <span className="muted" data-testid="list-unscored">未评分</span>; }
 export function PrivacyBadge({ item }: { item: Opportunity }) { return isPrivate(item) ? <span className="badge purple"><Icon name="lock" size={10} />我的</span> : <span className="badge outline">团队</span>; }
 export function ArchivedBadge() { return <span className="badge outline archived-badge" data-testid="archived-badge">已归档</span>; }
-function TenderRow({ item, onOpen, measure, selected, imported, onOpenImported }: {
+function removedInPlaceLabel(reason: string): string {
+  if (reason === 'excluded') return '平台不可见 · 不可再操作';
+  if (reason === 'band_reject') return '已移出默认列表 · 不可再操作';
+  return '已删除 · 不可再操作';
+}
+function TenderRow({ item, onOpen, measure, selected, imported, onOpenImported, removedReason, lifecycleEnabled }: {
   item: Opportunity; onOpen(item: Opportunity): void; measure?: (node: HTMLTableRowElement | null) => void; selected?: boolean;
   imported?: ImportedRow | null; onOpenImported?(item: Opportunity, mark: ImportedRow): void;
+  removedReason?: string; lifecycleEnabled?: boolean;
 }) {
   const left = daysLeft(item.deadline);
-  const archive = archiveRowCopy(item);
+  const archive = lifecycleEnabled ? archiveRowCopy(item) : { archived: false };
+  const removedLabel = removedReason ? removedInPlaceLabel(removedReason) : null;
+  const open = () => { if (!removedReason) onOpen(item); };
   // Returning from the detail view should say which row was just read.
-  return <tr ref={measure} className={isPrivate(item) ? 'private-row' : archive.archived ? 'archived-row' : ''} aria-selected={selected ? 'true' : 'false'} onClick={() => onOpen(item)} tabIndex={0} onKeyDown={(event) => { if (isComposing(event.nativeEvent)) return; if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(item); } }}>
-    <td>{score(item)}</td><td><div className="opportunity-title" title={item.title}>{item.title}{archive.archived ? <> <ArchivedBadge /></> : null}</div><div className="opportunity-meta">{item.buyer || '待补充'}<span className="sep">·</span>{item.region}<PrivacyBadge item={item} />{archive.archived ? <span className="archived-meta" data-testid={`row-archive-meta-${item.id}`}><span className="sep">·</span>归档于 {archive.at} · {archive.reason}</span> : null}</div></td><td>{item.category}</td><td className="budget-col">{money(isPrivate(item) ? item.budget : item.budget?.amount)}</td><td><span className={left !== null && left <= 7 && left >= 0 ? 'urgent-text' : ''}>{item.deadline?.slice(5) ?? '待确认'}</span>{left !== null ? <small className="deadline-days">{left < 0 ? '已截止' : `${left} 天`}</small> : null}</td><td>{isPrivate(item) ? <><span className={`status-pill ${item.status === 'following' ? 'ok' : ''}`}>{statusNames[item.status ?? 'new']}</span><span className="badge purple" title="本地状态"><Icon name="lock" size={10} /></span></> : <span className={`status-pill ${item.followUp?.status === 'following' ? 'ok' : ''}`}>{statusNames[item.followUp?.status ?? 'new']}</span>}</td><td className="row-actions">{imported ? <button type="button" className="row-imported" data-testid={`row-imported-${item.id}`} title={imported.projectName ? `打开已导入的标书项目：${imported.projectName}` : '打开已导入的标书项目'} onClick={(event) => { event.stopPropagation(); onOpenImported?.(item, imported); }}>已导入标书 · 打开</button> : null}<button className="icon-btn" aria-label={`查看 ${item.title}`} onClick={(event) => { event.stopPropagation(); onOpen(item); }}><Icon name="arrow" /></button></td>
+  return <tr ref={measure} className={removedReason ? 'removed-inplace-row' : isPrivate(item) ? 'private-row' : archive.archived ? 'archived-row' : ''} aria-selected={selected ? 'true' : 'false'} aria-disabled={removedReason ? 'true' : undefined} onClick={open} tabIndex={removedReason ? -1 : 0} onKeyDown={(event) => { if (removedReason || isComposing(event.nativeEvent)) return; if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } }}>
+    <td>{score(item)}</td><td><div className="opportunity-title" title={item.title}>{item.title}{removedLabel ? <> <span className="badge outline removed-inplace-badge" data-testid={`removed-inplace-badge-${item.id}`}>{removedLabel}</span></> : archive.archived ? <> <ArchivedBadge /></> : null}</div><div className="opportunity-meta">{item.buyer || '待补充'}<span className="sep">·</span>{item.region}<PrivacyBadge item={item} />{archive.archived && !removedReason ? <span className="archived-meta" data-testid={`row-archive-meta-${item.id}`}><span className="sep">·</span>归档于 {archive.at} · {archive.reason}</span> : null}</div></td><td>{item.category}</td><td className="budget-col">{money(isPrivate(item) ? item.budget : item.budget?.amount)}</td><td><span className={left !== null && left <= 7 && left >= 0 ? 'urgent-text' : ''}>{item.deadline?.slice(5) ?? '待确认'}</span>{left !== null ? <small className="deadline-days">{left < 0 ? '已截止' : `${left} 天`}</small> : null}</td><td>{isPrivate(item) ? <><span className={`status-pill ${item.status === 'following' ? 'ok' : ''}`}>{statusNames[item.status ?? 'new']}</span><span className="badge purple" title="本地状态"><Icon name="lock" size={10} /></span></> : <span className={`status-pill ${item.followUp?.status === 'following' ? 'ok' : ''}`}>{statusNames[item.followUp?.status ?? 'new']}</span>}</td><td className="row-actions">{removedLabel ? <span className="muted" data-testid={`row-removed-${item.id}`}>{removedLabel}</span> : <>{imported ? <button type="button" className="row-imported" data-testid={`row-imported-${item.id}`} title={imported.projectName ? `打开已导入的标书项目：${imported.projectName}` : '打开已导入的标书项目'} onClick={(event) => { event.stopPropagation(); onOpenImported?.(item, imported); }}>已导入标书 · 打开</button> : null}<button className="icon-btn" aria-label={`查看 ${item.title}`} onClick={(event) => { event.stopPropagation(); open(); }}><Icon name="arrow" /></button></>}</td>
   </tr>;
 }
-function TenderRows({ items, onOpen, scrollTop, height, rowHeight, measure, selectedId, imported, onOpenImported }: {
+function TenderRows({ items, onOpen, scrollTop, height, rowHeight, measure, selectedId, imported, onOpenImported, removedInPlace, lifecycleEnabled }: {
   items: Opportunity[]; onOpen(item: Opportunity): void; scrollTop: number; height: number; rowHeight: number; measure?(node: HTMLTableRowElement | null): void; selectedId?: string | null;
   imported?: Record<string, ImportedRow>; onOpenImported?(item: Opportunity, mark: ImportedRow): void;
+  removedInPlace?: Record<string, string>; lifecycleEnabled?: boolean;
 }) {
   const markOf = (item: Opportunity) => imported?.[item.id] ?? null;
-  if (items.length <= 200) return <>{items.map((item, index) => <TenderRow key={item.id} item={item} onOpen={onOpen} measure={index === 0 ? measure : undefined} selected={item.id === selectedId} imported={markOf(item)} onOpenImported={onOpenImported} />)}</>;
+  const row = (item: Opportunity, index: number) => <TenderRow key={item.id} item={item} onOpen={onOpen} measure={index === 0 ? measure : undefined} selected={item.id === selectedId} imported={markOf(item)} onOpenImported={onOpenImported} removedReason={removedInPlace?.[item.id]} lifecycleEnabled={lifecycleEnabled} />;
+  if (items.length <= 200) return <>{items.map(row)}</>;
   const start = Math.max(0, Math.floor(scrollTop / rowHeight) - 5);
   const end = Math.min(items.length, Math.ceil((scrollTop + height) / rowHeight) + 5);
-  return <><tr aria-hidden="true"><td colSpan={7} style={{ height: start * rowHeight, padding: 0, border: 0 }} /></tr>{items.slice(start, end).map((item, index) => <TenderRow key={item.id} item={item} onOpen={onOpen} measure={index === 0 ? measure : undefined} selected={item.id === selectedId} imported={markOf(item)} onOpenImported={onOpenImported} />)}<tr aria-hidden="true"><td colSpan={7} style={{ height: (items.length - end) * rowHeight, padding: 0, border: 0 }} /></tr></>;
+  return <><tr aria-hidden="true"><td colSpan={7} style={{ height: start * rowHeight, padding: 0, border: 0 }} /></tr>{items.slice(start, end).map((item, index) => row(item, index))}<tr aria-hidden="true"><td colSpan={7} style={{ height: (items.length - end) * rowHeight, padding: 0, border: 0 }} /></tr></>;
 }
 
 function removedReasonLabel(reason: string): string {
@@ -75,7 +85,7 @@ function RemovedView({ rows, onBack }: { rows: RemovedRow[]; onBack(): void }) {
   </section>;
 }
 
-export function RadarList({ items, facets, counts, filters, setFilters, loading, loadingMore, hasMore, serverTotal, error, offline, onRefresh, onOpen, onManual, onLoadMore, onNotice, selectedId, imported, onOpenImported, lifecycleEnabled = false, serverSearch = false, searchError = null, onRetrySearch, onDismissSearchError, onClearSearch, onDismissError, loadMoreError = null, onDismissLoadMoreError, onRetryLoadMore, removed = [], onAcknowledgeRemoved }: {
+export function RadarList({ items, facets, counts, filters, setFilters, loading, loadingMore, hasMore, serverTotal, error, offline, onRefresh, onOpen, onManual, onLoadMore, onNotice, selectedId, imported, onOpenImported, lifecycleEnabled = false, serverSearch = false, searchError = null, onRetrySearch, onDismissSearchError, onClearSearch, onDismissError, loadMoreError = null, onDismissLoadMoreError, onRetryLoadMore, removed = [], onAcknowledgeRemoved, removedInPlace = {}, emptyAllowed = true }: {
   items: Opportunity[]; facets?: RadarFacets; counts?: RadarCounts; filters: Filters; setFilters(filters: Filters): void; loading: boolean;
   loadingMore?: boolean; hasMore?: boolean; serverTotal?: number; error: string | null; offline: boolean;
   onRefresh(): void; onOpen(item: Opportunity): void; onManual(): void; onLoadMore?(): void; onNotice?(text: string): void; selectedId?: string | null;
@@ -95,6 +105,9 @@ export function RadarList({ items, facets, counts, filters, setFilters, loading,
   onRetryLoadMore?(): void;
   removed?: RemovedRow[];
   onAcknowledgeRemoved?(): void;
+  removedInPlace?: Record<string, string>;
+  /** True only after a successful list/search response; failures must never render empty conclusions. */
+  emptyAllowed?: boolean;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   // 筛选项全部收进抽屉（用户拍的板）：列表上方只留搜索 + 范围 + 排序 + 一个「筛选 N」。
@@ -171,7 +184,8 @@ export function RadarList({ items, facets, counts, filters, setFilters, loading,
     : filters.lifecycle === 'all'
       ? '包含活跃与已归档；不含平台排除或已删除。'
       : null;
-  const emptyNoRows = items.length === 0 && !loading;
+  const errorActive = Boolean(error || searchError || loadMoreError);
+  const emptyNoRows = items.length === 0 && !loading && emptyAllowed && !errorActive;
   const archivedEmpty = emptyNoRows && lifecycleEnabled && filters.lifecycle === 'archived' && !serverSearch && activeFilters.length === 0;
   const searchedEmpty = emptyNoRows && serverSearch;
   const toolbar = <>
@@ -198,36 +212,38 @@ export function RadarList({ items, facets, counts, filters, setFilters, loading,
   return <div className="radar-list-view">
     <div className="radar-heading"><div><h1>招标雷达</h1></div><div className="heading-actions"><button className="btn" onClick={onRefresh} disabled={loading}><Icon name="refresh" />刷新</button><button className="btn primary" onClick={onManual}><Icon name="plus" />手动添加商机</button></div></div>
     {offline ? <div className="state-banner offline" role="status"><Icon name="alert" />{items.some((item) => !isPrivate(item)) ? '当前离线，显示最近可用的团队数据' : '当前离线，仅显示本机商机'}</div> : null}
-    {error && dismissedError !== error ? <DecisionCard
-      title="加载失败"
-      detail={error}
-      tone="error"
-      testId="radar-list-error"
-      actions={<>
-        <button type="button" className="btn small primary" onClick={onRefresh}>重试</button>
-        <button type="button" className="btn small" data-testid="radar-list-error-close" onClick={() => { setDismissedError(error); onDismissError?.(); }}>关闭</button>
-      </>}
-    /> : null}
-    {searchError ? <DecisionCard
-      title="搜索失败"
-      detail={searchError}
-      tone="error"
-      testId="radar-search-error"
-      actions={<>
-        <button type="button" className="btn small primary" onClick={() => onRetrySearch?.()}>重试</button>
-        <button type="button" className="btn small" data-testid="radar-search-error-close" onClick={() => onDismissSearchError?.()}>关闭</button>
-      </>}
-    /> : null}
-    {loadMoreError ? <DecisionCard
-      title="加载更多失败"
-      detail={loadMoreError}
-      tone="error"
-      testId="radar-load-more-error"
-      actions={<>
-        <button type="button" className="btn small primary" onClick={() => onRetryLoadMore?.()}>重试</button>
-        <button type="button" className="btn small" data-testid="radar-load-more-error-close" onClick={() => onDismissLoadMoreError?.()}>关闭</button>
-      </>}
-    /> : null}
+    <div className="radar-error-slot" data-testid="radar-error-slot">
+      {error && dismissedError !== error ? <DecisionCard
+        title="加载失败"
+        detail={error}
+        tone="error"
+        testId="radar-list-error"
+        actions={<>
+          <button type="button" className="btn small primary" onClick={onRefresh}>重试</button>
+          <button type="button" className="btn small" data-testid="radar-list-error-close" onClick={() => { setDismissedError(error); onDismissError?.(); }}>关闭</button>
+        </>}
+      /> : null}
+      {searchError ? <DecisionCard
+        title="搜索失败"
+        detail={searchError}
+        tone="error"
+        testId="radar-search-error"
+        actions={<>
+          <button type="button" className="btn small primary" onClick={() => onRetrySearch?.()}>重试</button>
+          <button type="button" className="btn small" data-testid="radar-search-error-close" onClick={() => onDismissSearchError?.()}>关闭</button>
+        </>}
+      /> : null}
+      {loadMoreError ? <DecisionCard
+        title="加载更多失败"
+        detail={loadMoreError}
+        tone="error"
+        testId="radar-load-more-error"
+        actions={<>
+          <button type="button" className="btn small primary" onClick={() => onRetryLoadMore?.()}>重试</button>
+          <button type="button" className="btn small" data-testid="radar-load-more-error-close" onClick={() => onDismissLoadMoreError?.()}>关闭</button>
+        </>}
+      /> : null}
+    </div>
     {unacknowledgedRemoved.length > 0 && !removedBarClosed ? <div className="removed-bar" data-testid="removed-bar" role="status">
       <span>有 {unacknowledgedRemoved.length} 条商机已删除或不可见</span>
       <button type="button" className="btn small" data-testid="removed-view-open" onClick={() => setShowRemoved(true)}>查看</button>
@@ -295,7 +311,7 @@ export function RadarList({ items, facets, counts, filters, setFilters, loading,
           </div>
         </>
       ) : null}
-      {loading ? <div className="empty-state" role="status"><span className="spinner" />{serverSearch ? '正在搜索…' : '正在加载商机…'}</div> : items.length === 0 ? (searchedEmpty ? <div className="empty-state" data-testid="search-empty">
+      {loading ? <div className="empty-state" role="status"><span className="spinner" />{serverSearch ? '正在搜索…' : '正在加载商机…'}</div> : items.length === 0 ? (!emptyAllowed || errorActive ? <div className="empty-state list-empty-suppressed" data-testid="list-empty-suppressed" /> : searchedEmpty ? <div className="empty-state" data-testid="search-empty">
         <span className="empty-icon"><Icon name="radar" size={24} /></span>
         <h3>{filters.q.trim() ? `没有匹配“${filters.q.trim()}”的商机` : '没有匹配的商机'}</h3>
         <p className="empty-hint">可清除搜索或调整采购人/截止日期。</p>
@@ -319,7 +335,7 @@ export function RadarList({ items, facets, counts, filters, setFilters, loading,
         const el = event.currentTarget;
         setScrollTop(el.scrollTop);
         if (hasMore && onLoadMore && !loadingMore && el.scrollHeight - el.scrollTop - el.clientHeight < 240) onLoadMore();
-      }}><table className="tender-table"><thead><tr><th>匹配度</th><th>商机</th><th>品类</th><th className="budget-col">预算</th><th>截止</th><th>状态</th><th aria-label="操作" /></tr></thead><tbody><TenderRows items={items} onOpen={onOpen} scrollTop={scrollTop} height={tableHeight} rowHeight={rowHeight} measure={measureRow} selectedId={selectedId} imported={imported} onOpenImported={onOpenImported} /></tbody></table></div>}
+      }}><table className="tender-table"><thead><tr><th>匹配度</th><th>商机</th><th>品类</th><th className="budget-col">预算</th><th>截止</th><th>状态</th><th aria-label="操作" /></tr></thead><tbody><TenderRows items={items} onOpen={onOpen} scrollTop={scrollTop} height={tableHeight} rowHeight={rowHeight} measure={measureRow} selectedId={selectedId} imported={imported} onOpenImported={onOpenImported} removedInPlace={removedInPlace} lifecycleEnabled={lifecycleEnabled} /></tbody></table></div>}
       {!loading && items.length > 0 ? <div className="list-foot">
         <span className="muted">{serverSearch ? `已加载 ${items.length} 条` : hasMore ? `已加载 ${items.length}${typeof serverTotal === 'number' ? ` / ${serverTotal}` : ''} 条 · 继续滚动加载` : `共 ${items.length} 条`}</span>
         {hasMore && onLoadMore ? <button className="btn small" disabled={loadingMore} onClick={onLoadMore}>{loadingMore ? '加载中…' : '加载更多'}</button> : null}

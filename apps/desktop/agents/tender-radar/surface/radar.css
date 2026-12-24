@@ -970,3 +970,12 @@ input[type=checkbox] { accent-color:var(--accent); }
 .change-tag { margin-left:6px; vertical-align:middle; }
 .removed-detail { display:flex; flex-direction:column; gap:8px; padding:16px; border:1px solid var(--border); border-radius:var(--r-card); background:var(--surface); font-size:var(--fs-sm); }
 .list-card > .ui-fb.bw-decision-card { margin:8px 14px; }
+
+/* P1-2 review fixes: fixed error slots (no vertical shift), removed in-place row. */
+.radar-error-slot { height:72px; overflow:auto; margin-bottom:8px; }
+.detail-error-slot { height:72px; overflow:auto; margin-bottom:8px; }
+.list-empty-suppressed { visibility:hidden; height:0; min-height:0; padding:0; margin:0; overflow:hidden; }
+.removed-inplace-row { opacity:.72; cursor:not-allowed !important; }
+.removed-inplace-row td { cursor:not-allowed; }
+.removed-inplace-badge { margin-left:6px; vertical-align:middle; }
+.removed-detail-actions { display:flex; gap:8px; margin-top:8px; }

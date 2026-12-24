@@ -402,7 +402,7 @@ function AttachmentRow({ label, name, size, meta, kind, local, reading, highligh
     </div>
   </div>;
 }
-export function RadarDetail({ item, items, notes, analysis, progress, task, generating, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail, onRetryHydrate, bidSlot, quota, bidImported, attachmentWarning, attachmentCacheRevision, onDismissAttachmentWarning, detailFailure }: {
+export function RadarDetail({ item, items, notes, analysis, progress, task, generating, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail, onRetryHydrate, bidSlot, quota, bidImported, attachmentWarning, attachmentCacheRevision, onDismissAttachmentWarning, detailFailure, removedReason, lifecycleEnabled = true, localProjectAvailable, onOpenLocalProject }: {
   item: Opportunity; items: Opportunity[]; notes: PersonalNote[]; analysis: Analysis | null; progress: AnalysisProgress | null;
   /** Store-driven task view (hydrating/reconnecting/terminal). `progress` stays for legacy callers/tests. */
   task?: AnalysisTaskView | null;
@@ -434,6 +434,12 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   onDismissAttachmentWarning?(): void;
   /** Last detail GET failure classification; 404/TENDER_DELETED renders the removed panel without retry. */
   detailFailure?: { code?: string; status?: number } | null;
+  /** Tombstone reason from main (deleted/excluded/unknown) for the offline panel copy. */
+  removedReason?: string | null;
+  /** lifecycle=false hides archive badges/read-only state (bit-wise gate). */
+  lifecycleEnabled?: boolean;
+  localProjectAvailable?: boolean;
+  onOpenLocalProject?: () => void;
 }) {
   const [tab, setTab] = useState<DetailTab>('team');
   const [document, setDocument] = useState<TenderDocument | null>(null);
@@ -672,9 +678,15 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   const summaryActive = !privateItem && (item.analysisSummary?.status === 'queued' || item.analysisSummary?.status === 'running');
 
   const attachments = privateItem ? item.attachments : teamAttachments(item);
-  const archivedItem = !privateItem && item.archiveState === 'archived';
+  const archivedItem = lifecycleEnabled && !privateItem && item.archiveState === 'archived';
   const detailRemoved = !privateItem && Boolean(detailFailure
     && (detailFailure.code === 'NOT_FOUND' || detailFailure.code === 'TENDER_DELETED' || detailFailure.status === 404));
+  const removedKind = removedReason === 'deleted' || removedReason === 'excluded' ? removedReason : 'unknown';
+  const removedCopy = removedKind === 'deleted'
+    ? { body: '这条商机已从平台删除，无法继续查看或操作。已导入的标书项目仍可在本机打开。' }
+    : removedKind === 'excluded'
+      ? { body: '平台已将这条商机排除，不再对桌面可见。' }
+      : { body: '平台已不提供这条商机（已删除或不可见）。' };
   const currentAttachmentVersion = !privateItem && typeof item.attachmentsVersion === 'number' && Number.isFinite(item.attachmentsVersion)
     ? item.attachmentsVersion : -1;
   const listedAttachmentIds = new Set(attachments.map((entry) => entry.id));
@@ -734,8 +746,12 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   if (detailRemoved) return <div className="detail-view">
     <article className="report-pane"><div className="report-wrap">
       <header className="detail-header"><div className="detail-title-row"><h1>内容已下线</h1></div></header>
-      <section className="removed-detail" data-testid="removed-detail" role="status">
-        <p>平台已不提供这条商机（已删除或不可见）。</p>
+      <div className="detail-error-slot" data-testid="detail-error-slot">{error ? <Failure error={error} onClose={() => onError(null)} /> : null}</div>
+      <section className="removed-detail" data-testid="removed-detail" data-removed-reason={removedKind} role="status">
+        <p>{removedCopy.body}</p>
+        {localProjectAvailable && onOpenLocalProject ? <div className="removed-detail-actions">
+          <button type="button" className="btn primary small" data-testid="removed-open-local-project" onClick={onOpenLocalProject}>打开标书项目（本机）</button>
+        </div> : null}
         <p className="muted">已导入的标书项目仍可在本机打开。</p>
       </section>
     </div></article>
@@ -752,7 +768,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
         <b>已归档 · {formatArchiveDateTime(item.archivedAt)} · {archiveReasonLabel(item.archiveReason)}</b>
         <span>仍可查看详情、原文、附件与时间线；可回填中标结果、追加批注、提交反馈和导出；不能认领、推进状态或生成新详评。</span>
       </div> : null}
-      {error ? <Failure error={error} onClose={() => onError(null)} /> : null}
+      <div className="detail-error-slot" data-testid="detail-error-slot">{error ? <Failure error={error} onClose={() => onError(null)} /> : null}</div>
       <FactStrip cells={strip} item={item} score={item.score ? { total: item.score.total, band: item.score.band } : undefined} />
       <div className="decision-body">
         <div className="decision-main">

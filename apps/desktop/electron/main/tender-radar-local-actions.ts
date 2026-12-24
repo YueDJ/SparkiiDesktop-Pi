@@ -260,7 +260,7 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
       }
       return fail('LOCAL_ACTION_NOT_FOUND', 'unknown attachment action');
     }
-    if (action === 'radar.lifecycle.snapshot' || action === 'radar.lifecycle.tender.get' || action === 'radar.lifecycle.tender.detail' || action === 'radar.lifecycle.sync' || action === 'radar.lifecycle.sync.status' || action === 'radar.lifecycle.removed.acknowledge' || action === 'radar.capabilities.get' || action === 'radar.capabilities.probe') {
+    if (action === 'radar.lifecycle.snapshot' || action === 'radar.lifecycle.tender.get' || action === 'radar.lifecycle.tender.detail' || action === 'radar.lifecycle.sync' || action === 'radar.lifecycle.sync.status' || action === 'radar.lifecycle.removed.acknowledge' || action === 'radar.lifecycle.removed.get' || action === 'radar.lifecycle.read.cleanup' || action === 'radar.capabilities.get' || action === 'radar.capabilities.probe') {
       if (action === 'radar.capabilities.get') {
         const snapshot = rt.radarCapabilities?.snapshot(resolution.state === 'confirmed' ? resolution.accountKey : undefined)
           ?? { state: 'capability_unknown', legacy: false, enabled: { lifecycle: false, delta: false, annotations: false, writeIdempotency: false }, confirmed: false };
@@ -332,6 +332,35 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
         if (id !== undefined && !safeLocalId(id)) return fail('INVALID_ARGS', 'invalid removed id');
         const updated = rt.radarLifecycle.acknowledgeRemoved(accountKey, id);
         return { ok: true, data: { updated } };
+      }
+      if (action === 'radar.lifecycle.removed.get') {
+        if (!safeLocalId(args.id)) return fail('INVALID_ARGS', 'invalid removed id');
+        const removed = rt.radarLifecycle.getRemoved(accountKey, String(args.id));
+        return { ok: true, data: { removed: removed ? publicTenderRow(removed) : null } };
+      }
+      if (action === 'radar.lifecycle.read.cleanup') {
+        const rawCode = typeof args.code === 'string' ? args.code : '';
+        const code = rawCode.includes('ACCESS_DISABLED') ? 'ACCESS_DISABLED' : rawCode === 'FORBIDDEN' ? 'FORBIDDEN' : rawCode;
+        if (code === 'FORBIDDEN' || code === 'ACCESS_DISABLED') {
+          if (rt.radarSyncCoordinator) await rt.radarSyncCoordinator.handleReadForbidden(accountKey, code);
+          else {
+            rt.radarLifecycle.ensureMetadataCleared(accountKey, code);
+            await rt.radarLifecycle.cleanupAccountAttachments(accountKey, 'forbidden');
+          }
+          return { ok: true, data: { kind: 'forbidden', code } };
+        }
+        if (code === 'NOT_FOUND' || code === 'TENDER_DELETED') {
+          const id = args.tenderId;
+          if (!safeLocalId(id)) return fail('INVALID_ARGS', 'invalid tender id');
+          const existing = rt.radarLifecycle.getRemoved(accountKey, String(id));
+          const reason = existing?.reason ?? 'deleted';
+          const row = rt.radarLifecycle.getTender(accountKey, String(id));
+          const revision = (row || existing) ? Math.max(row?.revision ?? 0, existing?.revision ?? 0) + 1 : undefined;
+          await rt.radarLifecycle.markTenderDeleted(accountKey, String(id), reason, revision);
+          const removed = rt.radarLifecycle.getRemoved(accountKey, String(id));
+          return { ok: true, data: { kind: 'removed', ...(removed ? { removed: publicTenderRow(removed) } : {}) } };
+        }
+        return { ok: true, data: { kind: 'ignored', code } };
       }
       const archiveState = args.archiveState === 'active' || args.archiveState === 'archived' ? args.archiveState : 'all';
       const rows = rt.radarLifecycle.listTenders(accountKey, { archiveState }).map(publicTenderRow);

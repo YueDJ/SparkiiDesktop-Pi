@@ -4,7 +4,7 @@ import { useAgentSession } from '../../../src/surface/use-agent-session.js';
 import { useSessionApprovals } from '../../../src/trust/ApprovalInbox.js';
 import { ApprovalCard } from '../../../src/trust/ApprovalCard.js';
 import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
-import { TenderRadarError, formatIfMatch } from '@sparkii/connectors/src/tender-radar/index.js';
+import { TenderRadarError, formatIfMatch, normalizeTender } from '@sparkii/connectors/src/tender-radar/index.js';
 import type { Analysis, AnalysisStatus, NewsItem, Tender, TenderConflictCurrent, TenderWriteLifecycle, Usage } from '@sparkii/connectors';
 import { Icon } from './components/icons.js';
 import { RadarList, type RadarCounts, type RadarFacets } from './components/radar-list.js';
@@ -34,7 +34,7 @@ import {
   isPrivate, localExport, parseAnnouncementLocally, partialNotice, quotaFailureCopy, quotaScopeNote, quotaWarning, redactContactData, safeFilename, scoreLocally, summarizeFilters, teamAttachments, usageForbidden,
   writeConfirmCopy,
   type ContextMode, type DailyQuotaAccess, type Filters, type LocalAttachment, type LocalFollowUpStatus, type Opportunity, type PersonalNote, type PrivacyFlags,
-  type PrivateOpportunity, type RemovedRow,
+  type LifecycleFilter, type PrivateOpportunity, type RemovedRow,
 } from './model.js';
 import { privacyTransition } from './privacy-session.js';
 import { createSendGuard } from './send-guard.js';
@@ -92,6 +92,19 @@ function newIdempotencyKey(): string {
 }
 interface RadarCapabilityState { ready: boolean; lifecycle: boolean; delta: boolean }
 const NO_RADAR_CAPABILITIES: RadarCapabilityState = { ready: false, lifecycle: false, delta: false };
+function removedRowFrom(raw: unknown): RemovedRow | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const row = raw as Record<string, unknown>;
+  if (typeof row.id !== 'string' || !row.id || typeof row.reason !== 'string' || !row.reason) return undefined;
+  return {
+    id: row.id,
+    reason: row.reason,
+    revision: typeof row.revision === 'number' && Number.isFinite(row.revision) ? row.revision : 0,
+    lastTitle: typeof row.lastTitle === 'string' ? row.lastTitle : null,
+    removedAt: typeof row.removedAt === 'number' && Number.isFinite(row.removedAt) ? row.removedAt : Date.now(),
+    acknowledged: row.acknowledged === 1 ? 1 : 0,
+  };
+}
 function parseCapabilitySnapshot(data: unknown): RadarCapabilityState {
   if (!data || typeof data !== 'object') return { ...NO_RADAR_CAPABILITIES };
   const snapshot = data as { state?: unknown; enabled?: { lifecycle?: unknown; delta?: unknown } };
@@ -178,6 +191,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const filtersRef = useRef(filters);
   filtersRef.current = filters;
   const [capability, setCapability] = useState<RadarCapabilityState>(NO_RADAR_CAPABILITIES);
+  const capabilityRef = useRef(capability);
   const [searchResults, setSearchResults] = useState<Opportunity[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -191,6 +205,12 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const searchSignatureRef = useRef('');
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [removedRows, setRemovedRows] = useState<RemovedRow[]>([]);
+  const [removedInPlace, setRemovedInPlace] = useState<Record<string, string>>({});
+  const [detailRemovedReason, setDetailRemovedReason] = useState<string | null>(null);
+  const detailTerminalRef = useRef(false);
+  const [listSettled, setListSettled] = useState(false);
+  const [searchSettled, setSearchSettled] = useState(false);
+  const wasServerSearchActiveRef = useRef(false);
   const [selected, setSelected] = useState<Opportunity | null>(null);
   const [lastViewedId, setLastViewedId] = useState<string | null>(null);
   /** 详情刷新计数：pending 退化后的「刷新」与打开详情都走同一条加载路径。 */
@@ -211,7 +231,10 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [error, setError] = useState<string | null>(null);
   const [offline, setOffline] = useState(false);
   const [modeLabel, setModeLabel] = useState<'mock' | 'live' | null>(null);
+  capabilityRef.current = capability;
   const lifecycleEnabled = modeLabel === 'live' && capability.ready && capability.lifecycle;
+  const forceActiveLifecycle = modeLabel === 'live' && capability.ready && !capability.lifecycle;
+  const effectiveLifecycle: LifecycleFilter = lifecycleEnabled ? filters.lifecycle : forceActiveLifecycle ? 'active' : 'all';
   const serverSearchActive = lifecycleEnabled && isServerSearchFilters(filters);
   const searchQuerySignature = serverSearchActive
     ? JSON.stringify(buildTenderListQuery(filters, { lifecycleEnabled: true, search: true, limit: 50 }))
@@ -372,7 +395,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     const api = sparkii() as { on?: (channel: string, listener: (payload: unknown) => void) => () => void };
     const off = api.on?.('radar-cache-changed', (payload) => {
       const event = payload && typeof payload === 'object' ? payload as {
-        reason?: string; tenderId?: string; deleted?: boolean; code?: string; current?: TenderConflictCurrent;
+        reason?: string; tenderId?: string; revision?: number; removedReason?: string; deleted?: boolean; code?: string; current?: TenderConflictCurrent;
       } : {};
       apiRef.current.client.clearReadCache();
       if (event.reason === 'account-changed') {
@@ -395,6 +418,15 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         setSearchRetryTick(0);
         setLoadMoreError(null);
         setRemovedRows([]);
+        setRemovedInPlace({});
+        setDetailRemovedReason(null);
+        setListSettled(false);
+        setSearchSettled(false);
+        setNextCursor(null);
+        setHasMore(false);
+        setServerTotal(undefined);
+        setLoadingMore(false);
+        loadingMoreRef.current = false;
         setFilters({ ...DEFAULT_FILTERS });
         selectedRef.current = null;
         setSelected(null);
@@ -428,6 +460,32 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         setOffline(false);
         reloadRef.current?.();
         settingsReloadRef.current?.();
+        return;
+      }
+      const eventReason = typeof event.removedReason === 'string' && event.removedReason ? event.removedReason : '';
+      if ((eventReason === 'archived' || eventReason === 'unarchived') && event.tenderId) {
+        const nextState = eventReason === 'archived' ? 'archived' : 'active';
+        setItems((prev) => prev.map((item) => item.id === event.tenderId && !isPrivate(item)
+          ? { ...item, archiveState: nextState } : item));
+        replaceSelected((prev) => prev && prev.id === event.tenderId && !isPrivate(prev)
+          ? { ...prev, archiveState: nextState } : prev);
+        return;
+      }
+      if (event.reason === 'tender-removed' && event.tenderId) {
+        const id = event.tenderId;
+        const disabledReason = eventReason || 'unknown';
+        setRemovedInPlace((prev) => ({ ...prev, [id]: disabledReason }));
+        const title = itemsRef.current.find((item) => item.id === id)?.title
+          ?? (selectedRef.current?.id === id ? selectedRef.current.title : null);
+        setRemovedRows((prev) => prev.some((row) => row.id === id) ? prev : [{
+          id, reason: disabledReason, revision: typeof event.revision === 'number' ? event.revision : 0,
+          lastTitle: title, removedAt: Date.now(), acknowledged: 0,
+        }, ...prev]);
+        if (selectedRef.current?.id === id) {
+          setDetailFailure({ code: 'NOT_FOUND', status: 404 });
+          setDetailRemovedReason(disabledReason);
+          setDetailError(null);
+        }
         return;
       }
       const current = event.current;
@@ -681,7 +739,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     const privacyRevision = privacyRevisionRef.current;
     const epoch = ++loadEpochRef.current;
     const stale = () => !mounted.current || epoch !== loadEpochRef.current;
-    setLoading(true); setError(null); setOffline(false); setLoadMoreError(null);
+    setLoading(true); setError(null); setOffline(false); setLoadMoreError(null); setListSettled(false);
+    loadingMoreRef.current = false; setLoadingMore(false);
     try {
       const recovered = await storeRef.current.recoverPrivacy();
       if (stale()) return;
@@ -781,6 +840,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
           } else {
             setError(null); setOffline(false);
           }
+          if (!syncFailure) { setListSettled(true); setRemovedInPlace({}); }
           return;
         }
       }
@@ -789,10 +849,12 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         const query = buildTenderListQuery(filtersRef.current, { lifecycleEnabled: true, search: false, limit: 100 });
         const response = await apiRef.current.client.listTenders(query);
         if (stale()) return;
-        setItems([...storeRef.current.snapshot().manual, ...applyLifecycleFilter(response.items, filtersRef.current.lifecycle)]);
+        setItems([...storeRef.current.snapshot().manual, ...applyLifecycleFilter(response.items, effectiveLifecycleRef.current)]);
         setNextCursor(response.page?.cursor ?? null);
         setHasMore(Boolean(response.page?.hasMore));
         setServerTotal(typeof response.page?.total === 'number' ? response.page.total : undefined);
+        setListSettled(true);
+        setRemovedInPlace({});
         return;
       }
       const response = await apiRef.current.client.listTenders({ limit: 100 });
@@ -801,6 +863,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setNextCursor(response.page?.cursor ?? null);
       setHasMore(Boolean(response.page?.hasMore));
       setServerTotal(typeof response.page?.total === 'number' ? response.page.total : undefined);
+      setListSettled(true);
+      setRemovedInPlace({});
     } catch (reason) {
       if (stale()) return;
       const configured = apiRef.current.configured;
@@ -843,6 +907,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   }, [load]);
   const lifecycleEnabledRef = useRef(lifecycleEnabled);
   lifecycleEnabledRef.current = lifecycleEnabled;
+  const effectiveLifecycleRef = useRef(effectiveLifecycle);
+  effectiveLifecycleRef.current = effectiveLifecycle;
   useEffect(() => { void load(); }, [load]);
   const prevLifecycleRef = useRef(filters.lifecycle);
   useEffect(() => {
@@ -866,6 +932,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setSearchCursor(null);
       setSearchHasMore(false);
       setSearchLoadingMore(false);
+      setSearchSettled(false);
       return undefined;
     }
     const accountGen = storeRef.current.accountGeneration();
@@ -881,6 +948,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     setSearchCursor(null);
     setSearchHasMore(false);
     setSearchLoadingMore(false);
+    setSearchSettled(false);
     searchLoadingMoreRef.current = false;
     setLoadMoreError(null);
     const timer = setTimeout(() => {
@@ -888,12 +956,14 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         try {
           const response = await apiRef.current.client.listTenders(query, { signal: controller.signal });
           if (!mounted.current || epoch !== searchEpochRef.current || accountGen !== storeRef.current.accountGeneration()) return;
-          setSearchResults(applyLifecycleFilter(response.items, filters.lifecycle));
+          setSearchResults(applyLifecycleFilter(response.items, effectiveLifecycleRef.current));
           setSearchCursor(typeof response.page?.cursor === 'string' && response.page.cursor ? response.page.cursor : null);
           setSearchHasMore(Boolean(response.page?.hasMore));
+          setSearchSettled(true);
         } catch (reason) {
           if (!mounted.current || epoch !== searchEpochRef.current || accountGen !== storeRef.current.accountGeneration()) return;
           if (reason instanceof TenderRadarError && reason.code === 'CANCELLED') return;
+          setSearchSettled(false);
           setSearchError(describeError(reason));
         } finally {
           if (mounted.current && epoch === searchEpochRef.current) setSearchLoading(false);
@@ -903,6 +973,13 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     return () => { clearTimeout(timer); controller.abort(); };
     // searchQuerySignature encodes every filter field the query depends on; searchRetryTick re-runs a manual retry.
   }, [serverSearchActive, searchQuerySignature, searchRetryTick]);
+  useEffect(() => {
+    const wasSearch = wasServerSearchActiveRef.current;
+    wasServerSearchActiveRef.current = serverSearchActive;
+    if (wasSearch && !serverSearchActive && lifecycleEnabled && !capability.delta) {
+      reloadRef.current?.();
+    }
+  }, [serverSearchActive, lifecycleEnabled, capability.delta]);
   const retrySearch = useCallback(() => {
     setSearchError(null);
     setLoadMoreError(null);
@@ -915,8 +992,10 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     loadingMoreRef.current = true;
     setLoadingMore(true);
     setLoadMoreError(null);
+    const accountGen = storeRef.current.accountGeneration();
+    const epoch = loadEpochRef.current;
+    const isCurrent = () => mounted.current && epoch === loadEpochRef.current && accountGen === storeRef.current.accountGeneration();
     try {
-      const epoch = loadEpochRef.current;
       const query = buildTenderListQuery(filtersRef.current, {
         lifecycleEnabled: lifecycleEnabledRef.current,
         search: false,
@@ -924,16 +1003,22 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         cursor: nextCursor,
       });
       const response = await apiRef.current.client.listTenders(query);
-      if (!mounted.current || epoch !== loadEpochRef.current) return;
+      if (!isCurrent()) return;
+      const incoming = applyLifecycleFilter(response.items, effectiveLifecycleRef.current);
       setItems((current) => {
         const seen = new Set(current.map((item) => item.id));
-        return [...current, ...response.items.filter((item) => !seen.has(item.id))];
+        return [...current, ...incoming.filter((item) => !seen.has(item.id))];
       });
       setNextCursor(response.page?.cursor ?? null);
       setHasMore(Boolean(response.page?.hasMore));
     } catch (reason) {
-      if (mounted.current) setLoadMoreError(`加载更多失败：${describeError(reason)}`);
-    } finally { loadingMoreRef.current = false; if (mounted.current) setLoadingMore(false); }
+      if (isCurrent()) setLoadMoreError(`加载更多失败：${describeError(reason)}`);
+    } finally {
+      if (isCurrent()) {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
+    }
   }, [nextCursor, items.length, serverSearchActive]);
   const loadMoreSearch = useCallback(async () => {
     if (!serverSearchActive || searchLoadingMoreRef.current || !searchCursor || !searchHasMore) return;
@@ -950,7 +1035,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       }));
       if (!mounted.current || epoch !== searchEpochRef.current || signature !== searchSignatureRef.current
         || accountGen !== storeRef.current.accountGeneration()) return;
-      const incoming = applyLifecycleFilter(response.items, currentFilters.lifecycle);
+      const incoming = applyLifecycleFilter(response.items, effectiveLifecycleRef.current);
       setSearchResults((current) => {
         const seen = new Set(current.map((item) => item.id));
         return [...current, ...incoming.filter((item) => !seen.has(item.id))];
@@ -963,8 +1048,12 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       if (reason instanceof TenderRadarError && reason.code === 'CANCELLED') return;
       setLoadMoreError(`加载更多失败：${describeError(reason)}`);
     } finally {
-      searchLoadingMoreRef.current = false;
-      if (mounted.current && epoch === searchEpochRef.current) setSearchLoadingMore(false);
+      const stillCurrent = mounted.current && epoch === searchEpochRef.current
+        && signature === searchSignatureRef.current && accountGen === storeRef.current.accountGeneration();
+      if (stillCurrent) {
+        searchLoadingMoreRef.current = false;
+        setSearchLoadingMore(false);
+      }
     }
   }, [serverSearchActive, searchCursor, searchHasMore]);
 
@@ -1040,6 +1129,79 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     // Returning to the list only clears the UI selection; the store entries and subscriptions stay alive.
     replaceSelected(null);
   }, [replaceSelected]);
+  const markTenderRemoved = useCallback((tenderId: string, reason: string, removed?: RemovedRow) => {
+    detailTerminalRef.current = true;
+    const fallbackTitle = itemsRef.current.find((item) => item.id === tenderId)?.title
+      ?? (selectedRef.current?.id === tenderId ? selectedRef.current.title : null);
+    setItems((current) => current.filter((item) => item.id !== tenderId));
+    setSearchResults((current) => current.filter((item) => item.id !== tenderId));
+    setRemovedInPlace((current) => {
+      if (!(tenderId in current)) return current;
+      const next = { ...current };
+      delete next[tenderId];
+      return next;
+    });
+    setRemovedRows((current) => {
+      const existing = current.find((row) => row.id === tenderId);
+      const effectiveReason = removed?.reason ?? existing?.reason ?? reason;
+      const nextRow: RemovedRow = removed
+        ? { ...removed, reason: effectiveReason }
+        : { id: tenderId, reason: effectiveReason, revision: existing?.revision ?? 0, lastTitle: existing?.lastTitle ?? fallbackTitle, removedAt: existing?.removedAt ?? Date.now(), acknowledged: 0 };
+      return existing ? current.map((row) => row.id === tenderId ? { ...row, ...nextRow } : row) : [nextRow, ...current];
+    });
+  }, []);
+  const clearTeamForbidden = useCallback((code?: string) => {
+    detailTerminalRef.current = true;
+    setItems((current) => current.filter((item) => isPrivate(item)));
+    setSearchResults([]);
+    setSearchSettled(false);
+    setRemovedRows([]);
+    setRemovedInPlace({});
+    setNextCursor(null);
+    setHasMore(false);
+    setServerTotal(undefined);
+    setLoadingMore(false);
+    loadingMoreRef.current = false;
+    setError('当前账号无权查看团队商机');
+    setOffline(false);
+    setDetailError('当前账号无权查看这条商机');
+    setDetailFailure({ ...(code ? { code } : {}), status: 403 });
+  }, []);
+  const handleChildReadFailure = useCallback(async (reason: unknown, tenderId: string, kind: 'document' | 'timeline' | 'attachment' | 'other'): Promise<boolean> => {
+    if (!(reason instanceof TenderRadarError)) return false;
+    if (detailTerminalRef.current) return false;
+    const code = reason.code;
+    if (code === 'FORBIDDEN' || code === 'ACCESS_DISABLED') {
+      try {
+        await platformApi().connectorLocalAction?.('tender-radar', 'radar.lifecycle.read.cleanup', { code, tenderId });
+      } catch { /* main cleanup is best effort; renderer clear still runs */ }
+      clearTeamForbidden(code);
+      return true;
+    }
+    const mainMode = capabilityRef.current.ready && (capabilityRef.current.lifecycle || capabilityRef.current.delta);
+    if ((code === 'NOT_FOUND' || code === 'TENDER_DELETED') && kind !== 'attachment' && mainMode) {
+      let removed: RemovedRow | undefined;
+      try {
+        const result = await platformApi().connectorLocalAction?.('tender-radar', 'radar.lifecycle.read.cleanup', { code, tenderId });
+        if (result?.ok && result.data && typeof result.data === 'object') {
+          removed = removedRowFrom((result.data as { removed?: unknown }).removed);
+        }
+        if (!removed) {
+          const lookup = await platformApi().connectorLocalAction?.('tender-radar', 'radar.lifecycle.removed.get', { id: tenderId });
+          if (lookup?.ok && lookup.data && typeof lookup.data === 'object') {
+            removed = removedRowFrom((lookup.data as { removed?: unknown }).removed);
+          }
+        }
+      } catch { /* tombstone lookup best effort */ }
+      const removedReason = removed?.reason ?? 'unknown';
+      markTenderRemoved(tenderId, removedReason, removed);
+      setDetailFailure({ code, status: 404 });
+      setDetailRemovedReason((prev) => removed?.reason ?? (prev && prev !== 'unknown' ? prev : 'unknown'));
+      setDetailError(null);
+      return true;
+    }
+    return false;
+  }, [clearTeamForbidden, markTenderRemoved]);
   useEffect(() => {
     if (!selected || isPrivate(selected)) {
       if (selected && isPrivate(selected)) taskStore.setActiveTender(null);
@@ -1047,6 +1209,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     }
     setDetailError(null);
     setDetailFailure(null);
+    setDetailRemovedReason(null);
+    detailTerminalRef.current = false;
     const tenderId = selected.id;
     const epoch = selectionEpochRef.current;
     let alive = true;
@@ -1061,14 +1225,68 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     }
     const load = async () => {
       try {
-        const freshDetail = await apiRef.current.client.getTender(tenderId, { signal: controller.signal });
-        if (!isCurrent()) return;
+        const localApi = platformApi();
+        const mainMode = capabilityRef.current.ready && (capabilityRef.current.lifecycle || capabilityRef.current.delta);
+        const viaMain = apiRef.current.mode === 'live' && mainMode && typeof localApi.connectorLocalAction === 'function';
+        let freshDetail: Tender | undefined;
+        if (viaMain) {
+          const result = await localApi.connectorLocalAction!('tender-radar', 'radar.lifecycle.tender.detail', {
+            id: tenderId, conditional: true,
+          });
+          if (!isCurrent()) return;
+          if (!result.ok) {
+            const rawError = result.error;
+            const errCode = typeof rawError === 'object' && rawError && typeof (rawError as { code?: unknown }).code === 'string'
+              ? String((rawError as { code: string }).code)
+              : typeof rawError === 'string' ? rawError : '';
+            const errMessage = typeof rawError === 'object' && rawError && typeof (rawError as { message?: unknown }).message === 'string'
+              ? String((rawError as { message: string }).message) : '';
+            if (errCode === 'NOT_FOUND' || errCode === 'TENDER_DELETED') {
+              let removed: RemovedRow | undefined;
+              try {
+                const lookup = await localApi.connectorLocalAction!('tender-radar', 'radar.lifecycle.removed.get', { id: tenderId });
+                if (!isCurrent()) return;
+                if (lookup.ok && lookup.data && typeof lookup.data === 'object') {
+                  removed = removedRowFrom((lookup.data as { removed?: unknown }).removed);
+                }
+              } catch { /* tombstone reason falls back to unknown */ }
+              markTenderRemoved(tenderId, removed?.reason ?? 'unknown', removed);
+              setDetailFailure({ code: errCode, status: 404 });
+              setDetailRemovedReason(removed?.reason ?? 'unknown');
+              setDetailError(null);
+              return;
+            }
+            if (errCode === 'FORBIDDEN' || errCode === 'ACCESS_DISABLED') {
+              clearTeamForbidden(errCode);
+              return;
+            }
+            if (errCode === 'AUTHENTICATION_REQUIRED' || errCode === 'PLATFORM_SESSION_EXPIRED') {
+              setDetailError('平台登录已失效，请重新登录');
+              setDetailFailure({ code: errCode, status: 401 });
+              setError('平台登录已失效，请重新登录');
+              setOffline(false);
+              return;
+            }
+            throw new TenderRadarError((errCode || 'INTERNAL_ERROR') as ConstructorParameters<typeof TenderRadarError>[0], errMessage || errCode || 'detail failed');
+          }
+          const data = result.data && typeof result.data === 'object' ? result.data as { notModified?: boolean; row?: { payload?: unknown } } : undefined;
+          if (data?.row?.payload && typeof data.row.payload === 'object') {
+            freshDetail = normalizeTender(data.row.payload);
+          }
+        }
+        if (!freshDetail) {
+          freshDetail = await apiRef.current.client.getTender(tenderId, { signal: controller.signal });
+          if (!isCurrent()) return;
+        }
         // Fresh detail without an analysisSummary.analysisId is authoritative (version bump / job
         // removed): keep it raw so hydrate releases any stale store entry/subscription instead of
         // re-injecting the old summary onto the new version.
-        const detail = freshDetail.analysisSummary?.analysisId
-          ? patchOpportunityWithTasks(freshDetail, taskStore.getSnapshot().entries)
-          : freshDetail;
+        const fresh = freshDetail;
+        const detail = fresh.analysisSummary?.analysisId
+          ? patchOpportunityWithTasks(fresh, taskStore.getSnapshot().entries)
+          : fresh;
+        setDetailFailure(null);
+        setDetailRemovedReason(null);
         setItems((current) => current.map((item) => item.id === tenderId ? detail : item));
         setSearchResults((current) => current.map((item) => item.id === tenderId ? detail : item));
         replaceSelected((current) => current?.id === tenderId ? detail : current);
@@ -1084,13 +1302,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
               ? { code: reason.code, ...(typeof reason.status === 'number' ? { status: reason.status } : {}) }
               : null,
           );
-          if (forbidden) {
-            // Read 403 permission revocation: drop team cache rows/search results, never mark offline.
-            setItems((current) => current.filter((item) => isPrivate(item)));
-            setSearchResults([]);
-            setError('当前账号无权查看团队商机');
-            setOffline(false);
-          }
+          if (forbidden) clearTeamForbidden(reason.code);
           const currentEntry = taskStore.getEntry(tenderId);
           if (currentEntry && currentEntry.status === 'hydrating' && currentEntry.phase === 'hydrating') {
             taskStore.hydrateFailed(tenderId, message, { requestEpoch: currentEntry.runEpoch });
@@ -1100,7 +1312,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     };
     void load();
     return () => { alive = false; controller.abort(); };
-  }, [selectedId, replaceSelected, detailRevision, taskStore, taskSupervisor]);
+  }, [selectedId, replaceSelected, detailRevision, taskStore, taskSupervisor, clearTeamForbidden, markTenderRemoved]);
   // Terminal/new-run updates flow back into items and selected.analysisSummary so list rows, export
   // and the chat view snapshot never keep a stale analysis status/score.
   useEffect(() => {
@@ -1116,22 +1328,24 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   }, [taskSnapshot, selectedId, replaceSelected]);
   const sourceItems = serverSearchActive ? searchResults : items;
   const baseItems = useMemo(() => {
-    const lifecycleFilter = lifecycleEnabled ? filters.lifecycle : 'all';
     return sourceItems.filter((item) => {
-      if (filters.scope === 'private' && !isPrivate(item)) return false;
-      if (filters.scope === 'team' && isPrivate(item)) return false;
-      if (serverSearchActive && isPrivate(item)) return false;
-      if (lifecycleFilter === 'all') return true;
-      if (isPrivate(item)) return lifecycleFilter !== 'archived';
+      if (serverSearchActive) {
+        // Search state shows platform results only; "我的" maps to scope=mine, not local private filtering.
+        if (isPrivate(item)) return false;
+      } else {
+        if (filters.scope === 'private' && !isPrivate(item)) return false;
+        if (filters.scope === 'team' && isPrivate(item)) return false;
+      }
+      if (effectiveLifecycle === 'all') return true;
+      if (isPrivate(item)) return effectiveLifecycle !== 'archived';
       const archived = item.archiveState === 'archived';
-      return lifecycleFilter === 'archived' ? archived : !archived;
+      return effectiveLifecycle === 'archived' ? archived : !archived;
     });
-  }, [sourceItems, filters.scope, filters.lifecycle, lifecycleEnabled, serverSearchActive]);
+  }, [sourceItems, filters.scope, effectiveLifecycle, serverSearchActive]);
   const visibleItems = useMemo(() => {
-    if (serverSearchActive) return applyLifecycleFilter(searchResults, filters.lifecycle);
-    const effectiveFilters = lifecycleEnabled ? filters : { ...filters, lifecycle: 'all' as const };
-    return filterOpportunities(items, effectiveFilters);
-  }, [serverSearchActive, searchResults, items, filters, lifecycleEnabled]);
+    if (serverSearchActive) return applyLifecycleFilter(searchResults, effectiveLifecycle);
+    return filterOpportunities(items, { ...filters, lifecycle: effectiveLifecycle });
+  }, [serverSearchActive, searchResults, items, filters, effectiveLifecycle]);
   const counts: RadarCounts = useMemo(() => ({
     total: baseItems.length,
     strong: baseItems.filter((item) => item.score?.band === 'strong').length,
@@ -2115,6 +2329,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const degradedImported = Boolean(
     selected
     && selectedLocalImported
+    && detailRemovedReason === null
     && detailFailure
     && (detailFailure.code === 'NOT_FOUND' || detailFailure.code === 'FORBIDDEN' || detailFailure.status === 404 || detailFailure.status === 403),
   );
@@ -2154,10 +2369,17 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         ? { legacyRead: (path: string) => api.agentDataRead!('tender-radar', path) } : {}),
       ...(typeof api.agentDataWrite === 'function'
         ? { legacyWrite: (path: string, content: string) => api.agentDataWrite!('tender-radar', path, content) } : {}),
-      getNetworkBytes: (tenderId, aid) => apiRef.current.client.getTenderAttachment(tenderId, aid),
+      getNetworkBytes: async (tenderId, aid) => {
+        try {
+          return await apiRef.current.client.getTenderAttachment(tenderId, aid);
+        } catch (reason) {
+          await handleChildReadFailure(reason, item.id, 'attachment');
+          throw reason;
+        }
+      },
       onCacheWritten: () => setAttachmentCacheRevision((value) => value + 1),
     });
-  }, []);
+  }, [handleChildReadFailure]);
   const listAttachmentCopies = useCallback(async (item: Opportunity): Promise<AttachmentCopy[]> => {
     if (isPrivate(item)) return [];
     const localApi = platformApi();
@@ -2226,8 +2448,26 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       else if ((item.followUp?.status ?? 'new') !== next) requestWrite({ intent: 'status', item, next });
     },
     feedback: (item, worth) => requestWrite({ intent: 'feedback', item, worthwhile: worth }), saveNote, deleteNote,
-    loadOriginal: (item) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getTenderDocument(item.id),
-    loadTimeline: (item) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getTenderTimeline(item.id),
+    loadOriginal: (item) => {
+      if (isPrivate(item)) return Promise.reject(new Error('私有商机不请求服务器'));
+      return apiRef.current.client.getTenderDocument(item.id).catch(async (reason: unknown) => {
+        if (await handleChildReadFailure(reason, item.id, 'document')) {
+          throw new Error(reason instanceof TenderRadarError && (reason.code === 'FORBIDDEN' || reason.code === 'ACCESS_DISABLED')
+            ? '当前账号无权查看这条商机' : '平台已不提供这条商机（已删除或不可见）。');
+        }
+        throw reason;
+      });
+    },
+    loadTimeline: (item) => {
+      if (isPrivate(item)) return Promise.reject(new Error('私有商机不请求服务器'));
+      return apiRef.current.client.getTenderTimeline(item.id).catch(async (reason: unknown) => {
+        if (await handleChildReadFailure(reason, item.id, 'timeline')) {
+          throw new Error(reason instanceof TenderRadarError && (reason.code === 'FORBIDDEN' || reason.code === 'ACCESS_DISABLED')
+            ? '当前账号无权查看这条商机' : '平台已不提供这条商机（已删除或不可见）。');
+        }
+        throw reason;
+      });
+    },
     loadCases: (item, cursor) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getSimilarCasesPage(item.id, cursor ? { cursor } : {}),
     loadContact: (ownerId) => storeRef.current.readContact(ownerId), deleteContact: deleteLocalContact,
     readAttachment, listAttachmentCopies, readAttachmentCopy,
@@ -2348,7 +2588,9 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         onRetryLoadMore={() => { if (serverSearchActive) void loadMoreSearch(); else void loadMore(); }}
         lifecycleEnabled={lifecycleEnabled}
         serverSearch={serverSearchActive}
+        emptyAllowed={serverSearchActive ? searchSettled : listSettled}
         removed={removedRows}
+        removedInPlace={removedInPlace}
         onAcknowledgeRemoved={() => { void acknowledgeRemoved(); }}
         onOpen={openItem}
         onManual={() => setManualOpen(true)}
@@ -2356,7 +2598,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         selectedId={lastViewedId}
         imported={importedRows}
         onOpenImported={openImportedRow}
-      /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button>{degradedImported && selected && selectedLocalImported ? <ImportedProjectFallback projectName={selectedLocalImported.projectName} snapshot={selectedLocalImported.snapshot} importedAt={selectedLocalImported.importedAt} error={detailError} onOpen={() => openImportedRow(selected)} /> : <RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={null} task={selectedTaskView} generating={selectedId ? submittingIds.has(selectedId) : false} busy={busy} error={detailError} attachmentWarning={attachmentWarning} attachmentCacheRevision={attachmentCacheRevision} onDismissAttachmentWarning={() => setAttachmentWarning(null)} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} onRetryHydrate={() => { if (selectedId) taskSupervisor.retryHydrate(selectedId); }} bidSlot={bidSlot} quota={dailyQuota(usage, usageAccess)} bidImported={bidImported} detailFailure={detailFailure} />}</>}
+      /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button>{degradedImported && selected && selectedLocalImported ? <ImportedProjectFallback projectName={selectedLocalImported.projectName} snapshot={selectedLocalImported.snapshot} importedAt={selectedLocalImported.importedAt} error={detailError} onOpen={() => openImportedRow(selected)} /> : <RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={null} task={selectedTaskView} generating={selectedId ? submittingIds.has(selectedId) : false} busy={busy} error={detailError} attachmentWarning={attachmentWarning} attachmentCacheRevision={attachmentCacheRevision} onDismissAttachmentWarning={() => setAttachmentWarning(null)} onError={(message) => { if (!detailTerminalRef.current) setDetailError(message); }} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} onRetryHydrate={() => { if (selectedId) taskSupervisor.retryHydrate(selectedId); }} bidSlot={bidSlot} quota={dailyQuota(usage, usageAccess)} bidImported={bidImported} detailFailure={detailFailure} removedReason={detailRemovedReason} lifecycleEnabled={lifecycleEnabled} localProjectAvailable={Boolean(selectedLocalImported)} onOpenLocalProject={selected ? () => openImportedRow(selected) : undefined} />}</>}
     </div>
     {/* 收起态不用 display:none：面板继续参与布局，聊天里的滚动/测量（自动贴底、消息高度）
         才不会因为开关而失真。可见性交给 CSS 的 visibility + 位移，交互交给 inert。 */}
