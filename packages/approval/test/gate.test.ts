@@ -33,13 +33,29 @@ describe('ApprovalGate', () => {
       rbac,
     });
     const p = await gate.submit({
+      requestId: 'r1', toolName: 'report.export', targetSystem: 'report', summary: 'export',
+      payload: { content: 'echo SECRET_TOKEN_VALUE' }, risk: 'write', auditMode: 'business-proposal',
+    }, { profileId: 'general', sessionId: 's1', actor: 'u1' });
+    expect(p.timeoutMs).toBe(300_000);
+    const created = (await audit.query({ action: 'proposal.created' }))[0];
+    expect(created.payloadSummary).toBe(JSON.stringify({ toolName: 'report.export', target: 'report' }));
+    expect(String(created.payloadSummary)).not.toContain('SECRET_TOKEN_VALUE');
+  });
+
+  it('writes no proposal audit for caller tool approvals', async () => {
+    const audit = new AuditStore(join(mkdtempSync(join(tmpdir(), 'g-caller-')), 'a.db'));
+    stores.push(audit);
+    const gate = new ApprovalGate({ audit });
+    gate.configureProfile('general', {
+      policy: { requireApproval: [], timeoutMs: 300_000, highRiskDoubleConfirm: false },
+      rbac,
+    });
+    const p = await gate.submit({
       requestId: 'r1', toolName: 'bash', targetSystem: 'platform:process.exec', summary: 'shell',
       payload: { command: 'echo SECRET_TOKEN_VALUE' }, risk: 'write', executionMode: 'caller',
     }, { profileId: 'general', sessionId: 's1', actor: 'u1' });
     expect(p.timeoutMs).toBe(300_000);
-    const created = (await audit.query({ action: 'proposal.created' }))[0];
-    expect(created.payloadSummary).toBe(JSON.stringify({ toolName: 'bash', target: 'platform:process.exec' }));
-    expect(String(created.payloadSummary)).not.toContain('SECRET_TOKEN_VALUE');
+    expect(await audit.query({})).toHaveLength(0);
   });
 
   it('denies unauthorized approver', async () => {

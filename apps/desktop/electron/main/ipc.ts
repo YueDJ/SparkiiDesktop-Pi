@@ -653,6 +653,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
           payload: action.payload,
           risk: outcome.risk ?? action.risk,
           executionMode: 'caller',
+          auditMode: 'engine-action',
           capability: action.capability,
           resourceKind: action.resources[0]?.kind,
           memoryEligible: outcome.memoryEligible ?? null,
@@ -805,7 +806,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
           profileId: rec?.profileId ?? '',
           workspacePath: rec?.workspacePath ?? undefined,
           workspaceKind: rec?.workspaceKind === 'user' ? 'user' : 'auto',
-          propose: (proposal) => broker.route(proposal, { sessionId, profileId: rec?.profileId ?? '', taskId, admission }, assertOwner),
+          propose: (proposal) => broker.route({ ...proposal, auditMode: 'engine-action' }, { sessionId, profileId: rec?.profileId ?? '', taskId, admission }, assertOwner),
           proposalOf: (proposalId) => rt.gate.get(proposalId),
           assertOwner,
         });
@@ -867,7 +868,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         assertRuntimeRequest(context, captured);
         assertTaskOwner(sessionId, owner, 'proposal');
       };
-      const decision = await broker.route(request, { sessionId, profileId, taskId, admission }, assertOwner);
+      const decision = await broker.route({ ...request, auditMode: 'engine-action' }, { sessionId, profileId, taskId, admission }, assertOwner);
       assertOwner();
       return decision;
     });
@@ -4262,10 +4263,13 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     };
     assertBinding();
     try {
-      const d = await broker.route(connectorWriteProposal('report.export', summary, {
-        requestId: randomUUID(),
-        risk: 'write',
-      }), { sessionId, profileId: open.profileId, taskId: grant?.taskId, admission }, assertBinding);
+      const d = await broker.route({
+        ...connectorWriteProposal('report.export', summary, {
+          requestId: randomUUID(),
+          risk: 'write',
+        }),
+        auditMode: 'business-proposal',
+      }, { sessionId, profileId: open.profileId, taskId: grant?.taskId, admission }, assertBinding);
       assertBinding();
       if (d.approved) {
         assertBinding();
@@ -5769,7 +5773,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
           return { approved: false, status: 'denied', proposalId: input.request.requestId };
         }
         try {
-          const decision = await broker.route(input.request, {
+          const decision = await broker.route({ ...input.request, auditMode: 'business-proposal' }, {
             sessionId: input.sessionId,
             profileId: rec.profileId,
             taskId: started.grant?.taskId,
