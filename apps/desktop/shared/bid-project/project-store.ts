@@ -45,12 +45,29 @@ export interface KnowledgeBase {
  *
  * 手动新建的项目**不写**这个字段；历史项目反序列化后是 `undefined`，不做迁移。
  */
+export interface ProjectSourceSnapshot {
+  /** 平台原始标题（不截断；展示截断由 UI 处理）。 */
+  title: string;
+  /** 平台原始 purchaser。 */
+  buyer?: string;
+  /** 平台 RFC3339 原值（含本地偏移也可；无则省略）。 */
+  deadline?: string;
+  /** 平台公告内容版本（`contentVersion`，兼容旧响应用 `version`）。 */
+  contentVersion?: number;
+  /** epoch ms，导入核实时刻。 */
+  fetchedAt: number;
+}
+
 export interface ProjectSource {
   kind: 'tender-radar';
   /** 商机 id（雷达侧的 `targetTenderId`）：判重的键。 */
   targetTenderId: string;
   /** 导入时刻（毫秒）：同一商机有多份时取最新的一份。 */
   importedAt: number;
+  /** 平台 userId；缺省/空视为 `'local'`（待认领）。 */
+  accountId?: string;
+  /** 导入时主进程核实过的商机快照（桌面本地结构，平台不解析/回传）。 */
+  snapshot?: ProjectSourceSnapshot;
 }
 
 export interface ProjectFile {
@@ -168,15 +185,76 @@ export function formatImportedAt(ms: number): string {
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+/**
+ * `snapshot` 白名单/类型校验：缺字段或非法按缺失，不编造。
+ * `title`（必填字符串）或 `fetchedAt`（必填有限数字）不合法时整个 snapshot 视为缺失。
+ */
+export function normalizeSourceSnapshot(value: unknown): ProjectSourceSnapshot | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (typeof record.title !== 'string') return undefined;
+  if (typeof record.fetchedAt !== 'number' || !Number.isFinite(record.fetchedAt)) return undefined;
+  const buyer = typeof record.buyer === 'string' && record.buyer.trim() ? record.buyer : undefined;
+  const deadline = typeof record.deadline === 'string' && record.deadline.trim() ? record.deadline : undefined;
+  const contentVersion = typeof record.contentVersion === 'number' && Number.isFinite(record.contentVersion)
+    ? record.contentVersion
+    : undefined;
+  return {
+    title: record.title,
+    ...(buyer !== undefined ? { buyer } : {}),
+    ...(deadline !== undefined ? { deadline } : {}),
+    ...(contentVersion !== undefined ? { contentVersion } : {}),
+    fetchedAt: record.fetchedAt,
+  };
+}
+
+/**
+ * 从主进程核实过的 `GET /v1/tenders/:id` 响应构造 snapshot。
+ * 只取白名单字段；title 非字符串或关键字段缺失时不编造（返回 undefined）。
+ */
+export function snapshotFromTender(tender: Record<string, unknown>, fetchedAt: number = Date.now()): ProjectSourceSnapshot | undefined {
+  if (typeof tender.title !== 'string') return undefined;
+  const rawBuyer = typeof tender.purchaser === 'string' && tender.purchaser.trim()
+    ? tender.purchaser
+    : (typeof tender.buyer === 'string' && tender.buyer.trim() ? tender.buyer : undefined);
+  const rawDeadline = typeof tender.deadline === 'string' && tender.deadline.trim() ? tender.deadline : undefined;
+  const rawVersion = typeof tender.contentVersion === 'number' && Number.isFinite(tender.contentVersion)
+    ? tender.contentVersion
+    : (typeof tender.version === 'number' && Number.isFinite(tender.version) ? tender.version : undefined);
+  return {
+    title: tender.title,
+    ...(rawBuyer !== undefined ? { buyer: rawBuyer } : {}),
+    ...(rawDeadline !== undefined ? { deadline: rawDeadline } : {}),
+    ...(rawVersion !== undefined ? { contentVersion: rawVersion } : {}),
+    fetchedAt,
+  };
+}
+
+/** 有效归属：缺省/空 accountId 即 `'local'`（待认领）。 */
+export function effectiveAccountId(source?: Pick<ProjectSource, 'accountId'> | null): string {
+  const value = typeof source?.accountId === 'string' ? source.accountId.trim() : '';
+  return value || 'local';
+}
+
 /** `source` 的形状校验：kind 必须是 `tender-radar`，targetTenderId 非空；否则 undefined。 */
-function normalizeSource(value: unknown): ProjectSource | undefined {
+export function normalizeSource(value: unknown): ProjectSource | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
   if (record.kind !== 'tender-radar') return undefined;
   const targetTenderId = typeof record.targetTenderId === 'string' ? record.targetTenderId.trim() : '';
   if (!targetTenderId) return undefined;
   const importedAt = typeof record.importedAt === 'number' && Number.isFinite(record.importedAt) ? record.importedAt : 0;
-  return { kind: 'tender-radar', targetTenderId, importedAt };
+  const accountId = typeof record.accountId === 'string' && record.accountId.trim()
+    ? record.accountId.trim()
+    : undefined;
+  const snapshot = normalizeSourceSnapshot(record.snapshot);
+  return {
+    kind: 'tender-radar',
+    targetTenderId,
+    importedAt,
+    ...(accountId !== undefined ? { accountId } : {}),
+    ...(snapshot !== undefined ? { snapshot } : {}),
+  };
 }
 
 export async function writeProject(

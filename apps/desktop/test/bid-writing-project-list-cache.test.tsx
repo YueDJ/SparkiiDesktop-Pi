@@ -26,6 +26,7 @@ import {
   readProjectListCache,
   writeProjectListCache,
   PROJECT_LIST_CACHE_KEY,
+  projectListCacheKey,
   PROJECT_LIST_CACHE_TTL_MS,
   PROJECT_LIST_STAMP_RECHECK_MS,
   readListPhaseMarks,
@@ -205,8 +206,9 @@ async function openList(api: any) {
   return view;
 }
 
+const LOCAL_CACHE_KEY = projectListCacheKey('local');
 function cacheSnapshot(): ProjectListCache {
-  return JSON.parse(localStorage.getItem(PROJECT_LIST_CACHE_KEY) ?? '{}') as ProjectListCache;
+  return JSON.parse(localStorage.getItem(LOCAL_CACHE_KEY) ?? '{}') as ProjectListCache;
 }
 
 /** 把缓存里的“上次读盘时间”往前拨，等价于“已经过了 N 毫秒”。 */
@@ -218,7 +220,7 @@ function ageCache(ms: number, only?: string[]): void {
     entry.checkedAt = at;
     entry.savedAt = at;
   }
-  localStorage.setItem(PROJECT_LIST_CACHE_KEY, JSON.stringify(snapshot));
+  localStorage.setItem(LOCAL_CACHE_KEY, JSON.stringify(snapshot));
 }
 
 // ── 纯逻辑：缓存失效口径 ────────────────────────────────────────────────────
@@ -555,9 +557,9 @@ describe('17 个项目的列表打开次数（缓存 + 按需读取）', () => {
     // 真机基线 9.8s / 13.6s 就是这条路径：17 次 project.json + 17 次摘要，每次挂载一遍。
     const backing = new Map<string, string>();
     const stub = {
-      getItem: (key: string) => (key === PROJECT_LIST_CACHE_KEY ? null : backing.get(key) ?? null),
+      getItem: (key: string) => (key === PROJECT_LIST_CACHE_KEY || key === LOCAL_CACHE_KEY ? null : backing.get(key) ?? null),
       setItem: (key: string, value: string) => {
-        if (key !== PROJECT_LIST_CACHE_KEY) backing.set(key, value);
+        if (key !== PROJECT_LIST_CACHE_KEY && key !== LOCAL_CACHE_KEY) backing.set(key, value);
       },
       removeItem: (key: string) => { backing.delete(key); },
       clear: () => backing.clear(),

@@ -1338,4 +1338,44 @@ describe('Tender Radar surface', () => {
     expect(sparkii.bidImportTender).toHaveBeenCalledTimes(1);
     expect(sparkii.openAgentWithContext).not.toHaveBeenCalled();
   });
+
+  it('P1-6: radar detail 404/403 degrades neutrally from source.snapshot and opening the local project adds zero tender requests', async () => {
+    for (const status of [404, 403] as const) {
+      cleanup();
+      const { store } = memoryStore();
+      const sparkii = mockWindow();
+      const found = {
+        sessionId: 'bid-s1', projectName: '本地旧项目', status: 'setup', importedAt: 1700000000000,
+        snapshot: {
+          title: '快照标题', buyer: '快照采购人', deadline: '2026-12-31T09:00:00+08:00', contentVersion: 2, fetchedAt: 1700000000000,
+        },
+      };
+      (sparkii.bidImportLookup as any).mockResolvedValue(found);
+      (sparkii.bidImportLookupBatch as any).mockResolvedValue({ 'demo-tender-001': found });
+      const base = new TenderRadarMockTransport();
+      const calls: string[] = [];
+      const transport: TenderRadarTransport = {
+        async request(req) {
+          calls.push(`${req.method} ${req.path}`);
+          if (req.method === 'GET' && /^\/v1\/tenders\/[^/]+$/.test(req.path)) {
+            return { status, headers: {}, data: { code: status === 404 ? 'NOT_FOUND' : 'FORBIDDEN', message: 'gone' } } as any;
+          }
+          return base.request(req);
+        },
+        subscribe(req, options) { return base.subscribe(req, options); },
+      };
+      renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi(sparkii, transport)} personalStore={store} />);
+      const row = await screen.findByText('[演示] 某园区直饮水设备采购');
+      fireEvent.click(row);
+      const fallback = await screen.findByTestId('imported-project-fallback');
+      expect(fallback.textContent).toContain('来源：快照标题');
+      expect(fallback.textContent).toContain('采购人 快照采购人');
+      expect(fallback.textContent).toContain('打开标书项目（本机）');
+      const beforeOpen = calls.filter((entry) => entry.includes('/v1/tenders')).length;
+      fireEvent.click(screen.getByTestId('imported-fallback-open'));
+      await waitFor(() => expect(sparkii.openAgentSession).toHaveBeenCalledWith('bid-writing', 'bid-s1'));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(calls.filter((entry) => entry.includes('/v1/tenders')).length).toBe(beforeOpen);
+    }
+  });
 });

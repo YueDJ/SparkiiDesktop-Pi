@@ -22,8 +22,20 @@
 import type { RequirementSummary } from '../../agents/bid-writing/surface/requirement-coverage.js';
 import type { UnreadableProjectRef } from '../../agents/bid-writing/surface/project-list.js';
 import type { ProjectFile } from './project-store.js';
+import { isOpaqueProjectScope, projectOwnership, type ProjectAccountView } from './project-ownership.js';
 
-export const PROJECT_LIST_CACHE_KEY = 'bw:project-list:cache:v1';
+/** 旧全局 key（升级时丢弃，可重建）。 */
+export const LEGACY_PROJECT_LIST_CACHE_KEY = 'bw:project-list:cache:v1';
+/** @deprecated use `projectListCacheKey(accountKey)` — kept for legacy cleanup/tests. */
+export const PROJECT_LIST_CACHE_KEY = LEGACY_PROJECT_LIST_CACHE_KEY;
+export const PROJECT_LIST_CACHE_KEY_PREFIX = 'bw:project-list:cache:v2:';
+export const DEFAULT_PROJECT_LIST_CACHE_ACCOUNT = 'local';
+
+/** 账号作用域缓存 key：`bw:project-list:cache:v2:<scopeId>`（scopeId 为不透明值，不含 userId）。 */
+export function projectListCacheKey(scopeId: string): string {
+  const key = String(scopeId ?? '').trim() || DEFAULT_PROJECT_LIST_CACHE_ACCOUNT;
+  return `${PROJECT_LIST_CACHE_KEY_PREFIX}${encodeURIComponent(key)}`;
+}
 
 /** 兜底寿命：mtime 代理看不见的改动（外部进程改 project.json）最多旧这么久。 */
 export const PROJECT_LIST_CACHE_TTL_MS = 120_000;
@@ -87,17 +99,6 @@ export interface ProjectListCacheStorage {
   removeItem?(key: string): void;
 }
 
-/** Account switch / logout cleanup: drop the persisted project list cache for this browser profile. */
-export function clearProjectListCache(storage: ProjectListCacheStorage | null = defaultStorage()): void {
-  if (!storage) return;
-  try {
-    if (typeof storage.removeItem === 'function') storage.removeItem(PROJECT_LIST_CACHE_KEY);
-    else storage.setItem(PROJECT_LIST_CACHE_KEY, '');
-  } catch {
-    // Best-effort cleanup: a blocked storage must not break logout/switch.
-  }
-}
-
 function defaultStorage(): ProjectListCacheStorage | null {
   try {
     const store = (globalThis as { localStorage?: ProjectListCacheStorage }).localStorage;
@@ -106,6 +107,86 @@ function defaultStorage(): ProjectListCacheStorage | null {
     // 隐私模式 / 存储被禁用：缓存退化成"本次会话没有"，列表照旧可用。
     return null;
   }
+}
+
+type StorageOrAccount = ProjectListCacheStorage | string | null | undefined;
+
+/** 兼容旧调用 `(storage)`、新调用 `(storage, accountKey)` / `(accountKey, storage)`。 */
+function parseCacheScope(first?: StorageOrAccount, second?: StorageOrAccount): {
+  storage: ProjectListCacheStorage | null;
+  accountKey: string;
+} {
+  let storage: ProjectListCacheStorage | null | undefined;
+  let accountKey: string | undefined;
+  for (const arg of [first, second]) {
+    if (typeof arg === 'string') accountKey = arg;
+    else if (arg !== undefined) storage = arg;
+  }
+  return {
+    storage: storage === undefined ? defaultStorage() : storage,
+    accountKey: accountKey?.trim() || DEFAULT_PROJECT_LIST_CACHE_ACCOUNT,
+  };
+}
+
+function removeStorageKey(storage: ProjectListCacheStorage, key: string): void {
+  try {
+    if (typeof storage.removeItem === 'function') storage.removeItem(key);
+    else storage.setItem(key, '');
+  } catch {
+    // Best-effort cleanup: a blocked storage must not break logout/switch.
+  }
+}
+
+/** Account switch / logout cleanup: drop the legacy v1 key and every account-scoped v2 key. */
+export function clearProjectListCache(first?: StorageOrAccount, second?: StorageOrAccount): void {
+  const { storage, accountKey } = parseCacheScope(first, second);
+  if (!storage) return;
+  removeStorageKey(storage, LEGACY_PROJECT_LIST_CACHE_KEY);
+  if (typeof first === 'string' || typeof second === 'string') {
+    removeStorageKey(storage, projectListCacheKey(accountKey));
+  }
+  const scannable = storage as ProjectListCacheStorage & { length?: number; key?: (index: number) => string | null };
+  if (typeof scannable.key === 'function' && typeof scannable.length === 'number') {
+    try {
+      const keys: string[] = [];
+      for (let index = 0; index < scannable.length; index += 1) {
+        const key = scannable.key(index);
+        if (typeof key === 'string' && key.startsWith(PROJECT_LIST_CACHE_KEY_PREFIX)) keys.push(key);
+      }
+      for (const key of keys) removeStorageKey(storage, key);
+    } catch {
+      // Best-effort: scanning storage must not break logout/switch cleanup.
+    }
+  }
+}
+
+/** 升级丢弃：移除旧全局 v1 key，以及旧版把 userId 原文写进 key 的非不透明 v2 key。 */
+export function dropLegacyProjectListCache(storage: ProjectListCacheStorage | null = defaultStorage()): void {
+  if (!storage) return;
+  removeStorageKey(storage, LEGACY_PROJECT_LIST_CACHE_KEY);
+  const scannable = storage as ProjectListCacheStorage & { length?: number; key?: (index: number) => string | null };
+  if (typeof scannable.key === 'function' && typeof scannable.length === 'number') {
+    try {
+      const keys: string[] = [];
+      for (let index = 0; index < scannable.length; index += 1) {
+        const rawKey = scannable.key(index);
+        if (typeof rawKey !== 'string' || !rawKey.startsWith(PROJECT_LIST_CACHE_KEY_PREFIX)) continue;
+        let suffix = rawKey.slice(PROJECT_LIST_CACHE_KEY_PREFIX.length);
+        try { suffix = decodeURIComponent(suffix); } catch { /* keep raw */ }
+        if (!isOpaqueProjectScope(suffix)) keys.push(rawKey);
+      }
+      for (const key of keys) removeStorageKey(storage, key);
+    } catch { /* best-effort cleanup */ }
+  }
+}
+
+/** 账号切换/认领后清掉某一个账号的列表缓存。 */
+export function clearProjectListCacheForAccount(
+  accountKey: string,
+  storage: ProjectListCacheStorage | null = defaultStorage(),
+): void {
+  if (!storage) return;
+  removeStorageKey(storage, projectListCacheKey(accountKey));
 }
 
 function isEntry(value: unknown): value is ProjectListCacheEntry {
@@ -121,12 +202,15 @@ function isEntry(value: unknown): value is ProjectListCacheEntry {
 
 /** 宽容读取：坏 JSON / 坏条目一律丢掉，绝不让缓存把列表弄成空白。 */
 export function readProjectListCache(
-  storage: ProjectListCacheStorage | null = defaultStorage(),
+  first?: StorageOrAccount,
+  second?: StorageOrAccount,
 ): ProjectListCache {
+  const { storage, accountKey } = parseCacheScope(first, second);
   if (!storage) return {};
+  const storageKey = projectListCacheKey(accountKey);
   let raw: string | null = null;
   try {
-    raw = storage.getItem(PROJECT_LIST_CACHE_KEY);
+    raw = storage.getItem(storageKey);
   } catch {
     return {};
   }
@@ -166,17 +250,33 @@ export function folderNameOf(workspacePath: string): string {
 /** 写回（按 savedAt 截断到上限）。存储满 / 被禁用时静默降级。 */
 export function writeProjectListCache(
   cache: ProjectListCache,
-  storage: ProjectListCacheStorage | null = defaultStorage(),
+  first?: StorageOrAccount,
+  second?: StorageOrAccount,
 ): void {
+  const { storage, accountKey } = parseCacheScope(first, second);
   if (!storage) return;
   const entries = Object.values(cache)
     .filter((entry) => entry && typeof entry.workspacePath === 'string')
     .sort((a, b) => b.savedAt - a.savedAt)
     .slice(0, PROJECT_LIST_CACHE_MAX);
   const next: ProjectListCache = {};
-  for (const entry of entries) next[entry.workspacePath] = entry;
+  for (const entry of entries) {
+    // 防御性脱敏：缓存值里绝不保留平台 userId 原文（除非是 'local' 或等于不透明 scopeId）。
+    if (entry.project?.source) {
+      const source = entry.project.source;
+      const rawId = typeof source.accountId === 'string' ? source.accountId.trim() : '';
+      const keep = rawId === 'local' || (rawId === accountKey && isOpaqueProjectScope(accountKey));
+      if (rawId && !keep) {
+        const nextSource = { ...source };
+        delete nextSource.accountId;
+        next[entry.workspacePath] = { ...entry, project: { ...entry.project, source: nextSource } };
+        continue;
+      }
+    }
+    next[entry.workspacePath] = entry;
+  }
   try {
-    storage.setItem(PROJECT_LIST_CACHE_KEY, JSON.stringify(next));
+    storage.setItem(projectListCacheKey(accountKey), JSON.stringify(next));
   } catch {
     /* 配额满 / 存储禁用：这次不落盘，列表仍然正确（只是下次要重读）。 */
   }
@@ -250,7 +350,7 @@ export function unreadableReasonOf(): string {
 export function planProjectListPaint(
   targets: ReadonlyArray<ProjectListPaintTarget>,
   cache: ProjectListCache,
-  options: { now?: number; force?: boolean; ttlMs?: number; stampRecheckMs?: number } = {},
+  options: { now?: number; force?: boolean; ttlMs?: number; stampRecheckMs?: number; account?: ProjectAccountView } = {},
 ): ProjectListPaint {
   const now = options.now ?? Date.now();
   const rows: ProjectFile[] = [];
@@ -267,6 +367,8 @@ export function planProjectListPaint(
     if (!entry) continue;
     sessions[target.workspacePath] = target.sessionId;
     if (entry.project) {
+      // 缓存条目按账号归属过滤：上一账号/未确认身份的行既不上屏，也不算命中。
+      if (options.account && projectOwnership(entry.project, options.account) === 'foreign') continue;
       // workspacePath 以会话目录为准（列表行的真相源是工作区，不是 project.json）。
       rows.push({ ...entry.project, workspacePath: target.workspacePath });
     } else if (entry.unreadableReason) {
@@ -291,12 +393,14 @@ export function planProjectListPaint(
  */
 export function seedProjectListPaint(
   cache: ProjectListCache = readProjectListCache(),
+  options: { account?: ProjectAccountView } = {},
 ): ProjectListPaint {
   const rows: ProjectFile[] = [];
   const unreadable: UnreadableProjectRef[] = [];
   const sessions: Record<string, string> = {};
   for (const entry of Object.values(cache)) {
     if (!entry?.workspacePath) continue;
+    if (entry.project && options.account && projectOwnership(entry.project, options.account) === 'foreign') continue;
     sessions[entry.workspacePath] = entry.sessionId;
     if (entry.project) {
       rows.push({ ...entry.project, workspacePath: entry.workspacePath });
@@ -347,11 +451,13 @@ export function buildProjectListCacheEntry(input: {
  */
 export function putProjectListEntry(
   entry: ProjectListCacheEntry,
-  storage: ProjectListCacheStorage | null = defaultStorage(),
+  first?: StorageOrAccount,
+  second?: StorageOrAccount,
 ): void {
-  const cache = readProjectListCache(storage);
+  const { storage, accountKey } = parseCacheScope(first, second);
+  const cache = readProjectListCache(storage, accountKey);
   cache[entry.workspacePath] = entry;
-  writeProjectListCache(cache, storage);
+  writeProjectListCache(cache, storage, accountKey);
 }
 
 /**
@@ -361,34 +467,64 @@ export function putProjectListEntry(
  */
 export function forgetCachedProject(
   project: Pick<ProjectFile, 'workspacePath' | 'id'> | string | null | undefined,
+  first?: StorageOrAccount,
+  second?: StorageOrAccount,
 ): void {
   const wantedPath = typeof project === 'string'
     ? String(project).trim()
     : String(project?.workspacePath ?? '').trim();
   const wantedId = typeof project === 'string' ? '' : String(project?.id ?? '').trim();
   if (!wantedPath && !wantedId) return;
-  const cache = readProjectListCache();
-  let dropped = false;
-  for (const [key, entry] of Object.entries(cache)) {
-    const hitsPath = Boolean(wantedPath) && (key === wantedPath || entry.workspacePath === wantedPath);
-    const hitsId = Boolean(wantedId) && entry.project?.id === wantedId;
-    if (!hitsPath && !hitsId) continue;
-    delete cache[key];
-    dropped = true;
+  const explicitAccount = typeof first === 'string' || typeof second === 'string';
+  const { storage, accountKey } = parseCacheScope(first, second);
+  if (!storage) return;
+  const accounts = new Set<string>();
+  if (explicitAccount) {
+    accounts.add(accountKey);
+  } else {
+    // writeProject 不知道账号：把该工作区/项目从所有账号作用域 v2 缓存里都清掉。
+    const scannable = storage as ProjectListCacheStorage & { length?: number; key?: (index: number) => string | null };
+    if (typeof scannable.key === 'function' && typeof scannable.length === 'number') {
+      try {
+        for (let index = 0; index < scannable.length; index += 1) {
+          const rawKey = scannable.key(index);
+          if (typeof rawKey !== 'string' || !rawKey.startsWith(PROJECT_LIST_CACHE_KEY_PREFIX)) continue;
+          try {
+            accounts.add(decodeURIComponent(rawKey.slice(PROJECT_LIST_CACHE_KEY_PREFIX.length)));
+          } catch {
+            accounts.add(rawKey.slice(PROJECT_LIST_CACHE_KEY_PREFIX.length));
+          }
+        }
+      } catch { /* scan best-effort */ }
+    }
+    accounts.add(accountKey);
   }
-  if (dropped) writeProjectListCache(cache);
+  for (const targetAccount of accounts) {
+    const cache = readProjectListCache(storage, targetAccount);
+    let dropped = false;
+    for (const [key, entry] of Object.entries(cache)) {
+      const hitsPath = Boolean(wantedPath) && (key === wantedPath || entry.workspacePath === wantedPath);
+      const hitsId = Boolean(wantedId) && entry.project?.id === wantedId;
+      if (!hitsPath && !hitsId) continue;
+      delete cache[key];
+      dropped = true;
+    }
+    if (dropped) writeProjectListCache(cache, storage, targetAccount);
+  }
 }
 
 /** 把「读了哪一版摘要」记到缓存上（下次打开只要版本没变就一次都不读）。 */
 export function rememberProjectListSummary(
   input: { workspacePath: string; version: string | null; summary: RequirementSummary | null },
-  storage: ProjectListCacheStorage | null = defaultStorage(),
+  first?: StorageOrAccount,
+  second?: StorageOrAccount,
 ): void {
-  const cache = readProjectListCache(storage);
+  const { storage, accountKey } = parseCacheScope(first, second);
+  const cache = readProjectListCache(storage, accountKey);
   const entry = cache[input.workspacePath];
   if (!entry) return;
   cache[input.workspacePath] = { ...entry, summaryVersion: input.version, summary: input.summary };
-  writeProjectListCache(cache, storage);
+  writeProjectListCache(cache, storage, accountKey);
 }
 
 /**
@@ -397,9 +533,11 @@ export function rememberProjectListSummary(
  */
 export function rememberProjectListRow(
   project: ProjectFile,
-  storage: ProjectListCacheStorage | null = defaultStorage(),
+  first?: StorageOrAccount,
+  second?: StorageOrAccount,
 ): void {
-  const cache = readProjectListCache(storage);
+  const { storage, accountKey } = parseCacheScope(first, second);
+  const cache = readProjectListCache(storage, accountKey);
   const entry = cache[project.workspacePath];
   if (!entry) return;
   const updatedAt = Number(project.updatedAt) || entry.updatedAt;
@@ -416,7 +554,7 @@ export function rememberProjectListRow(
     summaryVersion: entry.summaryVersion,
     summary: entry.summary,
   };
-  writeProjectListCache(cache, storage);
+  writeProjectListCache(cache, storage, accountKey);
 }
 
 /**
