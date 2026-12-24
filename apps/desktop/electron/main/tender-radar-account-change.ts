@@ -2,12 +2,14 @@ import type { AgentDataPrincipal } from './agent-data-service.js';
 import type { PlatformAccountChange } from './platform-session.js';
 import type { RadarCapabilityProbe } from './radar-capability-probe.js';
 import type { RadarLifecycleService } from './radar-lifecycle-service.js';
+import type { RadarSyncCoordinator } from './radar-sync-coordinator.js';
 import type { TenderRadarAttachmentCache } from './tender-radar-attachment-cache.js';
 import type { TenderRadarViewSnapshots } from './tender-radar-view-snapshot.js';
 
 export interface RadarAccountChangeDeps {
   lifecycle?: RadarLifecycleService;
   capabilities?: RadarCapabilityProbe;
+  syncCoordinator?: RadarSyncCoordinator;
   attachments?: TenderRadarAttachmentCache;
   snapshots?: TenderRadarViewSnapshots;
   principal?: AgentDataPrincipal;
@@ -28,11 +30,14 @@ export async function handleRadarAccountChange(
   deps: RadarAccountChangeDeps,
   change: PlatformAccountChange,
 ): Promise<void> {
+  // Abort any in-flight sync/requests first so an old account's result can never land after cleanup.
+  deps.syncCoordinator?.abortAll();
   deps.snapshots?.clearAll();
   deps.capabilities?.clear();
   const previous = change.previousAccountKey;
   const next = change.nextAccountKey;
-  const switching = Boolean(previous && previous !== next);
+  // 401/auth_failure keeps the cloud cache rows (read-only stale cache); only switch/logout clears it.
+  const switching = Boolean(previous && previous !== next) && change.reason !== 'auth_failure';
   let accountAttachmentsCleared = true;
   // Delete bytes + attachment index BEFORE metadata cleanup; on byte failure keep the index
   // rows for retry and skip the lifecycle attachment-index delete for this account.

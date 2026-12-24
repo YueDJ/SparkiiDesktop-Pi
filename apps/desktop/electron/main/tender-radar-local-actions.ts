@@ -260,7 +260,7 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
       }
       return fail('LOCAL_ACTION_NOT_FOUND', 'unknown attachment action');
     }
-    if (action === 'radar.lifecycle.snapshot' || action === 'radar.lifecycle.tender.get' || action === 'radar.lifecycle.tender.detail' || action === 'radar.lifecycle.sync' || action === 'radar.lifecycle.removed.acknowledge' || action === 'radar.capabilities.get' || action === 'radar.capabilities.probe') {
+    if (action === 'radar.lifecycle.snapshot' || action === 'radar.lifecycle.tender.get' || action === 'radar.lifecycle.tender.detail' || action === 'radar.lifecycle.sync' || action === 'radar.lifecycle.sync.status' || action === 'radar.lifecycle.removed.acknowledge' || action === 'radar.capabilities.get' || action === 'radar.capabilities.probe') {
       if (action === 'radar.capabilities.get') {
         const snapshot = rt.radarCapabilities?.snapshot(resolution.state === 'confirmed' ? resolution.accountKey : undefined)
           ?? { state: 'capability_unknown', legacy: false, enabled: { lifecycle: false, delta: false, annotations: false, writeIdempotency: false }, confirmed: false };
@@ -279,6 +279,14 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
       if (!rt.radarLifecycle) return fail('UNAVAILABLE', 'radar lifecycle is unavailable');
       const accountKey = resolution.accountKey;
       if (action === 'radar.lifecycle.sync') {
+        if (rt.radarSyncCoordinator) {
+          const triggerArg = args.trigger;
+          const trigger = triggerArg === 'startup' || triggerArg === 'foreground' || triggerArg === 'timer'
+            || triggerArg === 'online' || triggerArg === 'retry' ? triggerArg : 'manual';
+          const visible = typeof args.visible === 'boolean' ? args.visible : undefined;
+          const result = await rt.radarSyncCoordinator.sync(trigger, visible === undefined ? {} : { visible });
+          return { ok: true, data: result };
+        }
         const snapshot = rt.radarCapabilities?.snapshot(resolution.state === 'confirmed' ? accountKey : undefined);
         // Desktop P1 single bucket (§3.1/§6.2): ignore any caller-supplied archiveState/includeReject.
         const result = await rt.radarLifecycle.sync({
@@ -288,6 +296,10 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
           ...(snapshot ? { capabilities: snapshot } : { capabilities: { state: 'legacy' as const } }),
         });
         return { ok: true, data: result };
+      }
+      if (action === 'radar.lifecycle.sync.status') {
+        if (!rt.radarSyncCoordinator) return fail('UNAVAILABLE', 'radar sync coordinator is unavailable');
+        return { ok: true, data: rt.radarSyncCoordinator.getStatus() };
       }
       if (action === 'radar.lifecycle.tender.detail') {
         if (!safeLocalId(args.id)) return fail('INVALID_ARGS', 'invalid tender id');
@@ -325,7 +337,17 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
       const rows = rt.radarLifecycle.listTenders(accountKey, { archiveState }).map(publicTenderRow);
       const removed = rt.radarLifecycle.listRemoved(accountKey).map(publicTenderRow);
       const syncState = rt.radarLifecycle.getSyncState(accountKey);
-      return { ok: true, data: { accountState: resolution.state, rows, removed, syncState: publicSyncState(syncState ?? null) } };
+      const syncStatus = rt.radarSyncCoordinator?.getStatus();
+      return {
+        ok: true,
+        data: {
+          accountState: resolution.state,
+          rows,
+          removed,
+          syncState: publicSyncState(syncState ?? null),
+          ...(syncStatus ? { syncStatus } : {}),
+        },
+      };
     }
     if (action === 'personal.load') {
       const result = await personal.read(principal);
