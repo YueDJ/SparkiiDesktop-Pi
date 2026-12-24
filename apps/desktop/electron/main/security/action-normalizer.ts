@@ -8,6 +8,7 @@ import {
   classifyHighRiskSegment,
   resolveProtectedRootRiskClass,
   type ActionApprovalClass,
+  type ApprovalPresentation,
   type CapabilityKind,
   type HardDenyReason,
   type HighRiskReason,
@@ -32,9 +33,16 @@ export interface NormalizedToolDescriptor {
   risk: SecurityRisk | ((args: Record<string, unknown>) => SecurityRisk);
   /** Path arguments selected by the trusted descriptor, never by Runtime metadata. */
   pathArgs?: string[];
+  pathListArgs?: string[];
+  pathListMaxItems?: number;
   /** Non-path resource arguments (connector targets) selected by the trusted descriptor. */
   resourceArgs?: string[];
   deferredTarget?: 'save-dialog';
+  fixedResources?: ResourceRef[];
+  resourceScope?: 'external' | 'plugin';
+  bindMemoryForgetHits?: boolean;
+  sessionMemoryExcluded?: boolean;
+  presentation?: { summary: string; details?: string[]; previewLines?: string[] };
   processName?: string;
   externalEffect?: string;
   reason: string;
@@ -47,6 +55,10 @@ export interface ActionNormalizerOptions {
   /** Main-only provider; returns canonical trusted directories (case-insensitive compare via probe). */
   trustedDirs?: () => string[];
   now?: () => number;
+  resolveMemoryForgetTargets?: (query: string) => Array<{ id: string; text: string }>;
+  redactMemoryPreview?: (text: string) => string;
+  containsValue?: (value: unknown) => boolean;
+  recordPreviewDrop?: (info: { toolName: 'memory_forget'; droppedCount: number; reason: 'secret-after-redaction' }) => void;
 }
 
 export class ActionNormalizationError extends Error {
@@ -54,8 +66,10 @@ export class ActionNormalizationError extends Error {
     public readonly code:
       | 'UNKNOWN_TOOL'
       | 'INVALID_TARGET'
-      | 'PROBE_FAILED',
+      | 'PROBE_FAILED'
+      | 'PRIVACY_REDACTED',
     message: string,
+    public readonly ruleId?: string,
   ) {
     super(message);
   }
@@ -144,10 +158,98 @@ export const DEFAULT_TOOL_DESCRIPTORS: NormalizedToolDescriptor[] = [
     approvalClass: 'human_required',
     risk: 'write',
     deferredTarget: 'save-dialog',
+    sessionMemoryExcluded: true,
     externalEffect: 'connector',
     reason: '导出报告文件',
   },
 ];
+
+export const PLATFORM_CONNECTOR_DESCRIPTORS: NormalizedToolDescriptor[] = [
+  {
+    toolName: 'document.read',
+    capability: 'fs.read',
+    approvalClass: 'auto',
+    risk: 'read',
+    pathListArgs: ['documents'],
+    pathListMaxItems: 1,
+    reason: '读取工作区/输入/信任目录/外部文档',
+  },
+  {
+    toolName: 'knowledge.search',
+    capability: 'connector.invoke',
+    approvalClass: 'auto',
+    risk: 'read',
+    externalEffect: 'connector',
+    resourceScope: 'external',
+    reason: '检索知识库',
+  },
+  {
+    toolName: 'knowledge.fetch_document',
+    capability: 'connector.invoke',
+    approvalClass: 'auto',
+    risk: 'read',
+    externalEffect: 'connector',
+    resourceScope: 'external',
+    reason: '读取知识库原文（内部缓存写入为平台受信）',
+  },
+];
+
+export const PLATFORM_MEMORY_DESCRIPTORS: NormalizedToolDescriptor[] = [
+  {
+    toolName: 'memory_search',
+    capability: 'memory.read',
+    approvalClass: 'auto',
+    risk: 'read',
+    fixedResources: [{ kind: 'memory', value: 'memory', scope: 'external' }],
+    reason: '检索平台记忆',
+  },
+  {
+    toolName: 'memory_remember',
+    capability: 'memory.write',
+    approvalClass: 'auto',
+    risk: 'write',
+    fixedResources: [{ kind: 'memory', value: 'memory', scope: 'external' }],
+    reason: '写入平台记忆',
+  },
+  {
+    toolName: 'memory_forget',
+    capability: 'memory.write',
+    approvalClass: 'human_required',
+    risk: 'high-risk',
+    bindMemoryForgetHits: true,
+    fixedResources: [{ kind: 'memory', value: 'memory', scope: 'external' }],
+    reason: '删除平台记忆',
+  },
+];
+
+function validateDescriptorResources(descriptors: readonly NormalizedToolDescriptor[]): void {
+  for (const descriptor of descriptors) {
+    for (const resource of descriptor.fixedResources ?? []) {
+      if (resource.kind === 'memory' && (resource.value !== 'memory' || resource.scope !== 'external')) {
+        throw new Error(`invalid fixed memory resource for ${descriptor.toolName}`);
+      }
+      if ((resource.kind === 'connector' || resource.kind === 'connector-target')
+        && resource.scope !== 'external' && resource.scope !== 'plugin') {
+        throw new Error(`invalid fixed connector resource for ${descriptor.toolName}`);
+      }
+    }
+  }
+}
+
+export function mergeToolDescriptors(...groups: NormalizedToolDescriptor[][]): NormalizedToolDescriptor[] {
+  const seen = new Set<string>();
+  const out: NormalizedToolDescriptor[] = [];
+  for (const group of groups) {
+    for (const descriptor of group) {
+      const key = descriptor.toolName.trim().toLowerCase();
+      if (!key || seen.has(key)) throw new Error(`duplicate tool descriptor: ${descriptor.toolName}`);
+      seen.add(key);
+      validateDescriptorResources([descriptor]);
+      out.push(descriptor);
+    }
+  }
+  return out;
+}
 
 /**
  * Trusted descriptors for service-owned tools. They are produced before profile
@@ -164,16 +266,23 @@ export function externalToolDescriptors(
       throw new Error(`invalid or duplicate external tool descriptor: ${definition.name}`);
     }
     names.add(name.toLowerCase());
-    const capability: CapabilityKind = definition.local
-      ? definition.sideEffect === 'read' ? 'fs.read' : 'fs.write'
-      : 'connector.invoke';
     return {
       toolName: name,
-      capability,
+      capability: 'connector.invoke',
       approvalClass: definition.sideEffect === 'read' ? 'auto' : 'human_required',
       risk: definition.sideEffect,
+      resourceArgs: definition.resourceArgs,
+      externalEffect: 'connector',
+      resourceScope: definition.local ? 'plugin' : 'external',
+      ...(definition.approval
+        ? {
+          presentation: {
+            summary: definition.approval.summary,
+            ...(definition.approval.details ? { details: definition.approval.details } : {}),
+          },
+        }
+        : {}),
       reason: '外部服务工具',
-      ...(definition.local ? {} : { externalEffect: 'connector' }),
     };
   });
 }
@@ -187,6 +296,12 @@ function freezePayload(value: unknown): unknown {
   };
   deepFreeze(clone);
   return clone;
+}
+
+function compact(text: string): string {
+  const folded = text.replace(/\r\n|\r|\n/g, ' ').replace(/\s+/g, ' ').trim();
+  const chars = Array.from(folded);
+  return chars.length > 200 ? `${chars.slice(0, 199).join('')}…` : folded;
 }
 
 function isSameOrParent(left: string, right: string): boolean {
@@ -334,6 +449,7 @@ export interface ActionNormalizer {
     grant: TaskGrant,
   ): Promise<SecurityAction>;
   authorizeRead(target: string, grant: TaskGrant): Promise<ResourceRef>;
+  authorizeTarget(target: string, grant: TaskGrant): Promise<ResourceRef>;
 }
 
 export function createActionNormalizer(
@@ -345,8 +461,18 @@ export function createActionNormalizer(
       descriptor,
     ]),
   );
+  validateDescriptorResources(options.descriptors);
+  const needsMemoryCallbacks = options.descriptors.some((descriptor) => descriptor.bindMemoryForgetHits === true);
+  if (needsMemoryCallbacks && !(
+    options.resolveMemoryForgetTargets && options.redactMemoryPreview && options.containsValue && options.recordPreviewDrop
+  )) {
+    throw new Error('memory_forget descriptor requires resolveMemoryForgetTargets, redactMemoryPreview, containsValue and recordPreviewDrop');
+  }
   return {
     authorizeRead(target, grant) {
+      return classifyPath(target, grant, options);
+    },
+    authorizeTarget(target, grant) {
       return classifyPath(target, grant, options);
     },
     async normalize(request, grant) {
@@ -361,41 +487,106 @@ export function createActionNormalizer(
         throw new ActionNormalizationError('INVALID_TARGET', 'requestId is required');
       }
 
-      const args = request.args ?? {};
+      let args = request.args ?? {};
+      let payload: unknown = args;
       const resources: ResourceRef[] = [];
+      let presentation: ApprovalPresentation | undefined = descriptor.presentation
+        ? {
+          summary: descriptor.presentation.summary,
+          ...(descriptor.presentation.details ? { details: [...descriptor.presentation.details] } : {}),
+          ...(descriptor.presentation.previewLines ? { previewLines: [...descriptor.presentation.previewLines] } : {}),
+        }
+        : undefined;
+      let noopReason: SecurityAction['noopReason'];
+      let approvalClass = descriptor.approvalClass;
+      let riskOverride: SecurityRisk | undefined;
+
       if (descriptor.deferredTarget === 'save-dialog') {
-        resources.push({ kind: 'connector', value: descriptor.toolName, scope: 'external' });
+        resources.push(Object.freeze({ kind: 'connector', value: descriptor.toolName, scope: 'external' }));
+        const { path: _stripped, ...rest } = args;
+        args = rest;
+        payload = args;
       } else {
         for (const name of descriptor.pathArgs ?? []) {
           const value = args[name];
           if (typeof value !== 'string' || !value.trim()) {
-            throw new ActionNormalizationError(
-              'INVALID_TARGET',
-              `missing path argument: ${name}`,
-            );
+            throw new ActionNormalizationError('INVALID_TARGET', `missing path argument: ${name}`);
           }
-          resources.push(await classifyPath(value, grant, options));
+          resources.push(Object.freeze(await classifyPath(value, grant, options)));
+        }
+        for (const name of descriptor.pathListArgs ?? []) {
+          const value = args[name];
+          if (!Array.isArray(value) || value.length === 0
+            || value.some((item) => typeof item !== 'string' || !item.trim())) {
+            throw new ActionNormalizationError('INVALID_TARGET', `invalid path list argument: ${name}`);
+          }
+          if (descriptor.pathListMaxItems !== undefined && value.length > descriptor.pathListMaxItems) {
+            throw new ActionNormalizationError('INVALID_TARGET', `too many path list items: ${name}`);
+          }
+          for (const item of value) {
+            resources.push(Object.freeze(await classifyPath(item as string, grant, options)));
+          }
+        }
+        for (const name of descriptor.resourceArgs ?? []) {
+          const value = args[name];
+          if (typeof value !== 'string' || !value.trim()) {
+            throw new ActionNormalizationError('INVALID_TARGET', `missing resource argument: ${name}`);
+          }
+          resources.push(Object.freeze({
+            kind: 'connector-target',
+            value: `connector-target:${value.trim()}`,
+            scope: descriptor.resourceScope ?? 'external',
+          }));
         }
       }
-      for (const name of descriptor.resourceArgs ?? []) {
-        const value = args[name];
-        if (typeof value !== 'string' || !value.trim()) {
-          throw new ActionNormalizationError(
-            'INVALID_TARGET',
-            `missing resource argument: ${name}`,
-          );
-        }
-        resources.push({
-          kind: 'connector-target',
-          value: `connector-target:${value.trim()}`,
-          scope: 'external',
-        });
+      for (const fixed of descriptor.fixedResources ?? []) {
+        resources.push(Object.freeze({ ...fixed }));
       }
-      let approvalClass = descriptor.approvalClass;
+      if (resources.length === 0 && descriptor.externalEffect === 'connector') {
+        resources.push(Object.freeze({
+          kind: 'connector',
+          value: descriptor.toolName,
+          scope: descriptor.resourceScope ?? 'external',
+        }));
+      }
+      if (descriptor.bindMemoryForgetHits) {
+        const query = String(args.query ?? args.text ?? '').trim();
+        if (!query) throw new ActionNormalizationError('INVALID_TARGET', 'missing query argument: query');
+        const hits = [...(options.resolveMemoryForgetTargets!(query))].sort((a, b) => b.id.localeCompare(a.id));
+        if (hits.length === 0) {
+          approvalClass = 'auto';
+          riskOverride = 'read';
+          noopReason = 'memory-forget-empty';
+          payload = Object.freeze({ query, hitIds: [], hitDigest: '' });
+        } else {
+          const hitDigest = hashPayload(hits.map((hit) => ({ id: hit.id, textSha256: hashPayload(hit.text) })));
+          const previewLines: string[] = [];
+          let droppedCount = 0;
+          for (const hit of hits) {
+            const line = compact(options.redactMemoryPreview!(`- ${hit.id} ${hit.text}`));
+            if (options.containsValue!(line)) {
+              droppedCount += 1;
+              continue;
+            }
+            previewLines.push(line);
+          }
+          if (droppedCount > 0) {
+            options.recordPreviewDrop!({ toolName: 'memory_forget', droppedCount, reason: 'secret-after-redaction' });
+          }
+          if (previewLines.length === 0) {
+            throw new ActionNormalizationError('PRIVACY_REDACTED', 'memory preview all redacted', 'privacy.redacted');
+          }
+          payload = Object.freeze({ query, hitIds: hits.map((hit) => hit.id), hitDigest });
+          presentation = {
+            summary: `删除 ${hits.length} 条记忆`,
+            ...(presentation?.details ? { details: presentation.details } : {}),
+            previewLines: previewLines.slice(0, 5),
+          };
+        }
+      }
       let hardDenyRule: string | undefined;
       let shellSafety: ShellSafetyInfo | undefined;
       let shellMeta: ShellAuditMeta | undefined;
-      let riskOverride: SecurityRisk | undefined;
       if (descriptor.capability === 'process.exec') {
         const command = String(args.command ?? '');
         const classification = await classifyShellCommand(command, {
@@ -427,12 +618,12 @@ export function createActionNormalizer(
           commandLength: classification.commandLength,
           cwdKey: shellAuditCwdKey(grant.workspaceRoot),
         };
-        resources.push({
+        resources.push(Object.freeze({
           kind: 'process',
           value: descriptor.processName ?? descriptor.toolName,
           identity: `${descriptor.processName ?? descriptor.toolName}:host`,
           scope: 'workspace',
-        });
+        }));
       }
 
       const baseRisk = typeof descriptor.risk === 'function'
@@ -442,6 +633,7 @@ export function createActionNormalizer(
         (resource) => resource.highRiskReason !== undefined
           || resource.scope === 'high-risk',
       ) ? 'high-risk' : baseRisk;
+      const frozenPayload = freezePayload(payload);
       return {
         id: randomUUID(),
         subjectId: grant.actorId,
@@ -453,8 +645,8 @@ export function createActionNormalizer(
         capability: descriptor.capability,
         approvalClass,
         resources,
-        payload: freezePayload(args),
-        payloadHash: hashPayload(args),
+        payload: frozenPayload,
+        payloadHash: hashPayload(frozenPayload),
         risk: riskOverride ?? derivedRisk,
         reason: descriptor.reason,
         ...(descriptor.externalEffect
@@ -463,6 +655,9 @@ export function createActionNormalizer(
         ...(hardDenyRule ? { hardDenyRule } : {}),
         ...(shellSafety ? { shellSafety } : {}),
         ...(shellMeta ? { shellMeta } : {}),
+        ...(presentation ? { presentation } : {}),
+        ...(noopReason ? { noopReason } : {}),
+        ...(descriptor.sessionMemoryExcluded ? { sessionMemoryExcluded: true } : {}),
       };
     },
   };

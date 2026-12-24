@@ -36,6 +36,7 @@ export const TENDER_RADAR_TOOL_DECLARATIONS: readonly ExternalToolDefinition[] =
     description: 'Read the current team tender by targetTenderId. Any team tender id shown in the radar.view.get snapshot (`visible[]`) or already recommended/identified in this conversation can be read directly, even when `selected` is null: never ask the user to select a row first. Server-side verification decides access; if reading fails, explain the message honestly without guessing its cause.',
     params: target,
     sideEffect: 'read',
+    resourceArgs: ['targetTenderId'],
     host: 'main',
   },
   {
@@ -43,6 +44,7 @@ export const TENDER_RADAR_TOOL_DECLARATIONS: readonly ExternalToolDefinition[] =
     description: 'Read the current shared team analysis for a team targetTenderId. Use the id from `radar.view.get` `visible[]` or the row recommended/identified in this conversation; `selected` is only the UI selection and is not required (null still allows reading).',
     params: target,
     sideEffect: 'read',
+    resourceArgs: ['targetTenderId'],
     host: 'main',
   },
   {
@@ -73,6 +75,7 @@ export const TENDER_RADAR_TOOL_DECLARATIONS: readonly ExternalToolDefinition[] =
       },
     },
     sideEffect: 'high-risk',
+    resourceArgs: ['targetTenderId'],
     host: 'main',
     approval: {
       summary: '生成团队详评',
@@ -91,6 +94,7 @@ export const TENDER_RADAR_TOOL_DECLARATIONS: readonly ExternalToolDefinition[] =
       },
     },
     sideEffect: 'write',
+    resourceArgs: ['targetTenderId'],
     host: 'main',
   },
   {
@@ -98,6 +102,7 @@ export const TENDER_RADAR_TOOL_DECLARATIONS: readonly ExternalToolDefinition[] =
     description: 'Propose claiming an exact team tender. The target is revalidated before execution.',
     params: target,
     sideEffect: 'write',
+    resourceArgs: ['targetTenderId'],
     host: 'main',
   },
   {
@@ -112,6 +117,7 @@ export const TENDER_RADAR_TOOL_DECLARATIONS: readonly ExternalToolDefinition[] =
       },
     },
     sideEffect: 'write',
+    resourceArgs: ['targetTenderId'],
     host: 'main',
   },
   {
@@ -124,6 +130,7 @@ export const TENDER_RADAR_TOOL_DECLARATIONS: readonly ExternalToolDefinition[] =
       properties: { targetTenderId: { type: 'string', minLength: 1, maxLength: 200 } },
     },
     sideEffect: 'read',
+    resourceArgs: ['targetTenderId'],
     host: 'main',
   },
   {
@@ -141,6 +148,7 @@ export const TENDER_RADAR_TOOL_DECLARATIONS: readonly ExternalToolDefinition[] =
       },
     },
     sideEffect: 'write',
+    resourceArgs: ['targetTenderId'],
     host: 'main',
   },
   {
@@ -163,6 +171,7 @@ export const TENDER_RADAR_TOOL_DECLARATIONS: readonly ExternalToolDefinition[] =
       },
     },
     sideEffect: 'write',
+    resourceArgs: ['targetTenderId'],
     host: 'main',
   },
   {
@@ -178,6 +187,7 @@ export const TENDER_RADAR_TOOL_DECLARATIONS: readonly ExternalToolDefinition[] =
       },
     },
     sideEffect: 'write',
+    resourceArgs: ['targetTenderId'],
     host: 'main',
   },
   {
@@ -195,6 +205,7 @@ export const TENDER_RADAR_TOOL_DECLARATIONS: readonly ExternalToolDefinition[] =
     description: 'Validate the team tender target and open bid-writing with the approved tender context.',
     params: target,
     sideEffect: 'write',
+    resourceArgs: ['targetTenderId'],
     host: 'main',
     contextHandoff: { agentId: 'bid-writing', action: 'bid.create_project' },
   },

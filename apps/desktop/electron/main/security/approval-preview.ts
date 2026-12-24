@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat } from 'node:fs/promises';
-import type { SecurityAction } from '@sparkii/approval';
+import type { ResourceRef, SecurityAction } from '@sparkii/approval';
 
 const MAX_PREVIEW_BYTES = 64 * 1024;
 
@@ -54,4 +54,33 @@ export async function buildApprovalPreview(action: SecurityAction): Promise<stri
     }
   }
   return lines;
+}
+
+export async function buildOldFileSummaryLines(canonicalPath: string, classified: ResourceRef): Promise<string[]> {
+  try {
+    const info = await lstat(canonicalPath);
+    if (!info.isFile()) return [];
+    const hash = createHash('sha256');
+    let size = 0;
+    let previewBytes = 0;
+    const chunks: Buffer[] = [];
+    for await (const chunk of createReadStream(canonicalPath)) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+      size += buffer.length;
+      hash.update(buffer);
+      if (previewBytes < MAX_PREVIEW_BYTES) {
+        const slice = buffer.subarray(0, MAX_PREVIEW_BYTES - previewBytes);
+        chunks.push(slice);
+        previewBytes += slice.length;
+      }
+    }
+    const lines = [`已存在文件：${size} bytes，sha256: ${hash.digest('hex')}`];
+    if (classified.highRiskReason === 'credentials') return lines;
+    lines.push('--- 旧文件前 20 行 ---');
+    lines.push(...Buffer.concat(chunks).toString('utf8').split(/\r?\n/).slice(0, 20));
+    return lines;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN';
+    return [`无法读取旧文件摘要（${code}）`];
+  }
 }

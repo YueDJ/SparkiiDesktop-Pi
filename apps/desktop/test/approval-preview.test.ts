@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { SecurityAction } from '@sparkii/approval';
-import { buildApprovalPreview } from '../electron/main/security/approval-preview.js';
+import { buildApprovalPreview, buildOldFileSummaryLines } from '../electron/main/security/approval-preview.js';
 
 function action(path: string, extra: Partial<SecurityAction> = {}): SecurityAction {
   return {
@@ -56,4 +56,18 @@ describe('buildApprovalPreview', () => {
     ));
     expect(trustedLines.join('\n')).toContain('可能影响其他智能体 other-agent');
   });
+});
+
+it('buildOldFileSummaryLines returns size/sha256/first 20 lines and suppresses credentials body', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'p0b-preview-'));
+  const file = join(dir, 'old.txt');
+  writeFileSync(file, Array.from({ length: 30 }, (_, i) => `line-${i + 1}`).join('\n'));
+  const lines = await buildOldFileSummaryLines(file, { kind: 'path', value: file, scope: 'workspace' });
+  expect(lines.join('\n')).toContain('bytes');
+  expect(lines.join('\n')).toContain('sha256');
+  expect(lines.join('\n')).not.toContain('line-21');
+  const secretLines = await buildOldFileSummaryLines(file, { kind: 'path', value: file, scope: 'high-risk', highRiskReason: 'credentials' });
+  expect(secretLines.join('\n')).not.toContain('line-1');
+  const missing = await buildOldFileSummaryLines(join(dir, 'missing.txt'), { kind: 'path', value: join(dir, 'missing.txt'), scope: 'workspace' });
+  expect(missing.length).toBeGreaterThan(0);
 });

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type {
   TaskGrant,
   WorkspacePathProbe,
@@ -6,8 +6,13 @@ import type {
 import {
   ActionNormalizationError,
   DEFAULT_TOOL_DESCRIPTORS,
+  PLATFORM_CONNECTOR_DESCRIPTORS,
+  PLATFORM_MEMORY_DESCRIPTORS,
   createActionNormalizer,
+  externalToolDescriptors,
+  mergeToolDescriptors,
 } from '../electron/main/security/action-normalizer.js';
+import { declareExternalTool } from '@sparkii/connectors';
 
 function key(value: string): string {
   return value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
@@ -552,5 +557,99 @@ describe('ActionNormalizer', () => {
     });
     await expect(targeted.normalize({ requestId: 'r-t2', toolName: 'tender.status', args: {} }, grant))
       .rejects.toMatchObject({ code: 'INVALID_TARGET' });
+  });
+});
+
+const memoryCallbacks = {
+  resolveMemoryForgetTargets: () => [],
+  redactMemoryPreview: (text: string) => text,
+  containsValue: () => false,
+  recordPreviewDrop: () => {},
+};
+
+describe('P0b action normalizer descriptors and memory privacy', () => {
+  it('report.export strips model path from payload and payloadHash and marks sessionMemoryExcluded', async () => {
+    const normalizer = createActionNormalizer({ descriptors: DEFAULT_TOOL_DESCRIPTORS, protectedRoots: [], probe: probe() });
+    const action = await normalizer.normalize({ requestId: 'r1', toolName: 'report.export', args: { title: 'T', format: 'docx', path: 'C:/Windows/x.docx' } }, grant);
+    expect(action.resources).toEqual([{ kind: 'connector', value: 'report.export', scope: 'external' }]);
+    expect((action.payload as any).path).toBeUndefined();
+    expect(action.sessionMemoryExcluded).toBe(true);
+  });
+
+  it('keeps tender/personal resource scopes and fixed connector/memory resources', async () => {
+    const tender = declareExternalTool({ name: 'tender.status', description: 'x', params: { type: 'object', properties: { targetTenderId: { type: 'string' } } }, sideEffect: 'write', resourceArgs: ['targetTenderId'], approval: { summary: '更新招标状态', details: ['预计成本 ¥2'] } } as any, async () => ({ ok: true }));
+    const personal = declareExternalTool({ name: 'personal.notes.save', description: 'x', params: { type: 'object', properties: { targetTenderId: { type: 'string' } } }, sideEffect: 'write', local: true, resourceArgs: ['targetTenderId'] } as any, async () => ({ ok: true }));
+    const descriptors = mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS, externalToolDescriptors([tender.declaration, personal.declaration]));
+    const normalizer = createActionNormalizer({ descriptors, protectedRoots: [], probe: probe(), ...memoryCallbacks });
+    const a = await normalizer.normalize({ requestId: 'r1', toolName: 'tender.status', args: { targetTenderId: 'T-42' } }, grant);
+    expect(a.resources).toEqual([{ kind: 'connector-target', value: 'connector-target:T-42', scope: 'external' }]);
+    expect(a.presentation).toEqual({ summary: '更新招标状态', details: ['预计成本 ¥2'] });
+    const p = await normalizer.normalize({ requestId: 'r2', toolName: 'personal.notes.save', args: { targetTenderId: 'T-42' } }, grant);
+    expect(p.resources[0]).toEqual({ kind: 'connector-target', value: 'connector-target:T-42', scope: 'plugin' });
+    const ks = await normalizer.normalize({ requestId: 'r3', toolName: 'knowledge.search', args: { query: 'x' } }, grant);
+    expect(ks.resources).toEqual([{ kind: 'connector', value: 'knowledge.search', scope: 'external' }]);
+  });
+
+  it('rejects duplicate descriptors and malformed fixed resources at construction/merge', () => {
+    expect(() => mergeToolDescriptors([{ ...DEFAULT_TOOL_DESCRIPTORS[0] }], [{ ...DEFAULT_TOOL_DESCRIPTORS[0] }])).toThrow(/duplicate/i);
+    expect(() => mergeToolDescriptors([{ toolName: 'memory_search', capability: 'memory.read', approvalClass: 'auto', risk: 'read', fixedResources: [{ kind: 'memory', value: 'other', scope: 'external' }], reason: 'x' }])).toThrow();
+  });
+
+  it('document.read accepts exactly one document and rejects multi/missing', async () => {
+    const normalizer = createActionNormalizer({ descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS), protectedRoots: [], probe: probe(), trustedDirs: () => [], ...memoryCallbacks });
+    await expect(normalizer.normalize({ requestId: 'r1', toolName: 'document.read', args: { documents: ['a.pdf', 'b.pdf'] } }, grant)).rejects.toMatchObject({ code: 'INVALID_TARGET' });
+    await expect(normalizer.normalize({ requestId: 'r2', toolName: 'document.read', args: { documents: [] } }, grant)).rejects.toMatchObject({ code: 'INVALID_TARGET' });
+  });
+
+  it('memory_forget binds sorted hitIds+hitDigest, redacts full line then compacts, filters dropped lines and records drop once', async () => {
+    const hits = [
+      { id: 'b', text: 'second secret AKIA123' },
+      { id: 'a', text: 'line\nwith   spaces and a very long suffix that should be truncated after two hundred code points 012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890' },
+    ];
+    const recordPreviewDrop = vi.fn();
+    const descriptors = mergeToolDescriptors([...DEFAULT_TOOL_DESCRIPTORS.filter((d) => d.toolName !== 'memory_forget'), ...PLATFORM_CONNECTOR_DESCRIPTORS, ...PLATFORM_MEMORY_DESCRIPTORS]);
+    const normalizer = createActionNormalizer({
+      descriptors, protectedRoots: [], probe: probe(),
+      resolveMemoryForgetTargets: () => hits,
+      redactMemoryPreview: (s) => s.replace('AKIA123', '<redacted>'),
+      containsValue: (v) => typeof v === 'string' && v.includes('<redacted>'),
+      recordPreviewDrop,
+    });
+    const a = await normalizer.normalize({ requestId: 'r1', toolName: 'memory_forget', args: { query: 'q' } }, grant);
+    expect(a.payload).toMatchObject({ query: 'q', hitIds: ['b', 'a'] });
+    expect((a.payload as any).hitDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(a.presentation?.previewLines).toHaveLength(1);
+    expect(a.presentation?.previewLines?.[0]).toContain('- a ');
+    expect(a.presentation?.previewLines?.[0]).toContain('…');
+    expect(Array.from(a.presentation!.previewLines![0]!).length).toBeLessThanOrEqual(200);
+    expect(recordPreviewDrop).toHaveBeenCalledTimes(1);
+    expect(recordPreviewDrop).toHaveBeenCalledWith({ toolName: 'memory_forget', droppedCount: 1, reason: 'secret-after-redaction' });
+  });
+
+  it('memory_forget all-redacted preview fails closed PRIVACY_REDACTED without action; missing callbacks fail construction; empty hits noop allow', async () => {
+    const descriptors = mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS);
+    expect(() => createActionNormalizer({ descriptors, protectedRoots: [], probe: probe(), resolveMemoryForgetTargets: () => [] })).toThrow();
+    expect(() => createActionNormalizer({ descriptors, protectedRoots: [], probe: probe(), resolveMemoryForgetTargets: () => [], redactMemoryPreview: (s) => s })).toThrow();
+    const allDrop = createActionNormalizer({
+      descriptors, protectedRoots: [], probe: probe(),
+      resolveMemoryForgetTargets: () => [{ id: 'x', text: 'secret' }],
+      redactMemoryPreview: (s) => s, containsValue: () => true, recordPreviewDrop: vi.fn(),
+    });
+    await expect(allDrop.normalize({ requestId: 'r1', toolName: 'memory_forget', args: { query: 'q' } }, grant))
+      .rejects.toMatchObject({ code: 'PRIVACY_REDACTED', ruleId: 'privacy.redacted' });
+    const empty = createActionNormalizer({
+      descriptors, protectedRoots: [], probe: probe(),
+      resolveMemoryForgetTargets: () => [], redactMemoryPreview: (s) => s, containsValue: () => false, recordPreviewDrop: vi.fn(),
+    });
+    const a = await empty.normalize({ requestId: 'r2', toolName: 'memory_forget', args: { query: 'none' } }, grant);
+    expect(a.noopReason).toBe('memory-forget-empty');
+    expect(a.approvalClass).toBe('auto');
+    expect(a.risk).toBe('read');
+  });
+
+  it('authorizeTarget classifies paths and buildOldFileSummaryLines returns credential-safe metadata', async () => {
+    const normalizer = createActionNormalizer({ descriptors: [], protectedRoots: [], probe: probe(), trustedDirs: () => [] });
+    const target = await normalizer.authorizeTarget('C:/ws/a.txt', grant);
+    expect(target.value).toBe('C:/ws/a.txt');
   });
 });

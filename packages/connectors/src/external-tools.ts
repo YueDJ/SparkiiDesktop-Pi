@@ -11,6 +11,8 @@ export interface ExternalToolDefinition {
   contextHandoff?: { agentId: string; action: string };
   /** User-facing approval text for the chat confirmation card; never derived from model arguments. */
   approval?: { summary: string; details?: string[] };
+  /** Trusted non-path target argument names (P0b). */
+  resourceArgs?: string[];
 }
 
 export function declareExternalTool(
