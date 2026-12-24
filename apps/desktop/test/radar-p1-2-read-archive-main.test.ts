@@ -461,6 +461,27 @@ describe('PR #204 R2阻断修复：搜索态未缓存详情 404 tombstone + coor
       });
       expect(cleanupNoRev).toMatchObject({ ok: true, data: { kind: 'not_found' } });
       expect(fixture.lifecycle.getRemoved('user-A', 'T-norev')).toBeUndefined();
+
+      // No-revision read.cleanup also cleans orphan attachment index/bytes without writing a tombstone.
+      const orphanMeta = tender('T-orphan', 3);
+      const orphan = await fixture.attachments.writeAttachment(PRINCIPAL, orphanMeta as never, 'a1', 'a.pdf', new Uint8Array([9]));
+      expect(orphan.ok).toBe(true);
+      expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-orphan')).toHaveLength(1);
+      const cleanupOrphan = await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.read.cleanup', {
+        code: 'NOT_FOUND', tenderId: 'T-orphan',
+      });
+      expect(cleanupOrphan).toMatchObject({ ok: true, data: { kind: 'not_found' } });
+      expect(fixture.lifecycle.getRemoved('user-A', 'T-orphan')).toBeUndefined();
+      expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-orphan')).toEqual([]);
+      if (orphan.ok) {
+        expect(await fixture.agentData.read('tender-radar', orphan.path, PRINCIPAL)).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+      }
+      // Child cleanup with UI revision/title writes tombstone (uncached row still respects known revision).
+      const childCleanup = await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.read.cleanup', {
+        code: 'NOT_FOUND', tenderId: 'T-child-uncached', revision: 5, title: '子资源未缓存',
+      });
+      expect(childCleanup).toMatchObject({ ok: true, data: { kind: 'removed', removed: { id: 'T-child-uncached', reason: 'deleted', revision: 6, lastTitle: '子资源未缓存' } } });
+      expect(fixture.lifecycle.getRemoved('user-A', 'T-child-uncached')).toMatchObject({ revision: 6, lastTitle: '子资源未缓存' });
     } finally { fixture.lifecycle.close(); }
   });
 
@@ -549,8 +570,11 @@ describe('PR #204 R2阻断修复：搜索态未缓存详情 404 tombstone + coor
         { id: 'T-rej', reason: 'band_reject' },
         { id: 'T-unk', reason: 'unknown' },
       ]);
-      for (const id of ['T-del', 'T-ex', 'T-unk', 'T-rej']) {
-        expect(events.some((event) => event.reason === 'tender-removed' && event.tenderId === id && typeof event.removedReason === 'string')).toBe(true);
+      const expectedEventReasons: Record<string, string> = {
+        'T-del': 'deleted', 'T-ex': 'excluded', 'T-unk': 'unknown', 'T-rej': 'band_reject',
+      };
+      for (const [id, reason] of Object.entries(expectedEventReasons)) {
+        expect(events.some((event) => event.reason === 'tender-removed' && event.tenderId === id && event.removedReason === reason)).toBe(true);
       }
     } finally { lifecycle.close(); }
   });

@@ -364,7 +364,9 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
           const fallbackRevision = typeof revisionArg === 'number' && Number.isSafeInteger(revisionArg) && revisionArg > 0 ? revisionArg : undefined;
           const titleArg = typeof args.title === 'string' && args.title.length <= 200 ? args.title : undefined;
           if (!row && !existing && fallbackRevision === undefined) {
-            // Never invent a tombstone/revision when the row was never cached and UI has no revision.
+            // Never invent a tombstone/revision when the row was never cached and UI has no revision;
+            // still best-effort clean orphan attachment bytes/index for this tender id.
+            await rt.radarLifecycle.deleteTenderCompletely(accountKey, String(id), { reason: 'deleted' });
             return { ok: true, data: { kind: 'not_found', reason: 'deleted' } };
           }
           const baseRevision = Math.max(row?.revision ?? 0, existing?.revision ?? 0, fallbackRevision ?? 0);

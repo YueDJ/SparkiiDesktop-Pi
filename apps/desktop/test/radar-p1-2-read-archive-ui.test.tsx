@@ -1403,3 +1403,75 @@ describe('R2-review R2 uncached search detail 404 tombstone semantics and child 
     expect(view.textContent).not.toContain('平台不可见');
   });
 });
+
+describe('PR #204 R3回归：其它商机 removed 广播不得吞掉当前详情响应/子资源清理', () => {
+  it('R3 removed broadcast for another id does not discard current detail refresh result', async () => {
+    let resolveDetail!: (value: LocalActionResult) => void;
+    setLocalActions((action) => {
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', confirmed: true, enabled: { lifecycle: true, delta: true, annotations: false, writeIdempotency: true } } };
+      if (action === 'radar.lifecycle.sync') return { ok: true, data: { ok: true, status: 'synced' } };
+      if (action === 'radar.lifecycle.snapshot') return { ok: true, data: { accountState: 'confirmed', rows: [{ payload: activeTender }], removed: [], syncState: null } };
+      if (action === 'radar.lifecycle.tender.detail') return new Promise<LocalActionResult>((resolve) => { resolveDetail = resolve; });
+      return { ok: true, data: { revision: 1 } };
+    });
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders/T-active/timeline') return json([]);
+      if (request.path === '/v1/tenders/T-active/similar') return json({ items: [], page: { hasMore: false, total: 0 } });
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyUsage: null, dailyAnalysis: { used: 1, limit: 10 } });
+      return errorJson('NOT_FOUND', 'not found', 404);
+    };
+    renderSurface();
+    fireEvent.click(await screen.findByText('活跃商机'));
+    await waitFor(() => expect(resolveDetail).toBeDefined());
+    act(() => {
+      emitWindow('radar-cache-changed', { reason: 'tender-removed', tenderId: 'T-other', removedReason: 'deleted', revision: 6 });
+    });
+    await act(async () => {
+      resolveDetail({ ok: true, data: { notModified: false, row: { payload: { ...activeTender, title: '刷新后的活跃商机' } } } });
+      await Promise.resolve();
+    });
+    expect(await screen.findByRole('heading', { name: '刷新后的活跃商机' })).toBeTruthy();
+    expect(screen.queryByTestId('removed-detail')).toBeNull();
+    expect(screen.queryByTestId('detail-forbidden')).toBeNull();
+  });
+
+  it('R3 removed broadcast for another id does not gate current detail timeline 404 cleanup', async () => {
+    let resolveTimeline!: (value: TenderRadarTransportResponse<unknown>) => void;
+    const pendingTimeline = new Promise<TenderRadarTransportResponse<unknown>>((resolve) => { resolveTimeline = resolve; });
+    const cleanupCalls: Array<Record<string, unknown>> = [];
+    setLocalActions((action, args) => {
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', confirmed: true, enabled: { lifecycle: true, delta: true, annotations: false, writeIdempotency: true } } };
+      if (action === 'radar.lifecycle.sync') return { ok: true, data: { ok: true, status: 'synced' } };
+      if (action === 'radar.lifecycle.snapshot') return { ok: true, data: { accountState: 'confirmed', rows: cleanupCalls.length ? [] : [{ payload: activeTender }], removed: [], syncState: null } };
+      if (action === 'radar.lifecycle.read.cleanup') {
+        cleanupCalls.push(args ?? {});
+        return { ok: true, data: { kind: 'removed', removed: { id: 'T-active', reason: 'deleted', revision: 6, lastTitle: '活跃商机', removedAt: 1766000000000, acknowledged: 0 } } };
+      }
+      return { ok: true, data: { revision: 1 } };
+    });
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders/T-active' && request.method === 'GET') return json({ ...activeTender, attachments: [], versions: [] });
+      if (request.path === '/v1/tenders/T-active/timeline' && request.method === 'GET') return await pendingTimeline;
+      if (request.path === '/v1/tenders/T-active/similar' && request.method === 'GET') return json({ items: [], page: { hasMore: false, total: 0 } });
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyUsage: null, dailyAnalysis: { used: 1, limit: 10 } });
+      return errorJson('NOT_FOUND', 'not found', 404);
+    };
+    renderSurface();
+    fireEvent.click(await screen.findByText('活跃商机'));
+    await waitFor(() => expect(transport.gets('/v1/tenders/T-active/timeline')).toHaveLength(1));
+    act(() => {
+      emitWindow('radar-cache-changed', { reason: 'tender-removed', tenderId: 'T-other', removedReason: 'deleted', revision: 6 });
+    });
+    await act(async () => {
+      resolveTimeline(errorJson('NOT_FOUND', 'gone', 404));
+      await pendingTimeline;
+    });
+    const panel = await screen.findByTestId('removed-detail');
+    expect(panel.getAttribute('data-removed-reason')).toBe('deleted');
+    expect(cleanupCalls.some((args) => args.tenderId === 'T-active' && args.code === 'NOT_FOUND')).toBe(true);
+    // Child cleanup forwards known revision/title for uncached-row tombstone semantics.
+    expect(cleanupCalls.some((args) => args.tenderId === 'T-active' && args.revision === 5 && args.title === '活跃商机')).toBe(true);
+  });
+});
