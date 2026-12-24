@@ -281,7 +281,12 @@ export function templateDisplayFromCheck(check: TemplateCheckSummary | null | un
       fillableDetail: `可填字段 ${fillableCount} 项`,
     };
   }
-  if (check.reason === 'comparison_disabled' || check.comparisonEnabled === false) {
+  // no_template 的 summary 也带 comparisonEnabled=false；必须先判 skipped 原因，否则误显示成
+  // 「模板检查未启用」并 showNameVersion=true（未配置模板时设置页/结果页文案不一致）。
+  const skippedNotDisabled = check.status === 'skipped'
+    && typeof check.reason === 'string'
+    && check.reason !== 'comparison_disabled';
+  if (!skippedNotDisabled && (check.reason === 'comparison_disabled' || check.comparisonEnabled === false)) {
     return {
       access: 'ok',
       statusText: '模板检查未启用',

@@ -465,8 +465,8 @@ export function templateCheckText(check: TemplateCheckSummary | null | undefined
       ? '模板不可用（模板缺失）'
       : '模板不可用（无权访问）';
   }
-  if (check.reason === 'comparison_disabled' || check.comparisonEnabled === false) return '模板检查未启用';
   if (check.reason === 'no_template' || check.templateAccess === 'none') return '未配置模板（模板检查已跳过）';
+  if (check.reason === 'comparison_disabled' || check.comparisonEnabled === false) return '模板检查未启用';
   if (check.reason === 'template_invalid') return '模板配置异常（模板检查已跳过）';
   if (check.reason === 'clauses_invalid') return '模板条款异常（模板检查已跳过）';
   if (check.reason === 'rule_missing') return '模板检查规则缺失（已跳过）';

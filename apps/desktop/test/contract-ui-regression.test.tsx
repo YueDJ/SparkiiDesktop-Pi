@@ -143,6 +143,28 @@ describe('W6 否定断言与硬口径', () => {
     cleanup();
     clearSparkii();
 
+    const noTemplateCtx = await openResult({}, {}, {
+      templateCheck: {
+        template: null,
+        templateAccess: 'none',
+        comparisonEnabled: false,
+        status: 'skipped',
+        reason: 'no_template',
+        lockedClauseCount: 0,
+        fillableFieldCount: 0,
+        usesCurrentTemplate: { verdict: 'unknown', threshold: 0.6 },
+        locked: { total: 0, passed: 0, changed: 0, missing: 0 },
+        fillable: { total: 0, filled: 0, missing: 0 },
+      },
+    });
+    expect(screen.getByTestId('template-summary').getAttribute('data-template-state')).toBe('skipped');
+    expect(screen.getByTestId('template-status').textContent).toContain('未配置模板（模板检查已跳过）');
+    expect(screen.getByTestId('template-summary').textContent).not.toContain('模板检查未启用');
+    expect(screen.getByTestId('template-summary').textContent).not.toContain('通过');
+    noTemplateCtx.unmount();
+    cleanup();
+    clearSparkii();
+
     const disabledCtx = await openResult({}, {}, {
       templateCheck: {
         template: { templateId: 'tpl-x', documentName: '2026 版模板', version: '2026' },
