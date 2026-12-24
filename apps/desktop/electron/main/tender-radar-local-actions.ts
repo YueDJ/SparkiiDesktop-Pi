@@ -7,6 +7,7 @@ import {
 } from './tender-radar-personal-store.js';
 import type { TenderRadarViewSnapshots } from './tender-radar-view-snapshot.js';
 import type { RadarAccountResolution } from './tender-radar-account.js';
+import { ATTACHMENT_MAX_STORE_BYTES } from './tender-radar-attachment-cache.js';
 
 const AGENT_ID = 'tender-radar';
 const fail = (code: string, message: string): ExternalLocalActionResult => ({ ok: false, error: { code, message } });
@@ -126,6 +127,139 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
     }
     const resolution = resolveAccount();
     if (resolution.state === 'unconfirmed') return identityUnconfirmed();
+    if (action.startsWith('attachment.')) {
+      if (!rt.radarAttachments) return fail('UNAVAILABLE', 'attachment cache is unavailable');
+      const parseTenderMeta = (value: unknown): {
+        id: string; version?: number; attachmentsVersion?: number | null; archiveState?: string; attachments?: string[];
+      } | null => {
+        const raw = object(value);
+        if (!raw || !safeLocalId(raw.id)) return null;
+        const meta: { id: string; version?: number; attachmentsVersion?: number | null; archiveState?: string; attachments?: string[] } = { id: raw.id };
+        if (raw.version !== undefined) {
+          if (typeof raw.version !== 'number' || !Number.isFinite(raw.version)) return null;
+          meta.version = raw.version;
+        }
+        if (raw.attachmentsVersion !== undefined && raw.attachmentsVersion !== null) {
+          if (typeof raw.attachmentsVersion !== 'number' || !Number.isFinite(raw.attachmentsVersion)) return null;
+          meta.attachmentsVersion = raw.attachmentsVersion;
+        } else if (raw.attachmentsVersion === null) {
+          meta.attachmentsVersion = null;
+        }
+        if (raw.archiveState !== undefined) {
+          if (typeof raw.archiveState !== 'string' || raw.archiveState.length > 32) return null;
+          meta.archiveState = raw.archiveState;
+        }
+        if (raw.attachments !== undefined) {
+          if (!Array.isArray(raw.attachments) || raw.attachments.length > 256) return null;
+          const ids = raw.attachments.map((entry) => safeLocalId(entry) ? entry : null);
+          if (ids.some((entry) => entry === null)) return null;
+          meta.attachments = ids as string[];
+        }
+        return meta;
+      };
+      const parseAttachmentMeta = (): { tender: NonNullable<ReturnType<typeof parseTenderMeta>>; attachmentId: string; name: string; contentType: string } | null => {
+        const tender = parseTenderMeta(args.tender);
+        const attachmentId = args.attachmentId;
+        const rawName = typeof args.name === 'string' ? args.name.trim() : '';
+        const rawContentType = typeof args.contentType === 'string' ? args.contentType.trim() : '';
+        if (!tender || !safeLocalId(attachmentId) || !rawName) return null;
+        // Long legacy names keep their tail (extension) instead of failing the whole read/store path.
+        const name = rawName.length > 255 ? rawName.slice(-255) : rawName;
+        // Old/abnormal responses may omit or mistype contentType; fall back instead of rejecting.
+        const contentType = rawContentType ? rawContentType.slice(0, 120) : 'application/octet-stream';
+        return { tender, attachmentId, name, contentType };
+      };
+      const accountKey = resolution.accountKey;
+      if (action === 'attachment.read') {
+        const parsed = parseAttachmentMeta();
+        if (!parsed) return fail('INVALID_ARGS', 'invalid attachment read request');
+        const result = await rt.radarAttachments.readAttachment(principal, parsed.tender, parsed.attachmentId, parsed.name, parsed.contentType);
+        if (!result.ok) return fail(result.error.code, result.error.message);
+        if (!result.hit) return { ok: true, data: { hit: false } };
+        return { ok: true, data: { hit: true, bytes: Buffer.from(result.bytes).toString('base64') } };
+      }
+      if (action === 'attachment.store') {
+        const parsed = parseAttachmentMeta();
+        if (!parsed || typeof args.bytes !== 'string') return fail('INVALID_ARGS', 'invalid attachment store request');
+        const bytes = new Uint8Array(Buffer.from(args.bytes, 'base64'));
+        if (bytes.byteLength > ATTACHMENT_MAX_STORE_BYTES) {
+          return { ok: true, data: { stored: false, tooLarge: true } };
+        }
+        const result = await rt.radarAttachments.writeAttachment(principal, parsed.tender, parsed.attachmentId, parsed.name, bytes, parsed.contentType);
+        if (!result.ok) return fail(result.error.code, result.error.message);
+        return {
+          ok: true,
+          data: {
+            stored: true,
+            cleanupFailed: result.cleanup.failedCount > 0,
+            cleanup: {
+              removedCount: result.cleanup.removedCount,
+              removedBytes: result.cleanup.removedBytes,
+              remainingCount: result.cleanup.remainingCount,
+              remainingBytes: result.cleanup.remainingBytes,
+              failedCount: result.cleanup.failedCount,
+            },
+          },
+        };
+      }
+      if (action === 'attachment.read-copy') {
+        const tenderId = args.tenderId;
+        const attachmentId = args.attachmentId;
+        const attachmentsVersion = args.attachmentsVersion;
+        if (!safeLocalId(tenderId) || !safeLocalId(attachmentId) || typeof attachmentsVersion !== 'number'
+          || !Number.isSafeInteger(attachmentsVersion) || attachmentsVersion < -1) {
+          return fail('INVALID_ARGS', 'invalid attachment copy request');
+        }
+        const result = await rt.radarAttachments.readLocalCopy(principal, tenderId, attachmentId, attachmentsVersion);
+        if (!result.ok) return fail(result.error.code, result.error.message);
+        if (!result.hit) return { ok: true, data: { hit: false } };
+        return { ok: true, data: { hit: true, bytes: Buffer.from(result.bytes).toString('base64'), contentType: result.contentType, name: result.name } };
+      }
+      if (action === 'attachment.copies') {
+        const tenderId = args.tenderId;
+        if (!safeLocalId(tenderId)) return fail('INVALID_ARGS', 'invalid attachment copies request');
+        const copies = rt.radarAttachments.listTenderCopies(accountKey, tenderId).map((row) => ({
+          attachmentId: row.attachmentId,
+          attachmentsVersion: row.attachmentsVersion,
+          name: row.name,
+          contentType: row.contentType,
+          sizeBytes: row.sizeBytes,
+          downloadedAt: row.downloadedAt,
+          lastAccessAt: row.lastAccessAt,
+          superseded: row.superseded,
+          archivedOwner: row.archivedOwner,
+        }));
+        return { ok: true, data: { copies } };
+      }
+      if (action === 'attachment.sync') {
+        const tender = parseTenderMeta(args.tender);
+        if (!tender) return fail('INVALID_ARGS', 'invalid attachment sync request');
+        const result = await rt.radarAttachments.syncTenderMetadata(principal, tender);
+        if (!result.ok) return fail(result.error.code, result.error.message);
+        return {
+          ok: true,
+          data: {
+            flags: result.flags,
+            cleanup: {
+              removedCount: result.cleanup.removedCount,
+              removedBytes: result.cleanup.removedBytes,
+              failedCount: result.cleanup.failedCount,
+            },
+          },
+        };
+      }
+      if (action === 'attachment.cleanup') {
+        const result = await rt.radarAttachments.cleanupAccount(accountKey, principal, 'manual');
+        return { ok: true, data: result };
+      }
+      if (action === 'attachment.clear-tender') {
+        const tenderId = args.tenderId;
+        if (!safeLocalId(tenderId)) return fail('INVALID_ARGS', 'invalid attachment clear request');
+        const result = await rt.radarAttachments.clearTenderAttachments(accountKey, tenderId, principal, 'attachment-clear');
+        return { ok: true, data: result };
+      }
+      return fail('LOCAL_ACTION_NOT_FOUND', 'unknown attachment action');
+    }
     if (action === 'radar.lifecycle.snapshot' || action === 'radar.lifecycle.tender.get' || action === 'radar.lifecycle.tender.detail' || action === 'radar.lifecycle.sync' || action === 'radar.capabilities.get' || action === 'radar.capabilities.probe') {
       if (action === 'radar.capabilities.get') {
         const snapshot = rt.radarCapabilities?.snapshot(resolution.state === 'confirmed' ? resolution.accountKey : undefined)

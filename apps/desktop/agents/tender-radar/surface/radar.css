@@ -621,6 +621,8 @@ input[type=checkbox] { accent-color:var(--accent); }
 
 /* attachments */
 .attach-list { padding-top:6px; }
+.attach-copies { margin-top:18px; padding-top:4px; border-top:1px solid var(--border); }
+.attach-copies .section-head h3 { font-size:var(--fs-sm); }
 .attach-hint { font-size:var(--fs-2xs); color:var(--text-3); padding:10px 0 4px; }
 .attach-row { display:flex; align-items:center; gap:12px; padding:12px 0; border-bottom:1px solid var(--border); }
 .attach-icon {

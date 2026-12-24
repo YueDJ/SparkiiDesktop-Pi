@@ -11,6 +11,8 @@ export interface RadarAccountChangeDeps {
   attachments?: TenderRadarAttachmentCache;
   snapshots?: TenderRadarViewSnapshots;
   principal?: AgentDataPrincipal;
+  /** Optional logger; receives code/count only (never paths/account plaintext). */
+  log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
 }
 
 /**
@@ -31,14 +33,28 @@ export async function handleRadarAccountChange(
   const previous = change.previousAccountKey;
   const next = change.nextAccountKey;
   const switching = Boolean(previous && previous !== next);
-  if (switching) deps.lifecycle?.handleAccountChange(previous, next);
-  else deps.lifecycle?.emitCacheChanged({ reason: 'account-changed' });
-  if (deps.principal && deps.attachments) {
-    if (switching) {
-      await deps.attachments.clearAccountAttachments(previous!, deps.principal).catch(() => undefined);
+  let accountAttachmentsCleared = true;
+  // Delete bytes + attachment index BEFORE metadata cleanup; on byte failure keep the index
+  // rows for retry and skip the lifecycle attachment-index delete for this account.
+  if (deps.principal && deps.attachments && switching) {
+    try {
+      await deps.attachments.clearAccountAttachments(previous!, deps.principal, change.reason);
+    } catch (error) {
+      accountAttachmentsCleared = false;
+      const code = typeof (error as { code?: unknown })?.code === 'string'
+        ? (error as { code: string }).code : 'ATTACHMENT_CLEANUP_FAILED';
+      deps.log?.('warn', 'radar_account_attachment_cleanup_failed', { reason: change.reason, code, count: 1 });
     }
-    if (switching || change.reason === 'logout' || change.reason === 'auth_failure') {
-      await deps.attachments.clearLegacyPaths(deps.principal).catch(() => undefined);
+  }
+  if (switching) deps.lifecycle?.handleAccountChange(previous, next, { includeAttachmentIndex: accountAttachmentsCleared });
+  else deps.lifecycle?.emitCacheChanged({ reason: 'account-changed' });
+  if (deps.principal && deps.attachments && (switching || change.reason === 'logout' || change.reason === 'auth_failure')) {
+    try {
+      await deps.attachments.clearLegacyPaths(deps.principal);
+    } catch (error) {
+      const code = typeof (error as { code?: unknown })?.code === 'string'
+        ? (error as { code: string }).code : 'ATTACHMENT_LEGACY_CLEANUP_FAILED';
+      deps.log?.('warn', 'radar_legacy_attachment_cleanup_failed', { reason: change.reason, code, count: 1 });
     }
   }
 }
