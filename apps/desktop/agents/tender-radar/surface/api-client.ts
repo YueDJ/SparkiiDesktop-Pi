@@ -120,7 +120,11 @@ function errorCode(error: string, status = 0, message?: string, current?: unknow
   // 403 只有一个枚举位：无雷达资格（requireRadarAccess）与无配置权（CanConfigure）
   // 在雷达信封里都是 FORBIDDEN，客户端分辨不出，文案只能是权限语义、不能写角色名。
   if (status === 403) return new TenderRadarError('FORBIDDEN', 'CONNECTOR_FORBIDDEN', { status, ...currentOption });
-  if (known[error]) return new TenderRadarError(known[error], error, { status, ...currentOption });
+  if (known[error]) {
+    const supplied = typeof message === 'string' ? message.trim() : '';
+    const humanMessage = supplied && !/^[A-Z][A-Z0-9_]+$/.test(supplied);
+    return new TenderRadarError(known[error], humanMessage ? supplied : error, { status, ...currentOption });
+  }
   if (status >= 400) return new TenderRadarError(statusCode(status), error, { status, ...currentOption });
   // 有码但不认识：对方回了信封，只是码表还没跟上 ⇒ 不能冒充传输失败
   // （TRANSPORT_ERROR 的文案是「连不上平台」，会把真实原因盖成查网线）。

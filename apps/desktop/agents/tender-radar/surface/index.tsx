@@ -4,8 +4,8 @@ import { useAgentSession } from '../../../src/surface/use-agent-session.js';
 import { useSessionApprovals } from '../../../src/trust/ApprovalInbox.js';
 import { ApprovalCard } from '../../../src/trust/ApprovalCard.js';
 import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
-import { TenderRadarError } from '@sparkii/connectors/src/tender-radar/index.js';
-import type { Analysis, AnalysisStatus, NewsItem, Tender, Usage } from '@sparkii/connectors';
+import { TenderRadarError, formatIfMatch } from '@sparkii/connectors/src/tender-radar/index.js';
+import type { Analysis, AnalysisStatus, NewsItem, Tender, TenderConflictCurrent, TenderWriteLifecycle, Usage } from '@sparkii/connectors';
 import { Icon } from './components/icons.js';
 import { RadarList, type RadarCounts, type RadarFacets } from './components/radar-list.js';
 import { RadarDetail, type AttachmentBytes, type DetailActions } from './components/radar-detail.js';
@@ -34,6 +34,12 @@ import {
 } from './model.js';
 import { privacyTransition } from './privacy-session.js';
 import { createSendGuard } from './send-guard.js';
+import { createWriteGate } from './write-gate.js';
+import { DecisionCard } from '../../../shared/feedback/index.js';
+import {
+  applyWriteLifecycle, conflictCardCopy, isArchivedTeam, mergeConflictCurrentIntoTender,
+  type ConflictAction, type ConflictCardState,
+} from './conflict.js';
 import { adoptionPrivacy, historyContextLabel, parseSessionRecord, samePrivacy, sortSessionsRecentFirst, type LastContext } from './session-history.js';
 import {
   ChatDetailLevelMenu,
@@ -56,16 +62,30 @@ function readChatOpen(): boolean {
 /** 卡片两行头部的断点：按卡片自己的宽度算，不按窗口（见 radar.css 顶部注释）。 */
 const CHAT_TWO_ROW_MIN_WIDTH = 520;
 export interface TenderRadarSurfaceProps extends AgentSurfaceProps { radarApi?: RadarApi; personalStore?: PersonalStore; /** Test/ops overrides for the task subscription supervisor timers. */ analysisOptions?: AnalysisSupervisorTiming }
-type ModalState = { kind: 'generate'; item: Tender; cost?: number } | { kind: 'share'; item: PrivateOpportunity } | { kind: 'export'; item: Opportunity; url?: string; partial?: string | null } | null;
+type ModalState =
+  | { kind: 'generate'; item: Tender; cost?: number; expectedRevision?: number; idempotencyKey: string }
+  | { kind: 'share'; item: PrivateOpportunity }
+  | { kind: 'export'; item: Opportunity; url?: string; partial?: string | null }
+  | null;
 /**
  * 写操作的 APP 内确认（取代主进程的原生 `dialog.showMessageBox`）：
  * 点完按钮先开模态，用户点确认才发第一次 IPC/平台请求。
+ * expectedRevision / idempotencyKey 在打开模态时捕获/生成，背景刷新不更新。
  */
-type PendingWrite =
+type PendingWriteInput =
   | { intent: 'claim' | 'release' | 'export'; item: Opportunity }
   | { intent: 'status'; item: Opportunity; next: string }
   | { intent: 'feedback'; item: Opportunity; worthwhile: boolean }
-  | { intent: 'cancel-analysis'; analysisId: string; tenderId?: string };
+  | { intent: 'cancel-analysis'; analysisId: string; tenderId?: string; item?: Opportunity };
+type PendingWrite = PendingWriteInput & { expectedRevision?: number; expectedArchiveState?: string; idempotencyKey: string };
+function capturedRevisionOf(item: Opportunity | null | undefined): number | undefined {
+  if (!item || isPrivate(item)) return undefined;
+  const revision = (item as Tender).revision;
+  return typeof revision === 'number' && Number.isSafeInteger(revision) && revision > 0 ? revision : undefined;
+}
+function newIdempotencyKey(): string {
+  return globalThis.crypto?.randomUUID?.() ?? `radar-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
 /** Apply the store's terminal/new-run task state onto an opportunity summary/score (list + selected stay fresh). */
 function patchOpportunityWithTasks(item: Opportunity, entries: Readonly<Record<string, AnalysisTaskEntry>>): Opportunity {
   if (isPrivate(item)) return item;
@@ -169,6 +189,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [pendingWrite, setPendingWrite] = useState<PendingWrite | null>(null);
   const [busy, setBusy] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [conflict, setConflict] = useState<ConflictCardState | null>(null);
+  const gateRef = useRef(createWriteGate());
   const [notes, setNotes] = useState<Record<string, PersonalNote[]>>({});
   const [contactRevision, setContactRevision] = useState(0);
   // 面板默认收起，两种宽度同一条规则：收起不占位，展开是浮在正文右侧的卡片。上次的开关记在
@@ -301,6 +323,39 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  // Main-process cache/conflict broadcasts: drop read-cache ETags and merge conflict current into UI.
+  useEffect(() => {
+    const api = sparkii() as { on?: (channel: string, listener: (payload: unknown) => void) => () => void };
+    const off = api.on?.('radar-cache-changed', (payload) => {
+      const event = payload && typeof payload === 'object' ? payload as {
+        reason?: string; tenderId?: string; deleted?: boolean; code?: string; current?: TenderConflictCurrent;
+      } : {};
+      apiRef.current.client.clearReadCache();
+      const current = event.current;
+      if (current && typeof current === 'object' && typeof current.id === 'string') {
+        const deleted = event.deleted === true || event.code === 'TENDER_DELETED'
+          || (current.deletedAt !== null && current.deletedAt !== undefined && String(current.deletedAt).trim().length > 0);
+        if (deleted) {
+          const id = current.id;
+          setItems((prev) => prev.filter((item) => item.id !== id));
+          if (selectedRef.current?.id === id) { selectionEpochRef.current += 1; selectedRef.current = null; setSelected(null); setView('list'); }
+        } else {
+          setItems((prev) => prev.map((item) => item.id === current.id && !isPrivate(item) ? mergeConflictCurrentIntoTender(item, current) : item));
+          replaceSelected((prev) => prev && prev.id === current.id && !isPrivate(prev) ? mergeConflictCurrentIntoTender(prev, current) : prev);
+        }
+        setConflict({
+          code: event.code ?? (deleted ? 'TENDER_DELETED' : 'REVISION_CONFLICT'),
+          current, tenderId: current.id, ...(deleted ? { deleted: true } : {}),
+        });
+      } else if (event.deleted && event.tenderId) {
+        const id = event.tenderId;
+        setItems((prev) => prev.filter((item) => item.id !== id));
+        if (selectedRef.current?.id === id) { selectionEpochRef.current += 1; selectedRef.current = null; setSelected(null); setView('list'); }
+      }
+    });
+    return () => { off?.(); };
+    // replaceSelected is stable (setState/refs only); listener subscribes once.
+  }, []);
   const taskRuntimeRef = useRef<{ store: AnalysisTaskStore; supervisor: AnalysisSubscriptionSupervisor } | null>(null);
   if (!taskRuntimeRef.current) {
     const taskStore = new AnalysisTaskStore();
@@ -865,7 +920,91 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const deleteNote = async (item: Opportunity, noteId: string): Promise<void> => {
     setBusy(true); try { const next = (notes[item.id] ?? []).filter((note) => note.id !== noteId); await storeRef.current.setNotes(item.id, next); setNotes((value) => ({ ...value, [item.id]: next })); setNotice('批注已删除'); } finally { setBusy(false); }
   };
-  const exportOpportunity = async (item: Opportunity) => {
+  const removeItemById = (id: string) => {
+    setItems((current) => current.filter((item) => item.id !== id));
+    if (selectedRef.current?.id === id) {
+      selectionEpochRef.current += 1;
+      selectedRef.current = null;
+      setSelected(null);
+      setView('list');
+    }
+  };
+  const applyCurrentToLocal = (current: TenderConflictCurrent) => {
+    setItems((prev) => prev.map((item) => item.id === current.id && !isPrivate(item)
+      ? mergeConflictCurrentIntoTender(item, current) : item));
+    replaceSelected((prev) => prev && prev.id === current.id && !isPrivate(prev)
+      ? mergeConflictCurrentIntoTender(prev, current) : prev);
+  };
+  const handleWriteFailure = (
+    reason: unknown,
+    context: { action: ConflictAction; item?: Opportunity; status?: string },
+  ): boolean => {
+    if (!(reason instanceof TenderRadarError)) {
+      setDetailError(describeError(reason));
+      return false;
+    }
+    const code = reason.code;
+    const current = reason.current;
+    const contextId = context.item && !isPrivate(context.item) ? context.item.id : undefined;
+    const tenderId = current?.id ?? contextId;
+    const currentDeleted = Boolean(current && current.deletedAt !== null && current.deletedAt !== undefined && String(current.deletedAt).trim());
+    const deleted = code === 'TENDER_DELETED' || currentDeleted;
+    if (current && !deleted) applyCurrentToLocal(current);
+    else if (code === 'TENDER_ARCHIVED' && tenderId) {
+      setItems((prev) => prev.map((item) => item.id === tenderId && !isPrivate(item) ? { ...item, archiveState: 'archived' as const } : item));
+      replaceSelected((prev) => prev && prev.id === tenderId && !isPrivate(prev) ? { ...prev, archiveState: 'archived' as const } : prev);
+    }
+    if (deleted && tenderId) removeItemById(tenderId);
+    const handled = code === 'REVISION_CONFLICT' || code === 'TENDER_ARCHIVED' || code === 'TENDER_DELETED'
+      || code === 'PRECONDITION_REQUIRED' || code === 'IDEMPOTENCY_CONFLICT' || code === 'FORBIDDEN'
+      || code === 'ACCESS_DISABLED' || code === 'VALIDATION_ERROR';
+    if (handled) {
+      // Any conflict invalidates detail completeness; the next open/refresh must be an unconditional GET.
+      apiRef.current.client.clearReadCache('detail');
+      setDetailError(null);
+      const message = (code === 'FORBIDDEN' || code === 'ACCESS_DISABLED')
+        && context.status && ['won', 'lost'].includes(context.status)
+        && context.item && isArchivedTeam(context.item)
+        ? '只有认领人或管理员（可代管理）可以回填这条商机的中标/未中标结果。'
+        : reason.message;
+      setConflict({
+        code,
+        ...(current ? { current } : {}),
+        ...(tenderId ? { tenderId } : {}),
+        action: context.action,
+        ...(context.status ? { status: context.status } : {}),
+        message,
+        ...(reason.requestId ? { requestId: reason.requestId } : {}),
+        ...(deleted ? { deleted: true } : {}),
+      });
+      return true;
+    }
+    setDetailError(describeError(reason));
+    return false;
+  };
+  const dismissConflict = () => setConflict(null);
+  const refreshConflictLatest = async () => {
+    const active = conflict;
+    const tenderId = active?.tenderId ?? active?.current?.id;
+    if (!tenderId) { setConflict(null); return; }
+    // User-initiated refresh is a NEW request and must be unconditional (no If-None-Match).
+    apiRef.current.client.clearReadCache('detail');
+    try {
+      const fresh = await apiRef.current.client.getTender(tenderId);
+      if (!isPrivate(fresh)) {
+        setItems((prev) => prev.map((item) => item.id === fresh.id ? fresh : item));
+        replaceSelected((prev) => prev && prev.id === fresh.id ? fresh : prev);
+      }
+    } catch (reason) {
+      if (reason instanceof TenderRadarError && (reason.code === 'NOT_FOUND' || reason.code === 'TENDER_DELETED')) {
+        removeItemById(tenderId);
+        setConflict((prev) => prev ? { ...prev, code: 'TENDER_DELETED', deleted: true } : prev);
+      } else {
+        setConflict((prev) => prev ? { ...prev, message: describeError(reason) } : prev);
+      }
+    }
+  };
+  const exportOpportunity = async (item: Opportunity, opts: { expectedRevision?: number; idempotencyKey?: string } = {}) => {
     setBusy(true); setDetailError(null);
     const epoch = selectionEpochRef.current;
     try {
@@ -874,17 +1013,33 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       if (!current || isPrivate(current) || current.id !== item.id) { setNotice('团队详评尚未生成或已变更，无法导出'); return; }
       const analysisId = current.analysisSummary?.analysisId;
       if (!analysisId || !analysis || !analysisMatchesTarget(analysis, current)) { setNotice('团队详评尚未生成或已变更，无法导出'); return; }
-      const result = await apiRef.current.client.exportAnalysis(analysisId);
+      const expected = opts.expectedRevision ?? capturedRevisionOf(item);
+      const ifMatch = expected !== undefined ? formatIfMatch(expected) : undefined;
+      const result = await apiRef.current.client.exportAnalysis(analysisId, {
+        idempotencyKey: opts.idempotencyKey ?? id('export'),
+        ...(ifMatch ? { ifMatch } : {}),
+      });
+      apiRef.current.client.clearReadCache();
       if (epoch !== selectionEpochRef.current || selectedRef.current?.id !== item.id) return;
       const url = safeExternalUrl(result.url);
       if (!url) throw new Error('导出链接无效');
       setModal({ kind: 'export', item, url, partial: partialNotice(analysis)?.badge ?? null });
-    } catch (reason) { if (epoch === selectionEpochRef.current) setDetailError(describeError(reason)); } finally { setBusy(false); }
+    } catch (reason) {
+      if (epoch === selectionEpochRef.current) {
+        const handled = handleWriteFailure(reason, { action: 'export', item });
+        if (!handled && !(reason instanceof TenderRadarError)) setDetailError(describeError(reason));
+      }
+    } finally { setBusy(false); }
   };
-  const generate = async (item: Opportunity) => {
+  const generate = async (item: Opportunity, opts: { expectedRevision?: number; idempotencyKey?: string } = {}) => {
     if (isPrivate(item)) return;
     const tenderId = item.id;
     if (submittingRef.current.has(tenderId)) return;
+    if (isArchivedTeam(item)) {
+      setModal(null);
+      setConflict({ code: 'TENDER_ARCHIVED', tenderId, action: 'generate' });
+      return;
+    }
     const existing = taskStore.getEntry(tenderId);
     const latestItem = items.find((row) => row.id === tenderId) ?? (selectedRef.current?.id === tenderId ? selectedRef.current : item);
     const summary = !isPrivate(latestItem) ? latestItem.analysisSummary : undefined;
@@ -911,12 +1066,18 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     // on force=true (never double-charges an active job). Abort the old subscription before POST.
     taskSupervisor.abort(tenderId);
     try {
+      const expected = opts.expectedRevision ?? capturedRevisionOf(item);
+      const ifMatch = expected !== undefined ? formatIfMatch(expected) : undefined;
       const result = await apiRef.current.client.createAnalysis(tenderId, {
         type: 'team',
-        tenderVersion: item.version,
+        tenderVersion: item.contentVersion ?? item.version,
         force: true,
         reason: item.hasDetail || existing ? 'regenerate' : undefined,
-      }, { idempotencyKey: id('analysis') });
+      }, {
+        idempotencyKey: opts.idempotencyKey ?? id('analysis'),
+        ...(ifMatch ? { ifMatch } : {}),
+      });
+      apiRef.current.client.clearReadCache('detail');
       setModal(null);
       if (result.tenderId !== tenderId) return;
       const outcome = taskStore.beginNewRun(tenderId, result, { requestEpoch });
@@ -931,7 +1092,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         const nextSummary = existingSummary && existingSummary.analysisId === createdEntry.analysisId && existingSummary.version === createdEntry.tenderVersion
           ? (existingSummary.status === summaryStatus ? existingSummary : { ...existingSummary, status: summaryStatus })
           : { analysisId: createdEntry.analysisId, type: 'team' as const, version: createdEntry.tenderVersion, status: summaryStatus, createdAt: new Date().toISOString() };
-        const updated = { ...baseItem, analysisSummary: nextSummary } as Opportunity;
+        const withLifecycle = applyWriteLifecycle(baseItem, result as unknown as TenderWriteLifecycle);
+        const updated = { ...withLifecycle, analysisSummary: nextSummary } as Opportunity;
         targetItem = updated;
         setItems((current) => current.map((row) => row.id === tenderId ? updated : row));
         replaceSelected((current) => current && current.id === tenderId ? updated : current);
@@ -940,16 +1102,19 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       taskSupervisor.resumeEntry(tenderId);
       if (outcome.entry?.status === 'succeeded') void loadSettings();
     } catch (reason) {
-      if (selectedRef.current?.id === tenderId) {
-        const quota = reason instanceof TenderRadarError && reason.code === 'QUOTA_EXCEEDED' ? quotaFailureCopy(analysisQuota(usage)) : null;
-        setDetailError(quota ?? describeError(reason));
+      const quota = reason instanceof TenderRadarError && reason.code === 'QUOTA_EXCEEDED' ? quotaFailureCopy(analysisQuota(usage)) : null;
+      if (quota) {
+        if (selectedRef.current?.id === tenderId) setDetailError(quota);
+      } else {
+        const handled = handleWriteFailure(reason, { action: 'generate', item: latestItem });
+        if (handled) setModal(null);
       }
     } finally {
       submittingRef.current.delete(tenderId);
       setSubmittingIds(new Set(submittingRef.current));
     }
   };
-  const cancel = async (analysisId: string, tenderIdHint?: string) => {
+  const cancel = async (analysisId: string, tenderIdHint?: string, opts: { expectedRevision?: number; idempotencyKey?: string } = {}) => {
     if (!analysisId || cancelPendingRef.current.has(analysisId)) return;
     const entry = Object.values(taskStore.getSnapshot().entries).find((candidate) => candidate.analysisId === analysisId)
       ?? (selectedRef.current && !isPrivate(selectedRef.current) && selectedRef.current.analysisSummary?.analysisId === analysisId ? taskStore.getEntry(selectedRef.current.id) : null);
@@ -959,7 +1124,14 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     cancelPendingRef.current.add(analysisId);
     if (selectedRef.current?.id === tenderId) setDetailError(null);
     try {
-      const result = await apiRef.current.client.cancelAnalysis(analysisId, { idempotencyKey: id('cancel') });
+      const parentItem = selectedRef.current?.id === tenderId ? selectedRef.current : items.find((row) => row.id === tenderId);
+      const expected = opts.expectedRevision ?? capturedRevisionOf(parentItem);
+      const ifMatch = expected !== undefined ? formatIfMatch(expected) : undefined;
+      const result = await apiRef.current.client.cancelAnalysis(analysisId, {
+        idempotencyKey: opts.idempotencyKey ?? id('cancel'),
+        ...(ifMatch ? { ifMatch } : {}),
+      });
+      apiRef.current.client.clearReadCache('detail');
       if (result.analysisId !== analysisId) return;
       const targetTenderId = result.tenderId || tenderId;
       const currentEntry = taskStore.getEntry(targetTenderId);
@@ -970,7 +1142,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       if (merged.accepted && merged.entry?.status === 'cancelled') setNotice('团队详评已取消');
       else if (merged.accepted) taskSupervisor.resumeEntry(targetTenderId);
     } catch (reason) {
-      if (selectedRef.current?.id === tenderId) setDetailError(describeError(reason));
+      handleWriteFailure(reason, { action: 'cancel-analysis', item: { id: tenderId } as Opportunity });
     } finally {
       cancelPendingRef.current.delete(analysisId);
     }
@@ -979,11 +1151,37 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     setItems((current) => current.map((item) => item.id === next.id ? next : item));
     replaceSelected((current) => current?.id === next.id ? next : current);
   };
-  const claim = async (item: Opportunity) => {
-    if (isPrivate(item)) return; setBusy(true);
-    try { if (item.claim) { await apiRef.current.client.releaseClaim(item.id, { idempotencyKey: id('release') }); const { claim: _claim, ...rest } = item; updateItem(rest); } else { const result = await apiRef.current.client.claimTender(item.id, { idempotencyKey: id('claim') }); updateItem({ ...item, claim: result }); } } catch (reason) { setDetailError(describeError(reason)); } finally { setBusy(false); }
+  const claim = async (item: Opportunity, opts: { expectedRevision?: number; idempotencyKey?: string; action?: 'claim' | 'release' } = {}) => {
+    if (isPrivate(item)) return;
+    const action: 'claim' | 'release' = opts.action ?? (item.claim ? 'release' : 'claim');
+    if (isArchivedTeam(item)) {
+      setConflict({ code: 'TENDER_ARCHIVED', tenderId: item.id, action });
+      return;
+    }
+    setBusy(true); setDetailError(null);
+    try {
+      const expected = opts.expectedRevision ?? capturedRevisionOf(item);
+      const ifMatch = expected !== undefined ? formatIfMatch(expected) : undefined;
+      const requestOptions = {
+        idempotencyKey: opts.idempotencyKey ?? id(action),
+        ...(ifMatch ? { ifMatch } : {}),
+      };
+      if (action === 'release') {
+        const result = await apiRef.current.client.releaseClaim(item.id, requestOptions);
+        const { claim: _claim, ...rest } = item;
+        updateItem(applyWriteLifecycle(rest, result as unknown as TenderWriteLifecycle));
+      } else {
+        const result = await apiRef.current.client.claimTender(item.id, requestOptions);
+        updateItem(applyWriteLifecycle({ ...item, claim: result }, result));
+      }
+      apiRef.current.client.clearReadCache('detail');
+    } catch (reason) { handleWriteFailure(reason, { action, item }); } finally { setBusy(false); }
   };
-  const status = async (item: Opportunity, next: string) => {
+  const status = async (item: Opportunity, next: string, opts: { expectedRevision?: number; idempotencyKey?: string } = {}) => {
+    if (!isPrivate(item) && isArchivedTeam(item) && next !== 'won' && next !== 'lost') {
+      setConflict({ code: 'TENDER_ARCHIVED', tenderId: item.id, action: 'status', status: next });
+      return;
+    }
     setBusy(true); setDetailError(null);
     try {
       if (isPrivate(item)) {
@@ -991,30 +1189,72 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         const updated = await storeRef.current.updateStatus(item.id, next as LocalFollowUpStatus);
         updateItem(updated); setNotice('本地状态已更新'); return;
       }
-      const result = await apiRef.current.client.updateTenderStatus(item.id, { status: next as 'new' }, { idempotencyKey: id('status') }); updateItem({ ...item, followUp: result });
-    } catch (reason) { setDetailError(describeError(reason)); } finally { setBusy(false); }
+      const expected = opts.expectedRevision ?? capturedRevisionOf(item);
+      const ifMatch = expected !== undefined ? formatIfMatch(expected) : undefined;
+      const result = await apiRef.current.client.updateTenderStatus(item.id, { status: next as 'new' }, {
+        idempotencyKey: opts.idempotencyKey ?? id('status'),
+        ...(ifMatch ? { ifMatch } : {}),
+      });
+      updateItem(applyWriteLifecycle({ ...item, followUp: result }, result));
+      apiRef.current.client.clearReadCache('detail');
+    } catch (reason) { handleWriteFailure(reason, { action: 'status', item, status: next }); } finally { setBusy(false); }
   };
-  const feedback = async (item: Opportunity, worthwhile: boolean) => {
+  const feedback = async (item: Opportunity, worthwhile: boolean, opts: { expectedRevision?: number; idempotencyKey?: string } = {}) => {
     const current = selectedRef.current;
     const report = analysis;
     if (isPrivate(item) || !current || current.id !== item.id || !report || !analysisMatchesTarget(report, current)) {
       setDetailError('团队详评与当前商机版本不一致，请刷新后重试'); return;
     }
-    setBusy(true);
-    try { await apiRef.current.client.submitAnalysisFeedback(report.analysisId, { verdict: worthwhile ? 'worthwhile' : 'not_worthwhile', reason: worthwhile ? '值得' : '不值得' }, { idempotencyKey: id('feedback') }); setNotice('感谢反馈，已记录'); } catch (reason) { setDetailError(describeError(reason)); } finally { setBusy(false); }
+    setBusy(true); setDetailError(null);
+    try {
+      const expected = opts.expectedRevision ?? capturedRevisionOf(item);
+      const ifMatch = expected !== undefined ? formatIfMatch(expected) : undefined;
+      const result = await apiRef.current.client.submitAnalysisFeedback(report.analysisId, {
+        verdict: worthwhile ? 'worthwhile' : 'not_worthwhile', reason: worthwhile ? '值得' : '不值得',
+      }, {
+        idempotencyKey: opts.idempotencyKey ?? id('feedback'),
+        ...(ifMatch ? { ifMatch } : {}),
+      });
+      if (!isPrivate(current)) updateItem(applyWriteLifecycle(current, result));
+      apiRef.current.client.clearReadCache('detail');
+      setNotice('感谢反馈，已记录');
+    } catch (reason) { handleWriteFailure(reason, { action: 'feedback', item }); } finally { setBusy(false); }
   };
   /*
    * 写操作一律先走 APP 内模态（`pendingWrite`），用户点「确认」才发第一次请求。
-   * 本地写（私有行的状态/批注）不走这里：它们不调宿主，也不值得多一次点击。
+   * 模态打开时捕获 expectedRevision 并预生成 Idempotency-Key；取消作废，重新确认生成新 key。
    */
-  const requestWrite = (next: PendingWrite) => setPendingWrite(next);
-  const runWrite = async (pending: PendingWrite): Promise<void> => {
+  const requestWrite = (next: PendingWriteInput) => {
+    const item = 'item' in next ? next.item : next.intent === 'cancel-analysis'
+      ? selectedRef.current?.id === next.tenderId ? selectedRef.current : items.find((row) => row.id === next.tenderId)
+      : undefined;
+    setPendingWrite({
+      ...next,
+      idempotencyKey: newIdempotencyKey(),
+      ...(capturedRevisionOf(item) !== undefined ? { expectedRevision: capturedRevisionOf(item) } : {}),
+      ...(item && !isPrivate(item) && item.archiveState ? { expectedArchiveState: item.archiveState } : {}),
+    });
+  };
+  const gateKeyOf = (pending: PendingWrite): string => {
     switch (pending.intent) {
-      case 'claim': case 'release': return claim(pending.item);
-      case 'status': return status(pending.item, pending.next);
-      case 'feedback': return feedback(pending.item, pending.worthwhile);
-      case 'export': return exportOpportunity(pending.item);
-      case 'cancel-analysis': return cancel(pending.analysisId, pending.tenderId);
+      case 'claim': case 'release': return `${pending.intent}:${pending.item.id}`;
+      case 'status': return `status:${pending.item.id}`;
+      case 'feedback': return `feedback:${pending.item.id}`;
+      case 'export': return `export:${pending.item.id}`;
+      case 'cancel-analysis': return `cancel:${pending.analysisId}`;
+    }
+  };
+  const runWrite = async (pending: PendingWrite): Promise<void> => {
+    const opts = {
+      ...(pending.expectedRevision !== undefined ? { expectedRevision: pending.expectedRevision } : {}),
+      idempotencyKey: pending.idempotencyKey,
+    };
+    switch (pending.intent) {
+      case 'claim': case 'release': return claim(pending.item, { ...opts, action: pending.intent });
+      case 'status': return status(pending.item, pending.next, opts);
+      case 'feedback': return feedback(pending.item, pending.worthwhile, opts);
+      case 'export': return exportOpportunity(pending.item, opts);
+      case 'cancel-analysis': return cancel(pending.analysisId, pending.tenderId, opts);
     }
   };
   const recognize = async (announcement: string): Promise<Partial<PrivateOpportunity>> => {
@@ -1077,6 +1317,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     } finally { setBusy(false); }
   };
   const share = async (item: PrivateOpportunity): Promise<boolean> => {
+    const gateKey = `share:${item.id}`;
+    if (!gateRef.current.tryAcquire(gateKey)) return false;
     setBusy(true); setDetailError(null);
     try {
       const uploadIds: string[] = [];
@@ -1093,7 +1335,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setNotes(local.overlays);
       setItems((current) => current.filter((entry) => entry.id !== item.id)); clearSelected(); setModal(null); setView('list'); setFilters({ ...DEFAULT_FILTERS, scope: 'team' }); setNotice('已共享给团队，可在团队列表查看'); void load();
       return true;
-    } catch (reason) { setDetailError(describeError(reason)); return false; } finally { setBusy(false); }
+    } catch (reason) { handleWriteFailure(reason, { action: 'share', item }); return false; } finally { gateRef.current.release(gateKey); setBusy(false); }
   };
   /** 推一次开关到本地存储（prepare → commit）、必要时轮换会话；成功返回 true。 */
   const applyPrivacyFlags = async (next: PrivacyFlags): Promise<boolean> => {
@@ -1366,15 +1608,25 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     return { name: file.name, bytes, contentType: file.contentType };
   }, []);
   const detailActions: DetailActions = {
-    generate: (item) => { if (!isPrivate(item)) setModal({ kind: 'generate', item, cost: 2 }); },
+    generate: (item) => {
+      if (isPrivate(item)) return;
+      if (isArchivedTeam(item)) { setConflict({ code: 'TENDER_ARCHIVED', tenderId: item.id, action: 'generate' }); return; }
+      const expectedRevision = capturedRevisionOf(item);
+      setModal({ kind: 'generate', item, cost: 2, idempotencyKey: newIdempotencyKey(), ...(expectedRevision !== undefined ? { expectedRevision } : {}) });
+    },
     // 取消详评、导出、反馈、认领/取消认领、改跟进状态：全部先开 APP 内模态，确认后才发请求。
     cancel: (analysisId) => requestWrite({ intent: 'cancel-analysis', analysisId, tenderId: selectedRef.current && !isPrivate(selectedRef.current) && selectedRef.current.analysisSummary?.analysisId === analysisId ? selectedRef.current.id : undefined }),
     export: (item) => isPrivate(item) ? void exportOpportunity(item) : requestWrite({ intent: 'export', item }),
     share: (item) => { if (isPrivate(item)) setModal({ kind: 'share', item }); },
-    claim: (item) => { if (isPrivate(item)) return; requestWrite({ intent: item.claim ? 'release' : 'claim', item }); },
+    claim: (item) => {
+      if (isPrivate(item)) return;
+      if (isArchivedTeam(item)) { setConflict({ code: 'TENDER_ARCHIVED', tenderId: item.id, action: item.claim ? 'release' : 'claim' }); return; }
+      requestWrite({ intent: item.claim ? 'release' : 'claim', item });
+    },
     status: (item, next) => {
       // 私有行只改本机存储，不弹确认；团队行是写平台，先问一句。
       if (isPrivate(item)) void status(item, next);
+      else if (isArchivedTeam(item) && next !== 'won' && next !== 'lost') { setConflict({ code: 'TENDER_ARCHIVED', tenderId: item.id, action: 'status', status: next }); }
       else if ((item.followUp?.status ?? 'new') !== next) requestWrite({ intent: 'status', item, next });
     },
     feedback: (item, worth) => requestWrite({ intent: 'feedback', item, worthwhile: worth }), saveNote, deleteNote,
@@ -1433,6 +1685,10 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       ...(pendingWrite.intent === 'status' ? { status: pendingWrite.next } : {}),
     })
     : null;
+  const conflictContext = conflict?.current?.id
+    ? items.find((item) => item.id === conflict.current!.id) ?? (selected?.id === conflict.current!.id ? selected : undefined)
+    : selected ?? undefined;
+  const conflictCopy = conflict ? conflictCardCopy(conflict, conflictContext) : null;
   return <main className="tender-radar" data-testid="tender-radar" data-mode={modeLabel ?? 'unconfigured'}>
     <Ticker
       news={news}
@@ -1442,6 +1698,18 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       badge={modeLabel === 'mock' ? <span className="badge purple" data-testid="mock-badge">演示数据</span> : null}
     />
     {settingsError ? <div className="state-banner error settings-banner" role="alert">{settingsError}</div> : null}
+    {conflict && conflictCopy ? <div className="radar-conflict-slot" data-testid="radar-conflict-slot">
+      <DecisionCard
+        title={conflictCopy.title}
+        detail={[conflictCopy.detail, conflictCopy.body].filter(Boolean).join(' · ')}
+        tone={conflictCopy.tone}
+        testId="radar-conflict-card"
+        actions={<>
+          {conflictCopy.showRefresh ? <button type="button" className="btn small primary" data-testid="conflict-refresh" onClick={() => void refreshConflictLatest()}>{conflictCopy.primaryLabel ?? '刷新最新'}</button> : null}
+          <button type="button" className="btn small" data-testid="conflict-close" onClick={dismissConflict}>{conflictCopy.closeLabel}</button>
+        </>}
+      />
+    </div> : null}
     <div className="radar-workspace"><div className="radar-content">
       {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} imported={importedRows} onOpenImported={openImportedRow} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={null} task={selectedTaskView} generating={selectedId ? submittingIds.has(selectedId) : false} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} onRetryHydrate={() => { if (selectedId) taskSupervisor.retryHydrate(selectedId); }} bidSlot={bidSlot} quota={dailyQuota(usage, usageAccess)} bidImported={bidImported} /></>}
     </div>
@@ -1564,13 +1832,21 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     {notice ? <RadarToast message={notice} onClose={() => setNotice(null)} /> : null}
     </div>
     <ManualDrawer open={manualOpen} onClose={() => setManualOpen(false)} onSave={saveManual} onRecognize={recognize} privateModelAllowed={privacy.privateModelAllowed} onPrivacyChange={(value) => void changePrivacy('privateModelAllowed', value)} busy={busy} />
-    {modal?.kind === 'generate' ? <ConfirmModal title={modal.item.hasDetail ? '重新生成团队详评' : '生成团队详评'} confirmLabel="确认并生成" busy={busy || submittingIds.has(modal.item.id)} onClose={() => setModal(null)} onConfirm={() => void generate(modal.item)}>{generateQuotaWarning ? <div className="quota-warning" data-testid="quota-warning">{generateQuotaWarning}</div> : null}<p data-testid="generate-what">{GENERATE_CONFIRM_NOTE}</p><p>预计成本 ¥{modal.cost ?? 2} · 约 1–3 分钟 · 缓存优先</p><p className="form-hint" data-testid="quota-scope">{quotaScopeNote()}取消不会发起请求。</p></ConfirmModal> : null}
+    {modal?.kind === 'generate' ? <ConfirmModal title={modal.item.hasDetail ? '重新生成团队详评' : '生成团队详评'} confirmLabel="确认并生成" busy={busy || submittingIds.has(modal.item.id)} onClose={() => setModal(null)} onConfirm={() => void generate(modal.item, { ...(modal.expectedRevision !== undefined ? { expectedRevision: modal.expectedRevision } : {}), idempotencyKey: modal.idempotencyKey })}>{generateQuotaWarning ? <div className="quota-warning" data-testid="quota-warning">{generateQuotaWarning}</div> : null}<p data-testid="generate-what">{GENERATE_CONFIRM_NOTE}</p><p>预计成本 ¥{modal.cost ?? 2} · 约 1–3 分钟 · 缓存优先</p><p className="form-hint" data-testid="quota-scope">{quotaScopeNote()}取消不会发起请求。</p></ConfirmModal> : null}
     {pendingWrite && writeCopy ? <ConfirmModal
       title={writeCopy.title}
       confirmLabel={writeCopy.confirmLabel}
       busy={busy}
       onClose={() => setPendingWrite(null)}
-      onConfirm={() => { const pending = pendingWrite; setPendingWrite(null); void runWrite(pending); }}
+      onConfirm={() => {
+        const pending = pendingWrite;
+        if (!pending) return;
+        const key = gateKeyOf(pending);
+        // Synchronous in-flight gate: same-beat double/triple confirm sends exactly one request.
+        if (!gateRef.current.tryAcquire(key)) return;
+        setPendingWrite(null);
+        void runWrite(pending).finally(() => gateRef.current.release(key));
+      }}
     >
       <p className="confirm-body" data-testid="write-confirm-body">{writeCopy.body}</p>
       <p className="form-hint" data-testid="write-confirm-hint">取消不会发起任何请求。</p>

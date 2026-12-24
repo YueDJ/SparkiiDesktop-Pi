@@ -2,6 +2,8 @@
 
 export interface TenderRadarRequestOptions {
   signal?: AbortSignal;
+  /** Conditional read: send `If-None-Match: <etag>` and surface 304 explicitly. */
+  ifNoneMatch?: string;
 }
 
 export interface TenderRadarWriteOptions extends TenderRadarRequestOptions {
@@ -33,6 +35,10 @@ export interface TenderRadarTransportResponse<T> {
   headers: Readonly<Record<string, string>>;
   data: T;
 }
+
+export type TenderRadarConditionalRead<T> =
+  | { notModified: true; etag?: string; cacheControl?: string }
+  | { notModified: false; status: number; data: T; etag?: string; cacheControl?: string };
 
 export interface TenderRadarSseEvent<T> {
   id?: string;
@@ -309,6 +315,18 @@ export interface Tender {
   archiveState?: TenderArchiveState;
   archivedAt?: string | null;
   archiveReason?: TenderArchiveReason | null;
+  /** Detail-only additive field; never rendered to end users. */
+  archiveOverride?: boolean;
+}
+
+/** Common 6-field lifecycle echo on every tender write response (contract §3.0-4). */
+export interface TenderWriteLifecycle {
+  revision?: number;
+  contentVersion?: number;
+  attachmentsVersion?: number;
+  archiveState?: TenderArchiveState;
+  archivedAt?: string | null;
+  archiveReason?: TenderArchiveReason | null;
 }
 
 export interface TenderDetail extends Tender {
@@ -456,14 +474,14 @@ export interface SimilarCasesResult {
   cursor?: string;
 }
 
-export interface TenderClaim {
+export interface TenderClaim extends TenderWriteLifecycle {
   userId: string;
   userName: string;
   claimedAt: string;
   expiresAt?: string;
 }
 
-export interface TenderFollowUp {
+export interface TenderFollowUp extends TenderWriteLifecycle {
   status: TenderFollowUpStatus;
   ownerUserId?: string;
   /**
@@ -499,7 +517,7 @@ export interface AnalysisSummary {
   createdAt: string;
 }
 
-export interface CreateAnalysisResult {
+export interface CreateAnalysisResult extends TenderWriteLifecycle {
   analysisId: string;
   tenderId: string;
   tenderVersion: number;
@@ -587,14 +605,14 @@ export interface AnalysisFeedbackInput {
   reason: string;
 }
 
-export interface AnalysisFeedback extends AnalysisFeedbackInput {
+export interface AnalysisFeedback extends AnalysisFeedbackInput, TenderWriteLifecycle {
   id: string;
   analysisId: string;
   userId: string;
   createdAt: string;
 }
 
-export interface AnalysisExport {
+export interface AnalysisExport extends TenderWriteLifecycle {
   exportId: string;
   url: string;
   expiresAt: string;
@@ -618,7 +636,7 @@ export interface SharedOpportunityRequest {
 
 export type SharedOpportunityInput = SharedOpportunityRequest;
 
-export interface SharedOpportunityResult {
+export interface SharedOpportunityResult extends TenderWriteLifecycle {
   opportunityId: string;
   tenderId: string;
   privacy: 'team';
@@ -644,6 +662,30 @@ export interface NewsItem {
   url: string;
   publishedAt: string;
   source: string;
+}
+
+/** Additive fields appear ONLY on the parameterized `/v1/news` branch and `/v1/news/:id` (contract §3.1#17/#18). */
+export interface NewsAdditiveFields {
+  kind?: string;
+  issuer?: string;
+  channel?: string;
+  effectiveFrom?: string;
+  effectiveTo?: string;
+  revision?: number;
+}
+
+export interface NewsDetailItem extends NewsItem, NewsAdditiveFields {}
+
+export interface NewsListQuery {
+  from?: string;
+  to?: string;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface NewsPage {
+  items: NewsDetailItem[];
+  page: PageInfo;
 }
 
 export interface SourceHealth {

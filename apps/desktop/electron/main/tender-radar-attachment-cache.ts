@@ -247,6 +247,16 @@ export class TenderRadarAttachmentCache {
     }
   }
 
+  /** Delete one tender's cached bytes + index rows (removed/deleted/conflict deleted). */
+  async clearTenderAttachments(accountKey: string, tenderId: string, principal: AgentDataPrincipal): Promise<void> {
+    this.lifecycle.deleteTenderAttachmentIndex(accountKey, tenderId);
+    const root = `${accountAttachmentRoot(accountKey)}/${encodeURIComponent(tenderId)}`;
+    const result = await this.agentData.delete('tender-radar', root, principal);
+    if (!result.ok && result.error.code !== 'NOT_FOUND') {
+      throw Object.assign(new Error(result.error.message), { code: result.error.code });
+    }
+  }
+
   /** Delete every unowned legacy path under `radar-cache/attachments/**`. */
   async clearLegacyPaths(principal: AgentDataPrincipal): Promise<void> {
     const result = await this.agentData.delete('tender-radar', LEGACY_ATTACHMENT_ROOT, principal);
