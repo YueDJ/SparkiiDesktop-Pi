@@ -4,7 +4,7 @@
  * - GET {base_url}/api/v1/client/contract-review/law-library/{id}[?version=<v>]
  *   spk_ 鉴权；强 ETag 不透明；If-None-Match 304 空体；
  * - 200 校验 id/version/checksum/entries 统一 checksum 后原子写
- *   users/<userKey>/law-library/<id>/<version>-<checksum短>.json；
+ *   <dataDir>/contract-review/users/<userKey>/law-library/<id>/<version>-<checksum短>.json；
  * - 错误语义：401/112 走会话失效（不删缓存/内置）、403 保留、404/409 用本地有效快照
  *   并返回 mismatch/current_version/current_checksum、5xx/网络保留缓存并可重试；
  *   仅无任何有效快照才禁引用；离线内置快照兜底；
@@ -70,7 +70,7 @@ export interface LawLibraryClientOptions {
   /** spk_ token（字符串或 provider；不落盘/不打日志） */
   token: string | (() => string | null | Promise<string | null>);
   userKey: string;
-  /** 数据根目录；缓存路径 = <dataDir>/users/<userKey>/law-library/<id>/<version>-<checksum短>.json */
+  /** 数据根目录；缓存路径 = <dataDir>/contract-review/users/<userKey>/law-library/<id>/<version>-<checksum短>.json */
   dataDir: string;
   fetchImpl?: typeof fetch;
   fs?: LawLibraryFs;
@@ -123,7 +123,7 @@ export function isLawVersionHigher(candidate: string, baseline: string): boolean
 }
 
 export function lawCacheDir(dataDir: string, userKey: string, id: string): string {
-  return join(dataDir, 'users', userKey, 'law-library', id);
+  return join(dataDir, 'contract-review', 'users', userKey, 'law-library', id);
 }
 
 export function lawCacheFilePath(
