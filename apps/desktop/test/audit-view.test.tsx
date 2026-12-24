@@ -4,6 +4,7 @@ import { AuditView } from '../src/audit/AuditView.js';
 import {
   AUDIT_PAGE_SIZE,
   buildAuditPage,
+  filterAuditRows,
   type AuditQueryFilter,
   type AuditQueryRow,
 } from '../src/audit/audit-query.js';
@@ -29,11 +30,14 @@ function withAgent(row: AuditQueryRow): AuditQueryRow {
   return owner ? { ...row, agentId: owner.id, agentName: owner.name } : row;
 }
 
-/** 与主进程同一条路径：只有分页请求才补 agentId/agentName，导出请求保持原样。 */
+/** 与主进程同一条路径：无分页导出响应按完整筛选返回 raw 行（不带派生 agent 字段）。 */
 function pagedApi(rows: AuditQueryRow[]) {
   const queryAudit = vi.fn(async (filter: AuditQueryFilter) => {
-    if (filter.limit === undefined && filter.cursor === undefined) return rows;
-    return buildAuditPage(rows.map(withAgent), filter);
+    const attributed = rows.map(withAgent);
+    if (filter.limit === undefined && filter.cursor === undefined) {
+      return filterAuditRows(attributed, filter).map(({ agentId: _agentId, agentName: _agentName, ...rest }) => rest);
+    }
+    return buildAuditPage(attributed, filter);
   });
   return { queryAudit } as any;
 }
@@ -235,5 +239,26 @@ describe('AuditView — 真机回归（溢出 / 智能体维度 / 分页兜底�
     render(<AuditView api={api} />);
     await screen.findByText('已显示 40 / 40 条');
     expect(screen.getByText(/事件类型下拉只列出现次数最多的 12 个（共 20 个）/)).toBeTruthy();
+  });
+});
+
+describe('AuditView export filtering', () => {
+  it('exports only rows matching the selected agent and result filters', async () => {
+    const api = pagedApi(MIXED);
+    const onExport = vi.fn();
+    render(<AuditView api={api} onExport={onExport} />);
+    await screen.findByText('tool.read.doc-a');
+    fireEvent.click(screen.getByLabelText('智能体'));
+    fireEvent.click(screen.getByRole('menuitem', { name: /合同审核/ }));
+    fireEvent.click(screen.getByLabelText('结果'));
+    fireEvent.click(screen.getByRole('menuitem', { name: '未执行' }));
+    await screen.findByText('report.export.two');
+    fireEvent.click(screen.getByText('导出'));
+    await waitFor(() => expect(onExport).toHaveBeenCalled());
+    const lines = (onExport.mock.calls[0][0] as string).split('\n').filter(Boolean);
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0])).toMatchObject({ action: 'report.export.two', decision: 'denied' });
+    expect(onExport.mock.calls[0][0]).not.toContain('tool.read.doc-a');
+    expect(onExport.mock.calls[0][0]).not.toContain('report.export.one');
   });
 });

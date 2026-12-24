@@ -9464,7 +9464,7 @@ describe('sparkii:queryAudit paging at production audit volume', () => {
     const filtered = (q: Record<string, unknown>) => ordered().filter((row) => matches(row, q));
     return {
       append: vi.fn(async (event: unknown) => event),
-      query: vi.fn(async () => rows),
+      query: vi.fn(async (q: Record<string, unknown> = {}) => filtered(q)),
       queryPage: vi.fn(async (q: Record<string, unknown> & { limit: number }) => {
         const all = filtered(q);
         const limit = Math.min(Math.max(Math.trunc(q.limit), 1), 500);
@@ -9604,6 +9604,18 @@ describe('sparkii:queryAudit paging at production audit volume', () => {
 
     const byResource = await queryAudit(null, { resource: 'docs/文件-1.md' }) as unknown[];
     expect(Array.isArray(byResource)).toBe(true);
+  });
+
+  it('applies agent/eventType/result filters to non-paged export queries without derived fields', async () => {
+    const { queryAudit } = await runtimeWithAudit();
+    const filtered = await queryAudit(null, {
+      eventType: 'tool', result: 'executed', agent: 'bid-writing',
+    }) as Array<Record<string, unknown>>;
+    expect(Array.isArray(filtered)).toBe(true);
+    expect(filtered.length).toBeGreaterThan(0);
+    expect(filtered.every((row) => String(row.action).startsWith('tool.'))).toBe(true);
+    expect(filtered.every((row) => row.sessionId === 'sess-bid')).toBe(true);
+    expect(filtered.every((row) => row.agentId === undefined && row.agentName === undefined)).toBe(true);
   });
 });
 

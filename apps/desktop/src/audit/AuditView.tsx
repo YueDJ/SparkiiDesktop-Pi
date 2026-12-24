@@ -151,10 +151,21 @@ export function AuditView(props: AuditViewProps) {
     // 导出必须是完整集合：不带 limit / cursor 查询，主进程照旧返回整份 JSONL 数据源。
     queryAudit(filter)
       .then((response) => {
-        const full = isAuditPage(response)
-          ? response.rows
-          : filterAuditRows(Array.isArray(response) ? response as AuditQueryRow[] : [], filter);
-        props.onExport?.(full.map((row) => JSON.stringify(row)).join('\n'));
+        let full: AuditQueryRow[];
+        if (isAuditPage(response)) {
+          full = response.rows;
+        } else {
+          const raw = Array.isArray(response) ? response as AuditQueryRow[] : [];
+          // Main 已在无分页分支完成服务端语义筛选；有 agentId（旧测试/自定义 api）时再校完整 filter，
+          // 无 agentId 的 raw 行只校 eventType/result（agent 已由服务端 sessionIds 筛选）。
+          const hasAgentAttribution = raw.some((row) => row.agentId !== undefined);
+          full = filterAuditRows(raw, hasAgentAttribution ? filter : { ...filter, agent: undefined });
+        }
+        const jsonl = full.map((row) => {
+          const { agentId: _agentId, agentName: _agentName, ...persisted } = row;
+          return JSON.stringify(persisted);
+        }).join('\n');
+        props.onExport?.(jsonl);
         setExportState('idle');
       })
       .catch((cause: unknown) => {

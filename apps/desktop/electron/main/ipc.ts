@@ -5079,10 +5079,6 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   ipcMain.handle('sparkii:queryAudit', async (_e, rawFilter: unknown) => {
     const filter = (rawFilter && typeof rawFilter === 'object' ? rawFilter : {}) as AuditQueryFilter;
     const storeFilter = auditStoreFilter(filter);
-    if (filter.limit === undefined && filter.cursor === undefined) {
-      return await rt.audit.query(storeFilter) as AuditQueryRow[];
-    }
-    const limit = clampAuditLimit(filter.limit);
     // 审计表里没有 agent 列（不改表结构）：按 sessionId → 会话 profileId 解析成会话集合，
     // 再把「智能体」维度作为 session_id 谓词下推。必须用**原始** id（`profileBindings`），
     // 不能用会脱敏的 `list()`。会话库读不到时只是缺智能体维度，绝不因此让审计页整体失败。
@@ -5098,22 +5094,28 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       agentsBySession.clear();
       bindings = [];
     }
-    const query = {
+    const semanticQuery = {
       ...storeFilter,
       ...(filter.eventType && filter.eventType !== 'all' ? { eventType: filter.eventType } : {}),
       ...(filter.result === 'executed' || filter.result === 'not-executed' ? { result: filter.result } : {}),
       ...resolveAgentScope(typeof filter.agent === 'string' ? filter.agent : undefined, bindings),
     };
-    const page = await rt.audit.queryPage({ ...query, limit, cursor: filter.cursor });
+    if (filter.limit === undefined && filter.cursor === undefined) {
+      // 无分页导出路径同样走服务端语义筛选，但保持 raw 行契约（不带派生 agentId/agentName）。
+      return await rt.audit.query(semanticQuery) as AuditQueryRow[];
+    }
+    const limit = clampAuditLimit(filter.limit);
+    const page = await rt.audit.queryPage({ ...semanticQuery, limit, cursor: filter.cursor });
     // 分面：一次 SQL 聚合（真机 962 组），不在 JS 里遍历整表。
     const counts = await rt.audit.facetCounts();
     // 无筛选时总数就是分面的总数，省掉一次 count(*)；带筛选才走 SQL 计数。
-    const total = Object.keys(query).length > 0 ? await rt.audit.count(query) : counts.total;
+    const total = Object.keys(semanticQuery).length > 0 ? await rt.audit.count(semanticQuery) : counts.total;
+    const withOwner = (row: AuditQueryRow): AuditQueryRow => {
+      const owner = row.sessionId ? agentsBySession.get(row.sessionId) : undefined;
+      return owner ? { ...row, agentId: owner.id, agentName: owner.name } : row;
+    };
     return {
-      rows: page.rows.map((row) => {
-        const owner = row.sessionId ? agentsBySession.get(row.sessionId) : undefined;
-        return owner ? { ...row, agentId: owner.id, agentName: owner.name } : row;
-      }),
+      rows: page.rows.map(withOwner),
       nextCursor: page.nextCursor,
       hasMore: page.hasMore,
       total,
