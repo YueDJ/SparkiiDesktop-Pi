@@ -301,11 +301,11 @@ export function PlatformSection({ api, onOpenLogin }: {
         <div className="platform-setting-row">
           <div>
             <p className="platform-setting-row-title">商机与原文</p>
-            <p className="platform-setting-note">实时取，不下载到本机</p>
+            <p className="platform-setting-note">团队附件按版本缓存在本机</p>
           </div>
           <span className="platform-setting-pill">实时</span>
         </div>
-        <p className="platform-setting-note">商机列表与公告原文都在打开时实时取用，本机只留「默认选哪个数据集」这一个选择。</p>
+        <p className="platform-setting-note">商机列表与公告原文在打开时从平台实时取用；团队附件为加速预览会按内容版本缓存在本机（按账号隔离，可在失效或退出时清除）；我的批注与手动商机只保存在本机。</p>
       </section>
 
       <section className="platform-setting-card" data-testid="platform-local-kb-section">

@@ -5,6 +5,7 @@ import type { AnalysisTaskView } from '../analysis-task-store.js';
 import { Icon } from './icons.js';
 import { PrivacyBadge } from './radar-list.js';
 import { ConfirmModal, Layer } from './radar-forms.js';
+import { DecisionCard } from '../../../../shared/feedback/index.js';
 import { DocumentPreview, formatFileSize, kindLabel, previewKindOf, type PreviewKind } from './document-preview.js';
 import {
   GENERATE_CONFIRM_NOTE, analysisTiming, attachmentLabels, bandLabel, buildChangeFeed, claimDisplay, dailyQuotaBlocked, dailyQuotaBlockedReason, dailyQuotaLine, deadlineState, decisionOf, describeBasis, dimensionLabel, documentGroups, evidenceBasis, factStripOf, factsOf, followersOf, formatWhen,
@@ -13,7 +14,18 @@ import {
   type ChangeEntry, type DailyQuota, type DeadlineState, type Decision, type DetailTab, type DocumentAttachmentMeta, type FactCell, type FactRow, type Opportunity, type PartialNotice, type PersonalNote, type RiskItem,
 } from '../model.js';
 
-export interface AttachmentBytes { name: string; bytes: Uint8Array; contentType?: string }
+export interface AttachmentBytes { name: string; bytes: Uint8Array; contentType?: string; warning?: string }
+export interface AttachmentCopy {
+  attachmentId: string;
+  attachmentsVersion: number;
+  name: string;
+  contentType: string;
+  sizeBytes: number;
+  downloadedAt: number;
+  lastAccessAt: number;
+  superseded: number;
+  archivedOwner: number;
+}
 export interface DetailActions {
   generate(item: Opportunity): void;
   cancel(analysisId: string): void;
@@ -33,6 +45,11 @@ export interface DetailActions {
   /** Materialize a real file with its original name and hand it to the OS. */
   openAttachment(item: Opportunity, id: string): Promise<void>;
   saveAttachment(item: Opportunity, id: string): Promise<void>;
+  /** Local archived/historical copies from the main index (no network). */
+  listAttachmentCopies?(item: Opportunity): Promise<AttachmentCopy[]>;
+  readAttachmentCopy?(item: Opportunity, copy: AttachmentCopy): Promise<AttachmentBytes>;
+  openAttachmentCopy?(item: Opportunity, copy: AttachmentCopy): Promise<void>;
+  saveAttachmentCopy?(item: Opportunity, copy: AttachmentCopy): Promise<void>;
   loadContact(ownerId: string): Promise<{ name?: string; phone?: string }>;
   deleteContact(ownerId: string): Promise<void>;
 }
@@ -373,7 +390,7 @@ function AttachmentRow({ label, name, size, meta, kind, local, reading, highligh
     </div>
   </div>;
 }
-export function RadarDetail({ item, items, notes, analysis, progress, task, generating, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail, onRetryHydrate, bidSlot, quota, bidImported }: {
+export function RadarDetail({ item, items, notes, analysis, progress, task, generating, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail, onRetryHydrate, bidSlot, quota, bidImported, attachmentWarning, attachmentCacheRevision, onDismissAttachmentWarning }: {
   item: Opportunity; items: Opportunity[]; notes: PersonalNote[]; analysis: Analysis | null; progress: AnalysisProgress | null;
   /** Store-driven task view (hydrating/reconnecting/terminal). `progress` stays for legacy callers/tests. */
   task?: AnalysisTaskView | null;
@@ -399,6 +416,10 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
    * `undefined`/`null` = 拿不到导入态（旧 surface）——这一行不出现，不猜「未导入」。
    */
   bidImported?: { imported: boolean; projectName?: string } | null;
+  /** Main-reported attachment cleanup warning (persistent until dismissed). */
+  attachmentWarning?: string | null;
+  attachmentCacheRevision?: number;
+  onDismissAttachmentWarning?(): void;
 }) {
   const [tab, setTab] = useState<DetailTab>('team');
   const [document, setDocument] = useState<TenderDocument | null>(null);
@@ -428,6 +449,10 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   const [preview, setPreview] = useState<{ name: string; kind: PreviewKind; bytes: ArrayBuffer } | null>(null);
   /** Which attachment row is fetching bytes; the row shows progress and its actions stay disabled. */
   const [fileBusyId, setFileBusyId] = useState<string | null>(null);
+  const [localCopies, setLocalCopies] = useState<AttachmentCopy[]>([]);
+  const [copiesLoaded, setCopiesLoaded] = useState(false);
+  const [fileWarning, setFileWarning] = useState<string | null>(null);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
   /** 原文段头的「查看附件」落到附件 tab：切过去并高亮那一行（同一组件内，不发新请求）。 */
   const [highlightAttachment, setHighlightAttachment] = useState<string | null>(null);
   /** 批注 anchor（announcement:p2 / att:<id>:p3）定位到原文里的那一块。 */
@@ -471,8 +496,23 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   useLayoutEffect(() => {
     if (resetItemIdRef.current === item.id) return;
     resetItemIdRef.current = item.id;
-    setTab('team'); setDocument(null); setTimeline([]); setCases([]); setCasesTotal(undefined); setCasesLoad('idle'); setCasesHasMore(false); setCasesCursor(undefined); setCasesLoadingMore(false); setCasesMoreError(null); setCasesMoreNote(null); setDraft(''); setAnchor(''); setEditing(null); setContact(null); setContactError(null); setPreview(null); setFeedbackSent(null); setHighlightAttachment(null); setFocusAnchor(null); onError(null);
+    setTab('team'); setDocument(null); setTimeline([]); setCases([]); setCasesTotal(undefined); setCasesLoad('idle'); setCasesHasMore(false); setCasesCursor(undefined); setCasesLoadingMore(false); setCasesMoreError(null); setCasesMoreNote(null); setDraft(''); setAnchor(''); setEditing(null); setContact(null); setContactError(null); setPreview(null); setFeedbackSent(null); setHighlightAttachment(null); setFocusAnchor(null); setLocalCopies([]); setCopiesLoaded(false); setFileWarning(null); setAttachmentError(null); onError(null);
   }, [item.id, onError]);
+  const attachmentVersionDep = !isPrivate(item) ? item.attachmentsVersion : undefined;
+  const archiveStateDep = !isPrivate(item) ? item.archiveState : undefined;
+  useEffect(() => {
+    if (isPrivate(item) || !actions.listAttachmentCopies) {
+      setLocalCopies([]);
+      setCopiesLoaded(true);
+      return undefined;
+    }
+    let alive = true;
+    setCopiesLoaded(false);
+    actions.listAttachmentCopies(item)
+      .then((copies) => { if (alive) { setLocalCopies(copies); setCopiesLoaded(true); } })
+      .catch(() => { if (alive) { setLocalCopies([]); setCopiesLoaded(true); } });
+    return () => { alive = false; };
+  }, [item.id, attachmentVersionDep, archiveStateDep, attachmentCacheRevision]);
   useEffect(() => {
     if (!localContactAvailable) return;
     let alive = true;
@@ -569,17 +609,36 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   };
   const withFiles = async (attachmentId: string, run: () => Promise<void>) => {
     setFileBusyId(attachmentId);
+    setAttachmentError(null);
     try { await run(); }
-    catch (reason) { onError(reason instanceof Error ? reason.message : String(reason)); }
+    catch (reason) { setAttachmentError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setFileBusyId(null); }
   };
   const openPreview = (id: string, label: string) => withFiles(id, async () => {
     const file = await actions.readAttachment(item, id);
+    if (file.warning) setFileWarning(file.warning);
     const kind = previewKindOf(file.name, file.contentType);
-    if (!kind) { onError('该文件类型暂不支持预览，请用“在本机打开”或下载'); return; }
+    if (!kind) { setAttachmentError('该文件类型暂不支持预览，请用“在本机打开”或下载'); return; }
     // No copy beyond the view slice: DocumentPreview copies for its own renderer.
     const view = file.bytes.buffer.slice(file.bytes.byteOffset, file.bytes.byteOffset + file.bytes.byteLength) as ArrayBuffer;
     setPreview({ name: label, kind, bytes: view });
+  });
+  const copyKeyOf = (copy: AttachmentCopy) => `copy:${copy.attachmentId}:${copy.attachmentsVersion}`;
+  const withCopyFiles = async (copy: AttachmentCopy, run: () => Promise<void>) => {
+    const key = copyKeyOf(copy);
+    setFileBusyId(key);
+    setAttachmentError(null);
+    try { await run(); }
+    catch (reason) { setAttachmentError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setFileBusyId(null); }
+  };
+  const openCopyPreview = (copy: AttachmentCopy) => withCopyFiles(copy, async () => {
+    if (!actions.readAttachmentCopy) throw new Error('平台未提供该附件（已清空或已替换）');
+    const file = await actions.readAttachmentCopy(item, copy);
+    const kind = previewKindOf(file.name, file.contentType);
+    if (!kind) { setAttachmentError('该文件类型暂不支持预览，请用“在本机打开”或下载'); return; }
+    const view = file.bytes.buffer.slice(file.bytes.byteOffset, file.bytes.byteOffset + file.bytes.byteLength) as ArrayBuffer;
+    setPreview({ name: copy.name, kind, bytes: view });
   });
   const analysisId = !privateItem ? item.analysisSummary?.analysisId : undefined;
   const staleNotes = !privateItem && analysis ? notes.filter((note) => note.basedOn < analysis.version) : [];
@@ -599,6 +658,16 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   const summaryActive = !privateItem && (item.analysisSummary?.status === 'queued' || item.analysisSummary?.status === 'running');
 
   const attachments = privateItem ? item.attachments : teamAttachments(item);
+  const archivedItem = !privateItem && item.archiveState === 'archived';
+  const currentAttachmentVersion = !privateItem && typeof item.attachmentsVersion === 'number' && Number.isFinite(item.attachmentsVersion)
+    ? item.attachmentsVersion : -1;
+  const listedAttachmentIds = new Set(attachments.map((entry) => entry.id));
+  const historicalCopies = privateItem ? [] : localCopies.filter((copy) => {
+    const currentMatch = listedAttachmentIds.has(copy.attachmentId)
+      && (currentAttachmentVersion === -1 ? copy.attachmentsVersion === -1 : copy.attachmentsVersion === currentAttachmentVersion);
+    return copy.superseded === 1 || !currentMatch;
+  });
+  const hasSupersededCopies = historicalCopies.some((copy) => copy.superseded === 1);
   const deadline = deadlineState(item);
   const decision = decisionOf(item);
   const changeFeed = isPrivate(item) ? [] : buildChangeFeed(item, timeline);
@@ -738,19 +807,63 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
         : document.pages.length === 0
           ? <OriginalEmpty document={document} onRefresh={() => void loadDocument()} />
           : <DocumentBody document={document} attachments={attachments} focusAnchor={focusAnchor} onShowAttachment={(attachmentId) => { setHighlightAttachment(attachmentId); setFocusAnchor(null); setTab('attachments'); }} />}</div> : null}
-      {tab === 'attachments' ? <div role="tabpanel" id="radar-panel-attachments" aria-labelledby="radar-tab-attachments">{attachments.length ? <section className="attach-list"><p className="attach-hint">{privateItem ? '文件已随商机保存到本机；可直接打开，无需先下载。' : '团队附件首次打开会读取一次，小于 2 MB 的文件随后缓存在本机。'}</p>{attachments.map((file, index) => {
-        const local = privateItem;
-        // 本地附件保留用户文件名；团队附件按统一规则显示（displayName 优先，否则「附件 N · 页数」）。
-        const name = local ? file.name : teamAttachmentLabels[index]!;
-        return <AttachmentRow key={file.id} label={name} name={file.name} size={file.size} meta={local ? '本地附件' : parseStatusLabel('parseStatus' in file ? file.parseStatus : undefined)} kind={previewKindOf(file.name, 'contentType' in file ? file.contentType : file.type)} local={local}
-          highlight={highlightAttachment === file.id}
-          busy={busy || fileBusy}
-          reading={fileBusyId === file.id}
-          onPreview={() => openPreview(file.id, name)}
-          onOpen={() => void withFiles(file.id, () => actions.openAttachment(item, file.id))}
-          onSave={() => void withFiles(file.id, () => actions.saveAttachment(item, file.id))}
-        />;
-      })}</section> : <div className="empty-state" data-testid="attachments-empty"><span className="empty-icon"><Icon name="paperclip" /></span>{privateItem ? <h3>还没有本地附件</h3> : <><h3>平台侧还没有这条商机的标书文件</h3><p className="muted">不是加载失败：平台没有为这条商机提供附件。</p></>}</div>}</div> : null}
+      {tab === 'attachments' ? <div role="tabpanel" id="radar-panel-attachments" aria-labelledby="radar-tab-attachments">
+        {archivedItem ? <p className="attach-hint" data-testid="attachment-archived-status">已归档 · 附件只读；平台清空或替换后，本机已下载副本仍可查看。</p> : null}
+        {attachmentWarning || fileWarning ? <DecisionCard
+          title="附件缓存清理失败"
+          detail={attachmentWarning || fileWarning || ''}
+          tone="error"
+          testId="attachment-warning"
+          actions={<button type="button" onClick={() => { setFileWarning(null); onDismissAttachmentWarning?.(); }}>关闭</button>}
+        /> : null}
+        {attachmentError ? <DecisionCard
+          title="附件读取失败"
+          detail={attachmentError}
+          tone="error"
+          testId="attachment-error"
+          actions={<button type="button" onClick={() => setAttachmentError(null)}>关闭</button>}
+        /> : null}
+        {attachments.length || historicalCopies.length ? <section className="attach-list">
+          <p className="attach-hint">{privateItem ? '文件已随商机保存到本机；可直接打开，无需先下载。' : '团队附件按当前内容版本缓存在本机（小于 2 MB）；平台更新或归档后会重新读取。'}</p>
+          {attachments.map((file, index) => {
+            const local = privateItem;
+            // 本地附件保留用户文件名；团队附件按统一规则显示（displayName 优先，否则「附件 N · 页数」）。
+            const name = local ? file.name : teamAttachmentLabels[index]!;
+            return <AttachmentRow key={file.id} label={name} name={file.name} size={file.size} meta={local ? '本地附件' : parseStatusLabel('parseStatus' in file ? file.parseStatus : undefined)} kind={previewKindOf(file.name, 'contentType' in file ? file.contentType : file.type)} local={local}
+              highlight={highlightAttachment === file.id}
+              busy={busy || fileBusy}
+              reading={fileBusyId === file.id}
+              onPreview={() => openPreview(file.id, name)}
+              onOpen={() => void withFiles(file.id, () => actions.openAttachment(item, file.id))}
+              onSave={() => void withFiles(file.id, () => actions.saveAttachment(item, file.id))}
+            />;
+          })}
+          {historicalCopies.length ? <section className="attach-copies" data-testid="attachment-local-copies">
+            <div className="section-head"><h3>本机已下载副本</h3></div>
+            {archivedItem && hasSupersededCopies ? <p className="attach-hint" data-testid="attachment-cleared-note">平台已清空该附件；本机保留了此前下载的副本</p> : null}
+            {historicalCopies.map((copy) => {
+              const key = copyKeyOf(copy);
+              return <AttachmentRow key={key} label={copy.name} name={copy.name} size={copy.sizeBytes} meta="平台已替换/清空 · 本机副本" kind={previewKindOf(copy.name, copy.contentType)} local={false}
+                busy={busy || fileBusy}
+                reading={fileBusyId === key}
+                onPreview={() => openCopyPreview(copy)}
+                onOpen={() => void withCopyFiles(copy, async () => {
+                  if (!actions.openAttachmentCopy) throw new Error('平台未提供该附件（已清空或已替换）');
+                  await actions.openAttachmentCopy(item, copy);
+                })}
+                onSave={() => void withCopyFiles(copy, async () => {
+                  if (!actions.saveAttachmentCopy) throw new Error('平台未提供该附件（已清空或已替换）');
+                  await actions.saveAttachmentCopy(item, copy);
+                })}
+              />;
+            })}
+          </section> : null}
+        </section> : <div className="empty-state" data-testid="attachments-empty"><span className="empty-icon"><Icon name="paperclip" /></span>{privateItem ? <h3>还没有本地附件</h3> : archivedItem
+          ? (!copiesLoaded
+            ? <><h3>正在读取本机附件副本…</h3><p className="muted">正在确认本机是否保留了此前下载的副本。</p></>
+            : <><h3>平台未提供该附件（已清空或已替换）</h3><p className="muted">不是网络错误：平台已清空或替换了附件，本机也没有此前下载的副本。</p></>)
+          : <><h3>平台侧还没有这条商机的标书文件</h3><p className="muted">不是加载失败：平台没有为这条商机提供附件。</p></>}</div>}
+      </div> : null}
       {tab === 'timeline' ? <div role="tabpanel" id="radar-panel-timeline" aria-labelledby="radar-tab-timeline"><section>{privateItem ? item.timeline.length ? <Timeline items={item.timeline} /> : <div className="empty-state"><h3>还没有本地时间线</h3></div> : null}</section></div> : null}
       {tab === 'cases' ? <div role="tabpanel" id="radar-panel-cases" aria-labelledby="radar-tab-cases">{casesLoad === 'loading' ? <Loading /> : casesLoad === 'unavailable'
         ? <div className="empty-state" data-testid="cases-unavailable"><span className="empty-icon"><Icon name="doc" /></span><h3>平台还未开放同类中标数据</h3><p className="muted">不是检索失败：平台的同类中标接口还没有上线。</p></div>
