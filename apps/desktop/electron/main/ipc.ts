@@ -129,6 +129,7 @@ import { createTaskGrant } from './security/task-grant-factory.js';
 import type { TaskAdmissionToken, TaskOwner } from './security/task-lifecycle.js';
 import { createWorkspaceFileService, createWorkspaceFileFence, type WorkspaceFileOp } from './security/workspace-file-service.js';
 import { createArtifactService } from './artifacts/service.js';
+import { versionOf } from './artifacts/version.js';
 import { createFigurePipeline, stagingStampPath, type FigurePipeline } from './artifacts/pipeline.js';
 import { createProjectTitleResolver } from './chat-session-titles.js';
 import { effectiveAccountId, snapshotFromTender } from '../../shared/bid-project/project-store.js';
@@ -1065,19 +1066,190 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     const result = await workspaceFiles.execute('read', { sessionId, path });
     return result.ok && typeof result.content === 'string' ? result.content : undefined;
   };
+  // ── P1-6 BLOCK 1/4: project.json 的账号归属由主进程权威读写 ─────────────────
+  // 渲染层可见的 project.json 只带不透明 scopeId（当前账号）/ 'local'（未归属）/ 无（其他账号剥离），
+  // 永不返回平台 userId 原文；渲染层写回时主进程按磁盘现有归属还原真实 accountId，拒绝覆盖 foreign。
+  const isProjectJsonPath = (path: unknown): boolean => {
+    const normalized = String(path ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+    return normalized === 'project.json';
+  };
+  const projectSourceRecord = (record: Record<string, unknown>): Record<string, unknown> | null => {
+    const source = record.source;
+    return source && typeof source === 'object' && !Array.isArray(source) ? source as Record<string, unknown> : null;
+  };
+  const sanitizeProjectJsonForRenderer = (content: string): string => {
+    try {
+      const parsed = JSON.parse(content) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return content;
+      const record = parsed as Record<string, unknown>;
+      const source = projectSourceRecord(record);
+      if (!source || source.kind !== 'tender-radar') return content;
+      const rawOwner = typeof source.accountId === 'string' ? source.accountId.trim() : '';
+      if (!rawOwner || rawOwner === 'local') return content;
+      const resolved = resolveProjectAccount();
+      const nextSource = { ...source };
+      if (resolved.state === 'confirmed' && resolved.accountKey) {
+        const scopeId = projectScopeIdForAccount(resolved.accountKey);
+        if (rawOwner === resolved.accountKey) nextSource.accountId = scopeId;
+        else if (rawOwner === scopeId) nextSource.accountId = scopeId;
+        else delete nextSource.accountId;
+      } else {
+        // local / unconfirmed: never expose a raw userId from another account.
+        delete nextSource.accountId;
+      }
+      return JSON.stringify({ ...record, source: nextSource });
+    } catch {
+      return content;
+    }
+  };
+  const guardProjectJsonWrite = async (
+    sessionId: string,
+    incomingText: string,
+  ): Promise<{ ok: true; content: string } | { ok: false; code: 'INVALID' | 'DENIED' | 'NO_SESSION' | 'NO_WORKSPACE' | 'IO_FAILED'; reason: string }> => {
+    let incomingParsed: unknown;
+    try {
+      incomingParsed = JSON.parse(incomingText);
+    } catch {
+      return { ok: false, code: 'INVALID', reason: 'project.json 不是有效 JSON' };
+    }
+    if (!incomingParsed || typeof incomingParsed !== 'object' || Array.isArray(incomingParsed)) {
+      return { ok: false, code: 'INVALID', reason: 'project.json 不是对象' };
+    }
+    const incomingRecord = incomingParsed as Record<string, unknown>;
+    const incomingSource = projectSourceRecord(incomingRecord);
+    const incomingIsRadar = incomingSource?.kind === 'tender-radar';
+    const existingRead = await workspaceFiles.execute('read', { sessionId, path: 'project.json' });
+    let existingRecord: Record<string, unknown> | null = null;
+    if (existingRead.ok) {
+      if (typeof existingRead.content !== 'string') return { ok: false, code: 'INVALID', reason: 'project.json 读取结果无效' };
+      try {
+        const parsed = JSON.parse(existingRead.content) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return { ok: false, code: 'INVALID', reason: '现有 project.json 不是对象' };
+        }
+        existingRecord = parsed as Record<string, unknown>;
+      } catch {
+        return { ok: false, code: 'INVALID', reason: '现有 project.json 无法解析' };
+      }
+    } else {
+      const missing = existingRead.code === 'INVALID' && /does not exist/i.test(String(existingRead.reason ?? ''));
+      if (!missing) return { ok: false, code: existingRead.code, reason: existingRead.reason };
+    }
+    const existingSource = existingRecord ? projectSourceRecord(existingRecord) : null;
+    const existingIsRadar = existingSource?.kind === 'tender-radar';
+    if (existingRecord && existingIsRadar !== incomingIsRadar) {
+      return { ok: false, code: 'INVALID', reason: '禁止通过写入修改项目来源/归属类型' };
+    }
+    const resolved = resolveProjectAccount();
+    if (!existingRecord) {
+      if (!incomingIsRadar) return { ok: true, content: incomingText };
+      if (resolved.state === 'unconfirmed') {
+        return { ok: false, code: 'DENIED', reason: '当前账号尚未确认，请联网后重试' };
+      }
+      const canonical = resolved.state === 'confirmed' ? (resolved.accountKey ?? 'local') : 'local';
+      return {
+        ok: true,
+        content: JSON.stringify({ ...incomingRecord, source: { ...incomingSource!, accountId: canonical } }),
+      };
+    }
+    if (!existingIsRadar) {
+      // 手动/历史项目（无 source）保持原样；上面的 kind 一致性已确保不会新增雷达来源。
+      return { ok: true, content: incomingText };
+    }
+    if (resolved.state === 'unconfirmed') {
+      return { ok: false, code: 'DENIED', reason: '当前账号尚未确认，请联网后重试' };
+    }
+    const rawExistingOwner = typeof existingSource!.accountId === 'string' ? existingSource!.accountId.trim() : '';
+    const existingOwner = rawExistingOwner || 'local';
+    let canonicalOwner: string;
+    if (resolved.state === 'local') {
+      if (existingOwner !== 'local') {
+        return { ok: false, code: 'DENIED', reason: '不能写入其他账号的项目' };
+      }
+      canonicalOwner = 'local';
+    } else {
+      const accountKey = resolved.accountKey ?? 'local';
+      const scopeId = projectScopeIdForAccount(accountKey);
+      if (existingOwner === accountKey) canonicalOwner = accountKey;
+      else if (rawExistingOwner === scopeId) canonicalOwner = accountKey; // recover previously corrupted scope_* on disk
+      else if (existingOwner === 'local') canonicalOwner = 'local'; // preserve local ownership (claim is separate)
+      else return { ok: false, code: 'DENIED', reason: '不能覆盖其他账号的项目归属' };
+    }
+    return {
+      ok: true,
+      content: JSON.stringify({ ...incomingRecord, source: { ...incomingSource!, accountId: canonicalOwner } }),
+    };
+  };
+  const withProjectReadSanitization = (req: { sessionId: string; path: string }, op: WorkspaceFileOp, result: Awaited<ReturnType<typeof workspaceFiles.execute>>) => {
+    if (!result.ok || !isProjectJsonPath(req.path)) return result;
+    if (op === 'read' && typeof result.content === 'string') {
+      return { ...result, content: sanitizeProjectJsonForRenderer(result.content) };
+    }
+    if (op === 'readBytes' && typeof result.bytesBase64 === 'string') {
+      try {
+        const text = Buffer.from(result.bytesBase64, 'base64').toString('utf8');
+        const sanitized = sanitizeProjectJsonForRenderer(text);
+        if (sanitized !== text) {
+          return { ...result, bytesBase64: Buffer.from(sanitized, 'utf8').toString('base64') };
+        }
+      } catch { /* keep original bytes if not UTF-8 */ }
+    }
+    return result;
+  };
   const workspaceFileHandler = (op: WorkspaceFileOp) =>
-    async (_e: unknown, req: { sessionId: string; path: string; content?: string; bytesBase64?: string; to?: string }) =>
-      workspaceFiles.execute(op, {
+    async (_e: unknown, req: { sessionId: string; path: string; content?: string; bytesBase64?: string; to?: string }) => {
+      const request = {
         sessionId: String(req?.sessionId ?? ''),
         path: String(req?.path ?? ''),
         ...(typeof req?.content === 'string' ? { content: req.content } : {}),
         ...(typeof req?.bytesBase64 === 'string' ? { bytesBase64: req.bytesBase64 } : {}),
         ...(typeof req?.to === 'string' ? { to: req.to } : {}),
+      };
+      const result = await workspaceFiles.execute(op, request);
+      if (op === 'read' || op === 'readBytes') return withProjectReadSanitization(request, op, result);
+      return result;
+    };
+  const projectJsonWriteHandler = (op: 'write' | 'writeBytes') =>
+    async (_e: unknown, req: { sessionId: string; path: string; content?: string; bytesBase64?: string }) => {
+      const sessionId = String(req?.sessionId ?? '');
+      const path = String(req?.path ?? '');
+      if (!isProjectJsonPath(path)) {
+        return workspaceFiles.execute(op, {
+          sessionId,
+          path,
+          ...(typeof req?.content === 'string' ? { content: req.content } : {}),
+          ...(typeof req?.bytesBase64 === 'string' ? { bytesBase64: req.bytesBase64 } : {}),
+        });
+      }
+      let text: string;
+      if (op === 'write') {
+        if (typeof req?.content !== 'string') {
+          return { ok: false as const, code: 'INVALID' as const, reason: 'content required' };
+        }
+        text = req.content;
+      } else {
+        if (typeof req?.bytesBase64 !== 'string') {
+          return { ok: false as const, code: 'INVALID' as const, reason: 'bytesBase64 required' };
+        }
+        text = Buffer.from(req.bytesBase64, 'base64').toString('utf8');
+      }
+      const guarded = await guardProjectJsonWrite(sessionId, text);
+      if (!guarded.ok) {
+        return { ok: false as const, code: guarded.code, reason: guarded.reason };
+      }
+      if (op === 'write') {
+        return workspaceFiles.execute('write', { sessionId, path, content: guarded.content });
+      }
+      return workspaceFiles.execute('writeBytes', {
+        sessionId,
+        path,
+        bytesBase64: Buffer.from(guarded.content, 'utf8').toString('base64'),
       });
+    };
   ipcMain.handle('sparkii:workspaceRead', workspaceFileHandler('read'));
   ipcMain.handle('sparkii:workspaceReadBytes', workspaceFileHandler('readBytes'));
-  ipcMain.handle('sparkii:workspaceWrite', workspaceFileHandler('write'));
-  ipcMain.handle('sparkii:workspaceWriteBytes', workspaceFileHandler('writeBytes'));
+  ipcMain.handle('sparkii:workspaceWrite', projectJsonWriteHandler('write'));
+  ipcMain.handle('sparkii:workspaceWriteBytes', projectJsonWriteHandler('writeBytes'));
   ipcMain.handle('sparkii:workspaceList', workspaceFileHandler('list'));
   ipcMain.handle('sparkii:workspaceMkdir', workspaceFileHandler('mkdir'));
   ipcMain.handle('sparkii:workspaceDelete', workspaceFileHandler('delete'));
@@ -1147,7 +1319,13 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     const sessionId = String(req?.sessionId ?? '');
     const paths = Array.isArray(req?.paths) ? req.paths.map((path) => String(path ?? '')) : [];
     if (!sessionId) return {};
-    return artifacts.snapshot(sessionId, paths);
+    const snapshot = await artifacts.snapshot(sessionId, paths);
+    for (const [path, entry] of Object.entries(snapshot)) {
+      if (!isProjectJsonPath(path) || typeof entry.text !== 'string') continue;
+      const sanitized = sanitizeProjectJsonForRenderer(entry.text);
+      if (sanitized !== entry.text) snapshot[path] = { text: sanitized, version: versionOf(sanitized) };
+    }
+    return snapshot;
   });
   ipcMain.handle('sparkii:artifactsResolveWorkspace', async (_e, req: { sessionId?: unknown }) => {
     const sessionId = String(req?.sessionId ?? '');
@@ -3844,6 +4022,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         accountId: accountKey,
         ...(snapshot ? { snapshot } : {}),
       });
+      emitProjectChanged({ reason: 'handoff-imported' });
       return {
         ok: true as const,
         projectId: imported.project.id,

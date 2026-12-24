@@ -785,12 +785,19 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   }, [accountScopeId, ownershipBySession, ownershipScopeId, projectAccount, projects]);
   /** 工作台写盘闸门：非当前账号/未归属雷达项目不得写入（列表/工作台共用归属口径）。 */
   const writeProject = useCallback(async (...args: Parameters<typeof writeProjectRaw>): Promise<boolean> => {
-    const [sid, project] = args;
+    const [sid, project, apiOverride] = args;
     if (ownershipKindOfProject(project, sid) === 'foreign') {
       notify('这个项目不属于当前账号，已拒绝写入', 'error');
       return false;
     }
-    return writeProjectRaw(...args);
+    // BLOCK 4：渲染层只持有不透明 scope，不得把 scope_* 当 accountId 写盘；主进程按磁盘归属还原。
+    let projectForWrite = project;
+    if (project.source && typeof project.source.accountId === 'string' && project.source.accountId.startsWith('scope_')) {
+      const source = { ...project.source };
+      delete source.accountId;
+      projectForWrite = { ...project, source };
+    }
+    return writeProjectRaw(sid, projectForWrite, apiOverride);
   }, [notify, ownershipKindOfProject]);
   const writeChapter = useCallback(async (...args: Parameters<typeof writeChapterRaw>): Promise<boolean> => {
     const [sid] = args;

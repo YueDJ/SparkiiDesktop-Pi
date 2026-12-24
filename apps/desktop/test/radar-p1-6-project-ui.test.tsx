@@ -80,6 +80,49 @@ function makeApi(initial: ProjectFile[], options: {
   let account: TestAccount = options.account ?? { state: 'confirmed', scopeId: 'scope_a', rawAccountId: 'user-A', email: 'a@example.test' };
   const bySession = new Map<string, ProjectFile>(sessions.map((s, i) => [s.id, projects[i]]));
   const byWorkspace = new Map(projects.map((p) => [p.workspacePath, p]));
+  const sanitizeDiskProject = (entry: ProjectFile): ProjectFile => {
+    if (!entry.source || entry.source.kind !== 'tender-radar') return entry;
+    const rawOwner = typeof entry.source.accountId === 'string' ? entry.source.accountId.trim() : '';
+    const source = { ...entry.source };
+    if (account.state === 'confirmed' && rawOwner && rawOwner === account.rawAccountId) source.accountId = account.scopeId;
+    else if (rawOwner === 'local') source.accountId = 'local';
+    else delete source.accountId;
+    return { ...entry, source };
+  };
+  const guardProjectWrite = (sessionId: string, content: string): { ok: true; content: string } | { ok: false; code: string; reason: string } => {
+    let parsed: any;
+    try { parsed = JSON.parse(content); } catch { return { ok: false, code: 'INVALID', reason: 'bad json' }; }
+    const incomingIsRadar = parsed?.source?.kind === 'tender-radar';
+    const existing = bySession.get(sessionId);
+    if (existing) {
+      const existingRawOwner = existing.source?.kind === 'tender-radar'
+        ? (typeof existing.source.accountId === 'string' ? existing.source.accountId.trim() : '') || 'local'
+        : '';
+      const existingIsRadar = existing.source?.kind === 'tender-radar';
+      if (existingIsRadar !== incomingIsRadar) return { ok: false, code: 'INVALID', reason: '禁止修改来源类型' };
+      if (existingIsRadar) {
+        if (account.state === 'unconfirmed') return { ok: false, code: 'DENIED', reason: 'unconfirmed' };
+        let canonical: string;
+        if (account.state === 'local') {
+          if (existingRawOwner !== 'local') return { ok: false, code: 'DENIED', reason: '不能写入其他账号项目' };
+          canonical = 'local';
+        } else if (existingRawOwner === account.rawAccountId) canonical = account.rawAccountId!;
+        else if (existingRawOwner === account.scopeId) canonical = account.rawAccountId!;
+        else if (existingRawOwner === 'local') canonical = 'local';
+        else return { ok: false, code: 'DENIED', reason: '不能覆盖其他账号项目归属' };
+        parsed.source = { ...parsed.source, accountId: canonical };
+        return { ok: true, content: JSON.stringify(parsed) };
+      }
+      return { ok: true, content };
+    }
+    if (incomingIsRadar) {
+      if (account.state === 'unconfirmed') return { ok: false, code: 'DENIED', reason: 'unconfirmed' };
+      const canonical = account.state === 'confirmed' ? account.rawAccountId! : 'local';
+      parsed.source = { ...parsed.source, accountId: canonical };
+      return { ok: true, content: JSON.stringify(parsed) };
+    }
+    return { ok: true, content };
+  };
   const handlers: Record<string, (payload: unknown) => void> = {};
   const claimCalls: Array<{ items: Array<{ sessionId: string; projectId?: string }> }> = [];
   const precheckCalls: Array<{ items: Array<{ sessionId: string; projectId?: string }> }> = [];
@@ -117,13 +160,16 @@ function makeApi(initial: ProjectFile[], options: {
       if (path === 'project.json') {
         const entry = bySession.get(sessionId) ?? projects.find((p) => p.workspacePath === byWorkspace.get(p.workspacePath)?.workspacePath && p.workspacePath === sessions.find((s) => s.id === sessionId)?.workspacePath);
         if (!entry) return { ok: false, code: 'NO_SESSION', reason: 'none' };
-        return { ok: true, op: 'read', path, content: JSON.stringify(entry) };
+        return { ok: true, op: 'read', path, content: JSON.stringify(sanitizeDiskProject(entry)) };
       }
+      if (path.startsWith('output/manuscript/')) return { ok: true, op: 'read', path, content: '# 正文\n\n测试正文。' };
       return { ok: false, code: 'INVALID', reason: 'none' };
     }),
     workspaceWrite: vi.fn(async ({ sessionId, path, content }: { sessionId: string; path: string; content: string }) => {
       if (path === 'project.json') {
-        const parsed = JSON.parse(content) as ProjectFile;
+        const guarded = guardProjectWrite(sessionId, content);
+        if (!guarded.ok) return { ok: false, code: guarded.code, reason: guarded.reason };
+        const parsed = JSON.parse(guarded.content) as ProjectFile;
         const prev = bySession.get(sessionId);
         if (prev) {
           const idx = projects.findIndex((p) => p.id === prev.id);
@@ -446,6 +492,31 @@ describe('P1-6 legacy local project claim UI', () => {
     });
     await waitFor(() => expect(screen.getByTestId('project-claim-result')).toBeTruthy());
     expect(fixture.claimCalls).toHaveLength(1);
+  });
+
+  it('P1-6 BLOCK 4: list export of current-account radar project restores disk raw accountId and stays current (never scope_*)', async () => {
+    const a = radar(project({ id: 'a', name: 'A 导出项目', workspacePath: 'C:/w/a', deadline: '2027-01-15' }), 'user-A');
+    const fixture = makeApi([a], { account: { state: 'confirmed', scopeId: 'scope_a', rawAccountId: 'user-A' } });
+    await ready(fixture.api);
+    await waitFor(() => expect(screen.getByTestId('project-row-a')).toBeTruthy());
+    // workspaceRead to renderer is sanitized to opaque scope (no raw userId)
+    const rendererRead = await fixture.api.workspaceRead({ sessionId: 's1', path: 'project.json' });
+    expect(JSON.stringify(rendererRead)).not.toContain('user-A');
+    expect(JSON.parse(rendererRead.content).source.accountId).toBe('scope_a');
+    // list row observed by renderer is sanitized to opaque scope
+    const cachedBefore = localStorage.getItem(projectListCacheKey('scope_a')) ?? '';
+    expect(cachedBefore).not.toContain('user-A');
+    fireEvent.click(screen.getByTestId('project-export-a'));
+    await waitFor(() => expect(fixture.projects()[0].source?.accountId).toBe('user-A'));
+    expect(fixture.projects()[0].source?.accountId).not.toMatch(/^scope_/);
+    // renderer write payload never carries scope_* as accountId
+    const projectWrites = fixture.api.workspaceWrite.mock.calls.filter((call: any[]) => call[0].path === 'project.json');
+    expect(projectWrites.length).toBeGreaterThan(0);
+    const lastWrite = JSON.parse(projectWrites[projectWrites.length - 1][0].content);
+    expect(String(lastWrite.source?.accountId ?? '')).not.toMatch(/^scope_/);
+    // still current after refresh and still in list
+    await waitFor(() => expect(screen.getByTestId('project-row-a')).toBeTruthy());
+    expect((await fixture.api.projectOwnership()).ownership.s1).toBe('current');
   });
 
   it('account A opens workbench, switching to B or logging out clears active project/workbench and hides A project', async () => {

@@ -3001,6 +3001,119 @@ describe('ipc provider handlers', () => {
       expect(existsSync(join(unWs.workspacePath, unWs.dir, 'handoff.json'))).toBe(true);
       expect(unWrite).not.toHaveBeenCalled();
     });
+    it('P1-6 BLOCK 1/4: workspaceRead strips raw userId/scope, workspaceWrite restores authoritative accountId and rejects foreign/scope overwrite', async () => {
+      const h = await harness({ platform: { resolveAccount: () => ({ state: 'confirmed', accountKey: 'user-A' }) } });
+      const ws = join(h.rt.dataDir, 'project-io');
+      await mkdir(ws, { recursive: true });
+      const projectPath = join(ws, 'project.json');
+      const rawProject = {
+        id: 'bid-io', name: '归属保护项目', status: 'setup', workspacePath: ws,
+        knowledgeBases: [], chapters: [], progress: { done: 0, total: 0 }, version: 1, createdAt: 1, updatedAt: 111,
+        source: {
+          kind: 'tender-radar', targetTenderId: 'T-io', importedAt: 1, accountId: 'user-A',
+          snapshot: { title: '平台标题', buyer: '采购人', contentVersion: 2, fetchedAt: 5 },
+        },
+      };
+      await writeFile(projectPath, JSON.stringify(rawProject, null, 2), 'utf8');
+      h.rows.push({
+        id: 's-io', profileId: 'bid-writing', workspaceKind: 'auto', workspacePath: ws,
+        model: null, thinkingLevel: null, piSessionFile: null, createdAt: 1, updatedAt: 2,
+      });
+      const handlers = await registeredHandlers();
+      const read = handlers.get('sparkii:workspaceRead')!;
+      const readBytes = handlers.get('sparkii:workspaceReadBytes')!;
+      const write = handlers.get('sparkii:workspaceWrite')!;
+      const ownership = handlers.get('sparkii:projectOwnership')!;
+
+      // 1) Renderer read (text + bytes) never contains raw userId; only opaque scopeId.
+      const readRes = await read(null, { sessionId: 's-io', path: 'project.json' }) as any;
+      expect(readRes.ok).toBe(true);
+      expect(readRes.content).not.toContain('user-A');
+      const readObj = JSON.parse(readRes.content);
+      expect(readObj.source.accountId).toMatch(/^scope_[0-9a-f]+$/);
+      const sanitizedContent = readRes.content;
+      const readBytesRes = await readBytes(null, { sessionId: 's-io', path: 'project.json' }) as any;
+      expect(readBytesRes.ok).toBe(true);
+      const decoded = Buffer.from(readBytesRes.bytesBase64, 'base64').toString('utf8');
+      expect(decoded).not.toContain('user-A');
+      expect(JSON.parse(decoded).source.accountId).toBe(readObj.source.accountId);
+      const snapshotApi = handlers.get('sparkii:artifactsSnapshot')!;
+      const snapshotRes = await snapshotApi(null, { sessionId: 's-io', paths: ['project.json'] }) as Record<string, { text?: string; version?: string }>;
+      expect(snapshotRes['project.json']?.text ?? '').not.toContain('user-A');
+      expect(JSON.parse(snapshotRes['project.json']!.text!).source.accountId).toBe(readObj.source.accountId);
+
+      // 2) Writing back a renderer-sanitized payload (with scopeId or stripped accountId) restores raw userId.
+      const nextPayload = { ...readObj, status: 'exported', updatedAt: 222 };
+      const writeRes = await write(null, { sessionId: 's-io', path: 'project.json', content: JSON.stringify(nextPayload) }) as any;
+      expect(writeRes).toMatchObject({ ok: true });
+      const diskAfter = JSON.parse(await readFile(projectPath, 'utf8'));
+      expect(diskAfter.source.accountId).toBe('user-A');
+      expect(diskAfter.source.accountId).not.toMatch(/^scope_/);
+      expect(diskAfter.status).toBe('exported');
+      expect(diskAfter.updatedAt).toBe(222);
+      expect(diskAfter.source.snapshot).toEqual(rawProject.source.snapshot);
+      expect((await ownership(null)).ownership['s-io']).toBe('current');
+
+      // 2b) Stripping scope from payload (renderer write guard) also restores raw userId.
+      const stripped = { ...readObj, source: { ...readObj.source } };
+      delete stripped.source.accountId;
+      stripped.updatedAt = 333;
+      expect(await write(null, { sessionId: 's-io', path: 'project.json', content: JSON.stringify(stripped) })).toMatchObject({ ok: true });
+      const diskAfterStripped = JSON.parse(await readFile(projectPath, 'utf8'));
+      expect(diskAfterStripped.source.accountId).toBe('user-A');
+      expect(diskAfterStripped.updatedAt).toBe(333);
+
+      // 3) Foreign account (B) cannot overwrite project.json or change ownership; A/B do not cross.
+      const beforeForeign = await readFile(projectPath, 'utf8');
+      (h.rt.platform as any).resolveAccount = () => ({ state: 'confirmed', accountKey: 'user-B' });
+      const foreignPayload = { ...JSON.parse(beforeForeign), source: { ...JSON.parse(beforeForeign).source, accountId: 'user-B' } };
+      const foreignWrite = await write(null, { sessionId: 's-io', path: 'project.json', content: JSON.stringify(foreignPayload) }) as any;
+      expect(foreignWrite).toMatchObject({ ok: false, code: 'DENIED' });
+      expect(await readFile(projectPath, 'utf8')).toBe(beforeForeign);
+      expect((await ownership(null)).ownership['s-io']).toBe('foreign');
+      // B's read strips A's raw userId entirely
+      const bRead = await read(null, { sessionId: 's-io', path: 'project.json' }) as any;
+      expect(bRead.content).not.toContain('user-A');
+      expect(JSON.parse(bRead.content).source.accountId).toBeUndefined();
+
+      // 4) A local/unclaimed project keeps 'local' (cannot be silently claimed via edit); manual project write still works.
+      const localWs = join(h.rt.dataDir, 'project-local-edit');
+      await mkdir(localWs, { recursive: true });
+      await writeFile(join(localWs, 'project.json'), JSON.stringify({
+        ...rawProject, id: 'bid-local', name: '本机旧项目',
+        source: { ...rawProject.source, accountId: undefined },
+      }, null, 2), 'utf8');
+      h.rows.push({ id: 's-local', profileId: 'bid-writing', workspaceKind: 'auto', workspacePath: localWs, model: null, thinkingLevel: null, piSessionFile: null, createdAt: 1, updatedAt: 2 });
+      const localRead = await read(null, { sessionId: 's-local', path: 'project.json' }) as any;
+      expect(JSON.parse(localRead.content).source.accountId).toBeUndefined();
+      (h.rt.platform as any).resolveAccount = () => ({ state: 'confirmed', accountKey: 'user-A' });
+      const localWrite = await write(null, { sessionId: 's-local', path: 'project.json', content: JSON.stringify({ ...JSON.parse(localRead.content), updatedAt: 444 }) }) as any;
+      expect(localWrite).toMatchObject({ ok: true });
+      expect(JSON.parse(await readFile(join(localWs, 'project.json'), 'utf8')).source.accountId ?? 'local').toBe('local');
+      // existing radar project cannot be turned into manual by removing source
+      const beforeStripKind = await readFile(projectPath, 'utf8');
+      const noSource = JSON.parse(beforeStripKind);
+      delete noSource.source;
+      expect(await write(null, { sessionId: 's-io', path: 'project.json', content: JSON.stringify(noSource) })).toMatchObject({ ok: false, code: 'INVALID' });
+      expect(await readFile(projectPath, 'utf8')).toBe(beforeStripKind);
+
+      // 5) New manual project write unchanged; workspaceWriteBytes on project.json restores raw too.
+      const newManual = { id: 'bid-new-manual', name: '新手动项目', status: 'setup', workspacePath: ws, knowledgeBases: [], chapters: [], progress: { done: 0, total: 0 }, version: 1, createdAt: 1, updatedAt: 1 };
+      // fresh workspace/session for new file
+      const newWs = join(h.rt.dataDir, 'project-new');
+      await mkdir(newWs, { recursive: true });
+      h.rows.push({ id: 's-new-manual', profileId: 'bid-writing', workspaceKind: 'auto', workspacePath: newWs, model: null, thinkingLevel: null, piSessionFile: null, createdAt: 1, updatedAt: 2 });
+      const bytesWrite = (await write(null, { sessionId: 's-io', path: 'project.json', content: JSON.stringify({ ...diskAfterStripped, updatedAt: 555 }) })) as any;
+      expect(bytesWrite).toMatchObject({ ok: true });
+      // workspaceWriteBytes on existing radar project restores raw too
+      const handlerBytes = handlers.get('sparkii:workspaceWriteBytes')!;
+      const sanitizedForBytes = await read(null, { sessionId: 's-io', path: 'project.json' }) as any;
+      const bytesPayload = Buffer.from(JSON.stringify({ ...JSON.parse(sanitizedForBytes.content), updatedAt: 666 }), 'utf8').toString('base64');
+      expect(await handlerBytes(null, { sessionId: 's-io', path: 'project.json', bytesBase64: bytesPayload })).toMatchObject({ ok: true });
+      const diskAfterBytes = JSON.parse(await readFile(projectPath, 'utf8'));
+      expect(diskAfterBytes.source.accountId).toBe('user-A');
+      expect(diskAfterBytes.updatedAt).toBe(666);
+    });
   });
 
   it('the tool path schedules the same idle slot release as ordinary session creation', async () => {
