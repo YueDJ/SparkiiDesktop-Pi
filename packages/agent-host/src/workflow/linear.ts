@@ -1,9 +1,9 @@
-import type { RunContext, WorkflowDef, WorkflowEvent, WorkflowRunner } from './types.js';
+import type { RunContext, WorkflowDef, WorkflowEvent, WorkflowRunner, WorkflowStep } from './types.js';
 
 export class LinearRunner implements WorkflowRunner {
   async *run(def: WorkflowDef, ctx: RunContext): AsyncIterable<WorkflowEvent> {
     const state: Record<string, unknown> = { ...ctx.input };
-    for (const step of def.steps) {
+    for (const step of def.steps ?? []) {
       yield { type: 'step_started', stepId: step.id };
       try {
         if (step.type === 'tool') {
@@ -38,7 +38,7 @@ export function skillPrompt(template: string, inputs: unknown): string {
   return `${template}\n\n${payload}`;
 }
 
-function resolveInputs(step: WorkflowDef['steps'][number], state: Record<string, unknown>): unknown {
+function resolveInputs(step: WorkflowStep, state: Record<string, unknown>): unknown {
   if (!step.inputs) return state;
   const refs = Array.isArray(step.inputs.from) ? step.inputs.from : [step.inputs.from];
   const picked = Object.fromEntries(refs.map((r) => [r, state[r]]));
@@ -52,7 +52,7 @@ function getPath(state: Record<string, unknown>, path: string): unknown {
   );
 }
 
-function resolveToolArgs(step: WorkflowDef['steps'][number], state: Record<string, unknown>): unknown {
+function resolveToolArgs(step: WorkflowStep, state: Record<string, unknown>): unknown {
   if (step.map) return Object.fromEntries(Object.entries(step.map).map(([k, path]) => [k, getPath(state, path)]));
   return resolveInputs(step, state);
 }

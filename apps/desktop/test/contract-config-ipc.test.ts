@@ -147,7 +147,15 @@ describe('contract config IPC (frozen channel names, sanitized payload, open set
       CONTRACT_IPC_CHANNELS.configState,
       CONTRACT_IPC_CHANNELS.configUpdateNow,
       CONTRACT_IPC_CHANNELS.openPlatformSettings,
+      // W4 Append: preflight/review/decisions/cancel（不含 W5 contractExport，不含 contractResume）
+      CONTRACT_IPC_CHANNELS.preflight,
+      CONTRACT_IPC_CHANNELS.startReview,
+      CONTRACT_IPC_CHANNELS.cancelReview,
+      CONTRACT_IPC_CHANNELS.getReview,
+      CONTRACT_IPC_CHANNELS.listReviews,
+      CONTRACT_IPC_CHANNELS.saveDecision,
     ].sort());
+    expect(mocks.handlers.has(CONTRACT_IPC_CHANNELS.export)).toBe(false);
     expect(mocks.handlers.has('sparkii:contractResume')).toBe(false);
     expect(mocks.handlers.has('sparkii:contractGetConfigState')).toBe(false);
     expect(mocks.handlers.has('sparkii:contractRefreshConfig')).toBe(false);
