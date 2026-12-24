@@ -8,7 +8,7 @@ import { TenderRadarError } from '@sparkii/connectors/src/tender-radar/index.js'
 import type { Analysis, AnalysisStatus, NewsItem, Tender, Usage } from '@sparkii/connectors';
 import { Icon } from './components/icons.js';
 import { RadarList, type RadarCounts, type RadarFacets } from './components/radar-list.js';
-import { RadarDetail, type AttachmentBytes, type DetailActions } from './components/radar-detail.js';
+import { RadarDetail, type AttachmentBytes, type AttachmentCopy, type DetailActions } from './components/radar-detail.js';
 import { ImportedProjectFallback } from './components/imported-fallback.js';
 import { RadarChatSurface } from './components/radar-chat-surface.js';
 import { RadarToast } from './components/radar-toast.js';
@@ -122,6 +122,25 @@ function attachmentCachePath(tenderId: string, tenderVersion: number, attachment
   const ext = /\.([A-Za-z0-9]{1,8})$/.exec(name)?.[1]?.toLowerCase() ?? 'bin';
   return `radar-cache/attachments/${encodeURIComponent(tenderId)}/v${tenderVersion}/${encodeURIComponent(attachmentId)}.${ext}`;
 }
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  return btoa(binary);
+}
+function base64ToBytes(content: string): Uint8Array {
+  const binary = atob(content);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+function attachmentTenderMeta(item: Tender) {
+  return {
+    id: item.id,
+    version: item.version,
+    ...(typeof item.attachmentsVersion === 'number' ? { attachmentsVersion: item.attachmentsVersion } : { attachmentsVersion: null }),
+    ...(typeof item.archiveState === 'string' ? { archiveState: item.archiveState } : {}),
+  };
+}
 export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const { agent, mode, actions } = props;
   const actionsRef = useRef(props.actions);
@@ -172,6 +191,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [pendingWrite, setPendingWrite] = useState<PendingWrite | null>(null);
   const [busy, setBusy] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [attachmentWarning, setAttachmentWarning] = useState<string | null>(null);
   const [detailFailure, setDetailFailure] = useState<{ code?: string; status?: number } | null>(null);
   const [notes, setNotes] = useState<Record<string, PersonalNote[]>>({});
   const [contactRevision, setContactRevision] = useState(0);
@@ -805,7 +825,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     // Survives 返回列表 (which clears `selected`) so the list can show where you were.
     setLastViewedId(item.id);
     selectionEpochRef.current += 1;
-    replaceSelected(item); setView('detail'); setDetailError(null); setDetailFailure(null);
+    replaceSelected(item); setView('detail'); setDetailError(null); setDetailFailure(null); setAttachmentWarning(null);
     // 打开商机 = 上下文从「当前列表」换成「当前商机」。用户显式选的「不带上下文」不动。
     if (contextMode !== 'none') { setContextMode('tender'); recordLastContext('tender'); }
   };
@@ -816,6 +836,18 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     return Boolean(contact?.name || contact?.phone);
   }, [selected, contactRevision]);
 
+  // Tell main about the current detail's attachments/archive flags so supersede/archive copies stay honest.
+  useEffect(() => {
+    if (!selected || isPrivate(selected)) return;
+    const localApi = platformApi();
+    if (typeof localApi.connectorLocalAction !== 'function') return;
+    const attachments = 'attachments' in selected && Array.isArray(selected.attachments)
+      ? selected.attachments.map((entry) => entry.id)
+      : undefined;
+    void localApi.connectorLocalAction('tender-radar', 'attachment.sync', {
+      tender: { ...attachmentTenderMeta(selected), ...(attachments ? { attachments } : {}) },
+    }).catch(() => undefined);
+  }, [selected]);
   // Push the current view to main so the model can look at it through radar.view.get.
   // Nothing here enters the user message; private rows stay in the renderer unless the
   // switch is on, and main re-checks the persisted flags before serving it.
@@ -1373,29 +1405,112 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       return { name: file.name, bytes: await storeRef.current.readAttachment(item.id, attachmentId), contentType: file.type };
     }
     const file = teamAttachments(item).find((entry) => entry.id === attachmentId);
-    if (!file) throw new Error('附件不存在');
+    if (!file) throw new Error(item.archiveState === 'archived' ? '平台未提供该附件（已清空或已替换）' : '附件不存在');
     const api = sparkii();
+    const localApi = platformApi();
+    const localAction = typeof localApi.connectorLocalAction === 'function' ? localApi.connectorLocalAction.bind(localApi) : undefined;
     const path = attachmentCachePath(item.id, item.version, attachmentId, file.name);
-    if (typeof api.agentDataRead === 'function') {
+    let mainCache = false;
+    if (localAction) {
+      const result = await localAction('tender-radar', 'attachment.read', {
+        tender: attachmentTenderMeta(item), attachmentId, name: file.name, contentType: file.contentType,
+      });
+      if (result.ok && result.data && typeof result.data === 'object' && typeof (result.data as { hit?: unknown }).hit === 'boolean') {
+        mainCache = true;
+        const data = result.data as { hit: boolean; bytes?: string };
+        if (data.hit && typeof data.bytes === 'string') {
+          return { name: file.name, bytes: base64ToBytes(data.bytes), contentType: file.contentType };
+        }
+      } else if (!result.ok) {
+        const code = typeof result.error === 'object' ? result.error?.code : undefined;
+        const message = typeof result.error === 'object' ? result.error?.message : typeof result.error === 'string' ? result.error : undefined;
+        // Older shells/tests without a wired main attachment cache fall back to the legacy direct path.
+        if (code && code !== 'UNAVAILABLE') throw new Error(message || '附件读取失败');
+      }
+    }
+    if (!mainCache && typeof api.agentDataRead === 'function') {
       try {
         const cached = await api.agentDataRead('tender-radar', path);
         if (cached.ok && typeof cached.content === 'string') {
-          const binary = atob(cached.content);
-          const bytes = new Uint8Array(binary.length);
-          for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-          return { name: file.name, bytes, contentType: file.contentType };
+          return { name: file.name, bytes: base64ToBytes(cached.content), contentType: file.contentType };
         }
       } catch { /* cache miss is expected */ }
     }
-    const bytes = new Uint8Array(await apiRef.current.client.getTenderAttachment(item.id, attachmentId));
-    if (bytes.length <= 2 * 1024 * 1024 && typeof api.agentDataWrite === 'function') {
-      try {
-        let binary = '';
-        for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-        await api.agentDataWrite('tender-radar', path, btoa(binary));
-      } catch { /* cache is best-effort; the next open refetches */ }
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(await apiRef.current.client.getTenderAttachment(item.id, attachmentId));
+    } catch (reason) {
+      const code = reason instanceof TenderRadarError ? reason.code : undefined;
+      const status = reason !== null && typeof reason === 'object' && 'status' in reason ? Number((reason as { status?: unknown }).status) : undefined;
+      if (code === 'NOT_FOUND' || status === 404) throw new Error('平台未提供该附件（已清空或已替换）');
+      throw reason;
     }
-    return { name: file.name, bytes, contentType: file.contentType };
+    let warning: string | undefined;
+    if (bytes.length <= 2 * 1024 * 1024) {
+      if (mainCache && localAction) {
+        try {
+          const result = await localAction('tender-radar', 'attachment.store', {
+            tender: attachmentTenderMeta(item), attachmentId, name: file.name, contentType: file.contentType,
+            bytes: bytesToBase64(bytes),
+          });
+          if (result.ok && result.data && typeof result.data === 'object' && (result.data as { cleanupFailed?: unknown }).cleanupFailed === true) {
+            warning = '附件已读取，但本机旧缓存清理失败；可稍后再次读取以重试清理。';
+          }
+        } catch { /* cache is best-effort; the next open refetches */ }
+      } else if (!mainCache && typeof api.agentDataWrite === 'function') {
+        try {
+          await api.agentDataWrite('tender-radar', path, bytesToBase64(bytes));
+        } catch { /* cache is best-effort; the next open refetches */ }
+      }
+    }
+    return { name: file.name, bytes, contentType: file.contentType, ...(warning ? { warning } : {}) };
+  }, []);
+  const listAttachmentCopies = useCallback(async (item: Opportunity): Promise<AttachmentCopy[]> => {
+    if (isPrivate(item)) return [];
+    const localApi = platformApi();
+    if (typeof localApi.connectorLocalAction !== 'function') return [];
+    try {
+      const result = await localApi.connectorLocalAction('tender-radar', 'attachment.copies', { tenderId: item.id });
+      if (!result.ok || !result.data || typeof result.data !== 'object') return [];
+      const copies = (result.data as { copies?: unknown }).copies;
+      if (!Array.isArray(copies)) return [];
+      return copies.flatMap((entry) => {
+        if (!entry || typeof entry !== 'object') return [];
+        const row = entry as Record<string, unknown>;
+        if (typeof row.attachmentId !== 'string' || !row.attachmentId) return [];
+        if (typeof row.attachmentsVersion !== 'number' || !Number.isSafeInteger(row.attachmentsVersion) || row.attachmentsVersion < -1) return [];
+        if (typeof row.name !== 'string') return [];
+        if (typeof row.contentType !== 'string') return [];
+        if (typeof row.sizeBytes !== 'number' || !Number.isFinite(row.sizeBytes) || row.sizeBytes < 0) return [];
+        if (typeof row.downloadedAt !== 'number' || !Number.isFinite(row.downloadedAt)) return [];
+        if (typeof row.lastAccessAt !== 'number' || !Number.isFinite(row.lastAccessAt)) return [];
+        if (row.superseded !== 0 && row.superseded !== 1) return [];
+        if (row.archivedOwner !== 0 && row.archivedOwner !== 1) return [];
+        return [{
+          attachmentId: row.attachmentId,
+          attachmentsVersion: row.attachmentsVersion,
+          name: row.name,
+          contentType: row.contentType,
+          sizeBytes: row.sizeBytes,
+          downloadedAt: row.downloadedAt,
+          lastAccessAt: row.lastAccessAt,
+          superseded: row.superseded,
+          archivedOwner: row.archivedOwner,
+        }];
+      });
+    } catch { return []; }
+  }, []);
+  const readAttachmentCopy = useCallback(async (item: Opportunity, copy: AttachmentCopy): Promise<AttachmentBytes> => {
+    const localApi = platformApi();
+    if (typeof localApi.connectorLocalAction !== 'function') throw new Error('平台未提供该附件（已清空或已替换）');
+    const result = await localApi.connectorLocalAction('tender-radar', 'attachment.read-copy', {
+      tenderId: item.id, attachmentId: copy.attachmentId, attachmentsVersion: copy.attachmentsVersion,
+    });
+    if (result.ok && result.data && typeof result.data === 'object' && (result.data as { hit?: unknown }).hit === true
+      && typeof (result.data as { bytes?: unknown }).bytes === 'string') {
+      return { name: copy.name, bytes: base64ToBytes((result.data as { bytes: string }).bytes), contentType: copy.contentType };
+    }
+    throw new Error('平台未提供该附件（已清空或已替换）');
   }, []);
   const detailActions: DetailActions = {
     generate: (item) => { if (!isPrivate(item)) setModal({ kind: 'generate', item, cost: 2 }); },
@@ -1414,9 +1529,20 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     loadTimeline: (item) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getTenderTimeline(item.id),
     loadCases: (item, cursor) => isPrivate(item) ? Promise.reject(new Error('私有商机不请求服务器')) : apiRef.current.client.getSimilarCasesPage(item.id, cursor ? { cursor } : {}),
     loadContact: (ownerId) => storeRef.current.readContact(ownerId), deleteContact: deleteLocalContact,
-    readAttachment,
-    openAttachment: async (item, attachmentId) => { const file = await readAttachment(item, attachmentId); await openInPlace(file.name, file.bytes); },
-    saveAttachment: async (item, attachmentId) => { const file = await readAttachment(item, attachmentId); saveBytes(file.name, file.bytes, file.contentType); setNotice('已保存到下载目录'); },
+    readAttachment, listAttachmentCopies, readAttachmentCopy,
+    openAttachmentCopy: async (item, copy) => { const file = await readAttachmentCopy(item, copy); await openInPlace(file.name, file.bytes); },
+    saveAttachmentCopy: async (item, copy) => { const file = await readAttachmentCopy(item, copy); saveBytes(file.name, file.bytes, file.contentType); },
+    openAttachment: async (item, attachmentId) => {
+      const file = await readAttachment(item, attachmentId);
+      if (file.warning) setAttachmentWarning(file.warning);
+      await openInPlace(file.name, file.bytes);
+    },
+    saveAttachment: async (item, attachmentId) => {
+      const file = await readAttachment(item, attachmentId);
+      if (file.warning) setAttachmentWarning(file.warning);
+      saveBytes(file.name, file.bytes, file.contentType);
+      setNotice('已保存到下载目录');
+    },
   };
   const chatDisabledReason = !loading && modeLabel === null
     ? '招标雷达尚未配置，暂不能对话。请先在 设置 → 知识与数据 登录平台。'
@@ -1475,7 +1601,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     />
     {settingsError ? <div className="state-banner error settings-banner" role="alert">{settingsError}</div> : null}
     <div className="radar-workspace"><div className="radar-content">
-      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} imported={importedRows} onOpenImported={openImportedRow} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button>{degradedImported && selected && selectedLocalImported ? <ImportedProjectFallback projectName={selectedLocalImported.projectName} snapshot={selectedLocalImported.snapshot} importedAt={selectedLocalImported.importedAt} error={detailError} onOpen={() => openImportedRow(selected)} /> : <RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={null} task={selectedTaskView} generating={selectedId ? submittingIds.has(selectedId) : false} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} onRetryHydrate={() => { if (selectedId) taskSupervisor.retryHydrate(selectedId); }} bidSlot={bidSlot} quota={dailyQuota(usage, usageAccess)} bidImported={bidImported} />}</>}
+      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} imported={importedRows} onOpenImported={openImportedRow} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button>{degradedImported && selected && selectedLocalImported ? <ImportedProjectFallback projectName={selectedLocalImported.projectName} snapshot={selectedLocalImported.snapshot} importedAt={selectedLocalImported.importedAt} error={detailError} onOpen={() => openImportedRow(selected)} /> : <RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={null} task={selectedTaskView} generating={selectedId ? submittingIds.has(selectedId) : false} busy={busy} error={detailError} attachmentWarning={attachmentWarning} onDismissAttachmentWarning={() => setAttachmentWarning(null)} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} onRetryHydrate={() => { if (selectedId) taskSupervisor.retryHydrate(selectedId); }} bidSlot={bidSlot} quota={dailyQuota(usage, usageAccess)} bidImported={bidImported} />}</>}
     </div>
     {/* 收起态不用 display:none：面板继续参与布局，聊天里的滚动/测量（自动贴底、消息高度）
         才不会因为开关而失真。可见性交给 CSS 的 visibility + 位移，交互交给 inert。 */}

@@ -85,6 +85,13 @@ export interface RadarLifecycleServiceOptions {
   now?: () => number;
 }
 
+export interface RadarTenderAttachmentVersionInfo {
+  tenderId: string;
+  attachmentsVersion: number | null;
+  version: number | null;
+  archiveState: string;
+}
+
 const object = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 const textOrNull = (value: unknown): string | null => typeof value === 'string' && value.length <= 64 * 1024 ? value : null;
@@ -106,6 +113,8 @@ export class RadarLifecycleService {
   private readonly resolveAccount: () => RadarAccountResolution;
   private readonly now: () => number;
   private readonly listeners = new Set<(event: RadarCacheChangedEvent) => void>();
+  private attachmentCleanupHook?: (accountKey: string, tenderId: string, reason: string) => void | Promise<void>;
+  private readonly pendingAttachmentCleanups = new Set<Promise<void>>();
 
   constructor(options: RadarLifecycleServiceOptions) {
     this.database = createRadarLifecycleDatabase(options.dataDir);
@@ -135,6 +144,17 @@ export class RadarLifecycleService {
   onCacheChanged(listener: (event: RadarCacheChangedEvent) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /** Main-process byte cleanup hook for `deleted`/`excluded` removed rows (design §3.4 / §7.2). */
+  setAttachmentCleanupHook(hook: (accountKey: string, tenderId: string, reason: string) => void | Promise<void>): void {
+    this.attachmentCleanupHook = hook;
+  }
+
+  /** Await in-flight attachment byte cleanups scheduled from synchronous `writeRemoved`. */
+  async whenAttachmentCleanupsSettled(): Promise<void> {
+    if (!this.pendingAttachmentCleanups.size) return;
+    await Promise.allSettled([...this.pendingAttachmentCleanups]);
   }
 
   emitCacheChanged(event: Omit<RadarCacheChangedEvent, 'type'>): void {
@@ -300,6 +320,20 @@ export class RadarLifecycleService {
     });
     run();
     const row = this.getTender(accountKey, id);
+    if (accepted) {
+      const attachmentIds = Array.isArray(tender.attachments)
+        ? tender.attachments
+          .map((entry) => object(entry)?.id)
+          .filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+        : undefined;
+      this.syncAttachmentFlags(accountKey, id, {
+        ...(attachmentIds ? { attachments: attachmentIds } : {}),
+        ...(typeof tender.archiveState === 'string' ? { archiveState: tender.archiveState } : {}),
+        ...(typeof tender.version === 'number' && Number.isFinite(tender.version) ? { version: tender.version } : {}),
+        ...(typeof tender.attachmentsVersion === 'number' && Number.isFinite(tender.attachmentsVersion)
+          ? { attachmentsVersion: tender.attachmentsVersion } : { attachmentsVersion: null }),
+      });
+    }
     if (accepted && row) {
       this.emitCacheChanged({
         reason: source === 'detail' ? 'detail-cached' : 'tender-upserted',
@@ -405,6 +439,20 @@ export class RadarLifecycleService {
       WHERE excluded.revision >= radar_tender_removed.revision
     `).run(accountKey, entry.id, entry.reason, entry.revision, lastTitle, this.now());
     if (!info.changes) return false;
+    if (entry.reason === 'deleted' || entry.reason === 'excluded') {
+      this.database.prepare('DELETE FROM radar_attachment_cache WHERE account_key = ? AND tender_id = ?').run(accountKey, entry.id);
+      const hook = this.attachmentCleanupHook;
+      if (hook) {
+        let task: Promise<void>;
+        try {
+          task = Promise.resolve(hook(accountKey, entry.id, entry.reason)).catch(() => undefined);
+        } catch {
+          task = Promise.resolve();
+        }
+        this.pendingAttachmentCleanups.add(task);
+        void task.finally(() => { this.pendingAttachmentCleanups.delete(task); });
+      }
+    }
     this.emitCacheChanged({ reason: 'tender-removed', tenderId: entry.id, revision: entry.revision });
     return true;
   }
@@ -549,6 +597,94 @@ export class RadarLifecycleService {
   }
 
   // ── account cache cleanup ────────────────────────────────────────────────
+
+  private updateAttachmentFlags(
+    accountKey: string,
+    row: RadarAttachmentIndexRow,
+    patch: { superseded?: number; archivedOwner?: number },
+  ): void {
+    const superseded = patch.superseded ?? row.superseded;
+    const archivedOwner = patch.archivedOwner ?? row.archivedOwner;
+    if (superseded === row.superseded && archivedOwner === row.archivedOwner) return;
+    this.database.prepare(`
+      UPDATE radar_attachment_cache SET superseded = ?, archived_owner = ?
+      WHERE account_key = ? AND tender_id = ? AND attachment_id = ? AND attachments_version = ?
+    `).run(superseded, archivedOwner, accountKey, row.tenderId, row.attachmentId, row.attachmentsVersion);
+  }
+
+  /**
+   * Mark current-platform attachment metadata on cached rows (design §7.2/§7.3):
+   *  - rows no longer present in `attachments[]` for the current attachmentsVersion
+   *    (and every historical version) become `superseded=1`;
+   *  - `archived_owner` follows the tender archiveState (archived => 1, active => 0).
+   */
+  syncAttachmentFlags(
+    accountKey: string,
+    tenderId: string,
+    input: {
+      attachments?: string[];
+      archiveState?: string;
+      version?: number;
+      attachmentsVersion?: number | null;
+    },
+  ): { updated: number; superseded: number; archived: number } {
+    const rows = this.listAttachmentIndex(accountKey, tenderId);
+    if (!rows.length) return { updated: 0, superseded: 0, archived: 0 };
+    const hasAttachmentsVersion = typeof input.attachmentsVersion === 'number' && Number.isFinite(input.attachmentsVersion);
+    const fallbackVersion = typeof input.version === 'number' && Number.isFinite(input.version) ? input.version : 0;
+    const listed = input.attachments ? new Set(input.attachments) : undefined;
+    let updated = 0;
+    for (const row of rows) {
+      const patch: { superseded?: number; archivedOwner?: number } = {};
+      if (input.archiveState === 'archived') patch.archivedOwner = 1;
+      else if (input.archiveState === 'active') patch.archivedOwner = 0;
+      if (listed) {
+        const versionMatches = hasAttachmentsVersion
+          ? row.attachmentsVersion === input.attachmentsVersion
+          : row.attachmentsVersion === -1 && this.attachmentPathTreeMatchesFallback(row.path, tenderId, fallbackVersion);
+        patch.superseded = listed.has(row.attachmentId) && versionMatches ? 0 : 1;
+      }
+      if (patch.superseded !== undefined || patch.archivedOwner !== undefined) {
+        this.updateAttachmentFlags(accountKey, row, patch);
+        updated += 1;
+      }
+    }
+    const after = this.listAttachmentIndex(accountKey, tenderId);
+    return {
+      updated,
+      superseded: after.filter((row) => row.superseded === 1).length,
+      archived: after.filter((row) => row.archivedOwner === 1).length,
+    };
+  }
+
+  private attachmentPathTreeMatchesFallback(path: string, tenderId: string, version: number): boolean {
+    const escapedTender = encodeURIComponent(tenderId);
+    return path.includes(`/attachments/${escapedTender}/v${version}/`)
+      || path.includes(`/attachments/${tenderId}/v${version}/`);
+  }
+
+  /** Raw cached tender version info (readable even while rebuilding/hidden). */
+  listTenderAttachmentVersionInfo(accountKey: string): RadarTenderAttachmentVersionInfo[] {
+    const rows = this.database.prepare(`
+      SELECT id, attachments_version AS attachmentsVersion, archive_state AS archiveState, payload_json AS payloadJson
+      FROM radar_tender WHERE account_key = ?
+    `).all(accountKey) as Array<{ id: string; attachmentsVersion: number | null; archiveState: string; payloadJson: string }>;
+    return rows.map((row) => {
+      let payload: Record<string, unknown> | null = null;
+      try { payload = object(JSON.parse(row.payloadJson)); } catch { payload = null; }
+      const payloadVersion = intOrNull(payload?.version);
+      return {
+        tenderId: row.id,
+        attachmentsVersion: row.attachmentsVersion,
+        version: payloadVersion,
+        archiveState: row.archiveState,
+      };
+    });
+  }
+
+  deleteTenderAttachmentIndex(accountKey: string, tenderId: string): void {
+    this.database.prepare('DELETE FROM radar_attachment_cache WHERE account_key = ? AND tender_id = ?').run(accountKey, tenderId);
+  }
 
   deleteAccountAttachmentIndex(accountKey: string): void {
     this.database.prepare('DELETE FROM radar_attachment_cache WHERE account_key = ?').run(accountKey);

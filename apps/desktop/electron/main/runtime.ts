@@ -349,6 +349,21 @@ export async function assemble(opts: {
     agentData,
     lifecycle: radarLifecycle,
     resolveAccount: () => platformRef.current?.resolveAccount() ?? { state: 'local', accountKey: 'local' },
+    ...(opts.logger ? {
+      onLog: (entry) => {
+        void opts.logger!.log({
+          level: entry.failedCount > 0 ? 'warn' : 'info',
+          msg: 'radar_attachment_cleanup',
+          ctx: { ...entry },
+        });
+      },
+    } : {}),
+  });
+  radarLifecycle.setAttachmentCleanupHook(async (accountKey, tenderId) => {
+    const current = runtimeRef.current;
+    if (!current) return;
+    const principal = agentDataSessions.currentDesktop(current.subject.userId);
+    await radarAttachments.clearTenderAttachments(accountKey, tenderId, principal);
   });
   const radarSnapshots = new TenderRadarViewSnapshots();
   const platform = new PlatformSession({
@@ -564,6 +579,8 @@ export async function assemble(opts: {
     security,
   };
   runtimeRef.current = runtime;
+  // Startup background idle attachment quota cleanup (design §7.2 trigger).
+  radarAttachments.scheduleIdleCleanup(() => agentDataSessions.currentDesktop(runtime.subject.userId));
   runtime.externalServices = assembleExternalServices(runtime, safeStorage);
   const toolDescriptors = [
     ...DEFAULT_TOOL_DESCRIPTORS,
