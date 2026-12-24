@@ -258,6 +258,13 @@ export class RadarLifecycleService {
     const fetchedAt = this.now();
     let accepted = false;
     const run = this.database.transaction(() => {
+      // A tombstone newer than this item blocks acceptance entirely: a stale item
+      // from the old revision must neither clear the tombstone nor revive the row.
+      const tombstone = this.getRemoved(accountKey, id);
+      if (tombstone && cols.revision < tombstone.revision) {
+        accepted = false;
+        return;
+      }
       const info = this.database.prepare(`
         INSERT INTO radar_tender(
           account_key, id, revision, detail_revision, content_version, attachments_version,

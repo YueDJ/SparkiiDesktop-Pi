@@ -220,6 +220,33 @@ describe('P1-1a radar-lifecycle.db schema v1 and RadarLifecycleService scaffold'
     service.close();
   });
 
+  it('newer removed revision blocks same-revision stale upsert: tombstone kept and row never revived', () => {
+    const base = tempDir('radar-p1-1a-removed-newer-');
+    const service = new RadarLifecycleService({ dataDir: base, now: () => 1000 });
+    service.upsertTenderFromList('user-A', { id: 'T-1', revision: 5, title: 'old', archiveState: 'active' });
+    // Removed revision (6) is newer than the cached row revision (5).
+    expect(service.writeRemoved('user-A', { id: 'T-1', reason: 'deleted', revision: 6 })).toBe(true);
+    expect(service.getRemoved('user-A', 'T-1')).toMatchObject({ revision: 6, reason: 'deleted' });
+    // Same revision as the cached row (5) is stale relative to the newer tombstone: ignored, not revived.
+    service.upsertTenderFromList('user-A', { id: 'T-1', revision: 5, title: 'stale-revive', archiveState: 'active' });
+    expect(service.getRemoved('user-A', 'T-1')).toMatchObject({ revision: 6, reason: 'deleted' });
+    expect(service.getTender('user-A', 'T-1')).toMatchObject({ revision: 5, title: 'old' });
+    // Detail at the same stale revision is also blocked and cannot clear tombstone/detail state.
+    service.upsertTenderFromDetail('user-A', { id: 'T-1', revision: 5, title: 'stale-detail' });
+    expect(service.getRemoved('user-A', 'T-1')).toMatchObject({ revision: 6 });
+    expect(service.getTender('user-A', 'T-1')?.detailRevision).toBeNull();
+    // Even if the cached row is gone (deleted from radar_tender), a stale upsert must not re-insert it.
+    service.database.prepare("DELETE FROM radar_tender WHERE account_key = 'user-A' AND id = 'T-1'").run();
+    service.upsertTenderFromList('user-A', { id: 'T-1', revision: 5, title: 'stale-reinsert', archiveState: 'active' });
+    expect(service.getTender('user-A', 'T-1')).toBeUndefined();
+    expect(service.getRemoved('user-A', 'T-1')).toMatchObject({ revision: 6 });
+    // Incoming revision >= tombstone revision is accepted, clears the tombstone and stores the fresh row.
+    expect(service.upsertTenderFromList('user-A', { id: 'T-1', revision: 6, title: 'fresh', archiveState: 'active' }))
+      .toMatchObject({ revision: 6, title: 'fresh' });
+    expect(service.getRemoved('user-A', 'T-1')).toBeUndefined();
+    service.close();
+  });
+
   it('emits radar-cache-changed events and exposes local-action snapshot/placeholder sync without network', async () => {
     const base = tempDir('radar-p1-1a-actions-');
     const { audit, storage, agentData } = agentDataFixture(base);
@@ -422,6 +449,36 @@ describe('P1-1a /v1/me capability probe framework', () => {
     expect(stale.enabled).toEqual({ lifecycle: true, delta: false, annotations: true, writeIdempotency: false });
     expect(probe.toolWriteAllowed('user-A')).toBe(true);
     expect(paths.every((path) => path === '/v1/me')).toBe(true);
+  });
+
+  it('hanging /v1/me times out to capability_unknown / keeps last confirmed and aborts the fetch signal', async () => {
+    let mode: 'hang' | 'ready' = 'hang';
+    let aborted = false;
+    const probe = new RadarCapabilityProbe({
+      timeoutMs: 40,
+      now: () => 5000,
+      fetchImpl: ((_input: RequestInfo | URL, init?: RequestInit) => {
+        if (mode === 'hang') {
+          init?.signal?.addEventListener('abort', () => { aborted = true; });
+          return new Promise<Response>(() => { /* never settles */ });
+        }
+        return Promise.resolve(json({ capabilities: { lifecycle: true, delta: true, annotations: true, writeIdempotency: true } }));
+      }) as unknown as typeof fetch,
+    });
+    const started = Date.now();
+    const first = await probe.probe({ accountKey: 'u1', baseUrl: 'https://platform.example', token: 't' });
+    expect(first).toMatchObject({ state: 'capability_unknown', confirmed: false, lastError: 'timeout' });
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(aborted).toBe(true);
+    // A confirmed snapshot is retained (stale) when a later probe hangs.
+    mode = 'ready';
+    expect((await probe.probe({ accountKey: 'u1', baseUrl: 'https://platform.example', token: 't' })).state).toBe('ready');
+    mode = 'hang';
+    aborted = false;
+    const stale = await probe.probe({ accountKey: 'u1', baseUrl: 'https://platform.example', token: 't' });
+    expect(stale).toMatchObject({ state: 'ready', confirmed: true, stale: true, lastError: 'timeout' });
+    expect(stale.enabled).toEqual({ lifecycle: true, delta: true, annotations: true, writeIdempotency: true });
+    expect(aborted).toBe(true);
   });
 
   it('malformed capabilities field is invalid (keeps last confirmed) instead of being misclassified as legacy', async () => {

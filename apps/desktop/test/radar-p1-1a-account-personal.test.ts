@@ -662,6 +662,7 @@ describe('P1-1a account identity and userId generation binding', () => {
     });
     await session.init();
     expect(await session.login({ baseUrl: 'https://platform.example', email: 'a@example.com', password: 'pw' })).toEqual({ ok: true });
+    await session.whenIdle();
     expect(session.resolveAccount()).toEqual({ state: 'confirmed', accountKey: 'user-A' });
     // Old server (no capabilities) => legacy confirmed; probe only hit GET /v1/me with the current ticket.
     expect(probe.snapshot('user-A')).toMatchObject({ state: 'legacy', legacy: true, confirmed: true });
@@ -679,6 +680,7 @@ describe('P1-1a account identity and userId generation binding', () => {
     // Retry/bootstrap re-probes the same confirmed account.
     const callsBeforeRetry = meCalls.length;
     expect(await session.bootstrap()).toBe('ok');
+    await session.whenIdle();
     expect(meCalls.length).toBeGreaterThan(callsBeforeRetry);
 
     // Switch to B with partial capabilities: old account capability state is cleared, B is probed.
@@ -688,6 +690,7 @@ describe('P1-1a account identity and userId generation binding', () => {
     routerState.bootstrapUser = 'user-B';
     meResponse = { userId: 'user-B', capabilities: { lifecycle: false, delta: true, annotations: false, writeIdempotency: true } };
     expect(await session.login({ baseUrl: 'https://platform.example', email: 'b@example.com', password: 'pw' })).toEqual({ ok: true });
+    await session.whenIdle();
     expect(session.resolveAccount()).toEqual({ state: 'confirmed', accountKey: 'user-B' });
     expect(probe.snapshot('user-A').state).toBe('capability_unknown');
     expect(probe.snapshot('user-B')).toMatchObject({ state: 'ready', legacy: false, confirmed: true });
@@ -706,6 +709,82 @@ describe('P1-1a account identity and userId generation binding', () => {
     });
     expect(writeB).toMatchObject({ ok: true });
     expect(requestB).toHaveBeenCalledTimes(1);
+  }, 15_000);
+
+  it('login/bootstrap complete without waiting for a hung /v1/me probe (timeout => capability_unknown / keeps last confirmed)', async () => {
+    const base = tempDir('radar-p1-1a-probe-timeout-');
+    const secrets = new MemorySecrets();
+    const routerState: RouterState = { token: 'spk_a', sessionId: 's-a', loginUser: { id: 'user-A', email: 'a@example.com' }, bootstrapUser: 'user-A' };
+    let probeMode: 'hang' | 'ready' = 'hang';
+    let aborted = false;
+    const probe = new RadarCapabilityProbe({
+      timeoutMs: 800,
+      fetchImpl: ((_input: RequestInfo | URL, init?: RequestInit) => {
+        if (probeMode === 'hang') {
+          init?.signal?.addEventListener('abort', () => { aborted = true; });
+          return new Promise<Response>(() => { /* hangs even if abort is ignored by some stacks */ });
+        }
+        return Promise.resolve(json({ userId: 'user-A', capabilities: { lifecycle: true, delta: true, annotations: true, writeIdempotency: true } }));
+      }) as unknown as typeof fetch,
+      now: () => 5000,
+    });
+    let session: PlatformSession = undefined as unknown as PlatformSession;
+    const proxyPlatform = { resolveAccount: () => session.resolveAccount(), knowledgeConnection: () => session.knowledgeConnection() };
+    const fixture = localFixture(base, proxyPlatform);
+    fixture.runtime.radarCapabilities = probe;
+    session = new PlatformSession({
+      dataDir: base, secrets, clientVersion: '0.1.8',
+      fetchImpl: platformRouter(routerState) as unknown as typeof fetch,
+      deviceName: 'TEST / user', probeTimeoutMs: 100, requestTimeoutMs: 100,
+      onAccountChanged: async () => { probe.clear(); },
+      onAccountConfirmed: async (accountKey) => {
+        await probeRadarCapabilitiesForAccount(probe, accountKey, session.knowledgeConnection());
+      },
+    });
+    await session.init();
+    const loginStarted = Date.now();
+    expect(await session.login({ baseUrl: 'https://platform.example', email: 'a@example.com', password: 'pw' })).toEqual({ ok: true });
+    // Probe timeout is 800ms; login must return without waiting for it.
+    expect(Date.now() - loginStarted).toBeLessThan(600);
+    expect(session.resolveAccount()).toEqual({ state: 'confirmed', accountKey: 'user-A' });
+    expect(probe.snapshot('user-A')).toMatchObject({ state: 'capability_unknown', confirmed: false });
+    const blockedRequest = vi.fn(async () => ({ ok: true as const, data: {} }));
+    const blocked = await tenderRadarRemoteExecutor(fixture.runtime)({
+      toolName: 'tender.status', args: { targetTenderId: 'T-1', status: 'following' }, owner: OWNER,
+      targetTenderId: 'T-1', target: { id: 'T-1' }, request: blockedRequest,
+    });
+    expect(blocked).toMatchObject({ ok: false, error: { code: 'CAPABILITY_UNKNOWN' } });
+    expect(blockedRequest).not.toHaveBeenCalled();
+    // Background probe times out to capability_unknown and aborts its fetch signal.
+    await session.whenIdle();
+    expect(probe.snapshot('user-A')).toMatchObject({ state: 'capability_unknown', confirmed: false, lastError: 'timeout' });
+    expect(aborted).toBe(true);
+
+    // Once /v1/me responds, retry/bootstrap probes ready and tool writes are allowed.
+    probeMode = 'ready';
+    const retryStarted = Date.now();
+    expect(await session.bootstrap()).toBe('ok');
+    expect(Date.now() - retryStarted).toBeLessThan(600);
+    await session.whenIdle();
+    expect(probe.snapshot('user-A')).toMatchObject({ state: 'ready', confirmed: true });
+    expect(probe.toolWriteAllowed('user-A')).toBe(true);
+
+    // A later hung /v1/me keeps the last confirmed capabilities (stale) without blocking bootstrap.
+    probeMode = 'hang';
+    aborted = false;
+    const hangStarted = Date.now();
+    expect(await session.bootstrap()).toBe('ok');
+    expect(Date.now() - hangStarted).toBeLessThan(600);
+    await session.whenIdle();
+    expect(probe.snapshot('user-A')).toMatchObject({ state: 'ready', confirmed: true, stale: true, lastError: 'timeout' });
+    expect(aborted).toBe(true);
+    const allowedRequest = vi.fn(async () => ({ ok: true as const, data: {} }));
+    const allowed = await tenderRadarRemoteExecutor(fixture.runtime)({
+      toolName: 'tender.status', args: { targetTenderId: 'T-1', status: 'following' }, owner: OWNER,
+      targetTenderId: 'T-1', target: { id: 'T-1' }, request: allowedRequest,
+    });
+    expect(allowed).toMatchObject({ ok: true });
+    expect(allowedRequest).toHaveBeenCalledTimes(1);
   }, 15_000);
 
   it('capability_unknown blocks first tool writes without issuing any request', async () => {

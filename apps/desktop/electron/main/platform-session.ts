@@ -599,13 +599,16 @@ export class PlatformSession {
     }
   }
 
-  private async fireAccountConfirmed(accountKey: string | undefined): Promise<void> {
+  private fireAccountConfirmed(accountKey: string | undefined): void {
     if (!accountKey || !this.options.onAccountConfirmed) return;
-    try {
-      await this.options.onAccountConfirmed(accountKey);
-    } catch (error) {
-      this.options.log?.('warn', 'onAccountConfirmed callback failed', { error: error instanceof Error ? error.message : String(error) });
-    }
+    // Probe capabilities in the background (bounded by the probe's own timeout) so a
+    // hung /v1/me can never keep login/bootstrap pending.
+    const task = Promise.resolve()
+      .then(() => this.options.onAccountConfirmed!(accountKey))
+      .then(() => undefined, (error: unknown) => {
+        this.options.log?.('warn', 'onAccountConfirmed callback failed', { error: error instanceof Error ? error.message : String(error) });
+      });
+    this.trackBackground(task, 'radar-capability-probe');
   }
 
   private async persistIdentityBinding(userId: string | undefined, binding: PlatformUserIdBinding | undefined, what: string): Promise<void> {
@@ -653,7 +656,7 @@ export class PlatformSession {
       && (!binding.sessionId || !this.stored.sessionId || binding.sessionId === this.stored.sessionId);
     if (matches) {
       this.modelGeneration = this.authGeneration;
-      await this.fireAccountConfirmed(userId);
+      this.fireAccountConfirmed(userId);
       return;
     }
     // Same-ticket user mismatch (or a manually edited settings binding): never
@@ -672,7 +675,7 @@ export class PlatformSession {
       ...(this.stored.sessionId ? { sessionId: this.stored.sessionId } : {}),
     }, '账号绑定');
     await this.fireAccountChanged('bootstrap', previousKey);
-    await this.fireAccountConfirmed(userId);
+    this.fireAccountConfirmed(userId);
   }
 
   /** 按平台用户主键判断「是不是我认领的」（不再用 OS 用户名）。 */
@@ -908,7 +911,7 @@ export class PlatformSession {
       this.state = 'probing';
       this.emit();
       await this.fireAccountChanged('login', previousAccountKey);
-      await this.fireAccountConfirmed(this.currentConfirmedAccountKey());
+      this.fireAccountConfirmed(this.currentConfirmedAccountKey());
       this.options.onAudit?.({
         action: 'client_login_success',
         detail: { code: '0', ...(sessionId ? { session_id: sessionId } : {}) },
