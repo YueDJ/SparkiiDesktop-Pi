@@ -11,6 +11,7 @@ import { ApprovalInboxProvider, useApprovalInbox } from './trust/ApprovalInbox.j
 import { HomeView } from './platform/HomeView.js';
 import { LoginGate } from './platform/LoginGate.js';
 import type { PlatformStatusView } from '../electron/preload/api-types.js';
+import { clearProjectListCache } from '../shared/bid-project/project-list-cache.js';
 import { useAgentSurface } from './platform/surface-registry.js';
 import { SurfaceBoundary } from './shell/error-boundary.js';
 import { currentThemeName, diag } from './platform/surface-diagnostics.js';
@@ -253,7 +254,13 @@ function AppShell() {
         if (!cancelled) setPlatformStatus(payload as PlatformStatusView);
       })
       : undefined;
-    return () => { cancelled = true; off?.(); };
+    const offRadarCache = typeof api.on === 'function'
+      ? api.on('radar-cache-changed', (payload) => {
+        const reason = (payload as { reason?: unknown } | null)?.reason;
+        if (reason === 'account-changed') clearProjectListCache();
+      })
+      : undefined;
+    return () => { cancelled = true; off?.(); offRadarCache?.(); };
   }, [api]);
   const dismissPlatformGate = useCallback(() => {
     setPlatformGateDismissed(true);

@@ -58,8 +58,28 @@ export function canonicalJson(value: unknown): string {
 export function hashPayload(value: unknown): string {
   return createHash('sha256').update(canonicalJson(value)).digest('hex');
 }
+const SUMMARY_OMITTED_KEYS = new Set(['content', 'bytesBase64', 'base64']);
+
+function summarizeSafeValue(value: unknown): unknown {
+  if (typeof value === 'string') {
+    if (value.length > 4096 || /^data:/.test(value)) return '[omitted]';
+    return value;
+  }
+  if (Array.isArray(value)) return value.map(summarizeSafeValue);
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      if (SUMMARY_OMITTED_KEYS.has(key) || /(?:base64|binary|imagebytes)$/i.test(key)) continue;
+      out[key] = summarizeSafeValue(child);
+    }
+    return out;
+  }
+  return value;
+}
+
 export function summarizePayload(value: unknown, maxLen = 512): string {
-  const s = canonicalJson(value);
+  // 审批摘要/审计只需可读元数据：不把文件内容/base64/长串写进 payloadSummary。
+  const s = canonicalJson(summarizeSafeValue(value));
   return s.length > maxLen ? `${s.slice(0, maxLen)}…` : s;
 }
 

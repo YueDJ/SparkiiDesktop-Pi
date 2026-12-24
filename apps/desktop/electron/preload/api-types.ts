@@ -1,4 +1,25 @@
 import type { RuntimePoolSnapshot } from '@sparkii/agent-host';
+import type {
+  ContractConfigRefreshRequest,
+  ContractConfigViewState,
+  ContractExportRequest,
+  ContractExportResult,
+  ContractPreflightRequest,
+} from '../../shared/contract-review/types-config.js';
+import type {
+  ContractCancelReviewRequest,
+  ContractCancelReviewResult,
+  ContractGetReviewRequest,
+  ContractGetReviewResult,
+  ContractListReviewsRequest,
+  ContractListReviewsResult,
+  ContractPreflightIpcResult,
+  ContractSaveDecisionRequest,
+  ContractSaveDecisionResult,
+  ContractStartReviewApiRequest,
+  ContractStartReviewResult,
+} from '../../shared/contract-review/runtime-types.js';
+import type { DocumentStructure } from '@sparkii/connectors';
 
 export interface ProviderEntryInfo {
   id: string;
@@ -99,7 +120,7 @@ export interface ConnectorRequest {
 }
 export type ConnectorRequestResult =
   | { ok: true; status: number; headers: Record<string, string>; data: unknown; requestId: string }
-  | { ok: false; error: { code: string; status?: number; requestId?: string; retryable?: boolean; retryAfterMs?: number; message: string } };
+  | { ok: false; error: { code: string; status?: number; requestId?: string; retryable?: boolean; retryAfterMs?: number; message: string; current?: unknown } };
 export type ConnectorConfigResult = ConnectorPublicConfig | AgentDataErrorResult;
 export type ConnectorSimpleResult = AgentDataSimpleResult;
 export type ConnectorLocalActionResult = { ok: true; data?: unknown } | AgentDataErrorResult;
@@ -115,7 +136,7 @@ export type ReadDocumentBytesResult =
 
 /** `sparkii:parseDocumentPreview`：渲染层预览用文档解析（扫描件走 OCR）。 */
 export type ParseDocumentPreviewResult =
-  | { ok: true; text: string; engine?: string; meta?: Record<string, unknown> }
+  | { ok: true; text: string; engine?: string; meta?: Record<string, unknown>; structure?: DocumentStructure }
   | { ok: false; error: string; code?: string }
   | { error: 'missing' | 'unsupported' | 'too_large' | 'denied' };
 
@@ -467,7 +488,8 @@ export type BidImportCommandCode =
   | 'WORKSPACE_FAILED'
   | 'PROJECT_COMMIT_FAILED'
   | 'ALREADY_IMPORTING'
-  | 'OPEN_FAILED';
+  | 'OPEN_FAILED'
+  | 'IDENTITY_UNCONFIRMED';
 
 export type BidImportCommandResult =
   | {
@@ -616,6 +638,11 @@ export interface PlatformStatusView {
   managedSince?: string;
   /** 托管标记落盘失败：界面必须能说「登录状态无法保存」，不能静默。 */
   managedSaveFailed?: boolean;
+  /**
+   * 平台 bootstrap 下发的 user.roles 只读副本（未登录/未 bootstrap 为 []）。
+   * 仅用于界面按角色显示管理员入口（Main 的 openPlatformContractSettings 仍独立校验）；不含票/秘密。
+   */
+  roles?: string[];
 }
 
 export type PlatformLoginErrorCode =
@@ -715,7 +742,7 @@ export interface SparkiiApi {
   chooseDocument(opts?: ChooseDocumentOptions): Promise<{ path?: string }>;
   readDocumentBytes(path: string, sessionId?: string | null): Promise<ReadDocumentBytesResult>;
   /** 渲染层预览用文档解析：扫描版 PDF 走 OCR，权限与 readDocumentBytes 一致。 */
-  parseDocumentPreview(path: string, sessionId?: string | null): Promise<ParseDocumentPreviewResult>;
+  parseDocumentPreview(path: string, sessionId?: string | null, includeStructure?: boolean): Promise<ParseDocumentPreviewResult>;
   runWorkflow(id: string, input: Record<string, unknown>): Promise<{ ok: boolean; sessionId?: string }>;
   prompt(text: string): Promise<{ ok: boolean }>;
   openChatSession(sessionId: string): Promise<OpenChatSessionResult>;
@@ -906,6 +933,28 @@ export interface SparkiiApi {
   platformProbe(input?: { baseUrl?: string }): Promise<{ kind: 'ok' | 'unsupported' | 'network' }>;
   /** 重新拉取知识库数据集（平台模式下实时取，不落盘）。 */
   platformRefreshKnowledge(): Promise<{ ok: boolean; error?: string }>;
+  /** 合同审核平台配置只读视图（脱敏 configSummary，无 etag/票/规则全文/clauses 原文）。 */
+  contractConfigState(): Promise<ContractConfigViewState>;
+  /** 刷新合同审核配置（forceAcl=true 强制无 If-None-Match；普通/强制单飞分键）。 */
+  contractConfigRefresh(req?: ContractConfigRefreshRequest): Promise<ContractConfigViewState>;
+  /** 立即更新：强制无 If-None-Match 拉取、应用并清除 newVersion。 */
+  contractConfigUpdateNow(): Promise<ContractConfigViewState>;
+  /** 管理员打开平台合同审核设置（Main 校验角色与 server.base_url 同源同 http/https）。 */
+  openPlatformContractSettings(): Promise<{ ok: boolean; error?: string }>;
+  /** R3 审核前 preflight：确定性识别合同类型/我方身份 + 规则清单预览（不返回规则全文/clauses 原文）。 */
+  contractPreflight(req: ContractPreflightRequest): Promise<ContractPreflightIpcResult>;
+  /** W4 开始审核（新审核）或唯一 resume 路径（resume:true + reviewId）。 */
+  contractStartReview(req: ContractStartReviewApiRequest): Promise<ContractStartReviewResult>;
+  /** 取消进行中的审核（设取消标记 + abort；进度标 cancelled）。 */
+  contractCancelReview(req: ContractCancelReviewRequest): Promise<ContractCancelReviewResult>;
+  /** 读取审核记录/进度/结果/复核决策（校验 reviewId/session/user/owner）。 */
+  contractGetReview(req: ContractGetReviewRequest): Promise<ContractGetReviewResult>;
+  /** 当前 userKey 的最近审核列表（不展示其它账号）。 */
+  contractListReviews(req?: ContractListReviewsRequest): Promise<ContractListReviewsResult>;
+  /** 保存复核决策（accept/ignore/use_fallback/needs_legal/edit_text/reset，幂等）。 */
+  contractSaveDecision(req: ContractSaveDecisionRequest): Promise<ContractSaveDecisionResult>;
+  /** W5 导出入口（本 PR 仅暴露 preload invoke；handler 由 W5 合并后 Append）。 */
+  contractExport(req: ContractExportRequest): Promise<ContractExportResult>;
   listErrors(): Promise<ErrorRecord[]>;
   appendError(rec: { id: string; message: string; source: string; createdAt: number }): Promise<ErrorRecord>;
   clearError(id: string): Promise<{ ok: boolean }>;

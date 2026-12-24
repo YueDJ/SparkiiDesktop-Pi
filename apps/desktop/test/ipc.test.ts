@@ -2467,6 +2467,28 @@ describe('ipc provider handlers', () => {
       expect(h.contextEvents.map((entry) => entry.event)).toEqual(['context.opened']);
     });
 
+    it('rejects unconfirmed identity on the button, tool and legacy openAgentWithContext entries with zero writes', async () => {
+      const h = await harness();
+      (h.rt.platform as any).resolveAccount = () => ({ state: 'unconfirmed' });
+      const viaButton = await h.importVia();
+      expect(viaButton).toMatchObject({ ok: false, code: 'IDENTITY_UNCONFIRMED' });
+      const viaTool = await h.toolImporter()({
+        owner: 'desktop:tester', serviceId: 'tender-radar', agentId: 'bid-writing',
+        action: 'bid.create_project', targetTenderId: TARGET, source: 'tool',
+      });
+      expect(viaTool).toMatchObject({ ok: false, code: 'IDENTITY_UNCONFIRMED' });
+      const viaLegacy = await h.handlers.get('sparkii:openAgentWithContext')!(null, 'bid-writing', {
+        externalTarget: { service: 'tender-radar', targetTenderId: TARGET, action: 'bid.create_project' },
+      }, []);
+      expect(viaLegacy).toMatchObject({ ok: false, error: { code: 'IDENTITY_UNCONFIRMED' } });
+      // Zero writes/side effects: no target resolution, no attachment fetch, no session/workspace, no navigation/audit.
+      expect(h.resolveImportTarget).not.toHaveBeenCalled();
+      expect(h.loadImportAttachments).not.toHaveBeenCalled();
+      expect(h.rt.chatSessions.create).not.toHaveBeenCalled();
+      expect(h.contextEvents).toEqual([]);
+      expect(h.notifications).toEqual([]);
+    });
+
     it('leaves the no-tender session flow alone', async () => {
       const h = await harness();
       await expect(h.handlers.get('sparkii:createSession')!(null, { profileId: 'bid-writing' }))
@@ -2846,6 +2868,112 @@ describe('ipc provider handlers', () => {
     });
     expect(result[0].title).toBeUndefined();
     expect(result[0].workspacePath).toBe('C:/ws/p9-empty');
+  });
+
+  it('R6: contract-review sessions are filtered by owner scope across accounts and hide legacy in enterprise mode', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-r6-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const USER_A = 'aaaaaaaaaaaaaaaa';
+    const USER_B = 'bbbbbbbbbbbbbbbb';
+    const reviewA = 'rv_aaaaaaaa-1111-4111-8111-111111111111';
+    const reviewB = 'rv_bbbbbbbb-2222-4222-8222-222222222222';
+    const metaFor = (reviewId: string, sessionId: string, userKey: string, scopeKey: string) => ({
+      schemaVersion: 1,
+      reviewId,
+      sessionId,
+      userKey,
+      owner: { userKey, sessionId },
+      scopeKey,
+      documentPath: 'C:/ws/a.txt',
+      document: { fileName: 'a.txt', path: 'C:/ws/a.txt', kind: 'txt', sha256: '0'.repeat(64), parserVersion: 'test' },
+      input: {},
+      createdAt: '2026-12-24T00:00:00.000Z',
+      updatedAt: '2026-12-24T00:00:00.000Z',
+      status: 'completed',
+      seedVersion: '2026.12.0',
+      configSource: 'builtin',
+      configVersion: null,
+      lawLibrary: { id: 'prc-contract-law', version: '2026.12', checksum: '', snapshotSource: 'bundled' },
+    });
+    for (const [userKey, meta] of [
+      [USER_A, metaFor(reviewA, 'sess-contract-a', USER_A, USER_A)],
+      [USER_B, metaFor(reviewB, 'sess-contract-b', USER_B, USER_B)],
+    ] as const) {
+      const dir = join(dataDir, 'contract-review', 'users', userKey, 'reviews', meta.reviewId);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, 'meta.json'), JSON.stringify(meta), 'utf8');
+    }
+    const row = (id: string, updatedAt: number) => ({
+      id,
+      title: id,
+      profileId: 'contract-review',
+      workspaceKind: 'auto' as const,
+      workspacePath: 'C:/ws',
+      model: null,
+      thinkingLevel: null,
+      piSessionFile: null,
+      createdAt: 1,
+      updatedAt,
+      pinned: false,
+      archived: false,
+      sortOrder: null,
+    });
+    const rows = [
+      row('sess-contract-a', 3),
+      row('sess-contract-b', 2),
+      row('sess-contract-legacy', 1),
+    ];
+    const storage = new Map(rows.map((entry) => [entry.id, entry]));
+    const client = { send: async () => ({ success: true }) };
+    let ticket: string | null = 'spk_test';
+    let scope = USER_A;
+    const rt = await makeRuntime({
+      dataDir,
+      piAgentDir,
+      client,
+      platform: {
+        ticket: () => ticket,
+        contractUserKey: () => scope,
+      },
+      chatSessions: {
+        get: (id: string) => storage.get(id) ?? null,
+        rawPiSessionFile: () => undefined,
+        list: () => rows,
+        profileBindings: () => rows.map((entry) => ({ id: entry.id, profileId: entry.profileId })),
+        create: vi.fn(),
+        update: vi.fn(),
+        delete: vi.fn(),
+      },
+    });
+    rt.platform.ticket = (() => ticket) as any;
+    rt.platform.contractUserKey = (() => scope) as any;
+    const handlers = await registeredHandlers();
+    const list = async () => handlers.get('sparkii:listChatSessions')!(null, 'contract-review', { includeEmpty: true }) as Promise<Array<{ id: string; legacy?: boolean }>>;
+
+    scope = USER_A;
+    expect((await list()).map((entry) => entry.id)).toEqual(['sess-contract-a']);
+    scope = USER_B;
+    expect((await list()).map((entry) => entry.id)).toEqual(['sess-contract-b']);
+    // 切换账号 B 后不能打开/读取 A 的 contract-review 会话（否定断言）
+    await expect(Promise.resolve().then(() => handlers.get('sparkii:getChatSession')!(null, 'sess-contract-a'))).rejects.toThrow('无权访问该会话');
+    expect(await handlers.get('sparkii:getChatSession')!(null, 'sess-contract-b')).toMatchObject({ id: 'sess-contract-b' });
+
+    // 未登录/local 模式：无 owner 的 legacy v1 会话可见并标 legacy；有 owner 的账号会话不可见
+    ticket = null;
+    const legacyList = await list();
+    expect(legacyList.map((entry) => entry.id)).toEqual(['sess-contract-legacy']);
+    expect(legacyList[0]!.legacy).toBe(true);
+    expect(await handlers.get('sparkii:getChatSession')!(null, 'sess-contract-legacy')).toMatchObject({ id: 'sess-contract-legacy' });
+
+    // 企业登录态：legacy 隐藏；同账号重登可见自身会话
+    ticket = 'spk_test';
+    scope = USER_A;
+    const enterpriseList = await list();
+    expect(enterpriseList.map((entry) => entry.id)).toEqual(['sess-contract-a']);
+    expect(enterpriseList[0]!.legacy).toBeUndefined();
+    await expect(Promise.resolve().then(() => handlers.get('sparkii:getChatSession')!(null, 'sess-contract-legacy'))).rejects.toThrow('无权访问该会话');
   });
 
   it('listChatSessions falls back to project.json.name through the fenced service', async () => {

@@ -1,0 +1,25 @@
+{
+  "fixtureVersion": 1,
+  "name": "template-forbidden-missing-counts",
+  "description": "forbidden 响应缺 locked_clause_count/fillable_field_count：不崩，counts 缺省 0；仍 status=unavailable/reason=template_forbidden",
+  "source": "spec §4.11.1/§6.2（缺 count/缺数组不崩、缺省 0）",
+  "kind": "template-wire",
+  "payload": {
+    "template_id": "tpl_2026_software_dev",
+    "template_access": "forbidden",
+    "version": "2026.12",
+    "comparison_enabled": true
+  },
+  "expect": {
+    "templateAccess": "forbidden",
+    "counts": {
+      "lockedClauseCount": 0,
+      "fillableFieldCount": 0
+    },
+    "templateCheck": {
+      "status": "unavailable",
+      "reason": "template_forbidden"
+    },
+    "noCrash": true
+  }
+}

@@ -29,6 +29,12 @@ import { MemoryService } from "./memory/service.js";
 import { readWindowsReparseAttributes } from "./memory/truth-path.js";
 import { Keyring } from "./keyring.js";
 import { PlatformSession } from "./platform-session.js";
+import { RadarLifecycleService } from "./radar-lifecycle-service.js";
+import { RadarCapabilityProbe, probeRadarCapabilitiesForAccount } from "./radar-capability-probe.js";
+import { TenderRadarAttachmentCache } from "./tender-radar-attachment-cache.js";
+import { TenderRadarViewSnapshots } from "./tender-radar-view-snapshot.js";
+import { handleRadarAccountChange } from "./tender-radar-account-change.js";
+import { ContractConfigService } from "./contract-review/config-service.js";
 import type { KnowledgeScrubber } from "./knowledge-scrub.js";
 import { AgentDataService, AgentDataSessionRegistry } from "./agent-data-service.js";
 import { assembleExternalServices } from "./external-service-registry.js";
@@ -77,6 +83,8 @@ export interface Runtime {
   profiles: Map<string, ProfileRuntime>;
   /** 平台登录会话（票的唯一出口；renderer 只拿派生视图）。 */
   platform: PlatformSession;
+  /** 合同审核平台配置消费（W1；启动/登录/登出经 platform 回调接线）。 */
+  contractConfig?: ContractConfigService;
   /** 启动清扫 + 诊断（会话 JSONL 的知识正文）。装配层在 index.ts 注入。 */
   knowledgeScrub?: KnowledgeScrubber;
   /** 应用版本：所有平台与雷达请求的 x-client-version。 */
@@ -99,6 +107,10 @@ export interface Runtime {
   agentData?: AgentDataService;
   agentDataSessions?: AgentDataSessionRegistry;
   externalServices?: ExternalServiceHub;
+  radarLifecycle?: RadarLifecycleService;
+  radarCapabilities?: RadarCapabilityProbe;
+  radarAttachments?: TenderRadarAttachmentCache;
+  radarSnapshots?: TenderRadarViewSnapshots;
   /** Optional verified approver identity for a service-owned tool; local agents keep their existing subject. */
   approvalSubject?(profileId: string, sessionId: string, toolName: string): Promise<Subject | undefined>;
   /** Optional fail-closed session admission check shared by prompt, steer and follow-up. */
@@ -319,7 +331,22 @@ export async function assemble(opts: {
   });
   const keyStore = createKeyStore(keyring);
   // 平台票与 device-id 在 keyring；其余配置只在内存 read model（§3.3）。
-  let runtimeRef: Runtime | undefined;
+  const runtimeRef: { current?: Runtime } = {};
+  const contractConfigRef: { current?: ContractConfigService } = {};
+  const platformRef: { current?: PlatformSession } = {};
+  const radarLifecycle = new RadarLifecycleService({
+    dataDir: opts.dataDir,
+    resolveAccount: () => platformRef.current?.resolveAccount() ?? { state: 'local', accountKey: 'local' },
+  });
+  const radarCapabilities = new RadarCapabilityProbe({
+    ...(opts.version ? { clientVersion: opts.version } : {}),
+  });
+  const radarAttachments = new TenderRadarAttachmentCache({
+    agentData,
+    lifecycle: radarLifecycle,
+    resolveAccount: () => platformRef.current?.resolveAccount() ?? { state: 'local', accountKey: 'local' },
+  });
+  const radarSnapshots = new TenderRadarViewSnapshots();
   const platform = new PlatformSession({
     dataDir: opts.dataDir,
     secrets: keyring,
@@ -337,7 +364,7 @@ export async function assemble(opts: {
     registerError: (rec) => {
       void errors.append({ id: randomUUID(), message: rec.message, source: rec.source, createdAt: Date.now() });
     },
-    disableLegacyServices: async () => { await runtimeRef?.externalServices?.supersedeLegacy(); },
+    disableLegacyServices: async () => { await runtimeRef.current?.externalServices?.supersedeLegacy(); },
     clearLegacyRuntimeRefs: () => { /* keyStore/knowledge caches are unreachable behind the source gate */ },
     purgeLegacySecrets: async () => {
       // 旧 Key 的历史名与新名都清；baseUrl / supersededAt / purgedAt 保留。
@@ -347,9 +374,52 @@ export async function assemble(opts: {
       ]) {
         await keyring.deleteLegacy(name).catch(() => false);
       }
-      await runtimeRef?.externalServices?.purgeLegacyCredentials();
+      await runtimeRef.current?.externalServices?.purgeLegacyCredentials();
+    },
+    onBootstrapChanged: (slice, userKey) => {
+      // 登录/换号/切设备首次及 bootstrap 更新：先消费 app_configs/partial，再强制刷新 §4。
+      void contractConfigRef.current?.onBootstrapChanged(slice, userKey)
+        .then(() => contractConfigRef.current?.ensureFresh({ forceAcl: true, reason: 'login' }))
+        .catch(() => undefined);
+    },
+    onAuthOrLogout: (prevUserKey) => {
+      void contractConfigRef.current?.onAuthOrLogout(prevUserKey).catch(() => undefined);
+    },
+    onAccountChanged: async (change) => {
+      const current = runtimeRef.current;
+      if (!current) return;
+      await handleRadarAccountChange({
+        lifecycle: current.radarLifecycle,
+        capabilities: current.radarCapabilities,
+        attachments: current.radarAttachments,
+        snapshots: current.radarSnapshots,
+        principal: current.agentDataSessions?.currentDesktop(current.subject.userId),
+      }, change);
+    },
+    onAccountConfirmed: async (accountKey) => {
+      const current = runtimeRef.current;
+      if (!current) return;
+      await probeRadarCapabilitiesForAccount(
+        current.radarCapabilities,
+        accountKey,
+        current.platform.knowledgeConnection(),
+      );
     },
   });
+  platformRef.current = platform;
+  const contractConfig = new ContractConfigService({
+    dataDir: opts.dataDir,
+    platform,
+    clientVersion: opts.version ?? "0.0.0",
+    ...(opts.logger
+      ? {
+          log: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => {
+            void opts.logger!.log({ level, msg, ctx });
+          },
+        }
+      : {}),
+  });
+  contractConfigRef.current = contractConfig;
   const knowledgeSecrets = createKnowledgeSecretStore(keyring, keyStore, async () => {
     // 三个具名谓词之一：托管（含无票的 expired/revoked）或已 superseded。
     return platform.legacyKeyBlocked();
@@ -389,7 +459,7 @@ export async function assemble(opts: {
       probe: pathProbe,
       protectedRoots,
       audit,
-      actor: () => runtimeRef?.subject?.userId ?? 'agent',
+      actor: () => runtimeRef.current?.subject.userId ?? 'agent',
     });
     await trustedDirs.init();
     const approvalMemory = createSessionApprovalMemory();
@@ -466,9 +536,14 @@ export async function assemble(opts: {
     knowledgeToken: knowledgeSecrets.knowledgeToken,
     setKnowledgeToken: knowledgeSecrets.setKnowledgeToken,
     platform,
+    contractConfig,
+    radarLifecycle,
+    radarCapabilities,
+    radarAttachments,
+    radarSnapshots,
     security,
   };
-  runtimeRef = runtime;
+  runtimeRef.current = runtime;
   runtime.externalServices = assembleExternalServices(runtime, safeStorage);
   const toolDescriptors = [
     ...DEFAULT_TOOL_DESCRIPTORS,

@@ -1,0 +1,37 @@
+{
+  "fixtureVersion": 1,
+  "name": "config-200-data-null-unconfigured",
+  "description": "HTTP 200 code:0 data:null（从未发布，无 ETag）：未配置→回退通用内置清单并标注，清除/失效 active 企业缓存；进行中 review pin 不受影响",
+  "source": "config-contract-v1.md §4.4 表；spec §3.1.5 第 11 行",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/client/contract-review/config",
+    "headers": {
+      "Authorization": "Bearer spk_fixture"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "private, no-store",
+      "vary": "Authorization",
+      "x-request-id": "req-fixture-006"
+    },
+    "body": {
+      "code": 0,
+      "data": null,
+      "message": "success"
+    }
+  },
+  "expect": {
+    "classify": "unconfigured",
+    "phase": "unconfigured",
+    "source": "builtin",
+    "configVersion": null,
+    "hasEtag": false,
+    "clearActiveCache": true,
+    "authFailureCalled": false,
+    "retry": false
+  }
+}

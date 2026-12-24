@@ -1,0 +1,48 @@
+{
+  "fixtureVersion": 1,
+  "name": "template-forbidden",
+  "description": "wire 模板 ACL：template_access=forbidden，精确 6 字段（含 version/comparison_enabled/locked_clause_count/fillable_field_count；无 arrays/name/clauses/dataset/document）",
+  "source": "config-contract-v1.md §2.5/§4.2；spec §4.11.1（冻结形状）",
+  "kind": "template-wire",
+  "payload": {
+    "template_id": "tpl_2026_software_dev",
+    "template_access": "forbidden",
+    "version": "2026.12",
+    "comparison_enabled": true,
+    "locked_clause_count": 2,
+    "fillable_field_count": 2
+  },
+  "expect": {
+    "templateAccess": "forbidden",
+    "allowedKeys": [
+      "template_id",
+      "template_access",
+      "version",
+      "comparison_enabled",
+      "locked_clause_count",
+      "fillable_field_count"
+    ],
+    "forbiddenKeys": [
+      "dataset_id",
+      "document_id",
+      "document_name",
+      "clauses",
+      "locked_clauses",
+      "fillable_fields",
+      "excerpt",
+      "title",
+      "label"
+    ],
+    "templateCheck": {
+      "status": "unavailable",
+      "reason": "template_forbidden"
+    },
+    "diagnosticsTemplateChecksSkipped": true,
+    "noTemplateFinding": true,
+    "noNameOrVersionInSummary": true,
+    "counts": {
+      "lockedClauseCount": 2,
+      "fillableFieldCount": 2
+    }
+  }
+}

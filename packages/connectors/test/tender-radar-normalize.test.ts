@@ -123,7 +123,7 @@ describe('normalizeTimelineItem', () => {
 
   it('keeps human text and rejects rows nobody can render', () => {
     expect(normalizeTimelineItem({ ...base, detail: '张工认领了这条商机' })?.detail).toBe('张工认领了这条商机');
-    expect(normalizeTimelineItem({ ...base, kind: 'unknown-kind' })).toBeNull();
+    expect(normalizeTimelineItem({ ...base, kind: 'unknown-kind' }))?.toMatchObject({ kind: 'unknown-kind' });
     expect(normalizeTimelineItem({ ...base, title: '  ' })).toBeNull();
     expect(normalizeTimelineItem(null)).toBeNull();
   });

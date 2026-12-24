@@ -37,7 +37,7 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     getLocalSubject: () => invoke('getLocalSubject') as Promise<{ userId: string; roles: string[] }>,
     chooseDocument: (opts) => invoke('chooseDocument', opts) as Promise<{ path?: string }>,
     readDocumentBytes: (path, sessionId) => invoke('readDocumentBytes', path, sessionId) as Promise<import('./api-types.js').ReadDocumentBytesResult>,
-    parseDocumentPreview: (path, sessionId) => invoke('parseDocumentPreview', path, sessionId) as Promise<import('./api-types.js').ParseDocumentPreviewResult>,
+    parseDocumentPreview: (path, sessionId, includeStructure) => invoke('parseDocumentPreview', path, sessionId, includeStructure) as Promise<import('./api-types.js').ParseDocumentPreviewResult>,
     runWorkflow: (id, input) => invoke('runWorkflow', id, input) as Promise<{ ok: boolean; sessionId?: string }>,
     prompt: (text) => invoke('prompt', text) as Promise<{ ok: boolean }>,
     openChatSession: (sessionId) => invoke('openChatSession', sessionId) as Promise<import('./api-types.js').OpenChatSessionResult>,
@@ -150,6 +150,17 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     platformDismiss: () => invoke('platformDismiss') as Promise<{ ok: boolean }>,
     platformProbe: (input) => invoke('platformProbe', input) as Promise<{ kind: 'ok' | 'unsupported' | 'network' }>,
     platformRefreshKnowledge: () => invoke('platformRefreshKnowledge') as Promise<{ ok: boolean; error?: string }>,
+    contractConfigState: () => invoke('contractConfigState') as ReturnType<SparkiiApi['contractConfigState']>,
+    contractConfigRefresh: (req) => invoke('contractConfigRefresh', req ?? {}) as ReturnType<SparkiiApi['contractConfigRefresh']>,
+    contractConfigUpdateNow: () => invoke('contractConfigUpdateNow') as ReturnType<SparkiiApi['contractConfigUpdateNow']>,
+    openPlatformContractSettings: () => invoke('openPlatformContractSettings') as ReturnType<SparkiiApi['openPlatformContractSettings']>,
+    contractPreflight: (req) => invoke('contractPreflight', req) as ReturnType<SparkiiApi['contractPreflight']>,
+    contractStartReview: (req) => invoke('contractStartReview', req) as ReturnType<SparkiiApi['contractStartReview']>,
+    contractCancelReview: (req) => invoke('contractCancelReview', req) as ReturnType<SparkiiApi['contractCancelReview']>,
+    contractGetReview: (req) => invoke('contractGetReview', req) as ReturnType<SparkiiApi['contractGetReview']>,
+    contractListReviews: (req) => invoke('contractListReviews', req ?? {}) as ReturnType<SparkiiApi['contractListReviews']>,
+    contractSaveDecision: (req) => invoke('contractSaveDecision', req) as ReturnType<SparkiiApi['contractSaveDecision']>,
+    contractExport: (req) => invoke('contractExport', req) as ReturnType<SparkiiApi['contractExport']>,
     listErrors: () => invoke('listErrors') as Promise<ErrorRecord[]>,
     appendError: (rec) => invoke('appendError', rec) as Promise<ErrorRecord>,
     clearError: (id) => invoke('clearError', id) as Promise<{ ok: boolean }>,
@@ -173,8 +184,11 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     resetInstallId: () => invoke('resetInstallId') as Promise<UpdateActionResult>,
     on: (channel, cb) => {
       const listener = (_e: unknown, payload: unknown) => cb(payload);
-      ipc.on(`sparkii:event:${channel}`, listener);
-      return () => ipc.removeListener(`sparkii:event:${channel}`, listener as any);
+      // 兼容两种调用：短名（'contract-config'，既有约定）与完整频道名（'sparkii:event:contract-config'，
+      // CONTRACT_IPC_CHANNELS.configEvent / CONTRACT_REVIEW_PROGRESS_EVENT）。
+      const fullChannel = channel.startsWith('sparkii:') ? channel : `sparkii:event:${channel}`;
+      ipc.on(fullChannel, listener);
+      return () => ipc.removeListener(fullChannel, listener as any);
     },
   };
 }

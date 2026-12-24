@@ -4,13 +4,24 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { listPiSessions, readPiSessionEntries, connectorWriteProposal, type PiProviderInfo, type SessionSaddle, type ConnectorReadRequest, type ConnectorReadResult, type PiRuntimeRequestContext } from '@sparkii/agent-host';
-import { knowledgeConnector, sparkiiOntoConnector, SparkiiRagClient } from '@sparkii/connectors';
-import { applyThinkingLevel, createBroker, modelTargetKey, resolveModelTarget, resolveSessionModel, resolveThinkingLevel, runWorkflow, selectModel } from './workflow.js';
+import { knowledgeConnector, parseDocument, sparkiiOntoConnector, SparkiiRagClient, type DocumentStructure } from '@sparkii/connectors';
+import { applyThinkingLevel, createBroker, modelTargetKey, resolveModelTarget, resolveSessionModel, resolveThinkingLevel, runWorkflow, selectModel, sendPromptForSession } from './workflow.js';
 import { documentReadAuditSummary, executeDocumentRead } from './document-read.js';
 import { executeOntologyTool, ontologyAuditSummary } from './ontology-tools.js';
 import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
 import { scrubKnowledgeSessionFile } from './knowledge-scrub.js';
 import { platformKnowledgeFailure as mapPlatformKnowledgeFailure } from './platform-session.js';
+import { registerContractReviewIpc, type ContractParseDocumentResult, type ContractReviewRuntime } from './contract-review/contract-ipc.js';
+import { runContractOrchestrator } from './contract-review/orchestrator.js';
+import { retrieveContractKnowledge } from './contract-review/knowledge-retrieve.js';
+import { resolveLawLibrary } from './contract-review/law-library-client.js';
+import { createContractRunRegistry } from './contract-review/run-registry.js';
+import {
+  LOCAL_REVIEW_SCOPE,
+  scanReviewOwners,
+} from './contract-review/review-store.js';
+import { CONTRACT_REVIEW_PROGRESS_EVENT, type ContractReviewRunArgs } from '../../shared/contract-review/runtime-types.js';
+import { ContractExportService, verifyContractExportWorkspaceTarget } from './contract-review/export-service.js';
 import { explainModelCompatibility, findCompatibleModels, type ModelCapability } from '@sparkii/model-router';
 import { sortAgents } from './agent-catalog.js';
 import { resolveExportPath } from './export-path.js';
@@ -175,6 +186,29 @@ async function probeRag(
   return result.ok
     ? { ok: true, datasets: result.datasets ?? [] }
     : { ok: false, error: result.error?.message ?? '连接失败' };
+}
+
+function fallbackContractStructure(text: string): DocumentStructure {
+  const blocks: NonNullable<DocumentStructure['blocks']> = [];
+  let offset = 0;
+  let paragraph = 0;
+  for (const line of text.split('\n')) {
+    const start = offset;
+    const end = start + line.length;
+    if (line.trim().length > 0) {
+      blocks.push({
+        id: `b-${paragraph}`,
+        kind: paragraph === 0 ? 'heading' : 'paragraph',
+        paragraph,
+        charStart: start,
+        charEnd: end,
+        text: line,
+      });
+    }
+    paragraph++;
+    offset = end + 1;
+  }
+  return { parserVersion: 'text-fallback-v1', text, blocks };
 }
 
 function parseSessionInputs(raw: string | null | undefined): { path: string; name?: string; missing?: boolean }[] | undefined {
@@ -937,6 +971,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     security: rt.security,
     subjectUserId: rt.subject?.userId ?? 'agent',
   });
+  const contractExportFence = createWorkspaceFileFence(rt.security);
   // 会话列表的 project.json 标题回退：按工作区去重 + 4 路并发 + mtime 缓存。
   // 内容仍走 fenced 服务（按 sessionId），缓存只按 workspacePath 记结果。
   const resolveProjectTitles = createProjectTitleResolver({
@@ -3042,6 +3077,12 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
    * 唯一命令入口（按钮路径）。工具路径走 `setBidImporter` 注入的同一个实例。
    * `source` 只用于审计/诊断，不改变语义。
    */
+  const importIdentityUnconfirmed = () => {
+    const resolved = rt.platform?.resolveAccount?.();
+    return resolved?.state === 'unconfirmed'
+      ? { ok: false as const, code: 'IDENTITY_UNCONFIRMED' as const, message: '当前账号尚未确认，请联网后重试', retryable: true }
+      : undefined;
+  };
   ipcMain.handle('sparkii:bidImportTender', async (event, request: {
     agentId?: string; targetTenderId?: string; source?: 'renderer' | 'tool'; force?: boolean;
   }) => {
@@ -3049,6 +3090,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     if (!principal || !rt.externalServices) {
       return { ok: false, code: 'PLATFORM_OFFLINE', message: '平台服务不可用。', retryable: true };
     }
+    const identityBlocked = importIdentityUnconfirmed();
+    if (identityBlocked) return identityBlocked;
     return bidImporter.importTender({
       agentId: typeof request?.agentId === 'string' ? request.agentId : BID_IMPORT_AGENT,
       targetTenderId: typeof request?.targetTenderId === 'string' ? request.targetTenderId : '',
@@ -3066,11 +3109,62 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     if (!rt.agents.has(agentId)) {
       return { ok: false, code: 'TARGET_DENIED', message: '目标智能体不可用。', retryable: false } as BidImportResult;
     }
+    const identityBlocked = importIdentityUnconfirmed();
+    if (identityBlocked) return identityBlocked as BidImportResult;
     return bidImporter.importTender({ agentId, targetTenderId, source, owner, serviceId, action });
   });
 
 
+  const contractScopeKeyNow = (): string => (rt.platform.ticket() ? rt.platform.contractUserKey() : LOCAL_REVIEW_SCOPE);
+  const readContractOwnerCustomEntry = (file: string | undefined | null): { scopeKey: string; userKey: string } | null => {
+    if (!file) return null;
+    try {
+      const entries = readPiSessionEntries(file) as unknown[];
+      let data: Record<string, unknown> | null = null;
+      for (const entry of entries) {
+        const rec = entry && typeof entry === 'object' ? entry as Record<string, unknown> : null;
+        if (!rec || rec.customType !== 'contract_owner') continue;
+        const payload = rec.data ?? rec.payload;
+        if (payload && typeof payload === 'object' && !Array.isArray(payload)) data = payload as Record<string, unknown>;
+      }
+      if (!data) return null;
+      const scopeKey = typeof data.scopeKey === 'string' && data.scopeKey
+        ? data.scopeKey
+        : typeof data.userKey === 'string' && data.userKey ? data.userKey : null;
+      const userKey = typeof data.userKey === 'string' && data.userKey ? data.userKey : scopeKey;
+      return scopeKey && userKey ? { scopeKey, userKey } : null;
+    } catch {
+      return null;
+    }
+  };
+  const resolveContractSessionOwner = async (
+    sessionId: string,
+    piFile?: string | null,
+  ): Promise<{ scopeKey: string; userKey: string } | null> => {
+    const owners = await scanReviewOwners(rt.dataDir).catch(() => new Map());
+    const fromMeta = owners.get(sessionId);
+    if (fromMeta) return { scopeKey: fromMeta.scopeKey, userKey: fromMeta.userKey };
+    let file = piFile ?? undefined;
+    if (!file) {
+      try { file = rt.chatSessions.rawPiSessionFile(sessionId); } catch { file = undefined; }
+    }
+    return readContractOwnerCustomEntry(file);
+  };
+  const assertContractSessionVisible = async (sessionId: string, profileId?: string): Promise<void> => {
+    if (profileId !== 'contract-review') return;
+    const scopeKey = contractScopeKeyNow();
+    const owner = await resolveContractSessionOwner(sessionId);
+    if (owner) {
+      if (owner.scopeKey !== scopeKey) throw new Error('无权访问该会话');
+      return;
+    }
+    // 无 owner 的 legacy v1 会话仅在本地/未登录范围显示。
+    if (scopeKey !== 'local') throw new Error('无权访问该会话');
+  };
+
   ipcMain.handle('sparkii:openChatSession', async (event, sessionId: string) => {
+    const preRec = rt.chatSessions.get(sessionId);
+    if (preRec) await assertContractSessionVisible(sessionId, preRec.profileId);
     const open = openSessions.get(sessionId);
     if (open) {
       if (!rt.chatSessions.get(sessionId)) throw new Error('session not found');
@@ -3183,6 +3277,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       archived: boolean;
       sortOrder: number | null;
       empty?: boolean;
+      legacy?: boolean;
     }> = [];
     const seenIds = new Set<string>();
     const seenFiles = new Set<string>();
@@ -3249,13 +3344,44 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     // 这段原来是逐会话串行的 fenced 读：一次准入要走上百次规范路径探测（见
     // chat-session-titles.ts 头注释），8 个会话串起来就是秒级。现在按工作区去重、
     // 4 路并发、并按 project.json 的 mtime 缓存——缓存命中时只剩 stat。
+    // R6：contract-review 会话按 owner（review meta / contract_owner 自定义条目）过滤；
+    // 登录态只显示当前 userKey 的会话；无 owner legacy v1 仅 local 范围可见并标 legacy。
+    const contractScopeKey = contractScopeKeyNow();
+    const ownerMap = await scanReviewOwners(rt.dataDir).catch(() => new Map());
+    const visibleMapped: typeof mapped = [];
+    for (const row of mapped) {
+      if (row.profileId !== 'contract-review') {
+        visibleMapped.push(row);
+        continue;
+      }
+      let owner: { scopeKey: string; userKey: string } | null = ownerMap.get(row.id) ?? null;
+      if (!owner) {
+        let file: string | undefined = row.piFile ?? undefined;
+        if (!file) {
+          try { file = rt.chatSessions.rawPiSessionFile(row.id); } catch { file = undefined; }
+        }
+        owner = readContractOwnerCustomEntry(file);
+      }
+      if (owner) {
+        if (owner.scopeKey === contractScopeKey) visibleMapped.push(row);
+      } else if (contractScopeKey === 'local') {
+        visibleMapped.push({ ...row, legacy: true });
+      }
+    }
+    mapped.length = 0;
+    mapped.push(...visibleMapped);
     await resolveProjectTitles.apply(mapped);
     const filtered = profileId
       ? mapped.filter((m) => m.profileId === profileId || m.profileId === undefined)
       : mapped;
     return filtered.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
   });
-  ipcMain.handle('sparkii:getChatSession', (_e, sessionId: string) => rt.chatSessions.get(sessionId) ?? null);
+  ipcMain.handle('sparkii:getChatSession', async (_e, sessionId: string) => {
+    const rec = rt.chatSessions.get(sessionId);
+    if (!rec) return null;
+    await assertContractSessionVisible(sessionId, rec.profileId);
+    return rec;
+  });
 
   /**
    * P9 — create an EMPTY session bound to a workspace, WITHOUT dispatching any
@@ -3320,6 +3446,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       if (!principal || !rt.externalServices || !target || typeof target !== 'object'
         || typeof target.service !== 'string' || typeof target.targetTenderId !== 'string'
         || (target.action !== undefined && typeof target.action !== 'string')) return unavailable();
+      const identityBlocked = importIdentityUnconfirmed();
+      if (identityBlocked) return { ok: false, error: identityBlocked };
       const imported = await bidImporter.importTender({
         agentId,
         targetTenderId: target.targetTenderId,
@@ -3364,6 +3492,11 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     if (typeof agentId !== 'string' || typeof sessionId !== 'string' || !sessionId || !rt.agents.has(agentId)) return unavailable();
     const record = rt.chatSessions.get(sessionId) as { profileId?: string } | null;
     if (!record || record.profileId !== agentId) return unavailable();
+    try {
+      await assertContractSessionVisible(sessionId, record.profileId);
+    } catch {
+      return { ok: false as const, error: { code: 'FORBIDDEN', message: '无权访问该会话' } };
+    }
     notifyContextOpened(agentId, sessionId);
     return { ok: true };
   });
@@ -3702,7 +3835,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     { allowDegradedKnowledge: true }, input,
   );
 
-  ipcMain.handle('sparkii:abortChat', async (_e, sessionId: string) => {
+  const abortChatSession = async (sessionId: string) => {
     let capturedOpen = openSessions.get(sessionId);
     if (capturedOpen) {
       try { assertOpenBinding(sessionId, capturedOpen); } catch { capturedOpen = undefined; }
@@ -3740,7 +3873,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       completePromptTurnForBinding(sessionId, capturedClient, capturedLease, admission);
     }
     return { ok: true, cleared };
-  });
+  };
+  ipcMain.handle('sparkii:abortChat', async (_e, sessionId: string) => abortChatSession(sessionId));
 
   ipcMain.handle('sparkii:getChatState', async (_e, sessionId: string) => {
     const open = openSessions.get(sessionId);
@@ -4571,7 +4705,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
    * 文档预览解析（`sparkii:parseDocumentPreview` 与导入命令共用）：导入时把附件
    * 解析出的正文写成 `.md`，所以主进程需要一个可直接调用的版本，不必绕 IPC。
    */
-  async function parseDocumentPreviewFor(path: string, sessionId?: string | null) {
+  async function parseDocumentPreviewFor(path: string, sessionId?: string | null, includeStructure = false) {
     const rec = sessionId ? rt.chatSessions.get(sessionId) : null;
     const access = {
       inputs: parseSessionInputs(rec?.inputs),
@@ -4580,7 +4714,10 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const granted = await readGrantedDocumentBytes(String(path ?? ''), access);
     if ('error' in granted) return granted;
     const result = await executeDocumentRead(
-      { documents: [String(path ?? '')] },
+      {
+        documents: [String(path ?? '')],
+        ...(includeStructure ? { includeStructure: true } : {}),
+      },
       {
         profileId: rec?.profileId ?? 'system',
         sessionId: sessionId ?? '',
@@ -4605,17 +4742,26 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       }
       return { ok: false as const, error: message, code };
     }
-    const data = result.data as { text?: string; engine?: string; meta?: Record<string, unknown> };
+    const data = result.data as {
+      text?: string;
+      engine?: string;
+      meta?: Record<string, unknown>;
+      structure?: DocumentStructure;
+    };
     // parseDocumentPreview 只用于导入/预览，永不携带页图 images。
     return {
       ok: true as const,
       text: typeof data?.text === 'string' ? data.text : '',
       engine: typeof data?.engine === 'string' ? data.engine : undefined,
       meta: data?.meta ?? {},
+      ...(includeStructure && data?.structure ? { structure: data.structure } : {}),
     };
   }
-  ipcMain.handle('sparkii:parseDocumentPreview', (_e, path: string, sessionId?: string | null) =>
-    parseDocumentPreviewFor(path, sessionId));
+  ipcMain.handle(
+    'sparkii:parseDocumentPreview',
+    (_e, path: string, sessionId?: string | null, includeStructure?: boolean) =>
+      parseDocumentPreviewFor(path, sessionId, includeStructure === true),
+  );
   ipcMain.handle('sparkii:listTrustedDirs', () => rt.security?.trustedDirs.list() ?? []);
   ipcMain.handle('sparkii:addTrustedDir', async (_e, rawPath: string) => {
     if (!rt.security) return { ok: false, error: { code: 'UNAVAILABLE', message: '平台安全层不可用' } };
@@ -4728,6 +4874,33 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         } else {
           await rt.audit.append({ actor: rt.subject.userId, action: 'execution.blocked', resource: out.toolName });
           out.execution = { ok: false, error: 'export path canceled' };
+        }
+      }
+      if (
+        !executionBlocked
+        && out.toolName === 'report.export'
+        && out.payload
+        && typeof out.payload === 'object'
+        && (out.payload as Record<string, unknown>).contractReview
+      ) {
+        const currentSession = rt.chatSessions.get(out.sessionId);
+        const targetCheck = await verifyContractExportWorkspaceTarget({
+          payload: out.payload,
+          currentWorkspacePath: currentSession?.workspacePath,
+          fence: contractExportFence,
+        });
+        if (!targetCheck.ok) {
+          executionBlocked = true;
+          out = { ...out, execution: { ok: false, error: targetCheck.message } };
+          await rt.audit.append({
+            actor: rt.subject.userId,
+            action: 'execution.blocked',
+            resource: out.toolName,
+            sessionId: out.sessionId,
+            decision: 'denied',
+            payloadSummary: targetCheck.code,
+            payloadHash: out.payloadHash,
+          });
         }
       }
       if (!executionBlocked && out.execution?.error !== 'export path canceled') {
@@ -5271,6 +5444,10 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   rt.platform.subscribe((status) => {
     getWindow()?.webContents.send('sparkii:event:platform-status', status);
   });
+  rt.radarLifecycle?.onCacheChanged((event) => {
+    const win = getWindow();
+    if (win && !win.isDestroyed()) win.webContents.send('sparkii:event:radar-cache-changed', event);
+  });
   ipcMain.handle('sparkii:platformStatus', () => rt.platform.status());
   ipcMain.handle('sparkii:platformLogin', async (_e, input: unknown) => {
     const rec = (input ?? {}) as { baseUrl?: unknown; email?: unknown; password?: unknown; remember?: unknown };
@@ -5296,6 +5473,294 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     return { kind: probe.kind };
   });
   ipcMain.handle('sparkii:platformRefreshKnowledge', () => rt.platform.refreshKnowledge());
+  if (rt.contractConfig) {
+    const contractConfigService = rt.contractConfig;
+    const contractRunRegistry = createContractRunRegistry();
+    const contractDocumentAccessError = (code: 'missing' | 'unsupported' | 'too_large' | 'denied'): string => (
+      code === 'missing' ? '文件不存在或路径已失效，请确认合同文件后重试'
+        : code === 'unsupported' ? '暂不支持读取该文件类型'
+          : code === 'too_large' ? '合同文件过大，无法读取'
+            : '没有权限读取该合同文档'
+    );
+    const contractReviewRuntime: ContractReviewRuntime = {
+      getSession(sessionId: string) {
+        const rec = rt.chatSessions.get(sessionId);
+        return rec ? { id: rec.id, profileId: rec.profileId, workspacePath: rec.workspacePath } : null;
+      },
+      currentUserKey() {
+        // 与 W1 configService.currentIdentity() 的 userKey 保持同源（离线/无票时同样取
+        // contractAccount origin+用户标识；无任何身份时为 local unknown hash）。
+        return rt.platform.contractUserKey();
+      },
+      scopeKey() {
+        return contractScopeKeyNow();
+      },
+      async assertDocumentAccess(sessionId: string, documentPath: string) {
+        const rec = rt.chatSessions.get(sessionId);
+        const granted = await readGrantedDocumentBytes(String(documentPath ?? ''), {
+          inputs: parseSessionInputs(rec?.inputs),
+          workspacePath: rec?.workspacePath ?? null,
+        });
+        if ('error' in granted) return { ok: false as const, error: contractDocumentAccessError(granted.error) };
+        return { ok: true as const, path: String(documentPath) };
+      },
+      async parseDocument(sessionId: string, documentPath: string): Promise<ContractParseDocumentResult> {
+        const rec = rt.chatSessions.get(sessionId);
+        const granted = await readGrantedDocumentBytes(String(documentPath ?? ''), {
+          inputs: parseSessionInputs(rec?.inputs),
+          workspacePath: rec?.workspacePath ?? null,
+        });
+        if ('error' in granted) return { ok: false, error: contractDocumentAccessError(granted.error) };
+        const result = await executeDocumentRead(
+          { documents: [String(documentPath)], includeStructure: true },
+          {
+            profileId: rec?.profileId ?? 'contract-review',
+            sessionId,
+            actor: rt.subject.userId,
+            agentDisplayName: '合同审核',
+            supportsVision: false,
+          },
+        );
+        if (!result.ok) return { ok: false, error: result.error?.message ?? '合同文档解析失败' };
+        const data = result.data as {
+          text?: string;
+          meta?: { fileName?: string; pageCount?: number };
+          structure?: DocumentStructure;
+        };
+        const structure = data?.structure ?? fallbackContractStructure(data?.text ?? '');
+        const fileName = data?.meta?.fileName ?? basename(String(documentPath ?? '')) ?? 'contract';
+        const lower = fileName.toLowerCase();
+        const kind: 'pdf' | 'docx' | 'txt' = lower.endsWith('.pdf') ? 'pdf' : lower.endsWith('.docx') ? 'docx' : 'txt';
+        return {
+          ok: true,
+          structure,
+          fileName,
+          kind,
+          ...(typeof data?.meta?.pageCount === 'number' ? { pageCount: data.meta.pageCount } : {}),
+          parserVersion: structure.parserVersion ?? 'unknown',
+        };
+      },
+      async runReview(args: ContractReviewRunArgs) {
+        const rec = rt.chatSessions.get(args.sessionId);
+        if (!rec) throw new Error('会话不存在');
+        cancelIdleRelease(args.sessionId);
+        const { open } = await openOrCreateSession(args.sessionId, {});
+        const assertBinding = (): void => assertOpenBinding(args.sessionId, open);
+        assertBinding();
+        ensureProcessPipe(open.slot);
+        bindProposalRequests(open.slot, args.sessionId, open.profileId);
+        bindRuntimeActions(open.slot, args.sessionId);
+        bindConnectorRead(open.slot, open.profileId);
+        const lease = open.lease;
+        const startedTask = await startSessionTask(args.sessionId, open.profileId, true, assertBinding);
+        const admission = startedTask.admission;
+        const cleanup = async (): Promise<void> => {
+          try {
+            if (admission && rt.security?.taskLifecycle.currentAdmission?.(args.sessionId) === admission) {
+              await rt.security?.taskLifecycle.end(args.sessionId, 'session-ended', admission);
+            }
+          } catch { /* ignore */ }
+          try {
+            if (openSessions.get(args.sessionId) === open) openSessions.delete(args.sessionId);
+            if (rt.pool.getBinding(args.sessionId)?.lease === lease) {
+              await rt.pool.release(args.sessionId, lease);
+            }
+          } catch { /* ignore */ }
+        };
+        try {
+          const deps = {
+            dataDir: rt.dataDir,
+            readDocument: async (documentPath: string, sid: string) => {
+              const parsed = await contractReviewRuntime.parseDocument(sid, documentPath);
+              if (!parsed.ok) throw new Error(parsed.error);
+              return {
+                structure: parsed.structure,
+                fileName: parsed.fileName,
+                kind: parsed.kind,
+                ...(parsed.pageCount !== undefined ? { pageCount: parsed.pageCount } : {}),
+                parserVersion: parsed.parserVersion,
+              };
+            },
+            sendPrompt: (text: string, task: 'extract') => sendPromptForSession(
+              rt, text, task, args.sessionId, assertBinding, () => {}, admission,
+            ),
+            law: async ({ pointer, userKey }: { pointer: { id: string; version: string; checksum: string }; userKey: string }) => {
+              const connection = rt.platform.knowledgeConnection();
+              const result = await resolveLawLibrary(pointer, {
+                baseUrl: connection?.baseUrl ?? '',
+                token: connection?.credential ?? '',
+                userKey,
+                dataDir: rt.dataDir,
+                maxAttempts: 1,
+                timeoutMs: 5000,
+                onAuthFailure: (reason) => {
+                  void rt.platform.handleAuthFailure(reason === 'revoked' ? 'revoked' : 'expired');
+                },
+              });
+              return {
+                snapshot: result.snapshot,
+                status: result.status,
+                citationAllowed: result.citationAllowed,
+                versionAligned: result.versionAligned,
+              };
+            },
+            knowledge: (input: Parameters<NonNullable<Parameters<typeof runContractOrchestrator>[1]['knowledge']>>[0]) => retrieveContractKnowledge({
+              knowledge: input.knowledge,
+              groups: input.groups,
+              contractText: input.contractText,
+              clauses: input.clauses,
+              contractType: input.contractType,
+              platform: {
+                managedByPlatform: () => rt.platform.managedByPlatform(),
+                knowledgeConnection: () => rt.platform.knowledgeConnection(),
+                ticket: () => rt.platform.ticket(),
+              },
+              ...(rt.appVersion ? { clientVersion: rt.appVersion } : {}),
+            }),
+            now: () => new Date().toISOString(),
+            emitProgress: (progress: unknown) => {
+              getWindow()?.webContents.send(CONTRACT_REVIEW_PROGRESS_EVENT, {
+                reviewId: args.reviewId,
+                sessionId: args.sessionId,
+                progress,
+              });
+            },
+            appendSessionEntry: async (customType: string, data: Record<string, unknown>) => {
+              assertBinding();
+              const resp = await open.slot.client.send({ type: 'append_workflow_entry', customType, data });
+              assertBinding();
+              if (!resp?.success) throw new Error(resp?.error ?? 'append_workflow_entry failed');
+            },
+            assertOwned: () => {
+              assertBinding();
+              if (admission && rt.security?.taskLifecycle.currentAdmission?.(args.sessionId) !== admission) {
+                throw new Error(`session ${args.sessionId} admission is no longer current`);
+              }
+            },
+            isCancelled: () => args.isCancelled?.() === true,
+            logger: (level: 'info' | 'warn' | 'error', msg: string, ctxObj?: Record<string, unknown>) => {
+              void logger.log({ level, msg, ctx: ctxObj });
+            },
+          };
+          await runContractOrchestrator({
+            reviewId: args.reviewId,
+            sessionId: args.sessionId,
+            userKey: args.userKey,
+            documentPath: args.documentPath,
+            input: args.input,
+            snapshot: args.snapshot,
+            resume: args.resume === true,
+            ...(args.scopeKey ? { scopeKey: args.scopeKey } : {}),
+            runId: args.runId,
+          }, deps);
+        } finally {
+          await cleanup();
+        }
+      },
+      async appendSessionEntry(sessionId: string, customType: string, data: Record<string, unknown>) {
+        const open = await ensureOpenSession(sessionId);
+        assertOpenBinding(sessionId, open);
+        const resp = await open.slot.client.send({ type: 'append_workflow_entry', customType, data });
+        if (!resp?.success) throw new Error(resp?.error ?? 'append_workflow_entry failed');
+      },
+      async cancelSession(sessionId: string) {
+        try {
+          await abortChatSession(sessionId);
+        } catch {
+          try {
+            const binding = rt.pool.getBinding(sessionId);
+            if (binding) await binding.client.send({ type: 'abort' });
+          } catch { /* best-effort */ }
+        }
+      },
+      async readSessionCustomEntry(sessionId: string, customType: string) {
+        try {
+          let file: string | undefined;
+          try { file = rt.chatSessions.rawPiSessionFile(sessionId); } catch { file = undefined; }
+          if (!file) {
+            const found = (await listPiSessions(join(rt.piAgentDir, 'sessions'))).find((s) => s.id === sessionId);
+            file = found?.path;
+          }
+          if (!file) return null;
+          const entries = readPiSessionEntries(file) as unknown[];
+          let data: Record<string, unknown> | null = null;
+          for (const entry of entries) {
+            const rec = entry && typeof entry === 'object' ? entry as Record<string, unknown> : null;
+            if (!rec || rec.customType !== customType) continue;
+            const payload = rec.data ?? rec.payload;
+            if (payload && typeof payload === 'object' && !Array.isArray(payload)) data = payload as Record<string, unknown>;
+          }
+          return data;
+        } catch {
+          return null;
+        }
+      },
+    };
+    const contractExportService = new ContractExportService({
+      dataDir: rt.dataDir,
+      resolveUserKey: () => rt.contractConfig!.getState().userKey,
+      readSession: (sessionId) => {
+        const rec = rt.chatSessions.get(sessionId);
+        return rec ? { id: rec.id, profileId: rec.profileId, workspacePath: rec.workspacePath } : undefined;
+      },
+      fence: contractExportFence,
+      loadStructure: async (meta) => {
+        const documentPath = typeof meta?.document?.path === 'string' ? meta.document.path : '';
+        if (!documentPath) return null;
+        const parsed = await parseDocument(documentPath, { includeStructure: true });
+        return parsed.structure ?? null;
+      },
+      propose: async (input) => {
+        const rec = rt.chatSessions.get(input.sessionId);
+        if (!rec) return { approved: false, status: 'denied', proposalId: input.request.requestId };
+        let started: { grant?: TaskGrant; admission?: TaskAdmissionToken } = {};
+        try {
+          started = await startSessionTask(input.sessionId, rec.profileId, true);
+        } catch {
+          return { approved: false, status: 'denied', proposalId: input.request.requestId };
+        }
+        try {
+          const decision = await broker.route(input.request, {
+            sessionId: input.sessionId,
+            profileId: rec.profileId,
+            taskId: started.grant?.taskId,
+            admission: started.admission,
+          });
+          return decision;
+        } finally {
+          if (started.grant) {
+            await rt.security?.taskLifecycle.revokeTask(started.grant.taskId, 'runtime-released', started.admission);
+          }
+        }
+      },
+      recordSessionEntry: async (sessionId, customType, data) => {
+        try {
+          const open = openSessions.get(sessionId);
+          const client = open?.slot.client ?? rt.pool.get(sessionId);
+          if (!client?.send) return;
+          await client.send({ type: 'append_workflow_entry', customType, data });
+        } catch {
+          // best-effort session entry; export-log.json already records the attempt.
+        }
+      },
+    });
+    registerContractReviewIpc({
+      configService: contractConfigService,
+      platform: rt.platform,
+      dataDir: rt.dataDir,
+      reviewRuntime: contractReviewRuntime,
+      contractRunRegistry,
+      getWindow: () => {
+        const win = getWindow();
+        return win ? {
+          webContents: {
+            send: (channel: string, payload: unknown) => win.webContents.send(channel, payload),
+          },
+        } : null;
+      },
+      exportService: contractExportService,
+    });
+  }
   ipcMain.handle('sparkii:listErrors', () => rt.errors.list());
   ipcMain.handle('sparkii:appendError', (_e, rec: { id: string; message: string; source: string; createdAt: number }) => rt.errors.append(rec));
   ipcMain.handle('sparkii:clearError', (_e, id: string) => { rt.errors.clearOne(id); return { ok: true }; });

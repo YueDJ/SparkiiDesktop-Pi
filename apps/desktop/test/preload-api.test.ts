@@ -23,6 +23,8 @@ describe('sparkii api shape', () => {
       'getRuntimePool', 'getDocumentParse', 'stopDocumentParse', 'releaseDocumentParse', 'cancelDocumentParseLoad', 'saveDocumentParseSettings', 'listDocumentParseModules', 'retryDocumentParse', 'importDocumentParseModule', 'downloadDocumentParseModule', 'cancelQueuedSession', 'releaseSessionSlot',
       'getPathForFile',
       'platformStatus', 'platformLogin', 'platformLogout', 'platformRetry', 'platformDismiss', 'platformProbe', 'platformRefreshKnowledge',
+      'contractConfigState', 'contractConfigRefresh', 'contractConfigUpdateNow', 'openPlatformContractSettings',
+      'contractPreflight', 'contractStartReview', 'contractCancelReview', 'contractGetReview', 'contractListReviews', 'contractSaveDecision', 'contractExport',
       'windowMinimize', 'windowToggleMaximize', 'windowClose', 'windowIsMaximized',
       'getAppVersion', 'getUpdateState', 'checkForUpdate', 'downloadUpdate', 'cancelDownload', 'installUpdate', 'clearDownloaded', 'deferUpdate', 'skipUpdate', 'getUpdateSettings', 'saveUpdateSettings', 'resetInstallId',
     ];
@@ -50,12 +52,20 @@ describe('sparkii api shape', () => {
     void api.listAgentSkills('writer');
     void api.relocateWorkspace('s1', 'C:/new-ws');
     void api.workspaceWriteBytes({ sessionId: 's1', path: 'input/a.pdf', bytesBase64: 'AA==' });
+    void api.contractConfigState();
+    void api.contractConfigRefresh({ forceAcl: true });
+    void api.contractConfigUpdateNow();
+    void api.openPlatformContractSettings();
     expect(calls).toEqual([
       'sparkii:listChatSessions', 'sparkii:getModelOptions',
       'sparkii:setChatThinkingLevel', 'sparkii:listThinkingLevels', 'sparkii:listAgents', 'sparkii:createSession', 'sparkii:promptSession', 'sparkii:isolateSession',
       'sparkii:listAgentSkills',
       'sparkii:relocateWorkspace',
       'sparkii:workspaceWriteBytes',
+      'sparkii:contractConfigState',
+      'sparkii:contractConfigRefresh',
+      'sparkii:contractConfigUpdateNow',
+      'sparkii:openPlatformContractSettings',
     ]);
   });
 });

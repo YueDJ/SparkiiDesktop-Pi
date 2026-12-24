@@ -136,6 +136,13 @@ const KNOWN: Record<string, Copy> = {
   QUOTA_EXCEEDED: RETRY('额度已用完，请找管理员开通后再试。'),
   INTERNAL_ERROR: RETRY('服务出了点问题，可以直接重试。'),
   SOURCE_UNAVAILABLE: RETRY('数据源暂时不可用，稍后重试即可。'),
+  // 账号身份尚未确认（有票但无匹配 userId）：拒绝导入并给出约定文案，不当成平台拒绝。
+  IDENTITY_UNCONFIRMED: {
+    family: 'F2', channel: 'card',
+    message: '当前账号尚未确认，请联网后重试。',
+    detail: '当前账号尚未确认，请联网后重试',
+    retryable: true,
+  },
   // 「等一下」不是失败：它什么都不用做，也不该被当成一次导入失败记账。
   ALREADY_IMPORTING: { family: 'F2', channel: 'toast', message: '这条商机正在导入中，请稍候。', detail: '', retryable: false },
 };

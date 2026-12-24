@@ -147,7 +147,19 @@ export function tenderRadarRemoteExecutor(rt: Runtime): NonNullable<ExternalServ
       return value?.privacy?.privateModelAllowed === true || value?.privacy?.personalContextAllowed === true;
     } catch { return true; }
   };
+  const WRITE_TOOLS = new Set(['tender.generate_analysis', 'tender.status', 'tender.claim', 'tender.feedback']);
   return async ({ toolName, args, owner, targetTenderId, target, request }) => {
+    if (WRITE_TOOLS.has(toolName)) {
+      const platform = (rt as unknown as { platform?: { resolveAccount?: () => import('./tender-radar-account.js').RadarAccountResolution } }).platform;
+      const resolved = platform && typeof platform.resolveAccount === 'function' ? platform.resolveAccount() : undefined;
+      if (resolved?.state === 'unconfirmed') {
+        return failure('IDENTITY_UNCONFIRMED', '当前账号尚未确认，请联网后重试');
+      }
+      if (rt.radarCapabilities && resolved?.state === 'confirmed') {
+        const snapshot = rt.radarCapabilities.snapshot(resolved.accountKey);
+        if (!snapshot.confirmed) return failure('CAPABILITY_UNKNOWN', '正在确认平台能力，请稍后重试');
+      }
+    }
     if (toolName === 'tender.search') {
       const privateContext = await privateContextEnabled(owner);
       const privateFields = ['q', 'category', 'region', 'cursor'].filter((key) => typeof args[key] === 'string');
@@ -305,7 +317,8 @@ export function tenderRadarRendererAction(): NonNullable<ExternalServiceDefiniti
       if (json.force === true) json = { ...json, reason: 'regenerate' };
       else if (json.reason !== undefined) return fail('INVALID_ARGS', 'invalid analysis reason');
     } else if (action === 'tender.status') {
-      if (request.method !== 'POST' || targetMatch?.[2] !== 'status' || !json || !exactKeys(json, ['status']) || !['new', 'following', 'won', 'lost', 'paused'].includes(String(json.status))) return fail('INVALID_ARGS', 'invalid status request');
+      if (request.method !== 'POST' || targetMatch?.[2] !== 'status' || !json || !exactKeys(json, ['status', 'note']) || !['new', 'following', 'won', 'lost', 'paused'].includes(String(json.status))) return fail('INVALID_ARGS', 'invalid status request');
+      if (json.note !== undefined && (typeof json.note !== 'string' || [...json.note].length > 4000)) return fail('INVALID_ARGS', 'invalid status note');
     } else if (action === 'analysis.feedback') {
       if (request.method !== 'POST' || analysisMatch?.[2] !== 'feedback' || !json || !exactKeys(json, ['verdict', 'reason']) || !['worthwhile', 'not_worthwhile'].includes(String(json.verdict))) return fail('INVALID_ARGS', 'invalid feedback request');
       json = { verdict: json.verdict, reason: json.verdict === 'worthwhile' ? '值得' : '不值得' };
@@ -318,9 +331,10 @@ export function tenderRadarRendererAction(): NonNullable<ExternalServiceDefiniti
       if (request.method !== 'POST' || request.path !== '/v1/uploads' || !(request.bytes instanceof Uint8Array) || request.bytes.length > 6 * 1024 * 1024 || request.json !== undefined) return fail('INVALID_ARGS', 'invalid attachment upload');
       const contentType = request.headers?.['Content-Type'] ?? request.headers?.['content-type'];
       if (!contentType || !/^[\w.+-]+\/[\w.+-]+$/.test(contentType)) return fail('INVALID_ARGS', 'invalid attachment headers');
+      const ifMatch = Object.entries(request.headers ?? {}).find(([key]) => key.toLowerCase() === 'if-match');
       request = {
         ...request,
-        headers: { 'Content-Type': contentType },
+        headers: { ...(ifMatch ? { [ifMatch[0]]: ifMatch[1] } : {}), 'Content-Type': contentType },
         multipart: { field: 'file', filename: `${randomUUID()}.bin`, contentType },
       };
     } else if (action === 'opportunity.share') {
@@ -482,8 +496,16 @@ export function registerTenderRadarExternalService(hub: ExternalServiceHub, rt: 
       return { userId: rt.subject.userId, roles: [] };
     }
   };
-  const snapshots = new TenderRadarViewSnapshots();
-  const localExecutor = rt.agentData && rt.agentDataSessions ? createTenderRadarLocalExecutor(rt.agentData, rt.agentDataSessions, snapshots) : undefined;
+  const snapshots = rt.radarSnapshots ?? (rt.radarSnapshots = new TenderRadarViewSnapshots());
+  const resolveAccount = () => {
+    const platform = (rt as unknown as { platform?: { resolveAccount?: () => import('./tender-radar-account.js').RadarAccountResolution } }).platform;
+    return platform && typeof platform.resolveAccount === 'function'
+      ? platform.resolveAccount()
+      : { state: 'local' as const, accountKey: 'local' as const };
+  };
+  const localExecutor = rt.agentData && rt.agentDataSessions
+    ? createTenderRadarLocalExecutor(rt.agentData, rt.agentDataSessions, snapshots, { resolveAccount })
+    : undefined;
   const mock = createTenderRadarMockTransport();
   hub.register({
     id: TENDER_RADAR_SERVICE,

@@ -1,0 +1,41 @@
+{
+  "fixtureVersion": 1,
+  "name": "config-502-non-json",
+  "description": "HTTP 502 非 JSON（网关 HTML）：按网络失败处理：保留登录+缓存(stale)，常驻可重试错误条，自动退避 2s/10s/30s 最多3次+手动；不调 handleAuthFailure/不清票/不清缓存",
+  "source": "config-contract-v1.md §4.3 步骤 3 / §4.4 表；spec §3.1.5 第 10/10b 行",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/client/contract-review/config",
+    "headers": {
+      "Authorization": "Bearer spk_fixture"
+    }
+  },
+  "response": {
+    "status": 502,
+    "headers": {
+      "content-type": "text/html; charset=utf-8",
+      "x-request-id": "req-fixture-004"
+    },
+    "body": "<html><body><h1>502 Bad Gateway</h1></body></html>"
+  },
+  "expect": {
+    "classify": "network-failure",
+    "phase": "stale",
+    "source": "cache",
+    "activeConfigVersion": 3,
+    "lastErrorKind": "network",
+    "retryable": true,
+    "autoRetry": {
+      "delaysMs": [
+        2000,
+        10000,
+        30000
+      ],
+      "max": 3
+    },
+    "authFailureCalled": false,
+    "clearTicket": false,
+    "clearCache": false,
+    "cacheWrite": false
+  }
+}

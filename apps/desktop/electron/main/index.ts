@@ -303,6 +303,9 @@ app.whenReady().then(async () => {
   await rt.platform.init().catch((e) => {
     void logger.log({ level: 'error', msg: 'platform init failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
   });
+  await rt.contractConfig?.init().catch((e) => {
+    void logger.log({ level: 'error', msg: 'contract config init failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
+  });
   // Plaintext "open in place" copies live in temp for at most the session; sweep on quit.
   app.on('before-quit', () => {
     void sweepAttachmentTemp(join(app.getPath('temp'), 'sparkii-attachments'), 0).catch(() => undefined);

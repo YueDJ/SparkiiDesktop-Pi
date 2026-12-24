@@ -1,0 +1,401 @@
+{
+  "schemaVersion": 1,
+  "source": "apps/desktop/shared/contract-review/law/library.json",
+  "contract": "SparkiiRAG docs/design/contract-review/config-contract-v1.md @ e7829b79 §8.1",
+  "algorithm": {
+    "entry": "sha256Hex(UTF-8(entry_id + \"\\n\" + law_name + \"\\n\" + article_no + \"\\n\" + text))",
+    "manifest": "sha256Hex(JSON.stringify(entries)) where entries keep file order, object key order = entry_id, law_name, article_no, text, checksum; UTF-8; no extra whitespace; Go json.Marshal with SetEscapeHTML(false) equivalent",
+    "note": "entry_count is derived (entries.length) and is not part of either checksum"
+  },
+  "id": "prc-contract-law",
+  "version": "2026.12",
+  "updated_at": "2026-12-24T18:10:00+08:00",
+  "checksum": "3bc337147ae64da9402e1bc586b6bd34a5e4113b1208f71755c3bea2bb8fe90f",
+  "entry_count": 96,
+  "entries": [
+    {
+      "entry_id": "pipl-39",
+      "checksum": "4b1d8a0e30d81dfbec2a267d69ce1862786ce50cdaa22f24352b7e06f6267fbc"
+    },
+    {
+      "entry_id": "pipl-51",
+      "checksum": "f64f2084554b942688c44b2ca170d0d02adca5cf79effeee16a25db86d1c7fa4"
+    },
+    {
+      "entry_id": "pipl-55",
+      "checksum": "015012f97a62ed2247b17fa0cc0d30376bcfb1ae98e6627a8aa46f5316a21248"
+    },
+    {
+      "entry_id": "pipl-17",
+      "checksum": "568701010c9fc4379bcabbb60e379f36a3010dcdb36a30f542677952ab34044f"
+    },
+    {
+      "entry_id": "company-23",
+      "checksum": "ba654bfdc14e20dcaf2600b5964147fd7182cad37bb5041d885c0faa0672b83f"
+    },
+    {
+      "entry_id": "company-11",
+      "checksum": "a8dfd901c382bb1e1d54f3a327cb5d5f1cb345628dc7340a66539963dc320805"
+    },
+    {
+      "entry_id": "company-15",
+      "checksum": "a8aa96458a78bea55f132b90b1f7b0c3ffeb4252615955b2f58fd00a26940c85"
+    },
+    {
+      "entry_id": "bidding-3",
+      "checksum": "50a82aec97377d2bb2637e86a6c1a50e9c9d197e1d505756f304e7cc2a842f25"
+    },
+    {
+      "entry_id": "bidding-48",
+      "checksum": "0facb28c4b76e17b53fcaea85b4368dc7ed036a97e589000c04ebcef4cb93246"
+    },
+    {
+      "entry_id": "bidding-46",
+      "checksum": "2b6d84be0e061a2c40c2cd07e764bb5f4e026a251ff15bcb5bd852f9d9491ef7"
+    },
+    {
+      "entry_id": "cpl-35",
+      "checksum": "e689e16bc4c608f93bebcec1be77516de19944294c5ad882984e9880cfe258c8"
+    },
+    {
+      "entry_id": "cpl-24",
+      "checksum": "6eec311c819e00db841f7de63bfd514d4f99afe0759af8dcc1341961f9fa6fb9"
+    },
+    {
+      "entry_id": "civil-171",
+      "checksum": "69a748fc2ac561e85316988ebd822feabfe864feb75c491a1d7457fda6e671bc"
+    },
+    {
+      "entry_id": "civil-172",
+      "checksum": "3d300ad59837fd3951c4b2b626f9cacbed32a1e5c8791505010e0255acec1451"
+    },
+    {
+      "entry_id": "civil-153",
+      "checksum": "85c4039ed64186e59aa87e93d4efadb2e2eee1b02a3058d0bae3bbda988b1446"
+    },
+    {
+      "entry_id": "civil-143",
+      "checksum": "46772dfb7c667e24286db1dc66d8849a840338b3559aa493605798a4036b9d57"
+    },
+    {
+      "entry_id": "civil-791",
+      "checksum": "d8daeb9b5b858dbc1139b5650ece42a406abe2a15ad6690138abf4d3d5cbaf21"
+    },
+    {
+      "entry_id": "civil-793",
+      "checksum": "70180bf93f5fe4162e0de46b7fd1079f32b32fcd5aee089fcc589a0c40343092"
+    },
+    {
+      "entry_id": "civil-799",
+      "checksum": "4f37c9aab2f6acb8e30789d3ba69de3cb950b923da1c11b41e9a260368a9382c"
+    },
+    {
+      "entry_id": "civil-789",
+      "checksum": "1bfbb4fee659302021b2db81552324d055b638474225e052140a5e1e6599d592"
+    },
+    {
+      "entry_id": "civil-788",
+      "checksum": "fd0ade9703338856f3a27cac78ac322c6be81897fd54289f0bc07bfcae310845"
+    },
+    {
+      "entry_id": "civil-511",
+      "checksum": "d7b2bb66bb23375da587c604cab140ece40e831c4a69faf590fd7f4788c65dbe"
+    },
+    {
+      "entry_id": "civil-510",
+      "checksum": "c4e9a216e4188ea976043f9ca6df0374bf188325f02ed336f419207525676a47"
+    },
+    {
+      "entry_id": "civil-577",
+      "checksum": "1e47557b0530df7da4578225779b07eb371d7524b6c7743f3f7aa6d2904577e5"
+    },
+    {
+      "entry_id": "civil-579",
+      "checksum": "264043e5dbfd9f99424f3017fe51a1bf7d94932db43b1cd7d1e0441d8b8e1c56"
+    },
+    {
+      "entry_id": "civil-578",
+      "checksum": "5f8033bd7cf1ec166affafe8f6d47c2b7653b7415a7fbc6e13c0eaeba0474113"
+    },
+    {
+      "entry_id": "civil-533",
+      "checksum": "f32e8db10ee317fbac5c0b1b33e699711b39fec78e132e4c8cd34573aae81caa"
+    },
+    {
+      "entry_id": "civil-591",
+      "checksum": "c89ed4d5c1f686906b4e009e51e8bf9649a0ddf82f43c1132e6c45da89004dd1"
+    },
+    {
+      "entry_id": "civil-597",
+      "checksum": "ed11258f336118d86c7210e979bccd0d0aa79e7f7aebe836392fc09cefd2110c"
+    },
+    {
+      "entry_id": "civil-593",
+      "checksum": "e3fce00b902902d109b9d647318762fa319271537f086cbefb91b53da776c82f"
+    },
+    {
+      "entry_id": "civil-592",
+      "checksum": "91f0b7b9ce161bedf9423ebc3ff152ce7451ee2381d349ce756c7ce2dabc8769"
+    },
+    {
+      "entry_id": "civil-595",
+      "checksum": "be242e2b2a95574199aa12d8306c6b3d4391bd25c3da02e0da4dff638f774986"
+    },
+    {
+      "entry_id": "civil-590",
+      "checksum": "e66808840fa1a7be81747ab1bc6fde501c83cf4cffff6691447617fcc6dddc89"
+    },
+    {
+      "entry_id": "civil-587",
+      "checksum": "2e76f0ad0102cba2f11670c47d78a98f10c98ace0316bb3bab4df321cc1996a0"
+    },
+    {
+      "entry_id": "civil-583",
+      "checksum": "9a55907c2abecb1970a3bbc69a22a96d66f80bf523b80496cebe6197bc0c2614"
+    },
+    {
+      "entry_id": "civil-582",
+      "checksum": "931b105bea354ffe65372ceb93260700da7349944cc6cb801fe751055e8039b8"
+    },
+    {
+      "entry_id": "civil-585",
+      "checksum": "fd7b5d2a8384d3725dca66fb8ebdc267e5ec1de5e30a60345e8d408e25a8e302"
+    },
+    {
+      "entry_id": "civil-588",
+      "checksum": "4bbdaeb51e25b248db2da7f32ea9535334190c0622c8c28b2005cc3e02ccacb7"
+    },
+    {
+      "entry_id": "civil-586",
+      "checksum": "6412f68325db31062c75722d2ed57a11c9b2f132a9003a9a656825217161c9f6"
+    },
+    {
+      "entry_id": "civil-584",
+      "checksum": "85a70349aec5e2cd134be5a815873cf9eb711877b90c1a5b39a16f493ce5a7d4"
+    },
+    {
+      "entry_id": "civil-580",
+      "checksum": "5a1b508260fad85c2fcc8dde57fd387c30546f0c235017fc9130ad1fb00d8586"
+    },
+    {
+      "entry_id": "civil-567",
+      "checksum": "02049fc365f8aa65f163633eb752edc7ef9801b155527f74f648c045ea06ca7f"
+    },
+    {
+      "entry_id": "civil-563",
+      "checksum": "9df61c6f1c8741725355c8b2873a82e49d32227fc78c657283eac432ce4092f9"
+    },
+    {
+      "entry_id": "civil-562",
+      "checksum": "237f09fb7acf43398d03a5da36f45668bf1ce1429370ae49bd958e66d4ebbb94"
+    },
+    {
+      "entry_id": "civil-565",
+      "checksum": "9d8f8ee034f1de6e21d1e41765407dcb488737e2d5ec5f8fa994e768228f39e2"
+    },
+    {
+      "entry_id": "civil-566",
+      "checksum": "0285d479a27bc7df6ba5a31441340effbe56e42810673585112d92baf2729c56"
+    },
+    {
+      "entry_id": "civil-543",
+      "checksum": "c4b4d49f2f4f0bff29bc9fb629c66a16d84572045da9f878a84c087dbf9b7403"
+    },
+    {
+      "entry_id": "civil-544",
+      "checksum": "5155ea5bd97676923e9f72bfc8fd8649c0cfa81e8df104aa321402c7cbf1a6cb"
+    },
+    {
+      "entry_id": "civil-500",
+      "checksum": "ee33206114f97473b604f0efd138a0af8d2543128d5063c13f9b7d8e281d5012"
+    },
+    {
+      "entry_id": "civil-501",
+      "checksum": "add898db5ca5d4eabab7f95974a339f57133ebb7d94e613f3876a4703ffb2614"
+    },
+    {
+      "entry_id": "civil-507",
+      "checksum": "2cef4190ed3c88fe988e087c356958f6fc04575ecafa20e39a990a6ca77a1cc4"
+    },
+    {
+      "entry_id": "civil-509",
+      "checksum": "78583f15777551e1497350eff2fe743f45a9dacc5f37b7f73f0bb86152cf6201"
+    },
+    {
+      "entry_id": "civil-502",
+      "checksum": "bd33b0461d41965b1a75c8ef6eb4f426a8dbe09e8d81c944641a06c9a117a4d8"
+    },
+    {
+      "entry_id": "civil-505",
+      "checksum": "9f70e70bd829be34321e6510ca07329231991ef2185ca0b146733e112257a2be"
+    },
+    {
+      "entry_id": "civil-506",
+      "checksum": "45b0958f8324a7ceb0431aef45ece4b51f6158a98a79e567322bf756275b8f56"
+    },
+    {
+      "entry_id": "civil-504",
+      "checksum": "9c27befb4152d8c8df375192d8d10d322e22782495013ddd0f6b05d70fb4aacf"
+    },
+    {
+      "entry_id": "civil-875",
+      "checksum": "fcf4c1cffacf2bc4c49bc60340b5e37e4942163a7f9390ab1af9adb97ef1c2b4"
+    },
+    {
+      "entry_id": "civil-870",
+      "checksum": "88bec8bedb1a167bc9036b67425619bcb5b54e89356e2c2016485e83d38ce494"
+    },
+    {
+      "entry_id": "civil-851",
+      "checksum": "fca99870592c699e031310c56f3a731b0c64557c2ad4ffbb67051d66ff781ec7"
+    },
+    {
+      "entry_id": "civil-853",
+      "checksum": "c8f6be86c761a68de06febbe7b0d169d5e13706ec5be392b7b43c6932b46d2d0"
+    },
+    {
+      "entry_id": "civil-859",
+      "checksum": "105c76709aa0b611543c1f9d9a76393aacb680e6eba5a407972339f579e14baa"
+    },
+    {
+      "entry_id": "civil-852",
+      "checksum": "fb165c1f20837a9d24f1b418fb0224066cf54c27bb3e6f0e0cd03cdc48583608"
+    },
+    {
+      "entry_id": "civil-858",
+      "checksum": "09999e4bfdcd7914586fa7977acd1ce9bcbd6fde323fdc90b1b4b6e0694ab71e"
+    },
+    {
+      "entry_id": "civil-854",
+      "checksum": "f31d78f2832ab77a9e330664eabcaca0e2d7db8231422b5dc6fa802d215d4859"
+    },
+    {
+      "entry_id": "civil-850",
+      "checksum": "119a989d3ad22270415731b446446cd5d5aad58cd72f3067d312bf96c1123ab7"
+    },
+    {
+      "entry_id": "civil-861",
+      "checksum": "e6a02189953b8dc048973a02bcbb7e22d0f591279b7e9e46b8e44c00b1e68945"
+    },
+    {
+      "entry_id": "civil-862",
+      "checksum": "fecbe8b1ffdfa9af7d4f025a560a99a28336aa53efcee6ee1a6aa96adc8ee139"
+    },
+    {
+      "entry_id": "civil-860",
+      "checksum": "5163a99be45ff929638cac456014fde0a035eb883a7600a528ec3a1208b15c9e"
+    },
+    {
+      "entry_id": "civil-843",
+      "checksum": "d55ab25d4a096159afc27848ebbbc741390c40ee3aea743c42331069ee18fd06"
+    },
+    {
+      "entry_id": "civil-845",
+      "checksum": "00ca82d5f459277835372d7a11a79fef02899fe5dafb919511d71e0542632d69"
+    },
+    {
+      "entry_id": "civil-801",
+      "checksum": "24efd2f7dbeae68163ea49ee27be49b042e505f1f712a717233cd102ee63a399"
+    },
+    {
+      "entry_id": "civil-807",
+      "checksum": "7c0abc39d8b2925ca9d1aea530a87e678f839419408e6a15c286a18ece4ac01f"
+    },
+    {
+      "entry_id": "civil-806",
+      "checksum": "46954c51cc50473452b72990476b170f5ff2af4d17cc468b0d8474d696075b44"
+    },
+    {
+      "entry_id": "civil-617",
+      "checksum": "09660d4fc56530ec9ce31ee66860c4fbe18cabd9e326dc21b579c13155670836"
+    },
+    {
+      "entry_id": "civil-612",
+      "checksum": "b998d9fc4504fdb832ac4013861e97fd475753b374feec45c8e1d325ff0b06f5"
+    },
+    {
+      "entry_id": "civil-610",
+      "checksum": "a220e4ca4141f8cc03179d887825d4c6c689bc160dd1dba02feb335f7aaf7475"
+    },
+    {
+      "entry_id": "civil-634",
+      "checksum": "ae6f6da1ae27122c330f7e427f91e098be69c602f29d5b7fa435cb4f9371fff3"
+    },
+    {
+      "entry_id": "civil-621",
+      "checksum": "fb19fab4636ab47cc8746b348ccbfee7322e9b0f00de5c207293f6e9307eba5d"
+    },
+    {
+      "entry_id": "civil-641",
+      "checksum": "e6aa94c6c7aafef07eb9572f6617118be823c1d67634dbdc04b52b6e442e188b"
+    },
+    {
+      "entry_id": "civil-604",
+      "checksum": "16c2f99e19402351f5356c1d67133c7fb7e9706b8198bda8f3c6974ecbc1ca5a"
+    },
+    {
+      "entry_id": "civil-470",
+      "checksum": "b0b58d62193eda99e8f596a7760d8c6f1911f9ad0b0fe8344fdec5a0adc166db"
+    },
+    {
+      "entry_id": "civil-497",
+      "checksum": "f84ad995789f1a3926834c132a9d794bc7294dd16cc2043d6c6b47a27da21cbf"
+    },
+    {
+      "entry_id": "civil-495",
+      "checksum": "891b9baa608e4225919b2834cb3e97d1b0ec7fb8ac505b62e4daa3c588a9ec92"
+    },
+    {
+      "entry_id": "civil-498",
+      "checksum": "3525b60ae319e678e2356d176a446b4dc8e2c7fd45c1954b3816200c86123f36"
+    },
+    {
+      "entry_id": "civil-496",
+      "checksum": "ddcd5526aa927bfc82b1fa7ec9a043575ab369f302e756009ff3b16dccba706e"
+    },
+    {
+      "entry_id": "civil-490",
+      "checksum": "9e9d69e1a99bf6529ade278294758efe98cbfd407d65f9a71a86c910f35a473b"
+    },
+    {
+      "entry_id": "civil-469",
+      "checksum": "84947493df5a436737f2ddefc204656f5e167c3728cab1f5a1c94a3ba3710bc8"
+    },
+    {
+      "entry_id": "civil-465",
+      "checksum": "9c6209ddfc6f667fd25c8676afe1997c340405c4cfdbf22bc6136cec4b6bf794"
+    },
+    {
+      "entry_id": "civil-466",
+      "checksum": "ace131c2a104764bc5c61ab9f9ee5bdae06e1da518fe421f163714ada71a0ca7"
+    },
+    {
+      "entry_id": "copyright-29",
+      "checksum": "efeba5271dc6e68c1b2667af17ac04a1cad3039017bf03c082e8f6ad5f9de4d9"
+    },
+    {
+      "entry_id": "copyright-26",
+      "checksum": "17f9f6582a559d146dab4ff17f11056098ebd7daaf8115315f2cdd7c44741b6e"
+    },
+    {
+      "entry_id": "copyright-19",
+      "checksum": "1a1efa9da710720ddf9f6275ac7e31071b4b7de444d25599ae029ba875d165dc"
+    },
+    {
+      "entry_id": "sme-payments-9",
+      "checksum": "3a25f373cdd3103cbe47c7cb15d4a62a9eb9df7548f808ce3ce8f9fd097696a5"
+    },
+    {
+      "entry_id": "sme-payments-17",
+      "checksum": "b2f48ca3c6ebce762c7f9a2ed0130bd521b6ae5a59bf723e6b13378a5aff795a"
+    },
+    {
+      "entry_id": "sme-payments-13",
+      "checksum": "5dab97bb8c4c1ef6eb57818f02530f11da173b4401d44f2713d8de3127b5b4fd"
+    },
+    {
+      "entry_id": "sme-payments-12",
+      "checksum": "8606086ee5d19e278f4a7f12226d6ffa9b03080708b32c23d24da0c4d7c587b5"
+    }
+  ]
+}
