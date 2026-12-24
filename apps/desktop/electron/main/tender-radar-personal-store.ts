@@ -585,8 +585,9 @@ export function createTenderRadarPersonalStore(store: AgentDataService, options:
   };
 
   const writeMigrationDecision = async (principal: AgentDataPrincipal, accountKey: string, decision: 'claim_to_account' | 'local_only' | 'empty'): Promise<{ ok: true } | { ok: false; result: ToolResult }> => {
+    const now = new Date().toISOString();
     const result = await store.mutate('tender-radar', ACCOUNT_MIGRATION_PATH, principal, () => JSON.stringify({
-      decidedFor: accountKey, at: new Date().toISOString(), decision,
+      decidedFor: accountKey, at: now, decision, fromStoreAt: now,
     }));
     return result.ok ? { ok: true } : { ok: false, result: failure(result.error.code, 'account migration decision could not be saved') };
   };
@@ -604,6 +605,18 @@ export function createTenderRadarPersonalStore(store: AgentDataService, options:
       if (!decision.ok) return decision;
       return { ok: true, data: { notes: 0, manual: 0, drafts: 0 } };
     }
+    const existingAccount = await readAccount(principal, account.accountKey);
+    if (!existingAccount.ok) return existingAccount;
+    const mergedDraftKeys = new Set([
+      ...Object.keys(existingAccount.data.annotationDrafts),
+      ...Object.keys(oldData.data.annotationDrafts),
+    ]);
+    if (mergedDraftKeys.size > MAX_ANNOTATION_DRAFTS) {
+      return {
+        ok: false,
+        result: failure('INVALID_ARGS', '本机与当前账号的批注草稿合计超过 1000 条上限，未执行复制'),
+      };
+    }
     const result = await store.mutate('tender-radar', accountStorePath(account.accountKey), principal, (current) => {
       let accountData: AccountStoreData;
       try { accountData = current === undefined ? emptyAccountStore() : parseAccountStore(JSON.parse(current)); }
@@ -617,7 +630,13 @@ export function createTenderRadarPersonalStore(store: AgentDataService, options:
         const seen = new Set(existing.map((note) => note.id));
         mergedOverlays[tenderId] = [...existing, ...entries.filter((note) => !seen.has(note.id))];
       }
-      const mergedDrafts: Record<string, AnnotationDraft> = { ...oldData.data.annotationDrafts, ...accountData.annotationDrafts };
+      // Account drafts take priority; never silently drop existing account drafts on merge.
+      const mergedDrafts: Record<string, AnnotationDraft> = { ...accountData.annotationDrafts };
+      for (const [tenderId, draft] of Object.entries(oldData.data.annotationDrafts)) {
+        if (Object.prototype.hasOwnProperty.call(mergedDrafts, tenderId)) continue;
+        if (Object.keys(mergedDrafts).length >= MAX_ANNOTATION_DRAFTS) break;
+        mergedDrafts[tenderId] = draft;
+      }
       const next: AccountStoreData = { manual: mergedManual, overlays: mergedOverlays, annotationDrafts: mergedDrafts };
       return JSON.stringify(next);
     });

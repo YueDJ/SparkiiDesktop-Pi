@@ -1,4 +1,4 @@
-import { normalizeAnnotationImportResult, type AnnotationImportResult } from '@sparkii/connectors';
+import { normalizeAnnotationImportResult, normalizeConflictCurrent, type AnnotationImportResult } from '@sparkii/connectors';
 import type { ConnectorRequest, ConnectorRequestResult } from '../preload/api-types.js';
 import type { Runtime } from './runtime.js';
 
@@ -57,14 +57,14 @@ function accountKeyOf(rt: Runtime | undefined): { ok: true; accountKey: string }
   return { ok: true, accountKey: resolved.accountKey };
 }
 
-function annotationCapabilityDisabled(rt: Runtime | undefined, accountKey: string, write: boolean): boolean {
-  if (!rt?.radarCapabilities) return false;
+function annotationCapabilityBlock(rt: Runtime | undefined, accountKey: string, write: boolean): { code: string; message: string } | undefined {
+  if (!rt?.radarCapabilities) return undefined;
   const snapshot = rt.radarCapabilities.snapshot(accountKey);
-  if (!snapshot.confirmed) return false;
-  if (snapshot.state === 'legacy') return true;
-  if (snapshot.enabled.annotations !== true) return true;
-  if (write && snapshot.enabled.writeIdempotency !== true) return true;
-  return false;
+  if (!snapshot.confirmed) return { code: 'CAPABILITY_UNKNOWN', message: '正在确认平台能力，请稍后重试' };
+  if (snapshot.state === 'legacy') return { code: 'FORBIDDEN', message: '当前平台不支持团队批注写入' };
+  if (snapshot.enabled.annotations !== true) return { code: 'FORBIDDEN', message: '当前平台不支持团队批注写入' };
+  if (write && snapshot.enabled.writeIdempotency !== true) return { code: 'FORBIDDEN', message: '当前平台不支持团队批注写入' };
+  return undefined;
 }
 
 /**
@@ -87,9 +87,8 @@ export async function handleTenderRadarAnnotationAction(input: {
   const identity = accountKeyOf(rt);
   if (identity && !identity.ok) return identity.result;
   const accountKey = identity?.accountKey;
-  if (accountKey && annotationCapabilityDisabled(rt, accountKey, true)) {
-    return fail('FORBIDDEN', '当前平台不支持团队批注写入');
-  }
+  const capabilityBlock = accountKey ? annotationCapabilityBlock(rt, accountKey, true) : undefined;
+  if (capabilityBlock) return fail(capabilityBlock.code, capabilityBlock.message);
   const lifecycle = rt?.radarLifecycle;
   let json: Record<string, unknown> | null | undefined = object(request.json);
   let forward: ConnectorRequest = { ...request, action: undefined };
@@ -154,29 +153,31 @@ export async function handleTenderRadarAnnotationAction(input: {
   const result = await transport(forward);
   if (result.ok && lifecycle && accountKey) {
     if (action === 'annotation.create' && parentTenderId) {
-      lifecycle.applyTenderWriteResponse(accountKey, parentTenderId, result.data);
+      lifecycle.applyWriteResponse(accountKey, parentTenderId, result.data);
       lifecycle.applyAnnotationWrite(accountKey, parentTenderId, result.data, revisionOf(result.data));
     } else if (action === 'annotation.update' && annotationId) {
       const tenderId = parentTenderId ?? lifecycle.findAnnotation(accountKey, annotationId)?.tenderId;
       if (tenderId) {
-        lifecycle.applyTenderWriteResponse(accountKey, tenderId, result.data);
+        lifecycle.applyWriteResponse(accountKey, tenderId, result.data);
         lifecycle.applyAnnotationWrite(accountKey, tenderId, result.data, revisionOf(result.data));
       }
     } else if (action === 'annotation.delete' && annotationId) {
-      if (parentTenderId) lifecycle.applyTenderWriteResponse(accountKey, parentTenderId, result.data);
-      lifecycle.removeAnnotation(accountKey, annotationId);
+      if (parentTenderId) lifecycle.applyWriteResponse(accountKey, parentTenderId, result.data);
+      lifecycle.removeAnnotation(accountKey, annotationId, revisionOf(result.data));
     } else if (action === 'annotation.import') {
       const parsed: AnnotationImportResult = normalizeAnnotationImportResult(result.data);
       lifecycle.applyAnnotationImport(accountKey, requestItems, parsed, lifecycleFieldsOf(result.data));
     }
   }
   if (!result.ok && lifecycle && accountKey && CONFLICT_CODES.has(result.error.code)) {
-    const current = (result.error as { current?: unknown }).current;
-    const tenderId = parentTenderId;
-    if (current !== undefined) {
-      lifecycle.applyConflictCurrent(accountKey, current, result.error.code);
-    } else if (result.error.code === 'TENDER_DELETED' && tenderId) {
-      lifecycle.applyConflictCurrent(accountKey, { id: tenderId, revision: 0, deletedAt: new Date().toISOString() }, 'TENDER_DELETED');
+    const currentRaw = (result.error as { current?: unknown }).current;
+    const normalized = normalizeConflictCurrent(currentRaw);
+    const tenderId = parentTenderId ?? normalized?.id;
+    if (result.error.code === 'TENDER_DELETED') {
+      // Shared delete helper: tombstone + row/annotation/state cleanup + bytes-first attachment cleanup + event with deleted/current.
+      if (tenderId) await lifecycle.markTenderDeleted(accountKey, tenderId, 'deleted', normalized?.revision, result.error.code, normalized);
+    } else if (normalized) {
+      await lifecycle.applyConflictCurrent(accountKey, normalized, result.error.code);
     }
     if (tenderId && REFRESH_CODES.has(result.error.code)) {
       // At most one automatic detail refresh, never with If-None-Match; failures are best effort.

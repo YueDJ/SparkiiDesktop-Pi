@@ -2,6 +2,8 @@
 
 export interface TenderRadarRequestOptions {
   signal?: AbortSignal;
+  /** Conditional read: send `If-None-Match: <etag>` and surface 304 explicitly. */
+  ifNoneMatch?: string;
 }
 
 export interface TenderRadarWriteOptions extends TenderRadarRequestOptions {
@@ -33,6 +35,10 @@ export interface TenderRadarTransportResponse<T> {
   headers: Readonly<Record<string, string>>;
   data: T;
 }
+
+export type TenderRadarConditionalRead<T> =
+  | { notModified: true; etag?: string; cacheControl?: string }
+  | { notModified: false; status: number; data: T; etag?: string; cacheControl?: string };
 
 export interface TenderRadarSseEvent<T> {
   id?: string;
@@ -109,15 +115,61 @@ const CONFLICT_CURRENT_KEYS = [
   'title', 'updatedAt', 'deletedAt',
 ] as const;
 
-/** Keep only the contract-exact `current` keys; drop extra/display-name fields. */
+/**
+ * Keep exactly the contract 13-key `current` shape; drop extra/display-name fields, validate
+ * id/revision and fill missing nullable fields with null so cache merges never write `undefined`.
+ */
 export function normalizeConflictCurrent(raw: unknown): TenderConflictCurrent | undefined {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const source = raw as Record<string, unknown>;
-  const output: Record<string, unknown> = {};
-  for (const key of CONFLICT_CURRENT_KEYS) {
-    if (Object.prototype.hasOwnProperty.call(source, key)) output[key] = source[key];
+  if (!CONFLICT_CURRENT_KEYS.some((key) => Object.prototype.hasOwnProperty.call(source, key))) return undefined;
+  const id = typeof source.id === 'string' && source.id.trim() ? source.id : undefined;
+  const revision = typeof source.revision === 'number' && Number.isSafeInteger(source.revision) && source.revision >= 0
+    ? source.revision : undefined;
+  const nonNegativeInt = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  const contentVersion = nonNegativeInt(source.contentVersion);
+  const attachmentsVersion = nonNegativeInt(source.attachmentsVersion);
+  const archiveState = source.archiveState === 'active' || source.archiveState === 'archived' ? source.archiveState : undefined;
+  const followUpStatus = source.followUpStatus === 'new' || source.followUpStatus === 'following'
+    || source.followUpStatus === 'won' || source.followUpStatus === 'lost' || source.followUpStatus === 'paused'
+    ? source.followUpStatus : undefined;
+  const claimedBy = typeof source.claimedBy === 'string' ? source.claimedBy : undefined;
+  const title = typeof source.title === 'string' ? source.title : undefined;
+  const updatedAt = typeof source.updatedAt === 'string' && source.updatedAt ? source.updatedAt : undefined;
+  // N4: missing required contract fields must not be fabricated as 0/empty facts; reject the partial current.
+  if (!id || revision === undefined || contentVersion === undefined || attachmentsVersion === undefined
+    || !archiveState || !followUpStatus || claimedBy === undefined || title === undefined || updatedAt === undefined) {
+    return undefined;
   }
-  return Object.keys(output).length ? output as unknown as TenderConflictCurrent : undefined;
+  const nullableString = (value: unknown): string | null | undefined => {
+    if (value === undefined || value === null) return null;
+    return typeof value === 'string' ? value : undefined;
+  };
+  const archivedAt = nullableString(source.archivedAt);
+  const deadline = nullableString(source.deadline);
+  const deletedAt = nullableString(source.deletedAt);
+  const rawReason = source.archiveReason;
+  const archiveReason = rawReason === undefined || rawReason === null
+    ? null
+    : rawReason === 'deadline_passed' || rawReason === 'manual' ? rawReason : undefined;
+  if (archivedAt === undefined || deadline === undefined || deletedAt === undefined || archiveReason === undefined) return undefined;
+  const output: TenderConflictCurrent = {
+    id,
+    revision,
+    contentVersion,
+    attachmentsVersion,
+    archiveState,
+    archivedAt,
+    archiveReason,
+    deadline,
+    followUpStatus,
+    claimedBy,
+    title,
+    updatedAt,
+    deletedAt,
+  };
+  return output;
 }
 
 export class TenderRadarError extends Error {
@@ -309,6 +361,18 @@ export interface Tender {
   archiveState?: TenderArchiveState;
   archivedAt?: string | null;
   archiveReason?: TenderArchiveReason | null;
+  /** Detail-only additive field; never rendered to end users. */
+  archiveOverride?: boolean;
+}
+
+/** Common 6-field lifecycle echo on every tender write response (contract §3.0-4). */
+export interface TenderWriteLifecycle {
+  revision?: number;
+  contentVersion?: number;
+  attachmentsVersion?: number;
+  archiveState?: TenderArchiveState;
+  archivedAt?: string | null;
+  archiveReason?: TenderArchiveReason | null;
 }
 
 export interface TenderDetail extends Tender {
@@ -456,14 +520,14 @@ export interface SimilarCasesResult {
   cursor?: string;
 }
 
-export interface TenderClaim {
+export interface TenderClaim extends TenderWriteLifecycle {
   userId: string;
   userName: string;
   claimedAt: string;
   expiresAt?: string;
 }
 
-export interface TenderFollowUp {
+export interface TenderFollowUp extends TenderWriteLifecycle {
   status: TenderFollowUpStatus;
   ownerUserId?: string;
   /**
@@ -499,7 +563,7 @@ export interface AnalysisSummary {
   createdAt: string;
 }
 
-export interface CreateAnalysisResult {
+export interface CreateAnalysisResult extends TenderWriteLifecycle {
   analysisId: string;
   tenderId: string;
   tenderVersion: number;
@@ -511,7 +575,7 @@ export interface CreateAnalysisResult {
   visibility: 'team';
 }
 
-export interface AnalysisProgress {
+export interface AnalysisProgress extends TenderWriteLifecycle {
   analysisId: string;
   tenderId: string;
   status: AnalysisStatus;
@@ -587,14 +651,14 @@ export interface AnalysisFeedbackInput {
   reason: string;
 }
 
-export interface AnalysisFeedback extends AnalysisFeedbackInput {
+export interface AnalysisFeedback extends AnalysisFeedbackInput, TenderWriteLifecycle {
   id: string;
   analysisId: string;
   userId: string;
   createdAt: string;
 }
 
-export interface AnalysisExport {
+export interface AnalysisExport extends TenderWriteLifecycle {
   exportId: string;
   url: string;
   expiresAt: string;
@@ -618,7 +682,7 @@ export interface SharedOpportunityRequest {
 
 export type SharedOpportunityInput = SharedOpportunityRequest;
 
-export interface SharedOpportunityResult {
+export interface SharedOpportunityResult extends TenderWriteLifecycle {
   opportunityId: string;
   tenderId: string;
   privacy: 'team';
@@ -644,6 +708,30 @@ export interface NewsItem {
   url: string;
   publishedAt: string;
   source: string;
+}
+
+/** Additive fields appear ONLY on the parameterized `/v1/news` branch and `/v1/news/:id` (contract §3.1#17/#18). */
+export interface NewsAdditiveFields {
+  kind?: string;
+  issuer?: string;
+  channel?: string;
+  effectiveFrom?: string | null;
+  effectiveTo?: string | null;
+  revision?: number;
+}
+
+export interface NewsDetailItem extends NewsItem, NewsAdditiveFields {}
+
+export interface NewsListQuery {
+  from?: string;
+  to?: string;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface NewsPage {
+  items: NewsDetailItem[];
+  page: PageInfo;
 }
 
 export interface SourceHealth {

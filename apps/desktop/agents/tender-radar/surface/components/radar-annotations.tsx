@@ -35,11 +35,30 @@ interface AnnotationListState {
   fetchedAt: number | null;
 }
 
+interface ImportRequestItem {
+  tenderId: string;
+  sourceLocalId: string;
+  body: string;
+  createdAt: string;
+}
+
+interface ImportPlanBatch {
+  key: string;
+  items: ImportRequestItem[];
+}
+
+interface ImportRetryState {
+  snapshot: string;
+  batches: ImportPlanBatch[];
+  completed: AnnotationImportResult[];
+  onlyIds?: string[];
+}
+
 type FailedAttempt =
   | { kind: 'create'; body: string; expectedRevision?: number; key: string }
   | { kind: 'update'; annotationId: string; body: string; expectedRevision?: number; key: string }
   | { kind: 'delete'; annotationId: string; expectedRevision?: number; key: string }
-  | { kind: 'import'; sourceKeys?: string[]; key: string };
+  | { kind: 'import'; retry: ImportRetryState };
 
 interface PersistentCard {
   title: string;
@@ -120,6 +139,8 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [accessDenied, setAccessDenied] = useState(false);
+  const [forbiddenDismissed, setForbiddenDismissed] = useState(false);
 
   const [body, setBody] = useState('');
   const [draftInfo, setDraftInfo] = useState<{ updatedAt: string } | null>(null);
@@ -150,8 +171,14 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
   itemRevisionRef.current = item.revision;
   const attemptedKeyRef = useRef<string | null>(null);
   const inflightKeyRef = useRef<string | null>(null);
+  const queuedRevisionRef = useRef<number | undefined>(undefined);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftRestoredRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => () => {
+    mountedRef.current = false;
+    if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+  }, []);
   const latestAnnotationsRef = useRef<Annotation[]>([]);
   latestAnnotationsRef.current = annotations;
   const latestNotesRef = useRef(allNotes);
@@ -160,6 +187,11 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
   // Restore draft only when the tender changes; a parent revision refresh must not overwrite the composer.
   useEffect(() => {
     draftRestoredRef.current = null;
+    attemptedKeyRef.current = null;
+    queuedRevisionRef.current = undefined;
+    setAccessDenied(false);
+    setForbiddenDismissed(false);
+    setListError(null);
     if (!annotationsEnabled) return;
     if (draft) {
       draftRestoredRef.current = item.id;
@@ -207,6 +239,11 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
     const tenderId = item.id;
     const key = `${tenderId}:${revision ?? 'none'}`;
     if (!opts.force && (attemptedKeyRef.current === key || inflightKeyRef.current === key)) return;
+    if (inflightKeyRef.current && inflightKeyRef.current !== key && inflightKeyRef.current.startsWith(`${tenderId}:`)) {
+      // A parent revision changed while a fetch for an older revision is in flight: queue one follow-up.
+      queuedRevisionRef.current = revision;
+      return;
+    }
     attemptedKeyRef.current = key;
     inflightKeyRef.current = key;
     setListLoading(true);
@@ -216,37 +253,77 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
     let complete = true;
     let pages = 0;
     let truncated = false;
+    let lastReturnedCursor: string | null = null;
+    let accessDeniedHit = false;
     try {
       for (;;) {
         const page = await client.listAnnotations(tenderId, { limit: ANNOTATION_PAGE_LIMIT, ...(cursor ? { cursor } : {}) });
         pages += 1;
         for (const entry of page.items) seen.set(entry.id, entry);
-        if (!page.page.hasMore) { complete = true; break; }
+        lastReturnedCursor = page.page.cursor ?? null;
+        if (!page.page.hasMore) { complete = true; lastReturnedCursor = null; break; }
         if (pages >= ANNOTATION_MAX_PAGES) { truncated = true; complete = false; break; }
-        if (!page.page.cursor) { complete = false; break; }
-        cursor = page.page.cursor;
+        if (!lastReturnedCursor) { complete = false; lastReturnedCursor = null; break; }
+        cursor = lastReturnedCursor;
       }
       if (itemIdRef.current !== tenderId) return;
-      if (itemRevisionRef.current !== revision) complete = false;
+      if (itemRevisionRef.current !== revision) {
+        complete = false;
+        // While we were fetching rev N, the parent moved on: one follow-up fetch for the current revision.
+        if (itemRevisionRef.current !== undefined) queuedRevisionRef.current = itemRevisionRef.current;
+      }
       const list = [...seen.values()];
       setAnnotations(list);
-      setListState({ tenderRevision: complete ? revision ?? null : null, complete: complete && revision !== undefined, fetchedAt: Date.now() });
-      setHasMore(!complete && Boolean(cursor));
-      setNextCursor(cursor ?? null);
+      const state = {
+        tenderRevision: complete ? revision ?? null : null,
+        complete: complete && revision !== undefined,
+        fetchedAt: Date.now(),
+      };
+      setListState(state);
+      setHasMore(!complete && Boolean(lastReturnedCursor));
+      setNextCursor(!complete ? lastReturnedCursor : null);
       if (truncated || !complete) setListError('批注列表未完整加载，显示已加载部分');
-      await saveCache(tenderId, list, complete && revision !== undefined, complete && revision !== undefined ? revision! : null);
-    } catch {
+      await saveCache(tenderId, list, state.complete, state.complete ? state.tenderRevision : null);
+    } catch (reason) {
       if (itemIdRef.current !== tenderId) return;
-      if (seen.size > 0) {
-        const list = [...seen.values()];
-        setAnnotations(list);
-        setListState({ tenderRevision: null, complete: false, fetchedAt: Date.now() });
-        await saveCache(tenderId, list, false, null);
+      const error = reason as { code?: string; status?: number };
+      if (error?.code === 'FORBIDDEN' || error?.code === 'ACCESS_DISABLED' || error?.status === 403) {
+        accessDeniedHit = true;
+        setAccessDenied(true);
+        setForbiddenDismissed(false);
+        setAnnotations([]);
+        setListState({ tenderRevision: null, complete: false, fetchedAt: null });
+        setHasMore(false);
+        setNextCursor(null);
+        setExpanded({});
+        setListError(null);
+        setEditingId(null);
+        setEditBody('');
+        setEditContext(null);
+        setPendingPublish(null);
+        setPendingDelete(null);
+        setImportConfirmOpen(false);
+        setCard(null);
+        setFailed(null);
+        void saveCache(tenderId, [], false, null);
+      } else {
+        if (seen.size > 0) {
+          const list = [...seen.values()];
+          setAnnotations(list);
+          setListState({ tenderRevision: null, complete: false, fetchedAt: Date.now() });
+          await saveCache(tenderId, list, false, null);
+        }
+        setListError('批注刷新失败');
       }
-      setListError('批注刷新失败');
     } finally {
       if (inflightKeyRef.current === key) inflightKeyRef.current = null;
       if (itemIdRef.current === tenderId) setListLoading(false);
+      const queued = queuedRevisionRef.current;
+      if (!accessDeniedHit && queued !== undefined && itemIdRef.current === tenderId && queued !== revision) {
+        queuedRevisionRef.current = undefined;
+        const queuedKey = `${tenderId}:${queued ?? 'none'}`;
+        if (attemptedKeyRef.current !== queuedKey) void fetchAnnotations(queued);
+      }
     }
   }, [annotationsEnabled, client, item.id, saveCache]);
 
@@ -256,7 +333,11 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
     const tenderId = item.id;
     const revision = item.revision;
     const key = `${tenderId}:${revision ?? 'none'}`;
-    if (attemptedKeyRef.current === key || inflightKeyRef.current) return;
+    if (inflightKeyRef.current && inflightKeyRef.current.startsWith(`${tenderId}:`)) {
+      if (inflightKeyRef.current !== key) queuedRevisionRef.current = revision;
+      return;
+    }
+    if (attemptedKeyRef.current === key) return;
     let alive = true;
     void (async () => {
       const cached = await cacheCall('radar.annotation.cache.get', { tenderId }) as
@@ -270,6 +351,11 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
         setNextCursor(null);
         setListError(null);
         return;
+      }
+      // Show known cached annotations immediately (marked incomplete while refreshing / offline).
+      if (Array.isArray(cached?.items) && cached.items.length > 0) {
+        setAnnotations(cached.items);
+        setListState({ tenderRevision: null, complete: false, fetchedAt: cached.state?.fetchedAt ?? null });
       }
       await fetchAnnotations(revision);
     })();
@@ -289,15 +375,26 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       const seen = new Set(existing.map((entry) => entry.id));
       const merged = [...existing, ...page.items.filter((entry) => { if (seen.has(entry.id)) return false; seen.add(entry.id); return true; })];
       const complete = !page.page.hasMore;
+      const followingCursor = page.page.cursor ?? null;
       setAnnotations(merged);
       const nextState = { tenderRevision: complete ? itemRevisionRef.current ?? null : null, complete: complete && itemRevisionRef.current !== undefined, fetchedAt: Date.now() };
       setListState(nextState);
-      setHasMore(!complete && Boolean(page.page.cursor));
-      setNextCursor(page.page.cursor ?? null);
+      setHasMore(!complete && Boolean(followingCursor));
+      setNextCursor(!complete ? followingCursor : null);
       await saveCache(tenderId, merged, nextState.complete, nextState.complete ? nextState.tenderRevision : null);
       if (!complete) setListError('批注列表未完整加载，显示已加载部分');
-    } catch {
-      if (itemIdRef.current === tenderId) setListError('批注刷新失败');
+    } catch (reason) {
+      if (itemIdRef.current !== tenderId) return;
+      const error = reason as { code?: string; status?: number };
+      if (error?.code === 'FORBIDDEN' || error?.code === 'ACCESS_DISABLED' || error?.status === 403) {
+        setAccessDenied(true);
+        setAnnotations([]);
+        setListState({ tenderRevision: null, complete: false, fetchedAt: null });
+        setHasMore(false);
+        setNextCursor(null);
+        setListError(null);
+        void saveCache(tenderId, [], false, null);
+      } else setListError('批注刷新失败');
     } finally {
       if (itemIdRef.current === tenderId) setLoadingMore(false);
     }
@@ -330,7 +427,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
     if (!annotationsEnabled) return;
     draftTimerRef.current = setTimeout(() => {
       void (async () => {
-        if (itemIdRef.current !== item.id) return;
+        if (!mountedRef.current || itemIdRef.current !== item.id) return;
         if (!nextBody.trim()) {
           try {
             await store.deleteAnnotationDraft(item.id);
@@ -365,6 +462,18 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
 
   const notify = (text: string, tone: 'ok' | 'error' = 'ok') => setToast({ text, tone });
 
+  /** Own write success: update the local annotation cache state with the returned parent revision
+   * so the parent-revision effect does not trigger an extra annotation GET (design §6.5 rule 3). */
+  const applyOwnWriteCache = async (tenderId: string, list: Annotation[], revision: number | undefined) => {
+    const complete = listState.complete && typeof revision === 'number';
+    if (complete) {
+      setListState({ tenderRevision: revision!, complete: true, fetchedAt: Date.now() });
+      attemptedKeyRef.current = `${tenderId}:${revision}`;
+      queuedRevisionRef.current = undefined;
+    }
+    await saveCache(tenderId, list, complete, complete ? revision! : null);
+  };
+
   const clearDraftAfterPublish = async () => {
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
     try {
@@ -398,11 +507,10 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
         idempotencyKey: attempt.key,
         ...(attempt.expectedRevision !== undefined ? { ifMatch: formatIfMatch(attempt.expectedRevision) } : {}),
       });
-      if (itemIdRef.current !== item.id) return;
-      setAnnotations((current) => [created, ...current.filter((entry) => entry.id !== created.id)]);
-      setListState((current) => current.complete && typeof created.revision === 'number'
-        ? { ...current, tenderRevision: created.revision }
-        : current);
+      if (!mountedRef.current || itemIdRef.current !== item.id) return;
+      const createdList = [created, ...latestAnnotationsRef.current.filter((entry) => entry.id !== created.id)];
+      setAnnotations(createdList);
+      await applyOwnWriteCache(item.id, createdList, created.revision);
       onTenderPatch(item.id, lifecycleFrom(created));
       setBody('');
       setDraftInfo(null);
@@ -453,8 +561,10 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
         idempotencyKey: attempt.key,
         ...(attempt.expectedRevision !== undefined ? { ifMatch: formatIfMatch(attempt.expectedRevision) } : {}),
       });
-      if (itemIdRef.current !== item.id) return;
-      setAnnotations((current) => current.map((entry) => entry.id === updated.id ? updated : entry));
+      if (!mountedRef.current || itemIdRef.current !== item.id) return;
+      const updatedList = latestAnnotationsRef.current.map((entry) => entry.id === updated.id ? updated : entry);
+      setAnnotations(updatedList);
+      await applyOwnWriteCache(item.id, updatedList, updated.revision);
       onTenderPatch(item.id, lifecycleFrom(updated));
       setEditingId(null);
       setEditBody('');
@@ -506,12 +616,13 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
         idempotencyKey: attempt.key,
         ...(attempt.expectedRevision !== undefined ? { ifMatch: formatIfMatch(attempt.expectedRevision) } : {}),
       });
-      if (itemIdRef.current !== item.id) return;
-      setAnnotations((current) => current.filter((entry) => entry.id !== attempt.annotationId));
+      if (!mountedRef.current || itemIdRef.current !== item.id) return;
+      const remaining = latestAnnotationsRef.current.filter((entry) => entry.id !== attempt.annotationId);
+      setAnnotations(remaining);
+      await applyOwnWriteCache(item.id, remaining, result.revision);
       onTenderPatch(item.id, lifecycleFrom(result));
       setFailed(null);
       setCard(null);
-      if (draftInfo) { /* keep draft for new annotation */ }
       notify('批注已删除');
     } catch (reason) {
       if (itemIdRef.current !== item.id) return;
@@ -546,10 +657,31 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
     const attempt = failed;
     if (!attempt) return;
     setCard(null);
-    if (attempt.kind === 'create') await runCreate(attempt);
-    else if (attempt.kind === 'update') await runUpdate(attempt);
-    else if (attempt.kind === 'delete') await runDelete(attempt);
-    else if (attempt.kind === 'import') await runImport(attempt.key, attempt.sourceKeys);
+    if (attempt.kind === 'create') {
+      const checked = checkAnnotationBody(body);
+      if (!checked.ok) {
+        setCard({ title: checked.code === 'contact' ? '批注不能包含联系人或电话' : '提交的内容不符合要求', detail: checked.message, closeLabel: '关闭' });
+        return;
+      }
+      // Same body => same Idempotency-Key; changed body => new key (new attempt, never old key + new body).
+      if (checked.value !== attempt.body) {
+        await runCreate({ ...attempt, body: checked.value, key: newKey() });
+      } else {
+        await runCreate(attempt);
+      }
+    } else if (attempt.kind === 'update') {
+      const checked = checkAnnotationBody(editBody);
+      if (!checked.ok) {
+        setCard({ title: checked.code === 'contact' ? '批注不能包含联系人或电话' : '提交的内容不符合要求', detail: checked.message, closeLabel: '关闭' });
+        return;
+      }
+      if (editContext?.annotationId === attempt.annotationId && checked.value !== attempt.body) {
+        await runUpdate({ ...attempt, body: checked.value, key: newKey() });
+      } else {
+        await runUpdate(attempt);
+      }
+    } else if (attempt.kind === 'delete') await runDelete(attempt);
+    else if (attempt.kind === 'import') await runImport({ retry: attempt.retry });
   };
 
   const importPreparation = useMemo(
@@ -557,16 +689,19 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
     [allNotes, manualTenderIds],
   );
 
-  const runImport = async (batchKey?: string, onlyNoteIds?: string[], opts: { gateAcquired?: boolean } = {}) => {
+  const runImport = async (opts: { retry?: ImportRetryState; onlyIds?: string[]; gateAcquired?: boolean } = {}) => {
     if (!writeEnabled) return;
     const gateKey = 'annotation-import';
     if (!opts.gateAcquired && !gateRef.current.tryAcquire(gateKey)) return;
     setImportRunning(true);
     setCard(null);
-    let attemptKeyForRetry = batchKey;
+    let snapshot = '';
+    let plan: ImportPlanBatch[] = [];
+    let completed: AnnotationImportResult[] = [];
+    let batchIndex = 0;
     try {
       const currentNotes = latestNotesRef.current;
-      const only = onlyNoteIds ? new Set(onlyNoteIds) : null;
+      const only = opts.onlyIds ? new Set(opts.onlyIds) : null;
       const prep = prepareAnnotationImport(currentNotes, new Set(manualTenderIds), { includeSkipped: only !== null });
       const selected = only
         ? {
@@ -580,20 +715,37 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
         setCard({ title: '没有可导入的本机批注', detail: '已导入或已跳过的条目不会自动重发。', closeLabel: '关闭' });
         return;
       }
-      let workingNotes = currentNotes;
+      // Snapshot decides §5.4 retry semantics: same request body reuses per-batch keys and only
+      // resends failed batches; any local-note edit produces a new plan with new keys (never old key + new body).
+      snapshot = JSON.stringify({
+        valid: selected.valid.map((entry) => [entry.tenderId, entry.note.id, entry.trimmedBody, entry.note.createdAt]),
+        invalid: selected.invalid.map((entry) => [entry.tenderId, entry.note.id, entry.note.text, entry.note.createdAt]),
+      });
+      const reuse = opts.retry && opts.retry.snapshot === snapshot ? opts.retry : undefined;
+      if (reuse) {
+        plan = reuse.batches;
+        completed = [...reuse.completed];
+      } else {
+        plan = chunkBatches(selected.valid, 200).map((batch) => ({
+          key: newKey(),
+          items: batch.map((entry) => ({
+            tenderId: entry.tenderId, sourceLocalId: entry.note.id, body: entry.trimmedBody, createdAt: entry.note.createdAt,
+          })),
+        }));
+        completed = [];
+      }
+      for (batchIndex = 0; batchIndex < plan.length; batchIndex += 1) {
+        const batch = plan[batchIndex]!;
+        const result = await client.importAnnotations({ items: batch.items }, { idempotencyKey: batch.key });
+        completed.push(result);
+      }
+      const candidateById = new Map(selected.valid.map((entry) => [entry.note.id, entry]));
       const aggregateResult: AnnotationImportResult = {
         imported: 0, importedItems: [], skipped: [], tenderRevisions: [], revision: 0,
       };
-      const localInvalid = invalidNotesToSkipped(selected.invalid);
+      let workingNotes = currentNotes;
       const importedForCurrent: Annotation[] = [];
-      const batches = chunkBatches(selected.valid, 200);
-      for (const batch of batches) {
-        const key = batchKey && batches.length === 1 ? batchKey : newKey();
-        if (batches.length === 1) attemptKeyForRetry = key;
-        const items = batch.map((entry) => ({
-          tenderId: entry.tenderId, sourceLocalId: entry.note.id, body: entry.trimmedBody, createdAt: entry.note.createdAt,
-        }));
-        const result = await client.importAnnotations({ items }, { idempotencyKey: key });
+      for (const result of completed) {
         aggregateResult.imported += result.imported;
         aggregateResult.importedItems.push(...result.importedItems);
         aggregateResult.skipped.push(...result.skipped);
@@ -605,12 +757,10 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
           }
         }
         aggregateResult.revision = Math.max(aggregateResult.revision, result.revision);
-        const applied = applyAnnotationImportToNotes(workingNotes, result, new Date().toISOString());
-        workingNotes = applied.overlays;
-        // Merge newly imported annotations into the loaded team list for this tender (no extra GET).
+        workingNotes = applyAnnotationImportToNotes(workingNotes, result, new Date().toISOString()).overlays;
         for (const entry of result.importedItems) {
           if (entry.tenderId !== item.id) continue;
-          const candidate = batch.find((itemEntry) => itemEntry.note.id === entry.sourceLocalId);
+          const candidate = candidateById.get(entry.sourceLocalId);
           if (!candidate) continue;
           importedForCurrent.push({
             id: entry.id, tenderId: entry.tenderId, authorId: '', authorName: '',
@@ -620,19 +770,27 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
           } satisfies Annotation);
         }
       }
+      const localInvalid = invalidNotesToSkipped(selected.invalid);
       if (localInvalid.length > 0) {
         workingNotes = applyAnnotationImportToNotes(workingNotes, { importedItems: [], skipped: localInvalid }, new Date().toISOString()).overlays;
       }
+      if (!mountedRef.current) return;
       const changedIds = [...new Set([...Object.keys(currentNotes), ...Object.keys(workingNotes)])]
         .filter((tenderId) => JSON.stringify(currentNotes[tenderId] ?? []) !== JSON.stringify(workingNotes[tenderId] ?? []));
       onNotesChange(workingNotes);
       await persistNotesChanges(currentNotes, workingNotes, changedIds);
+      let updatedList = latestAnnotationsRef.current;
       if (importedForCurrent.length > 0 && itemIdRef.current === item.id) {
-        setAnnotations((current) => {
-          const byId = new Map(current.map((entry) => [entry.id, entry]));
-          for (const entry of importedForCurrent) byId.set(entry.id, entry);
-          return [...byId.values()].sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
-        });
+        const byId = new Map(updatedList.map((entry) => [entry.id, entry]));
+        for (const entry of importedForCurrent) byId.set(entry.id, entry);
+        updatedList = [...byId.values()].sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+        setAnnotations(updatedList);
+      }
+      const currentRevision = aggregateResult.tenderRevisions.find((entry) => entry.tenderId === item.id)?.revision;
+      if (currentRevision !== undefined && listState.complete) {
+        setListState({ tenderRevision: currentRevision, complete: true, fetchedAt: Date.now() });
+        attemptedKeyRef.current = `${item.id}:${currentRevision}`;
+        await saveCache(item.id, updatedList, true, currentRevision);
       }
       for (const revision of aggregateResult.tenderRevisions) onTenderPatch(revision.tenderId, { revision: revision.revision });
       const outcome = annotateImportResult(aggregateResult, localInvalid);
@@ -644,14 +802,18 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       });
       setImportConfirmOpen(false);
       setFailed(null);
-      notify(`已导入 ${aggregateResult.imported} 条，跳过 ${aggregateResult.skipped.length + localInvalid.length} 条`);
     } catch (reason) {
+      if (!mountedRef.current) return;
       const copy = annotationErrorCard(reason, 'import');
       setCard(copy);
       const code = (reason as { code?: string })?.code ?? '';
-      // Keep all local notes unchanged on whole-batch failure; retry reuses the same batch key if same content.
-      const sameBatchKey = attemptKeyForRetry ?? newKey();
-      setFailed(copy.showRetry ? { kind: 'import', key: sameBatchKey, ...(onlyNoteIds ? { sourceKeys: onlyNoteIds } : {}) } : null);
+      // Keep all local notes unchanged on failure; retry reuses remaining batch keys only when
+      // the current local request snapshot is byte-identical (otherwise a new plan/new keys).
+      const retryState: ImportRetryState = {
+        snapshot, batches: plan.slice(batchIndex), completed,
+        ...(opts.onlyIds ? { onlyIds: opts.onlyIds } : {}),
+      };
+      setFailed(copy.showRetry ? { kind: 'import', retry: retryState } : null);
       if (code === 'FORBIDDEN') {
         setImportConfirmOpen(false);
         attemptedKeyRef.current = null;
@@ -660,7 +822,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       setImportConfirmOpen(false);
     } finally {
       gateRef.current.release(gateKey);
-      setImportRunning(false);
+      if (mountedRef.current) setImportRunning(false);
     }
   };
 
@@ -676,8 +838,8 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       try {
         await store.setNotes(tenderId, next);
       } catch {
-        // Main-side note validation rejected this mutation; keep the previous value in UI.
-        onNotesChange({ ...latestNotesRef.current, [tenderId]: previous });
+        // Main-side note validation rejected this tender's mutation; keep the previous value only for this tender.
+        onNotesChange({ ...after, [tenderId]: previous });
       }
     }
   };
@@ -685,7 +847,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
   const confirmImport = () => {
     const gateKey = 'annotation-import';
     if (!gateRef.current.tryAcquire(gateKey)) return;
-    void runImport(undefined, undefined, { gateAcquired: true });
+    void runImport({ gateAcquired: true });
   };
 
   const retrySkipped = () => {
@@ -695,7 +857,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       .map((entry) => entry.sourceLocalId);
     if (retryIds.length === 0) return;
     setImportOutcome(null);
-    void runImport(newKey(), retryIds, { gateAcquired: false });
+    void runImport({ onlyIds: retryIds });
   };
 
   // ── local notes zone (existing behavior + import badges) ────────────────
@@ -708,8 +870,8 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
     const current = allNotes[item.id] ?? [];
     const now = new Date().toISOString();
     const next = localEditing
-      ? current.map((note) => note.id === localEditing ? { ...note, text: localDraft.trim(), anchor: localAnchor.trim() || undefined, createdAt: now } : note)
-      : [...current, { id: `note-${newKey()}`, tenderId: item.id, text: localDraft.trim(), ...(localAnchor.trim() ? { anchor: localAnchor.trim() } : {}), createdAt: now, basedOn: 0 }];
+      ? current.map((note) => note.id === localEditing ? { ...note, text: localDraft.trim(), anchor: localAnchor.trim() || undefined } : note)
+      : [...current, { id: `note-${newKey()}`, tenderId: item.id, text: localDraft.trim(), ...(localAnchor.trim() ? { anchor: localAnchor.trim() } : {}), createdAt: now, basedOn: item.analysisSummary?.version ?? 0 }];
     try {
       await store.setNotes(item.id, next);
       onNotesChange({ ...allNotes, [item.id]: next });
@@ -734,6 +896,18 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
   };
 
   if (!annotationsEnabled) return null;
+
+  if (accessDenied) {
+    return <section className="annotation-sections" data-testid="annotation-sections">
+      {!forbiddenDismissed ? <DecisionCard
+        title="当前账号无权查看团队批注"
+        detail="当前账号没有团队商机的读取权限，或权限已被收回。"
+        tone="error"
+        testId="annotation-forbidden"
+        actions={<button type="button" className="btn small" data-testid="annotation-forbidden-close" onClick={() => setForbiddenDismissed(true)}>关闭</button>}
+      /> : null}
+    </section>;
+  }
 
   const teamTitle = listLoading && annotations.length === 0
     ? '团队批注（加载中…）'
@@ -765,9 +939,10 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       </div> : null}
       {annotations.length === 0 && !listLoading ? <div className="empty-state" data-testid="annotation-team-empty"><h3>还没有团队批注</h3></div> : null}
       {annotations.length > 0 ? <div className="note-list" data-testid="annotation-team-list">{annotations.map((annotation) => {
-        const isLong = annotation.body.length > 420;
+        const points = Array.from(annotation.body);
+        const isLong = points.length > 420;
         const open = expanded[annotation.id] === true;
-        const shown = isLong && !open ? `${annotation.body.slice(0, 420)}…` : annotation.body;
+        const shown = isLong && !open ? `${points.slice(0, 420).join('')}…` : annotation.body;
         return <div className="note-card" key={annotation.id} data-testid="annotation-item" data-annotation-id={annotation.id}>
           <div className="nc-head">
             <span className="nc-anchor">{annotation.authorName || '某成员'}</span>

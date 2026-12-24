@@ -785,3 +785,191 @@ describe('P1-5 review fixes: failure retry, flags, last_access and surface reque
     lifecycle.close();
   });
 });
+
+describe('PR #195 R5-2/R5-3: attachment cleanup protocol and delta attachment flags', () => {
+  const deltaItem = (over: Record<string, unknown> = {}) => ({
+    id: 'T-1', title: 'T1', kind: 'announcement', buyer: 'B', region: 'R', category: 'C',
+    publishedAt: '2026-12-01T00:00:00+08:00', updatedAt: '2026-12-02T00:00:00+08:00',
+    version: 3, contentVersion: 2, attachmentsVersion: 0, revision: 2,
+    archiveState: 'active', archivedAt: null, archiveReason: null, deadline: null,
+    sources: [], summary: '', hasDetail: false, privacy: 'team',
+    attachments: [{ id: 'a1', name: 'a1.pdf', contentType: 'application/pdf', parseStatus: 'parsed', size: 1 }],
+    ...over,
+  }) as unknown as Tender;
+
+  it('R5-3 applyDeltaPage syncs archivedOwner/superseded and quota respects updated archive flags', async () => {
+    const base = tempDir('radar-r5-3-delta-flags-');
+    const fixture = cacheFixture(base, { state: 'confirmed', accountKey: 'user-A' }, {
+      cacheMaxBytes: 20, archiveMaxBytes: 10, totalMaxBytes: 30, maxFiles: 20, oldVersionKeep: 99,
+    });
+    const activeMeta = (id: string) => ({ id, version: 3, attachmentsVersion: 0, archiveState: 'active' });
+    expect(await fixture.cache.writeAttachment(PRINCIPAL, activeMeta('T-1'), 'a1', 'a1.pdf', new Uint8Array(8))).toMatchObject({ ok: true });
+    fixture.tick(100);
+    expect(await fixture.cache.writeAttachment(PRINCIPAL, activeMeta('T-2'), 'b1', 'b1.pdf', new Uint8Array(8))).toMatchObject({ ok: true });
+    fixture.tick(100);
+    expect(fixture.lifecycle.getAttachmentIndex('user-A', 'T-1', 'a1', 0)).toMatchObject({ archivedOwner: 0, superseded: 0 });
+
+    // Delta archive item: flags must update through applyDeltaPage (not bypass syncAttachmentFlags).
+    fixture.lifecycle.applyDeltaPage('user-A', {
+      items: [deltaItem({ id: 'T-1', revision: 2, archiveState: 'archived', archivedAt: '2026-12-24T00:00:00+08:00', archiveReason: 'manual' })],
+      removed: [], nextCursor: null, hasMore: false, syncToken: 'tok-r5-3-a',
+    }, { full: false, archiveState: 'all', includeReject: 0, hasMore: false, syncToken: 'tok-r5-3-a' });
+    expect(fixture.lifecycle.getAttachmentIndex('user-A', 'T-1', 'a1', 0)).toMatchObject({ archivedOwner: 1, superseded: 0 });
+
+    // Quota check: active cap=20; T-1 (archived) must be exempt. Without delta flag sync it would be
+    // active bytes 24 > 20 and evicted on the next write cleanup.
+    fixture.tick(100);
+    expect(await fixture.cache.writeAttachment(PRINCIPAL, activeMeta('T-3'), 'c1', 'c1.pdf', new Uint8Array(8))).toMatchObject({ ok: true });
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-1')).toHaveLength(1);
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-2')).toHaveLength(1);
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-3')).toHaveLength(1);
+
+    // attachments[] removal => superseded=1; restore => superseded=0 (same delta path).
+    fixture.lifecycle.applyDeltaPage('user-A', {
+      items: [deltaItem({ id: 'T-1', revision: 3, archiveState: 'archived', attachments: [] })],
+      removed: [], nextCursor: null, hasMore: false, syncToken: 'tok-r5-3-b',
+    }, { full: false, archiveState: 'all', includeReject: 0, hasMore: false, syncToken: 'tok-r5-3-b' });
+    expect(fixture.lifecycle.getAttachmentIndex('user-A', 'T-1', 'a1', 0)).toMatchObject({ archivedOwner: 1, superseded: 1 });
+
+    fixture.lifecycle.applyDeltaPage('user-A', {
+      items: [deltaItem({ id: 'T-1', revision: 4, archiveState: 'active', attachments: [{ id: 'a1', name: 'a1.pdf', contentType: 'application/pdf', parseStatus: 'parsed', size: 8 }] })],
+      removed: [], nextCursor: null, hasMore: false, syncToken: 'tok-r5-3-c',
+    }, { full: false, archiveState: 'all', includeReject: 0, hasMore: false, syncToken: 'tok-r5-3-c' });
+    expect(fixture.lifecycle.getAttachmentIndex('user-A', 'T-1', 'a1', 0)).toMatchObject({ archivedOwner: 0, superseded: 0 });
+    fixture.lifecycle.close();
+  });
+
+  it('R5-2 applyDeltaPage deleted/excluded failure keeps index+bytes, reports cleanup error, retry clears and logs non-zero stats', async () => {
+    const base = tempDir('radar-r5-2-delta-removed-');
+    const fixture = cacheFixture(base);
+    fixture.lifecycle.setAttachmentCleanupHook((accountKey, tenderId, reason) =>
+      fixture.cache.clearTenderAttachments(accountKey, tenderId, PRINCIPAL, reason));
+    for (const id of ['T-del', 'T-exc']) {
+      fixture.lifecycle.upsertTenderFromList('user-A', { id, revision: 1, title: id, archiveState: 'active' });
+      expect(await fixture.cache.writeAttachment(PRINCIPAL, { id, version: 1, attachmentsVersion: 0, archiveState: 'active' }, 'a1', 'a1.pdf', new Uint8Array([1, 2])))
+        .toMatchObject({ ok: true });
+    }
+    const paths = {
+      'T-del': fixture.lifecycle.getAttachmentIndex('user-A', 'T-del', 'a1', 0)!.path,
+      'T-exc': fixture.lifecycle.getAttachmentIndex('user-A', 'T-exc', 'a1', 0)!.path,
+    };
+    const spy = vi.spyOn(fixture.agentData, 'delete');
+    const applyRemoved = (id: string, reason: 'deleted' | 'excluded') => fixture.lifecycle.applyDeltaPage('user-A', {
+      items: [], removed: [{ id, reason, revision: 2 }], nextCursor: null, hasMore: false, syncToken: 'tok-removed',
+    }, { full: false, archiveState: 'all', includeReject: 0, hasMore: false, syncToken: 'tok-removed' });
+
+    for (const [id, reason] of [['T-del', 'deleted'], ['T-exc', 'excluded']] as const) {
+      spy.mockResolvedValueOnce({ ok: false, error: { code: 'EACCES', message: 'denied' } });
+      applyRemoved(id, reason);
+      await fixture.lifecycle.whenAttachmentCleanupsSettled();
+      expect(fixture.lifecycle.getTender('user-A', id)).toBeUndefined();
+      expect(fixture.lifecycle.getRemoved('user-A', id)).toMatchObject({ reason, revision: 2 });
+      // Negative assertion: failed byte deletion must keep both index row and bytes retryable.
+      expect(fixture.lifecycle.listAttachmentIndex('user-A', id)).toHaveLength(1);
+      expect(await fixture.agentData.read('tender-radar', paths[id], PRINCIPAL)).toMatchObject({ ok: true });
+      expect(fixture.cleanupErrors.at(-1)).toMatchObject({ reason: 'attachment-cleanup-failed', code: 'EACCES', count: 1 });
+      expect(fixture.logs.at(-1)).toMatchObject({ reason, failedCount: 1, failureCodes: { EACCES: 1 } });
+
+      // Retry the same removed event: delete succeeds, index is removed only now, stats are non-zero.
+      applyRemoved(id, reason);
+      await fixture.lifecycle.whenAttachmentCleanupsSettled();
+      expect(fixture.lifecycle.listAttachmentIndex('user-A', id)).toEqual([]);
+      expect(await fixture.agentData.read('tender-radar', paths[id], PRINCIPAL)).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+      expect(fixture.logs.at(-1)).toMatchObject({ reason, ok: true, failedCount: 0, removedCount: 1, removedBytes: 2 });
+    }
+    spy.mockRestore();
+    fixture.lifecycle.close();
+  });
+
+  it('R5-2 refreshTenderDetailWithEtag 404 failure keeps index+bytes, reports cleanup error, retry clears index', async () => {
+    const base = tempDir('radar-r5-2-detail404-');
+    const fixture = cacheFixture(base);
+    fixture.lifecycle.setAttachmentCleanupHook((accountKey, tenderId, reason) =>
+      fixture.cache.clearTenderAttachments(accountKey, tenderId, PRINCIPAL, reason));
+    fixture.lifecycle.upsertTenderFromDetail('user-A', { id: 'T-detail', revision: 5, title: 'Detail', archiveState: 'active' });
+    expect(await fixture.cache.writeAttachment(PRINCIPAL, { id: 'T-detail', version: 1, attachmentsVersion: 0, archiveState: 'active' }, 'a1', 'a1.pdf', new Uint8Array([3])))
+      .toMatchObject({ ok: true });
+    const path = fixture.lifecycle.getAttachmentIndex('user-A', 'T-detail', 'a1', 0)!.path;
+    const notFound = async () => ({ status: 404, headers: {}, data: { error: { code: 'NOT_FOUND', message: 'gone' } } });
+    vi.spyOn(fixture.agentData, 'delete').mockResolvedValueOnce({ ok: false, error: { code: 'EACCES', message: 'denied' } });
+    const failed = await fixture.lifecycle.refreshTenderDetailWithEtag('user-A', 'T-detail', notFound);
+    expect(failed).toMatchObject({ ok: false, status: 404, code: 'NOT_FOUND' });
+    expect(fixture.lifecycle.getTender('user-A', 'T-detail')).toBeUndefined();
+    expect(fixture.lifecycle.getRemoved('user-A', 'T-detail')).toMatchObject({ reason: 'deleted' });
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-detail')).toHaveLength(1);
+    expect(await fixture.agentData.read('tender-radar', path, PRINCIPAL)).toMatchObject({ ok: true });
+    expect(fixture.cleanupErrors.at(-1)).toMatchObject({ reason: 'attachment-cleanup-failed', code: 'EACCES', count: 1 });
+    expect(fixture.logs.at(-1)).toMatchObject({ reason: 'deleted', failedCount: 1, failureCodes: { EACCES: 1 } });
+
+    const retried = await fixture.lifecycle.refreshTenderDetailWithEtag('user-A', 'T-detail', notFound);
+    expect(retried).toMatchObject({ ok: false, status: 404, code: 'NOT_FOUND' });
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-detail')).toEqual([]);
+    expect(await fixture.agentData.read('tender-radar', path, PRINCIPAL)).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+    expect(fixture.logs.at(-1)).toMatchObject({ reason: 'deleted', ok: true, failedCount: 0, removedCount: 1, removedBytes: 1 });
+    fixture.lifecycle.close();
+  });
+
+  it('R5-2 markTenderDeleted failure keeps index+bytes, reports cleanup error, retry clears index', async () => {
+    const base = tempDir('radar-r5-2-mark-deleted-');
+    const fixture = cacheFixture(base);
+    fixture.lifecycle.setAttachmentCleanupHook((accountKey, tenderId, reason) =>
+      fixture.cache.clearTenderAttachments(accountKey, tenderId, PRINCIPAL, reason));
+    fixture.lifecycle.upsertTenderFromList('user-A', { id: 'T-mark', revision: 3, title: 'Mark', archiveState: 'active' });
+    expect(await fixture.cache.writeAttachment(PRINCIPAL, { id: 'T-mark', version: 1, attachmentsVersion: 0, archiveState: 'active' }, 'a1', 'a1.pdf', new Uint8Array([4])))
+      .toMatchObject({ ok: true });
+    const path = fixture.lifecycle.getAttachmentIndex('user-A', 'T-mark', 'a1', 0)!.path;
+    vi.spyOn(fixture.agentData, 'delete').mockResolvedValueOnce({ ok: false, error: { code: 'EACCES', message: 'denied' } });
+    expect(await fixture.lifecycle.markTenderDeleted('user-A', 'T-mark', 'deleted', 4)).toBe(true);
+    expect(fixture.lifecycle.getTender('user-A', 'T-mark')).toBeUndefined();
+    expect(fixture.lifecycle.getRemoved('user-A', 'T-mark')).toMatchObject({ reason: 'deleted', revision: 4 });
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-mark')).toHaveLength(1);
+    expect(await fixture.agentData.read('tender-radar', path, PRINCIPAL)).toMatchObject({ ok: true });
+    expect(fixture.cleanupErrors.at(-1)).toMatchObject({ reason: 'attachment-cleanup-failed', code: 'EACCES', count: 1 });
+    expect(fixture.logs.at(-1)).toMatchObject({ reason: 'deleted', failedCount: 1, failureCodes: { EACCES: 1 } });
+
+    expect(await fixture.lifecycle.markTenderDeleted('user-A', 'T-mark', 'deleted', 4)).toBe(true);
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-mark')).toEqual([]);
+    expect(await fixture.agentData.read('tender-radar', path, PRINCIPAL)).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+    expect(fixture.logs.at(-1)).toMatchObject({ reason: 'deleted', ok: true, failedCount: 0, removedCount: 1, removedBytes: 1 });
+    fixture.lifecycle.close();
+  });
+
+  it('R5-2 read 403 cleanup failure keeps index+bytes, reports cleanup error, retry clears index', async () => {
+    const base = tempDir('radar-r5-2-forbidden-');
+    const fixture = cacheFixture(base);
+    fixture.lifecycle.setAttachmentCleaner(async (accountKey) => {
+      try {
+        await fixture.cache.clearAccountAttachments(accountKey, PRINCIPAL, 'forbidden');
+        return { ok: true };
+      } catch (error) {
+        const code = typeof (error as { code?: unknown })?.code === 'string'
+          ? (error as { code: string }).code : 'ATTACHMENT_CLEANUP_FAILED';
+        return { ok: false, failedCount: 1, failureCodes: { [code]: 1 } };
+      }
+    });
+    fixture.lifecycle.upsertTenderFromList('user-A', { id: 'T-1', revision: 1, title: 'T1', archiveState: 'active' });
+    expect(await fixture.cache.writeAttachment(PRINCIPAL, { id: 'T-1', version: 1, attachmentsVersion: 0, archiveState: 'active' }, 'a1', 'a1.pdf', new Uint8Array([5])))
+      .toMatchObject({ ok: true });
+    const path = fixture.lifecycle.getAttachmentIndex('user-A', 'T-1', 'a1', 0)!.path;
+    fixture.lifecycle.ensureSyncState('user-A');
+    fixture.lifecycle.commitSyncToken('user-A', 'tok-403', { full: true });
+    fixture.lifecycle.setSyncRequester(async () => ({
+      status: 403, headers: {}, data: { error: { code: 'FORBIDDEN', message: 'no radar' } },
+    }));
+    vi.spyOn(fixture.agentData, 'delete').mockResolvedValueOnce({ ok: false, error: { code: 'EACCES', message: 'denied' } });
+    const blocked = await fixture.lifecycle.sync({ accountKey: 'user-A' });
+    expect(blocked).toMatchObject({ ok: false, status: 'forbidden', forbidden: true, error: { code: 'FORBIDDEN' } });
+    expect(fixture.lifecycle.getTender('user-A', 'T-1')).toBeUndefined();
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-1')).toHaveLength(1);
+    expect(await fixture.agentData.read('tender-radar', path, PRINCIPAL)).toMatchObject({ ok: true });
+    expect(fixture.cleanupErrors.at(-1)).toMatchObject({ reason: 'attachment-cleanup-failed', code: 'EACCES', count: 1 });
+    expect(fixture.logs.at(-1)).toMatchObject({ reason: 'forbidden', failedCount: 1, failureCodes: { EACCES: 1 } });
+
+    const retried = await fixture.lifecycle.sync({ accountKey: 'user-A' });
+    expect(retried).toMatchObject({ ok: false, status: 'forbidden', forbidden: true });
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-1')).toEqual([]);
+    expect(await fixture.agentData.read('tender-radar', path, PRINCIPAL)).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+    expect(fixture.logs.at(-1)).toMatchObject({ reason: 'forbidden', ok: true, failedCount: 0, removedCount: 1, removedBytes: 1 });
+    fixture.lifecycle.close();
+  });
+});

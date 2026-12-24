@@ -9,7 +9,9 @@ import type { ConnectorRequest, ConnectorRequestResult } from '../electron/prelo
 import { AgentDataService, AgentDataSessionRegistry } from '../electron/main/agent-data-service.js';
 import { ExternalServiceHub } from '../electron/main/external-service.js';
 import { registerTenderRadarExternalService } from '../electron/main/external-service-registration.js';
+import { handleRadarReadForbidden } from '../electron/main/external-service-registry.js';
 import { RadarCapabilityProbe } from '../electron/main/radar-capability-probe.js';
+import { TenderRadarAttachmentCache } from '../electron/main/tender-radar-attachment-cache.js';
 import { RadarLifecycleService } from '../electron/main/radar-lifecycle-service.js';
 import { TenderRadarViewSnapshots } from '../electron/main/tender-radar-view-snapshot.js';
 import { ConnectorTransport, type TenderRadarPlatformApi } from '../agents/tender-radar/surface/api-client.js';
@@ -99,7 +101,13 @@ function createFixture(initialHandler?: Handler) {
     resolveAccount: () => resolution,
     knowledgeConnection: () => null,
   };
-  const lifecycle = new RadarLifecycleService({ dataDir: base, resolveAccount: () => resolution });
+  const cleanupErrors: Array<{ reason: string; code: string; count: number }> = [];
+  const events: Array<Record<string, unknown>> = [];
+  const lifecycle = new RadarLifecycleService({
+    dataDir: base, resolveAccount: () => resolution,
+    onAttachmentCleanupError: (event) => { cleanupErrors.push(event); },
+  });
+  lifecycle.onCacheChanged((event) => { events.push(event as unknown as Record<string, unknown>); });
   services.push(lifecycle);
   const snapshots = new TenderRadarViewSnapshots();
   const runtime = {
@@ -126,13 +134,13 @@ function createFixture(initialHandler?: Handler) {
   }) as unknown as typeof fetch;
   const hub = new ExternalServiceHub({
     dataDir: base, audit, safeStorage: storage, fetchImpl,
-    onReadForbidden: ({ code }) => {
-      if (resolution.state !== 'unconfirmed') lifecycle.ensureMetadataCleared(resolution.accountKey, code ?? 'FORBIDDEN');
+    onReadForbidden: async ({ serviceId, code }) => {
+      await handleRadarReadForbidden(runtime, { serviceId, ...(code ? { code } : {}) });
     },
   });
   registerTenderRadarExternalService(hub, runtime);
   return {
-    base, audit, agentData, agentDataSessions, lifecycle, runtime, platform, hub, calls, fetchImpl,
+    base, audit, agentData, agentDataSessions, lifecycle, runtime, platform, hub, calls, fetchImpl, cleanupErrors, events,
     setHandler(next: Handler) { handler = next; },
     setResolution(next: typeof resolution) { resolution = next; },
     async ready() {
@@ -557,6 +565,192 @@ describe('P1-4 drafts, limits, migration copy and old-server capability gating',
     expect(readFileSync(join(fixture2.base, 'agent-data', 'tender-radar', 'user-1', 'personal', 'store.json'), 'utf8')).toBe(oldBytes2);
     expect(await fixture2.hub.invokeLocalAction(OWNER, 'tender-radar', 'personal.migration.status', {}))
       .toMatchObject({ ok: true, data: { needed: false } });
+  });
+
+  it('B10 migration copy refuses to merge >1000 drafts and never overwrites existing account drafts; <=1000 merges account-first', async () => {
+    const makeDraft = (label: string) => ({ body: `草稿-${label}`, updatedAt: '2026-12-25T10:00:00Z', baseRevision: 0 });
+    const fixture = createFixture();
+    await fixture.ready();
+    const accountDrafts: Record<string, unknown> = {};
+    for (let index = 0; index < 800; index += 1) accountDrafts[`acc-${index}`] = makeDraft(`acc-${index}`);
+    const accountPath = join(fixture.base, 'agent-data', 'tender-radar', 'user-1', 'personal', 'accounts', 'user-A', 'store.json');
+    await fixture.agentData.write('tender-radar', 'personal/accounts/user-A/store.json', JSON.stringify({ manual: [], overlays: {}, annotationDrafts: accountDrafts }), PRINCIPAL);
+    const oldDrafts: Record<string, unknown> = {};
+    for (let index = 0; index < 500; index += 1) oldDrafts[`old-${index}`] = makeDraft(`old-${index}`);
+    const oldPath = join(fixture.base, 'agent-data', 'tender-radar', 'user-1', 'personal', 'store.json');
+    await fixture.agentData.write('tender-radar', 'personal/store.json', JSON.stringify({
+      manual: [], shared: [], overlays: {}, isolatedSessions: [], annotationDrafts: oldDrafts,
+      privacy: { privateModelAllowed: false, personalContextAllowed: false }, privacyRevision: 0, privacyState: 'active',
+    }), PRINCIPAL);
+    const accountBytes = readFileSync(accountPath, 'utf8');
+    const oldBytes = readFileSync(oldPath, 'utf8');
+    const refused = await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'personal.migration.copy', {});
+    expect(refused).toMatchObject({ ok: false, error: { code: 'INVALID_ARGS' } });
+    expect(readFileSync(accountPath, 'utf8')).toBe(accountBytes);
+    expect(readFileSync(oldPath, 'utf8')).toBe(oldBytes);
+    // <=1000: account drafts stay, old drafts fill remaining slots, no loss.
+    const oldSmall: Record<string, unknown> = {};
+    for (let index = 0; index < 150; index += 1) oldSmall[`old-${index}`] = makeDraft(`old-${index}`);
+    await fixture.agentData.write('tender-radar', 'personal/store.json', JSON.stringify({
+      manual: [], shared: [], overlays: {}, isolatedSessions: [], annotationDrafts: oldSmall,
+      privacy: { privateModelAllowed: false, personalContextAllowed: false }, privacyRevision: 0, privacyState: 'active',
+    }), PRINCIPAL);
+    expect(await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'personal.migration.copy', {})).toMatchObject({ ok: true });
+    const loaded = await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'personal.load', {});
+    const drafts = (loaded as { data: { annotationDrafts: Record<string, unknown> } }).data.annotationDrafts;
+    expect(Object.keys(drafts)).toHaveLength(950);
+    expect(drafts['acc-0']).toBeDefined();
+    expect(drafts['acc-799']).toBeDefined();
+    expect(drafts['old-149']).toBeDefined();
+  });
+
+  it('B1 read 403 attachment cleanup failure keeps index+bytes retryable and reports error; retry clears; non-tender service is ignored', async () => {
+    const fixture = createFixture();
+    await fixture.ready();
+    const cache = new TenderRadarAttachmentCache({
+      agentData: fixture.agentData, lifecycle: fixture.lifecycle,
+      resolveAccount: () => ({ state: 'confirmed', accountKey: 'user-A' }),
+    });
+    fixture.lifecycle.setAttachmentCleaner(async (accountKey, tenderId, reason) => {
+      if (tenderId) return { ok: false, failedCount: 1, failureCodes: { UNEXPECTED: 1 } };
+      try {
+        await cache.clearAccountAttachments(accountKey, PRINCIPAL, reason ?? 'forbidden');
+        return { ok: true };
+      } catch (error) {
+        const code = typeof (error as { code?: unknown })?.code === 'string' ? (error as { code: string }).code : 'ATTACHMENT_CLEANUP_FAILED';
+        return { ok: false, failedCount: 1, failureCodes: { [code]: 1 } };
+      }
+    });
+    seedTender(fixture);
+    expect(await cache.writeAttachment(PRINCIPAL, { id: 'T1', version: 1, attachmentsVersion: 1, archiveState: 'active' }, 'att1', 'a.pdf', new Uint8Array([1, 2, 3])))
+      .toMatchObject({ ok: true });
+    const index = fixture.lifecycle.getAttachmentIndex('user-A', 'T1', 'att1', 1)!;
+    fixture.lifecycle.replaceTenderAnnotations('user-A', 'T1', [annotationFixture({ id: 'A1' })], { tenderRevision: 5, complete: true });
+    fixture.lifecycle.commitSyncToken('user-A', 'tok-403', { full: true });
+    const spy = vi.spyOn(fixture.agentData, 'delete').mockResolvedValueOnce({ ok: false, error: { code: 'EACCES', message: 'denied' } });
+    await handleRadarReadForbidden(fixture.runtime, { serviceId: 'tender-radar', code: 'FORBIDDEN' });
+    expect(fixture.lifecycle.getTender('user-A', 'T1')).toBeUndefined();
+    expect(fixture.lifecycle.listAnnotations('user-A', 'T1')).toEqual([]);
+    expect(fixture.lifecycle.getAnnotationState('user-A', 'T1')).toBeUndefined();
+    // Byte delete failed: index + bytes retained for retry, failure reported (not swallowed).
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T1')).toHaveLength(1);
+    expect(await fixture.agentData.read('tender-radar', index.path, PRINCIPAL)).toMatchObject({ ok: true });
+    expect(fixture.cleanupErrors.at(-1)).toMatchObject({ reason: 'attachment-cleanup-failed', code: 'EACCES', count: 1 });
+    expect(fixture.lifecycle.getSyncState('user-A')?.syncToken).toBeNull();
+    expect(fixture.lifecycle.getSyncState('user-A')?.lastErrorCode).toBe('FORBIDDEN');
+    expect(fixture.platform.resolveAccount()).toEqual({ state: 'confirmed', accountKey: 'user-A' });
+    spy.mockRestore();
+    await handleRadarReadForbidden(fixture.runtime, { serviceId: 'tender-radar', code: 'FORBIDDEN' });
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T1')).toEqual([]);
+    expect(await fixture.agentData.read('tender-radar', index.path, PRINCIPAL)).toMatchObject({ ok: false });
+
+    // Non tender-radar service 403 must not clear radar metadata/index.
+    seedTender(fixture, 'user-A', tenderFixture({ id: 'T2', revision: 3, title: '二号商机' }));
+    fixture.lifecycle.upsertAttachmentIndex('user-A', {
+      tenderId: 'T2', attachmentId: 'b1', attachmentsVersion: 1, path: 'radar-cache/accounts/user-A/attachments/T2/v1/b1.pdf',
+      name: 'b.pdf', contentType: 'application/pdf', sizeBytes: 1, downloadedAt: 1, lastAccessAt: 1, superseded: false, archivedOwner: false,
+    });
+    fixture.lifecycle.commitSyncToken('user-A', 'tok-stay', { full: true });
+    await handleRadarReadForbidden(fixture.runtime, { serviceId: 'other-service', code: 'FORBIDDEN' });
+    expect(fixture.lifecycle.getTender('user-A', 'T2')).toBeDefined();
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T2')).toHaveLength(1);
+    expect(fixture.lifecycle.getSyncState('user-A')?.syncToken).toBe('tok-stay');
+  });
+
+  it('B2 annotation TENDER_DELETED uses shared delete helper (tombstone + caches + attachment cleanup + event current/deleted) with one request', async () => {
+    const fixture = createFixture();
+    await fixture.ready();
+    seedTender(fixture);
+    fixture.lifecycle.replaceTenderAnnotations('user-A', 'T1', [annotationFixture({ id: 'A1' })], { tenderRevision: 5, complete: true });
+    fixture.lifecycle.upsertAttachmentIndex('user-A', {
+      tenderId: 'T1', attachmentId: 'att1', attachmentsVersion: 1, path: 'radar-cache/accounts/user-A/attachments/T1/v1/att1.pdf',
+      name: 'a.pdf', contentType: 'application/pdf', sizeBytes: 1, downloadedAt: 1, lastAccessAt: 1, superseded: false, archivedOwner: false,
+    });
+    const cleanerCalls: Array<[string, string | undefined, string | undefined]> = [];
+    fixture.lifecycle.setAttachmentCleaner((accountKey, tenderId, reason) => {
+      cleanerCalls.push([accountKey, tenderId, reason]);
+      if (tenderId) fixture.lifecycle.deleteTenderAttachmentIndex(accountKey, tenderId);
+      return { ok: true };
+    });
+    fixture.setHandler((call) => call.method === 'POST' && call.path === '/v1/tenders/T1/annotations'
+      ? json({ error: { code: 'TENDER_DELETED', message: 'gone', current: fullCurrent({ revision: 20, deletedAt: '2026-12-25T12:00:00+08:00' }) } }, 409)
+      : undefined);
+    fixture.events.length = 0;
+    fixture.calls.length = 0;
+    const result = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'POST', path: '/v1/tenders/T1/annotations', action: 'annotation.create',
+      json: { body: '批注', visibility: 'team' }, headers: { 'If-Match': 'W/"5"' }, idempotencyKey: 'deleted-key',
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'TENDER_DELETED' } });
+    expect((result as Extract<ConnectorRequestResult, { ok: false }>).error.current).toMatchObject({ revision: 20 });
+    expect(fixture.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+    expect(fixture.lifecycle.getTender('user-A', 'T1')).toBeUndefined();
+    expect(fixture.lifecycle.getRemoved('user-A', 'T1')).toMatchObject({ reason: 'deleted', revision: 20 });
+    expect(fixture.lifecycle.listAnnotations('user-A', 'T1')).toEqual([]);
+    expect(fixture.lifecycle.getAnnotationState('user-A', 'T1')).toBeUndefined();
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T1')).toEqual([]);
+    expect(cleanerCalls.at(-1)).toEqual(['user-A', 'T1', 'deleted']);
+    const event = [...fixture.events].reverse().find((entry) => entry.tenderId === 'T1' && entry.deleted === true);
+    expect(event).toMatchObject({ tenderId: 'T1', revision: 20, deleted: true, code: 'TENDER_DELETED' });
+    expect((event?.current as { revision?: number } | undefined)?.revision).toBe(20);
+  });
+
+  it('B2 annotation REVISION_CONFLICT merges claim/followUp from current and event carries current; no write replay', async () => {
+    const fixture = createFixture();
+    await fixture.ready();
+    fixture.lifecycle.ensureSyncState('user-A');
+    fixture.lifecycle.upsertTenderFromDetail('user-A', tenderFixture({
+      revision: 5,
+      claim: { userId: 'u1', userName: '旧名', claimedAt: '2026-12-20T00:00:00+08:00' },
+      followUp: { status: 'new', ownerUserId: 'u1', ownerName: '旧名', updatedAt: '2026-12-20T00:00:00+08:00' },
+    }));
+    fixture.lifecycle.replaceTenderAnnotations('user-A', 'T1', [annotationFixture({ id: 'A1' })], { tenderRevision: 5, complete: true });
+    fixture.setHandler((call) => {
+      if (call.method === 'PATCH' && call.path === '/v1/annotations/A1') {
+        return json({ error: { code: 'REVISION_CONFLICT', message: 'stale', current: fullCurrent({ revision: 21, claimedBy: 'u2', followUpStatus: 'following' }) } }, 409);
+      }
+      return undefined;
+    });
+    fixture.events.length = 0;
+    fixture.calls.length = 0;
+    const result = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'PATCH', path: '/v1/annotations/A1', action: 'annotation.update', json: { body: '改' },
+      headers: { 'If-Match': 'W/"5"' }, idempotencyKey: 'conflict-claim',
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'REVISION_CONFLICT' } });
+    expect(fixture.calls.filter((call) => call.method === 'PATCH')).toHaveLength(1);
+    const detailGets = fixture.calls.filter((call) => call.method === 'GET' && call.path === '/v1/tenders/T1');
+    expect(detailGets).toHaveLength(1);
+    expect(detailGets[0]!.headers.get('if-none-match')).toBeNull();
+    const row = fixture.lifecycle.getTender('user-A', 'T1')!;
+    const payload = row.payload as { claim?: { userId?: string }; followUp?: { status?: string; ownerUserId?: string } };
+    expect(payload.claim).toMatchObject({ userId: 'u2' });
+    expect(payload.followUp).toMatchObject({ status: 'following', ownerUserId: 'u2' });
+    const event = [...fixture.events].reverse().find((entry) => entry.reason === 'conflict-current');
+    expect(event).toMatchObject({ tenderId: 'T1', revision: 21 });
+    expect((event?.current as { id?: string; revision?: number } | undefined)).toMatchObject({ id: 'T1', revision: 21 });
+  });
+
+  it('B9 annotation delete success updates complete annotation_state tender_revision (and keeps rows coherent); create/update monotonic', async () => {
+    const fixture = createFixture();
+    await fixture.ready();
+    seedTender(fixture);
+    fixture.lifecycle.replaceTenderAnnotations('user-A', 'T1', [annotationFixture({ id: 'A1' }), annotationFixture({ id: 'A2' })], { tenderRevision: 5, complete: true });
+    fixture.setHandler((call) => call.method === 'DELETE' && call.path === '/v1/annotations/A1'
+      ? json({ id: 'A1', deletedAt: '2026-12-25T12:00:00+08:00', revision: 9 })
+      : undefined);
+    const result = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'DELETE', path: '/v1/annotations/A1', action: 'annotation.delete',
+      headers: { 'If-Match': 'W/"5"' }, idempotencyKey: 'delete-state-key',
+    });
+    expect(result).toMatchObject({ ok: true });
+    expect(fixture.lifecycle.getAnnotationState('user-A', 'T1')).toMatchObject({ complete: true, tenderRevision: 9 });
+    expect(fixture.lifecycle.listAnnotations('user-A', 'T1').map((row) => row.tenderRevision)).toEqual([9]);
+    expect(fixture.lifecycle.listAnnotations('user-A', 'T1').map((row) => row.id)).toEqual(['A2']);
+    // Replayed lower revision must not lower complete state or cached rows.
+    fixture.lifecycle.applyAnnotationWrite('user-A', 'T1', annotationFixture({ id: 'A3' }), 7);
+    expect(fixture.lifecycle.getAnnotationState('user-A', 'T1')).toMatchObject({ complete: true, tenderRevision: 9 });
+    expect(fixture.lifecycle.findAnnotation('user-A', 'A3')?.tenderRevision).toBe(9);
   });
 
   it('old-server/per-bit capabilities gate annotation writes with zero HTTP requests (annotations=false / writeIdempotency=false)', async () => {

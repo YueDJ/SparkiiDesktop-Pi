@@ -2,6 +2,32 @@ import { ExternalServiceHub } from './external-service.js';
 import { externalServicePlugins } from './external-service-plugins.js';
 import type { Runtime } from './runtime.js';
 
+/**
+ * Any /v1 read GET 403 cleanup (shared by real assembly and integration tests):
+ * clear cloud metadata/index/bytes + reset syncToken once, NEVER clear the login ticket.
+ */
+export async function handleRadarReadForbidden(
+  rt: Runtime,
+  input: { serviceId: string; code?: string },
+): Promise<void> {
+  if (input.serviceId !== 'tender-radar') return;
+  const resolved = rt.platform.resolveAccount();
+  if (resolved.state === 'unconfirmed') return;
+  const accountKey = resolved.accountKey;
+  const code = input.code === 'PLATFORM_ACCESS_DISABLED' ? 'ACCESS_DISABLED' : input.code;
+  // R5-2: metadata cleanup must not pre-delete attachment index rows; unified cleanup
+  // deletes bytes first, deletes index only on success, and reports failures via onAttachmentCleanupError.
+  rt.radarLifecycle?.ensureMetadataCleared(accountKey, code);
+  if (rt.radarLifecycle) {
+    await rt.radarLifecycle.cleanupAccountAttachments(accountKey, 'forbidden');
+    return;
+  }
+  const principal = rt.agentDataSessions?.currentDesktop(rt.subject.userId);
+  if (rt.radarAttachments && principal) {
+    try { await rt.radarAttachments.clearAccountAttachments(accountKey, principal, 'forbidden'); } catch { /* best effort */ }
+  }
+}
+
 /** Composition root for optional business-service adapters. */
 export function assembleExternalServices(
   rt: Runtime,
@@ -32,16 +58,9 @@ export function assembleExternalServices(
     // 112 / 401 的动作顺序由 platform-session 负责；这里只报告。
     onPlatformAuthFailure: () => { void rt.platform.handleAuthFailure('expired'); },
     onPlatformAccessDisabled: () => { rt.platform.noteAccessDisabled(); },
-    /** Any `/v1` read GET 403: clear metadata cache + attachment index/bytes + reset sync token (never login token). */
-    onReadForbidden: async ({ code }) => {
-      const resolved = rt.platform?.resolveAccount?.();
-      if (!resolved || resolved.state === 'unconfirmed') return;
-      rt.radarLifecycle?.ensureMetadataCleared(resolved.accountKey, code ?? 'FORBIDDEN');
-      const principal = rt.agentDataSessions?.currentDesktop(rt.subject.userId);
-      if (principal && rt.radarAttachments) {
-        await rt.radarAttachments.clearAccountAttachments(resolved.accountKey, principal).catch(() => undefined);
-        if (resolved.state === 'local') await rt.radarAttachments.clearLegacyPaths(principal).catch(() => undefined);
-      }
+    // Read GET 403: clear cloud metadata cache + reset syncToken/attachment index+bytes, NEVER the login ticket.
+    onReadForbidden: async ({ serviceId, code }) => {
+      await handleRadarReadForbidden(rt, { serviceId, ...(code ? { code } : {}) });
     },
   });
   for (const plugin of externalServicePlugins) {

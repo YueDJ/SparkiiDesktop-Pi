@@ -39,6 +39,7 @@ import { ContractLawLibraryRuntime, bundledLawPointer, DEFAULT_LAW_LIBRARY_TIMEO
 import type { KnowledgeScrubber } from "./knowledge-scrub.js";
 import { AgentDataService, AgentDataSessionRegistry } from "./agent-data-service.js";
 import { assembleExternalServices } from "./external-service-registry.js";
+import { wireRadarLifecycleTransport } from "./radar-lifecycle-transport.js";
 import type { ExternalServiceHub } from "./external-service.js";
 import { resolveRuntimePaths, resolveRuntimeToolsDir } from "./runtime-layout.js";
 import { loadAgentRuntimes, type AgentRuntime } from "./agent-registry.js";
@@ -590,6 +591,7 @@ export async function assemble(opts: {
   // Startup background idle attachment quota cleanup (design §7.2 trigger).
   radarAttachments.scheduleIdleCleanup(() => agentDataSessions.currentDesktop(runtime.subject.userId));
   runtime.externalServices = assembleExternalServices(runtime, safeStorage);
+  wireRadarLifecycleTransport(runtime, runtime.externalServices);
   const toolDescriptors = [
     ...DEFAULT_TOOL_DESCRIPTORS,
     ...externalToolDescriptors(runtime.externalServices.definitions()),

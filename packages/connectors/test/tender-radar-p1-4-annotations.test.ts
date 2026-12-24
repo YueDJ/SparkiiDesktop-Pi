@@ -124,7 +124,11 @@ describe('P1-4 connector annotations client', () => {
     const transport: TenderRadarTransport = {
       request: (async (input: TenderRadarTransportRequest) => {
         calls.push(input);
-        return { status: 409, headers: {}, data: { error: { code: 'REVISION_CONFLICT', message: 'stale', current: { revision: 9 } } } };
+        return { status: 409, headers: {}, data: { error: { code: 'REVISION_CONFLICT', message: 'stale', current: {
+          id: 'T1', revision: 9, contentVersion: 1, attachmentsVersion: 1, archiveState: 'active',
+          archivedAt: null, archiveReason: null, deadline: null, followUpStatus: 'new', claimedBy: '',
+          title: '商机', updatedAt: '2026-12-25T10:00:00+08:00', deletedAt: null,
+        } } } };
       }) as TenderRadarTransport['request'],
       subscribe: () => ({ async *[Symbol.asyncIterator]() { /* unused */ } }),
     };

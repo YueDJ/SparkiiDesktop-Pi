@@ -9,9 +9,10 @@
  */
 import type {
   Annotation, AnnotationImportItem, AnnotationImportResult, AnnotationImportSkipped, AnnotationList, AnnotationSource,
-  AnnotationTenderRevision, CurrentUser, DocumentPage, Money, RadarCapabilities, ScoreUnavailable, ScoreUnavailableCode,
-  SimilarBasis, SimilarBasisKey, SimilarCase, SimilarCasesResult, Tender, TenderAward, TenderDelta, TenderDeltaRemoved,
-  TenderDetail, TenderDocument, TenderFacts, TenderRemovedReason, TenderTimelineItem, TenderVersion, TimelineKind, Usage,
+  AnnotationTenderRevision, CurrentUser, DocumentPage, Money, NewsDetailItem, NewsItem, NewsPage, RadarCapabilities,
+  ScoreUnavailable, ScoreUnavailableCode, SimilarBasis, SimilarBasisKey, SimilarCase, SimilarCasesResult, Tender,
+  TenderAward, TenderDelta, TenderDeltaRemoved, TenderDetail, TenderDocument, TenderFacts, TenderRemovedReason,
+  TenderTimelineItem, TenderVersion, TimelineKind, Usage,
 } from './types.js';
 import { normalizeCapabilities } from './types.js';
 
@@ -77,6 +78,11 @@ function text(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   return trimmed ? trimmed : undefined;
+}
+
+/** Non-negative safe integer or undefined; never fabricate 0 from a missing/malformed field. */
+function nonNegativeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
 function list(value: unknown): unknown[] {
@@ -202,12 +208,35 @@ const WIRE_ONLY_KEYS = [
 ] as const;
 
 export function normalizeTender(raw: unknown): TenderDetail {
+  return normalizeTenderShape(raw, true);
+}
+
+function normalizeTenderShape(raw: unknown, detail: boolean): TenderDetail {
   const source = record(raw);
   const tender: Record<string, unknown> = { ...source };
   // 顶层这些键只该活在 facts 里；留着会让渲染层又看见两份真源。
   for (const key of WIRE_ONLY_KEYS) delete tender[key];
   // P1 撤回的列表批注计数：服务端不返回，客户端不保留/不编造。
   delete tender.annotationCount;
+  // P1 additive lifecycle fields: parse explicitly; missing stays absent, explicit null stays null.
+  const revision = nonNegativeInt(source.revision);
+  if (revision !== undefined) tender.revision = revision; else delete tender.revision;
+  const contentVersion = nonNegativeInt(source.contentVersion);
+  if (contentVersion !== undefined) tender.contentVersion = contentVersion; else delete tender.contentVersion;
+  const attachmentsVersion = nonNegativeInt(source.attachmentsVersion);
+  if (attachmentsVersion !== undefined) tender.attachmentsVersion = attachmentsVersion; else delete tender.attachmentsVersion;
+  if (source.archiveState === 'active' || source.archiveState === 'archived') tender.archiveState = source.archiveState;
+  else delete tender.archiveState;
+  if (source.archivedAt === null || typeof source.archivedAt === 'string') tender.archivedAt = source.archivedAt;
+  else delete tender.archivedAt;
+  if (source.archiveReason === null) tender.archiveReason = null;
+  else if (source.archiveReason === 'deadline_passed' || source.archiveReason === 'manual') tender.archiveReason = source.archiveReason;
+  else delete tender.archiveReason;
+  if (detail && typeof source.archiveOverride === 'boolean') tender.archiveOverride = source.archiveOverride;
+  else delete tender.archiveOverride;
+  // Deadline empty value stays omitted (legacy wire omits null; normalize null/blank away too).
+  if (source.deadline === null || source.deadline === undefined) delete tender.deadline;
+  else if (typeof source.deadline === 'string' && !source.deadline.trim()) delete tender.deadline;
   const budget = money(source.budget);
   if (budget) tender.budget = budget; else delete tender.budget;
   // 顶层 wire 字段（真实服务端）与已解码的 facts（演示 fixture）都收进同一份 facts。
@@ -227,7 +256,7 @@ export function normalizeTender(raw: unknown): TenderDetail {
 /** A detail payload is a list today; tolerate a `{items: []}` envelope too. */
 export function normalizeTenderList(raw: unknown): Tender[] {
   const items = Array.isArray(raw) ? raw : list(record(raw).items);
-  return items.map((item) => normalizeTender(item) as unknown as Tender);
+  return items.map((item) => normalizeTenderShape(item, false) as unknown as Tender);
 }
 
 /**
@@ -382,12 +411,13 @@ export function normalizeAnnotationImportResult(raw: unknown): AnnotationImportR
     const row = record(entry);
     const tenderId = text(row.tenderId);
     const revision = typeof row.revision === 'number' ? row.revision : Number(row.revision);
-    return tenderId && Number.isFinite(revision) ? [{ tenderId, revision }] : [];
+    return tenderId && Number.isSafeInteger(revision) && revision >= 0 ? [{ tenderId, revision }] : [];
   });
   const imported = typeof source.imported === 'number' && Number.isFinite(source.imported)
     ? source.imported
     : importedItems.length;
-  const revision = typeof source.revision === 'number' && Number.isFinite(source.revision) ? source.revision : 0;
+  const rawRevision = typeof source.revision === 'number' ? source.revision : Number(source.revision);
+  const revision = Number.isSafeInteger(rawRevision) && rawRevision >= 0 ? rawRevision : 0;
   return { imported, importedItems, skipped, tenderRevisions, revision };
 }
 
@@ -581,4 +611,64 @@ export function normalizeUsage(raw: unknown): Usage {
       ...(text(daily.resetAt) ? { resetAt: text(daily.resetAt) } : {}),
     },
   } as Usage;
+}
+
+/** Normalize one old 7-field news row; legacy no-param branch must NOT gain additive fields. */
+function normalizeLegacyNewsItem(raw: unknown): NewsItem {
+  const source = record(raw);
+  return {
+    id: text(source.id) ?? '',
+    category: text(source.category) ?? '',
+    title: text(source.title) ?? '',
+    summary: text(source.summary) ?? '',
+    url: text(source.url) ?? '',
+    publishedAt: text(source.publishedAt) ?? '',
+    source: text(source.source) ?? '',
+  };
+}
+
+function normalizeNewsDetailItem(raw: unknown): NewsDetailItem {
+  const source = record(raw);
+  const base = normalizeLegacyNewsItem(raw);
+  const additive: Partial<NewsDetailItem> = {};
+  const kind = text(source.kind); if (kind !== undefined) additive.kind = kind;
+  const issuer = text(source.issuer); if (issuer !== undefined) additive.issuer = issuer;
+  const channel = text(source.channel); if (channel !== undefined) additive.channel = channel;
+  if (source.effectiveFrom === null) additive.effectiveFrom = null;
+  else { const effectiveFrom = text(source.effectiveFrom); if (effectiveFrom !== undefined) additive.effectiveFrom = effectiveFrom; }
+  if (source.effectiveTo === null) additive.effectiveTo = null;
+  else { const effectiveTo = text(source.effectiveTo); if (effectiveTo !== undefined) additive.effectiveTo = effectiveTo; }
+  const revision = nonNegativeInt(source.revision); if (revision !== undefined) additive.revision = revision;
+  // Never expose platform snapshot/override internals even if a fixture/stub includes them.
+  const cleaned = { ...base, ...additive } as NewsDetailItem & Record<string, unknown>;
+  delete cleaned.snapshotKey;
+  delete cleaned.rawSnapshot;
+  delete cleaned.overrideJson;
+  return cleaned;
+}
+
+/** `GET /v1/news` with no parameters: top-level legacy array with ONLY the old 7 fields. */
+export function normalizeNewsLegacy(raw: unknown): NewsItem[] {
+  const items = Array.isArray(raw) ? raw : list(record(raw).items);
+  return items.map(normalizeLegacyNewsItem);
+}
+
+/** `GET /v1/news` with from/to/limit/cursor: `{items, page}` plus additive fields. */
+export function normalizeNewsPage(raw: unknown): NewsPage {
+  const source = record(raw);
+  const items = list(source.items).map(normalizeNewsDetailItem);
+  const page = record(source.page);
+  const cursor = text(page.cursor);
+  return {
+    items,
+    page: {
+      hasMore: page.hasMore === true,
+      ...(cursor ? { cursor } : {}),
+      ...(typeof page.total === 'number' && Number.isFinite(page.total) ? { total: page.total } : {}),
+    },
+  };
+}
+
+export function normalizeNewsDetail(raw: unknown): NewsDetailItem {
+  return normalizeNewsDetailItem(raw);
 }

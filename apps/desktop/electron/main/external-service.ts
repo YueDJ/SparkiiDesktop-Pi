@@ -230,6 +230,7 @@ function validateRequest(raw: ConnectorRequest): ConnectorRequest {
   const path = validatePath(raw.path);
   if (raw.json !== undefined && raw.bytes !== undefined) throw new Error('choose json or bytes, not both');
   if (raw.idempotencyKey !== undefined && !/^[A-Za-z0-9._:-]{1,128}$/.test(raw.idempotencyKey)) throw new ConnectorServiceError('INVALID_ARGS', 'invalid idempotency key');
+  if (raw.maxRetries !== undefined && raw.maxRetries !== 0) throw new ConnectorServiceError('INVALID_ARGS', 'invalid maxRetries');
   if (raw.signalId !== undefined && !/^[A-Za-z0-9:_-]{1,200}$/.test(raw.signalId)) throw new Error('invalid signal id');
   if (raw.responseType !== undefined && raw.responseType !== 'bytes') throw new Error('invalid response type');
   const headers: Record<string, string> = {};
@@ -660,7 +661,7 @@ export class ExternalServiceHub {
     }
     const rawHeaders = Object.fromEntries(response.headers.entries());
     const safeHeaders = Object.fromEntries(Object.entries(rawHeaders).filter(([key]) => !SENSITIVE_RESPONSE_HEADERS.has(key.toLowerCase())));
-    // 304 has an empty body by contract: never parse it as JSON/bytes error payload.
+    // 304 has an empty body by contract: never try to parse JSON/bytes as an error payload.
     const data = response.status === 304 ? null : await this.responseData(response, request.responseType);
     // 每个请求都记服务端生成的 X-Request-Id：一个 id 可同时对上 ragflow 与 radar 日志。
     // 只记状态、枚举码、origin，不落票/口令/响应正文。
@@ -753,9 +754,11 @@ export class ExternalServiceHub {
         let result: HttpResult | undefined;
         let lastError: unknown;
         let refreshed = false;
-        // Design §3.7 N6: only GET retries at the transport layer; every write is exactly one HTTP attempt.
+        // Design §3.7 N6: only GET retries at the transport layer; every write (even with an
+        // Idempotency-Key, including legacy writes) is exactly one HTTP attempt.
         const retryAllowed = request.method === 'GET';
-        for (let attempt = 0; attempt <= MAX_RETRIES; attempt += 1) {
+        const maxRetries = request.maxRetries === 0 ? 0 : MAX_RETRIES;
+        for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
           if (controller.signal.aborted) throw abortError();
           try {
             result = await this.once(service, config, request, controller, token);
@@ -777,7 +780,7 @@ export class ExternalServiceHub {
               return requestError('PLATFORM_ACCESS_DISABLED', '该部署未开放客户端接入', { status: result.status, requestId: headerRequestId });
             }
             if (result.status === 401 && usingPlatform) {
-              if (!refreshed) {
+              if (retryAllowed && !refreshed && attempt < maxRetries) {
                 // 契约 §3.2：至多一次重放，不带任何换票动作，仍 401 就地降级。
                 refreshed = true;
                 continue;
@@ -792,23 +795,23 @@ export class ExternalServiceHub {
               const code = envelope?.code ?? 'FORBIDDEN';
               try { await this.options.onReadForbidden?.({ serviceId, status: 403, code, owner }); } catch { /* cleanup best effort */ }
             }
-            if ((!retryable || !retryAllowed || attempt === MAX_RETRIES) && result.status < 400) break;
+            if ((!retryable || !retryAllowed || attempt === maxRetries) && result.status < 400) break;
             const envelope = this.radarEnvelopeError(result);
             lastError = envelope
               ? requestError(envelope.code, envelope.message ?? envelope.code, {
-                status: result.status, requestId: headerRequestId, retryable: retryable && retryAllowed && attempt < MAX_RETRIES,
+                status: result.status, requestId: headerRequestId, retryable: retryable && retryAllowed && attempt < maxRetries,
                 retryAfterMs: retryAfter, ...(envelope.current === undefined ? {} : { current: envelope.current }),
               })
               : requestError('HTTP_ERROR', 'external service returned an error', {
-                status: result.status, requestId: headerRequestId, retryable: retryable && retryAllowed && attempt < MAX_RETRIES,
+                status: result.status, requestId: headerRequestId, retryable: retryable && retryAllowed && attempt < maxRetries,
                 retryAfterMs: retryAfter,
               });
-            if (!retryable || !retryAllowed || attempt === MAX_RETRIES) break;
+            if (!retryable || !retryAllowed || attempt === maxRetries) break;
           } catch (e) {
             if (isCancelled(e)) throw abortError();
             if (e instanceof ConnectorServiceError && e.code === 'REDIRECT_DENIED') throw e;
             lastError = e;
-            if (!retryAllowed || attempt === MAX_RETRIES) break;
+            if (!retryAllowed || attempt === maxRetries) break;
           }
           const wait = lastError && typeof lastError === 'object' && 'error' in lastError
             ? (lastError as { error?: { retryAfterMs?: number } }).error?.retryAfterMs
@@ -1280,7 +1283,16 @@ export class ExternalServiceHub {
           ...(target?.ok ? { target: target.target } : {}),
           request: (request) => this.transportRequest(owner, serviceId, request).then((result) => result.ok
             ? { ok: true, data: result.data }
-            : { ok: false, error: { code: result.error.code, message: result.error.message } }),
+            : {
+              ok: false,
+              error: {
+                code: result.error.code,
+                message: result.error.message,
+                ...(result.error.status !== undefined ? { status: result.error.status } : {}),
+                ...(result.error.requestId ? { requestId: result.error.requestId } : {}),
+                ...(result.error.current !== undefined ? { current: result.error.current } : {}),
+              },
+            }),
         });
         if (result) {
           await this.audit(owner, `tool.${result.ok ? 'completed' : 'denied'}`, serviceId, result.ok ? 'allowed' : 'denied', { action: toolName, ...(targetTenderId ? { targetTenderId } : {}) });
