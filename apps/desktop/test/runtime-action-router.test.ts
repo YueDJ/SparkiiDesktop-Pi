@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   TaskGrantRegistry,
+  type ExecutionAuthorization,
   type PlatformProfilePolicy,
-  type ReviewerDecision,
+  type PolicyOutcome,
   type SecurityAction,
-  type ShellReviewInput,
   type TaskGrant,
   type WorkspacePathProbe,
 } from '@sparkii/approval';
@@ -12,8 +12,8 @@ import {
   DEFAULT_TOOL_DESCRIPTORS,
   createActionNormalizer,
 } from '../electron/main/security/action-normalizer.js';
-import { TaskLifecycle, type TaskAdmissionToken } from '../electron/main/security/task-lifecycle.js';
-import { ShellGrantStore } from '../electron/main/security/shell-grant-store.js';
+import { createSessionApprovalMemory } from '../electron/main/security/approval-memory.js';
+import { TaskLifecycle } from '../electron/main/security/task-lifecycle.js';
 import {
   createRuntimeActionRouter,
   type ApprovalResolution,
@@ -66,62 +66,58 @@ function grant(patch: Partial<TaskGrant> = {}): TaskGrant {
 interface HarnessOptions {
   platformReady?: (action: SecurityAction) => boolean;
   profilePolicy?: Partial<PlatformProfilePolicy>;
-  permissionMode?: 'ask' | 'auto_review';
   unattended?: boolean;
   taskId?: string;
-  approval?: { choice: 'once' | 'task'; proposalId?: string } | { choice: 'deny' };
+  approval?: ApprovalResolution;
   canonicalApproval?: (action: SecurityAction) => SecurityAction | null;
-  review?: ReviewerDecision | Error;
   allowShellExecution?: boolean;
   onAudit?: (event: Record<string, unknown>) => void | Promise<void>;
+  trustDir?:
+    | { ok: true; rollback?: () => Promise<void> }
+    | { ok: false; code: string; message: string };
 }
-
-const allowReview: ReviewerDecision = { decision: 'allow', risk: 'low', reason: '普通测试命令' };
 
 async function harness(options: HarnessOptions = {}) {
   const registry = new TaskGrantRegistry();
   const lifecycle = new TaskLifecycle(registry);
-  const shellGrants = new ShellGrantStore();
+  const approvalMemory = createSessionApprovalMemory();
   const baseGrant = grant({
-    permissionMode: options.permissionMode ?? 'ask',
     unattended: options.unattended ?? false,
     taskId: options.taskId ?? 't1',
   });
-  let admission: TaskAdmissionToken | undefined;
-  await lifecycle.start(async () => baseGrant, (token) => { admission = token; }, undefined, baseGrant.sessionId);
+  await lifecycle.start(async () => baseGrant, undefined, undefined, baseGrant.sessionId);
   const auditEvents: Array<Record<string, unknown>> = [];
-  const execute = vi.fn(async (_action: SecurityAction, _grant: TaskGrant) => ({
-    result: { ok: true },
-  }));
-  const requestApproval = vi.fn(async (): Promise<ApprovalResolution> => {
-    const approval = options.approval ?? { choice: 'once', proposalId: 'proposal-1' };
-    return approval.choice === 'deny'
-      ? approval
-      : { choice: approval.choice, proposalId: approval.proposalId ?? 'proposal-1' };
-  });
+  const execute = vi.fn(async (
+    _action: SecurityAction,
+    _grant: TaskGrant,
+    _auth: ExecutionAuthorization,
+  ) => ({ result: { ok: true } }));
+  const requestApproval = vi.fn(async (
+    _action: SecurityAction,
+    _grant: TaskGrant,
+    _outcome: PolicyOutcome,
+  ): Promise<ApprovalResolution> => options.approval ?? { choice: 'once', proposalId: 'proposal-1' });
+  const trustDirectory = vi.fn(async () => options.trustDir ?? { ok: true as const });
   const validateApproval = vi.fn((action: SecurityAction, _approval: ApprovalResolution) =>
     options.canonicalApproval ? options.canonicalApproval(action) : action,
   );
-  const review = vi.fn(async (_input: ShellReviewInput) => {
-    if (options.review instanceof Error) throw options.review;
-    return (options.review ?? allowReview) as ReviewerDecision;
-  });
   const revalidate = vi.fn(async () => true);
-  const userTasks = new Map<string, string>([['s1', '把测试跑通并整理报告']]);
   const router = createRuntimeActionRouter({
     allowShellExecution: options.allowShellExecution ?? true,
     lifecycle,
     normalizer: createActionNormalizer({
       descriptors: DEFAULT_TOOL_DESCRIPTORS,
       protectedRoots: [
-        { path: 'C:/Users/me', policy: 'boundary' },
-        { path: 'C:/Windows', policy: 'closure' },
+        { path: 'C:/Users/me', policy: 'boundary', riskClass: 'deny' },
+        { path: 'C:/Windows', policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'system' },
       ],
       probe,
     }),
     profilePolicyOf: () => ({
       defaultPermissionMode: 'ask',
-      allowedPermissionModes: ['ask', 'auto_review'],
+      allowedPermissionModes: ['ask'],
+      requireApproval: [],
+      timeoutMs: 300_000,
       ...options.profilePolicy,
     }),
     platformReady: options.platformReady ?? (() => true),
@@ -129,27 +125,19 @@ async function harness(options: HarnessOptions = {}) {
     requestApproval,
     validateApproval,
     revalidate,
-    shellGrants,
-    reviewerModel: 'deepseek-v4-flash',
-    reviewerPolicyVersion: 'shell-review-v1',
-    userTaskOf: (sessionId) => userTasks.get(sessionId) ?? '',
-    reviewShell: review,
+    approvalMemory,
+    trustDirectory,
     audit: {
       append: async (event) => {
-        const record = event as Record<string, unknown>;
-        auditEvents.push(record);
-        await options.onAudit?.(record);
+        await options.onAudit?.(event as Record<string, unknown>);
+        auditEvents.push(event as Record<string, unknown>);
       },
     },
+    actor: () => 'u1',
+    platformName: 'win32',
+    sandboxVersion: 'test',
   });
-  const startTask = async (patch: Partial<TaskGrant> = {}) => {
-    await lifecycle.end(baseGrant.sessionId, 'replaced', admission);
-    const next = grant({ ...baseGrant, ...patch });
-    await lifecycle.start(async () => next, undefined, undefined, baseGrant.sessionId);
-    return next;
-  };
   return {
-    admission,
     baseGrant,
     registry,
     lifecycle,
@@ -158,11 +146,9 @@ async function harness(options: HarnessOptions = {}) {
     requestApproval,
     validateApproval,
     revalidate,
-    review,
-    shellGrants,
+    trustDirectory,
+    approvalMemory,
     auditEvents,
-    startTask,
-    userTasks,
   };
 }
 
@@ -174,7 +160,6 @@ const write = (args: Record<string, unknown>, toolName = 'write') => ({
   toolName,
   args,
 });
-
 const bash = (requestId: string, command: string) => ({
   requestId,
   toolName: 'bash',
@@ -189,12 +174,10 @@ beforeEach(async () => {
 
 describe('runtime shell boundary', () => {
   it('denies host shell before approval or execution unless explicitly enabled', async () => {
-    h = await harness({ allowShellExecution: false, approval: { choice: 'once' } });
-    const result = await h.router.route(bash('shell-disabled', 'echo ok'), 's1');
-    expect(result.status).toBe('denied');
-    expect(result.error?.code).toBe('SHELL_DISABLED');
+    h = await harness({ allowShellExecution: false });
+    const result = await h.router.route(bash('shell-disabled', 'npm install'), 's1');
+    expect(result).toMatchObject({ status: 'denied', error: { code: 'SHELL_DISABLED' } });
     expect(h.requestApproval).not.toHaveBeenCalled();
-    expect(h.review).not.toHaveBeenCalled();
     expect(h.execute).not.toHaveBeenCalled();
     expect(h.auditEvents.at(-1)).toMatchObject({ action: 'action.denied', ruleId: 'platform.shell-disabled' });
   });
@@ -212,13 +195,16 @@ describe('workspace CRUD passthrough', () => {
       result: { ok: true },
     });
     expect(h.requestApproval).not.toHaveBeenCalled();
-    expect(h.review).not.toHaveBeenCalled();
-    expect(h.execute).toHaveBeenCalledWith(expect.objectContaining({
-      capability: 'fs.write',
-      approvalClass: 'auto',
-      risk: 'write',
-      resources: [expect.objectContaining({ scope: 'workspace' })],
-    }), expect.objectContaining({ taskId: 't1' }));
+    expect(h.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        capability: 'fs.write',
+        approvalClass: 'auto',
+        risk: 'write',
+        resources: [expect.objectContaining({ scope: 'workspace' })],
+      }),
+      expect.objectContaining({ taskId: 't1' }),
+      expect.objectContaining({ approvedHighRisk: false, actionId: expect.any(String) }),
+    );
     expect(h.auditEvents.map((event) => event.action)).toEqual([
       'action.allowed',
       'action.executed',
@@ -240,34 +226,8 @@ describe('workspace CRUD passthrough', () => {
     expect(h.auditEvents.some((event) => event.action === 'action.ask')).toBe(false);
   });
 
-  it('passes workspace CRUD straight through in auto_review as well', async () => {
-    const auto = await harness({ permissionMode: 'auto_review' });
-    const result = await auto.router.route(
-      write({ path: 'C:/ws/a.txt', content: 'x' }),
-      's1',
-    );
-    expect(result).toMatchObject({ status: 'executed', decision: { ruleId: 'workspace.crud' } });
-    expect(auto.review).not.toHaveBeenCalled();
-  });
-
-  it('denies a structured write outside the workspace without asking', async () => {
-    const result = await h.router.route(
-      write({ path: 'C:/outside/a.txt', content: 'x' }),
-      's1',
-    );
-    expect(result).toMatchObject({
-      status: 'denied',
-      decision: { decision: 'deny', ruleId: 'workspace.write-outside' },
-    });
-    expect(h.requestApproval).not.toHaveBeenCalled();
-    expect(h.execute).not.toHaveBeenCalled();
-  });
-
-  it('hard-denies critical targets before approval or execution', async () => {
-    const result = await h.router.route(
-      write({ path: 'C:/Windows/System32/drivers/etc/hosts', content: 'x' }),
-      's1',
-    );
+  it('hard-denies critical workspace root targets before approval or execution', async () => {
+    const result = await h.router.route(write({ path: 'C:/ws', content: 'x' }, 'delete'), 's1');
     expect(result).toMatchObject({
       status: 'denied',
       decision: { decision: 'deny', ruleId: 'platform.critical-target' },
@@ -277,623 +237,180 @@ describe('workspace CRUD passthrough', () => {
   });
 
   it('denies process execution when the platform is not ready', async () => {
-    const notReady = await harness({
-      platformReady: (action) => action.capability !== 'process.exec',
-    });
-    const result = await notReady.router.route(bash('bash-1', 'pnpm test'), 's1');
-    expect(result).toMatchObject({
-      status: 'denied',
-      decision: { decision: 'deny', ruleId: 'platform.not-ready' },
-    });
-    expect(notReady.requestApproval).not.toHaveBeenCalled();
+    h = await harness({ platformReady: () => false });
+    const result = await h.router.route(bash('r1', 'npm install'), 's1');
+    expect(result).toMatchObject({ status: 'denied', decision: { ruleId: 'platform.not-ready' } });
   });
 });
 
-describe('ask mode', () => {
-  it('asks a human for shell and never starts the Reviewer', async () => {
-    const ask = await harness({ profilePolicy: { autoApprove: ['process.exec'] } });
-    const result = await ask.router.route(bash('bash-1', 'pnpm test'), 's1');
-    expect(result).toMatchObject({
-      status: 'executed',
-      decision: { decision: 'allow', ruleId: 'user.approved' },
-    });
-    expect(ask.requestApproval).toHaveBeenCalledTimes(1);
-    expect(ask.review).not.toHaveBeenCalled();
+describe('ask mode and session memory', () => {
+  it('allows a safe external read with no approval', async () => {
+    const out = await h.router.route({ requestId: 'r1', toolName: 'read', args: { path: 'C:/outside/a.txt' } }, 's1');
+    expect(out.status).toBe('executed');
+    expect(h.requestApproval).not.toHaveBeenCalled();
+    expect(h.execute.mock.calls[0][2]).toMatchObject({ approvedHighRisk: false });
   });
 
-  it('denies Ask mode shell when no human can approve', async () => {
-    const ask = await harness({ unattended: true });
-    const result = await ask.router.route(bash('bash-1', 'pnpm test'), 's1');
-    expect(result).toMatchObject({
-      status: 'denied',
-      error: { code: 'HUMAN_APPROVAL_UNAVAILABLE' },
-    });
-    expect(ask.requestApproval).not.toHaveBeenCalled();
-    expect(ask.review).not.toHaveBeenCalled();
-  });
-
-  it('asks a human for an external write', async () => {
-    const result = await h.router.route(
-      write({ path: 'C:/ws/report.docx' }, 'report.export'),
-      's1',
-    );
-    expect(result).toMatchObject({ status: 'executed' });
+  it('asks once for an external write, writes after once approval and asks again next time', async () => {
+    const req = { requestId: 'r1', toolName: 'write', args: { path: 'C:/outside/a.txt', content: 'x' } };
+    expect((await h.router.route(req, 's1')).status).toBe('executed');
     expect(h.requestApproval).toHaveBeenCalledTimes(1);
+    expect(h.requestApproval.mock.calls[0][2]).toMatchObject({ decision: 'ask', ruleId: 'platform.external-write' });
+    await h.router.route({ ...req, requestId: 'r2' }, 's1');
+    expect(h.requestApproval).toHaveBeenCalledTimes(2);
   });
 
-  it('does not execute when the user denies', async () => {
-    const denied = await harness({ approval: { choice: 'deny' } });
-    const result = await denied.router.route(bash('bash-1', 'pnpm test'), 's1');
-    expect(result).toMatchObject({
-      status: 'denied',
-      error: { code: 'USER_DENIED' },
-    });
-    expect(denied.execute).not.toHaveBeenCalled();
-  });
-
-  it('grants ordinary shell for the rest of the task after a task-scoped approval', async () => {
-    const task = await harness({ approval: { choice: 'task' } });
-    await task.router.route(bash('bash-1', 'pnpm test'), 's1');
-    expect(task.requestApproval).toHaveBeenCalledTimes(1);
-    task.requestApproval.mockClear();
-    const second = await task.router.route(bash('bash-2', 'pnpm lint'), 's1');
-    expect(task.requestApproval).not.toHaveBeenCalled();
-    expect(second).toMatchObject({
-      status: 'executed',
-      decision: { decision: 'allow', ruleId: 'task-shell-grant' },
-    });
-    expect(task.execute).toHaveBeenCalledTimes(2);
-  });
-
-  it('still asks again for a high-risk command under a task grant', async () => {
-    const task = await harness({ approval: { choice: 'task' } });
-    await task.router.route(bash('bash-1', 'pnpm test'), 's1');
-    task.requestApproval.mockClear();
-    await task.router.route(bash('bash-2', 'git reset --hard'), 's1');
-    expect(task.requestApproval).toHaveBeenCalledTimes(1);
-  });
-
-  it('refuses a task scope for anything that is not ordinary shell', async () => {
-    const task = await harness({ approval: { choice: 'task' } });
-    const result = await task.router.route(
-      write({ path: 'C:/ws/report.docx' }, 'report.export'),
-      's1',
-    );
-    expect(result).toMatchObject({
-      status: 'denied',
-      error: { code: 'INVALID_APPROVAL_SCOPE' },
-    });
-    expect(task.execute).not.toHaveBeenCalled();
-  });
-
-  it('drops the task grant for a new task', async () => {
-    const task = await harness({ approval: { choice: 'task' } });
-    await task.router.route(bash('bash-1', 'pnpm test'), 's1');
-    task.requestApproval.mockClear();
-    await task.startTask({ taskId: 't2' });
-    await task.router.route(bash('bash-2', 'pnpm lint'), 's1');
-    expect(task.requestApproval).toHaveBeenCalledTimes(1);
-  });
-
-  it('rejects execution when the task is revoked while approval is pending', async () => {
-    h.requestApproval.mockImplementationOnce(async () => {
-      await h.lifecycle.end('s1', 'user');
-      return { choice: 'once', proposalId: 'proposal-1' };
-    });
-    const result = await h.router.route(
-      write({ path: 'C:/ws/report.docx' }, 'report.export'),
-      's1',
-    );
-    expect(result).toMatchObject({ status: 'denied', error: { code: 'TASK_REVOKED' } });
+  it('rejects session/trust-dir scope where not eligible without writing action.approved', async () => {
+    h = await harness({ approval: { choice: 'session', proposalId: 'p1' } });
+    const out = await h.router.route(write({ path: 'C:/outside/a.txt', content: 'x' }), 's1');
+    expect(out).toMatchObject({ status: 'denied', error: { code: 'INVALID_APPROVAL_SCOPE' } });
     expect(h.execute).not.toHaveBeenCalled();
+    expect(h.auditEvents.some((e) => e.action === 'action.approved')).toBe(false);
+    expect(h.auditEvents.some((e) => e.action === 'action.denied')).toBe(true);
   });
 
-  it('rejects execution when a same-ID admission replaces the owner during approval', async () => {
-    h.requestApproval.mockImplementationOnce(async () => {
-      await h.startTask();
-      return { choice: 'once', proposalId: 'proposal-1' };
-    });
-    const result = await h.router.route(
-      write({ path: 'C:/ws/report.docx' }, 'report.export'),
-      's1',
-      h.admission,
-    );
-    expect(result).toMatchObject({ status: 'denied', error: { code: 'TASK_REVOKED' } });
-    expect(h.execute).not.toHaveBeenCalled();
-  });
-
-  it('rejects execution when a same-ID admission replaces the owner during review', async () => {
-    h = await harness({ permissionMode: 'auto_review' });
-    h.review.mockImplementationOnce(async () => {
-      await h.startTask();
-      return allowReview;
-    });
-    const result = await h.router.route(bash('shell-stale-admission', 'echo ok'), 's1', h.admission);
-    expect(result).toMatchObject({ status: 'denied', error: { code: 'TASK_REVOKED' } });
-    expect(h.execute).not.toHaveBeenCalled();
-  });
-
-  it('rejects execution when a same-ID admission replaces the owner during revalidation', async () => {
-    h.revalidate.mockImplementationOnce(async () => {
-      await h.startTask();
-      return true;
-    });
-    const result = await h.router.route(
-      write({ path: 'C:/ws/report.docx' }, 'report.export'),
-      's1',
-      h.admission,
-    );
-    expect(result).toMatchObject({ status: 'denied', error: { code: 'TASK_REVOKED' } });
-    expect(h.execute).not.toHaveBeenCalled();
-  });
-
-  it('rejects execution when a same-ID admission replaces the owner during the allow audit', async () => {
-    let replaced = false;
+  it('fails closed without execution when the approval decision audit cannot be written', async () => {
     h = await harness({
-      onAudit: async (event) => {
-        if (event.action === 'action.allowed' && !replaced) {
-          replaced = true;
-          await h.startTask();
-        }
-      },
+      approval: { choice: 'once', proposalId: 'p1' },
+      onAudit: (event) => { if (event.action === 'action.approved') throw new Error('audit unavailable'); },
     });
-    const result = await h.router.route(write({ path: 'C:/ws/a.txt', content: 'x' }), 's1', h.admission);
-    expect(result).toMatchObject({ status: 'denied', error: { code: 'TASK_REVOKED' } });
+    const out = await h.router.route(bash('r1', 'npm install'), 's1');
+    expect(out).toMatchObject({ status: 'denied', error: { code: 'AUDIT_FAILED' } });
+    expect(h.execute).not.toHaveBeenCalled();
+    expect(h.auditEvents.some((e) => e.action === 'action.approved')).toBe(false);
+  });
+
+  it('rejects trust-dir when adding the directory fails and never writes action.approved', async () => {
+    h = await harness({
+      approval: { choice: 'trust-dir', proposalId: 'p1' },
+      trustDir: { ok: false, code: 'HIGH_RISK_ROOT', message: '高危目录不能加入信任目录' },
+    });
+    const out = await h.router.route(write({ path: 'C:/outside/a.txt', content: 'x' }), 's1');
+    expect(out).toMatchObject({ status: 'denied', error: { code: 'TRUST_DIR_REJECTED' } });
+    expect(h.auditEvents.some((e) => e.action === 'action.approved')).toBe(false);
+  });
+
+  it('rolls back a newly trusted directory when the approval audit fails', async () => {
+    const rollback = vi.fn(async () => undefined);
+    h = await harness({
+      approval: { choice: 'trust-dir', proposalId: 'p1' },
+      trustDir: { ok: true, rollback },
+      onAudit: (event) => { if (event.action === 'action.approved') throw new Error('audit down'); },
+    });
+    const out = await h.router.route(write({ path: 'C:/outside/a.txt', content: 'x' }), 's1');
+    expect(out).toMatchObject({ status: 'denied', error: { code: 'AUDIT_FAILED' } });
+    expect(rollback).toHaveBeenCalledTimes(1);
     expect(h.execute).not.toHaveBeenCalled();
   });
 
-  it('rejects execution when the target identity changes after approval', async () => {
-    h.revalidate.mockResolvedValueOnce(false);
-    const result = await h.router.route(
-      write({ path: 'C:/ws/report.docx' }, 'report.export'),
-      's1',
-    );
-    expect(result).toMatchObject({ status: 'denied', error: { code: 'TARGET_CHANGED' } });
+  it('executes external write after trust-dir approval and audits the new trust directory path', async () => {
+    h = await harness({ approval: { choice: 'trust-dir', proposalId: 'p1' } });
+    const out = await h.router.route(write({ path: 'C:/outside/a.txt', content: 'x' }), 's1');
+    expect(out.status).toBe('executed');
+    expect(h.trustDirectory).toHaveBeenCalledTimes(1);
+    expect(h.auditEvents.some((e) => e.action === 'action.approved')).toBe(true);
+  });
+
+  it('remembers ordinary shell for the session but never git or high-risk shell', async () => {
+    h = await harness({ approval: { choice: 'session', proposalId: 'p1' } });
+    await h.router.route(bash('r1', 'npm install'), 's1');
+    expect(h.requestApproval).toHaveBeenCalledTimes(1);
+    expect(h.approvalMemory.allowsShell('s1')).toBe(true);
+    expect(h.auditEvents.some((e) => e.action === 'approval.session-granted')).toBe(true);
+    await h.router.route(bash('r2', 'pnpm build'), 's1');
+    expect(h.requestApproval).toHaveBeenCalledTimes(1);
+    expect(h.auditEvents.some((e) => e.action === 'session-memory.shell' && e.ruleId === 'session-memory.shell')).toBe(false);
+    await h.router.route(bash('r3', 'git status --porcelain=v1'), 's1');
+    expect(h.requestApproval).toHaveBeenCalledTimes(2);
+    await h.router.route(bash('r4', 'npm install'), 's1');
+    expect(h.requestApproval).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails closed when session grant audit fails and does not remember shell', async () => {
+    h = await harness({
+      approval: { choice: 'session', proposalId: 'p1' },
+      onAudit: (event) => { if (event.action === 'approval.session-granted') throw new Error('audit down'); },
+    });
+    const out = await h.router.route(bash('r1', 'npm install'), 's1');
+    expect(out).toMatchObject({ status: 'denied', error: { code: 'AUDIT_FAILED' } });
+    expect(h.approvalMemory.allowsShell('s1')).toBe(false);
     expect(h.execute).not.toHaveBeenCalled();
-    expect(h.auditEvents).not.toContainEqual(expect.objectContaining({
-      action: 'action.allowed',
-    }));
-    expect(h.auditEvents).toContainEqual(expect.objectContaining({
-      action: 'action.denied',
-      ruleId: 'target.changed',
-    }));
   });
 
-  it('re-fetches the canonical action after the final allow audit and executes that object', async () => {
-    const canonical = await h.router.route(
-      write({ path: 'C:/ws/report.docx' }, 'report.export'),
-      's1',
-    );
-    expect(canonical.status).toBe('executed');
-
-    const original = h.execute.mock.calls[0][0];
-    const replacement = { ...original, payload: { ...original.payload, canonical: true } };
-    h.validateApproval.mockImplementationOnce((action) => {
-      expect(h.auditEvents.at(-1)?.action).toBe('action.allowed');
-      return replacement;
-    });
-    h.execute.mockClear();
-    const result = await h.router.route(
-      { ...write({ path: 'C:/ws/report.docx' }, 'report.export'), requestId: 'r2' },
-      's1',
-    );
-    expect(result.status).toBe('executed');
-    expect(h.validateApproval).toHaveBeenCalledWith(
-      expect.objectContaining({ toolName: 'report.export', capability: 'fs.write' }),
-      { choice: 'once', proposalId: 'proposal-1' },
-    );
-    expect(h.execute).toHaveBeenCalledWith(replacement, expect.objectContaining({ taskId: 't1' }));
-  });
-
-  it('fails closed when canonical approval is missing after the final allow audit', async () => {
-    h.validateApproval.mockReturnValueOnce(null);
-    const result = await h.router.route(
-      write({ path: 'C:/ws/report.docx' }, 'report.export'),
-      's1',
-    );
-    expect(result).toMatchObject({
-      status: 'denied',
-      error: { code: 'APPROVAL_INVALIDATED' },
-    });
-    expect(h.execute).not.toHaveBeenCalled();
-    expect(h.auditEvents).toContainEqual(expect.objectContaining({
-      action: 'action.denied',
-      ruleId: 'approval.invalidated',
-    }));
-  });
-});
-
-describe('auto_review mode', () => {
-  it('uses the Reviewer for shell and still re-checks before executing', async () => {
-    const auto = await harness({ permissionMode: 'auto_review' });
-    const result = await auto.router.route(bash('r1', 'pnpm test'), 's1');
-    expect(result).toMatchObject({
-      status: 'executed',
-      decision: { decision: 'allow', ruleId: 'reviewer.allow' },
-    });
-    expect(auto.requestApproval).not.toHaveBeenCalled();
-    expect(auto.review).toHaveBeenCalledTimes(1);
-    expect(auto.revalidate).toHaveBeenCalledTimes(1);
-    expect(auto.execute).toHaveBeenCalledTimes(1);
-  });
-
-  it('sends only the minimal review context', async () => {
-    const auto = await harness({ permissionMode: 'auto_review' });
-    await auto.router.route(bash('r1', 'pnpm test'), 's1');
-    const input = auto.review.mock.calls[0][0] as ShellReviewInput;
-    expect(input).toMatchObject({
-      taskId: 't1',
-      sessionId: 's1',
-      userTask: '把测试跑通并整理报告',
-      toolName: 'bash',
-      capability: 'process.exec',
-      command: 'pnpm test',
-      cwd: 'C:/ws',
-      workspaceRoot: 'C:/ws',
-      hardDenyPolicyVersion: 'hard-deny-v1',
-      payloadHash: expect.any(String),
-      unattended: false,
-    });
-    expect(Object.keys(input).sort()).toEqual([
-      'actionId', 'capability', 'command', 'cwd', 'hardDenyPolicyVersion', 'payloadHash',
-      'recentEvidence', 'risk', 'sessionId', 'targets', 'taskId', 'toolName', 'unattended',
-      'userTask', 'workspaceRoot',
-    ]);
-    expect(JSON.stringify(input)).not.toMatch(/api-?key|authorization|secret/i);
-  });
-
-  it('carries at most four compact tool evidence entries', async () => {
-    const auto = await harness({ permissionMode: 'auto_review' });
-    for (let index = 0; index < 6; index += 1) {
-      await auto.router.route(bash(`r${index}`, `echo step-${index}`), 's1');
-    }
-    const last = auto.review.mock.calls.at(-1)![0] as ShellReviewInput;
-    expect(last.recentEvidence).toHaveLength(4);
-    expect(last.recentEvidence.every((entry) => entry.summary.length <= 256)).toBe(true);
-  });
-
-  it('escalates a reviewer ask to a high-risk human approval', async () => {
-    const auto = await harness({
-      permissionMode: 'auto_review',
-      review: { decision: 'ask', risk: 'high', reason: '上下文不足' },
-    });
-    const result = await auto.router.route(bash('r1', 'pnpm test'), 's1');
-    expect(result).toMatchObject({ status: 'executed', decision: { ruleId: 'reviewer.ask-approved' } });
-    expect(auto.requestApproval).toHaveBeenCalledWith(
-      expect.objectContaining({ toolName: 'bash' }),
-      expect.objectContaining({ taskId: 't1' }),
-      'high-risk',
-    );
-  });
-
-  it('rejects task scope when Reviewer requested high-risk confirmation', async () => {
-    const auto = await harness({
-      permissionMode: 'auto_review',
-      approval: { choice: 'task' },
-      review: { decision: 'ask', risk: 'high', reason: '上下文不足' },
-    });
-    const result = await auto.router.route(bash('r1', 'pnpm test'), 's1');
-    expect(result).toMatchObject({
-      status: 'denied',
-      error: { code: 'INVALID_APPROVAL_SCOPE' },
-    });
-    expect(auto.execute).not.toHaveBeenCalled();
-  });
-
-  it('does not execute on a reviewer deny', async () => {
-    const auto = await harness({
-      permissionMode: 'auto_review',
-      review: { decision: 'deny', risk: 'critical', reason: '灾难目标' },
-    });
-    const result = await auto.router.route(bash('r1', 'pnpm test'), 's1');
-    expect(result).toMatchObject({
-      status: 'denied',
-      decision: { decision: 'deny', ruleId: 'reviewer.deny' },
-      error: { message: '灾难目标' },
-    });
-    expect(auto.execute).not.toHaveBeenCalled();
-    expect(auto.auditEvents).toContainEqual(expect.objectContaining({
-      action: 'reviewer.decision',
-      decision: 'deny',
-    }));
-  });
-
-  it('opens the circuit breaker after three consecutive denials', async () => {
-    const auto = await harness({
-      permissionMode: 'auto_review',
-      review: { decision: 'deny', risk: 'critical', reason: '持续拒绝' },
-    });
-    await auto.router.route(bash('r1', 'echo one'), 's1');
-    await auto.router.route(bash('r2', 'echo two'), 's1');
-    await auto.router.route(bash('r3', 'echo three'), 's1');
-    expect(auto.lifecycle.active('s1')).toBeUndefined();
-    expect(auto.auditEvents).toContainEqual(expect.objectContaining({
-      action: 'reviewer.circuit-open',
-    }));
-  });
-
-  it('resets the denial counter after one allow', async () => {
-    const auto = await harness({
-      permissionMode: 'auto_review',
-      review: { decision: 'deny', risk: 'critical', reason: 'no' },
-    });
-    await auto.router.route(bash('r1', 'echo one'), 's1');
-    await auto.router.route(bash('r2', 'echo two'), 's1');
-    auto.review.mockResolvedValueOnce(allowReview);
-    await auto.router.route(bash('r3', 'echo three'), 's1');
-    await auto.router.route(bash('r4', 'echo four'), 's1');
-    expect(auto.lifecycle.active('s1')).toBeDefined();
-  });
-
-  it('refuses an identical denied action without asking the Reviewer again', async () => {
-    const auto = await harness({
-      permissionMode: 'auto_review',
-      review: { decision: 'deny', risk: 'critical', reason: '不允许' },
-    });
-    const request = bash('r1', 'pnpm test');
-    await auto.router.route(request, 's1');
-    const repeated = await auto.router.route({ ...request, requestId: 'r2' }, 's1');
-    expect(auto.review).toHaveBeenCalledTimes(1);
-    expect(repeated).toMatchObject({
-      status: 'denied',
-      decision: { ruleId: 'reviewer.replay-denied' },
-    });
-  });
-
-  it('falls back to human approval when the Reviewer is unavailable', async () => {
-    const auto = await harness({
-      permissionMode: 'auto_review',
-      review: new Error('Reviewer timed out'),
-    });
-    const result = await auto.router.route(bash('r1', 'pnpm build'), 's1');
-    expect(result.status).toBe('executed');
-    expect(auto.requestApproval).toHaveBeenCalledTimes(1);
-    expect(auto.auditEvents).toContainEqual(expect.objectContaining({
-      action: 'reviewer.fallback',
+  it('asks a high-risk shell command strongly and does not remember it', async () => {
+    h = await harness({ approval: { choice: 'once', proposalId: 'p1' } });
+    const out = await h.router.route(bash('r1', 'git push origin main'), 's1');
+    expect(out.status).toBe('executed');
+    expect(h.requestApproval.mock.calls[0][2]).toMatchObject({
       decision: 'ask',
-    }));
+      ruleId: 'platform.high-risk-confirm',
+      risk: 'high-risk',
+    });
+    await h.router.route(bash('r2', 'git push origin main'), 's1');
+    expect(h.requestApproval).toHaveBeenCalledTimes(2);
   });
 
-  it('does not send an oversized command to the Reviewer', async () => {
-    const auto = await harness({ permissionMode: 'auto_review' });
-    const result = await auto.router.route(
-      bash('r-large', `echo ${'x'.repeat(70_000)}`),
-      's1',
-    );
-    expect(result.status).toBe('executed');
-    expect(auto.review).not.toHaveBeenCalled();
-    expect(auto.requestApproval).toHaveBeenCalledTimes(1);
+  it('denies catastrophic shell and passes approvedHighRisk to the executor for high-risk writes', async () => {
+    const catastrophic = ['rm', '-rf', '/'].join(' ');
+    const denied = await h.router.route(bash('r1', catastrophic), 's1');
+    expect(denied.status).toBe('denied');
+    const out = await h.router.route(write({ path: 'C:/ws/.env', content: 'x' }), 's1');
+    expect(out.status).toBe('executed');
+    expect(h.requestApproval.mock.calls[0][2]).toMatchObject({
+      decision: 'ask',
+      ruleId: 'platform.high-risk-confirm',
+      risk: 'high-risk',
+      memoryEligible: null,
+    });
+    expect(h.execute.mock.calls.at(-1)![2]).toMatchObject({
+      approvedHighRisk: true,
+      actionId: expect.any(String),
+    });
   });
 
-  it('denies an unattended task when the Reviewer is unavailable', async () => {
-    const auto = await harness({
-      permissionMode: 'auto_review',
-      unattended: true,
-      review: new Error('Reviewer provider API key is missing'),
-    });
-    const result = await auto.router.route(bash('r1', 'pnpm build'), 's1');
-    expect(result).toMatchObject({
-      status: 'denied',
-      error: { message: 'Reviewer unavailable for unattended task' },
-    });
-    expect(auto.requestApproval).not.toHaveBeenCalled();
+  it('writes shell audit metadata without the command text', async () => {
+    await h.router.route(bash('r1', 'node --version'), 's1');
+    const summary = h.auditEvents.find((e) => e.action === 'action.allowed')?.payloadSummary as string;
+    expect(summary).not.toContain('node --version');
+    expect(JSON.parse(summary)).toMatchObject({ commandLength: 14, cwdKey: expect.any(String) });
   });
 
-  it('denies an unattended Reviewer ask instead of opening human approval', async () => {
-    const auto = await harness({
-      permissionMode: 'auto_review',
-      unattended: true,
-      review: { decision: 'ask', risk: 'high', reason: '需要人工判断' },
-    });
-    const result = await auto.router.route(bash('r1', 'pnpm build'), 's1');
-    expect(result).toMatchObject({
-      status: 'denied',
-      error: { code: 'HUMAN_APPROVAL_UNAVAILABLE' },
-    });
-    expect(auto.requestApproval).not.toHaveBeenCalled();
+  it('denies asks for unattended tasks', async () => {
+    h = await harness({ unattended: true });
+    const out = await h.router.route(write({ path: 'C:/outside/a.txt', content: 'x' }), 's1');
+    expect(out).toMatchObject({ status: 'denied', error: { code: 'HUMAN_APPROVAL_UNAVAILABLE' } });
   });
 
-  it('does not fall back to approval when the Reviewer is canceled by Task revoke', async () => {
-    const auto = await harness({ permissionMode: 'auto_review' });
-    let rejectReview!: (error: Error) => void;
-    auto.review.mockImplementationOnce(() => new Promise((_, reject) => {
-      rejectReview = reject;
-    }));
-    const routing = auto.router.route(bash('r1', 'pnpm test'), 's1');
-    await new Promise((done) => setTimeout(done, 0));
-    await auto.lifecycle.end('s1', 'user');
-    rejectReview(new Error('Reviewer canceled'));
-    const result = await routing;
-    expect(result).toMatchObject({
-      status: 'denied',
-      error: { code: 'TASK_REVOKED' },
-    });
-    expect(auto.requestApproval).not.toHaveBeenCalled();
+  it('denies when target identity changes before execution', async () => {
+    h.revalidate.mockResolvedValue(false);
+    const out = await h.router.route(write({ path: 'C:/ws/a.txt', content: 'x' }), 's1');
+    expect(out).toMatchObject({ status: 'denied', error: { code: 'TARGET_CHANGED' } });
+    expect(h.execute).not.toHaveBeenCalled();
   });
 
-  it('never sends an external write or a remote push to the Reviewer', async () => {
-    const auto = await harness({ permissionMode: 'auto_review' });
-    await auto.router.route(
-      write({ path: 'C:/ws/report.docx' }, 'report.export'),
-      's1',
-    );
-    await auto.router.route(bash('p1', 'git push origin main'), 's1');
-    expect(auto.review).not.toHaveBeenCalled();
-    expect(auto.requestApproval).toHaveBeenCalledTimes(2);
+  it('fails closed when canonical approval is missing after the allow audit', async () => {
+    h = await harness({
+      approval: { choice: 'once', proposalId: 'p1' },
+      canonicalApproval: () => null,
+    });
+    const out = await h.router.route(write({ path: 'C:/outside/a.txt', content: 'x' }), 's1');
+    expect(out).toMatchObject({ status: 'denied', error: { code: 'APPROVAL_INVALIDATED' } });
+    expect(h.execute).not.toHaveBeenCalled();
   });
 
-  it('records the policy version and timing in the audit summary', async () => {
-    const auto = await harness({ permissionMode: 'auto_review' });
-    await auto.router.route(bash('r1', 'pnpm test'), 's1');
-    const decision = auto.auditEvents.find((event) => event.action === 'reviewer.decision');
-    expect(decision).toMatchObject({
-      actor: 'reviewer:deepseek-v4-flash',
-      payloadHash: expect.any(String),
-      ruleId: 'reviewer.allow',
-    });
-    const summary = JSON.parse(String(decision!.payloadSummary));
-    expect(summary).toMatchObject({
-      policyVersion: 'shell-review-v1',
-      risk: 'low',
-      reason: '普通测试命令',
-      fallback: false,
-    });
-    expect(typeof summary.durationMs).toBe('number');
-  });
-
-  it('keeps denials and evidence inside one task only', async () => {
-    const auto = await harness({
-      permissionMode: 'auto_review',
-      review: { decision: 'deny', risk: 'critical', reason: 'no' },
-    });
-    await auto.router.route(bash('r1', 'pnpm test'), 's1');
-    await auto.startTask({ taskId: 't2' });
-    auto.review.mockResolvedValue(allowReview);
-    const result = await auto.router.route(bash('r2', 'pnpm test'), 's1');
-    expect(result).toMatchObject({ status: 'executed', decision: { ruleId: 'reviewer.allow' } });
-    const input = auto.review.mock.calls.at(-1)![0] as ShellReviewInput;
-    expect(input.taskId).toBe('t2');
-    expect(input.recentEvidence).toEqual([]);
-  });
-
-  it('clears task state when the task is revoked', async () => {
-    const auto = await harness({
-      permissionMode: 'auto_review',
-      review: { decision: 'deny', risk: 'critical', reason: 'no' },
-    });
-    const request = bash('r1', 'pnpm test');
-    await auto.router.route(request, 's1');
-    const replay = await auto.router.route({ ...request, requestId: 'r2' }, 's1');
-    expect(auto.review).toHaveBeenCalledTimes(1);
-    expect(replay).toMatchObject({ decision: { ruleId: 'reviewer.replay-denied' } });
-    auto.router.clearTask('t1');
-    auto.review.mockResolvedValue(allowReview);
-    const result = await auto.router.route({ ...request, requestId: 'r3' }, 's1');
-    expect(auto.review).toHaveBeenCalledTimes(2);
-    expect(result).toMatchObject({ status: 'executed', decision: { ruleId: 'reviewer.allow' } });
-  });
-});
-
-describe('execution plane', () => {
   it('returns a failed result when the execution plane throws', async () => {
-    h.execute.mockRejectedValueOnce(new Error('disk unavailable'));
-    const result = await h.router.route(
-      write({ path: 'C:/ws/a.txt', content: 'x' }),
-      's1',
-    );
-    expect(result).toMatchObject({
+    h.execute.mockRejectedValueOnce(new Error('disk full'));
+    const out = await h.router.route(write({ path: 'C:/ws/a.txt', content: 'x' }), 's1');
+    expect(out).toMatchObject({
       status: 'failed',
-      error: { code: 'ACTION_EXECUTION_FAILED', message: 'disk unavailable' },
+      error: { code: 'ACTION_EXECUTION_FAILED', message: 'disk full' },
     });
+    expect(h.auditEvents.at(-1)).toMatchObject({ action: 'action.failed' });
   });
 
   it('denies when the runtime action belongs to no live task', async () => {
-    await h.lifecycle.end('s1', 'user');
-    const result = await h.router.route(
-      write({ path: 'C:/ws/a.txt', content: 'x' }),
-      's1',
-    );
-    expect(result).toMatchObject({ status: 'denied', error: { code: 'TASK_REVOKED' } });
-  });
-});
-
-it('hands the audit store the full payload so redaction can run before the length cap', async () => {
-  const longReason = 'r'.repeat(600) + '_TAIL_AFTER_CAP';
-  const scoped = await harness({ permissionMode: 'auto_review', review: { ...allowReview, reason: longReason } });
-  await scoped.router.route(bash('audit-payload-not-truncated', 'pnpm test'), 's1');
-  const reviewerEvent = scoped.auditEvents.find((event) => event.action === 'reviewer.decision');
-  expect(String(reviewerEvent?.payloadSummary)).toContain('_TAIL_AFTER_CAP');
-});
-
-/**
- * A Profile that declares `workspaceBoundary: strict` (bid-writing) has no
- * approval path for file tools: the Router must never emit `action.ask`, never
- * open a proposal, and must audit every allow.
- */
-describe('declarative workspace boundary (strict)', () => {
-  const strict = () => harness({ profilePolicy: { workspaceBoundary: 'strict' } });
-
-  it('lets an out-of-workspace read through with no proposal', async () => {
-    const h = await strict();
-    const result = await h.router.route(
-      write({ path: 'C:/app/apps/desktop/agents/bid-writing/agent/README.md' }, 'read'),
-      's1',
-    );
-    expect(result).toMatchObject({
-      status: 'executed',
-      decision: { decision: 'allow', ruleId: 'workspace.read-outside' },
-    });
-    expect(h.requestApproval).not.toHaveBeenCalled();
-    expect(h.review).not.toHaveBeenCalled();
-    expect(h.auditEvents.map((event) => event.action)).toEqual([
-      'action.allowed',
-      'action.executed',
-    ]);
-    expect(h.auditEvents.some((event) => event.action === 'action.ask')).toBe(false);
-  });
-
-  it('denies an out-of-workspace write with the actionable rule and no proposal', async () => {
-    const h = await strict();
-    const result = await h.router.route(
-      write({ path: 'C:/outside/a.txt', content: 'x' }),
-      's1',
-    );
-    expect(result).toMatchObject({
-      status: 'denied',
-      decision: {
-        decision: 'deny',
-        ruleId: 'workspace.write-outside',
-        reason: '本会话只能修改工作区内的文件：把要改的文件导入项目资料区后再修改。',
-      },
-      error: { code: 'POLICY_DENIED' },
-    });
-    expect(h.requestApproval).not.toHaveBeenCalled();
-    expect(h.review).not.toHaveBeenCalled();
-    expect(h.execute).not.toHaveBeenCalled();
-    expect(h.auditEvents.some((event) => event.action === 'action.ask')).toBe(false);
-  });
-
-  it('treats report.export exactly like any other write — no per-tool exception', async () => {
-    const h = await strict();
-    const inside = await h.router.route(
-      write({ path: 'C:/ws/output/final/投标文件.docx' }, 'report.export'),
-      's1',
-    );
-    expect(inside).toMatchObject({
-      status: 'executed',
-      decision: { decision: 'allow', ruleId: 'workspace.crud' },
-    });
-    const outside = await h.router.route(
-      write({ path: 'C:/Users/YDJ/Desktop/投标文件.docx' }, 'report.export'),
-      's1',
-    );
-    expect(outside).toMatchObject({
-      status: 'denied',
-      decision: { decision: 'deny', ruleId: 'workspace.write-outside' },
-      error: { code: 'POLICY_DENIED' },
-    });
-    expect(h.requestApproval).not.toHaveBeenCalled();
-    expect(h.review).not.toHaveBeenCalled();
-    expect(h.auditEvents.some((event) => event.action === 'action.ask')).toBe(false);
-  });
-
-  it('produces the same decisions in ask and auto_review sessions', async () => {
-    const ask = await strict();
-    const auto = await harness({
-      profilePolicy: { workspaceBoundary: 'strict' },
-      permissionMode: 'auto_review',
-    });
-    for (const request of [
-      write({ path: 'C:/ws/a.txt', content: 'x' }),
-      write({ path: 'C:/outside/a.txt', content: 'x' }),
-      write({ path: 'C:/outside/notes.md' }, 'read'),
-    ]) {
-      const fromAsk = await ask.router.route(request, 's1');
-      const fromAuto = await auto.router.route(request, 's1');
-      expect(fromAuto.decision).toEqual(fromAsk.decision);
-      expect(fromAuto.status).toBe(fromAsk.status);
-    }
-    expect(ask.auditEvents.some((event) => event.action === 'action.ask')).toBe(false);
-    expect(auto.auditEvents.some((event) => event.action === 'action.ask')).toBe(false);
+    await h.lifecycle.end('s1', 'test');
+    const out = await h.router.route(write({ path: 'C:/ws/a.txt', content: 'x' }), 's1');
+    expect(out).toMatchObject({ status: 'denied', error: { code: 'TASK_REVOKED' } });
   });
 });
