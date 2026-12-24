@@ -10562,3 +10562,68 @@ describe('session content policy error forwarding', () => {
     }));
   });
 });
+
+describe('historical session content scrub before open', () => {
+  it('openChatSession scrubs historical content before reading dead session entries', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const file = join(dataDir, 'slim-dead.jsonl');
+    const now = Date.now();
+    const oldTs = new Date(now - 31 * 24 * 60 * 60 * 1000).toISOString();
+    await writeFile(file, [
+      { type: 'session', version: 3, id: 'slim-dead', timestamp: new Date(now).toISOString(), cwd: dataDir },
+      { type: 'message', id: 'm1', parentId: null, timestamp: new Date(now).toISOString(), message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.txt', content: 'IPC_WRITE_SECRET' } }] } },
+      { type: 'message', id: 'm2', parentId: 'm1', timestamp: oldTs, message: { role: 'toolResult', toolCallId: 'c2', toolName: 'read', content: [{ type: 'text', text: 'IPC_OLD_READ_SECRET' }] } },
+      { type: 'custom', id: 'c3', customType: 'approval_required', data: {} },
+    ].map((entry) => JSON.stringify(entry)).join('\n') + '\n', 'utf8');
+    await makeRuntime({
+      dataDir, piAgentDir,
+      client: { send: async () => ({ success: true }) },
+      chatSession: { profileId: 'general', model: null, piSessionFile: file },
+    });
+    const handlers = await registeredHandlers();
+    const opened = await handlers.get('sparkii:openChatSession')!(null, 'slim-dead') as { entries: unknown[] };
+    expect(opened.entries).toHaveLength(2);
+    const disk = await readFile(file, 'utf8');
+    expect(disk).not.toContain('IPC_WRITE_SECRET');
+    expect(disk).not.toContain('IPC_OLD_READ_SECRET');
+    expect(disk).not.toContain('approval_required');
+    expect(JSON.stringify(opened.entries)).not.toContain('IPC_OLD_READ_SECRET');
+    expect(JSON.stringify(opened.entries)).toContain('redacted');
+  });
+
+  it('ensureOpenSessionOwned scrubs the resume file before pool.acquire and skips active sessions', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-resume-scrub-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const file = join(dataDir, 'resume.jsonl');
+    const now = Date.now();
+    await writeFile(file, [
+      { type: 'session', version: 3, id: 'resume', timestamp: new Date(now).toISOString(), cwd: dataDir },
+      { type: 'message', id: 'm1', parentId: null, timestamp: new Date(now).toISOString(), message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.txt', content: 'RESUME_WRITE_SECRET' } }] } },
+    ].map((entry) => JSON.stringify(entry)).join('\n') + '\n', 'utf8');
+    let diskAtSend = '';
+    const rt = await makeRuntime({
+      dataDir, piAgentDir,
+      client: {
+        onEvent: vi.fn(() => () => {}),
+        send: async (command: any) => {
+          if (command.type === 'append_workflow_entry') diskAtSend = await readFile(file, 'utf8');
+          return { success: true };
+        },
+      },
+      chatSession: { profileId: 'general', model: null, piSessionFile: file },
+    });
+    const handlers = await registeredHandlers();
+    await handlers.get('sparkii:updateWorkflowState')!(null, 'resume', { action: 'start' });
+    expect(rt.pool.acquire).toHaveBeenCalledTimes(1);
+    expect(diskAtSend).not.toContain('RESUME_WRITE_SECRET');
+    expect(diskAtSend).toContain('redacted');
+    // 已有活跃 open session：再次 update 不重复 pool.acquire，也不再次重扫活跃文件。
+    await handlers.get('sparkii:updateWorkflowState')!(null, 'resume', { action: 'next' });
+    expect(rt.pool.acquire).toHaveBeenCalledTimes(1);
+  });
+});

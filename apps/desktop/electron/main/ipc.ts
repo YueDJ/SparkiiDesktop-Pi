@@ -9,7 +9,7 @@ import { applyThinkingLevel, createBroker, modelTargetKey, resolveModelTarget, r
 import { documentReadAuditSummary, executeDocumentRead } from './document-read.js';
 import { executeOntologyTool, ontologyAuditSummary } from './ontology-tools.js';
 import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
-import { scrubKnowledgeSessionFile } from './knowledge-scrub.js';
+import { scrubKnowledgeSessionFile, scrubSessionFileBestEffort } from './knowledge-scrub.js';
 import { platformKnowledgeFailure as mapPlatformKnowledgeFailure } from './platform-session.js';
 import { registerContractReviewIpc, type ContractParseDocumentResult, type ContractReviewRuntime } from './contract-review/contract-ipc.js';
 import { runContractOrchestrator } from './contract-review/orchestrator.js';
@@ -2230,6 +2230,10 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
 
     const rec = rt.chatSessions.get(sessionId);
     if (!rec) throw new Error('session not found');
+    let resumeSessionFile: string | undefined;
+    try { resumeSessionFile = rt.chatSessions.rawPiSessionFile(sessionId); } catch { resumeSessionFile = undefined; }
+    await scrubSessionFileBeforeOpen(resumeSessionFile, sessionId);
+    assertOpeningCurrent();
     let named: string | undefined;
     try {
       named = (await listPiSessions(join(rt.piAgentDir, 'sessions'))).find((s) => s.id === sessionId)?.name?.trim() || undefined;
@@ -2239,7 +2243,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     assertOpeningCurrent();
     const slot = await rt.pool.acquire(sessionId, {
       saddle: buildSaddle(rec.profileId, sessionId),
-      resumeSessionFile: rt.chatSessions.rawPiSessionFile(sessionId),
+      resumeSessionFile,
       meta: profilePoolMeta(rt, rec.profileId, named),
     });
     const acquiredLease = slot.lease;
@@ -2455,6 +2459,21 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   async function waitForSessionKnowledgeScrub(sessionId: string): Promise<void> {
     const pending = sessionKnowledgeScrubs.get(sessionId);
     if (pending) await pending.catch(() => undefined);
+  }
+
+  async function scrubSessionFileBeforeOpen(file: string | undefined, sessionId?: string): Promise<void> {
+    if (!file) return;
+    await scrubSessionFileBestEffort(file, {
+      log: (level, msg, ctx) => { void logger.log({ level, msg, ctx }); },
+      registerError: (rec) => {
+        rt.errors.append({
+          id: `scrub-open-${sessionId ?? 'file'}-${Date.now()}`,
+          message: rec.message,
+          source: rec.source,
+          createdAt: Date.now(),
+        });
+      },
+    });
   }
 
   async function scrubSessionKnowledge(sessionId: string): Promise<void> {
@@ -3517,6 +3536,9 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     if (open) {
       if (!rt.chatSessions.get(sessionId)) throw new Error('session not found');
       registerPrincipal(sessionId, event);
+      await scrubSessionFileBeforeOpen((() => {
+        try { return rt.chatSessions.rawPiSessionFile(sessionId); } catch { return undefined; }
+      })(), sessionId);
       // 进程还活着：起步 = getBranch() + streamingMessage。不读磁盘（首条 assistant 落盘前
       // 文件可能是空的，树上已有步骤行），也不用 get_messages 当时间线。
       const [entriesResp, stateResp] = await Promise.all([
@@ -3564,6 +3586,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       workspaceKind: (rec as { workspaceKind?: 'auto' | 'user' | null }).workspaceKind ?? null,
     });
     if (!file) return dead([]);
+    await scrubSessionFileBeforeOpen(file, sessionId);
     try {
       return dead(readPiSessionEntries(file));
     } catch (e) {
