@@ -134,10 +134,12 @@ describe('workspace tools', () => {
 
   it('forwards an external delete target to Main instead of throwing OUTSIDE_WORKSPACE', async () => {
     const requests: RuntimeActionRequest[] = [];
-    const external = join(tmpdir(), 'sparkii-external-delete');
+    const workspaceRoot = mkdtempSync(join(tmpdir(), 'ws-tools-del-ws-'));
+    const externalDir = mkdtempSync(join(tmpdir(), 'ws-tools-del-external-'));
+    const external = join(externalDir, 'target.txt');
     const ctx = {
-      cwd: tmpdir(),
-      workspaceRoot: tmpdir(),
+      cwd: workspaceRoot,
+      workspaceRoot,
       requestAction: async (r: RuntimeActionRequest) => {
         requests.push(r);
         return allow(r);
@@ -146,7 +148,30 @@ describe('workspace tools', () => {
     const del = createDeleteToolDefinition(ctx);
     await (del as any).execute('call-del', { path: external });
     expect(requests).toHaveLength(1);
+    expect(requests[0].toolName).toBe('delete');
     expect(requests[0].args.path).toBe(external);
+  });
+
+  it('forwards an external move destination to Main instead of throwing OUTSIDE_WORKSPACE', async () => {
+    const requests: RuntimeActionRequest[] = [];
+    const workspaceRoot = mkdtempSync(join(tmpdir(), 'ws-tools-move-ws-'));
+    const externalDir = mkdtempSync(join(tmpdir(), 'ws-tools-move-external-'));
+    const from = join(workspaceRoot, 'a.txt');
+    writeFileSync(from, 'x');
+    const to = join(externalDir, 'moved.txt');
+    const ctx = {
+      cwd: workspaceRoot,
+      workspaceRoot,
+      requestAction: async (r: RuntimeActionRequest) => {
+        requests.push(r);
+        return allow(r);
+      },
+    };
+    const move = createMoveToolDefinition(ctx);
+    await (move as any).execute('call-move-ext', { from, to });
+    expect(requests).toHaveLength(1);
+    expect(requests[0].toolName).toBe('move');
+    expect(requests[0].args).toEqual({ from, to });
   });
 
   it('rejects delete/move of symlink/junction paths without touching targets', async () => {

@@ -7,7 +7,7 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { documentConnector, knowledgeConnector, reportConnector, sparkiiOntoConnector, type ToolDef, type ExternalToolDefinition } from "@sparkii/connectors";
-import type { ProposalRequest } from "@sparkii/approval";
+import { classifyHighRiskSegment, type ProposalRequest } from "@sparkii/approval";
 import { buildPiRuntimeTools } from "./pi-runtime-tools.js";
 import { createCodingToolDefinitions } from "./coding-tools.js";
 import {
@@ -106,7 +106,8 @@ function withWorkspaceGuard(
       const skillPath = Boolean(
         typeof path === 'string'
         && skillsDir
-        && isPathInside(skillsDir, absolute),
+        && isPathInside(skillsDir, absolute)
+        && classifyHighRiskSegment(absolute) === undefined,
       );
       const insideWorkspace = isPathInside(root, absolute);
       if (!existsSync(root) && insideWorkspace && !skillPath) {

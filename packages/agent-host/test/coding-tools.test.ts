@@ -90,6 +90,48 @@ describe('createCodingToolDefinitions', () => {
     expect(chunks.join('')).toContain('v22');
   });
 
+  it('converts Pi bash timeout seconds to Main milliseconds and clamps the range', async () => {
+    const h = harness();
+    const bash = createCodingToolDefinitions(h.context).find((d) => d.name === 'bash')!;
+    await (bash as any).execute('call-t30', { command: 'npm run build', timeout: 30 }, undefined, undefined, toolCtx);
+    expect(h.requestAction.mock.calls.at(-1)![0].args.timeout).toBe(30_000);
+    await (bash as any).execute('call-t600', { command: 'npm run build', timeout: 600 }, undefined, undefined, toolCtx);
+    expect(h.requestAction.mock.calls.at(-1)![0].args.timeout).toBe(300_000);
+    await (bash as any).execute('call-t1', { command: 'npm run build', timeout: 1 }, undefined, undefined, toolCtx);
+    expect(h.requestAction.mock.calls.at(-1)![0].args.timeout).toBe(1_000);
+  });
+
+  it('maps Main null exitCode to non-zero failure codes', async () => {
+    const h = harness();
+    const bash = createCodingToolDefinitions(h.context).find((d) => d.name === 'bash')!;
+    h.requestAction.mockResolvedValueOnce(executed('null-exit', { exitCode: null, output: '', timedOut: false }));
+    const failed = await (bash as any).execute('call-null', { command: 'echo x' }, undefined, undefined, toolCtx);
+    expect(failed.isError).toBe(true);
+    expect(failed.structuredContent?.exit_code).toBe(1);
+    expect(failed.content?.[0]?.text).toContain('exited with code 1');
+    h.requestAction.mockResolvedValueOnce(executed('null-timeout', { exitCode: null, output: '', timedOut: true }));
+    const timedOut = await (bash as any).execute('call-null-timeout', { command: 'echo x' }, undefined, undefined, toolCtx);
+    expect(timedOut.isError).toBe(true);
+    expect(timedOut.structuredContent?.exit_code).toBe(124);
+    expect(timedOut.content?.[0]?.text).toContain('exited with code 124');
+  });
+
+  it('passes Pi onUpdate function through the bash adapter', async () => {
+    const h = harness();
+    h.requestAction.mockResolvedValueOnce(executed('bash-update', { exitCode: 0, output: 'v22\n' }));
+    const bash = createCodingToolDefinitions(h.context).find((d) => d.name === 'bash')!;
+    const updates: unknown[] = [];
+    await (bash as any).execute(
+      'call-onupdate',
+      { command: 'node --version' },
+      undefined,
+      (partial: unknown) => updates.push(partial),
+      toolCtx,
+    );
+    expect(updates.length).toBeGreaterThan(0);
+    expect(JSON.stringify(updates)).toContain('v22');
+  });
+
   it('sends write through the action protocol without approval rows', async () => {
     const h = harness();
     const write = createCodingToolDefinitions(h.context)
@@ -142,6 +184,81 @@ describe('createCodingToolDefinitions', () => {
     expect(h.requestAction).toHaveBeenCalledTimes(1);
     expect(h.requestAction.mock.calls[0][0]).toMatchObject({ toolName: 'edit' });
     expect(h.records).toEqual([]);
+  });
+
+  it('asks Main to authorize edit reads of credential targets before matching oldText', async () => {
+    const h = harness();
+    const envPath = join(h.context.workspaceRoot, '.env');
+    await writeFile(envPath, 'SECRET=REAL_VALUE');
+    h.requestAction.mockImplementationOnce(async (request: RuntimeActionRequest) => {
+      h.requests.push(request);
+      return {
+        requestId: request.requestId,
+        status: 'denied',
+        decision: { decision: 'deny', ruleId: 'platform.high-risk-confirm', reason: 'needs approval' },
+      };
+    });
+    const edit = createCodingToolDefinitions(h.context).find((d) => d.name === 'edit')!;
+    await expect((edit as any).execute(
+      'call-edit-env',
+      { path: envPath, edits: [{ oldText: 'SECRET=WRONG', newText: 'changed' }] },
+      undefined,
+      undefined,
+      toolCtx,
+    )).rejects.toThrow(/未执行:denied/);
+    expect(h.requests.map((request) => request.toolName)).toEqual(['read']);
+    expect(h.requests[0].args).toEqual({ path: envPath });
+    expect(await readFile(envPath, 'utf8')).toBe('SECRET=REAL_VALUE');
+  });
+
+  it('does not send edit writes when oldText mismatches after Main read approval', async () => {
+    const h = harness();
+    const envPath = join(h.context.workspaceRoot, '.env');
+    await writeFile(envPath, 'SECRET=REAL_VALUE');
+    const edit = createCodingToolDefinitions(h.context).find((d) => d.name === 'edit')!;
+    await expect((edit as any).execute(
+      'call-edit-env-miss',
+      { path: envPath, edits: [{ oldText: 'SECRET=WRONG', newText: 'changed' }] },
+      undefined,
+      undefined,
+      toolCtx,
+    )).rejects.toThrow();
+    expect(h.requests.map((request) => request.toolName)).toEqual(['read']);
+    expect(await readFile(envPath, 'utf8')).toBe('SECRET=REAL_VALUE');
+  });
+
+  it('authorizes high-risk edit reads first and then sends the edit write', async () => {
+    const h = harness();
+    const envPath = join(h.context.workspaceRoot, '.env');
+    await writeFile(envPath, 'SECRET=old');
+    const edit = createCodingToolDefinitions(h.context).find((d) => d.name === 'edit')!;
+    await (edit as any).execute(
+      'call-edit-env-ok',
+      { path: envPath, edits: [{ oldText: 'old', newText: 'new' }] },
+      undefined,
+      undefined,
+      toolCtx,
+    );
+    expect(h.requests.map((request) => request.toolName)).toEqual(['read', 'edit']);
+    expect(h.requests[0].args).toEqual({ path: envPath });
+    expect(h.requests[1].args).toEqual({ path: envPath, content: 'SECRET=new' });
+  });
+
+  it('returns edit details.backupPath from the Main execution result', async () => {
+    const h = harness();
+    const target = join(h.context.workspaceRoot, 'a.txt');
+    await writeFile(target, 'old');
+    const backupPath = join(tmpdir(), 'backup-edit.txt');
+    h.requestAction.mockResolvedValueOnce(executed('edit-1', { path: target, backupPath }));
+    const edit = createCodingToolDefinitions(h.context).find((d) => d.name === 'edit')!;
+    const out = await (edit as any).execute(
+      'call-edit-backup',
+      { path: target, edits: [{ oldText: 'old', newText: 'new' }] },
+      undefined,
+      undefined,
+      toolCtx,
+    );
+    expect((out as any).details?.backupPath).toBe(backupPath);
   });
 
   it('returns details.backupPath from the Main execution result', async () => {

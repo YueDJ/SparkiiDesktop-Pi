@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import { access, readFile } from 'node:fs/promises';
+import { access, readFile, realpath } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { classifyHighRiskSegment } from '@sparkii/approval';
 import {
   createBashToolDefinition,
   createEditToolDefinition,
@@ -12,6 +14,7 @@ import type {
   RuntimeActionRequest,
 } from './runtime-actions.js';
 import {
+  isPathInside,
   preflightToolPath,
   resolveAuthorizedReadPath,
   workspaceGuardError,
@@ -130,6 +133,7 @@ function withWorkspacePathResolution(
         }
         return output;
       } catch (error) {
+        executionMeta.delete(toolCallId);
         if ((error as { mainAudited?: boolean } | undefined)?.mainAudited) throw error;
         const decision = error instanceof WorkspaceGuardError ? 'denied' : 'failed';
         const code = toolErrorCode(error);
@@ -191,6 +195,22 @@ export function createCodingToolDefinitions(ctx: CodingToolsContext): Array<Tool
   // 必须落在用户可见的工作区根内。
   const pathCwd = ctx.workspaceRoot;
   const executionMeta = new Map<string, { canonicalPath?: string; backupPath?: string }>();
+  const mainReadAuthorized = new Set<string>();
+
+  const authorizeLocalRead = async (absolutePath: string): Promise<void> => {
+    const callId = activeToolCallId.getStore() ?? '';
+    const key = `${callId}\u0000${absolutePath}`;
+    const root = resolve(ctx.workspaceRoot);
+    const canonicalRoot = await realpath(root).catch(() => root);
+    const insideWorkspace = isPathInside(root, absolutePath)
+      || isPathInside(canonicalRoot, absolutePath);
+    const highRisk = classifyHighRiskSegment(absolutePath) !== undefined;
+    if (insideWorkspace && !highRisk) return;
+    if (mainReadAuthorized.has(key)) return;
+    const result = await requestToolAction(ctx, 'read', { path: absolutePath });
+    if (result.status !== 'executed') throw executionError('读取', result);
+    mainReadAuthorized.add(key);
+  };
 
   const bash = createBashToolDefinition(pathCwd, {
     operations: {
@@ -199,10 +219,12 @@ export function createCodingToolDefinitions(ctx: CodingToolsContext): Array<Tool
         _cwd: string,
         opts: { onData: (data: Buffer) => void; timeout?: number },
       ) => {
-        const requested = Number(opts?.timeout ?? 60_000);
-        const timeout = Number.isFinite(requested)
-          ? Math.max(1_000, Math.min(300_000, Math.floor(requested)))
-          : 60_000;
+        const requestedSeconds = opts?.timeout === undefined ? undefined : Number(opts.timeout);
+        const timeout = requestedSeconds === undefined
+          ? 60_000
+          : Number.isFinite(requestedSeconds) && requestedSeconds > 0
+            ? Math.max(1_000, Math.min(300_000, Math.floor(requestedSeconds * 1000)))
+            : 60_000;
         const result = await requestToolAction(ctx, 'bash', {
           command,
           cwd: ctx.workspaceRoot,
@@ -216,7 +238,7 @@ export function createCodingToolDefinitions(ctx: CodingToolsContext): Array<Tool
             ? out.exitCode
             : out?.timedOut
               ? 124
-              : 0,
+              : 1,
         };
       },
     },
@@ -225,6 +247,7 @@ export function createCodingToolDefinitions(ctx: CodingToolsContext): Array<Tool
   const edit = createEditToolDefinition(pathCwd, {
     operations: {
       readFile: async (absolutePath: string) => {
+        await authorizeLocalRead(absolutePath);
         const guarded = await resolveAuthorizedReadPath(absolutePath, { rejectReparse: true });
         if (!guarded.ok) {
           throw new WorkspaceGuardError(
@@ -238,6 +261,7 @@ export function createCodingToolDefinitions(ctx: CodingToolsContext): Array<Tool
         return readFile(guarded.canonicalPath);
       },
       access: async (absolutePath: string) => {
+        await authorizeLocalRead(absolutePath);
         const guarded = await resolveAuthorizedReadPath(absolutePath, { rejectReparse: true });
         if (!guarded.ok) {
           throw new WorkspaceGuardError(

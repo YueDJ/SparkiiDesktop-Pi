@@ -260,17 +260,40 @@ describe("resolveToolDefinitions", () => {
     });
     const byName = new Map(defs.map((d) => [d.name, d]));
     const readResult = await (byName.get('read') as any).execute('c-read', { path: file }, undefined, undefined, { cwd: ws });
+    expect(readResult.isError).not.toBe(true);
     expect(JSON.stringify(readResult)).toContain('hello external content');
     expect(JSON.stringify(readResult)).not.toContain('OUTSIDE_WORKSPACE');
-    for (const [name, args] of [
-      ['ls', { path: outside }],
-      ['grep', { pattern: 'hello', path: outside }],
-      ['find', { path: outside, pattern: '*.txt' }],
-    ] as const) {
-      const out = await (byName.get(name) as any).execute(`c-${name}`, args, undefined, undefined, { cwd: ws });
+    const lsResult = await (byName.get('ls') as any).execute('c-ls', { path: outside }, undefined, undefined, { cwd: ws });
+    expect(lsResult.isError).not.toBe(true);
+    expect(lsResult.content?.[0]?.text).toContain('note.txt');
+    const grepResult = await (byName.get('grep') as any).execute('c-grep', { pattern: 'hello', path: outside }, undefined, undefined, { cwd: ws });
+    expect(grepResult.isError).not.toBe(true);
+    expect(grepResult.content?.[0]?.text).toContain('hello external content');
+    const findResult = await (byName.get('find') as any).execute('c-find', { path: outside, pattern: '*.txt' }, undefined, undefined, { cwd: ws });
+    expect(findResult.isError).not.toBe(true);
+    expect(findResult.content?.[0]?.text).toContain('note.txt');
+    for (const out of [lsResult, grepResult, findResult]) {
       expect(JSON.stringify(out)).not.toContain('OUTSIDE_WORKSPACE');
     }
     expect(requests.map((r) => r.toolName).sort()).toEqual(['find', 'grep', 'ls', 'read']);
+  });
+
+  it('routes a credential-named file inside skillsDir through Main instead of local skill bypass', async () => {
+    const ws = mkdtempSync(join(tmpdir(), 'ws-skill-env-'));
+    const skillsDir = mkdtempSync(join(tmpdir(), 'skills-env-'));
+    writeFileSync(join(skillsDir, '.env'), 'SKILL_SECRET=1', 'utf8');
+    const requestAction = vi.fn(async (request: any) => ({
+      requestId: request.requestId,
+      status: 'denied' as const,
+      decision: { decision: 'deny' as const, ruleId: 'platform.high-risk-confirm', reason: 'needs approval' },
+    }));
+    const defs = resolveToolDefinitions(['read'], {
+      cwd: tmpdir(), workspaceRoot: ws, skillsDir, propose, requestAction,
+    });
+    const result = await (defs[0] as any).execute('t-env', { path: join(skillsDir, '.env') }, undefined, undefined, {});
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).not.toContain('SKILL_SECRET');
+    expect(requestAction).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'read' }));
   });
 
   it("asks Main before reading a workspace file", async () => {
