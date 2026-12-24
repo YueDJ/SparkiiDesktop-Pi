@@ -38,7 +38,7 @@ import { createSendGuard } from './send-guard.js';
 import { createWriteGate } from './write-gate.js';
 import { DecisionCard } from '../../../shared/feedback/index.js';
 import {
-  applyWriteLifecycle, conflictCardCopy, isArchivedTeam, mergeConflictCurrentIntoTender,
+  applyWriteLifecycle, conflictCardCopy, isArchivedTeam, isTenderLevelNotFound, mergeConflictCurrentIntoTender,
   type ConflictAction, type ConflictCardState,
 } from './conflict.js';
 import { adoptionPrivacy, historyContextLabel, parseSessionRecord, samePrivacy, sortSessionsRecentFirst, type LastContext } from './session-history.js';
@@ -356,7 +356,9 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         setPendingWrite(null);
         setWriteValidationError(null);
         taskRuntimeRef.current?.store.resetForAccountSwitch();
-        setItems([...storeRef.current.snapshot().manual]);
+        // RR2: never render the previous account's manual/overlays while the new account load is pending/failed.
+        storeRef.current.resetForAccountSwitch();
+        setItems([]);
         setError(null);
         setOffline(false);
         reloadRef.current?.();
@@ -579,36 +581,45 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const load = useCallback(async () => {
     const privacyRevision = privacyRevisionRef.current;
     const epoch = ++loadEpochRef.current;
+    const stale = () => !mounted.current || epoch !== loadEpochRef.current;
     setLoading(true); setError(null); setOffline(false);
     try {
       const recovered = await storeRef.current.recoverPrivacy();
-      if (recovered && mounted.current) {
+      if (stale()) return;
+      if (recovered) {
         privacyEpochRef.current += 1;
         const old = sessionRef.current;
         pendingSessionRef.current = null; sessionRef.current = null; setEffectiveSessionId(null);
         if (old) {
           await sparkii().abortChat?.(old).catch(() => undefined);
+          if (stale()) return;
           if (typeof sparkii().isolateSession === 'function') await sparkii().isolateSession(old).catch(() => undefined);
+          if (stale()) return;
         }
         await ensureSession();
+        if (stale()) return;
       }
       const data = await storeRef.current.load();
-      if (!mounted.current) return;
+      // RR1: every await is epoch-guarded; stale old-account responses must never write state or start requests.
+      if (stale()) return;
       setNotes(data.overlays);
       if (privacyRevision === privacyRevisionRef.current) {
         setPrivacy({ privateModelAllowed: data.privacy?.privateModelAllowed === true, personalContextAllowed: data.privacy?.personalContextAllowed === true });
       }
-      await apiRef.current.initialize();
-      if (!mounted.current) return;
+      await apiRef.current.initialize(undefined, stale);
+      if (stale()) return;
       setModeLabel(apiRef.current.mode); setOffline(false);
       const deltaAllowed = apiRef.current.mode === 'live' && await readDeltaCapability();
+      if (stale()) return;
       let fallbackToList = !deltaAllowed;
       if (deltaAllowed) {
         // P1-1b: mount/manual refresh drives main-process delta sync when capabilities allow it.
         type SyncFailure = { kind: 'offline' | 'forbidden' | 'auth'; code?: string; message?: string };
         let syncFailure: SyncFailure | null = null;
         try {
+          if (stale()) return;
           const synced = await platformApi().connectorLocalAction?.('tender-radar', 'radar.lifecycle.sync', {});
+          if (stale()) return;
           if (!synced || !synced.ok) {
             const err = synced && typeof synced.error === 'object' ? synced.error : { message: typeof synced?.error === 'string' ? synced.error : '同步失败' };
             const code = String((err as { code?: unknown }).code ?? '');
@@ -633,8 +644,9 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
           syncFailure = { kind: 'offline', code: 'TRANSPORT_ERROR', message: describeError(reason) };
         }
         if (!fallbackToList) {
+          if (stale()) return;
           const teamRows = await readLifecycleTeamRows();
-          if (!mounted.current || epoch !== loadEpochRef.current) return;
+          if (stale()) return;
           const local = storeRef.current.snapshot();
           const previousTeam = itemsRef.current.filter((item) => !isPrivate(item));
           // R2: forbidden must not retain old-account team rows; auth shows cached snapshot only;
@@ -666,14 +678,15 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
           return;
         }
       }
+      if (stale()) return;
       const response = await apiRef.current.client.listTenders({ limit: 100 });
-      if (!mounted.current || epoch !== loadEpochRef.current) return;
+      if (stale()) return;
       setItems([...storeRef.current.snapshot().manual, ...response.items]);
       setNextCursor(response.page?.cursor ?? null);
       setHasMore(Boolean(response.page?.hasMore));
       setServerTotal(typeof response.page?.total === 'number' ? response.page.total : undefined);
     } catch (reason) {
-      if (!mounted.current || epoch !== loadEpochRef.current) return;
+      if (stale()) return;
       const configured = apiRef.current.configured;
       const code = reason instanceof TenderRadarError ? reason.code : undefined;
       const local = storeRef.current.snapshot();
@@ -702,7 +715,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       }
       setItems([...local.manual, ...previousTeam]);
       setHasMore(false);
-    } finally { if (mounted.current) setLoading(false); }
+    } finally { if (mounted.current && epoch === loadEpochRef.current) setLoading(false); }
   }, [ensureSession, readDeltaCapability, readLifecycleTeamRows]);
   useEffect(() => {
     reloadRef.current = () => { void load(); };
@@ -1097,15 +1110,14 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       return false;
     }
     const code = reason.code;
-    const codeText: string = code;
     const current = reason.current;
     const contextId = context.item && !isPrivate(context.item) ? context.item.id : undefined;
     const tenderId = current?.id ?? contextId;
     const currentDeleted = Boolean(current && current.deletedAt !== null && current.deletedAt !== undefined && String(current.deletedAt).trim());
-    const notFoundLike = code === 'NOT_FOUND' || codeText === 'TARGET_UNKNOWN';
-    // R3: analysis child resource 404 (cancel/feedback/export) is an action-level error, not tender deletion.
+    // R3/N6: unified with main — only NOT_FOUND on tender-level writes deletes; analysis child 404 and
+    // legacy TARGET_UNKNOWN are action-level errors (no row/cache deletion).
     const tenderLevelAction = context.action === 'claim' || context.action === 'release' || context.action === 'status' || context.action === 'generate';
-    const deleteByNotFound = notFoundLike && tenderLevelAction;
+    const deleteByNotFound = isTenderLevelNotFound(code, context.action);
     const deleted = code === 'TENDER_DELETED' || currentDeleted || deleteByNotFound;
     const displayCode = deleted ? 'TENDER_DELETED' : code;
     if (current && !deleted) applyCurrentToLocal(current);

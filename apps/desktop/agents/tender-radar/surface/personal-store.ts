@@ -190,6 +190,7 @@ export class PersonalStore {
   error: string | null = null;
   private data = empty();
   private mutationRevision = 0;
+  private accountEpoch = 0;
   constructor(private readonly api: LocalDataApi = localApi()) {}
   private async action<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
     if (!this.available || typeof this.api.connectorLocalAction !== 'function') throw new LocalActionError('UNAVAILABLE', this.error ?? '本地私人数据暂不可用');
@@ -213,12 +214,27 @@ export class PersonalStore {
     this.data = normalize(raw);
     return clone(this.data);
   }
+  /**
+   * Account switch (§3.8): drop all in-memory data of the previous account immediately and bump
+   * the account epoch so an in-flight old personal.load response cannot apply its data later.
+   */
+  resetForAccountSwitch(): PersonalStoreData {
+    this.accountEpoch += 1;
+    this.mutationRevision += 1;
+    this.data = empty();
+    this.error = null;
+    this.available = typeof this.api.connectorLocalAction === 'function';
+    return clone(this.data);
+  }
   async load(): Promise<PersonalStoreData> {
     const revision = this.mutationRevision;
+    const epoch = this.accountEpoch;
     this.available = typeof this.api.connectorLocalAction === 'function';
     this.error = this.available ? null : '本地私人数据暂不可用';
     if (!this.available) return clone(this.data);
     const result = await this.api.connectorLocalAction!('tender-radar', 'personal.load');
+    // RR2: a stale old-account load must never overwrite the new account's store (even before new data arrives).
+    if (epoch !== this.accountEpoch) return clone(this.data);
     if (revision !== this.mutationRevision) return clone(this.data);
     if (!result.ok) {
       const code = typeof result.error === 'object' ? result.error?.code : undefined;
@@ -235,6 +251,7 @@ export class PersonalStore {
     return this.apply(valueOf<Partial<PersonalStoreData>>(result));
   }
   snapshot(): PersonalStoreData { return clone(this.data); }
+  accountGeneration(): number { return this.accountEpoch; }
   async preparePrivacy(privacy: { privateModelAllowed: boolean; personalContextAllowed: boolean }): Promise<{ data: PersonalStoreData; revision: number; restricting: boolean }> {
     ++this.mutationRevision;
     const result = await this.action<{ data: PersonalStoreData; revision: number; restricting: boolean }>('personal.privacy.prepare', { privacy });

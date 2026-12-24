@@ -218,3 +218,12 @@ export function isArchivedTeam(item: Opportunity): boolean {
 }
 
 export const ARCHIVED_RESULT_DENIED_COPY = UNCLAIMED_ARCHIVED_RESULT_HINT;
+
+/**
+ * N6: unified with main-process TENDER_LEVEL_WRITE_ACTIONS — only NOT_FOUND on tender-level writes
+ * means the tender was deleted; analysis child-resource 404/TARGET_UNKNOWN stay action-level errors.
+ */
+export function isTenderLevelNotFound(code: string, action: ConflictAction): boolean {
+  return code === 'NOT_FOUND'
+    && (action === 'claim' || action === 'release' || action === 'status' || action === 'generate');
+}

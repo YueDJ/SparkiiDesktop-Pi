@@ -289,7 +289,7 @@ export class RadarApi {
     this.client = new TenderRadarClient({ transport: wire, maxRetries: 0 });
   }
   /** Explicit mock config or fixture injection only; a live failure never reaches this branch. */
-  async initialize(injectedMock?: TenderRadarMockTransport): Promise<'mock' | 'live'> {
+  async initialize(injectedMock?: TenderRadarMockTransport, isStale?: () => boolean): Promise<'mock' | 'live'> {
     this.error = null;
     if (injectedMock ?? (this.injectedTransport instanceof TenderRadarMockTransport ? this.injectedTransport : undefined)) {
       const transport = injectedMock ?? this.injectedTransport!;
@@ -297,6 +297,8 @@ export class RadarApi {
     }
     if (typeof this.api.connectorGetConfig !== 'function') throw new TenderRadarError('SERVICE_UNAVAILABLE', '连接器配置暂不可用');
     const config = await this.api.connectorGetConfig(SERVICE);
+    // RR1: an account-switched/stale initialize must not mutate the shared RadarApi mode/config.
+    if (isStale?.()) return this.mode ?? (config.ok && config.mode === 'mock' ? 'mock' : 'live');
     if (!config.ok || !config.configured) {
       this.mode = null; this.configured = false; this.config = config.ok ? config : null;
       throw new TenderRadarError('SERVICE_UNAVAILABLE', config.ok ? '招标雷达尚未配置' : typeof config.error === 'string' ? config.error : config.error.message);
