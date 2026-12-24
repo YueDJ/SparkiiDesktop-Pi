@@ -52,15 +52,35 @@ const grant: TaskGrant = {
   expiresAt: 10_000,
 };
 
+const trusted = ['C:/trusted'];
+const protectedRoots = [
+  { path: 'C:/Users/me', policy: 'boundary' as const, riskClass: 'deny' as const },
+  {
+    path: 'C:/Windows',
+    policy: 'closure' as const,
+    riskClass: 'high-risk' as const,
+    highRiskCategory: 'system' as const,
+  },
+  {
+    path: 'C:/Users/me/AppData',
+    policy: 'closure' as const,
+    riskClass: 'high-risk' as const,
+    highRiskCategory: 'app-data' as const,
+  },
+  {
+    path: 'C:/Users/me/.ssh',
+    policy: 'closure' as const,
+    riskClass: 'high-risk' as const,
+    highRiskCategory: 'credentials' as const,
+  },
+];
+
 function normalizer() {
   return createActionNormalizer({
     descriptors: DEFAULT_TOOL_DESCRIPTORS,
-    protectedRoots: [
-      { path: 'C:/Users/me', policy: 'boundary' },
-      { path: 'C:/Windows', policy: 'closure' },
-      { path: 'C:/Users/me/AppData', policy: 'closure' },
-    ],
+    protectedRoots,
     probe: probe(),
+    trustedDirs: () => trusted,
     now: () => 1_000,
   });
 }
@@ -123,30 +143,33 @@ describe('ActionNormalizer', () => {
       grant,
     );
     expect(target.resources[0].scope).toBe('external');
+    expect(target.resources[0].highRiskReason).toBeUndefined();
 
     const scratch = await normalizer().normalize(
       write({ path: 'C:/scratch/t1/a.txt', content: 'x' }),
       grant,
     );
     expect(scratch.resources[0].scope).toBe('scratch');
+    expect(scratch.resources[0].highRiskReason).toBeUndefined();
   });
 
-  it('marks workspace root and protected descendants as critical', async () => {
+  it('marks workspace root as hard deny and protected descendants as high-risk', async () => {
     await expect(normalizer().normalize(
       write({ path: 'C:/ws', content: 'replace-root' }, 'delete'),
       grant,
     )).resolves.toMatchObject({
-      resources: [{ scope: 'critical' }],
+      resources: [{ scope: 'critical', hardDenyReason: 'root' }],
     });
     await expect(normalizer().normalize(
       write({ path: 'C:/Windows/System32/drivers/etc/hosts', content: 'x' }),
       grant,
     )).resolves.toMatchObject({
-      resources: [{ scope: 'critical' }],
+      risk: 'high-risk',
+      resources: [{ scope: 'high-risk', highRiskReason: 'system' }],
     });
   });
 
-  it('marks credential, environment and executable-control files as trust anchors', async () => {
+  it('marks credential, environment and executable-control files as high-risk', async () => {
     for (const path of [
       'C:/ws/.env',
       'C:/ws/.git/hooks/pre-commit',
@@ -157,8 +180,116 @@ describe('ActionNormalizer', () => {
         write({ path, content: 'x' }),
         grant,
       );
-      expect(action.resources[0].trustAnchor).toBe(true);
+      expect(action.resources[0]).toMatchObject({
+        scope: 'workspace',
+        highRiskReason: 'credentials',
+      });
+      expect(action.resources[0].trustAnchor).toBeUndefined();
+      expect(action.risk).toBe('high-risk');
     }
+  });
+
+  it('keeps credential/config high-risk even inside workspace, scratch, trusted dirs', async () => {
+    const cases = [
+      ['C:/ws/.env', 'workspace'],
+      ['C:/ws/.git/config', 'workspace'],
+      ['C:/ws/id_rsa', 'workspace'],
+      ['C:/scratch/t1/.env', 'scratch'],
+      ['C:/trusted/.env', 'high-risk'],
+    ] as const;
+    for (const [path, expectedScope] of cases) {
+      const action = await normalizer().normalize(write({ path, content: 'x' }), grant);
+      expect(action.resources[0]).toMatchObject({
+        scope: expectedScope,
+        highRiskReason: expect.any(String),
+      });
+      expect(action.risk).toBe('high-risk');
+    }
+  });
+
+  it('does not flag an ordinary scratch file as high-risk', async () => {
+    const action = await normalizer().normalize(
+      write({ path: 'C:/scratch/t1/a.txt', content: 'x' }),
+      grant,
+    );
+    expect(action.resources[0]).toMatchObject({ scope: 'scratch' });
+    expect(action.resources[0].highRiskReason).toBeUndefined();
+    expect(action.risk).toBe('write');
+  });
+
+  it('classifies protected roots, trusted dirs and external paths', async () => {
+    const windows = await normalizer().normalize(
+      write({ path: 'C:/Windows/win.ini', content: 'x' }),
+      grant,
+    );
+    expect(windows.resources[0]).toMatchObject({ scope: 'high-risk', highRiskReason: 'system' });
+    const data = await normalizer().normalize(
+      write({ path: 'C:/Users/me/AppData/Local/SparkiiDesktop/data/settings.json', content: 'x' }),
+      grant,
+    );
+    expect(data.resources[0]).toMatchObject({ scope: 'high-risk', highRiskReason: 'app-data' });
+    const trustedAction = await normalizer().normalize(
+      write({ path: 'C:/trusted/a.txt', content: 'x' }),
+      grant,
+    );
+    expect(trustedAction.resources[0]).toMatchObject({ scope: 'trusted' });
+    expect(trustedAction.resources[0].highRiskReason).toBeUndefined();
+    const external = await normalizer().normalize(
+      write({ path: 'D:/other/a.txt', content: 'x' }),
+      grant,
+    );
+    expect(external.resources[0]).toMatchObject({ scope: 'external' });
+  });
+
+  it('turns .sparkii, reparse, workspace root and hard-link alias into hard denies', async () => {
+    const reserved = await normalizer().normalize(
+      write({ path: 'C:/ws/.sparkii/memory.txt', content: 'x' }),
+      grant,
+    );
+    expect(reserved.resources[0]).toMatchObject({ scope: 'critical', hardDenyReason: 'reserved' });
+    const root = await normalizer().normalize(write({ path: 'C:/ws', content: 'x' }), grant);
+    expect(root.resources[0]).toMatchObject({ scope: 'critical', hardDenyReason: 'root' });
+    const reparseProbe: WorkspacePathProbe = {
+      ...probe(),
+      inspect: async (target: string) => ({
+        ...(await probe().inspect(target)),
+        isReparsePoint: target === 'C:/trusted/link',
+      }),
+    };
+    const reparseNormalizer = createActionNormalizer({
+      descriptors: DEFAULT_TOOL_DESCRIPTORS,
+      protectedRoots,
+      probe: reparseProbe,
+    });
+    const reparse = await reparseNormalizer.normalize(
+      write({ path: 'C:/trusted/link', content: 'x' }),
+      grant,
+    );
+    expect(reparse.resources[0]).toMatchObject({ scope: 'critical', hardDenyReason: 'reparse' });
+
+    const aliasProbe = {
+      ...probe(),
+      inspect: async (target: string) => ({
+        ...(await probe().inspect(target)),
+        exists: true,
+        isDirectory: false,
+        linkCount: 2,
+      }),
+    };
+    const aliasNormalizer = createActionNormalizer({
+      descriptors: DEFAULT_TOOL_DESCRIPTORS,
+      protectedRoots,
+      probe: aliasProbe,
+    });
+    const alias = await aliasNormalizer.normalize(
+      write({ path: 'C:/trusted/a.txt', content: 'x' }),
+      grant,
+    );
+    expect(alias.resources[0]).toMatchObject({
+      scope: 'critical',
+      hardDenyReason: 'alias',
+      trustAnchor: true,
+    });
   });
 
   it('uses the trusted tool casing while rejecting unknown tools', async () => {
@@ -181,7 +312,11 @@ describe('ActionNormalizer', () => {
     }, grant);
     expect(action.resources).toEqual([
       expect.objectContaining({ value: 'C:/ws/a.txt', scope: 'workspace' }),
-      expect.objectContaining({ value: 'C:/Users/me/AppData/a.txt', scope: 'critical' }),
+      expect.objectContaining({
+        value: 'C:/Users/me/AppData/a.txt',
+        scope: 'high-risk',
+        highRiskReason: 'app-data',
+      }),
     ]);
   });
 

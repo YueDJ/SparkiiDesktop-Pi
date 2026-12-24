@@ -5,9 +5,12 @@ import {
   pathKeyOf,
   resolvePath,
   hashPayload,
-  isTrustAnchorPath,
+  classifyHighRiskSegment,
+  resolveProtectedRootRiskClass,
   type ActionApprovalClass,
   type CapabilityKind,
+  type HardDenyReason,
+  type HighRiskReason,
   type ProtectedRoot,
   type ResourceRef,
   type SecurityAction,
@@ -35,7 +38,8 @@ export interface ActionNormalizerOptions {
   descriptors: NormalizedToolDescriptor[];
   protectedRoots: ProtectedRoot[];
   probe: WorkspacePathProbe;
-  trustAnchors?: string[];
+  /** Main-only provider; returns canonical trusted directories (case-insensitive compare via probe). */
+  trustedDirs?: () => string[];
   now?: () => number;
 }
 
@@ -232,6 +236,10 @@ function isSameOrParent(left: string, right: string): boolean {
   return a === b || a === pathKeyOf(dirnamePath(b));
 }
 
+function isRootPath(canonical: string): boolean {
+  return /^[a-z]:\/?$/i.test(canonical) || canonical === '/' || canonical === '\\';
+}
+
 async function classifyPath(
   rawTarget: string,
   grant: TaskGrant,
@@ -251,35 +259,54 @@ async function classifyPath(
       error instanceof Error ? error.message : String(error),
     );
   }
-
   const canonical = inspected.canonicalPath;
   const parent = await options.probe.inspect(dirnamePath(canonical));
+
+  // 1. 段名级凭据/配置模式：先于一切 scope，稍后保留 highRiskReason 不被 scope 洗掉。
+  const segmentHighRisk = classifyHighRiskSegment(canonical);
+
+  // 2. 硬拒绝：reparse → .sparkii → 硬链接别名 → 根/工作区根与父目录。
+  let hardDenyReason: HardDenyReason | undefined;
+  let alias = false;
   if (inspected.isReparsePoint || parent.isReparsePoint) {
-    throw new ActionNormalizationError('INVALID_TARGET', 'reparse-point paths are not allowed');
-  }
-  if (isPlatformReservedPath(canonical)) {
-    throw new ActionNormalizationError('INVALID_TARGET', '.sparkii 是平台保留目录');
-  }
-  let critical = isSameOrParent(canonical, grant.workspaceRoot);
-  if (!critical) {
+    hardDenyReason = 'reparse';
+  } else if (isPlatformReservedPath(canonical)) {
+    hardDenyReason = 'reserved';
+  } else if (
+    inspected.exists === true
+    && inspected.isDirectory === false
+    && (inspected.linkCount ?? 0) > 1
+  ) {
+    hardDenyReason = 'alias';
+    alias = true;
+  } else if (isRootPath(canonical) || isSameOrParent(canonical, grant.workspaceRoot)) {
+    hardDenyReason = 'root';
+  } else {
     for (const root of options.protectedRoots) {
-      if (await options.probe.isSameObject(root.path, canonical)) {
-        critical = true;
-        break;
-      }
       if (
-        root.policy === 'closure'
-        && await options.probe.isSameOrDescendant(root.path, canonical)
+        resolveProtectedRootRiskClass(root) === 'deny'
+        && await options.probe.isSameObject(root.path, canonical)
       ) {
-        critical = true;
+        hardDenyReason = 'root';
         break;
       }
     }
   }
+  if (hardDenyReason) {
+    return {
+      kind: 'path',
+      value: canonical,
+      identity: inspected.identity,
+      parentIdentity: parent.identity,
+      scope: 'critical',
+      hardDenyReason,
+      ...(alias ? { trustAnchor: true } : {}),
+    };
+  }
 
+  // 3. TaskGrant 本体资源标记 scope。
   let scope: ResourceRef['scope'] = 'external';
-  if (critical) scope = 'critical';
-  else if (await options.probe.isSameOrDescendant(grant.workspaceRoot, canonical)) {
+  if (await options.probe.isSameOrDescendant(grant.workspaceRoot, canonical)) {
     scope = 'workspace';
   } else if (await options.probe.isSameOrDescendant(grant.scratchRoot, canonical)) {
     scope = 'scratch';
@@ -292,22 +319,44 @@ async function classifyPath(
     }
   }
 
+  // 4. 非本体资源：先判信任目录（仅作为 scope 标记，不能豁免高危）。
+  if (scope === 'external' && options.trustedDirs) {
+    for (const dir of options.trustedDirs()) {
+      if (await options.probe.isSameOrDescendant(dir, canonical)) {
+        scope = 'trusted';
+        break;
+      }
+    }
+  }
+
+  // 5. 高危：段名模式优先；非本体资源再判高危根（scratch 位于 <dataDir> 内，仅豁免根高危）；
+  //    信任目录内命中高危根时 scope 直接标 high-risk（不给 trusted allow）。
+  let highRiskReason: HighRiskReason | undefined = segmentHighRisk;
+  if (
+    !highRiskReason
+    && scope !== 'workspace'
+    && scope !== 'input'
+    && scope !== 'scratch'
+  ) {
+    for (const root of options.protectedRoots) {
+      if (resolveProtectedRootRiskClass(root) !== 'high-risk') continue;
+      if (await options.probe.isSameOrDescendant(root.path, canonical)) {
+        highRiskReason = root.highRiskCategory ?? 'app-data';
+        break;
+      }
+    }
+  }
+  if (highRiskReason && (scope === 'trusted' || scope === 'external')) {
+    scope = 'high-risk';
+  }
+
   return {
     kind: 'path',
     value: canonical,
     identity: inspected.identity,
     parentIdentity: parent.identity,
     scope,
-    ...(scope !== 'critical' && (
-      isTrustAnchorPath(canonical, options.trustAnchors ?? [])
-      || (
-        inspected.exists === true
-        && inspected.isDirectory === false
-        && (inspected.linkCount ?? 0) > 1
-      )
-    )
-      ? { trustAnchor: true }
-      : {}),
+    ...(highRiskReason ? { highRiskReason } : {}),
   };
 }
 
@@ -370,9 +419,13 @@ export function createActionNormalizer(
         });
       }
 
-      const risk = typeof descriptor.risk === 'function'
+      const baseRisk = typeof descriptor.risk === 'function'
         ? descriptor.risk(args)
         : descriptor.risk;
+      const derivedRisk: SecurityRisk = resources.some(
+        (resource) => resource.highRiskReason !== undefined
+          || resource.scope === 'high-risk',
+      ) ? 'high-risk' : baseRisk;
       return {
         id: randomUUID(),
         subjectId: grant.actorId,
@@ -386,7 +439,7 @@ export function createActionNormalizer(
         resources,
         payload: freezePayload(args),
         payloadHash: hashPayload(args),
-        risk,
+        risk: derivedRisk,
         reason: descriptor.reason,
         ...(descriptor.externalEffect
           ? { externalEffect: descriptor.externalEffect }
