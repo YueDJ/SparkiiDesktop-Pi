@@ -861,6 +861,7 @@ export class AuditStore {
       try {
         archive.pragma('secure_delete = ON');
         archive.exec(AUDIT_TABLE_SQL);
+        ensureAuditV2Columns(archive); // 旧 19 列归档库在此幂等补 risk/scope，再 prepare INSERT_SQL
         archive.exec(AUDIT_INDEX_SQL);
         const insert = archive.prepare(AuditStore.INSERT_SQL);
         archive.transaction(() => {

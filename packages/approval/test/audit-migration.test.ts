@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -106,5 +106,67 @@ describe('audit v2 schema migration', () => {
     expect(cols.filter((c) => c.name === 'risk')).toHaveLength(1);
     expect(cols.filter((c) => c.name === 'scope')).toHaveLength(1);
     db.close();
+  });
+});
+
+describe('audit archive compatibility', () => {
+  it('creates risk/scope columns in new archive files', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'audit-archive-new-'));
+    dirs.push(dir);
+    const store = new AuditStore(join(dir, 'audit.db'));
+    stores.push(store);
+    const now = new Date(2027, 5, 15, 12, 0, 0).getTime();
+    const db = (store as unknown as { db: Database.Database }).db;
+    const insert = db.prepare(`INSERT INTO audit
+      (id, ts, actor, action, resource, payload_summary, decision, risk, scope, event_count)
+      VALUES (?, ?, 'agent', ?, ?, ?, ?, ?, ?, 1)`);
+    insert.run('keep', now - 1000, 'action.ask', 'write', 'ask', null, 'write', 'external');
+    insert.run('move', now - 2000, 'action.approved', 'write', 'approved', 'approved', 'write', 'external');
+    const result = await store.archive({ maxRows: 1, retentionDays: 90, now });
+    expect(result.files).toHaveLength(1);
+    const archiveDb = new Database(result.files[0]!);
+    const cols = archiveDb.prepare('PRAGMA table_info(audit)').all() as Array<{ name: string }>;
+    expect(cols.map((c) => c.name)).toEqual(expect.arrayContaining(['risk', 'scope']));
+    const moved = archiveDb.prepare("SELECT risk, scope FROM audit WHERE id = 'move'").get() as { risk: string | null; scope: string | null };
+    expect(moved).toEqual({ risk: 'write', scope: 'external' });
+    archiveDb.close();
+  });
+
+  it('appends new rows to an old archive database by adding risk/scope columns without rewriting old rows', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'audit-archive-old-'));
+    dirs.push(dir);
+    const store = new AuditStore(join(dir, 'audit.db'));
+    stores.push(store);
+    const now = new Date(2027, 5, 15, 12, 0, 0).getTime();
+    const targetTs = new Date(2027, 2, 15, 12, 0, 0).getTime();
+    const monthKey = '2027-03';
+    const archiveDir = join(dir, 'archive-old');
+    mkdirSync(archiveDir, { recursive: true });
+    const oldArchiveFile = join(archiveDir, `audit-archive-${monthKey}.db`);
+    const oldDb = new Database(oldArchiveFile);
+    oldDb.exec(OLD_SCHEMA);
+    oldDb.prepare(`INSERT INTO audit (id, ts, actor, action, resource, payload_summary, decision, event_count)
+      VALUES ('legacy-row', ?, 'agent', 'proposal.created', 'bash', '{"command":"OLD_SECRET"}', NULL, 1)`)
+      .run(targetTs + 10);
+    oldDb.close();
+    const db = (store as unknown as { db: Database.Database }).db;
+    const insert = db.prepare(`INSERT INTO audit
+      (id, ts, actor, action, resource, payload_summary, decision, event_count)
+      VALUES (?, ?, 'agent', ?, ?, ?, ?, 1)`);
+    insert.run('keep-1', now - 1000, 'action.ask', 'write', 'x', null);
+    insert.run('keep-2', now - 2000, 'action.approved', 'write', 'x', 'approved');
+    insert.run('to-old-archive', targetTs + 20, 'action.denied', 'write', 'x', 'denied');
+    const result = await store.archive({ maxRows: 2, retentionDays: 90, now, archiveDir });
+    expect(result.files).toContain(oldArchiveFile);
+    const reopenedOld = new Database(oldArchiveFile);
+    expect(reopenedOld.prepare('PRAGMA table_info(audit)').all()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'risk' }),
+      expect.objectContaining({ name: 'scope' }),
+    ]));
+    const oldRow = reopenedOld.prepare("SELECT payload_summary FROM audit WHERE id = 'legacy-row'").get() as { payload_summary: string };
+    expect(oldRow.payload_summary).toBe('{"command":"OLD_SECRET"}');
+    const inserted = reopenedOld.prepare("SELECT action, risk, scope FROM audit WHERE id = 'to-old-archive'").get() as { action: string; risk: string | null; scope: string | null };
+    expect(inserted).toEqual({ action: 'action.denied', risk: null, scope: null });
+    reopenedOld.close();
   });
 });
