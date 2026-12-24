@@ -173,4 +173,18 @@ describe("session-catalog", () => {
     expect(sessionCatalogStats.parses).toBe(2);
     expect(third.find((session) => session.id === "s0")?.messageCount).toBe(2);
   });
+
+  it('reads slimmed/reference entries from a migrated session file without throwing', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sparkii-cat-slim-'));
+    const file = join(dir, 's.jsonl');
+    writeFileSync(file, [
+      { type: 'session', version: 3, id: 's', timestamp: '2026-12-24T00:00:00.000Z', cwd: dir },
+      { type: 'message', id: 'm1', timestamp: '2026-12-24T00:00:01.000Z', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.txt', sha256: 'a'.repeat(64), bytes: 12, lineCount: 2, redacted: true, note: '正文已引用化，需要时请重新 read 该文件' } }] } },
+      { type: 'message', id: 'm2', timestamp: '2026-12-24T00:00:02.000Z', message: { role: 'toolResult', toolCallId: 'c1', toolName: 'read', content: [{ type: 'text', text: 'HEAD\n[truncated: totalBytes=999, sha256=' + 'b'.repeat(64) + ']' }] } },
+    ].map((entry) => JSON.stringify(entry)).join('\n'));
+    const entries = readPiSessionEntries(file) as any[];
+    expect(entries).toHaveLength(2);
+    expect(entries[0].message.content[0].arguments.redacted).toBe(true);
+    expect(entries[1].message.content[0].text).toContain('[truncated: totalBytes=999');
+  });
 });

@@ -220,3 +220,20 @@ describe('applyChatEvent', () => {
     expect(entries[0]).toMatchObject({ kind: 'tool', toolCallId: 'bash_1', partialResult: 'x'.repeat(20) });
   });
 });
+
+  it('normalizes redacted write/edit/TTL bash and truncated read entries without blank or bad JSON', () => {
+    const entries = normalizeSessionEntries([
+      { type: 'message', id: 'm1', message: { role: 'assistant', content: [
+        { type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.txt', sha256: 'a'.repeat(64), bytes: 1, lineCount: 1, redacted: true, note: '正文已引用化，需要时请重新 read 该文件' } },
+        { type: 'toolCall', id: 'c2', name: 'bash', arguments: { command: '<命令正文已过 TTL，已省略>', commandSha256: 'b'.repeat(64), commandLength: 3, redacted: 'ttl-expired', note: '命令正文已过 TTL，需要时重新执行' } },
+        { type: 'toolCall', id: 'c3', name: 'edit', arguments: '{"path":"a.txt","redacted":true}' },
+      ] } },
+      { type: 'message', id: 'm2', message: { role: 'toolResult', toolCallId: 'c1', toolName: 'write', content: [{ type: 'text', text: '{"ok":true,"path":"a.txt","bytes":1}' }] } },
+    ]);
+    const tools = entries.filter((entry) => entry.kind === 'tool');
+    expect(tools).toHaveLength(3);
+    expect(tools[0]).toMatchObject({ toolName: 'write', input: { path: 'a.txt', redacted: true } });
+    expect(tools[1]).toMatchObject({ toolName: 'bash', input: { command: '<命令正文已过 TTL，已省略>' } });
+    expect(tools[2]).toMatchObject({ toolName: 'edit', input: { path: 'a.txt', redacted: true } });
+    expect(JSON.stringify(entries)).not.toContain('undefined');
+  });

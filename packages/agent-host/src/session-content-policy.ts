@@ -111,7 +111,7 @@ function normalizeToolResultContent(content: unknown[], expired: boolean, toolNa
   const marker = `\n[truncated: totalBytes=${totalBytes}, sha256=${sha256}]`;
   let budget = Math.max(0, SESSION_TOOL_RESULT_MAX_BYTES - utf8Bytes(marker));
   let lastTruncatedIndex = -1;
-  const next = content.map((part) => {
+  const next: unknown[] = content.map((part) => {
     if (!isRecord(part) || part.type !== 'text' || typeof part.text !== 'string') return part;
     const partBytes = utf8Bytes(part.text);
     if (budget >= partBytes) {
@@ -123,13 +123,13 @@ function normalizeToolResultContent(content: unknown[], expired: boolean, toolNa
     lastTruncatedIndex = content.indexOf(part);
     return { ...part, text: head };
   });
-  const targetIndex = lastTruncatedIndex >= 0
+  const targetIndex: number = lastTruncatedIndex >= 0
     ? lastTruncatedIndex
-    : next.reduce((last, part, index) => (isRecord(part) && part.type === 'text' ? index : last), 0);
+    : next.reduce<number>((last, part, index) => (isRecord(part) && part.type === 'text' ? index : last), 0);
   const target = next[targetIndex] as Record<string, unknown> & { text?: string };
   next[targetIndex] = { ...target, text: `${target.text ?? ''}${marker}` };
   // marker 附在最后一个 text part 末尾；若 budget=0 且 target 已有 part，不再超出：确保总字节 <= max。
-  const actualTotal = next.reduce((sum, part) => sum + (isRecord(part) && part.type === 'text' && typeof part.text === 'string' ? utf8Bytes(part.text) : 0), 0);
+  const actualTotal = next.reduce<number>((sum, part) => sum + (isRecord(part) && part.type === 'text' && typeof part.text === 'string' ? utf8Bytes(part.text) : 0), 0);
   if (actualTotal > SESSION_TOOL_RESULT_MAX_BYTES && targetIndex >= 0) {
     const overflow = actualTotal - SESSION_TOOL_RESULT_MAX_BYTES;
     const current = String((next[targetIndex] as { text?: string }).text ?? '');

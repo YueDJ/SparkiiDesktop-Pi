@@ -869,6 +869,21 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         });
       });
     }
+    if (typeof slot.supervisor.onContentPolicyError === 'function') {
+      slot.supervisor.onContentPolicyError((error, context) => {
+        try {
+          assertRuntimeRequest(context, captured);
+        } catch {
+          return;
+        }
+        rt.errors.append({
+          id: `session-policy-${sessionId}-${Date.now()}`,
+          message: `会话内容序列化失败：${error.message}`,
+          source: 'session-content-policy',
+          createdAt: Date.now(),
+        });
+      });
+    }
   };
 
   const bindProposalRequests = (

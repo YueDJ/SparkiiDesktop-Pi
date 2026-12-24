@@ -80,4 +80,25 @@ describe('ToolCard', () => {
     expect(screen.getByText('失败')).toBeTruthy();
     expect(screen.queryByText('完成')).toBeNull();
   });
+
+  it('renders reference summary for redacted write/edit and TTL/truncated summaries without blank', () => {
+    render(<ToolCard toolName="write" input={{ path: 'C:/ws/a.txt', sha256: 'a'.repeat(64), bytes: 42, lineCount: 3, redacted: true, note: '正文已引用化，需要时请重新 read 该文件' }} result={{ ok: true, path: 'C:/ws/a.txt', bytes: 42 }} />);
+    expect(screen.getByText(/已引用化/)).toBeTruthy();
+    expect(screen.getByText(/C:\/ws\/a\.txt/)).toBeTruthy();
+    let cards = screen.getAllByTestId('tool-card');
+    expect(cards.at(-1)!.textContent).toContain('aaaaaaaaaaaa');
+
+    render(<ToolCard toolName="bash" input={{ command: '<命令正文已过 TTL，已省略>', commandSha256: 'b'.repeat(64), commandLength: 18, redacted: 'ttl-expired', note: '命令正文已过 TTL，需要时重新执行' }} result={{ content: [{ type: 'text', text: '{"redacted":"ttl-expired","sha256":"' + 'c'.repeat(64) + '","bytes":9,"note":"输出已过 TTL，需要时重新执行"}' }] }} />);
+    cards = screen.getAllByTestId('tool-card');
+    expect(cards).toHaveLength(2);
+    expect(cards.at(-1)!.textContent).toContain('TTL');
+    expect(cards.at(-1)!.textContent).toContain('bbbbbbbbbbbb');
+
+    render(<ToolCard toolName="read" input={{ path: 'big.txt' }} result={{ content: [{ type: 'text', text: 'HEAD\n[truncated: totalBytes=999, sha256=' + 'd'.repeat(64) + ']' }] }} />);
+    cards = screen.getAllByTestId('tool-card');
+    expect(cards).toHaveLength(3);
+    expect(cards.at(-1)!.textContent).toContain('截断');
+    expect(cards.at(-1)!.textContent).toContain('999');
+    expect(cards.at(-1)!.textContent).toContain('dddddddddddd');
+  });
 });

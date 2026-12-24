@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { toolResultFailed } from './chat-detail-level.js';
+import { summarizeToolInput, summarizeToolResult } from './tool-content-summary.js';
 
 function sanitizeToolPayload(value: unknown): unknown {
   if (Array.isArray(value)) {
@@ -67,6 +68,8 @@ export function ToolCard({
   const glyph = TOOL_GLYPH[toolName] ?? '⚙';
   const resultRec = (result ?? {}) as Record<string, unknown>;
   const runsOnHost = toolName === 'bash' || resultRec.executionBoundary === 'host';
+  const contentSummary = summary ?? summarizeToolInput(toolName, input);
+  const resultSummary = summarizeToolResult(result);
 
   return (
     <div className={`ui-tool-card ui-tool-card--${status}`} data-testid="tool-card">
@@ -76,7 +79,12 @@ export function ToolCard({
         {runsOnHost && (
           <span className="ui-tool-card-host" data-testid="tool-card-host-badge" title="宿主执行，非沙箱">Host</span>
         )}
-        {summary && <span className="ui-tool-card-summary" title={summary}>{summary}</span>}
+        {contentSummary && <span className="ui-tool-card-summary" title={contentSummary}>{contentSummary}</span>}
+        {resultSummary && (
+          <span className="ui-tool-card-result-summary" data-testid="tool-card-result-summary" title={resultSummary}>
+            {resultSummary}
+          </span>
+        )}
         <span className={`ui-tool-card-status ui-status-badge ui-status-badge--${status}`}>{statusLabel}</span>
         <button
           type="button"
