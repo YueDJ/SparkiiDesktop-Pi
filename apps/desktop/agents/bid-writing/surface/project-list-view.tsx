@@ -36,6 +36,7 @@ import { formatImportedAt, type ProjectFile } from './project-store.js';
 import type {
   ProjectClaimBatchResult,
   ProjectClaimConflictInfo,
+  ProjectClaimFailedInfo,
   ProjectClaimPrecheckResult,
 } from '../../../electron/preload/api-types.js';
 import type { CompileFormatSummary } from '../../../shared/docx-format-summary.js';
@@ -402,6 +403,7 @@ export default function BidProjectListView({
   const [claimModal, setClaimModal] = useState<{
     targets: UnclaimedProjectItem[];
     conflicts: ProjectClaimConflictInfo[];
+    failed: ProjectClaimFailedInfo[];
     nonConflict: UnclaimedProjectItem[];
   } | null>(null);
   const [claimResult, setClaimResult] = useState<ProjectClaimBatchResult | null>(null);
@@ -438,12 +440,23 @@ export default function BidProjectListView({
         return;
       }
       const conflicts = Array.isArray(pre.conflicts) ? pre.conflicts : [];
-      const conflictSessions = new Set(conflicts.map((entry) => entry.sessionId));
-      const conflictProjects = new Set(conflicts.map((entry) => entry.projectId).filter((value): value is string => Boolean(value)));
-      const nonConflict = candidates.filter((entry) => (
-        !conflictSessions.has(entry.sessionId) && !conflictProjects.has(entry.project.id)
+      const failed = Array.isArray(pre.failed) ? pre.failed : [];
+      const excludedSessions = new Set([
+        ...conflicts.map((entry) => entry.sessionId),
+        ...failed.map((entry) => entry.sessionId),
+      ]);
+      const excludedProjects = new Set([
+        ...conflicts.map((entry) => entry.projectId),
+        ...failed.map((entry) => entry.projectId),
+      ].filter((value): value is string => Boolean(value)));
+      const claimable = candidates.filter((entry) => (
+        !excludedSessions.has(entry.sessionId) && !excludedProjects.has(entry.project.id)
       ));
-      setClaimModal({ targets: candidates, conflicts, nonConflict });
+      if (claimable.length === 0 && conflicts.length === 0 && failed.length > 0) {
+        setClaimError(failed[0].message ?? '所选项目不可认领');
+        return;
+      }
+      setClaimModal({ targets: claimable, conflicts, failed, nonConflict: claimable });
     } catch (error) {
       setClaimError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -661,6 +674,14 @@ export default function BidProjectListView({
             ))}
           </ul>
           <p>认领后其他账号不可见；只写 project.json 的 source.accountId，不改项目内容。</p>
+          {claimModal.failed.length > 0 && (
+            <div className="bw-claim-conflicts" data-testid="project-claim-failed">
+              <b>以下项目不可认领</b>
+              {claimModal.failed.map((entry) => (
+                <div key={entry.sessionId}>{entry.name ?? entry.projectId ?? entry.sessionId} · {entry.message ?? entry.code}</div>
+              ))}
+            </div>
+          )}
           {claimModal.conflicts.length > 0 && (
             <div className="bw-claim-conflicts" data-testid="project-claim-conflicts">
               <b>当前账号已有同一条商机的项目</b>

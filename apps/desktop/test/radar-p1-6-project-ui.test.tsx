@@ -57,8 +57,16 @@ function radar(project: ProjectFile, accountId: string | undefined, target = 'T-
   };
 }
 
+interface TestAccount {
+  state: 'confirmed' | 'local' | 'unconfirmed';
+  scopeId?: string;
+  email?: string;
+  /** Test-only raw id used by the fake main-process classifier. Never returned by projectAccount. */
+  rawAccountId?: string;
+}
+
 function makeApi(initial: ProjectFile[], options: {
-  account?: { state: 'confirmed' | 'local' | 'unconfirmed'; accountKey?: string; email?: string };
+  account?: TestAccount;
   onClaim?: (items: Array<{ sessionId: string; projectId?: string }>) => Promise<any>;
   precheck?: (items: Array<{ sessionId: string; projectId?: string }>) => Promise<any>;
 } = {}) {
@@ -69,7 +77,7 @@ function makeApi(initial: ProjectFile[], options: {
     title: p.name,
     updatedAt: 10,
   }));
-  let account = options.account ?? { state: 'confirmed' as const, accountKey: 'user-A', email: 'a@example.test' };
+  let account: TestAccount = options.account ?? { state: 'confirmed', scopeId: 'scope_a', rawAccountId: 'user-A', email: 'a@example.test' };
   const bySession = new Map<string, ProjectFile>(sessions.map((s, i) => [s.id, projects[i]]));
   const byWorkspace = new Map(projects.map((p) => [p.workspacePath, p]));
   const handlers: Record<string, (payload: unknown) => void> = {};
@@ -81,7 +89,24 @@ function makeApi(initial: ProjectFile[], options: {
       handlers[channel] = cb;
       return () => { delete handlers[channel]; };
     }),
-    projectAccount: vi.fn(async () => account),
+    projectAccount: vi.fn(async () => ({
+      state: account.state,
+      ...(account.state !== 'unconfirmed' && account.scopeId ? { scopeId: account.scopeId } : {}),
+      ...(account.email ? { email: account.email } : {}),
+    })),
+    projectOwnership: vi.fn(async () => {
+      if (account.state === 'unconfirmed') return { state: 'unconfirmed', ownership: {} };
+      const ownership: Record<string, string> = {};
+      for (const [sid, entry] of bySession) {
+        if (!entry.source || entry.source.kind !== 'tender-radar') { ownership[sid] = 'manual'; continue; }
+        const owner = String(entry.source.accountId ?? '').trim() || 'local';
+        if (account.state === 'local') ownership[sid] = owner === 'local' ? 'current' : 'foreign';
+        else if (owner === account.rawAccountId) ownership[sid] = 'current';
+        else if (owner === 'local') ownership[sid] = 'unclaimed';
+        else ownership[sid] = 'foreign';
+      }
+      return { state: account.state, ...(account.scopeId ? { scopeId: account.scopeId } : {}), ownership };
+    }),
     listChatSessions: vi.fn(async () => sessions.map((s) => ({
       ...s,
       workspacePath: bySession.get(s.id)?.workspacePath ?? s.workspacePath,
@@ -151,12 +176,12 @@ function makeApi(initial: ProjectFile[], options: {
           continue;
         }
         const existing = projects.find((p) => p.id !== entry.id && p.source?.kind === 'tender-radar'
-          && p.source.accountId === account.accountKey && p.source.targetTenderId === entry.source?.targetTenderId);
+          && p.source.accountId === account.rawAccountId && p.source.targetTenderId === entry.source?.targetTenderId);
         if (existing) {
           conflicts.push({ sessionId: item.sessionId, projectId: entry.id, targetTenderId: entry.source.targetTenderId, existingSessionId: sessions.find((s) => bySession.get(s.id)?.id === existing.id)?.id, existingProjectName: existing.name });
           continue;
         }
-        entry.source = { ...entry.source, accountId: account.accountKey };
+        entry.source = { ...entry.source, accountId: account.rawAccountId ?? 'local' };
         succeeded.push({ projectId: entry.id, name: entry.name, sessionId: item.sessionId });
       }
       return { ok: succeeded.length > 0 || conflicts.length + failed.length === 0, succeeded, conflicts, failed };
@@ -188,6 +213,20 @@ function renderList(api: any) {
   );
 }
 
+function renderWithSession(api: any, sessionId: string, workspacePath: string) {
+  (window as any).sparkii = api;
+  return render(
+    <BidWritingSurface
+      agent={{ id: 'bid-writing', name: '标书写作智能体', surfaceType: 'custom' } as any}
+      sessionId={sessionId}
+      mode="live"
+      session={{ entries: [], streaming: false, meta: { workspacePath } }}
+      actions={ACTIONS as any}
+      title="标书写作"
+    />,
+  );
+}
+
 async function ready(api: any) {
   const view = renderList(api);
   await waitFor(() => {
@@ -203,7 +242,7 @@ describe('P1-6 project ownership in list', () => {
     const a = radar(project({ id: 'a', name: 'A 项目', workspacePath: 'C:/w/a' }), 'user-A');
     const b = radar(project({ id: 'b', name: 'B 项目', workspacePath: 'C:/w/b' }), 'user-B');
     const manual = project({ id: 'm', name: '手动历史项目', workspacePath: 'C:/w/m' });
-    const fixture = makeApi([a, b, manual], { account: { state: 'confirmed', accountKey: 'user-B', email: 'b@example.test' } });
+    const fixture = makeApi([a, b, manual], { account: { state: 'confirmed', scopeId: 'scope_b', rawAccountId: 'user-B', email: 'b@example.test' } });
     await ready(fixture.api);
     await waitFor(() => expect(screen.getByTestId('project-row-b')).toBeTruthy());
     expect(screen.getByTestId('project-row-m')).toBeTruthy();
@@ -224,17 +263,23 @@ describe('P1-6 project ownership in list', () => {
 
   it('does not leak account A cache rows into account B cache key', async () => {
     const a = radar(project({ id: 'a', name: 'A 私密项目', workspacePath: 'C:/w/a' }), 'user-A');
-    const fixture = makeApi([a], { account: { state: 'confirmed', accountKey: 'user-A' } });
+    const fixture = makeApi([a], { account: { state: 'confirmed', scopeId: 'scope_a', rawAccountId: 'user-A' } });
     const view = await ready(fixture.api);
     await waitFor(() => expect(screen.getByTestId('project-row-a')).toBeTruthy());
-    await waitFor(() => expect(localStorage.getItem(projectListCacheKey('user-A'))).toContain('A 私密项目'));
+    await waitFor(() => expect(localStorage.getItem(projectListCacheKey('scope_a'))).toContain('A 私密项目'));
     view.unmount();
 
-    fixture.setAccount({ state: 'confirmed', accountKey: 'user-B' });
+    fixture.setAccount({ state: 'confirmed', scopeId: 'scope_b', rawAccountId: 'user-B' });
     renderList(fixture.api);
     await waitFor(() => expect(screen.getByTestId('unclaimed-title').textContent).toBe('本机未归属项目（0）'));
-    expect(localStorage.getItem(projectListCacheKey('user-B')) ?? '').not.toContain('A 私密项目');
+    expect(localStorage.getItem(projectListCacheKey('scope_b')) ?? '').not.toContain('A 私密项目');
     expect(screen.queryByText('A 私密项目')).toBeNull();
+    const dump = Object.keys(localStorage).map((key) => key + '=' + (localStorage.getItem(key) ?? '')).join('\n');
+    expect(dump).not.toContain('user-A');
+    expect(dump).not.toContain('user-B');
+    const accountView = await fixture.api.projectAccount();
+    expect(JSON.stringify(accountView)).not.toContain('user-');
+    expect(accountView).toMatchObject({ state: 'confirmed', scopeId: 'scope_b' });
   });
 
   it('unconfirmed shows confirming account and lists nothing', async () => {
@@ -250,7 +295,7 @@ describe('P1-6 project ownership in list', () => {
     const local = radar(project({ id: 'l', name: '本机雷达旧项目', workspacePath: 'C:/w/l' }), undefined);
     const foreign = radar(project({ id: 'f', name: '他人项目', workspacePath: 'C:/w/f' }), 'user-A');
     const manual = project({ id: 'm', name: '手动项目', workspacePath: 'C:/w/m' });
-    const fixture = makeApi([local, foreign, manual], { account: { state: 'local', accountKey: 'local' } });
+    const fixture = makeApi([local, foreign, manual], { account: { state: 'local', scopeId: 'local' } });
     await ready(fixture.api);
     await waitFor(() => expect(screen.getByTestId('project-row-l')).toBeTruthy());
     expect(screen.getByTestId('project-row-m')).toBeTruthy();
@@ -262,7 +307,7 @@ describe('P1-6 project ownership in list', () => {
 describe('P1-6 legacy local project claim UI', () => {
   it('shows local radar project only in unclaimed entry and claims it to current account', async () => {
     const local = radar(project({ id: 'l', name: '旧本机雷达项目', workspacePath: 'C:/w/l', client: '甲方L', deadline: '2027-02-02' }), undefined, 'T-1');
-    const fixture = makeApi([local], { account: { state: 'confirmed', accountKey: 'user-A', email: 'a@example.test' } });
+    const fixture = makeApi([local], { account: { state: 'confirmed', scopeId: 'scope_a', rawAccountId: 'user-A', email: 'a@example.test' } });
     await ready(fixture.api);
     await waitFor(() => expect(screen.getByTestId('unclaimed-title').textContent).toBe('本机未归属项目（1）'));
     expect(screen.queryByTestId('project-row-l')).toBeNull();
@@ -296,8 +341,8 @@ describe('P1-6 legacy local project claim UI', () => {
     const view = await ready(fixture.api);
     await waitFor(() => expect(screen.getByTestId('unclaimed-row-l')).toBeTruthy());
     // prime cache via refresh first
-    await waitFor(() => expect(localStorage.getItem(projectListCacheKey('user-A'))).toBeTruthy());
-    const beforeCache = localStorage.getItem(projectListCacheKey('user-A'));
+    await waitFor(() => expect(localStorage.getItem(projectListCacheKey('scope_a'))).toBeTruthy());
+    const beforeCache = localStorage.getItem(projectListCacheKey('scope_a'));
 
     fireEvent.click(screen.getByTestId('unclaimed-claim-l'));
     await screen.findByTestId('project-claim-modal');
@@ -317,7 +362,7 @@ describe('P1-6 legacy local project claim UI', () => {
     expect(screen.queryByTestId('project-claim-modal')).toBeNull();
     expect(fixture.claimCalls).toHaveLength(0);
     expect(JSON.parse(fixture.projects()[0].source ? JSON.stringify(fixture.projects()[0].source) : '{}').accountId).toBeUndefined();
-    expect(localStorage.getItem(projectListCacheKey('user-A'))).toBe(beforeCache);
+    expect(localStorage.getItem(projectListCacheKey('scope_a'))).toBe(beforeCache);
     expect(localStorage.getItem('bw:account-migration') ?? null).toBeNull();
     view.unmount();
   });
@@ -401,6 +446,40 @@ describe('P1-6 legacy local project claim UI', () => {
     });
     await waitFor(() => expect(screen.getByTestId('project-claim-result')).toBeTruthy());
     expect(fixture.claimCalls).toHaveLength(1);
+  });
+
+  it('account A opens workbench, switching to B or logging out clears active project/workbench and hides A project', async () => {
+    for (const nextAccount of [
+      { state: 'confirmed' as const, scopeId: 'scope_b', rawAccountId: 'user-B' },
+      { state: 'local' as const, scopeId: 'local' },
+    ]) {
+      cleanup();
+      localStorage.clear();
+      ACTIONS.focusSession.mockClear();
+      const a = radar(project({ id: 'a', name: 'A 的工作台项目', workspacePath: 'C:/w/a' }), 'user-A');
+      const fixture = makeApi([a], { account: { state: 'confirmed', scopeId: 'scope_a', rawAccountId: 'user-A' } });
+      renderWithSession(fixture.api, 's1', 'C:/w/a');
+      await screen.findByTestId('bw-topbar');
+      expect(screen.getByText('A 的工作台项目')).toBeTruthy();
+      fixture.setAccount(nextAccount);
+      await act(async () => { fixture.emit('platform-status', { state: nextAccount.state === 'local' ? 'loggedOut' : 'live' }); });
+      await waitFor(() => expect(screen.queryByTestId('bw-topbar')).toBeNull());
+      expect(screen.getByText('我的标书项目')).toBeTruthy();
+      await waitFor(() => expect(screen.queryByTestId('project-row-a')).toBeNull());
+      expect(fixture.api.compileDocx).not.toHaveBeenCalled();
+    }
+  });
+
+  it('workbench export is blocked with persistent feedback for a foreign-account project (compileDocx 0)', async () => {
+    const a = radar(project({ id: 'a', name: 'A 的工作台项目', workspacePath: 'C:/w/a' }), 'user-A');
+    const fixture = makeApi([a], { account: { state: 'confirmed', scopeId: 'scope_b', rawAccountId: 'user-B' } });
+    renderWithSession(fixture.api, 's1', 'C:/w/a');
+    await screen.findByTestId('bw-topbar');
+    const exportButton = document.querySelector('[data-testid="export-word"]') as HTMLButtonElement;
+    expect(exportButton).toBeTruthy();
+    fireEvent.click(exportButton);
+    await waitFor(() => expect(screen.getAllByText(/这个项目不属于当前账号，不能导出/).length).toBeGreaterThan(0));
+    expect(fixture.api.compileDocx).not.toHaveBeenCalled();
   });
 
   it('unconfirmed hides unclaimed list and shows confirming state', async () => {

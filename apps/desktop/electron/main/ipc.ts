@@ -102,10 +102,12 @@ import {
 } from './bid-import.js';
 import {
   importTenderHandoff,
+  readTenderHandoff,
   relativeToWorkspace,
   type TenderHandoff,
   type TenderHandoffApi,
 } from '../../shared/bid-project/tender-handoff.js';
+import { projectScopeIdForAccount } from './tender-radar-account.js';
 import { DEFAULT_CHOOSE_EXTENSIONS, grantDocumentPath, readGrantedDocumentBytes } from './document-bytes.js';
 import { isTrustedAttachmentSender, writeAttachmentForOpen } from './open-attachment.js';
 import {
@@ -3100,6 +3102,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
           workspacePath: input.workspacePath,
           dir: input.contextDir,
           handoff: { ...input.handoff } as unknown as TenderHandoff,
+        }, {
           accountId: accountKey,
           ...(snapshot ? { snapshot } : {}),
         });
@@ -3708,9 +3711,28 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const email = (rt.platform as { status?: () => { email?: string } } | undefined)?.status?.()?.email;
     return {
       state: resolved.state,
-      accountKey: resolved.accountKey ?? 'local',
+      scopeId: projectScopeIdForAccount(resolved.accountKey ?? 'local'),
       ...(typeof email === 'string' && email ? { email } : {}),
     };
+  });
+
+  ipcMain.handle('sparkii:projectOwnership', async () => {
+    const resolved = resolveProjectAccount();
+    if (resolved.state === 'unconfirmed') return { state: 'unconfirmed', ownership: {} };
+    const accountKey = resolved.accountKey ?? 'local';
+    const scopeId = projectScopeIdForAccount(accountKey);
+    const rows = rt.chatSessions.list()
+      .filter((record) => record.profileId === BID_IMPORT_AGENT)
+      .map((record) => ({ id: record.id, workspacePath: record.workspacePath }));
+    const ownership = await resolveProjectTitles.classifyOwnership(rows, (source) => {
+      if (!source || source.kind !== 'tender-radar') return 'manual';
+      const owner = effectiveAccountId({ accountId: source.accountId });
+      if (resolved.state === 'local') return owner === 'local' ? 'current' : 'foreign';
+      if (owner === accountKey) return 'current';
+      if (owner === 'local') return 'unclaimed';
+      return 'foreign';
+    });
+    return { state: resolved.state, scopeId, ownership };
   });
 
   const claimItemsFromInput = (input: unknown): ProjectClaimRequestItem[] => {
@@ -3754,6 +3776,10 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   };
 
   const projectClaimHost: ProjectClaimHost = {
+    sessionProfileId: async (sessionId) => {
+      const record = rt.chatSessions.get(sessionId) as { profileId?: string } | null;
+      return record?.profileId;
+    },
     resolveAccount: () => {
       const resolved = resolveProjectAccount();
       if (resolved.state === 'confirmed') return { state: 'confirmed', accountKey: resolved.accountKey ?? '' };
@@ -3784,6 +3810,57 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     projectClaimQueue = next.then(() => undefined, () => undefined);
     return next;
   };
+  ipcMain.handle('sparkii:projectImportFromHandoff', async (_event, input: unknown) => {
+    const rec = input && typeof input === 'object' ? input as { sessionId?: unknown } : {};
+    const sessionId = typeof rec.sessionId === 'string' ? rec.sessionId.trim() : '';
+    if (!sessionId) {
+      return { ok: false as const, code: 'INVALID_ARGS' as const, message: '缺少会话 id', retryable: false };
+    }
+    const resolved = resolveProjectAccount();
+    if (resolved.state === 'unconfirmed') {
+      return { ok: false as const, code: 'IDENTITY_UNCONFIRMED' as const, message: '当前账号尚未确认，请联网后重试', retryable: true };
+    }
+    const record = rt.chatSessions.get(sessionId) as { profileId?: string; workspacePath?: string | null } | null;
+    const workspacePath = typeof record?.workspacePath === 'string' ? record.workspacePath.trim() : '';
+    if (!record || record.profileId !== BID_IMPORT_AGENT || !workspacePath) {
+      return { ok: false as const, code: 'NO_HANDOFF' as const, message: '没有可导入的招标交接单', retryable: false };
+    }
+    try {
+      const api = importWorkspaceApi(sessionId);
+      const found = await readTenderHandoff({ api: api as never, workspacePath }, sessionId);
+      if (!found) {
+        return { ok: false as const, code: 'NO_HANDOFF' as const, message: '没有可导入的招标交接单', retryable: false };
+      }
+      const accountKey = resolved.state === 'confirmed' ? resolved.accountKey : 'local';
+      const tender = found.handoff.promptContext.tender as unknown as Record<string, unknown>;
+      const snapshot = snapshotFromTender(tender, Date.now());
+      const imported = await importTenderHandoff({
+        api,
+        sessionId,
+        workspacePath,
+        dir: found.dir,
+        handoff: found.handoff,
+      }, {
+        accountId: accountKey,
+        ...(snapshot ? { snapshot } : {}),
+      });
+      return {
+        ok: true as const,
+        projectId: imported.project.id,
+        name: imported.project.name,
+        savedCount: imported.saved.length,
+        residue: imported.residue,
+      };
+    } catch (error) {
+      return {
+        ok: false as const,
+        code: 'PROJECT_COMMIT_FAILED' as const,
+        message: error instanceof Error ? error.message : String(error),
+        retryable: true,
+      };
+    }
+  });
+
   ipcMain.handle('sparkii:projectClaimPrecheck', async (_event, input: unknown) => {
     const items = claimItemsFromInput(input);
     return serializedClaim(() => precheckProjectClaim(projectClaimHost, items));

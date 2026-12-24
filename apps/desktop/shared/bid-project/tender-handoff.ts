@@ -293,8 +293,8 @@ function base64ToArrayBuffer(base64: string): ArrayBuffer {
 
 export interface TenderHandoffImportDeps {
   /**
-   * 工作区操作端口：渲染层传 `window.sparkii`，主进程传 fenced
-   * `workspace-file-service` 的适配器。**写盘只有一条路径**（`writeProject`）。
+   * 工作区操作端口：主进程传 fenced `workspace-file-service` 的适配器。
+   * **写盘只有一条路径**（`writeProject`）。渲染层不直接调用（BLOCK 3 收敛到主进程 IPC）。
    */
   api: TenderHandoffApi;
   sessionId: string;
@@ -302,10 +302,11 @@ export interface TenderHandoffImportDeps {
   /** `readTenderHandoff` 返回的目录（工作区相对路径）。 */
   dir: string;
   handoff: TenderHandoff;
-  /**
-   * 主进程 `resolveAccount()` 解析出的 accountId（confirmed=userId，local='local'）。
-   * 渲染层不传；旧调用点未提供时省略（读时按 `'local'` 处理）。
-   */
+}
+
+/** 仅主进程侧注入的提交身份（渲染层不可见/不可伪造）。 */
+export interface TenderHandoffImportIdentity {
+  /** 主进程 `resolveAccount()` 解析出的 accountId（confirmed=userId，local='local'）。 */
   accountId?: string;
   /** 主进程核实过的 `GET /v1/tenders/:id` 快照。 */
   snapshot?: ProjectSourceSnapshot;
@@ -340,7 +341,10 @@ export interface TenderHandoffImportResult {
  * 顺序是契约：project.json 是「导入完成」的提交点，最后写；它之前任何一步失败都不写
  * project.json、不删交接单，由调用方显示提示，下次进入可重试。
  */
-export async function importTenderHandoff(deps: TenderHandoffImportDeps): Promise<TenderHandoffImportResult> {
+export async function importTenderHandoff(
+  deps: TenderHandoffImportDeps,
+  identity: TenderHandoffImportIdentity = {},
+): Promise<TenderHandoffImportResult> {
   const { api, sessionId, workspacePath, dir, handoff } = deps;
   // 导入时刻只取一次：来源说明里的时间与 project.json.source.importedAt 必须是同一个值。
   const importedAt = Date.now();
@@ -395,8 +399,8 @@ export async function importTenderHandoff(deps: TenderHandoffImportDeps): Promis
    * 退回 `tender.id`（雷达列表里的商机 id 与它是同一个值）。
    */
   const targetTenderId = asString(handoff.promptContext.targetTenderId) ?? asString(handoff.promptContext.tender.id) ?? '';
-  const accountId = typeof deps.accountId === 'string' && deps.accountId.trim() ? deps.accountId.trim() : undefined;
-  const snapshot = deps.snapshot;
+  const accountId = typeof identity.accountId === 'string' && identity.accountId.trim() ? identity.accountId.trim() : undefined;
+  const snapshot = identity.snapshot;
   const project: ProjectFile = {
     ...newProject({
       id: `bid-${Date.now()}`,

@@ -20,7 +20,7 @@ import type {
   ContractStartReviewResult,
 } from '../../shared/contract-review/runtime-types.js';
 import type { DocumentStructure } from '@sparkii/connectors';
-import type { ProjectAccountView } from '../../shared/bid-project/project-ownership.js';
+import type { ProjectAccountView, ProjectOwnershipKind } from '../../shared/bid-project/project-ownership.js';
 import type { ProjectSourceSnapshot } from '../../shared/bid-project/project-store.js';
 
 export interface ProviderEntryInfo {
@@ -508,11 +508,20 @@ export interface ProjectClaimBatchResult {
   failed: ProjectClaimFailedInfo[];
 }
 
+export interface ProjectOwnershipView {
+  state: 'confirmed' | 'unconfirmed' | 'local';
+  /** 不透明账号作用域（不含 userId 原文）。 */
+  scopeId?: string;
+  /** sessionId → 归属分类（由主进程按当前账号计算）。 */
+  ownership: Record<string, ProjectOwnershipKind>;
+}
+
 export interface ProjectClaimPrecheckResult {
   ok: boolean;
   code?: 'IDENTITY_UNCONFIRMED' | 'CLAIM_FAILED';
   message?: string;
   conflicts: ProjectClaimConflictInfo[];
+  failed?: ProjectClaimFailedInfo[];
 }
 
 /**
@@ -828,8 +837,21 @@ export interface SparkiiApi {
     /** F4 的「新建一份」：显式新建第二份，跳过“已导入就复用”的判重（旧的不删）。 */
     force?: boolean;
   }): Promise<BidImportCommandResult>;
-  /** P1-6：当前账号身份（渲染层只拿 {state, accountKey, email}，用于项目归属/缓存键/认领入口）。 */
+  /** P1-6：当前账号身份（渲染层只拿 {state, scopeId, email}，scopeId 为不透明值）。 */
   projectAccount(): Promise<ProjectAccountView>;
+  /** P1-6：主进程按当前账号返回 sessionId → 归属分类（manual/current/unclaimed/foreign）。 */
+  projectOwnership(): Promise<ProjectOwnershipView>;
+  /** P1-6：旧交接单统一由主进程提交（accountId/snapshot 由主进程裁定）。 */
+  projectImportFromHandoff(input: { sessionId: string }): Promise<{
+    ok: boolean;
+    projectId?: string;
+    name?: string;
+    savedCount?: number;
+    residue?: string[];
+    code?: 'IDENTITY_UNCONFIRMED' | 'NO_HANDOFF' | 'INVALID_ARGS' | 'PROJECT_COMMIT_FAILED';
+    message?: string;
+    retryable?: boolean;
+  }>;
   /** P1-6：认领前冲突预检（只读）。 */
   projectClaimPrecheck(input: {
     items?: Array<{ sessionId: string; projectId?: string }>;

@@ -16,13 +16,16 @@ import {
   LEGACY_PROJECT_LIST_CACHE_KEY,
   PROJECT_LIST_CACHE_KEY_PREFIX,
   clearProjectListCache,
+  dropLegacyProjectListCache,
   planProjectListPaint,
   projectListCacheKey,
   readProjectListCache,
+  seedProjectListPaint,
   writeProjectListCache,
   type ProjectListCache,
 } from '../shared/bid-project/project-list-cache.js';
 import { buildImportedFallbackView } from '../agents/tender-radar/surface/imported-fallback.js';
+import { createProjectTitleResolver } from '../electron/main/chat-session-titles.js';
 import {
   claimProjects,
   claimedProjectContent,
@@ -128,6 +131,47 @@ describe('P1-6 §8.1 ProjectSource accountId/snapshot normalization', () => {
     expect(normalizeSourceSnapshot({ title: 123, fetchedAt: 'x' })).toBeUndefined();
   });
 
+  it('sourceTag round-trips accountId and snapshot through the main-process resolver cache', async () => {
+    const source = {
+      kind: 'tender-radar', targetTenderId: 'T-1', importedAt: 1700000000000, accountId: 'user-A',
+      snapshot: { title: '平台标题', buyer: '采购人', deadline: '2026-12-31T09:00:00+08:00', contentVersion: 3, fetchedAt: 5 },
+    };
+    const resolver = createProjectTitleResolver({
+      readProjectFile: async () => ({ ok: true, content: JSON.stringify({ id: 'bid-1', name: '项目', status: 'setup', source }) }),
+      projectMtime: async () => 1,
+    });
+    const hit = await resolver.findLatestBySource([{ id: 's1', workspacePath: 'C:/w/s1' }], () => true);
+    expect(hit?.source).toEqual(source);
+  });
+
+  it('dropLegacyProjectListCache removes old v1 and legacy userId-keyed v2 entries but keeps opaque scopes', () => {
+    const backing = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => { backing.set(key, value); },
+      removeItem: (key: string) => { backing.delete(key); },
+      key: (index: number) => [...backing.keys()][index] ?? null,
+      get length() { return backing.size; },
+    };
+    backing.set(LEGACY_PROJECT_LIST_CACHE_KEY, '{}');
+    backing.set(projectListCacheKey('user-A'), '{}');
+    backing.set(projectListCacheKey('scope_a'), '{}');
+    dropLegacyProjectListCache(storage);
+    expect(backing.has(LEGACY_PROJECT_LIST_CACHE_KEY)).toBe(false);
+    expect(backing.has(projectListCacheKey('user-A'))).toBe(false);
+    expect(backing.has(projectListCacheKey('scope_a'))).toBe(true);
+  });
+
+  it('maps buyer field too and validates malformed accountId on claim', () => {
+    expect(snapshotFromTender({ title: '用 buyer 的商机', buyer: 'buyer 采购人', version: 1 }, 42)).toEqual({
+      title: '用 buyer 的商机', buyer: 'buyer 采购人', contentVersion: 1, fetchedAt: 42,
+    });
+    const malformed = { ...radarProject(undefined, '畸形'), source: { kind: 'tender-radar', targetTenderId: 'T-1', importedAt: 1, accountId: 123 } };
+    expect(parseClaimCandidate(JSON.stringify(malformed))).toMatchObject({ ok: false, code: 'CLAIM_FAILED' });
+    const invalid = { ...radarProject(undefined, '畸形2'), source: { kind: 'tender-radar', targetTenderId: 'T-1', importedAt: 1, accountId: 'bad/id' } };
+    expect(parseClaimCandidate(JSON.stringify(invalid))).toMatchObject({ ok: false, code: 'CLAIM_FAILED' });
+  });
+
   it('reading an old project treats it as local without rewriting project.json', async () => {
     const legacy = { ...baseProject(), source: { kind: 'tender-radar', targetTenderId: 'T-old', importedAt: 1 } };
     const content = JSON.stringify(legacy, null, 2);
@@ -169,9 +213,9 @@ describe('P1-6 §8.1 ProjectSource accountId/snapshot normalization', () => {
 });
 
 describe('P1-6 §8.2 N4 project ownership and account-scoped cache', () => {
-  const accountA = { state: 'confirmed' as const, accountKey: 'user-A' };
-  const accountB = { state: 'confirmed' as const, accountKey: 'user-B' };
-  const localAccount = { state: 'local' as const, accountKey: 'local' };
+  const accountA = { state: 'confirmed' as const, scopeId: 'scope_a' };
+  const accountB = { state: 'confirmed' as const, scopeId: 'scope_b' };
+  const localAccount = { state: 'local' as const, scopeId: 'local' };
 
   it('keeps manual/historical projects visible for every account and excludes them from unclaimed', () => {
     const manual = baseProject({ id: 'm1', name: '手动项目' });
@@ -185,8 +229,8 @@ describe('P1-6 §8.2 N4 project ownership and account-scoped cache', () => {
   });
 
   it('separates current account radar project, local unclaimed, and foreign projects', () => {
-    const a = radarProject('user-A', 'A 的项目', 'a');
-    const b = radarProject('user-B', 'B 的项目', 'b');
+    const a = radarProject('scope_a', 'A 的项目', 'a');
+    const b = radarProject('scope_b', 'B 的项目', 'b');
     const local = radarProject(undefined, '旧本机项目', 'l');
     const partA = partitionProjects([a, b, local], accountA);
     expect(partA.visible.map((p) => p.id)).toEqual(['a']);
@@ -206,8 +250,8 @@ describe('P1-6 §8.2 N4 project ownership and account-scoped cache', () => {
     expect(projectOwnership(baseProject(), unconfirmed)).toBe('foreign');
   });
 
-  it('uses v2:<accountKey> keys, never reads v1, and isolates accounts', () => {
-    expect(projectListCacheKey('user-A')).toBe(`${PROJECT_LIST_CACHE_KEY_PREFIX}user-A`);
+  it('uses opaque scope keys, never reads v1, strips raw userId from values, and isolates accounts', () => {
+    expect(projectListCacheKey('scope_a')).toBe(`${PROJECT_LIST_CACHE_KEY_PREFIX}scope_a`);
     const backing = new Map<string, string>();
     const storage = {
       getItem: (key: string) => backing.get(key) ?? null,
@@ -220,24 +264,34 @@ describe('P1-6 §8.2 N4 project ownership and account-scoped cache', () => {
     const cacheA: ProjectListCache = {
       'C:/w/p1': {
         workspacePath: 'C:/w/p1', sessionId: 's1', name: 'A 项目', stamp: 1, savedAt: 1, checkedAt: 1,
-        updatedAt: 1, project: radarProject('user-A', 'A 项目'), unreadableReason: null, summaryVersion: null, summary: null,
+        updatedAt: 1, project: radarProject('scope_a', 'A 项目'), unreadableReason: null, summaryVersion: null, summary: null,
       },
     };
     const cacheB: ProjectListCache = {
       'C:/w/p2': {
         workspacePath: 'C:/w/p2', sessionId: 's2', name: 'B 项目', stamp: 1, savedAt: 1, checkedAt: 1,
-        updatedAt: 1, project: radarProject('user-B', 'B 项目'), unreadableReason: null, summaryVersion: null, summary: null,
+        updatedAt: 1, project: radarProject('scope_b', 'B 项目'), unreadableReason: null, summaryVersion: null, summary: null,
       },
     };
     // legacy v1 row must be ignored after upgrade
     storage.setItem(LEGACY_PROJECT_LIST_CACHE_KEY, JSON.stringify(cacheA));
-    expect(readProjectListCache(storage, 'user-A')).toEqual({});
+    expect(readProjectListCache(storage, 'scope_a')).toEqual({});
 
-    writeProjectListCache(cacheA, storage, 'user-A');
-    writeProjectListCache(cacheB, storage, 'user-B');
-    expect(Object.keys(readProjectListCache(storage, 'user-A'))).toEqual(['C:/w/p1']);
-    expect(readProjectListCache(storage, 'user-A')['C:/w/p2']).toBeUndefined();
-    expect(readProjectListCache(storage, 'user-B')['C:/w/p1']).toBeUndefined();
+    // even if a caller passes raw userId in a project source, writeProjectListCache strips it
+    const rawLeakCache: ProjectListCache = {
+      'C:/w/raw': { ...cacheA['C:/w/p1']!, workspacePath: 'C:/w/raw', project: radarProject('user-A', 'raw') },
+    };
+    writeProjectListCache(rawLeakCache, storage, 'scope_a');
+    expect(storage.getItem(projectListCacheKey('scope_a')) ?? '').not.toContain('user-A');
+    storage.removeItem(projectListCacheKey('scope_a'));
+
+    writeProjectListCache(cacheA, storage, 'scope_a');
+    writeProjectListCache(cacheB, storage, 'scope_b');
+    expect(Object.keys(readProjectListCache(storage, 'scope_a'))).toEqual(['C:/w/p1']);
+    expect(readProjectListCache(storage, 'scope_a')['C:/w/p2']).toBeUndefined();
+    expect(readProjectListCache(storage, 'scope_b')['C:/w/p1']).toBeUndefined();
+    expect([...backing.keys()].every((key) => !key.includes('user-'))).toBe(true);
+    expect([...backing.values()].every((value) => !value.includes('user-'))).toBe(true);
 
     // another account's rows are not painted even if a cache is tampered with
     const mixed: ProjectListCache = { ...cacheA, ...cacheB };
@@ -250,6 +304,21 @@ describe('P1-6 §8.2 N4 project ownership and account-scoped cache', () => {
       { now: 2, account: accountA },
     );
     expect(paint.rows.map((row) => row.name)).toEqual(['A 项目']);
+
+    // seedProjectListPaint filters foreign cached rows for the account
+    const foreignCache: ProjectListCache = {
+      'C:/w/sanitized': {
+        workspacePath: 'C:/w/sanitized', sessionId: 's1', name: '当前', stamp: 1, savedAt: 1, checkedAt: 1,
+        updatedAt: 1, project: radarProject('scope_a', '当前'), unreadableReason: null, summaryVersion: null, summary: null,
+      },
+      'C:/w/foreign': {
+        workspacePath: 'C:/w/foreign', sessionId: 's2', name: '他号', stamp: 1, savedAt: 1, checkedAt: 1,
+        updatedAt: 1, project: radarProject('scope_b', '他号'), unreadableReason: null, summaryVersion: null, summary: null,
+      },
+    };
+    const seeded = seedProjectListPaint(foreignCache, { account: accountA });
+    expect(seeded.rows.map((row) => row.name)).toEqual(['当前']);
+    expect(seeded.sessions).toEqual({ 'C:/w/sanitized': 's1' });
 
     clearProjectListCache(storage);
     expect([...backing.keys()]).toEqual([]);
@@ -345,6 +414,7 @@ describe('P1-6 §8.4 claim pure decision/write rules', () => {
       writes,
       cleared: () => clears,
       resolveAccount: () => accountA,
+      sessionProfileId: async () => 'bid-writing',
       readProject: async (sessionId) => files[sessionId] !== undefined
         ? { ok: true, content: files[sessionId] }
         : { ok: false, reason: 'missing' },
@@ -372,6 +442,16 @@ describe('P1-6 §8.4 claim pure decision/write rules', () => {
     expect(await claimProjects(host, [{ sessionId: 's1' }])).toMatchObject({ ok: false, code: 'IDENTITY_UNCONFIRMED' });
     expect(readProject).not.toHaveBeenCalled();
     expect(atomicWrite).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-bid-writing session profile ids during precheck and claim', async () => {
+    const files: Record<string, string> = { s1: JSON.stringify(radarProject(undefined, '本机'), null, 2) };
+    const host = fakeHost({ files, sessionProfileId: async () => 'tender-radar' });
+    expect(await precheckProjectClaim(host, [{ sessionId: 's1' }])).toMatchObject({
+      ok: true, conflicts: [], failed: [{ sessionId: 's1', code: 'CLAIM_FAILED' }],
+    });
+    expect(await claimProjects(host, [{ sessionId: 's1' }])).toMatchObject({ ok: false, code: 'CLAIM_FAILED' });
+    expect(host.writes).toHaveLength(0);
   });
 
   it('detects same-tender conflict and writes nothing; only conflict-free items are written in batch', async () => {

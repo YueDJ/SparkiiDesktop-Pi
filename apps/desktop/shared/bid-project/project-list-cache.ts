@@ -22,7 +22,7 @@
 import type { RequirementSummary } from '../../agents/bid-writing/surface/requirement-coverage.js';
 import type { UnreadableProjectRef } from '../../agents/bid-writing/surface/project-list.js';
 import type { ProjectFile } from './project-store.js';
-import { projectOwnership, type ProjectAccountView } from './project-ownership.js';
+import { isOpaqueProjectScope, projectOwnership, type ProjectAccountView } from './project-ownership.js';
 
 /** 旧全局 key（升级时丢弃，可重建）。 */
 export const LEGACY_PROJECT_LIST_CACHE_KEY = 'bw:project-list:cache:v1';
@@ -31,9 +31,9 @@ export const PROJECT_LIST_CACHE_KEY = LEGACY_PROJECT_LIST_CACHE_KEY;
 export const PROJECT_LIST_CACHE_KEY_PREFIX = 'bw:project-list:cache:v2:';
 export const DEFAULT_PROJECT_LIST_CACHE_ACCOUNT = 'local';
 
-/** 账号作用域缓存 key：`bw:project-list:cache:v2:<accountKey>`。 */
-export function projectListCacheKey(accountKey: string): string {
-  const key = String(accountKey ?? '').trim() || DEFAULT_PROJECT_LIST_CACHE_ACCOUNT;
+/** 账号作用域缓存 key：`bw:project-list:cache:v2:<scopeId>`（scopeId 为不透明值，不含 userId）。 */
+export function projectListCacheKey(scopeId: string): string {
+  const key = String(scopeId ?? '').trim() || DEFAULT_PROJECT_LIST_CACHE_ACCOUNT;
   return `${PROJECT_LIST_CACHE_KEY_PREFIX}${encodeURIComponent(key)}`;
 }
 
@@ -160,10 +160,24 @@ export function clearProjectListCache(first?: StorageOrAccount, second?: Storage
   }
 }
 
-/** 升级丢弃：只移除旧全局 v1 key（不动当前账号 v2）。 */
+/** 升级丢弃：移除旧全局 v1 key，以及旧版把 userId 原文写进 key 的非不透明 v2 key。 */
 export function dropLegacyProjectListCache(storage: ProjectListCacheStorage | null = defaultStorage()): void {
   if (!storage) return;
   removeStorageKey(storage, LEGACY_PROJECT_LIST_CACHE_KEY);
+  const scannable = storage as ProjectListCacheStorage & { length?: number; key?: (index: number) => string | null };
+  if (typeof scannable.key === 'function' && typeof scannable.length === 'number') {
+    try {
+      const keys: string[] = [];
+      for (let index = 0; index < scannable.length; index += 1) {
+        const rawKey = scannable.key(index);
+        if (typeof rawKey !== 'string' || !rawKey.startsWith(PROJECT_LIST_CACHE_KEY_PREFIX)) continue;
+        let suffix = rawKey.slice(PROJECT_LIST_CACHE_KEY_PREFIX.length);
+        try { suffix = decodeURIComponent(suffix); } catch { /* keep raw */ }
+        if (!isOpaqueProjectScope(suffix)) keys.push(rawKey);
+      }
+      for (const key of keys) removeStorageKey(storage, key);
+    } catch { /* best-effort cleanup */ }
+  }
 }
 
 /** 账号切换/认领后清掉某一个账号的列表缓存。 */
@@ -246,7 +260,21 @@ export function writeProjectListCache(
     .sort((a, b) => b.savedAt - a.savedAt)
     .slice(0, PROJECT_LIST_CACHE_MAX);
   const next: ProjectListCache = {};
-  for (const entry of entries) next[entry.workspacePath] = entry;
+  for (const entry of entries) {
+    // 防御性脱敏：缓存值里绝不保留平台 userId 原文（除非是 'local' 或等于不透明 scopeId）。
+    if (entry.project?.source) {
+      const source = entry.project.source;
+      const rawId = typeof source.accountId === 'string' ? source.accountId.trim() : '';
+      const keep = rawId === 'local' || (rawId === accountKey && isOpaqueProjectScope(accountKey));
+      if (rawId && !keep) {
+        const nextSource = { ...source };
+        delete nextSource.accountId;
+        next[entry.workspacePath] = { ...entry, project: { ...entry.project, source: nextSource } };
+        continue;
+      }
+    }
+    next[entry.workspacePath] = entry;
+  }
   try {
     storage.setItem(projectListCacheKey(accountKey), JSON.stringify(next));
   } catch {
@@ -365,12 +393,14 @@ export function planProjectListPaint(
  */
 export function seedProjectListPaint(
   cache: ProjectListCache = readProjectListCache(),
+  options: { account?: ProjectAccountView } = {},
 ): ProjectListPaint {
   const rows: ProjectFile[] = [];
   const unreadable: UnreadableProjectRef[] = [];
   const sessions: Record<string, string> = {};
   for (const entry of Object.values(cache)) {
     if (!entry?.workspacePath) continue;
+    if (entry.project && options.account && projectOwnership(entry.project, options.account) === 'foreign') continue;
     sessions[entry.workspacePath] = entry.sessionId;
     if (entry.project) {
       rows.push({ ...entry.project, workspacePath: entry.workspacePath });

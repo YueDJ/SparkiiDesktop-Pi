@@ -120,6 +120,16 @@ export function resolveAccount(snapshot: RadarAccountSnapshot): RadarAccountReso
   return { state: 'local', accountKey: 'local' };
 }
 
+/**
+ * Renderer-visible opaque account scope: derived from accountKey with a domain separator,
+ * never exposing the raw platform userId. Stable across restarts (no extra persistence).
+ */
+export function projectScopeIdForAccount(accountKey: string): string {
+  const key = String(accountKey ?? '').trim();
+  if (!key || key === 'local') return 'local';
+  return `scope_${createHash('sha256').update(`bw-project-scope\0${key}`, 'utf8').digest('hex').slice(0, 24)}`;
+}
+
 export function isConfirmedAccount(
   resolution: RadarAccountResolution,
 ): resolution is RadarAccountConfirmed {

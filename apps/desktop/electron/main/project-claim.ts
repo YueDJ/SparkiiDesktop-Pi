@@ -53,6 +53,7 @@ export interface ProjectClaimPrecheckResult {
   code?: 'IDENTITY_UNCONFIRMED' | 'CLAIM_FAILED';
   message?: string;
   conflicts: ProjectClaimConflict[];
+  failed?: ProjectClaimFailed[];
 }
 
 export interface ProjectClaimExisting {
@@ -63,6 +64,7 @@ export interface ProjectClaimExisting {
 
 export interface ProjectClaimHost {
   resolveAccount(): RadarAccountResolution;
+  sessionProfileId(sessionId: string): Promise<string | undefined>;
   readProject(sessionId: string): Promise<{ ok: true; content: string } | { ok: false; reason?: string }>;
   /** 当前账号已拥有的同 targetTenderId 雷达项目（由主进程走 fenced 扫描/缓存）。 */
   findExisting(accountKey: string, targetTenderIds: string[]): Promise<Map<string, ProjectClaimExisting>>;
@@ -108,6 +110,15 @@ export function parseClaimCandidate(content: string): { ok: true; candidate: Par
   const targetTenderId = typeof source.targetTenderId === 'string' ? source.targetTenderId.trim() : '';
   if (!targetTenderId) {
     return { ok: false, code: 'CLAIM_FAILED', message: '缺少来源商机 id' };
+  }
+  if (Object.prototype.hasOwnProperty.call(source, 'accountId') && source.accountId !== undefined) {
+    if (typeof source.accountId !== 'string') {
+      return { ok: false, code: 'CLAIM_FAILED', message: 'source.accountId 类型非法' };
+    }
+    const trimmedAccountId = source.accountId.trim();
+    if (trimmedAccountId && (/[\u0000-\u001f\u007f/\\]/.test(trimmedAccountId) || trimmedAccountId === '.' || trimmedAccountId === '..')) {
+      return { ok: false, code: 'CLAIM_FAILED', message: 'source.accountId 非法' };
+    }
   }
   const owner = effectiveAccountId({ accountId: typeof source.accountId === 'string' ? source.accountId : undefined });
   if (owner !== 'local') {
@@ -166,17 +177,28 @@ export async function precheckProjectClaim(
   }
   const accountKey = account.accountKey;
   const items = normalizeItems(rawItems);
-  if (items.length === 0) return { ok: true, conflicts: [] };
+  if (items.length === 0) return { ok: true, conflicts: [], failed: [] };
   const conflicts: ProjectClaimConflict[] = [];
+  const failed: ProjectClaimFailed[] = [];
   const parsed: Array<{ item: ProjectClaimRequestItem; candidate: ParsedClaimCandidate }> = [];
   for (const item of items) {
+    if ((await host.sessionProfileId(item.sessionId)) !== 'bid-writing') {
+      failed.push({ sessionId: item.sessionId, ...(item.projectId ? { projectId: item.projectId } : {}), code: 'CLAIM_FAILED', message: '目标会话不是标书写作项目' });
+      continue;
+    }
     const read = await host.readProject(item.sessionId);
-    if (!read.ok) continue;
+    if (!read.ok) {
+      failed.push({ sessionId: item.sessionId, ...(item.projectId ? { projectId: item.projectId } : {}), code: 'CLAIM_FAILED', message: read.reason ?? 'project.json 读不出来' });
+      continue;
+    }
     const result = parseClaimCandidate(read.content);
-    if (!result.ok) continue;
+    if (!result.ok) {
+      failed.push({ sessionId: item.sessionId, ...(item.projectId ? { projectId: item.projectId } : {}), code: result.code, message: result.message });
+      continue;
+    }
     parsed.push({ item, candidate: result.candidate });
   }
-  if (parsed.length === 0) return { ok: true, conflicts: [] };
+  if (parsed.length === 0) return { ok: true, conflicts: [], failed };
   const existing = await host.findExisting(accountKey, parsed.map(({ candidate }) => candidate.targetTenderId));
   for (const { item, candidate } of parsed) {
     const hit = existing.get(candidate.targetTenderId);
@@ -192,7 +214,7 @@ export async function precheckProjectClaim(
       reason: 'same-tender',
     });
   }
-  return { ok: true, conflicts };
+  return { ok: true, conflicts, failed };
 }
 
 export async function claimProjects(
@@ -230,6 +252,10 @@ export async function claimProjects(
 
   const candidates: Array<{ item: ProjectClaimRequestItem; candidate: ParsedClaimCandidate }> = [];
   for (const item of items) {
+    if ((await host.sessionProfileId(item.sessionId)) !== 'bid-writing') {
+      failed.push({ sessionId: item.sessionId, ...(item.projectId ? { projectId: item.projectId } : {}), code: 'CLAIM_FAILED', message: '目标会话不是标书写作项目' });
+      continue;
+    }
     const read = await host.readProject(item.sessionId);
     if (!read.ok) {
       failed.push({ sessionId: item.sessionId, ...(item.projectId ? { projectId: item.projectId } : {}), code: 'CLAIM_FAILED', message: 'project.json 读不出来' });

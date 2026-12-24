@@ -121,6 +121,14 @@ export interface ProjectTitleResolver {
     targetTenderIds: Iterable<string>,
     options?: { accept?: (source: ProjectSourceTag) => boolean },
   ) => Promise<Map<string, ProjectSourceHit>>;
+  /**
+   * 按当前账号归属给每个会话所在工作区分类（只返回 kind 字符串，不把 userId 交给渲染层）。
+   * 复用同一份摘要缓存。
+   */
+  classifyOwnership: (
+    rows: ChatSessionTitleRow[],
+    classify: (source: ProjectSourceTag | undefined) => string,
+  ) => Promise<Record<string, string>>;
   /** Drop every cached summary (tests, or a caller that knows the files moved). */
   clearCache: () => void;
   /** Cached workspace count (diagnostics). */
@@ -333,10 +341,33 @@ export function createProjectTitleResolver(deps: ProjectTitleResolverDeps): Proj
     }, options?.accept);
   };
 
+  const classifyOwnership = async (
+    rows: ChatSessionTitleRow[],
+    classify: (source: ProjectSourceTag | undefined) => string,
+  ): Promise<Record<string, string>> => {
+    const groups = new Map<string, { workspacePath: string; sessionId: string; ids: string[] }>();
+    for (const row of rows) {
+      const workspacePath = String(row.workspacePath ?? '').trim();
+      if (!workspacePath) continue;
+      const key = workspaceKey(workspacePath);
+      const group = groups.get(key);
+      if (group) group.ids.push(row.id);
+      else groups.set(key, { workspacePath, sessionId: row.id, ids: [row.id] });
+    }
+    const out: Record<string, string> = {};
+    await scan([...groups.entries()], async ([key, group]) => {
+      const summary = await load(key, group.workspacePath, group.sessionId);
+      const kind = classify(summary?.source);
+      for (const id of group.ids) out[id] = kind;
+    });
+    return out;
+  };
+
   return {
     apply,
     findLatestBySource,
     findLatestBySourceBatch,
+    classifyOwnership,
     clearCache: () => {
       cache.clear();
       inFlight.clear();

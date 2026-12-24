@@ -52,6 +52,8 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     bidImportLookupBatch: (agentId, targetTenderIds) => invoke('bidImportLookupBatch', agentId, targetTenderIds) as ReturnType<SparkiiApi['bidImportLookupBatch']>,
     bidImportTender: (request) => invoke('bidImportTender', request) as ReturnType<SparkiiApi['bidImportTender']>,
     projectAccount: () => invoke('projectAccount') as ReturnType<SparkiiApi['projectAccount']>,
+    projectOwnership: () => invoke('projectOwnership') as ReturnType<SparkiiApi['projectOwnership']>,
+    projectImportFromHandoff: (input) => invoke('projectImportFromHandoff', input) as ReturnType<SparkiiApi['projectImportFromHandoff']>,
     projectClaimPrecheck: (input) => invoke('projectClaimPrecheck', input) as ReturnType<SparkiiApi['projectClaimPrecheck']>,
     projectClaim: (input) => invoke('projectClaim', input) as ReturnType<SparkiiApi['projectClaim']>,
     agentDataRead: (agentId, path, sessionId) => invoke('agentDataRead', agentId, path, sessionId) as ReturnType<SparkiiApi['agentDataRead']>,

@@ -2799,6 +2799,32 @@ describe('ipc provider handlers', () => {
         existingSessionId: 's-existing', existingProjectId: 'bid-existing', existingProjectName: '已有项目',
       }]);
       expect(await readFile(conflictPath, 'utf8')).toBe(conflictBefore);
+      expect((await stat(conflictPath)).mtimeMs).toBe(conflictMtime);
+
+      // projectAccount returns an opaque scopeId only (never userId raw)
+      const accountView = await handlers.get('sparkii:projectAccount')!(null);
+      expect(accountView).toMatchObject({ state: 'confirmed' });
+      expect(JSON.stringify(accountView)).not.toContain('user-A');
+      expect(JSON.stringify(accountView)).not.toContain('accountKey');
+      expect((accountView as any).scopeId).toMatch(/^scope_[0-9a-f]+$/);
+      // projectOwnership classifies sessions in the main process (no raw userId returned)
+      const ownershipView = await handlers.get('sparkii:projectOwnership')!(null);
+      expect(JSON.stringify(ownershipView)).not.toContain('user-A');
+      expect(ownershipView).toMatchObject({
+        state: 'confirmed',
+        ownership: {
+          's-existing': 'current',
+          's-conflict': 'unclaimed',
+          's-free': 'unclaimed',
+          's-manual': 'manual',
+        },
+      });
+      (h.rt.platform as any).resolveAccount = () => ({ state: 'confirmed', accountKey: 'user-B' });
+      expect(await handlers.get('sparkii:projectOwnership')!(null)).toMatchObject({
+        state: 'confirmed',
+        ownership: { 's-existing': 'foreign', 's-conflict': 'unclaimed', 's-free': 'unclaimed', 's-manual': 'manual' },
+      });
+      (h.rt.platform as any).resolveAccount = () => ({ state: 'confirmed', accountKey: 'user-A' });
 
       // conflict claim writes nothing / does not overwrite or create another project
       const conflictResult = await claim(null, { items: [{ sessionId: 's-conflict', projectId: 'bid-conflict' }] });
@@ -2835,6 +2861,7 @@ describe('ipc provider handlers', () => {
         sessionId: 's-free', projectName: '本机可认领项目',
         snapshot: { title: '标题2' },
       });
+      expect((await handlers.get('sparkii:projectOwnership')!(null)).ownership['s-free']).toBe('current');
 
       // re-importing the same tender after claim reuses/opens the claimed project (no new import)
       const importedAgain = await h.importVia('T-2');
@@ -2887,6 +2914,92 @@ describe('ipc provider handlers', () => {
       expect(await unHandlers.get('sparkii:projectClaim')!(null, { items: [{ sessionId: 's-un' }] }))
         .toMatchObject({ ok: false, code: 'IDENTITY_UNCONFIRMED' });
       expect(await readFile(join(unWs, 'project.json'), 'utf8')).toBe(unProject);
+    });
+
+    it('P1-6: precheck-only (modal open then cancel/Esc) leaves real project.json bytes and mtime untouched', async () => {
+      const h = await harness({ platform: { resolveAccount: () => ({ state: 'confirmed', accountKey: 'user-A' }) } });
+      const ws = join(h.rt.dataDir, 'claim-cancel');
+      await mkdir(ws, { recursive: true });
+      const content = JSON.stringify({
+        id: 'bid-cancel', name: '本机取消项', status: 'setup', updatedAt: 111, progress: { done: 1, total: 2 },
+        source: { kind: 'tender-radar', targetTenderId: 'T-cancel', importedAt: 1 },
+      }, null, 2);
+      const projectPath = join(ws, 'project.json');
+      await writeFile(projectPath, content, 'utf8');
+      h.rows.push({ id: 's-cancel', profileId: 'bid-writing', workspaceKind: 'auto', workspacePath: ws, model: null, thinkingLevel: null, piSessionFile: null, createdAt: 1, updatedAt: 2 });
+      const beforeStat = await stat(projectPath);
+      const handlers = await registeredHandlers();
+      const pre = await handlers.get('sparkii:projectClaimPrecheck')!(null, { items: [{ sessionId: 's-cancel', projectId: 'bid-cancel' }] });
+      expect(pre).toMatchObject({ ok: true, conflicts: [], failed: [] });
+      const afterStat = await stat(projectPath);
+      expect(await readFile(projectPath, 'utf8')).toBe(content);
+      expect(afterStat.mtimeMs).toBe(beforeStat.mtimeMs);
+      expect(h.notifications.filter((entry) => entry.channel === 'sparkii:event:project-changed')).toHaveLength(0);
+      expect(h.audits().some((event: any) => event.action === 'workspace-file.write' || event.action === 'workspace-file.claim')).toBe(false);
+    });
+
+    it('P1-6: legacy handoff import is main-process only across confirmed/local/unconfirmed with zero unconfirmed writes', async () => {
+      const makeHandoffWorkspace = async (h: Awaited<ReturnType<typeof harness>>, name: string, sessionId: string) => {
+        const workspacePath = join(h.rt.dataDir, name);
+        const dir = '.sparkii-attachments/context-11111111-2222-3333-4444-555555555555';
+        await mkdir(join(workspacePath, dir), { recursive: true });
+        await writeFile(join(workspacePath, dir, 'handoff.json'), JSON.stringify({
+          sparkiiHandoff: 1,
+          createdAt: 1700000000000,
+          promptContext: {
+            targetTenderId: 'handoff-tender-1',
+            tender: {
+              id: 'handoff-tender-1', title: '旧交接单商机', buyer: '旧交接采购人',
+              deadline: '2026-12-31T09:00:00+08:00', version: 2,
+            },
+          },
+          files: [],
+        }), 'utf8');
+        h.rows.push({
+          id: sessionId, profileId: 'bid-writing', workspaceKind: 'auto', workspacePath,
+          model: null, thinkingLevel: null, piSessionFile: null, createdAt: 1, updatedAt: 2,
+        });
+        return { workspacePath, dir };
+      };
+
+      // confirmed: main resolves accountId + snapshot from handoff tender
+      const hConfirmed = await harness({ platform: { resolveAccount: () => ({ state: 'confirmed', accountKey: 'user-A' }) } });
+      const confirmedWs = await makeHandoffWorkspace(hConfirmed, 'handoff-confirmed', 's-handoff-c');
+      const confirmedResult = await registeredHandlers().then((handlers) => handlers.get('sparkii:projectImportFromHandoff')!(null, { sessionId: 's-handoff-c' }));
+      expect(confirmedResult).toMatchObject({ ok: true, name: '旧交接单商机', savedCount: 0 });
+      const confirmedProject = JSON.parse(await readFile(join(confirmedWs.workspacePath, 'project.json'), 'utf8'));
+      expect(confirmedProject.source).toMatchObject({
+        kind: 'tender-radar', targetTenderId: 'handoff-tender-1', accountId: 'user-A',
+        snapshot: {
+          title: '旧交接单商机', buyer: '旧交接采购人', deadline: '2026-12-31T09:00:00+08:00', contentVersion: 2,
+          fetchedAt: expect.any(Number),
+        },
+      });
+      expect(existsSync(join(confirmedWs.workspacePath, confirmedWs.dir))).toBe(false);
+
+      // local (logged out): writes accountId 'local'
+      const hLocal = await harness({ platform: { resolveAccount: () => ({ state: 'local', accountKey: 'local' }) } });
+      const localWs = await makeHandoffWorkspace(hLocal, 'handoff-local', 's-handoff-l');
+      const localResult = await registeredHandlers().then((handlers) => handlers.get('sparkii:projectImportFromHandoff')!(null, { sessionId: 's-handoff-l' }));
+      expect(localResult).toMatchObject({ ok: true, name: '旧交接单商机' });
+      const localProject = JSON.parse(await readFile(join(localWs.workspacePath, 'project.json'), 'utf8'));
+      expect(localProject.source.accountId).toBe('local');
+
+      // unconfirmed: IDENTITY_UNCONFIRMED, zero writes, handoff untouched
+      const hUnconfirmed = await harness({ platform: { resolveAccount: () => ({ state: 'unconfirmed' }) } });
+      const unWs = await makeHandoffWorkspace(hUnconfirmed, 'handoff-unconfirmed', 's-handoff-u');
+      const unRead = vi.fn();
+      const unWrite = vi.fn();
+      hUnconfirmed.rt.audit.append = vi.fn(async (event: unknown) => {
+        if ((event as { action?: string }).action === 'workspace-file.read') unRead();
+        if ((event as { action?: string }).action === 'workspace-file.write') unWrite();
+        return event;
+      }) as never;
+      const unResult = await registeredHandlers().then((handlers) => handlers.get('sparkii:projectImportFromHandoff')!(null, { sessionId: 's-handoff-u' }));
+      expect(unResult).toMatchObject({ ok: false, code: 'IDENTITY_UNCONFIRMED', retryable: true });
+      expect(existsSync(join(unWs.workspacePath, 'project.json'))).toBe(false);
+      expect(existsSync(join(unWs.workspacePath, unWs.dir, 'handoff.json'))).toBe(true);
+      expect(unWrite).not.toHaveBeenCalled();
     });
   });
 
