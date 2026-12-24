@@ -106,14 +106,14 @@
 | `apps/desktop/test/approval-settlement.test.ts`（新增） | 统一 `validateApproval(input)` 四 kind | Task 5 新建四 kind 完整矩阵、allowedScopes 参数化、隐私/负向/parent/expectedPayloadHash/缺 audit 类型错误；纯函数不调用 audit.append；覆盖四个调用点夹具。 |
 | `packages/approval/test/gate.test.ts`、`packages/approval/test/proposal.test.ts` | 新增 Gate CAS/隐私终止态/`cancelPending`/`AUDIT_FAILED`/timeoutMs | Task 1 补 `proposal.presentation` 复制；Task 4 补 gate 用例，保留旧断言。 |
 | `apps/desktop/test/action-normalizer.test.ts` | 描述符合并/external 统一 connector.invoke/平台描述符/pathList/fixedResources/memory/noop/authorizeTarget/path 剥离 | Task 2 更新/新增全部断言；Task 13 追加 `safePresentationLine` 路径/凭据负向用例（可直接放 `packages/agent-host/test/write-tool-presentation.test.ts`，同步在 `action-normalizer.test.ts` 校验 descriptor）。 |
-| `apps/desktop/test/profile-policy.test.ts` | `CAPABILITY_KINDS` 派生、memory capability、已知工具语义、6 份 approval.yaml | Task 3 更新；Task 13 读取 6 份 approval.yaml 断言键集仅两项、空 `requireApproval`、bid-writing 注释无旧口径。 |
+| `apps/desktop/test/profile-policy.test.ts` | `CAPABILITY_KINDS` 派生、memory capability、已知工具语义、6 份 approval.yaml；`:61-65` 重名外部工具抛 `/duplicate/` | Task 2 恢复 `externalToolDescriptors` trim/空名/与 DEFAULT 大小写不敏感去重抛 `invalid or duplicate external tool descriptor`（保留 `:61-65` 断言）；Task 3 更新能力/已知工具；Task 13 读取 6 份 approval.yaml 断言键集仅两项、空 `requireApproval`、bid-writing 注释无旧口径。 |
 | `packages/agent-host/test/pi-runtime-tools.test.ts` | 非 read propose/read connectorRead 断言失效 | Task 7 先补 `requestAction` 版测试，Task 18 重写为只接收 `requestAction`、所有工具（含 report.export/personal/tender/knowledge/document）走 requestAction、不调 handler、不接收 propose/connectorRead；`isError`/images/错误形状。 |
 | `packages/agent-host/test/connector-read.test.ts`、`pi-runtime-transport.test.ts`、`pi-sdk-runtime.test.ts`、`pi-runtime-supervisor.test.ts` | 移除 connectorRead/propose 绑定后断言失效 | Task 1 更新 `ProposalDecision.proposalId?` 类型断言；Task 7 更新为 requestAction envelope/条件统一灰度；Task 18 删除旧 propose/connectorRead 绑定断言，`pi-sdk-runtime.test.ts:237-238` 改为 `requestAction:`/`runtimeActionEnvelope`。 |
 | `packages/agent-host/test/tool-registry.test.ts`、`coding-tools.test.ts`、`workspace-tools.test.ts` | `RegistryContext` 去掉 propose/connectorRead；外部工具走 requestAction | Task 7 夹具改 `requestAction` 并新增 `unifiedTools` 路由断言；Task 18 彻底移除 propose/connectorRead；保留本地路径/拒绝用例与未知工具抛错。 |
-| `apps/desktop/test/runtime-action-router.test.ts`、`approval-p0-acceptance.test.ts`、`audit-p1-acceptance.test.ts` | `declaredToolsOf`/execute context/validateApproval 返回形状/ApprovalResolution deny/`PRIVACY_REDACTED`/execute 第 4 参 | Task 7 更新 router；Task 8/10 新增断言；Task 20 保持 P0/P1 既有断言不改并全绿（兼容模式 `declaredToolsOf?`、`context?`、裸 action 返回、旧 deny mock `{approved:false,status:'denied',proposalId:'...'}`）。 |
+| `apps/desktop/test/runtime-action-router.test.ts`、`approval-p0-acceptance.test.ts`、`audit-p1-acceptance.test.ts` | `declaredToolsOf`/execute context/validateApproval 返回形状/ApprovalResolution deny/`PRIVACY_REDACTED`/execute 第 4 参；`:460-468` 执行器抛错必须仍返回 failed/`ACTION_EXECUTION_FAILED` + 最后一条 `action.failed` | Task 7 更新 router（保留 `options.execute` try/catch，TDD 新增 `execute throw maps to ACTION_EXECUTION_FAILED with action.failed`）；Task 8/10 新增断言；Task 20 保持 P0/P1 既有断言不改并全绿（兼容模式 `declaredToolsOf?`、`context?`、裸 action 返回、旧 deny mock `{approved:false,status:'denied',proposalId:'...'}`）。 |
 | `apps/desktop/test/ipc.test.ts` | `decideApproval`/`requestExportReport`/contract export/memory 分支/old report 直写/P2 meta/owner/presentation/PRIVACY_REDACTED/admission 替换 | Task 9 更新 report.export/decideApproval/requestExportReport/ContractExportService 用例；Task 16 更新 memory 分支；Task 18 更新旧直写迁移断言；Task 20 增 P0b-A1/A6/A7/A11/A12 验收用例。 |
 | `apps/desktop/test/contract-export-approval.test.ts`、`contract-export-ipc.test.ts` | ContractExportService 上下文/共享 executor/状态端口/错误映射/release | Task 6/9 更新夹具注入 `connectorExecutor`/`state`；Task 13 补 propose 失败三态/伪造 token/binding stale/error-store 上界/revoke 重试/P2 CAS/P1 approved/错误码映射；`contract-export-ipc` 等待完整 executor。 |
-| `apps/desktop/test/workflow-broker.test.ts`、`workflow-document-read.test.ts`、`workflow-knowledge.test.ts` | workflow tool step 经 routeAction；broker 剩余业务确认；settle/cancel 分支 | Task 4 更新 broker settle/cancel/owner 断言；Task 17/Task 19 更新 `runTool` 路由与 workflow 夹具，保留 `workflow.approval`/`workflowRuntimeTools` 断言。 |
+| `apps/desktop/test/workflow-broker.test.ts`、`workflow-document-read.test.ts`、`workflow-knowledge.test.ts` | workflow tool step 经 routeAction；broker 剩余业务确认；settle/cancel 分支；`:317-360` `onProposalInvalidated` 隐私失效必须立即 settle；`:1420-1454` `gateHarness` 无 `rt.audit`/`gate.cancelSession/cancelTask`；`:1039` 旧 `runTool(report.export)` 8 参；`workflow-document-read:10-60`/`workflow-knowledge:51-117` 旧 `runTool` 8 参直调 | Task 4 恢复 `rt.gate.onProposalInvalidated` 订阅，`rt.audit?.containsValue` 为空时兼容、`gate.cancelPending/cancelSession/cancelTask` 使用 `typeof === 'function'` 兜底，新增 onProposalInvalidated 测试；Task 17 更新 `runTool` 签名与夹具（保留 `onReady/beforeRelease/logger`，经由 `WorkflowRunHooks.routeAction` 显式传入），把 `workflow-document-read/knowledge` 改为注入 routeAction mock 或改走真实 `actionRouter` 子集测试，不再调用旧 8 参直执；Task 19 删除旧 onProposal 接线并保留 `workflow.approval`/`workflowRuntimeTools` 断言。 |
 | `apps/desktop/test/memory-tools.test.ts`、`memory-round7-regression.test.ts`、`memory-r8-regression.test.ts`、`memory-audit-regression.test.ts` | `handleMemoryToolAction` 去 propose；hitIds/digest；审计 scope plugin；非 win32 gateway | Task 16 更新为 descriptor/policy/router/gateway harness，保留 R8 owner/admission/开关/agent scope 回归；Task 18 删除旧 `handleMemoryToolAction` 导出/测试。 |
 | `apps/desktop/test/memory-fence-canonical.test.ts` | `authorizeRead` alias 保留；router 夹具兼容 | Task 2 保留 `authorizeRead` 别名；Task 7 保持兼容缺省或补 `declaredToolsOf`；不改安全断言。 |
 | `apps/desktop/test/document-access.test.ts`、`workspace-path-parity.test.ts` | P0 过渡 `HIGH_RISK_DENIED/SCOPE_DENIED` 改为 `verifyDocumentReadTargets` | Task 6 改写为 `verifyDocumentReadTargets` 断言（硬拒绝、高危需 `approvedHighRisk:true`、canonical/identity/parent 复核）；parity 改用新函数/`authorizeRead`。 |
@@ -122,6 +122,7 @@
 | `apps/desktop/test/tool-annotations-contract.test.ts` | `definitions()` ctx 换 requestAction、描述符 capability 变化 | Task 18 将 ctx 的 propose/connectorRead 换 requestAction；保留 annotations 方向一致与工具列表不变断言。 |
 | `apps/desktop/test/approval-inbox.test.tsx`、`approval-present.test.ts`、`approval-trust.test.tsx` | 新 proposal 字段/connector 无 trust-dir/session-tool/P2 pending | Task 13/14 新增 session-tool 按钮、connector/plugin 不显示信任目录、高危无 session/trust、P2 pending 展示/P1 approved 不入 pending/P2 拒绝只移除 P2/parent 字段不影响 `isPendingProposal`/两次点击 arm。 |
 | `apps/desktop/test/app-workflow.test.tsx`、`preload-api.test.ts`、`packages/connectors/test/report.test.ts` | `requestExportReport` 返回类型/错误展示；reportConnector 退役 | Task 9 更新 preload/api mock 与 App 错误分支；Task 6 将 `report.test.ts` 改用 `renderReportOutput`；Task 18 加 handler 退役断言与 architecture scan。 |
+| `apps/desktop/test/approval-p0b-business-export.test.ts` / `tender-radar-approval-p0b.test.ts` / `document-read-unified.test.ts` | 源码/行为断言不可满足（Task 8 memory 数组逗号空格、Task 9 safeSummary/presentation 源码断言、Task 12 ipc `resourceScope` 断言、Task 14 probe 全 true 导致 trusted 判定失败、Task 11/12 `tenderRadarTools` 导出不存在） | Task 8 源码断言改正则同时允许空格；Task 9 改正则匹配 `delete (safeSummary as ...).path` 与 `const presentation = {...}`；Task 12 不再扫 ipc，改为 `externalToolDescriptors`/`action.resources[0].scope==='plugin'` 行为断言；Task 14 probe 按前缀判断 `isSameOrDescendant`；Task 11/12 测试改用真实 `TENDER_RADAR_TOOL_DECLARATIONS`。 |
 | `apps/desktop/test/approval-p0-acceptance.test.ts`、`audit-p1-acceptance.test.ts`、`approval-p2-acceptance.test.tsx` | P0/P1/P2 基线不能回退 | 全阶段保持既有断言不改（兼容已保证）；P0b 新断言放独立 P0b 文件。 |
 
 ---
@@ -160,9 +161,8 @@
   export type CapabilityKind = 'fs.read' | 'fs.write' | 'process.exec' | 'net.connect' | 'connector.invoke' | 'task.delegate' | 'memory.read' | 'memory.write';
   export const CAPABILITY_KINDS: readonly CapabilityKind[] = ['fs.read','fs.write','process.exec','net.connect','connector.invoke','task.delegate','memory.read','memory.write'];
   export interface RuntimeActionHints { supportsImages?: boolean; imageLimits?: { maxWidth?: number; maxHeight?: number; maxBytes?: number; jpegQuality?: number } }
+  // MainAdmissionToken 品牌类型定义在 connector-contract.ts；toMainAdmissionToken/toTaskAdmissionToken 桥定义在 Task 6 的 apps/desktop/electron/main/security/connector-action-executor.ts（Main-only，不放进 approval 包，避免循环依赖）
   export type MainAdmissionToken = { readonly [mainAdmissionTokenBrand]: true };
-  export function toMainAdmissionToken(token: { sessionId: string; generation: number }): MainAdmissionToken;
-  export function toTaskAdmissionToken(token: MainAdmissionToken): { readonly sessionId: string; readonly generation: number };
   export type ConnectorExportErrorCode = 'EXPORT_PATH_CANCELED' | 'TARGET_DENIED' | 'EXPORT_HIGH_RISK_DENIED' | 'EXPORT_OVERWRITE_CANCELLED' | 'BACKUP_FAILED' | 'ATOMIC_WRITE_FAILED' | 'APPROVAL_INVALIDATED' | 'IO_FAILED' | 'HIGH_RISK_UNAPPROVED' | 'AUTHORIZATION_INVALID' | 'PAYLOAD_CHANGED' | 'TARGET_CHANGED' | 'TASK_REVOKED' | 'AUDIT_FAILED';
   export type ConnectorBindErrorKind = 'pending-denied' | 'pending-expired' | 'pending-cancelled' | 'post-approval-cancel' | 'validation-failed' | 'task-revoked' | 'technical-failure' | 'audit-failed';
   export interface ConnectorExportResult { ok: true; path: string; backupPath?: string; canonicalProposalId: string } | { ok: false; error: { code: ConnectorExportErrorCode; message: string; ruleId: string }; kind: ConnectorBindErrorKind; audited: boolean; canonicalProposalId?: string };
@@ -565,9 +565,15 @@ const grant = {
 } as any;
 const probe = {
   inspect: async (target: string) => ({ displayPath: target, canonicalPath: target, identity: `id:${target}`, nearestExistingAncestor: target, isDirectory: false, isReparsePoint: false, exists: false }),
-  isSameOrDescendant: async () => true,
+  isSameOrDescendant: async (root: string, target: string) => target === root || target.startsWith(`${root}/`),
   isSameObject: async () => false,
 } as any;
+const memoryCallbacks = {
+  resolveMemoryForgetTargets: () => [],
+  redactMemoryPreview: (text: string) => text,
+  containsValue: () => false,
+  recordPreviewDrop: () => {},
+};
 
 describe('P0b action normalizer descriptors and memory privacy', () => {
   it('report.export strips model path from payload and payloadHash and marks sessionMemoryExcluded', async () => {
@@ -582,7 +588,7 @@ describe('P0b action normalizer descriptors and memory privacy', () => {
     const tender = declareExternalTool({ name: 'tender.status', description: 'x', params: { type: 'object', properties: { targetTenderId: { type: 'string' } } }, sideEffect: 'write', resourceArgs: ['targetTenderId'], approval: { summary: '更新招标状态', details: ['预计成本 ¥2'] } } as any, async () => ({ ok: true }));
     const personal = declareExternalTool({ name: 'personal.notes.save', description: 'x', params: { type: 'object', properties: { targetTenderId: { type: 'string' } } }, sideEffect: 'write', local: true, resourceArgs: ['targetTenderId'] } as any, async () => ({ ok: true }));
     const descriptors = mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS, externalToolDescriptors([tender.declaration, personal.declaration]));
-    const normalizer = createActionNormalizer({ descriptors, protectedRoots: [], probe });
+    const normalizer = createActionNormalizer({ descriptors, protectedRoots: [], probe, ...memoryCallbacks });
     const a = await normalizer.normalize({ requestId: 'r1', toolName: 'tender.status', args: { targetTenderId: 'T-42' } }, grant);
     expect(a.resources).toEqual([{ kind: 'connector-target', value: 'connector-target:T-42', scope: 'external' }]);
     expect(a.presentation).toEqual({ summary: '更新招标状态', details: ['预计成本 ¥2'] });
@@ -598,7 +604,7 @@ describe('P0b action normalizer descriptors and memory privacy', () => {
   });
 
   it('document.read accepts exactly one document and rejects multi/missing', async () => {
-    const normalizer = createActionNormalizer({ descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS), protectedRoots: [], probe, trustedDirs: () => [] });
+    const normalizer = createActionNormalizer({ descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS), protectedRoots: [], probe, trustedDirs: () => [], ...memoryCallbacks });
     await expect(normalizer.normalize({ requestId: 'r1', toolName: 'document.read', args: { documents: ['a.pdf', 'b.pdf'] } }, grant)).rejects.toMatchObject({ code: 'INVALID_TARGET' });
     await expect(normalizer.normalize({ requestId: 'r2', toolName: 'document.read', args: { documents: [] } }, grant)).rejects.toMatchObject({ code: 'INVALID_TARGET' });
   });
@@ -743,6 +749,9 @@ export const PLATFORM_MEMORY_DESCRIPTORS: NormalizedToolDescriptor[] = [
   { toolName: 'memory_forget', capability: 'memory.write', approvalClass: 'human_required', risk: 'high-risk', bindMemoryForgetHits: true, fixedResources: [{ kind: 'memory', value: 'memory', scope: 'external' }], reason: '删除平台记忆' },
 ];
 
+// DEFAULT_TOOL_DESCRIPTORS 中 report.export 项必须带 sessionMemoryExcluded: true（永久禁会话记忆）：
+// { toolName: 'report.export', capability: 'connector.invoke', approvalClass: 'human_required', risk: 'write', deferredTarget: 'save-dialog', sessionMemoryExcluded: true, externalEffect: 'connector', reason: '导出报告文件' }
+
 export function mergeToolDescriptors(...groups: NormalizedToolDescriptor[][]): NormalizedToolDescriptor[] {
   const seen = new Set<string>();
   const out: NormalizedToolDescriptor[] = [];
@@ -758,17 +767,25 @@ export function mergeToolDescriptors(...groups: NormalizedToolDescriptor[][]): N
 }
 
 export function externalToolDescriptors(definitions: readonly ExternalToolDefinition[]): NormalizedToolDescriptor[] {
-  return definitions.map((definition) => ({
-    toolName: definition.name.trim(),
-    capability: 'connector.invoke',
-    approvalClass: definition.sideEffect === 'read' ? 'auto' : 'human_required',
-    risk: definition.sideEffect,
-    resourceArgs: definition.resourceArgs,
-    externalEffect: 'connector',
-    resourceScope: definition.local ? 'plugin' : 'external',
-    ...(definition.approval ? { presentation: { summary: definition.approval.summary, details: definition.approval.details } } : {}),
-    reason: '外部服务工具',
-  }));
+  const names = new Set(DEFAULT_TOOL_DESCRIPTORS.map((descriptor) => descriptor.toolName.toLowerCase()));
+  return definitions.map((definition) => {
+    const name = definition.name.trim();
+    if (!name || names.has(name.toLowerCase())) {
+      throw new Error(`invalid or duplicate external tool descriptor: ${definition.name}`);
+    }
+    names.add(name.toLowerCase());
+    return {
+      toolName: name,
+      capability: 'connector.invoke',
+      approvalClass: definition.sideEffect === 'read' ? 'auto' : 'human_required',
+      risk: definition.sideEffect,
+      resourceArgs: definition.resourceArgs,
+      externalEffect: 'connector',
+      resourceScope: definition.local ? 'plugin' : 'external',
+      ...(definition.approval ? { presentation: { summary: definition.approval.summary, details: definition.approval.details } } : {}),
+      reason: '外部服务工具',
+    };
+  });
 }
 
 function compact(text: string): string {
@@ -810,7 +827,7 @@ export function createActionNormalizer(options: ActionNormalizerOptions): Action
       let args = request.args ?? {};
       let payload: unknown = args;
       const resources: ResourceRef[] = [];
-      const presentation = descriptor.presentation ? { ...descriptor.presentation, ...(descriptor.presentation.details ? { details: [...descriptor.presentation.details] } : {}) } : undefined;
+      let presentation = descriptor.presentation ? { ...descriptor.presentation, ...(descriptor.presentation.details ? { details: [...descriptor.presentation.details] } : {}) } : undefined;
       let noopReason: SecurityAction['noopReason'];
       let approvalClass = descriptor.approvalClass;
       let riskOverride: SecurityRisk | undefined;
@@ -879,10 +896,11 @@ export function createActionNormalizer(options: ActionNormalizerOptions): Action
             throw new ActionNormalizationError('PRIVACY_REDACTED', 'memory preview all redacted', 'privacy.redacted');
           }
           payload = Object.freeze({ query, hitIds: hits.map((hit) => hit.id), hitDigest });
-          if (presentation) {
-            presentation.summary = `删除 ${hits.length} 条记忆`;
-            presentation.previewLines = previewLines.slice(0, 5);
-          }
+          presentation = {
+            summary: `删除 ${hits.length} 条记忆`,
+            ...(presentation?.details ? { details: presentation.details } : {}),
+            previewLines: previewLines.slice(0, 5),
+          };
         }
       }
       let hardDenyRule: string | undefined;
@@ -935,21 +953,33 @@ export function createActionNormalizer(options: ActionNormalizerOptions): Action
 ```
 
 ```ts
-// apps/desktop/electron/main/security/approval-preview.ts（追加）
-import { readFile } from 'node:fs/promises';
+// apps/desktop/electron/main/security/approval-preview.ts（追加；流式读取避免大文件整读）
+import { createReadStream } from 'node:fs';
 import type { ResourceRef } from '@sparkii/approval';
 
 export async function buildOldFileSummaryLines(canonicalPath: string, classified: ResourceRef): Promise<string[]> {
-  const MAX_BYTES = 64 * 1024;
+  const MAX_PREVIEW_BYTES = 64 * 1024;
   try {
     const info = await lstat(canonicalPath);
     if (!info.isFile()) return [];
-    const raw = await readFile(canonicalPath);
-    const hash = createHash('sha256').update(raw).digest('hex');
-    const lines = [`已存在文件：${raw.length} bytes，sha256: ${hash}`];
+    const hash = createHash('sha256');
+    let size = 0;
+    let previewBytes = 0;
+    const chunks: Buffer[] = [];
+    for await (const chunk of createReadStream(canonicalPath)) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+      size += buffer.length;
+      hash.update(buffer);
+      if (previewBytes < MAX_PREVIEW_BYTES) {
+        const slice = buffer.subarray(0, MAX_PREVIEW_BYTES - previewBytes);
+        chunks.push(slice);
+        previewBytes += slice.length;
+      }
+    }
+    const lines = [`已存在文件：${size} bytes，sha256: ${hash.digest('hex')}`];
     if (classified.highRiskReason === 'credentials') return lines;
     lines.push('--- 旧文件前 20 行 ---');
-    lines.push(...raw.subarray(0, MAX_BYTES).toString('utf8').split(/\r?\n/).slice(0, 20));
+    lines.push(...Buffer.concat(chunks).toString('utf8').split(/\r?\n/).slice(0, 20));
     return lines;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN';
@@ -1369,9 +1399,50 @@ it('broker resolves PRIVACY_REDACTED before ownerActive and never shows UI', asy
   expect(send).not.toHaveBeenCalled();
 });
 
+it('onProposalInvalidated 隐私失效立即 settle pending resolver', async () => {
+  const send = vi.fn();
+  let listener: ((p: any) => void) | undefined;
+  const gate = {
+    submit: vi.fn(async (req: any) => ({ id: 'p1', ...req, status: 'pending', createdAt: Date.now() })),
+    expire: vi.fn(),
+    get: vi.fn(),
+    onProposalInvalidated: (cb: (p: any) => void) => { listener = cb; return () => {}; },
+  };
+  const rt: any = { gate, audit: { containsValue: () => false }, subject: { userId: 'u1' }, profileOf: () => ({ profile: { security: { approval: { timeoutMs: 60_000 } } } }) };
+  const { createBroker } = await import('../electron/main/workflow.js');
+  const broker = createBroker(rt, () => ({ webContents: { send } }));
+  const pending = broker.request({ requestId: 'r1' } as any, { sessionId: 's1', profileId: 'p1' });
+  await new Promise((r) => setTimeout(r, 0));
+  listener!({ id: 'p1', status: 'approved', privacyRedacted: true });
+  await expect(pending).resolves.toEqual({ approved: false, proposalId: 'p1', status: 'denied' });
+});
+
 it('settle preserves explicit AUDIT_FAILED code over ownerActive and keeps proposalId on cancelTask/cancelSession', async () => {
-  // rt.security.taskLifecycle.owner 返回 undefined 模拟 owner inactive；decision.code='AUDIT_FAILED' 原样保留
-  // cancelTask/cancelSession 循环 resolve 均带 proposalId:id 与 TASK_REVOKED/task-grant.revoked
+  const send = vi.fn();
+  const proposals = new Map<string, any>();
+  const gate = {
+    submit: vi.fn(async (req: any) => { const p = { id: 'p1', ...req, status: 'pending', createdAt: Date.now() }; proposals.set(p.id, p); return p; }),
+    expire: vi.fn(async (id: string) => proposals.get(id)),
+    get: vi.fn((id: string) => proposals.get(id)),
+    cancelTask: vi.fn(async () => []),
+    cancelSession: vi.fn(async () => []),
+  };
+  const rt: any = { gate, audit: { containsValue: () => false }, subject: { userId: 'u1' }, profileOf: () => ({ profile: { security: { approval: { timeoutMs: 60_000 } } } }) };
+  const { createBroker } = await import('../electron/main/workflow.js');
+  const broker = createBroker(rt, () => ({ webContents: { send } }));
+  const pending = broker.request({ requestId: 'r1' } as any, { sessionId: 's1', profileId: 'p1', taskId: 't1', proposalTaskId: 't1' });
+  await new Promise((r) => setTimeout(r, 0));
+  rt.security = { taskLifecycle: { owner: () => undefined } };
+  broker.decide('p1', { approved: false, status: 'denied', cancelReason: 'owner-inactive', code: 'AUDIT_FAILED', ruleId: 'audit.failed' });
+  await expect(pending).resolves.toMatchObject({ approved: false, proposalId: 'p1', code: 'AUDIT_FAILED', ruleId: 'audit.failed', cancelReason: 'owner-inactive' });
+  const pending2 = broker.request({ requestId: 'r2' } as any, { sessionId: 's1', profileId: 'p1', taskId: 't1', proposalTaskId: 't1' });
+  await new Promise((r) => setTimeout(r, 0));
+  await broker.cancelTask('t1', 'cancelled');
+  await expect(pending2).resolves.toMatchObject({ approved: false, proposalId: 'p1', status: 'denied', cancelReason: 'task-revoked', code: 'TASK_REVOKED', ruleId: 'task-grant.revoked' });
+  const pending3 = broker.request({ requestId: 'r3' } as any, { sessionId: 's1', profileId: 'p1' });
+  await new Promise((r) => setTimeout(r, 0));
+  await broker.cancelSession('s1', 'cancelled');
+  await expect(pending3).resolves.toMatchObject({ proposalId: 'p1', status: 'denied', cancelReason: 'task-revoked' });
 });
 ```
 
@@ -1496,8 +1567,9 @@ async cancelPending(id: string, reason: string): Promise<Proposal | undefined> {
         actor: 'system', action: 'proposal.cancelled', resource: p.toolName,
         payloadSummary: reason, decision: 'denied', sessionId: p.sessionId,
       });
-    } catch (error) {
-      throw new GateError('AUDIT_FAILED', error instanceof Error ? error.message : String(error));
+    } catch {
+      // spec R6-B5/N14：cancelPending 审计失败时保持 pending 不写 map，返回 undefined；不抛错
+      return undefined;
     }
   }
   this.proposals.set(id, out);
@@ -1541,7 +1613,29 @@ export function createBroker(rt: Runtime, getWindow: () => BrowserWindow | null)
     entry.resolve({ ...decision, proposalId: id });
     resolvers.delete(id);
   };
-  // ownerActive 保留现有 bindingActive + lifecycle.owner(taskId/admission) 逻辑
+  const bindingActive = (assertBinding?: () => void): boolean => {
+    if (!assertBinding) return true;
+    try { assertBinding(); return true; } catch { return false; }
+  };
+  const ownerActive = (meta: BrokerMeta, assertBinding?: () => void): boolean => {
+    if (!bindingActive(assertBinding)) return false;
+    const lifecycle = rt.security?.taskLifecycle;
+    if (lifecycle && typeof lifecycle.owner === 'function') {
+      const owner = lifecycle.owner(meta.sessionId);
+      if (!owner) return false;
+      if (meta.taskId && owner.taskId !== meta.taskId) return false;
+      if (meta.admission && owner.admission !== meta.admission) return false;
+      return true;
+    }
+    if (meta.taskId && rt.security?.taskLifecycle.active(meta.sessionId)?.taskId !== meta.taskId) return false;
+    if (meta.admission && rt.security?.taskLifecycle.currentAdmission?.(meta.sessionId) !== meta.admission) return false;
+    return true;
+  };
+  if (typeof rt.gate.onProposalInvalidated === 'function') {
+    rt.gate.onProposalInvalidated((proposal) => {
+      settle(proposal.id, { approved: false, status: 'denied' });
+    });
+  }
   return {
     async request(req: ProposalSubmission, meta: BrokerMeta, assertBinding?: () => void): Promise<ProposalDecision> {
       assertBinding?.();
@@ -1560,11 +1654,12 @@ export function createBroker(rt: Runtime, getWindow: () => BrowserWindow | null)
         return { approved: false, status: 'denied', cancelReason: 'owner-inactive', code: 'TASK_REVOKED', ruleId: 'task-grant.revoked' };
       }
       const p = await rt.gate.submit(req, { profileId: meta.profileId, sessionId: meta.sessionId, actor: rt.subject?.userId ?? 'agent', taskId: meta.proposalTaskId ?? meta.taskId });
-      if (p.privacyRedacted || rt.audit.containsValue(p)) {
+      const auditCheck = typeof rt.audit?.containsValue === 'function' ? rt.audit.containsValue(p) : false;
+      if (p.privacyRedacted || auditCheck) {
         return { approved: false, proposalId: p.id, status: 'denied', code: 'PRIVACY_REDACTED', ruleId: 'privacy.redacted', cancelReason: 'privacy-redacted' };
       }
       if (!ownerActive(meta, assertBinding)) {
-        try { await rt.gate.cancelPending(p.id, 'owner-inactive'); } catch { /* broker resolves denied without throwing */ }
+        try { if (typeof rt.gate.cancelPending === 'function') await rt.gate.cancelPending(p.id, 'owner-inactive'); } catch { /* broker resolves denied without throwing */ }
         return { approved: false, proposalId: p.id, status: 'denied', cancelReason: 'owner-inactive', code: 'TASK_REVOKED', ruleId: 'task-grant.revoked' };
       }
       getWindow()?.webContents.send('sparkii:event:approval', p);
@@ -1580,9 +1675,9 @@ export function createBroker(rt: Runtime, getWindow: () => BrowserWindow | null)
         resolvers.set(p.id, { resolve, timer, meta, assertBinding });
       });
     },
-    // route 保持 3 处业务确认；cancelTask/cancelSession 循环：
+    // route 保持 3 处业务确认；cancelTask/cancelSession 循环（兼容旧 gateHarness 无 cancelSession/cancelTask 方法）：
     async cancelSession(sessionId: string, reason: string): Promise<void> {
-      const cancelled = await rt.gate.cancelSession(sessionId, reason);
+      const cancelled = typeof rt.gate.cancelSession === 'function' ? await rt.gate.cancelSession(sessionId, reason) : [];
       for (const proposal of cancelled) getWindow()?.webContents.send('sparkii:event:approval', proposal);
       for (const [id, entry] of [...resolvers.entries()]) {
         if (entry.meta.sessionId !== sessionId) continue;
@@ -1592,7 +1687,7 @@ export function createBroker(rt: Runtime, getWindow: () => BrowserWindow | null)
       }
     },
     async cancelTask(taskId: string, reason: string): Promise<void> {
-      const cancelled = await rt.gate.cancelTask(taskId, reason);
+      const cancelled = typeof rt.gate.cancelTask === 'function' ? await rt.gate.cancelTask(taskId, reason) : [];
       for (const proposal of cancelled) getWindow()?.webContents.send('sparkii:event:approval', proposal);
       for (const [id, entry] of [...resolvers.entries()]) {
         if (entry.meta.taskId !== taskId) continue;
@@ -1716,6 +1811,19 @@ describe('P0b unified validateApproval', () => {
     expect(validateApproval({ kind: 'business-initial', proposal: p1, action: action({ id: 'p1', capability: 'fs.write' }), expectedRisk: 'write', expectedPayloadHash: hash, decision: { approvalScope: 'once' }, allowedScopes: ['once'], audit })).toMatchObject({ ok: false, code: 'APPROVAL_INVALIDATED' });
   });
 
+  it('secondary rejects stale/privacy-redacted parent proposal and tampered parentAction identity', () => {
+    const parentP = proposal({ id: 'p1', requestId: 'a0' });
+    const parentA = action();
+    const boundHash = hashPayload({ ...payload, path: 'C:/ws/out.docx' });
+    const p2 = proposal({ id: 'p2', requestId: 'r2', parentActionId: 'a0', parentProposalId: 'p1', payload: { ...payload, path: 'C:/ws/out.docx' }, payloadHash: boundHash });
+    const boundA = action({ payload: { ...payload, path: 'C:/ws/out.docx' }, payloadHash: boundHash, resources: [...action().resources, { kind: 'path', value: 'C:/ws/out.docx', scope: 'workspace' }] });
+    const base = { kind: 'engine-secondary' as const, proposal: p2, action: boundA, parentAction: parentA, expectedRisk: 'write' as const, expectedPayloadHash: boundHash, audit };
+    expect(validateApproval({ ...base, parentProposal: { ...parentP, status: 'failed' } })).toMatchObject({ ok: false, code: 'APPROVAL_INVALIDATED' });
+    expect(validateApproval({ ...base, parentProposal: { ...parentP, privacyRedacted: true } })).toMatchObject({ ok: false, code: 'APPROVAL_INVALIDATED' });
+    expect(validateApproval({ ...base, parentProposal: parentP, audit: { containsValue: (v: unknown) => v === parentP || v === p2 ? v === parentP : false } })).toMatchObject({ ok: false, code: 'APPROVAL_INVALIDATED' });
+    expect(validateApproval({ ...base, parentProposal: parentP, parentAction: { ...parentA, sessionId: 'other-session' } })).toMatchObject({ ok: false, code: 'APPROVAL_INVALIDATED' });
+  });
+
   it('engine-secondary and business-secondary require parent objects, new requestId and expectedPayloadHash', () => {
     const parentP = proposal({ id: 'p1', requestId: 'a0' });
     const parentA = action();
@@ -1756,7 +1864,23 @@ Expected: FAIL（`approval-settlement.ts`/`action-audit.ts` 不存在）。
 
 ```ts
 // apps/desktop/electron/main/security/approval-settlement.ts
-import { hashPayload, type Proposal, type SecurityAction, type SecurityRisk } from '@sparkii/approval';
+// 仅 import type 自 @sparkii/approval（不运行时依赖 approval/router/Electron）；本地 hash 实现与 proposal.ts canonicalJson 同口径
+import { createHash } from 'node:crypto';
+import type { Proposal, SecurityAction, SecurityRisk } from '@sparkii/approval';
+
+function canonicalApprovalJson(value: unknown): string {
+  const sort = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(sort);
+    if (v && typeof v === 'object') {
+      return Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).map(([k, val]) => [k, sort(val)]));
+    }
+    return v;
+  };
+  return JSON.stringify(sort(value));
+}
+function hashApprovalPayload(value: unknown): string {
+  return createHash('sha256').update(canonicalApprovalJson(value)).digest('hex');
+}
 
 export type ApprovalValidationKind = 'engine-initial' | 'business-initial' | 'engine-secondary' | 'business-secondary';
 export interface ApprovalScopeDecision { approvalScope?: 'once' | 'task' | 'session' | 'trust-dir'; }
@@ -1778,7 +1902,7 @@ export function validateApproval(input: ValidateApprovalInput): ValidateApproval
   const { kind, proposal, action, expectedRisk, expectedPayloadHash, audit } = input;
   if (!expectedPayloadHash || !input.audit || typeof audit.containsValue !== 'function') return invalidated('missing approval audit/expectedPayloadHash');
   if (proposal.status !== 'approved' || proposal.privacyRedacted || audit.containsValue(proposal)) return invalidated('proposal is not executable');
-  if (proposal.payloadHash !== expectedPayloadHash || hashPayload(proposal.payload) !== expectedPayloadHash) return invalid('PAYLOAD_CHANGED', 'approval.payload-changed', 'approved payload changed');
+  if (proposal.payloadHash !== expectedPayloadHash || hashApprovalPayload(proposal.payload) !== expectedPayloadHash) return invalid('PAYLOAD_CHANGED', 'approval.payload-changed', 'approved payload changed');
   if (proposal.risk !== expectedRisk || action.risk !== expectedRisk) return invalidated('risk mismatch');
   if (action.payloadHash !== expectedPayloadHash) return invalid('PAYLOAD_CHANGED', 'approval.payload-changed', 'action payload changed');
   if (proposal.toolName !== action.toolName || proposal.sessionId !== action.sessionId
@@ -1808,6 +1932,7 @@ export function validateApproval(input: ValidateApprovalInput): ValidateApproval
   }
   const parent = input.parentProposal;
   if (!parent) return invalidated('parentProposal is required');
+  if (parent.status !== 'approved' || parent.privacyRedacted || audit.containsValue(parent)) return invalidated('parent proposal is not executable');
   if (proposal.requestId !== action.id && proposal.requestId === parent.requestId) return invalidated('requestId must be fresh');
   if (proposal.parentProposalId !== parent.id) return invalidated('parentProposalId mismatch');
   if (proposal.toolName !== parent.toolName || proposal.sessionId !== parent.sessionId
@@ -1816,6 +1941,12 @@ export function validateApproval(input: ValidateApprovalInput): ValidateApproval
     const parentAction = input.parentAction;
     if (!parentAction) return invalidated('parentAction is required');
     if (proposal.parentActionId !== parentAction.id || action.id !== parentAction.id
+      || parent.requestId !== parentAction.id || parentAction.payloadHash !== parent.payloadHash
+      || parentAction.risk !== parent.risk || parentAction.toolName !== parent.toolName
+      || parentAction.sessionId !== parent.sessionId || parentAction.profileId !== parent.profileId
+      || parentAction.taskId !== parent.taskId || parentAction.toolName !== action.toolName
+      || parentAction.sessionId !== action.sessionId || parentAction.profileId !== action.profileId
+      || parentAction.taskId !== action.taskId
       || proposal.requestId === parentAction.id || proposal.executionMode !== 'caller'
       || proposal.auditMode !== 'engine-action') return invalidated('engine-secondary chain mismatch');
     return { ok: true };
@@ -2054,11 +2185,11 @@ export async function verifyDocumentReadTargets(paths: string[], grant: TaskGran
 ```ts
 // apps/desktop/test/connector-action-executor.test.ts
 import { describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hashPayload, type Proposal, type SecurityAction } from '@sparkii/approval';
-import { toMainAdmissionToken, toTaskAdmissionToken, buildBusinessAction, mapConnectorExportOutcome, createConnectorActionExecutor } from '../electron/main/security/connector-action-executor.js';
+import { toMainAdmissionToken, toTaskAdmissionToken, buildBusinessAction, mapConnectorExportOutcome, createConnectorActionExecutor, requestSecondaryExportConfirmation } from '../electron/main/security/connector-action-executor.js';
 import { createExportBindSavePath } from '../electron/main/security/export-bind.js';
 
 const token = { sessionId: 's1', generation: 1 } as const;
@@ -2092,20 +2223,35 @@ describe('P0b connector action executor', () => {
       engineProvenance: vi.fn(async () => {}),
     };
     const P1 = { id: 'p1', requestId: 'a0', profileId: 'p1', sessionId: 's1', taskId: 't1', toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出《T》', payload: { title: 'T', format: 'docx' }, payloadHash: hashPayload({ title: 'T', format: 'docx' }), risk: 'write', executionMode: 'caller', auditMode: 'engine-action', status: 'approved', createdAt: 1 } as Proposal;
-    let current = P1;
+    const proposals = new Map<string, Proposal>([['p1', P1]]);
     const state = {
-      assertExecutable: (p: Proposal) => current === p && p.status === 'approved',
-      completeExecution: vi.fn(async (p: Proposal) => ({ ...p, status: 'executed' as const })),
-      failExecution: vi.fn(async (p: Proposal) => ({ ...p, status: 'failed' as const })),
+      assertExecutable: (p: Proposal) => proposals.get(p.id) === p && p.status === 'approved',
+      completeExecution: vi.fn(async (p: Proposal) => { proposals.set(p.id, { ...p, status: 'executed' as const }); return proposals.get(p.id)!; }),
+      failExecution: vi.fn(async (p: Proposal) => { proposals.set(p.id, { ...p, status: 'failed' as const }); return proposals.get(p.id)!; }),
     };
     const gate = {
-      get: () => current,
-      isApprovedExecutable: (p: Proposal) => current === p && p.status === 'approved',
-      updateApprovedPayload: (p: Proposal, payload: any) => { current = { ...p, payload, payloadHash: hashPayload(payload) }; return current; },
+      get: (id: string) => proposals.get(id),
+      isApprovedExecutable: (p: Proposal) => proposals.get(p.id) === p && p.status === 'approved' && !p.privacyRedacted,
+      updateApprovedPayload: (p: Proposal, payload: any) => {
+        if (proposals.get(p.id) !== p || p.status !== 'approved') return undefined;
+        const next = { ...p, payload, payloadHash: hashPayload(payload) };
+        proposals.set(p.id, next);
+        return next;
+      },
     };
     const normalizer = { authorizeTarget: async (target: string) => ({ kind: 'path' as const, value: target, scope: 'workspace' as const }) };
+    const broker = { request: vi.fn(async (req: any) => {
+      const P2 = {
+        id: 'p2', requestId: req.requestId, profileId: P1.profileId, sessionId: P1.sessionId, taskId: P1.taskId,
+        toolName: req.toolName, targetSystem: req.targetSystem, summary: req.summary, preview: req.preview,
+        payload: req.payload, payloadHash: hashPayload(req.payload), risk: req.risk, executionMode: 'caller',
+        auditMode: 'engine-action', status: 'approved', createdAt: Date.now(), parentProposalId: P1.id, parentActionId: P1.requestId,
+      } as Proposal;
+      proposals.set(P2.id, P2);
+      return { approved: true, status: 'approved', proposalId: 'p2' };
+    }) };
     const executor = createConnectorActionExecutor({
-      broker: { request: vi.fn(async () => ({ approved: true, status: 'approved', proposalId: 'p2' })) },
+      broker,
       gate, audit, isCurrentAdmission: () => true,
       pathProbe: { inspect: async () => ({ displayPath: out, canonicalPath: out, identity: 'id', nearestExistingAncestor: out, isDirectory: false, isReparsePoint: false, exists: true }) } as any,
       authorizeTarget: async (t: string) => ({ kind: 'path' as const, value: t, scope: 'workspace' as const }),
@@ -2117,12 +2263,13 @@ describe('P0b connector action executor', () => {
       knowledge: { runSearch: async () => ({ ok: true }), fetchDocument: async () => ({ ok: true }) },
     });
     const action: SecurityAction = { id: 'a0', subjectId: 'u1', taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'p1', toolName: 'report.export', capability: 'connector.invoke', approvalClass: 'human_required', resources: [{ kind: 'connector', value: 'report.export', scope: 'external' }], payload: { title: 'T', format: 'docx' }, payloadHash: P1.payloadHash, risk: 'write', reason: '导出报告', externalEffect: 'connector' };
-    const bindSavePath = createExportBindSavePath({ auditMode: 'engine-action', resolvePath: async () => out, authorizeTarget: normalizer.authorizeTarget as any, pathProbe: { inspect: async () => ({ exists: true, isDirectory: false }) } as any, buildOldFileSummaryLines: async () => ['已存在文件：9 bytes，sha256: x'], broker: { request: vi.fn(async () => ({ approved: true, status: 'approved', proposalId: 'p2' })) }, gate: gate as any, audit, isCurrentAdmission: () => true });
+    const bindSavePath = createExportBindSavePath({ auditMode: 'engine-action', resolvePath: async () => out, authorizeTarget: normalizer.authorizeTarget as any, pathProbe: { inspect: async () => ({ exists: true, isDirectory: false }) } as any, buildOldFileSummaryLines: async () => ['已存在文件：9 bytes，sha256: x'], broker: broker as any, gate: gate as any, audit, isCurrentAdmission: () => true });
     const result = await executor.executeApprovedExport({ proposal: P1, action, grant: { taskId: 't1', sessionId: 's1', profileId: 'p1', agentId: 'a1', actorId: 'u1', workspaceRoot: dir, scratchRoot: join(dir, 'scratch'), expiresAt: Date.now() + 60000 } as any, admission: toMainAdmissionToken(token), auditMode: 'engine-action', audit, state: state as any, assertOwner: () => {}, bindSavePath: bindSavePath as any });
     expect(result.ok).toBe(true);
     expect(readFileSync(out).length).toBeGreaterThan(0);
-    const backupDir = join(dir, 'workspace-backups');
-    expect(() => readFileSync(out)).not.toThrow();
+    expect(result.ok && result.backupPath && existsSync(result.backupPath)).toBe(true);
+    if (result.ok && result.backupPath) expect(readFileSync(result.backupPath, 'utf8')).toBe('OLD-BYTES');
+    expect(events.some((e) => e.type === 'action.denied' || e.type === 'action.failed')).toBe(false);
     // input 目标拒绝
     const denied = await createExportBindSavePath({ auditMode: 'engine-action', resolvePath: async () => 'C:/ws/input/a.txt', authorizeTarget: async () => ({ kind: 'path', value: 'C:/ws/input/a.txt', scope: 'input' }), pathProbe: { inspect: async () => ({ exists: true, isDirectory: false }) } as any, buildOldFileSummaryLines: async () => [], broker: { request: vi.fn() } as any, gate: gate as any, audit, isCurrentAdmission: () => true })({ action, proposal: P1, grant: { taskId: 't1', sessionId: 's1' } as any, audit, state: state as any, assertOwner: () => {}, admission: toMainAdmissionToken(token) } as any);
     expect(denied).toMatchObject({ ok: false, error: { code: 'TARGET_DENIED', ruleId: 'workspace.input-readonly' }, audited: true });
@@ -2132,6 +2279,109 @@ describe('P0b connector action executor', () => {
     const r = mapConnectorExportOutcome({ ok: false, error: { code: 'APPROVAL_INVALIDATED', message: 'x', ruleId: 'approval.invalidated' }, kind: 'validation-failed', audited: true });
     expect(r).toEqual({ failure: { decision: 'denied', code: 'APPROVAL_INVALIDATED', message: 'x', ruleId: 'approval.invalidated', audited: true } });
     expect(mapConnectorExportOutcome({ ok: false, error: { code: 'AUDIT_FAILED', message: 'x', ruleId: 'audit.failed' }, kind: 'audit-failed', audited: false })).toEqual({ failure: { decision: 'failed', code: 'AUDIT_FAILED', message: 'x', ruleId: 'audit.failed', audited: false } });
+    expect(mapConnectorExportOutcome({ ok: false, error: { code: 'TARGET_CHANGED', message: 'x', ruleId: 'report.export.target-changed' }, kind: 'technical-failure', audited: true })).toEqual({ failure: { decision: 'failed', code: 'TARGET_CHANGED', message: 'x', ruleId: 'report.export.target-changed', audited: true } });
+  });
+
+  it('report.export cancels on save dialog cancel without write', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'p0b-cancel-'));
+    const events: string[] = [];
+    const audit = { containsValue: () => false, engineAction: async (e: any) => { events.push(e.type); }, businessProvenance: async () => {}, engineProvenance: async () => {} };
+    const P1 = { id: 'p1', requestId: 'a0', profileId: 'p1', sessionId: 's1', taskId: 't1', toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出', payload: { title: 'T', format: 'docx' }, payloadHash: hashPayload({ title: 'T', format: 'docx' }), risk: 'write', executionMode: 'caller', auditMode: 'engine-action', status: 'approved', createdAt: 1 } as Proposal;
+    const action = { id: 'a0', subjectId: 'u1', taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'p1', toolName: 'report.export', capability: 'connector.invoke', approvalClass: 'human_required', resources: [{ kind: 'connector', value: 'report.export', scope: 'external' }], payload: P1.payload, payloadHash: P1.payloadHash, risk: 'write', reason: '导出', externalEffect: 'connector' } as SecurityAction;
+    const bind = createExportBindSavePath({ auditMode: 'engine-action', resolvePath: async () => undefined, authorizeTarget: async () => ({ kind: 'path', value: 'C:/ws/out.docx', scope: 'workspace' }), pathProbe: { inspect: async () => ({ exists: false, isDirectory: false }) } as any, buildOldFileSummaryLines: async () => [], broker: { request: vi.fn() } as any, gate: { get: vi.fn(), isApprovedExecutable: vi.fn(), updateApprovedPayload: vi.fn() } as any, audit, isCurrentAdmission: () => true });
+    const res = await bind({ action, proposal: P1, grant: { taskId: 't1', sessionId: 's1', profileId: 'p1', actorId: 'u1' } as any, admission: toMainAdmissionToken(token), audit, state: {} as any, assertOwner: () => {} });
+    expect(res).toMatchObject({ ok: false, error: { code: 'EXPORT_PATH_CANCELED', ruleId: 'report.export.path-canceled' }, kind: 'post-approval-cancel', audited: true });
+    expect(events).toEqual(['action.denied']);
+  });
+
+  it('report.export reject input scope target', async () => {
+    const events: string[] = [];
+    const audit = { containsValue: () => false, engineAction: async (e: any) => { events.push(e.type); }, businessProvenance: async () => {}, engineProvenance: async () => {} };
+    const P1 = { id: 'p1', requestId: 'a0', profileId: 'p1', sessionId: 's1', taskId: 't1', toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出', payload: { title: 'T', format: 'docx' }, payloadHash: hashPayload({ title: 'T', format: 'docx' }), risk: 'write', executionMode: 'caller', auditMode: 'engine-action', status: 'approved', createdAt: 1 } as Proposal;
+    const action = { id: 'a0', subjectId: 'u1', taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'p1', toolName: 'report.export', capability: 'connector.invoke', approvalClass: 'human_required', resources: [{ kind: 'connector', value: 'report.export', scope: 'external' }], payload: P1.payload, payloadHash: P1.payloadHash, risk: 'write', reason: '导出', externalEffect: 'connector' } as SecurityAction;
+    const bind = createExportBindSavePath({ auditMode: 'engine-action', resolvePath: async () => 'C:/ws/input/a.docx', authorizeTarget: async () => ({ kind: 'path', value: 'C:/ws/input/a.docx', scope: 'input' }), pathProbe: { inspect: async () => ({ exists: true, isDirectory: false }) } as any, buildOldFileSummaryLines: async () => [], broker: { request: vi.fn() } as any, gate: { get: vi.fn(), isApprovedExecutable: vi.fn(), updateApprovedPayload: vi.fn() } as any, audit, isCurrentAdmission: () => true });
+    const res = await bind({ action, proposal: P1, grant: { taskId: 't1', sessionId: 's1', profileId: 'p1', actorId: 'u1' } as any, admission: toMainAdmissionToken(token), audit, state: {} as any, assertOwner: () => {} });
+    expect(res).toMatchObject({ ok: false, error: { code: 'TARGET_DENIED', ruleId: 'workspace.input-readonly' }, kind: 'validation-failed', audited: true });
+    expect(events).toEqual(['action.denied']);
+  });
+
+  it('report.export high-risk save path requires second confirm and denies before write; P2 submission carries preview {kind:text,lines}; helper/bind audit ports use single event objects', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'p0b-high-'));
+    const out = join(dir, 'C:/Windows/System32/a.docx'.replace(/[:/]/g, '_'));
+    writeFileSync(out, 'ORIGINAL');
+    const events: any[] = [];
+    const audit = { containsValue: () => false, engineAction: vi.fn(async (e: any) => { events.push(e); }), businessProvenance: vi.fn(async () => {}), engineProvenance: vi.fn(async () => {}) };
+    const P1 = { id: 'p1', requestId: 'a0', profileId: 'p1', sessionId: 's1', taskId: 't1', toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出', payload: { title: 'T', format: 'docx' }, payloadHash: hashPayload({ title: 'T', format: 'docx' }), risk: 'write', executionMode: 'caller', auditMode: 'engine-action', status: 'approved', createdAt: 1 } as Proposal;
+    const action = { id: 'a0', subjectId: 'u1', taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'p1', toolName: 'report.export', capability: 'connector.invoke', approvalClass: 'human_required', resources: [{ kind: 'connector', value: 'report.export', scope: 'external' }], payload: P1.payload, payloadHash: P1.payloadHash, risk: 'write', reason: '导出', externalEffect: 'connector' } as SecurityAction;
+    let captured: any;
+    const bind = createExportBindSavePath({ auditMode: 'engine-action', resolvePath: async () => out, authorizeTarget: async (t) => ({ kind: 'path', value: t, scope: 'high-risk', highRiskReason: 'system' }), pathProbe: { inspect: async () => ({ exists: true, isDirectory: false }) } as any, buildOldFileSummaryLines: async () => ['已存在文件：8 bytes'], broker: { request: vi.fn(async (req: any) => { captured = req; return { approved: false, status: 'denied', proposalId: 'p2', cancelReason: 'user-denied' }; }) }, gate: { get: vi.fn(), isApprovedExecutable: vi.fn(() => true), updateApprovedPayload: vi.fn() } as any, audit, isCurrentAdmission: () => true });
+    const res = await bind({ action, proposal: P1, grant: { taskId: 't1', sessionId: 's1', profileId: 'p1', actorId: 'u1' } as any, admission: toMainAdmissionToken(token), audit, state: {} as any, assertOwner: () => {} });
+    expect(res).toMatchObject({ ok: false, error: { code: 'EXPORT_HIGH_RISK_DENIED' }, kind: 'post-approval-cancel', audited: true });
+    expect(captured.preview.kind).toBe('text');
+    expect(captured.preview.lines.join('|')).toContain(out);
+    expect(captured.preview.lines.join('|')).toContain('已存在文件');
+    expect(captured.preview.lines.join('|')).toContain('高危目标：需二次确认');
+    expect(readFileSync(out, 'utf8')).toBe('ORIGINAL');
+    expect(events.map((e) => e.type)).toEqual(['action.ask', 'action.denied']);
+    expect(events.every((e) => typeof e === 'object' && !Array.isArray(e))).toBe(true);
+  });
+
+  it('report.export overwrite preview/backup/atomic failure leaves original bytes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'p0b-fail-'));
+    const out = join(dir, 'out.docx');
+    writeFileSync(out, 'ORIGINAL');
+    const blocker = join(dir, 'blocker');
+    writeFileSync(blocker, 'file-not-dir');
+    const audit = { containsValue: () => false, engineAction: vi.fn(async () => {}), businessProvenance: vi.fn(async () => {}), engineProvenance: vi.fn(async () => {}) };
+    const P1 = { id: 'p1', requestId: 'a0', profileId: 'p1', sessionId: 's1', taskId: 't1', toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出', payload: { title: 'T', format: 'docx' }, payloadHash: hashPayload({ title: 'T', format: 'docx' }), risk: 'write', executionMode: 'caller', auditMode: 'engine-action', status: 'approved', createdAt: 1 } as Proposal;
+    const action = { id: 'a0', subjectId: 'u1', taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'p1', toolName: 'report.export', capability: 'connector.invoke', approvalClass: 'human_required', resources: [{ kind: 'connector', value: 'report.export', scope: 'external' }], payload: P1.payload, payloadHash: P1.payloadHash, risk: 'write', reason: '导出', externalEffect: 'connector' } as SecurityAction;
+    const executor = createConnectorActionExecutor({ broker: {} as any, gate: {} as any, audit, isCurrentAdmission: () => true, pathProbe: { inspect: async () => ({ canonicalPath: out, isReparsePoint: false, linkCount: 1, exists: true, isDirectory: false }) } as any, authorizeTarget: async (t: string) => ({ kind: 'path', value: t, scope: 'workspace' }), buildOldFileSummaryLines: async () => ['旧摘要'], dataDir: blocker, capabilityGateway: { issue: () => ({ id: 'lease' }), execute: async (_a: any, _l: any, _g: any, fn: any) => ({ result: await fn() }) } as any, resolveExportPath: async () => out, external: {}, document: {} as any, knowledge: {} as any });
+    const p1Bound = { ...P1, payload: { title: 'T', format: 'docx', path: out }, payloadHash: hashPayload({ title: 'T', format: 'docx', path: out }) };
+    const res = await executor.executeApprovedExport({ proposal: P1, action, grant: { taskId: 't1', sessionId: 's1', profileId: 'p1', agentId: 'a1', actorId: 'u1', workspaceRoot: dir } as any, admission: toMainAdmissionToken(token), auditMode: 'engine-action', audit, state: { assertExecutable: () => true, completeExecution: async () => p1Bound, failExecution: async () => p1Bound } as any, assertOwner: () => {}, bindSavePath: async () => ({ ok: true, canonicalPath: out, approvedAction: { ...action, payload: p1Bound.payload, payloadHash: p1Bound.payloadHash, resources: [...action.resources, { kind: 'path', value: out, scope: 'external' }] }, canonicalProposal: p1Bound, authorization: { approvedHighRisk: false, actionId: action.id, approvedPayloadHash: p1Bound.payloadHash } }) });
+    expect(res).toMatchObject({ ok: false, error: { code: 'BACKUP_FAILED' } });
+    expect(readFileSync(out, 'utf8')).toBe('ORIGINAL');
+  });
+
+  it('rejects stale CAS and target changes before write; rejects high-risk without main authorization; originToken/client/lease replacement fails outer assertOwner', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'p0b-cas-'));
+    const out = join(dir, 'out.docx');
+    writeFileSync(out, 'ORIGINAL');
+    const audit = { containsValue: () => false, engineAction: vi.fn(async () => {}), businessProvenance: vi.fn(async () => {}), engineProvenance: vi.fn(async () => {}) };
+    const P1 = { id: 'p1', requestId: 'a0', profileId: 'p1', sessionId: 's1', taskId: 't1', toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出', payload: { title: 'T', format: 'docx' }, payloadHash: hashPayload({ title: 'T', format: 'docx' }), risk: 'write', executionMode: 'caller', auditMode: 'engine-action', status: 'approved', createdAt: 1 } as Proposal;
+    const action = { id: 'a0', subjectId: 'u1', taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'p1', toolName: 'report.export', capability: 'connector.invoke', approvalClass: 'human_required', resources: [{ kind: 'connector', value: 'report.export', scope: 'external' }], payload: P1.payload, payloadHash: P1.payloadHash, risk: 'write', reason: '导出', externalEffect: 'connector' } as SecurityAction;
+    const mkExec = (over: any = {}) => createConnectorActionExecutor({ broker: {} as any, gate: {} as any, audit, isCurrentAdmission: () => true, pathProbe: { inspect: async () => ({ canonicalPath: out, isReparsePoint: false, linkCount: 1, exists: true, isDirectory: false }) } as any, authorizeTarget: async (t: string) => ({ kind: 'path', value: t, scope: 'workspace' }), buildOldFileSummaryLines: async () => [], dataDir: dir, capabilityGateway: { issue: () => ({ id: 'lease' }), execute: async (_a: any, _l: any, _g: any, fn: any) => ({ result: await fn() }) } as any, resolveExportPath: async () => out, external: {}, document: {} as any, knowledge: {} as any, ...over });
+    const bound = { ok: true as const, canonicalPath: out, approvedAction: action, canonicalProposal: P1, authorization: { approvedHighRisk: false, actionId: action.id, approvedPayloadHash: P1.payloadHash } };
+    const stale = await mkExec({ authorizeTarget: async (t: string) => ({ kind: 'path', value: `${t}.changed`, scope: 'workspace' }) }).executeApprovedExport({ proposal: P1, action, grant: { taskId: 't1', sessionId: 's1', profileId: 'p1', agentId: 'a1', actorId: 'u1', workspaceRoot: dir } as any, admission: toMainAdmissionToken(token), auditMode: 'engine-action', audit, state: { assertExecutable: () => true, completeExecution: async () => P1, failExecution: async () => P1 } as any, assertOwner: () => {}, bindSavePath: async () => bound });
+    expect(stale).toMatchObject({ ok: false, error: { code: 'TARGET_CHANGED' } });
+    const highRiskProposal = { ...P1, risk: 'high-risk' as const };
+    const highRiskAction = { ...action, risk: 'high-risk' as const };
+    const highRisk = await mkExec().executeApprovedExport({ proposal: highRiskProposal, action: highRiskAction, grant: { taskId: 't1', sessionId: 's1', profileId: 'p1', agentId: 'a1', actorId: 'u1', workspaceRoot: dir } as any, admission: toMainAdmissionToken(token), auditMode: 'engine-action', audit, state: { assertExecutable: () => true, completeExecution: async () => P1, failExecution: async () => P1 } as any, assertOwner: () => {}, bindSavePath: async () => ({ ...bound, approvedAction: highRiskAction, canonicalProposal: highRiskProposal, authorization: { approvedHighRisk: false, actionId: action.id, approvedPayloadHash: P1.payloadHash } }) });
+    expect(highRisk).toMatchObject({ ok: false, error: { code: 'HIGH_RISK_UNAPPROVED' } });
+    const revoked = await mkExec().executeApprovedExport({ proposal: P1, action, grant: { taskId: 't1', sessionId: 's1', profileId: 'p1', agentId: 'a1', actorId: 'u1', workspaceRoot: dir } as any, admission: toMainAdmissionToken(token), auditMode: 'engine-action', audit, state: { assertExecutable: () => true, completeExecution: async () => P1, failExecution: async () => P1 } as any, assertOwner: () => { throw new Error('runtime origin owner inactive'); }, bindSavePath: async () => bound });
+    expect(revoked).toMatchObject({ ok: false, error: { code: 'TASK_REVOKED' }, kind: 'task-revoked' });
+    expect(readFileSync(out, 'utf8')).toBe('ORIGINAL');
+  });
+
+  it('helper preflight rejects forged or stale admission before ask and broker submit; P2 CAS failure returns canonicalProposal object; proposalId missing never calls gate.get', async () => {
+    const audit = { containsValue: () => false, engineAction: vi.fn(async () => {}), businessProvenance: vi.fn(async () => {}), engineProvenance: vi.fn(async () => {}) };
+    const broker = { request: vi.fn(async () => ({ approved: true, status: 'approved', proposalId: 'p2' })) };
+    const P1 = { id: 'p1', requestId: 'a0', profileId: 'p1', sessionId: 's1', taskId: 't1', toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出', payload: { title: 'T', format: 'docx' }, payloadHash: hashPayload({ title: 'T', format: 'docx' }), risk: 'write', executionMode: 'caller', auditMode: 'engine-action', status: 'approved', createdAt: 1 } as Proposal;
+    const action = { id: 'a0', subjectId: 'u1', taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'p1', toolName: 'report.export', capability: 'connector.invoke', approvalClass: 'human_required', resources: [{ kind: 'connector', value: 'report.export', scope: 'external' }], payload: P1.payload, payloadHash: P1.payloadHash, risk: 'write', reason: '导出', externalEffect: 'connector' } as SecurityAction;
+    const baseInput = { originalAction: action, originalProposal: P1, grant: { taskId: 't1', sessionId: 's1', profileId: 'p1', actorId: 'u1' } as any, admission: toMainAdmissionToken(token), boundPayload: { ...P1.payload, path: 'C:/ws/out.docx' }, risk: 'write' as const, previewLines: ['C:/ws/out.docx'], ruleId: 'report.export.overwrite-confirm', auditMode: 'engine-action' as const, parentActionId: action.id, assertOwner: () => {} };
+    const getSpy = vi.fn(() => undefined);
+    const stale = await requestSecondaryExportConfirmation({ broker, gate: { get: getSpy, isApprovedExecutable: () => false, updateApprovedPayload: vi.fn() } as any, audit, isCurrentAdmission: () => true }, { ...baseInput, boundCandidateAction: { ...action, payload: baseInput.boundPayload, payloadHash: hashPayload(baseInput.boundPayload), resources: [...action.resources, { kind: 'path', value: 'C:/ws/out.docx', scope: 'external' }] } });
+    expect(stale).toMatchObject({ ok: false, error: { code: 'APPROVAL_INVALIDATED' } });
+    expect(broker.request).not.toHaveBeenCalled();
+    expect(audit.engineAction).not.toHaveBeenCalled();
+    const forged = await requestSecondaryExportConfirmation({ broker, gate: { get: getSpy, isApprovedExecutable: () => true, updateApprovedPayload: vi.fn() } as any, audit, isCurrentAdmission: () => false }, { ...baseInput, boundCandidateAction: { ...action, payload: baseInput.boundPayload, payloadHash: hashPayload(baseInput.boundPayload), resources: [...action.resources, { kind: 'path', value: 'C:/ws/out.docx', scope: 'external' }] } });
+    expect(forged).toMatchObject({ ok: false, error: { code: 'TASK_REVOKED' }, kind: 'task-revoked' });
+    const P2 = { ...P1, id: 'p2', requestId: 'r2', parentActionId: action.id, parentProposalId: P1.id, payload: baseInput.boundPayload, payloadHash: hashPayload(baseInput.boundPayload), status: 'approved' } as Proposal;
+    broker.request.mockResolvedValueOnce({ approved: true, status: 'approved', proposalId: 'p2' });
+    const casFail = await requestSecondaryExportConfirmation({ broker: { request: vi.fn(async () => ({ approved: true, status: 'approved', proposalId: 'p2' })) }, gate: { get: () => P2, isApprovedExecutable: () => true, updateApprovedPayload: () => undefined } as any, audit, isCurrentAdmission: () => true }, { ...baseInput, boundCandidateAction: { ...action, payload: baseInput.boundPayload, payloadHash: hashPayload(baseInput.boundPayload), resources: [...action.resources, { kind: 'path', value: 'C:/ws/out.docx', scope: 'external' }] } });
+    expect(casFail).toMatchObject({ ok: false, error: { code: 'APPROVAL_INVALIDATED' }, canonicalProposal: P2 });
+    const missingId = await requestSecondaryExportConfirmation({ broker: { request: vi.fn(async () => ({ approved: true, status: 'approved' })) }, gate: { get: getSpy, isApprovedExecutable: () => true, updateApprovedPayload: vi.fn() } as any, audit, isCurrentAdmission: () => true }, { ...baseInput, boundCandidateAction: { ...action, payload: baseInput.boundPayload, payloadHash: hashPayload(baseInput.boundPayload), resources: [...action.resources, { kind: 'path', value: 'C:/ws/out.docx', scope: 'external' }] } });
+    expect(missingId).toMatchObject({ ok: false, error: { code: 'APPROVAL_INVALIDATED' } });
+    expect(getSpy).not.toHaveBeenCalled();
   });
 });
 ```
@@ -2273,12 +2523,27 @@ export async function requestSecondaryExportConfirmation(deps: SecondaryExportCo
   if (!deps.isCurrentAdmission(input.originalProposal.sessionId, input.admission)) {
     return fail('TASK_REVOKED', 'task-grant.revoked', 'task-revoked', false);
   }
+  if (!deps.gate.isApprovedExecutable(input.originalProposal) || deps.audit.containsValue(input.originalProposal)) {
+    return fail('APPROVAL_INVALIDATED', 'approval.invalidated', 'validation-failed', false, input.auditMode === 'engine-action' ? undefined : input.originalProposal);
+  }
   const engine = input.auditMode === 'engine-action';
+  const boundPath = input.boundPayload && typeof input.boundPayload === 'object'
+    ? (input.boundPayload as Record<string, unknown>).path : undefined;
+  if (typeof boundPath !== 'string' || !boundPath.trim()) {
+    return fail('APPROVAL_INVALIDATED', 'approval.invalidated', 'validation-failed', false, engine ? undefined : input.originalProposal);
+  }
+  const hasBoundPathResource = Boolean(input.boundCandidateAction?.resources.some(
+    (resource) => resource.kind === 'path' && resource.value === boundPath && resource.scope !== 'input' && resource.scope !== 'critical',
+  ));
   if (engine) {
     if (!input.boundCandidateAction || input.boundCandidateAction.id !== input.originalAction.id
       || input.parentActionId !== input.originalAction.id
       || input.boundCandidateAction.payloadHash !== hashPayload(input.boundPayload)
-      || input.boundCandidateAction.risk !== input.risk) {
+      || input.boundCandidateAction.risk !== input.risk || !hasBoundPathResource
+      || input.boundCandidateAction.toolName !== input.originalAction.toolName
+      || input.boundCandidateAction.sessionId !== input.originalAction.sessionId
+      || input.boundCandidateAction.profileId !== input.originalAction.profileId
+      || input.boundCandidateAction.taskId !== input.originalAction.taskId) {
       return fail('APPROVAL_INVALIDATED', 'approval.invalidated', 'validation-failed', false);
     }
   } else if (input.parentActionId !== undefined) {
@@ -2407,6 +2672,52 @@ export function createConnectorActionExecutor(deps: {
   };
   const executeApprovedExport = async (request: ConnectorExportRequest): Promise<ConnectorExportResult> => {
     const engine = request.auditMode === 'engine-action';
+    const engineTerminal = async (action: SecurityAction, decision: 'denied' | 'failed', code: ConnectorExportErrorCode, ruleId: string, kind: ConnectorBindErrorKind, message = code): Promise<ConnectorExportResult> => {
+      try {
+        await request.audit.engineAction({ type: decision === 'denied' ? 'action.denied' : 'action.failed', action, ruleId, detail: code, decision });
+      } catch {
+        return { ok: false, error: { code: 'AUDIT_FAILED', message: 'audit failed', ruleId: 'audit.failed' }, kind: 'audit-failed', audited: false };
+      }
+      return { ok: false, error: { code, message, ruleId }, kind, audited: true };
+    };
+    const finalizeFailure = async (
+      action: SecurityAction, canonical: Proposal | undefined, code: ConnectorExportErrorCode, ruleId: string,
+      kind: ConnectorBindErrorKind, decision: 'denied' | 'failed', message: string,
+      provenanceType: 'execution.blocked' | 'connector.export.failed',
+    ): Promise<ConnectorExportResult> => {
+      if (engine) return engineTerminal(action, decision, code, ruleId, kind, message);
+      const target = canonical ?? request.proposal;
+      await request.state.failExecution(target, code).catch(() => {});
+      await request.audit.businessProvenance({ type: provenanceType, proposalId: target.id, toolName: target.toolName, sessionId: target.sessionId, detail: code }).catch(() => {});
+      return { ok: false, error: { code, message, ruleId }, kind, audited: false, canonicalProposalId: target.id };
+    };
+    const ownerTerminal = async (action: SecurityAction, canonical: Proposal | undefined): Promise<ConnectorExportResult> =>
+      finalizeFailure(action, canonical, 'TASK_REVOKED', 'task-grant.revoked', 'task-revoked', 'denied', 'task grant revoked', 'execution.blocked');
+    const checkOwner = async (action: SecurityAction, canonical: Proposal | undefined): Promise<ConnectorExportResult | null> => {
+      try { request.assertOwner(); return null; }
+      catch { return ownerTerminal(action, canonical); }
+    };
+    const recheckTarget = async (action: SecurityAction, canonical: Proposal): Promise<ConnectorExportResult | null> => {
+      try {
+        const classified = await deps.authorizeTarget(canonicalPathForRecheck, request.grant);
+        const inspected = await deps.pathProbe.inspect(canonicalPathForRecheck);
+        const hardDenied = classified.scope === 'critical' || classified.scope === 'input'
+          || classified.hardDenyReason !== undefined || classified.trustAnchor === true
+          || !['workspace', 'scratch', 'trusted', 'external', 'high-risk'].includes(classified.scope);
+        if (hardDenied) {
+          const ruleId = classified.scope === 'input' ? 'workspace.input-readonly' : 'report.export.target-denied';
+          return finalizeFailure(action, canonical, 'TARGET_DENIED', ruleId, 'validation-failed', 'denied', 'target denied at execution', 'execution.blocked');
+        }
+        if (classified.value !== canonicalPathForRecheck || inspected.canonicalPath !== canonicalPathForRecheck
+          || inspected.isReparsePoint === true || (inspected.linkCount ?? 1) > 1) {
+          return finalizeFailure(action, canonical, 'TARGET_CHANGED', 'report.export.target-changed', 'technical-failure', 'failed', 'target changed after binding', 'connector.export.failed');
+        }
+        return null;
+      } catch {
+        return finalizeFailure(action, canonical, 'TARGET_DENIED', 'report.export.target-denied', 'validation-failed', 'denied', 'target revalidation failed', 'execution.blocked');
+      }
+    };
+    let canonicalPathForRecheck = '';
     const initial = validateApproval(engine
       ? { kind: 'engine-initial', proposal: request.proposal, action: request.action, expectedRisk: request.proposal.risk, expectedPayloadHash: request.proposal.payloadHash, decision: { approvalScope: 'once' }, allowedScopes: ['once'], audit: { containsValue: request.audit.containsValue } }
       : { kind: 'business-initial', proposal: request.proposal, action: request.action, expectedRisk: request.proposal.risk, expectedPayloadHash: request.proposal.payloadHash, decision: { approvalScope: 'once' }, allowedScopes: ['once'], audit: { containsValue: request.audit.containsValue } });
@@ -2420,9 +2731,18 @@ export function createConnectorActionExecutor(deps: {
       await request.audit.businessProvenance({ type: 'execution.blocked', proposalId: request.proposal.id, toolName: request.proposal.toolName, sessionId: request.proposal.sessionId, detail: 'approval.invalidated' }).catch(() => {});
       return { ok: false, error: { code: 'APPROVAL_INVALIDATED', message: initial.ok ? 'approval invalidated' : initial.message, ruleId: initial.ok ? 'approval.invalidated' : initial.ruleId }, kind: 'validation-failed', audited: false, canonicalProposalId: request.proposal.id };
     }
-    if (!request.admission) return { ok: false, error: { code: 'TASK_REVOKED', message: 'missing admission', ruleId: 'task-grant.revoked' }, kind: 'task-revoked', audited: false };
-    request.assertOwner();
-    const bound = await request.bindSavePath({ action: request.action, proposal: request.proposal, grant: request.grant, admission: request.admission, audit: request.audit, state: request.state, assertOwner: request.assertOwner });
+    if (!request.admission) return ownerTerminal(request.action, request.proposal);
+    const entryOwnerFail = await checkOwner(request.action, request.proposal);
+    if (entryOwnerFail) return entryOwnerFail;
+    let bound: ConnectorBindSavePathResult;
+    try {
+      bound = await request.bindSavePath({ action: request.action, proposal: request.proposal, grant: request.grant, admission: request.admission, audit: request.audit, state: request.state, assertOwner: request.assertOwner });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return /\.revok|owner|admission|no longer/.test(message.toLowerCase())
+        ? ownerTerminal(request.action, request.proposal)
+        : finalizeFailure(request.action, request.proposal, 'IO_FAILED', 'action.execution-failed', 'technical-failure', 'failed', message, 'connector.export.failed');
+    }
     if (!bound.ok) {
       if (!engine && bound.canonicalProposal) {
         try { await request.state.failExecution(bound.canonicalProposal, bound.error.code); } catch { /* state protected by CAS */ }
@@ -2431,7 +2751,11 @@ export function createConnectorActionExecutor(deps: {
       return { ok: false, error: bound.error, kind: bound.kind, audited: bound.audited, ...(bound.canonicalProposalId ? { canonicalProposalId: bound.canonicalProposalId } : {}) };
     }
     const { canonicalProposal, approvedAction, canonicalPath, authorization } = bound;
-    request.assertOwner();
+    canonicalPathForRecheck = canonicalPath;
+    const postBindOwnerFail = await checkOwner(approvedAction, canonicalProposal);
+    if (postBindOwnerFail) return postBindOwnerFail;
+    const preLeaseTargetFail = await recheckTarget(approvedAction, canonicalProposal);
+    if (preLeaseTargetFail) return preLeaseTargetFail;
     const chainValid = authorization.actionId === approvedAction.id
       && authorization.approvedPayloadHash === approvedAction.payloadHash
       && approvedAction.payloadHash === hashPayload(approvedAction.payload)
@@ -2453,6 +2777,10 @@ export function createConnectorActionExecutor(deps: {
       await request.audit.businessProvenance({ type: 'execution.blocked', proposalId: canonicalProposal.id, toolName: canonicalProposal.toolName, sessionId: canonicalProposal.sessionId, detail: 'approval.invalidated' }).catch(() => {});
       return { ok: false, error: { code, message: code, ruleId: 'approval.invalidated' }, kind: 'validation-failed', audited: false, canonicalProposalId: canonicalProposal.id };
     }
+    const highRiskExport = canonicalProposal.risk === 'high-risk' || approvedAction.risk === 'high-risk';
+    if (highRiskExport && authorization.approvedHighRisk !== true) {
+      return finalizeFailure(approvedAction, canonicalProposal, 'HIGH_RISK_UNAPPROVED', 'platform.high-risk-confirm', 'technical-failure', 'failed', 'high-risk export is not approved', 'connector.export.failed');
+    }
     if (!request.state.assertExecutable(canonicalProposal)) {
       const code = 'APPROVAL_INVALIDATED';
       if (engine) {
@@ -2470,9 +2798,13 @@ export function createConnectorActionExecutor(deps: {
     } catch {
       return { ok: false, error: { code: 'AUDIT_FAILED', message: 'audit failed', ruleId: 'audit.failed' }, kind: 'audit-failed', audited: false };
     }
+    let preWriteFailure: ConnectorExportResult | null = null;
     try {
       const executed = await deps.capabilityGateway.execute(approvedAction, lease.id, request.grant, async () => {
-        request.assertOwner();
+        const innerOwnerFail = await checkOwner(approvedAction, canonicalProposal);
+        if (innerOwnerFail) { preWriteFailure = innerOwnerFail; return null; }
+        const innerTargetFail = await recheckTarget(approvedAction, canonicalProposal);
+        if (innerTargetFail) { preWriteFailure = innerTargetFail; return null; }
         let backupPath: string | undefined;
         try {
           const backup = await backupExistingFile({ dataDir: deps.dataDir, sessionId: approvedAction.sessionId, actionId: approvedAction.id, canonicalPath });
@@ -2482,13 +2814,15 @@ export function createConnectorActionExecutor(deps: {
         await atomicWriteBytes(canonicalPath, buffer);
         return { path: canonicalPath, backupPath };
       });
+      if (preWriteFailure) return preWriteFailure;
       const completed = await request.state.completeExecution(canonicalProposal);
       if (!completed) {
         if (engine) {
-          await request.audit.engineAction({ type: 'action.failed', action: approvedAction, ruleId: 'approval.invalidated', detail: 'completeExecution failed', decision: 'failed' }).catch(() => {});
-        } else {
-          await request.audit.businessProvenance({ type: 'execution.blocked', proposalId: canonicalProposal.id, toolName: canonicalProposal.toolName, sessionId: canonicalProposal.sessionId, detail: 'approval.invalidated' }).catch(() => {});
+          try { await request.audit.engineAction({ type: 'action.failed', action: approvedAction, ruleId: 'approval.invalidated', detail: 'completeExecution failed', decision: 'failed' }); }
+          catch { return { ok: false, error: { code: 'AUDIT_FAILED', message: 'audit failed', ruleId: 'audit.failed' }, kind: 'audit-failed', audited: false, canonicalProposalId: canonicalProposal.id }; }
+          return { ok: false, error: { code: 'APPROVAL_INVALIDATED', message: 'approval invalidated after write', ruleId: 'approval.invalidated' }, kind: 'validation-failed', audited: true, canonicalProposalId: canonicalProposal.id };
         }
+        await request.audit.businessProvenance({ type: 'execution.blocked', proposalId: canonicalProposal.id, toolName: canonicalProposal.toolName, sessionId: canonicalProposal.sessionId, detail: 'approval.invalidated' }).catch(() => {});
         return { ok: false, error: { code: 'APPROVAL_INVALIDATED', message: 'approval invalidated after write', ruleId: 'approval.invalidated' }, kind: 'validation-failed', audited: false, canonicalProposalId: canonicalProposal.id };
       }
       if (engine) {
@@ -2501,16 +2835,12 @@ export function createConnectorActionExecutor(deps: {
       if (error && typeof error === 'object' && (error as { code?: string }).code === 'AUDIT_FAILED') {
         return { ok: false, error: { code: 'AUDIT_FAILED', message: error instanceof Error ? error.message : 'audit failed', ruleId: 'audit.failed' }, kind: 'audit-failed', audited: false, canonicalProposalId: canonicalProposal.id };
       }
+      if (error && typeof error === 'object' && /revok|owner|admission|no longer/i.test(error instanceof Error ? error.message : String(error))) {
+        return ownerTerminal(approvedAction, canonicalProposal);
+      }
       const atomicCode = error instanceof AtomicWriteError ? error.code : 'ATOMIC_WRITE_FAILED';
       const code: ConnectorExportErrorCode = atomicCode === 'BACKUP_FAILED' || atomicCode === 'ATOMIC_WRITE_FAILED' ? atomicCode : 'IO_FAILED';
-      if (engine) {
-        try { await request.audit.engineAction({ type: 'action.failed', action: approvedAction, ruleId: 'action.execution-failed', detail: code, decision: 'failed' }); }
-        catch { return { ok: false, error: { code: 'AUDIT_FAILED', message: 'audit failed', ruleId: 'audit.failed' }, kind: 'audit-failed', audited: false }; }
-        return { ok: false, error: { code, message: code, ruleId: 'action.execution-failed' }, kind: 'technical-failure', audited: true };
-      }
-      await request.state.failExecution(canonicalProposal, code).catch(() => {});
-      await request.audit.businessProvenance({ type: 'connector.export.failed', proposalId: canonicalProposal.id, toolName: canonicalProposal.toolName, sessionId: canonicalProposal.sessionId, detail: code }).catch(() => {});
-      return { ok: false, error: { code, message: code, ruleId: 'action.execution-failed' }, kind: 'technical-failure', audited: false, canonicalProposalId: canonicalProposal.id };
+      return finalizeFailure(approvedAction, canonicalProposal, code, 'action.execution-failed', 'technical-failure', 'failed', code, 'connector.export.failed');
     }
   };
   const executeConnectorAction = async (action: SecurityAction, grant: TaskGrant, _auth: ExecutionAuthorization, audit: ConnectorExportAudit, hooks: { assertOwner: () => void; hints?: RuntimeActionHints }): Promise<ConnectorExecutionOutcome> => {
@@ -2538,7 +2868,9 @@ export function createConnectorActionExecutor(deps: {
   };
   const executeConnectorRead = async (action: SecurityAction, grant: TaskGrant, auth: ExecutionAuthorization, audit: ConnectorExportAudit, hooks: { assertOwner: () => void; hints?: RuntimeActionHints }): Promise<ConnectorExecutionOutcome> => {
     hooks.assertOwner();
-    if (deps.external.sessionPromptGuard) {
+    // spec §3.4：knowledge.* 不属于 sessionPromptGuard 既有语义，不新增误拦；仅外部/文档读套前置/后置 guard
+    const guardApplies = action.toolName !== 'knowledge.search' && action.toolName !== 'knowledge.fetch_document';
+    if (guardApplies && deps.external.sessionPromptGuard) {
       const guard = await deps.external.sessionPromptGuard(action.sessionId, action.profileId);
       if (!guard.ok) return engineAuditFailure(audit, action, 'denied', guard.error?.code ?? 'CONNECTOR_DENIED', 'privacy.session-isolated', guard.error?.message ?? 'blocked');
     }
@@ -2547,7 +2879,13 @@ export function createConnectorActionExecutor(deps: {
       if (action.toolName === 'document.read') {
         const documents = Array.isArray((action.payload as any)?.documents) ? (action.payload as any).documents as string[] : [];
         const verified = await verifyDocumentReadTargets(documents, grant, deps.authorizeTarget, { approvedHighRisk: auth.approvedHighRisk });
-        if (!verified.ok) return engineAuditFailure(audit, action, 'denied', verified.code, 'document.read.target', verified.message);
+        if (!verified.ok) {
+          const ruleId = verified.code === 'HIGH_RISK_UNAPPROVED' ? 'platform.high-risk-confirm'
+            : verified.code === 'TRUST_ANCHOR' ? 'platform.trust-anchor'
+            : verified.code === 'SCOPE_DENIED' ? 'document.read.scope-denied'
+            : 'document.read.target-denied';
+          return engineAuditFailure(audit, action, 'denied', verified.code, ruleId, verified.message);
+        }
         data = await deps.document.executeDocumentRead({ ...(action.payload as any), documents: verified.paths }, {
           profileId: action.profileId, sessionId: action.sessionId, actor: grant.actorId, requestId: action.id,
           agentDisplayName: deps.document.agentDisplayName(action.profileId),
@@ -2563,7 +2901,7 @@ export function createConnectorActionExecutor(deps: {
         if (!res.ok) return engineAuditFailure(audit, action, 'failed', res.error?.code ?? 'CONNECTOR_IO', 'action.execution-failed', res.error?.message ?? 'read failed');
         data = res.data;
       }
-      if (deps.external.sessionPromptGuard) {
+      if (guardApplies && deps.external.sessionPromptGuard) {
         const guard = await deps.external.sessionPromptGuard(action.sessionId, action.profileId);
         if (!guard.ok) return engineAuditFailure(audit, action, 'denied', 'CONNECTOR_DENIED', 'privacy.session-isolated', guard.error?.message ?? 'blocked');
       }
@@ -2616,7 +2954,14 @@ export function createExportBindSavePath(deps: ExportBindDeps) {
       }
       return { ok: false as const, error: { code, message: code, ruleId }, kind, audited: false, ...(canonicalProposal ? { canonicalProposal, canonicalProposalId: canonicalProposal.id } : {}) };
     };
-    const rawPath = await deps.resolvePath(context);
+    let rawPath: string | undefined;
+    try {
+      rawPath = await deps.resolvePath(context);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/revok|owner|admission|no longer/i.test(message)) return fail('TASK_REVOKED', 'task-grant.revoked', 'task-revoked', engine ? undefined : originalProposal);
+      return fail('IO_FAILED', 'action.execution-failed', 'technical-failure', engine ? undefined : originalProposal);
+    }
     if (!rawPath) return fail('EXPORT_PATH_CANCELED', 'report.export.path-canceled', 'post-approval-cancel', engine ? undefined : originalProposal);
     try { context.assertOwner(); } catch { return fail('TASK_REVOKED', 'task-grant.revoked', 'task-revoked', engine ? undefined : originalProposal); }
     if (!context.admission) return fail('TASK_REVOKED', 'task-grant.revoked', 'task-revoked', engine ? undefined : originalProposal);
@@ -2659,11 +3004,18 @@ export function createExportBindSavePath(deps: ExportBindDeps) {
         ...(engine ? { parentActionId: originalAction.id } : {}), assertOwner: context.assertOwner,
       });
       if (!confirm.ok) {
-        const next = confirm.canonicalProposal ? { ...confirm } : confirm;
+        if (engine && !confirm.audited && confirm.error.code !== 'AUDIT_FAILED') {
+          try {
+            await deps.audit.engineAction({ type: 'action.denied', action: boundAction, ruleId: confirm.error.ruleId, detail: confirm.error.code, decision: 'denied' });
+          } catch {
+            return { ok: false, error: { code: 'AUDIT_FAILED', message: 'audit failed', ruleId: 'audit.failed' }, kind: 'audit-failed', audited: false };
+          }
+          return { ok: false, error: confirm.error, kind: confirm.kind, audited: true, ...(confirm.canonicalProposal ? { canonicalProposal: confirm.canonicalProposal, canonicalProposalId: confirm.canonicalProposal.id } : {}) };
+        }
         if (!engine && confirm.canonicalProposal) {
           return { ok: false, error: confirm.error, kind: confirm.kind, audited: false, canonicalProposal: confirm.canonicalProposal, canonicalProposalId: confirm.canonicalProposal.id };
         }
-        return next as ConnectorBindSavePathResult;
+        return { ok: false, error: confirm.error, kind: confirm.kind, audited: confirm.audited, ...(confirm.canonicalProposal ? { canonicalProposal: confirm.canonicalProposal, canonicalProposalId: confirm.canonicalProposal.id } : {}) };
       }
       canonicalProposal = confirm.canonicalProposal;
       approvedAction = {
@@ -2817,7 +3169,14 @@ describe('P0b router', () => {
     const { r, audits } = makeHarness({ execute: async () => ({ failure: { decision: 'denied', code: 'TARGET_DENIED', message: 'x', ruleId: 'report.export.target-denied', audited: true } }) });
     const res = await r.route({ requestId: 'r1', toolName: 'knowledge.search', args: {} }, 's1');
     expect(res).toMatchObject({ status: 'denied', error: { code: 'TARGET_DENIED' } });
-    expect(audits.filter((a) => a.action === 'action.denied')).toHaveLength(0); // audited:true 表示执行器已写唯一 action.denied，Router 不补写
+    expect(audits).toHaveLength(0);
+  });
+
+  it('execute throw maps to ACTION_EXECUTION_FAILED with unique action.failed audit', async () => {
+    const { r, audits } = makeHarness({ execute: async () => { throw new Error('disk full'); } });
+    const res = await r.route({ requestId: 'r1', toolName: 'knowledge.search', args: {} }, 's1');
+    expect(res).toMatchObject({ status: 'failed', error: { code: 'ACTION_EXECUTION_FAILED', message: 'disk full' } });
+    expect(audits.at(-1)).toMatchObject({ action: 'action.failed', ruleId: 'action.execution-failed' });
   });
 });
 ```
@@ -2945,7 +3304,23 @@ const context: RuntimeActionExecuteContext = {
   assertOwner: () => { ownerAssert?.(); assertTask(); },
   admission,
 };
-const execution = await options.execute(executionAction, grant, authorization, context);
+let execution: Awaited<ReturnType<RuntimeActionRouterOptions['execute']>>;
+try {
+  execution = await options.execute(executionAction, grant, authorization, context);
+} catch (error) {
+  const message = error instanceof Error ? error.message : String(error);
+  try {
+    await auditActionDecision(options.audit, {
+      action: executionAction, type: 'action.failed',
+      ruleId: 'action.execution-failed', detail: sanitizeFailureReason(message),
+      decision: 'failed', outcomeRisk: outcome.risk,
+    });
+  } catch { /* 失败路径审计 best effort，不改变已返回的 failed 结果 */ }
+  return {
+    requestId: request.requestId, status: 'failed', decision: outcome,
+    error: { code: 'ACTION_EXECUTION_FAILED', message },
+  };
+}
 if ('failure' in execution) {
   const f = execution.failure;
   if (!f.audited && f.code !== 'AUDIT_FAILED') {
@@ -2965,21 +3340,28 @@ return { requestId: request.requestId, status: 'executed', decision: outcome, re
 // apps/desktop/electron/main/runtime.ts（两处 normalizer 与回调）
 import { DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS, mergeToolDescriptors, externalToolDescriptors } from './security/action-normalizer.js';
 
-function memoryNormalizerCallbacks(rt: Runtime) {
+// runtimeRef 在初始 security.actionNormalizer 构造后才赋值 runtime；回调必须延迟读取 runtimeRef.current
+function memoryNormalizerCallbacks(getRuntime: () => Runtime | undefined) {
   return {
-    resolveMemoryForgetTargets: (query: string) => rt.memory
-      ? rt.memory.store.search(query, { limit: 5, includeHistory: true }).filter((hit) => hit.kind === 'memory')
-      : [],
-    redactMemoryPreview: (text: string) => rt.audit.redactText(text),
-    containsValue: (value: unknown) => rt.audit.containsValue(value),
+    resolveMemoryForgetTargets: (query: string) => {
+      const rt = getRuntime();
+      return rt?.memory
+        ? rt.memory.store.search(query, { limit: 5, includeHistory: true }).filter((hit) => hit.kind === 'memory')
+        : [];
+    },
+    redactMemoryPreview: (text: string) => getRuntime()?.audit.redactText(text) ?? text,
+    containsValue: (value: unknown) => getRuntime()?.audit.containsValue(value) ?? false,
     recordPreviewDrop: (info: { toolName: 'memory_forget'; droppedCount: number; reason: 'secret-after-redaction' }) => {
-      try { rt.errors.append({ id: randomUUID(), message: JSON.stringify(info), source: 'memory-preview', createdAt: Date.now() }); } catch { /* best effort */ }
+      try {
+        const rt = getRuntime();
+        rt?.errors.append({ id: randomUUID(), message: JSON.stringify(info), source: 'memory-preview', createdAt: Date.now() });
+      } catch { /* best effort */ }
     },
   };
 }
-// 初始 security.actionNormalizer：descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS), ...memoryNormalizerCallbacks(runtime)
+// 初始 security.actionNormalizer（在 const runtime 声明前构造）：descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS), ...memoryNormalizerCallbacks(() => runtimeRef.current)
 // 最终 toolDescriptors：mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS, externalToolDescriptors(runtime.externalServices.definitions()))
-// 最终 actionNormalizer 同样传 ...memoryNormalizerCallbacks(runtime)
+// 最终 actionNormalizer 同样传 ...memoryNormalizerCallbacks(() => runtime)
 ```
 
 ```ts
@@ -3079,7 +3461,7 @@ git commit -m "feat(router): P0b unified router, hint forwarding and rollout swi
   - `const executionStatePort: ConnectorExecutionStatePort = { assertExecutable: (p) => rt.gate.isApprovedExecutable(p), completeExecution: (p) => rt.gate.completeApprovedExecution(p), failExecution: (p, r) => rt.gate.failApprovedExecution(p, r) };`
   - `const isCurrentAdmissionToken = (sessionId: string, token: MainAdmissionToken): boolean => { try { const taskToken = toTaskAdmissionToken(token); const owner = rt.security?.taskLifecycle.owner(sessionId); if (!owner || owner.admission !== taskToken) return false; rt.security!.taskLifecycle.assertCurrentAdmission(sessionId, taskToken); return true; } catch { return false; } };`
   - `mainBindSavePath = createExportBindSavePath({ auditMode:'engine-action', resolvePath: () => resolveExportPath(getWindow, process.env, (win, opts) => dialog.showSaveDialog(win as BrowserWindow, opts)), authorizeTarget: (t, g) => rt.security!.actionNormalizer.authorizeTarget(t, g), pathProbe: rt.security!.pathProbe, buildOldFileSummaryLines, broker, gate: rt.gate, audit: exportAudit, isCurrentAdmission: isCurrentAdmissionToken, now: Date.now, verifyTarget: undefined })`
-  - `connectorActionExecutor = createConnectorActionExecutor({ broker, gate: rt.gate, audit: exportAudit, isCurrentAdmission: isCurrentAdmissionToken, pathProbe: rt.security?.pathProbe, buildOldFileSummaryLines, authorizeTarget: (target, grant) => rt.security!.actionNormalizer.authorizeTarget(target, grant), dataDir: rt.dataDir, capabilityGateway: rt.security?.capabilityGateway, resolveExportPath, external: { sessionPromptGuard: rt.sessionPromptGuard, invokeTool: async (action, grant, assertOwner) => { const service = rt.externalServices?.serviceForTool(action.toolName); if (!service || !rt.externalServices) return { ok: false, error: { code: 'CONNECTOR_DENIED', message: 'service unavailable' } }; const res = await rt.externalServices.invokeTool(service.id, action.toolName, action.payload as Record<string, unknown>, `session:${action.sessionId}`); return res; }, validateProposalTarget: async (action) => { const service = rt.externalServices?.serviceForTool(action.toolName); if (!service || !rt.externalServices) return { ok: true }; const checked = await rt.externalServices.validateProposalTarget(`session:${action.sessionId}`, service.id, action.toolName, action.payload); return checked.ok ? { ok: true } : { ok: false, error: { code: checked.error.code ?? 'TARGET_DENIED', message: checked.error.message } }; } }, document: { executeDocumentRead, agentDisplayName: (profileId) => rt.profileOf(profileId)?.profile?.manifest?.displayName ?? profileId }, knowledge: { runSearch: async (action, _grant, assertOwner) => handleConnectorReadForUnified({ requestId: action.id, toolName: 'knowledge.search', args: action.payload as Record<string, unknown> }, action.profileId, action.sessionId, assertOwner), fetchDocument: async (action, _grant, assertOwner) => handleConnectorReadForUnified({ requestId: action.id, toolName: 'knowledge.fetch_document', args: action.payload as Record<string, unknown> }, action.profileId, action.sessionId, assertOwner) } })`（无 security 时 gateway/executor 仅非 win32 memory 使用；`rt.security` 缺失时 `ipc.ts` 构造 `memory-action-gateway` 见 Task 16）。
+  - `const connectorActionExecutor = rt.security ? createConnectorActionExecutor({ broker, gate: rt.gate, audit: exportAudit, isCurrentAdmission: isCurrentAdmissionToken, pathProbe: rt.security.pathProbe, buildOldFileSummaryLines, authorizeTarget: (target, grant) => rt.security!.actionNormalizer.authorizeTarget(target, grant), dataDir: rt.dataDir, capabilityGateway: rt.security.capabilityGateway, resolveExportPath, external: { sessionPromptGuard: rt.sessionPromptGuard, invokeTool: async (action, grant, assertOwner) => { const service = rt.externalServices?.serviceForTool(action.toolName); if (!service || !rt.externalServices) return { ok: false, error: { code: 'CONNECTOR_DENIED', message: 'service unavailable' } }; const res = await rt.externalServices.invokeTool(service.id, action.toolName, action.payload as Record<string, unknown>, `session:${action.sessionId}`); return res; }, validateProposalTarget: async (action) => { const service = rt.externalServices?.serviceForTool(action.toolName); if (!service || !rt.externalServices) return { ok: true }; const checked = await rt.externalServices.validateProposalTarget(`session:${action.sessionId}`, service.id, action.toolName, action.payload); return checked.ok ? { ok: true } : { ok: false, error: { code: checked.error.code ?? 'TARGET_DENIED', message: checked.error.message } }; } }, document: { executeDocumentRead, agentDisplayName: (profileId) => rt.profileOf(profileId)?.profile?.manifest?.displayName ?? profileId }, knowledge: { runSearch: async (action, _grant, assertOwner) => handleConnectorReadForUnified({ requestId: action.id, toolName: 'knowledge.search', args: action.payload as Record<string, unknown> }, action.profileId, action.sessionId, assertOwner), fetchDocument: async (action, _grant, assertOwner) => handleConnectorReadForUnified({ requestId: action.id, toolName: 'knowledge.fetch_document', args: action.payload as Record<string, unknown> }, action.profileId, action.sessionId, assertOwner) } }) : undefined;`（无 security 时 gateway/executor 仅非 win32 memory 使用；`rt.security` 缺失时 `ipc.ts` 构造 `memory-action-gateway` 见 Task 16，不得访问 `rt.security!`）。
   - `declaredToolsOf: (profileId) => new Set([...rt.agentOf(profileId).tools.map((t) => t.toLowerCase()), ...(memoryEnabledFor(profileId) && rt.memory?.getSettings().enabled ? ['memory_remember','memory_search','memory_forget'] : [])])`；`memoryEnabledFor(profileId)` 与 `saddle.ts:7,20`/`ipc.ts:1985,2003` 同源（读取 profile manifest `memory?.enabled !== false` 与 `rt.memory.getSettings().enabled`）。
   - `requestApproval(action, grant, outcome)`: `const toolPres = writeToolPresentation(action.toolName, action.payload, action.presentation); const summary = nonEmpty(action.presentation?.summary) ?? nonEmpty(toolPres.summary) ?? action.reason;`（`fs.write` 的「可能影响」提示保留前缀）；`preview.lines` 顺序 `action.presentation?.previewLines → action.presentation?.details → toolPres.preview?.lines → buildApprovalPreview(action)` 去重/去空/截断 100 行每行 300 字符；meta 按 spec §2.2.2：`const owner = action.taskId ? rt.security?.taskLifecycle.owner(action.sessionId) : undefined; const admission = owner && owner.taskId === action.taskId ? owner.admission : undefined; { sessionId: action.sessionId, profileId: action.profileId, ...(action.taskId ? { taskId: action.taskId, proposalTaskId: action.taskId } : {}), ...(admission ? { admission } : {}) }`；返回 decision 时先按 `!decision.approved` 映射 `{choice:'deny', ...(decision.code?{code:decision.code}:{}), ...(decision.ruleId?{ruleId:decision.ruleId}:{}), reason: decision.reason ?? (decision.cancelReason === 'timeout' || decision.status === 'expired' ? 'approval expired' : 'request denied')}`；然后窄化 `const pid = decision.proposalId; if (typeof pid !== 'string' || pid.length === 0) return { choice:'deny', code: decision.code ?? 'APPROVAL_INVALIDATED', ruleId: decision.ruleId ?? 'approval.invalidated', reason: decision.reason ?? 'approval proposal id missing' };`；非空才 `rt.gate.get(pid)`；`validateApproval` option 用 `validateApproval({ kind:'engine-initial', proposal: P1, action, expectedRisk: P1.risk, expectedPayloadHash: P1.payloadHash, decision:{ approvalScope: resolution.choice }, allowedScopes:['once','session','trust-dir'], audit:{ containsValue: v => rt.audit.containsValue(v) } })`，返回 `{ action: {...action, id: action.id, payload: P1.payload, payloadHash: P1.payloadHash, risk: P1.risk, subjectId: P1.decisionBy ?? action.subjectId, reason: P1.summary, presentation: action.presentation}, canonicalProposal: P1 }`。
   - `execute(action, grant, auth, context?)` 分派表：`fs.write` → `workspaceExecutor.execute`；`fs.read` 且 `toolName ∈ {read,ls,grep,find}` → `{authorized:true, canonicalPath}`；`document.read` → `connectorActionExecutor.executeConnectorRead(action, grant, auth, exportAudit, { assertOwner: context!.assertOwner, hints: context?.executionHints })`；`process.exec` → `hostShell.run`；`connector.invoke` 且 `report.export` → `if (!context?.admission) return failure TASK_REVOKED;` 后 `executeApprovedExport({ proposal: context!.proposal ?? undefined, action, grant, admission: toMainAdmissionToken(context!.admission), auditMode:'engine-action', audit: exportAudit, state: executionStatePort, assertOwner: context!.assertOwner, bindSavePath: mainBindSavePath })`，`context.proposal===undefined` 返回 `TARGET_DENIED`/`APPROVAL_INVALIDATED` fail closed，结果经 `mapConnectorExportOutcome`；`connector.invoke` 其他 read → `executeConnectorRead`，其他 write → `executeConnectorAction`；`memory.*` → `executeMemoryToolAction`（Task 16 前先保留旧 memory 特判，但 execute 分支按 capability 预留 `throw new Error('memory executor unavailable')` 直到 Task 16）。`context` 缺失时对 report.export/需要 owner 路径 fail closed `OWNER_UNAVAILABLE`/`TARGET_INVALID`（旧 3 参 harness 不走这些工具）。
@@ -3133,7 +3515,7 @@ describe('P0b-A9 declared tools', () => {
   it('production router passes declaredToolsOf including memory only when enabled', () => {
     const src = readFileSync(new URL('../electron/main/ipc.ts', import.meta.url), 'utf8');
     expect(src).toContain('declaredToolsOf:');
-    expect(src).toContain("'memory_remember','memory_search','memory_forget'");
+    expect(src).toMatch(/memory_remember['"],\s*['"]memory_search['"],\s*['"]memory_forget/);
     expect(src).toMatch(/declaredToolsOf:|declaredToolsOf\(/);
   });
 });
@@ -3184,7 +3566,51 @@ const isCurrentAdmissionToken = (sessionId: string, token: MainAdmissionToken): 
 };
 const exportAudit = createConnectorExportAudit({ audit: rt.audit, actor: () => rt.subject?.userId ?? 'agent', containsValue: (v) => rt.audit.containsValue(v), platformName: process.platform, sandboxVersion: rt.security?.hostShellReport.version });
 const buildOldFileLines = async (canonicalPath: string, classified: ResourceRef) => buildOldFileSummaryLines(canonicalPath, classified);
-const actionRouter = rt.security || true
+async function handleConnectorReadForUnified(
+  req: ConnectorReadRequest, profileId: string, sessionId: string, assertOwner: () => void,
+): Promise<{ ok: boolean; data?: unknown; error?: { code: string; message: string } }> {
+  assertOwner();
+  if (req.toolName === 'knowledge.search' || req.toolName === 'knowledge.fetch_document') {
+    const binding = { assertBinding: assertOwner } as unknown as RuntimeRequestBinding;
+    const owner = captureTaskOwner(sessionId);
+    if (!owner) return { ok: false, error: { code: 'TASK_REVOKED', message: 'task inactive' } };
+    return handleConnectorRead(req, profileId, sessionId, binding, owner, assertOwner);
+  }
+  const service = rt.externalServices?.serviceForTool(req.toolName);
+  if (!service || !rt.externalServices) return { ok: false, error: { code: 'CONNECTOR_DENIED', message: 'external service unavailable' } };
+  const result = await rt.externalServices.invokeTool(service.id, req.toolName, req.args, `session:${sessionId}`);
+  assertOwner();
+  return result.ok ? { ok: true, data: result.data } : { ok: false, error: { code: 'CONNECTOR_DENIED', message: result.error?.message ?? 'external read denied' } };
+}
+const connectorActionExecutor = rt.security
+  ? createConnectorActionExecutor({
+      broker, gate: rt.gate, audit: exportAudit, isCurrentAdmission: isCurrentAdmissionToken,
+      pathProbe: rt.security.pathProbe, buildOldFileSummaryLines: buildOldFileLines,
+      authorizeTarget: (target, grant) => rt.security!.actionNormalizer.authorizeTarget(target, grant),
+      dataDir: rt.dataDir, capabilityGateway: rt.security.capabilityGateway,
+      resolveExportPath: (context) => resolveExportPath(getWindow, process.env, (win, opts) => dialog.showSaveDialog(win as BrowserWindow, opts)),
+      external: {
+        sessionPromptGuard: rt.sessionPromptGuard,
+        invokeTool: async (action, grant, assertOwner) => {
+          const service = rt.externalServices?.serviceForTool(action.toolName);
+          if (!service || !rt.externalServices) return { ok: false, error: { code: 'CONNECTOR_DENIED', message: 'service unavailable' } };
+          return rt.externalServices.invokeTool(service.id, action.toolName, (action.payload ?? {}) as Record<string, unknown>, `session:${action.sessionId}`);
+        },
+        validateProposalTarget: async (action) => {
+          const service = rt.externalServices?.serviceForTool(action.toolName);
+          if (!service || !rt.externalServices) return { ok: true as const };
+          const checked = await rt.externalServices.validateProposalTarget(`session:${action.sessionId}`, service.id, action.toolName, action.payload);
+          return checked.ok ? { ok: true as const } : { ok: false as const, error: { code: checked.error.code ?? 'TARGET_DENIED', message: checked.error.message } };
+        },
+      },
+      document: { executeDocumentRead, agentDisplayName: (profileId) => rt.profileOf(profileId)?.profile?.manifest?.displayName ?? profileId },
+      knowledge: {
+        runSearch: async (action, _grant, assertOwner) => handleConnectorReadForUnified({ requestId: action.id, toolName: 'knowledge.search', args: action.payload as Record<string, unknown> }, action.profileId, action.sessionId, assertOwner),
+        fetchDocument: async (action, _grant, assertOwner) => handleConnectorReadForUnified({ requestId: action.id, toolName: 'knowledge.fetch_document', args: action.payload as Record<string, unknown> }, action.profileId, action.sessionId, assertOwner),
+      },
+    })
+  : undefined;
+const actionRouter = rt.security
   ? createRuntimeActionRouter({
       lifecycle: rt.security!.taskLifecycle,
       normalizer: rt.security!.actionNormalizer,
@@ -3203,6 +3629,9 @@ const actionRouter = rt.security || true
       ),
       validateApproval(action, approval) {
         if (approval.choice === 'deny') return null;
+        if (approval.choice === 'trust-dir' && !(action.capability === 'fs.write'
+          && action.resources.length > 0
+          && action.resources.every((resource) => resource.kind === 'path' && resource.scope === 'external'))) return null;
         const p1 = rt.gate.get(approval.proposalId);
         if (!p1) return null;
         const result = validateApproval({
@@ -3235,6 +3664,7 @@ const actionRouter = rt.security || true
           const payload = (action.payload ?? {}) as { command?: unknown; timeout?: unknown };
           const command = String(payload.command ?? '');
           if (!command.trim()) throw new Error('empty shell command');
+          await rt.security!.workspaceExecutor.ensureWorkspace(grant);
           const requested = Number(payload.timeout ?? 60_000);
           const timeoutMs = Number.isFinite(requested) ? Math.max(1_000, Math.min(300_000, Math.floor(requested))) : 60_000;
           const result = await rt.security!.hostShell.run({ taskId: grant.taskId, workspaceRoot: grant.workspaceRoot, scratchRoot: grant.scratchRoot, command, timeoutMs });
@@ -3253,14 +3683,18 @@ const actionRouter = rt.security || true
         if (action.capability === 'connector.invoke') {
           if (!context) return { failure: { decision: 'failed', code: 'OWNER_UNAVAILABLE', message: 'execute context missing', ruleId: 'action.execution-failed', audited: false } };
           return action.approvalClass === 'auto' || action.risk === 'read'
-            ? connectorActionExecutor.executeConnectorRead(action, grant, auth, exportAudit, { assertOwner: context.assertOwner, hints: context.executionHints })
-            : connectorActionExecutor.executeConnectorAction(action, grant, auth, exportAudit, { assertOwner: context.assertOwner, hints: context.executionHints });
+            ? connectorActionExecutor!.executeConnectorRead(action, grant, auth, exportAudit, { assertOwner: context.assertOwner, hints: context.executionHints })
+            : connectorActionExecutor!.executeConnectorAction(action, grant, auth, exportAudit, { assertOwner: context.assertOwner, hints: context.executionHints });
         }
         throw new Error(`execution backend unavailable for ${action.capability}`);
       },
       requestApproval,
       trustDirectory: async (action, grant) => {
         if (!rt.security) return { ok: false as const, code: 'UNAVAILABLE', message: '平台安全层不可用' };
+        if (action.capability !== 'fs.write' || action.resources.length === 0
+          || !action.resources.every((resource) => resource.kind === 'path' && resource.scope === 'external')) {
+          return { ok: false as const, code: 'UNAVAILABLE', message: '信任目录仅用于外部路径写入' };
+        }
         const paths = action.resources.filter((resource) => resource.kind === 'path');
         const target = action.toolName === 'move' ? paths[paths.length - 1] ?? paths[0] : paths[0];
         if (!target) return { ok: false as const, code: 'NO_TARGET', message: '动作没有路径目标' };
@@ -3283,6 +3717,9 @@ const ownerAssert = (): void => {
   assertTaskOwner(sessionId, owner, 'action');
 };
 const result = await actionRouter.route(request, sessionId, admission, ownerAssert);
+assertOwner();
+assertRuntimeRequest(context, captured);
+return result;
 ```
 
 ```ts
@@ -3292,14 +3729,20 @@ const requestApproval = async (action: SecurityAction, _grant: TaskGrant, outcom
   const nonEmpty = (s: unknown): string | undefined => typeof s === 'string' && s.trim() ? s.trim() : undefined;
   const baseSummary = nonEmpty(action.presentation?.summary) ?? nonEmpty(toolPres.summary) ?? action.reason;
   const previewLines: string[] = [];
-  const push = (line: unknown) => {
+  const pushRaw = (line: unknown) => {
     const s = typeof line === 'string' ? line.trim() : '';
     if (s && !previewLines.includes(s)) previewLines.push(s.length > 300 ? `${s.slice(0, 300)}…` : s);
   };
-  for (const line of action.presentation?.previewLines ?? []) push(line);
-  for (const line of action.presentation?.details ?? []) push(line);
-  for (const line of toolPres.preview?.lines ?? []) push(line);
-  for (const line of await buildApprovalPreview(action)) push(line);
+  // Main-only presentation/toolPres 行先过 safePresentationLine（丢弃 payload/路径/凭据）；
+  // buildApprovalPreview 的「目标: 路径」「已存在文件」行属路径动作合法展示，仍走 pushRaw。
+  const pushSanitized = (line: unknown) => {
+    const safe = safePresentationLine(line, 300);
+    if (safe) pushRaw(safe);
+  };
+  for (const line of action.presentation?.previewLines ?? []) pushSanitized(line);
+  for (const line of action.presentation?.details ?? []) pushSanitized(line);
+  for (const line of toolPres.preview?.lines ?? []) pushSanitized(line);
+  for (const line of await buildApprovalPreview(action)) pushRaw(line);
   const owner = action.taskId ? rt.security?.taskLifecycle.owner(action.sessionId) : undefined;
   const admission = owner && owner.taskId === action.taskId ? owner.admission : undefined;
   const decision = await broker.request({
@@ -3378,16 +3821,16 @@ export interface ContractExportServiceDeps {
     loadReview?: (args: { userKey: string; reviewId: string; sessionId: string; reviewDir: string }) => Promise<Omit<LoadedReviewBundle, 'structure'> | null>;
     now?: () => Date;
   }
-  // ipc.ts requestExportReport 返回形状：
-  Promise<{ ok: boolean; approved: boolean; error?: { code: string; message: string; ruleId?: string } }>
+  // ipc.ts requestExportReport 返回形状（不暴露 ruleId，与 preload/App 一致）：
+  Promise<{ ok: boolean; approved: boolean; error?: { code: string; message: string } }>
   // preload api-types.ts:911 / api.ts:98 同步：
   requestExportReport(sessionId: string, summary: Record<string, unknown>): Promise<{ ok: boolean; approved: boolean; error?: { code: string; message: string } }>;
   // ipc.ts ContractExportService deps.propose 闭包固定实现（spec §2.8.2 R12-B7/R13-B3/R14-B2/R16-B1）：
   // captureRuntimeBinding(sessionId) + ...revokeOnce()（同一 task 失败一次；成功不 revoke）
   // 返回 { decision, proposal, action: buildBusinessAction(proposal, grant), grant, state: executionStatePort, assertOwner, admission: mainAdmission, release: revokeOnce }
   ```
-- `requestExportReport` 固定流程：`safeSummary = {...summary}; delete safeSummary.path;` → `startSessionTask(sessionId, open.profileId, true, assertCapturedBinding)` → 校 `grant?.taskId` 与 committed admission 当前引用（缺失/非当前 → error-store + 一次 `businessProvenance({type:'execution.blocked',proposalId:'',toolName:'report.export',sessionId,detail:'task-revoked'})`，grant 存在时 revoke 一次，返回 `{ok:false,approved:false,error:{code:'TASK_REVOKED',message:'task-grant.revoked'}}`，不构造 proposal/不写任何 action.*）→ `p = writeToolPresentation('report.export', safeSummary); safeLines = (p.preview?.lines ?? []).map(l => safePresentationLine(l)).filter(Boolean); summaryLine = safePresentationLine(p.summary, 240) ?? '导出报告'; details = safeLines.length > 0 ? safeLines : [summaryLine]; presentation = {summary: summaryLine, details}; submission = {...connectorWriteProposal('report.export', safeSummary, { requestId: randomUUID(), risk:'write', memoryEligible:null, presentation }), auditMode:'business-proposal' as const};` → `broker.route(submission, {sessionId,profileId:open.profileId,taskId:grant.taskId,proposalTaskId:grant.taskId,admission}, assertBinding)` → 初始拒绝按 `PRIVACY_REDACTED`/`TASK_REVOKED`/`EXPIRED`/`DENIED` 写 error-store + 一次 `execution.blocked`（proposalId 非空则用 d.proposalId，否则 `''`），不写 `report_exported`；批准后窄化 proposalId 非空、`rt.gate.get(pid)` 存在且 `rt.gate.isApprovedExecutable(proposal)`，否则 error-store + `execution.blocked` 返回 `APPROVAL_INVALIDATED` → `connectorActionExecutor.executeApprovedExport({ proposal, action: buildBusinessAction(proposal, grant), grant, admission: toMainAdmissionToken(admission), auditMode:'business-proposal', audit: exportAudit, state: executionStatePort, assertOwner: assertBinding, bindSavePath: requestExportBindSavePath })` → 成功时 `append_workflow_entry report_exported`（使用 `safeSummary`；catch 只写 error-store `source:'contract-export'` 含 sessionId/原 error/可选 proposalId/path 元数据，不 revoke 不改变成功返回），失败不追加、revoke 一次、返回 `{ok:false,approved:false,error:{code,message,ruleId}}`；成功保留 active task 不 revoke。
-- `ContractExportService`：唯一 proposal 构造点仍在 `export-service.ts:594-608`，`connectorWriteProposal('report.export', proposalArgs, { requestId: randomUUID(), risk:'write', presentation:{summary,details}, memoryEligible:null, auditMode:'business-proposal' })`；`runExport` 获批后要求 `proposal/action?/grant/state/assertOwner/admission/release` 齐全（缺失 fail closed `TASK_REVOKED` 并 `finally` 调 `release()` 一次）→ `connectorExecutor.executeApprovedExport({ proposal, action: action ?? buildBusinessAction(proposal, grant), grant, admission, auditMode:'business-proposal', audit, state, assertOwner, bindSavePath: contractBindSavePath })`（`contractBindSavePath` 无保存框，`resolvePath: async () => targetPath`，`verifyTarget` 执行 `verifyContractExportWorkspaceTarget`）→ 成功后 `stat` 校验 + 写成功 `export-log.json`；失败按 §2.8.2 映射表映射 `ConnectorExportErrorCode → ContractExportResult`（`PRIVACY_REDACTED`→`EXPORT_DENIED`、`TARGET_*`→`EXPORT_WORKSPACE_CHANGED`/`EXPORT_TARGET_INVALID`、`BACKUP/ATOMIC/IO`→`EXPORT_WRITE_FAILED`、`APPROVAL_INVALIDATED/AUTHORIZATION_INVALID/PAYLOAD_CHANGED/HIGH_RISK_UNAPPROVED/TASK_REVOKED/AUDIT_FAILED`→`EXPORT_FAILED`）；`finally` 只调一次 `release()`。
+- `requestExportReport` 固定流程：`safeSummary = {...summary}; delete safeSummary.path;` → `startSessionTask(sessionId, open.profileId, true, assertCapturedBinding)` → 校 `grant?.taskId` 与 committed admission 当前引用（缺失/非当前 → error-store + 一次 `businessProvenance({type:'execution.blocked',proposalId:'',toolName:'report.export',sessionId,detail:'task-revoked'})`，grant 存在时 revoke 一次，返回 `{ok:false,approved:false,error:{code:'TASK_REVOKED',message:'task-grant.revoked'}}`，不构造 proposal/不写任何 action.*）→ `p = writeToolPresentation('report.export', safeSummary); safeLines = (p.preview?.lines ?? []).map(l => safePresentationLine(l)).filter(Boolean); summaryLine = safePresentationLine(p.summary, 240) ?? '导出报告'; details = safeLines.length > 0 ? safeLines : [summaryLine]; presentation = {summary: summaryLine, details}; submission = {...connectorWriteProposal('report.export', safeSummary, { requestId: randomUUID(), risk:'write', memoryEligible:null, presentation }), auditMode:'business-proposal' as const};` → `broker.route(submission, {sessionId,profileId:open.profileId,taskId:grant.taskId,proposalTaskId:grant.taskId,admission}, assertBinding)` → 初始拒绝按 `PRIVACY_REDACTED`/`TASK_REVOKED`/`EXPIRED`/`DENIED` 写 error-store + 一次 `execution.blocked`（proposalId 非空则用 d.proposalId，否则 `''`），不写 `report_exported`；批准后窄化 proposalId 非空、`rt.gate.get(pid)` 存在且 `rt.gate.isApprovedExecutable(proposal)`，否则 error-store + `execution.blocked` 返回 `APPROVAL_INVALIDATED` → `connectorActionExecutor.executeApprovedExport({ proposal, action: buildBusinessAction(proposal, grant), grant, admission: toMainAdmissionToken(admission), auditMode:'business-proposal', audit: exportAudit, state: executionStatePort, assertOwner: assertBinding, bindSavePath: requestExportBindSavePath })` → 成功时 `append_workflow_entry report_exported`（使用 `safeSummary`；catch 只写 error-store `source:'contract-export'` 含 sessionId/原 error/可选 proposalId/path 元数据，不 revoke 不改变成功返回），失败不追加、revoke 一次、返回 `{ok:false,approved:false,error:{code,message}}`（与 preload/App 类型一致，不暴露 `ruleId`）；成功保留 active task 不 revoke。`startSessionTask` 也包裹在统一 fail-closed catch 中（抛错 → error-store + 一次 `execution.blocked` + `TASK_REVOKED` 返回，不泄漏 grant）；成功返回前做 `assertBinding()` 尽力检查（失败只写 error-store、不 revoke、不改变 `{ok:true,approved:true}`），append 失败与 binding 失效分开记录 error-store。
+- `ContractExportService`：唯一 proposal 构造点仍在 `export-service.ts:594-608`，`safePresentation = { summary: safePresentationLine(presentation.summary, 240) ?? '合同导出', details: presentation.details.map((line) => safePresentationLine(line)).filter((line): line is string => Boolean(line)) }`（为空时回退 `[safePresentation.summary]`），`connectorWriteProposal('report.export', proposalArgs, { requestId: randomUUID(), risk:'write', presentation:safePresentation, memoryEligible:null, auditMode:'business-proposal' })`；`runExport` 获批后要求 `proposal/action?/grant/state/assertOwner/admission/release` 齐全（缺失 fail closed `TASK_REVOKED` 并 `finally` 调 `release()` 一次）→ `connectorExecutor.executeApprovedExport({ proposal, action: action ?? buildBusinessAction(proposal, grant), grant, admission, auditMode:'business-proposal', audit, state, assertOwner, bindSavePath: contractBindSavePath })`（`contractBindSavePath` 无保存框，`resolvePath: async () => targetPath`，`verifyTarget` 执行 `verifyContractExportWorkspaceTarget`）→ 成功后 `stat` 校验 + 写成功 `export-log.json`；失败按 §2.8.2 映射表映射 `ConnectorExportErrorCode → ContractExportResult`（`EXPORT_PATH_CANCELED`/`EXPORT_HIGH_RISK_DENIED`/`EXPORT_OVERWRITE_CANCELLED`→`EXPORT_DENIED` retryable true；`TARGET_DENIED`/`TARGET_CHANGED` 按当前 session/`verifyContractExportWorkspaceTarget` 判定 `EXPORT_WORKSPACE_CHANGED` 否则 `EXPORT_TARGET_INVALID` retryable false；`BACKUP/ATOMIC/IO`→`EXPORT_WRITE_FAILED` retryable true；`APPROVAL_INVALIDATED/AUTHORIZATION_INVALID/PAYLOAD_CHANGED/HIGH_RISK_UNAPPROVED/TASK_REVOKED/AUDIT_FAILED`→`EXPORT_FAILED` retryable true；`ConnectorExportErrorCode` 不含 `PRIVACY_REDACTED`，helper/初始校验统一映射为 `APPROVAL_INVALIDATED`）；上下文缺 `proposal/grant/state/assertOwner/admission/release` 任一 → 仍调一次 `release?.()` 后返回 `EXPORT_FAILED`（message 含 `TASK_REVOKED`）；`finally` 只调一次 `release()`。
 - `decideApproval` 终态过渡：保留 `gate.decide`、owner 失败处理（`try { failed = await rt.gate.failApprovedExecution(out,'task-revoked'); } catch (e) { if (e instanceof GateError && e.code==='AUDIT_FAILED') { gateAuditFailed = true; rt.errors.append({ id: randomUUID(), message: `failApprovedExecution audit failed: proposal=${out.id} session=${out.sessionId} code=AUDIT_FAILED`, source:'gate', createdAt: Date.now() }); } else throw e; }` 后 `broker.decide(out.id,{approved:false,status:'denied',cancelReason:'owner-inactive',code: gateAuditFailed?'AUDIT_FAILED':'TASK_REVOKED',ruleId: gateAuditFailed?'audit.failed':'task-grant.revoked',reason: gateAuditFailed?'audit failure after owner inactive':'owner inactive after approval'})`）；approved 且（`out.auditMode === 'business-proposal'` 或 `P0B_UNIFIED_TOOLS.has(out.toolName)`）→ 绝不执行 legacy 分支，直接 `broker.decide(out.id,{approved:true,status:out.status,...(approvalScope?{approvalScope}:{})})`；denied → `broker.decide(out.id,{approved:false,status:'denied',cancelReason:'user-denied', ...(approvalScope?{approvalScope}:{})})`；仅未迁移且不在灰度集合的 legacy 模型 proposal 保留临时执行分支（Phase 5 Task 19 删除）。
 
 - [ ] **Step 1: 写失败测试（business 导出全链路、path 剥离、presentation/P2、decideApproval 状态化、合同 propose 生命周期/错误映射）**
@@ -3451,8 +3894,8 @@ describe('P0b-A7/A8 business export', () => {
 
   it('requestExportReport success keeps active task and failure/throw revokes once; completeExecution undefined keeps written file and approved state', async () => {
     const ipcSrc = readFileSync(new URL('../electron/main/ipc.ts', import.meta.url), 'utf8');
-    expect(ipcSrc).toContain("delete safeSummary.path");
-    expect(ipcSrc).toContain('presentation: { summary, details }');
+    expect(ipcSrc).toMatch(/delete\s+\(?safeSummary(?:\s+as\s+Record<string,\s*unknown>)?\)?\.path/);
+    expect(ipcSrc).toContain('const presentation = { summary: summaryLine, details };');
     expect(ipcSrc).toContain("auditMode: 'business-proposal'");
     expect(ipcSrc).toContain('requestExportBindSavePath');
     expect(ipcSrc).toContain('if (!hasCurrentWorkflowRun(sessionId)) scheduleIdleRelease(sessionId)');
@@ -3500,7 +3943,8 @@ ipcMain.handle('sparkii:requestExportReport', async (_e, sessionId: string, summ
   const safeSummary = { ...(summary ?? {}) };
   delete (safeSummary as Record<string, unknown>).path;
   const capturedForStart = (): void => assertCapturedBinding(sessionId, open, open.slot.client, open.lease);
-  const { grant, admission } = await startSessionTask(sessionId, open.profileId, true, capturedForStart);
+  let grant: TaskGrant | undefined;
+  let admission: TaskAdmissionToken | undefined;
   let revoked = false;
   const revokeOnce = async (): Promise<void> => {
     if (revoked || !grant) return;
@@ -3525,6 +3969,15 @@ ipcMain.handle('sparkii:requestExportReport', async (_e, sessionId: string, summ
     return { ok: false, approved: false, error: { code, message } };
   };
   try {
+    let started: { grant?: TaskGrant; admission?: TaskAdmissionToken } = {};
+    try {
+      started = await startSessionTask(sessionId, open.profileId, true, capturedForStart);
+    } catch (e) {
+      emitError(`startSessionTask failed: session=${sessionId} error=${String(e)}`);
+      return await fail('TASK_REVOKED', 'task-grant.revoked', 'task-revoked');
+    }
+    grant = started.grant;
+    admission = started.admission;
     const committed = Boolean(grant?.taskId && admission && isCurrentAdmissionToken(sessionId, toMainAdmissionToken(admission)));
     if (!committed) return await fail('TASK_REVOKED', 'task-grant.revoked', 'task-revoked');
     const toolPres = writeToolPresentation('report.export', safeSummary);
@@ -3563,6 +4016,10 @@ ipcMain.handle('sparkii:requestExportReport', async (_e, sessionId: string, summ
       await revokeOnce();
       emitError(`report.export failed: ${result.error.code} proposal=${result.canonicalProposalId ?? ''}`);
       return { ok: false, approved: false, error: { code: result.error.code, message: result.error.message } };
+    }
+    try { assertBinding(); }
+    catch (e) {
+      emitError(`post-export binding inactive: session=${sessionId} error=${String(e)} proposal=${result.canonicalProposalId} path=${result.path}`);
     }
     try {
       const resp = await open.slot.client.send({
@@ -3706,11 +4163,17 @@ const contractExportService = new ContractExportService({
 
 ```ts
 // apps/desktop/electron/main/contract-review/export-service.ts
-// 1) 唯一 proposal 构造点（保持 payload/title/format/path/content/contractReview + presentation）
+import { connectorWriteProposal, safePresentationLine } from '@sparkii/agent-host';
+// 1) 唯一 proposal 构造点（保持 payload/title/format/path/content/contractReview + 清洗后的 presentation）
+const safeSummary = safePresentationLine(presentation.summary, 240) ?? '合同导出';
+const safeDetails = presentation.details
+  .map((line) => safePresentationLine(line, 300))
+  .filter((line): line is string => Boolean(line));
+const safePresentation = { summary: safeSummary, details: safeDetails.length > 0 ? safeDetails : [safeSummary] };
 const proposalRequest = connectorWriteProposal('report.export', proposalArgs, {
   requestId: randomUUID(),
   risk: 'write',
-  presentation: { summary: presentation.summary, details: presentation.details },
+  presentation: safePresentation,
   memoryEligible: null,
   auditMode: 'business-proposal',
 }) as ExportProposalRequest;
@@ -3723,9 +4186,9 @@ if (!ctx?.decision?.approved) {
   return errorResult(code, code, status !== 'denied' && status !== 'expired', kind);
 }
 const { proposal, action, grant, state, assertOwner, admission, release } = ctx;
-if (!proposal || !grant || !state || !assertOwner || !admission) {
+if (!proposal || !grant || !state || !assertOwner || !admission || !release) {
   try { await release?.(); } catch { /* best effort */ }
-  return errorResult('EXPORT_FAILED', '导出失败，请稍后重试', true, kind);
+  return errorResult('EXPORT_FAILED', 'TASK_REVOKED', true, kind);
 }
 try {
   const result = await this.deps.connectorExecutor.executeApprovedExport({
@@ -3733,12 +4196,23 @@ try {
     auditMode: 'business-proposal', audit: this.deps.audit, state, assertOwner, bindSavePath: this.deps.bindSavePath,
   });
   if (!result.ok) {
-    const mapped = result.error.code === 'PRIVACY_REDACTED' ? { code: 'EXPORT_DENIED', retryable: false }
-      : result.error.code === 'TARGET_DENIED' || result.error.code === 'TARGET_CHANGED' ? { code: 'EXPORT_TARGET_INVALID', retryable: false }
-      : result.error.code === 'BACKUP_FAILED' || result.error.code === 'ATOMIC_WRITE_FAILED' || result.error.code === 'IO_FAILED' ? { code: 'EXPORT_WRITE_FAILED', retryable: true }
-      : result.error.code === 'EXPORT_HIGH_RISK_DENIED' || result.error.code === 'EXPORT_OVERWRITE_CANCELLED' ? { code: 'EXPORT_DENIED', retryable: true }
-      : { code: 'EXPORT_FAILED', retryable: true };
-    await this.writeLog(reviewDir, reviewId, { kind, fileName, targetPath, proposalId: result.canonicalProposalId ?? proposalRequest.requestId, at: this.now().toISOString(), status: 'failed', errorCode: mapped.code, errorMessage: result.error.message, resultDigest: loaded.resultDigest, decisionsDigest: loaded.decisionsDigest }, sessionId);
+    let mapped: { code: string; retryable: boolean };
+    if (result.error.code === 'EXPORT_PATH_CANCELED' || result.error.code === 'EXPORT_HIGH_RISK_DENIED' || result.error.code === 'EXPORT_OVERWRITE_CANCELLED') {
+      mapped = { code: 'EXPORT_DENIED', retryable: true };
+    } else if (result.error.code === 'TARGET_DENIED' || result.error.code === 'TARGET_CHANGED') {
+      let workspaceChanged = false;
+      try {
+        const current = this.deps.readSession(sessionId);
+        const currentCheck = await verifyContractExportWorkspaceTarget({ payload: proposalArgs, currentWorkspacePath: current?.workspacePath, fence: this.deps.fence });
+        workspaceChanged = !currentCheck.ok && currentCheck.code === 'EXPORT_WORKSPACE_CHANGED';
+      } catch { workspaceChanged = false; }
+      mapped = { code: workspaceChanged ? 'EXPORT_WORKSPACE_CHANGED' : 'EXPORT_TARGET_INVALID', retryable: false };
+    } else if (result.error.code === 'BACKUP_FAILED' || result.error.code === 'ATOMIC_WRITE_FAILED' || result.error.code === 'IO_FAILED') {
+      mapped = { code: 'EXPORT_WRITE_FAILED', retryable: true };
+    } else {
+      mapped = { code: 'EXPORT_FAILED', retryable: true };
+    }
+    await this.writeLog(reviewDir, reviewId, { kind, fileName, targetPath, proposalId: result.canonicalProposalId ?? proposalRequest.requestId, at: this.now().toISOString(), status: mapped.code === 'EXPORT_DENIED' ? 'denied' : 'failed', errorCode: mapped.code, errorMessage: result.error.message, resultDigest: loaded.resultDigest, decisionsDigest: loaded.decisionsDigest }, sessionId);
     return errorResult(mapped.code, result.error.message, mapped.retryable, kind);
   }
   const written = await stat(result.path);
@@ -3756,6 +4230,10 @@ try {
 
 ```ts
 // apps/desktop/electron/main/ipc.ts decideApproval 关键实现
+const isDeclaredToolForProfile = (profileId: string, toolName: string): boolean => {
+  try { return rt.agentOf(profileId).tools.some((tool) => tool.toLowerCase() === toolName.toLowerCase()); }
+  catch { return false; }
+};
 ipcMain.handle('sparkii:decideApproval', async (_e, id: string, approved: boolean, note?: string, approvalScope?: 'once' | 'session' | 'trust-dir') => {
   const expectedTaskId = broker.ownerTaskId(id);
   const pending = rt.gate.get(id);
@@ -3794,22 +4272,136 @@ ipcMain.handle('sparkii:decideApproval', async (_e, id: string, approved: boolea
       return next;
     }
   }
-  // Phase 0–4 过渡：仅未迁移且已声明的 legacy 模型 proposal 保留旧执行；business/已迁移绝不执行
-  if (
-    out.status === 'approved'
+  // Phase 0–4 过渡：仅未迁移且已声明的 legacy 模型 proposal 保留旧执行；business/engine-action/已迁移绝不执行
+  const legacyEligible = out.status === 'approved'
     && out.executionMode !== 'caller'
     && out.toolName !== 'workflow.approval'
     && out.auditMode !== 'business-proposal'
     && out.auditMode !== 'engine-action'
     && !P0B_UNIFIED_TOOLS.has(out.toolName)
-    && isDeclaredToolForProfile(out.profileId, out.toolName)
-  ) {
-    // 仅 legacy 分支：保留原保存框/合同 fence/legacy CapabilityGateway 执行代码（Phase 5 Task 19 删除）
-    // 该分支不处理 business-proposal/engine-action/灰度工具；未声明工具走拒绝。
+    && isDeclaredToolForProfile(out.profileId, out.toolName);
+  if (legacyEligible) {
+    let result: unknown;
+    let executionBlocked = false;
+    if (out.toolName === 'report.export') {
+      const payload = (out.payload ?? {}) as Record<string, unknown>;
+      const suggested = typeof payload.path === 'string' && payload.path.trim() ? payload.path : undefined;
+      const path = suggested ?? await resolveExportPath(getWindow, process.env, (win, opts) =>
+        dialog.showSaveDialog(win as BrowserWindow, opts));
+      broker.assertOwner(id);
+      if (path) {
+        const canonical = approvedProposalForExecution(rt, out.id, out);
+        const updated = canonical ? rt.gate.updateApprovedPayload(canonical, { ...payload, path }) : undefined;
+        if (!updated) {
+          executionBlocked = true;
+          out = rt.gate.get(out.id) ?? out;
+        } else {
+          out = updated;
+        }
+      } else {
+        await rt.audit.append({ actor: rt.subject.userId, action: 'execution.blocked', resource: out.toolName });
+        out.execution = { ok: false, error: 'export path canceled' };
+      }
+    }
+    if (!executionBlocked && out.toolName === 'report.export' && out.payload
+      && typeof out.payload === 'object' && (out.payload as Record<string, unknown>).contractReview) {
+      const currentSession = rt.chatSessions.get(out.sessionId);
+      const targetCheck = await verifyContractExportWorkspaceTarget({ payload: out.payload, currentWorkspacePath: currentSession?.workspacePath, fence: contractExportFence });
+      if (!targetCheck.ok) {
+        executionBlocked = true;
+        out = { ...out, execution: { ok: false, error: targetCheck.message } };
+        await rt.audit.append({ actor: rt.subject.userId, action: 'execution.blocked', resource: out.toolName, sessionId: out.sessionId, decision: 'denied', payloadSummary: targetCheck.code, payloadHash: out.payloadHash });
+      }
+    }
+    if (!executionBlocked && out.execution?.error !== 'export path canceled') {
+      broker.assertOwner(id);
+      if (rt.security) {
+        let legacyGrant: TaskGrant | undefined;
+        let legacyAction: SecurityAction | undefined;
+        try {
+          if (!expectedTaskId) throw new Error('approval has no owning task');
+          legacyGrant = rt.security.taskLifecycle.assertActive(out.sessionId, expectedTaskId);
+          broker.assertOwner(id);
+          legacyAction = {
+            id: out.id, subjectId: rt.subject.userId, taskId: legacyGrant.taskId, sessionId: out.sessionId,
+            agentId: legacyGrant.agentId, profileId: out.profileId, toolName: out.toolName,
+            capability: 'connector.invoke', approvalClass: 'human_required',
+            resources: [{ kind: 'connector', value: out.toolName, scope: 'external' }],
+            payload: out.payload, payloadHash: out.payloadHash, risk: out.risk, reason: out.summary,
+            externalEffect: 'connector',
+          };
+          const lease = rt.security.capabilityGateway.issue(legacyAction, legacyGrant);
+          await rt.audit.append({
+            actor: rt.subject.userId, action: 'gateway.lease-issued', resource: out.toolName,
+            payloadSummary: lease.fingerprint, sessionId: out.sessionId, taskId: legacyAction.taskId,
+            actionId: legacyAction.id, ruleId: 'gateway.lease', capability: legacyAction.capability,
+            payloadHash: legacyAction.payloadHash, platform: process.platform,
+            sandboxVersion: rt.security.hostShellReport.version, decision: 'approved',
+          });
+          broker.assertOwner(id);
+          rt.security.taskLifecycle.assertActive(out.sessionId, expectedTaskId);
+          const canonical = approvedProposalForExecution(rt, out.id, out);
+          if (!canonical || !proposalMatchesConnectorAction(canonical, legacyAction)) {
+            throw new Error('approval invalidated before gateway execution');
+          }
+          out = canonical;
+          out = await rt.security.capabilityGateway.execute(legacyAction, lease.id, legacyGrant, async () => {
+            broker.assertOwner(id);
+            rt.security?.taskLifecycle.assertActive(out.sessionId, expectedTaskId);
+            const current = approvedProposalForExecution(rt, out.id, out);
+            if (!current || !proposalMatchesConnectorAction(current, legacyAction!)) {
+              throw new Error('approval invalidated before connector execution');
+            }
+            const target = await guardApprovedExternalTarget(current);
+            if (!target.ok) throw new Error(target.message);
+            return rt.executor.execute(current, { actor: rt.subject.userId });
+          });
+          result = out.execution?.result;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          out.execution = { ok: false, error: message };
+          await rt.audit.append({
+            actor: rt.subject.userId, action: 'gateway.execution-blocked', resource: out.toolName,
+            payloadSummary: message, sessionId: out.sessionId, taskId: legacyGrant?.taskId,
+            actionId: legacyAction?.id, ruleId: 'gateway.execution-blocked', capability: legacyAction?.capability,
+            payloadHash: legacyAction?.payloadHash, platform: process.platform,
+            sandboxVersion: rt.security?.hostShellReport.version, decision: 'failed',
+          });
+        }
+      } else {
+        const canonical = approvedProposalForExecution(rt, out.id, out);
+        if (!canonical) {
+          executionBlocked = true;
+          out = rt.gate.get(out.id) ?? out;
+        } else {
+          const target = await guardApprovedExternalTarget(canonical);
+          if (!target.ok) {
+            executionBlocked = true;
+            out = { ...canonical, execution: { ok: false, error: target.message } };
+          } else {
+            out = await rt.executor.execute(canonical, { actor: rt.subject.userId });
+          }
+          result = out.execution?.result;
+        }
+      }
+    }
+    const current = rt.gate.get(out.id);
+    const legacyOk = !executionBlocked && out.execution?.ok !== false
+      && Boolean(current && !current.privacyRedacted && (current.status === 'approved' || current.status === 'executed'));
+    broker.decide(out.id, {
+      approved: legacyOk,
+      status: legacyOk ? out.status : current?.privacyRedacted ? 'denied' : 'failed',
+      result: legacyOk ? result : undefined,
+      ...(approvalScope ? { approvalScope } : {}),
+    });
+    return legacyOk ? out : current;
   }
-  const executionOk = out.status === 'approved' || out.status === 'executed' ? true : false;
+  if (out.status === 'approved') {
+    broker.decide(out.id, { approved: true, status: out.status, ...(approvalScope ? { approvalScope } : {}) });
+    return out;
+  }
   broker.decide(out.id, {
-    approved: executionOk, status: out.status,
+    approved: false, status: 'denied', cancelReason: 'user-denied',
     ...(approvalScope ? { approvalScope } : {}),
   });
   return out;
@@ -3865,7 +4457,7 @@ git commit -m "feat(ipc): P0b business export path, contract executor and state-
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 
-const src = (rel: string) => readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8');
+const src = (rel: string) => readFileSync(new URL(`../../../${rel}`, import.meta.url), 'utf8');
 
 function callSiteCount(source: string, needle: string): number {
   return source.split('\n').filter((line) => line.includes(needle) && !line.trimStart().startsWith('//')).length;
@@ -3875,10 +4467,11 @@ describe('P0b architecture baseline (transitional)', () => {
   it('broker.route call sites are the three business confirmations plus guarded transitional bindProposalRequests', () => {
     const ipc = src('apps/desktop/electron/main/ipc.ts');
     const workflow = src('apps/desktop/electron/main/workflow.ts');
-    expect(callSiteCount(workflow, 'broker.route(')).toBe(1);
+    // Phase 0 现状：workflow.ts 仍有 runTool/onProposal/requestApproval 三处 broker.route；Task 17 删除 runTool 后为 2，Task 19 严格为 1
+    expect(callSiteCount(workflow, 'broker.route(')).toBe(3);
     expect(callSiteCount(ipc, 'broker.route(')).toBeGreaterThanOrEqual(2);
-    expect(ipc).toContain('rejectMigratedProposal');
-    expect(ipc.indexOf('broker.route(')).toBeGreaterThan(-1);
+    expect(ipc).toContain('rejectLegacyProposalTool');
+    expect(workflow).toContain('rejectLegacyProposalTool');
   });
 
   it('gate.submit only appears in workflow createBroker.request', () => {
@@ -3910,10 +4503,12 @@ describe('P0b transitional gray release', () => {
   it('legacy proposal envelope rejects migrated tools and allows only unmigrated legacy tools', async () => {
     const { P0B_UNIFIED_TOOLS } = await import('../electron/main/security/p0b-rollout.js');
     const ipcSource = readFileSync(new URL('../electron/main/ipc.ts', import.meta.url), 'utf8');
-    expect(ipcSource).toContain("code: 'TOOL_ROUTE_MIGRATED'");
-    expect(ipcSource).toContain("code: 'TOOL_NOT_DECLARED'");
+    const rolloutSource = readFileSync(new URL('../electron/main/security/p0b-rollout.ts', import.meta.url), 'utf8');
+    expect(rolloutSource).toContain("code: 'TOOL_ROUTE_MIGRATED'");
+    expect(rolloutSource).toContain("code: 'TOOL_NOT_DECLARED'");
+    expect(ipcSource).toContain('rejectLegacyProposalTool');
     // 灰度集合为空时旧 propose 仍可走通；Task 12+ 加入工具后，已迁移工具旧信封必须被拒：
-    for (const tool of P0B_UNIFIED_TOOLS) expect(ipcSource).toContain('P0B_UNIFIED_TOOLS.has');
+    for (const tool of P0B_UNIFIED_TOOLS) expect(rolloutSource).toContain('P0B_UNIFIED_TOOLS.has');
   });
 });
 ```
@@ -3926,28 +4521,34 @@ Expected: FAIL（`p0b-architecture.test.ts` 新文件不存在；`bindProposalRe
 - [ ] **Step 3: 实现灰度守卫与调用点收口**
 
 ```ts
-// apps/desktop/electron/main/ipc.ts
-function rejectMigratedProposal(toolName: string, profileId: string): { rejected: true; error: { code: 'TOOL_ROUTE_MIGRATED' | 'TOOL_NOT_DECLARED'; message: string } } | null {
+// apps/desktop/electron/main/security/p0b-rollout.ts（追加共享过渡守卫，ipc.ts 与 workflow.ts 共用，Task 19 删除）
+export type LegacyProposalRejection = { rejected: true; error: { code: 'TOOL_ROUTE_MIGRATED' | 'TOOL_NOT_DECLARED'; message: string } };
+export function rejectLegacyProposalTool(toolName: string, declaredTools: ReadonlySet<string>): LegacyProposalRejection | null {
   if (P0B_UNIFIED_TOOLS.has(toolName)) {
     return { rejected: true, error: { code: 'TOOL_ROUTE_MIGRATED', message: `${toolName} already routes through the unified action engine` } };
   }
-  const declared = new Set([
-    ...rt.agentOf(profileId).tools.map((tool) => tool.toLowerCase()),
-    ...(memoryEnabledFor(profileId) ? ['memory_remember', 'memory_search', 'memory_forget'] : []),
-  ]);
-  if (!declared.has(toolName.toLowerCase())) {
-    return { rejected: true, error: { code: 'TOOL_NOT_DECLARED', message: `${toolName} is not declared for profile ${profileId}` } };
+  if (!declaredTools.has(toolName.toLowerCase())) {
+    return { rejected: true, error: { code: 'TOOL_NOT_DECLARED', message: `${toolName} is not declared for the current profile` } };
   }
   return null;
 }
+export function isP0bUnifiedTool(toolName: string): boolean { return P0B_UNIFIED_TOOLS.has(toolName); }
+```
 
+```ts
+// apps/desktop/electron/main/ipc.ts
+import { rejectLegacyProposalTool } from './security/p0b-rollout.js';
+const declaredToolsForProfile = (profileId: string): ReadonlySet<string> => new Set([
+  ...rt.agentOf(profileId).tools.map((tool) => tool.toLowerCase()),
+  ...(memoryEnabledFor(profileId) ? ['memory_remember', 'memory_search', 'memory_forget'] : []),
+]);
 const bindProposalRequests = (slot: Awaited<ReturnType<typeof rt.pool.acquire>>, sessionId: string, profileId: string): void => {
   const captured = captureRuntimeBinding(sessionId);
   slot.supervisor.onProposal(async (request, context) => {
     assertRuntimeRequest(context, captured);
     const owner = resolveRuntimeOrigin(sessionId, context.originToken, captured.client, captured.lease);
     if (!owner) throw new Error(`session ${sessionId} proposal origin is not executable`);
-    const blocked = rejectMigratedProposal(request.toolName, profileId);
+    const blocked = rejectLegacyProposalTool(request.toolName, declaredToolsForProfile(profileId));
     if (blocked) {
       void rt.audit.append({
         actor: rt.subject?.userId ?? 'agent', action: 'proposal.denied', resource: request.toolName,
@@ -3964,12 +4565,34 @@ const bindProposalRequests = (slot: Awaited<ReturnType<typeof rt.pool.acquire>>,
   });
 };
 
-// workflow.ts onProposal 同样先调用同源守卫（可抽 helper 到 p0b-rollout.ts 供两边复用）
-```
-
-```ts
-// apps/desktop/electron/main/security/p0b-rollout.ts（追加共享守卫）
-export function isP0bUnifiedTool(toolName: string): boolean { return P0B_UNIFIED_TOOLS.has(toolName); }
+// apps/desktop/electron/main/workflow.ts onProposal 入口实际接入同源守卫（非注释）：
+slot.supervisor.onProposal(async (req, context) => {
+  assertBinding(sessionId!);
+  const owner = rt.resolveRuntimeOrigin?.(sessionId!, context?.originToken, slot.client, bindingLease);
+  if (!owner) throw new Error(`session ${sessionId} workflow proposal origin is not executable`);
+  const declared = new Set([
+    ...rt.agentOf(profileId).tools.map((tool) => tool.toLowerCase()),
+    ...((rt.memory?.getSettings().enabled ? ['memory_remember', 'memory_search', 'memory_forget'] : [])),
+  ]);
+  const blocked = rejectLegacyProposalTool(req.toolName, declared);
+  if (blocked) {
+    void rt.audit?.append({ actor: rt.subject?.userId ?? 'agent', action: 'proposal.denied', resource: req.toolName, sessionId: sessionId!, decision: 'denied', payloadSummary: blocked.error.code });
+    return { approved: false, proposalId: req.requestId, status: 'denied', code: blocked.error.code, ruleId: blocked.error.code === 'TOOL_ROUTE_MIGRATED' ? 'platform.tool-route-migrated' : 'profile.tool-not-declared', reason: blocked.error.message };
+  }
+  const taskId = owner.taskId;
+  const admission = owner.admission;
+  const assertOwner = (): void => {
+    assertBinding(sessionId!);
+    if (rt.security?.taskLifecycle.assertOwner) {
+      try { rt.security.taskLifecycle.assertOwner(sessionId!, { taskId, admission }); }
+      catch { throw new Error(`session ${sessionId} proposal owner is no longer active`); }
+    }
+  };
+  const decision = await broker.route({ ...req, auditMode: 'engine-action' }, { sessionId: sessionId!, profileId, taskId, admission }, assertOwner);
+  assertOwner();
+  return decision;
+});
+// workflow.ts 顶部新增 import { rejectLegacyProposalTool } from './security/p0b-rollout.js';
 ```
 
 - [ ] **Step 4: 运行测试确认通过**
@@ -4037,7 +4660,7 @@ export const P0B_UNIFIED_TOOLS: ReadonlySet<string> = new Set<string>(P0B_UNIFIE
       },
     },
     ```
-    其中 `handleConnectorReadForUnified` 仅复用现有 `knowledge.search`/`knowledge.fetch_document`/外部读的 Main 逻辑（不经过旧 `connectorRead` envelope；`tool.read` 由 `executeConnectorRead` 经 `engineProvenance` 写，内部 helper 不再重复写 `tool.read`）。
+    其中 `handleConnectorReadForUnified` 已在 Task 8 实现（仅复用现有 `knowledge.search`/`knowledge.fetch_document`/外部读的 Main 逻辑，不经过旧 `connectorRead` envelope；`tool.read` 由 `executeConnectorRead` 经 `engineProvenance` 写，内部 helper 不再重复写 `tool.read`）。
   - `sessionPromptGuard`/`sessionIsolation`/`localExecutor`/`remoteExecutor`/`targetArgument:'targetTenderId'` 保持原注册不变；`personal.*`/`radar.view.get` descriptor scope 由 `externalToolDescriptors` 从 `definition.local` 得到 `plugin`。
 
 - [ ] **Step 1: 写失败测试（读工具 0 ask、后置 guard 失败丢弃结果、plugin scope、无 action.allowed、保留 external provenance）**
@@ -4047,7 +4670,7 @@ export const P0B_UNIFIED_TOOLS: ReadonlySet<string> = new Set<string>(P0B_UNIFIE
 import { describe, expect, it, vi } from 'vitest';
 import { evaluatePolicy } from '@sparkii/approval';
 import { createActionNormalizer, mergeToolDescriptors, DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS, externalToolDescriptors } from '../electron/main/security/action-normalizer.js';
-import { tenderRadarTools } from '../../../packages/connectors/src/tender-radar/tools.js';
+import { TENDER_RADAR_TOOL_DECLARATIONS } from '../../../packages/connectors/src/tender-radar/tools.js';
 
 const grant = { taskId: 't1', sessionId: 's1', agentId: 'tender-radar', profileId: 'tender-radar', actorId: 'u1', unattended: false, planMode: 'execute', permissionMode: 'ask', workspaceRoot: 'C:/ws', workspaceIdentity: 'ws', inputRoots: [], scratchRoot: 'C:/scratch', networkDomains: [], externalCapabilities: [], createdAt: 1, expiresAt: 9_999_999_999_999 } as any;
 const probe = { inspect: async (p: string) => ({ displayPath: p, canonicalPath: p, identity: `id:${p}`, nearestExistingAncestor: p, isDirectory: false, isReparsePoint: false, exists: false }), isSameOrDescendant: async () => true, isSameObject: async () => false } as any;
@@ -4055,7 +4678,7 @@ const readTools = ['tender.search','tender.get','analysis.get','news.list','sour
 
 describe('P0b-A4 tender reads', () => {
   it('tender reads stay 0 ask with privacy guard and target checks', async () => {
-    const definitions = tenderRadarTools.filter((t) => readTools.includes(t.name));
+    const definitions = TENDER_RADAR_TOOL_DECLARATIONS.filter((t) => readTools.includes(t.name));
     const normalizer = createActionNormalizer({
       descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS, externalToolDescriptors(definitions)),
       protectedRoots: [], probe, trustedDirs: () => [],
@@ -4108,22 +4731,8 @@ export const P0B_UNIFIED_TOOLS: ReadonlySet<string> = new Set<string>(P0B_UNIFIE
 ```
 
 ```ts
-// apps/desktop/electron/main/ipc.ts：抽出 handleConnectorReadForUnified（仅 Main 逻辑，不写 action.*/不重复 tool.read）
-async function handleConnectorReadForUnified(req: ConnectorReadRequest, profileId: string, sessionId: string, assertOwner: () => void): Promise<{ ok: boolean; data?: unknown; error?: { code: string; message: string } }> {
-  assertOwner();
-  if (req.toolName === 'knowledge.search' || req.toolName === 'knowledge.fetch_document') {
-    const rec = rt.chatSessions.get(sessionId);
-    const binding = { assertBinding: assertOwner } as unknown as RuntimeRequestBinding;
-    const owner = captureTaskOwner(sessionId);
-    if (!owner) return { ok: false, error: { code: 'TASK_REVOKED', message: 'task inactive' } };
-    return handleConnectorRead(req, profileId, sessionId, binding, owner, assertOwner);
-  }
-  const service = rt.externalServices?.serviceForTool(req.toolName);
-  if (!service || !rt.externalServices) return { ok: false, error: { code: 'CONNECTOR_DENIED', message: 'external service unavailable' } };
-  const result = await rt.externalServices.invokeTool(service.id, req.toolName, req.args, `session:${sessionId}`);
-  assertOwner();
-  return result.ok ? { ok: true, data: result.data } : { ok: false, error: { code: 'CONNECTOR_DENIED', message: result.error?.message ?? 'external read denied' } };
-}
+// Task 11 仅更新 p0b-rollout.ts；ipc.ts 的 handleConnectorReadForUnified 与 connectorActionExecutor 注入已由 Task 8 完成，不重复定义。
+// 验证：grep 确认 ipc.ts 仅存在一份 function handleConnectorReadForUnified 与一份 createConnectorActionExecutor。
 ```
 
 - [ ] **Step 4: 运行测试确认通过**
@@ -4165,9 +4774,9 @@ import { readFileSync } from 'node:fs';
 describe('P0b-A4 tender writes and high-risk', () => {
   it('tender generate_analysis requires high-risk double confirmation with presentation and no session/trust', async () => {
     const { createActionNormalizer, mergeToolDescriptors, DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS, externalToolDescriptors } = await import('../electron/main/security/action-normalizer.js');
-    const { tenderRadarTools } = await import('../../../packages/connectors/src/tender-radar/tools.js');
+    const { TENDER_RADAR_TOOL_DECLARATIONS } = await import('../../../packages/connectors/src/tender-radar/tools.js');
     const { evaluatePolicy } = await import('@sparkii/approval');
-    const def = tenderRadarTools.find((t) => t.name === 'tender.generate_analysis')!;
+    const def = TENDER_RADAR_TOOL_DECLARATIONS.find((t) => t.name === 'tender.generate_analysis')!;
     const normalizer = createActionNormalizer({ descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS, externalToolDescriptors([def])), protectedRoots: [], probe, trustedDirs: () => [], resolveMemoryForgetTargets: () => [], redactMemoryPreview: (s) => s, containsValue: () => false, recordPreviewDrop: () => {} });
     const action = await normalizer.normalize({ requestId: 'r1', toolName: 'tender.generate_analysis', args: { targetTenderId: 'T-42' } }, grant);
     expect(action.risk).toBe('high-risk');
@@ -4178,13 +4787,22 @@ describe('P0b-A4 tender writes and high-risk', () => {
   });
 
   it('tender status asks once and supports session allow per target without trust dir; personal writes use plugin scope with audit and no trust dir', async () => {
-    const { SessionApprovalMemory } = await import('../electron/main/security/approval-memory.js');
-    // 同 target 第二次在 Router 走 session-memory.tool；换 target 再次 ask；
-    // 断言 personal.notes.save action.resources[0].scope==='plugin'、auditScopeOf(action)==='plugin'、
-    // 无 trustDirectory 授予；强传 choice:'trust-dir' 经 validateApproval 返回 INVALID_APPROVAL_SCOPE。
-    const ipcSrc = readFileSync(new URL('../electron/main/ipc.ts', import.meta.url), 'utf8');
-    expect(ipcSrc).toContain("bid.create_project");
-    expect(ipcSrc).toContain("resourceScope: 'plugin'");
+    const { createActionNormalizer, mergeToolDescriptors, DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS, externalToolDescriptors } = await import('../electron/main/security/action-normalizer.js');
+    const { auditScopeOf } = await import('../electron/main/security/action-audit.js');
+    const personalDecl = TENDER_RADAR_TOOL_DECLARATIONS.find((t) => t.name === 'personal.notes.save')!;
+    const normalizer = createActionNormalizer({ descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS, externalToolDescriptors([personalDecl])), protectedRoots: [], probe, trustedDirs: () => ['C:/trusted'], resolveMemoryForgetTargets: () => [], redactMemoryPreview: (s) => s, containsValue: () => false, recordPreviewDrop: () => {} });
+    const action = await normalizer.normalize({ requestId: 'r-personal', toolName: 'personal.notes.save', args: { targetTenderId: 'T-42' } }, grant);
+    expect(action.resources[0]).toMatchObject({ kind: 'connector-target', scope: 'plugin' });
+    expect(auditScopeOf(action)).toBe('plugin');
+    const { evaluatePolicy } = await import('@sparkii/approval');
+    expect(evaluatePolicy({ action, grant, profilePolicy: { requireApproval: [], timeoutMs: 300000 }, platformReady: true })).toMatchObject({ decision: 'ask', ruleId: 'platform.human-required', memoryEligible: 'session-tool' });
+    // trust-dir 仅由 Task 8 ipc trustDirectory/validateApproval 对外部路径 fs.write 授予；personal.* 在 Router 被拒。
+    const { createSessionApprovalMemory } = await import('../electron/main/security/approval-memory.js');
+    const memory = createSessionApprovalMemory();
+    memory.grantTool(grant.sessionId, 'tender.status', 'connector-target:T-42');
+    expect(memory.allowsTool(grant.sessionId, 'tender.status', 'connector-target:T-42')).toBe(true);
+    expect(memory.allowsTool(grant.sessionId, 'tender.status', 'connector-target:T-99')).toBe(false);
+    expect(readFileSync(new URL('../electron/main/ipc.ts', import.meta.url), 'utf8')).toContain("bid.create_project");
   });
 
   it('bid create project keeps contextHandoff with single target check and post-write guard keeps success + records provenance', async () => {
@@ -4225,14 +4843,12 @@ export const P0B_UNIFIED_TOOLS: ReadonlySet<string> = new Set<string>(P0B_UNIFIE
 ```
 
 ```ts
-// apps/desktop/electron/main/ipc.ts：外部工具 invokeTool 仅对非 contextHandoff 写做外层 target 校验
-// （Task 6 的 executeConnectorAction 已经通过 handoff 判断避免外层 validateProposalTarget；
-//  确保 invokeTool 内部不对 bid.create_project 调 validateProposalTarget：
-//  外层 validateProposalTarget 使用的 deps.external.validateProposalTarget 仅在 !handoff 时调用。）
-// 在 personal.* 写路径禁止 trustDirectory：
-const allowTrustDirectory = action.capability === 'fs.write' && action.resources.some((r) => r.kind === 'path' && r.scope === 'external');
-// Router trustDirectory callback 仅当 ruleId==='platform.external-write' 可授予（既有 P0 行为不变）；
-// validateApproval 对 approval.choice==='trust-dir' 仅当 action.resources.every(path external) 才接受，否则 'INVALID_APPROVAL_SCOPE'。
+// Task 12 实现说明（无死变量）：
+// - Task 6 executeConnectorAction 已对 bid.create_project（contextHandoff）跳过外层 validateProposalTarget，
+//   只保留前置 sessionPromptGuard 与 invokeTool 内 resolveImportTarget 单次 teamTarget 校验。
+// - trustDirectory 的实际 gate 在 Task 8 ipc.ts：仅 action.capability==='fs.write' 且 resources 全为 path scope external 时授予；
+//   个人.*（plugin scope）与 connector.invoke 工具不满足条件，Router 不会调用 trustDirectory，强传 choice:'trust-dir'
+//   在 validateApproval 返回 null → Router settleApproval 拒绝 INVALID_APPROVAL_SCOPE（无 trust-dir.added）。
 ```
 
 - [ ] **Step 4: 运行测试确认通过**
@@ -4306,7 +4922,7 @@ describe('P0b-A1 engine report.export end-to-end', () => {
     writeFileSync(out, 'OLD-CONTENT');
     const actions: string[] = [];
     const audit = { containsValue: () => false, engineAction: async (e: any) => { actions.push(e.type); }, businessProvenance: async () => {}, engineProvenance: async () => {} };
-    const normalizer = createActionNormalizer({ descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS), protectedRoots: [], probe: { inspect: async () => ({ displayPath: out, canonicalPath: out, identity: 'id', nearestExistingAncestor: out, isDirectory: false, isReparsePoint: false, exists: true }) } as any });
+    const normalizer = createActionNormalizer({ descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS), protectedRoots: [], probe: { inspect: async () => ({ displayPath: out, canonicalPath: out, identity: 'id', nearestExistingAncestor: out, isDirectory: false, isReparsePoint: false, exists: true }) } as any, resolveMemoryForgetTargets: () => [], redactMemoryPreview: (line: string) => line, containsValue: () => false, recordPreviewDrop: () => {} });
     const action = await normalizer.normalize({ requestId: 'r1', toolName: 'report.export', args: { title: 'T', format: 'docx', path: out } }, { taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'bid-writing', actorId: 'u1', workspaceRoot: dir, expiresAt: Date.now() + 60000 } as any);
     expect((action.payload as any).path).toBeUndefined();
     expect(action.sessionMemoryExcluded).toBe(true);
@@ -4349,6 +4965,70 @@ it('business P2 secondary confirmation approval/denial/timeout/CAS failure emits
   expect(res2).toMatchObject({ ok: false, error: { code: 'TASK_REVOKED' }, kind: 'pending-cancelled', audited: false });
   expect(failExecution).not.toHaveBeenCalled();
   expect(engineAction).not.toHaveBeenCalled();
+});
+
+it('business-proposal export audit matrix has zero action.* rows; completeExecution undefined keeps written file and approved state; lease uses externalEffect connector', async () => {
+  const h = await import('./helpers/p0b-acceptance-harness.js').then((m) => m.makeP0bHarness({ toolName: 'report.export', args: { title: '合同', format: 'docx' } }));
+  const out = join(h.dir, 'out.docx');
+  writeFileSync(out, 'OLD');
+  const { createConnectorExportAudit } = await import('../electron/main/security/action-audit.js');
+  const { createConnectorActionExecutor, buildBusinessAction } = await import('../electron/main/security/connector-action-executor.js');
+  const { createProposal } = await import('@sparkii/approval');
+  const raw = await h.gate.submit({ requestId: 'uuid', toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出', payload: { title: '合同', format: 'docx' }, risk: 'write', executionMode: 'proposal', auditMode: 'business-proposal', capability: 'connector.invoke', resourceKind: 'connector', memoryEligible: null, presentation: { summary: '导出', details: ['d'] } }, { profileId: h.profileId, sessionId: 's1', actor: 'u1', taskId: 't1' });
+  const approved = await h.gate.decide(raw.id, { userId: 'u1', roles: ['admin'] } as any, true);
+  const audit = createConnectorExportAudit({ audit: h.audit, actor: () => 'u1', containsValue: (v) => h.audit.containsValue(v) });
+  const engineAction = vi.spyOn(audit, 'engineAction');
+  const issue = vi.fn(() => ({ id: 'lease-1' }));
+  const execute = vi.fn(async (_a: any, _l: any, _g: any, fn: any) => ({ result: await fn() }));
+  const state = { assertExecutable: (p: any) => h.gate.isApprovedExecutable(p), completeExecution: vi.fn(async () => undefined), failExecution: vi.fn(async () => undefined) };
+  const executor = createConnectorActionExecutor({ broker: {} as any, gate: h.gate, audit, isCurrentAdmission: () => true, pathProbe: h.probe, buildOldFileSummaryLines: async () => [], authorizeTarget: async (t: string) => ({ kind: 'path', value: t, scope: 'workspace' }), dataDir: h.dir, capabilityGateway: { issue, execute } as any, resolveExportPath: async () => out, external: {}, document: {} as any, knowledge: {} as any });
+  const action = buildBusinessAction(approved, h.grant);
+  expect(action.externalEffect).toBe('connector');
+  const res = await executor.executeApprovedExport({ proposal: approved, action, grant: h.grant, admission: { sessionId: 's1', generation: 1 } as any, auditMode: 'business-proposal', audit, state: state as any, assertOwner: () => {}, bindSavePath: async () => ({ ok: true, canonicalPath: out, approvedAction: action, canonicalProposal: approved, authorization: { approvedHighRisk: false, actionId: action.id, approvedPayloadHash: approved.payloadHash } }) });
+  expect(res).toMatchObject({ ok: false, error: { code: 'APPROVAL_INVALIDATED' } });
+  expect(readFileSync(out).length).toBeGreaterThan(0);
+  expect(issue).toHaveBeenCalled();
+  expect(execute).toHaveBeenCalled();
+  expect(engineAction).not.toHaveBeenCalled();
+  const rows = await h.audit.query({});
+  expect(rows.some((r) => String(r.action).startsWith('action.'))).toBe(false);
+  h.audit.close();
+});
+
+it('requestExportReport ignores renderer path and forces save dialog; P2 task/admission/origin replacement cancels and does not execute; real token object required', async () => {
+  const { createExportBindSavePath } = await import('../electron/main/security/export-bind.js');
+  const { toMainAdmissionToken, toTaskAdmissionToken } = await import('../electron/main/security/connector-action-executor.js');
+  const token = { sessionId: 's1', generation: 1 } as const;
+  const main = toMainAdmissionToken(token);
+  expect(toTaskAdmissionToken(main)).toBe(token);
+  expect(toMainAdmissionToken({ sessionId: 's1', generation: 1 } as any)).not.toBe(main); // 同形伪造非同一引用
+  const audit = { containsValue: () => false, engineAction: vi.fn(async () => {}), businessProvenance: vi.fn(async () => {}), engineProvenance: vi.fn(async () => {}) };
+  const p1 = { id: 'p1', requestId: 'u1', profileId: 'bid-writing', sessionId: 's1', taskId: 't1', toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出', presentation: { summary: '导出', details: ['d'] }, payload: { title: 'T', format: 'docx' }, payloadHash: hashPayload({ title: 'T', format: 'docx' }), risk: 'write', executionMode: 'proposal', auditMode: 'business-proposal', status: 'approved', createdAt: 1 } as any;
+  const action = { id: 'p1', subjectId: 'u1', taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'bid-writing', toolName: 'report.export', capability: 'connector.invoke', approvalClass: 'human_required', resources: [{ kind: 'connector', value: 'report.export', scope: 'external' }], payload: p1.payload, payloadHash: p1.payloadHash, risk: 'write', reason: '导出', externalEffect: 'connector', presentation: p1.presentation } as any;
+  let resolvePathCalls = 0;
+  const bind = createExportBindSavePath({ auditMode: 'business-proposal', resolvePath: async () => { resolvePathCalls += 1; throw new Error('runtime origin owner inactive'); }, authorizeTarget: async (t) => ({ kind: 'path', value: t, scope: 'workspace' }), pathProbe: { inspect: async () => ({ exists: false, isDirectory: false }) } as any, buildOldFileSummaryLines: async () => [], broker: { request: vi.fn() } as any, gate: { get: vi.fn(), isApprovedExecutable: vi.fn(), updateApprovedPayload: vi.fn() } as any, audit, isCurrentAdmission: () => true });
+  const res = await bind({ action, proposal: p1, grant: { taskId: 't1', sessionId: 's1', profileId: 'bid-writing', actorId: 'u1' } as any, admission: main, audit, state: {} as any, assertOwner: () => { throw new Error('runtime origin owner inactive'); } });
+  expect(resolvePathCalls).toBe(1);
+  expect(res).toMatchObject({ ok: false, error: { code: 'TASK_REVOKED' }, kind: 'task-revoked', audited: false });
+});
+
+it('requestExportReport initial isApprovedExecutable failure returns APPROVAL_INVALIDATED with blocked provenance and error-store; success keeps active task, failure/throw revokes once; appends report_exported only on success', async () => {
+  const ipcSrc = readFileSync(new URL('../electron/main/ipc.ts', import.meta.url), 'utf8');
+  expect(ipcSrc).toContain('executeApprovedExport');
+  expect(ipcSrc).toContain("code: 'APPROVAL_INVALIDATED'");
+  expect(ipcSrc).toContain('await revokeOnce()');
+  expect(ipcSrc).toContain('report_exported');
+  expect(ipcSrc.indexOf('executeApprovedExport')).toBeLessThan(ipcSrc.indexOf("action: 'report_exported'"));
+  const audit = { containsValue: () => false, engineAction: vi.fn(async () => {}), businessProvenance: vi.fn(async () => {}), engineProvenance: vi.fn(async () => {}) };
+  const state = { assertExecutable: () => false, completeExecution: async () => undefined, failExecution: vi.fn(async () => undefined) };
+  const { createConnectorActionExecutor } = await import('../electron/main/security/connector-action-executor.js');
+  const p1 = { id: 'p1', requestId: 'u1', profileId: 'bid-writing', sessionId: 's1', taskId: 't1', toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出', payload: { title: 'T', format: 'docx' }, payloadHash: hashPayload({ title: 'T', format: 'docx' }), risk: 'write', executionMode: 'proposal', auditMode: 'business-proposal', status: 'approved', createdAt: 1 } as any;
+  const action = { id: 'p1', subjectId: 'u1', taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'bid-writing', toolName: 'report.export', capability: 'connector.invoke', approvalClass: 'human_required', resources: [{ kind: 'connector', value: 'report.export', scope: 'external' }], payload: p1.payload, payloadHash: p1.payloadHash, risk: 'write', reason: '导出', externalEffect: 'connector' } as any;
+  const executor = createConnectorActionExecutor({ broker: {} as any, gate: {} as any, audit, isCurrentAdmission: () => true, pathProbe: {} as any, buildOldFileSummaryLines: async () => [], authorizeTarget: async (t: string) => ({ kind: 'path', value: t, scope: 'workspace' }), dataDir: 'C:/data', capabilityGateway: {} as any, resolveExportPath: async () => undefined, external: {}, document: {} as any, knowledge: {} as any });
+  const res = await executor.executeApprovedExport({ proposal: p1, action, grant: { taskId: 't1', sessionId: 's1', profileId: 'bid-writing', actorId: 'u1' } as any, admission: { sessionId: 's1', generation: 1 } as any, auditMode: 'business-proposal', audit, state: state as any, assertOwner: () => {}, bindSavePath: async () => ({ ok: false, error: { code: 'TARGET_DENIED', message: 'x', ruleId: 'x' }, kind: 'validation-failed', audited: false }) });
+  expect(res).toMatchObject({ ok: false, error: { code: 'APPROVAL_INVALIDATED' }, audited: false });
+  expect(state.failExecution).toHaveBeenCalled();
+  expect(audit.businessProvenance).toHaveBeenCalledWith(expect.objectContaining({ type: 'execution.blocked' }));
 });
 ```
 
@@ -4443,11 +5123,16 @@ import { createConnectorActionExecutor } from '../electron/main/security/connect
 import { evaluatePolicy, type TaskGrant } from '@sparkii/approval';
 
 const grant: TaskGrant = { taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'bid-writing', actorId: 'u1', unattended: false, planMode: 'execute', permissionMode: 'ask', workspaceRoot: 'C:/ws', workspaceIdentity: 'ws', inputRoots: [], scratchRoot: 'C:/scratch', networkDomains: [], externalCapabilities: [], createdAt: 1, expiresAt: 9_999_999_999_999 };
-const probe = { inspect: async (p: string) => ({ displayPath: p, canonicalPath: p, identity: `id:${p}`, nearestExistingAncestor: p, isDirectory: false, isReparsePoint: false, exists: false }), isSameOrDescendant: async () => true, isSameObject: async () => false } as any;
+const probe = {
+  inspect: async (p: string) => ({ displayPath: p, canonicalPath: p, identity: `id:${p}`, nearestExistingAncestor: p, isDirectory: false, isReparsePoint: false, exists: false }),
+  isSameOrDescendant: async (root: string, target: string) => target === root || target.startsWith(`${root}/`),
+  isSameObject: async () => false,
+} as any;
+const memoryCallbacks = { resolveMemoryForgetTargets: () => [], redactMemoryPreview: (line: string) => line, containsValue: () => false, recordPreviewDrop: () => {} };
 
 describe('P0b-A10 document.read unified', () => {
   it('rejects multi-document and passes canonical documents; hard denies aliases and .sparkii', async () => {
-    const normalizer = createActionNormalizer({ descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS), protectedRoots: [], probe, trustedDirs: () => [] });
+    const normalizer = createActionNormalizer({ descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS), protectedRoots: [], probe, trustedDirs: () => [], ...memoryCallbacks });
     await expect(normalizer.normalize({ requestId: 'r1', toolName: 'document.read', args: { documents: ['a.pdf', 'b.pdf'] } }, grant)).rejects.toMatchObject({ code: 'INVALID_TARGET' });
     const action = await normalizer.normalize({ requestId: 'r2', toolName: 'document.read', args: { documents: ['C:/ws/a.pdf'] } }, grant);
     const seen: any[] = [];
@@ -4460,7 +5145,7 @@ describe('P0b-A10 document.read unified', () => {
   });
 
   it('allows trusted/external ordinary read and requires high-risk confirm for protected targets', async () => {
-    const normalizer = createActionNormalizer({ descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS), protectedRoots: [], probe, trustedDirs: () => ['C:/trusted'] });
+    const normalizer = createActionNormalizer({ descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS), protectedRoots: [], probe, trustedDirs: () => ['C:/trusted'], ...memoryCallbacks });
     const action = await normalizer.normalize({ requestId: 'r1', toolName: 'document.read', args: { documents: ['C:/trusted/a.pdf'] } }, grant);
     expect(evaluatePolicy({ action, grant, profilePolicy: { requireApproval: [], timeoutMs: 300000 }, platformReady: true })).toMatchObject({ decision: 'allow', ruleId: 'trusted.read' });
   });
@@ -4482,7 +5167,11 @@ if (action.toolName === 'document.read') {
   if (documents.length !== 1) return engineAuditFailure(audit, action, 'denied', 'INVALID_TARGET', 'platform.action-invalid', 'document.read requires exactly one document');
   const verified = await verifyDocumentReadTargets(documents, grant, deps.authorizeTarget, { approvedHighRisk: auth.approvedHighRisk });
   if (!verified.ok) {
-    return engineAuditFailure(audit, action, 'denied', verified.code, verified.code === 'HIGH_RISK_UNAPPROVED' ? 'platform.high-risk-confirm' : 'report.export.target-denied', verified.message);
+    const ruleId = verified.code === 'HIGH_RISK_UNAPPROVED' ? 'platform.high-risk-confirm'
+      : verified.code === 'TRUST_ANCHOR' ? 'platform.trust-anchor'
+      : verified.code === 'SCOPE_DENIED' ? 'document.read.scope-denied'
+      : 'document.read.target-denied';
+    return engineAuditFailure(audit, action, 'denied', verified.code, ruleId, verified.message);
   }
   data = await deps.document.executeDocumentRead({ ...(action.payload as any), documents: verified.paths }, {
     profileId: action.profileId, sessionId: action.sessionId, actor: grant.actorId, requestId: action.id,
@@ -4540,7 +5229,7 @@ export const SAFE_CACHE_EXTENSIONS = new Set(['.pdf','.doc','.docx','.xls','.xls
   export function resolveCachePath(cacheDir: string, parts: string[], fileName: string): string; // resolve + descendant 断言
   export async function fetchAndCacheDocument(opts: {...}): Promise<{ path: string }>;
   ```
-  - `rag-open.ts` 分段与 legacy 扁平路径均：扩展名白名单（小写匹配，不在白名单 → `''`）；`sanitizeSegment` 只留安全字符且长度 ≤120（截断）；文件名 `\${safeId}\${ext}` 总长 ≤255；`path.resolve(cacheDir)` 断言为缓存根的后代（`resolved === root || resolved.startsWith(root + sep)` 否则抛 `Error('cache path escapes rag-cache')`，IPc 映射 `CONNECTOR_IO`）。legacy 扁平路径先做与分段路径相同的段名/扩展名/descendant 校验；不存在才写入分段路径。
+  - `rag-open.ts` 分段与 legacy 扁平路径均：扩展名白名单（小写匹配，不在白名单 → `''`）；`sanitizeSegment` 只留安全字符且长度 ≤120（截断）；文件名 `\${safeId}\${ext}` 总长 ≤255；`resolveCachePath(cacheDir, parts, fileName)` 内部 `path.resolve` 断言为缓存根的后代（`resolved === root || resolved.startsWith(root + sep)` 否则抛 `Error('cache path escapes rag-cache')`，IPc 映射 `CONNECTOR_IO`）。legacy 扁平路径先做与分段路径相同的段名/扩展名/descendant 校验；不存在才写入分段路径。
   - `knowledge.fetch_document` 执行经 `executeConnectorRead` → `deps.knowledge.fetchDocument` → `cacheRagFile` 写 `<dataDir>/rag-cache`，不产生 path 资源、不过 `classifyPath`、不触发高危/ask、不写 `action.allowed`；成功写 1 条 `tool.read`（engineProvenance，摘要仅 metadata，无 query/正文）；失败写唯一 `action.failed` + `tool.read.failed`；保留默认数据集持久化/grounding/empty search 拒绝逻辑。
 
 - [ ] **Step 1: 写失败测试（rag-cache allow 0 ask、扩展名白名单/穿越/段长/descendant、legacy 分支、query/正文不落审计）**
@@ -4548,7 +5237,7 @@ export const SAFE_CACHE_EXTENSIONS = new Set(['.pdf','.doc','.docx','.xls','.xls
 ```ts
 // apps/desktop/test/knowledge-qa-approval-p0b.test.ts
 import { describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, existsSync } from 'node:fs';
+import { mkdtempSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { evaluatePolicy } from '@sparkii/approval';
@@ -4556,11 +5245,16 @@ import { createActionNormalizer, mergeToolDescriptors, DEFAULT_TOOL_DESCRIPTORS,
 import { fetchAndCacheDocument, SAFE_CACHE_EXTENSIONS } from '../electron/main/rag-open.js';
 
 const grant = { taskId: 't1', sessionId: 's1', agentId: 'knowledge-qa', profileId: 'knowledge-qa', actorId: 'u1', unattended: false, planMode: 'execute', permissionMode: 'ask', workspaceRoot: 'C:/ws', workspaceIdentity: 'ws', inputRoots: [], scratchRoot: 'C:/scratch', networkDomains: [], externalCapabilities: [], createdAt: 1, expiresAt: 9_999_999_999_999 } as any;
-const probe = { inspect: async (p: string) => ({ displayPath: p, canonicalPath: p, identity: `id:${p}`, nearestExistingAncestor: p, isDirectory: false, isReparsePoint: false, exists: false }), isSameOrDescendant: async () => true, isSameObject: async () => false } as any;
+const probe = {
+  inspect: async (p: string) => ({ displayPath: p, canonicalPath: p, identity: `id:${p}`, nearestExistingAncestor: p, isDirectory: false, isReparsePoint: false, exists: false }),
+  isSameOrDescendant: async (root: string, target: string) => target === root || target.startsWith(`${root}/`),
+  isSameObject: async () => false,
+} as any;
+const memoryCallbacks = { resolveMemoryForgetTargets: () => [], redactMemoryPreview: (line: string) => line, containsValue: () => false, recordPreviewDrop: () => {} };
 
 describe('P0b-A4/A10 knowledge-qa', () => {
   it('knowledge fetch document rag-cache write stays allow without high-risk ask', async () => {
-    const normalizer = createActionNormalizer({ descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS), protectedRoots: [], probe, trustedDirs: () => [] });
+    const normalizer = createActionNormalizer({ descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS), protectedRoots: [], probe, trustedDirs: () => [], ...memoryCallbacks });
     const action = await normalizer.normalize({ requestId: 'r1', toolName: 'knowledge.fetch_document', args: { datasetId: 'ds', documentId: 'doc1', fileName: 'a.pdf' } }, grant);
     expect(action.resources).toEqual([{ kind: 'connector', value: 'knowledge.fetch_document', scope: 'external' }]);
     expect(evaluatePolicy({ action, grant, profilePolicy: { requireApproval: [], timeoutMs: 300000 }, platformReady: true })).toMatchObject({ decision: 'allow', ruleId: 'platform.connector-read' });
@@ -4576,12 +5270,30 @@ describe('P0b-A4/A10 knowledge-qa', () => {
     expect(badExt.path.endsWith('.exe')).toBe(false);
     expect(relative(cacheDir, badExt.path).startsWith('..')).toBe(false);
     expect(existsSync(badExt.path)).toBe(true);
-    // legacy 扁平路径：写入一个 .env 旧文件，请求安全扩展名时不得返回 .env 旧路径
-    const legacy = join(cacheDir, 'doc2.txt');
-    const req = await fetchAndCacheDocument({ client, cacheDir, datasetId: 'ds', documentId: 'doc2', fileName: 'doc2.txt' });
+    // legacy 扁平路径：写入 .env 旧文件；请求同名安全扩展时不得返回 .env，也不允许写出 cacheDir
+    writeFileSync(join(cacheDir, 'secret.env'), 'OLD-SECRET');
+    const req = await fetchAndCacheDocument({ client, cacheDir, datasetId: 'ds', documentId: 'secret', fileName: 'secret.env' });
+    expect(req.path.endsWith('.env')).toBe(false);
     expect(req.path.startsWith(cacheDir)).toBe(true);
     expect(relative(cacheDir, req.path).startsWith('..')).toBe(false);
-    expect(legacy).toContain('doc2.txt');
+    expect(req.path).not.toBe(join(cacheDir, 'secret.env'));
+    const legacyOk = join(cacheDir, 'doc2.txt');
+    writeFileSync(legacyOk, 'LEGACY');
+    const req2 = await fetchAndCacheDocument({ client, cacheDir, datasetId: 'ds', documentId: 'doc2', fileName: 'doc2.txt' });
+    expect(req2.path).toBe(legacyOk);
+  });
+
+  it('knowledge tools are not blocked by sessionPromptGuard', async () => {
+    const guard = vi.fn(async () => ({ ok: false, error: { code: 'SESSION_ISOLATED', message: 'must not apply to knowledge' } }));
+    const runSearch = vi.fn(async () => ({ ok: true, chunks: [] }));
+    const audit = { containsValue: () => false, engineAction: vi.fn(async () => {}), businessProvenance: vi.fn(async () => {}), engineProvenance: vi.fn(async () => {}) };
+    const { createConnectorActionExecutor } = await import('../electron/main/security/connector-action-executor.js');
+    const executor = createConnectorActionExecutor({ broker: {} as any, gate: {} as any, audit, isCurrentAdmission: () => true, pathProbe: probe, buildOldFileSummaryLines: async () => [], authorizeTarget: async (t: string) => ({ kind: 'path', value: t, scope: 'workspace' }), dataDir: 'C:/data', capabilityGateway: {} as any, resolveExportPath: async () => undefined, external: { sessionPromptGuard: guard }, document: {} as any, knowledge: { runSearch, fetchDocument: runSearch } });
+    const action = await createActionNormalizer({ descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS), protectedRoots: [], probe, trustedDirs: () => [], ...memoryCallbacks }).normalize({ requestId: 'r-kb', toolName: 'knowledge.search', args: { query: 'x' } }, grant);
+    const out = await executor.executeConnectorRead(action, grant, { approvedHighRisk: false, actionId: action.id, approvedPayloadHash: action.payloadHash }, audit, { assertOwner: () => {} });
+    expect(out).toMatchObject({ result: { ok: true, chunks: [] } });
+    expect(guard).not.toHaveBeenCalled();
+    expect(runSearch).toHaveBeenCalledTimes(1);
   });
 });
 ```
@@ -4615,9 +5327,9 @@ function sanitizeSegment(value: string): string {
   return (safe || '_').slice(0, 120);
 }
 
-function ensureInsideCache(cacheDir: string, candidate: string): string {
+export function resolveCachePath(cacheDir: string, parts: string[], fileName: string): string {
   const root = resolve(cacheDir);
-  const resolved = resolve(candidate);
+  const resolved = resolve(join(cacheDir, ...parts, fileName));
   if (resolved !== root && !resolved.startsWith(`${root}${sep}`)) throw new Error('cache path escapes rag-cache');
   return resolved;
 }
@@ -4637,9 +5349,9 @@ export async function fetchAndCacheDocument(opts: {
   const safeDataset = sanitizeSegment(opts.datasetId);
   const fileName = boundedFileName(safeId, ext);
   const backendDir = sanitizeSegment(backend);
-  const scoped = ensureInsideCache(opts.cacheDir, join(opts.cacheDir, backendDir, safeDataset, fileName));
+  const scoped = resolveCachePath(opts.cacheDir, [backendDir, safeDataset], fileName);
   if (existsSync(scoped)) return { path: scoped };
-  const legacy = ensureInsideCache(opts.cacheDir, join(opts.cacheDir, fileName));
+  const legacy = resolveCachePath(opts.cacheDir, [], fileName);
   if (existsSync(legacy)) return { path: legacy };
   const bytes = await opts.client.fetchDocument(opts.datasetId, opts.documentId);
   await mkdir(join(opts.cacheDir, backendDir, safeDataset), { recursive: true });
@@ -4706,7 +5418,6 @@ export interface MemoryActionGatewayDeps {
     recordPreviewDrop(info: { toolName: 'memory_forget'; droppedCount: number; reason: 'secret-after-redaction' }): void;
     ownerAssert(): void;
     getProposal(id: string): Proposal | undefined;
-    execution: { failExecution(proposal: Proposal, reason: string): Promise<Proposal | undefined> };
     now?: () => number;
   }
   export function createMemoryActionGateway(deps: MemoryActionGatewayDeps): {
@@ -4715,7 +5426,7 @@ export interface MemoryActionGatewayDeps {
   ```
 - `executeMemoryToolAction(action, deps)`：`memory_remember`/`memory_search` 保持原逻辑与 provenance（query 只 length+sha256）；`memory_forget`：从 `action.payload` 取 `query/hitIds/hitDigest`；空命中（`noopReason` 空或 payload hitIds 空）写 `memory.forget` provenance `{removed:0,empty:true,query:{length,sha256}}` 并返回 `{result:{ok:false,reason:'未找到匹配的记忆'}}`；非空重查 `store.search(query,{limit:5,includeHistory:true}).filter(kind==='memory')` 按 id 排序重算 digest，与 `action.payload.hitIds/hitDigest` 不一致 → 写 `memory.forget` failed provenance（仅 metadata）并返回 `failure {decision:'failed',code:'MEMORY_TARGETS_CHANGED',ruleId:'memory.targets-changed',audited:false}`（零删除）；一致则逐条 `deps.assertOwner()` 后删除仍存在条目（中途 owner 变化立即停止，provenance 记录 removed 数），返回 `{result:{ok:true,removed}}`；普通错误 `{failure:{decision:'failed',code:'MEMORY_TOOL_FAILED',ruleId:'memory.execution-failed',audited:false}}`，owner 失效 `{failure:{decision:'denied',code:'TASK_REVOKED',ruleId:'task-grant.revoked',audited:false}}`。
 - `memory-action-gateway`：构造期校验四回调（resolver/redact/containsValue/recordPreviewDrop）齐备且 `getProposal`/`profilePolicyOf`/`memory` 存在，缺一抛错；`platformReady` 要求 `memoryEnabledFor(profileId) && memory.getSettings().enabled === true && profilePolicy !== undefined && Number.isFinite(profilePolicy.timeoutMs) && profilePolicy.timeoutMs > 0`；synthetic TaskGrant 字段完整（含 `taskId:'memory:'+sessionId`、`sessionId`、`agentId/profileId`、`actorId:subject.userId`、`unattended:false`、`planMode:'execute'`、`permissionMode:'ask'`、`workspaceRoot:''`、`workspaceIdentity:'memory'`、`inputRoots:[]`、`scratchRoot:''`、`networkDomains:[]`、`externalCapabilities:[]`、`createdAt:now`、`expiresAt: now + profilePolicy.timeoutMs + 60_000`）；profile declared 校验（profile.tools + memory enabled）+ platformReady 后 normalize → evaluatePolicy；allow `platform.trusted-memory` 不写 `action.allowed`；ask 时构造 `submission`（`requestId: action.id`、`toolName`、`targetSystem:'platform:'+action.capability`、`summary/preview` 按 presentation 组合、`payload`、`risk: outcome.risk ?? action.risk`、`executionMode:'caller'`、`auditMode:'engine-action'`、`capability`、`resourceKind: action.resources[0]?.kind`、`memoryEligible: outcome.memoryEligible ?? null`、`timeoutMs: profilePolicy.timeoutMs`），先 `auditActionDecision(action.ask)` 失败则返回 `AUDIT_FAILED` 不弹窗，再 `broker.request(submission, { sessionId, profileId, proposalTaskId: grant.taskId }, ownerAssert)`（meta 不含 taskId/admission；不引用 `rt`）；decision 顺序：① `PRIVACY_REDACTED` → 写唯一 `action.denied` 返回 `{ok:false,reason:'privacy-redacted',code:'PRIVACY_REDACTED',ruleId:'privacy.redacted'}`（不调 validator）；② `approved!==true` → 不调 validator，按 cancelReason/code/status 映射 `TASK_REVOKED`/`EXPIRED`/`USER_DENIED`/`APPROVAL_INVALIDATED`，写唯一 `action.denied`；③ `approved===true` → 先窄化 `proposalId`（缺省写唯一 action.denied 返回 APPROVAL_INVALIDATED，不调 getProposal）→ `canonical = getProposal(pid)`（undefined fail closed）→ `validateApproval({ kind:'engine-initial', proposal: canonical, action, expectedRisk: outcome.risk ?? action.risk, expectedPayloadHash: action.payloadHash, decision, allowedScopes:['once'], audit:{ containsValue: v => audit.containsValue(v) } })`（传 canonical，绝不传 submission）→ 失败写唯一 action.denied 返回 result.code；通过写 `action.approved`（失败写 action.denied 返回 AUDIT_FAILED 不执行）→ `executeMemoryToolAction(action, {...})`；按 `ConnectorExecutionOutcome` 映射：result → executed；failure（audited:false）写唯一 action.denied/action.failed 并返回对应 status，写审计失败转 AUDIT_FAILED。
-- `ipc.ts`：删除 `bindRuntimeActions` 内 `request.toolName.startsWith('memory_')` 旧特判；有 `actionRouter` 时统一 `actionRouter.route`；`!actionRouter` 且 memory 请求时调 gateway（构造 gateway 传 rt.memory、rt.audit、broker、subject、profileOf、`memoryEnabledFor`、`profilePolicyOf: (id) => rt.security?.profilePolicies.get(id) ?? { requireApproval: [], timeoutMs: 300_000 }`、`resolveMemoryForgetTargets`/`redactMemoryPreview`/`containsValue`/`recordPreviewDrop`（与 runtime 两处 normalizer 同源）、`ownerAssert: ownerAssert`、`getProposal: (id) => rt.gate.get(id)`、`execution: executionStatePort`）；非 memory 且无 security 仍 `platform.security-unavailable`。`ipc.ts` execute 中 `capability memory.read/memory.write` → `executeMemoryToolAction(action, { service: rt.memory!, audit: rt.audit, actor: rt.subject.userId, sessionId: grant.sessionId, profileId: action.profileId, workspacePath: rec?.workspacePath, workspaceKind: rec?.workspaceKind === 'user' ? 'user' : 'auto', assertOwner: context.assertOwner })`。declaredToolsOf 已包含 memory 工具（Task 8）。
+- `ipc.ts`：删除 `bindRuntimeActions` 内 `request.toolName.startsWith('memory_')` 旧特判；有 `actionRouter` 时统一 `actionRouter.route`；`!actionRouter` 且 memory 请求时调 gateway（构造 gateway 传 rt.memory、rt.audit、broker、subject、profileOf、`memoryEnabledFor`、`profilePolicyOf: (id) => rt.security?.profilePolicies.get(id) ?? { requireApproval: [], timeoutMs: 300_000 }`、`resolveMemoryForgetTargets`/`redactMemoryPreview`/`containsValue`/`recordPreviewDrop`（与 runtime 两处 normalizer 同源）、`ownerAssert: () => { throw new Error('owner assert must be provided per request'); }`（调用时以 route ctx.ownerAssert 覆盖）、`getProposal: (id) => rt.gate.get(id)`）；非 memory 且无 security 仍 `platform.security-unavailable`。`ipc.ts` execute 新实际分支：`if (action.capability === 'memory.read' || action.capability === 'memory.write') { if (!context) return OWNER_UNAVAILABLE failure; if (!rt.memory) return MEMORY_DISABLED failure; const rec = rt.chatSessions.get(action.sessionId); return executeMemoryToolAction(action, { service: rt.memory, audit: rt.audit, actor: rt.subject.userId, sessionId: action.sessionId, profileId: action.profileId, workspacePath: rec?.workspacePath, workspaceKind: rec?.workspaceKind === 'user' ? 'user' : 'auto', assertOwner: context.assertOwner }); }`（返回 ConnectorExecutionOutcome，由 Router 映射状态并写唯一 action.*）。declaredToolsOf 已包含 memory 工具（Task 8）。
 
 - [ ] **Step 1: 写失败测试（engine/gateway 行为、hit 绑定 TOCTOU、空命中 noop、预览隐私、meta/once scope/getProposal/无 rt 引用）**
 
@@ -4780,7 +5491,7 @@ it('memory preview redacts full line before compact, filters dropped lines, fail
     memory: memService(rows), audit: { containsValue: () => false, redactText: (s: string) => s.replace('AKIA123', '<redacted>'), append: vi.fn(async (e: any) => { auditEvents.push(e); }) } as any,
     broker: { request: brokerRequest }, subject: { userId: 'u1' },
     resolveMemoryForgetTargets: () => rows, redactMemoryPreview: (s) => s.replace('AKIA123', '<redacted>'), containsValue: (v) => String(v).includes('<redacted>'),
-    recordPreviewDrop: vi.fn(), ownerAssert: () => {}, getProposal: () => proposal, execution: { failExecution: vi.fn(async () => ({})) },
+    recordPreviewDrop: vi.fn(), ownerAssert: () => {}, getProposal: () => proposal,
   });
   // 构造期缺回调抛错
   expect(() => createMemoryActionGateway({} as any)).toThrow();
@@ -4792,6 +5503,58 @@ it('memory preview redacts full line before compact, filters dropped lines, fail
   expect(brokerRequest).not.toHaveBeenCalled();
   expect(rows).toHaveLength(1);
   expect(auditEvents.some((e) => e.action === 'action.ask')).toBe(false);
+});
+
+it('memory tools work without win32 security via memory gateway; gateway completes high-risk forget approval through decideApproval and enforces once scope/getProposal/meta', async () => {
+  const rows = [{ id: 'm1', kind: 'memory', text: 'hello' }];
+  const auditEvents: any[] = [];
+  let captured: any;
+  const proposalRef: { current?: any } = {};
+  const broker = { request: vi.fn(async (req: any, meta: any) => {
+    captured = { req, meta };
+    const p = { id: 'p1', requestId: req.requestId, profileId: meta.profileId, sessionId: meta.sessionId, taskId: meta.proposalTaskId, toolName: req.toolName, targetSystem: req.targetSystem, summary: req.summary, preview: req.preview, presentation: req.presentation, payload: req.payload, payloadHash: (await import('@sparkii/approval')).hashPayload(req.payload), risk: req.risk, executionMode: 'caller', auditMode: 'engine-action', status: 'approved', createdAt: Date.now() };
+    proposalRef.current = p;
+    return { approved: true, status: 'approved', proposalId: 'p1' };
+  }) };
+  const gateway = createMemoryActionGateway({
+    memoryEnabledFor: () => true, profilePolicyOf: () => ({ requireApproval: [], timeoutMs: 300000 }), profileOf: () => ({ tools: [] }),
+    memory: memService(rows), audit: { containsValue: () => false, redactText: (s: string) => s, append: vi.fn(async (e: any) => { auditEvents.push(e); }) } as any,
+    broker, subject: { userId: 'u1' }, resolveMemoryForgetTargets: () => rows, redactMemoryPreview: (s) => s,
+    containsValue: () => false, recordPreviewDrop: vi.fn(), ownerAssert: () => {}, getProposal: (id) => id === 'p1' ? proposalRef.current : undefined,
+  });
+  const res = await gateway.route({ requestId: 'req1', toolName: 'memory_forget', args: { query: 'hello' } }, { sessionId: 's1', profileId: 'knowledge-qa', ownerAssert: () => {} });
+  expect(res).toMatchObject({ status: 'executed', result: { ok: true, removed: 1 } });
+  expect(broker.request).toHaveBeenCalledTimes(1);
+  expect(captured.meta).toEqual({ sessionId: 's1', profileId: 'knowledge-qa', proposalTaskId: 'memory:s1' });
+  expect(captured.meta.taskId).toBeUndefined();
+  expect(captured.meta.admission).toBeUndefined();
+  expect(captured.req.executionMode).toBe('caller');
+  expect(captured.req.auditMode).toBe('engine-action');
+  expect(auditEvents.map((e) => e.action).slice(0, 2)).toEqual(['action.ask', 'action.approved']);
+  expect(rows).toHaveLength(0);
+});
+
+it('memory tools route through action router on win32 main path; empty hits skip requireApproval with zero action.allowed', async () => {
+  const ipcSrc = readFileSync(new URL('../electron/main/ipc.ts', import.meta.url), 'utf8');
+  expect(ipcSrc).toContain("action.capability === 'memory.read' || action.capability === 'memory.write'");
+  expect(ipcSrc).toContain('executeMemoryToolAction(action');
+  const normalizer = createActionNormalizer({ descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS), protectedRoots: [], probe, trustedDirs: () => [], resolveMemoryForgetTargets: () => [], redactMemoryPreview: (s) => s, containsValue: () => false, recordPreviewDrop: () => {} });
+  const { createRuntimeActionRouter } = await import('../electron/main/security/runtime-action-router.js');
+  const audits: any[] = [];
+  const router = createRuntimeActionRouter({
+    lifecycle: { assertActive: () => grant, assertCurrentAdmission: () => {} } as any,
+    normalizer, profilePolicyOf: () => ({ requireApproval: [], timeoutMs: 300000 }), platformReady: () => true,
+    approvalMemory: { allowsShell: () => false, allowsTool: () => false } as any, revalidate: async () => true,
+    validateApproval: (a: any) => a, audit: { append: async (e: any) => { audits.push(e); } } as any,
+    requestApproval: async () => ({ choice: 'once', proposalId: 'p1' }),
+    declaredToolsOf: () => new Set(['memory_search', 'memory_remember', 'memory_forget']),
+    execute: async (action, _grant, _auth, context) => executeMemoryToolAction(action, { service: memService([]), audit: { append: async () => {} }, actor: 'u1', sessionId: 's1', profileId: 'knowledge-qa', assertOwner: context!.assertOwner }),
+  });
+  const res = await router.route({ requestId: 'r-remember', toolName: 'memory_remember', args: { text: 'hello' } }, 's1');
+  expect(res.status).toBe('executed');
+  const noop = await router.route({ requestId: 'r-empty', toolName: 'memory_forget', args: { query: 'nope' } }, 's1');
+  expect(noop).toMatchObject({ status: 'executed', result: { ok: false, reason: '未找到匹配的记忆' } });
+  expect(audits.filter((e) => e.action === 'action.allowed')).toHaveLength(0);
 });
 ```
 
@@ -4906,14 +5669,13 @@ export interface MemoryActionGatewayDeps {
   recordPreviewDrop(info: { toolName: 'memory_forget'; droppedCount: number; reason: 'secret-after-redaction' }): void;
   ownerAssert(): void;
   getProposal(id: string): Proposal | undefined;
-  execution: { failExecution(proposal: Proposal, reason: string): Promise<Proposal | undefined> };
   now?: () => number;
 }
 
 export function createMemoryActionGateway(deps: MemoryActionGatewayDeps) {
   if (!deps || !deps.audit || !deps.memory || !deps.broker || !deps.profilePolicyOf || !deps.profileOf
     || !deps.resolveMemoryForgetTargets || !deps.redactMemoryPreview || typeof deps.containsValue !== 'function'
-    || typeof deps.recordPreviewDrop !== 'function' || !deps.getProposal || !deps.execution) {
+    || typeof deps.recordPreviewDrop !== 'function' || !deps.getProposal) {
     throw new Error('memory action gateway requires all injected dependencies');
   }
   const now = deps.now ?? Date.now;
@@ -4931,11 +5693,18 @@ export function createMemoryActionGateway(deps: MemoryActionGatewayDeps) {
       const profilePolicy = deps.profilePolicyOf(ctx.profileId);
       const platformReady = deps.memoryEnabledFor(ctx.profileId) && deps.memory.getSettings().enabled === true
         && profilePolicy !== undefined && Number.isFinite(profilePolicy.timeoutMs) && profilePolicy.timeoutMs > 0;
+      const ownerAssert = ctx.ownerAssert ?? deps.ownerAssert;
+      const baseDeclared = new Set(deps.profileOf(ctx.profileId).tools.map((t) => t.toLowerCase()));
+      const memoryEnabled = deps.memoryEnabledFor(ctx.profileId) && deps.memory.getSettings().enabled === true;
       const declared = new Set([
-        ...deps.profileOf(ctx.profileId).tools.map((t) => t.toLowerCase()),
-        ...(deps.memoryEnabledFor(ctx.profileId) && deps.memory.getSettings().enabled ? ['memory_remember', 'memory_search', 'memory_forget'] : []),
+        ...baseDeclared,
+        ...(memoryEnabled ? ['memory_remember', 'memory_search', 'memory_forget'] : []),
       ]);
       if (!declared.has(request.toolName.toLowerCase())) {
+        if (request.toolName.toLowerCase().startsWith('memory_') && baseDeclared.has(request.toolName.toLowerCase()) && !memoryEnabled) {
+          const outcome = { decision: 'deny' as const, ruleId: 'memory.disabled', reason: '记忆功能已关闭' };
+          return deniedResult(request.requestId, outcome, 'MEMORY_DISABLED', outcome.ruleId, outcome.reason);
+        }
         const outcome = { decision: 'deny' as const, ruleId: 'profile.tool-not-declared', reason: '工具未在当前 Profile 的 tools 中声明' };
         return deniedResult(request.requestId, outcome, 'TOOL_NOT_DECLARED', outcome.ruleId, outcome.reason);
       }
@@ -4975,7 +5744,7 @@ export function createMemoryActionGateway(deps: MemoryActionGatewayDeps) {
         };
         try { await auditActionDecision(deps.audit as any, { action, type: 'action.ask', ruleId: outcome.ruleId, detail: outcome.reason, actor: deps.subject.userId, risk: outcome.risk }); }
         catch { return { requestId: request.requestId, status: 'denied', decision: outcome, error: { code: 'AUDIT_FAILED', message: 'ask audit failed' } }; }
-        const decision = await deps.broker.request(submission, { sessionId: ctx.sessionId, profileId: ctx.profileId, proposalTaskId: grant.taskId }, ctx.ownerAssert);
+        const decision = await deps.broker.request(submission, { sessionId: ctx.sessionId, profileId: ctx.profileId, proposalTaskId: grant.taskId }, ownerAssert);
         if (decision.code === 'PRIVACY_REDACTED') {
           await auditActionDecision(deps.audit as any, { action, type: 'action.denied', ruleId: 'privacy.redacted', detail: 'privacy redacted', decision: 'denied' });
           return { requestId: request.requestId, status: 'denied', decision: outcome, error: { code: 'PRIVACY_REDACTED', message: 'privacy redacted' } };
@@ -5017,7 +5786,7 @@ export function createMemoryActionGateway(deps: MemoryActionGatewayDeps) {
         : action;
       const result = await executeMemoryToolAction(execAction, {
         service: deps.memory, audit: deps.audit as any, actor: deps.subject.userId, sessionId: ctx.sessionId,
-        profileId: ctx.profileId, assertOwner: ctx.ownerAssert,
+        profileId: ctx.profileId, assertOwner: ownerAssert,
       });
       if ('failure' in result) {
         const f = result.failure;
@@ -5032,20 +5801,54 @@ export function createMemoryActionGateway(deps: MemoryActionGatewayDeps) {
 ```
 
 ```ts
-// apps/desktop/electron/main/ipc.ts：删除 bindRuntimeActions 内 memory 特判；保留唯一路由：
-// if (!actionRouter) {
-//   if (request.toolName.startsWith('memory_') && rt.memory) {
-//     if (!memoryGateway) memoryGateway = createMemoryActionGateway({ ...同源依赖, ownerAssert, getProposal: id => rt.gate.get(id), execution: executionStatePort });
-//     return memoryGateway.route(request, { sessionId, profileId: rec?.profileId ?? '', ownerAssert });
-//   }
-//   return platform.security-unavailable;
-// }
-// execute memory 分支：
-// if (action.capability === 'memory.read' || action.capability === 'memory.write') {
-//   const rec = rt.chatSessions.get(action.sessionId);
-//   const out = await executeMemoryToolAction(action, { service: rt.memory!, audit: rt.audit, actor: rt.subject.userId, sessionId: action.sessionId, profileId: action.profileId, workspacePath: rec?.workspacePath, workspaceKind: rec?.workspaceKind === 'user' ? 'user' : 'auto', assertOwner: context!.assertOwner });
-//   return out;
-// }
+// apps/desktop/electron/main/ipc.ts：删除 bindRuntimeActions 内旧 memory propose 特判；有 actionRouter 走 router，无 actionRouter 走 gateway（非 win32）
+const memoryCallbacksForGateway = () => ({
+  resolveMemoryForgetTargets: (query: string) => rt.memory
+    ? rt.memory.store.search(query, { limit: 5, includeHistory: true }).filter((hit) => hit.kind === 'memory')
+    : [],
+  redactMemoryPreview: (text: string) => rt.audit.redactText(text),
+  containsValue: (value: unknown) => rt.audit.containsValue(value),
+  recordPreviewDrop: (info: { toolName: 'memory_forget'; droppedCount: number; reason: 'secret-after-redaction' }) => {
+    try { rt.errors.append({ id: randomUUID(), message: JSON.stringify(info), source: 'memory-preview', createdAt: Date.now() }); } catch { /* best effort */ }
+  },
+});
+let memoryGateway: ReturnType<typeof createMemoryActionGateway> | undefined;
+const resolveMemoryGateway = () => {
+  if (!memoryGateway) {
+    memoryGateway = createMemoryActionGateway({
+      memoryEnabledFor,
+      profilePolicyOf: (id) => rt.security?.profilePolicies.get(id) ?? { requireApproval: [], timeoutMs: 300_000 },
+      profileOf: (id) => ({ tools: rt.agentOf(id).tools }),
+      memory: rt.memory!, audit: rt.audit, broker, subject: rt.subject,
+      ...memoryCallbacksForGateway(),
+      ownerAssert: () => { throw new Error('owner assert must be provided per request'); },
+      getProposal: (id) => rt.gate.get(id),
+    });
+  }
+  return memoryGateway;
+};
+// bindRuntimeActions：
+if (!actionRouter) {
+  if (request.toolName.startsWith('memory_') && rt.memory) {
+    const rec = rt.chatSessions.get(sessionId);
+    return resolveMemoryGateway().route(request, { sessionId, profileId: rec?.profileId ?? '', ownerAssert });
+  }
+  return {
+    requestId: request.requestId, status: 'denied' as const,
+    decision: { decision: 'deny' as const, ruleId: 'platform.security-unavailable', reason: 'Main security layer is unavailable' },
+  };
+}
+// createRuntimeActionRouter 的 execute 内（Win32/actionRouter 路径）实现 memory 分派：
+if (action.capability === 'memory.read' || action.capability === 'memory.write') {
+  if (!context) return { failure: { decision: 'failed', code: 'OWNER_UNAVAILABLE', message: 'execute context missing', ruleId: 'action.execution-failed', audited: false } };
+  if (!rt.memory) return { failure: { decision: 'denied', code: 'MEMORY_DISABLED', message: 'memory unavailable', ruleId: 'memory.disabled', audited: false } };
+  const rec = rt.chatSessions.get(action.sessionId);
+  return executeMemoryToolAction(action, {
+    service: rt.memory, audit: rt.audit, actor: rt.subject.userId, sessionId: action.sessionId,
+    profileId: action.profileId, workspacePath: rec?.workspacePath,
+    workspaceKind: rec?.workspaceKind === 'user' ? 'user' : 'auto', assertOwner: context.assertOwner,
+  });
+}
 // p0b-rollout.ts：增加 'memory_search','memory_remember','memory_forget'
 ```
 
@@ -5068,28 +5871,38 @@ git commit -m "feat(memory): unify memory tools with hit-bound approval and cros
 **Files:**
 - Modify: `apps/desktop/electron/main/workflow.ts:1-40,400-545,680-900`（`WorkflowRunHooks.routeAction`、`runTool` 统一路由、`workflowOwnerAssert`、`allTools` 不再作执行派发）
 - Modify: `apps/desktop/electron/main/ipc.ts`（`runWorkflow` 调用点传入 routeAction 包装）
+- Modify: `apps/desktop/test/workflow-broker.test.ts`（删除/改写 1039 行旧 runTool 8 参用例）
 - Test: `apps/desktop/test/workflow-tool-step-p0b.test.ts`（新建）、`apps/desktop/test/workflow-broker.test.ts`（更新）、`apps/desktop/test/workflow-document-read.test.ts`、`apps/desktop/test/workflow-knowledge.test.ts`（更新）
 
 **Interfaces:**
 - Consumes: Task 1 `RuntimeActionRequest`；Task 7 `route(request, sessionId, admission?, ownerAssert?)`；Task 8 `actionRouter`/`assertTaskOwner`/`declaredToolsOf`；Task 14 `document.read`/`knowledge.search` 统一执行。
 - Produces:
   ```ts
-  // workflow.ts
+  // workflow.ts（在现有类型上仅追加 routeAction，保留 onReady/beforeRelease/logger）
 export interface WorkflowRunHooks {
+    onReady?: (
+      sessionId: string,
+      slot: Awaited<ReturnType<Runtime['pool']['acquire']>>,
+      bindingLease: number,
+    ) => TaskAdmissionToken | undefined | void | Promise<TaskAdmissionToken | undefined | void>;
+    beforeRelease?: (
+      sessionId: string,
+      bindingLease: number,
+      admission?: TaskAdmissionToken,
+    ) => boolean | void | Promise<boolean | void>;
+    logger?: Pick<Logger, 'log'>;
     routeAction?: (request: RuntimeActionRequest, owner: { taskId?: string; admission?: TaskAdmissionToken }, allowedTools: ReadonlySet<string>) => Promise<ActionExecutionResult>;
-    // 现有 hooks 字段保留
   }
   export async function runTool(rt: Runtime, broker: ReturnType<typeof createBroker>, toolName: string, args: unknown, sessionId: string, profileId: string, assertBinding?: () => void, owner?: { taskId?: string; admission?: TaskAdmissionToken }, hooks?: WorkflowRunHooks, allowedTools?: ReadonlySet<string>): Promise<{ ok: boolean; data?: unknown; error?: { code: string; message: string } }>;
-  // ipc.ts runWorkflow 注入：
-  // routeAction: async (request, owner, allowedTools) => {
-  //   assertTaskOwner(sessionId, { taskId: owner.taskId, admission: owner.admission }, 'action');
-  //   if (!allowedTools.has(request.toolName)) { 写 action.denied 元数据; return denied WORKFLOW_TOOL_NOT_ALLOWED }
-  //   const workflowOwnerAssert = () => assertTaskOwner(sessionId, { taskId: owner.taskId, admission: owner.admission }, 'action');
-  //   const result = await actionRouter.route(request, sessionId, owner.admission, workflowOwnerAssert);
-  //   assertTaskOwner(sessionId, { taskId: owner.taskId, admission: owner.admission }, 'action');
-  //   return result;
-  // }
   ```
+  - `ipc.ts runWorkflow` 的 `WorkflowRunHooks` 闭包：`let activeWorkflowSessionId: string | undefined;`（在 `onReady(id, slot, bindingLease)` 首行赋值 `activeWorkflowSessionId = id`）；`routeAction` 的完整可执行实现见下方 Step 3 的 ipc.ts 代码块（已完整展开 sessionId 缺失 deny、allowedTools 越界 `WORKFLOW_TOOL_NOT_ALLOWED`、workflowOwnerAssert 与 actionRouter null 检查）。
+  - `runWorkflowLoop` 的 `RunContext.runTool` 改为：
+    ```ts
+    runTool: (name, args) => runTool(rt, broker, name, args, sessionId, profileId, assertBinding, {
+      taskId: workflowTaskId, admission: workflowAdmission,
+    }, hooks, new Set(workflowRuntimeTools(pr.profile.agent.tools, rawDef))),
+    ```
+    其中 `hooks` 为 `runWorkflowLoop` 参数（与 `runWorkflow` 的 `opts` 同引用）；`workflow.ts:871` 不再使用旧 8 参调用。
 - `runTool` 对 read/写/外部所有 tool step 构造 `RuntimeActionRequest { requestId: randomUUID(), toolCallId, toolName, args }` 调 `hooks.routeAction`（缺失时 fail closed，不再直接 `executeDocumentRead`/`runMainKnowledgeSearch`/`tool.handler`/`broker.route(connectorWriteProposal(...))`）；结果映射：`executed` → `{ok:true, data: result.result}`，`denied|failed` → `{ok:false, error: result.error}`；`allTools.get` 缺失不先返回 UNKNOWN_TOOL（统一交 router 按 profile 声明 + workflow 子集判定）；`workflowRuntimeTools` 子集保留双层校验；`workflow.approval` 仍为业务确认（`broker.route` 三处之一）。
 - owner 替换/越界：`allowedTools` 不含 step tool 返回 denied `WORKFLOW_TOOL_NOT_ALLOWED` 且写 1 条 `action.denied` 元数据（ruleId `workflow.tool-not-allowed`）；`owner.taskId` 与 active grant 不一致/`admission` 替换 → `TASK_REVOKED`；保留 `workflowOwnerAssert` 传给 Router 第 4 参（非空）。
 
@@ -5144,6 +5957,17 @@ Expected: FAIL（runTool 未接受 hooks/routeAction，仍直接执行 read/brok
 ```ts
 // apps/desktop/electron/main/workflow.ts
 export interface WorkflowRunHooks {
+  onReady?: (
+    sessionId: string,
+    slot: Awaited<ReturnType<Runtime['pool']['acquire']>>,
+    bindingLease: number,
+  ) => TaskAdmissionToken | undefined | void | Promise<TaskAdmissionToken | undefined | void>;
+  beforeRelease?: (
+    sessionId: string,
+    bindingLease: number,
+    admission?: TaskAdmissionToken,
+  ) => boolean | void | Promise<boolean | void>;
+  logger?: Pick<Logger, 'log'>;
   routeAction?: (request: RuntimeActionRequest, owner: { taskId?: string; admission?: TaskAdmissionToken }, allowedTools: ReadonlySet<string>) => Promise<ActionExecutionResult>;
 }
 
@@ -5164,7 +5988,10 @@ export async function runTool(
 }
 
 // ipc.ts runWorkflow 调用点：
+let activeWorkflowSessionId: string | undefined;
 const routeAction: WorkflowRunHooks['routeAction'] = async (request, owner, allowedTools) => {
+  const sessionId = activeWorkflowSessionId;
+  if (!sessionId) return { requestId: request.requestId, status: 'denied', decision: { decision: 'deny', ruleId: 'task-grant.revoked', reason: 'workflow session missing' }, error: { code: 'TASK_REVOKED', message: 'workflow session missing' } };
   assertTaskOwner(sessionId, { taskId: owner.taskId, admission: owner.admission }, 'action');
   if (!allowedTools.has(request.toolName)) {
     await rt.audit.append({
@@ -5175,10 +6002,29 @@ const routeAction: WorkflowRunHooks['routeAction'] = async (request, owner, allo
     return { requestId: request.requestId, status: 'denied', decision: { decision: 'deny', ruleId: 'workflow.tool-not-allowed', reason: '工具不在 workflow 允许子集中' }, error: { code: 'WORKFLOW_TOOL_NOT_ALLOWED', message: 'workflow tool not allowed' } };
   }
   const workflowOwnerAssert = (): void => { assertTaskOwner(sessionId, { taskId: owner.taskId, admission: owner.admission }, 'action'); };
-  const result = await actionRouter!.route(request, sessionId, owner.admission, workflowOwnerAssert);
+  if (!actionRouter) return { requestId: request.requestId, status: 'denied', decision: { decision: 'deny', ruleId: 'platform.security-unavailable', reason: 'Main security layer is unavailable' }, error: { code: 'SECURITY_UNAVAILABLE', message: 'security unavailable' } };
+  const result = await actionRouter.route(request, sessionId, owner.admission, workflowOwnerAssert);
   assertTaskOwner(sessionId, { taskId: owner.taskId, admission: owner.admission }, 'action');
   return result;
 };
+// runWorkflow 传入 opts 时需带 routeAction，并在 onReady 内设置 activeWorkflowSessionId = id：
+const hooks: WorkflowRunHooks = {
+  ...workflowOpts,
+  routeAction,
+  async onReady(id, slot, bindingLease) {
+    activeWorkflowSessionId = id;
+    return workflowOpts.onReady?.(id, slot, bindingLease);
+  },
+};
+// workflow.ts runWorkflowLoop 的 RunContext.runTool：
+runTool: (name, args) => runTool(rt, broker, name, args, sessionId, profileId, assertBinding, {
+  taskId: workflowTaskId, admission: workflowAdmission,
+}, hooks, new Set(workflowRuntimeTools(pr.profile.agent.tools, rawDef))),
+// 旧 workflow 测试更新（与主链对齐）：
+// workflow-document-read.test.ts / workflow-knowledge.test.ts 的 runTool 调用补 hooks 与 allowedTools：
+// const routeAction = vi.fn(async (req) => ({ requestId: req.requestId, status: 'executed' as const, decision: { decision: 'allow' as const, ruleId: 'platform.connector-read', reason: 'ok' }, result: { ok: true, data: { text: 'x', engine: 'native' } } }));
+// runTool(rt, {} as any, 'document.read', args, 's1', 'contract-review', undefined, undefined, { routeAction }, new Set(['document.read']))
+// 并在无 routeAction 的旧用例中断言 WORKFLOW_TOOL_NOT_ALLOWED（不直接调 executeDocumentRead/runMainKnowledgeSearch）。
 ```
 
 - [ ] **Step 4: 运行测试确认通过**
@@ -5205,7 +6051,7 @@ git commit -m "feat(workflow): route all tool steps through unified action route
 - Modify: `apps/desktop/electron/main/security/p0b-rollout.ts`（删除文件/或由 Task 19 删除；Task 18 先清空并停止引用）
 - Modify: `apps/desktop/electron/main/saddle.ts`、`packages/agent-host/src/types.ts`、`apps/desktop/electron/main/security/runtime-action-router.ts`（移除 `unifiedTools`/`P0B_UNIFIED_TOOLS` 依赖）
 - Modify: `packages/connectors/src/report/index.ts:40-76`（`reportConnector` handler 退役返回 `{ok:false,error:{code:'CONNECTOR_HANDLER_RETIRED',...}}`）、`apps/desktop/electron/main/connector-registry.ts:1-19`（不再注册 `reportConnector`）
-- Modify: `apps/desktop/electron/main/security/document-access.ts`（删除旧 `authorizeDocumentReadPaths`/`DocumentReadAuthorization` 旧语义，仅保留 `verifyDocumentReadTargets`）
+- Modify: `apps/desktop/electron/main/security/document-access.ts`（删除旧 `authorizeDocumentReadPaths`/`DocumentReadAuthorization` 旧语义，仅保留 `verifyDocumentReadTargets`）；同步修改 `apps/desktop/electron/main/ipc.ts`（删除旧 import 与 handleConnectorRead document.read 分支）
 - Test: `packages/agent-host/test/pi-runtime-tools.test.ts`（重写）、`packages/agent-host/test/tool-registry.test.ts`、`packages/agent-host/test/coding-tools.test.ts`、`packages/agent-host/test/workspace-tools.test.ts`、`packages/agent-host/test/connector-read.test.ts`、`pi-runtime-transport.test.ts`、`pi-sdk-runtime.test.ts`、`pi-runtime-supervisor.test.ts`、`apps/desktop/test/tool-annotations-contract.test.ts`、`packages/connectors/test/report.test.ts`、`apps/desktop/test/p0b-architecture.test.ts`
 
 **Interfaces:**
@@ -5216,7 +6062,7 @@ git commit -m "feat(workflow): route all tool steps through unified action route
 export function buildPiRuntimeTools(opts: { tools: Array<ToolDef | ExternalToolDefinition>; requestAction(request: RuntimeActionRequest): Promise<ActionExecutionResult> }): PiToolDefinition[];
   // 实现直接复用 buildUnifiedPiRuntimeTools；删除旧 propose/connectorRead 类型与分支；
   // 不再在 Utility 调 def.handler（ExternalToolDefinition.host === 'main' 已由 tool-registry 强制）
-  // tool-registry.ts RegistryContext：{ cwd; workspaceRoot?; skillsDir?; requestAction(request); extraTools?; unifiedTools?; ... }（unifiedTools 可选仅用于 Task 18 过渡，Task 19 删除）
+  // tool-registry.ts RegistryContext：{ cwd; workspaceRoot?; skillsDir?; requestAction(request); extraTools? }（Task 18 移除 unifiedTools 字段；工具分支直接 buildPiRuntimeTools({ tools, requestAction })）
   // 旧 envelope union/函数全部移除；RuntimeActionRequest / actionResultEnvelope 为唯一工具协议
   // connector-registry.ts：connectors 列表移除 reportConnector，仅保留 document/knowledge/sparkiiOnto
   ```
@@ -5335,7 +6181,7 @@ export function buildPiRuntimeTools(opts: {
 // connector/external 分支统一：
 const wrapped = buildPiRuntimeTools({ tools: [tool], requestAction: ctx.requestAction })[0];
 // pi-sdk-runtime.ts：删除 proposeFromTool/connectorReadFromTool 与 pendingProposals/pendingConnectorReads 分支；
-// resolveToolDefinitions(..., { ..., requestAction: requestActionFromTool, extraTools, ... })
+// resolveToolDefinitions(saddle.tools, { cwd: saddle.cwd ?? fallbackCwd, workspaceRoot: saddle.workspaceRoot ?? fallbackWorkspaceRoot, skillsDir: saddle.skillsDir, requestAction: requestActionFromTool, extraTools: saddle.extraTools, recordSessionEntry, reportToolOutcome })
 // 删除 proposalEnvelope/connectorReadEnvelope 引用及 envelope union 对应分支；supervisor 同步移除 onProposal/onConnectorRead 处理。
 ```
 
@@ -5359,8 +6205,18 @@ export function registerConnectorHandlers(executor: ConnectorExecutor, toolNames
 ```ts
 // apps/desktop/electron/main/security/document-access.ts
 // 删除 authorizeDocumentReadPaths/DocumentReadAuthorization；仅保留 verifyDocumentReadTargets 实现（Task 6 已实现）。
-// saddle.ts / SessionSaddle / runtime-action-router 移除 unifiedTools/P0B_UNIFIED_TOOLS 相关选择分支；
-// p0b-rollout.ts 在 Task 19 删除文件（Task 18 停止所有引用并清空导出）。
+
+// apps/desktop/electron/main/ipc.ts（Task 18 同步迁移，避免引用被删导出）
+// 删除 import { authorizeDocumentReadPaths } from './security/document-access.js'；改为：
+import { verifyDocumentReadTargets } from './security/document-access.js';
+// 删除 handleConnectorRead 内旧 document.read 分支（原 2643 调用 authorizeDocumentReadPaths 的整段）：
+if (req.toolName === 'document.read') {
+  return { ok: false, error: { code: 'CONNECTOR_DENIED', message: 'document.read must route through RuntimeActionRouter' } };
+}
+// 其余 knowledge/ontology 旧 helper 保留给 Task 15 handleConnectorReadForUnified；document.read 统一由 executeConnectorRead 执行。
+// saddle.ts / SessionSaddle / tool-registry / pi-sdk-runtime 移除 unifiedTools 选择分支（tool-registry 直接 buildPiRuntimeTools({ tools, requestAction }));
+// p0b-rollout.ts 保留最小过渡导出（P0B_UNIFIED_TOOL_NAMES / P0B_UNIFIED_TOOLS / rejectLegacyProposalTool / isP0bUnifiedTool）直到 Task 19 才 git rm；
+// 这样 Task 18 单独提交仍可 typecheck（ipc.ts decideApproval/reject 仍引用它）。
 ```
 
 - [ ] **Step 4: 运行测试确认通过**
@@ -5381,7 +6237,9 @@ git commit -m "refactor(agent-host): remove propose/connectorRead tool bypass an
 
 **Files:**
 - Modify: `apps/desktop/electron/main/ipc.ts`（删除 `bindProposalRequests` 注册/定义；`decideApproval` 仅 `gate.decide + broker.decide`；删除旧 legacy 执行分支；删除 `handleMemoryToolAction` import/旧 memory propose；切换 import 至 `executeMemoryToolAction`）
-- Modify: `apps/desktop/electron/main/workflow.ts`（删除 `onProposal` 接线与 `workflow.ts:693` proposal 处理；若收到 proposal envelope 直接拒绝 `TOOL_ROUTE_MIGRATED` + `tool.local.unaccounted`；保留 `workflow.approval`/`requestExportReport`/`ContractExportService` 三处 `broker.route`）
+- Modify: `apps/desktop/electron/main/workflow.ts`（删除 `onProposal` 接线与 `workflow.ts:693` proposal 处理；保留 `workflow.approval`/`requestExportReport`/`ContractExportService` 三处 `broker.route`）
+- Modify: `apps/desktop/electron/main/ipc.ts`（在 `bindRuntimeActions` 安装旧 proposal envelope 拒绝接线；删除 `bindProposalRequests`/旧 memory propose/legacy 执行）
+- Modify: `packages/agent-host/src/pi-runtime-supervisor.ts`（默认 `proposalCb`/envelope 分支返回 `TOOL_ROUTE_MIGRATED` 拒绝结构）
 - Modify: `apps/desktop/electron/main/security/p0b-rollout.ts`（删除文件）
 - Modify: `apps/desktop/electron/main/memory/index.ts`（仅导出 `executeMemoryToolAction`，删除 `handleMemoryToolAction` 导出）
 - Modify: `apps/desktop/electron/main/workflow.ts`/`ipc.ts` 删除 `unifiedTools` 字段引用
@@ -5393,7 +6251,7 @@ git commit -m "refactor(agent-host): remove propose/connectorRead tool bypass an
   - `decideApproval` 最终仅：`gate.decide` + `broker.decide`（+ owner 失败 `failApprovedExecution(out,'task-revoked')`/error-store/`AUDIT_FAILED` 保留 + canonical proposal 返回）；不再有任何保存框/`updateApprovedPayload`/`CapabilityGateway.issue/execute`/`rt.executor.execute`/合同 fence 执行代码。
   - `ipc.ts` 不再存在 `bindProposalRequests`、`P0B_UNIFIED_TOOLS`、`memory_*` propose 分支、旧 `handleMemoryToolAction`。
   - `workflow.ts` 不再存在 `onProposal`、`broker.route(connectorWriteProposal(...))`、旧 read 直调分支；仅保留 `workflow.approval` 业务确认与 `routeAction` 钩子。`broker.route(` 调用点严格等于 3 处业务确认（`workflow.ts` requestApproval、`ipc.ts` sparkii:requestExportReport、`ipc.ts` ContractExportService propose）。
-  - `p0b-architecture.test.ts` 严格断言：`broker.route(` 3 处；`gate.submit(` 1 处（workflow createBroker）；`broker.request(` 外部白名单固定（ipc requestApproval、connector-action-executor helper、workflow createBroker 内部/业务 route、测试 mock）；`packages/agent-host/src/{pi-runtime-tools,pi-sdk-runtime,tool-registry}.ts` 与 `apps/desktop/electron/main/{ipc,workflow}.ts` 模型/工作流路径不存在 `opts.propose`/`connectorWriteProposal`（白名单 `ipc.ts requestExportReport`、`export-service.ts` 业务调用、`write-tool-presentation.ts` 辅助） / `connectorRead` 参数或调用；`reportConnector` 未在 `connector-registry.ts` 注册且 handler 返回 `CONNECTOR_HANDLER_RETIRED`；`P0B_UNIFIED_TOOLS`/`bindProposalRequests`/`onProposal`/`unifiedTools` 不存在。
+  - `p0b-architecture.test.ts` 严格断言：`broker.route(` 3 处；`gate.submit(` 1 处（workflow createBroker）；`broker.request(` 外部白名单固定（ipc requestApproval、connector-action-executor helper、workflow createBroker 内部/业务 route、测试 mock）；`packages/agent-host/src/{pi-runtime-tools,pi-sdk-runtime,tool-registry}.ts` 与 `apps/desktop/electron/main/{ipc,workflow}.ts` 模型/工作流路径不存在 `opts.propose`/`connectorWriteProposal`（白名单 `ipc.ts requestExportReport`、`export-service.ts` 业务调用、`write-tool-presentation.ts` 辅助） / `connectorRead` 参数或调用；`reportConnector` 未在 `connector-registry.ts` 注册且 handler 返回 `CONNECTOR_HANDLER_RETIRED`；`P0B_UNIFIED_TOOLS`/`bindProposalRequests`/`onProposal`/`unifiedTools` 不存在；旧 envelope 拒绝在 ipc `bindRuntimeActions` 真实接线 `rejectLegacyProposalEnvelope` 并写 `tool.local.unaccounted`。
 
 - [ ] **Step 1: 写失败测试（严格静态断言 + legacy 分支不存在 + 无 propose 残留）**
 
@@ -5450,8 +6308,13 @@ describe('P0b-A5/A13 final architecture', () => {
     expect(registry).not.toContain('reportConnector');
     const report = read('packages/connectors/src/report/index.ts');
     expect(report).toContain('CONNECTOR_HANDLER_RETIRED');
-    // ipc.ts 若收到旧 proposal envelope 直接拒绝 TOOL_ROUTE_MIGRATED（无 bindProposalRequests/onProposal 接线）
-    expect(read('apps/desktop/electron/main/ipc.ts')).toMatch(/TOOL_ROUTE_MIGRATED|proposal envelope/);
+    // ipc.ts 真实接线旧 proposal envelope 拒绝：含 helper、bindRuntimeActions 调用与 tool.local.unaccounted 审计
+    const ipc = read('apps/desktop/electron/main/ipc.ts');
+    expect(ipc).toContain('rejectLegacyProposalEnvelope');
+    expect(ipc).toContain("code: 'TOOL_ROUTE_MIGRATED'");
+    expect(ipc).toContain('tool.local.unaccounted');
+    expect(ipc).toMatch(/supervisor\.onProposal\(/);
+    expect(read('packages/agent-host/src/pi-runtime-supervisor.ts')).toContain('TOOL_ROUTE_MIGRATED');
   });
 });
 ```
@@ -5519,17 +6382,27 @@ ipcMain.handle('sparkii:decideApproval', async (_e, id: string, approved: boolea
 
 ```ts
 // apps/desktop/electron/main/workflow.ts
-// 删除 onProposal 类型/接线（workflow.ts:693）与所有旧 read 直调/connectorWriteProposal import 使用；
+// 删除 onProposal 类型/接线（workflow.ts:693）、所有旧 read 直调与顶部 `import { connectorWriteProposal } from '@sparkii/agent-host'`（以及不再使用的 executeDocumentRead/runMainKnowledgeSearch/executeOntologyTool/allTools 引用）；
 // 保留 createBroker.route 的业务确认拒绝本地工具名兜底：
 if (['bash', 'edit', 'write', 'delete', 'move'].includes(req.toolName)) {
   void rt.audit?.append({ actor: rt.subject?.userId ?? 'agent', action: 'execution.blocked', resource: req.toolName, payloadSummary: 'runtime action protocol required', sessionId: meta.sessionId });
   return Promise.resolve({ approved: false, proposalId: req.requestId, status: 'denied' });
 }
-// supervisor/ipc 若仍收到旧 proposal envelope：直接拒绝 { approved:false, status:'denied', code:'TOOL_ROUTE_MIGRATED', ruleId:'platform.tool-route-migrated' }
-// 并写一条 tool.local.unaccounted 元数据，不调用 gate.submit/不写 pending。
-export function rejectLegacyProposalEnvelope(toolName: string): { approved: false; status: 'denied'; code: 'TOOL_ROUTE_MIGRATED'; ruleId: 'platform.tool-route-migrated'; reason: string } {
+// ipc.ts 实际接线（在 bindRuntimeActions 内；每个 slot supervisor 安装一次旧 envelope 拒绝）：
+function rejectLegacyProposalEnvelope(toolName: string): { approved: false; status: 'denied'; code: 'TOOL_ROUTE_MIGRATED'; ruleId: 'platform.tool-route-migrated'; reason: string } {
   return { approved: false, status: 'denied', code: 'TOOL_ROUTE_MIGRATED', ruleId: 'platform.tool-route-migrated', reason: `${toolName} must use RuntimeActionRequest` };
 }
+if (typeof slot.supervisor.onProposal === 'function') {
+  slot.supervisor.onProposal(async (request) => {
+    void rt.audit.append({
+      actor: rt.subject?.userId ?? 'agent', action: 'tool.local.unaccounted', resource: request.toolName,
+      sessionId, decision: 'denied', payloadSummary: 'legacy proposal envelope rejected: TOOL_ROUTE_MIGRATED',
+    }).catch(() => {});
+    return rejectLegacyProposalEnvelope(request.toolName);
+  });
+}
+// packages/agent-host/src/pi-runtime-supervisor.ts 默认 proposalCb/envelope 分支返回：
+// { approved: false, proposalId: request.requestId, status: 'denied', code: 'TOOL_ROUTE_MIGRATED', ruleId: 'platform.tool-route-migrated', reason: 'proposal envelope retired' }。
 ```
 
 ```bash
@@ -5545,7 +6418,7 @@ Expected: PASS（严格 3 处 broker.route/1 处 gate.submit/broker.request 白�
 - [ ] **Step 5: 提交**
 
 ```bash
-git add apps/desktop/electron/main/ipc.ts apps/desktop/electron/main/workflow.ts apps/desktop/electron/main/memory/index.ts apps/desktop/electron/main/security/p0b-rollout.ts apps/desktop/test/p0b-architecture.test.ts apps/desktop/test/approval-p0b-acceptance.test.ts apps/desktop/test/ipc.test.ts apps/desktop/test/workflow-broker.test.ts
+git add apps/desktop/electron/main/ipc.ts apps/desktop/electron/main/workflow.ts packages/agent-host/src/pi-runtime-supervisor.ts apps/desktop/electron/main/memory/index.ts apps/desktop/electron/main/security/p0b-rollout.ts apps/desktop/test/p0b-architecture.test.ts apps/desktop/test/approval-p0b-acceptance.test.ts apps/desktop/test/ipc.test.ts apps/desktop/test/workflow-broker.test.ts
 git commit -m "refactor(ipc): remove legacy proposal execution, binds and rollout switch"
 ```
 
@@ -5554,6 +6427,7 @@ git commit -m "refactor(ipc): remove legacy proposal execution, binds and rollou
 ## Task 20: P0b-A1..A13 总验收测试与全量回归
 
 **Files:**
+- Create: `apps/desktop/test/helpers/p0b-acceptance-harness.ts`（共享真实磁盘/AuditStore/Gate/normalizer harness）
 - Modify: `apps/desktop/test/approval-p0b-acceptance.test.ts`（补齐 P0b-A1..A13 真实磁盘/AuditStore/Gate/Router/Executor 端到端用例）
 - Modify: `apps/desktop/test/approval-p0b-business-export.test.ts`、`tender-radar-approval-p0b.test.ts`、`knowledge-qa-approval-p0b.test.ts`、`document-read-unified.test.ts`、`memory-unified-approval.test.ts`、`workflow-tool-step-p0b.test.ts`、`profile-declared-tools.test.ts`、`p0b-architecture.test.ts`（确认全部关键用例名落地）
 - Test: 上述 P0b 文件 + P0/P1/P2 验收基线 + 全量 `pnpm test`
@@ -5648,6 +6522,142 @@ describe('P0b acceptance', () => {
 });
 ```
 
+```ts
+// apps/desktop/test/helpers/p0b-acceptance-harness.ts（Task 20 共享 harness，避免各验收重复漂移）
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ApprovalGate, AuditStore, type TaskGrant } from '@sparkii/approval';
+import { createActionNormalizer, mergeToolDescriptors, DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS } from '../../electron/main/security/action-normalizer.js';
+
+export async function makeP0bHarness(opts: { toolName: string; args?: Record<string, unknown>; profileId?: string; workspace?: string; memoryHits?: Array<{ id: string; text: string }> }) {
+  const profileId = opts.profileId ?? 'bid-writing';
+  const dir = opts.workspace ?? mkdtempSync(join(tmpdir(), 'p0b-acc-'));
+  const audit = new AuditStore(join(dir, 'audit.db'));
+  const gate = new ApprovalGate({ audit, policy: { requireApproval: [], timeoutMs: 60_000 }, rbac: { canApprove: () => true } as any });
+  gate.configureProfile(profileId, { policy: { requireApproval: [], timeoutMs: 60_000 }, rbac: { canApprove: () => true } as any });
+  const grant: TaskGrant = {
+    taskId: 't1', sessionId: 's1', agentId: 'a1', profileId, actorId: 'u1', unattended: false, planMode: 'execute',
+    permissionMode: 'ask', workspaceRoot: dir, workspaceIdentity: 'ws', inputRoots: [], scratchRoot: join(dir, 'scratch'),
+    networkDomains: [], externalCapabilities: [], createdAt: Date.now(), expiresAt: Date.now() + 3_600_000,
+  };
+  const normalize = (value: string) => value.replace(/\\/g, '/');
+  const probe = {
+    inspect: async (path: string) => ({ displayPath: path, canonicalPath: path, identity: `id:${path}`, nearestExistingAncestor: path, isDirectory: false, isReparsePoint: false, exists: false, linkCount: 1 }),
+    isSameOrDescendant: async (root: string, target: string) => {
+      const r = normalize(root); const t = normalize(target);
+      return t === r || t.startsWith(`${r}/`);
+    },
+    isSameObject: async () => false,
+  } as any;
+  const normalizer = createActionNormalizer({
+    descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS),
+    protectedRoots: [], probe, trustedDirs: () => [],
+    resolveMemoryForgetTargets: () => opts.memoryHits ?? [],
+    redactMemoryPreview: (text) => audit.redactText(text),
+    containsValue: (value) => audit.containsValue(value),
+    recordPreviewDrop: () => {},
+  });
+  return { dir, profileId, audit, gate, grant, probe, normalizer };
+}
+```
+
+```ts
+// apps/desktop/test/approval-p0b-acceptance.test.ts（追加真实磁盘/AuditStore/Gate/Executor 端到端；与现有 imports 合并）
+import { createProposal, type Proposal, type SecurityAction } from '@sparkii/approval';
+import { makeP0bHarness } from './helpers/p0b-acceptance-harness.js';
+import { createConnectorExportAudit } from '../electron/main/security/action-audit.js';
+import { createExportBindSavePath } from '../electron/main/security/export-bind.js';
+import { createConnectorActionExecutor, buildBusinessAction, toMainAdmissionToken } from '../electron/main/security/connector-action-executor.js';
+import { readFileSync as readFile } from 'node:fs';
+
+describe('P0b acceptance end-to-end (real AuditStore + Gate + disk)', () => {
+  it('P0b-A1 engine report.export end-to-end writes via executor with real AuditStore/Gate/backup', async () => {
+    const h = await makeP0bHarness({ toolName: 'report.export', args: { title: 'T', format: 'docx' } });
+    const action = await h.normalizer.normalize({ requestId: 'req-a1', toolName: 'report.export', args: { title: 'T', format: 'docx' } }, h.grant);
+    const proposal = createProposal({ requestId: action.id, toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出《T》', payload: action.payload, risk: 'write', executionMode: 'caller', auditMode: 'engine-action', capability: 'connector.invoke', resourceKind: 'connector', memoryEligible: null }, { profileId: h.profileId, sessionId: 's1', taskId: 't1' });
+    const submitted = await h.gate.submit({ requestId: action.id, toolName: proposal.toolName, targetSystem: proposal.targetSystem, summary: proposal.summary, payload: proposal.payload, risk: 'write', executionMode: 'caller', auditMode: 'engine-action' }, { profileId: h.profileId, sessionId: 's1', actor: 'u1', taskId: 't1' });
+    const approved = await h.gate.decide(submitted.id, { userId: 'u1', roles: ['admin'] } as any, true);
+    const out = join(h.dir, 'report.docx');
+    const audit = createConnectorExportAudit({ audit: h.audit, actor: () => 'u1', containsValue: (v) => h.audit.containsValue(v) });
+    const state = { assertExecutable: (p: Proposal) => h.gate.isApprovedExecutable(p), completeExecution: (p: Proposal) => h.gate.completeApprovedExecution(p), failExecution: (p: Proposal, r: string) => h.gate.failApprovedExecution(p, r) };
+    const executor = createConnectorActionExecutor({ broker: {} as any, gate: h.gate, audit, isCurrentAdmission: () => true, pathProbe: h.probe, buildOldFileSummaryLines: async () => [], authorizeTarget: async (t: string) => ({ kind: 'path', value: t, scope: 'workspace' }), dataDir: h.dir, capabilityGateway: { issue: () => ({ id: 'lease' }), execute: async (_a: any, _l: any, _g: any, fn: any) => ({ result: await fn() }) } as any, resolveExportPath: async () => out, external: {}, document: {} as any, knowledge: {} as any });
+    const bind = createExportBindSavePath({ auditMode: 'engine-action', resolvePath: async () => out, authorizeTarget: async (t) => ({ kind: 'path', value: t, scope: 'workspace' }), pathProbe: h.probe, buildOldFileSummaryLines: async () => [], broker: {} as any, gate: h.gate, audit, isCurrentAdmission: () => true });
+    const result = await executor.executeApprovedExport({ proposal: approved, action, grant: h.grant, admission: toMainAdmissionToken({ sessionId: 's1', generation: 1 }), auditMode: 'engine-action', audit, state, assertOwner: () => {}, bindSavePath: bind });
+    expect(result.ok).toBe(true);
+    expect(readFile(out).length).toBeGreaterThan(0);
+    const rows = await h.audit.query({});
+    expect(rows.some((r) => r.action === 'proposal.created')).toBe(false);
+    expect(rows.some((r) => r.action === 'action.executed')).toBe(false);
+    h.audit.close();
+  });
+
+  it('P0b-A2 model tools have no propose bypass; P0b-A3 profile requireApproval/yaml; P0b-A5 workflow tool steps and broker.route whitelist', async () => {
+    const pi = readSrc(new URL('../../../packages/agent-host/src/pi-runtime-tools.ts', import.meta.url), 'utf8');
+    const registry = readSrc(new URL('../../../packages/agent-host/src/tool-registry.ts', import.meta.url), 'utf8');
+    expect(pi).not.toContain('opts.propose');
+    expect(registry).not.toContain('propose:');
+    const policy = evaluatePolicy({ action: { id: 'a', subjectId: 'u1', taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'bid-writing', toolName: 'read', capability: 'fs.read', approvalClass: 'auto', resources: [{ kind: 'path', value: 'C:/ws/a', scope: 'workspace' }], payload: {}, payloadHash: 'h', risk: 'read', reason: 'r' }, grant: grant(), profilePolicy: { requireApproval: ['read'], timeoutMs: 300000 }, platformReady: true });
+    expect(policy).toMatchObject({ decision: 'ask', ruleId: 'profile.require-approval', memoryEligible: null });
+    const { runTool } = await import('../electron/main/workflow.js');
+    const routeAction = vi.fn(async (req: any) => ({ requestId: req.requestId, status: 'executed' as const, decision: { decision: 'allow' as const, ruleId: 'platform.connector-read', reason: 'ok' }, result: { ok: true } }));
+    const out = await runTool({} as any, {} as any, 'knowledge.search', { query: 'x' }, 's1', 'general', undefined, { taskId: 't1' }, { routeAction }, new Set(['knowledge.search']));
+    expect(out).toMatchObject({ ok: true });
+    expect(routeAction).toHaveBeenCalledTimes(1);
+  });
+
+  it('P0b-A4 tender/document/knowledge policy assertions; P0b-A10 document/knowledge metadata without body', async () => {
+    const h = await makeP0bHarness({ toolName: 'knowledge.fetch_document', profileId: 'knowledge-qa', args: { datasetId: 'ds', documentId: 'd1', fileName: 'a.pdf' } });
+    const action = await h.normalizer.normalize({ requestId: 'req-k', toolName: 'knowledge.fetch_document', args: { datasetId: 'ds', documentId: 'd1', fileName: 'a.pdf' } }, h.grant);
+    expect(evaluatePolicy({ action, grant: h.grant, profilePolicy: { requireApproval: [], timeoutMs: 300000 }, platformReady: true })).toMatchObject({ decision: 'allow', ruleId: 'platform.connector-read' });
+    const doc = await h.normalizer.normalize({ requestId: 'req-d', toolName: 'document.read', args: { documents: [join(h.dir, 'a.pdf')] } }, h.grant);
+    expect(evaluatePolicy({ action: doc, grant: h.grant, profilePolicy: { requireApproval: [], timeoutMs: 300000 }, platformReady: true })).toMatchObject({ decision: 'allow', ruleId: 'workspace.read' });
+    h.audit.close();
+  });
+
+  it('P0b-A7 business requestExportReport full executor; P0b-A8 business-proposal audit matrix zero action.*', async () => {
+    const h = await makeP0bHarness({ toolName: 'report.export', args: { title: '合同', format: 'docx' } });
+    const out = join(h.dir, 'contract.docx');
+    const actionPayload = { title: '合同', format: 'docx' };
+    const action = await h.normalizer.normalize({ requestId: 'req-biz', toolName: 'report.export', args: actionPayload }, h.grant);
+    const p1raw = createProposal({ requestId: 'random-uuid', toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出《合同》', payload: actionPayload, risk: 'write', executionMode: 'proposal', auditMode: 'business-proposal', capability: 'connector.invoke', resourceKind: 'connector', memoryEligible: null, presentation: { summary: '导出《合同》', details: ['章节'] } }, { profileId: h.profileId, sessionId: 's1', taskId: 't1' });
+    const submitted = await h.gate.submit({ requestId: p1raw.requestId, toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出《合同》', payload: actionPayload, risk: 'write', executionMode: 'proposal', auditMode: 'business-proposal', capability: 'connector.invoke', resourceKind: 'connector', memoryEligible: null, presentation: { summary: '导出《合同》', details: ['章节'] } }, { profileId: h.profileId, sessionId: 's1', actor: 'u1', taskId: 't1' });
+    const approved = await h.gate.decide(submitted.id, { userId: 'u1', roles: ['admin'] } as any, true);
+    const businessAction = buildBusinessAction(approved, h.grant);
+    const audit = createConnectorExportAudit({ audit: h.audit, actor: () => 'u1', containsValue: (v) => h.audit.containsValue(v) });
+    const state = { assertExecutable: (p: Proposal) => h.gate.isApprovedExecutable(p), completeExecution: (p: Proposal) => h.gate.completeApprovedExecution(p), failExecution: (p: Proposal, r: string) => h.gate.failApprovedExecution(p, r) };
+    const executor = createConnectorActionExecutor({ broker: {} as any, gate: h.gate, audit, isCurrentAdmission: () => true, pathProbe: h.probe, buildOldFileSummaryLines: async () => [], authorizeTarget: async (t: string) => ({ kind: 'path', value: t, scope: 'workspace' }), dataDir: h.dir, capabilityGateway: { issue: () => ({ id: 'lease' }), execute: async (_a: any, _l: any, _g: any, fn: any) => ({ result: await fn() }) } as any, resolveExportPath: async () => out, external: {}, document: {} as any, knowledge: {} as any });
+    const bind = createExportBindSavePath({ auditMode: 'business-proposal', resolvePath: async () => out, authorizeTarget: async (t) => ({ kind: 'path', value: t, scope: 'workspace' }), pathProbe: h.probe, buildOldFileSummaryLines: async () => [], broker: {} as any, gate: h.gate, audit, isCurrentAdmission: () => true });
+    const result = await executor.executeApprovedExport({ proposal: approved, action: businessAction, grant: h.grant, admission: toMainAdmissionToken({ sessionId: 's1', generation: 1 }), auditMode: 'business-proposal', audit, state, assertOwner: () => {}, bindSavePath: bind });
+    expect(result.ok).toBe(true);
+    expect(existsSync(out)).toBe(true);
+    const rows = await h.audit.query({});
+    expect(rows.some((r) => String(r.action).startsWith('action.'))).toBe(false);
+    expect(rows.some((r) => r.action === 'proposal.executed')).toBe(true);
+    h.audit.close();
+  });
+
+  it('P0b-A11 memory unified both platforms; P0b-A12 authorization/CAS/target/owner fail closed', async () => {
+    const h = await makeP0bHarness({ toolName: 'memory_search', profileId: 'knowledge-qa', args: { query: 'q' } });
+    const memAction = await h.normalizer.normalize({ requestId: 'req-mem', toolName: 'memory_search', args: { query: 'q' } }, h.grant);
+    expect(evaluatePolicy({ action: memAction, grant: h.grant, profilePolicy: { requireApproval: [], timeoutMs: 300000 }, platformReady: true })).toMatchObject({ decision: 'allow', ruleId: 'platform.trusted-memory' });
+    const gatewaySrc = readSrc(new URL('../electron/main/security/memory-action-gateway.ts', import.meta.url), 'utf8');
+    expect(gatewaySrc).not.toMatch(/\brt\./);
+    const dir = mkdtempSync(join(tmpdir(), 'p0b-a12-e2e-'));
+    const out = join(dir, 'out.docx');
+    writeFileSync(out, 'ORIGINAL');
+    const audit = { containsValue: () => false, engineAction: vi.fn(async () => {}), businessProvenance: vi.fn(async () => {}), engineProvenance: vi.fn(async () => {}) };
+    const P1 = { id: 'p1', requestId: 'a0', profileId: 'p1', sessionId: 's1', taskId: 't1', toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出', payload: { title: 'T', format: 'docx' }, payloadHash: hashPayload({ title: 'T', format: 'docx' }), risk: 'write', executionMode: 'caller', auditMode: 'engine-action', status: 'approved', createdAt: 1 } as Proposal;
+    const action = { id: 'a0', subjectId: 'u1', taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'p1', toolName: 'report.export', capability: 'connector.invoke', approvalClass: 'human_required', resources: [{ kind: 'connector', value: 'report.export', scope: 'external' }], payload: P1.payload, payloadHash: P1.payloadHash, risk: 'write', reason: '导出', externalEffect: 'connector' } as SecurityAction;
+    const executor = createConnectorActionExecutor({ broker: {} as any, gate: {} as any, audit, isCurrentAdmission: () => true, pathProbe: { inspect: async () => ({ canonicalPath: out, isReparsePoint: false, linkCount: 1 }) } as any, authorizeTarget: async (t: string) => ({ kind: 'path', value: `${t}.changed`, scope: 'workspace' }), buildOldFileSummaryLines: async () => [], dataDir: dir, capabilityGateway: { issue: () => ({ id: 'l' }), execute: async (_a: any, _l: any, _g: any, fn: any) => ({ result: await fn() }) } as any, resolveExportPath: async () => out, external: {}, document: {} as any, knowledge: {} as any });
+    const res = await executor.executeApprovedExport({ proposal: P1, action, grant: h.grant, admission: toMainAdmissionToken({ sessionId: 's1', generation: 1 }), auditMode: 'engine-action', audit, state: { assertExecutable: () => true, completeExecution: async () => P1, failExecution: async () => P1 } as any, assertOwner: () => {}, bindSavePath: async () => ({ ok: true, canonicalPath: out, approvedAction: action, canonicalProposal: P1, authorization: { approvedHighRisk: false, actionId: action.id, approvedPayloadHash: P1.payloadHash } }) });
+    expect(res).toMatchObject({ ok: false, error: { code: 'TARGET_CHANGED' } });
+    expect(readFile(out, 'utf8')).toBe('ORIGINAL');
+    h.audit.close();
+  });
+});
+```
+
 - [ ] **Step 2: 运行 P0b 总验收与阶段回归**
 
 Run: `pnpm vitest run apps/desktop/test/approval-p0b-acceptance.test.ts apps/desktop/test/approval-p0b-business-export.test.ts apps/desktop/test/tender-radar-approval-p0b.test.ts apps/desktop/test/knowledge-qa-approval-p0b.test.ts apps/desktop/test/document-read-unified.test.ts apps/desktop/test/memory-unified-approval.test.ts apps/desktop/test/workflow-tool-step-p0b.test.ts apps/desktop/test/profile-declared-tools.test.ts apps/desktop/test/p0b-architecture.test.ts apps/desktop/test/approval-settlement.test.ts apps/desktop/test/connector-action-executor.test.ts apps/desktop/test/action-normalizer.test.ts apps/desktop/test/profile-policy.test.ts packages/approval/test/action-contract.test.ts packages/approval/test/security-policy.test.ts packages/approval/test/gate.test.ts packages/approval/test/proposal.test.ts apps/desktop/test/approval-p0-acceptance.test.ts apps/desktop/test/audit-p1-acceptance.test.ts apps/desktop/test/approval-p2-acceptance.test.tsx`
@@ -5684,5 +6694,63 @@ git status --short
 git diff --stat origin/main...HEAD
 # 期望只出现一个新增文件：docs/superpowers/plans/2026-12-24-specialized-agents-unified-approval-implementation-plan.md
 ```
+
+---
+
+## 架构评审（PR #208）BLOCK/N 修复映射
+
+| 项 | 归口位置 | 修复结论 |
+| --- | --- | --- |
+| B1 | Task 2 Step 1/3、被打破测试表 `profile-policy.test.ts` | `externalToolDescriptors` 恢复 trim/空名/与 DEFAULT 大小写不敏感重名拒绝 `invalid or duplicate external tool descriptor`；TDD 保留 `profile-policy.test.ts:61-65`。 |
+| B2 | Task 2 Step 3 DEFAULT 描述符、Task 13 A1 夹具 | `DEFAULT_TOOL_DESCRIPTORS.report.export` 显式 `sessionMemoryExcluded:true`；policy human_required 返回 `memoryEligible:null`。 |
+| B3 | Task 2 Step 3 memory_forget normalizer | 命中时无条件初始化 `presentation={summary,details?,previewLines}`；全丢仍 `PRIVACY_REDACTED`。 |
+| B4 | Task 2/13/14/15 测试夹具、Task 20 harness | 所有合并 `PLATFORM_MEMORY_DESCRIPTORS` 的测试统一传 resolver/redact/containsValue/recordPreviewDrop（或 `makeP0bHarness`）；构造期 fail closed 不放宽。 |
+| B5 | Task 7 Step 3 runtime 回调 | `memoryNormalizerCallbacks(() => runtimeRef.current)` 延迟取 runtime，初始 normalizer 在 `const runtime` 前安全；最终 normalizer 同源。 |
+| B6 | Task 4 Step 3 `cancelPending` | 审计失败/抛错时保持 pending、不写 map、`return undefined`；仅 fail/complete 抛 `GateError('AUDIT_FAILED')`。 |
+| B7 | Task 4 Step 1/3 broker | 恢复 `onProposalInvalidated` 订阅；`rt.audit?.containsValue` 安全、`gate.cancelPending/cancelSession/cancelTask` 用 `typeof === 'function'` 兼容旧 gateHarness；新增 onProposalInvalidated/AUDIT_FAILED/cancelTask/cancelSession 测试；被打破表登记。 |
+| B8 | Task 5 Step 1/3 `validateApproval` | secondary 校验 `parent.status==='approved'`/`!privacyRedacted`/`!containsValue(parent)`；engine-secondary 严格校验 parentAction id/requestId/payloadHash/risk/tool/session/profile/task 与 action 一致；新增负向测试。 |
+| B9 | Task 6 Step 3 `recheckTarget`/`executeApprovedExport` | 绑定后 lease 前与 `capabilityGateway.execute` 内写前均 `authorizeTarget`+`pathProbe.inspect` 复核 canonical/parent/reparse/hardlink/scope，失败 `TARGET_DENIED`/`TARGET_CHANGED` 不写；测试覆盖。 |
+| B10 | Task 6 Step 3 `ownerTerminal`/`checkOwner`/`finalizeFailure` | 入口/绑定后/执行内 `assertOwner` 均捕获成结构化 `TASK_REVOKED`/`task-revoked`；engine 唯一 `action.denied`、business `failExecution`+`execution.blocked`，不落入技术失败 catch。 |
+| B11 | Task 6 Step 3 `completeExecution` 分支 | engine `!completed` 写唯一 `action.failed` 成功返回 `audited:true`（失败返回 `AUDIT_FAILED`/audited:false），不再与 Router 双写；business 保持 approved/文件/blocked 语义。 |
+| B12 | Task 6 Step 3 helper preflight、export-bind confirm 失败分支 | preflight 校验 `gate.isApprovedExecutable(originalProposal)`/`containsValue` 与 boundPayload path + boundCandidateAction path 资源/身份字段；失败 engine 由 bindSavePath 写唯一 `action.denied`、business `audited:false` 带 canonicalProposal。 |
+| B13 | Task 6 Step 3 executeConnectorRead、Task 15 测试 | `knowledge.*` 跳过前置/后置 `sessionPromptGuard`；新增 knowledge 不被 guard 误拦回归测试。 |
+| B14 | Task 7 Step 1/3 route | 保留 `options.execute` try/catch，异常写唯一 `action.failed` 并返回 failed/`ACTION_EXECUTION_FAILED`；新增 execute throw 测试。 |
+| B15 | Task 8 Step 3 | `const actionRouter = rt.security ? createRuntimeActionRouter(...) : null`；`connectorActionExecutor` 仅 `rt.security` 时构造、无 security 走 `memoryGateway`；不再访问 `rt.security!`。 |
+| B16 | Task 8 Step 1 profile-declared 测试 | 源码断言改正则 `/memory_remember['"],\s*['"]memory_search['"],\s*['"]memory_forget/`，兼容计划实现的空格。 |
+| B17 | Task 9 Step 1 business-export 测试 | 源码断言改为匹配 `delete (safeSummary as Record<string, unknown>).path` 与 `const presentation = { summary: summaryLine, details }`（与实际实现一致），不再用不可能的固定子串。 |
+| B18 | Task 9 Step 3 decideApproval | 灰度 legacy 分支完整展开（保存框/updateApprovedPayload/合同 fence/gateway issue/execute/rt.executor.execute/守卫与审计），条件严格排除 business/engine/P0B 工具/未声明；Task 19 再删除；Task 13 补测试。 |
+| B19 | Task 9 Step 3 ContractExportService | 上下文检查加入 `!release` 并 fail closed `EXPORT_FAILED`（message `TASK_REVOKED`）；删除不存在的 `PRIVACY_REDACTED` 比较；TARGET 类按 workspace 检测输出 `EXPORT_WORKSPACE_CHANGED`/`EXPORT_TARGET_INVALID`；错误码映射对齐 spec 表。 |
+| B20 | Task 10 Step 1 p0b-architecture `src` | 路径修为 `new URL(\`../../../${rel}\`, import.meta.url)`，与 Task 19 同基准。 |
+| B21 | Task 10 Step 1/3、Task 17/19 | Phase 0 测试允许 workflow.ts 3 处 `broker.route`（注释说明 Task 17→2、Task 19→1）；实际在 `p0b-rollout.ts` 新增共享 `rejectLegacyProposalTool`，ipc `bindProposalRequests` 与 workflow `onProposal` 均实际调用并写拒绝审计，不是注释。 |
+| B22 | Task 11/12 Step 1 | 改用真实 `TENDER_RADAR_TOOL_DECLARATIONS`（main 导出），不再引用不存在的 `tenderRadarTools`。 |
+| B23 | Task 12 Step 1/3 | 删除 ipc `resourceScope` 源码断言，改为真实 normalizer descriptor/`action.resources[0].scope==='plugin'`/`auditScopeOf` 行为断言；删除 dead `allowTrustDirectory`。 |
+| B24 | Task 14 Step 1 probe | probe `isSameOrDescendant` 按路径前缀判断（workspace/trusted 分开），并补 memory 四回调；trusted.read 断言可满足。 |
+| B25 | Task 16 Step 1/3 ipc execute | Task 16 实际新增 Win32 execute memory 分支（`executeMemoryToolAction` 返回 outcome），删除注释块；新增 router+executeMemoryToolAction 与 ipc 源码断言测试。 |
+| B26 | Task 17 Step 3 `WorkflowRunHooks` | 保留现有 `onReady`/`beforeRelease`/`logger`，仅追加 `routeAction?`；类型与 main 完全一致。 |
+| B27 | Task 17 Step 1/3、被打破表 | `runWorkflow`/`runWorkflowLoop` 通过 hooks 传 `routeAction` 与 allowedTools；ipc 闭包用 `activeWorkflowSessionId` 避免未定义 `sessionId`，`actionRouter` 不再 `!`；`workflow-document-read/knowledge` 与 `workflow-broker:1039` 更新测试签名/夹具并在表登记。 |
+| B28 | Task 18 Step 3 ipc 迁移 | Task 18 同步修改 ipc：删除 `authorizeDocumentReadPaths` import/调用与旧 `handleConnectorRead` document.read 分支（改为拒绝/统一 Router），避免删除导出后编译失败。 |
+| B29 | Task 19 Step 1/3 | ipc 定义 `rejectLegacyProposalEnvelope` 并在 `bindRuntimeActions` 安装 `slot.supervisor.onProposal` 拒绝接线 + 写 `tool.local.unaccounted`；supervisor 默认 proposal 分支返回 `TOOL_ROUTE_MIGRATED`；测试按 ipc 真实接线断言。 |
+| B30 | Task 6/9/13/16/20 Step 1 | 补齐 A1/A7/A8/A10/A11/A12 可执行测试（Task 6 添加 cancel/input/high-risk/backup-fail/stale-target/auth/owner-revoked/helper-preflight 等；Task 13 添加 business 零 action.*/complete undefined/lease/token/replacement/initial-invalid 等；Task 16 添加 gateway 成功审批/一次 scope/meta 与 Win32 router；Task 20 新增共享 harness 与真实 AuditStore/Gate/磁盘/Executor 端到端 A1/A4/A7/A8/A11/A12）。 |
+| B31 | 被打破测试清单 | 新增 profile-policy 重名、runtime-action-router execute throw、workflow-broker onProposalInvalidated/gateHarness/hooks/1039、workflow-document-read/knowledge 旧 8 参、源码/行为不可满足断言等行，逐项给出归口 Task 与改法。 |
+| N1 | Task 1/6 Interfaces | `MainAdmissionToken` 品牌类型归 Task 1 connector-contract；`toMainAdmissionToken`/`toTaskAdmissionToken` 桥归 Task 6 connector-action-executor.ts（Main-only）。 |
+| N2 | Task 5 Step 3 approval-settlement | 改为本地 `createHash`+canonical JSON 实现 `hashApprovalPayload`，仅 `import type` 自 `@sparkii/approval`，保持纯函数不依赖 Electron/router。 |
+| N3 | Task 2 Step 3 `buildOldFileSummaryLines` | 改为 `createReadStream` 流式读取，同时计算全文件 sha256，仅保留 64K 预览块，不再整文件读入。 |
+| N4 | Task 6/14 Step 3 document 错误 ruleId | 统一映射：高危 `platform.high-risk-confirm`、TRUST_ANCHOR `platform.trust-anchor`、SCOPE_DENIED `document.read.scope-denied`、其他 `document.read.target-denied`，Task6/14 一致。 |
+| N5 | Task 9 Step 3 ContractExportService | 唯一 proposal 构造点用 `safePresentationLine` 清洗 `summary`/`details`（空回退 summary），并加测试负向。 |
+| N6 | Task 9 Interfaces/实现/preload | `requestExportReport` 统一不暴露 `ruleId`（ipc/preload/App 均 `{ok,approved,error?:{code,message}}`）。 |
+| N7 | Task 9 Step 3 requestExportReport | `startSessionTask` 包裹在 fail-closed catch 内，抛错写 error-store+一次 blocked 并返回 `TASK_REVOKED`。 |
+| N8 | Task 9 Step 3 requestExportReport | 成功返回前尽力 `assertBinding()` 只记 error-store；append 独立 catch 只记 error-store/不 revoke/不改变成功返回，并加测试。 |
+| N9 | Task 8 Step 3 requestApproval | presentation/toolPres 行经 `safePresentationLine`/payload 过滤，`buildApprovalPreview` 路径动作行保留 raw；明确路径目标允许规则。 |
+| N10 | Task 8 Step 3 execute process.exec | shell 分支恢复 `await workspaceExecutor.ensureWorkspace(grant)` 再 `hostShell.run`。 |
+| N11 | Task 8 Step 3 bindRuntimeActions | route 后恢复 `assertOwner(); assertRuntimeRequest(context, captured); return result;` 后置 guard。 |
+| N12 | Task 8 Step 3 trustDirectory、Task 12 Step 3 | 删除 dead `allowTrustDirectory`；trustDirectory 仅在 `fs.write` 且资源全 external path 时授予，其余返回 UNAVAILABLE；validateApproval 对非此情形 trust-dir 返回 null（INVALID_APPROVAL_SCOPE）。 |
+| N13 | Task 14 Step 1/3 | probe 前缀判断并补 memory 回调；document 错误码/ruleId 映射与 Task 6 对齐并在测试锁定。 |
+| N14 | Task 15 Interfaces/实现/测试 | 导出 `resolveCachePath` 并在实现中使用；legacy 测试真写 `secret.env` 与 `doc2.txt`，验证拒绝 .env 旧路径并接受合法旧路径。 |
+| N15 | Task 16 Interfaces/实现 | 移除未用 `execution` 注入；gateway 用 `ctx.ownerAssert ?? deps.ownerAssert`；区分声明但关闭时 `MEMORY_DISABLED` 与未声明 `TOOL_NOT_DECLARED`。 |
+| N16 | Task 8/16 Step 3、Task 20 | Task 16 实际接线 Win32 memory execute 分派并测试 Router 路径、空命中零 action.allowed；Task 20 验收覆盖。 |
+| N17 | Task 18 Files/Step 3 | 明确 Task 18 保留最小 `p0b-rollout.ts` 过渡导出直到 Task 19 `git rm`，同时移除 saddle/SessionSaddle/tool-registry 的 unifiedTools 选择，保证中间提交 typecheck。 |
+| N18 | Task 19 Step 3 | 给出 ipc `bindRuntimeActions` 的 `supervisor.onProposal` 实际拒绝接线、`tool.local.unaccounted` 以及 supervisor 默认 proposalCb 返回 `TOOL_ROUTE_MIGRATED` 的代码与测试。 |
+| N19 | Task 20 Files/Step 1 | 新增 `apps/desktop/test/helpers/p0b-acceptance-harness.ts` 共享真实磁盘/AuditStore/Gate/normalizer，避免重复漂移。 |
+| N20 | Task 6 Step 1 | gate/state/broker 夹具改为 p1/p2 Map（get/updateApprovedPayload/isApprovedExecutable 按 id/对象身份），断言备份文件存在内容 OLD-BYTES，不再用未使用的 backupDir 变量。 |
 
 
