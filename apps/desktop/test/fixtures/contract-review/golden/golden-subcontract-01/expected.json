@@ -12,7 +12,7 @@
       "quote": "乙方（盖章）：华筑数字工程",
       "severity": "high",
       "tier": "must_hold",
-      "legalBasisPending": true
+      "legalBasis": {"entryId":"civil-470","checksum":"b0b58d62193eda99e8f596a7760d8c6f1911f9ad0b0fe8344fdec5a0adc166db","lawName":"中华人民共和国民法典","articleNo":"第四百七十条","version":"2026.12"}
     },
     {
       "ruleId": "breach-003",
@@ -20,7 +20,7 @@
       "quote": "乙方可将部分非核心工作交由合作单位完成，无需另行取得甲方书面同意。",
       "severity": "high",
       "tier": "must_hold",
-      "legalBasisPending": true
+      "legalBasis": {"entryId":"civil-563","checksum":"9df61c6f1c8741725355c8b2873a82e49d32227fc78c657283eac432ce4092f9","lawName":"中华人民共和国民法典","articleNo":"第五百六十三条","version":"2026.12"}
     },
     {
       "ruleId": "pay-003",
@@ -36,7 +36,7 @@
       "quote": "甲方逾期付款的，不承担逾期利息或违约金。",
       "severity": "medium",
       "tier": "priority",
-      "legalBasisPending": true
+      "legalBasis": {"entryId":"civil-577","checksum":"1e47557b0530df7da4578225779b07eb371d7524b6c7743f3f7aa6d2904577e5","lawName":"中华人民共和国民法典","articleNo":"第五百七十七条","version":"2026.12"}
     },
     {
       "ruleId": "breach-002",
@@ -44,7 +44,7 @@
       "quote": "乙方应承担无上限赔偿责任，并赔偿甲方全部直接损失与间接损失。",
       "severity": "high",
       "tier": "must_hold",
-      "legalBasisPending": true
+      "legalBasis": {"entryId":"civil-584","checksum":"85a70349aec5e2cd134be5a815873cf9eb711877b90c1a5b39a16f493ce5a7d4","lawName":"中华人民共和国民法典","articleNo":"第五百八十四条","version":"2026.12"}
     },
     {
       "ruleId": "change-002",

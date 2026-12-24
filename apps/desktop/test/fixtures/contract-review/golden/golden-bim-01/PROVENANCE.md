@@ -1,7 +1,7 @@
 # PROVENANCE — golden-bim-01
 
 - **Case ID**：`golden-bim-01`
-- **合同类型**：`bim_consulting`（BIM 咨询服务合同）
+- **合同类型**：`bim`（BIM 咨询服务合同；内部 `ContractType` 闭集值，seed 旧标签 `bim_consulting` 按 W0 冻结映射）
 - **我方立场（myRole）**：`party_b`（受托方）
 - **合同文件**：`contract.txt`（合成中文合同，约 2067 个汉字，含第1条–第15条及签署页）
 - **依据**：P0 spec §6.1/§6.2/§4.3/§4.11；seed `general-rules.json`（2026.12.0）；客户核对清单《合同注意事项》第三、四、五、六、七、八、十一类。
@@ -39,13 +39,16 @@
 - 期望：第2条锁定条款被改 → `template.lock-changed` fail（`kind=changed`），绑定规则 `gen-001`；第1、4条仅正常对齐、不应误报。
 - 合同第1条声明模板名称/版本与配置一致，不触发 `template.mismatch`。
 
-## 法务审签状态
+## 法务审签状态与 legalBasis 回填
 
 - **待审签**：本合成合同文本、覆盖检查点与陷阱设计均未经过法务审签，仅作 P0 引擎/金标测试数据。
-- **W7 回填项**：`expected.json` 各 `requiredFindings` 均标记 `legalBasisPending: true`，未填写 `legalBasis`；待法规库快照 worker 产出后，由 W7 按快照 `entryId`+`checksum`+`lawName`+`articleNo`+`version` 回填并校验 quote 可回源，禁止编造 entryId/checksum。
+- **已回填 legalBasis（2 项，取自 `law/library.json` version `2026.12`）**：
+  - `pay-004` → `civil-577`（《中华人民共和国民法典》第五百七十七条，checksum `1e47557b0530df7da4578225779b07eb371d7524b6c7743f3f7aa6d2904577e5`）；
+  - `gen-001` → `civil-496`（《中华人民共和国民法典》第四百九十六条，checksum `ddcd5526aa927bfc82b1fa7ec9a043575ab369f302e756009ff3b16dccba706e`；seed 另引第四百九十七条 `civil-497`，golden 按首个命中回填）。
+- **仍待签注/无库内引用（4 项）**：`bim-001`、`bim-004`、`pay-003`、`change-002` 在 seed 中没有 `legal_basis_refs`，保持 `legalBasisPending: true` 且不写 `legalBasis`（不编造）；全部 seed 引用仍待法务审签与运行期法规库校验。
 
 ## 文件与 SHA-256
 
 - `contract.txt`: `34b743bece45170e2601ed2fdaa85c0fc0a6b13d5745ffb9fc3e725edd04e607`
-- `expected.json`: `a52476126ad079c3fbdacc3058e6a62a40e7421098b656a4423ff947a8512c0a`
+- `expected.json`: `8cb10ba267873a41b2ea76e3ab420d339a6267631a2a279d8d70df0a73a84b1b`
 - `template-snapshot.json`: `c2e066b12f23e37204eeb373277d9b2544b33774cdcb47ad4129fa402ebc6800`

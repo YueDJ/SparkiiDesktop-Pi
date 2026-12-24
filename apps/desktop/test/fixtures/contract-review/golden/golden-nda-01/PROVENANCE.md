@@ -41,13 +41,17 @@
 
 - `myRole=party_b` 时 `scope-003`/`scope-004`/`pay-004`/`ip-002` 适用；其中 `scope-003` 为本份必报项；`stanceExpectations` 中 `party_b` 35 条 vs `party_a` 31 条。
 
-## 法务审签状态
+## 法务审签状态与 legalBasis 回填
 
 - **待审签**：合同文本、检查点与陷阱设计均未经过法务审签，仅作 P0 引擎/金标测试数据。
-- **W7 回填项**：各 `requiredFindings` 标记 `legalBasisPending: true`，未填写 `legalBasis`；待法规库快照产出后由 W7 按 `entryId`+`checksum`+`lawName`+`articleNo`+`version` 回填并校验，禁止编造。
+- **已回填 legalBasis（3 项，取自 `law/library.json` version `2026.12`）**：
+  - `ip-003` → `civil-501`（《中华人民共和国民法典》第五百零一条，checksum `add898db5ca5d4eabab7f95974a339f57133ebb7d94e613f3876a4703ffb2614`；seed 另引《个人信息保护法》第三十九条 `pipl-39`、第五十五条 `pipl-55`，golden 按首个命中回填）；
+  - `breach-002` → `civil-584`（《中华人民共和国民法典》第五百八十四条，checksum `85a70349aec5e2cd134be5a815873cf9eb711877b90c1a5b39a16f493ce5a7d4`；seed 另引第五百零六条 `civil-506`，golden 按首个命中回填）；
+  - `gen-001` → `civil-496`（《中华人民共和国民法典》第四百九十六条，checksum `ddcd5526aa927bfc82b1fa7ec9a043575ab369f302e756009ff3b16dccba706e`；seed 另引第四百九十七条 `civil-497`，golden 按首个命中回填）。
+- **仍待签注/无库内引用（2 项）**：`change-002`、`scope-003` 在 seed 中没有 `legal_basis_refs`，保持 `legalBasisPending: true` 且不写 `legalBasis`（不编造）；全部 seed 引用仍待法务审签与运行期法规库校验。
 
 ## 文件与 SHA-256
 
 - `contract.txt`: `eecfb7a7d76a28818ff63c2f5f44840501bec7f127caff68fe4c8181eca0450c`
-- `expected.json`: `da72885dd0d6bc3784b1e5a1e639583dc322cfb18e0005661da683b46872910c`
+- `expected.json`: `6e5d11c777d019ffbc51f24735ad07ce66062fbc0ea1f1898cdd77de941784c4`
 - `template-snapshot.json`: `5ca067cef9cab81f44ddfcc67be7b83e0efaf80bdb55a71a143a0ce240518f23`

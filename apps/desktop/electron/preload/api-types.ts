@@ -3,6 +3,7 @@ import type {
   ContractConfigRefreshRequest,
   ContractConfigViewState,
 } from '../../shared/contract-review/types-config.js';
+import type { DocumentStructure } from '@sparkii/connectors';
 
 export interface ProviderEntryInfo {
   id: string;
@@ -119,7 +120,7 @@ export type ReadDocumentBytesResult =
 
 /** `sparkii:parseDocumentPreview`：渲染层预览用文档解析（扫描件走 OCR）。 */
 export type ParseDocumentPreviewResult =
-  | { ok: true; text: string; engine?: string; meta?: Record<string, unknown> }
+  | { ok: true; text: string; engine?: string; meta?: Record<string, unknown>; structure?: DocumentStructure }
   | { ok: false; error: string; code?: string }
   | { error: 'missing' | 'unsupported' | 'too_large' | 'denied' };
 
@@ -724,7 +725,7 @@ export interface SparkiiApi {
   chooseDocument(opts?: ChooseDocumentOptions): Promise<{ path?: string }>;
   readDocumentBytes(path: string, sessionId?: string | null): Promise<ReadDocumentBytesResult>;
   /** 渲染层预览用文档解析：扫描版 PDF 走 OCR，权限与 readDocumentBytes 一致。 */
-  parseDocumentPreview(path: string, sessionId?: string | null): Promise<ParseDocumentPreviewResult>;
+  parseDocumentPreview(path: string, sessionId?: string | null, includeStructure?: boolean): Promise<ParseDocumentPreviewResult>;
   runWorkflow(id: string, input: Record<string, unknown>): Promise<{ ok: boolean; sessionId?: string }>;
   prompt(text: string): Promise<{ ok: boolean }>;
   openChatSession(sessionId: string): Promise<OpenChatSessionResult>;
