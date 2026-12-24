@@ -9,6 +9,7 @@ import type { Analysis, AnalysisStatus, NewsItem, Tender, Usage } from '@sparkii
 import { Icon } from './components/icons.js';
 import { RadarList, type RadarCounts, type RadarFacets } from './components/radar-list.js';
 import { RadarDetail, type AttachmentBytes, type DetailActions } from './components/radar-detail.js';
+import { ImportedProjectFallback } from './components/imported-fallback.js';
 import { RadarChatSurface } from './components/radar-chat-surface.js';
 import { RadarToast } from './components/radar-toast.js';
 import { ConfirmModal, ManualDrawer, type ManualInput } from './components/radar-forms.js';
@@ -171,6 +172,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [pendingWrite, setPendingWrite] = useState<PendingWrite | null>(null);
   const [busy, setBusy] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailFailure, setDetailFailure] = useState<{ code?: string; status?: number } | null>(null);
   const [notes, setNotes] = useState<Record<string, PersonalNote[]>>({});
   const [contactRevision, setContactRevision] = useState(0);
   // 面板默认收起，两种宽度同一条规则：收起不占位，展开是浮在正文右侧的卡片。上次的开关记在
@@ -611,6 +613,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       return undefined;
     }
     setDetailError(null);
+    setDetailFailure(null);
     const tenderId = selected.id;
     const epoch = selectionEpochRef.current;
     let alive = true;
@@ -641,6 +644,11 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         if (isCurrent() && !(reason instanceof TenderRadarError && reason.code === 'CANCELLED')) {
           const message = describeError(reason);
           setDetailError(message);
+          setDetailFailure(
+            reason instanceof TenderRadarError
+              ? { code: reason.code, ...(typeof reason.status === 'number' ? { status: reason.status } : {}) }
+              : null,
+          );
           const currentEntry = taskStore.getEntry(tenderId);
           if (currentEntry && currentEntry.status === 'hydrating' && currentEntry.phase === 'hydrating') {
             taskStore.hydrateFailed(tenderId, message, { requestEpoch: currentEntry.runEpoch });
@@ -797,7 +805,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     // Survives 返回列表 (which clears `selected`) so the list can show where you were.
     setLastViewedId(item.id);
     selectionEpochRef.current += 1;
-    replaceSelected(item); setView('detail'); setDetailError(null);
+    replaceSelected(item); setView('detail'); setDetailError(null); setDetailFailure(null);
     // 打开商机 = 上下文从「当前列表」换成「当前商机」。用户显式选的「不带上下文」不动。
     if (contextMode !== 'none') { setContextMode('tender'); recordLastContext('tender'); }
   };
@@ -1324,8 +1332,30 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       ? current
       : { ...current, [selected.id]: { ...bidView.project, sessionId } }));
   }, [bidView, selected]);
+  useEffect(() => {
+    const api = sparkii() as { on?: (channel: string, cb: (payload: unknown) => void) => () => void };
+    const refreshLookup = () => {
+      bidImporter.clearCache();
+      probedTargetsRef.current.clear();
+      setImportedRows({});
+    };
+    const offProject = api.on?.('project-changed', () => refreshLookup());
+    const offAccount = api.on?.('radar-cache-changed', (payload) => {
+      if ((payload as { reason?: unknown } | null)?.reason === 'account-changed') refreshLookup();
+    });
+    return () => { offProject?.(); offAccount?.(); };
+  }, [bidImporter]);
   /** 点列表行的「已导入标书 · 打开」：只打开那份（不新建、不导入）。 */
   const openImportedRow = (item: Opportunity) => { void bidImporter.openImported(item.id); };
+  const selectedLocalImported = selected && !isPrivate(selected)
+    ? (importedRows[selected.id] ?? (bidImport.view.kind === 'imported' && bidImport.view.project ? bidImport.view.project : null))
+    : null;
+  const degradedImported = Boolean(
+    selected
+    && selectedLocalImported
+    && detailFailure
+    && (detailFailure.code === 'NOT_FOUND' || detailFailure.code === 'FORBIDDEN' || detailFailure.status === 404 || detailFailure.status === 403),
+  );
   const deleteLocalContact = async (ownerId: string) => {
     setBusy(true); setDetailError(null);
     try {
@@ -1445,7 +1475,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     />
     {settingsError ? <div className="state-banner error settings-banner" role="alert">{settingsError}</div> : null}
     <div className="radar-workspace"><div className="radar-content">
-      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} imported={importedRows} onOpenImported={openImportedRow} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button><RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={null} task={selectedTaskView} generating={selectedId ? submittingIds.has(selectedId) : false} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} onRetryHydrate={() => { if (selectedId) taskSupervisor.retryHydrate(selectedId); }} bidSlot={bidSlot} quota={dailyQuota(usage, usageAccess)} bidImported={bidImported} /></>}
+      {view === 'list' || !selected ? <RadarList items={visibleItems} facets={facets} counts={counts} hasMore={hasMore} serverTotal={serverTotal} loadingMore={loadingMore} onLoadMore={() => void loadMore()} filters={filters} setFilters={setFilters} loading={loading} error={error} offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId} imported={importedRows} onOpenImported={openImportedRow} /> : <><button className="back-btn" onClick={() => { setView('list'); clearSelected(); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button>{degradedImported && selected && selectedLocalImported ? <ImportedProjectFallback projectName={selectedLocalImported.projectName} snapshot={selectedLocalImported.snapshot} importedAt={selectedLocalImported.importedAt} error={detailError} onOpen={() => openImportedRow(selected)} /> : <RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={null} task={selectedTaskView} generating={selectedId ? submittingIds.has(selectedId) : false} busy={busy} error={detailError} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} onRetryHydrate={() => { if (selectedId) taskSupervisor.retryHydrate(selectedId); }} bidSlot={bidSlot} quota={dailyQuota(usage, usageAccess)} bidImported={bidImported} />}</>}
     </div>
     {/* 收起态不用 display:none：面板继续参与布局，聊天里的滚动/测量（自动贴底、消息高度）
         才不会因为开关而失真。可见性交给 CSS 的 visibility + 位移，交互交给 inert。 */}

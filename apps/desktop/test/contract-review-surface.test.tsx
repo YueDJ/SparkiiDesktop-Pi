@@ -194,7 +194,7 @@ describe('W6 工作台与边界态（01/02/12/13/14）', () => {
     cleanup();
     clearSparkii();
 
-    // access-disabled 分支可达（不被 lastError 抢占）
+    // access-disabled + builtin：无缓存才写通用内置清单
     const disabledCtx = renderSurface({
       contractConfigState: vi.fn().mockResolvedValue(builtinConfig({
         phase: 'access-disabled',
@@ -205,6 +205,21 @@ describe('W6 工作台与边界态（01/02/12/13/14）', () => {
     const disabledBanner = await screen.findByTestId('contract-config-fallback');
     expect(disabledBanner.textContent).toContain('企业配置暂不可用（权限未就绪）· 当前使用通用内置清单');
     expect(disabledCtx.container.textContent).not.toContain('配置同步失败：平台暂时不可用');
+    cleanup();
+    clearSparkii();
+
+    // N5 回归：access-disabled + 已有缓存（config-service 保留 active/source=cache）→ 继续使用缓存 vN
+    const cachedDisabledCtx = renderSurface({
+      contractConfigState: vi.fn().mockResolvedValue(enterpriseConfig({
+        phase: 'access-disabled',
+        source: 'cache',
+        lastError: { kind: 'forbidden', message: '该部署未开放客户端接入', retryable: false, at: '2026-12-23T02:30:00Z' },
+      })),
+    });
+    const cachedBanner = await screen.findByTestId('contract-config-fallback');
+    expect(cachedBanner.textContent).toContain('继续使用缓存 v3');
+    expect(cachedBanner.textContent).not.toContain('当前使用通用内置清单');
+    expect(cachedDisabledCtx.container.textContent).not.toContain('配置同步失败：平台暂时不可用');
     cleanup();
     clearSparkii();
 

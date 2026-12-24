@@ -391,3 +391,112 @@ export function PayloadDialog({
     </div>
   );
 }
+
+/**
+ * 通用 APP 内确认模态（设计 §8.4 / §9.2）：可见遮罩 + 标题× + Esc + 点遮罩 + 焦点返回。
+ * 禁止系统原生弹窗；取消 / Esc / 点遮罩只调 `onClose`（由调用点保证零写入）。
+ */
+export function ConfirmModal({
+  title,
+  children,
+  confirmLabel = '确认',
+  cancelLabel = '取消',
+  busy = false,
+  confirmDisabled = false,
+  onConfirm,
+  onClose,
+  testId = 'confirm-modal',
+}: {
+  title: string;
+  children?: ReactNode;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  busy?: boolean;
+  confirmDisabled?: boolean;
+  onConfirm(): void;
+  onClose(): void;
+  testId?: string;
+}) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const closeRef = useRef(onClose);
+  const busyRef = useRef(busy);
+  useEffect(() => { closeRef.current = onClose; busyRef.current = busy; }, [onClose, busy]);
+  useEffect(() => {
+    returnFocusRef.current = (document.activeElement as HTMLElement | null) ?? null;
+    const body = document.body;
+    const previousOverflow = body.style.overflow;
+    body.style.overflow = 'hidden';
+    const target = dialogRef.current?.querySelector<HTMLElement>('[data-autofocus], button:not([disabled])');
+    target?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      if (busyRef.current) return;
+      closeRef.current();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      body.style.overflow = previousOverflow;
+      const back = returnFocusRef.current;
+      returnFocusRef.current = null;
+      if (!back || !back.isConnected) return;
+      if (typeof queueMicrotask === 'function') {
+        queueMicrotask(() => { if (back.isConnected) back.focus(); });
+      } else {
+        back.focus();
+      }
+    };
+  }, []);
+  return (
+    <div
+      className="ui-fb bw-modal-backdrop"
+      data-testid={`${testId}-backdrop`}
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !busy) onClose();
+      }}
+    >
+      <div
+        className="bw-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        data-testid={testId}
+        ref={dialogRef}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="bw-modal-head">
+          <b className="bw-modal-title">{title}</b>
+          <button
+            type="button"
+            className="bw-modal-close"
+            aria-label="关闭"
+            data-testid={`${testId}-close`}
+            disabled={busy}
+            onClick={() => { if (!busy) onClose(); }}
+          >×</button>
+        </div>
+        <div className="bw-modal-body" data-testid={`${testId}-body`}>{children}</div>
+        <div className="bw-modal-actions">
+          <span className="bw-modal-actions-gap" />
+          <button
+            type="button"
+            className="bw-btn"
+            data-autofocus
+            data-testid={`${testId}-cancel`}
+            disabled={busy}
+            onClick={() => { if (!busy) onClose(); }}
+          >{cancelLabel}</button>
+          <button
+            type="button"
+            className="bw-btn bw-btn-primary"
+            data-testid={`${testId}-confirm`}
+            disabled={busy || confirmDisabled}
+            onClick={onConfirm}
+          >{confirmLabel}</button>
+        </div>
+      </div>
+    </div>
+  );
+}

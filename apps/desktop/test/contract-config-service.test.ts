@@ -18,10 +18,20 @@ import {
   type RetryScheduler,
 } from '../electron/main/contract-review/config-service.js';
 import { adaptContractConfig } from '../shared/contract-review/config/platform-adapter.js';
+import { ContractLawLibraryRuntime } from '../electron/main/contract-review/law-library-runtime.js';
+import { runContractOrchestrator } from '../electron/main/contract-review/orchestrator.js';
+import { buildContractExportDocx } from '../electron/main/contract-review/export-docx.js';
+import { loadBundledLawSnapshot } from '../shared/contract-review/law/snapshot.js';
+import { loadSeed } from '../shared/contract-review/seed/load.js';
+import { loadGoldenText, structureFromText } from './contract-fixture-helpers.js';
+import { visibleText } from './contract-export-helpers.js';
+import { zipText } from './zip-entry.js';
 import type {
   BootstrapContractSlice,
   ConfigCacheFile,
   ContractConfigViewState,
+  NormalizedReviewRule,
+  PinnedConfigSnapshot,
 } from '../shared/contract-review/types-config.js';
 
 const FIXTURE_DIR = join(__dirname, 'fixtures', 'contract-review', 'config');
@@ -1256,4 +1266,153 @@ describe('contract config service · transport failure & law library alignment v
     resolved = { id: 'prc-contract-law', version: '2026.12', checksum, source: 'cache' };
     expect(service.getState().lawLibrary.snapshotSource).toBe('cache');
   });
+
+  it('N4b D4 端到端：config pointer 2027.01 + 本地快照 2026.12 → pin 保留配置 pointer，结果/意见书提示+引用标快照版本，设置一致', async () => {
+    const bundled = loadBundledLawSnapshot();
+    const data = publishedData();
+    data.law_library = { ...data.law_library, version: '2027.01', checksum: 'a'.repeat(64) };
+    let lawRuntime: ContractLawLibraryRuntime | null = null;
+    const lawFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/law-library/')) {
+        return jsonResponse({
+          code: 409,
+          data: {
+            reason: 'law_library_version_mismatch',
+            current_version: bundled.version,
+            current_checksum: bundled.checksum,
+          },
+        }, 409);
+      }
+      return jsonResponse({ code: 0, data }, 200, { etag: '"cr-3-7777777777777777"' });
+    }) as typeof fetch;
+    const { service } = await setup({
+      handler: () => jsonResponse({ code: 0, data }, 200, { etag: '"cr-3-7777777777777777"' }),
+      resolveLawSnapshot: () => lawRuntime?.resolveSnapshot() ?? null,
+    });
+    lawRuntime = new ContractLawLibraryRuntime({
+      dataDir: dir,
+      platform: {
+        knowledgeConnection: () => ({ baseUrl: ORIGIN, credential: 'spk_fixture' }),
+        handleAuthFailure: () => {},
+        contractUserKey: () => USER_KEY,
+      },
+      fetchImpl: lawFetch,
+    });
+    const configPointer = { id: 'prc-contract-law', version: '2027.01', checksum: 'a'.repeat(64) };
+    const preLaw = await lawRuntime.resolve(configPointer);
+    expect(preLaw.versionAligned).toBe(false);
+    expect(preLaw.snapshot?.version).toBe('2026.12');
+    expect(preLaw.source).toBe('bundled');
+
+    const state = await service.ensureFresh({ forceAcl: true, reason: 'manual' });
+    expect(state.lawLibrary).toMatchObject({
+      configuredId: 'prc-contract-law',
+      configuredVersion: '2027.01',
+      configuredChecksum: 'a'.repeat(64),
+      snapshotId: 'prc-contract-law',
+      snapshotVersion: '2026.12',
+      snapshotChecksum: bundled.checksum,
+      snapshotSource: 'bundled',
+      versionAligned: false,
+      snapshotValid: true,
+    });
+
+    const pinned = await service.pinForReview(REVIEW_ID);
+    // 顶层 lawLibrary 保留配置 pointer（不被已解析的本地快照 2026.12 覆盖）
+    expect(pinned.lawLibrary).toEqual(configPointer);
+    expect(pinned.lawSnapshotSource).toBe('bundled');
+
+    const seedRule = loadSeed().rules.find((rule) => rule.id === 'gen-001')!;
+    const rule: NormalizedReviewRule = {
+      id: seedRule.id,
+      category: seedRule.category,
+      title: seedRule.title,
+      severity: seedRule.severity,
+      enabled: true,
+      checkpoints: [...seedRule.checkpoints],
+      tiers: ['must_hold', 'priority', 'concede'],
+      defaultTier: seedRule.defaultTier as NormalizedReviewRule['defaultTier'],
+      revisions: { ...seedRule.revisions },
+      basis: seedRule.basis,
+    };
+    const snapshot: PinnedConfigSnapshot = {
+      ...pinned,
+      config: { ...pinned.config, reviewRules: [rule], templates: [], businessLines: [] },
+    };
+    const text = loadGoldenText('golden-software-01');
+    const orchReviewId = 'rv_33333333-3333-4333-8333-333333333333';
+    const result = await runContractOrchestrator({
+      reviewId: orchReviewId,
+      sessionId: 'session-d4',
+      userKey: USER_KEY,
+      documentPath: 'C:/contracts/a.txt',
+      input: { contractType: 'other', myRole: 'party_b', businessLines: [] },
+      snapshot: { ...snapshot, reviewId: orchReviewId },
+      document: {
+        structure: structureFromText(text),
+        fileName: 'a.txt',
+        kind: 'txt',
+        parserVersion: 'doc-struct-v1',
+      },
+    }, {
+      dataDir: dir,
+      sendPrompt: async (prompt: string) => {
+        const payload = JSON.parse(prompt.slice('/skill:contract_review_group '.length));
+        if (payload.group?.category === 'general') {
+          const selected = payload.rules?.find((entry: any) => entry.ruleId === 'gen-001');
+          const cp = selected?.checkPoints?.[0];
+          const clause = payload.clauses?.[0];
+          if (selected && cp && clause && Array.isArray(payload.lawHits) && payload.lawHits.length > 0) {
+            return JSON.stringify({
+              items: [{
+                ruleId: 'gen-001',
+                checkpointRef: cp.checkpointId,
+                quote: clause.text,
+                rationale: '总则条款',
+                confidence: 0.8,
+                lawRefIds: [payload.lawHits[0].refId],
+              }],
+            });
+          }
+        }
+        return '{"items":[]}';
+      },
+      law: async ({ pointer, userKey }) => {
+        const outcome = await lawRuntime!.resolve(pointer, userKey);
+        return {
+          snapshot: outcome.snapshot,
+          status: outcome.status,
+          citationAllowed: outcome.citationAllowed,
+          versionAligned: outcome.versionAligned,
+        };
+      },
+      sleep: async () => undefined,
+      retryDelayMs: 0,
+    });
+    expect(result).not.toBeNull();
+    expect(result!.lawLibraryVersion).toBe('2026.12');
+    expect(result!.lawLibraryStatus).toMatchObject({
+      versionAligned: false,
+      configVersion: '2027.01',
+      configChecksum: 'a'.repeat(64),
+      snapshotVersion: '2026.12',
+      snapshotChecksum: bundled.checksum,
+      snapshotSource: 'bundled',
+      snapshotValid: true,
+    });
+    const withLaw = result!.items.find((item) => item.legalBasisRefs.length > 0);
+    expect(withLaw).toBeTruthy();
+    expect(withLaw!.legalBasisRefs[0]!.version).toBe('2026.12');
+
+    const built = await buildContractExportDocx('opinion', {
+      result: result!,
+      decisions: null,
+      snapshot,
+      timestamp: '2026-12-24T12:00:00.000Z',
+    });
+    const docText = visibleText(zipText(built.buffer, 'word/document.xml'));
+    expect(docText).toContain('快照版本 ≠ 平台版本');
+    expect(docText).toContain('v2026.12');
+  }, 30000);
 });

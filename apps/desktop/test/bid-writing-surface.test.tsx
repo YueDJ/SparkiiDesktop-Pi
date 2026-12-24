@@ -6,6 +6,8 @@ import BidWritingSurface from '../agents/bid-writing/surface/index.js';
 import { placeholderOf } from '../agents/bid-writing/surface/title.js';
 import type { AgentSession } from '../src/surface/contract.js';
 import type { ProjectFile } from '../agents/bid-writing/surface/project-store.js';
+import { importTenderHandoff, readTenderHandoff } from '../shared/bid-project/tender-handoff.js';
+import { snapshotFromTender } from '../shared/bid-project/project-store.js';
 
 afterEach(() => {
   cleanup();
@@ -50,11 +52,11 @@ const REQUIREMENTS_JSON = JSON.stringify({
   }],
 });
 
-function makeApi(opts: { project?: ProjectFile | null; sessions?: unknown[]; files?: Record<string, string> } = {}) {
+function makeApi(opts: { project?: ProjectFile | null; sessions?: unknown[]; files?: Record<string, string>; workspacePath?: string } = {}) {
   const project = opts.project === undefined ? projectFixture() : opts.project;
   const sessions = opts.sessions ?? [];
   const store = new Map<string, string>(Object.entries(opts.files ?? {}));
-  return {
+  const api: any = {
     on: vi.fn(() => () => {}),
     listChatSessions: vi.fn().mockResolvedValue(sessions),
     allocateAutoWorkspace: vi.fn().mockResolvedValue({ workspacePath: 'C:/docs/Sparkii/workspaces/bid-writing/new-proj-1' }),
@@ -125,6 +127,19 @@ function makeApi(opts: { project?: ProjectFile | null; sessions?: unknown[]; fil
     queueMutate: vi.fn().mockResolvedValue({ ok: true }),
     getPathForFile: vi.fn((file: File) => (file as unknown as { path?: string }).path ?? ''),
   };
+  api.projectImportFromHandoff = vi.fn(async ({ sessionId }: { sessionId: string }) => {
+    const workspacePath = opts.workspacePath ?? 'C:/docs/Sparkii/workspaces/bid-writing/glow-fox-k7m';
+    const found = await readTenderHandoff({ api, workspacePath }, sessionId);
+    if (!found) return { ok: false, code: 'NO_HANDOFF', message: '没有可导入的招标交接单', retryable: false };
+    const tender = found.handoff.promptContext.tender as unknown as Record<string, unknown>;
+    const snapshot = snapshotFromTender(tender, 1700000000000);
+    const imported = await importTenderHandoff(
+      { api, sessionId, workspacePath, dir: found.dir, handoff: found.handoff },
+      { accountId: 'user-A', ...(snapshot ? { snapshot } : {}) },
+    );
+    return { ok: true, projectId: imported.project.id, name: imported.project.name, savedCount: imported.saved.length, residue: imported.residue };
+  });
+  return api;
 }
 
 const actions = {
@@ -1511,7 +1526,7 @@ describe('bid-writing 招标雷达交接单导入', () => {
   }
 
   it('imports the handoff into a prefilled setup card without sending any prompt', async () => {
-    const api = makeApi({ sessions: [], project: null, files: handoffFiles() });
+    const api = makeApi({ sessions: [], project: null, files: handoffFiles(), workspacePath: WORKSPACE });
     (window as any).sparkii = api;
     renderSurface(api, 's1', sessionWithWorkspace());
 
@@ -1537,7 +1552,7 @@ describe('bid-writing 招标雷达交接单导入', () => {
   });
 
   it('confirmed setup dispatches the first prompt with the imported project name', async () => {
-    const api = makeApi({ sessions: [], project: null, files: handoffFiles() });
+    const api = makeApi({ sessions: [], project: null, files: handoffFiles(), workspacePath: WORKSPACE });
     (window as any).sparkii = api;
     renderSurface(api, 's1', sessionWithWorkspace());
     await screen.findByText(/准备阶段 · 尚未开始写作/);
@@ -1549,6 +1564,18 @@ describe('bid-writing 招标雷达交接单导入', () => {
       expect(prompt).toContain('input/招标公告.txt');
       expect(prompt).not.toContain('发送前无清单');
     });
+  });
+
+  it('P1-6: unconfirmed legacy handoff import shows IDENTITY_UNCONFIRMED and never writes project.json in renderer', async () => {
+    const api = makeApi({ sessions: [], project: null, files: handoffFiles(), workspacePath: WORKSPACE });
+    api.projectImportFromHandoff = vi.fn(async () => ({
+      ok: false, code: 'IDENTITY_UNCONFIRMED', message: '当前账号尚未确认，请联网后重试', retryable: true,
+    }));
+    (window as any).sparkii = api;
+    renderSurface(api, 's1', sessionWithWorkspace());
+    expect(await screen.findByText(/当前账号尚未确认，请联网后重试/)).toBeTruthy();
+    expect(api.projectImportFromHandoff).toHaveBeenCalledWith({ sessionId: 's1' });
+    expect(api.workspaceWrite.mock.calls.some((c: any[]) => c[0].path === 'project.json')).toBe(false);
   });
 
   it('an empty session with no handoff still lands on the project list', async () => {

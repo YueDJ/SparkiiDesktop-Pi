@@ -102,10 +102,12 @@ import {
 } from './bid-import.js';
 import {
   importTenderHandoff,
+  readTenderHandoff,
   relativeToWorkspace,
   type TenderHandoff,
   type TenderHandoffApi,
 } from '../../shared/bid-project/tender-handoff.js';
+import { projectScopeIdForAccount } from './tender-radar-account.js';
 import { DEFAULT_CHOOSE_EXTENSIONS, grantDocumentPath, readGrantedDocumentBytes } from './document-bytes.js';
 import { isTrustedAttachmentSender, writeAttachmentForOpen } from './open-attachment.js';
 import {
@@ -116,18 +118,36 @@ import {
 } from './skill-library.js';
 import type { AgentRuntime } from './agent-registry.js';
 import {
-  hashPayload,
   DEFAULT_APPROVAL_TIMEOUT_MS,
+  hashPayload,
+  isAbsolutePath,
+  isSameOrDescendantPath,
+  relativePath,
+  resolveSinglePath,
   type Proposal,
   type SecurityAction,
   type TaskGrant,
 } from '@sparkii/approval';
 import { createTaskGrant } from './security/task-grant-factory.js';
 import type { TaskAdmissionToken, TaskOwner } from './security/task-lifecycle.js';
-import { createWorkspaceFileService, createWorkspaceFileFence, type WorkspaceFileOp } from './security/workspace-file-service.js';
+import {
+  createWorkspaceFileService,
+  createWorkspaceFileFence,
+  type WorkspaceFileOp,
+  type WorkspaceTargetPolicy,
+} from './security/workspace-file-service.js';
 import { createArtifactService } from './artifacts/service.js';
+import { versionOf } from './artifacts/version.js';
 import { createFigurePipeline, stagingStampPath, type FigurePipeline } from './artifacts/pipeline.js';
 import { createProjectTitleResolver } from './chat-session-titles.js';
+import { effectiveAccountId, snapshotFromTender } from '../../shared/bid-project/project-store.js';
+import {
+  claimProjects,
+  precheckProjectClaim,
+  type ProjectClaimExisting,
+  type ProjectClaimHost,
+  type ProjectClaimRequestItem,
+} from './project-claim.js';
 import { createRenderDiagramService } from './security/render-diagram-service.js';
 import { createElectronSvgRenderer } from './security/electron-svg-renderer.js';
 import { compileDocx, type CompileResult } from './security/docx-compile-service.js';
@@ -977,29 +997,268 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
   const resolveProjectTitles = createProjectTitleResolver({
     readProjectFile: (sessionId) => workspaceFiles.execute('read', { sessionId, path: 'project.json' }),
   });
+  /** P1-6 账号解析：测试 runtime 桩没有 resolveAccount 时按未登录 local 处理（与旧测试兼容）。 */
+  const resolveProjectAccount = (): { state: 'confirmed' | 'unconfirmed' | 'local'; accountKey?: string } => {
+    const resolved = (rt.platform as { resolveAccount?: () => { state: 'confirmed' | 'unconfirmed' | 'local'; accountKey?: string } } | undefined)?.resolveAccount?.();
+    if (resolved) return resolved;
+    return { state: 'local', accountKey: 'local' };
+  };
+  const currentProjectAccountKey = (): string | undefined => {
+    const resolved = resolveProjectAccount();
+    return resolved.state === 'unconfirmed' ? undefined : (resolved.accountKey ?? 'local');
+  };
+  const emitProjectChanged = (payload: Record<string, unknown>): void => {
+    resolveProjectTitles.clearCache();
+    const win = getWindow();
+    const destroyed = typeof (win as { isDestroyed?: unknown } | null)?.isDestroyed === 'function'
+      ? (win as unknown as { isDestroyed(): boolean }).isDestroyed()
+      : false;
+    if (win && !destroyed) win.webContents.send('sparkii:event:project-changed', payload);
+  };
   /** 读工作区文本（读不到 / 不是文本 → undefined）：导出时读 `input/requirements.json` 用。 */
   const readWorkspaceText = async (sessionId: string, path: string): Promise<string | undefined> => {
     const result = await workspaceFiles.execute('read', { sessionId, path });
     return result.ok && typeof result.content === 'string' ? result.content : undefined;
   };
+  // ── P1-6 BLOCK 1/4: project.json 的账号归属由主进程权威读写 ─────────────────
+  // 渲染层可见的 project.json 只带不透明 scopeId（当前账号）/ 'local'（未归属）/ 无（其他账号剥离），
+  // 永不返回平台 userId 原文；渲染层写回时主进程按磁盘现有归属还原真实 accountId，拒绝覆盖 foreign。
+  const isProjectJsonPath = (path: unknown): boolean => {
+    const normalized = String(path ?? '').replace(/\\/g, '/').replace(/^\.\/+/, '').toLowerCase();
+    return normalized === 'project.json';
+  };
+  /**
+   * 把所有 workspace IPC 的路径收敛到解析后的工作区相对路径：
+   * - 相对别名（././、x/../）按段折叠，逃出工作区（.. 越过根）拒绝；
+   * - 工作区内绝对路径按会话工作区换算为相对路径，工作区外绝对路径拒绝；
+   * - 拒绝 Windows 尾点/空格段、冒号段（ADS）与空/NUL 路径。
+   * 判定 project.json 只看这个 canonical 相对路径（不看原始 req.path）。
+   */
+  const canonicalizeWorkspacePath = (
+    sessionId: string,
+    rawPath: unknown,
+  ): { ok: true; path: string } | { ok: false; code: 'INVALID' | 'DENIED'; reason: string } => {
+    const raw = String(rawPath ?? '');
+    if (!raw || raw.includes('\0')) return { ok: false, code: 'INVALID', reason: 'invalid path' };
+    let relInput = raw;
+    const looksAbsolute = isAbsolutePath(raw) || /^[A-Za-z]:/.test(raw) || raw.startsWith('/') || raw.startsWith('\\\\');
+    if (looksAbsolute) {
+      const record = rt.chatSessions.get(sessionId) as { workspacePath?: string | null } | null;
+      const workspaceRoot = typeof record?.workspacePath === 'string' ? record.workspacePath.trim() : '';
+      if (!workspaceRoot) return { ok: false, code: 'INVALID', reason: 'invalid path' };
+      const rootAbs = resolveSinglePath(workspaceRoot);
+      const targetAbs = resolveSinglePath(raw);
+      if (!isSameOrDescendantPath(rootAbs, targetAbs)) {
+        return { ok: false, code: 'DENIED', reason: 'target escaped the workspace' };
+      }
+      relInput = relativePath(rootAbs, targetAbs);
+    }
+    const parts: string[] = [];
+    for (const part of relInput.replace(/\\/g, '/').split('/')) {
+      if (!part || part === '.') continue;
+      if (part === '..') {
+        if (parts.length === 0) return { ok: false, code: 'DENIED', reason: 'target escaped the workspace' };
+        parts.pop();
+        continue;
+      }
+      if (/[ .]$/.test(part) || part.includes(':')) {
+        return { ok: false, code: 'INVALID', reason: 'invalid path segment' };
+      }
+      parts.push(part);
+    }
+    if (parts.length === 0) return { ok: true, path: '.' };
+    return { ok: true, path: parts.join('/') };
+  };
+  const projectSourceRecord = (record: Record<string, unknown>): Record<string, unknown> | null => {
+    const source = record.source;
+    return source && typeof source === 'object' && !Array.isArray(source) ? source as Record<string, unknown> : null;
+  };
+  const sanitizeProjectJsonForRenderer = (content: string): string => {
+    try {
+      const parsed = JSON.parse(content) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return content;
+      const record = parsed as Record<string, unknown>;
+      const source = projectSourceRecord(record);
+      if (!source || source.kind !== 'tender-radar') return content;
+      const rawOwner = typeof source.accountId === 'string' ? source.accountId.trim() : '';
+      if (!rawOwner || rawOwner === 'local') return content;
+      const resolved = resolveProjectAccount();
+      const nextSource = { ...source };
+      if (resolved.state === 'confirmed' && resolved.accountKey) {
+        const scopeId = projectScopeIdForAccount(resolved.accountKey);
+        if (rawOwner === resolved.accountKey) nextSource.accountId = scopeId;
+        else if (rawOwner === scopeId) nextSource.accountId = scopeId;
+        else delete nextSource.accountId;
+      } else {
+        // local / unconfirmed: never expose a raw userId from another account.
+        delete nextSource.accountId;
+      }
+      return JSON.stringify({ ...record, source: nextSource });
+    } catch {
+      return content;
+    }
+  };
+  const guardProjectJsonWrite = async (
+    sessionId: string,
+    incomingText: string,
+  ): Promise<{ ok: true; content: string } | { ok: false; code: 'INVALID' | 'DENIED' | 'NO_SESSION' | 'NO_WORKSPACE' | 'IO_FAILED'; reason: string }> => {
+    let incomingParsed: unknown;
+    try {
+      incomingParsed = JSON.parse(incomingText);
+    } catch {
+      return { ok: false, code: 'INVALID', reason: 'project.json 不是有效 JSON' };
+    }
+    if (!incomingParsed || typeof incomingParsed !== 'object' || Array.isArray(incomingParsed)) {
+      return { ok: false, code: 'INVALID', reason: 'project.json 不是对象' };
+    }
+    const incomingRecord = incomingParsed as Record<string, unknown>;
+    const incomingSource = projectSourceRecord(incomingRecord);
+    const incomingIsRadar = incomingSource?.kind === 'tender-radar';
+    const existingRead = await workspaceFiles.execute('read', { sessionId, path: 'project.json' });
+    let existingRecord: Record<string, unknown> | null = null;
+    if (existingRead.ok) {
+      if (typeof existingRead.content !== 'string') return { ok: false, code: 'INVALID', reason: 'project.json 读取结果无效' };
+      try {
+        const parsed = JSON.parse(existingRead.content) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return { ok: false, code: 'INVALID', reason: '现有 project.json 不是对象' };
+        }
+        existingRecord = parsed as Record<string, unknown>;
+      } catch {
+        return { ok: false, code: 'INVALID', reason: '现有 project.json 无法解析' };
+      }
+    } else {
+      const missing = existingRead.code === 'INVALID' && /does not exist/i.test(String(existingRead.reason ?? ''));
+      if (!missing) return { ok: false, code: existingRead.code, reason: existingRead.reason };
+    }
+    const existingSource = existingRecord ? projectSourceRecord(existingRecord) : null;
+    const existingIsRadar = existingSource?.kind === 'tender-radar';
+    if (existingRecord && existingIsRadar !== incomingIsRadar) {
+      return { ok: false, code: 'INVALID', reason: '禁止通过写入修改项目来源/归属类型' };
+    }
+    const resolved = resolveProjectAccount();
+    if (!existingRecord) {
+      if (!incomingIsRadar) return { ok: true, content: incomingText };
+      if (resolved.state === 'unconfirmed') {
+        return { ok: false, code: 'DENIED', reason: '当前账号尚未确认，请联网后重试' };
+      }
+      const canonical = resolved.state === 'confirmed' ? (resolved.accountKey ?? 'local') : 'local';
+      return {
+        ok: true,
+        content: JSON.stringify({ ...incomingRecord, source: { ...incomingSource!, accountId: canonical } }, null, 2),
+      };
+    }
+    if (!existingIsRadar) {
+      // 手动/历史项目（无 source）保持原样；上面的 kind 一致性已确保不会新增雷达来源。
+      return { ok: true, content: incomingText };
+    }
+    if (resolved.state === 'unconfirmed') {
+      return { ok: false, code: 'DENIED', reason: '当前账号尚未确认，请联网后重试' };
+    }
+    const rawExistingOwner = typeof existingSource!.accountId === 'string' ? existingSource!.accountId.trim() : '';
+    const existingOwner = rawExistingOwner || 'local';
+    let canonicalOwner: string;
+    if (resolved.state === 'local') {
+      if (existingOwner !== 'local') {
+        return { ok: false, code: 'DENIED', reason: '不能写入其他账号的项目' };
+      }
+      canonicalOwner = 'local';
+    } else {
+      const accountKey = resolved.accountKey ?? 'local';
+      const scopeId = projectScopeIdForAccount(accountKey);
+      if (existingOwner === accountKey) canonicalOwner = accountKey;
+      else if (rawExistingOwner === scopeId) canonicalOwner = accountKey; // recover previously corrupted scope_* on disk
+      else if (existingOwner === 'local') canonicalOwner = 'local'; // preserve local ownership (claim is separate)
+      else return { ok: false, code: 'DENIED', reason: '不能覆盖其他账号的项目归属' };
+    }
+    return {
+      ok: true,
+      content: JSON.stringify({ ...incomingRecord, source: { ...incomingSource!, accountId: canonicalOwner } }, null, 2),
+    };
+  };
+  /**
+   * 所有 renderer workspace IPC 的真实目标策略（基于 verifyTarget/realpath 的
+   * canonicalRelative，而不是原始路径字符串）：解 Windows 8.3 短名、大小写别名与符号别名。
+   */
+  const workspaceProjectPolicy: WorkspaceTargetPolicy = async (info) => {
+    const rel = info.canonicalRelative.replace(/\\/g, '/').replace(/^\.\/+/g, '');
+    const isProject = rel.toLowerCase() === 'project.json';
+    if (!isProject) return { action: 'allow' };
+    if (info.op === 'read' || info.op === 'readBytes') {
+      return { action: 'allow', transformText: sanitizeProjectJsonForRenderer };
+    }
+    if (info.op === 'write' || info.op === 'writeBytes') {
+      // 大小写/别名不一致时不能写到另一个大小写文件名（POSIX 写偏）；Windows 上 realpath 会归一为实际 project.json。
+      if (rel !== 'project.json') {
+        return { action: 'deny', code: 'DENIED', reason: 'project.json 大小写/别名不一致，拒绝写入' };
+      }
+      let text = '';
+      if (info.op === 'write') {
+        if (typeof info.content !== 'string') return { action: 'allow' };
+        text = info.content;
+      } else {
+        if (typeof info.bytesBase64 !== 'string') return { action: 'allow' };
+        text = Buffer.from(info.bytesBase64, 'base64').toString('utf8');
+      }
+      const guarded = await guardProjectJsonWrite(info.sessionId, text);
+      if (!guarded.ok) return { action: 'deny', code: guarded.code, reason: guarded.reason };
+      return { action: 'allow', content: guarded.content };
+    }
+    if (info.op === 'mkdir') {
+      return { action: 'deny', code: 'DENIED', reason: 'project.json 不能通过 mkdir 创建' };
+    }
+    if (info.op === 'delete' || info.op === 'rename' || info.op === 'move') {
+      return { action: 'deny', code: 'DENIED', reason: 'project.json 不能通过此操作删除/改名/移动' };
+    }
+    return { action: 'allow' };
+  };
   const workspaceFileHandler = (op: WorkspaceFileOp) =>
-    async (_e: unknown, req: { sessionId: string; path: string; content?: string; bytesBase64?: string; to?: string }) =>
-      workspaceFiles.execute(op, {
-        sessionId: String(req?.sessionId ?? ''),
-        path: String(req?.path ?? ''),
+    async (_e: unknown, req: { sessionId: string; path: string; content?: string; bytesBase64?: string; to?: string }) => {
+      const sessionId = String(req?.sessionId ?? '');
+      const canonical = canonicalizeWorkspacePath(sessionId, req?.path);
+      if (!canonical.ok) return canonical;
+      const request = {
+        sessionId,
+        path: canonical.path,
         ...(typeof req?.content === 'string' ? { content: req.content } : {}),
         ...(typeof req?.bytesBase64 === 'string' ? { bytesBase64: req.bytesBase64 } : {}),
         ...(typeof req?.to === 'string' ? { to: req.to } : {}),
-      });
+      };
+      return workspaceFiles.execute(op, request, workspaceProjectPolicy);
+    };
+  const workspaceMutationHandler = (op: 'delete' | 'rename' | 'move') =>
+    async (_e: unknown, req: { sessionId: string; path: string; to?: string }) => {
+      const sessionId = String(req?.sessionId ?? '');
+      const canonical = canonicalizeWorkspacePath(sessionId, req?.path);
+      if (!canonical.ok) return canonical;
+      if (isProjectJsonPath(canonical.path)) {
+        return { ok: false as const, code: 'DENIED' as const, reason: 'project.json 不能通过此操作删除/改名/移动' };
+      }
+      let toPath: string | undefined;
+      if (op !== 'delete') {
+        const target = canonicalizeWorkspacePath(sessionId, req?.to);
+        if (!target.ok) return target;
+        if (isProjectJsonPath(target.path)) {
+          return { ok: false as const, code: 'DENIED' as const, reason: 'project.json 不能作为改名/移动目标' };
+        }
+        toPath = target.path;
+      }
+      return workspaceFiles.execute(op, {
+        sessionId,
+        path: canonical.path,
+        ...(toPath !== undefined ? { to: toPath } : {}),
+      }, workspaceProjectPolicy);
+    };
+  const projectJsonWriteHandler = (op: 'write' | 'writeBytes') => workspaceFileHandler(op);
   ipcMain.handle('sparkii:workspaceRead', workspaceFileHandler('read'));
   ipcMain.handle('sparkii:workspaceReadBytes', workspaceFileHandler('readBytes'));
-  ipcMain.handle('sparkii:workspaceWrite', workspaceFileHandler('write'));
-  ipcMain.handle('sparkii:workspaceWriteBytes', workspaceFileHandler('writeBytes'));
+  ipcMain.handle('sparkii:workspaceWrite', projectJsonWriteHandler('write'));
+  ipcMain.handle('sparkii:workspaceWriteBytes', projectJsonWriteHandler('writeBytes'));
   ipcMain.handle('sparkii:workspaceList', workspaceFileHandler('list'));
   ipcMain.handle('sparkii:workspaceMkdir', workspaceFileHandler('mkdir'));
-  ipcMain.handle('sparkii:workspaceDelete', workspaceFileHandler('delete'));
-  ipcMain.handle('sparkii:workspaceRename', workspaceFileHandler('rename'));
-  ipcMain.handle('sparkii:workspaceMove', workspaceFileHandler('move'));
+  ipcMain.handle('sparkii:workspaceDelete', workspaceMutationHandler('delete'));
+  ipcMain.handle('sparkii:workspaceRename', workspaceMutationHandler('rename'));
+  ipcMain.handle('sparkii:workspaceMove', workspaceMutationHandler('move'));
 
   // ── P0 产物观测底座（只读；设计 §4.1）──────────────────────────────────
   // 版本 = 内容 sha256，读一律走上面这个 fenced 服务（admission + 审计），
@@ -1021,7 +1280,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
   const artifacts = createArtifactService({
     chatSessions: rt.chatSessions,
     security: rt.security,
-    workspaceFiles: { execute: (op, req) => workspaceFiles.execute(op, req) },
+    workspaceFiles: { execute: (op, req) => workspaceFiles.execute(op, req, workspaceProjectPolicy) },
     emit: (payload) => emitArtifactEvent(payload),
     pipeline: {
       register: (input) => figurePipeline?.register(input),
@@ -1064,7 +1323,13 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     const sessionId = String(req?.sessionId ?? '');
     const paths = Array.isArray(req?.paths) ? req.paths.map((path) => String(path ?? '')) : [];
     if (!sessionId) return {};
-    return artifacts.snapshot(sessionId, paths);
+    const snapshot = await artifacts.snapshot(sessionId, paths);
+    for (const [path, entry] of Object.entries(snapshot)) {
+      if (!isProjectJsonPath(path) || typeof entry.text !== 'string') continue;
+      const sanitized = sanitizeProjectJsonForRenderer(entry.text);
+      if (sanitized !== entry.text) snapshot[path] = { text: sanitized, version: versionOf(sanitized) };
+    }
+    return snapshot;
   });
   ipcMain.handle('sparkii:artifactsResolveWorkspace', async (_e, req: { sessionId?: unknown }) => {
     const sessionId = String(req?.sessionId ?? '');
@@ -2954,10 +3219,17 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }),
     findExisting: async ({ agentId, targetTenderId }) => {
       // 与 `sparkii:bidImportLookup` 同一套扫描（按工作区去重 + mtime 缓存），不另写遍历器。
+      const accountKey = currentProjectAccountKey();
+      if (!accountKey) return null;
       const rows = rt.chatSessions.list()
         .filter((record) => record.profileId === agentId)
         .map((record) => ({ id: record.id, workspacePath: record.workspacePath }));
-      const hit = await resolveProjectTitles.findLatestBySource(rows, (source) => source.targetTenderId === targetTenderId);
+      const hit = await resolveProjectTitles.findLatestBySource(
+        rows,
+        (source) => source.kind === 'tender-radar'
+          && source.targetTenderId === targetTenderId
+          && effectiveAccountId({ accountId: source.accountId }) === accountKey,
+      );
       if (!hit) return null;
       return {
         sessionId: hit.sessionId,
@@ -3019,12 +3291,22 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     },
     commit: async (input: BidImportCommitInput) => {
       try {
+        const resolved = resolveProjectAccount();
+        if (resolved.state === 'unconfirmed') {
+          return { ok: false as const, error: { code: 'IDENTITY_UNCONFIRMED', message: '当前账号尚未确认，请联网后重试' } };
+        }
+        const accountKey = resolved.accountKey ?? 'local';
+        const tender = input.handoff.promptContext.tender as Record<string, unknown>;
+        const snapshot = snapshotFromTender(tender, Date.now());
         const imported = await importTenderHandoff({
           api: importWorkspaceApi(input.sessionId),
           sessionId: input.sessionId,
           workspacePath: input.workspacePath,
           dir: input.contextDir,
           handoff: { ...input.handoff } as unknown as TenderHandoff,
+        }, {
+          accountId: accountKey,
+          ...(snapshot ? { snapshot } : {}),
         });
         // commit 成功后用实际保存名重建首条 prompt 前缀：只引用 input/<saved>，
         // 删除已删除 context 目录引用与 handoff.json 行。
@@ -3198,6 +3480,21 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     return match?.[1];
   };
 
+  /** 仅识别合同审核会话专属 metadata（不误伤普通/其他 agent 的磁盘孤儿会话）。 */
+  const hasContractSessionMetadata = (file: string | undefined | null): boolean => {
+    if (!file) return false;
+    try {
+      const entries = readPiSessionEntries(file) as unknown[];
+      return entries.some((entry) => {
+        if (!entry || typeof entry !== 'object') return false;
+        const customType = (entry as { customType?: unknown }).customType;
+        return typeof customType === 'string' && customType.startsWith('contract_');
+      });
+    } catch {
+      return false;
+    }
+  };
+
   ipcMain.handle('sparkii:openChatSession', async (event, sessionId: string) => {
     const preRec = rt.chatSessions.get(sessionId);
     if (preRec) await assertContractSessionVisible(sessionId, preRec.profileId);
@@ -3233,15 +3530,14 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       ?? (rec as { piSessionFile?: string | null }).piSessionFile
       ?? (rec as { path?: string }).path;
     // B3/R6：磁盘回退分支（会话不在 chat_sessions 表）也要在读取 entries 前校验 owner。
-    // profile 可能来自表记录、review meta/contract_owner 或自动工作区路径反推；无 owner 且非 local 拒绝。
+    // profile 可能来自表记录、review meta/contract_owner、合同专属 metadata 或自动工作区路径反推；
+    // 仅当可判定属于 contract-review 时才按 owner/fail-closed 校验（不误伤普通 agent 的用户自选工作区孤儿会话）。
     const diskOwner = await resolveContractSessionOwner(sessionId, file);
     const diskProfileId = stored?.profileId
       ?? (rec as { profileId?: string }).profileId
-      ?? (diskOwner ? 'contract-review' : inferContractProfileFromCwd((rec as { cwd?: string }).cwd));
-    // B3：磁盘回退（不在 chat_sessions 表）无法确认 profile 且无 owner 时，非 local 范围一律拒绝（不泄露）。
-    if (!diskProfileId && !diskOwner && contractScopeKeyNow() !== 'local') {
-      throw new Error('无权访问该会话');
-    }
+      ?? (diskOwner || hasContractSessionMetadata(file)
+        ? 'contract-review'
+        : inferContractProfileFromCwd((rec as { cwd?: string }).cwd));
     await assertContractSessionVisible(sessionId, diskProfileId, file);
     registerPrincipal(sessionId, event);
     const dead = (entries: unknown[]) => ({
@@ -3568,19 +3864,25 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     try {
       // 会话行来自会话表（`list()` 已脱敏）：id 与渲染层手里的那个一致，
       // `openAgentSession` / fenced 读都接受它；`profileId` 决定只看这个智能体的项目。
+      const accountKey = currentProjectAccountKey();
+      if (!accountKey) return null;
       const rows = rt.chatSessions.list()
         .filter((record) => record.profileId === agentId)
         .map((record) => ({ id: record.id, workspacePath: record.workspacePath }));
       const hit = await resolveProjectTitles.findLatestBySource(
         rows,
-        (source) => source.targetTenderId === target,
+        (source) => source.kind === 'tender-radar'
+          && source.targetTenderId === target
+          && effectiveAccountId({ accountId: source.accountId }) === accountKey,
       );
       if (!hit) return null;
+      const snapshot = hit.source?.snapshot;
       return {
         sessionId: hit.sessionId,
         ...(hit.name ? { projectName: hit.name } : {}),
         ...(hit.status ? { status: hit.status } : {}),
         ...(hit.importedAt ? { importedAt: hit.importedAt } : {}),
+        ...(snapshot ? { snapshot } : {}),
       };
     } catch {
       return null;
@@ -3609,23 +3911,197 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }
     if (targets.length === 0) return {};
     try {
+      const accountKey = currentProjectAccountKey();
+      if (!accountKey) return {};
       const rows = rt.chatSessions.list()
         .filter((record) => record.profileId === agentId)
         .map((record) => ({ id: record.id, workspacePath: record.workspacePath }));
-      const hits = await resolveProjectTitles.findLatestBySourceBatch(rows, targets);
-      const result: Record<string, { sessionId: string; projectName?: string; status?: string; importedAt?: number }> = {};
+      const hits = await resolveProjectTitles.findLatestBySourceBatch(rows, targets, {
+        accept: (source) => source.kind === 'tender-radar'
+          && effectiveAccountId({ accountId: source.accountId }) === accountKey,
+      });
+      const result: Record<string, { sessionId: string; projectName?: string; status?: string; importedAt?: number; snapshot?: unknown }> = {};
       for (const [target, hit] of hits) {
+        const snapshot = hit.source?.snapshot;
         result[target] = {
           sessionId: hit.sessionId,
           ...(hit.name ? { projectName: hit.name } : {}),
           ...(hit.status ? { status: hit.status } : {}),
           ...(hit.importedAt ? { importedAt: hit.importedAt } : {}),
+          ...(snapshot ? { snapshot } : {}),
         };
       }
       return result;
     } catch {
       return {};
     }
+  });
+
+  // ── P1-6 标书项目归属：账号解析 + 旧 local 项目认领 ─────────────────────────
+  ipcMain.handle('sparkii:projectAccount', () => {
+    const resolved = resolveProjectAccount();
+    if (resolved.state === 'unconfirmed') return { state: 'unconfirmed' };
+    const email = (rt.platform as { status?: () => { email?: string } } | undefined)?.status?.()?.email;
+    return {
+      state: resolved.state,
+      scopeId: projectScopeIdForAccount(resolved.accountKey ?? 'local'),
+      ...(typeof email === 'string' && email ? { email } : {}),
+    };
+  });
+
+  ipcMain.handle('sparkii:projectOwnership', async () => {
+    const resolved = resolveProjectAccount();
+    if (resolved.state === 'unconfirmed') return { state: 'unconfirmed', ownership: {} };
+    const accountKey = resolved.accountKey ?? 'local';
+    const scopeId = projectScopeIdForAccount(accountKey);
+    const rows = rt.chatSessions.list()
+      .filter((record) => record.profileId === BID_IMPORT_AGENT)
+      .map((record) => ({ id: record.id, workspacePath: record.workspacePath }));
+    const ownership = await resolveProjectTitles.classifyOwnership(rows, (source) => {
+      if (!source || source.kind !== 'tender-radar') return 'manual';
+      const owner = effectiveAccountId({ accountId: source.accountId });
+      if (resolved.state === 'local') return owner === 'local' ? 'current' : 'foreign';
+      if (owner === accountKey) return 'current';
+      if (owner === 'local') return 'unclaimed';
+      return 'foreign';
+    });
+    return { state: resolved.state, scopeId, ownership };
+  });
+
+  const claimItemsFromInput = (input: unknown): ProjectClaimRequestItem[] => {
+    const source = Array.isArray(input)
+      ? input
+      : (input && typeof input === 'object'
+        ? (Array.isArray((input as { items?: unknown }).items) ? (input as { items: unknown[] }).items : [input])
+        : []);
+    const items: ProjectClaimRequestItem[] = [];
+    for (const raw of source) {
+      if (!raw || typeof raw !== 'object') continue;
+      const rec = raw as { sessionId?: unknown; projectId?: unknown };
+      const sessionId = typeof rec.sessionId === 'string' ? rec.sessionId.trim() : '';
+      if (!sessionId) continue;
+      items.push({
+        sessionId,
+        ...(typeof rec.projectId === 'string' && rec.projectId.trim() ? { projectId: rec.projectId.trim() } : {}),
+      });
+    }
+    return items;
+  };
+
+  const findClaimExisting = async (accountKey: string, targetTenderIds: string[]): Promise<Map<string, ProjectClaimExisting>> => {
+    const out = new Map<string, ProjectClaimExisting>();
+    if (targetTenderIds.length === 0) return out;
+    const rows = rt.chatSessions.list()
+      .filter((record) => record.profileId === BID_IMPORT_AGENT)
+      .map((record) => ({ id: record.id, workspacePath: record.workspacePath }));
+    const hits = await resolveProjectTitles.findLatestBySourceBatch(rows, targetTenderIds, {
+      accept: (source) => source.kind === 'tender-radar'
+        && effectiveAccountId({ accountId: source.accountId }) === accountKey,
+    });
+    for (const [target, hit] of hits) {
+      out.set(target, {
+        sessionId: hit.sessionId,
+        ...(hit.projectId ? { projectId: hit.projectId } : {}),
+        ...(hit.name ? { name: hit.name } : {}),
+      });
+    }
+    return out;
+  };
+
+  const projectClaimHost: ProjectClaimHost = {
+    sessionProfileId: async (sessionId) => {
+      const record = rt.chatSessions.get(sessionId) as { profileId?: string } | null;
+      return record?.profileId;
+    },
+    resolveAccount: () => {
+      const resolved = resolveProjectAccount();
+      if (resolved.state === 'confirmed') return { state: 'confirmed', accountKey: resolved.accountKey ?? '' };
+      if (resolved.state === 'unconfirmed') return { state: 'unconfirmed' };
+      return { state: 'local', accountKey: 'local' };
+    },
+    readProject: async (sessionId) => {
+      const read = await workspaceFiles.execute('read', { sessionId, path: 'project.json' });
+      if (!read.ok || typeof read.content !== 'string') {
+        return { ok: false, reason: read.ok ? 'empty project.json' : read.reason };
+      }
+      return { ok: true, content: read.content };
+    },
+    findExisting: findClaimExisting,
+    atomicWrite: async ({ sessionId, content }) => {
+      const written = await workspaceFiles.execute('claim', { sessionId, path: 'project.json', content });
+      if (!written.ok) return { ok: false, code: 'CLAIM_FAILED', reason: written.reason };
+      return { ok: true };
+    },
+    onClaimed: () => {
+      emitProjectChanged({ reason: 'claimed' });
+    },
+  };
+
+  let projectClaimQueue: Promise<unknown> = Promise.resolve();
+  const serializedClaim = <T>(task: () => Promise<T>): Promise<T> => {
+    const next = projectClaimQueue.then(task, task);
+    projectClaimQueue = next.then(() => undefined, () => undefined);
+    return next;
+  };
+  ipcMain.handle('sparkii:projectImportFromHandoff', async (_event, input: unknown) => {
+    const rec = input && typeof input === 'object' ? input as { sessionId?: unknown } : {};
+    const sessionId = typeof rec.sessionId === 'string' ? rec.sessionId.trim() : '';
+    if (!sessionId) {
+      return { ok: false as const, code: 'INVALID_ARGS' as const, message: '缺少会话 id', retryable: false };
+    }
+    const resolved = resolveProjectAccount();
+    if (resolved.state === 'unconfirmed') {
+      return { ok: false as const, code: 'IDENTITY_UNCONFIRMED' as const, message: '当前账号尚未确认，请联网后重试', retryable: true };
+    }
+    const record = rt.chatSessions.get(sessionId) as { profileId?: string; workspacePath?: string | null } | null;
+    const workspacePath = typeof record?.workspacePath === 'string' ? record.workspacePath.trim() : '';
+    if (!record || record.profileId !== BID_IMPORT_AGENT || !workspacePath) {
+      return { ok: false as const, code: 'NO_HANDOFF' as const, message: '没有可导入的招标交接单', retryable: false };
+    }
+    try {
+      const api = importWorkspaceApi(sessionId);
+      const found = await readTenderHandoff({ api: api as never, workspacePath }, sessionId);
+      if (!found) {
+        return { ok: false as const, code: 'NO_HANDOFF' as const, message: '没有可导入的招标交接单', retryable: false };
+      }
+      const accountKey = resolved.state === 'confirmed' ? resolved.accountKey : 'local';
+      const tender = found.handoff.promptContext.tender as unknown as Record<string, unknown>;
+      const snapshot = snapshotFromTender(tender, Date.now());
+      const imported = await importTenderHandoff({
+        api,
+        sessionId,
+        workspacePath,
+        dir: found.dir,
+        handoff: found.handoff,
+      }, {
+        accountId: accountKey,
+        ...(snapshot ? { snapshot } : {}),
+      });
+      emitProjectChanged({ reason: 'handoff-imported' });
+      return {
+        ok: true as const,
+        projectId: imported.project.id,
+        name: imported.project.name,
+        savedCount: imported.saved.length,
+        residue: imported.residue,
+      };
+    } catch (error) {
+      return {
+        ok: false as const,
+        code: 'PROJECT_COMMIT_FAILED' as const,
+        message: error instanceof Error ? error.message : String(error),
+        retryable: true,
+      };
+    }
+  });
+
+  ipcMain.handle('sparkii:projectClaimPrecheck', async (_event, input: unknown) => {
+    const items = claimItemsFromInput(input);
+    return serializedClaim(() => precheckProjectClaim(projectClaimHost, items));
+  });
+  ipcMain.handle('sparkii:projectClaim', async (_event, input: unknown) => {
+    const items = claimItemsFromInput(input);
+    return serializedClaim(() => claimProjects(projectClaimHost, items));
   });
 
   ipcMain.handle('sparkii:isolateSession', async (_event, sessionId: string) => {
