@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import {
   createReadToolDefinition,
   type ToolDefinition,
@@ -24,7 +24,7 @@ import type {
 import {
   isPathInside,
   isPlatformReservedPath,
-  resolveWorkspacePath,
+  resolveAuthorizedReadPath,
   WorkspaceGuardError,
 } from "./workspace-guard.js";
 import { reportToolAudit, type ToolAuditReporter } from "./tool-audit.js";
@@ -95,7 +95,7 @@ function withWorkspaceGuard(
     execute: async (toolCallId: string, params: any, signal: any, onUpdate: any, ctx: any) => {
       const path: unknown = params?.path;
       const rawPath = typeof path === 'string' && path.trim() ? path : '.';
-      const absolute = resolve(pathCwd, rawPath);
+      const absolute = isAbsolute(rawPath) ? resolve(rawPath) : resolve(pathCwd, rawPath);
       if (isPlatformReservedPath(absolute)) {
         report('denied', toolCallId, rawPath, absolute, 'PLATFORM_RESERVED', 'tool.guard.platform_reserved');
         return toolErrorResult(
@@ -104,14 +104,15 @@ function withWorkspaceGuard(
         );
       }
       const skillPath = Boolean(
-        typeof path === "string"
+        typeof path === 'string'
         && skillsDir
         && isPathInside(skillsDir, absolute),
       );
-      if (!existsSync(root) && !skillPath) {
+      const insideWorkspace = isPathInside(root, absolute);
+      if (!existsSync(root) && insideWorkspace && !skillPath) {
         report('denied', toolCallId, rawPath, absolute, 'WORKSPACE_NOT_CREATED', 'tool.guard.workspace_not_created');
         return {
-          content: [{ type: "text", text: WORKSPACE_NOT_CREATED }],
+          content: [{ type: 'text', text: WORKSPACE_NOT_CREATED }],
           details: { code: 'WORKSPACE_NOT_CREATED' },
           isError: true,
         } as any;
@@ -126,28 +127,26 @@ function withWorkspaceGuard(
           toolName: def.name,
           args: { ...params, path: absolute },
         });
-        if (result.status !== "executed") {
+        if (result.status !== 'executed') {
           const reason = result.error?.message ?? result.decision.reason;
           return toolErrorResult(`拒绝访问:${rawPath} ${reason}`, result.error?.code ?? 'DENIED');
         }
         const authorized = result.result as { canonicalPath?: unknown } | undefined;
-        const authorizedPath = typeof authorized?.canonicalPath === "string"
+        const authorizedPath = typeof authorized?.canonicalPath === 'string'
           ? authorized.canonicalPath
           : absolute;
-        // Approval authorizes the requested root; it must not turn a directory
-        // alias into an unreviewed route into retained or out-of-workspace data.
-        const guarded = await resolveWorkspacePath(root, authorizedPath, { skillsDir, rejectReparse: true });
+        const guarded = await resolveAuthorizedReadPath(authorizedPath, { rejectReparse: true });
         if (!guarded.ok) {
-          report('denied', toolCallId, rawPath, guarded.resolvedPath, guarded.code, `tool.guard.${guarded.code.toLowerCase()}`);
-          return toolErrorResult(guarded.message, guarded.code);
+          report('denied', toolCallId, rawPath, guarded.resolvedPath ?? authorizedPath, guarded.code, `tool.guard.${guarded.code.toLowerCase()}`);
+          return toolErrorResult(`拒绝访问：${guarded.message}`, guarded.code);
         }
         targetPath = guarded.canonicalPath;
         resolvedPath = guarded.canonicalPath;
       } else {
-        const guarded = await resolveWorkspacePath(root, absolute, { skillsDir, rejectReparse: true });
+        const guarded = await resolveAuthorizedReadPath(absolute, { rejectReparse: true });
         if (!guarded.ok) {
-          report('denied', toolCallId, rawPath, guarded.resolvedPath, guarded.code, `tool.guard.${guarded.code.toLowerCase()}`);
-          return toolErrorResult(guarded.message, guarded.code);
+          report('denied', toolCallId, rawPath, guarded.resolvedPath ?? absolute, guarded.code, `tool.guard.${guarded.code.toLowerCase()}`);
+          return toolErrorResult(`拒绝访问：${guarded.message}`, guarded.code);
         }
         targetPath = guarded.canonicalPath;
         resolvedPath = guarded.canonicalPath;
@@ -259,12 +258,12 @@ export function resolveToolDefinitions(toolNames: string[], ctx: RegistryContext
     }
     if (name === "read") {
       const def = createReadToolDefinition(pathCwd, { autoResizeImages: false }) as ToolDefinition;
-      out.push(ctx.workspaceRoot ? withWorkspaceGuard(def, ctx.workspaceRoot, pathCwd, ctx.skillsDir, ctx.requestAction, ctx.reportToolOutcome) : def);
+      out.push(ctx.workspaceRoot ? withWorkspaceGuard(def, ctx.workspaceRoot, pathCwd, ctx.skillsDir, requestAction, ctx.reportToolOutcome) : def);
       continue;
     }
     if (name === "ls" || name === "grep" || name === "find") {
       const def = searchByName.get(name)!;
-      out.push(ctx.workspaceRoot ? withWorkspaceGuard(def, ctx.workspaceRoot, pathCwd, ctx.skillsDir, ctx.requestAction, ctx.reportToolOutcome) : def);
+      out.push(ctx.workspaceRoot ? withWorkspaceGuard(def, ctx.workspaceRoot, pathCwd, ctx.skillsDir, requestAction, ctx.reportToolOutcome) : def);
       continue;
     }
     const connector = CONNECTOR_TOOLS.get(name);

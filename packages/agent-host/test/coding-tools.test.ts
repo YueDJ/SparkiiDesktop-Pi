@@ -70,21 +70,24 @@ describe('createCodingToolDefinitions', () => {
       .toEqual(['bash', 'edit', 'write']);
   });
 
-  it('disables model shell before it can reach the runtime action router', async () => {
+  it('sends bash through Main instead of returning the disabled stub', async () => {
     const h = harness();
-    const bash = createCodingToolDefinitions(h.context)
-      .find((definition) => definition.name === 'bash')!;
+    h.requestAction.mockResolvedValueOnce(executed('bash-1', { exitCode: 0, output: 'v22\n' }));
+    const bash = createCodingToolDefinitions(h.context).find((d) => d.name === 'bash')!;
+    const chunks: string[] = [];
     const result = await (bash as any).execute(
-      'call-1',
-      { command: 'cat alias/memory.json' },
+      'call-bash',
+      { command: 'node --version' },
       undefined,
-      () => {},
+      { onData: (b: Buffer) => chunks.push(b.toString()) },
       toolCtx,
     );
-
-    expect(h.requestAction).not.toHaveBeenCalled();
-    expect((result as any).content?.[0]?.text).toContain('模型 Shell 已禁用');
-    expect(h.records).toEqual([]);
+    expect(h.requestAction).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: 'bash',
+      args: { command: 'node --version', cwd: h.context.workspaceRoot, timeout: 60_000 },
+    }));
+    expect(result.exitCode ?? 0).toBe(0);
+    expect(chunks.join('')).toContain('v22');
   });
 
   it('sends write through the action protocol without approval rows', async () => {
@@ -111,7 +114,7 @@ describe('createCodingToolDefinitions', () => {
     expect(h.records).toEqual([]);
   });
 
-  it('sends edit content through the same Main-verified write path', async () => {
+  it('sends edit once without an extra Main read authorization', async () => {
     const h = harness();
     await writeFile(join(h.context.workspaceRoot, 'a.txt'), 'old');
     const edit = createCodingToolDefinitions(h.context)
@@ -135,79 +138,29 @@ describe('createCodingToolDefinitions', () => {
         content: 'new',
       },
     }));
-    expect(h.requests.map((request) => request.toolName)).toEqual(['read', 'edit']);
+    expect(h.requests.map((request) => request.toolName)).toEqual(['edit']);
+    expect(h.requestAction).toHaveBeenCalledTimes(1);
+    expect(h.requestAction.mock.calls[0][0]).toMatchObject({ toolName: 'edit' });
     expect(h.records).toEqual([]);
   });
 
-  it('does not read or match oldText until Main authorizes the edit source', async () => {
+  it('returns details.backupPath from the Main execution result', async () => {
     const h = harness();
-    const path = join(h.context.workspaceRoot, 'a.txt');
-    await writeFile(path, 'before-authorization');
-    h.requestAction.mockImplementationOnce(async (request: RuntimeActionRequest) => {
-      h.requests.push(request);
-      await writeFile(path, 'after-authorization');
-      return executed(request.requestId, { authorized: true });
-    });
-    const edit = createCodingToolDefinitions(h.context)
-      .find((definition) => definition.name === 'edit')!;
-
-    await (edit as any).execute(
-      'call-edit',
-      {
-        path,
-        edits: [{ oldText: 'after-authorization', newText: 'new' }],
-      },
+    const target = join(h.context.workspaceRoot, 'a.txt');
+    const backupPath = join(tmpdir(), 'backup-a.txt');
+    h.requestAction.mockResolvedValueOnce(executed('write-1', { path: target, backupPath }));
+    const write = createCodingToolDefinitions(h.context).find((d) => d.name === 'write')!;
+    const out = await (write as any).execute(
+      'call-backup',
+      { path: target, content: 'x' },
       undefined,
       undefined,
       toolCtx,
     );
-
-    expect(h.requests.map((request) => request.toolName)).toEqual(['read', 'edit']);
-    expect(h.requests[0]).toEqual(expect.objectContaining({
-      toolName: 'read',
-      toolCallId: 'call-edit',
-      args: { path },
-    }));
-    expect(h.requests[1].args).toEqual({ path, content: 'new' });
+    expect((out as any).details?.backupPath).toBe(backupPath);
   });
 
-  it('does not expose oldText matches through a protected hard-link alias', async () => {
-    const h = harness();
-    const reserved = join(h.context.workspaceRoot, '.sparkii');
-    const protectedFile = join(reserved, 'memory.json');
-    const alias = join(h.context.workspaceRoot, 'memory-alias.json');
-    await mkdir(reserved);
-    await writeFile(protectedFile, '{"secret":"protected-value"}');
-    await link(protectedFile, alias);
-    h.requestAction.mockImplementation(async (request: RuntimeActionRequest) => {
-      h.requests.push(request);
-      return {
-        requestId: request.requestId,
-        status: 'denied',
-        decision: {
-          decision: 'deny' as const,
-          ruleId: 'platform.trust-anchor',
-          reason: 'protected alias',
-        },
-      };
-    });
-    const edit = createCodingToolDefinitions(h.context)
-      .find((definition) => definition.name === 'edit')!;
-    const attempt = (oldText: string) => (edit as any).execute(
-      'call-alias',
-      { path: alias, edits: [{ oldText, newText: 'changed' }] },
-      undefined,
-      undefined,
-      toolCtx,
-    );
-
-    await expect(attempt('protected-value')).rejects.toThrow('未执行:denied');
-    await expect(attempt('not-in-the-file')).rejects.toThrow('未执行:denied');
-    expect(h.requests.map((request) => request.toolName)).toEqual(['read', 'read']);
-    expect(await readFile(protectedFile, 'utf8')).toBe('{"secret":"protected-value"}');
-  });
-
-  it('rejects a hard-linked source after read authorization without matching it', async () => {
+  it('rejects a hard-linked source locally before Main without matching it', async () => {
     const h = harness();
     const source = join(h.context.workspaceRoot, 'source.txt');
     const alias = join(h.context.workspaceRoot, 'alias.txt');
@@ -223,22 +176,19 @@ describe('createCodingToolDefinitions', () => {
       undefined,
       toolCtx,
     )).rejects.toThrow(/hard-linked/);
-    expect(h.requests.map((request) => request.toolName)).toEqual(['read']);
+    expect(h.requestAction).not.toHaveBeenCalled();
     expect(await readFile(source, 'utf8')).toBe('protected-value');
   });
 
-  it('blocks writes outside the workspace before requesting an action', async () => {
+  it('allows an absolute external write to reach Main without OUTSIDE_WORKSPACE', async () => {
     const h = harness();
-    const write = createCodingToolDefinitions(h.context)
-      .find((definition) => definition.name === 'write')!;
-    await expect((write as any).execute(
-      'call-outside',
-      { path: join(tmpdir(), 'outside.txt'), content: 'x' },
-      undefined,
-      undefined,
-      toolCtx,
-    )).rejects.toThrow(/不在工作区/);
-    expect(h.requestAction).not.toHaveBeenCalled();
+    const target = join(tmpdir(), 'sparkii-external-write-test', 'a.txt');
+    const write = createCodingToolDefinitions(h.context).find((d) => d.name === 'write')!;
+    await (write as any).execute('call-write', { path: target, content: 'x' }, undefined, undefined, toolCtx);
+    expect(h.requestAction).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: 'write',
+      args: { path: target, content: 'x' },
+    }));
   });
 
   it('blocks write/edit through a symlink escaping the workspace before Main', async () => {
@@ -253,7 +203,7 @@ describe('createCodingToolDefinitions', () => {
       undefined,
       undefined,
       toolCtx,
-    )).rejects.toThrow(/OUTSIDE_WORKSPACE/);
+    )).rejects.toThrow(/REPARSE_POINT/);
     const edit = createCodingToolDefinitions(h.context)
       .find((definition) => definition.name === 'edit')!;
     await expect((edit as any).execute(
@@ -262,9 +212,9 @@ describe('createCodingToolDefinitions', () => {
       undefined,
       undefined,
       toolCtx,
-    )).rejects.toThrow(/OUTSIDE_WORKSPACE/);
+    )).rejects.toThrow(/REPARSE_POINT/);
     expect(h.requestAction).not.toHaveBeenCalled();
-    expect(h.reports.every((event) => event.code === 'OUTSIDE_WORKSPACE')).toBe(true);
+    expect(h.reports.every((event) => event.code === 'REPARSE_POINT')).toBe(true);
   });
 
   it('rejects write/edit through an internal symlink/junction without touching its target', async () => {
@@ -381,19 +331,19 @@ describe('createCodingToolDefinitions', () => {
     const write = createCodingToolDefinitions(h.context)
       .find((definition) => definition.name === 'write')!;
     await expect((write as any).execute(
-      'call-audit-outside',
-      { path: '../outside.txt', content: 'SECRET-CONTENT' },
+      'call-audit-reserved',
+      { path: '.sparkii/secret.txt', content: 'SECRET-CONTENT' },
       undefined,
       undefined,
       toolCtx,
-    )).rejects.toThrow(/OUTSIDE_WORKSPACE/);
+    )).rejects.toThrow(/PLATFORM_RESERVED/);
     expect(h.reports).toContainEqual(expect.objectContaining({
       decision: 'denied',
       toolName: 'write',
-      toolCallId: 'call-audit-outside',
-      rawPath: '../outside.txt',
+      toolCallId: 'call-audit-reserved',
+      rawPath: '.sparkii/secret.txt',
       workspaceRoot: h.context.workspaceRoot,
-      code: 'OUTSIDE_WORKSPACE',
+      code: 'PLATFORM_RESERVED',
     }));
     expect(JSON.stringify(h.reports)).not.toContain('SECRET-CONTENT');
 

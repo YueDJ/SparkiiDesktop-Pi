@@ -1,25 +1,23 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-import { randomUUID } from "node:crypto";
-import { access, readFile } from "node:fs/promises";
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
+import { access, readFile } from 'node:fs/promises';
 import {
   createBashToolDefinition,
   createEditToolDefinition,
   createWriteToolDefinition,
   type ToolDefinition,
-} from "@earendil-works/pi-coding-agent";
+} from '@earendil-works/pi-coding-agent';
 import type {
   ActionExecutionResult,
   RuntimeActionRequest,
-} from "./runtime-actions.js";
+} from './runtime-actions.js';
 import {
-  isPathWithinWorkspace,
-  isPlatformReservedPath,
-  resolveGuardedReadPath,
-  resolveWorkspacePath,
+  preflightToolPath,
+  resolveAuthorizedReadPath,
   workspaceGuardError,
   WorkspaceGuardError,
-} from "./workspace-guard.js";
-import { reportToolAudit, type ToolAuditReporter } from "./tool-audit.js";
+} from './workspace-guard.js';
+import { reportToolAudit, type ToolAuditReporter } from './tool-audit.js';
 
 export interface CodingToolsContext {
   cwd: string;
@@ -30,27 +28,6 @@ export interface CodingToolsContext {
 }
 
 const activeToolCallId = new AsyncLocalStorage<string>();
-
-async function guardPath(ctx: CodingToolsContext, absolutePath: string): Promise<void> {
-  if (!(await isPathWithinWorkspace(ctx.workspaceRoot, absolutePath))) {
-    throw new WorkspaceGuardError(
-      'OUTSIDE_WORKSPACE',
-      `拒绝访问：[OUTSIDE_WORKSPACE] 路径 "${absolutePath}" 不在工作区内（当前工作区根：${ctx.workspaceRoot}）。请使用相对工作区根的路径（如 input/manifest.md）或位于工作区内的绝对路径。`,
-      absolutePath,
-      absolutePath,
-      ctx.workspaceRoot,
-    );
-  }
-  if (isPlatformReservedPath(absolutePath)) {
-    throw new WorkspaceGuardError(
-      'PLATFORM_RESERVED',
-      `拒绝访问：[PLATFORM_RESERVED] 路径 "${absolutePath}"：.sparkii 是平台保留目录（工作区根：${ctx.workspaceRoot}）。请改用不带 .sparkii 的工作区路径。`,
-      absolutePath,
-      absolutePath,
-      ctx.workspaceRoot,
-    );
-  }
-}
 
 async function requestToolAction(
   ctx: CodingToolsContext,
@@ -110,22 +87,14 @@ function reportCodingToolOutcome(
 function withWorkspacePathResolution(
   def: ToolDefinition<any, any, any>,
   ctx: CodingToolsContext,
+  executionMeta: Map<string, { canonicalPath?: string; backupPath?: string }>,
 ): ToolDefinition<any, any, any> {
   const original = def.execute.bind(def);
   return {
     ...def,
     execute: async (toolCallId: string, params: any, signal: any, onUpdate: any, sessionCtx: any) => {
       const rawPath = typeof params?.path === 'string' ? params.path : '';
-      if (!rawPath.trim()) {
-        const message = `拒绝访问：[INVALID_PATH] 路径不能为空（工作区根：${ctx.workspaceRoot}）。请提供工作区内的相对路径或绝对路径。`;
-        reportCodingToolOutcome(ctx, 'denied', def.name, toolCallId, rawPath, ctx.workspaceRoot, 'INVALID_PATH', 'tool.guard.invalid_path');
-        throw new WorkspaceGuardError('INVALID_PATH', message, rawPath, ctx.workspaceRoot, ctx.workspaceRoot);
-      }
-      // Resolve relative paths against workspaceRoot (never Pi's ctx.cwd) and
-      // hand the native tool an absolute canonical path. Hard-link rejection is
-      // deferred to the post-Main authorization check in edit.readFile so the
-      // existing Main read/write ordering stays intact.
-      const resolved = await resolveWorkspacePath(ctx.workspaceRoot, rawPath, { deferHardlink: true, rejectReparse: true });
+      const resolved = await preflightToolPath(ctx.workspaceRoot, rawPath);
       if (!resolved.ok) {
         reportCodingToolOutcome(
           ctx,
@@ -140,13 +109,26 @@ function withWorkspacePathResolution(
         throw workspaceGuardError(resolved);
       }
       try {
-        return await original(
+        const output = await original(
           toolCallId,
           { ...params, path: resolved.canonicalPath },
           signal,
           onUpdate,
           sessionCtx,
         );
+        const info = executionMeta.get(toolCallId);
+        executionMeta.delete(toolCallId);
+        if (info && output && typeof output === 'object') {
+          return {
+            ...output,
+            details: {
+              ...((output as { details?: Record<string, unknown> }).details ?? {}),
+              ...(info.canonicalPath ? { path: info.canonicalPath } : {}),
+              ...(info.backupPath ? { backupPath: info.backupPath } : {}),
+            },
+          };
+        }
+        return output;
       } catch (error) {
         if ((error as { mainAudited?: boolean } | undefined)?.mainAudited) throw error;
         const decision = error instanceof WorkspaceGuardError ? 'denied' : 'failed';
@@ -167,11 +149,31 @@ function withWorkspacePathResolution(
   };
 }
 
-function shellExec() {
-  return async (_command: string, _cwd: string, opts: { onData: (data: Buffer) => void }) => {
-    // Arbitrary host commands cannot prove they will not access .sparkii through aliases.
-    opts.onData(Buffer.from('模型 Shell 已禁用：宿主命令无法证明不访问 .sparkii 保留目录\n'));
-    return { exitCode: 1 };
+function withBashOptionsAdapter(def: ToolDefinition<any, any, any>): ToolDefinition<any, any, any> {
+  const original = def.execute.bind(def);
+  return {
+    ...def,
+    execute: (
+      toolCallId: string,
+      params: any,
+      signal: any,
+      onUpdateOrOptions: any,
+      sessionCtx: any,
+    ) => {
+      if (
+        onUpdateOrOptions
+        && typeof onUpdateOrOptions === 'object'
+        && typeof onUpdateOrOptions.onData === 'function'
+      ) {
+        const onData = onUpdateOrOptions.onData as (data: Buffer) => void;
+        const onUpdate = (partial: { content?: Array<{ type?: string; text?: string }> } | undefined) => {
+          const text = partial?.content?.[0]?.text;
+          if (typeof text === 'string' && text) onData(Buffer.from(text));
+        };
+        return original(toolCallId, params, signal, onUpdate, sessionCtx);
+      }
+      return original(toolCallId, params, signal, onUpdateOrOptions, sessionCtx);
+    },
   };
 }
 
@@ -188,29 +190,46 @@ export function createCodingToolDefinitions(ctx: CodingToolsContext): Array<Tool
   // 会话锚点 cwd 只用于承载 Pi 进程与历史；工具的相对路径和执行
   // 必须落在用户可见的工作区根内。
   const pathCwd = ctx.workspaceRoot;
+  const executionMeta = new Map<string, { canonicalPath?: string; backupPath?: string }>();
 
   const bash = createBashToolDefinition(pathCwd, {
     operations: {
-      exec: shellExec(),
+      exec: async (
+        command: string,
+        _cwd: string,
+        opts: { onData: (data: Buffer) => void; timeout?: number },
+      ) => {
+        const requested = Number(opts?.timeout ?? 60_000);
+        const timeout = Number.isFinite(requested)
+          ? Math.max(1_000, Math.min(300_000, Math.floor(requested)))
+          : 60_000;
+        const result = await requestToolAction(ctx, 'bash', {
+          command,
+          cwd: ctx.workspaceRoot,
+          timeout,
+        });
+        if (result.status !== 'executed') throw executionError('Shell', result);
+        const out = result.result as { exitCode?: number; output?: string; timedOut?: boolean } | undefined;
+        if (typeof out?.output === 'string' && out.output) opts.onData(Buffer.from(out.output));
+        return {
+          exitCode: typeof out?.exitCode === 'number'
+            ? out.exitCode
+            : out?.timedOut
+              ? 124
+              : 0,
+        };
+      },
     },
   });
 
   const edit = createEditToolDefinition(pathCwd, {
     operations: {
       readFile: async (absolutePath: string) => {
-        await guardPath(ctx, absolutePath);
-        // Native edit reads and matches oldText before requesting its write.
-        // Authorize the source read in Main first so aliases cannot act as a
-        // protected-content oracle; access() above is metadata-only.
-        const result = await requestToolAction(ctx, "read", {
-          path: absolutePath,
-        });
-        if (result.status !== "executed") throw executionError("读取", result);
-        const guarded = await resolveGuardedReadPath(ctx.workspaceRoot, absolutePath);
+        const guarded = await resolveAuthorizedReadPath(absolutePath, { rejectReparse: true });
         if (!guarded.ok) {
           throw new WorkspaceGuardError(
             guarded.code,
-            `拒绝访问：[${guarded.code}] 路径 "${absolutePath}" 校验失败：${guarded.message}（工作区根：${ctx.workspaceRoot}）。`,
+            `拒绝访问：[${guarded.code}] ${guarded.message}`,
             absolutePath,
             guarded.resolvedPath ?? absolutePath,
             ctx.workspaceRoot,
@@ -219,16 +238,29 @@ export function createCodingToolDefinitions(ctx: CodingToolsContext): Array<Tool
         return readFile(guarded.canonicalPath);
       },
       access: async (absolutePath: string) => {
-        await guardPath(ctx, absolutePath);
-        await access(absolutePath);
+        const guarded = await resolveAuthorizedReadPath(absolutePath, { rejectReparse: true });
+        if (!guarded.ok) {
+          throw new WorkspaceGuardError(
+            guarded.code,
+            guarded.message,
+            absolutePath,
+            guarded.resolvedPath ?? absolutePath,
+            ctx.workspaceRoot,
+          );
+        }
+        await access(guarded.canonicalPath);
       },
       writeFile: async (absolutePath: string, content: string) => {
-        await guardPath(ctx, absolutePath);
-        const result = await requestToolAction(ctx, "edit", {
+        const result = await requestToolAction(ctx, 'edit', {
           path: absolutePath,
           content,
         });
-        if (result.status !== "executed") throw executionError("编辑", result);
+        if (result.status !== 'executed') throw executionError('编辑', result);
+        const info = result.result as { path?: string; backupPath?: string } | undefined;
+        const callId = activeToolCallId.getStore();
+        if (callId && info) {
+          executionMeta.set(callId, { canonicalPath: info.path, backupPath: info.backupPath });
+        }
       },
     },
   });
@@ -236,19 +268,27 @@ export function createCodingToolDefinitions(ctx: CodingToolsContext): Array<Tool
   const write = createWriteToolDefinition(pathCwd, {
     operations: {
       mkdir: async (dir: string) => {
-        await guardPath(ctx, dir);
+        const resolved = await preflightToolPath(ctx.workspaceRoot, dir);
+        if (!resolved.ok) throw workspaceGuardError(resolved);
       },
       writeFile: async (absolutePath: string, content: string) => {
-        await guardPath(ctx, absolutePath);
-        const result = await requestToolAction(ctx, "write", {
+        const result = await requestToolAction(ctx, 'write', {
           path: absolutePath,
           content,
         });
-        if (result.status !== "executed") throw executionError("写入", result);
+        if (result.status !== 'executed') throw executionError('写入', result);
+        const info = result.result as { path?: string; backupPath?: string } | undefined;
+        const callId = activeToolCallId.getStore();
+        if (callId && info) {
+          executionMeta.set(callId, { canonicalPath: info.path, backupPath: info.backupPath });
+        }
       },
     },
   });
 
-  return [bash, withWorkspacePathResolution(edit, ctx), withWorkspacePathResolution(write, ctx)]
-    .map(withToolCallScope);
+  return [
+    withBashOptionsAdapter(bash),
+    withWorkspacePathResolution(edit, ctx, executionMeta),
+    withWorkspacePathResolution(write, ctx, executionMeta),
+  ].map(withToolCallScope);
 }
