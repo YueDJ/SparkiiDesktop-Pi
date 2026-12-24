@@ -195,6 +195,30 @@ describe('assemble', () => {
     expect(rt.agentOf('finance').manifest.skillLibrary).toBeUndefined();
   });
 
+  it('N4: assembles contract law runtime and injects resolveLawSnapshot into contract config', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'runtime-data-'));
+    dirs.push(dataDir);
+    const rt = await assemble({
+      profiles: [{ id: 'contract-review', dir: contractDir }],
+      dataDir,
+      allowUnsigned: true,
+    });
+    runtimes.push(rt);
+    expect(rt.contractLaw).toBeDefined();
+    expect(rt.contractConfig).toBeDefined();
+    // 注入的 resolver 反映 runtime law 最近一次解析来源（platform/cache/bundled/none）
+    rt.contractLaw!.resolveSnapshot = () => ({
+      id: 'prc-contract-law', version: '2026.12', checksum: 'a'.repeat(64), source: 'platform',
+    });
+    expect(rt.contractConfig!.getState().lawLibrary).toMatchObject({
+      snapshotId: 'prc-contract-law',
+      snapshotVersion: '2026.12',
+      snapshotChecksum: 'a'.repeat(64),
+      snapshotSource: 'platform',
+      snapshotValid: true,
+    });
+  });
+
   it('assembles shipped agents with isolated skillsDir values', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'runtime-data-'));
     dirs.push(dataDir);

@@ -24,6 +24,7 @@ import type {
   FillableField,
 } from '../domain.js';
 import type {
+  BootstrapContractSlice,
   ConfigSummary,
   ConfigSummaryTemplate,
   LawLibraryPointer,
@@ -257,15 +258,22 @@ function parseBusinessLines(raw: Rec, diagnostics: NormalizedConfigDiagnostic[])
   return out.slice(0, 5);
 }
 
-function parseTemplateClauses(value: unknown): TemplateClause[] {
-  if (!Array.isArray(value)) return [];
+function parseTemplateClauses(value: unknown): { clauses: TemplateClause[]; invalid: boolean } {
+  if (!Array.isArray(value)) return { clauses: [], invalid: true };
   const out: TemplateClause[] = [];
+  let invalid = false;
   for (const item of value) {
-    if (!isRecord(item)) continue;
+    if (!isRecord(item)) { invalid = true; continue; }
     const clauseNo = typeof item.clause_no === 'number' && Number.isFinite(item.clause_no)
       ? Math.trunc(item.clause_no)
       : Number(item.clause_no);
-    if (!Number.isFinite(clauseNo)) continue;
+    if (!Number.isFinite(clauseNo)) { invalid = true; continue; }
+    // B4：clause 必填布尔/数组缺失或类型非法一律记结构非法（绝不默认 false/[] 后判 evaluated）。
+    if (typeof item.text !== 'string' || item.text.trim().length === 0) invalid = true;
+    if (typeof item.locked !== 'boolean') invalid = true;
+    if (typeof item.fillable !== 'boolean') invalid = true;
+    if (!Array.isArray(item.fillable_fields)
+      || item.fillable_fields.some((field) => typeof field !== 'string')) invalid = true;
     out.push({
       clauseNo,
       text: typeof item.text === 'string' ? item.text : '',
@@ -276,37 +284,45 @@ function parseTemplateClauses(value: unknown): TemplateClause[] {
         : [],
     });
   }
-  return out;
+  return { clauses: out, invalid };
 }
 
-function parseLockedClauses(value: unknown): LockedClause[] {
-  if (!Array.isArray(value)) return [];
+function parseLockedClauses(value: unknown): { lockedClauses: LockedClause[]; invalid: boolean } {
+  if (!Array.isArray(value)) return { lockedClauses: [], invalid: true };
   const out: LockedClause[] = [];
+  let invalid = false;
   for (const item of value) {
-    if (!isRecord(item)) continue;
+    if (!isRecord(item)) { invalid = true; continue; }
     const clauseNo = typeof item.clause_no === 'number'
       ? Math.trunc(item.clause_no)
       : Number(item.clause_no);
-    if (!Number.isFinite(clauseNo)) continue;
+    if (!Number.isFinite(clauseNo)) { invalid = true; continue; }
+    if (item.title !== undefined && typeof item.title !== 'string') invalid = true;
+    if (item.excerpt !== undefined && typeof item.excerpt !== 'string') invalid = true;
     out.push({
       clauseNo,
       ...(typeof item.title === 'string' ? { title: item.title } : {}),
       ...(typeof item.excerpt === 'string' ? { excerpt: item.excerpt } : {}),
     });
   }
-  return out;
+  return { lockedClauses: out, invalid };
 }
 
-function parseFillableFields(value: unknown): FillableField[] {
-  if (!Array.isArray(value)) return [];
+function parseFillableFields(value: unknown): { fillableFields: FillableField[]; invalid: boolean } {
+  if (!Array.isArray(value)) return { fillableFields: [], invalid: true };
   const out: FillableField[] = [];
+  let invalid = false;
   for (const item of value) {
-    if (!isRecord(item)) continue;
+    if (!isRecord(item)) { invalid = true; continue; }
     const key = asString(item.key, 200);
-    if (!key) continue;
+    if (!key) { invalid = true; continue; }
+    if (item.label !== undefined && typeof item.label !== 'string') invalid = true;
+    if (item.group !== undefined && typeof item.group !== 'string') invalid = true;
+    if (item.required !== undefined && typeof item.required !== 'boolean') invalid = true;
     const clauseNo = typeof item.clause_no === 'number'
       ? Math.trunc(item.clause_no)
       : Number(item.clause_no);
+    if (item.clause_no !== undefined && !Number.isFinite(clauseNo)) invalid = true;
     out.push({
       key,
       label: typeof item.label === 'string' ? item.label : key,
@@ -315,7 +331,7 @@ function parseFillableFields(value: unknown): FillableField[] {
       required: item.required !== false,
     });
   }
-  return out;
+  return { fillableFields: out, invalid };
 }
 
 /**
@@ -384,17 +400,31 @@ export function parseTemplateWire(
       detail: '缺失或非法，禁止按 false 处理',
     });
   }
+  let structureInvalid = false;
   let clauses: TemplateClause[] = [];
   if (raw.clauses === undefined || !Array.isArray(raw.clauses)) {
     pushDiag(diagnostics, { code: 'template_clauses_invalid', path: `${basePath}.clauses` });
+    structureInvalid = true;
   } else {
-    clauses = parseTemplateClauses(raw.clauses);
-    if (clauses.length !== raw.clauses.length) {
+    const parsedClauses = parseTemplateClauses(raw.clauses);
+    clauses = parsedClauses.clauses;
+    if (parsedClauses.invalid || clauses.length !== raw.clauses.length) {
       pushDiag(diagnostics, { code: 'template_clauses_invalid', path: `${basePath}.clauses` });
+      structureInvalid = true;
     }
   }
-  const lockedClauses = parseLockedClauses(raw.locked_clauses);
-  const fillableFields = parseFillableFields(raw.fillable_fields);
+  const parsedLocked = parseLockedClauses(raw.locked_clauses);
+  if (parsedLocked.invalid) {
+    pushDiag(diagnostics, { code: 'template_clauses_invalid', path: `${basePath}.locked_clauses` });
+    structureInvalid = true;
+  }
+  const parsedFillable = parseFillableFields(raw.fillable_fields);
+  if (parsedFillable.invalid) {
+    pushDiag(diagnostics, { code: 'template_clauses_invalid', path: `${basePath}.fillable_fields` });
+    structureInvalid = true;
+  }
+  const lockedClauses = parsedLocked.lockedClauses;
+  const fillableFields = parsedFillable.fillableFields;
   const template: TemplateModel = {
     ...(templateId ? { templateId } : {}),
     ...(version ? { version } : {}),
@@ -406,6 +436,7 @@ export function parseTemplateWire(
     clauses,
     lockedClauses,
     fillableFields,
+    ...(structureInvalid ? { structureInvalid: true } : {}),
   };
   return { template, diagnostics };
 }
@@ -765,6 +796,51 @@ export function isNormalizedContractConfig(value: unknown): value is NormalizedC
   if (!Array.isArray(value.warnings) || typeof value.templateForbiddenCount !== 'number') return false;
   if (!Array.isArray(value.diagnostics)) return false;
   return true;
+}
+
+/**
+ * bootstrap wire 解析（N1/B17）：tenant.features.contractReview /
+ * tenant.app_configs.contract_review / tenant.partial / roles → 内部 camelCase 切片。
+ * 所有 wire snake_case 字段名只允许出现在本 adapter 文件。
+ */
+export function parseBootstrapContractSlice(
+  tenantRaw: unknown,
+  roles: readonly string[],
+): BootstrapContractSlice {
+  const tenant = isRecord(tenantRaw) ? tenantRaw : {};
+  const features = isRecord(tenant.features) ? tenant.features : {};
+  const appConfigs = isRecord(tenant.app_configs) ? tenant.app_configs : null;
+  let appConfig: BootstrapContractSlice['appConfig'];
+  if (!appConfigs || !Object.prototype.hasOwnProperty.call(appConfigs, 'contract_review')) {
+    appConfig = undefined;
+  } else {
+    const raw = appConfigs.contract_review;
+    if (!isRecord(raw)) {
+      appConfig = null;
+    } else if (raw.status === 'none') {
+      appConfig = { status: 'none' };
+    } else if (raw.status === 'published') {
+      const version = Number(raw.config_version);
+      const updatedAt = typeof raw.updated_at === 'string'
+        && raw.updated_at.length > 0
+        && raw.updated_at.length <= 64
+        ? raw.updated_at
+        : undefined;
+      if (Number.isInteger(version) && version >= 1 && updatedAt) {
+        appConfig = { status: 'published', configVersion: version, updatedAt };
+      } else {
+        appConfig = null;
+      }
+    } else {
+      appConfig = null;
+    }
+  }
+  return {
+    featureEnabled: features.contractReview === true,
+    ...(appConfig !== undefined ? { appConfig } : {}),
+    partial: tenant.partial === true,
+    roles: roles.filter((role): role is string => typeof role === 'string'),
+  };
 }
 
 /** canonical 内置配置（pin builtin 用；不伪造企业字段）。 */

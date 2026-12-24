@@ -12,7 +12,7 @@
  * - 依赖注入 fetch/session/fs/根目录，可单测，不读写全局用户目录。
  */
 import { promises as nodeFs } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import type { LawLibraryStatus } from '../../../shared/contract-review/domain.js';
 import {
   LawSnapshotValidationError,
@@ -122,8 +122,34 @@ export function isLawVersionHigher(candidate: string, baseline: string): boolean
   return compareLawVersions(candidate, baseline) === 1;
 }
 
+const SAFE_CACHE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const LAW_CHECKSUM_RE = /^[0-9a-f]{64}$/;
+
+function assertSafeCacheSegment(label: string, value: unknown, maxLength: number): asserts value is string {
+  if (typeof value !== 'string'
+    || value.length === 0
+    || value.length > maxLength
+    || value.includes('..')
+    || !SAFE_CACHE_SEGMENT.test(value)) {
+    throw new Error(`不安全的法规库缓存${label}`);
+  }
+}
+
+/** N4 路径围栏：id/version/checksum/userKey 必须是安全单段，且解析结果落在 users/<userKey>/ 内。 */
 export function lawCacheDir(dataDir: string, userKey: string, id: string): string {
-  return join(dataDir, 'contract-review', 'users', userKey, 'law-library', id);
+  assertSafeCacheSegment('用户标识', userKey, 64);
+  assertSafeCacheSegment('标识', id, 128);
+  const usersRoot = resolve(join(dataDir, 'contract-review', 'users'));
+  const userDir = resolve(join(dataDir, 'contract-review', 'users', userKey));
+  if (userDir === usersRoot || !userDir.startsWith(usersRoot + sep)) {
+    throw new Error('法规库缓存路径越界');
+  }
+  const dir = join(dataDir, 'contract-review', 'users', userKey, 'law-library', id);
+  const resolvedDir = resolve(dir);
+  if (!resolvedDir.startsWith(userDir + sep)) {
+    throw new Error('法规库缓存路径越界');
+  }
+  return dir;
 }
 
 export function lawCacheFilePath(
@@ -133,7 +159,17 @@ export function lawCacheFilePath(
   version: string,
   checksum: string,
 ): string {
-  return join(lawCacheDir(dataDir, userKey, id), `${version}-${checksum.slice(0, 16)}.json`);
+  assertSafeCacheSegment('版本', version, 64);
+  if (typeof checksum !== 'string' || !LAW_CHECKSUM_RE.test(checksum)) {
+    throw new Error('不安全的法规库缓存校验和');
+  }
+  const dir = lawCacheDir(dataDir, userKey, id);
+  const file = join(dir, `${version}-${checksum.slice(0, 16)}.json`);
+  const resolvedDir = resolve(dir);
+  if (!resolve(file).startsWith(resolvedDir + sep)) {
+    throw new Error('法规库缓存路径越界');
+  }
+  return file;
 }
 
 function serializeSnapshot(snapshot: ValidatedLawSnapshot): string {
@@ -367,6 +403,35 @@ function parseCurrentInfo(data: unknown): { currentVersion?: string; currentChec
   };
 }
 
+function invalidCachePointerResult(
+  pointer: LawLibraryPointerInput,
+  message: string,
+): LawLibraryClientResult {
+  const configVersion = pointer.version ?? null;
+  const configChecksum = pointer.checksum;
+  const error: LawLibraryClientError = { kind: 'invalid', retryable: false, message };
+  return {
+    snapshot: null,
+    source: 'none',
+    snapshotValid: false,
+    versionAligned: false,
+    mismatch: true,
+    citationAllowed: false,
+    configVersion,
+    ...(configChecksum ? { configChecksum } : {}),
+    updateAvailable: false,
+    error,
+    status: buildStatus({
+      snapshot: null,
+      source: 'none',
+      snapshotValid: false,
+      versionAligned: false,
+      configVersion,
+      ...(configChecksum ? { configChecksum } : {}),
+    }, pointer),
+  };
+}
+
 export class LawLibraryClient {
   private readonly options: LawLibraryClientOptions;
   private readonly fs: LawLibraryFs;
@@ -414,6 +479,19 @@ export class LawLibraryClient {
       version: pointerInput.version,
       checksum: pointerInput.checksum,
     };
+    // N4：恶意/非法指针（../、绝对路径等）在触碰 fs/网络前直接拒绝。
+    try {
+      lawCacheDir(this.options.dataDir, this.options.userKey, pointer.id ?? 'prc-contract-law');
+      if (pointer.version !== undefined) assertSafeCacheSegment('版本', pointer.version, 64);
+      if (pointer.checksum !== undefined && !LAW_CHECKSUM_RE.test(pointer.checksum)) {
+        throw new Error('不安全的法规库缓存校验和');
+      }
+    } catch (error) {
+      return invalidCachePointerResult(
+        pointer,
+        error instanceof Error ? error.message : '法规库缓存路径无效，已拒绝访问',
+      );
+    }
     const local = await loadLocalSnapshots(pointer, this.options, this.fs);
     const maxAttempts = Math.max(1, this.options.maxAttempts ?? 1);
     const retryDelayMs = this.options.retryDelayMs ?? 0;
@@ -611,7 +689,15 @@ export class LawLibraryClient {
         return makeResultFromLocal(pickAnyLocal(local, pointer), pointer, lastError);
       }
       const snapshot = validation.snapshot;
-      const cachePath = lawCacheFilePath(this.options.dataDir, this.options.userKey, snapshot.id, snapshot.version, snapshot.checksum);
+      let cachePath: string;
+      try {
+        cachePath = lawCacheFilePath(this.options.dataDir, this.options.userKey, snapshot.id, snapshot.version, snapshot.checksum);
+      } catch (error) {
+        return invalidCachePointerResult(
+          pointer,
+          error instanceof Error ? error.message : '法规库缓存路径无效，已拒绝写入',
+        );
+      }
       try {
         await atomicWrite(this.fs, cachePath, serializeSnapshot(snapshot));
       } catch (error) {

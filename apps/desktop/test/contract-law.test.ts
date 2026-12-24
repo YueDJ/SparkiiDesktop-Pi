@@ -23,6 +23,7 @@ import {
   lawCacheFilePath,
   type LawLibraryFs,
 } from '../electron/main/contract-review/law-library-client.js';
+import { ContractLawLibraryRuntime } from '../electron/main/contract-review/law-library-runtime.js';
 import { FIXTURES_ROOT } from './contract-fixture-helpers.js';
 
 function makeEntry(entryId: string, lawName: string, articleNo: string, text: string): LawEntry {
@@ -600,6 +601,92 @@ describe('law-library-client (N6 error semantics / ETag / cache / D4)', () => {
     expect(rNone.status.snapshotValid).toBe(false);
     expect(rNone.status.snapshotSource).toBe('none');
     expect(rNone.error?.kind).toBe('not_found');
+  });
+
+  it('N4: 路径围栏拒绝恶意 id/version/checksum/userKey（不触网/不写盘）', async () => {
+    expect(() => lawCacheDir('/data', 'u1', '../evil')).toThrow(/不安全|越界/);
+    expect(() => lawCacheDir('/data', 'u1', 'a/b')).toThrow(/不安全|越界/);
+    expect(() => lawCacheDir('/data', '../u', 'prc-contract-law')).toThrow(/不安全|越界/);
+    expect(() => lawCacheFilePath('/data', 'u1', 'prc-contract-law', '../x', snapA.checksum)).toThrow(/不安全|越界/);
+    expect(() => lawCacheFilePath('/data', 'u1', 'prc-contract-law', '2026.12', '../' + snapA.checksum)).toThrow(/不安全|越界/);
+    expect(lawCacheDir('/data', 'u1', 'prc-contract-law').replace(/\\/g, '/'))
+      .toBe('/data/contract-review/users/u1/law-library/prc-contract-law');
+
+    const fs = memoryFs();
+    let fetchCalls = 0;
+    const client = new LawLibraryClient({
+      baseUrl: 'https://platform.example',
+      token: 'spk_test',
+      userKey: 'u1',
+      dataDir: '/data',
+      fs,
+      bundledSnapshot: null,
+      fetchImpl: (async () => { fetchCalls++; return responseLike(200, { code: 0, data: snapshotToWire(snapA) }); }) as unknown as typeof fetch,
+    });
+    const rejected = await client.resolve({ id: '../evil', version: '2026.12', checksum: snapA.checksum });
+    expect(rejected.citationAllowed).toBe(false);
+    expect(rejected.source).toBe('none');
+    expect(rejected.error?.kind).toBe('invalid');
+    expect(fetchCalls).toBe(0);
+    expect(fs.writes).toEqual([]);
+
+    // 平台返回恶意 snapshot.id 时也拒绝缓存写入（不越界）
+    const evilSnapshot = makeSnapshot('../evil', '2026.12', [
+      makeEntry('civil-577', '中华人民共和国民法典', '第五百七十七条', '当事人一方不履行合同义务或者履行合同义务不符合约定的，应当承担继续履行、采取补救措施或者赔偿损失等违约责任。'),
+    ]);
+    let fetchCalls2 = 0;
+    const client2 = new LawLibraryClient({
+      baseUrl: 'https://platform.example',
+      token: 'spk_test',
+      userKey: 'u1',
+      dataDir: '/data',
+      fs,
+      bundledSnapshot: null,
+      fetchImpl: (async () => { fetchCalls2++; return responseLike(200, { code: 0, data: snapshotToWire(evilSnapshot) }); }) as unknown as typeof fetch,
+    });
+    const maliciousServer = await client2.resolve({ version: '2026.12', checksum: evilSnapshot.checksum });
+    expect(fetchCalls2).toBe(1);
+    expect(maliciousServer.citationAllowed).toBe(false);
+    expect(maliciousServer.error?.kind).toBe('invalid');
+    expect(fs.writes).toEqual([]);
+  });
+
+  it('N4: ContractLawLibraryRuntime 复用同一 client（第二审核发 If-None-Match 收 304）并反映来源 platform→cache', async () => {
+    const fs = memoryFs();
+    const calls: Array<{ url: string; headers: Record<string, string> }> = [];
+    let step = 0;
+    const etag = '"law-prc-contract-law-2026.12-abc"';
+    const runtime = new ContractLawLibraryRuntime({
+      dataDir: '/data',
+      platform: {
+        knowledgeConnection: () => ({ baseUrl: 'https://platform.example', credential: 'spk_test' }),
+        handleAuthFailure: () => {},
+        contractUserKey: () => 'u1',
+      },
+      fs,
+      timeoutMs: 1000,
+      fetchImpl: (async (url: string, init: any) => {
+        calls.push({ url, headers: init.headers });
+        step++;
+        if (step === 1) return responseLike(200, { code: 0, data: snapshotToWire(snapA) }, { etag });
+        return responseLike(304, null, { etag });
+      }) as unknown as typeof fetch,
+    });
+    const pointer = { id: 'prc-contract-law', version: '2026.12', checksum: snapA.checksum };
+    const first = await runtime.resolve(pointer);
+    expect(first.source).toBe('platform');
+    expect(runtime.resolveSnapshot()).toEqual({ id: snapA.id, version: snapA.version, checksum: snapA.checksum, source: 'platform' });
+    const second = await runtime.resolve(pointer);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.headers['If-None-Match']).toBe(etag);
+    expect(second.etagMatched).toBe(true);
+    expect(second.source).toBe('cache');
+    expect(second.snapshot?.checksum).toBe(snapA.checksum);
+    expect(runtime.resolveSnapshot()?.source).toBe('cache');
+    // 同一 client 实例（不再新建）：第三次仍带 If-None-Match
+    await runtime.resolve(pointer);
+    expect(calls).toHaveLength(3);
+    expect(calls[2]!.headers['If-None-Match']).toBe(etag);
   });
 
   it('200 with id mismatch is rejected (invalid) and falls back', async () => {

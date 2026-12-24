@@ -178,6 +178,48 @@ describe('W6 工作台与边界态（01/02/12/13/14）', () => {
     expect(container.textContent).not.toContain('通用内置清单');
   });
 
+  it('N5 acl_not_ready / access-disabled / platform-unsupported 文案与分支可达', async () => {
+    // acl_not_ready：phase=ready/source=builtin + lastError.kind=forbidden message=权限未就绪
+    const aclCtx = renderSurface({
+      contractConfigState: vi.fn().mockResolvedValue(builtinConfig({
+        phase: 'ready',
+        source: 'builtin',
+        lastError: { kind: 'forbidden', message: '权限未就绪', retryable: false, at: '2026-12-23T02:30:00Z' },
+      })),
+    });
+    const aclBanner = await screen.findByTestId('contract-config-fallback');
+    expect(aclBanner.textContent).toContain('权限未就绪，已使用通用内置清单');
+    expect(aclBanner.textContent).not.toContain('当前账号无权限');
+    expect(aclCtx.container.textContent).not.toContain('配置同步失败：平台暂时不可用');
+    cleanup();
+    clearSparkii();
+
+    // access-disabled 分支可达（不被 lastError 抢占）
+    const disabledCtx = renderSurface({
+      contractConfigState: vi.fn().mockResolvedValue(builtinConfig({
+        phase: 'access-disabled',
+        source: 'builtin',
+        lastError: { kind: 'forbidden', message: '该部署未开放客户端接入', retryable: false, at: '2026-12-23T02:30:00Z' },
+      })),
+    });
+    const disabledBanner = await screen.findByTestId('contract-config-fallback');
+    expect(disabledBanner.textContent).toContain('企业配置暂不可用（权限未就绪）· 当前使用通用内置清单');
+    expect(disabledCtx.container.textContent).not.toContain('配置同步失败：平台暂时不可用');
+    cleanup();
+    clearSparkii();
+
+    // platform-unsupported 分支可达
+    renderSurface({
+      contractConfigState: vi.fn().mockResolvedValue(builtinConfig({
+        phase: 'platform-unsupported',
+        source: 'builtin',
+        lastError: { kind: 'platform-unsupported', message: '平台暂不支持企业配置', retryable: false, at: '2026-12-23T02:30:00Z' },
+      })),
+    });
+    const unsupportedBanner = await screen.findByTestId('contract-config-fallback');
+    expect(unsupportedBanner.textContent).toContain('平台暂不支持企业配置 · 当前使用通用内置清单');
+  });
+
   it('13 未配置/离线回退：标注通用内置清单且仍能上传审核', async () => {
     renderSurface({
       contractConfigState: vi.fn().mockResolvedValue(builtinConfig({ phase: 'unconfigured' })),
@@ -492,7 +534,14 @@ describe('W6 结果页（06/07/08/15）', () => {
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ action: 'accept', reviewPointId: 'rule:pay-01#cp1' }));
     resolveSave!({ ok: true });
     await waitFor(() => expect(screen.getByTestId('count-accepted').textContent).toContain('1'));
-    await waitFor(() => expect(screen.getByTestId('count-mustFix').textContent).toContain('1'));
+    // N3 统一口径：采纳后四计数仍按全部 items（与 IPC/导出 summarizeDecisions 一致），
+    // “已处理”单独展示，不再把必改/建议/需确认扣成“剩余”。
+    await waitFor(() => expect(screen.getByTestId('count-mustFix').textContent).toContain('2'));
+    expect(screen.getByTestId('count-negotiate').textContent).toContain('1');
+    expect(screen.getByTestId('count-lowConfirm').textContent).toContain('2');
+    expect(screen.getByTestId('count-needsLegal').textContent).toContain('1');
+    expect(screen.getByTestId('summary-line').textContent).toContain('已处理 1 处');
+    expect(screen.getByTestId('summary-line').textContent).not.toContain('剩余必改');
     const textarea = screen.getByTestId('finding-final-text') as HTMLTextAreaElement;
     expect(textarea.dataset.accepted).toBe('true');
     expect(screen.getByTestId('finding-final-text').closest('.cr-edit-wrap')?.className).toContain('is-accepted');

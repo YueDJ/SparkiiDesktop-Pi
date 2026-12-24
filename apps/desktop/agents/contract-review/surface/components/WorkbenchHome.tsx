@@ -113,8 +113,8 @@ function templateConfirmText(
   const source = preflight?.templateSummary ?? template;
   const reason = ((preflight as any)?.templateCheck?.reason as string | undefined)
     ?? configReason
-    ?? (((template as any)?.comparisonEnabled === false || (template as any)?.comparison_enabled === false) ? 'comparison_disabled' : undefined);
-  const display = templateDisplayFromSummary(source as any, { preflightReason: reason });
+    ?? ((source?.comparisonEnabled === false) ? 'comparison_disabled' : undefined);
+  const display = templateDisplayFromSummary(source, { preflightReason: reason });
   if (display.access === 'forbidden' || display.access === 'missing') {
     return {
       headline: display.statusText,

@@ -2687,6 +2687,33 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     throw new Error('stop timeout');
   }
 
+  /** R6：新建 contract-review 会话时立即写 owner（不依赖 startReview 才写）。 */
+  const contractOwnerKeysNow = (): { userKey: string; scopeKey: string } => {
+    const userKey = rt.platform.contractUserKey();
+    const scopeKey = rt.platform.ticket() ? userKey : LOCAL_REVIEW_SCOPE;
+    return { userKey, scopeKey };
+  };
+
+  async function writeContractSessionOwner(
+    client: { send: (command: any) => Promise<{ success?: boolean; error?: string } | undefined> },
+    sessionId: string,
+    ownsCurrent: () => boolean,
+  ): Promise<void> {
+    const owner = contractOwnerKeysNow();
+    const resp = await client.send({
+      type: 'append_workflow_entry',
+      customType: 'contract_owner',
+      data: {
+        sessionId,
+        userKey: owner.userKey,
+        scopeKey: owner.scopeKey,
+        createdAt: new Date().toISOString(),
+      },
+    });
+    if (!ownsCurrent()) throw new Error(`session ${sessionId} is no longer bound`);
+    if (!resp?.success) throw new Error(resp?.error ?? 'append_workflow_entry failed');
+  }
+
   async function openOrCreateSession(
     sessionId: string | null,
     context: DraftPromptContext,
@@ -2825,6 +2852,9 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       bindProposalRequests(slot, createdSessionId!, profileId);
       bindRuntimeActions(slot, createdSessionId!);
       bindConnectorRead(slot, profileId);
+      if (profileId === 'contract-review') {
+        await writeContractSessionOwner(slot.client, createdSessionId, ownsCreated);
+      }
       return { open: entry, sessionId: createdSessionId, workspacePath };
     } catch (e) {
       if (createdSessionId && createdLease !== undefined) {
@@ -3215,16 +3245,22 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }
     return readContractOwnerCustomEntry(file);
   };
-  const assertContractSessionVisible = async (sessionId: string, profileId?: string): Promise<void> => {
+  const assertContractSessionVisible = async (sessionId: string, profileId?: string, piFile?: string | null): Promise<void> => {
     if (profileId !== 'contract-review') return;
     const scopeKey = contractScopeKeyNow();
-    const owner = await resolveContractSessionOwner(sessionId);
+    const owner = await resolveContractSessionOwner(sessionId, piFile);
     if (owner) {
       if (owner.scopeKey !== scopeKey) throw new Error('无权访问该会话');
       return;
     }
     // 无 owner 的 legacy v1 会话仅在本地/未登录范围显示。
     if (scopeKey !== 'local') throw new Error('无权访问该会话');
+  };
+
+  const inferContractProfileFromCwd = (cwd: unknown): string | undefined => {
+    if (typeof cwd !== 'string' || !cwd) return undefined;
+    const match = /[\\/]Sparkii[\\/]workspaces[\\/]([^\\/]+)[\\/][^\\/]+[\\/]?$/.exec(cwd);
+    return match?.[1];
   };
 
   ipcMain.handle('sparkii:openChatSession', async (event, sessionId: string) => {
@@ -3257,11 +3293,22 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }
     const rec = rt.chatSessions.get(sessionId) ?? (await listPiSessions(join(rt.piAgentDir, 'sessions'))).find((s) => s.id === sessionId);
     if (!rec) throw new Error('session not found');
-    registerPrincipal(sessionId, event);
     const stored = rt.chatSessions.get(sessionId);
     const file = (stored ? rt.chatSessions.rawPiSessionFile(sessionId) : undefined)
       ?? (rec as { piSessionFile?: string | null }).piSessionFile
       ?? (rec as { path?: string }).path;
+    // B3/R6：磁盘回退分支（会话不在 chat_sessions 表）也要在读取 entries 前校验 owner。
+    // profile 可能来自表记录、review meta/contract_owner 或自动工作区路径反推；无 owner 且非 local 拒绝。
+    const diskOwner = await resolveContractSessionOwner(sessionId, file);
+    const diskProfileId = stored?.profileId
+      ?? (rec as { profileId?: string }).profileId
+      ?? (diskOwner ? 'contract-review' : inferContractProfileFromCwd((rec as { cwd?: string }).cwd));
+    // B3：磁盘回退（不在 chat_sessions 表）无法确认 profile 且无 owner 时，非 local 范围一律拒绝（不泄露）。
+    if (!diskProfileId && !diskOwner && contractScopeKeyNow() !== 'local') {
+      throw new Error('无权访问该会话');
+    }
+    await assertContractSessionVisible(sessionId, diskProfileId, file);
+    registerPrincipal(sessionId, event);
     const dead = (entries: unknown[]) => ({
       entries,
       streamingMessage: null,
@@ -5694,18 +5741,20 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
               rt, text, task, args.sessionId, assertBinding, () => {}, admission,
             ),
             law: async ({ pointer, userKey }: { pointer: { id: string; version: string; checksum: string }; userKey: string }) => {
-              const connection = rt.platform.knowledgeConnection();
-              const result = await resolveLawLibrary(pointer, {
-                baseUrl: connection?.baseUrl ?? '',
-                token: connection?.credential ?? '',
-                userKey,
-                dataDir: rt.dataDir,
-                maxAttempts: 1,
-                timeoutMs: 5000,
-                onAuthFailure: (reason) => {
-                  void rt.platform.handleAuthFailure(reason === 'revoked' ? 'revoked' : 'expired');
-                },
-              });
+              // N4：复用 runtime 级 LawLibraryClient（保留 ETag，后续真实发 If-None-Match/304）。
+              const result = rt.contractLaw
+                ? await rt.contractLaw.resolve(pointer, userKey)
+                : await resolveLawLibrary(pointer, {
+                    baseUrl: rt.platform.knowledgeConnection()?.baseUrl ?? '',
+                    token: rt.platform.knowledgeConnection()?.credential ?? '',
+                    userKey,
+                    dataDir: rt.dataDir,
+                    maxAttempts: 1,
+                    timeoutMs: 5000,
+                    onAuthFailure: (reason) => {
+                      void rt.platform.handleAuthFailure(reason === 'revoked' ? 'revoked' : 'expired');
+                    },
+                  });
               return {
                 snapshot: result.snapshot,
                 status: result.status,
@@ -5859,6 +5908,13 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       dataDir: rt.dataDir,
       reviewRuntime: contractReviewRuntime,
       contractRunRegistry,
+      ...(rt.contractLaw
+        ? {
+            prepareLawSnapshot: async (pointer: { id: string; version: string; checksum: string }) => {
+              await rt.contractLaw!.resolve(pointer);
+            },
+          }
+        : {}),
       getWindow: () => {
         const win = getWindow();
         return win ? {
