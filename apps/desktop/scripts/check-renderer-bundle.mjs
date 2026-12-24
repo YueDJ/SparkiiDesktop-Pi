@@ -21,6 +21,8 @@ const NODE_BUILTINS = [
   'worker_threads', 'zlib',
 ].join('|');
 
+const SCANNED_EXTENSIONS = ['.js', '.mjs', '.cjs', '.css'];
+
 export const FORBIDDEN_PATTERNS = [
   { marker: 'better_sqlite3.node', pattern: /better_sqlite3\.node/ },
   { marker: 'better-sqlite3', pattern: /better[-_]sqlite3/ },
@@ -43,7 +45,7 @@ function walkJsFiles(dir, out = []) {
       walkJsFiles(full, out);
       continue;
     }
-    if (entry.isFile() && entry.name.endsWith('.js')) out.push(full);
+    if (entry.isFile() && SCANNED_EXTENSIONS.some((ext) => entry.name.endsWith(ext))) out.push(full);
   }
   return out;
 }

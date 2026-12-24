@@ -64,10 +64,15 @@ function stripComments(source: string): string {
     .replace(/(^|[^:])\/\/.*$/gm, (m, p1) => `${p1}${' '.repeat(Math.max(0, m.length - p1.length))}`);
 }
 
-function isTypeOnlyClause(keyword: string, clause: string): boolean {
+export function isTypeOnlyClause(keyword: string, clause: string): boolean {
   if (new RegExp(`^${keyword}\\s+type\\b`).test(`${keyword}${clause}`)) return true;
-  const named = /\{([^}]*)\}/.exec(clause)?.[1];
-  if (!named) return false;
+  const trimmed = clause.trim();
+  if (!trimmed) return false;
+  // 默认导入或命名空间导入是运行时绑定；即使同时带了 { type X } 也不能当 type-only。
+  if (/^[A-Za-z_$][\w$]*\s*(?:,|$)/.test(trimmed)) return false;
+  if (/^\*\s+as\b/.test(trimmed)) return false;
+  const named = /\{([^}]*)\}/.exec(trimmed)?.[1];
+  if (named === undefined) return false;
   const parts = named.split(',').map((p) => p.trim()).filter(Boolean);
   return parts.length > 0 && parts.every((p) => /^type\s+/.test(p));
 }
@@ -247,6 +252,16 @@ describe('renderer browser-safe imports（白屏/Node-only 回归守卫）', () 
     expect(unsafeWorkspaceImportChains('@sparkii/approval/src/constants.js')).toEqual([]);
   });
 
+  it('type-only 判定：默认/命名空间导入搭配 { type X } 仍是运行时导入', () => {
+    expect(isTypeOnlyClause('import', ' type Foo')).toBe(true);
+    expect(isTypeOnlyClause('import', ' { type X, type Y }')).toBe(true);
+    expect(isTypeOnlyClause('import', ' Foo, { type X }')).toBe(false);
+    expect(isTypeOnlyClause('import', ' Foo')).toBe(false);
+    expect(isTypeOnlyClause('import', ' * as ns')).toBe(false);
+    expect(isTypeOnlyClause('export', ' Foo, { type X }')).toBe(false);
+    expect(isTypeOnlyClause('export', ' { type X }')).toBe(true);
+  });
+
   it('HighRiskApprovalDialog 使用浏览器安全常量，且常量模块无任何导入', () => {
     const dialog = readFileSync(join(repoRoot, 'apps/desktop/src/trust/HighRiskApprovalDialog.tsx'), 'utf8');
     expect(dialog).toContain("from '@sparkii/approval/src/constants.js'");
@@ -298,19 +313,20 @@ describe('renderer browser-safe imports（白屏/Node-only 回归守卫）', () 
     expect(run(clean).ok).toBe(true);
 
     const cases: Array<[string, string, string]> = [
-      ['nested-node-builtin', join(clean, 'chunks', 'nested', 'node.js'), 'import "node:fs";\n'],
-      ['nested-browser-external', join(clean, 'chunks', 'nested', 'external.js'), 'import x from "__vite-browser-external";\n'],
-      ['nested-better-sqlite3', join(clean, 'chunks', 'nested', 'sqlite.js'), 'const m = "better_sqlite3.node";\n'],
-      ['nested-electron', join(clean, 'chunks', 'nested', 'electron.js'), 'import "electron";\n'],
+      ['nested-node-builtin', 'bad.js', 'import "node:fs";\n'],
+      ['nested-browser-external', 'bad.mjs', 'import x from "__vite-browser-external";\n'],
+      ['nested-better-sqlite3', 'bad.cjs', 'const m = "better_sqlite3.node";\n'],
+      ['nested-electron', 'bad.js', 'import "electron";\n'],
+      ['nested-css-marker', 'bad.css', '/* __vite-browser-external */\n'],
     ];
-    for (const [label, , code] of cases) {
+    for (const [label, fileName, code] of cases) {
       const dir = mkdtempSync(join(tmpdir(), `renderer-bundle-${label}-`));
       tempDirs.push(dir);
       mkdirSync(join(dir, 'chunks', 'nested'), { recursive: true });
-      writeFileSync(join(dir, 'chunks', 'nested', 'bad.js'), code, 'utf8');
+      writeFileSync(join(dir, 'chunks', 'nested', fileName), code, 'utf8');
       const result = run(join(dir));
       expect(result.ok, `${label} 应被 check-renderer-bundle 拒绝`).toBe(false);
-      expect(result.output).toContain('chunks/nested/bad.js');
+      expect(result.output).toContain(`chunks/nested/${fileName}`);
     }
   });
 });

@@ -576,7 +576,9 @@ describe('W6 否定断言与硬口径', () => {
     expect(humanizeExportError({ code: 'EXPORT_WRITE_FAILED' }).title).toContain('写入文件失败');
     expect(humanizeExportError({ code: 'EXPORT_PATH_DENIED' }).title).toContain('保存位置不可用');
     expect(humanizeExportError({ code: 'WORKSPACE_MISSING' }).title).toContain('工作区不存在');
-    expect(humanizeExportError({ code: 'WORKSPACE_MISSING' }).detail).toContain('重新选择工作区或重新发起审核');
+    expect(humanizeExportError({ code: 'WORKSPACE_MISSING' }).detail).toContain('重新发起审核');
+    expect(humanizeExportError({ code: 'WORKSPACE_MISSING' }).detail).toContain('output/contract-review/');
+    expect(humanizeExportError({ code: 'WORKSPACE_MISSING' }).detail).not.toContain('重新选择工作区');
     expect(humanizeExportError({ code: 'EXPORT_FILENAME_INVALID' }).title).toContain('文件名不合法');
   });
 

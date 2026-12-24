@@ -477,6 +477,7 @@ describe('contract export service — T3 workspace relocation & stale cached roo
     expect(result.ok).toBe(false);
     expect(result.error?.code).toBe('WORKSPACE_MISSING');
     expect(result.error?.message).toContain('当前会话工作区不存在');
+    expect(result.error?.message).not.toContain('重新选择工作区');
     expect(result.error?.retryable).toBe(true);
     expect(existsSync(staleWorkspace)).toBe(false);
     expect(h.harness.calls).toBe(0);

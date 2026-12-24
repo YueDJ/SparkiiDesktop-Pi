@@ -770,7 +770,7 @@ export function humanizeExportError(error: unknown): { title: string; detail: st
   if (/workspace[_-]?missing/.test(all)) {
     return {
       title: '导出失败：工作区不存在',
-      detail: '当前会话工作区目录不存在或已被移除，请重新选择工作区或重新发起审核后重试。',
+      detail: '当前会话工作区目录不存在或已被移除，请重新发起审核后重试（导出固定写入当前工作区 output/contract-review/）。',
     };
   }
   if (/invalid[_-]?filename|filename|文件名/.test(all)) {
