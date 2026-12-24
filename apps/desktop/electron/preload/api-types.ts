@@ -2,7 +2,23 @@ import type { RuntimePoolSnapshot } from '@sparkii/agent-host';
 import type {
   ContractConfigRefreshRequest,
   ContractConfigViewState,
+  ContractExportRequest,
+  ContractExportResult,
+  ContractPreflightRequest,
+  ContractPreflightResult,
+  ContractStartReviewRequest,
 } from '../../shared/contract-review/types-config.js';
+import type {
+  ContractCancelReviewRequest,
+  ContractCancelReviewResult,
+  ContractGetReviewRequest,
+  ContractGetReviewResult,
+  ContractListReviewsRequest,
+  ContractListReviewsResult,
+  ContractSaveDecisionRequest,
+  ContractSaveDecisionResult,
+  ContractStartReviewResult,
+} from '../../shared/contract-review/runtime-types.js';
 import type { DocumentStructure } from '@sparkii/connectors';
 
 export interface ProviderEntryInfo {
@@ -921,6 +937,20 @@ export interface SparkiiApi {
   contractConfigUpdateNow(): Promise<ContractConfigViewState>;
   /** 管理员打开平台合同审核设置（Main 校验角色与 server.base_url 同源同 http/https）。 */
   openPlatformContractSettings(): Promise<{ ok: boolean; error?: string }>;
+  /** R3 审核前 preflight：确定性识别合同类型/我方身份 + 规则清单预览（不返回规则全文/clauses 原文）。 */
+  contractPreflight(req: ContractPreflightRequest): Promise<ContractPreflightResult>;
+  /** W4 开始审核（新审核）或唯一 resume 路径（resume:true + reviewId）。 */
+  contractStartReview(req: ContractStartReviewRequest): Promise<ContractStartReviewResult>;
+  /** 取消进行中的审核（设取消标记 + abort；进度标 cancelled）。 */
+  contractCancelReview(req: ContractCancelReviewRequest): Promise<ContractCancelReviewResult>;
+  /** 读取审核记录/进度/结果/复核决策（校验 reviewId/session/user/owner）。 */
+  contractGetReview(req: ContractGetReviewRequest): Promise<ContractGetReviewResult>;
+  /** 当前 userKey 的最近审核列表（不展示其它账号）。 */
+  contractListReviews(req?: ContractListReviewsRequest): Promise<ContractListReviewsResult>;
+  /** 保存复核决策（accept/ignore/use_fallback/needs_legal/edit_text/reset，幂等）。 */
+  contractSaveDecision(req: ContractSaveDecisionRequest): Promise<ContractSaveDecisionResult>;
+  /** W5 导出入口（本 PR 仅暴露 preload invoke；handler 由 W5 合并后 Append）。 */
+  contractExport(req: ContractExportRequest): Promise<ContractExportResult>;
   listErrors(): Promise<ErrorRecord[]>;
   appendError(rec: { id: string; message: string; source: string; createdAt: number }): Promise<ErrorRecord>;
   clearError(id: string): Promise<{ ok: boolean }>;

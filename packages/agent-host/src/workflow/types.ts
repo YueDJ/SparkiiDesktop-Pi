@@ -9,7 +9,17 @@ export interface WorkflowStep {
   map?: Record<string, string>;
   template?: string;
 }
-export interface WorkflowDef { version: 1; engine: 'linear'; steps: WorkflowStep[] }
+/**
+ * B7：engine 从单值 'linear' 放宽为 'linear' | 'contract-review'；
+ * steps 可选（合同专用编排器使用 v2/engine=contract-review/phases，无 steps）。
+ * 其它智能体 version:1/engine:linear 语义逐字不变。
+ */
+export interface WorkflowDef {
+  version: 1 | 2;
+  engine: 'linear' | 'contract-review';
+  steps?: WorkflowStep[];
+  phases?: string[];
+}
 export interface RunContext {
   profileId: string; sessionId: string; actor: string; input: Record<string, unknown>;
   sendPrompt(text: string, task?: string): Promise<string>;

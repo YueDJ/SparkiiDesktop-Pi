@@ -24,6 +24,7 @@ describe('sparkii api shape', () => {
       'getPathForFile',
       'platformStatus', 'platformLogin', 'platformLogout', 'platformRetry', 'platformDismiss', 'platformProbe', 'platformRefreshKnowledge',
       'contractConfigState', 'contractConfigRefresh', 'contractConfigUpdateNow', 'openPlatformContractSettings',
+      'contractPreflight', 'contractStartReview', 'contractCancelReview', 'contractGetReview', 'contractListReviews', 'contractSaveDecision', 'contractExport',
       'windowMinimize', 'windowToggleMaximize', 'windowClose', 'windowIsMaximized',
       'getAppVersion', 'getUpdateState', 'checkForUpdate', 'downloadUpdate', 'cancelDownload', 'installUpdate', 'clearDownloaded', 'deferUpdate', 'skipUpdate', 'getUpdateSettings', 'saveUpdateSettings', 'resetInstallId',
     ];

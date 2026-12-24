@@ -16,6 +16,10 @@ import { knowledgeFromManifest } from './rag-settings.js';
 import { knowledgeBackendSettings, patchKnowledgeSettings, remoteKnowledgeBackend, resolveKnowledgeConnection } from './knowledge-settings.js';
 import { runMainKnowledgeSearch } from './rag-search.js';
 import { executeDocumentRead } from './document-read.js';
+import { runContractOrchestrator, type OrchestratorDocument } from './contract-review/orchestrator.js';
+import { CONTRACT_REVIEW_PROGRESS_EVENT } from '../../shared/contract-review/runtime-types.js';
+import type { PinnedConfigSnapshot, ContractStartReviewInput } from '../../shared/contract-review/types-config.js';
+import type { DocumentStructure } from '@sparkii/connectors';
 import { executeOntologyTool } from './ontology-tools.js';
 import { profilePoolMeta } from './pool-meta.js';
 
@@ -305,7 +309,7 @@ function assistantTextFromMessage(message: unknown): string {
   return typeof rec.text === 'string' ? rec.text : '';
 }
 
-async function sendPrompt(
+export async function sendPromptForSession(
   rt: Runtime,
   text: string,
   task: ModelTask,
@@ -527,15 +531,20 @@ export async function runTool(
 }
 
 /** Workflow saddle only exposes tool-step refs plus read. Other agent tools stay on the executor. */
+/** B7：contract-review engine 不向模型暴露工具；无 steps 的 v2 def 不崩。 */
 export function workflowRuntimeTools(agentTools: string[], def: WorkflowDef): string[] {
-  const stepTools = new Set(def.steps.filter((s) => s.type === 'tool').map((s) => s.ref));
+  if (def.engine === 'contract-review') return [];
+  const steps = def.steps ?? [];
+  const stepTools = new Set(steps.filter((s) => s.type === 'tool').map((s) => s.ref));
   return agentTools.filter((t) => stepTools.has(t) || t === 'read');
 }
 
 export function resolveWorkflowTemplates(def: WorkflowDef): WorkflowDef {
+  const steps = def.steps ?? [];
+  if (steps.length === 0) return { ...def, steps: [] };
   return {
     ...def,
-    steps: def.steps.map((step) => {
+    steps: steps.map((step) => {
       if (step.type === 'skill' && step.ref) {
         return { ...step, template: `/skill:${step.ref}` };
       }
@@ -855,7 +864,7 @@ async function runWorkflowLoop(
     const def = resolveWorkflowTemplates(rawDef);
     const ctx: RunContext = {
       profileId: pr.profile.manifest.name, sessionId, actor: rt.subject?.userId ?? 'agent', input,
-      sendPrompt: (text, task) => sendPrompt(
+      sendPrompt: (text, task) => sendPromptForSession(
         rt, text, (task as ModelTask) ?? 'default', sessionId, assertBinding,
         () => { promptSent = true; },
         workflowAdmission,
@@ -876,6 +885,95 @@ async function runWorkflowLoop(
         return { id: d.proposalId, status: d.approved ? 'approved' : 'denied' } as any;
       },
     };
+    if (def.engine === 'contract-review') {
+      // B7：合同专用编排器路由（不改线性 runner 语义）。正常入口是 contractStartReview IPC；
+      // 旧 runWorkflow 传入无 contractReview 载荷时只记一条兼容标记、不重跑旧步骤。
+      const payload = input.contractReview && typeof input.contractReview === 'object'
+        ? input.contractReview as Record<string, unknown>
+        : null;
+      if (!payload || typeof payload.reviewId !== 'string') {
+        if (ownsWorkflow()) {
+          await journal.record('workflow_step_end', {
+            stepId: 'contract-review',
+            status: 'completed',
+            finishedAt: new Date().toISOString(),
+            output: { skipped: true, reason: 'legacy-run-workflow-entry; use contractStartReview' },
+          });
+        }
+        return;
+      }
+      const snapshot = payload.snapshot as PinnedConfigSnapshot | undefined;
+      if (!snapshot) throw new Error('contract review snapshot missing');
+      const deps = {
+        dataDir: rt.dataDir,
+        sendPrompt: (text: string, task: 'extract') => ctx.sendPrompt(text, task),
+        readDocument: async (documentPath: string, sid: string): Promise<OrchestratorDocument> => {
+          const response = await executeDocumentRead(
+            { documents: [documentPath], includeStructure: true },
+            {
+              profileId: 'contract-review',
+              sessionId: sid,
+              actor: rt.subject?.userId ?? 'agent',
+              agentDisplayName: profileDisplayName(pr),
+              supportsVision: false,
+            },
+          );
+          if (!response.ok) throw new Error(response.error?.message ?? '合同文档解析失败');
+          const data = response.data as {
+            text?: string;
+            meta?: { fileName?: string; pageCount?: number };
+            structure?: DocumentStructure;
+          };
+          const structure = data?.structure ?? { parserVersion: 'unknown', text: data?.text ?? '', blocks: [] };
+          const fileName = data?.meta?.fileName ?? documentPath.split(/[\\/]/).filter(Boolean).pop() ?? 'contract';
+          const lower = fileName.toLowerCase();
+          const kind: OrchestratorDocument['kind'] = lower.endsWith('.pdf') ? 'pdf' : lower.endsWith('.docx') ? 'docx' : 'txt';
+          return {
+            structure,
+            fileName,
+            kind,
+            ...(typeof data?.meta?.pageCount === 'number' ? { pageCount: data.meta.pageCount } : {}),
+            parserVersion: structure.parserVersion ?? 'unknown',
+          };
+        },
+        emitProgress: (progress: unknown) => {
+          getWindow()?.webContents.send(CONTRACT_REVIEW_PROGRESS_EVENT, {
+            reviewId: payload.reviewId,
+            sessionId,
+            progress,
+          });
+        },
+        appendSessionEntry: async (customType: string, data: Record<string, unknown>) => {
+          assertBinding();
+          const resp = await slot.client.send({ type: 'append_workflow_entry', customType, data });
+          assertBinding();
+          if (!resp?.success) throw new Error(resp?.error ?? 'append_workflow_entry failed');
+        },
+        assertOwned: () => assertBinding(),
+        logger: (level: 'info' | 'warn' | 'error', msg: string, ctxObj?: Record<string, unknown>) => {
+          void hooks?.logger?.log({ level, msg, ctx: ctxObj });
+        },
+        isCancelled: () => payload.__cancelled === true,
+      };
+      const result = await runContractOrchestrator({
+        reviewId: payload.reviewId,
+        sessionId,
+        userKey: String(payload.userKey ?? 'local'),
+        documentPath: String(payload.documentPath ?? ''),
+        input: (payload.input ?? {}) as ContractStartReviewInput,
+        snapshot,
+        resume: payload.resume === true,
+      }, deps);
+      if (ownsWorkflow()) {
+        await journal.record('workflow_step_end', {
+          stepId: 'contract-review',
+          status: result ? 'completed' : 'cancelled',
+          finishedAt: new Date().toISOString(),
+          output: result ? { reviewId: result.reviewId, status: result.status } : { cancelled: true },
+        });
+      }
+      return;
+    }
     for await (const e of new LinearRunner().run(def, ctx)) {
       if (!ownsWorkflow()) break;
       if (e.type === 'step_started') {
