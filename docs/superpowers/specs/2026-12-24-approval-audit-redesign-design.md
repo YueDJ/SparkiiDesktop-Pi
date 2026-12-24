@@ -171,12 +171,12 @@ Pi tool → RuntimeActionRequest（统一信封）→ RuntimeActionRouter（唯�
   - 对 `report.export` 的**批准后目标绑定**流程：
     1. 引擎先批准无 path 的 `report.export` action（资源只有 connector 工具/会话）；
     2. executor 在发 lease/落盘前弹保存对话框；用户取消 → 返回不执行（`EXPORT_PATH_CANCELED`），写 `action.denied`；
-    3. 拿到真实保存路径后调用 Main `ActionNormalizer.classifyPath`/`authorizeTarget` 做 canonical/reparse/硬链接/高危/信任域分类；
+    3. 拿到真实保存路径后调用 Main `ActionNormalizer.classifyPath`/`authorizeTarget` 做 canonical/reparse/硬链接/高危/信任域分类；同时 `probe` 目标存在性，若已存在则生成旧文件摘要（大小/sha256/前 20 行文本预览）；
     4. 若命中硬拒绝（reparse/硬链接别名/`.sparkii`/根）→ 返回 `TARGET_DENIED`，不执行；
-    5. 若命中高危目录/凭据 → **不静默写入**：以绑定后的真实路径作为新的高危 ask（`ruleId: 'platform.high-risk-confirm'`）再次进入 `Gate`/`HighRiskApprovalDialog` 二次确认；用户取消/超时/拒绝 → 不执行并写 `action.denied`；用户二次确认通过 → 继续；
-    6. 非高危外部/信任目录/工作区路径：用户已在保存对话框显式选择路径，记录 `scope`（`workspace/trusted/external`）后继续；
-    7. **覆盖已有文件的预览/备份/原子写**：`probe` 目标存在性；若已存在，生成旧文件摘要（大小/sha256/前 20 行文本预览）并在确认卡展示——高危路径合并进步骤 5 的 `HighRiskApprovalDialog`，非高危既有文件展示普通覆盖确认卡（`ApprovalCard`），用户取消 → `action.denied` 且不写；确认后调用共享 `workspace-backup.ts` 备份（失败中止返回 `BACKUP_FAILED`，原文件不变）；随后用共享 `atomic-file.ts` 同目录临时文件 + `writeFile` + `fsync` + `rename` 原子替换（`reportConnector` 只生成 buffer，不再直接 `mkdir/writeFile`，`packages/connectors/src/report/index.ts:47-64` 直写路径退役）；写失败清理临时文件、原文件不变，返回 `IO_FAILED`/`ATOMIC_WRITE_FAILED`；
-    8. 用 `gate.updateApprovedPayload(canonicalProposal, {...payload, path: canonicalPath})` 以 CAS 把 canonical path 绑定到 approved payload，再 `capabilityGateway.issue`/`execute`；绑定失败（`APPROVAL_INVALIDATED`）不执行。
+    5. 若命中高危目录/凭据 → **不静默写入**：以绑定后的真实路径作为新的高危 ask（`ruleId: 'platform.high-risk-confirm'`）再次进入 `Gate`/`HighRiskApprovalDialog` 二次确认，该卡片展示步骤 3 的旧文件摘要/预览；用户取消/超时/拒绝 → 不执行并写 `action.denied`；用户二次确认通过 → 继续；
+    6. 非高危外部/信任目录/工作区路径：用户已在保存对话框显式选择路径，记录 `scope`（`workspace/trusted/external`）；若目标已存在，先展示普通覆盖确认卡（`ApprovalCard`）及旧文件摘要/预览，用户取消 → `action.denied` 且不写，确认后继续；目标不存在时直接继续；
+    7. 用 `gate.updateApprovedPayload(canonicalProposal, {...payload, path: canonicalPath})` 以 CAS 把 canonical path 绑定到 approved payload；绑定失败（`APPROVAL_INVALIDATED`）不执行；
+    8. 发 lease 并执行（`capabilityGateway.execute`）：若目标已存在，先调用共享 `workspace-backup.ts` 备份（失败中止返回 `BACKUP_FAILED`，原文件不变）；随后使用共享 `atomic-file.ts` 同目录临时文件 + `writeFile` + `fsync` + `rename` 原子替换（`reportConnector` 只生成 buffer，不再直接 `mkdir/writeFile`，`packages/connectors/src/report/index.ts:47-64` 直写路径退役）；写失败清理临时文件、原文件不变，返回 `IO_FAILED`/`ATOMIC_WRITE_FAILED` 并写 `action.failed`。
   - `ipc.ts` 的 `decideApproval` 只做 `gate.decide` + `broker.decide`（+ 返回结果），不再弹保存对话框、不再自己发 lease/执行；执行由路由/执行器在获批后调用（模型工具 `report.export` 由 router 的 execute 回调调用 `connector-action-executor`；渲染层 `requestExportReport` 由该 IPC 在 `broker.route` 返回 approved 后取 `rt.gate.get(decision.proposalId)` 的 canonical approved proposal，显式调用同一个 `connector-action-executor.executeApprovedExport(...)`）。`approvedProposalForExecution`/`proposalMatchesAction`/`proposalMatchesConnectorAction`（`ipc.ts:252-305`）同步到新 action 形状/CAS，保持 payloadHash/executionMode/id 严格匹配。
 - **保留 `broker.route` 的非模型路径**（必须在测试中锁定范围）：
   1. `workflow.approval` 业务人工步骤（`workflow.ts:867-877`）：保留 broker 人工确认语义，不属于模型工具 capability；
