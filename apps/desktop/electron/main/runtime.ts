@@ -341,6 +341,11 @@ export async function assemble(opts: {
   const radarLifecycle = new RadarLifecycleService({
     dataDir: opts.dataDir,
     resolveAccount: () => platformRef.current?.resolveAccount() ?? { state: 'local', accountKey: 'local' },
+    ...(opts.logger ? {
+      onAttachmentCleanupError: (event) => {
+        void opts.logger!.log({ level: 'warn', msg: 'radar_attachment_cleanup_error', ctx: { ...event } });
+      },
+    } : {}),
   });
   const radarCapabilities = new RadarCapabilityProbe({
     ...(opts.version ? { clientVersion: opts.version } : {}),
@@ -349,6 +354,21 @@ export async function assemble(opts: {
     agentData,
     lifecycle: radarLifecycle,
     resolveAccount: () => platformRef.current?.resolveAccount() ?? { state: 'local', accountKey: 'local' },
+    ...(opts.logger ? {
+      onLog: (entry) => {
+        void opts.logger!.log({
+          level: entry.failedCount > 0 ? 'warn' : 'info',
+          msg: 'radar_attachment_cleanup',
+          ctx: { ...entry },
+        });
+      },
+    } : {}),
+  });
+  radarLifecycle.setAttachmentCleanupHook(async (accountKey, tenderId, reason) => {
+    const current = runtimeRef.current;
+    if (!current) return { ok: false, failedCount: 1 };
+    const principal = agentDataSessions.currentDesktop(current.subject.userId);
+    return radarAttachments.clearTenderAttachments(accountKey, tenderId, principal, reason);
   });
   const radarSnapshots = new TenderRadarViewSnapshots();
   const platform = new PlatformSession({
@@ -406,6 +426,9 @@ export async function assemble(opts: {
         attachments: current.radarAttachments,
         snapshots: current.radarSnapshots,
         principal: current.agentDataSessions?.currentDesktop(current.subject.userId),
+        ...(current.logger ? {
+          log: (level, msg, ctx) => { void current.logger!.log({ level, msg, ctx }); },
+        } : {}),
       }, change);
     },
     onAccountConfirmed: async (accountKey) => {
@@ -564,6 +587,8 @@ export async function assemble(opts: {
     security,
   };
   runtimeRef.current = runtime;
+  // Startup background idle attachment quota cleanup (design §7.2 trigger).
+  radarAttachments.scheduleIdleCleanup(() => agentDataSessions.currentDesktop(runtime.subject.userId));
   runtime.externalServices = assembleExternalServices(runtime, safeStorage);
   const toolDescriptors = [
     ...DEFAULT_TOOL_DESCRIPTORS,
