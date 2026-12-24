@@ -15,6 +15,7 @@ import { loadSettings, updateSettings } from './settings.js';
 import { ensureRuntime, runtimeArchivePath, runtimeToolsPath, verifyRuntime } from './runtime-provision.js';
 import { initUpdateService, type UpdateDeps, type UpdateService } from './update/service.js';
 import { snapshotDataDir } from './update/installer.js';
+import { pruneExpiredWorkspaceBackups } from './security/workspace-backup.js';
 import type { AppSettingsLike } from './update/config.js';
 import type { LoggerLike } from './update/types.js';
 import {
@@ -123,6 +124,23 @@ function scheduleAuditMaintenance(runtime: Runtime, logger: Logger): void {
         void logger.log({ level: 'error', msg: 'audit maintenance failed', ctx: { error: error instanceof Error ? error.message : String(error) } });
       }
     })();
+  }, 8_000);
+  timer.unref?.();
+}
+
+function scheduleWorkspaceBackupPrune(runtime: Runtime, logger: Logger): void {
+  const timer = setTimeout(() => {
+    void pruneExpiredWorkspaceBackups(runtime.dataDir).then((removed) => {
+      if (removed > 0) {
+        void logger.log({ level: 'info', msg: 'workspace backups pruned', ctx: { removed } });
+      }
+    }).catch((error) => {
+      void logger.log({
+        level: 'warn',
+        msg: 'workspace backup prune failed',
+        ctx: { error: error instanceof Error ? error.message : String(error) },
+      });
+    });
   }, 8_000);
   timer.unref?.();
 }
@@ -268,6 +286,7 @@ app.whenReady().then(async () => {
     version: app.getVersion(),
   });
   scheduleAuditMaintenance(rt, logger);
+  scheduleWorkspaceBackupPrune(rt, logger);
   // 读取本机登录状态是同步的（只读 settings + keyring），网络探测走后台，不阻塞首屏。
   // 会话 JSONL 的知识正文：启动清扫（崩溃残留也走同一条路径），失败必须可见。
   const knowledgeScrub = new KnowledgeScrubber({
