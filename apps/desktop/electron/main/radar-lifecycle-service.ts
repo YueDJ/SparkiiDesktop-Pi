@@ -75,6 +75,14 @@ export interface RadarAnnotationCacheRow {
   fetchedAt: number;
 }
 
+export interface RadarAnnotationState {
+  accountKey: string;
+  tenderId: string;
+  tenderRevision: number | null;
+  fetchedAt: number;
+  complete: boolean;
+}
+
 export interface RadarCacheChangedEvent {
   type: 'radar-cache-changed';
   reason: string;
@@ -380,6 +388,7 @@ export class RadarLifecycleService {
       `).run(nextGeneration, accountKey, archiveState, includeReject);
       this.database.prepare('DELETE FROM radar_tender WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ?').run(accountKey);
+      this.database.prepare('DELETE FROM radar_annotation_state WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_tender_removed WHERE account_key = ?').run(accountKey);
       return nextGeneration;
     });
@@ -941,6 +950,223 @@ export class RadarLifecycleService {
     `).all(accountKey) as RadarAnnotationCacheRow[];
   }
 
+  findAnnotation(accountKey: string, annotationId: string): RadarAnnotationCacheRow | undefined {
+    return this.database.prepare(`
+      SELECT account_key AS accountKey, tender_id AS tenderId, id, author_id AS authorId, author_name AS authorName,
+             body, created_at AS createdAt, updated_at AS updatedAt, edited_at AS editedAt, source,
+             can_edit AS canEdit, tender_revision AS tenderRevision, fetched_at AS fetchedAt
+      FROM radar_annotation_cache WHERE account_key = ? AND id = ?
+    `).get(accountKey, annotationId) as RadarAnnotationCacheRow | undefined;
+  }
+
+  getAnnotationState(accountKey: string, tenderId: string): RadarAnnotationState | undefined {
+    const row = this.database.prepare(`
+      SELECT account_key AS accountKey, tender_id AS tenderId, tender_revision AS tenderRevision, fetched_at AS fetchedAt
+      FROM radar_annotation_state WHERE account_key = ? AND tender_id = ?
+    `).get(accountKey, tenderId) as Omit<RadarAnnotationState, 'complete'> | undefined;
+    if (!row) return undefined;
+    return { ...row, complete: row.tenderRevision !== null };
+  }
+
+  /**
+   * Replace one tender's cached annotation list (design §6.5): only a complete
+   * page loop writes a non-NULL `tender_revision`; truncated/partial loads keep
+   * `tender_revision = NULL` so nobody claims it is the full set.
+   */
+  replaceTenderAnnotations(
+    accountKey: string,
+    tenderId: string,
+    items: unknown[],
+    opts: { tenderRevision: number | null; complete: boolean },
+  ): RadarAnnotationState {
+    if (!Number.isSafeInteger(opts.tenderRevision ?? 0) || (opts.tenderRevision ?? 0) < 0) {
+      failure('INVALID_ARGS', 'invalid annotation tender revision');
+    }
+    if (items.length > 1000) failure('INVALID_ARGS', 'too many cached annotations');
+    const now = this.now();
+    const revision = opts.complete ? opts.tenderRevision : null;
+    const rows = items.flatMap((input) => {
+      const ann = object(input);
+      if (!ann || typeof ann.id !== 'string' || typeof ann.tenderId !== 'string' || typeof ann.body !== 'string') return [];
+      return [{
+        id: ann.id,
+        tenderId: ann.tenderId === tenderId ? ann.tenderId : tenderId,
+        authorId: typeof ann.authorId === 'string' ? ann.authorId : '',
+        authorName: typeof ann.authorName === 'string' ? ann.authorName : '',
+        body: ann.body,
+        createdAt: typeof ann.createdAt === 'string' ? ann.createdAt : '',
+        updatedAt: typeof ann.updatedAt === 'string' ? ann.updatedAt : '',
+        editedAt: typeof ann.editedAt === 'string' ? ann.editedAt : null,
+        source: ann.source === 'local' ? 'local' : 'platform',
+        canEdit: ann.canEdit === true ? 1 : 0,
+        tenderRevision: revision,
+      }];
+    });
+    const run = this.database.transaction(() => {
+      this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ? AND tender_id = ?').run(accountKey, tenderId);
+      const insert = this.database.prepare(`
+        INSERT INTO radar_annotation_cache(
+          account_key, tender_id, id, author_id, author_name, body, created_at, updated_at,
+          edited_at, source, can_edit, tender_revision, fetched_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const row of rows) {
+        insert.run(accountKey, tenderId, row.id, row.authorId, row.authorName, row.body, row.createdAt, row.updatedAt,
+          row.editedAt, row.source, row.canEdit, row.tenderRevision, now);
+      }
+      this.database.prepare(`
+        INSERT INTO radar_annotation_state(account_key, tender_id, tender_revision, fetched_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(account_key, tender_id) DO UPDATE SET tender_revision = excluded.tender_revision, fetched_at = excluded.fetched_at
+      `).run(accountKey, tenderId, revision, now);
+    });
+    run();
+    this.emitCacheChanged({ reason: 'annotation-cached', tenderId, ...(revision !== null ? { revision } : {}) });
+    return { accountKey, tenderId, tenderRevision: revision, fetchedAt: now, complete: revision !== null };
+  }
+
+  /** Monotonic annotation completeness revision update (never lowers a complete state). */
+  private applyAnnotationStateRevision(accountKey: string, tenderId: string, parentRevision: number): void {
+    if (!Number.isSafeInteger(parentRevision) || parentRevision < 0) return;
+    const state = this.getAnnotationState(accountKey, tenderId);
+    if (!state?.complete) return;
+    const next = Math.max(state.tenderRevision ?? 0, parentRevision);
+    const transaction = this.database.transaction(() => {
+      this.database.prepare(`
+        UPDATE radar_annotation_state SET tender_revision = ?, fetched_at = ? WHERE account_key = ? AND tender_id = ?
+      `).run(next, this.now(), accountKey, tenderId);
+      this.database.prepare(`
+        UPDATE radar_annotation_cache SET tender_revision = ? WHERE account_key = ? AND tender_id = ?
+      `).run(next, accountKey, tenderId);
+    });
+    transaction();
+  }
+
+  /** Write-success backfill for one annotation; keeps completeness in sync with the new parent revision. */
+  applyAnnotationWrite(
+    accountKey: string,
+    tenderId: string,
+    annotation: unknown,
+    parentRevision: number | null,
+  ): RadarAnnotationCacheRow | undefined {
+    const state = this.getAnnotationState(accountKey, tenderId);
+    const effectiveRevision = parentRevision === null
+      ? null
+      : state?.complete ? Math.max(state.tenderRevision ?? 0, parentRevision) : parentRevision;
+    const row = this.upsertAnnotation(accountKey, { ...object(annotation), tenderRevision: effectiveRevision });
+    if (effectiveRevision !== null) this.applyAnnotationStateRevision(accountKey, tenderId, effectiveRevision);
+    return row;
+  }
+
+  removeAnnotation(accountKey: string, annotationId: string, parentRevision: number | null = null): void {
+    const existing = this.findAnnotation(accountKey, annotationId);
+    if (!existing) return;
+    this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ? AND id = ?').run(accountKey, annotationId);
+    if (parentRevision !== null) this.applyAnnotationStateRevision(accountKey, existing.tenderId, parentRevision);
+    this.emitCacheChanged({ reason: 'annotation-deleted', tenderId: existing.tenderId, ...(parentRevision !== null ? { revision: parentRevision } : {}) });
+  }
+
+  /**
+   * Import response backfill: per-tender `tenderRevisions` only (top-level revision is a hint),
+   * and cache imported annotation rows using the request body/sourceLocalId mapping.
+   */
+  applyAnnotationImport(
+    accountKey: string,
+    requestItems: Array<{ tenderId: string; sourceLocalId: string; body: string; createdAt: string }>,
+    result: {
+      importedItems: Array<{ sourceLocalId: string; tenderId: string; id: string }>;
+      skipped: Array<{ sourceLocalId: string; reason: string; existingId?: string }>;
+      tenderRevisions: Array<{ tenderId: string; revision: number }>;
+    },
+    lifecycle: Record<string, unknown> = {},
+  ): void {
+    const bySource = new Map(requestItems.map((item) => [item.sourceLocalId, item]));
+    const revisionByTender = new Map(result.tenderRevisions.map((entry) => [entry.tenderId, entry.revision]));
+    const run = this.database.transaction(() => {
+      for (const entry of result.importedItems) {
+        const source = bySource.get(entry.sourceLocalId);
+        if (!source) continue;
+        const revision = revisionByTender.get(entry.tenderId) ?? null;
+        this.upsertAnnotation(accountKey, {
+          id: entry.id,
+          tenderId: entry.tenderId,
+          authorId: '',
+          authorName: '',
+          body: source.body,
+          createdAt: source.createdAt,
+          updatedAt: source.createdAt,
+          editedAt: null,
+          source: 'local',
+          canEdit: true,
+          tenderRevision: revision,
+        });
+      }
+      const now = this.now();
+      for (const entry of result.tenderRevisions) {
+        this.applyTenderRevisionInTransaction(accountKey, entry.tenderId, entry.revision, lifecycle);
+        const state = this.getAnnotationState(accountKey, entry.tenderId);
+        if (state?.complete) {
+          const next = Math.max(state.tenderRevision ?? 0, entry.revision);
+          this.database.prepare(`
+            UPDATE radar_annotation_state SET tender_revision = ?, fetched_at = ? WHERE account_key = ? AND tender_id = ?
+          `).run(next, now, accountKey, entry.tenderId);
+        }
+      }
+    });
+    run();
+    for (const entry of result.tenderRevisions) {
+      this.emitCacheChanged({ reason: 'annotation-imported', tenderId: entry.tenderId, revision: entry.revision });
+    }
+  }
+
+  private applyTenderRevisionInTransaction(
+    accountKey: string,
+    tenderId: string,
+    revision: number,
+    lifecycle: Record<string, unknown>,
+  ): void {
+    if (!Number.isSafeInteger(revision) || revision < 0) return;
+    const raw = this.database.prepare('SELECT payload_json AS payloadJson FROM radar_tender WHERE account_key = ? AND id = ?')
+      .get(accountKey, tenderId) as { payloadJson: string } | undefined;
+    if (!raw) return;
+    let base: Record<string, unknown> = {};
+    try { base = object(JSON.parse(raw.payloadJson)) ?? {}; } catch { base = {}; }
+    const merged: Record<string, unknown> = { ...base, id: tenderId, privacy: 'team', revision };
+    for (const key of ['contentVersion', 'attachmentsVersion'] as const) {
+      if (intOrNull(lifecycle[key]) !== null) merged[key] = lifecycle[key];
+    }
+    if (lifecycle.archiveState === 'active' || lifecycle.archiveState === 'archived') merged.archiveState = lifecycle.archiveState;
+    if (lifecycle.archivedAt === null || typeof lifecycle.archivedAt === 'string') merged.archivedAt = lifecycle.archivedAt;
+    if (lifecycle.archiveReason === null || lifecycle.archiveReason === 'deadline_passed' || lifecycle.archiveReason === 'manual') merged.archiveReason = lifecycle.archiveReason;
+    const cols = this.tenderColumns(merged);
+    if (cols.revision < (base.revision as number ?? 0)) return;
+    this.database.prepare(`
+      UPDATE radar_tender SET
+        revision = ?, detail_revision = NULL, content_version = ?, attachments_version = ?,
+        archive_state = ?, archived_at = ?, archive_reason = ?, title = ?, buyer = ?, deadline = ?,
+        updated_at = ?, payload_json = ?, fetched_at = ?
+      WHERE account_key = ? AND id = ? AND revision <= ?
+    `).run(
+      cols.revision, cols.contentVersion, cols.attachmentsVersion, cols.archiveState, cols.archivedAt, cols.archiveReason,
+      cols.title, cols.buyer, cols.deadline, cols.updatedAt, cols.payloadJson, this.now(), accountKey, tenderId, cols.revision,
+    );
+  }
+
+  /** Record per-tender revisions from import without touching other cached tenders. */
+  applyTenderRevisions(
+    accountKey: string,
+    tenderRevisions: Array<{ tenderId: string; revision: number }>,
+    lifecycle: Record<string, unknown> = {},
+  ): void {
+    const run = this.database.transaction(() => {
+      for (const entry of tenderRevisions) this.applyTenderRevisionInTransaction(accountKey, entry.tenderId, entry.revision, lifecycle);
+    });
+    run();
+    for (const entry of tenderRevisions) {
+      this.emitCacheChanged({ reason: 'tender-revision', tenderId: entry.tenderId, revision: entry.revision });
+    }
+  }
+
   // ── attachment index ──────────────────────────────────────────────────────
 
   upsertAttachmentIndex(accountKey: string, input: Omit<RadarAttachmentIndexRow, 'accountKey'> & { accountKey?: string }): RadarAttachmentIndexRow {
@@ -1107,6 +1333,7 @@ export class RadarLifecycleService {
     const run = this.database.transaction(() => {
       this.database.prepare('DELETE FROM radar_tender WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ?').run(accountKey);
+      this.database.prepare('DELETE FROM radar_annotation_state WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_tender_removed WHERE account_key = ?').run(accountKey);
       if (includeAttachmentIndex) {
         this.database.prepare('DELETE FROM radar_attachment_cache WHERE account_key = ?').run(accountKey);
@@ -1136,6 +1363,7 @@ export class RadarLifecycleService {
       `).run(nextGeneration, accountKey, archiveState, includeReject);
       this.database.prepare('DELETE FROM radar_tender WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ?').run(accountKey);
+      this.database.prepare('DELETE FROM radar_annotation_state WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_tender_removed WHERE account_key = ?').run(accountKey);
       // R5-2: 403/callers that clean bytes first must not lose attachment index rows here;
       // only explicit metadata-only resets (SYNC_TOKEN_INVALID) drop the index immediately.
@@ -1149,10 +1377,11 @@ export class RadarLifecycleService {
     return generation;
   }
 
-  revokeAccountReadPermission(accountKey: string, code: string, opts: { archiveState?: string; includeReject?: number; now?: number } = {}): void {
+  revokeAccountReadPermission(accountKey: string, code: string, opts: { archiveState?: string; includeReject?: number; now?: number; includeAttachmentIndex?: boolean } = {}): void {
     const archiveState = opts.archiveState ?? 'all';
     const includeReject = opts.includeReject ?? 0;
     const now = opts.now ?? this.now();
+    const includeAttachmentIndex = opts.includeAttachmentIndex !== false;
     const run = this.database.transaction(() => {
       this.ensureSyncState(accountKey, archiveState, includeReject);
       this.database.prepare(`
@@ -1162,11 +1391,22 @@ export class RadarLifecycleService {
       `).run(code, now, accountKey, archiveState, includeReject);
       this.database.prepare('DELETE FROM radar_tender WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ?').run(accountKey);
+      this.database.prepare('DELETE FROM radar_annotation_state WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_tender_removed WHERE account_key = ?').run(accountKey);
-      this.database.prepare('DELETE FROM radar_attachment_cache WHERE account_key = ?').run(accountKey);
+      // R5-2/B16: attachment index rows are only removed after byte cleanup succeeded.
+      if (includeAttachmentIndex) {
+        this.database.prepare('DELETE FROM radar_attachment_cache WHERE account_key = ?').run(accountKey);
+      }
     });
     run();
+    // Keep the legacy permission-revoked reason while converging on the shared read-forbidden UI event.
     this.emitCacheChanged({ reason: 'permission-revoked', errorCode: code });
+    this.emitCacheChanged({ reason: 'read-forbidden', code, errorCode: code });
+  }
+
+  /** Public hook so coordinator byte-cleanup failures surface through onAttachmentCleanupError. */
+  reportAttachmentCleanupError(code: string, count = 1, reason = 'attachment-cleanup-failed'): void {
+    this.onAttachmentCleanupError?.({ reason, code, count });
   }
 
   private patchPayloadArchiveState(accountKey: string, id: string, archiveState: 'active' | 'archived', fetchedAt: number): void {
@@ -1298,6 +1538,7 @@ export class RadarLifecycleService {
           if (tender) this.database.prepare('DELETE FROM radar_tender WHERE account_key = ? AND id = ?').run(accountKey, entry.id);
           upsertRemovedStmt.run(accountKey, entry.id, reason, entry.revision, lastTitle, now);
           this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ? AND tender_id = ?').run(accountKey, entry.id);
+          this.database.prepare('DELETE FROM radar_annotation_state WHERE account_key = ? AND tender_id = ?').run(accountKey, entry.id);
           cleanupTenders.push(entry.id);
           removedApplied += 1;
           events.push({ reason: 'tender-removed', tenderId: entry.id, revision: entry.revision });
@@ -1368,7 +1609,7 @@ export class RadarLifecycleService {
   }
 
   private metadataCacheRowCount(accountKey: string): number {
-    const tables = ['radar_tender', 'radar_annotation_cache', 'radar_tender_removed'] as const;
+    const tables = ['radar_tender', 'radar_annotation_cache', 'radar_annotation_state', 'radar_tender_removed'] as const;
     let total = 0;
     for (const table of tables) {
       const row = this.database.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE account_key = ?`).get(accountKey) as { count: number };
@@ -1377,13 +1618,18 @@ export class RadarLifecycleService {
     return total;
   }
 
+  private isForbiddenErrorCode(code: string | null | undefined): boolean {
+    return code === 'FORBIDDEN' || code === 'ACCESS_DISABLED' || code === 'PLATFORM_ACCESS_DISABLED';
+  }
+
   private isMetadataClearedState(accountKey: string, state: RadarSyncState | undefined): boolean {
     if (!state || state.syncToken !== null || this.metadataCacheRowCount(accountKey) !== 0) return false;
     const code = state.lastErrorCode;
-    const forbiddenState = code === 'FORBIDDEN' || code === 'ACCESS_DISABLED' || code === 'PLATFORM_ACCESS_DISABLED';
-    // Coordinator revokeAccountReadPermission sets rebuilding=0 (unlike ensureMetadataCleared's
-    // rebuilding=1), so a forbidden-completed state must also count as already cleared.
-    return state.rebuilding === 1 || forbiddenState;
+    // A forbidden-completed state counts as cleared even with rebuilding=0 (coordinator
+    // revokeAccountReadPermission). A rebuilding=1 state only counts when it is not carrying a
+    // non-forbidden error such as SYNC_TOKEN_INVALID, which must still be overwritten to forbidden.
+    if (this.isForbiddenErrorCode(code)) return true;
+    return state.rebuilding === 1 && !code;
   }
 
   /** True when read-403 cleanup already completed for this account (coordinator or hub path). */
@@ -1408,10 +1654,18 @@ export class RadarLifecycleService {
     const state = this.getSyncState(accountKey, archiveState, includeReject);
     const alreadyCleared = this.isMetadataClearedState(accountKey, state);
     const generation = alreadyCleared ? state!.generation : this.clearAccountMetadataCache(accountKey, { archiveState, includeReject, includeAttachmentIndex: false });
-    // Preserve the first/original error code on idempotent repeat (e.g. ACCESS_DISABLED must not
-    // be overwritten by a follow-up FORBIDDEN local action; design §3.5 last_error_code=原始 code).
-    if (errorCode && (!alreadyCleared || !state?.lastErrorCode)) {
-      this.recordSyncError(accountKey, errorCode, { archiveState, includeReject });
+    // Preserve the first/original forbidden error code on idempotent repeat (e.g. ACCESS_DISABLED
+    // must not be overwritten by a follow-up FORBIDDEN local action; design §3.5 last_error_code=原始 code).
+    // A non-forbidden state (e.g. SYNC_TOKEN_INVALID mid-rebuild) is NOT already cleared above and
+    // gets overwritten to the read-403 code plus a read-forbidden broadcast for P1-4 consumers.
+    if (errorCode) {
+      const existing = state?.lastErrorCode ?? null;
+      const preserveExisting = alreadyCleared && this.isForbiddenErrorCode(existing);
+      const nextCode = preserveExisting ? existing! : errorCode;
+      if (!preserveExisting) {
+        this.recordSyncError(accountKey, nextCode, { archiveState, includeReject });
+        this.emitCacheChanged({ reason: 'read-forbidden', code: nextCode });
+      }
     }
     return generation;
   }
@@ -1437,6 +1691,7 @@ export class RadarLifecycleService {
   private deleteTenderMetadataAndAnnotations(accountKey: string, tenderId: string): void {
     this.database.prepare('DELETE FROM radar_tender WHERE account_key = ? AND id = ?').run(accountKey, tenderId);
     this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ? AND tender_id = ?').run(accountKey, tenderId);
+    this.database.prepare('DELETE FROM radar_annotation_state WHERE account_key = ? AND tender_id = ?').run(accountKey, tenderId);
   }
 
   /**

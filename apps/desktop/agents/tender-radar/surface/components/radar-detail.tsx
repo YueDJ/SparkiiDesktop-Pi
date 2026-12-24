@@ -425,7 +425,7 @@ function AttachmentRow({ label, name, size, meta, kind, local, reading, highligh
     </div>
   </div>;
 }
-export function RadarDetail({ item, items, notes, analysis, progress, task, generating, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail, onRetryHydrate, bidSlot, quota, bidImported, offline = false, onDismissError, onReadForbidden, attachmentWarning, attachmentCacheRevision, onDismissAttachmentWarning }: {
+export function RadarDetail({ item, items, notes, analysis, progress, task, generating, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail, onRetryHydrate, bidSlot, quota, bidImported, offline = false, annotationPanel, onDismissError, onReadForbidden, attachmentWarning, attachmentCacheRevision, onDismissAttachmentWarning }: {
   item: Opportunity; items: Opportunity[]; notes: PersonalNote[]; analysis: Analysis | null; progress: AnalysisProgress | null;
   /** Store-driven task view (hydrating/reconnecting/terminal). `progress` stays for legacy callers/tests. */
   task?: AnalysisTaskView | null;
@@ -453,6 +453,8 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   bidImported?: { imported: boolean; projectName?: string } | null;
   /** Offline read-only state: cached detail stays visible, writes stay disabled with a reason. */
   offline?: boolean;
+  /** P1-4 team annotations + local notes two-zone panel (only when capabilities.annotations=true). */
+  annotationPanel?: ReactNode;
   /** Persistent error cards must be manually dismissible (shared/feedback §9.2). */
   onDismissError?(): void;
   /** Any read GET 403 (detail sub-resources too) enters the whole-cache revoke branch (§3.5/§4.2). */
@@ -550,7 +552,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
    * pagination says 已加载. Reads stop after MAX_PAGES=10 or when hasMore=false.
    */
   useEffect(() => {
-    if (tab !== 'personal' || privateItem || !actions.loadAnnotations || annotationsFetchRef.current === item.id) return undefined;
+    if (annotationPanel || tab !== 'personal' || privateItem || !actions.loadAnnotations || annotationsFetchRef.current === item.id) return undefined;
     let alive = true;
     const tenderId = item.id;
     annotationsFetchRef.current = tenderId;
@@ -580,7 +582,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
       }
     })();
     return () => { alive = false; };
-  }, [tab, privateItem, actions, item]);
+  }, [annotationPanel, tab, privateItem, actions, item]);
   const attachmentVersionDep = !isPrivate(item) ? item.attachmentsVersion : undefined;
   const archiveStateDep = !isPrivate(item) ? item.archiveState : undefined;
   useEffect(() => {
@@ -900,7 +902,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
         <FactTable rows={factsOf(item)} />
       </details>
       <div className="tabs" role="tablist" aria-label="商机详情分区" ref={tabsRef}>{tabsFor(item).map((key, index, all) => {
-        const labels: Record<DetailTab, string> = { team: '团队详评', personal: '我的补充', original: '招标原文', attachments: privateItem ? '本地附件' : '附件', timeline: privateItem ? '本地时间线' : '时间线', cases: '相似案例' };
+        const labels: Record<DetailTab, string> = { team: '团队详评', personal: '批注（我的补充）', original: '招标原文', attachments: privateItem ? '本地附件' : '附件', timeline: privateItem ? '本地时间线' : '时间线', cases: '相似案例' };
         return <button key={key} role="tab" id={`radar-tab-${key}`} aria-label={labels[key]} aria-selected={tab === key} aria-controls={tab === key ? `radar-panel-${key}` : undefined} tabIndex={tab === key ? 0 : -1} className={`tab ${tab === key ? 'active' : ''}`} onKeyDown={(event) => {
           const delta = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
           if (!delta) return;
@@ -921,7 +923,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
           {timelineLoading ? <p className="muted">正在读取平台的变更记录…</p> : <ChangeFeed entries={changeFeed} />}
         </details> : null}
       </div> : null}
-      {tab === 'personal' ? <div role="tabpanel" id="radar-panel-personal" aria-labelledby="radar-tab-personal"><section className="personal-wrap">{!privateItem && actions.loadAnnotations ? <section className="team-annotations" data-testid="team-annotations" aria-label="团队批注">
+      {tab === 'personal' ? <div role="tabpanel" id="radar-panel-personal" aria-labelledby="radar-tab-personal">{annotationPanel ?? <section className="personal-wrap">{!privateItem && actions.loadAnnotations ? <section className="team-annotations" data-testid="team-annotations" aria-label="团队批注">
         <div className="section-head">
           <h3 data-testid="team-annotations-heading">{annotations.state === 'ready' ? `团队批注（${annotations.items.length} 条）` : annotations.state === 'incomplete' ? `团队批注（已加载 ${annotations.items.length} 条）` : annotations.state === 'loading' ? '团队批注（读取中…）' : annotations.state === 'error' ? '团队批注（读取失败）' : '团队批注'}</h3>
           <span className="badge outline">团队成员可见</span>
@@ -932,7 +934,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
             <div className="nc-text">{annotation.body}</div>
           </div>)}
         </div> : annotations.state === 'ready' ? <p className="muted">还没有团队批注</p> : annotations.state === 'error' ? <p className="muted">团队批注读取失败；本机批注仍可使用。</p> : null}
-      </section> : null}{staleNotes.length ? <div className="state-banner offline" role="status">部分批注基于旧版详评，未自动合并。</div> : null}<div className="personal-editor"><h3>我的补充 / 修改</h3><textarea aria-label="我的补充" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="记录判断、需要确认的点…" /><input aria-label="批注定位" value={anchor} onChange={(event) => setAnchor(event.target.value)} placeholder="批注定位（选填）" /><div className="pe-actions"><span>{notes.length} 条批注 · 仅保存在本机</span><button className="btn primary small" disabled={!draft.trim() || busy} onClick={() => void save()}>{editing ? '更新' : '保存'}</button>{editing ? <button className="btn small" onClick={() => { setEditing(null); setDraft(''); }}>取消</button> : null}</div></div><div><div className="section-head"><h3>我的批注</h3><span className="local-tag"><Icon name="lock" size={10} /></span></div>{notes.length ? <div className="note-list">{notes.map((note) => <div className="note-card" key={note.id}><div className="nc-head">{parseDocumentAnchor(note.anchor) ? <button className="nc-anchor nc-jump" title="在招标原文里定位" onClick={() => { setFocusAnchor(note.anchor ?? null); setTab('original'); if (!document) void loadDocument(); }}>{note.anchor}</button> : <span className="nc-anchor">{note.anchor || '全文补充'}</span>}<span className="local-tag"><Icon name="lock" size={10} /></span><button className="icon-btn" aria-label="编辑" onClick={() => { setEditing(note.id); setDraft(note.text); setAnchor(note.anchor ?? ''); }}><Icon name="edit" size={13} /></button><button className="icon-btn" aria-label="删除" disabled={busy} onClick={() => setConfirming({ title: '删除批注', body: '批注只保存在本机，删除后无法恢复。', confirmLabel: '删除', run: () => actions.deleteNote(item, note.id) })}><Icon name="trash" size={13} /></button></div><div className="nc-text">{note.text}</div><div className="nc-meta">{formatWhen(note.createdAt)} · 基于团队详评版本 v{note.basedOn}</div></div>)}</div> : <div className="empty-state"><span className="empty-icon"><Icon name="edit" /></span><h3>还没有批注</h3></div>}</div></section></div> : null}
+      </section> : null}{staleNotes.length ? <div className="state-banner offline" role="status">部分批注基于旧版详评，未自动合并。</div> : null}<div className="personal-editor"><h3>我的补充 / 修改</h3><textarea aria-label="我的补充" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="记录判断、需要确认的点…" /><input aria-label="批注定位" value={anchor} onChange={(event) => setAnchor(event.target.value)} placeholder="批注定位（选填）" /><div className="pe-actions"><span>{notes.length} 条批注 · 仅保存在本机</span><button className="btn primary small" disabled={!draft.trim() || busy} onClick={() => void save()}>{editing ? '更新' : '保存'}</button>{editing ? <button className="btn small" onClick={() => { setEditing(null); setDraft(''); }}>取消</button> : null}</div></div><div><div className="section-head"><h3>我的批注</h3><span className="local-tag"><Icon name="lock" size={10} /></span></div>{notes.length ? <div className="note-list">{notes.map((note) => <div className="note-card" key={note.id}><div className="nc-head">{parseDocumentAnchor(note.anchor) ? <button className="nc-anchor nc-jump" title="在招标原文里定位" onClick={() => { setFocusAnchor(note.anchor ?? null); setTab('original'); if (!document) void loadDocument(); }}>{note.anchor}</button> : <span className="nc-anchor">{note.anchor || '全文补充'}</span>}<span className="local-tag"><Icon name="lock" size={10} /></span><button className="icon-btn" aria-label="编辑" onClick={() => { setEditing(note.id); setDraft(note.text); setAnchor(note.anchor ?? ''); }}><Icon name="edit" size={13} /></button><button className="icon-btn" aria-label="删除" disabled={busy} onClick={() => setConfirming({ title: '删除批注', body: '批注只保存在本机，删除后无法恢复。', confirmLabel: '删除', run: () => actions.deleteNote(item, note.id) })}><Icon name="trash" size={13} /></button></div><div className="nc-text">{note.text}</div><div className="nc-meta">{formatWhen(note.createdAt)} · 基于团队详评版本 v{note.basedOn}</div></div>)}</div> : <div className="empty-state"><span className="empty-icon"><Icon name="edit" /></span><h3>还没有批注</h3></div>}</div></section>}</div> : null}
       {/* 原文版本由服务端保证：/document 只返回当前版本（tender.CurrentVersion）的 chunk，客户端不做任何版本过滤。 */}
       {tab === 'original' ? <div role="tabpanel" id="radar-panel-original" aria-labelledby="radar-tab-original">{privateItem ? null : loading ? <Loading label="正在读取招标原文…" /> : !document
         ? <div className="empty-state" data-testid="original-unavailable"><span className="empty-icon"><Icon name="doc" /></span><h3>原文暂不可用</h3><p className="muted">这次没有读到原文；若上方有错误提示，可按提示重试。</p></div>

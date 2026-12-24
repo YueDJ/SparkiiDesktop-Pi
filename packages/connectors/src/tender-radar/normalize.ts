@@ -411,12 +411,13 @@ export function normalizeAnnotationImportResult(raw: unknown): AnnotationImportR
     const row = record(entry);
     const tenderId = text(row.tenderId);
     const revision = typeof row.revision === 'number' ? row.revision : Number(row.revision);
-    return tenderId && Number.isFinite(revision) ? [{ tenderId, revision }] : [];
+    return tenderId && Number.isSafeInteger(revision) && revision >= 0 ? [{ tenderId, revision }] : [];
   });
   const imported = typeof source.imported === 'number' && Number.isFinite(source.imported)
     ? source.imported
     : importedItems.length;
-  const revision = typeof source.revision === 'number' && Number.isFinite(source.revision) ? source.revision : 0;
+  const rawRevision = typeof source.revision === 'number' ? source.revision : Number(source.revision);
+  const revision = Number.isSafeInteger(rawRevision) && rawRevision >= 0 ? rawRevision : 0;
   return { imported, importedItems, skipped, tenderRevisions, revision };
 }
 

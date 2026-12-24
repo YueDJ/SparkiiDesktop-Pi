@@ -198,7 +198,9 @@ describe('P1-2 B4/B5 removed tombstones, detail 404 shared delete path and read-
     const sessions = new AgentDataSessionRegistry();
     sessions.register('session-1', 'user-1');
     const resolution: RadarAccountResolution = { state: 'confirmed', accountKey: 'user-A' };
-    const platform = { resolveAccount: () => resolution, knowledgeConnection: () => null };
+    const loginTicket = { value: 'fixture-login-ticket' };
+    const handleAuthFailure = vi.fn(() => { loginTicket.value = ''; });
+    const platform = { resolveAccount: () => resolution, knowledgeConnection: () => null, ticket: () => loginTicket.value, handleAuthFailure };
     const lifecycle = new RadarLifecycleService({ dataDir: base, resolveAccount: () => resolution });
     const events: Array<Record<string, unknown>> = [];
     lifecycle.onCacheChanged((event) => events.push(event as unknown as Record<string, unknown>));
@@ -239,7 +241,32 @@ describe('P1-2 B4/B5 removed tombstones, detail 404 shared delete path and read-
     expect(lifecycle.getSyncState('user-A')).toMatchObject({ syncToken: null, rebuilding: 0, lastErrorCode: 'ACCESS_DISABLED', generation: generationBefore });
     expect(events.filter((event) => event.reason === 'forbidden')).toHaveLength(forbiddenEventsBefore);
     expect(cleanupHook).not.toHaveBeenCalled();
+    // Read 403 never clears the login ticket or invokes the 401 auth-failure path.
+    expect(loginTicket.value).toBe('fixture-login-ticket');
+    expect(handleAuthFailure).not.toHaveBeenCalled();
     lifecycle.close();
+  });
+
+  it('ensureMetadataCleared overwrites SYNC_TOKEN_INVALID rebuild state with read-403 forbidden code and emits read-forbidden', () => {
+    const base = tempDir('radar-p1-2-rebuild-403-');
+    const service = new RadarLifecycleService({ dataDir: base, now: () => 1000 });
+    const events: Array<Record<string, unknown>> = [];
+    service.onCacheChanged((event) => events.push(event as unknown as Record<string, unknown>));
+    // Simulate SYNC_TOKEN_INVALID first-full rebuild: rebuilding=1, token null, metadata rows 0,
+    // lastErrorCode carries the non-forbidden rebuild error.
+    service.clearAccountMetadataCache('user-A');
+    service.recordSyncError('user-A', 'SYNC_TOKEN_INVALID');
+    expect(service.getSyncState('user-A')).toMatchObject({ rebuilding: 1, syncToken: null, lastErrorCode: 'SYNC_TOKEN_INVALID' });
+    service.ensureMetadataCleared('user-A', 'FORBIDDEN');
+    expect(service.getSyncState('user-A')).toMatchObject({ syncToken: null, rebuilding: 1, lastErrorCode: 'FORBIDDEN' });
+    expect(events).toEqual(expect.arrayContaining([expect.objectContaining({ reason: 'read-forbidden', code: 'FORBIDDEN' })]));
+    // Idempotent repeat with another code preserves FORBIDDEN and skips duplicate broadcast.
+    const generation = service.getSyncState('user-A')?.generation;
+    const forbiddenEvents = events.filter((event) => event.reason === 'read-forbidden').length;
+    service.ensureMetadataCleared('user-A', 'ACCESS_DISABLED');
+    expect(service.getSyncState('user-A')).toMatchObject({ lastErrorCode: 'FORBIDDEN', generation });
+    expect(events.filter((event) => event.reason === 'read-forbidden')).toHaveLength(forbiddenEvents);
+    service.close();
   });
 
   it('local actions expose removed.list/record/ack and forbidden cleanup with original error code preservation', async () => {

@@ -125,7 +125,7 @@ export function RadarList({
   items, facets, counts, filters, setFilters, loading, loadingMore, hasMore, serverTotal, error, offline,
   onRefresh, onOpen, onManual, onLoadMore, onNotice, selectedId, imported, onOpenImported,
   onDismissError, removed, removedRowIds, onAcknowledgeRemoved, searchMode = false, onClearSearch, legacy = false,
-  lifecycleEnabled = true, advancedSearchEnabled = true, capabilityUnknown = false,
+  lifecycleEnabled = true, advancedSearchEnabled = true, capabilityUnknown = false, forbidden = false, onRecheck,
 }: {
   items: Opportunity[]; facets?: RadarFacets; counts?: RadarCounts; filters: Filters; setFilters(filters: Filters): void; loading: boolean;
   loadingMore?: boolean; hasMore?: boolean; serverTotal?: number; error: string | null; offline: boolean;
@@ -150,6 +150,9 @@ export function RadarList({
   advancedSearchEnabled?: boolean;
   /** /v1/me not yet definitive: show 正在确认平台能力… instead of guessing legacy. */
   capabilityUnknown?: boolean;
+  /** Read-403 whole-account revoke: persistent list forbidden state with manual rows still usable. */
+  forbidden?: boolean;
+  onRecheck?(): void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   // 筛选项全部收进抽屉（用户拍的板）：列表上方只留搜索 + 范围 + 排序 + 一个「筛选 N」。
@@ -223,14 +226,19 @@ export function RadarList({
       text={offline ? (items.some((item) => !isPrivate(item)) ? '当前离线，显示最近可用的团队数据' : '当前离线，仅显示本机商机') : ''}
       action={offline ? <button type="button" className="btn small" onClick={onRefresh}>重试</button> : undefined}
     />
-    {error ? <div role="alert"><DecisionCard
+    {forbidden ? <div role="alert" className="radar-forbidden-slot" data-testid="radar-forbidden-card"><DecisionCard
+      tone="error"
+      testId="radar-forbidden-decision"
+      title="当前账号无权查看团队商机"
+      detail="你的本机商机仍可使用；如需访问团队商机，请联系管理员或切换有权限的账号。"
+      actions={<button type="button" className="btn small primary" data-testid="radar-forbidden-recheck" onClick={onRecheck ?? onRefresh}>重新检查</button>}
+    /></div> : error ? <div role="alert"><DecisionCard
       tone="error"
       testId="radar-error-card"
       title="读取失败"
       detail={error}
       actions={<>
-        {/* Read-403 forbidden state is not retryable here (§4.2); only manual close. */}
-        {/无权查看团队商机/.test(error) ? null : <button type="button" className="btn small" onClick={onRefresh}>重试</button>}
+        <button type="button" className="btn small" onClick={onRefresh}>重试</button>
         <button type="button" className="btn small ghost" onClick={() => onDismissError?.()}>关闭</button>
       </>}
     /></div> : null}

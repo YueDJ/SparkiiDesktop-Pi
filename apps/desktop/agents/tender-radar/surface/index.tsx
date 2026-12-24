@@ -5,11 +5,18 @@ import { useSessionApprovals } from '../../../src/trust/ApprovalInbox.js';
 import { ApprovalCard } from '../../../src/trust/ApprovalCard.js';
 import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
 import { TenderRadarError, buildTenderSearchQuery, formatIfMatch, hasTenderServerSearchCriteria, tenderSearchCursorKind } from '@sparkii/connectors/src/tender-radar/index.js';
-import type { AnalysisStatus, NewsItem, Tender, TenderConflictCurrent, TenderWriteLifecycle, Usage } from '@sparkii/connectors';
+import type { AnalysisStatus, AnnotationImportResult, NewsItem, Tender, TenderConflictCurrent, TenderWriteLifecycle, Usage } from '@sparkii/connectors';
 import { Icon } from './components/icons.js';
 import { RadarList, type RadarCounts, type RadarFacets, type RemovedRow } from './components/radar-list.js';
 import { RadarDetail, type AttachmentBytes, type AttachmentCopy, type DetailActions } from './components/radar-detail.js';
 import { TenderForbiddenPanel, TenderRemovedPanel } from './components/radar-state-panels.js';
+import { RadarAnnotations } from './components/radar-annotations.js';
+import {
+  annotateImportResult, applyAnnotationImportToNotes, chunkBatches, invalidNotesToSkipped, prepareAnnotationImport,
+  type AnnotationCapabilitiesView, type AnnotationImportOutcome,
+} from './annotation.js';
+import { createWriteGate } from './write-gate.js';
+import { ConfirmModal as FeedbackConfirmModal, DecisionCard, NoticeStack, NoticeToast } from '../../../shared/feedback/index.js';
 import { ImportedProjectFallback } from './components/imported-fallback.js';
 import { RadarChatSurface } from './components/radar-chat-surface.js';
 import { ConfirmModal, ManualDrawer, type ManualInput } from './components/radar-forms.js';
@@ -33,14 +40,12 @@ import {
   DEFAULT_FILTERS, GENERATE_CONFIRM_NOTE, LOCAL_STATUS_NAMES, analysisQuota, buildViewSnapshot, containsContactData, contextOptions, contextSwitchNote, dailyQuota, daysLeft, filterOpportunities, formatWhen,
   isPrivate, localExport, parseAnnouncementLocally, partialNotice, quotaFailureCopy, quotaScopeNote, quotaWarning, redactContactData, safeFilename, scoreLocally, summarizeFilters, teamAttachments, usageForbidden,
   writeConfirmCopy,
-  type ContextMode, type DailyQuotaAccess, type Filters, type LocalAttachment, type LocalFollowUpStatus, type Opportunity, type PersonalNote, type PrivacyFlags,
+  type AnnotationDraft, type ContextMode, type DailyQuotaAccess, type Filters, type LocalAttachment, type LocalFollowUpStatus, type Opportunity, type PersonalNote, type PrivacyFlags,
   type PrivateOpportunity,
 } from './model.js';
 import { privacyTransition } from './privacy-session.js';
 import { createSendGuard } from './send-guard.js';
-import { createWriteGate } from './write-gate.js';
 import { radarCapabilityGates, type RadarCapabilitySnapshotLike } from './capability-gates.js';
-import { DecisionCard, NoticeStack, NoticeToast } from '../../../shared/feedback/index.js';
 import {
   applyWriteLifecycle, conflictCardCopy, isArchivedTeam, isTenderLevelNotFound, mergeConflictCurrentIntoTender,
   type ConflictAction, type ConflictCardState,
@@ -74,12 +79,20 @@ function forbiddenReadCodeOf(reason: unknown): 'FORBIDDEN' | 'ACCESS_DISABLED' |
   if (upper === 'FORBIDDEN' || status === 403) return 'FORBIDDEN';
   return undefined;
 }
+function isNetworkSyncCode(code: string | undefined): boolean {
+  return code === 'TRANSPORT_ERROR' || code === 'TIMEOUT' || code === 'CONNECTOR_IO';
+}
+const PLATFORM_SYNC_ERROR_CODES = new Set(['SERVICE_UNAVAILABLE', 'INTERNAL_ERROR', 'HTTP_ERROR', 'HTTP_500', 'HTTP_502', 'HTTP_503', 'HTTP_504', 'SOURCE_UNAVAILABLE']);
 /** Human copy for coordinator/lifecycle sync failures; never surfaces raw status/code enums. */
 function syncFailureCopy(code: string | undefined, status: string, message?: string): string {
   const rawCode = (code ?? '').trim();
+  const upperCode = rawCode.toUpperCase();
   const lowerCode = rawCode.toLowerCase();
   const enumStatuses = new Set(['synced', 'offline_stale', 'rebuilding', 'forbidden', 'auth_required', 'legacy', 'capability_unknown', 'identity_unconfirmed', 'rate_limited', 'validation_error', 'unavailable']);
   const usableCode = rawCode && !enumStatuses.has(lowerCode) && lowerCode !== status.toLowerCase() ? rawCode : '';
+  if (upperCode && PLATFORM_SYNC_ERROR_CODES.has(upperCode)) {
+    return `平台服务出错（${upperCode}）：平台服务暂时不可用，请稍后重试。`;
+  }
   if (usableCode) {
     try {
       const copy = describeError(new TenderRadarError(usableCode as never, ''));
@@ -108,6 +121,16 @@ type ModalState =
  * 点完按钮先开模态，用户点确认才发第一次 IPC/平台请求。
  * expectedRevision / idempotencyKey 在打开模态时捕获/生成，背景刷新不更新。
  */
+interface MigrationImportBatch {
+  key: string;
+  items: Array<{ tenderId: string; sourceLocalId: string; body: string; createdAt: string }>;
+}
+interface MigrationImportRetry {
+  snapshot: string;
+  batches: MigrationImportBatch[];
+  completed: AnnotationImportResult[];
+  onlyIds?: string[];
+}
 type PendingWriteInput =
   | { intent: 'claim' | 'release' | 'export'; item: Opportunity }
   | { intent: 'status'; item: Opportunity; next: string; note?: string }
@@ -173,6 +196,29 @@ function safeExternalUrl(value: string): string | null {
   try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) ? url.href : null; }
   catch { return null; }
 }
+const DISABLED_ANNOTATION_CAPABILITIES: AnnotationCapabilitiesView = {
+  state: 'capability_unknown', legacy: false, confirmed: false,
+  enabled: { lifecycle: false, delta: false, annotations: false, writeIdempotency: false },
+};
+function parseAnnotationCapabilities(raw: unknown): AnnotationCapabilitiesView {
+  const value = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
+  if (!value) return DISABLED_ANNOTATION_CAPABILITIES;
+  const enabledRaw = value.enabled && typeof value.enabled === 'object' && !Array.isArray(value.enabled)
+    ? value.enabled as Record<string, unknown> : null;
+  const state = value.state === 'ready' || value.state === 'legacy' || value.state === 'capability_unknown'
+    ? value.state : 'capability_unknown';
+  return {
+    state,
+    legacy: value.legacy === true,
+    confirmed: value.confirmed === true,
+    enabled: {
+      lifecycle: enabledRaw?.lifecycle === true,
+      delta: enabledRaw?.delta === true,
+      annotations: enabledRaw?.annotations === true,
+      writeIdempotency: enabledRaw?.writeIdempotency === true,
+    },
+  };
+}
 export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const { agent, mode, actions } = props;
   const actionsRef = useRef(props.actions);
@@ -217,6 +263,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   /** 详情刷新计数：pending 退化后的「刷新」与打开详情都走同一条加载路径。 */
   const [detailRevision, setDetailRevision] = useState(0);
   const selectedRef = useRef<Opportunity | null>(null);
+  const deletedTenderIdsRef = useRef<Set<string>>(new Set());
+  const lastTeamTenderIdRef = useRef<string | undefined>(undefined);
   const selectionEpochRef = useRef(0);
   const cancelPendingRef = useRef(new Set<string>());
   const submittingRef = useRef(new Set<string>());
@@ -243,6 +291,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [busy, setBusy] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<ConflictCardState | null>(null);
+  const [conflictRefreshNonce, setConflictRefreshNonce] = useState(0);
   const [writeValidationError, setWriteValidationError] = useState<string | null>(null);
   const [attachmentWarning, setAttachmentWarning] = useState<string | null>(null);
   const [attachmentCacheRevision, setAttachmentCacheRevision] = useState(0);
@@ -250,6 +299,17 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [detailFailure, setDetailFailure] = useState<{ code?: string; status?: number } | null>(null);
   const gateRef = useRef(createWriteGate());
   const [notes, setNotes] = useState<Record<string, PersonalNote[]>>({});
+  const [annotationDrafts, setAnnotationDrafts] = useState<Record<string, AnnotationDraft>>({});
+  const [annotationCapabilities, setAnnotationCapabilities] = useState<AnnotationCapabilitiesView>(DISABLED_ANNOTATION_CAPABILITIES);
+  const [migrationPrompt, setMigrationPrompt] = useState<{ notes: number; manual: number; drafts: number } | null>(null);
+  const [migrationBusy, setMigrationBusy] = useState(false);
+  const [migrationError, setMigrationError] = useState<string | null>(null);
+  const [migrationImportPrompt, setMigrationImportPrompt] = useState(false);
+  const [migrationImportBusy, setMigrationImportBusy] = useState(false);
+  const [migrationImportError, setMigrationImportError] = useState<string | null>(null);
+  const [migrationImportOutcome, setMigrationImportOutcome] = useState<AnnotationImportOutcome | null>(null);
+  const migrationGateRef = useRef(createWriteGate());
+  const migrationImportAttemptRef = useRef<MigrationImportRetry | null>(null);
   const [contactRevision, setContactRevision] = useState(0);
   // 面板默认收起，两种宽度同一条规则：收起不占位，展开是浮在正文右侧的卡片。上次的开关记在
   // localStorage（与 bid-writing 的 bw:outline 同一条路子，不另引入存储），同一智能体页回来保持原样。
@@ -379,6 +439,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   useEffect(() => { privacyRef.current = privacy; }, [privacy]);
   const [newsItem, setNewsItem] = useState<NewsItem | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [listForbidden, setListForbidden] = useState(false);
   const mounted = useRef(true);
   const reloadRef = useRef<(() => void) | null>(null);
   const settingsReloadRef = useRef<(() => void) | null>(null);
@@ -432,9 +493,15 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setFilters((current) => ({ ...current, archiveState: 'active' }));
     }
   }, [lifecycleEnabled, filters.archiveState]);
-  const applyForbiddenUiState = useCallback((code?: string, notifyMain = true) => {
+  const applyForbiddenUiState = useCallback((code?: string, notifyMain = true, opts: { showList?: boolean } = {}) => {
     const normalizedCode = forbiddenReadCodeOf({ code }) ?? (code ? 'FORBIDDEN' : undefined);
     // §3.5/§4.2 read-403: clear every team-scoped renderer derivative; local manual rows stay.
+    loadEpochRef.current += 1;
+    selectionEpochRef.current += 1;
+    deletedTenderIdsRef.current.clear();
+    lastTeamTenderIdRef.current = undefined;
+    setLoading(false);
+    setLoadingMore(false);
     setItems(storeRef.current.snapshot().manual);
     setSearchItems([]);
     setSearchError(null);
@@ -446,12 +513,21 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     setRemovedRowIds({});
     selectedRef.current = null;
     setSelected(null);
+    if (opts.showList) { setView('list'); setLastViewedId(null); }
     setDetailRemoved(null);
     setDetailError(null);
-    setConflict(null);
-    setForbiddenImported(null);
+    setDetailFailure(null);
     setDetailForbidden(true);
+    setListForbidden(true);
+    setConflict(null);
+    setModal(null);
+    setPendingWrite(null);
+    setWriteValidationError(null);
+    setForbiddenImported(null);
+    setError(null);
+    setOffline(false);
     setFilters((current) => ({ ...DEFAULT_FILTERS, scope: current.scope, sort: current.sort, archiveState: 'active' }));
+    taskRuntimeRef.current?.store.resetForAccountSwitch();
     if (notifyMain) void invokeLocalAction('radar.lifecycle.forbidden', normalizedCode ? { code: normalizedCode } : {});
   }, [invokeLocalAction]);
   useEffect(() => {
@@ -501,15 +577,12 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
             const next = { ...current }; delete next[tenderId]; return next;
           });
         }
-      } else if (event.reason === 'forbidden') {
-        applyForbiddenUiState(event.code ?? event.errorCode, false);
-      } else if (event.reason === 'permission-revoked') {
-        applyForbiddenUiState(event.errorCode ?? event.code, false);
-      } else if (event.reason === 'sync-status' && (event.status === 'forbidden' || event.sync?.status === 'forbidden')) {
-        applyForbiddenUiState(event.errorCode ?? event.sync?.errorCode ?? event.code, false);
+      } else if (event.reason === 'forbidden' || event.reason === 'read-forbidden' || event.reason === 'permission-revoked'
+        || (event.reason === 'sync-status' && (event.status === 'forbidden' || event.sync?.status === 'forbidden'))) {
+        applyForbiddenUiState(event.code ?? event.errorCode ?? event.sync?.errorCode ?? undefined, false, { showList: true });
       } else if (event.reason === 'account-changed') {
         setRemovedRows([]); setRemovedRowIds({}); setDetailForbidden(false); setDetailRemoved(null);
-        setSearchItems([]); setSearchError(null); setCapability(null);
+        setListForbidden(false); setSearchItems([]); setSearchError(null); setCapability(null);
       }
     });
     void loadRemoved();
@@ -520,7 +593,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     const api = sparkii() as { on?: (channel: string, listener: (payload: unknown) => void) => () => void };
     const off = api.on?.('radar-cache-changed', (payload) => {
       const event = payload && typeof payload === 'object' ? payload as {
-        reason?: string; tenderId?: string; deleted?: boolean; code?: string; current?: TenderConflictCurrent;
+        reason?: string; tenderId?: string; deleted?: boolean; code?: string; errorCode?: string; status?: string;
+        sync?: { status?: string }; current?: TenderConflictCurrent;
       } : {};
       apiRef.current.client.clearReadCache();
       if (event.reason === 'account-changed') {
@@ -558,6 +632,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         setItems([]);
         setError(null);
         setOffline(false);
+        setListForbidden(false);
         reloadRef.current?.();
         settingsReloadRef.current?.();
         return;
@@ -568,20 +643,29 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
           || (current.deletedAt !== null && current.deletedAt !== undefined && String(current.deletedAt).trim().length > 0);
         if (deleted) {
           const id = current.id;
+          deletedTenderIdsRef.current.add(id);
           setItems((prev) => prev.filter((item) => item.id !== id));
           if (selectedRef.current?.id === id) { selectionEpochRef.current += 1; selectedRef.current = null; setSelected(null); setView('list'); }
         } else {
+          deletedTenderIdsRef.current.delete(current.id);
           setItems((prev) => prev.map((item) => item.id === current.id && !isPrivate(item) ? mergeConflictCurrentIntoTender(item, current) : item));
           replaceSelected((prev) => prev && prev.id === current.id && !isPrivate(prev) ? mergeConflictCurrentIntoTender(prev, current) : prev);
         }
-        setConflict({
+        setConflict((prev) => ({
           code: event.code ?? (deleted ? 'TENDER_DELETED' : 'REVISION_CONFLICT'),
           current, tenderId: current.id, ...(deleted ? { deleted: true } : {}),
-        });
+          ...(prev?.action ? { action: prev.action } : {}),
+        }));
       } else if (event.deleted && event.tenderId) {
         const id = event.tenderId;
+        deletedTenderIdsRef.current.add(id);
         setItems((prev) => prev.filter((item) => item.id !== id));
         if (selectedRef.current?.id === id) { selectionEpochRef.current += 1; selectedRef.current = null; setSelected(null); setView('list'); }
+        // B18: deleted broadcasts without current (auto detail refresh 404) still establish the offline card.
+        setConflict((prev) => ({
+          code: 'TENDER_DELETED', tenderId: id, deleted: true,
+          ...(prev?.action ? { action: prev.action } : {}),
+        }));
       }
     });
     return () => { off?.(); };
@@ -786,7 +870,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     const privacyRevision = privacyRevisionRef.current;
     const epoch = ++loadEpochRef.current;
     const stale = () => !mounted.current || epoch !== loadEpochRef.current;
-    setLoading(true); setError(null); setOffline(false);
+    setLoading(true); setError(null); setOffline(false); setListForbidden(false);
     try {
       const recovered = await storeRef.current.recoverPrivacy();
       if (stale()) return;
@@ -807,18 +891,38 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       // RR1: every await is epoch-guarded; stale old-account responses must never write state or start requests.
       if (stale()) return;
       setNotes(data.overlays);
+      setAnnotationDrafts(data.annotationDrafts ?? {});
       if (privacyRevision === privacyRevisionRef.current) {
         setPrivacy({ privateModelAllowed: data.privacy?.privateModelAllowed === true, personalContextAllowed: data.privacy?.personalContextAllowed === true });
       }
       await apiRef.current.initialize(undefined, stale);
       if (stale()) return;
       setModeLabel(apiRef.current.mode); setOffline(false);
+      const localAction = platformApi().connectorLocalAction;
+      if (typeof localAction === 'function') {
+        const [capabilityResult, migrationResult] = await Promise.all([
+          Promise.resolve(localAction('tender-radar', 'radar.capabilities.get', {})).catch(() => null),
+          Promise.resolve(localAction('tender-radar', 'personal.migration.status', {})).catch(() => null),
+        ]);
+        if (stale()) return;
+        if (capabilityResult?.ok) setAnnotationCapabilities(parseAnnotationCapabilities(capabilityResult.data));
+        const migrationData = migrationResult?.ok && migrationResult.data && typeof migrationResult.data === 'object'
+          ? migrationResult.data as { needed?: unknown; counts?: { notes?: unknown; manual?: unknown; drafts?: unknown } }
+          : null;
+        if (migrationData?.needed === true && migrationData.counts) {
+          setMigrationPrompt({
+            notes: Number(migrationData.counts.notes) || 0,
+            manual: Number(migrationData.counts.manual) || 0,
+            drafts: Number(migrationData.counts.drafts) || 0,
+          });
+        }
+      }
       const deltaAllowed = apiRef.current.mode === 'live' && await readDeltaCapability();
       if (stale()) return;
       let fallbackToList = !deltaAllowed;
       if (deltaAllowed) {
         // P1-1b: mount/manual refresh drives main-process delta sync when capabilities allow it.
-        type SyncFailure = { kind: 'offline' | 'forbidden' | 'auth'; code?: string; message?: string };
+        type SyncFailure = { kind: 'offline' | 'forbidden' | 'auth'; code?: string; message?: string; network?: boolean };
         let syncFailure: SyncFailure | null = null;
         try {
           if (stale()) return;
@@ -831,7 +935,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
             const forbidden = forbiddenReadCodeOf({ code });
             if (forbidden) syncFailure = { kind: 'forbidden', code: forbidden };
             else if (code === 'AUTHENTICATION_REQUIRED' || code === 'PLATFORM_SESSION_EXPIRED') syncFailure = { kind: 'auth', code };
-            else syncFailure = { kind: 'offline', code, message: syncFailureCopy(code, '', message) };
+            else syncFailure = { kind: 'offline', code, message: syncFailureCopy(code, '', message), network: isNetworkSyncCode(code) };
           } else {
             const payload = synced.data as {
               ok?: boolean; status?: string; error?: { code?: string; message?: string };
@@ -863,12 +967,12 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
                 // No sync failure: reuse the main-process snapshot without marking offline or falling back.
                 syncFailure = null;
               } else {
-                syncFailure = { kind: 'offline', code, message: syncFailureCopy(code, status || 'offline_stale', message) };
+                syncFailure = { kind: 'offline', code, message: syncFailureCopy(code, status || 'offline_stale', message), network: isNetworkSyncCode(code) };
               }
             }
           }
         } catch (reason) {
-          syncFailure = { kind: 'offline', code: 'TRANSPORT_ERROR', message: syncFailureCopy('TRANSPORT_ERROR', 'offline_stale', describeError(reason)) };
+          syncFailure = { kind: 'offline', code: 'TRANSPORT_ERROR', message: syncFailureCopy('TRANSPORT_ERROR', 'offline_stale', describeError(reason)), network: true };
         }
         if (!fallbackToList) {
           if (stale()) return;
@@ -897,7 +1001,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
             setError('平台登录已失效，请重新登录');
             setOffline(false);
           } else if (syncFailure) {
-            setError(`无法连接招标雷达：${syncFailure.message ?? syncFailureCopy(syncFailure.code, 'offline_stale')}`);
+            const prefix = syncFailure.network ? '无法连接招标雷达' : '同步失败';
+            setError(`${prefix}：${syncFailure.message ?? syncFailureCopy(syncFailure.code, 'offline_stale')}`);
             setOffline(true);
           } else {
             setError(null); setOffline(false);
@@ -1404,6 +1509,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   };
   const openItem = (item: Opportunity) => {
     // Survives 返回列表 (which clears `selected`) so the list can show where you were.
+    if (!isPrivate(item)) lastTeamTenderIdRef.current = item.id;
     setLastViewedId(item.id);
     selectionEpochRef.current += 1;
     replaceSelected(item); setView('detail'); setDetailError(null); setDetailFailure(null); setAttachmentWarning(null);
@@ -1412,6 +1518,161 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     if (contextMode !== 'none') { setContextMode('tender'); recordLastContext('tender'); }
   };
   const selectedNotes = selected ? notes[selected.id] ?? [] : [];
+  const patchTender = useCallback((tenderId: string, patch: Partial<Tender>) => {
+    setItems((current) => current.map((row) => row.id === tenderId && !isPrivate(row) ? { ...row, ...patch } : row));
+    replaceSelected((current) => current && current.id === tenderId && !isPrivate(current) ? { ...current, ...patch } : current);
+  }, [replaceSelected]);
+  const completeMigrationCopy = async () => {
+    if (migrationBusy) return;
+    setMigrationBusy(true);
+    setMigrationError(null);
+    try {
+      const localAction = platformApi().connectorLocalAction;
+      if (typeof localAction !== 'function') throw new Error('本地迁移暂不可用');
+      const result = await localAction('tender-radar', 'personal.migration.copy', {});
+      if (!result.ok) throw new Error(typeof result.error === 'string' ? result.error : result.error?.message ?? '本机数据复制失败');
+      const data = await storeRef.current.load();
+      if (!mounted.current) return;
+      setNotes(data.overlays);
+      setAnnotationDrafts(data.annotationDrafts ?? {});
+      setMigrationPrompt(null);
+      // Copying never sends an import request; the independent import confirm modal is the next step.
+      const manualIds = new Set(data.manual.map((entry) => entry.id));
+      const prep = prepareAnnotationImport(data.overlays, manualIds);
+      if (prep.noteCount > 0 && annotationCapabilities.confirmed && annotationCapabilities.state === 'ready'
+        && annotationCapabilities.enabled.annotations === true) {
+        setMigrationImportError(null);
+        setMigrationImportPrompt(true);
+      }
+    } catch (reason) {
+      if (mounted.current) setMigrationError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      if (mounted.current) setMigrationBusy(false);
+    }
+  };
+  const chooseMigrationLocalOnly = async () => {
+    if (migrationBusy) return;
+    setMigrationBusy(true);
+    setMigrationError(null);
+    try {
+      const localAction = platformApi().connectorLocalAction;
+      if (typeof localAction !== 'function') throw new Error('本地迁移暂不可用');
+      const result = await localAction('tender-radar', 'personal.migration.local_only', {});
+      if (!result.ok) throw new Error(typeof result.error === 'string' ? result.error : result.error?.message ?? '本机保留选择保存失败');
+      if (mounted.current) setMigrationPrompt(null);
+    } catch (reason) {
+      if (mounted.current) setMigrationError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      if (mounted.current) setMigrationBusy(false);
+    }
+  };
+  const applyNotesToStore = async (
+    before: Record<string, PersonalNote[]>,
+    after: Record<string, PersonalNote[]>,
+    changedTenderIds: string[],
+  ) => {
+    for (const tenderId of changedTenderIds) {
+      const previous = before[tenderId] ?? [];
+      const next = after[tenderId] ?? [];
+      if (JSON.stringify(previous) === JSON.stringify(next)) continue;
+      try {
+        await storeRef.current.setNotes(tenderId, next);
+      } catch {
+        // Keep the previous local notes if main validation rejects the mutation.
+        setNotes((current) => ({ ...current, [tenderId]: previous }));
+      }
+    }
+  };
+  const runMigrationImport = async (opts: { onlyIds?: string[]; retry?: MigrationImportRetry } = {}) => {
+    const gateKey = 'annotation-import';
+    if (!migrationGateRef.current.tryAcquire(gateKey)) return;
+    setMigrationImportBusy(true);
+    setMigrationImportError(null);
+    let snapshot = '';
+    let plan: MigrationImportBatch[] = [];
+    let completed: AnnotationImportResult[] = [];
+    let batchIndex = 0;
+    let onlyIds: string[] | undefined;
+    try {
+      const currentNotes = notes;
+      onlyIds = opts.onlyIds ?? opts.retry?.onlyIds;
+      const manualIds = new Set(storeRef.current.snapshot().manual.map((entry) => entry.id));
+      const prep = prepareAnnotationImport(currentNotes, manualIds, { includeSkipped: Boolean(onlyIds) });
+      const only = onlyIds ? new Set(onlyIds) : null;
+      const selected = only
+        ? {
+          valid: prep.valid.filter((entry) => only.has(entry.note.id)),
+          invalid: prep.invalid.filter((entry) => only.has(entry.note.id)),
+          noteCount: prep.noteCount,
+        }
+        : prep;
+      if (selected.valid.length === 0 && selected.invalid.length === 0) {
+        setMigrationImportPrompt(false);
+        setMigrationImportError('没有可导入的本机批注');
+        migrationImportAttemptRef.current = null;
+        return;
+      }
+      snapshot = JSON.stringify({
+        valid: selected.valid.map((entry) => [entry.tenderId, entry.note.id, entry.trimmedBody, entry.note.createdAt]),
+        invalid: selected.invalid.map((entry) => [entry.tenderId, entry.note.id, entry.note.text, entry.note.createdAt]),
+      });
+      const reuse = opts.retry && opts.retry.snapshot === snapshot ? opts.retry : undefined;
+      if (reuse) {
+        plan = reuse.batches;
+        completed = [...reuse.completed];
+      } else {
+        plan = chunkBatches(selected.valid, 200).map((batch) => ({
+          key: id('import'),
+          items: batch.map((entry) => ({
+            tenderId: entry.tenderId, sourceLocalId: entry.note.id, body: entry.trimmedBody, createdAt: entry.note.createdAt,
+          })),
+        }));
+        completed = [];
+      }
+      for (batchIndex = 0; batchIndex < plan.length; batchIndex += 1) {
+        const batch = plan[batchIndex]!;
+        const result = await apiRef.current.client.importAnnotations({ items: batch.items }, { idempotencyKey: batch.key });
+        completed.push(result);
+      }
+      const aggregate: AnnotationImportResult = { imported: 0, importedItems: [], skipped: [], tenderRevisions: [], revision: 0 };
+      let workingNotes = currentNotes;
+      for (const result of completed) {
+        aggregate.imported += result.imported;
+        aggregate.importedItems.push(...result.importedItems);
+        aggregate.skipped.push(...result.skipped);
+        for (const revision of result.tenderRevisions) {
+          const existing = aggregate.tenderRevisions.findIndex((entry) => entry.tenderId === revision.tenderId);
+          if (existing === -1) aggregate.tenderRevisions.push(revision);
+          else aggregate.tenderRevisions[existing] = revision;
+        }
+        aggregate.revision = Math.max(aggregate.revision, result.revision);
+        workingNotes = applyAnnotationImportToNotes(workingNotes, result, new Date().toISOString()).overlays;
+      }
+      const localInvalid = invalidNotesToSkipped(selected.invalid);
+      if (localInvalid.length > 0) {
+        workingNotes = applyAnnotationImportToNotes(workingNotes, { importedItems: [], skipped: localInvalid }, new Date().toISOString()).overlays;
+      }
+      const changedIds = [...new Set([...Object.keys(currentNotes), ...Object.keys(workingNotes)])]
+        .filter((tenderId) => JSON.stringify(currentNotes[tenderId] ?? []) !== JSON.stringify(workingNotes[tenderId] ?? []));
+      setNotes(workingNotes);
+      await applyNotesToStore(currentNotes, workingNotes, changedIds);
+      for (const revision of aggregate.tenderRevisions) patchTender(revision.tenderId, { revision: revision.revision });
+      setMigrationImportOutcome(annotateImportResult(aggregate, localInvalid));
+      setMigrationImportPrompt(false);
+      migrationImportAttemptRef.current = null;
+    } catch (reason) {
+      migrationImportAttemptRef.current = {
+        snapshot, batches: plan.slice(batchIndex), completed,
+        ...(onlyIds ? { onlyIds } : {}),
+      };
+      setMigrationImportError(describeError(reason));
+      // Keep the modal visible for retry/close even when a result-card "重试跳过项" failed after it closed.
+      if (mounted.current) setMigrationImportPrompt(true);
+    } finally {
+      migrationGateRef.current.release(gateKey);
+      if (mounted.current) setMigrationImportBusy(false);
+    }
+  };
   const localContactAvailable = useMemo(() => {
     void contactRevision;
     const contact = selected ? storeRef.current.contactFor(selected.id) : undefined;
@@ -1536,7 +1797,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   };
   const handleWriteFailure = (
     reason: unknown,
-    context: { action: ConflictAction; item?: Opportunity; status?: string },
+    context: { action: ConflictAction; item?: Opportunity; status?: string; tenderId?: string },
   ): boolean => {
     if (!(reason instanceof TenderRadarError)) {
       setDetailError(describeError(reason));
@@ -1544,13 +1805,15 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     }
     const code = reason.code;
     const current = reason.current;
-    const contextId = context.item && !isPrivate(context.item) ? context.item.id : undefined;
+    const contextId = context.item && !isPrivate(context.item) ? context.item.id
+      : context.action.startsWith('annotation.') ? lastTeamTenderIdRef.current : undefined;
     const tenderId = current?.id ?? contextId;
     const currentDeleted = Boolean(current && current.deletedAt !== null && current.deletedAt !== undefined && String(current.deletedAt).trim());
+    const knownDeleted = Boolean(tenderId && deletedTenderIdsRef.current.has(tenderId));
     // R3/N6: unified with main — only NOT_FOUND on tender-level writes deletes; analysis child 404 and
     // legacy TARGET_UNKNOWN are action-level errors (no row/cache deletion).
     const deleteByNotFound = isTenderLevelNotFound(code, context.action);
-    const deleted = code === 'TENDER_DELETED' || currentDeleted || deleteByNotFound;
+    const deleted = code === 'TENDER_DELETED' || currentDeleted || deleteByNotFound || knownDeleted;
     const displayCode = deleted ? 'TENDER_DELETED' : code;
     if (current && !deleted) applyCurrentToLocal(current);
     else if (code === 'TENDER_ARCHIVED' && tenderId) {
@@ -1573,7 +1836,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         : reason.message;
       setConflict({
         code: displayCode,
-        ...(current ? { current } : {}),
+        ...(current && !knownDeleted ? { current } : {}),
         ...(tenderId ? { tenderId } : {}),
         action: context.action,
         ...(context.status ? { status: context.status } : {}),
@@ -1601,6 +1864,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       if (!isPrivate(fresh)) {
         setItems((prev) => prev.map((item) => item.id === fresh.id ? fresh : item));
         replaceSelected((prev) => prev && prev.id === fresh.id ? fresh : prev);
+        // Explicit manual refresh syncs the annotation editor captured expectedRevision once.
+        setConflictRefreshNonce((value) => value + 1);
       }
     } catch (reason) {
       if (accountGen !== storeRef.current.accountGeneration() || epoch !== selectionEpochRef.current) return;
@@ -2397,6 +2662,37 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setNotice('已保存到下载目录');
     },
   };
+  const annotationsReady = annotationCapabilities.confirmed
+    && annotationCapabilities.state === 'ready'
+    && annotationCapabilities.enabled.annotations === true;
+  const manualTenderIds = storeRef.current.snapshot().manual.map((entry) => entry.id);
+  const annotationPanel = selected && !isPrivate(selected) && annotationsReady ? <RadarAnnotations
+    key={selected.id}
+    item={selected as Tender}
+    notes={selectedNotes}
+    allNotes={notes}
+    manualTenderIds={manualTenderIds}
+    draft={annotationDrafts[selected.id]}
+    capabilities={annotationCapabilities}
+    offline={offline}
+    client={apiRef.current.client}
+    store={storeRef.current}
+    onDraftChange={(itemId, draft) => setAnnotationDrafts((current) => {
+      const next = { ...current };
+      if (draft) next[itemId] = draft; else delete next[itemId];
+      return next;
+    })}
+    onNotesChange={setNotes}
+    onTenderPatch={patchTender}
+    onWriteConflict={(reason, context) => {
+      handleWriteFailure(reason, {
+        action: context.action,
+        item: selectedRef.current ?? undefined,
+      });
+    }}
+    onReadForbidden={(code) => applyForbiddenUiState(code)}
+    conflictRefreshNonce={conflictRefreshNonce}
+  /> : undefined;
   const chatDisabledReason = !loading && modeLabel === null
     ? '招标雷达尚未配置，暂不能对话。请先在 设置 → 知识与数据 登录平台。'
     : (!effectiveSessionId ? (privacyBlocked ? '隐私设置未完成，对话已暂停；请重试后再发送。' : '正在准备对话…') : undefined);
@@ -2458,6 +2754,27 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     />
     {settingsError ? <div role="alert"><DecisionCard tone="error" testId="settings-error-card" title="设置读取失败" detail={settingsError} actions={<button type="button" className="btn small ghost" onClick={() => setSettingsError(null)}>关闭</button>} /></div> : null}
     {operationError ? <div role="alert"><DecisionCard tone="error" testId="operation-error-card" title="操作失败" detail={operationError} actions={<button type="button" className="btn small ghost" data-testid="operation-error-close" onClick={() => setOperationError(null)}>关闭</button>} /></div> : null}
+    {migrationImportOutcome ? <div className="radar-content" data-testid="migration-import-result">
+      <DecisionCard
+        title="本机批注导入结果"
+        tone="info"
+        testId="migration-import-result-card"
+        detail={[
+          `已导入 ${migrationImportOutcome.imported} 条；跳过 ${migrationImportOutcome.skipped.length} 条`,
+          ...migrationImportOutcome.groups.map((group) => `${group.copy}：${group.count} 条`),
+          '跳过的批注仍保留在本机，不会自动重试。',
+        ].join('\n')}
+        actions={<>
+          {migrationImportOutcome.skipped.some((entry) => entry.reason !== 'duplicate')
+            ? <button type="button" className="btn small" data-testid="migration-import-retry-skipped" disabled={migrationImportBusy} onClick={() => {
+              const retryIds = migrationImportOutcome.skipped.filter((entry) => entry.reason !== 'duplicate').map((entry) => entry.sourceLocalId);
+              if (retryIds.length) { setMigrationImportOutcome(null); void runMigrationImport({ onlyIds: retryIds }); }
+            }}>重试跳过项</button>
+            : null}
+          <button type="button" className="btn small" data-testid="migration-import-result-close" onClick={() => setMigrationImportOutcome(null)}>关闭</button>
+        </>}
+      />
+    </div> : null}
     {conflict && conflictCopy ? <div className="radar-conflict-slot" data-testid="radar-conflict-slot">
       <DecisionCard
         title={conflictCopy.title}
@@ -2491,6 +2808,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         onClearSearch={() => { setSearchError(null); setFilters({ ...DEFAULT_FILTERS, scope: filters.scope, sort: filters.sort, archiveState: filters.archiveState }); }}
         error={searchActive ? searchError : error}
         onDismissError={() => { if (searchActive) setSearchError(null); else setError(null); }}
+        forbidden={listForbidden}
+        onRecheck={() => void load()}
         offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId}
         imported={importedRows} onOpenImported={openImportedRow}
         removed={removedRows} removedRowIds={removedRowIds} onAcknowledgeRemoved={acknowledgeRemoved}
@@ -2507,7 +2826,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
               onBack={() => { setView('list'); clearSelected(); setDetailRemoved(null); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}
               {...(selected && selectedLocalImported ? { projectName: selectedLocalImported.projectName, onOpenImported: () => openImportedRow(selected) } : {})}
             />
-              : selected ? <RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={null} task={selectedTaskView} generating={selectedId ? submittingIds.has(selectedId) : false} busy={busy} error={detailError} attachmentWarning={attachmentWarning} attachmentCacheRevision={attachmentCacheRevision} onDismissAttachmentWarning={() => setAttachmentWarning(null)} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} onRetryHydrate={() => { if (selectedId) taskSupervisor.retryHydrate(selectedId); }} bidSlot={bidSlot} quota={dailyQuota(usage, usageAccess)} bidImported={bidImported} offline={offline} onDismissError={() => setDetailError(null)} onReadForbidden={(code) => applyForbiddenUiState(code)} /> : null}
+              : selected ? <RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={null} task={selectedTaskView} generating={selectedId ? submittingIds.has(selectedId) : false} busy={busy} error={detailError} attachmentWarning={attachmentWarning} attachmentCacheRevision={attachmentCacheRevision} onDismissAttachmentWarning={() => setAttachmentWarning(null)} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} onRetryHydrate={() => { if (selectedId) taskSupervisor.retryHydrate(selectedId); }} bidSlot={bidSlot} quota={dailyQuota(usage, usageAccess)} bidImported={bidImported} annotationPanel={annotationPanel} offline={offline} onDismissError={() => setDetailError(null)} onReadForbidden={(code) => applyForbiddenUiState(code)} /> : null}
       </>}
     </div>
     {/* 收起态不用 display:none：面板继续参与布局，聊天里的滚动/测量（自动贴底、消息高度）
@@ -2679,5 +2998,50 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     {modal?.kind === 'share' ? <ConfirmModal title="共享给团队" confirmLabel="确认共享" busy={busy} onClose={() => setModal(null)} onConfirm={() => void share(modal.item)}><p>{modal.item.title}</p><p className="form-hint"><Icon name="lock" size={11} />联系人、电话和我的补充不会共享</p></ConfirmModal> : null}
     {modal?.kind === 'export' ? <ConfirmModal title="导出简报" confirmLabel="打开导出文件" busy={false} onClose={() => setModal(null)} onConfirm={() => { if (modal.url) window.open(modal.url, '_blank', 'noopener,noreferrer'); setModal(null); }}><p>团队详评导出已就绪。</p>{modal.partial ? <p className="form-hint" data-testid="export-partial-note">{modal.partial}。这份简报基于部分完成的分析。</p> : null}</ConfirmModal> : null}
     {newsItem ? <ConfirmModal title={newsItem.title} confirmLabel="打开原文" busy={false} onClose={() => setNewsItem(null)} onConfirm={() => { const url = safeExternalUrl(newsItem.url); if (url) window.open(url, '_blank', 'noopener,noreferrer'); else setOperationError('新闻链接无效'); setNewsItem(null); }}><p>{newsItem.summary}</p><p className="form-hint">{newsItem.source} · {formatWhen(newsItem.publishedAt)}</p></ConfirmModal> : null}
+    {migrationImportPrompt ? <FeedbackConfirmModal
+      title="导入本机批注到团队"
+      confirmLabel="导入到团队"
+      cancelLabel="仅保留本机"
+      busy={migrationImportBusy}
+      onClose={() => setMigrationImportPrompt(false)}
+      onConfirm={() => void runMigrationImport({ retry: migrationImportAttemptRef.current ?? undefined })}
+      testId="migration-import-modal"
+    >
+      <p>{`本机有 ${prepareAnnotationImport(notes, new Set(storeRef.current.snapshot().manual.map((entry) => entry.id))).noteCount} 条可导入批注，分布在 ${prepareAnnotationImport(notes, new Set(storeRef.current.snapshot().manual.map((entry) => entry.id))).tenderIds.length} 条商机上。导入后归属当前账号，所有团队成员可见；已导入的不会重复创建。锚点与基于版本只保留在本机。`}</p>
+      <p className="form-hint">取消/仅保留本机不会发起导入请求。</p>
+      {migrationImportError ? <DecisionCard
+        title="导入失败"
+        detail={migrationImportError}
+        tone="error"
+        testId="migration-import-error"
+        actions={<>
+          <button type="button" className="btn small" data-testid="migration-import-error-retry" disabled={migrationImportBusy} onClick={() => void runMigrationImport({ retry: migrationImportAttemptRef.current ?? undefined })}>重试</button>
+          <button type="button" className="btn small" data-testid="migration-import-error-close" onClick={() => setMigrationImportError(null)}>关闭</button>
+        </>}
+      /> : null}
+    </FeedbackConfirmModal> : null}
+    {migrationPrompt ? <FeedbackConfirmModal
+      title="把本机数据复制到当前账号"
+      confirmLabel="归属到当前账号"
+      cancelLabel="仅本机保留"
+      busy={migrationBusy}
+      onClose={() => setMigrationPrompt(null)}
+      onCancel={() => void chooseMigrationLocalOnly()}
+      onConfirm={() => void completeMigrationCopy()}
+      testId="migration-modal"
+    >
+      <p>{`这台电脑上有 ${migrationPrompt.notes} 条本机批注、${migrationPrompt.manual} 条手动商机。要把它们复制到当前账号吗？原数据仍保留在本机，复制失败不会删除原数据。`}</p>
+      <p className="form-hint">「归属到当前账号」只复制本机数据；之后可再选择是否把本机批注导入到团队，不会自动发送导入请求。</p>
+      {migrationError ? <DecisionCard
+        title="复制失败，本机数据未变"
+        detail={migrationError}
+        tone="error"
+        testId="migration-error"
+        actions={<>
+          <button type="button" className="btn small" data-testid="migration-error-retry" disabled={migrationBusy} onClick={() => void completeMigrationCopy()}>重试</button>
+          <button type="button" className="btn small" data-testid="migration-error-close" onClick={() => setMigrationError(null)}>关闭</button>
+        </>}
+      /> : null}
+    </FeedbackConfirmModal> : null}
   </main>;
 }

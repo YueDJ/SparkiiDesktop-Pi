@@ -381,6 +381,64 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
       const result = await personal.read(principal);
       return result.ok ? { ok: true, data: result.data } : { ok: false, error: errorOf(result) };
     }
+    if (action === 'personal.migration.status') {
+      const result = await personal.migrationStatus(principal);
+      return result.ok ? { ok: true, data: result.data } : { ok: false, error: errorOf(result) };
+    }
+    if (action === 'personal.migration.copy') {
+      const result = await personal.migrationCopy(principal);
+      return result.ok ? { ok: true, data: result.data } : { ok: false, error: errorOf(result) };
+    }
+    if (action === 'personal.migration.local_only') {
+      const result = await personal.migrationLocalOnly(principal);
+      return result.ok ? { ok: true, data: { saved: true } } : { ok: false, error: errorOf(result) };
+    }
+    if (action === 'radar.annotation.cache.get' || action === 'radar.annotation.cache.replace') {
+      if (!rt.radarLifecycle) return fail('UNAVAILABLE', 'radar lifecycle cache is unavailable');
+      const tenderId = args.tenderId;
+      if (!safeLocalId(tenderId)) return fail('INVALID_ARGS', 'invalid tender id');
+      const accountKey = resolution.accountKey;
+      if (action === 'radar.annotation.cache.get') {
+        const rows = rt.radarLifecycle.listAnnotations(accountKey, tenderId);
+        const state = rt.radarLifecycle.getAnnotationState(accountKey, tenderId);
+        return {
+          ok: true,
+          data: {
+            items: rows.map((row) => ({
+              id: row.id, tenderId: row.tenderId, authorId: row.authorId, authorName: row.authorName,
+              body: row.body, visibility: 'team' as const, createdAt: row.createdAt, updatedAt: row.updatedAt,
+              editedAt: row.editedAt, source: row.source, canEdit: row.canEdit === 1,
+            })),
+            state: state
+              ? { tenderRevision: state.tenderRevision, complete: state.complete, fetchedAt: state.fetchedAt }
+              : { tenderRevision: null, complete: false, fetchedAt: null },
+          },
+        };
+      }
+      const items = args.items;
+      const complete = args.complete === true;
+      const tenderRevision = args.tenderRevision;
+      if (!Array.isArray(items) || items.length > 1000
+        || (complete && (!Number.isSafeInteger(tenderRevision) || (tenderRevision as number) < 0))) {
+        return fail('INVALID_ARGS', 'invalid annotation cache payload');
+      }
+      const state = rt.radarLifecycle.replaceTenderAnnotations(accountKey, tenderId, items, {
+        complete,
+        tenderRevision: complete ? tenderRevision as number : null,
+      });
+      const rows = rt.radarLifecycle.listAnnotations(accountKey, tenderId);
+      return {
+        ok: true,
+        data: {
+          items: rows.map((row) => ({
+            id: row.id, tenderId: row.tenderId, authorId: row.authorId, authorName: row.authorName,
+            body: row.body, visibility: 'team' as const, createdAt: row.createdAt, updatedAt: row.updatedAt,
+            editedAt: row.editedAt, source: row.source, canEdit: row.canEdit === 1,
+          })),
+          state: { tenderRevision: state.tenderRevision, complete: state.complete, fetchedAt: state.fetchedAt },
+        },
+      };
+    }
     if (action === 'personal.privacy.recover') {
       const result = await personal.recoverPrivacy(principal);
       return result.ok ? { ok: true, data: { recovered: result.recovered } } : { ok: false, error: errorOf(result) };

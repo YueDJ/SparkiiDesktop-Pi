@@ -373,7 +373,7 @@ describe('P1-2 ②/③/⑧ detail archive matrix, annotations count, timeline de
     expect(document.body.textContent).not.toMatch(/团队批注（/);
     expect(document.body.textContent).not.toContain('批注 0');
 
-    fireEvent.click(screen.getByRole('tab', { name: '我的补充' }));
+    fireEvent.click(screen.getByRole('tab', { name: /我的补充/ }));
     expect(await screen.findByText('团队批注（1 条）')).toBeTruthy();
     expect(loadAnnotations).toHaveBeenCalledTimes(1);
 
@@ -390,7 +390,7 @@ describe('P1-2 ②/③/⑧ detail archive matrix, annotations count, timeline de
       item={item} items={[item]} notes={[]} analysis={null} progress={null} busy={false} error={null}
       onError={vi.fn()} onSelect={vi.fn()} actions={detailActions({ loadAnnotations: truncated })} localContactAvailable={false}
     />);
-    fireEvent.click(screen.getByRole('tab', { name: '我的补充' }));
+    fireEvent.click(screen.getByRole('tab', { name: /我的补充/ }));
     expect(await screen.findByText('团队批注（已加载 10 条）')).toBeTruthy();
     expect(truncated).toHaveBeenCalledTimes(10);
     // Truncated never claims a full total.
@@ -877,7 +877,7 @@ describe('P1-2 ④⑤⑥⑦⑨ surface: removed panel, sync failure cache, searc
     // Legacy/annotations=false never injects the team-annotations reader.
     fireEvent.click(screen.getByText('旧服务端商机'));
     await screen.findByRole('heading', { name: '旧服务端商机' });
-    fireEvent.click(screen.getByRole('tab', { name: '我的补充' }));
+    fireEvent.click(screen.getByRole('tab', { name: /我的补充/ }));
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(fixture.requests.some((request) => request.path.endsWith('/annotations'))).toBe(false);
   }, 20_000);
@@ -1013,7 +1013,7 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
       expect(query).not.toHaveProperty('deadlineTo');
       fireEvent.click(await screen.findByText('能力未确认商机'));
       await screen.findByRole('heading', { name: '能力未确认商机' });
-      fireEvent.click(screen.getByRole('tab', { name: '我的补充' }));
+      fireEvent.click(screen.getByRole('tab', { name: /我的补充/ }));
       await new Promise((resolve) => setTimeout(resolve, 40));
       expect(fixture.requests.some((request) => request.path.endsWith('/annotations'))).toBe(false);
       expect(localActionMock.mock.calls.some((call) => call[1] === 'radar.lifecycle.sync')).toBe(false);
@@ -1047,7 +1047,7 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
     expect(query).not.toHaveProperty('archiveState');
     fireEvent.click(await screen.findByText('按位能力商机'));
     await screen.findByRole('heading', { name: '按位能力商机' });
-    fireEvent.click(screen.getByRole('tab', { name: '我的补充' }));
+    fireEvent.click(screen.getByRole('tab', { name: /我的补充/ }));
     expect(await screen.findByTestId('team-annotations-heading')).toBeTruthy();
     await waitFor(() => expect(fixture.requests.some((request) => request.path.endsWith('/annotations'))).toBe(true));
   }, 25_000);
@@ -1068,7 +1068,7 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
     expect(await screen.findByText('禁批注商机')).toBeTruthy();
     fireEvent.click(screen.getByText('禁批注商机'));
     await screen.findByRole('heading', { name: '禁批注商机' });
-    fireEvent.click(screen.getByRole('tab', { name: '我的补充' }));
+    fireEvent.click(screen.getByRole('tab', { name: /我的补充/ }));
     await new Promise((resolve) => setTimeout(resolve, 40));
     expect(fixture.requests.some((request) => request.path.endsWith('/annotations'))).toBe(false);
     expect(screen.queryByTestId('team-annotations')).toBeNull();
@@ -1204,9 +1204,11 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
     fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '分页' } });
     await waitFor(() => expect(screen.getByRole('button', { name: '加载更多' })).toBeTruthy(), { timeout: 3000 });
     fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
-    const card = await screen.findByTestId('radar-error-card');
+    const card = await screen.findByTestId('radar-forbidden-card');
     expect(card.textContent).toContain('当前账号无权查看团队商机');
+    expect(card.textContent).toContain('你的本机商机仍可使用');
     expect(card.textContent).not.toContain('重试');
+    expect(screen.queryByTestId('radar-error-card')).toBeNull();
     await waitFor(() => expect(localActionMock).toHaveBeenCalledWith('tender-radar', 'radar.lifecycle.forbidden', expect.objectContaining({ code: 'FORBIDDEN' })));
     await new Promise((resolve) => setTimeout(resolve, 60));
     const pageRequests = fixture.requests.filter((request) => request.path === '/v1/tenders' && request.query?.q === '分页');
@@ -1230,7 +1232,7 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
     const { localActionMock } = await mountSurface(fixture.transport);
     fireEvent.click(await screen.findByText('批注403商机'));
     await screen.findByRole('heading', { name: '批注403商机' });
-    fireEvent.click(screen.getByRole('tab', { name: '我的补充' }));
+    fireEvent.click(screen.getByRole('tab', { name: /我的补充/ }));
     const panel = await screen.findByTestId('detail-forbidden-panel');
     expect(panel.textContent).toContain('无权查看这条商机');
     await waitFor(() => expect(localActionMock).toHaveBeenCalledWith('tender-radar', 'radar.lifecycle.forbidden', expect.objectContaining({ code: 'FORBIDDEN' })));
@@ -1344,10 +1346,12 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
     failSync = true;
     fireEvent.click(screen.getByRole('button', { name: '刷新' }));
     const card = await screen.findByTestId('radar-error-card');
-    expect(card.textContent).toContain('无法连接招标雷达');
+    expect(card.textContent).toContain('同步失败');
+    expect(card.textContent).toContain('平台服务出错');
+    expect(card.textContent).toContain('SERVICE_UNAVAILABLE');
     expect(card.textContent).toContain('平台服务暂时不可用');
+    expect(card.textContent).not.toContain('无法连接招标雷达');
     expect(card.textContent).not.toContain('offline_stale');
-    expect(card.textContent).not.toContain('SERVICE_UNAVAILABLE');
     expect(screen.getByText('同步缓存团队商机')).toBeTruthy();
     expect(screen.getByTestId('radar-offline-slot').textContent).toContain('当前离线，显示最近可用的团队数据');
     expect(within(card).getByRole('button', { name: '关闭' })).toBeTruthy();
@@ -1369,11 +1373,15 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
         'radar.lifecycle.snapshot': () => ({ accountState: 'confirmed', rows: [{ payload: cached }], syncState: null }),
       },
     });
-    const card = await screen.findByTestId('radar-error-card');
+    const card = await screen.findByTestId('radar-forbidden-card');
     expect(card.textContent).toContain('当前账号无权查看团队商机');
+    expect(card.textContent).toContain('你的本机商机仍可使用；如需访问团队商机，请联系管理员或切换有权限的账号。');
     expect(card.textContent).not.toContain('无法连接招标雷达');
+    expect(within(card).getByRole('button', { name: '重新检查' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
+    expect(screen.queryByTestId('radar-error-card')).toBeNull();
     expect(screen.queryByText('权限收回缓存商机')).toBeNull();
-    expect(screen.getByText('本机手动商机')).toBeTruthy();
+    expect(await screen.findByText('本机手动商机')).toBeTruthy();
     await waitFor(() => expect(localActionMock).toHaveBeenCalledWith('tender-radar', 'radar.lifecycle.forbidden', expect.objectContaining({ code: 'ACCESS_DISABLED' })));
     expect(fixture.requests.some((request) => request.path === '/v1/tenders')).toBe(false);
   }, 20_000);
@@ -1408,7 +1416,10 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
     });
     expect(await screen.findByText('回退检查缓存商机')).toBeTruthy();
     const card = await screen.findByTestId('radar-error-card');
+    expect(card.textContent).toContain('同步失败');
+    expect(card.textContent).toContain('平台服务出错');
     expect(card.textContent).toContain('平台服务暂时不可用');
+    expect(card.textContent).not.toContain('无法连接招标雷达');
     expect(card.textContent).not.toContain('offline_stale');
     expect(fixture2.requests.some((request) => request.path === '/v1/tenders')).toBe(false);
     // Avoid unused variable if future refactors remove one branch.
@@ -1451,8 +1462,9 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
     expect(localActionMock.mock.calls.filter((call) => call[1] === 'radar.lifecycle.forbidden')).toHaveLength(1);
   }, 25_000);
 
-  it('B6 coordinator forbidden events (permission-revoked / sync-status forbidden) clear team UI and keep local manual rows without extra local cleanup', async () => {
+  it('B6 coordinator forbidden events (read-forbidden / permission-revoked / sync-status forbidden) show list forbidden state with copy, 重新检查 button, manual rows usable, no retry', async () => {
     for (const event of [
+      { reason: 'read-forbidden', code: 'FORBIDDEN' },
       { reason: 'permission-revoked', errorCode: 'ACCESS_DISABLED' },
       { reason: 'sync-status', status: 'forbidden', errorCode: 'ACCESS_DISABLED', sync: { status: 'forbidden', errorCode: 'ACCESS_DISABLED' } },
     ]) {
@@ -1466,8 +1478,44 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
       expect(screen.getByText('本机手动商机')).toBeTruthy();
       act(() => { sparkii.emit('radar-cache-changed', event); });
       await waitFor(() => expect(screen.queryByText('事件清场团队商机')).toBeNull());
-      expect(screen.getByText('本机手动商机')).toBeTruthy();
+      const card = screen.getByTestId('radar-forbidden-card');
+      expect(card.textContent).toContain('当前账号无权查看团队商机');
+      expect(card.textContent).toContain('你的本机商机仍可使用；如需访问团队商机，请联系管理员或切换有权限的账号。');
+      expect(within(card).getByRole('button', { name: '重新检查' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
+      expect(screen.queryByTestId('radar-error-card')).toBeNull();
+      expect(await screen.findByText('本机手动商机')).toBeTruthy();
+      // Manual row stays usable: it opens local detail with zero network requests.
+      fireEvent.click(screen.getByTestId('tender-row-M-1'));
+      await screen.findByRole('heading', { name: '本机手动商机' });
+      fireEvent.click(screen.getByRole('button', { name: '返回列表' }));
+      const listGetsBefore = fixture.requests.filter((request) => request.method === 'GET' && request.path === '/v1/tenders').length;
+      fireEvent.click(screen.getByTestId('radar-forbidden-recheck'));
+      await waitFor(() => expect(fixture.requests.filter((request) => request.method === 'GET' && request.path === '/v1/tenders')).toHaveLength(listGetsBefore + 1));
+      expect(await screen.findByText('本机手动商机')).toBeTruthy();
       expect(localActionMock.mock.calls.some((call) => call[1] === 'radar.lifecycle.forbidden')).toBe(false);
     }
+  }, 35_000);
+
+  it('BLOCK1 load 403 (non-event legacy list GET) shows same list forbidden copy + 重新检查 + manual row; recheck triggers one request', async () => {
+    const fixture = fixtureTransport({
+      listResponse: (request) => request.path === '/v1/tenders' ? jsonResponse({ error: { code: 'FORBIDDEN', message: 'forbidden' } }, 403) : undefined,
+    });
+    const { localActionMock } = await mountSurface(fixture.transport, {
+      setup: async (store) => { await store.addManual(privateItem() as never, {}); },
+    });
+    const card = await screen.findByTestId('radar-forbidden-card');
+    expect(card.textContent).toContain('当前账号无权查看团队商机');
+    expect(card.textContent).toContain('你的本机商机仍可使用；如需访问团队商机，请联系管理员或切换有权限的账号。');
+    expect(within(card).getByRole('button', { name: '重新检查' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
+    expect(screen.queryByTestId('radar-error-card')).toBeNull();
+    expect(await screen.findByText('本机手动商机')).toBeTruthy();
+    await waitFor(() => expect(localActionMock).toHaveBeenCalledWith('tender-radar', 'radar.lifecycle.forbidden', expect.objectContaining({ code: 'FORBIDDEN' })));
+    const getsBefore = fixture.requests.filter((request) => request.method === 'GET' && request.path === '/v1/tenders').length;
+    fireEvent.click(within(card).getByRole('button', { name: '重新检查' }));
+    await waitFor(() => expect(fixture.requests.filter((request) => request.method === 'GET' && request.path === '/v1/tenders')).toHaveLength(getsBefore + 1));
+    expect(await screen.findByTestId('radar-forbidden-card')).toBeTruthy();
+    expect(screen.getByText('本机手动商机')).toBeTruthy();
   }, 25_000);
 });
