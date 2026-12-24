@@ -751,7 +751,7 @@ Expected: PASS；P0 验收测试的 ask/approval 断言不受影响（其 audit 
 - [ ] **Step 5: 提交**
 
 ```bash
-git add apps/desktop/electron/main/security/runtime-action-router.ts apps/desktop/test/runtime-action-router.test.ts
+git add apps/desktop/electron/main/security/runtime-action-router.ts apps/desktop/test/runtime-action-router.test.ts apps/desktop/test/ipc.test.ts
 git commit -m "feat(audit): layer router action events with zero-row CRUD and no executed rows"
 ```
 
@@ -1450,8 +1450,10 @@ git commit -m "refactor(audit): stop mirroring tool.local to logs and hash ontol
 - [ ] **Step 1: 写失败测试**
 
 ```ts
-// 追加到 apps/desktop/test/ipc.test.ts 的 queryAudit 测试区：fakeAuditStore.query 改为 filtered(q)，并新增：
-  // 在 fakeAuditStore 中：query: vi.fn(async (q: Record<string, unknown> = {}) => filtered(q)),
+// 追加到 apps/desktop/test/ipc.test.ts 的 queryAudit 测试区：
+// 在 fakeAuditStore 返回对象中把 `query: vi.fn(async () => rows),` 完整替换为：
+  query: vi.fn(async (q: Record<string, unknown> = {}) => filtered(q)),
+// 并新增用例：
   it('applies agent/eventType/result filters to non-paged export queries without derived fields', async () => {
     const { queryAudit } = await runtimeWithAudit();
     const filtered = await queryAudit(null, {
@@ -1582,6 +1584,7 @@ export function createAuditExporter(
       hasMore: page.hasMore,
       total,
       facets: auditFacetsFromCounts(counts, agentsBySession),
+      attributionAvailable: agentsBySession.size > 0,
     };
   });
 ```
@@ -1885,7 +1888,7 @@ git commit -m "test(audit): lock P1 negative acceptance assertions end to end"
 - Produces（后续任务严格使用这些名字/类型）：
   - 常量：`SESSION_CONTENT_TTL_DAYS = 30`、`SESSION_TOOL_RESULT_MAX_BYTES = 256 * 1024`、`SESSION_BASH_COMMAND_MAX_BYTES = 64 * 1024`、`WRITE_REFERENCE_NOTE = '正文已引用化，需要时请重新 read 该文件'`、`SERIALIZE_ERROR_NOTE = '内容序列化失败，已省略原始正文'`、`BASH_TTL_COMMAND_PLACEHOLDER = '<命令正文已过 TTL，已省略>'`、`BASH_TTL_COMMAND_NOTE = '命令正文已过 TTL，需要时重新执行'`、`READ_TTL_NOTE = '内容已过 TTL，需要时重新读取'`、`BASH_TTL_OUTPUT_NOTE = '输出已过 TTL，需要时重新执行'`。
   - `export interface SessionContentPolicyError { code: 'serialize-error'; message: string }`
-  - `export interface SessionContentPolicyResult { value: unknown; changed: boolean; remove?: true; error?: SessionContentPolicyError }`
+  - `export interface SessionContentPolicyResult { value: unknown; changed: boolean; remove?: true; error?: SessionContentPolicyError; errors?: SessionContentPolicyError[] }`（`errors` 收集同一 entry 内全部错误；`error` 保留为最后一个错误以兼容）
   - `export function redactSessionEntryForPersistence(entry: unknown, now?: number): SessionContentPolicyResult`
   - `export function normalizeHistoryMessagesForProvider(messages: unknown[]): unknown[]`
   - `export const TRUNCATION_MARKER_RE = /\[truncated: totalBytes=(\d+), sha256=([0-9a-f]{64})\]$/`（供 UI/测试复用解析）。
@@ -2019,6 +2022,7 @@ describe('write/edit reference redaction', () => {
     }), NOW);
     expect(writeBad.changed).toBe(true);
     expect(writeBad.error).toMatchObject({ code: 'serialize-error' });
+    expect(writeBad.errors).toHaveLength(1);
     expect(JSON.stringify(writeBad.value)).not.toContain('RAW_WRITE_OBJECT');
     expect(argsOf(writeBad.value)).toMatchObject({ path: 'C:/ws/a.txt', redacted: 'serialize-error', note: '内容序列化失败，已省略原始正文' });
     expect(redactSessionEntryForPersistence(writeBad.value, NOW).changed).toBe(false);
@@ -2500,14 +2504,14 @@ export function redactSessionEntryForPersistence(entry: unknown, now = Date.now(
   const expired = isExpired(entry, now);
   if (message.role === 'assistant' && Array.isArray(message.content)) {
     let changed = false;
-    let error: SessionContentPolicyError | undefined;
+    const errors: SessionContentPolicyError[] = [];
     const content = message.content.map((block) => {
       if (!isRecord(block) || block.type !== 'toolCall') return block;
       const toolName = String(block.name ?? '').trim();
       if (!isRecord(block.arguments)) {
         if (toolName === 'write' || toolName === 'edit') {
           changed = true;
-          error = { code: 'serialize-error', message: `${toolName} arguments 不是对象` };
+          errors.push({ code: 'serialize-error', message: `${toolName} arguments 不是对象` });
           return { ...block, arguments: { redacted: 'serialize-error', note: SERIALIZE_ERROR_NOTE } };
         }
         return block;
@@ -2518,16 +2522,25 @@ export function redactSessionEntryForPersistence(entry: unknown, now = Date.now(
       else if (toolName === 'bash') result = scrubBashArgs(block.arguments, expired);
       if (!result || !result.changed) return block;
       changed = true;
-      if (result.error) error = result.error;
+      if (result.error) errors.push(result.error);
       return { ...block, arguments: result.args };
     });
     if (!changed) return { value: entry, changed: false };
-    return { value: { ...entry, message: { ...message, content } }, changed: true, ...(error ? { error } : {}) };
+    return {
+      value: { ...entry, message: { ...message, content } },
+      changed: true,
+      ...(errors.length ? { error: errors[errors.length - 1], errors } : {}),
+    };
   }
   if (message.role === 'toolResult') {
     const scrubbed = scrubToolResultMessage(message, expired);
     if (!scrubbed.changed) return { value: entry, changed: false };
-    return { value: { ...entry, message: scrubbed.message }, changed: true, ...(scrubbed.error ? { error: scrubbed.error } : {}) };
+    const errors = scrubbed.error ? [scrubbed.error] : [];
+    return {
+      value: { ...entry, message: scrubbed.message },
+      changed: true,
+      ...(errors.length ? { error: errors[0], errors } : {}),
+    };
   }
   return { value: entry, changed: false };
 }
@@ -2645,7 +2658,8 @@ import { createHash } from 'node:crypto';
     expect(raw).not.toContain('WRITE_SECRET_BODY');
     expect(raw).not.toContain('OLD_SECRET_TEXT');
     expect(raw).not.toContain('NEW_SECRET_TEXT');
-    expect(raw).not.toContain('READ_BODY_READ_BODY_');
+    expect(raw).not.toContain(hugeRead);
+    expect(Buffer.byteLength(raw, 'utf8')).toBeLessThan(Buffer.byteLength(hugeRead, 'utf8'));
     expect(raw).toContain('[truncated: totalBytes=');
     const entries = raw.trim().split('\n').map((line) => JSON.parse(line));
     const writeCall = entries.find((e) => e.message?.content?.[0]?.toolCallId === undefined && e.message?.content?.[0]?.name === 'write')
@@ -2864,7 +2878,7 @@ export function scrubKnowledgeSessionText(
     try { entry = JSON.parse(line); } catch { next.push(line); continue; }
     const knowledgeChanged = scrubKnowledgeEntry(entry);
     const policy = redactSessionEntryForPersistence(entry, now);
-    if (policy.error) onPolicyError?.(policy.error);
+    for (const error of policy.errors ?? (policy.error ? [policy.error] : [])) onPolicyError?.(error);
     if (policy.remove) { changed = true; continue; }
     if (knowledgeChanged || policy.changed) {
       changed = true;
@@ -2885,7 +2899,12 @@ function applyPersistencePolicies(entry: unknown, now: number): SessionContentPo
   const knowledge = redactKnowledgeEntryForSerialization(entry);
   const policy = redactSessionEntryForPersistence(knowledge.value, now);
   if (policy.changed) return policy;
-  return { value: knowledge.value, changed: knowledge.changed, ...(policy.error ? { error: policy.error } : {}) };
+  return {
+    value: knowledge.value,
+    changed: knowledge.changed,
+    ...(policy.error ? { error: policy.error } : {}),
+    ...(policy.errors ? { errors: policy.errors } : {}),
+  };
 }
 
 function serializeEntryForDisk(
@@ -2894,7 +2913,7 @@ function serializeEntryForDisk(
   onError?: (error: SessionContentPolicyError) => void,
 ): string | null {
   const result = applyPersistencePolicies(entry, now);
-  if (result.error) onError?.(result.error);
+  for (const error of result.errors ?? (result.error ? [result.error] : [])) onError?.(error);
   if (result.remove) return null;
   try {
     return `${JSON.stringify(result.value)}\n`;
@@ -2955,7 +2974,7 @@ export function wrapSessionManagerPersistence<T extends { appendMessage(message:
       const out: unknown[] = [];
       for (const entry of originalGetBranch.call(manager, fromId)) {
         const result = applyPersistencePolicies(entry, now);
-        if (result.error) options.onError?.(result.error);
+        for (const error of result.errors ?? (result.error ? [result.error] : [])) options.onError?.(error);
         if (result.remove) continue;
         out.push(result.value);
       }
@@ -3012,8 +3031,17 @@ export function contentPolicyErrorEnvelope(
    context: PiRuntimeRequestContext,
  ) => Promise<void> | void;
 
-// 在 PiRuntimeClientImpl 构造函数新增参数
+// PiRuntimeClientImpl 构造函数完整签名（新回调必须插在 onToolAudit 与两个 optional timeout 之间）：
+  constructor(
+    private handle: PiRuntimeHostHandle,
+    private onProposal: ProposalHandler,
+    private onConnectorRead: ConnectorReadHandler,
+    private onAction: ActionHandler,
+    private onToolAudit: ToolAuditHandler,
     private onContentPolicyError: ContentPolicyErrorHandler,
+    private sendTimeoutMs = 300_000,
+    private readinessTimeoutMs = 60_000,
+  ) {
 
 // consume() 中紧跟 toolAudit 分支新增：
     if ("contentPolicyError" in envelope) {
@@ -4298,7 +4326,7 @@ describe('P2 acceptance', () => {
 
     // 工具卡渲染不空白、不坏 JSON
     render(<ToolCard toolName="write" input={writeArgs} />);
-    expect(screen.getByTestId('tool-card').textContent).toContain('正文已引用化');
+    expect(screen.getByTestId('tool-card').textContent).toContain('已引用化');
     render(<ToolCard toolName="bash" input={bashArgs} />);
     expect(screen.getAllByTestId('tool-card').at(-1)!.textContent).toContain('TTL');
     render(<ToolCard toolName="read" input={{ path: 'big.txt' }} result={readEntry.message} />);
@@ -4386,6 +4414,6 @@ git commit -m "test(session): lock P2 content policy and replay acceptance asser
 
 - [ ] **Spec coverage**：P1-A1/A1b/A2/A3/A4/A5/A6/A7/A8 与 P2-A1..A7 均映射到上表任务与测试文件；§4.1 事件矩阵、§4.2 内容策略/TTL/回放/compaction、§4.3 迁移/归档/旧配置兼容、§6 失败模式（含序列化 `serialize-error` 标记 + onError/error-store + 不落原始 content/edits）、§8 已知风险（旧归档不重写、归档无上限、旧 ontology query 在主库迁移）均在 Task 1/2/9/10/12/13 与测试中覆盖。
 - [ ] **Placeholder scan**：全文无 `TBD`/`TODO`/`implement later`/`fill in details`/无代码步骤；每条实施步骤含真实代码/命令/期望。
-- [ ] **Type consistency**：`AuditEvent.risk/scope`、`ensureAuditV2Columns`、`ConnectorAuditMode`/`isBusinessAuditedProposal`、`SessionContentPolicyError`/`SessionContentPolicyResult`/`redactSessionEntryForPersistence`/`normalizeHistoryMessagesForProvider`、`ToolAnnotations`/`withToolAnnotations`、`unaccountedToolAuditEvent`/`handleToolExecutionEnd`、`scrubSessionFileBestEffort`/`onPolicyError`、`contentPolicyErrorEnvelope`/`onContentPolicyError` 在跨任务引用中名称与签名一致。
+- [ ] **Type consistency**：`AuditEvent.risk/scope`、`ensureAuditV2Columns`、`ConnectorAuditMode`/`isBusinessAuditedProposal`、`SessionContentPolicyError`/`SessionContentPolicyResult`（含 `errors` 数组）/`redactSessionEntryForPersistence`/`normalizeHistoryMessagesForProvider`、`ToolAnnotations`/`withToolAnnotations`、`unaccountedToolAuditEvent`/`handleToolExecutionEnd`、`scrubSessionFileBestEffort`/`onPolicyError`、`contentPolicyErrorEnvelope`/`onContentPolicyError` 在跨任务引用中名称与签名一致。
 - [ ] **PR**：仅新增本计划文件；docs-only PR 标题 `docs: P1+P2 implementation plan for approval & audit redesign`，base `main`，不 merge/rebase。
 
