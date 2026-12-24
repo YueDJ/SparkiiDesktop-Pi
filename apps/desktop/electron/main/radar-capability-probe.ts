@@ -125,9 +125,20 @@ export class RadarCapabilityProbe {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return this.keepLast(input.accountKey, 'invalid');
     }
-    // Old server 200 without `capabilities` => legacy; object present => per-bit gating.
+    // Missing `capabilities` on an old-server 200 => legacy. A present but malformed
+    // capabilities value is not legacy; keep the last confirmed snapshot (invalid).
+    const rawBody = body as Record<string, unknown>;
+    const hasCapabilitiesField = Object.prototype.hasOwnProperty.call(rawBody, 'capabilities');
+    const rawCapabilities = rawBody.capabilities;
+    if (hasCapabilitiesField && rawCapabilities !== null
+      && (typeof rawCapabilities !== 'object' || Array.isArray(rawCapabilities))) {
+      return this.keepLast(input.accountKey, 'invalid');
+    }
+    if (hasCapabilitiesField && rawCapabilities === null) {
+      return this.keepLast(input.accountKey, 'invalid');
+    }
     const report = resolveCapabilities(body);
-    const snapshot: RadarCapabilitySnapshot = report.legacy
+    const snapshot: RadarCapabilitySnapshot = !hasCapabilitiesField
       ? {
           state: 'legacy',
           legacy: true,
@@ -181,6 +192,15 @@ export class RadarCapabilityProbe {
   toolWriteRequiresIfMatch(accountKey: string | undefined): boolean {
     return this.lifecycleEnabled(accountKey);
   }
+}
+
+export async function probeRadarCapabilitiesForAccount(
+  probe: RadarCapabilityProbe | undefined,
+  accountKey: string | undefined,
+  connection: { baseUrl: string; credential: string } | null | undefined,
+): Promise<RadarCapabilitySnapshot | undefined> {
+  if (!probe || !accountKey || !connection) return undefined;
+  return probe.probe({ accountKey, baseUrl: connection.baseUrl, token: connection.credential });
 }
 
 export { ALL_FALSE as EMPTY_RADAR_CAPABILITIES };

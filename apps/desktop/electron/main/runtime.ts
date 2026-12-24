@@ -30,7 +30,7 @@ import { readWindowsReparseAttributes } from "./memory/truth-path.js";
 import { Keyring } from "./keyring.js";
 import { PlatformSession } from "./platform-session.js";
 import { RadarLifecycleService } from "./radar-lifecycle-service.js";
-import { RadarCapabilityProbe } from "./radar-capability-probe.js";
+import { RadarCapabilityProbe, probeRadarCapabilitiesForAccount } from "./radar-capability-probe.js";
 import { TenderRadarAttachmentCache } from "./tender-radar-attachment-cache.js";
 import { TenderRadarViewSnapshots } from "./tender-radar-view-snapshot.js";
 import { handleRadarAccountChange } from "./tender-radar-account-change.js";
@@ -395,6 +395,15 @@ export async function assemble(opts: {
         snapshots: current.radarSnapshots,
         principal: current.agentDataSessions?.currentDesktop(current.subject.userId),
       }, change);
+    },
+    onAccountConfirmed: async (accountKey) => {
+      const current = runtimeRef.current;
+      if (!current) return;
+      await probeRadarCapabilitiesForAccount(
+        current.radarCapabilities,
+        accountKey,
+        current.platform.knowledgeConnection(),
+      );
     },
   });
   platformRef.current = platform;

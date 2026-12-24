@@ -6,7 +6,7 @@ import type { AuditStore } from '@sparkii/approval';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentDataService, AgentDataSessionRegistry } from '../electron/main/agent-data-service.js';
 import { ExternalServiceHub } from '../electron/main/external-service.js';
-import { registerTenderRadarExternalService } from '../electron/main/external-service-registration.js';
+import { registerTenderRadarExternalService, tenderRadarRemoteExecutor } from '../electron/main/external-service-registration.js';
 import { RadarCapabilityProbe } from '../electron/main/radar-capability-probe.js';
 import {
   RADAR_LIFECYCLE_SCHEMA_VERSION, radarLifecycleSchemaVersion,
@@ -67,11 +67,37 @@ describe('P1-1a radar-lifecycle.db schema v1 and RadarLifecycleService scaffold'
     for (const index of ['idx_radar_tender_rev', 'idx_radar_tender_archive', 'idx_radar_tender_updated', 'idx_radar_removed_time', 'idx_radar_ann_tender', 'idx_radar_att_lru', 'idx_radar_att_tender']) {
       expect(indexes).toContain(index);
     }
-    const tenderCols = (service.database.prepare('PRAGMA table_info(radar_tender)').all() as Array<{ name: string }>).map((row) => row.name);
-    expect(tenderCols).toEqual(expect.arrayContaining(['detail_revision', 'generation', 'payload_json', 'fetched_at', 'hidden', 'hidden_reason']));
-    const syncCols = (service.database.prepare('PRAGMA table_info(radar_sync_state)').all() as Array<{ name: string }>).map((row) => row.name);
-    expect(syncCols).toEqual(expect.arrayContaining(['generation', 'rebuilding', 'sync_token', 'stage_cursor', 'last_error_code']));
+    const columnsOf = (table: string) => (service.database.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((row) => row.name).sort();
+    expect(columnsOf('radar_sync_state')).toEqual([
+      'account_key', 'archive_state', 'generation', 'include_reject', 'last_error_at', 'last_error_code',
+      'last_full_sync_at', 'last_synced_at', 'rebuilding', 'stage_cursor', 'sync_token',
+    ]);
+    expect(columnsOf('radar_tender')).toEqual([
+      'account_key', 'archive_reason', 'archive_state', 'archived_at', 'attachments_version', 'buyer',
+      'content_version', 'deadline', 'detail_revision', 'fetched_at', 'generation', 'hidden', 'hidden_reason',
+      'id', 'payload_json', 'revision', 'title', 'updated_at',
+    ]);
+    expect(columnsOf('radar_tender_removed')).toEqual([
+      'account_key', 'acknowledged', 'id', 'last_title', 'reason', 'removed_at', 'revision',
+    ]);
+    expect(columnsOf('radar_annotation_cache')).toEqual([
+      'account_key', 'author_id', 'author_name', 'body', 'can_edit', 'created_at', 'edited_at', 'fetched_at',
+      'id', 'source', 'tender_id', 'tender_revision', 'updated_at',
+    ]);
+    expect(columnsOf('radar_attachment_cache')).toEqual([
+      'account_key', 'archived_owner', 'attachment_id', 'attachments_version', 'content_type', 'downloaded_at',
+      'last_access_at', 'name', 'path', 'size_bytes', 'superseded', 'tender_id',
+    ]);
+    expect(columnsOf('radar_meta')).toEqual(['key', 'value']);
     service.close();
+  });
+
+  it('refuses to downgrade/overwrite a newer schema_version', () => {
+    const base = tempDir('radar-p1-1a-schema-v2-');
+    const service = new RadarLifecycleService({ dataDir: base });
+    service.database.prepare("UPDATE radar_meta SET value = '2' WHERE key = 'schema_version'").run();
+    service.close();
+    expect(() => new RadarLifecycleService({ dataDir: base })).toThrow(/newer than supported/);
   });
 
   it('detail_revision integrity: only complete detail writes detail_revision; list/delta/write/conflict keep it NULL', () => {
@@ -127,17 +153,30 @@ describe('P1-1a radar-lifecycle.db schema v1 and RadarLifecycleService scaffold'
     expect(generation).toBe(2);
     expect(service.getSyncState('user-A')).toMatchObject({ syncToken: null, rebuilding: 1, generation: 2 });
     expect(service.listTenders('user-A')).toEqual([]);
-    // Rows written while rebuilding are hidden until token commit.
+    // Rows written while rebuilding are hidden until token commit (list, getTender and 304 gate).
     service.upsertTenderFromList('user-A', { id: 'T-1', revision: 2, title: 'new', archiveState: 'active' });
     expect(service.listTenders('user-A')).toEqual([]);
-    service.commitSyncToken('user-A', 'token-new', { full: true });
+    expect(service.getTender('user-A', 'T-1')).toBeUndefined();
+    expect(service.canUseDetail304('user-A', 'T-1')).toBe(false);
+    // A page with hasMore=true must never persist the token or clear rebuilding.
+    expect(service.commitSyncToken('user-A', 'token-must-not-stick', { hasMore: true, full: true })).toBe(false);
+    expect(service.getSyncState('user-A')).toMatchObject({ syncToken: null, rebuilding: 1, generation: 2 });
+    expect(service.getTender('user-A', 'T-1')).toBeUndefined();
+    expect(service.commitSyncToken('user-A', 'token-new', { hasMore: false, full: true })).toBe(true);
     expect(service.listTenders('user-A').map((row) => row.title)).toEqual(['new']);
+    expect(service.getTender('user-A', 'T-1')?.title).toBe('new');
+    // A row from a stale generation is not visible even after rebuilding ends.
+    service.database.prepare("UPDATE radar_sync_state SET generation = generation + 1 WHERE account_key = 'user-A'").run();
+    expect(service.getTender('user-A', 'T-1')).toBeUndefined();
+    expect(service.canUseDetail304('user-A', 'T-1')).toBe(false);
+    service.database.prepare("UPDATE radar_sync_state SET generation = generation - 1 WHERE account_key = 'user-A'").run();
 
     service.upsertTenderFromList('user-A', { id: 'T-2', revision: 1, title: 'A2', archiveState: 'archived' });
     service.upsertTenderFromList('user-B', { id: 'T-1', revision: 1, title: 'B1', archiveState: 'active' });
     service.upsertAnnotation('user-A', { id: 'N1', tenderId: 'T-1', body: 'a', authorId: 'u', authorName: 'u', createdAt: 't', updatedAt: 't' });
     service.upsertAnnotation('user-B', { id: 'N1', tenderId: 'T-1', body: 'b', authorId: 'u', authorName: 'u', createdAt: 't', updatedAt: 't' });
-    service.writeRemoved('user-A', { id: 'T-9', reason: 'deleted', revision: 3 });
+    service.upsertTenderFromList('user-A', { id: 'T-9', revision: 2, title: '待删除', archiveState: 'active' });
+    expect(service.writeRemoved('user-A', { id: 'T-9', reason: 'deleted', revision: 3 })).toBe(true);
     service.upsertAttachmentIndex('user-A', {
       tenderId: 'T-1', attachmentId: 'a1', attachmentsVersion: 0, path: 'p', name: 'n', contentType: 'c',
       sizeBytes: 1, downloadedAt: 1, lastAccessAt: 1, superseded: 0, archivedOwner: 0,
@@ -151,6 +190,33 @@ describe('P1-1a radar-lifecycle.db schema v1 and RadarLifecycleService scaffold'
     // Account B untouched.
     expect(service.getTender('user-B', 'T-1')?.title).toBe('B1');
     expect(service.listAnnotations('user-B')).toHaveLength(1);
+    service.close();
+  });
+
+  it('tombstones ignore unknown ids and stale revisions; only accepted upserts clear tombstones', () => {
+    const base = tempDir('radar-p1-1a-removed-');
+    const service = new RadarLifecycleService({ dataDir: base, now: () => 1000 });
+    service.upsertTenderFromList('user-A', { id: 'T-1', revision: 5, title: 'old', archiveState: 'active' });
+    // Unknown ids are idempotently ignored: no tombstone, no counter event.
+    const events: Array<Record<string, unknown>> = [];
+    service.onCacheChanged((event) => events.push(event as unknown as Record<string, unknown>));
+    expect(service.writeRemoved('user-A', { id: 'T-unknown', reason: 'deleted', revision: 1 })).toBe(false);
+    expect(service.getRemoved('user-A', 'T-unknown')).toBeUndefined();
+    expect(events).toEqual([]);
+    // Removed revision older than the cached tender is ignored.
+    expect(service.writeRemoved('user-A', { id: 'T-1', reason: 'deleted', revision: 4 })).toBe(false);
+    expect(service.getRemoved('user-A', 'T-1')).toBeUndefined();
+    // Existing id with a newer revision writes the tombstone and keeps the cached title.
+    expect(service.writeRemoved('user-A', { id: 'T-1', reason: 'deleted', revision: 5 })).toBe(true);
+    expect(service.getRemoved('user-A', 'T-1')).toMatchObject({ reason: 'deleted', revision: 5, lastTitle: 'old' });
+    // Stale upsert (incoming revision < cached row) must NOT clear the tombstone/hidden state.
+    service.upsertTenderFromList('user-A', { id: 'T-1', revision: 4, title: 'stale-title', archiveState: 'active' });
+    expect(service.getRemoved('user-A', 'T-1')).toMatchObject({ revision: 5 });
+    expect(service.getTender('user-A', 'T-1')?.title).toBe('old');
+    // Accepted upsert clears the tombstone.
+    service.upsertTenderFromList('user-A', { id: 'T-1', revision: 6, title: 'recovered', archiveState: 'active' });
+    expect(service.getRemoved('user-A', 'T-1')).toBeUndefined();
+    expect(service.getTender('user-A', 'T-1')?.title).toBe('recovered');
     service.close();
   });
 
@@ -183,6 +249,23 @@ describe('P1-1a radar-lifecycle.db schema v1 and RadarLifecycleService scaffold'
     expect(data.accountState).toBe('confirmed');
     expect(data.rows).toHaveLength(1);
     expect(data.rows[0]).toMatchObject({ id: 'T-1', detailRevision: 3 });
+    // Renderer responses never expose platform userId/accountKey.
+    expect(JSON.stringify(snapshot)).not.toContain('user-A');
+    expect(JSON.stringify(snapshot)).not.toContain('accountKey');
+    const tenderGet = await hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.tender.get', { id: 'T-1' });
+    expect(tenderGet).toMatchObject({ ok: true, data: { id: 'T-1' } });
+    expect(JSON.stringify(tenderGet)).not.toContain('user-A');
+    expect(JSON.stringify(tenderGet)).not.toContain('accountKey');
+    // Local action tender.get also hides partial rows while rebuilding.
+    lifecycle.beginFullSync('user-A');
+    lifecycle.upsertTenderFromList('user-A', { id: 'T-2', revision: 1, title: 'partial', archiveState: 'active' });
+    expect(await hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.tender.get', { id: 'T-2' }))
+      .toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+    const rebuildingSnapshot = await hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.snapshot', {});
+    expect((rebuildingSnapshot as { data: { rows: unknown[] } }).data.rows).toEqual([]);
+    lifecycle.commitSyncToken('user-A', 'token-rebuilt', { full: true });
+    expect(await hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.tender.get', { id: 'T-2' }))
+      .toMatchObject({ ok: true, data: { id: 'T-2' } });
     // unconfirmed rejects snapshot and creates no row.
     resolution = { state: 'unconfirmed' };
     expect(await hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.snapshot', {}))
@@ -216,6 +299,7 @@ describe('P1-1a /v1/me capability probe framework', () => {
     expect(probe.lifecycleEnabled('user-A')).toBe(false);
     expect(probe.annotationsEnabled('user-A')).toBe(false);
     expect(probe.writeIdempotencyEnabled('user-A')).toBe(false);
+    expect(probe.toolWriteAllowed('user-A')).toBe(true);
     expect(probe.toolWriteRequiresIfMatch('user-A')).toBe(false);
   });
 
@@ -240,6 +324,13 @@ describe('P1-1a /v1/me capability probe framework', () => {
       expect(snap.legacy, bit).toBe(false);
       expect(snap.capabilities, bit).toEqual(capabilities);
       expect(snap.enabled, bit).toEqual(capabilities);
+      // Every per-bit gating helper (the consumption surface) reflects only its own bit.
+      expect(fixture.probe.lifecycleEnabled('u1'), bit).toBe(capabilities.lifecycle);
+      expect(fixture.probe.deltaEnabled('u1'), bit).toBe(capabilities.delta);
+      expect(fixture.probe.annotationsEnabled('u1'), bit).toBe(capabilities.annotations);
+      expect(fixture.probe.writeIdempotencyEnabled('u1'), bit).toBe(capabilities.writeIdempotency);
+      expect(fixture.probe.toolWriteAllowed('u1'), bit).toBe(true);
+      expect(fixture.probe.toolWriteRequiresIfMatch('u1'), bit).toBe(capabilities.lifecycle);
       expect(fixture.paths, bit).toEqual(['/v1/me']);
     }
     // Object present but all bits false is still not legacy (per-bit gating).
@@ -247,6 +338,59 @@ describe('P1-1a /v1/me capability probe framework', () => {
     const allFalseSnap = await allFalse.probe.probe({ accountKey: 'u1', baseUrl: 'https://platform.example', token: 't' });
     expect(allFalseSnap).toMatchObject({ state: 'ready', legacy: false, confirmed: true });
     expect(allFalseSnap.enabled).toEqual({ lifecycle: false, delta: false, annotations: false, writeIdempotency: false });
+    expect(allFalse.probe.toolWriteAllowed('u1')).toBe(true);
+    expect(allFalse.probe.toolWriteRequiresIfMatch('u1')).toBe(false);
+  });
+
+  it('capability gating consumption: legacy/partial confirmed allow tool writes, lifecycle controls If-Match requirement, unknown blocks', async () => {
+    const runtimeFor = (probe: RadarCapabilityProbe) => ({
+      platform: { resolveAccount: () => ({ state: 'confirmed', accountKey: 'user-A' }) },
+      radarCapabilities: probe,
+    }) as unknown as Runtime;
+    const runWrite = async (runtime: Runtime) => {
+      const request = vi.fn(async () => ({ ok: true as const, data: {} }));
+      const result = await tenderRadarRemoteExecutor(runtime)({
+        toolName: 'tender.status', args: { targetTenderId: 'T-1', status: 'following' }, owner: OWNER,
+        targetTenderId: 'T-1', target: { id: 'T-1' }, request,
+      });
+      return { result, request };
+    };
+
+    // Old server (no capabilities) = legacy: tool writes are still allowed without If-Match, delta is disabled.
+    const legacy = probeFixture(async () => json({ userId: 'u1', tenantId: 't1', roles: ['sales'] }));
+    await legacy.probe.probe({ accountKey: 'user-A', baseUrl: 'https://platform.example', token: 't' });
+    expect(legacy.probe.deltaEnabled('user-A')).toBe(false);
+    expect(legacy.probe.toolWriteAllowed('user-A')).toBe(true);
+    const legacyWrite = await runWrite(runtimeFor(legacy.probe));
+    expect(legacyWrite.result).toMatchObject({ ok: true });
+    expect(legacyWrite.request).toHaveBeenCalledTimes(1);
+
+    // Partial false: lifecycle=false keeps writes available but not requiring If-Match; other bits stay enabled.
+    const partial = probeFixture(async () => json({ capabilities: { lifecycle: false, delta: true, annotations: true, writeIdempotency: true } }));
+    await partial.probe.probe({ accountKey: 'user-A', baseUrl: 'https://platform.example', token: 't' });
+    expect(partial.probe.lifecycleEnabled('user-A')).toBe(false);
+    expect(partial.probe.deltaEnabled('user-A')).toBe(true);
+    expect(partial.probe.annotationsEnabled('user-A')).toBe(true);
+    expect(partial.probe.writeIdempotencyEnabled('user-A')).toBe(true);
+    expect(partial.probe.toolWriteAllowed('user-A')).toBe(true);
+    expect(partial.probe.toolWriteRequiresIfMatch('user-A')).toBe(false);
+    const partialWrite = await runWrite(runtimeFor(partial.probe));
+    expect(partialWrite.result).toMatchObject({ ok: true });
+    expect(partialWrite.request).toHaveBeenCalledTimes(1);
+
+    // lifecycle=true requires If-Match for tool writes (capability consumer signal).
+    const lifecycle = probeFixture(async () => json({ capabilities: { lifecycle: true, delta: false, annotations: false, writeIdempotency: false } }));
+    await lifecycle.probe.probe({ accountKey: 'user-A', baseUrl: 'https://platform.example', token: 't' });
+    expect(lifecycle.probe.lifecycleEnabled('user-A')).toBe(true);
+    expect(lifecycle.probe.toolWriteRequiresIfMatch('user-A')).toBe(true);
+    expect(lifecycle.probe.deltaEnabled('user-A')).toBe(false);
+
+    // Unknown (never probed) blocks tool writes completely.
+    const unknown = new RadarCapabilityProbe();
+    const unknownWrite = await runWrite(runtimeFor(unknown));
+    expect(unknownWrite.result).toMatchObject({ ok: false, error: { code: 'CAPABILITY_UNKNOWN' } });
+    expect(unknownWrite.request).not.toHaveBeenCalled();
+    expect([...legacy.paths, ...partial.paths, ...lifecycle.paths].every((path) => path === '/v1/me')).toBe(true);
   });
 
   it('network failure first => capability_unknown and blocks tool writes; later failures keep last confirmed capabilities', async () => {
@@ -278,6 +422,27 @@ describe('P1-1a /v1/me capability probe framework', () => {
     expect(stale.enabled).toEqual({ lifecycle: true, delta: false, annotations: true, writeIdempotency: false });
     expect(probe.toolWriteAllowed('user-A')).toBe(true);
     expect(paths.every((path) => path === '/v1/me')).toBe(true);
+  });
+
+  it('malformed capabilities field is invalid (keeps last confirmed) instead of being misclassified as legacy', async () => {
+    let mode: 'ok' | 'bad' = 'ok';
+    const probe = new RadarCapabilityProbe({
+      fetchImpl: (async () => json(mode === 'ok'
+        ? { capabilities: { lifecycle: true, delta: true, annotations: true, writeIdempotency: true } }
+        : { capabilities: 'broken' })) as unknown as typeof fetch,
+      now: () => 5000,
+    });
+    // First malformed response with no confirmed snapshot stays capability_unknown/invalid.
+    const badProbe = new RadarCapabilityProbe({
+      fetchImpl: (async () => json({ capabilities: ['broken'] })) as unknown as typeof fetch,
+    });
+    expect(await badProbe.probe({ accountKey: 'u1', baseUrl: 'https://platform.example', token: 't' }))
+      .toMatchObject({ state: 'capability_unknown', lastError: 'invalid', confirmed: false });
+    expect((await probe.probe({ accountKey: 'u1', baseUrl: 'https://platform.example', token: 't' })).state).toBe('ready');
+    mode = 'bad';
+    const stale = await probe.probe({ accountKey: 'u1', baseUrl: 'https://platform.example', token: 't' });
+    expect(stale).toMatchObject({ state: 'ready', confirmed: true, stale: true, lastError: 'invalid', legacy: false });
+    expect(stale.enabled).toEqual({ lifecycle: true, delta: true, annotations: true, writeIdempotency: true });
   });
 
   it('capability state is isolated per account and cleared on switch/logout', async () => {
@@ -357,6 +522,32 @@ describe('P1-1a attachment account root keys, index and legacy ownership', () =>
     expect(Array.from((read1 as { bytes: Uint8Array }).bytes)).toEqual([9, 9]);
     // Old version copy is not deleted eagerly (P1-5 quota), but is no longer the current hit key.
     expect(fixture.lifecycle.listAttachmentIndex('user-A').map((row) => row.attachmentsVersion)).toEqual([0, 1]);
+    fixture.lifecycle.close();
+  });
+
+  it('fallback v<version> bump (no attachmentsVersion) misses the old index/path and never reuses old bytes', async () => {
+    const base = tempDir('radar-p1-1a-att-fallback-bump-');
+    const fixture = attachmentFixture(base, { state: 'confirmed', accountKey: 'user-A' });
+    const v3 = { id: 'T-V', version: 3, archiveState: 'active' };
+    const v4 = { id: 'T-V', version: 4, archiveState: 'active' };
+    expect(await fixture.cache.writeAttachment(PRINCIPAL, v3, 'a1', 'a.pdf', new Uint8Array([3, 3]))).toMatchObject({
+      ok: true, indexVersion: -1, path: 'radar-cache/accounts/user-A/attachments/T-V/v3/a1.pdf',
+    });
+    const readV3 = await fixture.cache.readAttachment(PRINCIPAL, v3, 'a1', 'a.pdf');
+    expect(readV3).toMatchObject({ ok: true, hit: true, indexVersion: -1 });
+    expect(Array.from((readV3 as { bytes: Uint8Array }).bytes)).toEqual([3, 3]);
+    // v3 -> v4 fallback bump: the -1 index row still points at v3; path mismatch must be a miss, not old bytes.
+    const missV4 = await fixture.cache.readAttachment(PRINCIPAL, v4, 'a1', 'a.pdf');
+    expect(missV4).toMatchObject({ ok: true, hit: false, indexVersion: -1, path: 'radar-cache/accounts/user-A/attachments/T-V/v4/a1.pdf' });
+    expect(await fixture.cache.writeAttachment(PRINCIPAL, v4, 'a1', 'a.pdf', new Uint8Array([4, 4]))).toMatchObject({
+      ok: true, path: 'radar-cache/accounts/user-A/attachments/T-V/v4/a1.pdf',
+    });
+    const readV4 = await fixture.cache.readAttachment(PRINCIPAL, v4, 'a1', 'a.pdf');
+    expect(readV4).toMatchObject({ ok: true, hit: true });
+    expect(Array.from((readV4 as { bytes: Uint8Array }).bytes)).toEqual([4, 4]);
+    // Reading the older fallback version after v4 is indexed must also miss (never v4 bytes).
+    const readOldV3 = await fixture.cache.readAttachment(PRINCIPAL, v3, 'a1', 'a.pdf');
+    expect(readOldV3).toMatchObject({ ok: true, hit: false });
     fixture.lifecycle.close();
   });
 

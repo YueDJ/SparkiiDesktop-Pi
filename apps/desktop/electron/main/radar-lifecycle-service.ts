@@ -189,7 +189,9 @@ export class RadarLifecycleService {
     return generation;
   }
 
-  commitSyncToken(accountKey: string, token: string | null, opts: { full?: boolean; archiveState?: string; includeReject?: number } = {}): void {
+  /** Only a page with hasMore=false may persist the sync token / clear rebuilding. */
+  commitSyncToken(accountKey: string, token: string | null, opts: { hasMore?: boolean; full?: boolean; archiveState?: string; includeReject?: number } = {}): boolean {
+    if (opts.hasMore === true) return false;
     const archiveState = opts.archiveState ?? 'all';
     const includeReject = opts.includeReject ?? 0;
     this.ensureSyncState(accountKey, archiveState, includeReject);
@@ -200,6 +202,17 @@ export class RadarLifecycleService {
       SET sync_token = ?, last_synced_at = ?, last_full_sync_at = ?, rebuilding = 0, stage_cursor = NULL, last_error_code = NULL
       WHERE account_key = ? AND archive_state = ? AND include_reject = ?
     `).run(token, now, opts.full ? now : current.lastFullSyncAt, accountKey, archiveState, includeReject);
+    return true;
+  }
+
+  recordSyncError(accountKey: string, code: string, opts: { at?: number; archiveState?: string; includeReject?: number } = {}): void {
+    const archiveState = opts.archiveState ?? 'all';
+    const includeReject = opts.includeReject ?? 0;
+    this.ensureSyncState(accountKey, archiveState, includeReject);
+    this.database.prepare(`
+      UPDATE radar_sync_state SET last_error_code = ?, last_error_at = ?
+      WHERE account_key = ? AND archive_state = ? AND include_reject = ?
+    `).run(code, opts.at ?? this.now(), accountKey, archiveState, includeReject);
   }
 
   // ── tender cache ──────────────────────────────────────────────────────────
@@ -243,8 +256,9 @@ export class RadarLifecycleService {
     const detailRevision = source === 'detail' ? cols.revision : null;
     const generation = this.currentGeneration(accountKey);
     const fetchedAt = this.now();
+    let accepted = false;
     const run = this.database.transaction(() => {
-      this.database.prepare(`
+      const info = this.database.prepare(`
         INSERT INTO radar_tender(
           account_key, id, revision, detail_revision, content_version, attachments_version,
           archive_state, archived_at, archive_reason, title, buyer, deadline, updated_at,
@@ -273,12 +287,13 @@ export class RadarLifecycleService {
         cols.archiveState, cols.archivedAt, cols.archiveReason, cols.title, cols.buyer, cols.deadline, cols.updatedAt,
         cols.payloadJson, fetchedAt, generation,
       );
-      // Any accepted item upsert clears a tombstone for that id (BLOCK 5).
-      this.database.prepare('DELETE FROM radar_tender_removed WHERE account_key = ? AND id = ?').run(accountKey, id);
+      accepted = info.changes > 0;
+      // Only an ACCEPTED item upsert clears a tombstone for that id (stale rows must not erase removed/hidden state).
+      if (accepted) this.database.prepare('DELETE FROM radar_tender_removed WHERE account_key = ? AND id = ?').run(accountKey, id);
     });
     run();
     const row = this.getTender(accountKey, id);
-    if (row) {
+    if (accepted && row) {
       this.emitCacheChanged({
         reason: source === 'detail' ? 'detail-cached' : 'tender-upserted',
         tenderId: id,
@@ -318,6 +333,9 @@ export class RadarLifecycleService {
       FROM radar_tender WHERE account_key = ? AND id = ?
     `).get(accountKey, id) as (Omit<RadarTenderRow, 'payload'> & { payloadJson: string }) | undefined;
     if (!raw) return undefined;
+    // Committed cache view: never expose partial/ghost rows while rebuilding or from an old generation.
+    const state = this.getSyncState(accountKey);
+    if (state && (state.rebuilding === 1 || raw.generation !== state.generation)) return undefined;
     let payload: unknown = null;
     try { payload = JSON.parse(raw.payloadJson); } catch { payload = null; }
     const { payloadJson: _json, ...rest } = raw;
@@ -361,16 +379,27 @@ export class RadarLifecycleService {
 
   // ── tombstones ────────────────────────────────────────────────────────────
 
-  writeRemoved(accountKey: string, entry: { id: string; reason: string; revision: number; lastTitle?: string }): void {
-    this.database.prepare(`
+  writeRemoved(accountKey: string, entry: { id: string; reason: string; revision: number; lastTitle?: string }): boolean {
+    if (!Number.isSafeInteger(entry.revision) || entry.revision < 0) failure('INVALID_ARGS', 'removed revision is invalid');
+    // Unknown ids (not cached and not already tombstoned) are idempotently ignored (design §3.4 / #14).
+    const tender = this.database.prepare('SELECT revision, title FROM radar_tender WHERE account_key = ? AND id = ?')
+      .get(accountKey, entry.id) as { revision: number; title: string } | undefined;
+    const existing = this.getRemoved(accountKey, entry.id);
+    if (!tender && !existing) return false;
+    if (tender && entry.revision < tender.revision) return false;
+    if (existing && entry.revision < existing.revision) return false;
+    const lastTitle = entry.lastTitle ?? tender?.title ?? existing?.lastTitle ?? null;
+    const info = this.database.prepare(`
       INSERT INTO radar_tender_removed(account_key, id, reason, revision, last_title, removed_at, acknowledged)
       VALUES (?, ?, ?, ?, ?, ?, 0)
       ON CONFLICT(account_key, id) DO UPDATE SET
         reason = excluded.reason, revision = excluded.revision, last_title = excluded.last_title,
         removed_at = excluded.removed_at, acknowledged = 0
       WHERE excluded.revision >= radar_tender_removed.revision
-    `).run(accountKey, entry.id, entry.reason, entry.revision, entry.lastTitle ?? null, this.now());
+    `).run(accountKey, entry.id, entry.reason, entry.revision, lastTitle, this.now());
+    if (!info.changes) return false;
     this.emitCacheChanged({ reason: 'tender-removed', tenderId: entry.id, revision: entry.revision });
+    return true;
   }
 
   getRemoved(accountKey: string, id: string): { accountKey: string; id: string; reason: string; revision: number; lastTitle: string | null; removedAt: number; acknowledged: number } | undefined {

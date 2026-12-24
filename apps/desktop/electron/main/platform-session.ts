@@ -104,6 +104,8 @@ export interface PlatformSessionOptions {
   onAuthOrLogout?: (prevUserKey?: string) => void;
   /** Radar account generation/binding changes (login/switch/logout/auth failure). */
   onAccountChanged?: (change: PlatformAccountChange) => void | Promise<void>;
+  /** Called after a confirmed account is established (login/bootstrap/retry) so capabilities can be probed. */
+  onAccountConfirmed?: (accountKey: string) => void | Promise<void>;
   /** 旧连接 superseded 事务第 ② 步：把 external-services/*.json 置 disabled。 */
   disableLegacyServices?: () => Promise<void>;
   /** 第 ③ 步：清掉内存里的旧地址 / 旧凭据引用。 */
@@ -583,7 +585,8 @@ export class PlatformSession {
     if (!this.options.onAccountChanged) return;
     const resolved = this.resolveAccount();
     const nextAccountKey = resolved.state === 'confirmed' ? resolved.accountKey : undefined;
-    if (!previousAccountKey && !nextAccountKey && resolved.state === 'local') return;
+    // logout/auth_failure must always notify cleanup, even from unconfirmed/local state where no accountKey is known.
+    if (reason !== 'logout' && reason !== 'auth_failure' && !previousAccountKey && !nextAccountKey && resolved.state === 'local') return;
     try {
       await this.options.onAccountChanged({
         reason,
@@ -593,6 +596,15 @@ export class PlatformSession {
       });
     } catch (error) {
       this.options.log?.('warn', 'onAccountChanged callback failed', { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  private async fireAccountConfirmed(accountKey: string | undefined): Promise<void> {
+    if (!accountKey || !this.options.onAccountConfirmed) return;
+    try {
+      await this.options.onAccountConfirmed(accountKey);
+    } catch (error) {
+      this.options.log?.('warn', 'onAccountConfirmed callback failed', { error: error instanceof Error ? error.message : String(error) });
     }
   }
 
@@ -618,6 +630,9 @@ export class PlatformSession {
     const rawId = this.model?.user.id;
     const userId = isValidPlatformUserId(rawId) ? rawId : undefined;
     if (this.model && !userId) delete this.model.user.id;
+    // The bootstrap model was just replaced: never let level-1 resolve treat the
+    // NEW model user as the previous confirmed account. Use the persisted binding.
+    this.modelGeneration = -1;
     const fingerprint = ticketFingerprint(this.stored.token);
     const previousKey = this.currentConfirmedAccountKey();
     if (!userId) {
@@ -638,6 +653,7 @@ export class PlatformSession {
       && (!binding.sessionId || !this.stored.sessionId || binding.sessionId === this.stored.sessionId);
     if (matches) {
       this.modelGeneration = this.authGeneration;
+      await this.fireAccountConfirmed(userId);
       return;
     }
     // Same-ticket user mismatch (or a manually edited settings binding): never
@@ -656,6 +672,7 @@ export class PlatformSession {
       ...(this.stored.sessionId ? { sessionId: this.stored.sessionId } : {}),
     }, '账号绑定');
     await this.fireAccountChanged('bootstrap', previousKey);
+    await this.fireAccountConfirmed(userId);
   }
 
   /** 按平台用户主键判断「是不是我认领的」（不再用 OS 用户名）。 */
@@ -864,7 +881,13 @@ export class PlatformSession {
           ...current,
           platform: remember
             ? { ...platform, baseUrl, email: stored.email, lastLoginAt: iso(this.now()) }
-            : { ...platform, baseUrl, lastLoginAt: iso(this.now()) },
+            // remember:false resets previous remembered platform profile fields (including old email)
+            // and keeps only the non-secret identity binding required for account resolution.
+            : {
+                baseUrl, lastLoginAt: iso(this.now()),
+                ...(loginUserId ? { userId: loginUserId } : {}),
+                ...(nextBinding ? { userIdBinding: { ...nextBinding } } : {}),
+              },
         };
       }, '登录信息');
       if (!(await this.writeStored(stored))) {
@@ -885,6 +908,7 @@ export class PlatformSession {
       this.state = 'probing';
       this.emit();
       await this.fireAccountChanged('login', previousAccountKey);
+      await this.fireAccountConfirmed(this.currentConfirmedAccountKey());
       this.options.onAudit?.({
         action: 'client_login_success',
         detail: { code: '0', ...(sessionId ? { session_id: sessionId } : {}) },

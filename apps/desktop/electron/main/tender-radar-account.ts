@@ -106,7 +106,7 @@ function bindingMatchesTicket(snapshot: RadarAccountSnapshot, binding: PlatformU
  * 4. no ticket in a loggedOut/never-logged-in state => `local` (the only place 'local' is valid).
  */
 export function resolveAccount(snapshot: RadarAccountSnapshot): RadarAccountResolution {
-  if (isValidPlatformUserId(snapshot.modelUserId) && snapshot.modelGeneration === snapshot.authGeneration) {
+  if (snapshot.hasTicket && isValidPlatformUserId(snapshot.modelUserId) && snapshot.modelGeneration === snapshot.authGeneration) {
     return { state: 'confirmed', accountKey: snapshot.modelUserId };
   }
   if (snapshot.hasTicket) {

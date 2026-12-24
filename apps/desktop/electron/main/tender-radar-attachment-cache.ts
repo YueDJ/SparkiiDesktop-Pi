@@ -149,13 +149,19 @@ export class TenderRadarAttachmentCache {
 
     const indexed = this.lifecycle.getAttachmentIndex(accountKey, tender.id, attachmentId, info.indexVersion);
     if (indexed) {
-      const bytes = await this.readBytes(indexed.path, principal);
-      if (bytes) {
-        this.lifecycle.touchAttachmentIndex(accountKey, tender.id, attachmentId, info.indexVersion, this.now());
-        return { ok: true, hit: true, bytes, path: indexed.path, indexVersion: info.indexVersion };
+      // Fallback v<version> rows all share attachments_version=-1; the path is part of the key.
+      // A path mismatch (version bumped) is a miss and drops the stale index row.
+      if (indexed.path !== currentPath) {
+        this.lifecycle.deleteAttachmentIndex(accountKey, tender.id, attachmentId, info.indexVersion);
+      } else {
+        const bytes = await this.readBytes(indexed.path, principal);
+        if (bytes) {
+          this.lifecycle.touchAttachmentIndex(accountKey, tender.id, attachmentId, info.indexVersion, this.now());
+          return { ok: true, hit: true, bytes, path: indexed.path, indexVersion: info.indexVersion };
+        }
+        // File disappeared: drop the stale index row and treat as a miss.
+        this.lifecycle.deleteAttachmentIndex(accountKey, tender.id, attachmentId, info.indexVersion);
       }
-      // File disappeared: drop the stale index row and treat as a miss.
-      this.lifecycle.deleteAttachmentIndex(accountKey, tender.id, attachmentId, info.indexVersion);
     }
 
     // Legacy unowned path is only a migration source for a confirmed account and
@@ -182,7 +188,13 @@ export class TenderRadarAttachmentCache {
             superseded: 0,
             archivedOwner: tender.archiveState === 'archived' ? 1 : 0,
           });
-          await this.agentData.delete('tender-radar', legacy, principal).catch(() => undefined);
+          const deleted = await this.agentData.delete('tender-radar', legacy, principal);
+          if (!deleted.ok && deleted.error.code !== 'NOT_FOUND') {
+            // Do not leave a claimed copy while the unowned legacy key survives (another account could claim it).
+            await this.agentData.delete('tender-radar', currentPath, principal).catch(() => undefined);
+            this.lifecycle.deleteAttachmentIndex(accountKey, tender.id, attachmentId, ATTACHMENT_LEGACY_VERSION_INDEX);
+            return { ok: false, error: { code: 'ATTACHMENT_MIGRATION_FAILED', message: '附件迁移时无法删除旧缓存键' } };
+          }
           return {
             ok: true, hit: true, bytes: legacyBytes, path: currentPath,
             indexVersion: ATTACHMENT_LEGACY_VERSION_INDEX, migrated: true,

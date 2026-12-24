@@ -16,8 +16,21 @@ const contactRefs = (contact: unknown): string[] => {
   const value = object(contact);
   return [object(value?.name)?.ref, object(value?.phone)?.ref].filter((ref): ref is string => typeof ref === 'string');
 };
+const sameRefSet = (left: string[], right: string[]): boolean =>
+  left.length === right.length && left.every((ref) => right.includes(ref));
 const errorOf = (result: { result: { ok: boolean; error?: { code: string; message: string } } }): { code: string; message: string } =>
   result.result.ok ? { code: 'DENIED', message: 'denied' } : result.result.error!;
+
+/** Renderer never receives platform userId/accountKey (design §2.3). */
+function publicTenderRow<T extends { accountKey: string }>(row: T): Omit<T, 'accountKey'> {
+  const { accountKey: _accountKey, ...rest } = row;
+  return rest;
+}
+function publicSyncState<T extends { accountKey: string }>(state: T | null): Omit<T, 'accountKey'> | null {
+  if (!state) return null;
+  const { accountKey: _accountKey, ...rest } = state;
+  return rest;
+}
 
 export const IDENTITY_UNCONFIRMED_MESSAGE = '当前账号尚未确认，请联网后重试';
 const identityUnconfirmed = () => fail('IDENTITY_UNCONFIRMED', IDENTITY_UNCONFIRMED_MESSAGE);
@@ -138,12 +151,12 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
       if (action === 'radar.lifecycle.tender.get') {
         if (!safeLocalId(args.id)) return fail('INVALID_ARGS', 'invalid tender id');
         const row = rt.radarLifecycle.getTender(accountKey, args.id);
-        return row ? { ok: true, data: row } : fail('NOT_FOUND', 'tender is not cached');
+        return row ? { ok: true, data: publicTenderRow(row) } : fail('NOT_FOUND', 'tender is not cached');
       }
       const archiveState = args.archiveState === 'active' || args.archiveState === 'archived' ? args.archiveState : 'all';
-      const rows = rt.radarLifecycle.listTenders(accountKey, { archiveState });
+      const rows = rt.radarLifecycle.listTenders(accountKey, { archiveState }).map(publicTenderRow);
       const syncState = rt.radarLifecycle.getSyncState(accountKey);
-      return { ok: true, data: { accountState: resolution.state, rows, syncState: syncState ?? null } };
+      return { ok: true, data: { accountState: resolution.state, rows, syncState: publicSyncState(syncState ?? null) } };
     }
     if (action === 'personal.load') {
       const result = await personal.read(principal);
@@ -343,25 +356,35 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
         return result.ok ? { ok: true, data: result.data } : { ok: false, error: errorOf(result) };
       }
       // Confirmed account: current bucket owns manual refs; old bucket owns shared refs.
-      const manualResult = await personal.mutate(principal, (data) => {
-        const latestManual = data.manual.find((entry) => entry.id === ownerId);
-        const latestRefs = contactRefs(latestManual?.contact);
-        if (latestRefs.length !== refs.filter((ref) => contactRefs(manual?.contact).includes(ref)).length) {
-          throw Object.assign(new Error('contact changed during deletion'), { code: 'CONTACT_REVISION_MISMATCH' });
-        }
-        if (latestManual) { delete latestManual.contact; latestManual.updatedAt = new Date().toISOString(); }
-        return true;
-      });
-      if (!manualResult.ok) return { ok: false, error: errorOf(manualResult) };
-      const sharedResult = await personal.mutateOld(principal, (data) => {
-        const latestShared = data.shared.map(object).find((entry) => entry?.tenderId === ownerId);
-        const latestSharedItem = object(latestShared?.item);
-        if (latestSharedItem) delete latestSharedItem.contact;
-        return true;
-      });
-      if (!sharedResult.ok) return { ok: false, error: errorOf(sharedResult) };
+      const manualRefsBefore = contactRefs(manual?.contact);
+      const sharedRefsBefore = contactRefs(sharedItem?.contact);
+      if (manual && manualRefsBefore.length > 0) {
+        const manualResult = await personal.mutate(principal, (data) => {
+          const latestManual = data.manual.find((entry) => entry.id === ownerId);
+          if (!latestManual || !sameRefSet(contactRefs(latestManual.contact), manualRefsBefore)) {
+            throw Object.assign(new Error('contact changed during deletion'), { code: 'CONTACT_REVISION_MISMATCH' });
+          }
+          delete latestManual.contact;
+          latestManual.updatedAt = new Date().toISOString();
+          return true;
+        });
+        if (!manualResult.ok) return { ok: false, error: errorOf(manualResult) };
+      }
+      // Skip rewriting the old bucket entirely when no shared contact matched it.
+      if (sharedItem && sharedRefsBefore.length > 0) {
+        const sharedResult = await personal.mutateOld(principal, (data) => {
+          const latestShared = data.shared.map(object).find((entry) => entry?.tenderId === ownerId);
+          const latestSharedItem = object(latestShared?.item);
+          if (!latestSharedItem || !sameRefSet(contactRefs(latestSharedItem.contact), sharedRefsBefore)) {
+            throw Object.assign(new Error('contact changed during deletion'), { code: 'CONTACT_REVISION_MISMATCH' });
+          }
+          delete latestSharedItem.contact;
+          return true;
+        });
+        if (!sharedResult.ok) return { ok: false, error: errorOf(sharedResult) };
+      }
       const after = await personal.read(principal);
-      return after.ok ? { ok: true, data: after.data } : { ok: false, error: errorOf(after) };
+      return after.ok ? { ok: true, data: after.data } : { ok: false, error: errorOf(after) }; 
     }
     return fail('LOCAL_ACTION_NOT_FOUND', 'unknown local action');
   };

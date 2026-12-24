@@ -9,7 +9,7 @@ import { AgentDataService, AgentDataSessionRegistry } from '../electron/main/age
 import { ExternalServiceHub } from '../electron/main/external-service.js';
 import { registerTenderRadarExternalService, tenderRadarRemoteExecutor } from '../electron/main/external-service-registration.js';
 import { PLATFORM_SESSION_KEY, PlatformSession } from '../electron/main/platform-session.js';
-import { RadarCapabilityProbe } from '../electron/main/radar-capability-probe.js';
+import { RadarCapabilityProbe, probeRadarCapabilitiesForAccount } from '../electron/main/radar-capability-probe.js';
 import { RadarLifecycleService } from '../electron/main/radar-lifecycle-service.js';
 import { TenderRadarAttachmentCache } from '../electron/main/tender-radar-attachment-cache.js';
 import { TenderRadarViewSnapshots } from '../electron/main/tender-radar-view-snapshot.js';
@@ -18,6 +18,8 @@ import {
   resolveAccount as resolveAccountPure, ticketFingerprint, type RadarAccountResolution,
 } from '../electron/main/tender-radar-account.js';
 import { loadSettings } from '../electron/main/settings.js';
+import { clearProjectListCache, PROJECT_LIST_CACHE_KEY } from '../shared/bid-project/project-list-cache.js';
+import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js';
 import type { Runtime } from '../electron/main/runtime.js';
 
 const bases: string[] = [];
@@ -192,6 +194,10 @@ describe('P1-1a account identity and userId generation binding', () => {
     expect(resolveAccountPure({
       hasTicket: true, authGeneration: 4, modelUserId: 'user-A', modelGeneration: 4,
     })).toEqual({ state: 'confirmed', accountKey: 'user-A' });
+    // An in-memory model without a valid ticket is never confirmed.
+    expect(resolveAccountPure({
+      hasTicket: false, authGeneration: 4, modelUserId: 'user-A', modelGeneration: 4, loggedOut: true,
+    })).toEqual({ state: 'local', accountKey: 'local' });
   });
 
   it('unconfirmed with a ticket rejects every local read/write and creates no account bucket or cloud cache', async () => {
@@ -204,7 +210,14 @@ describe('P1-1a account identity and userId generation binding', () => {
     await session.init();
     expect(session.resolveAccount()).toEqual({ state: 'unconfirmed' });
     const fixture = localFixture(base, session);
+    const lifecycle = new RadarLifecycleService({ dataDir: base, resolveAccount: () => session.resolveAccount() });
+    const attachments = new TenderRadarAttachmentCache({ agentData: fixture.agentData, lifecycle, resolveAccount: () => session.resolveAccount() });
+    fixture.runtime.radarLifecycle = lifecycle;
+    fixture.runtime.radarAttachments = attachments;
     const readSpy = vi.spyOn(fixture.agentData, 'read');
+    const listTendersSpy = vi.spyOn(lifecycle, 'listTenders');
+    const getTenderSpy = vi.spyOn(lifecycle, 'getTender');
+    const getSyncStateSpy = vi.spyOn(lifecycle, 'getSyncState');
     expect(await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'personal.load', {}))
       .toMatchObject({ ok: false, error: { code: 'IDENTITY_UNCONFIRMED' } });
     expect(await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'personal.manual.save', { item: manualItem('M1') }))
@@ -221,9 +234,24 @@ describe('P1-1a account identity and userId generation binding', () => {
     });
     expect(remoteWrite).toMatchObject({ ok: false, error: { code: 'IDENTITY_UNCONFIRMED' } });
     expect(request).not.toHaveBeenCalled();
+    expect(await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.snapshot', {}))
+      .toMatchObject({ ok: false, error: { code: 'IDENTITY_UNCONFIRMED' } });
+    expect(await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.tender.get', { id: 'T-1' }))
+      .toMatchObject({ ok: false, error: { code: 'IDENTITY_UNCONFIRMED' } });
+    expect(await attachments.readAttachment(PRINCIPAL, { id: 'T-1', version: 1 }, 'a1', 'a.pdf'))
+      .toMatchObject({ ok: false, error: { code: 'IDENTITY_UNCONFIRMED' } });
+    expect(await attachments.writeAttachment(PRINCIPAL, { id: 'T-1', version: 1 }, 'a1', 'a.pdf', new Uint8Array([1])))
+      .toMatchObject({ ok: false, error: { code: 'IDENTITY_UNCONFIRMED' } });
     expect(readSpy).not.toHaveBeenCalled();
+    expect(listTendersSpy).not.toHaveBeenCalled();
+    expect(getTenderSpy).not.toHaveBeenCalled();
+    expect(getSyncStateSpy).not.toHaveBeenCalled();
+    for (const table of ['radar_tender', 'radar_sync_state', 'radar_annotation_cache', 'radar_tender_removed', 'radar_attachment_cache']) {
+      expect((lifecycle.database.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number }).count, table).toBe(0);
+    }
     expect(existsSync(join(base, 'agent-data', 'tender-radar', 'user-1', 'personal', 'accounts'))).toBe(false);
     expect(existsSync(join(base, 'agent-data', 'tender-radar', 'user-1', 'personal', 'store.json'))).toBe(false);
+    lifecycle.close();
   });
 
   it('login persists userId+binding atomically; offline restart with the persisted binding reads the same account; bootstrap failure never writes the local bucket', async () => {
@@ -271,18 +299,39 @@ describe('P1-1a account identity and userId generation binding', () => {
     expect(existsSync(join(base, 'agent-data', 'tender-radar', 'user-1', 'personal', 'accounts', 'local'))).toBe(false);
   });
 
-  it('N3: login A -> new login B without user.id + bootstrap failure => unconfirmed, never reads A; later bootstrap B binds B', async () => {
+  it('N3: login A -> new login B without user.id + bootstrap failure => unconfirmed, never reads A and clears A cloud cache; later bootstrap B binds B', async () => {
     const base = tempDir('radar-p1-1a-switch-');
     const secrets = new MemorySecrets();
     const routerState: RouterState = { token: 'spk_a', sessionId: 's-a', loginUser: { id: 'user-A', email: 'a@example.com' }, bootstrapUser: 'user-A' };
-    const session = createSession(base, secrets, platformRouter(routerState) as unknown as typeof fetch);
+    let session: PlatformSession = undefined as unknown as PlatformSession;
+    const proxyPlatform = { resolveAccount: () => session.resolveAccount(), knowledgeConnection: () => session.knowledgeConnection() };
+    const fixture = localFixture(base, proxyPlatform);
+    const lifecycle = new RadarLifecycleService({ dataDir: base, resolveAccount: () => session.resolveAccount() });
+    const attachments = new TenderRadarAttachmentCache({ agentData: fixture.agentData, lifecycle, resolveAccount: () => session.resolveAccount() });
+    const snapshots = new TenderRadarViewSnapshots();
+    const capabilities = new RadarCapabilityProbe({ now: () => 5000 });
+    const deps: RadarAccountChangeDeps = { lifecycle, capabilities, attachments, snapshots, principal: PRINCIPAL };
+    session = new PlatformSession({
+      dataDir: base, secrets, clientVersion: '0.1.8',
+      fetchImpl: platformRouter(routerState) as unknown as typeof fetch,
+      deviceName: 'TEST / user', probeTimeoutMs: 100, requestTimeoutMs: 100,
+      onAccountChanged: async (change) => { await handleRadarAccountChange(deps, change); },
+    });
     await session.init();
     expect(await session.login({ baseUrl: 'https://platform.example', email: 'a@example.com', password: 'pw' })).toEqual({ ok: true });
-    const fixture = localFixture(base, session);
     expect(await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'personal.manual.save', { item: manualItem('M-A', 'A 的商机') }))
       .toMatchObject({ ok: true });
     const accountAPath = join(base, 'agent-data', 'tender-radar', 'user-1', 'personal', 'accounts', 'user-A', 'store.json');
     const accountABytes = readFileSync(accountAPath, 'utf8');
+    lifecycle.upsertTenderFromList('user-A', { id: 'T-A', revision: 1, title: 'A 商机', archiveState: 'active' });
+    lifecycle.ensureSyncState('user-A');
+    lifecycle.commitSyncToken('user-A', 'token-A', { full: true });
+    expect(await attachments.writeAttachment(PRINCIPAL, { id: 'T-A', version: 1, attachmentsVersion: 0 }, 'a1', 'a.pdf', new Uint8Array([1])))
+      .toMatchObject({ ok: true });
+    await fixture.agentData.write('tender-radar', 'radar-cache/attachments/T-A/v1/a1.pdf', Buffer.from([2]).toString('base64'), PRINCIPAL);
+    snapshots.set('session:session-1', { visible: [] }, 'user-1');
+    const readyFetch = vi.fn(async () => json({ userId: 'user-A', capabilities: { lifecycle: true, delta: true, annotations: true, writeIdempotency: true } })) as unknown as typeof fetch;
+    expect((await capabilities.probe({ accountKey: 'user-A', baseUrl: 'https://platform.example', token: 'spk_a', fetchImpl: readyFetch })).state).toBe('ready');
 
     // Login B response has no user.id and bootstrap is offline.
     routerState.token = 'spk_b';
@@ -295,10 +344,34 @@ describe('P1-1a account identity and userId generation binding', () => {
     const settingsAfterLogin = await loadSettings(base);
     expect(settingsAfterLogin.platform?.userId).toBeUndefined();
     expect(settingsAfterLogin.platform?.userIdBinding).toBeUndefined();
+    // A's cloud cache, attachment index/bytes, legacy path, snapshots and capability state are cleared at login.
+    expect(lifecycle.listTenders('user-A')).toEqual([]);
+    expect(lifecycle.getSyncState('user-A')).toBeUndefined();
+    expect(lifecycle.listAttachmentIndex('user-A')).toEqual([]);
+    expect(await fixture.agentData.read('tender-radar', 'radar-cache/accounts/user-A/attachments/T-A/v0/a1.pdf', PRINCIPAL))
+      .toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+    expect(await fixture.agentData.read('tender-radar', 'radar-cache/attachments/T-A/v1/a1.pdf', PRINCIPAL))
+      .toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+    expect(snapshots.size).toBe(0);
+    expect(capabilities.snapshot('user-A').state).toBe('capability_unknown');
+
+    // While unconfirmed: zero lifecycle/attachment/agent-data reads.
     const readSpy = vi.spyOn(fixture.agentData, 'read');
+    const listTendersSpy = vi.spyOn(lifecycle, 'listTenders');
+    const getTenderSpy = vi.spyOn(lifecycle, 'getTender');
+    const getSyncStateSpy = vi.spyOn(lifecycle, 'getSyncState');
     expect(await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'personal.load', {}))
       .toMatchObject({ ok: false, error: { code: 'IDENTITY_UNCONFIRMED' } });
-    expect(readSpy.mock.calls.some(([, path]) => path.includes('personal/accounts/user-A'))).toBe(false);
+    expect(await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.snapshot', {}))
+      .toMatchObject({ ok: false, error: { code: 'IDENTITY_UNCONFIRMED' } });
+    expect(await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.tender.get', { id: 'T-A' }))
+      .toMatchObject({ ok: false, error: { code: 'IDENTITY_UNCONFIRMED' } });
+    expect(await attachments.readAttachment(PRINCIPAL, { id: 'T-A', version: 1 }, 'a1', 'a.pdf'))
+      .toMatchObject({ ok: false, error: { code: 'IDENTITY_UNCONFIRMED' } });
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(listTendersSpy).not.toHaveBeenCalled();
+    expect(getTenderSpy).not.toHaveBeenCalled();
+    expect(getSyncStateSpy).not.toHaveBeenCalled();
     expect(readFileSync(accountAPath, 'utf8')).toBe(accountABytes);
 
     // Network returns and bootstrap identifies B.
@@ -314,6 +387,132 @@ describe('P1-1a account identity and userId generation binding', () => {
     const loadedB = await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'personal.load', {});
     expect((loadedB as { data: { manual: Array<{ id: string }> } }).data.manual.map((entry) => entry.id)).toEqual(['M-B']);
     expect(readFileSync(accountAPath, 'utf8')).toBe(accountABytes);
+    lifecycle.close();
+  }, 20_000);
+
+  it('N3: same-ticket bootstrap A→B captures previous A and clears A cloud cache, sync state, attachment index/bytes and legacy paths', async () => {
+    const base = tempDir('radar-p1-1a-same-ticket-');
+    const secrets = new MemorySecrets();
+    const routerState: RouterState = { token: 'spk_a', sessionId: 's-a', loginUser: { id: 'user-A', email: 'a@example.com' }, bootstrapUser: 'user-A' };
+    let session: PlatformSession = undefined as unknown as PlatformSession;
+    const proxyPlatform = { resolveAccount: () => session.resolveAccount(), knowledgeConnection: () => session.knowledgeConnection() };
+    const fixture = localFixture(base, proxyPlatform);
+    const lifecycle = new RadarLifecycleService({ dataDir: base, resolveAccount: () => session.resolveAccount() });
+    const attachments = new TenderRadarAttachmentCache({ agentData: fixture.agentData, lifecycle, resolveAccount: () => session.resolveAccount() });
+    const snapshots = new TenderRadarViewSnapshots();
+    const capabilities = new RadarCapabilityProbe({ now: () => 5000 });
+    const deps: RadarAccountChangeDeps = { lifecycle, capabilities, attachments, snapshots, principal: PRINCIPAL };
+    session = new PlatformSession({
+      dataDir: base, secrets, clientVersion: '0.1.8',
+      fetchImpl: platformRouter(routerState) as unknown as typeof fetch,
+      deviceName: 'TEST / user', probeTimeoutMs: 100, requestTimeoutMs: 100,
+      onAccountChanged: async (change) => { await handleRadarAccountChange(deps, change); },
+    });
+    await session.init();
+    expect(await session.login({ baseUrl: 'https://platform.example', email: 'a@example.com', password: 'pw' })).toEqual({ ok: true });
+    lifecycle.upsertTenderFromList('user-A', { id: 'T-A', revision: 1, title: 'A 商机', archiveState: 'active' });
+    lifecycle.ensureSyncState('user-A');
+    lifecycle.commitSyncToken('user-A', 'token-A', { full: true });
+    expect(await attachments.writeAttachment(PRINCIPAL, { id: 'T-A', version: 1, attachmentsVersion: 0 }, 'a1', 'a.pdf', new Uint8Array([1])))
+      .toMatchObject({ ok: true });
+    await fixture.agentData.write('tender-radar', 'radar-cache/attachments/T-A/v1/a1.pdf', Buffer.from([2]).toString('base64'), PRINCIPAL);
+    snapshots.set('session:session-1', { visible: [] }, 'user-1');
+    const readyFetch = vi.fn(async () => json({ userId: 'user-A', capabilities: { lifecycle: true, delta: true, annotations: true, writeIdempotency: true } })) as unknown as typeof fetch;
+    expect((await capabilities.probe({ accountKey: 'user-A', baseUrl: 'https://platform.example', token: 'spk_a', fetchImpl: readyFetch })).state).toBe('ready');
+
+    // Same ticket/session, but bootstrap now reports B (account swap without logout).
+    routerState.bootstrapUser = 'user-B';
+    expect(await session.bootstrap()).toBe('ok');
+    expect(session.resolveAccount()).toEqual({ state: 'confirmed', accountKey: 'user-B' });
+    const settings = await loadSettings(base);
+    expect(settings.platform?.userId).toBe('user-B');
+    expect(settings.platform?.userIdBinding).toMatchObject({ generation: 2, ticketFingerprint: ticketFingerprint('spk_a'), sessionId: 's-a' });
+    expect(lifecycle.listTenders('user-A')).toEqual([]);
+    expect(lifecycle.getSyncState('user-A')).toBeUndefined();
+    expect(lifecycle.listAttachmentIndex('user-A')).toEqual([]);
+    expect(await fixture.agentData.read('tender-radar', 'radar-cache/accounts/user-A/attachments/T-A/v0/a1.pdf', PRINCIPAL))
+      .toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+    expect(await fixture.agentData.read('tender-radar', 'radar-cache/attachments/T-A/v1/a1.pdf', PRINCIPAL))
+      .toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+    expect(snapshots.size).toBe(0);
+    expect(capabilities.snapshot('user-A').state).toBe('capability_unknown');
+    lifecycle.close();
+  }, 15_000);
+
+  it('unconfirmed logout and auth_failure still notify cleanup: snapshots, capability state, legacy attachment paths and project-cache event', async () => {
+    const base = tempDir('radar-p1-1a-unconfirmed-cleanup-');
+    const secrets = new MemorySecrets();
+    await secrets.set(PLATFORM_SESSION_KEY, JSON.stringify({
+      version: 1, token: 'spk_unconfirmed', sessionId: 's-u', baseUrl: 'https://platform.example', email: 'a@example.com',
+    }));
+    let session: PlatformSession = undefined as unknown as PlatformSession;
+    const proxyPlatform = { resolveAccount: () => session.resolveAccount(), knowledgeConnection: () => session.knowledgeConnection() };
+    const fixture = localFixture(base, proxyPlatform);
+    const lifecycle = new RadarLifecycleService({ dataDir: base, resolveAccount: () => session.resolveAccount() });
+    const attachments = new TenderRadarAttachmentCache({ agentData: fixture.agentData, lifecycle, resolveAccount: () => session.resolveAccount() });
+    const snapshots = new TenderRadarViewSnapshots();
+    const capabilities = new RadarCapabilityProbe({ now: () => 5000 });
+    const deps: RadarAccountChangeDeps = { lifecycle, capabilities, attachments, snapshots, principal: PRINCIPAL };
+    const accountChanges: string[] = [];
+    lifecycle.onCacheChanged((event) => { if (event.reason === 'account-changed') accountChanges.push(event.reason); });
+    const makeSession = () => new PlatformSession({
+      dataDir: base, secrets, clientVersion: '0.1.8',
+      fetchImpl: platformRouter({ token: 'spk_unconfirmed', sessionId: 's-u' }) as unknown as typeof fetch,
+      deviceName: 'TEST / user', probeTimeoutMs: 100, requestTimeoutMs: 100,
+      onAccountChanged: async (change) => { await handleRadarAccountChange(deps, change); },
+    });
+    session = makeSession();
+    await session.init();
+    expect(session.resolveAccount()).toEqual({ state: 'unconfirmed' });
+    await fixture.agentData.write('tender-radar', 'personal/accounts/user-A/store.json', JSON.stringify({ manual: [manualItem('M-A')], overlays: {}, annotationDrafts: {} }), PRINCIPAL);
+    const bucketBytes = readFileSync(join(base, 'agent-data', 'tender-radar', 'user-1', 'personal', 'accounts', 'user-A', 'store.json'), 'utf8');
+    const legacyPath = 'radar-cache/attachments/T-1/v1/a1.pdf';
+    await fixture.agentData.write('tender-radar', legacyPath, Buffer.from([1]).toString('base64'), PRINCIPAL);
+    snapshots.set('session:session-1', { visible: [] }, 'user-1');
+    const readyFetch = vi.fn(async () => json({ userId: 'user-X', capabilities: { lifecycle: true, delta: true, annotations: true, writeIdempotency: true } })) as unknown as typeof fetch;
+    expect((await capabilities.probe({ accountKey: 'user-X', baseUrl: 'https://platform.example', token: 't', fetchImpl: readyFetch })).state).toBe('ready');
+    expect(await session.logout()).toEqual({ ok: true });
+    expect(snapshots.size).toBe(0);
+    expect(capabilities.snapshot('user-X').state).toBe('capability_unknown');
+    expect(await fixture.agentData.read('tender-radar', legacyPath, PRINCIPAL)).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+    expect(accountChanges.length).toBeGreaterThanOrEqual(1);
+    expect(readFileSync(join(base, 'agent-data', 'tender-radar', 'user-1', 'personal', 'accounts', 'user-A', 'store.json'), 'utf8')).toBe(bucketBytes);
+
+    // Same cleanup on auth_failure from an unconfirmed ticket state.
+    await secrets.set(PLATFORM_SESSION_KEY, JSON.stringify({
+      version: 1, token: 'spk_unconfirmed2', sessionId: 's-u2', baseUrl: 'https://platform.example', email: 'a@example.com',
+    }));
+    session = makeSession();
+    await session.init();
+    expect(session.resolveAccount()).toEqual({ state: 'unconfirmed' });
+    await fixture.agentData.write('tender-radar', legacyPath, Buffer.from([3]).toString('base64'), PRINCIPAL);
+    snapshots.set('session:session-1', { visible: [] }, 'user-1');
+    expect((await capabilities.probe({ accountKey: 'user-X', baseUrl: 'https://platform.example', token: 't', fetchImpl: readyFetch })).state).toBe('ready');
+    const changesBeforeFailure = accountChanges.length;
+    await session.handleAuthFailure('expired');
+    expect(snapshots.size).toBe(0);
+    expect(capabilities.snapshot('user-X').state).toBe('capability_unknown');
+    expect(await fixture.agentData.read('tender-radar', legacyPath, PRINCIPAL)).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+    expect(accountChanges.length).toBeGreaterThan(changesBeforeFailure);
+    lifecycle.close();
+  }, 15_000);
+
+  it('remember:false login resets remembered email instead of preserving the previous account email', async () => {
+    const base = tempDir('radar-p1-1a-remember-');
+    const secrets = new MemorySecrets();
+    const routerState: RouterState = { token: 'spk_a', sessionId: 's-a', loginUser: { id: 'user-A', email: 'a@example.com' }, bootstrapUser: 'user-A' };
+    const session = createSession(base, secrets, platformRouter(routerState) as unknown as typeof fetch);
+    await session.init();
+    expect(await session.login({ baseUrl: 'https://platform.example', email: 'a@example.com', password: 'pw' })).toEqual({ ok: true });
+    expect((await loadSettings(base)).platform?.email).toBe('a@example.com');
+    routerState.token = 'spk_b';
+    routerState.loginUser = { id: 'user-B', email: 'b@example.com' };
+    routerState.bootstrapUser = 'user-B';
+    expect(await session.login({ baseUrl: 'https://platform.example', email: 'b@example.com', password: 'pw', remember: false })).toEqual({ ok: true });
+    const settings = await loadSettings(base);
+    expect(settings.platform?.email).toBeUndefined();
+    expect(settings.platform?.userId).toBe('user-B');
+    expect(settings.platform?.userIdBinding?.ticketFingerprint).toBe(ticketFingerprint('spk_b'));
   });
 
   it('logout/auth-failure clear the userId binding and keep account user buckets while hiding them', async () => {
@@ -432,6 +631,81 @@ describe('P1-1a account identity and userId generation binding', () => {
     expect(await agentData.read('tender-radar', 'personal/accounts/user-A/store.json', PRINCIPAL)).toMatchObject({ ok: true });
     expect(await agentData.read('tender-radar', 'personal/accounts/user-B/store.json', PRINCIPAL)).toMatchObject({ ok: true });
     lifecycle.close();
+  }, 15_000);
+
+  it('login/bootstrap auto-probes capabilities (legacy + partial) so confirmed accounts can tool-write; switch clears old state and reprobes', async () => {
+    const base = tempDir('radar-p1-1a-auto-probe-');
+    const secrets = new MemorySecrets();
+    const routerState: RouterState = { token: 'spk_a', sessionId: 's-a', loginUser: { id: 'user-A', email: 'a@example.com' }, bootstrapUser: 'user-A' };
+    let meResponse: Record<string, unknown> = { userId: 'user-A', tenantId: 't1', roles: ['sales'] };
+    const meCalls: Array<{ path: string; auth: string | null }> = [];
+    const probe = new RadarCapabilityProbe({
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        meCalls.push({ path: url.pathname, auth: new Headers(init?.headers).get('authorization') });
+        return json(meResponse);
+      }) as unknown as typeof fetch,
+      now: () => 5000,
+    });
+    let session: PlatformSession = undefined as unknown as PlatformSession;
+    const proxyPlatform = { resolveAccount: () => session.resolveAccount(), knowledgeConnection: () => session.knowledgeConnection() };
+    const fixture = localFixture(base, proxyPlatform);
+    fixture.runtime.radarCapabilities = probe;
+    session = new PlatformSession({
+      dataDir: base, secrets, clientVersion: '0.1.8',
+      fetchImpl: platformRouter(routerState) as unknown as typeof fetch,
+      deviceName: 'TEST / user', probeTimeoutMs: 100, requestTimeoutMs: 100,
+      onAccountChanged: async () => { probe.clear(); },
+      onAccountConfirmed: async (accountKey) => {
+        await probeRadarCapabilitiesForAccount(probe, accountKey, session.knowledgeConnection());
+      },
+    });
+    await session.init();
+    expect(await session.login({ baseUrl: 'https://platform.example', email: 'a@example.com', password: 'pw' })).toEqual({ ok: true });
+    expect(session.resolveAccount()).toEqual({ state: 'confirmed', accountKey: 'user-A' });
+    // Old server (no capabilities) => legacy confirmed; probe only hit GET /v1/me with the current ticket.
+    expect(probe.snapshot('user-A')).toMatchObject({ state: 'legacy', legacy: true, confirmed: true });
+    expect(probe.deltaEnabled('user-A')).toBe(false);
+    expect(meCalls.length).toBeGreaterThanOrEqual(1);
+    expect(meCalls.every((call) => call.path === '/v1/me' && call.auth === 'Bearer spk_a')).toBe(true);
+    // Legacy confirmed account can still use tool writes (contract legacy path).
+    const requestLegacy = vi.fn(async () => ({ ok: true as const, data: {} }));
+    const writeLegacy = await tenderRadarRemoteExecutor(fixture.runtime)({
+      toolName: 'tender.status', args: { targetTenderId: 'T-1', status: 'following' }, owner: OWNER,
+      targetTenderId: 'T-1', target: { id: 'T-1' }, request: requestLegacy,
+    });
+    expect(writeLegacy).toMatchObject({ ok: true });
+    expect(requestLegacy).toHaveBeenCalledTimes(1);
+    // Retry/bootstrap re-probes the same confirmed account.
+    const callsBeforeRetry = meCalls.length;
+    expect(await session.bootstrap()).toBe('ok');
+    expect(meCalls.length).toBeGreaterThan(callsBeforeRetry);
+
+    // Switch to B with partial capabilities: old account capability state is cleared, B is probed.
+    routerState.token = 'spk_b';
+    routerState.sessionId = 's-b';
+    routerState.loginUser = { id: 'user-B', email: 'b@example.com' };
+    routerState.bootstrapUser = 'user-B';
+    meResponse = { userId: 'user-B', capabilities: { lifecycle: false, delta: true, annotations: false, writeIdempotency: true } };
+    expect(await session.login({ baseUrl: 'https://platform.example', email: 'b@example.com', password: 'pw' })).toEqual({ ok: true });
+    expect(session.resolveAccount()).toEqual({ state: 'confirmed', accountKey: 'user-B' });
+    expect(probe.snapshot('user-A').state).toBe('capability_unknown');
+    expect(probe.snapshot('user-B')).toMatchObject({ state: 'ready', legacy: false, confirmed: true });
+    expect(probe.lifecycleEnabled('user-B')).toBe(false);
+    expect(probe.deltaEnabled('user-B')).toBe(true);
+    expect(probe.annotationsEnabled('user-B')).toBe(false);
+    expect(probe.writeIdempotencyEnabled('user-B')).toBe(true);
+    expect(probe.toolWriteAllowed('user-B')).toBe(true);
+    expect(probe.toolWriteRequiresIfMatch('user-B')).toBe(false);
+    expect(meCalls.every((call) => call.path === '/v1/me')).toBe(true);
+    expect(meCalls.some((call) => call.auth === 'Bearer spk_b')).toBe(true);
+    const requestB = vi.fn(async () => ({ ok: true as const, data: {} }));
+    const writeB = await tenderRadarRemoteExecutor(fixture.runtime)({
+      toolName: 'tender.status', args: { targetTenderId: 'T-1', status: 'following' }, owner: OWNER,
+      targetTenderId: 'T-1', target: { id: 'T-1' }, request: requestB,
+    });
+    expect(writeB).toMatchObject({ ok: true });
+    expect(requestB).toHaveBeenCalledTimes(1);
   }, 15_000);
 
   it('capability_unknown blocks first tool writes without issuing any request', async () => {
@@ -684,6 +958,10 @@ describe('P1-1a annotationDrafts validation, privacy and lifecycle', () => {
     const emoji = '😀'.repeat(20_000);
     expect(await save('T-emoji', { body: emoji, updatedAt: '2026-12-24T10:00:00Z', baseRevision: 0 })).toMatchObject({ ok: true });
     expect((await current())['T-emoji']?.body).toBe(emoji);
+    // Raw length > 20000 but trim() leaves exactly 20000 code points => accepted and stored trimmed.
+    const padded = `  ${'a'.repeat(20_000)}  `;
+    expect(await save('T-padded', { body: padded, updatedAt: '2026-12-24T10:00:00Z', baseRevision: 0 })).toMatchObject({ ok: true });
+    expect((await current())['T-padded']?.body).toBe('a'.repeat(20_000));
 
     // Limit: 1000 entries max; new key rejected, overwriting an existing key still allowed.
     const drafts = Object.fromEntries(Array.from({ length: 1000 }, (_, index) => [`T-${index}`, {
@@ -697,6 +975,37 @@ describe('P1-1a annotationDrafts validation, privacy and lifecycle', () => {
     expect(await save('T-0', { body: '覆盖旧键', updatedAt: '2026-12-24T10:00:00Z', baseRevision: 0 })).toMatchObject({ ok: true });
     expect((await current())['T-0']?.body).toBe('覆盖旧键');
   }, 15_000);
+
+  it('preserves PersonalNote additive import fields through main store and renderer normalization', async () => {
+    const base = tempDir('radar-p1-1a-note-additive-');
+    const fixture = fixedAccountFixture(base, { state: 'confirmed', accountKey: 'user-A' });
+    const note = {
+      id: 'N-1', tenderId: 'T-1', text: '批注', createdAt: '2026-12-01T00:00:00Z', basedOn: 0,
+      platformNoteId: 'P-9', syncState: 'imported', skipReason: 'duplicate', importedAt: '2026-12-24T10:00:00Z',
+    };
+    expect(await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'personal.notes.set', {
+      tenderId: 'T-1', notes: [note],
+    })).toMatchObject({ ok: true });
+    const loaded = await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'personal.load', {});
+    const expected = {
+      platformNoteId: 'P-9', syncState: 'imported', skipReason: 'duplicate', importedAt: '2026-12-24T10:00:00Z',
+    };
+    expect((loaded as { data: { overlays: Record<string, Array<Record<string, unknown>>> } }).data.overlays['T-1'][0]).toMatchObject(expected);
+    const store = new PersonalStore({
+      connectorLocalAction: async () => ({ ok: true, data: (loaded as { data: unknown }).data }),
+    });
+    const normalized = await store.load();
+    expect(normalized.overlays['T-1'][0]).toMatchObject(expected);
+  });
+
+  it('clearProjectListCache drops bw:project-list:cache:v1 for account switch/logout cleanup', () => {
+    const removeItem = vi.fn();
+    clearProjectListCache({ getItem: () => null, setItem: vi.fn(), removeItem });
+    expect(removeItem).toHaveBeenCalledWith(PROJECT_LIST_CACHE_KEY);
+    const setItem = vi.fn();
+    clearProjectListCache({ getItem: () => null, setItem });
+    expect(setItem).toHaveBeenCalledWith(PROJECT_LIST_CACHE_KEY, '');
+  });
 
   it('drafts are isolated per account and unconfirmed identities cannot save/delete drafts', async () => {
     const base = tempDir('radar-p1-1a-draft-isolation-');

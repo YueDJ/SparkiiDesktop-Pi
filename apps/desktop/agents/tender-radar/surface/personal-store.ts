@@ -220,7 +220,18 @@ export class PersonalStore {
     if (!this.available) return clone(this.data);
     const result = await this.api.connectorLocalAction!('tender-radar', 'personal.load');
     if (revision !== this.mutationRevision) return clone(this.data);
-    if (!result.ok) { this.available = false; this.error = errorOf(result); return clone(this.data); }
+    if (!result.ok) {
+      const code = typeof result.error === 'object' ? result.error?.code : undefined;
+      if (code === 'IDENTITY_UNCONFIRMED') {
+        // Never keep the previous account's in-memory data visible while identity is unconfirmed.
+        this.data = empty();
+        this.error = errorOf(result);
+        return clone(this.data);
+      }
+      this.available = false;
+      this.error = errorOf(result);
+      return clone(this.data);
+    }
     return this.apply(valueOf<Partial<PersonalStoreData>>(result));
   }
   snapshot(): PersonalStoreData { return clone(this.data); }

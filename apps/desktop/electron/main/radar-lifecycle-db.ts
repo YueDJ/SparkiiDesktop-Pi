@@ -105,14 +105,28 @@ export function openRadarLifecycleDatabase(dataDir: string): Database.Database {
 
 export function initRadarLifecycleSchema(db: Database.Database): void {
   db.exec(RADAR_LIFECYCLE_SCHEMA_SQL);
-  db.prepare('INSERT INTO radar_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
-    .run('schema_version', String(RADAR_LIFECYCLE_SCHEMA_VERSION));
+  const existing = radarLifecycleSchemaVersion(db);
+  if (existing !== undefined && existing > RADAR_LIFECYCLE_SCHEMA_VERSION) {
+    throw Object.assign(new Error(`radar-lifecycle schema version ${existing} is newer than supported ${RADAR_LIFECYCLE_SCHEMA_VERSION}`), {
+      code: 'RADAR_SCHEMA_UNSUPPORTED',
+    });
+  }
+  if (existing === undefined) {
+    db.prepare('INSERT INTO radar_meta(key, value) VALUES (?, ?)').run('schema_version', String(RADAR_LIFECYCLE_SCHEMA_VERSION));
+  } else if (existing < RADAR_LIFECYCLE_SCHEMA_VERSION) {
+    db.prepare("UPDATE radar_meta SET value = ? WHERE key = 'schema_version'").run(String(RADAR_LIFECYCLE_SCHEMA_VERSION));
+  }
 }
 
 export function createRadarLifecycleDatabase(dataDir: string): Database.Database {
   const db = openRadarLifecycleDatabase(dataDir);
-  initRadarLifecycleSchema(db);
-  return db;
+  try {
+    initRadarLifecycleSchema(db);
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 }
 
 export function radarLifecycleSchemaVersion(db: Database.Database): number | undefined {

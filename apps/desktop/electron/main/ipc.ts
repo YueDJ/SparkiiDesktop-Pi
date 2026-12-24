@@ -3396,6 +3396,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       if (!principal || !rt.externalServices || !target || typeof target !== 'object'
         || typeof target.service !== 'string' || typeof target.targetTenderId !== 'string'
         || (target.action !== undefined && typeof target.action !== 'string')) return unavailable();
+      const identityBlocked = importIdentityUnconfirmed();
+      if (identityBlocked) return { ok: false, error: identityBlocked };
       const imported = await bidImporter.importTender({
         agentId,
         targetTenderId: target.targetTenderId,
