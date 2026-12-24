@@ -10019,6 +10019,7 @@ describe('approval execution canonical race regressions', () => {
     const executor = new ConnectorExecutor(audit as any);
     const connectorHandler = vi.fn(async () => ({ ok: true, data: { exported: true } }));
     executor.register('report.export', connectorHandler);
+    executor.register('legacy.export', connectorHandler);
     const gateway = new CapabilityGateway();
     const key = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
     const pathProbe = {
@@ -10130,7 +10131,7 @@ describe('approval execution canonical race regressions', () => {
 
             },
           },
-          agent: { tools: ['report.export'], prompts: { system: 'test' } },
+          agent: { tools: ['report.export', 'legacy.export'], prompts: { system: 'test' } },
         },
         router: { resolve: () => undefined },
       } as any,
@@ -10163,10 +10164,11 @@ describe('approval execution canonical race regressions', () => {
   async function submitProposal(
     h: Awaited<ReturnType<typeof raceRuntime>>,
     withSuggestedPath = true,
+    toolName = 'report.export',
   ) {
     return h.gate.submit({
       requestId: 'proposal-race-request',
-      toolName: 'report.export',
+      toolName,
       targetSystem: 'report',
       summary: `export ${secret}`,
       payload: {
@@ -10179,20 +10181,14 @@ describe('approval execution canonical race regressions', () => {
     }, { profileId: 'general', sessionId: 's-race', actor: 'tester', taskId: h.taskLifecycle.active('s-race')!.taskId });
   }
 
-  it.each(['dialog', 'audit', 'gateway'] as const)(
-    'blocks proposal-mode connector execution when privacy redaction wins during the %s await',
+  it.each(['audit', 'gateway'] as const)(
+    'blocks legacy proposal-mode execution when privacy redaction wins during the %s await',
     async (window) => {
       const h = await raceRuntime();
-      const proposal = await submitProposal(h, window !== 'dialog');
+      const proposal = await submitProposal(h, true, 'legacy.export');
       const entered = deferred();
       const release = deferred();
-      if (window === 'dialog') {
-        vi.mocked(dialog.showSaveDialog).mockImplementationOnce(async () => {
-          entered.resolve();
-          await release.promise;
-          return { canceled: false, filePath: 'C:/ws/export.txt' };
-        });
-      } else if (window === 'audit') {
+      if (window === 'audit') {
         const append = h.audit.append.getMockImplementation()!;
         h.audit.append.mockImplementation(async (event: any) => {
           if (event.action === 'gateway.lease-issued') {
@@ -10227,30 +10223,19 @@ describe('approval execution canonical race regressions', () => {
     },
   );
 
-  it('commits the chosen export path to the canonical proposal before connector execution', async () => {
+  it('does not execute or open a save dialog for a migrated report.export legacy proposal', async () => {
     const h = await raceRuntime();
-    const proposal = await submitProposal(h, false);
-    vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({
-      canceled: false,
-      filePath: 'C:/ws/export.txt',
-    });
-    h.connectorHandler.mockImplementationOnce(async (payload: Record<string, unknown>) => {
-      expect(payload.path).toBe('C:/ws/export.txt');
-      expect(h.gate.get(proposal.id)?.payload).toBe(payload);
-      expect(h.gate.get(proposal.id)?.payloadHash).toBe(
-        (await import('@sparkii/approval')).hashPayload(payload),
-      );
-      return { ok: true, data: { exported: true } };
-    });
-
+    const proposal = await submitProposal(h, false, 'report.export');
     const out = await h.handlers.get('sparkii:decideApproval')!(null, proposal.id, true) as Proposal;
-    expect(out).toMatchObject({ status: 'executed', execution: { ok: true } });
-    expect(h.connectorHandler).toHaveBeenCalledTimes(1);
+    expect(out).toMatchObject({ status: 'approved' });
+    expect(out.execution).toBeUndefined();
+    expect(h.connectorHandler).not.toHaveBeenCalled();
+    expect(dialog.showSaveDialog).not.toHaveBeenCalled();
   });
 
-  it('blocks approved connector execution when session privacy admission fails', async () => {
+  it('blocks approved legacy connector execution when session privacy admission fails', async () => {
     const h = await raceRuntime();
-    const proposal = await submitProposal(h);
+    const proposal = await submitProposal(h, true, 'legacy.export');
     h.rt.sessionPromptGuard = vi.fn(async () => ({ ok: false, error: { code: 'SESSION_ISOLATED', message: 'isolated' } }));
     const out = await h.handlers.get('sparkii:decideApproval')!(null, proposal.id, true) as Proposal;
     expect(out.execution?.ok).toBe(false);

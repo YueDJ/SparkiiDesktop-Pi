@@ -102,5 +102,17 @@ it('production approval yaml files only contain requireApproval and timeoutMs wi
     expect(lines, profileName).toHaveLength(2);
     expect(lines[0], profileName).toMatch(/^requireApproval:\s*\[\]$/);
     expect(lines[1], profileName).toMatch(/^timeoutMs:\s*300000$/);
+    if (profileName === 'bid-writing') {
+      expect(raw).toContain('unified action engine');
+      expect(raw).not.toContain('P0b will wire it');
+      expect(raw).not.toContain('workspace CRUD 免审');
+      expect(raw).not.toContain('区外拒绝');
+    }
   }
+});
+
+it('production bid-writing roles grant write and high-risk approval to reviewer and admin', () => {
+  const raw = readFileSync(join(__dirname, '..', 'agents', 'bid-writing', 'security', 'roles.yaml'), 'utf8');
+  expect(raw).toMatch(/name:\s*reviewer[\s\S]*?canApprove:\s*\['write',\s*'high-risk'\]/);
+  expect(raw).toMatch(/name:\s*admin[\s\S]*?canApprove:\s*\['write',\s*'high-risk'\]/);
 });

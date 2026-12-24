@@ -61,6 +61,20 @@ describe('present', () => {
     expect(high.actions.trustDir).toBeNull();
   });
 
+  it('offers session-tool memory but never trust-dir for connector/plugin tools (including P2 pending)', () => {
+    const base = { summary: 'x', risk: 'write', preview: { kind: 'text', lines: [] } };
+    const sessionTool = present({ ...base, capability: 'connector.invoke', resourceKind: 'connector', memoryEligible: 'session-tool', scope: 'plugin' });
+    expect(sessionTool.actions.session).toBe('本会话允许此工具');
+    expect(sessionTool.actions.trustDir).toBeNull();
+    const connector = present({ ...base, capability: 'connector.invoke', resourceKind: 'connector', memoryEligible: null });
+    expect(connector.actions.session).toBeNull();
+    expect(connector.actions.trustDir).toBeNull();
+    const p2 = present({ ...base, id: 'p2', parentProposalId: 'p1', parentActionId: 'a1', capability: 'connector.invoke', resourceKind: 'connector', memoryEligible: null, timeoutMs: 60_000 });
+    expect(p2.chrome.mode).toBe('panel');
+    expect(p2.actions.session).toBeNull();
+    expect(p2.actions.trustDir).toBeNull();
+  });
+
   it('partitions pending proposals by chrome mode', () => {
     const write = { id: 'w', summary: '写入', risk: 'write' };
     const high = { id: 'h', summary: '删除', risk: 'high-risk' };

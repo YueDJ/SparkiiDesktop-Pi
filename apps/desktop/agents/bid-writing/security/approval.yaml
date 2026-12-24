@@ -1,12 +1,9 @@
-# Approval follows the unified P0 capability-boundary model.
-# In-workspace CRUD (including delete) is allowed by Task Grant and audited;
-# it does not produce an Approval Proposal.
-# External directory writes pop one confirmation (reject / only this time /
-# trust this directory); high-risk targets are confirmed again on every attempt.
-# `report.export` keeps its actual P0 link unchanged; P0b will wire it into the
-# unified action engine.
-# Hard denies (critical roots, trust anchors, .sparkii, the data dir) and Shell
-# policy are unchanged. The session `permission_mode` column stays for DB
-# compatibility but no longer changes any decision.
+# Approval follows the unified P0/P0b action engine (Main RuntimeActionRouter +
+# ActionNormalizer + evaluatePolicy). In-workspace CRUD is allowed by Task Grant;
+# external directory writes pop one confirmation; high-risk targets re-confirm.
+# report.export now runs through the unified action engine: Main save dialog +
+# classifyPath + high-risk/overwrite second confirmation + CAS + backup + atomic
+# write; the renderer/model cannot pass a path and the tool never enters session
+# memory. Hard denies, skill/role approvals and Shell policy are unchanged.
 requireApproval: []
 timeoutMs: 300000

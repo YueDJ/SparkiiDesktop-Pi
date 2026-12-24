@@ -159,6 +159,46 @@ describe('ApprovalInbox', () => {
     expect(screen.queryByText('信任此目录')).toBeNull();
   });
 
+  it('keeps P2 pending with parent ids visible, excludes P1 approved, and rejects only P2', async () => {
+    const p1 = proposal({ id: 'p1', requestId: 'r1', status: 'approved' });
+    const p2 = proposal({
+      id: 'p2', requestId: 'r2', status: 'pending', parentProposalId: 'p1', parentActionId: 'a1',
+      toolName: 'report.export', capability: 'connector.invoke', resourceKind: 'path', risk: 'high-risk',
+      timeoutMs: 60_000, preview: { kind: 'text', lines: ['C:/ws/out.docx', '旧文件摘要', '高危目标：需二次确认'] },
+    });
+    const decideApproval = vi.fn(async () => ({}));
+    let emit: ((payload: unknown) => void) | undefined;
+    const api = makeApi({
+      listPendingApprovals: async () => [p1, p2],
+      decideApproval,
+      on: (channel: string, cb: (payload: unknown) => void) => { if (channel === 'approval') emit = cb; return () => {}; },
+    });
+    const { result } = renderHook(() => useApprovalInbox(), { wrapper: wrapper(api) });
+    await waitFor(() => expect([...result.current.proposals.keys()]).toEqual(['p2']));
+    await act(async () => { await result.current.decide('p2', false); });
+    expect(decideApproval).toHaveBeenCalledWith('p2', false, undefined, undefined);
+    expect(result.current.proposals.has('p2')).toBe(false);
+    act(() => { emit?.({ ...p2, status: 'denied' }); });
+    expect(result.current.proposals.has('p2')).toBe(false);
+    expect(result.current.proposals.has('p1')).toBe(false);
+  });
+
+  it('offers session-tool memory on connector card and never trust-dir', async () => {
+    const decideApproval = vi.fn(async () => ({}));
+    const api = makeApi({ decideApproval });
+    render(
+      <ApprovalInboxProvider api={api as never}>
+        <ApprovalCard proposal={proposal({
+          toolName: 'tender.status', targetSystem: 'platform:connector.invoke',
+          capability: 'connector.invoke', resourceKind: 'connector-target', risk: 'write', memoryEligible: 'session-tool',
+        }) as never} claimOnMount />
+      </ApprovalInboxProvider>,
+    );
+    expect(screen.queryByText('信任此目录')).toBeNull();
+    fireEvent.click(screen.getByText('本会话允许此工具'));
+    await waitFor(() => expect(decideApproval).toHaveBeenCalledWith('p1', true, undefined, 'session'));
+  });
+
   it('excludes a claimed inline card from the unclaimed drawer list', async () => {
     const api = {
       listPendingApprovals: async () => [proposal({ capability: 'fs.write', resourceKind: 'path', risk: 'write', memoryEligible: null })],

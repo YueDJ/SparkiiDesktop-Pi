@@ -114,6 +114,18 @@ describe('HighRiskApprovalDialog', () => {
     expect(screen.queryByText('信任此目录')).toBeNull();
   });
 
+  it('shows a P2 high-risk proposal with inherited timeout/preview and no session/trust buttons', async () => {
+    renderApproval(<HighRiskApprovalDialog />, [{
+      ...PROPOSAL, id: 'p2', requestId: 'r2', risk: 'high-risk', parentProposalId: 'p1', parentActionId: 'a1',
+      timeoutMs: 60_000, preview: { kind: 'text', lines: ['C:/ws/out.docx', '旧文件摘要', '高危目标：需二次确认'] },
+    }]);
+    expect(await screen.findByRole('dialog', { name: '导出审核报告' })).toBeTruthy();
+    expect(screen.getByText(/旧文件摘要/)).toBeTruthy();
+    expect(document.querySelector('.ui-countdown')?.textContent).toMatch(/^(60|59|58)s$/);
+    expect(screen.queryByText('本会话允许此工具')).toBeNull();
+    expect(screen.queryByText('信任此目录')).toBeNull();
+  });
+
   it('renders nothing when there is no high-risk proposal', async () => {
     renderApproval(<HighRiskApprovalDialog />, [PROPOSAL]);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());

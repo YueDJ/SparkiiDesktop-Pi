@@ -2,8 +2,8 @@ roles:
   - name: reviewer
     pages: [home]
     tools: [read, ls, document.read, knowledge.search]
-    canApprove: []
+    canApprove: ['write', 'high-risk']
   - name: admin
     pages: [home, audit]
     tools: [read, ls, write, edit, delete, move, document.read, knowledge.search, report.export]
-    canApprove: []
+    canApprove: ['write', 'high-risk']
