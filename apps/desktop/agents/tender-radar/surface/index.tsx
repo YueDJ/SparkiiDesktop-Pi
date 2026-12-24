@@ -330,6 +330,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const mounted = useRef(true);
   const reloadRef = useRef<(() => void) | null>(null);
+  const settingsReloadRef = useRef<(() => void) | null>(null);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   // Main-process cache/conflict broadcasts: drop read-cache ETags and merge conflict current into UI.
   useEffect(() => {
@@ -355,6 +356,13 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         setModal(null);
         setPendingWrite(null);
         setWriteValidationError(null);
+        privacyChangingRef.current = false;
+        setBusy(false);
+        // N-A: clear per-account usage/news immediately and reload for the new account.
+        setUsage(null);
+        setUsageAccess('unread');
+        setNews([]);
+        setSettingsError(null);
         taskRuntimeRef.current?.store.resetForAccountSwitch();
         // RR2: never render the previous account's manual/overlays while the new account load is pending/failed.
         storeRef.current.resetForAccountSwitch();
@@ -362,6 +370,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         setError(null);
         setOffline(false);
         reloadRef.current?.();
+        settingsReloadRef.current?.();
         return;
       }
       const current = event.current;
@@ -531,9 +540,11 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
 
   const loadSettings = useCallback(async () => {
     const client = apiRef.current.client;
+    const accountGen = storeRef.current.accountGeneration();
     // 额度与动态分开取：`/v1/usage` 对成员开放（200 只有 dailyAnalysis），未放行账号 403；它失败不该把动态一起拖下水。
     const [usageResult, newsResult] = await Promise.allSettled([client.getUsage(), client.listNews()]);
-    if (!mounted.current) return;
+    // N-A: old-account /usage or /news response must not overwrite the new account's quota/news.
+    if (!mounted.current || accountGen !== storeRef.current.accountGeneration()) return;
     if (usageResult.status === 'fulfilled') {
       setUsage(usageResult.value); setUsageAccess('ok');
     } else if (usageForbidden(usageResult.reason)) {
@@ -548,6 +559,10 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     else if (newsResult.status === 'rejected') setSettingsError(`动态暂不可用：${describeError(newsResult.reason)}`);
     else setSettingsError(null);
   }, []);
+  useEffect(() => {
+    settingsReloadRef.current = () => { void loadSettings(); };
+    return () => { settingsReloadRef.current = null; };
+  }, [loadSettings]);
   const readDeltaCapability = useCallback(async (): Promise<boolean> => {
     const api = platformApi();
     if (typeof api.connectorLocalAction !== 'function') return false;
@@ -1074,17 +1089,30 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   }, [effectiveSessionId]);
 
   const saveNote = async (item: Opportunity, text: string, anchor?: string, noteId?: string): Promise<void> => {
+    const accountGen = storeRef.current.accountGeneration();
     setBusy(true); setDetailError(null);
     try {
       if (containsContactData(text) || (anchor !== undefined && containsContactData(anchor))) throw new Error('个人补充不能包含联系人或电话');
       const current = notes[item.id] ?? [];
       const next = noteId ? current.map((note) => note.id === noteId ? { ...note, text, anchor, createdAt: new Date().toISOString() } : note) : [...current, { id: id('note'), tenderId: item.id, text, anchor, createdAt: new Date().toISOString(), basedOn: isPrivate(item) ? 0 : item.analysisSummary?.version ?? 0 }];
-      await storeRef.current.setNotes(item.id, next); setNotes((value) => ({ ...value, [item.id]: next }));
-    } catch (reason) { setDetailError(describeError(reason)); throw reason; }
-    finally { setBusy(false); }
+      await storeRef.current.setNotes(item.id, next);
+      if (accountGen !== storeRef.current.accountGeneration()) return;
+      setNotes((value) => ({ ...value, [item.id]: next }));
+    } catch (reason) {
+      if (accountGen !== storeRef.current.accountGeneration()) return;
+      setDetailError(describeError(reason)); throw reason;
+    }
+    finally { if (accountGen === storeRef.current.accountGeneration()) setBusy(false); }
   };
   const deleteNote = async (item: Opportunity, noteId: string): Promise<void> => {
-    setBusy(true); try { const next = (notes[item.id] ?? []).filter((note) => note.id !== noteId); await storeRef.current.setNotes(item.id, next); setNotes((value) => ({ ...value, [item.id]: next })); setNotice('批注已删除'); } finally { setBusy(false); }
+    const accountGen = storeRef.current.accountGeneration();
+    setBusy(true);
+    try {
+      const next = (notes[item.id] ?? []).filter((note) => note.id !== noteId);
+      await storeRef.current.setNotes(item.id, next);
+      if (accountGen !== storeRef.current.accountGeneration()) return;
+      setNotes((value) => ({ ...value, [item.id]: next })); setNotice('批注已删除');
+    } finally { if (accountGen === storeRef.current.accountGeneration()) setBusy(false); }
   };
   const removeItemById = (id: string) => {
     setItems((current) => current.filter((item) => item.id !== id));
@@ -1116,7 +1144,6 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     const currentDeleted = Boolean(current && current.deletedAt !== null && current.deletedAt !== undefined && String(current.deletedAt).trim());
     // R3/N6: unified with main — only NOT_FOUND on tender-level writes deletes; analysis child 404 and
     // legacy TARGET_UNKNOWN are action-level errors (no row/cache deletion).
-    const tenderLevelAction = context.action === 'claim' || context.action === 'release' || context.action === 'status' || context.action === 'generate';
     const deleteByNotFound = isTenderLevelNotFound(code, context.action);
     const deleted = code === 'TENDER_DELETED' || currentDeleted || deleteByNotFound;
     const displayCode = deleted ? 'TENDER_DELETED' : code;
@@ -1334,6 +1361,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   };
   const claim = async (item: Opportunity, opts: { expectedRevision?: number; idempotencyKey?: string; action?: 'claim' | 'release' } = {}) => {
     if (isPrivate(item)) return;
+    const accountGen = storeRef.current.accountGeneration();
     const action: 'claim' | 'release' = opts.action ?? (item.claim ? 'release' : 'claim');
     if (isArchivedTeam(item)) {
       setConflict({ code: 'TENDER_ARCHIVED', tenderId: item.id, action });
@@ -1349,25 +1377,32 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       };
       if (action === 'release') {
         const result = await apiRef.current.client.releaseClaim(item.id, requestOptions);
+        if (accountGen !== storeRef.current.accountGeneration()) return;
         const { claim: _claim, ...rest } = item;
         updateItem(applyWriteLifecycle(rest, result as unknown as TenderWriteLifecycle));
       } else {
         const result = await apiRef.current.client.claimTender(item.id, requestOptions);
+        if (accountGen !== storeRef.current.accountGeneration()) return;
         updateItem(applyWriteLifecycle({ ...item, claim: result }, result));
       }
       apiRef.current.client.clearReadCache('detail');
-    } catch (reason) { handleWriteFailure(reason, { action, item }); } finally { setBusy(false); }
+    } catch (reason) {
+      if (accountGen !== storeRef.current.accountGeneration()) return;
+      handleWriteFailure(reason, { action, item });
+    } finally { if (accountGen === storeRef.current.accountGeneration()) setBusy(false); }
   };
   const status = async (item: Opportunity, next: string, opts: { expectedRevision?: number; idempotencyKey?: string; note?: string } = {}) => {
     if (!isPrivate(item) && isArchivedTeam(item) && next !== 'won' && next !== 'lost') {
       setConflict({ code: 'TENDER_ARCHIVED', tenderId: item.id, action: 'status', status: next });
       return;
     }
+    const accountGen = storeRef.current.accountGeneration();
     setBusy(true); setDetailError(null);
     try {
       if (isPrivate(item)) {
         if (!Object.prototype.hasOwnProperty.call(LOCAL_STATUS_NAMES, next)) throw new Error('本地状态无效');
         const updated = await storeRef.current.updateStatus(item.id, next as LocalFollowUpStatus);
+        if (accountGen !== storeRef.current.accountGeneration()) return;
         updateItem(updated); setNotice('本地状态已更新'); return;
       }
       const expected = opts.expectedRevision ?? capturedRevisionOf(item);
@@ -1380,9 +1415,13 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         idempotencyKey: opts.idempotencyKey ?? id('status'),
         ...(ifMatch ? { ifMatch } : {}),
       });
+      if (accountGen !== storeRef.current.accountGeneration()) return;
       updateItem(applyWriteLifecycle({ ...item, followUp: result }, result));
       apiRef.current.client.clearReadCache('detail');
-    } catch (reason) { handleWriteFailure(reason, { action: 'status', item, status: next }); } finally { setBusy(false); }
+    } catch (reason) {
+      if (accountGen !== storeRef.current.accountGeneration()) return;
+      handleWriteFailure(reason, { action: 'status', item, status: next });
+    } finally { if (accountGen === storeRef.current.accountGeneration()) setBusy(false); }
   };
   const feedback = async (item: Opportunity, worthwhile: boolean, opts: { expectedRevision?: number; idempotencyKey?: string } = {}) => {
     const current = selectedRef.current;
@@ -1390,6 +1429,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     if (isPrivate(item) || !current || current.id !== item.id || !report || !analysisMatchesTarget(report, current)) {
       setDetailError('团队详评与当前商机版本不一致，请刷新后重试'); return;
     }
+    const accountGen = storeRef.current.accountGeneration();
     setBusy(true); setDetailError(null);
     try {
       const expected = opts.expectedRevision ?? capturedRevisionOf(item);
@@ -1400,10 +1440,14 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         idempotencyKey: opts.idempotencyKey ?? id('feedback'),
         ...(ifMatch ? { ifMatch } : {}),
       });
+      if (accountGen !== storeRef.current.accountGeneration()) return;
       if (!isPrivate(current)) updateItem(applyWriteLifecycle(current, result));
       apiRef.current.client.clearReadCache('detail');
       setNotice('感谢反馈，已记录');
-    } catch (reason) { handleWriteFailure(reason, { action: 'feedback', item }); } finally { setBusy(false); }
+    } catch (reason) {
+      if (accountGen !== storeRef.current.accountGeneration()) return;
+      handleWriteFailure(reason, { action: 'feedback', item });
+    } finally { if (accountGen === storeRef.current.accountGeneration()) setBusy(false); }
   };
   /*
    * 写操作一律先走 APP 内模态（`pendingWrite`），用户点「确认」才发第一次请求。
@@ -1462,6 +1506,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     return { ...parsed, title: str('title') ?? parsed.title, buyer: str('buyer'), region: str('region') ?? parsed.region, category: str('category') ?? parsed.category, deadline: str('deadline') ?? parsed.deadline, description: str('description') ?? parsed.description, sourceUrl: str('sourceUrl'), budget: typeof value.budget === 'number' && Number.isFinite(value.budget) ? value.budget : parsed.budget };
   };
   const saveManual = async (input: ManualInput) => {
+    const accountGen = storeRef.current.accountGeneration();
     setBusy(true);
     const manualId = id('manual');
     const attachments: LocalAttachment[] = [];
@@ -1471,12 +1516,14 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         for (const file of input.files) {
           const attachmentId = id('file');
           const storagePath = await storeRef.current.writeAttachment(manualId, attachmentId, file);
+          if (accountGen !== storeRef.current.accountGeneration()) return;
           attachments.push({ id: attachmentId, name: attachmentName(file.name, attachmentId), size: file.size, type: file.type || undefined, storagePath });
         }
       } catch (reason) {
         await Promise.all(attachments.map((file) => storeRef.current.deleteAttachment(manualId, file.id).catch(() => undefined)));
         throw reason;
       }
+      if (accountGen !== storeRef.current.accountGeneration()) return;
       const item: PrivateOpportunity = {
         kind: 'private', id: manualId, title: redactContactData(input.title), buyer: input.buyer ? redactContactData(input.buyer) : undefined, region: redactContactData(input.region || '待确认'), category: redactContactData(input.category),
         budget: input.budget ? Number(input.budget) : undefined, deadline: input.deadline || undefined, description: input.description ? redactContactData(input.description) : undefined, sourceUrl: input.sourceUrl ? redactContactData(input.sourceUrl) : undefined,
@@ -1484,12 +1531,15 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         attachments, timeline: [{ id: id('event'), at: now, title: '本地创建', detail: '手动录入' }],
       };
       item.score = scoreLocally(item); item.timeline.push({ id: id('event'), at: now, title: '本地快评', detail: `匹配度 ${item.score.total}` });
+      if (accountGen !== storeRef.current.accountGeneration()) return;
       try {
         await storeRef.current.addManual(item, { name: input.contact, phone: input.phone });
       } catch (reason) {
+        if (accountGen !== storeRef.current.accountGeneration()) return;
         await Promise.all(attachments.map((file) => storeRef.current.deleteAttachment(manualId, file.id).catch(() => undefined)));
         throw reason;
       }
+      if (accountGen !== storeRef.current.accountGeneration()) return;
       setItems((current) => [item, ...current]); setManualOpen(false);
       if (input.visibility === 'team') {
         const shared = await share(item);
@@ -1501,33 +1551,43 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       } else {
         openItem(item); setFilters(DEFAULT_FILTERS);
       }
-    } finally { setBusy(false); }
+    } finally { if (accountGen === storeRef.current.accountGeneration()) setBusy(false); }
   };
   const share = async (item: PrivateOpportunity): Promise<boolean> => {
     const gateKey = `share:${item.id}`;
     if (!gateRef.current.tryAcquire(gateKey)) return false;
+    const accountGen = storeRef.current.accountGeneration();
     setBusy(true); setDetailError(null);
     try {
       const uploadIds: string[] = [];
       for (const file of item.attachments) {
         const bytes = await storeRef.current.readAttachment(item.id, file.id);
+        if (accountGen !== storeRef.current.accountGeneration()) return false;
         const uploaded = await apiRef.current.client.uploadAttachment({
           filename: file.name, contentType: file.type && /^[\w.+-]+\/[\w.+-]+$/.test(file.type) ? file.type : 'application/octet-stream', bytes,
         }, { idempotencyKey: `share-${item.id}-upload-${file.id}` });
+        if (accountGen !== storeRef.current.accountGeneration()) return false;
         uploadIds.push(uploaded.uploadId);
       }
+      if (accountGen !== storeRef.current.accountGeneration()) return false;
       const result = await apiRef.current.client.createSharedOpportunity({ title: redactContactData(item.title), buyer: item.buyer ? redactContactData(item.buyer) : undefined, region: redactContactData(item.region ?? ''), category: redactContactData(item.category), budget: item.budget ? { amount: item.budget, currency: 'CNY' } : undefined, deadline: item.deadline, description: item.description ? redactContactData(item.description) : undefined, sourceUrl: item.sourceUrl ? redactContactData(item.sourceUrl) : undefined, uploadIds }, { idempotencyKey: `share-${item.id}` });
+      if (accountGen !== storeRef.current.accountGeneration()) return false;
       await storeRef.current.archiveShared(item, result.tenderId);
+      if (accountGen !== storeRef.current.accountGeneration()) return false;
       const local = storeRef.current.snapshot();
       setNotes(local.overlays);
       setItems((current) => current.filter((entry) => entry.id !== item.id)); clearSelected(); setModal(null); setView('list'); setFilters({ ...DEFAULT_FILTERS, scope: 'team' }); setNotice('已共享给团队，可在团队列表查看'); void load();
       return true;
-    } catch (reason) { handleWriteFailure(reason, { action: 'share', item }); return false; } finally { gateRef.current.release(gateKey); setBusy(false); }
+    } catch (reason) {
+      if (accountGen !== storeRef.current.accountGeneration()) return false;
+      handleWriteFailure(reason, { action: 'share', item }); return false;
+    } finally { gateRef.current.release(gateKey); if (accountGen === storeRef.current.accountGeneration()) setBusy(false); }
   };
   /** 推一次开关到本地存储（prepare → commit）、必要时轮换会话；成功返回 true。 */
   const applyPrivacyFlags = async (next: PrivacyFlags): Promise<boolean> => {
     if (privacyChangingRef.current) return false;
     if (privacyBlockedRef.current && (next.privateModelAllowed || next.personalContextAllowed)) return false;
+    const accountGen = storeRef.current.accountGeneration();
     const recoverFromBlock = privacyBlockedRef.current;
     privacyChangingRef.current = true;
     privacyRevisionRef.current += 1;
@@ -1537,27 +1597,33 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     let persisted = false;
     try {
       const prepared = await storeRef.current.preparePrivacy(next);
+      if (accountGen !== storeRef.current.accountGeneration()) return false;
       persisted = true;
       privacyRef.current = next; setPrivacy(next);
       if (transition.isolated) {
         const old = sessionRef.current;
         if (!old) throw new Error('无法建立隐私隔离会话，请勿继续使用旧对话');
         await sparkii().abortChat?.(old).catch(() => undefined);
+        if (accountGen !== storeRef.current.accountGeneration()) return false;
         privacyEpochRef.current += 1;
         pendingSessionRef.current = null;
         sessionRef.current = null; setEffectiveSessionId(null);
         if (typeof sparkii().isolateSession !== 'function') throw new Error('会话隔离暂不可用，请勿继续使用旧对话');
         const isolated = await sparkii().isolateSession(old);
+        if (accountGen !== storeRef.current.accountGeneration()) return false;
         if (!isolated.ok) throw new Error(isolated.error?.message ?? '会话隔离失败，请勿继续使用旧对话');
       }
       await storeRef.current.commitPrivacy(next, prepared.revision);
+      if (accountGen !== storeRef.current.accountGeneration()) return false;
       privacyBlockedRef.current = false; setPrivacyBlocked(false);
       // 开关跟着会话走：当前会话的账本要跟上，否则回访时会被当成"状态不同"再问一次。
       if (sessionRef.current) void writeSessionFlags(sessionRef.current, next);
       if (transition.isolated || recoverFromBlock) await ensureSession();
+      if (accountGen !== storeRef.current.accountGeneration()) return false;
       setNotice(next.privateModelAllowed || next.personalContextAllowed ? '已允许相关内容进入对话' : '已禁止相关内容进入对话');
       return true;
     } catch (reason) {
+      if (accountGen !== storeRef.current.accountGeneration()) return false;
       if (!persisted) {
         privacyRef.current = previous; setPrivacy(previous);
       } else {
@@ -1568,8 +1634,10 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setNotice(message);
       return false;
     } finally {
-      privacyChangingRef.current = false;
-      setBusy(false);
+      if (accountGen === storeRef.current.accountGeneration()) {
+        privacyChangingRef.current = false;
+        setBusy(false);
+      }
     }
   };
   const changePrivacy = (key: keyof PrivacyFlags, value: boolean) => {
@@ -1776,14 +1844,19 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     && (detailFailure.code === 'NOT_FOUND' || detailFailure.code === 'FORBIDDEN' || detailFailure.status === 404 || detailFailure.status === 403),
   );
   const deleteLocalContact = async (ownerId: string) => {
+    const accountGen = storeRef.current.accountGeneration();
     setBusy(true); setDetailError(null);
     try {
       await storeRef.current.deleteContact(ownerId);
+      if (accountGen !== storeRef.current.accountGeneration()) return;
       const current = items.find((item) => item.id === ownerId);
       if (current && isPrivate(current)) updateItem({ ...current, contact: undefined });
       setContactRevision((value) => value + 1); setNotice('本地联系人已删除');
-    } catch (reason) { setDetailError(describeError(reason)); throw reason; }
-    finally { setBusy(false); }
+    } catch (reason) {
+      if (accountGen !== storeRef.current.accountGeneration()) return;
+      setDetailError(describeError(reason)); throw reason;
+    }
+    finally { if (accountGen === storeRef.current.accountGeneration()) setBusy(false); }
   };
   const readAttachment = useCallback(async (item: Opportunity, attachmentId: string): Promise<AttachmentBytes> => {
     if (isPrivate(item)) {

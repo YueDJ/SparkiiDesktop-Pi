@@ -109,8 +109,8 @@ const manualOpportunity = (id: string, title: string) => ({
   kind: 'private' as const, id, title, region: '深圳', category: '直饮水',
   createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z', attachments: [], timeline: [],
 });
-const personalData = (manual: ReturnType<typeof manualOpportunity>[], overlays: Record<string, unknown[]> = {}, privacy = { privateModelAllowed: false, personalContextAllowed: false }) => ({
-  manual, shared: [], overlays, annotationDrafts: {}, isolatedSessions: [], privacy,
+const personalData = (manual: ReturnType<typeof manualOpportunity>[], overlays: Record<string, unknown[]> = {}, privacy = { privateModelAllowed: false, personalContextAllowed: false }, annotationDrafts: Record<string, unknown> = {}) => ({
+  manual, shared: [], overlays, annotationDrafts, isolatedSessions: [], privacy,
 });
 
 function mockWindow() {
@@ -1257,5 +1257,304 @@ describe('R3 复审：RR1 stale load epoch / RR2 账号切换 manual+overlay / G
     expect(isTenderLevelNotFound('NOT_FOUND', 'export')).toBe(false);
     expect(isTenderLevelNotFound('NOT_FOUND', 'feedback')).toBe(false);
     expect(isTenderLevelNotFound('NOT_FOUND', 'cancel-analysis')).toBe(false);
+  });
+});
+
+describe('R4 RR2-M：PersonalStore/UI 非 load 写操作账号代际守卫 + N-A loadSettings epoch', () => {
+  const note = (id: string, tenderId: string, text: string) => ({ id, tenderId, text, createdAt: '2026-12-01T00:00:00Z', basedOn: 0 });
+  const draft = (body: string) => ({ body, updatedAt: '2026-12-01T00:00:00Z', baseRevision: 0 });
+  function setLocalActions(handler: (action: string, args?: Record<string, unknown>) => Promise<{ ok: boolean; data?: unknown; error?: unknown }>) {
+    sparkiiMock().connectorLocalAction.mockImplementation(async (_service: string, action: string, args?: Record<string, unknown>) => handler(action, args));
+  }
+
+  it('RR2-M PersonalStore：notes.set/manual.save/draft.save/privacy.prepare 等旧账号响应切号后全部丢弃，B snapshot 与状态不被覆盖；同账号正常保存仍生效', async () => {
+    const dataA = personalData(
+      [manualOpportunity('M-A', 'A账号手动商机')],
+      { 'M-A': [note('nA', 'M-A', 'A的批注')] },
+      { privateModelAllowed: true, personalContextAllowed: false },
+      { 'M-A': draft('A的草稿') },
+    );
+    const dataB = personalData(
+      [manualOpportunity('M-B', 'B账号手动商机')],
+      { 'M-B': [note('nB', 'M-B', 'B的批注')] },
+      { privateModelAllowed: false, personalContextAllowed: true },
+      { 'M-B': draft('B的草稿') },
+    );
+    const pending = new Map<string, Array<(value: unknown) => void>>();
+    let loads = 0;
+    const storeUnderTest = new PersonalStore({
+      connectorLocalAction: async (_service, action) => {
+        if (action === 'personal.load') {
+          loads += 1;
+          return { ok: true, data: loads === 1 ? dataA : dataB };
+        }
+        if (action === 'personal.privacy.recover') return { ok: true, data: { recovered: false } };
+        if ([
+          'personal.notes.set', 'personal.manual.save', 'radar.annotation.draft.save',
+          'personal.privacy.prepare', 'personal.privacy.commit', 'personal.contact.delete',
+          'personal.archive', 'personal.status', 'radar.annotation.draft.delete',
+        ].includes(action)) {
+          return await new Promise((resolve) => {
+            const list = pending.get(action) ?? [];
+            list.push(resolve);
+            pending.set(action, list);
+          });
+        }
+        return { ok: true, data: { revision: 1 } };
+      },
+    });
+    await storeUnderTest.load();
+    expect(storeUnderTest.snapshot().manual.map((item) => item.id)).toEqual(['M-A']);
+    const calls: Array<Promise<unknown>> = [
+      storeUnderTest.setNotes('M-A', [note('nA2', 'M-A', 'A待保存批注')]),
+      storeUnderTest.addManual(manualOpportunity('M-A2', 'A新增手动商机')),
+      storeUnderTest.saveAnnotationDraft('M-A', draft('A待保存草稿')),
+      storeUnderTest.preparePrivacy({ privateModelAllowed: true, personalContextAllowed: true }),
+      storeUnderTest.commitPrivacy({ privateModelAllowed: true, personalContextAllowed: true }, 3),
+      storeUnderTest.deleteContact('M-A'),
+      storeUnderTest.archiveShared(manualOpportunity('M-A', 'A账号手动商机'), 'T-share'),
+      storeUnderTest.updateStatus('M-A', 'following').then(() => 'ok', (error: unknown) => error),
+      storeUnderTest.deleteAnnotationDraft('M-A'),
+    ];
+    await waitFor(() => expect([...pending.keys()].sort()).toEqual([
+      'personal.archive', 'personal.contact.delete', 'personal.manual.save', 'personal.notes.set',
+      'personal.privacy.commit', 'personal.privacy.prepare', 'personal.status',
+      'radar.annotation.draft.delete', 'radar.annotation.draft.save',
+    ]));
+    // Switch account: reset epoch + load B completes while all A mutations are still in flight.
+    storeUnderTest.resetForAccountSwitch();
+    await storeUnderTest.load();
+    expect(storeUnderTest.snapshot()).toMatchObject({
+      manual: [expect.objectContaining({ id: 'M-B' })],
+      overlays: { 'M-B': [expect.objectContaining({ text: 'B的批注' })] },
+      annotationDrafts: { 'M-B': expect.objectContaining({ body: 'B的草稿' }) },
+      privacy: { privateModelAllowed: false, personalContextAllowed: true },
+    });
+    // Release stale A responses (including a fatal-looking connector error on one action and success A payload on others).
+    for (const [action, resolvers] of pending) {
+      for (const resolve of resolvers) {
+        if (action === 'personal.privacy.prepare') {
+          resolve({ ok: true, data: { data: dataA, revision: 4, restricting: false } });
+        } else if (action === 'personal.privacy.commit') {
+          resolve({ ok: true, data: dataA });
+        } else if (action === 'personal.contact.delete') {
+          resolve({ ok: false, error: { code: 'CONNECTOR_IO', message: 'old account fatal' } });
+        } else {
+          resolve({ ok: true, data: dataA });
+        }
+      }
+    }
+    await Promise.allSettled(calls);
+    // B snapshot/state remains intact; fatal old-account failure did not flip available/error.
+    expect(storeUnderTest.available).toBe(true);
+    expect(storeUnderTest.error).toBeNull();
+    expect(storeUnderTest.snapshot()).toMatchObject({
+      manual: [expect.objectContaining({ id: 'M-B' })],
+      overlays: { 'M-B': [expect.objectContaining({ text: 'B的批注' })] },
+      annotationDrafts: { 'M-B': expect.objectContaining({ body: 'B的草稿' }) },
+      privacy: { privateModelAllowed: false, personalContextAllowed: true },
+    });
+    expect(storeUnderTest.snapshot().manual.map((item) => item.id)).toEqual(['M-B']);
+    expect(storeUnderTest.snapshot().overlays).not.toHaveProperty('M-A');
+    expect(storeUnderTest.snapshot().annotationDrafts).not.toHaveProperty('M-A');
+
+    // Reverse assertion: same-account normal mutations still apply.
+    let current = personalData([]);
+    const liveStore = new PersonalStore({
+      connectorLocalAction: async (_service, action, args) => {
+        if (action === 'personal.load') return { ok: true, data: current };
+        if (action === 'personal.notes.set') {
+          current = personalData([], { [String(args?.tenderId)]: args?.notes as unknown[] });
+          return { ok: true, data: current };
+        }
+        if (action === 'personal.manual.save') {
+          current = personalData([args?.item as ReturnType<typeof manualOpportunity>], current.overlays, current.privacy, current.annotationDrafts);
+          return { ok: true, data: current };
+        }
+        if (action === 'radar.annotation.draft.save') {
+          current = personalData(current.manual, current.overlays, current.privacy, { [String(args?.tenderId)]: args?.draft });
+          return { ok: true, data: current };
+        }
+        if (action === 'personal.privacy.prepare') {
+          const privacy = args?.privacy as { privateModelAllowed: boolean; personalContextAllowed: boolean };
+          const next = personalData(current.manual, current.overlays, privacy, current.annotationDrafts);
+          return { ok: true, data: { data: next, revision: 1, restricting: false } };
+        }
+        return { ok: true, data: { revision: 1 } };
+      },
+    });
+    await liveStore.load();
+    await liveStore.setNotes('T-1', [note('n-live', 'T-1', '正常保存批注')]);
+    expect(liveStore.snapshot().overlays['T-1']?.[0]).toMatchObject({ text: '正常保存批注' });
+    await liveStore.addManual(manualOpportunity('M-live', '正常新增手动商机'));
+    expect(liveStore.snapshot().manual.map((item) => item.id)).toContain('M-live');
+    await liveStore.saveAnnotationDraft('T-1', draft('正常保存草稿'));
+    expect(liveStore.snapshot().annotationDrafts['T-1']).toMatchObject({ body: '正常保存草稿' });
+    await liveStore.preparePrivacy({ privateModelAllowed: true, personalContextAllowed: true });
+    expect(liveStore.snapshot().privacy).toEqual({ privateModelAllowed: true, personalContextAllowed: true });
+  });
+
+  it('RR2-M UI：notes.set 挂起时切 B，释放 A 响应后 B 的 notes/snapshot 不被覆盖', async () => {
+    const dataA = personalData(
+      [manualOpportunity('M-A', 'A账号手动商机')],
+      { 'M-A': [note('nA', 'M-A', 'A原批注')] },
+      { privateModelAllowed: false, personalContextAllowed: false },
+      { 'M-A': draft('A的草稿') },
+    );
+    const dataB = personalData(
+      [manualOpportunity('M-B', 'B账号手动商机')],
+      { 'M-B': [note('nB', 'M-B', 'B原批注')] },
+      { privateModelAllowed: false, personalContextAllowed: false },
+      { 'M-B': draft('B的草稿') },
+    );
+    let resolveNotesSet!: (value: unknown) => void;
+    let loads = 0;
+    store = memoryStore(async (_service, action) => {
+      if (action === 'personal.load') {
+        loads += 1;
+        return { ok: true, data: loads === 1 ? dataA : dataB };
+      }
+      if (action === 'personal.privacy.recover') return { ok: true, data: { recovered: false } };
+      if (action === 'personal.notes.set') return await new Promise((resolve) => { resolveNotesSet = resolve; });
+      return { ok: true, data: { revision: 1 } };
+    });
+    setLocalActions(async (action) => {
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'legacy', legacy: true, confirmed: true, enabled: { lifecycle: false, delta: false, annotations: false, writeIdempotency: false } } };
+      return { ok: true, data: { revision: 1 } };
+    });
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders' && request.method === 'GET') return json({ items: [], page: { hasMore: false } });
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyAnalysis: { used: 1, limit: 10 } });
+      return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
+    };
+    const api = (window as unknown as { sparkii: never }).sparkii;
+    render(<ApprovalInboxProvider api={api}><TenderRadarSurface {...props} radarApi={new RadarApi(api, transport)} personalStore={store} /></ApprovalInboxProvider>);
+    fireEvent.click(screen.getByRole('button', { name: '打开聊天' }));
+    await screen.findByText('A账号手动商机');
+    fireEvent.click(screen.getByText('A账号手动商机'));
+    fireEvent.click(await screen.findByRole('tab', { name: /我的补充/ }));
+    fireEvent.change(screen.getByRole('textbox', { name: '我的补充' }), { target: { value: 'A新批注' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(resolveNotesSet).toBeDefined());
+    act(() => { emitWindow('radar-cache-changed', { reason: 'account-changed' }); });
+    await screen.findByText('B账号手动商机');
+    expect(screen.queryByText('A账号手动商机')).toBeNull();
+    await act(async () => {
+      resolveNotesSet({ ok: true, data: personalData(dataA.manual, { 'M-A': [note('nA', 'M-A', 'A原批注'), note('nA2', 'M-A', 'A新批注')] }, dataA.privacy, dataA.annotationDrafts) });
+      await Promise.resolve();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(store.snapshot().manual.map((item) => item.id)).toEqual(['M-B']);
+    expect(store.snapshot().overlays).toEqual({ 'M-B': [expect.objectContaining({ text: 'B原批注' })] });
+    expect(store.snapshot().annotationDrafts).toEqual({ 'M-B': expect.objectContaining({ body: 'B的草稿' }) });
+    fireEvent.click(screen.getByText('B账号手动商机'));
+    fireEvent.click(await screen.findByRole('tab', { name: /我的补充/ }));
+    await screen.findByText('B原批注');
+    expect(screen.queryByText('A原批注')).toBeNull();
+    expect(screen.queryByText('A新批注')).toBeNull();
+    expect(store.available).toBe(true);
+    expect(store.error).toBeNull();
+  });
+
+  it('RR2-M UI：privacy.prepare 挂起时切 B，释放 A 响应后 B 隐私开关/snapshot 不被覆盖、无旧账号 notice', async () => {
+    const dataA = personalData([manualOpportunity('M-A', 'A账号手动商机')], {}, { privateModelAllowed: false, personalContextAllowed: false });
+    const dataB = personalData([manualOpportunity('M-B', 'B账号手动商机')], {}, { privateModelAllowed: false, personalContextAllowed: false });
+    let resolvePrepare!: (value: unknown) => void;
+    let loads = 0;
+    store = memoryStore(async (_service, action) => {
+      if (action === 'personal.load') { loads += 1; return { ok: true, data: loads === 1 ? dataA : dataB }; }
+      if (action === 'personal.privacy.recover') return { ok: true, data: { recovered: false } };
+      if (action === 'personal.privacy.prepare') return await new Promise((resolve) => { resolvePrepare = resolve; });
+      return { ok: true, data: { revision: 1 } };
+    });
+    setLocalActions(async (action) => {
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'legacy', legacy: true, confirmed: true, enabled: { lifecycle: false, delta: false, annotations: false, writeIdempotency: false } } };
+      return { ok: true, data: { revision: 1 } };
+    });
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders' && request.method === 'GET') return json({ items: [], page: { hasMore: false } });
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyAnalysis: { used: 1, limit: 10 } });
+      return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
+    };
+    const api = (window as unknown as { sparkii: never }).sparkii;
+    render(<ApprovalInboxProvider api={api}><TenderRadarSurface {...props} radarApi={new RadarApi(api, transport)} personalStore={store} /></ApprovalInboxProvider>);
+    fireEvent.click(screen.getByRole('button', { name: '打开聊天' }));
+    await screen.findByText('A账号手动商机');
+    fireEvent.click(screen.getByRole('button', { name: '我的商机' }));
+    await waitFor(() => expect(resolvePrepare).toBeDefined());
+    act(() => { emitWindow('radar-cache-changed', { reason: 'account-changed' }); });
+    await screen.findByText('B账号手动商机');
+    expect(screen.getByRole('button', { name: '我的商机' }).getAttribute('aria-pressed')).toBe('false');
+    await act(async () => {
+      resolvePrepare({ ok: true, data: { data: personalData(dataA.manual, {}, { privateModelAllowed: true, personalContextAllowed: false }, dataA.annotationDrafts), revision: 5, restricting: false } });
+      await Promise.resolve();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(store.snapshot().manual.map((item) => item.id)).toEqual(['M-B']);
+    expect(store.snapshot().privacy).toEqual({ privateModelAllowed: false, personalContextAllowed: false });
+    expect(screen.getByRole('button', { name: '我的商机' }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.queryByText(/已允许相关内容进入对话/)).toBeNull();
+    expect(store.available).toBe(true);
+    expect(store.error).toBeNull();
+  });
+
+  it('N-A loadSettings：account-changed 清空并重载 usage/news，旧账号 /v1/usage 晚到不覆盖 B 额度', async () => {
+    const dataA = personalData([manualOpportunity('M-A', 'A账号手动商机')], {}, { privateModelAllowed: false, personalContextAllowed: false });
+    const dataB = personalData([manualOpportunity('M-B', 'B账号手动商机')], {}, { privateModelAllowed: false, personalContextAllowed: false });
+    let loads = 0;
+    store = memoryStore(async (_service, action) => {
+      if (action === 'personal.load') { loads += 1; return { ok: true, data: loads === 1 ? dataA : dataB }; }
+      if (action === 'personal.privacy.recover') return { ok: true, data: { recovered: false } };
+      return { ok: true, data: { revision: 1 } };
+    });
+    setLocalActions(async (action) => {
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'legacy', legacy: true, confirmed: true, enabled: { lifecycle: false, delta: false, annotations: false, writeIdempotency: false } } };
+      return { ok: true, data: { revision: 1 } };
+    });
+    let resolveAUsage!: (value: Response) => void;
+    let usageCalls = 0;
+    let newsCalls = 0;
+    let resolveANews!: (value: Response) => void;
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders' && request.method === 'GET') return json({ items: [teamItem({ id: 'B-1', title: 'B团队商机' })], page: { hasMore: false } });
+      if (request.path === '/v1/tenders/B-1' && request.method === 'GET') return json({ ...teamItem({ id: 'B-1', title: 'B团队商机' }), attachments: [], versions: [] });
+      if (request.path === '/v1/news' && request.method === 'GET') {
+        newsCalls += 1;
+        if (newsCalls === 1) return await new Promise<Response>((resolve) => { resolveANews = resolve; });
+        return json([{ id: 'N-B', category: 'c', title: 'B新闻标题', summary: 'B摘要', url: 'https://example.invalid/b', publishedAt: '2026-12-02T00:00:00+08:00', source: '来源' }]);
+      }
+      if (request.path === '/v1/usage' && request.method === 'GET') {
+        usageCalls += 1;
+        if (usageCalls === 1) return await new Promise<Response>((resolve) => { resolveAUsage = resolve; });
+        return json({ dailyAnalysis: { used: 1, limit: 10 } });
+      }
+      return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
+    };
+    const api = (window as unknown as { sparkii: never }).sparkii;
+    render(<ApprovalInboxProvider api={api}><TenderRadarSurface {...props} radarApi={new RadarApi(api, transport)} personalStore={store} /></ApprovalInboxProvider>);
+    fireEvent.click(screen.getByRole('button', { name: '打开聊天' }));
+    await waitFor(() => expect(usageCalls).toBe(1));
+    await waitFor(() => expect(newsCalls).toBe(1));
+    // Switch to B while A usage/news are pending; B settings load completes.
+    act(() => { emitWindow('radar-cache-changed', { reason: 'account-changed' }); });
+    await waitFor(() => expect(usageCalls).toBe(2));
+    await waitFor(() => expect(newsCalls).toBe(2));
+    await screen.findByText('B团队商机');
+    await screen.findByTitle('B新闻标题');
+    // Open B detail to observe quota line 1/10.
+    fireEvent.click(screen.getByText('B团队商机'));
+    await waitFor(() => expect(screen.getByTestId('quota-line').textContent).toContain('已用 1/10'));
+    // Release stale A usage/news (7/10, A news); must be ignored by epoch guard.
+    await act(async () => {
+      resolveAUsage(json({ dailyAnalysis: { used: 7, limit: 10 } }));
+      resolveANews(json([{ id: 'N-A', category: 'c', title: 'A新闻标题', summary: 'A摘要', url: 'https://example.invalid/a', publishedAt: '2026-12-01T00:00:00+08:00', source: '来源' }]));
+      await Promise.resolve();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(screen.getByTestId('quota-line').textContent).toContain('已用 1/10');
+    expect(screen.getByTitle('B新闻标题')).toBeTruthy();
+    expect(screen.queryByTitle('A新闻标题')).toBeNull();
   });
 });

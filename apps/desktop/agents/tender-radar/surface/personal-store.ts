@@ -192,15 +192,23 @@ export class PersonalStore {
   private mutationRevision = 0;
   private accountEpoch = 0;
   constructor(private readonly api: LocalDataApi = localApi()) {}
-  private async action<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
+  private async action<T>(name: string, args: Record<string, unknown> = {}, epoch = this.accountEpoch): Promise<T> {
     if (!this.available || typeof this.api.connectorLocalAction !== 'function') throw new LocalActionError('UNAVAILABLE', this.error ?? '本地私人数据暂不可用');
-    const result = await this.api.connectorLocalAction('tender-radar', name, args);
+    let result: DataResult;
+    try {
+      result = await this.api.connectorLocalAction('tender-radar', name, args);
+    } catch (error) {
+      if (epoch !== this.accountEpoch) throw new LocalActionError('ACCOUNT_SWITCHED', '账号已切换');
+      throw error;
+    }
+    // RR2-M: a stale old-account response must neither mutate data nor available/error state.
+    if (epoch !== this.accountEpoch) throw new LocalActionError('ACCOUNT_SWITCHED', '账号已切换');
     if (!result.ok) {
       const code = typeof result.error === 'object' ? result.error.code : undefined;
       // A rejected note or an invalid status is a business answer, not a broken store.
       // Enumerate the business verdicts; anything unknown (store corrupt, transport,
       // permission) takes every local feature offline until the next load().
-      const businessVerdict = ['INVALID_ARGS', 'NOT_FOUND', 'CONTACT_DATA_DENIED', 'PRIVACY_DENIED', 'PRIVACY_REVISION_MISMATCH', 'IDENTITY_UNCONFIRMED'].includes(code ?? '');
+      const businessVerdict = ['INVALID_ARGS', 'NOT_FOUND', 'CONTACT_DATA_DENIED', 'PRIVACY_DENIED', 'PRIVACY_REVISION_MISMATCH', 'IDENTITY_UNCONFIRMED', 'ACCOUNT_SWITCHED'].includes(code ?? '');
       const fatal = !businessVerdict;
       if (fatal) {
         this.available = false;
@@ -209,6 +217,17 @@ export class PersonalStore {
       throw new LocalActionError(code ?? 'LOCAL_ACTION_DENIED', errorOf(result));
     }
     return valueOf<T>(result);
+  }
+  /** Run a mutation for the captured account epoch; stale results are discarded with current data. */
+  private async actionForAccount<T>(name: string, args: Record<string, unknown>, fallback: () => T): Promise<T> {
+    const epoch = this.accountEpoch;
+    try {
+      const value = await this.action<T>(name, args, epoch);
+      return epoch === this.accountEpoch ? value : fallback();
+    } catch (error) {
+      if (epoch !== this.accountEpoch) return fallback();
+      throw error;
+    }
   }
   private apply(raw: Partial<PersonalStoreData>): PersonalStoreData {
     this.data = normalize(raw);
@@ -253,18 +272,28 @@ export class PersonalStore {
   snapshot(): PersonalStoreData { return clone(this.data); }
   accountGeneration(): number { return this.accountEpoch; }
   async preparePrivacy(privacy: { privateModelAllowed: boolean; personalContextAllowed: boolean }): Promise<{ data: PersonalStoreData; revision: number; restricting: boolean }> {
+    const epoch = this.accountEpoch;
     ++this.mutationRevision;
-    const result = await this.action<{ data: PersonalStoreData; revision: number; restricting: boolean }>('personal.privacy.prepare', { privacy });
+    const result = await this.actionForAccount<{ data: PersonalStoreData; revision: number; restricting: boolean }>(
+      'personal.privacy.prepare', { privacy },
+      () => ({ data: clone(this.data), revision: 0, restricting: false }),
+    );
+    if (epoch !== this.accountEpoch) return result;
     this.apply(result.data);
     return result;
   }
   async commitPrivacy(privacy: { privateModelAllowed: boolean; personalContextAllowed: boolean }, expectedRevision: number): Promise<PersonalStoreData> {
-    const result = await this.action<PersonalStoreData>('personal.privacy.commit', { privacy, revision: expectedRevision });
+    const epoch = this.accountEpoch;
+    const result = await this.actionForAccount<PersonalStoreData>(
+      'personal.privacy.commit', { privacy, revision: expectedRevision }, () => clone(this.data),
+    );
+    if (epoch !== this.accountEpoch) return result;
     return this.apply(result);
   }
   async recoverPrivacy(): Promise<boolean> {
-    const result = await this.action<{ recovered: boolean }>('personal.privacy.recover');
-    return result.recovered;
+    const epoch = this.accountEpoch;
+    const result = await this.actionForAccount<{ recovered: boolean }>('personal.privacy.recover', {}, () => ({ recovered: false }));
+    return epoch === this.accountEpoch ? result.recovered : false;
   }
   contactFor(ownerId: string): SealedContact | undefined {
     const manual = this.data.manual.find((entry) => entry.id === ownerId);
@@ -289,12 +318,16 @@ export class PersonalStore {
     return result;
   }
   async deleteContact(ownerId: string): Promise<void> {
-    const result = await this.action<PersonalStoreData>('personal.contact.delete', { ownerId });
+    const epoch = this.accountEpoch;
+    const result = await this.actionForAccount<PersonalStoreData>('personal.contact.delete', { ownerId }, () => clone(this.data));
+    if (epoch !== this.accountEpoch) return;
     this.apply(result);
   }
   /** Move a shared manual record to a creator-only sidecar, retaining sealed contacts and notes. */
   async archiveShared(item: PrivateOpportunity, tenderId: string): Promise<void> {
-    const result = await this.action<PersonalStoreData>('personal.archive', { item, tenderId });
+    const epoch = this.accountEpoch;
+    const result = await this.actionForAccount<PersonalStoreData>('personal.archive', { item, tenderId }, () => clone(this.data));
+    if (epoch !== this.accountEpoch) return;
     this.apply(result);
   }
   private attachmentPath(ownerId: string, attachmentId: string): string {
@@ -324,11 +357,19 @@ export class PersonalStore {
     if (typeof this.api.agentDataDelete === 'function') await this.api.agentDataDelete('tender-radar', this.attachmentPath(ownerId, attachmentId));
   }
   async addManual(item: PrivateOpportunity, contactSecrets?: { name?: string; phone?: string }): Promise<void> {
-    const result = await this.action<PersonalStoreData>('personal.manual.save', { item, ...(contactSecrets ? { contactSecrets } : {}) });
+    const epoch = this.accountEpoch;
+    const result = await this.actionForAccount<PersonalStoreData>('personal.manual.save', { item, ...(contactSecrets ? { contactSecrets } : {}) }, () => clone(this.data));
+    if (epoch !== this.accountEpoch) return;
     this.apply(result);
   }
   async updateStatus(itemId: string, status: LocalFollowUpStatus): Promise<PrivateOpportunity> {
-    const result = await this.action<PersonalStoreData>('personal.status', { itemId, status });
+    const epoch = this.accountEpoch;
+    const result = await this.actionForAccount<PersonalStoreData>('personal.status', { itemId, status }, () => clone(this.data));
+    if (epoch !== this.accountEpoch) {
+      const current = this.data.manual.find((entry) => entry.id === itemId);
+      if (current) return current;
+      throw new LocalActionError('ACCOUNT_SWITCHED', '账号已切换');
+    }
     this.apply(result);
     const updated = this.data.manual.find((entry) => entry.id === itemId);
     if (!updated) throw new Error('本地商机不存在');
@@ -336,16 +377,22 @@ export class PersonalStore {
   }
   async setNotes(tenderId: string, notes: PersonalNote[]): Promise<void> {
     if (notes.some((note) => containsContactData(note.text) || (note.anchor !== undefined && containsContactData(note.anchor)))) throw new Error('个人补充不能包含联系人或电话');
-    const result = await this.action<PersonalStoreData>('personal.notes.set', { tenderId, notes });
+    const epoch = this.accountEpoch;
+    const result = await this.actionForAccount<PersonalStoreData>('personal.notes.set', { tenderId, notes }, () => clone(this.data));
+    if (epoch !== this.accountEpoch) return;
     this.apply(result);
   }
   async saveAnnotationDraft(tenderId: string, draft: AnnotationDraft): Promise<PersonalStoreData> {
     if (containsContactData(draft.body)) throw new Error('批注不能包含联系人或电话');
-    const result = await this.action<PersonalStoreData>('radar.annotation.draft.save', { tenderId, draft });
+    const epoch = this.accountEpoch;
+    const result = await this.actionForAccount<PersonalStoreData>('radar.annotation.draft.save', { tenderId, draft }, () => clone(this.data));
+    if (epoch !== this.accountEpoch) return result;
     return this.apply(result);
   }
   async deleteAnnotationDraft(tenderId: string): Promise<PersonalStoreData> {
-    const result = await this.action<PersonalStoreData>('radar.annotation.draft.delete', { tenderId });
+    const epoch = this.accountEpoch;
+    const result = await this.actionForAccount<PersonalStoreData>('radar.annotation.draft.delete', { tenderId }, () => clone(this.data));
+    if (epoch !== this.accountEpoch) return result;
     return this.apply(result);
   }
 }
