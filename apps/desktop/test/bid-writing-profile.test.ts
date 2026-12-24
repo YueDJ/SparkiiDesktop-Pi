@@ -63,15 +63,15 @@ describe('bid-writing profile — real platform loader', () => {
     }
   });
 
-  it('declares the fixed workspace boundary and nothing else opts in', async () => {
+  it('uses only requireApproval and timeoutMs after the P0 configuration cleanup', async () => {
     const bid = await loadProfile(PROFILE_DIR, { allowUnsigned: true });
-    expect(bid.security.approval.workspaceBoundary).toBe('strict');
-    expect(normalizeProfilePolicy(bid.security.approval, DEFAULT_TOOL_DESCRIPTORS))
-      .toMatchObject({ workspaceBoundary: 'strict' });
+    expect(Object.keys(bid.security.approval).sort()).toEqual(['requireApproval', 'timeoutMs']);
+    expect(normalizeProfilePolicy(bid.security.approval, DEFAULT_TOOL_DESCRIPTORS)).toEqual({
+      requireApproval: [],
+      timeoutMs: 300_000,
+    });
 
     const general = await loadProfile(GENERAL_DIR, { allowUnsigned: true });
-    expect(general.security.approval.workspaceBoundary).toBeUndefined();
-    expect(normalizeProfilePolicy(general.security.approval, DEFAULT_TOOL_DESCRIPTORS))
-      .not.toHaveProperty('workspaceBoundary');
+    expect(Object.keys(general.security.approval).sort()).toEqual(['requireApproval', 'timeoutMs']);
   });
 });

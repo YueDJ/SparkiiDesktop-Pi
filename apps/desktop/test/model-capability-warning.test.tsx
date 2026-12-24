@@ -18,7 +18,6 @@ function makeApi(over: Record<string, unknown> = {}) {
     getChatSession: vi.fn().mockResolvedValue({ workspacePath: 'C:/ws/W' }),
     getChatMessages: vi.fn().mockResolvedValue([]),
     getChatState: vi.fn().mockResolvedValue({ streaming: false, steering: [], followUp: [] }),
-    getPermissionModeState: vi.fn().mockResolvedValue({ mode: 'ask', allowedModes: ['ask', 'auto_review'], taskActive: false, hostShellAvailable: true, reviewerAvailable: true, limitations: [] }),
     promptSession: vi.fn().mockResolvedValue({ ok: true }),
     abortChat: vi.fn().mockResolvedValue({ ok: true, cleared: { steering: [], followUp: [] } }),
     queueMutate: vi.fn().mockResolvedValue({ ok: true }),

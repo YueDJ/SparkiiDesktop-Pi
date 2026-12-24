@@ -2,8 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { AgentSurfaceProps } from '../../../src/surface/contract.js';
 import { useAgentSession } from '../../../src/surface/use-agent-session.js';
 import { useSessionApprovals } from '../../../src/trust/ApprovalInbox.js';
-import { InlineApprovalCard } from '../../../src/trust/InlineApprovalCard.js';
-import type { SessionEntry } from '../../../src/surface/contract.js';
+import { ApprovalCard } from '../../../src/trust/ApprovalCard.js';
 import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
 import { TenderRadarError } from '@sparkii/connectors/src/tender-radar/index.js';
 import type { Analysis, AnalysisStatus, NewsItem, Tender, Usage } from '@sparkii/connectors';
@@ -1184,12 +1183,6 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   // Sending carries no injected context: privacy is enforced by radar.view.get and the
   // personal tools on the main side. The guard only stops sends during a privacy flip.
   const { waiting } = useSessionApprovals(effectiveSessionId);
-  const approvalByRequestId = useMemo(() => new Map(waiting.map((proposal) => [proposal.requestId, proposal])), [waiting]);
-  const renderApprovalCard = useCallback((entry: Extract<SessionEntry, { kind: 'tool' }>) => {
-    const requestId = entry.approvalRequestId;
-    const proposal = requestId ? approvalByRequestId.get(requestId) : undefined;
-    return proposal ? <InlineApprovalCard proposal={proposal} /> : null;
-  }, [approvalByRequestId]);
   const sendGuard = useMemo(() => createSendGuard({
     isChanging: () => privacyChangingRef.current,
     isBlocked: () => privacyBlockedRef.current,
@@ -1516,6 +1509,13 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       </header>
       {privacyHint ? <div className="chat-privacy-hint" data-testid="privacy-hint" role="status"><Icon name="lock" size={11} /><span>{privacyHint}</span><button className="icon-btn" aria-label="关闭说明" onClick={() => setPrivacyHint(null)}><Icon name="close" size={11} /></button></div> : null}
       <div className="chat-panel-body">
+        {waiting.length > 0 && (
+          <div className="approval-inline-stack">
+            {waiting.map((proposal) => (
+              <ApprovalCard key={proposal.id} proposal={proposal} claimOnMount />
+            ))}
+          </div>
+        )}
         <RadarChatSurface
           agent={agent}
           sessionId={effectiveSessionId}
@@ -1540,7 +1540,6 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
             { label: '起草团队跟进话术', prompt: '/followup_draft 起草团队跟进话术', skill: 'followup_draft' },
           ]}
           onSessionCreated={(sessionId: string) => { adoptSession(sessionId); if (incomingRef.current && incomingRef.current !== sessionId) restoreFrame(sessionId); else actionsRef.current.openSession(sessionId, '招标雷达'); }}
-          renderApprovalCard={renderApprovalCard}
           onBeforeSend={beforeSend}
         />
       </div>

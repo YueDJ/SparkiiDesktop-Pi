@@ -738,11 +738,6 @@ export interface SparkiiApi {
     /** 界面上被跳过的空章节（只有标题、没正文）：与「空章」同一类未完成态，导出要拦。 */
     emptyChapters?: string[];
   }): Promise<CompileDocxResult>;
-  getPermissionModeState(agentId: string, sessionId?: string | null): Promise<PermissionModeState>;
-  setChatPermissionMode(
-    sessionId: string,
-    mode: 'ask' | 'auto_review',
-  ): Promise<{ ok: boolean; mode?: 'ask' | 'auto_review'; error?: string }>;
   getLocalSubject(): Promise<{ userId: string; roles: string[] }>;
   chooseDocument(opts?: ChooseDocumentOptions): Promise<{ path?: string }>;
   readDocumentBytes(path: string, sessionId?: string | null): Promise<ReadDocumentBytesResult>;
@@ -882,7 +877,10 @@ export interface SparkiiApi {
   }>>;
   probeOntologyGraph(): Promise<OntologyGraphProbeResult>;
   listPendingApprovals(): Promise<unknown[]>;
-  decideApproval(id: string, approved: boolean, note?: string, approvalScope?: 'once' | 'task'): Promise<unknown>;
+  decideApproval(id: string, approved: boolean, note?: string, approvalScope?: 'once' | 'session' | 'trust-dir'): Promise<unknown>;
+  listTrustedDirs(): Promise<TrustedDirView[]>;
+  addTrustedDir(path: string): Promise<{ ok: true; entry: TrustedDirView } | { ok: false; error: { code: string; message: string } }>;
+  removeTrustedDir(path: string): Promise<{ ok: boolean }>;
   /**
    * 审计查询。不传 `limit` / `cursor` 时返回完整 `AuditEvent[]`（导出与旧调用方依赖这一点）；
    * 传了分页参数时返回 `AuditPage`（`{ rows, nextCursor, hasMore, total, facets }`）。
@@ -981,16 +979,9 @@ export interface SparkiiApi {
   resetInstallId(): Promise<UpdateActionResult>;
 }
 
-export interface PermissionModeState {
-  mode: 'ask' | 'auto_review';
-  allowedModes: Array<'ask' | 'auto_review'>;
-  taskActive: boolean;
-  hostShellAvailable: boolean;
-  reviewerAvailable: boolean;
-  limitations: string[];
-  lastReview?: {
-    decision: 'allow' | 'ask' | 'deny';
-    risk: string;
-    reason: string;
-  };
+export interface TrustedDirView {
+  path: string;
+  addedAt: number;
+  source: 'settings' | 'approval-card';
 }
+

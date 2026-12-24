@@ -1,6 +1,2 @@
-requireApproval:
-  - report.export
+requireApproval: []
 timeoutMs: 300000
-highRiskDoubleConfirm: true
-defaultPermissionMode: ask
-allowedPermissionModes: [ask, auto_review]

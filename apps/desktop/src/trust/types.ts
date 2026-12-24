@@ -30,4 +30,9 @@ export interface ApprovalProposalLike {
   payloadHash?: string;
   sessionId?: string;
   profileId?: string;
+  timeoutMs?: number;
+  capability?: string;
+  resourceKind?: string;
+  memoryEligible?: 'session-shell' | 'session-tool' | null;
+  highRiskCategory?: string;
 }

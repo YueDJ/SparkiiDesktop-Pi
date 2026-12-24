@@ -14,7 +14,7 @@ export interface ProposalDecision {
   status: string;
   result?: unknown;
   /** How far the user meant the approval to reach. Absent means a single action. */
-  approvalScope?: 'once' | 'task';
+  approvalScope?: 'once' | 'task' | 'session' | 'trust-dir';
 }
 
 export type ConnectorReadImageLimits = {

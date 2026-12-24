@@ -75,8 +75,6 @@ function makeApi() {
       streaming: false,
     })),
     getChatState: vi.fn().mockResolvedValue({ streaming: false, steering: [], followUp: [] }),
-    getPermissionModeState: vi.fn().mockResolvedValue({ mode: 'auto_review', allowedModes: ['ask', 'auto_review'], taskActive: false, hostShellAvailable: true, reviewerAvailable: true, limitations: [] }),
-    setChatPermissionMode: vi.fn(async (_id: string, mode: string) => ({ ok: true, mode })),
     getSettings: vi.fn().mockResolvedValue({ chatDetailLevel: 'standard' }),
     getModelOptions: vi.fn().mockResolvedValue({ defaultModel: 'deepseek-v4-flash', models: ['deepseek-v4-flash'], provider: 'deepseek' }),
     listAgentSkills: vi.fn().mockResolvedValue({ skills: [] }),

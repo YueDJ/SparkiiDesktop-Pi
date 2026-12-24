@@ -1,11 +1,9 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { StandardChatSurface, type StandardChatProps } from '../../../src/surface/standard-chat.js';
 import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
-import { applyApprovalStatus } from './approval-timeline.js';
 import { decideTitle, firstAssistantText, firstUserText, placeholderOf } from './title.js';
 import { useSessionApprovals } from '../../../src/trust/ApprovalInbox.js';
-import { InlineApprovalCard } from '../../../src/trust/InlineApprovalCard.js';
-import type { SessionEntry } from '../../../src/surface/contract.js';
+import { ApprovalCard } from '../../../src/trust/ApprovalCard.js';
 
 export { applyChatEvent, normalizeMessages, type ChatEntry } from '@sparkii/ui';
 
@@ -16,9 +14,7 @@ function sparkiiApi(): Pick<SparkiiApi, 'setChatTitle' | 'completeText'> {
 export default function GeneralAgentSurface(props: StandardChatProps) {
   const { sessionId, session, title, api: apiOverride } = props;
   const lastDecisionKey = useRef('');
-  const entries = useMemo(() => applyApprovalStatus(session.entries), [session.entries]);
   const { waiting } = useSessionApprovals(sessionId);
-  const byRequestId = useMemo(() => new Map(waiting.map((p) => [p.requestId, p])), [waiting]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -54,19 +50,20 @@ export default function GeneralAgentSurface(props: StandardChatProps) {
     void api.setChatTitle?.(id, placeholderOf(userText), 'agent');
   };
 
-  const renderApprovalCard = (entry: Extract<SessionEntry, { kind: 'tool' }>) => {
-    const requestId = entry.approvalRequestId;
-    if (!requestId) return null;
-    const proposal = byRequestId.get(requestId);
-    return proposal ? <InlineApprovalCard proposal={proposal} /> : null;
-  };
-
   return (
-    <StandardChatSurface
-      {...props}
-      session={{ ...session, entries }}
-      onSessionCreated={onSessionCreated}
-      renderApprovalCard={renderApprovalCard}
-    />
+    <>
+      {waiting.length > 0 && (
+        <div className="approval-inline-stack">
+          {waiting.map((proposal) => (
+            <ApprovalCard key={proposal.id} proposal={proposal} claimOnMount />
+          ))}
+        </div>
+      )}
+      <StandardChatSurface
+        {...props}
+        session={session}
+        onSessionCreated={onSessionCreated}
+      />
+    </>
   );
 }

@@ -34,8 +34,6 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     figureReconcile: (req) => invoke('figureReconcile', req) as ReturnType<SparkiiApi['figureReconcile']>,
     renderDiagram: (req) => invoke('renderDiagram', req) as ReturnType<SparkiiApi['renderDiagram']>,
     compileDocx: (req) => invoke('compileDocx', req) as ReturnType<SparkiiApi['compileDocx']>,
-    getPermissionModeState: (agentId, sessionId) => invoke('getPermissionModeState', agentId, sessionId) as ReturnType<SparkiiApi['getPermissionModeState']>,
-    setChatPermissionMode: (sessionId, mode) => invoke('setChatPermissionMode', sessionId, mode) as ReturnType<SparkiiApi['setChatPermissionMode']>,
     getLocalSubject: () => invoke('getLocalSubject') as Promise<{ userId: string; roles: string[] }>,
     chooseDocument: (opts) => invoke('chooseDocument', opts) as Promise<{ path?: string }>,
     readDocumentBytes: (path, sessionId) => invoke('readDocumentBytes', path, sessionId) as Promise<import('./api-types.js').ReadDocumentBytesResult>,
@@ -120,6 +118,9 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     listPendingApprovals: () => invoke('listPendingApprovals') as Promise<unknown[]>,
     decideApproval: (id, approved, note, approvalScope) =>
       invoke('decideApproval', id, approved, note, approvalScope),
+    listTrustedDirs: () => invoke('listTrustedDirs') as ReturnType<SparkiiApi['listTrustedDirs']>,
+    addTrustedDir: (path) => invoke('addTrustedDir', path) as ReturnType<SparkiiApi['addTrustedDir']>,
+    removeTrustedDir: (path) => invoke('removeTrustedDir', path) as ReturnType<SparkiiApi['removeTrustedDir']>,
     queryAudit: (filter) => invoke('queryAudit', filter) as Promise<unknown[]>,
     getSettings: () => invoke('getSettings'),
     saveSettings: (settings) => invoke('saveSettings', settings),

@@ -300,8 +300,12 @@ export function createWorkspaceSearchToolDefinitions(cwd: string): ToolDefinitio
         params: Record<string, unknown>,
         signal?: AbortSignal,
         _onUpdate?: unknown,
-        ctx?: { cwd?: string },
-      ) => executeGrep(ctx?.cwd ?? cwd, { ...params, path: params.path ?? "." }, signal),
+        _ctx?: { cwd?: string },
+      ) => {
+        const searchCwd = cwd;
+        const searchPath = typeof params.path === 'string' && params.path ? params.path : '.';
+        return executeGrep(searchCwd, { ...params, path: searchPath }, signal);
+      },
     },
   ] as ToolDefinition[];
 }

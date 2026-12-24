@@ -14,105 +14,112 @@ function matchesPolicyEntry(
   ) ?? false;
 }
 
-/**
- * Structural containment only. Process execution is never "inside" a grant: a
- * Shell action always needs a human decision or an independent review.
- */
-function withinGrant(grant: TaskGrant, action: SecurityAction): boolean {
-  if (action.resources.length === 0) return false;
-  return action.resources.every((resource) => {
-    if (resource.scope === 'critical' || resource.trustAnchor) return false;
-    switch (action.capability) {
-      case 'fs.read':
-        return resource.kind === 'path'
-          && ['workspace', 'input', 'scratch'].includes(resource.scope);
-      case 'fs.write':
-        return resource.kind === 'path'
-          && ['workspace', 'scratch'].includes(resource.scope);
-      case 'process.exec':
-        return false;
-      case 'net.connect':
-        return resource.kind === 'domain'
-          && resource.scope === 'external'
-          && grant.networkDomains.includes(resource.value);
-      case 'connector.invoke':
-        return resource.kind === 'connector'
-          && resource.scope === 'external'
-          && grant.externalCapabilities.includes(resource.value);
-      case 'task.delegate':
-        return resource.kind === 'task'
-          && resource.value === grant.taskId
-          && resource.scope === 'workspace';
-    }
-  });
-}
-
-/** The single, actionable sentence a model sees when it writes outside its workspace. */
 export const WORKSPACE_WRITE_OUTSIDE_REASON =
   '本会话只能修改工作区内的文件：把要改的文件导入项目资料区后再修改。';
 
-/**
- * Fixed policy for a Profile that declared `workspaceBoundary: strict`.
- *
- * The declaration exists because such an agent works entirely inside its
- * project workspace: reading is harmless, mutating outside it is impossible by
- * construction, and a human prompt for either is a bug rather than a safeguard.
- * There is deliberately no per-tool exception here — not even for
- * `report.export`: saving a report to a user-chosen location outside the
- * workspace is a UI "save as" action, not an agent capability, so it stays an
- * ordinary `fs.write` and the Workspace boundary holds for every tool name.
- * Returns `null` for shapes this rule does not own (Shell, connectors, domains,
- * task delegation) so those keep their existing decisions byte for byte.
- */
-function strictWorkspaceBoundaryRule(
-  action: SecurityAction,
+function boundNonPathGrant(
   grant: TaskGrant,
+  action: SecurityAction,
 ): PolicyOutcome | null {
-  if (action.capability === 'fs.read') {
-    // A read never mutates, so the workspace boundary does not gate it: record
-    // whose files were touched and let the model continue.
-    if (!action.resources.every((resource) => resource.kind === 'path')) return null;
-    if (action.resources.length > 0 && withinGrant(grant, action)) {
-      return {
-        decision: 'allow',
-        ruleId: 'workspace.read',
-        reason: '目标属于当前任务的只读范围',
-      };
+  if (action.resources.length === 0) return null;
+  const bound = action.resources.every((resource) => {
+    if (action.capability === 'net.connect') {
+      return resource.kind === 'domain'
+        && resource.scope === 'external'
+        && grant.networkDomains.includes(resource.value);
     }
-    return {
-      decision: 'allow',
-      ruleId: 'workspace.read-outside',
-      reason: '工作区外只读：读取不修改文件，记录审计后放行',
-    };
-  }
-  if (action.capability !== 'fs.write') return null;
-  if (!action.resources.every((resource) => resource.kind === 'path')) return null;
-  if (action.resources.length > 0 && withinGrant(grant, action)) {
-    return {
-      decision: 'allow',
-      ruleId: 'workspace.crud',
-      reason: 'Workspace 内普通文件操作无需审批',
-    };
-  }
-  return {
-    decision: 'deny',
-    ruleId: 'workspace.write-outside',
-    reason: WORKSPACE_WRITE_OUTSIDE_REASON,
-  };
-}
-
-function grantNativeRule(action: SecurityAction): PolicyOutcome {
-  if (action.capability === 'fs.read') {
-    return {
-      decision: 'allow',
-      ruleId: 'workspace.read',
-      reason: '目标属于当前任务的只读范围',
-    };
-  }
+    if (action.capability === 'connector.invoke') {
+      return resource.kind === 'connector'
+        && resource.scope === 'external'
+        && grant.externalCapabilities.includes(resource.value);
+    }
+    if (action.capability === 'task.delegate') {
+      return resource.kind === 'task'
+        && resource.value === grant.taskId
+        && resource.scope === 'workspace';
+    }
+    return false;
+  });
+  if (!bound) return null;
   return {
     decision: 'allow',
     ruleId: 'task-grant',
     reason: '目标属于当前任务的既有能力授权',
+  };
+}
+
+function evaluateBase(action: SecurityAction, grant: TaskGrant): PolicyOutcome {
+  const pathResources = action.resources.filter((resource) => resource.kind === 'path');
+  const allPaths = action.resources.length > 0 && pathResources.length === action.resources.length;
+
+  // 注意：非路径/空资源的 fs.read auto 动作（例如待 Task 18 resourceArgs 契约
+  // 落地后的外部读工具）目前会落入末尾 deny platform.capability-not-granted；
+  // 由 Task 9/12/18 按统一 action 契约确认并补齐显式规则。
+
+  if (action.capability === 'fs.read' && allPaths
+    && pathResources.every((r) => ['workspace', 'input', 'scratch'].includes(r.scope))) {
+    return { decision: 'allow', ruleId: 'workspace.read', reason: '目标属于当前任务的只读范围' };
+  }
+  if (action.capability === 'fs.read' && allPaths
+    && pathResources.every((r) => r.scope === 'trusted')) {
+    return { decision: 'allow', ruleId: 'trusted.read', reason: '信任目录内读取无需审批' };
+  }
+  if (action.capability === 'fs.read' && allPaths
+    && pathResources.some((r) => r.scope === 'external')
+    && pathResources.every((r) => ['workspace', 'input', 'scratch', 'trusted', 'external'].includes(r.scope))) {
+    return { decision: 'allow', ruleId: 'workspace.read-outside', reason: '工作区外只读：读取不修改文件，记录审计后放行' };
+  }
+
+  if (action.capability === 'fs.write' && allPaths) {
+    if (pathResources.some((r) => r.scope === 'input')) {
+      return { decision: 'deny', ruleId: 'workspace.input-readonly', reason: 'input/ 是只读输入资源' };
+    }
+    if (pathResources.some((r) => r.scope === 'external')) {
+      return {
+        decision: 'ask',
+        ruleId: 'platform.external-write',
+        reason: '写入未授权外部目录需要确认：拒绝、仅本次或信任此目录',
+        risk: 'write',
+        memoryEligible: null,
+      };
+    }
+    if (pathResources.every((r) => ['workspace', 'scratch', 'trusted'].includes(r.scope))) {
+      const hasTrusted = pathResources.some((r) => r.scope === 'trusted');
+      return hasTrusted
+        ? { decision: 'allow', ruleId: 'trusted.crud', reason: '信任目录内文件操作无需审批' }
+        : { decision: 'allow', ruleId: 'workspace.crud', reason: 'Workspace 内普通文件操作无需审批' };
+    }
+  }
+  if (action.capability === 'process.exec') {
+    const tier = action.shellSafety?.tier ?? 'ask';
+    if (tier === 'deny') {
+      return { decision: 'deny', ruleId: 'platform.catastrophic-target', reason: action.shellSafety?.reason ?? '灾难命令' };
+    }
+    if (tier === 'allow') {
+      return { decision: 'allow', ruleId: 'shell.safe-command', reason: action.shellSafety?.reason ?? '安全只读命令' };
+    }
+    return {
+      decision: 'ask',
+      ruleId: 'platform.base-ask',
+      reason: action.shellSafety?.reason ?? 'Shell 需要审批',
+      memoryEligible: action.shellSafety?.sessionEligible === false ? null : 'session-shell',
+    };
+  }
+  if (action.approvalClass === 'human_required') {
+    const nonPath = action.resources.every((resource) => resource.kind !== 'path');
+    return {
+      decision: 'ask',
+      ruleId: 'platform.human-required',
+      reason: '该动作只能人工审批',
+      memoryEligible: nonPath ? 'session-tool' : null,
+    };
+  }
+  const bound = boundNonPathGrant(grant, action);
+  if (bound) return bound;
+  return {
+    decision: 'deny',
+    ruleId: 'platform.capability-not-granted',
+    reason: '动作不属于当前任务授权范围',
   };
 }
 
@@ -132,104 +139,73 @@ export function evaluatePolicy(input: PolicyInput): PolicyOutcome {
     || action.agentId !== grant.agentId
     || action.profileId !== grant.profileId
   ) {
-    return {
-      decision: 'deny',
-      ruleId: 'task-grant.identity',
-      reason: '动作与当前任务授权身份不匹配',
-    };
+    return { decision: 'deny', ruleId: 'task-grant.identity', reason: '动作与当前任务授权身份不匹配' };
   }
   if (grant.expiresAt <= now) {
-    return {
-      decision: 'deny',
-      ruleId: 'task-grant.expired',
-      reason: '任务授权已过期',
-    };
+    return { decision: 'deny', ruleId: 'task-grant.expired', reason: '任务授权已过期' };
   }
-  if (action.resources.some((resource) => resource.scope === 'critical')) {
+
+  const critical = action.resources.find(
+    (resource) => resource.scope === 'critical' || resource.hardDenyReason !== undefined || resource.trustAnchor === true,
+  );
+  if (critical) {
+    const alias = critical.trustAnchor === true || critical.hardDenyReason === 'alias';
     return {
       decision: 'deny',
-      ruleId: 'platform.critical-target',
-      reason: '目标属于不可覆盖的灾难范围',
-    };
-  }
-  if (action.resources.some((resource) => resource.trustAnchor)) {
-    return {
-      decision: 'deny',
-      ruleId: 'platform.trust-anchor',
-      reason: '目标属于不可由普通任务修改的信任锚',
+      ruleId: alias ? 'platform.trust-anchor' : 'platform.critical-target',
+      reason: alias ? '目标属于不可由普通任务修改的硬链接别名' : '目标属于不可覆盖的灾难或保留范围',
     };
   }
   if (action.hardDenyRule) {
-    return {
-      decision: 'deny',
-      ruleId: action.hardDenyRule,
-      reason: '命中确定性硬拒绝规则',
-    };
+    return { decision: 'deny', ruleId: action.hardDenyRule, reason: '命中确定性硬拒绝规则' };
   }
   if (grant.planMode === 'plan' && action.capability !== 'fs.read') {
-    return {
-      decision: 'deny',
-      ruleId: 'plan-mode.read-only',
-      reason: '计划模式只允许读取',
-    };
+    return { decision: 'deny', ruleId: 'plan-mode.read-only', reason: '计划模式只允许读取' };
   }
   if (!platformReady) {
+    return { decision: 'deny', ruleId: 'platform.not-ready', reason: '平台无法证明所需的执行边界' };
+  }
+
+  const highRiskResource = action.resources.find(
+    (resource) => resource.highRiskReason !== undefined || resource.scope === 'high-risk',
+  );
+  const nonPathHighRisk = action.capability !== 'fs.read'
+    && action.capability !== 'fs.write'
+    && action.capability !== 'process.exec'
+    && action.risk === 'high-risk';
+  if (highRiskResource || nonPathHighRisk) {
     return {
-      decision: 'deny',
-      ruleId: 'platform.not-ready',
-      reason: '平台无法证明所需的执行边界',
+      decision: 'ask',
+      ruleId: 'platform.high-risk-confirm',
+      reason: highRiskResource?.highRiskReason
+        ? `高风险目标（${highRiskResource.highRiskReason}）每次都会再次询问`
+        : '高风险操作，每次都会再次询问',
+      risk: 'high-risk',
+      memoryEligible: null,
+    };
+  }
+  if (action.capability === 'process.exec'
+    && (action.risk === 'high-risk' || action.shellSafety?.tier === 'high-risk')) {
+    return {
+      decision: 'ask',
+      ruleId: 'platform.high-risk-confirm',
+      reason: action.shellSafety?.reason ?? '高危 shell 命令每次都会再次询问',
+      risk: 'high-risk',
+      memoryEligible: null,
     };
   }
 
-  if (profilePolicy.workspaceBoundary === 'strict') {
-    const strict = strictWorkspaceBoundaryRule(action, grant);
-    if (strict) return strict;
-  }
-
-  if (action.approvalClass === 'auto') {
-    if (withinGrant(grant, action)) {
-      return action.capability === 'fs.write'
-        ? {
-            decision: 'allow',
-            ruleId: 'workspace.crud',
-            reason: 'Workspace 内普通文件操作无需审批',
-          }
-        : grantNativeRule(action);
-    }
-    if (action.capability === 'fs.write') {
-      return {
-        decision: 'deny',
-        ruleId: 'workspace.write-outside',
-        reason: '结构化写工具不能扩大 Workspace 边界',
-      };
-    }
-  }
-  if (action.approvalClass === 'human_required') {
-    return {
-      decision: 'ask',
-      ruleId: 'platform.human-required',
-      reason: '该动作只能人工审批',
-    };
-  }
-  if (action.capability === 'process.exec') {
-    return {
-      decision: 'ask',
-      ruleId: 'platform.base-ask',
-      reason: 'Shell 需要审批或独立审查',
-    };
-  }
-  if (matchesPolicyEntry(profilePolicy.requireApproval, action)) {
-    return {
+  let outcome = evaluateBase(action, grant);
+  if (
+    outcome.decision === 'allow'
+    && matchesPolicyEntry(profilePolicy.requireApproval, action)
+  ) {
+    outcome = {
       decision: 'ask',
       ruleId: 'profile.require-approval',
       reason: '当前 Profile 要求人工确认此能力',
+      memoryEligible: null,
     };
   }
-  if (withinGrant(grant, action)) return grantNativeRule(action);
-
-  return {
-    decision: 'ask',
-    ruleId: 'platform.capability-expansion',
-    reason: '动作需要扩大当前任务能力',
-  };
+  return outcome;
 }

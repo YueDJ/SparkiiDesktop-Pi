@@ -130,9 +130,18 @@ export function readPiSessionMessages(filePath: string): Array<{ role: string; c
     .map((entry) => entry.message as { role: string; content: unknown });
 }
 
+const LEGACY_APPROVAL_CUSTOM_TYPES = new Set(['approval_required', 'approval_resolved']);
+
 export function readPiSessionEntries(filePath: string): SessionEntry[] {
   const entries = parseSessionEntries(readFileSync(filePath, "utf8"));
-  return entries.filter((entry): entry is SessionEntry => entry.type !== "session");
+  return entries.filter((entry): entry is SessionEntry => {
+    if (entry.type === "session") return false;
+    const rec = entry as { type?: unknown; customType?: unknown };
+    if (rec.type === 'custom' && LEGACY_APPROVAL_CUSTOM_TYPES.has(String(rec.customType ?? ''))) {
+      return false;
+    }
+    return true;
+  });
 }
 
 export interface WorkflowStepMarker {

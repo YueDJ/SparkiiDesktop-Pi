@@ -3,7 +3,6 @@ import {
   admitWorkspace,
   joinPath,
   resolveSinglePath,
-  type PlatformPermissionMode,
   type PlanMode,
   type ProtectedRoot,
   type TaskGrant,
@@ -32,7 +31,8 @@ export interface CreateTaskGrantInput {
   actorId: string;
   unattended: boolean;
   planMode: PlanMode;
-  permissionMode: PlatformPermissionMode;
+  /** Retained for compatibility; P0 grants are always 'ask'. */
+  permissionMode?: 'ask' | 'auto_review';
   workspacePath: string;
   scratchParent: string;
   inputRoots?: string[];
@@ -133,7 +133,7 @@ export async function createTaskGrant(
     actorId: input.actorId,
     unattended: input.unattended,
     planMode: input.planMode,
-    permissionMode: input.permissionMode,
+    permissionMode: 'ask',
     workspaceRoot: admission.canonicalPath,
     workspaceIdentity: admission.identity,
     inputRoots,

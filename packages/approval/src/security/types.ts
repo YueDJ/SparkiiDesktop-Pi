@@ -11,14 +11,43 @@ export type PolicyDecision = 'allow' | 'ask' | 'deny';
 export type PlanMode = 'plan' | 'execute';
 /** How the platform obtained permission: automatic, reviewable, or human only. */
 export type ActionApprovalClass = 'auto' | 'shell' | 'human_required';
-/** The only permission modes the platform offers. There is no full-access mode. */
+/** Retained for TaskGrant compatibility with stored data; no longer drives decisions. */
 export type PlatformPermissionMode = 'ask' | 'auto_review';
-export type ReviewerDecision =
-  | { decision: 'allow'; risk: 'low' | 'medium'; reason: string }
-  | { decision: 'ask'; risk: 'high'; reason: string }
-  | { decision: 'deny'; risk: 'critical'; reason: string };
-export type ResourceKind = 'path' | 'domain' | 'connector' | 'process' | 'task';
-export type ResourceScope = 'workspace' | 'input' | 'scratch' | 'external' | 'critical';
+export type HardDenyReason = 'root' | 'reserved' | 'alias' | 'reparse' | 'catastrophic';
+export type HighRiskReason = 'app-data' | 'system' | 'startup' | 'shell-config' | 'credentials';
+export type ShellSafetyTier = 'allow' | 'ask' | 'high-risk' | 'deny';
+
+export interface ShellSafetyInfo {
+  tier: ShellSafetyTier;
+  reason: string;
+  sessionEligible: boolean;
+}
+
+export interface ShellAuditMeta {
+  commandSha256: string;
+  commandLength: number;
+  cwdKey: string;
+}
+
+export type ResourceKind =
+  | 'path'
+  | 'domain'
+  | 'connector'
+  | 'process'
+  | 'task'
+  | 'connector-target'
+  | 'memory';
+
+export type ResourceScope =
+  | 'workspace'
+  | 'input'
+  | 'scratch'
+  | 'external'
+  | 'critical'
+  | 'trusted'
+  | 'high-risk'
+  | 'plugin';
+
 export type SecurityRisk = 'read' | 'write' | 'high-risk';
 
 export interface ResourceRef {
@@ -27,8 +56,10 @@ export interface ResourceRef {
   identity?: string;
   parentIdentity?: string;
   scope: ResourceScope;
-  /** Main-derived flag; Runtime payloads cannot set this. */
+  /** Main-derived flag; Runtime payloads cannot set this. Only hard-link aliases keep this in P0. */
   trustAnchor?: boolean;
+  hardDenyReason?: HardDenyReason;
+  highRiskReason?: HighRiskReason;
 }
 
 /** The authoritative action produced by Main, never by Runtime. */
@@ -51,6 +82,8 @@ export interface SecurityAction {
   externalEffect?: string;
   /** Set by Main when a deterministic rule forbids the action outright. */
   hardDenyRule?: string;
+  shellSafety?: ShellSafetyInfo;
+  shellMeta?: ShellAuditMeta;
 }
 
 export interface TaskGrant {
@@ -73,18 +106,8 @@ export interface TaskGrant {
 }
 
 export interface PlatformProfilePolicy {
-  defaultPermissionMode: PlatformPermissionMode;
-  allowedPermissionModes: PlatformPermissionMode[];
-  /**
-   * Declared by the Profile in `security/approval.yaml`. `strict` replaces the
-   * Human-approval path for file reads/writes with the fixed workspace rule
-   * (reads always allowed, mutations only inside the workspace).
-   */
-  workspaceBoundary?: 'strict';
   requireApproval?: string[];
-  autoApprove?: string[];
   timeoutMs?: number;
-  highRiskDoubleConfirm?: boolean;
 }
 
 export interface PolicyInput {
@@ -99,6 +122,8 @@ export interface PolicyOutcome {
   decision: PolicyDecision;
   ruleId: string;
   reason: string;
+  risk?: SecurityRisk;
+  memoryEligible?: 'session-shell' | 'session-tool' | null;
 }
 
 export interface WorkspacePathInfo {
@@ -123,6 +148,15 @@ export interface WorkspacePathProbe {
 export interface ProtectedRoot {
   path: string;
   policy: 'boundary' | 'closure';
+  riskClass?: 'deny' | 'high-risk';
+  highRiskCategory?: HighRiskReason;
+}
+
+/** Main-only execution grant. Never carried by RuntimeActionRequest or action payload. */
+export interface ExecutionAuthorization {
+  approvedHighRisk: boolean;
+  actionId: string;
+  approvedPayloadHash: string;
 }
 
 export interface WorkspaceAdmissionResult {

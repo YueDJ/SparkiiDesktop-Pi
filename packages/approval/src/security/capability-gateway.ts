@@ -52,11 +52,12 @@ export class CapabilityGateway {
     if (grant.expiresAt <= now) {
       throw new CapabilityGatewayError('TASK_EXPIRED', 'task grant expired');
     }
-    if (action.resources.some((resource) => resource.scope === 'critical')) {
-      throw new CapabilityGatewayError('CRITICAL_TARGET', 'critical target');
-    }
-    if (action.resources.some((resource) => resource.trustAnchor)) {
-      throw new CapabilityGatewayError('TRUST_ANCHOR', 'trust anchor target');
+    if (action.resources.some((resource) =>
+      resource.scope === 'critical'
+      || resource.hardDenyReason !== undefined
+      || resource.trustAnchor === true,
+    )) {
+      throw new CapabilityGatewayError('CRITICAL_TARGET', 'hard-denied target');
     }
     if (!action.externalEffect) {
       throw new CapabilityGatewayError(

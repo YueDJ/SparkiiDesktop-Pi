@@ -5,18 +5,24 @@ import {
   pathKeyOf,
   resolvePath,
   hashPayload,
-  isTrustAnchorPath,
+  classifyHighRiskSegment,
+  resolveProtectedRootRiskClass,
   type ActionApprovalClass,
   type CapabilityKind,
+  type HardDenyReason,
+  type HighRiskReason,
   type ProtectedRoot,
   type ResourceRef,
   type SecurityAction,
   type SecurityRisk,
+  type ShellAuditMeta,
+  type ShellSafetyInfo,
   type TaskGrant,
   type WorkspacePathProbe,
 } from '@sparkii/approval';
 import type { ExternalToolDefinition } from '@sparkii/connectors';
 import { isPlatformReservedPath, type RuntimeActionRequest } from '@sparkii/agent-host';
+import { classifyShellCommand, shellAuditCwdKey } from './shell-command-safety.js';
 
 export interface NormalizedToolDescriptor {
   toolName: string;
@@ -26,6 +32,9 @@ export interface NormalizedToolDescriptor {
   risk: SecurityRisk | ((args: Record<string, unknown>) => SecurityRisk);
   /** Path arguments selected by the trusted descriptor, never by Runtime metadata. */
   pathArgs?: string[];
+  /** Non-path resource arguments (connector targets) selected by the trusted descriptor. */
+  resourceArgs?: string[];
+  deferredTarget?: 'save-dialog';
   processName?: string;
   externalEffect?: string;
   reason: string;
@@ -35,7 +44,8 @@ export interface ActionNormalizerOptions {
   descriptors: NormalizedToolDescriptor[];
   protectedRoots: ProtectedRoot[];
   probe: WorkspacePathProbe;
-  trustAnchors?: string[];
+  /** Main-only provider; returns canonical trusted directories (case-insensitive compare via probe). */
+  trustedDirs?: () => string[];
   now?: () => number;
 }
 
@@ -51,56 +61,8 @@ export class ActionNormalizationError extends Error {
   }
 }
 
-const HIGH_RISK_PROCESS =
-  /\brm\s+-rf\b|\bgit\s+reset\s+--hard\b|\bdrop\s+(table|database)\b|\bmkfs\b|\bformat\s+/i;
-
-/** A recursive-destructive `rm` invocation, for example `rm -rf`, `rm -fr`, `rm -r -f`. */
-const RECURSIVE_FORCE_RM =
-  /(^|[\s;|&])rm\s+(?:-[^\s|]*\s+)*-{1,2}[A-Za-z]*(?:[rR][A-Za-z]*[fF]|[fF][A-Za-z]*[rR])[A-Za-z]*(\s|$)/;
-
-/** Deterministic disk destruction, independent of the target path. */
-const DISK_DESTRUCTION =
-  /(^|[\s;|&])mkfs(?:\.\w+)?(\s|$)|(^|[\s;|&])format\s+[A-Za-z]:(\s|$)|(^|[\s;|&])dd\s[^\n|;&]*\bof=\/dev\//i;
-
-/** Any Git command that writes to a remote is a typed external write. */
-const GIT_REMOTE_WRITE = /(^|[\s;|&])git\b[^\n]*\bpush\b/;
-
 export const CATASTROPHIC_TARGET_RULE = 'platform.catastrophic-target';
 export const HARD_DENY_POLICY_VERSION = 'hard-deny-v1';
-
-/**
- * Matches a whole argument that names an OS root, a home root or a drive root.
- * Anchored on argument boundaries so `rm -rf src/` stays an ordinary workspace
- * delete while `rm -rf /`, `rm -rf ~/` and `rm -rf C:/` are recognised.
- */
-const ROOT_ARGUMENT = new RegExp(
-  '(?:^|[\\s"\'`])'
-  + '(?:/\\*?|~/|~|\\$\\{?HOME\\}?|%USERPROFILE%|[A-Za-z]:[\\\\/]{0,2})'
-  + '(?=$|[\\s"\'`;&|])',
-);
-
-/**
- * Deterministic Shell classification. This only ever *tightens* a decision: an
- * unrecognised command stays reviewable instead of being treated as safe.
- */
-export function classifyShellCommand(command: string): {
-  approvalClass: ActionApprovalClass;
-  risk: SecurityRisk;
-  hardDenyRule?: string;
-} {
-  const catastrophic = DISK_DESTRUCTION.test(command)
-    || (RECURSIVE_FORCE_RM.test(command) && ROOT_ARGUMENT.test(command));
-  if (catastrophic) {
-    return { approvalClass: 'shell', risk: 'high-risk', hardDenyRule: CATASTROPHIC_TARGET_RULE };
-  }
-  if (GIT_REMOTE_WRITE.test(command)) {
-    return { approvalClass: 'human_required', risk: 'high-risk' };
-  }
-  return {
-    approvalClass: 'shell',
-    risk: HIGH_RISK_PROCESS.test(command) ? 'high-risk' : 'write',
-  };
-}
 
 export const DEFAULT_TOOL_DESCRIPTORS: NormalizedToolDescriptor[] = [
   {
@@ -171,17 +133,18 @@ export const DEFAULT_TOOL_DESCRIPTORS: NormalizedToolDescriptor[] = [
     toolName: 'bash',
     capability: 'process.exec',
     approvalClass: 'shell',
-    risk: (args) => classifyShellCommand(String(args.command ?? '')).risk,
+    risk: 'write',
     processName: 'bash',
     externalEffect: 'local-process',
     reason: '以宿主 Git Bash 执行本地命令',
   },
   {
     toolName: 'report.export',
-    capability: 'fs.write',
+    capability: 'connector.invoke',
     approvalClass: 'human_required',
     risk: 'write',
-    pathArgs: ['path'],
+    deferredTarget: 'save-dialog',
+    externalEffect: 'connector',
     reason: '导出报告文件',
   },
 ];
@@ -232,6 +195,24 @@ function isSameOrParent(left: string, right: string): boolean {
   return a === b || a === pathKeyOf(dirnamePath(b));
 }
 
+function isRootPath(canonical: string): boolean {
+  return /^[a-z]:[\\/]*$/i.test(canonical) || canonical === '/' || canonical === '\\';
+}
+
+async function inspectProbe(
+  probe: WorkspacePathProbe,
+  target: string,
+): Promise<Awaited<ReturnType<WorkspacePathProbe['inspect']>>> {
+  try {
+    return await probe.inspect(target);
+  } catch (error) {
+    throw new ActionNormalizationError(
+      'PROBE_FAILED',
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+}
+
 async function classifyPath(
   rawTarget: string,
   grant: TaskGrant,
@@ -242,44 +223,55 @@ async function classifyPath(
   const absolute = isAbsolutePath(rawTarget)
     ? rawTarget
     : resolvePath(grant.workspaceRoot, rawTarget);
-  let inspected;
-  try {
-    inspected = await options.probe.inspect(absolute);
-  } catch (error) {
-    throw new ActionNormalizationError(
-      'PROBE_FAILED',
-      error instanceof Error ? error.message : String(error),
-    );
-  }
-
+  const inspected = await inspectProbe(options.probe, absolute);
   const canonical = inspected.canonicalPath;
-  const parent = await options.probe.inspect(dirnamePath(canonical));
+  const parent = await inspectProbe(options.probe, dirnamePath(canonical));
+
+  // 1. 段名级凭据/配置模式：先于一切 scope，稍后保留 highRiskReason 不被 scope 洗掉。
+  const segmentHighRisk = classifyHighRiskSegment(canonical);
+
+  // 2. 硬拒绝：reparse → .sparkii → 硬链接别名 → 根/工作区根与父目录。
+  let hardDenyReason: HardDenyReason | undefined;
+  let alias = false;
   if (inspected.isReparsePoint || parent.isReparsePoint) {
-    throw new ActionNormalizationError('INVALID_TARGET', 'reparse-point paths are not allowed');
-  }
-  if (isPlatformReservedPath(canonical)) {
-    throw new ActionNormalizationError('INVALID_TARGET', '.sparkii 是平台保留目录');
-  }
-  let critical = isSameOrParent(canonical, grant.workspaceRoot);
-  if (!critical) {
+    hardDenyReason = 'reparse';
+  } else if (isPlatformReservedPath(canonical)) {
+    hardDenyReason = 'reserved';
+  } else if (
+    inspected.exists === true
+    && inspected.isDirectory === false
+    && (inspected.linkCount ?? 0) > 1
+  ) {
+    hardDenyReason = 'alias';
+    alias = true;
+  } else if (isRootPath(canonical) || isSameOrParent(canonical, grant.workspaceRoot)) {
+    hardDenyReason = 'root';
+  } else {
     for (const root of options.protectedRoots) {
-      if (await options.probe.isSameObject(root.path, canonical)) {
-        critical = true;
-        break;
-      }
       if (
-        root.policy === 'closure'
-        && await options.probe.isSameOrDescendant(root.path, canonical)
+        resolveProtectedRootRiskClass(root) === 'deny'
+        && await options.probe.isSameObject(root.path, canonical)
       ) {
-        critical = true;
+        hardDenyReason = 'root';
         break;
       }
     }
   }
+  if (hardDenyReason) {
+    return {
+      kind: 'path',
+      value: canonical,
+      identity: inspected.identity,
+      parentIdentity: parent.identity,
+      scope: 'critical',
+      hardDenyReason,
+      ...(alias ? { trustAnchor: true } : {}),
+    };
+  }
 
+  // 3. TaskGrant 本体资源标记 scope。
   let scope: ResourceRef['scope'] = 'external';
-  if (critical) scope = 'critical';
-  else if (await options.probe.isSameOrDescendant(grant.workspaceRoot, canonical)) {
+  if (await options.probe.isSameOrDescendant(grant.workspaceRoot, canonical)) {
     scope = 'workspace';
   } else if (await options.probe.isSameOrDescendant(grant.scratchRoot, canonical)) {
     scope = 'scratch';
@@ -292,22 +284,47 @@ async function classifyPath(
     }
   }
 
+  // 4. 非本体资源：先判信任目录（仅作为 scope 标记，不能豁免高危）。
+  if (scope === 'external' && options.trustedDirs) {
+    for (const dir of options.trustedDirs()) {
+      if (await options.probe.isSameOrDescendant(dir, canonical)) {
+        scope = 'trusted';
+        break;
+      }
+    }
+  }
+
+  // 5. 高危：段名模式优先；非本体资源再判高危根（scratch 位于 <dataDir> 内，仅豁免根高危）；
+  //    信任目录内命中高危根时 scope 直接标 high-risk（不给 trusted allow）。
+  //    不变量：workspace/input/scratch 本体资源跳过 high-risk 根扫描依赖准入时
+  //    admitWorkspace/createTaskGrant 已拒绝任何落入 high-risk closure 根的根路径；
+  //    凭据/配置段名模式已在第 1 步计算并始终保留。
+  let highRiskReason: HighRiskReason | undefined = segmentHighRisk;
+  if (
+    !highRiskReason
+    && scope !== 'workspace'
+    && scope !== 'input'
+    && scope !== 'scratch'
+  ) {
+    for (const root of options.protectedRoots) {
+      if (resolveProtectedRootRiskClass(root) !== 'high-risk') continue;
+      if (await options.probe.isSameOrDescendant(root.path, canonical)) {
+        highRiskReason = root.highRiskCategory ?? 'app-data';
+        break;
+      }
+    }
+  }
+  if (highRiskReason && (scope === 'trusted' || scope === 'external')) {
+    scope = 'high-risk';
+  }
+
   return {
     kind: 'path',
     value: canonical,
     identity: inspected.identity,
     parentIdentity: parent.identity,
     scope,
-    ...(scope !== 'critical' && (
-      isTrustAnchorPath(canonical, options.trustAnchors ?? [])
-      || (
-        inspected.exists === true
-        && inspected.isDirectory === false
-        && (inspected.linkCount ?? 0) > 1
-      )
-    )
-      ? { trustAnchor: true }
-      : {}),
+    ...(highRiskReason ? { highRiskReason } : {}),
   };
 }
 
@@ -346,22 +363,70 @@ export function createActionNormalizer(
 
       const args = request.args ?? {};
       const resources: ResourceRef[] = [];
-      for (const name of descriptor.pathArgs ?? []) {
+      if (descriptor.deferredTarget === 'save-dialog') {
+        resources.push({ kind: 'connector', value: descriptor.toolName, scope: 'external' });
+      } else {
+        for (const name of descriptor.pathArgs ?? []) {
+          const value = args[name];
+          if (typeof value !== 'string' || !value.trim()) {
+            throw new ActionNormalizationError(
+              'INVALID_TARGET',
+              `missing path argument: ${name}`,
+            );
+          }
+          resources.push(await classifyPath(value, grant, options));
+        }
+      }
+      for (const name of descriptor.resourceArgs ?? []) {
         const value = args[name];
         if (typeof value !== 'string' || !value.trim()) {
           throw new ActionNormalizationError(
             'INVALID_TARGET',
-            `missing path argument: ${name}`,
+            `missing resource argument: ${name}`,
           );
         }
-        resources.push(await classifyPath(value, grant, options));
+        resources.push({
+          kind: 'connector-target',
+          value: `connector-target:${value.trim()}`,
+          scope: 'external',
+        });
       }
       let approvalClass = descriptor.approvalClass;
       let hardDenyRule: string | undefined;
+      let shellSafety: ShellSafetyInfo | undefined;
+      let shellMeta: ShellAuditMeta | undefined;
+      let riskOverride: SecurityRisk | undefined;
       if (descriptor.capability === 'process.exec') {
-        const shell = classifyShellCommand(String(args.command ?? ''));
-        approvalClass = shell.approvalClass;
-        hardDenyRule = shell.hardDenyRule;
+        const command = String(args.command ?? '');
+        const classification = await classifyShellCommand(command, {
+          cwd: grant.workspaceRoot,
+          probe: options.probe,
+          inspectPath: async (absolutePath) => {
+            try {
+              const resource = await classifyPath(absolutePath, grant, options);
+              return {
+                hardDeny: resource.scope === 'critical' || resource.hardDenyReason !== undefined,
+                highRisk: resource.highRiskReason !== undefined || resource.scope === 'high-risk',
+                safeRead: resource.scope === 'workspace' || resource.scope === 'trusted',
+              };
+            } catch {
+              return { hardDeny: true, highRisk: false, safeRead: false };
+            }
+          },
+        });
+        approvalClass = classification.approvalClass;
+        riskOverride = classification.risk;
+        hardDenyRule = classification.hardDenyRule;
+        shellSafety = {
+          tier: classification.tier,
+          reason: classification.reason,
+          sessionEligible: classification.sessionEligible,
+        };
+        shellMeta = {
+          commandSha256: classification.commandSha256,
+          commandLength: classification.commandLength,
+          cwdKey: shellAuditCwdKey(grant.workspaceRoot),
+        };
         resources.push({
           kind: 'process',
           value: descriptor.processName ?? descriptor.toolName,
@@ -370,9 +435,13 @@ export function createActionNormalizer(
         });
       }
 
-      const risk = typeof descriptor.risk === 'function'
+      const baseRisk = typeof descriptor.risk === 'function'
         ? descriptor.risk(args)
         : descriptor.risk;
+      const derivedRisk: SecurityRisk = resources.some(
+        (resource) => resource.highRiskReason !== undefined
+          || resource.scope === 'high-risk',
+      ) ? 'high-risk' : baseRisk;
       return {
         id: randomUUID(),
         subjectId: grant.actorId,
@@ -386,12 +455,14 @@ export function createActionNormalizer(
         resources,
         payload: freezePayload(args),
         payloadHash: hashPayload(args),
-        risk,
+        risk: riskOverride ?? derivedRisk,
         reason: descriptor.reason,
         ...(descriptor.externalEffect
           ? { externalEffect: descriptor.externalEffect }
           : {}),
         ...(hardDenyRule ? { hardDenyRule } : {}),
+        ...(shellSafety ? { shellSafety } : {}),
+        ...(shellMeta ? { shellMeta } : {}),
       };
     },
   };

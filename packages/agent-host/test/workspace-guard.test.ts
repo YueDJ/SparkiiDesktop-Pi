@@ -1,8 +1,13 @@
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
-import { isPathInside, resolveWorkspacePath } from '../src/workspace-guard.js';
+import {
+  isPathInside,
+  preflightToolPath,
+  resolveAuthorizedReadPath,
+  resolveWorkspacePath,
+} from '../src/workspace-guard.js';
 
 describe('isPathInside', () => {
   it('accepts exact root and nested paths', () => {
@@ -31,31 +36,26 @@ describe('resolveWorkspacePath', () => {
     }
   });
 
-  it('returns structured actionable codes for outside, reserved and trust-anchor targets', async () => {
-    const ws = mkdtempSync(join(tmpdir(), 'ws-resolve-deny-'));
+  it('allows outside and credential paths locally (Main is the authority), keeps hard denies', async () => {
+    const ws = mkdtempSync(join(tmpdir(), 'ws-resolve-local-'));
     mkdirSync(join(ws, '.sparkii'));
     writeFileSync(join(ws, '.env'), 'SECRET=1', 'utf8');
     const outside = await resolveWorkspacePath(ws, '../outside.txt');
-    expect(outside.ok).toBe(false);
-    if (!outside.ok) {
-      expect(outside.code).toBe('OUTSIDE_WORKSPACE');
-      expect(outside.message).toContain('[OUTSIDE_WORKSPACE]');
-      expect(outside.message).toContain('../outside.txt');
-      expect(outside.message).toContain(ws);
-      expect(outside.suggestion).toBeTruthy();
-    }
+    expect(outside.ok).toBe(true);
+    const anchor = await resolveWorkspacePath(ws, '.env');
+    expect(anchor.ok).toBe(true);
     const reserved = await resolveWorkspacePath(ws, '.sparkii/memory.json');
     expect(reserved.ok).toBe(false);
     if (!reserved.ok) expect(reserved.code).toBe('PLATFORM_RESERVED');
-    const anchor = await resolveWorkspacePath(ws, '.env');
-    expect(anchor.ok).toBe(false);
-    if (!anchor.ok) {
-      expect(anchor.code).toBe('TRUST_ANCHOR');
-      expect(anchor.message).toContain('TRUST_ANCHOR');
-    }
+    expect(await resolveAuthorizedReadPath('/outside/a.txt', { rejectReparse: true })).toMatchObject({ ok: true });
+    expect(await resolveAuthorizedReadPath('/ws/.env', { rejectReparse: true })).toMatchObject({ ok: true });
+    expect(await preflightToolPath('/ws', '/ws/.sparkii/a.txt')).toMatchObject({
+      ok: false,
+      code: 'PLATFORM_RESERVED',
+    });
   });
 
-  it('rejects internal symlink/junction components for mutation tools without following them', async () => {
+  it('rejects internal symlink/junction components and hard-link aliases without following them', async () => {
     const ws = mkdtempSync(join(tmpdir(), 'ws-guard-links-'));
     mkdirSync(join(ws, 'target'), { recursive: true });
     writeFileSync(join(ws, 'target', 'keep.txt'), 'keep', 'utf8');
@@ -67,12 +67,19 @@ describe('resolveWorkspacePath', () => {
       expect(linked.message).toContain('[REPARSE_POINT]');
       expect(linked.resolvedPath).toContain('link');
     }
-    // Escape through a link still reports OUTSIDE_WORKSPACE (never hands the target on).
     const outside = mkdtempSync(join(tmpdir(), 'ws-guard-outside-'));
     symlinkSync(outside, join(ws, 'escape'), process.platform === 'win32' ? 'junction' : 'dir');
     const escaped = await resolveWorkspacePath(ws, 'escape/secret.txt', { rejectReparse: true });
     expect(escaped.ok).toBe(false);
-    if (!escaped.ok) expect(escaped.code).toBe('OUTSIDE_WORKSPACE');
+    if (!escaped.ok) expect(escaped.code).toBe('REPARSE_POINT');
+
+    const original = join(ws, 'target', 'keep.txt');
+    const alias = join(ws, 'hardlink.txt');
+    linkSync(original, alias);
+    const hardlink = await resolveAuthorizedReadPath(alias, { rejectReparse: true });
+    expect(hardlink).toMatchObject({ ok: false, code: 'HARDLINK' });
+    const hardlinkPreflight = await preflightToolPath(ws, 'hardlink.txt');
+    expect(hardlinkPreflight).toMatchObject({ ok: false, code: 'HARDLINK' });
   });
 
   it('accepts relative and canonical paths when workspaceRoot itself is a symlink/junction', async () => {
@@ -89,7 +96,6 @@ describe('resolveWorkspacePath', () => {
       expect(relative.canonicalPath).toBe(join(realWs, 'input', 'manifest.md'));
       expect(relative.relativePath).toBe('input/manifest.md');
     }
-    // Main normalizes the target and returns a canonical path outside the lexical link root.
     const canonical = await resolveWorkspacePath(linkRoot, join(realWs, 'input', 'manifest.md'), { rejectReparse: true });
     expect(canonical.ok).toBe(true);
     if (canonical.ok) {

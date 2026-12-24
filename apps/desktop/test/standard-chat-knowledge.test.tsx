@@ -11,8 +11,6 @@ function makeApi(over: Record<string, unknown> = {}) {
     openChatSession: vi.fn().mockResolvedValue({ entries: [], streamingMessage: null, streaming: false }),
     getChatSession: vi.fn().mockResolvedValue({ workspacePath: 'C:/ws' }),
     getChatState: vi.fn().mockResolvedValue({ streaming: false, steering: [], followUp: [] }),
-    getPermissionModeState: vi.fn().mockResolvedValue({ mode: 'ask', allowedModes: ['ask', 'auto_review'], taskActive: false, hostShellAvailable: true, reviewerAvailable: true, limitations: [] }),
-    setChatPermissionMode: vi.fn(async (_id: string, mode: string) => ({ ok: true, mode })),
     promptSession: vi.fn().mockResolvedValue({ ok: true, sessionId: 's1' }),
     abortChat: vi.fn().mockResolvedValue({ ok: true, cleared: { steering: [], followUp: [] } }),
     queueMutate: vi.fn().mockResolvedValue({ ok: true }),
@@ -70,16 +68,16 @@ describe('StandardChat knowledge slots', () => {
     expect(screen.queryByTestId('knowledge-dataset-select')).toBeNull();
   });
 
-  it('orders the toolbar slots: context ring → upload → knowledge picker → permission mode', async () => {
+  it('orders the toolbar slots: context ring → upload → knowledge picker, with no retired permission mode', async () => {
     render(<StandardChatSurface {...chatProps({
       hideWorkspace: true,
       toolbarExtra: <button type="button" data-testid="knowledge-dataset-select">知识库</button>,
     })} />);
 
-    expect(await screen.findByTestId('permission-mode-trigger')).toBeTruthy();
+    expect(screen.queryByTestId('permission-mode-trigger')).toBeNull();
     const toolbar = document.querySelector('.ui-composer-toolbar-left');
     // 左侧顺序是契约（packages/ui 的 ChatComposer）：先上下文圆环、再上传、
-    // 再 hideWorkspace 跳过工作区、最后是插槽里的知识库选择器与审批方式。
+    // 再 hideWorkspace 跳过工作区、最后是插槽里的知识库选择器。
     // 断言整串而不是某个下标：以后新增控件会在序列里显式落一笔，而不是悄悄变红。
     const selfOrChild = (node: Element, selector: string) =>
       node.matches(selector) || Boolean(node.querySelector(selector));
@@ -88,10 +86,9 @@ describe('StandardChat knowledge slots', () => {
       if (selfOrChild(child, '[aria-label="上传文件"]')) return 'upload';
       if (selfOrChild(child, '[data-testid="composer-workspace"]')) return 'workspace';
       if (selfOrChild(child, '[data-testid="knowledge-dataset-select"]')) return 'knowledge';
-      if (selfOrChild(child, '[data-testid="permission-mode-trigger"]')) return 'permission';
       return `unknown:${child.className || child.tagName}`;
     });
-    expect(slots).toEqual(['context', 'upload', 'knowledge', 'permission']);
+    expect(slots).toEqual(['context', 'upload', 'knowledge']);
   });
 
   it('calls onBeforeSend before promptSession', async () => {

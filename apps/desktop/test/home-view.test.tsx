@@ -115,7 +115,16 @@ describe('HomeView · 开工工作台', () => {
     expect(onNavigate).toHaveBeenCalledWith('bid');
   });
 
-  it('shows approvals with risk chrome only for high risk, and queued work separately', () => {
+  it('shows a single pending entry that opens the approval drawer, not a second countdown list', async () => {
+    const onOpenApprovals = vi.fn();
+    renderHome({ pendingApprovals: PROPOSALS, onOpenApprovals });
+    expect(screen.getByRole('button', { name: /待你处理/ }).textContent).toContain('待你处理');
+    expect(document.querySelector('.home-countdown')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /待你处理/ }));
+    expect(onOpenApprovals).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows queued work separately from the pending entry', () => {
     renderHome({
       runtimePool: {
         active: 0,
@@ -126,13 +135,9 @@ describe('HomeView · 开工工作台', () => {
       },
     });
     const pending = screen.getByLabelText('待你处理');
-    expect(within(pending).getByText('允许导出「合同风险报告」')).toBeTruthy();
-    expect(within(pending).getByText('高风险')).toBeTruthy();
-    // 只有高风险那条带倒计时
-    expect(within(pending).getAllByText(/\ds$/)).toHaveLength(1);
     expect(within(pending).getByText('政务云迁移')).toBeTruthy();
     expect(within(pending).getByText('第 1 位')).toBeTruthy();
-    expect(within(pending).getByText('3')).toBeTruthy();
+    expect(within(pending).getByText('待你处理 3 项')).toBeTruthy();
   });
 
   it('groups agents by surfaceType and never shows a fake summary', () => {

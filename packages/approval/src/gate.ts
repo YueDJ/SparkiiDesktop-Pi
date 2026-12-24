@@ -1,6 +1,6 @@
 import type { ApprovalPolicy } from '@sparkii/config';
 import { Rbac, type Subject } from '@sparkii/identity';
-import { createProposal, hashPayload, transition, summarizePayload, type Proposal, type ProposalSubmission } from './proposal.js';
+import { DEFAULT_APPROVAL_TIMEOUT_MS, createProposal, hashPayload, transition, type Proposal, type ProposalSubmission } from './proposal.js';
 import { AuditStore } from './audit.js';
 
 export class GateError extends Error {
@@ -58,9 +58,24 @@ export class ApprovalGate {
     const safeMeta = this.opts.audit.redactValue(meta);
     const safeMetaValue = safeMeta.value as { profileId: string; sessionId: string; actor: string; taskId?: string };
     const p = createProposal(safeReq.value as ProposalSubmission, { profileId: safeMetaValue.profileId, sessionId: safeMetaValue.sessionId, taskId: safeMetaValue.taskId });
+    if (p.timeoutMs === undefined) {
+      let policyTimeout: number | undefined;
+      try {
+        policyTimeout = this.profileOf(p.profileId).policy.timeoutMs;
+      } catch {
+        policyTimeout = undefined;
+      }
+      p.timeoutMs = policyTimeout ?? DEFAULT_APPROVAL_TIMEOUT_MS;
+    }
     if (safeReq.redacted || safeMeta.redacted) p.privacyRedacted = true;
     this.proposals.set(p.id, p);
-    await this.opts.audit.append({ actor: meta.actor, action: 'proposal.created', resource: p.toolName, payloadSummary: summarizePayload(p.payload), sessionId: p.sessionId });
+    await this.opts.audit.append({
+      actor: meta.actor,
+      action: 'proposal.created',
+      resource: p.toolName,
+      payloadSummary: JSON.stringify({ toolName: p.toolName, target: p.targetSystem }),
+      sessionId: p.sessionId,
+    });
     // Privacy invalidation or a concurrent transition may have replaced the map entry while audit was pending.
     const canonical = this.proposals.get(p.id);
     if (!canonical) throw new GateError('NOT_FOUND', p.id);
