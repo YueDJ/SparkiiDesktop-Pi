@@ -42,4 +42,50 @@ describe("connectorWriteProposal", () => {
     expect(req.preview).toEqual({ kind: "text", lines: ["条款"] });
     expect(req.payload).toBe(args);
   });
+
+  it("contract review export uses human summary/preview and never leaks base64/content/JSON", () => {
+    const base64 = Buffer.from("PK\u0003\u0004contract-docx-bytes").toString("base64");
+    const args = {
+      title: "合同审查意见书-采购合同.docx",
+      format: "docx",
+      path: "C:/ws/output/contract-review/采购合同_意见书.docx",
+      content: base64,
+      contractReview: {
+        kind: "opinion",
+        contractName: "采购合同.docx",
+        fileName: "采购合同_意见书.docx",
+        counts: { total: 5, mustFix: 2, negotiate: 2, lowConfirm: 1, needsLegal: 1 },
+      },
+    };
+    const presentation = {
+      summary: "导出审查意见书：采购合同.docx → 采购合同_意见书.docx（必改 2 / 建议争取 2 / 需确认 1 / 需法务 1）",
+      details: [
+        "导出位置：当前工作区 output/contract-review/采购合同_意见书.docx",
+        `伪造的 base64 行 ${base64}`,
+        '{"content":"should-not-show"}',
+      ],
+    };
+    const req = connectorWriteProposal("report.export", args, {
+      requestId: "id-contract",
+      risk: "write",
+      presentation,
+    });
+    expect(req.summary).toContain("采购合同.docx");
+    expect(req.summary).toContain("审查意见书");
+    expect(req.summary).toContain("采购合同_意见书.docx");
+    expect(req.summary).toContain("必改 2");
+    expect(req.summary).not.toContain(base64);
+    expect(req.summary).not.toContain("{");
+    expect(req.preview?.kind).toBe("text");
+    const preview = (req.preview?.lines ?? []).join("\n");
+    expect(preview).toContain("output/contract-review/采购合同_意见书.docx");
+    expect(preview).not.toContain(base64);
+    expect(preview).not.toContain("should-not-show");
+    expect(preview).not.toContain('{"content"');
+    // 未传 presentation 时也能从 contractReview 结构化字段生成人话摘要
+    const fallback = writeToolPresentation("report.export", args);
+    expect(fallback.summary).toContain("采购合同.docx");
+    expect(fallback.summary).toContain("必改 2");
+    expect(fallback.summary).not.toContain(base64);
+  });
 });
