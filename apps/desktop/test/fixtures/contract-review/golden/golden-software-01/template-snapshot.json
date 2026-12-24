@@ -1,0 +1,58 @@
+{
+  "template_id": "tpl_2026_software_dev",
+  "template_access": "ok",
+  "version": "2026.12",
+  "comparison_enabled": true,
+  "dataset_id": "ds_contract_business",
+  "document_id": "doc_2026_software_dev_template",
+  "document_name": "2026 版软件委托开发合同模板.docx",
+  "clauses": [
+    {
+      "clause_no": 1,
+      "text": "1.2 本合同采用《软件委托开发标准合同模板》2026.12版订立，模板名称为“2026 版软件委托开发合同模板.docx”。",
+      "locked": true,
+      "fillable": false,
+      "fillable_fields": []
+    },
+    {
+      "clause_no": 6,
+      "text": "6.2 甲方应在收到乙方书面验收申请后____个工作日内组织验收。",
+      "locked": true,
+      "fillable": true,
+      "fillable_fields": ["acceptance_days"]
+    },
+    {
+      "clause_no": 15,
+      "text": "15.1 本合同有效期自2027年2月1日起至2028年7月14日止，期满终止；续签需双方另行签订书面协议。",
+      "locked": true,
+      "fillable": false,
+      "fillable_fields": []
+    }
+  ],
+  "locked_clauses": [
+    {
+      "clause_no": 1,
+      "title": "项目概况与合同文本",
+      "excerpt": "本合同采用《软件委托开发标准合同模板》2026.12版订立"
+    },
+    {
+      "clause_no": 6,
+      "title": "验收测试标准与流程",
+      "excerpt": "甲方应在收到乙方书面验收申请后____个工作日内组织验收"
+    },
+    {
+      "clause_no": 15,
+      "title": "合同有效期、附件与签署",
+      "excerpt": "本合同有效期自2027年2月1日起至2028年7月14日止"
+    }
+  ],
+  "fillable_fields": [
+    {
+      "key": "acceptance_days",
+      "label": "验收期限（工作日）",
+      "clause_no": 6,
+      "group": "验收",
+      "required": true
+    }
+  ]
+}

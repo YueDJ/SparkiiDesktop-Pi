@@ -1,0 +1,8 @@
+{
+  "template_id": "tpl_2026_procurement",
+  "template_access": "forbidden",
+  "version": "2026.12",
+  "comparison_enabled": true,
+  "locked_clause_count": 4,
+  "fillable_field_count": 3
+}

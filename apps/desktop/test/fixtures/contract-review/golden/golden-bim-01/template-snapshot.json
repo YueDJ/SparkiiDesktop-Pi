@@ -1,0 +1,50 @@
+{
+  "template_id": "tpl_2026_bim_consulting",
+  "template_access": "ok",
+  "version": "2026.12",
+  "comparison_enabled": true,
+  "dataset_id": "ds_contract_business",
+  "document_id": "doc_2026_bim_consulting_template",
+  "document_name": "2026 版BIM咨询服务合同模板.docx",
+  "clauses": [
+    {
+      "clause_no": 1,
+      "text": "1.3 本合同采用《BIM咨询服务标准合同模板》2026.12版订立，模板名称为“2026 版BIM咨询服务合同模板.docx”。",
+      "locked": true,
+      "fillable": false,
+      "fillable_fields": []
+    },
+    {
+      "clause_no": 2,
+      "text": "乙方对提交的BIM模型成果承担质量保证责任，质保期为验收合格之日起12个月。未经甲方书面同意，乙方不得将本合同项下义务分包或转包。",
+      "locked": true,
+      "fillable": false,
+      "fillable_fields": []
+    },
+    {
+      "clause_no": 4,
+      "text": "4.1 交付格式包括IFC与RVT格式模型文件，提交平台为甲方指定的“云湾协同管理平台”，乙方应通过该平台提交节点成果。",
+      "locked": true,
+      "fillable": false,
+      "fillable_fields": []
+    }
+  ],
+  "locked_clauses": [
+    {
+      "clause_no": 1,
+      "title": "项目概况与合同文本",
+      "excerpt": "本合同采用《BIM咨询服务标准合同模板》2026.12版订立"
+    },
+    {
+      "clause_no": 2,
+      "title": "质量保证",
+      "excerpt": "质保期为验收合格之日起12个月"
+    },
+    {
+      "clause_no": 4,
+      "title": "交付格式、平台与版本管理",
+      "excerpt": "交付格式包括IFC与RVT格式模型文件"
+    }
+  ],
+  "fillable_fields": []
+}

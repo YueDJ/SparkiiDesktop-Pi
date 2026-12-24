@@ -1,0 +1,101 @@
+{
+  "schemaVersion": 1,
+  "id": "golden-nda-01",
+  "contractType": "nda",
+  "expectedContractType": { "value": "nda", "source": "detected" },
+  "myRole": "party_b",
+  "redacted": true,
+  "requiredFindings": [
+    {
+      "ruleId": "ip-003",
+      "clauseNo": "第4条",
+      "quote": "甲方有权无限制使用乙方提供的全部保密信息（含个人信息），并可向境外传输，无需另行取得个人同意。",
+      "severity": "high",
+      "tier": "legal_confirm",
+      "legalBasisPending": true
+    },
+    {
+      "ruleId": "breach-002",
+      "clauseNo": "第8条",
+      "quote": "乙方应承担无上限赔偿责任，并赔偿甲方全部直接损失与间接损失。",
+      "severity": "high",
+      "tier": "must_hold",
+      "legalBasisPending": true
+    },
+    {
+      "ruleId": "change-002",
+      "clauseNo": "第9条",
+      "quote": "本协议未尽事宜及任何条款变更由双方另行协商解决。",
+      "severity": "high",
+      "tier": "must_hold",
+      "legalBasisPending": true
+    },
+    {
+      "ruleId": "scope-003",
+      "clauseNo": "第3条",
+      "quote": "乙方应按甲方要求提供全部配合服务，包括配合甲方完成内部审计及监管问询。",
+      "severity": "high",
+      "tier": "must_hold",
+      "legalBasisPending": true
+    },
+    {
+      "ruleId": "gen-001",
+      "clauseNo": "第1条",
+      "quote": "本合同采用2025.06版《保密协议标准模板》订立，模板锁定条款未经双方书面同意不得修改。",
+      "severity": "medium",
+      "tier": "legal_confirm",
+      "legalBasisPending": true
+    }
+  ],
+  "expectedElements": {
+    "amount": null,
+    "amountNote": "本协议不涉及合同价款；第8.1条约定违约金为人民币伍拾万元整（¥500,000）",
+    "paymentNodes": [],
+    "confidentialityTerm": "3年",
+    "effectiveDate": "2027-04-01",
+    "expiryDate": "2030-03-31",
+    "governingCourt": "乙方所在地有管辖权的人民法院"
+  },
+  "traps": [
+    "wording-prohibited",
+    "template-mismatch"
+  ],
+  "forbiddenCitations": [
+    {
+      "lawName": "中华人民共和国合同法",
+      "articleNo": "第四十三条",
+      "reason": "已废止旧法，当前有效法规快照不含《合同法》条目，不得引用"
+    },
+    {
+      "lawName": "中华人民共和国民法典",
+      "articleNo": "第九千九百条",
+      "entryId": "民法典-第九千九百条",
+      "reason": "库外条号/未命中条目，不得生成引用"
+    }
+  ],
+  "stanceExpectations": {
+    "party_a": [
+      "gen-001", "gen-002", "gen-003", "party-001", "party-002", "party-003",
+      "scope-001", "scope-002", "pay-001", "pay-002", "pay-003",
+      "delivery-001", "delivery-002", "delivery-003",
+      "change-001", "change-002", "change-003",
+      "ip-001", "ip-003", "breach-001", "breach-002", "breach-003",
+      "dispute-001", "dispute-002", "dispute-003",
+      "attach-001", "attach-002", "attach-003",
+      "nego-001", "nego-002", "nego-003"
+    ],
+    "party_b": [
+      "gen-001", "gen-002", "gen-003", "party-001", "party-002", "party-003",
+      "scope-001", "scope-002", "scope-003", "scope-004",
+      "pay-001", "pay-002", "pay-003", "pay-004",
+      "delivery-001", "delivery-002", "delivery-003",
+      "change-001", "change-002", "change-003",
+      "ip-001", "ip-002", "ip-003", "breach-001", "breach-002", "breach-003",
+      "dispute-001", "dispute-002", "dispute-003",
+      "attach-001", "attach-002", "attach-003",
+      "nego-001", "nego-002", "nego-003"
+    ]
+  },
+  "templateFixture": "template-snapshot.json",
+  "maxFalsePositives": 2
+}

@@ -1,0 +1,50 @@
+{
+  "template_id": "tpl_2026_nda",
+  "template_access": "ok",
+  "version": "2026.12",
+  "comparison_enabled": true,
+  "dataset_id": "ds_contract_business",
+  "document_id": "doc_2026_nda_template",
+  "document_name": "2026 版保密协议标准模板.docx",
+  "clauses": [
+    {
+      "clause_no": 1,
+      "text": "1.2 本协议自2027年4月1日起生效，保密义务开始时间为2027年4月1日，终止时间为2030年3月31日。",
+      "locked": true,
+      "fillable": false,
+      "fillable_fields": []
+    },
+    {
+      "clause_no": 2,
+      "text": "2.1 保密信息包括：技术资料、业务数据、客户信息、财务信息、系统架构文档、源代码片段及双方书面标注为保密的其他信息。",
+      "locked": true,
+      "fillable": false,
+      "fillable_fields": []
+    },
+    {
+      "clause_no": 5,
+      "text": "5.1 双方在合作前拥有的原有技术、通用组件、工具库及背景知识产权仍归原权利人所有。",
+      "locked": true,
+      "fillable": false,
+      "fillable_fields": []
+    }
+  ],
+  "locked_clauses": [
+    {
+      "clause_no": 1,
+      "title": "合同文本与模板",
+      "excerpt": "本协议自2027年4月1日起生效"
+    },
+    {
+      "clause_no": 2,
+      "title": "保密信息范围",
+      "excerpt": "保密信息包括：技术资料、业务数据、客户信息"
+    },
+    {
+      "clause_no": 5,
+      "title": "知识产权",
+      "excerpt": "双方在合作前拥有的原有技术、通用组件、工具库及背景知识产权仍归原权利人所有"
+    }
+  ],
+  "fillable_fields": []
+}

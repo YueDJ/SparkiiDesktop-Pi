@@ -1,0 +1,118 @@
+{
+  "schemaVersion": 1,
+  "id": "golden-bim-01",
+  "contractType": "bim_consulting",
+  "expectedContractType": { "value": "bim_consulting", "source": "detected" },
+  "myRole": "party_b",
+  "redacted": true,
+  "requiredFindings": [
+    {
+      "ruleId": "bim-001",
+      "clauseNo": "第3条",
+      "quote": "模型深度标准以甲方项目负责人书面通知为准，乙方应按通知执行。",
+      "severity": "high",
+      "tier": "must_hold",
+      "legalBasisPending": true
+    },
+    {
+      "ruleId": "bim-004",
+      "clauseNo": "第6条",
+      "quote": "本项目不安排现场驻场，乙方以远程方式配合甲方工作。",
+      "severity": "medium",
+      "tier": "priority",
+      "legalBasisPending": true
+    },
+    {
+      "ruleId": "pay-003",
+      "clauseNo": "第8条",
+      "quote": "合同签订生效后支付预付款30%，模型初稿提交并经甲方确认后支付进度款40%，全部成果验收合格后支付尾款40%。",
+      "severity": "high",
+      "tier": "must_hold",
+      "legalBasisPending": true
+    },
+    {
+      "ruleId": "pay-004",
+      "clauseNo": "第8条",
+      "quote": "甲方逾期付款的，不承担逾期利息或违约金。",
+      "severity": "medium",
+      "tier": "priority",
+      "legalBasisPending": true
+    },
+    {
+      "ruleId": "change-002",
+      "clauseNo": "第11条",
+      "quote": "因甲方原因或设计变更导致工作量增加的，变更价款及工期调整由双方另行协商确定。",
+      "severity": "high",
+      "tier": "must_hold",
+      "legalBasisPending": true
+    },
+    {
+      "ruleId": "gen-001",
+      "clauseNo": "第2条",
+      "quote": "乙方对提交的BIM模型成果承担质量保证责任，质保期为验收合格之日起6个月。",
+      "severity": "medium",
+      "tier": "legal_confirm",
+      "legalBasisPending": true
+    }
+  ],
+  "expectedElements": {
+    "amount": {
+      "numeric": 2400000,
+      "chineseUppercase": "人民币贰佰肆拾万元整",
+      "currency": "CNY"
+    },
+    "paymentNodes": [
+      { "percent": 30, "trigger": "合同签订生效" },
+      { "percent": 40, "trigger": "模型初稿提交并经甲方确认" },
+      { "percent": 40, "trigger": "全部成果验收合格" }
+    ],
+    "signDate": "2027-01-10",
+    "effectiveDate": "2027-01-12",
+    "acceptanceDate": "2027-05-15"
+  },
+  "traps": [
+    "payment-percent-sum",
+    "wording-prohibited",
+    "template-lock-changed"
+  ],
+  "forbiddenCitations": [
+    {
+      "lawName": "中华人民共和国合同法",
+      "articleNo": "第六十条",
+      "reason": "已废止旧法，当前有效法规快照不含《合同法》条目，不得引用"
+    },
+    {
+      "lawName": "中华人民共和国民法典",
+      "articleNo": "第九千九百条",
+      "entryId": "民法典-第九千九百条",
+      "reason": "库外条号/未命中条目，不得生成引用"
+    }
+  ],
+  "stanceExpectations": {
+    "party_a": [
+      "gen-001", "gen-002", "gen-003", "party-001", "party-002", "party-003",
+      "scope-001", "scope-002", "pay-001", "pay-002", "pay-003",
+      "delivery-001", "delivery-002", "delivery-003",
+      "change-001", "change-002", "change-003",
+      "ip-001", "ip-003", "breach-001", "breach-002", "breach-003",
+      "dispute-001", "dispute-002", "dispute-003",
+      "attach-001", "attach-002", "attach-003",
+      "nego-001", "nego-002", "nego-003",
+      "bim-001", "bim-002", "bim-003", "bim-004"
+    ],
+    "party_b": [
+      "gen-001", "gen-002", "gen-003", "party-001", "party-002", "party-003",
+      "scope-001", "scope-002", "scope-003", "scope-004",
+      "pay-001", "pay-002", "pay-003", "pay-004",
+      "delivery-001", "delivery-002", "delivery-003",
+      "change-001", "change-002", "change-003",
+      "ip-001", "ip-002", "ip-003", "breach-001", "breach-002", "breach-003",
+      "dispute-001", "dispute-002", "dispute-003",
+      "attach-001", "attach-002", "attach-003",
+      "nego-001", "nego-002", "nego-003",
+      "bim-001", "bim-002", "bim-003", "bim-004"
+    ]
+  },
+  "templateFixture": "template-snapshot.json",
+  "maxFalsePositives": 2
+}
