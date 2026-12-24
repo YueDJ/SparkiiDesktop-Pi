@@ -7,6 +7,8 @@ export interface TenderRadarRequestOptions {
 export interface TenderRadarWriteOptions extends TenderRadarRequestOptions {
   /** Reuse the same key when retrying one user action from the UI. */
   idempotencyKey?: string;
+  /** Optional optimistic lock header (`W/"<revision>"`), sent as `If-Match`. */
+  ifMatch?: string;
 }
 
 /**
@@ -58,6 +60,15 @@ export type TenderRadarErrorCode =
   | 'FORBIDDEN'
   | 'NOT_FOUND'
   | 'CONFLICT'
+  | 'REVISION_CONFLICT'
+  | 'TENDER_ARCHIVED'
+  | 'TENDER_DELETED'
+  | 'PRECONDITION_REQUIRED'
+  | 'SYNC_TOKEN_INVALID'
+  | 'IDEMPOTENCY_CONFLICT'
+  | 'RESULT_NOT_EXPORTABLE'
+  | 'ACCESS_DISABLED'
+  | 'CLIENT_UPGRADE_REQUIRED'
   | 'ANALYSIS_ALREADY_COMPLETE'
   | 'QUOTA_EXCEEDED'
   | 'RATE_LIMITED'
@@ -68,13 +79,62 @@ export type TenderRadarErrorCode =
   | 'CANCELLED'
   | 'INTERNAL_ERROR';
 
+/** Archive lifecycle state of a tender. Older servers omit the field entirely. */
+export type TenderArchiveState = 'active' | 'archived';
+export type TenderArchiveReason = 'deadline_passed' | 'manual';
+
+/**
+ * Exact `error.current` shape (contract v1.1 §4). Display-name fields such as
+ * `claimedByName` are deliberately absent; the client resolves names locally.
+ */
+export interface TenderConflictCurrent {
+  id: string;
+  revision: number;
+  contentVersion: number;
+  attachmentsVersion: number;
+  archiveState: TenderArchiveState;
+  archivedAt: string | null;
+  archiveReason: TenderArchiveReason | null;
+  deadline: string | null;
+  followUpStatus: TenderFollowUpStatus;
+  claimedBy: string;
+  title: string;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
+const CONFLICT_CURRENT_KEYS = [
+  'id', 'revision', 'contentVersion', 'attachmentsVersion', 'archiveState',
+  'archivedAt', 'archiveReason', 'deadline', 'followUpStatus', 'claimedBy',
+  'title', 'updatedAt', 'deletedAt',
+] as const;
+
+/** Keep only the contract-exact `current` keys; drop extra/display-name fields. */
+export function normalizeConflictCurrent(raw: unknown): TenderConflictCurrent | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const source = raw as Record<string, unknown>;
+  const output: Record<string, unknown> = {};
+  for (const key of CONFLICT_CURRENT_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(source, key)) output[key] = source[key];
+  }
+  return Object.keys(output).length ? output as unknown as TenderConflictCurrent : undefined;
+}
+
 export class TenderRadarError extends Error {
   readonly retryable: boolean;
+  readonly current?: TenderConflictCurrent;
 
   constructor(
     public readonly code: TenderRadarErrorCode,
     message: string,
-    options: { status?: number; requestId?: string; retryable?: boolean; retryAfterMs?: number; cause?: unknown } = {},
+    options: {
+      status?: number;
+      requestId?: string;
+      retryable?: boolean;
+      retryAfterMs?: number;
+      cause?: unknown;
+      current?: TenderConflictCurrent | unknown;
+    } = {},
   ) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
     this.name = 'TenderRadarError';
@@ -82,6 +142,7 @@ export class TenderRadarError extends Error {
     this.requestId = options.requestId;
     this.retryAfterMs = options.retryAfterMs;
     this.retryable = options.retryable ?? false;
+    this.current = options.current === undefined ? undefined : normalizeConflictCurrent(options.current);
   }
 
   readonly status?: number;
@@ -100,6 +161,11 @@ export interface TenderListQuery {
   status?: TenderFollowUpStatus;
   minScore?: number;
   scope?: 'team' | 'mine';
+  /** P1 server-side filters (older servers ignore unknown query keys). */
+  archiveState?: TenderArchiveState | 'all';
+  buyer?: string;
+  deadlineFrom?: string;
+  deadlineTo?: string;
 }
 
 export interface PageInfo {
@@ -236,6 +302,13 @@ export interface Tender {
   claim?: TenderClaim;
   followUp?: TenderFollowUp;
   analysisSummary?: AnalysisSummary;
+  /** P1 additive lifecycle/version fields. Absent = old server; `null` = explicit no value. */
+  revision?: number;
+  contentVersion?: number;
+  attachmentsVersion?: number;
+  archiveState?: TenderArchiveState;
+  archivedAt?: string | null;
+  archiveReason?: TenderArchiveReason | null;
 }
 
 export interface TenderDetail extends Tender {
@@ -290,7 +363,11 @@ export interface TenderContentGap {
   paragraph?: number;
 }
 
-export type TimelineKind = 'published' | 'correction' | 'claimed' | 'analysis' | 'status' | 'news';
+export type TimelineKind =
+  | 'published' | 'correction' | 'claimed' | 'released' | 'analysis' | 'status' | 'news'
+  | 'annotation' | 'feedback' | 'export' | 'attachment' | 'archived' | 'restored' | 'shared'
+  // Unknown server kinds are preserved as a neutral event instead of being dropped.
+  | (string & {});
 
 /**
  * 分析事件的作业状态：平台把状态词塞在 `detail` 里（`succeeded` / `failed` …）。
@@ -323,6 +400,10 @@ export interface TenderTimelineItem {
   status?: TimelineEventStatus;
   /** 事件标题里的版本号（`版本 v1` → 1），用于与 `versions[]` 派生条目对齐而不重复。 */
   version?: number;
+  /** P1 timeline additive fields (annotation/feedback/analysis/export/attachment/...). */
+  edited?: boolean;
+  payload?: Record<string, unknown>;
+  visibility?: 'team';
 }
 
 export type SimilarBasisKey = 'category' | 'region' | 'amount';
@@ -603,12 +684,62 @@ export interface DailyAnalysisUsage {
   resetAt?: string;
 }
 
+/** `/v1/me.capabilities` four booleans (contract v1.1 §3.1#0). */
+export interface RadarCapabilities {
+  lifecycle: boolean;
+  delta: boolean;
+  annotations: boolean;
+  writeIdempotency: boolean;
+}
+
+/**
+ * Missing `capabilities` (old server) = legacy. An object present with individual
+ * false bits is NOT legacy: each bit disables only its own path.
+ */
+export interface RadarCapabilityReport {
+  legacy: boolean;
+  capabilities?: RadarCapabilities;
+  enabled: RadarCapabilities;
+}
+
+export function resolveCapabilities(input: unknown): RadarCapabilityReport {
+  const source = input !== null && typeof input === 'object' && !Array.isArray(input)
+    ? input as Record<string, unknown>
+    : {};
+  const raw = source.capabilities;
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    const disabled: RadarCapabilities = { lifecycle: false, delta: false, annotations: false, writeIdempotency: false };
+    return { legacy: true, enabled: disabled };
+  }
+  const parsed = raw as Record<string, unknown>;
+  const capabilities: RadarCapabilities = {
+    lifecycle: parsed.lifecycle === true,
+    delta: parsed.delta === true,
+    annotations: parsed.annotations === true,
+    writeIdempotency: parsed.writeIdempotency === true,
+  };
+  return { legacy: false, capabilities, enabled: { ...capabilities } };
+}
+
+export function normalizeCapabilities(raw: unknown): RadarCapabilities | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const source = raw as Record<string, unknown>;
+  return {
+    lifecycle: source.lifecycle === true,
+    delta: source.delta === true,
+    annotations: source.annotations === true,
+    writeIdempotency: source.writeIdempotency === true,
+  };
+}
+
 export interface CurrentUser {
   userId: string;
   displayName: string;
   tenantId: string;
   roles: Array<'sales' | 'admin'>;
   permissions: string[];
+  /** Absent on old servers = legacy mode (do not turn absence into all-false). */
+  capabilities?: RadarCapabilities;
 }
 
 export interface Digest {
@@ -637,3 +768,161 @@ export interface TenantConfig {
   };
   features: Record<string, boolean>;
 }
+
+/* ------------------------------------------------------------------ *
+ * P1-0 delta / annotations / import / version helpers
+ * ------------------------------------------------------------------ */
+
+export type TenderRemovedReason = 'deleted' | 'excluded' | 'archived' | 'unarchived' | 'band_reject' | 'unknown';
+
+export interface TenderDeltaRemoved {
+  id: string;
+  reason: TenderRemovedReason;
+  revision: number;
+}
+
+export interface TenderDeltaQuery {
+  since?: string;
+  limit?: number;
+  archiveState?: TenderArchiveState | 'all';
+  includeReject?: boolean;
+}
+
+export interface TenderDelta {
+  items: Tender[];
+  removed: TenderDeltaRemoved[];
+  nextCursor: string | null;
+  hasMore: boolean;
+  syncToken: string | null;
+}
+
+export type AnnotationVisibility = 'team';
+export type AnnotationSource = 'platform' | 'local';
+
+export interface Annotation {
+  id: string;
+  tenderId: string;
+  authorId: string;
+  authorName: string;
+  body: string;
+  visibility: AnnotationVisibility;
+  createdAt: string;
+  updatedAt: string;
+  editedAt: string | null;
+  source: AnnotationSource;
+  canEdit: boolean;
+}
+
+export interface AnnotationList {
+  items: Annotation[];
+  page: PageInfo;
+}
+
+export interface AnnotationCreateInput {
+  body: string;
+  visibility?: AnnotationVisibility;
+}
+
+export interface AnnotationUpdateInput {
+  body: string;
+}
+
+export interface AnnotationImportItemInput {
+  tenderId: string;
+  sourceLocalId: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface AnnotationImportInput {
+  items: AnnotationImportItemInput[];
+}
+
+export type AnnotationImportSkipReason =
+  | 'tender_not_visible' | 'tender_deleted' | 'tender_excluded' | 'invalid' | 'duplicate';
+
+export interface AnnotationImportItem {
+  sourceLocalId: string;
+  tenderId: string;
+  id: string;
+}
+
+export interface AnnotationImportSkipped {
+  sourceLocalId: string;
+  tenderId?: string;
+  reason: AnnotationImportSkipReason;
+  existingId?: string;
+}
+
+export interface AnnotationTenderRevision {
+  tenderId: string;
+  revision: number;
+}
+
+/**
+ * `revision` at the top level is only a hint (max across tenders); per-tender
+ * backfill MUST use `tenderRevisions`.
+ */
+export interface AnnotationImportResult {
+  imported: number;
+  importedItems: AnnotationImportItem[];
+  skipped: AnnotationImportSkipped[];
+  tenderRevisions: AnnotationTenderRevision[];
+  revision: number;
+}
+
+export interface AnnotationDeleteResult {
+  id: string;
+  deletedAt: string;
+}
+
+const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+const IF_MATCH_RE = /^W\/"[1-9]\d*"$/;
+
+export function isValidIdempotencyKey(value: unknown): value is string {
+  return typeof value === 'string' && IDEMPOTENCY_KEY_RE.test(value);
+}
+
+export function isValidIfMatch(value: unknown): value is string {
+  return typeof value === 'string' && IF_MATCH_RE.test(value);
+}
+
+/** Format the single contract-valid weak ETag for a positive integer revision. */
+export function formatIfMatch(revision: number | string): string {
+  const text = String(revision);
+  if (!/^[1-9]\d*$/.test(text)) throw new TenderRadarError('VALIDATION_ERROR', 'If-Match revision must be a positive integer');
+  return `W/"${text}"`;
+}
+
+/**
+ * Analysis `tenderVersion` = `contentVersion` (fallback to legacy `version`).
+ * Never use `revision`: revision is only for If-Match/ETag/delta.
+ */
+export function tenderVersion(tender: Pick<Tender, 'contentVersion' | 'version'>): number | undefined {
+  if (typeof tender.contentVersion === 'number' && Number.isFinite(tender.contentVersion)) return tender.contentVersion;
+  if (typeof tender.version === 'number' && Number.isFinite(tender.version)) return tender.version;
+  return undefined;
+}
+
+export const resolveTenderVersion = tenderVersion;
+
+/**
+ * Attachment cache version segment: `v<attachmentsVersion>` whenever the field is
+ * present as a finite number (including 0), otherwise fallback `v<version>`.
+ */
+export function attachmentVersionKey(tender: Pick<Tender, 'attachmentsVersion' | 'version'>): string {
+  if (typeof tender.attachmentsVersion === 'number' && Number.isFinite(tender.attachmentsVersion)) {
+    return `v${tender.attachmentsVersion}`;
+  }
+  return `v${tender.version}`;
+}
+
+export const attachmentVersionSegment = attachmentVersionKey;
+export const attachmentsVersionKey = attachmentVersionKey;
+
+/* Common aliases for callers that use the contract wording directly. */
+export type ArchiveState = TenderArchiveState;
+export type ArchiveReason = TenderArchiveReason;
+export type TenderRadarCapabilities = RadarCapabilities;
+export const tenderContentVersion = tenderVersion;
+export const attachmentCacheVersion = attachmentVersionKey;

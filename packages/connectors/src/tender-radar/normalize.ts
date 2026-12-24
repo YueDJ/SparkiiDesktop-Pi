@@ -8,12 +8,15 @@
  * older server must not crash the page.
  */
 import type {
-  DocumentPage, Money, ScoreUnavailable, ScoreUnavailableCode, SimilarBasis, SimilarBasisKey, SimilarCase, SimilarCasesResult, Tender,
-  TenderAward, TenderDetail, TenderDocument, TenderFacts, TenderTimelineItem, TenderVersion, TimelineKind, Usage,
+  Annotation, AnnotationImportItem, AnnotationImportResult, AnnotationImportSkipped, AnnotationList, AnnotationSource,
+  AnnotationTenderRevision, CurrentUser, DocumentPage, Money, RadarCapabilities, ScoreUnavailable, ScoreUnavailableCode,
+  SimilarBasis, SimilarBasisKey, SimilarCase, SimilarCasesResult, Tender, TenderAward, TenderDelta, TenderDeltaRemoved,
+  TenderDetail, TenderDocument, TenderFacts, TenderRemovedReason, TenderTimelineItem, TenderVersion, TimelineKind, Usage,
 } from './types.js';
+import { normalizeCapabilities } from './types.js';
 
-const TIMELINE_KINDS: ReadonlySet<string> = new Set<TimelineKind>([
-  'published', 'correction', 'claimed', 'analysis', 'status', 'news',
+const REMOVED_REASONS: ReadonlySet<string> = new Set<TenderRemovedReason>([
+  'deleted', 'excluded', 'archived', 'unarchived', 'band_reject', 'unknown',
 ]);
 
 /** Values that describe a machine state, not an event. 服务端把状态词塞进 detail 时不当人话。 */
@@ -203,6 +206,8 @@ export function normalizeTender(raw: unknown): TenderDetail {
   const tender: Record<string, unknown> = { ...source };
   // 顶层这些键只该活在 facts 里；留着会让渲染层又看见两份真源。
   for (const key of WIRE_ONLY_KEYS) delete tender[key];
+  // P1 撤回的列表批注计数：服务端不返回，客户端不保留/不编造。
+  delete tender.annotationCount;
   const budget = money(source.budget);
   if (budget) tender.budget = budget; else delete tender.budget;
   // 顶层 wire 字段（真实服务端）与已解码的 facts（演示 fixture）都收进同一份 facts。
@@ -234,7 +239,8 @@ export function normalizeTimelineItem(raw: unknown): TenderTimelineItem | null {
   const source = record(raw);
   const kind = text(source.kind);
   const title = text(source.title);
-  if (!kind || !TIMELINE_KINDS.has(kind) || !title) return null;
+  // Known kinds are extended by P1; unknown kinds degrade neutrally instead of vanishing.
+  if (!kind || !title) return null;
   const rawDetail = source.detail;
   let decoded: DecodedDetail = {};
   if (typeof rawDetail === 'string') {
@@ -252,8 +258,13 @@ export function normalizeTimelineItem(raw: unknown): TenderTimelineItem | null {
   const version = typeof source.version === 'number' && Number.isFinite(source.version)
     ? source.version
     : titleVersion(title);
+  // Keep the exact event id string (old namespaces `version-/claim-/job-/followup-`
+  // and new hyphenated namespaces are stable keys; never parse or rewrite them).
+  const rawId = typeof source.id === 'string' && source.id.trim() ? source.id : undefined;
+  const payload = record(source.payload);
+  const hasPayload = source.payload !== null && typeof source.payload === 'object' && !Array.isArray(source.payload);
   return {
-    id: text(source.id) ?? `${kind}-${text(source.occurredAt) ?? ''}-${title}`,
+    id: rawId ?? `${kind}-${text(source.occurredAt) ?? ''}-${title}`,
     kind: kind as TimelineKind,
     occurredAt: text(source.occurredAt) ?? '',
     title,
@@ -265,6 +276,9 @@ export function normalizeTimelineItem(raw: unknown): TenderTimelineItem | null {
     ...(decoded.changedFields?.length ? { changedFields: decoded.changedFields } : {}),
     ...(decoded.status ? { status: decoded.status } : {}),
     ...(version === undefined ? {} : { version }),
+    ...(typeof source.edited === 'boolean' ? { edited: source.edited } : {}),
+    ...(hasPayload ? { payload } : {}),
+    ...(source.visibility === 'team' ? { visibility: 'team' as const } : {}),
   };
 }
 
@@ -273,6 +287,117 @@ export function normalizeTimeline(raw: unknown): TenderTimelineItem[] {
   return items
     .map(normalizeTimelineItem)
     .filter((item): item is TenderTimelineItem => item !== null);
+}
+
+/** P1 delta response parser. Does not reuse `normalizeTenderList` envelope-only shape. */
+export function normalizeTenderDelta(raw: unknown): TenderDelta {
+  const source = record(raw);
+  const removed: TenderDeltaRemoved[] = list(source.removed).flatMap((entry) => {
+    const row = record(entry);
+    const id = text(row.id);
+    if (!id) return [];
+    const rawReason = text(row.reason);
+    const reason = rawReason && REMOVED_REASONS.has(rawReason) ? rawReason as TenderRemovedReason : 'unknown';
+    const numeric = typeof row.revision === 'number' ? row.revision : Number(row.revision);
+    return [{ id, reason, revision: Number.isFinite(numeric) ? numeric : 0 }];
+  });
+  const nextCursor = typeof source.nextCursor === 'string' && source.nextCursor ? source.nextCursor : null;
+  const syncToken = typeof source.syncToken === 'string' && source.syncToken ? source.syncToken : null;
+  return {
+    items: normalizeTenderList({ items: source.items }),
+    removed,
+    nextCursor,
+    hasMore: source.hasMore === true,
+    syncToken,
+  };
+}
+
+/** Team annotation object (contract v1.1 §2.4). Soft-delete fields are not in /v1 responses. */
+export function normalizeAnnotation(raw: unknown): Annotation | null {
+  const source = record(raw);
+  const id = text(source.id);
+  const tenderId = text(source.tenderId);
+  if (!id || !tenderId) return null;
+  const createdAt = text(source.createdAt) ?? '';
+  const updatedAt = text(source.updatedAt) ?? createdAt;
+  const sourceKind: AnnotationSource = source.source === 'local' ? 'local' : 'platform';
+  return {
+    id,
+    tenderId,
+    authorId: text(source.authorId) ?? '',
+    authorName: text(source.authorName) ?? '',
+    body: typeof source.body === 'string' ? source.body : '',
+    visibility: 'team',
+    createdAt,
+    updatedAt,
+    editedAt: typeof source.editedAt === 'string' && source.editedAt.trim() ? source.editedAt : null,
+    source: sourceKind,
+    canEdit: source.canEdit === true,
+  };
+}
+
+export function normalizeAnnotationList(raw: unknown): AnnotationList {
+  const source = record(raw);
+  const rawItems = Array.isArray(raw) ? raw : list(source.items);
+  const items = rawItems
+    .map(normalizeAnnotation)
+    .filter((item): item is Annotation => item !== null);
+  const page = record(source.page);
+  const cursor = text(page.cursor);
+  return {
+    items,
+    page: {
+      hasMore: page.hasMore === true,
+      ...(cursor ? { cursor } : {}),
+      ...(typeof page.total === 'number' && Number.isFinite(page.total) ? { total: page.total } : {}),
+    },
+  };
+}
+
+/** Parse `/v1/annotations/import` response; top-level `revision` is only a hint. */
+export function normalizeAnnotationImportResult(raw: unknown): AnnotationImportResult {
+  const source = record(raw);
+  const importedItems: AnnotationImportItem[] = list(source.importedItems).flatMap((entry) => {
+    const row = record(entry);
+    const sourceLocalId = text(row.sourceLocalId);
+    const tenderId = text(row.tenderId);
+    const id = text(row.id);
+    return sourceLocalId && tenderId && id ? [{ sourceLocalId, tenderId, id }] : [];
+  });
+  const skipped: AnnotationImportSkipped[] = list(source.skipped).flatMap((entry) => {
+    const row = record(entry);
+    const sourceLocalId = text(row.sourceLocalId);
+    const reason = text(row.reason);
+    if (!sourceLocalId || !reason) return [];
+    const tenderId = text(row.tenderId);
+    const existingId = text(row.existingId);
+    return [{
+      sourceLocalId,
+      reason: reason as AnnotationImportSkipped['reason'],
+      ...(tenderId ? { tenderId } : {}),
+      ...(existingId ? { existingId } : {}),
+    }];
+  });
+  const tenderRevisions: AnnotationTenderRevision[] = list(source.tenderRevisions).flatMap((entry) => {
+    const row = record(entry);
+    const tenderId = text(row.tenderId);
+    const revision = typeof row.revision === 'number' ? row.revision : Number(row.revision);
+    return tenderId && Number.isFinite(revision) ? [{ tenderId, revision }] : [];
+  });
+  const imported = typeof source.imported === 'number' && Number.isFinite(source.imported)
+    ? source.imported
+    : importedItems.length;
+  const revision = typeof source.revision === 'number' && Number.isFinite(source.revision) ? source.revision : 0;
+  return { imported, importedItems, skipped, tenderRevisions, revision };
+}
+
+/** `/v1/me`: preserve old fields; do not invent capabilities when the field is absent. */
+export function normalizeCurrentUser(raw: unknown): CurrentUser {
+  const source = record(raw);
+  const output: Record<string, unknown> = { ...source };
+  const capabilities: RadarCapabilities | undefined = normalizeCapabilities(source.capabilities);
+  if (capabilities) output.capabilities = capabilities; else delete output.capabilities;
+  return output as unknown as CurrentUser;
 }
 
 /**
