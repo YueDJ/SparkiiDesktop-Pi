@@ -427,7 +427,7 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
 5. **平台迁移/滚动与回滚（B11/C18）**：平台上线/迁移顺序要求先停旧写副本（单写者切换）→ repair `revision=0` 行 → 递增 `sync.token.version` 使旧 token 失效后再开放桌面 0.1.8；桌面收到 `SYNC_TOKEN_INVALID` 按本流程清元数据缓存+首次全量重建，不缓存跨平台升级的旧 token/旧详情断言；回滚后再升级同样 repair + 强制全量；平台不会把恢复权限前的旧 token 判无效（客户端自行清 token 后发无 since 首次全量）。
 6. **旧接口忽略 gate 的说明**：§5.4 的 gate 是桌面本地防重复提交，不依赖旧接口服务端幂等；网络失败后的旧写重试必须先刷新确认。
 
-**403 `FORBIDDEN` / `ACCESS_DISABLED`（读 GET 统一整片权限收回；PlatformOwner 本轮裁定，BLOCK 13）：**
+**403 `FORBIDDEN` / `ACCESS_DISABLED`（读 GET 统一整片权限收回；PlatformOwner 裁定已落入 contract @b0d87843，BLOCK 13）：**
 
 - **触发面统一**：**任何 `/v1` 读 GET 返回 403 `FORBIDDEN` 或 `ACCESS_DISABLED`**（不只 delta；含 `GET /v1/tenders`、`/v1/tenders/:id`、`/timeline`、`/document`、`/attachments/:aid`、`/annotations` 等）统一进入本整片权限收回分支；**读 403 不清登录令牌/不登出（只有 401 `AUTHENTICATION_REQUIRED`/`PLATFORM_SESSION_EXPIRED` 才清票/引导重登）**；写操作 403（含写批注、写操作返回 `ACCESS_DISABLED`）仍为动作级错误卡（不清缓存、不改 token）。
 - 不推进 token；清/隐藏该账号云端缓存：`radar_tender`/`radar_annotation_cache`/`radar_tender_removed` + `radar_attachment_cache` 索引与字节全部清空（整片权限收回不应留可浏览副本）；重置 `sync_token=NULL`；`sync_state.last_error_code` 记录原始 code（`FORBIDDEN`/`ACCESS_DISABLED`）；置 `forbidden` 状态；UI 统一显示 `当前账号无权查看团队商机` 持久空态/状态条 + `你的本机商机仍可使用；如需访问团队商机，请联系管理员或切换有权限的账号。`；本地手动商机仍可用；**登录票保留，恢复权限无需重新登录**。
@@ -507,7 +507,7 @@ CREATE TABLE radar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- schema_v
 | 400 `SYNC_TOKEN_INVALID` | delta token 失效 | 走 §3.5 首次全量重建 | 否（不重试旧 token） |
 | 401 `AUTHENTICATION_REQUIRED`/`PLATFORM_SESSION_EXPIRED` | 平台票失效（**唯一清登录令牌/引导重登**路径） | 持久提示 `平台登录已失效，请重新登录`；保留本地数据；引导登录 | 否 |
 | 403 `FORBIDDEN` | 无雷达读权限 / 非作者改删批注 / 非 owner 改状态 / 非 owner 回填归档结果 / 权限收回 | **任何读 GET 403（含详情/同步/时间线/文档/附件/批注 `/annotations`/列表/搜索）→ 统一进入 §3.5 整片权限收回分支（清该账号 `radar_tender`/`radar_annotation_cache`/`radar_tender_removed`/附件索引字节、重置 `sync_token`、置 `forbidden`；**不清登录令牌，仅 401 清**；contract §4/§6.2/§6.3/§9.2 追加口径 ①）**；列表/详情显示 `当前账号无权查看团队商机`/`无权查看这条商机` 页；**写 403（含写批注）→ 仅动作级常驻错误卡，不清缓存、不改 token、不重试**；归档未认领回填 403 专属文案见 §5.3 | 否 |
-| 403 `ACCESS_DISABLED` | 部署关闭客户端接入/权限关闭 | **与 `FORBIDDEN` 同一分支（contract §6.2/§6.3/§9.2 追加口径 ① 最终；§4 表由 PlatformOwner 同步为同一分支）**：读 GET 403 走 §3.5 整片权限收回（清元数据/附件索引字节+重置 `sync_token`、置 `forbidden`、统一文案 `当前账号无权查看团队商机`；**不清登录令牌，仅 401 清**）；写 403 动作级错误卡不清缓存/不改 token；不重试 | 否 |
+| 403 `ACCESS_DISABLED` | 部署关闭客户端接入/权限关闭 | **与 `FORBIDDEN` 同一分支（contract @b0d87843 §6.2/§6.3/§9.2 追加口径 ① 最终；§4 表已按同一分支落文）**：读 GET 403 走 §3.5 整片权限收回（清元数据/附件索引字节+重置 `sync_token`、置 `forbidden`、统一文案 `当前账号无权查看团队商机`；**不清登录令牌，仅 401 清**）；写 403 动作级错误卡不清缓存/不改 token；不重试 | 否 |
 | 403 `CLIENT_UPGRADE_REQUIRED` | 旧客户端导出签发被拒 | 沿用现状提示升级（契约 §4） | 否 |
 | 404 `NOT_FOUND` | 不存在/excluded/软删；superseded 附件；已软删批注；不可见 tender 的批注 | 若当前行在缓存中 → 转 tombstone 并显示**内容已下线/不可见**（不是网络错）；若查询前就无缓存 → 空态 `平台已不提供这条商机（已删除或不可见）`；附件 404 → `平台未提供该附件（已下线或已被替换）`；不显示「请检查网络」 | 否 |
 | 409 `REVISION_CONFLICT` | 写 | §5.3 冲突卡：用 `applyConflictCurrent` 合入 `current`（固定键集按 §4；认领人显示名用本地已知 `ownerName`，否则「已认领（其他成员）」，不显示短 userId）+ 至多刷新一次**不带 If-None-Match 的详情（必须 200）**，写 `detail_revision`；保留草稿；不自动重放 | 仅用户重新确认 |
@@ -882,7 +882,7 @@ export interface ProjectSource {
 
 - **写入**：导入由主进程 `bidImportTender`/`importTenderHandoff` 完成；`accountId` 由主进程 `resolveAccount()`（§2.3）取：`confirmed` 写当前 `platformUserId`；仅无票 loggedOut/local 写 `'local'`；`unconfirmed` 时拒绝导入（错误 `IDENTITY_UNCONFIRMED`，不写任何文件/不写 local 桶，文案 `当前账号尚未确认，请联网后重试`）；**渲染层不传/不可伪造 accountId**（沿用主进程唯一提交点 `ipc.ts:3110-3130` 的 `sparkii:bidImportTender` 路径）。`snapshot` 取响应 `title/buyer/deadline/contentVersion/fetchedAt`（`contentVersion ?? version` 兼容旧响应；`fetchedAt`=导入时）。
 - **判重/查找**：`sparkii:bidImportLookup`（`ipc.ts:3449-3475`）与 `bidImportLookupBatch`（`:3478-3504`）现扫描该 profile 全部会话的 `project.json`；改为**仅对 `source?.kind === 'tender-radar'` 的雷达导入项目**匹配 `effectiveAccountId(hit.source) === currentAccountKey`（当前账号 `platformUserId`，无票 local 为 `'local'`；`unconfirmed` 不返回任何项目）；无 `source` 手动项目不参与 `bidImportLookup`（它本就没有 `targetTenderId`，也不按账号隐藏）；`findLatestBySource/Batch` 过滤回调带 account 条件（`chat-session-titles.ts:289-320` 调用点），返回结果不泄漏其他账号项目名/状态；未归属 `local` 雷达项目只在认领入口可见，**默认不被当前账号判重命中**（认领前不自动复用/不自动新建，认领成功后命中）。
-- **标书项目列表与导出（N4 修正；contract §9.14 标书项目归属 + PlatformOwner 手动/无 source 例外口径，平台同步 §9.14）**：项目行来自 `project.json`/缓存；**按三类归属处理**：① `source?.kind === 'tender-radar'` 且 `effectiveAccountId === currentAccountKey` → 当前账号可见；② `source?.kind === 'tender-radar'` 且 `effectiveAccountId === 'local'` → 仅在「本机未归属项目」认领入口显示，不进当前账号列表/判重/导出；③ **无 `source` 的手动/历史项目 → 保持现有可见性，所有已登录/未登录账号的项目列表均可见并可打开/编辑，不按账号过滤、不列入未归属列表、不可认领**（不得出现「被过滤消失又在未归属列表不可认领」死区）；列表缓存 `project-list-cache`（`project-list-cache.ts:26`）全局 key `bw:project-list:cache:v1` 改为账号作用域 `bw:project-list:cache:v2:<accountKey>`，升级时丢弃 v1（可重建），登出/切换清/换 key；**不提供跨账号共享/导出入口**：导出按钮只对当前账号的雷达导入项目可见项目可用，手动项目仍按现有本机导出逻辑；平台不接收项目分享。本地文件导出仍由用户主动选择保存位置，不属于跨账号共享功能。
+- **标书项目列表与导出（N4 修正；contract @b0d87843 §9.14 标书项目归属 + 手动/无 source 项目例外口径，已落入 contract @b0d87843，本文一致）**：项目行来自 `project.json`/缓存；**按三类归属处理**：① `source?.kind === 'tender-radar'` 且 `effectiveAccountId === currentAccountKey` → 当前账号可见；② `source?.kind === 'tender-radar'` 且 `effectiveAccountId === 'local'` → 仅在「本机未归属项目」认领入口显示，不进当前账号列表/判重/导出；③ **无 `source` 的手动/历史项目 → 保持现有可见性，所有已登录/未登录账号的项目列表均可见并可打开/编辑，不按账号过滤、不列入未归属列表、不可认领**（不得出现「被过滤消失又在未归属列表不可认领」死区）；列表缓存 `project-list-cache`（`project-list-cache.ts:26`）全局 key `bw:project-list:cache:v1` 改为账号作用域 `bw:project-list:cache:v2:<accountKey>`，升级时丢弃 v1（可重建），登出/切换清/换 key；**不提供跨账号共享/导出入口**：导出按钮只对当前账号的雷达导入项目可见项目可用，手动项目仍按现有本机导出逻辑；平台不接收项目分享。本地文件导出仍由用户主动选择保存位置，不属于跨账号共享功能。
 - **实现前检查项（审计入口）**：① `sparkii:bidImportLookup` / `bidImportLookupBatch` 及 `findLatestBySource/Batch`（仅雷达导入项目按账号匹配，手动项目不受影响）；② `bw:project-list:cache:v1` →账号作用域键读写/失效；③ `bid-writing` 项目列表渲染/扫描（保留无 source 手动项目）；④ `App.tsx`/会话标题/最近项目等派生缓存；⑤ 登出/切换清渲染态与账号缓存；⑥ 认领成功后渲染层 `forgetCachedProject` + 刷新 list/lookup。审计结果作为 P1-6 验收前置清单（§10.1、§10.2 #35 等）。
 
 ### 8.3 打开已有项目零网络 / 404-403 降级
@@ -1216,7 +1216,7 @@ export interface ProjectSource {
 
 ### 11.4 仍存在的缺口 / 运维门禁（基线 @b0d87843）
 
-1. **无桌面侧契约缺口**：`contract-v1.md` v1.1 @ `b0d878435c1ae904dc07eeb88dc9fe16025aeeec`（627 行）已包含 PlatformOwner 三条追加口径与 M-1/M-2/R1–R5/M-1–M-12 修订；Desktop 基线已同步到该 commit。另：PlatformOwner 同步 contract §9.14 手动/无 source 项目例外、§4 `ACCESS_DISABLED` 行按 §9.2 分支写准（Desktop 已按最终口径引用）。
+1. **无桌面侧契约缺口**：`contract-v1.md` v1.1 @ `b0d878435c1ae904dc07eeb88dc9fe16025aeeec`（627 行）已包含 PlatformOwner 三条追加口径与 M-1/M-2/R1–R5/M-1–M-12 修订；Desktop 基线已同步到该 commit。另：contract §9.14 手动/无 source 项目例外、§4 `ACCESS_DISABLED` 行按 §9.2 分支写准均已落入 contract @b0d87843，本文一致。
 2. **运维硬门禁（非契约/非桌面设计缺口）**：§10.2 生产 113 只读补核 + `radar_sequence`/10 万行 delta+首次全量压测通过前，`RADAR_ARCHIVE_SWEEP=off` 且不上生产；管理台前端与平台 supersede/新 admin 端点同批发布。桌面设计常量（limit=100、前台 60s/定时 5min）可按生产数据调整。
 3. **桌面侧无其它未决项**：contract @b0d87843 已定死 6 项契约、owner 裁定、B1–B12、Desktop 10 条缺口、`review-resolution.md` D-1–D-10 与 M-1/M-2/R1–R5；桌面不调用 `/api/v1/radar/*` 与 `/api/v1/radar/admin/*`（平台内部信封/路由/写矩阵/sequence 事务/迁移 repair 属平台实现，§11.2 已注明桌面无需改动）。
 
