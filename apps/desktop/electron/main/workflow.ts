@@ -874,14 +874,18 @@ async function runWorkflowLoop(
       }),
       requestApproval: async (req) => {
         assertBinding();
-        const d = await broker.route({ ...req, requestId: randomUUID(), auditMode: 'business-proposal' }, {
+        const requestId = randomUUID();
+        const d = await broker.route({ ...req, requestId, auditMode: 'business-proposal' }, {
           sessionId,
           profileId,
           taskId: workflowTaskId,
           admission: workflowAdmission,
         }, assertBinding);
         assertBinding();
-        return { id: d.proposalId, status: d.approved ? 'approved' : 'denied' } as any;
+        const proposalId = typeof d.proposalId === 'string' && d.proposalId.length > 0
+          ? d.proposalId
+          : requestId;
+        return { id: proposalId, status: d.approved ? 'approved' : 'denied' } as any;
       },
     };
     if (def.engine === 'contract-review') {

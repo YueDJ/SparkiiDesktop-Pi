@@ -526,6 +526,9 @@ export async function assemble(opts: {
     // 三个具名谓词之一：托管（含无票的 expired/revoked）或已 superseded。
     return platform.legacyKeyBlocked();
   });
+  // Task 2 已把 PLATFORM_MEMORY_DESCRIPTORS 并入两处 normalizer；memory_forget 描述符
+  // 要求四个回调齐备，否则 createActionNormalizer 构造期 fail closed 抛错，因此这里
+  // 按 Task 7 同源延迟读取 runtimeRef.current 的方案提前接线（无 Router/gateway 逻辑改动）。
   const memoryNormalizerCallbacks = {
     resolveMemoryForgetTargets: (query: string) => {
       const rt = runtimeRef.current;

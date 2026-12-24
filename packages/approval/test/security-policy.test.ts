@@ -486,6 +486,8 @@ describe('evaluatePolicy', () => {
     })).toMatchObject({ decision: 'ask', ruleId: 'profile.require-approval' });
   });
 
+  // N6 compatibility lock: an explicit task-grant connector capability still reports task-grant;
+  // production createTaskGrant keeps externalCapabilities empty so normal reads use platform.connector-read.
   it('allows a connector call that the task grant already binds', () => {
     expect(evaluate({
       action: {
@@ -530,5 +532,7 @@ describe('P0b policy rules', () => {
     expect(evalPolicy(read)).toMatchObject({ decision: 'allow', ruleId: 'workspace.read' });
     const noop = baseAction({ capability: 'memory.write', toolName: 'memory_forget', approvalClass: 'auto', risk: 'read', noopReason: 'memory-forget-empty', resources: [{ kind: 'memory', value: 'memory', scope: 'external' }] });
     expect(evalPolicy(noop, { profilePolicy: { requireApproval: ['memory.write', 'memory_forget'] } })).toMatchObject({ decision: 'allow', ruleId: 'platform.trusted-memory' });
+    const memoryWrite = baseAction({ capability: 'memory.write', approvalClass: 'auto', risk: 'write', resources: [{ kind: 'memory', value: 'memory', scope: 'external' }] });
+    expect(evalPolicy(memoryWrite, { profilePolicy: { requireApproval: ['memory.write'] } })).toMatchObject({ decision: 'ask', ruleId: 'profile.require-approval', memoryEligible: null });
   });
 });

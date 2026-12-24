@@ -1,3 +1,5 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { TENDER_RADAR_TOOL_DECLARATIONS } from '@sparkii/connectors';
 import {
@@ -85,4 +87,20 @@ it('derives names from CAPABILITY_KINDS and accepts memory capabilities plus kno
   expect(policy.requireApproval).toEqual(['memory.read', 'memory.write', 'report.export']);
   expect(() => normalizeProfilePolicy({ requireApproval: ['tender.undeclared'], timeoutMs: 300000 }, descriptors)).toThrow(ProfilePolicyError);
   expect(() => normalizeProfilePolicy({ requireApproval: [], timeoutMs: 0 }, descriptors)).toThrow(ProfilePolicyError);
+});
+
+it('production approval yaml files only contain requireApproval and timeoutMs with empty requireApproval and 300000 timeout', () => {
+  const agentsDir = join(__dirname, '..', 'agents');
+  const profileNames = readdirSync(agentsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+  expect(profileNames).toEqual(['bid-writing', 'contract-review', 'general', 'knowledge-qa', 'procurement-review', 'tender-radar']);
+  for (const profileName of profileNames) {
+    const raw = readFileSync(join(agentsDir, profileName, 'security', 'approval.yaml'), 'utf8');
+    const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith('#'));
+    expect(lines, profileName).toHaveLength(2);
+    expect(lines[0], profileName).toMatch(/^requireApproval:\s*\[\]$/);
+    expect(lines[1], profileName).toMatch(/^timeoutMs:\s*300000$/);
+  }
 });

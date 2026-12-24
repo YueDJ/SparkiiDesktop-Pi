@@ -455,6 +455,12 @@ export interface ActionNormalizer {
 export function createActionNormalizer(
   options: ActionNormalizerOptions,
 ): ActionNormalizer {
+  const seen = new Set<string>();
+  for (const descriptor of options.descriptors) {
+    const key = descriptor.toolName.trim().toLowerCase();
+    if (!key || seen.has(key)) throw new Error(`duplicate tool descriptor: ${descriptor.toolName}`);
+    seen.add(key);
+  }
   const descriptors = new Map(
     options.descriptors.map((descriptor) => [
       descriptor.toolName.toLowerCase(),
@@ -552,7 +558,7 @@ export function createActionNormalizer(
       if (descriptor.bindMemoryForgetHits) {
         const query = String(args.query ?? args.text ?? '').trim();
         if (!query) throw new ActionNormalizationError('INVALID_TARGET', 'missing query argument: query');
-        const hits = [...(options.resolveMemoryForgetTargets!(query))].sort((a, b) => b.id.localeCompare(a.id));
+        const hits = [...(options.resolveMemoryForgetTargets!(query))].sort((a, b) => a.id.localeCompare(b.id));
         if (hits.length === 0) {
           approvalClass = 'auto';
           riskOverride = 'read';

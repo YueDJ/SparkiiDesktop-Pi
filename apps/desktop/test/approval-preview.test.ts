@@ -68,6 +68,9 @@ it('buildOldFileSummaryLines returns size/sha256/first 20 lines and suppresses c
   expect(lines.join('\n')).not.toContain('line-21');
   const secretLines = await buildOldFileSummaryLines(file, { kind: 'path', value: file, scope: 'high-risk', highRiskReason: 'credentials' });
   expect(secretLines.join('\n')).not.toContain('line-1');
+  const directory = await buildOldFileSummaryLines(dir, { kind: 'path', value: dir, scope: 'workspace' });
+  expect(directory).toEqual([]);
   const missing = await buildOldFileSummaryLines(join(dir, 'missing.txt'), { kind: 'path', value: join(dir, 'missing.txt'), scope: 'workspace' });
-  expect(missing.length).toBeGreaterThan(0);
+  expect(missing).toHaveLength(1);
+  expect(missing[0]).toContain('无法读取旧文件摘要（ENOENT）');
 });

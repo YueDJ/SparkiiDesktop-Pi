@@ -104,6 +104,8 @@ function evaluateBase(action: SecurityAction, grant: TaskGrant): PolicyOutcome {
   if (action.capability === 'connector.invoke' && action.approvalClass === 'auto'
     && action.resources.length > 0
     && action.resources.every((r) => (r.kind === 'connector' || r.kind === 'connector-target') && (r.scope === 'external' || r.scope === 'plugin'))) {
+    // 兼容既有任务能力绑定：explicit externalCapabilities 绑定仍返回 task-grant；
+    // 生产 createTaskGrant 固定 externalCapabilities: []，普通外部读走 platform.connector-read。
     const bound = boundNonPathGrant(grant, action);
     if (bound) return bound;
     return { decision: 'allow', ruleId: 'platform.connector-read', reason: '连接器/外部工具只读无需审批' };
