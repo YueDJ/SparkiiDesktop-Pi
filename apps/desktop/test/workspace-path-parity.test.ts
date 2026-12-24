@@ -88,5 +88,11 @@ describe('workspace path baseline parity (agent-host + main workspace IPC/docume
     const documentAuth = await verifyDocumentReadTargets(['input/manifest.md'], grant, normalizer, { approvedHighRisk: false });
     expect(documentAuth.ok).toBe(true);
     if (documentAuth.ok) expect(documentAuth.paths).toEqual([join(ws, 'input', 'manifest.md')]);
+
+    // High-risk credential names remain high-risk even inside the workspace and need explicit approval.
+    await expect(verifyDocumentReadTargets(['.env'], grant, normalizer, { approvedHighRisk: false }))
+      .resolves.toMatchObject({ ok: false, code: 'HIGH_RISK_UNAPPROVED' });
+    await expect(verifyDocumentReadTargets(['.env'], grant, normalizer, { approvedHighRisk: true }))
+      .resolves.toEqual({ ok: true, paths: [join(ws, '.env')] });
   });
 });

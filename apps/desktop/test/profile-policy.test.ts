@@ -1,5 +1,9 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ApprovalGate, AuditStore } from '@sparkii/approval';
+import { loadProfile } from '@sparkii/config';
+import { Rbac } from '@sparkii/identity';
 import { describe, expect, it } from 'vitest';
 import { TENDER_RADAR_TOOL_DECLARATIONS } from '@sparkii/connectors';
 import {
@@ -111,8 +115,30 @@ it('production approval yaml files only contain requireApproval and timeoutMs wi
   }
 });
 
-it('production bid-writing roles grant write and high-risk approval to reviewer and admin', () => {
+it('production bid-writing roles grant write and high-risk approval to reviewer and admin', async () => {
   const raw = readFileSync(join(__dirname, '..', 'agents', 'bid-writing', 'security', 'roles.yaml'), 'utf8');
   expect(raw).toMatch(/name:\s*reviewer[\s\S]*?canApprove:\s*\['write',\s*'high-risk'\]/);
   expect(raw).toMatch(/name:\s*admin[\s\S]*?canApprove:\s*\['write',\s*'high-risk'\]/);
+  const profile = await loadProfile(join(__dirname, '..', 'agents', 'bid-writing'), { allowUnsigned: true });
+  const rbac = new Rbac(profile.security.roles);
+  for (const role of ['reviewer', 'admin']) {
+    const subject = { userId: `user-${role}`, roles: [role] };
+    expect(rbac.canApprove(subject, 'write')).toBe(true);
+    expect(rbac.canApprove(subject, 'high-risk')).toBe(true);
+    const dir = mkdtempSync(join(tmpdir(), `bid-writing-role-${role}-`));
+    const audit = new AuditStore(join(dir, 'audit.db'));
+    try {
+      const gate = new ApprovalGate({ audit, policy: profile.security.approval, rbac });
+      gate.configureProfile('bid-writing', { policy: profile.security.approval, rbac });
+      const proposal = await gate.submit({
+        requestId: `req-${role}`, toolName: 'report.export', targetSystem: 'platform:connector.invoke',
+        summary: '导出报告', payload: { title: '报告', format: 'docx' }, risk: 'high-risk',
+      }, { profileId: 'bid-writing', sessionId: 's1', actor: subject.userId });
+      const decided = await gate.decide(proposal.id, subject, true);
+      expect(decided.status).toBe('approved');
+    } finally {
+      audit.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
 });

@@ -177,7 +177,7 @@ describe('executeDocumentRead', () => {
     expect(data.meta.quality).toBeUndefined();
   });
 
-  it('sets ignoredCount when two documents are provided', async () => {
+  it('sets ignoredCount when two documents are provided and keeps audit summary free of path and body', async () => {
     const dir = await tempDir();
     const first = join(dir, 'a.txt');
     const second = join(dir, 'b.txt');
@@ -188,6 +188,10 @@ describe('executeDocumentRead', () => {
     expect(out.ok).toBe(true);
     expect((out.data as { meta: { ignoredCount: number } }).meta.ignoredCount).toBe(1);
     expect(enqueueParse).not.toHaveBeenCalled();
+    const summary = documentReadAuditSummary({ documents: [first, second] }, out);
+    expect(summary).toContain('a.txt');
+    expect(summary).not.toContain(dir);
+    expect(summary).not.toContain('keep');
   });
 
   it('returns ok false without data.text when enqueue throws', async () => {

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ModelRuntime, SessionManager } from '@earendil-works/pi-coding-agent';
-import { buildPiRuntimeTools } from '../src/pi-runtime-tools.js';
+import { buildPiRuntimeTools, buildUnifiedPiRuntimeTools } from '../src/pi-runtime-tools.js';
 import {
   scrubKnowledgeSessionText,
   wrapSessionManagerPersistence,
@@ -119,6 +119,32 @@ describe('PI native tool-result image blocks', () => {
     const out2 = await tool2.execute('c-no-vision', { documents: ['a.pdf'] }, undefined, undefined, { model: { input: ['text'] } });
     expect(out2.content).toHaveLength(1);
     expect((out2.content[0] as { text: string }).text).not.toContain(IMAGE_DATA);
+  });
+
+  it('unified wrapper gates images on supportsImages and forwards executionHints', async () => {
+    const read = {
+      name: 'document.read', description: 'read', sideEffect: 'read' as const, host: 'main' as const,
+      params: { type: 'object', properties: {} }, handler: vi.fn(),
+    };
+    const requestAction = vi.fn(async (req: any) => ({
+      requestId: req.requestId, status: 'executed',
+      decision: { decision: 'allow', ruleId: 'platform.connector-read', reason: 'ok' },
+      result: documentResult(),
+    }));
+    const [tool] = buildUnifiedPiRuntimeTools({ tools: [read], requestAction });
+    const noVision = await tool.execute('c1', { documents: ['a.pdf'] }, undefined, undefined, { model: { input: ['text'] } });
+    expect(JSON.stringify(noVision)).not.toContain(IMAGE_DATA);
+    expect(noVision.content).toHaveLength(1);
+    expect(requestAction).toHaveBeenLastCalledWith(expect.objectContaining({
+      executionHints: { supportsImages: false },
+    }));
+    const vision = await tool.execute('c2', { documents: ['a.pdf'] }, undefined, undefined, {
+      model: { input: ['text', 'image'], inputLimits: { images: { resize: { maxWidth: 1200 } } } },
+    });
+    expect(vision.content.some((block: any) => block.type === 'image')).toBe(true);
+    expect(requestAction).toHaveBeenLastCalledWith(expect.objectContaining({
+      executionHints: { supportsImages: true, imageLimits: { maxWidth: 1200 } },
+    }));
   });
 
   it('transport envelope round-trips images without dropping them', () => {

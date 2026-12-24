@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { dialog } from 'electron';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -11030,6 +11030,394 @@ describe('P0b-A4 production IPC/router integration', () => {
     expect(rows.some((r) => r.action === 'gateway.execution-blocked')).toBe(true);
     expect(rows.some((r) => r.action === 'action.denied')).toBe(true);
     expect(rows.filter((r) => r.action === 'action.failed')).toEqual([]);
+    h.audit.close();
+  });
+});
+
+describe('P0b-2 production IPC acceptance (report.export + requestExportReport + document.read)', () => {
+  async function p0bProductionRuntime(opts: { timeoutMs?: number } = {}) {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-p0b2-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    const workspace = join(dataDir, 'workspace');
+    await mkdir(piAgentDir, { recursive: true });
+    await mkdir(workspace, { recursive: true });
+    const { loadProfile } = await import('@sparkii/config');
+    const profile = await loadProfile(join(__dirname, '..', 'agents', 'bid-writing'), { allowUnsigned: true });
+    const policy = { ...profile.security.approval, ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}) };
+    const rbac = new Rbac(profile.security.roles);
+    const audit = new AuditStore(':memory:');
+    const gate = new ApprovalGate({ audit, policy, rbac });
+    gate.configureProfile('bid-writing', { policy, rbac });
+    const registry = new TaskGrantRegistry();
+    const lifecycle = new TaskLifecycle(registry);
+    const key = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const pathProbe = {
+      inspect: vi.fn(async (target: string) => {
+        const exists = existsSync(target);
+        let isDirectory = false;
+        if (exists) { try { isDirectory = statSync(target).isDirectory(); } catch { isDirectory = false; } }
+        return {
+          displayPath: target, canonicalPath: target, identity: `object:${key(target)}`,
+          nearestExistingAncestor: target, isDirectory, isReparsePoint: false, exists, linkCount: 1,
+        };
+      }),
+      isSameOrDescendant: async (root: string, target: string) => {
+        const r = key(root); const t = key(target);
+        return t === r || t.startsWith(`${r}/`);
+      },
+      isSameObject: async (left: string, right: string) => key(left) === key(right),
+    };
+    const {
+      DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS,
+      createActionNormalizer: createNormalizer, mergeToolDescriptors,
+    } = await import('../electron/main/security/action-normalizer.js');
+    const actionNormalizer = createNormalizer({
+      descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS),
+      protectedRoots: [], probe: pathProbe, trustedDirs: () => [],
+      resolveMemoryForgetTargets: () => [], redactMemoryPreview: (line: string) => line,
+      containsValue: () => false, recordPreviewDrop: () => {},
+    });
+    const externalServices = {
+      definitions: () => [], serviceForTool: () => undefined,
+      invokeTool: vi.fn(), validateProposalTarget: vi.fn(async () => ({ ok: true })),
+      setBidImporter: vi.fn(), identity: vi.fn(async () => ({ userId: 'u1', roles: ['admin'] })),
+    };
+    const security = {
+      profilePolicies: new Map([['bid-writing', policy]]),
+      hostShellReport: { backend: 'host', status: 'available', executionBoundary: 'host', version: 'test', limitations: [] },
+      approvalMemory: createSessionApprovalMemory(),
+      taskLifecycle: lifecycle, taskGrants: registry, scratchParent: join(dataDir, 'tasks'),
+      hostShell: { run: vi.fn(), probe: vi.fn(), terminate: vi.fn(async () => {}) },
+      actionNormalizer, pathProbe, protectedRoots: [],
+      workspaceExecutor: {
+        execute: vi.fn(async () => ({ ok: true })),
+        ensureWorkspace: vi.fn(async () => ({
+          displayPath: workspace, canonicalPath: workspace, identity: `object:${key(workspace)}`,
+          nearestExistingAncestor: workspace, isDirectory: true, isReparsePoint: false, exists: true,
+        })),
+        liveWorkspaceIdentity: () => `object:${key(workspace)}`,
+      },
+      capabilityGateway: new CapabilityGateway(), platformReadyFor: () => true,
+    };
+    const profileRuntime = {
+      dir: join(dataDir, 'profiles', 'bid-writing'),
+      profile: {
+        manifest: { name: 'bid-writing', displayName: '标书' },
+        security: profile.security,
+        agent: { tools: profile.agent.tools, prompts: { system: 'test' } },
+      },
+      router: { resolve: () => undefined },
+    };
+    const approvalEvents: Proposal[] = [];
+    const errors: any[] = [];
+    const sent: any[] = [];
+    const client = new FakeHandle(async (command: any) => {
+      sent.push(command);
+      return command.type === 'get_state'
+        ? { success: true, data: { sessionId: 's1', sessionFile: null, isStreaming: false } }
+        : { success: true };
+    });
+    const rawSend = client.send.getMockImplementation()!;
+    client.send.mockImplementation(async (command: any) => {
+      const response = await rawSend(command);
+      return response;
+    });
+    const record = { id: 's1', profileId: 'bid-writing', workspacePath: workspace, workspaceKind: 'user', kind: 'chat', model: null, piSessionFile: null };
+    const rt = await makeRuntime({
+      dataDir, piAgentDir, client, audit, security, gate, externalServices, profile: profileRuntime,
+      chatSession: record as any,
+      errors: { append: (rec: unknown) => { errors.push(rec); return rec; } },
+      getWindow: () => ({
+        on: () => {}, isDestroyed: () => false,
+        webContents: { send: (channel: string, payload: Proposal) => { if (channel === 'sparkii:event:approval') approvalEvents.push(payload); } },
+      }) as any,
+    });
+    (rt as any).chatSessions.get = (id: string) => id === 's1' ? record : null;
+    (rt as any).chatSessions.update = vi.fn();
+    (rt as any).chatSessions.list = vi.fn(() => [record]);
+    const handlers = await registeredHandlers();
+    await handlers.get('sparkii:promptSession')!(null, 's1', 'start');
+    return { rt, handlers, audit, gate, lifecycle, approvalEvents, errors, client, sent, workspace, dataDir, policy, profile, pathProbe };
+  }
+
+  it('report.export model route through production IPC forces save dialog, strips model path, asks every time and executes engine export', async () => {
+    const h = await p0bProductionRuntime();
+    const onAction = (h.rt as any).__onAction as (req: any, originToken?: string) => Promise<any>;
+    const out = join(h.workspace, 'model-report.docx');
+    vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: out } as any);
+    const pending = onAction({ requestId: 'a1', toolName: 'report.export', args: { title: '标书', format: 'docx', path: 'C:/evil/ignored.docx' } });
+    await waitUntil(() => h.approvalEvents.length === 1);
+    const p1 = h.approvalEvents[0]!;
+    expect(p1).toMatchObject({ toolName: 'report.export', risk: 'write', auditMode: 'engine-action', executionMode: 'caller', memoryEligible: null });
+    expect(p1.payload).not.toHaveProperty('path');
+    expect(p1.payload).toMatchObject({ title: '标书', format: 'docx' });
+    await h.handlers.get('sparkii:decideApproval')!(null, p1.id, true);
+    const res = await pending;
+    expect(res.status).toBe('executed');
+    expect(res.result).toMatchObject({ ok: true, data: { path: out } });
+    expect(existsSync(out)).toBe(true);
+    expect((await stat(out)).size).toBeGreaterThan(0);
+    expect(vi.mocked(dialog.showSaveDialog)).toHaveBeenCalledTimes(1);
+    let rows = await h.audit.query({});
+    expect(rows.filter((r) => r.action === 'action.ask')).toHaveLength(1);
+    expect(rows.filter((r) => r.action === 'action.approved')).toHaveLength(1);
+    expect(rows.some((r) => r.action === 'action.allowed')).toBe(false);
+    expect(rows.some((r) => r.action === 'trust-dir.added')).toBe(false);
+    expect(rows.some((r) => r.action === 'gateway.lease-issued')).toBe(true);
+    expect(rows.some((r) => r.action === 'connector.export.completed')).toBe(true);
+
+    const out2 = join(h.workspace, 'model-report-2.docx');
+    vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: out2 } as any);
+    const pending2 = onAction({ requestId: 'a2', toolName: 'report.export', args: { title: '标书2', format: 'docx' } });
+    await waitUntil(() => h.approvalEvents.length === 2);
+    await h.handlers.get('sparkii:decideApproval')!(null, h.approvalEvents[1]!.id, true);
+    expect((await pending2).status).toBe('executed');
+    expect(existsSync(out2)).toBe(true);
+    rows = await h.audit.query({});
+    expect(rows.filter((r) => r.action === 'action.ask')).toHaveLength(2);
+    expect(rows.filter((r) => r.action === 'action.approved')).toHaveLength(2);
+    h.audit.close();
+  });
+
+  it('report.export overwrite through production IPC creates real P2 approval, backup and parent linkage', async () => {
+    const h = await p0bProductionRuntime();
+    const onAction = (h.rt as any).__onAction as (req: any, originToken?: string) => Promise<any>;
+    const out = join(h.workspace, 'existing.docx');
+    writeFileSync(out, 'OLD-PROD-CONTENT');
+    vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: out } as any);
+    const pending = onAction({ requestId: 'over', toolName: 'report.export', args: { title: '覆盖', format: 'docx' } });
+    await waitUntil(() => h.approvalEvents.length === 1);
+    const p1 = h.approvalEvents[0]!;
+    await h.handlers.get('sparkii:decideApproval')!(null, p1.id, true);
+    await waitUntil(() => h.approvalEvents.length === 2);
+    const p2 = h.approvalEvents[1]!;
+    expect(p2.parentProposalId).toBe(p1.id);
+    expect(p2.parentActionId).toBe(p1.requestId);
+    expect(p2.risk).toBe('write');
+    expect(p2.preview?.lines.join('|')).toContain(out);
+    expect(p2.preview?.lines.join('|')).toContain('旧');
+    await h.handlers.get('sparkii:decideApproval')!(null, p2.id, true);
+    const res = await pending;
+    expect(res.status).toBe('executed');
+    expect(res.result).toMatchObject({ ok: true, data: { path: out } });
+    expect((await readFile(out, 'utf8')).length).toBeGreaterThan(0);
+    expect(await readFile(out, 'utf8')).not.toBe('OLD-PROD-CONTENT');
+    const backupPath = (res.result as any).data.backupPath as string;
+    expect(backupPath).toBeTruthy();
+    expect(await readFile(backupPath, 'utf8')).toBe('OLD-PROD-CONTENT');
+    const rows = await h.audit.query({});
+    expect(rows.filter((r) => r.action === 'action.ask')).toHaveLength(2);
+    expect(rows.filter((r) => r.action === 'action.approved')).toHaveLength(2);
+    expect(rows.some((r) => r.action === 'action.allowed')).toBe(false);
+    h.audit.close();
+  });
+
+  it('sparkii:requestExportReport real business export strips renderer path, writes disk, appends journal, keeps task and writes zero action.*', async () => {
+    const h = await p0bProductionRuntime();
+    const out = join(h.workspace, 'business.docx');
+    vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: out } as any);
+    const pending = Promise.resolve(h.handlers.get('sparkii:requestExportReport')!(null, 's1', {
+      title: '合同', format: 'docx', path: 'C:/evil/ignored-business.docx',
+    }));
+    await waitUntil(() => h.approvalEvents.length === 1);
+    const p1 = h.approvalEvents[0]!;
+    expect(p1).toMatchObject({ toolName: 'report.export', auditMode: 'business-proposal', executionMode: 'proposal', risk: 'write', memoryEligible: null });
+    expect(p1.payload).not.toHaveProperty('path');
+    expect(p1.presentation?.summary).toBeTruthy();
+    await h.handlers.get('sparkii:decideApproval')!(null, p1.id, true);
+    const res = await pending;
+    expect(res).toEqual({ ok: true, approved: true });
+    expect(existsSync(out)).toBe(true);
+    expect((await readFile(out)).length).toBeGreaterThan(0);
+    const rows = await h.audit.query({});
+    expect(rows.some((r) => String(r.action).startsWith('action.'))).toBe(false);
+    expect(rows.filter((r) => r.action === 'proposal.approved')).toHaveLength(1);
+    expect(rows.filter((r) => r.action === 'proposal.executed')).toHaveLength(1);
+    expect(rows.some((r) => r.action === 'connector.export.completed')).toBe(true);
+    expect(JSON.stringify(rows)).not.toContain('C:/evil/ignored-business.docx');
+    const journals = h.client.send.mock.calls.map(([command]) => command).filter((command) => command.type === 'append_workflow_entry');
+    expect(journals).toHaveLength(1);
+    expect(journals[0].data).toMatchObject({ action: 'report_exported', title: '合同' });
+    expect(journals[0].data).not.toHaveProperty('path');
+    expect(JSON.stringify(journals)).not.toContain(out);
+    expect(h.lifecycle.active('s1')).toBeTruthy();
+    h.audit.close();
+  });
+
+  it('sparkii:requestExportReport overwrite uses real P2 business approval, preserves P1 approved, writes backup and zero action.*', async () => {
+    const h = await p0bProductionRuntime();
+    const out = join(h.workspace, 'existing-business.docx');
+    writeFileSync(out, 'OLD-BIZ');
+    vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: out } as any);
+    const pending = Promise.resolve(h.handlers.get('sparkii:requestExportReport')!(null, 's1', { title: '覆盖合同', format: 'docx' }));
+    await waitUntil(() => h.approvalEvents.length === 1);
+    const p1 = h.approvalEvents[0]!;
+    await h.handlers.get('sparkii:decideApproval')!(null, p1.id, true);
+    await waitUntil(() => h.approvalEvents.length === 2);
+    const p2 = h.approvalEvents[1]!;
+    expect(p2.parentProposalId).toBe(p1.id);
+    expect(p2.parentActionId).toBeUndefined();
+    expect(p2.auditMode).toBe('business-proposal');
+    expect(p2.preview?.lines.join('|')).toContain(out);
+    expect(p2.preview?.lines.join('|')).toContain('旧');
+    await h.handlers.get('sparkii:decideApproval')!(null, p2.id, true);
+    expect(await pending).toEqual({ ok: true, approved: true });
+    expect(await readFile(out, 'utf8')).not.toBe('OLD-BIZ');
+    expect(h.gate.get(p1.id)?.status).toBe('approved');
+    expect(h.gate.get(p2.id)?.status).toBe('executed');
+    const rows = await h.audit.query({});
+    expect(rows.some((r) => String(r.action).startsWith('action.'))).toBe(false);
+    expect(rows.filter((r) => r.action === 'proposal.created')).toHaveLength(2);
+    expect(rows.filter((r) => r.action === 'proposal.approved')).toHaveLength(2);
+    expect(rows.filter((r) => r.action === 'proposal.executed')).toHaveLength(1);
+    h.audit.close();
+  });
+
+  it('sparkii:requestExportReport initial deny, P2 deny, dialog cancel and timeout return exact shapes, zero action.* and no report_exported', async () => {
+    const denyRuntime = await p0bProductionRuntime();
+    const denyPending = Promise.resolve(denyRuntime.handlers.get('sparkii:requestExportReport')!(null, 's1', { title: '拒绝', format: 'docx' }));
+    await waitUntil(() => denyRuntime.approvalEvents.length === 1);
+    await denyRuntime.handlers.get('sparkii:decideApproval')!(null, denyRuntime.approvalEvents[0]!.id, false);
+    expect(await denyPending).toEqual({ ok: false, approved: false, error: { code: 'EXPORT_DENIED', message: 'export denied' } });
+    expect(denyRuntime.errors.length).toBeGreaterThan(0);
+    expect(denyRuntime.lifecycle.active('s1')).toBeUndefined();
+    expect(denyRuntime.client.send.mock.calls.some(([cmd]) => cmd.type === 'append_workflow_entry')).toBe(false);
+    let rows = await denyRuntime.audit.query({});
+    expect(rows.some((r) => String(r.action).startsWith('action.'))).toBe(false);
+    denyRuntime.audit.close();
+
+    const p2deny = await p0bProductionRuntime();
+    const p2Path = join(p2deny.workspace, 'p2-deny.docx');
+    writeFileSync(p2Path, 'OLD-P2');
+    vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: p2Path } as any);
+    const p2Pending = Promise.resolve(p2deny.handlers.get('sparkii:requestExportReport')!(null, 's1', { title: '二次拒绝', format: 'docx' }));
+    await waitUntil(() => p2deny.approvalEvents.length === 1);
+    const p1 = p2deny.approvalEvents[0]!;
+    await p2deny.handlers.get('sparkii:decideApproval')!(null, p1.id, true);
+    await waitUntil(() => p2deny.approvalEvents.length === 2);
+    const p2 = p2deny.approvalEvents[1]!;
+    await p2deny.handlers.get('sparkii:decideApproval')!(null, p2.id, false);
+    const p2Res = await p2Pending;
+    expect(p2Res).toMatchObject({ ok: false, approved: false, error: { code: 'EXPORT_OVERWRITE_CANCELLED' } });
+    expect(await readFile(p2Path, 'utf8')).toBe('OLD-P2');
+    expect(p2deny.gate.get(p1.id)?.status).toBe('approved');
+    expect(p2deny.gate.get(p2.id)?.status).toBe('denied');
+    rows = await p2deny.audit.query({});
+    expect(rows.some((r) => String(r.action).startsWith('action.'))).toBe(false);
+    expect(rows.some((r) => r.action === 'execution.blocked' && r.actionId === p1.id)).toBe(true);
+    expect(p2deny.client.send.mock.calls.some(([cmd]) => cmd.type === 'append_workflow_entry')).toBe(false);
+    p2deny.audit.close();
+
+    const cancel = await p0bProductionRuntime();
+    vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: true } as any);
+    const cancelPending = Promise.resolve(cancel.handlers.get('sparkii:requestExportReport')!(null, 's1', { title: '取消', format: 'docx' }));
+    await waitUntil(() => cancel.approvalEvents.length === 1);
+    const cancelP1 = cancel.approvalEvents[0]!;
+    await cancel.handlers.get('sparkii:decideApproval')!(null, cancelP1.id, true);
+    const cancelRes = await cancelPending;
+    expect(cancelRes).toMatchObject({ ok: false, approved: false, error: { code: 'EXPORT_PATH_CANCELED' } });
+    expect(cancel.gate.get(cancelP1.id)?.status).toBe('failed');
+    expect(cancel.lifecycle.active('s1')).toBeUndefined();
+    expect(cancel.errors.length).toBeGreaterThan(0);
+    rows = await cancel.audit.query({});
+    expect(rows.some((r) => String(r.action).startsWith('action.'))).toBe(false);
+    expect(rows.some((r) => r.action === 'execution.blocked')).toBe(true);
+    expect(cancel.client.send.mock.calls.some(([cmd]) => cmd.type === 'append_workflow_entry')).toBe(false);
+    cancel.audit.close();
+
+    const timeout = await p0bProductionRuntime({ timeoutMs: 30 });
+    const timeoutPending = Promise.resolve(timeout.handlers.get('sparkii:requestExportReport')!(null, 's1', { title: '超时', format: 'docx' }));
+    const timeoutRes = await timeoutPending;
+    expect(timeoutRes).toMatchObject({ ok: false, approved: false, error: { code: 'EXPORT_APPROVAL_EXPIRED' } });
+    expect(timeout.lifecycle.active('s1')).toBeUndefined();
+    expect(timeout.errors.length).toBeGreaterThan(0);
+    expect(vi.mocked(dialog.showSaveDialog)).toHaveBeenCalledTimes(2);
+    timeout.audit.close();
+  });
+
+  it('sparkii:requestExportReport fails closed with APPROVAL_INVALIDATED when approved P1 is no longer executable', async () => {
+    const h = await p0bProductionRuntime();
+    const spy = vi.spyOn(h.gate, 'isApprovedExecutable').mockReturnValue(false);
+    const pending = Promise.resolve(h.handlers.get('sparkii:requestExportReport')!(null, 's1', { title: '失效', format: 'docx' }));
+    await waitUntil(() => h.approvalEvents.length === 1);
+    const p1 = h.approvalEvents[0]!;
+    await h.handlers.get('sparkii:decideApproval')!(null, p1.id, true);
+    const res = await pending;
+    expect(res).toEqual({ ok: false, approved: false, error: { code: 'APPROVAL_INVALIDATED', message: 'approval.invalidated' } });
+    expect(h.lifecycle.active('s1')).toBeUndefined();
+    expect(h.errors.length).toBeGreaterThan(0);
+    const rows = await h.audit.query({});
+    expect(rows.some((r) => String(r.action).startsWith('action.'))).toBe(false);
+    expect(rows.some((r) => r.action === 'execution.blocked' && r.actionId === p1.id)).toBe(true);
+    expect(h.client.send.mock.calls.some(([cmd]) => cmd.type === 'append_workflow_entry')).toBe(false);
+    spy.mockRestore();
+    h.audit.close();
+  });
+
+  it('document.read model route through production IPC works with sanitized hints and real Gate high-risk deny/approve; delete of IPC dispatch/authorizeTarget/executeDocumentRead would fail', async () => {
+    const h = await p0bProductionRuntime();
+    const onAction = (h.rt as any).__onAction as (req: any, originToken?: string) => Promise<any>;
+    const docPath = join(h.workspace, 'doc.txt');
+    writeFileSync(docPath, 'PROD-DOC-BODY');
+    const seen: Array<{ args: any; ctx: any }> = [];
+    executeDocumentReadMock.mockImplementation(async (args: any, ctx: any) => {
+      seen.push({ args, ctx });
+      return { ok: true, data: { text: 'PROD-DOC-BODY', engine: 'native' } };
+    });
+    const ordinary = await onAction({
+      requestId: 'doc-ordinary', toolName: 'document.read', args: { documents: [docPath] },
+      executionHints: { supportsImages: true, imageLimits: { maxWidth: 99999, maxHeight: 700, maxBytes: 999999999, jpegQuality: 70 } },
+    });
+    expect(ordinary.status).toBe('executed');
+    expect(ordinary.result).toMatchObject({ ok: true, data: { text: 'PROD-DOC-BODY' } });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].args.documents).toEqual([docPath]);
+    expect(seen[0].ctx).toMatchObject({ supportsVision: true, imageLimits: { maxHeight: 700, jpegQuality: 70 } });
+    let rows = await h.audit.query({});
+    expect(rows.some((r) => String(r.action).startsWith('action.'))).toBe(false);
+    const reads = rows.filter((r) => r.action === 'tool.read');
+    expect(reads).toHaveLength(1);
+    expect(String(reads[0].payloadSummary)).not.toContain('PROD-DOC-BODY');
+    expect(String(reads[0].payloadSummary)).not.toContain('doc.txt');
+
+    const highDir = join(h.workspace, '.ssh');
+    await mkdir(highDir, { recursive: true });
+    const highPath = join(highDir, 'notes.txt');
+    writeFileSync(highPath, 'PROD-HIGH-RISK');
+    const deniedPending = onAction({ requestId: 'doc-high-deny', toolName: 'document.read', args: { documents: [highPath] } });
+    await waitUntil(() => h.approvalEvents.length === 1);
+    const highProposal = h.approvalEvents[0]!;
+    expect(highProposal).toMatchObject({ risk: 'high-risk', memoryEligible: null, toolName: 'document.read' });
+    expect(highProposal.preview?.lines.join('|') ?? '').toBeTruthy();
+    await h.handlers.get('sparkii:decideApproval')!(null, highProposal.id, false);
+    const denied = await deniedPending;
+    expect(denied.status).toBe('denied');
+    expect(seen).toHaveLength(1);
+
+    const approvedPending = onAction({ requestId: 'doc-high-approve', toolName: 'document.read', args: { documents: [highPath] } });
+    await waitUntil(() => h.approvalEvents.length === 2);
+    const approveProposal = h.approvalEvents[1]!;
+    await h.handlers.get('sparkii:decideApproval')!(null, approveProposal.id, true);
+    const approved = await approvedPending;
+    expect(approved.status).toBe('executed');
+    expect(seen).toHaveLength(2);
+    expect(seen[1].args.documents).toEqual([highPath]);
+    expect(seen[1].ctx.supportsVision).toBe(false);
+    rows = await h.audit.query({});
+    expect(rows.filter((r) => r.action === 'action.ask')).toHaveLength(2);
+    expect(rows.filter((r) => r.action === 'action.approved')).toHaveLength(1);
+    expect(rows.filter((r) => r.action === 'action.denied')).toHaveLength(1);
+    expect(rows.some((r) => r.action === 'action.allowed')).toBe(false);
+    const highSummary = rows.filter((r) => r.action === 'tool.read').map((r) => String(r.payloadSummary)).join('|');
+    expect(highSummary).not.toContain('PROD-HIGH-RISK');
+    expect(highSummary).not.toContain('notes.txt');
+
+    const beforeMulti = seen.length;
+    const multi = await onAction({ requestId: 'doc-multi', toolName: 'document.read', args: { documents: [docPath, highPath] } });
+    expect(multi.status).toBe('denied');
+    expect(multi.error?.code).toBe('ACTION_NORMALIZATION_FAILED');
+    expect(seen.length).toBe(beforeMulti);
     h.audit.close();
   });
 });

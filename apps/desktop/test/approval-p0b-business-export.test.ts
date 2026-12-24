@@ -1,9 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeToolPresentation, safePresentationLine, connectorWriteProposal } from '@sparkii/agent-host';
-import { hashPayload } from '@sparkii/approval';
+import { ApprovalGate, AuditStore, CapabilityGateway, hashPayload, type Proposal, type TaskGrant } from '@sparkii/approval';
+import { loadProfile } from '@sparkii/config';
+import { Rbac } from '@sparkii/identity';
+import { createActionNormalizer, DEFAULT_TOOL_DESCRIPTORS, mergeToolDescriptors, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS } from '../electron/main/security/action-normalizer.js';
+import { createConnectorExportAudit } from '../electron/main/security/action-audit.js';
+import { buildOldFileSummaryLines } from '../electron/main/security/approval-preview.js';
 
 describe('P0b-A7/A8 business export', () => {
   it('requestExportReport ignores renderer path and forces save dialog; presentation sanitizes title-only and sections fixtures', () => {
@@ -67,7 +72,7 @@ describe('P0b-A7/A8 business export', () => {
     expect(svcSrc).toContain('connectorExecutor');
   });
 
-  it('business P2 secondary confirmation approval/denial/timeout/CAS failure emits zero action.* and pending kind audited false; P2 task/owner cancel returns TASK_REVOKED pending-cancelled without failExecution', async () => {
+  it('business bindSavePath P2 pending timeout/cancel returns pending kind audited false with zero action.* and no failExecution', async () => {
     const engineAction = vi.fn();
     const businessProvenance = vi.fn(async () => {});
     const failExecution = vi.fn(async () => ({}));
@@ -167,7 +172,7 @@ describe('P0b-A7/A8 business export', () => {
     h.audit.close();
   });
 
-  it('requestExportReport ignores renderer path and forces save dialog; P2 task/admission/origin replacement cancels and does not execute; real token object required', async () => {
+  it('createExportBindSavePath business path rejects owner-inactive before write and admission token bridge preserves object identity', async () => {
     const { createExportBindSavePath } = await import('../electron/main/security/export-bind.js');
     const { toMainAdmissionToken, toTaskAdmissionToken } = await import('../electron/main/security/connector-action-executor.js');
     const token = { sessionId: 's1', generation: 1 } as const;
@@ -206,7 +211,7 @@ describe('P0b-A7/A8 business export', () => {
     expect(res).toMatchObject({ ok: false, error: { code: 'TASK_REVOKED' }, kind: 'task-revoked', audited: false });
   });
 
-  it('requestExportReport initial isApprovedExecutable failure returns APPROVAL_INVALIDATED with blocked provenance and error-store when failExecution returns undefined', async () => {
+  it('business executor initial isApprovedExecutable failure returns APPROVAL_INVALIDATED with blocked provenance and error-store when failExecution returns undefined', async () => {
     const audit = { containsValue: () => false, engineAction: vi.fn(async () => {}), businessProvenance: vi.fn(async () => {}), engineProvenance: vi.fn(async () => {}) };
     const errors: any[] = [];
     const state = { assertExecutable: () => false, completeExecution: async () => undefined, failExecution: vi.fn(async () => undefined) };
@@ -408,4 +413,258 @@ describe('P0b-A7/A8 business export', () => {
     expect(mapConnectorExportOutcome({ ok: false, error: { code: 'AUDIT_FAILED', message: 'x', ruleId: 'audit.failed' }, kind: 'audit-failed', audited: false })).toMatchObject({ failure: { decision: 'failed', code: 'AUDIT_FAILED', ruleId: 'audit.failed', audited: false } });
     expect(mapConnectorExportOutcome({ ok: false, error: { code: 'TASK_REVOKED', message: 'x', ruleId: 'task-grant.revoked' }, kind: 'task-revoked', audited: false } as any)).toMatchObject({ failure: { decision: 'denied', code: 'TASK_REVOKED', ruleId: 'task-grant.revoked', audited: false } });
   });
+
+  it('business export real Gate/executor/save dialog overwrite P2 approval writes disk with backup and zero action.*', async () => {
+    const h = await makeBusinessHarness();
+    const out = join(h.dir, 'out.docx');
+    writeFileSync(out, 'OLD-BUSINESS');
+    h.setDialogPath(out);
+    const result = await h.run();
+    expect(result).toMatchObject({ ok: true, path: out });
+    expect(result.canonicalProposalId).toBe(h.p2Proposals[0]!.id);
+    expect(existsSync(out)).toBe(true);
+    expect(readFileSync(out, 'utf8')).not.toBe('OLD-BUSINESS');
+    expect(result.backupPath).toBeTruthy();
+    expect(readFileSync(result.backupPath!, 'utf8')).toBe('OLD-BUSINESS');
+    expect(h.gate.get(h.p1Proposals[0]!.id)?.status).toBe('approved');
+    expect(h.gate.get(h.p2Proposals[0]!.id)?.status).toBe('executed');
+    const p2 = h.p2Proposals[0]!;
+    expect(p2.parentProposalId).toBe(h.p1Proposals[0]!.id);
+    expect(p2.parentActionId).toBeUndefined();
+    expect(p2.auditMode).toBe('business-proposal');
+    expect(p2.preview?.lines.join('|')).toContain(out);
+    expect(p2.preview?.lines.join('|')).toContain('旧');
+    const rows = await h.audit.query({});
+    expect(rows.some((r) => String(r.action).startsWith('action.'))).toBe(false);
+    expect(rows.filter((r) => r.action === 'proposal.created')).toHaveLength(2);
+    expect(rows.filter((r) => r.action === 'proposal.approved')).toHaveLength(2);
+    expect(rows.filter((r) => r.action === 'proposal.executed')).toHaveLength(1);
+    expect(rows.some((r) => r.action === 'connector.export.completed')).toBe(true);
+    h.audit.close();
+  });
+
+  it('real business Gate P2 denial and timeout leave P1 approved, write execution.blocked once and zero action.*', async () => {
+    const denied = await makeBusinessHarness();
+    const deniedPath = join(denied.dir, 'denied.docx');
+    writeFileSync(deniedPath, 'OLD-BUSINESS');
+    denied.setDialogPath(deniedPath);
+    denied.setP2Mode('deny');
+    const deniedResult = await denied.run();
+    expect(deniedResult).toMatchObject({
+      ok: false, kind: 'pending-denied', audited: false,
+      error: { code: 'EXPORT_OVERWRITE_CANCELLED' },
+      canonicalProposalId: denied.p2Proposals[0]!.id,
+    });
+    expect(readFileSync(deniedPath, 'utf8')).toBe('OLD-BUSINESS');
+    expect(denied.gate.get(denied.p1Proposals[0]!.id)?.status).toBe('approved');
+    expect(denied.gate.get(denied.p2Proposals[0]!.id)?.status).toBe('denied');
+    let rows = await denied.audit.query({});
+    expect(rows.some((r) => String(r.action).startsWith('action.'))).toBe(false);
+    const blocked = rows.filter((r) => r.action === 'execution.blocked');
+    expect(blocked).toHaveLength(1);
+    expect(blocked[0]).toMatchObject({ actionId: denied.p1Proposals[0]!.id, payloadSummary: 'second-confirmation-pending' });
+    denied.audit.close();
+
+    const timeout = await makeBusinessHarness({ timeoutMs: 20 });
+    const timeoutPath = join(timeout.dir, 'timeout.docx');
+    writeFileSync(timeoutPath, 'OLD-BUSINESS');
+    timeout.setDialogPath(timeoutPath);
+    timeout.setP2Mode('expire');
+    const timeoutResult = await timeout.run();
+    expect(timeoutResult).toMatchObject({
+      ok: false, kind: 'pending-expired', audited: false,
+      error: { code: 'EXPORT_OVERWRITE_CANCELLED' },
+      canonicalProposalId: timeout.p2Proposals[0]!.id,
+    });
+    expect(readFileSync(timeoutPath, 'utf8')).toBe('OLD-BUSINESS');
+    expect(timeout.gate.get(timeout.p1Proposals[0]!.id)?.status).toBe('approved');
+    expect(timeout.gate.get(timeout.p2Proposals[0]!.id)?.status).toBe('expired');
+    rows = await timeout.audit.query({});
+    expect(rows.some((r) => String(r.action).startsWith('action.'))).toBe(false);
+    timeout.audit.close();
+
+    const ownerCancel = await makeBusinessHarness();
+    const ownerCancelPath = join(ownerCancel.dir, 'owner-cancel.docx');
+    writeFileSync(ownerCancelPath, 'OLD-BUSINESS');
+    ownerCancel.setDialogPath(ownerCancelPath);
+    ownerCancel.setP2Mode('owner-cancel');
+    const ownerCancelResult = await ownerCancel.run();
+    expect(ownerCancelResult).toMatchObject({
+      ok: false, kind: 'pending-cancelled', audited: false,
+      error: { code: 'TASK_REVOKED' },
+      canonicalProposalId: ownerCancel.p2Proposals[0]!.id,
+    });
+    expect(readFileSync(ownerCancelPath, 'utf8')).toBe('OLD-BUSINESS');
+    expect(ownerCancel.gate.get(ownerCancel.p1Proposals[0]!.id)?.status).toBe('approved');
+    expect(ownerCancel.gate.get(ownerCancel.p2Proposals[0]!.id)?.status).toBe('denied');
+    rows = await ownerCancel.audit.query({});
+    expect(rows.some((r) => String(r.action).startsWith('action.'))).toBe(false);
+    expect(rows.some((r) => r.action === 'proposal.cancelled')).toBe(true);
+    ownerCancel.audit.close();
+  });
+
+  it('real business Gate P2 privacy rejection and stale-object CAS failure fail closed with canonical proposal and zero action.*', async () => {
+    const privacy = await makeBusinessHarness({ brokerOverride: { approved: false, status: 'denied', code: 'PRIVACY_REDACTED' } });
+    const privacyPath = join(privacy.dir, 'privacy.docx');
+    writeFileSync(privacyPath, 'OLD-BUSINESS');
+    privacy.setDialogPath(privacyPath);
+    const privacyResult = await privacy.run();
+    expect(privacyResult).toMatchObject({
+      ok: false, kind: 'validation-failed', audited: false,
+      error: { code: 'APPROVAL_INVALIDATED', ruleId: 'privacy.redacted' },
+      canonicalProposalId: privacy.p1Proposals[0]!.id,
+    });
+    expect(privacy.gate.get(privacy.p1Proposals[0]!.id)?.status).toBe('failed');
+    let rows = await privacy.audit.query({});
+    expect(rows.some((r) => String(r.action).startsWith('action.'))).toBe(false);
+    expect(rows.some((r) => r.action === 'proposal.failed')).toBe(true);
+    privacy.audit.close();
+
+    const cas = await makeBusinessHarness({ failP2Cas: true });
+    const casPath = join(cas.dir, 'cas.docx');
+    writeFileSync(casPath, 'OLD-BUSINESS');
+    cas.setDialogPath(casPath);
+    const casResult = await cas.run();
+    expect(casResult).toMatchObject({
+      ok: false, kind: 'validation-failed', audited: false,
+      error: { code: 'APPROVAL_INVALIDATED' },
+      canonicalProposalId: cas.p2Proposals[0]!.id,
+    });
+    expect(readFileSync(casPath, 'utf8')).toBe('OLD-BUSINESS');
+    expect(cas.gate.get(cas.p1Proposals[0]!.id)?.status).toBe('approved');
+    expect(cas.gate.get(cas.p2Proposals[0]!.id)?.status).toBe('failed');
+    rows = await cas.audit.query({});
+    expect(rows.some((r) => String(r.action).startsWith('action.'))).toBe(false);
+    cas.audit.close();
+  });
 });
+
+async function makeBusinessHarness(opts: {
+  timeoutMs?: number;
+  failP2Cas?: boolean;
+  brokerOverride?: { approved: false; status: 'denied' | 'expired'; code?: string };
+} = {}) {
+  const p = join(__dirname, '..', 'agents', 'bid-writing');
+  const profile = await loadProfile(p, { allowUnsigned: true });
+  const policy = { ...profile.security.approval, ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}) };
+  const rbac = new Rbac(profile.security.roles);
+  const dir = mkdtempSync(join(tmpdir(), 'p0b-biz-real-'));
+  const dataDir = join(dir, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  const audit = new AuditStore(join(dir, 'audit.db'));
+  const gate = new ApprovalGate({ audit, policy, rbac });
+  gate.configureProfile('bid-writing', { policy, rbac });
+  const key = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const probe = {
+    inspect: async (target: string) => {
+      const exists = existsSync(target);
+      let isDirectory = false;
+      if (exists) { try { isDirectory = statSync(target).isDirectory(); } catch { isDirectory = false; } }
+      return {
+        displayPath: target, canonicalPath: target, identity: `object:${key(target)}`,
+        nearestExistingAncestor: target, isDirectory, isReparsePoint: false, exists, linkCount: 1,
+      };
+    },
+    isSameOrDescendant: async (root: string, target: string) => {
+      const r = key(root); const t = key(target);
+      return t === r || t.startsWith(`${r}/`);
+    },
+    isSameObject: async (left: string, right: string) => key(left) === key(right),
+  } as any;
+  const normalizer = createActionNormalizer({
+    descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS),
+    protectedRoots: [], probe, trustedDirs: () => [],
+    resolveMemoryForgetTargets: () => [], redactMemoryPreview: (line: string) => line,
+    containsValue: () => false, recordPreviewDrop: () => {},
+  });
+  const exportAudit = createConnectorExportAudit({ audit, actor: () => 'u1', containsValue: (value) => audit.containsValue(value) });
+  const grant: TaskGrant = {
+    taskId: 't1', sessionId: 's1', agentId: 'bid-writing', profileId: 'bid-writing', actorId: 'u1',
+    unattended: false, planMode: 'execute', permissionMode: 'ask', workspaceRoot: dir,
+    workspaceIdentity: `object:${key(dir)}`, inputRoots: [], scratchRoot: join(dir, 'scratch'),
+    networkDomains: [], externalCapabilities: [], createdAt: 1, expiresAt: Date.now() + 600_000,
+  };
+  let dialogPath: string | undefined;
+  let p2Mode: 'approve' | 'deny' | 'expire' | 'owner-cancel' = 'approve';
+  const p1Proposals: Proposal[] = [];
+  const p2Proposals: Proposal[] = [];
+  const subject = { userId: 'u1', roles: ['admin'] };
+  const broker = {
+    request: async (submission: any, meta: any, assertBinding?: () => void) => {
+      assertBinding?.();
+      if (opts.brokerOverride) return opts.brokerOverride;
+      const proposal = await gate.submit(submission, { ...meta, actor: 'u1' });
+      p2Proposals.push(proposal);
+      if (p2Mode === 'approve') {
+        const decided = await gate.decide(proposal.id, subject, true);
+        return { approved: true, status: 'approved', proposalId: decided.id };
+      }
+      if (p2Mode === 'deny') {
+        await gate.decide(proposal.id, subject, false);
+        return { approved: false, status: 'denied', proposalId: proposal.id, cancelReason: 'user-denied' };
+      }
+      if (p2Mode === 'owner-cancel') {
+        await gate.cancelPending(proposal.id, 'owner-inactive');
+        return { approved: false, status: 'denied', proposalId: proposal.id, cancelReason: 'owner-inactive', code: 'TASK_REVOKED', ruleId: 'task-grant.revoked' };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 35));
+      await gate.expire(proposal.id);
+      return { approved: false, status: 'expired', proposalId: proposal.id, cancelReason: 'timeout' };
+    },
+  };
+  const casFailGate = new Proxy(gate, {
+    get(target, prop) {
+      if (prop === 'updateApprovedPayload') {
+        return (expected: Proposal, payload: unknown) => target.updateApprovedPayload({ ...expected }, payload);
+      }
+      const value = (target as any)[prop];
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const { createExportBindSavePath } = await import('../electron/main/security/export-bind.js');
+  const { createConnectorActionExecutor, buildBusinessAction, toMainAdmissionToken } = await import('../electron/main/security/connector-action-executor.js');
+  const bindSavePath = createExportBindSavePath({
+    auditMode: 'business-proposal', resolvePath: async () => dialogPath,
+    authorizeTarget: (target, activeGrant) => normalizer.authorizeTarget(target, activeGrant),
+    pathProbe: probe, buildOldFileSummaryLines, broker: broker as any,
+    gate: (opts.failP2Cas ? casFailGate : gate) as any,
+    audit: exportAudit, isCurrentAdmission: () => true,
+  });
+  const executor = createConnectorActionExecutor({
+    broker: broker as any, gate, audit: exportAudit, isCurrentAdmission: () => true,
+    pathProbe: probe, buildOldFileSummaryLines,
+    authorizeTarget: (target, activeGrant) => normalizer.authorizeTarget(target, activeGrant),
+    dataDir, capabilityGateway: new CapabilityGateway(), resolveExportPath: async () => dialogPath,
+    external: {}, document: { executeDocumentRead: vi.fn(), agentDisplayName: () => 'bid' },
+    knowledge: { runSearch: vi.fn(), fetchDocument: vi.fn() },
+  });
+  return {
+    dir, audit, gate, p1Proposals, p2Proposals,
+    setDialogPath: (value: string | undefined) => { dialogPath = value; },
+    setP2Mode: (mode: 'approve' | 'deny' | 'expire' | 'owner-cancel') => { p2Mode = mode; },
+    async run() {
+      const payload = { title: '合同', format: 'docx' };
+      const p1 = await gate.submit({
+        requestId: 'p1-request', toolName: 'report.export', targetSystem: 'platform:connector.invoke',
+        summary: '导出《合同》', payload, risk: 'write', executionMode: 'proposal',
+        auditMode: 'business-proposal', capability: 'connector.invoke', resourceKind: 'connector',
+        memoryEligible: null, presentation: { summary: '导出《合同》', details: ['合同'] },
+        ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
+      } as any, { profileId: 'bid-writing', sessionId: 's1', actor: 'u1', taskId: 't1' } as any);
+      const approved = await gate.decide(p1.id, subject, true);
+      p1Proposals.push(approved);
+      const action = buildBusinessAction(approved, grant);
+      return executor.executeApprovedExport({
+        proposal: approved, action, grant,
+        admission: toMainAdmissionToken({ sessionId: 's1', generation: 1 } as any),
+        auditMode: 'business-proposal', audit: exportAudit,
+        state: {
+          assertExecutable: (proposal: Proposal) => gate.isApprovedExecutable(proposal),
+          completeExecution: (proposal: Proposal) => gate.completeApprovedExecution(proposal),
+          failExecution: (proposal: Proposal, reason: string) => gate.failApprovedExecution(proposal, reason),
+        },
+        assertOwner: () => {}, bindSavePath,
+      });
+    },
+  };
+}

@@ -87,12 +87,12 @@ function toolExecutionResult(result: unknown, opts?: { supportsImages?: boolean 
   };
 }
 
-export function actionResultToToolResult(actionResult: ActionExecutionResult): { content: PiToolContentBlock[]; details: unknown; isError?: boolean } {
-  if (actionResult.status === 'executed') return toolExecutionResult(actionResult.result);
+export function actionResultToToolResult(actionResult: ActionExecutionResult, opts?: { supportsImages?: boolean }): { content: PiToolContentBlock[]; details: unknown; isError?: boolean } {
+  if (actionResult.status === 'executed') return toolExecutionResult(actionResult.result, opts);
   if (actionResult.status === 'denied' || actionResult.status === 'failed') {
-    return toolExecutionResult({ ok: false, error: actionResult.error ?? { code: actionResult.status === 'denied' ? 'ACTION_DENIED' : 'ACTION_FAILED', message: actionResult.decision.reason } });
+    return toolExecutionResult({ ok: false, error: actionResult.error ?? { code: actionResult.status === 'denied' ? 'ACTION_DENIED' : 'ACTION_FAILED', message: actionResult.decision.reason } }, opts);
   }
-  return toolExecutionResult({ ok: false, error: { code: 'ACTION_UNEXPECTED_STATUS', message: `unexpected action status: ${actionResult.status}` } });
+  return toolExecutionResult({ ok: false, error: { code: 'ACTION_UNEXPECTED_STATUS', message: `unexpected action status: ${actionResult.status}` } }, opts);
 }
 
 export function buildUnifiedPiRuntimeTools(opts: { tools: Array<ToolDef | ExternalToolDefinition>; requestAction: (request: RuntimeActionRequest) => Promise<ActionExecutionResult> }): PiToolDefinition[] {
@@ -119,7 +119,7 @@ export function buildUnifiedPiRuntimeTools(opts: { tools: Array<ToolDef | Extern
           requestId: toolCallId, toolCallId, toolName: def.name, args: params,
           ...(executionHints ? { executionHints } : {}),
         });
-        return actionResultToToolResult(result);
+        return actionResultToToolResult(result, { supportsImages });
       },
     };
     return withToolAnnotations(definition, def.sideEffect === 'read' ? TOOL_ANNOTATIONS.readOnly : TOOL_ANNOTATIONS.destructiveOpenWorld);

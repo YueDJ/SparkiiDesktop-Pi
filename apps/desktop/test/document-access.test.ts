@@ -61,7 +61,7 @@ const normalizerWithTrusted = createActionNormalizer({
   trustedDirs: () => ['C:/trusted'],
 });
 
-describe('authorizeDocumentReadPaths', () => {
+describe('authorizeDocumentReadPaths (legacy compatibility until Task 18)', () => {
   it('allows workspace files and bound inputs', async () => {
     await expect(authorizeDocumentReadPaths(
       ['C:/ws/contract.docx', 'C:/inputs/source.pdf'],
@@ -111,10 +111,20 @@ describe('verifyDocumentReadTargets', () => {
     await expect(verifyDocumentReadTargets(['C:/ws/.sparkii/memory.json'], grant, normalizer, { approvedHighRisk: true })).resolves.toMatchObject({ ok: false, code: 'TRUST_ANCHOR' });
   });
 
-  it('fails closed when target identity or list changes after normalization', async () => {
+  it('fails closed when target identity, parent or list changes after normalization', async () => {
     const resource = await normalizer.authorizeTarget('C:/ws/a.docx', grant);
     await expect(verifyDocumentReadTargets(['C:/ws/a.docx'], grant, normalizer, { approvedHighRisk: false, expectedResources: [resource] })).resolves.toMatchObject({ ok: true });
     await expect(verifyDocumentReadTargets(['C:/ws/a.docx', 'C:/ws/b.docx'], grant, normalizer, { approvedHighRisk: false, expectedResources: [resource] })).resolves.toMatchObject({ ok: false, code: 'TARGET_CHANGED' });
     await expect(verifyDocumentReadTargets(['C:/ws/other.docx'], grant, normalizer, { approvedHighRisk: false, expectedResources: [resource] })).resolves.toMatchObject({ ok: false, code: 'TARGET_CHANGED' });
+    await expect(verifyDocumentReadTargets(['C:/ws/a.docx'], grant, { authorizeTarget: async () => ({ ...resource, parentIdentity: 'object:other-parent' }) }, { approvedHighRisk: false, expectedResources: [resource] })).resolves.toMatchObject({ ok: false, code: 'TARGET_CHANGED' });
+    await expect(verifyDocumentReadTargets(['C:/ws/a.docx'], grant, { authorizeTarget: async () => ({ ...resource, identity: 'object:replaced' }) }, { approvedHighRisk: false, expectedResources: [resource] })).resolves.toMatchObject({ ok: false, code: 'TARGET_CHANGED' });
+  });
+
+  it('hard denies critical/alias/trust-anchor targets and rejects non-allowed scope through unified verify', async () => {
+    const resource = await normalizer.authorizeTarget('C:/ws/a.docx', grant);
+    await expect(verifyDocumentReadTargets(['C:/ws/a.docx'], grant, { authorizeTarget: async () => ({ ...resource, scope: 'workspace', trustAnchor: true }) }, { approvedHighRisk: true })).resolves.toMatchObject({ ok: false, code: 'TRUST_ANCHOR' });
+    await expect(verifyDocumentReadTargets(['C:/ws/a.docx'], grant, { authorizeTarget: async () => ({ ...resource, scope: 'critical' }) }, { approvedHighRisk: true })).resolves.toMatchObject({ ok: false, code: 'TRUST_ANCHOR' });
+    await expect(verifyDocumentReadTargets(['C:/ws/a.docx'], grant, { authorizeTarget: async () => ({ ...resource, scope: 'high-risk', highRiskReason: 'credentials' }) }, { approvedHighRisk: false })).resolves.toMatchObject({ ok: false, code: 'HIGH_RISK_UNAPPROVED' });
+    await expect(verifyDocumentReadTargets(['C:/ws/a.docx'], grant, { authorizeTarget: async () => ({ ...resource, scope: 'workspace', highRiskReason: 'credentials' }) }, { approvedHighRisk: true })).resolves.toMatchObject({ ok: true });
   });
 });
