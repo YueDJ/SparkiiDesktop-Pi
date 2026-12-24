@@ -1,5 +1,5 @@
 import type { Tender, TenderConflictCurrent, TenderWriteLifecycle } from '@sparkii/connectors';
-import { STATUS_FILTER_LABELS, formatWhen, isOpaqueUserId, type Opportunity } from './model.js';
+import { STATUS_FILTER_LABELS, UNCLAIMED_ARCHIVED_RESULT_HINT, formatWhen, isOpaqueUserId, type Opportunity } from './model.js';
 
 export type ConflictAction =
   | 'claim' | 'release' | 'status' | 'feedback' | 'export' | 'cancel-analysis' | 'generate' | 'share' | 'other';
@@ -217,4 +217,4 @@ export function isArchivedTeam(item: Opportunity): boolean {
   return !('kind' in item && item.kind === 'private') && (item as Tender).archiveState === 'archived';
 }
 
-export const ARCHIVED_RESULT_DENIED_COPY = '只有认领人或管理员（可代管理）可以回填这条商机的中标/未中标结果。';
+export const ARCHIVED_RESULT_DENIED_COPY = UNCLAIMED_ARCHIVED_RESULT_HINT;

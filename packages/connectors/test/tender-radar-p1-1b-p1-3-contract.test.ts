@@ -4,6 +4,7 @@ import {
   TenderRadarError,
   formatIfMatch,
   isValidIfMatch,
+  normalizeConflictCurrent,
   normalizeNewsDetail,
   normalizeNewsLegacy,
   normalizeNewsPage,
@@ -138,6 +139,8 @@ describe('P1-1b news read path (legacy array vs parameterized page/detail, no pr
     const page = await client.listNewsPage({ from: '2026-01-01', to: '2026-02-01', limit: 2, cursor: 'c1' });
     expect(requests[0]?.query).toEqual({ from: '2026-01-01', to: '2026-02-01', limit: 2, cursor: 'c1' });
     expect(page.page).toEqual({ hasMore: true, cursor: 'c2' });
+    // Empty query must not accidentally hit legacy array branch / parse as empty page.
+    await expect(client.listNewsPage({})).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
     expect(page.items[0]).toMatchObject({
       id: 'N-1', kind: 'policy', issuer: '发布方', channel: 'web', revision: 7,
     });
@@ -163,6 +166,10 @@ describe('P1-1b news read path (legacy array vs parameterized page/detail, no pr
     const forbidden = await caught(client.getNews('N-forbidden'));
     expect(forbidden).toMatchObject({ code: 'FORBIDDEN', status: 403 });
     expect(normalizeNewsDetail(NEW)).not.toHaveProperty('overrideJson');
+    expect(detail.effectiveTo).toBeNull();
+    const pageWithNull = normalizeNewsPage({ items: [{ ...NEW, effectiveFrom: null, effectiveTo: null }], page: { hasMore: false } });
+    expect(pageWithNull.items[0]).toHaveProperty('effectiveFrom', null);
+    expect(pageWithNull.items[0]).toHaveProperty('effectiveTo', null);
   });
 });
 
@@ -240,6 +247,27 @@ describe('P1-1b ETag/If-None-Match/304 for list, detail and news (304 keeps loca
     expect(detail1.revision).toBe(3);
     expect(detail2.revision).toBe(3);
     expect(calls[5]?.headers?.['If-None-Match']).toBe('W/"news-detail"');
+  });
+});
+
+describe('normalizeConflictCurrent exact 13-key validation (review #5)', () => {
+  it('fills missing nullable fields with null and always returns the contract 13 keys; invalid id/revision rejected', () => {
+    const partial = normalizeConflictCurrent({ id: 'T-1', revision: 3, claimedByName: 'drop' });
+    expect(partial).toBeDefined();
+    expect(Object.keys(partial!).sort()).toEqual([
+      'archiveReason', 'archiveState', 'archivedAt', 'attachmentsVersion', 'claimedBy', 'contentVersion',
+      'deadline', 'deletedAt', 'followUpStatus', 'id', 'revision', 'title', 'updatedAt',
+    ]);
+    expect(partial).toMatchObject({
+      id: 'T-1', revision: 3, contentVersion: 0, attachmentsVersion: 0, archiveState: 'active',
+      archivedAt: null, archiveReason: null, deadline: null, followUpStatus: 'new',
+      claimedBy: '', title: '', updatedAt: '', deletedAt: null,
+    });
+    expect(partial).not.toHaveProperty('claimedByName');
+    expect(normalizeConflictCurrent({ id: '', revision: 3 })).toBeUndefined();
+    expect(normalizeConflictCurrent({ id: 'T-1', revision: -1 })).toBeUndefined();
+    expect(normalizeConflictCurrent({ id: 'T-1', revision: 1.5 })).toBeUndefined();
+    expect(normalizeConflictCurrent({})).toBeUndefined();
   });
 });
 

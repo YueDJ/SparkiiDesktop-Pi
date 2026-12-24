@@ -2,6 +2,26 @@ import { ExternalServiceHub } from './external-service.js';
 import { externalServicePlugins } from './external-service-plugins.js';
 import type { Runtime } from './runtime.js';
 
+/**
+ * Any /v1 read GET 403 cleanup (shared by real assembly and integration tests):
+ * clear cloud metadata/index/bytes + reset syncToken once, NEVER clear the login ticket.
+ */
+export async function handleRadarReadForbidden(
+  rt: Runtime,
+  input: { serviceId: string; code?: string },
+): Promise<void> {
+  if (input.serviceId !== 'tender-radar') return;
+  const resolved = rt.platform.resolveAccount();
+  if (resolved.state === 'unconfirmed') return;
+  const accountKey = resolved.accountKey;
+  const code = input.code === 'PLATFORM_ACCESS_DISABLED' ? 'ACCESS_DISABLED' : input.code;
+  rt.radarLifecycle?.ensureMetadataCleared(accountKey, code);
+  const principal = rt.agentDataSessions?.currentDesktop(rt.subject.userId);
+  if (rt.radarAttachments && principal) {
+    try { await rt.radarAttachments.clearAccountAttachments(accountKey, principal); } catch { /* best effort */ }
+  }
+}
+
 /** Composition root for optional business-service adapters. */
 export function assembleExternalServices(
   rt: Runtime,
@@ -34,16 +54,7 @@ export function assembleExternalServices(
     onPlatformAccessDisabled: () => { rt.platform.noteAccessDisabled(); },
     // Read GET 403: clear cloud metadata cache + reset syncToken/attachment index+bytes, NEVER the login ticket.
     onReadForbidden: async ({ serviceId, code }) => {
-      if (serviceId !== 'tender-radar') return;
-      const resolved = rt.platform.resolveAccount();
-      if (resolved.state === 'unconfirmed') return;
-      const accountKey = resolved.accountKey;
-      rt.radarLifecycle?.clearAccountMetadataCache(accountKey);
-      if (code) rt.radarLifecycle?.recordSyncError(accountKey, code);
-      const principal = rt.agentDataSessions?.currentDesktop(rt.subject.userId);
-      if (rt.radarAttachments && principal) {
-        try { await rt.radarAttachments.clearAccountAttachments(accountKey, principal); } catch { /* best effort */ }
-      }
+      await handleRadarReadForbidden(rt, { serviceId, ...(code ? { code } : {}) });
     },
   });
   for (const plugin of externalServicePlugins) {

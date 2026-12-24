@@ -15,11 +15,16 @@ export function hubRadarRequester(hub: ExternalServiceHub): RadarSyncRequester {
       maxRetries: 0,
     });
     if (response.ok) return { status: response.status, data: response.data, headers: response.headers };
+    const rawCode = response.error.code;
+    // Hub maps radar ACCESS_DISABLED to PLATFORM_ACCESS_DISABLED; restore the contract code
+    // for sync state while keeping the original hub code (B7).
+    const code = rawCode === 'PLATFORM_ACCESS_DISABLED' ? 'ACCESS_DISABLED' : rawCode;
     return {
       status: response.error.status ?? 0,
       data: {
         error: {
-          code: response.error.code,
+          code,
+          originalCode: rawCode,
           message: response.error.message,
           ...(response.error.current !== undefined ? { current: response.error.current } : {}),
         },

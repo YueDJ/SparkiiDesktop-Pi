@@ -115,15 +115,43 @@ const CONFLICT_CURRENT_KEYS = [
   'title', 'updatedAt', 'deletedAt',
 ] as const;
 
-/** Keep only the contract-exact `current` keys; drop extra/display-name fields. */
+/**
+ * Keep exactly the contract 13-key `current` shape; drop extra/display-name fields, validate
+ * id/revision and fill missing nullable fields with null so cache merges never write `undefined`.
+ */
 export function normalizeConflictCurrent(raw: unknown): TenderConflictCurrent | undefined {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const source = raw as Record<string, unknown>;
-  const output: Record<string, unknown> = {};
-  for (const key of CONFLICT_CURRENT_KEYS) {
-    if (Object.prototype.hasOwnProperty.call(source, key)) output[key] = source[key];
-  }
-  return Object.keys(output).length ? output as unknown as TenderConflictCurrent : undefined;
+  if (!CONFLICT_CURRENT_KEYS.some((key) => Object.prototype.hasOwnProperty.call(source, key))) return undefined;
+  const id = typeof source.id === 'string' && source.id.trim() ? source.id : undefined;
+  const revision = typeof source.revision === 'number' && Number.isSafeInteger(source.revision) && source.revision >= 0
+    ? source.revision : undefined;
+  if (!id || revision === undefined) return undefined;
+  const intOrZero = (value: unknown): number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+  const stringOrEmpty = (value: unknown): string => typeof value === 'string' ? value : '';
+  const nullableString = (value: unknown): string | null => typeof value === 'string' ? value : null;
+  const followUpStatus = source.followUpStatus === 'new' || source.followUpStatus === 'following'
+    || source.followUpStatus === 'won' || source.followUpStatus === 'lost' || source.followUpStatus === 'paused'
+    ? source.followUpStatus : 'new';
+  const archiveReason = source.archiveReason === 'deadline_passed' || source.archiveReason === 'manual'
+    ? source.archiveReason : null;
+  const output: TenderConflictCurrent = {
+    id,
+    revision,
+    contentVersion: intOrZero(source.contentVersion),
+    attachmentsVersion: intOrZero(source.attachmentsVersion),
+    archiveState: source.archiveState === 'archived' ? 'archived' : 'active',
+    archivedAt: nullableString(source.archivedAt),
+    archiveReason,
+    deadline: nullableString(source.deadline),
+    followUpStatus,
+    claimedBy: stringOrEmpty(source.claimedBy),
+    title: stringOrEmpty(source.title),
+    updatedAt: stringOrEmpty(source.updatedAt),
+    deletedAt: nullableString(source.deletedAt),
+  };
+  return output;
 }
 
 export class TenderRadarError extends Error {
@@ -669,8 +697,8 @@ export interface NewsAdditiveFields {
   kind?: string;
   issuer?: string;
   channel?: string;
-  effectiveFrom?: string;
-  effectiveTo?: string;
+  effectiveFrom?: string | null;
+  effectiveTo?: string | null;
   revision?: number;
 }
 

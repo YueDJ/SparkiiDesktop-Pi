@@ -633,8 +633,10 @@ function normalizeNewsDetailItem(raw: unknown): NewsDetailItem {
   const kind = text(source.kind); if (kind !== undefined) additive.kind = kind;
   const issuer = text(source.issuer); if (issuer !== undefined) additive.issuer = issuer;
   const channel = text(source.channel); if (channel !== undefined) additive.channel = channel;
-  const effectiveFrom = text(source.effectiveFrom); if (effectiveFrom !== undefined) additive.effectiveFrom = effectiveFrom;
-  const effectiveTo = text(source.effectiveTo); if (effectiveTo !== undefined) additive.effectiveTo = effectiveTo;
+  if (source.effectiveFrom === null) additive.effectiveFrom = null;
+  else { const effectiveFrom = text(source.effectiveFrom); if (effectiveFrom !== undefined) additive.effectiveFrom = effectiveFrom; }
+  if (source.effectiveTo === null) additive.effectiveTo = null;
+  else { const effectiveTo = text(source.effectiveTo); if (effectiveTo !== undefined) additive.effectiveTo = effectiveTo; }
   const revision = nonNegativeInt(source.revision); if (revision !== undefined) additive.revision = revision;
   // Never expose platform snapshot/override internals even if a fixture/stub includes them.
   const cleaned = { ...base, ...additive } as NewsDetailItem & Record<string, unknown>;

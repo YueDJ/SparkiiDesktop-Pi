@@ -146,10 +146,11 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
       const accountKey = resolution.accountKey;
       if (action === 'radar.lifecycle.sync') {
         const snapshot = rt.radarCapabilities?.snapshot(resolution.state === 'confirmed' ? accountKey : undefined);
+        // Desktop P1 single bucket (§3.1/§6.2): ignore any caller-supplied archiveState/includeReject.
         const result = await rt.radarLifecycle.sync({
           accountKey,
-          archiveState: args.archiveState === 'active' || args.archiveState === 'archived' ? args.archiveState : 'all',
-          includeReject: args.includeReject === 1 ? 1 : 0,
+          archiveState: 'all',
+          includeReject: 0,
           ...(snapshot ? { capabilities: snapshot } : { capabilities: { state: 'legacy' as const } }),
         });
         return { ok: true, data: result };

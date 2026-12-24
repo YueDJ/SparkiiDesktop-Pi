@@ -754,7 +754,9 @@ export class ExternalServiceHub {
         let result: HttpResult | undefined;
         let lastError: unknown;
         let refreshed = false;
-        const retryAllowed = request.method === 'GET' || Boolean(request.idempotencyKey);
+        // Design §3.7 N6: only GET retries at the transport layer; every write (even with an
+        // Idempotency-Key, including legacy writes) is exactly one HTTP attempt.
+        const retryAllowed = request.method === 'GET';
         const maxRetries = request.maxRetries === 0 ? 0 : MAX_RETRIES;
         for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
           if (controller.signal.aborted) throw abortError();
@@ -769,15 +771,16 @@ export class ExternalServiceHub {
             }
             // 雷达信封：error.code=ACCESS_DISABLED（整个 /v1/* 共用），与平台信封的 data.reason 互不映射。
             const headerRequestId = header(result.headers, 'x-request-id')?.slice(0, 200) || requestId;
+            const readForbiddenExempt = request.path === '/v1/usage' || request.path === '/v1/me';
             if (usingPlatform && this.radarErrorCode(result) === 'ACCESS_DISABLED') {
               this.options.onPlatformAccessDisabled?.();
-              if (request.method === 'GET') {
+              if (request.method === 'GET' && !readForbiddenExempt) {
                 try { await this.options.onReadForbidden?.({ serviceId, status: result.status, code: 'ACCESS_DISABLED', owner }); } catch { /* cleanup best effort */ }
               }
               return requestError('PLATFORM_ACCESS_DISABLED', '该部署未开放客户端接入', { status: result.status, requestId: headerRequestId });
             }
             if (result.status === 401 && usingPlatform) {
-              if (!refreshed && attempt < maxRetries) {
+              if (retryAllowed && !refreshed && attempt < maxRetries) {
                 // 契约 §3.2：至多一次重放，不带任何换票动作，仍 401 就地降级。
                 refreshed = true;
                 continue;
@@ -787,7 +790,7 @@ export class ExternalServiceHub {
             }
             const retryAfter = retryAfterMs(header(result.headers, 'retry-after'));
             const retryable = result.status === 429 || result.status >= 500;
-            if (request.method === 'GET' && result.status === 403 && usingPlatform) {
+            if (request.method === 'GET' && result.status === 403 && usingPlatform && !readForbiddenExempt) {
               const envelope = this.radarEnvelopeError(result);
               const code = envelope?.code ?? 'FORBIDDEN';
               try { await this.options.onReadForbidden?.({ serviceId, status: 403, code, owner }); } catch { /* cleanup best effort */ }

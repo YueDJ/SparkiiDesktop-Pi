@@ -38,7 +38,7 @@ function radarConflictCurrentOf(value: unknown): TenderConflictCurrent | undefin
 }
 
 const CONFLICT_REFRESH_CODES = new Set(['REVISION_CONFLICT', 'TENDER_ARCHIVED', 'PRECONDITION_REQUIRED']);
-const CONFLICT_CODES = new Set(['REVISION_CONFLICT', 'TENDER_ARCHIVED', 'TENDER_DELETED', 'PRECONDITION_REQUIRED', 'IDEMPOTENCY_CONFLICT']);
+const CONFLICT_CODES = new Set(['REVISION_CONFLICT', 'TENDER_ARCHIVED', 'TENDER_DELETED', 'PRECONDITION_REQUIRED', 'IDEMPOTENCY_CONFLICT', 'NOT_FOUND']);
 
 /**
  * Shared main-process 409/428 handling (desktop design §5.3/§5.7):
@@ -55,34 +55,26 @@ async function applyRadarWriteConflict(
 ): Promise<void> {
   const lifecycle = rt.radarLifecycle;
   if (!lifecycle || !accountKey || !tenderId) return;
-  const clearDeletedAttachments = async (): Promise<void> => {
-    const principal = rt.agentDataSessions?.currentDesktop(rt.subject.userId);
-    if (rt.radarAttachments && principal) {
-      try { await rt.radarAttachments.clearTenderAttachments(accountKey, tenderId, principal); } catch { /* best effort */ }
-    }
-  };
   const current = radarConflictCurrentOf(rawCurrent);
+  const currentDeleted = Boolean(current && current.deletedAt !== null && current.deletedAt !== undefined && String(current.deletedAt).trim());
+  const forceDelete = code === 'TENDER_DELETED' || code === 'NOT_FOUND' || currentDeleted;
   let deleted = false;
-  if (current) {
-    const merged = lifecycle.applyConflictCurrent(accountKey, current, code);
+  if (forceDelete) {
+    // Even when error.current is present but deletedAt is empty, a TENDER_DELETED/404 write
+    // must tombstone the local row and clear attachment index/bytes (B2/B3).
+    await lifecycle.markTenderDeleted(accountKey, tenderId, 'deleted', current?.revision, code, current);
+    deleted = true;
+  } else if (current) {
+    const merged = await lifecycle.applyConflictCurrent(accountKey, current, code);
     deleted = merged?.deleted === true;
   }
-  if (code === 'TENDER_DELETED') {
-    if (!current) lifecycle.markTenderDeleted(accountKey, tenderId);
-    deleted = true;
-  }
-  if (deleted) {
-    await clearDeletedAttachments();
-    return;
-  }
-  if (!CONFLICT_REFRESH_CODES.has(code)) return;
+  if (deleted || !CONFLICT_REFRESH_CODES.has(code)) return;
   // At most one auto detail refresh; explicitly without If-None-Match so a 304 cannot swallow it.
   const refreshed = await refreshDetail(tenderId);
   if (refreshed.ok && refreshed.status !== undefined && refreshed.status >= 200 && refreshed.status < 300) {
     if (refreshed.data !== undefined) lifecycle.upsertTenderFromDetail(accountKey, refreshed.data);
   } else if (refreshed.status === 404) {
-    lifecycle.markTenderDeleted(accountKey, tenderId);
-    await clearDeletedAttachments();
+    await lifecycle.markTenderDeleted(accountKey, tenderId);
   }
 }
 
@@ -471,7 +463,16 @@ export function tenderRadarRendererAction(rt?: Runtime): NonNullable<ExternalSer
     const precheckTolerable = new Set(['NOT_FOUND', 'TARGET_UNKNOWN', 'TARGET_CATALOG_UNAVAILABLE']);
     if (targetTenderId) {
       const checked = await validateTarget(targetTenderId, `renderer:${action}`);
-      if (!checked.ok && !(tolerantPrecheck && precheckTolerable.has(checked.error.code))) return fail(checked.error.code, checked.error.message);
+      if (!checked.ok) {
+        if (tolerantPrecheck && precheckTolerable.has(checked.error.code)) {
+          // BLOCK 8: with If-Match let the server decide 428/409/404; no cleanup here.
+        } else {
+          if (rt && account?.accountKey && checked.error.code === 'NOT_FOUND') {
+            await applyRadarWriteConflict(rt, account.accountKey, targetTenderId, 'NOT_FOUND', undefined, async () => ({ ok: false, status: 404 }));
+          }
+          return fail(checked.error.code, checked.error.message);
+        }
+      }
     }
     // C7（计划 v8 §2.2/§6）：客户端**不做角色授权**。授权以服务端为准。
     let json = object(request.json);
@@ -483,7 +484,7 @@ export function tenderRadarRendererAction(rt?: Runtime): NonNullable<ExternalSer
       else if (json.reason !== undefined) return fail('INVALID_ARGS', 'invalid analysis reason');
     } else if (action === 'tender.status') {
       if (request.method !== 'POST' || targetMatch?.[2] !== 'status' || !json || !exactKeys(json, ['status', 'note']) || !['new', 'following', 'won', 'lost', 'paused'].includes(String(json.status))) return fail('INVALID_ARGS', 'invalid status request');
-      if (json.note !== undefined && (typeof json.note !== 'string' || [...json.note].length > 4000)) return fail('INVALID_ARGS', 'invalid status note');
+      if (json.note !== undefined && (typeof json.note !== 'string' || [...json.note.trim()].length > 4000)) return fail('INVALID_ARGS', 'invalid status note');
     } else if (action === 'analysis.feedback') {
       if (request.method !== 'POST' || analysisMatch?.[2] !== 'feedback' || !json || !exactKeys(json, ['verdict', 'reason']) || !['worthwhile', 'not_worthwhile'].includes(String(json.verdict))) return fail('INVALID_ARGS', 'invalid feedback request');
       json = { verdict: json.verdict, reason: json.verdict === 'worthwhile' ? '值得' : '不值得' };
@@ -518,7 +519,16 @@ export function tenderRadarRendererAction(rt?: Runtime): NonNullable<ExternalSer
      */
     if (targetTenderId) {
       const rechecked = await validateTarget(targetTenderId, `renderer-execute:${action}`);
-      if (!rechecked.ok && !(hasIfMatch && precheckTolerable.has(rechecked.error.code))) return fail(rechecked.error.code, rechecked.error.message);
+      if (!rechecked.ok) {
+        if (hasIfMatch && precheckTolerable.has(rechecked.error.code)) {
+          // BLOCK 8: pass through to server-ordered semantic error.
+        } else {
+          if (rt && account?.accountKey && rechecked.error.code === 'NOT_FOUND') {
+            await applyRadarWriteConflict(rt, account.accountKey, targetTenderId, 'NOT_FOUND', undefined, async () => ({ ok: false, status: 404 }));
+          }
+          return fail(rechecked.error.code, rechecked.error.message);
+        }
+      }
     }
     if (analysisMatch) {
       let analysisId: string;

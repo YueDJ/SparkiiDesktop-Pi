@@ -427,6 +427,9 @@ export class TenderRadarClient {
   /** Parameterized branch (from/to/limit/cursor): {items, page} with additive fields. */
   listNewsPage(query: NewsListQuery = {}, options: TenderRadarRequestOptions = {}): Promise<NewsPage> {
     const wireQuery = this.wireQuery(query as Record<string, unknown>);
+    if (!Object.keys(wireQuery).length) {
+      return Promise.reject(new TenderRadarError('VALIDATION_ERROR', 'news page query requires at least one of from/to/limit/cursor'));
+    }
     return this.cachedRead('news', `page:${this.fingerprint(wireQuery)}`, {
       ...this.read('/v1/news', options), query: wireQuery,
     }, normalizeNewsPage, options);
@@ -434,6 +437,9 @@ export class TenderRadarClient {
 
   listNewsPageConditional(query: NewsListQuery = {}, options: TenderRadarRequestOptions = {}): Promise<TenderRadarConditionalRead<NewsPage>> {
     const wireQuery = this.wireQuery(query as Record<string, unknown>);
+    if (!Object.keys(wireQuery).length) {
+      return Promise.reject(new TenderRadarError('VALIDATION_ERROR', 'news page query requires at least one of from/to/limit/cursor'));
+    }
     return this.conditionalRead('news', `page:${this.fingerprint(wireQuery)}`, {
       ...this.read('/v1/news', options), query: wireQuery,
     }, normalizeNewsPage, options);
@@ -534,7 +540,8 @@ export class TenderRadarClient {
   }
 
   private async requestEnvelope<T>(request: TenderRadarTransportRequest): Promise<TenderRadarTransportResponse<T>> {
-    const retryable = request.method === 'GET' || Boolean(request.idempotencyKey);
+    // Design §3.7 N6: writes (including keyed writes and legacy writes) never auto-retry.
+    const retryable = request.method === 'GET';
     for (let attempt = 0; ; attempt += 1) {
       this.throwIfCancelled(request.signal);
       try {

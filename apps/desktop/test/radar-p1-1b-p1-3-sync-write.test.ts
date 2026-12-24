@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AuditStore } from '@sparkii/approval';
@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentDataService, AgentDataSessionRegistry } from '../electron/main/agent-data-service.js';
 import { ExternalServiceHub } from '../electron/main/external-service.js';
 import { registerTenderRadarExternalService, tenderRadarRemoteExecutor } from '../electron/main/external-service-registration.js';
+import { handleRadarReadForbidden } from '../electron/main/external-service-registry.js';
 import { PLATFORM_SESSION_KEY, PlatformSession } from '../electron/main/platform-session.js';
 import { RadarCapabilityProbe, type RadarCapabilitySnapshot } from '../electron/main/radar-capability-probe.js';
 import { RadarLifecycleService, type RadarSyncHttpResult, type RadarSyncRequest } from '../electron/main/radar-lifecycle-service.js';
@@ -277,6 +278,18 @@ describe('P1-1b SYNC_TOKEN_INVALID / 403 / ETag detail and capabilities gating',
     const written = await attachments.writeAttachment(PRINCIPAL, baseTender({ id: 'T-old' }), 'a1', 'a.pdf', new Uint8Array([1, 2, 3]));
     expect(written.ok).toBe(true);
     const bytesPath = written.ok ? written.path : '';
+    // Local user data (account bucket overlays/annotationDrafts, project.json, privacy) must stay byte-identical.
+    const userStoreContent = JSON.stringify({
+      manual: [], overlays: { 'T-old': [{ id: 'n1', text: '本机批注' }] },
+      annotationDrafts: { 'T-old': { body: '草稿', updatedAt: '2026-01-01T00:00:00Z', baseRevision: 0 } },
+    });
+    const userStoreWrite = await agentData.write('tender-radar', 'personal/accounts/user-A/store.json', userStoreContent, PRINCIPAL);
+    expect(userStoreWrite.ok).toBe(true);
+    const projectPath = join(base, 'project.json');
+    const projectBytes = JSON.stringify({ source: { kind: 'tender-radar', targetTenderId: 'T-old' } });
+    writeFileSync(projectPath, projectBytes);
+    const privacyBytes = '{"epoch":7}';
+    expect((await agentData.write('tender-radar', 'privacy/epoch.json', privacyBytes, PRINCIPAL)).ok).toBe(true);
     const requests: RadarSyncRequest[] = [];
     lifecycle.setSyncRequester(async (request) => {
       requests.push(request);
@@ -302,6 +315,11 @@ describe('P1-1b SYNC_TOKEN_INVALID / 403 / ETag detail and capabilities gating',
     // 负向对照：附件字节索引被清但字节仍在（按 attachmentsVersion 键可重新命中）。
     const cachedBytes = await agentData.read('tender-radar', bytesPath, PRINCIPAL);
     expect(cachedBytes.ok).toBe(true);
+    // 负向断言：SYNC_TOKEN_INVALID 不触碰用户桶/project.json/privacy 字节。
+    expect(await agentData.read('tender-radar', 'personal/accounts/user-A/store.json', PRINCIPAL))
+      .toMatchObject({ ok: true, content: userStoreContent });
+    expect(readFileSync(projectPath, 'utf8')).toBe(projectBytes);
+    expect(await agentData.read('tender-radar', 'privacy/epoch.json', PRINCIPAL)).toMatchObject({ ok: true, content: privacyBytes });
     lifecycle.close();
   });
 
@@ -436,9 +454,11 @@ describe('P1-1b SYNC_TOKEN_INVALID / 403 / ETag detail and capabilities gating',
     const lifecycle = new RadarLifecycleService({ dataDir: base, resolveAccount: () => resolution, now: () => 1000 });
     let requesterCalls = 0;
     const requestPaths: string[] = [];
+    const requestQueries: Array<Record<string, string | number>> = [];
     lifecycle.setSyncRequester(async (request) => {
       requesterCalls += 1;
       requestPaths.push(request.path);
+      if (request.query) requestQueries.push({ ...request.query });
       return http(200, deltaPage({ items: [baseTender({ id: 'T-1', revision: 1 })], hasMore: false, syncToken: 'tok' }));
     });
     const runtime = {
@@ -472,10 +492,14 @@ describe('P1-1b SYNC_TOKEN_INVALID / 403 / ETag detail and capabilities gating',
 
     // annotations=false, delta=true: sync works but never hits annotation endpoints.
     runtime.radarCapabilities = fakeProbe({ state: 'ready', confirmed: true, enabled: { lifecycle: true, delta: true, annotations: false, writeIdempotency: true } });
-    const enabled = await hub.invokeLocalAction(OWNER, TENDER_RADAR_SERVICE, 'radar.lifecycle.sync', {});
+    const enabled = await hub.invokeLocalAction(OWNER, TENDER_RADAR_SERVICE, 'radar.lifecycle.sync', { archiveState: 'active', includeReject: 1 });
     expect(enabled).toMatchObject({ ok: true, data: { ok: true, status: 'synced' } });
     expect(requesterCalls).toBe(1);
     expect(requestPaths).toEqual(['/v1/tenders/delta']);
+    // B5: caller-supplied active/includeReject=1 is ignored; single bucket all/0 is used.
+    expect(requestQueries[0]).toEqual({ limit: 100, archiveState: 'all', includeReject: 0 });
+    await lifecycle.sync({ accountKey: 'user-A', archiveState: 'active', includeReject: 1 });
+    expect(requestQueries[1]).toEqual({ limit: 100, archiveState: 'all', includeReject: 0, ...(lifecycle.getSyncState('user-A')?.syncToken ? { since: lifecycle.getSyncState('user-A')?.syncToken } : {}) });
     expect(requestPaths.some((path) => path.includes('annotation'))).toBe(false);
     lifecycle.close();
   });
@@ -559,15 +583,12 @@ function radarRuntimeFixture(base: string, options: { platform: PlatformSession 
       const session = (options.platform as PlatformSession).handleAuthFailure;
       if (typeof session === 'function') void (options.platform as PlatformSession).handleAuthFailure('expired');
     },
+    onPlatformAccessDisabled: () => {
+      const note = (options.platform as PlatformSession).noteAccessDisabled;
+      if (typeof note === 'function') (options.platform as PlatformSession).noteAccessDisabled();
+    },
     onReadForbidden: async ({ serviceId, code }) => {
-      if (serviceId !== TENDER_RADAR_SERVICE) return;
-      const resolved = options.platform.resolveAccount();
-      if (resolved.state === 'unconfirmed') return;
-      lifecycle.clearAccountMetadataCache(resolved.accountKey);
-      if (code) lifecycle.recordSyncError(resolved.accountKey, code);
-      if (resolved.state !== 'unconfirmed') {
-        try { await attachments.clearAccountAttachments(resolved.accountKey, agentDataSessions.currentDesktop('user-1')); } catch { /* best effort */ }
-      }
+      await handleRadarReadForbidden(runtime, { serviceId, ...(code ? { code } : {}) });
     },
   });
   registerTenderRadarExternalService(hub, runtime);
@@ -705,8 +726,8 @@ describe('P1-3 main-process If-Match injection, tool writes, conflict current me
     expect(calls).toHaveLength(1);
     expect(calls[0]?.method).toBe('POST');
     expect(calls[0]?.headers).toEqual({ 'If-Match': 'W/"5"' });
-    expect(calls[0]?.idempotencyKey).toBeTruthy();
-    expect(calls[0]?.idempotencyKey).not.toBe(calls[0]?.idempotencyKey + 'x');
+    expect(calls[0]?.idempotencyKey).toMatch(/^[A-Za-z0-9._:-]{1,128}$/);
+    expect(calls.filter((call) => call.idempotencyKey).map((call) => call.idempotencyKey)).toHaveLength(1);
     expect(calls[0]?.json).toEqual({ status: 'following' });
     const row = lifecycle.getTender('user-A', 'T-1');
     expect(row).toMatchObject({ revision: 6, attachmentsVersion: 1, archiveState: 'active', detailRevision: null });
@@ -716,6 +737,8 @@ describe('P1-3 main-process If-Match injection, tool writes, conflict current me
     // 下一次工具写使用新 revision（body 里绝不出现 revision/ifMatch）。
     await executor({ toolName: 'tender.status', args: { status: 'won' }, owner: OWNER, targetTenderId: 'T-1', target: { id: 'T-1' }, request });
     expect(calls[1]?.headers).toEqual({ 'If-Match': 'W/"6"' });
+    expect(calls[1]?.idempotencyKey).toBeTruthy();
+    expect(calls[1]?.idempotencyKey).not.toBe(calls[0]?.idempotencyKey);
     expect(JSON.stringify(calls[1]?.json)).not.toMatch(/revision|ifMatch/);
     lifecycle.close();
   });
@@ -847,7 +870,7 @@ describe('P1-3 main-process If-Match injection, tool writes, conflict current me
       attachments: [],
     }));
     expect(lifecycle.canUseDetail304('user-A', 'T-1')).toBe(true);
-    const merged = lifecycle.applyConflictCurrent('user-A', { ...CURRENT, archiveState: 'archived', archivedAt: '2026-12-24T00:00:00+08:00', archiveReason: 'manual' }, 'REVISION_CONFLICT');
+    const merged = await lifecycle.applyConflictCurrent('user-A', { ...CURRENT, archiveState: 'archived', archivedAt: '2026-12-24T00:00:00+08:00', archiveReason: 'manual' }, 'REVISION_CONFLICT');
     expect(merged?.deleted).toBe(false);
     expect(merged?.row).toMatchObject({
       revision: 6, contentVersion: 2, attachmentsVersion: 4, archiveState: 'archived',
@@ -862,7 +885,7 @@ describe('P1-3 main-process If-Match injection, tool writes, conflict current me
     const base2 = tempDir('radar-p1-3-conflict-noname-');
     const lifecycle2 = new RadarLifecycleService({ dataDir: base2, now: () => 1000 });
     lifecycle2.upsertTenderFromList('user-A', baseTender({ id: 'T-1', revision: 5, title: '旧' }));
-    const noName = lifecycle2.applyConflictCurrent('user-A', CURRENT);
+    const noName = await lifecycle2.applyConflictCurrent('user-A', CURRENT);
     expect((noName?.row?.payload as { claim?: { userName?: string } }).claim?.userName).toBe('');
     expect(JSON.stringify(noName?.row)).not.toContain('claimedByName');
     // deletedAt branch: tombstone + row removed + attachment index removed; stale deleted current cannot revive.
@@ -870,7 +893,7 @@ describe('P1-3 main-process If-Match injection, tool writes, conflict current me
       tenderId: 'T-1', attachmentId: 'a1', attachmentsVersion: 1, path: 'p', name: 'n', contentType: 'c',
       sizeBytes: 1, downloadedAt: 1, lastAccessAt: 1, superseded: 0, archivedOwner: 0,
     });
-    const deleted = lifecycle2.applyConflictCurrent('user-A', { ...CURRENT, revision: 7, deletedAt: '2026-12-25T00:00:00+08:00' });
+    const deleted = await lifecycle2.applyConflictCurrent('user-A', { ...CURRENT, revision: 7, deletedAt: '2026-12-25T00:00:00+08:00' });
     expect(deleted?.deleted).toBe(true);
     expect(lifecycle2.getTender('user-A', 'T-1')).toBeUndefined();
     expect(lifecycle2.getRemoved('user-A', 'T-1')).toMatchObject({ reason: 'deleted', revision: 7, lastTitle: '新标题' });
@@ -1102,8 +1125,8 @@ describe('P1-1b/P1-3 否定式补充：legacy 写无 If-Match、同步单飞与�
       return http(200, deltaPage({ items: [baseTender({ id: 'T-1', revision: 1 })], hasMore: false, syncToken: 'tok-1' }));
     });
     const first = lifecycle.sync({ accountKey: 'user-A' });
-    const second = lifecycle.sync({ accountKey: 'user-A' });
-    const third = lifecycle.sync({ accountKey: 'user-A' });
+    const second = lifecycle.sync({ accountKey: 'user-A', force: true });
+    const third = lifecycle.sync({ accountKey: 'user-A', force: true });
     expect(calls).toBe(1);
     release();
     const results = await Promise.all([first, second, third]);
@@ -1173,5 +1196,301 @@ describe('P1-1b 账号路由与 unconfirmed 零写入', () => {
     expect(lifecycle.getTender('user-B', 'T-1')).toBeUndefined();
     expect(lifecycle.getSyncState('user-B')).toBeUndefined();
     lifecycle.close();
+  });
+});
+
+describe('审核修复 B1/B2/B3/B7 + usage/me 403 豁免 + unconfirmed 补充', () => {
+  it('B1 主进程写请求 500/网络/401 自动重试 0 次（1 次 HTTP，同 key 唯一），仅 GET 重试', async () => {
+    const base = tempDir('radar-b1-write-retry-');
+    const { session } = await loggedInPlatformSession(base);
+    let mode: '500' | 'network' | '401' | 'ok' = '500';
+    const headersSeen: Array<string | null> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/me') return json({ userId: 'user-A', tenantId: 't1', roles: ['admin', 'sales'] });
+      if (url.pathname === '/v1/tenders/T-1' && (!init?.method || init.method === 'GET')) return json(baseTender({ id: 'T-1', revision: 5 }));
+      if (url.pathname === '/v1/tenders/T-1/status' && init?.method === 'POST') {
+        headersSeen.push(new Headers(init?.headers).get('idempotency-key'));
+        if (mode === '500') return json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'boom' } }, 500);
+        if (mode === 'network') throw new Error('network down');
+        if (mode === '401') return json({ error: { code: 'AUTHENTICATION_REQUIRED', message: 'expired' } }, 401);
+        return json({ status: 'following', updatedAt: '2026-12-24T00:00:00+08:00', revision: 2 });
+      }
+      return json({ code: 404 }, 404);
+    }) as unknown as typeof fetch;
+    const fixture = radarRuntimeFixture(base, { platform: session, fetchImpl, capabilities: fakeProbe({ state: 'ready', confirmed: true }) });
+    for (const next of ['500', 'network'] as const) {
+      mode = next;
+      const result = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+        method: 'POST', path: '/v1/tenders/T-1/status', action: 'tender.status',
+        json: { status: 'following' }, headers: { 'If-Match': 'W/"1"' }, idempotencyKey: `write-${next}`,
+      });
+      expect(result.ok, next).toBe(false);
+    }
+    const postCalls = () => fetchImpl.mock.calls.filter(([input, init]) => String(input).endsWith('/v1/tenders/T-1/status') && (init as RequestInit | undefined)?.method === 'POST');
+    expect(postCalls()).toHaveLength(2);
+    expect(headersSeen).toEqual(['write-500', 'write-network']);
+    // 401 write: still exactly 1 HTTP attempt, no platform replay loop; ticket handling remains existing path.
+    mode = '401';
+    const unauthorized = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'POST', path: '/v1/tenders/T-1/status', action: 'tender.status',
+      json: { status: 'following' }, headers: { 'If-Match': 'W/"1"' }, idempotencyKey: 'write-401',
+    });
+    expect(unauthorized).toMatchObject({ ok: false, error: { status: 401 } });
+    expect(postCalls()).toHaveLength(3);
+    expect(headersSeen).toEqual(['write-500', 'write-network', 'write-401']);
+    fixture.lifecycle.close();
+  }, 20_000);
+
+  it('B2 旧写 404（预检与 POST 响应）及 TENDER_DELETED(current.deletedAt 空)：写 tombstone、删行、清附件索引+字节+批注、广播', async () => {
+    for (const mode of ['precheck-404', 'post-404', 'deleted-without-date'] as const) {
+      const base = tempDir(`radar-b2-${mode}-`);
+      const resolution: RadarAccountResolution = { state: 'confirmed', accountKey: 'user-A' };
+      const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        const method = init?.method ?? 'GET';
+        if (url.pathname === '/v1/me') return json({ userId: 'user-A', tenantId: 't1', roles: ['admin', 'sales'] });
+        if (url.pathname === '/v1/tenders/T-1' && method === 'GET') {
+          if (mode === 'precheck-404') return json({ error: { code: 'NOT_FOUND', message: 'gone' } }, 404);
+          return json(baseTender({ id: 'T-1', revision: 5 }));
+        }
+        if (url.pathname === '/v1/tenders/T-1/claim' && method === 'POST') {
+          if (mode === 'post-404') return json({ error: { code: 'NOT_FOUND', message: 'gone' } }, 404);
+          return json({
+            error: {
+              code: 'TENDER_DELETED', message: '商机已删除',
+              current: { ...CURRENT, revision: 7, deletedAt: null },
+            },
+          }, 409);
+        }
+        return json({ code: 404 }, 404);
+      }) as unknown as typeof fetch;
+      const platform = { resolveAccount: () => resolution, knowledgeConnection: () => ({ baseUrl: 'https://platform.example', credential: 'spk_ticket' }) };
+      const fixture = radarRuntimeFixture(base, {
+        platform, fetchImpl,
+        capabilities: mode === 'precheck-404'
+          ? fakeProbe({ state: 'legacy', legacy: true, confirmed: true, enabled: { lifecycle: false, delta: false, annotations: false, writeIdempotency: false } })
+          : fakeProbe({ state: 'ready', confirmed: true }),
+      });
+      fixture.lifecycle.upsertTenderFromDetail('user-A', baseTender({ id: 'T-1', revision: 5, title: '旧标题', attachments: [] }));
+      fixture.lifecycle.upsertAnnotation('user-A', { id: 'N-1', tenderId: 'T-1', body: 'x', authorId: 'u', authorName: 'u', createdAt: 't', updatedAt: 't' });
+      const written = await fixture.attachments.writeAttachment(PRINCIPAL, baseTender({ id: 'T-1', revision: 5 }), 'a1', 'a.pdf', new Uint8Array([1, 2]));
+      expect(written.ok).toBe(true);
+      const events: Array<Record<string, unknown>> = [];
+      fixture.lifecycle.onCacheChanged((event) => events.push(event as unknown as Record<string, unknown>));
+      // Old write path (no If-Match).
+      const result = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+        method: 'POST', path: '/v1/tenders/T-1/claim', action: 'tender.claim', json: {}, idempotencyKey: `b2-${mode}`,
+      });
+      expect(result.ok).toBe(false);
+      expect(fixture.lifecycle.getTender('user-A', 'T-1')).toBeUndefined();
+      expect(fixture.lifecycle.getRemoved('user-A', 'T-1'), mode).toMatchObject({ reason: 'deleted', revision: mode === 'deleted-without-date' ? 7 : 5 });
+      expect(fixture.lifecycle.listAnnotations('user-A', 'T-1')).toEqual([]);
+      expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-1')).toEqual([]);
+      const bytes = await fixture.agentData.read('tender-radar', written.ok ? written.path : '', PRINCIPAL);
+      expect(bytes).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+      expect(events.some((event) => event.deleted === true && event.tenderId === 'T-1')).toBe(true);
+      const posts = fetchImpl.mock.calls.filter(([input, init]) => String(input).endsWith('/v1/tenders/T-1/claim') && (init as RequestInit | undefined)?.method === 'POST');
+      if (mode === 'precheck-404') expect(posts).toHaveLength(0);
+      else expect(posts).toHaveLength(1);
+      fixture.lifecycle.close();
+    }
+  }, 20_000);
+
+  it('B3 service 统一事务删除并清字节：markTenderDeleted / detail404 / applyConflictCurrent deleted / local action detail 404', async () => {
+    const base = tempDir('radar-b3-delete-bytes-');
+    const resolution: RadarAccountResolution = { state: 'confirmed', accountKey: 'user-A' };
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL) => json({ error: { code: 'NOT_FOUND', message: 'gone' } }, 404)) as unknown as typeof fetch;
+    const platform = { resolveAccount: () => resolution, knowledgeConnection: () => ({ baseUrl: 'https://platform.example', credential: 'spk_ticket' }) };
+    const fixture = radarRuntimeFixture(base, { platform, fetchImpl, capabilities: fakeProbe({ state: 'ready', confirmed: true }) });
+    // markTenderDeleted directly (no outer registration helper) must clear bytes.
+    fixture.lifecycle.upsertTenderFromDetail('user-A', baseTender({ id: 'T-mark', revision: 3, title: 'M', attachments: [] }));
+    const markAtt = await fixture.attachments.writeAttachment(PRINCIPAL, baseTender({ id: 'T-mark', revision: 3 }), 'a1', 'a.pdf', new Uint8Array([1]));
+    expect(markAtt.ok).toBe(true);
+    expect(await fixture.lifecycle.markTenderDeleted('user-A', 'T-mark', 'deleted', 4)).toBe(true);
+    expect(fixture.lifecycle.getRemoved('user-A', 'T-mark')).toMatchObject({ reason: 'deleted', revision: 4 });
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-mark')).toEqual([]);
+    expect(await fixture.agentData.read('tender-radar', markAtt.ok ? markAtt.path : '', PRINCIPAL)).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+
+    // refreshTenderDetailWithEtag 404 path (also used by radar.lifecycle.tender.detail local action).
+    fixture.lifecycle.upsertTenderFromDetail('user-A', baseTender({ id: 'T-detail', revision: 5, title: 'D', attachments: [] }));
+    fixture.lifecycle.upsertAnnotation('user-A', { id: 'N-d', tenderId: 'T-detail', body: 'x', authorId: 'u', authorName: 'u', createdAt: 't', updatedAt: 't' });
+    const detailAtt = await fixture.attachments.writeAttachment(PRINCIPAL, baseTender({ id: 'T-detail', revision: 5 }), 'a1', 'a.pdf', new Uint8Array([2]));
+    expect(detailAtt.ok).toBe(true);
+    const detail = await fixture.hub.invokeLocalAction(OWNER, TENDER_RADAR_SERVICE, 'radar.lifecycle.tender.detail', { id: 'T-detail' });
+    expect(detail).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+    expect(fixture.lifecycle.getTender('user-A', 'T-detail')).toBeUndefined();
+    expect(fixture.lifecycle.getRemoved('user-A', 'T-detail')).toMatchObject({ reason: 'deleted' });
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-detail')).toEqual([]);
+    expect(fixture.lifecycle.listAnnotations('user-A', 'T-detail')).toEqual([]);
+    expect(await fixture.agentData.read('tender-radar', detailAtt.ok ? detailAtt.path : '', PRINCIPAL)).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+
+    // applyConflictCurrent deleted branch directly (without outer helper) must clear bytes too.
+    fixture.lifecycle.upsertTenderFromDetail('user-A', baseTender({ id: 'T-conflict', revision: 5, title: 'C', attachments: [] }));
+    const conflictAtt = await fixture.attachments.writeAttachment(PRINCIPAL, baseTender({ id: 'T-conflict', revision: 5 }), 'a1', 'a.pdf', new Uint8Array([3]));
+    expect(conflictAtt.ok).toBe(true);
+    const conflict = await fixture.lifecycle.applyConflictCurrent('user-A', {
+      ...CURRENT, id: 'T-conflict', revision: 6, deletedAt: '2026-12-25T00:00:00+08:00',
+    }, 'TENDER_DELETED');
+    expect(conflict?.deleted).toBe(true);
+    expect(fixture.lifecycle.getTender('user-A', 'T-conflict')).toBeUndefined();
+    expect(fixture.lifecycle.getRemoved('user-A', 'T-conflict')).toMatchObject({ reason: 'deleted', revision: 6 });
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-conflict')).toEqual([]);
+    expect(await fixture.agentData.read('tender-radar', conflictAtt.ok ? conflictAtt.path : '', PRINCIPAL)).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+    fixture.lifecycle.close();
+  });
+
+  it('B7 真实 hub 返回 ACCESS_DISABLED：同步结果/失败码保留 ACCESS_DISABLED（原始 PLATFORM_ACCESS_DISABLED），登录票保留', async () => {
+    const base = tempDir('radar-b7-access-disabled-hub-');
+    const { secrets, session } = await loggedInPlatformSession(base);
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/tenders/delta') return json({ error: { code: 'ACCESS_DISABLED', message: '接入关闭' } }, 403);
+      return json({ code: 404 }, 404);
+    }) as unknown as typeof fetch;
+    const fixture = radarRuntimeFixture(base, { platform: session, fetchImpl, capabilities: fakeProbe({ state: 'ready', confirmed: true }) });
+    fixture.lifecycle.upsertTenderFromList('user-A', baseTender({ id: 'T-1', revision: 1 }));
+    fixture.lifecycle.ensureSyncState('user-A');
+    fixture.lifecycle.commitSyncToken('user-A', 'token-old', { full: true });
+    const generationBefore = fixture.lifecycle.getSyncState('user-A')?.generation;
+    const result = await fixture.lifecycle.sync({ accountKey: 'user-A' });
+    expect(result).toMatchObject({
+      ok: false, status: 'forbidden', forbidden: true,
+      error: { code: 'ACCESS_DISABLED', originalCode: 'PLATFORM_ACCESS_DISABLED', status: 403 },
+    });
+    expect(fixture.lifecycle.getSyncState('user-A')).toMatchObject({ syncToken: null, rebuilding: 1, lastErrorCode: 'ACCESS_DISABLED' });
+    // Shared handler + service ensureMetadataCleared must advance generation exactly once (nonblocking #2).
+    expect(fixture.lifecycle.getSyncState('user-A')?.generation).toBe((generationBefore ?? 1) + 1);
+    expect(fixture.lifecycle.listTenders('user-A')).toEqual([]);
+    // Login ticket retained (ACCESS_DISABLED is read 403, not 401).
+    expect(await secrets.get(PLATFORM_SESSION_KEY)).not.toBeNull();
+    expect(session.resolveAccount()).toEqual({ state: 'confirmed', accountKey: 'user-A' });
+    fixture.lifecycle.close();
+  }, 20_000);
+
+  it('附加：/v1/usage 与 /v1/me 403 不触发雷达缓存/附件索引字节清空与 token 重置；其它读 403 仍清理', async () => {
+    const base = tempDir('radar-usage-403-');
+    const { secrets, session } = await loggedInPlatformSession(base);
+    let pathMode: 'usage' | 'me' | 'tender' = 'usage';
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/tenders/T-1' && pathMode === 'tender') return json({ error: { code: 'FORBIDDEN', message: 'no radar' } }, 403);
+      if (url.pathname === '/v1/usage' || url.pathname === '/v1/me') return json({ error: { code: 'FORBIDDEN', message: 'not allowed' } }, 403);
+      return json({ code: 404 }, 404);
+    }) as unknown as typeof fetch;
+    const fixture = radarRuntimeFixture(base, { platform: session, fetchImpl, capabilities: fakeProbe({ state: 'ready', confirmed: true }) });
+    fixture.lifecycle.upsertTenderFromDetail('user-A', baseTender({ id: 'T-1', revision: 5, attachments: [] }));
+    fixture.lifecycle.ensureSyncState('user-A');
+    fixture.lifecycle.commitSyncToken('user-A', 'token-keep', { full: true });
+    const att = await fixture.attachments.writeAttachment(PRINCIPAL, baseTender({ id: 'T-1', revision: 5 }), 'a1', 'a.pdf', new Uint8Array([4]));
+    expect(att.ok).toBe(true);
+    const generationBefore = fixture.lifecycle.getSyncState('user-A')?.generation;
+
+    for (const mode of ['usage', 'me'] as const) {
+      pathMode = mode;
+      const result = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, { method: 'GET', path: `/${'v1'}/${mode}` });
+      expect(result, mode).toMatchObject({ ok: false, error: { code: 'FORBIDDEN', status: 403 } });
+      expect(fixture.lifecycle.getTender('user-A', 'T-1'), mode).toMatchObject({ revision: 5 });
+      expect(fixture.lifecycle.getSyncState('user-A')?.syncToken, mode).toBe('token-keep');
+      expect(fixture.lifecycle.getSyncState('user-A')?.generation, mode).toBe(generationBefore);
+      expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-1'), mode).toHaveLength(1);
+      expect(await fixture.agentData.read('tender-radar', att.ok ? att.path : '', PRINCIPAL), mode).toMatchObject({ ok: true });
+      expect(await secrets.get(PLATFORM_SESSION_KEY), mode).not.toBeNull();
+    }
+
+    pathMode = 'tender';
+    const forbidden = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, { method: 'GET', path: '/v1/tenders/T-1' });
+    expect(forbidden).toMatchObject({ ok: false, error: { code: 'FORBIDDEN', status: 403 } });
+    expect(fixture.lifecycle.getTender('user-A', 'T-1')).toBeUndefined();
+    expect(fixture.lifecycle.getSyncState('user-A')?.syncToken).toBeNull();
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-1')).toEqual([]);
+    expect(await fixture.agentData.read('tender-radar', att.ok ? att.path : '', PRINCIPAL)).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+    expect(fixture.lifecycle.getSyncState('user-A')?.generation).toBe((generationBefore ?? 1) + 1);
+    expect(await secrets.get(PLATFORM_SESSION_KEY)).not.toBeNull();
+    fixture.lifecycle.close();
+  }, 20_000);
+
+  it('unconfirmed 补充：local action 写/工具写/附件写/同步均拒绝且不创建账号桶文件', async () => {
+    const base = tempDir('radar-unconfirmed-supplement-');
+    const audit = { append: vi.fn(async (event: Record<string, unknown>) => ({ ...event, id: 'audit', ts: 1 })) } as unknown as AuditStore;
+    const agentData = new AgentDataService({ dataDir: base, audit, storage: safeStorage() });
+    const agentDataSessions = new AgentDataSessionRegistry();
+    agentDataSessions.register('session-1', 'user-1');
+    const resolution: RadarAccountResolution = { state: 'unconfirmed' };
+    const lifecycle = new RadarLifecycleService({ dataDir: base, resolveAccount: () => resolution, now: () => 1000 });
+    const attachments = new TenderRadarAttachmentCache({ agentData, lifecycle, resolveAccount: () => resolution, now: () => 1000 });
+    const runtime = {
+      dataDir: base, audit, subject: { userId: 'user-1' }, agentData, agentDataSessions,
+      chatSessions: new Map(), executor: { register: vi.fn() },
+      platform: { resolveAccount: () => resolution, knowledgeConnection: () => ({ baseUrl: 'https://platform.example', credential: 'spk' }) },
+      radarLifecycle: lifecycle, radarAttachments: attachments,
+      radarCapabilities: fakeProbe({ state: 'ready', confirmed: true }),
+    } as unknown as Runtime;
+    const hub = new ExternalServiceHub({ dataDir: base, audit, safeStorage: safeStorage(), fetchImpl: vi.fn(async () => json({}, 404)) as unknown as typeof fetch });
+    registerTenderRadarExternalService(hub, runtime);
+    runtime.externalServices = hub;
+    wireRadarLifecycleTransport(runtime, hub);
+    expect(await hub.invokeLocalAction(OWNER, TENDER_RADAR_SERVICE, 'personal.manual.save', { item: { id: 'M-1', title: 'x' } }))
+      .toMatchObject({ ok: false, error: { code: 'IDENTITY_UNCONFIRMED' } });
+    expect(await hub.invokeLocalAction(OWNER, TENDER_RADAR_SERVICE, 'radar.annotation.draft.save', {
+      tenderId: 'T-1', draft: { body: 'x', updatedAt: '2026-01-01T00:00:00Z', baseRevision: 0 },
+    })).toMatchObject({ ok: false, error: { code: 'IDENTITY_UNCONFIRMED' } });
+    expect(await hub.invokeLocalAction(OWNER, TENDER_RADAR_SERVICE, 'radar.lifecycle.sync', {}))
+      .toMatchObject({ ok: false, error: { code: 'IDENTITY_UNCONFIRMED' } });
+    const toolRequest = vi.fn(async () => ({ ok: true as const, data: {} }));
+    const toolWrite = await tenderRadarRemoteExecutor(runtime)({
+      toolName: 'tender.status', args: { targetTenderId: 'T-1', status: 'following' }, owner: OWNER,
+      targetTenderId: 'T-1', target: { id: 'T-1' }, request: toolRequest,
+    });
+    expect(toolWrite).toMatchObject({ ok: false, error: { code: 'IDENTITY_UNCONFIRMED' } });
+    expect(toolRequest).not.toHaveBeenCalled();
+    expect(await attachments.writeAttachment(PRINCIPAL, { id: 'T-1', version: 1 }, 'a1', 'a.pdf', new Uint8Array([1])))
+      .toMatchObject({ ok: false, error: { code: 'IDENTITY_UNCONFIRMED' } });
+    expect(await attachments.readAttachment(PRINCIPAL, { id: 'T-1', version: 1 }, 'a1', 'a.pdf'))
+      .toMatchObject({ ok: false, error: { code: 'IDENTITY_UNCONFIRMED' } });
+    const accountsDir = join(base, 'agent-data', 'tender-radar', 'user-1', 'personal', 'accounts');
+    // No account bucket file/dir created for unconfirmed identity.
+    expect(existsSync(accountsDir)).toBe(false);
+    lifecycle.close();
+  });
+});
+
+describe('B4 主进程 status.note trim 校验与逐字透传', () => {
+  it('trim 后 4000 emoji 通过且原文逐字到达传输层；trim 后 4001 emoji 本地拒绝零 HTTP', async () => {
+    const base = tempDir('radar-b4-note-main-');
+    const resolution: RadarAccountResolution = { state: 'confirmed', accountKey: 'user-A' };
+    const statusBodies: Array<Record<string, unknown>> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? 'GET';
+      if (url.pathname === '/v1/me') return json({ userId: 'user-A', tenantId: 't1', roles: ['admin', 'sales'] });
+      if (url.pathname === '/v1/tenders/T-1' && method === 'GET') return json(baseTender({ id: 'T-1', revision: 5 }));
+      if (url.pathname === '/v1/tenders/T-1/status' && method === 'POST') {
+        const body = typeof init?.body === 'string' && init.body ? JSON.parse(init.body) : {};
+        statusBodies.push(body);
+        return json({ status: 'won', updatedAt: '2026-12-24T18:00:00+08:00', revision: 6, contentVersion: 2, attachmentsVersion: 1, archiveState: 'active', archivedAt: null, archiveReason: null });
+      }
+      return json({ code: 404 }, 404);
+    }) as unknown as typeof fetch;
+    const platform = { resolveAccount: () => resolution, knowledgeConnection: () => ({ baseUrl: 'https://platform.example', credential: 'spk_ticket' }) };
+    const fixture = radarRuntimeFixture(base, { platform, fetchImpl, capabilities: fakeProbe({ state: 'ready', confirmed: true }) });
+    fixture.lifecycle.upsertTenderFromList('user-A', baseTender({ id: 'T-1', revision: 5 }));
+    const emoji4000 = '😀'.repeat(4000);
+    const spacedAccepted = '  ' + emoji4000 + '  ';
+    const ok = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'POST', path: '/v1/tenders/T-1/status', action: 'tender.status',
+      json: { status: 'won', note: spacedAccepted }, headers: { 'If-Match': 'W/"5"' }, idempotencyKey: 'note-ok',
+    });
+    expect(ok.ok).toBe(true);
+    expect(statusBodies).toHaveLength(1);
+    expect(statusBodies[0]).toEqual({ status: 'won', note: spacedAccepted });
+    const spacedTooLong = '  ' + '😀'.repeat(4001) + '  ';
+    const rejected = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'POST', path: '/v1/tenders/T-1/status', action: 'tender.status',
+      json: { status: 'won', note: spacedTooLong }, headers: { 'If-Match': 'W/"6"' }, idempotencyKey: 'note-too-long',
+    });
+    expect(rejected).toMatchObject({ ok: false, error: { code: 'INVALID_ARGS' } });
+    expect(statusBodies).toHaveLength(1);
+    fixture.lifecycle.close();
   });
 });
