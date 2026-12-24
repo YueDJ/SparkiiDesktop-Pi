@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadApiKey, loadSettings, saveApiKey, saveSettings, updateSettings } from '../electron/main/settings.js';
@@ -104,6 +104,25 @@ describe('settings store', () => {
     expect((await loadSettings(d)).approvalTrustedDirs).toEqual([
       { path: 'C:/projects/proj', addedAt: 123, source: 'approval-card' },
     ]);
+  });
+
+  it('drops retired approval settings on load and save', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'sparkii-settings-'));
+    dir = dataDir;
+    await writeFile(join(dataDir, 'settings.json'), JSON.stringify({
+      approvalTimeoutMs: 5000,
+      permissionModes: { reviewer: { provider: 'x' } },
+      approvalTrustedDirs: [{ path: 'C:/projects/a', addedAt: 1, source: 'settings' }],
+    }));
+    const loaded = await loadSettings(dataDir);
+    expect(loaded).not.toHaveProperty('approvalTimeoutMs');
+    expect(loaded).not.toHaveProperty('permissionModes');
+    expect(loaded.approvalTrustedDirs).toHaveLength(1);
+    await updateSettings(dataDir, (current) => current);
+    const onDisk = JSON.parse(await readFile(join(dataDir, 'settings.json'), 'utf8'));
+    expect(onDisk).not.toHaveProperty('approvalTimeoutMs');
+    expect(onDisk).not.toHaveProperty('permissionModes');
+    expect(onDisk.approvalTrustedDirs).toHaveLength(1);
   });
 
   it('normalizes the legacy Kimi Coding base URL on save and load', async () => {

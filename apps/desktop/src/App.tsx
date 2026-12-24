@@ -9,7 +9,6 @@ import { ApprovalCenter } from './trust/ApprovalCenter.js';
 import { ApprovalDrawer } from './trust/ApprovalDrawer.js';
 import { HighRiskApprovalDialog } from './trust/HighRiskApprovalDialog.js';
 import { ApprovalInboxProvider, useApprovalInbox } from './trust/ApprovalInbox.js';
-import { PermissionModeProvider } from './trust/PermissionModeSelect.js';
 import { HomeView } from './platform/HomeView.js';
 import { LoginGate } from './platform/LoginGate.js';
 import type { PlatformStatusView } from '../electron/preload/api-types.js';
@@ -198,7 +197,6 @@ function AgentFrame(props: {
           resetKey={sessionId ?? 'draft'}
           onError={props.onSurfaceError}
         >
-          <PermissionModeProvider api={window.sparkii} agentId={agent.id} sessionId={sessionId}>
             {session.error && (
               <div
                 className="ui-session-load-error"
@@ -220,7 +218,6 @@ function AgentFrame(props: {
               draft={draft}
               active
             />
-          </PermissionModeProvider>
         </SurfaceBoundary>
       )}
     </div>

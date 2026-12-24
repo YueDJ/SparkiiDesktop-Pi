@@ -11,12 +11,8 @@ export type PolicyDecision = 'allow' | 'ask' | 'deny';
 export type PlanMode = 'plan' | 'execute';
 /** How the platform obtained permission: automatic, reviewable, or human only. */
 export type ActionApprovalClass = 'auto' | 'shell' | 'human_required';
-/** The only permission modes the platform offers. There is no full-access mode. */
+/** Retained for TaskGrant compatibility with stored data; no longer drives decisions. */
 export type PlatformPermissionMode = 'ask' | 'auto_review';
-export type ReviewerDecision =
-  | { decision: 'allow'; risk: 'low' | 'medium'; reason: string }
-  | { decision: 'ask'; risk: 'high'; reason: string }
-  | { decision: 'deny'; risk: 'critical'; reason: string };
 export type HardDenyReason = 'root' | 'reserved' | 'alias' | 'reparse' | 'catastrophic';
 export type HighRiskReason = 'app-data' | 'system' | 'startup' | 'shell-config' | 'credentials';
 export type ShellSafetyTier = 'allow' | 'ask' | 'high-risk' | 'deny';
@@ -110,18 +106,8 @@ export interface TaskGrant {
 }
 
 export interface PlatformProfilePolicy {
-  defaultPermissionMode: PlatformPermissionMode;
-  allowedPermissionModes: PlatformPermissionMode[];
-  /**
-   * Declared by the Profile in `security/approval.yaml`. `strict` replaces the
-   * Human-approval path for file reads/writes with the fixed workspace rule
-   * (reads always allowed, mutations only inside the workspace).
-   */
-  workspaceBoundary?: 'strict';
   requireApproval?: string[];
-  autoApprove?: string[];
   timeoutMs?: number;
-  highRiskDoubleConfirm?: boolean;
 }
 
 export interface PolicyInput {

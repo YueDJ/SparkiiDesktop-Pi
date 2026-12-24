@@ -2,7 +2,6 @@ import Database from 'better-sqlite3';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, writeFileSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import type { PlatformPermissionMode } from '@sparkii/approval';
 import { PrivacyRedactions } from './privacy-redactions.js';
 
 export type WorkspaceKind = 'auto' | 'user';
@@ -26,7 +25,7 @@ export interface ChatSessionRecord {
   /** User renamed this session; agent title publishes must not overwrite. Not the title string. */
   titleLockedByUser: boolean;
   /** Which permission mode this session runs under. Ask is the default. */
-  permissionMode: PlatformPermissionMode;
+  permissionMode: 'ask' | 'auto_review';
   createdAt: number;
   updatedAt: number;
 }
@@ -192,7 +191,7 @@ export class ChatSessionStore {
     return this.db.prepare(`SELECT ${SELECT_COLS} FROM chat_sessions WHERE id = ?`).get(id) as unknown as Row | undefined;
   }
 
-  create(rec: { id: string; profileId: string; kind?: SessionKind; currentStep?: string | null; workspaceKind: WorkspaceKind; workspacePath: string; model?: string | null; thinkingLevel?: string | null; piSessionFile?: string | null; inputs?: string | null; pinned?: boolean; archived?: boolean; sortOrder?: number | null; titleLockedByUser?: boolean; permissionMode?: PlatformPermissionMode }): ChatSessionRecord {
+  create(rec: { id: string; profileId: string; kind?: SessionKind; currentStep?: string | null; workspaceKind: WorkspaceKind; workspacePath: string; model?: string | null; thinkingLevel?: string | null; piSessionFile?: string | null; inputs?: string | null; pinned?: boolean; archived?: boolean; sortOrder?: number | null; titleLockedByUser?: boolean; permissionMode?: 'ask' | 'auto_review' }): ChatSessionRecord {
     const now = Date.now();
     const row: Row = {
       id: rec.id, profileId: rec.profileId,

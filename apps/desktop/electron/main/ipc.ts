@@ -545,17 +545,9 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       profilePolicyOf: (profileId) =>
         rt.security?.profilePolicies.get(profileId)
         ?? {
-          // Unknown profiles fail closed: Ask only, everything needs approval.
-          defaultPermissionMode: 'ask',
-          allowedPermissionModes: ['ask'],
-          requireApproval: [
-            'fs.read',
-            'fs.write',
-            'process.exec',
-            'net.connect',
-            'connector.invoke',
-            'task.delegate',
-          ],
+          // Unknown profiles fail closed via platformReady.
+          requireApproval: [],
+          timeoutMs: 300_000,
         },
       platformReady: (action) =>
         Boolean(

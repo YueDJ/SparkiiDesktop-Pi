@@ -118,8 +118,6 @@ async function harness(options: HarnessOptions = {}) {
       probe,
     }),
     profilePolicyOf: () => ({
-      defaultPermissionMode: 'ask',
-      allowedPermissionModes: ['ask'],
       requireApproval: [],
       timeoutMs: 300_000,
       ...options.profilePolicy,

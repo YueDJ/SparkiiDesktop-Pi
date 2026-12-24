@@ -146,8 +146,6 @@ describe('P0 .sparkii canonical fence', () => {
       },
       grant,
       profilePolicy: {
-        defaultPermissionMode: 'ask',
-        allowedPermissionModes: ['ask'],
         requireApproval: [],
         timeoutMs: 300_000,
       },

@@ -2,7 +2,6 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode 
 import type { WheelEvent as ReactWheelEvent } from 'react';
 import type { AgentSurfaceProps, CustomSessionEntry, SessionEntry } from './contract.js';
 import type { ChatAttachment, SparkiiApi } from '../types/sparkii-api.js';
-import { PermissionModeSelect, usePermissionMode } from '../trust/PermissionModeSelect.js';
 import {
   MODEL_NOTICE,
   RETRY_NOTICE,
@@ -262,7 +261,6 @@ export function StandardChatSurface(props: StandardChatProps) {
   const [thinkingLevel, setThinkingLevel] = useState<string | null>(null);
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
   const [workspaceKind, setWorkspaceKind] = useState<'auto' | 'user'>('auto');
-  const { state: permissionModeState } = usePermissionMode();
   const [contextUsage, setContextUsage] = useState<{ tokens?: number | null; contextWindow?: number; percent?: number | null } | null>(null);
   const [isCompacting, setIsCompacting] = useState(false);
   const [detailLevel, setDetailLevel] = useState<ChatDetailLevel>(DEFAULT_CHAT_DETAIL_LEVEL);
@@ -611,9 +609,6 @@ export function StandardChatSurface(props: StandardChatProps) {
         workspaceKind,
         model,
         thinkingLevel,
-        // A draft has no session row yet, so the chosen mode travels with the
-        // first prompt instead of being written through IPC.
-        permissionMode: permissionModeState.mode,
       }),
     ).then((res: any) => {
       if (!res?.ok && res?.ok !== undefined) {
@@ -932,12 +927,7 @@ export function StandardChatSurface(props: StandardChatProps) {
         getLocalPath={getLocalPath}
         onChooseWorkspace={chooseWorkspace}
         onOpenWorkspace={openWorkspace}
-        toolbarExtra={(
-          <>
-            {toolbarExtra}
-            <PermissionModeSelect />
-          </>
-        )}
+        toolbarExtra={toolbarExtra}
         hideWorkspace={hideWorkspace}
         modelProps={{
           model,

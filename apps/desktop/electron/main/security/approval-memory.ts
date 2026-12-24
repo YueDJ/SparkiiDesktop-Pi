@@ -30,24 +30,24 @@ function sessionPrefix(sessionId: string): string {
 }
 
 export function createSessionApprovalMemory(): SessionApprovalMemory {
-  const shellGrants = new Set<string>();
+  const shellKeys = new Set<string>();
   const toolGrants = new Set<string>();
   return {
-    allowsShell: (sessionId) => shellGrants.has(shellKey(sessionId)),
-    grantShell: (sessionId) => { shellGrants.add(shellKey(sessionId)); },
+    allowsShell: (sessionId) => shellKeys.has(shellKey(sessionId)),
+    grantShell: (sessionId) => { shellKeys.add(shellKey(sessionId)); },
     allowsTool: (sessionId, toolName, resourceKey) =>
       toolGrants.has(toolKey(sessionId, toolName, resourceKey)),
     grantTool: (sessionId, toolName, resourceKey) => {
       toolGrants.add(toolKey(sessionId, toolName, resourceKey));
     },
     clearSession: (sessionId) => {
-      shellGrants.delete(shellKey(sessionId));
+      shellKeys.delete(shellKey(sessionId));
       const prefix = sessionPrefix(sessionId);
       for (const key of [...toolGrants]) {
         if (key.startsWith(prefix)) toolGrants.delete(key);
       }
     },
-    clear: () => { shellGrants.clear(); toolGrants.clear(); },
+    clear: () => { shellKeys.clear(); toolGrants.clear(); },
   };
 }
 

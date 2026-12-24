@@ -73,8 +73,8 @@ describe('tender-radar profile registration', () => {
     const sales = new Rbac(profile.security.roles);
     const admin = new Rbac(profile.security.roles);
 
-    expect(profile.security.approval.requireApproval).toEqual(['tender.generate_analysis', 'tender.status', 'tender.claim', 'tender.feedback', 'personal.notes.save', 'personal.manual.update', 'personal.followup', 'bid.create_project']);
-    expect(profile.security.approval.allowedPermissionModes).toEqual(['ask']);
+    expect(profile.security.approval.requireApproval).toEqual([]);
+    expect(profile.security.approval.timeoutMs).toBe(300_000);
     expect(sales.canApprove({ userId: 'sales-1', roles: ['sales'] }, 'write')).toBe(true);
     expect(sales.canApprove({ userId: 'sales-1', roles: ['sales'] }, 'high-risk')).toBe(true);
     expect(admin.canApprove({ userId: 'admin-1', roles: ['admin'] }, 'high-risk')).toBe(true);

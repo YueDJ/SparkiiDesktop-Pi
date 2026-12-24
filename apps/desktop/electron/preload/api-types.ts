@@ -711,11 +711,6 @@ export interface SparkiiApi {
     /** 界面上被跳过的空章节（只有标题、没正文）：与「空章」同一类未完成态，导出要拦。 */
     emptyChapters?: string[];
   }): Promise<CompileDocxResult>;
-  getPermissionModeState(agentId: string, sessionId?: string | null): Promise<PermissionModeState>;
-  setChatPermissionMode(
-    sessionId: string,
-    mode: 'ask' | 'auto_review',
-  ): Promise<{ ok: boolean; mode?: 'ask' | 'auto_review'; error?: string }>;
   getLocalSubject(): Promise<{ userId: string; roles: string[] }>;
   chooseDocument(opts?: ChooseDocumentOptions): Promise<{ path?: string }>;
   readDocumentBytes(path: string, sessionId?: string | null): Promise<ReadDocumentBytesResult>;
@@ -941,16 +936,3 @@ export interface TrustedDirView {
   source: 'settings' | 'approval-card';
 }
 
-export interface PermissionModeState {
-  mode: 'ask' | 'auto_review';
-  allowedModes: Array<'ask' | 'auto_review'>;
-  taskActive: boolean;
-  hostShellAvailable: boolean;
-  reviewerAvailable: boolean;
-  limitations: string[];
-  lastReview?: {
-    decision: 'allow' | 'ask' | 'deny';
-    risk: string;
-    reason: string;
-  };
-}

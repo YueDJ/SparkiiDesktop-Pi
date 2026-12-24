@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import type { Keyring } from './keyring.js';
 import { normalizeCustomProvider, type CustomProvider } from './provider-catalog.js';
 import type { LogLevel } from './logger.js';
-import { SHELL_REVIEWER_POLICY_VERSION } from './security/reviewer-policy.js';
 
 export interface ApprovalTrustedDir {
   path: string;
@@ -21,7 +20,6 @@ export interface AppSettings {
   maxAgents?: number;
   queueEnabled?: boolean;
   chatDetailLevel?: 'minimal' | 'standard' | 'debug';
-  approvalTimeoutMs?: number;
   approvalTrustedDirs?: ApprovalTrustedDir[];
   theme?: 'light' | 'dark';
   language?: string;
@@ -83,47 +81,6 @@ export interface AppSettings {
     purgedAt?: string;
     managedSince?: string;
   };
-  /**
-   * Only the operational knobs of the platform reviewer live here. The system
-   * prompt, the policy version and the output schema stay in reviewer-policy.ts.
-   */
-  permissionModes?: {
-    reviewer?: {
-      provider?: string;
-      modelId?: string;
-      timeoutMs?: number;
-      idleMs?: number;
-    };
-  };
-}
-
-export interface ReviewerConfig {
-  provider: string;
-  modelId: string;
-  timeoutMs: number;
-  idleMs: number;
-  policyVersion: string;
-}
-
-export const REVIEWER_DEFAULT_TIMEOUT_MS = 15_000;
-export const REVIEWER_DEFAULT_IDLE_MS = 5 * 60_000;
-
-/**
- * Resolves where the reviewer runs. A non-positive timeout or idle window is a
- * configuration mistake, so it falls back to the platform default instead of
- * producing an unbounded or permanently hot worker.
- */
-export function resolveReviewerConfig(settings: AppSettings): ReviewerConfig {
-  const reviewer = settings.permissionModes?.reviewer;
-  const positive = (value: number | undefined, fallback: number): number =>
-    Number.isFinite(value) && (value as number) > 0 ? Math.floor(value as number) : fallback;
-  return {
-    provider: reviewer?.provider || settings.activeProviderId || 'deepseek',
-    modelId: reviewer?.modelId || settings.defaultModel || 'deepseek-v4-flash',
-    timeoutMs: positive(reviewer?.timeoutMs, REVIEWER_DEFAULT_TIMEOUT_MS),
-    idleMs: positive(reviewer?.idleMs, REVIEWER_DEFAULT_IDLE_MS),
-    policyVersion: SHELL_REVIEWER_POLICY_VERSION,
-  };
 }
 
 export type { CustomProvider } from './provider-catalog.js';
@@ -140,9 +97,14 @@ const apiKeyName = (providerId: string): string => `apiKey.${keyringPart(provide
 const legacyApiKeyName = (providerId: string): string => `apiKey:${providerId}`;
 
 function normalizeSettings(settings: AppSettings): AppSettings {
-  return settings.providers
-    ? { ...settings, providers: settings.providers.map(normalizeCustomProvider) }
-    : settings;
+  const {
+    approvalTimeoutMs: _approvalTimeoutMs,
+    permissionModes: _permissionModes,
+    ...rest
+  } = settings as AppSettings & { approvalTimeoutMs?: unknown; permissionModes?: unknown };
+  return rest.providers
+    ? { ...rest, providers: rest.providers.map(normalizeCustomProvider) }
+    : rest;
 }
 
 /**

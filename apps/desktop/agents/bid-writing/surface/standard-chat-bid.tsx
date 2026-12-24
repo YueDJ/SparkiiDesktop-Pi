@@ -8,7 +8,7 @@
  * COUNTERPART: agents/tender-radar/surface/components/radar-chat-surface.tsx
  * OWNER: bid-writing
  * LAST-SYNCED: 2026-12-02
- * ALLOWED-PARAMS: contextMarkers, detailLevel, disableSendReason, draft, emptySessionView, headerExtra, hideAttachments, hideSessionHeader, onDetailLevelChange, permissionMode, renderApprovalCard, renderAssistantMessage, sanitizeOutgoing, suggestions
+ * ALLOWED-PARAMS: contextMarkers, detailLevel, disableSendReason, draft, emptySessionView, headerExtra, hideAttachments, hideSessionHeader, onDetailLevelChange, renderApprovalCard, renderAssistantMessage, sanitizeOutgoing, suggestions
  * （上面六个键由 test/chat-fork-allowlist.test.ts 校验：ALLOWED-PARAMS 必须与白名单里
  *  passedBy=radar|bid 的那组 prop 一致，所以这条注释不会烂成过期的自由文本。）
  *

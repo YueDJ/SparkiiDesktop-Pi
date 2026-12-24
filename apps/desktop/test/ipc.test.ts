@@ -23,7 +23,6 @@ import { listUserSkills } from '../electron/main/skill-library.js';
 import { resetGrantedDocumentPaths } from '../electron/main/document-bytes.js';
 import { selectModel } from '../electron/main/workflow.js';
 import { TaskLifecycle } from '../electron/main/security/task-lifecycle.js';
-import { ShellGrantStore } from '../electron/main/security/shell-grant-store.js';
 import { createTrustedDirStore } from '../electron/main/security/trusted-dirs.js';
 import { createSessionApprovalMemory } from '../electron/main/security/approval-memory.js';
 import { ExtractionScheduler } from '../electron/main/memory/index.js';
@@ -1977,12 +1976,11 @@ describe('ipc provider handlers', () => {
       dataDir, piAgentDir, client,
       chatSession: { profileId: 'general', model: null },
       security: {
-        profilePolicies: new Map([['general', { defaultPermissionMode: 'ask', allowedPermissionModes: ['ask'] }]]),
+        profilePolicies: new Map([['general', { requireApproval: [], timeoutMs: 300_000 }]]),
         taskLifecycle, taskGrants: registry, pathProbe, protectedRoots: [], scratchParent: join(dataDir, 'scratch'),
         hostShell: { terminate: vi.fn(async () => {}) },
-        reviewer: { cancel: vi.fn(async () => {}) },
+        approvalMemory: createSessionApprovalMemory(),
         capabilityGateway: { revokeTask: vi.fn() },
-        shellGrants: { allows: () => false, grant: vi.fn(), revoke: vi.fn(), clear: vi.fn() },
         hostShellReport: { backend: 'host-git-bash', status: 'available', executionBoundary: 'host', version: 'test', limitations: [] },
       },
     });
@@ -2211,7 +2209,7 @@ describe('ipc provider handlers', () => {
         dataDir, piAgentDir, client, gate, memory, chatSessions, externalServices,
         agents: new Map([['bid-writing', { id: 'bid-writing' }], ['tender-radar', { id: 'tender-radar' }]]),
         security: {
-          profilePolicies: new Map(), taskGrants: { onRevoke: () => () => {} },
+          profilePolicies: new Map(), approvalMemory: createSessionApprovalMemory(), taskGrants: { onRevoke: () => () => {} },
           hostShellReport: { version: 'v1', status: 'available', backend: 'host', executionBoundary: 'host', limitations: [] },
           taskLifecycle: { active: vi.fn(() => undefined), end: vi.fn(async () => {}) },
           pathProbe, protectedRoots: [],
@@ -2529,7 +2527,7 @@ describe('ipc provider handlers', () => {
         client: { send: async () => ({ success: true }) },
         agents: new Map([['bid-writing', { id: 'bid-writing' }]]),
         security: {
-          profilePolicies: new Map(), taskGrants: { onRevoke: () => () => {} },
+          profilePolicies: new Map(), approvalMemory: createSessionApprovalMemory(), taskGrants: { onRevoke: () => () => {} },
           hostShellReport: { version: 'v1', status: 'available', backend: 'host', executionBoundary: 'host', limitations: [] },
           taskLifecycle: { active: vi.fn(() => undefined), end: vi.fn(async () => {}) },
           pathProbe, protectedRoots: [],
@@ -2651,8 +2649,8 @@ describe('ipc provider handlers', () => {
     };
     const security: Record<string, unknown> = {
       profilePolicies: new Map([['general', {
-        defaultPermissionMode: 'ask',
-        allowedPermissionModes: ['ask'],
+        requireApproval: [],
+        timeoutMs: 300_000,
       }]]),
       taskLifecycle: {
         start: vi.fn(async (_factory: () => Promise<any>, _beforeCommit?: () => void, onStarted?: (created: any) => void) => {
@@ -2668,16 +2666,13 @@ describe('ipc provider handlers', () => {
         registerCancellation: vi.fn(() => () => {}),
       },
       capabilityGateway: { revokeTask: vi.fn() },
-      shellGrants: { allows: () => false, revoke: vi.fn() },
+      approvalMemory: createSessionApprovalMemory(),
       taskGrants: { onRevoke: vi.fn(() => () => {}) },
-      reviewerModel: 'deepseek-v4-flash',
-      reviewerPolicyVersion: 'shell-review-v1',
       hostShellReport: {
         backend: 'host-git-bash', status: 'available', executionBoundary: 'host',
         version: 'host-job-v1', limitations: [],
       },
       hostShell: { terminate: vi.fn(async () => {}) },
-      reviewer: { cancel: vi.fn(async () => {}) },
     };
     const sessions = new Map<string, any>([['s1', {
       id: 's1', profileId: 'general', kind: 'chat', workspaceKind: 'auto',
@@ -2875,7 +2870,7 @@ describe('ipc provider handlers', () => {
       dataDir, piAgentDir,
       client: { send: async () => ({ success: true }) },
       security: {
-        profilePolicies: new Map(), taskGrants: { onRevoke: () => () => {} },
+        profilePolicies: new Map(), approvalMemory: createSessionApprovalMemory(), taskGrants: { onRevoke: () => () => {} },
         hostShellReport: { version: 'v1', status: 'available', backend: 'host', executionBoundary: 'host', limitations: [] },
         taskLifecycle: { active: vi.fn(() => undefined), end: vi.fn(async () => {}) },
         pathProbe, protectedRoots: [],
@@ -2927,7 +2922,7 @@ describe('ipc provider handlers', () => {
       dataDir: opts.dataDir, piAgentDir: opts.piAgentDir,
       client: { send: async () => ({ success: true }) },
       security: {
-        profilePolicies: new Map(), taskGrants: { onRevoke: () => () => {} },
+        profilePolicies: new Map(), approvalMemory: createSessionApprovalMemory(), taskGrants: { onRevoke: () => () => {} },
         hostShellReport: { version: 'v1', status: 'available', backend: 'host', executionBoundary: 'host', limitations: [] },
         taskLifecycle: { active: vi.fn(() => undefined), end: vi.fn(async () => {}) },
         pathProbe, protectedRoots: [],
@@ -3183,7 +3178,7 @@ describe('ipc provider handlers', () => {
       client: { send: async () => ({ success: true }) },
       chatSessions: store,
       security: {
-        profilePolicies: new Map(), taskGrants: { onRevoke: () => () => {} },
+        profilePolicies: new Map(), approvalMemory: createSessionApprovalMemory(), taskGrants: { onRevoke: () => () => {} },
         hostShellReport: { version: 'v1', status: 'available', backend: 'host', executionBoundary: 'host', limitations: [] },
         taskLifecycle: { active: vi.fn(() => undefined), end: vi.fn(async () => {}) },
         pathProbe,
@@ -6572,8 +6567,7 @@ describe('ipc user skill library', () => {
       hostShellReport: { backend: 'host-git-bash', status: 'available', executionBoundary: 'host', version: 'test', limitations: [] },
       taskGrants: { onRevoke: vi.fn(() => () => {}) },
       capabilityGateway: { revokeTask: vi.fn() },
-      shellGrants: { allows: () => false, grant: vi.fn(), revoke: vi.fn(), clear: vi.fn() },
-      reviewer: { cancel: vi.fn(async () => {}) },
+      approvalMemory: createSessionApprovalMemory(),
       hostShell: { terminate: vi.fn(async () => {}) },
     };
     const memory = {
@@ -6708,8 +6702,7 @@ describe('ipc user skill library', () => {
       hostShellReport: { backend: 'host-git-bash', status: 'available', executionBoundary: 'host', version: 'test', limitations: [] },
       taskGrants: { onRevoke: vi.fn(() => () => {}) },
       capabilityGateway: { revokeTask: vi.fn() },
-      shellGrants: { allows: () => false, grant: vi.fn(), revoke: vi.fn(), clear: vi.fn() },
-      reviewer: { cancel: vi.fn(async () => {}) },
+      approvalMemory: createSessionApprovalMemory(),
       hostShell: { terminate: vi.fn(async () => {}) },
     };
     const memory = {
@@ -6953,15 +6946,11 @@ describe('retired task capability IPC', () => {
   });
 });
 
-describe('permission mode IPC', () => {
-  function securityStub(options: { withReviewer?: boolean } = {}) {
+describe('host shell IPC', () => {
+  function securityStub() {
     const auditEvents: Array<Record<string, unknown>> = [];
-    const review = vi.fn(async () => ({ decision: 'allow', risk: 'low', reason: 'ok' }));
     const security: Record<string, unknown> = {
-      profilePolicies: new Map([['general', {
-        defaultPermissionMode: 'ask',
-        allowedPermissionModes: ['ask', 'auto_review'],
-      }]]),
+      profilePolicies: new Map([['general', { requireApproval: [], timeoutMs: 300_000 }]]),
       hostShellReport: {
         backend: 'host-git-bash',
         status: 'available',
@@ -6969,171 +6958,14 @@ describe('permission mode IPC', () => {
         version: 'host-job-v1',
         limitations: ['宿主执行，不是操作系统沙箱', '网络能力由宿主进程决定'],
       },
-      reviewerModel: 'deepseek-v4-flash',
-      reviewerPolicyVersion: 'shell-review-v1',
-      shellGrants: { allows: () => false, grant: vi.fn(), revoke: vi.fn(), clear: vi.fn() },
       taskLifecycle: { active: vi.fn(() => undefined), end: vi.fn(async () => {}) },
       taskGrants: { onRevoke: () => () => {} },
+      approvalMemory: createSessionApprovalMemory(),
     };
-    if (options.withReviewer !== false) {
-      security.reviewer = { review, cancel: vi.fn(async () => {}), dispose: vi.fn(async () => {}) };
-    }
-    return { auditEvents, review, security };
+    return { auditEvents, security };
   }
 
-  async function permissionRuntime(
-    stub: ReturnType<typeof securityStub>,
-    permissionMode = 'ask',
-  ) {
-    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-permission-'));
-    dirs.push(dataDir);
-    const sessions = new Map<string, Record<string, unknown>>([
-      ['s1', {
-        id: 's1',
-        profileId: 'general',
-        workspaceKind: 'auto',
-        workspacePath: 'C:/ws',
-        permissionMode,
-      }],
-    ]);
-    const rt = await makeRuntime({
-      dataDir,
-      piAgentDir: join(dataDir, 'pi-agent'),
-      client: { send: async () => ({ success: true }) },
-      security: stub.security,
-      audit: {
-        append: async (event: unknown) => {
-          stub.auditEvents.push(event as Record<string, unknown>);
-          return event;
-        },
-      },
-    });
-    (rt as any).chatSessions.get = (id: string) => sessions.get(id) ?? null;
-    (rt as any).chatSessions.update = (id: string, patch: Record<string, unknown>) => {
-      const current = sessions.get(id);
-      if (!current) return undefined;
-      const next = { ...current, ...patch };
-      sessions.set(id, next);
-      return next;
-    };
-    return rt;
-  }
-
-  it('reads the session permission mode and host semantics without leaking credentials', async () => {
-    const stub = securityStub();
-    await permissionRuntime(stub);
-    const handlers = await registeredHandlers();
-    const state = await handlers.get('sparkii:getPermissionModeState')!(null, 'general', 's1') as any;
-    expect(state).toMatchObject({
-      mode: 'ask',
-      allowedModes: ['ask', 'auto_review'],
-      taskActive: false,
-      hostShellAvailable: true,
-      reviewerAvailable: true,
-    });
-    expect(state.limitations.join(' ')).toContain('宿主');
-    expect(state).not.toHaveProperty('pid');
-    expect(state).not.toHaveProperty('apiKey');
-    expect(JSON.stringify(state)).not.toMatch(/api-?key|authorization|token|secret|sk-/i);
-  });
-
-  it('writes the mode, ends the running task and audits the change', async () => {
-    const stub = securityStub();
-    const rt = await permissionRuntime(stub);
-    const handlers = await registeredHandlers();
-    expect(await handlers.get('sparkii:setChatPermissionMode')!(null, 's1', 'auto_review'))
-      .toEqual({ ok: true, mode: 'auto_review' });
-    expect(rt.chatSessions.get('s1')?.permissionMode).toBe('auto_review');
-    expect(stub.security.taskLifecycle.end).toHaveBeenCalledWith('s1', 'permission-mode-changed', undefined);
-    expect(stub.auditEvents).toContainEqual(expect.objectContaining({
-      action: 'permission-mode.changed',
-      sessionId: 's1',
-    }));
-    const state = await handlers.get('sparkii:getPermissionModeState')!(null, 'general', 's1') as any;
-    expect(state.mode).toBe('auto_review');
-  });
-
-  it('revokes the shell task grant when the mode changes', async () => {
-    const stub = securityStub();
-    stub.security.taskLifecycle.active = vi.fn(() => ({
-      taskId: 'task-9',
-      sessionId: 's1',
-      permissionMode: 'auto_review',
-    }));
-    await permissionRuntime(stub, 'auto_review');
-    const handlers = await registeredHandlers();
-    await handlers.get('sparkii:setChatPermissionMode')!(null, 's1', 'ask');
-    expect(stub.security.shellGrants.revoke).toHaveBeenCalledWith('task-9');
-  });
-
-  it('R8 review runtime B8 persists the mode and revokes the original grant before cancellation awaits', async () => {
-    const stub = securityStub();
-    const oldAdmission = { sessionId: 's1', generation: 1 };
-    const replacementAdmission = { sessionId: 's1', generation: 2 };
-    let admission: unknown = oldAdmission;
-    let active: any = { taskId: 'old-task', sessionId: 's1', permissionMode: 'ask' };
-    let release!: () => void;
-    let entered!: () => void;
-    const blocked = new Promise<void>((resolve) => { release = resolve; });
-    const started = new Promise<void>((resolve) => { entered = resolve; });
-    const lifecycle = stub.security.taskLifecycle as any;
-    lifecycle.active = vi.fn(() => active);
-    lifecycle.currentAdmission = vi.fn(() => admission);
-    lifecycle.end = vi.fn(async (_sessionId: string, _reason: string, captured?: unknown) => {
-      entered();
-      await blocked;
-      if (captured === oldAdmission && admission === oldAdmission) active = undefined;
-    });
-    const rt = await permissionRuntime(stub);
-    const handlers = await registeredHandlers();
-    const changing = handlers.get('sparkii:setChatPermissionMode')!(null, 's1', 'auto_review');
-    try {
-      await started;
-      expect((stub.security as any).taskLifecycle.end).toHaveBeenCalledWith('s1', 'permission-mode-changed', oldAdmission);
-      expect(stub.security.shellGrants.revoke).toHaveBeenCalledWith('old-task');
-      expect(rt.chatSessions.get('s1')?.permissionMode).toBe('auto_review');
-      admission = replacementAdmission;
-      active = { taskId: 'replacement-task', sessionId: 's1', permissionMode: 'auto_review' };
-    } finally {
-      release();
-    }
-    await changing;
-    expect(lifecycle.active()).toMatchObject({ taskId: 'replacement-task' });
-    expect(stub.security.shellGrants.revoke).not.toHaveBeenCalledWith('replacement-task');
-  });
-
-  it('refuses a permission mode the profile does not allow', async () => {
-    const stub = securityStub();
-    stub.security.profilePolicies = new Map([['general', {
-      defaultPermissionMode: 'ask',
-      allowedPermissionModes: ['ask'],
-    }]]);
-    await permissionRuntime(stub);
-    const handlers = await registeredHandlers();
-    const out = await handlers.get('sparkii:setChatPermissionMode')!(null, 's1', 'auto_review') as any;
-    expect(out.ok).toBe(false);
-    expect(String(out.error)).toMatch(/not allowed/);
-  });
-
-  it('reports the reviewer as unavailable when Main has no worker', async () => {
-    const stub = securityStub({ withReviewer: false });
-    await permissionRuntime(stub);
-    const handlers = await registeredHandlers();
-    const state = await handlers.get('sparkii:getPermissionModeState')!(null, 'general', 's1') as any;
-    expect(state.reviewerAvailable).toBe(false);
-    expect(state.mode).toBe('ask');
-  });
-
-  it('does not expose the Reviewer worker in the user runtime pool', async () => {
-    const stub = securityStub();
-    await permissionRuntime(stub);
-    const handlers = await registeredHandlers();
-    const pool = await handlers.get('sparkii:getRuntimePool')!(null);
-    expect(JSON.stringify(pool)).not.toContain('reviewer');
-    expect(JSON.stringify(pool)).not.toContain('shell-review');
-  });
-
-  it('runs an approved shell command through the host adapter and reports host semantics', async () => {
+  it('runs a safe read-only shell command through the host adapter and reports host semantics', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'ipc-host-shell-'));
     dirs.push(dataDir);
     const piAgentDir = join(dataDir, 'pi-agent');
@@ -7182,7 +7014,6 @@ describe('permission mode IPC', () => {
       };
     });
     let liveGrant: { taskId: string; sessionId: string; workspaceIdentity: string } | undefined;
-    const review = vi.fn(async () => ({ decision: 'allow', risk: 'low', reason: '普通测试命令' }));
     const auditEvents: Array<Record<string, unknown>> = [];
     const stub = securityStub();
     Object.assign(stub.security, {
@@ -7218,7 +7049,6 @@ describe('permission mode IPC', () => {
         registerCancellation: vi.fn(() => () => {}),
       },
       hostShell: { run, probe: async () => stub.security.hostShellReport, terminate: vi.fn(async () => {}) },
-      reviewer: { review, cancel: vi.fn(async () => {}), dispose: vi.fn(async () => {}) },
     });
 
     const listeners = new Set<(event: any) => void>();
@@ -7255,9 +7085,6 @@ describe('permission mode IPC', () => {
             approval: {
               requireApproval: [],
               timeoutMs: 60_000,
-              highRiskDoubleConfirm: true,
-              defaultPermissionMode: 'ask',
-              allowedPermissionModes: ['ask', 'auto_review'],
             },
           },
           agent: { tools: ['bash'], prompts: { system: 'sys' } },
@@ -7266,7 +7093,7 @@ describe('permission mode IPC', () => {
       } as any,
     });
     (rt as any).chatSessions.create = (rec: Record<string, unknown>) => {
-      sessions.set(String(rec.id), { ...rec, permissionMode: 'auto_review' });
+      sessions.set(String(rec.id), { ...rec, permissionMode: 'ask' });
     };
     (rt as any).chatSessions.get = (id: string) => sessions.get(id) ?? null;
 
@@ -7278,11 +7105,11 @@ describe('permission mode IPC', () => {
     });
     expect(opened).toMatchObject({ ok: true, sessionId: 's-host' });
 
-    // The Task started for this session must carry the stored permission mode.
+    // P0 grants always carry the compatibility permissionMode 'ask'.
     expect(liveGrant).toMatchObject({
       sessionId: 's-host',
       profileId: 'general',
-      permissionMode: 'auto_review',
+      permissionMode: 'ask',
       planMode: 'execute',
       actorId: 'tester',
       unattended: false,
@@ -7290,12 +7117,12 @@ describe('permission mode IPC', () => {
 
     const onAction = (rt as any).__onAction as (request: unknown) => Promise<any>;
     expect(typeof onAction).toBe('function');
-    const result = await onAction({ requestId: 'r1', toolName: 'bash', args: { command: 'pnpm test' } });
+    const result = await onAction({ requestId: 'r1', toolName: 'bash', args: { command: 'node --version' } });
 
     expect(result).toMatchObject({
       requestId: 'r1',
       status: 'executed',
-      decision: { decision: 'allow', ruleId: 'reviewer.allow' },
+      decision: { decision: 'allow', ruleId: 'shell.safe-command' },
     });
     expect(result.result).toMatchObject({
       exitCode: 0,
@@ -7303,13 +7130,11 @@ describe('permission mode IPC', () => {
       executionBoundary: 'host',
       backend: 'host-git-bash',
     });
-    expect(review).toHaveBeenCalledTimes(1);
     expect(run).toHaveBeenCalledWith(expect.objectContaining({
       workspaceRoot: 'C:/ws',
-      command: 'pnpm test',
+      command: 'node --version',
     }));
     expect(executionOrder).toEqual(['ensure-workspace', 'shell-run']);
-    expect(auditEvents).toContainEqual(expect.objectContaining({ action: 'reviewer.decision' }));
     expect(auditEvents).toContainEqual(expect.objectContaining({ action: 'action.executed' }));
     expect(JSON.stringify(result)).not.toMatch(/沙箱|sandbox/);
   });
@@ -7344,7 +7169,7 @@ describe('P10 relocateWorkspace IPC', () => {
     ]);
     const windowSent: any[] = [];
     const security = {
-      profilePolicies: new Map(), taskGrants: { onRevoke: () => () => {} },
+      profilePolicies: new Map(), approvalMemory: createSessionApprovalMemory(), taskGrants: { onRevoke: () => () => {} },
       hostShellReport: { version: 'v1', status: 'available', backend: 'host', executionBoundary: 'host', limitations: [] },
       taskLifecycle: { active: vi.fn(() => undefined), end: vi.fn(async () => {}) },
       pathProbe, protectedRoots: [],
@@ -7396,7 +7221,6 @@ describe('R8 runtime binding regressions', () => {
     security?: unknown;
     gate?: unknown;
     executor?: unknown;
-    shellGrants?: ShellGrantStore;
     profile?: unknown;
     getWindow?: () => { webContents: { send: (...args: unknown[]) => void } } | null;
   } = {}) {
@@ -7775,7 +7599,7 @@ describe('R8 runtime binding regressions', () => {
       dataDir, piAgentDir: join(dataDir, 'pi-agent'), client,
       chatSession: { profileId: 'general', model: null },
       security: {
-        profilePolicies: new Map(), taskGrants: { onRevoke: () => () => {} },
+        profilePolicies: new Map(), approvalMemory: createSessionApprovalMemory(), taskGrants: { onRevoke: () => () => {} },
         hostShellReport: { version: 'v1', status: 'available', backend: 'host', executionBoundary: 'host', limitations: [] },
         taskLifecycle: { active: vi.fn(() => undefined), end: vi.fn(async () => {}) },
         pathProbe, protectedRoots: [],
@@ -7810,7 +7634,7 @@ describe('R8 runtime binding regressions', () => {
     expect(replacement.replacementLease).not.toBe(replacement.previousLease);
   });
 
-  async function exportRuntime(clientOverride?: any, shellGrants?: ShellGrantStore) {
+  async function exportRuntime(clientOverride?: any) {
     const registry = new TaskGrantRegistry();
     const taskLifecycle = new TaskLifecycle(registry);
     const gate = new ApprovalGate({
@@ -7850,9 +7674,8 @@ describe('R8 runtime binding regressions', () => {
       client,
       gate,
       executor,
-      shellGrants,
       security: {
-        profilePolicies: new Map([['general', { defaultPermissionMode: 'ask', allowedPermissionModes: ['ask'] }]]),
+        profilePolicies: new Map([['general', { requireApproval: [], timeoutMs: 300_000 }]]),
         taskLifecycle, taskGrants: registry, pathProbe, protectedRoots: [], scratchParent,
         actionNormalizer: createActionNormalizer({ descriptors: DEFAULT_TOOL_DESCRIPTORS, protectedRoots: [], probe: pathProbe }),
         workspaceExecutor: {
@@ -7865,16 +7688,15 @@ describe('R8 runtime binding regressions', () => {
         },
         platformReadyFor: () => true,
         hostShell: { terminate: vi.fn(async () => {}) },
-        reviewer: { cancel: vi.fn(async () => {}) },
+        approvalMemory: createSessionApprovalMemory(),
         capabilityGateway: { issue: vi.fn(() => ({ id: 'lease', fingerprint: 'fingerprint' })), execute: vi.fn(async (_action, _lease, _grant, handler) => handler()), revokeTask: vi.fn() },
-        shellGrants: shellGrants ?? { allows: () => false, grant: vi.fn(), revoke: vi.fn(), clear: vi.fn() },
         hostShellReport: { backend: 'host-git-bash', status: 'available', executionBoundary: 'host', version: 'test', limitations: [] },
       },
       profile: {
         dir: join(tmpdir(), 'ipc-export-profile'),
         profile: {
           manifest: { name: 'general' },
-          security: { approval: { requireApproval: ['report.export'], timeoutMs: 60_000, highRiskDoubleConfirm: true } },
+          security: { approval: { requireApproval: ['report.export'], timeoutMs: 60_000 } },
           agent: { tools: [], prompts: { system: 'test' } },
         },
         router: { resolve: () => undefined },
@@ -7888,17 +7710,14 @@ describe('R8 runtime binding regressions', () => {
     });
     const currentSession = h.rt.chatSessions.get('s1');
     (h.rt as any).chatSessions.get = () => ({ ...currentSession, workspacePath });
-    return { ...h, registry, taskLifecycle, gate, pathProbe, approvalEvents, sent, client, executor, shellGrants };
+    return { ...h, registry, taskLifecycle, gate, pathProbe, approvalEvents, sent, client, executor };
   }
 
   it('R8 B1 serializes workflow A behind prompt B and denies late A envelopes after follow-up C', async () => {
-    const shellGrants = new ShellGrantStore();
-    const grantSpy = vi.spyOn(shellGrants, 'grant');
-    const allowsSpy = vi.spyOn(shellGrants, 'allows');
     const client = new FakeHandle(async (command: any) => command.type === 'get_state'
       ? { success: true, data: { sessionId: 's-abc-origin', sessionFile: null, isStreaming: false } }
       : { success: true });
-    const h = await exportRuntime(client, shellGrants);
+    const h = await exportRuntime(client);
     const profile = {
       dir: join(tmpdir(), 'ipc-origin-profile'),
       profile: {
@@ -7951,10 +7770,7 @@ describe('R8 runtime binding regressions', () => {
     expect(taskBC).toBeTruthy();
     expect(taskBC).not.toBe(originalTaskId);
 
-    // C is a follow-up on B, never a replacement Task. Give B/C a real shell
-    // grant so an attribution bug would be observable as execution, not just
-    // as a different denial message.
-    shellGrants.grant(taskBC!, Date.now() + 60_000);
+    // C is a follow-up on B, never a replacement Task.
     const bindingBeforeC = h.rt.pool.getBinding(sessionId);
     await expect(prompt(null, sessionId, 'PROMPT_C', { behavior: 'followUp' }))
       .resolves.toMatchObject({ ok: true, behavior: 'followUp' });
@@ -7969,8 +7785,6 @@ describe('R8 runtime binding regressions', () => {
 
     const submitSpy = vi.spyOn(h.gate, 'submit');
     const approvalCount = h.approvalEvents.length;
-    const grantCount = grantSpy.mock.calls.length;
-    const allowsCount = allowsSpy.mock.calls.length;
     const lateAction = await (h.rt as any).__onAction({
       requestId: 'late-a-action', toolName: 'bash', args: { command: 'echo MUST_NOT_EXECUTE' },
     }, promptA.originToken);
@@ -7991,9 +7805,6 @@ describe('R8 runtime binding regressions', () => {
     expect(executeDocumentReadMock).not.toHaveBeenCalled();
     expect(submitSpy).not.toHaveBeenCalled();
     expect(h.approvalEvents).toHaveLength(approvalCount);
-    expect(grantSpy).toHaveBeenCalledTimes(grantCount);
-    expect(allowsSpy).toHaveBeenCalledTimes(allowsCount);
-    expect(shellGrants.allows(taskBC!)).toBe(true);
     expect(h.taskLifecycle.active(sessionId)?.taskId).toBe(taskBC);
     expect(h.registry.get(sessionId)?.taskId).toBe(taskBC);
     expect(h.rt.pool.getBinding(sessionId)).toEqual(bindingBeforeC);
@@ -8045,12 +7856,11 @@ describe('R8 runtime binding regressions', () => {
     const rt = await makeRuntime({
       dataDir, piAgentDir: join(dataDir, 'pi-agent'), client, profile, gate,
       security: {
-        profilePolicies: new Map([['general', { defaultPermissionMode: 'ask', allowedPermissionModes: ['ask'] }]]),
+        profilePolicies: new Map([['general', { requireApproval: [], timeoutMs: 300_000 }]]),
         taskLifecycle, taskGrants: registry, pathProbe, protectedRoots: [], scratchParent: dataDir,
         hostShell: { terminate: vi.fn(async () => {}) },
-        reviewer: { cancel: vi.fn(async () => {}) },
+        approvalMemory: createSessionApprovalMemory(),
         capabilityGateway: { issue: vi.fn(() => ({ id: 'lease', fingerprint: 'fingerprint' })), execute: vi.fn(async (_action, _lease, _grant, handler) => handler()), revokeTask: vi.fn() },
-        shellGrants: { allows: () => false, grant: vi.fn(), revoke: vi.fn(), clear: vi.fn() },
         hostShellReport: { backend: 'host-git-bash', status: 'available', executionBoundary: 'host', version: 'test', limitations: [] },
       },
       getWindow: () => ({ on: () => {}, isDestroyed: () => false, webContents: { send: vi.fn() } }) as any,
@@ -8133,12 +7943,11 @@ describe('R8 runtime binding regressions', () => {
     const rt = await makeRuntime({
       dataDir, piAgentDir: join(dataDir, 'pi-agent'), client, profile, gate,
       security: {
-        profilePolicies: new Map([['general', { defaultPermissionMode: 'ask', allowedPermissionModes: ['ask'] }]]),
+        profilePolicies: new Map([['general', { requireApproval: [], timeoutMs: 300_000 }]]),
         taskLifecycle, taskGrants: registry, pathProbe, protectedRoots: [], scratchParent: dataDir,
         hostShell: { terminate: vi.fn(async () => {}) },
-        reviewer: { cancel: vi.fn(async () => {}) },
+        approvalMemory: createSessionApprovalMemory(),
         capabilityGateway: { issue: vi.fn(() => ({ id: 'lease', fingerprint: 'fingerprint' })), execute: vi.fn(async (_action, _lease, _grant, handler) => handler()), revokeTask: vi.fn() },
-        shellGrants: { allows: () => false, grant: vi.fn(), revoke: vi.fn(), clear: vi.fn() },
         hostShellReport: { backend: 'host-git-bash', status: 'available', executionBoundary: 'host', version: 'test', limitations: [] },
       },
       getWindow: () => ({ on: () => {}, isDestroyed: () => false, webContents: { send: (channel: string, payload: any) => {
@@ -8873,9 +8682,8 @@ describe('approval execution canonical race regressions', () => {
     const taskLifecycle = new TaskLifecycle(taskRegistry);
     const security = {
       profilePolicies: new Map([['general', {
-        defaultPermissionMode: 'ask',
-        allowedPermissionModes: ['ask'],
         requireApproval: ['fs.write', 'process.exec', 'connector.invoke'],
+        timeoutMs: 300_000,
       }]]),
       hostShellReport: {
         backend: 'host-git-bash',
@@ -8884,8 +8692,7 @@ describe('approval execution canonical race regressions', () => {
         version: 'host-job-v1',
         limitations: [],
       },
-      reviewerModel: 'test-reviewer',
-      reviewerPolicyVersion: 'shell-review-v1',
+      approvalMemory: createSessionApprovalMemory(),
       taskLifecycle,
       taskGrants: taskRegistry,
       scratchParent: 'C:/scratch',
@@ -8913,7 +8720,6 @@ describe('approval execution canonical race regressions', () => {
       },
       capabilityGateway: gateway,
       platformReadyFor: () => true,
-      reviewer: { review: vi.fn(), cancel: vi.fn(async () => {}), dispose: vi.fn(async () => {}) },
     };
     const approvalEvents: Proposal[] = [];
     const rt = await makeRuntime({
@@ -8937,9 +8743,7 @@ describe('approval execution canonical race regressions', () => {
             approval: {
               requireApproval: ['report.export'],
               timeoutMs: 60_000,
-              highRiskDoubleConfirm: true,
-              defaultPermissionMode: 'ask',
-              allowedPermissionModes: ['ask'],
+
             },
           },
           agent: { tools: [], prompts: { system: 'test' } },

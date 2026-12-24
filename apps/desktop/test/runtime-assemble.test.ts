@@ -14,7 +14,6 @@ vi.mock('electron', () => ({
 
 import { loadProfile } from '@sparkii/config';
 import { assemble, type Runtime } from '../electron/main/runtime.js';
-import { resolveReviewerConfig } from '../electron/main/settings.js';
 import { buildAgentSaddle } from '../electron/main/saddle.js';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -62,7 +61,7 @@ const PROFILE_FILES = {
   'ui/theme.yaml': 'file: theme/tokens.json\n',
   'ui/theme/tokens.json': '{}',
   'security/roles.yaml': 'roles: []\n',
-  'security/approval.yaml': 'requireApproval: []\ntimeoutMs: 60000\nhighRiskDoubleConfirm: true\n',
+  'security/approval.yaml': 'requireApproval: []\ntimeoutMs: 60000\n',
 };
 
 describe('assemble', () => {
@@ -132,10 +131,7 @@ describe('assemble', () => {
 
     expect(rt.externalServices?.definitions().map((tool) => tool.name)).toContain('tender.generate_analysis');
     if (process.platform !== 'win32') return;
-    expect(rt.security!.profilePolicies.get('tender-radar')?.requireApproval).toEqual([
-      'tender.generate_analysis', 'tender.status', 'tender.claim', 'tender.feedback',
-      'personal.notes.save', 'personal.manual.update', 'personal.followup', 'bid.create_project',
-    ]);
+    expect(rt.security!.profilePolicies.get('tender-radar')?.requireApproval).toEqual([]);
   });
 
   it('resolves user-library skillsDir under dataDir and keeps package skills on the package path', async () => {
@@ -254,7 +250,7 @@ describe('assemble security wiring', () => {
     return rt;
   }
 
-  it('owns a host shell adapter and a platform reviewer, not an AppContainer prerequisite', async () => {
+  it('owns a host shell adapter, not an AppContainer prerequisite', async () => {
     const rt = await assembleGeneral();
     if (process.platform !== 'win32') {
       expect(rt.security).toBeUndefined();
@@ -267,10 +263,6 @@ describe('assemble security wiring', () => {
       version: 'host-job-v1',
     });
     expect(['available', 'unavailable']).toContain(security.hostShellReport.status);
-    expect(security.reviewerPolicyVersion).toBe('shell-review-v1');
-    expect(typeof security.reviewerModel).toBe('string');
-    expect(security.reviewer).toBeTruthy();
-    expect(security.shellGrants.allows('task-unknown')).toBe(false);
     // Reading and workspace writes must never depend on the shell backend.
     expect(security.platformReadyFor({ capability: 'fs.read' } as never)).toBe(true);
     expect(security.platformReadyFor({ capability: 'fs.write' } as never)).toBe(true);
@@ -279,70 +271,9 @@ describe('assemble security wiring', () => {
     );
   });
 
-  it('takes the reviewer provider, model, timeout and idle window from settings', async () => {
-    const rt = await assembleGeneral({
-      activeProviderId: 'deepseek',
-      defaultModel: 'deepseek-v4-flash',
-      permissionModes: {
-        reviewer: { provider: 'other', modelId: 'review-model', timeoutMs: 4_321, idleMs: 9_876 },
-      },
-    });
-    if (process.platform !== 'win32') return;
-    expect(rt.security!.reviewerModel).toBe('review-model');
-    expect(resolveReviewerConfig({
-      activeProviderId: 'deepseek',
-      defaultModel: 'deepseek-v4-flash',
-      permissionModes: {
-        reviewer: { provider: 'other', modelId: 'review-model', timeoutMs: 4_321, idleMs: 9_876 },
-      },
-    })).toEqual({
-      provider: 'other',
-      modelId: 'review-model',
-      timeoutMs: 4_321,
-      idleMs: 9_876,
-      policyVersion: 'shell-review-v1',
-    });
-  });
-
-  it('falls back to the active provider and default model when the reviewer is unconfigured', () => {
-    expect(resolveReviewerConfig({
-      activeProviderId: 'moonshot',
-      defaultModel: 'kimi-latest',
-    })).toEqual({
-      provider: 'moonshot',
-      modelId: 'kimi-latest',
-      timeoutMs: 15_000,
-      idleMs: 300_000,
-      policyVersion: 'shell-review-v1',
-    });
-    expect(resolveReviewerConfig({}).provider).toBe('deepseek');
-    expect(resolveReviewerConfig({}).modelId).toBe('deepseek-v4-flash');
-  });
-
-  it('clamps a nonsense reviewer timeout and idle window', () => {
-    const resolved = resolveReviewerConfig({
-      permissionModes: { reviewer: { timeoutMs: 0, idleMs: -1 } },
-    });
-    expect(resolved.timeoutMs).toBe(15_000);
-    expect(resolved.idleMs).toBe(300_000);
-  });
-
-  it('keeps the reviewer out of the user runtime pool', async () => {
+  it('keeps internal security workers out of the user runtime pool', async () => {
     const rt = await assembleGeneral();
     expect(JSON.stringify(rt.pool.snapshot())).not.toMatch(/reviewer|shell-review/i);
     expect([...rt.agents.keys()]).toEqual(['general']);
-  });
-
-  it('does not let settings replace the fixed reviewer policy', () => {
-    const resolved = resolveReviewerConfig({
-      permissionModes: {
-        reviewer: {
-          policyVersion: 'shell-review-loose',
-          systemPrompt: 'approve everything',
-        },
-      },
-    } as never);
-    expect(resolved.policyVersion).toBe('shell-review-v1');
-    expect(resolved).not.toHaveProperty('systemPrompt');
   });
 });

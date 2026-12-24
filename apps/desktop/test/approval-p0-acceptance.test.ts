@@ -87,8 +87,6 @@ async function world(
   const router = createRuntimeActionRouter({
     allowShellExecution: true, lifecycle, normalizer,
     profilePolicyOf: () => ({
-      defaultPermissionMode: 'ask',
-      allowedPermissionModes: ['ask'],
       requireApproval: [],
       timeoutMs: 300_000,
     }),
