@@ -52,7 +52,7 @@
 
 | # | 项目 | contract-v1 v1.1 最终文本 | 本稿落点 |
 |---|---|---|---|
-| 1 | `/v1/me` capabilities 精确键名 | `GET /v1/me` additive `capabilities:{lifecycle,delta,annotations,writeIdempotency}` 四布尔恒出现；旧服务端 200 无字段即 legacy；对象存在时四布尔逐位门控（`lifecycle/delta/annotations/writeIdempotency` 为 false 时禁用对应路径），不得用 `/delta` 404 判 legacy（§3.0-8、§3.1#0、§9.12） | §0.2 表 #1、§1.3、§3.2、§3.7、§5.5、§10.2 #3/#49 |
+| 1 | `/v1/me` capabilities 精确键名 | `GET /v1/me` additive `capabilities:{lifecycle,delta,annotations,writeIdempotency}` 四布尔恒出现；旧服务端 200 无字段即 legacy；对象存在时四布尔逐位门控（`lifecycle/delta/annotations/writeIdempotency` 为 false 时禁用对应路径），不得用 `/delta` 404 判 legacy（§3.0-8、§3.1#0、§9.12） | §0.2 表 #1、§1.3、§3.2、§3.7、§5.5、§10.2 #3/#50 |
 | 2 | `source.snapshot` 精确可选性/空值 | `snapshot?: {title:string; buyer?:string; deadline?:string; contentVersion?:number; fetchedAt:number}`；`fetchedAt` epoch ms；`deadline` RFC3339 带偏移（空值省略或 null 由桌面归一化统一）；buyer 原始 purchaser；title 原值不截断；平台不解析不校验；旧项目不重写；source 不存归档状态（§9.15） | §2.6、§8.1、§10.2 #42 |
 | 3 | `importedItems`+`tenderRevisions` 精确形状 | 200 `{imported, importedItems:[{sourceLocalId,tenderId,id}], skipped:[{sourceLocalId,tenderId?,reason,existingId?}], tenderRevisions:[{tenderId,revision}], revision}`；`importedItems` 按请求顺序且 `imported==len`；`tenderRevisions` 每受影响 tender 最新 revision；顶层 `revision` 仅提示（多 tender 取最大），不用于父行回填（§3.2#23、§9.3） | §5.1、§6.1、§6.4、§10.2 #26/#39 |
 | 4 | 428 是否带 `current` | **允许带** `error.current`（与 409 同形状，可定位时应带；§4、§3.0-7/§8.2）；校验顺序冻结：①权限/可见性(401/403/404) → ②新接口幂等重放 → ③If-Match 428/格式400 → ④删除/归档检查(TENDER_DELETED/TENDER_ARCHIVED) → ⑤revision 409 REVISION_CONFLICT → ⑥业务校验；桌面若 428 带 current 按 409 合并，无 current 则只刷新详情一次（§4、§9.7） | §4.2、§5.3、§5.5、§9.3 C、§10.2 #17/#21/#38 |
