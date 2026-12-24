@@ -6943,6 +6943,8 @@ describe('retired task capability IPC', () => {
     const handlers = await registeredHandlers();
     expect(handlers.has('sparkii:getTaskCapabilities')).toBe(false);
     expect(handlers.has('sparkii:revokeTaskCapabilities')).toBe(false);
+    expect(handlers.has('sparkii:getPermissionModeState')).toBe(false);
+    expect(handlers.has('sparkii:setChatPermissionMode')).toBe(false);
   });
 });
 

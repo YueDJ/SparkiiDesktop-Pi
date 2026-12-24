@@ -73,6 +73,11 @@ describe('createTaskGrant', () => {
     expect(key(grant.scratchRoot).startsWith(key(grant.workspaceRoot))).toBe(false);
   });
 
+  it('forces permissionMode to ask even when a caller requests auto_review', async () => {
+    const grant = await createTaskGrant({ ...base, permissionMode: 'auto_review' });
+    expect(grant.permissionMode).toBe('ask');
+  });
+
   it('generates a unique task id for every grant', async () => {
     const a = await createTaskGrant(base);
     const b = await createTaskGrant(base);

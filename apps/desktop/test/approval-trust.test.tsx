@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { ApprovalInboxProvider } from '../src/trust/ApprovalInbox.js';
 import { ApprovalDrawer } from '../src/trust/ApprovalDrawer.js';
@@ -117,5 +117,86 @@ describe('HighRiskApprovalDialog', () => {
   it('renders nothing when there is no high-risk proposal', async () => {
     renderApproval(<HighRiskApprovalDialog />, [PROPOSAL]);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('resets armed confirmation when the current high-risk proposal changes', async () => {
+    const decideApproval = vi.fn(async () => ({}));
+    const a = { ...PROPOSAL, id: 'pA', requestId: 'rA', risk: 'high-risk', summary: '永久删除 A/' };
+    const b = { ...PROPOSAL, id: 'pB', requestId: 'rB', risk: 'high-risk', summary: '永久删除 B/' };
+    renderApproval(<HighRiskApprovalDialog />, [a, b], decideApproval);
+
+    expect(await screen.findByRole('dialog', { name: '永久删除 A/' })).toBeTruthy();
+    fireEvent.click(screen.getByText('允许'));
+    expect(screen.getByText('再次确认允许')).toBeTruthy();
+    fireEvent.click(screen.getByText('拒绝'));
+
+    expect(await screen.findByRole('dialog', { name: '永久删除 B/' })).toBeTruthy();
+    await waitFor(() => expect(screen.getByText('允许')).toBeTruthy());
+    expect(screen.queryByText('再次确认允许')).toBeNull();
+    expect(decideApproval.mock.calls.filter((call) => call[0] === 'pB')).toHaveLength(0);
+
+    fireEvent.click(screen.getByText('允许'));
+    expect(decideApproval.mock.calls.filter((call) => call[0] === 'pB')).toHaveLength(0);
+    expect(screen.getByText('再次确认允许')).toBeTruthy();
+    fireEvent.click(screen.getByText('再次确认允许'));
+    await waitFor(() => expect(decideApproval.mock.calls.filter((call) => call[0] === 'pB')).toHaveLength(1));
+    expect(decideApproval.mock.calls.find((call) => call[0] === 'pB')?.slice(0, 2)).toEqual(['pB', true]);
+  });
+
+  it('resets armed confirmation when a decision fails and the same proposal is restored', async () => {
+    const decideApproval = vi.fn()
+      .mockRejectedValueOnce(new Error('NOT_PENDING'))
+      .mockResolvedValue({});
+    renderApproval(
+      <HighRiskApprovalDialog />,
+      [{ ...PROPOSAL, risk: 'high-risk', summary: '永久删除 reports/' }],
+      decideApproval,
+    );
+
+    expect(await screen.findByRole('dialog', { name: '永久删除 reports/' })).toBeTruthy();
+    fireEvent.click(screen.getByText('允许'));
+    fireEvent.click(screen.getByText('再次确认允许'));
+    await waitFor(() => expect(decideApproval).toHaveBeenCalledTimes(1));
+
+    expect(await screen.findByText('允许')).toBeTruthy();
+    expect(screen.queryByText('再次确认允许')).toBeNull();
+    fireEvent.click(screen.getByText('允许'));
+    expect(decideApproval).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText('再次确认允许'));
+    await waitFor(() => expect(decideApproval).toHaveBeenCalledTimes(2));
+    expect(decideApproval.mock.calls[1].slice(0, 2)).toEqual(['p1', true]);
+  });
+
+  it('resets armed confirmation after an external removal and reappearance', async () => {
+    const decideApproval = vi.fn(async () => ({}));
+    const high = { ...PROPOSAL, risk: 'high-risk', summary: '永久删除 reports/' };
+    let emit: ((payload: unknown) => void) | undefined;
+    const api = {
+      listPendingApprovals: async () => [high],
+      decideApproval,
+      on: (channel: string, cb: (payload: unknown) => void) => {
+        if (channel === 'approval') emit = cb;
+        return () => {};
+      },
+    };
+    render(
+      <ApprovalInboxProvider api={api as never}>
+        <HighRiskApprovalDialog />
+      </ApprovalInboxProvider>,
+    );
+
+    expect(await screen.findByRole('dialog', { name: '永久删除 reports/' })).toBeTruthy();
+    fireEvent.click(screen.getByText('允许'));
+    expect(screen.getByText('再次确认允许')).toBeTruthy();
+    act(() => { emit?.({ id: 'p1', status: 'approved' }); });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    act(() => { emit?.(high); });
+    expect(await screen.findByRole('dialog', { name: '永久删除 reports/' })).toBeTruthy();
+    expect(screen.getByText('允许')).toBeTruthy();
+    expect(screen.queryByText('再次确认允许')).toBeNull();
+    fireEvent.click(screen.getByText('允许'));
+    expect(decideApproval).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('再次确认允许'));
+    await waitFor(() => expect(decideApproval).toHaveBeenCalledTimes(1));
   });
 });
