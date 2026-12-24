@@ -1558,3 +1558,404 @@ describe('R4 RR2-M：PersonalStore/UI 非 load 写操作账号代际守卫 + N-A
     expect(screen.queryByTitle('A新闻标题')).toBeNull();
   });
 });
+
+describe('R5 RR2-M UI 写/刷新/分享代际守卫 + 附件 sync 守卫', () => {
+  const note = (id: string, tenderId: string, text: string) => ({ id, tenderId, text, createdAt: '2026-12-01T00:00:00Z', basedOn: 0 });
+  const dataA = () => personalData([manualOpportunity('M-A', 'A手动商机')], { 'T-1': [note('nA', 'T-1', 'A的批注')] }, { privateModelAllowed: false, personalContextAllowed: false });
+  const dataB = () => personalData([manualOpportunity('M-B', 'B手动商机')], { 'T-1': [note('nB', 'T-1', 'B的批注')] }, { privateModelAllowed: false, personalContextAllowed: false });
+  const itemFor = (phase: 'A' | 'B', over: Record<string, unknown> = {}) => phase === 'A'
+    ? teamItem({ id: 'T-1', title: 'A商机', revision: 5, ...over })
+    : teamItem({ id: 'T-1', title: 'B商机', revision: 20, ...over });
+  function setLocalActions(handler: (action: string, args?: Record<string, unknown>) => Promise<{ ok: boolean; data?: unknown; error?: unknown }>) {
+    sparkiiMock().connectorLocalAction.mockImplementation(async (_service: string, action: string, args?: Record<string, unknown>) => handler(action, args));
+  }
+  function accountStore(phase: () => 'A' | 'B', handler?: (action: string, args?: Record<string, unknown>) => Promise<unknown>) {
+    return memoryStore(async (_service, action, args) => {
+      if (action === 'personal.load') return { ok: true, data: phase() === 'A' ? dataA() : dataB() };
+      if (action === 'personal.privacy.recover') return { ok: true, data: { recovered: false } };
+      if (handler) return await handler(action, args);
+      return { ok: true, data: { revision: 1 } };
+    });
+  }
+  async function openBDetail() {
+    fireEvent.click(await screen.findByText('B商机'));
+    await screen.findByTestId('claim-toggle');
+  }
+  async function startPendingBClaim(claimResolver: (value: TenderRadarTransportResponse<unknown>) => void) {
+    fireEvent.click(screen.getByTestId('claim-toggle'));
+    const claimDialog = await screen.findByRole('dialog', { name: '认领并跟进' });
+    fireEvent.click(within(claimDialog).getByRole('button', { name: '确认认领' }));
+    await waitFor(() => expect(claimResolver).toBeDefined());
+    await waitFor(() => expect((screen.getByTestId('claim-toggle') as HTMLButtonElement).disabled).toBe(true));
+  }
+  const claimDisabled = () => (screen.getByTestId('claim-toggle') as HTMLButtonElement).disabled;
+  const claimSuccess = () => json({
+    userId: 'u-b', userName: 'B成员', claimedAt: '2026-12-24T18:00:00+08:00',
+    revision: 21, contentVersion: 2, attachmentsVersion: 3, archiveState: 'active', archivedAt: null, archiveReason: null,
+  });
+
+  it('R5-1 exportAnalysis 挂起切 B：不覆盖 B 同 id 行/弹 A 导出模态，不清 B busy', async () => {
+    let phase: 'A' | 'B' = 'A';
+    let resolveExport!: (value: TenderRadarTransportResponse<unknown>) => void;
+    let resolveBClaim!: (value: TenderRadarTransportResponse<unknown>) => void;
+    let exportCalls = 0;     store = accountStore(() => phase);
+    const aItem = itemFor('A', {
+      hasDetail: true,
+      analysisSummary: { analysisId: 'A-1', type: 'team', version: 2, status: 'succeeded', createdAt: '2026-12-01T00:00:00+08:00' },
+    });
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders' && request.method === 'GET') return json({ items: [phase === 'A' ? aItem : itemFor('B')], page: { hasMore: false } });
+      if (request.path === '/v1/tenders/T-1' && request.method === 'GET') return json({ ...(phase === 'A' ? aItem : itemFor('B')), attachments: [], versions: [] });
+      if (request.path === '/v1/analyses/A-1/status' && request.method === 'GET') {
+        return json({ analysisId: 'A-1', tenderId: 'T-1', status: 'succeeded', stage: 'completed', progress: 100, updatedAt: '2026-12-01T00:01:00+08:00' });
+      }
+      if (request.path === '/v1/analyses/A-1' && request.method === 'GET') {
+        return json({
+          analysisId: 'A-1', tenderId: 'T-1', tenderVersion: 2, type: 'team', status: 'succeeded', version: 2,
+          visibility: 'team', summary: '摘要', sections: [], citations: [], rubricVersion: 'v1', modelVersion: 'm',
+          triggeredBy: 'u1', createdAt: '2026-12-01T00:00:00+08:00', completedAt: '2026-12-01T00:01:00+08:00',
+        });
+      }
+      if (request.path === '/v1/analyses/A-1/export' && request.method === 'POST') {
+        exportCalls += 1;
+        return await new Promise<TenderRadarTransportResponse<unknown>>((resolve) => { resolveExport = resolve; });
+      }
+      if (request.path === '/v1/tenders/T-1/claim' && request.method === 'POST') {
+        return await new Promise<TenderRadarTransportResponse<unknown>>((resolve) => { resolveBClaim = resolve; });
+      }
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyAnalysis: { used: 1, limit: 10 } });
+      return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
+    };
+    await openTeamTender('A商机');
+    const exportBtn = await screen.findByTestId('export-brief') as HTMLButtonElement;
+    await waitFor(() => expect(exportBtn.disabled).toBe(false));
+    fireEvent.click(exportBtn);
+    fireEvent.click(within(await screen.findByRole('dialog', { name: '导出团队简报' })).getByRole('button', { name: '确认导出' }));
+    await waitFor(() => expect(exportCalls).toBe(1));
+
+    phase = 'B';
+    act(() => { emitWindow('radar-cache-changed', { reason: 'account-changed' }); });
+    await openBDetail();
+    await startPendingBClaim((value) => { resolveBClaim(value); });
+    expect(claimDisabled()).toBe(true);
+    await act(async () => {
+      resolveExport(json({
+        exportId: 'E-A', url: 'https://example.invalid/export', expiresAt: '2030-01-01T00:00:00+08:00',
+        revision: 9, contentVersion: 2, attachmentsVersion: 3, archiveState: 'active', archivedAt: null, archiveReason: null,
+      }));
+      await Promise.resolve();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(screen.getByRole('heading', { name: 'B商机' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'A商机' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '导出简报' })).toBeNull();
+    expect(screen.queryByTestId('radar-conflict-card')).toBeNull();
+    // Old finally must not clear B busy while B claim is still pending.
+    expect(claimDisabled()).toBe(true);
+    resolveBClaim(claimSuccess());
+    await waitFor(() => expect(screen.getByTestId('claim-toggle').textContent).toContain('取消认领'));
+    fireEvent.click(await screen.findByRole('tab', { name: /我的补充/ }));
+    await screen.findByText('B的批注');
+    expect(screen.queryByText('A的批注')).toBeNull();
+  });
+
+  it('R5-1 createAnalysis 挂起切 B：不写 A 任务/不关 B 模态/不清 B busy', async () => {
+    let phase: 'A' | 'B' = 'A';
+    let resolveCreate!: (value: TenderRadarTransportResponse<unknown>) => void;
+    let resolveBClaim!: (value: TenderRadarTransportResponse<unknown>) => void;
+    let createCalls = 0;     store = accountStore(() => phase);
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders' && request.method === 'GET') return json({ items: [itemFor(phase)], page: { hasMore: false } });
+      if (request.path === '/v1/tenders/T-1' && request.method === 'GET') return json({ ...itemFor(phase), attachments: [], versions: [] });
+      if (request.path === '/v1/tenders/T-1/analyses' && request.method === 'POST') {
+        createCalls += 1;
+        return await new Promise<TenderRadarTransportResponse<unknown>>((resolve) => { resolveCreate = resolve; });
+      }
+      if (request.path === '/v1/tenders/T-1/claim' && request.method === 'POST') {
+        return await new Promise<TenderRadarTransportResponse<unknown>>((resolve) => { resolveBClaim = resolve; });
+      }
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyAnalysis: { used: 1, limit: 10 } });
+      return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
+    };
+    await openTeamTender('A商机');
+    fireEvent.click(screen.getByTestId('generate-detail'));
+    const genDialog = await screen.findByRole('dialog', { name: '生成团队详评' });
+    fireEvent.click(within(genDialog).getByRole('button', { name: '确认并生成' }));
+    await waitFor(() => expect(createCalls).toBe(1));
+
+    phase = 'B';
+    act(() => { emitWindow('radar-cache-changed', { reason: 'account-changed' }); });
+    await openBDetail();
+    await startPendingBClaim((value) => { resolveBClaim(value); });
+    await act(async () => {
+      resolveCreate(json({
+        analysisId: 'A-NEW', tenderId: 'T-1', tenderVersion: 2, status: 'running', stage: 'queued', progress: 0,
+        updatedAt: '2026-12-24T18:00:00+08:00', cached: false, visibility: 'team',
+        revision: 9, contentVersion: 2, attachmentsVersion: 3, archiveState: 'active', archivedAt: null, archiveReason: null,
+      }));
+      await Promise.resolve();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(screen.getByRole('heading', { name: 'B商机' })).toBeTruthy();
+    // Old finally must not clear B busy while B claim is still pending.
+    expect(claimDisabled()).toBe(true);
+    expect(transport.requests.filter((request) => request.path.includes('A-NEW'))).toHaveLength(0);
+    expect(screen.queryByText(/正在生成团队详评|排队中|正在同步分析进度/)).toBeNull();
+    expect(screen.queryByTestId('radar-conflict-card')).toBeNull();
+    expect(screen.getByTestId('generate-detail').textContent).toContain('生成团队详评');
+    resolveBClaim(claimSuccess());
+    await waitFor(() => expect(screen.getByTestId('claim-toggle').textContent).toContain('取消认领'));
+    expect(screen.getByRole('heading', { name: 'B商机' })).toBeTruthy();
+  });
+
+  it('R5-1 cancelAnalysis 挂起切 B：不把 A revision 回填到 B 同 id 行', async () => {
+    const runningSummary = { analysisId: 'A-2', type: 'team', version: 2, status: 'running', createdAt: '2026-12-01T00:00:00+08:00' };
+    const aItem = itemFor('A', { hasDetail: true, analysisSummary: runningSummary });
+    let phase: 'A' | 'B' = 'A';
+    let resolveCancel!: (value: TenderRadarTransportResponse<unknown>) => void;
+    let cancelCalls = 0;
+    store = accountStore(() => phase);
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders' && request.method === 'GET') return json({ items: [phase === 'A' ? aItem : itemFor('B')], page: { hasMore: false } });
+      if (request.path === '/v1/tenders/T-1' && request.method === 'GET') return json({ ...(phase === 'A' ? aItem : itemFor('B')), attachments: [], versions: [] });
+      if (request.path === '/v1/analyses/A-2/cancel' && request.method === 'POST') {
+        cancelCalls += 1;
+        return await new Promise<TenderRadarTransportResponse<unknown>>((resolve) => { resolveCancel = resolve; });
+      }
+      if (request.path === '/v1/tenders/T-1/claim' && request.method === 'POST') {
+        return json({
+          userId: 'u-b', userName: 'B成员', claimedAt: '2026-12-24T18:00:00+08:00',
+          revision: 22, contentVersion: 2, attachmentsVersion: 3, archiveState: 'active', archivedAt: null, archiveReason: null,
+        });
+      }
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyAnalysis: { used: 1, limit: 10 } });
+      return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
+    };
+    const api = (window as unknown as { sparkii: never }).sparkii;
+    const radar = new RadarApi(api, transport);
+    const running = { analysisId: 'A-2', tenderId: 'T-1', status: 'running', stage: 'reading_documents', progress: 30, updatedAt: '2026-12-01T00:00:30+08:00' };
+    vi.spyOn(radar.client, 'getAnalysisStatus').mockResolvedValue(running as never);
+    vi.spyOn(radar.client, 'subscribeAnalysisEvents').mockImplementation((_id, options) => ({
+      async *[Symbol.asyncIterator]() {
+        yield { id: 'e1', data: running } as never;
+        await new Promise<void>((resolve) => {
+          if (options?.signal?.aborted) { resolve(); return; }
+          options?.signal?.addEventListener('abort', () => resolve(), { once: true });
+        });
+      },
+    }));
+    await openTeamTender('A商机', radar);
+    const cancelButton = await screen.findByRole('button', { name: '取消' });
+    fireEvent.click(cancelButton);
+    fireEvent.click(within(await screen.findByRole('dialog', { name: '取消团队详评' })).getByRole('button', { name: '确认取消' }));
+    await waitFor(() => expect(cancelCalls).toBe(1));
+
+    phase = 'B';
+    act(() => { emitWindow('radar-cache-changed', { reason: 'account-changed' }); });
+    await openBDetail();
+    await act(async () => {
+      resolveCancel(json({
+        analysisId: 'A-2', tenderId: 'T-1', status: 'cancelled', stage: 'completed', progress: 100,
+        updatedAt: '2026-12-24T18:00:00+08:00',
+        revision: 9, contentVersion: 2, attachmentsVersion: 3, archiveState: 'active', archivedAt: null, archiveReason: null,
+      }));
+      await Promise.resolve();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(screen.getByRole('heading', { name: 'B商机' })).toBeTruthy();
+    expect(screen.queryByText('团队详评已取消')).toBeNull();
+    expect(screen.queryByTestId('radar-conflict-card')).toBeNull();
+    // Next B write still captures B's own revision 20 (not A cancel's revision 9).
+    fireEvent.click(screen.getByTestId('claim-toggle'));
+    fireEvent.click(within(await screen.findByRole('dialog', { name: '认领并跟进' })).getByRole('button', { name: '确认认领' }));
+    await waitFor(() => expect(transport.posts('/claim')).toHaveLength(1));
+    expect(transport.posts('/claim')[0]?.headers['If-Match']).toBe('W/"20"');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '认领并跟进' })).toBeNull());
+  });
+
+  it('R5-1 conflict refresh getTender 挂起切 B：A 刷新标题/详情不覆盖 B 同 id 行', async () => {
+    let phase: 'A' | 'B' = 'A';
+    let hangDetail = false;
+    let resolveADetail!: (value: TenderRadarTransportResponse<unknown>) => void;
+    store = accountStore(() => phase);
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders' && request.method === 'GET') return json({ items: [itemFor(phase)], page: { hasMore: false } });
+      if (request.path === '/v1/tenders/T-1' && request.method === 'GET') {
+        if (hangDetail && phase === 'A') {
+          return await new Promise<TenderRadarTransportResponse<unknown>>((resolve) => { resolveADetail = resolve; });
+        }
+        return json({ ...itemFor(phase), attachments: [], versions: [] });
+      }
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyAnalysis: { used: 1, limit: 10 } });
+      return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
+    };
+    await openTeamTender('A商机');
+    act(() => {
+      emitWindow('radar-cache-changed', {
+        reason: 'conflict-current', code: 'REVISION_CONFLICT', tenderId: 'T-1',
+        current: { ...CURRENT, title: 'A冲突标题' },
+      });
+    });
+    await screen.findByTestId('radar-conflict-card');
+    hangDetail = true;
+    const getsBefore = transport.gets('/v1/tenders/T-1').length;
+    fireEvent.click(screen.getByTestId('conflict-refresh'));
+    await waitFor(() => expect(transport.gets('/v1/tenders/T-1').length).toBe(getsBefore + 1));
+
+    phase = 'B';
+    act(() => { emitWindow('radar-cache-changed', { reason: 'account-changed' }); });
+    await openBDetail();
+    await act(async () => {
+      resolveADetail(json({ ...itemFor('A', { title: 'A刷新标题', revision: 9 }), attachments: [], versions: [] }));
+      await Promise.resolve();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(screen.getByRole('heading', { name: 'B商机' })).toBeTruthy();
+    expect(screen.queryByText('A刷新标题')).toBeNull();
+    expect(screen.queryByText('A冲突标题')).toBeNull();
+    expect(screen.queryByTestId('radar-conflict-card')).toBeNull();
+    fireEvent.click(await screen.findByRole('tab', { name: /我的补充/ }));
+    await screen.findByText('B的批注');
+    expect(screen.queryByText('A的批注')).toBeNull();
+  });
+
+  it('R5-1 saveManual share 挂起切 B：share 返回后不再切私域/打开 A 手动项/发旧 notice，不清 B busy', async () => {
+    let phase: 'A' | 'B' = 'A';
+    let resolveShare!: (value: TenderRadarTransportResponse<unknown>) => void;
+    let resolveBClaim!: (value: TenderRadarTransportResponse<unknown>) => void;
+    let shareCalls = 0;     let savedItem: ReturnType<typeof manualOpportunity> | null = null;
+    store = accountStore(() => phase, async (action, args) => {
+      if (action === 'personal.manual.save') {
+        const item = args?.item as ReturnType<typeof manualOpportunity>;
+        savedItem = item;
+        return { ok: true, data: personalData([...dataA().manual, item], dataA().overlays, dataA().privacy) };
+      }
+      return { ok: true, data: { revision: 1 } };
+    });
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders' && request.method === 'GET') return json({ items: [itemFor(phase)], page: { hasMore: false } });
+      if (request.path === '/v1/tenders/T-1' && request.method === 'GET') return json({ ...itemFor(phase), attachments: [], versions: [] });
+      if (request.path === '/v1/opportunities' && request.method === 'POST') {
+        shareCalls += 1;
+        return await new Promise<TenderRadarTransportResponse<unknown>>((resolve) => { resolveShare = resolve; });
+      }
+      if (request.path === '/v1/tenders/T-1/claim' && request.method === 'POST') {
+        return await new Promise<TenderRadarTransportResponse<unknown>>((resolve) => { resolveBClaim = resolve; });
+      }
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyAnalysis: { used: 1, limit: 10 } });
+      return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
+    };
+    const api = (window as unknown as { sparkii: never }).sparkii;
+    render(<ApprovalInboxProvider api={api}><TenderRadarSurface {...props} radarApi={new RadarApi(api, transport)} personalStore={store} /></ApprovalInboxProvider>);
+    fireEvent.click(screen.getByRole('button', { name: '打开聊天' }));
+    await screen.findByText('A商机');
+    fireEvent.click(screen.getByRole('button', { name: '手动添加商机' }));
+    const drawer = await screen.findByRole('dialog', { name: '手动添加商机' });
+    fireEvent.change(within(drawer).getByLabelText('商机名称'), { target: { value: 'A待共享商机' } });
+    fireEvent.change(within(drawer).getByLabelText('可见范围'), { target: { value: 'team' } });
+    fireEvent.click(within(drawer).getByRole('button', { name: '保存并共享' }));
+    await waitFor(() => expect(shareCalls).toBe(1));
+    expect(savedItem?.title).toBe('A待共享商机');
+
+    phase = 'B';
+    act(() => { emitWindow('radar-cache-changed', { reason: 'account-changed' }); });
+    await openBDetail();
+    await startPendingBClaim((value) => { resolveBClaim(value); });
+    await act(async () => {
+      resolveShare(json({
+        opportunityId: 'O-A', tenderId: 'T-shared', privacy: 'team',
+        revision: 1, contentVersion: 1, attachmentsVersion: 0, archiveState: 'active', archivedAt: null, archiveReason: null,
+      }));
+      await Promise.resolve();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(screen.getByRole('heading', { name: 'B商机' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'A待共享商机' })).toBeNull();
+    expect(screen.queryByText('已保存到本机，共享未完成；可在详情页重试共享')).toBeNull();
+    expect(screen.queryByText('已共享给团队，可在团队列表查看')).toBeNull();
+    expect(screen.queryByTestId('radar-conflict-card')).toBeNull();
+    expect(claimDisabled()).toBe(true);
+    resolveBClaim(claimSuccess());
+    await waitFor(() => expect(screen.getByTestId('claim-toggle').textContent).toContain('取消认领'));
+    fireEvent.click(await screen.findByRole('tab', { name: /我的补充/ }));
+    await screen.findByText('B的批注');
+  });
+
+  it('顺手：attachment.sync 旧账号晚到不显示 warning；account-changed 重置 key 后 B 同 tender 会重新 sync', async () => {
+    let phase: 'A' | 'B' = 'A';
+    const pendingA: Array<(value: unknown) => void> = [];
+    let syncCalls = 0;
+    store = accountStore(() => phase);
+    setLocalActions(async (action) => {
+      if (action === 'attachment.sync') {
+        syncCalls += 1;
+        if (phase === 'A') return await new Promise((resolve) => { pendingA.push(resolve); });
+        return { ok: true, data: { cleanup: { failedCount: 0 } } };
+      }
+      return { ok: true, data: { revision: 1 } };
+    });
+    const withAttachments = (value: Record<string, unknown>) => itemFor(phase, { attachments: [], ...value });
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders' && request.method === 'GET') return json({ items: [withAttachments({})], page: { hasMore: false } });
+      if (request.path === '/v1/tenders/T-1' && request.method === 'GET') return json({ ...withAttachments({}), versions: [] });
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyAnalysis: { used: 1, limit: 10 } });
+      return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
+    };
+    await openTeamTender('A商机');
+    await waitFor(() => expect(pendingA).toHaveLength(1));
+    expect(syncCalls).toBe(1);
+    phase = 'B';
+    act(() => { emitWindow('radar-cache-changed', { reason: 'account-changed' }); });
+    await openBDetail();
+    await waitFor(() => expect(syncCalls).toBe(2));
+    await act(async () => {
+      for (const resolve of pendingA) resolve({ ok: true, data: { cleanup: { failedCount: 1 } } });
+      await Promise.resolve();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByText('本机旧附件缓存清理失败；可稍后再次打开以重试清理。')).toBeNull();
+  });
+
+  it('顺手：PersonalStore 附件 read/write/deleteAttachment epoch 守卫；同账号正常可用', async () => {
+    const pendingWrite: Array<(value: unknown) => void> = [];
+    const pendingRead: Array<(value: unknown) => void> = [];
+    const pendingDelete: Array<(value: unknown) => void> = [];
+    const api = {
+      agentDataWrite: async () => await new Promise((resolve) => { pendingWrite.push(resolve); }),
+      agentDataRead: async () => await new Promise((resolve) => { pendingRead.push(resolve); }),
+      agentDataDelete: async () => await new Promise((resolve) => { pendingDelete.push(resolve); }),
+      connectorLocalAction: async () => ({ ok: true, data: { revision: 1 } }),
+    };
+    const p = new PersonalStore(api as never);
+    const writeA = p.writeAttachment('M-A', 'f1', new Blob([new Uint8Array([7])]));
+    const readA = p.readAttachment('M-A', 'f1');
+    const deleteA = p.deleteAttachment('M-A', 'f1');
+    await waitFor(() => expect([pendingWrite.length, pendingRead.length, pendingDelete.length]).toEqual([1, 1, 1]));
+    p.resetForAccountSwitch();
+    pendingWrite[0]!({ ok: true });
+    pendingRead[0]!({ ok: true, content: btoa('\x07') });
+    pendingDelete[0]!({ ok: true });
+    await expect(writeA).rejects.toMatchObject({ code: 'ACCOUNT_SWITCHED' });
+    await expect(readA).rejects.toMatchObject({ code: 'ACCOUNT_SWITCHED' });
+    await expect(deleteA).resolves.toBeUndefined();
+
+    const writeB = p.writeAttachment('M-B', 'f2', new Blob([new Uint8Array([8])]));
+    await waitFor(() => expect(pendingWrite).toHaveLength(2));
+    pendingWrite[1]!({ ok: true });
+    await expect(writeB).resolves.toBe('personal/attachments/M-B/f2.bin');
+    const readB = p.readAttachment('M-B', 'f2');
+    await waitFor(() => expect(pendingRead).toHaveLength(2));
+    pendingRead[1]!({ ok: true, content: btoa('\x08') });
+    await expect(readB).resolves.toEqual(new Uint8Array([8]));
+    const deleteB = p.deleteAttachment('M-B', 'f2');
+    await waitFor(() => expect(pendingDelete).toHaveLength(2));
+    pendingDelete[1]!({ ok: true });
+    await expect(deleteB).resolves.toBeUndefined();
+  });
+});

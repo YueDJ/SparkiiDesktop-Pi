@@ -15,10 +15,16 @@ export async function handleRadarReadForbidden(
   if (resolved.state === 'unconfirmed') return;
   const accountKey = resolved.accountKey;
   const code = input.code === 'PLATFORM_ACCESS_DISABLED' ? 'ACCESS_DISABLED' : input.code;
+  // R5-2: metadata cleanup must not pre-delete attachment index rows; unified cleanup
+  // deletes bytes first, deletes index only on success, and reports failures via onAttachmentCleanupError.
   rt.radarLifecycle?.ensureMetadataCleared(accountKey, code);
+  if (rt.radarLifecycle) {
+    await rt.radarLifecycle.cleanupAccountAttachments(accountKey, 'forbidden');
+    return;
+  }
   const principal = rt.agentDataSessions?.currentDesktop(rt.subject.userId);
   if (rt.radarAttachments && principal) {
-    try { await rt.radarAttachments.clearAccountAttachments(accountKey, principal); } catch { /* best effort */ }
+    try { await rt.radarAttachments.clearAccountAttachments(accountKey, principal, 'forbidden'); } catch { /* best effort */ }
   }
 }
 

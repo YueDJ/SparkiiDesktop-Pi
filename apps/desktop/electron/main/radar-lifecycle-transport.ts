@@ -36,11 +36,21 @@ export function hubRadarRequester(hub: ExternalServiceHub): RadarSyncRequester {
 
 export function wireRadarLifecycleTransport(rt: Runtime, hub: ExternalServiceHub): void {
   rt.radarLifecycle?.setSyncRequester(hubRadarRequester(hub));
-  rt.radarLifecycle?.setAttachmentCleaner(async (accountKey, tenderId) => {
-    if (!rt.radarAttachments) return;
+  rt.radarLifecycle?.setAttachmentCleaner(async (accountKey, tenderId, reason) => {
+    if (!rt.radarAttachments) return { ok: true };
     const principal = rt.agentDataSessions?.currentDesktop(rt.subject.userId);
-    if (!principal) return;
-    if (tenderId) await rt.radarAttachments.clearTenderAttachments(accountKey, tenderId, principal);
-    else await rt.radarAttachments.clearAccountAttachments(accountKey, principal);
+    if (!principal) return { ok: false, failedCount: 1, failureCodes: { PRINCIPAL_UNAVAILABLE: 1 } };
+    if (tenderId) {
+      // P1-5 frozen protocol: delete bytes first, drop index only on success, keep rows on failure.
+      return await rt.radarAttachments.clearTenderAttachments(accountKey, tenderId, principal, reason ?? 'tender-removed');
+    }
+    try {
+      await rt.radarAttachments.clearAccountAttachments(accountKey, principal, reason ?? 'account-cleanup');
+      return { ok: true };
+    } catch (error) {
+      const code = typeof (error as { code?: unknown })?.code === 'string' && (error as { code: string }).code
+        ? (error as { code: string }).code : 'ATTACHMENT_CLEANUP_FAILED';
+      return { ok: false, failedCount: 1, failureCodes: { [code]: 1 } };
+    }
   });
 }

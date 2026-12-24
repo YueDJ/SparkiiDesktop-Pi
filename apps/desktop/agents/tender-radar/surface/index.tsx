@@ -359,6 +359,12 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         setPendingWrite(null);
         setWriteValidationError(null);
         privacyChangingRef.current = false;
+        submittingRef.current.clear();
+        setSubmittingIds(new Set());
+        cancelPendingRef.current.clear();
+        lastAttachmentSyncKeyRef.current = '';
+        setAttachmentWarning(null);
+        setAttachmentCacheRevision(0);
         setBusy(false);
         // N-A: clear per-account usage/news immediately and reload for the new account.
         setUsage(null);
@@ -1057,9 +1063,11 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     ]);
     if (lastAttachmentSyncKeyRef.current === syncKey) return;
     lastAttachmentSyncKeyRef.current = syncKey;
+    const accountGen = storeRef.current.accountGeneration();
     void localApi.connectorLocalAction('tender-radar', 'attachment.sync', {
       tender: { ...teamAttachmentTenderMeta(selected), ...(attachments ? { attachments } : {}) },
     }).then((result) => {
+      if (accountGen !== storeRef.current.accountGeneration()) return;
       if (result.ok && result.data && typeof result.data === 'object') {
         const cleanup = (result.data as { cleanup?: { failedCount?: unknown } }).cleanup;
         if (typeof cleanup?.failedCount === 'number' && cleanup.failedCount > 0) {
@@ -1212,6 +1220,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   };
   const dismissConflict = () => setConflict(null);
   const refreshConflictLatest = async () => {
+    const accountGen = storeRef.current.accountGeneration();
+    const epoch = selectionEpochRef.current;
     const active = conflict;
     const tenderId = active?.tenderId ?? active?.current?.id;
     if (!tenderId) { setConflict(null); return; }
@@ -1219,11 +1229,13 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     apiRef.current.client.clearReadCache('detail');
     try {
       const fresh = await apiRef.current.client.getTender(tenderId);
+      if (accountGen !== storeRef.current.accountGeneration() || epoch !== selectionEpochRef.current) return;
       if (!isPrivate(fresh)) {
         setItems((prev) => prev.map((item) => item.id === fresh.id ? fresh : item));
         replaceSelected((prev) => prev && prev.id === fresh.id ? fresh : prev);
       }
     } catch (reason) {
+      if (accountGen !== storeRef.current.accountGeneration() || epoch !== selectionEpochRef.current) return;
       if (reason instanceof TenderRadarError && (reason.code === 'NOT_FOUND' || reason.code === 'TENDER_DELETED')) {
         removeItemById(tenderId);
         setConflict((prev) => prev ? { ...prev, code: 'TENDER_DELETED', deleted: true } : prev);
@@ -1233,6 +1245,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     }
   };
   const exportOpportunity = async (item: Opportunity, opts: { expectedRevision?: number; idempotencyKey?: string } = {}) => {
+    const accountGen = storeRef.current.accountGeneration();
     setBusy(true); setDetailError(null);
     const epoch = selectionEpochRef.current;
     try {
@@ -1247,24 +1260,25 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         idempotencyKey: opts.idempotencyKey ?? id('export'),
         ...(ifMatch ? { ifMatch } : {}),
       });
+      if (accountGen !== storeRef.current.accountGeneration() || epoch !== selectionEpochRef.current || selectedRef.current?.id !== item.id) return;
       apiRef.current.client.clearReadCache();
       if (!isPrivate(item) && !isPrivate(current)) {
         const withLifecycle = applyWriteLifecycle(current, result);
         updateItem(withLifecycle);
       }
-      if (epoch !== selectionEpochRef.current || selectedRef.current?.id !== item.id) return;
       const url = safeExternalUrl(result.url);
       if (!url) throw new Error('导出链接无效');
       setModal({ kind: 'export', item, url, partial: partialNotice(analysis)?.badge ?? null });
     } catch (reason) {
-      if (epoch === selectionEpochRef.current) {
+      if (accountGen === storeRef.current.accountGeneration() && epoch === selectionEpochRef.current) {
         const handled = handleWriteFailure(reason, { action: 'export', item });
         if (!handled && !(reason instanceof TenderRadarError)) setDetailError(describeError(reason));
       }
-    } finally { setBusy(false); }
+    } finally { if (accountGen === storeRef.current.accountGeneration()) setBusy(false); }
   };
   const generate = async (item: Opportunity, opts: { expectedRevision?: number; idempotencyKey?: string } = {}) => {
     if (isPrivate(item)) return;
+    const accountGen = storeRef.current.accountGeneration();
     const tenderId = item.id;
     if (submittingRef.current.has(tenderId)) return;
     if (isArchivedTeam(item)) {
@@ -1309,6 +1323,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         idempotencyKey: opts.idempotencyKey ?? id('analysis'),
         ...(ifMatch ? { ifMatch } : {}),
       });
+      if (accountGen !== storeRef.current.accountGeneration()) return;
       apiRef.current.client.clearReadCache('detail');
       setModal(null);
       if (result.tenderId !== tenderId) return;
@@ -1334,6 +1349,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       taskSupervisor.resumeEntry(tenderId);
       if (outcome.entry?.status === 'succeeded') void loadSettings();
     } catch (reason) {
+      if (accountGen !== storeRef.current.accountGeneration()) return;
       const quota = reason instanceof TenderRadarError && reason.code === 'QUOTA_EXCEEDED' ? quotaFailureCopy(analysisQuota(usage)) : null;
       if (quota) {
         if (selectedRef.current?.id === tenderId) setDetailError(quota);
@@ -1342,12 +1358,15 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         if (handled) setModal(null);
       }
     } finally {
-      submittingRef.current.delete(tenderId);
-      setSubmittingIds(new Set(submittingRef.current));
+      if (accountGen === storeRef.current.accountGeneration()) {
+        submittingRef.current.delete(tenderId);
+        setSubmittingIds(new Set(submittingRef.current));
+      }
     }
   };
   const cancel = async (analysisId: string, tenderIdHint?: string, opts: { expectedRevision?: number; idempotencyKey?: string } = {}) => {
     if (!analysisId || cancelPendingRef.current.has(analysisId)) return;
+    const accountGen = storeRef.current.accountGeneration();
     const entry = Object.values(taskStore.getSnapshot().entries).find((candidate) => candidate.analysisId === analysisId)
       ?? (selectedRef.current && !isPrivate(selectedRef.current) && selectedRef.current.analysisSummary?.analysisId === analysisId ? taskStore.getEntry(selectedRef.current.id) : null);
     const tenderId = entry?.tenderId ?? tenderIdHint ?? selectedRef.current?.id;
@@ -1363,6 +1382,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         idempotencyKey: opts.idempotencyKey ?? id('cancel'),
         ...(ifMatch ? { ifMatch } : {}),
       });
+      if (accountGen !== storeRef.current.accountGeneration()) return;
       apiRef.current.client.clearReadCache('detail');
       const cancelTargetId = result.tenderId || tenderId;
       if (typeof result.revision === 'number') {
@@ -1379,9 +1399,10 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       if (merged.accepted && merged.entry?.status === 'cancelled') setNotice('团队详评已取消');
       else if (merged.accepted) taskSupervisor.resumeEntry(targetTenderId);
     } catch (reason) {
+      if (accountGen !== storeRef.current.accountGeneration()) return;
       handleWriteFailure(reason, { action: 'cancel-analysis', item: { id: tenderId } as Opportunity });
     } finally {
-      cancelPendingRef.current.delete(analysisId);
+      if (accountGen === storeRef.current.accountGeneration()) cancelPendingRef.current.delete(analysisId);
     }
   };
   const updateItem = (next: Opportunity) => {
@@ -1572,6 +1593,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setItems((current) => [item, ...current]); setManualOpen(false);
       if (input.visibility === 'team') {
         const shared = await share(item);
+        if (accountGen !== storeRef.current.accountGeneration()) return;
         if (!shared) {
           setFilters({ ...DEFAULT_FILTERS, scope: 'private' });
           openItem(item);

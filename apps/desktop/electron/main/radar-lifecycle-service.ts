@@ -151,12 +151,26 @@ export interface RadarConflictApplyResult {
   current: TenderConflictCurrent;
 }
 
+export interface RadarAttachmentCleanupOutcome {
+  ok: boolean;
+  removedCount?: number;
+  removedBytes?: number;
+  failedCount?: number;
+  failureCodes?: Record<string, number>;
+}
+
+export type RadarAttachmentCleanupFn = (
+  accountKey: string,
+  tenderId?: string,
+  reason?: string,
+) => void | Promise<void | RadarAttachmentCleanupOutcome>;
+
 export interface RadarLifecycleServiceOptions {
   dataDir: string;
   resolveAccount?: () => RadarAccountResolution;
   now?: () => number;
   request?: RadarSyncRequester;
-  clearAttachmentBytes?: (accountKey: string, tenderId?: string) => Promise<void> | void;
+  clearAttachmentBytes?: RadarAttachmentCleanupFn;
   onAuthRequired?: () => void;
   maxPages?: number;
   /** Non-sensitive diagnostics for attachment cleanup failures (code/count only). */
@@ -192,7 +206,7 @@ export class RadarLifecycleService {
   private readonly now: () => number;
   private readonly listeners = new Set<(event: RadarCacheChangedEvent) => void>();
   private requestFn?: RadarSyncRequester;
-  private attachmentCleaner?: (accountKey: string, tenderId?: string) => Promise<void> | void;
+  private attachmentCleaner?: RadarAttachmentCleanupFn;
   private authRequiredFn?: () => void;
   private readonly maxPages: number;
   private readonly syncInflight = new Map<string, Promise<RadarSyncResult>>();
@@ -201,7 +215,7 @@ export class RadarLifecycleService {
     accountKey: string,
     tenderId: string,
     reason: string,
-  ) => void | Promise<void | { ok: boolean; failedCount?: number; failureCodes?: Record<string, number> }>;
+  ) => void | Promise<void | RadarAttachmentCleanupOutcome>;
   private readonly pendingAttachmentCleanups = new Set<Promise<void>>();
   constructor(options: RadarLifecycleServiceOptions) {
     this.database = createRadarLifecycleDatabase(options.dataDir);
@@ -218,7 +232,7 @@ export class RadarLifecycleService {
     this.requestFn = request;
   }
 
-  setAttachmentCleaner(cleaner: ((accountKey: string, tenderId?: string) => Promise<void> | void) | undefined): void {
+  setAttachmentCleaner(cleaner: RadarAttachmentCleanupFn | undefined): void {
     this.attachmentCleaner = cleaner;
   }
 
@@ -256,7 +270,7 @@ export class RadarLifecycleService {
       accountKey: string,
       tenderId: string,
       reason: string,
-    ) => void | Promise<void | { ok: boolean; failedCount?: number; failureCodes?: Record<string, number> }>,
+    ) => void | Promise<void | RadarAttachmentCleanupOutcome>,
   ): void {
     this.attachmentCleanupHook = hook;
   }
@@ -440,20 +454,7 @@ export class RadarLifecycleService {
     });
     run();
     const row = this.getTender(accountKey, id);
-    if (accepted) {
-      const attachmentIds = Array.isArray(tender.attachments)
-        ? tender.attachments
-          .map((entry) => object(entry)?.id)
-          .filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
-        : undefined;
-      this.syncAttachmentFlags(accountKey, id, {
-        ...(attachmentIds ? { attachments: attachmentIds } : {}),
-        ...(typeof tender.archiveState === 'string' ? { archiveState: tender.archiveState } : {}),
-        ...(typeof tender.version === 'number' && Number.isFinite(tender.version) ? { version: tender.version } : {}),
-        ...(typeof tender.attachmentsVersion === 'number' && Number.isFinite(tender.attachmentsVersion)
-          ? { attachmentsVersion: tender.attachmentsVersion } : { attachmentsVersion: null }),
-      });
-    }
+    if (accepted) this.syncAttachmentFlagsForTender(accountKey, tender);
     if (accepted && row) {
       this.emitCacheChanged({
         reason: source === 'detail' ? 'detail-cached' : source === 'conflict' ? 'conflict-current' : source === 'write' ? 'write-backfill' : 'tender-upserted',
@@ -463,6 +464,24 @@ export class RadarLifecycleService {
       });
     }
     return row;
+  }
+
+  /** Shared P1-5 attachment flag sync for every accepted tender upsert (list/detail/write/conflict/delta). */
+  private syncAttachmentFlagsForTender(accountKey: string, tender: Record<string, unknown>): void {
+    const id = tender.id;
+    if (typeof id !== 'string' || !id) return;
+    const attachmentIds = Array.isArray(tender.attachments)
+      ? tender.attachments
+        .map((entry) => object(entry)?.id)
+        .filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+      : undefined;
+    this.syncAttachmentFlags(accountKey, id, {
+      ...(attachmentIds ? { attachments: attachmentIds } : {}),
+      ...(typeof tender.archiveState === 'string' ? { archiveState: tender.archiveState } : {}),
+      ...(typeof tender.version === 'number' && Number.isFinite(tender.version) ? { version: tender.version } : {}),
+      ...(typeof tender.attachmentsVersion === 'number' && Number.isFinite(tender.attachmentsVersion)
+        ? { attachmentsVersion: tender.attachmentsVersion } : { attachmentsVersion: null }),
+    });
   }
 
   /** List/delta upsert: payload is not a trusted complete detail (`detail_revision = NULL`). */
@@ -587,31 +606,86 @@ export class RadarLifecycleService {
     });
   }
 
-  private scheduleAttachmentCleanupHook(accountKey: string, tenderId: string, reason: string): void {
-    if (reason !== 'deleted' && reason !== 'excluded') return;
+  private normalizeCleanupOutcome(value: void | RadarAttachmentCleanupOutcome): RadarAttachmentCleanupOutcome {
+    if (!value || typeof value !== 'object') return { ok: true };
+    const failedCount = typeof value.failedCount === 'number' ? value.failedCount : undefined;
+    const ok = value.ok === true && !(failedCount !== undefined && failedCount > 0);
+    return { ...value, ok };
+  }
+
+  private reportAttachmentCleanupFailure(outcome: RadarAttachmentCleanupOutcome, fallbackCode = 'ATTACHMENT_CLEANUP_FAILED'): void {
+    const codes = outcome.failureCodes ?? {};
+    const firstCode = Object.keys(codes).find((code) => code.length > 0) ?? fallbackCode;
+    const count = typeof outcome.failedCount === 'number' && outcome.failedCount > 0
+      ? outcome.failedCount
+      : (codes[firstCode] ?? 1);
+    this.onAttachmentCleanupError?.({ reason: 'attachment-cleanup-failed', code: firstCode, count });
+  }
+
+  /**
+   * R5-2 unified P1-5 attachment cleanup protocol: bytes are deleted first; the
+   * attachment cache removes index rows only after every byte delete succeeds
+   * and reports failures through the returned outcome/log. Failed cleanup keeps
+   * index rows retryable and calls onAttachmentCleanupError.
+   */
+  private async performAttachmentCleanup(accountKey: string, tenderId?: string, reason = 'tender-removed'): Promise<RadarAttachmentCleanupOutcome> {
     const hook = this.attachmentCleanupHook;
-    if (!hook) return;
-    const task = (async () => {
-      try {
-        const outcome = await hook(accountKey, tenderId, reason);
-        if (outcome && typeof outcome === 'object' && outcome.ok === false) {
-          const codes = outcome.failureCodes ?? {};
-          const firstCode = Object.keys(codes)[0] ?? 'ATTACHMENT_DELETE_FAILED';
-          this.onAttachmentCleanupError?.({ reason: 'attachment-cleanup-failed', code: firstCode, count: outcome.failedCount ?? 1 });
-        }
-      } catch (error) {
-        const code = (error as { code?: unknown })?.code;
-        this.onAttachmentCleanupError?.({ reason: 'attachment-cleanup-failed', code: typeof code === 'string' && code ? code : 'ATTACHMENT_CLEANUP_FAILED', count: 1 });
+    const cleaner = this.attachmentCleaner;
+    if (tenderId === undefined || !hook) {
+      if (!cleaner) {
+        // No cleanup provider configured (isolated service/test): retain prior metadata behavior.
+        if (tenderId !== undefined) this.deleteTenderAttachmentIndex(accountKey, tenderId);
+        else this.deleteAccountAttachmentIndex(accountKey);
+        return { ok: true };
       }
-    })();
-    this.pendingAttachmentCleanups.add(task);
-    void task.finally(() => { this.pendingAttachmentCleanups.delete(task); });
+      try {
+        // Preserve legacy exact-arity calls for older injected cleaners while passing reason to 3-arg providers.
+        const cleaned = cleaner.length >= 3
+          ? cleaner(accountKey, tenderId, reason)
+          : (tenderId !== undefined ? cleaner(accountKey, tenderId) : cleaner(accountKey));
+        const outcome = this.normalizeCleanupOutcome(await cleaned);
+        if (!outcome.ok) this.reportAttachmentCleanupFailure(outcome);
+        return outcome;
+      } catch (error) {
+        const code = typeof (error as { code?: unknown })?.code === 'string' && (error as { code: string }).code
+          ? (error as { code: string }).code : 'ATTACHMENT_CLEANUP_FAILED';
+        const outcome: RadarAttachmentCleanupOutcome = { ok: false, failedCount: 1, failureCodes: { [code]: 1 } };
+        this.reportAttachmentCleanupFailure(outcome, code);
+        return outcome;
+      }
+    }
+    try {
+      const outcome = this.normalizeCleanupOutcome(await hook(accountKey, tenderId, reason));
+      if (!outcome.ok) this.reportAttachmentCleanupFailure(outcome);
+      return outcome;
+    } catch (error) {
+      const code = typeof (error as { code?: unknown })?.code === 'string' && (error as { code: string }).code
+        ? (error as { code: string }).code : 'ATTACHMENT_CLEANUP_FAILED';
+      const outcome: RadarAttachmentCleanupOutcome = { ok: false, failedCount: 1, failureCodes: { [code]: 1 } };
+      this.reportAttachmentCleanupFailure(outcome, code);
+      return outcome;
+    }
+  }
+
+  private scheduleAttachmentCleanup(accountKey: string, tenderId: string, reason: string): Promise<RadarAttachmentCleanupOutcome> {
+    const task = this.performAttachmentCleanup(accountKey, tenderId, reason);
+    const tracked = task.then(() => undefined, () => undefined);
+    this.pendingAttachmentCleanups.add(tracked);
+    void tracked.finally(() => { this.pendingAttachmentCleanups.delete(tracked); });
+    return task;
+  }
+
+  /** Account-level cleanup shared by logout/switch/read-403 paths (P1-5 bytes-first retry semantics). */
+  async cleanupAccountAttachments(accountKey: string, reason = 'account-cleanup'): Promise<RadarAttachmentCleanupOutcome> {
+    return this.performAttachmentCleanup(accountKey, undefined, reason);
   }
 
   writeRemoved(accountKey: string, entry: { id: string; reason: string; revision: number; lastTitle?: string }): boolean {
     const changed = this.writeRemovedRaw(accountKey, entry);
     if (changed) {
-      this.scheduleAttachmentCleanupHook(accountKey, entry.id, entry.reason);
+      if (entry.reason === 'deleted' || entry.reason === 'excluded') {
+        void this.scheduleAttachmentCleanup(accountKey, entry.id, entry.reason);
+      }
       this.emitCacheChanged({ reason: 'tender-removed', tenderId: entry.id, revision: entry.revision });
     }
     return changed;
@@ -856,10 +930,11 @@ export class RadarLifecycleService {
 
   /**
    * SYNC_TOKEN_INVALID/403 metadata cleanup: clear metadata rows and reset token,
-   * keep sync_state row with rebuilding=1 and a new generation (attachment bytes
-   * are not deleted here).
+   * keep sync_state row with rebuilding=1 and a new generation. Attachment bytes
+   * are never deleted here; attachment index rows are only dropped when
+   * opts.includeAttachmentIndex === true (SYNC_TOKEN_INVALID metadata-only reset).
    */
-  clearAccountMetadataCache(accountKey: string, opts: { archiveState?: string; includeReject?: number } = {}): number {
+  clearAccountMetadataCache(accountKey: string, opts: { archiveState?: string; includeReject?: number; includeAttachmentIndex?: boolean } = {}): number {
     const archiveState = opts.archiveState ?? 'all';
     const includeReject = opts.includeReject ?? 0;
     const run = this.database.transaction(() => {
@@ -873,7 +948,11 @@ export class RadarLifecycleService {
       this.database.prepare('DELETE FROM radar_tender WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_tender_removed WHERE account_key = ?').run(accountKey);
-      this.database.prepare('DELETE FROM radar_attachment_cache WHERE account_key = ?').run(accountKey);
+      // R5-2: 403/callers that clean bytes first must not lose attachment index rows here;
+      // only explicit metadata-only resets (SYNC_TOKEN_INVALID) drop the index immediately.
+      if (opts.includeAttachmentIndex === true) {
+        this.database.prepare('DELETE FROM radar_attachment_cache WHERE account_key = ?').run(accountKey);
+      }
       return nextGeneration;
     });
     const generation = run();
@@ -882,7 +961,7 @@ export class RadarLifecycleService {
   }
 
   private metadataCacheRowCount(accountKey: string): number {
-    const tables = ['radar_tender', 'radar_annotation_cache', 'radar_tender_removed', 'radar_attachment_cache'] as const;
+    const tables = ['radar_tender', 'radar_annotation_cache', 'radar_tender_removed'] as const;
     let total = 0;
     for (const table of tables) {
       const row = this.database.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE account_key = ?`).get(accountKey) as { count: number };
@@ -900,16 +979,9 @@ export class RadarLifecycleService {
     const includeReject = opts.includeReject ?? 0;
     const state = this.getSyncState(accountKey, archiveState, includeReject);
     const alreadyCleared = Boolean(state && state.rebuilding === 1 && state.syncToken === null && this.metadataCacheRowCount(accountKey) === 0);
-    const generation = alreadyCleared ? state!.generation : this.clearAccountMetadataCache(accountKey, { archiveState, includeReject });
+    const generation = alreadyCleared ? state!.generation : this.clearAccountMetadataCache(accountKey, { archiveState, includeReject, includeAttachmentIndex: false });
     if (errorCode) this.recordSyncError(accountKey, errorCode, { archiveState, includeReject });
     return generation;
-  }
-
-  private async cleanAttachmentBytes(accountKey: string, tenderId?: string): Promise<void> {
-    try {
-      if (tenderId) await this.attachmentCleaner?.(accountKey, tenderId);
-      else await this.attachmentCleaner?.(accountKey);
-    } catch { /* cleanup is best effort */ }
   }
 
   /** Account switch cleanup (no-op for unconfirmed). */
@@ -930,15 +1002,15 @@ export class RadarLifecycleService {
       .run(this.now(), accountKey, id);
   }
 
-  private deleteTenderTombstoneAndCaches(accountKey: string, tenderId: string): void {
+  private deleteTenderMetadataAndAnnotations(accountKey: string, tenderId: string): void {
     this.database.prepare('DELETE FROM radar_tender WHERE account_key = ? AND id = ?').run(accountKey, tenderId);
     this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ? AND tender_id = ?').run(accountKey, tenderId);
-    this.database.prepare('DELETE FROM radar_attachment_cache WHERE account_key = ? AND tender_id = ?').run(accountKey, tenderId);
   }
 
   /**
-   * Unified transactional delete helper (B3): tombstone + row + annotation cache + attachment index
-   * commit together, then the injected attachment cleaner removes bytes.
+   * Unified transactional delete helper (B3 + R5-2): tombstone + row + annotation cache commit
+   * together (attachment index rows are retained), then P1-5 bytes-first cleanup removes bytes and
+   * deletes the attachment index only on success; failures keep index rows retryable and report.
    */
   async deleteTenderCompletely(
     accountKey: string,
@@ -951,12 +1023,14 @@ export class RadarLifecycleService {
     const existing = this.getRemovedRaw(accountKey, tenderId);
     if (!row && !existing) {
       // Unknown id: no tombstone, but still best-effort clean any orphan bytes under the account root.
-      await this.cleanAttachmentBytes(accountKey, tenderId);
+      await this.performAttachmentCleanup(accountKey, tenderId, reason);
       return { changed: false, revision: opts.revision ?? 0 };
     }
     const targetRevision = opts.revision ?? Math.max(row?.revision ?? 0, existing?.revision ?? 0);
     const run = this.database.transaction(() => {
-      if (row) this.deleteTenderTombstoneAndCaches(accountKey, tenderId);
+      // R5-2: DB transaction removes tender/annotation + writes tombstone only. Attachment
+      // index rows are deleted by the P1-5 cleanup hook after all bytes are removed.
+      if (row) this.deleteTenderMetadataAndAnnotations(accountKey, tenderId);
       const lastTitle = opts.lastTitle ?? row?.title ?? existing?.lastTitle ?? undefined;
       this.upsertTombstoneRaw(accountKey, {
         id: tenderId, reason, revision: targetRevision,
@@ -964,7 +1038,7 @@ export class RadarLifecycleService {
       });
     });
     run();
-    await this.cleanAttachmentBytes(accountKey, tenderId);
+    await this.performAttachmentCleanup(accountKey, tenderId, reason);
     this.emitCacheChanged({
       reason: opts.eventReason ?? 'tender-removed',
       tenderId, revision: targetRevision, deleted: true,
@@ -986,6 +1060,7 @@ export class RadarLifecycleService {
     let itemsApplied = 0;
     let removedApplied = 0;
     const removedDeleted: string[] = [];
+    const removedCleanup: Array<{ id: string; reason: string }> = [];
     let tokenCommitted = false;
     const run = this.database.transaction(() => {
       for (const rawItem of page.items) {
@@ -994,13 +1069,17 @@ export class RadarLifecycleService {
         const id = tender.id;
         if (typeof id !== 'string' || !id || id.length > 200) continue;
         const cols = this.tenderColumns(tender);
-        if (this.upsertTenderRaw(accountKey, tender, cols, 'delta', generation, fetchedAt)) itemsApplied += 1;
+        if (this.upsertTenderRaw(accountKey, tender, cols, 'delta', generation, fetchedAt)) {
+          itemsApplied += 1;
+          // R5-3: delta items share the same P1-5 attachment flag sync as upsertTender.
+          this.syncAttachmentFlagsForTender(accountKey, tender);
+        }
       }
       // Defensive first-full rule: even if a buggy/mocked server returns removed during a
       // full sync before the first hasMore=false, never delete rows or write tombstones.
       if (!options.full) {
         for (const entry of page.removed) {
-          const applied = this.applyRemovedInTransaction(accountKey, entry, removedDeleted);
+          const applied = this.applyRemovedInTransaction(accountKey, entry, removedDeleted, removedCleanup);
           if (applied) removedApplied += 1;
         }
       }
@@ -1019,6 +1098,9 @@ export class RadarLifecycleService {
       }
     });
     run();
+    for (const pending of removedCleanup) {
+      void this.scheduleAttachmentCleanup(accountKey, pending.id, pending.reason);
+    }
     if (itemsApplied || removedApplied || tokenCommitted) {
       this.emitCacheChanged({
         reason: 'delta-applied',
@@ -1029,7 +1111,12 @@ export class RadarLifecycleService {
     return { items: itemsApplied, removed: removedApplied, tokenCommitted, removedDeleted };
   }
 
-  private applyRemovedInTransaction(accountKey: string, entry: TenderDeltaRemoved, removedDeleted: string[]): boolean {
+  private applyRemovedInTransaction(
+    accountKey: string,
+    entry: TenderDeltaRemoved,
+    removedDeleted: string[],
+    removedCleanup: Array<{ id: string; reason: string }>,
+  ): boolean {
     const reason = entry.reason;
     const tender = this.database.prepare('SELECT revision, title FROM radar_tender WHERE account_key = ? AND id = ?')
       .get(accountKey, entry.id) as { revision: number; title: string } | undefined;
@@ -1039,11 +1126,13 @@ export class RadarLifecycleService {
     if (existing && entry.revision < existing.revision) return false;
     const lastTitle = tender?.title ?? existing?.lastTitle ?? undefined;
     if (reason === 'deleted' || reason === 'excluded') {
-      if (tender) {
-        this.deleteTenderTombstoneAndCaches(accountKey, entry.id);
+      if (tender) this.deleteTenderMetadataAndAnnotations(accountKey, entry.id);
+      const applied = this.upsertTombstoneRaw(accountKey, { id: entry.id, reason, revision: entry.revision, ...(lastTitle ? { lastTitle } : {}) });
+      if (applied) {
         removedDeleted.push(entry.id);
+        removedCleanup.push({ id: entry.id, reason });
       }
-      return this.upsertTombstoneRaw(accountKey, { id: entry.id, reason, revision: entry.revision, ...(lastTitle ? { lastTitle } : {}) });
+      return applied;
     }
     if (reason === 'band_reject' || reason === 'unknown') {
       if (tender) {
@@ -1056,6 +1145,7 @@ export class RadarLifecycleService {
       if (tender) {
         this.database.prepare("UPDATE radar_tender SET archive_state = 'archived' WHERE account_key = ? AND id = ?")
           .run(accountKey, entry.id);
+        this.syncAttachmentFlags(accountKey, entry.id, { archiveState: 'archived' });
       }
       return this.writeRemovedRaw(accountKey, { id: entry.id, reason, revision: entry.revision, lastTitle });
     }
@@ -1063,6 +1153,7 @@ export class RadarLifecycleService {
       if (tender) {
         this.database.prepare("UPDATE radar_tender SET archive_state = 'active' WHERE account_key = ? AND id = ?")
           .run(accountKey, entry.id);
+        this.syncAttachmentFlags(accountKey, entry.id, { archiveState: 'active' });
       }
       this.database.prepare('DELETE FROM radar_tender_removed WHERE account_key = ? AND id = ?').run(accountKey, entry.id);
       return true;
@@ -1159,7 +1250,8 @@ export class RadarLifecycleService {
           return { ok: false, status: 'rebuilding', error: { code: 'SYNC_TOKEN_INVALID', message: envelope.message ?? 'sync token invalid' } };
         }
         rebuiltOnce = true;
-        this.clearAccountMetadataCache(accountKey, { archiveState, includeReject });
+        // SYNC_TOKEN_INVALID is a metadata-only reset: index rows are dropped while bytes stay (existing contract).
+        this.clearAccountMetadataCache(accountKey, { archiveState, includeReject, includeAttachmentIndex: true });
         full = true;
         since = undefined;
         pages = 0;
@@ -1173,8 +1265,9 @@ export class RadarLifecycleService {
         const code = envelope.code === 'ACCESS_DISABLED' || envelope.code === 'PLATFORM_ACCESS_DISABLED' || rawCode === 'ACCESS_DISABLED' || rawCode === 'PLATFORM_ACCESS_DISABLED'
           ? 'ACCESS_DISABLED' : 'FORBIDDEN';
         // Read 403 forbids clearing login tokens; idempotent metadata cleanup + reset syncToken.
+        // Attachments use P1-5 bytes-first cleanup (failed delete keeps index rows for retry).
         this.ensureMetadataCleared(accountKey, code, { archiveState, includeReject });
-        await this.cleanAttachmentBytes(accountKey);
+        await this.cleanupAccountAttachments(accountKey, 'forbidden');
         return {
           ok: false, status: 'forbidden', forbidden: true,
           error: {
@@ -1213,10 +1306,9 @@ export class RadarLifecycleService {
       pages += 1;
       items += applied.items;
       removed += applied.removed;
-      if (applied.removedDeleted.length && this.attachmentCleaner) {
-        for (const tenderId of applied.removedDeleted) {
-          try { await this.attachmentCleaner(accountKey, tenderId); } catch { /* cache cleanup is best effort */ }
-        }
+      if (applied.removedDeleted.length) {
+        // applyDeltaPage scheduled unified P1-5 cleanup for each removed tender; await before returning.
+        await this.whenAttachmentCleanupsSettled();
       }
       if (page.hasMore) {
         if (!page.nextCursor) {
@@ -1388,7 +1480,7 @@ export class RadarLifecycleService {
       const envelope = this.errorFromResult(result);
       const code = envelope.code === 'ACCESS_DISABLED' || envelope.code === 'PLATFORM_ACCESS_DISABLED' ? 'ACCESS_DISABLED' : (envelope.code ?? 'FORBIDDEN');
       this.ensureMetadataCleared(accountKey, code);
-      await this.cleanAttachmentBytes(accountKey);
+      await this.cleanupAccountAttachments(accountKey, 'forbidden');
       return { ok: false, status: 403, code };
     }
     if (result.status === 401) {

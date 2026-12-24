@@ -334,19 +334,24 @@ export class PersonalStore {
     return `personal/attachments/${encodeURIComponent(ownerId)}/${encodeURIComponent(attachmentId)}.bin`;
   }
   async writeAttachment(ownerId: string, attachmentId: string, file: Blob): Promise<string> {
+    const epoch = this.accountEpoch;
     if (!this.available || typeof this.api.agentDataWrite !== 'function') throw new Error(this.error ?? '本地附件暂不可用');
     if (file.size > 6 * 1024 * 1024) throw new Error('本地附件不能超过 6 MB');
     const bytes = new Uint8Array(await file.arrayBuffer());
+    if (epoch !== this.accountEpoch) throw new LocalActionError('ACCOUNT_SWITCHED', '账号已切换');
     let binary = '';
     for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
     const path = this.attachmentPath(ownerId, attachmentId);
     const result = await this.api.agentDataWrite('tender-radar', path, btoa(binary));
+    if (epoch !== this.accountEpoch) throw new LocalActionError('ACCOUNT_SWITCHED', '账号已切换');
     if (!result.ok) throw new Error(errorOf(result));
     return path;
   }
   async readAttachment(ownerId: string, attachmentId: string): Promise<Uint8Array> {
+    const epoch = this.accountEpoch;
     if (!this.available || typeof this.api.agentDataRead !== 'function') throw new Error(this.error ?? '本地附件暂不可用');
     const result = await this.api.agentDataRead('tender-radar', this.attachmentPath(ownerId, attachmentId));
+    if (epoch !== this.accountEpoch) throw new LocalActionError('ACCOUNT_SWITCHED', '账号已切换');
     if (!result.ok || typeof result.content !== 'string') throw new Error(errorOf(result));
     const binary = atob(result.content);
     const bytes = new Uint8Array(binary.length);
@@ -354,7 +359,11 @@ export class PersonalStore {
     return bytes;
   }
   async deleteAttachment(ownerId: string, attachmentId: string): Promise<void> {
-    if (typeof this.api.agentDataDelete === 'function') await this.api.agentDataDelete('tender-radar', this.attachmentPath(ownerId, attachmentId));
+    const epoch = this.accountEpoch;
+    if (typeof this.api.agentDataDelete === 'function') {
+      await this.api.agentDataDelete('tender-radar', this.attachmentPath(ownerId, attachmentId));
+    }
+    if (epoch !== this.accountEpoch) return;
   }
   async addManual(item: PrivateOpportunity, contactSecrets?: { name?: string; phone?: string }): Promise<void> {
     const epoch = this.accountEpoch;
