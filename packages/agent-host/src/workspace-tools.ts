@@ -13,6 +13,7 @@ import {
   WorkspaceGuardError,
 } from './workspace-guard.js';
 import { reportToolAudit, type ToolAuditReporter } from './tool-audit.js';
+import { TOOL_ANNOTATIONS, withToolAnnotations } from './tool-annotations.js';
 
 export interface WorkspaceToolContext {
   cwd: string;
@@ -130,7 +131,7 @@ async function executeAction(
 export function createDeleteToolDefinition(
   ctx: WorkspaceToolContext,
 ): ToolDefinition<any, any, any> {
-  return {
+  return withToolAnnotations({
     name: 'delete',
     label: '删除',
     description: '删除工作区内普通文件或子目录。不能删除 Workspace 根或受保护对象。',
@@ -155,13 +156,13 @@ export function createDeleteToolDefinition(
         throw error;
       }
     },
-  } as ToolDefinition<any, any, any>;
+  }, TOOL_ANNOTATIONS.destructive) as ToolDefinition<any, any, any>;
 }
 
 export function createMoveToolDefinition(
   ctx: WorkspaceToolContext,
 ): ToolDefinition<any, any, any> {
-  return {
+  return withToolAnnotations({
     name: 'move',
     label: '移动',
     description: '移动或重命名工作区内普通文件或子目录。',
@@ -198,5 +199,5 @@ export function createMoveToolDefinition(
         throw error;
       }
     },
-  } as ToolDefinition<any, any, any>;
+  }, TOOL_ANNOTATIONS.write) as ToolDefinition<any, any, any>;
 }

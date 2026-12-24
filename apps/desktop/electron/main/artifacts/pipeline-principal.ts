@@ -22,6 +22,7 @@
  *  - 人工写回：admission → backup → write → 审计(allow)；
  *  - 被拒：admission/白名单拒 → **无落盘** → 审计(denied)。
  */
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import type { AuditStore } from '@sparkii/approval';
 import { dirnamePath, joinPath } from '@sparkii/approval';
@@ -138,6 +139,7 @@ export function createPipelinePrincipal(deps: PipelinePrincipalDeps): PipelinePr
     decision: 'allowed' | 'denied',
     ruleId: string,
     reason?: string,
+    digest?: { bytes: number; sha256: string },
   ) => {
     await deps.audit.append({
       actor: 'artifact-pipeline',
@@ -150,9 +152,12 @@ export function createPipelinePrincipal(deps: PipelinePrincipalDeps): PipelinePr
         workspaceId: req.workspaceId,
         specPath: req.derivedFrom.specPath,
         specVersion: req.derivedFrom.specVersion,
+        ...(digest ? { bytes: digest.bytes, sha256: digest.sha256 } : {}),
         ...(reason ? { reason } : {}),
       }),
       sessionId: req.sessionId ?? undefined,
+      risk: 'write',
+      scope: 'workspace',
     }).catch(() => {});
   };
 
@@ -253,7 +258,10 @@ export function createPipelinePrincipal(deps: PipelinePrincipalDeps): PipelinePr
     }
 
     // 8) 审计在落盘之后（顺序：admission → write → audit）。
-    await audit(req, op, 'allowed', ruleId);
+    await audit(req, op, 'allowed', ruleId, undefined, {
+      bytes: bytes.length,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+    });
     return { ok: true, op, path: relative };
   };
 

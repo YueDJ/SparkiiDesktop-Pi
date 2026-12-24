@@ -1,4 +1,4 @@
-import { ToolCard as UiToolCard } from '@sparkii/ui';
+import { ToolCard as UiToolCard, summarizeToolInput } from '@sparkii/ui';
 import { DiffView } from './DiffView.js';
 
 export interface ToolCardProps {
@@ -10,10 +10,7 @@ export interface ToolCardProps {
 }
 
 function summaryOf(toolName: string, input: unknown): string {
-  const rec = (input ?? {}) as Record<string, unknown>;
-  if (toolName === 'bash') return String(rec.command ?? '');
-  if (typeof rec.path === 'string') return rec.path;
-  return toolName;
+  return summarizeToolInput(toolName, input);
 }
 
 export function ToolCard(props: ToolCardProps) {

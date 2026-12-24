@@ -67,20 +67,14 @@ function tempLayout() {
 }
 
 describe('workspace file service — REAL probe integration (symlink / hard-link)', { timeout: 15_000 }, () => {
-  it('allows a normal in-workspace write/read and audits sessionId→projectPath', async () => {
+  it('allows a normal in-workspace write/read without allowed audit rows', async () => {
     const { workspace } = tempLayout();
     const { service, audits } = makeService(workspace);
     const w = await service.execute('write', { sessionId: 's1', path: 'project.json', content: '{}' });
     expect(w.ok).toBe(true);
     const r = await service.execute('read', { sessionId: 's1', path: 'project.json' });
     expect(r.ok).toBe(true);
-    expect(audits.length).toBeGreaterThanOrEqual(2);
-    const allow = audits.find((a) => a.decision === 'allowed');
-    expect(allow?.sessionId).toBe('s1');
-    expect(allow?.payloadSummary).toContain('projectPath');
-    expect((allow?.payloadSummary ?? '').toLowerCase().replace(/\\\\/g, '/')).toContain(
-      workspace.toLowerCase().replace(/\\/g, '/'),
-    );
+    expect(audits).toEqual([]);
   });
 
   it('lists the workspace root with path "." (P1 rejects an empty path)', async () => {

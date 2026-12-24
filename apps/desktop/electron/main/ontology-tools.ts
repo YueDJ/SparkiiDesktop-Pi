@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { ConnectorError, SparkiiOntoGraph } from '@sparkii/connectors';
 import { knowledgeBackendSettings, type KnowledgeBackendSettings } from './knowledge-settings.js';
 import type { AppSettings } from './settings.js';
@@ -249,13 +250,14 @@ function resultSize(toolName: string, data: unknown): string {
 }
 
 /**
- * 审计摘要：按工具名记录调用与结果规模，不记 token、不记服务端原始信封。
- * 唯一豁免：`ontology.query` 记录查询全文（D16）。
+ * 审计摘要：按工具名记录调用与结果规模，不记 token、不记查询原文。
  */
 export function ontologyAuditSummary(toolName: string, args: Record<string, unknown>, result: unknown): string {
   const query = typeof args.query === 'string' ? args.query : '';
   if (toolName === 'ontology.query') {
-    return query ? `ontology.query ${query}` : 'ontology.query';
+    if (!query) return 'ontology.query';
+    const sha = createHash('sha256').update(query).digest('hex').slice(0, 16);
+    return `ontology.query querySha256:${sha} length:${query.length}`;
   }
 
   const rec = (result && typeof result === 'object' ? result : {}) as OntologyToolResult;

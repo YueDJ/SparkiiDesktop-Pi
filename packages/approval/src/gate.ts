@@ -1,6 +1,6 @@
 import type { ApprovalPolicy } from '@sparkii/config';
 import { Rbac, type Subject } from '@sparkii/identity';
-import { DEFAULT_APPROVAL_TIMEOUT_MS, createProposal, hashPayload, transition, type Proposal, type ProposalSubmission } from './proposal.js';
+import { DEFAULT_APPROVAL_TIMEOUT_MS, createProposal, hashPayload, isBusinessAuditedProposal, transition, type Proposal, type ProposalSubmission } from './proposal.js';
 import { AuditStore } from './audit.js';
 
 export class GateError extends Error {
@@ -69,13 +69,15 @@ export class ApprovalGate {
     }
     if (safeReq.redacted || safeMeta.redacted) p.privacyRedacted = true;
     this.proposals.set(p.id, p);
-    await this.opts.audit.append({
-      actor: meta.actor,
-      action: 'proposal.created',
-      resource: p.toolName,
-      payloadSummary: JSON.stringify({ toolName: p.toolName, target: p.targetSystem }),
-      sessionId: p.sessionId,
-    });
+    if (isBusinessAuditedProposal(p)) {
+      await this.opts.audit.append({
+        actor: meta.actor,
+        action: 'proposal.created',
+        resource: p.toolName,
+        payloadSummary: JSON.stringify({ toolName: p.toolName, target: p.targetSystem }),
+        sessionId: p.sessionId,
+      });
+    }
     // Privacy invalidation or a concurrent transition may have replaced the map entry while audit was pending.
     const canonical = this.proposals.get(p.id);
     if (!canonical) throw new GateError('NOT_FOUND', p.id);
@@ -95,7 +97,9 @@ export class ApprovalGate {
     out.decisionNote = safeNote?.value as string | undefined;
     if (safeBy.redacted || safeNote?.redacted) out.privacyRedacted = true;
     this.proposals.set(id, out);
-    await this.opts.audit.append({ actor: by.userId, action: approved ? 'proposal.approved' : 'proposal.denied', resource: p.toolName, decision: approved ? 'approved' : 'denied', sessionId: p.sessionId });
+    if (isBusinessAuditedProposal(p)) {
+      await this.opts.audit.append({ actor: by.userId, action: approved ? 'proposal.approved' : 'proposal.denied', resource: p.toolName, decision: approved ? 'approved' : 'denied', sessionId: p.sessionId });
+    }
     const canonical = this.proposals.get(id);
     if (!canonical || (expectedTaskId !== undefined && canonical.taskId !== expectedTaskId)) {
       throw new GateError('NOT_PENDING', id);
@@ -132,7 +136,9 @@ export class ApprovalGate {
     if (Date.now() - p.createdAt >= this.profileOf(p.profileId).policy.timeoutMs) {
       const out = transition(p, 'expired');
       this.proposals.set(id, out);
-      await this.opts.audit.append({ actor: 'system', action: 'proposal.expired', resource: p.toolName, decision: 'expired', sessionId: p.sessionId });
+      if (isBusinessAuditedProposal(p)) {
+        await this.opts.audit.append({ actor: 'system', action: 'proposal.expired', resource: p.toolName, decision: 'expired', sessionId: p.sessionId });
+      }
       return this.proposals.get(id) ?? out;
     }
     return p;
@@ -190,14 +196,16 @@ export class ApprovalGate {
       out.decisionNote = this.opts.audit.redactText(reason);
       this.proposals.set(out.id, out);
       cancelled.push(id);
-      await this.opts.audit.append({
-        actor: 'system',
-        action: 'proposal.cancelled',
-        resource: out.toolName,
-        payloadSummary: reason,
-        decision: 'denied',
-        sessionId: out.sessionId,
-      });
+      if (isBusinessAuditedProposal(out)) {
+        await this.opts.audit.append({
+          actor: 'system',
+          action: 'proposal.cancelled',
+          resource: out.toolName,
+          payloadSummary: reason,
+          decision: 'denied',
+          sessionId: out.sessionId,
+        });
+      }
     }
     return cancelled.map((id) => this.proposals.get(id)).filter((proposal): proposal is Proposal => !!proposal);
   }

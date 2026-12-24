@@ -253,4 +253,37 @@ describe('AuditStore', () => {
     expect(parsed.payloadSummary).toBe("x");
     expect(parsed.payload_summary).toBeUndefined();
   });
+
+  it('persists risk/scope as camelCase export fields and keeps legacy nulls absent', async () => {
+    const s = new AuditStore(join(mkdtempSync(join(tmpdir(), 'audit-v2-')), 'a.db'));
+    stores.push(s);
+    const ev = await s.append({
+      actor: 'agent', action: 'action.denied', resource: 'write',
+      decision: 'denied', risk: 'write', scope: 'external',
+    });
+    expect(ev.risk).toBe('write');
+    expect(ev.scope).toBe('external');
+    const parsed = JSON.parse((await s.exportJsonl()).trim());
+    expect(parsed.risk).toBe('write');
+    expect(parsed.scope).toBe('external');
+  });
+
+  it('redacts registered secrets from risk/scope on append, history cleanup and read paths', async () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'audit-risk-scope-')), 'a.db');
+    const store = new AuditStore(path);
+    stores.push(store);
+    const secret = 'R8_AUDIT_RISK_SCOPE_SECRET_71C';
+    store.redactTexts([secret]);
+    const appended = await store.append({
+      actor: 'agent', action: 'action.ask', risk: `write-${secret}`, scope: `external-${secret}`,
+    });
+    expect(JSON.stringify(appended)).not.toContain(secret);
+    expect(JSON.stringify(await store.query({ action: 'action.ask' }))).not.toContain(secret);
+    expect(await store.exportJsonl()).not.toContain(secret);
+    // 历史行/绕过写入路径进入库的旧值：读取与导出仍必须脱敏。
+    const db = (store as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => unknown } } }).db;
+    db.prepare('UPDATE audit SET risk = ?, scope = ? WHERE id = ?').run(secret, secret, appended.id);
+    expect(JSON.stringify(await store.query({ action: 'action.ask' }))).not.toContain(secret);
+    expect(await store.exportJsonl()).not.toContain(secret);
+  });
 });

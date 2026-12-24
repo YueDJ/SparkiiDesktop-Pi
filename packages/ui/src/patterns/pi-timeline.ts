@@ -226,6 +226,21 @@ function pushMessage(out: ChatEntry[], role: 'user' | 'assistant', text: string,
   out.push({ kind: 'message', id: id('m'), role, text, thinking, streaming: false });
 }
 
+function normalizeToolArguments(raw: unknown): Record<string, unknown> {
+  const record = asRecord(raw);
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return record;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    } catch {
+      return { value: raw };
+    }
+    return { value: raw };
+  }
+  return {};
+}
+
 function normalizeSessionEntry(raw: unknown, out: ChatEntry[]): void {
   const record = asRecord(raw);
   const type = String(record.type ?? '');
@@ -247,7 +262,7 @@ function normalizeSessionEntry(raw: unknown, out: ChatEntry[]): void {
           if (blockRec.type !== 'toolCall') continue;
           const toolCallId = typeof blockRec.id === 'string' ? blockRec.id : undefined;
           const toolName = String(blockRec.name ?? '');
-          out.push({ kind: 'tool', id: id('t'), toolName, input: blockRec.arguments ?? {}, toolCallId });
+          out.push({ kind: 'tool', id: id('t'), toolName, input: normalizeToolArguments(blockRec.arguments), toolCallId });
         }
       }
       return;

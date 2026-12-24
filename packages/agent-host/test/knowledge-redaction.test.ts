@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +10,7 @@ import {
 } from '../src/knowledge-redaction.js';
 import { createPiSdkSessionHost } from '../src/pi-sdk-runtime.js';
 import type { PiRuntimeEnvelope } from '../src/pi-runtime-transport.js';
+import { scrubKnowledgeSessionText } from '../src/knowledge-redaction.js';
 
 const BODY = 'GenerativeAl 检索正文片段';
 
@@ -202,6 +204,155 @@ describe('knowledge redaction at persistence layer', () => {
       expect((state.sessionFile as string).startsWith(sessionsDir.replace(/[\\/]+$/, ''))).toBe(true);
     } finally {
       host.current().dispose();
+    }
+  });
+
+  it('P2-A1/A2: write/edit toolCall references and oversized read/bash results are slimmed on disk only', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'pi-slim-'));
+    const manager = SessionManager.create(dir, dir);
+    const file = manager.getSessionFile();
+    wrapSessionManagerPersistence(manager, { now: () => 1_800_000_000_000 });
+    const writeContent = 'WRITE_SECRET_BODY_\nsecond line';
+    const hugeRead = 'READ_BODY_'.repeat(30_000);
+    manager.appendMessage({
+      role: 'assistant', timestamp: 1_800_000_000_000,
+      content: [{ type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'C:/ws/a.txt', content: writeContent } }],
+    } as never);
+    manager.appendMessage({
+      role: 'assistant', timestamp: 1_800_000_000_000,
+      content: [{ type: 'toolCall', id: 'c2', name: 'edit', arguments: { path: 'C:/ws/a.txt', edits: [{ oldText: 'OLD_SECRET_TEXT', newText: 'NEW_SECRET_TEXT' }] } }],
+    } as never);
+    manager.appendMessage({
+      role: 'toolResult', toolCallId: 'c3', toolName: 'read', timestamp: 1_800_000_000_000,
+      content: [{ type: 'text', text: hugeRead }],
+    } as never);
+    const raw = await readFile(file!, 'utf8');
+    expect(raw).not.toContain('WRITE_SECRET_BODY');
+    expect(raw).not.toContain('OLD_SECRET_TEXT');
+    expect(raw).not.toContain('NEW_SECRET_TEXT');
+    expect(raw).not.toContain(hugeRead);
+    expect(Buffer.byteLength(raw, 'utf8')).toBeLessThan(Buffer.byteLength(hugeRead, 'utf8'));
+    expect(raw).toContain('[truncated: totalBytes=');
+    const entries = raw.trim().split('\n').map((line) => JSON.parse(line));
+    const writeCall = entries.find((e) => e.message?.content?.[0]?.toolCallId === undefined && e.message?.content?.[0]?.name === 'write')
+      ?? entries.find((e) => e.message?.content?.[0]?.name === 'write');
+    const writeArgs = writeCall.message.content[0].arguments;
+    expect(writeArgs).toMatchObject({ path: 'C:/ws/a.txt', bytes: Buffer.byteLength(writeContent, 'utf8'), lineCount: 2, redacted: true });
+    expect(writeArgs.sha256).toBe(createHash('sha256').update(writeContent).digest('hex'));
+    // 内存中的本轮消息不被改写（模型仍看到原文）。
+    expect(JSON.stringify(manager.getEntries())).toContain('WRITE_SECRET_BODY');
+    // getBranch 返回剥离副本（compaction/branch summary 输入无旧正文）。
+    expect(JSON.stringify(manager.getBranch())).not.toContain('WRITE_SECRET_BODY');
+    expect(JSON.stringify(manager.getBranch())).toContain('redacted');
+    const reopened = SessionManager.open(file!);
+    expect(JSON.stringify(reopened.buildSessionProjection().messages)).not.toContain('WRITE_SECRET_BODY');
+    expect(JSON.stringify(reopened.buildSessionProjection().messages)).toContain('[truncated: totalBytes=');
+  });
+
+  it('P2-A3/A4/B13: serialize failures emit onError and persist only serialize-error marker', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'pi-serialize-error-'));
+    const manager = SessionManager.create(dir, dir);
+    const file = manager.getSessionFile();
+    const errors: Array<{ code: string; message: string }> = [];
+    wrapSessionManagerPersistence(manager, {
+      now: () => 1_800_000_000_000,
+      onError: (error) => errors.push(error),
+    });
+    manager.appendMessage({
+      role: 'assistant', timestamp: 1_800_000_000_000,
+      content: [{ type: 'toolCall', id: 'c-bad', name: 'write', arguments: { path: 'C:/ws/a.txt', content: { secret: 'RAW_BODY_SECRET' } } }],
+    } as never);
+    const raw = await readFile(file!, 'utf8');
+    expect(raw).not.toContain('RAW_BODY_SECRET');
+    expect(raw).toContain('serialize-error');
+    expect(errors).toEqual([expect.objectContaining({ code: 'serialize-error' })]);
+  });
+
+  it('P2-A3: scrubKnowledgeSessionText applies TTL and removes legacy approval custom entries idempotently', async () => {
+    const now = 1_800_000_000_000;
+    const oldTs = new Date(now - 31 * 24 * 60 * 60 * 1000).toISOString();
+    const freshTs = new Date(now - 2 * 24 * 60 * 60 * 1000).toISOString();
+    const raw = [
+      { type: 'session', id: 's1', version: 3 },
+      { type: 'custom', id: 'c-approval', customType: 'approval_required', data: { requestId: 'r' } },
+      { type: 'message', id: 'm-old-read', timestamp: oldTs, message: { role: 'toolResult', toolCallId: 'c1', toolName: 'read', content: [{ type: 'text', text: 'OLD_READ_SECRET' }] } },
+      { type: 'message', id: 'm-fresh-read', timestamp: freshTs, message: { role: 'toolResult', toolCallId: 'c2', toolName: 'read', content: [{ type: 'text', text: 'FRESH_READ_KEEP' }] } },
+      { type: 'message', id: 'm-write', timestamp: freshTs, message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c3', name: 'write', arguments: { path: 'a.txt', content: 'WRITE_SECRET' } }] } },
+    ].map((entry) => JSON.stringify(entry)).join('\n');
+    const first = scrubKnowledgeSessionText(raw, now);
+    expect(first.changed).toBe(true);
+    expect(first.text).not.toContain('approval_required');
+    expect(first.text).not.toContain('OLD_READ_SECRET');
+    expect(first.text).toContain('FRESH_READ_KEEP');
+    expect(first.text).not.toContain('WRITE_SECRET');
+    expect(first.text).toContain('ttl-expired');
+    const second = scrubKnowledgeSessionText(first.text, now);
+    expect(second.changed).toBe(false);
+    expect(second.text).toBe(first.text);
+  });
+
+  it('P2-A7: reopened slimmed session completes next provider request with context placeholders', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'pi-reopen-context-'));
+    await writeFile(join(dir, 'auth.json'), '{"anthropic":{"type":"apiKey","apiKey":"test-only"}}', 'utf8');
+    const file = join(dir, 'reopen.jsonl');
+    const now = 1_800_000_000_000;
+    const oldTs = new Date(now - 31 * 24 * 60 * 60 * 1000).toISOString();
+    const freshTs = new Date(now - 2 * 24 * 60 * 60 * 1000).toISOString();
+    const lines = [
+      { type: 'session', version: 3, id: 's-reopen', timestamp: freshTs, cwd: dir },
+      { type: 'message', id: 'm1', parentId: null, timestamp: freshTs, message: { role: 'user', content: [{ type: 'text', text: '继续' }] } },
+      { type: 'message', id: 'm2', parentId: 'm1', timestamp: freshTs, message: { role: 'assistant', content: [
+        { type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.txt', sha256: 'a'.repeat(64), bytes: 3, lineCount: 1, redacted: true } },
+        { type: 'toolCall', id: 'c2', name: 'bash', arguments: { commandSha256: 'c'.repeat(64), commandLength: 12, redacted: 'ttl-expired' } },
+      ] } },
+      { type: 'message', id: 'm3', parentId: 'm2', timestamp: oldTs, message: { role: 'toolResult', toolCallId: 'c2', toolName: 'bash', content: [{ type: 'text', text: '{"redacted":"ttl-expired","sha256":"' + 'e'.repeat(64) + '","bytes":5,"note":"输出已过 TTL，需要时重新执行"}' }] } },
+      { type: 'message', id: 'm4', parentId: 'm3', timestamp: freshTs, message: { role: 'toolResult', toolCallId: 'c3', toolName: 'read', content: [{ type: 'text', text: 'HEAD\n[truncated: totalBytes=999, sha256=' + 'b'.repeat(64) + ']' }] } },
+    ];
+    await writeFile(file, lines.map((line) => JSON.stringify(line)).join('\n') + '\n', 'utf8');
+    const captured: string[] = [];
+    let modelCalls = 0;
+    const streamSpy = vi.spyOn(ModelRuntime.prototype, 'streamSimple');
+    streamSpy.mockImplementation(((model: any, context: any) => {
+      modelCalls += 1;
+      captured.push(JSON.stringify(context.messages));
+      const message = {
+        role: 'assistant', content: [{ type: 'text', text: 'ok' }],
+        api: model.api, provider: model.provider, model: model.id,
+        usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+        stopReason: 'stop', timestamp: Date.now(),
+      };
+      return { async *[Symbol.asyncIterator]() { yield { type: 'done', reason: 'stop' }; }, result: async () => message };
+    }) as any);
+    const transport = {
+      postMessage: () => {},
+      onMessage: () => () => {},
+    };
+    const host = await createPiSdkSessionHost({ transport, cwd: dir, agentDir: dir });
+    const errors: string[] = [];
+    host.current().onRuntimeError?.((error: any) => { errors.push(String(error?.message ?? error)); });
+    try {
+      await host.current().setApiKey('anthropic', 'test-only');
+      await host.configureSaddle({
+        tools: [], cwd: dir, workspaceRoot: dir, systemPrompt: 'test',
+        model: { provider: 'anthropic', modelId: 'claude-haiku-4-5' },
+      });
+      await host.switchSession(file);
+      const settled = new Promise<void>((resolve) => {
+        const off = host.current().subscribe((event: any) => {
+          if (event?.type === 'agent_settled') { off?.(); resolve(); }
+        });
+      });
+      await host.current().prompt('继续', { originToken: 'origin-test', promptId: 'prompt-reopen' });
+      await vi.waitFor(() => expect(modelCalls).toBeGreaterThanOrEqual(1), { timeout: 3000 });
+      await settled;
+      expect(errors).toEqual([]);
+      expect(captured[0]).not.toContain('BASH_OLD_OUTPUT');
+      expect(captured[0]).toContain('正文已引用化，需要时请重新 read 该文件');
+      expect(captured[0]).toContain('<命令正文已过 TTL，已省略>');
+      expect(captured[0]).toContain('[truncated: totalBytes=999');
+    } finally {
+      host.current().dispose();
+      streamSpy.mockRestore();
     }
   });
 });

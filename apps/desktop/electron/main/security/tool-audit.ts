@@ -23,6 +23,7 @@ export interface RecordToolAuditInput {
   workspaceRoot?: string;
   profileId?: string;
   audit: ToolAuditSink;
+  /** @deprecated 不再写入日志，仅为兼容旧调用保留 */
   logger?: ToolAuditLogger;
 }
 
@@ -48,7 +49,7 @@ export function redactUserHomePath(value: string | undefined): string | undefine
  */
 export async function recordToolAuditEvent(input: RecordToolAuditInput): Promise<void> {
   const event = input.event;
-  if (!event || (event.decision !== 'denied' && event.decision !== 'failed')) return;
+  if (!event || (event.decision !== 'denied' && event.decision !== 'failed' && event.decision !== 'unaccounted')) return;
   const toolName = clean(event.toolName, 120);
   const code = clean(event.code, 80);
   const ruleId = clean(event.ruleId, 160);
@@ -65,31 +66,23 @@ export async function recordToolAuditEvent(input: RecordToolAuditInput): Promise
     code,
     ruleId,
   };
-  const action = event.decision === 'denied' ? 'tool.local.denied' : 'tool.local.failed';
+  const action = event.decision === 'denied'
+    ? 'tool.local.denied'
+    : event.decision === 'unaccounted'
+      ? 'tool.local.unaccounted'
+      : 'tool.local.failed';
+  const auditDecision = event.decision === 'unaccounted' ? 'failed' : event.decision;
   try {
     await input.audit.append({
       actor: input.actor,
       action,
       resource: toolName,
-      decision: event.decision,
+      decision: auditDecision,
       ruleId,
       sessionId: input.sessionId,
       payloadSummary: JSON.stringify(payload),
     });
   } catch {
-    // Audit failure must never break tool execution or logging.
-  }
-  try {
-    input.logger?.log({
-      level: event.decision === 'denied' ? 'warn' : 'info',
-      msg: action,
-      ctx: {
-        sessionId: input.sessionId,
-        ...(input.profileId ? { profileId: input.profileId } : {}),
-        ...payload,
-      },
-    });
-  } catch {
-    // Logging must not break tool execution or audit.
+    // Audit failure must never break tool execution.
   }
 }

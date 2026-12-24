@@ -207,10 +207,7 @@ describe('workspace CRUD passthrough', () => {
       expect.objectContaining({ taskId: 't1' }),
       expect.objectContaining({ approvedHighRisk: false, actionId: expect.any(String) }),
     );
-    expect(h.auditEvents.map((event) => event.action)).toEqual([
-      'action.allowed',
-      'action.executed',
-    ]);
+    expect(h.auditEvents).toEqual([]);
   });
 
   it('executes delete and move inside the workspace with no proposal', async () => {
@@ -251,6 +248,40 @@ describe('ask mode and session memory', () => {
     expect(out.status).toBe('executed');
     expect(h.requestApproval).not.toHaveBeenCalled();
     expect(h.execute.mock.calls[0][2]).toMatchObject({ approvedHighRisk: false });
+  });
+
+  it('records ask + approved only for an approved external write (no allowed/executed double rows)', async () => {
+    const out = await h.router.route(write({ path: 'C:/outside/a.txt', content: 'x' }), 's1');
+    expect(out.status).toBe('executed');
+    expect(h.auditEvents.map((e) => e.action)).toEqual(['action.ask', 'action.approved']);
+    expect(h.auditEvents.every((e) => e.risk === 'write' && e.scope === 'external')).toBe(true);
+    expect(h.auditEvents.some((e) => e.action === 'action.executed' || e.action === 'action.allowed')).toBe(false);
+  });
+
+  it('records ask + denied only when the user rejects an external write', async () => {
+    h = await harness({ approval: { choice: 'deny', proposalId: 'p1' } });
+    const out = await h.router.route(write({ path: 'C:/outside/a.txt', content: 'x' }), 's1');
+    expect(out.status).toBe('denied');
+    expect(h.auditEvents.map((e) => e.action)).toEqual(['action.ask', 'action.denied']);
+    expect(h.execute).not.toHaveBeenCalled();
+  });
+
+  it('keeps a single action.allowed row for external read and safe shell without action.executed', async () => {
+    await h.router.route(write({ path: 'C:/outside/a.txt', content: 'x' }, 'read'), 's1');
+    expect(h.auditEvents.map((e) => e.action)).toEqual(['action.allowed']);
+    expect(h.auditEvents[0]).toMatchObject({ risk: 'read', scope: 'external' });
+    h.auditEvents.length = 0;
+    await h.router.route(bash('r-shell', 'node --version'), 's1');
+    expect(h.auditEvents.map((e) => e.action)).toEqual(['action.allowed']);
+    expect(h.auditEvents[0]).toMatchObject({ risk: 'read', scope: 'system' });
+  });
+
+  it('records only action.failed when a workspace write fails after execution', async () => {
+    h.execute.mockRejectedValueOnce(new Error('disk full'));
+    const out = await h.router.route(write({ path: 'C:/ws/a.txt', content: 'x' }), 's1');
+    expect(out.status).toBe('failed');
+    expect(h.auditEvents.map((e) => e.action)).toEqual(['action.failed']);
+    expect(h.auditEvents[0]).toMatchObject({ risk: 'write', scope: 'workspace', decision: 'failed' });
   });
 
   it('asks once for an external write, writes after once approval and asks again next time', async () => {

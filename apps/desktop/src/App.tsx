@@ -15,6 +15,7 @@ import { clearProjectListCache, dropLegacyProjectListCache } from '../shared/bid
 import { useAgentSurface } from './platform/surface-registry.js';
 import { SurfaceBoundary } from './shell/error-boundary.js';
 import { currentThemeName, diag } from './platform/surface-diagnostics.js';
+import { createAuditExporter } from './audit/audit-export.js';
 import {
   bindSession,
   clearCurrentSession,
@@ -514,19 +515,6 @@ function AppShell() {
     return () => { cancelled = true; };
   }, [api, loadAgents]);
 
-  const exportAudit = (jsonl: string) => {
-    // 服务器权威导出:使用主进程 diagnostics 返回的完整审计 JSONL
-    api.diagnostics().then((d) => downloadText(`sparkii-audit-${new Date().toISOString().slice(0, 10)}.jsonl`, d.audit)).catch(() => {
-      const blob = new Blob([jsonl], { type: 'application/x-ndjson' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `sparkii-audit-${new Date().toISOString().slice(0, 10)}.jsonl`;
-      a.click();
-      URL.revokeObjectURL(url);
-    });
-  };
-
   const downloadText = (filename: string, text: string) => {
     const blob = new Blob([text], { type: 'application/x-ndjson' });
     const url = URL.createObjectURL(blob);
@@ -536,6 +524,8 @@ function AppShell() {
     a.click();
     URL.revokeObjectURL(url);
   };
+
+  const exportAudit = createAuditExporter(downloadText);
 
   const refreshSessions = (agentId?: string) => {
     // 目录只更新元数据 / 补行 / 删行，不写 active。高亮在传给 Shell 前从 current 派生。
