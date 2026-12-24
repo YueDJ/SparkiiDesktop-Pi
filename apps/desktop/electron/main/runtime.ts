@@ -374,6 +374,7 @@ export async function assemble(opts: {
       localAppData,
       dataDir: opts.dataDir,
       volumes,
+      installDirs: [dirname(process.execPath), process.resourcesPath].filter(Boolean),
     };
     // 重解析点属性走常驻原生探针（SandboxProbe.exe reparse-daemon）。默认实现每次
     // inspect 启动一个 PowerShell（本机 ~0.7s），而一次工作区准入会 inspect ~87 次，

@@ -23,6 +23,7 @@ export interface WindowsPlatformOptions {
   dataDir: string;
   volumes?: string[];
   credentialDirs?: string[];
+  installDirs?: string[];
   /** Windows attribute reader; injectable for non-symlink reparse-point regressions. */
   readReparsePointAttribute?: (path: string) => Promise<number>;
 }
@@ -290,24 +291,64 @@ export function windowsProtectedRoots(
     win32.join(opts.home, '.git-credentials'),
     win32.join(opts.home, '.gitconfig'),
   ];
+  const startupDirs = [
+    win32.join(opts.appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup'),
+    ...(opts.programData
+      ? [win32.join(opts.programData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'StartUp')]
+      : []),
+  ];
   const rawRoots: ProtectedRoot[] = [
-    { path: opts.home, policy: 'boundary' },
+    { path: opts.home, policy: 'boundary', riskClass: 'deny' },
     ...(opts.volumes ?? []).map((path) => ({
       path,
       policy: 'boundary' as const,
+      riskClass: 'deny' as const,
     })),
-    { path: opts.windowsDir, policy: 'closure' },
-    { path: opts.programFiles, policy: 'closure' },
+    { path: opts.windowsDir, policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'system' },
+    { path: opts.programFiles, policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'app-data' },
     ...(opts.programFilesX86
-      ? [{ path: opts.programFilesX86, policy: 'closure' as const }]
+      ? [{
+          path: opts.programFilesX86,
+          policy: 'closure' as const,
+          riskClass: 'high-risk' as const,
+          highRiskCategory: 'app-data' as const,
+        }]
       : []),
     ...(opts.programData
-      ? [{ path: opts.programData, policy: 'closure' as const }]
+      ? [{
+          path: opts.programData,
+          policy: 'closure' as const,
+          riskClass: 'high-risk' as const,
+          highRiskCategory: 'system' as const,
+        }]
       : []),
-    { path: opts.appData, policy: 'closure' },
-    { path: opts.localAppData, policy: 'closure' },
-    { path: opts.dataDir, policy: 'closure' },
-    ...credentials.map((path) => ({ path, policy: 'closure' as const })),
+    { path: opts.appData, policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'app-data' },
+    {
+      path: win32.join(opts.appData, 'SparkiiDesktop'),
+      policy: 'closure',
+      riskClass: 'high-risk',
+      highRiskCategory: 'app-data',
+    },
+    { path: opts.localAppData, policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'app-data' },
+    { path: opts.dataDir, policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'app-data' },
+    ...(opts.installDirs ?? []).filter(Boolean).map((path) => ({
+      path,
+      policy: 'closure' as const,
+      riskClass: 'high-risk' as const,
+      highRiskCategory: 'app-data' as const,
+    })),
+    ...startupDirs.map((path) => ({
+      path,
+      policy: 'closure' as const,
+      riskClass: 'high-risk' as const,
+      highRiskCategory: 'startup' as const,
+    })),
+    ...credentials.map((path) => ({
+      path,
+      policy: 'closure' as const,
+      riskClass: 'high-risk' as const,
+      highRiskCategory: 'credentials' as const,
+    })),
   ];
 
   const seen = new Set<string>();

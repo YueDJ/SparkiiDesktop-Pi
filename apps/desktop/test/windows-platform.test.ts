@@ -7,6 +7,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { admitWorkspace, type WorkspacePathProbe } from '@sparkii/approval';
 import {
   createWindowsPathProbe,
   windowsPathKey,
@@ -31,19 +32,94 @@ describe('windowsProtectedRoots', () => {
   it('marks system, program, app data, credentials, and Sparkii roots as closures', () => {
     const roots = windowsProtectedRoots(baseOptions);
     expect(roots).toEqual(expect.arrayContaining([
-      { path: 'C:/Windows', policy: 'closure' },
-      { path: 'C:/Program Files', policy: 'closure' },
-      { path: 'C:/Program Files (x86)', policy: 'closure' },
-      { path: 'C:/ProgramData', policy: 'closure' },
-      { path: 'C:/Users/me/AppData/Roaming', policy: 'closure' },
-      { path: 'C:/Users/me/AppData/Local', policy: 'closure' },
-      { path: 'C:/Users/me/AppData/Roaming/Sparkii/data', policy: 'closure' },
-      { path: 'C:/Users/me/.ssh', policy: 'closure' },
-      { path: 'C:/Users/me/.aws', policy: 'closure' },
-      { path: 'C:/Users/me', policy: 'boundary' },
-      { path: 'C:/', policy: 'boundary' },
-      { path: 'D:/', policy: 'boundary' },
+      { path: 'C:/Windows', policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'system' },
+      { path: 'C:/Program Files', policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'app-data' },
+      { path: 'C:/Program Files (x86)', policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'app-data' },
+      { path: 'C:/ProgramData', policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'system' },
+      { path: 'C:/Users/me/AppData/Roaming', policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'app-data' },
+      { path: 'C:/Users/me/AppData/Local', policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'app-data' },
+      { path: 'C:/Users/me/AppData/Roaming/Sparkii/data', policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'app-data' },
+      { path: 'C:/Users/me/.ssh', policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'credentials' },
+      { path: 'C:/Users/me/.aws', policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'credentials' },
+      { path: 'C:/Users/me', policy: 'boundary', riskClass: 'deny' },
+      { path: 'C:/', policy: 'boundary', riskClass: 'deny' },
+      { path: 'D:/', policy: 'boundary', riskClass: 'deny' },
     ]));
+  });
+});
+
+describe('windowsProtectedRoots riskClass contract', () => {
+  const opts = {
+    home: 'C:/Users/me',
+    windowsDir: 'C:/Windows',
+    programFiles: 'C:/Program Files',
+    programFilesX86: 'C:/Program Files (x86)',
+    programData: 'C:/ProgramData',
+    appData: 'C:/Users/me/AppData/Roaming',
+    localAppData: 'C:/Users/me/AppData/Local',
+    dataDir: 'C:/Users/me/AppData/Local/SparkiiDesktop/data',
+    volumes: ['C:/'],
+    installDirs: ['C:/Program Files/SparkiiDesktop'],
+  };
+
+  function probe(): WorkspacePathProbe {
+    const key = (v: string) => v.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    return {
+      inspect: async (target) => ({
+        displayPath: target,
+        canonicalPath: target,
+        identity: `object:${key(target)}`,
+        nearestExistingAncestor: target,
+        isDirectory: true,
+        isReparsePoint: false,
+        exists: true,
+      }),
+      isSameOrDescendant: async (root, target) => {
+        const r = key(root);
+        const t = key(target);
+        return t === r || t.startsWith(`${r}/`);
+      },
+      isSameObject: async (left, right) => key(left) === key(right),
+    };
+  }
+
+  it('tags every protected root with an explicit riskClass and category', () => {
+    const roots = windowsProtectedRoots(opts);
+    const key = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const exact = (path: string) => roots.find((root) => key(root.path) === key(path))!;
+    const byPath = (fragment: string) =>
+      roots.find((root) => root.path.toLowerCase().includes(fragment.toLowerCase()))!;
+    expect(exact('C:/Users/me')).toMatchObject({ riskClass: 'deny', policy: 'boundary' });
+    expect(exact('C:/')).toMatchObject({ riskClass: 'deny', policy: 'boundary' });
+    expect(byPath('Users/me')).toMatchObject({ riskClass: 'deny', policy: 'boundary' });
+    expect(byPath('Windows')).toMatchObject({ riskClass: 'high-risk', policy: 'closure', highRiskCategory: 'system' });
+    expect(byPath('SparkiiDesktop/data')).toMatchObject({ riskClass: 'high-risk', policy: 'closure', highRiskCategory: 'app-data' });
+    expect(byPath('.ssh')).toMatchObject({ riskClass: 'high-risk', policy: 'closure', highRiskCategory: 'credentials' });
+    expect(byPath('Start Menu/Programs/Startup')).toMatchObject({ riskClass: 'high-risk', highRiskCategory: 'startup' });
+    expect(byPath('Program Files/SparkiiDesktop')).toMatchObject({ riskClass: 'high-risk', highRiskCategory: 'app-data' });
+  });
+
+  it('still rejects a workspace admitted inside a high-risk root', async () => {
+    const roots = windowsProtectedRoots(opts);
+    const result = await admitWorkspace({
+      target: 'C:/Users/me/AppData/Local/SparkiiDesktop/data/project',
+      protectedRoots: roots,
+      probe: probe(),
+    });
+    expect(result).toMatchObject({ ok: false, ruleId: 'workspace.closure-root' });
+  });
+
+  it('rejects an input root inside a high-risk root', async () => {
+    const { createTaskGrant } = await import('../electron/main/security/task-grant-factory.js');
+    await expect(createTaskGrant({
+      sessionId: 's1', agentId: 'general', profileId: 'general', actorId: 'u1',
+      unattended: false, planMode: 'execute', permissionMode: 'ask',
+      workspacePath: 'C:/Users/me/Documents/Sparkii/workspaces/general/p1',
+      scratchParent: 'C:/Users/me/AppData/Local/SparkiiDesktop/data/tasks',
+      inputRoots: ['C:/Windows/win.ini'],
+      protectedRoots: windowsProtectedRoots(opts),
+      probe: probe(),
+    })).rejects.toThrow(/closure root/i);
   });
 });
 
