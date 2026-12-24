@@ -289,6 +289,28 @@ describe('W6 上传确认（03/04）与 preflight/startReview', () => {
     return ctx;
   }
 
+  it('草稿态（sessionId=null）首次上传前自动 createSession 并绑定，preflight/startReview 使用新会话', async () => {
+    const createSession = vi.fn().mockResolvedValue({ ok: true, sessionId: 's-new', workspacePath: 'C:/ws/new' });
+    const contractPreflight = vi.fn().mockResolvedValue(makePreflight());
+    const contractStartReview = vi.fn().mockResolvedValue({ ok: true, reviewId: REVIEW_ID, sessionId: 's-new', resumed: false });
+    const ctx = renderSurface(
+      { createSession, contractPreflight, contractStartReview },
+      {},
+      { sessionId: null },
+    );
+    await waitFor(() => expect(screen.getByTestId('config-sync-chip').textContent).toContain('企业配置 v3'));
+    fireEvent.click(screen.getByTestId('upload'));
+    await screen.findByTestId('confirm-contract-type');
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(createSession).toHaveBeenCalledWith({ profileId: 'contract-review' });
+    expect(ctx.actions.openSession).toHaveBeenCalledWith('s-new');
+    expect(contractPreflight).toHaveBeenCalledWith({ sessionId: 's-new', documentPath: DOCUMENT_PATH });
+    fireEvent.click(screen.getByTestId('start-review'));
+    await waitFor(() => expect(contractStartReview).toHaveBeenCalledTimes(1));
+    expect(contractStartReview.mock.calls[0][0].sessionId).toBe('s-new');
+    expect(createSession).toHaveBeenCalledTimes(1);
+  });
+
   it('03/04 折叠默认值来自 configSummary/preflight，展开修改后重装审查范围，开始审核传入确认值且连点一次', async () => {
     const { api, actions } = await enterConfirm({
       contractStartReview: vi.fn().mockResolvedValue({ reviewId: REVIEW_ID }),

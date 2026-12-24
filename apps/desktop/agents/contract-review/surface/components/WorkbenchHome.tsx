@@ -178,7 +178,24 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
   const startingRef = useRef(false);
   const choosingRef = useRef(false);
   const mountedRef = useRef(true);
-  useEffect(() => () => { mountedRef.current = false; }, []);
+
+  // 合同审核工作面在壳层是 workflow 草稿态（sessionId 初始为 null）。preflight/startReview 都要求
+  // 真实会话（服务端事件、pin 快照、导出工作区都按 sessionId 归属），所以首次选择文件/开始审核前
+  // 懒创建一条空会话并绑定到当前草稿；已有会话时直接复用，不重复建。
+  const sessionIdRef = useRef<string | null>(sessionId);
+  useEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
+  const ensureSessionId = async (): Promise<string> => {
+    const existing = sessionIdRef.current;
+    if (existing) return existing;
+    const create = (api as any).createSession;
+    if (typeof create !== 'function') throw new Error('当前版本暂不支持创建审核会话，请更新应用后重试');
+    const res = await create({ profileId: 'contract-review' });
+    const sid = res && typeof res === 'object' && typeof (res as any).sessionId === 'string' ? (res as any).sessionId : '';
+    if (!sid) throw new Error('创建审核会话失败，请稍后重试');
+    sessionIdRef.current = sid;
+    try { actions.openSession(sid); } catch { /* noop */ }
+    return sid;
+  };  useEffect(() => () => { mountedRef.current = false; }, []);
 
   const sourceIsBuiltin = configState.configSummary?.source === 'builtin' || !configState.active?.configVersion || configState.phase === 'auth-required';
   const knowledgeText = knowledgeNotice(configState);
@@ -222,7 +239,8 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
       return;
     }
     try {
-      const res = await api.contractPreflight({ sessionId: sessionId ?? '', documentPath: path });
+      const sid = await ensureSessionId();
+      const res = await api.contractPreflight({ sessionId: sid, documentPath: path });
       if (!mountedRef.current || preflightSeq.current !== seq) return;
       if (!res || (res as any).ok === false || (res as any).error) {
         setPreflightLoading(false);
@@ -320,8 +338,9 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
       ...(next.templateId ? { templateId: next.templateId } : {}),
     };
     try {
+      const sid = await ensureSessionId();
       const res = await api.contractPreflight({
-        sessionId: sessionId ?? '',
+        sessionId: sid,
         documentPath: selectedPath,
         draftInput: input,
       });
@@ -375,8 +394,9 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
       ...(draft.templateId ? { templateId: draft.templateId } : {}),
     };
     try {
+      const sid = await ensureSessionId();
       const raw = await api.contractStartReview({
-        sessionId: sessionId ?? '',
+        sessionId: sid,
         documentPath: selectedPath,
         input,
       });
