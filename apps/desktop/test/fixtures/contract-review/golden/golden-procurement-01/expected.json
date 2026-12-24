@@ -44,7 +44,7 @@
       "quote": "乙方逾期交货的，每逾期一日按合同总价的1%支付违约金；甲方逾期付款的，不承担违约责任。",
       "severity": "high",
       "tier": "must_hold",
-      "legalBasisPending": true
+      "legalBasis": {"entryId":"civil-585","checksum":"fd7b5d2a8384d3725dca66fb8ebdc267e5ec1de5e30a60345e8d408e25a8e302","lawName":"中华人民共和国民法典","articleNo":"第五百八十五条","version":"2026.12"}
     }
   ],
   "expectedElements": {

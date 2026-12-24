@@ -27,7 +27,7 @@ test('contract review pilot acceptance', async () => {
     },
   });
   const page = await app.firstWindow();
-  await page.getByTestId('agent-card-contract').click();
+  await page.getByTestId('agent-card-contract-review').click();
   await expect(page.getByRole('button', { name: 'Ask' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Auto review' })).toBeVisible();
   await expect(page.getByText(/Host Git Bash/)).toBeVisible();

@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "id": "golden-software-01",
-  "contractType": "software_development",
-  "expectedContractType": { "value": "software_development", "source": "detected" },
+  "contractType": "software",
+  "expectedContractType": { "value": "software", "source": "detected" },
   "myRole": "party_b",
   "redacted": true,
   "requiredFindings": [
@@ -52,7 +52,7 @@
       "quote": "甲方应在收到乙方书面验收申请后____个工作日内组织验收。",
       "severity": "medium",
       "tier": "legal_confirm",
-      "legalBasisPending": true
+      "legalBasis": {"entryId":"civil-496","checksum":"ddcd5526aa927bfc82b1fa7ec9a043575ab369f302e756009ff3b16dccba706e","lawName":"中华人民共和国民法典","articleNo":"第四百九十六条","version":"2026.12"}
     }
   ],
   "expectedElements": {
