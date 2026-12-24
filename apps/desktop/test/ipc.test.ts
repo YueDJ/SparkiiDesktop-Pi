@@ -11423,7 +11423,7 @@ describe('P0b-2 production IPC acceptance (report.export + requestExportReport +
 });
 
 describe('P0b-3 production IPC knowledge.fetch_document', () => {
-  it('routes knowledge.fetch_document through actionRouter/executeConnectorRead/cacheRagFile with 0 ask, no action.allowed, trusting rag-cache (guard does not apply)', async () => {
+  it('routes knowledge.fetch_document/search and cacheRagFile failure through production actionRouter/executeConnectorRead with 0 ask, no action.allowed, sanitized CONNECTOR_IO and audit matrix', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'ipc-p0b3-kb-'));
     dirs.push(dataDir);
     const piAgentDir = join(dataDir, 'pi-agent');
@@ -11528,6 +11528,18 @@ describe('P0b-3 production IPC knowledge.fetch_document', () => {
       if (path === '/api/v1/datasets/ds/documents/doc1') {
         return new Response(new Uint8Array([104, 105, 106]), { status: 200, headers: { 'content-type': 'application/octet-stream' } });
       }
+      if (path === '/api/v1/datasets/ds/documents/doc2') {
+        throw new Error('PROBE_LEAK_MARKER /internal/secret/rag-cache/doc2');
+      }
+      if (path === '/api/v1/retrieval') {
+        return new Response(JSON.stringify({
+          code: 0,
+          data: {
+            chunks: [{ id: 'c1', content: 'SECRET-CHUNK', document_id: 'doc1', document_keyword: 'doc1.pdf', dataset_id: 'ds', similarity: 0.9 }],
+            doc_aggs: [{ document_id: 'doc1', document_name: 'doc1.pdf', count: 1 }],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
       throw new Error(`unexpected request ${url}`);
     }));
     const handlers = await registeredHandlers();
@@ -11554,6 +11566,55 @@ describe('P0b-3 production IPC knowledge.fetch_document', () => {
     expect(String(reads[0].payloadSummary)).not.toContain('doc1.pdf');
     expect(String(reads[0].payloadSummary)).not.toContain('hij');
     expect(lifecycle.active('s1')).toBeTruthy();
+
+    const searchOut = await onAction({
+      requestId: 'kb-search-1', toolName: 'knowledge.search', args: { query: 'SECRET-QUERY' },
+    });
+    expect(searchOut.status).toBe('executed');
+    expect(searchOut.decision).toMatchObject({ decision: 'allow', ruleId: 'platform.connector-read' });
+    expect(searchOut.result).toMatchObject({
+      ok: true,
+      data: { chunks: [expect.objectContaining({ content: 'SECRET-CHUNK' })] },
+    });
+    expect(fetched).toContain('/api/v1/retrieval:Bearer rag-key');
+    expect(approvalEvents).toHaveLength(0);
+    expect(guard).not.toHaveBeenCalled();
+    const searchRows = await audit.query({});
+    expect(searchRows.some((r) => r.action === 'action.ask')).toBe(false);
+    expect(searchRows.some((r) => r.action === 'action.allowed')).toBe(false);
+    expect(searchRows.some((r) => r.action === 'action.failed')).toBe(false);
+    const readsAfterSearch = searchRows.filter((r) => r.action === 'tool.read');
+    expect(readsAfterSearch).toHaveLength(2);
+    const searchRead = readsAfterSearch.find((r) => r.resource === 'knowledge.search')!;
+    expect(searchRead).toBeTruthy();
+    const searchSummary = String(searchRead.payloadSummary);
+    expect(searchSummary).not.toContain('SECRET-QUERY');
+    expect(searchSummary).not.toContain('SECRET-CHUNK');
+    expect(searchSummary).not.toContain('doc1.pdf');
+    expect(lifecycle.active('s1')).toBeTruthy();
+
+    const failedOut = await onAction({
+      requestId: 'kb-fetch-fail', toolName: 'knowledge.fetch_document',
+      args: { datasetId: 'ds', documentId: 'doc2', fileName: 'a.pdf' },
+    });
+    expect(failedOut.status).toBe('failed');
+    expect(failedOut.error).toEqual({ code: 'CONNECTOR_IO', message: 'rag-cache 路径非法或写入失败' });
+    expect(JSON.stringify(failedOut)).not.toContain('PROBE_LEAK_MARKER');
+    const failedCachePath = join(dataDir, 'rag-cache', 'sparkiirag', 'ds', 'doc2.pdf');
+    expect(existsSync(failedCachePath)).toBe(false);
+    const finalRows = await audit.query({});
+    expect(finalRows.filter((r) => r.action === 'action.failed')).toHaveLength(1);
+    expect(finalRows.filter((r) => r.action === 'tool.read.failed')).toHaveLength(1);
+    expect(finalRows.some((r) => r.action === 'action.ask')).toBe(false);
+    expect(finalRows.some((r) => r.action === 'action.allowed')).toBe(false);
+    expect(JSON.stringify(finalRows)).not.toContain('PROBE_LEAK_MARKER');
+    expect(lifecycle.active('s1')).toBeTruthy();
+    const openFailure = await handlers.get('sparkii:openRagDocument')!(null, {
+      backend: 'sparkiirag', datasetId: 'ds', documentId: 'doc2', fileName: 'a.pdf',
+    });
+    expect(openFailure).toEqual({ ok: false, error: 'rag-cache 路径非法或写入失败' });
+    expect(JSON.stringify(openFailure)).not.toContain('PROBE_LEAK_MARKER');
+    expect(guard).not.toHaveBeenCalled();
     audit.close();
   });
 });

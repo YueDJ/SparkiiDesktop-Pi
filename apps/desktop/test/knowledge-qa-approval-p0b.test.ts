@@ -20,7 +20,6 @@ import { createConnectorExportAudit } from '../electron/main/security/action-aud
 import { TaskLifecycle } from '../electron/main/security/task-lifecycle.js';
 import { createSessionApprovalMemory } from '../electron/main/security/approval-memory.js';
 import { createRuntimeActionRouter } from '../electron/main/security/runtime-action-router.js';
-import { validateApproval } from '../electron/main/security/approval-settlement.js';
 import { buildOldFileSummaryLines } from '../electron/main/security/approval-preview.js';
 
 const grant: TaskGrant = {
@@ -81,7 +80,7 @@ describe('P0b-A4/A10 knowledge-qa', () => {
     expect(badExt.path.endsWith('.exe')).toBe(false);
     expect(relative(cacheDir, badExt.path).startsWith('..')).toBe(false);
     expect(existsSync(badExt.path)).toBe(true);
-    // legacy 扁平路径：写入 .env 旧文件；请求同名安全扩展时不得返回 .env，也不允许写出 cacheDir
+    // legacy 扁平路径：存在 secret.env 旧文件；请求 fileName 为 secret.env 时安全扩展名白名单会丢弃 .env，不得返回旧文件，也不允许写出 cacheDir
     writeFileSync(join(cacheDir, 'secret.env'), 'OLD-SECRET');
     const req = await fetchAndCacheDocument({ client, cacheDir, datasetId: 'ds', documentId: 'secret', fileName: 'secret.env' });
     expect(req.path.endsWith('.env')).toBe(false);
@@ -130,7 +129,7 @@ describe('P0b-A4/A10 knowledge-qa', () => {
     expect(fetchDocument).toHaveBeenCalledTimes(1);
   });
 
-  it('knowledge.fetch_document executes through real Router/Gate/AuditStore with zero ask, no action.allowed, metadata-only tool.read and failure audit', async () => {
+  it('knowledge.fetch_document executes through real Router/Gate/AuditStore with zero ask, no action.allowed and metadata-only tool.read', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'p0b-kb-real-'));
     tmpDirs.push(dir);
     const profile = await loadProfile(join(__dirname, '..', 'agents', 'knowledge-qa'), { allowUnsigned: true });
@@ -199,10 +198,10 @@ describe('P0b-A4/A10 knowledge-qa', () => {
     expect(String(readRows[0].payloadSummary)).not.toContain('doc1.pdf');
     expect(String(readRows[0].payloadSummary)).not.toContain('secret-body');
 
-    fetchOutcome = { ok: false, error: { code: 'CONNECTOR_IO', message: 'rag-cache 路径非法或写入失败' } };
+    fetchOutcome = { ok: false, error: { code: 'CONNECTOR_IO', message: 'mock fetchDocument failure' } };
     const failed = await router.route({
       requestId: 'kb-fetch-2', toolName: 'knowledge.fetch_document',
-      args: { datasetId: 'ds', documentId: 'doc1', fileName: 'bad.exe' },
+      args: { datasetId: 'ds', documentId: 'doc1', fileName: 'doc1.pdf' },
     }, 'kb-s1', admission, () => {});
     expect(failed.status).toBe('failed');
     expect(failed.error).toMatchObject({ code: 'CONNECTOR_IO' });

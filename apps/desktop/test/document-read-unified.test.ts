@@ -253,7 +253,7 @@ describe('P0b-A10 document.read unified', () => {
         agentDisplayName: () => 'bid',
       },
       knowledge: {
-        runSearch: vi.fn(async () => ({ ok: true, chunks: [{ content: 'secret chunk body' }] })),
+        runSearch: vi.fn(async () => ({ ok: true, data: { chunks: [{ content: 'secret chunk body' }] } })),
         fetchDocument: vi.fn(),
       },
     });

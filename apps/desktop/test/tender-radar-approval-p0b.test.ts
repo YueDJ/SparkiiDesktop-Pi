@@ -133,7 +133,7 @@ describe('P0b-A4 real router/gate/audit integration', () => {
     });
     const exportAudit = createConnectorExportAudit({ audit, actor: () => 'u1', containsValue: (v) => audit.containsValue(v) });
     const invokeTool = vi.fn(over.invoke ?? (async () => ({ ok: true, data: { ok: true } })));
-    const runSearch = vi.fn(over.runSearch ?? (async () => ({ ok: true, chunks: [] })));
+    const runSearch = vi.fn(over.runSearch ?? (async () => ({ ok: true, data: { chunks: [] } })));
     const validateProposalTarget = vi.fn(over.validateTarget ?? (async () => ({ ok: true as const })));
     const sessionPromptGuard = vi.fn(over.guard ?? (async () => ({ ok: true })));
     const provider = over.capabilityGateway ?? new CapabilityGateway();
