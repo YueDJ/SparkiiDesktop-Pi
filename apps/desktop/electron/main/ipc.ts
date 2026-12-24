@@ -169,7 +169,7 @@ import { authorizeDocumentReadPaths } from './security/document-access.js';
 import { buildApprovalPreview, buildOldFileSummaryLines } from './security/approval-preview.js';
 import { createConnectorExportAudit } from './security/action-audit.js';
 import { createConnectorActionExecutor, buildBusinessAction, toMainAdmissionToken, toTaskAdmissionToken, mapConnectorExportOutcome } from './security/connector-action-executor.js';
-import { P0B_UNIFIED_TOOLS } from './security/p0b-rollout.js';
+import { P0B_UNIFIED_TOOLS, rejectLegacyProposalTool } from './security/p0b-rollout.js';
 import { createContractExportProposeContext } from './contract-review/propose-context.js';
 import { createExportBindSavePath } from './security/export-bind.js';
 import { validateApproval } from './security/approval-settlement.js';
@@ -1078,6 +1078,14 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       assertRuntimeRequest(context, captured);
       const owner = resolveRuntimeOrigin(sessionId, context.originToken, captured.client, captured.lease);
       if (!owner) throw new Error(`session ${sessionId} proposal origin is not executable`);
+      const blocked = rejectLegacyProposalTool(request.toolName, declaredToolsForProfile(profileId));
+      if (blocked) {
+        void rt.audit.append({
+          actor: rt.subject?.userId ?? 'agent', action: 'proposal.denied', resource: request.toolName,
+          sessionId, decision: 'denied', payloadSummary: blocked.error.code,
+        }).catch(() => {});
+        return { approved: false, proposalId: request.requestId, status: 'denied', code: blocked.error.code, ruleId: blocked.error.code === 'TOOL_ROUTE_MIGRATED' ? 'platform.tool-route-migrated' : 'profile.tool-not-declared', reason: blocked.error.message };
+      }
       const taskId = owner?.taskId;
       const admission = owner?.admission;
       const assertOwner = (): void => {

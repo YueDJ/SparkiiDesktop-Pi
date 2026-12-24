@@ -18,6 +18,7 @@ import { runMainKnowledgeSearch } from './rag-search.js';
 import { executeDocumentRead } from './document-read.js';
 import { executeOntologyTool } from './ontology-tools.js';
 import { profilePoolMeta } from './pool-meta.js';
+import { rejectLegacyProposalTool } from './security/p0b-rollout.js';
 
 const allTools = new Map<string, ToolDef>(
   [documentConnector, knowledgeConnector, reportConnector, sparkiiOntoConnector].flatMap((c) => c.tools.map((t) => [t.name, t] as const)),
@@ -658,6 +659,17 @@ export async function runWorkflow(
       assertBinding(sessionId!);
       const owner = rt.resolveRuntimeOrigin?.(sessionId!, context?.originToken, slot.client, bindingLease);
       if (!owner) throw new Error(`session ${sessionId} workflow proposal origin is not executable`);
+      let memoryToolsEnabled = false;
+      try { memoryToolsEnabled = rt.agentOf(profileId).manifest.memory?.enabled !== false && rt.memory?.getSettings().enabled === true; } catch { memoryToolsEnabled = false; }
+      const declared = new Set([
+        ...rt.agentOf(profileId).tools.map((tool) => tool.toLowerCase()),
+        ...(memoryToolsEnabled ? ['memory_remember', 'memory_search', 'memory_forget'] : []),
+      ]);
+      const blocked = rejectLegacyProposalTool(req.toolName, declared);
+      if (blocked) {
+        void rt.audit?.append({ actor: rt.subject?.userId ?? 'agent', action: 'proposal.denied', resource: req.toolName, sessionId: sessionId!, decision: 'denied', payloadSummary: blocked.error.code });
+        return { approved: false, proposalId: req.requestId, status: 'denied', code: blocked.error.code, ruleId: blocked.error.code === 'TOOL_ROUTE_MIGRATED' ? 'platform.tool-route-migrated' : 'profile.tool-not-declared', reason: blocked.error.message };
+      }
       const taskId = owner.taskId;
       const admission = owner.admission;
       const assertOwner = (): void => {
