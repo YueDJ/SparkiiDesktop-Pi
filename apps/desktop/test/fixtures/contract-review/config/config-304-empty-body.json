@@ -1,0 +1,34 @@
+{
+  "fixtureVersion": 1,
+  "name": "config-304-empty-body",
+  "description": "条件请求 ETag 命中：HTTP 304 空 body（无 JSON/无信封），不解析 body；保留缓存、不调 handleAuthFailure",
+  "source": "config-contract-v1.md §4.3 步骤 1 / §4.4 SMOKE-304；spec §3.1.5 第 1 行",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/client/contract-review/config",
+    "headers": {
+      "Authorization": "Bearer spk_fixture",
+      "If-None-Match": "\"cr-3-1a2b3c4d5e6f7081\""
+    }
+  },
+  "response": {
+    "status": 304,
+    "headers": {
+      "etag": "\"cr-3-1a2b3c4d5e6f7081\"",
+      "cache-control": "private, no-store",
+      "vary": "Authorization",
+      "x-request-id": "req-fixture-002"
+    },
+    "body": null
+  },
+  "expect": {
+    "classify": "cache-hit-304",
+    "phase": "ready",
+    "source": "cache",
+    "etagMatched": true,
+    "parseBody": false,
+    "cacheWrite": false,
+    "authFailureCalled": false,
+    "retry": false
+  }
+}

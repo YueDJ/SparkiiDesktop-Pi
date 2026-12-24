@@ -1,0 +1,30 @@
+{
+  "fixtureVersion": 1,
+  "name": "config-404-html",
+  "description": "HTTP 404 非 JSON/HTML：与 JSON 信封同样按 platform-unsupported 处理（404 先于非 JSON 判定）",
+  "source": "config-contract-v1.md §4.3 步骤 2 / §4.4 SMOKE-404；spec §3.1.5 第 2 行",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/client/contract-review/config",
+    "headers": {
+      "Authorization": "Bearer spk_fixture"
+    }
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "text/html; charset=utf-8",
+      "x-request-id": "req-fixture-003"
+    },
+    "body": "<!doctype html><html><head><title>404 Not Found</title></head><body><h1>404 Not Found</h1><p>nginx</p></body></html>"
+  },
+  "expect": {
+    "classify": "platform-unsupported",
+    "phase": "platform-unsupported",
+    "source": "builtin",
+    "authFailureCalled": false,
+    "clearTicket": false,
+    "cacheWrite": false,
+    "retry": false
+  }
+}

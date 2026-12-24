@@ -1,0 +1,176 @@
+{
+  "fixtureVersion": 1,
+  "name": "config-knowledge-empty-binding",
+  "description": "dataset_ids=[] 且 missing_dataset_count=0：企业不绑定任何库（不是全部可读库）→ degradedReason=no_binding，不调 retrieval",
+  "source": "config-contract-v1.md §2.7 硬约束；spec §3.1.2/§6.3 #11",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/client/contract-review/config",
+    "headers": {
+      "Authorization": "Bearer spk_fixture"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "etag": "\"cr-4-2a3b4c5d6e7f8091\"",
+      "cache-control": "private, no-store",
+      "vary": "Authorization",
+      "x-request-id": "req-fixture-001"
+    },
+    "body": {
+      "code": 0,
+      "data": {
+        "config_version": 4,
+        "updated_at": "2026-12-22T16:40:12+08:00",
+        "published_at": "2026-12-22T16:40:12+08:00",
+        "published_by": {
+          "id": "u_li_jing",
+          "display_name": "李静"
+        },
+        "company": {
+          "legal_name": "辰普森（上海）数字科技有限公司",
+          "aliases": [
+            "辰普森",
+            "辰普森科技"
+          ],
+          "unified_social_credit_code": "91310115MA1K4C8X2Q",
+          "registered_address": "上海市浦东新区张江路 88 号 3 幢 502 室",
+          "legal_representative": "陈志远",
+          "contact_name": "周敏",
+          "contact_title": "商务负责人",
+          "contact_email": "zhou.min@chenpusen.com"
+        },
+        "role": {
+          "default_our_role": "party_b",
+          "negotiation_scale": "balanced",
+          "escalation_targets": [
+            {
+              "department": "法务",
+              "name": "李静"
+            }
+          ]
+        },
+        "business_lines": [
+          "bim",
+          "software",
+          "procurement"
+        ],
+        "templates": [
+          {
+            "template_id": "tpl_2026_software_dev",
+            "template_access": "ok",
+            "version": "2026.12",
+            "comparison_enabled": true,
+            "dataset_id": "ds_contract_business",
+            "document_id": "doc_2026_software_dev_template",
+            "document_name": "2026 版软件委托开发合同模板.docx",
+            "clauses": [
+              {
+                "clause_no": 1,
+                "text": "甲方、乙方的全称、统一社会信用代码、住所与法定代表人。",
+                "locked": true,
+                "fillable": true,
+                "fillable_fields": [
+                  "party_a_name"
+                ]
+              },
+              {
+                "clause_no": 3,
+                "text": "合同总价为人民币（含税）________（¥________），税率 6%，增值税专用发票。",
+                "locked": true,
+                "fillable": true,
+                "fillable_fields": [
+                  "contract_total_price"
+                ]
+              }
+            ],
+            "locked_clauses": [
+              {
+                "clause_no": 1,
+                "title": "合同主体与定义",
+                "excerpt": "甲方、乙方的全称、统一社会信用代码、住所与法定代表人。"
+              },
+              {
+                "clause_no": 3,
+                "title": "合同金额与税费",
+                "excerpt": "合同总价为人民币（含税）¥________，税率 6%，增值税专用发票。"
+              }
+            ],
+            "fillable_fields": [
+              {
+                "key": "party_a_name",
+                "label": "甲方名称",
+                "clause_no": 1,
+                "group": "主体信息",
+                "required": true
+              },
+              {
+                "key": "contract_total_price",
+                "label": "合同总价",
+                "clause_no": 3,
+                "group": "金额与付款",
+                "required": true
+              }
+            ]
+          }
+        ],
+        "review_rules": [
+          {
+            "id": "pay-001",
+            "category": "payment",
+            "title": "大小写金额不一致",
+            "severity": "high",
+            "enabled": true,
+            "checkpoints": [
+              "合同总价大小写不一致、币种未明确，或未写明含税/不含税、税率与发票类型。"
+            ],
+            "tiers": [
+              "must_hold",
+              "priority",
+              "concede"
+            ],
+            "default_tier": "must_hold",
+            "revisions": {
+              "a": "合同总价为人民币（大写）________（¥________），含增值税，税率 6%，乙方在付款前开具等额增值税专用发票。",
+              "b": "合同总价为人民币（含税）________（¥________），税率 6%，乙方在甲方付款前开具等额增值税专用发票。",
+              "c": "合同总价为人民币（含税）________（¥________），双方确认含税总价及开票安排后按约付款。"
+            },
+            "basis": "公司规则 · 合同注意事项 四-1"
+          }
+        ],
+        "checklist_name": "辰普森标准清单 v3",
+        "knowledge": {
+          "dataset_ids": [],
+          "datasets": [],
+          "missing_dataset_count": 0,
+          "top_k": 8,
+          "similarity_threshold": 0.55
+        },
+        "law_library": {
+          "id": "prc-contract-law",
+          "version": "2026.12",
+          "updated_at": "2026-12-20T09:00:00+08:00",
+          "checksum": "3bc337147ae64da9402e1bc586b6bd34a5e4113b1208f71755c3bea2bb8fe90f",
+          "entry_count": 96
+        },
+        "warnings": [],
+        "template_forbidden_count": 0
+      },
+      "message": "success"
+    }
+  },
+  "expect": {
+    "classify": "enterprise-ready",
+    "knowledge": {
+      "datasetIds": [],
+      "datasets": [],
+      "missingDatasetCount": 0,
+      "datasetIdsEmptySemantics": "none"
+    },
+    "degradedReason": "no_binding",
+    "uiHint": "企业未绑定知识库",
+    "neverRetrieveAll": true
+  }
+}

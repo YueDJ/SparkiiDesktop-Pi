@@ -1,0 +1,73 @@
+{
+  "fixtureVersion": 1,
+  "name": "template-ok",
+  "description": "wire 模板 ACL：template_access=ok（完整 clauses/locked_clauses/fillable_fields；顺序保持输入顺序）",
+  "source": "config-contract-v1.md §2.5/§4.2；spec §4.11.1",
+  "kind": "template-wire",
+  "payload": {
+    "template_id": "tpl_2026_software_dev",
+    "template_access": "ok",
+    "version": "2026.12",
+    "comparison_enabled": true,
+    "dataset_id": "ds_contract_business",
+    "document_id": "doc_2026_software_dev_template",
+    "document_name": "2026 版软件委托开发合同模板.docx",
+    "clauses": [
+      {
+        "clause_no": 1,
+        "text": "甲方、乙方的全称、统一社会信用代码、住所与法定代表人。",
+        "locked": true,
+        "fillable": true,
+        "fillable_fields": [
+          "party_a_name"
+        ]
+      },
+      {
+        "clause_no": 3,
+        "text": "合同总价为人民币（含税）________（¥________），税率 6%，增值税专用发票。",
+        "locked": true,
+        "fillable": true,
+        "fillable_fields": [
+          "contract_total_price"
+        ]
+      }
+    ],
+    "locked_clauses": [
+      {
+        "clause_no": 1,
+        "title": "合同主体与定义",
+        "excerpt": "甲方、乙方的全称、统一社会信用代码、住所与法定代表人。"
+      },
+      {
+        "clause_no": 3,
+        "title": "合同金额与税费",
+        "excerpt": "合同总价为人民币（含税）¥________，税率 6%，增值税专用发票。"
+      }
+    ],
+    "fillable_fields": [
+      {
+        "key": "party_a_name",
+        "label": "甲方名称",
+        "clause_no": 1,
+        "group": "主体信息",
+        "required": true
+      },
+      {
+        "key": "contract_total_price",
+        "label": "合同总价",
+        "clause_no": 3,
+        "group": "金额与付款",
+        "required": true
+      }
+    ]
+  },
+  "expect": {
+    "templateAccess": "ok",
+    "adapterShape": "TemplateModel",
+    "counts": {
+      "lockedClauseCount": 2,
+      "fillableFieldCount": 2
+    },
+    "behavior": "evaluate-if-comparison_enabled===true"
+  }
+}

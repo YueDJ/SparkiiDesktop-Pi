@@ -1,0 +1,65 @@
+{
+  "fixtureVersion": 1,
+  "name": "bootstrap-none",
+  "description": "bootstrap 读取成功但从未发布：features.contractReview=false + app_configs.contract_review={status:\"none\"}；草稿绝不下发暗示生效",
+  "source": "config-contract-v1.md §5.2 示例；spec §3.1.3",
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "private, no-store",
+      "vary": "Authorization",
+      "x-request-id": "req-fixture-001"
+    },
+    "body": {
+      "code": 0,
+      "data": {
+        "contract_version": "v1",
+        "server": {
+          "base_url": "https://rag.corp.com",
+          "api_prefix": "/api/v1",
+          "radar_prefix": "/v1"
+        },
+        "user": {
+          "id": "u-1",
+          "display_name": "张三",
+          "roles": [
+            "sales"
+          ],
+          "email": "zhang@corp.com"
+        },
+        "tenant": {
+          "knowledge_datasets": [],
+          "features": {
+            "tenderRadar": true,
+            "contractReview": false
+          },
+          "app_configs": {
+            "contract_review": {
+              "status": "none"
+            }
+          },
+          "partial": false
+        },
+        "session": {
+          "session_id": "s-1",
+          "expires_at": "2030-01-01T00:00:00Z"
+        },
+        "policy": {
+          "min_client_version": "",
+          "llm_mode": "gateway"
+        }
+      },
+      "message": "success"
+    }
+  },
+  "expect": {
+    "featureEnabled": false,
+    "appConfig": {
+      "status": "none"
+    },
+    "partial": false,
+    "action": "unconfigured+invalidate-active-cache",
+    "authFailureCalled": false
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "fixtureVersion": 1,
+  "name": "config-404-json-envelope",
+  "description": "HTTP 404 JSON 信封（含 body.code=404）：平台不支持该端点→platform-unsupported 回退内置，不清票、不写缓存、不重试",
+  "source": "config-contract-v1.md §4.3 步骤 2；spec §3.1.5 第 2 行",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/client/contract-review/config",
+    "headers": {
+      "Authorization": "Bearer spk_fixture"
+    }
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "private, no-store",
+      "vary": "Authorization",
+      "x-request-id": "req-fixture-001"
+    },
+    "body": {
+      "code": 404,
+      "data": {
+        "reason": "endpoint_not_supported"
+      },
+      "message": "not found"
+    }
+  },
+  "expect": {
+    "classify": "platform-unsupported",
+    "phase": "platform-unsupported",
+    "source": "builtin",
+    "authFailureCalled": false,
+    "clearTicket": false,
+    "cacheWrite": false,
+    "retry": false,
+    "ttlMinutes": 10
+  }
+}

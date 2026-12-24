@@ -1,0 +1,38 @@
+{
+  "fixtureVersion": 1,
+  "name": "config-200-403-acl-not-ready",
+  "description": "HTTP 200 code:403 data.reason=acl_not_ready：回退通用内置清单并标「权限未就绪」，保留票、不重试、不冒充企业配置",
+  "source": "config-contract-v1.md §2.7/§4.4；spec §3.1.5 第 7b 行",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/client/contract-review/config",
+    "headers": {
+      "Authorization": "Bearer spk_fixture"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "private, no-store",
+      "vary": "Authorization",
+      "x-request-id": "req-fixture-001"
+    },
+    "body": {
+      "code": 403,
+      "data": {
+        "reason": "acl_not_ready"
+      },
+      "message": "forbidden"
+    }
+  },
+  "expect": {
+    "classify": "acl-not-ready",
+    "phase": "ready",
+    "source": "builtin",
+    "authFailureCalled": false,
+    "keepTicket": true,
+    "retry": false,
+    "fallbackLabel": "权限未就绪"
+  }
+}

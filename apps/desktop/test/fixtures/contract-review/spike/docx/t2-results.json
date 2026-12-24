@@ -1,0 +1,307 @@
+[
+  {
+    "file": "01-table-merged.docx",
+    "bytes": 9001,
+    "sha256": "3dcfbe49e29e5fbc2214f0db76ce1a79997a5cfface9e942a1301bed5efb6e18",
+    "mammothVersion": "1.12.2",
+    "docxPreviewVersion": "0.4.0",
+    "htmlHasTable": true,
+    "docxToMarkdownEqualHtmlToMarkdown": true,
+    "docxToMarkdownEqualExtractRawText": false,
+    "lengths": {
+      "docxToMarkdown": 191,
+      "htmlToMarkdown": 191,
+      "extractRawText": 145
+    },
+    "tailSamples": {
+      "md": "\"年 5 月 10 日。\\n\"",
+      "h2md": "\"年 5 月 10 日。\\n\"",
+      "raw": "\" 5 月 10 日。\\n\\n\""
+    },
+    "naiveHtmlStructureTextEqual": true,
+    "canonicalStrategyStructureTextEqual": true,
+    "structureBlockCount": 5,
+    "table": {
+      "source": {
+        "gridCols": 3,
+        "rowCount": 4,
+        "cellCountsPerRow": [
+          3,
+          3,
+          3,
+          2
+        ],
+        "merges": {
+          "vMergeRestart": 1,
+          "vMergeContinue": 1,
+          "gridSpanGt1": 1
+        },
+        "matrix": [
+          [
+            "序号",
+            "设备名称",
+            "金额（元）"
+          ],
+          [
+            "1",
+            "服务器主机",
+            "12,000"
+          ],
+          [
+            "",
+            "配套机柜",
+            "3,000"
+          ],
+          [
+            "合计",
+            "",
+            "15,000"
+          ]
+        ]
+      },
+      "html": {
+        "rowCount": 4,
+        "colCount": 3,
+        "cellCountsPerRow": [
+          3,
+          3,
+          2,
+          2
+        ],
+        "rowSpans": [
+          {
+            "text": "1",
+            "rowSpan": 2
+          }
+        ],
+        "colSpans": [
+          {
+            "text": "合计",
+            "colSpan": 2
+          }
+        ],
+        "matrix": [
+          [
+            "序号",
+            "设备名称",
+            "金额（元）"
+          ],
+          [
+            "1",
+            "服务器主机",
+            "12,000"
+          ],
+          [
+            "",
+            "配套机柜",
+            "3,000"
+          ],
+          [
+            "合计",
+            "",
+            "15,000"
+          ]
+        ]
+      },
+      "rowsEqual": true,
+      "colsEqual": true,
+      "gridEqual": true
+    },
+    "domDefaultText": "01 表格与合并单元格夹具第一条 合同标的与价款序号设备名称金额（元）1服务器主机12,000配套机柜3,000合计15,000第二条 交付与验收交货日期为 2027 年 5 月 20 日，验收日期为 2027 年 5 月 10 日。",
+    "domChangesText": "01 表格与合并单元格夹具第一条 合同标的与价款序号设备名称金额（元）1服务器主机12,000配套机柜3,000合计15,000第二条 交付与验收交货日期为 2027 年 5 月 20 日，验收日期为 2027 年 5 月 10 日。",
+    "domHeadersFooterFootnotePresent": {
+      "header": false,
+      "footer": false,
+      "footnote": false
+    },
+    "matches": [
+      {
+        "id": "q1",
+        "quote": "交货日期为 2027 年 5 月 20 日，验收日期为 2027 年 5 月 10 日。",
+        "defaultDomContainsCandidates": 1,
+        "defaultDomExactBlockMatches": 1,
+        "defaultDomGlobalOccurrences": 1,
+        "noSupContainsCandidates": 1,
+        "noSupExactBlockMatches": 1,
+        "renderChangesDomContainsCandidates": 1,
+        "renderChangesNoDelContainsCandidates": 1
+      },
+      {
+        "id": "q2",
+        "quote": "服务器主机",
+        "defaultDomContainsCandidates": 2,
+        "defaultDomExactBlockMatches": 1,
+        "defaultDomGlobalOccurrences": 1,
+        "noSupContainsCandidates": 2,
+        "noSupExactBlockMatches": 1,
+        "renderChangesDomContainsCandidates": 2,
+        "renderChangesNoDelContainsCandidates": 2
+      }
+    ]
+  },
+  {
+    "file": "02-header-footer-footnote.docx",
+    "bytes": 10531,
+    "sha256": "4434af4f124bd4049c8a112db56a69a1f137231384267fe2ebc57330a1c96178",
+    "mammothVersion": "1.12.2",
+    "docxPreviewVersion": "0.4.0",
+    "htmlHasTable": false,
+    "docxToMarkdownEqualHtmlToMarkdown": false,
+    "docxToMarkdownEqualExtractRawText": true,
+    "lengths": {
+      "docxToMarkdown": 86,
+      "htmlToMarkdown": 147,
+      "extractRawText": 86
+    },
+    "tailSamples": {
+      "md": "\"20 日前完成交付。\\n\\n\"",
+      "h2md": "\"note-ref-1)\\n\"",
+      "raw": "\"20 日前完成交付。\\n\\n\""
+    },
+    "naiveHtmlStructureTextEqual": false,
+    "canonicalStrategyStructureTextEqual": true,
+    "structureBlockCount": 5,
+    "table": null,
+    "domDefaultText": "02 页眉页脚脚注夹具第一条 定义本合同项下的技术资料包括设计图纸、接口文档及测试报告1。第二条 交付乙方应于 2027 年 5 月 20 日前完成交付。",
+    "domChangesText": "02 页眉页脚脚注夹具第一条 定义本合同项下的技术资料包括设计图纸、接口文档及测试报告1。第二条 交付乙方应于 2027 年 5 月 20 日前完成交付。",
+    "domHeadersFooterFootnotePresent": {
+      "header": true,
+      "footer": true,
+      "footnote": true
+    },
+    "matches": [
+      {
+        "id": "q1",
+        "quote": "本合同项下的技术资料包括设计图纸、接口文档及测试报告。",
+        "defaultDomContainsCandidates": 0,
+        "defaultDomExactBlockMatches": 0,
+        "defaultDomGlobalOccurrences": 0,
+        "noSupContainsCandidates": 1,
+        "noSupExactBlockMatches": 1,
+        "renderChangesDomContainsCandidates": 0,
+        "renderChangesNoDelContainsCandidates": 1
+      },
+      {
+        "id": "q2",
+        "quote": "乙方应于 2027 年 5 月 20 日前完成交付。",
+        "defaultDomContainsCandidates": 1,
+        "defaultDomExactBlockMatches": 1,
+        "defaultDomGlobalOccurrences": 1,
+        "noSupContainsCandidates": 1,
+        "noSupExactBlockMatches": 1,
+        "renderChangesDomContainsCandidates": 1,
+        "renderChangesNoDelContainsCandidates": 1
+      }
+    ]
+  },
+  {
+    "file": "03-tracked-changes-comments.docx",
+    "bytes": 9082,
+    "sha256": "675d14fc91672baed6a614df6513630901fda91882de5442ab1d7dfa7307cff0",
+    "mammothVersion": "1.12.2",
+    "docxPreviewVersion": "0.4.0",
+    "htmlHasTable": false,
+    "docxToMarkdownEqualHtmlToMarkdown": false,
+    "docxToMarkdownEqualExtractRawText": true,
+    "lengths": {
+      "docxToMarkdown": 80,
+      "htmlToMarkdown": 81,
+      "extractRawText": 80
+    },
+    "tailSamples": {
+      "md": "\"以甲方书面确认为准。\\n\\n\"",
+      "h2md": "\"准以甲方书面确认为准。\\n\"",
+      "raw": "\"以甲方书面确认为准。\\n\\n\""
+    },
+    "naiveHtmlStructureTextEqual": false,
+    "canonicalStrategyStructureTextEqual": true,
+    "structureBlockCount": 5,
+    "table": null,
+    "domDefaultText": "03 修订与批注夹具第一条 定义本合同自双方签署之日起生效。第三条 付款：乙方应在验收后 30 日 内开具发票。验收标准以甲方书面确认为准。",
+    "domChangesText": "03 修订与批注夹具第一条 定义本合同自双方签署之日起生效。第三条 付款：乙方应在验收后 15 日30 日 内开具发票。验收标准以甲方书面确认为准。",
+    "domHeadersFooterFootnotePresent": {
+      "header": false,
+      "footer": false,
+      "footnote": false
+    },
+    "matches": [
+      {
+        "id": "q1",
+        "quote": "第三条 付款：乙方应在验收后 30 日 内开具发票。",
+        "defaultDomContainsCandidates": 1,
+        "defaultDomExactBlockMatches": 1,
+        "defaultDomGlobalOccurrences": 1,
+        "noSupContainsCandidates": 1,
+        "noSupExactBlockMatches": 1,
+        "renderChangesDomContainsCandidates": 0,
+        "renderChangesNoDelContainsCandidates": 1
+      },
+      {
+        "id": "q2",
+        "quote": "验收标准以甲方书面确认为准。",
+        "defaultDomContainsCandidates": 1,
+        "defaultDomExactBlockMatches": 1,
+        "defaultDomGlobalOccurrences": 1,
+        "noSupContainsCandidates": 1,
+        "noSupExactBlockMatches": 1,
+        "renderChangesDomContainsCandidates": 1,
+        "renderChangesNoDelContainsCandidates": 1
+      }
+    ]
+  },
+  {
+    "file": "04-plain-paragraphs.docx",
+    "bytes": 8857,
+    "sha256": "0a5a953a962adefe89417f251484f532f247d5f7a2b5a4fcd13835b0e82ee5e3",
+    "mammothVersion": "1.12.2",
+    "docxPreviewVersion": "0.4.0",
+    "htmlHasTable": false,
+    "docxToMarkdownEqualHtmlToMarkdown": false,
+    "docxToMarkdownEqualExtractRawText": true,
+    "lengths": {
+      "docxToMarkdown": 128,
+      "htmlToMarkdown": 129,
+      "extractRawText": 128
+    },
+    "tailSamples": {
+      "md": "\"辖权的人民法院解决。\\n\\n\"",
+      "h2md": "\"管辖权的人民法院解决。\\n\"",
+      "raw": "\"辖权的人民法院解决。\\n\\n\""
+    },
+    "naiveHtmlStructureTextEqual": false,
+    "canonicalStrategyStructureTextEqual": true,
+    "structureBlockCount": 7,
+    "table": null,
+    "domDefaultText": "04 纯段落夹具第1条 定义本合同项下服务指乙方按约定完成的软件开发与交付工作。第2条 付款付款节点为预付款 30%、验收款 60%、质保金 10%。第3条 争议解决双方因本合同发生争议，应提交乙方所在地有管辖权的人民法院解决。",
+    "domChangesText": "04 纯段落夹具第1条 定义本合同项下服务指乙方按约定完成的软件开发与交付工作。第2条 付款付款节点为预付款 30%、验收款 60%、质保金 10%。第3条 争议解决双方因本合同发生争议，应提交乙方所在地有管辖权的人民法院解决。",
+    "domHeadersFooterFootnotePresent": {
+      "header": false,
+      "footer": false,
+      "footnote": false
+    },
+    "matches": [
+      {
+        "id": "q1",
+        "quote": "付款节点为预付款 30%、验收款 60%、质保金 10%。",
+        "defaultDomContainsCandidates": 1,
+        "defaultDomExactBlockMatches": 1,
+        "defaultDomGlobalOccurrences": 1,
+        "noSupContainsCandidates": 1,
+        "noSupExactBlockMatches": 1,
+        "renderChangesDomContainsCandidates": 1,
+        "renderChangesNoDelContainsCandidates": 1
+      },
+      {
+        "id": "q2",
+        "quote": "双方因本合同发生争议，应提交乙方所在地有管辖权的人民法院解决。",
+        "defaultDomContainsCandidates": 1,
+        "defaultDomExactBlockMatches": 1,
+        "defaultDomGlobalOccurrences": 1,
+        "noSupContainsCandidates": 1,
+        "noSupExactBlockMatches": 1,
+        "renderChangesDomContainsCandidates": 1,
+        "renderChangesNoDelContainsCandidates": 1
+      }
+    ]
+  }
+]

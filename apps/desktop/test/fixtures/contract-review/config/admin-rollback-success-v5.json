@@ -1,0 +1,52 @@
+{
+  "fixtureVersion": 1,
+  "name": "admin-rollback-success-v5",
+  "description": "管理端 rollback 成功响应：同 publish 响应形状 {config_version,etag,updated_at,published_at,published_by}；etag 逻辑值 cr-5（无内层引号）；无 rollback_of",
+  "source": "config-contract-v1.md §6.6；spec §3.1.4/§7.1 #12",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/contract-review/admin/rollback/3",
+    "body": {
+      "base_version": 4,
+      "changelog": "回滚到 v3"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "private, no-store",
+      "vary": "Authorization",
+      "x-request-id": "req-fixture-001"
+    },
+    "body": {
+      "code": 0,
+      "data": {
+        "config_version": 5,
+        "etag": "cr-5",
+        "updated_at": "2026-12-23T12:00:00+08:00",
+        "published_at": "2026-12-23T12:00:00+08:00",
+        "published_by": {
+          "id": "u_wang_lei",
+          "display_name": "王磊"
+        }
+      },
+      "message": "success"
+    }
+  },
+  "expect": {
+    "keys": [
+      "config_version",
+      "etag",
+      "updated_at",
+      "published_at",
+      "published_by"
+    ],
+    "absentKeys": [
+      "rollback_of"
+    ],
+    "etagLogicalValue": "cr-5",
+    "noInnerQuotes": true,
+    "desktopCallsAdmin": false
+  }
+}

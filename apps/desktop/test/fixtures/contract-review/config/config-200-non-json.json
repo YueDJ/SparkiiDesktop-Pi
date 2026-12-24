@@ -1,0 +1,40 @@
+{
+  "fixtureVersion": 1,
+  "name": "config-200-non-json",
+  "description": "HTTP 200 但 body 非 JSON（代理/登录页 HTML）：非 JSON 分支→网络失败（保留缓存+重试），不得当成功/不得清票",
+  "source": "config-contract-v1.md §4.3 步骤 3；spec §3.1.5 第 10b 行 / §6.3 #18",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/client/contract-review/config",
+    "headers": {
+      "Authorization": "Bearer spk_fixture"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "text/html; charset=utf-8",
+      "x-request-id": "req-fixture-005"
+    },
+    "body": "<!doctype html><html><body><form action=\"/login\">请重新登录</form></body></html>"
+  },
+  "expect": {
+    "classify": "network-failure",
+    "phase": "stale",
+    "source": "cache",
+    "lastErrorKind": "network",
+    "retryable": true,
+    "autoRetry": {
+      "delaysMs": [
+        2000,
+        10000,
+        30000
+      ],
+      "max": 3
+    },
+    "authFailureCalled": false,
+    "clearTicket": false,
+    "clearCache": false,
+    "cacheWrite": false
+  }
+}

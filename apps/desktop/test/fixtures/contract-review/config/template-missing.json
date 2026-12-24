@@ -1,0 +1,37 @@
+{
+  "fixtureVersion": 1,
+  "name": "template-missing",
+  "description": "wire 模板 ACL：template_access=missing，精确 6 字段；status=unavailable/reason=template_missing，无模板 finding",
+  "source": "config-contract-v1.md §2.5/§4.2；spec §4.11.1",
+  "kind": "template-wire",
+  "payload": {
+    "template_id": "tpl_2026_software_dev",
+    "template_access": "missing",
+    "version": "2026.12",
+    "comparison_enabled": true,
+    "locked_clause_count": 2,
+    "fillable_field_count": 2
+  },
+  "expect": {
+    "templateAccess": "missing",
+    "allowedKeys": [
+      "template_id",
+      "template_access",
+      "version",
+      "comparison_enabled",
+      "locked_clause_count",
+      "fillable_field_count"
+    ],
+    "templateCheck": {
+      "status": "unavailable",
+      "reason": "template_missing"
+    },
+    "diagnosticsTemplateChecksSkipped": true,
+    "noTemplateFinding": true,
+    "noNameOrVersionInSummary": true,
+    "counts": {
+      "lockedClauseCount": 2,
+      "fillableFieldCount": 2
+    }
+  }
+}
